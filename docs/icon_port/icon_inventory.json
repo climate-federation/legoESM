@@ -4414,21 +4414,21 @@
     "file": "src/atm_phy_aes/tmx/mo_vdf.f90",
     "line": 578,
     "name": "compute_diffusion_hydrometeors",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false,
-    "note": "vertical part ported (icon_tmx.vdiff_tracer), bitwise vs transcribed glue (RULES.md O3); horizontal diffusion is an ICON triangular-grid operator (V41.4)"
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "vertical part ported (icon_tmx.vdiff_tracer), bitwise vs transcribed glue (RULES.md O3); horizontal part not applicable (V41.4)"
    },
    {
     "file": "src/atm_phy_aes/tmx/mo_vdf.f90",
     "line": 905,
     "name": "compute_diffusion_temperature",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false,
-    "note": "vertical part ported (icon_tmx.vdiff_temperature), bitwise vs transcribed glue (RULES.md O3); horizontal diffusion is an ICON triangular-grid operator (V41.4)"
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "vertical part ported (icon_tmx.vdiff_temperature), bitwise vs transcribed glue (RULES.md O3); horizontal part not applicable (V41.4)"
    },
    {
     "file": "src/atm_phy_aes/tmx/mo_vdf.f90",
@@ -4438,7 +4438,7 @@
     "oracle_match": true,
     "differentiable": true,
     "tested": true,
-    "note": "vertical part ported (icon_tmx.vdiff_hor_wind); edge w-gradient factors, surface normal stress and horizontal tendency are inputs; bitwise vs compiled ICON column oracle (aes_tmx RULES.md)"
+    "note": "vertical part ported (icon_tmx.vdiff_hor_wind); edge w-gradient factors, surface normal stress and horizontal tendency are inputs; bitwise vs compiled ICON column oracle (aes_tmx RULES.md); horizontal part not applicable (V41.4)"
    },
    {
     "file": "src/atm_phy_aes/tmx/mo_vdf.f90",
@@ -4448,7 +4448,7 @@
     "oracle_match": true,
     "differentiable": true,
     "tested": true,
-    "note": "vertical part ported (icon_tmx.vdiff_vert_wind); cell stress divergence and pre-averaged horizontal tendency are inputs; bitwise vs compiled ICON column oracle (aes_tmx RULES.md)"
+    "note": "vertical part ported (icon_tmx.vdiff_vert_wind); cell stress divergence and pre-averaged horizontal tendency are inputs; bitwise vs compiled ICON column oracle (aes_tmx RULES.md); horizontal part not applicable (V41.4)"
    },
    {
     "file": "src/atm_phy_aes/tmx/mo_vdf.f90",

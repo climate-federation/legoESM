@@ -144,9 +144,10 @@ def run_port_stage2(fx, cfg):
         dt, diags["rho_ic"], *get("inv_dz_ic", "inv_dzf"), diags["km_c"], *get("div_c", "w"),
         horizontal_w)
     out.update(named("P1", w_result))
-    out.update(named("P2", tmx.vdiff_hor_wind(cfg.solver_type, dt, *get(
+    tend_vn = tmx.vdiff_hor_wind(cfg.solver_type, dt, *get(
         "rho_e", "inv_dzf", "inv_dz_ic", "km_ie", "w_difference", "inv_dual_edge_length",
-        "flux_dn_e", "tot_tend", "u"))))
+        "flux_dn_e", "tot_tend", "u"))
+    out.update(named("P2", (tend_vn,)))
 
     def reconstruct_uv(tend):
         return tend, args["v_reconstruction"]
@@ -160,11 +161,13 @@ def run_port_stage2(fx, cfg):
         kh_ic=diags["kh_ic"], km_c=diags["km_c"], ghf=diags["ghf"], rho_ic=diags["rho_ic"],
         vn=args["u"], reconstruct_uv=reconstruct_uv, horizontal_tend=horizontal_w,
         co2=get("co2", "co2flx") if fx["with_co2"] else None)
-    for name, pair in step.items():
+    for name, value in step.items():
         if name in ("heating", "dissip_ke"):
-            out[f"step_{name}"] = pair
+            out[f"step_{name}"] = value
+        elif name == "vn":
+            out["step_vn_tend"] = value
         else:
-            out[f"step_{name}_tend"], out[f"step_{name}_new"] = pair
+            out[f"step_{name}_tend"], out[f"step_{name}_new"] = value
     out.update(named("P5", tmx.update_column_energy_diagnostics(
         dt, *get("rho", "dz"), diags["ghf"], *get("qr", "qs", "qg", "temp", "qv", "qc", "qi"),
         step["temp"][1], step["qv"][1], step["qc"][1], step["qi"][1], step["dissip_ke"])))

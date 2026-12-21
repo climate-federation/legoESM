@@ -565,8 +565,10 @@ def vdiff_vert_wind(dtime, rho_ic, inv_dzh, inv_dzf, km_c, div_c, state, horizon
     """Vertical part of ``Compute_diffusion_vert_wind`` (mo_vdf.f90:1690-1900).
 
     Solve implicitly on interfaces 2..nlev, with zero wind and tendency at the
-    two bounding interfaces. ``horizontal_tend`` is the e_bln_c_s-weighted edge
-    contribution before division by density. Returns ``(tend, new_state)``.
+    two bounding interfaces. ``horizontal_tend`` has shape ``[ncol, nlev+1]``.
+    The caller performs ICON's ``e_bln_c_s`` edge-to-cell averaging and supplies
+    the result before division by density. Interface rows 0 and nlev are ignored.
+    Returns ``(tend, new_state)``.
     """
     rdtime = 1.0 / dtime
     inv_rho_ic = 1.0 / rho_ic[:, 1:-1]
@@ -595,7 +597,7 @@ def vdiff_hor_wind(solver_type, dtime, rho_e, inv_dzf_e, inv_dzh_e, km_ie, w_dif
     so the flux can be evaluated as ``(Km * inverse_length) * difference`` in
     ICON's order. The difference lives on half levels. ``flux_dn_e`` is the
     bottom normal stress and ``tot_tend`` is the horizontal edge tendency.
-    Returns the updated edge tendency and its Euler state on full levels.
+    Returns the updated edge tendency on full levels.
     """
     rdtime = 1.0 / dtime
     inv_rhoe = 1.0 / rho_e
@@ -611,8 +613,7 @@ def vdiff_hor_wind(solver_type, dtime, rho_e, inv_dzf_e, inv_dzh_e, km_ie, w_dif
     rhs = jnp.concatenate((rhs_top, rhs_mid, rhs_bottom), axis=1)
     inv_maire = jnp.concatenate((inv_maire_top, inv_maire_mid, inv_maire_bottom), axis=1)
     a, b, c = diffusion_matrix(inv_maire, inv_dzh_e, km_ie)
-    tend = _solve(solver_type, a, b, c, rhs, rdtime, vn, tot_tend)
-    return tend, vn + tend * dtime
+    return _solve(solver_type, a, b, c, rhs, rdtime, vn, tot_tend)
 
 
 def compute_shear(vel_grad):
@@ -632,7 +633,11 @@ def compute_shear(vel_grad):
 
 
 def update_viscosity_diagnostics(cfg, km_ic, kh_ic, km_sfc, kh_sfc):
-    """Full-level Km and Kh from ``mo_vdf.Update_diagnostics``, excluding tile diagnostics."""
+    """Full-level Km and Kh from ``mo_vdf.Update_diagnostics``, excluding tile diagnostics.
+
+    ICON's ``jk+1`` shift drops the model-top interface ``km_ic[:, 0]`` and
+    the corresponding Kh interface.
+    """
     if cfg.use_km_const:
         km_sfc = jnp.full_like(km_ic[:, 0], cfg.km_const)
         kh_sfc = jnp.full_like(kh_ic[:, 0], cfg.km_const * rturb_prandtl(cfg))
@@ -691,8 +696,9 @@ def tmx_column_step(cfg, dtime, *, mair, cvair, inv_dzh, inv_dzf, kh_ic, km_c, g
 
     The caller supplies the start-of-step diagnostics and surface fluxes.
     ``reconstruct_uv`` maps edge tendencies to cell (u, v) tendencies as a JAX
-    callable. ``co2``, when supplied, is the pair (state, surface flux). Each
-    state entry returns (tendency, new state), alongside the two heating fields.
+    callable. ``co2``, when supplied, is the pair (state, surface flux). The
+    result includes the edge tendency under ``vn``, (tendency, new state) pairs
+    for the cell fields, and the two heating fields.
     """
     zero_flux = jnp.zeros_like(evapotrans)
     qv_result = vdiff_tracer(cfg.solver_type, dtime, mair, inv_dzh, kh_ic, evapotrans, qv)
@@ -706,13 +712,13 @@ def tmx_column_step(cfg, dtime, *, mair, cvair, inv_dzh, inv_dzf, kh_ic, km_c, g
     tend_ta, _ = vdiff_temperature(
         cfg, dtime, mair, inv_dzh, kh_ic, ghf, shfl, ufts, ufvs, qr, qs, qg,
         qv, qc, qi, qv_result[1], qc_result[1], qi_result[1], temp)
-    vn_result = vdiff_hor_wind(
+    tend_vn = vdiff_hor_wind(
         cfg.solver_type, dtime, rho_e, inv_dzf_e, inv_dzh_e, km_ie, w_difference,
         inv_dual_edge_length, flux_dn_e, tot_tend, vn)
-    tend_u, tend_v = reconstruct_uv(vn_result[0])
+    tend_u, tend_v = reconstruct_uv(tend_vn)
     new_u, new_v = u + tend_u * dtime, v + tend_v * dtime
     w_result = vdiff_vert_wind(dtime, rho_ic, inv_dzh, inv_dzf, km_c, div_c, w, horizontal_tend)
     heating, dissip_ke, tend_ta, new_ta = update_energy_tendencies(
         dtime, cfg.dissipation_factor, mair, cvair, q_snocpymlt, u, new_u, v, new_v, temp, tend_ta)
-    return dict(tracers, temp=(tend_ta, new_ta), vn=vn_result, u=(tend_u, new_u), v=(tend_v, new_v),
+    return dict(tracers, temp=(tend_ta, new_ta), vn=tend_vn, u=(tend_u, new_u), v=(tend_v, new_v),
                 w=w_result, heating=heating, dissip_ke=dissip_ke)

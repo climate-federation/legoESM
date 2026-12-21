@@ -446,13 +446,13 @@ CONTAINS
 
   SUBROUTINE oracle_hor_wind(ncol, nlev, solver_type, dtime, rho_e, inv_ddqz_z_full_e, inv_ddqz_z_half_e, &
        km_ie, w_difference, inv_dual_edge_length, surface_stress, horizontal_tend, vn, &
-       tot_tend, new_vn) BIND(C, name='oracle_hor_wind')
+       tot_tend) BIND(C, name='oracle_hor_wind')
     INTEGER(c_int), VALUE :: ncol, nlev, solver_type
     REAL(c_double), VALUE :: dtime
     REAL(c_double), INTENT(IN) :: rho_e(ncol,nlev,1), inv_ddqz_z_full_e(ncol,nlev,1), &
          inv_ddqz_z_half_e(ncol,nlev+1,1), km_ie(ncol,nlev+1,1), w_difference(ncol,nlev+1,1), &
          inv_dual_edge_length(ncol,1), surface_stress(ncol,1), horizontal_tend(ncol,nlev,1), vn(ncol,nlev,1)
-        REAL(c_double), INTENT(OUT) :: tot_tend(ncol,nlev,1), new_vn(ncol,nlev,1)
+        REAL(c_double), INTENT(OUT) :: tot_tend(ncol,nlev,1)
     REAL(wp) :: inv_rhoe(ncol,nlev,1), inv_maire(ncol,nlev,1), zrhs(ncol,nlev,1), &
          za(ncol,nlev,1), zb(ncol,nlev,1), zc(ncol,nlev,1), rdtime, dwdn
         INTEGER :: jb, je, jk, i_startidx, i_endidx
@@ -551,10 +551,6 @@ CONTAINS
     ! @end
     ! @icon mo_vdf.f90:1564-1564
     END IF
-    ! @end
-    ! Edge Euler state uses the same update as the reconstructed wind (mo_vdf.f90:1575).
-    ! @icon mo_vdf.f90:1575-1575
-    new_vn = vn + tot_tend * dtime
     ! @end
   END SUBROUTINE oracle_hor_wind
 
@@ -761,7 +757,7 @@ CONTAINS
        co2flx, shfl, ufts, ufvs, q_snocpymlt, qr, qs, qg, tracer, state_ta, rho_ic, div_c, w, &
        rho_e, inv_dzf_e, inv_dzh_e, km_ie, w_difference, inv_dual_edge_length, flux_dn_e, edge_tend, &
        vn, state_u, state_v, v_reconstruction, horizontal_tend, trac_tend, new_tracer, tend_ta, &
-       new_state_ta, vn_tend, new_vn, w_tend, new_w, tend_u, new_state_u, tend_v, new_state_v, &
+       new_state_ta, vn_tend, w_tend, new_w, tend_u, new_state_u, tend_v, new_state_v, &
        heating, dissip_ke) BIND(C, name='oracle_column_step')
     INTEGER(c_int), VALUE :: ncol, nlev, solver_type, energy_type, use_scale, with_co2
     REAL(c_double), VALUE :: scale_flux, dtime, dissipation_factor
@@ -773,7 +769,7 @@ CONTAINS
          w_difference(ncol,nlev+1), inv_dual_edge_length(ncol), flux_dn_e(ncol), edge_tend(ncol,nlev), &
          vn(ncol,nlev), state_u(ncol,nlev), state_v(ncol,nlev), v_reconstruction(ncol,nlev), horizontal_tend(ncol,nlev+1)
         REAL(c_double), INTENT(OUT) :: trac_tend(ncol,nlev,4), new_tracer(ncol,nlev,4), tend_ta(ncol,nlev), &
-         new_state_ta(ncol,nlev), vn_tend(ncol,nlev), new_vn(ncol,nlev), w_tend(ncol,nlev+1), new_w(ncol,nlev+1), &
+         new_state_ta(ncol,nlev), vn_tend(ncol,nlev), w_tend(ncol,nlev+1), new_w(ncol,nlev+1), &
          tend_u(ncol,nlev), new_state_u(ncol,nlev), tend_v(ncol,nlev), new_state_v(ncol,nlev), &
          heating(ncol,nlev), dissip_ke(ncol,nlev)
         REAL(wp) :: sfc_flx(ncol)
@@ -807,7 +803,7 @@ CONTAINS
     ! @end
     ! @icon mo_vdf.f90:258-260
     CALL oracle_hor_wind(ncol, nlev, solver_type, dtime, rho_e, inv_dzf_e, inv_dzh_e, km_ie, w_difference, &
-                         inv_dual_edge_length, flux_dn_e, edge_tend, vn, vn_tend, new_vn)
+                         inv_dual_edge_length, flux_dn_e, edge_tend, vn, vn_tend)
     ! @end
     ! The fixture's reconstruction takes the edge tendency as u and supplies v.
     tend_u = vn_tend; tend_v = v_reconstruction

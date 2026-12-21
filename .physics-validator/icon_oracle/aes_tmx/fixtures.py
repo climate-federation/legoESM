@@ -142,14 +142,14 @@ def stage2_inputs(fx, seed):
 
 STAGE2_OUTPUTS = {
     "P1": ("w_tend", "w_new"),
-    "P2": ("vn_tend", "vn_new"),
+    "P2": ("vn_tend",),
     "P3": ("shear", "div_of_stress"),
     "P4": ("km", "kh"),
     "P5": ("ctgzvi", "dissip_ke_vi", "int_energy_vi_tend"),
     "P6": ("ghf", "ctgz", "theta_v", "rho_ic", "bruvais", "mech_prod", "km_ic", "kh_ic", "km_c"),
     "P7": (
         "step_qv_tend", "step_qv_new", "step_qc_tend", "step_qc_new", "step_qi_tend", "step_qi_new",
-        "step_temp_tend", "step_temp_new", "step_vn_tend", "step_vn_new", "step_w_tend", "step_w_new",
+        "step_temp_tend", "step_temp_new", "step_vn_tend", "step_w_tend", "step_w_new",
         "step_u_tend", "step_u_new", "step_v_tend", "step_v_new", "step_heating", "step_dissip_ke",
     ),
 }

@@ -33,7 +33,6 @@ RANGES = {
         (1540, 1540),
         (1548, 1559),
         (1564, 1564),
-        (1575, 1575),
         (498, 498),
         (540, 562),
         (707, 733),
@@ -83,7 +82,7 @@ DISPATCH = {
         "Compute_diffusion_hor_wind(patch,p_int,p_nh_metrics,this%atmo%domain,this%atmo,conf_atmo,ins_atmo,"
         "diags_atmo,diags_sfc)",
         """oracle_hor_wind(ncol,nlev,solver_type,dtime,rho_e,inv_dzf_e,inv_dzh_e,km_ie,w_difference,
-          inv_dual_edge_length,flux_dn_e,edge_tend,vn,vn_tend,new_vn)""",
+          inv_dual_edge_length,flux_dn_e,edge_tend,vn,vn_tend)""",
     ),
     265: (
         "Compute_diffusion_vert_wind(patch,p_int,p_nh_metrics,this%atmo%domain,this%atmo,conf_atmo,ins_atmo,diags_atmo)",
@@ -123,12 +122,6 @@ def adapt(file, start, source):
                 for i in (1, 2, 3)
             )
             s = replace(s, f"({avg})", "horizontal_tend(jc,jk,jb)")
-        if start == 1575:
-            s = replace(
-                s,
-                "new_state_u(jc,jk,jb)=state_u(jc,jk,jb)+tend_u(jc,jk,jb)*dtime",
-                "new_vn=vn+tot_tend*dtime",
-            )
         if start == 1573:
             s = s.replace("(jc,jk,jb)", "(jc,jk)")
         if start == 707:

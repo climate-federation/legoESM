@@ -35,7 +35,7 @@ every REAL exponent is a glibc `pow` call at -O0) apply, plus:
 | T13 | sequential diagnostics and invariant tendency assignment inside the loop | mo_vdf_atmo.f90:594-607, inputs fixed across levels | accumulate `ctgz * rho * dz` and `dissip_ke` top to bottom; compute the invariant internal-energy tendency once, using division |
 | T14 | vertical interpolation of edge shear after cell averaging | mo_vdf_atmo.f90:1624-1644, full-level cell averages supplied | reuse the linear interior operation from `full_to_half`; initialize the two unused diagnostic endpoints to zero |
 | T15 | full-level Km/Kh copy with lowest-level override | mo_vdf.f90:540-562, static `use_km_const` | take interfaces 2..nlev and append surface values, or the constant pair in the constant branch |
-| T16 | `Compute` diffusion dispatch and energy update | mo_vdf.f90:240-272, supplied diagnostics and surface fluxes | advance qv/qc/qi and optional CO2, convert the diffused energy with updated moisture, update edge wind and reconstruct the cell tendencies, advance w, then heat using the updated cell winds |
+| T16 | `Compute` diffusion dispatch and energy update | mo_vdf.f90:240-272, supplied diagnostics and surface fluxes | advance qv/qc/qi and optional CO2, convert the diffused energy with updated moisture, solve for the edge tendency and reconstruct the cell tendencies, advance w, then heat using the updated cell winds |
 | O1 | routines in modules with unbuildable deps (memman, mo_intp) | verbatim span, sha256 checked | `extract.py` |
 | O2 | framework types (`t_patch`, `t_domain`, `t_fld`, `t_vdf_atmo_config`) | no arithmetic | `stubs.f90` |
 | O3 | `Compute_diffusion_hydrometeors` / `_temperature` vertical glue | transcribed in `oracle_wrapper.f90`, each line cited to mo_vdf.f90 | port `vdiff_tracer` / `vdiff_temperature`; horizontal terms (:838-875, :1124-1157) belong to the dycore |
@@ -106,7 +106,7 @@ NOT PORTED, framework: memory/field-container routines (`mo_vdf_atmo_memory`,
   floor binds on the zero-shear cells, mixing-length `MIN` both only thanks to `fine_grid`);
   `MIN(1, f)` never takes the `1` arm except at `Ri = 0` ties (f <= 1 identically).
 
-### V41 development audit
+### V41 development audit before stage-2 round 1
 
 - The `DEV=1` run in `_icon_oracle_build/tmx/out/stage2_final` used ICON
   `7de853356c97db40d9f57105c58e72c3bf822cb0`, gfortran 10.2.0 and the original
@@ -216,11 +216,53 @@ Stored gaps: `tests/atmosphere/physics/turbulence/icon_tmx_smooth_gaps.json`
 | V39 | CI for the ICON port tests: step for TMX in this PR (A) vs one separate PR adding a single job for all ICON port suites after a GitHub-runner bitwise portability check (B) vs non-bitwise TMX tests only (C); supersedes V25 | B | B | B |
 | V40 | float32 forward-mode NaN of `abs_tanh` at x = 0 and of `sign_tanh` where tanh rounds to +-1 (dx/width overflow times a zero factor): custom_jvp with tangents (tanh y + y sech^2 y) dx and sech^2(y) dx / width, sech^2 = 1/cosh^2 on the masked y (A) vs document (B) | A | A | A |
 
-V41 dispositions supplied for this stage: V41.1 = A (P1–P7 as column kernels), V41.2
-framework, V41.3 dead code, V41.4 dycore horizontal operators, V41.5 repo surface/land
-ownership, and V41.6 = A (source-cited oracle glue calling the compiled kernels).
+| id | decision | Claude | GLM | codex |
+|---|---|---|---|---|
+| V41.1 | Port P1–P7 as column kernels with explicit horizontal inputs | A | A | A |
+| V41.2 | Mark framework construction, initialization, dispatch and memory routines and the forward-Euler stub as not applicable. P7 covers the column sequence of `mo_vdf.Compute`. | A | A | A |
+| V41.3 | Mark five routines with no call sites in ICON 2026.10 as not applicable | A | A | A |
+| V41.4 | The shared dycore helper owns ICON triangular-grid horizontal operators. GLM and codex noted that `sync_uvml_s` performs surface-stress halo sync and gets that reason in the inventory. | A | A | A |
+| V41.5 | The repo surface/land code owns the surface group. GLM and codex noted that each inventory note should name the routine's actual role, including tile handling, screen-level diagnostics and framework setup. | A | A | A |
+| V41.6 | Compare against source-cited Fortran column glue calling the compiled ICON kernels. GLM requested a transcription-diff check, implemented in O4. The codex vote scopes bitwise agreement to the transcribed column sequence. | A | A | A |
+| V42.1 | Keep the seven public column-kernel names listed under stage-2 scope | A | A | A |
+| V42.2 | Pass the edge w difference and inverse dual-edge length separately to preserve ICON's product order. Pass a wind-reconstruction callable and an optional CO2 state/flux pair to the column step. | A | A | A |
+| V42.3 | Reuse the 11 stage-1 cases (24 columns by 40 levels) and append seeded inputs. Odd seeds exercise CO2. The default case omits P1 horizontal forcing. | A | A | A |
+| V42.4 | Add `--stage2`, `--routine` and `--mutate-stage2`. Mutants require the hard gate. Tests use `banked/stage2` or `ICON_TMX_STAGE2_FIXTURES`. | A | A | A |
+| V42.5 | Use `rtol=atol=1e-13` for eager/JIT parity. For P5 use the pre-subtraction energy scale to bound roundoff. | A | A | A |
+| V42.6 | Set the four inventory flags for the hydrometeor and temperature diffusion routines to true. Use the same horizontal-part disposition (V41.4) for those two routines and both wind routines. | A | A | A |
+| V42.7 | Document the P6 smooth-default gap. The existing per-switch stored gaps and tests remain at the closure-kernel level. | A | A | A |
 
 ## Review record
+
+### Stage-2 round 1
+
+Merge `4372532fb4` resolved the conflicts by keeping the union of both sides.
+GLM SHIP and Claude SHIP. The post-merge run had 8,171 passes and three failures.
+The same three failures are tracked in #3009 and reproduce on main `f0ed885b76`.
+
+GLM FIX findings on `87e8a40b9e`:
+
+1. **Accepted (F1, also Claude R1).** The port and oracle return only the edge
+   tendency. ICON reconstructs cell tendencies and updates the cell wind states
+   in `mo_vdf.f90:1565-1576`.
+2. **Rejected.** RULE 5 keeps the smooth default. The P6 gap is recorded under V42.7.
+3. **Rejected.** `wgtfac_c[:, 1:-1]` pairs interface `m` with `S[m]` and `S[m-1]`,
+   matching `mo_vdf_atmo.f90:1620-1640`. The transcription audit covers this interpolation.
+4. **Accepted as documentation (F4).** Document the supplied horizontal tendency's
+   shape, ignored boundary interfaces and caller-owned averaging, and the `jk+1`
+   shift in the viscosity diagnostics.
+5. **No change.** `div_c` is a supplied input.
+6. **No change.** Both solver branches are tested and `solver_type` is static.
+7. **Rejected.** `jnp.sum` would change ICON's sequential summation order and break
+   bitwise agreement.
+
+The `DEV=1` rebuild in `_icon_oracle_build/tmx/out/stage2_fix1` audited 40 ICON
+source spans. All seven column routines matched across the 11 cases in x64 eager
+mode at the hard limit with either power implementation (406 arrays). The
+default-real-8 and coverage builds matched the working-precision build bitwise.
+The hard gate rejected each of the seven mutants.
+
+### Stage-1 rounds
 
 Round 1 (head 22f41e5df8): codex FIX, GLM FIX.
 - Both: infinite derivative of the stability roots at zero shear -> V19 (`_sqrt0`) + rest-state test.

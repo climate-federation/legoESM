@@ -110,8 +110,7 @@ def test_horizontal_wind_surface_stress_budget_grads_and_jit(solver):
         )
 
     args = (_row(0.1, -0.2, 0.3, -0.5), grad[:, 1:-1], jnp.array([0.03]), rho)
-    tend, new = _jit_parity(solve, *args)
-    np.testing.assert_array_equal(new, args[0] + dt * tend)
+    tend = _jit_parity(solve, *args)
     np.testing.assert_allclose(
         jnp.sum(rho * dzf * (tend - horizontal), axis=1), -args[2], atol=1e-14, rtol=0.0
     )
@@ -282,8 +281,8 @@ def test_column_step_reconstructs_winds_and_uses_diffused_moisture(with_co2):
         )
 
     out = _jit_parity(step, full["u"])
-    np.testing.assert_array_equal(out["u"][0], out["vn"][0])
-    np.testing.assert_array_equal(out["v"][0], -out["vn"][0])
+    np.testing.assert_array_equal(out["u"][0], out["vn"])
+    np.testing.assert_array_equal(out["v"][0], -out["vn"])
     moist = tuple(out[name][1] for name in ("qv", "qc", "qi"))
     t, _ = tmx.vdiff_temperature(
         cfg,
@@ -358,7 +357,7 @@ def _compare(*args):
 def test_stage2_oracle_bitwise(libm):
     run = _compare("--stage2", *(("--libm",) if libm else ()))
     assert run.returncode == 0, run.stdout[-4000:] + run.stderr[-4000:]
-    assert "428 arrays, 428 BITWISE, 0 differ" in run.stdout
+    assert "406 arrays, 406 BITWISE, 0 differ" in run.stdout
 
 
 @pytest.mark.parametrize(
