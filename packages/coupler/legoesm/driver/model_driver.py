@@ -1197,6 +1197,8 @@ def _spectral_micro_config(cfg, lane: str = "spectral"):
         leaf, cfg.microphysics,
         kessler_variant=cfg.kessler_variant,
         seifert_beheng_variant=cfg.seifert_beheng_variant,
+        icon_2mom_lprogmelt=cfg.icon_2mom_lprogmelt,
+        icon_2mom_luse_mu_Dm_rain=cfg.icon_2mom_luse_mu_Dm_rain,
         subgrid_autoconversion=cfg.subgrid_autoconversion,
         hard_saturation_adjustment=cfg.hard_saturation_adjustment,
         hard_sat_adjust_threshold=cfg.hard_sat_adjust_threshold,
@@ -10213,8 +10215,8 @@ class ModelDriver:
                         f"incomplete, missing {_miss}")
                 _names = [str(n) for n in d["spectralcol_tracer_names"]]
                 _cur = self.state.native
-                _allow_missing = {t.name for t in option_tracers(self.config)}
-                _missing_options = _allow_missing.intersection(_cur.tracers or ()).difference(_names)
+                _missing_options = self._checkpoint_missing_option_tracers(_names).intersection(
+                    _cur.tracers or ())
                 if sorted(set(_cur.tracers or ()).difference(_missing_options)) != _names:
                     raise ValueError(
                         f"MPAS checkpoint {path.name} tracers {_names} != "
@@ -14480,6 +14482,8 @@ class ModelDriver:
                     _msub, cfg.microphysics,
                     kessler_variant=cfg.kessler_variant,
                     seifert_beheng_variant=cfg.seifert_beheng_variant,
+                    icon_2mom_lprogmelt=cfg.icon_2mom_lprogmelt,
+                    icon_2mom_luse_mu_Dm_rain=cfg.icon_2mom_luse_mu_Dm_rain,
                     nc_from_aerosol=cfg.nc_from_aerosol,
                     subgrid_autoconversion=cfg.subgrid_autoconversion,
                     homogeneous_ice_nucleation=getattr(

@@ -1259,6 +1259,8 @@ class SingleColumnModel:
             return state
         dp = self.sigma_coord.layer_thickness_dp(state.p_s.data)
         active = {t.name: state.tracers[t.name] for t in self._option_tracers}
+        if "qgl" in active:
+            active["q_g"] = state.tracers["q_g"]
         fixed, _ = apply_water_positivity(
             active, None, dp, conservative=True, energy_consistent=False, area=None)
         return state._replace(tracers={**state.tracers, **fixed})

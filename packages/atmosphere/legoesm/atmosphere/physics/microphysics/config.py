@@ -646,6 +646,8 @@ class SeifertBehengConfig(NamedTuple):
     icon_2mom_i2mom_solver: int = 1
     icon_2mom_lturb_enhc: bool = False
     icon_2mom_turb_len: float = 300.0  # m, ICON mo_2mom_mcrph_config_default.f90:96
+    icon_2mom_lprogmelt: bool = False
+    icon_2mom_luse_mu_Dm_rain: bool = False
 
 
 # Unset Morrison DCS per flavour [m] (MorrisonConfig.ice_snow_d_auto=None,
@@ -1517,6 +1519,8 @@ def apply_microphysics_experiment_flags(
     *,
     kessler_variant: str = "escomp",
     seifert_beheng_variant: str = "gsam_m2005",
+    icon_2mom_lprogmelt: bool = False,
+    icon_2mom_luse_mu_Dm_rain: bool = False,
     nc_from_aerosol: bool = False,
     subgrid_autoconversion: bool = False,
     hard_saturation_adjustment: bool = False,
@@ -1583,6 +1587,15 @@ def apply_microphysics_experiment_flags(
         if scheme != "seifert_beheng":
             raise ValueError("The Seifert-Beheng variant requires microphysics='seifert_beheng'")
         scheme_config = scheme_config._replace(variant=seifert_beheng_variant)
+    if not isinstance(icon_2mom_lprogmelt, bool) or not isinstance(icon_2mom_luse_mu_Dm_rain, bool):
+        raise ValueError("icon_2mom_lprogmelt and icon_2mom_luse_mu_Dm_rain must be static booleans")
+    if icon_2mom_lprogmelt or icon_2mom_luse_mu_Dm_rain:
+        if scheme != "seifert_beheng" or scheme_config.variant != "icon_2mom":
+            raise ValueError("icon_2mom_lprogmelt and icon_2mom_luse_mu_Dm_rain require "
+                             "microphysics='seifert_beheng' with variant='icon_2mom'")
+        scheme_config = scheme_config._replace(
+            icon_2mom_lprogmelt=icon_2mom_lprogmelt,
+            icon_2mom_luse_mu_Dm_rain=icon_2mom_luse_mu_Dm_rain)
     if nc_from_aerosol:
         if "nc_from_aerosol" not in fields:
             raise ValueError(

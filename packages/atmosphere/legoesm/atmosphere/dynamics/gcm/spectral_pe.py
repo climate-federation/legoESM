@@ -296,7 +296,13 @@ def reconstruct_spectral_state_from_npz(
 
     tracers = None
     names = [_name(n) for n in d["tracer_names"]] if "tracer_names" in keys else None
-    from legoesm.core.tracers import N_INACT_TRACER
+    from legoesm.core.tracers import N_INACT_TRACER, PARTICLE_LIQUID_PARENTS
+    if template is not None:
+        absent = [name for name, _ in PARTICLE_LIQUID_PARENTS
+                  if (name in (names or ()) or f"trc_{name}" in keys)
+                  and name not in (template.tracers or {})]
+        if absent:
+            raise ValueError(f"Checkpoint carries option tracers {absent} absent from the configured run.")
     selected = tuple(dict.fromkeys((*option_names, N_INACT_TRACER)))
     for name in selected:
         if (name in (names or ())) != (f"trc_{name}" in keys):

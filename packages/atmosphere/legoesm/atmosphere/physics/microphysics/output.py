@@ -74,6 +74,8 @@ class HydrometeorState(NamedTuple):
     N_g: jax.Array | None = None
     q_h: jax.Array | None = None    # hail [kg/kg]
     N_h: jax.Array | None = None    # hail number [1/kg]
+    qgl: jax.Array | None = None    # liquid subset of q_g [kg/kg]
+    qhl: jax.Array | None = None    # liquid subset of q_h [kg/kg]
 
 
 class MicrophysicsOutput(NamedTuple):
@@ -170,6 +172,8 @@ class MicrophysicsOutput(NamedTuple):
     prec_s: jax.Array | None = None
     prec_g: jax.Array | None = None
     prec_h: jax.Array | None = None
+    dqgl_dt: jax.Array | None = None
+    dqhl_dt: jax.Array | None = None
 
 
 def make_zero_hydrometeors(

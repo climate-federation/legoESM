@@ -961,3 +961,184 @@ compiler faults. The final ICON-focused ratchet rerun passed all 51
 checks after moving the LWF literals to source-labelled parameter
 tables. The three previously documented ParamCollector failures
 reproduced in the full ratchet run.
+
+### Stage 3b option wiring
+
+| Vote | Decision | Claude / GLM / codex | Outcome |
+|---|---|---|---|
+| RV31 | LWF surface precipitation phase | a / a / c | Rain is the liquid contribution. Report all five q fluxes in total precipitation and the full ice, snow, graupel, and hail q fluxes in frozen precipitation. |
+
+The public Seifert–Beheng bridge forwards `icon_2mom_lprogmelt` and
+`icon_2mom_luse_mu_Dm_rain`. Both default to false. The tracer registry
+carries per-mass `qgl` and `qhl` only under the ICON variant with prognostic
+melting selected. `lwf_raw_icon` stays a kernel-only control.
+
+| Lane or checkpoint | LWF path |
+|---|---|
+| BOMEX, DYCOMS and RICO LES | S7 packed tracer slots, conservative transport positivity, and LES adapter |
+| RCEMIP, GATE and LBA plane CRM | S7 packed slots, slow physics tendencies and borrow |
+| MPI RCEMIP | Same packed slots, rank-global borrow, and single-factor rescaling for the water parents and their subsets |
+| Pseudo-incompressible | Shared packed layout and end-of-step borrow |
+| MPAS-NH, MPAS PE | Packed NH or named PE layout, including the PE global borrow |
+| SCM | Named state and U4 subsidence. The option borrow includes graupel when it carries particle liquid. |
+| Spectral PE and column view | Named tracers in the transport, column physics and spectral NPZ |
+| FV3-duo closed loop and column view | Shared named-to-slot mapping, post-remap full-level omega, and column increment applier |
+| Lat-lon column view, hydrostatic cube and lat-lon gridpoint | Shared option registry and column paths. U8 native omega applies on hybrid grids. |
+| Compiled and coupled pipelines, lat-band SPMD | Named dictionary in SegmentCarry and named tendency write-back |
+| AIMIP lat-lon | ERA5-to-SegmentCarry zeros the two fields. The training segment transports and updates them. |
+| SegmentCarry, NPZ and per-rank restart | V132 inventory checks. Missing selected fields zero-fill. A checkpoint carrying liquid fields into LWF-off configuration raises. |
+| ICON-NH column | Refused. The kernel supplies bottom fluxes and the host needs per-interface sedimentation fluxes. |
+| AIMIP spectral | Refused. The training and inference carry holds warm tracers only. |
+| RCEMIP nonhydrostatic cube | Retired adapter (V130). |
+
+**DETAIL DECISIONS.** Append the liquid fields to the public tuples and to
+packed slots 14 and 15. Existing slot numbers and older positional tuple
+constructors keep their meaning. The bridge uses the S7 per-mass float64
+kernel conversion and returns caller-dtype tendencies. Validate the new
+static booleans at the experiment and leaf entry points. The public AMIP
+and applicable run scripts expose both switches, and
+`config/amip/amip_icon_2mom_lwf.yaml` selects both in an analytical opt-in
+run. Restart tests use a pre-LWF ICON checkpoint to check zero-fill while
+retaining the S7 tracer fields.
+
+**KNOWN DIFFERENCES.** RV31 uses the whole graupel and hail flux for the
+frozen diagnostic, including any meltwater carried within those particles.
+The host water ledger books these particles through total graupel and hail
+mass. RL8 restores
+positive trace condensate and retains the existing cleanup of negative
+precipitating-species inputs. The LWF column audit books that cleanup
+before testing closure. Non-LWF tests retain the S7 entry-clip ledger.
+The existing S7 vertical-velocity approximations still apply.
+
+Independent positivity borrows, the SCM option borrow, the LES positivity
+stage, and the compiled/per-step moist floor can create a component larger
+than its parent. The host bounds the partition to [0, parent] after these
+operations, at fixed total water. The FV3-duo wrapper applies the subset
+bound after its negative-only write-back guard. That guard would discard
+the correction for an oversized nonnegative component. The plane/MPI
+global and named total-water rescalers apply the parent's factor to its
+liquid component, excluding that component from the scaling integral.
+The partition projection carries the RL6 convention of no heat source.
+
+**Evidence.** CPU JAX in fp64. Worktree base `aa19c9bea6` plus the local
+Task 3b changes. Logs and test scratch are under
+`/burg-archive/glab/users/pg2328/_icon_2mom-rem-a_build/build/task-3b`.
+
+- RV31 bridge tests for solvers 0 and 1, dispatch validation, and the
+  unit bridge returned `10 passed, 39 deselected` in `phase.log`.
+- Plane CRM carry control, `mutation.log`. Replacing the packed
+  `qgl` tendency by zero in this process caused
+  `assert np.any(dtr[..., liquid_slot] != 0.0)` to fail. The control
+  touched the packed host write-back and the unmutated column probe passed.
+- The requested ratchets and the AMIP/coupled/runner CLI sweep
+  returned `8607 passed, 4 skipped` in `ratchets-cli.log`. The later
+  focused controls returned `27 passed` in `controls.log`, including
+  both options' CLI dispatch, required inputs and per-rank carry restore.
+- The additional Boolean reachability probes passed. The omnibus
+  `test_every_resolver_read_reaches_the_leaf` failed at the pre-existing
+  prognostic CLUBB default-dycore host before reaching microphysics.
+  `base-clubb-validation.log` reproduces that rejection using
+  `git show HEAD:packages/coupler/legoesm/driver/config.py`. The dedicated
+  LWF and rain-shape probes use a legal ICON 2-moment host.
+- The SCM subsidence check, both new reachability probes and the
+  two-step AIMIP lat-lon column-water audit returned `4 passed` in
+  `confirm.log`. The plane single-rank rescale probe and its companion
+  serial/MPI fixer tests returned `25 passed` in `fixers.log`.
+- The plane, MPI RCEMIP single-rank and MPAS-NH column audits, pseudo-
+  incompressible transport, LES runs and refusals passed in `lanes.log`.
+  The plane restart test's initial invocation omitted the required
+  `has_snow_number` keyword. After supplying it, checkpoint round-trip,
+  pre-LWF zero-fill and LWF-off refusal passed in `final-lanes.log`, as
+  did the three plane runners, MPI RCEMIP and MPAS-NH short transport
+  cases and the nonnegative FV3 subset control.
+- `goldens.log` returned `7 passed` using the S7 bitwise default goldens.
+  The final CLI sweep returned `552 passed, 2 skipped` in `cli-done.log`.
+- `kernels-goldens.log` returned `411 passed` for the ICON 2-moment
+  unit-test family and the default goldens.
+- The SB81 column probe in `rl8-audit.log` measured a peak raw column
+  residual of `2.78930804e-06 kg/m2`. The separately computed negative
+  entry cleanup was `2.78930804e-06 kg/m2`, leaving
+  `7.15132810e-15 kg/m2`. The first audit omitted this known cleanup.
+- `fv3-certified.log` returned `2 passed` for the closed loop and
+  column view, including NPZ round-trip, pre-LWF zero-fill and refusal.
+  The initial forced-two-device CPU probe reached an XLA all-gather
+  rendezvous timeout during the audit. The replay used one CPU device
+  for FV3-duo and shard-local audit callbacks. `hydro-spmd.log`
+  returned `2 passed` on two CPU devices for the lat-band step and
+  scan paths.
+- `latlon-certified.log` returned `6 passed` across SB81 and AS83
+  columns and the per-step and compiled sigma/hybrid lanes.
+- `hydro-first.log` returned `9 passed` across MPAS PE, SCM, grid-view
+  spectral PE, cube/lat-lon gridpoint and per-rank restart. The two spectral
+  column cases initially issued a generic tracer mismatch on LWF-off
+  restart. Both passed after applying the shared V132 check
+  (`spectral-column-final.log`). The hybrid native-omega water audit passed in
+  `spectral-column-water.log`.
+- `mpi-collect.log` collected the two LWF checkpoint cases. Two-rank
+  execution requires a Slurm allocation that permits step launch.
+
+CPU replay from the worktree root:
+
+```bash
+out=/burg-archive/glab/users/pg2328/_icon_2mom-rem-a_build/build/task-3b
+py=/burg-archive/glab/users/jn2808/.conda/envs/legoesm/bin/python
+mkdir -p "$out/tmp"
+export TMPDIR="$out/tmp" PYTHONDONTWRITEBYTECODE=1 JAX_PLATFORMS=cpu JAX_ENABLE_X64=1
+export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
+export PYTHONPATH="$PWD/src:$(printf '%s:' "$PWD"/packages/*/)$PWD"
+set -o pipefail
+run() {
+    local log="$1"
+    shift
+    "$py" -m pytest -q -p no:cacheprovider --basetemp="$out/pytest-$log" "$@" \
+        2>&1 | tee "$out/$log.log"
+}
+micro=tests/atmosphere/microphysics/unit
+run kernels-goldens "$micro"/test_icon_2mom*.py "$micro/test_sb2m_default_unchanged.py"
+run ratchets-cli tests/test_dispatch_hardening.py tests/test_validate_strict_coverage.py \
+    tests/test_no_private_cross_imports.py tests/unit/test_params_reachability_audit.py \
+    tests/unit/test_param_bounds_agree.py tests/test_param_specs.py tests/test_physics_contracts.py \
+    tests/test_no_hardcoded_constants.py tests/test_no_inline_physics_coeffs.py \
+    tests/unit/test_run_amip_cli.py tests/unit/test_run_seifert_beheng_variant_cli.py
+run cli-done tests/unit/test_run_amip_cli.py tests/unit/test_run_seifert_beheng_variant_cli.py \
+    tests/unit/test_run_rcemip_plane_hard_sat_cli.py
+run lanes tests/unit/test_plane_radiation_microphysics.py tests/unit/test_mpas_nh_radiation_microphysics.py \
+    tests/unit/test_pseudo_incompressible_moist.py tests/unit/test_spectral_les_moist.py \
+    tests/unit/test_stratocumulus_les_case_selector.py tests/unit/test_era5_latlon_carry.py \
+    tests/unit/test_rce_checkpoint.py tests/unit/test_aimip_classical_inert_knobs.py \
+    tests/atmosphere/nonhydrostatic/unit/test_icon_nh_driver_lane.py \
+    -k '(True and (option_microphysics_column_water or option_microphysics_closes_les or les_option_dispatch or option_tracers_transport or aimip_latlon_option or option_checkpoint_roundtrip)) or aimip_spectral_rejects_option_tracers or refuses_bottom_only_sedimentation'
+hydro=tests/unit/test_icon_cloudice2mom_tracer.py
+run hydro-first "$hydro" -k 'True and (mpas_pe_seifert or scm_option or spectral_pe_option or gridpoint_option or per_rank_option)'
+run spectral-column-water "$hydro" -k 'True and spectral_hybrid_adapter'
+run spectral-column-final "$hydro" -k 'True and spectral_pe_option and columns'
+run fv3-certified "$hydro" -k 'True and test_remaining_option_lanes and (fv3-closed or fv3-column)'
+run latlon-certified "$hydro" -k 'True and test_remaining_option_lanes and (sb81-column or as83-column or per-step or compiled) and not spmd'
+XLA_FLAGS=--xla_force_host_platform_device_count=2 run hydro-spmd "$hydro" \
+    -k 'True and test_remaining_option_lanes and spmd'
+PYTHONPATH="$out:$PYTHONPATH" run mutation -p drop_lwf_carry \
+    'tests/unit/test_plane_radiation_microphysics.py::test_plane_option_microphysics_column_water[seifert_beheng-icon_2mom-True-False]'
+```
+
+The following two-rank command uses the same CPU environment and shared
+`TMPDIR`. Run inside an allocation with working Slurm step launch:
+
+```bash
+srun --mpi=pmix -n 2 -c 2 "$py" -m pytest -q -p no:cacheprovider \
+    tests/distributed/test_latlon_mpi_icon_2mom_checkpoint.py -k lwf
+```
+
+### Stream rem-a votes, stages 2-3a detail decisions (Claude / GLM / codex; votes job 11903545, GLM mcp)
+
+| id | decision | votes | outcome |
+|---|---|---|---|
+| RV22 | explicit-solver surface rate (interval mean) in both prec and flux_now slots | a/a/a | accept |
+| RV23 | selectors in nested SeifertBehengConfig, fn-entry raise; ExperimentConfig keeps only the S7 variant; turb_len 300 m excluded from param spec | a/a/a | accept |
+| RV24 | mu-Dm smoothing: lower-side cloud ramp over 0..q_crit, shape parameters blended before fall speeds | a/a/a | accept |
+| RV25 | RL4 `lwf_raw_icon` oracle-only hard arm (needs lprogmelt and zero widths), not in config | a/a/a | accept |
+| RV26 | RL5 corrected melting order: conversion first, shedding capped by remaining liquid | a/a/a | accept |
+| RV27 | RL6 ql projected into [0, q] after transport / before melting / after the source chain | a/a/a | accept |
+| RV28 | RL7 corrected implicit rate 0.5*(F_now+F_new) per species in both slots; LHN on the matching face mean | a/a/a | accept |
+| RV29 | RL8 trace condensate stored and restored in the corrected LWF arm | a/a/a | accept |
+| RV30 | RL9 LWF DATA coefficients binary32-rounded then widened; discarded D_star fit omitted | a/a/a | accept |
+| RV31 | LWF surface phase split in the lane bridge (stage 3b): ql face flux can exceed the q flux (separate speeds) | a/a/c | export the whole graupel/hail flux as frozen precipitation (meltwater rides on the particle); no liquid-phase share; kernel unchanged |

@@ -5100,7 +5100,9 @@ def registry_scheme_config(config):
     if leaf is None:
         return None
     if config.microphysics == "seifert_beheng":
-        leaf = leaf._replace(variant=config.seifert_beheng_variant)
+        leaf = leaf._replace(variant=config.seifert_beheng_variant,
+                             icon_2mom_lprogmelt=config.icon_2mom_lprogmelt,
+                             icon_2mom_luse_mu_Dm_rain=config.icon_2mom_luse_mu_Dm_rain)
     return thread_morrison_scalars(config, config.microphysics, leaf)
 
 
@@ -5394,6 +5396,8 @@ def _resolve_microphysics(config):
         micro_config, scheme,
         kessler_variant=getattr(config, "kessler_variant", "escomp"),
         seifert_beheng_variant=getattr(config, "seifert_beheng_variant", "gsam_m2005"),
+        icon_2mom_lprogmelt=config.icon_2mom_lprogmelt,
+        icon_2mom_luse_mu_Dm_rain=config.icon_2mom_luse_mu_Dm_rain,
         hard_sat_adjust_threshold=_hs_thr,
         hard_sat_max_heating_K=_hs_cap,
         homogeneous_ice_nucleation=_hom_nuc,

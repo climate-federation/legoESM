@@ -136,6 +136,11 @@ def parse_args():
     p.add_argument("--f32", action="store_true")
     p.add_argument("--seifert-beheng-variant", choices=("gsam_m2005", "icon_2mom"),
                    default="gsam_m2005")
+    p.add_argument("--icon-2mom-lprogmelt", action=argparse.BooleanOptionalAction,
+                   default=False, help="Carry prognostic liquid within ICON graupel and hail.")
+    p.add_argument("--icon-2mom-luse-mu-dm-rain", dest="icon_2mom_luse_mu_Dm_rain",
+                   action=argparse.BooleanOptionalAction, default=False,
+                   help="Use the ICON rain shape relation based on mean diameter.")
     p.add_argument("--kessler-variant", choices=("escomp", "icon"), default="escomp")
     p.add_argument("--microphysics", default="morrison",
                    help="any MicrophysicsConfig scheme (swappable; morrison "
@@ -748,6 +753,9 @@ def main():
         raise ValueError("--kessler-variant requires --microphysics kessler.")
     if args.seifert_beheng_variant != "gsam_m2005" and args.microphysics != "seifert_beheng":
         raise ValueError("--seifert-beheng-variant requires --microphysics seifert_beheng.")
+    if ((args.icon_2mom_lprogmelt or args.icon_2mom_luse_mu_Dm_rain)
+            and args.seifert_beheng_variant != "icon_2mom"):
+        raise ValueError("ICON 2-moment switches require --seifert-beheng-variant icon_2mom.")
     options = option_tracers(args)
     if args.lagrangian_sdm and (args.kessler_variant == "icon"
                                or args.microphysics == "icon_cloudice" or options):
@@ -781,7 +789,11 @@ def main():
         micro_cfg = MicrophysicsConfig(
             scheme=args.microphysics,
             kessler=KesslerConfig(variant=args.kessler_variant),
-            seifert_beheng=SeifertBehengConfig(variant=args.seifert_beheng_variant))
+            seifert_beheng=SeifertBehengConfig(
+                variant=args.seifert_beheng_variant,
+                icon_2mom_lprogmelt=args.icon_2mom_lprogmelt,
+                icon_2mom_luse_mu_Dm_rain=args.icon_2mom_luse_mu_Dm_rain,
+            ))
     dt0 = (select_dt(g.dx, max_wind_safe=args.max_wind, cfl_safe=args.cfl,
                      dt_cap=args.dt_max) if args.adaptive_dt
            else float(args.dt))

@@ -214,16 +214,17 @@ def test_spectral_les_refuses_cloudice2mom_without_latitude():
                                  _ref_for(16, 50.0), 50.0, 5.0)
 
 
-@pytest.mark.parametrize("scheme,variant", [
-    ("seifert_beheng", "icon_2mom"),
-    ("icon_cloudice2mom", "gsam_m2005"),
+@pytest.mark.parametrize("scheme,variant,lwf", [
+    ("seifert_beheng", "icon_2mom", False),
+    ("seifert_beheng", "icon_2mom", True),
+    ("icon_cloudice2mom", "gsam_m2005", False),
 ])
-def test_option_microphysics_closes_les_column_water(scheme, variant):
+def test_option_microphysics_closes_les_column_water(scheme, variant, lwf):
     from legoesm.atmosphere.physics.microphysics import _icon_2mom as icon
     from legoesm.atmosphere.forcing.scm.sam_case_scm import SAM_SCM_CASES
 
     cfg = MicrophysicsConfig(scheme=scheme,
-                             seifert_beheng=SeifertBehengConfig(variant=variant))
+                             seifert_beheng=SeifertBehengConfig(variant=variant, icon_2mom_lprogmelt=lwf))
     slots = option_tracer_slots(cfg)
     g = sl.make_grid(_grid().cfg, microphysics_config=cfg)
     st = _state(g)
@@ -244,9 +245,14 @@ def test_option_microphysics_closes_les_column_water(scheme, variant):
         tr = tr.at[..., 0, hail].set(1e-3).at[..., 1, hail].set(trace)
         tr = tr.at[..., 0, slots["N_h"]].set(1e5)
         water += (hail,)
-        entry_delta = (icon._entry_clip(icon.Switches(widths), jnp.asarray(trace))
+        if not lwf:
+            entry_delta = (icon._entry_clip(icon.Switches(widths), jnp.asarray(trace))
                        - trace) * mass[1]
-        assert entry_delta < 0
+            assert entry_delta < 0
+    if lwf:
+        tr = tr.at[..., 0, 5].set(1e-3).at[..., 0, slots["N_g"]].set(1e5)
+        tr = tr.at[..., 0, slots["qgl"]].set(2.5e-4)
+        tr = tr.at[..., 0, slots["qhl"]].set(5e-4)
     w_raw = jnp.sum(sum(tr[..., k] for k in water) * mass, axis=-1)
     dtheta, dtr, precip = jax.jit(micro)(st.theta, tr, w_half=st.w)
     w_post = jnp.sum(sum((tr + dt * dtr)[..., k] for k in water) * mass, axis=-1)
@@ -256,11 +262,18 @@ def test_option_microphysics_closes_les_column_water(scheme, variant):
     w_entry = w_raw + entry_delta
     assert jnp.all(jnp.abs(w_post - w_raw + dt * precip - entry_delta)
                    <= 1e-12 * w_entry)
-    if variant == "icon_2mom":
+    if variant == "icon_2mom" and not lwf:
         # Both the entry ledger and the hail tendency must matter to the check.
         assert jnp.all(jnp.abs(w_post - w_raw + dt * precip) > 1e-12 * w_entry)
         hail_change = dt * jnp.sum(dtr[..., hail] * mass, axis=-1)
         assert jnp.all(jnp.abs(hail_change) > 1e-12 * w_entry)
+    if lwf:
+        updated = tr + dt * dtr
+        for liquid, parent in (("qgl", 5), ("qhl", slots["q_h"])):
+            values = updated[..., slots[liquid]]
+            assert jnp.any(dtr[..., slots[liquid]] != 0.0)
+            assert jnp.all((values >= 0) & (values <= updated[..., parent] + 1e-18))
+
 
 
 def test_les_hail_loading_and_option_number_borrow():

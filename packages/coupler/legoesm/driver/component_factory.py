@@ -505,7 +505,8 @@ def _refuse_fv3_duo_non_default(config: ExperimentConfig) -> None:
         (path, val)
         for path, val in _flatten_config_fields(config)
         if path not in _FV3_DUO_ALLOWED_NONDEFAULT
-        and not (path == "seifert_beheng_variant" and option_tracers(config))
+        and not (path in ("seifert_beheng_variant", "icon_2mom_lprogmelt", "icon_2mom_luse_mu_Dm_rain")
+                 and option_tracers(config))
         and not (val == defaults[path])
         and not (path in _FV3_DUO_AUTO_RESOLVED
                  and val == _FV3_DUO_AUTO_RESOLVED[path](config))

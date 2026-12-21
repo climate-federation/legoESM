@@ -45,6 +45,7 @@ from jax import lax
 
 from legoesm import constants
 from legoesm.core.conservation import (
+    bound_packed_particle_liquid,
     conservative_positive_clip_global,
     is_borrow_eligible_tracer,
     pay_condensate_deficit_from_vapour,
@@ -164,6 +165,7 @@ def conserving_positive(tracers, rho_c, dz, n_water=6, *, theta, exner,
         elif is_borrow_eligible_tracer(name):
             number, _ = conservative_positive_clip_global(tracers[..., slot], w)
             fixed = fixed.at[..., slot].set(number)
+    fixed = bound_packed_particle_liquid(fixed, options)
     out = eqx.error_if(
         (fixed, created, theta_fixed),
         infeasible, "LES positivity: insufficient same-column vapour to pay "

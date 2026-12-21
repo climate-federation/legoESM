@@ -85,6 +85,7 @@ from legoesm.atmosphere.idealized.rcemip_initial_conditions import (
     make_wing2018_qv_ref_fn, make_wing2018_theta_ref_fn,
 )
 from legoesm.atmosphere.physics.microphysics.config import (
+    apply_microphysics_experiment_flags,
     KesslerConfig, MicrophysicsConfig, SeifertBehengConfig,
 )
 from legoesm.atmosphere.physics.microphysics.integration import (
@@ -96,7 +97,7 @@ from legoesm.atmosphere.physics.radiation.integration import (
 )
 from legoesm.core.state import PlaneNonHydrostaticTendencies
 from legoesm.core.conservation import WATER_MASS_SPECIES, apply_packed_option_positivity
-from legoesm.core.tracers import option_tracer_slots
+from legoesm.core.tracers import PARTICLE_LIQUID_PARENTS, option_tracer_slots
 from legoesm.grids.plane import create_plane_grid
 from legoesm.grids.vertical import (
     create_height_coordinate, create_stretched_height_coordinate,
@@ -148,6 +149,11 @@ def parse_args():
     p.add_argument("--kessler-variant", choices=("escomp", "icon"), default="escomp")
     p.add_argument("--seifert-beheng-variant", choices=("gsam_m2005", "icon_2mom"),
                    default="gsam_m2005")
+    p.add_argument("--icon-2mom-lprogmelt", action=argparse.BooleanOptionalAction,
+                   default=False, help="Carry prognostic liquid within ICON graupel and hail.")
+    p.add_argument("--icon-2mom-luse-mu-dm-rain", dest="icon_2mom_luse_mu_Dm_rain",
+                   action=argparse.BooleanOptionalAction, default=False,
+                   help="Use the ICON rain shape relation based on mean diameter.")
     p.add_argument("--nx", type=int, default=132)
     p.add_argument("--ny", type=int, default=132)
     p.add_argument("--nlev", type=int, default=30)
@@ -646,8 +652,12 @@ def microphysics_config_for_args(args):
     sb_variant = getattr(args, "seifert_beheng_variant", "gsam_m2005")
     if sb_variant != "gsam_m2005" and scheme != "seifert_beheng":
         raise ValueError("--seifert-beheng-variant requires --microphysics seifert_beheng.")
+    sb = apply_microphysics_experiment_flags(
+        SeifertBehengConfig(), scheme, seifert_beheng_variant=sb_variant,
+        icon_2mom_lprogmelt=getattr(args, "icon_2mom_lprogmelt", False),
+        icon_2mom_luse_mu_Dm_rain=getattr(args, "icon_2mom_luse_mu_Dm_rain", False))
     return MicrophysicsConfig(scheme=scheme, kessler=KesslerConfig(variant=variant),
-                              seifert_beheng=SeifertBehengConfig(variant=sb_variant))
+                              seifert_beheng=sb)
 
 
 def borrow_option_tracers(state, hc, option_slots, *, sum_fn=None):
@@ -1202,6 +1212,8 @@ def main():
         )
 
     water_slots = water_mass_slots(state.tracers.data.shape[-1], option_slots)
+    liquid_subset_slots = tuple(option_slots[name] for name, _ in PARTICLE_LIQUID_PARENTS
+                                if name in option_slots)
     filter_slots = (0, 1, 2) if args.microphysics == "kessler" else None
     distributed = args.use_dd and n_ranks > 1
     sum_fn = (lambda x: global_sum_mpi(jnp.sum(x), comm=comm)) if distributed else None
@@ -1379,6 +1391,7 @@ def main():
                 state = fix_moist_mass_plane_mpi(
                     state, hc, grid, layout, owned_mask,
                     target_total_water=target_water, water_slot_indices=water_slots,
+                    liquid_subset_slots=liquid_subset_slots,
                 )
         else:
             # ----------------------------------------------------- #
@@ -1408,6 +1421,7 @@ def main():
             if not args.no_mass_fixer:
                 state = fix_moist_mass_plane(
                     state, hc, grid, target_total_water=target_water, water_slot_indices=water_slots,
+                    liquid_subset_slots=liquid_subset_slots,
                 )
         t_sim = step * args.dt
         wall_elapsed = time.time() - wall_start

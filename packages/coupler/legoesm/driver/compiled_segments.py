@@ -46,7 +46,7 @@ import jax.numpy as jnp
 from legoesm import constants
 from legoesm.core.conservation import (
     WATER_MASS_SPECIES,
-    conservative_positive_clip, energy_consistent_moisture_floor,
+    bound_particle_liquid, conservative_positive_clip, energy_consistent_moisture_floor,
     shift_ps_keep_tracer_mass,
 )
 from legoesm.core.field import Field
@@ -1542,7 +1542,7 @@ def replace_moist_with_mass(raw, floored, p_s, dsigma, *, water_names):
     """Shift pressure by the water change and reweight every replacement.
     A round trip through tendencies can turn an exact zero negative."""
     layers = _layers(dsigma)
-    tr = {k: v for k, v in floored.items() if v is not None}
+    tr = bound_particle_liquid({k: v for k, v in floored.items() if v is not None})
     delta = sum(tr[k] - raw[k] for k in water_names if k in tr)
     correction = jnp.sum(layers.layer_thickness_dp(p_s) * delta, axis=-1)
     p_s, tr = shift_ps_keep_tracer_mass(p_s, tr, layers, correction)

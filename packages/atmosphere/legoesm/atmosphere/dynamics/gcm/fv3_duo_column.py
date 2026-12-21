@@ -631,7 +631,7 @@ class FV3DuoColumnModel:
         arithmetic otherwise, but the global rescale is 1 ulp off under
         jit, and the certified bitwise identities with the closed lane
         (rung 1) must hold on non-negative fields."""
-        from legoesm.core.conservation import apply_water_positivity
+        from legoesm.core.conservation import apply_water_positivity, bound_particle_liquid
         ci = slice(self.ng, self.ng + self.n)
         # the global residual redistribution and its any() gate reduce
         # over every cell: pinned REPLICATED so every device reduces the
@@ -648,8 +648,10 @@ class FV3DuoColumnModel:
         fixed, _ = apply_water_positivity(
             tr_w, None, dp_w, conservative=self.conservative_tracer_clamp,
             energy_consistent=False, area=area_w)
-        return [q[i].at[:, ci, ci, :].set(jnp.where(
-                    jnp.any(tr_w[nm] < 0.0), fixed[nm], tr_w[nm]))
+        corrected = bound_particle_liquid({
+            nm: jnp.where(jnp.any(tr_w[nm] < 0.0), fixed[nm], tr_w[nm])
+            for nm in self.tracer_names})
+        return [q[i].at[:, ci, ci, :].set(corrected[nm])
                 for i, nm in enumerate(self.tracer_names)]
 
     def _fix_energy(self, faces, cols, bundle_pre):

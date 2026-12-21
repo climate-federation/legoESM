@@ -83,7 +83,7 @@ _GSAM_FIELDS = ("Nc_0", "gsam_satadj_excess_sharpness", "gsam_satadj_qc_floor_sh
                 "sb2001_accretion_qr_ramp_top", "sb2001_accretion_qc_ramp_top")
 _ICON_FIELDS = ("variant", "icon_2mom", "icon_2mom_auto_typ", "icon_2mom_nuc_c_typ",
                 "icon_2mom_nuc_typ", "icon_2mom_i2mom_solver", "icon_2mom_lturb_enhc",
-                "icon_2mom_turb_len")
+                "icon_2mom_turb_len", "icon_2mom_lprogmelt", "icon_2mom_luse_mu_Dm_rain")
 
 __physics_contract__ = {
     "summary": (
@@ -215,6 +215,8 @@ def _icon_2mom_call(T, q_v, hydrometeors, p_full, rho, dz, dt, config,
             ("q_h", hydrometeors.q_h), ("N_h", hydrometeors.N_h),
         ) if value is None
     ]
+    if config.icon_2mom_lprogmelt:
+        missing.extend(key for key in ("qgl", "qhl") if getattr(hydrometeors, key) is None)
     if missing:
         raise ValueError(f"seifert_beheng variant 'icon_2mom' requires {', '.join(missing)}.")
 
@@ -232,6 +234,9 @@ def _icon_2mom_call(T, q_v, hydrometeors, p_full, rho, dz, dt, config,
         ).items()
     }
     rho = state["rho"]
+    if config.icon_2mom_lprogmelt:
+        for key in ("qgl", "qhl"):
+            state[key] = jnp.asarray(getattr(hydrometeors, key), dtype=jnp.float64)
     state["qnc"] = state["qnc"] / rho
     state["qnr"] = state["qnr"] / rho
     dt = jnp.asarray(dt, dtype=jnp.float64)
@@ -240,7 +245,9 @@ def _icon_2mom_call(T, q_v, hydrometeors, p_full, rho, dz, dt, config,
                         auto_typ=config.icon_2mom_auto_typ, nuc_c_typ=config.icon_2mom_nuc_c_typ,
                         nuc_typ=config.icon_2mom_nuc_typ, i2mom_solver=config.icon_2mom_i2mom_solver,
                         lturb_enhc=config.icon_2mom_lturb_enhc, tke=tke,
-                        turb_len=config.icon_2mom_turb_len)
+                        turb_len=config.icon_2mom_turb_len,
+                        lprogmelt=config.icon_2mom_lprogmelt,
+                        luse_mu_Dm_rain=config.icon_2mom_luse_mu_Dm_rain)
 
     def rate(key):
         return (updated[key] - state[key]) / dt
@@ -274,6 +281,8 @@ def _icon_2mom_call(T, q_v, hydrometeors, p_full, rho, dz, dt, config,
         prec_s=updated["prec_s"].astype(dtype),
         prec_g=updated["prec_g"].astype(dtype),
         prec_h=updated["prec_h"].astype(dtype),
+        dqgl_dt=rate("qgl").astype(dtype) if "qgl" in state else None,
+        dqhl_dt=rate("qhl").astype(dtype) if "qhl" in state else None,
     )
 
 
@@ -302,12 +311,15 @@ def seifert_beheng_microphysics(
     The ICON variant requires x64, ``w_half`` (m/s up) and ``z_half`` (m)
     shaped (ncol, nlev+1), and per-mass ``n_inact`` plus the optional
     hydrometeor fields. With ``icon_2mom_lturb_enhc`` enabled, pass float64
-    half-level ``tke`` in m²/s². ``p_half`` is unused by either variant.
+    half-level ``tke`` in m²/s². With ``icon_2mom_lprogmelt`` enabled, pass
+    ``qgl`` and ``qhl`` as liquid subsets of total graupel and hail.
+    ``p_half`` is unused by either variant.
 
     KNOWN DIFFERENCE (V123): surface precipitation uses the time-centred
     per-species flux ``0.5 * (F_now + F_new)`` so the host water budget
     closes. Explicit sedimentation returns the interval-mean rate in both
-    slots. Hail contributes to frozen precipitation alongside graupel.
+    slots. With prognostic melting, the whole graupel and hail flux is
+    reported as frozen precipitation (RV31); rain supplies the liquid flux.
     The ``prec_r``, ``prec_i``, ``prec_s``, ``prec_g`` and ``prec_h``
     diagnostics retain ICON's new-time fluxes.
 
@@ -318,6 +330,9 @@ def seifert_beheng_microphysics(
     """
     if config.variant not in ("gsam_m2005", "icon_2mom"):
         raise ValueError(f"Unknown Seifert-Beheng variant: {config.variant!r}")
+    for field in ("icon_2mom_lprogmelt", "icon_2mom_luse_mu_Dm_rain"):
+        if not isinstance(getattr(config, field), bool):
+            raise ValueError(f"{field} must be a static boolean")
     if config.variant == "icon_2mom":
         return _icon_2mom_call(T, q_v, hydrometeors, p_full, rho, dz, dt, config,
                                w_half=w_half, z_half=z_half, n_inact=n_inact, tke=tke)

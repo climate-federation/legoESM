@@ -25,7 +25,7 @@ def _tiny(x=None):
 # causing 0*Inf=NaN in the backward pass when jnp.maximum clamps KE_target to 0.
 _EPS_ENERGY = 1e-20
 
-from legoesm.core.tracers import N_INACT_TRACER
+from legoesm.core.tracers import N_INACT_TRACER, PARTICLE_LIQUID_PARENTS
 from legoesm import constants
 from legoesm.core.operators import global_integral, is_distributed
 from legoesm.core.operators_voronoi import kinetic_energy_cell, kinetic_energy_cell_3d
@@ -102,12 +102,41 @@ def energy_consistent_moisture_floor(q_v_raw, T, weight):
 BORROW_ELIGIBLE_TRACERS = frozenset(
     {"q_v", "q_c", "q_r", "q_i", "q_s", "q_g", "q_h",
      "N_c", "N_r", "N_i", "N_s", "N_g", "N_h",
-     "o3_ifs", N_INACT_TRACER})
+     "o3_ifs", N_INACT_TRACER} | {liquid for liquid, _ in PARTICLE_LIQUID_PARENTS})
 
 
 def is_borrow_eligible_tracer(name: str) -> bool:
     """True for a per-mass tracer, tolerating a ``trc_`` prefix."""
     return str(name).removeprefix("trc_") in BORROW_ELIGIBLE_TRACERS
+
+
+def bound_particle_liquid(tracers):
+    """Project liquid subsets onto [0, parent mass] after independent updates.
+
+    Only the partition within each particle changes. The parent masses,
+    which already include the liquid, are unchanged.
+    """
+    out = tracers
+    for liquid, parent in PARTICLE_LIQUID_PARENTS:
+        ql, q = tracers.get(liquid), tracers.get(parent)
+        if ql is None or q is None:
+            continue
+        bounded = jnp.clip(
+            ql.data if hasattr(ql, "replace") else ql, 0.0,
+            jnp.maximum(q.data if hasattr(q, "replace") else q, 0.0))
+        out = {**out, liquid: ql.replace(data=bounded) if hasattr(ql, "replace") else bounded}
+    return out
+
+
+def bound_packed_particle_liquid(tracers, slots):
+    """Apply the subset bounds in the standard packed moisture layout."""
+    for liquid, parent in PARTICLE_LIQUID_PARENTS:
+        if liquid in slots:
+            q = tracers[..., 5 if parent == "q_g" else slots[parent]]
+            slot = slots[liquid]
+            tracers = tracers.at[..., slot].set(
+                jnp.clip(tracers[..., slot], 0.0, jnp.maximum(q, 0.0)))
+    return tracers
 
 
 #: Per-species latent-heat coefficient in the frozen moist static energy
@@ -169,7 +198,7 @@ def energy_consistent_water_floor(tracers, T, *, condensate=None):
         out[name] = f.replace(data=floored) if hasattr(f, "replace") else floored
     T_out = (T.replace(data=T_data + dT) if hasattr(T, "replace")
              else T_data + dT)
-    return out, T_out
+    return bound_particle_liquid(out), T_out
 
 
 CONDENSATE_TRACERS = ("q_c", "q_r", "q_i", "q_s", "q_g", "q_h")
@@ -309,7 +338,7 @@ def apply_water_positivity(tracers, T, dp, *, conservative, energy_consistent,
                 clipped = jnp.maximum(data, 0.0)
             out[name] = (f.replace(data=clipped) if hasattr(f, "replace")
                          else clipped)
-        return out, T
+        return bound_particle_liquid(out), T
     if energy_consistent:
         return energy_consistent_water_floor(tracers, T, condensate=condensate)
     out = {
@@ -318,12 +347,15 @@ def apply_water_positivity(tracers, T, dp, *, conservative, energy_consistent,
                else jnp.maximum(f, 0.0))
         for name, f in tracers.items()
     }
-    return out, T
+    return bound_particle_liquid(out), T
 
 
 def apply_packed_option_positivity(tracers, slots, layer_mass, *, area=None,
                                    sum_fn=None):
-    """Apply the shared per-mass borrow to the selected packed option tracers."""
+    """Borrow for packed option tracers and any parents they depend on."""
+    if "qgl" in slots:
+        # Graupel occupies slot 5 in the shared packed layout.
+        slots = {**slots, "q_g": 5}
     fixed, _ = apply_water_positivity(
         {name: tracers[..., slot] for name, slot in slots.items()},
         None, layer_mass, conservative=True, energy_consistent=False, area=area,
@@ -1664,7 +1696,8 @@ def fix_total_water(
     Parameters
     ----------
     tracers : dict[str, jax.Array]
-        Tracer dict; only entries whose keys are in *water_names* are scaled.
+        Tracer dict. Each tracer in *water_names* and its liquid subset,
+        when present, are scaled together.
     target_total_water : jax.Array
         Target global total water integral [kg].
     p_s : jax.Array
@@ -1688,7 +1721,10 @@ def fix_total_water(
     for name in water_names:
         if name in result:
             result[name] = result[name] * scale
-    return result
+    for liquid, parent in PARTICLE_LIQUID_PARENTS:
+        if liquid in result and parent in tracers and parent in water_names:
+            result[liquid] = tracers[liquid] * scale
+    return bound_particle_liquid(result)
 
 
 def fix_mass_hydrostatic_target(

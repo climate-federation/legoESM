@@ -119,19 +119,20 @@ def test_plane_icon_stage5(plane_setup, scheme, slots):
 
 
 @pytest.mark.parametrize("case", ["rcemip", "gate", "lba"])
-@pytest.mark.parametrize("scheme,variant", [
-    ("seifert_beheng", "gsam_m2005"),
-    ("seifert_beheng", "icon_2mom"),
-    ("icon_cloudice2mom", "gsam_m2005"),
+@pytest.mark.parametrize("scheme,variant,lwf", [
+    ("seifert_beheng", "gsam_m2005", False),
+    ("seifert_beheng", "icon_2mom", False),
+    ("seifert_beheng", "icon_2mom", True),
+    ("icon_cloudice2mom", "gsam_m2005", False),
 ])
-def test_plane_option_tracers_from_public_case_configs(case, scheme, variant, monkeypatch, tmp_path):
+def test_plane_option_tracers_from_public_case_configs(case, scheme, variant, lwf, monkeypatch, tmp_path):
     import sys
     from pathlib import Path
     from legoesm.atmosphere.forcing.sam_case_forcing import resolve_sam_case_dir
     from scripts.run import run_gate_plane, run_lba_plane, run_rcemip_plane
 
     config = MicrophysicsConfig(scheme=scheme,
-                                seifert_beheng=SeifertBehengConfig(variant=variant))
+                                seifert_beheng=SeifertBehengConfig(variant=variant, icon_2mom_lprogmelt=lwf))
     slots = option_tracer_slots(config)
     expected_count = max(slots.values()) + 1 if slots else (9 if case == "rcemip" else 10)
     step = PlaneCompressibleEulerModel.step
@@ -140,10 +141,21 @@ def test_plane_option_tracers_from_public_case_configs(case, scheme, variant, mo
     def record(model, state, dt, physics_fn=None):
         assert state.tracers.data.shape[-1] == expected_count
         assert getattr(physics_fn, "option_tracer_slots", {}) == slots
+        if lwf and not calls:
+            q = state.tracers.data
+            q = q.at[..., -1, 5].set(1e-3).at[..., -1, slots["N_g"]].set(1e5)
+            q = q.at[..., -1, slots["q_h"]].set(1e-3).at[..., -1, slots["N_h"]].set(1e5)
+            q = q.at[..., -1, slots["qgl"]].set(2.5e-4)
+            q = q.at[..., -1, slots["qhl"]].set(5e-4)
+            state = state._replace(tracers=state.tracers.replace(data=q))
         out = step(model, state, dt, physics_fn)
         assert all(np.isfinite(x).all() for x in jax.tree.leaves(out))
         for slot in slots.values():
             assert np.all(np.asarray(out.tracers.data[..., slot]) >= 0)
+        if lwf:
+            for liquid, parent in (("qgl", 5), ("qhl", slots["q_h"])):
+                assert jnp.any(out.tracers.data[..., slots[liquid]] > 0.0)
+                assert jnp.all(out.tracers.data[..., slots[liquid]] <= out.tracers.data[..., parent])
         calls.append(dt)
         return out
 
@@ -152,7 +164,8 @@ def test_plane_option_tracers_from_public_case_configs(case, scheme, variant, mo
         monkeypatch.setattr(sys, "argv", ["run_rcemip_plane", "--nx", "4", "--ny", "4",
             "--nlev", "10", "--dx", "4000", "--dt", "1", "--steps", "2",
             "--semi-implicit", "--radiation", "none", "--precision", "float64", "--output", str(tmp_path),
-            "--microphysics", scheme, "--seifert-beheng-variant", variant])
+            "--microphysics", scheme, "--seifert-beheng-variant", variant,
+            *(["--icon-2mom-lprogmelt"] if lwf else [])])
         run_rcemip_plane.main()
     else:
         deck = Path(resolve_sam_case_dir("GATE_IDEAL" if case == "gate" else "LBA"))
@@ -160,7 +173,7 @@ def test_plane_option_tracers_from_public_case_configs(case, scheme, variant, mo
             pytest.skip(f"Missing SAM deck {deck}")
         runner = run_gate_plane.run_gate_ideal if case == "gate" else run_lba_plane.run_lba
         runner(deck, nx=4, ny=4, nlev=64, H=18000.0, dx=1000.0, dt=2.0, steps=2,
-               microphysics=scheme, seifert_beheng_variant=variant, verbose=False,
+               microphysics=scheme, seifert_beheng_variant=variant, icon_2mom_lprogmelt=lwf, verbose=False,
                radiation="gray" if case == "gate" else "none")
     assert len(calls) == 2
 
@@ -180,18 +193,20 @@ def test_centered_plane_transport_borrows_nuclei(plane_setup):
     assert jnp.all(out.tracers.data[..., slot] >= 0)
 
 
-@pytest.mark.parametrize("scheme,variant", [
-    ("seifert_beheng", "icon_2mom"),
-    ("icon_cloudice2mom", "gsam_m2005"),
-])
 @pytest.mark.parametrize("mpi_runner", [False, True])
-def test_plane_option_microphysics_column_water(plane_setup, scheme, variant, monkeypatch,
-                                                mpi_runner):
+@pytest.mark.parametrize("scheme,variant,lwf", [
+    ("seifert_beheng", "icon_2mom", False),
+    ("seifert_beheng", "icon_2mom", True),
+    ("icon_cloudice2mom", "gsam_m2005", False),
+])
+def test_plane_option_microphysics_column_water(plane_setup, scheme, variant, lwf, monkeypatch,
+                                               mpi_runner):
     from legoesm.atmosphere.physics.microphysics import _icon_2mom as icon
     from legoesm.atmosphere.physics.microphysics import integration
 
     cfg = MicrophysicsConfig(scheme=scheme,
-                             seifert_beheng=SeifertBehengConfig(variant=variant))
+                             seifert_beheng=SeifertBehengConfig(
+                                 variant=variant, icon_2mom_lprogmelt=lwf))
     slots = option_tracer_slots(cfg)
     state = plane_setup["state"]
     grid, hc, tm = (plane_setup[k] for k in ("grid", "hc", "tm"))
@@ -206,6 +221,10 @@ def test_plane_option_microphysics_column_water(plane_setup, scheme, variant, mo
         q = q.at[..., -1, slots["q_h"]].set(1e-3)
         q = q.at[..., -2, slots["q_h"]].set(widths["presence_width"] / 3)
         q = q.at[..., -1, slots["N_h"]].set(1e5)
+    if lwf:
+        q = q.at[..., -1, 5].set(1e-3).at[..., -1, slots["N_g"]].set(1e5)
+        q = q.at[..., -1, slots["qgl"]].set(2.5e-4)
+        q = q.at[..., -1, slots["qhl"]].set(5e-4)
     state = state._replace(tracers=state.tracers.replace(data=q),
                            w=state.w.replace(data=state.w.data.at[..., 1:-1].set(0.01)))
     name, kernel, kernel_cfg = integration.get_microphysics_fn(cfg)
@@ -231,6 +250,7 @@ def test_plane_option_microphysics_column_water(plane_setup, scheme, variant, mo
         from scripts.run import run_rce_mpi_long as runner
 
         args = SimpleNamespace(microphysics=scheme, seifert_beheng_variant=variant,
+                               icon_2mom_lprogmelt=lwf,
                                dt=dt, n_physics_substeps=1)
         bridge = runner.build_fast_physics_fn(args, grid, hc, tm)
         surface = runner._surface_flux_physics_fn(grid, hc, tm)
@@ -245,21 +265,30 @@ def test_plane_option_microphysics_column_water(plane_setup, scheme, variant, mo
     shape = mass.shape
     before = jnp.sum(sum(q[..., k] for k in water).reshape(shape) * mass, axis=-1)
     entry_delta = jnp.zeros_like(before)
-    if "q_h" in slots:
+    if "q_h" in slots and not lwf:
         clip = lambda q_pos: icon._entry_clip(icon.Switches(widths), q_pos)
         entry_delta = jnp.sum(sum(clip(q[..., k]) - q[..., k]
                                   for k in water[2:]).reshape(shape) * mass, axis=-1)
         assert np.all(np.abs(entry_delta) > 1e-12 * before)
     change = dt * jnp.sum(sum(dtr[..., k] for k in water).reshape(shape) * mass, axis=-1)
     assert np.all(np.abs(change + dt * precip - entry_delta) <= 1e-12 * (before + entry_delta))
+    if lwf:
+        updated = q + dt * dtr
+        assert np.isfinite(updated).all()
+        for liquid, parent in (("qgl", 5), ("qhl", slots["q_h"])):
+            liquid_slot = slots[liquid]
+            assert np.any(dtr[..., liquid_slot] != 0.0)
+            np.testing.assert_array_less(-1e-18, updated[..., liquid_slot])
+            np.testing.assert_array_less(updated[..., liquid_slot] - updated[..., parent], 1e-18)
 
 
-@pytest.mark.parametrize("scheme,variant,nslots", [
-    ("seifert_beheng", "gsam_m2005", 9),
-    ("seifert_beheng", "icon_2mom", 14),
-    ("icon_cloudice2mom", "gsam_m2005", 10),
+@pytest.mark.parametrize("scheme,variant,nslots,lwf", [
+    ("seifert_beheng", "gsam_m2005", 9, False),
+    ("seifert_beheng", "icon_2mom", 14, False),
+    ("seifert_beheng", "icon_2mom", 16, True),
+    ("icon_cloudice2mom", "gsam_m2005", 10, False),
 ])
-def test_mpi_rcemip_public_option_dispatch(plane_setup, scheme, variant, nslots, monkeypatch):
+def test_mpi_rcemip_public_option_dispatch(plane_setup, scheme, variant, nslots, lwf, monkeypatch):
     pytest.importorskip("mpi4py.MPI")
     from scripts.run import run_rce_mpi_long as runner
 
@@ -267,6 +296,7 @@ def test_mpi_rcemip_public_option_dispatch(plane_setup, scheme, variant, nslots,
     monkeypatch.setattr("sys.argv", [
         "run_rce_mpi_long.py", "--microphysics", scheme,
         "--seifert-beheng-variant", variant, "--nlev", str(grid.nlev), "--dt", "1",
+        *(["--icon-2mom-lprogmelt"] if lwf else []),
     ])
     args = runner.parse_args()
     hc, state = runner.build_height_coord_and_state(args, grid)
@@ -277,6 +307,13 @@ def test_mpi_rcemip_public_option_dispatch(plane_setup, scheme, variant, nslots,
     fast = runner.build_fast_physics_fn(args, grid, hc, tm)
     model = PlaneCompressibleEulerModel(grid, hc, tm, CompressibleEulerConfig(
         hail_slot=options.get("q_h")))
+    if lwf:
+        q = state.tracers.data
+        q = q.at[..., -1, 5].set(1e-3).at[..., -1, options["N_g"]].set(1e5)
+        q = q.at[..., -1, options["q_h"]].set(1e-3).at[..., -1, options["N_h"]].set(1e5)
+        q = q.at[..., -1, options["qgl"]].set(2.5e-4)
+        q = q.at[..., -1, options["qhl"]].set(5e-4)
+        state = state._replace(tracers=state.tracers.replace(data=q))
     for _ in range(2):
         state = runner.borrow_option_tracers(model.step(state, args.dt), hc, options)
         tendency = fast(state, grid, hc, tm)
@@ -286,6 +323,23 @@ def test_mpi_rcemip_public_option_dispatch(plane_setup, scheme, variant, nslots,
         assert all(np.isfinite(leaf).all() for leaf in jax.tree.leaves(state))
         for slot in options.values():
             assert jnp.all(state.tracers.data[..., slot] >= 0)
+    if lwf:
+        water = runner.water_mass_slots(nslots, options)
+        before = runner.compute_total_water_mass_plane(
+            state, hc, grid, water_slot_indices=water)
+        scaled = runner.fix_moist_mass_plane(
+            state, hc, grid, target_total_water=0.75 * before, water_slot_indices=water,
+            liquid_subset_slots=(options["qgl"], options["qhl"]))
+        after = runner.compute_total_water_mass_plane(
+            scaled, hc, grid, water_slot_indices=water)
+        np.testing.assert_allclose(after, 0.75 * before, rtol=1e-12, atol=0.0)
+        for liquid, parent in (("qgl", 5), ("qhl", options["q_h"])):
+            slot = options[liquid]
+            assert jnp.any(state.tracers.data[..., slot] > 0.0)
+            np.testing.assert_allclose(scaled.tracers.data[..., slot],
+                                       0.75 * state.tracers.data[..., slot], rtol=1e-12, atol=0.0)
+            assert jnp.all(scaled.tracers.data[..., slot] <= scaled.tracers.data[..., parent])
+
 
 
 def test_mpi_rcemip_option_borrow_uses_global_sum(plane_setup):

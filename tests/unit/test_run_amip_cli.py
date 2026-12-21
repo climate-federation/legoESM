@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+from pathlib import Path
 import sys
 
 import pytest
@@ -52,13 +53,28 @@ def test_seifert_beheng_variant_round_trip():
 
     parser = build_arg_parser()
     argv = ["--dataset", "analytical", "--microphysics", "seifert_beheng"]
-    for options, variant in (([], "gsam_m2005"),
-                             (["--seifert-beheng-variant", "icon_2mom"], "icon_2mom")):
+    from legoesm.driver.run_config_yaml import load_yaml_config
+
+    for options, variant, enabled in (
+        ([], "gsam_m2005", False),
+        (["--seifert-beheng-variant", "icon_2mom"], "icon_2mom", False),
+        (["--seifert-beheng-variant", "icon_2mom", "--icon-2mom-lprogmelt",
+          "--icon-2mom-luse-mu-dm-rain"], "icon_2mom", True),
+    ):
         cfg = build_config_from_args(_postprocess_args(parser.parse_args(argv + options), parser))
         assert cfg.seifert_beheng_variant == variant
         cfg.validate_strict()
-        assert _spectral_micro_config(cfg).seifert_beheng.variant == variant
-        assert _resolve_microphysics(cfg)[1].variant == variant
+        for leaf in (_spectral_micro_config(cfg).seifert_beheng, _resolve_microphysics(cfg)[1]):
+            assert leaf.variant == variant
+            assert leaf.icon_2mom_lprogmelt is enabled
+            assert leaf.icon_2mom_luse_mu_Dm_rain is enabled
+
+    deck = Path(__file__).resolve().parents[2] / "config/amip/amip_icon_2mom_lwf.yaml"
+    parser.set_defaults(**load_yaml_config(deck, parser))
+    args = parser.parse_args(["--config", str(deck)])
+    cfg = build_config_from_args(_postprocess_args(args, parser))
+    cfg.validate_strict()
+    assert cfg.icon_2mom_lprogmelt and cfg.icon_2mom_luse_mu_Dm_rain
 
 
 @pytest.mark.parametrize("scheme", ("kessler", "none"))
