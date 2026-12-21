@@ -100,13 +100,16 @@ jobs:
       - name: Verify all tests collect
         run: python -m pytest --collect-only tests/ 2>&1
 
-  unit-tests:
-    name: Unit Tests
+  unit-test-shards:
+    name: Unit Tests shard ${{ matrix.shard }}
     runs-on: ubuntu-latest
     needs: [install-smoke, test-collect]
     strategy:
+      fail-fast: false
       matrix:
         python-version: ["3.11"]
+        # Only the length matters: the selector uses strategy.job-index/job-total.
+        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -122,12 +125,29 @@ jobs:
       # fp32 paths test. x64 jobs: top-level-fidelity-tests.
       # Known wart: a module-level jax.config.update("jax_enable_x64", True)
       # leaks across the pytest session for subsequently-imported modules.
+      # Files are balanced over shards by scripts/matrix/unit_test_durations.json
+      # (refresh with unit_test_shards.py --update-from a JUnit report); new
+      # files are dealt round-robin. Four short-lived workers per shard: one
+      # long process segfaults in XLA compilation (see the top-level job).
       - name: Run unit tests
         run: |
-          python -m pytest tests/unit/ -x --timeout=300 \
+          list=$(python scripts/matrix/unit_test_shards.py \
+            --shards "${{ strategy.job-total }}" --index "${{ strategy.job-index }}")
+          mapfile -t files <<< "$list"
+          python -m pytest "${files[@]}" --timeout=300 \
             -k "not test_coupler_with_3d_ocean_fc_gram" \
-            --tb=short -q
+            --tb=short -q -n 4 --dist loadfile
+        shell: bash
         timeout-minutes: 30
+
+  unit-tests:
+    # Keeps the required check name: green only if every shard passed.
+    name: Unit Tests (3.11)
+    if: always()
+    needs: [unit-test-shards]
+    runs-on: ubuntu-latest
+    steps:
+      - run: test "${{ needs.unit-test-shards.result }}" = success
 
   top-level-fidelity-tests:
     # Iter-874 (Codex iter-873 stop-time fix): the iter chain's
