@@ -21976,6 +21976,14 @@ class ModelDriver:
                 "ICON convective diagnostics cannot continue: adaptive CFL "
                 "timestep halving would rewind the run's calendar.")
 
+    def _sundqvist_carry_seeds(self):
+        from legoesm.driver.compiled_segments import sundqvist_carry_seeds
+
+        return sundqvist_carry_seeds(
+            self.config.microphysics, self.q_v, self.state.p_s,
+            prev=tuple(self._carry_aux.get(f"sundqvist_{k}")
+                       for k in ("zc_T_prev", "zc_q_v_prev", "zc_p_s_prev")))
+
     def _run_compiled(self, start_step: int = 0, start_day: float | None = None) -> str:
         """Run using compiled segments (jax.lax.scan over N steps).
 
@@ -21985,7 +21993,7 @@ class ModelDriver:
         """
         from legoesm.forcing.external import get_solar_forcing_at_time
         from legoesm.driver.compiled_segments import (
-            pack_carry, tiedtke_lag_seeds, sundqvist_carry_seeds,
+            pack_carry, tiedtke_lag_seeds,
             zm_pblh_seeds, unpack_carry,
             compute_segment_length, build_segment_fn, pack_forcing,
             shard_forcing, segment_accum_to_rate, ConvectiveIntervalWeights,
@@ -22470,11 +22478,7 @@ class ModelDriver:
                     prev=self._carry_aux.get("zm_pblh_prev")),
                 # Sundqvist's gscond state: carried across segments AND
                 # restarts via carry_aux; zeros (fresh start) on a cold start.
-                **sundqvist_carry_seeds(
-                    self.config.microphysics, self.q_v, self.state.p_s,
-                    prev=tuple(self._carry_aux.get(f"sundqvist_{k}")
-                               for k in ("zc_T_prev", "zc_q_v_prev",
-                                         "zc_p_s_prev"))),
+                **self._sundqvist_carry_seeds(),
             )
 
             # Shard carry across devices for SPMD execution
@@ -23035,6 +23039,7 @@ class ModelDriver:
         implementation.  For production use, prefer ``run(compiled=True)``.
         """
         hyperdiffusion_3d = self._hyperdiffusion_3d_fn
+        from legoesm.driver.compiled_segments import sundqvist_carry_update
         from legoesm.forcing.external import get_solar_forcing_at_time
 
         # restore_carry=True matches the compiled path: when continuing
@@ -23117,10 +23122,18 @@ class ModelDriver:
         # CLUBB writes it out; the next radiation step reads it.  None => feature
         # off => byte-identical (kw omits it => step_unified default None).
         phys_cloud_fraction = ctx.get("cloud_fraction")
+        sundqvist = self._sundqvist_carry_seeds()
+
+        def _advance_sundqvist(phys_out):
+            if sundqvist:
+                sundqvist.update(sundqvist_carry_update(
+                    phys_out.sundqvist_carry, sundqvist))
+                for k, v in sundqvist.items():
+                    self._carry_aux[f"sundqvist_{k}"] = v
 
         def _phys_carry_step_inputs():
             """Keyword inputs for the active stateful-physics carries."""
-            kw = {}
+            kw = sundqvist.copy()
             if phys_tke is not None:
                 kw["tke"] = phys_tke
             if phys_qke is not None:
@@ -23291,6 +23304,7 @@ class ModelDriver:
         if _skin_ret:
             ice_T_skin = _skin_ret[0]
         conv_prog = phys_out.conv_prog
+        _advance_sundqvist(phys_out)
         if phys_out.w_land is not None:
             w_land = phys_out.w_land
         if phys_out.snow is not None:
@@ -23458,6 +23472,7 @@ class ModelDriver:
             if _skin_ret:
                 ice_T_skin = _skin_ret[0]
             conv_prog = phys_out.conv_prog
+            _advance_sundqvist(phys_out)
             # Sedimentation sub-steps: same window-maximum + cadence report as
             # the MPAS loop, from the count this lane returns directly
             # (codex 2026-09-22: reporting only inside _run_column left every

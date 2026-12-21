@@ -2273,20 +2273,20 @@ def finalize_split_step(carry, lz, statics):
                       else _match_dtype(_required_lag(
                           lz.phys_pblh, "PBL height pblh"),
                           carry.zm_pblh_prev)),
-        **({} if carry.zc_T_prev is None else {
-            _nm: _match_dtype(_required_sundqvist(lz.phys_sundqvist_carry)[_nm],
-                              getattr(carry, _nm))
-            for _nm in _SUNDQVIST_CARRY}),
+        **({} if carry.zc_T_prev is None else sundqvist_carry_update(
+            lz.phys_sundqvist_carry,
+            {k: getattr(carry, k) for k in _SUNDQVIST_CARRY})),
     )
     return new_carry
 
 
-def _required_sundqvist(value):
+def sundqvist_carry_update(value, previous):
+    """Require the published gscond state and preserve each storage dtype."""
     if value is None:
         raise ValueError(
             "the carry holds Sundqvist's gscond state, but this step's physics "
             "published none (microphysics is not sundqvist?)")
-    return value
+    return {k: _match_dtype(value[k], ref) for k, ref in previous.items()}
 
 
 def _required_lag(value, what):

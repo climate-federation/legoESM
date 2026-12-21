@@ -154,7 +154,7 @@ def test_coefficient_matches_cam_ldiv4_and_reaches_the_dycore():
 
 def test_config_default_off_guards_and_cli_round_trip():
     assert DycoreConfig().mpas_div_damp4_scale == 0.0
-    grid = GridConfig(grid_type="mpas", vertical_coord="sigma", nlev=36, resolution=6)
+    grid = GridConfig(grid_type="mpas", vertical_coord="hybrid", nlev=36, resolution=6)
     mpas = dict(discretization="mpas")
     ExperimentConfig(dycore=DycoreConfig(mpas_div_damp4_scale=1.0, **mpas),
                      grid=grid).validate_strict()

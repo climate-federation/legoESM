@@ -87,6 +87,28 @@ def test_budget_plot_renders_both_censuses(tmp_path):
     assert output.read_bytes().startswith(b'\x89PNG')
 
 
+def test_validate_auto_mpas_sigma_matches_explicit_as83():
+    cfg = ExperimentConfig(
+        grid=GridConfig(grid_type="mpas", resolution=1, nlev=10, vertical_coord="sigma"),
+        dycore=DycoreConfig(discretization="mpas", model_type="hydrostatic",
+                            energy_fixer=False))
+    assert cfg.dycore.vertical_form == "auto"
+    assert resolve_vertical_form(cfg) == "as83"
+    explicit = cfg._replace(dycore=cfg.dycore._replace(vertical_form="as83"))
+    with pytest.raises(ValueError, match="needs a hybrid vertical coordinate on MPAS") as exc:
+        explicit.validate_strict()
+    with pytest.raises(ValueError) as auto:
+        cfg.validate_strict()
+    assert str(auto.value) == str(exc.value)
+
+    # The lat-lon C-grid supports AS83 on sigma through its hybrid view.
+    latlon = cfg._replace(
+        grid=cfg.grid._replace(grid_type="latlon", resolution=24),
+        dycore=cfg.dycore._replace(discretization="latlon_cgrid"))
+    assert resolve_vertical_form(latlon) == "as83"
+    latlon.validate_strict()
+
+
 def test_auto_mpas_sigma_deck_uses_existing_as83_refusal():
     """Historical sigma decks change selection; they do not get a hidden fallback."""
     from legoesm.atmosphere.dynamics.gcm.primitive_eq_mpas import mpas_model_tendencies
