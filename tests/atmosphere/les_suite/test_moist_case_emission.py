@@ -194,7 +194,8 @@ def test_moist_driver_emits_complete_artifact_and_closes_budgets(
         assert art.les_setup["subsidence"] == {
             "form": "theta_l_qt", "operator": "sam_local_upwind_interior",
             "momentum": True,
-            "fields": ["u", "v", "theta_l", "q_t", "q_c", "q_r", "q_i", "q_s", "q_g"],
+            "fields": ["u", "v", "theta_l", "q_t", "q_c", "q_r", "q_i", "q_s", "q_g",
+                       "N_c", "N_r", "N_i"],
             "q_c": "own_gradient", "q_v": "q_t_remainder",
             "lsf_w_table": {"z_m": z, "w_m_s": w, "above_top": "zero"},
         }
@@ -341,9 +342,10 @@ def test_emit_requires_record_frames(tmp_path, monkeypatch):
     mod = _load("run_bomex_les")
     monkeypatch.setattr(sys, "argv", ["run_bomex_les"] + [
         "--nx", "8", "--ny", "8", "--nz", "12", "--hours", "0.001",
+        "--microphysics", "kessler",
         "--record-frames", "0", "--output", str(tmp_path),
         "--emit-suite-artifact", str(tmp_path / "x.npz")])
-    with pytest.raises(SystemExit):
+    with pytest.raises(SystemExit, match="--record-frames"):
         mod.main()
 
 

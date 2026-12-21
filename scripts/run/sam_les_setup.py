@@ -21,7 +21,16 @@ SPONGE_SETUP = {
     "damp_depth_fraction": 0.3,
     "fields": ("u and v fluctuations", "w"),
 }
-WATER_SPECIES = make_full_moisture_registry().names[:sl.N_WATER_SLOTS]
+TRACER_NAMES = make_full_moisture_registry().names
+WATER_SPECIES = TRACER_NAMES[:sl.N_WATER_SLOTS]
+SUBSIDENCE_SETUP = {
+    "form": "theta_l_qt",
+    "operator": "sam_local_upwind_interior",
+    "momentum": True,
+    "fields": ("u", "v", "theta_l", "q_t", *TRACER_NAMES[1:]),
+    "q_c": "own_gradient",
+    "q_v": "q_t_remainder",
+}
 
 
 def interp_lsf_tendency(z_c, z_lsf, values, *, left=None):
@@ -30,13 +39,13 @@ def interp_lsf_tendency(z_c, z_lsf, values, *, left=None):
 
 
 def subsidence_record(w_table, n_tracers):
+    # q_t is the operator field for the q_v slot. The three other fields
+    # preceding the tracers are u, v, and theta_l.
+    fields = list(SUBSIDENCE_SETUP["fields"][:3 + n_tracers])
+    fields.extend(f"tracer_slot_{slot}" for slot in range(len(TRACER_NAMES), n_tracers))
     return {
-        "form": "theta_l_qt",
-        "operator": "sam_local_upwind_interior",
-        "momentum": True,
-        "fields": ["u", "v", "theta_l", "q_t", *WATER_SPECIES[1:n_tracers]],
-        "q_c": "own_gradient",
-        "q_v": "q_t_remainder",
+        **SUBSIDENCE_SETUP,
+        "fields": fields,
         "lsf_w_table": {
             "z_m": w_table[0].tolist(),
             "w_m_s": w_table[1].tolist(),
@@ -54,11 +63,13 @@ def record_subsidence_momentum(dycore_budget, ls_columns):
 
 def sam_sponge_rates(z_c):
     """SAM damping.f90:24–40, including the first level below the cutoff."""
+    z_grid = np.asarray(z_c)
+    n_damp = np.count_nonzero(
+        z_grid[-1] - z_grid < SPONGE_SETUP["damp_depth_fraction"] * z_grid[-1])
+    base = z_grid.size - 1 - n_damp
+    if base < 0:
+        raise ValueError("SAM sponge base falls below the lowest level")
     depth = z_c[-1] - z_c
-    n_damp = jnp.sum(depth < SPONGE_SETUP["damp_depth_fraction"] * z_c[-1])
-    # SAM's first level below the cutoff can fall below a very shallow grid.
-    # In that case use the lowest available centre as the layer base.
-    base = jnp.maximum(0, z_c.size - 1 - n_damp)
     depth_base = depth[base]
     fraction = depth / jnp.where(depth_base > 0, depth_base, 1.0)
     tau_min = SPONGE_SETUP["tau_min_s"]
@@ -98,11 +109,11 @@ def sam_subsidence_step(state, dt, w_ls, dz, exner):
     dq_v = tendency(q_v + q_c) - dq_c
     # Invert the linear theta_l relation for the tendency at fixed Exner.
     dtheta = liquid_water_theta(tendency(theta_l), -dq_c, exner)
-    other_water = tr[..., 2:len(WATER_SPECIES)]
-    d_other = jnp.moveaxis(tendency(jnp.moveaxis(other_water, -1, 0)), 0, -1)
+    other_tracers = tr[..., 2:]
+    d_other = jnp.moveaxis(tendency(jnp.moveaxis(other_tracers, -1, 0)), 0, -1)
     tr = tr.at[..., 0].add(dt * dq_v)
     tr = tr.at[..., 1].add(dt * dq_c)
-    tr = tr.at[..., 2:len(WATER_SPECIES)].add(dt * d_other)
+    tr = tr.at[..., 2:].add(dt * d_other)
     return state._replace(
         u=state.u + dt * tendency(state.u), v=state.v + dt * tendency(state.v),
         theta=state.theta + dt * dtheta, tracers=tr,

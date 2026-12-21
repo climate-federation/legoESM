@@ -1,5 +1,5 @@
 """BOMEX shallow-cumulus on the pseudo-spectral incompressible TRUE-LES core,
-coupled to the swappable legoESM microphysics (Morrison/M2005 default).
+coupled to legoESM Kessler microphysics.
 
 BOMEX (Siebesma et al. 2003, JAS 60; gSAM ``CASES/BOMEX``) — the canonical GCSS
 trade-wind shallow-cumulus case:
@@ -13,8 +13,8 @@ trade-wind shallow-cumulus case:
   fixed kinematic stress (TAU from the surface deck).
 * Coriolis f = 0.376e-4 s⁻¹ toward the HEIGHT-DEPENDENT geostrophic wind
   u_g = −10 + 1.8e-3·z m/s, v_g = 0 (the lsf u_ls profile).
-* Microphysics: swappable via --microphysics (default morrison, SAM flavor).
-  The Kessler option disables autoconversion for the non-precipitating deck.
+* Microphysics: pass --microphysics kessler. Autoconversion is disabled for
+  the non-precipitating deck.
 
 Reference targets (hours 3–6): cloud cover 10–15 %, LWP ~5–10 g/m², cloud base
 ~500 m, cloud top ~1500–2000 m, well-mixed subcloud layer, no drizzle.
@@ -147,13 +147,11 @@ def parse_args():
     p.add_argument("--max-wind", type=float, default=12.0)
     p.add_argument("--f32", action="store_true")
     p.add_argument("--microphysics", default="morrison",
-                   help="any MicrophysicsConfig scheme (swappable; morrison "
-                        "default, SAM flavor).")
+                   help="BOMEX requires --microphysics kessler.")
     p.add_argument("--kessler-saturation-sharpness", type=float, default=None,
                    help="override saturation sharpness for --microphysics kessler.")
     p.add_argument("--lagrangian-sdm", action="store_true",
-                   help="OPT-IN persistent advected Lagrangian SDM instead of "
-                        "the Eulerian microphysics adapter.")
+                   help="unavailable for the BOMEX reference deck.")
     p.add_argument("--n-sd", type=int, default=None,
                    help="total super-droplet slots for --lagrangian-sdm. If "
                         "omitted, uses --sdm-sd-per-cell times nx*ny*nz.")
@@ -290,6 +288,11 @@ def parse_args():
     if args.kessler_saturation_sharpness is not None and (
             args.microphysics != "kessler" or args.lagrangian_sdm):
         p.error("--kessler-saturation-sharpness requires --microphysics kessler without --lagrangian-sdm")
+    if args.sam_bomex_deck:
+        if args.lagrangian_sdm:
+            p.error("BOMEX does not support --lagrangian-sdm")
+        if args.microphysics != "kessler":
+            p.error("BOMEX requires --microphysics kessler")
     return args
 
 

@@ -56,6 +56,12 @@ def test_sam_sponge_rates(drivers, nz, dz):
     assert rf[-1] == 0
 
 
+def test_sam_sponge_rejects_base_below_grid(drivers):
+    z = jnp.array([80.0, 90.0, 100.0])
+    with pytest.raises(ValueError, match="SAM sponge base.*lowest level"):
+        drivers.setup.sam_sponge_rates(z)
+
+
 def test_sam_subsidence_local_upwind(drivers):
     dt, dz = 2.0, 10.0
     w_ls = jnp.array([-0.2, -0.3, 0.2, -0.4, -0.5])
@@ -66,7 +72,7 @@ def test_sam_subsidence_local_upwind(drivers):
     q_t = 0.01 + 1e-4 * f ** 2
     q_c = 1e-5 * (6.0 + f)
     lv_cp_pi = constants.L_v / (constants.c_pd * exner)
-    extra = jnp.stack([1e-5 * i * (4.0 + f) for i in range(1, 6)], axis=-1)
+    extra = jnp.stack([1e-5 * i * (4.0 + f) for i in range(1, 9)], axis=-1)
     tr = jnp.concatenate([(q_t - q_c)[..., None], q_c[..., None], extra], axis=-1)
     state = sl.SpectralLESState(
         u=2 * f, v=-f, theta=theta_l + lv_cp_pi * q_c, tracers=tr,
@@ -89,10 +95,9 @@ def test_sam_subsidence_local_upwind(drivers):
     np.testing.assert_allclose(out.tracers[..., :2].sum(-1), expected(q_t),
                                rtol=0, atol=1e-16)
     np.testing.assert_allclose(out.tracers[..., 1], expected(q_c), rtol=0, atol=1e-16)
-    for i in range(2, 6):
+    for i in range(2, tr.shape[-1]):
         np.testing.assert_allclose(out.tracers[..., i], expected(tr[..., i]),
-                                   rtol=0, atol=1e-16)
-    np.testing.assert_array_equal(out.tracers[..., 6], tr[..., 6])
+                                   rtol=0, atol=1e-16, err_msg=f"tracer slot {i}")
     for field in ("u", "v", "theta"):
         np.testing.assert_array_equal(getattr(out, field)[..., [0, -1]],
                                       getattr(state, field)[..., [0, -1]])
@@ -104,7 +109,8 @@ def test_sam_subsidence_local_upwind(drivers):
 
 def test_astex_noise_lowest_five_levels(drivers, monkeypatch):
     dy = drivers.dycoms
-    args = _args(monkeypatch, dy, "ASTEX209", "--case", "astex", "--nz", "100")
+    args = _args(monkeypatch, dy, "ASTEX209", "--case", "astex", "--nz", "100",
+                 "--microphysics", "kessler")
     g, st, ref, _ = dy.build(args, _DTYPE)
     noise = dy._initial_theta_noise(args, g.z_c, ref.exner_c, _DTYPE)
     monkeypatch.setattr(dy, "_initial_theta_noise", lambda *_: jnp.zeros_like(noise))
@@ -122,7 +128,8 @@ def test_astex_noise_lowest_five_levels(drivers, monkeypatch):
 def test_bomex_noise_uses_one_draw_and_no_wind_noise(drivers, monkeypatch):
     bx = drivers.bomex
     # Put a centre exactly at 1600 m to exercise the inclusive cutoff.
-    args = _args(monkeypatch, bx, "BOMEX", "--nz", "8", "--Lz", "5120")
+    args = _args(monkeypatch, bx, "BOMEX", "--nz", "8", "--Lz", "5120",
+                 "--microphysics", "kessler")
     g, st, ref, _, theta = bx.build(args, _DTYPE)
     snd = bx.read_sam_snd(_DECKS / "BOMEX" / "snd")
     z = np.asarray(g.z_c)
@@ -221,7 +228,8 @@ def test_rk_friction_velocity_uses_fixed_stress():
 def test_lsf_tendencies_zero_above_table(drivers, monkeypatch, case, deck, top):
     drv = drivers.dycoms if case == "astex" else drivers.bomex
     flags = ["--case", "astex"] if case == "astex" else []
-    args = _args(monkeypatch, drv, deck, "--nz", "3", "--Lz", str(2 * top), *flags)
+    args = _args(monkeypatch, drv, deck, "--nz", "3", "--Lz", str(2 * top),
+                 "--microphysics", "kessler", *flags)
     lsf = drv.read_sam_lsf(_DECKS / deck / "lsf")
     # The real table ends at zero, so plant a nonzero top row to expose clamping.
     patched = {}
@@ -272,10 +280,26 @@ def test_dycoms_setup_is_bitwise_legacy(drivers, monkeypatch, case, deck, noise_
 
 def test_legacy_shared_setup_record_without_fixed_stress(drivers, monkeypatch):
     bx = drivers.bomex
-    args = _args(monkeypatch, bx, "RICO", "--nz", "12")
+    args = _args(monkeypatch, bx, "RICO", "--nz", "12", "--microphysics", "kessler")
     del args.sam_bomex_deck
     g, _, ref, forc, _ = bx.build(args, _DTYPE)
     assert g.cfg.fixed_surface_stress is None
     setup = bx._les_setup(args, g, args.dt, bx.MicrophysicsConfig(), ref, forc["p_sfc"])
     assert "deck_record_version" not in setup
     assert setup["subsidence_species"] == ["q_v"]
+
+
+@pytest.mark.parametrize("driver,deck,flags,error", [
+    ("dycoms", "ASTEX209", ("--case", "astex", "--microphysics", "morrison"),
+     "ASTEX requires --microphysics kessler"),
+    ("bomex", "BOMEX", ("--microphysics", "morrison"),
+     "BOMEX requires --microphysics kessler"),
+    ("bomex", "BOMEX", ("--microphysics", "kessler", "--lagrangian-sdm"),
+     "BOMEX does not support --lagrangian-sdm"),
+], ids=["astex-morrison", "bomex-morrison", "bomex-lagrangian-sdm"])
+def test_sam_deck_rejects_other_microphysics(drivers, monkeypatch, capsys,
+                                            driver, deck, flags, error):
+    with pytest.raises(SystemExit) as exc:
+        _args(monkeypatch, getattr(drivers, driver), deck, *flags)
+    assert exc.value.code == 2
+    assert error in capsys.readouterr().err

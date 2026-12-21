@@ -255,7 +255,8 @@ def parse_args():
     p.add_argument("--hours", type=float, default=None)
     p.add_argument("--dt", type=float, default=None)
     p.add_argument("--f32", action="store_true")
-    p.add_argument("--microphysics", default="morrison")
+    p.add_argument("--microphysics", default="morrison",
+                   help="ASTEX requires --microphysics kessler.")
     p.add_argument("--kessler-saturation-sharpness", type=float, default=None,
                    help="override saturation sharpness for --microphysics kessler.")
     p.add_argument("--n-tracers", type=int, default=9)
@@ -304,6 +305,8 @@ def parse_args():
     args = p.parse_args()
     if args.kessler_saturation_sharpness is not None and args.microphysics != "kessler":
         p.error("--kessler-saturation-sharpness requires --microphysics kessler")
+    if args.case == "astex" and args.microphysics != "kessler":
+        p.error("ASTEX requires --microphysics kessler")
     # The frame label follows the case unless it was given explicitly. The old
     # literal default meant the ONE field that identifies a reference was wrong
     # precisely when it mattered: `--case astex` produced 6 h of genuine ASTEX

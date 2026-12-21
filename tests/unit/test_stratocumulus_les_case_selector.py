@@ -58,7 +58,7 @@ def test_dycoms_defaults_are_unchanged(drv):
 
 
 def test_astex_gets_its_own_forcing(drv):
-    a = _args(drv, ["--case", "astex"])
+    a = _args(drv, ["--case", "astex", "--microphysics", "kessler"])
     assert a.f_cor == 0.0                      # docoriolis = .false.
     assert a.Lz == pytest.approx(2500.0)
     assert "ASTEX209" in str(a.case_dir)
@@ -71,7 +71,7 @@ def test_subsidence_divergence_is_not_the_longwave_divergence(drv):
     other would have gone unnoticed until ASTEX ran.
     """
     dy = _args(drv, [])
-    ax = _args(drv, ["--case", "astex"])
+    ax = _args(drv, ["--case", "astex", "--microphysics", "kessler"])
     lw_div = drv._SIMPLE_LW.divergence_s
     assert dy.subsidence_divergence_s == pytest.approx(lw_div)
     assert not hasattr(ax, "subsidence_divergence_s")  # interpolates lsf wls
@@ -80,7 +80,7 @@ def test_subsidence_divergence_is_not_the_longwave_divergence(drv):
 
 
 def test_explicit_flags_override_the_case_defaults(drv):
-    a = _args(drv, ["--case", "astex", "--Lz", "1800"])
+    a = _args(drv, ["--case", "astex", "--Lz", "1800", "--microphysics", "kessler"])
     assert a.Lz == pytest.approx(1800.0)
 
 
@@ -146,7 +146,8 @@ def test_les_and_scm_arms_agree_on_rf02_coriolis(drv):
     them is a rotation mismatch the tuner would charge to turbulence."""
     from legoesm.atmosphere.forcing.scm.sam_case_scm import SAM_SCM_CASES
     for case in ("dycoms", "rf02", "astex"):
-        les = _args(drv, ["--case", case]).f_cor
+        flags = ["--microphysics", "kessler"] if case == "astex" else []
+        les = _args(drv, ["--case", case, *flags]).f_cor
         assert les == pytest.approx(SAM_SCM_CASES[case].les_f_c, rel=1e-12), case
 
 
