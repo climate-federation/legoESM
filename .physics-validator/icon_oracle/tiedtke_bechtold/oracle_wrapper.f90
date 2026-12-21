@@ -18,9 +18,11 @@ MODULE icon_tb_oracle
        & rmfdeps, rmfdeps_ocean, rmfcmax, rmfcmin, rmflic, rmflia, rmflmax, rmfdef, rcpecons, &
        & rtaumel, entshalp, ruvper
   USE mo_cufunctions, ONLY: foealfa, foeewm, foedem, foeldcpm, foealfcu, foeewmcu, foedemcu, &
-       & foeldcpmcu, foelhmcu, foedelta, foeldcp, foeewl, foeewi
+       & foeldcpmcu, foelhmcu, foedelta, foeldcp, foeewl, foeewi, foeles_v, foeies_v, foeewm_v, foeewmcu_v
   USE mo_adjust, ONLY: satur, cuadjtq
   USE mo_cumaster, ONLY: cumastrn
+  USE mo_cucalclpi, ONLY: cucalclpi, cucalcmlpi
+  USE mo_cucalclfd, ONLY: cucalclfd
   USE mo_cuinit, ONLY: cuinin, cubasen
   IMPLICIT NONE
   PRIVATE
@@ -134,6 +136,44 @@ CONTAINS
     out(:, 10) = foedelta(t); out(:, 11) = foeldcp(t);   out(:, 12) = foeewl(t)
     out(:, 13) = foeewi(t)
   END SUBROUTINE oracle_foe
+
+  SUBROUTINE oracle_foe_v(n, t, out) BIND(C)
+    INTEGER(c_int), VALUE :: n
+    REAL(c_double), INTENT(IN) :: t(n)
+    REAL(c_double), INTENT(OUT) :: out(n, 6)
+    REAL(wp) :: exp1(n), exp2(n)
+    out(:, 1) = foedelta(t)
+    out(:, 2) = foeldcp(t)
+    out(:, 3) = foeles_v(t)
+    out(:, 4) = foeies_v(t)
+    exp1 = EXP(out(:, 3))
+    exp2 = EXP(out(:, 4))
+    out(:, 5) = foeewm_v(t, exp1, exp2)
+    out(:, 6) = foeewmcu_v(t, exp1, exp2)
+  END SUBROUTINE oracle_foe_v
+
+  SUBROUTINE oracle_lpi(n, k, ktype, ztu, zlu, zkineu, zmflxs, zten, pap, zdgeoh, land, lpi) BIND(C)
+    INTEGER(c_int), VALUE :: n, k
+    INTEGER(c_int), INTENT(IN) :: ktype(n), land(n)
+    REAL(c_double), INTENT(IN) :: ztu(n,k), zlu(n,k), zkineu(n,k), zmflxs(n,k+1), zten(n,k), pap(n,k), zdgeoh(n,k)
+    REAL(c_double), INTENT(OUT) :: lpi(n)
+    CALL cucalclpi(n, k, ktype, ztu, zlu, zkineu, zmflxs, zten, pap, zdgeoh, land /= 0, lpi, .FALSE.)
+  END SUBROUTINE oracle_lpi
+
+  SUBROUTINE oracle_mlpi(n, k, lpi, zten, zqen, pap, paph, koi, mlpi) BIND(C)
+    INTEGER(c_int), VALUE :: n, k
+    REAL(c_double), INTENT(IN) :: lpi(n), zten(n,k), zqen(n,k), pap(n,k), paph(n,k+1)
+    REAL(c_double), INTENT(OUT) :: koi(n), mlpi(n)
+    CALL cucalcmlpi(n, k, lpi, zten, zqen, pap, paph, koi, mlpi, .FALSE.)
+  END SUBROUTINE oracle_mlpi
+
+  SUBROUTINE oracle_lfd(n, k, ktype, ztu, zlu, kcbot, zcape, zmflxs, zten, pap, zdgeoh, zgeoh, land, lfd) BIND(C)
+    INTEGER(c_int), VALUE :: n, k
+    INTEGER(c_int), INTENT(IN) :: ktype(n), kcbot(n), land(n)
+    REAL(c_double), INTENT(IN) :: ztu(n,k), zlu(n,k), zcape(n), zmflxs(n,k+1), zten(n,k), pap(n,k), zdgeoh(n,k), zgeoh(n,k+1)
+    REAL(c_double), INTENT(OUT) :: lfd(n)
+    CALL cucalclfd(n, k, ktype, ztu, zlu, kcbot, zcape, zmflxs, zten, pap, zdgeoh, zgeoh, land /= 0, lfd, .FALSE.)
+  END SUBROUTINE oracle_lfd
 
   SUBROUTINE oracle_satur(klon, klev, ktdia, kflag, p, t, q, qsat) BIND(C, name='oracle_satur')
     INTEGER(c_int), VALUE :: klon, klev, ktdia, kflag

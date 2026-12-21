@@ -46,6 +46,7 @@ import jax.numpy as jnp
 from legoesm.core.field import Field
 from legoesm.core.tracers import N_INACT_TRACER
 from legoesm.core.state import (
+    MPAS_SFC_DIAG_CONVECTIVE_KEYS,
     HydrostaticTendencies,
     NonHydrostaticTendencies,
 )
@@ -1409,7 +1410,7 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
                         "rad_absorbed_above_top", "sed_flux_half",
                         *TOFD_DIAGNOSTICS,
                         "shflx_land", "lhflx_land", "evap_land",
-                        "taux_land", "tauy_land")
+                        "taux_land", "tauy_land", *MPAS_SFC_DIAG_CONVECTIVE_KEYS)
         sfc_diag_extras = {k: getattr(first, k, None) for k in _DIAG_FIELDS}
 
         _mom = None

@@ -36,6 +36,7 @@ from __future__ import annotations
 import copy
 import math
 import logging
+from collections import namedtuple
 from dataclasses import dataclass
 from functools import partial
 from typing import NamedTuple
@@ -381,6 +382,12 @@ class SegmentCarry(NamedTuple):
     option_moisture: dict[str, jax.Array] | None = None
 
 
+# Keep the original NamedTuple pytree when lightning is off. The extra
+# field integrates each diagnostic over the segment's calendar days.
+_ConvectiveSegmentCarry = namedtuple(
+    "_ConvectiveSegmentCarry", (*SegmentCarry._fields, "convective_sums"))
+
+
 def pack_carry(state, q_v, q_c, q_r, conv_prog=None, *,
                held_dT_rad, held_sw_net_sfc, held_lw_net_sfc,
                held_sw_up_toa, held_lw_up_toa, held_sw_down_toa,
@@ -404,7 +411,7 @@ def pack_carry(state, q_v, q_c, q_r, conv_prog=None, *,
                turb_dq_v_prev=None, evap_sfc_prev=None,
                ice_T_skin=None, zm_pblh_prev=None, zc_T_prev=None,
                zc_q_v_prev=None, zc_p_s_prev=None, icon_vdiff_state=None,
-               icon_vdiff_land=None, option_moisture=None):
+               icon_vdiff_land=None, option_moisture=None, convective_sums=None):
     """Pack driver state into a SegmentCarry for the compiled kernel.
 
     Prognostic fields are cast to at least the precision policy's storage
@@ -504,7 +511,7 @@ def pack_carry(state, q_v, q_c, q_r, conv_prog=None, *,
                else state.u_f if hasattr(state, "u_f") else state.u)
     _v_leaf = (state.v_d if hasattr(state, "v_d")
                else state.v_f if hasattr(state, "v_f") else state.v)
-    return SegmentCarry(
+    carry = SegmentCarry(
         option_moisture=(None if not option_moisture else
                          {k: _promote(v, storage) for k, v in option_moisture.items()}),
         u=_promote(_u_leaf.data, storage),
@@ -593,6 +600,9 @@ def pack_carry(state, q_v, q_c, q_r, conv_prog=None, *,
         zc_p_s_prev=(None if zc_p_s_prev is None
                      else _promote(zc_p_s_prev, storage)),
     )
+    if convective_sums is not None:
+        return _ConvectiveSegmentCarry(*carry, convective_sums)
+    return carry
 
 
 def tiedtke_lag_seeds(convection, q_v, p_s, prev=None):
@@ -673,8 +683,8 @@ def unpack_carry(carry, state_template):
     ``lw_up_toa_accum``, ``sw_down_toa_accum``, ``sw_net_sfc_accum``,
     ``lw_net_sfc_accum``, ``t_low_accum``) are NOT part of this tuple —
     read them directly off the carry (like ``q_i``, ``option_moisture``, ``tke`` or
-    ``icon_vdiff_state``) to keep the
-    long-standing 10-tuple signature stable.
+    ``icon_vdiff_state``). Read the optional ``convective_sums`` directly too.
+    The long-standing 10-tuple signature stays stable.
     """
     # #1028: mirror of pack_carry -- restore onto u_d/v_d when the template
     # is the D-staggered cube state, onto u/v otherwise.
@@ -864,6 +874,14 @@ def _match_dtype(new_val, ref_val):
     return new_val
 
 
+class ConvectiveIntervalWeights(NamedTuple):
+    """Device schedule of calendar overlaps, indexed by segment-local step."""
+
+    step0: jax.Array
+    day_indices: jax.Array
+    seconds: jax.Array
+
+
 class SegmentForcing(NamedTuple):
     """Per-segment external forcing arrays.
 
@@ -974,6 +992,10 @@ class SegmentForcing(NamedTuple):
     aerosol_sw_volc: jax.Array | None = None
 
 
+_ConvectiveSegmentForcing = namedtuple(
+    "_ConvectiveSegmentForcing", (*SegmentForcing._fields, "convective_intervals"))
+
+
 # Canonical GHG species ordering for the ghg_vmr array.  The three halogens
 # are present only when the GHG file carries them (else RRTMGP's fixed means);
 # a key missing here is silently dropped from every compiled lane.
@@ -1030,6 +1052,7 @@ def pack_forcing(
     aerosol_ccn_aod=None,
     o3_top_vmr=None,
     aerosol_sw_volc=None,
+    convective_intervals=None,
 ) -> SegmentForcing:
     """Pack per-segment forcing into a SegmentForcing pytree.
 
@@ -1093,7 +1116,7 @@ def pack_forcing(
         _aer_lw_od = jnp.zeros_like(_aer_od)
     else:
         _aer_lw_od = jnp.asarray(aerosol_lw_od)
-    return SegmentForcing(
+    forcing = SegmentForcing(
         sst=jnp.asarray(sst),
         sic=jnp.asarray(sic),
         day_of_year=jnp.asarray(day_of_year),
@@ -1160,6 +1183,9 @@ def pack_forcing(
             None if aerosol_sw_volc is None else jnp.asarray(aerosol_sw_volc)
         ),
     )
+    if convective_intervals is not None:
+        return _ConvectiveSegmentForcing(*forcing, convective_intervals)
+    return forcing
 
 
 # The SegmentForcing fields that are GRID-shaped (face-plane on cubed-sphere,
@@ -1425,6 +1451,7 @@ class _SplitStepLocals(NamedTuple):
     phys_sundqvist_carry: object = None
     phys_pblh: object = None
     option_moisture: dict | None = None
+    convective_diagnostics: dict | None = None
 
 
 MOIST_FIELDS = ("q_v", "q_c", "q_r", "q_i", "q_s", "q_g", "N_c", "N_r", "N_i")
@@ -2012,6 +2039,7 @@ def split_physics_single_rank(carry, T_new, u_new, v_new, p_s_new,
         phys_evap_sfc=getattr(phys_out, "evap_sfc", None),
         phys_pblh=getattr(phys_out, "pblh", None),
         phys_sundqvist_carry=getattr(phys_out, "sundqvist_carry", None),
+        convective_diagnostics=getattr(phys_out, "convective_diagnostics", None),
     )
 
 
@@ -3079,6 +3107,7 @@ def build_segment_fn(
                     phys_icon_vdiff_state=phys_out.icon_vdiff_state,
                     phys_icon_vdiff_land=phys_out.icon_vdiff_land,
                     ice_T_skin_new=ice_T_skin_new,
+                    convective_diagnostics=getattr(phys_out, "convective_diagnostics", None),
                 )
             else:
                 # Single-rank (single-controller / lat-band-SPMD) operator-split
@@ -3109,7 +3138,28 @@ def build_segment_fn(
 
             # Shared operator-split TAIL (sat-adjust, moisture fixer/smoothing,
             # Rayleigh, carry pack) — ONE source for both branches.
-            return finalize_split_step(carry, lz, _split_statics), None
+            updated = finalize_split_step(carry, lz, _split_statics)
+            if isinstance(carry, _ConvectiveSegmentCarry):
+                intervals = forcing.convective_intervals
+                offset = carry.step_index - intervals.step0
+                days = intervals.day_indices[offset]
+                seconds = intervals.seconds[offset]
+                fields = lz.convective_diagnostics
+                if fields is None or fields.keys() != carry.convective_sums.keys():
+                    raise ValueError("ICON convection did not publish all enabled diagnostics")
+                sums = {}
+                for name, total in carry.convective_sums.items():
+                    increments = jnp.where(
+                        seconds > 0,
+                        fields[name].astype(total.dtype)[..., None] * seconds,
+                        0)
+                    if owned_face_ids is None:
+                        sums[name] = total.at[..., days].add(increments)
+                    else:
+                        owned = total[_ofi].at[..., days].add(increments)
+                        sums[name] = total.at[_ofi].set(owned)
+                updated = _ConvectiveSegmentCarry(*updated, sums)
+            return updated, None
         return _single_step
 
     # Subcycling is only safe when both step_unified variants are

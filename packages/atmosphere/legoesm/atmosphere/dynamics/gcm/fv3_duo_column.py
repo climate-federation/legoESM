@@ -736,7 +736,7 @@ class FV3DuoColumnModel:
 
     def _physics_and_apply(self, bundle, dt, physics_fn, forcing, phys_state,
                            bundle_pre=None, bundle_dyn0=None, mom_in=None):
-        from legoesm.core.state import MPAS_SFC_DIAG_EXTRA_KEYS, with_dyn_tendencies
+        from legoesm.core.state import MPAS_SFC_DIAG_EXTRA_KEYS, convective_sfc_diag_slots, with_dyn_tendencies
         cols, view, faces = self._view3(bundle)
         st_in = faces["state"]
         if bundle_pre is not None:
@@ -800,7 +800,7 @@ class FV3DuoColumnModel:
         sfc = (getattr(tend, "sw_net_sfc", None),
                getattr(tend, "lw_net_sfc", None),
                getattr(tend, "precip", None)) + tuple(
-            getattr(tend, k, None) for k in MPAS_SFC_DIAG_EXTRA_KEYS)
+            getattr(tend, k, None) for k in MPAS_SFC_DIAG_EXTRA_KEYS) + convective_sfc_diag_slots(tend)
         sfc_diag = sfc if any(s is not None for s in sfc) else None
         out_cols = self.column_view(new_bundle)[0]
         if mom_in is None:

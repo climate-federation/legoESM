@@ -2938,7 +2938,13 @@ class PhysicsPipeline:
             _bl_out = _bl_out.at[ROW_RADIATION].set(_bl_rad)
             _bl_out = _bl_out.at[ROW_OTHER].set(_bl_other)
 
+        convective = (conv_out.lightning_diagnostics(
+            lpi=_conv_cfg.icon_lpi, lfd=_conv_cfg.icon_lfd) if _icon else None)
         return PhysicsOutput(
+            convective_diagnostics=(
+                {key: value.reshape(T.shape[:-1]) for key, value in convective.items()}
+                if convective is not None else None
+            ),
             dT_dt=dT_dt,
             dq_v_dt=dq_v_dt,
             dq_c_dt=dq_c_dt,
@@ -4883,6 +4889,8 @@ def _resolve_convection(config):
                 config, 'bechtold_use_ifs_capdcycl', True),
             ifs_shallow_nosupply=config.bechtold_ifs_shallow_nosupply,
             ifs_hard_switches=config.bechtold_ifs_hard_switches,
+            icon_lpi=config.bechtold_icon_lpi,
+            icon_lfd=config.bechtold_icon_lfd,
             ifs_openifs_cloud_top_fixer=config.bechtold_ifs_openifs_cloud_top_fixer,
             ifs_enthalpy_correction=config.bechtold_ifs_enthalpy_correction,
             use_ifs_land_rhebc=getattr(

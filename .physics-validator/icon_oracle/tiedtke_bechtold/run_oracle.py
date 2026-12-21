@@ -24,6 +24,7 @@ scripts/cluster/icon_physics/build_run_tb_oracle.sbatch).
                          still equal the in-block ones; banks OUT/llo3_alone_paths.npz.
   fuzz LIB OUT            (vote H2) per arm/set 3 draws, seed fixed: T + N(0, 1 K),
                          q * exp(N(0, 0.1)), u, v + N(0, 2 m/s); banks <arm>_<set>_FUZZ<i>.npz.
+  lightning LIB BANK OUT  (votes C1–C5) opt-in CUMASTRN, direct lightning and FOE* banks.
 Verdict lines start with 'RESULT'.  Bitwise = identical bytes.
 """
 import json
@@ -277,6 +278,138 @@ def cmd_fuzz(lib, out_dir):
     print(f"RESULT fuzz fixtures banked: {len(list(out_dir.glob('*FUZZ*.npz')))} files in {out_dir}")
 
 
+def lightning_cases(bank):
+    """Use the existing in-block, single-column, random-start and fuzz inputs."""
+    for folder in ("fixtures", "extra"):
+        for path in sorted((bank / folder).glob("[NL][0-9][0-9]_*.npz")):
+            if not path.stem.endswith("_thermo"):
+                yield path
+
+
+def _lightning_edges(th):
+    """Direct branch and tie cases in addition to the in-situ trace columns."""
+    n = 20
+    # The first 12 columns supply the synthetic part of the R4 calibration.
+    # Include strict pressure ties, both high-terrain overrides and a missing mid band.
+    pap = np.tile([48000., 50000., 57000., 70000., 80000., 95000.], (n, 1))
+    pap[1, -2:] = [72500., 80000.]
+    pap[2] = [10000., 20000., 30000., 40000., 45000., 50000.]
+    pap[3] = [10000., 20000., 30000., 40000., 45000., 49000.]
+    pap[4] = [10000., 20000., 30000., 40000., 75000., 95000.]
+    pap[5, -1] = 80000. - 0.125
+    pap[6, 1] += 0.125
+    pap[7, 3] -= 0.125
+    pap[8, 4] += 0.125
+    # Post-calibration probes land inside the default surface overrides.
+    pap[18, -2:] = [79999.9, 80000.000125]
+    pap[19] = [10000., 20000., 30000., 40000., 49999., 50001.]
+    paph = np.column_stack((pap[:, 0] - 1000., 0.5 * (pap[:, :-1] + pap[:, 1:]),
+                            pap[:, -1] + 1000.))
+    ztu = np.tile([248.15, 253.15, 261., 269., 273.15, 274.], (n, 1))
+    zten = np.tile([245., 256., 264., 272., 281., 291.], (n, 1))
+    zgeoh = np.tile(th["rg"] * np.array([12000., 9000., 7000., 4000., 1800., 1000., 0.]), (n, 1))
+    zgeoh[1, 4] = 1790. * th["rg"]
+    zgeoh[2, 4] = 1810. * th["rg"]
+    zgeoh[3, 4] = 1799. * th["rg"]
+    zmflxs = np.tile([0., 1.e-5, 5.e-4, 1.e-3, 1.e-3, 1.e-3, 1.e-3], (n, 1))
+    zmflxs[4, :] = 0.
+    # Small positive snow in the SQRT bands for snow, ice and mixed condensate.
+    zmflxs[15:18, 3] = [6.e-7, 2.e-9, 3.e-7]
+    zlu = np.full_like(ztu, 8.e-4)
+    zlu[17, 3] = 1.e-6
+    # Probe both sides of the fitted-power and MIN joins after calibration.
+    fit_crossing = (15.52337 / .04240491) ** (1. / (1.709239 - .3845962))
+    return dict(
+        ktype=np.array([1] * 10 + [2, 0] + [1] * 8, dtype=np.int32),
+        kcbot=np.array([5] * 9 + [0, 5, 0] + [5] * 8, dtype=np.int32),
+        land=np.arange(n, dtype=np.int32) % 2,
+        ztu=ztu, zten=zten, pap=pap, paph=paph, zgeoh=zgeoh,
+        zdgeoh=zgeoh[:, :-1] - zgeoh[:, 1:],
+        zqen=np.tile([.001, .0015, .002, .003, .005, .01], (n, 1)),
+        zlu=zlu, zmflxs=zmflxs, zkineu=np.full_like(ztu, 10.),
+        zcape=np.array([600., 800., 900., 700., 1., 0., -2., .1, 500., 500., 500., 0.,
+                       .00025, 600., 600., 600., 600., 600., 600., 600.]),
+        lpi=np.array([0., 86.15723, 86., 86.2, 100., 1.e-4, 1., 15., 20., 30., 40., 50.,
+                      20., 2.5e-7, fit_crossing - 2.e-7, 20., 20., 20., 20., 20.]),
+    )
+
+
+def cmd_lightning(lib, bank, out):
+    """Re-run CUMASTRN with diagnostics, check the off bank, and store only new outputs."""
+    from legoesm import constants
+
+    out.mkdir(parents=True, exist_ok=True)
+    o = orc.Oracle(lib)
+    e2e, direct, foe = {}, {}, {}
+    names = ("lpi", "mlpi", "koi", "lfd")
+    old_count = 0
+    reach = {key: [0, 0] for key in ("lpi", "lfd")}
+    for path in lightning_cases(bank):
+        label = path.stem
+        with np.load(path) as base:
+            mode, rsltn, dt = int(base["mode"]), float(base["rsltn"]), float(base["ptsphy"])
+            d = {key[3:]: base[key] for key in base.files if key.startswith("in_")}
+            d["ktdia"] = int(d["ktdia"])
+            o.init(mode, rsltn, d["pmean"], fx.lego_consts() if mode == 2 else None)
+            if label.endswith("_ALONE"):
+                columns = [o.cumastrn(_cols(d, [c]), dt, l_lpi=True, l_lfd=True)[1]
+                           for c in range(len(d["pten"]))]
+                result = {key: np.concatenate([c[key] for c in columns]) for key in columns[0]}
+            else:
+                result = o.cumastrn(d, dt, l_lpi=True, l_lfd=True)[1]
+            for key in result.keys() - set(names) - set(UNDEFINED):
+                assert same(result[key], base[f"out_{key}"]), (label, key)
+                old_count += 1
+            for key in names:
+                assert np.all(np.isfinite(result[key])), (label, key)
+                if key != "koi":
+                    assert np.all(result[key] >= 0.0), (label, key)
+                e2e[f"{label}.{key}"] = result[key]
+            for key, below in (("lpi", 20.), ("lfd", 25.)):
+                t = result["ptu"]
+                deep = result["ktype"] == 1
+                window = (t >= constants.T_freeze - below) & (t <= constants.T_freeze)
+                reach[key][0] += int(np.count_nonzero(deep & np.any(window, axis=1)))
+                reach[key][1] += int(np.count_nonzero(result[key]))
+            trace = bank / "trace" / f"{label}_trace.npz"
+            if trace.is_file():
+                with np.load(trace) as tr:
+                    inputs = dict(
+                        ktype=result["ktype"], ztu=result["ptu"], zlu=result["plu"],
+                        zkineu=tr["cuascn_1_post.zkineu"], zmflxs=result["pmflxs"],
+                        zten=result["pten"], pap=d["pap"], zdgeoh=d["zdgeoh"], land=d["ildland"],
+                        zqen=result["pqen"], paph=d["paph"], kcbot=result["kcbot"],
+                        zcape=result["pcape"], zgeoh=d["pgeoh"], lpi=result["lpi"],
+                    )
+                for stage in orc.LIGHTNING_ARGS:
+                    for key, value in o.lightning(stage, inputs).items():
+                        assert same(value, result[key]), (label, stage, key)
+                        direct[f"{label}.out_{key}"] = value
+                direct.update({f"{label}.in_{key}": value for key, value in inputs.items()})
+    for arm, (mode, rsltn) in fx.ARMS.items():
+        with np.load(bank / "fixtures" / f"{arm}_L32.npz") as case:
+            st = o.init(mode, rsltn, case["in_pmean"], fx.lego_consts() if mode == 2 else None)
+        full_grid = fx.thermo_temperatures()
+        # Bank every kelvin, all 24 float-neighbour switch samples, and R5 interiors.
+        t = np.unique(np.r_[full_grid[::100], full_grid[-24:],
+                            st["rtt"] + np.array([-.01, -.004, 0., .004, .01]), st["rtwat"] - .004])
+        foe[f"{arm}.t"] = t
+        foe.update({f"{arm}.{key}": value for key, value in o.foe_v(t).items()})
+        inputs = _lightning_edges(st)
+        label = f"{arm}_EDGES"
+        direct.update({f"{label}.in_{key}": v for key, v in inputs.items()})
+        for stage in orc.LIGHTNING_ARGS:
+            direct.update({f"{label}.out_{key}": v for key, v in o.lightning(stage, inputs).items()})
+
+    np.savez_compressed(out / "lightning_e2e.npz", **e2e)
+    np.savez_compressed(out / "lightning_direct.npz", **direct)
+    np.savez_compressed(out / "foe_v.npz", **foe)
+    assert all(nonzero and reached for reached, nonzero in reach.values()), reach
+    print(f"RESULT enabled/disabled Fortran controls: {old_count}/{old_count} other arrays bitwise")
+    print(f"RESULT banked {len(e2e) // len(names)} CUMASTRN sets; deep columns in window / nonzero: {reach}")
+    print(f"RESULT direct bank: {len(direct) // (len(inputs) + len(names))} sets; FOE vector bank: {len(fx.ARMS)} arms")
+
+
 if __name__ == "__main__":
     cmd, *args = sys.argv[1:]
     if cmd == "fixtures":
@@ -289,6 +422,8 @@ if __name__ == "__main__":
         cmd_trace_alone(Path(args[0]), Path(args[1]), Path(args[2]), Path(args[3]))
     elif cmd == "fuzz":
         cmd_fuzz(Path(args[0]), Path(args[1]))
+    elif cmd == "lightning":
+        cmd_lightning(Path(args[0]), Path(args[1]), Path(args[2]))
     elif cmd == "extra":
         cmd_extra(Path(args[0]), Path(args[1]), Path(args[2]))
     else:
