@@ -47,6 +47,46 @@ _CASES = [
 ]
 
 
+@pytest.mark.parametrize("driver", ["run_bomex_les", "run_dycoms_les"])
+@pytest.mark.parametrize("sharpness", [None, 1e30])
+def test_kessler_sharpness_reaches_les_adapter(driver, sharpness, tmp_path, monkeypatch):
+    mod = _load(driver)
+    argv = [driver, "--microphysics", "kessler", "--output", str(tmp_path)]
+    expected = mod.KesslerConfig()
+    if sharpness is not None:
+        argv += ["--kessler-saturation-sharpness", str(sharpness)]
+        expected = mod.KesslerConfig(saturation_sharpness=sharpness)
+    monkeypatch.setattr(sys, "argv", argv)
+    grid = SimpleNamespace(dz=40.0)
+    build_result = (grid, None, None, None)
+    if driver == "run_bomex_les":
+        build_result += (None,)
+    monkeypatch.setattr(mod, "build", lambda *_: build_result)
+
+    class AdapterReached(Exception):
+        pass
+
+    def check_adapter(config, *_):
+        assert config.scheme == "kessler"
+        assert config.kessler == expected
+        assert mod.microphysics_record(config)["kessler"] == dict(expected._asdict())
+        raise AdapterReached
+
+    monkeypatch.setattr(mod, "make_les_microphysics_fn", check_adapter)
+    with pytest.raises(AdapterReached):
+        mod.main()
+
+
+@pytest.mark.parametrize("driver", ["run_bomex_les", "run_dycoms_les"])
+def test_kessler_sharpness_rejected_for_other_microphysics(driver, monkeypatch, capsys):
+    mod = _load(driver)
+    monkeypatch.setattr(sys, "argv", [driver, "--microphysics", "morrison",
+                                    "--kessler-saturation-sharpness", "1e30"])
+    with pytest.raises(SystemExit, match="2"):
+        mod.parse_args()
+    assert "requires --microphysics kessler" in capsys.readouterr().err
+
+
 @pytest.mark.parametrize("driver,extra,label", _CASES, ids=[c[2] for c in _CASES])
 def test_moist_driver_emits_complete_artifact_and_closes_budgets(
         driver, extra, label, tmp_path, capsys, monkeypatch):

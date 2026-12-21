@@ -58,6 +58,7 @@ from legoesm.atmosphere.dynamics.les.spectral_les_moist import (  # noqa: E402
     update_lagrangian_sdm_segment_diagnostics,
 )
 from legoesm.atmosphere.physics.microphysics.config import (  # noqa: E402
+    KesslerConfig,
     MicrophysicsConfig,
     MorrisonConfig,
 )
@@ -97,6 +98,7 @@ from legoesm.atmosphere.les_suite.frame_stats import (  # noqa: E402
 )
 from legoesm.atmosphere.les_suite.scm_coupling import liquid_water_theta  # noqa: E402
 from legoesm.atmosphere.les_suite.scm_runner import microphysics_record  # noqa: E402
+from legoesm.io.git_provenance import git_provenance  # noqa: E402
 
 
 def _record_theta_l(st, ref):
@@ -148,6 +150,8 @@ def parse_args():
     p.add_argument("--microphysics", default="morrison",
                    help="any MicrophysicsConfig scheme (swappable; morrison "
                         "default, SAM flavor).")
+    p.add_argument("--kessler-saturation-sharpness", type=float, default=None,
+                   help="override saturation sharpness for --microphysics kessler.")
     p.add_argument("--lagrangian-sdm", action="store_true",
                    help="OPT-IN persistent advected Lagrangian SDM instead of "
                         "the Eulerian microphysics adapter.")
@@ -281,7 +285,11 @@ def parse_args():
     p.add_argument("--case-label", type=str, default="bomex_cu")
     p.add_argument("--output", type=Path, default=Path("results/les_bomex"))
     add_checkpoint_args(p)
-    return p.parse_args()
+    args = p.parse_args()
+    if args.kessler_saturation_sharpness is not None and (
+            args.microphysics != "kessler" or args.lagrangian_sdm):
+        p.error("--kessler-saturation-sharpness requires --microphysics kessler without --lagrangian-sdm")
+    return args
 
 
 def build(args, dtype):
@@ -389,7 +397,11 @@ def _sgs_label(args):
 def _les_setup(args, g, dt0, micro_cfg):
     """Provenance record of a moist reference run, incl. the microphysics scheme
     and its coefficients (the SCM arm rebuilds the same scheme from it)."""
+    code_commit = git_provenance(constants.__file__).commit
+    if not code_commit:
+        raise SystemExit("cannot determine the git commit of the imported legoesm package")
     return {
+        "code_commit": code_commit,
         "microphysics": microphysics_record(micro_cfg),
         "grid": f"{g.cfg.nx}x{g.cfg.ny}x{g.cfg.nz}",
         "domain_m": [g.cfg.Lx, g.cfg.Ly, g.cfg.Lz],
@@ -400,6 +412,7 @@ def _les_setup(args, g, dt0, micro_cfg):
         "nu_floor_m2_s": float(g.cfg.nu_floor),
         "pr_sgs": float(g.cfg.pr_sgs),
         "scalar_advection": g.cfg.scalar_advection,
+        "sfc_flux_drag": g.cfg.sfc_flux_drag,
         "z0_m": float(g.cfg.z0),
         "positive_mode": args.positive_mode,
         "micro_every": int(args.micro_every),
@@ -751,7 +764,11 @@ def main():
             raise SystemExit("--emit-suite-artifact is wired for the Eulerian "
                              "microphysics path only, not --lagrangian-sdm")
         return run_lagrangian_sdm(args, dtype, g, st, ref, forc)
-    if args.microphysics == "morrison":
+    if args.kessler_saturation_sharpness is not None:
+        micro_cfg = MicrophysicsConfig(
+            scheme="kessler",
+            kessler=KesslerConfig(saturation_sharpness=args.kessler_saturation_sharpness))
+    elif args.microphysics == "morrison":
         micro_cfg = MicrophysicsConfig(
             scheme="morrison", morrison=MorrisonConfig(morrison_flavor="sam"))
     elif args.microphysics == "sdm":

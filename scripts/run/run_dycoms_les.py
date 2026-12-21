@@ -73,6 +73,7 @@ from legoesm.atmosphere.forcing.sam_case_forcing import (  # noqa: E402
     surface_at_day,
 )
 from legoesm.atmosphere.physics.microphysics.config import (  # noqa: E402
+    KesslerConfig,
     MicrophysicsConfig,
     MorrisonConfig,
 )
@@ -105,6 +106,7 @@ from legoesm.atmosphere.les_suite.scm_coupling import (  # noqa: E402
     saturation_adjust,
 )
 from legoesm.atmosphere.les_suite.scm_runner import microphysics_record  # noqa: E402
+from legoesm.io.git_provenance import git_provenance  # noqa: E402
 
 
 def _record_theta_l(st, ref):
@@ -262,6 +264,8 @@ def parse_args():
     p.add_argument("--dt", type=float, default=None)
     p.add_argument("--f32", action="store_true")
     p.add_argument("--microphysics", default="morrison")
+    p.add_argument("--kessler-saturation-sharpness", type=float, default=None,
+                   help="override saturation sharpness for --microphysics kessler.")
     p.add_argument("--n-tracers", type=int, default=9)
     p.add_argument("--scalar-advection", choices=["van_leer","weno5","weno5_hv"], default="van_leer",
                    help="monotone scalar reconstruction (weno5=less diffusive).")
@@ -306,6 +310,8 @@ def parse_args():
                         "of the applied LW forcing, and the column budgets (printed).")
     add_checkpoint_args(p)
     args = p.parse_args()
+    if args.kessler_saturation_sharpness is not None and args.microphysics != "kessler":
+        p.error("--kessler-saturation-sharpness requires --microphysics kessler")
     # The frame label follows the case unless it was given explicitly. The old
     # literal default meant the ONE field that identifies a reference was wrong
     # precisely when it mattered: `--case astex` produced 6 h of genuine ASTEX
@@ -466,11 +472,16 @@ def main():
     # RF01 droplet concentration via the SPECIFIED-Nc path: Morrison's SAM
     # default (predict_Nc=False) uses the constant Nc_0 — the tracer-slot seed
     # alone would be ignored (codex (h)). Nc_0 = 140 cm⁻³ per the RF01 spec.
-    micro_cfg = (MicrophysicsConfig(
-        scheme="morrison",
-        morrison=MorrisonConfig(morrison_flavor="sam", Nc_0=args.n_c_m3))
-        if args.microphysics == "morrison"
-        else MicrophysicsConfig(scheme=args.microphysics))
+    if args.kessler_saturation_sharpness is not None:
+        micro_cfg = MicrophysicsConfig(
+            scheme="kessler",
+            kessler=KesslerConfig(saturation_sharpness=args.kessler_saturation_sharpness))
+    elif args.microphysics == "morrison":
+        micro_cfg = MicrophysicsConfig(
+            scheme="morrison",
+            morrison=MorrisonConfig(morrison_flavor="sam", Nc_0=args.n_c_m3))
+    else:
+        micro_cfg = MicrophysicsConfig(scheme=args.microphysics)
     dt0 = float(args.dt)
     micro = make_les_microphysics_fn(micro_cfg, ref, g.dz,
                                      dt0 * args.micro_every)
@@ -721,6 +732,9 @@ def main():
              z=zc_np, theta_rad_tend=rad_tend, subsidence_w=np.asarray(w_ls))
     if emitter is not None:
         emitter.close_budgets(st)
+        code_commit = git_provenance(constants.__file__).commit
+        if not code_commit:
+            raise SystemExit("cannot determine the git commit of the imported legoesm package")
         art = emitter.artifact(
             case_name=args.case_label,
             sgs="lasd" if args.dynamic else args.sgs_model,
@@ -733,6 +747,7 @@ def main():
             # receives its step means)
             qv_adv=np.zeros_like(zc_np),
             les_setup={
+                "code_commit": code_commit,
                 "microphysics": microphysics_record(micro_cfg),
                 "grid": f"{g.cfg.nx}x{g.cfg.ny}x{g.cfg.nz}",
                 "domain_m": [g.cfg.Lx, g.cfg.Ly, g.cfg.Lz],
@@ -742,6 +757,7 @@ def main():
                 "nu_floor_m2_s": float(g.cfg.nu_floor),
                 "pr_sgs": float(g.cfg.pr_sgs),
                 "scalar_advection": g.cfg.scalar_advection,
+                "sfc_flux_drag": g.cfg.sfc_flux_drag,
                 "z0_m": float(g.cfg.z0), "positive_mode": "conserving",
                 "micro_every": int(args.micro_every), "rad_every": int(args.rad_every),
                 "case": args.case,
