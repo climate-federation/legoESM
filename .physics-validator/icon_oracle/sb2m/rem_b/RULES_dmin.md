@@ -24,9 +24,9 @@ stage contains no traced calls.
 | BD3 | `T+T_0C`, `esat_i/w` and Bolton fit branches (:706–744, :983–1055) | ICON's local temperature origin is 273.16 K | Keep the local parameters, ordered `EXP` expressions and exact strict cutoffs. | 27 values per fit, with nominal temperatures and values on both sides of the low-T threshold. |
 | BD4 | `IF (chi < chi_lim)`, collisional cap, clamped transport formulas (:753–840, :962–974, :1191–1228) | Scalar finite physical inputs | Keep comparisons and operand order, call source-equivalent functions at each source site. | `vent_v` cases on both sides, including the transition triplet. Both viscosity and water conductivity clamp ends, ice sticking cap and full heat-balance updates checked. |
 | BD5 | Adaptive T axis, j → i → l → k scalar iteration, nonpositive update sentinel, relative convergence, `MIN` cap (:105–184, :270–322) | gfortran non-NEC build, fixed `n_temp=23` | Keep loop and per-cell operation order. Count actual updates. Finish the current relative-change evaluation before exiting a nonpositive update. Return zero at 0 °C. | Independent raw oracle axes and tables, access replay counts and miss mask on every grid cell. |
-| BD6 | Forward/backward qi-neighbour fill and masked row mean / hard cap (:327–423) | A defined Fortran neighbour index | Traverse each (pressure, temperature) plane in source order. Retain decreasing pass's `l-1` interior reference and source-order summation of the valid row. Raise on an undefined neighbour index (pending vote). | Forward fill verified on 744 rows per particle. The remaining correction branches are listed under UNCOVERED. |
+| BD6 | Forward/backward qi-neighbour fill and masked row mean / hard cap (:327–423) | A defined Fortran neighbour index | Traverse each (pressure, temperature) plane in source order. Retain decreasing pass's `l-1` interior reference and source-order summation of the valid row. Raise on an undefined neighbour index (P11). | Forward fill verified on 744 rows per particle. The remaining correction branches are listed under UNCOVERED. |
 | BD7 | `locate` sentinel bisection and `linint` tiny interval guard (:1245–1314) | Nonempty monotonic `locate` axis | `locate` uses `x` (the source's computed `xi` is dead), returns Fortran's 1-based index and 0/n outside the range. `linint` retains ordered arithmetic and strict comparison. | 39 locate results, including increasing, decreasing, repeated interior knot and out-of-range ends. Nine linint results, including both sides of the epsilon and extrapolation. |
-| S26, BD8 | Array dimensions in output order and initializer write/read unit factors (:433–449, :598–604, `mo_2mom_mcrph_util.f90:1089–1114, 1183–1200, 1367–1371`) | Generated table, standard 61-node lookup | Return (p, Celsius T, qw, qi) arrays in ICON order. Apply the separate write/read multiplications in memory, and reuse the table port's equidistant resampler with Kelvin conversion. | Unmodified oracle populated `ltabdminwgh` in a fresh scratch directory. All 1,124,352 resampled cells, 165 axis entries and 8 spacings/reciprocals matched. Existing release resampling also checked against `s2_dmin.npz`. |
+| S26, BD8 | Array dimensions in output order and initializer write/read unit factors (:433–449, :598–604, `mo_2mom_mcrph_util.f90:1089–1114, 1183–1200, 1367–1371`) | Generated table, standard 61-node lookup | Return (p, Celsius T, qw, qi) arrays in ICON order. Apply the separate write/read multiplications in memory, and reuse the table port's equidistant resampler with Kelvin conversion. | The unmodified oracle populates `ltabdminwgh` in a fresh scratch directory. The test resamples the banked raw hail table and checks the digests of the table, axes, dimensions, spacings and reciprocals. Existing release resampling is checked against `s2_dmin.npz`. |
 
 ## NOT APPLICABLE
 
@@ -40,8 +40,10 @@ diff and hashes. Public lookups and filenames come from `liboracle.so`.
 Private helper outputs and iteration diagnostics come from `libaccess.so`.
 The diagnostic wrapper replays the scalar loop with the access copy's
 `dwg_fpi`. The runner checks every nonmissing replay value against the public
-lookup before banking the counts and pre-correction miss mask. Every fixture
-reproduced byte-identically, and the stage CLI matched 75/75 arrays.
+lookup as uint64 before banking the counts and pre-correction miss mask.
+The resampled hail fixture records each field's shape, dtype and SHA-256 of
+its little-endian uint64 bytes in C order. The digest comparison rejects a
+one-ULP change to a resampled diameter.
 
 | Particle | Raw table / axes bitwise | Calls total / max | Initial misses / affected (p, T, qw) rows | Final missing | 999.99 m entries |
 |---|---:|---:|---:|---:|---:|
@@ -88,7 +90,9 @@ maximum gap is **0.004572102144265955 m**. The largest axis gap is
 - No traced hail-lookup call site is wired in this stage. The complete hail
   input to that lookup is checked via `ltabdminwgh`.
 
-### PENDING VOTE
+### RESOLVED VOTES
+
+Decisions P10–P15 are recorded in the [round 2 votes table](RULES.md#votes).
 
 - The generator accepts the existing keys `hail` and `graupel` and rejects
   other category names. The filename wrapper accepts a geometry mapping and
@@ -104,3 +108,4 @@ maximum gap is **0.004572102144265955 m**. The largest axis gap is
   four adjacent-double spacings on either side of the computed centre.
   The release diagnostic compares pointwise at the same indices and applies
   ICON's fill recognition tolerance.
+- Bank the resampled hail table and axes as digests with shape and dtype.

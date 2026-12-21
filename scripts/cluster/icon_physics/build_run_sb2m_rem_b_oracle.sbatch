@@ -142,10 +142,10 @@ verify_banks() {
       continue
     fi
     stage_failed=0
-    for f in "$REM/banked/$stage"/"${stage}_"*.npz; do
+    for f in "$REM/banked/$stage"/"${stage}_"*; do
       cmp "$f" "$dest/${f##*/}" || stage_failed=1
     done
-    for f in "$dest"/"${stage}_"*.npz; do
+    for f in "$dest"/"${stage}_"*; do
       cmp "$f" "$REM/banked/$stage/${f##*/}" || stage_failed=1
     done
     if ((stage_failed)); then

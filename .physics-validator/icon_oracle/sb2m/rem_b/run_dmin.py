@@ -3,14 +3,16 @@
     python run_dmin.py fixtures LIBORACLE LIBACCESS OUTDIR
     python run_dmin.py compare DIR_A DIR_B
 
-Output contains numeric arrays only. Filename bytes and diagnostic counts are
-stored as int64 so the comparator can check every array as uint64.
+The raw fixtures use float64 and int64 arrays for uint64 comparison. The
+resampled hail fixture records per-field SHA-256 digests and array metadata.
 """
 
 from __future__ import annotations
 
 import argparse
 import ctypes as C
+import hashlib
+import json
 import os
 import tempfile
 from itertools import product
@@ -21,6 +23,7 @@ import numpy as np
 _SHAPE = (8, 23, 48, 48)
 _AXES = ("x1", "x2", "x3", "x4")
 _STEMS = ("hail", "graupel")
+_RESAMPLED_DIGEST = "dmin_hail_resampled_digest.json"
 _MISS_THRESH, _DIAMETER_CAP = -900.0, 999.99
 _HELPERS = ("dwg_fpi", "vent_v", "e_colli", "e_collw", "vfall_graupel", "Cice", "Cwater",
             "diff_vap_air", "dyn_visc_air", "esat_i", "esat_w", "esat_w_bolton", "Lh_m",
@@ -83,6 +86,17 @@ def _call_resampled(library):
             os.chdir(cwd)
     table.update(zip(("dx1", "dx2", "dx3", "dx4", "odx1", "odx2", "odx3", "odx4"), spacing))
     return table
+
+
+def resampled_digests(table):
+    """Hash each field's little-endian uint64 bytes in C order and record its metadata."""
+    digests = {}
+    for key, value in table.items():
+        array = np.asarray(value)
+        bits = array.view(np.uint64).astype("<u8", copy=False)
+        digests[key] = dict(shape=list(array.shape), dtype=array.dtype.name,
+                            sha256=hashlib.sha256(bits.tobytes(order="C")).hexdigest())
+    return digests
 
 
 def _edges(*knots):
@@ -238,17 +252,32 @@ def make_fixtures(oracle_path, access_path, out):
                             counts=counts, miss_mask=filled.astype(np.int64))
     np.savez_compressed(out / "dmin_helpers.npz", **_call_helpers(access, tables, params))
     np.savez_compressed(out / "dmin_filebase.npz", **_call_filebases(oracle, params))
-    np.savez_compressed(out / "dmin_hail_resampled.npz", **_call_resampled(oracle))
+    digests = resampled_digests(_call_resampled(oracle))
+    (out / _RESAMPLED_DIGEST).write_text(json.dumps(digests, indent=2, sort_keys=True) + "\n")
     _release_report(tables[1])
 
 
 def compare(a, b):
-    names = {p.name for p in a.glob("dmin_*.npz")}
-    if not names or names != {p.name for p in b.glob("dmin_*.npz")}:
+    names_a, names_b = (
+        {p.name for p in directory.glob("dmin_*.npz")} | {p.name for p in directory.glob(_RESAMPLED_DIGEST)}
+        for directory in (a, b)
+    )
+    if not names_a or names_a != names_b:
         print("RESULT dmin compare: fixture file sets differ or are empty")
         return 4
+    digests_match = True
+    if _RESAMPLED_DIGEST in names_a:
+        left, right = (json.loads((directory / _RESAMPLED_DIGEST).read_text()) for directory in (a, b))
+        if not left or left.keys() != right.keys():
+            print(f"RESULT dmin compare: {_RESAMPLED_DIGEST} key sets differ or are empty")
+            return 4
+        changed = [key for key in sorted(left) if left[key] != right[key]]
+        for key in changed:
+            print(f"  differs: {_RESAMPLED_DIGEST}:{key} digest, dtype or shape")
+        print(f"RESULT dmin compare: {len(left) - len(changed)}/{len(left)} digests equal")
+        digests_match = not changed
     total, differences = 0, 0
-    for name in sorted(names):
+    for name in sorted(names_a - {_RESAMPLED_DIGEST}):
         with np.load(a / name) as left, np.load(b / name) as right:
             if not left.files or set(left.files) != set(right.files):
                 print(f"RESULT dmin compare: {name} key sets differ or are empty")
@@ -264,8 +293,9 @@ def compare(a, b):
                 if mismatches:
                     differences += 1
                     print(f"  differs: {name}:{key} mismatched entries {mismatches}/{x.size}")
-    print(f"RESULT dmin compare: {total - differences}/{total} arrays bitwise equal")
-    return 4 if differences else 0
+    if total:
+        print(f"RESULT dmin compare: {total - differences}/{total} arrays bitwise equal")
+    return 4 if differences or not digests_match else 0
 
 
 def main(argv=None):

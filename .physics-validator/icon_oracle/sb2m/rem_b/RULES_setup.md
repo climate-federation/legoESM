@@ -21,8 +21,8 @@ for compiler, source, access diff, and package provenance.
 | BS3 | Conditional rain shape (181–199) | Diameter relative to `cmu3` | Keep both source expressions in their original arithmetic order. `Switches.cgt` and `if_` blend just above `cmu3` with the standard operand magnitude scaling. Hard uses the complement of ICON's `<=` arm including the tie. |
 | BS4 | `_CRAYFTN` declaration split (181–185) | Parent flags leave `_CRAYFTN` undefined | `gfortran -cpp -E` selected `PURE FUNCTION` at line 184. An additional `-D_CRAYFTN` preprocessing pass selected line 182 and left the body identical. One JAX implementation covers both declarations. |
 | BS5 | General gamma moments, partial/full collision moment setup (245–272, 391–596, 849–914) | Positive PSD gamma arguments and physically valid means | Preserve arithmetic order per coefficient, including the source's `pa` factor in `coll_delta_bb_pm_bfull_fix`. Set both indices of every matrix. Fortran packs column-major and tests unpack by moment coordinates. Independently check every private routine in the access build. |
-| BS6 | Cloud shape selection (660–683) | `mu == 1` or admissible positive non-unit shape | Reuse the existing coefficients for the default cloud tuple. Keep the analytic unit-mu formula for another nu/x_max and the explicit generalized gamma formula for the other arm. Pass the incoming `c_z` through to the generalized calculation. |
-| BS7 | OPTIONAL CCN arguments and SELECT CASE (916–1002) | CCN type 1 or 6–9, or config absent/nonpositive to select a default | Map `PRESENT` to Python `None`. Reuse the type 7 coefficients and overwrite only fields that differ in the other cases. Take `wcb_min` explicitly, since ICON reads the module config independently of its optional config dummy. Map ICON's invalid-type `finish` to `ValueError`. |
+| BS6 | Cloud shape selection (660–683) | `mu == 1` or admissible positive non-unit shape | Evaluate the analytic unit-mu formula or the explicit generalized gamma formula in source order. The default inputs reproduce the existing cloud coefficients bitwise. Pass the incoming `c_z` through to the generalized calculation. |
+| BS7 | OPTIONAL CCN arguments and SELECT CASE (916–1002) | CCN type 1 or 6–9, or config absent/nonpositive to select a default | Presence of `n_cn0` selects the gscp5 base and default parameters from lines 61–62. Its absence selects gscp4. A positive config selector overrides the default CCN type. Reuse the type 7 coefficients and overwrite the fields that differ in the other cases. Take `wcb_min` explicitly, since ICON reads the module config independently of its optional config dummy. Map ICON's invalid-type `finish` to `ValueError`. |
 | BS8 | Hail diagnostic moment products (1004–1016) | Particle terminal-velocity law and positive gamma arguments | Keep `v^3`, `3v^2`, and `3v` factors in their source order with `fracmoment_gamma_explog`. The three outputs are individually banked and load-bearing. |
 
 The fixed matrix arithmetic was checked against the compiled routines, not
@@ -98,7 +98,9 @@ numerical scope.
   unit mu (`mo_2mom_mcrph_main.f90:281`), so the other mu cases invoke setup
   directly with source particle mu values.
 
-## PENDING VOTE
+## RESOLVED VOTES
+
+Decisions P1–P4 are recorded in the [round 2 votes table](RULES.md#votes).
 
 - **Smoothing scale:** use the normalized-log summand magnitudes for the
   diameter's lower clamp and the unit fraction for the liquid-water lower

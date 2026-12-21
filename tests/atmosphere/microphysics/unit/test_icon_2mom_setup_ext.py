@@ -204,6 +204,15 @@ def test_cloud_setup():
         _same_bits([actual["k_au"], actual["k_sc"]], [k_au, k_sc])
 
 
+def test_computed_default_cloud_setup_matches_existing_coefficients(monkeypatch):
+    cloud = tables.PARTICLES["cloud"]
+    expected = tables._PC["cloud"]
+    monkeypatch.delitem(tables._PC, "cloud")
+    actual = setup.setup_cloud_autoconversion_sb(cloud, {"c_z": tables._moment_gamma(cloud, 2)})
+    for key in ("k_au", "k_sc"):
+        _same_bits(actual[key], expected[key])
+
+
 def test_ccn_cloud_type():
     z = _read("host")
     for (has_n, has_cfg, code, n_cn0, wcb), expected in zip(z["ccn_cases"], z["ccn"], strict=True):

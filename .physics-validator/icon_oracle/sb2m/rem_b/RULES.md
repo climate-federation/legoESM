@@ -10,6 +10,8 @@ builds the public and access libraries with the parent compiler flags, then
 reproduces each available stage's banked fixtures. Each stage runner also
 supports `compare <dirA> <dirB>`.
 
+## Votes
+
 | Vote | Decision | Record |
 |---|---|---|
 | V1 | One new module per ICON source file | claude a / glm a / codex a |
@@ -22,3 +24,31 @@ supports `compare <dirA> <dirB>`.
 | V8 | Preserve ICON saturation expressions inside translated routines with ratchet escapes where required | claude a / glm a / codex a |
 | V9 | Bank-only uint64 comparisons at x64. Plant a per-stage relative 2^-50 parameter mutant | claude a / glm a / codex a |
 | V10 | No decision supplied | |
+
+| Round 2 | Item | Adopted | Record |
+|---|---|---|---|
+| P1 | Setup smoothing scales | a | claude a / glm a / codex a |
+| P2 | Setup fixture grid | a | claude a / glm a / codex a |
+| P3 | Setup host API (mappings, explicit `wcb_min`, `ValueError`) | a | claude a / glm a / codex a |
+| P4 | Gradient criteria | a | claude a / glm a / codex a |
+| P5 | Util clamp/floor scales | a | claude a / glm a / codex a |
+| P6 | `dmin_wetgrowth_fun` ratio gate design | a | claude a / glm a / codex a |
+| P7 | `e_stick` colder-side blend | a | claude a / glm a / codex a |
+| P8 | Util fixtures and legacy lookup fed the S2 table | a | claude a / glm a / codex a |
+| P9 | `ValueError` and signed normalized per-case gaps | a | claude a / glm a / codex a |
+| P10 | Dmin generator/filename API | a | claude a / glm a / codex a |
+| P11 | `ValueError` on undefined neighbour index | a | claude a / glm a / codex a |
+| P12 | Dmin helper sampling and release comparison | a | claude a / glm a / codex a |
+| P13 | Resampled-table digest | b | claude b / glm b / codex a |
+| P14 | Keep the 10-line additive edit to `_icon_2mom_tables.py` | a | claude a / glm a / codex a |
+| P15 | Accept sibling private-attribute access as [open debt](#open-debt) | a | claude a / glm a / codex a |
+
+## Open debt
+
+P15 accepts sibling private-attribute access in rem-b as open debt.
+
+## ASKED (user, 2026-12-21)
+
+Stream rem-a owns the option-only LWF routines and `qgl`/`qhl` state. Rem-b
+provides the traced helpers `particle_lwf_idx`, `particle_normdiameter` and
+`rat2do3`. Their signatures must stay stable.

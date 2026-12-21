@@ -53,7 +53,7 @@ Fixture SHA-256
 6f170bceefee92f088764b5c76d3f16b591cf6c307e53d456ff5dbc607d603d7  dmin_filebase.npz
 72dc6289fbcdcca542f591fb0e028a5a1a4e2a4633034c9346b92100e6c3d654  dmin_graupel.npz
 56125c479268d4cb93022ed1e343dfa9e6300e3a51e4b90d4b6665762bb81976  dmin_hail.npz
-606eaad89c84d0895d40a03a2482f9b87126ac883e7a372e3041b0af59226463  dmin_hail_resampled.npz
+a981d1aafef4f05e4f8ff48141c75e4ef2f9a4b88720b8bfee3686328a778c62  dmin_hail_resampled_digest.json
 3348a2c01c93c410e693bea22eba8d51d619217be20a2612147f5745b94175d8  dmin_helpers.npz
 
 Clean-build fixture evidence
@@ -102,3 +102,21 @@ tests/atmosphere/microphysics/unit/test_icon_2mom_dmin_wetgrowth.py ............
   differs: dmin_helpers.npz:out_conduct_air mismatched entries 23/23
 RESULT dmin compare: 38/39 arrays bitwise equal
 ======================== 26 passed in 70.26s (0:01:10) =========================
+
+Fix round 1, P13 digest fixture
+SLURM job 11902819, worktree base 7cd0062534fc20f61249f6b8122a7feff0063343
+The shared check_icon, build_libraries, generate_fixtures and verify_banks functions
+ran from a fresh build directory with the uncommitted fix-round harness.
+efab9e673ce0930d63df00d7bf524f0c0b1357063dff8e46fa455eedb448ed33  scripts/cluster/icon_physics/build_run_sb2m_rem_b_oracle.sbatch
+125dfb3b93083fa363a0671a77093567527353feca87046b2d0232ae3ea05c2d  .physics-validator/icon_oracle/sb2m/rem_b/run_dmin.py
+29d4449f9ac7895da815ee6c263ffaf9ca7e982a16ef5a80063704e68f1256ee  liboracle.so
+1bfc56043eee24dd554c42aff825810ed92c28f72500709b4b8d30dd8b213eaf  libaccess.so
+The unmodified ICON initializer supplied ltabdminwgh. Each field records its
+shape, dtype and SHA-256 of its little-endian uint64 bytes in C order.
+All 14 fields matched the previous full bank as uint64 after resampling the
+banked raw hail table and matched the fresh ICON digests.
+RESULT dmin banked fixtures reproduced byte-identical
+RESULT setup banked fixtures reproduced byte-identical
+RESULT util banked fixtures reproduced byte-identical
+RESULT dmin compare: 14/14 digests equal
+RESULT dmin compare: 61/61 arrays bitwise equal

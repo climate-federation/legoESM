@@ -50,6 +50,11 @@ _log10 = jnp.log10
 _LWF_EPS = 1e-20  # ICON particle_lwf_idx denominator regularization
 _RAIN_LEFT_SCALE = 4.0  # ICON rain_mue_dm_relation, left-arm tanh argument
 _DIAG_KINETIC_FACTOR = 0.5  # coeff-ok: ICON hail kinetic energy factor
+# mo_2mom_mcrph_setup.f90:61–62
+_CLOUD_TYPE_DEFAULT_GSCP4 = 2600
+_CCN_TYPE_GSCP4 = 7
+_CLOUD_TYPE_DEFAULT_GSCP5 = 2600
+_CCN_TYPE_GSCP5 = 8
 _CCN_CASES = {
     1: dict(ncn0=200.0e6, nmin=10.0e6, lsigs=0.0, r2=0.0, etas=0.0),
     6: dict(ncn0=100.0e6, etas=0.9),
@@ -192,13 +197,11 @@ def D_average_factor(p):  # noqa: N802 — ICON routine name
 def setup_cloud_autoconversion_sb(cloud, cloud_coeffs):
     """Return k_au and k_sc, reading the incoming c_z in the generalized arm."""
     nu, mu, x_max = (cloud[k] for k in ("nu", "mu", "x_max"))
-    default = tables.PARTICLES["cloud"]
     kc = tables._KC_AUTOCON
     if mu == 1.0:
-        if nu == default["nu"] and x_max == default["x_max"]:
-            return {k: tables._PC["cloud"][k] for k in ("k_au", "k_sc")}
-        k_au = kc / x_max * tables._AU_TWENTIETH * (nu + 2.0) * (nu + 4.0) / (nu + 1.0) ** 2
-        k_sc = kc * (nu + 2.0) / (nu + 1.0)
+        nu1 = nu + 1.0
+        k_au = kc / x_max * tables._AU_TWENTIETH * (nu + 2.0) * (nu + 4.0) / (nu1 * nu1)
+        k_sc = kc * (nu + 2.0) / nu1
     else:
         g1, g2 = tables._g12(cloud)
         g3 = _gamma((nu + 3.0) / mu)
@@ -269,17 +272,21 @@ def set_ccn_cloud_type(*, ccn_type=None, n_cn0=None, wcb_min):
     n_cn0 selects the gscp5 defaults by presence. An explicit positive
     ccn_type overrides that choice. wcb_min comes from ICON's module config.
     """
-    if ccn_type is None or ccn_type <= 0:
-        ccn_type = 7 if n_cn0 is None else 8
-    if ccn_type != 7 and ccn_type not in _CCN_CASES:
+    if n_cn0 is not None:
+        selected_ccn_type = _CCN_TYPE_GSCP5
+        cloud_type_base = _CLOUD_TYPE_DEFAULT_GSCP5
+    else:
+        selected_ccn_type = _CCN_TYPE_GSCP4
+        cloud_type_base = _CLOUD_TYPE_DEFAULT_GSCP4
+    if ccn_type is not None and ccn_type > 0:
+        selected_ccn_type = ccn_type
+    if selected_ccn_type != 7 and selected_ccn_type not in _CCN_CASES:
         raise ValueError("Invalid value for ccn_type")
     coeffs = dict(tables._CCN)
-    if ccn_type != 7:
-        coeffs.update(_CCN_CASES[ccn_type])
+    if selected_ccn_type != 7:
+        coeffs.update(_CCN_CASES[selected_ccn_type])
     coeffs["wcb_min"] = wcb_min
-    # The banked cloud type also encodes a CCN type and the driver's iwarmrain.
-    cloud_type_base = tables.CLOUD_TYPE // 100 * 100
-    return ccn_type, cloud_type_base + 10 * ccn_type, coeffs
+    return selected_ccn_type, cloud_type_base + 10 * selected_ccn_type, coeffs
 
 
 def setup_diag_coeffs(hail):
