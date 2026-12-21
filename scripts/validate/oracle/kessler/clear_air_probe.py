@@ -24,6 +24,7 @@ for its level spacing; with no rain the levels do not interact), fp64.
 
 usage: JAX_ENABLE_X64=1 python clear_air_probe.py [--sharpness 100] [--dt 1]
            [--calls 2000] [--json out.json]
+       JAX_ENABLE_X64=1 python clear_air_probe.py --write-gaps PATH
 """
 from __future__ import annotations
 
@@ -33,7 +34,13 @@ import math
 import subprocess
 from pathlib import Path
 
+import jax.numpy as jnp
+import numpy as np
+
+FIXTURE = Path(__file__).resolve().parents[4] / "tests/atmosphere/oracle_fixtures/kessler.npz"
+STATES = ("T", "q_v", "q_c", "q_r")
 HARD = 1.0e30
+CELL_DT = 1.0
 TEMPS_K = (280.0, 290.0, 300.0)
 P_PA = 9.0e4
 RH_CLEAR = (0.5, 0.8, 0.9, 0.94, 0.97, 0.99, 0.999)
@@ -79,6 +86,72 @@ def kessler_saturation(T, dt):
     c2 = step(T, q2, zero, HARD, dt)[2]
     D = (q2 - q1) / (c2 - c1)
     return q1 - c1 * D, D
+
+
+def fixture_inputs(fx, dtype=jnp.float64):
+    return [jnp.asarray(fx[k], dtype=dtype) for k in
+            ("col_T", "col_q_v", "col_q_c", "col_q_r", "col_p_full",
+             "col_rho", "col_dz")]
+
+
+def fixture_oracle(fx, dt):
+    t = f"ora_dt{dt:g}_"
+    rho_w = json.loads(str(fx["meta"]))["rho_water"]
+    return dict(T=fx[t + "theta"] * fx["ora_in_pk"], q_v=fx[t + "q_v"],
+                q_c=fx[t + "q_c"], q_r=fx[t + "q_r"],
+                precip=fx[t + "precl_m_s"] * rho_w)
+
+
+def band_cells(targets, cloud_fraction):
+    """Set k*(prod + q_c)/q_vs to targets with q_c = cloud_fraction*q_vs/k."""
+    from legoesm.atmosphere.physics.microphysics.config import KesslerConfig
+
+    _, jnp = _jax()
+    targets = jnp.asarray(targets, dtype=jnp.float64)
+    temperature = jnp.full_like(targets, 290.0)
+    qvs, denominator = kessler_saturation(temperature, CELL_DT)
+    width = qvs / KesslerConfig().saturation_sharpness
+    qc = cloud_fraction * width
+    qv = qvs + denominator * (targets * width - qc)
+    return temperature, qv, qc, width
+
+
+def band_cloud_after(u, temperature, qv, qc, width):
+    """Cloud after the step as a function of a scaled vapour perturbation."""
+    from legoesm.atmosphere.physics.microphysics.config import KesslerConfig
+
+    k = KesslerConfig().saturation_sharpness
+    return step(temperature, qv + u * 1e-3 * width, qc, k, CELL_DT)[2][0]
+
+
+def default_gaps():
+    """Absolute gaps by fixture column and by single-cell band target."""
+    from legoesm.atmosphere.physics.microphysics.config import KesslerConfig
+    from legoesm.atmosphere.physics.microphysics.kessler import kessler_step_states
+
+    _jax()
+    with np.load(FIXTURE) as fx:
+        inputs = fixture_inputs(fx)
+        cfg = KesslerConfig(conserving_sedimentation=False)
+        fixture = {}
+        for dt in (1200, 300):
+            out = kessler_step_states(*inputs, dt, cfg)
+            oracle = fixture_oracle(fx, dt)
+            fixture[str(dt)] = {}
+            for field, actual in zip(STATES + ("precip",), out[:5]):
+                gap = np.abs(np.asarray(actual) - oracle[field])
+                if field != "precip":
+                    gap = gap.max(axis=-1)
+                fixture[str(dt)][field] = gap.tolist()
+
+    band = {}
+    for label, fraction in (("clear", 0.0), ("cloudy", 0.5)):
+        targets = (0.25, 0.5, 0.75)
+        temperature, qv, qc, _ = band_cells(targets, fraction)
+        default = step(temperature, qv, qc, cfg.saturation_sharpness, CELL_DT)[2]
+        hard = step(temperature, qv, qc, HARD, CELL_DT)[2]
+        band[label] = dict(zip(map(str, targets), np.abs(default - hard).tolist()))
+    return {"fixture": fixture, "band": band}
 
 
 def probe(sharpness, dt, calls):
@@ -143,10 +216,15 @@ def report(res):
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--sharpness", type=float, default=100.0)
-    ap.add_argument("--dt", type=float, default=1.0)
+    ap.add_argument("--dt", type=float, default=CELL_DT)
     ap.add_argument("--calls", type=int, default=2000)
     ap.add_argument("--json", type=Path)
+    ap.add_argument("--write-gaps", type=Path)
     a = ap.parse_args(argv)
+    if a.write_gaps:
+        gaps = default_gaps()
+        a.write_gaps.write_text(json.dumps(gaps, indent=2) + "\n")
+        return gaps
     res = probe(a.sharpness, a.dt, a.calls)
     here = Path(__file__).resolve().parent
     res["git"] = subprocess.run(["git", "-C", str(here), "rev-parse", "HEAD"],

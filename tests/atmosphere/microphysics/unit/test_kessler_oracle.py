@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import runpy
 from pathlib import Path
 
 import jax
@@ -29,6 +30,9 @@ jax.config.update("jax_enable_x64", True)
 ROOT = Path(__file__).resolve().parents[4]
 FIXTURE = ROOT / "tests/atmosphere/oracle_fixtures/kessler.npz"
 GENERATOR = ROOT / "scripts/validate/oracle/kessler/make_fixture.py"
+PROBE = runpy.run_path(str(GENERATOR.with_name("clear_air_probe.py")))
+_inputs = PROBE["fixture_inputs"]
+_oracle = PROBE["fixture_oracle"]
 TOL = 1.0e-10
 HARD_LIMIT = dict(saturation_sharpness=1.0e30, conserving_sedimentation=False)
 STATES = ("T", "q_v", "q_c", "q_r")
@@ -44,20 +48,6 @@ def _rel(a, b):
     assert np.all(np.isfinite(a)) and np.all(np.isfinite(b))
     d = np.maximum(np.abs(a), np.abs(b))
     return np.where(d > 0, np.abs(a - b) / np.where(d > 0, d, 1.0), 0.0)
-
-
-def _inputs(fx, dtype=jnp.float64):
-    return [jnp.asarray(fx[k], dtype=dtype) for k in
-            ("col_T", "col_q_v", "col_q_c", "col_q_r", "col_p_full",
-             "col_rho", "col_dz")]
-
-
-def _oracle(fx, dt):
-    t = f"ora_dt{dt:g}_"
-    rho_w = json.loads(str(fx["meta"]))["rho_water"]
-    return dict(T=fx[t + "theta"] * fx["ora_in_pk"], q_v=fx[t + "q_v"],
-                q_c=fx[t + "q_c"], q_r=fx[t + "q_r"],
-                precip=fx[t + "precl_m_s"] * rho_w)
 
 
 def _ours(fx, dt, cfg, dtype=jnp.float64):
@@ -99,16 +89,19 @@ def test_step_matches_oracle_at_hard_limit(dt):
     assert np.any(ora["q_c"] < fx["col_q_c"]) and np.any(ora["q_c"] > fx["col_q_c"])
 
 
-@pytest.mark.parametrize("dt", [1200.0, 300.0])
-def test_default_smoothing_gap_is_reported(dt):
-    """Not a tolerance: prints the default-sharpness gap for the PR record."""
-    from legoesm.atmosphere.physics.microphysics.config import KesslerConfig
-    fx = _fx()
-    ours = _ours(fx, dt, KesslerConfig(conserving_sedimentation=False))
-    ora = _oracle(fx, dt)
-    print(f"dt={dt:g} DEFAULT sharpness max rel err",
-          {k: float(_rel(ours[k], ora[k]).max()) for k in ora},
-          "min q_c", float(jnp.min(ours["q_c"])))
+def test_default_smoothing_gap_per_case():
+    expected = json.loads(Path(__file__).with_name("kessler_smooth_gaps.json").read_text())
+    actual = PROBE["default_gaps"]()
+    assert actual.keys() == expected.keys()
+    for group, cases in actual.items():
+        assert cases.keys() == expected[group].keys()
+        for case, fields in cases.items():
+            assert fields.keys() == expected[group][case].keys()
+            for field, gaps in fields.items():
+                np.testing.assert_allclose(gaps, expected[group][case][field],
+                                           rtol=1e-6, atol=1e-12, strict=True,
+                                           err_msg=f"{group}/{case}/{field}")
+    assert any(gap > 1e-12 for cases in actual["band"].values() for gap in cases.values())
 
 
 def test_public_entry_point_returns_the_step_as_tendencies():

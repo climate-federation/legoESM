@@ -177,19 +177,24 @@ def test_scheme_gsam_sequence_and_flux(dtype):
 
 def test_existing_defaults_and_variant_guards():
     config = KesslerConfig()
-    assert tuple(config[:10]) == (0.001, 0.001, 2.2, 1.0, 5.0, 100.0, False, 1.1, 5.0, True)
+    variant = config._fields.index("variant")
+    assert tuple(config[:variant]) == (
+        0.001, 0.001, 2.2, 1.0, 5.0, 100.0, "c2_taper", False, 1.1, 5.0, True)
     assert config.variant == "escomp"
     assert MicrophysicsConfig().scheme == "none"
     assert MicrophysicsConfig(scheme="kessler").kessler == config
     with pytest.raises(ValueError, match="Unknown Kessler variant"):
         port.kessler_microphysics(*([None] * 8), config._replace(variant="other"))
-    for name in config._fields[:10]:
-        value = getattr(config, name)
-        override = not value if isinstance(value, bool) else value + 1.0
+    def changed(value, step):
+        if isinstance(value, bool):
+            return not value
+        return value + "_other" if isinstance(value, str) else value + step
+
+    for name in config._fields[:variant]:
+        override = changed(getattr(config, name), 1.0)
         with pytest.raises(ValueError, match=rf"KesslerConfig\.{name} is inactive"):
             port.kessler_microphysics(*([None] * 8), ICON._replace(**{name: override}))
-    for name in config._fields[11:]:
-        value = getattr(config, name)
-        override = not value if isinstance(value, bool) else value + 1
+    for name in config._fields[variant + 1:]:
+        override = changed(getattr(config, name), 1)
         with pytest.raises(ValueError, match=rf"KesslerConfig\.{name} is inactive"):
             port.kessler_microphysics(*_scheme_inputs(jnp.float64), config._replace(**{name: override}))

@@ -493,7 +493,9 @@ class KesslerConfig(NamedTuple):
     accretion_coeff: float = 2.2                # Collection coefficient
     evaporation_coeff: float = 1.0              # Evaporation coefficient
     rain_fall_speed: float = 5.0                # Terminal velocity [m/s]
-    saturation_sharpness: float = 100.0         # Smooth switch sharpness
+    saturation_sharpness: float = 100.0         # k [-], band q_vs/k, math.inf = oracle
+    # Only legal form for saturation_sharpness. Omitted in pre-2026-12-21 softplus records.
+    saturation_form: str = "c2_taper"
     # --- Hard (iterated) saturation-adjustment guard (opt-in) ---
     # Iterated (bracketed-bisection) saturation adjustment that lands q_v ON liquid
     # saturation curve where q_v > hard_sat_adjust_threshold * q_sat, draining

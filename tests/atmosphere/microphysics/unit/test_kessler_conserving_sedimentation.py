@@ -81,6 +81,23 @@ def test_traced_switch_raises():
             *args, 300.0, KesslerConfig(conserving_sedimentation=flag)))(True)
 
 
+def test_traced_saturation_sharpness_raises():
+    from legoesm.atmosphere.physics.microphysics.config import KesslerConfig
+    from legoesm.atmosphere.physics.microphysics.kessler import kessler_step_states
+    f = np.load(FIXTURE)
+    args = [jnp.asarray(f[k]) for k in (
+        "col_T", "col_q_v", "col_q_c", "col_q_r", "col_p_full", "col_rho",
+        "col_dz")]
+    with pytest.raises(ValueError, match="saturation_sharpness"):
+        jax.jit(lambda sharpness: kessler_step_states(
+            *args, 300.0, KesslerConfig(saturation_sharpness=sharpness)))(100.0)
+
+
+def test_unknown_saturation_form_raises():
+    with pytest.raises(ValueError, match="saturation_form"):
+        _excess(300.0, saturation_form="softplus")
+
+
 def test_top_layer_courant_is_limited():
     """Heavy rain in a thin top layer: the conserving CFL covers the top level
     too, so the outflow never overdraws the layer and no water is clipped."""
