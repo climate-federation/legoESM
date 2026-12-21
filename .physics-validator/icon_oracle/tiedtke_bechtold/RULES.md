@@ -645,7 +645,7 @@ AMIP lane that supports ICON Bechtold convection and writes fields.
 | D6 | Disabled fields are absent from the output, optional accumulators, carry leaves and checkpoint sidecars | A | A | A |
 | D7 | FP64 device sums on x64 devices and FP32 device sums otherwise. Host sums are FP64 and NetCDF variables are FP32. | A | A | A |
 | D8 | Compare flags-off NetCDF files byte for byte against detached base `88614562a1` across a day/month boundary, with fixed test-only timestamps and tracking IDs | A | A | A |
-| D9 | Flags-on NetCDF checks for MPAS, FV3-duo column serial and face/window SPMD, lat-lon and Gaussian columns, native lat-lon scan and per-step rollout, plus runnable MPI lanes. Exercise each flag and both and check metadata and L32 values. | B | A | A |
+| D9 | Flags-on NetCDF checks for MPAS serial and cell MPI, FV3-duo column serial and face/window SPMD, lat-lon and Gaussian columns, and native lat-lon serial scan and per-step rollout. Exercise each flag and both and check metadata and L32 values. | B | A | A |
 | D10 | Refuse lightning flags on native lat-band SPMD at config and model entry | A | A | — |
 
 The CF long names are “ICON Lightning Potential Index”, “ICON Modified
@@ -658,7 +658,7 @@ surface accumulator. Native lat-lon integrates the unified pipeline's
 diagnostics in an optional `SegmentCarry` on the compiled lane and in the
 same native-grid calendar windows on the per-step lane. The compiled forcing
 pack receives a schedule of seconds allocated to each day by each model
-step. At a transfer, the collector gathers owned rows where applicable and
+step. At a transfer, the collector gathers owned MPAS cells under MPI and
 regrids the duration integrals. Existing spatial accumulator classes sum the
 regridded integrals and their coverage, and CFWriter writes the `Convday`
 and `Convmon` tables.
@@ -674,6 +674,20 @@ available for continuation.
 **KNOWN LIMITATION** — Native lat-band SPMD has no field writer. Either
 lightning flag raises a configuration error on that lane.
 
+**X1 (Claude A, GLM A, Codex A)** — Delete the PR-added convective gather
+for native lat-lon band MPI. Native lat-lon band MPI cannot run ICON TB.
+For hydrostatic runs, `finite_volume`, `centered`, and `latlon_cgrid` all
+select the same C-grid solver
+(`packages/coupler/legoesm/driver/component_factory.py:53-58`, with the
+hydrostatic `latlon_cgrid` entry on line 59). The driver
+rejects shallow water and the factory offers no native lat-lon nonhydrostatic
+solver. The existing face-wind guard
+(`packages/coupler/legoesm/driver/model_driver.py:8693-8708`) refuses band MPI
+before either rollout. In two-rank job 11903459, both ranks hit that guard
+for both native lat-lon attempts, and the MPAS cell MPI file test passed on
+both ranks. The two-rank refusal regression checks the guard with both
+lightning flags enabled.
+
 **V-CFL (Claude A, GLM A, Codex A)** — With the convective output window
 active, the native compiled and per-step rollouts raise when the diagnostic
 CFL exceeds the adaptive-halving threshold. This prevents overlapping
@@ -685,8 +699,8 @@ flags. The detached base segfaulted under those flags on FV3-duo serial,
 face and window layouts, the Gaussian column, and native lat-lon per-step
 rollout (#3016). The supplemental Gaussian column and native lat-lon per-step
 checks compared against the legacy CPU fusion emitter.
-The two-rank MPI launcher failed in this sandbox because PMIx could not
-create its listener socket. The MPI runtime checks were skipped even
+In Round 3 the two-rank MPI launcher failed in the sandbox because PMIx
+could not create its listener socket. The MPI runtime checks were skipped even
 though `mpi4jax` was installed.
 
 The flags-on tests passed for MPAS serial, FV3-duo column serial and

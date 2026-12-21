@@ -29,6 +29,8 @@ METADATA = {
     "lfd": ("day-1 km-2", "Lightning Flash Density"),
     "cape": ("J kg-1", "ICON Convection-Scheme CAPE"),
 }
+# Native lat-lon band MPI cannot run ICON TB
+# (packages/coupler/legoesm/driver/model_driver.py:8693).
 ROUTES = (
     ("mpas", 1),
     ("duo", 1),
@@ -405,20 +407,14 @@ def _run_real_lightning(route, output):
 
 
 def _spatial_replay(driver):
-    if driver.config.grid.grid_type == "mpas":
-        layout = driver._voronoi_layout
-        if layout is None:
-            pattern = 1.0 + np.arange(driver.grid.grid_lat.size)
-        else:
-            part = layout.partition
-            pattern = 1.0 + np.asarray(part.local_cells)
-            # An owned cell accidentally overwritten by a halo copy must fail.
-            pattern[part.n_owned_cells:] += part.nCells_global
+    layout = driver._voronoi_layout
+    if layout is None:
+        pattern = 1.0 + np.arange(driver.grid.grid_lat.size)
     else:
-        lat = np.asarray(driver.grid.grid_lat).ravel()
-        lon = np.asarray(driver.grid.grid_lon).ravel()
-        assert lat.shape == lon.shape
-        pattern = 4 + lat + np.remainder(lon, 2 * np.pi) / (2 * np.pi)
+        part = layout.partition
+        pattern = 1.0 + np.asarray(part.local_cells)
+        # An owned cell accidentally overwritten by a halo copy must fail.
+        pattern[part.n_owned_cells:] += part.nCells_global
     return {name: (i + 1) * pattern for i, name in enumerate(sorted(NAMES))}
 
 
@@ -440,17 +436,20 @@ def _convective_files(output):
     return fields
 
 
-@pytest.mark.parametrize("route", ["mpas-mpi", "latlon-scan-mpi", "latlon-step-mpi"])
-def test_enabled_fields_reach_mpi_files(tmp_path, route):
+@pytest.fixture
+def two_rank_mpi():
     if importlib.util.find_spec("mpi4jax") is None:
         pytest.skip("mpi4jax unavailable")
-    if not any(os.environ.get(key) == "2" for key in (
-            "SLURM_STEP_NUM_TASKS", "OMPI_COMM_WORLD_SIZE", "PMI_SIZE")):
-        pytest.skip("launch this test on two MPI ranks")
-    from mpi4py import MPI
-
+    MPI = pytest.importorskip("mpi4py.MPI")
     comm = MPI.COMM_WORLD
-    assert comm.size == 2
+    if comm.size != 2:
+        pytest.skip("launch this test on two MPI ranks")
+    return comm
+
+
+@pytest.mark.parametrize("route", ["mpas-mpi"])
+def test_enabled_fields_reach_mpi_files(tmp_path, route, two_rank_mpi):
+    comm = two_rank_mpi
     output = Path(comm.bcast(str(tmp_path) if comm.rank == 0 else None, root=0))
     serial_route = route.removesuffix("-mpi")
     error = None
@@ -465,9 +464,8 @@ def test_enabled_fields_reach_mpi_files(tmp_path, route):
     for flag in ("lpi", "lfd", "both"):
         driver = _run_driver(route, flag, output / "mpi" / flag, spatial_replay=True)
         assert driver._mpi_rank == comm.rank
-        if route == "mpas-mpi":
-            part = driver._voronoi_layout.partition
-            assert len(part.local_cells) > part.n_owned_cells
+        part = driver._voronoi_layout.partition
+        assert len(part.local_cells) > part.n_owned_cells
     comm.Barrier()
     if comm.rank == 0:
         for flag in ("lpi", "lfd", "both"):
@@ -480,6 +478,29 @@ def test_enabled_fields_reach_mpi_files(tmp_path, route):
                 assert np.ptp(values) > 0
                 for actual, expected in zip(mpi[key], (values, *coords)):
                     np.testing.assert_array_equal(actual, expected, err_msg=str(key))
+
+
+def test_native_latlon_band_mpi_refuses_lightning(tmp_path, two_rank_mpi):
+    from legoesm.driver.model_driver import ModelDriver
+
+    comm = two_rank_mpi
+    output = Path(comm.bcast(str(tmp_path) if comm.rank == 0 else None, root=0))
+    cfg = _config("latlon-scan-mpi", "both")
+    driver = ModelDriver(cfg, output_dir=output)
+    driver.setup()
+    assert driver._is_latlon_mpi()
+    assert driver._mpi_rank == comm.rank
+    assert set(driver.diagnostics.convective_diagnostic_names) == NAMES
+    with pytest.raises(SystemExit) as exc:
+        driver.run()
+    assert str(exc.value) == (
+        "lat-lon C-grid hydrostatic runs carry their face winds between "
+        "steps, and this lane cannot: lat-lon band MPI: the band scatter/gather "
+        "is written for cell-centre (n_lat) arrays.  Running it would "
+        "re-project the winds every step, which removes most of the "
+        "eddy kinetic energy within a day.  Run single-process "
+        "(one device, or the lat-band enable_latlon_spmd lanes)."
+    )
 
 
 @pytest.mark.parametrize("flag", ["lpi", "lfd", "both"])

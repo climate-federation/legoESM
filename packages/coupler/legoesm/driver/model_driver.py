@@ -6802,10 +6802,6 @@ class ModelDriver:
                 start_year=self.config.start_year,
                 column_native_latlon=_llg,
             )
-            if (self.diagnostics.convective_diagnostic_names
-                    and self._grid_global is not None
-                    and self.config.grid.grid_type == "latlon" and _llg is None):
-                self.diagnostics.set_convective_latlon_grid(self._grid_global)
             # Register time-invariant fields for the CMIP6 ``fx`` file:
             # _phis_data IS the dynamics terrain (decision C, one product).
             self.diagnostics.set_fixed_fields(
@@ -6824,12 +6820,8 @@ class ModelDriver:
             fields = self._gather_spmd_tree_to_host(fields)
 
         cell_mpi = _is_mpas_cell_partitioned(self)
-        band_mpi = (
-            self._layout is not None and self.config.grid.grid_type == "latlon"
-            and self._device_config is not None and self._device_config.is_distributed
-        )
         comm = None
-        if cell_mpi or band_mpi:
+        if cell_mpi:
             from mpi4py import MPI
 
             comm = MPI.COMM_WORLD
@@ -6838,12 +6830,9 @@ class ModelDriver:
             # schema and time weights before any rank enters that collective.
             prep_error = None
             try:
-                if cell_mpi:
-                    part = self._voronoi_layout.partition
-                    owned_ids = np.asarray(part.local_cells[:part.n_owned_cells])
-                    owned = {key: np.asarray(fields[key][:part.n_owned_cells]) for key in keys}
-                else:
-                    slabs = np.stack([np.asarray(fields[key]) for key in keys], axis=-1)
+                part = self._voronoi_layout.partition
+                owned_ids = np.asarray(part.local_cells[:part.n_owned_cells])
+                owned = {key: np.asarray(fields[key][:part.n_owned_cells]) for key in keys}
             except Exception as exc:
                 prep_error = f"{type(exc).__name__}: {exc}"
             schema = (keys, sorted((day, duration) for day, (duration, _) in window.bins.items()))
@@ -6857,12 +6846,6 @@ class ModelDriver:
                 from legoesm.parallel.voronoi_mpi import gather_owned_cells_to_root
 
                 fields = gather_owned_cells_to_root(owned, owned_ids, part.nCells_global)
-            elif band_mpi:
-                from legoesm.parallel.latlon_mpi import gather_field_latlon
-
-                gathered = gather_field_latlon(slabs, self._layout)
-                fields = (None if gathered is None else
-                          dict(zip(keys, np.moveaxis(np.asarray(gathered), -1, 0))))
             if fields is not None:
                 for day, (duration, sums) in window.bins.items():
                     self.diagnostics.feed_convective_diagnostics(
@@ -11118,7 +11101,8 @@ class ModelDriver:
         logger.info(
             f"Wallclock budget {max_wall:.0f}s nearly reached at day {day:.2f}; "
             f"checkpointing and exiting cleanly for restart.")
-        self._transfer_convective_diagnostics()
+        if getattr(self, "_convective_window", None) is not None:
+            self._transfer_convective_diagnostics()
         if step != self._last_checkpoint_step:
             ckpt_fn(step, day)
         if self._is_spmd_multiprocess() and jax.process_index() != 0:
@@ -21984,14 +21968,7 @@ class ModelDriver:
             local_max = float(cfl_number_from_state(
                 state.u.data[owned], state.v.data[owned], dx_min, dt))
             return MPI.COMM_WORLD.allreduce(local_max, op=MPI.MAX)
-        max_cfl = float(cfl_number_from_state(state.u.data, state.v.data, dx_min, dt))
-        if (self._convective_window is not None and cfg.grid.grid_type == "latlon"
-                and self._layout is not None and self._device_config is not None
-                and self._device_config.is_distributed):
-            from mpi4py import MPI
-
-            max_cfl = MPI.COMM_WORLD.allreduce(max_cfl, op=MPI.MAX)
-        return max_cfl
+        return float(cfl_number_from_state(state.u.data, state.v.data, dx_min, dt))
 
     def _check_convective_cfl(self, max_cfl: float) -> None:
         if max_cfl > 1.0 and self._convective_window is not None:

@@ -2639,24 +2639,13 @@ class DiagnosticCollector:
 
     def feed_convective_diagnostics(self, day: int, duration: float, sums: dict) -> None:
         """Regrid native-grid time integrals into one exact calendar day."""
-        regrid = getattr(self, "_convective_band_regrid", None)
-        fields = {}
-        for name, value in sums.items():
-            integral = np.asarray(value, dtype=np.float64)
-            fields[name] = (self._regrid_to_latlon_2d(integral) if regrid is None else
-                            _apply_structured_regrid_2d(integral, regrid))
+        fields = {name: self._regrid_to_latlon_2d(np.asarray(value, dtype=np.float64))
+                  for name, value in sums.items()}
         if any(value is None for value in fields.values()):
             raise ValueError("ICON convective diagnostics require horizontal regridding")
         year, doy = divmod(int(day), 365)
         self._convective_monthly.add_2d(doy + 1, year, fields, duration=float(duration))
         self._convective_daily.add_2d(doy + 1, year, fields, duration=float(duration))
-
-    def set_convective_latlon_grid(self, global_grid) -> None:
-        """Register the full source grid for native MPI latitude-band gathers."""
-        lat, lon = self._cmip_target_latlon()
-        self._convective_band_regrid = _build_structured_regrid_weights(
-            np.asarray(global_grid.lat), np.asarray(global_grid.lon),
-            self._cmip_nlat, self._cmip_nlon, tgt_lat_deg=lat, tgt_lon_deg=lon)
 
     def reset_convective_accumulators(self) -> None:
         """Start empty calendar buckets for the optional convective channel."""
