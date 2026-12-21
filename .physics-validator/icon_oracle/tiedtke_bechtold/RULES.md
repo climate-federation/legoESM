@@ -744,3 +744,20 @@ January–February boundary, and daily and monthly sums saved mid-month.
 **OPEN (GLM #3)** — The convective checkpoint sidecar has no run UID, following the existing CMOR sidecar convention.
 
 **OPEN (GLM #12)** — A fixed table schema across flag settings conflicts with voted D5, which publishes the enabled diagnostics.
+
+## Output-channel review record (2026-12-21)
+
+GLM (glm-5.4) reviewed three rounds: FIX on e53399e3c8 (13 findings, fixed or recorded in 59c8c67ca7),
+FIX on 59c8c67ca7 (pending two-rank evidence), and SHIP on 3df594f2bb. Claude found the PR-introduced
+wallclock-exit regression and the unreachable band-MPI gather (X1). Claude verdict on 3df594f2bb: SHIP.
+
+Two-rank evidence, job 11903692 (srun --mpi=pmix, 2 ranks): `test_enabled_fields_reach_mpi_files[mpas-mpi]`
+and `test_native_latlon_band_mpi_refuses_lightning` passed on both ranks.
+
+The flags-off byte baseline is 88614562a1. Between f0ed885b76 and 88614562a1 the only driver, writer and
+forcing changes are the 14 lines that plumb the two default-off flags. With the flags off, convection is
+pinned bitwise against f0ed885b76 (`bechtold_default_pin.npz`).
+
+GLM non-blocking notes:
+- Two-rank coverage uses n = 2 and the MPAS layout only.
+- D5 still stands; the fixed-schema suggestion that contradicts it remains OPEN.
