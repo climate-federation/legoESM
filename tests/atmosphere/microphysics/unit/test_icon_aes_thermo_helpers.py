@@ -49,6 +49,7 @@ def _assert_bitwise(z, helper, run, keys):
 
 
 def _compare_hard(thermo_args):
+    assert len(thermo_args) == 7
     for case in gap_tool.CASES:
         z = _banked_fixture(case)
         for mode in ("eager", "jit"):

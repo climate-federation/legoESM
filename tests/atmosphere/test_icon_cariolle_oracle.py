@@ -1,6 +1,7 @@
 """ICON 2026.10 Cariolle oracle and RULE 5 smoothing tests."""
 import importlib.util
 import json
+import math
 import os
 import subprocess
 import sys
@@ -69,6 +70,21 @@ def test_icon_cariolle_geometry_bitwise(name, south_to_north, bank):
     assert delta_lat.dtype == z["out_delta_lat"].dtype
     assert geometry.tobytes() == z["out_geometry"].tobytes()
     assert delta_lat.tobytes() == z["out_delta_lat"].tobytes()
+
+
+@pytest.mark.parametrize("name", ["real", "synthetic"])
+def test_icon_cariolle_conversion_order_mutant_fails(name, bank, monkeypatch):
+    z = bank[name]
+
+    def multiply_first(lat_deg):
+        l_lat_sn = bool(lat_deg[0] < 0.0)
+        first_pole = -90.0 if l_lat_sn else 90.0
+        lat = np.concatenate(([first_pole], lat_deg, [-first_pole]))
+        geometry = (math.pi * lat) / 180.0
+        return geometry, np.abs(geometry[1] - geometry[2]), l_lat_sn
+
+    monkeypatch.setattr(oc, "lcariolle_init_geometry", multiply_first)
+    assert "geometry" in cp.mismatches(z, cp.outputs(z))
 
 
 @pytest.mark.parametrize("name", ["real", "synthetic"])

@@ -7,9 +7,9 @@ MODULE icon_aes_oracle
   USE, INTRINSIC :: iso_c_binding, ONLY: c_int, c_double
   USE mo_kind, ONLY: wp, i4
   USE mo_aes_graupel, ONLY: graupel_run
-  ! dqsatdT and dqsatdT_ice are PRIVATE in release-2026.10 mo_aes_thermo.f90:28-45.
+  ! The build-local visibility patch exposes dqsatdT and dqsatdT_ice.
   USE mo_aes_thermo, ONLY: saturation_adjustment, potential_temperature, dewpoint_temperature, &
-       specific_humidity, vaporization_energy, sublimation_energy, sat_pres_water, sat_pres_ice
+       specific_humidity, dqsatdT, dqsatdT_ice, vaporization_energy, sublimation_energy, sat_pres_water, sat_pres_ice
   USE mo_cloud_mig, ONLY: cloud_mig
   IMPLICIT NONE
   PRIVATE
@@ -90,6 +90,26 @@ CONTAINS
       qv(i) = specific_humidity(pvapor(i), p(i))
     END DO
   END SUBROUTINE oracle_specific_humidity
+
+  SUBROUTINE oracle_dqsatdT(n, qs, t, slope) BIND(C, name='oracle_dqsatdT')
+    INTEGER(c_int), VALUE :: n
+    REAL(c_double), INTENT(IN) :: qs(n), t(n)
+    REAL(c_double), INTENT(OUT) :: slope(n)
+    INTEGER :: i
+    DO i = 1, n
+      slope(i) = dqsatdT(qs(i), t(i))
+    END DO
+  END SUBROUTINE oracle_dqsatdT
+
+  SUBROUTINE oracle_dqsatdT_ice(n, qs, t, slope) BIND(C, name='oracle_dqsatdT_ice')
+    INTEGER(c_int), VALUE :: n
+    REAL(c_double), INTENT(IN) :: qs(n), t(n)
+    REAL(c_double), INTENT(OUT) :: slope(n)
+    INTEGER :: i
+    DO i = 1, n
+      slope(i) = dqsatdT_ice(qs(i), t(i))
+    END DO
+  END SUBROUTINE oracle_dqsatdT_ice
 
   SUBROUTINE oracle_vaporization_energy(n, t, energy) BIND(C, name='oracle_vaporization_energy')
     INTEGER(c_int), VALUE :: n

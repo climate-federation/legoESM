@@ -54,6 +54,23 @@ atm_phy_aes/mo_aes_thermo.f90 atm_phy_aes/mo_cloud_mig/mo_aes_graupel.f90
 build() {  # build <name> <flags>
   local name=$1 flags=$2 O=$B/build/aes_$1
   rm -rf "$O"; mkdir -p "$O/mod" "$O/obj"
+  # Expose the two private helpers in the one module compiled for this build.
+  local thermo=atm_phy_aes/mo_aes_thermo.f90 thermo_copy=$O/mo_aes_thermo.f90
+  local visibility_diff=$O/mo_aes_thermo_visibility.diff diff_status=0
+  sed '/^  PUBLIC  :: lsc[[:space:]]/a\  PUBLIC :: dqsatdT, dqsatdT_ice' \
+    "$ICON/src/$thermo" > "$thermo_copy"
+  diff -u "$ICON/src/$thermo" "$thermo_copy" > "$visibility_diff" || diff_status=$?
+  if [ "$name" = oracle ]; then cp "$visibility_diff" "$OUT/"; fi
+  if [ "$diff_status" -ne 1 ] || ! awk '
+    NR > 2 && /^[-+]/ {
+      if ($0 == "+  PUBLIC :: dqsatdT, dqsatdT_ice") added++
+      else unexpected = 1
+    }
+    END { exit !(added == 1 && !unexpected) }
+  ' "$visibility_diff"; then
+    fail "$name mo_aes_thermo visibility diff must only add the two PUBLIC names"
+    exit 1
+  fi
   $CMAKE -S "$B/ext/fortran-support" -B "$O/fs" -DCMAKE_Fortran_COMPILER=$FC -DCMAKE_C_COMPILER=$CC \
     -DCMAKE_BUILD_TYPE= -DCMAKE_Fortran_FLAGS="$FLAGS_ORACLE" -DCMAKE_C_FLAGS="-O0" \
     -DBUILD_SHARED_LIBS=OFF -DCMAKE_POSITION_INDEPENDENT_CODE=ON -DBUILD_TESTING=OFF \
@@ -61,9 +78,12 @@ build() {  # build <name> <flags>
   $CMAKE --build "$O/fs" -j 2 > "$O/fs_build.log"
   local FSM=$O/fs/src/mod FSL=$O/fs/src/libfortran-support.a
   local cf="$flags -fPIC -J$O/mod -I$O/mod -I$FSM"
+  local s source
   for s in $SRCS; do
     if [ "$s" = @timer_stub ]; then $FC $cf -c "$PV/timer_stub.f90" -o "$O/obj/timer_stub.o"; continue; fi
-    (cd "$O/obj" && $FC $cf -cpp -c "$ICON/src/$s" -o "$O/obj/$(basename "$s" .f90).o")
+    source=$ICON/src/$s
+    if [ "$s" = "$thermo" ]; then source=$thermo_copy; fi
+    (cd "$O/obj" && $FC $cf -cpp -c "$source" -o "$O/obj/$(basename "$s" .f90).o")
   done
   $FC $cf -c "$PV/oracle_wrapper.f90" -o "$O/obj/oracle_wrapper.o"
   $FC -shared -Wl,-Bsymbolic $flags -o "$O/liboracle.so" "$O"/obj/*.o "$FSL"
@@ -77,6 +97,7 @@ build cov "$FLAGS_ORACLE --coverage"
   echo "fortran-support $(git -C "$B/ext/fortran-support" rev-parse HEAD)"
   echo "input_md5 $(md5sum "$INPUT" | cut -d' ' -f1)"
   echo "flags_oracle $FLAGS_ORACLE"; echo "flags_noflag $FLAGS_NOFLAG"
+  echo "mo_aes_thermo_visibility_diff_sha256 $(sha256sum "$OUT/mo_aes_thermo_visibility.diff" | cut -d' ' -f1)"
   echo "glibc $(ldd --version | head -1)"
   echo "cpu $(lscpu | grep 'Model name' | sed 's/.*: *//') node $(hostname)"
   for n in oracle noflag cov; do echo "lib_$n $(sha256sum "$B/build/aes_$n/liboracle.so" | cut -d' ' -f1)"; done
@@ -87,6 +108,7 @@ $PY "$PV/run_oracle.py" selfcheck "$B/build/aes_oracle/liboracle.so" --input "$I
 for n in oracle noflag cov; do
   $PY "$PV/run_oracle.py" fixtures "$B/build/aes_$n/liboracle.so" "$OUT/fix_$n" --input "$INPUT" > "$OUT/fix_$n.log" 2>&1 || fail "fixtures $n exit $?"
   tail -1 "$OUT/fix_$n.log"
+  $PY "$PV/run_oracle.py" thermo-fixtures "$B/build/aes_$n/liboracle.so" "$OUT/fix_$n" --input "$INPUT" 2>&1 | tee "$OUT/thermo_$n.log" || fail "thermo fixtures $n"
 done
 $PY "$PV/run_oracle.py" compare "$OUT/fix_oracle" "$OUT/fix_noflag" 2>&1 | tee "$OUT/compare_noflag.log" || fail "compare oracle vs noflag"
 $PY "$PV/run_oracle.py" compare "$OUT/fix_oracle" "$OUT/fix_cov" 2>&1 | tee "$OUT/compare_cov.log" || fail "compare oracle vs cov"
