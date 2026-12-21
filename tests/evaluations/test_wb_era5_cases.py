@@ -140,6 +140,7 @@ def test_init_state_follows_the_training_ic_recipe():
     requested diffusion passes, carry seeded for the deck's microphysics.
     Non-flat terrain and a multi-species scheme so dropping either argument
     changes the state."""
+    from legoesm.atmosphere.physics.microphysics.config import MorrisonConfig
     from legoesm.training.era5_to_state import (
         era5_terrain_product, era5_to_spectral_carry, load_era5_slice)
     from legoesm.training.neural_gcm_spectral import carry_to_spectral_state
@@ -154,7 +155,8 @@ def test_init_state_follows_the_training_ic_recipe():
     case = build_forecast_cases(
         _cfg(), grid, sigma, leads_hours=[6], eval_year=2020, n_inits=1,
         init_stride_hours=6, resolution_deg=6.0, ds=ds,
-        smoothing_passes=2, microphysics="morrison")[0]
+        smoothing_passes=2, microphysics="morrison",
+        microphysics_config=MorrisonConfig())[0]
 
     sl = load_era5_slice(_cfg(), 0, ds=ds)
 
@@ -170,6 +172,26 @@ def test_init_state_follows_the_training_ic_recipe():
     other_passes = ref(4, "morrison")
     assert not all(np.array_equal(g, w) for g, w in zip(got, other_passes))
     assert len(ref(2, "none")) != len(got)
+
+
+def test_init_state_carries_the_snow_number_of_cam6_microphysics():
+    """The scheme config reaches the IC: CAM6 MG2 mode carries N_s, as the
+    training loader's state does; a Morrison run without a config is refused."""
+    from legoesm.atmosphere.physics.microphysics.config import MorrisonConfig
+
+    grid, sigma = _grid_sigma()
+
+    def names(config):
+        return set(build_forecast_cases(
+            _cfg(), grid, sigma, leads_hours=[6], eval_year=2020, n_inits=1,
+            init_stride_hours=6, resolution_deg=6.0, ds=_synthetic_era5(),
+            microphysics="morrison",
+            microphysics_config=config)[0].init_state.tracers)
+
+    assert names(MorrisonConfig(warm_rain_incloud=True)) - names(
+        MorrisonConfig()) == {"N_s"}
+    with pytest.raises(ValueError, match="snow number"):
+        names(None)
 
 
 def test_climatology_is_mean_of_verifs():

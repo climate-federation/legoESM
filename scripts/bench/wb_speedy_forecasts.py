@@ -148,6 +148,7 @@ def prepare(a):
     cases = build_forecast_cases(era, grid, sigma, leads_hours=LEADS, eval_year=2020,
         n_inits=8, init_stride_hours=1092, resolution_deg=1.5, ds=ds,
         aerosol=sb.wb_aerosol_spec(yml), microphysics=sb.wb_ic_microphysics('physics', yml),
+        microphysics_config=sb.wb_ic_microphysics_config('physics', yml),
         flux_climatology=sb.wb_flux_climatology(cfg, yml, grid),
         sea_ice_climatology=sb.wb_sea_ice_climatology(cfg, yml, grid), include_surface_pressure=True)
     assert len(cases) == 8

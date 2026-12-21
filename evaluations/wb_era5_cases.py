@@ -138,7 +138,7 @@ def build_forecast_cases(
     era5_cfg, grid, sigma, *, leads_hours, eval_year, n_inits,
     init_stride_hours, resolution_deg, ds=None, smoothing_passes=4,
     aerosol=None,
-    microphysics="none", cloud_ds=None, flux_climatology=None,
+    microphysics="none", microphysics_config=None, cloud_ds=None, flux_climatology=None,
     sea_ice_climatology=None,
     include_surface_pressure=False,
 ):
@@ -170,6 +170,9 @@ def build_forecast_cases(
     microphysics : str
         Scheme the initial state is seeded for, as in training
         (``scale_build.wb_ic_microphysics``).
+    microphysics_config : optional
+        That scheme's config (``scale_build.wb_ic_microphysics_config``): CAM6
+        MG2 mode adds the snow number to the state. Required for ``"morrison"``.
     cloud_ds : xarray.Dataset, optional
         Pre-opened condensate store; ``None`` opens ``era5_cfg.cloud_zarr``
         when ``era5_cfg.load_cloud_condensate``.
@@ -201,6 +204,12 @@ def build_forecast_cases(
         with_sea_ice_climatology,
     )
 
+    if microphysics == "morrison" and microphysics_config is None:
+        # Without it a CAM6 MG2 run would silently use single-moment snow.
+        raise ValueError(
+            "build_forecast_cases(microphysics='morrison') needs the run's "
+            "microphysics_config: it decides whether the state carries the "
+            "snow number N_s.")
     cadence = int(era5_cfg.dt_hours)
     leads = [int(x) for x in leads_hours]
     for lead in leads:
@@ -250,7 +259,8 @@ def build_forecast_cases(
         # a trained model is scored from the state it was trained from.
         tp = era5_terrain_product(ic_slice, grid, passes=smoothing_passes)
         init_carry = era5_to_spectral_carry(
-            ic_slice, grid, sigma, target_phis=tp, microphysics=microphysics)
+            ic_slice, grid, sigma, target_phis=tp, microphysics=microphysics,
+            microphysics_config=microphysics_config)
         init_state = carry_to_spectral_state(init_carry, grid)
 
         # The SAME forcing the training loader builds (prescribed SST, and

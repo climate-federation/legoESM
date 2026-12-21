@@ -166,7 +166,8 @@ def main_deck(args):
     from evaluations.wb_regrid import regrid_to_wb2
     from legoesm.training.era5_to_state import open_era5_zarr, resolve_var
     from legoesm.training.scale_build import (
-        build_mode_components, wb_era5_config, wb_ic_microphysics)
+        build_mode_components, wb_era5_config, wb_ic_microphysics,
+        wb_ic_microphysics_config)
 
     import jax
     jax.config.update("jax_enable_x64", True)
@@ -216,7 +217,8 @@ def main_deck(args):
             era5_cfg, grid, sigma, leads_hours=(cadence,),
             eval_year=int(str(t_sub[0])[:4]), n_inits=n_sub + 1,
             init_stride_hours=cadence, resolution_deg=args.resolution_deg,
-            ds=sub, microphysics=wb_ic_microphysics(args.mode, yml))
+            ds=sub, microphysics=wb_ic_microphysics(args.mode, yml),
+            microphysics_config=wb_ic_microphysics_config(args.mode, yml))
         # Case j sits at slice index j (anchor <= t_sub[0] always lands on 0)
         # and the window's times were asserted cadence-spaced above, so case
         # j's lead-cadence truth is case j+1's init.
