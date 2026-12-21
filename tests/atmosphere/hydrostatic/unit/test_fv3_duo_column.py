@@ -572,10 +572,20 @@ def test_closed_fv3_icon_kessler_stage5(tmp_path, monkeypatch):
     assert len(drv.state["q"]) == 3
 
 
-@pytest.mark.parametrize("scheme", ["icon_cloudice", "icon_cloudice2mom"])
-def test_closed_fv3_refuses_cloudice_without_ice_slots(tmp_path, scheme):
-    with pytest.raises(ValueError, match="closed FV3-duo.*three-slot Kessler"):
-        _run_driver(tmp_path, column=False, microphysics=scheme)
+def test_closed_fv3_refuses_cloudice_without_ice_slots(tmp_path):
+    with pytest.raises(ValueError, match=r"microphysics='icon_cloudice'.*closed FV3-duo"):
+        _run_driver(tmp_path, column=False, microphysics="icon_cloudice")
+
+
+def test_closed_fv3_runs_cloudice2mom_with_option_tracers(tmp_path):
+    drv = _run_driver(tmp_path, column=False, microphysics="icon_cloudice2mom",
+                      days=600.0 / 86400.0, dt=600.0)
+    bundle = drv.state
+    assert len(bundle["q"]) == drv.tracer_registry.n_tracers
+    for field in jax.tree.leaves((bundle["state"], bundle["press"], bundle["q"])):
+        assert np.isfinite(field).all()
+    n_inact_slot = drv.tracer_registry.names.index("n_inact")
+    assert np.all(np.asarray(bundle["q"][n_inact_slot]) >= 0)
 
 
 def test_driver_column_lane_refusals(tmp_path):
