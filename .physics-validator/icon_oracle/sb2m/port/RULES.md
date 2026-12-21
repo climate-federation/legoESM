@@ -317,6 +317,8 @@ gfortran MIN/MAX lowering, `x**2`→`x*x`, traced constants, no FMA, kept operat
 | V134 | S7 lat-lon column view, AS83 branch | a/a/a | omega at physics time from AS83's native mass flux and surface-pressure tendency via the existing conversion |
 | V135 | S7 column-locked coupled lat-lon | a/a/a | with either option, advect the full registered moisture set through the native C-grid |
 | V136 | S7 cube gridpoint pipeline tests | a/a/a | direct-API test plus public dispatch test via FV3-duo |
+| V137 | S7 goldens on plane CRM and MPAS-NH (main drops precipitation there) | b/a/a | compare returned tendencies and carried state only (author: also spy precipitation) |
+| V138 | S7 LES golden initial state | b/b/b | the runner's perturbation with a fixed seed on both sides |
 | U1 | S7 hybrid-coordinate lanes (hybrid spectral, FV3-duo, flattened column views) | ASKED (user 2026-12-20) | each dycore's native pressure velocity converted to w; KNOWN DIFFERENCE per lane |
 | U2 | S7 n_inact borrowing on MPAS-NH and centred-advection plane CRM | ASKED (user 2026-12-20) | shared carry applies the existing conservative borrowing; existing cloudice2mom results change; test fails on the old behaviour |
 | U3 | S7 hybrid MPAS PE w source | ASKED (user 2026-12-20) | icon_2mom shares cloudice2mom's native pressure-velocity source |
@@ -324,6 +326,7 @@ gfortran MIN/MAX lowering, `x**2`→`x*x`, traced constants, no FMA, kept operat
 | U5 | S7 lanes without resolved w | ASKED (user 2026-12-20) | continuity w like Thompson, same source, interpolated to interfaces, heights from thickness; KNOWN DIFFERENCE per lane |
 | U6 | S7 ICON-NH column | ASKED (coordinator 2026-12-20) | refused with the kernel reason (bottom fluxes only); KNOWN DIFFERENCE |
 | U7 | S7 AIMIP spectral training/inference carry (warm tracers only) | ASKED (user 2026-12-20) | icon_2mom and cloudice2mom both raise a clear ValueError there; KNOWN GAP (no cold tracers carried); test fails if either option runs on that carry |
+| U8 | S7 hybrid lat-lon and cube gridpoint lanes | ASKED (user 2026-12-20, via coordinator) | U1 covers all hybrid-coordinate grids: icon_2mom and cloudice2mom use the dycore's native pressure velocity converted to w; Thompson unchanged; KNOWN DIFFERENCE + test per lane; a lane with no native pressure velocity is reported, not invented |
 
 ## KNOWN DIFFERENCES / notes
 
