@@ -14,6 +14,15 @@ from typing import NamedTuple
 import jax
 
 
+CONVECTIVE_DIAGNOSTIC_UNITS = {
+    "lpi": "J kg-1",
+    "mlpi": "J kg-1",
+    "koi": "K",
+    "lfd": "day-1 km-2",
+    "cape": "J kg-1",
+}
+
+
 class PhysicsOutput(NamedTuple):
     """Output from a single physics step.
 
@@ -106,3 +115,4 @@ class PhysicsOutput(NamedTuple):
     icon_turb_state: jax.Array | None = None  # Updated packed ICON turbulence.
     qc_sgs: jax.Array | None = None  # Updated KOE carry in L1 row order.
     ttend_clcov: jax.Array | None = None  # KOE heating included in dT_dt [K/s].
+    convective_diagnostics: dict[str, jax.Array] | None = None

@@ -2721,6 +2721,8 @@ class ExperimentConfig(NamedTuple):
     seifert_beheng_variant: str = "gsam_m2005"  # gsam_m2005 | icon_2mom
     # Optional scheme configuration for cloud_scheme='icon_koe'.
     icon_koe: IconCloudCoverConfig | None = None
+    bechtold_icon_lpi: bool = False
+    bechtold_icon_lfd: bool = False
 
     def _liquid_partition_resolved(self) -> bool:
         """Is CLUBB's cloud-liquid exchange selected, by ANY route?
@@ -2886,6 +2888,10 @@ class ExperimentConfig(NamedTuple):
             errors.append(f"Unknown bechtold_ifs_variant {self.bechtold_ifs_variant!r}")
         if self.bechtold_ifs_variant == "icon" and not self.bechtold_use_ifs_ascent:
             errors.append("bechtold_ifs_variant='icon' requires bechtold_use_ifs_ascent=True")
+        if ((self.bechtold_icon_lpi or self.bechtold_icon_lfd)
+                and (self.convection != "bechtold" or self.bechtold_ifs_variant != "icon")):
+            errors.append("bechtold_icon_lpi and bechtold_icon_lfd require "
+                          "convection='bechtold' with bechtold_ifs_variant='icon'")
         if (self.convection == "bechtold" and self.bechtold_use_ifs_ascent
                 and self.microphysics not in ("morrison", "thompson",
                                               "ifs_cloudsc")):
@@ -3431,6 +3437,11 @@ class ExperimentConfig(NamedTuple):
             )
 
         if self.enable_latlon_spmd:
+            if self.bechtold_icon_lpi or self.bechtold_icon_lfd:
+                errors.append(
+                    "ICON lightning flags require field output, which native "
+                    "lat-band SPMD (enable_latlon_spmd=True) does not support"
+                )
             # Single-process multi-device lat-band path (NOT distributed_mode).
             if g.grid_type != "latlon":
                 errors.append(
@@ -4110,6 +4121,10 @@ class ExperimentConfig(NamedTuple):
             errors.append(f"kessler_variant must be 'escomp' or 'icon', got {self.kessler_variant!r}")
         if self.kessler_variant == "icon" and self.microphysics != "kessler":
             errors.append("kessler_variant='icon' requires microphysics='kessler'")
+        if self.kessler_variant == "icon" and self.physics_parameterization == "ml":
+            errors.append(
+                "physics_parameterization='ml' replaces the microphysics "
+                "kernel with learned tendencies and has no ICON Kessler model.")
         if self.seifert_beheng_variant not in ("gsam_m2005", "icon_2mom"):
             errors.append("seifert_beheng_variant must be 'gsam_m2005' or 'icon_2mom', "
                           f"got {self.seifert_beheng_variant!r}")
@@ -6563,10 +6578,6 @@ class ExperimentConfig(NamedTuple):
                     "physics_parameterization='ml' currently expects "
                     "convection='mass_flux' and turbulence='louis'"
                 )
-            if self.kessler_variant == "icon":
-                errors.append(
-                    "physics_parameterization='ml' replaces the microphysics "
-                    "kernel with learned tendencies and has no ICON Kessler model.")
             if self.microphysics not in ("none", "kessler", "sundqvist"):
                 warns.append(
                     "physics_parameterization='ml' currently supports "
@@ -6805,6 +6816,8 @@ class ExperimentConfig(NamedTuple):
                 amip_cfg, 'bechtold_use_ifs_capdcycl', True),
             bechtold_ifs_shallow_nosupply=amip_cfg.bechtold_ifs_shallow_nosupply,
             bechtold_ifs_hard_switches=amip_cfg.bechtold_ifs_hard_switches,
+            bechtold_icon_lpi=getattr(amip_cfg, 'bechtold_icon_lpi', False),
+            bechtold_icon_lfd=getattr(amip_cfg, 'bechtold_icon_lfd', False),
             bechtold_ifs_openifs_cloud_top_fixer=(
                 amip_cfg.bechtold_ifs_openifs_cloud_top_fixer),
             bechtold_ifs_enthalpy_correction=(
@@ -7014,6 +7027,8 @@ class ExperimentConfig(NamedTuple):
             bechtold_use_ifs_capdcycl=self.bechtold_use_ifs_capdcycl,
             bechtold_ifs_shallow_nosupply=self.bechtold_ifs_shallow_nosupply,
             bechtold_ifs_hard_switches=self.bechtold_ifs_hard_switches,
+            bechtold_icon_lpi=self.bechtold_icon_lpi,
+            bechtold_icon_lfd=self.bechtold_icon_lfd,
             bechtold_ifs_openifs_cloud_top_fixer=self.bechtold_ifs_openifs_cloud_top_fixer,
             bechtold_ifs_enthalpy_correction=self.bechtold_ifs_enthalpy_correction,
             bechtold_use_ifs_land_rhebc=self.bechtold_use_ifs_land_rhebc,

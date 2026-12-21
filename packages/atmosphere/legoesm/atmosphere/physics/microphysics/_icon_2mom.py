@@ -226,7 +226,8 @@ _ICON_ALV = 2.5008e6
 _ICON_ALS = 2.8345e6
 _ICON_CON0_H = 2.40e-2            # K_t, heat conductivity of air
 _ICON_RHOH2O = 1000.0
-_ICON_C1ES, _ICON_C3LES, _ICON_C4LES = 610.78, 17.269, 35.86
+_ICON_C1ES = 610.78  # satcurve-ok: ICON-bitwise oracle fidelity (sb2m RULES.md S9)
+_ICON_C3LES, _ICON_C4LES = 17.269, 35.86
 _RV = constants.R_v
 _TMELT = constants.T_freeze
 _ICON_RCVD = 1.0 / (_ICON_CPD - _ICON_RD)
@@ -263,7 +264,7 @@ _ICON_AVO, _ICON_AK = 6.02214179e23, 1.3806504e-23        # Avogadro, Boltzmann
 _ICON_RHOICE, _ICON_DV0 = 916.7, 2.22e-5
 _ICON_ALF = _ICON_ALS - _ICON_ALV                         # PARAMETER alf = als - alv
 _ICON_C3IES, _ICON_C4IES = 21.875, 7.66                   # init_satpres_coeffs(1)
-_E_3 = 6.10780000e2                                       # processes e_3
+_E_3 = 6.10780000e2  # processes e_3; satcurve-ok: ICON-bitwise oracle fidelity (sb2m RULES.md)
 # --- mo_2mom_mcrph_processes.f90 PARAMETERs / module variables read by S3 ---
 _T_NUC, _T_NUC_MIN = 268.15, 180.0                        # T_nuc; Phillips lower bound
 _NI_HET_MAX, _NI_HOM_MAX = 100.0e3, 5000.0e3              # REAL(wp) module variables

@@ -73,6 +73,7 @@ from legoesm.core.precision import cast_pytree, finalize_to_storage, resolve_dty
 from legoesm.core.sponge import del2_sponge_multiplier
 from legoesm.core.state import (
     MPAS_SFC_DIAG_EXTRA_KEYS,
+    convective_sfc_diag_slots,
     MPASHydrostaticState,
     MPASHydrostaticTendencies,
     with_dyn_tendencies,
@@ -1651,7 +1652,7 @@ class MPASPrimitiveEquationModel(IntegrationMixin):
             # held-radiation sub-step) is None and never reaches the
             # accumulator.
             _extras = tuple(getattr(_pt, _k, None)
-                            for _k in MPAS_SFC_DIAG_EXTRA_KEYS)
+                            for _k in MPAS_SFC_DIAG_EXTRA_KEYS) + convective_sfc_diag_slots(_pt)
             # Publish when ANY surface diagnostic is fresh — precip (microphysics)
             # advances every step even on a held-radiation sub-step or a
             # radiation=none run where sw/lw are None, so gating on sw/lw would

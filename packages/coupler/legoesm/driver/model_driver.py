@@ -55,7 +55,10 @@ from legoesm.driver.physics_pipeline import (
     turbulence_config_for,
     validate_microphysics_tracer_slots,
 )
-from legoesm.driver.diagnostics import DiagnosticCollector
+from legoesm.driver.diagnostics import (
+    ConvectiveDiagnosticWindow, DiagnosticCollector, convective_accumulator_path,
+    convective_step_weights,
+)
 from legoesm.driver.mpas_diff_step import mpas_cadence, pick_physics_fn
 from legoesm.driver.restart import save_restart, load_restart
 
@@ -1479,7 +1482,8 @@ class _MPASSfcFluxAccum:
     ENERGY_SLOTS = (0, 1, 3, 4, 5, 6, 7)
 
     def __init__(self, expected_steps: int = 0, window_start_day: float = 0.0,
-                 dt_s: float = 0.0):
+                 dt_s: float = 0.0, convective_window=None):
+        self.convective_window = convective_window
         self._sum: dict = {}   # slot -> device-side running sum
         self._n: dict = {}     # slot -> sample count
         # Model steps seen this interval (counted even when the physics
@@ -1500,8 +1504,19 @@ class _MPASSfcFluxAccum:
         # continuity cannot be judged with the new run's dt (codex-8).
         self.dt_s: float = float(dt_s)
 
-    def add(self, sfc_diag) -> None:
+    def add(self, sfc_diag, *, start_day=None, step=None) -> None:
         """Accumulate one step's ``_sfc_diag`` tuple (None-safe per slot)."""
+        if self.convective_window is not None:
+            from legoesm.core.state import (
+                MPAS_SFC_DIAG_BASE_KEYS, MPAS_SFC_DIAG_CONVECTIVE_KEYS,
+                MPAS_SFC_DIAG_EXTRA_KEYS,
+            )
+
+            suffix = len(MPAS_SFC_DIAG_BASE_KEYS) + len(MPAS_SFC_DIAG_EXTRA_KEYS)
+            fields = {name: value.data for name, value in
+                      zip(MPAS_SFC_DIAG_CONVECTIVE_KEYS, (sfc_diag or ())[suffix:])
+                      if value is not None}
+            self.convective_window.add_sample(fields, start_day, step, self.dt_s)
         self._steps += 1
         if not sfc_diag:
             return
@@ -2847,6 +2862,7 @@ class ModelDriver:
         # #1353 per-step flux accumulator (built in _run_column when the CMOR
         # feed is on; None keeps every other path a no-op).
         self._mpas_sfc_accum = None
+        self._convective_window = None
         self._grid_global = None  # global grid preserved under band/cell MPI
         self._physics_lat = None  # rank-local lat for physics
         self._physics_lon = None  # rank-local lon for physics
@@ -6724,6 +6740,12 @@ class ModelDriver:
             cmip_institution_id=self.config.output.cmip_institution_id,
             cmip_source_id=self.config.output.cmip_source_id,
             cmip_variant_label=self.config.output.cmip_variant_label,
+            convective_diagnostics=(
+                (("lpi", "mlpi", "koi") if self.config.bechtold_icon_lpi else ())
+                + (("lfd",) if self.config.bechtold_icon_lfd else ())
+                + (("cape",) if self.config.bechtold_icon_lpi
+                   or self.config.bechtold_icon_lfd else ())
+            ),
             start_year=self.config.start_year,
             cloud_config=diag_cloud_config,
             clubb_config=diag_clubb_config,
@@ -6802,6 +6824,56 @@ class ModelDriver:
                 phis=np.asarray(_cmip_phis),
                 land_fraction=np.asarray(_cmip_fland),
             )
+
+    def _transfer_convective_diagnostics(self) -> None:
+        """Gather native calendar integrals and pass them to the CF collector."""
+        window = self._convective_window
+        if window is None or not window.bins:
+            return
+        fields = {(day, name): value for day, (_, sums) in window.bins.items()
+                  for name, value in sums.items()}
+        if self._is_spmd_multiprocess():
+            fields = self._gather_spmd_tree_to_host(fields)
+
+        cell_mpi = _is_mpas_cell_partitioned(self)
+        comm = None
+        if cell_mpi:
+            from mpi4py import MPI
+
+            comm = MPI.COMM_WORLD
+            keys = sorted(fields)
+            # Materialize all host data before the gather. Agree on the
+            # schema and time weights before any rank enters that collective.
+            prep_error = None
+            try:
+                part = self._voronoi_layout.partition
+                owned_ids = np.asarray(part.local_cells[:part.n_owned_cells])
+                owned = {key: np.asarray(fields[key][:part.n_owned_cells]) for key in keys}
+            except Exception as exc:
+                prep_error = f"{type(exc).__name__}: {exc}"
+            schema = (keys, sorted((day, duration) for day, (duration, _) in window.bins.items()))
+            statuses = comm.allgather((schema, prep_error))
+            if any(status != (schema, None) for status in statuses):
+                raise RuntimeError(f"ICON convective diagnostic MPI gather has inconsistent inputs: {statuses}")
+
+        error = None
+        try:
+            if cell_mpi:
+                from legoesm.parallel.voronoi_mpi import gather_owned_cells_to_root
+
+                fields = gather_owned_cells_to_root(owned, owned_ids, part.nCells_global)
+            if fields is not None:
+                for day, (duration, sums) in window.bins.items():
+                    self.diagnostics.feed_convective_diagnostics(
+                        day, duration, {name: fields[day, name] for name in sums})
+        except Exception as exc:
+            error = exc
+        if comm is not None:
+            message = comm.bcast(str(error) if error is not None else None, root=0)
+            if message is not None and error is None:
+                error = RuntimeError(message)
+        self._spmd_barrier_on_root_error(error)
+        window.bins.clear()
 
     def _sync_and_collect_diagnostics(self, **kwargs) -> dict:
         """Synchronize device computation and collect diagnostics.
@@ -8780,6 +8852,9 @@ class ModelDriver:
         """
         _wait_for_mpi_device_work()
         self._last_checkpoint_step = step
+        if getattr(self, "_convective_window", None) is not None:
+            self._transfer_convective_diagnostics()
+            self._convective_checkpoint = (step, day)
         elapsed_day = day - self.config.start_day
 
         # MPAS path: the Voronoi hydrostatic state is ``u`` (edge-normal,
@@ -9739,6 +9814,14 @@ class ModelDriver:
                 f"  CMOR accumulator sidecar FAILED for day {day:.2f} "
                 f"(checkpoint committed; restart may lose/duplicate the "
                 f"in-progress month): {exc}")
+        checkpoint = getattr(self, "_convective_checkpoint", None)
+        if checkpoint is not None and checkpoint[1] == day:
+            try:
+                sidecar = convective_accumulator_path(self._output_dir, *checkpoint)
+                diag.save_cmor_accumulators(sidecar, convective_only=True)
+            except Exception as exc:  # pragma: no cover - defensive I/O guard
+                logger.error("  ICON convective sidecar write failed at step %d, day %.17g: %s",
+                             *checkpoint, exc)
 
     def _moisture_advection_active(self) -> bool:
         """The retired C/D-grid moisture switch cannot select duo transport."""
@@ -11079,6 +11162,8 @@ class ModelDriver:
         logger.info(
             f"Wallclock budget {max_wall:.0f}s nearly reached at day {day:.2f}; "
             f"checkpointing and exiting cleanly for restart.")
+        if getattr(self, "_convective_window", None) is not None:
+            self._transfer_convective_diagnostics()
         if step != self._last_checkpoint_step:
             ckpt_fn(step, day)
         if self._is_spmd_multiprocess() and jax.process_index() != 0:
@@ -11148,6 +11233,26 @@ class ModelDriver:
             raise RuntimeError(
                 "run(): this driver was consumed by export_mpas_step (its "
                 "setup popped the restart side data); build a fresh ModelDriver.")
+        if self.config.enable_latlon_spmd and (
+                self.config.bechtold_icon_lpi or self.config.bechtold_icon_lfd):
+            raise ValueError(
+                "ICON lightning flags require field output, which native "
+                "lat-band SPMD (enable_latlon_spmd=True) does not support")
+        diagnostic_names = getattr(self.diagnostics, "convective_diagnostic_names", ())
+        if diagnostic_names:
+            self._convective_window = ConvectiveDiagnosticWindow(diagnostic_names)
+            self._convective_checkpoint = None
+            checkpoint = self._loaded_checkpoint_step_day
+            if checkpoint is not None:
+                rebased = start_day is not None and start_day != checkpoint[1]
+                if rebased:
+                    self.diagnostics.reset_convective_accumulators()
+                if (not self.diagnostics.restored_convective_diagnostics
+                        and self._mpi_rank in (None, 0)):
+                    reason = ("restart calendar was rebased" if rebased
+                              else "checkpoint has no previous window sums")
+                    logger.warning("ICON convective diagnostics: %s. "
+                                   "The first window has partial coverage.", reason)
         refuse_cap_floor_on_fv(self.config)
         # SW is not runnable via ModelDriver — reject at the public entry even
         # if a caller reached run() without setup() (codex M2 review).
@@ -14427,7 +14532,8 @@ class ModelDriver:
         # and daily extremes use the independent hourly hook below.
         self._mpas_sfc_accum = (
             _MPASSfcFluxAccum(expected_steps=DIAG_INTERVAL,
-                              window_start_day=START_DAY, dt_s=DT)
+                              window_start_day=START_DAY, dt_s=DT,
+                              convective_window=self._convective_window)
             if self._mpas_cmip_feed_on else None)
         if isinstance(self._carry_aux, dict):
             if self._mpas_sfc_accum is not None:
@@ -18654,7 +18760,7 @@ class ModelDriver:
             # property this lane documents — deliberately kept eager.
             if self._mpas_sfc_accum is not None:
                 self._mpas_sfc_accum.add(
-                    getattr(self.model, "_sfc_diag", None))
+                    getattr(self.model, "_sfc_diag", None), start_day=START_DAY, step=step)
 
             # Sedimentation sub-steps: accumulate the window maximum on
             # device EVERY step (the export slot holds only the latest
@@ -19004,6 +19110,7 @@ class ModelDriver:
                     _mt = getattr(getattr(self, "diagnostics", None),
                                   "moisture_tracker", None)
                     _n_mt = len(_mt.residual) if _mt is not None else 0
+                    self._transfer_convective_diagnostics()
                     self._feed_mpas_cmip_accumulators(
                         START_DAY + elapsed_day, flux_only=True)
                     # Publish the closure only if THIS feed recorded one; a
@@ -19155,6 +19262,7 @@ class ModelDriver:
                     break
                 _ckpt_day = START_DAY + (step + 1) * DT / 86400.0
                 _ckpt = getattr(self, "_checkpoint_callback", None) or self.save_checkpoint
+                self._transfer_convective_diagnostics()
                 _ckpt(start_step + step + 1, _ckpt_day)
                 # after the restart file: a failing diagnostic write never
                 # costs the checkpoint
@@ -19203,6 +19311,7 @@ class ModelDriver:
                        and _mid_forcing_day(start_step + n_steps_total))
         if (run_status == "COMPLETED" and self._mpas_cmip_feed_on
                 and not _skip_final):
+            self._transfer_convective_diagnostics()
             self._finalize_mpas_cmip(
                 START_DAY + n_steps_total * DT / 86400.0)
 
@@ -21783,6 +21892,9 @@ class ModelDriver:
         total_wall = time.time() - t_start
         logger.info(f"Done: {total_wall:.1f}s wall time, status={run_status}")
 
+        if run_status == "COMPLETED":
+            self._transfer_convective_diagnostics()
+
         _is_root = (self._mpi_rank is None or self._mpi_rank == 0)
         # Root-only writes are wrapped so a root failure surfaces on EVERY
         # SPMD process BEFORE the final save_checkpoint (whose spmd tail
@@ -22029,6 +22141,31 @@ class ModelDriver:
     # Compiled segment execution path
     # ==================================================================
 
+    def _diagnostic_max_cfl(self, dt: float) -> float:
+        from legoesm.core.cfl import cfl_number_from_state, estimate_min_dx
+
+        cfg = self.config
+        # Match setup's spacing and read cell-centre winds (#1028).
+        dx_min = estimate_min_dx(
+            cfg.grid.resolution, cfg.grid.grid_type,
+            getattr(self.grid, "radius", constants.R_earth),
+            use_polar_filter=getattr(cfg.dycore, "use_polar_filter", False))
+        state = self.cell_centre_state()
+        if self._owned_face_ids is not None:
+            from mpi4py import MPI
+
+            owned = self._owned_face_ids
+            local_max = float(cfl_number_from_state(
+                state.u.data[owned], state.v.data[owned], dx_min, dt))
+            return MPI.COMM_WORLD.allreduce(local_max, op=MPI.MAX)
+        return float(cfl_number_from_state(state.u.data, state.v.data, dx_min, dt))
+
+    def _check_convective_cfl(self, max_cfl: float) -> None:
+        if max_cfl > 1.0 and self._convective_window is not None:
+            raise RuntimeError(
+                "ICON convective diagnostics cannot continue: adaptive CFL "
+                "timestep halving would rewind the run's calendar.")
+
     def _run_compiled(self, start_step: int = 0, start_day: float | None = None) -> str:
         """Run using compiled segments (jax.lax.scan over N steps).
 
@@ -22041,7 +22178,7 @@ class ModelDriver:
             pack_carry, tiedtke_lag_seeds, sundqvist_carry_seeds,
             zm_pblh_seeds, unpack_carry,
             compute_segment_length, build_segment_fn, pack_forcing,
-            shard_forcing, segment_accum_to_rate,
+            shard_forcing, segment_accum_to_rate, ConvectiveIntervalWeights,
         )
 
         ctx = self._prepare_run_context(start_step, start_day, restore_carry=True)
@@ -22383,8 +22520,29 @@ class ModelDriver:
                 (_sfc_shflx_ovr, _sfc_lhflx_ovr, _sfc_evap_ovr,
                  _sfc_taux_ovr, _sfc_tauy_ovr) = self.get_sfc_flux_override(day)
 
+            intervals = convective_sums = None
+            if self._convective_window is not None:
+                days, seconds = convective_step_weights(
+                    START_DAY, current_step, seg_steps, DT)
+                first_day = int(days[0, 0])
+                day_indices = days - first_day
+                durations = np.bincount(day_indices.ravel(), weights=seconds.ravel())
+                # Only remove padding after the last sampled day. Interior bins
+                # remain addressable by their absolute day offset.
+                durations = np.trim_zeros(durations, trim="b")
+                day_indices = np.minimum(day_indices, len(durations) - 1)
+                dtype = jnp.float64 if jax.config.x64_enabled else jnp.float32
+                intervals = ConvectiveIntervalWeights(
+                    jnp.asarray(current_step), jnp.asarray(day_indices, dtype=jnp.int32),
+                    jnp.asarray(seconds, dtype=dtype))
+                convective_sums = {
+                    name: jnp.zeros(_ens_2d + (len(durations),), dtype=dtype)
+                    for name in self._convective_window.names
+                }
+
             # Pack per-segment forcing into a SegmentForcing pytree.
             forcing = pack_forcing(
+                convective_intervals=intervals,
                 sst=sst, sic=sic,
                 day_of_year=day_of_year, seconds_of_day=seconds_of_day,
                 solar_weights=solar_weights, s_0=current_s_0,
@@ -22433,6 +22591,7 @@ class ModelDriver:
                 target_moisture=_target_moisture,
                 target_mass=_target_mass,
                 precip_accum=jnp.zeros(_ens_2d, dtype=_sd),
+                convective_sums=convective_sums,
                 # Segment-mean flux / T_low accumulators (CMOR diurnal-alias
                 # fix): reset to zero at every segment start like precip.
                 sw_up_toa_accum=jnp.zeros(_ens_2d, dtype=_sd),
@@ -22821,6 +22980,10 @@ class ModelDriver:
                 self._write_blowup_state(current_step, day)
                 break
 
+            if intervals is not None:
+                self._convective_window.add_segment(
+                    _dm_carry.convective_sums, first_day, durations)
+
             # Segment callback for coupled integration (e.g. the coupler
             # step).  Hoisted OUT of the diagnostics block (issue F4): it
             # must fire on EVERY segment so the coupler is handed the TRUE
@@ -22847,6 +23010,7 @@ class ModelDriver:
 
             # Diagnostics
             if diag_interval > 0 and current_step % diag_interval == 0:
+                self._transfer_convective_diagnostics()
                 # Convert accumulated quantities to rates over segment duration.
                 _seg_dur = seg_steps * DT
                 # Same conversion the coupler-facing carry_aux entry uses, via
@@ -22936,31 +23100,7 @@ class ModelDriver:
                     q_g=self.tracers.get("q_g") if isinstance(self.tracers, dict) else None,
                 )
 
-                # CFL computed host-side from final segment state (not in hot loop)
-                # Same spacing the setup dt clamp judged (grid type, resolution,
-                # polar filter): pole cell on lat-lon without the filter.
-                from legoesm.core.cfl import cfl_number_from_state, estimate_min_dx
-                _dx_min = estimate_min_dx(
-                    cfg.grid.resolution, cfg.grid.grid_type,
-                    getattr(self.grid, 'radius', constants.R_earth),
-                    use_polar_filter=getattr(cfg.dycore, "use_polar_filter", False))
-
-                # Under MPI, CFL on owned faces only, then global max
-                # CFL is a CELL-CENTRE number (the dx estimate is the centre
-                # spacing), so it reads the cell-centre view -- identity off
-                # the persistent-D lane (#1028).
-                _cc_cfl = self.cell_centre_state()
-                if self._owned_face_ids is not None:
-                    _ofi = self._owned_face_ids
-                    _seg_max_cfl = float(cfl_number_from_state(
-                        _cc_cfl.u.data[_ofi], _cc_cfl.v.data[_ofi], _dx_min, DT,
-                    ))
-                    from mpi4py import MPI
-                    _seg_max_cfl = MPI.COMM_WORLD.allreduce(_seg_max_cfl, op=MPI.MAX)
-                else:
-                    _seg_max_cfl = float(cfl_number_from_state(
-                        _cc_cfl.u.data, _cc_cfl.v.data, _dx_min, DT,
-                    ))
+                _seg_max_cfl = self._diagnostic_max_cfl(DT)
 
                 # Logging: rank 0 only under MPI
                 _is_root = (self._mpi_rank is None or self._mpi_rank == 0)
@@ -22982,6 +23122,7 @@ class ModelDriver:
 
                 # Adaptive dt: if CFL exceeds threshold, halve dt and rebuild
                 if _seg_max_cfl > 1.0:
+                    self._check_convective_cfl(_seg_max_cfl)
                     DT = DT / 2.0
                     logger.warning(
                         f"  CFL={_seg_max_cfl:.2f} > 1.0 at day {elapsed_day:.0f}. "
@@ -23041,6 +23182,7 @@ class ModelDriver:
             _checkpoint_written = (checkpoint_interval > 0
                                    and current_step % checkpoint_interval == 0)
             if _checkpoint_written:
+                self._transfer_convective_diagnostics()
                 _ckpt(current_step, day)
 
             # Wallclock-aware clean exit for long HPC dependency chains.
@@ -23408,6 +23550,10 @@ class ModelDriver:
             phys_cloud_fraction = phys_out.cloud_fraction
             self._carry_aux["cloud_fraction"] = phys_cloud_fraction
 
+        if self._convective_window is not None:
+            self._convective_window.add_sample(
+                phys_out.convective_diagnostics, START_DAY, start_step, DT)
+
         # Apply warmup tendencies
         new_T = self.state.T.data + DT * phys_out.dT_dt
         if self._hs_newtonian_relax is not None:
@@ -23434,6 +23580,10 @@ class ModelDriver:
             self._add_cc_wind_increment(
                 phys_out.du_dt, phys_out.dv_dt, DT, _p_s_phys)
         self._scale_winds(self._fric_decay)
+
+        if (self._convective_window is not None and diag_interval > 0
+                and (start_step + 1) % diag_interval == 0):
+            self._check_convective_cfl(self._diagnostic_max_cfl(DT))
 
         jax.block_until_ready(self._prognostic_wind_leaf())
         t_jit = time.time() - t_jit_start
@@ -23626,10 +23776,17 @@ class ModelDriver:
             # Rayleigh friction
             self._scale_winds(self._fric_decay)
 
+            if self._convective_window is not None:
+                self._convective_window.add_sample(
+                    phys_out.convective_diagnostics, START_DAY, step, DT)
+
             # Diagnostics (diag_interval == 0 = writer disabled — guard the
             # modulo; spmd configs FORCE diag_days=0, codex round-2 MAJOR)
             elapsed_day = day - START_DAY
             if diag_interval > 0 and (step + 1) % diag_interval == 0:
+                if self._convective_window is not None:
+                    self._check_convective_cfl(self._diagnostic_max_cfl(DT))
+                self._transfer_convective_diagnostics()
                 diag_info = self._sync_and_collect_diagnostics(
                     elapsed_day=elapsed_day,
                     day=day,
@@ -23699,6 +23856,7 @@ class ModelDriver:
 
             # Checkpoint
             if checkpoint_interval > 0 and (step + 1) % checkpoint_interval == 0:
+                self._transfer_convective_diagnostics()
                 self.save_checkpoint(step + 1, day)
 
         report_sed_substep_overflow(

@@ -53,10 +53,11 @@ def _classes(modules=MODULES, main=M):
     return out
 
 
-def measure(fix, groups=GROUPS, run=None, modules=MODULES, main=M):
+def measure(fix, groups=GROUPS, run=None, modules=MODULES, main=M, unary=()):
     """{class: |x| samples (x = distance to the switch point)} from exact-switch CUMASTRN runs on ``groups``.
     ``run``: a callable running another port's exact-switch CUMASTRN instead (the ICON
-    port's harness passes one, with its own ``modules``/``main``); ``fix``/``groups`` unused then."""
+    port's harness passes one, with its own ``modules``/``main``); ``fix``/``groups`` unused then.
+    ``unary`` entries (module, name, width_arg) record a root/power operand at argument zero."""
     classes = _classes(modules, main)
     th = lego_thermo()
     sentinel = {}
@@ -92,10 +93,20 @@ def measure(fix, groups=GROUPS, run=None, modules=MODULES, main=M):
                 return f(self, x, b, w, *a, **k)
         return g
 
+    saved_unary = {(mod, name): getattr(mod, name) for mod, name, _ in unary}
+
+    def capture_unary(f, width_arg):
+        def wrapped(*args):
+            record(tag(args[width_arg]), args[0])
+            return f(*args)
+        return wrapped
+
     jax.clear_caches()   # traces are cached blind to the patched methods/widths
     try:
         for n in orig:
             setattr(_ifs_smooth.IfsSmooth, n, wrap(n))
+        for mod, name, width_arg in unary:
+            setattr(mod, name, capture_unary(saved_unary[mod, name], width_arg))
         for g in (() if run else groups):
             a = lambda k, g=g: jnp.asarray(fix[f"{g}_{k}"])  # noqa: E731
             zero = jnp.zeros_like(a("T"))
@@ -112,6 +123,8 @@ def measure(fix, groups=GROUPS, run=None, modules=MODULES, main=M):
     finally:
         for n, f in orig.items():
             setattr(_ifs_smooth.IfsSmooth, n, f)
+        for (mod, name), f in saved_unary.items():
+            setattr(mod, name, f)
         for (mod, wname), v in saved.items():
             setattr(mod, wname, v)
         jax.clear_caches()

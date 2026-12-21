@@ -33,6 +33,10 @@ Bitwise configuration: x64, glibc `exp`/`pow` via the `_exp`/`_pow` hooks,
 | T16 | K950 updated before the H850 EXIT and clamped to at least 2 (mo_nwp_phy_init.f90:1341,1354-1386) | surface-relative hydrostatic geopotential divided by the run's gravity | descending static loop with a per-column EXIT mask, initialized to KLEV |
 | T17 | ABS(latitude) and the 25 to 30 degree taper (mo_nwp_phy_init.f90:422-431) | supplied latitude already in degrees | exact piecewise static mask |
 | T18 | sequential neighbour sums, mean, RMS, upper-slope test and cap (mo_vertical_grid.f90:605-624), followed by CELL_AVG (:648-652) | nine height neighbours and the voted centre / equal edge coefficients (mo_intp_coeffs.f90:110-119) | static per-cell functions, preserving accumulation order |
+| T19 | dummy MASS routines `vdiv/vexp/vrec/vlog` (mo_cuparameters.f90:2259–2304) | independent elements, original operand order | `jnp.divide(x, y)`, `jnp.exp(x)`, `jnp.reciprocal(x)`, `jnp.log(x)`. Apply T1 to exp during bitwise certification. |
+| T20 | real literals with `D0` in CUCALCMLPI (mo_cucalclpi.f90:248,265,269,282,288) | binary64 reference; gfortran `-fdefault-real-8` promotes `D0` to binary128 | use the existing no-flag build for the fp64 oracle. Match `te*(P0/(pap+eps))**(rd/rcpd)` in operand order, with T2 and the scalar glibc tanh hook during certification. |
+| T21 | ordered per-level lightning integrals and final surface overrides | 1-based padded column, scalar land/type masks | ascending `fori_loop` accumulators, pressure thicknesses and branch order as in Fortran. |
+| T22 | sqrt and fitted real powers at zero | hard path retains the exact Fortran operation | C1 `sqrt_c1` of the raw product or CAPE in smooth mode. For positive exponents below 2, use a monotone cubic matching value and first derivative at the width and zero slope at zero. |
 
 ## Votes (2026-12-16; author / GLM glm-5.4 / codex low effort)
 
@@ -365,11 +369,8 @@ of PENTH/ZSENH; zero pivots in CUBIDIAG; CUFLXN negative-total-flux fixer (see c
 Static settings with no port argument (lmfdd, lmfwetb, lmfglac, icpl_aero_conv, rmfsoltq,
 rmfsoluv) are hard-wired to the default; the wiring stage must reject other values.
 
-Not on the default convection call path, not ported: CUADJTQ KCALL 0/4/5 and LPHYLIN
-branches, CUADJTQS (lphylin = .FALSE. in ICON), CUSTRAT/CUBASMCN/CUENTR (call sites commented
-out), CUCTRACER (ART/ComIn tracers), compute_msgwam_heating (MS-GWaM), CUANCAPE2 and
-FOEDELTA/FOELDCP/FOE*_V (no caller), mo_cuparameters astronomy/print and other schemes'
-setup (suvdf, suvdfs, sugwd, suphli, sucldp, dr_hook, vdiv/vexp/vrec/vlog).
+CUADJTQ KCALL 0/4/5 and the LPHYLIN branches are outside the port. See the
+remaining-routine N/A register below for the decisions on individual routines.
 CUBASEN dead locals: ZUU/ZVU momentum sums, LDSC/KBOTSC, ZDTVTRIG, LL_LDBASE.
 Non-default static switches raise: itype_parcel_ascent = 2, lgrayzone_deepconv,
 lvv_shallow_deep. Coverage of the reached code: `banked/coverage_summary.txt`
@@ -404,3 +405,359 @@ single-column smoke; W21 default pinned from the merge base. Prompt and replies:
 Authorship (user directive 2026-12-17, codex lead): commits 9ba7ba54fb..c20c3cfe5e (56) are
 Claude-authored (reviewed by codex + GLM as recorded above). From the Task A commit on, code, tests and
 oracle harness are codex-authored; Claude orchestrates and reviews with GLM.
+
+
+## Remaining Tiedtke–Bechtold routines
+
+| Vote | Decision | Author | GLM | Codex |
+|---|---|---|---|---|
+| C1 | Port the three lightning diagnostics behind the two CUMASTRN keywords. | A | A | A |
+| C2 | Check the enabled CUMASTRN fixture banks and direct calls against compiled ICON. | A | A | A |
+| C3 | Smooth traced lightning switches and keep type and cloud-base presence structural. | A | A | A |
+| C4 | Keep diagnostic widths as routine keywords with measured module defaults. | A | A | A |
+| C5 | Port the six remaining FOE helpers and use the existing R5 temperature width. | A | A | B: All six helpers lack live callers, so record them as N/A. |
+| C6 | Port the three static setup routines and compare them to the setup oracle. | A | A | B: The port already supplies the values its live paths consume. Record the setup routines as N/A. |
+| C7 | N/A for unused setup, print and time helpers. | A | A | A |
+| C8 | N/A for the three duplicate saturation curves. | A | A | A |
+| C9 | N/A for four routines with no live caller. | A | A | A |
+| C10 | N/A for the disabled linearized adjustment. | A | A | A |
+| C11 | N/A for profiling and dummy vector wrappers. Record T19. | A | A | A |
+| C12 | N/A: ART/ComIn add-on, out of scope by ASKED user decision 'Add-ons: none'. | A | A | A |
+| C13 | N/A for MS-GWaM heating. | A | A | A |
+| C14 | Extend the default convection pin with the public Tiedtke arm. | A | A | A |
+| C15 | Plant the graupel fall speed, FOE liquid-offset and SUPHLI coefficient mutants. | A | A | B: Use the Vgraup mutant and verify that it trips the oracle check. Drop the mutants for C5 and C6 if those ports are voted N/A. |
+
+A carried by majority on every item. The ASKED scope decision supersedes the
+original C12 outcome.
+
+At the one-column CUMASTRN seam, `hard_switches` controls the entire column,
+including its lightning diagnostics, and defaults to the exact mode (`True`).
+The lightning flags only select which diagnostics are computed. Direct
+diagnostic calls default to the smooth forms. FOE helpers use `sm=None` for
+exact calls. SUVDF and SUPHLI return module assignments with Python floats
+and bools. SUGWD returns the 12
+assignments to `phy_params` with the existing `IconSSOConfig` tuning.
+
+AMIP passes `--bechtold-icon-lpi` and `--bechtold-icon-lfd` through
+`ExperimentConfig` to the ICON convection seam. LPI enables `lpi`, `mlpi`
+and `koi`. LFD enables `lfd`. Each enabled field is one value per column.
+The switches default to false and disabled fields are `None`.
+`bechtold_ifs_hard_switches=True` selects the exact form for the AMIP column
+and its diagnostics.
+AMIP file output follows the Round 3 decision below. Either lightning flag
+also publishes the convection scheme's CAPE.
+
+### Widths and switch checks
+
+Recorder `compare_port.py --stage lightning-scales` uses R4
+`switch_scales.measure/p2` on the 192 in-situ columns and the 48 direct
+edge columns. Eight additional columns in each direct edge set land inside
+individual bands after calibration and are excluded from the width fit.
+Samples at the threshold and within its established
+roundoff floor are excluded by P2. The recorder uses infinitesimal
+windows to expose the smooth-only operands. O(1) cloud-base height
+ratio uses 0.01 × 1.8 by R4. The pressure thresholds are in Pa.
+
+| Switch | P2 of distance | Samples | Default width |
+|---|---:|---:|---:|
+| LPI lower temperature (K) | 2.09082280745 | 5412 | 0.0209082280745 |
+| LPI/LFD upper temperature (K) | 0.873817658143 | 5412 each | 0.00873817658143 |
+| LFD lower temperature (K) | 2.49243384763 | 5412 | 0.0249243384763 |
+| MLPI full-level pressure at 800 hPa | 2085.83686501 | 5428 | 20.8583686501 |
+| MLPI full-level pressure at 500 hPa | 2048.2750088 | 5424 | 20.482750088 |
+| MLPI full-level pressure at 700 hPa | 2188.38444061 | 5428 | 21.8838444061 |
+| MLPI surface pressure at 800 hPa | Shared with full-level 800 hPa | — | 20.8583686501 |
+| MLPI surface pressure at 500 hPa | 1000 | 140 | 10 |
+| MLPI identity threshold (J/kg) | 0.04277 | 140 | 0.0004277 |
+| MLPI minimum of the fits (J/kg) | 7.73290762339e-5 | 71 | 7.73290762339e-7 |
+| MLPI zero power bridge (J/kg) | 0.0001 | 142 | 1e-6 |
+| LPI snow × graupel root | 3.02400886538e-11 | 285 | 3.02400886538e-13 |
+| LPI ice × graupel root | 2.62145121821e-11 | 260 | 2.62145121821e-13 |
+| LPI QI × liquid root | 1.12596293831e-11 | 278 | 1.12596293831e-13 |
+| LFD CAPE clamp and root (J/kg) | 0.1 | 116 | 0.001 |
+| LFD cloud-base height cap (km) | R4 threshold 1.8 | — | 0.018 |
+| FOE phase and upper mixed-phase boundary (K) | existing R5 | — | 0.0187 |
+
+### Evidence
+
+- Local job 11902684 reused the existing oracle objects and in-situ
+  traces. Only the C binding wrapper was recompiled and relinked.
+  The local iteration bypassed the `EXPECT_SHA` batch gate. ICON
+  `7de853356c`, gfortran 8.5.0 `-O0 -ffp-contract=off`, glibc 2.28,
+  JAX 0.9.1 CPU x64 with the existing SSE4.2 flags.
+- `run_oracle.py lightning LIB BANK OUT` enables both options on all 80
+  CUMASTRN sets (20 base/mountain, 12 random-start, 12 column-alone, 36
+  fuzz). The original 2,400 defined non-lightning arrays stay bitwise
+  in the Fortran off/on control. The end-to-end port matches 320/320
+  diagnostic arrays and 2,400/2,400 other arrays. Each temperature
+  window reaches 239 deep columns. In each diagnostic 207 columns
+  emit a nonzero value. The extra synthetic inputs cover exact thresholds, alternate
+  surface pressure paths, nonpositive CAPE and zero condensate flux.
+  Rebanking the three compressed files reproduces all 652/652 arrays.
+- Direct calls use the original ascending-call `zkineu` traces and the
+  actual CUMASTRN end fields, plus the four synthetic sets. All 64/64
+  arrays match bitwise. Graupel fall speed 3.0 → 3.1 differs on 24/64.
+  The FOE helpers match 24/24 arrays. FOELES_V with R4IES in place of
+  R4LES differs on 12/24 (including the dependent mixed outputs).
+- The CUMASTRN diagnostic and direct banks are certified against the no-flag
+  binary64 library (`3cf87151a9d3be38`, L1). ICON's double build sets `wp = dp`
+  with `dp = c_double` (`mo_kind.f90:43,65`). The `D0` literals in
+  `mo_cucalclpi.f90:248,265–288` stay binary64 in this build.
+  With `-fdefault-real-8`, gfortran promotes `D0` literals to `REAL(16)`.
+  That historical build
+  (`d7bbef5925029b06`) calls `powq` in CUCALCMLPI (confirmed with
+  `nm -u mo_cucalclpi.o`). Relative to binary64, 91/320 CUMASTRN
+  diagnostic arrays and 18/64 direct arrays differ, all in KOI or MLPI.
+  The original CUMASTRN outputs agree in both builds. Without the
+  glibc hooks, the native XLA path matches 54/64 direct arrays
+  bitwise with a maximum array-relative difference of 7.105e-17.
+- The compiled setup oracle reproduces 107/107 new values
+  (19 SUVDF, 28 SUPHLI, 60 SUGWD) with all 25 existing NPZ entries
+  preserving their bytes (132 outputs plus inputs). The RLPal1
+  0.15 → 0.16 control differs on 2/107 values.
+- The public pin from a detached checkout of f0ed885b76 preserves all
+  34 original Bechtold entries. The public WRF Tiedtke entry contributes
+  12 pinned leaves/tree entries on L32, with 8 of 16 columns convecting.
+  The pin calls the scheme under JIT because JAX 0.9.1 CPU may fault
+  on the eager scatter path under the oracle XLA flags.
+- The existing MPAS combined wiring smoke exited 139 under the oracle
+  XLA flags in both this worktree and an untouched f0ed885b76 checkout.
+  The other 36 regular wiring tests and the three 48-step tests passed
+  under those flags. The isolated MPAS smoke passed with
+  `--xla_cpu_max_isa=SSE4_2` and algebraic simplification enabled.
+  The legacy oracle suite reported 94 passed and three pre-existing CUDTDQN
+  compiler segfaults under the full oracle flags. The compiler segfault in
+  their shared eager scatter reproduced on untouched `f0ed885b76`.
+  The affected test IDs in
+  `tests/atmosphere/test_icon_tiedtke_bechtold_oracle.py` were
+  `test_cudtdqn_smooth_phase_ramp_forward[warm]`,
+  `test_cudtdqn_smooth_phase_ramp_forward[cold]`, and
+  `test_cudtdqn_smooth_liquid_fraction_check_grads`. All three passed with
+  algebraic simplification enabled. The oracle subprocess comparisons retain
+  both required XLA flags.
+- The new test file reported 35 passed under the oracle flags. The five
+  requested ratchet files reported 7,865 passed and 2 skipped.
+
+### KNOWN DIFFERENCES
+
+In the 192 direct trace columns the largest absolute smooth-minus-hard
+differences are LPI 2.727e-6 J/kg, KOI 0 K, MLPI 1.776e-15 J/kg and
+LFD 0 flashes/day/km². The 80 synthetic edge columns reach 3.349 J/kg,
+13.975 K, 39.211 J/kg and 0.519 flashes/day/km², respectively.
+The shared 800 hPa width changes the KOI and MLPI gaps in eight edge
+columns. Across those eight, the maximum KOI gap goes from 10.828 K to
+7.885 K and the maximum MLPI gap from 2.098 J/kg to 0.380 J/kg.
+Near zero the C1 root/power bridges change the fitted diagnostic values.
+The smooth zero-volume and phase-ratio divisions use `core.smooth.stable_div`
+to retain the Fortran forward value and avoid squaring 1e-20 in fp32
+derivatives. The LFD height limiter can exceed 1.8 km by at most 2.67 m
+inside the smoothing window, from the R4 width and IfsSmooth's 4/27 bound.
+Band-entry and surface substitutions can move KOI by several kelvin on
+threshold-landing profiles. The structural type and cloud-base masks are
+exact. These diagnostics do not feed the convection state updates.
+
+FOEDELTA's R5 ramp differs by at most 0.5 and FOELDCP by 166.080 K at
+the exact phase tie. FOEEWM_V and FOEEWMCU_V use the existing cold-side
+phase ramp at RTWAT and differ by up to 7.085e-6 and 4.289e-6 Pa.
+FOELES_V and FOEIES_V have zero smooth-hard gap. The 80 full CUMASTRN
+sets contribute 704 columns. With the whole column in its smooth mode,
+the largest absolute gaps are 271.332 J/kg (LPI and MLPI), 2.726e-5 K
+(KOI), and 2.565 flashes/day/km² (LFD). These include changes from the
+rest of CUMASTRN. The shared 800 hPa width changes none of the full-column
+gaps. The pin stores 5,672 direct and FOE entries and 2,816
+full-column entries in `banked/lightning_smooth_gaps.json`, with absolute
+gaps for every reference and relative gaps on nonzero references.
+
+### UNCOVERED
+
+The coverage library (`2034a37b37d6afef`) executes 64/64 lines and takes
+48/48 gcov branches in mo_cucalclpi, and executes 24/24 lines and takes
+28/28 branches in mo_cucalclfd. No uncovered CPU branches in those two
+files. OpenACC execution remains outside this lane. The direct synthetic
+pressure ties cover the CPU branch outcomes. The local finite-difference
+sweeps resolve narrow smooth bands when a live fixture misses one.
+
+### N/A with source evidence
+
+- C7. `sucldp` and `suvdfs` run at
+  `mo_nwp_phy_init.f90:1315–1316`. The `sucldp` fields and `suvdfs`
+  tables have no downstream reader in the convection scheme.
+  `phihu/phimu/phims/phihs` belong to the lookup setup
+  (`mo_cuparameters.f90:763–789,2001–2014`).
+  `rlv/rls/rlf` serve only SUCST printout or have no caller
+  (`:558–573,1044–1045`). The eight astronomical helpers
+  `rteta/rel/rem/rrs/rlls/rllls/rds/ret` and thirteen calendar helpers
+  `ndd/nmm/nccaa/naa/namd/ncth/ncent/nyearc/nconstruct_date/nzzaa/nzzmm/rjudat/rtime`
+  are local dependencies of SUCST's print calculation or unused
+  (`:599–735,887–897`).
+- C8. `esw/ess/es` are saturation-curve duplicates. The first two
+  appear in SUCST's writes, and the mixed helper has no live caller
+  (`mo_cuparameters.f90:576–595,1048–1052`).
+- C9. `rg -in 'call\s+(cuancape2|cubasmcn|cuentr|custrat)\b' src`
+  finds only the commented CUBASMCN/CUENTR sites
+  (`mo_cuascn.f90:547,634`). CUANCAPE2 and CUSTRAT have no caller.
+- C10. `mo_cuinit.f90:232–235` guards CUADJTQS with LPHYLIN.
+  SUPHLI sets it false at `mo_cuparameters.f90:1707`.
+- C11. `dr_hook` is a profiling stub (`mo_cuparameters.f90:2246`).
+  `vdiv/vexp/vrec/vlog` have no live call sites in the convection
+  source and translate elementwise under T19.
+- C12. CUCTRACER is N/A: ART/ComIn add-on, out of scope by ASKED user
+  decision 'Add-ons: none'. This supersedes the original C12 outcome.
+  `mo_cumaster.f90:2373–2374` runs CUCTRACER only when `ktrac > 0`.
+- C13. `mo_cumaster.f90:1950–1952` gates
+  `compute_msgwam_heating` on `__MSGWAM` and `lmsgwam`.
+  MS-GWaM is outside the voted scope.
+- Other MIP drivers are N/A (L5). `run_amip.py` exposes the ICON Bechtold
+  options and the opt-in `amip_icon_tb_lightning.yaml` deck.
+
+## tb-rem review record (2026-12-21)
+
+Codex authored 8504b3d299 and 083a853072. Claude reviewed round 1 and found one defect: with
+`hard_switches` omitted, `hard_switches=None` made the lightning flags switch the whole column to the
+smooth form. Fixed in 083a853072 with a non-vacuity-checked test. Claude verdict on 083a853072: SHIP.
+GLM (glm-5.4) reviewed 083a853072 and gave a SHIP verdict. Its check that the
+MLPI threshold is exactly 86.15723 in source was confirmed (`_LPI_CONST`).
+Round 2 vote L2 selected the 800 hPa band-membership width for the surface
+override. Both smooth comparisons share `p800_width` (20.8583686501 Pa).
+The 500 hPa override retains its 10 Pa width.
+
+Round 2 rebanking reproduced all three binary64 oracle archives byte for
+byte. The hard port comparisons passed 64/64 direct arrays, 320/320 lightning
+arrays inside CUMASTRN, and 2,400/2,400 other CUMASTRN arrays. The updated
+remaining-routines suite passed 37 tests. The wiring suite passed 38 tests
+with the oracle flags, including the default bitwise pins. The MPAS combined
+smoke passed separately with algebraic simplification enabled. The CLI
+suite reported 501 passed and two skipped with algebraic simplification
+enabled. The five requested ratchets passed all 310 tests.
+
+## Round 3 AMIP convective output (2026-12-21)
+
+The user selected an opt-in convective diagnostics output channel for every
+AMIP lane that supports ICON Bechtold convection and writes fields.
+
+| Decision | Adopted option | Claude | GLM | Codex |
+|---|---|---|---|---|
+| D1 | Custom table entries `lpi`, `mlpi`, `koi`, `lfd` and `cape` | B | A | A |
+| D2 | `J kg-1` for LPI, MLPI and CAPE, `K` for KOI, `day-1 km-2` for LFD, with flashes in its comment. All five use `time: mean`. Only CAPE carries a standard name, `atmosphere_convective_available_potential_energy_wrt_surface`. | A | A | A |
+| D3 | Daily and monthly files under `--cmip-output`, exact no-leap calendar bins and the existing diagnostic transfer cadence | A | A | A |
+| D4 | Time weighting by the interval each physics calculation represents, including held steps and valid zeros | A | A | A |
+| D5 | Either flag enables CAPE. The LPI flag adds LPI, MLPI and KOI. The LFD flag adds LFD. | A | A | A |
+| D6 | Disabled fields are absent from the output, optional accumulators, carry leaves and checkpoint sidecars | A | A | A |
+| D7 | FP64 device sums on x64 devices and FP32 device sums otherwise. Host sums are FP64 and NetCDF variables are FP32. | A | A | A |
+| D8 | Compare flags-off NetCDF files byte for byte against detached base `88614562a1` across a day/month boundary, with fixed test-only timestamps and tracking IDs | A | A | A |
+| D9 | Flags-on NetCDF checks for MPAS serial and cell MPI, FV3-duo column serial and face/window SPMD, lat-lon and Gaussian columns, and native lat-lon serial scan and per-step rollout. Exercise each flag and both and check metadata and L32 values. | B | A | A |
+| D10 | Refuse lightning flags on native lat-band SPMD at config and model entry | A | A | — |
+
+The CF long names are “ICON Lightning Potential Index”, “ICON Modified
+Lightning Potential Index”, “ICON Equivalent Potential Temperature Index
+(KOI)”, “Lightning Flash Density” and “ICON Convection-Scheme CAPE”.
+
+The column path appends optional slots after the existing `_sfc_diag` tuple,
+including the held-physics cache, and integrates them alongside the existing
+surface accumulator. Native lat-lon integrates the unified pipeline's
+diagnostics in an optional `SegmentCarry` on the compiled lane and in the
+same native-grid calendar windows on the per-step lane. The compiled forcing
+pack receives a schedule of seconds allocated to each day by each model
+step. At a transfer, the collector gathers owned MPAS cells under MPI and
+regrids the duration integrals. Existing spatial accumulator classes sum the
+regridded integrals and their coverage, and CFWriter writes the `Convday`
+and `Convmon` tables.
+
+Transfers at checkpoints put partial convective day and month sums in an
+optional CMOR sidecar keyed by the precise checkpoint step and day. This
+avoids collisions between subdaily checkpoints that share the ordinary
+rounded-day CMOR sidecar. Resuming an older checkpoint or explicitly
+rebasing the calendar starts the first convective window fresh and logs
+the reason and partial coverage at WARNING. Open bins at shutdown remain
+available for continuation.
+
+**KNOWN LIMITATION** — Native lat-band SPMD has no field writer. Either
+lightning flag raises a configuration error on that lane.
+
+**X1 (Claude A, GLM A, Codex A)** — Delete the PR-added convective gather
+for native lat-lon band MPI. Native lat-lon band MPI cannot run ICON TB.
+For hydrostatic runs, `finite_volume`, `centered`, and `latlon_cgrid` all
+select the same C-grid solver
+(`packages/coupler/legoesm/driver/component_factory.py:53-58`, with the
+hydrostatic `latlon_cgrid` entry on line 59). The driver
+rejects shallow water and the factory offers no native lat-lon nonhydrostatic
+solver. The existing face-wind guard
+(`packages/coupler/legoesm/driver/model_driver.py:8693-8708`) refuses band MPI
+before either rollout. In two-rank job 11903459, both ranks hit that guard
+for both native lat-lon attempts, and the MPAS cell MPI file test passed on
+both ranks. The two-rank refusal regression checks the guard with both
+lightning flags enabled.
+
+**V-CFL (Claude A, GLM A, Codex A)** — With the convective output window
+active, the native compiled and per-step rollouts raise when the diagnostic
+CFL exceeds the adaptive-halving threshold. This prevents overlapping
+intervals from a calendar rewind.
+
+Round 3 flags-off NetCDF comparisons passed for MPAS serial, lat-lon C-grid
+column, and native lat-lon compiled rollout with the specified bitwise XLA
+flags. The detached base segfaulted under those flags on FV3-duo serial,
+face and window layouts, the Gaussian column, and native lat-lon per-step
+rollout (#3016). The supplemental Gaussian column and native lat-lon per-step
+checks compared against the legacy CPU fusion emitter.
+In Round 3 the two-rank MPI launcher failed in the sandbox because PMIx
+could not create its listener socket. The MPI runtime checks were skipped even
+though `mpi4jax` was installed.
+
+The flags-on tests passed for MPAS serial, FV3-duo column serial and
+face/window SPMD, lat-lon C-grid column, Gaussian spectral column, and both
+native lat-lon rollouts. They read the daily and monthly NetCDF files for
+each flag alone and for both flags, checking the variable sets, metadata,
+FP32 values, and time bounds. The fixture replays values evaluated at the
+L32 ICON seam with the oracle flags. Its LPI and flash density are nonzero.
+The FV3-duo and Gaussian file smokes enable algebraic simplification during
+the replay. The native per-step replay uses the legacy CPU fusion emitter.
+
+The AMIP restart tests passed for MPAS serial and the native lat-lon scan.
+They checked a checkpoint inside the January window with and without the
+optional sidecar. Dedicated tests checked a held sample, a zero-valued
+sample split across midnight, the one-ULP cutoff, and the adaptive CFL
+refusal. The standard CMOR table and restart regression tests passed.
+
+Round 4 compared against `88614562a1` with identical XLA settings on both
+revisions. FV3-duo serial, face and window, Gaussian column, and native
+lat-lon per-step passed the byte comparison with algebraic simplification
+enabled and `--xla_cpu_max_isa=SSE4_2`. The forced host-device counts were
+1, 2, 24, 1 and 1, respectively. These comparisons used the default
+CPU fusion emitter.
+
+With the ICON TB deck's convection settings and both flags off, MPAS
+serial kept its 37 surface-diagnostic slots and the native pipeline exported
+no convective diagnostics. Their 80 CF files matched base bytes with
+`--xla_cpu_max_isa=SSE4_2 --xla_force_host_platform_device_count=1
+--xla_disable_hlo_passes=algsimp`. The original round 3 compiled carry and
+forcing each had an extra leafless slot. Their flags-off pytree structures
+now match base because the convective channel extends the tuples only when
+active.
+
+MPAS serial and native lat-lon compiled file smokes now run real ICON TB
+physics on L32 profiles for each D5 flag selection. The recorded LPI and
+LFD samples are zero outside deep convection. The daily files match the
+regridded duration-weighted samples to FP32 rounding. The replay and
+restart tests include a held step crossing midnight, both sides of the
+January–February boundary, and daily and monthly sums saved mid-month.
+
+**OPEN (GLM #3)** — The convective checkpoint sidecar has no run UID, following the existing CMOR sidecar convention.
+
+**OPEN (GLM #12)** — A fixed table schema across flag settings conflicts with voted D5, which publishes the enabled diagnostics.
+
+## Output-channel review record (2026-12-21)
+
+GLM (glm-5.4) reviewed three rounds: FIX on e53399e3c8 (13 findings, fixed or recorded in 59c8c67ca7),
+FIX on 59c8c67ca7 (pending two-rank evidence), and SHIP on 3df594f2bb. Claude found the PR-introduced
+wallclock-exit regression and the unreachable band-MPI gather (X1). Claude verdict on 3df594f2bb: SHIP.
+
+Two-rank evidence, job 11903692 (srun --mpi=pmix, 2 ranks): `test_enabled_fields_reach_mpi_files[mpas-mpi]`
+and `test_native_latlon_band_mpi_refuses_lightning` passed on both ranks.
+
+The flags-off byte baseline is 88614562a1. Between f0ed885b76 and 88614562a1 the only driver, writer and
+forcing changes are the 14 lines that plumb the two default-off flags. With the flags off, convection is
+pinned bitwise against f0ed885b76 (`bechtold_default_pin.npz`).
+
+GLM non-blocking notes:
+- Two-rank coverage uses n = 2 and the MPAS layout only.
+- D5 still stands; the fixed-schema suggestion that contradicts it remains OPEN.

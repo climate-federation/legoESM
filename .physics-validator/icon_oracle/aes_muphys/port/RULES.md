@@ -160,3 +160,24 @@ The seven unused helpers are mapped in `docs/icon_port/icon_inventory.json` (com
 | `dqsatdT_ice` (357–365) | `thermo.nemo_si3_dq_sat_dt_ice` | The repo takes temperature and pressure and uses the NEMO Goff–Gratch ice curve, its constants and evaluates the slope at the temperature floored to 180 K. ICON takes precomputed saturation specific humidity and evaluates its ice Tetens slope without a temperature floor. |
 | `vaporization_energy` (369–377) | `icon_graupel.icon_latent_heats(variable=True)`, first result | Same temperature-linear internal-energy form once ICON AES's `cvv = cpv - rv` is substituted. The repo uses the ICON NWP vapour heat capacity 1850 versus AES 1869.46 J/(kg K). The reference latent heat and liquid heat capacity agree. Both evaluate the linear expression directly. |
 | `sublimation_energy` (381–389) | `icon_graupel.icon_latent_heats(variable=True)`, second result | Same temperature-linear internal-energy form with the `-rv*T` term. The repo uses vapour heat capacity 1850 versus AES 1869.46 J/(kg K). The reference latent heat and ice heat capacity agree. Both evaluate the linear expression directly. |
+
+## Stage 5 (2026-12-21, stream small-rem): mo_aes_thermo helpers ported; Stage 4 mapping withdrawn
+
+The Stage 4 repo mappings are not equivalent (different constants and guards, table above), so they cannot count as mappings with an equivalence test. Votes in `/burg-archive/glab/users/pg2328/_codex_icon_review/small-rem/vote1.txt` (Claude / GLM glm-5.4 / codex, codex job 11902664):
+
+| vote | decision | Claude | GLM | codex |
+|---|---|---|---|---|
+| Q1 | port the 7 helpers bitwise into `icon_aes_graupel.py` with ICON AES constants; oracle = new BIND(C) entries in this wrapper; Stage 4 table kept as "not equivalent" cross-reference | a | a | a |
+| Q2 | `dewpoint_temperature` smooth default: phase `TK > tmelt` C1 step over `temperature_width_K`; `MIN(TK, td)` via `smooth_min_c1` with `limiter_rel_width`; widths 0 = ICON | a | a | a |
+| Q3 | fixtures: deterministic T/p/qv grid incl. tmelt and tmelt±0.1, plus the real 160x70 `icon_input`; 0 ULP eager and jit | a | a | a |
+| Q4 | two mutants: potential temperature via power; dewpoint with c3les/c3ies swapped | a | a | a |
+| Q5 | `saturation_adjustment`, `dqsatdT_rho` stay not ported, replaced by `saturation_adjustment_gsam` (user 2026-12-15); no equivalence test | a | a | a |
+| Q12 | `graupel_init` / `graupel_finalize` stay N/A (print-only) | a | a | a |
+
+Votes Q13 (oracle compiles a copy of `mo_aes_thermo.f90` with the single line `PUBLIC :: dqsatdT, dqsatdT_ice`; both helpers are PRIVATE and uncalled in ICON 2026.10) and Q14 (Cariolle mutant `pi*lat/180`): Claude a / GLM a / codex a.
+
+Evidence (pinned oracle job 11902824 at `06989124c7`, banked here; pinned pytest job 11902926 at `73ce12141a`): all 7 helpers 0 ULP eager and jit on the synthetic grid (900 points, incl. tmelt and tmelt±0.1) and the real 160x70 input; both mutants fail; the 10 existing fixtures and `meta.json` are byte-identical under the patched build; oracle/noflag/cov 131/131 bitwise; gcov: every line of the 7 helpers executed and both dewpoint branches taken (`banked/coverage.txt`, `banked/mo_aes_thermo_visibility.diff`).
+
+KNOWN DIFFERENCE (default widths, `tests/atmosphere/microphysics/unit/icon_aes_thermo_helpers_smooth_gaps.json`, 1e-6 rel / 1e-12 abs): `dewpoint_temperature` phase blend over [tmelt, tmelt+0.1 K] max 2.218691 K (synthetic; 0 on real input), smooth MIN max 0.478764 K synthetic / 0.685131 K real. Widths 0 recover ICON.
+
+Review (final head): Claude SHIP; GLM SHIP on the helper diff, FIX on one point (prove `test_no_saturation_reimpl[_icon_2mom.py]` pre-existing) resolved: it fails identically on main `f0ed885b76`; this branch does not touch that file. Gemini unavailable (403); GLM full-diff prompts timed out twice, so GLM reviewed the diff in two parts.

@@ -628,3 +628,7 @@ DIFFER ['zpsat_w'] (c4les) / DIFFER ['zbnd_val'] (zbnd_cross).
   ICON turbulence carry if None; three test-strength suggestions in
   test_physics_state_carry.py (zeroed decoy, per-leaf gate reload, Kessler instead of
   injected q_c).  OPEN: 4 jitted turbtran gradient cases (job 11903695 measuring).
+- Jitted turbtran gradient cases (job 11904093, pinned aa748f5d85, CPU x64): 4/4 PASS
+  under jit; 901 s, 879 s, 308 s, 197 s per case; peak RSS 63 GB.  Not a hang: very slow
+  and memory-heavy order-2 check_grads.  Cause NOT yet measured (compile vs execute split
+  and jaxpr size pending) -> OPEN performance defect.

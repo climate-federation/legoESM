@@ -233,7 +233,7 @@ class LatLonCGridColumnModel:
 
         KNOWN DIFFERENCE: continuity-derived w, not resolved.
         """
-        from legoesm.core.state import MPAS_SFC_DIAG_EXTRA_KEYS
+        from legoesm.core.state import MPAS_SFC_DIAG_EXTRA_KEYS, convective_sfc_diag_slots
         refuse_unthreaded_stateful_physics(
             physics_fn, phys_state, where="LatLonCGridColumnModel.step()")
         native = self._native_of(state)
@@ -277,7 +277,7 @@ class LatLonCGridColumnModel:
                     sfc = (getattr(tend, "sw_net_sfc", None),
                            getattr(tend, "lw_net_sfc", None),
                            getattr(tend, "precip", None)) + tuple(
-                        getattr(tend, k, None) for k in MPAS_SFC_DIAG_EXTRA_KEYS)
+                        getattr(tend, k, None) for k in MPAS_SFC_DIAG_EXTRA_KEYS) + convective_sfc_diag_slots(tend)
                     if all(s is None for s in sfc):
                         sfc = None
                 return self._view(new), ps_out, sfc, led
@@ -289,7 +289,8 @@ class LatLonCGridColumnModel:
         if physics_fn is not None:
             self._phys_state = phys_out
         if sfc_diag is not None:
-            prev = self._sfc_diag or (None,) * len(sfc_diag)
+            prev = self._sfc_diag or ()
+            prev += (None,) * (len(sfc_diag) - len(prev))
             self._sfc_diag = tuple(new if new is not None else old
                                    for new, old in zip(sfc_diag, prev))
         return state_new

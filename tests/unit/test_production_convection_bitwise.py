@@ -103,8 +103,10 @@ def _call(case, group, *, koe_config=None):
 def _snapshot(result):
     output, *carries = result
     fields = output._asdict()
-    # The optional KOE field was added after the baseline.
-    assert fields.pop("icon_koe_convection", None) is None
+    # The KOE plume and lightning diagnostics postdate the baseline and
+    # must be absent in these production configurations.
+    for name in ("icon_koe_convection", "lpi", "mlpi", "koi", "lfd"):
+        assert fields.pop(name) is None
     tree = {"output": fields, "carries": carries}
     leaves, _ = jax.tree_util.tree_flatten_with_path(tree, is_leaf=lambda x: x is None)
     snapshot = {}

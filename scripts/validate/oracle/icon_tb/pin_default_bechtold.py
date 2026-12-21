@@ -1,4 +1,4 @@
-"""Pin both Bechtold defaults in a specified source tree.
+"""Pin the Bechtold and Tiedtke defaults in a specified source tree.
 
 Usage: python pin_default_bechtold.py <repo_root> <out.npz>
 """
@@ -22,8 +22,10 @@ def pin(repo, output):
     import numpy as np
 
     from legoesm.atmosphere.physics._ifs_thermo import lego_thermo
+    from legoesm.atmosphere.physics._shared import hydrostatic_geopotential
     from legoesm.atmosphere.physics.convection.bechtold import bechtold_convection
     from legoesm.atmosphere.physics.convection.config import BechtoldConfig
+    from legoesm.atmosphere.physics.convection.tiedtke import tiedtke_convection
 
     path = repo / "tests" / "atmosphere" / "oracle_fixtures" / "bechtold_ifs.npz"
     with np.load(path) as fixture:
@@ -40,10 +42,19 @@ def pin(repo, output):
             dT_dt_rad=fields["dT_other"] - fields["dT_adv"], omega=fields["omega"],
         )
 
+    geopotential, _ = hydrostatic_geopotential(fields["T"], fields["q"], fields["p_half"])
+    tiedtke = jax.jit(tiedtke_convection)(
+        fields["T"], fields["q"], fields["p_full"], fields["p_half"], fields["u"], fields["v"], 600.0,
+        geopotential=geopotential, omega=fields["omega"], dq_v_dt_dyn=fields["dq_adv"],
+        dq_v_dt_pbl=jnp.zeros_like(fields["q"]), surface_moisture_flux=-fields["qhfl"],
+        land_frac=fields["land"], sigma=fields["p_full"] / fields["p_half"][:, -1:],
+    )
     arrays = {}
-    for arm, cfg in (("default", BechtoldConfig()),
-                     ("openifs", BechtoldConfig(use_ifs_ascent=True, dx_m=13000.0))):
-        output_and_state = run(fields, cfg)
+    for arm, output_and_state in (
+        ("default", run(fields, BechtoldConfig())),
+        ("openifs", run(fields, BechtoldConfig(use_ifs_ascent=True, dx_m=13000.0))),
+        ("tiedtke", tiedtke),
+    ):
         leaves, structure = jax.tree_util.tree_flatten_with_path(output_and_state)
         arrays.update({arm + jax.tree_util.keystr(key): np.asarray(value) for key, value in leaves})
         arrays[f"{arm}_tree"] = np.asarray(str(structure))

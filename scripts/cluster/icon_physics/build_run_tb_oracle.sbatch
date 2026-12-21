@@ -13,10 +13,10 @@
 # without it), cov (oracle flags + --coverage).  Runs every fixture arm on all three, compares
 # oracle vs noflag and oracle vs cov bitwise, writes gcov branch coverage of the convection files.
 set -euo pipefail
-WT=/burg-archive/glab/users/pg2328/_icon_tb_wt
+WT=${WT:-/burg-archive/glab/users/pg2328/_icon_tb_wt}
 ICON=/burg/glab/users/pg2328/icon-model-2026.10
 ICON_SHA=7de853356c97db40d9f57105c58e72c3bf822cb0
-B=/burg/glab/users/pg2328/_icon_tb_oracle_build
+B=${B:-/burg/glab/users/pg2328/_icon_tb_oracle_build}
 PV=$WT/.physics-validator/icon_oracle/tiedtke_bechtold
 PY=/burg-archive/glab/users/jn2808/.conda/envs/legoesm/bin/python
 FC=/usr/bin/gfortran

@@ -128,6 +128,23 @@ class ConvectionOutput(NamedTuple):
     icon_koe_convection: tuple | None = None
     """Transient W20/W21 plume inputs for ICON KOE."""
 
+    # Optional ICON lightning diagnostics, each with shape (ncol,).
+    lpi: jax.Array | None = None   # lightning potential index [J/kg]
+    mlpi: jax.Array | None = None  # modified lightning potential index [J/kg]
+    koi: jax.Array | None = None   # equivalent potential temperature index [K]
+    lfd: jax.Array | None = None   # flash density [flashes day-1 km-2]
+
+    def lightning_diagnostics(self, *, lpi: bool, lfd: bool) -> dict[str, jax.Array] | None:
+        """The enabled ICON diagnostics, including the scheme's CAPE."""
+        if not (lpi or lfd):
+            return None
+        fields = {"cape": self.cape}
+        if lpi:
+            fields.update(lpi=self.lpi, mlpi=self.mlpi, koi=self.koi)
+        if lfd:
+            fields["lfd"] = self.lfd
+        return fields
+
 
 def split_convective_rain(dq_c_conv_dt, precip_efficiency):
     """Split a convective cloud-water source into rain + suspended cloud.

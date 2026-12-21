@@ -22,6 +22,15 @@ STATE_R = ["rg", "rd", "rv", "rcpd", "retv", "rkappa", "rlvtt", "rlstt", "rlmlt"
 FOE = ["foealfa", "foeewm", "foedem", "foeldcpm", "foealfcu", "foeewmcu", "foedemcu",
        "foeldcpmcu", "foelhmcu", "foedelta", "foeldcp", "foeewl", "foeewi"]
 
+FOE_V = ("foedelta", "foeldcp", "foeles_v", "foeies_v", "foeewm_v", "foeewmcu_v")
+LIGHTNING_ARGS = {
+    "lpi": ("ktype", "ztu", "zlu", "zkineu", "zmflxs", "zten", "pap", "zdgeoh", "land"),
+    "mlpi": ("lpi", "zten", "zqen", "pap", "paph"),
+    "lfd": ("ktype", "ztu", "zlu", "kcbot", "zcape", "zmflxs", "zten", "pap", "zdgeoh", "zgeoh", "land"),
+}
+LIGHTNING_OUT = {"lpi": ("lpi",), "mlpi": ("koi", "mlpi"), "lfd": ("lfd",)}
+_INT_LIGHTNING = {"ktype", "kcbot", "land"}
+
 # oracle_cumastrn argument list after the 7 scalars: (name, kind, shape, intent)
 # kind i = int32, d = float64; shape c = (klon,), l = (klon,klev), h = (klon,klev+1)
 CU_ARGS = [
@@ -90,6 +99,27 @@ class Oracle:
         out = np.zeros((t.size, len(FOE)), order="F")
         self.lib.oracle_foe(t.size, t, out)
         return {k: out[:, i].copy() for i, k in enumerate(FOE)}
+
+    def foe_v(self, t):
+        t = np.array(t, np.float64, order="F")
+        out = np.empty((t.size, len(FOE_V)), order="F")
+        self.lib.oracle_foe_v.argtypes = [_I, _PD, _PD]
+        self.lib.oracle_foe_v(t.size, t, out)
+        return {name: out[:, i].copy() for i, name in enumerate(FOE_V)}
+
+    def lightning(self, stage, inputs):
+        n, k = inputs["zten"].shape
+        keys = LIGHTNING_ARGS[stage]
+        call = getattr(self.lib, f"oracle_{stage}")
+        call.argtypes = [_I, _I] + [_PI if key in _INT_LIGHTNING else _PD for key in keys]
+        call.argtypes += [_PD] * len(LIGHTNING_OUT[stage])
+        args = [np.array(inputs[key], np.int32 if key in _INT_LIGHTNING else np.float64,
+                         order="F", copy=True) for key in keys]
+        outputs = {key: np.empty(n) for key in LIGHTNING_OUT[stage]}
+        call(n, k, *args, *outputs.values())
+        for key, a in zip(keys, args):
+            assert np.array_equal(a, inputs[key]), f"INTENT(IN) {key} modified"
+        return outputs
 
     def satur(self, p, t, q, ktdia=1, kflag=1):
         p, t, q = (np.array(a, np.float64, order="F") for a in (p, t, q))

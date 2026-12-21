@@ -16,6 +16,12 @@ the base values.  The production default (:func:`lego_thermo`) is legoESM's
 legoESM's coefficients); the ice branch, the mixed-phase temperatures and the
 von Karman constant are the IFS values below.  The oracle test feeds the
 IFS-native bundle as well, so both are certified.
+
+ICON vector FOE KNOWN DIFFERENCES at the R5 width of 0.0187 K: the largest
+smooth-minus-hard absolute gap is 0.5 for FOEDELTA, 166.08 K for FOELDCP, and
+7.09e-6 Pa and 4.29e-6 Pa for FOEEWM_V and FOEEWMCU_V. FOELES_V and FOEIES_V
+have no switches. With sm=None the six helpers match the binary64 oracle
+bitwise on their banked temperature grid (glibc exp for the supplied values).
 """
 from __future__ import annotations
 
@@ -50,6 +56,7 @@ RTICE_OFFSET_K = 23.0    # suphec.F90:249  RTICE = RTT - 23 (mixed-phase end, cl
 RTICECU_OFFSET_K = 38.0  # sucumf.F90:272  RTICECU = RTT - 38 (LMFGLAC, convection)
 RTBER_OFFSET_K = 5.0     # suphec.F90:247-248  RTBER = RTBERCU = RTT - 5
 RKAP = constants.kappa_von_karman   # parphy.F90 RKAP = 0.4 (same value)
+LPHYLIN = False   # ICON mo_cuparameters.f90:1707, SUPHLI
 QSAT_CAP = 0.5           # cuadjtq.F90 ZQMAX / satur.F90 MIN(0.5, ZQS)
 # --- RULE 5 windows of the convection thermodynamics (#2281 part 2), used only
 # when a caller passes an IfsSmooth ``sm`` (CUMASTRN); w = 0.01 x a scale of the
@@ -165,7 +172,45 @@ def lego_thermo() -> IFSThermo:
 # ---------------------------------------------------------------------------
 # fcttre.func.h
 # ---------------------------------------------------------------------------
-def foealfa(th, t):
+def foedelta(th, t, sm=None):
+    """ICON's liquid-side phase indicator with the R5 temperature width."""
+    if sm is None or sm.hard:
+        return jnp.maximum(0.0, jnp.copysign(1.0, t - th.RTT))
+    return sm.ge(t, th.RTT, _W_TCU)
+
+
+def foeldcp(th, t, sm=None):
+    """Phase-selected latent heat divided by dry-air heat capacity."""
+    a = foedelta(th, t, sm)
+    return a * th.RALVDCP + (1.0 - a) * th.RALSDCP
+
+
+def foeles_v(th, t):
+    """Liquid exponential argument of ICON's vector FOE interface."""
+    return th.R3LES * (t - th.RTT) / (t - th.R4LES)
+
+
+def foeies_v(th, t):
+    """Ice exponential argument of ICON's vector FOE interface."""
+    return th.R3IES * (t - th.RTT) / (t - th.R4IES)
+
+
+def foeewm_v(th, t, exp1, exp2, sm=None):
+    """Mix caller-supplied liquid and ice exponential values."""
+    a = foealfa(th, t, sm)
+    return th.R2ES * (a * exp1 + (1.0 - a) * exp2)
+
+
+def foeewmcu_v(th, t, exp1, exp2, sm=None):
+    """Mix caller-supplied exponentials using the convective phase fraction."""
+    a = foealfcu(th, t, None if sm is None or sm.hard else sm)
+    return th.R2ES * (a * exp1 + (1.0 - a) * exp2)
+
+
+def foealfa(th, t, sm=None):
+    if sm is not None and not sm.hard:
+        tc = th.RTWAT - sm.pos(th.RTWAT - t, _W_TCU)
+        return ((jnp.maximum(th.RTICE, tc) - th.RTICE) * th.RTWAT_RTICE_R) ** 2
     return jnp.minimum(1.0, ((jnp.maximum(th.RTICE, jnp.minimum(th.RTWAT, t))
                               - th.RTICE) * th.RTWAT_RTICE_R) ** 2)
 
@@ -219,8 +264,8 @@ def foedemcu(th, t, sm=None):
     return dem_mixed(th, foealfcu(th, t, sm), t)
 
 
-def foeldcpm(th, t):
-    a = foealfa(th, t)
+def foeldcpm(th, t, sm=None):
+    a = foealfa(th, t, sm)
     return a * th.RALVDCP + (1.0 - a) * th.RALSDCP
 
 

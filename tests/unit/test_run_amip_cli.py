@@ -2953,7 +2953,7 @@ def test_sundqvist_l36_and_inheritors_resolve_to_the_smooth_bechtold_chain():
             # select another scheme (amip_sundqvist_latlon24: sbm).
             assert deck not in known, (deck, cfg.convection)
             continue
-        assert leaf._asdict() == _SMOOTH_BECHTOLD_LEAF_PRE2249, deck
+        assert leaf._asdict() == dict(_SMOOTH_BECHTOLD_LEAF_PRE2249, icon_lpi=False, icon_lfd=False), deck
 
 
 def test_config_yaml_explicit_cli_flag_overrides_file():
@@ -6837,6 +6837,37 @@ def test_bechtold_snow_refill_width_round_trip():
     with pytest.raises(ValueError, match="bechtold_snow_refill_width_kg_m2_s"):
         ExperimentConfig(convection="zhang_mcfarlane",
                          bechtold_snow_refill_width_kg_m2_s=1e-8).validate_strict()
+
+
+@pytest.mark.parametrize("lpi,lfd", [(False, False), (True, False), (False, True), (True, True)])
+def test_bechtold_icon_lightning_flags_round_trip(lpi, lfd):
+    from legoesm.driver.config import ExperimentConfig
+    from legoesm.driver.physics_pipeline import convection_config_for
+
+    parser = build_arg_parser()
+    argv = ["--dataset", "analytical", "--convection", "bechtold",
+            "--bechtold-ifs-variant", "icon", "--bechtold-use-ifs-ascent"]
+    argv += [flag for flag, enabled in (("--bechtold-icon-lpi", lpi),
+                                        ("--bechtold-icon-lfd", lfd)) if enabled]
+    config = build_config_from_args(_postprocess_args(parser.parse_args(argv), parser))
+    restored = ExperimentConfig.from_amip_config(config.to_amip_config())
+    for cfg in (config, restored):
+        assert cfg.bechtold_icon_lpi is lpi
+        assert cfg.bechtold_icon_lfd is lfd
+        leaf = convection_config_for(cfg).bechtold
+        assert leaf.icon_lpi is lpi
+        assert leaf.icon_lfd is lfd
+
+
+@pytest.mark.parametrize("flag", ["bechtold_icon_lpi", "bechtold_icon_lfd"])
+@pytest.mark.parametrize("convection,variant", [("bechtold", "openifs"), ("tiedtke", "icon")])
+def test_bechtold_icon_lightning_requires_icon_bechtold(flag, convection, variant):
+    from legoesm.driver.config import ExperimentConfig
+
+    with pytest.raises(ValueError, match=rf"{flag}.*require.*bechtold.*icon"):
+        ExperimentConfig(convection=convection, bechtold_use_ifs_ascent=True,
+                         bechtold_ifs_variant=variant, microphysics="morrison",
+                         **{flag: True}).validate_strict()
 
 
 def test_sundqvist_deck_names_the_snow_refill_width():
