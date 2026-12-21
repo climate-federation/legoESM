@@ -842,7 +842,7 @@ existing disabled-option probes covering the dormant substep and non-box
 arms. Mu with latent-heat nudging or with alternative process selectors
 has no dedicated whole-call fixture. The inherited mean-mass caps and the
 two fall-speed floors have zero isolated gaps in the new mu-enabled
-sedimentation fixtures. `lprogmelt=True` still raises pending
+sedimentation fixtures. At the end of this stage, `lprogmelt=True` still raised pending
 the decisions on shedding water creation, the `qg` convention and `vl`.
 
 ### LWF (lprogmelt) decision record
@@ -852,3 +852,112 @@ the decisions on shedding water creation, the `qg` convention and `vl`.
 | RL1 | Claim review before code (GLM, 2026-12-21, source lines pasted) | CONFIRMED all three: (A) `particle_melting_lwf` (processes.f90:3395-3416) adds (qconv+qshed)*dt to rain, debits the particle only qconv*dt: +qshed*dt created per cell when the floors are inactive; (B) melting treats `q` as total particle mass (`qice = q - l`) while sedimentation reports `q_flux + ql_flux` (processes.f90 ~6052/~6315, driver.f90:914-918): liquid counted twice; (C) `sedi_vel_lwf` (l.335-356) leaves `vl` unset for q <= q_crit and the driver passes it to `implicit_core`. GLM extra: independent advection of q and ql can break ql <= q. Claude re-read every cited line: agrees. |
 | RL2 | LWF behaviour (USER, ASKED 2026-12-21 via coordinator) | conserves water by default: qg/qh = TOTAL particle mass (qgl/qhl a subset), shedding debited from the particle liquid, precipitation = q flux only; ICON raw behaviour reachable through a hard static switch tested bitwise against the oracle; raw-ICON closure residual recorded as KNOWN DIFFERENCE; lanes count qgl/qhl inside qg/qh, not as extra water |
 | RL3 | unset `vl` (RULE 6 trap "uninitialised memory") | pin to 0 in both oracle and port, both arms |
+
+### Stage 3a-lwf prognostic particle liquid water
+
+| id | ICON pattern | guard | port |
+|---|---|---|---|
+| RA19 | `main:665–675,816–821` selects LWF melting and Vivek particles at gscp=7. `prepare:76–78,133–136,249–252,291–294` binds liquid tracers and converts their units | `lprogmelt=True` | Require `qgl` and `qhl` in kg/kg. Compute in kg/m³ and return kg/kg. Apply the Vivek hail mass ceiling, diameter coefficient, and dependent collection and ventilation coefficients throughout. The Vivek graupel's wet-growth lookup parameters match the existing cosmo5 table. |
+| RA20 | `processes:303–357,5181–5285` uses fitted fall speeds for number, total mass and liquid mass. The sphere bounds liquid fraction. The implicit speed fit uses the direct quotient. | CPU, valid graupel or hail particle, strict `q > q_crit` | Reuse the rem-b diameter normalization, liquid fraction, and rational polynomial. Preserve the two fraction expressions. Pin all three sub-threshold speeds to zero. The direct Fortran wrapper initializes `vl` before each call. The scratch driver adds exactly the two initializations before the two velocity calls at `driver:804–805`. ICON logic and the checked-out source are untouched. |
+| RA21 | `processes:3425–3495` makes the environmental melt factor. `processes:3356–3416` limits melt, then converts and sheds water. | Positive ice and positive melt factor. Full melt precedes partial melt, conversion, and shedding. | Keep ICON's arithmetic in hard raw mode. Corrected mode debits the actual liquid loss and uses exactly the same credit to rain. The existing smoothing fields control environmental gates, conversion, shedding, and reservoir caps. |
+| RA22 | `processes:5971–6063,6209–6327` transports number, total and liquid moments. `driver:803–824,894–918` advances all three through the implicit solver. | Non-NEC CPU arms. Stock explicit driver uses box tracking and one substep. | Share the explicit core traversals with the dry scheme. Raw mode reports q plus ql flux wherever ICON does. Corrected mode reports q flux only. Evaluate the same finite-volume update as the outgoing flux minus its limiter floor so a depleted cell reaches exact zero in float64. |
+| RA23 | `driver:416–418,454–456,836–841,869–873` includes liquid fractions in temperature updates. `driver:899–905,936–943` overwrites the implicit bottom LHN diagnostic with q flux only. | LWF selected, and LHN selected for the flux diagnostic | Include qgl and qhl in the phase-change heat calculation. Match the raw implicit interior and bottom LHN rules bitwise. Report interval-mean total-water flux at every face in the corrected case. |
+
+**DETAIL DECISIONS (stage 3a-lwf).**
+
+| id | detail | choice under the lead-author mandate |
+|---|---|---|
+| RL4 | Hard raw selector | `lwf_raw_icon=True` requires `lprogmelt=True` and zero widths. Omitting widths in this arm selects zero. `lprogmelt=True, widths=ICON_2MOM_HARD_LIMIT` selects the corrected hard kernel. |
+| RL5 | Competing conversion and shedding | Melt fills the particle liquid reservoir. Rain conversion draws first, and shedding is capped by the remaining liquid. The capped amount supplies both the rain mass and shed-drop number increments. This matters at the high-LWF conversion cutoff, where ICON can request more liquid than remains after conversion. |
+| RL6 | Independent total and liquid advection | Retain ICON's separate moment speeds and advection. Project the liquid component into [0, q] in corrected mode after transport, before melting, and after the source chain. Explicit sphere substeps apply the projection between calls. The projection changes the partition within q and has no mass debit or credit to any species. Temperature uses the existing phase snapshots. The transport projection introduces no heat source. |
+| RL7 | Surface rate convention | The corrected explicit solver returns the total-water rate. The corrected implicit solver reports `0.5 * (F_now + F_new)` for each species, with the same mean in both returned flux slots. This is the rate that closes a budget using `prec * dt` under `driver:1241–1252,1273–1277`. Raw mode keeps the endpoint outputs. LHN uses the matching corrected face mean. |
+| RL8 | Trace total water at entry | Store positive total condensate attenuated by the inherited entry ramp and restore it to its original species after the corrected option's transport. The retained amount bypasses the process chain. The negative-input cleanup still follows ICON for out-of-domain inputs. |
+| RL9 | LWF coefficient provenance | The rational fits are default-REAL `DATA` constants from `grplcoeffs.incf` and `hailcoeffs.incf`, widened after binary32 rounding. Prepare melting uses ICON's `R_d => rv` alias. ICON calculates and discards `D_star`, so the port omits that fit. The oracle comparison adds a glibc `log10` hook to the imported normalization helper. |
+
+**KNOWN DIFFERENCES.** Raw shedding at `processes:3395–3416` adds water to rain
+without the corresponding removal from total particle water. Raw sedimentation
+at `processes:6052,6059,6315,6322` and `driver:915–921` counts liquid twice in
+the surface rate. The raw semi-implicit residual under the requested
+`prec * dt` convention also contains the endpoint versus interval-mean
+difference. For comparison with raw ICON, a positive residual is a source
+in `W_after - W_before + prec * dt`. `W` includes liquid only within qg and qh.
+The raw residual of `prepare_melting_lwf` and `sedi_vel_lwf` is zero because
+these routines only return diagnostics.
+
+**Lane wiring.** The option needs specific float64 `qgl` and `qhl`, same shape
+as `qg`, top-first. Their values are the liquid subset of `qg` and `qh`.
+Initialize missing tracers to zero where the next job wires old checkpoints.
+The column budget counts `qv + qc + qr + qi + qs + qg + qh`. Corrected surface
+rates and the enabled LHN face diagnostic are in kg/m²/s. The raw selector
+is reserved for oracle controls.
+
+**UNCOVERED.** RV3 marks the NEC variants N/A. ICON rejects LWF with OpenACC.
+`lmicro_impl=.TRUE.` and `lfullyexplicit=.FALSE.` are compile-time parameters in
+the pinned driver. The dormant split-microphysics driver and substep selector
+have no whole-call oracle. Direct LWF probes call the non-box core and repeat
+the sphere step. This port keeps the existing diagnostic aerosol, constant
+latent heat, and no wet-growth shedding regime outside the LWF melting process.
+
+| Fixture operation | Maximum absolute raw water residual (kg/m²) | Raw cells with ql > q |
+|---|---:|---:|
+| `prepare_melting_lwf`, `sedi_vel_lwf` | 0 | diagnostics only |
+| `particle_melting_lwf`, graupel / hail | 0.0675837 / 0.0689109 | 0 / 0 |
+| `sedi_icon_core_lwf` / `sedi_icon_box_core_lwf` | 0.0299700 / 0.0299700 | 14 / 21 |
+| `sedi_icon_sphere_lwf`, graupel / hail | 0.102751 / 0.102727 | 12 / 10 |
+| Four sphere substeps, graupel / hail | 0.218521 / 0.218504 | 10 / 10 |
+| Explicit whole call, either LHN setting | 0.742829 | 25 graupel + 20 hail |
+| Implicit whole call, either LHN setting | 1.040715 | 11 graupel + 8 hail |
+
+The corrected default and corrected hard forms close at most `3.553e-15` and
+`2.00e-15 kg/m²`, respectively, and have zero final subset violations. The raw implicit
+residual spans `-0.00117807` to `+1.040715 kg/m²`. The two diagnostics-only
+calls have no water update. The other raw fixtures fail the corrected
+closure assertion. The 24 whole-call columns contain 16 banked profiles and
+eight targeted profiles. The per-column [LWF evidence and gaps](../../../../tests/atmosphere/microphysics/unit/icon_2mom_lwf_evidence.json)
+store all three comparisons, residuals, subset counts and isolated switch
+gaps. Gaps use the maximum over fields and levels of the absolute difference
+divided by the maximum absolute magnitude of each reference field over
+the fixture. Whole-call maximum default versus corrected-hard gaps are
+0.360662 for explicit and 4.81144 for implicit.
+
+**Oracle evidence.** CPU x64 on g020 with ICON `7de853356c97db40d9f57105c58e72c3bf822cb0`,
+gfortran 8.5.0, glibc 2.28, `-O0 -ffp-contract=off`, the pinned dependencies and
+the rem-a libm/XLA recipe. The build at `build/oracle-lwf-banked` under the build
+root records source provenance and both bank manifests. The 57 older rem-a
+fixture hashes reproduced. All 16 LWF fixtures passed raw lane B in the combined
+run and the final targeted rechecks. The original default lane returned
+`RESULT port-vs-oracle (libm=True): ALL BITWISE`. Increasing the first graupel
+melt-fit numerator coefficient by 1% changed 68 scalar elements and exited 4.
+The KB, box-flux and rain mu–Dm controls also exited 4.
+
+The targeted probes reached full and partial melt, shedding and no shedding,
+partial melt with liquid fraction above 0.85, warmth and vapor-driven
+environment gates, the fall-speed cutoff and exact tie, nonzero LHN for both
+solvers, repeated sphere substeps and multi-face explicit transport. The
+velocity control plants admissible test-only particle bounds inside the fit
+range to activate the speed floor and ceiling. It reaches both bounds and
+recovers their hard values from the same compiled routine. The stock
+particles' limits are farther from the fitted speeds.
+
+**Smoothing and closure controls.** All 25 instrumented LWF sites have a
+measured default-versus-single-hard-site gap in at least one column. The
+suite checks both AD modes against finite differences and requires the
+tangent to change when its own site is hardened. Whole-call JVPs match
+finite differences for both solvers. Independent hard references recover
+the melting debit from the compiled raw residual and reconstruct the
+total face fluxes from column continuity. Both width settings pass the
+LWF water tests. Raw ICON fails the same assertion on every water-changing
+fixture. The explicit corrected transport also passes the strict subset
+check with native CPU fused arithmetic.
+
+**Regression runs.** The LWF tests covered 16 stored-evidence cases, 16
+independent hard references, 25 width-site gradients, both whole-call JVPs
+and three option or ledger controls. All passed across CPU batches. The
+180 rem-a tests, 76 rem-b tests, 45 existing ICON kernel tests, 37 existing
+smooth tests and seven default goldens passed. The default goldens and
+legacy smooth tests used the native CPU compiler settings. Lane B used
+the pinned SSE4.2/libm recipe. Larger pytest batches were split after
+compiler faults. The final ICON-focused ratchet rerun passed all 51
+checks after moving the LWF literals to source-labelled parameter
+tables. The three previously documented ParamCollector failures
+reproduced in the full ratchet run.

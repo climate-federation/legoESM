@@ -61,7 +61,7 @@ build() {  # build <name> <flags>
     local source="$ICON/src/$s"
     if [[ $s == */mo_2mom_mcrph_processes.f90 ]]; then
       # Only accessibility changes in this scratch copy. The compiled routine bodies are pinned.
-      sed '/^  PUBLIC :: q_crit$/a\  PUBLIC :: init_onishi, eddy_dissipation_rate, kturb_onishi_au, kturb_onishi_ac, ice_nucleation_het_hdcp2\n  PUBLIC :: sedi_icon_core, sedi_icon_box_core' \
+      sed '/^  PUBLIC :: q_crit$/a\  PUBLIC :: init_onishi, eddy_dissipation_rate, kturb_onishi_au, kturb_onishi_ac, ice_nucleation_het_hdcp2\n  PUBLIC :: sedi_icon_core, sedi_icon_box_core, sedi_icon_core_lwf, sedi_icon_box_core_lwf' \
         "$source" > "$O/mo_2mom_mcrph_processes.f90"
       "$PY" - "$source" "$O/mo_2mom_mcrph_processes.f90" <<'PYTHON'
 import sys
@@ -89,6 +89,24 @@ PYTHON
       source="$O/mo_2mom_mcrph_processes.f90"
       cf="$cf -I$ICON/src/atm_phy_schemes"
     fi
+    if [[ $s == */mo_2mom_mcrph_driver.f90 ]]; then
+      # RULE 6: the implicit call site otherwise reads an unset INTENT(OUT)
+      # element below q_crit. Pin both scratch arrays before each call.
+      "$PY" - "$source" "$O/mo_2mom_mcrph_driver.f90" <<'PYTHON'
+import sys
+from pathlib import Path
+
+source, scratch = map(Path, sys.argv[1:])
+lines = source.read_text().splitlines(keepends=True)
+pins = {"graupel": "vg_sedl_now", "hail": "vh_sedl_now"}
+for species, velocity in pins.items():
+    at, = (i for i, line in enumerate(lines) if f"CALL sedi_vel_lwf({species}," in line)
+    lines.insert(at, f"          {velocity}(:) = 0.0_wp\n")
+scratch.write_text("".join(lines))
+print("RESULT driver.f90 scratch check: 2 liquid velocity initializations added at call sites")
+PYTHON
+      source="$O/mo_2mom_mcrph_driver.f90"
+    fi
     $FC $cf -cpp -ffree-line-length-none -c "$source" -o "$O/obj/$(basename "$s" .f90).o"
   done
   $FC $cf -c "$PV/oracle_wrapper.f90" -o "$O/obj/oracle_wrapper.o"
@@ -110,10 +128,13 @@ cd "$RUN"
   for d in fortran-support iconmath; do echo "$d $(git -C "$B/ext/$d" rev-parse HEAD)"; done
   echo "input hashes"
   sha256sum "$PV/oracle_wrapper_rem_a.f90" "$PV/run_oracle_rem_a.py" "$WT/scripts/cluster/icon_physics/build_run_sb2m_rem_a_oracle.sbatch" "$RUN/dmin_wetgrowth_lookup.nc"
+  sha256sum "$PV/run_oracle_rem_a_lwf.py"
   echo "oracle library hash"
   sha256sum "$OUT/build/oracle/liboracle.so"
 } > "$OUT/provenance.txt"
 export PYTHONPATH="$WT/packages/core"
 "$PY" "$PV/run_oracle_rem_a.py" "$OUT/build/oracle/liboracle.so" "$OUT/fixtures"
+"$PY" "$PV/run_oracle_rem_a.py" "$OUT/build/oracle/liboracle.so" "$OUT/fixtures_lwf" --lwf-only
 (cd "$OUT/fixtures" && sha256sum -- *.npz) > "$OUT/MANIFEST_rem_a.txt"
+(cd "$OUT/fixtures_lwf" && sha256sum -- *.npz) > "$OUT/MANIFEST_rem_a_lwf.txt"
 echo "REM_A_ORACLE_DONE $OUT"

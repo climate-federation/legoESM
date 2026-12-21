@@ -43,10 +43,10 @@ def _cmax(vq, adz, dt):
     return jnp.max(fmax(jnp.zeros_like(vq), -vq * adz * dt), axis=1)
 
 
-def sedi_icon_box_core(q, n, vn, vq, adz, dt, sw: Switches):
+def sedi_icon_box_core(q, n, vn, vq, adz, dt, sw: Switches, *, ql=None, vl=None, raw_icon=False):
     """Translate the non-NEC box core, with velocities at each lower face."""
-    moments = jnp.stack((n.T, q.T), axis=1)
-    velocity = jnp.stack((vn.T, vq.T), axis=1)
+    moments = _stack_moments(n, q, ql)
+    velocity = _stack_moments(vn, vq, vl)
     adz = adz.T
     dz = 1.0 / adz
     odt = 1.0 / dt
@@ -75,17 +75,19 @@ def sedi_icon_box_core(q, n, vn, vq, adz, dt, sw: Switches):
     def advect(incoming, inputs):
         old, proposal, inv_depth, depth = inputs
         new, outgoing = _flux_update(old, proposal, incoming, inv_depth, depth, dt, odt, sw)
-        return outgoing, (new, -outgoing[1])
+        if ql is not None and not raw_icon:
+            new = _remaining_moments(old, outgoing, incoming, inv_depth, depth, dt, odt)
+        return outgoing, (new, _precipitation(outgoing, raw_icon))
 
     _, (new, prec3d) = jax.lax.scan(advect, jnp.zeros_like(moments[0]),
                                     (moments, proposed, adz, dz))
-    return new[:, 1].T, new[:, 0].T, prec3d[-1], prec3d.T, _cmax(vq, adz.T, dt)
+    return _core_output(new, prec3d, vq, adz.T, dt)
 
 
-def sedi_icon_core(q, n, vn, vq, adz, dt, sw: Switches):
+def sedi_icon_core(q, n, vn, vq, adz, dt, sw: Switches, *, ql=None, vl=None, raw_icon=False):
     """Translate the non-NEC core's upward donor traversal and in-place reads."""
-    moments = jnp.stack((n.T, q.T), axis=1)
-    velocity = jnp.stack((vn.T, vq.T), axis=1)
+    moments = _stack_moments(n, q, ql)
+    velocity = _stack_moments(vn, vq, vl)
     adz = adz.T
     dz = 1.0 / adz
     odt = 1.0 / dt
@@ -110,10 +112,38 @@ def sedi_icon_core(q, n, vn, vq, adz, dt, sw: Switches):
 
         (_, summed), _ = jax.lax.scan(donor, (courant, initial), levels[1:])
         new, outgoing = _flux_update(updated[k], -summed * odt, incoming, adz[k], dz[k], dt, odt, sw)
-        return (updated.at[k].set(new), outgoing), -outgoing[1]
+        if ql is not None and not raw_icon:
+            new = _remaining_moments(updated[k], outgoing, incoming, adz[k], dz[k], dt, odt)
+        return (updated.at[k].set(new), outgoing), _precipitation(outgoing, raw_icon)
 
     (new, _), prec3d = jax.lax.scan(advect, (moments, jnp.zeros_like(moments[0])), levels)
-    return new[:, 1].T, new[:, 0].T, prec3d[-1], prec3d.T, _cmax(vq, adz.T, dt)
+    return _core_output(new, prec3d, vq, adz.T, dt)
+
+
+def _stack_moments(number, mass, liquid):
+    moments = (number.T, mass.T) if liquid is None else (number.T, mass.T, liquid.T)
+    return jnp.stack(moments, axis=1)
+
+
+def _remaining_moments(old, outgoing, incoming, adz, dz, dt, odt):
+    # Measure the remainder from the same flux floor that limits outgoing.
+    # A completely depleted cell then returns exactly zero in float64.
+    floor = incoming - old * dz * odt
+    return (outgoing - floor) * adz * dt
+
+
+def _precipitation(outgoing, raw_icon):
+    if raw_icon:
+        return -outgoing[1] - outgoing[2]
+    return -outgoing[1]
+
+
+def _core_output(new, prec3d, vq, adz, dt):
+    mass, number = new[:, 1].T, new[:, 0].T
+    diagnostics = (prec3d[-1], prec3d.T, _cmax(vq, adz, dt))
+    if new.shape[1] == 2:
+        return mass, number, *diagnostics
+    return mass, number, new[:, 2].T, *diagnostics
 
 
 def _box_steps(q, n, adz, dt, sw, velocity, number_bounds, substeps):
@@ -144,14 +174,21 @@ def sedi_icon_sphere(q, n, adz, dt, sw: Switches, velocity, x_min, x_max, *, sub
     return _box_steps(q, n, adz, dt, sw, velocity, (x_min, x_max), substeps)
 
 
-def sedimentation_explicit(state, c, adz, dt, sw, species, rain_speed, sphere_speed, ldass_lhn):
+def sedimentation_explicit(state, c, adz, dt, sw, species, rain_speed, sphere_speed, ldass_lhn, *,
+                           lwf_transport=None):
     """ICON's driver order, with ``lfullyexplicit = .FALSE.`` and one step per species."""
     state = dict(state)
     lhn_flux = jnp.zeros_like(adz)
     prec = {}
     for sp, q, n in species:
         qp, np_ = state[q], state[n]
-        if sp == "rain":
+        liquid = q + "l"
+        if lwf_transport is not None and liquid in state:
+            lp = state[liquid]
+            q_new, n_new, l_new, *diagnostics = lwf_transport(sp, qp, np_, lp)
+            state[liquid] = jnp.where(jnp.any(qp > 0.0), l_new, lp) if not sw.diff else l_new
+            result = q_new, n_new, *diagnostics
+        elif sp == "rain":
             result = sedi_icon_rain(qp, np_, adz, dt, sw, rain_speed)
         else:
             result = sedi_icon_sphere(qp, np_, adz, dt, sw, lambda q, n: sphere_speed(sp, q, n),

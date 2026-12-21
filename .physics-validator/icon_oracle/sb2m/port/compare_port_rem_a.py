@@ -11,6 +11,8 @@ import jax.numpy as jnp
 import numpy as np
 
 import compare_port as base
+from legoesm.atmosphere.physics.microphysics import _icon_2mom_lwf as lwf_kernel
+from legoesm.atmosphere.physics.microphysics import _icon_2mom_setup_ext as setup
 from legoesm.atmosphere.physics.microphysics import _icon_2mom_sedi_explicit as sedi
 from legoesm.atmosphere.physics.microphysics import _icon_2mom_nuc_alt as nuc
 from legoesm.atmosphere.physics.microphysics import _icon_2mom_warm_alt as warm
@@ -36,6 +38,10 @@ PROCESS_CASES = ("onishi", *(f"proc_{name}" for name in (
 )))
 SEDI_CASES = ("rain", "ice", "snow", "graupel", "hail", "core", "box_core",
               "rain_substep", "graupel_substep", "hail_substep", "rain_mu")
+LWF_CASES = {"lwf_prepare_melting", "lwf_core", "lwf_box_core", "lwf_velocity_bounds",
+             *(f"lwf_{op}_{sp}" for sp in ("graupel", "hail")
+               for op in ("velocity", "melting", "sphere", "sphere_substep")),
+             *(f"whole_lwf_{solver}{lhn}" for solver in ("explicit", "implicit") for lhn in ("", "_lhn"))}
 NEW_MODULES = ("_icon_2mom_warm_alt.py", "_icon_2mom_nuc_alt.py", "_icon_2mom_sedi_explicit.py")
 
 
@@ -52,10 +58,11 @@ class _SiteWidths(dict):
     operand safeguards active. Inherited SB switches use the existing S6 tests.
     """
 
-    def __init__(self, original, seen, harden):
+    def __init__(self, original, seen, harden, lwf_only):
         super().__init__(original)
         self.seen = seen
         self.harden = harden
+        self.lwf_only = lwf_only
 
     def __getitem__(self, field):
         value = super().__getitem__(field)
@@ -63,13 +70,17 @@ class _SiteWidths(dict):
         primitive = frame.f_code.co_name
         while frame.f_code.co_filename.endswith("/icon_switches.py"):
             frame = frame.f_back
-        if not (frame.f_code.co_filename.endswith(NEW_MODULES) or
+        if self.lwf_only:
+            if not frame.f_code.co_filename.endswith("/_icon_2mom_lwf.py") or primitive == "clip_q":
+                return value
+        elif not (frame.f_code.co_filename.endswith(NEW_MODULES) or
                 frame.f_code.co_name in ("_sedi_vel_rain", "_sedi_vel_sphere", "_rain_sedi_shape") or
                 (frame.f_code.co_name == "_meanmass" and frame.f_back.f_code.co_name.startswith("_sedi_vel_"))):
             return value
         line, end_col = _position(frame.f_code, frame.f_lasti)
         site = f"{frame.f_code.co_name}+{line}:{end_col}/{primitive}/{field}"
-        if frame.f_code.co_name in ("_temperature_floor", "_mean_mass", "_number_positive", "_meanmass"):
+        if frame.f_code.co_name in ("_temperature_floor", "_mean_mass", "_number_positive", "_meanmass",
+                                    "_conversion"):
             caller = frame.f_back
             line, end_col = _position(caller.f_code, caller.f_lasti)
             site += f"@{caller.f_code.co_name}+{line}:{end_col}"
@@ -77,10 +88,10 @@ class _SiteWidths(dict):
         return 0.0 if site == self.harden else value
 
 
-def site_switches(seen, harden=None):
+def site_switches(seen, harden=None, *, lwf_only=False):
     def make(widths):
         sw = Switches(widths)
-        sw.w = _SiteWidths(sw.w, seen, harden)
+        sw.w = _SiteWidths(sw.w, seen, harden, lwf_only)
         return sw
 
     return make
@@ -92,6 +103,7 @@ def install_libm():
         for module in (m, nuc, warm):
             if hasattr(module, "_" + name):
                 setattr(module, "_" + name, hook)
+    setup._log10 = base.glibc_hook("log10", 1)
 
 
 def process(c, a, dt, turb_len, *, pid, nuc_typ=1, turbulent=False, widths=None, switches=Switches, mu_dm=False):
@@ -161,14 +173,43 @@ def sedimentation(c, a, dt, turb_len, *, sedi_id, ntsedi, widths=None, switches=
     return dict(zip(("q", "n", "prec", "prec3d", "cmax", "amount"), values))
 
 
-def whole(c, a, dt, turb_len, *, options, lhn=False, mu_dm=False):
+def whole(c, a, dt, turb_len, *, options, lhn=False, mu_dm=False, lwf=False, raw_icon=False, widths=HARD):
     auto, ccn, ice, turbulent, solver = options
     a = dict(a)
     tke = a.pop("tke")
-    out = m.icon_2mom(a, c, dt, ldass_lhn=lhn, widths=HARD, auto_typ=auto, nuc_c_typ=ccn,
+    out = m.icon_2mom(a, c, dt, ldass_lhn=lhn, widths=widths, auto_typ=auto, nuc_c_typ=ccn,
                       nuc_typ=ice, i2mom_solver=solver, lturb_enhc=bool(turbulent), tke=tke, turb_len=turb_len,
-                      luse_mu_Dm_rain=mu_dm)
-    return {k: out[k] for k in base.OUT_MCRPH}
+                      luse_mu_Dm_rain=mu_dm, lprogmelt=lwf, lwf_raw_icon=raw_icon)
+    return {k: out[k] for k in tuple(base.OUT_MCRPH) + (lwf_kernel.LIQUID_KEYS if lwf else ())}
+
+
+def lwf_process(c, a, dt, turb_len, *, lwf_kind, lwf_species="graupel", substeps=1,
+                raw_icon=False, widths=None, switches=Switches, speed_bounds=None):
+    sw = switches(m.icon_2mom_widths() if widths is None else widths)
+    c = lwf_kernel.use_lwf_hail(c)
+    sp = lwf_species
+    if speed_bounds is not None:
+        c = c | {f"{sp}_vsedi_min": speed_bounds[0], f"{sp}_vsedi_max": speed_bounds[1]}
+    if lwf_kind == "prepare_melting":
+        return {"gta": lwf_kernel.prepare_melting_lwf(c, *(a[k] for k in ("tk", "pres", "rho", "qv")), sw)}
+    if lwf_kind == "melting":
+        keys = ("q", "n", "ql", "qr", "nr")
+        result = lwf_kernel.particle_melting_lwf(c, sp, dt, *(a[k] for k in keys), a["gta"], sw, raw_icon=raw_icon)
+        return dict(zip(keys, result))
+    q, n, ql = (a[k] for k in ("q", "n", "ql"))
+    if lwf_kind == "velocity":
+        return dict(zip(("vn", "vq", "vl"), lwf_kernel.sedi_vel_lwf(c, sp, q, n, ql, a["rhocorr"], sw)))
+    if lwf_kind == "sphere":
+        values = lwf_kernel.sedi_icon_sphere_lwf(
+            c, sp, q, n, ql, a["rhocorr"], a["adz"], dt, sw, raw_icon=raw_icon, substeps=substeps)
+    else:
+        core = {"core": lwf_kernel.sedi_icon_core_lwf, "box_core": lwf_kernel.sedi_icon_box_core_lwf}[lwf_kind]
+        values = core(q, n, ql, *(a[k] for k in ("vn", "vq", "vl", "adz")), dt, sw, raw_icon=raw_icon)
+        amount = values[3] * dt
+        if not sw.diff:
+            amount = jnp.where(amount == 0.0, 0.0, amount)
+        values = (*values, amount)
+    return dict(zip(("q", "n", "ql", "prec", "prec3d", "cmax", "amount"), values))
 
 
 def read(path):
@@ -177,6 +218,13 @@ def read(path):
         ref = {k[4:]: f[k] for k in f.files if k.startswith("out_")}
         if "options" in f.files:
             opts = dict(options=tuple(int(x) for x in f["options"]), lhn=bool(f.get("lhn", False)))
+            if bool(f.get("lwf", False)):
+                opts["lwf"] = True
+        elif "lwf_kind" in f.files:
+            opts = dict(lwf_kind=str(f["lwf_kind"]), lwf_species=str(f.get("lwf_species", "graupel")),
+                        substeps=int(f.get("substeps", 1)))
+            if "speed_bounds" in f.files:
+                opts["speed_bounds"] = tuple(f["speed_bounds"])
         elif "sedi_id" in f.files:
             opts = dict(sedi_id=int(f["sedi_id"]), ntsedi=int(f["ntsedi"]))
         elif "pid" in f.files:
@@ -189,12 +237,16 @@ def read(path):
 
 
 def routine(opts):
+    if "lwf_kind" in opts:
+        return lwf_process
     return sedimentation if "sedi_id" in opts else process
 
 
 def compare(path, c):
     a, ref, dt, length, opts = read(path)
-    fn = partial(whole, **opts) if "options" in opts else partial(routine(opts), widths=HARD, **opts)
+    if "lwf_kind" in opts or opts.get("lwf", False):
+        opts["raw_icon"] = True
+    fn = partial(whole if "options" in opts else routine(opts), widths=HARD, **opts)
     out = jax.jit(fn)(c, a, dt, length)
     if set(out) != set(ref):
         raise ValueError(f"{path.stem}: outputs {sorted(out)} != expected {sorted(ref)}")
@@ -244,16 +296,81 @@ def column_gaps(path, c):
     return result
 
 
+def lwf_column_budget(a, out, dt, opts):
+    """Return per-column water residual and initial total, in kg/m²."""
+    kind = opts.get("lwf_kind")
+    if kind in ("velocity", "prepare_melting"):
+        # These kernels return diagnostics only and leave the state unchanged.
+        return np.zeros(len(a["q"])), np.ones(len(a["q"]))
+    if kind == "melting":
+        keys, weight, precip = ("q", "qr"), a["dz"], 0.0
+    elif kind:
+        keys, weight, precip = ("q",), 1.0 / a["adz"], out["amount"]
+    else:
+        keys = ("qv", "qc", "qr", "qi", "qs", "qg", "qh")
+        weight = a["rho"] * a["dz"]
+        precip = dt * sum(np.asarray(out[f"prec_{sp}"]) for sp in ("r", "i", "s", "g", "h"))
+    change = sum(np.asarray(out[k]) - a[k] for k in keys)
+    return np.sum(change * weight, axis=1) + precip, np.sum(sum(a[k] for k in keys) * weight, axis=1)
+
+
+def lwf_gap(out, ref, scale):
+    """Largest fixture-scaled absolute difference per column."""
+    fields = []
+    for k, y in ref.items():
+        x, y = np.asarray(out[k]), np.asarray(y)
+        if not np.isfinite(x).all() or not np.isfinite(y).all():
+            raise FloatingPointError(f"LWF field {k} contains nonfinite values")
+        value = np.abs(x - y) / max(np.abs(scale[k]).max(), 1e-300)
+        fields.append(value.reshape(len(x), -1).max(axis=1))
+    return np.maximum.reduce(fields).tolist()
+
+
+def lwf_column_evidence(path, c):
+    a, raw, dt, length, opts = read(path)
+    fn = whole if opts.get("lwf") else lwf_process
+    hard = jax.jit(partial(fn, widths=HARD, **opts))(c, a, dt, length)
+    sites = set()
+    soft_kwargs = {} if opts.get("lwf") else dict(switches=site_switches(sites, lwf_only=True))
+    soft = jax.jit(partial(fn, widths=None, **soft_kwargs, **opts))(c, a, dt, length)
+    residuals = {mode: np.asarray(lwf_column_budget(a, out, dt, opts)[0]).tolist()
+                 for mode, out in (("raw_icon", raw), ("corrected_hard", hard), ("corrected_default", soft))}
+    counts = {}
+    for q, ql in (("q", "ql"), ("qg", "qgl"), ("qh", "qhl")):
+        if ql in raw:
+            counts[ql] = {mode: np.count_nonzero(np.asarray(out[ql]) > np.asarray(out[q]), axis=1).tolist()
+                          for mode, out in (("raw_icon", raw), ("corrected_hard", hard), ("corrected_default", soft))}
+    by_site = {}
+    for site in sorted(sites):
+        switches = site_switches(set(), site, lwf_only=True)
+        hardened = jax.jit(partial(fn, switches=switches, **opts))(c, a, dt, length)
+        by_site[site] = lwf_gap(soft, hardened, hard)
+    print(f"RESULT {path.stem} water residual kg/m² "
+          f"raw={max(map(abs, residuals['raw_icon'])):.10g} "
+          f"corrected={max(map(abs, residuals['corrected_default'])):.10g}, "
+          f"subset overflow raw={sum(sum(v['raw_icon']) for v in counts.values())}, "
+          f"corrected={sum(sum(v['corrected_default']) for v in counts.values())}", flush=True)
+    return {
+        "default_vs_corrected_hard": lwf_gap(soft, hard, hard),
+        "default_vs_raw_icon": lwf_gap(soft, raw, raw),
+        "corrected_hard_vs_raw_icon": lwf_gap(hard, raw, raw),
+        "water_residual_kg_m2": residuals, "subset_overflow_count": counts, "sites": by_site,
+    }
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("fixtures", type=Path)
     parser.add_argument("--mutant", action="store_true")
     parser.add_argument("--sedi-mutant", action="store_true")
     parser.add_argument("--mu-mutant", action="store_true")
+    parser.add_argument("--lwf-fixtures", type=Path)
+    parser.add_argument("--lwf-mutant", action="store_true")
     parser.add_argument("--process-only", action="store_true")
     parser.add_argument("--write-gaps", type=Path)
+    parser.add_argument("--write-lwf-evidence", type=Path)
     args = parser.parse_args()
-    if not args.write_gaps:
+    if not (args.write_gaps or args.write_lwf_evidence):
         install_libm()
     c = {k: jnp.asarray(v) for k, v in m.icon_2mom_constants().items()}
     expected = {*PROCESS_CASES, *(f"whole_{name}" for name in WHOLE_CASES),
@@ -261,6 +378,18 @@ def main():
     paths = sorted(args.fixtures.glob("*.npz"))
     if {p.stem for p in paths} != expected:
         raise ValueError("rem-a fixture set differs from the required process and whole cases")
+    lwf_paths = []
+    if args.lwf_fixtures:
+        lwf_paths = sorted(args.lwf_fixtures.glob("*.npz"))
+        if {p.stem for p in lwf_paths} != LWF_CASES:
+            raise ValueError("rem-a LWF fixture set differs from the required cases")
+        c = {k: jnp.asarray(v) for k, v in m.icon_2mom_constants(lprogmelt=True).items()}
+    if args.write_lwf_evidence:
+        if not lwf_paths:
+            raise ValueError("missing LWF fixtures for gap and water budget measurement")
+        data = {p.stem: lwf_column_evidence(p, c) for p in lwf_paths}
+        args.write_lwf_evidence.write_text(json.dumps(data, indent=2, sort_keys=True, allow_nan=False) + "\n")
+        return 0
     if args.write_gaps:
         gaps = {p.stem: column_gaps(p, c) for p in paths if not p.stem.startswith("whole_")}
         if not gaps:
@@ -283,12 +412,19 @@ def main():
     elif args.mu_mutant:
         c["cmu0"] *= 1.0 + 2.0 ** -50
         paths = [args.fixtures / "proc_sedi_vel_rain_mu_no_cloud_arg.npz"]
+    elif args.lwf_mutant:
+        mutated = np.array(c["lwf_graupel_melt_a"], copy=True)
+        mutated[0] *= 1.01
+        c["lwf_graupel_melt_a"] = jnp.asarray(mutated)
+        paths = [p for p in lwf_paths if p.stem == "lwf_melting_graupel"]
     elif args.process_only:
         paths = [p for p in paths if not p.stem.startswith("whole_")]
+    else:
+        paths += lwf_paths
     if not paths:
         raise ValueError("no rem-a fixtures")
     mismatches = sum(compare(p, c) > 0 for p in paths)
-    print(f"RESULT rem-a lane {'mutant' if args.mutant or args.sedi_mutant or args.mu_mutant else 'B'}: "
+    print(f"RESULT rem-a lane {'mutant' if args.mutant or args.sedi_mutant or args.mu_mutant or args.lwf_mutant else 'B'}: "
           f"{len(paths) - mismatches}/{len(paths)} fixtures BITWISE", flush=True)
     return base.MISMATCH_EXIT if mismatches else 0
 

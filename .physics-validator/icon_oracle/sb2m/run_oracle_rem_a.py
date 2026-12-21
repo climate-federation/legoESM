@@ -163,16 +163,25 @@ def invoke_proc(lib, pid, a, season, turbulent, *, mu_dm=False):
     return r
 
 
-def invoke_whole(lib, a, options, dt=DT, lhn=False, *, mu_dm=False):
+def invoke_whole(lib, a, options, dt=DT, lhn=False, *, mu_dm=False, lwf=False):
     nc, nk = a["tk"].shape
     r = mutable(a)
     r.update({k: np.zeros(nc, order="F") for k in PREC})
     if "qrsflux" not in r:
         r["qrsflux"] = np.zeros((nc, nk), order="F")
     lib.oracle_set_lhn(int(lhn))
-    lib.oracle_rem_a_mcrph(nc, nk, dt, *options, int(mu_dm), TURB_LEN, *(r[k] for k in WHOLE_ARGS))
+    liquid = tuple(r[k] for k in ("qgl", "qhl")) if lwf else (np.zeros_like(r["qg"]),) * 2
+    lib.oracle_rem_a_mcrph(nc, nk, dt, *options, int(mu_dm), TURB_LEN, *(r[k] for k in WHOLE_ARGS),
+                           int(lwf), *liquid)
     lib.oracle_set_lhn(0)
-    return {k: r[k] for k in WHOLE_OUT}
+    return {k: r[k] for k in WHOLE_OUT + (("qgl", "qhl") if lwf else ())}
+
+
+def bind_whole(lib):
+    lib.oracle_rem_a_mcrph.argtypes = [_I] * 2 + [_D] + [_I] * 6 + [_D] + [_P] * len(WHOLE_ARGS) + [_I, _P, _P]
+    lib.oracle_rem_a_mcrph.restype = None
+    lib.oracle_set_lhn.argtypes = [_I]
+    lib.oracle_set_lhn.restype = None
 
 
 def changed(a, b, keys):
@@ -392,7 +401,7 @@ def run(libpath, out):
     oracle = Oracle(libpath)
     lib = oracle.lib
     lib.oracle_rem_a_proc.argtypes = [_I] * 3 + [_D] + [_I] * 4 + [_D] + [_P] * len(PROC_ARGS)
-    lib.oracle_rem_a_mcrph.argtypes = [_I] * 2 + [_D] + [_I] * 6 + [_D] + [_P] * len(WHOLE_ARGS)
+    bind_whole(lib)
     lib.oracle_rem_a_sedi.argtypes = [_I] * 3 + [_D, _I, _I, ctypes.POINTER(_I)] + [_P] * 11
     lib.oracle_rem_a_rain_velocity.argtypes = [_I] * 4 + [_P] * 6
     lib.oracle_rem_a_onishi.argtypes = [_I] * 2 + [_D] + [_P] * (len(ONISHI_IN) + len(ONISHI_OUT))
@@ -508,5 +517,11 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("lib", type=Path)
     parser.add_argument("out", type=Path)
+    parser.add_argument("--lwf-only", action="store_true")
     args = parser.parse_args()
-    run(args.lib, args.out)
+    if args.lwf_only:
+        from run_oracle_rem_a_lwf import bank_lwf
+
+        bank_lwf(args.lib, args.out)
+    else:
+        run(args.lib, args.out)

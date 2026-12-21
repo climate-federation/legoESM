@@ -595,12 +595,12 @@ def _s5_constants() -> dict[str, float]:
     )
 
 
-def icon_2mom_constants() -> dict[str, float]:
+def icon_2mom_constants(*, lprogmelt=False) -> dict:
     """Every scheme constant the kernel reads.  Passed as a (traced) jit argument in the
     bitwise test: XLA folds ``x / literal`` to ``x * (1/literal)`` (graupel rule R6)."""
     co, p = icon_2mom_coefficients(), _CO
     _, grids, odx = _SK_TABLE
-    return dict(**_s3_constants(), **_s4_constants(), **_s5_constants(), **_warm_alt.warm_alt_constants(),
+    out = dict(**_s3_constants(), **_s4_constants(), **_s5_constants(), **_warm_alt.warm_alt_constants(),
         cloud_nu=p["cloud_nu"],
         q_crit=_Q_CRIT, au_k1=_AU_K1, au_k2=_AU_K2, au_eps=_AU_EPS, au_tau_max=_AU_TAU_MAX,
         k_au=co["cloud_k_au"], k_sc=co["cloud_k_sc"], x_s_i=1.0 / p["cloud_x_max"],
@@ -631,6 +631,11 @@ def icon_2mom_constants() -> dict[str, float]:
         prep_q_zero=_PREP_Q_ZERO, post_qc_zero=_POST_QC_ZERO, inv_tau_inact=1.0 / _TAU_INACT,
         convice=_ICON_RCVD * _ICON_ALS, convliq=_ICON_RCVD * (_ICON_ALV - _ICON_ALS),
     )
+    if lprogmelt:
+        from . import _icon_2mom_lwf
+
+        out.update(_icon_2mom_lwf.lwf_constants())
+    return out
 
 
 # --- elementwise primitives (port/RULES.md); the bitwise test swaps in glibc ---
@@ -666,7 +671,9 @@ def _batch_coefficients(c, prefixes, fields):
 
 def _can_batch_species(c, sw):
     # Keep the original evaluation for mixed hard/smooth switches and column overrides.
-    return all(sw.w.values()) and all(getattr(value, "ndim", 0) == 0 for value in c.values())
+    # LWF fit vectors are consumed only by the separate LWF kernels.
+    return all(sw.w.values()) and all(getattr(value, "ndim", 0) == 0
+                                      for key, value in c.items() if not key.startswith("lwf_"))
 
 
 def _rain_diameter(c, x):
@@ -908,7 +915,7 @@ def _limit_numbers_batched(c, state, sw):
 
 
 def _clouds_twomoment_level(c, dt, lev, s, sw=_HARD, *, auto_typ=3, nuc_c_typ=7, nuc_typ=6,
-                           turb_len=None, luse_mu_Dm_rain=False):
+                           turb_len=None, luse_mu_Dm_rain=False, lprogmelt=False, lwf_raw_icon=False):
     """clouds_twomoment (mo_2mom_mcrph_main.f90:477-757) on one level, ``iicephase = 1``,
     Segal-Khain and SB2001 by default, NWP inwp_gscp = 4 (simple graupel / hail
     melting), in the source's call order.  ``s``: density-unit species dict (qv, qc, qnc, qr,
@@ -1018,9 +1025,21 @@ def _clouds_twomoment_level(c, dt, lev, s, sw=_HARD, *, auto_typ=3, nuc_c_typ=7,
     s.update(zip(fk, _rain_freeze(c, dt, tk, *(s[k] for k in fk), sw=sw)))
     mk = ("qi", "qni", "qc", "qnc", "qr", "qnr")
     s.update(zip(mk, _ice_melting(c, tk, *(s[k] for k in mk), sw=sw)))
-    for fn, q, n in ((_snow_melting, "qs", "qns"), (_graupel_melting, "qg", "qng"),
-                     (_hail_melting_simple, "qh", "qnh")):
-        s[q], s[n], s["qr"], s["qnr"] = fn(c, dt, tk, s["qv"], rc, s[q], s[n], s["qr"], s["qnr"], sw)
+    s["qs"], s["qns"], s["qr"], s["qnr"] = _snow_melting(
+        c, dt, tk, s["qv"], rc, s["qs"], s["qns"], s["qr"], s["qnr"], sw)
+    if lprogmelt:
+        from . import _icon_2mom_lwf as lwf
+
+        gta = lwf.prepare_melting_lwf(c, tk, pres, lev["rho"], s["qv"], sw)
+        for sp, q, n, ql in lwf.LWF_SPECIES:
+            if not lwf_raw_icon:
+                s[ql] = lwf.liquid_subset(s[q], s[ql], sw)
+            keys = (q, n, ql, "qr", "qnr")
+            s.update(zip(keys, lwf.particle_melting_lwf(
+                c, sp, dt, *(s[k] for k in keys), gta, sw, raw_icon=lwf_raw_icon)))
+    else:
+        for fn, q, n in ((_graupel_melting, "qg", "qng"), (_hail_melting_simple, "qh", "qnh")):
+            s[q], s[n], s["qr"], s["qnr"] = fn(c, dt, tk, s["qv"], rc, s[q], s[n], s["qr"], s["qnr"], sw)
     if batch_species:
         q_keys, n_keys = ("qs", "qg", "qh"), ("qns", "qng", "qnh")
         batch = _batch_coefficients(c, ("snow", "graupel", "hail"), (
@@ -1065,6 +1084,9 @@ def _clouds_twomoment_level(c, dt, lev, s, sw=_HARD, *, auto_typ=3, nuc_c_typ=7,
     else:
         for sp, q, n in _SPECIES_QN:
             s[n] = _number_limits(c, sp, s[q], s[n], sw)
+    if lprogmelt and not lwf_raw_icon:
+        for _, q, _, ql in lwf.LWF_SPECIES:
+            s[ql] = lwf.liquid_subset(s[q], s[ql], sw)
     return s
 
 
@@ -1992,7 +2014,8 @@ def _entry_clip(sw, q):
 def icon_2mom(state: dict, c: dict, dt, ldass_lhn: bool = False, widths: dict | None = None, *,
               auto_typ: int = 3, nuc_c_typ: int = 7, nuc_typ: int = 6, i2mom_solver: int = 1,
               lturb_enhc: bool = False, tke=None, turb_len=None,
-              lprogmelt: bool = False, luse_mu_Dm_rain: bool = False) -> dict:
+              lprogmelt: bool = False, luse_mu_Dm_rain: bool = False,
+              lwf_raw_icon: bool = False) -> dict:
     """``two_moment_mcrph`` (ICON release-2026.10, NWP inwp_gscp = 4 default call).
 
     ``state``: ``tk, qv, qc, qnc, qr, qnr, qi, qni, qs, qns, qg, qng, qh, qnh, ninact, rho, pres,
@@ -2017,22 +2040,26 @@ def icon_2mom(state: dict, c: dict, dt, ldass_lhn: bool = False, widths: dict | 
     and accretion, and to shared rain self-collection. Pass the selectors as
     static arguments when wrapping this function in JIT. ``luse_mu_Dm_rain`` controls
     the diameter-dependent rain shape used for evaporation and sedimentation by
-    either solver. It uses the existing cloud and rain moments. ``lprogmelt=True``
-    raises pending the liquid-on-ice port.
+    either solver. ``lprogmelt=True`` takes and returns ``qgl`` and ``qhl``
+    [kg/kg], the liquid parts of total particle masses ``qg`` and ``qh``.
+    Corrected LWF surface flux slots report the interval-mean total mass
+    flux. ``lwf_raw_icon=True`` selects ICON's hard melting and flux accounting
+    for oracle comparisons, including its nonconservative liquid contributions.
 
-    Returns the updated state fields, ``prec_r, prec_i, prec_s, prec_g, prec_h`` [kg/m^2/s]
-    (ICON's surface rates = the NEW bottom fluxes F_new), ``qrsflux`` and the explicit bottom
-    fluxes ``rain_flux_now, ice_flux_now, snow_flux_now, graupel_flux_now, hail_flux_now``
-    (F_now).  Column water closes as dW = -0.5 dt sum_species (F_now + F_new) (ICON's
-    semi-implicit scheme), with W taken after the entry clip of q_r, q_i, q_s, q_g, q_h.
-    For the explicit scheme the surface rate is interval mean and is returned in both
-    flux slots, so the same budget expression applies.
-    The clip adds water for negative inputs as in ICON. At the default it is also a water sink
-    for positive trace condensate, bounded by ``4/27 * presence_width`` per species per call.
+    Returns the updated state, ``qrsflux`` and bottom fluxes [kg/m^2/s].
+    The non-LWF implicit call returns its F_new endpoint in ``prec_r, prec_i,
+    prec_s, prec_g, prec_h`` and its F_now endpoint in the species-specific
+    ``*_flux_now`` slots. Its column water budget uses the mean of the two
+    endpoints and starts after the entry clip. The explicit and corrected
+    LWF calls return the interval mean in both surface flux slots.
+    The clip adds water for negative inputs as in ICON. At the default it attenuates
+    positive trace condensate by at most ``4/27 * presence_width`` per species per call.
+    Corrected LWF retains that positive trace in its original species, outside the
+    microphysics and sedimentation updates, so the budget starts before the entry clip.
     The removed amount ``x * (1 - t)**2``, with ``t = x / w`` and ``w = presence_width``,
     peaks at ``x = w/3``. Raises ``ValueError`` for any relative smoothing width above 1,
-    a missing state key, the prognostic-CCN / IN / liquid-on-ice keys ICON's NWP call does not
-    pass, inputs that are not float64 or not shaped (ncol, nlev) / (ncol, nlev+1), and a ``dt``
+    a missing state key, unsupported prognostic CCN / IN keys, liquid-on-ice keys
+    when that option is disabled, inputs that are not float64 or not shaped (ncol, nlev) / (ncol, nlev+1), and a ``dt``
     that is not a float64 scalar. Like ICON, it does not check finiteness, positivity of
     rho/pres/dz/dt, or that ``c`` holds the default values (vote V23).
     """
@@ -2045,8 +2072,16 @@ def icon_2mom(state: dict, c: dict, dt, ldass_lhn: bool = False, widths: dict | 
         if (not isinstance(value, (int, np.integer)) or isinstance(value, (bool, np.bool_))
                 or value not in allowed):
             raise ValueError(f"icon_2mom: unsupported microphysics selector {name}={value!r}; expected one of {allowed}")
-    if lprogmelt:
-        raise ValueError("icon_2mom: lprogmelt is on hold pending liquid-on-ice decisions")
+    for name, value in (("lprogmelt", lprogmelt), ("lwf_raw_icon", lwf_raw_icon)):
+        if not isinstance(value, (bool, np.bool_)):
+            raise ValueError(f"icon_2mom: {name} must be a static boolean")
+    if lwf_raw_icon and not lprogmelt:
+        raise ValueError("icon_2mom: lwf_raw_icon requires lprogmelt")
+    if lwf_raw_icon:
+        if widths is not None and any(widths.values()):
+            raise ValueError("icon_2mom: lwf_raw_icon requires zero smoothing widths")
+        if widths is None:
+            widths = ICON_2MOM_HARD_LIMIT
     if not isinstance(luse_mu_Dm_rain, (bool, np.bool_)):
         raise ValueError("icon_2mom: luse_mu_Dm_rain must be a static boolean")
     if not isinstance(lturb_enhc, (bool, np.bool_)):
@@ -2060,11 +2095,22 @@ def icon_2mom(state: dict, c: dict, dt, ldass_lhn: bool = False, widths: dict | 
     for field in ("limiter_rel_width", "positive_part_rel_width", "comparison_rel_width"):
         if sw.w[field] > 1:
             raise ValueError(f"icon_2mom: {field} must be <= 1, got {sw.w[field]}")
-    extra = sorted(set(state) & set(_UNSUPPORTED_KEYS))
+    liquid_keys = ()
+    sed_moments = tuple((sp, k) for sp, q, n in _SPECIES_QN for k in (q, n))
+    if lprogmelt:
+        from . import _icon_2mom_lwf as lwf
+
+        liquid_keys = lwf.LIQUID_KEYS
+        sed_moments += tuple((sp, ql) for sp, _, _, ql in lwf.LWF_SPECIES)
+        if "lwf_hail_x_max" not in c:
+            c = c | lwf.lwf_constants()
+        c = lwf.use_lwf_hail(c)
+    species_keys = _SPECIES_KEYS + liquid_keys
+    extra = sorted(set(state) & (set(_UNSUPPORTED_KEYS) - set(liquid_keys)))
     if extra:
         raise ValueError(f"icon_2mom: {extra} change ICON's execution path (prognostic "
                          "CCN / IN / liquid-on-ice) and are not ported")
-    missing = [k for k in _STATE_KEYS if k not in state]
+    missing = [k for k in _STATE_KEYS + liquid_keys if k not in state]
     if missing:
         raise ValueError(f"icon_2mom: missing state keys {missing}")
     s = {k: jnp.asarray(v) for k, v in state.items()}
@@ -2088,14 +2134,25 @@ def icon_2mom(state: dict, c: dict, dt, ldass_lhn: bool = False, widths: dict | 
     tk, rho, dz, hhl, w = s["tk"], s["rho"], s["dz"], s["hhl"], s["w"]
     ncol, nlev = tk.shape
     batch_species = _can_batch_species(c, sw)
+    retained_trace = {}
     for k in ("qr", "qi", "qs", "qg", "qh"):                      # driver entry clipping
-        s[k] = _entry_clip(sw, s[k])
+        original = s[k]
+        s[k] = _entry_clip(sw, original)
+        if lprogmelt and not lwf_raw_icon:
+            # Keep positive condensate attenuated by the inherited entry ramp
+            # in the same species. Negative inputs retain ICON's cleanup.
+            retained_trace[k] = jnp.where(original < 0.0, 0.0, original - s[k])
     rho_r = 1.0 / rho
     hlp = _log(sw.max(rho, c["rho_min"]) / c["rho0"])
     rhocorr = _exp(-c["rho_vel"] * hlp)
     rhocld = _exp(-c["rho_vel_c"] * hlp)
     # prepare_twomoment: densities, number limits, zero numbers for q <= 1e-12 (default REAL)
-    d = {k: rho * s[k] for k in _SPECIES_KEYS}
+    for k in liquid_keys:
+        s[k] = _entry_clip(sw, s[k])
+    d = {k: rho * s[k] for k in species_keys}
+    if lprogmelt and not lwf_raw_icon:
+        for _, q, _, ql in lwf.LWF_SPECIES:
+            d[ql] = lwf.liquid_subset(d[q], d[ql], sw)
     if batch_species:
         _limit_numbers_batched(c, d, sw)
     else:
@@ -2120,27 +2177,28 @@ def icon_2mom(state: dict, c: dict, dt, ldass_lhn: bool = False, widths: dict | 
         qc_kp1=T(d["qc"][:, kp1]), rho_kp1=T(rho[:, kp1]), w_lo=T(w[:, first + 1:nlev + 1]),
         w_hi=T(w[:, first:nlev]), zh_hi=T(hhl[:, first:nlev]), zh_lo=T(hhl[:, first + 1:nlev + 1]),
         is_bottom=jnp.broadcast_to((ks == nlev - 1)[:, None], (nlev - first, ncol)),
-        **{k: T(d[k][:, first:]) for k in _SPECIES_KEYS})
+        **{k: T(d[k][:, first:]) for k in species_keys})
     if lturb_enhc:
         lev_in.update(tke_hi=T(tke[:, first:nlev]), tke_lo=T(tke[:, first + 1:nlev + 1]))
 
     def processes(lev, st):
         return _clouds_twomoment_level(c, dt, lev, st, sw, auto_typ=auto_typ, nuc_c_typ=nuc_c_typ,
                                        nuc_typ=nuc_typ, turb_len=turb_len if lturb_enhc else None,
-                                       luse_mu_Dm_rain=luse_mu_Dm_rain)
+                                       luse_mu_Dm_rain=luse_mu_Dm_rain, lprogmelt=lprogmelt,
+                                       lwf_raw_icon=lwf_raw_icon)
     z = jnp.zeros(ncol, tk.dtype)
     vmin = dict(rain=c["vsedi_min"], **{sp: c[f"{sp}_vsedi_min"] for sp in _SEDI_SPECIES})
     carry0 = {f"{k}_{f}": (z + vmin[sp] if f == "vnew" else z)
-              for sp, q, n in _SPECIES_QN for k in (q, n) for f in ("fnew", "fnow", "vnew")}
+              for sp, k in sed_moments for f in ("fnew", "fnow", "vnew")}
+    sphere_species = _SPECIES_QN[1:3] if lprogmelt else _SPECIES_QN[1:]
     if batch_species:
-        sphere_species = _SPECIES_QN[1:]
         fields = ("x_min", "x_max", "b_vel", "coeff_lambda", "alfa_n", "alfa_q", "vsedi_min", "vsedi_max")
         batch = _batch_coefficients(c, tuple(sp for sp, _, _ in sphere_species), fields)
         sedi_c = c | {key: val[:, None] for key, val in batch.items()}
 
     def step(cr, lev):
         cr = dict(cr)
-        st = {k: lev[k] for k in _SPECIES_KEYS}
+        st = {k: lev[k] for k in species_keys}
         vn_r, vq_r = _sedi_vel_rain(c, st["qr"], st["qnr"], lev["rhocorr"], sw,
                                     luse_mu_Dm_rain=luse_mu_Dm_rain, qc=st["qc"])
         vel = {"qnr": vn_r, "qr": vq_r}
@@ -2151,56 +2209,96 @@ def icon_2mom(state: dict, c: dict, dt, ldass_lhn: bool = False, widths: dict | 
             for (_, q, n), v_n, v_q in zip(sphere_species, vn, vq):
                 vel[n], vel[q] = v_n, v_q
         else:
-            for sp, q, n in _SPECIES_QN[1:]:
+            for sp, q, n in sphere_species:
                 vel[n], vel[q] = _sedi_vel_sphere(c, sp, st[q], st[n], lev["rhocorr"], sw)
+        if lprogmelt:
+            for sp, q, n, ql in lwf.LWF_SPECIES:
+                vel[n], vel[q], vel[ql] = lwf.sedi_vel_lwf(c, sp, st[q], st[n], st[ql], lev["rhocorr"], sw)
         impl = {}
-        for sp, q, n in _SPECIES_QN:
-            for k in (q, n):
-                st[k], qsum, qimpl, cr[f"{k}_vnew"], cr[f"{k}_fnow"] = _implicit_core(
-                    st[k], cr[f"{k}_vnew"], vel[k], cr[f"{k}_fnew"], cr[f"{k}_fnow"],
-                    lev["rdzdt"], name=f"{sp}.{k}", sw=sw)
-                impl[k] = (qsum, qimpl)
+        for sp, k in sed_moments:
+            st[k], qsum, qimpl, cr[f"{k}_vnew"], cr[f"{k}_fnow"] = _implicit_core(
+                st[k], cr[f"{k}_vnew"], vel[k], cr[f"{k}_fnew"], cr[f"{k}_fnow"],
+                lev["rdzdt"], name=f"{sp}.{k}", sw=sw)
+            impl[k] = (qsum, qimpl)
         qv_old, ql_old = st["qv"], st["qc"] + st["qr"]
+        if lprogmelt:
+            if not lwf_raw_icon:
+                for _, q, _, ql in lwf.LWF_SPECIES:
+                    st[ql] = lwf.liquid_subset(st[q], st[ql], sw)
+            ql_old = st["qr"] + st["qc"] + st["qgl"] + st["qhl"]
         st = processes(lev, st)
+        ql_new = st["qr"] + st["qc"]
+        if lprogmelt:
+            ql_new = ql_new + st["qgl"] + st["qhl"]
         tk1 = (lev["tk"] - c["convice"] * lev["rho_r"] * (st["qv"] - qv_old)
-               + c["convliq"] * lev["rho_r"] * (st["qr"] + st["qc"] - ql_old))
-        for sp, q, n in _SPECIES_QN:
-            for k in (q, n):
-                st[k], cr[f"{k}_fnew"], cr[f"{k}_vnew"] = _implicit_time(
-                    st[k], *impl[k], cr[f"{k}_vnew"], vel[k], name=f"{sp}.{k}", sw=sw)
+               + c["convliq"] * lev["rho_r"] * (ql_new - ql_old))
+        for sp, k in sed_moments:
+            st[k], cr[f"{k}_fnew"], cr[f"{k}_vnew"] = _implicit_time(
+                st[k], *impl[k], cr[f"{k}_vnew"], vel[k], name=f"{sp}.{k}", sw=sw)
         flux = (((cr["qr_fnew"] + cr["qi_fnew"]) + cr["qs_fnew"]) + cr["qg_fnew"]) + cr["qh_fnew"]
+        if lprogmelt:
+            if lwf_raw_icon:
+                flux = flux + cr["qgl_fnew"] + cr["qhl_fnew"]
+            else:
+                for _, q, _, ql in lwf.LWF_SPECIES:
+                    st[ql] = lwf.liquid_subset(st[q], st[ql], sw)
+                flux = sum(0.5 * (cr[f"{q}_fnew"] + cr[f"{q}_fnow"]) for _, q, _ in _SPECIES_QN)
         return cr, dict(st, tk=tk1, qrsflux=flux)
 
     if i2mom_solver == 1:
         carry, lv = jax.lax.scan(step, carry0, lev_in)
-        density_out = {k: jnp.concatenate([d[k][:, :1], lv[k].T], axis=1) for k in _SPECIES_KEYS}
+        density_out = {k: jnp.concatenate([d[k][:, :1], lv[k].T], axis=1) for k in species_keys}
         tk_out = jnp.concatenate([tk[:, :1], lv["tk"].T], axis=1)
         prec = {sp: carry[f"{q}_fnew"] for sp, q, _ in _SPECIES_QN}
         flux_now = {sp: carry[f"{q}_fnow"] for sp, q, _ in _SPECIES_QN}
+        if lprogmelt:
+            if lwf_raw_icon:
+                raw_bottom = (((prec["rain"] + prec["ice"]) + prec["snow"]) + prec["graupel"]) + prec["hail"]
+                for sp, _, _, ql in lwf.LWF_SPECIES:
+                    prec[sp] = _fmax(prec[sp] + carry[f"{ql}_fnew"], 0.0)
+            else:
+                prec = {sp: 0.5 * (prec[sp] + flux_now[sp]) for sp in prec}
+                flux_now = prec
         if ldass_lhn:
             lhn_flux = jnp.concatenate([jnp.zeros_like(tk[:, :1]), lv["qrsflux"].T], axis=1)
+            if lprogmelt and lwf_raw_icon:
+                # driver.f90:936–943 overwrites the bottom LHN slot using total flux only.
+                lhn_flux = lhn_flux.at[:, -1].set(raw_bottom)
     else:
-        _, lv = jax.lax.scan(lambda _, lev: (None, processes(lev, {k: lev[k] for k in _SPECIES_KEYS})),
+        _, lv = jax.lax.scan(lambda _, lev: (None, processes(lev, {k: lev[k] for k in species_keys})),
                              None, lev_in)
-        density_out = {k: lv[k].T for k in _SPECIES_KEYS}
+        density_out = {k: lv[k].T for k in species_keys}
         vap_change = density_out["qv"] - d["qv"]
-        liq_change = density_out["qr"] + density_out["qc"] - (d["qc"] + d["qr"])
+        liq_old = d["qc"] + d["qr"]
+        liq_new = density_out["qr"] + density_out["qc"]
+        lwf_transport = None
+        if lprogmelt:
+            liq_old = liq_old + d["qgl"] + d["qhl"]
+            liq_new = liq_new + density_out["qgl"] + density_out["qhl"]
+            lwf_transport = lambda sp, q, n, ql: lwf.sedi_icon_sphere_lwf(  # noqa: E731
+                c, sp, q, n, ql, rhocorr, 1.0 / dz, dt, sw, raw_icon=lwf_raw_icon)
+        liq_change = liq_new - liq_old
         tk_out = tk + (-c["convice"] * rho_r * vap_change + c["convliq"] * rho_r * liq_change)
         density_out, prec, lhn_flux = sedimentation_explicit(
             density_out, c, 1.0 / dz, dt, sw, _SPECIES_QN,
             lambda q, n: _sedi_vel_rain(c, q, n, rhocorr, sw, explicit=True,
                                         luse_mu_Dm_rain=luse_mu_Dm_rain, qc=density_out["qc"]),
-            lambda sp, q, n: _sedi_vel_sphere(c, sp, q, n, rhocorr, sw), ldass_lhn)
+            lambda sp, q, n: _sedi_vel_sphere(c, sp, q, n, rhocorr, sw), ldass_lhn,
+            lwf_transport=lwf_transport)
         flux_now = prec
 
     # Recover specific units and retain the driver's roundoff cleanup. Both
     # transport limiters leave nonnegative moments in exact arithmetic.
-    out = {k: rho_r * density_out[k] for k in _SPECIES_KEYS}
+    out = {k: rho_r * density_out[k] for k in species_keys}
     out["tk"] = tk_out
     for _, q, n in _SPECIES_QN:
         out[q] = jnp.where(out[q] < 0.0, 0.0, out[q])
     for _, q, n in _SPECIES_QN:
         out[n] = jnp.where(out[n] < 0.0, 0.0, out[n])
+    for k, trace in retained_trace.items():
+        out[k] = out[k] + trace
+    for k in liquid_keys:
+        out[k] = jnp.where(out[k] < 0.0, 0.0, out[k])
     out["ninact"] = if_(_lt(sw, out["qi"] == 0.0, out["qi"], 0.0),
                         out["ninact"] - out["ninact"] * c["inv_tau_inact"] * dt, out["ninact"])
     out["qnc"] = if_(_lt(sw, out["qc"] < c["post_qc_zero"], out["qc"], c["post_qc_zero"]), 0.0, out["qnc"])
