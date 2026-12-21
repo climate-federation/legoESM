@@ -66,6 +66,7 @@ from legoesm.timestepping.split_explicit import select_dt  # noqa: E402
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import les_record  # noqa: E402
 import run_bomex_les as bx  # noqa: E402  (shared forcing/profiles machinery)
+import sam_les_setup  # noqa: E402
 
 from legoesm.atmosphere.forcing.sam_case_forcing import resolve_sam_case_dir  # noqa: E402
 from legoesm.atmosphere.les_suite.bridge import save_artifact  # noqa: E402
@@ -400,6 +401,8 @@ def main():
             theta_adv=np.asarray(forc["tls"], np.float64) / exner,
             qv_adv=np.asarray(forc["qls"], np.float64),
             les_setup={
+                "deck_record_version": sam_les_setup.DECK_RECORD_VERSION,
+                "longwave": None,
                 "microphysics": microphysics_record(micro_cfg),
                 "grid": f"{g.cfg.nx}x{g.cfg.ny}x{g.cfg.nz}",
                 "domain_m": [g.cfg.Lx, g.cfg.Ly, g.cfg.Lz],

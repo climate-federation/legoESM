@@ -463,13 +463,14 @@ def _les_setup(args, g, dt0, micro_cfg, ref, p_sfc, *, lsf_w_table=None):
         "micro_relax_factor": float(args.micro_relax_factor),
         "micro_scheme_dt_s": float(dt0 * args.micro_every / args.micro_substeps
                                    * args.micro_relax_factor),
+        "deck_record_version": sam_les_setup.DECK_RECORD_VERSION,
+        "longwave": None,
     }
     fixed = g.cfg.fixed_surface_stress
     setup["upper_boundary_nudging"] = (
         sam_les_setup.UPPER_BOUNDARY_NUDGING_SETUP if fixed is not None else None)
     if fixed is not None:
         setup.update({
-            "deck_record_version": sam_les_setup.DECK_RECORD_VERSION,
             "subsidence_species": list(sam_les_setup.WATER_SPECIES[:g.cfg.n_tracers]),
             "subsidence": sam_les_setup.subsidence_record(lsf_w_table, g.cfg.n_tracers),
             "sponge": sam_les_setup.SPONGE_SETUP,

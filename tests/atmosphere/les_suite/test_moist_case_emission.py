@@ -105,6 +105,7 @@ def test_moist_driver_emits_complete_artifact_and_closes_budgets(
         surface_flux_fn,
     )
     from legoesm.atmosphere.les_suite.scm_runner import moist_scm_microphysics
+    from legoesm.constants import c_pd
     mod = _load(driver)
     reference = None
     p_sfc = None
@@ -165,8 +166,17 @@ def test_moist_driver_emits_complete_artifact_and_closes_budgets(
     mp = moist_scm_microphysics(art)
     assert mp.scheme == "kessler"
     assert art.les_setup["microphysics"]["kessler"] == dict(mp.kessler._asdict())
+    assert art.les_setup["deck_record_version"] == 3
+    if driver == "run_dycoms_les":
+        assert art.les_setup["longwave"] == {
+            "rule": "SAM rad_simple.f90",
+            "density_at_inversion": label != "astex_sc",
+            "cp_j_kg_k": 1015.0 if label == "astex_sc" else c_pd,
+            "density": "cell centre at face",
+        }
+    else:
+        assert art.les_setup["longwave"] is None
     if label in ("astex_sc", "bomex_cu"):
-        assert art.les_setup["deck_record_version"] == 2
         assert art.les_setup["upper_boundary_nudging"] == {
             "rule": "SAM upperbound.f90 dolargescale",
             "levels": "top two centres",
@@ -218,7 +228,6 @@ def test_moist_driver_emits_complete_artifact_and_closes_budgets(
         assert "deck_doprecip" not in art.les_setup
         assert "kessler_autoconversion" not in art.les_setup
     else:
-        assert "deck_record_version" not in art.les_setup
         assert art.les_setup["upper_boundary_nudging"] is None
     # subsidence sinks (positive-up convention) wherever it is applied
     assert float(np.min(np.asarray(art.subsidence_w))) < 0.0

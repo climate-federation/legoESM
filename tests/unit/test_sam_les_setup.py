@@ -13,6 +13,10 @@ import pytest
 
 from legoesm import constants
 from legoesm.atmosphere.dynamics.les import spectral_les_plane as sl
+from legoesm.atmosphere.physics.radiation.simple_lw import (
+    SimpleLWConfig,
+    simple_lw_temperature_tendency,
+)
 
 
 _ROOT = Path(__file__).resolve().parents[2]
@@ -385,8 +389,10 @@ def test_lsf_tendencies_zero_above_table(drivers, monkeypatch, case, deck, top):
 def test_dycoms_setup_is_bitwise_legacy(drivers, monkeypatch, case, deck, noise_top):
     dy = drivers.dycoms
     args = _args(monkeypatch, dy, deck, "--case", case)
-    g, _, ref, forc = dy.build(args, _DTYPE)
+    g, state, ref, forc = dy.build(args, _DTYPE)
     assert "upper_boundary_sounding" not in forc
+    config = dy._STRATOCUMULUS_CASES[case]["longwave"]
+    assert config == SimpleLWConfig()
     expected_w = (-3.75e-6 * g.z_c).astype(_DTYPE)
     shape = (args.ny, args.nx, args.nz)
     seed = (g.z_c < noise_top).astype(_DTYPE)
@@ -398,15 +404,69 @@ def test_dycoms_setup_is_bitwise_legacy(drivers, monkeypatch, case, deck, noise_
             jnp.pi * (z - start) / (args.Lz - start))), 0.0).astype(_DTYPE) / 30.0
 
     spc, spf, tau = dy._sponge_profile(args, g, _DTYPE)
+    # The cb6e598e8e driver always passed SimpleLWConfig() to this kernel.
+    tracers = state.tracers
+    qc = tracers[..., 1]
+    legacy_lw = simple_lw_temperature_tendency(
+        qc, tracers[..., 0] + qc, ref.rho_c, g.dz, g.z_f, SimpleLWConfig(),
+        z_full=g.z_c) / ref.exner_c[None, None, :]
     pairs = [
         (forc["w_ls"], expected_w),
         (dy._initial_theta_noise(args, g.z_c, ref.exner_c, _DTYPE), expected_noise),
         (spc / tau, legacy_sponge(g.z_c)),
         (spf / tau, legacy_sponge(g.z_f)),
+        (dy.make_stevens_lw(g, ref, _DTYPE, config)(tracers), legacy_lw),
     ]
     for actual, expected in pairs:
         np.testing.assert_array_equal(np.asarray(actual).view(np.uint64),
                                       np.asarray(expected).view(np.uint64))
+
+
+def test_astex_longwave_config(drivers):
+    config = drivers.dycoms._STRATOCUMULUS_CASES["astex"]["longwave"]
+    assert config.density_at_inversion is False
+    assert config.cp_j_kg_k == 1015.0
+
+
+def test_astex_longwave_matches_sam_local_density(drivers):
+    dy = drivers.dycoms
+    dz = 25.0
+    z_f = np.arange(101) * dz
+    z_c = z_f[:-1] + dz / 2
+    rho = 1.2 * np.exp(-z_c / 8200.0)
+    exner = np.linspace(1.0, 0.92, z_c.size)
+    q_c = np.where((z_c > 400.0) & (z_c < 650.0), 0.0004, 0.0)
+    q_t = np.where(z_c < 650.0, 0.009, 0.004)
+    tracers = jnp.asarray(np.stack((q_t - q_c, q_c), axis=-1)[None, None])
+    grid = SimpleNamespace(dz=dz, z_c=jnp.asarray(z_c), z_f=jnp.asarray(z_f))
+    ref = SimpleNamespace(rho_c=rho, exner_c=exner)
+
+    def tendency(case):
+        config = dy._STRATOCUMULUS_CASES[case]["longwave"]
+        return np.asarray(jax.jit(dy.make_stevens_lw(grid, ref, _DTYPE, config))(tracers))[0, 0]
+
+    # SAM rad_simple.f90:40,52-84,94, with the documented cell density
+    # approximation for rhow(k). Accumulate the two optical paths as SAM does.
+    cp_spec = 1015.0
+    optical_depth = 85.0 * rho * q_c * dz
+    itop = np.flatnonzero(q_t > 0.008)[-1] + 1
+    z_i = z_f[itop]
+    flux = np.empty_like(z_f)
+    above, below = optical_depth.sum(), 0.0
+    for k, z in enumerate(z_f):
+        flux[k] = 70.0 * np.exp(-above) + 22.0 * np.exp(-below)
+        if k > itop:
+            rhow = rho[min(k, rho.size - 1)]
+            flux[k] += cp_spec * rhow * 3.75e-6 * (0.25 * z + 0.75 * z_i) * (z - z_i)**(1/3)
+        if k < rho.size:
+            above -= optical_depth[k]
+            below += optical_depth[k]
+    expected = -np.diff(flux) / (cp_spec * rho * dz) / exner
+    astex = tendency("astex")
+    np.testing.assert_allclose(astex[itop:], expected[itop:], rtol=1e-12, atol=0.0)
+    astex_2400 = np.interp(2400.0, z_c, astex)
+    dycoms_2400 = np.interp(2400.0, z_c, tendency("dycoms"))
+    assert abs(astex_2400 - dycoms_2400) > 0.10 * abs(dycoms_2400)
 
 
 def test_legacy_shared_setup_record_without_fixed_stress(drivers, monkeypatch):
@@ -416,7 +476,8 @@ def test_legacy_shared_setup_record_without_fixed_stress(drivers, monkeypatch):
     g, _, ref, forc, _ = bx.build(args, _DTYPE)
     assert g.cfg.fixed_surface_stress is None
     setup = bx._les_setup(args, g, args.dt, bx.MicrophysicsConfig(), ref, forc["p_sfc"])
-    assert "deck_record_version" not in setup
+    assert setup["deck_record_version"] == 3
+    assert setup["longwave"] is None
     assert setup["upper_boundary_nudging"] is None
     assert setup["subsidence_species"] == ["q_v"]
 

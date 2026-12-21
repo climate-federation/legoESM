@@ -4,11 +4,14 @@
 Three decks, selected with ``--case``: DYCOMS-II RF01 (default, described
 below), DYCOMS-II RF02 (``rf02``, the DRIZZLING flight of the same campaign)
 and ASTEX flight 209. All three set ``dolongwave = .true., doradsimple =
-.true.``, so all three are driven by the SAME Stevens (2005) simple longwave
-with the same constants -- gSAM's rad_simple hardcodes them and applies them to
-every deck that selects it. They differ in Coriolis (ASTEX has none),
-subsidence, domain depth, droplet concentration and initial perturbations.
-ASTEX uses the SAM deck's subsidence, perturbation and damping operators.
+.true.``, so all three use Stevens (2005) simple longwave. RF01 and RF02 use
+the DYCOMS form with density held at the inversion. ASTEX uses SAM's local
+density form and ``cp_spec`` (SAM6.11.8 ``rad_simple.f90:24,40,76-84,94``),
+along with the SAM deck's subsidence, perturbation and damping operators.
+
+KNOWN DIFFERENCE. SAM uses face density ``rhow(k)``. The ASTEX port uses
+the density of the cell each face bounds (~0.15 % at dz = 25 m).
+TODO: Adopt main's ``rho_half`` argument when this branch takes main's kernel.
 
 DYCOMS-II RF02 (Ackerman et al. 2009, MWR 137; gSAM ``CASES/DYCOMS_RF02``) is
 the same nocturnal marine stratocumulus regime as RF01 but DRIZZLING: its deck
@@ -79,6 +82,7 @@ from legoesm.atmosphere.physics.microphysics.config import (  # noqa: E402
     MorrisonConfig,
 )
 from legoesm.atmosphere.physics.radiation.simple_lw import (  # noqa: E402
+    DYCOMS_SPEC_CP_J_KG_K,
     SimpleLWConfig,
     simple_lw_temperature_tendency,
 )
@@ -125,14 +129,8 @@ def _record_theta_l(st, ref):
 # cache (scripts/data/fetch_les_forcing.py); --case-dir overrides. See
 # resolve_sam_case_dir.
 _DEFAULT_CASE = resolve_sam_case_dir("DYCOMS_RF01")
-# The two marine-stratocumulus decks this driver can run. Both set
-# `dolongwave = .true., doradsimple = .true.` in their prm, i.e. both are
-# driven by the SAME Stevens (2005) simple longwave with the SAME constants --
-# gSAM's rad_simple hardcodes them and applies them to every deck that selects
-# it, so ASTEX legitimately runs the RF01 numbers.
-#
-# What DOES differ is per case, and each entry is read off that deck rather
-# than inherited from DYCOMS:
+_SIMPLE_LW = SimpleLWConfig()
+# Each case selects its own longwave configuration and deck settings.
 #   f_cor        ASTEX209 sets `docoriolis = .false.`, so its LES has none.
 #   subsidence_divergence_s   DYCOMS subsides as w = -D z with D = 3.75e-6.
 #                ASTEX uses w directly from its lsf, independently of the
@@ -147,6 +145,7 @@ _DEFAULT_CASE = resolve_sam_case_dir("DYCOMS_RF01")
 _STRATOCUMULUS_CASES = {
     "dycoms": {
         "gsam_dir": "DYCOMS_RF01",
+        "longwave": _SIMPLE_LW,
         "f_cor": 0.376e-4,   # the RF01 driver's own value
         "subsidence_divergence_s": 3.75e-6,
         "lz_m": 1500.0,
@@ -164,6 +163,7 @@ _STRATOCUMULUS_CASES = {
     },
     "rf02": {
         "gsam_dir": "DYCOMS_RF02",
+        "longwave": _SIMPLE_LW,
         # READ OFF THIS DECK, not inherited from RF01. RF01's prm sets
         # `fcor = 0.376e-4` explicitly -- a value that is NOT 2*Omega*sin(31.5)
         # -- while RF02's prm carries no fcor at all and sets
@@ -212,6 +212,8 @@ _STRATOCUMULUS_CASES = {
     },
     "astex": {
         "gsam_dir": "ASTEX209",
+        "longwave": SimpleLWConfig(
+            density_at_inversion=False, cp_j_kg_k=DYCOMS_SPEC_CP_J_KG_K),
         "f_cor": 0.0,                 # prm: docoriolis = .false.
         "lz_m": 2500.0,
         # published grid (deck caseid 144x144x100_50m_25m_3s): dx 50 m on a
@@ -222,13 +224,6 @@ _STRATOCUMULUS_CASES = {
         "note": "ASTEX flight 209 stratocumulus (Sc-to-Cu transition deck).",
     },
 }
-# The longwave fit lives in legoesm.atmosphere.physics.radiation.simple_lw,
-# which the single-column model calls too. Its constants -- including its own
-# divergence -- are hardcoded in gSAM's rad_simple for EVERY deck that selects
-# it, so this one instance serves both cases. The SUBSIDENCE divergence is per
-# case and comes from _STRATOCUMULUS_CASES; do not substitute one for the other.
-_SIMPLE_LW = SimpleLWConfig()
-_QT_INV = _SIMPLE_LW.qt_inversion_kg_kg   # z_i: q_t isoline [kg/kg]
 
 
 def parse_args():
@@ -468,7 +463,7 @@ def build(args, dtype):
     return g, st, ref, forc
 
 
-def make_stevens_lw(g, ref, dtype):
+def make_stevens_lw(g, ref, dtype, config: SimpleLWConfig):
     """Stevens et al. (2005) RF01 parameterized LW as a θ tendency.
 
     The flux fit itself is shared with the SCM
@@ -485,7 +480,6 @@ def make_stevens_lw(g, ref, dtype):
     rho = jnp.asarray(ref.rho_c, dtype)            # (nz,)
     exner = jnp.asarray(ref.exner_c, dtype)
     z_c = g.z_c; z_f = g.z_f; dz = g.dz
-    cp = _SIMPLE_LW.cp_j_kg_k
 
     def lw_theta_tendency(tracers):
         # CLOUD liquid only — Stevens/gSAM rad_simple excludes rain from the
@@ -494,7 +488,7 @@ def make_stevens_lw(g, ref, dtype):
         q_l = tracers[..., 1]
         q_t = tracers[..., 0] + q_l
         dT_dt = simple_lw_temperature_tendency(
-            q_l, q_t, rho, dz, z_f, _SIMPLE_LW, z_full=z_c)
+            q_l, q_t, rho, dz, z_f, config, z_full=z_c)
         # θ = T/Exner, and the reference Exner is time-invariant here.
         return dT_dt / exner[None, None, :]
 
@@ -529,7 +523,8 @@ def main():
     dt0 = float(args.dt)
     micro = make_les_microphysics_fn(micro_cfg, ref, g.dz,
                                      dt0 * args.micro_every)
-    lw_tend = make_stevens_lw(g, ref, dtype)
+    lw_config = _STRATOCUMULUS_CASES[args.case]["longwave"]
+    lw_tend = make_stevens_lw(g, ref, dtype, lw_config)
 
     w_ls = forc["w_ls"]
     dz = g.dz
@@ -623,7 +618,7 @@ def main():
           f"dz={g.dz:.1f} dt={dt0:.2f}s {args.time_scheme} "
           f"sgs={'LASD' if args.dynamic else args.sgs_model} "
           f"micro={micro.scheme_name} dtype={dtype.__name__}")
-    d0 = _diag(st, g, ref)
+    d0 = _diag(st, g, ref, lw_config)
     print(f"  IC: LWP={d0['lwp']:.1f} g/m² cloud cover={d0['cloud_cover']:.2f}"
           f" (sat-adjusted θ_l sounding); {n_steps} steps")
 
@@ -728,7 +723,7 @@ def main():
             mw = float(jnp.max(jnp.abs(st.w)))
             if not np.isfinite(mw) or mw > 1e3:
                 print(f"[BLOWUP] step {i} max|w|={mw}"); return 1
-            d = _diag(st, g, ref)
+            d = _diag(st, g, ref, lw_config)
             print(f"{i:7d} {t/3600.0:5.2f}h max|w|={mw:5.2f} "
                   f"cc={d['cloud_cover']:.2f} LWP={d['lwp']:6.1f} g/m² "
                   f"zi={d['zi']:5.0f} m u*={float(us):.3f} "
@@ -758,7 +753,7 @@ def main():
     # Guarded on the time, not the count, so it cannot emit a duplicate frame.
     if rec and (_last_rec_h[0] is None or t / 3600.0 > _last_rec_h[0] + 1.0e-9):
         _save(t / 3600.0)
-    d = _diag(st, g, ref)
+    d = _diag(st, g, ref, lw_config)
     cc_avg = cc_sum / n_cavg if n_cavg else float(d["cloud_cover"])
     lwp_avg = lwp_sum / n_cavg if n_cavg else float(d["lwp"])
     np.savez(args.output / "dycoms_les_final.npz", z=zc_np,
@@ -799,6 +794,13 @@ def main():
             qv_adv=np.zeros_like(zc_np),
             les_setup={
                 "code_commit": code_commit,
+                "deck_record_version": sam_les_setup.DECK_RECORD_VERSION,
+                "longwave": {
+                    "rule": "SAM rad_simple.f90",
+                    "density_at_inversion": lw_config.density_at_inversion,
+                    "cp_j_kg_k": lw_config.cp_j_kg_k,
+                    "density": "cell centre at face",
+                },
                 "microphysics": microphysics_record(micro_cfg),
                 "reference_pressure": {
                     "p_c_Pa": np.asarray(ref.p_c).tolist(),
@@ -835,7 +837,6 @@ def main():
                 "upper_boundary_nudging": (
                     sam_les_setup.UPPER_BOUNDARY_NUDGING_SETUP if args.case == "astex" else None),
                 **({
-                    "deck_record_version": sam_les_setup.DECK_RECORD_VERSION,
                     "initial_noise": {
                         "rule": "SAM setperturb.f90 case(0)",
                         "seed": 0, "draw": "1-2*uniform(0,1)",
@@ -856,14 +857,14 @@ def main():
     return 0
 
 
-def _diag(st, g, ref):
+def _diag(st, g, ref, lw_config: SimpleLWConfig):
     qc = np.asarray(st.tracers[..., 1])
     qt = np.asarray(st.tracers[..., 0]) + qc
     rho = np.asarray(ref.rho_c)
     lwp = float((qc * rho[None, None, :]).sum(-1).mean() * g.dz) * 1e3
     cc = float(np.any(qc > 1.0e-5, axis=-1).mean())
     z_c = np.asarray(g.z_c)
-    below = qt.mean((0, 1)) >= _QT_INV
+    below = qt.mean((0, 1)) >= lw_config.qt_inversion_kg_kg
     zi = float(z_c[below][-1]) if below.any() else 0.0
     return dict(lwp=lwp, cloud_cover=cc, zi=zi)
 

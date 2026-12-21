@@ -17,7 +17,7 @@ from legoesm.atmosphere.les_suite.scm_coupling import liquid_water_theta
 from legoesm.core.tracers import make_full_moisture_registry
 
 
-DECK_RECORD_VERSION = 2
+DECK_RECORD_VERSION = 3
 UPPER_BOUNDARY_NUDGING_SETUP = {
     "rule": "SAM upperbound.f90 dolargescale",
     "levels": "top two centres",

@@ -72,11 +72,12 @@ def test_subsidence_divergence_is_not_the_longwave_divergence(drv):
     """
     dy = _args(drv, [])
     ax = _args(drv, ["--case", "astex", "--microphysics", "kessler"])
-    lw_div = drv._SIMPLE_LW.divergence_s
+    cases = drv._STRATOCUMULUS_CASES
+    lw_div = cases["dycoms"]["longwave"].divergence_s
     assert dy.subsidence_divergence_s == pytest.approx(lw_div)
     assert not hasattr(ax, "subsidence_divergence_s")  # interpolates lsf wls
-    # the longwave constant is deck-independent: one config serves both
-    assert drv._SIMPLE_LW.divergence_s == pytest.approx(3.75e-6)
+    # Both cases use the same empirical clear-sky coefficient.
+    assert cases["astex"]["longwave"].divergence_s == pytest.approx(3.75e-6)
 
 
 def test_explicit_flags_override_the_case_defaults(drv):
