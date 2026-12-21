@@ -109,7 +109,7 @@ jobs:
       matrix:
         python-version: ["3.11"]
         # Only the length matters: the selector uses strategy.job-index/job-total.
-        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -127,8 +127,9 @@ jobs:
       # leaks across the pytest session for subsequently-imported modules.
       # Files are balanced over shards by scripts/matrix/unit_test_durations.json
       # (refresh with unit_test_shards.py --update-from a JUnit report); new
-      # files are dealt round-robin. Four short-lived workers per shard: one
-      # long process segfaults in XLA compilation (see the top-level job).
+      # files are dealt round-robin. Two workers per shard: one long process
+      # segfaults in XLA compilation (see the top-level job), and four workers
+      # ran the 16 GB runner out of memory.
       - name: Run unit tests
         run: |
           list=$(python scripts/matrix/unit_test_shards.py \
@@ -136,9 +137,12 @@ jobs:
           mapfile -t files <<< "$list"
           python -m pytest "${files[@]}" --timeout=300 \
             -k "not test_coupler_with_3d_ocean_fc_gram" \
-            --tb=short -q -n 4 --dist loadfile
+            --tb=short -q -n 2 --dist loadfile
         shell: bash
         timeout-minutes: 30
+      - name: Memory at failure
+        if: failure()
+        run: free -m
 
   unit-tests:
     # Keeps the required check name: green only if every shard passed.
