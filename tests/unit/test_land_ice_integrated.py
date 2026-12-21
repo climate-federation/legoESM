@@ -112,11 +112,13 @@ class Test14g_AllTilesSameForcing:
         lake_state = LakeState(T_epi=_field(285.0, "T_epi", "K"), T_hypo=_field(280.0, "T_hypo", "K"))
         _, resp_lake = step_lake(lake_state, forcing, LakeConfig(), 1.0, DT)
 
-        # All responses should be finite
-        for name in TileResponse._fields:
-            assert jnp.all(jnp.isfinite(getattr(resp_land, name))), f"Land.{name} not finite"
-            assert jnp.all(jnp.isfinite(getattr(resp_ice, name))), f"Ice.{name} not finite"
-            assert jnp.all(jnp.isfinite(getattr(resp_lake, name))), f"Lake.{name} not finite"
+        # Only optional channels may be absent, e.g. ice area on land.
+        for tile, response in (("Land", resp_land), ("Ice", resp_ice), ("Lake", resp_lake)):
+            for name, value in response._asdict().items():
+                if value is None:
+                    assert TileResponse._field_defaults[name] is None, (tile, name)
+                else:
+                    assert jnp.all(jnp.isfinite(value)), f"{tile}.{name} not finite"
 
         # T_sfc should differ between tiles
         assert not jnp.allclose(resp_land.T_sfc, resp_ice.T_sfc, atol=0.1)

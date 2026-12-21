@@ -40,7 +40,7 @@ def _frozen_condensate(state):
     if not tr:
         return None
     total = None
-    for k in ("q_i", "q_s", "q_g"):
+    for k in ("q_i", "q_s", "q_g", "q_h"):
         if k in tr and tr[k] is not None:
             d = tr[k].data
             total = d if total is None else total + d
@@ -2603,11 +2603,10 @@ class DiagnosticCollector:
         are emitted (and freed).  The in-progress day is deliberately withheld
         — writing it here and again from the restart segment (which resumes
         inside the same ``(year, doy)``) would create duplicate ``time``
-        coordinates, since ``CFWriter.write_field`` appends blindly.  The one
-        boundary day straddling the exit is therefore a bounded imperfection
-        (its restart-segment mean omits the pre-exit samples), matching the
-        monthly-boundary limitation; a fully lossless chain would require
-        checkpointing the accumulator state.  Guarded on ``cf_writer`` and the
+        coordinates, since ``CFWriter.write_field`` appends blindly.  The
+        withheld samples remain in the accumulator and are carried by
+        :meth:`save_cmor_accumulators` to the restart segment.  Guarded on
+        ``cf_writer`` and the
         daily accumulator (no-op for non-CMOR / daily-off runs)."""
         if self._spatial_daily is None or self.cf_writer is None:
             return
@@ -2621,6 +2620,52 @@ class DiagnosticCollector:
         self.cf_writer.write_daily(
             data, lat=lat, lon=lon,
             extra_attrs_by_var=self._daily_extreme_attrs())
+
+    def finalize_cmip_files(self, final_day: float) -> dict:
+        """End-of-run CMOR write that keeps a completed run EXTENDABLE (#2866).
+
+        Writes (and pops) only the COMPLETE periods: months strictly before the
+        month of ``final_day`` and days strictly before its day — the same
+        rule as the incremental :meth:`flush_cmip_monthly` /
+        :meth:`finalize_cmip_daily`.  A month (or day) still in progress at
+        ``final_day`` is WITHHELD, never written as a full-period mean; it stays
+        in the accumulators so the final checkpoint's sidecar carries it to a
+        run-extending restart, which completes and writes it once.  Then writes
+        the ``fx`` table and closes the writer.
+
+        Returns ``{"months": {(year, month): n_samples},
+        "days": {(year, doy): n_samples}}`` for the withheld buckets, so the
+        caller can report them.  No-op (empty dict) without a CMIP writer.
+        """
+        if self.cf_writer is None:
+            return {}
+        # The flush helpers pop BEFORE they write: on a writer failure restore
+        # the pre-write state, so the terminal sidecar never persists periods
+        # that were popped but not written (the NetCDF may still hold a
+        # partial append — the CMOR writer is not transactional).
+        accums = [a for a in (self._spatial_monthly, self._spatial_daily)
+                  if a is not None]
+        before = [a.get_state() for a in accums]
+        try:
+            self.flush_cmip_monthly(final_day)
+            self.finalize_cmip_daily(final_day)
+            self._write_cmip_fixed_files()
+            self.cf_writer.close()
+        except Exception:
+            for a, st in zip(accums, before):
+                a.set_state(st)
+            raise
+        withheld: dict = {"months": {}, "days": {}}
+        sm = self._spatial_monthly
+        if sm is not None:
+            withheld["months"] = {
+                k: sm._call_counts.get(k, 0)
+                for k in sorted(set(sm._data_2d) | set(sm._data_3d))}
+        sd = self._spatial_daily
+        if sd is not None:
+            withheld["days"] = {k: sd._call_counts.get(k, 0)
+                                for k in sorted(sd._data)}
+        return withheld
 
     def finalize_cmip_fixed(self) -> None:
         """Write the CMOR ``fx`` table (areacella / sftlf / orog) if a CMIP
@@ -2747,8 +2792,16 @@ class DiagnosticCollector:
                     "partial month.")
         return restored
 
-    def save(self, output_dir: str | Path) -> None:
-        """Save all accumulated diagnostics to disk."""
+    def save(self, output_dir: str | Path,
+             final_day: float | None = None) -> dict:
+        """Save all accumulated diagnostics to disk.
+
+        ``final_day`` (the run's end day) selects the extendable CMOR write
+        (:meth:`finalize_cmip_files`): an in-progress month/day is withheld and
+        returned rather than written as a full mean (#2866).  ``None`` (no
+        restartable end state, e.g. a blown-up run) writes every bucket,
+        subject to the accumulators' partial-period guard.
+        """
         output_dir = Path(output_dir)
         output_dir.mkdir(parents=True, exist_ok=True)
 
@@ -2800,10 +2853,13 @@ class DiagnosticCollector:
             np.savez(output_dir / "snapshots.npz", **snap_data)
 
         if self.cf_writer is not None:
+            if final_day is not None:
+                return self.finalize_cmip_files(final_day)
             self._write_cmip_monthly_files()
             self._write_cmip_daily_files()
             self._write_cmip_fixed_files()
             self.cf_writer.close()
+        return {}
 
     def _write_cmip_monthly_files(self) -> None:
         """Write CMIP-compliant NetCDF files from the spatial accumulator.

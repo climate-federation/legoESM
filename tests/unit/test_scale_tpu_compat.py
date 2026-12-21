@@ -73,6 +73,9 @@ class TestSegmentCarryPytree:
             tke=jnp.zeros((6 * n * n, nlev)),
             qke=jnp.zeros((6 * n * n, nlev)),
             gwd_spectrum=jnp.zeros((6 * n * n, 1, 1)),
+            icon_vdiff_state=None,
+            icon_vdiff_land=None,
+            option_moisture=None,
             conv_precip_prev=jnp.zeros(shape2d),
             w_land=jnp.zeros(shape2d),
         )

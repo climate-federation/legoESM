@@ -50,6 +50,8 @@ _CONFIG_REL = "packages/coupler/legoesm/driver/config.py"
 EXPECTED_VALIDATED: frozenset[str] = frozenset(
     {
         "radiation",
+        "kessler_variant",
+        "seifert_beheng_variant",
         # grid.vertical_coord: 'sigma' | 'hybrid' | 'cam_l32' (the CAM6 L32
         # table); membership-checked in validate_strict since the cam_l32 lane.
         "vertical_coord",
@@ -65,6 +67,7 @@ EXPECTED_VALIDATED: frozenset[str] = frozenset(
         "morrison_relvar_scheme",
         "sea_ice_albedo_scheme",
         "convection",
+        "bechtold_ifs_variant",
         "turbulence",
         "surface_bulk_scheme",
         "surface_thermo_convention",
@@ -78,6 +81,7 @@ EXPECTED_VALIDATED: frozenset[str] = frozenset(
         "ic",
         "precision",
         "aimip_variant",
+        "ozone_chem_variant",
         "model_type",  # nested dycore.model_type
         "discretization",  # nested dycore.discretization
         "bechtold_subsidence_solve",  # Bechtold vertical solve (day-65 bisect)

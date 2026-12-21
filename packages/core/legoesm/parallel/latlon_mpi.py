@@ -78,6 +78,12 @@ if TYPE_CHECKING:
     # component, which blocks component independence (see import-linter contracts).
 
 from legoesm.grids.halo_latlon import fold_pole_rows
+from legoesm.grids.latlon import build_uniform_latlon_grid_from_axes
+from legoesm.grids.polar_filter import (
+    compute_polar_filter_mask,
+    get_polar_filter_lon_gather,
+    set_polar_filter_lon_gather,
+)
 from legoesm.parallel.halo_exchange import get_sendrecv_vjp
 
 
@@ -2676,7 +2682,6 @@ def build_padded_grid(grid, layout: LatLonBandLayout, halo: int = 1):
     # come out bit-for-bit equal to the original grid (same formulas,
     # same lat values); halo cells are freshly computed from the
     # extrapolated lat.
-    from legoesm.grids.latlon import build_uniform_latlon_grid_from_axes
     return build_uniform_latlon_grid_from_axes(
         lat=extended_lat,
         lon=grid.lon,
@@ -2836,10 +2841,6 @@ def make_latlon_mpi_step(
     # pole-fold pads at boundary ranks.  This also flips
     # ``is_distributed()`` so the mass-fixer reductions allreduce.
     set_halo_backend("mpi", layout)
-    from legoesm.grids.polar_filter import (
-        get_polar_filter_lon_gather,
-        set_polar_filter_lon_gather,
-    )
 
     # Build the MPI-aware model: rank-local grid with allreduced
     # ``total_area`` (mass-fixer divisor); pole_v_bc tracks which
@@ -3071,10 +3072,6 @@ def make_latlon_2d_mpi_step(
             "ModelDriver loops, which thread the carry."
         )
 
-    from legoesm.grids.polar_filter import (
-        get_polar_filter_lon_gather,
-        set_polar_filter_lon_gather,
-    )
     _polar_ctx = (None, None)
     if _polar_lon_split:
         # Rebuild the polar-filter masks at the GLOBAL n_lon (the rank-local
@@ -3082,7 +3079,6 @@ def make_latlon_2d_mpi_step(
         # gathered full-lon circle).  Latitude terms stay rank-local (the
         # owned rows).  Build the AD-safe lon gather/scatter closures so the
         # dycore's ``fourier_filter`` call sites transparently transpose.
-        from legoesm.grids.polar_filter import compute_polar_filter_mask
         _pf_kw = dict(
             dt=_mpi_dt,
             max_wave_speed=mpi_config.polar_filter_max_wave_speed,

@@ -75,7 +75,7 @@ BASELINE_EXEMPT = frozenset({"sdm", "fast_sbm", "none", "seifert_beheng",
                              "sundqvist",
                              # ICON graupel between two repo saturation
                              # adjustments (2026-12-15, user: no second one)
-                             "icon_graupel", "icon_aes_graupel"})
+                             "icon_graupel", "icon_cloudice", "icon_cloudice2mom", "icon_aes_graupel"})
 
 _FACTORY_FN = "_get_microphysics_fn"
 _MIN_SCHEMES = 8  # discovery sanity floor (10 today)
@@ -324,6 +324,8 @@ def test_exempt_reasons_name_symbols_that_actually_run() -> None:
                 ("sdm/column.py", "relative_humidity")],
         "seifert_beheng": [("seifert_beheng.py", "saturation_adjustment_gsam")],
         "icon_graupel": [("icon_graupel.py", "saturation_adjustment_gsam")],
+        "icon_cloudice": [("icon_cloudice.py", "saturation_adjustment_gsam")],
+        "icon_cloudice2mom": [("icon_cloudice2mom.py", "saturation_adjustment_gsam")],
         "icon_aes_graupel": [("icon_aes_graupel.py", "saturation_adjustment_gsam")],
         "sundqvist": [("sundqvist.py", "zhao_carr_gscond"),
                       ("sundqvist.py", "_check_no_surrogate_guard")],

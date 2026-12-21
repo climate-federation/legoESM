@@ -206,6 +206,9 @@ class TestSegmentCarryJIT:
             lw_net_sfc_accum=jnp.zeros(shape2d, dtype=jnp.float32),
             t_low_accum=jnp.zeros(shape2d, dtype=jnp.float32),
             T_land=jnp.zeros(shape2d, dtype=jnp.float32),
+            icon_vdiff_state=None,
+            icon_vdiff_land=None,
+            option_moisture=None,
         )
 
     def test_carry_through_scan(self):

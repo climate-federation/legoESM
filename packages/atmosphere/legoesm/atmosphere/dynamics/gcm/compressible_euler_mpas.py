@@ -55,6 +55,7 @@ import numpy as np
 from legoesm.core.field import Field
 from legoesm.core.state import MPASNonHydrostaticState, MPASNonHydrostaticTendencies
 from legoesm.core.conservation import (
+    apply_packed_option_positivity,
     compute_nh_dry_mass_mpas,
     fix_mass_nonhydrostatic_mpas,
 )
@@ -110,16 +111,15 @@ class MPASCompressibleEulerConfig(NamedTuple):
     # whose tracers are passive dyes sets water_vapour_slot=None.
     water_vapour_slot: int | None = NH_VAPOUR_SLOT
     condensate_slots: tuple = NH_CONDENSATE_SLOTS
-    # Sponge taper (legoesm.core.sponge.SPONGE_SHAPES): "sin2" (default,
-    # unchanged) or "sam_rational" (SAM damping.f90); same name as
-    # CompressibleEulerConfig.sponge_profile_shape.
-    sponge_profile_shape: str = "sin2"
-    # --- OPT-IN, default off (bit-identical); same names / meaning as
-    # MPASPrimitiveEquationConfig, applied by the shared
-    # ``primitive_eq_mpas.mpas_momentum_dissipation``:
-    nu_div4: float = 0.0                 # divergence-selective del4 damping (CAM-FV ldiv4) [m^4/s]
-    sponge_del2_top_layers: int = 0      # MPAS/CAM top del2 sponge layers (0 = off)
-    sponge_del2_top_factor: float = 1.0  # nu_del2 multiplier at the top level
+
+
+class _CEDissipation(NamedTuple):
+    """The MPAS CE's view of the shared dissipation's config: del2 / del4 only."""
+    nu_del2: float
+    nu_del4: float
+    nu_div4: float = 0.0
+    sponge_del2_top_layers: int = 0
+    sponge_del2_top_factor: float = 1.0
 
 
 # ============================================================================
@@ -374,11 +374,13 @@ def mpas_compressible_euler_slow_tendencies(
         buoy = config.g * theta_b / theta_0
         du_dt_3d = du_dt_3d + s_e * 0.5 * (buoy[c1] + buoy[c2])
 
-    # Viscosity + optional div-4 damping: the SHARED MPAS momentum
-    # dissipation (del2 / del4 with the inner-del2 reuse, optional top
-    # del2 sponge, CAM-FV ldiv4) -- one body with the MPAS PE (sponge off:
-    # the same scalar ``nu_del2 * del2`` product as before, bit for bit).
-    du_dt_3d = mpas_momentum_dissipation(du_dt_3d, u_3d, mesh, config)
+    # Viscosity: the SHARED MPAS momentum dissipation (del2 / del4 with the
+    # inner-del2 reuse) -- one body with the MPAS PE (the same scalar
+    # ``nu_del2 * del2`` product as before, bit for bit).  The PE's div-4
+    # damping and top del2 sponge stay OFF here: no config selects them on
+    # this lane and their KE loss has no recorded sink (#2900).
+    du_dt_3d = mpas_momentum_dissipation(
+        du_dt_3d, u_3d, mesh, _CEDissipation(config.nu_del2, config.nu_del4))
 
     # Horizontal divergences batched.  ``divergence_cell_3d`` does a
     # gather (``u_edge_3d[edgesOnCell]``) + weighted reduce on the
@@ -455,7 +457,6 @@ def mpas_compressible_euler_slow_tendencies(
     sponge = sponge_profile(
         height_coord.z_full, height_coord.H,
         config.sponge_width, config.sponge_coeff,
-        shape=config.sponge_profile_shape,
     )
     du_dt_3d = du_dt_3d - sponge * u_3d
     dtheta_p_dt = dtheta_p_dt - sponge * theta_p
@@ -463,7 +464,6 @@ def mpas_compressible_euler_slow_tendencies(
     sponge_half = sponge_profile(
         height_coord.z_half, height_coord.H,
         config.sponge_width, config.sponge_coeff,
-        shape=config.sponge_profile_shape,
     )
 
     # --- 4. w tendency (slow part: horizontal advection + sponge) ---
@@ -927,9 +927,14 @@ class MPASCompressibleEulerModel(IntegrationMixin):
             Anchored dry mass; passed by ``step()``.  Skipped when fix_mass
             is off OR ``anchor_mass_to_initial`` is off.
         """
+        options = getattr(physics_fn, "option_tracer_slots", {})
+        config = self.config
+        hail_slot = options.get("q_h")
+        if hail_slot is not None and hail_slot not in config.condensate_slots:
+            config = config._replace(condensate_slots=config.condensate_slots + (hail_slot,))
         se_config = SplitExplicitConfig(
-            n_substeps=self.config.n_acoustic_substeps,
-            outer_integrator=self.config.outer_integrator,
+            n_substeps=config.n_acoustic_substeps,
+            outer_integrator=config.outer_integrator,
         )
         conservative = (state.tracers.data.ndim == 3
                         and state.tracers.data.shape[-1] > 0)
@@ -946,7 +951,7 @@ class MPASCompressibleEulerModel(IntegrationMixin):
                 phys = _phys_result[0] if type(_phys_result) is tuple else _phys_result
             tend = mpas_compressible_euler_slow_tendencies(
                 s, self.mesh, self._hc_dyn, self.terrain_metric,
-                self.config, phys, conservative_tracers=conservative,
+                config, phys, conservative_tracers=conservative,
                 terrain=self._terrain,
             )
             return MPASNonHydrostaticState(
@@ -961,7 +966,7 @@ class MPASCompressibleEulerModel(IntegrationMixin):
         def acoustic_update_fn(s, slow_tend, dt_s, n_sub, cfg):
             return mpas_acoustic_substeps(
                 s, slow_tend, dt_s, n_sub, cfg,
-                self._hc_dyn, self.terrain_metric, self.config, self.mesh,
+                self._hc_dyn, self.terrain_metric, config, self.mesh,
                 terrain=self._terrain,
             )
 
@@ -999,6 +1004,15 @@ class MPASCompressibleEulerModel(IntegrationMixin):
                 state_new = state_new._replace(tracers=state_new.tracers.replace(
                     data=state_new.tracers.data
                     * (rho_before / rho_after)[..., None]))
+
+        if options:
+            # Match the conservative transport measure J * dz * rho * area.
+            layer_mass = ((self._hc_dyn.rho_ref + state_new.rho_prime.data)
+                          * self.terrain_metric.jacobian[..., None] * self._hc_dyn.dz)
+            tracers = apply_packed_option_positivity(
+                state_new.tracers.data, options, layer_mass,
+                area=self.mesh.areaCell)
+            state_new = state_new._replace(tracers=state_new.tracers.replace(data=tracers))
 
         if not self._terrain:
             return state_new

@@ -95,6 +95,11 @@ def _load_winner(repo_root: Path, metric: str) -> tuple[dict, list[dict]]:
 
 def _write_base_yaml(repo_root: Path, winning_overrides: dict) -> Path:
     """Write the T106 + RRTMGP + multi-day base config (winner-aware)."""
+    if (str(winning_overrides.get("aimip_seifert_beheng_variant", "gsam_m2005")) != "gsam_m2005"
+            and str(winning_overrides["aimip_microphysics"]) != "seifert_beheng"):
+        raise ValueError(
+            "aimip_seifert_beheng_variant requires aimip_microphysics='seifert_beheng'")
+
     from legoesm.training.aimip_params import declare_sundqvist_rate
     base = {
         "era5_zarr": (
@@ -139,6 +144,8 @@ def _write_base_yaml(repo_root: Path, winning_overrides: dict) -> Path:
         "aimip_turbulence": winning_overrides["aimip_turbulence"],
         "aimip_gwd": winning_overrides["aimip_gwd"],
         "aimip_microphysics": winning_overrides["aimip_microphysics"],
+        **({"aimip_seifert_beheng_variant": winning_overrides["aimip_seifert_beheng_variant"]}
+           if "aimip_seifert_beheng_variant" in winning_overrides else {}),
         "aimip_cloud": "xu_randall",
         "loss": {
             "w_T": 1.0, "w_u": 0.5, "w_v": 0.5, "w_q": 0.3, "w_ps": 0.3,

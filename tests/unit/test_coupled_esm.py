@@ -812,3 +812,7 @@ def test_mpas_resume_at_target_runs_zero_steps_to_completion(tmp_path):
     c.config = c.config._replace(days=0.0)
     assert c.run(start_step=step, start_day=day) == "COMPLETED"
     assert ts.is_file()
+    # the recovered row is the checkpoint state: stamped with its day (#2900)
+    import numpy as np
+    with np.load(ts) as z:
+        assert day > 0.0 and np.asarray(z["days"]).tolist() == [day]

@@ -731,15 +731,20 @@ def thomas_solve_shared(
         return tuple(thomas_solve(a, b, c, d) for d in ds)
     shape = jnp.broadcast_shapes(*(jnp.shape(v) for v in (a, b, c, *ds)))
     work = jnp.result_type(a, b, c, ds[0])
-    rhs = tuple(jnp.broadcast_to(jnp.asarray(d, work), shape) for d in ds)
+    # One leaf keeps a fixed RHS's symbolic zero out of custom_linear_solve's
+    # JVP. Stack first so the bands still broadcast over (..., n).
+    rhs = jnp.stack([jnp.broadcast_to(jnp.asarray(d, work), shape) for d in ds])
+
+    def solve(_matvec, rs):
+        return jnp.stack(_thomas_solve_shared_impl(a, b, c, tuple(rs)))
 
     def transpose_solve(_vecmat, rs):
         a_t, c_t = _transposed_bands(a, c, shape)
-        return _thomas_solve_shared_impl(a_t, jnp.broadcast_to(b, shape), c_t, rs)
+        return jnp.stack(_thomas_solve_shared_impl(
+            a_t, jnp.broadcast_to(b, shape), c_t, tuple(rs)))
 
     xs = jax.lax.custom_linear_solve(
-        lambda xs_: tuple(_tridiag_matvec(a, b, c, x) for x in xs_), rhs,
-        lambda _matvec, rs: _thomas_solve_shared_impl(a, b, c, rs), transpose_solve)
+        partial(_tridiag_matvec, a, b, c), rhs, solve, transpose_solve)
     return tuple(jax.lax.convert_element_type(x, ds[0].dtype) for x in xs)
 
 

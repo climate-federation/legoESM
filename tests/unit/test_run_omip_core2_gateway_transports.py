@@ -365,8 +365,7 @@ def test_driver_calls_the_accumulator_inside_the_step_loop():
     """The per-step call must be INSIDE `for step in range(...)`, after it."""
     src = (Path(_ROOT) / "scripts/run/run_omip_core2.py").read_text()
     lines = src.splitlines()
-    loop = next(i for i, ln in enumerate(lines)
-                if ln.strip().startswith("for step in range(1, n_steps"))
+    loop = _host_loop_line(lines)
     call = next(i for i, ln in enumerate(lines)
                 if "_gw_acc = gateway_step(" in _code(ln))
     write = next(i for i, ln in enumerate(lines)
@@ -880,6 +879,17 @@ def test_accumulating_and_dumping_does_not_perturb_the_trajectory(tmp_path):
 # ------------------------------------------------------------- driver wiring
 
 
+def _host_loop_line(lines):
+    """Select main's restart-aware step loop, excluding the FESOM runners."""
+    import ast
+
+    module = ast.parse("\n".join(lines))
+    main, = (n for n in module.body if isinstance(n, ast.FunctionDef) and n.name == "main")
+    step_loop, = (n for n in main.body if isinstance(n, ast.For)
+                  and ast.unparse(n.target) == "step")
+    return step_loop.lineno - 1
+
+
 def _driver_lines():
     return (Path(_ROOT) / "scripts/run/run_omip_core2.py").read_text().splitlines()
 
@@ -912,8 +922,7 @@ def test_driver_opens_the_csv_before_the_loop_and_dumps_at_the_snapshot_cadence(
     unrecoverable, and neither is visible to any in-memory unit test.
     """
     lines = _driver_lines()
-    loop = next(i for i, ln in enumerate(lines)
-                if ln.strip().startswith("for step in range(1, n_steps"))
+    loop = _host_loop_line(lines)
     opens = [i for i, ln in enumerate(lines)
              if "_gw_csv = _gateway_cumulative_open(" in _code(ln)]
     assert len(opens) == 1, f"expected one CSV open, found {opens}"
@@ -976,14 +985,16 @@ def test_driver_dumps_and_closes_on_the_blowup_abort_path():
     reach and would pass no matter what the host loop does.
     """
     lines = _driver_lines()
-    loop = next(i for i, ln in enumerate(lines)
-                if ln.strip().startswith("for step in range(1, n_steps"))
+    loop = _host_loop_line(lines)
     aborts = [i for i, ln in enumerate(lines)
               if 'print("[ABORT] non-finite state", flush=True)' in _code(ln)]
     assert len(aborts) >= 2, (
         "expected a scan-lane and a host-loop abort; the anchor rotted")
     abort = next(i for i in aborts if i > loop)
-    tail = "\n".join(_code(ln) for ln in lines[abort:abort + 14])
+    indent = len(lines[abort]) - len(lines[abort].lstrip())
+    end = next(i for i in range(abort + 1, len(lines))
+               if _code(lines[i]).strip() and len(lines[i]) - len(lines[i].lstrip()) < indent)
+    tail = "\n".join(_code(ln) for ln in lines[abort:end])
     assert "_gateway_cumulative_row(" in tail, (
         "the blowup path does not dump the accumulator before returning")
     assert "_gateway_cumulative_close(" in tail, (

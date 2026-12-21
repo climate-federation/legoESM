@@ -69,6 +69,7 @@ from legoesm.atmosphere.dynamics.crm.sam_case_setup import (  # noqa: E402
     build_gate_ideal_setup,
 )
 from legoesm.grids.plane import create_plane_grid  # noqa: E402
+from legoesm.core.tracers import option_tracer_slots  # noqa: E402
 
 
 # Default case dir: external LEGOESM_GSAM_ROOT if set, else the repo-local
@@ -93,6 +94,9 @@ def parse_args():
                    help="dz_sfc=50 m near-surface CFL needs dt≲2 s (VGRID).")
     p.add_argument("--steps", type=int, default=30)
     p.add_argument("--microphysics", default="morrison")
+    p.add_argument("--seifert-beheng-variant", choices=("gsam_m2005", "icon_2mom"),
+                   default="gsam_m2005")
+    p.add_argument("--kessler-variant", choices=("escomp", "icon"), default="escomp")
     p.add_argument("--radiation", default="rrtmgp",
                    help="GATE prm: dolongwave+doshortwave (interactive RRTM) ⇒ "
                         "'rrtmgp' is the SAM-faithful default; 'gray' is a "
@@ -119,7 +123,8 @@ def parse_args():
 
 
 def run_gate_ideal(case_dir, *, nx=8, ny=8, nlev=64, H=20000.0, dx=1000.0,
-                   dt=2.0, steps=20, microphysics="morrison", radiation="rrtmgp",
+                   dt=2.0, steps=20, microphysics="morrison", kessler_variant="escomp",
+                   seifert_beheng_variant="gsam_m2005", radiation="rrtmgp",
                    hyperdiff=None, smag_cs=0.19, print_every=5, verbose=True,
                    vertical_tracer_advection="van_leer", use_sam_grd=False,
                    radiation_interval=None, emit_profiles=False, seed_amp=0.1,
@@ -160,7 +165,11 @@ def run_gate_ideal(case_dir, *, nx=8, ny=8, nlev=64, H=20000.0, dx=1000.0,
     # the GATE latitude, NOT the equator (RAD-8).
     grid = create_plane_grid(nx=nx, ny=ny, nlev=nlev, dx=dx, dy=dx,
                              coriolis_mode="none", lat0=8.5, dtype=dtype)
-    n_tracers = 11 if microphysics == "morrison" else 10
+    microphysics_config = rcp._build_microphysics_config(
+        microphysics, kessler_variant=kessler_variant,
+        seifert_beheng_variant=seifert_beheng_variant)
+    options = option_tracer_slots(microphysics_config) if microphysics_config is not None else {}
+    n_tracers = max(options.values()) + 1 if options else (11 if microphysics == "morrison" else 10)
     setup = build_gate_ideal_setup(case_dir, grid, nlev=nlev, H=H,
                                    n_tracers=n_tracers, seed_amp=seed_amp,
                                    use_sam_grd=use_sam_grd, dtype=dtype)
@@ -207,7 +216,6 @@ def run_gate_ideal(case_dir, *, nx=8, ny=8, nlev=64, H=20000.0, dx=1000.0,
     radiation_config = rcp._build_radiation_config(
         radiation, update_interval_steps=1, clouds=True,
         insolation="off", t_sfc=setup.sst)
-    microphysics_config = rcp._build_microphysics_config(microphysics)
     # Split physics so RRTM radiation runs only every ``radiation_interval``
     # steps (SAM GATE_IDEAL `prm`: nrad=45) — recomputed, then HELD and applied
     # as a forward-Euler θ increment each step. This is SAM's exact radiation
@@ -251,7 +259,7 @@ def run_gate_ideal(case_dir, *, nx=8, ny=8, nlev=64, H=20000.0, dx=1000.0,
     if emit_profiles and finite:
         profiles = rcp.emit_crm_profiles(
             state, hc, output_dir, label="GATE",
-            npz_name="gate_profiles.npz", verbose=verbose)
+            npz_name="gate_profiles.npz", verbose=verbose, hail_slot=options.get("q_h"))
     return {"finite": finite, "rel_mass": rel,
             "max_w": float(jnp.max(jnp.abs(state.w.data))),
             "state": state, "setup": setup, "profiles": profiles}
@@ -265,7 +273,9 @@ def main():
     out = run_gate_ideal(
         args.case_dir, nx=args.nx, ny=args.ny, nlev=args.nlev, H=args.H,
         dx=args.dx, dt=args.dt, steps=args.steps,
-        microphysics=args.microphysics, radiation=args.radiation,
+        microphysics=args.microphysics, kessler_variant=args.kessler_variant,
+        seifert_beheng_variant=args.seifert_beheng_variant,
+        radiation=args.radiation,
         hyperdiff=args.hyperdiff, smag_cs=args.smag_cs,
         radiation_interval=args.radiation_interval,
         emit_profiles=args.emit_profiles, output_dir=args.output,

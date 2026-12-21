@@ -110,6 +110,8 @@ def _resolved_era5_zarr(args):
 
 def build_latlon_config(args):
     """Build an ExperimentConfig for a lat-lon C-grid AMIP run."""
+    if args.seifert_beheng_variant != "gsam_m2005" and args.microphysics != "seifert_beheng":
+        raise ValueError("--seifert-beheng-variant requires --microphysics seifert_beheng.")
     ra = _load_run_amip()
     # MPAS reuses this whole driver: the trainers (train_physics_params /
     # train_neural_gcm) take ``model`` and ``grid`` as ARGUMENTS and never
@@ -162,6 +164,7 @@ def build_latlon_config(args):
         "--convection", args.convection,
         "--turbulence", args.turbulence,
         "--microphysics", args.microphysics,
+        "--seifert-beheng-variant", args.seifert_beheng_variant,
         # Pinned kk2000: an unset law resolves to kk2000_cam6 under mg (needs CLUBB relvar).
         *(["--morrison-warm-rain-scheme", "kk2000"]
           if args.microphysics == "morrison" else []),
@@ -269,7 +272,7 @@ def _parse_windows(spec: str):
 def load_window_pairs(grid, sigma, windows, *, rollout_hours, forcing_ctx,
                       era5_zarr=None, microphysics="none", turbulence="none",
                       convection="none", multi_step_hours=(), grid_kind="latlon",
-                      ice_skin_prognostic=False):
+                      ice_skin_prognostic=False, microphysics_config=None):
     """Build (initial_carries, target_carries, forcings) on the model grid.
 
     Mirrors ``neural_gcm_spectral.load_training_data`` window->time-index
@@ -327,6 +330,7 @@ def load_window_pairs(grid, sigma, windows, *, rollout_hours, forcing_ctx,
             microphysics=microphysics_, turbulence=turbulence_,
             convection=convection_,
             ice_skin_prognostic=ice_skin_prognostic,
+            microphysics_config=microphysics_config,
         )
 
     era5_cfg = TrainingERA5Config(dt_hours=6, load_radiation_fluxes=True)
@@ -590,6 +594,12 @@ def train_variant(variant, model, grid, sigma, physics_pipeline, config,
             **trained.to_segment_kwargs(),
         )
     elif variant == "column_nn":
+        from legoesm.core.tracers import option_tracers
+        if option_tracers(config):
+            ics = [carry._replace(option_moisture=None) for carry in ics]
+            eval_data = (
+                [carry._replace(option_moisture=None) for carry in eval_data[0]],
+                *eval_data[1:])
         from legoesm.atmosphere.physics.neural_physics import (
             NeuralPhysics, make_neural_step_unified,
         )
@@ -684,6 +694,8 @@ def build_parser():
     # would be inert here).  Applied to the CLASSICAL physics variant; the
     # NN-replacement variants subsume these into the learned tendencies.
     p.add_argument("--microphysics", default="kessler")
+    p.add_argument("--seifert-beheng-variant", choices=("gsam_m2005", "icon_2mom"),
+                   default="gsam_m2005")
     p.add_argument("--clouds", default="xu_randall")
     p.add_argument("--gravity-wave-drag", default="hines")
     p.add_argument("--allow-unfilled-families", action="store_true",
@@ -915,6 +927,7 @@ def main(argv=None):
         microphysics=args.microphysics, turbulence=args.turbulence,
         convection=args.convection,
         ice_skin_prognostic=config.ice_skin_prognostic,
+        microphysics_config=config,
         multi_step_hours=tuple(args.multi_step_hours),
     )
     logger.info("Loading eval data ...")
@@ -926,6 +939,7 @@ def main(argv=None):
         microphysics=args.microphysics, turbulence=args.turbulence,
         convection=args.convection,
         ice_skin_prognostic=config.ice_skin_prognostic,
+        microphysics_config=config,
     )
 
     scorecard = {}

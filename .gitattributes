@@ -13,3 +13,6 @@ tests/ocean/fixtures/swg_dg/namelist_cfg.shipped whitespace=-blank-at-eol
 tests/ocean/fixtures/swg_dg/usrdef_zgr.F90.shipped whitespace=-blank-at-eol
 tests/ocean/fixtures/swg_dg/namelist_ref whitespace=-blank-at-eol
 tests/ocean/fixtures/swg_dg/namelist_cfg.maddison_3yr whitespace=-blank-at-eol
+
+# ICON 2-moment wet-growth D_min table: verbatim binary copy of the ICON release file.
+packages/atmosphere/legoesm/atmosphere/physics/microphysics/data/*.nc binary

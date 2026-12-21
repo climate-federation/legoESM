@@ -289,7 +289,8 @@ def _compose_nh_moist_physics(model_type: str, dt: float,
                               sfc_Ch: float = 1.0e-3,
                               sfc_T: float = 300.0,
                               sfc_q: float = 0.018,
-                              convection_scheme: str = "none"):
+                              convection_scheme: str = "none",
+                              microphysics_config=None):
     """iter-275/283: compose Kessler microphysics + gray radiation
     (+ optional surface flux) into a single physics_fn that the
     non-hydrostatic dycores (cubed-sphere, MPAS NH) can pass to
@@ -348,12 +349,20 @@ def _compose_nh_moist_physics(model_type: str, dt: float,
         )
 
     micro_fn = make_microphysics_physics(
-        MicrophysicsConfig(scheme="kessler", kessler=KesslerConfig()),
+        (microphysics_config if microphysics_config is not None else
+         MicrophysicsConfig(scheme="kessler", kessler=KesslerConfig())),
         model_type=model_type, dt=dt,
     )
+    options = getattr(micro_fn, "option_tracer_slots", {})
+    rad_kwargs = {}
+    if model_type == "mpas_nh" and "q_h" in options:
+        from legoesm.atmosphere.physics.microphysics.config import condensate_mass_slots
+        rad_kwargs["condensate_slots"] = (
+            condensate_mass_slots(microphysics_config.scheme) + (options["q_h"],))
     rad_fn = make_radiation_physics(
         RadiationConfig(scheme="gray", gray=GrayRadiationConfig()),
         model_type=model_type,
+        **rad_kwargs,
     )
     sfc_fn = None
     if with_surface_flux:
@@ -431,6 +440,8 @@ def _compose_nh_moist_physics(model_type: str, dt: float,
             summed = [a + b for a, b in zip(summed, leaves_c)]
         return jax.tree_util.tree_unflatten(treedef, summed)
 
+    if options:
+        physics_fn.option_tracer_slots = options
     return physics_fn
 
 
@@ -630,15 +641,13 @@ def _run_cubed_sphere(days: float, dt: float, print_every: int, output: Path,
 def _run_mpas(days: float, dt: float, print_every: int, output: Path,
               *, moist: bool = False,
               sfc_Cd: float = 1.0e-3, sfc_Ch: float = 1.0e-3,
-              sfc_T: float = 300.0, sfc_q: float = 0.018):
+              sfc_T: float = 300.0, sfc_q: float = 0.018,
+              microphysics_config=None):
     from legoesm.atmosphere.dynamics.gcm.compressible_euler_mpas import (
         MPASCompressibleEulerConfig, MPASCompressibleEulerModel,
     )
-    from legoesm.atmosphere.physics.microphysics.config import (
-        KesslerConfig, MicrophysicsConfig,
-    )
     from legoesm.atmosphere.physics.microphysics.integration import (
-        make_microphysics_physics,
+        min_tracer_slots,
     )
     from legoesm.atmosphere.physics.radiation.config import (
         GrayRadiationConfig, RadiationConfig,
@@ -661,7 +670,10 @@ def _run_mpas(days: float, dt: float, print_every: int, output: Path,
     )
     model = MPASCompressibleEulerModel(mesh, hc, tm, cfg)
     q_v_init = _build_initial_q_v(hc, (mesh.nCells, NLEV))
-    tracers = jnp.zeros((mesh.nCells, NLEV, 3), dtype=jnp.float64)
+    n_tracers = (3 if microphysics_config is None else
+                 min_tracer_slots(microphysics_config.scheme, getattr(
+                     microphysics_config, microphysics_config.scheme, None)))
+    tracers = jnp.zeros((mesh.nCells, NLEV, n_tracers), dtype=jnp.float64)
     tracers = tracers.at[..., 0].set(q_v_init)
     # No perturbation (see plane_fd docstring).
     theta_kick = jnp.zeros((mesh.nCells, NLEV), dtype=jnp.float64)
@@ -693,7 +705,7 @@ def _run_mpas(days: float, dt: float, print_every: int, output: Path,
         physics_fn = _compose_nh_moist_physics(
             model_type="mpas_nh", dt=dt, with_surface_flux=True,
             sfc_Cd=sfc_Cd, sfc_Ch=sfc_Ch,
-            sfc_T=sfc_T, sfc_q=sfc_q,
+            sfc_T=sfc_T, sfc_q=sfc_q, microphysics_config=microphysics_config,
         )
     else:
         physics_fn = None
@@ -802,6 +814,11 @@ def main():
         "cubed_sphere + mpas paths. Dry by default (preserves "
         "iter-238 smoke contract).",
     )
+    p.add_argument("--microphysics", default="kessler",
+                   choices=("kessler", "icon_cloudice", "icon_cloudice2mom", "seifert_beheng"))
+    p.add_argument("--kessler-variant", choices=("escomp", "icon"), default="escomp")
+    p.add_argument("--seifert-beheng-variant", choices=("gsam_m2005", "icon_2mom"),
+                   default="gsam_m2005")
     p.add_argument(
         "--n-cubed-sphere", type=int, default=4,
         help="iter-287: cubed-sphere face size n (default 4 = C4 "
@@ -966,6 +983,10 @@ def main():
             f"error: --cubed-n-acoustic={args.cubed_n_acoustic} "
             f"must be >= 1."
         )
+    if (args.microphysics != "kessler" or args.kessler_variant != "escomp"
+            or args.seifert_beheng_variant != "gsam_m2005") and (
+                args.grid != "mpas" or not args.moist):
+        p.error("microphysics options require --grid mpas --moist")
     common_kwargs = dict(moist=args.moist)
     if args.grid == "cubed_sphere":
         common_kwargs["n"] = args.n_cubed_sphere
@@ -981,6 +1002,11 @@ def main():
         # iter-314: convection scheme forward.
         common_kwargs["convection_scheme"] = args.cubed_convection
     elif args.grid == "mpas":
+        if args.moist:
+            from scripts.run import run_rcemip_plane
+            common_kwargs["microphysics_config"] = run_rcemip_plane._build_microphysics_config(
+                args.microphysics, kessler_variant=args.kessler_variant,
+                seifert_beheng_variant=args.seifert_beheng_variant)
         # iter-309 (Codex iter-307/308 round-1 HIGH): MPAS now
         # accepts the shared --sfc-* CLI flags (forwarded into
         # _make_mpas_surface_flux_tendency).
