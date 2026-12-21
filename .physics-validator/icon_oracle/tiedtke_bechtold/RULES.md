@@ -591,3 +591,12 @@ finite-difference sweeps when a live fixture misses a band.
 - C13. `mo_cumaster.f90:1950–1952` gates
   `compute_msgwam_heating` on `__MSGWAM` and `lmsgwam`.
   MS-GWaM is outside the voted scope.
+
+## tb-rem review record (2026-12-21)
+
+Codex authored 8504b3d299 and 083a853072. Claude reviewed round 1 and found one defect: with
+`hard_switches` omitted, `hard_switches=None` made the lightning flags switch the whole column to the
+smooth form. Fixed in 083a853072 with a non-vacuity-checked test. Claude verdict on 083a853072: SHIP.
+GLM (glm-5.4) reviewed 083a853072: SHIP, no defects. The 1.25e-3 Pa surface-override width is acceptable
+(per-site R4 rule; finite gradients). Its check that the MLPI threshold is exactly 86.15723 in source
+was confirmed (`_LPI_CONST`).
