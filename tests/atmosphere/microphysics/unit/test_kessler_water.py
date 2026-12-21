@@ -121,7 +121,11 @@ def test_saturation_hessian_is_continuous_at_the_band_edge():
     """C2 at the upper join (t = 1) of the clear-air band. check_grads cannot
     certify this point: its central difference crosses the jump in the third
     derivative and errs by eps*jump/4 (measured, linear in eps). Instead the
-    autodiff Hessian is compared with its one-sided limits (Richardson)."""
+    autodiff Hessian is compared with its one-sided limits (third-order
+    Richardson from samples at s, 2s, 4s). On the warm side, samples within
+    about 2e-6 K of the join fall where the quintic's output clip binds and
+    the sampled curvature is erratic (measured); the step keeps all samples
+    outside that zone."""
     from legoesm.atmosphere.physics.microphysics.config import KesslerConfig
 
     temperature, qv, qc, width = PROBE["band_cells"]([1.0], 0.0)
@@ -133,12 +137,18 @@ def test_saturation_hessian_is_continuous_at_the_band_edge():
         return jnp.stack([(temp_after - temperature)[0], ((qv_after - qv) / width)[0],
                           (qc_after / width)[0]])
 
-    hessian = jax.hessian(cell_after)
-    step = 1.0e-7   # K; warming enters the band, cooling the exact side
+    hessian = jax.jit(jax.hessian(cell_after))
+    step = 1.0e-5   # K; warming enters the band, cooling the exact side
+
+    def one_sided(s):
+        return (8 * hessian(s) - 6 * hessian(2 * s) + hessian(4 * s)) / 3
+
     at_join = hessian(0.0)
     assert bool(jnp.all(jnp.abs(at_join) > 1e-6))
-    np.testing.assert_allclose(hessian(-step), at_join, rtol=1e-6)
-    np.testing.assert_allclose(2 * hessian(step) - hessian(2 * step), at_join, rtol=1e-6)
+    # the warm samples see the taper's curvature (measured 0.14 relative)
+    assert bool(jnp.all(jnp.abs(hessian(step) - at_join) > 1e-3 * jnp.abs(at_join)))
+    np.testing.assert_allclose(one_sided(-step), at_join, rtol=1e-6)
+    np.testing.assert_allclose(one_sided(step), at_join, rtol=1e-6)
 
 
 @pytest.mark.parametrize("target", [0.0, 0.5, 0.75, 1.0])
