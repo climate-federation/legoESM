@@ -1193,6 +1193,8 @@ srun --mpi=pmix -n 2 -c 2 "$py" -m pytest -q -p no:cacheprovider \
   - Fixed in d3ca7d8511: the factory now reads the resolved run leaf, with a
     regression test that fails on the old lookup. GLM re-review: SHIP.
   - Non-blocking nit left open: no test asserts the max(ql-q) bound.
-- Detail left to the repo rule: an AMIP YAML key and CLI flag
-  --icon-2mom-lwf-bound-width-rel (None = SB default), per the CLAUDE.md
-  "new tunable field -> CLI flag" rule.
+- RV38, AMIP YAML key and CLI flag `icon_2mom_lwf_bound_width_rel` /
+  `--icon-2mom-lwf-bound-width-rel` (None = SB default): keep / keep / keep
+  (Claude / GLM / codex job 11904246). The name matches the runtime field and its sibling flags.
+- RV39, probe reporting threshold 1e-12 kg/kg: keep / keep / keep. It is
+  reporting only, and the raw maxima are banked.
