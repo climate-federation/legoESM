@@ -206,22 +206,24 @@ def mixing_fraction(sm, x):
     return jnp.minimum(1.0, x) if sm.hard else 1.0 - sm.pos(1.0 - x, _W_ONE)
 
 
-def cloud_to_rain(sm, pr, luk, zluold, zc, zlnew, wpr, zdnoprc):
+def cloud_to_rain(sm, pr, luk, zluold, zc, zlnew, wpr, zdnoprc, w=None):
     """CUASCN's cloud-to-rain conversion (:700-712) on the levels ``pr``:
     returns (cloud water left, precipitation, levels written).  Exact: the
     OpenIFS clamps, ZPRECIP = 0 where LUK <= ZDNOPRC.  Smooth: the caps at
     Z_CLDMAX and ``luk`` from below (``b - pos(b - a) <= b``, the ``luk`` cap
     last, then >= 0) and precipitation exactly what the cloud loses at weight
     ``wpr`` (cloud ``sel(wpr, zlnew, luk)`` + rain = ``luk``); the Z_CLDMAX cap
-    may be exceeded by up to 0.15 of its window."""
+    may be exceeded by up to 0.15 of its window.  ``w``: window (default _W_COND,
+    read at call time; the ICON port passes its own)."""
+    w = _W_COND if w is None else w
     if sm.hard:
         zlnew = jnp.maximum(0.0, jnp.minimum(luk, zlnew))
         zlnew = jnp.minimum(Z_CLDMAX, zlnew)
         pr = pr & (luk > zdnoprc)
         return zlnew, jnp.where(pr, jnp.maximum(0.0, zluold + zc - zlnew), 0.0), pr
-    zlnew = Z_CLDMAX - sm.pos(Z_CLDMAX - zlnew, _W_COND)
-    zlnew = luk - sm.pos(luk - zlnew, _W_COND)
-    zlnew = sm.pos(zlnew, _W_COND)
+    zlnew = Z_CLDMAX - sm.pos(Z_CLDMAX - zlnew, w)
+    zlnew = luk - sm.pos(luk - zlnew, w)
+    zlnew = sm.pos(zlnew, w)
     return zlnew, jnp.where(pr, wpr * (luk - zlnew), 0.0), pr
 
 

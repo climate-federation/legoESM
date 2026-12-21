@@ -423,12 +423,14 @@ def test_icon_macmic_preserves_incoming_sso_for_every_substep(config, monkeypatc
     received = []
 
     def capture(*args, **kwargs):
-        received.append((kwargs["ut_sso"], kwargs["vt_sso"]))
+        jax.debug.callback(lambda u, v: received.append((u, v)),
+                           kwargs["ut_sso"], kwargs["vt_sso"], ordered=True)
         return diffusion(*args, **kwargs)
 
     monkeypatch.setattr(icon_turb, "_diffusion", capture)
     physics = make_physics(config, "mpas", dt=DT, f_land=land, cld_macmic_num_steps=2)
     _, updated = physics(state, model.mesh, sigma, phys_state=seed, forcing=forcing)
+    jax.effects_barrier()
     assert len(received) == 2
     for u, v in received:
         np.testing.assert_array_equal(u, ut_sso)

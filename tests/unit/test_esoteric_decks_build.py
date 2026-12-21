@@ -150,9 +150,39 @@ def test_deepmip_eocene_decks_build(co2, tmp_path):
     assert (f.co2_ppmv, f.ch4_ppbv, f.n2o_ppbv) == (co2, 800.0, 273.02105713)
     assert f.ozone_file.endswith("_clim1850-1850.nc") and f.aerosol_file.endswith("_clim1850-1850.nc")
     assert f.aerosol_ccn_file == f.aerosol_file
+    assert (f.hcfc22_pptv, f.ccl4_pptv, f.cf4_pptv) == (0.0, 0.02500043, 34.04999924)
+    assert (f.cfc11_pptv, f.cfc12_pptv) == (0.0, 0.0)
+    assert c.ocean_ic == "deepmip_eocene"
+    assert (a.geography_regrid, a.topo_smoothing) == ("binned_max", 0)
     assert a.gravity_wave_drag == "mcfarlane" and a.mcfarlane_effgw_oro == 0.125
     assert a.subgrid_orography_path.endswith("deepmip_eocene_sso_2deg.nc")
     assert c.ocean_H_max_m == 6100.0 and c.ocean_nlev == 20 and c.ocean_tracer_dt_level_ratio is None
     # the production deck's balanced p_s del4 reaches the Eocene runs, on the shared core
     assert (a.dycore.mpas_ps_del4_t_ref_K, a.dycore.vertical_form) == (300.0, "as83")
     a.validate_strict()
+
+
+def test_deepmip_eocene_ocean_start_survives_the_geography_rebuild(tmp_path, _restore_precision):
+    """The Lunt 2026 Sect. 2.4 start (T at the reference level centres, S 34.7)
+    is what the ocean holds after the geography's partial-cell rebuild."""
+    from legoesm.ocean.init_mpas import deepmip_eocene_temperature_C
+    from legoesm.ocean.vertical import create_ocean_z_star
+    geo = str(tmp_path / "box.nc")
+    mg.idealized("box", box=(-30.0, 30.0, 60.0, 150.0)).to_netcdf(geo)
+    d = rc.main(["--config", str(REPO / "config/esoteric/deepmip_eocene_5x.yaml"),
+                 "--geography", geo, "--output", str(tmp_path / "run"), "--days", "1"],
+                build_only=True)
+    f = d._atm.config
+    site = (f.subgrid_orography_path, f.ozone_file, f.aerosol_file)
+    if not all(Path(p).exists() for p in site):
+        pytest.skip("the Eocene deck's site forcing files are not on this machine")
+    d._atm.setup()
+    d._init_ocean()
+    c, st = d.coupled_cfg, d._ocean_state
+    wet = np.asarray(st.land_mask.data) > 0.5
+    assert wet.any() and not wet.all()
+    depth = -np.asarray(create_ocean_z_star(c.ocean_nlev, H_max=c.ocean_H_max_m).z_full_ref)
+    T, S = np.asarray(st.T.data), np.asarray(st.S.data)
+    want = deepmip_eocene_temperature_C(np.asarray(d._ocean_grid.latCell), depth)
+    np.testing.assert_array_equal(T[wet], want.astype(T.dtype)[wet])
+    assert np.all(S[wet] == np.asarray(34.7, dtype=S.dtype))

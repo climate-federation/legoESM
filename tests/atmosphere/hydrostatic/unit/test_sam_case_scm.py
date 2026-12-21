@@ -72,9 +72,13 @@ def test_icon_turb_bomex_single_column_budget(rad_update_steps, monkeypatch):
     compute_cloud_properties = radiation.compute_cloud_properties
     run_icon_koe = icon_cloud_cover.run_icon_koe
 
+    def record_optics(profiles, temperature, humidity):
+        optics_calls.append(profiles)
+        rad_profiles.append((temperature, humidity))
+
     def capture_optics(*args, **kwargs):
-        optics_calls.append(kwargs["icon_koe_clouds"])
-        rad_profiles.append((kwargs["T"], kwargs["q_v"]))
+        jax.debug.callback(record_optics, kwargs["icon_koe_clouds"],
+                           kwargs["T"], kwargs["q_v"], ordered=True)
         return compute_cloud_properties(*args, **kwargs)
 
     def capture_koe(state, *args, **kwargs):
@@ -145,6 +149,8 @@ def test_icon_turb_bomex_single_column_budget(rad_update_steps, monkeypatch):
         source = large_scale.tracer_tendencies["q_v"].data
         evap = rho[..., -1] * forcing.w_qv_s(time)
         new = scm.step()
+        if cloud_koe:
+            jax.effects_barrier()
         for leaf in jax.tree.leaves((new, scm.phys_state)):
             assert bool(jnp.all(jnp.isfinite(leaf)))
         np.testing.assert_array_equal(new.p_s.data, old.p_s.data)

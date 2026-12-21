@@ -331,6 +331,8 @@ class PhysicsState(NamedTuple):
     # cold start).  Appended LAST.
     mf_cloudfrac: jnp.ndarray = None
     mf_qc: jnp.ndarray = None
+    # ICON TTE and theta-v variance, top first. None for other schemes.
+    icon_vdiff_state: jnp.ndarray = None
     # ICON COSMO turbulence carry, packed by turbulence.icon_turb on half
     # levels. The KOE field stores (qc_sgs, cc_tot, qc_tot, qi_tot) as four
     # full-level rows. The field name also identifies its checkpoint key.
@@ -428,6 +430,11 @@ def init_physics_state(
         turbulence_scheme_traits,
     )
     turb_cfg = physics_config.turbulence
+    if turb_cfg.scheme == "icon_vdiff":
+        from legoesm.atmosphere.physics.turbulence.icon_vdiff import init_icon_vdiff_state
+        icon_vdiff_state = init_icon_vdiff_state(ncol, nlev, dtype)
+    else:
+        icon_vdiff_state = None
     _turb_traits = turbulence_scheme_traits(turb_cfg.scheme)
     if _turb_traits.energy_field == "tke":
         scheme_sub = getattr(turb_cfg, turb_cfg.scheme)
@@ -589,6 +596,7 @@ def init_physics_state(
         sfclay=_init_sfclay(ncol, physics_config, dtype),
         icon_turb_state=icon_turb_state,
         qc_sgs=qc_sgs,
+        icon_vdiff_state=icon_vdiff_state,
     ))
 
 
@@ -771,6 +779,7 @@ def update_physics_state(phys_state, updates, *, within_call=False):
         mf_qc=updates.get("mf_qc", phys_state.mf_qc),
         icon_turb_state=icon_turb_state,
         qc_sgs=qc_sgs,
+        icon_vdiff_state=updates.get("icon_vdiff_state", getattr(phys_state, "icon_vdiff_state", None)),
     )
 
 

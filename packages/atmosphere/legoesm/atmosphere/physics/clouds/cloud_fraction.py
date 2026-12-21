@@ -1197,6 +1197,7 @@ def compute_cloud_properties(
     n_cloud_in_cloud: bool = False,
     mg2_ice_dcs_m: float | None = None,
     mg2_ice_slope_log_width: float | None = None,
+    mg2_slope_floor_rel_width: float | None = None,
     subcolumn_inhomogeneity: bool = False,
     q_snow: jnp.ndarray | None = None,
     n_snow: jnp.ndarray | None = None,
@@ -1897,7 +1898,8 @@ def compute_cloud_properties(
                 rule5_sharpness(config.mg2_ice_cap_log_width)))
             _, lami = mg2_ice_slope(q_i_ic, n_i_pos / _icldm,
                                     config.rho_cloud_ice, mg2_ice_dcs_m,
-                                    mg2_ice_slope_log_width)
+                                    mg2_ice_slope_log_width,
+                                    floor_rel_width=mg2_slope_floor_rel_width)
             # MG2's effi gate is IN-CLOUD ice >= qsmall = 1e-18
             # (micro_mg2_0.F90:2742-2763; cesm-jax micro_mg3_0.py:528), not
             # SAM's grid-mean 1e-14.  Hard, as the liquid MU gate above.

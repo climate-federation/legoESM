@@ -59,40 +59,40 @@ _PARALLEL = PurePosixPath("parallel")
 # move to module level; their budget stays 0.
 INLINE_IMPORT_BUDGET = {
     # Hydrostatic PE dycores (iter-225..228 sweep).
-    _ATMOS_DYN / "spectral_pe.py": 1,
-    _ATMOS_DYN / "primitive_eq_mpas.py": 1,
-    _ATMOS_DYN / "primitive_eq_latlon_cgrid.py": 3,
+    _ATMOS_DYN / "spectral_pe.py": 0,
+    _ATMOS_DYN / "primitive_eq_mpas.py": 1,  # optional legoesm-tools ledger
+    _ATMOS_DYN / "primitive_eq_latlon_cgrid.py": 0,
     # Shallow-water + NH dycores (iter-229..232 sweep, complete).
     _ATMOS_DYN / "shallow_water_fv3_cdgrid.py": 5,
     _ATMOS_DYN / "shallow_water_mpas.py": 0,
     _ATMOS_DYN / "shallow_water_latlon_cgrid.py": 3,
-    _ATMOS_DYN / "spectral_sw.py": 1,
+    _ATMOS_DYN / "spectral_sw.py": 0,
     _ATMOS_DYN / "compressible_euler_mpas.py": 0,
-    _ATMOS_DYN / "spectral_nh.py": 3,
+    _ATMOS_DYN / "spectral_nh.py": 0,
     # Ocean dycores (iter-233 sweep, in progress).  Budgets reflect
     # measured counts as of iter-233 — fails-on-drift now, ratchet
     # down to 0 in subsequent iterations as each file is cleaned up.
-    _OCEAN_DYN / "ocean_pe_latlon_cgrid.py": 25,
+    _OCEAN_DYN / "ocean_pe_latlon_cgrid.py": 12,
     _OCEAN_DYN / "ocean_pe_cdgrid.py": 0,
-    _OCEAN_DYN / "ocean_pe_mpas.py": 4,
+    _OCEAN_DYN / "ocean_pe_mpas.py": 2,
     _OCEAN_DYN / "spectral_ocean_pe.py": 0,
     _OCEAN_DYN / "ocean_model.py": 1,
-    _OCEAN_DYN / "ocean_model_latlon_cgrid.py": 55,
-    _OCEAN_DYN / "ocean_model_mpas.py": 11,
-    _OCEAN_DYN / "eta_floor.py": 1,
+    _OCEAN_DYN / "ocean_model_latlon_cgrid.py": 39,
+    _OCEAN_DYN / "ocean_model_mpas.py": 7,
+    _OCEAN_DYN / "eta_floor.py": 0,
     _OCEAN_DYN / "barotropic_mpas.py": 1,
     # Physics integration files (iter-240 sweep, in progress).  Budgets
     # reflect *measured* counts — fails-on-drift now, ratchet down to 0
     # in subsequent iterations as each is hoisted.
-    _ATMOS_PHYS / "turbulence" / "integration.py": 4,
-    _ATMOS_PHYS / "gravity_wave_drag" / "integration.py": 1,
+    _ATMOS_PHYS / "turbulence" / "integration.py": 0,
+    _ATMOS_PHYS / "gravity_wave_drag" / "integration.py": 0,
     _ATMOS_PHYS / "microphysics" / "integration.py": 1,
-    # Radiation keeps 3 intentional inlines: RRTMGP lazy loads (×2)
+    # Radiation keeps optional optics and ozone imports local. RRTMGP lazy loads
     # avoid importing the heavy optics submodule chain when users use
     # gray radiation only.  Same lazy-load pattern as iter-216 SW FV3
     # CONNECTIVITY constants (which were safe to hoist) — but RRTMGP
     # imports trigger ~50 MB of optics constant-loading at import time.
-    _ATMOS_PHYS / "radiation" / "integration.py": 13,
+    _ATMOS_PHYS / "radiation" / "integration.py": 11,
     _ATMOS_PHYS / "convection" / "integration.py": 0,
     # Coupler files (iter-243 sweep, in progress).  Budgets reflect
     # measured counts — fails-on-drift now, ratchet down in subsequent
@@ -126,8 +126,8 @@ INLINE_IMPORT_BUDGET = {
     _CORE / "operators_fv_latlon.py": 0,
     _CORE / "operators.py": 2,
     _CORE / "operators_3d.py": 0,
-    _CORE / "operators_cdgrid.py": 1,
-    _CORE / "conservation.py": 12,
+    _CORE / "operators_cdgrid.py": 0,
+    _CORE / "conservation.py": 10,
     _CORE / "fv3_sw_core.py": 0,
     # Parallel package (iter-253 sweep, in progress).  Budgets reflect
     # measured counts — fails-on-drift now, ratchet down in subsequent
@@ -145,10 +145,10 @@ INLINE_IMPORT_BUDGET = {
     _PARALLEL / "scaling_diagnostics.py": 3,
     _PARALLEL / "distributed.py": 11,
     _PARALLEL / "voronoi_mpi.py": 1,
-    _PARALLEL / "profiling.py": 2,  # both lines are docstring `::` examples
+    _PARALLEL / "profiling.py": 1,  # docstring `::` example
     _PARALLEL / "layout.py": 2,
-    _PARALLEL / "latlon_mpi.py": 13,
-    _PARALLEL / "device_config.py": 5,
+    _PARALLEL / "latlon_mpi.py": 12,
+    _PARALLEL / "device_config.py": 1,
     _PARALLEL / "voronoi_partition.py": 1,  # docstring `::` example
     _PARALLEL / "halo_exchange_voronoi.py": 4,
     _PARALLEL / "ensemble.py": 1,  # docstring `::` example
@@ -199,6 +199,32 @@ def test_inline_legoesm_import_budget(path: PurePosixPath, budget: int):
 # Grow this list whenever a further hoist-sweep tranche lands.
 # --------------------------------------------------------------------------- #
 COLD_IMPORT_MODULES = (
+    "legoesm.atmosphere.dynamics.gcm.primitive_eq_latlon_cgrid",
+    "legoesm.atmosphere.dynamics.gcm.primitive_eq_mpas",
+    "legoesm.atmosphere.dynamics.gcm.spectral_nh",
+    "legoesm.atmosphere.dynamics.gcm.spectral_pe",
+    "legoesm.atmosphere.dynamics.gcm.spectral_sw",
+    "legoesm.atmosphere.physics.convection.integration",
+    "legoesm.atmosphere.physics.gravity_wave_drag.integration",
+    "legoesm.atmosphere.physics.microphysics.integration",
+    "legoesm.atmosphere.physics.radiation.integration",
+    "legoesm.atmosphere.physics.turbulence.integration",
+    "legoesm.core.conservation",
+    "legoesm.coupler.coupler",
+    "legoesm.land.multilayer_land",
+    "legoesm.land.slab_land",
+    "legoesm.ocean.dynamics.ocean_model_latlon_cgrid",
+    "legoesm.ocean.dynamics.ocean_model_mpas",
+    "legoesm.ocean.dynamics.ocean_pe_latlon_cgrid",
+    "legoesm.ocean.dynamics.ocean_pe_mpas",
+    "legoesm.parallel.distributed",
+    "legoesm.parallel.ensemble",
+    "legoesm.parallel.halo_exchange",
+    "legoesm.parallel.latlon_mpi",
+    "legoesm.parallel.reductions",
+    "legoesm.parallel.scaling_diagnostics",
+    "legoesm.parallel.sharded_dynamics",
+    "legoesm.parallel.voronoi_mpi",
     "legoesm.core.fv3_sw_core",
     "legoesm.core.fv_tp_2d",
     "legoesm.grids.halo",

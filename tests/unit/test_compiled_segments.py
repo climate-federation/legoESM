@@ -156,10 +156,10 @@ def _mock_step_unified_rad_counting(*args, **kwargs):
 # carries — skipped by the field-by-field equivalence comparisons below.
 _OPTIONAL_CARRY_FIELDS = (
     "q_i", "q_s", "q_g", "N_c", "N_r", "N_i",
-    "tke", "qke", "gwd_spectrum", "cloud_fraction", "land_ml", "w_land", "snow",
+    "tke", "qke", "gwd_spectrum", "icon_vdiff_state", "icon_vdiff_land", "cloud_fraction", "land_ml", "w_land", "snow",
     "budget_ledger_accum", "precip_frozen_prev", "precip_frozen_accum",
     "ice_T_skin", "turb_dq_v_prev", "evap_sfc_prev",
-    "zc_T_prev", "zc_q_v_prev", "zc_p_s_prev", "zm_pblh_prev",
+    "zc_T_prev", "zc_q_v_prev", "zc_p_s_prev", "zm_pblh_prev", "option_moisture",
     "icon_turb_state", "qc_sgs",
 )
 
@@ -177,11 +177,11 @@ def _assert_carries_match(compiled_result, python_result, atol, rtol,
                 f"{field_name} present on one side only {context}"
             )
             continue
-        np.testing.assert_allclose(
-            np.asarray(c_val), np.asarray(p_val),
-            atol=atol, rtol=rtol,
-            err_msg=f"Mismatch in {field_name} {context}",
-        )
+        def compare(c_leaf, p_leaf):
+            np.testing.assert_allclose(
+                np.asarray(c_leaf), np.asarray(p_leaf), atol=atol, rtol=rtol,
+                err_msg=f"Mismatch in {field_name} {context}")
+        jax.tree.map(compare, c_val, p_val)
 
 
 def _mock_step_unified_stateful(
@@ -512,13 +512,15 @@ class TestBuildSegmentFn:
         assert result.step_index == 1
 
     @pytest.mark.parametrize("path", [
-        "turbulence", "unfused_koe", "cadenced_koe", "fused_koe", "missing_plume", "jarvis",
+        "turbulence", "unfused_koe", "cadenced_koe", "fused_koe", "fused_koe_icon_kessler",
+        "missing_plume", "jarvis",
     ])
     def test_icon_turbulence_advances_through_direct_compiled_pipeline(
             self, path, monkeypatch):
         koe = path != "turbulence"
         missing_plume = path == "missing_plume"
         unfused = path in ("unfused_koe", "missing_plume")
+        icon_kessler = path == "fused_koe_icon_kessler"
         from legoesm.atmosphere.physics.turbulence.integration import (
             icon_hydrostatic_initial_inputs,
         )
@@ -534,7 +536,9 @@ class TestBuildSegmentFn:
         cadence = 2 if unfused or path == "cadenced_koe" else 1
         config = ExperimentConfig(turbulence="icon_turb", radiation="rrtmgp" if koe else "none",
                                   cloud_scheme="icon_koe" if koe else "none",
-                                  rad_update_steps=cadence, microphysics="none",
+                                  rad_update_steps=cadence,
+                                  microphysics="kessler" if icon_kessler else "none",
+                                  kessler_variant="icon" if icon_kessler else "escomp",
                                   convection="bechtold" if missing_plume else "none")
         pipe = build_physics_pipeline(_GRID, sig, config)
         pipe.run_has_no_land = True
@@ -568,6 +572,8 @@ class TestBuildSegmentFn:
             for name in ("T", "u", "v")})
         q_v = jnp.full_like(state.T.data, 0.01)
         q_c = jnp.full_like(q_v, 1e-5) if koe else jnp.zeros_like(q_v)
+        if icon_kessler:
+            q_c = jnp.full_like(q_v, 1e-3)
         state = state._replace(tracers={"q_v": q_v, "q_c": q_c})
         config_turb = turbulence_config_for(config)._replace(icon_turb=pipe.turbulence_config)
         init = icon_hydrostatic_initial_inputs(
@@ -652,6 +658,8 @@ class TestBuildSegmentFn:
         assert result.icon_turb_state.shape == seed.icon_turb_state.shape
         assert bool(jnp.all(jnp.isfinite(result.icon_turb_state)))
         assert bool(jnp.any(result.icon_turb_state != seed.icon_turb_state))
+        if icon_kessler:
+            assert bool(jnp.any(result.q_r > 0))
 
     @pytest.mark.parametrize("field", ["icon_turb_state", "qc_sgs", "legacy_qc_sgs"])
     def test_split_physics_requires_updated_active_icon_carry(self, field):
@@ -895,8 +903,8 @@ class TestBuildSegmentFn:
             val = getattr(result, field_name)
             if field_name in _OPTIONAL_CARRY_FIELDS and val is None:
                 continue  # optional fields: None in legacy carries
-            arr = np.asarray(val)
-            assert np.all(np.isfinite(arr)), f"{field_name} has non-finite values"
+            for leaf in jax.tree.leaves(val):
+                assert np.all(np.isfinite(leaf)), f"{field_name} has non-finite values"
 
     def test_moisture_stays_non_negative(self):
         """q_v, q_c, q_r should remain >= 0."""
@@ -939,6 +947,7 @@ def _run_per_step_python(model, step_unified, n_steps, carry_init, args,
     """
     from legoesm.thermo import saturation_mixing_ratio
     from legoesm import constants
+    from legoesm.core.conservation import conservative_positive_clip
     from legoesm.core.operators_3d import hyperdiffusion_3d
     from legoesm.driver.compiled_segments import _rebuild_state
 
@@ -977,9 +986,13 @@ def _run_per_step_python(model, step_unified, n_steps, carry_init, args,
         # carries by keyword, mirroring _single_step.
         _phys_carry_in = {
             k: getattr(carry, k)
-            for k in ("tke", "qke", "gwd_spectrum")
+            for k in ("tke", "qke", "gwd_spectrum", "icon_vdiff_state", "icon_vdiff_land")
             if getattr(carry, k) is not None
         }
+        option_moisture = carry.option_moisture
+        if option_moisture is not None:
+            option_moisture = {k: dyn_state.tracers[k].data for k in option_moisture}
+            _phys_carry_in["option_moisture"] = option_moisture
         phys_out, held_new, _T_land_ref = step_unified(
             need_rad,
             T_new, p_s_new,
@@ -1006,6 +1019,8 @@ def _run_per_step_python(model, step_unified, n_steps, carry_init, args,
         dsigma = jnp.asarray(args["dsigma"])
         T_upd = T_new + dt * phys_out.dT_dt
         _D = dt * (phys_out.dq_v_dt + phys_out.dq_c_dt + phys_out.dq_r_dt)
+        if option_moisture is not None and "q_h" in option_moisture:
+            _D = _D + dt * phys_out.option_tendencies["q_h"]
         _p_s_phys = p_s_new * (1.0 + jnp.sum(dsigma * _D, axis=-1))
         _r = (p_s_new / _p_s_phys)[..., None]
         p_s_new = _p_s_phys
@@ -1013,6 +1028,11 @@ def _run_per_step_python(model, step_unified, n_steps, carry_init, args,
         q_c_upd = jnp.maximum((carry.q_c + dt * phys_out.dq_c_dt) * _r, 0.0)
         q_r_upd = jnp.maximum((carry.q_r + dt * phys_out.dq_r_dt) * _r, 0.0)
 
+        if option_moisture is not None:
+            option_moisture = {
+                k: conservative_positive_clip(
+                    (v + dt * phys_out.option_tendencies[k]) * _r, dsigma, axis=-1)[0]
+                for k, v in option_moisture.items()}
         # Time-integrate radiative fluxes + lowest-level T (uses the
         # PRE-sat-adjust T_upd, matching _single_step's accumulation point).
         sw_net_sfc_accum = carry.sw_net_sfc_accum + held_new[1] * dt
@@ -1066,6 +1086,7 @@ def _run_per_step_python(model, step_unified, n_steps, carry_init, args,
 
         carry = SegmentCarry(
             icon_turb_state=None, qc_sgs=None,
+            option_moisture=option_moisture,
             u=u_upd, v=v_upd, T=T_upd,
             p_s=p_s_new, phis=carry.phis,
             q_v=q_v_upd, q_c=q_c_upd, q_r=q_r_upd,
@@ -1104,6 +1125,8 @@ def _run_per_step_python(model, step_unified, n_steps, carry_init, args,
             qke=(None if carry.qke is None
                  else (phys_out.qke if phys_out.qke is not None
                        else carry.qke)),
+            icon_vdiff_state=phys_out.icon_vdiff_state,
+            icon_vdiff_land=phys_out.icon_vdiff_land,
             gwd_spectrum=(None if carry.gwd_spectrum is None
                           else (phys_out.gwd_spectrum
                                 if phys_out.gwd_spectrum is not None

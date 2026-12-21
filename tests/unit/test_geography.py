@@ -101,12 +101,13 @@ def test_ridge_is_closed_at_elevation_zero_and_unbroken(mesh, tmp_path):
     assert np.array_equal(closed, geo.closed_barrier_cells(mesh, owners, 1))
 
 
-def test_barrier_cells_keep_elevation_zero_next_to_mountains(mesh, tmp_path):
+@pytest.mark.parametrize("mode", ["binned", "binned_max"])
+def test_barrier_cells_keep_elevation_zero_next_to_mountains(mesh, tmp_path, mode):
     ds = mg.idealized("ridge", barrier_lon=0.0)
     lon = ds["lon"].values
     near = (np.abs(((lon + 180.0) % 360.0) - 180.0) < 20.0)[None, :]
     ds["elevation"] = ds["elevation"].where(~near, 3000.0)   # mountains around it
-    phis, f = _terrain(mesh, _write(ds, tmp_path, "ridge_mtn.nc"))
+    phis, f = _terrain(mesh, _write(ds, tmp_path, "ridge_mtn.nc"), mode)
     closed = geo.closed_barrier_cells(mesh, geo.barrier_owners(mesh, _ridge_lines()), 1)
     assert np.all(phis[closed] == 0.0) and np.all(f[closed] == 1.0)
     assert phis[~closed].max() > 0.0
@@ -676,7 +677,7 @@ def test_coupled_mpas_ocean_refuses_an_unwired_start(tmp_path):
     d = CoupledESMDriver(_mpas_cfg(_gen(tmp_path, "aquaplanet")), CoupledConfig(
         f_land_mode="analytical", land_mode="none", ocean_mode="dynamic",
         ocean_ic="woa"), output_dir=str(tmp_path / "run"))
-    with pytest.raises(ValueError, match="must be 'rest' or 'qobs'"):
+    with pytest.raises(ValueError, match="must be 'rest', 'qobs' or 'deepmip_eocene'"):
         d.setup()
 
 
@@ -961,3 +962,67 @@ def test_deepmip_eocene_real_file_on_the_mesh(mesh, tmp_path):
     assert 0.25 < land < 0.32           # source: 28.7 % of the sphere is elevation > 0
     d = geo.geography_ocean_depth(mesh, out, H_min=10.0, H_max=6100.0)
     assert d[f < 1.0].max() > 5200.0    # real bathymetry, deeper than the E&M flat floor
+
+
+def _peaks_geography(tmp_path):
+    ds = mg.idealized("box", box=(-30.0, 30.0, 60.0, 150.0))
+    la, lo = ds["lat"].values[:, None], ds["lon"].values[None, :]
+    z = 300.0 + 3000.0 * np.exp(-((la - 5.0) ** 2 + (lo - 100.0) ** 2) / 60.0)
+    ds["elevation"] = ds["elevation"].where(ds["land_fraction"] == 0.0, z)
+    return _write(ds, tmp_path, "peaks.nc"), float(np.max(np.where(ds["land_fraction"] > 0, z, 0.0)))
+
+
+# geography_terrain(mesh 3, 'binned', 4 passes) on _peaks_geography, hashed at
+# 320a71ec53 (before binned_max) under the same fp32 policy and x64
+_BINNED_PIN = {"phis": "35db4983a0edc5945430c18adec0d257850a4804334920dda23142e183b8f52c",
+               "f_land": "1d119dd34bd9c3ea6e6623b62c494fc6abee1689c2d013d4b76eb8a92faa65d9"}
+
+
+def test_binned_terrain_is_bitwise_unchanged(x64, tmp_path):
+    import hashlib
+    from legoesm.core import precision
+    from legoesm.grids.voronoi import create_voronoi_mesh
+    precision.set_policy(precision.PrecisionPolicy.fp32())
+    precision.clear_module_overrides()
+    p, _ = _peaks_geography(tmp_path)
+    phis, f = geo.geography_terrain(create_voronoi_mesh(3), p, "binned", smoothing_passes=4)
+    got = {k: hashlib.sha256(np.ascontiguousarray(np.asarray(v)).tobytes()).hexdigest()
+           for k, v in (("phis", phis), ("f_land", f))}
+    assert got == _BINNED_PIN
+
+
+def test_binned_max_keeps_the_source_peak(mesh, tmp_path):
+    from legoesm import constants
+    p, peak = _peaks_geography(tmp_path)
+    z_mean, f_mean = (np.asarray(a).ravel() for a in
+                      geo.geography_terrain(mesh, p, "binned", smoothing_passes=0))
+    z_max, f_max = (np.asarray(a).ravel() for a in
+                    geo.geography_terrain(mesh, p, "binned_max", smoothing_passes=0))
+    np.testing.assert_array_equal(f_max, f_mean)        # land fraction stays the mean
+    assert np.max(z_max) / constants.g == pytest.approx(peak, rel=1e-6)
+    assert np.max(z_mean) / constants.g < 0.9 * peak
+    land = f_mean > 0.0
+    assert np.all(z_max[land] >= z_mean[land]) and np.all(z_max[~land] == 0.0)
+
+
+def test_binned_max_is_the_cell_max_of_every_cell(mesh, tmp_path):
+    from legoesm import constants
+    from legoesm.grids import topography as T
+    ds = mg.idealized("box", box=(-30.0, 30.0, 60.0, 150.0))
+    la, lo = ds["lat"].values[:, None], ds["lon"].values[None, :]
+    z = 300.0 + 3000.0 * np.exp(-((la - 5.0) ** 2 + (lo - 100.0) ** 2) / 60.0)
+    z = np.where((la < -20.0) & (lo < 90.0), -500.0, z)          # land below sea level
+    off = (la > 40.0) & (la < 50.0) & (lo > 200.0) & (lo < 220.0)  # high ground marked ocean
+    ds["elevation"] = (("lat", "lon"), np.where(ds["land_fraction"].values > 0.0, z,
+                                                np.where(off, 2000.0, -4000.0)), {"units": "m"})
+    p = _write(ds, tmp_path, "cells.nc")
+    phis, f = (np.asarray(a).ravel() for a in
+               geo.geography_terrain(mesh, p, "binned_max", smoothing_passes=0))
+    la2, lo2 = np.deg2rad(np.meshgrid(ds["lat"].values, ds["lon"].values, indexing="ij"))
+    owner = T.point_owner(la2.ravel(), lo2.ravel(), np.asarray(mesh.grid_lat),
+                          np.asarray(mesh.grid_lon), **T.grid_ownership(mesh))
+    e = ds["elevation"].values.ravel()
+    raw = np.array([e[owner == c].max() for c in range(f.size)])
+    want = np.where(f > 0.0, np.maximum(raw, 0.0), 0.0)
+    assert np.any((f > 0.0) & (raw < 0.0)) and np.any((f == 0.0) & (raw > 0.0))  # both edges hit
+    np.testing.assert_allclose(phis / constants.g, want, rtol=1e-6, atol=1e-3)

@@ -710,10 +710,12 @@ def _mpas_driver_cfg(**overrides):
 @pytest.mark.usefixtures("allow_version_drift")
 def test_pre_icon_checkpoint_defaults_to_inactive_placeholders(tmp_path):
     """Resume an old MPAS checkpoint while preserving its existing carry."""
+    from legoesm.atmosphere.physics.turbulence.icon_turb import icon_turb_carry_shape
     from legoesm.driver.config import ExperimentConfig
     from legoesm.driver.model_driver import ModelDriver
 
     cfg = _mpas_driver_cfg(turbulence=ExperimentConfig().turbulence)
+    cfg = cfg._replace(grid=cfg.grid._replace(nlev=8))
     original = ModelDriver(cfg, output_dir=tmp_path / "original")
     original.setup()
     assert original.run() == "COMPLETED"
@@ -745,6 +747,11 @@ def test_pre_icon_checkpoint_defaults_to_inactive_placeholders(tmp_path):
     assert resumed.run() == "COMPLETED"
     np.testing.assert_array_equal(resumed._mpas_phys_state.qc_sgs, 0)
 
+    # Supply the separate turbulence carry so only the KOE leaf is malformed.
+    ncol, nlev = original.state.T.data.shape
+    np.savez(legacy_koe_checkpoint, **payload,
+             physstate_icon_turb_state=np.zeros(icon_turb_carry_shape(ncol, nlev)),
+             physstate_qc_sgs=np.ones(original.state.T.data.shape))
     resumed.config = cfg._replace(turbulence="icon_turb", cloud_scheme="icon_koe")
     with pytest.raises(ValueError, match="four profiles"):
         resumed.load_checkpoint(legacy_koe_checkpoint)

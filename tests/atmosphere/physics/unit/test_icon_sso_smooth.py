@@ -14,6 +14,7 @@ Five width fields of ``IconSSOConfig`` (one per switch family); three tests per 
   field's largest gap (E6), finite ``jax.grad`` on every fixture column, and a non-zero
   difference between the VJP at the default and with that field hard.
 """
+import importlib.util
 import json
 import sys
 from pathlib import Path
@@ -32,7 +33,10 @@ ROOT = Path(__file__).resolve().parents[4]
 PV = ROOT / ".physics-validator" / "icon_oracle" / "sso_cosmo"
 FIX = PV / "banked" / "fixtures"
 sys.path.insert(0, str(PV / "port"))
-import compare_port as cp  # noqa: E402
+# Unique module name: other ICON oracle ports also ship a compare_port.py.
+_spec = importlib.util.spec_from_file_location("icon_sso_compare_port", PV / "port" / "compare_port.py")
+cp = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(cp)
 
 GAPS = json.loads(Path(__file__).with_name("icon_sso_smooth_gaps.json").read_text())
 CASES = {name: (z, m, c) for name, z, m, c in cp.cases(FIX)}

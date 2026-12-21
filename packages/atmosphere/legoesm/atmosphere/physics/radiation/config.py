@@ -92,6 +92,11 @@ __param_spec__ = {
             "co2_ppmv": "RRTMGP optics-cache key (Python-hashed); not trainable until consumed as a traced input",
             "ch4_ppbv": "RRTMGP optics-cache key (Python-hashed); not trainable until consumed as a traced input",
             "n2o_ppbv": "RRTMGP optics-cache key (Python-hashed); not trainable until consumed as a traced input",
+            "hcfc22_pptv": "RRTMGP optics-cache key (Python-hashed); not trainable until consumed as a traced input",
+            "ccl4_pptv": "RRTMGP optics-cache key (Python-hashed); not trainable until consumed as a traced input",
+            "cf4_pptv": "RRTMGP optics-cache key (Python-hashed); not trainable until consumed as a traced input",
+            "cfc11_pptv": "RRTMGP optics-cache key (Python-hashed); not trainable until consumed as a traced input",
+            "cfc12_pptv": "RRTMGP optics-cache key (Python-hashed); not trainable until consumed as a traced input",
             "aerosol_ssa": "RRTMGP instance-cache key (Python-hashed); not trainable until consumed as a traced input",
             "aerosol_g": "RRTMGP instance-cache key (Python-hashed); not trainable until consumed as a traced input",
             "ice_lw_cap_width": "RULE 5 smoothing width of CAM's Mitchell cloud-ice LW absorption cap (0 = CAM hard min); numerics, not a closure",
@@ -200,6 +205,10 @@ class RRTMGPConfig(NamedTuple):
         CH4 concentration [ppbv] (default 1900.0).
     n2o_ppbv : float
         N2O concentration [ppbv] (default 332.0).
+    hcfc22_pptv, ccl4_pptv, cf4_pptv, cfc11_pptv, cfc12_pptv : float
+        HCFC-22 / CCl4 / CF4 / CFC-11 / CFC-12 global means [pptv] (defaults
+        240 / 75 / 85 / 220 / 500,
+        present day).  A GHG file that carries them overrides these.
     sfc_emissivity : float
         Surface emissivity for LW (default 0.98).
     sfc_albedo : float
@@ -223,6 +232,10 @@ class RRTMGPConfig(NamedTuple):
         Optional PER-SHORTWAVE-BAND aerosol asymmetry factor (same length /
         semantics as ``aerosol_ssa_bands``). ``None`` (default) => grey aerosol
         at the scalar ``aerosol_g``.
+    aerosol_delta_scaling : bool
+        Delta-scale each SW aerosol component (grey and volcanic) with
+        ``f = g**2`` before mixing, as the cloud optics are.  Keeps the
+        aerosol absorption ``tau*(1-ssa)``.  Default True; explicit False disables scaling.
     use_scan : bool | None
         Column recurrence implementation inside the two-stream solver.
 
@@ -344,6 +357,17 @@ class RRTMGPConfig(NamedTuple):
     # F_nwvl200_mu20_lam50_res64_t298_c080428.nc).  Appended last.
     liquid_optics: str = "rrtmgp"
     cam6_liquid_file: str = ""
+    # minor halogens [pptv] (RRTMGP global means), appended at the tuple end
+    hcfc22_pptv: float = 240.0
+    ccl4_pptv: float = 75.0
+    cf4_pptv: float = 85.0
+    cfc11_pptv: float = 220.0
+    cfc12_pptv: float = 500.0
+    # Delta-scale the SW aerosol optics (grey and volcanic, f = g**2 per
+    # component) before they are mixed with the gas+cloud optics, as the cloud
+    # optics already are (issue #2824). Production enabled (ballot B15).
+    # False recovers the legacy unscaled aerosol.
+    aerosol_delta_scaling: bool = True
 
 
 class OzoneProfileConfig(NamedTuple):

@@ -10,6 +10,7 @@ All topography generators return surface elevation z_s in meters.
 
 from __future__ import annotations
 
+from collections import Counter
 import logging
 import os
 from typing import NamedTuple
@@ -561,15 +562,17 @@ def _inside_quads(p, quads, centres):
     face plane, any orientation), ``centres`` ``(m, 3)`` a point strictly
     inside each: True where ``p`` is on the centre's side of all 4 edges
     (a point on an edge belongs to both cells; the first claim wins).
+    A repeated corner (a triangle in the 4-slot ring) is no edge.
     A centre ON an edge plane would make that edge unconstrained: error."""
     ok = np.ones(p.shape[0], dtype=bool)
     for k in range(4):
         nrm = np.cross(quads[:, k, :], quads[:, (k + 1) % 4, :])
+        edge = np.any(nrm != 0.0, axis=1)
         side_c = np.einsum("ij,ij->i", nrm, centres)
-        if np.any(np.abs(side_c) <= _EDGE_TOL):
+        if np.any(np.abs(side_c[edge]) <= _EDGE_TOL):
             raise ValueError("_inside_quads: a cell centre lies on one of its edges")
         side_p = np.einsum("ij,ij->i", nrm, p)
-        ok &= side_p * np.sign(side_c) >= -_EDGE_TOL
+        ok &= ~edge | (side_p * np.sign(side_c) >= -_EDGE_TOL)
     return ok
 
 
@@ -650,7 +653,8 @@ def point_owner(lat_rad, lon_rad, cell_lat_rad, cell_lon_rad, *, corners_xyz=Non
 
 
 def bin_latlon_to_cells(lat_src_deg, lon_src_deg, fields, cell_lat_rad, cell_lon_rad,
-                        cell_area=None, *, corners_xyz=None, nb=None, axes_1d=None):
+                        cell_area=None, *, corners_xyz=None, nb=None, axes_1d=None,
+                        reduce=None):
     """Area-weighted cell means of regular lat-lon ``fields`` (each
     ``(n_lat, n_lon)``) on the cells of a grid: every source cell belongs
     to ONE cell and contributes its own spherical area (first order in the
@@ -660,7 +664,9 @@ def bin_latlon_to_cells(lat_src_deg, lon_src_deg, fields, cell_lat_rad, cell_lon
     (exact for a Voronoi mesh).  Returns a list of ``(n_cells,)`` arrays.
     A cell no source cell lands in is an error (the source must be finer);
     with ``cell_area`` the assigned source area is checked against the
-    cell's own area (ratio in [0.5, 2])."""
+    cell's own area (ratio in [0.5, 2]).  ``reduce`` (one of "mean"/"max" per
+    field, default all "mean") takes a field's cell MAXIMUM over the source
+    points the cell owns instead of its area-weighted mean."""
     lat_s = np.deg2rad(np.asarray(lat_src_deg, dtype=np.float64))
     lon_s = np.deg2rad(np.asarray(lon_src_deg, dtype=np.float64))
     lon2, lat2 = np.meshgrid(lon_s, lat_s)
@@ -681,8 +687,18 @@ def bin_latlon_to_cells(lat_src_deg, lon_src_deg, fields, cell_lat_rad, cell_lon
                 "bin_latlon_to_cells: assigned source area / cell area in "
                 f"[{ratio.min():.2f}, {ratio.max():.2f}] -- the source is too coarse "
                 "or the cell centres do not describe this grid")
-    return [np.bincount(owner, weights=w * np.asarray(f, dtype=np.float64).ravel(),
-                        minlength=n) / denom for f in fields]
+    out = []
+    for f, r in zip(fields, reduce or ("mean",) * len(fields), strict=True):
+        v = np.asarray(f, dtype=np.float64).ravel()
+        if r == "mean":
+            out.append(np.bincount(owner, weights=w * v, minlength=n) / denom)
+        elif r == "max":
+            m = np.full(n, -np.inf)
+            np.maximum.at(m, owner, v)
+            out.append(m)
+        else:
+            raise ValueError(f"bin_latlon_to_cells: reduce {r!r} not in ('mean', 'max')")
+    return out
 
 
 def subgrid_orography_per_cell(cell_lat_rad, cell_lon_rad, lat_src_deg, lon_src_deg,
@@ -751,6 +767,67 @@ def subgrid_orography_per_cell(cell_lat_rad, cell_lon_rad, lat_src_deg, lon_src_
     return np.sqrt(var), mean, cnt
 
 
+def residual_subgrid_orography_per_cell(sgh, mean, cell_lat_rad, cell_lon_rad,
+                                        cell_area, cutoff_dx: float):
+    """Per-cell terrain RMS [m] about a top-hat smooth (#1712).
+
+    This is a scale-based candidate, not the actual model terrain. The model
+    uses its configured terrain product; the dx-to-cutoff band can already be
+    partly represented there. Compare against that product before adoption.
+
+    ``sgh``/``mean`` are the footprint std and mean of max(z, 0) from
+    :func:`subgrid_orography_per_cell`.  The resolved terrain at cell ``c`` is
+    a top-hat smooth ``S_c``: the ``cell_area``-weighted mean of ``mean`` over
+    every cell whose centre lies within great-circle radius
+    ``cutoff_dx / 2 * dx_c`` of cell ``c``, ``dx_c`` = sqrt of the cell's
+    solid angle (``cell_area`` of the WHOLE mesh, any unit: it is scaled to
+    sum to 4 pi sr) -- a disc of diameter
+    ``cutoff_dx`` local cell spacings, the per-cell analogue of the lat-lon
+    top-hat in ``prep_subgrid_orography.subgrid_orography_residual_stddev``.
+    Returns the RMS of ``h - S_c`` over the footprint,
+    ``sqrt(sgh^2 + (mean - S_c)^2)``: the within-cell variance plus the
+    squared mean-height offset from the chosen smooth.  ``S_c`` is held constant inside the cell (the lat-lon
+    version lets it vary across a block).  A disc holding only the cell itself
+    is refused (on a hexagonal mesh the first ring sits ~1.07 ``dx_c`` away,
+    so a cutoff of about 2.1 or less): the result would equal the footprint
+    field while claiming a cutoff.  Ocean
+    cells next to high land get a residual > 0 (their smooth is > 0); the
+    model's land fraction removes it at launch.
+    """
+    from scipy.spatial import cKDTree
+    if not (np.isfinite(float(cutoff_dx)) and float(cutoff_dx) > 0.0):
+        raise ValueError(f"cutoff_dx must be finite and > 0; got {cutoff_dx!r}")
+    sgh = np.asarray(sgh, dtype=np.float64)
+    mean = np.asarray(mean, dtype=np.float64)
+    area = np.asarray(cell_area, dtype=np.float64)
+    if not (sgh.ndim == 1 and sgh.shape == mean.shape == area.shape
+            == np.shape(cell_lat_rad) == np.shape(cell_lon_rad)):
+        raise ValueError("sgh, mean, cell_area and cell centres must share one shape")
+    if not (np.all(np.isfinite(sgh)) and np.all(np.isfinite(mean))):
+        raise ValueError("sgh and mean must be finite (no non-finite inputs)")
+    xyz = _xyz(cell_lat_rad, cell_lon_rad)
+    if not (np.all(np.isfinite(area)) and np.all(area > 0.0)):
+        raise ValueError("cell_area must be finite and > 0")
+    solid = area * (4.0 * np.pi / np.sum(area))           # [sr], whole mesh
+    radius = 0.5 * float(cutoff_dx) * np.sqrt(solid)      # great-circle [rad]
+    chord = 2.0 * np.sin(0.5 * np.minimum(radius, np.pi))
+    # A full-sphere disc includes antipodes even if unit-vector roundoff
+    # makes their Euclidean separation slightly greater than two.
+    chord = np.where(radius >= np.pi, np.inf, chord)
+    tree = cKDTree(xyz)
+    smooth = np.empty_like(mean)
+    # One centre per query bounds neighbour storage to O(n_cells), including
+    # whole-sphere cutoffs, rather than materialising an O(n_cells**2) list.
+    for c in range(mean.size):
+        nb = np.asarray(tree.query_ball_point(xyz[c], chord[c]), dtype=np.int64)
+        if nb.size < 2:
+            raise ValueError(
+                f"cutoff_dx={cutoff_dx!r}: the disc of cell {c} holds only the "
+                "cell itself, so no scale is filtered -- raise cutoff_dx")
+        smooth[c] = np.sum(area[nb] * mean[nb]) / np.sum(area[nb])
+    return np.sqrt(sgh * sgh + (mean - smooth) ** 2)
+
+
 def load_subgrid_orography_cells(path, n_cells: int, mesh_sha256: str,
                                  cells=None) -> np.ndarray:
     """Per-cell ``sgh`` [m] from a file written for one saved MPAS mesh.
@@ -779,14 +856,15 @@ def load_subgrid_orography_cells(path, n_cells: int, mesh_sha256: str,
     return sgh if cells is None else sgh[np.asarray(cells)]
 
 
-def neighbour_table(grid):
+def neighbour_table(grid, *, vertex_sharing=False):
     """``(nb, area)`` -- ``nb`` ``(K, n_cells)`` int neighbour indices (``-1``
     unused), ``area`` ``(n_cells,)`` -- for a cubed-sphere ``(6, n, n)`` grid
     (cross-face halo), a structured lat-lon ``(n_lat, n_lon)`` grid
     (periodic longitude, no neighbour across a pole) or a Voronoi mesh
     (``cellsOnCell``); ``None`` for a mesh without neighbour information
     (the duo column mesh: its terrain is filtered on the duo faces by
-    ``terrain_filter_duo``)."""
+    ``terrain_filter_duo``). With ``vertex_sharing``, include the structured
+    grids' diagonal neighbours as well as the edge neighbours."""
     coc = getattr(grid, "cellsOnCell", None)
     if coc is not None:
         return np.asarray(coc, dtype=np.int64), np.asarray(grid.grid_area, dtype=np.float64)
@@ -808,6 +886,15 @@ def neighbour_table(grid):
         if len(pairs) != 4 * n_cells or any((j, i) not in pairs for i, j in pairs):
             raise ValueError("neighbour_table: cube neighbour relation is not "
                              "symmetric / 4-regular")
+        if vertex_sharing:
+            # At a cube vertex only three cells meet. The two other cells
+            # are already in the edge table. The double halo corner is a
+            # numerical fill, not an additional cell.
+            p = p.copy()
+            p[:, (0, 0, -1, -1), (0, -1, 0, -1)] = -1
+            diagonals = np.stack([p[:, :-2, :-2], p[:, :-2, 2:],
+                                  p[:, 2:, :-2], p[:, 2:, 2:]])
+            nb = np.concatenate((nb, diagonals.reshape(4, -1).astype(np.int64)))
         return nb, np.asarray(grid.area, dtype=np.float64).reshape(-1)
     if lat.ndim == 2:
         n_lat, n_lon = lat.shape
@@ -815,7 +902,11 @@ def neighbour_table(grid):
         south = np.where(np.arange(n_lat)[:, None] > 0, np.roll(ids, 1, axis=0), -1)
         north = np.where(np.arange(n_lat)[:, None] < n_lat - 1, np.roll(ids, -1, axis=0), -1)
         nb = np.stack([south, north, np.roll(ids, 1, axis=1), np.roll(ids, -1, axis=1)])
-        return nb.reshape(4, -1).astype(np.int64), np.asarray(
+        if vertex_sharing:
+            diagonals = np.stack([np.roll(rows, shift, axis=1)
+                                  for rows in (south, north) for shift in (1, -1)])
+            nb = np.concatenate((nb, diagonals))
+        return nb.reshape(nb.shape[0], -1).astype(np.int64), np.asarray(
             grid.grid_area, dtype=np.float64).reshape(-1)
     return None
 
@@ -848,23 +939,58 @@ def masked_diffusion(q, f_land, nb, area, *, passes: int = 4,
     return q
 
 
-def _corner_neighbours(corners_xyz, k_max: int = 8):
-    """``(k_max, n)`` neighbour table from shared corners: two cells are
-    neighbours when they share a corner point (edge AND corner neighbours,
-    enough for the quad ownership search)."""
+def _corner_neighbours(corners_xyz, *, shared_vertices: int = 1):
+    """Return a padded neighbour table with width set by the largest count.
+
+    One shared vertex includes corner and edge neighbours (up to 12 on ICON
+    triangles). Two shared vertices select edge neighbours.
+    """
     n = corners_xyz.shape[0]
     key = np.round(corners_xyz.reshape(-1, 3), 9)
     _, inv = np.unique(key, axis=0, return_inverse=True)
-    inv = inv.reshape(n, 4)
+    inv = inv.reshape(corners_xyz.shape[:2])
     by_corner = {}
     for c in range(n):
         for v in inv[c]:
             by_corner.setdefault(int(v), []).append(c)
-    nb = np.full((k_max, n), -1, dtype=np.int64)
+    sets = []
     for c in range(n):
-        s = sorted({d for v in inv[c] for d in by_corner[int(v)] if d != c})
-        nb[:min(k_max, len(s)), c] = s[:k_max]
+        neighbours = (d for v in inv[c] for d in by_corner[int(v)] if d != c)
+        if shared_vertices == 1:
+            sets.append(sorted(set(neighbours)))
+        else:
+            counts = Counter(neighbours)
+            sets.append(sorted(d for d, count in counts.items() if count >= shared_vertices))
+    nb = np.full((max(map(len, sets)), n), -1, dtype=np.int64)
+    for c, s in enumerate(sets):
+        nb[:len(s), c] = s
     return nb
+
+
+def cell_neighbour_tables(grid):
+    """Return vertex- and edge-sharing cell indices for a global grid.
+
+    Uses the local cube halo topology, the lat-lon polar wall and periodic
+    longitude, or MPAS cellsOnCell (three cells meet at each vertex). A flat
+    duo-column mesh carries the same topology through its cell corners.
+    ICON column meshes close their triangular corner ring by repeating the
+    first vertex.
+    """
+    corners_lat = getattr(grid, "cornerLat", None)
+    if corners_lat is not None:
+        corners = _xyz(corners_lat, grid.cornerLon).reshape(*corners_lat.shape, 3)
+        # The ICON column mesh also exposes cellsOnCell, but that table
+        # contains only edge neighbours. Use the corner ring for both.
+        if np.array_equal(corners[:, 0], corners[:, -1]):
+            corners = corners[:, :-1]
+        return (_corner_neighbours(corners),
+                _corner_neighbours(corners, shared_vertices=2))
+    shared = neighbour_table(grid, vertex_sharing=True)
+    if shared is None:
+        raise ValueError("The grid does not provide cell neighbour connectivity")
+    vertices = shared[0]
+    edges = vertices if getattr(grid, "cellsOnCell", None) is not None else vertices[:4]
+    return vertices, edges
 
 
 def grid_ownership(grid) -> dict:
@@ -890,7 +1016,7 @@ def grid_ownership(grid) -> dict:
 
 def grid_terrain_product(grid, lat_src_deg, lon_src_deg, elev_m, *,
                          f_land_override=None, smoothing_passes: int = 4,
-                         f_land_src=None, closed_cells=None):
+                         f_land_src=None, closed_cells=None, cell_reduce: str = "mean"):
     """THE terrain product of ``grid`` from one elevation field (metres,
     ocean negative or 0): cell-mean elevation of ``max(elev, 0)`` and the
     land fraction (area fraction with ``elev > 0``) from the SAME binning,
@@ -903,7 +1029,9 @@ def grid_terrain_product(grid, lat_src_deg, lon_src_deg, elev_m, *,
     elevation 0 and are kept out of the filter.  Returns
     ``(z_s [m], f_land)`` flattened ``(n_cells,)``; a grid without
     neighbour information gets the UNSMOOTHED binned elevation (the duo
-    column lane filters on its faces)."""
+    column lane filters on its faces).  ``cell_reduce="max"`` takes the
+    elevation as the cell MAXIMUM of the owned source points (peaks kept);
+    the land fraction stays the area-weighted mean."""
     elev = np.asarray(elev_m, dtype=np.float64)
     area = getattr(grid, "grid_area", None)
     if area is None:
@@ -913,7 +1041,8 @@ def grid_terrain_product(grid, lat_src_deg, lon_src_deg, elev_m, *,
         [np.maximum(elev, 0.0), (elev > 0.0).astype(np.float64) if f_land_src is None
          else np.asarray(f_land_src, dtype=np.float64)],
         np.asarray(grid.grid_lat), np.asarray(grid.grid_lon),
-        cell_area=None if area is None else np.asarray(area), **grid_ownership(grid))
+        cell_area=None if area is None else np.asarray(area), **grid_ownership(grid),
+        reduce=(cell_reduce, "mean"))
     if f_land_override is not None:
         f_land = np.clip(np.asarray(f_land_override, dtype=np.float64).ravel(), 0.0, 1.0)
     smooth_mask = f_land
@@ -1595,3 +1724,99 @@ def load_real_topography(
     phis = jnp.asarray(constants.g * z_s.reshape(shape))
     f_land = jnp.asarray(np.clip(f_land, 0.0, 1.0).reshape(shape))
     return phis, f_land
+
+
+TOFD_SGH30_METHOD = "periodic_polar_bilinear_on_variance"
+
+# CAM SGH30 is independent of the GWD SSO product: no scale heuristic,
+# threshold, land renormalization or second interpolation is appropriate.
+def tofd_mesh_sha256(mesh):
+    """Fingerprint the canonical fp64 MPAS geometry and cell/edge ordering."""
+    import hashlib
+    h = hashlib.sha256()
+    for key in ("latCell", "lonCell", "areaCell", "dcEdge", "dvEdge", "angleEdge",
+                "edgesOnCell", "cellsOnEdge"):
+        a = np.asarray(getattr(mesh, key))
+        a = np.ascontiguousarray(a, dtype="<i8" if a.dtype.kind in "iu" else "<f8")
+        h.update(key.encode())
+        h.update(str(a.shape).encode())
+        h.update(a.tobytes())
+    return h.hexdigest()
+
+
+def build_tofd_sgh30_asset(mesh, source_path, output_path):
+    """Create a separate MPAS SGH30 asset using periodic/polar bilinear variance.
+
+    Source is the user-pinned CESM FV product. Returns the output SHA256.
+    The public loader below validates identity; this builder owns use of the
+    existing private remapper within its defining module.
+    """
+    import hashlib
+    from pathlib import Path
+    import xarray as xr
+    source_path, output_path = Path(source_path), Path(output_path)
+    source_sha = hashlib.sha256(source_path.read_bytes()).hexdigest()
+    pinned = "52eeed85b744338998987c01dbf84419c505023233fb1232db5a4b45a437924b"
+    if source_sha != pinned:
+        raise ValueError("TOFD SGH30 source checksum mismatch")
+    with xr.open_dataset(source_path) as ds:
+        h = ds["SGH30"]
+        if h.dims != ("lat", "lon") or h.attrs.get("units") != "m":
+            raise ValueError("SGH30 must be metres on (lat, lon), without transposition")
+        a = np.asarray(h)
+        if not np.all(np.isfinite(a)) or np.any(a < 0):
+            raise ValueError("SGH30 must be finite and nonnegative")
+        lat, lon = np.asarray(ds.lat), np.asarray(ds.lon)
+        if not np.all(np.diff(lat) > 0) or not np.all(np.diff(lon) > 0):
+            raise ValueError("SGH30 axes must be increasing")
+        variance = _regrid_to_target(lat, lon, a*a,
+                                    np.rad2deg(np.asarray(mesh.latCell)),
+                                    np.rad2deg(np.asarray(mesh.lonCell)) % 360)
+    target = xr.Dataset(
+        {"SGH30": (("nCells",), np.sqrt(variance), {"units": "m"}),
+         "cell_id": (("nCells",), np.arange(mesh.nCells, dtype=np.int64)),
+         "latCell": (("nCells",), np.asarray(mesh.latCell, dtype=np.float64)),
+         "lonCell": (("nCells",), np.asarray(mesh.lonCell, dtype=np.float64))},
+        attrs={"mesh_sha256": tofd_mesh_sha256(mesh), "source_sha256": source_sha,
+               "source_basename": source_path.name,
+               "cam_commit": "a03b84b7c4e34f965b115686f22a043b85739e56",
+               "remap_method": TOFD_SGH30_METHOD,
+               "known_difference": "remapped FV product; not native MPAS sub-3km topography"})
+    target.to_netcdf(output_path)
+    sha = hashlib.sha256(output_path.read_bytes()).hexdigest()
+    output_path.with_suffix(output_path.suffix + ".sha256").write_text(sha + "  " + output_path.name + "\n")
+    return sha
+
+
+def load_tofd_sgh30(mesh, path, expected_sha256):
+    """Load checksummed MPAS SGH30; mesh=None checks the file before grid setup."""
+    import hashlib
+    from pathlib import Path
+    import xarray as xr
+    if not path or not Path(path).is_file():
+        raise ValueError("tofd_beljaars requires an existing tofd_sgh30_path")
+    if (len(expected_sha256) != 64
+            or any(x not in "0123456789abcdef" for x in expected_sha256)):
+        raise ValueError("tofd_beljaars requires a lowercase SHA256 tofd_sgh30_sha256")
+    if hashlib.sha256(Path(path).read_bytes()).hexdigest() != expected_sha256:
+        raise ValueError("TOFD SGH30 asset checksum mismatch")
+    with xr.open_dataset(path) as ds:
+        required = {"SGH30", "cell_id", "latCell", "lonCell"}
+        if not required.issubset(ds.variables):
+            raise ValueError("TOFD SGH30 asset is missing SGH30 or mesh identity fields")
+        if ds.attrs.get("remap_method") != TOFD_SGH30_METHOD:
+            raise ValueError("unknown TOFD SGH30 remap method")
+        if mesh is not None and ds.attrs.get("mesh_sha256") != tofd_mesh_sha256(mesh):
+            raise ValueError("TOFD SGH30 mesh checksum mismatch")
+        if ds.SGH30.dims != ("nCells",) or ds.SGH30.attrs.get("units") != "m":
+            raise ValueError("TOFD SGH30 must be metres on nCells")
+        ncell = ds.sizes["nCells"] if mesh is None else mesh.nCells
+        if not np.array_equal(ds.cell_id, np.arange(ncell)):
+            raise ValueError("TOFD SGH30 cell IDs mismatch")
+        for key in ("latCell", "lonCell"):
+            if mesh is not None and not np.array_equal(ds[key], np.asarray(getattr(mesh, key))):
+                raise ValueError("TOFD SGH30 coordinates mismatch")
+        a = np.asarray(ds.SGH30)
+        if not np.all(np.isfinite(a)) or np.any(a < 0):
+            raise ValueError("TOFD SGH30 must be finite nonnegative metres")
+        return jnp.asarray(a)

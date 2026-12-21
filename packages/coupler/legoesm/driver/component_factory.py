@@ -26,6 +26,7 @@ from typing import Any, NamedTuple
 
 import jax.numpy as jnp
 
+from legoesm.core.tracers import needs_n_inact, option_tracers
 from legoesm.driver.config import ExperimentConfig, DycoreConfig
 
 logger = logging.getLogger("legoesm.driver.factory")
@@ -163,6 +164,15 @@ def _grid_cell_area(grid, dx_min: float) -> float:
     return float(dx_min) ** 2
 
 
+def mpas_sponge_del2_base(grid, dc: DycoreConfig) -> float:
+    """Own base del2 coefficient [m²/s] of the MPAS top sponge: the ``A_h``
+    formula of :func:`compute_diffusion` with ``mpas_sponge_del2_base_scale``
+    in place of ``a_h_scale`` (same operation order, so equal scales give the
+    bit-identical coefficient).  0.0 when the scale is 0 (off)."""
+    return float(compute_diffusion(
+        grid, dc._replace(a_h_scale=dc.mpas_sponge_del2_base_scale)).A_h)
+
+
 def compute_diffusion(grid, dc: DycoreConfig) -> DiffusionCoeffs:
     """Compute physical diffusion coefficients from grid and config.
 
@@ -247,8 +257,11 @@ _SSP_RK54_REAL_AXIS_LIMIT = 5.33
 
 
 def warn_if_diffusion_unstable(solver_name: str, diff: DiffusionCoeffs,
-                               grid, dt: float) -> None:
+                               grid, dt: float, *, mpas_del2_top: float = 0.0) -> None:
     """Warn (no clamp) if an explicit diffusion coeff exceeds the stable max.
+
+    ``mpas_del2_top`` includes the resolved sponge multiplier and replacement
+    base, in m2/s; its order-2 advisory uses the same coefficient picker.
 
     Only the lat-lon C-grid clamps its Laplacian A_h; the biharmonic hyperdiff
     and divergence damping reach the cubed-sphere / MPAS finite-volume dycores
@@ -271,6 +284,7 @@ def warn_if_diffusion_unstable(solver_name: str, diff: DiffusionCoeffs,
     checks = []
     if solver_name in _EXPLICIT_HYPERDIFF_SOLVERS:
         checks.append(("hyperdiff (biharmonic)", diff.hyperdiff, 4))
+        checks.append(("MPAS top del2 (m2/s)", mpas_del2_top, 2))
     for name, coeff, order in checks:
         coeff_max = adaptive_hyperdiff_coeff(dx_min, dt, order=order, safety=1.0)
         if coeff > coeff_max:
@@ -278,7 +292,9 @@ def warn_if_diffusion_unstable(solver_name: str, diff: DiffusionCoeffs,
                 "Diffusion %s=%.3e for solver %s exceeds the max stable "
                 "coefficient %.3e (grid dx_min=%.1f m, dt=%.1f s) by %.1fx; "
                 "the run may go unstable. Reduce hyperdiff_scale/div_damp_scale "
-                "or dt.",
+                "or a_h_scale/mpas_sponge_del2_base_scale/top_factor. "
+                "For scale-derived del2, changing dt alone leaves its "
+                "diffusive CFL unchanged.",
                 name, coeff, solver_name, coeff_max, dx_min, dt,
                 coeff / coeff_max,
             )
@@ -317,7 +333,7 @@ _FV3_DUO_ALLOWED_NONDEFAULT: frozenset[str] = frozenset({
     "dycore.energy_fixer",
     # The five scheme selectors are pinned to 'none' by the specific guard.
     "radiation", "convection", "microphysics", "turbulence",
-    "gravity_wave_drag",
+    "gravity_wave_drag", "kessler_variant",
     # The ONLY physics this lane runs: the certified 3-pass Held-Suarez
     # step (apply_held_suarez_step, gated at 1.7645e-8 vs the Fortran
     # oracle), applied by _run_fv3_duo after each dynamics step.  Every
@@ -489,6 +505,7 @@ def _refuse_fv3_duo_non_default(config: ExperimentConfig) -> None:
         (path, val)
         for path, val in _flatten_config_fields(config)
         if path not in _FV3_DUO_ALLOWED_NONDEFAULT
+        and not (path == "seifert_beheng_variant" and option_tracers(config))
         and not (val == defaults[path])
         and not (path in _FV3_DUO_AUTO_RESOLVED
                  and val == _FV3_DUO_AUTO_RESOLVED[path](config))
@@ -523,9 +540,6 @@ def _create_fv3_duo_column_model(config: ExperimentConfig, gc, model_type,
       * NH / km outside {5, 10} (M4); distributed and windows run through
         the closed lane's layout policy (M7, fv3_duo_dynamics_for_layout).
     """
-    from legoesm.atmosphere.dynamics.gcm.fv3_duo_column import (
-        FV3DuoColumnModel,
-    )
     from legoesm.atmosphere.dynamics.gcm.fv3_duo_dynamics import (
         FV3DuoConfig,
     )
@@ -597,13 +611,12 @@ def _create_fv3_duo_column_model(config: ExperimentConfig, gc, model_type,
             "fv3_duo column lane cannot honour: " + "; ".join(refused))
     moist = any(getattr(config, k) != "none"
                 for k in ("microphysics", "convection", "turbulence"))
-    from legoesm.atmosphere.physics.microphysics.config import (
-        condensate_mass_slots)
     from legoesm.driver.physics_pipeline import (
         moisture_registry_for, registry_scheme_config,
         validate_microphysics_tracer_slots)
     _scheme_cfg = registry_scheme_config(config)
-    registry = moisture_registry_for(config.microphysics, _scheme_cfg)
+    registry = moisture_registry_for(config.microphysics, _scheme_cfg,
+                                     convection=config.convection)
     validate_microphysics_tracer_slots(
         config.microphysics, registry.n_tracers,
         context="fv3_duo column lane tracer slots",
@@ -627,14 +640,24 @@ def _create_fv3_duo_column_model(config: ExperimentConfig, gc, model_type,
                      sponge_del2_top_layers=config.dycore.fv3_duo_sponge_layers,
                      sponge_del2_top_factor=config.dycore.fv3_duo_sponge_factor,
                      sponge_d2_top=config.dycore.fv3_duo_sponge_d2_top,
-                     omega_diag=config.output.momentum_budget_diag))
+                     omega_diag=(config.output.momentum_budget_diag or needs_n_inact(config))))
+    return fv3_duo_physics_columns(config, dyn, registry.names)
+
+
+def fv3_duo_physics_columns(config, dyn, tracer_names):
+    """Use the same native column view and increment applier on both duo lanes."""
+    from legoesm.atmosphere.dynamics.gcm.fv3_duo_column import FV3DuoColumnModel
+    from legoesm.atmosphere.physics.microphysics.config import condensate_mass_slots
+
+    closed = not config.dycore.column_lane
     return FV3DuoColumnModel(
-        dyn, tracer_names=registry.names,
+        dyn, tracer_names=tracer_names,
         conservative_tracer_clamp=config.dycore.mpas_conservative_tracer_clamp,
         energy_consistent_moisture_clip=config.energy_consistent_moisture_clip,
-        energy_fixer=config.dycore.energy_fixer,
-        momentum_budget_diag=config.output.momentum_budget_diag,
-        water_mass_slots=(0,) + condensate_mass_slots(config.microphysics))
+        energy_fixer=config.dycore.energy_fixer and not closed,
+        momentum_budget_diag=config.output.momentum_budget_diag and not closed,
+        water_mass_slots=(0,) + condensate_mass_slots(config.microphysics),
+        microphysics_config=config)
 
 
 def fv3_duo_dynamics_for_layout(config: ExperimentConfig, bundle, cfg):
@@ -771,7 +794,9 @@ def resolve_vertical_form(config: ExperimentConfig) -> str:
       "upwind"), which selects the vertical temperature transport of the
       legacy form only, keeps ``"legacy"``: exactly what such a config ran
       before the default moved (vote 2026-11-29: codex A, author A);
-    * every other solver runs ``"legacy"`` (MPAS keeps its model default)."""
+    * MPAS hydrostatic runs ``"as83"`` on per-step, column and compiled
+      lanes (owner decision 2026-12-18, #2977);
+    * every other solver runs ``"legacy"``."""
     form = config.dycore.vertical_form
     if form != "auto":
         return form
@@ -779,6 +804,8 @@ def resolve_vertical_form(config: ExperimentConfig) -> str:
         solver = driver_solver_name(config)
     except ValueError:   # unsupported grid/core pair: refused by its own gate
         solver = None
+    if solver == "mpas_primitive_equations":
+        return "as83"
     if (solver == "latlon_cgrid_primitive_equations"
             and config.dycore.latlon_vert_advection_scheme == "auto"):
         return "as83"
@@ -862,6 +889,10 @@ def _icon_moist_refusals(config) -> None:
     and convection / turbulence (which could make other species) are refused;
     the combined physics' structurally-zero entries for the other species
     are dropped by the lane."""
+    from legoesm.atmosphere.dynamics.gcm.icon_nh_column import (
+        require_interface_sedimentation_fluxes,
+    )
+    require_interface_sedimentation_fluxes(config)
     moist = (config.microphysics != "none" or config.convection != "none"
              or config.turbulence != "none")
     if not moist:
@@ -898,6 +929,7 @@ def create_atmosphere_dycore(
     fv3_duo_bundle=None,
     latlon_native_grid=None,
     icon_native_grid=None,
+    icon_topography=None,
 ) -> Any:
     """Resolve and instantiate the configured atmosphere dynamical core.
 
@@ -908,6 +940,9 @@ def create_atmosphere_dycore(
     ``latlon_native_grid``: the lat-lon COLUMN lane's native grid (``grid``
     is then its column mesh); the C-grid dycore is built on it and wrapped
     in :class:`LatLonCGridColumnModel`.
+
+    ``icon_topography``: the ICON-NH column lane's dynamics terrain [m] on
+    the ICON triangles (the driver's terrain product); None = flat.
 
     Parameters
     ----------
@@ -982,7 +1017,23 @@ def create_atmosphere_dycore(
     if coeff_grid is None:
         coeff_grid = grid
     diff = compute_diffusion(coeff_grid, dc)
-    warn_if_diffusion_unstable(solver_name, diff, coeff_grid, dc.dt)
+    _sp_base = mpas_sponge_del2_base(coeff_grid, dc) if solver_name == "mpas_primitive_equations" else 0.0
+    _sp_top = 0.0
+    if solver_name == "mpas_primitive_equations":
+        if dc.mpas_sponge_del2_base_scale > 0 and not dc.energy_fixer:
+            raise ValueError("mpas_sponge_del2_base_scale > 0 requires energy_fixer=True "
+                             "to return damping energy as heat")
+        _sp_top = ((_sp_base if _sp_base > 0 else diff.A_h)
+                   * dc.mpas_sponge_del2_top_factor
+                   if dc.mpas_sponge_del2_top_layers > 0 else diff.A_h)
+        logger.info(
+            "MPAS del2 sponge: base_scale=%g, resolved base=%g m2/s, top=%g m2/s; "
+            "replacement on %d levels; dx_min=%g m, dt=%g s; "
+            "base = scale * 3e-3 * dx_min^2 / dt (inverse timestep dependence)",
+            dc.mpas_sponge_del2_base_scale, _sp_base if _sp_base > 0 else diff.A_h, _sp_top,
+            dc.mpas_sponge_del2_top_layers, _grid_min_dx(coeff_grid), dc.dt)
+    warn_if_diffusion_unstable(solver_name, diff, coeff_grid, dc.dt,
+                               mpas_del2_top=max(diff.A_h, _sp_top))
 
     logger.info(
         "Atmosphere: model_type=%s, discretization=%s, grid=%s -> %s",
@@ -1056,7 +1107,8 @@ def create_atmosphere_dycore(
                 f"is not implemented for the spectral path."
             )
         pe_config = SpectralPEConfig(
-            condensate_species=condensate_mass_species(config.microphysics),
+            condensate_species=condensate_mass_species(config.microphysics) + tuple(
+                t.name for t in option_tracers(config) if t.name == "q_h"),
             tracer_vertical_scheme=tracer_scheme,
             tracer_van_leer_width=dc.tracer_van_leer_width,
             tracer_van_leer_flux_width=dc.tracer_van_leer_flux_width,
@@ -1101,7 +1153,7 @@ def create_atmosphere_dycore(
             from legoesm.atmosphere.dynamics.gcm.spectral_column import (
                 SpectralColumnModel,
             )
-            model = SpectralColumnModel(model)
+            model = SpectralColumnModel(model, microphysics_config=config)
         return model
 
     if solver_name == "speedy_primitive_equations":
@@ -1175,11 +1227,14 @@ def create_atmosphere_dycore(
         if _ti == "auto":
             _ti = MPASPrimitiveEquationConfig().time_integrator
         cfg = MPASPrimitiveEquationConfig(
-            condensate_species=condensate_mass_species(config.microphysics),
+            condensate_species=condensate_mass_species(config.microphysics) + tuple(
+                t.name for t in option_tracers(config) if t.name == "q_h"),
             tracer_vertical_scheme=tracer_scheme,
             nu_del2=diff.A_h,
             nu_del4=diff.hyperdiff,
-            nu_del4_ps=diff.hyperdiff,
+            # Surface-pressure hyperdiffusion: the momentum coefficient times
+            # its own scale (1.0 default = the same coefficient as before).
+            nu_del4_ps=diff.hyperdiff * dc.mpas_ps_hyperdiff_scale,
             K_h=diff.K_h_A,
             # conservation_fixer=False overrides fix_mass=True (lat-lon
             # contract; codex 2026-07-12 round 2 — this branch predates
@@ -1212,6 +1267,8 @@ def create_atmosphere_dycore(
             vertical_form=resolve_vertical_form(config),
             sponge_del2_top_layers=int(dc.mpas_sponge_del2_top_layers),
             sponge_del2_top_factor=float(dc.mpas_sponge_del2_top_factor),
+            # The sponge's own base del2 [m2/s] (0 = off, byte-identical).
+            sponge_del2_base=_sp_base,
             # Divergence-selective biharmonic damping (CAM-FV ldiv4).  The
             # vector del2/del4 above damp rotational and divergent modes
             # alike; this one is the piece CAM applies at every level and we
@@ -1312,28 +1369,34 @@ def create_atmosphere_dycore(
         # ICON grid the driver made at grid creation (``grid`` is its column
         # mesh).  The column physics is coupled through ICON's own pressures
         # (ICONColumnModel); moist schemes carry the registry's specific
-        # tracers (moisture in theta_v and rho); terrain and MPI are refused.
+        # tracers (moisture in theta_v and rho); MPI is refused.  The dynamics
+        # terrain is the driver's terrain product on the triangles
+        # (``icon_topography`` [m], decision C), the SLEVE surface.
         if icon_native_grid is None:
             raise ValueError("icon_nh column lane: the driver built no ICON grid "
                              "(grid_type must be 'mpas')")
+        if icon_topography is None and (
+                str(getattr(config, "topography", "flat")) != "flat"
+                or getattr(config, "geography", "")):
+            raise ValueError("icon_nh column lane: topography/geography set but the "
+                             "driver passed no terrain product (icon_topography)")
         _active = []
-        if str(getattr(config, "topography", "flat")) != "flat":
-            _active.append("topography")
         if getattr(config, "held_suarez_forcing", False):
             _active.append("held_suarez_forcing")
         if config.distributed:
             _active.append("distributed")
-        if config.ic != "default":
-            # the lane builds only the isothermal rest IC at T_init
+        if config.ic not in ("default", "era5"):
+            # the lane builds the isothermal rest IC at T_init or the ERA5 IC
             _active.append(f"ic={config.ic!r}")
         _icon_moist_refusals(config)
         if _active:
             raise NotImplementedError(
-                "icon_nh column lane is single device, flat terrain; not wired: "
+                "icon_nh column lane is single device; not wired: "
                 f"{sorted(_active)}")
         from legoesm.atmosphere.dynamics.gcm.icon_nh_column import ICONColumnModel
         metrics = build_icon_metrics(icon_native_grid,
-                                     ICONVerticalConfig(num_levels=int(nlev)))
+                                     ICONVerticalConfig(num_levels=int(nlev)),
+                                     topography=icon_topography)
         return ICONColumnModel(ICONNonhydrostaticModel(icon_native_grid, metrics),
                                sigma, grid, T_init=float(config.T_init))
 
@@ -1390,7 +1453,12 @@ def create_atmosphere_dycore(
                 "fv3_duo Kessler is hydrostatic-only: the bridge reads "
                 "pt as temperature on the hydrostatic post-remap state; "
                 f"model_type={model_type!r} + kessler is uncertified.")
-        if _physics_on and not kessler_alone:
+        options = option_tracers(config)
+        option_alone = bool(options) and _physics_on == {"microphysics": config.microphysics}
+        if option_alone and (config.held_suarez_forcing or model_type != "hydrostatic"):
+            raise ValueError(f"fv3_duo: {config.microphysics!r} requires the hydrostatic "
+                             "microphysics-alone lane.")
+        if _physics_on and not (kessler_alone or option_alone):
             raise ValueError(
                 f"fv3_duo runs DRY dynamics: the certified fv_dynamics "
                 f"lane refuses moist coupling (fv3_dynamics.py:301-311) "
@@ -1499,7 +1567,8 @@ def create_atmosphere_dycore(
             # Kessler => MOIST dynamics (user 2026-09-24): a moist scheme
             # on the adiabatic core is the misleading configuration GLM
             # flagged, so the coupling follows the scheme, never a knob.
-            moist=(config.microphysics == "kessler"),
+            moist=(config.microphysics == "kessler" or option_alone),
+            omega_diag=option_alone,
             w_limiter_heat_return=config.dycore.w_limiter_heat_return,
             nord=config.dycore.fv3_duo_nord,
             d4_bg=config.dycore.fv3_duo_d4_bg,
@@ -1688,7 +1757,8 @@ def create_atmosphere_dycore(
             CGridLatLonPrimitiveEquationModel, CGridLatLonPrimitiveEquationConfig,
         )
         cfg = CGridLatLonPrimitiveEquationConfig(
-            condensate_species=condensate_mass_species(config.microphysics),
+            condensate_species=condensate_mass_species(config.microphysics) + tuple(
+                t.name for t in option_tracers(config) if t.name == "q_h"),
             tracer_vertical_scheme=(tracer_scheme if tracer_scheme is not None
                                     else CGridLatLonPrimitiveEquationConfig().tracer_vertical_scheme),
             tracer_van_leer_width=dc.tracer_van_leer_width,
@@ -1751,7 +1821,7 @@ def create_atmosphere_dycore(
             from legoesm.atmosphere.dynamics.gcm.latlon_cgrid_column import (
                 LatLonCGridColumnModel,
             )
-            model = LatLonCGridColumnModel(model)
+            model = LatLonCGridColumnModel(model, microphysics_config=config)
             model.effective_dt = _effective_dt
         return model
 
@@ -1943,6 +2013,14 @@ def create_ocean_component(
                 f"{_gt!r}. Lat-lon and MPAS full ocean require their grid-specific "
                 f"models/configs — that wiring is not yet implemented here."
             )
+        if getattr(grid, "gnomonic_form", None) != "ed":
+            # validated HERE, before any model construction: the cube
+            # ocean's barotropic runs on the FV3 duo core (gnomonic_ed cells)
+            raise ValueError(
+                "full_3d (OceanConfig) cube ocean needs the FV3 gnomonic_ed "
+                "cube: build the grid with create_grid('cubed_sphere', n, "
+                "gnomonic='ed') (ModelComplexitySpec.ocean_grid_kwargs); got "
+                f"gnomonic_form={getattr(grid, 'gnomonic_form', None)!r}")
         if vertical_coord is None:
             raise ValueError(
                 "full OceanModel needs a vertical_coord (an ocean z-star "
@@ -2120,6 +2198,12 @@ class ModelComplexitySpec(NamedTuple):
     ocean_config: object  # create_ocean_component accepts: OceanComplexity rung | OceanConfig
     land_config: object  # create_land_component accepts: LandComplexity rung
     ice_config: object  # the resolved SeaIceConfig (pass to step_sea_ice)
+    #: kwargs the ocean's grid MUST be built with:
+    #: ``create_grid(grid_type, n, **ocean_grid_kwargs)``.  The full_3d cube
+    #: ocean's barotropic runs on the FV3 duo core, whose cells are FV3's
+    #: gnomonic_ed cube -> ``{"gnomonic": "ed"}``; empty for the simple
+    #: (grid-agnostic) ocean rungs.
+    ocean_grid_kwargs: object = None  # dict ({} = no requirement)
 
 
 #: Grid families whose full-3-D ocean is wired through ``create_ocean_component``
@@ -2177,18 +2261,20 @@ def resolve_model_complexity(level, *, grid_type: str = "cubed_sphere"):
                 f"models/configs — build them explicitly."
             )
         # Full-3D cube ocean uses the FV3 C-D grid (the only cube backend) with
-        # the FV3-faithful fv3sw barotropic — NOT the default a_grid barotropic
-        # (forbidden by the never-A-grid / FV3-faithfulness directive).  Import
-        # the SW core provider so its registry entry exists before construction.
-        import legoesm.atmosphere.dynamics.gcm.shallow_water_fv3_cdgrid  # noqa: F401
-        ocean_config = OceanConfig(barotropic_staggering="fv3sw")
+        # the barotropic on the FV3 duo core — NOT the default a_grid barotropic
+        # (forbidden by the never-A-grid / FV3-faithfulness directive).  The
+        # ocean grid must be the gnomonic_ed cube (OceanModel refuses others).
+        ocean_config = OceanConfig(barotropic_staggering="fv3_duo")
+        ocean_grid_kwargs = {"gnomonic": "ed"}
     else:
         ocean_config = rungs.ocean  # simple rung — grid-agnostic, factory resolves
+        ocean_grid_kwargs = {}
     return ModelComplexitySpec(
         atmosphere_model_type=atmosphere_model_type(rungs.atmosphere),
         ocean_config=ocean_config,
         land_config=rungs.land,
         ice_config=ice_complexity_config(rungs.ice),
+        ocean_grid_kwargs=ocean_grid_kwargs,
     )
 
 

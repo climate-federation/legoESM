@@ -27,28 +27,36 @@ from __future__ import annotations
 import jax
 import jax.numpy as jnp
 
-from legoesm import constants
-from legoesm.thermo import (
-    latent_heat_sublimation,
-    nemo_si3_saturation_over_ice,
-    saturation_mixing_ratio_ice,
-)
 from legoesm.core.bulk_flux import (
-    simple_bulk_fluxes,
     compute_most_fluxes,
+    nemo_si3_constant_fluxes,
+    simple_bulk_fluxes,
     surface_flux_widths,
     surface_reference_state,
-    nemo_si3_constant_fluxes,
     validate_bulk_scheme,
 )
 from legoesm.core.coupling_fields import AtmToSurface, TileResponse
 from legoesm.core.smooth import max_c1, min_c1
+from legoesm.core.surface_energy import surface_radiation_fluxes
 from legoesm.grids.cubed_sphere import CubedSphereGrid
 from legoesm.grids.horizontal_kinematics import strain_rates
 from legoesm.grids.latlon import LatLonCGridGeometry, LatLonGrid
 from legoesm.grids.voronoi import VoronoiMesh
-from legoesm.ice.dynamics import evp_solver, mevp_solver, free_drift_velocity
-from legoesm.ice.transport import advect_ice_tracers, fv_flux_divergence_latlon_cgrid
+from legoesm.ice.bitz_lipscomb import (
+    SI3ColumnArrays,
+    SI3SurfaceForcing,
+    si3_column_step_arrays,
+    si3_lane_column_step_arrays,
+)
+from legoesm.ice.brine import update_salinity_and_salt_flux
+from legoesm.ice.config import (
+    SeaIceConfig,
+    SI3SwitchConfig,
+    validate_si3_bulk_config,
+    validate_si3_lane_thermo_config,
+    validate_si3_thermo_config,
+)
+from legoesm.ice.dynamics import evp_solver, free_drift_velocity, mevp_solver
 from legoesm.ice.itd import (
     aggregate_state,
     linear_remap,
@@ -56,6 +64,10 @@ from legoesm.ice.itd import (
     si3_hfn_category_bounds,
     si3_ice_itd_rem,
 )
+from legoesm.ice.ponds import step_ponds
+from legoesm.ice.ridging import apply_ridging
+from legoesm.ice.shortwave import compute_ice_sw
+from legoesm.ice.si3_orca2_state import fortran_sum_categories
 from legoesm.ice.snow import (
     accumulate_snowfall,
     combined_conductance,
@@ -63,32 +75,22 @@ from legoesm.ice.snow import (
     consume_sublimation_from_snow_then_ice,
     snow_ice_flooding,
 )
-from legoesm.ice.brine import update_salinity_and_salt_flux
-from legoesm.ice.ridging import apply_ridging
-from legoesm.ice.shortwave import compute_ice_sw
-from legoesm.ice.ponds import step_ponds
-from legoesm.core.surface_energy import surface_radiation_fluxes
-from legoesm.ice.config import (
-    SI3SwitchConfig,
-    SeaIceConfig,
-    validate_si3_bulk_config,
-    validate_si3_lane_thermo_config,
-    validate_si3_thermo_config,
-)
 from legoesm.ice.state import (
-    SeaIceState,
     DynamicSeaIceState,
+    SeaIceState,
     SI3ColumnState,
     dynamic_to_slab,
     slab_to_dynamic,
 )
-from legoesm.ice.bitz_lipscomb import (
-    SI3ColumnArrays,
-    SI3SurfaceForcing,
-    si3_lane_column_step_arrays,
-    si3_column_step_arrays,
-)
+from legoesm.ice.transport import advect_ice_tracers, fv_flux_divergence_latlon_cgrid
 from legoesm.surface_albedo import ice_albedo as compute_ice_albedo
+from legoesm.thermo import (
+    latent_heat_sublimation,
+    nemo_si3_saturation_over_ice,
+    saturation_mixing_ratio_ice,
+)
+
+from legoesm import constants
 
 # Historical helper default: convergence only unless the caller supplies Cs.
 _NO_SHEAR_RIDGING = 0.0
@@ -3236,7 +3238,6 @@ def _thermo_v2(
                     "_thermo_v2(scheme='si3_lev', n_categories > 1) requires "
                     "category-summed at_i from ice_var_agg"
                 )
-            from legoesm.ice.si3_orca2_state import fortran_sum_categories
             at_i_in = (
                 at_i
                 if at_i is not None
@@ -3804,7 +3805,6 @@ def _step_dynamic_v2(
         n_cat = h.shape[-1]
         open_water_agg = jnp.clip(1.0 - jnp.sum(conc, axis=-1), 0.0, 1.0)
         if config.ponds.enabled and config.ponds.scheme == "si3_lev":
-            from legoesm.ice.si3_orca2_state import fortran_sum_categories
             at_i_agg = fortran_sum_categories(
                 jnp.asarray(conc, dtype=jnp.float64), axis=-1
             )

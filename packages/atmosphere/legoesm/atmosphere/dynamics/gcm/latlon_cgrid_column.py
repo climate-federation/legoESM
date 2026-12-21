@@ -28,6 +28,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from legoesm.core.field import Field
+from legoesm.core.tracers import needs_n_inact, option_tracers
 from legoesm.grids.column_mesh import ColumnMesh
 from legoesm.timestepping.integration import refuse_unthreaded_stateful_physics
 
@@ -86,7 +87,10 @@ class LatLonCGridColumnModel:
     """A :class:`CGridLatLonPrimitiveEquationModel` behind the column loop's
     step contract (``legoesm.grids.column_mesh.ColumnModel``)."""
 
-    def __init__(self, dyn: CGridLatLonPrimitiveEquationModel):
+    def __init__(self, dyn: CGridLatLonPrimitiveEquationModel, *, microphysics_config=None):
+        self._option_omega = microphysics_config is not None and needs_n_inact(microphysics_config)
+        self._option_units = ({} if microphysics_config is None else
+                              {t.name: t.units for t in option_tracers(microphysics_config)})
         self.dyn = dyn
         self.config = dyn.config
         self.grid = dyn.grid
@@ -120,7 +124,8 @@ class LatLonCGridColumnModel:
             return (None if x is None
                     else x.replace(data=self.columns_of(x.data), dims=()))
         tr = (None if hs.tracers is None
-              else {k: f(v) for k, v in hs.tracers.items()})
+              else {k: f(v).replace(units=self._option_units[k]) if k in self._option_units
+                    else f(v) for k, v in hs.tracers.items()})
         return LatLonColumnState(u=f(hs.u), T=f(hs.T), p_s=f(hs.p_s),
                                  phis=f(hs.phis), v=f(hs.v), tracers=tr,
                                  native=native)
@@ -224,7 +229,10 @@ class LatLonCGridColumnModel:
         """The dycore's operator-split step with ``physics_fn(columns, mesh,
         sigma_coord, phys_state=, forcing=)`` bridged onto its grid fields.
         Returns the new column state; stashes ``_phys_state`` /
-        ``_sfc_diag`` (slot-merged) like the MPAS and duo models."""
+        ``_sfc_diag`` (slot-merged) like the MPAS and duo models.
+
+        KNOWN DIFFERENCE: continuity-derived w, not resolved.
+        """
         from legoesm.core.state import MPAS_SFC_DIAG_EXTRA_KEYS
         refuse_unthreaded_stateful_physics(
             physics_fn, phys_state, where="LatLonCGridColumnModel.step()")
@@ -236,7 +244,7 @@ class LatLonCGridColumnModel:
                 box = {}
                 bridge = None
                 if physics_fn is not None:
-                    def bridge(hs, grid, sigma, ps_in=None):
+                    def bridge(hs, grid, sigma, ps_in=None, omega=None):
                         # The dycore wrote the dynamics tendencies on the
                         # grid; physics reads them in the column layout.
                         if getattr(ps_in, "dyn_tendency_T", None) is not None:
@@ -247,6 +255,10 @@ class LatLonCGridColumnModel:
 
                         physics_forcing = with_icon_turb_kinematics(
                             fo, ps_in, hs.u.data, hs.v.data, grid)
+                        if omega is not None:
+                            from legoesm.atmosphere.physics.turbulence.integration import HOST_OMEGA_FORCING_KEY
+                            physics_forcing = {**(physics_forcing or {}), HOST_OMEGA_FORCING_KEY:
+                                               self.columns_of(omega)}
                         pr = physics_fn(self._hs_to_columns(hs), self.mesh,
                                         self.sigma_coord, phys_state=ps_in,
                                         forcing=physics_forcing)
@@ -254,7 +266,8 @@ class LatLonCGridColumnModel:
                                      else (pr, ps_in))
                         box["tend"], box["out"] = tend, out
                         return self._tend_to_grid(tend), out
-                new, _ = self.dyn._step_cgrid_impl(nat, dt_, tm, bridge, ps)
+                new, _ = self.dyn._step_cgrid_impl(
+                    nat, dt_, tm, bridge, ps, include_host_omega=self._option_omega)
                 tend, ps_out = box.get("tend"), box.get("out", ps)
                 # the physics' per-process ledger rows (budget_ledger on)
                 led = (None if tend is None

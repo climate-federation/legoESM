@@ -43,7 +43,6 @@ from legoesm import constants
 from legoesm.core.smooth import sigmoid_switch, step_rel, validate_smoothing_width
 from legoesm.thermo import saturation_vapor_pressure
 from legoesm.atmosphere.physics._shared import compute_rho
-from legoesm.atmosphere.physics.clouds.icon_cloud_cover import koe_type_weights
 from legoesm.atmosphere.physics.convection.output import ConvectionOutput
 
 __all__ = ("tiedtke_convection", "tiedtke_wrf", "TiedtkeWRFOutput")
@@ -140,7 +139,7 @@ def tiedtke_convection(T, q_v, p_full, p_half, u, v, dt, *, geopotential,
     # FROZEN q_i and its surface snow as frozen precipitation: book both
     # fusion heats (#2850, RULE 0), so int(c_pd dT + L_v dq_v - L_f dq_i)
     # dp/g - L_f * snow closes.
-    dT_dt = (o.dT_dt + (constants.L_f / constants.c_pd) * o.dq_i_dt
+    dT_dt = (o.dT_dt + (constants.L_f / constants.c_pd) * o.dq_i_dt  # latent-ok: deferred #2973
              + o.dT_dt_snow_fusion)
     koe_convection = None
     if icon_koe:
@@ -1059,7 +1058,7 @@ def _wrf_column(pten, pqen, puen, pven, pverv, pap, paph, pgeo, pqvf, pqvbl,
     # the snow has fully melted or evaporated over a tiny production
     wsum = jnp.sum(wfz)
     hasw = (wsum > 0.0) & (psfl > 0.0)
-    dtdt_snow = jnp.where(hasw, (constants.L_f * rcpd) * gdp * wfz
+    dtdt_snow = jnp.where(hasw, (constants.L_f * rcpd) * gdp * wfz  # latent-ok: deferred #2973
                           * (psfl * rcp_floor(jnp.where(hasw, wsum, 1.0))), 0.0)
 
     # ---- 9. cududv (lines 2499-2602) ----
@@ -1106,6 +1105,8 @@ def _wrf_column(pten, pqen, puen, pven, pverv, pap, paph, pgeo, pqvf, pqvbl,
         out["pmfude_rate"] = jnp.pad(rate, (1, 0))
         out["plu"] = jnp.where(k1 & ldcum, a2["plu"], 0.)
         if koe_type_rel_width:
+            from legoesm.atmosphere.physics.clouds.icon_cloud_cover import koe_type_weights
+
             out["koe_class_weights"] = koe_type_weights(active, ktype, deep_weight, a2["koe_mid"])
     return out
 

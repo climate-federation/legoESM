@@ -32,6 +32,7 @@ import jax
 import jax.numpy as jnp
 from jax.sharding import NamedSharding, PartitionSpec as P
 
+from legoesm.core.environment import latlon_packed_exchange_setting
 from legoesm.parallel.geometry_consistency import (
     FLAG_ABSENT, assert_flags_agree, assert_schema_agrees, broadcast_checked,
     checked_replicated_put, checked_shard_put,
@@ -865,8 +866,7 @@ def _refuse_unsupported_spmd_config(model) -> None:
     if fold_active:
         raise NotImplementedError(
             "atm lat-band SPMD: tripole north-fold is a follow-up.")
-    import os
-    if (os.environ.get("LEGOESM_LATLON_PACKED_EXCHANGE", "") == "1"
+    if (latlon_packed_exchange_setting() == "1"
             and model.config.vertical_form != "legacy"):
         raise NotImplementedError(
             "atm lat-band SPMD: the packed exchange "

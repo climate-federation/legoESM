@@ -80,6 +80,7 @@ def main():
     print("  dx² fit = (600 s / (240753 m)²) * dx² (iter-29 anchor: C24).")
     print("  Ladder values from iter-13..26 30-day stability sweeps;")
     print("  N>96 REFUSES (iter-21 hard refusal — see auto_dt_rce docstring).")
+    print("  Lat-lon REFUSES: no independently measured ladder; pass explicit --dt.")
 
 
 if __name__ == "__main__":

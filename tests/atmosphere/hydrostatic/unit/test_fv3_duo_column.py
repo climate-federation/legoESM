@@ -487,6 +487,23 @@ def _run_driver(tmp_path, **over):
     return drv
 
 
+@pytest.mark.parametrize("scheme,variant", [
+    ("icon_graupel", "escomp"), ("icon_cloudice", "escomp"), ("kessler", "icon"),
+])
+def test_fv3_duo_column_icon_stage5(tmp_path, scheme, variant):
+    drv = _run_driver(tmp_path, microphysics=scheme, kessler_variant=variant,
+                   days=600.0 / 86400.0, dt=600.0)
+    assert np.isfinite(drv.state.T.data).all()
+    assert "n_inact" not in drv.state.tracers
+
+
+def test_fv3_duo_column_cloudice2mom_uses_native_omega(tmp_path):
+    drv = _run_driver(tmp_path, microphysics="icon_cloudice2mom", days=600.0 / 86400.0, dt=600.0)
+    assert drv.state.tracers["n_inact"].units == "1/kg"
+    assert np.all(np.isfinite(drv.state.tracers["n_inact"].data))
+
+
+
 def test_driver_column_lane_is_the_closed_lane_bitwise(tmp_path):
     """Rung 1 at the driver level: ``run()`` through the MPAS lane with the
     duo column model and no physics reproduces the closed duo lane's
@@ -536,6 +553,39 @@ def test_driver_column_lane_kessler_equals_the_closed_lane(tmp_path):
                       rtol=1e-12)
     for k in ("u", "v", "pt", "delp"):
         assert np.isfinite(np.asarray(col.state.native["state"][k])).all(), k
+
+
+def test_closed_fv3_icon_kessler_stage5(tmp_path, monkeypatch):
+    from legoesm.atmosphere.forcing.idealized import kessler_forcing
+
+    seen = []
+    apply = kessler_forcing.apply_kessler_step_sixface_jax
+
+    def capture(*args, **kwargs):
+        seen.append(kwargs["config"].variant)
+        return apply(*args, **kwargs)
+
+    monkeypatch.setattr(kessler_forcing, "apply_kessler_step_sixface_jax", capture)
+    drv = _run_driver(tmp_path, column=False, days=600.0 / 86400.0, dt=600.0,
+                      microphysics="kessler", kessler_variant="icon")
+    assert seen and set(seen) == {"icon"}
+    assert len(drv.state["q"]) == 3
+
+
+def test_closed_fv3_refuses_cloudice_without_ice_slots(tmp_path):
+    with pytest.raises(ValueError, match=r"microphysics='icon_cloudice'.*closed FV3-duo"):
+        _run_driver(tmp_path, column=False, microphysics="icon_cloudice")
+
+
+def test_closed_fv3_runs_cloudice2mom_with_option_tracers(tmp_path):
+    drv = _run_driver(tmp_path, column=False, microphysics="icon_cloudice2mom",
+                      days=600.0 / 86400.0, dt=600.0)
+    bundle = drv.state
+    assert len(bundle["q"]) == drv.tracer_registry.n_tracers
+    for field in jax.tree.leaves((bundle["state"], bundle["press"], bundle["q"])):
+        assert np.isfinite(field).all()
+    n_inact_slot = drv.tracer_registry.names.index("n_inact")
+    assert np.all(np.asarray(bundle["q"][n_inact_slot]) >= 0)
 
 
 def test_driver_column_lane_refusals(tmp_path):

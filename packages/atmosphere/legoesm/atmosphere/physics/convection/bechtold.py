@@ -2132,7 +2132,13 @@ def bechtold_convection(
     dT_dt_dyn: jax.Array | None = None,
     dq_dt_dyn: jax.Array | None = None,
     omega: jax.Array | None = None,
-    *, icon_koe=False, koe_config=None,
+    *,
+    latitude_deg: jax.Array | None = None,
+    mtnmask: jax.Array | None = None,
+    q_c: jax.Array | None = None,
+    q_i: jax.Array | None = None,
+    icon_koe=False,
+    koe_config=None,
 ) -> tuple[ConvectionOutput, jax.Array, jax.Array]:
     """Bechtold/IFS convection (smooth, differentiable).
 
@@ -2158,6 +2164,12 @@ def bechtold_convection(
         with module id ``0xBEC4``) when stochasticity is enabled.
     dt : float
         Time step [s].
+    latitude_deg, mtnmask : jax.Array, shape (ncol,)
+        Required by the ICON variant. Column latitude in degrees and the
+        precomputed ICON mountain mask.
+    q_c, q_i : jax.Array or None, shape (ncol, nlev)
+        Environmental cloud liquid and ice supplied to the ICON variant.
+        An absent phase contributes zero.
     config : BechtoldConfig
     col_index : jax.Array or None, shape (ncol,) int32
         GLOBAL column ids for the decomposition-invariant per-column
@@ -2189,19 +2201,27 @@ def bechtold_convection(
     conv_stoch_state_new : jax.Array, shape (ncol,)
         Updated AR1 noise state.
     """
-    # Faithful IFS chain (user decision 2026-09-17): CUMASTRN as OpenIFS
-    # 8f6f722 runs it, oracle-matched (tests/atmosphere/
-    # test_bechtold_ifs_oracle.py).  Static python bool, so the legacy path
-    # below is not traced when this is on (and vice versa).
+    if config.ifs_variant not in ("openifs", "icon"):
+        raise ValueError(f"Unknown Bechtold ifs_variant {config.ifs_variant!r}")
+    if config.ifs_variant == "icon" and not config.use_ifs_ascent:
+        raise ValueError("Bechtold ifs_variant='icon' requires use_ifs_ascent=True")
     if config.use_ifs_ascent:
-        from legoesm.atmosphere.physics.convection._ifs_faithful import (
-            ifs_faithful_convection,
-        )
+        if config.ifs_variant == "icon":
+            from ._icon_faithful import icon_faithful_convection as faithful_convection
+
+            # VOTE-PENDING: the ICON ascent adapter has no KOE plume contract.
+            if icon_koe:
+                raise ValueError("VOTE-PENDING: ICON Bechtold requires a KOE plume mapping")
+            variant_inputs = dict(latitude_deg=latitude_deg, mtnmask=mtnmask, q_c=q_c, q_i=q_i)
+        else:
+            from ._ifs_faithful import ifs_faithful_convection as faithful_convection
+
+            variant_inputs = dict(icon_koe=icon_koe, koe_config=koe_config)
         if shf_w_m2 is None or lhf_w_m2 is None:
             raise ValueError(
                 "use_ifs_ascent needs the surface heat fluxes shf_w_m2 and "
                 "lhf_w_m2 (the IFS trigger reads PAHFS/PQHFL).")
-        out, M_u_new = ifs_faithful_convection(
+        out, M_u_new = faithful_convection(
             T, q_v, p_full, p_half, u, v, dt, config,
             shf_w_m2=shf_w_m2, lhf_w_m2=lhf_w_m2, land_frac=land_frac,
             dT_dt_adv=dT_dt_dyn, dq_dt_adv=dq_dt_dyn,
@@ -2218,7 +2238,8 @@ def bechtold_convection(
                           else dT_dt_dyn + dT_dt_rad)),
             dq_dt_other=dq_dt_dyn,
             omega=omega,
-            out_ctor=ConvectionOutput, icon_koe=icon_koe, koe_config=koe_config,
+            out_ctor=ConvectionOutput,
+            **variant_inputs,
         )
         return out, M_u_new, conv_stoch_state
 
