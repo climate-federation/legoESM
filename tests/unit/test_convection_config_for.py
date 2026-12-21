@@ -70,7 +70,7 @@ def test_grid_dx_ignored_for_non_bechtold():
 def test_pipeline_fills_bechtold_dx_from_grid():
     """F27 (review 2026-10-10): the PhysicsPipeline lanes (lat-lon / cube) fill
     Bechtold's dx_m from the grid like the column lanes, not the 0 sentinel."""
-    import numpy as np
+    import jax.numpy as jnp
     from legoesm.driver.physics_pipeline import (
         build_physics_pipeline, mean_grid_spacing_m)
     from legoesm.grids.cubed_sphere import create_cubed_sphere
@@ -79,7 +79,7 @@ def test_pipeline_fills_bechtold_dx_from_grid():
     grid = create_cubed_sphere(8)
     sigma = create_sigma_coordinate(8)
     pipe = build_physics_pipeline(grid, sigma, _cfg(convection="bechtold"))
-    dx = float(np.sqrt(np.mean(np.asarray(grid.area))))
+    dx = float(jnp.sqrt(jnp.mean(grid.area)))
     assert dx > 1.0e5
     assert pipe.convection_config.dx_m == mean_grid_spacing_m(grid) == dx
     explicit = build_physics_pipeline(

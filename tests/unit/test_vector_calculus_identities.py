@@ -435,8 +435,10 @@ class TestAdjointConsistency:
             gradient_x, gradient_y, divergence, global_integral,
         )
         phi_data = jnp.cos(ll_grid.lat2d) * jnp.sin(ll_grid.lon2d)
-        u_data = jnp.sin(ll_grid.lat2d) * jnp.cos(ll_grid.lon2d)
-        v_data = jnp.cos(2.0 * ll_grid.lat2d)
+        # As on the cube, F = R grad(phi). Orthogonal fields give two
+        # vanishing integrals and a relative error dominated by roundoff.
+        u_data = jnp.cos(ll_grid.lon2d)
+        v_data = -jnp.sin(ll_grid.lat2d) * jnp.sin(ll_grid.lon2d)
 
         phi_f = Field(data=phi_data, name="phi", dims=("lat", "lon"), units="1")
         u_f = Field(data=u_data, name="u", dims=("lat", "lon"), units="1")
@@ -456,6 +458,7 @@ class TestAdjointConsistency:
             name="rhs", dims=("lat", "lon"), units="1",
         )
         rhs = float(global_integral(integrand_rhs, ll_grid))
+        assert lhs > 0 and rhs > 0
 
         scale = max(abs(lhs), abs(rhs), 1e-30)
         rel_err = abs(lhs - rhs) / scale
