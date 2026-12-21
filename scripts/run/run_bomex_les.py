@@ -780,7 +780,7 @@ def main():
     else:
         micro_cfg = MicrophysicsConfig(
             scheme=args.microphysics,
-            kessler=KesslerConfig(variant=args.kessler_variant),
+            kessler=KesslerConfig(variant=args.kessler_variant, saturation_sharpness=1e30),
             seifert_beheng=SeifertBehengConfig(variant=args.seifert_beheng_variant))
     dt0 = (select_dt(g.dx, max_wind_safe=args.max_wind, cfl_safe=args.cfl,
                      dt_cap=args.dt_max) if args.adaptive_dt
