@@ -1151,8 +1151,11 @@ alternative).  Paired with the continuity that defines $\dot m$, the column
 integral of $q\,\Delta p$ telescopes to the zero boundary fluxes, so the
 vertical transport neither creates nor destroys water; a constant field has
 zero tendency.  The earlier advective upwind operator lacked this property.
-The horizontal MPAS tracer operator is advective (centred,
-neither conservative nor positive) by default; a flux-form alternative on the
+The horizontal MPAS tracer operator is advective (centred) by default. With
+the continuity's mean-of-cells edge layer mass it conserves each layer's tracer
+mass exactly, but it is not positive, and its discrete $q\,\nabla\cdot\mathbf{u}$
+term makes it amplify grid-scale structure where $\nabla\cdot\mathbf{u}>0$; a
+flux-form alternative on the
 continuity's layer mass flux with upwind fluxes and \citet{Zalesak1979}
 flux-corrected limiting is selectable on the shared primitive-equation core.
 

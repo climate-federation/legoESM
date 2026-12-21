@@ -11,6 +11,7 @@
 # ENSO fork (Isma Di Carlo).  Not a production candidate.
 include: amip_production.yaml
 vertical_form: legacy
+mpas_tracer_horizontal_scheme: advective   # flux_fct is shared-PE (as83) only; the legacy baseline also needs --mpas-tracer-horizontal-scheme advective
 mpas_vert_advection_scheme: ppm
 tracer_vertical_scheme: null   # PPM transports tracers; the parent's van_leer would be inert (refused)
 mpas_vert_ppm_limiter_sharpness: 10000.0   # = DycoreConfig default; written so the arm records it

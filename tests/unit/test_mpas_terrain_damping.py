@@ -192,6 +192,47 @@ def test_fct_plateau_does_not_creep_at_the_default():
     assert float(q.min()) >= -1e-12          # measured -2.5e-17 (round-off)
 
 
+
+def _centred_layer_mass_residual(seed, one_sided=False):
+    """Per-level sum over cells of A (dp dq/dt + q d(dp)/dt), d(dp)/dt =
+    -div(u dp_edge), for the centred advective operator; and the scale it is
+    measured against (sum of A |dp dq/dt|)."""
+    from legoesm.atmosphere.dynamics.gcm.tracer_transport_mpas import tracer_horizontal_advection
+    q, u, dp, dpe = _fct_case(seed)
+    if one_sided:
+        dpe = dp[C1]
+    t = tracer_horizontal_advection(q, u, MESH)
+    ddp = -divergence_cell_3d(u * dpe, MESH)
+    a = MESH.areaCell[:, None, None]
+    res = jnp.sum(a * (dp[..., None] * t + q * ddp[..., None]), axis=0)
+    return float(jnp.max(jnp.abs(res))), float(jnp.sum(a * jnp.abs(dp[..., None] * t)))
+
+
+@pytest.mark.parametrize("seed", [0, 1, 2])
+def test_centred_advection_conserves_layer_mass_with_mean_edge_dp(seed):
+    """The centred operator conserves each layer's tracer mass exactly when
+    paired with the continuity's mean-of-cells dp_edge (per-edge cancellation
+    of the q_e dp jump, the q div(u) term and the continuity term)."""
+    res, scale = _centred_layer_mass_residual(seed)
+    assert res <= 1e-13 * scale
+    # non-vacuous: a one-sided edge layer mass breaks the cancellation
+    res1, scale1 = _centred_layer_mass_residual(seed, one_sided=True)
+    assert res1 > 1e-6 * scale1
+
+
+@pytest.mark.parametrize("seed", [0, 1])
+def test_centred_advection_grows_variance_where_wind_diverges(seed):
+    """sum A q dq/dt = 1/2 sum A q^2 div(u) for the centred operator: its only
+    source of area-weighted variance is the divergent wind (growth where
+    div u > 0), so it has no grid-scale damping of its own."""
+    from legoesm.atmosphere.dynamics.gcm.tracer_transport_mpas import tracer_horizontal_advection
+    q, u, _, _ = _fct_case(seed)
+    a = MESH.areaCell[:, None, None]
+    lhs = jnp.sum(a * q * tracer_horizontal_advection(q, u, MESH), axis=0)
+    rhs = 0.5 * jnp.sum(a * q ** 2 * divergence_cell_3d(u, MESH)[..., None], axis=0)
+    assert float(jnp.max(jnp.abs(rhs))) > 0.0
+    np.testing.assert_allclose(lhs, rhs, rtol=1e-10, atol=1e-12 * float(jnp.max(jnp.abs(rhs))))
+
 def test_fct_in_out_sums_bound_the_hard_sums_from_above():
     rng = np.random.default_rng(11)
     out = jnp.asarray(rng.standard_normal((6, 50)) * np.where(rng.random((6, 50)) < 0.5, 1.0, 1e-5))
@@ -454,13 +495,18 @@ def test_spmd_step_refuses_flux_fct():
 # ---------------------------------------------------------------- decks
 _AMIP = pathlib.Path(__file__).resolve().parents[2] / "config" / "amip"
 _DECKS = {
-    "amip_production_flux_fct.yaml": ("amip_production.yaml",
-                                      {"mpas_tracer_horizontal_scheme": "flux_fct"}),
+    "amip_production_centred_smoother.yaml": ("amip_production.yaml",
+                                              {"mpas_tracer_horizontal_scheme": "advective",
+                                               "mpas_qv_smooth_del4_m4s": "3.6421e14"}),  # YAML 1.1 reads this as a string
     "amip_production_kh_pressure.yaml": ("amip_production.yaml",
                                          {"mpas_kh_pressure_surfaces": True}),
     "amip_production_edge_damping.yaml": ("amip_production_saved_mesh.yaml",
                                           {"mpas_edge_scaled_damping": True}),
 }
+
+
+# production's del4 vapour smoother after the 2026-12 switch to flux_fct transport
+_PROD_QV_DEL4 = 0.0
 
 
 def _cfg(deck):
@@ -497,8 +543,10 @@ def test_deck_reaches_the_dycore_and_validates(name):
     m = create_atmosphere_dycore(cfg, MESH, SIGMA).config
     assert m.vertical_form == "as83"
     if "mpas_tracer_horizontal_scheme" in rows:
-        assert m.tracer_horizontal_scheme == "flux_fct"
-        assert (m.fct_smoothing_width, m.fct_upwind_width_ms) == (1.0e-4, 1.0e-3)
+        assert m.tracer_horizontal_scheme == rows["mpas_tracer_horizontal_scheme"] == "advective"
+        assert base.dycore.mpas_tracer_horizontal_scheme == "flux_fct"
+        assert (cfg.mpas_qv_smooth_del4_m4s, base.mpas_qv_smooth_del4_m4s) == (
+            3.6421e14, _PROD_QV_DEL4)
     elif "mpas_kh_pressure_surfaces" in rows:
         assert m.K_h_pressure_surfaces and m.K_h > 0.0
     else:

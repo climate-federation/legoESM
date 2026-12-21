@@ -533,9 +533,16 @@ land_soil_init: aridity
 # dry floor (re-land of #2497/#2526; supersedes the _v2 lift-only file).
 land_ic: data/lmip_soil_ic/soil_ic_mpas6_era5T_19790101_v3.npz
 
-# ---- moisture smoothing / clamps (unchanged) -----------------------------------
+# ---- moisture transport, smoothing, clamps --------------------------------------
+# Horizontal vapour transport: flux form with Zalesak limiting (user 2026-12-21).
+# The centred advective operator amplifies grid-scale structure where the wind
+# diverges, and the del4 smoother that held it down (3.6421e14 m^4/s) moved
+# ~20 mm/day of water per steep cell and put +20-30 mm/day of rain into single
+# cells (Andes in January, Ethiopia in July).  The old pair is kept as
+# amip_production_centred_smoother.yaml.
+mpas_tracer_horizontal_scheme: flux_fct
 mpas_qv_smooth_del2_m2s: 0.0
-mpas_qv_smooth_del4_m4s: 3.6421e14
+mpas_qv_smooth_del4_m4s: 0.0   # PROVISIONAL: 0 or 2.2763125e13 (1/16) per the ensemble rain gate
 mpas_conservative_tracer_clamp: true
 positivity_condensate_from_vapour: true  # pay net-negative column condensate from the column's vapour (ENSO-fork port, 2026-11-20)
 

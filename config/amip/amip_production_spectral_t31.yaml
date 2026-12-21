@@ -69,6 +69,7 @@ mpas_vert_advection_scheme: upwind
 mpas_div_damp4_scale: 0.0
 mpas_qv_smooth_del2_m2s: 0.0
 mpas_qv_smooth_del4_m4s: 0.0        # refused non-zero on the column lane (edge operator)
+mpas_tracer_horizontal_scheme: advective    # MPAS shared-PE option; refused on this lane
 # ---- land IC -------------------------------------------------------------------
 # Built by scripts/data/regrid_land_ic.py --target-grid gaussian
 # --target-resolution 31 --target-clm-surfdata <the run's CLM surfdata> (soil

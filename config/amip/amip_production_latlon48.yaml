@@ -68,6 +68,7 @@ tracer_van_leer_flux_width: 1.0e-6  # VOTED W4: mass flux [Pa/s]
 mpas_vert_advection_scheme: upwind
 mpas_qv_smooth_del2_m2s: 0.0
 mpas_qv_smooth_del4_m4s: 0.0        # refused non-zero on the column lane (edge operator)
+mpas_tracer_horizontal_scheme: advective    # MPAS shared-PE option; refused on this lane
 latlon_qv_smooth_del4_m4s: 0.0      # this lane's own q_v del-4 smoother: OFF, as in P3 (user 2026-10-26)
 # ---- land IC -------------------------------------------------------------------
 # Built by scripts/data/regrid_land_ic.py --target-grid latlon

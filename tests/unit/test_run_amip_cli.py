@@ -5740,6 +5740,7 @@ _DUO_DECK_OWN_ROWS = frozenset({
     "dycore.mpas_sponge_del2_top_layers", "dycore.mpas_sponge_del2_top_factor",
     "dycore.mpas_div_damp4_scale", "dycore.mpas_vert_advection_scheme",
     "mpas_qv_smooth_del4_m4s",
+    "dycore.mpas_tracer_horizontal_scheme",
     # step COUNTS at this dt; the cadence in seconds is asserted equal below
     "physics_update_steps", "rad_update_steps",
     # the same land IC recipe on this grid's own columns (a per-grid file)
