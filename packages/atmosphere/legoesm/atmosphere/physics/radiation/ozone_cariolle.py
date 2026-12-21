@@ -102,6 +102,7 @@ __param_spec__ = {
 N_CARIOLLE_COEF = 8
 ICON_PSC_TEMPERATURE_K = 195.0  # mo_lcariolle.f90:476
 ICON_DAYLIGHT_COSINE = 1.0e-3   # mo_interface_aes_car.f90:114
+_ICON_POLE_LATITUDE_DEG = 90.0  # mo_lcariolle.f90:73-78
 _M2_PER_CM2 = 1.0e-4
 _KG_PER_G = 1.0e-3
 
@@ -250,6 +251,20 @@ def icon_cariolle_coefficients(ifs_coef):
     return np.stack((k2 * amd / amo3, k3, k1 * amd / amo3, k5 * amd / amo3,
                      k4, k7 * (amd / amo3) / column_scale, k6 * column_scale,
                      np.zeros_like(k1)), axis=-1)
+
+
+def lcariolle_init_geometry(rlat_deg):
+    """Pad the host latitude table with poles (mo_lcariolle.f90:71-81).
+
+    Return the float64 geometry and interior spacing in radians, and the
+    south-to-north flag.
+    """
+    rlat_deg = np.asarray(rlat_deg, dtype=np.float64)
+    l_lat_sn = bool(rlat_deg[0] < 0.0)
+    first_pole = -_ICON_POLE_LATITUDE_DEG if l_lat_sn else _ICON_POLE_LATITUDE_DEG
+    geometry = np.concatenate(([first_pole], rlat_deg, [-first_pole]))
+    geometry *= math.acos(-1.0) / 180.0
+    return geometry, np.abs(geometry[1] - geometry[2]), l_lat_sn
 
 
 def read_fill_array(a):

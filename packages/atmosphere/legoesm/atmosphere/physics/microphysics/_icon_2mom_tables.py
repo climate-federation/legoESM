@@ -354,6 +354,11 @@ def _nint(v) -> int:
     return r if f >= 0 else -r
 
 
+# Shared by the ICON wet-growth setup port.
+fortran_real = _f32
+fortran_nint = _nint
+
+
 def incgfct_lower_lookupcreate(a: float, nl: int = NLOOKUP, nlhr: int = NLOOKUPHR_DUMMY) -> dict:
     """One gamlookuptable: a, dx, dxhr, odx, odxhr, x(nl), xhr(nlhr), igf(nl), igfhr(nlhr)."""
     c1, c2, c3, c4 = _IGF_C
@@ -472,6 +477,11 @@ def dmin_wetgrowth_table(path: Path = DMIN_NC, ndt: int = _DMIN_NDT) -> dict:
     x3 = x3 * _DMIN_G
     x4 = x4 * _DMIN_G
     dmin = dmin * _DMIN_MM
+    return resample_dmin_wetgrowth(x1, tvec, x3, x4, dmin, ndt)
+
+
+def resample_dmin_wetgrowth(x1, tvec, x3, x4, dmin, ndt: int = _DMIN_NDT) -> dict:
+    """Apply ICON's equidistant-temperature resampling to an SI wet-growth table."""
     min_t, max_t, nt = float(tvec[0]), float(tvec[-1]), tvec.size
     dx1 = float(x1[1] - x1[0])
     dx2 = (max_t - min_t) / (ndt - 1.0)

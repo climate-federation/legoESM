@@ -282,3 +282,14 @@ surface response from the current boundary state. [`config.py:4841`](../../../pa
 `050c8a21bd` because the CLI offers `ifs_vdf` and the test's
 `_TURBULENCE_SCHEMES` list lacks it. This branch leaves that pre-existing main
 issue open. On 2026-12-20, this branch added `icon_vdiff` to the list.
+
+## Remaining routines (stream small-rem, 2026-12-21)
+
+Each of the 15 unported `nwp_vdiff` routines has a voted not-applicable record. Votes: Claude, GLM (glm-5.4) and codex, all `a`, in `/burg-archive/glab/users/pg2328/_codex_icon_review/small-rem/vote1.txt` (codex job 11902664).
+
+| vote | routines | decision |
+|---|---|---|
+| Q6 | `vdiff_init`, `vdiff_cleanup` (mo_turb_vdiff.f90:109,136), `init_vdiff_solver`, `cleanup_vdiff_solver` (:1216,:1302), `lookup_error_` (mo_turb_vdiff_diag.f90:1322) | N/A framework. Process-global initialization and reference counting, solver index-table allocation (the port uses static indices, rule P7), and lookup-failure abort reporting. No numerics. |
+| Q7 | `sfc_exchange_coeff` (mo_turb_vdiff_diag.f90:580), `stability_function_mom`/`_heat`, `businger_mom`/`_heat` (mo_turb_vdiff_sma.f90:1795–1890) | N/A, user decision: surface exchange coefficients, bottom values and roughness come from the repo surface code (round-1 V2). |
+| Q8 | `atm_exchange_coeff3d` (:77), `diffuse_hori_velocity` (:1097), `diffuse_vert_velocity` (:1306), `diffuse_scalar` (:1639) | N/A. These are reached only when `turb = VDIFF_TURB_3DSMAGORINSKY` (mo_turb_vdiff.f90:542, :2400). User decision: TTE is the only selectable mode and Smagorinsky is not selectable. Supersedes round-1 V8 ("defer until PR #2964"). Porting them would need a new user mode, which is a user question. |
+| Q9 | `vdftofdc` (mo_vdftofdc.f90:24) | N/A. No caller in ICON 2026.10 (round-1 V1). IFS twin `turbulence/ifs_vdf.ifs_tofd_coefficient` differs (alpha 27 fixed, `RVDIFTS*PTMST`). |
