@@ -846,6 +846,14 @@ def main():
             created = jnp.sum(jnp.clip(-tr[..., :6], 0.0, None)
                               * rho_c[None, None, :, None] * g.dz)
             return jnp.concatenate([q, numbers], axis=-1), th, created
+        # DIAGNOSTIC MUTANT (not a fix): fill negative condensate from the same
+        # cell's vapour with the latent heat in that cell, so the column path
+        # of conserving_positive only sees cells whose vapour cannot cover it.
+        neg = jnp.minimum(tr[..., 1:6], 0.0)
+        latent = jnp.asarray([constants.L_v, constants.L_v, constants.L_s,  # latent-ok: same table as conserving_positive
+                              constants.L_s, constants.L_s], tr.dtype)  # latent-ok
+        tr = tr.at[..., 1:6].add(-neg).at[..., 0].add(neg.sum(-1))
+        th = th - (neg * latent).sum(-1) / (constants.c_pd * exner_c[None, None, :])
         return conserving_positive(tr, th, rho_c, exner_c, g.dz)
 
     emit = args.emit_suite_artifact is not None

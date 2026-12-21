@@ -7,11 +7,12 @@
 set -euo pipefail
 
 # Submit from the pinned worktree.
-if [[ $# != 6 ]]; then
-    echo "Usage: sbatch scripts/cluster/les_regen/regen.sbatch CASE K HOURS FRAMES OUT PIN" >&2
+if (( $# < 6 )); then
+    echo "Usage: sbatch scripts/cluster/les_regen/regen.sbatch CASE K HOURS FRAMES OUT PIN [EXTRA DRIVER ARGS...]" >&2
     exit 1
 fi
 case_key=$1 k=$2 hours=$3 frames=$4 out=$5 pin=$6
+extra=("${@:7}")
 worktree=$(git rev-parse --show-toplevel)
 cd "$worktree"
 check_worktree() {
@@ -45,6 +46,7 @@ case "$case_key" in
         ;;
     *) echo "CASE must be bomex or astex" >&2; exit 1 ;;
 esac
+args+=("${extra[@]}")
 
 export PYTHONPATH="$worktree/src$(printf ':%s' "$worktree"/packages/*)${PYTHONPATH:+:$PYTHONPATH}"
 export JAX_PLATFORMS=cuda
