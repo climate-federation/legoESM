@@ -34,6 +34,7 @@ def test_x64_matrix_builds_float64_grids(monkeypatch, restore_policy):
     from legoesm.core.precision import PrecisionPolicy, set_policy
     from legoesm.grids.latlon import create_latlon_grid
     from legoesm.grids.voronoi import create_voronoi_mesh
+    monkeypatch.setenv("JAX_ENABLE_X64", "1")   # the script reads it at import
     m = _load("_atm_matrix_fp64")
     assert jax.config.jax_enable_x64
     set_policy(PrecisionPolicy.fp32())       # the library default
