@@ -16,7 +16,9 @@ import pathlib
 import re
 import shutil
 import stat
+import time
 import uuid
+from contextlib import nullcontext
 from urllib.parse import urlsplit
 
 import numpy as np
@@ -25,6 +27,7 @@ import requests
 import xarray as xr
 import zarr
 
+import _common
 from _common import RETRIES, FetchError, fetch, file_entry, get_json, git_sha, utcnow, write_atomic
 
 CMR_GRANULES = "https://cmr.earthdata.nasa.gov/search/granules.json"
@@ -177,11 +180,30 @@ def by_day(granules) -> dict[str, dict]:
 
 
 def fetch_granule(url, dest, session, validate=None, **kw):
-    """_common.fetch with an Earthdata session; any error becomes a FetchError redacted of query strings."""
+    """Download with fresh sessions on HTTP 400/401/403 and redact query strings from errors.
+
+    Retry sessions are local to this granule. The caller retains ownership of the initial session.
+    """
     try:
-        return fetch(url, dest, session=session, validate=validate, **kw)
+        return _fetch_granule(url, dest, session, validate, **kw)
     except Exception as e:
         raise FetchError(redact(f"{type(e).__name__}: {e}")) from None
+
+
+def _fetch_granule(url, dest, initial_session, validate, **kw):
+    sleep = kw.get("sleep") or time.sleep
+    for attempt in range(1, RETRIES + 1):
+        with nullcontext(initial_session) if attempt == 1 else session() as current_session:
+            try:
+                return fetch(url, dest, session=current_session, validate=validate, **kw)
+            except FetchError as e:
+                # _common.fetch reports an immediate HTTP failure as "<url>: HTTP <status>".
+                status = str(e).removeprefix(f"{url}: HTTP ")
+                if status not in {"400", "401", "403"}:
+                    raise
+                if attempt == RETRIES:
+                    raise FetchError(f"{e} after {attempt} attempts") from None
+        sleep(_common._backoff(attempt - 1))
 
 
 # ----------------------------------------------------------------------------- (time, cell) stores

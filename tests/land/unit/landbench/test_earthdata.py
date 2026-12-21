@@ -179,6 +179,46 @@ def test_signed_redirect_url_redacted_from_errors(ed, tmp_path):
     assert ei.value.__cause__ is None and ei.value.__suppress_context__
 
 
+@pytest.mark.parametrize("statuses, error, delays", [
+    ((400, 400, 200), None, [1, 2]),
+    ((401, 200), None, [1]),
+    ((404,), "HTTP 404", []),
+    ((403,) * 5, "HTTP 403 after 5 attempts", [1, 2, 4, 8]),
+])
+def test_granule_auth_retry_uses_fresh_sessions(ed, tmp_path, monkeypatch, statuses, error, delays):
+    url = "https://h/g.hdf?code=SECRET"
+    dest = tmp_path / "g.hdf"
+    http_statuses = iter(statuses)
+    used, created, closed, slept = [], [], [], []
+
+    def fresh_session():
+        s = requests.Session()
+
+        def get(*args, **kwargs):
+            used.append(s)
+            return _Resp(b"granule", "application/octet-stream", next(http_statuses))
+
+        monkeypatch.setattr(s, "get", get)
+        monkeypatch.setattr(s, "close", lambda: closed.append(s))
+        created.append(s)
+        return s
+
+    initial = fresh_session()
+    monkeypatch.setattr(ed, "session", fresh_session)
+    if error is None:
+        assert ed.fetch_granule(url, dest, session=initial, sleep=slept.append) == dest
+        assert dest.read_bytes() == b"granule"
+    else:
+        with pytest.raises(ed.FetchError, match=error) as exc:
+            ed.fetch_granule(url, dest, session=initial, sleep=slept.append)
+        assert "SECRET" not in str(exc.value) and "?<redacted>" in str(exc.value)
+
+    assert used == created and used[0] is initial
+    assert len(set(used)) == len(statuses)
+    assert closed == created[1:]
+    assert slept == delays
+
+
 def _home_netrc(tmp_path, monkeypatch, mode=0o600, pw="pw-SECRET"):
     home = tmp_path / "home"
     home.mkdir(exist_ok=True)
