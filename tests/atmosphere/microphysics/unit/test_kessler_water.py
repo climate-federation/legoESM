@@ -110,6 +110,10 @@ def test_check_grads_through_the_saturation_band(target, cloud_fraction):
     assert bool(jnp.isfinite(derivative)) and derivative != 0.0
     assert abs(derivative - hard_derivative) > 1e-8 * abs(hard_derivative)
     check_grads(cell_after, inputs, order=2, modes=("fwd", "rev"))
+    if cloud_fraction > 0.0:
+        # KNOWN DIFFERENCE: this supersaturated thin cloud loses cloud under the
+        # taper while the reference condenses.
+        assert cell_after(u, u)[2] < cloud_fraction < cell_after(u, u, k=1e30)[2]
 
 
 def test_clear_air_below_saturation_never_condenses():

@@ -116,14 +116,6 @@ def band_cells(targets, cloud_fraction):
     return temperature, qv, qc, width
 
 
-def band_cloud_after(u, temperature, qv, qc, width):
-    """Cloud after the step as a function of a scaled vapour perturbation."""
-    from legoesm.atmosphere.physics.microphysics.config import KesslerConfig
-
-    k = KesslerConfig().saturation_sharpness
-    return step(temperature, qv + u * 1e-3 * width, qc, k, CELL_DT)[2][0]
-
-
 def default_gaps():
     """Absolute gaps by fixture column and by single-cell band target."""
     from legoesm.atmosphere.physics.microphysics.config import KesslerConfig

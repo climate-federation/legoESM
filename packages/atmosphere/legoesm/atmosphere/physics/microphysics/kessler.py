@@ -53,6 +53,10 @@ Set ``saturation_sharpness=math.inf`` to recover the reference switch
 never condenses. Cloud after adjustment lies in ``[0, q_v + q_c]``.
 Inside ``0 < x < 1/k`` the taper condenses less than the reference (by up to
 about ``0.273 * q_vs / k``), so thin cloud can retain residual supersaturation.
+A supersaturated cell holding less than ``q_vs / k`` of cloud can even lose
+cloud where the reference condenses (up to about ``0.273 * q_vs / k``); for
+example, ``q_c = 0.5 q_vs/k`` and ``x = 0.6/k`` evaporate ``0.09 q_vs/k`` where
+the reference condenses ``0.1 q_vs/k``.
 The old softplus condensed ``ln(2) * q_vs / k`` at saturation and a positive,
 exponentially decreasing amount in subsaturated clear air
 (``scripts/validate/oracle/kessler/clear_air_probe.py``).
@@ -385,6 +389,8 @@ def kessler_step_states(T, q_v, q_c0, q_r0, p_full, rho, dz, dt,
     sharpness = config.saturation_sharpness
     if isinstance(sharpness, jax.core.Tracer):
         raise ValueError("KesslerConfig.saturation_sharpness must be a static Python number.")
+    if not sharpness > 0:   # also rejects NaN; math.inf is the reference switch
+        raise ValueError(f"KesslerConfig.saturation_sharpness must be > 0, got {sharpness!r}.")
     if config.saturation_form != "c2_taper":
         raise ValueError(f"Unknown Kessler saturation formula {config.saturation_form!r}. "
                          "KesslerConfig.saturation_form must be 'c2_taper'.")

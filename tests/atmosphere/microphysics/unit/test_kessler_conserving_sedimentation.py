@@ -9,6 +9,7 @@ below (measured on main before the change, oracle form, hard saturation limit).
 """
 from __future__ import annotations
 
+import math
 from pathlib import Path
 
 import jax
@@ -91,6 +92,12 @@ def test_traced_saturation_sharpness_raises():
     with pytest.raises(ValueError, match="saturation_sharpness"):
         jax.jit(lambda sharpness: kessler_step_states(
             *args, 300.0, KesslerConfig(saturation_sharpness=sharpness)))(100.0)
+
+
+@pytest.mark.parametrize("sharpness", [0.0, -100.0, -math.inf, math.nan])
+def test_nonpositive_saturation_sharpness_raises(sharpness):
+    with pytest.raises(ValueError, match="saturation_sharpness"):
+        _excess(300.0, saturation_sharpness=sharpness)
 
 
 def test_unknown_saturation_form_raises():

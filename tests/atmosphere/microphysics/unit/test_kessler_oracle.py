@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import math
 import runpy
 from pathlib import Path
 
@@ -74,11 +75,12 @@ def test_fixture_provenance_and_inputs_reproduce():
         np.testing.assert_array_equal(a, fx[k])
 
 
+@pytest.mark.parametrize("sharpness", [1.0e30, math.inf])
 @pytest.mark.parametrize("dt", [1200.0, 300.0])
-def test_step_matches_oracle_at_hard_limit(dt):
+def test_step_matches_oracle_at_hard_limit(dt, sharpness):
     from legoesm.atmosphere.physics.microphysics.config import KesslerConfig
     fx = _fx()
-    ours = _ours(fx, dt, KesslerConfig(**HARD_LIMIT))
+    ours = _ours(fx, dt, KesslerConfig(**{**HARD_LIMIT, "saturation_sharpness": sharpness}))
     ora = _oracle(fx, dt)
     worst = {k: float(_rel(ours[k], ora[k]).max()) for k in ora}
     print(f"dt={dt:g} hard-limit max rel err", worst)
