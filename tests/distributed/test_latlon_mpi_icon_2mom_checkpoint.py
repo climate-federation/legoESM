@@ -69,14 +69,31 @@ def test_latlon_mpi_checkpoint_round_trips_icon_2mom_tracers(icon_2mom_config):
             return driver
 
         source = setup_driver(config, "source")
+        layout = source._layout
+        local_rows = np.arange(layout.lat_start, layout.lat_end)[:, None, None]
         expected = {}
         for index, name in enumerate(names, start=1):
-            # Distinct values expose rank swaps, tracer swaps and zero fills.
-            source.tracers[name] = jnp.full_like(
-                source.tracers[name], 1e-6 * (rank * len(names) + index))
+            # Encode the tracer and global row so shifts within a band are visible.
+            tracer = source.tracers[name]
+            values = 1e-6 * (index * 1000 + local_rows)
+            source.tracers[name] = jnp.broadcast_to(
+                jnp.asarray(values, dtype=tracer.dtype), tracer.shape)
             expected[name] = np.asarray(source.tracers[name]).copy()
         source.save_checkpoint(step=1, day=day)
         path = root / "source" / "checkpoint_day_0000.npz"
+
+        def check_global_tracers():
+            global_rows = np.arange(layout.n_lat_global)[:, None, None]
+            with np.load(path) as checkpoint:
+                for index, name in enumerate(names, start=1):
+                    local = expected[name]
+                    values = (1e-6 * (index * 1000 + global_rows)).astype(local.dtype)
+                    global_field = np.broadcast_to(
+                        values, (layout.n_lat_global, *local.shape[1:]))
+                    np.testing.assert_array_equal(
+                        checkpoint[f"carry_dmtr_{name}"], global_field, err_msg=name)
+
+        collective_root_gate(check_global_tracers, "check global ICON option tracers")
 
         restored = setup_driver(config, "restored")
         step_day = restored.load_checkpoint(path)
