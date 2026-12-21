@@ -272,7 +272,7 @@ def _parse_windows(spec: str):
 def load_window_pairs(grid, sigma, windows, *, rollout_hours, forcing_ctx,
                       era5_zarr=None, microphysics="none", turbulence="none",
                       convection="none", multi_step_hours=(), grid_kind="latlon",
-                      ice_skin_prognostic=False):
+                      ice_skin_prognostic=False, microphysics_config=None):
     """Build (initial_carries, target_carries, forcings) on the model grid.
 
     Mirrors ``neural_gcm_spectral.load_training_data`` window->time-index
@@ -330,6 +330,7 @@ def load_window_pairs(grid, sigma, windows, *, rollout_hours, forcing_ctx,
             microphysics=microphysics_, turbulence=turbulence_,
             convection=convection_,
             ice_skin_prognostic=ice_skin_prognostic,
+            microphysics_config=microphysics_config,
         )
 
     era5_cfg = TrainingERA5Config(dt_hours=6, load_radiation_fluxes=True)
@@ -593,6 +594,12 @@ def train_variant(variant, model, grid, sigma, physics_pipeline, config,
             **trained.to_segment_kwargs(),
         )
     elif variant == "column_nn":
+        from legoesm.core.tracers import option_tracers
+        if option_tracers(config):
+            ics = [carry._replace(option_moisture=None) for carry in ics]
+            eval_data = (
+                [carry._replace(option_moisture=None) for carry in eval_data[0]],
+                *eval_data[1:])
         from legoesm.atmosphere.physics.neural_physics import (
             NeuralPhysics, make_neural_step_unified,
         )
@@ -920,6 +927,7 @@ def main(argv=None):
         microphysics=args.microphysics, turbulence=args.turbulence,
         convection=args.convection,
         ice_skin_prognostic=config.ice_skin_prognostic,
+        microphysics_config=config,
         multi_step_hours=tuple(args.multi_step_hours),
     )
     logger.info("Loading eval data ...")
@@ -931,6 +939,7 @@ def main(argv=None):
         microphysics=args.microphysics, turbulence=args.turbulence,
         convection=args.convection,
         ice_skin_prognostic=config.ice_skin_prognostic,
+        microphysics_config=config,
     )
 
     scorecard = {}

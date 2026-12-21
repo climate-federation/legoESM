@@ -34,7 +34,6 @@ from legoesm.core.conservation import (
     conservative_positive_clip,
 )
 from legoesm.core.tracers import (
-    N_INACT_TRACER,
     TracerRegistry,
     checkpoint_option_tracers,
     init_tracers,
@@ -2961,6 +2960,26 @@ class ModelDriver:
     #     and per-step physics paths) -------------------------------------
     _DOUBLE_MOMENT_TRACERS = ("q_i", "q_s", "q_g", "N_c", "N_r", "N_i")
 
+    def _checkpoint_missing_option_tracers(self, saved_names):
+        """Enforce V132 before restoring a named checkpoint inventory."""
+        expected = {t.name for t in option_tracers(self.config)}
+        absent = set(checkpoint_option_tracers(saved_names)).difference(expected)
+        if absent:
+            raise ValueError(f"Checkpoint carries option tracers {sorted(absent)} absent from the configured run.")
+        return expected.difference(saved_names)
+
+    def _option_moisture(self):
+        """The selected microphysics' extra named tracers, or None."""
+        options = option_tracers(self.config)
+        return {t.name: self.tracers[t.name] for t in options} if options else None
+
+    def _segment_tracer_inputs(self):
+        inputs = self._double_moment_step_inputs()
+        options = self._option_moisture()
+        if options is not None:
+            inputs["option_moisture"] = options
+        return inputs
+
     def _double_moment_step_inputs(self) -> dict:
         """Current ice/snow/graupel + droplet/rain/ice-number columns to feed
         ``step_unified`` so coupled radiation gets number-aware r_eff and a
@@ -2982,9 +3001,19 @@ class ModelDriver:
         moist = {"q_v": self.q_v, "q_c": self.q_c, "q_r": self.q_r}
         if isinstance(self.tracers, dict):
             moist.update({k: self.tracers.get(k) for k in ("q_i", "q_s", "q_g")})
+            if "q_h" in self.tracers:
+                moist["q_h"] = self.tracers["q_h"]
         return segment_dry_mass(self.state.p_s.data, moist, self.grid,
                                 dsigma, owned_mask=owned_mask,
                                 water_names=self._water_mass_names())
+
+    def _attach_option_moisture(self):
+        if option_tracers(self.config):
+            from legoesm.core.field import Field
+            self.state = self.state._replace(tracers={
+                t.name: Field(self.tracers[t.name], name=t.name, units=t.units,
+                              dims=self.state.T.dims)
+                for t in self.tracer_registry.tracers})
 
     def _per_step_moist(self):
         """``{name: array | None}`` of the per-step lane's moisture fields in
@@ -2995,7 +3024,7 @@ class ModelDriver:
         dm = (isinstance(self.tracers, dict)
               and self.tracer_registry.has("q_i"))
         return {k: (self.tracers.get(k) if (dm or k in ("q_v", "q_c", "q_r"))
-                    else None) for k in MOIST_FIELDS}
+                    else None) for k in MOIST_FIELDS} | (self._option_moisture() or {})
 
     def _set_per_step_moist(self, moist, p_s):
         """Write ``moist`` (``None`` entries untouched) and ``p_s`` back to
@@ -3005,6 +3034,7 @@ class ModelDriver:
                 self.tracers[k] = v
         self.state = self.state._replace(
             p_s=self.state.p_s.replace(data=p_s))
+        self._attach_option_moisture()
 
     def _water_mass_names(self):
         """q_v + the run's microphysics condensate-MASS species."""
@@ -3189,6 +3219,9 @@ class ModelDriver:
         dm = self._double_moment_step_inputs()
         for k, v in dm.items():
             base[f"dmtr_{k}"] = v
+        if dm:
+            for k, v in (self._option_moisture() or {}).items():
+                base[f"dmtr_{k}"] = v
         if any(k in ("N_c", "N_r") for k in dm):
             # Same per-mass droplet-number stamp as the MPAS/spectral writers.
             base["dmtr_number_convention"] = np.asarray("per_mass")
@@ -3228,11 +3261,13 @@ class ModelDriver:
         the tracer dict, so a double-moment restart resumes the evolved ice /
         snow / graupel / number state rather than setup zeros."""
         _tracers = getattr(self, "tracers", None)
-        if not (isinstance(self._carry_aux, dict)
-                and isinstance(_tracers, dict)):
+        if not isinstance(_tracers, dict):
             return
-        _stamp = self._carry_aux.pop("dmtr_number_convention", None)
-        _keys = [k for k in self._carry_aux if k.startswith("dmtr_")]
+        aux = self._carry_aux if isinstance(self._carry_aux, dict) else {}
+        options = self._option_moisture() or {}
+        _keys = [k for k in aux if k.startswith("dmtr_") and k != "dmtr_number_convention"]
+        self._checkpoint_missing_option_tracers({k.removeprefix("dmtr_") for k in _keys})
+        _stamp = aux.pop("dmtr_number_convention", None)
         if any(k in ("dmtr_N_c", "dmtr_N_r") for k in _keys):
             _stamp = None if _stamp is None else str(np.asarray(_stamp).item())
             if _stamp != "per_mass":
@@ -3244,8 +3279,10 @@ class ModelDriver:
                     "divide the stored N_c/N_r by air density and add the "
                     "stamp."
                 )
+        for name, value in options.items():
+            _tracers[name] = jnp.zeros_like(value)
         for key in _keys:
-            _tracers[key[len("dmtr_"):]] = self._carry_aux.pop(key)
+            _tracers[key.removeprefix("dmtr_")] = aux.pop(key)
 
     @staticmethod
     def _carry_has_unscatterable_land_ml(carry_aux) -> bool:
@@ -9379,12 +9416,12 @@ class ModelDriver:
                         "checkpoint format or run single-process for "
                         "slab-land lat-lon MPI runs."
                     )
-                # Same banded-carry_aux limitation for double-moment tracers:
-                # q_i/q_s/q_g/N_c/N_r/N_i ride carry_aux as rank-local bands and
-                # are not gathered into the global checkpoint, so a restart would
-                # corrupt them. Fail fast rather than write an invalid restart.
-                if (isinstance(self.tracers, dict)
-                        and self.tracer_registry.has("q_i")):
+                # The option-tracer lane gathers the complete registered
+                # moisture set. Legacy double-moment checks keep their
+                # existing restriction on rank-local carry_aux.
+                options = option_tracers(self.config)
+                if (isinstance(self.tracers, dict) and self.tracer_registry.has("q_i")
+                        and not options):
                     raise ValueError(
                         "Lat-lon MPI checkpointing does not yet gather the "
                         "banded double-moment tracers (q_i/q_s/q_g/N_c/N_r/N_i) "
@@ -9424,6 +9461,14 @@ class ModelDriver:
                     )
                 state_g, tracers_g = self._gather_state_for_global_checkpoint()
                 if self._mpi_rank == 0:
+                    carry_aux = self._carry_aux
+                    if options:
+                        names = self._DOUBLE_MOMENT_TRACERS + tuple(t.name for t in options)
+                        carry_aux = {
+                            **(carry_aux or {}),
+                            **{f"dmtr_{name}": tracers_g[name] for name in names},
+                            "dmtr_number_convention": np.asarray("per_mass"),
+                        }
                     ckpt_path = (
                         self._output_dir
                         / f"checkpoint_day_{int(elapsed_day):04d}.npz"
@@ -9437,7 +9482,7 @@ class ModelDriver:
                         config=self.config,
                         q_c=tracers_g.get("q_c"),
                         q_r=tracers_g.get("q_r"),
-                        carry_aux=self._carry_aux,
+                        carry_aux=carry_aux,
                     )
                     logger.info(
                         f"  Checkpoint: {ckpt_path.name} "
@@ -9990,7 +10035,8 @@ class ModelDriver:
                         f"{float(d['day'])}); the file is not one "
                         f"consistent write.")
                 _tn_ck = [str(n) for n in d["fv3duo_tracer_names"]]
-                if _tn_ck != list(_col.tracer_names):
+                _missing_options = self._checkpoint_missing_option_tracers(_tn_ck)
+                if _tn_ck != [n for n in _col.tracer_names if n not in _missing_options]:
                     raise ValueError(
                         f"MPAS checkpoint {path.name} tracer slots "
                         f"{_tn_ck} != the column model's "
@@ -10000,6 +10046,10 @@ class ModelDriver:
                 if "tracer_names" in d:
                     _validate_number_convention(
                         d, [str(n) for n in d["tracer_names"]])
+                if _missing_options:
+                    _q_by_name = dict(zip(_tn_ck, _q, strict=True))
+                    _q = [_q_by_name[n] if n in _q_by_name else jnp.zeros_like(_q[0])
+                          for n in _col.tracer_names]
                 self.state = _col.from_bundle(
                     {"state": _st, "press": _pr, "q": _q, "omga": _om,
                      "nh": _nh})
@@ -10064,7 +10114,8 @@ class ModelDriver:
                 )
                 _names = [str(n) for n in d["latloncol_tracer_names"]]
                 _cur = self.state.native
-                if sorted(_cur.tracers) != _names:
+                _missing_options = self._checkpoint_missing_option_tracers(_names)
+                if sorted(set(_cur.tracers).difference(_missing_options)) != _names:
                     raise ValueError(
                         f"MPAS checkpoint {path.name} tracers {_names} != "
                         f"the run's {sorted(_cur.tracers)}")
@@ -10072,9 +10123,11 @@ class ModelDriver:
                     **{_k: jnp.asarray(d[f"latloncol_{_k}"],
                                        dtype=getattr(_cur, _k).dtype)
                        for _k in ("u", "v", "T", "p_s", "phis")},
-                    tracers={_nm: jnp.asarray(d[f"latloncol_q_{_i}"],
-                                              dtype=_cur.tracers[_nm].dtype)
-                             for _i, _nm in enumerate(_names)})
+                    tracers={
+                        **{_nm: jnp.asarray(d[f"latloncol_q_{_i}"],
+                                            dtype=_cur.tracers[_nm].dtype)
+                           for _i, _nm in enumerate(_names)},
+                        **{nm: jnp.zeros_like(_cur.tracers[nm]) for nm in _missing_options}})
                 for _k, _a, _b in (
                         [(_k, getattr(_nat, _k), getattr(_cur, _k))
                          for _k in ("u", "v", "T", "p_s", "phis")]
@@ -10735,6 +10788,7 @@ class ModelDriver:
                     self.q_c = jnp.asarray(arrays["q_c"])
                 if "q_r" in arrays:
                     self.q_r = jnp.asarray(arrays["q_r"])
+                self._attach_option_moisture()
                 logger.info(
                     f"  Loaded distributed restart: step={step}, day={day}, "
                     f"rank={topology.rank}"
@@ -10780,6 +10834,16 @@ class ModelDriver:
                         tracers_global["q_c"] = q_c_g
                     if q_r_g is not None:
                         tracers_global["q_r"] = q_r_g
+                    aux = dict(carry_aux or {})
+                    names = {k.removeprefix("dmtr_") for k in aux
+                             if k.startswith("dmtr_") and k != "dmtr_number_convention"}
+                    missing = self._checkpoint_missing_option_tracers(names)
+                    if option_tracers(self.config):
+                        stamp = aux.pop("dmtr_number_convention", None)
+                        _validate_number_convention({"number_convention": stamp}, names)
+                        tracers_global.update({n: aux.pop(f"dmtr_{n}") for n in names})
+                        tracers_global.update({n: jnp.zeros_like(q_v_g) for n in missing})
+                        carry_aux = aux
                     if metadata:
                         logger.info(
                             f"  Loaded restart: step={step}, day={day}, "
@@ -10844,6 +10908,7 @@ class ModelDriver:
             if carry_aux:
                 carry_aux.pop(ICON_VDIFF_CHECKPOINT_KEY, None)
             self._scatter_global_state_to_bands(state_global, tracers_global)
+            self._attach_option_moisture()
             self._carry_aux = carry_aux if carry_aux else {}
             # The raise above means a lat-lon MPI restart never carries a
             # multilayer land state, so its soil-column stamp has nothing to
@@ -10927,6 +10992,7 @@ class ModelDriver:
         # Restore evolved double-moment tracers persisted via carry_aux
         # (serial npz is restart-exact for them).
         self._restore_dm_tracers_from_carry_aux()
+        self._attach_option_moisture()
         self._restore_land_ml_from_carry_aux()
         if metadata:
             logger.info(f"  Loaded restart: step={step}, day={day}, "
@@ -12680,12 +12746,10 @@ class ModelDriver:
         checkpoint/snapshot I/O goes through
         ``_fv3_duo_reshard_bundle_global`` / the gather-then-root-write
         helpers, not the single-process ``np.asarray`` path directly.
-        All physics/forcing EXCEPT Held-Suarez are refused at model
-        construction (component factory); ``cfg.held_suarez_forcing``
-        applies the certified 3-pass HS step after each dynamics step.
-        The HS step is a pure function of the bundle (no accumulators,
-        no memory), so the restart invariant above — this lane carries
-        NO loop state — survives it.  A restarted run overwrites the
+        The component factory allows Held-Suarez or standalone
+        hydrostatic microphysics (Kessler or an option-tracer scheme).
+        Physics advances the native bundle after each dynamics step, with
+        its prognostic tracers persisted in that same bundle.  A restarted run overwrites the
         status marker (RUNNING-first, as always).
         """
         cfg = self.config
@@ -12812,6 +12876,13 @@ class ModelDriver:
                 bundle = self.model.to_windows(bundle)
         else:
             bundle = self._fv3_duo_reshard_bundle_global(bundle)
+        options = option_tracers(cfg)
+        if options:
+            from legoesm.atmosphere.physics.microphysics.integration import make_microphysics_physics
+            from legoesm.driver.component_factory import fv3_duo_physics_columns
+            columns = fv3_duo_physics_columns(cfg, self.model, self.tracer_registry.names)
+            micro = make_microphysics_physics(
+                _spectral_micro_config(cfg, lane="FV3-duo"), "hydrostatic", dt=DT)
         t0 = time.time()
         for step in range(loaded_step + 1, n_steps_total + 1):
             bundle = self.model.step(bundle, DT)
@@ -12823,6 +12894,8 @@ class ModelDriver:
                 bundle = self._fv3_duo_apply_held_suarez(bundle, DT)
             if kessler_on:
                 bundle = self._fv3_duo_apply_kessler(bundle, DT)
+            if options:
+                bundle = columns.apply_column_physics(bundle, DT, micro)
             # start_day is the ABSOLUTE day at loaded_step (the day the
             # checkpoint was written; cfg.start_day on a fresh run), so
             # `day` is absolute simulated time on both arms of a chain.
@@ -12984,10 +13057,10 @@ class ModelDriver:
         passenger copies ``n_tracers > 1`` would build).
         """
         bundle = self.model.dcmip16_initial_state(do_pert=True)
-        if self.config.microphysics == "kessler":
+        if self.config.microphysics == "kessler" or option_tracers(self.config):
             q0 = bundle["q"][0]
-            bundle = {**bundle,
-                      "q": [q0, jnp.zeros_like(q0), jnp.zeros_like(q0)]}
+            nq = self.tracer_registry.n_tracers if option_tracers(self.config) else 3
+            bundle = {**bundle, "q": [q0] + [jnp.zeros_like(q0) for _ in range(nq - 1)]}
         return bundle
 
     def _fv3_duo_apply_kessler(self, bundle: dict, dt: float) -> dict:
@@ -13598,7 +13671,9 @@ class ModelDriver:
             conservative_tracer_clamp=old.conservative_tracer_clamp,
             energy_consistent_moisture_clip=old.energy_consistent_moisture_clip,
             energy_fixer=old.energy_fixer,
-            momentum_budget_diag=old.momentum_budget_diag)
+            momentum_budget_diag=old.momentum_budget_diag,
+            **({"water_mass_slots": old.water_mass_slots, "microphysics_config": self.config}
+               if option_tracers(self.config) else {}))
         # a rebuild changes terrain only: the geometry every setup-time
         # regrid was placed on must be unchanged (asserted, not assumed)
         for k in ("latCell", "lonCell", "areaCell"):
@@ -13689,6 +13764,8 @@ class ModelDriver:
         # os.replace then atomically publishes garbage -- an atomic rename
         # of a non-atomically-produced file is not atomicity.
         tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+        if option_tracers(self.config):
+            arrays = {**arrays, "fv3duo_tracer_names": np.asarray(self.tracer_registry.names)}
         with open(tmp, "wb") as fh:
             np.savez(
                 fh,
@@ -13794,6 +13871,8 @@ class ModelDriver:
                         f"{nm}={want!r}; restarting would reinterpret "
                         f"the bundle on the wrong deck. Match the config "
                         f"to the checkpoint.")
+            names = [str(n) for n in d.get("fv3duo_tracer_names", ())]
+            self._checkpoint_missing_option_tracers(names)
             # _zvir: absent on checkpoints written before the moist arm
             # existed -- those were dry by construction (zvir = 0.0)
             zvir_ck = float(d["_zvir"]) if "_zvir" in files else 0.0
@@ -13863,6 +13942,18 @@ class ModelDriver:
                     f"nq={n_expect} requires (an empty or short set would "
                     f"otherwise resume with tracers silently dropped).")
             q = [_leaf(f"q_{i}") for i in qi]
+            if option_tracers(self.config) and not self.config.dycore.column_lane:
+                expected = self.tracer_registry.names
+                options = {t.name for t in option_tracers(self.config)}
+                standard = tuple(n for n in expected if n not in options)
+                names = names or list(standard[:len(q)])
+                missing = self._checkpoint_missing_option_tracers(names)
+                if len(names) != len(q) or tuple(names) != tuple(n for n in expected if n not in missing):
+                    raise ValueError(f"fv3_duo checkpoint {path.name} tracer slots {names} "
+                                     f"do not match the configured inventory {expected}.")
+                by_name = dict(zip(names, q, strict=True))
+                q = [by_name[n] if n in by_name else jnp.zeros_like(q[0])
+                     for n in expected]
             omga = _leaf("omga")
             nh = None
             if not mcfg.hydrostatic:
@@ -19210,8 +19301,9 @@ class ModelDriver:
         w_prev, w_curr, resv = {}, {}, {}
         if cur.tracers:
             _tr = {}
+            options = {t.name for t in option_tracers(self.config)}
             for _k, _v in cur.tracers.items():
-                if _k == N_INACT_TRACER and f"trc_{_k}" not in d.files:
+                if _k in options and f"trc_{_k}" not in d.files:
                     if any(f"speedy_{name}_{_k}" in d.files
                            for name in ("prev_trc", "wprev", "wcurr", "resv")):
                         raise ValueError(
@@ -20777,9 +20869,7 @@ class ModelDriver:
         # --- Seed the carry ONCE (cell-centered, full grid) and shard it; it
         # threads across every segment (held radiation / tke / conv_prog ride
         # it), so unlike _run_compiled there is no per-segment pack/unpack. ---
-        _dm = ({k: self.tracers.get(k)
-                for k in ("q_i", "q_s", "q_g", "N_c", "N_r", "N_i")}
-               if isinstance(self.tracers, dict) else {})
+        _dm = self._segment_tracer_inputs()
         carry = pack_carry(
             self.state, self.q_v, self.q_c, self.q_r,
             conv_prog=ctx["conv_prog"],
@@ -20915,6 +21005,7 @@ class ModelDriver:
                         _v = getattr(c_full, _nm)
                         if _v is not None:
                             self.tracers[_nm] = _v
+                    self.tracers.update(c_full.option_moisture or {})
                 self._carry_aux["held_sw_net_sfc"] = c_full.held_sw_net_sfc
                 self._carry_aux["held_lw_net_sfc"] = c_full.held_lw_net_sfc
                 if c_full.icon_vdiff_state is not None:
@@ -21019,6 +21110,10 @@ class ModelDriver:
                         _cv, _sv = getattr(carry, _nm), self.tracers.get(_nm)
                         if _cv is not None and _sv is not None:
                             _fold[_nm] = jax.device_put(_sv, _cv.sharding)
+                if carry.option_moisture is not None:
+                    _fold["option_moisture"] = {
+                        k: jax.device_put(self.tracers[k], v.sharding)
+                        for k, v in carry.option_moisture.items()}
                 carry = carry._replace(**_fold)
 
         if _io_rank:
@@ -21707,11 +21802,7 @@ class ModelDriver:
             land_ml=self._land_ml_state,
             tke=ctx["tke"], qke=ctx["qke"], gwd_spectrum=ctx["gwd_spectrum"],
             icon_vdiff_state=ctx["icon_vdiff_state"], icon_vdiff_land=ctx["icon_vdiff_land"],
-            **(
-                {k: self.tracers.get(k)
-                 for k in ("q_i", "q_s", "q_g", "N_c", "N_r", "N_i")}
-                if isinstance(self.tracers, dict) else {}
-            ),
+            **self._segment_tracer_inputs(),
             **tiedtke_lag_seeds(cfg.convection, self.q_v, self.state.p_s),
             **zm_pblh_seeds(cfg.convection, self.state.p_s),
             **sundqvist_carry_seeds(cfg.microphysics, self.q_v,
@@ -22207,11 +22298,7 @@ class ModelDriver:
                 # microphysics carry them) so coupled/training radiation gets
                 # droplet-number-aware r_eff AND a double-moment scheme evolves
                 # its full state. None ⇒ legacy warm-rain carry.
-                **(
-                    {k: self.tracers.get(k)
-                     for k in ("q_i", "q_s", "q_g", "N_c", "N_r", "N_i")}
-                    if isinstance(self.tracers, dict) else {}
-                ),
+                **self._segment_tracer_inputs(),
                 # WRF Tiedtke's lagged turbulence pair (qvpblten, qfx): carried
                 # across segments AND restarts via carry_aux, as WRF restarts
                 # RQVBLTEN / QFX (vote V13b); zeros on a cold start.
@@ -22343,6 +22430,7 @@ class ModelDriver:
                     _val = getattr(_dm_carry, _nm)
                     if _val is not None:
                         self.tracers[_nm] = _val
+                self.tracers.update(_dm_carry.option_moisture or {})
             (held_dT_rad, held_sw_net_sfc, held_lw_net_sfc,
              held_sw_up_toa, held_lw_up_toa, held_sw_down_toa) = held_tuple
             # Clear-sky held TOA up-fluxes (#843) are NOT in the 6-tuple
@@ -22943,7 +23031,10 @@ class ModelDriver:
             self._carry_aux["target_dry_mass"] = _target_dry
 
         def _dycore_step():
+            self._attach_option_moisture()
             self.state = _dyn_model.step_with_physics(self.state, DT)
+            if option_tracers(cfg):
+                self.tracers.update({k: field.data for k, field in self.state.tracers.items()})
             if FIX_DRY_MASS:
                 self._per_step_fix_dry_mass(_target_dry, _owned_mask)
 
@@ -23011,7 +23102,9 @@ class ModelDriver:
 
         # Double-moment hydrometeor inputs (None unless the registry carries
         # them) so coupled radiation/microphysics see ice + droplet number.
-        _dm_step_in = self._double_moment_step_inputs()
+        _dm_step_in = self._segment_tracer_inputs()
+        if "option_moisture" in _dm_step_in:
+            _dm_step_in["phis"] = self.state.phis.data
         # step_unified returns a 4-tuple (issue: PR #650 added the 4th
         # ``land_ml`` multilayer-land state). Thread it exactly as the
         # compiled-segment path does (single-member only; ensemble carries
@@ -23169,7 +23262,9 @@ class ModelDriver:
                 step_unified if need_rad_py or step_unified_no_rad is None
                 else step_unified_no_rad
             )
-            _dm_step_in = self._double_moment_step_inputs()
+            _dm_step_in = self._segment_tracer_inputs()
+            if "option_moisture" in _dm_step_in:
+                _dm_step_in["phis"] = self.state.phis.data
             # 4-tuple return (PR #650 land_ml); thread the multilayer-land
             # state like the compiled-segment path (single-member only).
             phys_out, (held_dT_rad, held_sw_net_sfc, held_lw_net_sfc,

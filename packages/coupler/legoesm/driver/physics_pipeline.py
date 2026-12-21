@@ -314,7 +314,7 @@ class PhysicsPipeline:
         from legoesm.surface_albedo import LandAlbedoConfig
         self.land_albedo_config = LandAlbedoConfig()
         self.micro_fn = micro_fn
-        self._needs_n_inact = False  # set by build_physics_pipeline
+        self.option_tracers = ()  # set by build_physics_pipeline
         self.micro_config = micro_config
         # ``dynamic_albedo``: zenith-angle-dependent ocean albedo
         # (Briegleb 1992 via ``legoesm.surface_albedo.ocean_albedo``)
@@ -1218,8 +1218,11 @@ class PhysicsPipeline:
                             sundqvist_prev=None, pblh_prev=None,
                             icon_vdiff_state=None, phis=None, T_sfc_override=None,
                             icon_vdiff_land=None, land_fraction=None,
-                            icon_conv_precip=None, lon=None, icon_mtnmask=None):
+                            icon_conv_precip=None, lon=None, icon_mtnmask=None,
+                            option_moisture=None):
         """Convection + microphysics + BL exchange with held radiation.
+
+        KNOWN DIFFERENCE: continuity-derived w, not resolved.
 
         ``sundqvist_prev`` (microphysics='sundqvist' only): the previous
         step's gscond carry ``{"zc_T_prev", "zc_q_v_prev", "zc_p_s_prev"}``,
@@ -1793,6 +1796,7 @@ class PhysicsPipeline:
         dq_i_dt = jnp.zeros(shape_3d, dtype=_sd)
         dq_s_dt = jnp.zeros(shape_3d, dtype=_sd)
         dq_g_dt = jnp.zeros(shape_3d, dtype=_sd)
+        option_tendencies = None
         dN_c_dt = jnp.zeros(shape_3d, dtype=_sd)
         dN_r_dt = jnp.zeros(shape_3d, dtype=_sd)
         dN_i_dt = jnp.zeros(shape_3d, dtype=_sd)
@@ -1834,6 +1838,8 @@ class PhysicsPipeline:
             )
             rho_col = compute_rho(T_col, p_full_col, q_v_col)
             dz_col = compute_layer_dz(T_col, p_half_col, q_v_col)
+            if self.option_tracers:
+                dz_col = jnp.diff(p_half_col, axis=-1) / (constants.g * rho_col)
             _z = jnp.zeros_like(q_c_col)
             # Aerosol-CCN specified droplet number: under specified-Nc
             # (``predict_Nc=False`` — the N_c carry slot exists for
@@ -1930,15 +1936,29 @@ class PhysicsPipeline:
                     ThompsonConfig,
                 )
                 from legoesm.atmosphere.physics.microphysics.integration import (
+                    continuity_option_inputs,
                     number_per_mass_to_per_volume,
                     number_per_volume_to_per_mass,
+                    option_tendency,
                     require_thompson_tracers,
                 )
-                if self._needs_n_inact:
-                    raise ValueError(
-                        "The compiled physics pipeline cannot carry the named n_inact "
-                        "tracer. Use the hydrostatic MPAS column loop or standalone "
-                        "pure-sigma spectral physics.")
+                def continuity_w(who):
+                    return diagnose_grid_w_from_omega(
+                        self._resolved_omega(
+                            u, v, p_s, ad.ncol, nlev, _winds_on_t_grid, who),
+                        T_col, p_full_col, q_v_col)
+
+                if self.option_tracers:
+                    names = tuple(t.name for t in self.option_tracers)
+                    missing = [name for name in names if name not in (option_moisture or {})]
+                    if missing:
+                        raise ValueError(f"{self._micro_scheme!r} requires named tracers {missing}.")
+                    columns = {name: ad.flatten_3d(option_moisture[name]) for name in names}
+                    hydrometeors, option_kw = continuity_option_inputs(
+                        hydrometeors, columns, dz_col,
+                        lambda: continuity_w(f"microphysics={self._micro_scheme!r}"),
+                        phis, lat, self._micro_scheme)
+                    _sq_kw.update(option_kw)
                 if isinstance(self.micro_config, ThompsonConfig):
                     # the column bridges' full-registry refusal (vote W1a/Y2a)
                     require_thompson_tracers("thompson", [
@@ -1948,11 +1968,7 @@ class PhysicsPipeline:
                                        ("N_c", N_c), ("N_r", N_r),
                                        ("N_i", N_i)) if x is not None])
                     # WRF Thompson reads the resolved w (votes H2/J6)
-                    _sq_kw["w"] = diagnose_grid_w_from_omega(
-                        self._resolved_omega(
-                            u, v, p_s, ad.ncol, nlev, _winds_on_t_grid,
-                            "microphysics='thompson'"),
-                        T_col, p_full_col, q_v_col)
+                    _sq_kw["w"] = continuity_w("microphysics='thompson'")
                 # The per-mass N_c/N_r carry <-> every scheme's per-volume
                 # numbers, with the column bridges' moist density (the
                 # bridges always did this; this lane fed the carry raw to
@@ -1987,6 +2003,10 @@ class PhysicsPipeline:
             dq_i_dt = ad.unflatten_3d(micro_out.dq_i_dt)
             dq_s_dt = ad.unflatten_3d(micro_out.dq_s_dt)
             dq_g_dt = ad.unflatten_3d(micro_out.dq_g_dt)
+            if self.option_tracers:
+                option_tendencies = {
+                    t.name: ad.unflatten_3d(option_tendency(micro_out, t.name))
+                    for t in self.option_tracers}
             dN_c_dt = ad.unflatten_3d(micro_out.dN_c_dt)
             dN_r_dt = ad.unflatten_3d(micro_out.dN_r_dt)
             dN_i_dt = ad.unflatten_3d(micro_out.dN_i_dt)
@@ -2018,9 +2038,12 @@ class PhysicsPipeline:
         if self.budget_ledger:
             from legoesm.diagnostics.process_ledger import ledger_entry
             _bl_dsigma = self.sigma_half[1:] - self.sigma_half[:-1]
+            _ledger_graupel = dq_g_dt
+            if option_tendencies and "q_h" in option_tendencies:
+                _ledger_graupel = _ledger_graupel + option_tendencies["q_h"]
             _bl_micro = ledger_entry(
                 dq_v_dt_micro + dq_c_dt + dq_r_dt
-                + dq_i_dt + dq_s_dt + dq_g_dt,
+                + dq_i_dt + dq_s_dt + _ledger_graupel,
                 dT_dt_micro, p_s, _bl_dsigma, area=self._ledger_area)
             # Convection's column store contribution: vapour tendency plus —
             # for detraining (mass-flux) schemes only — the anvil condensate
@@ -2888,9 +2911,11 @@ class PhysicsPipeline:
             )
             _bl_rad = ledger_entry(None, dT_dt_rad, p_s, _bl_dsigma,
                                    area=self._ledger_area)
+            _total_water = dq_v_dt + dq_c_dt + dq_r_dt + dq_i_dt + dq_s_dt + dq_g_dt
+            if option_tendencies and "q_h" in option_tendencies:
+                _total_water = _total_water + option_tendencies["q_h"]
             _bl_total = ledger_entry(
-                dq_v_dt + dq_c_dt + dq_r_dt + dq_i_dt + dq_s_dt + dq_g_dt,
-                dT_dt, p_s, _bl_dsigma, area=self._ledger_area)
+                _total_water, dT_dt, p_s, _bl_dsigma, area=self._ledger_area)
             _bl_other = _bl_total - (_bl_turb + _bl_conv + _bl_micro + _bl_rad)
             _bl_out = jnp.zeros((N_LEDGER, 2), dtype=_bl_total.dtype)
             _bl_out = _bl_out.at[ROW_TURBULENCE].set(_bl_turb)
@@ -2916,6 +2941,7 @@ class PhysicsPipeline:
             dq_i_dt=dq_i_dt,
             dq_s_dt=dq_s_dt,
             dq_g_dt=dq_g_dt,
+            option_tendencies=option_tendencies,
             dN_c_dt=dN_c_dt,
             dN_r_dt=dN_r_dt,
             dN_i_dt=dN_i_dt,
@@ -3859,7 +3885,7 @@ class PhysicsPipeline:
                          turb_dq_v_prev=None, evap_sfc_prev=None,
                          zc_T_prev=None, zc_q_v_prev=None, zc_p_s_prev=None,
                          zm_pblh_prev=None, icon_vdiff_state=None, icon_vdiff_land=None,
-                         icon_mtnmask=None):
+                         icon_mtnmask=None, option_moisture=None):
 
             # Sundqvist gscond carry (grid shape); all three or none.
             _zc_in = (zc_T_prev, zc_q_v_prev, zc_p_s_prev)
@@ -3921,9 +3947,8 @@ class PhysicsPipeline:
                  tke, qke, gwd_spectrum,
                  conv_precip, land_ml, w_land, snow, land_ml_params,
                  cloud_fraction, conv_precip_frozen, ice_T_skin) = args
-                # land_frac / phis exist for the LEARNED wrappers that share
-                # this step signature (phase 2, part 2); the classical
-                # pipeline does not consume them.
+                # The ICON Seifert–Beheng bridge uses phis for interface heights.
+                # Learned wrappers also receive land_frac at this boundary.
 
                 rad_result = pipeline.compute_radiation_core(
                         T, p_s, q_v, sst, sic, lat, lon,
@@ -3975,6 +4000,7 @@ class PhysicsPipeline:
                     sbm_tau_c=sbm_tau_c, sbm_RH_ref=sbm_RH_ref,
                     C_H=C_H, C_E=C_E, T_land=T_land,
                     q_i=q_i, q_s=q_s, q_g=q_g, N_c=N_c, N_r=N_r, N_i=N_i,
+                    option_moisture=option_moisture,
                     aerosol_od=aerosol_od,
                     aerosol_ccn_aod=aerosol_ccn_aod,
                     sfc_shflx_override=sfc_shflx_override,
@@ -4048,9 +4074,8 @@ class PhysicsPipeline:
                  cloud_fraction, conv_precip_frozen, ice_T_skin) = args
                 del conv_precip_frozen
                 del sfc_lw_up, sfc_sw_up, sfc_sw_down  # unused on the no-rad path
-                # land_frac / phis exist for the LEARNED wrappers that share
-                # this step signature (phase 2, part 2); the classical
-                # pipeline does not consume them.
+                # The ICON Seifert–Beheng bridge uses phis for interface heights.
+                # Learned wrappers also receive land_frac at this boundary.
 
                 physics_out = pipeline.physics_step_no_rad(
                     T, p_s, q_v, q_c, q_r, conv_prog, u, v, sst, sic, lat, dt,
@@ -4059,6 +4084,7 @@ class PhysicsPipeline:
                     sbm_tau_c=sbm_tau_c, sbm_RH_ref=sbm_RH_ref,
                     C_H=C_H, C_E=C_E, T_land=T_land,
                     q_i=q_i, q_s=q_s, q_g=q_g, N_c=N_c, N_r=N_r, N_i=N_i,
+                    option_moisture=option_moisture,
                     aerosol_od=aerosol_od,
                     aerosol_ccn_aod=aerosol_ccn_aod,
                     sfc_shflx_override=sfc_shflx_override,
@@ -5057,8 +5083,7 @@ def registry_scheme_config(config):
                    config.microphysics, None)
     if leaf is None:
         return None
-    if (config.microphysics == "seifert_beheng"
-            and config.dycore.discretization in ("spectral", "mpas")):
+    if config.microphysics == "seifert_beheng":
         leaf = leaf._replace(variant=config.seifert_beheng_variant)
     return thread_morrison_scalars(config, config.microphysics, leaf)
 
@@ -6355,8 +6380,9 @@ def build_physics_pipeline(grid, sigma, config, spacing_grid=None, *,
         )
     # The radiation scheme config the builder baked into radiation_fn.
     pipeline.radiation_config = radiation_config
-    from legoesm.core.tracers import N_INACT_SCHEMES
-    pipeline._needs_n_inact = config.microphysics in N_INACT_SCHEMES
+    from legoesm.core.tracers import option_tracers
+    pipeline.option_tracers = option_tracers(config)
+    pipeline._micro_scheme = config.microphysics
     pipeline._cloud_scheme = getattr(config, 'cloud_scheme', 'none')
     # CLUBB sub-grid cloud fraction -> radiation (marine-Sc albedo lever).  Route
     # diagnostic CLUBB's PDF cloud fraction (carried out of physics_step_no_rad on

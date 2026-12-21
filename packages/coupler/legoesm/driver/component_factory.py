@@ -26,6 +26,7 @@ from typing import Any, NamedTuple
 
 import jax.numpy as jnp
 
+from legoesm.core.tracers import needs_n_inact, option_tracers
 from legoesm.driver.config import ExperimentConfig, DycoreConfig
 
 logger = logging.getLogger("legoesm.driver.factory")
@@ -504,6 +505,7 @@ def _refuse_fv3_duo_non_default(config: ExperimentConfig) -> None:
         (path, val)
         for path, val in _flatten_config_fields(config)
         if path not in _FV3_DUO_ALLOWED_NONDEFAULT
+        and not (path == "seifert_beheng_variant" and option_tracers(config))
         and not (val == defaults[path])
         and not (path in _FV3_DUO_AUTO_RESOLVED
                  and val == _FV3_DUO_AUTO_RESOLVED[path](config))
@@ -538,9 +540,6 @@ def _create_fv3_duo_column_model(config: ExperimentConfig, gc, model_type,
       * NH / km outside {5, 10} (M4); distributed and windows run through
         the closed lane's layout policy (M7, fv3_duo_dynamics_for_layout).
     """
-    from legoesm.atmosphere.dynamics.gcm.fv3_duo_column import (
-        FV3DuoColumnModel,
-    )
     from legoesm.atmosphere.dynamics.gcm.fv3_duo_dynamics import (
         FV3DuoConfig,
     )
@@ -612,8 +611,6 @@ def _create_fv3_duo_column_model(config: ExperimentConfig, gc, model_type,
             "fv3_duo column lane cannot honour: " + "; ".join(refused))
     moist = any(getattr(config, k) != "none"
                 for k in ("microphysics", "convection", "turbulence"))
-    from legoesm.atmosphere.physics.microphysics.config import (
-        condensate_mass_slots)
     from legoesm.driver.physics_pipeline import (
         moisture_registry_for, registry_scheme_config,
         validate_microphysics_tracer_slots)
@@ -643,14 +640,24 @@ def _create_fv3_duo_column_model(config: ExperimentConfig, gc, model_type,
                      sponge_del2_top_layers=config.dycore.fv3_duo_sponge_layers,
                      sponge_del2_top_factor=config.dycore.fv3_duo_sponge_factor,
                      sponge_d2_top=config.dycore.fv3_duo_sponge_d2_top,
-                     omega_diag=config.output.momentum_budget_diag))
+                     omega_diag=(config.output.momentum_budget_diag or needs_n_inact(config))))
+    return fv3_duo_physics_columns(config, dyn, registry.names)
+
+
+def fv3_duo_physics_columns(config, dyn, tracer_names):
+    """Use the same native column view and increment applier on both duo lanes."""
+    from legoesm.atmosphere.dynamics.gcm.fv3_duo_column import FV3DuoColumnModel
+    from legoesm.atmosphere.physics.microphysics.config import condensate_mass_slots
+
+    closed = not config.dycore.column_lane
     return FV3DuoColumnModel(
-        dyn, tracer_names=registry.names,
+        dyn, tracer_names=tracer_names,
         conservative_tracer_clamp=config.dycore.mpas_conservative_tracer_clamp,
         energy_consistent_moisture_clip=config.energy_consistent_moisture_clip,
-        energy_fixer=config.dycore.energy_fixer,
-        momentum_budget_diag=config.output.momentum_budget_diag,
-        water_mass_slots=(0,) + condensate_mass_slots(config.microphysics))
+        energy_fixer=config.dycore.energy_fixer and not closed,
+        momentum_budget_diag=config.output.momentum_budget_diag and not closed,
+        water_mass_slots=(0,) + condensate_mass_slots(config.microphysics),
+        microphysics_config=config)
 
 
 def fv3_duo_dynamics_for_layout(config: ExperimentConfig, bundle, cfg):
@@ -1010,7 +1017,6 @@ def create_atmosphere_dycore(
     _sp_base = mpas_sponge_del2_base(coeff_grid, dc) if solver_name == "mpas_primitive_equations" else 0.0
     _sp_top = 0.0
     if solver_name == "mpas_primitive_equations":
-        from legoesm.core.tracers import option_tracers
         if dc.mpas_sponge_del2_base_scale > 0 and not dc.energy_fixer:
             raise ValueError("mpas_sponge_del2_base_scale > 0 requires energy_fixer=True "
                              "to return damping energy as heat")
@@ -1065,7 +1071,6 @@ def create_atmosphere_dycore(
         from legoesm.atmosphere.dynamics.gcm.spectral_pe import (
             SpectralPrimitiveEquationModel, SpectralPEConfig,
         )
-        from legoesm.core.tracers import option_tracers
         # Hyperdiffusion from truncation: 0.5-hour e-folding at max wavenumber,
         # scaled by dycore.hyperdiff_scale (1.0 = that e-folding).
         from legoesm.grids.gaussian import hyperdiff_coeff_for_efold
@@ -1445,7 +1450,12 @@ def create_atmosphere_dycore(
                 "fv3_duo Kessler is hydrostatic-only: the bridge reads "
                 "pt as temperature on the hydrostatic post-remap state; "
                 f"model_type={model_type!r} + kessler is uncertified.")
-        if _physics_on and not kessler_alone:
+        options = option_tracers(config)
+        option_alone = bool(options) and _physics_on == {"microphysics": config.microphysics}
+        if option_alone and (config.held_suarez_forcing or model_type != "hydrostatic"):
+            raise ValueError(f"fv3_duo: {config.microphysics!r} requires the hydrostatic "
+                             "microphysics-alone lane.")
+        if _physics_on and not (kessler_alone or option_alone):
             raise ValueError(
                 f"fv3_duo runs DRY dynamics: the certified fv_dynamics "
                 f"lane refuses moist coupling (fv3_dynamics.py:301-311) "
@@ -1554,7 +1564,8 @@ def create_atmosphere_dycore(
             # Kessler => MOIST dynamics (user 2026-09-24): a moist scheme
             # on the adiabatic core is the misleading configuration GLM
             # flagged, so the coupling follows the scheme, never a knob.
-            moist=(config.microphysics == "kessler"),
+            moist=(config.microphysics == "kessler" or option_alone),
+            omega_diag=option_alone,
             w_limiter_heat_return=config.dycore.w_limiter_heat_return,
             nord=config.dycore.fv3_duo_nord,
             d4_bg=config.dycore.fv3_duo_d4_bg,
@@ -1743,7 +1754,8 @@ def create_atmosphere_dycore(
             CGridLatLonPrimitiveEquationModel, CGridLatLonPrimitiveEquationConfig,
         )
         cfg = CGridLatLonPrimitiveEquationConfig(
-            condensate_species=condensate_mass_species(config.microphysics),
+            condensate_species=condensate_mass_species(config.microphysics) + tuple(
+                t.name for t in option_tracers(config) if t.name == "q_h"),
             tracer_vertical_scheme=(tracer_scheme if tracer_scheme is not None
                                     else CGridLatLonPrimitiveEquationConfig().tracer_vertical_scheme),
             tracer_van_leer_width=dc.tracer_van_leer_width,
@@ -1806,7 +1818,7 @@ def create_atmosphere_dycore(
             from legoesm.atmosphere.dynamics.gcm.latlon_cgrid_column import (
                 LatLonCGridColumnModel,
             )
-            model = LatLonCGridColumnModel(model)
+            model = LatLonCGridColumnModel(model, microphysics_config=config)
             model.effective_dt = _effective_dt
         return model
 

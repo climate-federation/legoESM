@@ -497,9 +497,11 @@ def test_fv3_duo_column_icon_stage5(tmp_path, scheme, variant):
     assert "n_inact" not in drv.state.tracers
 
 
-def test_fv3_duo_column_refuses_cloudice2mom_without_w(tmp_path):
-    with pytest.raises(ValueError, match="needs resolved w"):
-        _run_driver(tmp_path, microphysics="icon_cloudice2mom")
+def test_fv3_duo_column_cloudice2mom_uses_native_omega(tmp_path):
+    drv = _run_driver(tmp_path, microphysics="icon_cloudice2mom", days=600.0 / 86400.0, dt=600.0)
+    assert drv.state.tracers["n_inact"].units == "1/kg"
+    assert np.all(np.isfinite(drv.state.tracers["n_inact"].data))
+
 
 
 def test_driver_column_lane_is_the_closed_lane_bitwise(tmp_path):

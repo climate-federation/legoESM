@@ -2905,9 +2905,8 @@ class ExperimentConfig(NamedTuple):
                     "(follow-up)")
         from legoesm.core.tracers import N_INACT_INFO, option_tracers
         options = option_tracers(self)
-        nuclei_only = options == (N_INACT_INFO,)
         closed_duo = d.discretization == "fv3_duo" and not d.column_lane
-        icon_cloudice = self.microphysics == "icon_cloudice" or nuclei_only
+        icon_cloudice = self.microphysics == "icon_cloudice" or options == (N_INACT_INFO,)
         icon_kessler = self.microphysics == "kessler" and self.kessler_variant == "icon"
         if d.column_lane and d.discretization == "icon" and options:
             from legoesm.atmosphere.dynamics.gcm.icon_nh_column import (
@@ -2924,28 +2923,10 @@ class ExperimentConfig(NamedTuple):
                 "the dycore's native prognostic state or route native "
                 "microphysics tendencies. Use the dedicated NH/CRM driver or "
                 "the ICON-NH column lane with a supported scheme.")
-        elif closed_duo and icon_cloudice:
+        elif closed_duo and icon_cloudice and not options:
             errors.append(
-                f"microphysics={self.microphysics!r} is unavailable on closed FV3-duo: "
-                "model_driver.py only steps the three-slot Kessler bridge there. "
+                f"microphysics={self.microphysics!r} is unavailable on closed FV3-duo. "
                 "Select a supported column lane.")
-        elif nuclei_only and not runs_spectral_lane(d.discretization):
-            if d.column_lane:
-                errors.append(
-                    f"microphysics={self.microphysics!r} needs resolved w: the "
-                    f"{d.discretization} column view has no w or divergence "
-                    "operator in the column physics call.")
-            elif not self.column_loop_lane:
-                errors.append(
-                    f"microphysics={self.microphysics!r} needs n_inact, which "
-                    "the compiled physics pipeline and segment carry do not transport.")
-            elif self.column_loop_lane and (
-                    normalize_grid_type(g.grid_type) != "mpas"
-                    or d.discretization != "mpas" or d.model_type != "hydrostatic"):
-                errors.append(
-                    f"microphysics={self.microphysics!r} needs n_inact and resolved w: "
-                    "the ModelDriver MPAS loop needs the hydrostatic MPAS dycore "
-                    "for this scheme. For packed MPAS NH, use its microphysics adapter.")
         if not self.column_loop_lane:
             for _wms in ("ifs_wms", "icon_wms"):
                 if _wms not in self.gravity_wave_drag.split("+"):

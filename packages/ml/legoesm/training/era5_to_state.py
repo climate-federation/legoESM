@@ -1755,6 +1755,7 @@ def era5_to_latlon_carry(
     turbulence: str = "none",
     convection: str = "none",
     ice_skin_prognostic: bool = False,
+    microphysics_config=None,
 ):
     """Convert ERA5 slice to a SegmentCarry on the lat-lon C-grid.
 
@@ -1848,8 +1849,12 @@ def era5_to_latlon_carry(
     rsut_m, olr_m, snsw_m, snlw_m = _era5_held_fluxes(
         era5, lambda f: regrid_2d_to_gaussian(f, era5.lat, era5.lon, grid), shape_2d,
     )
+    from legoesm.core.tracers import option_tracers
+    options = () if microphysics_config is None else option_tracers(microphysics_config)
     return pack_carry(
         state,
+        option_moisture=({t.name: jnp.zeros_like(T_model) for t in options}
+                         if options else None),
         q_v=q_model,
         q_c=q_c_model,
         q_r=jnp.zeros(shape_3d),

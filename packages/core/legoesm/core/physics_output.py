@@ -102,3 +102,4 @@ class PhysicsOutput(NamedTuple):
     pblh: jax.Array | None = None
     icon_vdiff_state: jax.Array | None = None
     icon_vdiff_land: jax.Array | None = None
+    option_tendencies: dict[str, jax.Array] | None = None

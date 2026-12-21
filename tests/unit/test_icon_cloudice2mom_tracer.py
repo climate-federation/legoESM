@@ -515,3 +515,272 @@ def test_spectral_hybrid_adapter_uses_native_full_level_omega(scheme, variant, m
     assert np.all(precip > 0)
     assert np.all(np.abs(change + dt * precip.reshape(-1) - entry_delta)
                   <= 1e-12 * (before + entry_delta))
+
+
+@pytest.mark.parametrize("scheme,variant", [
+    ("seifert_beheng", "icon_2mom"),
+    ("icon_cloudice2mom", "gsam_m2005"),
+])
+@pytest.mark.parametrize("grid_type", ["cubed_sphere", "latlon"])
+def test_gridpoint_option_column_closure(grid_type, scheme, variant):
+    import jax.numpy as jnp
+    from legoesm import constants
+    from legoesm.atmosphere.physics.microphysics import _icon_2mom as icon
+    from legoesm.driver.physics_pipeline import build_physics_pipeline
+    from legoesm.grids.cubed_sphere import create_cubed_sphere
+    from legoesm.grids.latlon import create_latlon_grid
+    from legoesm.grids.vertical import create_sigma_coordinate
+
+    cfg = config(scheme)._replace(seifert_beheng_variant=variant)
+    grid = create_cubed_sphere(4) if grid_type == "cubed_sphere" else create_latlon_grid(4, 8)
+    sigma = create_sigma_coordinate(5)
+    pipeline = build_physics_pipeline(grid, sigma, cfg)
+    ps = jnp.full(grid.grid_lat.shape, constants.p_ref, dtype=jnp.float64)
+    zeros = jnp.zeros_like(ps)
+    T = jnp.full((*ps.shape, sigma.n_levels), 285.0, dtype=ps.dtype)
+    z = jnp.zeros_like(T)
+    q = {"q_v": z.at[..., -1].set(0.012), "q_c": z, "q_r": z.at[..., -1].set(1e-3),
+         "q_i": z, "q_s": z, "q_g": z, "N_c": z, "N_r": z.at[..., -1].set(1e5), "N_i": z}
+    options = {t.name: z for t in option_tracers(cfg)}
+    water_names = ("q_v", "q_c", "q_r", "q_i", "q_s", "q_g")
+    dt = 1.0
+    dp_g = sigma.layer_thickness_dp(ps) / constants.g
+    delta = jnp.zeros_like(ps)
+    if "q_h" in options:
+        widths = icon.icon_2mom_widths(pipeline.micro_config.icon_2mom)
+        options["q_h"] = z.at[..., -1].set(1e-3).at[..., -2].set(widths["presence_width"] / 3)
+        options["N_h"] = z.at[..., -1].set(1e5)
+        water_names += ("q_h",)
+        water = {**q, **options}
+        delta = jnp.sum(sum(icon._entry_clip(icon.Switches(widths), water[n]) - water[n]
+                           for n in water_names[2:]) * dp_g, axis=-1)
+    out = pipeline.physics_step_no_rad(
+        T, ps, q["q_v"], q["q_c"], q["q_r"], zeros, z, z,
+        T[..., -1], zeros, grid.grid_lat, dt, z, zeros, zeros, zeros, zeros, zeros,
+        phis=zeros, option_moisture=options, sfc_evap_override=zeros,
+        sfc_shflx_override=zeros, sfc_lhflx_override=zeros,
+        **{k: q[k] for k in tuple(q)[3:]})
+    assert set(out.option_tendencies) == set(options)
+    water = {**q, **options}
+    rates = {k: (out.option_tendencies[k] if k in options else getattr(out, f"d{k}_dt"))
+             for k in water_names}
+    before = jnp.sum(sum(water[n] for n in water_names) * dp_g, axis=-1)
+    change = dt * jnp.sum(sum(rates.values()) * dp_g, axis=-1)
+    assert np.all(out.precip > 0)
+    if "q_h" in options:
+        assert np.all(np.abs(delta) > 1e-12 * before)
+    assert np.all(np.abs(change + dt * out.precip - delta) <= 1e-12 * (before + delta))
+
+
+def _audit_option_column_water(kernel, completed):
+    import jax
+    import jax.numpy as jnp
+    from legoesm.atmosphere.physics.microphysics import _icon_2mom as icon
+
+    def check(before, entry_delta, change, precip):
+        assert np.all(np.abs(change + precip - entry_delta) <= 1e-12 * (before + entry_delta))
+        completed.append(bool(np.any(precip > 0)))
+
+    def audited(T, q_v, hydrometeors, p_full, p_half, rho, dz, dt, config, **kwargs):
+        out = kernel(T, q_v, hydrometeors, p_full, p_half, rho, dz, dt, config, **kwargs)
+        names = ("q_c", "q_r", "q_i", "q_s", "q_g")
+        if hydrometeors.q_h is not None:
+            names += ("q_h",)
+        condensates = tuple(getattr(hydrometeors, n) for n in names)
+        weight = rho * dz
+        before = jnp.sum((q_v + sum(condensates)) * weight, axis=-1)
+        entry_delta = jnp.zeros_like(before)
+        if hydrometeors.q_h is not None:
+            switches = icon.Switches(icon.icon_2mom_widths(config.icon_2mom))
+            entry_delta = jnp.sum(sum(icon._entry_clip(switches, q) - q
+                                      for q in condensates) * weight, axis=-1)
+        rates = out.dq_v_dt + sum(getattr(out, f"d{n}_dt") for n in names)
+        change = dt * jnp.sum(rates * weight, axis=-1)
+        jax.debug.callback(check, before, entry_delta, change, dt * out.precipitation)
+        return out
+
+    return audited
+
+
+def _s7b_driver_config(lane, scheme, variant):
+    duo = lane.startswith("fv3")
+    column = lane.endswith("column")
+    dt = 300.0
+    cfg = config(scheme)
+    return cfg._replace(
+        grid=cfg.grid._replace(grid_type="cubed_sphere" if duo else "latlon",
+                               resolution=12 if duo else 4, nlev=5,
+                               vertical_coord="sigma" if not duo and not column else
+                               cfg.grid.vertical_coord),
+        dycore=cfg.dycore._replace(
+            discretization="fv3_duo" if duo else "latlon_cgrid",
+            column_lane=column, energy_fixer=False, dt=dt,
+            vertical_form="sb81_theta" if lane == "sb81-column" else "auto"),
+        output=cfg.output._replace(checkpoint_days=dt / 86400.0),
+        days=2 * dt / 86400.0, seifert_beheng_variant=variant,
+        n_devices="auto" if duo else cfg.n_devices)
+
+
+@pytest.mark.parametrize("scheme,variant", [
+    ("seifert_beheng", "icon_2mom"),
+    ("icon_cloudice2mom", "gsam_m2005"),
+])
+@pytest.mark.parametrize("lane", [
+    "fv3-closed", "fv3-column", "sb81-column", "as83-column", "per-step", "compiled",
+])
+def test_remaining_option_lanes(lane, scheme, variant, tmp_path, monkeypatch):
+    import jax
+    import jax.numpy as jnp
+
+    cfg = _s7b_driver_config(lane, scheme, variant)
+    opts = tuple(t.name for t in option_tracers(cfg))
+    driver = ModelDriver(cfg, output_dir=str(tmp_path / "run"))
+    legacy = ModelDriver(
+        cfg._replace(microphysics="seifert_beheng", seifert_beheng_variant="gsam_m2005"),
+        output_dir=str(tmp_path / "legacy"))
+    assert legacy.tracer_registry.names == make_full_moisture_registry().names
+    assert driver.tracer_registry.names == legacy.tracer_registry.names + opts
+    completed = []
+    if lane.startswith("fv3") or lane.endswith("column"):
+        from legoesm.atmosphere.physics.microphysics import integration
+        attr = f"{scheme}_microphysics"
+        monkeypatch.setattr(integration, attr, _audit_option_column_water(
+            getattr(integration, attr), completed))
+    driver.setup()
+    if not (lane.startswith("fv3") or lane.endswith("column")):
+        driver.physics.micro_fn = _audit_option_column_water(driver.physics.micro_fn, completed)
+
+    seeds = {"q_r": 1e-3, "N_r": 1e5, "n_inact": 1e5}
+    if lane == "fv3-closed":
+        fresh = driver._fv3_duo_fresh_ic
+
+        def seeded_bundle():
+            bundle = fresh()
+            for k, value in seeds.items():
+                i = driver.tracer_registry.index(k)
+                bundle["q"][i] = bundle["q"][i].at[..., -1].set(value)
+            return bundle
+
+        monkeypatch.setattr(driver, "_fv3_duo_fresh_ic", seeded_bundle)
+    elif lane.endswith("column"):
+        fields = driver.state.tracers
+        driver.state = driver.state._replace(tracers={
+            **fields, **{k: fields[k].replace(data=fields[k].data.at[..., -1].set(value))
+                         for k, value in seeds.items()}})
+    else:
+        driver.tracers.update({k: driver.tracers[k].at[..., -1].set(value)
+                               for k, value in seeds.items()})
+    assert driver.run(compiled=lane != "per-step") == "COMPLETED"
+    jax.effects_barrier()
+    assert any(completed)
+    if lane == "fv3-closed":
+        final = dict(zip(driver.tracer_registry.names, driver.state["q"], strict=True))
+    elif lane.endswith("column"):
+        final = {k: v.data for k, v in driver.state.tracers.items()}
+    else:
+        final = driver.tracers
+    for name in opts:
+        assert np.all(np.isfinite(final[name]))
+        # FV3 halo values are interpolation workspaces. Positivity is a
+        # property of the transported cell averages in the compute window.
+        cells = final[name]
+        if lane == "fv3-closed":
+            ng, n = driver.model.grid.ng, driver.model.grid.n
+            cells = cells[:, ng:ng + n, ng:ng + n, :]
+        assert np.all(np.asarray(cells) >= 0)
+    assert np.any(np.asarray(final["n_inact"]) > 0)
+
+    checkpoints = sorted(p for p in (tmp_path / "run").glob("*.npz")
+                         if p.name.startswith(("checkpoint_", "fv3duo_ckpt_")))
+    assert checkpoints
+    resumed = ModelDriver(cfg, output_dir=str(tmp_path / "resume"))
+    resumed.setup()
+    resumed.load_checkpoint(checkpoints[-1])
+    if lane == "fv3-closed":
+        restored = dict(zip(driver.tracer_registry.names, resumed._fv3_duo_restart_bundle["q"], strict=True))
+        for a, b in zip(jax.tree.leaves(driver.state), jax.tree.leaves(resumed._fv3_duo_restart_bundle), strict=True):
+            np.testing.assert_array_equal(a, b)
+    elif lane.endswith("column"):
+        restored = {k: v.data for k, v in resumed.state.tracers.items()}
+    else:
+        restored = resumed.tracers
+    assert set(final) == set(restored)
+    for name in final:
+        np.testing.assert_array_equal(final[name], restored[name])
+    if lane != "fv3-closed":
+        started, loaded = driver.cell_centre_state(), resumed.cell_centre_state()
+        for name in ("T", "p_s", "phis", "u", "v"):
+            np.testing.assert_array_equal(getattr(started, name).data, getattr(loaded, name).data)
+
+    with np.load(checkpoints[-1]) as data:
+        old = {k: data[k] for k in data.files
+               if k.removeprefix("carry_dmtr_").removeprefix("trc_") not in opts}
+    if "tracer_names" in old:
+        old["tracer_names"] = np.asarray([n for n in old["tracer_names"] if n not in opts])
+    table_key = ("fv3duo_tracer_names" if lane.startswith("fv3") else
+                 "latloncol_tracer_names" if lane.endswith("column") else None)
+    if table_key is not None:
+        leaf_prefix = "q_" if lane.startswith("fv3") else "latloncol_q_"
+        names = old[table_key]
+        kept = [(name, old.pop(f"{leaf_prefix}{i}")) for i, name in enumerate(names)]
+        kept = [(name, value) for name, value in kept if name not in opts]
+        old[table_key] = np.asarray([n for n, _ in kept])
+        old.update({f"{leaf_prefix}{i}": value for i, (_, value) in enumerate(kept)})
+        if lane.startswith("fv3"):
+            old["_nq"] = np.int64(len(kept))
+    old_path = checkpoints[-1].with_name("old.npz")
+    np.savez(old_path, **old)
+    resumed.load_checkpoint(old_path)
+    if lane == "fv3-closed":
+        restored = dict(zip(driver.tracer_registry.names, resumed._fv3_duo_restart_bundle["q"], strict=True))
+    elif lane.endswith("column"):
+        restored = {k: v.data for k, v in resumed.state.tracers.items()}
+    else:
+        restored = resumed.tracers
+    for name in opts:
+        np.testing.assert_array_equal(restored[name], 0.0)
+
+    if lane == "fv3-closed":
+        guard_config = cfg._replace(microphysics="kessler", seifert_beheng_variant="gsam_m2005")
+        legacy = ModelDriver(guard_config, output_dir=str(tmp_path / "guard"))
+    legacy.setup()
+    with pytest.raises(ValueError, match="option tracers") as error:
+        legacy.load_checkpoint(checkpoints[-1])
+    assert all(name in str(error.value) for name in opts)
+
+
+@pytest.mark.parametrize("scheme,variant", [
+    ("seifert_beheng", "icon_2mom"),
+    ("icon_cloudice2mom", "gsam_m2005"),
+])
+def test_per_rank_option_carry_aux(tmp_path, scheme, variant):
+    import jax.numpy as jnp
+    from legoesm.driver.distributed_checkpoint import (
+        load_checkpoint_distributed, save_checkpoint_distributed,
+    )
+
+    cfg = _s7b_driver_config("compiled", scheme, variant)
+    driver = ModelDriver(cfg, output_dir=str(tmp_path / "run"))
+    driver.setup()
+    options = option_tracers(cfg)
+    for i, tracer in enumerate(options, start=1):
+        driver.tracers[tracer.name] = jnp.full_like(driver.q_v, i)
+    expected = {t.name: driver.tracers[t.name] for t in options}
+    aux = driver._checkpoint_carry_aux()
+    save_checkpoint_distributed(tmp_path / "rank", driver.state, 0, 1, 0, 0.0,
+                                diag_accumulators=aux)
+    _, _, _, _, loaded = load_checkpoint_distributed(tmp_path / "rank", 0, 1)
+    for name in expected:
+        driver.tracers[name] = jnp.zeros_like(driver.q_v)
+    driver._carry_aux = dict(loaded)
+    driver._restore_dm_tracers_from_carry_aux()
+    for name, value in expected.items():
+        np.testing.assert_array_equal(driver.tracers[name], value)
+
+    old = {k: v for k, v in aux.items() if k.removeprefix("dmtr_") not in expected}
+    save_checkpoint_distributed(tmp_path / "old_rank", driver.state, 0, 1, 0, 0.0,
+                                diag_accumulators=old)
+    _, _, _, _, driver._carry_aux = load_checkpoint_distributed(tmp_path / "old_rank", 0, 1)
+    driver._restore_dm_tracers_from_carry_aux()
+    for name in expected:
+        np.testing.assert_array_equal(driver.tracers[name], 0.0)

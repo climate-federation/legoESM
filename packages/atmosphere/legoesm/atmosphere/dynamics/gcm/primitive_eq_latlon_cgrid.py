@@ -1051,6 +1051,7 @@ def latlon_legacy_pe_tendencies(
     *,
     geom_pads: tuple | None = None,
     dt=None,
+    include_host_omega=False,
 ):
     """Compute hydrostatic PE tendencies on the lat-lon C-grid.
 
@@ -1436,8 +1437,11 @@ def latlon_legacy_pe_tendencies(
         # capture at section 9); the advective v·∇ln p part is added
         # below (shared field).  Default OFF pending the #1029(b) lid
         # treatment — see the config-field comment.
-        adiabatic = kappa * Tv * sb81_omega_over_p_dyn(
+        omega_over_p = sb81_omega_over_p_dyn(
             _cumsum_dp, sigma_coord, p_s, dp_s_dt=_dp_s_dt_raw)
+        adiabatic = kappa * Tv * omega_over_p
+        if include_host_omega:
+            omega = omega_over_p * p_full
     else:
         if _hybrid:
             omega = compute_omega_hybrid(mass_flux, p_s, dp_s_dt, sigma_coord)
@@ -1482,7 +1486,8 @@ def latlon_legacy_pe_tendencies(
 
     dv_dt = latlon_pole_bc(dv_dt, config)
 
-    return du_dt, dv_dt, dT_dt, dp_s_dt, tracer_tends
+    result = du_dt, dv_dt, dT_dt, dp_s_dt, tracer_tends
+    return (*result, omega) if include_host_omega else result
 
 
 # ==============================================================================
@@ -1772,6 +1777,7 @@ class CGridLatLonPrimitiveEquationModel(IntegrationMixin):
         pole_v_bc_masks=None,
         geom_pads=None,
         energy_pre=None,
+        include_host_omega=False,
     ) -> tuple:
         """Advance one step on C-grid state (raw arrays). UN-jitted.
 
@@ -2138,9 +2144,15 @@ class CGridLatLonPrimitiveEquationModel(IntegrationMixin):
             if phys_state is not None:
                 phys_state = with_dyn_tendencies(
                     phys_state, cgrid_to_hydrostatic(state_c, grid), _hs_new, dt)
-            _pr = self._call_physics_raw(
-                physics_fn, _hs_new,
-                phys_state, grid=grid, sigma_coord=sigma_coord)
+            if include_host_omega:
+                omega = cgrid_latlon_pe_tendencies(
+                    state_new, grid, sigma_coord, self.config,
+                    geom_pads=geom_pads, dt=dt, include_host_omega=True)[-1]
+                _pr = physics_fn(_hs_new, grid, sigma_coord, phys_state, omega)
+            else:
+                _pr = self._call_physics_raw(
+                    physics_fn, _hs_new,
+                    phys_state, grid=grid, sigma_coord=sigma_coord)
             if type(_pr) is tuple:
                 phys_tend = _pr[0]
                 if len(_pr) > 1 and phys_state is not None:

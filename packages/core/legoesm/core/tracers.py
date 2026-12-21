@@ -82,6 +82,11 @@ def option_tracer_slots(microphysics_config) -> dict[str, int]:
             enumerate(option_tracers(microphysics_config), start=N_INACT_PACKED_SLOT)}
 
 
+def option_tracer_units() -> dict[str, str]:
+    """Metadata for rebuilding named Fields from the packed segment carry."""
+    return {tracer.name: tracer.units for tracer in _ICON_2MOM_TRACERS}
+
+
 def checkpoint_option_tracers(names) -> tuple[str, ...]:
     """Recognize option tracers in a named checkpoint's tracer inventory.
 
