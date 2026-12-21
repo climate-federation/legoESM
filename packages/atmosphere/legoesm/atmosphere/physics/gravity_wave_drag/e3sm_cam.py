@@ -1987,7 +1987,7 @@ def e3sm_cam_gwd(
     orographic_only = not (
         config.pgwv > 0 and any(x != "orographic" for x in sources))
     if len(sources) == 1:
-        return _e3sm_cam_gwd_one_source(
+        out = _e3sm_cam_gwd_one_source(
             u, v, T, p_full, p_half, z_full, z_half, rho, lat, dt,
             config._replace(effgw=_effgw_for_source(config, sources[0])),
             h_topo_col=h_topo_col, frontgf_col=frontgf_col,
@@ -1995,13 +1995,14 @@ def e3sm_cam_gwd(
             land_frac_col=land_frac_col, p_ref_half=p_ref_half,
             orographic_only=orographic_only,
         )
+        return out._replace(sso=(out.du_dt, out.dv_dt)) if sources[0] == "orographic" else out
     unknown = [x for x in sources if x not in _CAM_SOURCE_ORDER]
     if unknown:
         raise ValueError(
             f"Unknown E3SM GWD source: {unknown[0]!r}. "
             "Choose 'orographic', 'frontal', 'background', or 'convective'."
         )
-    du = dv = dT = eps = None
+    du = dv = dT = eps = sso = None
     for src in [x for x in _CAM_SOURCE_ORDER if x in sources]:
         out = _e3sm_cam_gwd_one_source(
             u, v, T, p_full, p_half, z_full, z_half, rho, lat, dt,
@@ -2012,11 +2013,13 @@ def e3sm_cam_gwd(
             orographic_only=orographic_only,
             du_prior=du, dv_prior=dv,
         )
+        if src == "orographic":
+            sso = (out.du_dt, out.dv_dt)
         du = out.du_dt if du is None else du + out.du_dt
         dv = out.dv_dt if dv is None else dv + out.dv_dt
         dT = out.dT_dt if dT is None else dT + out.dT_dt
         eps = out.eps_gwd if eps is None else eps + out.eps_gwd
-    return GWDOutput(du_dt=du, dv_dt=dv, dT_dt=dT, eps_gwd=eps)
+    return GWDOutput(du_dt=du, dv_dt=dv, dT_dt=dT, eps_gwd=eps, sso=sso)
 
 
 def _e3sm_cam_gwd_one_source(

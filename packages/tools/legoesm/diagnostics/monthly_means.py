@@ -533,8 +533,11 @@ class SpatialMonthlyAccumulator:
         day_of_year: float,
         year: int,
         fields: dict[str, np.ndarray],
+        *,
+        duration: float | None = None,
     ) -> None:
-        """Add regridded 2-D fields, shape ``(nlat, nlon)``."""
+        """Add regridded 2-D samples, or time integrals for the given duration."""
+        weight = 1 if duration is None else duration
         key = self._key(day_of_year, year)
         bucket = self._data_2d.setdefault(key, {})
         new_count = self._call_counts.get(key, 0) + 1
@@ -553,7 +556,7 @@ class SpatialMonthlyAccumulator:
                 bucket[name] = (np.zeros_like(arr, dtype=np.float64), 0)
             s, c = bucket[name]
             s += arr.astype(np.float64)
-            bucket[name] = (s, c + 1)
+            bucket[name] = (s, c + weight)
 
     def add_3d(
         self,
@@ -755,7 +758,7 @@ class SpatialMonthlyAccumulator:
         data_2d: list = []
         for (yr, mo), bucket in self._data_2d.items():
             for name, (fsum, fcount) in bucket.items():
-                data_2d.append([int(yr), int(mo), name, int(fcount), _put(fsum)])
+                data_2d.append([int(yr), int(mo), name, fcount, _put(fsum)])
         data_3d: list = []
         for (yr, mo), bucket in self._data_3d.items():
             for name, (fsum, fcount) in bucket.items():
@@ -782,8 +785,8 @@ class SpatialMonthlyAccumulator:
         out.update(arrays)
         return out
 
-    def set_state(self, state: dict) -> None:
-        """Restore state written by :meth:`get_state` (exact round-trip).
+    def set_state(self, state: dict, *, field_names: tuple[str, ...] | None = None) -> None:
+        """Restore state, optionally selecting which 2-D fields to retain.
 
         Raises ``ValueError`` on an unknown schema version or a
         construction-dimension mismatch (``nlat`` / ``nlon`` / ``nlev``).
@@ -810,9 +813,10 @@ class SpatialMonthlyAccumulator:
         self._data_2d = {(int(yr), int(mo)): {} for yr, mo in manifest["buckets_2d"]}
         self._data_3d = {(int(yr), int(mo)): {} for yr, mo in manifest["buckets_3d"]}
         for yr, mo, name, fcount, akey in manifest["data_2d"]:
-            self._data_2d.setdefault((int(yr), int(mo)), {})[name] = (
-                np.array(state[akey], dtype=np.float64), int(fcount),
-            )
+            if field_names is None or name in field_names:
+                self._data_2d.setdefault((int(yr), int(mo)), {})[name] = (
+                    np.array(state[akey], dtype=np.float64), fcount,
+                )
         for yr, mo, name, fcount, akey in manifest["data_3d"]:
             self._data_3d.setdefault((int(yr), int(mo)), {})[name] = (
                 np.array(state[akey], dtype=np.float64), int(fcount),
@@ -862,8 +866,11 @@ class SpatialDailyAccumulator:
         day_of_year: float,
         year: int,
         fields: dict[str, np.ndarray],
+        *,
+        duration: float | None = None,
     ) -> None:
-        """Add regridded 2-D fields, shape ``(nlat, nlon)``."""
+        """Add regridded 2-D samples, or time integrals for the given duration."""
+        weight = 1 if duration is None else duration
         key = self._key(day_of_year, year)
         bucket = self._data.setdefault(key, {})
         new_count = self._call_counts.get(key, 0) + 1
@@ -886,7 +893,7 @@ class SpatialDailyAccumulator:
                 bucket[name] = [sum_arr, 0, min_arr, max_arr]
             entry = bucket[name]
             entry[0] += arr
-            entry[1] += 1
+            entry[1] += weight
             if track:
                 np.minimum(entry[2], arr, out=entry[2])
                 np.maximum(entry[3], arr, out=entry[3])
@@ -1074,7 +1081,7 @@ class SpatialDailyAccumulator:
             for name, entry in bucket.items():
                 fsum, fcount, fmin, fmax = entry
                 entries.append([
-                    int(yr), int(doy), name, int(fcount),
+                    int(yr), int(doy), name, fcount,
                     _put(fsum),
                     None if fmin is None else _put(fmin),
                     None if fmax is None else _put(fmax),
@@ -1099,8 +1106,8 @@ class SpatialDailyAccumulator:
         out.update(arrays)
         return out
 
-    def set_state(self, state: dict) -> None:
-        """Restore state written by :meth:`get_state` (exact round-trip).
+    def set_state(self, state: dict, *, field_names: tuple[str, ...] | None = None) -> None:
+        """Restore state, optionally selecting which 2-D fields to retain.
 
         Raises ``ValueError`` on an unknown schema version or a
         construction-dimension mismatch (``nlat`` / ``nlon``).
@@ -1130,8 +1137,10 @@ class SpatialDailyAccumulator:
         # reconstructed from their saved entries below.
         self._data = {key: {} for key in self._call_counts}
         for yr, doy, name, fcount, skey, mnkey, mxkey in manifest["data"]:
+            if field_names is not None and name not in field_names:
+                continue
             fmin = None if mnkey is None else np.array(state[mnkey], dtype=np.float64)
             fmax = None if mxkey is None else np.array(state[mxkey], dtype=np.float64)
             self._data.setdefault((int(yr), int(doy)), {})[name] = [
-                np.array(state[skey], dtype=np.float64), int(fcount), fmin, fmax,
+                np.array(state[skey], dtype=np.float64), fcount, fmin, fmax,
             ]

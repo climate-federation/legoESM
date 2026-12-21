@@ -11,6 +11,7 @@ native grid layout and ``(ncol, nlev)`` column format is handled by a
 from __future__ import annotations
 
 import logging
+import math
 
 import jax
 import jax.numpy as jnp
@@ -44,6 +45,7 @@ from legoesm.forcing.surface_utils import (
 from legoesm.core.bulk_flux import SURFACE_FLUX_WIDTH_DEFAULTS
 from legoesm.core.grid_adapters import SingleColumnGrid, make_adapter
 from legoesm.core.physics_output import PhysicsOutput  # shared tendency pytree (moved to core)
+from legoesm.grids.protocol import mean_grid_spacing_m
 
 
 def _pin_carry_dtype(updated, carry_in):
@@ -352,6 +354,7 @@ class PhysicsPipeline:
         # ``None`` (default) preserves bit-exact single-mesh behavior.
         self.column_mesh = column_mesh
         self._cloud_scheme = "none"  # set by build_physics_pipeline
+        self.icon_koe_config = None
         # Clear-sky diagnostic (#843): static Python bool set by
         # build_physics_pipeline from config.output.clear_sky_diag.  When True,
         # the compiled segment runs a SECOND clouds-off compute_radiation_core
@@ -395,6 +398,8 @@ class PhysicsPipeline:
         self._cloud_diagnostic_condensate_scheme = None
         self._cloud_adiabatic_lwc_rate = None
         self._cloud_saturation_scheme = None
+        self._cloud_r_eff_scheme = None
+        self._cloud_icon_reff_hard_limit = None
         self._cloud_cover_condensate_q_ref = None
         # Convection scheme name + grid/vertical-coordinate objects for
         # grid-operator-backed convection inputs (moisture convergence,
@@ -408,7 +413,7 @@ class PhysicsPipeline:
         # build_physics_pipeline from the experiment config; the
         # defaults keep every carry slot inert (diagnostic schemes).
         # ``_turb_energy_field`` is the kernel keyword AND PhysicsState
-        # slot ("tke" / "qke") from the shared turbulence_scheme_traits;
+        # slot ("tke" / "qke" / "icon_turb_state") from the shared traits;
         # ``_gwd_prognostic`` marks the spectral GWD scheme whose wave-
         # action spectrum threads through ``gwd_spectrum``.
         self._turb_energy_field = None
@@ -573,6 +578,12 @@ class PhysicsPipeline:
         wind_speed = jnp.sqrt(u_low ** 2 + v_low ** 2 + 1.0)
         return rho_low, wind_speed
 
+    def _uses_jarvis_land_beta(self, w_land, T_land, sw_down_sfc, q_air, p_s):
+        return (self.land_soil_bucket and w_land is not None
+                and self.land_stomatal_beta and self.stomata_config is not None
+                and T_land is not None and sw_down_sfc is not None
+                and q_air is not None and p_s is not None)
+
     def _land_beta(self, w_land, T_land=None, sw_down_sfc=None,
                    q_air=None, p_s=None):
         """Soil-moisture evaporation efficiency ``beta`` in ``[beta_min, 1]``.
@@ -599,9 +610,7 @@ class PhysicsPipeline:
             return None
         w_frac = jnp.clip(w_land / self.land_bucket_w_max, 0.0, 1.0)
         beta_soil = self.land_beta_min + (1.0 - self.land_beta_min) * w_frac
-        if (not self.land_stomatal_beta or self.stomata_config is None
-                or T_land is None or sw_down_sfc is None
-                or q_air is None or p_s is None):
+        if not self._uses_jarvis_land_beta(w_land, T_land, sw_down_sfc, q_air, p_s):
             return beta_soil
         # Shared Jarvis stomatal limitation (carbon state unavailable on the
         # AMIP slab path -> LAI=None -> min(beta_soil, beta_canopy)).
@@ -1219,7 +1228,8 @@ class PhysicsPipeline:
                             icon_vdiff_state=None, phis=None, T_sfc_override=None,
                             icon_vdiff_land=None, land_fraction=None,
                             icon_conv_precip=None, lon=None, icon_mtnmask=None,
-                            option_moisture=None, host_omega=None):
+                            option_moisture=None, host_omega=None,
+                            icon_turb_state=None, qc_sgs=None):
         """Convection + microphysics + BL exchange with held radiation.
 
         KNOWN DIFFERENCE (sigma): continuity-derived w, not resolved.
@@ -1285,6 +1295,8 @@ class PhysicsPipeline:
         _C_H = self.C_H if C_H is None else C_H
         _C_E = self.C_E if C_E is None else C_E
 
+        icon_koe = self._cloud_scheme == "icon_koe"
+        koe_config = self.icon_koe_config
         ad = self.adapter
         nlev = self.sigma_full.shape[0]
         shape_3d = T.shape
@@ -1395,6 +1407,7 @@ class PhysicsPipeline:
         qke_out = qke
         icon_vdiff_out = icon_vdiff_state
         gwd_spectrum_out = gwd_spectrum
+        icon_turb_out = None
 
         # --- Grid-operator-backed convection inputs ----------------------
         # Winds for CMT (ZM/Tiedtke/Bechtold), resolved w for the KF
@@ -1645,6 +1658,8 @@ class PhysicsPipeline:
                         shf_w_m2=_shf_c, lhf_w_m2=_lhf_c,
                         dT_dt_rad=ad.flatten_3d(dT_dt_rad),
                         land_frac=_land_c)
+                if icon_koe:
+                    _extra_conv.update(icon_koe=True, koe_config=koe_config)
                 if _icon:
                     mask = self.icon_mtnmask if icon_mtnmask is None else icon_mtnmask
                     if mask is None:
@@ -1711,6 +1726,7 @@ class PhysicsPipeline:
                     sigma=jnp.broadcast_to(
                         self._sigma_coord.sigma_full,
                         (ad.ncol, nlev)).astype(T_col.dtype),
+                    **({"icon_koe": True, "koe_config": koe_config} if icon_koe else {}),
                 )
             elif _ctr.is_cmt_capable:
                 # Zhang-McFarlane (CAM6): CMT winds, no MC kwarg; the
@@ -2517,7 +2533,43 @@ class PhysicsPipeline:
                         else ad.flatten_2d(sfc_tauy_override)
                     ),
                 )
-            if icon_vdiff:
+            if self._turb_energy_field == "icon_turb_state":
+                from legoesm.atmosphere.physics._shared import compute_rho
+                from legoesm.atmosphere.physics.turbulence.icon_turb import (
+                    IconTurbColumn, icon_turb_column_step, icon_turb_surface,
+                )
+                from legoesm.grids.horizontal_kinematics import horizontal_deformation_divergence
+
+                if not _winds_on_t_grid:
+                    raise ValueError("ICON turbulence requires winds on the physics grid")
+                if q_c is None:
+                    raise ValueError("ICON turbulence requires atmospheric cloud liquid")
+                z_full, z_half = compute_heights_from_sigma(T_col, p_half_col, q_v=q_v_col)
+                column = IconTurbColumn(
+                    u_col, v_col, T_col, q_v_col, ad.flatten_3d(q_c),
+                    p_full_col, p_half_col, z_full, z_half,
+                    compute_rho(T_col, p_full_col, q_v=q_v_col),
+                    jnp.diff(p_half_col, axis=-1) / constants.g,
+                )
+                land = self.f_land
+                if land is None and getattr(self, "run_has_no_land", False):
+                    land = jnp.zeros_like(p_s)
+                surface, l_hori = icon_turb_surface(
+                    _turb_kwargs["config"], self._grid, T_sfc_col, q_sat_sfc_col,
+                    land_frac=land, forcing={"sea_ice_frac": sic})
+                if isinstance(self._grid, SingleColumnGrid):
+                    # KNOWN DIFFERENCE: the isolated column has zero resolved
+                    # horizontal deformation and divergence.
+                    hdef2 = hdiv = jnp.zeros_like(u)
+                else:
+                    hdef2, hdiv = horizontal_deformation_divergence(u, v, self._grid)
+                turb_out, icon_turb_out = icon_turb_column_step(
+                    _turb_kwargs["config"], column, surface, icon_turb_state,
+                    dt=dt, l_hori=l_hori, coord=self.sigma_coord,
+                    hdef2=ad.flatten_3d(hdef2), hdiv=ad.flatten_3d(hdiv),
+                    surface_flux=_turb_kwargs.get("surface_flux"),
+                )
+            elif icon_vdiff:
                 from legoesm.atmosphere.physics.turbulence.integration import (
                     icon_vdiff_single_surface, icon_vdiff_surface_humidity,
                 )
@@ -2619,6 +2671,8 @@ class PhysicsPipeline:
             _wind_sq = _wind_sq + _du_i ** 2 + _dv_i ** 2
             dT_dt = dT_dt + ad.unflatten_3d(turb_out.dT_dt)
             dq_v_dt = dq_v_dt + ad.unflatten_3d(turb_out.dq_v_dt)
+            if self._turb_energy_field == "icon_turb_state":
+                dq_c_dt = dq_c_dt + ad.unflatten_3d(turb_out.dq_c_dt)
             if icon_vdiff or _is_mynn_kernel(self.turbulence_fn):
                 # Route the paired condensate tendencies to their host tracers.
                 dq_c_dt = dq_c_dt + ad.unflatten_3d(turb_out.dq_c_dt)
@@ -2637,6 +2691,31 @@ class PhysicsPipeline:
                 # lhflx, keeps the bulk heat: no in-tree kernel does it and each
                 # leg stays individually truthful.)
                 evap_sfc = None
+
+        koe_profiles = ttend_clcov = None
+        if icon_koe:
+            from legoesm.atmosphere.physics.clouds.icon_cloud_cover import run_icon_koe_columns
+            from legoesm.atmosphere.physics.physics_state import require_icon_qc_sgs
+
+            carry = require_icon_qc_sgs(qc_sgs, ad.ncol, nlev)
+            plume = conv_out.icon_koe_convection
+            if plume is None and self._conv_scheme in ("bechtold", "tiedtke"):
+                raise ValueError(
+                    f"ICON KOE requires a plume from {self._conv_scheme!r} convection")
+            qi_koe = q_i
+            if q_i is not None and conv_out.dq_i_conv_dt is not None:
+                qi_koe = q_i + dt * ad.unflatten_3d(conv_out.dq_i_conv_dt)
+            clouds = run_icon_koe_columns(
+                T + dt * (dT_dt_conv + ad.unflatten_3d(turb_out.dT_dt)), p_s,
+                {"q_v": q_v + dt * (dq_v_dt_conv + ad.unflatten_3d(turb_out.dq_v_dt)),
+                 "q_c": q_c + dt * (dq_c_dt_conv + ad.unflatten_3d(turb_out.dq_c_dt)),
+                 "q_i": qi_koe, "q_s": q_s, "N_c": N_c, "N_i": N_i},
+                self._sigma_coord, turb_out.sdss, carry[:, 0, :], dt,
+                convection=None if plume is None else (plume, conv_out.dq_c_conv_dt),
+                config=koe_config)
+            koe_profiles = clouds.pack_carry(carry.dtype)
+            ttend_clcov = ad.unflatten_3d(clouds.ttend_clcov)
+            dT_dt = dT_dt + ttend_clcov
 
         # --- Budget-ledger capture: turbulence row -------------------------
         # The BL scheme's tendencies INCLUDE its implicit surface-flux bottom
@@ -2799,6 +2878,15 @@ class PhysicsPipeline:
                         self.subgrid_topo_stddev
                     )
                 gwd_out = self.gwd_fn(**_gwd_kwargs, **_e3sm_kw, **_mcf_kw)
+            if icon_turb_out is not None:
+                from legoesm.atmosphere.physics.gravity_wave_drag.integration import (
+                    orographic_acceleration,
+                )
+                from legoesm.atmosphere.physics.turbulence.icon_turb import with_icon_sso
+
+                sso = orographic_acceleration(self._gwd_scheme, gwd_out)
+                if sso is not None:
+                    icon_turb_out = with_icon_sso(icon_turb_out, *sso)
             _du_i = ad.unflatten_3d(gwd_out.du_dt)
             _dv_i = ad.unflatten_3d(gwd_out.dv_dt)
             du_dt, dv_dt = du_dt + _du_i, dv_dt + _dv_i
@@ -2938,7 +3026,13 @@ class PhysicsPipeline:
             _bl_out = _bl_out.at[ROW_RADIATION].set(_bl_rad)
             _bl_out = _bl_out.at[ROW_OTHER].set(_bl_other)
 
+        convective = (conv_out.lightning_diagnostics(
+            lpi=_conv_cfg.icon_lpi, lfd=_conv_cfg.icon_lfd) if _icon else None)
         return PhysicsOutput(
+            convective_diagnostics=(
+                {key: value.reshape(T.shape[:-1]) for key, value in convective.items()}
+                if convective is not None else None
+            ),
             dT_dt=dT_dt,
             dq_v_dt=dq_v_dt,
             dq_c_dt=dq_c_dt,
@@ -2975,6 +3069,8 @@ class PhysicsPipeline:
             icon_vdiff_state=_pin_carry_dtype(icon_vdiff_out, icon_vdiff_state),
             icon_vdiff_land=icon_vdiff_land,
             gwd_spectrum=_pin_carry_dtype(gwd_spectrum_out, gwd_spectrum),
+            icon_turb_state=icon_turb_out,
+            qc_sgs=koe_profiles, ttend_clcov=ttend_clcov,
             w_land=_pin_carry_dtype(w_land_new, w_land),
             snow=_pin_carry_dtype(snow_new, snow),
             land_runoff=land_runoff,
@@ -3186,6 +3282,8 @@ class PhysicsPipeline:
                 self, "_clubb_cf_override_floor", None),
             saturation_scheme=getattr(
                 self, "_cloud_saturation_scheme", None),
+            r_eff_scheme=getattr(self, "_cloud_r_eff_scheme", None),
+            icon_reff_hard_limit=getattr(self, "_cloud_icon_reff_hard_limit", None),
             cover_condensate_q_ref=getattr(
                 self, "_cloud_cover_condensate_q_ref", None),
             clubb_mf_cloud=getattr(self, "_clubb_mf_cloud", None),
@@ -3233,7 +3331,7 @@ class PhysicsPipeline:
                                conv_precip=None, land_ml=None, w_land=None,
                                snow=None, land_ml_params=None,
                                cloud_fraction=None, conv_precip_frozen=None,
-                               T_ice_skin=None, icon_vdiff_land=None):
+                               T_ice_skin=None, icon_vdiff_land=None, qc_sgs=None):
         """Compute radiation tendencies and fluxes (pure JAX, no I/O).
 
         Returns ``(dT_dt_rad, sw_net_sfc, lw_net_sfc, sw_up_toa,
@@ -3585,6 +3683,13 @@ class PhysicsPipeline:
             )
             _mg2_ice_dcs_m, _mg2_ice_slope_w = mg2_rel_ice_params(
                 self.micro_config)
+            icon_koe_clouds = None
+            if cloud_scheme == "icon_koe":
+                from legoesm.atmosphere.physics.clouds.icon_cloud_cover import KoeCloudProfiles
+                from legoesm.atmosphere.physics.physics_state import require_icon_qc_sgs
+
+                carry = require_icon_qc_sgs(qc_sgs, ad.ncol, nlev)
+                icon_koe_clouds = KoeCloudProfiles.from_carry(carry)
             cloud_props = compute_cloud_properties(
                 T=T_col, p_full=p_full_col, q_v=q_v_col, dp=dp_col,
                 config=cloud_config, q_cloud=q_c_col, q_ice=q_i_col,
@@ -3596,6 +3701,7 @@ class PhysicsPipeline:
                 # helper and refusal as the MPAS radiation lane).
                 mg2_ice_dcs_m=_mg2_ice_dcs_m,
                 mg2_ice_slope_log_width=_mg2_ice_slope_w,
+                icon_koe_clouds=icon_koe_clouds,
                 mg2_slope_floor_rel_width=getattr(
                     self.micro_config, "mg2_slope_floor_rel_width", None),
             )
@@ -3784,7 +3890,8 @@ class PhysicsPipeline:
 
     def build_step_unified(self, static_need_rad: bool | None = None,
                            rad_stop_gradient: bool = False,
-                           jit: bool = True, mynn_initflag=None):
+                           jit: bool = True, mynn_initflag=None,
+                           rad_update_steps: int = 1):
         """Build a JIT-compiled unified physics step with radiation sub-cycling.
 
         ``rad_stop_gradient`` (radiation-as-forcing): wrap the radiation core's
@@ -3847,8 +3954,25 @@ class PhysicsPipeline:
             the cond is elided here and only one branch is traced.
             ``None`` (default) preserves the original data-dependent
             cond for callers that still gate radiation inline.
+        rad_update_steps : int, optional
+            ICON KOE uses the incoming profiles on cadenced radiation calls.
+            The direct pipeline can also build the held-only KOE step for a
+            separate radiation refresh.
         """
         pipeline = self
+        fused_koe = (pipeline._cloud_scheme == "icon_koe"
+                     and static_need_rad is not False and rad_update_steps <= 1)
+        if pipeline._cloud_scheme == "icon_koe":
+            from legoesm.atmosphere.physics.turbulence.icon_turb import icon_turb_turbulence
+
+            if pipeline.turbulence_fn is not icon_turb_turbulence:
+                raise ValueError("cloud_scheme='icon_koe' requires turbulence='icon_turb'")
+        if fused_koe and pipeline._conv_scheme == "bechtold" and (
+                pipeline.convection_config.use_ifs_shallow_closure
+                or pipeline.convection_config.use_ifs_capdcycl):
+            raise NotImplementedError(
+                "Fused ICON KOE cannot supply current radiative heating to the "
+                "Bechtold shallow or diurnal CAPE closure before its plume is computed")
         # turbulence='mynn25': the cold-start build (True) or every other
         # step (False), REQUIRED; any other scheme must not get it (N4/R1).
         if _is_mynn_kernel(self.turbulence_fn):
@@ -3899,7 +4023,8 @@ class PhysicsPipeline:
                          turb_dq_v_prev=None, evap_sfc_prev=None,
                          zc_T_prev=None, zc_q_v_prev=None, zc_p_s_prev=None,
                          zm_pblh_prev=None, icon_vdiff_state=None, icon_vdiff_land=None,
-                         icon_mtnmask=None, option_moisture=None, host_omega=None):
+                         icon_mtnmask=None, option_moisture=None, host_omega=None,
+                         icon_turb_state=None, qc_sgs=None):
 
             # Sundqvist gscond carry (grid shape); all three or none.
             _zc_in = (zc_T_prev, zc_q_v_prev, zc_p_s_prev)
@@ -3964,53 +4089,71 @@ class PhysicsPipeline:
                 # The ICON Seifert–Beheng bridge uses phis for interface heights.
                 # Learned wrappers also receive land_frac at this boundary.
 
-                rad_result = pipeline.compute_radiation_core(
-                        T, p_s, q_v, sst, sic, lat, lon,
-                        day_of_year, seconds_of_day,
-                        solar_weights, s_0, o3_vmr, aerosol_od,
-                        aerosol_lw_od_precomputed=aerosol_lw_od,
-                        aerosol_sw_volc_precomputed=aerosol_sw_volc,
-                        aerosol_ccn_aod=aerosol_ccn_aod,
-                        o3_top_vmr=o3_top_vmr,
-                        tau_equator=tau_equator, tau_pole=tau_pole,
-                        albedo_ice=albedo_ice, albedo_ocean=albedo_ocean,
-                        ghg_vmr_override=ghg_vmr_override,
-                        q_c=q_c, q_i=q_i, N_c=N_c, N_i=N_i,
-                        cloud_scheme=pipeline._cloud_scheme,
-                        u=u, v=v, dt=dt, T_land=T_land,
-                        sfc_albedo_override=sfc_albedo_override,
-                        sfc_T_override=sfc_T_override,
-                        sfc_emissivity_override=sfc_emissivity_override,
-                        sfc_lw_up=sfc_lw_up,
-                        sfc_sw_up=sfc_sw_up, sfc_sw_down=sfc_sw_down,
-                        conv_precip=conv_precip, land_ml=land_ml, w_land=w_land,
-                        snow=snow, land_ml_params=land_ml_params,
-                        cloud_fraction=cloud_fraction,
-                        conv_precip_frozen=conv_precip_frozen,
-                        T_ice_skin=ice_T_skin,
-                        **({"icon_vdiff_land": icon_vdiff_land}
-                           if icon_vdiff_land is not None else {}),
-                    )
-                (dT_dt_rad, sw_net_sfc, lw_net_sfc,
-                 sw_up_toa, lw_up_toa, sw_down_toa, T_land_new, land_ml_new) = rad_result[:8]
+                def solve_radiation(profiles):
+                    rad_result = pipeline.compute_radiation_core(
+                            T, p_s, q_v, sst, sic, lat, lon,
+                            day_of_year, seconds_of_day,
+                            solar_weights, s_0, o3_vmr, aerosol_od,
+                            aerosol_lw_od_precomputed=aerosol_lw_od,
+                            aerosol_sw_volc_precomputed=aerosol_sw_volc,
+                            aerosol_ccn_aod=aerosol_ccn_aod,
+                            o3_top_vmr=o3_top_vmr,
+                            tau_equator=tau_equator, tau_pole=tau_pole,
+                            albedo_ice=albedo_ice, albedo_ocean=albedo_ocean,
+                            ghg_vmr_override=ghg_vmr_override,
+                            q_c=q_c, q_i=q_i, N_c=N_c, N_i=N_i,
+                            cloud_scheme=pipeline._cloud_scheme,
+                            u=u, v=v, dt=dt, T_land=T_land,
+                            sfc_albedo_override=sfc_albedo_override,
+                            sfc_T_override=sfc_T_override,
+                            sfc_emissivity_override=sfc_emissivity_override,
+                            sfc_lw_up=sfc_lw_up,
+                            sfc_sw_up=sfc_sw_up, sfc_sw_down=sfc_sw_down,
+                            conv_precip=conv_precip, land_ml=land_ml, w_land=w_land,
+                            snow=snow, land_ml_params=land_ml_params,
+                            cloud_fraction=cloud_fraction,
+                            conv_precip_frozen=conv_precip_frozen,
+                            T_ice_skin=ice_T_skin,
+                            qc_sgs=profiles,
+                            **({"icon_vdiff_land": icon_vdiff_land}
+                               if icon_vdiff_land is not None else {}),
+                        )
+                    (dT_dt_rad, sw_net_sfc, lw_net_sfc,
+                     sw_up_toa, lw_up_toa, sw_down_toa, T_land_new, land_ml_new) = rad_result[:8]
+                    land_exchange = None if icon_vdiff_land is None else rad_result[8]
 
-                # Radiation-as-forcing: cut radiation's reverse-mode so the
-                # expensive rrtmgp adjoint never enters the rollout backward
-                # graph (the dominant, grid-size-scaling compile cost).
-                # T_land_new is included (it is a radiation-core output;
-                # leaving it differentiable re-introduces the rrtmgp adjoint)
-                # -> the slab-land skin update is forward-only too. Moot for
-                # ocean-only AIMIP; see build_step_unified docstring SCOPE.
-                if rad_stop_gradient:
-                    (dT_dt_rad, sw_net_sfc, lw_net_sfc, sw_up_toa,
-                     lw_up_toa, sw_down_toa, T_land_new) = jax.lax.stop_gradient(
+                    # Radiation-as-forcing: cut radiation's reverse-mode so the
+                    # expensive rrtmgp adjoint never enters the rollout backward
+                    # graph (the dominant, grid-size-scaling compile cost).
+                    # T_land_new is included (it is a radiation-core output;
+                    # leaving it differentiable re-introduces the rrtmgp adjoint)
+                    # -> the slab-land skin update is forward-only too. Moot for
+                    # ocean-only AIMIP; see build_step_unified docstring SCOPE.
+                    if rad_stop_gradient:
                         (dT_dt_rad, sw_net_sfc, lw_net_sfc, sw_up_toa,
-                         lw_up_toa, sw_down_toa, T_land_new))
+                         lw_up_toa, sw_down_toa, T_land_new) = jax.lax.stop_gradient(
+                            (dT_dt_rad, sw_net_sfc, lw_net_sfc, sw_up_toa,
+                             lw_up_toa, sw_down_toa, T_land_new))
+
+                    return ((dT_dt_rad, sw_net_sfc, lw_net_sfc,
+                             sw_up_toa, lw_up_toa, sw_down_toa), T_land_new, land_ml_new, land_exchange)
+
+                if fused_koe:
+                    flux_zero = jnp.zeros_like(p_s)
+                    if (pipeline.albedo_land is not None and pipeline._uses_jarvis_land_beta(
+                            w_land, T_land, flux_zero, q_v[..., -1], p_s)):
+                        raise NotImplementedError(
+                            "Fused ICON KOE cannot supply current downwelling shortwave to "
+                            "Jarvis land evaporation before its turbulence diagnosis")
+                    # KOE needs convection and turbulence first. The remaining
+                    # eligible processes do not consume the radiation outputs.
+                    radiative = (jnp.zeros_like(T),) + (flux_zero,) * 5
+                else:
+                    radiative, T_land_new, land_ml_new, land_exchange = solve_radiation(qc_sgs)
 
                 physics_out = pipeline.physics_step_no_rad(
                     T, p_s, q_v, q_c, q_r, conv_prog, u, v, sst, sic, lat, dt,
-                    dT_dt_rad, sw_net_sfc, lw_net_sfc,
-                    sw_up_toa, lw_up_toa, sw_down_toa,
+                    *radiative,
                     sbm_tau_c=sbm_tau_c, sbm_RH_ref=sbm_RH_ref,
                     C_H=C_H, C_E=C_E, T_land=T_land,
                     q_i=q_i, q_s=q_s, q_g=q_g, N_c=N_c, N_r=N_r, N_i=N_i,
@@ -4024,6 +4167,7 @@ class PhysicsPipeline:
                     sfc_taux_override=sfc_taux_override,
                     sfc_tauy_override=sfc_tauy_override,
                     tke=tke, qke=qke, gwd_spectrum=gwd_spectrum,
+                    icon_turb_state=icon_turb_state, qc_sgs=qc_sgs,
                     icon_vdiff_state=icon_vdiff_state, phis=phis,
                     T_sfc_override=sfc_T_override, icon_vdiff_land=icon_vdiff_land,
                     land_fraction=land_frac if icon_vdiff_state is not None else None,
@@ -4039,8 +4183,24 @@ class PhysicsPipeline:
                     icon_mtnmask=icon_mtnmask,
                 )
 
+                if fused_koe:
+                    radiative, T_land_new, land_ml_new, land_exchange = solve_radiation(physics_out.qc_sgs)
+                    dT_dt_rad, sw_net_sfc, lw_net_sfc, sw_up_toa, lw_up_toa, sw_down_toa = radiative
+                    ledger = physics_out.budget_ledger
+                    if ledger is not None:
+                        from legoesm.diagnostics.process_ledger import ROW_RADIATION, ledger_entry
+
+                        dsigma = pipeline.sigma_half[1:] - pipeline.sigma_half[:-1]
+                        ledger = ledger.at[ROW_RADIATION].set(ledger_entry(
+                            None, dT_dt_rad, p_s, dsigma, area=pipeline._ledger_area))
+                    physics_out = physics_out._replace(
+                        dT_dt=physics_out.dT_dt + dT_dt_rad,
+                        sw_net_sfc=sw_net_sfc, lw_net_sfc=lw_net_sfc,
+                        sw_up_toa=sw_up_toa, lw_up_toa=lw_up_toa,
+                        sw_down_toa=sw_down_toa, budget_ledger=ledger,
+                    )
                 if icon_vdiff_land is not None:
-                    physics_out = physics_out._replace(icon_vdiff_land=rad_result[8])
+                    physics_out = physics_out._replace(icon_vdiff_land=land_exchange)
 
                 # Cast to storage dtype so both lax.cond branches match.
                 # The stateful-physics carries are EXEMPT: their dtype is
@@ -4050,20 +4210,19 @@ class PhysicsPipeline:
                 from legoesm.core.precision import get_policy
                 _dt = get_policy().storage
                 _cast = lambda x: x.astype(_dt) if hasattr(x, 'astype') else x
-                new_held = tuple(_cast(h) for h in (
-                    dT_dt_rad, sw_net_sfc, lw_net_sfc,
-                    sw_up_toa, lw_up_toa, sw_down_toa,
-                ))
+                new_held = tuple(_cast(h) for h in radiative)
                 _carries = (physics_out.tke, physics_out.qke,
                             physics_out.gwd_spectrum, physics_out.w_land,
                             physics_out.snow, physics_out.cloud_fraction,
+                            physics_out.icon_turb_state, physics_out.qc_sgs,
                             physics_out.icon_vdiff_state, physics_out.icon_vdiff_land)
                 physics_out = jax.tree.map(_cast, physics_out)
                 physics_out = physics_out._replace(
                     tke=_carries[0], qke=_carries[1],
                     gwd_spectrum=_carries[2], w_land=_carries[3],
                     snow=_carries[4], cloud_fraction=_carries[5],
-                    icon_vdiff_state=_carries[6], icon_vdiff_land=_carries[7],
+                    icon_turb_state=_carries[6], qc_sgs=_carries[7],
+                    icon_vdiff_state=_carries[8], icon_vdiff_land=_carries[9],
                 )
                 return ((physics_out, new_held, _cast(T_land_new), land_ml_new)
                         + _skin_tail(ice_T_skin, new_held, physics_out, sic,
@@ -4109,6 +4268,7 @@ class PhysicsPipeline:
                     sfc_taux_override=sfc_taux_override,
                     sfc_tauy_override=sfc_tauy_override,
                     tke=tke, qke=qke, gwd_spectrum=gwd_spectrum,
+                    icon_turb_state=icon_turb_state, qc_sgs=qc_sgs,
                     icon_vdiff_state=icon_vdiff_state, phis=phis,
                     T_sfc_override=sfc_T_override, icon_vdiff_land=icon_vdiff_land,
                     land_fraction=land_frac if icon_vdiff_state is not None else None,
@@ -4136,13 +4296,15 @@ class PhysicsPipeline:
                 _carries = (physics_out.tke, physics_out.qke,
                             physics_out.gwd_spectrum, physics_out.w_land,
                             physics_out.snow, physics_out.cloud_fraction,
+                            physics_out.icon_turb_state, physics_out.qc_sgs,
                             physics_out.icon_vdiff_state, physics_out.icon_vdiff_land)
                 physics_out = jax.tree.map(_cast, physics_out)
                 physics_out = physics_out._replace(
                     tke=_carries[0], qke=_carries[1],
                     gwd_spectrum=_carries[2], w_land=_carries[3],
                     snow=_carries[4], cloud_fraction=_carries[5],
-                    icon_vdiff_state=_carries[6], icon_vdiff_land=_carries[7],
+                    icon_turb_state=_carries[6], qc_sgs=_carries[7],
+                    icon_vdiff_state=_carries[8], icon_vdiff_land=_carries[9],
                 )
                 # multilayer land state (if any) rides through the no-rad sub-steps
                 # unchanged — it advances only on radiation steps (like the slab).
@@ -4714,11 +4876,6 @@ def _fill_bechtold_dx(scheme, leaf, grid_dx_m):
     return leaf
 
 
-def mean_grid_spacing_m(grid):
-    """Grid spacing [m] = sqrt of the mean cell area (``GridProtocol``)."""
-    return float(jnp.sqrt(jnp.mean(jnp.asarray(grid.grid_area))))
-
-
 def _zm_overrides(config):
     """ZM leaf overrides from the flat zm_* scalars; refuses them when the run
     does not select zhang_mcfarlane (they would be silently inert)."""
@@ -4886,6 +5043,8 @@ def _resolve_convection(config):
                 config, 'bechtold_use_ifs_capdcycl', True),
             ifs_shallow_nosupply=config.bechtold_ifs_shallow_nosupply,
             ifs_hard_switches=config.bechtold_ifs_hard_switches,
+            icon_lpi=config.bechtold_icon_lpi,
+            icon_lfd=config.bechtold_icon_lfd,
             ifs_openifs_cloud_top_fixer=config.bechtold_ifs_openifs_cloud_top_fixer,
             ifs_enthalpy_correction=config.bechtold_ifs_enthalpy_correction,
             use_ifs_land_rhebc=getattr(
@@ -6178,7 +6337,7 @@ def refuse_cap_floor_on_fv(config) -> None:
 
 
 def build_physics_pipeline(grid, sigma, config, spacing_grid=None, *,
-                           column_auxiliary=False, phis=None):
+                           column_auxiliary=False, phis=None, column_area=None):
     """Build a PhysicsPipeline from an ExperimentConfig.
 
     All scheme selection happens here via registries; the resulting
@@ -6195,6 +6354,8 @@ def build_physics_pipeline(grid, sigma, config, spacing_grid=None, *,
         The GLOBAL grid Bechtold's ``dx_m`` is filled from when ``grid`` is
         only this process's piece (MPI band, lat-band shard, cube tile), so
         every piece runs the single-process spacing.  Defaults to ``grid``.
+    column_area : float, optional
+        Area in m² for ICON turbulence on a direct SingleColumnGrid.
     phis : array, optional
         Static surface geopotential on ``grid``. ICON convection builds its
         mountain mask from this global field. Partitioned drivers can
@@ -6205,8 +6366,38 @@ def build_physics_pipeline(grid, sigma, config, spacing_grid=None, *,
     -------
     PhysicsPipeline
     """
-    from legoesm.driver.config import refuse_bool_floats
+    from legoesm.driver.config import icon_koe_pairing_errors, refuse_bool_floats
     refuse_bool_floats(config)  # float() reads YAML true/false as 1/0 (#2708)
+    icon_column_spacing = None
+    icon_turb = config.turbulence == "icon_turb"
+    icon_column = icon_turb and isinstance(grid, SingleColumnGrid)
+    if icon_column:
+        if (column_area is None or isinstance(column_area, bool)
+                or getattr(column_area, "dtype", None) == jnp.bool_
+                or not math.isfinite(column_area) or column_area <= 0):
+            raise ValueError("ICON turbulence on SingleColumnGrid requires positive finite column_area (m²)")
+        icon_column_spacing = math.sqrt(column_area)
+    elif column_area is not None:
+        raise ValueError("column_area is only used by ICON turbulence on SingleColumnGrid")
+    cloud_scheme = getattr(config, "cloud_scheme", "none")
+    koe_config = None
+    if cloud_scheme == "icon_koe":
+        errors = icon_koe_pairing_errors(config.turbulence, config.radiation)
+        if errors:
+            raise ValueError("\n".join(errors))
+        if getattr(config, "physics_update_steps", 1) != 1:
+            raise ValueError("cloud_scheme='icon_koe' cannot hold non-radiative physics")
+        if getattr(config, "cld_macmic_num_steps", 1) != 1:
+            raise ValueError("cloud_scheme='icon_koe' requires cld_macmic_num_steps=1")
+        if config.microphysics == "ifs_cloudsc":
+            raise ValueError("cloud_scheme='icon_koe' cannot run with microphysics='ifs_cloudsc'")
+        from legoesm.atmosphere.physics.clouds.icon_cloud_cover import (
+            IconCloudCoverConfig, validate_icon_koe_config,
+        )
+        koe_config = getattr(config, "icon_koe", None)
+        if koe_config is None:
+            koe_config = IconCloudCoverConfig()
+        validate_icon_koe_config(koe_config)
     icon_vdiff = getattr(config, "turbulence", None) == "icon_vdiff"
     if icon_vdiff and config.use_multilayer_land and config.land_surface_scheme == "clm_ml":
         raise ValueError("icon_vdiff requires native land exchange velocities; "
@@ -6226,12 +6417,19 @@ def build_physics_pipeline(grid, sigma, config, spacing_grid=None, *,
 
     # Resolve convection via registry
     convection_fn, convection_config = _resolve_convection(config)
+    if (cloud_scheme == "icon_koe" and config.convection == "bechtold"
+            and convection_config.ifs_variant == "icon"):
+        raise ValueError("ICON Bechtold requires a KOE plume mapping")
     # Bechtold's resolution-aware closure, filled from the grid as on the
     # column lanes (a single column has no horizontal spacing).
+    grid_spacing = None
     if not isinstance(grid, SingleColumnGrid):
+        metric_grid = grid if spacing_grid is None else spacing_grid
+        if icon_turb and getattr(metric_grid, "grid_area", None) is None:
+            raise ValueError("ICON turbulence requires host grid cell area")
+        grid_spacing = mean_grid_spacing_m(metric_grid)
         convection_config = _fill_bechtold_dx(
-            config.convection, convection_config, mean_grid_spacing_m(
-                grid if spacing_grid is None else spacing_grid))
+            config.convection, convection_config, grid_spacing)
 
     # Resolve microphysics via registry
     micro_fn, micro_config = _resolve_microphysics(config)
@@ -6285,6 +6483,11 @@ def build_physics_pipeline(grid, sigma, config, spacing_grid=None, *,
         turb_config = materialize_sub_config(turbulence_config_for(config)).icon_vdiff
     else:
         turb_fn, turb_config = _resolve_turbulence(config)
+    if icon_turb:
+        spacing = icon_column_spacing if icon_column else grid_spacing
+        if spacing is None or not math.isfinite(spacing) or spacing <= 0.:
+            raise ValueError("ICON turbulence requires positive finite host grid spacing")
+        turb_config = turb_config._replace(l_hori=spacing)
 
     # Resolve gravity wave drag
     gwd_fn, gwd_config = _resolve_gwd(config)
@@ -6415,7 +6618,8 @@ def build_physics_pipeline(grid, sigma, config, spacing_grid=None, *,
     from legoesm.core.tracers import option_tracers
     pipeline.option_tracers = option_tracers(config)
     pipeline._micro_scheme = config.microphysics
-    pipeline._cloud_scheme = getattr(config, 'cloud_scheme', 'none')
+    pipeline._cloud_scheme = cloud_scheme
+    pipeline.icon_koe_config = koe_config
     # CLUBB sub-grid cloud fraction -> radiation (marine-Sc albedo lever).  Route
     # diagnostic CLUBB's PDF cloud fraction (carried out of physics_step_no_rad on
     # ``PhysicsOutput.cloud_fraction`` and back in to compute_radiation_core) into
@@ -6480,6 +6684,9 @@ def build_physics_pipeline(grid, sigma, config, spacing_grid=None, *,
         config, 'cloud_clubb_mf_cldfrac_fac', None)
     pipeline._cloud_saturation_scheme = getattr(
         config, 'cloud_saturation_scheme', None)
+    pipeline._cloud_r_eff_scheme = getattr(config, 'cloud_r_eff_scheme', None)
+    pipeline._cloud_icon_reff_hard_limit = getattr(
+        config, 'cloud_icon_reff_hard_limit', None)
     pipeline._cloud_cover_condensate_q_ref = getattr(
         config, 'cloud_cover_condensate_q_ref', None)
     # Marine-Sc albedo lever: blend strength toward diagnostic-CLUBB cf in the BL
@@ -6515,6 +6722,7 @@ def build_physics_pipeline(grid, sigma, config, spacing_grid=None, *,
         gwd_carries_spectrum,
     )
     _gwd_scheme = getattr(config, 'gravity_wave_drag', 'none')
+    pipeline._gwd_scheme = _gwd_scheme
     pipeline._gwd_prognostic = gwd_carries_spectrum(_gwd_scheme)
     # A stateless '+'-composite (no prognostic_spectral part) still returns the
     # (GWDOutput, spectrum_out) tuple from the combined executor, so the

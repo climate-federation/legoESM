@@ -910,6 +910,9 @@ def _icon_moist_refusals(config) -> None:
             "icon_nh column lane: physics_update_steps != 1 would apply sedimentation "
             "fluxes that no longer match the water moved; the moist lane needs 1")
     if bad:
+        # ICON turbulence's host vertdiff exports q_v/q_c tendencies only.
+        # The NH bridge needs the interface water fluxes to move their mass,
+        # momentum and enthalpy together (ICONColumnModel.apply_tendencies).
         raise NotImplementedError(
             f"icon_nh column lane: {bad} move water between layers without "
             "reporting sedimentation fluxes; the moist lane needs them (set to 'none')")

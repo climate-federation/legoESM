@@ -24,6 +24,14 @@ def test_sb2m_default_unchanged(lane):
             for name in archive.files if name.startswith(prefix) and name != f"{prefix}meta"
         }
 
+    if lane == "scm":
+        # The main pin predates the two inactive ICON carry placeholders.
+        carries = ["state[1]"] + [f"tendencies[{i}][1]" for i in range(saved["steps"])]
+        for carry in carries:
+            tke = expected[f"{carry}.tke"]
+            for field in ("icon_turb_state", "qc_sgs"):
+                expected[f"{carry}.{field}"] = np.zeros((tke.shape[0], 1, 1), dtype=tke.dtype)
+
     assert actual.keys() == expected.keys(), actual.keys() ^ expected.keys()
     for name, want in expected.items():
         got = actual[name]

@@ -36,6 +36,7 @@ from __future__ import annotations
 import copy
 import math
 import logging
+from collections import namedtuple
 from dataclasses import dataclass
 from functools import partial
 from typing import NamedTuple
@@ -379,6 +380,15 @@ class SegmentCarry(NamedTuple):
     icon_vdiff_state: jax.Array = None
     icon_vdiff_land: jax.Array = None
     option_moisture: dict[str, jax.Array] | None = None
+    icon_turb_state: jax.Array = None
+    # Option-only KOE carry in L1 row order, as in PhysicsState.qc_sgs.
+    qc_sgs: jax.Array = None
+
+
+# Keep the original NamedTuple pytree when lightning is off. The extra
+# field integrates each diagnostic over the segment's calendar days.
+_ConvectiveSegmentCarry = namedtuple(
+    "_ConvectiveSegmentCarry", (*SegmentCarry._fields, "convective_sums"))
 
 
 def pack_carry(state, q_v, q_c, q_r, conv_prog=None, *,
@@ -404,7 +414,8 @@ def pack_carry(state, q_v, q_c, q_r, conv_prog=None, *,
                turb_dq_v_prev=None, evap_sfc_prev=None,
                ice_T_skin=None, zm_pblh_prev=None, zc_T_prev=None,
                zc_q_v_prev=None, zc_p_s_prev=None, icon_vdiff_state=None,
-               icon_vdiff_land=None, option_moisture=None):
+               icon_vdiff_land=None, option_moisture=None,
+               icon_turb_state=None, qc_sgs=None, convective_sums=None):
     """Pack driver state into a SegmentCarry for the compiled kernel.
 
     Prognostic fields are cast to at least the precision policy's storage
@@ -504,7 +515,7 @@ def pack_carry(state, q_v, q_c, q_r, conv_prog=None, *,
                else state.u_f if hasattr(state, "u_f") else state.u)
     _v_leaf = (state.v_d if hasattr(state, "v_d")
                else state.v_f if hasattr(state, "v_f") else state.v)
-    return SegmentCarry(
+    carry = SegmentCarry(
         option_moisture=(None if not option_moisture else
                          {k: _promote(v, storage) for k, v in option_moisture.items()}),
         u=_promote(_u_leaf.data, storage),
@@ -592,7 +603,13 @@ def pack_carry(state, q_v, q_c, q_r, conv_prog=None, *,
                      else _promote(zc_q_v_prev, storage)),
         zc_p_s_prev=(None if zc_p_s_prev is None
                      else _promote(zc_p_s_prev, storage)),
+        icon_turb_state=(None if icon_turb_state is None
+                         else _promote(icon_turb_state, storage)),
+        qc_sgs=None if qc_sgs is None else _promote(qc_sgs, storage),
     )
+    if convective_sums is not None:
+        return _ConvectiveSegmentCarry(*carry, convective_sums)
+    return carry
 
 
 def tiedtke_lag_seeds(convection, q_v, p_s, prev=None):
@@ -673,8 +690,8 @@ def unpack_carry(carry, state_template):
     ``lw_up_toa_accum``, ``sw_down_toa_accum``, ``sw_net_sfc_accum``,
     ``lw_net_sfc_accum``, ``t_low_accum``) are NOT part of this tuple —
     read them directly off the carry (like ``q_i``, ``option_moisture``, ``tke`` or
-    ``icon_vdiff_state``) to keep the
-    long-standing 10-tuple signature stable.
+    ``icon_vdiff_state``). Read the optional ``convective_sums`` directly too.
+    The long-standing 10-tuple signature stays stable.
     """
     # #1028: mirror of pack_carry -- restore onto u_d/v_d when the template
     # is the D-staggered cube state, onto u/v otherwise.
@@ -864,6 +881,14 @@ def _match_dtype(new_val, ref_val):
     return new_val
 
 
+class ConvectiveIntervalWeights(NamedTuple):
+    """Device schedule of calendar overlaps, indexed by segment-local step."""
+
+    step0: jax.Array
+    day_indices: jax.Array
+    seconds: jax.Array
+
+
 class SegmentForcing(NamedTuple):
     """Per-segment external forcing arrays.
 
@@ -974,6 +999,10 @@ class SegmentForcing(NamedTuple):
     aerosol_sw_volc: jax.Array | None = None
 
 
+_ConvectiveSegmentForcing = namedtuple(
+    "_ConvectiveSegmentForcing", (*SegmentForcing._fields, "convective_intervals"))
+
+
 # Canonical GHG species ordering for the ghg_vmr array.  The three halogens
 # are present only when the GHG file carries them (else RRTMGP's fixed means);
 # a key missing here is silently dropped from every compiled lane.
@@ -1030,6 +1059,7 @@ def pack_forcing(
     aerosol_ccn_aod=None,
     o3_top_vmr=None,
     aerosol_sw_volc=None,
+    convective_intervals=None,
 ) -> SegmentForcing:
     """Pack per-segment forcing into a SegmentForcing pytree.
 
@@ -1093,7 +1123,7 @@ def pack_forcing(
         _aer_lw_od = jnp.zeros_like(_aer_od)
     else:
         _aer_lw_od = jnp.asarray(aerosol_lw_od)
-    return SegmentForcing(
+    forcing = SegmentForcing(
         sst=jnp.asarray(sst),
         sic=jnp.asarray(sic),
         day_of_year=jnp.asarray(day_of_year),
@@ -1160,6 +1190,9 @@ def pack_forcing(
             None if aerosol_sw_volc is None else jnp.asarray(aerosol_sw_volc)
         ),
     )
+    if convective_intervals is not None:
+        return _ConvectiveSegmentForcing(*forcing, convective_intervals)
+    return forcing
 
 
 # The SegmentForcing fields that are GRID-shaped (face-plane on cubed-sphere,
@@ -1428,6 +1461,9 @@ class _SplitStepLocals(NamedTuple):
     phys_sundqvist_carry: object = None
     phys_pblh: object = None
     option_moisture: dict | None = None
+    phys_icon_turb: object = None
+    phys_qc_sgs: object = None
+    convective_diagnostics: dict | None = None
 
 
 MOIST_FIELDS = ("q_v", "q_c", "q_r", "q_i", "q_s", "q_g", "N_c", "N_r", "N_i")
@@ -1739,7 +1775,7 @@ def split_physics_single_rank(carry, T_new, u_new, v_new, p_s_new,
         if moist[_nm] is not None:
             _dm_in[_nm] = moist[_nm]
     for _nm in ("tke", "qke", "gwd_spectrum", "cloud_fraction",
-                "icon_vdiff_state", "icon_vdiff_land"):
+                "icon_vdiff_state", "icon_vdiff_land", "icon_turb_state", "qc_sgs"):
         _fld = getattr(carry, _nm)
         if _fld is not None:
             _dm_in[_nm] = _fld
@@ -2009,6 +2045,8 @@ def split_physics_single_rank(carry, T_new, u_new, v_new, p_s_new,
         T_land_new=T_land_new, land_ml_new=land_ml_new,
         w_land_new=w_land_new, snow_new=snow_new,
         phys_tke=phys_out.tke, phys_qke=phys_out.qke,
+        phys_icon_turb=phys_out.icon_turb_state,
+        phys_qc_sgs=phys_out.qc_sgs,
         phys_gwd=phys_out.gwd_spectrum,
         phys_cloud_fraction=phys_out.cloud_fraction,
         phys_icon_vdiff_state=phys_out.icon_vdiff_state,
@@ -2019,6 +2057,7 @@ def split_physics_single_rank(carry, T_new, u_new, v_new, p_s_new,
         phys_evap_sfc=getattr(phys_out, "evap_sfc", None),
         phys_pblh=getattr(phys_out, "pblh", None),
         phys_sundqvist_carry=getattr(phys_out, "sundqvist_carry", None),
+        convective_diagnostics=getattr(phys_out, "convective_diagnostics", None),
     )
 
 
@@ -2050,6 +2089,22 @@ def finalize_split_step(carry, lz, statics):
     the single-rank and MPI-owned-face branches from ONE source.  Reads the
     branch outputs off ``lz`` and closure statics off ``statics``."""
     from legoesm.core.conservation import fix_moisture_hydrostatic
+    icon_turb_state = carry.icon_turb_state
+    if icon_turb_state is not None:
+        if lz.phys_icon_turb is not None:
+            icon_turb_state = _match_dtype(lz.phys_icon_turb, icon_turb_state)
+        elif icon_turb_state.shape[1:] != (1, 1):
+            raise ValueError(
+                "This compiled physics step received an active ICON turbulence "
+                "carry but did not return icon_turb_state")
+    qc_sgs = carry.qc_sgs
+    if qc_sgs is not None:
+        if lz.phys_qc_sgs is not None:
+            qc_sgs = _match_dtype(lz.phys_qc_sgs, qc_sgs)
+        elif qc_sgs.shape[1:] != (1, 1):
+            raise ValueError(
+                "This compiled physics step received an active ICON KOE carry "
+                "but did not return qc_sgs")
     T_upd = lz.T_upd
     q_v_upd = lz.q_v_upd
     p_s_new = lz.p_s_new
@@ -2256,6 +2311,8 @@ def finalize_split_step(carry, lz, statics):
             _nm: _match_dtype(_required_sundqvist(lz.phys_sundqvist_carry)[_nm],
                               getattr(carry, _nm))
             for _nm in _SUNDQVIST_CARRY}),
+        icon_turb_state=icon_turb_state,
+        qc_sgs=qc_sgs,
     )
     return new_carry
 
@@ -2821,7 +2878,7 @@ def build_segment_fn(
                 # by keyword (None fields omitted; legacy wrappers
                 # route unknown keywords through **kwargs unchanged).
                 for _nm in ("tke", "qke", "gwd_spectrum",
-                            "icon_vdiff_state", "icon_vdiff_land"):
+                            "icon_vdiff_state", "icon_vdiff_land", "icon_turb_state", "qc_sgs"):
                     _fld = getattr(carry, _nm)
                     if _fld is not None:
                         _dm_in[_nm] = _fld
@@ -3090,11 +3147,14 @@ def build_segment_fn(
                     T_land_new=T_land_new, land_ml_new=land_ml_new,
                     w_land_new=w_land_new, snow_new=snow_new,
                     phys_tke=phys_out.tke, phys_qke=phys_out.qke,
+                    phys_icon_turb=phys_out.icon_turb_state,
+                    phys_qc_sgs=phys_out.qc_sgs,
                     phys_gwd=phys_out.gwd_spectrum,
                     phys_cloud_fraction=phys_out.cloud_fraction,
                     phys_icon_vdiff_state=phys_out.icon_vdiff_state,
                     phys_icon_vdiff_land=phys_out.icon_vdiff_land,
                     ice_T_skin_new=ice_T_skin_new,
+                    convective_diagnostics=getattr(phys_out, "convective_diagnostics", None),
                 )
             else:
                 # Single-rank (single-controller / lat-band-SPMD) operator-split
@@ -3125,7 +3185,28 @@ def build_segment_fn(
 
             # Shared operator-split TAIL (sat-adjust, moisture fixer/smoothing,
             # Rayleigh, carry pack) — ONE source for both branches.
-            return finalize_split_step(carry, lz, _split_statics), None
+            updated = finalize_split_step(carry, lz, _split_statics)
+            if isinstance(carry, _ConvectiveSegmentCarry):
+                intervals = forcing.convective_intervals
+                offset = carry.step_index - intervals.step0
+                days = intervals.day_indices[offset]
+                seconds = intervals.seconds[offset]
+                fields = lz.convective_diagnostics
+                if fields is None or fields.keys() != carry.convective_sums.keys():
+                    raise ValueError("ICON convection did not publish all enabled diagnostics")
+                sums = {}
+                for name, total in carry.convective_sums.items():
+                    increments = jnp.where(
+                        seconds > 0,
+                        fields[name].astype(total.dtype)[..., None] * seconds,
+                        0)
+                    if owned_face_ids is None:
+                        sums[name] = total.at[..., days].add(increments)
+                    else:
+                        owned = total[_ofi].at[..., days].add(increments)
+                        sums[name] = total.at[_ofi].set(owned)
+                updated = _ConvectiveSegmentCarry(*updated, sums)
+            return updated, None
         return _single_step
 
     # Subcycling is only safe when both step_unified variants are
@@ -3292,6 +3373,8 @@ def build_segment_fn(
         ``owned_face_ids``; on the single-rank path the whole grid is
         owned.
         """
+        koe_inputs = ({"qc_sgs": carry.qc_sgs}
+                      if pipeline._cloud_scheme == "icon_koe" else {})
         # Reconstruct GHG VMR dict from the forcing array + static keys,
         # exactly as ``_make_single_step`` does (keys captured in closure;
         # values dynamic).
@@ -3375,7 +3458,7 @@ def build_segment_fn(
                     ghg_vmr_override=_ghg_vmr_override,
                     q_c=_own(carry.q_c), q_i=_own(carry.q_i),
                     N_c=_own(carry.N_c), N_i=_own(carry.N_i),
-                    cloud_scheme=pipeline._cloud_scheme,
+                    cloud_scheme=pipeline._cloud_scheme, **koe_inputs,
                     u=carry.u[_ofi], v=carry.v[_ofi], dt=_dt,
                     T_land=_T_land_in, land_ml=carry.land_ml,
                     land_ml_params=forcing.land_ml_params,
@@ -3466,7 +3549,7 @@ def build_segment_fn(
                     ghg_vmr_override=_ghg_vmr_override,
                     q_c=carry.q_c, q_i=carry.q_i,
                     N_c=carry.N_c, N_i=carry.N_i,
-                    cloud_scheme=pipeline._cloud_scheme,
+                    cloud_scheme=pipeline._cloud_scheme, **koe_inputs,
                     u=_u_phys, v=_v_phys, dt=_dt,
                     T_land=carry.T_land, land_ml=carry.land_ml,
                     land_ml_params=forcing.land_ml_params,

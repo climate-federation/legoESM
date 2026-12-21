@@ -24,6 +24,23 @@ from scripts.run.run_amip import (
 )
 
 
+def test_icon_turbulence_selector():
+    from legoesm.atmosphere.physics.turbulence.icon_turb import icon_turb_turbulence
+    from legoesm.atmosphere.physics.turbulence.integration import get_turbulence_fn
+    from legoesm.driver.physics_pipeline import turbulence_config_for
+
+    parser = build_arg_parser()
+    argv = ["--dataset", "analytical", "--turbulence", "icon_turb"]
+    cfg = build_config_from_args(_postprocess_args(parser.parse_args(argv), parser))
+    cfg.validate_strict()
+    turbulence = turbulence_config_for(cfg)
+    name, kernel, _ = get_turbulence_fn(turbulence)
+    assert name == cfg.turbulence == "icon_turb"
+    assert kernel is icon_turb_turbulence
+    with pytest.raises(ValueError, match="Unknown turbulence scheme"):
+        get_turbulence_fn(turbulence._replace(scheme="icon_typo"))
+
+
 def test_spectral_scheme_fallback():
     p = build_arg_parser()
     base = ["--grid-type", "gaussian", "--discretization", "spectral",
@@ -2956,7 +2973,7 @@ def test_sundqvist_l36_and_inheritors_resolve_to_the_smooth_bechtold_chain():
             # select another scheme (amip_sundqvist_latlon24: sbm).
             assert deck not in known, (deck, cfg.convection)
             continue
-        assert leaf._asdict() == _SMOOTH_BECHTOLD_LEAF_PRE2249, deck
+        assert leaf._asdict() == dict(_SMOOTH_BECHTOLD_LEAF_PRE2249, icon_lpi=False, icon_lfd=False), deck
 
 
 def test_config_yaml_explicit_cli_flag_overrides_file():
@@ -3824,6 +3841,36 @@ def test_cloud_saturation_scheme_validate():
     with pytest.raises(ValueError, match="cloud_saturation_scheme"):
         ExperimentConfig(cloud_saturation_scheme="bogus").validate_strict()
     ExperimentConfig(cloud_saturation_scheme="mixed_phase").validate_strict()
+
+
+def test_cloud_r_eff_scheme_round_trips_threads_and_validates():
+    """--cloud-r-eff-scheme / --cloud-icon-reff-hard-limit round-trip into
+    ExperimentConfig and thread into the CloudConfig the radiation path builds;
+    unset = 'repo' (unchanged radii); an unknown scheme fails validate_strict."""
+    from legoesm.atmosphere.physics.clouds.config import build_cloud_config
+    from legoesm.driver.config import ExperimentConfig
+    from types import SimpleNamespace
+    from legoesm.driver.model_driver import _standalone_cloud_config
+    from legoesm.driver.physics_pipeline import PhysicsPipeline
+    parser = build_arg_parser()
+    cfg = build_config_from_args(_postprocess_args(parser.parse_args([
+        "--dataset", "analytical", "--cloud-r-eff-scheme", "icon_nwp",
+        "--cloud-icon-reff-hard-limit"]), parser))
+    assert (cfg.cloud_r_eff_scheme, cfg.cloud_icon_reff_hard_limit) == ("icon_nwp", True)
+    # both radiation lanes: the standalone (MPAS / spectral) builder and the FV
+    # pipeline's (attributes as build_physics_pipeline sets them)
+    pipe = SimpleNamespace(_cloud_r_eff_scheme=cfg.cloud_r_eff_scheme,
+                           _cloud_icon_reff_hard_limit=cfg.cloud_icon_reff_hard_limit)
+    for cc in (_standalone_cloud_config(cfg, "sundqvist"),
+               PhysicsPipeline.resolved_cloud_config(pipe, "sundqvist", False)):
+        assert (cc.r_eff_scheme, cc.icon_reff_hard_limit) == ("icon_nwp", True)
+    d = build_config_from_args(_postprocess_args(
+        parser.parse_args(["--dataset", "analytical"]), parser))
+    assert (d.cloud_r_eff_scheme, d.cloud_icon_reff_hard_limit) == ("repo", False)
+    assert build_cloud_config(d.cloud_scheme).r_eff_scheme == "repo"
+    with pytest.raises(ValueError, match="cloud_r_eff_scheme"):
+        ExperimentConfig(cloud_r_eff_scheme="bogus").validate_strict()
+    ExperimentConfig(cloud_r_eff_scheme="icon_nwp").validate_strict()
 
 
 def test_louis_cloudtop_entrainment_efficiency_flows_to_config():
@@ -6812,6 +6859,37 @@ def test_bechtold_snow_refill_width_round_trip():
                          bechtold_snow_refill_width_kg_m2_s=1e-8).validate_strict()
 
 
+@pytest.mark.parametrize("lpi,lfd", [(False, False), (True, False), (False, True), (True, True)])
+def test_bechtold_icon_lightning_flags_round_trip(lpi, lfd):
+    from legoesm.driver.config import ExperimentConfig
+    from legoesm.driver.physics_pipeline import convection_config_for
+
+    parser = build_arg_parser()
+    argv = ["--dataset", "analytical", "--convection", "bechtold",
+            "--bechtold-ifs-variant", "icon", "--bechtold-use-ifs-ascent"]
+    argv += [flag for flag, enabled in (("--bechtold-icon-lpi", lpi),
+                                        ("--bechtold-icon-lfd", lfd)) if enabled]
+    config = build_config_from_args(_postprocess_args(parser.parse_args(argv), parser))
+    restored = ExperimentConfig.from_amip_config(config.to_amip_config())
+    for cfg in (config, restored):
+        assert cfg.bechtold_icon_lpi is lpi
+        assert cfg.bechtold_icon_lfd is lfd
+        leaf = convection_config_for(cfg).bechtold
+        assert leaf.icon_lpi is lpi
+        assert leaf.icon_lfd is lfd
+
+
+@pytest.mark.parametrize("flag", ["bechtold_icon_lpi", "bechtold_icon_lfd"])
+@pytest.mark.parametrize("convection,variant", [("bechtold", "openifs"), ("tiedtke", "icon")])
+def test_bechtold_icon_lightning_requires_icon_bechtold(flag, convection, variant):
+    from legoesm.driver.config import ExperimentConfig
+
+    with pytest.raises(ValueError, match=rf"{flag}.*require.*bechtold.*icon"):
+        ExperimentConfig(convection=convection, bechtold_use_ifs_ascent=True,
+                         bechtold_ifs_variant=variant, microphysics="morrison",
+                         **{flag: True}).validate_strict()
+
+
 def test_sundqvist_deck_names_the_snow_refill_width():
     import pathlib
     import yaml
@@ -7431,6 +7509,46 @@ def test_physics_gradient_refuses_the_lossy_legacy_export():
         parser.parse_args(["--dataset", "analytical"]), parser))
     with pytest.raises(ValueError, match="physics_gradient"):
         cfg._replace(physics_gradient={"stop_condensate": True}).to_amip_config()
+
+
+def test_icon_koe_cli_round_trip_and_cadence_guard():
+    parser = build_arg_parser()
+    opts = ["--dataset", "analytical", "--turbulence", "icon_turb",
+            "--clouds", "icon_koe", "--radiation", "rrtmgp"]
+    cfg = build_config_from_args(_postprocess_args(parser.parse_args(opts), parser))
+    cfg.validate_strict()
+    assert cfg.cloud_scheme == "icon_koe"
+    assert cfg.turbulence == "icon_turb"
+    cfg._replace(rad_update_steps=2).validate_strict()
+
+
+def test_amip_icon_turb_deck_loads_and_validates():
+    from legoesm.driver.physics_pipeline import turbulence_config_for
+    from legoesm.driver.run_config_yaml import load_yaml_config
+
+    folder = _repo_root() / "config" / "amip"
+    parser = build_arg_parser()
+    source = load_yaml_config(str(folder / "amip_sundqvist_l36.yaml"), parser)
+    deck = load_yaml_config(str(folder / "amip_icon_turb.yaml"), parser)
+    removed = {"clubb_prognostic", "clubb_trop_cloud_top_press"}
+    assert set(source) - set(deck) == removed
+    assert set(deck) - set(source) == set()
+    assert {key: value for key, value in deck.items() if value != source[key]} == {
+        "turbulence": "icon_turb", "clouds": "icon_koe",
+    }
+    parser.set_defaults(**deck)
+    args = _postprocess_args(parser.parse_args(_AMIP_DUMMY_PATHS), parser)
+    cfg = build_config_from_args(args)
+    cfg.validate_strict()
+    assert cfg.turbulence == "icon_turb"
+    assert cfg.cloud_scheme == "icon_koe"
+    assert turbulence_config_for(cfg).scheme == "icon_turb"
+    with pytest.raises(ValueError, match="clubb_prognostic=True requires turbulence='clubb'"):
+        turbulence_config_for(cfg._replace(clubb_prognostic=source["clubb_prognostic"]))
+    with pytest.raises(ValueError, match="clubb_trop_cloud_top_press is a CLUBB field"):
+        cfg._replace(
+            clubb_trop_cloud_top_press=source["clubb_trop_cloud_top_press"]
+        ).validate_strict()
 
 
 def test_latlon_default_convection_is_kain_fritsch():

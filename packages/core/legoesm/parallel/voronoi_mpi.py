@@ -51,6 +51,7 @@ from legoesm.core.precision import cast_pytree, finalize_to_storage
 from legoesm.core.state import (
     MPAS_SFC_DIAG_EXTRA_KEYS,
     MPAS_SFC_DIAG_MPI_UNPUBLISHED,
+    convective_sfc_diag_slots,
     MPASHydrostaticState,
     with_dyn_tendencies,
 )
@@ -1265,7 +1266,7 @@ def make_voronoi_mpi_step(
             _extras = tuple(
                 None if _k in MPAS_SFC_DIAG_MPI_UNPUBLISHED
                 else getattr(_pt, _k, None)
-                for _k in MPAS_SFC_DIAG_EXTRA_KEYS)
+                for _k in MPAS_SFC_DIAG_EXTRA_KEYS) + convective_sfc_diag_slots(_pt)
             if (_sw_sfc is not None or _lw_sfc is not None
                     or _pr_sfc is not None
                     or any(_e is not None for _e in _extras)):

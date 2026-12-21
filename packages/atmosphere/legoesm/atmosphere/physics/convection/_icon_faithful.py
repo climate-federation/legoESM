@@ -52,6 +52,7 @@ __physics_contract__ = {
         "dq_r_conv_dt": "kg kg-1 s-1", "precip_frozen_sfc": "kg m-2 s-1",
         "du_dt_conv": "m s-2", "dv_dt_conv": "m s-2",
         "cape": "J kg-1", "convective_mask": "1 (bool)", "M_u": "kg m-2 s-1",
+        "lpi": "J kg-1", "mlpi": "J kg-1", "koi": "K", "lfd": "flashes day-1 km-2",
     },
     "sign_convention": (
         "Surface heat and moisture fluxes are positive upward at the seam and "
@@ -225,7 +226,7 @@ def _check_config(config):
     default = type(config)()
     unused = []
     for name in config._fields:
-        if name in ("use_ifs_ascent", "ifs_variant", "dx_m", "ifs_hard_switches"):
+        if name in ("use_ifs_ascent", "ifs_variant", "dx_m", "ifs_hard_switches", "icon_lpi", "icon_lfd"):
             continue
         value = getattr(config, name)
         try:
@@ -299,7 +300,7 @@ def icon_faithful_convection(T, q_v, p_full, p_half, u, v, dt, config, shf_w_m2,
     def column(x_col, k1, k2):
         return icon_cumastrn(
             th, nlev, 1, dt, dict(params, kcon1=k1, kcon2=k2), x_col,
-            hard_switches=config.ifs_hard_switches,
+            hard_switches=config.ifs_hard_switches, l_lpi=config.icon_lpi, l_lfd=config.icon_lfd,
         )
 
     o = jax.vmap(column)(x, kcon1, kcon2)
@@ -318,5 +319,9 @@ def icon_faithful_convection(T, q_v, p_full, p_half, u, v, dt, config, shf_w_m2,
         convective_mask=o["ldcum"],
         du_dt_conv=o["ptenu"][:, 1:],
         dv_dt_conv=o["ptenv"][:, 1:],
+        lpi=o.get("lpi"),
+        mlpi=o.get("mlpi"),
+        koi=o.get("koi"),
+        lfd=o.get("lfd"),
     )
     return out, o["pmfu"][:, 1:]

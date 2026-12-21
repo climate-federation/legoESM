@@ -11,6 +11,7 @@ Prints one 'RESULT' line; exit 0 iff every array is bitwise (or, with --mutant, 
 at least one is not).
 """
 import argparse
+from functools import lru_cache
 import json
 import sys
 from pathlib import Path
@@ -24,6 +25,9 @@ from legoesm.atmosphere.physics import _ifs_thermo as T  # noqa: E402
 from legoesm.atmosphere.physics.convection import _icon_cuascn as A  # noqa: E402
 from legoesm.atmosphere.physics.convection import _icon_cudescn as D  # noqa: E402
 from legoesm.atmosphere.physics.convection import _icon_cuflxn as F  # noqa: E402
+from legoesm.atmosphere.physics.convection import _icon_cucalclpi as LPI  # noqa: E402
+from legoesm.atmosphere.physics.convection import _icon_cucalclfd as LFD  # noqa: E402
+from legoesm.atmosphere.physics._ifs_smooth import IfsSmooth  # noqa: E402
 from legoesm.atmosphere.physics.convection import _icon_cuinit as C  # noqa: E402
 from legoesm.atmosphere.physics.convection import _icon_cumastrn as M  # noqa: E402
 from legoesm.core import transcendentals  # noqa: E402
@@ -562,22 +566,215 @@ def cumastrn_stage(fix, tdir, mutant, sets=SETS):
     return checks
 
 
+def use_libm():
+    T._exp = transcendentals._libm_exp
+    C._pow = transcendentals._libm_pow
+    LPI._pow = lambda a, b: transcendentals._libm_pow(*jnp.broadcast_arrays(a, b))
+    LPI._tanh = transcendentals._libm_tanh
+
+
+def lightning_glue_cases(fix, tdir, *, hard):
+    """Run optional diagnostics on the existing in-block, alone and fuzz banks."""
+    from run_oracle import lightning_cases
+
+    @lru_cache(None)
+    def compile_case(th, k, ktdia, dt, params):
+        def column(x):
+            out = M.icon_cumastrn(th, k, ktdia, dt, dict(params), x, l_lpi=True, l_lfd=True,
+                                  hard_switches=hard)
+            return out if hard else {key: out[key] for key in ("lpi", "koi", "mlpi", "lfd")}
+
+        return jax.jit(jax.vmap(column))
+
+    paths = list(lightning_cases(fix.parent))
+    for folder in (fix, fix.parent / "extra"):
+        sets = sorted({case.stem.split("_", 1)[1] for case in paths if case.parent == folder})
+        for name, th, k, ktdia, dt, p, x, outs in cumastrn_cases(folder, tdir, sets):
+            result = compile_case(th, k, ktdia, dt, tuple(p.items()))(x)
+            yield name.replace(" ", "_"), result, outs
+
+
+def lightning_e2e(bank, fix, tdir):
+    """Check both diagnostics and all original outputs with lightning enabled."""
+    from run_oracle import same as strict_same
+
+    checks = {"lightning": [], "other": []}
+    with np.load(bank / "lightning_e2e.npz") as data:
+        diagnostics = set(data.files)
+        for label, result, outs in lightning_glue_cases(fix, tdir, hard=True):
+            for key, expected in outs.items():
+                if key in UNDEFINED:
+                    continue
+                target = f"{label}.{key}"
+                diagnostic = target in diagnostics
+                if diagnostic:
+                    expected = data[target]
+                v = np.asarray(result[BOOLS.get(key, key)])
+                if key in BOOLS:
+                    v = v.astype(np.int32)
+                checks["lightning" if diagnostic else "other"].append(
+                    (target, strict_same(v if v.ndim == 1 else v[:, 1:], expected))
+                )
+    return checks
+
+
+def lightning_direct_cases(bank):
+    from oracle import LIGHTNING_OUT
+
+    with np.load(bank / "lightning_direct.npz") as data:
+        for label in sorted({key.split(".")[0] for key in data.files}):
+            th = T.icon_thermo() if label.startswith("N") else T.lego_thermo()
+            ins = {k.split(".in_")[1]: data[k] for k in data.files if k.startswith(label + ".in_")}
+            ins = {key: jnp.asarray(pad(v) if v.ndim == 2 else v) for key, v in ins.items()}
+            outs = {key: data[f"{label}.out_{key}"] for keys in LIGHTNING_OUT.values() for key in keys}
+            yield label, th, ins, outs
+
+
+def lightning_direct_run(th, ins, *, hard, widths=None):
+    from oracle import LIGHTNING_ARGS, LIGHTNING_OUT
+
+    widths = {} if widths is None else widths
+    sm = IfsSmooth(hard)
+    stages = {"lpi": LPI.icon_cucalclpi, "mlpi": LPI.icon_cucalcmlpi, "lfd": LFD.icon_cucalclfd}
+    result = {}
+    for stage, fn in stages.items():
+        args = [ins[name] for name in LIGHTNING_ARGS[stage]]
+        out = jax.vmap(lambda *x: fn(th, *x, sm=sm, **widths.get(stage, {})))(*args)
+        result.update(zip(LIGHTNING_OUT[stage], out if isinstance(out, tuple) else (out,)))
+    return result
+
+
+def lightning_direct(bank):
+    return [
+        (f"{name}.{key}", same(v, expected[key]))
+        for name, th, ins, expected in lightning_direct_cases(bank)
+        for key, v in lightning_direct_run(th, ins, hard=True).items()
+    ]
+
+
+def foe_v_cases(bank):
+    with np.load(bank / "foe_v.npz") as data:
+        for arm in ARMS:
+            th = T.icon_thermo() if arm.startswith("N") else T.lego_thermo()
+            yield arm, th, jnp.asarray(data[f"{arm}.t"]), {
+                key.split(".")[1]: data[key] for key in data.files
+                if key.startswith(arm + ".") and not key.endswith(".t")
+            }
+
+
+def foe_v_run(th, t, *, hard, mutant=None):
+    sm = None if hard else IfsSmooth(False)
+    el = T.foeles_v(th._replace(R4LES=th.R4IES) if mutant == "foeles_r4ies" else th, t)
+    ei = T.foeies_v(th, t)
+    exp1, exp2 = T._exp(el), T._exp(ei)
+    return dict(foedelta=T.foedelta(th, t, sm), foeldcp=T.foeldcp(th, t, sm),
+                foeles_v=el, foeies_v=ei, foeewm_v=T.foeewm_v(th, t, exp1, exp2, sm),
+                foeewmcu_v=T.foeewmcu_v(th, t, exp1, exp2, sm))
+
+
+def foe_v_stage(bank, mutant):
+    return [(f"{arm}.{key}", same(v, expected[key]))
+            for arm, th, t, expected in foe_v_cases(bank)
+            for key, v in jax.jit(lambda t: foe_v_run(th, t, hard=True, mutant=mutant))(t).items()]
+
+
+def lightning_scales(bank):
+    """R4 recorder on banked direct operands, including the added branch cases."""
+    sys.path.insert(0, str(REPO / "scripts/validate/oracle/bechtold_ifs"))
+    from switch_scales import measure, p2
+
+    # The exported width defaults are Python keyword defaults. Pass the recorder's
+    # temporary widths explicitly while tracing.
+    def run():
+        widths = {
+            "lpi": dict(t_low_width=LPI._W_T_LPI_LOW, t_high_width=LPI._W_T_LPI_HIGH,
+                        snow_root_width=LPI._W_SNOW, ice_root_width=LPI._W_ICE,
+                        liquid_root_width=LPI._W_LIQUID),
+            "mlpi": dict(p800_width=LPI._W_P_800, p500_width=LPI._W_P_500, p700_width=LPI._W_P_700,
+                         surface500_width=LPI._W_PS_500,
+                         lpi_width=LPI._W_LPI, min_width=LPI._W_AB, power_width=LPI._W_POWER),
+            "lfd": dict(t_low_width=LFD._W_T_LFD_LOW, t_high_width=LFD._W_T_LFD_HIGH,
+                        cape_width=LFD._W_CAPE, base_width=LFD._W_BASE),
+        }
+        # An infinitesimal transition retains hard operands except at exact ties.
+        # Measure thresholds independently of accumulated end-to-end smooth changes.
+        for name, th, ins, _ in lightning_direct_cases(bank):
+            if name.endswith("_EDGES"):
+                # The final eight columns probe widths after calibration.
+                ins = {key: value[:12] for key, value in ins.items()}
+            lightning_direct_run(th, ins, hard=False, widths=widths)
+
+    samples = measure(None, run=run, modules=(LPI, LFD), main=LPI,
+                      unary=((LPI, "sqrt_c1", 1), (LPI, "_power_c1", 2), (LFD, "sqrt_c1", 1)))
+    return p2(samples)
+
+
+def _column_gaps(v, hard):
+    diff = np.abs(np.asarray(v) - hard)
+    rel = np.divide(diff, np.abs(hard), out=np.zeros_like(diff), where=hard != 0.0)
+    return {"abs": diff.tolist(), "rel": rel.tolist()}
+
+
+def lightning_gaps(bank):
+    """Smooth-minus-hard gaps for direct calls per column and FOE temperature."""
+    table = {}
+    for case, th, x, expected in lightning_direct_cases(bank):
+        values = lightning_direct_run(th, x, hard=False)
+        table[case] = {k: _column_gaps(values[k], v) for k, v in expected.items()}
+    for arm, th, t, expected in foe_v_cases(bank):
+        values = jax.jit(lambda t: foe_v_run(th, t, hard=False))(t)
+        table[arm] = {k: _column_gaps(values[k], v) for k, v in expected.items()}
+    return table
+
+
+def lightning_glue_gaps(bank, fix, tdir):
+    """Default smooth CUMASTRN diagnostics minus the hard oracle, column by column."""
+    with np.load(bank / "lightning_e2e.npz") as data:
+        return {label: {k: _column_gaps(v, data[f"{label}.{k}"]) for k, v in result.items()}
+                for label, result, _ in lightning_glue_cases(fix, tdir, hard=False)}
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("fix", type=Path)
     ap.add_argument("--libm-exp", action="store_true")
     ap.add_argument("--mutant", choices=["satur_openifs", "cubasen_zmix", "cubasen_zredfac",
                                         "cuascn_detr", "cuddrafn_entr", "cuflxn_wetb",
-                                        "cutend_rmfsol", "cumastrn_ddlim", "sucumf_zres"])
-    ap.add_argument("--stage", default="thermo", choices=["thermo", "cuinit", "cuascn", "cudescn", "cuflxn", "cutend", "cumastrn", "sucumf"])
+                                        "cutend_rmfsol", "cumastrn_ddlim", "sucumf_zres", "vgraup", "foeles_r4ies"])
+    ap.add_argument("--stage", default="thermo", choices=["thermo", "cuinit", "cuascn", "cudescn", "cuflxn", "cutend", "cumastrn", "sucumf", "lightning-e2e", "lightning-direct", "foe-v", "lightning-gaps", "lightning-scales"])
     ap.add_argument("--trace", type=Path, default=None, help="trace dir (default FIX/../trace)")
     ap.add_argument("--sets", default=",".join(SETS), help="cuinit and cumastrn stages: fixture set names")
     ap.add_argument("--smooth", choices=["gaps", "scales", "grads", "grads-hard"], default=None,
                     help="cumastrn stage, RULE 5: per-case gaps of the smooth glue, or its window scales")
+    ap.add_argument("--lightning-bank", type=Path, help="lightning bank directory (default FIX/..)")
+    ap.add_argument("--gap-output", type=Path, help="optional output for lightning smooth gaps")
     a = ap.parse_args()
+    bank = a.lightning_bank or a.fix.parent
     if a.libm_exp:
-        T._exp = transcendentals._libm_exp
-        C._pow = transcendentals._libm_pow
+        use_libm()
+    if a.mutant == "vgraup":
+        LPI._VGRAUP = 3.1
+    if a.stage == "lightning-scales":
+        for name, (scale, n) in sorted(lightning_scales(bank).items()):
+            print(f"SCALE {name}: P2={scale:.12g} n={n} width={.01 * scale:.12g}")
+        return
+    if a.stage == "lightning-gaps":
+        table = {"direct": lightning_gaps(bank),
+                 "cumastrn": lightning_glue_gaps(bank, a.fix, a.trace or a.fix.parent / "trace")}
+        if a.gap_output:
+            a.gap_output.write_text(json.dumps(table, separators=(",", ":")) + "\n")
+        for name, group in table.items():
+            count = sum(len(v["abs"]) for case in group.values() for v in case.values())
+            print(f"RESULT lightning gaps ({name}): {count} per-column or temperature entries")
+        return
+    if a.stage == "lightning-e2e":
+        groups = lightning_e2e(bank, a.fix, a.trace or a.fix.parent / "trace")
+        for name, checks in groups.items():
+            bad = [k for k, ok in checks if not ok]
+            print(f"RESULT CUMASTRN diagnostics enabled ({name}): {len(checks) - len(bad)}/{len(checks)} bitwise")
+            for k in bad[:20]:
+                print("NOT BITWISE", k)
+        sys.exit(0 if all(ok for checks in groups.values() for _, ok in checks) else 1)
     if a.stage == "cumastrn" and a.smooth == "scales":
         cumastrn_scales(a.fix, a.trace or a.fix.parent / "trace", a.sets.split(","))
         print("RESULT scales done")
@@ -612,7 +809,11 @@ def main():
         print(f"RESULT smooth gaps: {len(g)} arrays, max rel gap {max(v for _, v in g):.3e}; "
               f"invariants {len(INV) - len(bad_inv)}/{len(INV)} hold")
         sys.exit(0 if not bad_inv else 1)
-    if a.stage == "sucumf":
+    if a.stage == "lightning-direct":
+        checks = lightning_direct(bank)
+    elif a.stage == "foe-v":
+        checks = foe_v_stage(bank, a.mutant)
+    elif a.stage == "sucumf":
         checks = sucumf_stage(a.fix, a.trace or a.fix.parent / "trace", a.mutant)
     elif a.stage == "cumastrn":
         checks = cumastrn_stage(a.fix, a.trace or a.fix.parent / "trace", a.mutant,

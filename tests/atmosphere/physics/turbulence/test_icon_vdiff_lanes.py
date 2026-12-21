@@ -14,16 +14,17 @@ from legoesm.driver.config import DycoreConfig, ExperimentConfig, GridConfig, Ou
 from legoesm.driver.model_driver import ModelDriver
 
 
-@pytest.mark.parametrize("grid,disc,res,column,compiled", [
-    ("latlon", "finite_volume", 8, False, False),
-    ("latlon", "latlon_cgrid", 8, False, True),
-    ("latlon", "latlon_cgrid", 8, True, True),
-    ("gaussian", "spectral", 3, False, True),
-    ("gaussian", "spectral", 3, True, True),
-    ("cubed_sphere", "fv3_duo", 12, True, True),
-    ("mpas", "mpas", 3, False, True),
+@pytest.mark.parametrize("grid,disc,res,column,compiled,microphysics", [
+    ("latlon", "finite_volume", 8, False, False, "none"),
+    ("latlon", "finite_volume", 8, False, False, "icon_cloudice2mom"),
+    ("latlon", "latlon_cgrid", 8, False, True, "none"),
+    ("latlon", "latlon_cgrid", 8, True, True, "none"),
+    ("gaussian", "spectral", 3, False, True, "none"),
+    ("gaussian", "spectral", 3, True, True, "none"),
+    ("cubed_sphere", "fv3_duo", 12, True, True, "none"),
+    ("mpas", "mpas", 3, False, True, "none"),
 ])
-def test_public_lane_step_and_checkpoint(tmp_path, grid, disc, res, column, compiled):
+def test_public_lane_step_and_checkpoint(tmp_path, grid, disc, res, column, compiled, microphysics):
     dt = 10.0
     cfg = ExperimentConfig(
         grid=GridConfig(grid_type=grid, resolution=res, nlev=5),
@@ -31,7 +32,7 @@ def test_public_lane_step_and_checkpoint(tmp_path, grid, disc, res, column, comp
             discretization=disc, column_lane=column, dt=dt,
             energy_fixer=False, time_integrator="ssp_rk54" if disc == "spectral" else "auto",
         ),
-        radiation="none", convection="none", microphysics="none",
+        radiation="none", convection="none", microphysics=microphysics,
         gravity_wave_drag="none", turbulence="icon_vdiff", dataset="analytical",
         precision="fp64", days=dt / 86400.0,
         output=OutputConfig(diag_days=0, checkpoint_days=0),

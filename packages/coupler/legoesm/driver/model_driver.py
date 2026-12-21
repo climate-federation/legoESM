@@ -55,7 +55,10 @@ from legoesm.driver.physics_pipeline import (
     turbulence_config_for,
     validate_microphysics_tracer_slots,
 )
-from legoesm.driver.diagnostics import DiagnosticCollector
+from legoesm.driver.diagnostics import (
+    ConvectiveDiagnosticWindow, DiagnosticCollector, convective_accumulator_path,
+    convective_step_weights,
+)
 from legoesm.driver.mpas_diff_step import mpas_cadence, pick_physics_fn
 from legoesm.driver.restart import save_restart, load_restart
 
@@ -71,6 +74,12 @@ _GC_FROZEN = [False]
 # range: psi_from_theta is singular at saturation and at the residual.
 _THETA_EDGE_GUARD = 1.0e-3
 
+# These carries need a checkpoint writer and reader that handle column ownership.
+_STATEFUL_PHYSICS_CARRY_KEYS = (
+    "tke", "qke", "gwd_spectrum", ICON_VDIFF_CHECKPOINT_KEY,
+    "physstate_icon_turb_state", "physstate_qc_sgs",
+    "tiedtke_turb_dq_v_prev", "sundqvist_zc_T_prev", "zm_pblh_prev",
+)
 
 def _log_withheld_cmor_periods(withheld: dict, final_day: float) -> None:
     """Warn about CMOR months/days left unwritten at run end (#2866): they are
@@ -682,6 +691,8 @@ def _standalone_cloud_config(cfg, cloud_scheme: str,
         clubb_cf_override_floor=getattr(
             cfg, "cloud_clubb_cf_override_floor", None),
         saturation_scheme=getattr(cfg, "cloud_saturation_scheme", None),
+        r_eff_scheme=getattr(cfg, "cloud_r_eff_scheme", None),
+        icon_reff_hard_limit=getattr(cfg, "cloud_icon_reff_hard_limit", None),
         cover_condensate_q_ref=getattr(cfg, "cloud_cover_condensate_q_ref", None),
         clubb_mf_cloud=bool(getattr(cfg, "clubb_mf", False)) or None,
         mf_cldfrac_fac=getattr(cfg, "cloud_clubb_mf_cldfrac_fac", None),
@@ -1474,7 +1485,8 @@ class _MPASSfcFluxAccum:
     ENERGY_SLOTS = (0, 1, 3, 4, 5, 6, 7)
 
     def __init__(self, expected_steps: int = 0, window_start_day: float = 0.0,
-                 dt_s: float = 0.0):
+                 dt_s: float = 0.0, convective_window=None):
+        self.convective_window = convective_window
         self._sum: dict = {}   # slot -> device-side running sum
         self._n: dict = {}     # slot -> sample count
         # Model steps seen this interval (counted even when the physics
@@ -1495,8 +1507,19 @@ class _MPASSfcFluxAccum:
         # continuity cannot be judged with the new run's dt (codex-8).
         self.dt_s: float = float(dt_s)
 
-    def add(self, sfc_diag) -> None:
+    def add(self, sfc_diag, *, start_day=None, step=None) -> None:
         """Accumulate one step's ``_sfc_diag`` tuple (None-safe per slot)."""
+        if self.convective_window is not None:
+            from legoesm.core.state import (
+                MPAS_SFC_DIAG_BASE_KEYS, MPAS_SFC_DIAG_CONVECTIVE_KEYS,
+                MPAS_SFC_DIAG_EXTRA_KEYS,
+            )
+
+            suffix = len(MPAS_SFC_DIAG_BASE_KEYS) + len(MPAS_SFC_DIAG_EXTRA_KEYS)
+            fields = {name: value.data for name, value in
+                      zip(MPAS_SFC_DIAG_CONVECTIVE_KEYS, (sfc_diag or ())[suffix:])
+                      if value is not None}
+            self.convective_window.add_sample(fields, start_day, step, self.dt_s)
         self._steps += 1
         if not sfc_diag:
             return
@@ -2842,6 +2865,7 @@ class ModelDriver:
         # #1353 per-step flux accumulator (built in _run_column when the CMOR
         # feed is on; None keeps every other path a no-op).
         self._mpas_sfc_accum = None
+        self._convective_window = None
         self._grid_global = None  # global grid preserved under band/cell MPI
         self._physics_lat = None  # rank-local lat for physics
         self._physics_lon = None  # rank-local lon for physics
@@ -4247,8 +4271,8 @@ class ModelDriver:
         # (tau_0 ∝ h_topo²). Attached to the grid pytree so the physics
         # integration's ``_extract_subgrid_topo_stddev`` finds it; without it
         # McFarlane/Lindzen fall back to the scalar ``config.h_topo`` — a
-        # uniform 500 m mountain over ocean columns too. Only loaded when the
-        # active GWD has an orographic member; otherwise the file is unused.
+        # uniform 500 m mountain over ocean columns too. Load for ICON
+        # turbulence or an active orographic GWD member.
         # ``load_subgrid_orography``'s regrid target handles cube (rank-3),
         # structured lat-lon (rank-2) AND unstructured Voronoi (rank-1 cell
         # centres) grids — see ``_target_grid_degrees``.
@@ -4256,13 +4280,16 @@ class ModelDriver:
         if sso_path:
             _oro_members = ("mcfarlane", "lindzen", "e3sm_cam")
             _gwd = str(getattr(self.config, "gravity_wave_drag", "none"))
-            if not any(p in _oro_members for p in _gwd.split("+")):
+            _gwd_uses_sso = any(p in _oro_members for p in _gwd.split("+"))
+            _icon_uses_sso = self.config.turbulence == "icon_turb"
+            if not _gwd_uses_sso:
                 logger.warning(
                     "  subgrid_orography_path=%s set but gravity_wave_drag=%r "
-                    "has no orographic member (%s) — file NOT loaded",
+                    "has no orographic member (%s) — %s",
                     sso_path, _gwd, "/".join(_oro_members),
+                    "loading for ICON turbulence" if _icon_uses_sso else "file NOT loaded",
                 )
-            else:
+            if _gwd_uses_sso or _icon_uses_sso:
                 from legoesm.grids.topography import load_subgrid_orography
                 _nat_g = getattr(self, "_latlon_native_grid", None)
                 if str(sso_path).endswith(".npz"):
@@ -6664,7 +6691,12 @@ class ModelDriver:
             )
             diag_clubb_config = resolved_clubb_config(
                 turbulence_config_for(self.config))
-        if _cloud_scheme != "none":
+        if (_cloud_scheme == "icon_koe"
+                and (self.config.output.monthly_means or self.config.output.cmip_output)):
+            raise NotImplementedError(
+                "Offline total cloud cover (clt) for cloud_scheme='icon_koe' requires "
+                "monthly/CMIP diagnostics to receive the KOE cloud profiles")
+        if _cloud_scheme not in ("none", "icon_koe"):
             from legoesm.atmosphere.physics.clouds.config import (
                 build_cloud_config,
             )
@@ -6713,6 +6745,12 @@ class ModelDriver:
             cmip_institution_id=self.config.output.cmip_institution_id,
             cmip_source_id=self.config.output.cmip_source_id,
             cmip_variant_label=self.config.output.cmip_variant_label,
+            convective_diagnostics=(
+                (("lpi", "mlpi", "koi") if self.config.bechtold_icon_lpi else ())
+                + (("lfd",) if self.config.bechtold_icon_lfd else ())
+                + (("cape",) if self.config.bechtold_icon_lpi
+                   or self.config.bechtold_icon_lfd else ())
+            ),
             start_year=self.config.start_year,
             cloud_config=diag_cloud_config,
             clubb_config=diag_clubb_config,
@@ -6791,6 +6829,56 @@ class ModelDriver:
                 phis=np.asarray(_cmip_phis),
                 land_fraction=np.asarray(_cmip_fland),
             )
+
+    def _transfer_convective_diagnostics(self) -> None:
+        """Gather native calendar integrals and pass them to the CF collector."""
+        window = self._convective_window
+        if window is None or not window.bins:
+            return
+        fields = {(day, name): value for day, (_, sums) in window.bins.items()
+                  for name, value in sums.items()}
+        if self._is_spmd_multiprocess():
+            fields = self._gather_spmd_tree_to_host(fields)
+
+        cell_mpi = _is_mpas_cell_partitioned(self)
+        comm = None
+        if cell_mpi:
+            from mpi4py import MPI
+
+            comm = MPI.COMM_WORLD
+            keys = sorted(fields)
+            # Materialize all host data before the gather. Agree on the
+            # schema and time weights before any rank enters that collective.
+            prep_error = None
+            try:
+                part = self._voronoi_layout.partition
+                owned_ids = np.asarray(part.local_cells[:part.n_owned_cells])
+                owned = {key: np.asarray(fields[key][:part.n_owned_cells]) for key in keys}
+            except Exception as exc:
+                prep_error = f"{type(exc).__name__}: {exc}"
+            schema = (keys, sorted((day, duration) for day, (duration, _) in window.bins.items()))
+            statuses = comm.allgather((schema, prep_error))
+            if any(status != (schema, None) for status in statuses):
+                raise RuntimeError(f"ICON convective diagnostic MPI gather has inconsistent inputs: {statuses}")
+
+        error = None
+        try:
+            if cell_mpi:
+                from legoesm.parallel.voronoi_mpi import gather_owned_cells_to_root
+
+                fields = gather_owned_cells_to_root(owned, owned_ids, part.nCells_global)
+            if fields is not None:
+                for day, (duration, sums) in window.bins.items():
+                    self.diagnostics.feed_convective_diagnostics(
+                        day, duration, {name: fields[day, name] for name in sums})
+        except Exception as exc:
+            error = exc
+        if comm is not None:
+            message = comm.bcast(str(error) if error is not None else None, root=0)
+            if message is not None and error is None:
+                error = RuntimeError(message)
+        self._spmd_barrier_on_root_error(error)
+        window.bins.clear()
 
     def _sync_and_collect_diagnostics(self, **kwargs) -> dict:
         """Synchronize device computation and collect diagnostics.
@@ -8769,6 +8857,9 @@ class ModelDriver:
         """
         _wait_for_mpi_device_work()
         self._last_checkpoint_step = step
+        if getattr(self, "_convective_window", None) is not None:
+            self._transfer_convective_diagnostics()
+            self._convective_checkpoint = (step, day)
         elapsed_day = day - self.config.start_day
 
         # MPAS path: the Voronoi hydrostatic state is ``u`` (edge-normal,
@@ -9270,6 +9361,23 @@ class ModelDriver:
                 step=np.asarray(int(step)), day=np.asarray(float(day)),
                 spectral_layout=np.asarray(1),
             )
+            if self.config.turbulence == "icon_turb":
+                from legoesm.atmosphere.physics.physics_state import require_icon_qc_sgs
+                from legoesm.atmosphere.physics.turbulence.icon_turb import require_icon_turb_carry
+
+                carry = getattr(self.model, "_phys_state", None)
+                saved = self._carry_aux or {}
+                ncol = self.grid.n_lat * self.grid.n_lon
+                nlev = self.sigma.n_levels
+                for name, validate in (
+                    ("icon_turb_state", require_icon_turb_carry),
+                    ("qc_sgs", require_icon_qc_sgs),
+                ):
+                    if name == "qc_sgs" and self.config.cloud_scheme != "icon_koe":
+                        continue
+                    key = f"physstate_{name}"
+                    value = saved.get(key) if carry is None else getattr(carry, name)
+                    _save[key] = np.asarray(validate(value, ncol, nlev))
             if s.tracers is not None:
                 _save["tracer_names"] = np.asarray(sorted(s.tracers.keys()))
                 # Same per-mass droplet-number stamp as the MPAS writer above.
@@ -9283,7 +9391,9 @@ class ModelDriver:
                 _save["icon_spectral_dt"] = np.asarray(float(self.config.dycore.dt))
                 _save["icon_spectral_integrator"] = np.asarray(self.model.config.time_integrator)
                 _save.update({k: np.asarray(v) for k, v in self._carry_aux.items()
-                              if k.startswith("physstate_") and k != ICON_VDIFF_CHECKPOINT_KEY})
+                              if k.startswith("physstate_") and k not in (
+                                  ICON_VDIFF_CHECKPOINT_KEY, "physstate_icon_turb_state",
+                                  "physstate_qc_sgs")})
                 for scheme in ("convection", "microphysics", "radiation", "gravity_wave_drag"):
                     _save["physstate_meta_" + scheme] = np.asarray(getattr(self.config, scheme))
                 if self.model.config.time_integrator.lower() in ("leapfrog", "leapfrog_si"):
@@ -9448,10 +9558,7 @@ class ModelDriver:
                                   or _ct.is_profile_prognostic
                                   or _ct.is_stochastic)
                 if (isinstance(self._carry_aux, dict)
-                        and (any(k in self._carry_aux
-                                 for k in ("tke", "qke", "gwd_spectrum", ICON_VDIFF_CHECKPOINT_KEY,
-                                           "tiedtke_turb_dq_v_prev",
-                                           "sundqvist_zc_T_prev", "zm_pblh_prev"))
+                        and (any(k in self._carry_aux for k in _STATEFUL_PHYSICS_CARRY_KEYS)
                              or (_conv_is_carry
                                  and "conv_prog" in self._carry_aux))):
                     raise ValueError(
@@ -9619,10 +9726,7 @@ class ModelDriver:
         if (
             backend == "zarr"
             and isinstance(self._carry_aux, dict)
-            and (any(k in self._carry_aux
-                     for k in ("tke", "qke", "gwd_spectrum", ICON_VDIFF_CHECKPOINT_KEY,
-                               "tiedtke_turb_dq_v_prev",
-                                           "sundqvist_zc_T_prev", "zm_pblh_prev"))
+            and (any(k in self._carry_aux for k in _STATEFUL_PHYSICS_CARRY_KEYS)
                  or (_conv_is_carry and "conv_prog" in self._carry_aux))
         ):
             raise ValueError(
@@ -9715,6 +9819,14 @@ class ModelDriver:
                 f"  CMOR accumulator sidecar FAILED for day {day:.2f} "
                 f"(checkpoint committed; restart may lose/duplicate the "
                 f"in-progress month): {exc}")
+        checkpoint = getattr(self, "_convective_checkpoint", None)
+        if checkpoint is not None and checkpoint[1] == day:
+            try:
+                sidecar = convective_accumulator_path(self._output_dir, *checkpoint)
+                diag.save_cmor_accumulators(sidecar, convective_only=True)
+            except Exception as exc:  # pragma: no cover - defensive I/O guard
+                logger.error("  ICON convective sidecar write failed at step %d, day %.17g: %s",
+                             *checkpoint, exc)
 
     def _moisture_advection_active(self) -> bool:
         """The retired C/D-grid moisture switch cannot select duo transport."""
@@ -9886,6 +9998,33 @@ class ModelDriver:
             lambda: restart_version_drift(path, [path.parent]),
             f"checkpoint {path}")
 
+    def _icon_restart_checkpoint(self, start_step, *, restore_carry=True):
+        """Return saved ICON physics leaves for a restart, including step zero."""
+        if self.config.turbulence != "icon_turb":
+            return None
+        if start_step <= 0 and not (restore_carry and self._loaded_checkpoint_step_day is not None):
+            return None
+        if not restore_carry or not self._carry_aux:
+            raise ValueError("turbulence='icon_turb' requires PhysicsState.icon_turb_state "
+                             "on restart, but the checkpoint has no physics carry")
+        return self._carry_aux
+
+    def _validated_icon_checkpoint_carry(self, checkpoint, ncol, nlev):
+        """Read the required ICON leaves before installing checkpoint state."""
+        restored = {}
+        get = checkpoint.get if checkpoint is not None else lambda key: None
+        if self.config.turbulence == "icon_turb":
+            from legoesm.atmosphere.physics.turbulence.icon_turb import require_icon_turb_carry
+
+            key = "physstate_icon_turb_state"
+            restored[key] = require_icon_turb_carry(get(key), ncol, nlev)
+        if self.config.cloud_scheme == "icon_koe":
+            from legoesm.atmosphere.physics.physics_state import require_icon_qc_sgs
+
+            key = "physstate_qc_sgs"
+            restored[key] = require_icon_qc_sgs(get(key), ncol, nlev)
+        return restored
+
     def _checkpoint_icon_vdiff(self, payload, ncol, nlev):
         """D5 requires the evolved carry on every active restart."""
         if self.config.turbulence != "icon_vdiff":
@@ -9951,6 +10090,7 @@ class ModelDriver:
                 flux_keys = tuple(f"land_held_{name}" for name in _LAND_HELD_FLUX)
                 if not all(k in d.files for k in (*flux_keys, *_ICON_LAND_EXCHANGE_KEYS)):
                     raise ValueError("Checkpoint lacks held icon_vdiff land fluxes or conductances")
+            self._validated_icon_checkpoint_carry(d, ncol, nlev)
             _col = self._fv3_duo_column_model()
             if _col is not None:
                 # fv3_duo COLUMN lane (M5): the file must carry the duo
@@ -10580,6 +10720,8 @@ class ModelDriver:
                     # load; the fresh seed's None is correct (codex r2).
                     if _name in PHYSSTATE_INPUT_FIELDS:
                         continue
+                    if _name == "qc_sgs" and self.config.cloud_scheme != "icon_koe":
+                        continue
                     _val = jnp.asarray(d[_k])
                     if _mpi and _name != "prng_key":
                         if _val.ndim == 3:
@@ -10677,6 +10819,8 @@ class ModelDriver:
                     # publishing the state: a refused checkpoint leaves the
                     # driver and the dycore on the same (old) level
                     self._restore_speedy_carry(d, _new_state)
+                restored_icon_turb = self._validated_icon_checkpoint_carry(
+                    d, self.grid.grid_n_columns, self.sigma.n_levels)
                 icon_carry = self._checkpoint_icon_vdiff(
                     d, self.grid.grid_n_columns, self.sigma.n_levels)
                 if icon_carry is not None:
@@ -10723,6 +10867,8 @@ class ModelDriver:
                         k: jax.numpy.asarray(d[k]) for k in d.files
                         if k.startswith("physstate_") and not k.startswith("physstate_meta_")
                     })
+                self._carry_aux.update(restored_icon_turb)
+                self.model._phys_state = None
                 self.state = _new_state
                 # #1310: restore the anchored mass-fixer target so the resumed
                 # run pins to the SAME mass as the straight run (see the save
@@ -10947,10 +11093,7 @@ class ModelDriver:
                               or _ct.is_profile_prognostic
                               or _ct.is_stochastic)
             if isinstance(self._carry_aux, dict) and (
-                any(k in self._carry_aux
-                    for k in ("tke", "qke", "gwd_spectrum",
-                              "tiedtke_turb_dq_v_prev",
-                                           "sundqvist_zc_T_prev", "zm_pblh_prev"))
+                any(k in self._carry_aux for k in _STATEFUL_PHYSICS_CARRY_KEYS)
                 or (_conv_is_carry and "conv_prog" in self._carry_aux)
             ):
                 raise ValueError(
@@ -10985,6 +11128,7 @@ class ModelDriver:
             carry_aux.pop("icon_vdiff_land", None)
         else:
             carry_aux[ICON_VDIFF_CHECKPOINT_KEY] = icon_carry
+        self._validated_icon_checkpoint_carry(carry_aux, state.p_s.data.size, state.T.data.shape[-1])
         self.state = state
         self.q_v = q_v
         if q_c is not None:
@@ -11023,6 +11167,8 @@ class ModelDriver:
         logger.info(
             f"Wallclock budget {max_wall:.0f}s nearly reached at day {day:.2f}; "
             f"checkpointing and exiting cleanly for restart.")
+        if getattr(self, "_convective_window", None) is not None:
+            self._transfer_convective_diagnostics()
         if step != self._last_checkpoint_step:
             ckpt_fn(step, day)
         if self._is_spmd_multiprocess() and jax.process_index() != 0:
@@ -11092,6 +11238,26 @@ class ModelDriver:
             raise RuntimeError(
                 "run(): this driver was consumed by export_mpas_step (its "
                 "setup popped the restart side data); build a fresh ModelDriver.")
+        if self.config.enable_latlon_spmd and (
+                self.config.bechtold_icon_lpi or self.config.bechtold_icon_lfd):
+            raise ValueError(
+                "ICON lightning flags require field output, which native "
+                "lat-band SPMD (enable_latlon_spmd=True) does not support")
+        diagnostic_names = getattr(self.diagnostics, "convective_diagnostic_names", ())
+        if diagnostic_names:
+            self._convective_window = ConvectiveDiagnosticWindow(diagnostic_names)
+            self._convective_checkpoint = None
+            checkpoint = self._loaded_checkpoint_step_day
+            if checkpoint is not None:
+                rebased = start_day is not None and start_day != checkpoint[1]
+                if rebased:
+                    self.diagnostics.reset_convective_accumulators()
+                if (not self.diagnostics.restored_convective_diagnostics
+                        and self._mpi_rank in (None, 0)):
+                    reason = ("restart calendar was rebased" if rebased
+                              else "checkpoint has no previous window sums")
+                    logger.warning("ICON convective diagnostics: %s. "
+                                   "The first window has partial coverage.", reason)
         refuse_cap_floor_on_fv(self.config)
         # SW is not runnable via ModelDriver — reject at the public entry even
         # if a caller reached run() without setup() (codex M2 review).
@@ -14372,7 +14538,8 @@ class ModelDriver:
         # and daily extremes use the independent hourly hook below.
         self._mpas_sfc_accum = (
             _MPASSfcFluxAccum(expected_steps=DIAG_INTERVAL,
-                              window_start_day=START_DAY, dt_s=DT)
+                              window_start_day=START_DAY, dt_s=DT,
+                              convective_window=self._convective_window)
             if self._mpas_cmip_feed_on else None)
         if isinstance(self._carry_aux, dict):
             if self._mpas_sfc_accum is not None:
@@ -14659,7 +14826,9 @@ class ModelDriver:
                 cfg,
                 grid_dx_m=float(np.sqrt(np.mean(np.asarray(
                     self._coeff_grid().areaCell))))),
-            turbulence=turbulence_config_for(cfg),
+            turbulence=turbulence_config_for(cfg)._replace(
+                icon_turb=self.physics.turbulence_config)
+            if cfg.turbulence == "icon_turb" else turbulence_config_for(cfg),
             microphysics=_micro_cfg,
             gravity_wave_drag=gwd_config_for(cfg),
             # IFS METHOX: the CH4 radiation reads -- the per-step forcing
@@ -14673,6 +14842,8 @@ class ModelDriver:
             # Derivative treatment of the physics (forward unchanged).
             gradient=physics_gradient_config_for(cfg),
         )
+        if _cloud_scheme == "icon_koe":
+            phys_cfg = phys_cfg._replace(icon_koe=self.physics.icon_koe_config)
         self._record_resolved_physics(
             convection=phys_cfg.convection,
             microphysics=phys_cfg.microphysics,
@@ -14741,6 +14912,9 @@ class ModelDriver:
         _f_land_cells = None
         if self._f_land is not None:
             _f_land_cells = jnp.asarray(self._f_land).reshape(-1)
+        elif (cfg.turbulence == "icon_turb"
+              and getattr(self.physics, "run_has_no_land", False)):
+            _f_land_cells = jnp.zeros_like(self.state.p_s.data).reshape(-1)
         # Prescribed land (atmosphere-only AMIP; land_prescribed_channels):
         # the file's climatology stands in for the land model on the land
         # model's own hand-off channels (T_sfc and sfc_albedo blends over the
@@ -15063,10 +15237,12 @@ class ModelDriver:
                                 cam6_radiation_aerosol=_cam6_rad_aer,
                                 budget_ledger_level_weight=_ledger_weight,
                                 column_mesh=_column_mesh, need_rad=need_rad,
+                                rad_update_steps=cfg.rad_update_steps,
                                 f_land=(_f_land_cells
                                         if (_land_beta != 1.0
                                             or _native_land_fluxes
-                                            or _land_presc_on)
+                                            or _land_presc_on
+                                            or _cfg.turbulence.scheme == "icon_turb")
                                         else None),
                                 land_beta=_land_beta,
                                 budget_ledger=_budget_ledger_on,
@@ -15410,8 +15586,11 @@ class ModelDriver:
                 "the bulk surface exchange, which needs a prescribed SST/SIC "
                 "source; this run has none. Set surface_bulk_scheme='none' to "
                 "run without surface fluxes.")
-        _sst_forcing = ((cfg.radiation != "none" or _sfc_bulk_coeffs is not None)
+        _sst_forcing = ((cfg.radiation != "none" or _sfc_bulk_coeffs is not None
+                         or cfg.turbulence == "icon_turb")
                         and self.get_sst_sic is not None)
+        if cfg.turbulence == "icon_turb" and not _sst_forcing:
+            raise ValueError("ICON turbulence requires host SST/SIC forcing")
         if _land_presc_on and not _sst_forcing:
             raise ValueError("prescribed land needs an active SST forcing anchor")
         _sst_day = None            # (nCells,) SST [K] of the last forcing day
@@ -15563,12 +15742,13 @@ class ModelDriver:
                     _dst["T_sfc_rad"], _dst["sfc_emissivity"] = _Trad, _eps
                 if _ocean_sfc_on:
                     _dst["T_sfc_ocean"] = _ts_o
+                if cfg.turbulence == "icon_turb" or _ice_split_on:
+                    _dst["sea_ice_frac"] = jnp.asarray(_sic).reshape(-1)
                 if _land_presc_on:
                     _dst["T_sfc_nonland"] = _ts_o
                 if _ice_split_on:
                     # The two tiles of that same blend (#2573): the cover,
                     # the prognostic skin READ AT CALL TIME, and the SST.
-                    _dst["sea_ice_frac"] = jnp.asarray(_sic).reshape(-1)
                     _dst["T_sfc_ice"] = self._ice_T_skin.reshape(-1)
                     _dst["T_sfc_water"] = jnp.asarray(_sst).reshape(-1)
 
@@ -16734,8 +16914,24 @@ class ModelDriver:
             if gwd_carries_spectrum(phys_cfg.gravity_wave_drag.scheme)
             else _get_policy().storage
         )
+        _icon_initial = None
+        _icon_checkpoint = self._icon_restart_checkpoint(start_step)
+        if phys_cfg.turbulence.scheme == "icon_turb" and _icon_checkpoint is None:
+            from legoesm.atmosphere.physics.turbulence.integration import icon_hydrostatic_initial_inputs
+
+            _icon_grid = self.model.mesh if self.state.v is not None else self.grid
+            _icon_coord = self.model.sigma_coord
+            if hasattr(self.model, "pressure_coord"):
+                _icon_coord = self.model.pressure_coord(self.state.native)
+            _icon_initial = icon_hydrostatic_initial_inputs(
+                phys_cfg.turbulence, self.state, _icon_grid, _icon_coord, DT_PHYS,
+                T_sfc=_ts0, land_frac=_f_land_cells,
+                forcing={"sea_ice_frac": _sic0},
+            )
         _phys_state = init_physics_state(
             _ncol_phys, _nlev_phys, phys_cfg, dtype=_seed_dtype,
+            icon_turb_initial=_icon_initial,
+            icon_checkpoint=_icon_checkpoint,
         )
         # MPAS cell-partition MPI (codex round-9 HIGH): the seed above uses
         # rank-LOCAL ncol, so ``col_index`` would be ``arange(local)`` on
@@ -16821,6 +17017,10 @@ class ModelDriver:
             # existed).  Any OTHER missing field is still a partial/corrupted
             # carry and must fail loudly (issue #405/#413).
             _NEW_OPTIONAL_PS_FIELDS = frozenset({
+                # C4/C5: older checkpoints omit the inactive ICON placeholders.
+                # Active ICON carries are required by init_physics_state above.
+                "icon_turb_state",
+                "qc_sgs",
                 "aerosol_number",
                 # conv_precip (2026-07-24): the Slingo-1987-inspired surrogate lag carry; zero-seed
                 # is the correct pre-feature state (no convective cloud was
@@ -18569,7 +18769,7 @@ class ModelDriver:
             # property this lane documents — deliberately kept eager.
             if self._mpas_sfc_accum is not None:
                 self._mpas_sfc_accum.add(
-                    getattr(self.model, "_sfc_diag", None))
+                    getattr(self.model, "_sfc_diag", None), start_day=START_DAY, step=step)
 
             # Sedimentation sub-steps: accumulate the window maximum on
             # device EVERY step (the export slot holds only the latest
@@ -18919,6 +19119,7 @@ class ModelDriver:
                     _mt = getattr(getattr(self, "diagnostics", None),
                                   "moisture_tracker", None)
                     _n_mt = len(_mt.residual) if _mt is not None else 0
+                    self._transfer_convective_diagnostics()
                     self._feed_mpas_cmip_accumulators(
                         START_DAY + elapsed_day, flux_only=True)
                     # Publish the closure only if THIS feed recorded one; a
@@ -19070,6 +19271,7 @@ class ModelDriver:
                     break
                 _ckpt_day = START_DAY + (step + 1) * DT / 86400.0
                 _ckpt = getattr(self, "_checkpoint_callback", None) or self.save_checkpoint
+                self._transfer_convective_diagnostics()
                 _ckpt(start_step + step + 1, _ckpt_day)
                 # after the restart file: a failing diagnostic write never
                 # costs the checkpoint
@@ -19118,6 +19320,7 @@ class ModelDriver:
                        and _mid_forcing_day(start_step + n_steps_total))
         if (run_status == "COMPLETED" and self._mpas_cmip_feed_on
                 and not _skip_final):
+            self._transfer_convective_diagnostics()
             self._finalize_mpas_cmip(
                 START_DAY + n_steps_total * DT / 86400.0)
 
@@ -19383,6 +19586,17 @@ class ModelDriver:
 
         cfg = self.config
         DT = cfg.dycore.dt
+        if cfg.cloud_scheme == "icon_koe":
+            from legoesm.driver.config import icon_koe_pairing_errors
+
+            errors = icon_koe_pairing_errors(cfg.turbulence, cfg.radiation)
+            if errors:
+                raise ValueError("\n".join(errors))
+        if cfg.output.budget_ledger:
+            raise NotImplementedError(
+                "budget_ledger is not wired through the spectral driver")
+        if cfg.turbulence == "icon_turb" and self.get_sst_sic is None:
+            raise ValueError("ICON turbulence requires host SST/SIC forcing")
         N_DAYS = cfg.days
         n_steps_total = int(N_DAYS * 86400.0 / DT)
         # A sub-daily cadence must never round DOWN to zero steps: 0 reads as
@@ -19606,8 +19820,7 @@ class ModelDriver:
             # physics-layer scheme name — see the _run_column rationale.
             _rad_scheme = ("rrtmgp" if cfg.radiation in ("rrtmg", "rrtmgp")
                            else cfg.radiation)
-            _cloud_scheme = (cfg.cloud_scheme
-                             if _rad_scheme == "rrtmgp" else "none")
+            _cloud_scheme = cfg.cloud_scheme if _rad_scheme == "rrtmgp" else "none"
             # #405: prognostic-carry physics is now threadable on the spectral
             # LEAPFROG path, which evaluates physics ONCE per step so the carry
             # is captured + advanced below (mirrors _run_column).  The per-RK-stage
@@ -19641,13 +19854,17 @@ class ModelDriver:
                 ),
                 convection=convection_config_for(
                     cfg, grid_dx_m=mean_grid_spacing_m(self.grid)),
-                turbulence=turbulence_config_for(cfg),
+                turbulence=turbulence_config_for(cfg)._replace(
+                    icon_turb=self.physics.turbulence_config)
+                if cfg.turbulence == "icon_turb" else turbulence_config_for(cfg),
                 microphysics=_spectral_micro_config(cfg),
                 gravity_wave_drag=gwd_config_for(cfg),
                 # passed so a non-default setting is refused by make_physics
                 # (spectral builder), never silently ignored
                 gradient=physics_gradient_config_for(cfg),
             )
+            if _cloud_scheme == "icon_koe":
+                phys_cfg = phys_cfg._replace(icon_koe=self.physics.icon_koe_config)
             self._record_resolved_physics(
                 convection=phys_cfg.convection,
                 microphysics=phys_cfg.microphysics,
@@ -19656,10 +19873,18 @@ class ModelDriver:
                 radiation=phys_cfg.radiation,     # carries cloud_config
                 **self._forcing_configs(),
             )
+            _icon_land = None
+            if cfg.turbulence == "icon_turb":
+                _icon_land = self._f_land
+                if _icon_land is None and self.physics.run_has_no_land:
+                    _icon_land = jnp.zeros_like(self.grid.grid_lat)
             _combined_fn = make_physics(
-                phys_cfg, model_type="spectral_pe", dt=DT,
+                phys_cfg, model_type="spectral_pe", dt=DT, f_land=_icon_land,
                 surface_bulk_coeffs=(None if _sp_bulk is None
                                      else (*_sp_bulk, True, 1.0, _sp_bulk_dt)),
+                **({"rad_update_steps": cfg.rad_update_steps,
+                    "cld_macmic_num_steps": cfg.cld_macmic_num_steps}
+                   if _cloud_scheme == "icon_koe" else {}),
             )
 
             def _amip_physics_fn(state, grid, sigma_coord, forcing_data=None,
@@ -19692,14 +19917,33 @@ class ModelDriver:
                 )
                 _ncol_sp = int(self.grid.n_lat) * int(self.grid.n_lon)
                 _nlev_sp = int(self.sigma.n_levels)
+                _icon_initial = None
+                _icon_checkpoint = self._icon_restart_checkpoint(start_step)
+                if cfg.turbulence == "icon_turb" and _icon_checkpoint is None:
+                    from legoesm.atmosphere.dynamics.gcm.spectral_pe import grid_view_state
+                    from legoesm.atmosphere.physics.turbulence.integration import icon_hydrostatic_initial_inputs
+
+                    _sst, _sic = self.get_sst_sic(START_DAY)
+                    if _sst.ndim == 1:
+                        _sst = jnp.broadcast_to(_sst[:, None], shape_2d)
+                        _sic = jnp.broadcast_to(_sic[:, None], shape_2d)
+                    _icon_initial = icon_hydrostatic_initial_inputs(
+                        phys_cfg.turbulence,
+                        grid_view_state(self.state, self.grid, self.sigma),
+                        self.grid, self.sigma, DT, land_frac=_icon_land,
+                        T_sfc=blend_surface_temperature(_sst, _sic, self.physics.T_ice),
+                        forcing={"sea_ice_frac": _sic},
+                    )
                 _spectral_phys_state = init_physics_state(
-                    _ncol_sp, _nlev_sp, phys_cfg)
+                    _ncol_sp, _nlev_sp, phys_cfg, icon_turb_initial=_icon_initial,
+                    icon_checkpoint=_icon_checkpoint)
                 if _icon_vdiff and (start_step > 0 or self._loaded_checkpoint_step_day is not None
                                     or ICON_VDIFF_CHECKPOINT_KEY in self._carry_aux):
                     self._checkpoint_icon_vdiff(self._carry_aux, _ncol_sp, _nlev_sp)
                     restored = {}
                     for name, seed in _spectral_phys_state._asdict().items():
-                        if seed is None or name in PHYSSTATE_INPUT_FIELDS:
+                        if (seed is None or name in PHYSSTATE_INPUT_FIELDS
+                                or name in ("icon_turb_state", "qc_sgs")):
                             continue
                         value = self._carry_aux.get("physstate_" + name)
                         if (getattr(value, "shape", None) != seed.shape
@@ -19990,6 +20234,8 @@ class ModelDriver:
                     "seconds_of_day": jnp.asarray(_sod),
                     **_ext_daily,
                 }
+                if cfg.turbulence == "icon_turb":
+                    forcing_data["sea_ice_frac"] = sic_step
                 if _sp_alb_on:
                     forcing_data["sfc_albedo"] = blended_surface_albedo(
                         sic_step.reshape(-1), _sp_f_land, float(cfg.albedo_ice),
@@ -21235,6 +21481,9 @@ class ModelDriver:
         # peeled first step of an uninitialised run (votes M3/N4/R1).
         _mynn = getattr(cfg, "turbulence", "none") == "mynn25"
         _mk = {"mynn_initflag": False} if _mynn else {}
+        cloud_scheme = self.physics._cloud_scheme
+        if cloud_scheme == "icon_koe":
+            _mk["rad_update_steps"] = RAD_UPDATE_STEPS
         step_unified = self.physics.build_step_unified(
             static_need_rad=True, **_mk)
         step_unified_no_rad = (
@@ -21254,6 +21503,7 @@ class ModelDriver:
         _ens = self._ensemble_size
         _ens_3d = (_ens, *shape_3d) if _ens > 1 else shape_3d
         _ens_2d = (_ens, *shape_2d) if _ens > 1 else shape_2d
+        _icon_checkpoint = self._icon_restart_checkpoint(start_step, restore_carry=restore_carry)
         _aux = self._carry_aux if restore_carry else {}
         _sd = self.state.T.data.dtype  # inherit storage dtype from state
         held_dT_rad = _aux.get("held_dT_rad", jnp.zeros(_ens_3d, dtype=_sd))
@@ -21446,7 +21696,8 @@ class ModelDriver:
             gwd_carries_spectrum,
         )
         _gwd_prognostic = gwd_carries_spectrum(cfg.gravity_wave_drag)
-        tke = qke = gwd_spectrum = icon_vdiff_state = icon_vdiff_land = None
+        tke = qke = gwd_spectrum = icon_turb_state = qc_sgs = None
+        icon_vdiff_state = icon_vdiff_land = None
         # CLUBB sub-grid cloud-fraction carry (marine-Sc albedo lever): diagnostic
         # CLUBB writes it out of the physics step; the NEXT radiation step reads
         # it.  None (default / feature-off) => step_unified gets None =>
@@ -21461,6 +21712,7 @@ class ModelDriver:
         if (_turb_traits.carries_energy or _gwd_prognostic
                 or getattr(cfg, "use_clubb_cloud_fraction", False)):
             from legoesm.atmosphere.physics.combined import PhysicsConfig
+            from legoesm.atmosphere.physics.radiation.config import RadiationConfig
             from legoesm.atmosphere.physics.turbulence import (
                 TurbulenceConfig,
             )
@@ -21475,10 +21727,42 @@ class ModelDriver:
             # the default dtype when that scheme is active; storage
             # dtype otherwise.
             _seed_dtype = None if _gwd_prognostic else _sd
+            _icon_initial = None
+            _turb_config = TurbulenceConfig(scheme=cfg.turbulence)
+            if cfg.turbulence == "icon_turb":
+                from legoesm.atmosphere.physics.turbulence.integration import (
+                    icon_hydrostatic_initial_inputs,
+                )
+                from legoesm.forcing.surface_utils import (
+                    blend_surface_property, blend_surface_temperature,
+                )
+
+                if _ens > 1 or self._is_latlon_mpi() or cfg.enable_latlon_spmd:
+                    raise NotImplementedError(
+                        "The direct ICON turbulence host does not advance the "
+                        "ICON carry on ensemble or latitude-band lanes.")
+                _turb_config = _turb_config._replace(icon_turb=self.physics.turbulence_config)
+                if _icon_checkpoint is None:
+                    state = self.cell_centre_state()._replace(
+                        tracers={"q_v": self.q_v, "q_c": self.q_c})
+                    sst, sic = self.get_sst_sic(START_DAY)
+                    T_sfc = blend_surface_temperature(
+                        sst, sic, self.physics.T_ice if ice_T_skin is None else ice_T_skin)
+                    land = self.physics.f_land
+                    if land is not None:
+                        if T_land is None and not self.physics.run_has_no_land:
+                            raise ValueError("ICON turbulence cold start over land requires T_land")
+                        if T_land is not None:
+                            T_sfc = blend_surface_property(land, T_land, T_sfc)
+                    elif land is None and self.physics.run_has_no_land:
+                        land = jnp.zeros_like(state.p_s.data)
+                    _icon_initial = icon_hydrostatic_initial_inputs(
+                        _turb_config, state, self.grid, self.sigma, DT,
+                        T_sfc=T_sfc, land_frac=land, forcing={"sea_ice_frac": sic})
             _seed_ps = init_physics_state(
                 conv_ncol, _nlev,
                 PhysicsConfig(
-                    turbulence=TurbulenceConfig(scheme=cfg.turbulence),
+                    turbulence=_turb_config,
                     # MUST be the SAME resolved config the pipeline kernel gets
                     # (_resolve_gwd -> gwd_config_for): init_physics_state sizes
                     # and fills the gwd_spectrum carry from
@@ -21488,8 +21772,15 @@ class ModelDriver:
                     # default launch flux while the kernel expected the
                     # override's shape/amplitude (codex round 1, finding 2).
                     gravity_wave_drag=gwd_config_for(cfg),
+                    radiation=(RadiationConfig(
+                        scheme=cfg.radiation, cloud_scheme=cloud_scheme,
+                        rrtmgp=self.physics.radiation_config["scheme"],
+                        orbit=self.physics.radiation_config["orbit"],
+                    ) if cloud_scheme == "icon_koe"
+                       else RadiationConfig(cloud_scheme=cloud_scheme)),
                 ),
                 dtype=_seed_dtype,
+                icon_turb_initial=_icon_initial, icon_checkpoint=_icon_checkpoint,
             )
 
             def _seed_carry(name, default):
@@ -21524,6 +21815,10 @@ class ModelDriver:
                 tke = _seed_carry("tke", _seed_ps.tke)
             elif _turb_traits.energy_field == "qke":
                 qke = _seed_carry("qke", _seed_ps.qke)
+            elif _turb_traits.energy_field == "icon_turb_state":
+                icon_turb_state = _seed_ps.icon_turb_state
+                if cloud_scheme == "icon_koe":
+                    qc_sgs = _seed_ps.qc_sgs
             elif _turb_traits.energy_field == "icon_vdiff_state":
                 if restore_carry and (self._loaded_checkpoint_step_day is not None
                                       or start_step > 0 or ICON_VDIFF_CHECKPOINT_KEY in _aux):
@@ -21587,6 +21882,7 @@ class ModelDriver:
             "snow": snow,
             "tke": tke,
             "qke": qke,
+            "icon_turb_state": icon_turb_state, "qc_sgs": qc_sgs,
             "icon_vdiff_state": icon_vdiff_state,
             "icon_vdiff_land": icon_vdiff_land,
             "gwd_spectrum": gwd_spectrum,
@@ -21607,6 +21903,9 @@ class ModelDriver:
         jax.block_until_ready(self._prognostic_wind_leaf())
         total_wall = time.time() - t_start
         logger.info(f"Done: {total_wall:.1f}s wall time, status={run_status}")
+
+        if run_status == "COMPLETED":
+            self._transfer_convective_diagnostics()
 
         _is_root = (self._mpi_rank is None or self._mpi_rank == 0)
         # Root-only writes are wrapped so a root failure surfaces on EVERY
@@ -21747,8 +22046,10 @@ class ModelDriver:
         # pipeline via an attribute the step reads (e.g. land_ml_params); a jitted
         # step would capture that tracer as a closure constant and leak it across
         # value_and_grad calls.  The step is inlined into run_segment's lax.scan.
+        _cadenced_koe = self.physics._cloud_scheme == "icon_koe"
         step_unified = self.physics.build_step_unified(
-            static_need_rad=True, jit=False)
+            static_need_rad=None if _cadenced_koe else True, jit=False,
+            **({"rad_update_steps": ctx["RAD_UPDATE_STEPS"]} if _cadenced_koe else {}))
 
         run_segment = build_segment_fn(
             model=self.model,
@@ -21811,6 +22112,7 @@ class ModelDriver:
             ice_T_skin=ctx["ice_T_skin"],
             land_ml=self._land_ml_state,
             tke=ctx["tke"], qke=ctx["qke"], gwd_spectrum=ctx["gwd_spectrum"],
+            icon_turb_state=ctx["icon_turb_state"], qc_sgs=ctx["qc_sgs"],
             icon_vdiff_state=ctx["icon_vdiff_state"], icon_vdiff_land=ctx["icon_vdiff_land"],
             **self._segment_tracer_inputs(),
             **tiedtke_lag_seeds(cfg.convection, self.q_v, self.state.p_s),
@@ -21851,6 +22153,31 @@ class ModelDriver:
     # Compiled segment execution path
     # ==================================================================
 
+    def _diagnostic_max_cfl(self, dt: float) -> float:
+        from legoesm.core.cfl import cfl_number_from_state, estimate_min_dx
+
+        cfg = self.config
+        # Match setup's spacing and read cell-centre winds (#1028).
+        dx_min = estimate_min_dx(
+            cfg.grid.resolution, cfg.grid.grid_type,
+            getattr(self.grid, "radius", constants.R_earth),
+            use_polar_filter=getattr(cfg.dycore, "use_polar_filter", False))
+        state = self.cell_centre_state()
+        if self._owned_face_ids is not None:
+            from mpi4py import MPI
+
+            owned = self._owned_face_ids
+            local_max = float(cfl_number_from_state(
+                state.u.data[owned], state.v.data[owned], dx_min, dt))
+            return MPI.COMM_WORLD.allreduce(local_max, op=MPI.MAX)
+        return float(cfl_number_from_state(state.u.data, state.v.data, dx_min, dt))
+
+    def _check_convective_cfl(self, max_cfl: float) -> None:
+        if max_cfl > 1.0 and self._convective_window is not None:
+            raise RuntimeError(
+                "ICON convective diagnostics cannot continue: adaptive CFL "
+                "timestep halving would rewind the run's calendar.")
+
     def _run_compiled(self, start_step: int = 0, start_day: float | None = None) -> str:
         """Run using compiled segments (jax.lax.scan over N steps).
 
@@ -21863,7 +22190,7 @@ class ModelDriver:
             pack_carry, tiedtke_lag_seeds, sundqvist_carry_seeds,
             zm_pblh_seeds, unpack_carry,
             compute_segment_length, build_segment_fn, pack_forcing,
-            shard_forcing, segment_accum_to_rate,
+            shard_forcing, segment_accum_to_rate, ConvectiveIntervalWeights,
         )
 
         ctx = self._prepare_run_context(start_step, start_day, restore_carry=True)
@@ -21909,6 +22236,8 @@ class ModelDriver:
         snow = ctx.get("snow")
         phys_tke = ctx["tke"]
         phys_qke = ctx["qke"]
+        icon_turb_state = ctx["icon_turb_state"]
+        qc_sgs = ctx["qc_sgs"]
         icon_vdiff_state = ctx["icon_vdiff_state"]
         icon_vdiff_land = ctx["icon_vdiff_land"]
         phys_gwd_spectrum = ctx["gwd_spectrum"]
@@ -22203,8 +22532,29 @@ class ModelDriver:
                 (_sfc_shflx_ovr, _sfc_lhflx_ovr, _sfc_evap_ovr,
                  _sfc_taux_ovr, _sfc_tauy_ovr) = self.get_sfc_flux_override(day)
 
+            intervals = convective_sums = None
+            if self._convective_window is not None:
+                days, seconds = convective_step_weights(
+                    START_DAY, current_step, seg_steps, DT)
+                first_day = int(days[0, 0])
+                day_indices = days - first_day
+                durations = np.bincount(day_indices.ravel(), weights=seconds.ravel())
+                # Only remove padding after the last sampled day. Interior bins
+                # remain addressable by their absolute day offset.
+                durations = np.trim_zeros(durations, trim="b")
+                day_indices = np.minimum(day_indices, len(durations) - 1)
+                dtype = jnp.float64 if jax.config.x64_enabled else jnp.float32
+                intervals = ConvectiveIntervalWeights(
+                    jnp.asarray(current_step), jnp.asarray(day_indices, dtype=jnp.int32),
+                    jnp.asarray(seconds, dtype=dtype))
+                convective_sums = {
+                    name: jnp.zeros(_ens_2d + (len(durations),), dtype=dtype)
+                    for name in self._convective_window.names
+                }
+
             # Pack per-segment forcing into a SegmentForcing pytree.
             forcing = pack_forcing(
+                convective_intervals=intervals,
                 sst=sst, sic=sic,
                 day_of_year=day_of_year, seconds_of_day=seconds_of_day,
                 solar_weights=solar_weights, s_0=current_s_0,
@@ -22253,6 +22603,7 @@ class ModelDriver:
                 target_moisture=_target_moisture,
                 target_mass=_target_mass,
                 precip_accum=jnp.zeros(_ens_2d, dtype=_sd),
+                convective_sums=convective_sums,
                 # Segment-mean flux / T_low accumulators (CMOR diurnal-alias
                 # fix): reset to zero at every segment start like precip.
                 sw_up_toa_accum=jnp.zeros(_ens_2d, dtype=_sd),
@@ -22301,6 +22652,7 @@ class ModelDriver:
                 snow=snow,
                 tke=phys_tke,
                 qke=phys_qke,
+                icon_turb_state=icon_turb_state, qc_sgs=qc_sgs,
                 icon_vdiff_state=icon_vdiff_state, icon_vdiff_land=icon_vdiff_land,
                 gwd_spectrum=phys_gwd_spectrum,
                 cloud_fraction=phys_cloud_fraction,
@@ -22571,6 +22923,12 @@ class ModelDriver:
                 if mynn_init_steps is not None and not _mynn_peel:
                     # the cold-start step has run (vote R2a), checkpointed with qke
                     self._carry_aux["mynn_initialized"] = np.asarray(True)
+            if carry.icon_turb_state is not None:
+                icon_turb_state = carry.icon_turb_state
+                self._carry_aux["physstate_icon_turb_state"] = icon_turb_state
+            if carry.qc_sgs is not None:
+                qc_sgs = carry.qc_sgs
+                self._carry_aux["physstate_qc_sgs"] = qc_sgs
             if carry.icon_vdiff_state is not None:
                 icon_vdiff_state = carry.icon_vdiff_state
                 self._carry_aux[ICON_VDIFF_CHECKPOINT_KEY] = icon_vdiff_state
@@ -22634,6 +22992,10 @@ class ModelDriver:
                 self._write_blowup_state(current_step, day)
                 break
 
+            if intervals is not None:
+                self._convective_window.add_segment(
+                    _dm_carry.convective_sums, first_day, durations)
+
             # Segment callback for coupled integration (e.g. the coupler
             # step).  Hoisted OUT of the diagnostics block (issue F4): it
             # must fire on EVERY segment so the coupler is handed the TRUE
@@ -22660,6 +23022,7 @@ class ModelDriver:
 
             # Diagnostics
             if diag_interval > 0 and current_step % diag_interval == 0:
+                self._transfer_convective_diagnostics()
                 # Convert accumulated quantities to rates over segment duration.
                 _seg_dur = seg_steps * DT
                 # Same conversion the coupler-facing carry_aux entry uses, via
@@ -22749,31 +23112,7 @@ class ModelDriver:
                     q_g=self.tracers.get("q_g") if isinstance(self.tracers, dict) else None,
                 )
 
-                # CFL computed host-side from final segment state (not in hot loop)
-                # Same spacing the setup dt clamp judged (grid type, resolution,
-                # polar filter): pole cell on lat-lon without the filter.
-                from legoesm.core.cfl import cfl_number_from_state, estimate_min_dx
-                _dx_min = estimate_min_dx(
-                    cfg.grid.resolution, cfg.grid.grid_type,
-                    getattr(self.grid, 'radius', constants.R_earth),
-                    use_polar_filter=getattr(cfg.dycore, "use_polar_filter", False))
-
-                # Under MPI, CFL on owned faces only, then global max
-                # CFL is a CELL-CENTRE number (the dx estimate is the centre
-                # spacing), so it reads the cell-centre view -- identity off
-                # the persistent-D lane (#1028).
-                _cc_cfl = self.cell_centre_state()
-                if self._owned_face_ids is not None:
-                    _ofi = self._owned_face_ids
-                    _seg_max_cfl = float(cfl_number_from_state(
-                        _cc_cfl.u.data[_ofi], _cc_cfl.v.data[_ofi], _dx_min, DT,
-                    ))
-                    from mpi4py import MPI
-                    _seg_max_cfl = MPI.COMM_WORLD.allreduce(_seg_max_cfl, op=MPI.MAX)
-                else:
-                    _seg_max_cfl = float(cfl_number_from_state(
-                        _cc_cfl.u.data, _cc_cfl.v.data, _dx_min, DT,
-                    ))
+                _seg_max_cfl = self._diagnostic_max_cfl(DT)
 
                 # Logging: rank 0 only under MPI
                 _is_root = (self._mpi_rank is None or self._mpi_rank == 0)
@@ -22795,6 +23134,7 @@ class ModelDriver:
 
                 # Adaptive dt: if CFL exceeds threshold, halve dt and rebuild
                 if _seg_max_cfl > 1.0:
+                    self._check_convective_cfl(_seg_max_cfl)
                     DT = DT / 2.0
                     logger.warning(
                         f"  CFL={_seg_max_cfl:.2f} > 1.0 at day {elapsed_day:.0f}. "
@@ -22854,6 +23194,7 @@ class ModelDriver:
             _checkpoint_written = (checkpoint_interval > 0
                                    and current_step % checkpoint_interval == 0)
             if _checkpoint_written:
+                self._transfer_convective_diagnostics()
                 _ckpt(current_step, day)
 
             # Wallclock-aware clean exit for long HPC dependency chains.
@@ -22980,6 +23321,8 @@ class ModelDriver:
         # path: None for diagnostic schemes (zero overhead).
         phys_tke = ctx["tke"]
         phys_qke = ctx["qke"]
+        icon_turb_state = ctx["icon_turb_state"]
+        qc_sgs = ctx["qc_sgs"]
         icon_vdiff_state = ctx["icon_vdiff_state"]
         icon_vdiff_land = ctx["icon_vdiff_land"]
         phys_gwd_spectrum = ctx["gwd_spectrum"]
@@ -22995,10 +23338,13 @@ class ModelDriver:
                 kw["tke"] = phys_tke
             if phys_qke is not None:
                 kw["qke"] = phys_qke
+            if icon_turb_state is not None:
+                kw["icon_turb_state"] = icon_turb_state
+            if qc_sgs is not None:
+                kw["qc_sgs"] = qc_sgs
             if icon_vdiff_state is not None:
                 kw["icon_vdiff_state"] = icon_vdiff_state
                 kw["icon_vdiff_land"] = icon_vdiff_land
-                kw["phis"] = self.state.phis.data
             if phys_gwd_spectrum is not None:
                 kw["gwd_spectrum"] = phys_gwd_spectrum
             if phys_cloud_fraction is not None:
@@ -23123,7 +23469,7 @@ class ModelDriver:
         # Double-moment hydrometeor inputs (None unless the registry carries
         # them) so coupled radiation/microphysics see ice + droplet number.
         _dm_step_in = self._segment_tracer_inputs()
-        if "option_moisture" in _dm_step_in:
+        if "option_moisture" in _dm_step_in or icon_vdiff_state is not None:
             _dm_step_in["phis"] = self.state.phis.data
         if _host_omega is not None:
             _dm_step_in["host_omega"] = _host_omega(self.state)
@@ -23197,6 +23543,12 @@ class ModelDriver:
         if phys_out.qke is not None:
             phys_qke = phys_out.qke
             self._carry_aux["qke"] = phys_qke
+        if phys_out.icon_turb_state is not None:
+            icon_turb_state = phys_out.icon_turb_state
+            self._carry_aux["physstate_icon_turb_state"] = icon_turb_state
+        if phys_out.qc_sgs is not None:
+            qc_sgs = phys_out.qc_sgs
+            self._carry_aux["physstate_qc_sgs"] = qc_sgs
         if phys_out.icon_vdiff_state is not None:
             icon_vdiff_state = phys_out.icon_vdiff_state
             self._carry_aux[ICON_VDIFF_CHECKPOINT_KEY] = icon_vdiff_state
@@ -23209,6 +23561,10 @@ class ModelDriver:
         if phys_out.cloud_fraction is not None:
             phys_cloud_fraction = phys_out.cloud_fraction
             self._carry_aux["cloud_fraction"] = phys_cloud_fraction
+
+        if self._convective_window is not None:
+            self._convective_window.add_sample(
+                phys_out.convective_diagnostics, START_DAY, start_step, DT)
 
         # Apply warmup tendencies
         new_T = self.state.T.data + DT * phys_out.dT_dt
@@ -23236,6 +23592,10 @@ class ModelDriver:
             self._add_cc_wind_increment(
                 phys_out.du_dt, phys_out.dv_dt, DT, _p_s_phys)
         self._scale_winds(self._fric_decay)
+
+        if (self._convective_window is not None and diag_interval > 0
+                and (start_step + 1) % diag_interval == 0):
+            self._check_convective_cfl(self._diagnostic_max_cfl(DT))
 
         jax.block_until_ready(self._prognostic_wind_leaf())
         t_jit = time.time() - t_jit_start
@@ -23285,7 +23645,7 @@ class ModelDriver:
                 else step_unified_no_rad
             )
             _dm_step_in = self._segment_tracer_inputs()
-            if "option_moisture" in _dm_step_in:
+            if "option_moisture" in _dm_step_in or icon_vdiff_state is not None:
                 _dm_step_in["phis"] = self.state.phis.data
             if _host_omega is not None:
                 _dm_step_in["host_omega"] = _host_omega(self.state)
@@ -23375,6 +23735,12 @@ class ModelDriver:
             if phys_out.qke is not None:
                 phys_qke = phys_out.qke
                 self._carry_aux["qke"] = phys_qke
+            if phys_out.icon_turb_state is not None:
+                icon_turb_state = phys_out.icon_turb_state
+                self._carry_aux["physstate_icon_turb_state"] = icon_turb_state
+            if phys_out.qc_sgs is not None:
+                qc_sgs = phys_out.qc_sgs
+                self._carry_aux["physstate_qc_sgs"] = qc_sgs
             if phys_out.icon_vdiff_state is not None:
                 icon_vdiff_state = phys_out.icon_vdiff_state
                 self._carry_aux[ICON_VDIFF_CHECKPOINT_KEY] = icon_vdiff_state
@@ -23422,10 +23788,17 @@ class ModelDriver:
             # Rayleigh friction
             self._scale_winds(self._fric_decay)
 
+            if self._convective_window is not None:
+                self._convective_window.add_sample(
+                    phys_out.convective_diagnostics, START_DAY, step, DT)
+
             # Diagnostics (diag_interval == 0 = writer disabled — guard the
             # modulo; spmd configs FORCE diag_days=0, codex round-2 MAJOR)
             elapsed_day = day - START_DAY
             if diag_interval > 0 and (step + 1) % diag_interval == 0:
+                if self._convective_window is not None:
+                    self._check_convective_cfl(self._diagnostic_max_cfl(DT))
+                self._transfer_convective_diagnostics()
                 diag_info = self._sync_and_collect_diagnostics(
                     elapsed_day=elapsed_day,
                     day=day,
@@ -23495,6 +23868,7 @@ class ModelDriver:
 
             # Checkpoint
             if checkpoint_interval > 0 and (step + 1) % checkpoint_interval == 0:
+                self._transfer_convective_diagnostics()
                 self.save_checkpoint(step + 1, day)
 
         report_sed_substep_overflow(

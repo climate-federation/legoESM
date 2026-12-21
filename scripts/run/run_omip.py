@@ -2906,7 +2906,7 @@ def _setup_jra55_forcing_state(args, grid, grid_type,
         if _ice_dynamics != "none" and grid_type not in ("latlon", "mpas"):
             raise SystemExit(
                 f"--ice-dynamics {_ice_dynamics!r} is not supported on "
-                f"--grid {grid_type!r} (rheology.strain_rates has no branch "
+                f"--grid {grid_type!r} (strain_rates has no branch "
                 "for it); use --grid latlon or mpas, or --ice-dynamics none."
             )
         _ice_kw = dict(
