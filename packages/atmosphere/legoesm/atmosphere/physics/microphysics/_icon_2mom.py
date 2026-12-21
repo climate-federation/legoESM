@@ -110,6 +110,10 @@ import jax.numpy as jnp
 import numpy as np
 
 from legoesm import constants
+from legoesm.atmosphere.physics.microphysics._icon_2mom_nuc_alt import (
+    ccn_activation_hdcp2, ice_nucleation_het_hdcp2,
+)
+import legoesm.atmosphere.physics.microphysics._icon_2mom_warm_alt as _warm_alt
 import legoesm.atmosphere.physics.microphysics._icon_2mom_tables as _t2  # sibling S2 tables
 from legoesm.atmosphere.physics.microphysics.icon_switches import (
     SWITCH_WIDTH_FIELDS, Switches, and_, clip_q, fmax, fmin, if_, min_tie_first, nonzero, not_, or_,
@@ -130,7 +134,7 @@ __physics_contract__ = {
                "qnr": "1/kg", "qi": "kg/kg", "qni": "1/kg", "qs": "kg/kg", "qns": "1/kg",
                "qg": "kg/kg", "qng": "1/kg", "qh": "kg/kg", "qnh": "1/kg", "ninact": "1/kg",
                "rho": "kg/m^3", "pres": "Pa", "dz": "m", "hhl": "m",
-               "w": "m/s", "dt": "s", "qrsflux": "kg/m^2/s"},
+               "w": "m/s", "tke": "m^2/s^2", "turb_len": "m", "dt": "s", "qrsflux": "kg/m^2/s"},
     "outputs": {"tk": "K", "qv": "kg/kg", "qc": "kg/kg", "qnc": "1/kg", "qr": "kg/kg",
                "qnr": "1/kg", "qi": "kg/kg", "qni": "1/kg", "qs": "kg/kg", "qns": "1/kg",
                "qg": "kg/kg", "qng": "1/kg", "qh": "kg/kg", "qnh": "1/kg", "ninact": "1/kg",
@@ -588,7 +592,8 @@ def icon_2mom_constants() -> dict[str, float]:
     bitwise test: XLA folds ``x / literal`` to ``x * (1/literal)`` (graupel rule R6)."""
     co, p = icon_2mom_coefficients(), _CO
     _, grids, odx = _SK_TABLE
-    return dict(**_s3_constants(), **_s4_constants(), **_s5_constants(),
+    return dict(**_s3_constants(), **_s4_constants(), **_s5_constants(), **_warm_alt.warm_alt_constants(),
+        cloud_nu=p["cloud_nu"],
         q_crit=_Q_CRIT, au_k1=_AU_K1, au_k2=_AU_K2, au_eps=_AU_EPS, au_tau_max=_AU_TAU_MAX,
         k_au=co["cloud_k_au"], k_sc=co["cloud_k_sc"], x_s_i=1.0 / p["cloud_x_max"],
         ac_kr=_AC_KR, ac_k1=_AC_K1,
@@ -741,8 +746,8 @@ def _set_default_n(c, qc, nc, qr, nr, sw=_HARD):
     return nc, nr
 
 
-def _autoconversion_sb(c, dt, rhocld, qc, nc, qr, nr, sw=_HARD):
-    """autoconversionSB (lturb_enhc = .FALSE.: k_turb = 1)."""
+def _autoconversion_sb(c, dt, rhocld, qc, nc, qr, nr, sw=_HARD, *, tke_pair=None, turb_len=None):
+    """autoconversionSB with optional Onishi enhancement."""
     x_c = _meanmass(c, qc, nc, c["c_x_min"], c["c_x_max"], sw)
     au = c["k_au"] * (qc * qc) * (x_c * x_c) * dt * rhocld
     tau = sw.min(sw.max(1.0 - qc / (qc + qr + c["au_eps"]), c["au_eps"]), c["au_tau_max"])
@@ -750,6 +755,8 @@ def _autoconversion_sb(c, dt, rhocld, qc, nc, qr, nr, sw=_HARD):
     om = 1.0 - tk2
     phi = c["au_k1"] * tk2 * (om * (om * om))
     au = au * (1.0 + phi / ((1.0 - tau) * (1.0 - tau)))
+    if tke_pair is not None:
+        au = au * _warm_alt.onishi_autoconversion(c, x_c, tke_pair, turb_len, sw)
     au = sw.min(qc, au)
     au = _pos0(sw, _fmax(au, 0.0), au)
     sc = c["k_sc"] * (qc * qc) * dt * rhocld
@@ -758,21 +765,26 @@ def _autoconversion_sb(c, dt, rhocld, qc, nc, qr, nr, sw=_HARD):
             if_(on, qr + au, qr), if_(on, nr + au * c["x_s_i"], nr))
 
 
-def _accretion_sb(c, dt, qc, nc, qr, sw=_HARD):
-    """accretionSB (k_turb = 1)."""
+def _accretion_sb(c, dt, qc, nc, qr, sw=_HARD, *, nr=None, tke_pair=None, turb_len=None):
+    """accretionSB with optional Onishi enhancement."""
     tau = sw.min(sw.max(1.0 - qc / (qc + qr + c["au_eps"]), c["au_eps"]), 1.0)
     r = tau / (tau + c["ac_k1"])
     r2 = r * r
-    ac = sw.min(qc, c["ac_kr"] * qc * qr * (r2 * r2) * dt)
+    ac = c["ac_kr"] * qc * qr * (r2 * r2) * dt
+    if tke_pair is not None:
+        ac = ac * _warm_alt.onishi_accretion(c, qr, nr, tke_pair, turb_len, sw)
+    ac = sw.min(qc, ac)
     x_c = _meanmass(c, qc, nc, c["c_x_min"], c["c_x_max"], sw)
     on = and_(sw.pres(qc > 0.0, qc, 0.0), sw.pres(qr > 0.0, qr, 0.0))
     return (if_(on, qc - ac, qc), if_(on, nc - sw.min(nc, ac / x_c), nc), if_(on, qr + ac, qr))
 
 
-def _rain_selfcollection_sb(c, dt, rhocorr, qr, nr, sw=_HARD):
+def _rain_selfcollection_sb(c, dt, rhocorr, qr, nr, sw=_HARD, *, tke_pair=None, turb_len=None):
     """rain_selfcollectionSB: SB2001 self-collection + Seifert (2008) breakup."""
     d_r = _rain_diameter(c, _meanmass(c, qr, nr, c["r_x_min"], c["r_x_max"], sw))
     sc = c["sc_krr"] * nr * qr * rhocorr * dt
+    if tke_pair is not None:
+        sc = sc * _warm_alt.onishi_accretion(c, qr, nr, tke_pair, turb_len, sw)
     br = if_(sw.cgt(d_r > c["sc_dmin"], d_r, c["sc_dmin"]),
              sw.min(c["sc_kbr"] * (d_r - c["sc_dbr"]) + 1.0, c["sc_brmax"]) * sc, 0.0)
     return if_(sw.pres(qr > 0.0, qr, 0.0), nr - sw.min(nr, sc - br), nr)
@@ -877,23 +889,27 @@ def _limit_numbers_batched(c, state, sw):
     state.update(zip(n_keys, limits))
 
 
-def _clouds_twomoment_level(c, dt, lev, s, sw=_HARD):
+def _clouds_twomoment_level(c, dt, lev, s, sw=_HARD, *, auto_typ=3, nuc_c_typ=6, nuc_typ=6, turb_len=None):
     """clouds_twomoment (mo_2mom_mcrph_main.f90:477-757) on one level, ``iicephase = 1``,
-    nuc_c_typ 7 (Segal-Khain), auto_typ 3 (SB2001), NWP inwp_gscp = 4 (simple graupel / hail
+    Segal-Khain and SB2001 by default, NWP inwp_gscp = 4 (simple graupel / hail
     melting), in the source's call order.  ``s``: density-unit species dict (qv, qc, qnc, qr,
     qnr, qi, qni, qs, qns, qg, qng, qh, qnh, ninact); returns the updated dict (rule S25)."""
     s = dict(s)
     batch_species = _can_batch_species(c, sw)
     tk, pres, rc, rl = lev["tk"], lev["pres"], lev["rhocorr"], lev["rhocld"]
     zero = jnp.zeros_like(tk)                                    # dep_rate_ice/snow = 0
-    s["qv"], s["qc"], s["qnc"] = _ccn_activation(c, lev, s["qv"], s["qc"], s["qnc"], sw)
+    if nuc_c_typ == 6:
+        s["qv"], s["qc"], s["qnc"] = _ccn_activation(c, lev, s["qv"], s["qc"], s["qnc"], sw)
+    else:
+        s["qv"], s["qc"], s["qnc"] = ccn_activation_hdcp2(
+            c, pres, lev["w_hi"], s["qv"], s["qc"], s["qnc"], sw)
     s["qnc"], s["qnr"] = _set_default_n(c, s["qc"], s["qnc"], s["qr"], s["qnr"], sw)
     s["qni"], s["qns"], s["qng"], s["qnh"] = _set_default_n_ice(
         c, s["qi"], s["qni"], s["qs"], s["qns"], s["qg"], s["qng"], s["qh"], s["qnh"], sw)
     s["qnc"] = sw.min(sw.max(s["qnc"], s["qc"] / c["c_x_max"]), s["qc"] / c["c_x_min"])
     # --- ice block (iicephase = 1), main.f90:567-681 ---
     s["qv"], s["qi"], s["qni"], s["ninact"] = _ice_nucleation_homhet(
-        c, tk, pres, lev["w_hi"], s["qv"], s["qc"], s["qi"], s["qni"], s["ninact"], sw)
+        c, tk, pres, lev["w_hi"], s["qv"], s["qc"], s["qi"], s["qni"], s["ninact"], sw, nuc_typ=nuc_typ)
     s["qc"], s["qnc"], s["qi"], s["qni"] = _cloud_freeze(c, dt, tk, s["qc"], s["qnc"], s["qi"], s["qni"], sw)
     s["qni"] = _ice_number_clamp(c, s["qi"], s["qni"], sw)
     (s["qv"], s["qi"], s["qni"], s["qs"], s["qns"], s["qg"], s["qng"], s["qh"], s["qnh"], dri,
@@ -1005,11 +1021,20 @@ def _clouds_twomoment_level(c, dt, lev, s, sw=_HARD):
     else:
         for sp, q, n in (("snow", "qs", "qns"), ("graupel", "qg", "qng"), ("hail", "qh", "qnh")):
             s["qv"], s[q], s[n] = _evaporation(c, sp, dt, tk, s["qv"], rc, s[q], s[n], sw)
-    # --- warm rain (auto_typ 3), rain evaporation ---
-    s["qc"], s["qnc"], s["qr"], s["qnr"] = _autoconversion_sb(c, dt, rl, s["qc"], s["qnc"],
-                                                              s["qr"], s["qnr"], sw)
-    s["qc"], s["qnc"], s["qr"] = _accretion_sb(c, dt, s["qc"], s["qnc"], s["qr"], sw)
-    s["qnr"] = _rain_selfcollection_sb(c, dt, rc, s["qr"], s["qnr"], sw)
+    # --- warm rain, rain evaporation ---
+    tke = (lev["tke_hi"], lev["tke_lo"]) if turb_len is not None else None
+    if auto_typ == 3:
+        s["qc"], s["qnc"], s["qr"], s["qnr"] = _autoconversion_sb(
+            c, dt, rl, s["qc"], s["qnc"], s["qr"], s["qnr"], sw, tke_pair=tke, turb_len=turb_len)
+        s["qc"], s["qnc"], s["qr"] = _accretion_sb(
+            c, dt, s["qc"], s["qnc"], s["qr"], sw, nr=s["qnr"], tke_pair=tke, turb_len=turb_len)
+    else:
+        s["qc"], s["qnc"], s["qr"], s["qnr"] = _warm_alt.autoconversion(
+            c, dt, rl, s["qc"], s["qnc"], s["qr"], s["qnr"], sw, auto_typ, tke, turb_len)
+        s["qc"], s["qnc"], s["qr"] = _warm_alt.accretion(
+            c, dt, s["qc"], s["qnc"], s["qr"], s["qnr"], sw, auto_typ, tke, turb_len)
+    s["qnr"] = _rain_selfcollection_sb(
+        c, dt, rc, s["qr"], s["qnr"], sw, tke_pair=tke, turb_len=turb_len)
     s["qv"], s["qr"], s["qnr"] = _rain_evaporation(c, dt, rc, tk, pres, s["qv"], s["qc"], s["qr"],
                                                    s["qnr"], sw)
     # --- size limits for all hydrometeors ---
@@ -1082,13 +1107,16 @@ def _ice_nucleation_het_philips(c, tk, qv, qc, qi, ni, n_inact, sw=_HARD):
             if_(act, n_inact + nuc_n, n_inact))
 
 
-def _ice_nucleation_homhet(c, tk, pres, w, qv, qc, qi, ni, n_inact, sw=_HARD):
+def _ice_nucleation_homhet(c, tk, pres, w, qv, qc, qi, ni, n_inact, sw=_HARD, *, nuc_typ=6):
     """ice_nucleation_homhet: Phillips (2010) heterogeneous, then KHL06 homogeneous nucleation
     (nuc_typ 6: use_homnuc).  ``w`` = atmo%w(i,k), the half level above the cell.
     Differentiable mode: where the candidate / event weight is exactly 0, ssi and w are
     replaced by 2 and 1 (forward-identical; keeps sqrt / division gradients finite).
     Returns (qv, qi, ni, n_inact)."""
-    qv, qi, ni, n_inact = _ice_nucleation_het_philips(c, tk, qv, qc, qi, ni, n_inact, sw)
+    if nuc_typ == 6:
+        qv, qi, ni, n_inact = _ice_nucleation_het_philips(c, tk, qv, qc, qi, ni, n_inact, sw)
+    else:
+        qv, qi, ni, n_inact, _ = ice_nucleation_het_hdcp2(c, tk, qv, qc, qi, ni, n_inact, sw, nuc_typ)
     e_si = _e_es(c, tk)
     ssi = qv * c["rv"] * tk / e_si
     scr = c["scr_a"] - tk * c["scr_b"]
@@ -1941,7 +1969,9 @@ def _entry_clip(sw, q):
     return _pos0(sw, jnp.where(q < 0.0, 0.0, q), q)
 
 
-def icon_2mom(state: dict, c: dict, dt, ldass_lhn: bool = False, widths: dict | None = None) -> dict:
+def icon_2mom(state: dict, c: dict, dt, ldass_lhn: bool = False, widths: dict | None = None, *,
+              auto_typ: int = 3, nuc_c_typ: int = 6, nuc_typ: int = 6, lturb_enhc: bool = False,
+              tke=None, turb_len=None) -> dict:
     """``two_moment_mcrph`` (ICON release-2026.10, NWP inwp_gscp = 4 default call).
 
     ``state``: ``tk, qv, qc, qnc, qr, qnr, qi, qni, qs, qns, qg, qng, qh, qnh, ninact, rho, pres,
@@ -1955,6 +1985,14 @@ def icon_2mom(state: dict, c: dict, dt, ldass_lhn: bool = False, widths: dict | 
     widths, default ``icon_2mom_widths(Icon2momConfig())`` (smooth, differentiable);
     :data:`ICON_2MOM_HARD_LIMIT` is ICON's hard form, bitwise with the oracle (module docstring:
     KNOWN DIFFERENCE).
+
+    Static selectors are ``auto_typ`` (KB/KK/SB/AS = 1/2/3/4),
+    ``nuc_c_typ`` (diagnostic HDCP2 = 1–5, banked Segal-Khain = 6), ``nuc_typ``
+    (HDCP2 = 1–5, Phillips = 6), and ``lturb_enhc``. Onishi enhancement requires
+    explicit float64 half-level ``tke`` (m²/s², same shape as ``w``) and a
+    positive float64 scalar ``turb_len`` (m). It applies to SB and AS conversion
+    and accretion, and to shared rain self-collection. Pass the four selectors as
+    static arguments when wrapping this function in JIT.
 
     Returns the updated state fields, ``prec_r, prec_i, prec_s, prec_g, prec_h`` [kg/m^2/s]
     (ICON's surface rates = the NEW bottom fluxes F_new), ``qrsflux`` and the explicit bottom
@@ -1970,6 +2008,16 @@ def icon_2mom(state: dict, c: dict, dt, ldass_lhn: bool = False, widths: dict | 
     that is not a float64 scalar. Like ICON, it does not check finiteness, positivity of
     rho/pres/dz/dt, or that ``c`` holds the default values (vote V23).
     """
+    for name, value, allowed in (("auto_typ", auto_typ, (1, 2, 3, 4)),
+                                 ("nuc_c_typ", nuc_c_typ, (1, 2, 3, 4, 5, 6)),
+                                 ("nuc_typ", nuc_typ, (1, 2, 3, 4, 5, 6))):
+        if (not isinstance(value, (int, np.integer)) or isinstance(value, (bool, np.bool_))
+                or value not in allowed):
+            raise ValueError(f"icon_2mom: unsupported {name}={value!r}; expected one of {allowed}")
+    if not isinstance(lturb_enhc, (bool, np.bool_)):
+        raise ValueError("icon_2mom: lturb_enhc must be a static boolean")
+    if lturb_enhc and (tke is None or turb_len is None):
+        raise ValueError("icon_2mom: lturb_enhc requires explicit tke and turb_len")
     widths = icon_2mom_widths() if widths is None else dict(widths)
     if set(widths) != set(SWITCH_WIDTH_FIELDS):
         raise ValueError(f"icon_2mom: widths must name exactly {SWITCH_WIDTH_FIELDS}, got {sorted(widths)}")
@@ -1994,6 +2042,10 @@ def icon_2mom(state: dict, c: dict, dt, ldass_lhn: bool = False, widths: dict | 
         want = half if k in ("hhl", "w") else full
         if v.shape != want or v.dtype != jnp.float64:
             raise ValueError(f"icon_2mom: {k} must be float64 {want}, got {v.dtype} {v.shape}")
+    if lturb_enhc:
+        tke, turb_len = jnp.asarray(tke), jnp.asarray(turb_len)
+        if tke.shape != half or tke.dtype != jnp.float64 or turb_len.shape != () or turb_len.dtype != jnp.float64:
+            raise ValueError(f"icon_2mom: tke must be float64 {half} and turb_len a float64 scalar")
     tk, rho, dz, hhl, w = s["tk"], s["rho"], s["dz"], s["hhl"], s["w"]
     ncol, nlev = tk.shape
     batch_species = _can_batch_species(c, sw)
@@ -2030,6 +2082,8 @@ def icon_2mom(state: dict, c: dict, dt, ldass_lhn: bool = False, widths: dict | 
         w_hi=T(w[:, 1:nlev]), zh_hi=T(hhl[:, 1:nlev]), zh_lo=T(hhl[:, 2:nlev + 1]),
         is_bottom=jnp.broadcast_to((ks == nlev - 1)[:, None], (nlev - 1, ncol)),
         **{k: T(d[k][:, 1:]) for k in _SPECIES_KEYS})
+    if lturb_enhc:
+        lev_in.update(tke_hi=T(tke[:, 1:nlev]), tke_lo=T(tke[:, 2:nlev + 1]))
     z = jnp.zeros(ncol, tk.dtype)
     vmin = dict(rain=c["vsedi_min"], **{sp: c[f"{sp}_vsedi_min"] for sp in _SEDI_SPECIES})
     carry0 = {f"{k}_{f}": (z + vmin[sp] if f == "vnew" else z)
@@ -2063,7 +2117,8 @@ def icon_2mom(state: dict, c: dict, dt, ldass_lhn: bool = False, widths: dict | 
                     lev["rdzdt"], name=f"{sp}.{k}", sw=sw)
                 impl[k] = (qsum, qimpl)
         qv_old, ql_old = st["qv"], st["qc"] + st["qr"]
-        st = _clouds_twomoment_level(c, dt, lev, st, sw)
+        st = _clouds_twomoment_level(c, dt, lev, st, sw, auto_typ=auto_typ, nuc_c_typ=nuc_c_typ,
+                                    nuc_typ=nuc_typ, turb_len=turb_len if lturb_enhc else None)
         tk1 = (lev["tk"] - c["convice"] * lev["rho_r"] * (st["qv"] - qv_old)
                + c["convliq"] * lev["rho_r"] * (st["qr"] + st["qc"] - ql_old))
         for sp, q, n in _SPECIES_QN:

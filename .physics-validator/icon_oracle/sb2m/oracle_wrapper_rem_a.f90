@@ -1,0 +1,110 @@
+! BIND(C) entries for the ICON 7de853356c warm rain and diagnostic nucleation alternatives.
+MODULE oracle_sb2m_rem_a
+  USE ISO_C_BINDING
+  USE mo_kind, ONLY: wp
+  USE mo_2mom_mcrph_driver, ONLY: two_moment_mcrph
+  USE mo_2mom_mcrph_main, ONLY: init_2mom_scheme, cloud_coeffs
+  USE mo_2mom_mcrph_types, ONLY: particle, atmosphere, dep_imm_coeffs
+  USE mo_2mom_mcrph_setup, ONLY: cfg_params
+  USE mo_2mom_mcrph_processes, ONLY: auto_typ, nuc_c_typ, nuc_i_typ, &
+       autoconversionKB, accretionKB, autoconversionKK, accretionKK, autoconversionAS, accretionAS, &
+       autoconversionSB, accretionSB, rain_selfcollectionSB, ccn_activation_hdcp2, ice_nucleation_het_hdcp2, &
+       init_onishi, eddy_dissipation_rate, kturb_onishi_au, kturb_onishi_ac
+  IMPLICIT NONE
+  PRIVATE
+  INCLUDE 'hdcp2_nuc_coeffs.inc'
+CONTAINS
+
+  SUBROUTINE select_options(iwarm, iccn, inuc, iturb, tlen)
+    INTEGER(C_INT), INTENT(IN) :: iwarm, iccn, inuc, iturb
+    REAL(wp), INTENT(IN) :: tlen
+    cfg_params%iwarmrain = iwarm
+    cfg_params%lturb_enhc = iturb /= 0
+    cfg_params%turb_len = tlen
+    ! Normally decoded once from cloud_type in init_2mom_scheme_once. Keep the
+    ! banked intermediate Segal-Khain coefficients when the API selector is 6.
+    auto_typ = cfg_params%iwarmrain
+    nuc_c_typ = iccn
+    IF (iccn == 6) nuc_c_typ = 7
+    nuc_i_typ = inuc
+  END SUBROUTINE select_options
+
+  SUBROUTINE oracle_rem_a_proc(id, ncol, nlev, dt, iccn, inuc, iturb, tlen, &
+       rhocld, rhocorr, pres, tk, w, tke, qv, qc, qnc, qr, qnr, qi, qni, ninact, nuc_na) BIND(C)
+    INTEGER(C_INT), VALUE :: id, ncol, nlev, iccn, inuc, iturb
+    REAL(C_DOUBLE), VALUE :: dt, tlen
+    REAL(C_DOUBLE), TARGET, INTENT(IN) :: rhocld(ncol,nlev), rhocorr(ncol,nlev), &
+         pres(ncol,nlev), tk(ncol,nlev), w(ncol,nlev+1), tke(ncol,nlev+1)
+    REAL(C_DOUBLE), TARGET, INTENT(INOUT) :: qv(ncol,nlev), qc(ncol,nlev), qnc(ncol,nlev), &
+         qr(ncol,nlev), qnr(ncol,nlev), qi(ncol,nlev), qni(ncol,nlev), ninact(ncol,nlev)
+    REAL(C_DOUBLE), INTENT(OUT) :: nuc_na(ncol,nlev)
+    TYPE(particle) :: cl, ra, ic, sn, gr, ha
+    TYPE(atmosphere) :: atmo
+    INTEGER :: ik(4)
+    LOGICAL :: ndiag_mask(ncol,nlev)
+    CALL select_options(3, iccn, inuc, iturb, tlen)
+    CALL init_2mom_scheme(cl, ra, ic, sn, gr, ha)
+    cl%q => qc; cl%n => qnc; cl%rho_v => rhocld
+    ra%q => qr; ra%n => qnr; ra%rho_v => rhocorr
+    ic%q => qi; ic%n => qni
+    atmo%p => pres; atmo%t => tk; atmo%w => w; atmo%qv => qv; atmo%tke => tke
+    ik = [1, ncol, 1, nlev]
+    nuc_na = 0.0_wp
+    SELECT CASE (id)
+    CASE (1); CALL autoconversionKB(ik, dt, cl, ra)
+    CASE (2); CALL accretionKB(ik, dt, cl, ra)
+    CASE (3); CALL autoconversionKK(ik, dt, cl, ra)
+    CASE (4); CALL accretionKK(ik, dt, cl, ra)
+    CASE (5); CALL autoconversionAS(ik, dt, atmo, cloud_coeffs, cl, ra)
+    CASE (6); CALL accretionAS(ik, dt, atmo, cl, ra)
+    CASE (7); CALL autoconversionSB(ik, dt, atmo, cloud_coeffs, cl, ra)
+    CASE (8); CALL accretionSB(ik, dt, atmo, cl, ra)
+    CASE (9); CALL ccn_activation_hdcp2(ik, atmo, cl)
+    CASE (10)
+      CALL ice_nucleation_het_hdcp2(ik, atmo, ic, cl, .FALSE., hdcp2_nuc_coeffs(inuc), ninact, ndiag_mask, nuc_na)
+      IF (ANY(ndiag_mask)) ERROR STOP 'unexpected prognostic HDCP2 IN mask'
+    CASE (11); CALL rain_selfcollectionSB(ik, dt, atmo, ra)
+    CASE DEFAULT; ERROR STOP 'invalid rem-a process id'
+    END SELECT
+  END SUBROUTINE oracle_rem_a_proc
+
+  SUBROUTINE oracle_rem_a_onishi(ncol, nlev, tlen, nu, tke, dc, xr, coeffs, diss, au, ac) BIND(C)
+    INTEGER(C_INT), VALUE :: ncol, nlev
+    REAL(C_DOUBLE), VALUE :: tlen
+    REAL(C_DOUBLE), INTENT(IN) :: nu(ncol,nlev), tke(ncol,nlev), dc(ncol,nlev), xr(ncol,nlev)
+    REAL(C_DOUBLE), INTENT(OUT) :: coeffs(ncol,nlev,4), diss(ncol,nlev), au(ncol,nlev), ac(ncol,nlev)
+    TYPE(particle) :: cl, ra, ic, sn, gr, ha
+    INTEGER :: i, k
+    CALL init_2mom_scheme(cl, ra, ic, sn, gr, ha)
+    DO k = 1, nlev
+      DO i = 1, ncol
+        CALL init_onishi(nu(i,k), coeffs(i,k,1), coeffs(i,k,2), coeffs(i,k,3), coeffs(i,k,4))
+      END DO
+    END DO
+    diss = eddy_dissipation_rate(tke, tlen)
+    au = kturb_onishi_au(tke, dc, tlen, coeffs(:,:,1), coeffs(:,:,4), coeffs(:,:,2), coeffs(:,:,3))
+    ac = kturb_onishi_ac(ra, xr, tke, tlen)
+  END SUBROUTINE oracle_rem_a_onishi
+
+  SUBROUTINE oracle_rem_a_mcrph(ncol, nlev, dt, iwarm, iccn, inuc, iturb, tlen, &
+       dz, hhl, rho, pres, w, tke, qv, qc, qnc, qr, qnr, qi, qni, &
+       qs, qns, qg, qng, qh, qnh, ninact, tk, prec_r, prec_i, prec_s, prec_g, prec_h, qrsflux) BIND(C)
+    INTEGER(C_INT), VALUE :: ncol, nlev, iwarm, iccn, inuc, iturb
+    REAL(C_DOUBLE), VALUE :: dt, tlen
+    REAL(C_DOUBLE), INTENT(IN), TARGET :: dz(ncol,nlev), rho(ncol,nlev), pres(ncol,nlev), &
+         hhl(ncol,nlev+1), w(ncol,nlev+1), tke(ncol,nlev+1)
+    REAL(C_DOUBLE), INTENT(INOUT), TARGET :: qv(ncol,nlev), qc(ncol,nlev), qnc(ncol,nlev), &
+         qr(ncol,nlev), qnr(ncol,nlev), qi(ncol,nlev), qni(ncol,nlev), qs(ncol,nlev), qns(ncol,nlev), &
+         qg(ncol,nlev), qng(ncol,nlev), qh(ncol,nlev), qnh(ncol,nlev), ninact(ncol,nlev), tk(ncol,nlev), qrsflux(ncol,nlev)
+    REAL(C_DOUBLE), INTENT(INOUT) :: prec_r(ncol), prec_i(ncol), prec_s(ncol), prec_g(ncol), prec_h(ncol)
+    REAL(wp), POINTER :: tke_ptr(:,:)
+    CALL select_options(iwarm, iccn, inuc, iturb, tlen)
+    NULLIFY(tke_ptr)
+    IF (iturb /= 0) tke_ptr => tke
+    CALL two_moment_mcrph(isize=ncol, ke=nlev, is=1, ie=ncol, ks=1, dt=dt, dz=dz, hhl=hhl, &
+         rho=rho, pres=pres, tke=tke_ptr, qv=qv, qc=qc, qnc=qnc, qr=qr, qnr=qnr, qi=qi, qni=qni, &
+         qs=qs, qns=qns, qg=qg, qng=qng, qh=qh, qnh=qnh, ninact=ninact, tk=tk, w=w, &
+         prec_r=prec_r, prec_i=prec_i, prec_s=prec_s, prec_g=prec_g, prec_h=prec_h, &
+         qrsflux=qrsflux, msg_level=0, l_cv=.TRUE., ithermo_water=0)
+  END SUBROUTINE oracle_rem_a_mcrph
+END MODULE oracle_sb2m_rem_a

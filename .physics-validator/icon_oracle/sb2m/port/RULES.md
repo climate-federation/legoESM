@@ -575,3 +575,47 @@ OPEN (non-blocking, from this review):
 - OPEN: uneven MPI band split (n_lat % ranks != 0) and step-after-reload bitwise vs an uninterrupted run
   not covered for option tracers (gather path pre-existing, shared with standard tracers); #3007 restart
   paths not touched.
+
+## Stream rem-a (2026-12-21)
+
+| id | ICON pattern | guard | port |
+|---|---|---|---|
+| RA1 | `MAX(0.5_wp*(atmo%tke(i,k)+atmo%tke(i,k+1)),tke_min)` (`mo_2mom_mcrph_processes.f90:518,591,660,729,789`) | explicit half-level TKE and scalar turbulence length | align the adjacent half levels in the existing scan, then apply the limiter-width floor in the process |
+| RA2 | mixed-kind `1e-3` in KB conversion, `1.15` in KK accretion and winter `bet_dep=1.6943` (`:849,971,1376`) | gfortran without `-fdefault-real-8` | S1/S12 binary32 rounding, then widen to binary64 |
+| RA3 | real(8) `ATAN` in Hande fits (`:1765,4791-4796`) | variable arguments | `jnp.arctan` with a glibc hook in lane B, extending S2 |
+| RA4 | KB/KK/AS selectors and common rain self-collection (`mo_2mom_mcrph_main.f90:690-712`) | `auto_typ=1:4`, explicit TKE with `lturb_enhc` | static selection, shared SB self-collection after each pair. Its turbulent factor uses the same formula as Onishi accretion (`processes:789-794`) |
+| RA5 | HDCP2 selectors (`main:528-550`, `processes:1419-1431`) | diagnostic CCN and IN | types 1–5 use HDCP2, existing kernel selector 6 retains banked Segal-Khain and Phillips respectively. The oracle maps CCN selector 6 to source type 7 for the banked coefficients. The KHL06 call follows either heterogeneous formulation |
+| RA6 | `MAX(T_a,237.1501_wp)` / `MAX(T_a,220.001_wp)` (`processes:1748,1757`) | positive offset into each logarithm | absolute Kelvin smoothing via the existing temperature width and positive-part helper. The hard path keeps the original MAX |
+| RA7 | masked KK negative power and AS liquid fraction (`processes:930,665`) | smooth KK capped plateau for finite nonnegative droplet numbers and positive timestep, inactive AS cloud cells | use the exact plateau once the raw KK rate exceeds four times cloud mass, past the entire allowed limiter band. Guard the inactive AS denominator and evaluate the equivalent rain-over-total ratio in smooth mode to avoid cancellation near dry rain. All-hard follows the source arithmetic |
+| RA8 | Fortran PRIVATE entry points and the local seasonal PARAMETER table | oracle-only scratch compilation at pinned source | export the four Onishi calls and HDCP2 heterogeneous ice in the scratch source and extract the seasonal table verbatim. Bitwise-check the wrapper's default against the existing bank |
+
+**Evidence.** CPU job 11902670 on g205. ICON `7de853356c97db40d9f57105c58e72c3bf822cb0`,
+gfortran 8.5.0, glibc 2.28, `-O0 -ffp-contract=off` with default REAL kinds. The build's
+`provenance.txt` records the pinned externals and the wrapper, runner, recipe, input and shared
+library hashes. The fixture bank contains the original 13 prepared columns and three targeted
+profiles per process. The whole-call cases share a 16-column bank.
+
+- `EXPECT_SHA=$(git rev-parse HEAD) bash scripts/cluster/icon_physics/build_run_sb2m_rem_a_oracle.sbatch` produced `RESULT rem-a oracle fixtures: 35 npz` and `RESULT rem-a wrapper default: banked mcrph_dt30 BITWISE`. The runner fails on an inactive alternative. The seasonal heterogeneous cases each hit both immersion and deposition. The bank's SHA-256 list is `../banked/MANIFEST_rem_a.txt`. A repeat build printed `RESULT delivery oracle manifest reproduced byte-for-byte`.
+- `EXPECT_SHA=$(git rev-parse HEAD) bash scripts/cluster/icon_physics/compare_sb2m_rem_a_port.sbatch` uses glibc hooks with SSE4_2 and algsimp disabled. The new lane scored `RESULT rem-a lane B: 35/35 fixtures BITWISE`. The legacy lane scored `RESULT port-vs-oracle (libm=True): ALL BITWISE`. The KB accretion coefficient mutant `k_r * (1 + 2^-50)` produced `RESULT proc_accretionKB: 90 cells differ` and exited 4. The comparison counts mismatching array elements.
+- `compare_port_rem_a.py FIXTURES --write-gaps JSON` measures the unhooked smooth versus unhooked hard limit per column. The score is the maximum over output fields and levels of `abs(soft-hard)/max(abs(hard field over fixture), 1e-300)`. A per-site record instead changes one smooth switch to hard while retaining all other default widths. The per-column gate uses relative tolerance `1e-6` and absolute tolerance `1e-12`.
+
+- The switch ledger has 37 sites. For 35 live sites the gradient test hardens only that site as a control. The smallest nonzero banked effect, `2.41e-15` at a KB mean-mass lower bound, is below the forward-gap tolerance and is covered by the isolated tangent control.
+- The requested constant, inline coefficient, contract, dispatch, private import and parameter-spec pytest ratchets returned `7956 passed, 2 skipped`. The additional `tests/unit/test_param_collector.py` run had three failures. The same three fail on the archived base `f0ed885b7634`: registry scope, a zero transform seed and the CLUBB `mf_alphturb` bound.
+
+- `python -m pytest -q -p no:cacheprovider tests/atmosphere/microphysics/unit/test_icon_2mom.py tests/atmosphere/microphysics/unit/test_icon_2mom_smooth.py` returned `77 passed`. The same invocation with `tests/atmosphere/microphysics/unit/test_icon_2mom_rem_a.py` returned `102 passed`, including per-column process and whole-call water closure. All suites ran with CPU x64 JAX.
+- The rem-a non-vacuity run paired the hard-limit oracle test with the KB coefficient mutant. The other tests were run with targeted controls from the job scratch, covering hardening a measured switch, dropping part of a transfer or surface flux, reverting entry validation, and reverting the numerical guards. Pytest returned `101 failed, 1 deselected` as expected. A separate recheck of the 10 KB/KK cases after regenerating their source-site labels returned `10 passed` for the delivery code and `10 failed` with the same controls.
+
+**KNOWN DIFFERENCES.** At the smooth default the peak gap was 0.731031 for HDCP2 CCN
+activation, 0.625695 for HDCP2 heterogeneous ice, and 0.0025 for the warm/Onishi processes.
+Peak scores are dimensionless under the above normalization. The diagnostic mass transfers
+share one source/destination weight. The legacy entry-clip change to the water budget still
+applies in the whole call.
+
+**UNCOVERED sub-branches.** Two traced switch sites have a zero measured default gap.
+Near AS's `tau=eps` floor the hard binary64 expression's first positive value above
+zero is (2^{-53}), above the (10^{-25}) floor and its smoothing band. The stable
+smooth expression preserves the equivalent small rain fraction. For HDCP2 ice, the
+`T_nuc` upper gate is warmer than both the immersion and deposition cutoffs, which
+already return zero nucleation for nonnegative inactive numbers. The fixture bank
+records the zero gaps at both sites. Their finite, nonzero sensitivity is unresolved
+for the supported states. Prognostic aerosol, liquid-on-ice, GPU preprocessor arms, and new-option combinations with latent-heat nudging are outside the diagnostic CPU fixture scope. The legacy lane still covers latent-heat nudging.
