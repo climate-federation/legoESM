@@ -109,14 +109,17 @@ def test_moist_driver_emits_complete_artifact_and_closes_budgets(
     mod = _load(driver)
     reference = None
     p_sfc = None
+    grid = None
+    upper_sounding = None
     if driver in ("run_bomex_les", "run_dycoms_les"):
         build = mod.build
 
         def capture_build(*args):
-            nonlocal reference, p_sfc
+            nonlocal grid, reference, p_sfc, upper_sounding
             result = build(*args)
-            reference = result[2]
-            p_sfc = result[3]["p_sfc"]
+            grid, _, reference, forcing = result[:4]
+            p_sfc = forcing["p_sfc"]
+            upper_sounding = forcing.get("upper_boundary_sounding")
             return result
 
         monkeypatch.setattr(mod, "build", capture_build)
@@ -166,7 +169,7 @@ def test_moist_driver_emits_complete_artifact_and_closes_budgets(
     mp = moist_scm_microphysics(art)
     assert mp.scheme == "kessler"
     assert art.les_setup["microphysics"]["kessler"] == dict(mp.kessler._asdict())
-    assert art.les_setup["deck_record_version"] == 3
+    assert art.les_setup["deck_record_version"] == 4
     if driver == "run_dycoms_les":
         assert art.les_setup["longwave"] == {
             "rule": "SAM rad_simple.f90",
@@ -177,12 +180,18 @@ def test_moist_driver_emits_complete_artifact_and_closes_budgets(
     else:
         assert art.les_setup["longwave"] is None
     if label in ("astex_sc", "bomex_cu"):
+        theta_l, q_t = np.asarray(upper_sounding[1])[0]
         assert art.les_setup["upper_boundary_nudging"] == {
             "rule": "SAM upperbound.f90 dolargescale",
             "levels": "top two centres",
             "fields": ["theta_l", "q_t"],
             "tau_s": 3600.0,
             "target": "deck snd (time-interpolated)",
+            "z_m": np.asarray(grid.z_c)[-2:].tolist(),
+            "theta_l_K": theta_l.tolist(),
+            "q_t_kg_kg": q_t.tolist(),
+            "z_low_face_m": float(grid.z_f[-3]),
+            "z_top_m": float(grid.z_f[-1]),
         }
         assert art.les_setup["precipitation_on"] is False
         assert mp.kessler.autoconversion_rate == 0.0

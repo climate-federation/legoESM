@@ -17,7 +17,7 @@ from legoesm.atmosphere.les_suite.scm_coupling import liquid_water_theta
 from legoesm.core.tracers import make_full_moisture_registry
 
 
-DECK_RECORD_VERSION = 3
+DECK_RECORD_VERSION = 4
 UPPER_BOUNDARY_NUDGING_SETUP = {
     "rule": "SAM upperbound.f90 dolargescale",
     "levels": "top two centres",
@@ -134,7 +134,7 @@ def sam_subsidence_step(state, dt, w_ls, dz, exner):
 
 
 def upper_boundary_sounding(days, soundings, z_c, exner, dtype):
-    """Precompute the two upper-boundary targets for every sounding time."""
+    """Precompute the targets and require a single profile for the deck record."""
     z_c, exner = np.asarray(z_c), np.asarray(exner)
     profiles = []
     for snd in soundings:
@@ -153,7 +153,28 @@ def upper_boundary_sounding(days, soundings, z_c, exner, dtype):
             q_t[above] = q_t[base] * np.exp(
                 -(z_c[above] - z_c[base]) / _SOUNDING_MOISTURE_SCALE_HEIGHT_M)
         profiles.append((theta_l[-2:], q_t[-2:]))
-    return jnp.asarray(days, dtype), jnp.asarray(np.stack(profiles), dtype)
+    targets = jnp.asarray(np.stack(profiles), dtype)
+    host_targets = np.asarray(targets)
+    if not np.all(host_targets == host_targets[0]):
+        raise ValueError("LES setup record requires identical upper-boundary targets "
+                         "in all sounding blocks")
+    return jnp.asarray(days, dtype), targets
+
+
+def upper_boundary_record(g, sounding):
+    """Record the validated targets supplied to the upper-boundary operator."""
+    if sounding is None:
+        return None
+    _, targets = sounding
+    theta_l, q_t = np.asarray(targets)[0]
+    return {
+        **UPPER_BOUNDARY_NUDGING_SETUP,
+        "z_m": np.asarray(g.z_c)[-2:].tolist(),
+        "theta_l_K": theta_l.tolist(),
+        "q_t_kg_kg": q_t.tolist(),
+        "z_low_face_m": float(g.z_f[-3]),
+        "z_top_m": float(g.z_f[-1]),
+    }
 
 
 def sam_upper_boundary_step(state, dt, time_s, exner, sounding, *, day0):

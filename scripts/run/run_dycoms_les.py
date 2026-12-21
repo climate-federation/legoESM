@@ -834,8 +834,8 @@ def main():
                 "subsidence_species": (list(sam_les_setup.WATER_SPECIES[:g.cfg.n_tracers])
                                        if args.case == "astex" else ["q_v", "q_c"]),
                 "micro_scheme_dt_s": float(dt0 * args.micro_every),
-                "upper_boundary_nudging": (
-                    sam_les_setup.UPPER_BOUNDARY_NUDGING_SETUP if args.case == "astex" else None),
+                "upper_boundary_nudging": sam_les_setup.upper_boundary_record(
+                    g, forc.get("upper_boundary_sounding")),
                 **({
                     "initial_noise": {
                         "rule": "SAM setperturb.f90 case(0)",

@@ -124,7 +124,12 @@ def test_sam_upper_boundary_relaxes_top_two_to_time_interpolated_sounding(driver
     z_c = jnp.array([25., 75., 125., 175.])
     exner = jnp.array([1., 0.99, 0.98, 0.97])
     days, profiles = drivers.bomex.read_sam_snd_series(snd)
-    sounding = drivers.setup.upper_boundary_sounding(days, profiles, z_c, exner, _DTYPE)
+    # Build each profile separately to exercise the operator's interpolation.
+    targets = [
+        drivers.setup.upper_boundary_sounding(days[k:k + 1], (profile,), z_c, exner, _DTYPE)[1][0]
+        for k, profile in enumerate(profiles)
+    ]
+    sounding = jnp.asarray(days, _DTYPE), jnp.stack(targets)
     theta = jnp.array([[[285., 289., 291., 292.], [290., 294., 299., 311.]]])
     tracers = jnp.broadcast_to(jnp.array([0.01, 0.001, 0.0001, 25.]), (*theta.shape, 4))
     state = sl.SpectralLESState(
@@ -154,6 +159,23 @@ def test_sam_upper_boundary_relaxes_top_two_to_time_interpolated_sounding(driver
     dtheta_dt = jax.grad(lambda t: step(state, dt, t, exner, sounding, day0=1.).theta.sum())(time_s)
     np.testing.assert_allclose(dtheta_dt, 2 * coef * (17.5 + 16.5) / (4 * 86400.),
                                rtol=1e-14, atol=0)
+
+
+@pytest.mark.parametrize("driver,deck,flags", [
+    ("bomex", "BOMEX", ()),
+    ("dycoms", "ASTEX209", ("--case", "astex")),
+])
+@pytest.mark.parametrize("field,increment", [("theta", 1.0), ("q_v", 0.001)])
+def test_build_rejects_differing_upper_boundary_targets(
+        drivers, monkeypatch, driver, deck, flags, field, increment):
+    mod = getattr(drivers, driver)
+    args = _args(monkeypatch, mod, deck, *flags, "--nz", "12", "--microphysics", "kessler")
+    days, (first, *_) = mod.read_sam_snd_series(_DECKS / deck / "snd")
+    second = first._replace(**{field: getattr(first, field) + increment})
+    monkeypatch.setattr(mod, "read_sam_snd_series",
+                        lambda _: (np.array([days[0], days[0] + 1.0]), (first, second)))
+    with pytest.raises(ValueError, match="identical upper-boundary targets"):
+        mod.build(args, _DTYPE)
 
 
 @pytest.mark.parametrize("driver, flags, deck", [
@@ -476,7 +498,7 @@ def test_legacy_shared_setup_record_without_fixed_stress(drivers, monkeypatch):
     g, _, ref, forc, _ = bx.build(args, _DTYPE)
     assert g.cfg.fixed_surface_stress is None
     setup = bx._les_setup(args, g, args.dt, bx.MicrophysicsConfig(), ref, forc["p_sfc"])
-    assert setup["deck_record_version"] == 3
+    assert setup["deck_record_version"] == 4
     assert setup["longwave"] is None
     assert setup["upper_boundary_nudging"] is None
     assert setup["subsidence_species"] == ["q_v"]

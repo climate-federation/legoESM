@@ -418,7 +418,8 @@ def _sgs_label(args):
     return "lasd" if getattr(args, "dynamic", False) else args.sgs_model
 
 
-def _les_setup(args, g, dt0, micro_cfg, ref, p_sfc, *, lsf_w_table=None):
+def _les_setup(args, g, dt0, micro_cfg, ref, p_sfc, *, lsf_w_table=None,
+               upper_sounding=None):
     """Provenance record of a moist reference run, incl. the microphysics scheme
     and its coefficients (the SCM arm rebuilds the same scheme from it)."""
     code_commit = git_provenance(constants.__file__).commit
@@ -467,8 +468,7 @@ def _les_setup(args, g, dt0, micro_cfg, ref, p_sfc, *, lsf_w_table=None):
         "longwave": None,
     }
     fixed = g.cfg.fixed_surface_stress
-    setup["upper_boundary_nudging"] = (
-        sam_les_setup.UPPER_BOUNDARY_NUDGING_SETUP if fixed is not None else None)
+    setup["upper_boundary_nudging"] = sam_les_setup.upper_boundary_record(g, upper_sounding)
     if fixed is not None:
         setup.update({
             "subsidence_species": list(sam_les_setup.WATER_SPECIES[:g.cfg.n_tracers]),
@@ -1082,7 +1082,7 @@ def main():
             theta_adv=np.asarray(forc["tls"], np.float64) / exner,
             qv_adv=np.asarray(forc["qls"], np.float64),
             les_setup=_les_setup(args, g, dt0, micro_cfg, ref, forc["p_sfc"],
-                                 lsf_w_table=forc["lsf_w_table"]))
+                                 lsf_w_table=forc["lsf_w_table"], upper_sounding=upper_sounding))
         save_artifact(art, args.emit_suite_artifact)
         print(f"[emit-suite-artifact] {art.case_name}: {art.nt} frames, "
               f"{art.nz} levels, sgs={art.sgs} -> {args.emit_suite_artifact}")
