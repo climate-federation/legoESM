@@ -3,6 +3,7 @@
 The four state helpers accept JAX arrays. Coefficient routines are host
 float64 setup, not traced. See the rem_b/RULES_setup.md audit for source
 locations, oracle fixtures, and the hard-limit recipe.
+The rain shape switch is C1 by construction, not smoothed.
 
 KNOWN DIFFERENCES (default widths, against compiled ICON):
 * Normalized diameter replaces ICON's lower and upper hard clamps with C1
@@ -13,9 +14,6 @@ KNOWN DIFFERENCES (default widths, against compiled ICON):
   forms. The maximum absolute gaps are 0.002499999999999947 (upper) and
   0.00128 (lower). Set `limiter_rel_width` and `positive_part_rel_width`
   to zero for ICON.
-* Rain shape blends the two tanh expressions just above the diameter where
-  ICON switches immediately. The maximum absolute gap is 0.004022790960076295.
-  Set `comparison_rel_width` to zero for ICON.
 """
 
 from __future__ import annotations
@@ -26,7 +24,7 @@ import jax.numpy as jnp
 
 from . import _icon_2mom as kernel
 from . import _icon_2mom_tables as tables
-from .icon_switches import fmax, if_
+from .icon_switches import fmax
 
 __physics_contract__ = {
     "summary": "ICON particle geometry and liquid fraction with host-side size-distribution setup",
@@ -64,12 +62,21 @@ _CCN_CASES = {
 
 
 def particle_mass(p, diameter):
-    """Mass from a positive diameter using the inverse power law."""
+    """Mass from diameter using the inverse power law.
+
+    Requires D > 0. ICON's shedding callers floor D at the configured
+    shedding diameter. D = 0 gives a NaN gradient because LOG(0) is -inf
+    in the source expression.
+    """
     return kernel._exp((1.0 / p["b_geo"]) * kernel._log(diameter / p["a_geo"]))
 
 
 def particle_normdiameter(p, diameter, sw):
-    """Normalize a positive diameter using the particle's liquid-water fit."""
+    """Normalize diameter using the particle's liquid-water fit.
+
+    Requires D > 0. ICON callers pass diameters of clamped mean masses.
+    D = 0 gives a NaN gradient because ICON's LOG10(0) is -inf.
+    """
     log_d = _log10(diameter * p["lwf_cnorm1"])
     offset = p["lwf_cnorm2"]
     factor = p["lwf_cnorm3"]
@@ -79,21 +86,28 @@ def particle_normdiameter(p, diameter, sw):
 
 
 def particle_lwf_idx(liquid, q, i, j, sw):
-    """Liquid water fraction at zero-based array indices `i, j`."""
+    """Liquid water fraction at zero-based array indices `i, j`.
+
+    Assumes 0 <= liquid <= q. Outside this domain the unclamped quotient's
+    derivative with respect to q, -liquid/(q + 1e-20)^2, can be large.
+    """
     lwf = liquid[i, j] / (q[i, j] + _LWF_EPS)
     upper = sw.min(lwf, 1.0)
     return sw.pos(fmax(upper, 0.0), upper, 1.0)
 
 
 def rain_mue_dm_relation(c, diameter, sw):
-    """Shape parameter for the rain size distribution at mean diameter D_m."""
+    """Shape parameter for the rain size distribution at mean diameter D_m.
+
+    Both ICON arms equal cmu4 with zero slope at D_m = cmu3. The exact
+    switch retains the unused `sw` argument for callers.
+    """
     threshold = c["cmu3"]
     delta = c["cmu2"] * (diameter - threshold)
     scaled_delta = _RAIN_LEFT_SCALE * delta
     left = c["cmu0"] * kernel._tanh(scaled_delta * scaled_delta) + c["cmu4"]
     right = c["cmu1"] * kernel._tanh(delta * delta) + c["cmu4"]
-    use_right = sw.cgt(~jnp.less_equal(diameter, threshold), diameter, threshold)
-    return if_(use_right, right, left)
+    return jnp.where(diameter <= threshold, left, right)
 
 
 def _g_ratio(p):

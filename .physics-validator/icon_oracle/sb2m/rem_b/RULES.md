@@ -42,10 +42,16 @@ supports `compare <dirA> <dirB>`.
 | P13 | Resampled-table digest | b | claude b / glm b / codex a |
 | P14 | Keep the 10-line additive edit to `_icon_2mom_tables.py` | a | claude a / glm a / codex a |
 | P15 | Accept sibling private-attribute access as [open debt](#open-debt) | a | claude a / glm a / codex a |
+| P16 | Use ICON's exact C1 rain shape switch at every width | b | claude b / glm b / codex b |
 
 ## Open debt
 
 P15 accepts sibling private-attribute access in rem-b as open debt.
+
+## Open review items (GLM, accepted, documentation)
+
+- [Setup helper input domains](RULES_setup.md#open-review-items-glm-accepted-documentation)
+- [Wet-growth fit flag blends, gradients, and callers](RULES_util.md#open-review-items-glm-accepted-documentation)
 
 ## ASKED (user, 2026-12-21)
 

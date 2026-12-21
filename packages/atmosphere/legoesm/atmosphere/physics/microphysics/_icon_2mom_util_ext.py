@@ -19,12 +19,24 @@ switch. Per-case evidence uses all widths at their defaults.
   (temperature_width_K, 9.85e-8) and the immediate dry sentinel
   (presence_width, 0.99917, or 999.162 m in native output units).
 * The rational wet-growth fit smooths ICON's cap (limiter_rel_width, 2.25e-6)
-  and blends its hard sign and ice/liquid ratio flags (comparison_rel_width,
-  1.001001, or 1000 m between the two flags). The ratio also uses
-  presence_width to regularize the comparison at dry points. Turning off
-  that width alone changes the fit by up to 1.001001 with the comparison
-  width active. The blend can return intermediate values between ICON's
-  diagnostic flags.
+  and blends the 1.0 / -999.0 flags with the physical diameter and with
+  each other inside the comparison and dry presence bands. Intermediate
+  blend values in (-999, 1) are neither diameters nor flags. Callers must
+  never threshold D inside those bands at nonzero width. The maximum gap
+  is 1.001001 (1000 m), also reached when zeroing only presence_width with
+  the comparison width active. Zero comparison_rel_width restores ICON's
+  hard flag branches and bypasses the presence band. Also set
+  limiter_rel_width to zero for the exact source cap.
+* Default-width CPU float64 `jax.grad` measurements for that fit at
+  p = 700 hPa, with qw and qi in kg/m^3, give (|dD/dqi|, |dD/dqw|)
+  in m per (kg/m^3). In the ratio band at 5 K above freezing, using
+  qw = 1e-3 and qi = 1.005e-3, they are (9.637358967e7, 9.685545762e7).
+  In the dry presence band at 0.05 K above freezing, using qw = -5e-10
+  and qi = 2.5e-10, they are (0, 1.5e12).
+* ICON's model path reaches the fit only with luse_dmin_wetgrowth_table
+  set to .false. The source declares it as a .TRUE. PARAMETER and the
+  separate fit-print diagnostic is disabled, so no default-path caller
+  exists. Any future legoESM caller must re-review this entry.
 * Sticking blends ICON's hard temperature branches (temperature_width_K,
   maxima for options 3/4/5/6/8/9 are 0.357879, 0.6, 0.00703125, 0.00703125,
   0.159664, 0.00703125). The MIN caps in options 1/2/3/10 round off over
@@ -235,7 +247,11 @@ def dmin_wetgrowth_graupel(p, t, qw, qi, table, sw):
 
 
 def dmin_wetgrowth_fun(pres, tk, lwc, iwc, sw):
-    """Rational wet-growth fit in metres, including the reference limit flags."""
+    """Rational wet-growth fit in metres, including the reference limit flags.
+
+    See KNOWN DIFFERENCES for the blended output, thresholding restriction,
+    and prerequisites for a future caller.
+    """
     pres, tk, lwc, iwc = map(jnp.asarray, (pres, tk, lwc, iwc))
     a, b, c = _FIT_A, _FIT_B, _FIT_C
     p, t = pres * _PA_TO_HPA, tk - _TMELT

@@ -29,7 +29,6 @@ SWITCH_CASES = (
     ("norm", "limiter_rel_width"),
     ("lwf", "positive_part_rel_width"),
     ("lwf", "limiter_rel_width"),
-    ("mue", "comparison_rel_width"),
 )
 PARTICLE_FIELDS = (
     "nu",
@@ -256,19 +255,60 @@ def _gap(name, field, z):
 
 
 @pytest.mark.parametrize(
-    "name,field", SWITCH_CASES + tuple((n, "all_default") for n in ("norm", "lwf", "mue"))
+    "name,field", SWITCH_CASES + tuple((n, "all_default") for n in ("norm", "lwf"))
 )
 def test_smooth_gap_per_case(name, field):
     jax.config.update("jax_enable_x64", True)
     z = _read("state")
     actual = np.asarray(_call_state(name, z, _widths(field)))
-    if name in ("norm", "lwf"):
-        assert np.all((actual >= 0.0) & (actual <= 1.0))
+    assert np.all((actual >= 0.0) & (actual <= 1.0))
     measured = np.abs(actual - z[name])
     recorded = np.array(json.loads(GAPS.read_text())[f"{name}.{field}"])
     np.testing.assert_allclose(measured, recorded, rtol=1e-6, atol=1e-12)
     np.testing.assert_array_equal(measured > 1e-12, recorded > 1e-12)
     assert np.any(recorded > 1e-12)
+
+
+def test_rain_shape_default_matches_hard_bitwise():
+    jax.config.update("jax_enable_x64", True)
+    z = _read("state")
+    default = _call_state("mue", z, kernel.icon_2mom_widths())
+    hard = _call_state("mue", z, kernel.ICON_2MOM_HARD_LIMIT)
+    _same_bits(default, hard)
+
+
+def test_rain_shape_is_c1_at_threshold():
+    jax.config.update("jax_enable_x64", True)
+    coeffs = _rain()
+    threshold = coeffs["cmu3"]
+    sw = Switches(kernel.icon_2mom_widths())
+
+    @jax.jit
+    def shape(diameter):
+        return setup.rain_mue_dm_relation(coeffs, diameter, sw)
+
+    slope = jax.grad(shape)
+    at_join = shape(threshold)
+    _same_bits(at_join, coeffs["cmu4"])
+    np.testing.assert_array_equal(slope(threshold), 0.0)
+
+    # Keep tanh near its origin and sample inside the former default blend band.
+    offset = 0.005 / abs(coeffs["cmu2"])
+    for side in (-1, 1):
+        d = threshold + side * offset
+        closer = threshold + side * offset / 2
+        value_gap = shape(d) - at_join
+        slope_at_d = slope(d)
+        slope_closer = slope(closer)
+        # The local one-sided difference stays on its own branch.
+        step = side * offset / 1000
+        fd = (shape(d + step) - shape(d)) / step
+        assert np.isfinite([slope_at_d, slope_closer]).all()
+        assert value_gap != 0 and slope_at_d != 0
+        np.testing.assert_allclose(fd, slope_at_d, rtol=1e-3, atol=0)
+        # Distances to the shared value and slope shrink quadratically and linearly.
+        np.testing.assert_allclose(shape(closer) - at_join, value_gap / 4, rtol=1e-3, atol=0)
+        np.testing.assert_allclose(slope_closer, slope_at_d / 2, rtol=1e-3, atol=0)
 
 
 @pytest.mark.parametrize("name,field", SWITCH_CASES + (("mass", "unlimited"),))
@@ -286,7 +326,7 @@ def test_state_gradients_at_default(name, field):
         if name == "lwf":
             inputs = jnp.stack([z["l"], z["q"]])
         else:
-            inputs = z_jax[{"norm": "norm_d", "mue": "rain_d"}[name]]
+            inputs = z_jax["norm_d"]
         active = np.flatnonzero(_gap(name, field, z).ravel() > 1e-12)
         assert active.size > 0
 

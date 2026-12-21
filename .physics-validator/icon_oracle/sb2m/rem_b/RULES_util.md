@@ -61,6 +61,34 @@ Decisions P5–P9 are recorded in the [round 2 votes table](RULES.md#votes).
   fallback at C1 band edges. The per-case gap stores the signed difference
   divided by the maximum absolute reference value in that fixture.
 
+## KNOWN DIFFERENCES
+
+### Open review items (GLM, accepted, documentation)
+
+- `dmin_wetgrowth_fun` blends the `1.0` and `-999.0` flags with the
+  physical diameter and with each other inside the comparison and dry
+  presence bands. Intermediate blend values in `(-999, 1)` are neither
+  diameters nor flags. Callers must never threshold `D` inside those bands
+  at nonzero width. `comparison_rel_width = 0` restores ICON's hard flag
+  branches and bypasses the presence band. Also set `limiter_rel_width = 0`
+  to reproduce the hard cap.
+- Measured with CPU float64 `jax.grad` at the default widths
+  (`comparison_rel_width = 0.01`, `presence_width = 1e-9`) and
+  `p = 700 hPa`. Condensate inputs are in kg/m³ and derivative magnitudes
+  are in m per (kg/m³).
+
+  | Band | Temperature above freezing (K) | `qw` | `qi` | `abs(dD/dqi)` | `abs(dD/dqw)` |
+  |---|---:|---:|---:|---:|---:|
+  | Ratio | 5 | 1e-3 | 1.005e-3 | 9.637358967e7 | 9.685545762e7 |
+  | Dry presence | 0.05 | -5e-10 | 2.5e-10 | 0 | 1.5e12 |
+
+- ICON's model call is reachable only with
+  `luse_dmin_wetgrowth_table = .false.` (`mo_2mom_mcrph_processes.f90:3571–3577`).
+  That switch is a `.TRUE.` `PARAMETER` at `mo_2mom_mcrph_util.f90:75`.
+  The separate diagnostic caller is also disabled by its print parameter
+  (`util.f90:79,1215–1217,1862`), so no default-path caller exists.
+  Any future legoESM caller must re-review this entry.
+
 ## UNCOVERED
 
 - ICON `finish` and incomplete-gamma nonconvergence are outside the numeric
