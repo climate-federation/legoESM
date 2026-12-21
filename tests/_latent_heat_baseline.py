@@ -60,7 +60,7 @@ LATENT_BUDGET: dict[str, int] = {
     'scripts/run/run_dycoms_les.py': 0,
     'scripts/run/run_omip.py': 2,
     'scripts/run/run_rce.py': 2,
-    'scripts/run/run_rce_convection_sweep.py': 3,
+    'scripts/run/run_rce_convection_sweep.py': 1,
     'scripts/run/run_rcemip_long.py': 2,
     'scripts/run/run_rcemip_plane.py': 4,
     'scripts/run/run_scm_rce_campaign.py': 1,
