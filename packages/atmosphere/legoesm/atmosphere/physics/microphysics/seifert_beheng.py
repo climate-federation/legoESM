@@ -83,7 +83,8 @@ _GSAM_FIELDS = ("Nc_0", "gsam_satadj_excess_sharpness", "gsam_satadj_qc_floor_sh
                 "sb2001_accretion_qr_ramp_top", "sb2001_accretion_qc_ramp_top")
 _ICON_FIELDS = ("variant", "icon_2mom", "icon_2mom_auto_typ", "icon_2mom_nuc_c_typ",
                 "icon_2mom_nuc_typ", "icon_2mom_i2mom_solver", "icon_2mom_lturb_enhc",
-                "icon_2mom_turb_len", "icon_2mom_lprogmelt", "icon_2mom_luse_mu_Dm_rain")
+                "icon_2mom_turb_len", "icon_2mom_lprogmelt", "icon_2mom_luse_mu_Dm_rain",
+                "icon_2mom_lwf_bound_width_rel")
 
 __physics_contract__ = {
     "summary": (
@@ -328,6 +329,7 @@ def seifert_beheng_microphysics(
     microphysics and sedimentation below that layer. The explicit solver
     starts at ``ks``.
     """
+    config.validate_lwf_bound_width()
     if config.variant not in ("gsam_m2005", "icon_2mom"):
         raise ValueError(f"Unknown Seifert-Beheng variant: {config.variant!r}")
     for field in ("icon_2mom_lprogmelt", "icon_2mom_luse_mu_Dm_rain"):

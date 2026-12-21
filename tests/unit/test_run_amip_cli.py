@@ -47,7 +47,7 @@ def test_spectral_scheme_fallback():
     assert a3.convection == "tiedtke", "non-spectral grid wrongly swapped schemes"
 
 
-def test_seifert_beheng_variant_round_trip():
+def test_seifert_beheng_variant_round_trip(tmp_path):
     from legoesm.driver.model_driver import _spectral_micro_config
     from legoesm.driver.physics_pipeline import _resolve_microphysics
 
@@ -70,11 +70,15 @@ def test_seifert_beheng_variant_round_trip():
             assert leaf.icon_2mom_luse_mu_Dm_rain is enabled
 
     deck = Path(__file__).resolve().parents[2] / "config/amip/amip_icon_2mom_lwf.yaml"
-    parser.set_defaults(**load_yaml_config(deck, parser))
-    args = parser.parse_args(["--config", str(deck)])
+    override = tmp_path / deck.name
+    override.write_text(deck.read_text() + "\nicon_2mom_lwf_bound_width_rel: 0.0\n")
+    parser.set_defaults(**load_yaml_config(override, parser))
+    args = parser.parse_args(["--config", str(override)])
     cfg = build_config_from_args(_postprocess_args(args, parser))
     cfg.validate_strict()
     assert cfg.icon_2mom_lprogmelt and cfg.icon_2mom_luse_mu_Dm_rain
+    for leaf in (_spectral_micro_config(cfg).seifert_beheng, _resolve_microphysics(cfg)[1]):
+        assert leaf.icon_2mom_lwf_bound_width_rel == 0.0
 
 
 @pytest.mark.parametrize("scheme", ("kessler", "none"))

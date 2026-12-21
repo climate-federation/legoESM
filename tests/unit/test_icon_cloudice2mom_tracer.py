@@ -1047,3 +1047,15 @@ def test_per_rank_option_carry_aux(tmp_path, scheme, variant, lwf):
         legacy._carry_aux = dict(loaded)
         with pytest.raises(ValueError, match="option tracers.*qgl.*qhl"):
             legacy._restore_dm_tracers_from_carry_aux()
+
+
+@pytest.mark.parametrize("lane", ("per-step", "fv3-column"))
+def test_component_factory_uses_resolved_lwf_bound_width(lane, tmp_path):
+    cfg = _s7b_driver_config(lane, "seifert_beheng", "icon_2mom")._replace(
+        icon_2mom_lprogmelt=True, icon_2mom_lwf_bound_width_rel=0.0)
+    driver = ModelDriver(cfg, output_dir=tmp_path)
+    driver.setup()
+
+    dycore = driver.model if lane == "fv3-column" else driver.model.config
+    assert driver.physics.micro_config.icon_2mom_lwf_bound_width_rel == 0.0
+    assert dycore.icon_2mom_lwf_bound_width_rel == 0.0

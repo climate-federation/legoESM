@@ -1882,10 +1882,13 @@ def split_physics_single_rank(carry, T_new, u_new, v_new, p_s_new,
     # Positivity floors: column-conserving borrow for every species (the
     # opt-in vapour floor also books each cell's latent heat); see
     # floor_moist_with_mass.
+    width = statics.icon_2mom_lwf_bound_width_rel
+    if width is None and (_raw.get("qgl") is not None or _raw.get("qhl") is not None):
+        width = statics.step_unified.icon_2mom_lwf_bound_width_rel
     _floored, T_upd, p_s_phys = floor_moist_with_mass(
         _raw, T_upd, p_s_phys, statics.dsigma,
         statics.energy_consistent_moisture_clip,
-        width_rel=statics.icon_2mom_lwf_bound_width_rel, water_names=water_names)
+        width_rel=width, water_names=water_names)
     (q_v_upd, q_c_upd, q_r_upd, q_i_upd, q_s_upd, q_g_upd,
      N_c_upd, N_r_upd, N_i_upd) = (_floored[k] for k in MOIST_FIELDS)
     conv_prog_upd = phys_out.conv_prog
@@ -2499,10 +2502,10 @@ def build_segment_fn(
     from legoesm.atmosphere.physics.microphysics.config import (
         condensate_mass_species)
     _water_names = ("q_v",) + condensate_mass_species(microphysics)
-    if pipeline is None:
-        lwf_bound_width = getattr(step_unified, "icon_2mom_lwf_bound_width_rel", None)
-    else:
-        lwf_bound_width = getattr(getattr(pipeline, "micro_config", None), "icon_2mom_lwf_bound_width_rel", None)
+    lwf_bound_width = (pipeline.micro_config.icon_2mom_lwf_bound_width_rel
+                       if pipeline is not None and any(
+                           tracer.name == "qgl" for tracer in getattr(pipeline, "option_tracers", ()))
+                       else None)
 
     # Convert static scalars to JAX arrays once (these don't change per segment).
     _dt = jnp.asarray(dt)
@@ -2939,10 +2942,14 @@ def build_segment_fn(
                     water_names=water_names)
                 # Same floors as the single-rank body, on the owned columns
                 # (rows are whole columns: the borrow is rank-local).
+                width = lwf_bound_width
+                if width is None and (_raw_owned.get("qgl") is not None
+                                      or _raw_owned.get("qhl") is not None):
+                    width = step_unified.icon_2mom_lwf_bound_width_rel
                 _fl_owned, _T_owned, _ps_owned = floor_moist_with_mass(
                     _raw_owned, _T_owned, _ps_owned, dsigma,
                     energy_consistent_moisture_clip,
-                    width_rel=lwf_bound_width, water_names=water_names)
+                    width_rel=width, water_names=water_names)
                 T_upd = T_new.at[_ofi].set(_T_owned)
                 q_v_upd = q_v_dyn.at[_ofi].set(_fl_owned["q_v"])
                 # Base = the (possibly advected) _dyn alias so non-owned

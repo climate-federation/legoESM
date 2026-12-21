@@ -362,3 +362,31 @@ def test_host_lwf_bound_order_two_gradients():
     dq, dql = jax.grad(lambda q, ql: bound(q, ql).sum(), argnums=(0, 1))(
         trace_parent, trace_liquid)
     assert np.isfinite(dq).all() and np.isfinite(dql).all()
+
+
+def test_lwf_bound_width_rejects_negative_at_seifert_beheng_entry():
+    from legoesm.atmosphere.physics.microphysics.seifert_beheng import seifert_beheng_microphysics
+
+    cfg = SeifertBehengConfig(
+        variant="icon_2mom", icon_2mom_lprogmelt=True, icon_2mom_lwf_bound_width_rel=-1.0)
+    with pytest.raises(ValueError, match="SeifertBehengConfig.icon_2mom_lwf_bound_width_rel"):
+        seifert_beheng_microphysics(None, None, None, None, None, None, None, None, cfg)
+
+
+def test_seifert_beheng_lwf_accepts_zero_host_bound_width(harness):
+    from legoesm.atmosphere.physics.microphysics.output import HydrometeorState
+    from legoesm.atmosphere.physics.microphysics.seifert_beheng import seifert_beheng_microphysics
+
+    a, _, dt, _, _ = harness.read(FIXTURES / "whole_lwf_explicit.npz")
+    a = {k: jnp.asarray(v[-5:-4, -4 if k in ("hhl", "w") else -3:]) for k, v in a.items()}
+    hydro = HydrometeorState(
+        **{f"q_{sp}": a[f"q{sp}"] for sp in "crisgh"},
+        **{f"N_{sp}": a[f"qn{sp}"] * (a["rho"] if sp in "cr" else 1) for sp in "crisgh"},
+        qgl=a["qgl"], qhl=a["qhl"])
+    cfg = SeifertBehengConfig(variant="icon_2mom", icon_2mom_lprogmelt=True,
+                             icon_2mom_i2mom_solver=0, icon_2mom_lwf_bound_width_rel=0.0)
+    out = seifert_beheng_microphysics(
+        a["tk"], a["qv"], hydro, a["pres"], None, a["rho"], a["dz"], dt, cfg,
+        w_half=a["w"], z_half=a["hhl"], n_inact=a["ninact"])
+    assert out.dqgl_dt is not None and out.dqhl_dt is not None
+    assert all(np.isfinite(leaf).all() for leaf in jax.tree.leaves(out))

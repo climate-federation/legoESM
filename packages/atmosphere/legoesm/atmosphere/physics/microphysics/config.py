@@ -651,6 +651,12 @@ class SeifertBehengConfig(NamedTuple):
     icon_2mom_luse_mu_Dm_rain: bool = False
     icon_2mom_lwf_bound_width_rel: float = 0.01
 
+    def validate_lwf_bound_width(self):
+        from legoesm.core.smooth import validate_smoothing_width
+
+        validate_smoothing_width("SeifertBehengConfig.icon_2mom_lwf_bound_width_rel",
+                                 self.icon_2mom_lwf_bound_width_rel)
+
 
 # Unset Morrison DCS per flavour [m] (MorrisonConfig.ice_snow_d_auto=None,
 # resolved by resolve_morrison_flavor): SAM clice_snow_Dauto, CAM6 MG2
@@ -1523,6 +1529,7 @@ def apply_microphysics_experiment_flags(
     seifert_beheng_variant: str = "gsam_m2005",
     icon_2mom_lprogmelt: bool = False,
     icon_2mom_luse_mu_Dm_rain: bool = False,
+    icon_2mom_lwf_bound_width_rel: float | None = None,
     nc_from_aerosol: bool = False,
     subgrid_autoconversion: bool = False,
     hard_saturation_adjustment: bool = False,
@@ -1598,6 +1605,13 @@ def apply_microphysics_experiment_flags(
         scheme_config = scheme_config._replace(
             icon_2mom_lprogmelt=icon_2mom_lprogmelt,
             icon_2mom_luse_mu_Dm_rain=icon_2mom_luse_mu_Dm_rain)
+    if icon_2mom_lwf_bound_width_rel is not None:
+        if scheme != "seifert_beheng":
+            raise ValueError("icon_2mom_lwf_bound_width_rel requires microphysics='seifert_beheng'")
+        scheme_config = scheme_config._replace(
+            icon_2mom_lwf_bound_width_rel=icon_2mom_lwf_bound_width_rel)
+    if scheme == "seifert_beheng":
+        scheme_config.validate_lwf_bound_width()
     if nc_from_aerosol:
         if "nc_from_aerosol" not in fields:
             raise ValueError(

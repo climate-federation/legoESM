@@ -1199,6 +1199,7 @@ def _spectral_micro_config(cfg, lane: str = "spectral"):
         seifert_beheng_variant=cfg.seifert_beheng_variant,
         icon_2mom_lprogmelt=cfg.icon_2mom_lprogmelt,
         icon_2mom_luse_mu_Dm_rain=cfg.icon_2mom_luse_mu_Dm_rain,
+        icon_2mom_lwf_bound_width_rel=cfg.icon_2mom_lwf_bound_width_rel,
         subgrid_autoconversion=cfg.subgrid_autoconversion,
         hard_saturation_adjustment=cfg.hard_saturation_adjustment,
         hard_sat_adjust_threshold=cfg.hard_sat_adjust_threshold,
@@ -3113,10 +3114,10 @@ class ModelDriver:
             for k in raw if k != "q_v"}}
         # The floors' water change carries its mass too (the borrow moves
         # none except in net-negative columns).
-        leaf = getattr(getattr(self, "physics", None), "micro_config", None)
+        width = (self.physics.micro_config.icon_2mom_lwf_bound_width_rel
+                 if raw.get("qgl") is not None or raw.get("qhl") is not None else None)
         moist, p_s = replace_moist_with_mass(
-            raw, floored, p_s, lay, water_names=self._water_mass_names(),
-            width_rel=getattr(leaf, "icon_2mom_lwf_bound_width_rel", None))
+            raw, floored, p_s, lay, water_names=self._water_mass_names(), width_rel=width)
 
         precip_ls = jnp.zeros_like(p_s)
         if sat_adjust:
@@ -14487,6 +14488,7 @@ class ModelDriver:
                     seifert_beheng_variant=cfg.seifert_beheng_variant,
                     icon_2mom_lprogmelt=cfg.icon_2mom_lprogmelt,
                     icon_2mom_luse_mu_Dm_rain=cfg.icon_2mom_luse_mu_Dm_rain,
+                    icon_2mom_lwf_bound_width_rel=cfg.icon_2mom_lwf_bound_width_rel,
                     nc_from_aerosol=cfg.nc_from_aerosol,
                     subgrid_autoconversion=cfg.subgrid_autoconversion,
                     homogeneous_ice_nucleation=getattr(
@@ -20846,8 +20848,9 @@ class ModelDriver:
             fric_decay=self._fric_decay,
             hyperdiffusion_3d=self._hyperdiffusion_3d_fn,
             water_names=self._water_mass_names(),
-            icon_2mom_lwf_bound_width_rel=getattr(
-                self.physics.micro_config, "icon_2mom_lwf_bound_width_rel", None),
+            icon_2mom_lwf_bound_width_rel=(
+                self.physics.micro_config.icon_2mom_lwf_bound_width_rel
+                if cfg.icon_2mom_lprogmelt else None),
             **({} if icon_mask is None else {"icon_mtnmask": icon_mask}),
         )
         _use_compiled_seg = bool(getattr(cfg, "latlon_spmd_compiled_segments", False))

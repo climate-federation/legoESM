@@ -1011,7 +1011,8 @@ class MPASCompressibleEulerModel(IntegrationMixin):
                           * self.terrain_metric.jacobian[..., None] * self._hc_dyn.dz)
             tracers = apply_packed_option_positivity(
                 state_new.tracers.data, options, layer_mass,
-                width_rel=getattr(physics_fn, "icon_2mom_lwf_bound_width_rel", None),
+                width_rel=(physics_fn.icon_2mom_lwf_bound_width_rel
+                           if "qgl" in options or "qhl" in options else None),
                 area=self.mesh.areaCell)
             state_new = state_new._replace(tracers=state_new.tracers.replace(data=tracers))
 

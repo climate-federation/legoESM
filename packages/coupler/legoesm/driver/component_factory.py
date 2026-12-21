@@ -507,6 +507,7 @@ def _refuse_fv3_duo_non_default(config: ExperimentConfig) -> None:
         if path not in _FV3_DUO_ALLOWED_NONDEFAULT
         and not (path in ("seifert_beheng_variant", "icon_2mom_lprogmelt", "icon_2mom_luse_mu_Dm_rain")
                  and option_tracers(config))
+        and not (path == "icon_2mom_lwf_bound_width_rel" and config.icon_2mom_lprogmelt)
         and not (val == defaults[path])
         and not (path in _FV3_DUO_AUTO_RESOLVED
                  and val == _FV3_DUO_AUTO_RESOLVED[path](config))
@@ -648,7 +649,8 @@ def _create_fv3_duo_column_model(config: ExperimentConfig, gc, model_type,
 def fv3_duo_physics_columns(config, dyn, tracer_names):
     """Use the same native column view and increment applier on both duo lanes."""
     from legoesm.atmosphere.dynamics.gcm.fv3_duo_column import FV3DuoColumnModel
-    from legoesm.atmosphere.physics.microphysics.config import SeifertBehengConfig, condensate_mass_slots
+    from legoesm.atmosphere.physics.microphysics.config import condensate_mass_slots
+    from legoesm.driver.physics_pipeline import resolve_lwf_bound_width
 
     closed = not config.dycore.column_lane
     return FV3DuoColumnModel(
@@ -659,7 +661,7 @@ def fv3_duo_physics_columns(config, dyn, tracer_names):
         momentum_budget_diag=config.output.momentum_budget_diag and not closed,
         water_mass_slots=(0,) + condensate_mass_slots(config.microphysics),
         microphysics_config=config,
-        icon_2mom_lwf_bound_width_rel=SeifertBehengConfig().icon_2mom_lwf_bound_width_rel)
+        icon_2mom_lwf_bound_width_rel=resolve_lwf_bound_width(config))
 
 
 def fv3_duo_dynamics_for_layout(config: ExperimentConfig, bundle, cfg):
@@ -999,8 +1001,8 @@ def create_atmosphere_dycore(
     tracer_scheme = resolve_tracer_vertical_scheme(
         dc.tracer_vertical_scheme, solver_name,
         mpas_vert_advection_scheme=dc.mpas_vert_advection_scheme)
-    from legoesm.atmosphere.physics.microphysics.config import SeifertBehengConfig
-    lwf_bound_width = SeifertBehengConfig().icon_2mom_lwf_bound_width_rel
+    from legoesm.driver.physics_pipeline import resolve_lwf_bound_width
+    lwf_bound_width = resolve_lwf_bound_width(config)
     logger.info("Tracer vertical scheme: %s", tracer_scheme or "lane existing operator")
     refuse_unwired_energy_fixer(config, solver_name)
     warn_if_vapour_floor_creates_water(config, solver_name)
