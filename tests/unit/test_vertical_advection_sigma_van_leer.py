@@ -661,7 +661,8 @@ def test_driver_config_and_validate_strict():
     from legoesm.driver.config import DycoreConfig, ExperimentConfig
 
     assert DycoreConfig().mpas_vert_advection_scheme == "sb"   # default since 2026-11-28
-    base = dict(discretization="mpas", model_type="hydrostatic")
+    base = dict(discretization="mpas", model_type="hydrostatic",
+                vertical_form="legacy")  # van_leer is sigma-only; auto needs hybrid
     ok = ExperimentConfig(
         dycore=DycoreConfig(mpas_vert_advection_scheme="van_leer", **base),
         grid=ExperimentConfig().grid._replace(grid_type="voronoi",
