@@ -585,9 +585,29 @@ DIFFER ['zpsat_w'] (c4les) / DIFFER ['zbnd_val'] (zbnd_cross).
   restores KOE fractional midlevel accumulation (WRF module_cu_tiedtke.F:2661; measured
   WRF midlevel cloud-cover gap 0.139), F4 IFS KOE requires explicit config, F5 width
   validated at kernel entry, F7 step-zero restarts require the carry, F8/F9 gating and
-  grid-area checks, spectral budget_ledger raises; F2 false (one-sided ramp below the
-  strict oracle threshold, cubasmcn.F90:146); F6 already validated.
+  grid-area checks, spectral budget_ledger raises; F2 false (the one-sided ramp is
+  zero at and below the strict oracle threshold, cubasmcn.F90:146); F6 already validated.
   Vote F1 (Claude / GLM; codex had no pick, flagged pending): a/a -> the convection
   scheme's own active-plume mask (ldcum) stays as delivered; KNOWN DIFFERENCE.
   Verification job 11871425 on 3aa0230c4b: one NEW ratchet failure,
   test_no_hardcoded_constants[test_icon_koe_lanes.py]; the other 5 also fail at 015e78f294.
+- Reviews on 35b199ade9: Claude FIX (WRF midlevel weight double counted over both
+  ascents; IFS keeps last level; stale VOTE-PENDING; F2 wording inverted: the ramp is zero
+  AT and below the strict threshold and rises above it); GLM FIX (restart checks disagree,
+  empty carry -> {}, spectral KOE bypasses radiation pairing, pipeline builds a default
+  KOE config per call, rrtmg message, vacuous seed-test loop, widths accept NaN/inf).
+  Votes (Claude / GLM; codex pick in 5n): M1 a/a both ports w = 1 - prod_k(1 - w_k) over
+  the FINAL ascent only; M2 a/a spectral budget_ledger + icon_koe raises at config
+  validation; M3 a/a same radiation pairing check on the spectral lane at config build.
+- Stage 5n (codex M1–M3 = a/a/a): a single midpoint launch gives 0.5 in both ports.
+  The earlier WRF two-ascent accumulation gives 0.75 on that control. Two eligible
+  IFS launch weights of 0.5 and 0.15625 combine to 0.578125; keeping only the last
+  gives 0.15625. The banked WRF midlevel cloud-cover gap is 0.277751, replacing
+  the 5l result. The IFS midlevel gap is 0.277751 at both tested lifetimes.
+- Stages 5m/5n/5o (codex-authored; codex M1-M3 = a/a/a): constants ratchet fixed in the
+  lanes test; F1 KNOWN DIFFERENCE note; M1 both ports w = 1 - prod(1 - w_k) over the final
+  ascent (single midpoint launch 0.5 both ports; WRF midlevel KOE gap 0.278, IFS 0.278);
+  M2/M3; restart checks unified; KOE config resolved once per pipeline; NaN/inf widths
+  rejected.  5o: production convection bitwise equal to main 65a8e07705 in x64 (IFS-
+  faithful Bechtold with the deck's settings, Sundqvist-deck Bechtold, default Tiedtke,
+  MPAS Zhang-McFarlane); fixture tests/unit/fixtures/production_convection_65a8e07705.npz.

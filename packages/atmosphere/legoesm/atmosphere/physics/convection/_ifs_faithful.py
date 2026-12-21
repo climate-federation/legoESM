@@ -149,6 +149,8 @@ def ifs_faithful_convection(T, q_v, p_full, p_half, u, v, dt, config, shf_w_m2,
     at the final cloud depth and midlevel humidity thresholds. Width zero
     (IconCloudCoverConfig.tiedtke_type_rel_width) restores integer routing.
     Plume activation, transport, and CLOUDSC retain the IFS switches.
+    Eligible midlevel launches accumulate over CUASCN. The unused midlevel
+    weight goes to the no-convection response.
     The depth and humidity controls in test_bechtold_ifs_oracle.py each
     transfer 0.5 of the hard class weight to the adjacent KOE response at
     the middle of the default band. The peak cloud fraction gaps are 0 and

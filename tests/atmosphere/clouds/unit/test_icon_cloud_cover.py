@@ -166,6 +166,20 @@ def test_koe_ice_presence_default_gradient():
     check_grads(f, (x,), order=1, eps=1e-6, atol=1e-4, rtol=1e-6)
 
 
+@pytest.mark.parametrize("width", [float("nan"), float("inf"), -float("inf")])
+def test_koe_rejects_nonfinite_widths(width):
+    config = icc.IconCloudCoverConfig()
+    with pytest.raises(ValueError, match="presence_width"):
+        icc.icon_cloud_cover_widths(config._replace(presence_width=width))
+    widths = {**icc.icon_cloud_cover_widths(config), "presence_width": width}
+    with pytest.raises(ValueError, match="presence_width"):
+        icc.icon_cldcov_koe(None, None, config, linit=False, dtime=60., widths=widths)
+    with pytest.raises(ValueError, match="KOE ice presence"):
+        icc.koe_ice_presence(0., 1., width)
+    with pytest.raises(ValueError, match="KOE liquid fraction"):
+        icc.koe_liquid_fraction(constants.T_freeze, width)
+
+
 def test_koe_requires_icon_turbulence_and_cloud_radiation():
     from legoesm.atmosphere.physics.combined import PhysicsConfig, make_physics
     from legoesm.atmosphere.physics.radiation.config import RadiationConfig, RRTMGPConfig
@@ -178,8 +192,11 @@ def test_koe_requires_icon_turbulence_and_cloud_radiation():
     )
     with pytest.raises(ValueError, match="requires turbulence"):
         make_physics(config._replace(turbulence=TurbulenceConfig()))
-    with pytest.raises(ValueError, match="requires cloud-capable"):
+    with pytest.raises(ValueError, match="requires scheme='rrtmgp' with include_clouds=True"):
         make_physics(config._replace(radiation=config.radiation._replace(scheme="gray")))
+    with pytest.raises(ValueError, match="tiedtke_type_rel_width"):
+        make_physics(config._replace(
+            icon_koe=config.icon_koe._replace(tiedtke_type_rel_width=float("nan"))))
 
 
 def test_koe_optics_uses_current_cover_and_two_condensates():

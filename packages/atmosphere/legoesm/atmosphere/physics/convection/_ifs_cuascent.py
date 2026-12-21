@@ -615,11 +615,12 @@ def cuascn(th, K, dt, ptenh, pqenh, pten, pqen, pqsen, plitot, pgeo, pgeoh,
         kk = jk
         mid_threshold = ZMID_RH * kget(pqsen, kk)
         humidity = kget(pqen, kk)
-        mid = ((~s["ldcum"]) & (kget(s["klab"], kk + 1) == 0) & (kk > njkt7)
-               & (humidity > mid_threshold))
+        mid_candidate = (~s["ldcum"]) & (kget(s["klab"], kk + 1) == 0) & (kk > njkt7)
+        mid = mid_candidate & (humidity > mid_threshold)
         if koe_type_rel_width:
             weight = step_rel(humidity - mid_threshold, mid_threshold, koe_type_rel_width)
-            s["koe_mid"] = jnp.where(mid, weight, s["koe_mid"])
+            mid_weight = jnp.where(mid_candidate, weight, 0.)
+            s["koe_mid"] += (1. - s["koe_mid"]) * mid_weight
         tum = (rcpd * kget(pten, kk) + kget(pgeo, kk) - kget(pgeoh, kk + 1)) * zorcpd
         zzzmb = sm.min(sm.max(-kget(pvervel, kk) * zrg, ZMID_MF_MIN, _W_MF), RMFLIA, _W_MF)
         s["ptu"] = kset(s["ptu"], kk + 1, tum, mid)

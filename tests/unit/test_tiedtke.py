@@ -285,8 +285,8 @@ def test_icon_koe_tiedtke_volume_detrainment_uses_full_layer_thickness(
     mass_rate = jnp.linspace(0.001, 0.002, a["T"].shape[-1])
 
     def volume_rate(source):
-        def prescribe_detrainment(*args, icon_koe=False):
-            result = ascent(*args, icon_koe=icon_koe)
+        def prescribe_detrainment(*args, icon_koe=False, **kwargs):
+            result = ascent(*args, icon_koe=icon_koe, **kwargs)
             if icon_koe:
                 # Exercise both end layers even when the natural plume misses them.
                 result["mass_detrainment"] = jnp.pad(source, (1, 0))
@@ -413,29 +413,29 @@ def test_koe_tiedtke_accumulates_multiple_midlevel_launches(monkeypatch):
         K=nlev, dt=60., paph=p_half, pgeo=full_height, pgeoh=height,
         ptenh=temp, pqenh=q, pqsenh=sat, pten=temp, pqen=q, pqsen=sat,
         pap=(p_half[:-1] + p_half[1:]) / 2, puen=zero, pven=zero, pverv=zero,
-        klwmin=3, khmin=3, zhhatt=zero, zhcbase=0., koe_width=width,
+        klwmin=3, khmin=3, zhhatt=zero, zhcbase=0.,
     )
     state = dict(
         ldcum=jnp.bool_(False), ktype=jnp.int32(0), klab=zero.astype(jnp.int32),
         kctop0=jnp.int32(2), kcbot=jnp.int32(7), pmfub=0., pentr=0.,
-        ptu=temp, pqu=q, puu=zero, pvu=zero, koe_mid=jnp.asarray(0.),
+        ptu=temp, pqu=q, puu=zero, pvu=zero,
     )
-    out = tiedtke._wrf_cuasc(inputs, state)
+    out = tiedtke._wrf_cuasc(inputs, state, koe_type_rel_width=width)
     assert not out["ldcum"]
     np.testing.assert_allclose(out["koe_mid"], 0.5 + 0.5 * 0.15625, rtol=1e-12)
 
 
-def test_tiedtke_wrf_rejects_invalid_koe_width(case):
+@pytest.mark.parametrize("width", [-0.01, float("nan"), float("inf"), -float("inf")])
+def test_tiedtke_wrf_rejects_invalid_koe_width(case, width):
     a, land, dt = case
     with pytest.raises(ValueError, match="Tiedtke KOE type"):
         tiedtke_wrf(**{k: a[k] for k in _IN}, land=land, dt=dt,
-                   icon_koe=True, koe_type_rel_width=-0.01)
+                   icon_koe=True, koe_type_rel_width=width)
 
 
 @pytest.mark.parametrize("switch, expected_gap", [
     ("depth", 0.08578544677420147),
-    # Both WRF ascent calls contribute to the midlevel share.
-    ("midlevel", 0.138875360954956),
+    ("midlevel", 0.2777507219098962),
 ])
 def test_koe_tiedtke_depth_and_midlevel_bands(case, switch, expected_gap, monkeypatch):
     from jax.test_util import check_grads
@@ -465,6 +465,9 @@ def test_koe_tiedtke_depth_and_midlevel_bands(case, switch, expected_gap, monkey
     smooth, plume = _koe_type_response(a, land, dt, flux, config)
     np.testing.assert_array_equal(hard_plume.ktype, [hard_type])
     assert 0. < float(plume.class_weights[blended_type, 0]) < 1.
+    if switch == "midlevel":
+        np.testing.assert_allclose(plume.class_weights[:, 0], [0.5, 0., 0., 0.5],
+                                   rtol=1e-6, atol=1e-12)
     assert jnp.count_nonzero(plume.class_weights) == 2
     gaps = jnp.max(jnp.abs(smooth.cc_tot - hard.cc_tot), axis=-1)
     np.testing.assert_allclose(gaps, [expected_gap], rtol=1e-6, atol=1e-12)

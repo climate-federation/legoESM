@@ -352,6 +352,7 @@ class PhysicsPipeline:
         # ``None`` (default) preserves bit-exact single-mesh behavior.
         self.column_mesh = column_mesh
         self._cloud_scheme = "none"  # set by build_physics_pipeline
+        self.icon_koe_config = None
         # Clear-sky diagnostic (#843): static Python bool set by
         # build_physics_pipeline from config.output.clear_sky_diag.  When True,
         # the compiled segment runs a SECOND clouds-off compute_radiation_core
@@ -1260,10 +1261,7 @@ class PhysicsPipeline:
         _C_E = self.C_E if C_E is None else C_E
 
         icon_koe = self._cloud_scheme == "icon_koe"
-        if icon_koe:
-            from legoesm.atmosphere.physics.clouds.icon_cloud_cover import IconCloudCoverConfig
-
-            koe_config = IconCloudCoverConfig()
+        koe_config = self.icon_koe_config
         ad = self.adapter
         nlev = self.sigma_full.shape[0]
         shape_3d = T.shape
@@ -6073,7 +6071,7 @@ def build_physics_pipeline(grid, sigma, config, spacing_grid=None, *, column_are
     -------
     PhysicsPipeline
     """
-    from legoesm.driver.config import refuse_bool_floats
+    from legoesm.driver.config import icon_koe_pairing_errors, refuse_bool_floats
     refuse_bool_floats(config)  # float() reads YAML true/false as 1/0 (#2708)
     icon_column_spacing = None
     icon_turb = config.turbulence == "icon_turb"
@@ -6087,17 +6085,24 @@ def build_physics_pipeline(grid, sigma, config, spacing_grid=None, *, column_are
     elif column_area is not None:
         raise ValueError("column_area is only used by ICON turbulence on SingleColumnGrid")
     cloud_scheme = getattr(config, "cloud_scheme", "none")
+    koe_config = None
     if cloud_scheme == "icon_koe":
-        if not icon_turb:
-            raise ValueError("cloud_scheme='icon_koe' requires turbulence='icon_turb'")
-        if config.radiation not in ("rrtmg", "rrtmgp"):
-            raise ValueError("cloud_scheme='icon_koe' requires cloud-capable RRTMGP radiation")
+        errors = icon_koe_pairing_errors(config.turbulence, config.radiation)
+        if errors:
+            raise ValueError("\n".join(errors))
         if getattr(config, "physics_update_steps", 1) != 1:
             raise ValueError("cloud_scheme='icon_koe' cannot hold non-radiative physics")
         if getattr(config, "cld_macmic_num_steps", 1) != 1:
             raise ValueError("cloud_scheme='icon_koe' requires cld_macmic_num_steps=1")
         if config.microphysics == "ifs_cloudsc":
             raise ValueError("cloud_scheme='icon_koe' cannot run with microphysics='ifs_cloudsc'")
+        from legoesm.atmosphere.physics.clouds.icon_cloud_cover import (
+            IconCloudCoverConfig, validate_icon_koe_config,
+        )
+        koe_config = getattr(config, "icon_koe", None)
+        if koe_config is None:
+            koe_config = IconCloudCoverConfig()
+        validate_icon_koe_config(koe_config)
     # Build grid-agnostic column adapter
     adapter = make_adapter(grid)
 
@@ -6303,6 +6308,7 @@ def build_physics_pipeline(grid, sigma, config, spacing_grid=None, *, column_are
     # The radiation scheme config the builder baked into radiation_fn.
     pipeline.radiation_config = radiation_config
     pipeline._cloud_scheme = cloud_scheme
+    pipeline.icon_koe_config = koe_config
     # CLUBB sub-grid cloud fraction -> radiation (marine-Sc albedo lever).  Route
     # diagnostic CLUBB's PDF cloud fraction (carried out of physics_step_no_rad on
     # ``PhysicsOutput.cloud_fraction`` and back in to compute_radiation_core) into

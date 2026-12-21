@@ -109,12 +109,13 @@ def tiedtke_convection(T, q_v, p_full, p_half, u, v, dt, *, geopotential,
     1% of WRF's convergence, cloud-depth and midlevel humidity thresholds.
     When the surface moisture flux threshold is zero, its relative band has
     zero width and the convergence switch is hard.
-    The unused share of a midlevel plume goes to the no-convection response.
+    Eligible midlevel launches accumulate only on the final ascent. The unused
+    share of a midlevel plume goes to the no-convection response.
     ``IconCloudCoverConfig.tiedtke_type_rel_width=0`` restores integer routing.
     WRF's ascent, transport and active-plume mask retain their own switches.
     KOE class weights sum to one. The F2 convergence control has zero cloud
     cover gap with default lifetimes and a gap of 0.0857849 with doubled deep
-    lifetime. The depth and midlevel controls give 0.0857854 and 0.138875,
+    lifetime. The depth and midlevel controls give 0.0857854 and 0.277751,
     respectively. Per-column gaps are recorded in test_tiedtke.py.
     """
     width = 0.0
@@ -337,7 +338,7 @@ def _sdiv(a, b, ok):
     return a / jnp.where(ok, b, 1.0)
 
 
-def _wrf_cuasc(c, s, *, icon_koe=False):
+def _wrf_cuasc(c, s, *, icon_koe=False, koe_type_rel_width=0.):
     """cuasc_new (lines 1468-1911) incl. cuentr_new and cubasmc; one column.
 
     ``c``: dict of fixed column fields; ``s``: dict of the state cuasc reads
@@ -394,8 +395,8 @@ def _wrf_cuasc(c, s, *, icon_koe=False):
               zmfuv=zmfuv)
     if icon_koe:
         st["mass_detrainment"] = zero
-    if "koe_mid" in s:
-        st["koe_mid"] = s["koe_mid"]
+    if koe_type_rel_width:
+        st["koe_mid"] = jnp.zeros((), pqen.dtype)
     khmin, phhatt, phcbase = c["khmin"], c["zhhatt"], c["zhcbase"]
 
     def level(i, st):
@@ -407,8 +408,8 @@ def _wrf_cuasc(c, s, *, icon_koe=False):
                          & (st["klab"][kk + 1] == 0))
         mid_threshold = _WRF_MID_RH * pqsen[kk]
         mid = mid_candidate & (pqen[kk] > mid_threshold)
-        if "koe_mid" in st:
-            weight = step_rel(pqen[kk] - mid_threshold, mid_threshold, c["koe_width"])
+        if koe_type_rel_width:
+            weight = step_rel(pqen[kk] - mid_threshold, mid_threshold, koe_type_rel_width)
             # WRF cubasmc (module_cu_tiedtke.F:2661–2677) sets the hard
             # type. The KOE blend accumulates eligible launches.
             mid_weight = jnp.where(mid_candidate, weight, 0.)
@@ -774,9 +775,6 @@ def _wrf_column(pten, pqen, puen, pven, pverv, pap, paph, pgeo, pqvf, pqvbl,
              khmin=ihmin, zhhatt=zhhatt, zhcbase=zhcbase)
     s = dict(ldcum=ldcum, ktype=ktype, klab=klab, kctop0=ictop0, kcbot=kcbot,
              pmfub=zmfub, pentr=zentr, ptu=ptu, pqu=pqu, puu=puu, pvu=pvu)
-    if koe_type_rel_width:
-        c["koe_width"] = koe_type_rel_width
-        s["koe_mid"] = jnp.zeros_like(deep_weight)
     a1 = _wrf_cuasc(c, s)
     icum1 = a1["ldcum"]
     # (c) cloud depth -> type, precipitation for the downdraft (lines 963-978)
@@ -925,9 +923,8 @@ def _wrf_column(pten, pqen, puen, pven, pverv, pap, paph, pgeo, pqvf, pqvbl,
     # ---- 6. final ascent ----
     s = dict(ldcum=ldcum, ktype=ktype, klab=a1["klab"], kctop0=ictop0, kcbot=kcbot,
              pmfub=zmfub, pentr=zentr, ptu=ptu, pqu=pqu, puu=puu, pvu=pvu)
-    if koe_type_rel_width:
-        s["koe_mid"] = jnp.where(ldcum, a1["koe_mid"], 0.)
-    a2 = _wrf_cuasc(c, s, icon_koe=icon_koe)
+    # The diagnostic blend samples only the ascent that supplies KOE's plume.
+    a2 = _wrf_cuasc(c, s, icon_koe=icon_koe, koe_type_rel_width=koe_type_rel_width)
     ldcum, ktype, kcbot, kctop = a2["ldcum"], a2["ktype"], a2["kcbot"], a2["kctop"]
     pmfu, pmfus, pmfuq, pmful = a2["pmfu"], a2["pmfus"], a2["pmfuq"], a2["pmful"]
     plude, pdmfup, puu, pvu = a2["plude"], a2["pdmfup"], a2["puu"], a2["pvu"]

@@ -49,7 +49,9 @@ from legoesm.core.state import (
 )
 
 from legoesm.atmosphere.physics.radiation.config import RadiationConfig
-from legoesm.atmosphere.physics.clouds.icon_cloud_cover import IconCloudCoverConfig
+from legoesm.atmosphere.physics.clouds.icon_cloud_cover import (
+    IconCloudCoverConfig, validate_icon_koe_config,
+)
 from legoesm.atmosphere.physics.convection.config import ConvectionConfig
 from legoesm.atmosphere.physics.turbulence.config import TurbulenceConfig
 from legoesm.atmosphere.physics.microphysics.config import (
@@ -302,7 +304,8 @@ def make_physics(
         if config.turbulence.scheme != "icon_turb":
             raise ValueError("cloud_scheme='icon_koe' requires turbulence='icon_turb'")
         if config.radiation.scheme != "rrtmgp" or not config.radiation.rrtmgp.include_clouds:
-            raise ValueError("cloud_scheme='icon_koe' requires cloud-capable RRTMGP radiation")
+            raise ValueError("cloud_scheme='icon_koe' requires scheme='rrtmgp' with include_clouds=True")
+        validate_icon_koe_config(config.icon_koe)
         optics = config.radiation.cloud_config
         if optics is not None and (optics.scheme != "icon_koe" or optics.cap_floor_on):
             raise ValueError("ICON KOE requires its own cloud optics without a cover floor")

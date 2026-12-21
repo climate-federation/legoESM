@@ -306,6 +306,16 @@ def _validate_static(cfg: IconCloudCoverConfig) -> None:
                          f"tune_cu_alfa > 0, got {cfg.tune_cu_cdnc!r}")
 
 
+def validate_icon_koe_config(config: IconCloudCoverConfig) -> None:
+    """Validate the static KOE configuration, including its coupled widths."""
+    if not isinstance(config, IconCloudCoverConfig):
+        raise ValueError("icon_koe must be an IconCloudCoverConfig")
+    _validate_static(config)
+    icon_cloud_cover_widths(config)
+    validate_smoothing_width("KOE ice_presence_rel_width", config.ice_presence_rel_width)
+    validate_smoothing_width("KOE tiedtke_type_rel_width", config.tiedtke_type_rel_width)
+
+
 def icon_cloud_cover_constants(cfg: IconCloudCoverConfig) -> dict:
     """Every real constant and config value the kernels read, as Python floats in
     ICON's folding order; pass it TRACED (a jit argument) so XLA cannot fold a
@@ -475,7 +485,12 @@ def icon_cldcov_koe(f: KoeFields, consts, cfg: IconCloudCoverConfig, *, linit: b
     ``cfg``'s; ``dtime`` [s] the calling interval (pass traced for bitwise)."""
     _validate_static(cfg)
     c = consts
-    sw = Switches(icon_cloud_cover_widths(cfg) if widths is None else widths)
+    if widths is None:
+        widths = icon_cloud_cover_widths(cfg)
+    else:
+        for name, width in widths.items():
+            validate_smoothing_width(f"ICON KOE {name}", width)
+    sw = Switches(widths)
     ncol, nlev = f.tt.shape
     iv_end = ncol if iv_end is None else iv_end
     tt, pp, pgeo, rho, qv, qc, qi = f.tt, f.pp, f.pgeo, f.rho, f.qv, f.qc, f.qi
@@ -692,8 +707,10 @@ def koe_type_weights(active, ktype, deep_weight, mid_weight):
 
     The unused part of a midlevel trigger belongs to the no-convection
     response. A midlevel plume has no companion surface-based plume.
+
+    KNOWN DIFFERENCE (F1): The convection scheme supplies its own hard
+    active-plume mask (ldcum). Only the KOE type response is blended.
     """
-    # VOTE-PENDING: choose the plume inputs before blending shallow and midlevel.
     active = jnp.asarray(active, dtype=bool)
     mid = active & (ktype == 3)
     surface = active & ~mid

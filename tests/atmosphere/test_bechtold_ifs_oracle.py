@@ -191,12 +191,40 @@ def test_ifs_koe_outside_bands_is_one_hot(fix):
     np.testing.assert_array_equal(out.koe_class_weights, jax.nn.one_hot(types, 4))
 
 
-def test_cumastrn_rejects_invalid_koe_width(fix):
+@pytest.mark.parametrize("fractions, expected", [((0.5, 0.), 0.5),
+                                                  ((0.5, 0.25), 0.578125)])
+def test_ifs_koe_accumulates_midlevel_launches(fix, monkeypatch, fractions, expected):
+    from legoesm.atmosphere.physics.convection import _ifs_cuascent
+
+    nlev = 8
+    width = 0.01
+    p_half = jnp.linspace(1e4, 1e5, nlev + 1)
+    height = jnp.linspace(2e4, 0., nlev + 1)
+    temp = jnp.full_like(p_half, 280.)
+    sat = jnp.full_like(temp, 0.01)
+    threshold = _ifs_cuascent.ZMID_RH * sat
+    q = jnp.zeros_like(temp).at[6:4:-1].set(
+        threshold[6:4:-1] * (1. + width * jnp.asarray(fractions)))
+    zero = jnp.zeros_like(temp)
+    # Leave the trial parcels unsaturated so both levels can launch.
+    monkeypatch.setattr(_ifs_cuascent, "cuadjtq", lambda th, call, p, t, q, *a, **kw: (t, q))
+    out = _ifs_cuascent.cuascn(
+        _thermo(fix, "L"), nlev, 60., temp, q, temp, q, sat, zero, height, height,
+        p_half, p_half, zero, 0., jnp.bool_(False), jnp.int32(0), zero.astype(jnp.int32),
+        temp, q, zero, 0., jnp.int32(7), jnp.int32(nlev), jnp.int32(3),
+        koe_type_rel_width=width,
+    )
+    assert not out["ldcum"]
+    np.testing.assert_allclose(out["koe_mid"], expected, rtol=1e-12)
+
+
+@pytest.mark.parametrize("width", [-0.01, float("nan"), float("inf"), -float("inf")])
+def test_cumastrn_rejects_invalid_koe_width(fix, width):
     th = _thermo(fix, "L")
     x = _inputs(fix, "L32")
     qsat = satur_qsat(th, x["T"], x["p_full"])
     with pytest.raises(ValueError, match="IFS KOE type"):
-        cumastrn(th, float(fix["dt"]), qsat=qsat, **x, koe_type_rel_width=-0.01)
+        cumastrn(th, float(fix["dt"]), qsat=qsat, **x, koe_type_rel_width=width)
 
 
 def _err(v, ref):

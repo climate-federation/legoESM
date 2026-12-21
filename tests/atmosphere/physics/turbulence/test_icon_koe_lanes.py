@@ -5,6 +5,8 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
+from legoesm import constants
+from legoesm.atmosphere.physics.clouds.icon_cloud_cover import IconCloudCoverConfig
 from legoesm.atmosphere.physics.combined import PhysicsConfig, make_physics
 from legoesm.atmosphere.physics.convection.config import ConvectionConfig
 from legoesm.atmosphere.physics.physics_state import init_physics_state
@@ -151,7 +153,10 @@ def _spectral_koe_case(config):
     grid, sigma, state = _spectral_state()
     grid_state = grid_view_state(state, grid, sigma)
     land = jnp.zeros_like(grid_state.p_s.data)
-    forcing = {"T_sfc": jnp.full((land.size,), 287.), "sea_ice_frac": land}
+    forcing = {
+        "T_sfc": jnp.full((land.size,), constants.T_freeze + 13.85),
+        "sea_ice_frac": land,
+    }
     seed = _seed(config, grid_state, grid, sigma, land, forcing)
     return grid, sigma, state, grid_state.p_s.data, land, forcing, seed
 
@@ -168,7 +173,6 @@ def test_koe_spectral_host(config):
 
 
 def test_spectral_koe_heating_in_ledger(config, monkeypatch):
-    from legoesm import constants
     from legoesm.atmosphere.physics.clouds import icon_cloud_cover
     from legoesm.diagnostics.column_integrals import column_mass_integral
     from legoesm.diagnostics.process_ledger import ROW_OTHER
@@ -237,9 +241,10 @@ def test_koe_unknown_host_has_no_carry_path(config):
     ("get_sst_sic", None, "requires host SST/SIC"),
     ("rad_update_steps", 2, "requires every-step radiation"),
     ("cld_macmic_num_steps", 2, "requires cld_macmic_num_steps=1"),
-    ("radiation", "gray", "requires cloud-capable RRTMGP radiation"),
+    ("radiation", "gray", "requires radiation='rrtmg' or 'rrtmgp'"),
     ("budget_ledger", True, "budget_ledger is not wired through the spectral driver"),
     ("_carry_aux", None, r"requires PhysicsState\.icon_turb_state"),
+    ("_carry_aux", {}, r"requires PhysicsState\.icon_turb_state"),
 ])
 def test_koe_spectral_driver_guards(tmp_path, field, value, message, monkeypatch, caplog):
     from legoesm.driver.config import DycoreConfig, ExperimentConfig, GridConfig, OutputConfig
@@ -272,9 +277,14 @@ def test_koe_spectral_driver_guards(tmp_path, field, value, message, monkeypatch
         driver.config = cfg._replace(output=cfg.output._replace(budget_ledger=value))
     else:
         setattr(driver, field, value)
+    if field in ("radiation", "budget_ledger"):
+        with pytest.raises(ValueError, match=message):
+            driver.config.validate_strict()
     error = NotImplementedError if field in ("rad_update_steps", "budget_ledger") else ValueError
+    if field == "_carry_aux":
+        driver._loaded_checkpoint_step_day = (0, 0.)
     with pytest.raises(error, match=message):
-        driver._run_spectral(start_step=int(field == "_carry_aux"))
+        driver._run_spectral()
 
 
 def test_direct_koe_rejects_incompatible_radiation():
@@ -283,7 +293,24 @@ def test_direct_koe_rejects_incompatible_radiation():
     from legoesm.grids.latlon import create_latlon_grid
 
     cfg = ExperimentConfig(turbulence="icon_turb", radiation="gray", cloud_scheme="icon_koe")
-    with pytest.raises(ValueError, match="requires cloud-capable RRTMGP radiation"):
+    with pytest.raises(ValueError, match="requires radiation='rrtmg' or 'rrtmgp'"):
+        build_physics_pipeline(create_latlon_grid(4, 8), create_sigma_coordinate(NLEV), cfg)
+
+
+@pytest.mark.parametrize("field, width", [("tiedtke_type_rel_width", float("nan")),
+                                           ("ice_presence_rel_width", float("inf"))])
+def test_koe_run_config_rejects_nonfinite_widths(field, width):
+    from legoesm.driver.config import ExperimentConfig
+    from legoesm.driver.physics_pipeline import build_physics_pipeline
+    from legoesm.grids.latlon import create_latlon_grid
+
+    cfg = ExperimentConfig(
+        turbulence="icon_turb", radiation="rrtmgp", cloud_scheme="icon_koe", convection="none",
+        icon_koe=IconCloudCoverConfig()._replace(**{field: width}),
+    )
+    with pytest.raises(ValueError, match=field):
+        cfg.validate_strict()
+    with pytest.raises(ValueError, match=field):
         build_physics_pipeline(create_latlon_grid(4, 8), create_sigma_coordinate(NLEV), cfg)
 
 
@@ -302,6 +329,13 @@ def test_mpas_step_zero_checkpoint_requires_icon_carry(tmp_path, monkeypatch):
     )
     driver = ModelDriver(cfg, output_dir=tmp_path)
     driver.setup()
+    checkpoint = tmp_path / "empty-physics.npz"
+    np.savez(checkpoint, step=0, day=0.)
+    monkeypatch.setattr(driver, "_check_checkpoint_version_drift", lambda path: None)
+    state = driver.state
+    with pytest.raises(ValueError, match=r"requires PhysicsState\.icon_turb_state"):
+        driver.load_checkpoint(checkpoint)
+    assert driver.state is state
     driver._loaded_checkpoint_step_day = (0, 0.)
     monkeypatch.setattr(integration, "icon_hydrostatic_initial_inputs",
                         lambda *args, **kwargs: pytest.fail("restart entered the ICON cold start"))
@@ -312,7 +346,10 @@ def test_mpas_step_zero_checkpoint_requires_icon_carry(tmp_path, monkeypatch):
 @pytest.mark.parametrize("scenario", ["seed", "land_skin", "step_zero_restart"])
 def test_direct_koe_seed_uses_resolved_radiation_and_land_skin(tmp_path, monkeypatch, scenario):
     from legoesm.atmosphere.physics import physics_state
-    from legoesm.driver.config import DycoreConfig, ExperimentConfig, GridConfig, OutputConfig
+    from legoesm.driver.config import (
+        DycoreConfig, ExperimentConfig, GridConfig, OutputConfig,
+        experiment_config_from_dict, experiment_config_to_dict,
+    )
     from legoesm.driver.model_driver import ModelDriver
 
     cfg = ExperimentConfig(
@@ -330,17 +367,25 @@ def test_direct_koe_seed_uses_resolved_radiation_and_land_skin(tmp_path, monkeyp
         pass
 
     def check_seed(ncol, nlev, seed_config, **kwargs):
-        resolved = driver.physics.radiation_config
-        assert seed_config.radiation.scheme == cfg.radiation
-        assert seed_config.radiation.cloud_scheme == driver.physics._cloud_scheme
-        assert seed_config.radiation.rrtmgp is resolved["scheme"]
-        assert seed_config.radiation.orbit is resolved["orbit"]
+        if driver.config.cloud_scheme == "icon_koe":
+            resolved = driver.physics.radiation_config
+            assert seed_config.radiation.scheme == cfg.radiation
+            assert seed_config.radiation.cloud_scheme == "icon_koe"
+            assert seed_config.radiation.rrtmgp is resolved["scheme"]
+            assert seed_config.radiation.orbit is resolved["orbit"]
+        else:
+            assert seed_config.radiation == RadiationConfig(cloud_scheme="none")
         raise SeedReached
 
     if scenario == "seed":
         monkeypatch.setattr(physics_state, "init_physics_state", check_seed)
         for cloud_scheme in ("icon_koe", "none"):
-            driver.config = cfg._replace(cloud_scheme=cloud_scheme)
+            koe = (IconCloudCoverConfig(lsgs_cond=False, tiedtke_type_rel_width=0.)
+                   if cloud_scheme == "icon_koe" else None)
+            driver.config = cfg._replace(cloud_scheme=cloud_scheme, icon_koe=koe)
+            assert experiment_config_from_dict(experiment_config_to_dict(driver.config)) == driver.config
+            driver._create_physics()
+            assert driver.physics.icon_koe_config is koe
             with pytest.raises(SeedReached):
                 driver._prepare_run_context(0, 0.)
     elif scenario == "land_skin":

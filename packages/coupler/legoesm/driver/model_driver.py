@@ -9654,6 +9654,33 @@ class ModelDriver:
             lambda: restart_version_drift(path, [path.parent]),
             f"checkpoint {path}")
 
+    def _icon_restart_checkpoint(self, start_step, *, restore_carry=True):
+        """Return saved ICON physics leaves for a restart, including step zero."""
+        if self.config.turbulence != "icon_turb":
+            return None
+        if start_step <= 0 and not (restore_carry and self._loaded_checkpoint_step_day is not None):
+            return None
+        if not restore_carry or not self._carry_aux:
+            raise ValueError("turbulence='icon_turb' requires PhysicsState.icon_turb_state "
+                             "on restart, but the checkpoint has no physics carry")
+        return self._carry_aux
+
+    def _validated_icon_checkpoint_carry(self, checkpoint, ncol, nlev):
+        """Read the required ICON leaves before installing checkpoint state."""
+        restored = {}
+        get = checkpoint.get if checkpoint is not None else lambda key: None
+        if self.config.turbulence == "icon_turb":
+            from legoesm.atmosphere.physics.turbulence.icon_turb import require_icon_turb_carry
+
+            key = "physstate_icon_turb_state"
+            restored[key] = require_icon_turb_carry(get(key), ncol, nlev)
+        if self.config.cloud_scheme == "icon_koe":
+            from legoesm.atmosphere.physics.physics_state import require_icon_qc_sgs
+
+            key = "physstate_qc_sgs"
+            restored[key] = require_icon_qc_sgs(get(key), ncol, nlev)
+        return restored
+
     def load_checkpoint(self, path: str | Path) -> tuple[int, float]:
         """Load state from a checkpoint using unified restart API.
 
@@ -9689,12 +9716,10 @@ class ModelDriver:
             from legoesm.core.state import HydrostaticState
             from legoesm.core.field import Field
             d = np.load(path)
-            if self.config.cloud_scheme == "icon_koe":
-                from legoesm.atmosphere.physics.physics_state import require_icon_qc_sgs
-
+            if self.config.turbulence == "icon_turb" or self.config.cloud_scheme == "icon_koe":
                 ncol = (self._voronoi_layout.partition.nCells_global
                         if self._voronoi_layout is not None else self.state.T.data.shape[0])
-                require_icon_qc_sgs(d.get("physstate_qc_sgs"), ncol, self.sigma.n_levels)
+                self._validated_icon_checkpoint_carry(d, ncol, self.sigma.n_levels)
             _col = self._fv3_duo_column_model()
             if _col is not None:
                 # fv3_duo COLUMN lane (M5): the file must carry the duo
@@ -10392,17 +10417,9 @@ class ModelDriver:
                     # publishing the state: a refused checkpoint leaves the
                     # driver and the dycore on the same (old) level
                     self._restore_speedy_carry(d, _new_state)
-                if self.config.turbulence == "icon_turb":
-                    from legoesm.atmosphere.physics.physics_state import require_icon_qc_sgs
-                    from legoesm.atmosphere.physics.turbulence.icon_turb import require_icon_turb_carry
-
+                if self.config.turbulence == "icon_turb" or self.config.cloud_scheme == "icon_koe":
                     ncol = self.grid.n_lat * self.grid.n_lon
-                    nlev = self.sigma.n_levels
-                    key = "physstate_icon_turb_state"
-                    restored = {key: require_icon_turb_carry(d.get(key), ncol, nlev)}
-                    if self.config.cloud_scheme == "icon_koe":
-                        key = "physstate_qc_sgs"
-                        restored[key] = require_icon_qc_sgs(d.get(key), ncol, nlev)
+                    restored = self._validated_icon_checkpoint_carry(d, ncol, self.sigma.n_levels)
                     self._carry_aux.update(restored)
                     self.model._phys_state = None
                 self.state = _new_state
@@ -10636,16 +10653,7 @@ class ModelDriver:
             raise ValueError(
                 f"restart: {path.name} was written by a lat-lon run; an SFNO "
                 "run on the Gaussian grid cannot start from a lat-lon state")
-        if self.config.turbulence == "icon_turb":
-            from legoesm.atmosphere.physics.turbulence.icon_turb import require_icon_turb_carry
-
-            require_icon_turb_carry((carry_aux or {}).get("physstate_icon_turb_state"),
-                                    state.p_s.data.size, state.T.data.shape[-1])
-        if self.config.cloud_scheme == "icon_koe":
-            from legoesm.atmosphere.physics.physics_state import require_icon_qc_sgs
-
-            require_icon_qc_sgs((carry_aux or {}).get("physstate_qc_sgs"),
-                                state.p_s.data.size, state.T.data.shape[-1])
+        self._validated_icon_checkpoint_carry(carry_aux, state.p_s.data.size, state.T.data.shape[-1])
         self.state = state
         self.q_v = q_v
         if q_c is not None:
@@ -14273,6 +14281,8 @@ class ModelDriver:
             # Derivative treatment of the physics (forward unchanged).
             gradient=physics_gradient_config_for(cfg),
         )
+        if _cloud_scheme == "icon_koe":
+            phys_cfg = phys_cfg._replace(icon_koe=self.physics.icon_koe_config)
         self._record_resolved_physics(
             convection=phys_cfg.convection,
             microphysics=phys_cfg.microphysics,
@@ -16193,9 +16203,8 @@ class ModelDriver:
             else _get_policy().storage
         )
         _icon_initial = None
-        _icon_restarting = (phys_cfg.turbulence.scheme == "icon_turb"
-                            and (start_step > 0 or self._loaded_checkpoint_step_day is not None))
-        if phys_cfg.turbulence.scheme == "icon_turb" and not _icon_restarting:
+        _icon_checkpoint = self._icon_restart_checkpoint(start_step)
+        if phys_cfg.turbulence.scheme == "icon_turb" and _icon_checkpoint is None:
             from legoesm.atmosphere.physics.turbulence.integration import icon_hydrostatic_initial_inputs
 
             _icon_grid = self.model.mesh if self.state.v is not None else self.grid
@@ -16210,7 +16219,7 @@ class ModelDriver:
         _phys_state = init_physics_state(
             _ncol_phys, _nlev_phys, phys_cfg, dtype=_seed_dtype,
             icon_turb_initial=_icon_initial,
-            icon_checkpoint=(self._carry_aux or {}) if _icon_restarting else None,
+            icon_checkpoint=_icon_checkpoint,
         )
         # MPAS cell-partition MPI (codex round-9 HIGH): the seed above uses
         # rank-LOCAL ncol, so ``col_index`` would be ``arange(local)`` on
@@ -18611,6 +18620,12 @@ class ModelDriver:
 
         cfg = self.config
         DT = cfg.dycore.dt
+        if cfg.cloud_scheme == "icon_koe":
+            from legoesm.driver.config import icon_koe_pairing_errors
+
+            errors = icon_koe_pairing_errors(cfg.turbulence, cfg.radiation)
+            if errors:
+                raise ValueError("\n".join(errors))
         if cfg.output.budget_ledger:
             raise NotImplementedError(
                 "budget_ledger is not wired through the spectral driver")
@@ -18833,9 +18848,7 @@ class ModelDriver:
             # physics-layer scheme name — see the _run_column rationale.
             _rad_scheme = ("rrtmgp" if cfg.radiation in ("rrtmg", "rrtmgp")
                            else cfg.radiation)
-            _cloud_scheme = (cfg.cloud_scheme
-                             if _rad_scheme == "rrtmgp" or cfg.cloud_scheme == "icon_koe"
-                             else "none")
+            _cloud_scheme = cfg.cloud_scheme if _rad_scheme == "rrtmgp" else "none"
             # #405: prognostic-carry physics is now threadable on the spectral
             # LEAPFROG path, which evaluates physics ONCE per step so the carry
             # is captured + advanced below (mirrors _run_column).  The per-RK-stage
@@ -18876,6 +18889,8 @@ class ModelDriver:
                 # (spectral builder), never silently ignored
                 gradient=physics_gradient_config_for(cfg),
             )
+            if _cloud_scheme == "icon_koe":
+                phys_cfg = phys_cfg._replace(icon_koe=self.physics.icon_koe_config)
             self._record_resolved_physics(
                 convection=phys_cfg.convection,
                 microphysics=phys_cfg.microphysics,
@@ -18929,8 +18944,8 @@ class ModelDriver:
                 _ncol_sp = int(self.grid.n_lat) * int(self.grid.n_lon)
                 _nlev_sp = int(self.sigma.n_levels)
                 _icon_initial = None
-                _restarting = start_step > 0 or self._loaded_checkpoint_step_day is not None
-                if cfg.turbulence == "icon_turb" and not _restarting:
+                _icon_checkpoint = self._icon_restart_checkpoint(start_step)
+                if cfg.turbulence == "icon_turb" and _icon_checkpoint is None:
                     from legoesm.atmosphere.dynamics.gcm.spectral_pe import grid_view_state
                     from legoesm.atmosphere.physics.turbulence.integration import icon_hydrostatic_initial_inputs
 
@@ -18947,7 +18962,7 @@ class ModelDriver:
                     )
                 _spectral_phys_state = init_physics_state(
                     _ncol_sp, _nlev_sp, phys_cfg, icon_turb_initial=_icon_initial,
-                    icon_checkpoint=(self._carry_aux or {}) if _restarting else None)
+                    icon_checkpoint=_icon_checkpoint)
                 _phys_fn_loop = _combined_fn
                 logger.info(
                     "  #405: prognostic physics threaded on the spectral "
@@ -20465,6 +20480,7 @@ class ModelDriver:
         _ens = self._ensemble_size
         _ens_3d = (_ens, *shape_3d) if _ens > 1 else shape_3d
         _ens_2d = (_ens, *shape_2d) if _ens > 1 else shape_2d
+        _icon_checkpoint = self._icon_restart_checkpoint(start_step, restore_carry=restore_carry)
         _aux = self._carry_aux if restore_carry else {}
         _sd = self.state.T.data.dtype  # inherit storage dtype from state
         held_dT_rad = _aux.get("held_dT_rad", jnp.zeros(_ens_3d, dtype=_sd))
@@ -20688,7 +20704,6 @@ class ModelDriver:
             # dtype otherwise.
             _seed_dtype = None if _gwd_prognostic else _sd
             _icon_initial = None
-            _icon_checkpoint = None
             _turb_config = TurbulenceConfig(scheme=cfg.turbulence)
             if cfg.turbulence == "icon_turb":
                 from legoesm.atmosphere.physics.turbulence.integration import (
@@ -20703,10 +20718,7 @@ class ModelDriver:
                         "The direct ICON turbulence host does not advance the "
                         "ICON carry on ensemble or latitude-band lanes.")
                 _turb_config = _turb_config._replace(icon_turb=self.physics.turbulence_config)
-                if start_step > 0 or (
-                        restore_carry and self._loaded_checkpoint_step_day is not None):
-                    _icon_checkpoint = _aux
-                else:
+                if _icon_checkpoint is None:
                     state = self.cell_centre_state()._replace(
                         tracers={"q_v": self.q_v, "q_c": self.q_c})
                     sst, sic = self.get_sst_sic(START_DAY)
