@@ -116,6 +116,20 @@ class TestSchemeLiteralsResolveOrExplicitNIE:
         with pytest.raises(ValueError, match="no ICON Kessler model"):
             _resolve_physics_parameterization(config, nlev=8)
 
+    def test_validate_strict_refuses_learned_physics_with_icon_kessler(self):
+        config = ExperimentConfig(
+            physics_parameterization="ml", microphysics="kessler", kessler_variant="icon",
+            convection="mass_flux", turbulence="louis")
+        with pytest.raises(ValueError, match="no ICON Kessler model"):
+            config.validate_strict()
+
+    def test_validate_warns_without_raising_for_learned_physics_with_icon_kessler(self):
+        config = ExperimentConfig(
+            physics_parameterization="ml", microphysics="kessler", kessler_variant="icon",
+            convection="mass_flux", turbulence="louis")
+        warns = config.validate()
+        assert isinstance(warns, list)
+
     @pytest.mark.parametrize("scheme", MICROPHYSICS_LITERALS)
     def test_microphysics(self, scheme):
         if scheme in ("icon_cloudice", "icon_cloudice2mom"):
