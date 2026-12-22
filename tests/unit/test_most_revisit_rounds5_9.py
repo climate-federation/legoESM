@@ -40,6 +40,7 @@ def mods():
     import jax
 
     before, saved_path, saved_x64 = set(sys.modules), list(sys.path), jax.config.jax_enable_x64
+    jax.config.update("jax_enable_x64", True)  # the scripts need it; their own switch at first import lasts one test
     sys.path.insert(0, str(HERE))
     try:
         yield _Mods()

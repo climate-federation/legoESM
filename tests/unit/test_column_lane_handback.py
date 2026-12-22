@@ -599,6 +599,7 @@ def _split(a, S, L, sw_net, lw_net):
         a["emissivity_lake"], b["sfc_emissivity"], b["T_sfc_rad"])
 
 
+@pytest.mark.usefixtures("float64")
 def test_land_books_its_share_of_the_solve_emission_excess():
     """The solver emits delta more than the boundary's broadband emission.
     A pure-land cell leaves the open water exactly nothing and the land
@@ -636,6 +637,7 @@ def test_land_books_its_share_of_the_solve_emission_excess():
     np.testing.assert_allclose(t0["land_lw_down_corr"], 0.0, atol=1e-10)
 
 
+@pytest.mark.usefixtures("float64")
 def test_land_share_of_the_emission_excess_is_differentiable():
     """Finite, non-zero first derivatives of the land correction through the
     emission-weight guard (skin T and the solved net LW)."""
@@ -680,6 +682,7 @@ def test_land_call_takes_the_longwave_correction(tmp_path, monkeypatch):
     assert np.max(np.abs(skins["big"] - skins["one"])[land]) > 0.1
 
 
+@pytest.mark.usefixtures("float64")
 def test_tile_radiation_split_is_the_open_water_share_of_the_net():
     """Fed the net a solver given ``handback_surface_boundary`` computes (SW:
     down x (1 - albedo); LW: eps x down - eps sigma T_rad^4), the open-water

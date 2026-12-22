@@ -1,391 +1,391 @@
 scheme,routine,file,line,ported,oracle_match,differentiable,tested,note
-nwp_graupel_1mom,make_normalized,src/physics_granules/microphys_1mom/gscp_cloudice.f90,110,0,0,0,0,
-nwp_graupel_1mom,make_normalized,src/physics_granules/microphys_1mom/gscp_cloudice.f90,121,0,0,0,0,
-nwp_graupel_1mom,cloudice,src/physics_granules/microphys_1mom/gscp_cloudice.f90,132,0,0,0,0,
+nwp_graupel_1mom,make_normalized,src/physics_granules/microphys_1mom/gscp_cloudice.f90,110,1,1,1,1,identity in non-OpenACC build (R14)
+nwp_graupel_1mom,make_normalized,src/physics_granules/microphys_1mom/gscp_cloudice.f90,121,1,1,1,1,identity in non-OpenACC build (R14)
+nwp_graupel_1mom,cloudice,src/physics_granules/microphys_1mom/gscp_cloudice.f90,132,1,0,1,1,Synthetic fixtures match bitwise. The real driver input has XLA subnormal differences (R16).
 nwp_graupel_1mom,gscp_set_coefficients,src/physics_granules/microphys_1mom/gscp_data.f90,270,1,1,0,1,
-nwp_graupel_1mom,make_normalized,src/physics_granules/microphys_1mom/gscp_graupel.f90,101,0,0,0,0,
+nwp_graupel_1mom,make_normalized,src/physics_granules/microphys_1mom/gscp_graupel.f90,101,1,0,1,0,"R14 CPU identity (:112) used; OpenACC flush body uncovered (vote Q11 small-rem a/a/a, precedent gscp_ice.f90:168)"
 nwp_graupel_1mom,make_normalized,src/physics_granules/microphys_1mom/gscp_graupel.f90,112,1,1,1,1,
 nwp_graupel_1mom,graupel,src/physics_granules/microphys_1mom/gscp_graupel.f90,123,1,1,1,1,
-nwp_graupel_1mom,make_normalized,src/physics_granules/microphys_1mom/gscp_ice.f90,168,0,0,0,0,
-nwp_graupel_1mom,make_normalized,src/physics_granules/microphys_1mom/gscp_ice.f90,179,0,0,0,0,
-nwp_graupel_1mom,cloudice2mom,src/physics_granules/microphys_1mom/gscp_ice.f90,190,0,0,0,0,
-nwp_graupel_1mom,het_icenuc_inas_depo,src/physics_granules/microphys_1mom/gscp_ice.f90,1781,0,0,0,0,
-nwp_graupel_1mom,effi2mom,src/physics_granules/microphys_1mom/gscp_ice.f90,1813,0,0,0,0,
-nwp_graupel_1mom,estick,src/physics_granules/microphys_1mom/gscp_ice.f90,1833,0,0,0,0,
-nwp_graupel_1mom,vice2mom,src/physics_granules/microphys_1mom/gscp_ice.f90,1857,0,0,0,0,
-nwp_graupel_1mom,kessler,src/physics_granules/microphys_1mom/gscp_kessler.f90,81,0,0,0,0,
-nwp_graupel_1mom,get_cloud_number,src/physics_granules/microphys_1mom/microphysics_1mom_schemes.f90,44,0,0,0,0,
-nwp_graupel_1mom,get_mean_crystal_mass,src/physics_granules/microphys_1mom/microphysics_1mom_schemes.f90,50,0,0,0,0,
-nwp_graupel_1mom,get_mean_snowdrift_mass,src/physics_granules/microphys_1mom/microphysics_1mom_schemes.f90,56,0,0,0,0,
-nwp_graupel_1mom,get_params_for_reff_coefficients,src/physics_granules/microphys_1mom/microphysics_1mom_schemes.f90,62,0,0,0,0,
-nwp_graupel_1mom,get_params_for_reff_coefficients_gscp3,src/physics_granules/microphys_1mom/microphysics_1mom_schemes.f90,77,0,0,0,0,
-nwp_graupel_1mom,get_params_for_ncn_calculation,src/physics_granules/microphys_1mom/microphysics_1mom_schemes.f90,84,0,0,0,0,
-nwp_graupel_1mom,get_params_for_dbz_calculation,src/physics_granules/microphys_1mom/microphysics_1mom_schemes.f90,101,0,0,0,0,
-nwp_graupel_1mom,set_terminal_fall_velocity_ice,src/physics_granules/microphys_1mom/microphysics_1mom_schemes.f90,121,0,0,0,0,
-nwp_graupel_1mom,get_terminal_fall_velocity_ice,src/physics_granules/microphys_1mom/microphysics_1mom_schemes.f90,127,0,0,0,0,
-nwp_graupel_1mom,get_snow_temperature,src/physics_granules/microphys_1mom/microphysics_1mom_schemes.f90,133,0,0,0,0,
+nwp_graupel_1mom,make_normalized,src/physics_granules/microphys_1mom/gscp_ice.f90,168,1,0,1,0,R14 CPU identity used for both source entries. OpenACC body uncovered.
+nwp_graupel_1mom,make_normalized,src/physics_granules/microphys_1mom/gscp_ice.f90,179,1,1,1,1,
+nwp_graupel_1mom,cloudice2mom,src/physics_granules/microphys_1mom/gscp_ice.f90,190,1,1,1,1,
+nwp_graupel_1mom,het_icenuc_inas_depo,src/physics_granules/microphys_1mom/gscp_ice.f90,1781,1,1,1,1,
+nwp_graupel_1mom,effi2mom,src/physics_granules/microphys_1mom/gscp_ice.f90,1813,1,1,1,1,
+nwp_graupel_1mom,estick,src/physics_granules/microphys_1mom/gscp_ice.f90,1833,1,1,1,1,
+nwp_graupel_1mom,vice2mom,src/physics_granules/microphys_1mom/gscp_ice.f90,1857,1,1,1,1,
+nwp_graupel_1mom,kessler,src/physics_granules/microphys_1mom/gscp_kessler.f90,81,1,1,1,1,KesslerConfig.variant=icon. Hard iautocon=1 matches compiled ICON with CPU FTZ/DAZ aligned. The smooth host path uses GSAM and bounded water transfers.
+nwp_graupel_1mom,get_cloud_number,src/physics_granules/microphys_1mom/microphysics_1mom_schemes.f90,44,1,1,0,1,ported via coefficient dict
+nwp_graupel_1mom,get_mean_crystal_mass,src/physics_granules/microphys_1mom/microphysics_1mom_schemes.f90,50,1,1,0,1,ported via coefficient dict
+nwp_graupel_1mom,get_mean_snowdrift_mass,src/physics_granules/microphys_1mom/microphysics_1mom_schemes.f90,56,1,1,0,1,ported via coefficient dict
+nwp_graupel_1mom,get_params_for_reff_coefficients,src/physics_granules/microphys_1mom/microphysics_1mom_schemes.f90,62,1,1,0,1,ported via coefficient dict
+nwp_graupel_1mom,get_params_for_reff_coefficients_gscp3,src/physics_granules/microphys_1mom/microphysics_1mom_schemes.f90,77,1,1,0,1,ported via coefficient dict
+nwp_graupel_1mom,get_params_for_ncn_calculation,src/physics_granules/microphys_1mom/microphysics_1mom_schemes.f90,84,1,1,0,1,ported via coefficient dict
+nwp_graupel_1mom,get_params_for_dbz_calculation,src/physics_granules/microphys_1mom/microphysics_1mom_schemes.f90,101,1,1,0,1,ported via coefficient dict
+nwp_graupel_1mom,set_terminal_fall_velocity_ice,src/physics_granules/microphys_1mom/microphysics_1mom_schemes.f90,121,1,1,0,1,ported via coefficient dict
+nwp_graupel_1mom,get_terminal_fall_velocity_ice,src/physics_granules/microphys_1mom/microphysics_1mom_schemes.f90,127,1,1,0,1,ported via coefficient dict
+nwp_graupel_1mom,get_snow_temperature,src/physics_granules/microphys_1mom/microphysics_1mom_schemes.f90,133,1,1,0,1,ported via coefficient dict
 nwp_graupel_1mom,microphysics_1mom_init,src/physics_granules/microphys_1mom/microphysics_1mom_schemes.f90,139,1,1,0,1,
 nwp_graupel_1mom,graupel_run,src/physics_granules/microphys_1mom/microphysics_1mom_schemes.f90,178,1,1,1,1,
-nwp_graupel_1mom,cloudice_run,src/physics_granules/microphys_1mom/microphysics_1mom_schemes.f90,292,0,0,0,0,
-nwp_graupel_1mom,kessler_run,src/physics_granules/microphys_1mom/microphysics_1mom_schemes.f90,395,0,0,0,0,
-nwp_graupel_1mom,cloudice2mom_run,src/physics_granules/microphys_1mom/microphysics_1mom_schemes.f90,477,0,0,0,0,
-nwp_graupel_1mom,satad_v_3d,src/atm_phy_schemes/mo_satad.f90,39,0,0,0,0,not ported - replaced by repo saturation_adjustment_gsam (user 2026-12-15)
-nwp_graupel_1mom,satad_v_3d_gpu,src/atm_phy_schemes/mo_satad.f90,248,0,0,0,0,not ported - replaced by repo saturation_adjustment_gsam (user 2026-12-15)
-nwp_2mom_seifert_beheng,dmin_wetgrowth_lookupcreate,src/atm_phy_schemes/mo_2mom_mcrph_dmin_wetgrowth.f90,89,0,0,0,0,
-nwp_2mom_seifert_beheng,write_dmin_wetgrowth_table,src/atm_phy_schemes/mo_2mom_mcrph_dmin_wetgrowth.f90,468,0,0,0,0,
-nwp_2mom_seifert_beheng,check_nc,src/atm_phy_schemes/mo_2mom_mcrph_dmin_wetgrowth.f90,633,0,0,0,0,
-nwp_2mom_seifert_beheng,get_filebase_dmin_lut_file,src/atm_phy_schemes/mo_2mom_mcrph_dmin_wetgrowth.f90,655,0,0,0,0,
-nwp_2mom_seifert_beheng,dwg_fpi,src/atm_phy_schemes/mo_2mom_mcrph_dmin_wetgrowth.f90,706,0,0,0,0,
-nwp_2mom_seifert_beheng,vent_v,src/atm_phy_schemes/mo_2mom_mcrph_dmin_wetgrowth.f90,753,0,0,0,0,
-nwp_2mom_seifert_beheng,e_colli,src/atm_phy_schemes/mo_2mom_mcrph_dmin_wetgrowth.f90,793,0,0,0,0,
-nwp_2mom_seifert_beheng,e_collw,src/atm_phy_schemes/mo_2mom_mcrph_dmin_wetgrowth.f90,807,0,0,0,0,
-nwp_2mom_seifert_beheng,vfall_graupel,src/atm_phy_schemes/mo_2mom_mcrph_dmin_wetgrowth.f90,821,0,0,0,0,
-nwp_2mom_seifert_beheng,cice,src/atm_phy_schemes/mo_2mom_mcrph_dmin_wetgrowth.f90,865,0,0,0,0,
-nwp_2mom_seifert_beheng,cwater,src/atm_phy_schemes/mo_2mom_mcrph_dmin_wetgrowth.f90,905,0,0,0,0,
-nwp_2mom_seifert_beheng,diff_vap_air,src/atm_phy_schemes/mo_2mom_mcrph_dmin_wetgrowth.f90,943,0,0,0,0,
-nwp_2mom_seifert_beheng,dyn_visc_air,src/atm_phy_schemes/mo_2mom_mcrph_dmin_wetgrowth.f90,962,0,0,0,0,
-nwp_2mom_seifert_beheng,esat_i,src/atm_phy_schemes/mo_2mom_mcrph_dmin_wetgrowth.f90,983,0,0,0,0,
-nwp_2mom_seifert_beheng,esat_w,src/atm_phy_schemes/mo_2mom_mcrph_dmin_wetgrowth.f90,1010,0,0,0,0,
-nwp_2mom_seifert_beheng,esat_w_bolton,src/atm_phy_schemes/mo_2mom_mcrph_dmin_wetgrowth.f90,1037,0,0,0,0,
-nwp_2mom_seifert_beheng,lh_m,src/atm_phy_schemes/mo_2mom_mcrph_dmin_wetgrowth.f90,1066,0,0,0,0,
-nwp_2mom_seifert_beheng,lh_s,src/atm_phy_schemes/mo_2mom_mcrph_dmin_wetgrowth.f90,1103,0,0,0,0,
-nwp_2mom_seifert_beheng,lh_e,src/atm_phy_schemes/mo_2mom_mcrph_dmin_wetgrowth.f90,1142,0,0,0,0,
-nwp_2mom_seifert_beheng,conduct_air,src/atm_phy_schemes/mo_2mom_mcrph_dmin_wetgrowth.f90,1191,0,0,0,0,
-nwp_2mom_seifert_beheng,conduct_water,src/atm_phy_schemes/mo_2mom_mcrph_dmin_wetgrowth.f90,1214,0,0,0,0,
-nwp_2mom_seifert_beheng,locate,src/atm_phy_schemes/mo_2mom_mcrph_dmin_wetgrowth.f90,1245,0,0,0,0,
-nwp_2mom_seifert_beheng,linint,src/atm_phy_schemes/mo_2mom_mcrph_dmin_wetgrowth.f90,1296,0,0,0,0,
-nwp_2mom_seifert_beheng,two_moment_mcrph,src/atm_phy_schemes/mo_2mom_mcrph_driver.f90,119,0,0,0,0,
-nwp_2mom_seifert_beheng,clouds_twomoment_implicit,src/atm_phy_schemes/mo_2mom_mcrph_driver.f90,590,0,0,0,0,
-nwp_2mom_seifert_beheng,sedimentation_explicit,src/atm_phy_schemes/mo_2mom_mcrph_driver.f90,954,0,0,0,0,
-nwp_2mom_seifert_beheng,check_clouds,src/atm_phy_schemes/mo_2mom_mcrph_driver.f90,1157,0,0,0,0,
-nwp_2mom_seifert_beheng,implicit_core,src/atm_phy_schemes/mo_2mom_mcrph_driver.f90,1218,0,0,0,0,
-nwp_2mom_seifert_beheng,implicit_time,src/atm_phy_schemes/mo_2mom_mcrph_driver.f90,1258,0,0,0,0,
-nwp_2mom_seifert_beheng,two_moment_mcrph_init,src/atm_phy_schemes/mo_2mom_mcrph_driver.f90,1284,0,0,0,0,
-nwp_2mom_seifert_beheng,two_mom_reff_coefficients,src/atm_phy_schemes/mo_2mom_mcrph_driver.f90,1400,0,0,0,0,
-nwp_2mom_seifert_beheng,clouds_twomoment,src/atm_phy_schemes/mo_2mom_mcrph_main.f90,477,0,0,0,0,
-nwp_2mom_seifert_beheng,init_2mom_scheme,src/atm_phy_schemes/mo_2mom_mcrph_main.f90,764,0,0,0,0,
-nwp_2mom_seifert_beheng,init_2mom_types_base,src/atm_phy_schemes/mo_2mom_mcrph_main.f90,808,0,0,0,0,
-nwp_2mom_seifert_beheng,init_2mom_scheme_once,src/atm_phy_schemes/mo_2mom_mcrph_main.f90,833,0,0,0,0,
-nwp_2mom_seifert_beheng,get_diag_coeffs_2mom,src/atm_phy_schemes/mo_2mom_mcrph_main.f90,1491,0,0,0,0,
-nwp_2mom_seifert_beheng,check,src/atm_phy_schemes/mo_2mom_mcrph_main.f90,1496,0,0,0,0,
-nwp_2mom_seifert_beheng,sedi_vel_rain,src/atm_phy_schemes/mo_2mom_mcrph_processes.f90,217,0,0,0,0,
-nwp_2mom_seifert_beheng,sedi_vel_sphere,src/atm_phy_schemes/mo_2mom_mcrph_processes.f90,269,0,0,0,0,
-nwp_2mom_seifert_beheng,sedi_vel_lwf,src/atm_phy_schemes/mo_2mom_mcrph_processes.f90,303,0,0,0,0,
-nwp_2mom_seifert_beheng,init_2mom_sedi_vel,src/atm_phy_schemes/mo_2mom_mcrph_processes.f90,360,0,0,0,0,
-nwp_2mom_seifert_beheng,d_average_factor,src/atm_phy_schemes/mo_2mom_mcrph_processes.f90,373,0,0,0,0,
-nwp_2mom_seifert_beheng,diffusivity,src/atm_phy_schemes/mo_2mom_mcrph_processes.f90,391,0,0,0,0,
-nwp_2mom_seifert_beheng,init_onishi,src/atm_phy_schemes/mo_2mom_mcrph_processes.f90,404,0,0,0,0,
-nwp_2mom_seifert_beheng,eddy_dissipation_rate,src/atm_phy_schemes/mo_2mom_mcrph_processes.f90,428,0,0,0,0,
-nwp_2mom_seifert_beheng,kturb_onishi_au,src/atm_phy_schemes/mo_2mom_mcrph_processes.f90,438,0,0,0,0,
-nwp_2mom_seifert_beheng,kturb_onishi_ac,src/atm_phy_schemes/mo_2mom_mcrph_processes.f90,457,0,0,0,0,
-nwp_2mom_seifert_beheng,autoconversionsb,src/atm_phy_schemes/mo_2mom_mcrph_processes.f90,471,0,0,0,0,
-nwp_2mom_seifert_beheng,accretionsb,src/atm_phy_schemes/mo_2mom_mcrph_processes.f90,546,0,0,0,0,
-nwp_2mom_seifert_beheng,autoconversionas,src/atm_phy_schemes/mo_2mom_mcrph_processes.f90,612,0,0,0,0,
-nwp_2mom_seifert_beheng,accretionas,src/atm_phy_schemes/mo_2mom_mcrph_processes.f90,687,0,0,0,0,
-nwp_2mom_seifert_beheng,rain_selfcollectionsb,src/atm_phy_schemes/mo_2mom_mcrph_processes.f90,749,0,0,0,0,
-nwp_2mom_seifert_beheng,autoconversionkb,src/atm_phy_schemes/mo_2mom_mcrph_processes.f90,812,0,0,0,0,
-nwp_2mom_seifert_beheng,accretionkb,src/atm_phy_schemes/mo_2mom_mcrph_processes.f90,861,0,0,0,0,
-nwp_2mom_seifert_beheng,autoconversionkk,src/atm_phy_schemes/mo_2mom_mcrph_processes.f90,901,0,0,0,0,
-nwp_2mom_seifert_beheng,accretionkk,src/atm_phy_schemes/mo_2mom_mcrph_processes.f90,945,0,0,0,0,
-nwp_2mom_seifert_beheng,rain_evaporation,src/atm_phy_schemes/mo_2mom_mcrph_processes.f90,982,0,0,0,0,
-nwp_2mom_seifert_beheng,evaporation,src/atm_phy_schemes/mo_2mom_mcrph_processes.f90,1135,0,0,0,0,
-nwp_2mom_seifert_beheng,cloud_freeze,src/atm_phy_schemes/mo_2mom_mcrph_processes.f90,1209,0,0,0,0,
-nwp_2mom_seifert_beheng,ice_nucleation_homhet,src/atm_phy_schemes/mo_2mom_mcrph_processes.f90,1289,0,0,0,0,
-nwp_2mom_seifert_beheng,ice_nucleation_het_philips,src/atm_phy_schemes/mo_2mom_mcrph_processes.f90,1558,0,0,0,0,
-nwp_2mom_seifert_beheng,ice_nucleation_het_hdcp2,src/atm_phy_schemes/mo_2mom_mcrph_processes.f90,1698,0,0,0,0,
-nwp_2mom_seifert_beheng,vapor_dep_relaxation,src/atm_phy_schemes/mo_2mom_mcrph_processes.f90,1791,0,0,0,0,
-nwp_2mom_seifert_beheng,vapor_deposition_generic,src/atm_phy_schemes/mo_2mom_mcrph_processes.f90,1953,0,0,0,0,
-nwp_2mom_seifert_beheng,rain_freeze_gamlook,src/atm_phy_schemes/mo_2mom_mcrph_processes.f90,1995,0,0,0,0,
-nwp_2mom_seifert_beheng,ice_selfcollection,src/atm_phy_schemes/mo_2mom_mcrph_processes.f90,2193,0,0,0,0,
-nwp_2mom_seifert_beheng,snow_selfcollection,src/atm_phy_schemes/mo_2mom_mcrph_processes.f90,2272,0,0,0,0,
-nwp_2mom_seifert_beheng,snow_melting,src/atm_phy_schemes/mo_2mom_mcrph_processes.f90,2337,0,0,0,0,
-nwp_2mom_seifert_beheng,particle_particle_collection,src/atm_phy_schemes/mo_2mom_mcrph_processes.f90,2418,0,0,0,0,
-nwp_2mom_seifert_beheng,graupel_selfcollection,src/atm_phy_schemes/mo_2mom_mcrph_processes.f90,2516,0,0,0,0,
-nwp_2mom_seifert_beheng,ice_melting,src/atm_phy_schemes/mo_2mom_mcrph_processes.f90,2570,0,0,0,0,
-nwp_2mom_seifert_beheng,particle_cloud_riming,src/atm_phy_schemes/mo_2mom_mcrph_processes.f90,2626,0,0,0,0,
-nwp_2mom_seifert_beheng,particle_rain_riming,src/atm_phy_schemes/mo_2mom_mcrph_processes.f90,2871,0,0,0,0,
-nwp_2mom_seifert_beheng,graupel_melting,src/atm_phy_schemes/mo_2mom_mcrph_processes.f90,3096,0,0,0,0,
-nwp_2mom_seifert_beheng,hail_melting_simple,src/atm_phy_schemes/mo_2mom_mcrph_processes.f90,3189,0,0,0,0,
-nwp_2mom_seifert_beheng,particle_melting_lwf,src/atm_phy_schemes/mo_2mom_mcrph_processes.f90,3265,0,0,0,0,
-nwp_2mom_seifert_beheng,prepare_melting_lwf,src/atm_phy_schemes/mo_2mom_mcrph_processes.f90,3425,0,0,0,0,
-nwp_2mom_seifert_beheng,graupel_hail_conv_wet_gamlook,src/atm_phy_schemes/mo_2mom_mcrph_processes.f90,3497,0,0,0,0,
-nwp_2mom_seifert_beheng,ice_riming,src/atm_phy_schemes/mo_2mom_mcrph_processes.f90,3609,0,0,0,0,
-nwp_2mom_seifert_beheng,snow_riming,src/atm_phy_schemes/mo_2mom_mcrph_processes.f90,3877,0,0,0,0,
-nwp_2mom_seifert_beheng,riming_cloud_core,src/atm_phy_schemes/mo_2mom_mcrph_processes.f90,4165,0,0,0,0,
-nwp_2mom_seifert_beheng,riming_rain_core,src/atm_phy_schemes/mo_2mom_mcrph_processes.f90,4253,0,0,0,0,
-nwp_2mom_seifert_beheng,ccn_activation_sk,src/atm_phy_schemes/mo_2mom_mcrph_processes.f90,4350,0,0,0,0,
-nwp_2mom_seifert_beheng,lookuptable,src/atm_phy_schemes/mo_2mom_mcrph_processes.f90,4501,0,0,0,0,
-nwp_2mom_seifert_beheng,ip_ndrop_ncn,src/atm_phy_schemes/mo_2mom_mcrph_processes.f90,4651,0,0,0,0,
-nwp_2mom_seifert_beheng,ip_ndrop_wcb,src/atm_phy_schemes/mo_2mom_mcrph_processes.f90,4688,0,0,0,0,
-nwp_2mom_seifert_beheng,ccn_activation_hdcp2,src/atm_phy_schemes/mo_2mom_mcrph_processes.f90,4725,0,0,0,0,
-nwp_2mom_seifert_beheng,ccn_activation_sk_4d,src/atm_phy_schemes/mo_2mom_mcrph_processes.f90,4812,0,0,0,0,
-nwp_2mom_seifert_beheng,sedi_icon_rain,src/atm_phy_schemes/mo_2mom_mcrph_processes.f90,5008,0,0,0,0,
-nwp_2mom_seifert_beheng,sedi_icon_sphere,src/atm_phy_schemes/mo_2mom_mcrph_processes.f90,5094,0,0,0,0,
-nwp_2mom_seifert_beheng,sedi_icon_sphere_lwf,src/atm_phy_schemes/mo_2mom_mcrph_processes.f90,5181,0,0,0,0,
-nwp_2mom_seifert_beheng,set_default_n,src/atm_phy_schemes/mo_2mom_mcrph_processes.f90,5294,0,0,0,0,
-nwp_2mom_seifert_beheng,sedi_icon_core,src/atm_phy_schemes/mo_2mom_mcrph_processes.f90,5377,0,0,0,0,
-nwp_2mom_seifert_beheng,sedi_icon_core,src/atm_phy_schemes/mo_2mom_mcrph_processes.f90,5484,0,0,0,0,
-nwp_2mom_seifert_beheng,sedi_icon_box_core,src/atm_phy_schemes/mo_2mom_mcrph_processes.f90,5576,0,0,0,0,
-nwp_2mom_seifert_beheng,sedi_icon_box_core,src/atm_phy_schemes/mo_2mom_mcrph_processes.f90,5697,0,0,0,0,
-nwp_2mom_seifert_beheng,sedi_icon_core_lwf,src/atm_phy_schemes/mo_2mom_mcrph_processes.f90,5842,0,0,0,0,
-nwp_2mom_seifert_beheng,sedi_icon_core_lwf,src/atm_phy_schemes/mo_2mom_mcrph_processes.f90,5971,0,0,0,0,
-nwp_2mom_seifert_beheng,sedi_icon_box_core_lwf,src/atm_phy_schemes/mo_2mom_mcrph_processes.f90,6071,0,0,0,0,
-nwp_2mom_seifert_beheng,sedi_icon_box_core_lwf,src/atm_phy_schemes/mo_2mom_mcrph_processes.f90,6209,0,0,0,0,
-nwp_2mom_seifert_beheng,particle_meanmass,src/atm_phy_schemes/mo_2mom_mcrph_setup.f90,105,0,0,0,0,
-nwp_2mom_seifert_beheng,particle_diameter,src/atm_phy_schemes/mo_2mom_mcrph_setup.f90,118,0,0,0,0,
-nwp_2mom_seifert_beheng,particle_mass,src/atm_phy_schemes/mo_2mom_mcrph_setup.f90,130,0,0,0,0,
-nwp_2mom_seifert_beheng,particle_normdiameter,src/atm_phy_schemes/mo_2mom_mcrph_setup.f90,143,0,0,0,0,
-nwp_2mom_seifert_beheng,particle_lwf_idx,src/atm_phy_schemes/mo_2mom_mcrph_setup.f90,153,0,0,0,0,
-nwp_2mom_seifert_beheng,particle_velocity,src/atm_phy_schemes/mo_2mom_mcrph_setup.f90,166,0,0,0,0,
-nwp_2mom_seifert_beheng,particle_velocity,src/atm_phy_schemes/mo_2mom_mcrph_setup.f90,168,0,0,0,0,
-nwp_2mom_seifert_beheng,rain_mue_dm_relation,src/atm_phy_schemes/mo_2mom_mcrph_setup.f90,182,0,0,0,0,
-nwp_2mom_seifert_beheng,rain_mue_dm_relation,src/atm_phy_schemes/mo_2mom_mcrph_setup.f90,184,0,0,0,0,
-nwp_2mom_seifert_beheng,vent_coeff_a,src/atm_phy_schemes/mo_2mom_mcrph_setup.f90,206,0,0,0,0,
-nwp_2mom_seifert_beheng,vent_coeff_b,src/atm_phy_schemes/mo_2mom_mcrph_setup.f90,218,0,0,0,0,
-nwp_2mom_seifert_beheng,moment_gamma,src/atm_phy_schemes/mo_2mom_mcrph_setup.f90,234,0,0,0,0,
-nwp_2mom_seifert_beheng,fracmoment_gamma,src/atm_phy_schemes/mo_2mom_mcrph_setup.f90,245,0,0,0,0,
-nwp_2mom_seifert_beheng,fracmoment_gamma_explog,src/atm_phy_schemes/mo_2mom_mcrph_setup.f90,254,0,0,0,0,
-nwp_2mom_seifert_beheng,lambda_gamma,src/atm_phy_schemes/mo_2mom_mcrph_setup.f90,266,0,0,0,0,
-nwp_2mom_seifert_beheng,coll_delta,src/atm_phy_schemes/mo_2mom_mcrph_setup.f90,280,0,0,0,0,
-nwp_2mom_seifert_beheng,coll_delta_11,src/atm_phy_schemes/mo_2mom_mcrph_setup.f90,294,0,0,0,0,
-nwp_2mom_seifert_beheng,coll_delta_22,src/atm_phy_schemes/mo_2mom_mcrph_setup.f90,302,0,0,0,0,
-nwp_2mom_seifert_beheng,coll_delta_12,src/atm_phy_schemes/mo_2mom_mcrph_setup.f90,315,0,0,0,0,
-nwp_2mom_seifert_beheng,coll_theta,src/atm_phy_schemes/mo_2mom_mcrph_setup.f90,331,0,0,0,0,
-nwp_2mom_seifert_beheng,coll_theta_11,src/atm_phy_schemes/mo_2mom_mcrph_setup.f90,343,0,0,0,0,
-nwp_2mom_seifert_beheng,coll_theta_22,src/atm_phy_schemes/mo_2mom_mcrph_setup.f90,352,0,0,0,0,
-nwp_2mom_seifert_beheng,coll_theta_12,src/atm_phy_schemes/mo_2mom_mcrph_setup.f90,361,0,0,0,0,
-nwp_2mom_seifert_beheng,coll_delta_aa_pm_fix,src/atm_phy_schemes/mo_2mom_mcrph_setup.f90,391,0,0,0,0,
-nwp_2mom_seifert_beheng,coll_delta_ab_pm_fix,src/atm_phy_schemes/mo_2mom_mcrph_setup.f90,405,0,0,0,0,
-nwp_2mom_seifert_beheng,coll_theta_aa_pm_fix,src/atm_phy_schemes/mo_2mom_mcrph_setup.f90,420,0,0,0,0,
-nwp_2mom_seifert_beheng,coll_theta_ab_pm_fix,src/atm_phy_schemes/mo_2mom_mcrph_setup.f90,432,0,0,0,0,
-nwp_2mom_seifert_beheng,coll_delta_aa_pm_bfull_fix,src/atm_phy_schemes/mo_2mom_mcrph_setup.f90,446,0,0,0,0,
-nwp_2mom_seifert_beheng,coll_delta_bb_pm_bfull_fix,src/atm_phy_schemes/mo_2mom_mcrph_setup.f90,461,0,0,0,0,
-nwp_2mom_seifert_beheng,coll_delta_ab_pm_bfull_fix,src/atm_phy_schemes/mo_2mom_mcrph_setup.f90,477,0,0,0,0,
-nwp_2mom_seifert_beheng,coll_theta_aa_pm_bfull_fix,src/atm_phy_schemes/mo_2mom_mcrph_setup.f90,494,0,0,0,0,
-nwp_2mom_seifert_beheng,coll_theta_bb_pm_bfull_fix,src/atm_phy_schemes/mo_2mom_mcrph_setup.f90,507,0,0,0,0,
-nwp_2mom_seifert_beheng,coll_theta_ab_pm_bfull_fix,src/atm_phy_schemes/mo_2mom_mcrph_setup.f90,524,0,0,0,0,
-nwp_2mom_seifert_beheng,momarg_coll,src/atm_phy_schemes/mo_2mom_mcrph_setup.f90,545,0,0,0,0,
-nwp_2mom_seifert_beheng,momargs_coll_gam,src/atm_phy_schemes/mo_2mom_mcrph_setup.f90,568,0,0,0,0,
-nwp_2mom_seifert_beheng,d_average_factor,src/atm_phy_schemes/mo_2mom_mcrph_setup.f90,585,0,0,0,0,
-nwp_2mom_seifert_beheng,diffusivity,src/atm_phy_schemes/mo_2mom_mcrph_setup.f90,603,0,0,0,0,
-nwp_2mom_seifert_beheng,e_es,src/atm_phy_schemes/mo_2mom_mcrph_setup.f90,618,0,0,0,0,
-nwp_2mom_seifert_beheng,setup_particle_coeffs,src/atm_phy_schemes/mo_2mom_mcrph_setup.f90,649,0,0,0,0,
-nwp_2mom_seifert_beheng,setup_cloud_autoconversion_sb,src/atm_phy_schemes/mo_2mom_mcrph_setup.f90,660,0,0,0,0,
-nwp_2mom_seifert_beheng,setup_ice_selfcollection,src/atm_phy_schemes/mo_2mom_mcrph_setup.f90,685,0,0,0,0,
-nwp_2mom_seifert_beheng,setup_snow_selfcollection,src/atm_phy_schemes/mo_2mom_mcrph_setup.f90,742,0,0,0,0,
-nwp_2mom_seifert_beheng,setup_graupel_selfcollection,src/atm_phy_schemes/mo_2mom_mcrph_setup.f90,775,0,0,0,0,
-nwp_2mom_seifert_beheng,setup_particle_collection_type1,src/atm_phy_schemes/mo_2mom_mcrph_setup.f90,805,0,0,0,0,
-nwp_2mom_seifert_beheng,setup_particle_collection_type2,src/atm_phy_schemes/mo_2mom_mcrph_setup.f90,826,0,0,0,0,
-nwp_2mom_seifert_beheng,setup_particle_coll_pm_type1,src/atm_phy_schemes/mo_2mom_mcrph_setup.f90,849,0,0,0,0,
-nwp_2mom_seifert_beheng,setup_particle_coll_pm_type1_bfull,src/atm_phy_schemes/mo_2mom_mcrph_setup.f90,881,0,0,0,0,
-nwp_2mom_seifert_beheng,set_ccn_cloud_type,src/atm_phy_schemes/mo_2mom_mcrph_setup.f90,916,0,0,0,0,
-nwp_2mom_seifert_beheng,setup_diag_coeffs,src/atm_phy_schemes/mo_2mom_mcrph_setup.f90,1004,0,0,0,0,
-nwp_2mom_seifert_beheng,gamma_help_cf,src/atm_phy_schemes/mo_2mom_mcrph_util.f90,137,0,0,0,0,
-nwp_2mom_seifert_beheng,gamma_help_ser,src/atm_phy_schemes/mo_2mom_mcrph_util.f90,177,0,0,0,0,
-nwp_2mom_seifert_beheng,gamma_p,src/atm_phy_schemes/mo_2mom_mcrph_util.f90,223,0,0,0,0,
-nwp_2mom_seifert_beheng,gamma_q,src/atm_phy_schemes/mo_2mom_mcrph_util.f90,247,0,0,0,0,
-nwp_2mom_seifert_beheng,incgfct_upper,src/atm_phy_schemes/mo_2mom_mcrph_util.f90,279,0,0,0,0,
-nwp_2mom_seifert_beheng,incgfct_lower,src/atm_phy_schemes/mo_2mom_mcrph_util.f90,294,0,0,0,0,
-nwp_2mom_seifert_beheng,incgfct,src/atm_phy_schemes/mo_2mom_mcrph_util.f90,309,0,0,0,0,
-nwp_2mom_seifert_beheng,incgfct_lower_lookupcreate,src/atm_phy_schemes/mo_2mom_mcrph_util.f90,333,0,0,0,0,
-nwp_2mom_seifert_beheng,incgfct_lower_lookup,src/atm_phy_schemes/mo_2mom_mcrph_util.f90,448,0,0,0,0,
-nwp_2mom_seifert_beheng,incgfct_lower_lookup_parabolic,src/atm_phy_schemes/mo_2mom_mcrph_util.f90,478,0,0,0,0,
-nwp_2mom_seifert_beheng,incgfct_upper_lookup,src/atm_phy_schemes/mo_2mom_mcrph_util.f90,604,0,0,0,0,
-nwp_2mom_seifert_beheng,incgfct_upper_lookup_parabolic,src/atm_phy_schemes/mo_2mom_mcrph_util.f90,644,0,0,0,0,
-nwp_2mom_seifert_beheng,init_dmin_wetgrowth,src/atm_phy_schemes/mo_2mom_mcrph_util.f90,772,0,0,0,0,
-nwp_2mom_seifert_beheng,dmin_wetgrowth_graupel,src/atm_phy_schemes/mo_2mom_mcrph_util.f90,878,0,0,0,0,
-nwp_2mom_seifert_beheng,init_dmin_wg_gr_ltab_equi,src/atm_phy_schemes/mo_2mom_mcrph_util.f90,1028,0,0,0,0,
-nwp_2mom_seifert_beheng,read_dmin_wetgrowth_table,src/atm_phy_schemes/mo_2mom_mcrph_util.f90,1221,0,0,0,0,
-nwp_2mom_seifert_beheng,check_nc,src/atm_phy_schemes/mo_2mom_mcrph_util.f90,1426,0,0,0,0,
-nwp_2mom_seifert_beheng,dmin_wg_gr_ltab_equi,src/atm_phy_schemes/mo_2mom_mcrph_util.f90,1445,0,0,0,0,
-nwp_2mom_seifert_beheng,get_otab,src/atm_phy_schemes/mo_2mom_mcrph_util.f90,1531,0,0,0,0,
-nwp_2mom_seifert_beheng,equi_table,src/atm_phy_schemes/mo_2mom_mcrph_util.f90,1647,0,0,0,0,
-nwp_2mom_seifert_beheng,dmin_wetgrowth_fun,src/atm_phy_schemes/mo_2mom_mcrph_util.f90,1783,0,0,0,0,
-nwp_2mom_seifert_beheng,dmin_wetgrowth_fun_check,src/atm_phy_schemes/mo_2mom_mcrph_util.f90,1835,0,0,0,0,
-nwp_2mom_seifert_beheng,dmin_wetgrowth_fit_check,src/atm_phy_schemes/mo_2mom_mcrph_util.f90,1870,0,0,0,0,
-nwp_2mom_seifert_beheng,e_stick,src/atm_phy_schemes/mo_2mom_mcrph_util.f90,1890,0,0,0,0,
-nwp_2mom_seifert_beheng,init_estick_ltab_equi,src/atm_phy_schemes/mo_2mom_mcrph_util.f90,2021,0,0,0,0,
-nwp_2mom_seifert_beheng,estick_ltab_equi,src/atm_phy_schemes/mo_2mom_mcrph_util.f90,2071,0,0,0,0,
-nwp_2mom_seifert_beheng,rat2do3,src/atm_phy_schemes/mo_2mom_mcrph_util.f90,2095,0,0,0,0,
-nwp_2mom_seifert_beheng,dyn_visc_sutherland,src/atm_phy_schemes/mo_2mom_mcrph_util.f90,2114,0,0,0,0,
-nwp_2mom_seifert_beheng,dv_rasmussen,src/atm_phy_schemes/mo_2mom_mcrph_util.f90,2138,0,0,0,0,
-nwp_2mom_seifert_beheng,ka_rasmussen,src/atm_phy_schemes/mo_2mom_mcrph_util.f90,2152,0,0,0,0,
-nwp_2mom_seifert_beheng,lh_evap_rh87,src/atm_phy_schemes/mo_2mom_mcrph_util.f90,2167,0,0,0,0,
-nwp_2mom_seifert_beheng,lh_melt_rh87,src/atm_phy_schemes/mo_2mom_mcrph_util.f90,2185,0,0,0,0,
-nwp_2mom_seifert_beheng,set_qnc,src/atm_phy_schemes/mo_2mom_mcrph_util.f90,2202,0,0,0,0,
-nwp_2mom_seifert_beheng,set_qni,src/atm_phy_schemes/mo_2mom_mcrph_util.f90,2214,0,0,0,0,
-nwp_2mom_seifert_beheng,set_qnr,src/atm_phy_schemes/mo_2mom_mcrph_util.f90,2226,0,0,0,0,
-nwp_2mom_seifert_beheng,set_qns,src/atm_phy_schemes/mo_2mom_mcrph_util.f90,2242,0,0,0,0,
-nwp_2mom_seifert_beheng,set_qng,src/atm_phy_schemes/mo_2mom_mcrph_util.f90,2260,0,0,0,0,
-nwp_2mom_seifert_beheng,set_qnh_dmean,src/atm_phy_schemes/mo_2mom_mcrph_util.f90,2278,0,0,0,0,
-nwp_2mom_seifert_beheng,set_qnh_exppsd_n0const,src/atm_phy_schemes/mo_2mom_mcrph_util.f90,2293,0,0,0,0,
-nwp_2mom_seifert_beheng,prepare_twomoment,src/atm_phy_schemes/mo_2mom_prepare.f90,19,0,0,0,0,
-nwp_2mom_seifert_beheng,post_twomoment,src/atm_phy_schemes/mo_2mom_prepare.f90,196,0,0,0,0,
-nwp_turbdiff_turbtran,turbdiff,src/atm_phy_schemes/turb_diffusion.f90,273,1,1,0,1,"stage 3a: bitwise at the RULE 5 hard limit vs compiled oracle on 6 banked turbdiff calls (glibc exp/log/pow); banked path only (votes T1, T5b; edr/tur_len_scale associated or not), other selectors raise; smoothing = stage 3b"
+nwp_graupel_1mom,cloudice_run,src/physics_granules/microphys_1mom/microphysics_1mom_schemes.f90,292,1,0,1,1,Synthetic fixtures match bitwise. The real driver input has XLA subnormal differences (R16).
+nwp_graupel_1mom,kessler_run,src/physics_granules/microphys_1mom/microphysics_1mom_schemes.f90,395,1,1,1,1,KesslerConfig.variant=icon. Hard iautocon=1 matches compiled ICON with CPU FTZ/DAZ aligned. The smooth host path uses GSAM and bounded water transfers.
+nwp_graupel_1mom,cloudice2mom_run,src/physics_granules/microphys_1mom/microphysics_1mom_schemes.f90,477,1,1,1,1,
+nwp_graupel_1mom,satad_v_3d,src/atm_phy_schemes/mo_satad.f90,39,0,0,0,0,"not ported: repo saturation adjustment, user decision 2026-12-14"
+nwp_graupel_1mom,satad_v_3d_gpu,src/atm_phy_schemes/mo_satad.f90,248,0,0,0,0,"not ported: repo saturation adjustment, user decision 2026-12-14"
+nwp_2mom_seifert_beheng,dmin_wetgrowth_lookupcreate,src/atm_phy_schemes/mo_2mom_mcrph_dmin_wetgrowth.f90,89,1,1,0,1,"rem-b _icon_2mom_dmin_wetgrowth.py; bitwise vs compiled ICON x64 (rem_b/RULES_dmin.md); setup, not traced"
+nwp_2mom_seifert_beheng,write_dmin_wetgrowth_table,src/atm_phy_schemes/mo_2mom_mcrph_dmin_wetgrowth.f90,468,0,0,0,0,not applicable (voted V5): NetCDF writer
+nwp_2mom_seifert_beheng,check_nc,src/atm_phy_schemes/mo_2mom_mcrph_dmin_wetgrowth.f90,633,0,0,0,0,not applicable (voted V5): NetCDF status helper
+nwp_2mom_seifert_beheng,get_filebase_dmin_lut_file,src/atm_phy_schemes/mo_2mom_mcrph_dmin_wetgrowth.f90,655,1,1,0,1,"rem-b _icon_2mom_dmin_wetgrowth.py; bitwise vs compiled ICON x64 (rem_b/RULES_dmin.md); setup, not traced"
+nwp_2mom_seifert_beheng,dwg_fpi,src/atm_phy_schemes/mo_2mom_mcrph_dmin_wetgrowth.f90,706,1,1,0,1,"rem-b _icon_2mom_dmin_wetgrowth.py; bitwise vs compiled ICON x64 (rem_b/RULES_dmin.md); setup, not traced"
+nwp_2mom_seifert_beheng,vent_v,src/atm_phy_schemes/mo_2mom_mcrph_dmin_wetgrowth.f90,753,1,1,0,1,"rem-b _icon_2mom_dmin_wetgrowth.py; bitwise vs compiled ICON x64 (rem_b/RULES_dmin.md); setup, not traced"
+nwp_2mom_seifert_beheng,e_colli,src/atm_phy_schemes/mo_2mom_mcrph_dmin_wetgrowth.f90,793,1,1,0,1,"rem-b _icon_2mom_dmin_wetgrowth.py; bitwise vs compiled ICON x64 (rem_b/RULES_dmin.md); setup, not traced"
+nwp_2mom_seifert_beheng,e_collw,src/atm_phy_schemes/mo_2mom_mcrph_dmin_wetgrowth.f90,807,1,1,0,1,"rem-b _icon_2mom_dmin_wetgrowth.py; bitwise vs compiled ICON x64 (rem_b/RULES_dmin.md); setup, not traced"
+nwp_2mom_seifert_beheng,vfall_graupel,src/atm_phy_schemes/mo_2mom_mcrph_dmin_wetgrowth.f90,821,1,1,0,1,"rem-b _icon_2mom_dmin_wetgrowth.py; bitwise vs compiled ICON x64 (rem_b/RULES_dmin.md); setup, not traced"
+nwp_2mom_seifert_beheng,cice,src/atm_phy_schemes/mo_2mom_mcrph_dmin_wetgrowth.f90,865,1,1,0,1,"rem-b _icon_2mom_dmin_wetgrowth.py; bitwise vs compiled ICON x64 (rem_b/RULES_dmin.md); setup, not traced"
+nwp_2mom_seifert_beheng,cwater,src/atm_phy_schemes/mo_2mom_mcrph_dmin_wetgrowth.f90,905,1,1,0,1,"rem-b _icon_2mom_dmin_wetgrowth.py; bitwise vs compiled ICON x64 (rem_b/RULES_dmin.md); setup, not traced"
+nwp_2mom_seifert_beheng,diff_vap_air,src/atm_phy_schemes/mo_2mom_mcrph_dmin_wetgrowth.f90,943,1,1,0,1,"rem-b _icon_2mom_dmin_wetgrowth.py; bitwise vs compiled ICON x64 (rem_b/RULES_dmin.md); setup, not traced"
+nwp_2mom_seifert_beheng,dyn_visc_air,src/atm_phy_schemes/mo_2mom_mcrph_dmin_wetgrowth.f90,962,1,1,0,1,"rem-b _icon_2mom_dmin_wetgrowth.py; bitwise vs compiled ICON x64 (rem_b/RULES_dmin.md); setup, not traced"
+nwp_2mom_seifert_beheng,esat_i,src/atm_phy_schemes/mo_2mom_mcrph_dmin_wetgrowth.f90,983,1,1,0,1,"rem-b _icon_2mom_dmin_wetgrowth.py; bitwise vs compiled ICON x64 (rem_b/RULES_dmin.md); setup, not traced"
+nwp_2mom_seifert_beheng,esat_w,src/atm_phy_schemes/mo_2mom_mcrph_dmin_wetgrowth.f90,1010,1,1,0,1,"rem-b _icon_2mom_dmin_wetgrowth.py; bitwise vs compiled ICON x64 (rem_b/RULES_dmin.md); setup, not traced"
+nwp_2mom_seifert_beheng,esat_w_bolton,src/atm_phy_schemes/mo_2mom_mcrph_dmin_wetgrowth.f90,1037,1,1,0,1,"rem-b _icon_2mom_dmin_wetgrowth.py; bitwise vs compiled ICON x64 (rem_b/RULES_dmin.md); setup, not traced"
+nwp_2mom_seifert_beheng,lh_m,src/atm_phy_schemes/mo_2mom_mcrph_dmin_wetgrowth.f90,1066,1,1,0,1,"rem-b _icon_2mom_dmin_wetgrowth.py; bitwise vs compiled ICON x64 (rem_b/RULES_dmin.md); setup, not traced"
+nwp_2mom_seifert_beheng,lh_s,src/atm_phy_schemes/mo_2mom_mcrph_dmin_wetgrowth.f90,1103,1,1,0,1,"rem-b _icon_2mom_dmin_wetgrowth.py; bitwise vs compiled ICON x64 (rem_b/RULES_dmin.md); setup, not traced"
+nwp_2mom_seifert_beheng,lh_e,src/atm_phy_schemes/mo_2mom_mcrph_dmin_wetgrowth.f90,1142,1,1,0,1,"rem-b _icon_2mom_dmin_wetgrowth.py; bitwise vs compiled ICON x64 (rem_b/RULES_dmin.md); setup, not traced"
+nwp_2mom_seifert_beheng,conduct_air,src/atm_phy_schemes/mo_2mom_mcrph_dmin_wetgrowth.f90,1191,1,1,0,1,"rem-b _icon_2mom_dmin_wetgrowth.py; bitwise vs compiled ICON x64 (rem_b/RULES_dmin.md); setup, not traced"
+nwp_2mom_seifert_beheng,conduct_water,src/atm_phy_schemes/mo_2mom_mcrph_dmin_wetgrowth.f90,1214,1,1,0,1,"rem-b _icon_2mom_dmin_wetgrowth.py; bitwise vs compiled ICON x64 (rem_b/RULES_dmin.md); setup, not traced"
+nwp_2mom_seifert_beheng,locate,src/atm_phy_schemes/mo_2mom_mcrph_dmin_wetgrowth.f90,1245,1,1,0,1,"rem-b _icon_2mom_dmin_wetgrowth.py; bitwise vs compiled ICON x64 (rem_b/RULES_dmin.md); setup, not traced"
+nwp_2mom_seifert_beheng,linint,src/atm_phy_schemes/mo_2mom_mcrph_dmin_wetgrowth.f90,1296,1,1,0,1,"rem-b _icon_2mom_dmin_wetgrowth.py; bitwise vs compiled ICON x64 (rem_b/RULES_dmin.md); setup, not traced"
+nwp_2mom_seifert_beheng,two_moment_mcrph,src/atm_phy_schemes/mo_2mom_mcrph_driver.f90,119,1,1,1,1,"NWP inwp_gscp=4 default call ported as icon_2mom in _icon_2mom.py (S5); whole-call oracle fixtures mcrph_ice[_lhn]_dt30/60 banked by job 11797843, port job 11797849 lane B bitwise (x64 glibc hooks SSE4_2); not ported (static switches off in that call): i2mom_solver 0/2, prognostic nccn/ninpot, qgl/qhl (lprogmelt), dtemp, ithermo_water/=0, l_cv=F; RULE 5 smooth default (S6, V96 tests); S7 wired as seifert_beheng variant icon_2mom (opt-in, default gsam_m2005 unchanged) on every microphysics lane except ICON-NH and AIMIP spectral (refused); see sb2m/port/RULES.md S7"
+nwp_2mom_seifert_beheng,clouds_twomoment_implicit,src/atm_phy_schemes/mo_2mom_mcrph_driver.f90,590,1,1,1,1,"ported (lmicro_impl=T, lprogmelt=F arm) in _icon_2mom.py icon_2mom (S5); whole-call oracle fixtures mcrph_ice[_lhn]_dt30/60 banked by job 11797843, port job 11797849 lane B bitwise (x64 glibc hooks SSE4_2); lprogmelt (LWF) arm not ported; RULE 5 smooth default (S6, V96 tests)"
+nwp_2mom_seifert_beheng,sedimentation_explicit,src/atm_phy_schemes/mo_2mom_mcrph_driver.f90,954,1,1,1,1,"i2mom_solver 0 incl. lprogmelt arms; rem-a stages 2/3a; RULE 5 smooth default, 3 tests per switch; bitwise vs compiled ICON 2026.10 oracle (rem-a lane B, x64 glibc hooks SSE4_2; sb2m/port/RULES.md 'Stream rem-a')"
+nwp_2mom_seifert_beheng,check_clouds,src/atm_phy_schemes/mo_2mom_mcrph_driver.f90,1157,0,0,0,0,N/A debug-only (RV4): IF(debug) messages; votes RV1-RV31 Claude/GLM/codex
+nwp_2mom_seifert_beheng,implicit_core,src/atm_phy_schemes/mo_2mom_mcrph_driver.f90,1218,1,1,1,1,"_icon_2mom.py stage 1 bitwise vs compiled ICON oracle (jobs 11790696/11790710, x64 glibc hooks SSE4_2); RULE 5 smooth default (S6, V96 tests)"
+nwp_2mom_seifert_beheng,implicit_time,src/atm_phy_schemes/mo_2mom_mcrph_driver.f90,1258,1,1,1,1,"_icon_2mom.py stage 1 bitwise vs compiled ICON oracle (jobs 11790696/11790710, x64 glibc hooks SSE4_2); RULE 5 smooth default (S6, V96 tests)"
+nwp_2mom_seifert_beheng,two_moment_mcrph_init,src/atm_phy_schemes/mo_2mom_mcrph_driver.f90,1284,0,0,0,1,"partial: warm ice-free path ported in _icon_2mom.py (stage 1) and bitwise vs compiled ICON oracle (jobs 11790696/11790710, x64 glibc hooks SSE4_2); ice/snow/graupel/hail arms not ported; rem-a RV6: gscp=4 arms covered by S2 host-side tables (bitwise s2_*.npz); non-default init arms (shedding tables, gscp=7 particle sets beyond LWF hail) UNCOVERED"
+nwp_2mom_seifert_beheng,two_mom_reff_coefficients,src/atm_phy_schemes/mo_2mom_mcrph_driver.f90,1400,0,0,0,0,"N/A (RV7): consumer is radiation effective radius (mo_reff_main), radiation out of scope; votes RV1-RV31 Claude/GLM/codex"
+nwp_2mom_seifert_beheng,clouds_twomoment,src/atm_phy_schemes/mo_2mom_mcrph_main.f90,477,1,1,1,1,"ported (iicephase=1, nuc_c_typ 7 Segal-Khain, auto_typ 3, inwp_gscp/=7 melting) in _icon_2mom.py (S5); whole-call oracle fixtures mcrph_ice[_lhn]_dt30/60 banked by job 11797843, port job 11797849 lane B bitwise (x64 glibc hooks SSE4_2); not ported: nuc_c_typ 0/<6, auto_typ 1/2/4, LWF melting (gscp 7); RULE 5 smooth default (S6, V96 tests)"
+nwp_2mom_seifert_beheng,init_2mom_scheme,src/atm_phy_schemes/mo_2mom_mcrph_main.f90,764,0,0,0,1,"partial: warm ice-free path ported in _icon_2mom.py (stage 1) and bitwise vs compiled ICON oracle (jobs 11790696/11790710, x64 glibc hooks SSE4_2); ice/snow/graupel/hail arms not ported; rem-a RV6: gscp=4 arms covered by S2 host-side tables (bitwise s2_*.npz); non-default init arms (shedding tables, gscp=7 particle sets beyond LWF hail) UNCOVERED"
+nwp_2mom_seifert_beheng,init_2mom_types_base,src/atm_phy_schemes/mo_2mom_mcrph_main.f90,808,0,0,0,0,"rem-a RV6: gscp=4 arms covered by S2 host-side tables (bitwise s2_*.npz); non-default init arms (shedding tables, gscp=7 particle sets beyond LWF hail) UNCOVERED"
+nwp_2mom_seifert_beheng,init_2mom_scheme_once,src/atm_phy_schemes/mo_2mom_mcrph_main.f90,833,0,0,0,1,"partial: gscp=4 default arm; shedding coeffs/tables, setup_diag_coeffs and wet-growth Dmin table not ported (RULES.md UNCOVERED); S2 host-side in _icon_2mom_tables.py (float64 at import), bitwise vs compiled ICON oracle (job 11795193 banked, port job 11795201; port/RULES.md S10-S16); rem-a RV6: gscp=4 arms covered by S2 host-side tables (bitwise s2_*.npz); non-default init arms (shedding tables, gscp=7 particle sets beyond LWF hail) UNCOVERED"
+nwp_2mom_seifert_beheng,get_diag_coeffs_2mom,src/atm_phy_schemes/mo_2mom_mcrph_main.f90,1491,0,0,0,0,"N/A (RV5): getter read only by mo_opt_nwp_diagnostics, out of scope (V31); votes RV1-RV31 Claude/GLM/codex"
+nwp_2mom_seifert_beheng,check,src/atm_phy_schemes/mo_2mom_mcrph_main.f90,1496,0,0,0,0,"N/A debug-only (RV4): ischeck message/finish, no state change; votes RV1-RV31 Claude/GLM/codex"
+nwp_2mom_seifert_beheng,sedi_vel_rain,src/atm_phy_schemes/mo_2mom_mcrph_processes.f90,217,1,1,1,1,"all arms incl. luse_mu_Dm_rain (rem-b rain_mue_dm_relation) bitwise; rem-a stage 3a; RULE 5 smooth default, 3 tests per switch; bitwise vs compiled ICON 2026.10 oracle (rem-a lane B, x64 glibc hooks SSE4_2; sb2m/port/RULES.md 'Stream rem-a')"
+nwp_2mom_seifert_beheng,sedi_vel_sphere,src/atm_phy_schemes/mo_2mom_mcrph_processes.f90,269,1,1,1,1,"ported in _icon_2mom.py (S5, ice/snow/graupel/hail); whole-call oracle fixtures mcrph_ice[_lhn]_dt30/60 banked by job 11797843, port job 11797849 lane B bitwise (x64 glibc hooks SSE4_2); RULE 5 smooth default (S6, V96 tests)"
+nwp_2mom_seifert_beheng,sedi_vel_lwf,src/atm_phy_schemes/mo_2mom_mcrph_processes.f90,303,1,1,1,1,"lprogmelt option, water-conserving default (user RL2), raw ICON arm bitwise, unset vl pinned 0 (RL3); rem-a stage 3a; RULE 5 smooth default, 3 tests per switch; bitwise vs compiled ICON 2026.10 oracle (rem-a lane B, x64 glibc hooks SSE4_2; sb2m/port/RULES.md 'Stream rem-a')"
+nwp_2mom_seifert_beheng,init_2mom_sedi_vel,src/atm_phy_schemes/mo_2mom_mcrph_processes.f90,360,1,1,0,1,"S2 host-side in _icon_2mom_tables.py (float64 at import), bitwise vs compiled ICON oracle (job 11795193 banked, port job 11795201; port/RULES.md S10-S16)"
+nwp_2mom_seifert_beheng,d_average_factor,src/atm_phy_schemes/mo_2mom_mcrph_processes.f90,373,0,0,0,0,N/A dead code (RV2): never called in ICON 2026.10 (setup.f90 copy is rem-b's); votes RV1-RV31 Claude/GLM/codex
+nwp_2mom_seifert_beheng,diffusivity,src/atm_phy_schemes/mo_2mom_mcrph_processes.f90,391,1,1,1,1,"_icon_2mom.py stage 1 bitwise vs compiled ICON oracle (jobs 11790696/11790710, x64 glibc hooks SSE4_2); RULE 5 smooth default (S6, V96 tests)"
+nwp_2mom_seifert_beheng,init_onishi,src/atm_phy_schemes/mo_2mom_mcrph_processes.f90,404,1,1,1,1,"lturb_enhc option (explicit tke input; lane TKE wiring open); rem-a stage 1; RULE 5 smooth default, 3 tests per switch; bitwise vs compiled ICON 2026.10 oracle (rem-a lane B, x64 glibc hooks SSE4_2; sb2m/port/RULES.md 'Stream rem-a')"
+nwp_2mom_seifert_beheng,eddy_dissipation_rate,src/atm_phy_schemes/mo_2mom_mcrph_processes.f90,428,1,1,1,1,"lturb_enhc option; rem-a stage 1; RULE 5 smooth default, 3 tests per switch; bitwise vs compiled ICON 2026.10 oracle (rem-a lane B, x64 glibc hooks SSE4_2; sb2m/port/RULES.md 'Stream rem-a')"
+nwp_2mom_seifert_beheng,kturb_onishi_au,src/atm_phy_schemes/mo_2mom_mcrph_processes.f90,438,1,1,1,1,"lturb_enhc option; rem-a stage 1; RULE 5 smooth default, 3 tests per switch; bitwise vs compiled ICON 2026.10 oracle (rem-a lane B, x64 glibc hooks SSE4_2; sb2m/port/RULES.md 'Stream rem-a')"
+nwp_2mom_seifert_beheng,kturb_onishi_ac,src/atm_phy_schemes/mo_2mom_mcrph_processes.f90,457,1,1,1,1,"lturb_enhc option; rem-a stage 1; RULE 5 smooth default, 3 tests per switch; bitwise vs compiled ICON 2026.10 oracle (rem-a lane B, x64 glibc hooks SSE4_2; sb2m/port/RULES.md 'Stream rem-a')"
+nwp_2mom_seifert_beheng,autoconversionsb,src/atm_phy_schemes/mo_2mom_mcrph_processes.f90,471,1,1,1,1,"all arms incl. lturb_enhc (Onishi) bitwise; stage 1 + rem-a stage 1; RULE 5 smooth default, 3 tests per switch; bitwise vs compiled ICON 2026.10 oracle (rem-a lane B, x64 glibc hooks SSE4_2; sb2m/port/RULES.md 'Stream rem-a')"
+nwp_2mom_seifert_beheng,accretionsb,src/atm_phy_schemes/mo_2mom_mcrph_processes.f90,546,1,1,1,1,"all arms incl. lturb_enhc bitwise; rem-a stage 1; RULE 5 smooth default, 3 tests per switch; bitwise vs compiled ICON 2026.10 oracle (rem-a lane B, x64 glibc hooks SSE4_2; sb2m/port/RULES.md 'Stream rem-a')"
+nwp_2mom_seifert_beheng,autoconversionas,src/atm_phy_schemes/mo_2mom_mcrph_processes.f90,612,1,1,1,1,"iwarmrain 4 static option; rem-a stage 1; RULE 5 smooth default, 3 tests per switch; bitwise vs compiled ICON 2026.10 oracle (rem-a lane B, x64 glibc hooks SSE4_2; sb2m/port/RULES.md 'Stream rem-a')"
+nwp_2mom_seifert_beheng,accretionas,src/atm_phy_schemes/mo_2mom_mcrph_processes.f90,687,1,1,1,1,"iwarmrain 4 static option; rem-a stage 1; RULE 5 smooth default, 3 tests per switch; bitwise vs compiled ICON 2026.10 oracle (rem-a lane B, x64 glibc hooks SSE4_2; sb2m/port/RULES.md 'Stream rem-a')"
+nwp_2mom_seifert_beheng,rain_selfcollectionsb,src/atm_phy_schemes/mo_2mom_mcrph_processes.f90,749,1,1,1,1,"all arms incl. lturb_enhc bitwise; rem-a stage 1; RULE 5 smooth default, 3 tests per switch; bitwise vs compiled ICON 2026.10 oracle (rem-a lane B, x64 glibc hooks SSE4_2; sb2m/port/RULES.md 'Stream rem-a')"
+nwp_2mom_seifert_beheng,autoconversionkb,src/atm_phy_schemes/mo_2mom_mcrph_processes.f90,812,1,1,1,1,"iwarmrain 1 static option; rem-a stage 1; RULE 5 smooth default, 3 tests per switch; bitwise vs compiled ICON 2026.10 oracle (rem-a lane B, x64 glibc hooks SSE4_2; sb2m/port/RULES.md 'Stream rem-a')"
+nwp_2mom_seifert_beheng,accretionkb,src/atm_phy_schemes/mo_2mom_mcrph_processes.f90,861,1,1,1,1,"iwarmrain 1 static option; rem-a stage 1; RULE 5 smooth default, 3 tests per switch; bitwise vs compiled ICON 2026.10 oracle (rem-a lane B, x64 glibc hooks SSE4_2; sb2m/port/RULES.md 'Stream rem-a')"
+nwp_2mom_seifert_beheng,autoconversionkk,src/atm_phy_schemes/mo_2mom_mcrph_processes.f90,901,1,1,1,1,"iwarmrain 2 static option; rem-a stage 1; RULE 5 smooth default, 3 tests per switch; bitwise vs compiled ICON 2026.10 oracle (rem-a lane B, x64 glibc hooks SSE4_2; sb2m/port/RULES.md 'Stream rem-a')"
+nwp_2mom_seifert_beheng,accretionkk,src/atm_phy_schemes/mo_2mom_mcrph_processes.f90,945,1,1,1,1,"iwarmrain 2 static option; rem-a stage 1; RULE 5 smooth default, 3 tests per switch; bitwise vs compiled ICON 2026.10 oracle (rem-a lane B, x64 glibc hooks SSE4_2; sb2m/port/RULES.md 'Stream rem-a')"
+nwp_2mom_seifert_beheng,rain_evaporation,src/atm_phy_schemes/mo_2mom_mcrph_processes.f90,982,1,1,1,1,"default arm ported in _icon_2mom.py (stage 1), bitwise vs compiled ICON (jobs 11790696/11790710; re-confirmed 11793068, 11793915, 11795056, 11795165); not ported: luse_mu_Dm_rain=T, rain_gfak<=0, reduce_evaporation; RULE 5 smooth default (S6, V96 tests)"
+nwp_2mom_seifert_beheng,evaporation,src/atm_phy_schemes/mo_2mom_mcrph_processes.f90,1135,1,1,1,1,"_icon_2mom.py S3, bitwise vs compiled ICON oracle per call (oracle 11797180, port 11797800, x64 glibc hooks SSE4_2); RULE 5 smooth default (S6, V96 tests)"
+nwp_2mom_seifert_beheng,cloud_freeze,src/atm_phy_schemes/mo_2mom_mcrph_processes.f90,1209,1,1,1,1,"_icon_2mom.py S3, bitwise vs compiled ICON oracle per call (oracle 11797180, port 11797800, x64 glibc hooks SSE4_2); RULE 5 smooth default (S6, V96 tests)"
+nwp_2mom_seifert_beheng,ice_nucleation_homhet,src/atm_phy_schemes/mo_2mom_mcrph_processes.f90,1289,1,1,1,1,"_icon_2mom.py S3, bitwise vs compiled ICON oracle per call (oracle 11797180, port 11797800, x64 glibc hooks SSE4_2); RULE 5 smooth default (S6, V96 tests)"
+nwp_2mom_seifert_beheng,ice_nucleation_het_philips,src/atm_phy_schemes/mo_2mom_mcrph_processes.f90,1558,1,1,1,1,"_icon_2mom.py S3, bitwise vs compiled ICON oracle per call (oracle 11797180, port 11797800, x64 glibc hooks SSE4_2); RULE 5 smooth default (S6, V96 tests)"
+nwp_2mom_seifert_beheng,ice_nucleation_het_hdcp2,src/atm_phy_schemes/mo_2mom_mcrph_processes.f90,1698,1,1,1,1,"nuc_typ 1-5 static option; rem-a stage 1; RULE 5 smooth default, 3 tests per switch; bitwise vs compiled ICON 2026.10 oracle (rem-a lane B, x64 glibc hooks SSE4_2; sb2m/port/RULES.md 'Stream rem-a')"
+nwp_2mom_seifert_beheng,vapor_dep_relaxation,src/atm_phy_schemes/mo_2mom_mcrph_processes.f90,1791,1,1,1,1,"_icon_2mom.py S3, bitwise vs compiled ICON oracle per call (oracle 11797180, port 11797800, x64 glibc hooks SSE4_2); RULE 5 smooth default (S6, V96 tests)"
+nwp_2mom_seifert_beheng,vapor_deposition_generic,src/atm_phy_schemes/mo_2mom_mcrph_processes.f90,1953,1,1,1,1,"_icon_2mom.py S3, bitwise vs compiled ICON oracle per call (oracle 11797180, port 11797800, x64 glibc hooks SSE4_2); RULE 5 smooth default (S6, V96 tests)"
+nwp_2mom_seifert_beheng,rain_freeze_gamlook,src/atm_phy_schemes/mo_2mom_mcrph_processes.f90,1995,1,1,1,1,"_icon_2mom.py S4, bitwise vs compiled ICON oracle per call (oracle 11797835, port 11797840, x64 glibc hooks SSE4_2); RULE 5 smooth default (S6, V96 tests)"
+nwp_2mom_seifert_beheng,ice_selfcollection,src/atm_phy_schemes/mo_2mom_mcrph_processes.f90,2193,1,1,1,1,"_icon_2mom.py S4, bitwise vs compiled ICON oracle per call (oracle 11797835, port 11797840, x64 glibc hooks SSE4_2); RULE 5 smooth default (S6, V96 tests)"
+nwp_2mom_seifert_beheng,snow_selfcollection,src/atm_phy_schemes/mo_2mom_mcrph_processes.f90,2272,1,1,1,1,"_icon_2mom.py S4, bitwise vs compiled ICON oracle per call (oracle 11797835, port 11797840, x64 glibc hooks SSE4_2); RULE 5 smooth default (S6, V96 tests)"
+nwp_2mom_seifert_beheng,snow_melting,src/atm_phy_schemes/mo_2mom_mcrph_processes.f90,2337,1,1,1,1,"_icon_2mom.py S3, bitwise vs compiled ICON oracle per call (oracle 11797180, port 11797800, x64 glibc hooks SSE4_2); RULE 5 smooth default (S6, V96 tests)"
+nwp_2mom_seifert_beheng,particle_particle_collection,src/atm_phy_schemes/mo_2mom_mcrph_processes.f90,2418,1,1,1,1,"_icon_2mom.py S4, bitwise vs compiled ICON oracle per call (oracle 11797835, port 11797840, x64 glibc hooks SSE4_2); RULE 5 smooth default (S6, V96 tests)"
+nwp_2mom_seifert_beheng,graupel_selfcollection,src/atm_phy_schemes/mo_2mom_mcrph_processes.f90,2516,1,1,1,1,"_icon_2mom.py S4, bitwise vs compiled ICON oracle per call (oracle 11797835, port 11797840, x64 glibc hooks SSE4_2); RULE 5 smooth default (S6, V96 tests)"
+nwp_2mom_seifert_beheng,ice_melting,src/atm_phy_schemes/mo_2mom_mcrph_processes.f90,2570,1,1,1,1,"_icon_2mom.py S3, bitwise vs compiled ICON oracle per call (oracle 11797180, port 11797800, x64 glibc hooks SSE4_2); RULE 5 smooth default (S6, V96 tests)"
+nwp_2mom_seifert_beheng,particle_cloud_riming,src/atm_phy_schemes/mo_2mom_mcrph_processes.f90,2626,1,1,1,1,"_icon_2mom.py S4, bitwise vs compiled ICON oracle per call (oracle 11797835, port 11797840, x64 glibc hooks SSE4_2); shedding arms (itype_shedding_gh 1/2) and llim_gr_prod_rain_riming=T not ported; RULE 5 smooth default (S6, V96 tests)"
+nwp_2mom_seifert_beheng,particle_rain_riming,src/atm_phy_schemes/mo_2mom_mcrph_processes.f90,2871,1,1,1,1,"_icon_2mom.py S4, bitwise vs compiled ICON oracle per call (oracle 11797835, port 11797840, x64 glibc hooks SSE4_2); shedding arms (itype_shedding_gh 1/2) and llim_gr_prod_rain_riming=T not ported; RULE 5 smooth default (S6, V96 tests)"
+nwp_2mom_seifert_beheng,graupel_melting,src/atm_phy_schemes/mo_2mom_mcrph_processes.f90,3096,1,1,1,1,"_icon_2mom.py S3, bitwise vs compiled ICON oracle per call (oracle 11797180, port 11797800, x64 glibc hooks SSE4_2); RULE 5 smooth default (S6, V96 tests)"
+nwp_2mom_seifert_beheng,hail_melting_simple,src/atm_phy_schemes/mo_2mom_mcrph_processes.f90,3189,1,1,1,1,"_icon_2mom.py S3, bitwise vs compiled ICON oracle per call (oracle 11797180, port 11797800, x64 glibc hooks SSE4_2); RULE 5 smooth default (S6, V96 tests)"
+nwp_2mom_seifert_beheng,particle_melting_lwf,src/atm_phy_schemes/mo_2mom_mcrph_processes.f90,3265,1,1,1,1,"lprogmelt option, water-conserving default (user RL2), raw arm bitwise; raw residual KNOWN DIFFERENCE; rem-a stage 3a; RULE 5 smooth default, 3 tests per switch; bitwise vs compiled ICON 2026.10 oracle (rem-a lane B, x64 glibc hooks SSE4_2; sb2m/port/RULES.md 'Stream rem-a')"
+nwp_2mom_seifert_beheng,prepare_melting_lwf,src/atm_phy_schemes/mo_2mom_mcrph_processes.f90,3425,1,1,1,1,"lprogmelt option; rem-a stage 3a; RULE 5 smooth default, 3 tests per switch; bitwise vs compiled ICON 2026.10 oracle (rem-a lane B, x64 glibc hooks SSE4_2; sb2m/port/RULES.md 'Stream rem-a')"
+nwp_2mom_seifert_beheng,graupel_hail_conv_wet_gamlook,src/atm_phy_schemes/mo_2mom_mcrph_processes.f90,3497,1,1,1,1,"_icon_2mom.py S4, bitwise vs compiled ICON oracle per call (oracle 11797835, port 11797840, x64 glibc hooks SSE4_2); RULE 5 smooth default (S6, V96 tests)"
+nwp_2mom_seifert_beheng,ice_riming,src/atm_phy_schemes/mo_2mom_mcrph_processes.f90,3609,1,1,1,1,"_icon_2mom.py S4, bitwise vs compiled ICON oracle per call (oracle 11797835, port 11797840, x64 glibc hooks SSE4_2); shedding arms (itype_shedding_gh 1/2) and llim_gr_prod_rain_riming=T not ported; RULE 5 smooth default (S6, V96 tests)"
+nwp_2mom_seifert_beheng,snow_riming,src/atm_phy_schemes/mo_2mom_mcrph_processes.f90,3877,1,1,1,1,"_icon_2mom.py S4, bitwise vs compiled ICON oracle per call (oracle 11797835, port 11797840, x64 glibc hooks SSE4_2); shedding arms (itype_shedding_gh 1/2) and llim_gr_prod_rain_riming=T not ported; RULE 5 smooth default (S6, V96 tests)"
+nwp_2mom_seifert_beheng,riming_cloud_core,src/atm_phy_schemes/mo_2mom_mcrph_processes.f90,4165,1,1,1,1,"_icon_2mom.py S4, bitwise vs compiled ICON oracle per call (oracle 11797835, port 11797840, x64 glibc hooks SSE4_2); RULE 5 smooth default (S6, V96 tests)"
+nwp_2mom_seifert_beheng,riming_rain_core,src/atm_phy_schemes/mo_2mom_mcrph_processes.f90,4253,1,1,1,1,"_icon_2mom.py S4, bitwise vs compiled ICON oracle per call (oracle 11797835, port 11797840, x64 glibc hooks SSE4_2); RULE 5 smooth default (S6, V96 tests)"
+nwp_2mom_seifert_beheng,ccn_activation_sk,src/atm_phy_schemes/mo_2mom_mcrph_processes.f90,4350,0,0,0,0,"N/A dead code (RV2): imported by main.f90, never CALLed in ICON 2026.10; votes RV1-RV31 Claude/GLM/codex"
+nwp_2mom_seifert_beheng,lookuptable,src/atm_phy_schemes/mo_2mom_mcrph_processes.f90,4501,0,0,0,0,N/A dead code (RV2): CONTAINed in the never-called ccn_activation_sk; votes RV1-RV31 Claude/GLM/codex
+nwp_2mom_seifert_beheng,ip_ndrop_ncn,src/atm_phy_schemes/mo_2mom_mcrph_processes.f90,4651,0,0,0,0,N/A dead code (RV2): CONTAINed in the never-called ccn_activation_sk; votes RV1-RV31 Claude/GLM/codex
+nwp_2mom_seifert_beheng,ip_ndrop_wcb,src/atm_phy_schemes/mo_2mom_mcrph_processes.f90,4688,0,0,0,0,N/A dead code (RV2): CONTAINed in the never-called ccn_activation_sk; votes RV1-RV31 Claude/GLM/codex
+nwp_2mom_seifert_beheng,ccn_activation_hdcp2,src/atm_phy_schemes/mo_2mom_mcrph_processes.f90,4725,1,1,1,1,"nuc_c_typ 1-5 static option; rem-a stage 1; RULE 5 smooth default, 3 tests per switch; bitwise vs compiled ICON 2026.10 oracle (rem-a lane B, x64 glibc hooks SSE4_2; sb2m/port/RULES.md 'Stream rem-a')"
+nwp_2mom_seifert_beheng,ccn_activation_sk_4d,src/atm_phy_schemes/mo_2mom_mcrph_processes.f90,4812,1,1,1,1,"ccn_type 6/7/8/9 ported (rem-a, codex job 11904101): coefficient sets via set_ccn_cloud_type, type-7 path and RULE 5 smoothing; bitwise vs compiled ICON 2026.10 oracle per type (lane B 76/76); N/A: prognostic CCN n_cn arm, needs prognostic aerosol number (vote RV37 3/3); lincloud_nuc=F arm is a compile-time PARAMETER (dead)"
+nwp_2mom_seifert_beheng,sedi_icon_rain,src/atm_phy_schemes/mo_2mom_mcrph_processes.f90,5008,1,1,1,1,"i2mom_solver 0 incl. luse_mu_Dm_rain arm; rem-a stages 2/3a; RULE 5 smooth default, 3 tests per switch; bitwise vs compiled ICON 2026.10 oracle (rem-a lane B, x64 glibc hooks SSE4_2; sb2m/port/RULES.md 'Stream rem-a')"
+nwp_2mom_seifert_beheng,sedi_icon_sphere,src/atm_phy_schemes/mo_2mom_mcrph_processes.f90,5094,1,1,1,1,"i2mom_solver 0; rem-a stage 2; RULE 5 smooth default, 3 tests per switch; bitwise vs compiled ICON 2026.10 oracle (rem-a lane B, x64 glibc hooks SSE4_2; sb2m/port/RULES.md 'Stream rem-a')"
+nwp_2mom_seifert_beheng,sedi_icon_sphere_lwf,src/atm_phy_schemes/mo_2mom_mcrph_processes.f90,5181,1,1,1,1,"lprogmelt option, precip from q flux only (RL2), raw arm bitwise; rem-a stage 3a; RULE 5 smooth default, 3 tests per switch; bitwise vs compiled ICON 2026.10 oracle (rem-a lane B, x64 glibc hooks SSE4_2; sb2m/port/RULES.md 'Stream rem-a')"
+nwp_2mom_seifert_beheng,set_default_n,src/atm_phy_schemes/mo_2mom_mcrph_processes.f90,5294,1,1,1,1,"ported (no n_cn) in _icon_2mom.py (stage 1 cloud/rain, S5 ice/snow/graupel/hail); whole-call oracle fixtures mcrph_ice[_lhn]_dt30/60 banked by job 11797843, port job 11797849 lane B bitwise (x64 glibc hooks SSE4_2); n_cn present arm not ported; RULE 5 smooth default (S6, V96 tests)"
+nwp_2mom_seifert_beheng,sedi_icon_core,src/atm_phy_schemes/mo_2mom_mcrph_processes.f90,5377,0,0,0,0,N/A NEC-only compile branch (RV3): __SX__/__NEC_VH__ twin; #else twin l.5484 ported; votes RV1-RV31 Claude/GLM/codex
+nwp_2mom_seifert_beheng,sedi_icon_core,src/atm_phy_schemes/mo_2mom_mcrph_processes.f90,5484,1,1,1,1,"non-NEC twin; compile-time unused (lboxtracking=.TRUE.) but ported and fixture-tested; rem-a stage 2; bitwise vs compiled ICON 2026.10 oracle (rem-a lane B, x64 glibc hooks SSE4_2; sb2m/port/RULES.md 'Stream rem-a')"
+nwp_2mom_seifert_beheng,sedi_icon_box_core,src/atm_phy_schemes/mo_2mom_mcrph_processes.f90,5576,0,0,0,0,N/A NEC-only compile branch (RV3); #else twin l.5697 ported; votes RV1-RV31 Claude/GLM/codex
+nwp_2mom_seifert_beheng,sedi_icon_box_core,src/atm_phy_schemes/mo_2mom_mcrph_processes.f90,5697,1,1,1,1,"non-NEC twin used by sedi_icon_rain/sphere; rem-a stage 2; bitwise vs compiled ICON 2026.10 oracle (rem-a lane B, x64 glibc hooks SSE4_2; sb2m/port/RULES.md 'Stream rem-a')"
+nwp_2mom_seifert_beheng,sedi_icon_core_lwf,src/atm_phy_schemes/mo_2mom_mcrph_processes.f90,5842,0,0,0,0,N/A NEC-only compile branch (RV3); #else twin l.5971 ported; votes RV1-RV31 Claude/GLM/codex
+nwp_2mom_seifert_beheng,sedi_icon_core_lwf,src/atm_phy_schemes/mo_2mom_mcrph_processes.f90,5971,1,1,1,1,"non-NEC twin, lprogmelt; rem-a stage 3a; bitwise vs compiled ICON 2026.10 oracle (rem-a lane B, x64 glibc hooks SSE4_2; sb2m/port/RULES.md 'Stream rem-a')"
+nwp_2mom_seifert_beheng,sedi_icon_box_core_lwf,src/atm_phy_schemes/mo_2mom_mcrph_processes.f90,6071,0,0,0,0,N/A NEC-only compile branch (RV3); #else twin l.6209 ported; votes RV1-RV31 Claude/GLM/codex
+nwp_2mom_seifert_beheng,sedi_icon_box_core_lwf,src/atm_phy_schemes/mo_2mom_mcrph_processes.f90,6209,1,1,1,1,"non-NEC twin, lprogmelt; rem-a stage 3a; bitwise vs compiled ICON 2026.10 oracle (rem-a lane B, x64 glibc hooks SSE4_2; sb2m/port/RULES.md 'Stream rem-a')"
+nwp_2mom_seifert_beheng,particle_meanmass,src/atm_phy_schemes/mo_2mom_mcrph_setup.f90,105,1,1,1,1,"_icon_2mom.py stage 1 bitwise vs compiled ICON oracle (jobs 11790696/11790710, x64 glibc hooks SSE4_2); RULE 5 smooth default (S6, V96 tests)"
+nwp_2mom_seifert_beheng,particle_diameter,src/atm_phy_schemes/mo_2mom_mcrph_setup.f90,118,1,1,1,1,"_icon_2mom.py stage 1 bitwise vs compiled ICON oracle (jobs 11790696/11790710, x64 glibc hooks SSE4_2); RULE 5 smooth default (S6, V96 tests)"
+nwp_2mom_seifert_beheng,particle_mass,src/atm_phy_schemes/mo_2mom_mcrph_setup.f90,130,1,1,1,1,"rem-b _icon_2mom_setup_ext.py; bitwise vs compiled ICON x64 (rem_b/RULES_setup.md); no traced switch, AD tested"
+nwp_2mom_seifert_beheng,particle_normdiameter,src/atm_phy_schemes/mo_2mom_mcrph_setup.f90,143,1,1,1,1,rem-b _icon_2mom_setup_ext.py; bitwise vs compiled ICON x64 (rem_b/RULES_setup.md); RULE 5 smooth default + 3 tests per switch
+nwp_2mom_seifert_beheng,particle_lwf_idx,src/atm_phy_schemes/mo_2mom_mcrph_setup.f90,153,1,1,1,1,rem-b _icon_2mom_setup_ext.py; bitwise vs compiled ICON x64 (rem_b/RULES_setup.md); RULE 5 smooth default + 3 tests per switch
+nwp_2mom_seifert_beheng,particle_velocity,src/atm_phy_schemes/mo_2mom_mcrph_setup.f90,166,1,1,1,1,"_icon_2mom.py S3, bitwise vs compiled ICON oracle per call (oracle 11797180, port 11797800, x64 glibc hooks SSE4_2); RULE 5 smooth default (S6, V96 tests)"
+nwp_2mom_seifert_beheng,particle_velocity,src/atm_phy_schemes/mo_2mom_mcrph_setup.f90,168,1,1,1,1,"_icon_2mom.py S3, bitwise vs compiled ICON oracle per call (oracle 11797180, port 11797800, x64 glibc hooks SSE4_2); RULE 5 smooth default (S6, V96 tests)"
+nwp_2mom_seifert_beheng,rain_mue_dm_relation,src/atm_phy_schemes/mo_2mom_mcrph_setup.f90,182,1,1,1,1,"rem-b _icon_2mom_setup_ext.py; bitwise vs compiled ICON x64 (rem_b/RULES_setup.md); switch C1 by construction, exact at every width (vote P16)"
+nwp_2mom_seifert_beheng,rain_mue_dm_relation,src/atm_phy_schemes/mo_2mom_mcrph_setup.f90,184,1,1,1,1,"rem-b _icon_2mom_setup_ext.py; bitwise vs compiled ICON x64 (rem_b/RULES_setup.md); switch C1 by construction, exact at every width (vote P16)"
+nwp_2mom_seifert_beheng,vent_coeff_a,src/atm_phy_schemes/mo_2mom_mcrph_setup.f90,206,1,1,0,1,"S2 host-side in _icon_2mom_tables.py (float64 at import), bitwise vs compiled ICON oracle (job 11795193 banked, port job 11795201; port/RULES.md S10-S16)"
+nwp_2mom_seifert_beheng,vent_coeff_b,src/atm_phy_schemes/mo_2mom_mcrph_setup.f90,218,1,1,0,1,"S2 host-side in _icon_2mom_tables.py (float64 at import), bitwise vs compiled ICON oracle (job 11795193 banked, port job 11795201; port/RULES.md S10-S16)"
+nwp_2mom_seifert_beheng,moment_gamma,src/atm_phy_schemes/mo_2mom_mcrph_setup.f90,234,1,1,0,1,"S2 host-side in _icon_2mom_tables.py (float64 at import), bitwise vs compiled ICON oracle (job 11795193 banked, port job 11795201; port/RULES.md S10-S16)"
+nwp_2mom_seifert_beheng,fracmoment_gamma,src/atm_phy_schemes/mo_2mom_mcrph_setup.f90,245,1,1,0,1,"rem-b _icon_2mom_setup_ext.py; bitwise vs compiled ICON x64 (rem_b/RULES_setup.md); setup, not traced"
+nwp_2mom_seifert_beheng,fracmoment_gamma_explog,src/atm_phy_schemes/mo_2mom_mcrph_setup.f90,254,1,1,0,1,"rem-b _icon_2mom_setup_ext.py; bitwise vs compiled ICON x64 (rem_b/RULES_setup.md); setup, not traced"
+nwp_2mom_seifert_beheng,lambda_gamma,src/atm_phy_schemes/mo_2mom_mcrph_setup.f90,266,1,1,0,1,"rem-b _icon_2mom_setup_ext.py; bitwise vs compiled ICON x64 (rem_b/RULES_setup.md); setup, not traced"
+nwp_2mom_seifert_beheng,coll_delta,src/atm_phy_schemes/mo_2mom_mcrph_setup.f90,280,1,1,0,1,"S2 host-side in _icon_2mom_tables.py (float64 at import), bitwise vs compiled ICON oracle (job 11795193 banked, port job 11795201; port/RULES.md S10-S16)"
+nwp_2mom_seifert_beheng,coll_delta_11,src/atm_phy_schemes/mo_2mom_mcrph_setup.f90,294,1,1,0,1,"S2 host-side in _icon_2mom_tables.py (float64 at import), bitwise vs compiled ICON oracle (job 11795193 banked, port job 11795201; port/RULES.md S10-S16)"
+nwp_2mom_seifert_beheng,coll_delta_22,src/atm_phy_schemes/mo_2mom_mcrph_setup.f90,302,1,1,0,1,"S2 host-side in _icon_2mom_tables.py (float64 at import), bitwise vs compiled ICON oracle (job 11795193 banked, port job 11795201; port/RULES.md S10-S16)"
+nwp_2mom_seifert_beheng,coll_delta_12,src/atm_phy_schemes/mo_2mom_mcrph_setup.f90,315,1,1,0,1,"S2 host-side in _icon_2mom_tables.py (float64 at import), bitwise vs compiled ICON oracle (job 11795193 banked, port job 11795201; port/RULES.md S10-S16)"
+nwp_2mom_seifert_beheng,coll_theta,src/atm_phy_schemes/mo_2mom_mcrph_setup.f90,331,1,1,0,1,"S2 host-side in _icon_2mom_tables.py (float64 at import), bitwise vs compiled ICON oracle (job 11795193 banked, port job 11795201; port/RULES.md S10-S16)"
+nwp_2mom_seifert_beheng,coll_theta_11,src/atm_phy_schemes/mo_2mom_mcrph_setup.f90,343,1,1,0,1,"S2 host-side in _icon_2mom_tables.py (float64 at import), bitwise vs compiled ICON oracle (job 11795193 banked, port job 11795201; port/RULES.md S10-S16)"
+nwp_2mom_seifert_beheng,coll_theta_22,src/atm_phy_schemes/mo_2mom_mcrph_setup.f90,352,1,1,0,1,"S2 host-side in _icon_2mom_tables.py (float64 at import), bitwise vs compiled ICON oracle (job 11795193 banked, port job 11795201; port/RULES.md S10-S16)"
+nwp_2mom_seifert_beheng,coll_theta_12,src/atm_phy_schemes/mo_2mom_mcrph_setup.f90,361,1,1,0,1,"S2 host-side in _icon_2mom_tables.py (float64 at import), bitwise vs compiled ICON oracle (job 11795193 banked, port job 11795201; port/RULES.md S10-S16)"
+nwp_2mom_seifert_beheng,coll_delta_aa_pm_fix,src/atm_phy_schemes/mo_2mom_mcrph_setup.f90,391,1,1,0,1,"rem-b _icon_2mom_setup_ext.py; bitwise vs compiled ICON x64 (rem_b/RULES_setup.md); setup, not traced"
+nwp_2mom_seifert_beheng,coll_delta_ab_pm_fix,src/atm_phy_schemes/mo_2mom_mcrph_setup.f90,405,1,1,0,1,"rem-b _icon_2mom_setup_ext.py; bitwise vs compiled ICON x64 (rem_b/RULES_setup.md); setup, not traced"
+nwp_2mom_seifert_beheng,coll_theta_aa_pm_fix,src/atm_phy_schemes/mo_2mom_mcrph_setup.f90,420,1,1,0,1,"rem-b _icon_2mom_setup_ext.py; bitwise vs compiled ICON x64 (rem_b/RULES_setup.md); setup, not traced"
+nwp_2mom_seifert_beheng,coll_theta_ab_pm_fix,src/atm_phy_schemes/mo_2mom_mcrph_setup.f90,432,1,1,0,1,"rem-b _icon_2mom_setup_ext.py; bitwise vs compiled ICON x64 (rem_b/RULES_setup.md); setup, not traced"
+nwp_2mom_seifert_beheng,coll_delta_aa_pm_bfull_fix,src/atm_phy_schemes/mo_2mom_mcrph_setup.f90,446,1,1,0,1,"rem-b _icon_2mom_setup_ext.py; bitwise vs compiled ICON x64 (rem_b/RULES_setup.md); setup, not traced"
+nwp_2mom_seifert_beheng,coll_delta_bb_pm_bfull_fix,src/atm_phy_schemes/mo_2mom_mcrph_setup.f90,461,1,1,0,1,"rem-b _icon_2mom_setup_ext.py; bitwise vs compiled ICON x64 (rem_b/RULES_setup.md); setup, not traced"
+nwp_2mom_seifert_beheng,coll_delta_ab_pm_bfull_fix,src/atm_phy_schemes/mo_2mom_mcrph_setup.f90,477,1,1,0,1,"rem-b _icon_2mom_setup_ext.py; bitwise vs compiled ICON x64 (rem_b/RULES_setup.md); setup, not traced"
+nwp_2mom_seifert_beheng,coll_theta_aa_pm_bfull_fix,src/atm_phy_schemes/mo_2mom_mcrph_setup.f90,494,1,1,0,1,"rem-b _icon_2mom_setup_ext.py; bitwise vs compiled ICON x64 (rem_b/RULES_setup.md); setup, not traced"
+nwp_2mom_seifert_beheng,coll_theta_bb_pm_bfull_fix,src/atm_phy_schemes/mo_2mom_mcrph_setup.f90,507,1,1,0,1,"rem-b _icon_2mom_setup_ext.py; bitwise vs compiled ICON x64 (rem_b/RULES_setup.md); setup, not traced"
+nwp_2mom_seifert_beheng,coll_theta_ab_pm_bfull_fix,src/atm_phy_schemes/mo_2mom_mcrph_setup.f90,524,1,1,0,1,"rem-b _icon_2mom_setup_ext.py; bitwise vs compiled ICON x64 (rem_b/RULES_setup.md); setup, not traced"
+nwp_2mom_seifert_beheng,momarg_coll,src/atm_phy_schemes/mo_2mom_mcrph_setup.f90,545,1,1,0,1,"rem-b _icon_2mom_setup_ext.py; bitwise vs compiled ICON x64 (rem_b/RULES_setup.md); setup, not traced"
+nwp_2mom_seifert_beheng,momargs_coll_gam,src/atm_phy_schemes/mo_2mom_mcrph_setup.f90,568,1,1,0,1,"rem-b _icon_2mom_setup_ext.py; bitwise vs compiled ICON x64 (rem_b/RULES_setup.md); setup, not traced"
+nwp_2mom_seifert_beheng,d_average_factor,src/atm_phy_schemes/mo_2mom_mcrph_setup.f90,585,1,1,0,1,"rem-b _icon_2mom_setup_ext.py; bitwise vs compiled ICON x64 (rem_b/RULES_setup.md); setup, not traced"
+nwp_2mom_seifert_beheng,diffusivity,src/atm_phy_schemes/mo_2mom_mcrph_setup.f90,603,1,1,1,1,"_icon_2mom.py S3, bitwise vs compiled ICON oracle per call (oracle 11797180, port 11797800, x64 glibc hooks SSE4_2); RULE 5 smooth default (S6, V96 tests)"
+nwp_2mom_seifert_beheng,e_es,src/atm_phy_schemes/mo_2mom_mcrph_setup.f90,618,1,1,1,1,"_icon_2mom.py S3, bitwise vs compiled ICON oracle per call (oracle 11797180, port 11797800, x64 glibc hooks SSE4_2); RULE 5 smooth default (S6, V96 tests)"
+nwp_2mom_seifert_beheng,setup_particle_coeffs,src/atm_phy_schemes/mo_2mom_mcrph_setup.f90,649,1,1,0,1,"S2 host-side in _icon_2mom_tables.py (float64 at import), bitwise vs compiled ICON oracle (job 11795193 banked, port job 11795201; port/RULES.md S10-S16)"
+nwp_2mom_seifert_beheng,setup_cloud_autoconversion_sb,src/atm_phy_schemes/mo_2mom_mcrph_setup.f90,660,1,1,0,1,"rem-b _icon_2mom_setup_ext.py; bitwise vs compiled ICON x64 (rem_b/RULES_setup.md); setup, not traced"
+nwp_2mom_seifert_beheng,setup_ice_selfcollection,src/atm_phy_schemes/mo_2mom_mcrph_setup.f90,685,1,1,0,1,"S2 host-side in _icon_2mom_tables.py (float64 at import), bitwise vs compiled ICON oracle (job 11795193 banked, port job 11795201; port/RULES.md S10-S16)"
+nwp_2mom_seifert_beheng,setup_snow_selfcollection,src/atm_phy_schemes/mo_2mom_mcrph_setup.f90,742,1,1,0,1,"S2 host-side in _icon_2mom_tables.py (float64 at import), bitwise vs compiled ICON oracle (job 11795193 banked, port job 11795201; port/RULES.md S10-S16)"
+nwp_2mom_seifert_beheng,setup_graupel_selfcollection,src/atm_phy_schemes/mo_2mom_mcrph_setup.f90,775,1,1,0,1,"S2 host-side in _icon_2mom_tables.py (float64 at import), bitwise vs compiled ICON oracle (job 11795193 banked, port job 11795201; port/RULES.md S10-S16)"
+nwp_2mom_seifert_beheng,setup_particle_collection_type1,src/atm_phy_schemes/mo_2mom_mcrph_setup.f90,805,1,1,0,1,"S2 host-side in _icon_2mom_tables.py (float64 at import), bitwise vs compiled ICON oracle (job 11795193 banked, port job 11795201; port/RULES.md S10-S16)"
+nwp_2mom_seifert_beheng,setup_particle_collection_type2,src/atm_phy_schemes/mo_2mom_mcrph_setup.f90,826,1,1,0,1,"S2 host-side in _icon_2mom_tables.py (float64 at import), bitwise vs compiled ICON oracle (job 11795193 banked, port job 11795201; port/RULES.md S10-S16)"
+nwp_2mom_seifert_beheng,setup_particle_coll_pm_type1,src/atm_phy_schemes/mo_2mom_mcrph_setup.f90,849,1,1,0,1,"rem-b _icon_2mom_setup_ext.py; bitwise vs compiled ICON x64 (rem_b/RULES_setup.md); setup, not traced"
+nwp_2mom_seifert_beheng,setup_particle_coll_pm_type1_bfull,src/atm_phy_schemes/mo_2mom_mcrph_setup.f90,881,1,1,0,1,"rem-b _icon_2mom_setup_ext.py; bitwise vs compiled ICON x64 (rem_b/RULES_setup.md); setup, not traced"
+nwp_2mom_seifert_beheng,set_ccn_cloud_type,src/atm_phy_schemes/mo_2mom_mcrph_setup.f90,916,1,1,0,1,"rem-b _icon_2mom_setup_ext.py; bitwise vs compiled ICON x64 (rem_b/RULES_setup.md); setup, not traced"
+nwp_2mom_seifert_beheng,setup_diag_coeffs,src/atm_phy_schemes/mo_2mom_mcrph_setup.f90,1004,1,1,0,1,"rem-b _icon_2mom_setup_ext.py; bitwise vs compiled ICON x64 (rem_b/RULES_setup.md); setup, not traced"
+nwp_2mom_seifert_beheng,gamma_help_cf,src/atm_phy_schemes/mo_2mom_mcrph_util.f90,137,1,1,0,1,"S2 host-side in _icon_2mom_tables.py (float64 at import), bitwise vs compiled ICON oracle (job 11795193 banked, port job 11795201; port/RULES.md S10-S16)"
+nwp_2mom_seifert_beheng,gamma_help_ser,src/atm_phy_schemes/mo_2mom_mcrph_util.f90,177,1,1,0,1,"S2 host-side in _icon_2mom_tables.py (float64 at import), bitwise vs compiled ICON oracle (job 11795193 banked, port job 11795201; port/RULES.md S10-S16)"
+nwp_2mom_seifert_beheng,gamma_p,src/atm_phy_schemes/mo_2mom_mcrph_util.f90,223,1,1,0,1,"S2 host-side in _icon_2mom_tables.py (float64 at import), bitwise vs compiled ICON oracle (job 11795193 banked, port job 11795201; port/RULES.md S10-S16)"
+nwp_2mom_seifert_beheng,gamma_q,src/atm_phy_schemes/mo_2mom_mcrph_util.f90,247,1,1,0,1,"rem-b _icon_2mom_util_ext.py; bitwise vs compiled ICON x64 (rem_b/RULES_util.md); setup, not traced"
+nwp_2mom_seifert_beheng,incgfct_upper,src/atm_phy_schemes/mo_2mom_mcrph_util.f90,279,1,1,0,1,"rem-b _icon_2mom_util_ext.py; bitwise vs compiled ICON x64 (rem_b/RULES_util.md); setup, not traced"
+nwp_2mom_seifert_beheng,incgfct_lower,src/atm_phy_schemes/mo_2mom_mcrph_util.f90,294,1,1,0,1,"S2 host-side in _icon_2mom_tables.py (float64 at import), bitwise vs compiled ICON oracle (job 11795193 banked, port job 11795201; port/RULES.md S10-S16)"
+nwp_2mom_seifert_beheng,incgfct,src/atm_phy_schemes/mo_2mom_mcrph_util.f90,309,1,1,0,1,"rem-b _icon_2mom_util_ext.py; bitwise vs compiled ICON x64 (rem_b/RULES_util.md); setup, not traced"
+nwp_2mom_seifert_beheng,incgfct_lower_lookupcreate,src/atm_phy_schemes/mo_2mom_mcrph_util.f90,333,1,1,0,1,"S2 host-side in _icon_2mom_tables.py (float64 at import), bitwise vs compiled ICON oracle (job 11795193 banked, port job 11795201; port/RULES.md S10-S16)"
+nwp_2mom_seifert_beheng,incgfct_lower_lookup,src/atm_phy_schemes/mo_2mom_mcrph_util.f90,448,1,1,1,1,"_icon_2mom.py S4, bitwise vs compiled ICON oracle per call (oracle 11797835, port 11797840, x64 glibc hooks SSE4_2); RULE 5 smooth default (S6, V96 tests)"
+nwp_2mom_seifert_beheng,incgfct_lower_lookup_parabolic,src/atm_phy_schemes/mo_2mom_mcrph_util.f90,478,1,1,1,1,rem-b _icon_2mom_util_ext.py; bitwise vs compiled ICON x64 (rem_b/RULES_util.md); RULE 5 smooth default + 3 tests per switch
+nwp_2mom_seifert_beheng,incgfct_upper_lookup,src/atm_phy_schemes/mo_2mom_mcrph_util.f90,604,1,1,1,1,"_icon_2mom.py S4, bitwise vs compiled ICON oracle per call (oracle 11797835, port 11797840, x64 glibc hooks SSE4_2); RULE 5 smooth default (S6, V96 tests)"
+nwp_2mom_seifert_beheng,incgfct_upper_lookup_parabolic,src/atm_phy_schemes/mo_2mom_mcrph_util.f90,644,1,1,1,1,rem-b _icon_2mom_util_ext.py; bitwise vs compiled ICON x64 (rem_b/RULES_util.md); RULE 5 smooth default + 3 tests per switch
+nwp_2mom_seifert_beheng,init_dmin_wetgrowth,src/atm_phy_schemes/mo_2mom_mcrph_util.f90,772,0,0,0,0,"not applicable (voted V5 claude/glm/codex a): obsolete ASCII-table reader, no file shipped"
+nwp_2mom_seifert_beheng,dmin_wetgrowth_graupel,src/atm_phy_schemes/mo_2mom_mcrph_util.f90,878,1,1,1,1,"rem-b _icon_2mom_util_ext.py; bitwise vs compiled ICON x64 (rem_b/RULES_util.md); RULE 5 smooth default + 3 tests per switch; legacy, unreachable in ICON build"
+nwp_2mom_seifert_beheng,init_dmin_wg_gr_ltab_equi,src/atm_phy_schemes/mo_2mom_mcrph_util.f90,1028,1,1,0,1,"S4 host-side DMIN_WG_GRAUPEL in _icon_2mom_tables.py from the vendored release dmin_wetgrowth_graupelhail_cosmo5.nc (sha256 pinned), ltabdminwgg bitwise vs compiled ICON oracle dump (oracle 11797835, port 11797840); graupel file only, on-the-fly regeneration not ported"
+nwp_2mom_seifert_beheng,read_dmin_wetgrowth_table,src/atm_phy_schemes/mo_2mom_mcrph_util.f90,1221,1,1,0,1,"S4 host-side DMIN_WG_GRAUPEL in _icon_2mom_tables.py from the vendored release dmin_wetgrowth_graupelhail_cosmo5.nc (sha256 pinned), ltabdminwgg bitwise vs compiled ICON oracle dump (oracle 11797835, port 11797840); graupel file only, on-the-fly regeneration not ported"
+nwp_2mom_seifert_beheng,check_nc,src/atm_phy_schemes/mo_2mom_mcrph_util.f90,1426,0,0,0,0,not applicable (voted V5): NetCDF status helper
+nwp_2mom_seifert_beheng,dmin_wg_gr_ltab_equi,src/atm_phy_schemes/mo_2mom_mcrph_util.f90,1445,1,1,1,1,"_icon_2mom.py S4, bitwise vs compiled ICON oracle per call (oracle 11797835, port 11797840, x64 glibc hooks SSE4_2); RULE 5 smooth default (S6, V96 tests)"
+nwp_2mom_seifert_beheng,get_otab,src/atm_phy_schemes/mo_2mom_mcrph_util.f90,1531,1,1,0,1,"_icon_2mom.py stage 1 host-side table; bitwise vs compiled ICON oracle (jobs 11790696/11790710, x64 glibc hooks SSE4_2); hard form, RULE-5 smoothing pending"
+nwp_2mom_seifert_beheng,equi_table,src/atm_phy_schemes/mo_2mom_mcrph_util.f90,1647,1,1,0,1,"_icon_2mom.py stage 1 host-side table; bitwise vs compiled ICON oracle (jobs 11790696/11790710, x64 glibc hooks SSE4_2); hard form, RULE-5 smoothing pending"
+nwp_2mom_seifert_beheng,dmin_wetgrowth_fun,src/atm_phy_schemes/mo_2mom_mcrph_util.f90,1783,1,1,1,1,rem-b _icon_2mom_util_ext.py; bitwise vs compiled ICON x64 (rem_b/RULES_util.md); RULE 5 smooth default + 3 tests per switch
+nwp_2mom_seifert_beheng,dmin_wetgrowth_fun_check,src/atm_phy_schemes/mo_2mom_mcrph_util.f90,1835,0,0,0,0,"not applicable (voted V5): print-only fit/table comparison, no model-consumed output"
+nwp_2mom_seifert_beheng,dmin_wetgrowth_fit_check,src/atm_phy_schemes/mo_2mom_mcrph_util.f90,1870,1,1,0,1,"rem-b _icon_2mom_util_ext.py; bitwise vs compiled ICON x64 (rem_b/RULES_util.md); setup, not traced; ported (drives driver's fatal fit check) instead of N/A"
+nwp_2mom_seifert_beheng,e_stick,src/atm_phy_schemes/mo_2mom_mcrph_util.f90,1890,1,1,1,1,rem-b _icon_2mom_util_ext.py; bitwise vs compiled ICON x64 (rem_b/RULES_util.md); RULE 5 smooth default + 3 tests per switch
+nwp_2mom_seifert_beheng,init_estick_ltab_equi,src/atm_phy_schemes/mo_2mom_mcrph_util.f90,2021,1,1,0,1,"S2 host-side in _icon_2mom_tables.py (float64 at import), bitwise vs compiled ICON oracle (job 11795193 banked, port job 11795201; port/RULES.md S10-S16)"
+nwp_2mom_seifert_beheng,estick_ltab_equi,src/atm_phy_schemes/mo_2mom_mcrph_util.f90,2071,1,1,1,1,"_icon_2mom.py S4, bitwise vs compiled ICON oracle per call (oracle 11797835, port 11797840, x64 glibc hooks SSE4_2); RULE 5 smooth default (S6, V96 tests)"
+nwp_2mom_seifert_beheng,rat2do3,src/atm_phy_schemes/mo_2mom_mcrph_util.f90,2095,1,1,1,1,"rem-b _icon_2mom_util_ext.py; bitwise vs compiled ICON x64 (rem_b/RULES_util.md); no traced switch, AD tested"
+nwp_2mom_seifert_beheng,dyn_visc_sutherland,src/atm_phy_schemes/mo_2mom_mcrph_util.f90,2114,1,1,1,1,"rem-b _icon_2mom_util_ext.py; bitwise vs compiled ICON x64 (rem_b/RULES_util.md); no traced switch, AD tested"
+nwp_2mom_seifert_beheng,dv_rasmussen,src/atm_phy_schemes/mo_2mom_mcrph_util.f90,2138,1,1,1,1,"rem-b _icon_2mom_util_ext.py; bitwise vs compiled ICON x64 (rem_b/RULES_util.md); no traced switch, AD tested"
+nwp_2mom_seifert_beheng,ka_rasmussen,src/atm_phy_schemes/mo_2mom_mcrph_util.f90,2152,1,1,1,1,"rem-b _icon_2mom_util_ext.py; bitwise vs compiled ICON x64 (rem_b/RULES_util.md); no traced switch, AD tested"
+nwp_2mom_seifert_beheng,lh_evap_rh87,src/atm_phy_schemes/mo_2mom_mcrph_util.f90,2167,1,1,1,1,"rem-b _icon_2mom_util_ext.py; bitwise vs compiled ICON x64 (rem_b/RULES_util.md); no traced switch, AD tested"
+nwp_2mom_seifert_beheng,lh_melt_rh87,src/atm_phy_schemes/mo_2mom_mcrph_util.f90,2185,1,1,1,1,"rem-b _icon_2mom_util_ext.py; bitwise vs compiled ICON x64 (rem_b/RULES_util.md); no traced switch, AD tested"
+nwp_2mom_seifert_beheng,set_qnc,src/atm_phy_schemes/mo_2mom_mcrph_util.f90,2202,1,1,1,1,"ported in _icon_2mom.py _set_default_n (stage 1); whole-call oracle fixtures mcrph_ice[_lhn]_dt30/60 banked by job 11797843, port job 11797849 lane B bitwise (x64 glibc hooks SSE4_2); RULE 5 smooth default (S6, V96 tests)"
+nwp_2mom_seifert_beheng,set_qni,src/atm_phy_schemes/mo_2mom_mcrph_util.f90,2214,1,1,1,1,"ported in _icon_2mom.py _set_default_n_ice (S5); whole-call oracle fixtures mcrph_ice[_lhn]_dt30/60 banked by job 11797843, port job 11797849 lane B bitwise (x64 glibc hooks SSE4_2); RULE 5 smooth default (S6, V96 tests)"
+nwp_2mom_seifert_beheng,set_qnr,src/atm_phy_schemes/mo_2mom_mcrph_util.f90,2226,1,1,1,1,"ported in _icon_2mom.py _set_default_n (stage 1); whole-call oracle fixtures mcrph_ice[_lhn]_dt30/60 banked by job 11797843, port job 11797849 lane B bitwise (x64 glibc hooks SSE4_2); RULE 5 smooth default (S6, V96 tests)"
+nwp_2mom_seifert_beheng,set_qns,src/atm_phy_schemes/mo_2mom_mcrph_util.f90,2242,1,1,1,1,"ported in _icon_2mom.py _set_default_n_ice (S5); whole-call oracle fixtures mcrph_ice[_lhn]_dt30/60 banked by job 11797843, port job 11797849 lane B bitwise (x64 glibc hooks SSE4_2); RULE 5 smooth default (S6, V96 tests)"
+nwp_2mom_seifert_beheng,set_qng,src/atm_phy_schemes/mo_2mom_mcrph_util.f90,2260,1,1,1,1,"ported in _icon_2mom.py _set_default_n_ice (S5); whole-call oracle fixtures mcrph_ice[_lhn]_dt30/60 banked by job 11797843, port job 11797849 lane B bitwise (x64 glibc hooks SSE4_2); RULE 5 smooth default (S6, V96 tests)"
+nwp_2mom_seifert_beheng,set_qnh_dmean,src/atm_phy_schemes/mo_2mom_mcrph_util.f90,2278,1,1,1,1,"rem-b _icon_2mom_util_ext.py; bitwise vs compiled ICON x64 (rem_b/RULES_util.md); no traced switch, AD tested"
+nwp_2mom_seifert_beheng,set_qnh_exppsd_n0const,src/atm_phy_schemes/mo_2mom_mcrph_util.f90,2293,1,1,1,1,"ported in _icon_2mom.py _set_default_n_ice (S5, called with 750, 1e6 as set_default_n does); whole-call oracle fixtures mcrph_ice[_lhn]_dt30/60 banked by job 11797843, port job 11797849 lane B bitwise (x64 glibc hooks SSE4_2); RULE 5 smooth default (S6, V96 tests)"
+nwp_2mom_seifert_beheng,prepare_twomoment,src/atm_phy_schemes/mo_2mom_prepare.f90,19,1,1,1,1,"ported (no nccn/ninpot/qgl/qhl) in _icon_2mom.py icon_2mom (S5); whole-call oracle fixtures mcrph_ice[_lhn]_dt30/60 banked by job 11797843, port job 11797849 lane B bitwise (x64 glibc hooks SSE4_2); RULE 5 smooth default (S6, V96 tests)"
+nwp_2mom_seifert_beheng,post_twomoment,src/atm_phy_schemes/mo_2mom_prepare.f90,196,1,1,1,1,"ported (no nccn/ninpot/qgl/qhl) in _icon_2mom.py icon_2mom (S5); whole-call oracle fixtures mcrph_ice[_lhn]_dt30/60 banked by job 11797843, port job 11797849 lane B bitwise (x64 glibc hooks SSE4_2); RULE 5 smooth default (S6, V96 tests)"
+nwp_turbdiff_turbtran,turbdiff,src/atm_phy_schemes/turb_diffusion.f90,273,1,1,1,1,"stage 3a: bitwise at the RULE 5 hard limit vs compiled oracle on 6 banked turbdiff calls (glibc exp/log/pow); banked path only (votes T1, T5b; edr/tur_len_scale associated or not), other selectors raise; stage 3b: RULE 5 smooth default, gaps per call/output/column recorded, check_grads order 2 (U1-U5, Z1-Z6, AA1-AA6)"
 nwp_turbdiff_turbtran,turbtran,src/atm_phy_schemes/turb_transfer.f90,217,1,1,1,1,"stage 2b: bitwise at the RULE 5 hard limit vs compiled oracle on 6 banked turbtran calls (glibc exp/log/pow); it_end=1, ltkeinp/igz0inp>0 raise; tfm/tfv identically 1 and tkr unchanged off the init call on this bank; RULE 5 smooth default, check_grads order 2 (S1-S8, G1-G3)"
 nwp_turbdiff_turbtran,diag_level,src/atm_phy_schemes/turb_transfer.f90,2225,1,1,1,1,"stage 2b: bitwise at the RULE 5 hard limit vs compiled oracle on 6 banked turbtran calls (glibc exp/log/pow); 10 m surface-layer branch (k_2d==ke) UNCOVERED, no fixture column has h_atm < 10 m; RULE 5 smooth default, check_grads order 2 (S1-S8, G1-G3)"
-nwp_turbdiff_turbtran,diag_level_gpu,src/atm_phy_schemes/turb_transfer.f90,2297,0,0,0,0,
+nwp_turbdiff_turbtran,diag_level_gpu,src/atm_phy_schemes/turb_transfer.f90,2297,0,0,0,0,N/A OpenACC-only twin of diag_level (vote V19)
 nwp_turbdiff_turbtran,alpha0_char,src/atm_phy_schemes/turb_transfer.f90,2362,1,1,1,1,"stage 2b: bitwise at the RULE 5 hard limit vs compiled oracle on 6 banked turbtran calls (glibc exp/log/pow); imode_charpar=2 only; RULE 5 smooth default, check_grads order 2 (S1-S8, G1-G3)"
 nwp_turbdiff_turbtran,turb_setup,src/atm_phy_schemes/turb_utilities.f90,242,1,1,1,1,"stage 2b: bitwise at the RULE 5 hard limit vs compiled oracle on 6 banked turbtran calls (glibc exp/log/pow); closure coefficients only (closure()); RULE 5 smooth default, check_grads order 2 (S1-S8, G1-G3)"
 nwp_turbdiff_turbtran,init_basic_atmo_turb,src/atm_phy_schemes/turb_utilities.f90,438,1,1,1,1,"stage 2b: bitwise at the RULE 5 hard limit vs compiled oracle on 6 banked turbtran calls (glibc exp/log/pow); turbtran call variant (k_is_km, lextinit), ltkeinp branches not ported; RULE 5 smooth default, check_grads order 2 (S1-S8, G1-G3); stage 3a: turbdiff's init call bitwise"
 nwp_turbdiff_turbtran,adjust_satur_equil,src/atm_phy_schemes/turb_utilities.f90,602,1,1,1,1,"stage 2b: bitwise at the RULE 5 hard limit vs compiled oracle on 6 banked turbtran calls (glibc exp/log/pow); turbtran's two call variants only (tran, 2m); RULE 5 smooth default, check_grads order 2 (S1-S8, G1-G3); stage 3a: turbdiff's two calls bitwise (smoothing of those = 3b)"
 nwp_turbdiff_turbtran,solve_turb_budgets,src/atm_phy_schemes/turb_utilities.f90,1045,1,1,1,1,"stage 2b: bitwise at the RULE 5 hard limit vs compiled oracle on 6 banked turbtran calls (glibc exp/log/pow); turbtran surface-level call only; RULE 5 smooth default, check_grads order 2 (S1-S8, G1-G3); stage 3a: turbdiff call (imode_stke=1, circulation term, edr) bitwise (smoothing = 3b)"
-nwp_turbdiff_turbtran,turb_stat,src/atm_phy_schemes/turb_utilities.f90,1861,0,0,0,0,
+nwp_turbdiff_turbtran,turb_stat,src/atm_phy_schemes/turb_utilities.f90,1861,0,0,0,0,"N/A SCLM-only diagnostics, source typo INTiEGER cannot compile (vote)"
 nwp_turbdiff_turbtran,turb_cloud,src/atm_phy_schemes/turb_utilities.f90,1959,1,1,1,1,"stage 2b: bitwise at the RULE 5 hard limit vs compiled oracle on 6 banked turbtran calls (glibc exp/log/pow); icldtyp=2, imode_stadlim=2; RULE 5 smooth default, check_grads order 2 (S1-S8, G1-G3)"
-nwp_turbdiff_turbtran,vert_grad_diff,src/atm_phy_schemes/turb_utilities.f90,2216,0,0,0,0,
-nwp_turbdiff_turbtran,prep_impl_vert_diff,src/atm_phy_schemes/turb_utilities.f90,2683,1,1,0,1,"stage 3a: bitwise at the RULE 5 hard limit vs compiled oracle on 6 banked turbdiff calls (glibc exp/log/pow); lsflucond=ldynimpwt=lprecondi=F, k_tp=1, k_sf=ke1"
-nwp_turbdiff_turbtran,calc_impl_vert_diff,src/atm_phy_schemes/turb_utilities.f90,2858,1,1,0,1,"stage 3a: bitwise at the RULE 5 hard limit vs compiled oracle on 6 banked turbdiff calls (glibc exp/log/pow); itndcon=0, lsflucond=lprecondi=leff_flux=F"
-nwp_turbdiff_turbtran,vert_smooth,src/atm_phy_schemes/turb_utilities.f90,3091,0,0,0,0,
-nwp_turbdiff_turbtran,bound_level_interp,src/atm_phy_schemes/turb_utilities.f90,3225,1,1,0,1,"stage 3a: bitwise at the RULE 5 hard limit vs compiled oracle on 6 banked turbdiff calls (glibc exp/log/pow); depth+auxil present, k=2..ke"
+nwp_turbdiff_turbtran,vert_grad_diff,src/atm_phy_schemes/turb_utilities.f90,2216,1,1,1,1,"stage 4: vertdiff bitwise vs compiled oracle on 5 banked vertdiff calls; no traced switch on the ported path, check_grads order 2; inlined into vertdiff for its default call (lsfgrduse, igrdcon=0, itndcon=0, no r_air)"
+nwp_turbdiff_turbtran,prep_impl_vert_diff,src/atm_phy_schemes/turb_utilities.f90,2683,1,1,1,1,"stage 3a: bitwise at the RULE 5 hard limit vs compiled oracle on 6 banked turbdiff calls (glibc exp/log/pow); lsflucond=ldynimpwt=lprecondi=F, k_tp=1, k_sf=ke1; stage 3b: RULE 5 smooth default, gaps per call/output/column recorded, check_grads order 2 (U1-U5, Z1-Z6, AA1-AA6); stage 4: vertdiff bitwise vs compiled oracle on 5 banked vertdiff calls; no traced switch on the ported path, check_grads order 2 (k_tp=0, lsflucond T/F)"
+nwp_turbdiff_turbtran,calc_impl_vert_diff,src/atm_phy_schemes/turb_utilities.f90,2858,1,1,1,1,"stage 3a: bitwise at the RULE 5 hard limit vs compiled oracle on 6 banked turbdiff calls (glibc exp/log/pow); itndcon=0, lsflucond=lprecondi=leff_flux=F; stage 3b: RULE 5 smooth default, gaps per call/output/column recorded, check_grads order 2 (U1-U5, Z1-Z6, AA1-AA6); stage 4: vertdiff bitwise vs compiled oracle on 5 banked vertdiff calls; no traced switch on the ported path, check_grads order 2 (k_tp=0, lsflucond T/F)"
+nwp_turbdiff_turbtran,vert_smooth,src/atm_phy_schemes/turb_utilities.f90,3091,1,1,1,1,"Bitwise vs compiled ICON on six CPU routine fixtures and five full turbdiff calls at frcsmot=0.2, modes 1 and 2. Latitude-only mask; no new traced switch. Order-2 check_grads on the mode-2 step. OpenACC UNCOVERED."
+nwp_turbdiff_turbtran,bound_level_interp,src/atm_phy_schemes/turb_utilities.f90,3225,1,1,1,1,"stage 3a: bitwise at the RULE 5 hard limit vs compiled oracle on 6 banked turbdiff calls (glibc exp/log/pow); depth+auxil present, k=2..ke; stage 3b: RULE 5 smooth default, gaps per call/output/column recorded, check_grads order 2 (U1-U5, Z1-Z6, AA1-AA6)"
 nwp_turbdiff_turbtran,zbnd_val,src/atm_phy_schemes/turb_utilities.f90,3365,1,1,1,1,"stage 2a: bitwise vs compiled oracle (glibc exp/log), check_grads order 2"
 nwp_turbdiff_turbtran,zexner,src/atm_phy_schemes/turb_utilities.f90,3375,1,1,1,1,"stage 2a: bitwise vs compiled oracle (glibc exp/log), check_grads order 2"
 nwp_turbdiff_turbtran,zpsat_w,src/atm_phy_schemes/turb_utilities.f90,3385,1,1,1,1,"stage 2a: bitwise vs compiled oracle (glibc exp/log), check_grads order 2"
-nwp_turbdiff_turbtran,zqvap_old,src/atm_phy_schemes/turb_utilities.f90,3394,0,0,0,0,
+nwp_turbdiff_turbtran,zqvap_old,src/atm_phy_schemes/turb_utilities.f90,3394,0,0,0,0,N/A no callers in ICON (vote)
 nwp_turbdiff_turbtran,zqvap,src/atm_phy_schemes/turb_utilities.f90,3404,1,1,1,1,"stage 2b: bitwise at the RULE 5 hard limit vs compiled oracle on 6 banked turbtran calls (glibc exp/log/pow); reached through adjust_satur_equil/turb_cloud; RULE 5 smooth default, check_grads order 2 (S1-S8, G1-G3)"
-nwp_turbdiff_turbtran,zdqsdt_old,src/atm_phy_schemes/turb_utilities.f90,3417,0,0,0,0,
+nwp_turbdiff_turbtran,zdqsdt_old,src/atm_phy_schemes/turb_utilities.f90,3417,0,0,0,0,N/A no callers in ICON (vote)
 nwp_turbdiff_turbtran,zdqsdt,src/atm_phy_schemes/turb_utilities.f90,3427,1,1,1,1,"stage 2b: bitwise at the RULE 5 hard limit vs compiled oracle on 6 banked turbtran calls (glibc exp/log/pow); reached through adjust_satur_equil; RULE 5 smooth default, check_grads order 2 (S1-S8, G1-G3)"
-nwp_turbdiff_turbtran,vertdiff,src/atm_phy_schemes/turb_vertdiff.f90,107,0,0,0,0,
-nwp_vdiff,vdiff_init,src/atm_phy_schemes/mo_turb_vdiff.f90,109,0,0,0,0,
-nwp_vdiff,vdiff_cleanup,src/atm_phy_schemes/mo_turb_vdiff.f90,136,0,0,0,0,
-nwp_vdiff,vdiff_down,src/atm_phy_schemes/mo_turb_vdiff.f90,149,0,0,0,0,
-nwp_vdiff,vdiff_surface_flux,src/atm_phy_schemes/mo_turb_vdiff.f90,757,0,0,0,0,
-nwp_vdiff,vdiff_mixed_time_value,src/atm_phy_schemes/mo_turb_vdiff.f90,784,0,0,0,0,
-nwp_vdiff,vdiff_new_time_value,src/atm_phy_schemes/mo_turb_vdiff.f90,799,0,0,0,0,
-nwp_vdiff,vdiff_get_richtmyer_coeff_momentum,src/atm_phy_schemes/mo_turb_vdiff.f90,831,0,0,0,0,
-nwp_vdiff,vdiff_update_boundary,src/atm_phy_schemes/mo_turb_vdiff.f90,906,0,0,0,0,
-nwp_vdiff,vdiff_get_tke,src/atm_phy_schemes/mo_turb_vdiff.f90,1019,0,0,0,0,
-nwp_vdiff,vdiff_up,src/atm_phy_schemes/mo_turb_vdiff.f90,1072,0,0,0,0,
-nwp_vdiff,init_vdiff_solver,src/atm_phy_schemes/mo_turb_vdiff.f90,1216,0,0,0,0,
-nwp_vdiff,cleanup_vdiff_solver,src/atm_phy_schemes/mo_turb_vdiff.f90,1302,0,0,0,0,
-nwp_vdiff,matrix_setup_elim,src/atm_phy_schemes/mo_turb_vdiff.f90,1320,0,0,0,0,
-nwp_vdiff,rhs_setup,src/atm_phy_schemes/mo_turb_vdiff.f90,1698,0,0,0,0,
-nwp_vdiff,rhs_elim,src/atm_phy_schemes/mo_turb_vdiff.f90,1957,0,0,0,0,
-nwp_vdiff,matrix_to_richtmyer_coeff,src/atm_phy_schemes/mo_turb_vdiff.f90,2061,0,0,0,0,
-nwp_vdiff,rhs_bksub,src/atm_phy_schemes/mo_turb_vdiff.f90,2235,0,0,0,0,
-nwp_vdiff,vdiff_tendencies,src/atm_phy_schemes/mo_turb_vdiff.f90,2265,0,0,0,0,
-nwp_vdiff,atm_exchange_coeff,src/atm_phy_schemes/mo_turb_vdiff_diag.f90,64,0,0,0,0,
-nwp_vdiff,sfc_exchange_coeff,src/atm_phy_schemes/mo_turb_vdiff_diag.f90,580,0,0,0,0,
-nwp_vdiff,lookup_error_,src/atm_phy_schemes/mo_turb_vdiff_diag.f90,1322,0,0,0,0,
-nwp_vdiff,atm_exchange_coeff3d,src/atm_phy_schemes/mo_turb_vdiff_sma.f90,77,0,0,0,0,
-nwp_vdiff,diffuse_hori_velocity,src/atm_phy_schemes/mo_turb_vdiff_sma.f90,1097,0,0,0,0,
-nwp_vdiff,diffuse_vert_velocity,src/atm_phy_schemes/mo_turb_vdiff_sma.f90,1306,0,0,0,0,
-nwp_vdiff,diffuse_scalar,src/atm_phy_schemes/mo_turb_vdiff_sma.f90,1639,0,0,0,0,
-nwp_vdiff,stability_function_mom,src/atm_phy_schemes/mo_turb_vdiff_sma.f90,1795,0,0,0,0,
-nwp_vdiff,stability_function_heat,src/atm_phy_schemes/mo_turb_vdiff_sma.f90,1819,0,0,0,0,
-nwp_vdiff,businger_mom,src/atm_phy_schemes/mo_turb_vdiff_sma.f90,1847,0,0,0,0,
-nwp_vdiff,businger_heat,src/atm_phy_schemes/mo_turb_vdiff_sma.f90,1890,0,0,0,0,
-nwp_vdiff,vdftofdc,src/atm_phy_schemes/mo_vdftofdc.f90,24,0,0,0,0,
-nwp_tiedtke_bechtold,cuascn,src/atm_phy_schemes/mo_cuascn.f90,53,0,0,0,0,
-nwp_tiedtke_bechtold,cubasmcn,src/atm_phy_schemes/mo_cuascn.f90,1091,0,0,0,0,
-nwp_tiedtke_bechtold,cuentr,src/atm_phy_schemes/mo_cuascn.f90,1251,0,0,0,0,
-nwp_tiedtke_bechtold,custrat,src/atm_phy_schemes/mo_cuascn.f90,1395,0,0,0,0,
-nwp_tiedtke_bechtold,cucalclfd,src/atm_phy_schemes/mo_cucalclfd.f90,24,0,0,0,0,
-nwp_tiedtke_bechtold,cucalclpi,src/atm_phy_schemes/mo_cucalclpi.f90,25,0,0,0,0,
-nwp_tiedtke_bechtold,cucalcmlpi,src/atm_phy_schemes/mo_cucalclpi.f90,171,0,0,0,0,
-nwp_tiedtke_bechtold,cudlfsn,src/atm_phy_schemes/mo_cudescn.f90,47,0,0,0,0,
-nwp_tiedtke_bechtold,cuddrafn,src/atm_phy_schemes/mo_cudescn.f90,396,0,0,0,0,
-nwp_tiedtke_bechtold,cuflxn,src/atm_phy_schemes/mo_cuflxtends.f90,72,0,0,0,0,
-nwp_tiedtke_bechtold,cudtdqn,src/atm_phy_schemes/mo_cuflxtends.f90,579,0,0,0,0,
-nwp_tiedtke_bechtold,cududv,src/atm_phy_schemes/mo_cuflxtends.f90,1015,0,0,0,0,
-nwp_tiedtke_bechtold,cuctracer,src/atm_phy_schemes/mo_cuflxtends.f90,1374,0,0,0,0,
-nwp_tiedtke_bechtold,cubidiag,src/atm_phy_schemes/mo_cuflxtends.f90,1780,0,0,0,0,
-nwp_tiedtke_bechtold,compute_msgwam_heating,src/atm_phy_schemes/mo_cuflxtends.f90,1917,0,0,0,0,
-nwp_tiedtke_bechtold,foedelta,src/atm_phy_schemes/mo_cufunctions.f90,132,0,0,0,0,
-nwp_tiedtke_bechtold,foeldcp,src/atm_phy_schemes/mo_cufunctions.f90,139,0,0,0,0,
-nwp_tiedtke_bechtold,foeewl,src/atm_phy_schemes/mo_cufunctions.f90,146,0,0,0,0,
-nwp_tiedtke_bechtold,foeewi,src/atm_phy_schemes/mo_cufunctions.f90,153,0,0,0,0,
-nwp_tiedtke_bechtold,foealfa,src/atm_phy_schemes/mo_cufunctions.f90,190,0,0,0,0,
-nwp_tiedtke_bechtold,foeewm,src/atm_phy_schemes/mo_cufunctions.f90,204,0,0,0,0,
-nwp_tiedtke_bechtold,foedem,src/atm_phy_schemes/mo_cufunctions.f90,213,0,0,0,0,
-nwp_tiedtke_bechtold,foeldcpm,src/atm_phy_schemes/mo_cufunctions.f90,221,0,0,0,0,
-nwp_tiedtke_bechtold,foealfcu,src/atm_phy_schemes/mo_cufunctions.f90,258,0,0,0,0,
-nwp_tiedtke_bechtold,foeewmcu,src/atm_phy_schemes/mo_cufunctions.f90,272,0,0,0,0,
-nwp_tiedtke_bechtold,foedemcu,src/atm_phy_schemes/mo_cufunctions.f90,285,0,0,0,0,
-nwp_tiedtke_bechtold,foeldcpmcu,src/atm_phy_schemes/mo_cufunctions.f90,293,0,0,0,0,
-nwp_tiedtke_bechtold,foelhmcu,src/atm_phy_schemes/mo_cufunctions.f90,301,0,0,0,0,
-nwp_tiedtke_bechtold,foeles_v,src/atm_phy_schemes/mo_cufunctions.f90,328,0,0,0,0,
-nwp_tiedtke_bechtold,foeies_v,src/atm_phy_schemes/mo_cufunctions.f90,335,0,0,0,0,
-nwp_tiedtke_bechtold,foeewm_v,src/atm_phy_schemes/mo_cufunctions.f90,342,0,0,0,0,
-nwp_tiedtke_bechtold,foeewmcu_v,src/atm_phy_schemes/mo_cufunctions.f90,350,0,0,0,0,
-nwp_tiedtke_bechtold,cuancape2,src/atm_phy_schemes/mo_cufunctions.f90,478,0,0,0,0,
-nwp_tiedtke_bechtold,cuinin,src/atm_phy_schemes/mo_cuinit.f90,49,0,0,0,0,
-nwp_tiedtke_bechtold,cubasen,src/atm_phy_schemes/mo_cuinit.f90,323,0,0,0,0,
-nwp_tiedtke_bechtold,cumastrn,src/atm_phy_schemes/mo_cumaster.f90,70,0,0,0,0,
-nwp_tiedtke_bechtold,rlv,src/atm_phy_schemes/mo_cuparameters.f90,558,0,0,0,0,
-nwp_tiedtke_bechtold,rls,src/atm_phy_schemes/mo_cuparameters.f90,564,0,0,0,0,
-nwp_tiedtke_bechtold,rlf,src/atm_phy_schemes/mo_cuparameters.f90,570,0,0,0,0,
-nwp_tiedtke_bechtold,esw,src/atm_phy_schemes/mo_cuparameters.f90,576,0,0,0,0,
-nwp_tiedtke_bechtold,ess,src/atm_phy_schemes/mo_cuparameters.f90,582,0,0,0,0,
-nwp_tiedtke_bechtold,es,src/atm_phy_schemes/mo_cuparameters.f90,588,0,0,0,0,
-nwp_tiedtke_bechtold,rteta,src/atm_phy_schemes/mo_cuparameters.f90,599,0,0,0,0,
-nwp_tiedtke_bechtold,rel,src/atm_phy_schemes/mo_cuparameters.f90,605,0,0,0,0,
-nwp_tiedtke_bechtold,rem,src/atm_phy_schemes/mo_cuparameters.f90,611,0,0,0,0,
-nwp_tiedtke_bechtold,rrs,src/atm_phy_schemes/mo_cuparameters.f90,617,0,0,0,0,
-nwp_tiedtke_bechtold,rlls,src/atm_phy_schemes/mo_cuparameters.f90,625,0,0,0,0,
-nwp_tiedtke_bechtold,rllls,src/atm_phy_schemes/mo_cuparameters.f90,631,0,0,0,0,
-nwp_tiedtke_bechtold,rds,src/atm_phy_schemes/mo_cuparameters.f90,639,0,0,0,0,
-nwp_tiedtke_bechtold,ret,src/atm_phy_schemes/mo_cuparameters.f90,645,0,0,0,0,
-nwp_tiedtke_bechtold,ndd,src/atm_phy_schemes/mo_cuparameters.f90,654,0,0,0,0,
-nwp_tiedtke_bechtold,nmm,src/atm_phy_schemes/mo_cuparameters.f90,660,0,0,0,0,
-nwp_tiedtke_bechtold,nccaa,src/atm_phy_schemes/mo_cuparameters.f90,666,0,0,0,0,
-nwp_tiedtke_bechtold,naa,src/atm_phy_schemes/mo_cuparameters.f90,672,0,0,0,0,
-nwp_tiedtke_bechtold,namd,src/atm_phy_schemes/mo_cuparameters.f90,678,0,0,0,0,
-nwp_tiedtke_bechtold,ncth,src/atm_phy_schemes/mo_cuparameters.f90,684,0,0,0,0,
-nwp_tiedtke_bechtold,ncent,src/atm_phy_schemes/mo_cuparameters.f90,690,0,0,0,0,
-nwp_tiedtke_bechtold,nyearc,src/atm_phy_schemes/mo_cuparameters.f90,696,0,0,0,0,
-nwp_tiedtke_bechtold,nconstruct_date,src/atm_phy_schemes/mo_cuparameters.f90,702,0,0,0,0,
-nwp_tiedtke_bechtold,nzzaa,src/atm_phy_schemes/mo_cuparameters.f90,708,0,0,0,0,
-nwp_tiedtke_bechtold,nzzmm,src/atm_phy_schemes/mo_cuparameters.f90,714,0,0,0,0,
-nwp_tiedtke_bechtold,rjudat,src/atm_phy_schemes/mo_cuparameters.f90,720,0,0,0,0,
-nwp_tiedtke_bechtold,rtime,src/atm_phy_schemes/mo_cuparameters.f90,730,0,0,0,0,
-nwp_tiedtke_bechtold,phihu,src/atm_phy_schemes/mo_cuparameters.f90,763,0,0,0,0,
-nwp_tiedtke_bechtold,phimu,src/atm_phy_schemes/mo_cuparameters.f90,769,0,0,0,0,
-nwp_tiedtke_bechtold,phims,src/atm_phy_schemes/mo_cuparameters.f90,779,0,0,0,0,
-nwp_tiedtke_bechtold,phihs,src/atm_phy_schemes/mo_cuparameters.f90,785,0,0,0,0,
-nwp_tiedtke_bechtold,sucst,src/atm_phy_schemes/mo_cuparameters.f90,795,0,0,0,0,
-nwp_tiedtke_bechtold,sucumf,src/atm_phy_schemes/mo_cuparameters.f90,1063,0,0,0,0,
-nwp_tiedtke_bechtold,su_yoethf,src/atm_phy_schemes/mo_cuparameters.f90,1522,0,0,0,0,
-nwp_tiedtke_bechtold,sucldp,src/atm_phy_schemes/mo_cuparameters.f90,1575,0,0,0,0,
-nwp_tiedtke_bechtold,suphli,src/atm_phy_schemes/mo_cuparameters.f90,1661,0,0,0,0,
-nwp_tiedtke_bechtold,suvdf,src/atm_phy_schemes/mo_cuparameters.f90,1788,0,0,0,0,
-nwp_tiedtke_bechtold,suvdfs,src/atm_phy_schemes/mo_cuparameters.f90,1881,0,0,0,0,
-nwp_tiedtke_bechtold,sugwd,src/atm_phy_schemes/mo_cuparameters.f90,2063,0,0,0,0,
-nwp_tiedtke_bechtold,dr_hook,src/atm_phy_schemes/mo_cuparameters.f90,2246,0,0,0,0,
-nwp_tiedtke_bechtold,vdiv,src/atm_phy_schemes/mo_cuparameters.f90,2259,0,0,0,0,
-nwp_tiedtke_bechtold,vexp,src/atm_phy_schemes/mo_cuparameters.f90,2270,0,0,0,0,
-nwp_tiedtke_bechtold,vrec,src/atm_phy_schemes/mo_cuparameters.f90,2282,0,0,0,0,
-nwp_tiedtke_bechtold,vlog,src/atm_phy_schemes/mo_cuparameters.f90,2294,0,0,0,0,
-nwp_tiedtke_bechtold,satur,src/atm_phy_schemes/mo_adjust.f90,58,0,0,0,0,
-nwp_tiedtke_bechtold,cuadjtq,src/atm_phy_schemes/mo_adjust.f90,219,0,0,0,0,
-nwp_tiedtke_bechtold,cuadjtqs,src/atm_phy_schemes/mo_adjust.f90,777,0,0,0,0,
-nwp_sso_lott_miller,sso,src/atm_phy_schemes/mo_sso_cosmo.f90,110,0,0,0,0,
-nwp_sso_lott_miller,sso_setup,src/atm_phy_schemes/mo_sso_cosmo.f90,540,0,0,0,0,
-nwp_sso_lott_miller,gw_stress,src/atm_phy_schemes/mo_sso_cosmo.f90,1108,0,0,0,0,
-nwp_sso_lott_miller,gw_profil,src/atm_phy_schemes/mo_sso_cosmo.f90,1207,0,0,0,0,
-nwp_gwd_orr_ern_bechtold,gwdrag_wms,src/atm_phy_schemes/mo_gwd_wms.f90,57,0,0,0,0,
-nwp_gwd_orr_ern_bechtold,sugwwms,src/atm_phy_schemes/data_gwd.f90,67,0,0,0,0,
-nwp_cloud_cover,cover_cosmo,src/atm_phy_schemes/mo_cover_cosmo.f90,63,0,0,0,0,
-nwp_cloud_cover,cloud_cover_simple,src/atm_phy_schemes/mo_cloud_cover.f90,47,0,0,0,0,
-nwp_cloud_cover,cldcov_koe_init,src/physics_granules/cldcov_koe/mo_cldcov_koe.f90,68,0,0,0,0,
-nwp_cloud_cover,cldcov_koe,src/physics_granules/cldcov_koe/mo_cldcov_koe.f90,82,0,0,0,0,
-nwp_cloud_cover,cldcov_koe_public_init,src/physics_granules/cldcov_koe/mo_cldcov_koe_public.f90,37,0,0,0,0,
-nwp_cloud_cover,cldcov_koe_public,src/physics_granules/cldcov_koe/mo_cldcov_koe_public.f90,47,0,0,0,0,
-nwp_effective_radius,one_mom_reff_coefficients,src/atm_phy_schemes/mo_reff_main.f90,48,0,0,0,0,
-nwp_effective_radius,one_mom_calculate_ncn,src/atm_phy_schemes/mo_reff_main.f90,198,0,0,0,0,
-nwp_effective_radius,two_mom_reff_coefficients_for_gscp3,src/atm_phy_schemes/mo_reff_main.f90,439,0,0,0,0,
-nwp_effective_radius,init_reff_calc,src/atm_phy_schemes/mo_reff_main.f90,522,0,0,0,0,
-nwp_effective_radius,reff_coeff_monodisperse_spherical,src/atm_phy_schemes/mo_reff_main.f90,772,0,0,0,0,
-nwp_effective_radius,mapping_indices,src/atm_phy_schemes/mo_reff_main.f90,791,0,0,0,0,
-nwp_effective_radius,mapping_indices_gscp3,src/atm_phy_schemes/mo_reff_main.f90,922,0,0,0,0,
-nwp_effective_radius,calculate_reff,src/atm_phy_schemes/mo_reff_main.f90,1037,0,0,0,0,
-nwp_effective_radius,calculate_ncn,src/atm_phy_schemes/mo_reff_main.f90,1214,0,0,0,0,
-nwp_effective_radius,combine_reff,src/atm_phy_schemes/mo_reff_main.f90,1383,0,0,0,0,
-nwp_effective_radius,set_max_reff,src/atm_phy_schemes/mo_reff_main.f90,1427,0,0,0,0,
-nwp_effective_radius,t_reff_calc_construct,src/atm_phy_schemes/mo_reff_types.f90,108,0,0,0,0,
-nwp_effective_radius,t_reff_calc_destruct,src/atm_phy_schemes/mo_reff_types.f90,130,0,0,0,0,
-nwp_effective_radius,t_reff_calc_dom_destruct,src/atm_phy_schemes/mo_reff_types.f90,150,0,0,0,0,
-aes_muphys_graupel,graupel_init,src/atm_phy_aes/mo_cloud_mig/mo_aes_graupel.f90,89,0,0,0,0,not ported - print-only no-op
-aes_muphys_graupel,graupel_finalize,src/atm_phy_aes/mo_cloud_mig/mo_aes_graupel.f90,94,0,0,0,0,not ported - print-only no-op
+nwp_turbdiff_turbtran,vertdiff,src/atm_phy_schemes/turb_vertdiff.f90,107,1,1,1,1,"stage 4: vertdiff bitwise vs compiled oracle on 5 banked vertdiff calls; no traced switch on the ported path, check_grads order 2; banked path only (V22): itndcon=0, lsfluse=lsflcnd=T, no expcor/cirflx/tracers/canopy"
+nwp_vdiff,vdiff_init,src/atm_phy_schemes/mo_turb_vdiff.f90,109,0,0,0,0,"N/A framework (Q6): global init/refcount, solver index tables (port uses static indices), abort reporting; vote small-rem 2026-12-21 (Claude/GLM/codex a/a/a; vdiff/RULES.md 'Remaining routines')"
+nwp_vdiff,vdiff_cleanup,src/atm_phy_schemes/mo_turb_vdiff.f90,136,0,0,0,0,"N/A framework (Q6): global init/refcount, solver index tables (port uses static indices), abort reporting; vote small-rem 2026-12-21 (Claude/GLM/codex a/a/a; vdiff/RULES.md 'Remaining routines')"
+nwp_vdiff,vdiff_down,src/atm_phy_schemes/mo_turb_vdiff.f90,149,1,1,1,1,TTE column portion; explicit surface inputs and transcribed grid-free oracle glue; bitwise at the hard limit on the banked Fortran fixtures (see vdiff RULES.md)
+nwp_vdiff,vdiff_surface_flux,src/atm_phy_schemes/mo_turb_vdiff.f90,757,1,1,1,1,column routine; bitwise at the hard limit on the banked Fortran fixtures (see vdiff RULES.md)
+nwp_vdiff,vdiff_mixed_time_value,src/atm_phy_schemes/mo_turb_vdiff.f90,784,1,1,1,1,column routine; bitwise at the hard limit on the banked Fortran fixtures (see vdiff RULES.md)
+nwp_vdiff,vdiff_new_time_value,src/atm_phy_schemes/mo_turb_vdiff.f90,799,1,1,1,1,column routine; bitwise at the hard limit on the banked Fortran fixtures (see vdiff RULES.md)
+nwp_vdiff,vdiff_get_richtmyer_coeff_momentum,src/atm_phy_schemes/mo_turb_vdiff.f90,831,1,1,1,1,column routine; bitwise at the hard limit on the banked Fortran fixtures (see vdiff RULES.md)
+nwp_vdiff,vdiff_update_boundary,src/atm_phy_schemes/mo_turb_vdiff.f90,906,1,1,1,1,column routine; bitwise at the hard limit on the banked Fortran fixtures (see vdiff RULES.md)
+nwp_vdiff,vdiff_get_tke,src/atm_phy_schemes/mo_turb_vdiff.f90,1019,1,1,1,1,column routine; bitwise at the hard limit on the banked Fortran fixtures (see vdiff RULES.md)
+nwp_vdiff,vdiff_up,src/atm_phy_schemes/mo_turb_vdiff.f90,1072,1,1,1,1,column routine; bitwise at the hard limit on the banked Fortran fixtures (see vdiff RULES.md)
+nwp_vdiff,init_vdiff_solver,src/atm_phy_schemes/mo_turb_vdiff.f90,1216,0,0,0,0,"N/A framework (Q6): global init/refcount, solver index tables (port uses static indices), abort reporting; vote small-rem 2026-12-21 (Claude/GLM/codex a/a/a; vdiff/RULES.md 'Remaining routines')"
+nwp_vdiff,cleanup_vdiff_solver,src/atm_phy_schemes/mo_turb_vdiff.f90,1302,0,0,0,0,"N/A framework (Q6): global init/refcount, solver index tables (port uses static indices), abort reporting; vote small-rem 2026-12-21 (Claude/GLM/codex a/a/a; vdiff/RULES.md 'Remaining routines')"
+nwp_vdiff,matrix_setup_elim,src/atm_phy_schemes/mo_turb_vdiff.f90,1320,1,1,1,1,column routine; bitwise at the hard limit on the banked Fortran fixtures (see vdiff RULES.md)
+nwp_vdiff,rhs_setup,src/atm_phy_schemes/mo_turb_vdiff.f90,1698,1,1,1,1,column routine; bitwise at the hard limit on the banked Fortran fixtures (see vdiff RULES.md)
+nwp_vdiff,rhs_elim,src/atm_phy_schemes/mo_turb_vdiff.f90,1957,1,1,1,1,column routine; bitwise at the hard limit on the banked Fortran fixtures (see vdiff RULES.md)
+nwp_vdiff,matrix_to_richtmyer_coeff,src/atm_phy_schemes/mo_turb_vdiff.f90,2061,1,1,1,1,column routine; bitwise at the hard limit on the banked Fortran fixtures (see vdiff RULES.md)
+nwp_vdiff,rhs_bksub,src/atm_phy_schemes/mo_turb_vdiff.f90,2235,1,1,1,1,column routine; bitwise at the hard limit on the banked Fortran fixtures (see vdiff RULES.md)
+nwp_vdiff,vdiff_tendencies,src/atm_phy_schemes/mo_turb_vdiff.f90,2265,1,1,1,1,TTE path; roughness and KE heating included; bitwise at the hard limit on the banked Fortran fixtures (see vdiff RULES.md)
+nwp_vdiff,atm_exchange_coeff,src/atm_phy_schemes/mo_turb_vdiff_diag.f90,64,1,1,1,1,CPU AES spline and default NWP Tetens TTE closure; bitwise at the hard limit on the banked Fortran fixtures (see vdiff RULES.md)
+nwp_vdiff,sfc_exchange_coeff,src/atm_phy_schemes/mo_turb_vdiff_diag.f90,580,0,0,0,0,N/A (Q7): surface exchange/stability come from repo surface code (user decision); vote small-rem 2026-12-21 (Claude/GLM/codex a/a/a; vdiff/RULES.md 'Remaining routines')
+nwp_vdiff,lookup_error_,src/atm_phy_schemes/mo_turb_vdiff_diag.f90,1322,0,0,0,0,"N/A framework (Q6): global init/refcount, solver index tables (port uses static indices), abort reporting; vote small-rem 2026-12-21 (Claude/GLM/codex a/a/a; vdiff/RULES.md 'Remaining routines')"
+nwp_vdiff,atm_exchange_coeff3d,src/atm_phy_schemes/mo_turb_vdiff_sma.f90,77,0,0,0,0,N/A (Q8): reached only with turb=VDIFF_TURB_3DSMAGORINSKY; Smagorinsky not selectable (user decision); vote small-rem 2026-12-21 (Claude/GLM/codex a/a/a; vdiff/RULES.md 'Remaining routines')
+nwp_vdiff,diffuse_hori_velocity,src/atm_phy_schemes/mo_turb_vdiff_sma.f90,1097,0,0,0,0,N/A (Q8): reached only with turb=VDIFF_TURB_3DSMAGORINSKY; Smagorinsky not selectable (user decision); vote small-rem 2026-12-21 (Claude/GLM/codex a/a/a; vdiff/RULES.md 'Remaining routines')
+nwp_vdiff,diffuse_vert_velocity,src/atm_phy_schemes/mo_turb_vdiff_sma.f90,1306,0,0,0,0,N/A (Q8): reached only with turb=VDIFF_TURB_3DSMAGORINSKY; Smagorinsky not selectable (user decision); vote small-rem 2026-12-21 (Claude/GLM/codex a/a/a; vdiff/RULES.md 'Remaining routines')
+nwp_vdiff,diffuse_scalar,src/atm_phy_schemes/mo_turb_vdiff_sma.f90,1639,0,0,0,0,N/A (Q8): reached only with turb=VDIFF_TURB_3DSMAGORINSKY; Smagorinsky not selectable (user decision); vote small-rem 2026-12-21 (Claude/GLM/codex a/a/a; vdiff/RULES.md 'Remaining routines')
+nwp_vdiff,stability_function_mom,src/atm_phy_schemes/mo_turb_vdiff_sma.f90,1795,0,0,0,0,N/A (Q7): surface exchange/stability come from repo surface code (user decision); vote small-rem 2026-12-21 (Claude/GLM/codex a/a/a; vdiff/RULES.md 'Remaining routines')
+nwp_vdiff,stability_function_heat,src/atm_phy_schemes/mo_turb_vdiff_sma.f90,1819,0,0,0,0,N/A (Q7): surface exchange/stability come from repo surface code (user decision); vote small-rem 2026-12-21 (Claude/GLM/codex a/a/a; vdiff/RULES.md 'Remaining routines')
+nwp_vdiff,businger_mom,src/atm_phy_schemes/mo_turb_vdiff_sma.f90,1847,0,0,0,0,N/A (Q7): surface exchange/stability come from repo surface code (user decision); vote small-rem 2026-12-21 (Claude/GLM/codex a/a/a; vdiff/RULES.md 'Remaining routines')
+nwp_vdiff,businger_heat,src/atm_phy_schemes/mo_turb_vdiff_sma.f90,1890,0,0,0,0,N/A (Q7): surface exchange/stability come from repo surface code (user decision); vote small-rem 2026-12-21 (Claude/GLM/codex a/a/a; vdiff/RULES.md 'Remaining routines')
+nwp_vdiff,vdftofdc,src/atm_phy_schemes/mo_vdftofdc.f90,24,0,0,0,0,"N/A (Q9): no caller in ICON 2026.10; IFS twin ifs_vdf.ifs_tofd_coefficient differs (alpha=27 fixed, *RVDIFTS*PTMST); vote small-rem 2026-12-21 (Claude/GLM/codex a/a/a; vdiff/RULES.md 'Remaining routines')"
+nwp_tiedtke_bechtold,cuascn,src/atm_phy_schemes/mo_cuascn.f90,53,1,1,1,1,"convection/_icon_cuascn.py; call 1 on oracle CUMASTRN inputs (trace job 11790727) 288/288 bitwise; LLO3 block always entered (ICON GPU semantics, vote V1), mutant cuascn_detr CAUGHT; call 2 (lmfit) not executed at default, UNCOVERED; RULE 5 smooth via hard_switches=False (votes R1-R8, widths measured pin 4dd0bc1757), per-class check_grads, gap bank banked/smooth_gaps.json; KNOWN DIFFERENCE: smooth detrainment max ends 3 marginal clouds per arm (W1)"
+nwp_tiedtke_bechtold,cubasmcn,src/atm_phy_schemes/mo_cuascn.f90,1091,0,0,0,0,"N/A, no live call sites (vote C9)"
+nwp_tiedtke_bechtold,cuentr,src/atm_phy_schemes/mo_cuascn.f90,1251,0,0,0,0,"N/A, no live call sites (vote C9)"
+nwp_tiedtke_bechtold,custrat,src/atm_phy_schemes/mo_cuascn.f90,1395,0,0,0,0,"N/A, no live call sites (vote C9)"
+nwp_tiedtke_bechtold,cucalclfd,src/atm_phy_schemes/mo_cucalclfd.f90,24,1,1,1,1,"Optional lightning diagnostics, hard binary64 oracle bitwise, per-column smooth gap bank and gradient tests (vote C1/C2/C3). AMIP writes lfd with CAPE to its custom daily and monthly CF tables (D1-D10)."
+nwp_tiedtke_bechtold,cucalclpi,src/atm_phy_schemes/mo_cucalclpi.f90,25,1,1,1,1,"Optional lightning diagnostics, hard binary64 oracle bitwise, per-column smooth gap bank and gradient tests (vote C1/C2/C3). AMIP writes lpi with CAPE to its custom daily and monthly CF tables (D1-D10)."
+nwp_tiedtke_bechtold,cucalcmlpi,src/atm_phy_schemes/mo_cucalclpi.f90,171,1,1,1,1,"Optional lightning diagnostics, hard binary64 oracle bitwise, per-column smooth gap bank and gradient tests (vote C1/C2/C3). AMIP writes mlpi and koi with CAPE to its custom daily and monthly CF tables (D1-D10)."
+nwp_tiedtke_bechtold,cudlfsn,src/atm_phy_schemes/mo_cudescn.f90,47,1,1,1,1,"convection/_icon_cudescn.py; with CUDDRAFN 228/228 bitwise on oracle CUMASTRN inputs, mutant cuddrafn_entr CAUGHT; RULE 5 smooth via hard_switches=False (votes R1-R8, widths measured pin 4dd0bc1757), per-class check_grads, gap bank banked/smooth_gaps.json"
+nwp_tiedtke_bechtold,cuddrafn,src/atm_phy_schemes/mo_cudescn.f90,396,1,1,1,1,"convection/_icon_cudescn.py; 228/228 bitwise (with CUDLFSN) on oracle CUMASTRN inputs; PDMFDE (never read by CUMASTRN, stale in no-downdraught columns) not returned; RULE 5 smooth via hard_switches=False (votes R1-R8, widths measured pin 4dd0bc1757), per-class check_grads, gap bank banked/smooth_gaps.json"
+nwp_tiedtke_bechtold,cuflxn,src/atm_phy_schemes/mo_cuflxtends.f90,72,1,1,1,1,"convection/_icon_cuflxn.py; 228/228 port arrays bitwise on oracle CUMASTRN inputs (PSNDE not returned, zero at default), mutant cuflxn_wetb CAUGHT; lmfdsnow/lconv_cdnc_interp raise; RULE 5 smooth via hard_switches=False (votes R1-R8, widths measured pin 4dd0bc1757), per-class check_grads, gap bank banked/smooth_gaps.json"
+nwp_tiedtke_bechtold,cudtdqn,src/atm_phy_schemes/mo_cuflxtends.f90,579,1,1,1,1,"convection/_icon_cuflxn.py; with CUDUDV+CUBIDIAG 60/60 bitwise on oracle CUMASTRN inputs, mutant cutend_rmfsol CAUGHT; no traced-value switch, implicit-solve level masks structural (vote R2)"
+nwp_tiedtke_bechtold,cududv,src/atm_phy_schemes/mo_cuflxtends.f90,1015,1,1,1,1,"convection/_icon_cuflxn.py; 60/60 bitwise (with CUDTDQN+CUBIDIAG) on oracle CUMASTRN inputs; no traced-value switch, implicit-solve level masks structural (vote R2)"
+nwp_tiedtke_bechtold,cuctracer,src/atm_phy_schemes/mo_cuflxtends.f90,1374,0,0,0,0,"N/A: ART/ComIn add-on, out of scope by ASKED user decision 'Add-ons: none'"
+nwp_tiedtke_bechtold,cubidiag,src/atm_phy_schemes/mo_cuflxtends.f90,1780,1,1,1,1,"convection/_icon_cuflxn.py::_cubidiag; 60/60 bitwise via CUDTDQN/CUDUDV; no traced-value switch, implicit-solve level masks structural (vote R2)"
+nwp_tiedtke_bechtold,compute_msgwam_heating,src/atm_phy_schemes/mo_cuflxtends.f90,1917,0,0,0,0,"N/A, MS-GWaM heating is outside this port (vote C13)"
+nwp_tiedtke_bechtold,foedelta,src/atm_phy_schemes/mo_cufunctions.f90,132,1,1,1,1,"FOE phase helpers, hard binary64 oracle bitwise and R5 phase width tested (vote C5)"
+nwp_tiedtke_bechtold,foeldcp,src/atm_phy_schemes/mo_cufunctions.f90,139,1,1,1,1,"FOE phase helpers, hard binary64 oracle bitwise and R5 phase width tested (vote C5)"
+nwp_tiedtke_bechtold,foeewl,src/atm_phy_schemes/mo_cufunctions.f90,146,1,1,1,1,"reused _ifs_thermo.foeeliq unchanged, bitwise vs ICON oracle (job 11790659, glibc exp; tests/atmosphere/test_icon_tiedtke_bechtold_oracle.py); no switch"
+nwp_tiedtke_bechtold,foeewi,src/atm_phy_schemes/mo_cufunctions.f90,153,1,1,1,1,"reused _ifs_thermo.foeeice unchanged, bitwise vs ICON oracle (job 11790659, glibc exp; tests/atmosphere/test_icon_tiedtke_bechtold_oracle.py); no switch"
+nwp_tiedtke_bechtold,foealfa,src/atm_phy_schemes/mo_cufunctions.f90,190,1,1,0,1,"reused _ifs_thermo.foealfa unchanged, bitwise vs ICON oracle (job 11790659, glibc exp; tests/atmosphere/test_icon_tiedtke_bechtold_oracle.py); FOEALFA's T clip has no smooth form yet (smoothed when its convection consumer is ported)"
+nwp_tiedtke_bechtold,foeewm,src/atm_phy_schemes/mo_cufunctions.f90,204,1,1,0,1,"reused _ifs_thermo.foeewm unchanged, bitwise vs ICON oracle (job 11790659, glibc exp; tests/atmosphere/test_icon_tiedtke_bechtold_oracle.py); FOEALFA's T clip has no smooth form yet (smoothed when its convection consumer is ported)"
+nwp_tiedtke_bechtold,foedem,src/atm_phy_schemes/mo_cufunctions.f90,213,1,1,0,1,"reused _ifs_thermo.foedem unchanged, bitwise vs ICON oracle (job 11790659, glibc exp; tests/atmosphere/test_icon_tiedtke_bechtold_oracle.py); FOEALFA's T clip has no smooth form yet (smoothed when its convection consumer is ported)"
+nwp_tiedtke_bechtold,foeldcpm,src/atm_phy_schemes/mo_cufunctions.f90,221,1,1,0,1,"reused _ifs_thermo.foeldcpm unchanged, bitwise vs ICON oracle (job 11790659, glibc exp; tests/atmosphere/test_icon_tiedtke_bechtold_oracle.py); FOEALFA's T clip has no smooth form yet (smoothed when its convection consumer is ported)"
+nwp_tiedtke_bechtold,foealfcu,src/atm_phy_schemes/mo_cufunctions.f90,258,1,1,1,1,"reused _ifs_thermo.foealfcu unchanged, bitwise vs ICON oracle (job 11790659, glibc exp; tests/atmosphere/test_icon_tiedtke_bechtold_oracle.py); smooth form via IfsSmooth sm"
+nwp_tiedtke_bechtold,foeewmcu,src/atm_phy_schemes/mo_cufunctions.f90,272,1,1,1,1,"reused _ifs_thermo.foeewmcu unchanged, bitwise vs ICON oracle (job 11790659, glibc exp; tests/atmosphere/test_icon_tiedtke_bechtold_oracle.py); smooth form via IfsSmooth sm"
+nwp_tiedtke_bechtold,foedemcu,src/atm_phy_schemes/mo_cufunctions.f90,285,1,1,1,1,"reused _ifs_thermo.foedemcu unchanged, bitwise vs ICON oracle (job 11790659, glibc exp; tests/atmosphere/test_icon_tiedtke_bechtold_oracle.py); smooth form via IfsSmooth sm"
+nwp_tiedtke_bechtold,foeldcpmcu,src/atm_phy_schemes/mo_cufunctions.f90,293,1,1,1,1,"reused _ifs_thermo.foeldcpmcu unchanged, bitwise vs ICON oracle (job 11790659, glibc exp; tests/atmosphere/test_icon_tiedtke_bechtold_oracle.py); smooth form via IfsSmooth sm"
+nwp_tiedtke_bechtold,foelhmcu,src/atm_phy_schemes/mo_cufunctions.f90,301,1,1,1,1,"reused _ifs_thermo.foelhmcu unchanged, bitwise vs ICON oracle (job 11790659, glibc exp; tests/atmosphere/test_icon_tiedtke_bechtold_oracle.py); smooth form via IfsSmooth sm"
+nwp_tiedtke_bechtold,foeles_v,src/atm_phy_schemes/mo_cufunctions.f90,328,1,1,1,1,"Vector FOE helpers, binary64 oracle bitwise, mixed phase reuses R5 (vote C5)"
+nwp_tiedtke_bechtold,foeies_v,src/atm_phy_schemes/mo_cufunctions.f90,335,1,1,1,1,"Vector FOE helpers, binary64 oracle bitwise, mixed phase reuses R5 (vote C5)"
+nwp_tiedtke_bechtold,foeewm_v,src/atm_phy_schemes/mo_cufunctions.f90,342,1,1,1,1,"Vector FOE helpers, binary64 oracle bitwise, mixed phase reuses R5 (vote C5)"
+nwp_tiedtke_bechtold,foeewmcu_v,src/atm_phy_schemes/mo_cufunctions.f90,350,1,1,1,1,"Vector FOE helpers, binary64 oracle bitwise, mixed phase reuses R5 (vote C5)"
+nwp_tiedtke_bechtold,cuancape2,src/atm_phy_schemes/mo_cufunctions.f90,478,0,0,0,0,"N/A, no live call sites (vote C9)"
+nwp_tiedtke_bechtold,cuinin,src/atm_phy_schemes/mo_cuinit.f90,49,1,1,1,1,"convection/_icon_cuinit.py; chained SATUR->CUININ->CUBASEN 300/300 bitwise vs ICON oracle (glibc exp), mutant cubasen_zmix CAUGHT; RULE 5 smooth via hard_switches=False (votes R1-R8, widths measured pin 4dd0bc1757), per-class check_grads, gap bank banked/smooth_gaps.json"
+nwp_tiedtke_bechtold,cubasen,src/atm_phy_schemes/mo_cuinit.f90,323,1,1,1,1,"convection/_icon_cuinit.py; chained SATUR->CUININ->CUBASEN 300/300 bitwise vs ICON oracle (glibc exp), mutant cubasen_zmix CAUGHT; non-default itype_parcel_ascent/lgrayzone/lvv_shallow_deep raise; RULE 5 smooth via hard_switches=False (votes R1-R8, widths measured pin 4dd0bc1757), per-class check_grads, gap bank banked/smooth_gaps.json"
+nwp_tiedtke_bechtold,cumastrn,src/atm_phy_schemes/mo_cumaster.f90,70,1,1,1,1,"convection/_icon_cumastrn.py; chained end to end 408/408 defined outputs bitwise vs ICON oracle (glibc exp) on 12 sets, random-start, column-alone and fuzz sets; mutant cumastrn_ddlim CAUGHT; XLA exp 240/408, max rel 1.0e-12 (known difference); non-default static switches raise; glue RULE 5 smooth form (hard_switches=False): per-column gap <= 3.01e-10, whole-scheme gradients finite 12/12; glue + callees smooth (hard_switches=False): whole-scheme gradients finite 12/12, nonzero 12/12; opt-in BechtoldConfig.ifs_variant=icon via convection/_icon_faithful.py; setup derivations tested against standalone Fortran (132/132 bitwise), see tiedtke_bechtold/RULES.md W5-W21; Task B wires latitude, global static mountain mask and carried liquid/ice into the unified pipeline and hydrostatic/MPAS bridge; opt-in Morrison deck config/amip/amip_icon_tb.yaml; host neighbour stencils differ from ICON triangles (tiedtke_bechtold/RULES.md)"
+nwp_tiedtke_bechtold,rlv,src/atm_phy_schemes/mo_cuparameters.f90,558,0,0,0,0,"N/A, SUCST print-only dependencies or unused helpers (vote C7)"
+nwp_tiedtke_bechtold,rls,src/atm_phy_schemes/mo_cuparameters.f90,564,0,0,0,0,"N/A, SUCST print-only dependencies or unused helpers (vote C7)"
+nwp_tiedtke_bechtold,rlf,src/atm_phy_schemes/mo_cuparameters.f90,570,0,0,0,0,"N/A, SUCST print-only dependencies or unused helpers (vote C7)"
+nwp_tiedtke_bechtold,esw,src/atm_phy_schemes/mo_cuparameters.f90,576,0,0,0,0,"N/A, print-only saturation-curve duplicates (vote C8)"
+nwp_tiedtke_bechtold,ess,src/atm_phy_schemes/mo_cuparameters.f90,582,0,0,0,0,"N/A, print-only saturation-curve duplicates (vote C8)"
+nwp_tiedtke_bechtold,es,src/atm_phy_schemes/mo_cuparameters.f90,588,0,0,0,0,"N/A, print-only saturation-curve duplicates (vote C8)"
+nwp_tiedtke_bechtold,rteta,src/atm_phy_schemes/mo_cuparameters.f90,599,0,0,0,0,"N/A, SUCST print-only dependencies or unused helpers (vote C7)"
+nwp_tiedtke_bechtold,rel,src/atm_phy_schemes/mo_cuparameters.f90,605,0,0,0,0,"N/A, SUCST print-only dependencies or unused helpers (vote C7)"
+nwp_tiedtke_bechtold,rem,src/atm_phy_schemes/mo_cuparameters.f90,611,0,0,0,0,"N/A, SUCST print-only dependencies or unused helpers (vote C7)"
+nwp_tiedtke_bechtold,rrs,src/atm_phy_schemes/mo_cuparameters.f90,617,0,0,0,0,"N/A, SUCST print-only dependencies or unused helpers (vote C7)"
+nwp_tiedtke_bechtold,rlls,src/atm_phy_schemes/mo_cuparameters.f90,625,0,0,0,0,"N/A, SUCST print-only dependencies or unused helpers (vote C7)"
+nwp_tiedtke_bechtold,rllls,src/atm_phy_schemes/mo_cuparameters.f90,631,0,0,0,0,"N/A, SUCST print-only dependencies or unused helpers (vote C7)"
+nwp_tiedtke_bechtold,rds,src/atm_phy_schemes/mo_cuparameters.f90,639,0,0,0,0,"N/A, SUCST print-only dependencies or unused helpers (vote C7)"
+nwp_tiedtke_bechtold,ret,src/atm_phy_schemes/mo_cuparameters.f90,645,0,0,0,0,"N/A, SUCST print-only dependencies or unused helpers (vote C7)"
+nwp_tiedtke_bechtold,ndd,src/atm_phy_schemes/mo_cuparameters.f90,654,0,0,0,0,"N/A, SUCST print-only dependencies or unused helpers (vote C7)"
+nwp_tiedtke_bechtold,nmm,src/atm_phy_schemes/mo_cuparameters.f90,660,0,0,0,0,"N/A, SUCST print-only dependencies or unused helpers (vote C7)"
+nwp_tiedtke_bechtold,nccaa,src/atm_phy_schemes/mo_cuparameters.f90,666,0,0,0,0,"N/A, SUCST print-only dependencies or unused helpers (vote C7)"
+nwp_tiedtke_bechtold,naa,src/atm_phy_schemes/mo_cuparameters.f90,672,0,0,0,0,"N/A, SUCST print-only dependencies or unused helpers (vote C7)"
+nwp_tiedtke_bechtold,namd,src/atm_phy_schemes/mo_cuparameters.f90,678,0,0,0,0,"N/A, SUCST print-only dependencies or unused helpers (vote C7)"
+nwp_tiedtke_bechtold,ncth,src/atm_phy_schemes/mo_cuparameters.f90,684,0,0,0,0,"N/A, SUCST print-only dependencies or unused helpers (vote C7)"
+nwp_tiedtke_bechtold,ncent,src/atm_phy_schemes/mo_cuparameters.f90,690,0,0,0,0,"N/A, SUCST print-only dependencies or unused helpers (vote C7)"
+nwp_tiedtke_bechtold,nyearc,src/atm_phy_schemes/mo_cuparameters.f90,696,0,0,0,0,"N/A, SUCST print-only dependencies or unused helpers (vote C7)"
+nwp_tiedtke_bechtold,nconstruct_date,src/atm_phy_schemes/mo_cuparameters.f90,702,0,0,0,0,"N/A, SUCST print-only dependencies or unused helpers (vote C7)"
+nwp_tiedtke_bechtold,nzzaa,src/atm_phy_schemes/mo_cuparameters.f90,708,0,0,0,0,"N/A, SUCST print-only dependencies or unused helpers (vote C7)"
+nwp_tiedtke_bechtold,nzzmm,src/atm_phy_schemes/mo_cuparameters.f90,714,0,0,0,0,"N/A, SUCST print-only dependencies or unused helpers (vote C7)"
+nwp_tiedtke_bechtold,rjudat,src/atm_phy_schemes/mo_cuparameters.f90,720,0,0,0,0,"N/A, SUCST print-only dependencies or unused helpers (vote C7)"
+nwp_tiedtke_bechtold,rtime,src/atm_phy_schemes/mo_cuparameters.f90,730,0,0,0,0,"N/A, SUCST print-only dependencies or unused helpers (vote C7)"
+nwp_tiedtke_bechtold,phihu,src/atm_phy_schemes/mo_cuparameters.f90,763,0,0,0,0,"N/A, unused setup data or private lookup-table helpers (vote C7)"
+nwp_tiedtke_bechtold,phimu,src/atm_phy_schemes/mo_cuparameters.f90,769,0,0,0,0,"N/A, unused setup data or private lookup-table helpers (vote C7)"
+nwp_tiedtke_bechtold,phims,src/atm_phy_schemes/mo_cuparameters.f90,779,0,0,0,0,"N/A, unused setup data or private lookup-table helpers (vote C7)"
+nwp_tiedtke_bechtold,phihs,src/atm_phy_schemes/mo_cuparameters.f90,785,0,0,0,0,"N/A, unused setup data or private lookup-table helpers (vote C7)"
+nwp_tiedtke_bechtold,sucst,src/atm_phy_schemes/mo_cuparameters.f90,795,1,1,0,1,"constants: _ifs_thermo.icon_thermo() (arm N) / lego_thermo() (arm L), bitwise vs ICON oracle (job 11790659, glibc exp; tests/atmosphere/test_icon_tiedtke_bechtold_oracle.py); setup routine, nothing to differentiate"
+nwp_tiedtke_bechtold,sucumf,src/atm_phy_schemes/mo_cuparameters.f90,1063,1,1,0,1,"convection/_icon_cumastrn.py::icon_sucumf, default path only (non-default flags raise, vote U3); 12/12 fixture files bitwise vs oracle state, mutant sucumf_zres CAUGHT; static tuning in Python floats; shared KCON1/2 search also accepts traced per-step full-level column pressure at the ICON seam (W9)"
+nwp_tiedtke_bechtold,su_yoethf,src/atm_phy_schemes/mo_cuparameters.f90,1522,1,1,0,1,"constants: _ifs_thermo.icon_thermo() (arm N) / lego_thermo() (arm L), bitwise vs ICON oracle (job 11790659, glibc exp; tests/atmosphere/test_icon_tiedtke_bechtold_oracle.py); setup routine, nothing to differentiate"
+nwp_tiedtke_bechtold,sucldp,src/atm_phy_schemes/mo_cuparameters.f90,1575,0,0,0,0,"N/A, unused setup data or private lookup-table helpers (vote C7)"
+nwp_tiedtke_bechtold,suphli,src/atm_phy_schemes/mo_cuparameters.f90,1661,1,1,0,1,"Static setup, assignment order and outputs bitwise against the setup oracle (vote C6)"
+nwp_tiedtke_bechtold,suvdf,src/atm_phy_schemes/mo_cuparameters.f90,1788,1,1,0,1,"Static setup, assignment order and outputs bitwise against the setup oracle (vote C6)"
+nwp_tiedtke_bechtold,suvdfs,src/atm_phy_schemes/mo_cuparameters.f90,1881,0,0,0,0,"N/A, unused setup data or private lookup-table helpers (vote C7)"
+nwp_tiedtke_bechtold,sugwd,src/atm_phy_schemes/mo_cuparameters.f90,2063,1,1,0,1,"Static setup, assignment order and outputs bitwise against the setup oracle (vote C6)"
+nwp_tiedtke_bechtold,dr_hook,src/atm_phy_schemes/mo_cuparameters.f90,2246,0,0,0,0,"N/A, profiling stub (vote C11)"
+nwp_tiedtke_bechtold,vdiv,src/atm_phy_schemes/mo_cuparameters.f90,2259,0,0,0,0,"N/A, elementwise JAX translations in T19 (vote C11)"
+nwp_tiedtke_bechtold,vexp,src/atm_phy_schemes/mo_cuparameters.f90,2270,0,0,0,0,"N/A, elementwise JAX translations in T19 (vote C11)"
+nwp_tiedtke_bechtold,vrec,src/atm_phy_schemes/mo_cuparameters.f90,2282,0,0,0,0,"N/A, elementwise JAX translations in T19 (vote C11)"
+nwp_tiedtke_bechtold,vlog,src/atm_phy_schemes/mo_cuparameters.f90,2294,0,0,0,0,"N/A, elementwise JAX translations in T19 (vote C11)"
+nwp_tiedtke_bechtold,satur,src/atm_phy_schemes/mo_adjust.f90,58,1,1,1,1,"_ifs_thermo.icon_satur_qsat (KFLAG 1, LPHYLIN F; zcor from q, unlike OpenIFS), bitwise vs ICON oracle (job 11790659, glibc exp; tests/atmosphere/test_icon_tiedtke_bechtold_oracle.py); 0.5 cap hard (vote D8)"
+nwp_tiedtke_bechtold,cuadjtq,src/atm_phy_schemes/mo_adjust.f90,219,1,1,1,1,"KCALL 1/2/3 reused _ifs_thermo.cuadjtq unchanged, bitwise vs ICON oracle (job 11790659, glibc exp; tests/atmosphere/test_icon_tiedtke_bechtold_oracle.py); smooth forms via sm; KCALL 0/4/5 and LPHYLIN branches unreachable (lphylin F), not ported (D9)"
+nwp_tiedtke_bechtold,cuadjtqs,src/atm_phy_schemes/mo_adjust.f90,777,0,0,0,0,"N/A, guarded by LPHYLIN which SUPHLI sets false (vote C10)"
+nwp_sso_lott_miller,sso,src/atm_phy_schemes/mo_sso_cosmo.f90,110,1,1,1,1,"ported as icon_sso_drag (standalone, not wired; vote S1); sso/sso_setup/gw_stress/gw_profil in one module; hard form bitwise vs compiled oracle; interface x0.125 + ssolim cap not ported (KNOWN DIFFERENCE)"
+nwp_sso_lott_miller,sso_setup,src/atm_phy_schemes/mo_sso_cosmo.f90,540,1,1,1,1,
+nwp_sso_lott_miller,gw_stress,src/atm_phy_schemes/mo_sso_cosmo.f90,1108,1,1,1,1,
+nwp_sso_lott_miller,gw_profil,src/atm_phy_schemes/mo_sso_cosmo.f90,1207,1,1,1,1,
+nwp_gwd_orr_ern_bechtold,gwdrag_wms,src/atm_phy_schemes/mo_gwd_wms.f90,57,1,1,1,1,"icon_wms option of gravity_wave_drag/ifs_wms.py (wms_drag); bitwise vs compiled ICON incl. mo_nwp_gw_interface post-processing; lozpr / nslope / gptwo branches not reachable at ICON settings, not ported"
+nwp_gwd_orr_ern_bechtold,sugwwms,src/atm_phy_schemes/data_gwd.f90,67,1,1,1,1,launch level = wms_launch_level (same 450 hPa rule) on the lane's standard pressures; namelist values in icon_wms_config
+nwp_cloud_cover,cover_cosmo,src/atm_phy_schemes/mo_cover_cosmo.f90,63,1,1,1,1,"icldm_rad=3 branch only (the one ICON NWP calls); oracle .physics-validator/icon_oracle/cloud_cover (job 11790734, 20 fixtures bitwise); RULE 5 smoothing, per-column gaps in tests/atmosphere/clouds/unit; not wired (inputs absent, user question)"
+nwp_cloud_cover,cloud_cover_simple,src/atm_phy_schemes/mo_cloud_cover.f90,47,1,1,1,1,"cases 0 and 5; oracle .physics-validator/icon_oracle/cloud_cover (job 11790734, 20 fixtures bitwise); RULE 5 smoothing, per-column gaps in tests/atmosphere/clouds/unit; not wired (inputs absent, user question)"
+nwp_cloud_cover,cldcov_koe_init,src/physics_granules/cldcov_koe/mo_cldcov_koe.f90,68,1,1,0,1,"config glue: IconCloudCoverConfig + icon_koe_config_update (no traced state); oracle .physics-validator/icon_oracle/cloud_cover (job 11790734, 20 fixtures bitwise); RULE 5 smoothing, per-column gaps in tests/atmosphere/clouds/unit; not wired (inputs absent, user question)"
+nwp_cloud_cover,cldcov_koe,src/physics_granules/cldcov_koe/mo_cldcov_koe.f90,82,1,1,1,1,"oracle .physics-validator/icon_oracle/cloud_cover (job 11790734, 20 fixtures bitwise); RULE 5 smoothing, per-column gaps in tests/atmosphere/clouds/unit; not wired (inputs absent, user question)"
+nwp_cloud_cover,cldcov_koe_public_init,src/physics_granules/cldcov_koe/mo_cldcov_koe_public.f90,37,1,1,0,1,"config glue: IconCloudCoverConfig + icon_koe_config_update (no traced state); oracle .physics-validator/icon_oracle/cloud_cover (job 11790734, 20 fixtures bitwise); RULE 5 smoothing, per-column gaps in tests/atmosphere/clouds/unit; not wired (inputs absent, user question)"
+nwp_cloud_cover,cldcov_koe_public,src/physics_granules/cldcov_koe/mo_cldcov_koe_public.f90,47,1,1,1,1,"oracle .physics-validator/icon_oracle/cloud_cover (job 11790734, 20 fixtures bitwise); RULE 5 smoothing, per-column gaps in tests/atmosphere/clouds/unit; not wired (inputs absent, user question)"
+nwp_effective_radius,one_mom_reff_coefficients,src/atm_phy_schemes/mo_reff_main.f90,48,1,1,0,1,"static init (icon_init_reff_calc, glibc tgamma/pow), coefficients read back bitwise; microph_param 4-9 raise (two-moment not ported); oracle .physics-validator/icon_oracle/effective_radius (jobs 11794065, 11794115: 55 fixtures bitwise, no -fdefault-real-8)"
+nwp_effective_radius,one_mom_calculate_ncn,src/atm_phy_schemes/mo_reff_main.f90,198,1,1,1,1,"oracle .physics-validator/icon_oracle/effective_radius (jobs 11794065, 11794115: 55 fixtures bitwise, no -fdefault-real-8); RULE 5 smoothing, per-column gaps in tests/atmosphere/microphysics/unit; not wired (driver state absent, user question)"
+nwp_effective_radius,two_mom_reff_coefficients_for_gscp3,src/atm_phy_schemes/mo_reff_main.f90,439,1,1,0,1,"static init (icon_init_reff_calc, glibc tgamma/pow), coefficients read back bitwise; microph_param 4-9 raise (two-moment not ported); oracle .physics-validator/icon_oracle/effective_radius (jobs 11794065, 11794115: 55 fixtures bitwise, no -fdefault-real-8)"
+nwp_effective_radius,init_reff_calc,src/atm_phy_schemes/mo_reff_main.f90,522,1,1,0,1,"static init (icon_init_reff_calc, glibc tgamma/pow), coefficients read back bitwise; microph_param 4-9 raise (two-moment not ported); oracle .physics-validator/icon_oracle/effective_radius (jobs 11794065, 11794115: 55 fixtures bitwise, no -fdefault-real-8)"
+nwp_effective_radius,reff_coeff_monodisperse_spherical,src/atm_phy_schemes/mo_reff_main.f90,772,1,1,0,1,"static init (icon_init_reff_calc, glibc tgamma/pow), coefficients read back bitwise; microph_param 4-9 raise (two-moment not ported); oracle .physics-validator/icon_oracle/effective_radius (jobs 11794065, 11794115: 55 fixtures bitwise, no -fdefault-real-8)"
+nwp_effective_radius,mapping_indices,src/atm_phy_schemes/mo_reff_main.f90,791,1,1,1,1,"oracle .physics-validator/icon_oracle/effective_radius (jobs 11794065, 11794115: 55 fixtures bitwise, no -fdefault-real-8); RULE 5 smoothing, per-column gaps in tests/atmosphere/microphysics/unit; not wired (driver state absent, user question)"
+nwp_effective_radius,mapping_indices_gscp3,src/atm_phy_schemes/mo_reff_main.f90,922,1,1,1,1,"oracle .physics-validator/icon_oracle/effective_radius (jobs 11794065, 11794115: 55 fixtures bitwise, no -fdefault-real-8); RULE 5 smoothing, per-column gaps in tests/atmosphere/microphysics/unit; not wired (driver state absent, user question)"
+nwp_effective_radius,calculate_reff,src/atm_phy_schemes/mo_reff_main.f90,1037,1,1,1,1,"oracle .physics-validator/icon_oracle/effective_radius (jobs 11794065, 11794115: 55 fixtures bitwise, no -fdefault-real-8); RULE 5 smoothing, per-column gaps in tests/atmosphere/microphysics/unit; not wired (driver state absent, user question)"
+nwp_effective_radius,calculate_ncn,src/atm_phy_schemes/mo_reff_main.f90,1214,1,1,1,1,"oracle .physics-validator/icon_oracle/effective_radius (jobs 11794065, 11794115: 55 fixtures bitwise, no -fdefault-real-8); RULE 5 smoothing, per-column gaps in tests/atmosphere/microphysics/unit; not wired (driver state absent, user question)"
+nwp_effective_radius,combine_reff,src/atm_phy_schemes/mo_reff_main.f90,1383,1,1,1,1,"oracle .physics-validator/icon_oracle/effective_radius (jobs 11794065, 11794115: 55 fixtures bitwise, no -fdefault-real-8); RULE 5 smoothing, per-column gaps in tests/atmosphere/microphysics/unit; not wired (driver state absent, user question)"
+nwp_effective_radius,set_max_reff,src/atm_phy_schemes/mo_reff_main.f90,1427,1,1,1,1,"oracle .physics-validator/icon_oracle/effective_radius (jobs 11794065, 11794115: 55 fixtures bitwise, no -fdefault-real-8); RULE 5 smoothing, per-column gaps in tests/atmosphere/microphysics/unit; not wired (driver state absent, user question)"
+nwp_effective_radius,t_reff_calc_construct,src/atm_phy_schemes/mo_reff_types.f90,108,1,0,0,0,"allocation glue, no computation: replaced by the IconReffCalc NamedTuple"
+nwp_effective_radius,t_reff_calc_destruct,src/atm_phy_schemes/mo_reff_types.f90,130,1,0,0,0,"allocation glue, no computation: replaced by the IconReffCalc NamedTuple"
+nwp_effective_radius,t_reff_calc_dom_destruct,src/atm_phy_schemes/mo_reff_types.f90,150,1,0,0,0,"allocation glue, no computation: replaced by the IconReffCalc NamedTuple"
+aes_muphys_graupel,graupel_init,src/atm_phy_aes/mo_cloud_mig/mo_aes_graupel.f90,89,0,0,0,0,"N/A print-only no-op (votes Q11 stage 4, Q12 small-rem a/a/a)"
+aes_muphys_graupel,graupel_finalize,src/atm_phy_aes/mo_cloud_mig/mo_aes_graupel.f90,94,0,0,0,0,"N/A print-only no-op (votes Q11 stage 4, Q12 small-rem a/a/a)"
 aes_muphys_graupel,graupel_run,src/atm_phy_aes/mo_cloud_mig/mo_aes_graupel.f90,99,1,1,1,1,
 aes_muphys_graupel,precip,src/atm_phy_aes/mo_cloud_mig/mo_aes_graupel.f90,377,1,1,1,1,
 aes_muphys_graupel,vm,src/atm_phy_aes/mo_cloud_mig/mo_aes_graupel.f90,406,1,1,1,1,
@@ -412,115 +412,115 @@ aes_muphys_graupel,vapor_x_ice,src/atm_phy_aes/mo_cloud_mig/mo_aes_graupel.f90,9
 aes_muphys_graupel,vapor_x_snow,src/atm_phy_aes/mo_cloud_mig/mo_aes_graupel.f90,973,1,1,1,1,
 aes_muphys_graupel,vapor_x_graupel,src/atm_phy_aes/mo_cloud_mig/mo_aes_graupel.f90,1028,1,1,1,1,
 aes_muphys_graupel,cloud_mig,src/atm_phy_aes/mo_cloud_mig/mo_cloud_mig.f90,25,1,0,1,1,ported as icon_aes_graupel_microphysics with the repo saturation adjustment (user 2026-12-15); sequence gap vs ICON recorded as KNOWN DIFFERENCE
-aes_muphys_graupel,saturation_adjustment,src/atm_phy_aes/mo_aes_thermo.f90,62,0,0,0,0,not ported - replaced by repo saturation adjustment (user 2026-12-15)
+aes_muphys_graupel,saturation_adjustment,src/atm_phy_aes/mo_aes_thermo.f90,62,0,0,0,0,"not ported - replaced by repo saturation_adjustment_gsam (user 2026-12-15); not equivalent, no equivalence test (vote Q5 small-rem a/a/a)"
 aes_muphys_graupel,internal_energy,src/atm_phy_aes/mo_aes_thermo.f90,178,1,1,1,1,
 aes_muphys_graupel,t_from_internal_energy,src/atm_phy_aes/mo_aes_thermo.f90,202,1,1,1,1,
-aes_muphys_graupel,potential_temperature,src/atm_phy_aes/mo_aes_thermo.f90,226,0,0,0,0,"not ported - not called by graupel_run or cloud_mig (gcov: never executed, job 11774351)"
-aes_muphys_graupel,dewpoint_temperature,src/atm_phy_aes/mo_aes_thermo.f90,241,0,0,0,0,"not ported - not called by graupel_run or cloud_mig (gcov: never executed, job 11774351)"
-aes_muphys_graupel,specific_humidity,src/atm_phy_aes/mo_aes_thermo.f90,268,0,0,0,0,"not ported - not called by graupel_run or cloud_mig (gcov: never executed, job 11774351)"
+aes_muphys_graupel,potential_temperature,src/atm_phy_aes/mo_aes_thermo.f90,226,1,1,1,1,"icon_aes_graupel.icon_aes_potential_temperature; 0 ULP vs compiled ICON, eager+jit, synthetic + real input (oracle job 11902824); vote Q1 small-rem"
+aes_muphys_graupel,dewpoint_temperature,src/atm_phy_aes/mo_aes_thermo.f90,241,1,1,1,1,"icon_aes_graupel.icon_aes_dewpoint_temperature; 0 ULP vs compiled ICON, eager+jit, synthetic + real input (oracle job 11902824); vote Q1 small-rem; smooth phase/MIN default, per-case gaps stored (max 2.22 K phase band, 0.69 K MIN)"
+aes_muphys_graupel,specific_humidity,src/atm_phy_aes/mo_aes_thermo.f90,268,1,1,1,1,"icon_aes_graupel.icon_aes_specific_humidity; 0 ULP vs compiled ICON, eager+jit, synthetic + real input (oracle job 11902824); vote Q1 small-rem"
 aes_muphys_graupel,sat_pres_water,src/atm_phy_aes/mo_aes_thermo.f90,285,1,1,1,1,"ported via reuse: icon_switches.qsat_rho (shared with NWP graupel, vote V10)"
 aes_muphys_graupel,sat_pres_ice,src/atm_phy_aes/mo_aes_thermo.f90,297,1,1,1,1,"ported via reuse: icon_switches.qsat_rho (shared with NWP graupel, vote V10)"
 aes_muphys_graupel,qsat_rho,src/atm_phy_aes/mo_aes_thermo.f90,309,1,1,1,1,"ported via reuse: icon_switches.qsat_rho (shared with NWP graupel, vote V10)"
 aes_muphys_graupel,qsat_ice_rho,src/atm_phy_aes/mo_aes_thermo.f90,321,1,1,1,1,"ported via reuse: icon_switches.qsat_rho (shared with NWP graupel, vote V10)"
-aes_muphys_graupel,dqsatdt_rho,src/atm_phy_aes/mo_aes_thermo.f90,333,0,0,0,0,not ported - replaced by repo saturation adjustment (user 2026-12-15)
-aes_muphys_graupel,dqsatdt,src/atm_phy_aes/mo_aes_thermo.f90,345,0,0,0,0,"not ported - not called by graupel_run or cloud_mig (gcov: never executed, job 11774351)"
-aes_muphys_graupel,dqsatdt_ice,src/atm_phy_aes/mo_aes_thermo.f90,357,0,0,0,0,"not ported - not called by graupel_run or cloud_mig (gcov: never executed, job 11774351)"
-aes_muphys_graupel,vaporization_energy,src/atm_phy_aes/mo_aes_thermo.f90,369,0,0,0,0,"not ported - not called by graupel_run or cloud_mig (gcov: never executed, job 11774351)"
-aes_muphys_graupel,sublimation_energy,src/atm_phy_aes/mo_aes_thermo.f90,381,0,0,0,0,"not ported - not called by graupel_run or cloud_mig (gcov: never executed, job 11774351)"
-aes_tmx_vdf,step_forward_explicit_euler,src/atm_phy_aes/tmx/mo_tmx_numerics.f90,39,0,0,0,0,
-aes_tmx_vdf,diffuse_vertical_explicit,src/atm_phy_aes/tmx/mo_tmx_numerics.f90,62,0,0,0,0,
-aes_tmx_vdf,diffuse_vertical_implicit,src/atm_phy_aes/tmx/mo_tmx_numerics.f90,132,0,0,0,0,
-aes_tmx_vdf,get_normal_velocity_vertex,src/atm_phy_aes/tmx/mo_tmx_numerics.f90,219,0,0,0,0,
-aes_tmx_vdf,get_tangential_velocity_vertex,src/atm_phy_aes/tmx/mo_tmx_numerics.f90,240,0,0,0,0,
-aes_tmx_vdf,vertical_interpolation_scalar_cell,src/atm_phy_aes/tmx/mo_tmx_numerics.f90,262,0,0,0,0,
-aes_tmx_vdf,vertical_interpolation_scalar_vertex,src/atm_phy_aes/tmx/mo_tmx_numerics.f90,284,0,0,0,0,
-aes_tmx_vdf,smagorinsky_init,src/atm_phy_aes/tmx/mo_tmx_smagorinsky.f90,46,0,0,0,0,
-aes_tmx_vdf,compute_mixing_length,src/atm_phy_aes/tmx/mo_tmx_smagorinsky.f90,100,0,0,0,0,
-aes_tmx_vdf,compute_scaling_factor_louis,src/atm_phy_aes/tmx/mo_tmx_smagorinsky.f90,163,0,0,0,0,
-aes_tmx_vdf,smagorinsky_model,src/atm_phy_aes/tmx/mo_tmx_smagorinsky.f90,204,0,0,0,0,
-aes_tmx_vdf,stability_term_classic,src/atm_phy_aes/tmx/mo_tmx_smagorinsky.f90,317,0,0,0,0,
-aes_tmx_vdf,stability_term_louis,src/atm_phy_aes/tmx/mo_tmx_smagorinsky.f90,351,0,0,0,0,
-aes_tmx_vdf,update_land,src/atm_phy_aes/tmx/mo_tmx_surface.f90,50,0,0,0,0,
-aes_tmx_vdf,update_sea_ice,src/atm_phy_aes/tmx/mo_tmx_surface.f90,260,0,0,0,0,
-aes_tmx_vdf,compute_lw_rad_net,src/atm_phy_aes/tmx/mo_tmx_surface.f90,406,0,0,0,0,
-aes_tmx_vdf,compute_sw_rad_net,src/atm_phy_aes/tmx/mo_tmx_surface.f90,465,0,0,0,0,
-aes_tmx_vdf,compute_sfc_roughness,src/atm_phy_aes/tmx/mo_tmx_surface.f90,537,0,0,0,0,
-aes_tmx_vdf,compute_sfc_sat_spec_humidity,src/atm_phy_aes/tmx/mo_tmx_surface.f90,642,0,0,0,0,
-aes_tmx_vdf,compute_sfc_fluxes,src/atm_phy_aes/tmx/mo_tmx_surface.f90,730,0,0,0,0,
-aes_tmx_vdf,compute_energy_fluxes,src/atm_phy_aes/tmx/mo_tmx_surface.f90,874,0,0,0,0,
-aes_tmx_vdf,compute_albedo,src/atm_phy_aes/tmx/mo_tmx_surface.f90,926,0,0,0,0,
-aes_tmx_vdf,compute_10m_wind,src/atm_phy_aes/tmx/mo_tmx_surface.f90,1016,0,0,0,0,
-aes_tmx_vdf,compute_2m_temperature,src/atm_phy_aes/tmx/mo_tmx_surface.f90,1070,0,0,0,0,
-aes_tmx_vdf,compute_2m_humidity_and_dewpoint,src/atm_phy_aes/tmx/mo_tmx_surface.f90,1115,0,0,0,0,
-aes_tmx_vdf,init_vdf,src/atm_phy_aes/tmx/mo_vdf.f90,90,0,0,0,0,
-aes_tmx_vdf,new_vdf,src/atm_phy_aes/tmx/mo_vdf.f90,110,0,0,0,0,
-aes_tmx_vdf,compute,src/atm_phy_aes/tmx/mo_vdf.f90,182,0,0,0,0,
-aes_tmx_vdf,compute_diagnostics,src/atm_phy_aes/tmx/mo_vdf.f90,285,0,0,0,0,
-aes_tmx_vdf,update_diagnostics,src/atm_phy_aes/tmx/mo_vdf.f90,347,0,0,0,0,
-aes_tmx_vdf,compute_diffusion_hydrometeors,src/atm_phy_aes/tmx/mo_vdf.f90,578,0,0,0,0,
-aes_tmx_vdf,compute_diffusion_temperature,src/atm_phy_aes/tmx/mo_vdf.f90,905,0,0,0,0,
-aes_tmx_vdf,compute_diffusion_hor_wind,src/atm_phy_aes/tmx/mo_vdf.f90,1200,0,0,0,0,
-aes_tmx_vdf,compute_diffusion_vert_wind,src/atm_phy_aes/tmx/mo_vdf.f90,1594,0,0,0,0,
-aes_tmx_vdf,sync_uvml_s,src/atm_phy_aes/tmx/mo_vdf.f90,1918,0,0,0,0,
-aes_tmx_vdf,update_energy_tendencies,src/atm_phy_aes/tmx/mo_vdf.f90,1931,0,0,0,0,
-aes_tmx_vdf,t_vdf_atmo_construct,src/atm_phy_aes/tmx/mo_vdf_atmo.f90,113,0,0,0,0,
-aes_tmx_vdf,init_vdf_atmo,src/atm_phy_aes/tmx/mo_vdf_atmo.f90,147,0,0,0,0,
-aes_tmx_vdf,compute,src/atm_phy_aes/tmx/mo_vdf_atmo.f90,169,0,0,0,0,
-aes_tmx_vdf,compute_diagnostics,src/atm_phy_aes/tmx/mo_vdf_atmo.f90,182,0,0,0,0,
-aes_tmx_vdf,update_diagnostics,src/atm_phy_aes/tmx/mo_vdf_atmo.f90,480,0,0,0,0,
-aes_tmx_vdf,temp_to_energy,src/atm_phy_aes/tmx/mo_vdf_atmo.f90,627,0,0,0,0,
-aes_tmx_vdf,energy_to_temp,src/atm_phy_aes/tmx/mo_vdf_atmo.f90,687,0,0,0,0,
-aes_tmx_vdf,compute_flux_x,src/atm_phy_aes/tmx/mo_vdf_atmo.f90,746,0,0,0,0,
-aes_tmx_vdf,compute_static_energy,src/atm_phy_aes/tmx/mo_vdf_atmo.f90,809,0,0,0,0,
-aes_tmx_vdf,compute_temp_from_static_energy,src/atm_phy_aes/tmx/mo_vdf_atmo.f90,844,0,0,0,0,
-aes_tmx_vdf,compute_geopotential_height_above_ground,src/atm_phy_aes/tmx/mo_vdf_atmo.f90,879,0,0,0,0,
-aes_tmx_vdf,compute_internal_energy,src/atm_phy_aes/tmx/mo_vdf_atmo.f90,917,0,0,0,0,
-aes_tmx_vdf,compute_temperature_from_internal_energy,src/atm_phy_aes/tmx/mo_vdf_atmo.f90,982,0,0,0,0,
-aes_tmx_vdf,compute_internal_energy_vi,src/atm_phy_aes/tmx/mo_vdf_atmo.f90,1046,0,0,0,0,
-aes_tmx_vdf,get_virtual_potential_temperature,src/atm_phy_aes/tmx/mo_vdf_atmo.f90,1111,0,0,0,0,
-aes_tmx_vdf,compute_normal_velocity_edge,src/atm_phy_aes/tmx/mo_vdf_atmo.f90,1147,0,0,0,0,
-aes_tmx_vdf,interpolate_normal_velocity_edge_interface,src/atm_phy_aes/tmx/mo_vdf_atmo.f90,1196,0,0,0,0,
-aes_tmx_vdf,compute_velocity_gradient_tensor,src/atm_phy_aes/tmx/mo_vdf_atmo.f90,1255,0,0,0,0,
-aes_tmx_vdf,compute_shear,src/atm_phy_aes/tmx/mo_vdf_atmo.f90,1417,0,0,0,0,
-aes_tmx_vdf,get_velocity_gradient_tensor_edge,src/atm_phy_aes/tmx/mo_vdf_atmo.f90,1498,0,0,0,0,
-aes_tmx_vdf,get_horizontal_divergence_strain_rate_cell,src/atm_phy_aes/tmx/mo_vdf_atmo.f90,1550,0,0,0,0,
-aes_tmx_vdf,interpolate_rate_of_strain_full2half_edge2cell,src/atm_phy_aes/tmx/mo_vdf_atmo.f90,1596,0,0,0,0,
-aes_tmx_vdf,interpolate_eddy_viscosity2cell,src/atm_phy_aes/tmx/mo_vdf_atmo.f90,1655,0,0,0,0,
-aes_tmx_vdf,interpolate_eddy_viscosity2half_vertex,src/atm_phy_aes/tmx/mo_vdf_atmo.f90,1699,0,0,0,0,
-aes_tmx_vdf,interpolate_eddy_viscosity2half_edge,src/atm_phy_aes/tmx/mo_vdf_atmo.f90,1740,0,0,0,0,
-aes_tmx_vdf,prepare_diffusion_matrix_wp,src/atm_phy_aes/tmx/mo_vdf_atmo.f90,1788,0,0,0,0,
-aes_tmx_vdf,prepare_diffusion_matrix_mp,src/atm_phy_aes/tmx/mo_vdf_atmo.f90,1906,0,0,0,0,
-aes_tmx_vdf,assign_constant_eddy_viscosity,src/atm_phy_aes/tmx/mo_vdf_atmo.f90,2013,0,0,0,0,
-aes_tmx_vdf,build_vdf_atmo_config,src/atm_phy_aes/tmx/mo_vdf_atmo_memory.f90,219,0,0,0,0,
-aes_tmx_vdf,build_vdf_atmo_inputs,src/atm_phy_aes/tmx/mo_vdf_atmo_memory.f90,263,0,0,0,0,
-aes_tmx_vdf,build_vdf_atmo_diags,src/atm_phy_aes/tmx/mo_vdf_atmo_memory.f90,328,0,0,0,0,
-aes_tmx_vdf,compute_sfc_density,src/atm_phy_aes/tmx/mo_vdf_diag_smag.f90,65,0,0,0,0,
-aes_tmx_vdf,compute_wind_speed,src/atm_phy_aes/tmx/mo_vdf_diag_smag.f90,122,0,0,0,0,
-aes_tmx_vdf,compute_atm_potential_temperature,src/atm_phy_aes/tmx/mo_vdf_diag_smag.f90,189,0,0,0,0,
-aes_tmx_vdf,compute_sfc_potential_temperature,src/atm_phy_aes/tmx/mo_vdf_diag_smag.f90,233,0,0,0,0,
-aes_tmx_vdf,compute_moist_richardson,src/atm_phy_aes/tmx/mo_vdf_diag_smag.f90,290,0,0,0,0,
-aes_tmx_vdf,sfc_exchange_coefficients,src/atm_phy_aes/tmx/mo_vdf_diag_smag.f90,351,0,0,0,0,
-aes_tmx_vdf,compute_sfc_exchange_coefficients,src/atm_phy_aes/tmx/mo_vdf_diag_smag.f90,457,0,0,0,0,
-aes_tmx_vdf,stability_function_mom,src/atm_phy_aes/tmx/mo_vdf_diag_smag.f90,541,0,0,0,0,
-aes_tmx_vdf,stability_function_heat,src/atm_phy_aes/tmx/mo_vdf_diag_smag.f90,565,0,0,0,0,
-aes_tmx_vdf,businger_mom,src/atm_phy_aes/tmx/mo_vdf_diag_smag.f90,593,0,0,0,0,
-aes_tmx_vdf,businger_heat,src/atm_phy_aes/tmx/mo_vdf_diag_smag.f90,639,0,0,0,0,
-aes_tmx_vdf,t_vdf_sfc_construct,src/atm_phy_aes/tmx/mo_vdf_sfc.f90,82,0,0,0,0,
-aes_tmx_vdf,init_vdf_sfc,src/atm_phy_aes/tmx/mo_vdf_sfc.f90,112,0,0,0,0,
-aes_tmx_vdf,compute,src/atm_phy_aes/tmx/mo_vdf_sfc.f90,140,0,0,0,0,
-aes_tmx_vdf,compute_diagnostics,src/atm_phy_aes/tmx/mo_vdf_sfc.f90,599,0,0,0,0,
-aes_tmx_vdf,update_diagnostics,src/atm_phy_aes/tmx/mo_vdf_sfc.f90,960,0,0,0,0,
-aes_tmx_vdf,compute_valid_indices,src/atm_phy_aes/tmx/mo_vdf_sfc.f90,1018,0,0,0,0,
-aes_tmx_vdf,begin_averaging,src/atm_phy_aes/tmx/mo_vdf_sfc.f90,1084,0,0,0,0,
-aes_tmx_vdf,end_averaging,src/atm_phy_aes/tmx/mo_vdf_sfc.f90,1089,0,0,0,0,
-aes_tmx_vdf,average_tiles,src/atm_phy_aes/tmx/mo_vdf_sfc.f90,1098,0,0,0,0,
-aes_tmx_vdf,build_vdf_sfc_config,src/atm_phy_aes/tmx/mo_vdf_sfc_memory.f90,241,0,0,0,0,
-aes_tmx_vdf,build_vdf_sfc_inputs,src/atm_phy_aes/tmx/mo_vdf_sfc_memory.f90,277,0,0,0,0,
-aes_tmx_vdf,build_vdf_sfc_diags,src/atm_phy_aes/tmx/mo_vdf_sfc_memory.f90,350,0,0,0,0,
-aes_cariolle_ozone,lcariolle_init,src/atm_phy_aes/mo_lcariolle.f90,64,0,0,0,0,
-aes_cariolle_ozone,read_fill_array,src/atm_phy_aes/mo_lcariolle.f90,95,0,0,0,0,
-aes_cariolle_ozone,lcariolle_init_o3,src/atm_phy_aes/mo_lcariolle.f90,118,0,0,0,0,
-aes_cariolle_ozone,lcariolle_pres_intp_li,src/atm_phy_aes/mo_lcariolle.f90,184,0,0,0,0,
-aes_cariolle_ozone,lcariolle_lat_intp_li,src/atm_phy_aes/mo_lcariolle.f90,249,0,0,0,0,
-aes_cariolle_ozone,lcariolle_do3dt,src/atm_phy_aes/mo_lcariolle.f90,293,0,0,0,0,
-aes_cariolle_ozone,lcariolle_o3_column,src/atm_phy_aes/mo_lcariolle.f90,491,0,0,0,0,
+aes_muphys_graupel,dqsatdt_rho,src/atm_phy_aes/mo_aes_thermo.f90,333,0,0,0,0,"not ported - replaced by repo saturation_adjustment_gsam (user 2026-12-15); not equivalent, no equivalence test (vote Q5 small-rem a/a/a)"
+aes_muphys_graupel,dqsatdt,src/atm_phy_aes/mo_aes_thermo.f90,345,1,1,1,1,"icon_aes_graupel.icon_aes_dqsatdT; 0 ULP vs compiled ICON, eager+jit, synthetic + real input (oracle job 11902824); vote Q1 small-rem; PRIVATE in ICON, oracle via one-line PUBLIC visibility patch (vote Q13)"
+aes_muphys_graupel,dqsatdt_ice,src/atm_phy_aes/mo_aes_thermo.f90,357,1,1,1,1,"icon_aes_graupel.icon_aes_dqsatdT_ice; 0 ULP vs compiled ICON, eager+jit, synthetic + real input (oracle job 11902824); vote Q1 small-rem; PRIVATE in ICON, oracle via one-line PUBLIC visibility patch (vote Q13)"
+aes_muphys_graupel,vaporization_energy,src/atm_phy_aes/mo_aes_thermo.f90,369,1,1,1,1,"icon_aes_graupel.icon_aes_vaporization_energy; 0 ULP vs compiled ICON, eager+jit, synthetic + real input (oracle job 11902824); vote Q1 small-rem"
+aes_muphys_graupel,sublimation_energy,src/atm_phy_aes/mo_aes_thermo.f90,381,1,1,1,1,"icon_aes_graupel.icon_aes_sublimation_energy; 0 ULP vs compiled ICON, eager+jit, synthetic + real input (oracle job 11902824); vote Q1 small-rem"
+aes_tmx_vdf,step_forward_explicit_euler,src/atm_phy_aes/tmx/mo_tmx_numerics.f90,39,0,0,0,0,"not applicable - framework (OO construct/init/dispatch, memory); no arithmetic; body only calls process%Compute(), the forward-Euler update is a '!TBD' comment (mo_tmx_numerics.f90:48-49)"
+aes_tmx_vdf,diffuse_vertical_explicit,src/atm_phy_aes/tmx/mo_tmx_numerics.f90,62,1,1,1,1,"ported (turbulence/icon_tmx.py), bitwise vs compiled oracle (aes_tmx RULES.md)"
+aes_tmx_vdf,diffuse_vertical_implicit,src/atm_phy_aes/tmx/mo_tmx_numerics.f90,132,1,1,1,1,"ported (turbulence/icon_tmx.py), bitwise vs compiled oracle (aes_tmx RULES.md)"
+aes_tmx_vdf,get_normal_velocity_vertex,src/atm_phy_aes/tmx/mo_tmx_numerics.f90,219,0,0,0,0,not applicable - dead code in ICON 2026.10 (no call site)
+aes_tmx_vdf,get_tangential_velocity_vertex,src/atm_phy_aes/tmx/mo_tmx_numerics.f90,240,0,0,0,0,not applicable - dead code in ICON 2026.10 (no call site)
+aes_tmx_vdf,vertical_interpolation_scalar_cell,src/atm_phy_aes/tmx/mo_tmx_numerics.f90,262,0,0,0,0,not applicable - dead code in ICON 2026.10 (no call site)
+aes_tmx_vdf,vertical_interpolation_scalar_vertex,src/atm_phy_aes/tmx/mo_tmx_numerics.f90,284,0,0,0,0,not applicable - dead code in ICON 2026.10 (no call site)
+aes_tmx_vdf,smagorinsky_init,src/atm_phy_aes/tmx/mo_tmx_smagorinsky.f90,46,1,1,1,1,"ported (turbulence/icon_tmx.py), bitwise vs compiled oracle (aes_tmx RULES.md)"
+aes_tmx_vdf,compute_mixing_length,src/atm_phy_aes/tmx/mo_tmx_smagorinsky.f90,100,1,1,1,1,"ported (turbulence/icon_tmx.py), bitwise vs compiled oracle (aes_tmx RULES.md)"
+aes_tmx_vdf,compute_scaling_factor_louis,src/atm_phy_aes/tmx/mo_tmx_smagorinsky.f90,163,1,1,1,1,"ported (turbulence/icon_tmx.py), bitwise vs compiled oracle (aes_tmx RULES.md)"
+aes_tmx_vdf,smagorinsky_model,src/atm_phy_aes/tmx/mo_tmx_smagorinsky.f90,204,1,1,1,1,"ported (turbulence/icon_tmx.py), bitwise vs compiled oracle at the hard limit (widths 0); default is the smooth form (positive_part / limiter / ri_abs / comparison), gaps stored in icon_tmx_smooth_gaps.json (aes_tmx RULES.md)"
+aes_tmx_vdf,stability_term_classic,src/atm_phy_aes/tmx/mo_tmx_smagorinsky.f90,317,1,1,1,1,"ported (turbulence/icon_tmx.py), bitwise vs compiled oracle at the hard limit (widths 0); default is the smooth form (positive_part_rel_width), gaps stored in icon_tmx_smooth_gaps.json (aes_tmx RULES.md)"
+aes_tmx_vdf,stability_term_louis,src/atm_phy_aes/tmx/mo_tmx_smagorinsky.f90,351,1,1,1,1,"ported (turbulence/icon_tmx.py), bitwise vs compiled oracle at the hard limit (widths 0); default is the smooth form (limiter_rel_width, ri_abs_width), gaps stored in icon_tmx_smooth_gaps.json (aes_tmx RULES.md)"
+aes_tmx_vdf,update_land,src/atm_phy_aes/tmx/mo_tmx_surface.f90,50,0,0,0,0,not applicable - land tile state and flux exchange with the land model; surface fluxes and surface-layer quantities come from the repo surface/land code (user decision)
+aes_tmx_vdf,update_sea_ice,src/atm_phy_aes/tmx/mo_tmx_surface.f90,260,0,0,0,0,not applicable - sea-ice tile state and flux exchange with the sea-ice model; surface fluxes and surface-layer quantities come from the repo surface/land code (user decision)
+aes_tmx_vdf,compute_lw_rad_net,src/atm_phy_aes/tmx/mo_tmx_surface.f90,406,0,0,0,0,not applicable - net longwave radiative surface flux; surface fluxes and surface-layer quantities come from the repo surface/land code (user decision)
+aes_tmx_vdf,compute_sw_rad_net,src/atm_phy_aes/tmx/mo_tmx_surface.f90,465,0,0,0,0,not applicable - net shortwave radiative surface flux; surface fluxes and surface-layer quantities come from the repo surface/land code (user decision)
+aes_tmx_vdf,compute_sfc_roughness,src/atm_phy_aes/tmx/mo_tmx_surface.f90,537,0,0,0,0,not applicable - surface momentum and heat roughness lengths by tile type; surface fluxes and surface-layer quantities come from the repo surface/land code (user decision)
+aes_tmx_vdf,compute_sfc_sat_spec_humidity,src/atm_phy_aes/tmx/mo_tmx_surface.f90,642,0,0,0,0,not applicable - surface saturation specific humidity and moisture availability by tile; surface fluxes and surface-layer quantities come from the repo surface/land code (user decision)
+aes_tmx_vdf,compute_sfc_fluxes,src/atm_phy_aes/tmx/mo_tmx_surface.f90,730,0,0,0,0,"not applicable - tile momentum, heat and moisture fluxes; surface fluxes and surface-layer quantities come from the repo surface/land code (user decision)"
+aes_tmx_vdf,compute_energy_fluxes,src/atm_phy_aes/tmx/mo_tmx_surface.f90,874,0,0,0,0,not applicable - tile internal-energy fluxes from sensible heat and moisture; surface fluxes and surface-layer quantities come from the repo surface/land code (user decision)
+aes_tmx_vdf,compute_albedo,src/atm_phy_aes/tmx/mo_tmx_surface.f90,926,0,0,0,0,not applicable - surface tile albedo; surface fluxes and surface-layer quantities come from the repo surface/land code (user decision)
+aes_tmx_vdf,compute_10m_wind,src/atm_phy_aes/tmx/mo_tmx_surface.f90,1016,0,0,0,0,not applicable - 10 m wind diagnostic from tile exchange coefficients; surface fluxes and surface-layer quantities come from the repo surface/land code (user decision)
+aes_tmx_vdf,compute_2m_temperature,src/atm_phy_aes/tmx/mo_tmx_surface.f90,1070,0,0,0,0,not applicable - 2 m air temperature diagnostic from tile exchange coefficients; surface fluxes and surface-layer quantities come from the repo surface/land code (user decision)
+aes_tmx_vdf,compute_2m_humidity_and_dewpoint,src/atm_phy_aes/tmx/mo_tmx_surface.f90,1115,0,0,0,0,not applicable - 2 m humidity and dew-point diagnostics from tile exchange coefficients; surface fluxes and surface-layer quantities come from the repo surface/land code (user decision)
+aes_tmx_vdf,init_vdf,src/atm_phy_aes/tmx/mo_vdf.f90,90,0,0,0,0,"not applicable - framework (OO construct/init/dispatch, memory); no arithmetic"
+aes_tmx_vdf,new_vdf,src/atm_phy_aes/tmx/mo_vdf.f90,110,0,0,0,0,"not applicable - framework (OO construct/init/dispatch, memory); no arithmetic"
+aes_tmx_vdf,compute,src/atm_phy_aes/tmx/mo_vdf.f90,182,1,1,1,1,"column diffusion sequence ported (icon_tmx.tmx_column_step); start-of-step diagnostics, surface fluxes and wind reconstruction supplied; bitwise vs compiled ICON column oracle (aes_tmx RULES.md)"
+aes_tmx_vdf,compute_diagnostics,src/atm_phy_aes/tmx/mo_vdf.f90,285,0,0,0,0,not applicable - framework routing of tile fractions and process diagnostic dispatch
+aes_tmx_vdf,update_diagnostics,src/atm_phy_aes/tmx/mo_vdf.f90,347,1,1,1,1,full-level Km/Kh part ported (icon_tmx.update_viscosity_diagnostics); surface tile and screen-level diagnostics excluded; bitwise vs compiled ICON column oracle (aes_tmx RULES.md)
+aes_tmx_vdf,compute_diffusion_hydrometeors,src/atm_phy_aes/tmx/mo_vdf.f90,578,1,1,1,1,"vertical part ported (icon_tmx.vdiff_tracer), bitwise vs transcribed glue (RULES.md O3); horizontal part not applicable (V41.4)"
+aes_tmx_vdf,compute_diffusion_temperature,src/atm_phy_aes/tmx/mo_vdf.f90,905,1,1,1,1,"vertical part ported (icon_tmx.vdiff_temperature), bitwise vs transcribed glue (RULES.md O3); horizontal part not applicable (V41.4)"
+aes_tmx_vdf,compute_diffusion_hor_wind,src/atm_phy_aes/tmx/mo_vdf.f90,1200,1,1,1,1,"vertical part ported (icon_tmx.vdiff_hor_wind); edge w-gradient factors, surface normal stress and horizontal tendency are inputs; bitwise vs compiled ICON column oracle (aes_tmx RULES.md); horizontal part not applicable (V41.4)"
+aes_tmx_vdf,compute_diffusion_vert_wind,src/atm_phy_aes/tmx/mo_vdf.f90,1594,1,1,1,1,vertical part ported (icon_tmx.vdiff_vert_wind); cell stress divergence and pre-averaged horizontal tendency are inputs; bitwise vs compiled ICON column oracle (aes_tmx RULES.md); horizontal part not applicable (V41.4)
+aes_tmx_vdf,sync_uvml_s,src/atm_phy_aes/tmx/mo_vdf.f90,1918,0,0,0,0,not applicable - framework halo sync of surface stress
+aes_tmx_vdf,update_energy_tendencies,src/atm_phy_aes/tmx/mo_vdf.f90,1931,1,1,1,1,"ported (turbulence/icon_tmx.py), bitwise vs compiled oracle (aes_tmx RULES.md)"
+aes_tmx_vdf,t_vdf_atmo_construct,src/atm_phy_aes/tmx/mo_vdf_atmo.f90,113,0,0,0,0,"not applicable - framework (OO construct/init/dispatch, memory); no arithmetic"
+aes_tmx_vdf,init_vdf_atmo,src/atm_phy_aes/tmx/mo_vdf_atmo.f90,147,0,0,0,0,"not applicable - framework (OO construct/init/dispatch, memory); no arithmetic"
+aes_tmx_vdf,compute,src/atm_phy_aes/tmx/mo_vdf_atmo.f90,169,0,0,0,0,"not applicable - framework (OO construct/init/dispatch, memory); no arithmetic"
+aes_tmx_vdf,compute_diagnostics,src/atm_phy_aes/tmx/mo_vdf_atmo.f90,182,1,1,1,1,"vertical chain ported (icon_tmx.compute_column_diagnostics); full-level cell shear and stress divergence supplied, bitwise at the hard limit (existing closure widths 0); bitwise vs compiled ICON column oracle (aes_tmx RULES.md)"
+aes_tmx_vdf,update_diagnostics,src/atm_phy_aes/tmx/mo_vdf_atmo.f90,480,1,1,1,1,"column energy diagnostics ported (icon_tmx.update_column_energy_diagnostics); static energy, dissipated kinetic energy and internal-energy tendency; bitwise vs compiled ICON column oracle (aes_tmx RULES.md)"
+aes_tmx_vdf,temp_to_energy,src/atm_phy_aes/tmx/mo_vdf_atmo.f90,627,1,1,1,1,"ported (icon_tmx.temp_to_energy); oracle via transcribed composite glue (RULES.md O3), callees compiled verbatim"
+aes_tmx_vdf,energy_to_temp,src/atm_phy_aes/tmx/mo_vdf_atmo.f90,687,1,1,1,1,"ported (icon_tmx.energy_to_temp); oracle via transcribed composite glue (RULES.md O3), callees compiled verbatim"
+aes_tmx_vdf,compute_flux_x,src/atm_phy_aes/tmx/mo_vdf_atmo.f90,746,1,1,1,1,"ported (turbulence/icon_tmx.py), bitwise vs compiled oracle (aes_tmx RULES.md)"
+aes_tmx_vdf,compute_static_energy,src/atm_phy_aes/tmx/mo_vdf_atmo.f90,809,1,1,1,1,"ported (turbulence/icon_tmx.py), bitwise vs compiled oracle (aes_tmx RULES.md)"
+aes_tmx_vdf,compute_temp_from_static_energy,src/atm_phy_aes/tmx/mo_vdf_atmo.f90,844,1,1,1,1,"ported (turbulence/icon_tmx.py), bitwise vs compiled oracle (aes_tmx RULES.md)"
+aes_tmx_vdf,compute_geopotential_height_above_ground,src/atm_phy_aes/tmx/mo_vdf_atmo.f90,879,1,1,1,1,"ported (turbulence/icon_tmx.py), bitwise vs compiled oracle (aes_tmx RULES.md)"
+aes_tmx_vdf,compute_internal_energy,src/atm_phy_aes/tmx/mo_vdf_atmo.f90,917,1,1,1,1,"ported (turbulence/icon_tmx.py), bitwise vs compiled oracle (aes_tmx RULES.md)"
+aes_tmx_vdf,compute_temperature_from_internal_energy,src/atm_phy_aes/tmx/mo_vdf_atmo.f90,982,1,1,1,1,"ported (turbulence/icon_tmx.py), bitwise vs compiled oracle (aes_tmx RULES.md)"
+aes_tmx_vdf,compute_internal_energy_vi,src/atm_phy_aes/tmx/mo_vdf_atmo.f90,1046,1,1,1,1,"ported (turbulence/icon_tmx.py), bitwise vs compiled oracle (aes_tmx RULES.md)"
+aes_tmx_vdf,get_virtual_potential_temperature,src/atm_phy_aes/tmx/mo_vdf_atmo.f90,1111,1,1,1,1,"ported (turbulence/icon_tmx.py), bitwise vs compiled oracle (aes_tmx RULES.md)"
+aes_tmx_vdf,compute_normal_velocity_edge,src/atm_phy_aes/tmx/mo_vdf_atmo.f90,1147,0,0,0,0,not applicable - ICON triangular-grid horizontal operator; shear/deformation from the shared dycore helper (user decision 2026-12-17)
+aes_tmx_vdf,interpolate_normal_velocity_edge_interface,src/atm_phy_aes/tmx/mo_vdf_atmo.f90,1196,0,0,0,0,not applicable - ICON triangular-grid horizontal operator; shear/deformation from the shared dycore helper (user decision 2026-12-17)
+aes_tmx_vdf,compute_velocity_gradient_tensor,src/atm_phy_aes/tmx/mo_vdf_atmo.f90,1255,0,0,0,0,not applicable - ICON triangular-grid horizontal operator; shear/deformation from the shared dycore helper (user decision 2026-12-17)
+aes_tmx_vdf,compute_shear,src/atm_phy_aes/tmx/mo_vdf_atmo.f90,1417,1,1,1,1,ported (icon_tmx.compute_shear); pointwise shear and stress divergence from the supplied gradient tensor; bitwise vs compiled ICON column oracle (aes_tmx RULES.md)
+aes_tmx_vdf,get_velocity_gradient_tensor_edge,src/atm_phy_aes/tmx/mo_vdf_atmo.f90,1498,0,0,0,0,not applicable - dead code in ICON 2026.10 (no call site)
+aes_tmx_vdf,get_horizontal_divergence_strain_rate_cell,src/atm_phy_aes/tmx/mo_vdf_atmo.f90,1550,0,0,0,0,not applicable - ICON triangular-grid horizontal operator; shear/deformation from the shared dycore helper (user decision 2026-12-17)
+aes_tmx_vdf,interpolate_rate_of_strain_full2half_edge2cell,src/atm_phy_aes/tmx/mo_vdf_atmo.f90,1596,0,0,0,0,not applicable - ICON triangular-grid horizontal operator; shear/deformation from the shared dycore helper (user decision 2026-12-17)
+aes_tmx_vdf,interpolate_eddy_viscosity2cell,src/atm_phy_aes/tmx/mo_vdf_atmo.f90,1655,1,1,1,1,"ported (turbulence/icon_tmx.py), bitwise vs compiled oracle at the hard limit (widths 0); default is the smooth form (limiter_rel_width (km_min floor)), gaps stored in icon_tmx_smooth_gaps.json (aes_tmx RULES.md)"
+aes_tmx_vdf,interpolate_eddy_viscosity2half_vertex,src/atm_phy_aes/tmx/mo_vdf_atmo.f90,1699,0,0,0,0,not applicable - ICON triangular-grid horizontal operator; shear/deformation from the shared dycore helper (user decision 2026-12-17)
+aes_tmx_vdf,interpolate_eddy_viscosity2half_edge,src/atm_phy_aes/tmx/mo_vdf_atmo.f90,1740,0,0,0,0,not applicable - ICON triangular-grid horizontal operator; shear/deformation from the shared dycore helper (user decision 2026-12-17)
+aes_tmx_vdf,prepare_diffusion_matrix_wp,src/atm_phy_aes/tmx/mo_vdf_atmo.f90,1788,1,1,1,1,"ported (icon_tmx.diffusion_matrix), bitwise vs compiled oracle for minlvl=1 and minlvl=2 half-level wind (aes_tmx RULES.md)"
+aes_tmx_vdf,prepare_diffusion_matrix_mp,src/atm_phy_aes/tmx/mo_vdf_atmo.f90,1906,0,0,0,0,"N/A precision twin of _wp: same body under __MIXED_PRECISION (vp=sp), ported in working precision; mixed-precision build untested (vote)"
+aes_tmx_vdf,assign_constant_eddy_viscosity,src/atm_phy_aes/tmx/mo_vdf_atmo.f90,2013,1,1,1,1,"ported (turbulence/icon_tmx.py), bitwise vs compiled oracle (aes_tmx RULES.md)"
+aes_tmx_vdf,build_vdf_atmo_config,src/atm_phy_aes/tmx/mo_vdf_atmo_memory.f90,219,0,0,0,0,"not applicable - framework (OO construct/init/dispatch, memory); no arithmetic"
+aes_tmx_vdf,build_vdf_atmo_inputs,src/atm_phy_aes/tmx/mo_vdf_atmo_memory.f90,263,0,0,0,0,"not applicable - framework (OO construct/init/dispatch, memory); no arithmetic"
+aes_tmx_vdf,build_vdf_atmo_diags,src/atm_phy_aes/tmx/mo_vdf_atmo_memory.f90,328,0,0,0,0,"not applicable - framework (OO construct/init/dispatch, memory); no arithmetic"
+aes_tmx_vdf,compute_sfc_density,src/atm_phy_aes/tmx/mo_vdf_diag_smag.f90,65,0,0,0,0,not applicable - diagnostic moist air density at the surface for tile exchange; surface fluxes and surface-layer quantities come from the repo surface/land code (user decision)
+aes_tmx_vdf,compute_wind_speed,src/atm_phy_aes/tmx/mo_vdf_diag_smag.f90,122,0,0,0,0,not applicable - surface-relative lowest-level wind speed for tile exchange; surface fluxes and surface-layer quantities come from the repo surface/land code (user decision)
+aes_tmx_vdf,compute_atm_potential_temperature,src/atm_phy_aes/tmx/mo_vdf_diag_smag.f90,189,0,0,0,0,not applicable - dry and virtual potential temperature of lowest-level air for surface exchange; surface fluxes and surface-layer quantities come from the repo surface/land code (user decision)
+aes_tmx_vdf,compute_sfc_potential_temperature,src/atm_phy_aes/tmx/mo_vdf_diag_smag.f90,233,0,0,0,0,not applicable - surface dry and virtual potential temperature for tile exchange; surface fluxes and surface-layer quantities come from the repo surface/land code (user decision)
+aes_tmx_vdf,compute_moist_richardson,src/atm_phy_aes/tmx/mo_vdf_diag_smag.f90,290,0,0,0,0,not applicable - surface-layer moist bulk Richardson number for tile exchange; surface fluxes and surface-layer quantities come from the repo surface/land code (user decision)
+aes_tmx_vdf,sfc_exchange_coefficients,src/atm_phy_aes/tmx/mo_vdf_diag_smag.f90,351,0,0,0,0,not applicable - surface exchange coefficients and screen-level interpolation factors for a tile; surface fluxes and surface-layer quantities come from the repo surface/land code (user decision)
+aes_tmx_vdf,compute_sfc_exchange_coefficients,src/atm_phy_aes/tmx/mo_vdf_diag_smag.f90,457,0,0,0,0,not applicable - tile loop for surface exchange coefficients and screen-level interpolation factors; surface fluxes and surface-layer quantities come from the repo surface/land code (user decision)
+aes_tmx_vdf,stability_function_mom,src/atm_phy_aes/tmx/mo_vdf_diag_smag.f90,541,0,0,0,0,not applicable - surface-layer Louis momentum stability function; surface fluxes and surface-layer quantities come from the repo surface/land code (user decision)
+aes_tmx_vdf,stability_function_heat,src/atm_phy_aes/tmx/mo_vdf_diag_smag.f90,565,0,0,0,0,not applicable - surface-layer Louis heat stability function; surface fluxes and surface-layer quantities come from the repo surface/land code (user decision)
+aes_tmx_vdf,businger_mom,src/atm_phy_aes/tmx/mo_vdf_diag_smag.f90,593,0,0,0,0,not applicable - surface-layer Businger momentum profile integral; surface fluxes and surface-layer quantities come from the repo surface/land code (user decision)
+aes_tmx_vdf,businger_heat,src/atm_phy_aes/tmx/mo_vdf_diag_smag.f90,639,0,0,0,0,not applicable - surface-layer Businger heat profile integral; surface fluxes and surface-layer quantities come from the repo surface/land code (user decision)
+aes_tmx_vdf,t_vdf_sfc_construct,src/atm_phy_aes/tmx/mo_vdf_sfc.f90,82,0,0,0,0,not applicable - framework surface-process constructor; surface fluxes and surface-layer quantities come from the repo surface/land code (user decision)
+aes_tmx_vdf,init_vdf_sfc,src/atm_phy_aes/tmx/mo_vdf_sfc.f90,112,0,0,0,0,"not applicable - framework initialization of surface states, inputs and diagnostics; surface fluxes and surface-layer quantities come from the repo surface/land code (user decision)"
+aes_tmx_vdf,compute,src/atm_phy_aes/tmx/mo_vdf_sfc.f90,140,0,0,0,0,not applicable - tile surface-state and flux update with grid-mean aggregation; surface fluxes and surface-layer quantities come from the repo surface/land code (user decision)
+aes_tmx_vdf,compute_diagnostics,src/atm_phy_aes/tmx/mo_vdf_sfc.f90,599,0,0,0,0,"not applicable - surface tile state, roughness and exchange diagnostics before flux calculation; surface fluxes and surface-layer quantities come from the repo surface/land code (user decision)"
+aes_tmx_vdf,update_diagnostics,src/atm_phy_aes/tmx/mo_vdf_sfc.f90,960,0,0,0,0,not applicable - tile-to-cell averaging of surface momentum and heat exchange coefficients; surface fluxes and surface-layer quantities come from the repo surface/land code (user decision)
+aes_tmx_vdf,compute_valid_indices,src/atm_phy_aes/tmx/mo_vdf_sfc.f90,1018,0,0,0,0,not applicable - construction of valid surface tile index lists; surface fluxes and surface-layer quantities come from the repo surface/land code (user decision)
+aes_tmx_vdf,begin_averaging,src/atm_phy_aes/tmx/mo_vdf_sfc.f90,1084,0,0,0,0,not applicable - framework setup of the tile averaging accumulator; surface fluxes and surface-layer quantities come from the repo surface/land code (user decision)
+aes_tmx_vdf,end_averaging,src/atm_phy_aes/tmx/mo_vdf_sfc.f90,1089,0,0,0,0,not applicable - framework teardown of the tile averaging accumulator; surface fluxes and surface-layer quantities come from the repo surface/land code (user decision)
+aes_tmx_vdf,average_tiles,src/atm_phy_aes/tmx/mo_vdf_sfc.f90,1098,0,0,0,0,not applicable - fraction-weighted tile-to-cell averaging; surface fluxes and surface-layer quantities come from the repo surface/land code (user decision)
+aes_tmx_vdf,build_vdf_sfc_config,src/atm_phy_aes/tmx/mo_vdf_sfc_memory.f90,241,0,0,0,0,not applicable - framework allocation of the surface configuration container; surface fluxes and surface-layer quantities come from the repo surface/land code (user decision)
+aes_tmx_vdf,build_vdf_sfc_inputs,src/atm_phy_aes/tmx/mo_vdf_sfc_memory.f90,277,0,0,0,0,not applicable - framework allocation of surface input fields; surface fluxes and surface-layer quantities come from the repo surface/land code (user decision)
+aes_tmx_vdf,build_vdf_sfc_diags,src/atm_phy_aes/tmx/mo_vdf_sfc_memory.f90,350,0,0,0,0,not applicable - framework allocation of surface diagnostic fields; surface fluxes and surface-layer quantities come from the repo surface/land code (user decision)
+aes_cariolle_ozone,lcariolle_init,src/atm_phy_aes/mo_lcariolle.f90,64,1,1,0,1,"lcariolle_init_geometry (pole pads, acos(-1)/180, delta_lat) bitwise vs banked oracle; read_fill_array via read_fill_array; netCDF read + plev hPa->Pa are I/O, not ported (vote Q10 small-rem)"
+aes_cariolle_ozone,read_fill_array,src/atm_phy_aes/mo_lcariolle.f90,95,1,1,1,1,"user reversed drop 2026-12-20 ('Add Cariolle'); ported; padding bitwise at 0 ULP, in-memory oracle"
+aes_cariolle_ozone,lcariolle_init_o3,src/atm_phy_aes/mo_lcariolle.f90,118,1,1,1,1,"user reversed drop 2026-12-20 ('Add Cariolle'); ported; bitwise at 0 ULP, oracle-only initialization"
+aes_cariolle_ozone,lcariolle_pres_intp_li,src/atm_phy_aes/mo_lcariolle.f90,184,1,1,1,1,"user reversed drop 2026-12-20 ('Add Cariolle'); ported; bitwise at 0 ULP, gradient between knots"
+aes_cariolle_ozone,lcariolle_lat_intp_li,src/atm_phy_aes/mo_lcariolle.f90,249,1,1,1,1,"user reversed drop 2026-12-20 ('Add Cariolle'); ported; bitwise at 0 ULP, oracle-only uniform latitude"
+aes_cariolle_ozone,lcariolle_do3dt,src/atm_phy_aes/mo_lcariolle.f90,293,1,1,1,1,"user reversed drop 2026-12-20 ('Add Cariolle'); ported; hard limit bitwise at 0 ULP, default C1 gap and gradients tested"
+aes_cariolle_ozone,lcariolle_o3_column,src/atm_phy_aes/mo_lcariolle.f90,491,1,1,1,1,user reversed drop 2026-12-20 ('Add Cariolle'); ported; bitwise at 0 ULP in both accumulation directions

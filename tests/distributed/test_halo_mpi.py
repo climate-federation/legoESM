@@ -397,3 +397,77 @@ class TestMPIOceanConservation:
         assert jnp.allclose(
             fixed_part.S.data[owned], ref_state.S.data[owned], atol=1e-4,
         ), "S mismatch on owned faces"
+
+    def test_omip_fp32_fixer_budget_matches_serial(self, topology):
+        """#2985: under ``run_omip.py --precision fp32`` the budget sums stay
+        fp64 through the MPI reduction, and the ranks together close heat and
+        salt as the serial fixer does (two cell quanta, NumPy float64)."""
+        import numpy as np
+        from legoesm.core.precision import (
+            clear_module_overrides, get_policy, set_policy)
+        from legoesm.ocean.conservation import ocean_global_sum
+
+        x64, old_policy = jax.config.jax_enable_x64, get_policy()
+        try:
+            jax.config.update("jax_enable_x64", True)
+            from scripts.run.run_omip import apply_run_precision, parse_args
+            apply_run_precision(parse_args(
+                ["--grid", "cubed_sphere", "--precision", "fp32"]))
+            f32 = jnp.float32
+            grid = create_cubed_sphere(8, dtype=f32)
+            z_coord = create_ocean_z_star(n_levels=6, H_max=4000.0)
+            old = jax.tree.map(
+                lambda x: x.astype(f32) if isinstance(x, jax.Array)
+                and jnp.issubdtype(x.dtype, jnp.floating) else x,
+                rest_state_ocean(grid, z_coord, land_lat_threshold=70.0,
+                                 H_max=4000.0))._replace(heat_residual=None)
+            mask = old.land_mask.data
+            kT, kS = jax.random.split(jax.random.PRNGKey(0))
+
+            def noisy(f, key):
+                return f.replace(data=f.data + (1e-3 * jax.random.normal(
+                    key, f.data.shape, f32)) * mask[..., None])
+
+            new = old._replace(T=noisy(old.T, kT), S=noisy(old.S, kS))
+            config = OceanConfig(min_water_column_m=0.5)
+            set_halo_backend("local")
+            serial = ocean_conservation_fixer(new, old, grid, z_coord, config)
+
+            set_halo_backend("mpi", topology)
+
+            def part(s):
+                return jax.tree.map(
+                    lambda x: _zero_non_owned(x, topology).astype(x.dtype)
+                    if isinstance(x, jax.Array) and x.ndim >= 3
+                    and x.shape[0] == 6 else x, s)
+
+            fixed = ocean_conservation_fixer(
+                part(new), part(old), grid, z_coord, config)
+            assert ocean_global_sum(jnp.ones((), jnp.float64)).dtype == jnp.float64
+        finally:
+            clear_module_overrides()
+            set_policy(old_policy)
+            jax.config.update("jax_enable_x64", x64)
+
+        owned = list(topology.local_face_ids)
+        f8 = np.float64
+        weight = (np.asarray(grid.area, f8) * np.asarray(mask, f8))[..., None]
+        depth = np.asarray(z_coord.dz_ref, f8)
+
+        def content(s, name, faces):
+            h = depth * ((np.asarray(s.eta.data, f8) + np.asarray(s.H_bathy.data, f8))
+                         / float(z_coord.H_max))[..., None]
+            x = np.asarray(getattr(s, name).data, f8)
+            return (weight * h * x)[faces].sum(), (
+                weight * h * np.spacing(np.abs(x).astype(np.float32)))[faces].max()
+
+        comm = MPI.COMM_WORLD
+        for name in ("T", "S"):
+            before, quantum = content(old, name, slice(None))
+            in_serial = content(serial, name, slice(None))[0]
+            in_mpi = comm.allreduce(content(fixed, name, owned)[0])
+            assert abs(in_serial - before) <= 2 * quantum
+            assert abs(in_mpi - before) <= 2 * quantum
+            np.testing.assert_allclose(
+                np.asarray(getattr(fixed, name).data)[owned],
+                np.asarray(getattr(serial, name).data)[owned], rtol=3e-7)

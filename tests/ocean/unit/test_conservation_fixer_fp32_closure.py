@@ -12,7 +12,8 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from legoesm.core.precision import PrecisionPolicy, get_policy, set_policy
+from legoesm.core.precision import (
+    PrecisionPolicy, clear_module_overrides, get_policy, set_policy)
 from legoesm.grids.cubed_sphere import create_cubed_sphere
 from legoesm.ocean import conservation
 from legoesm.ocean.conservation import ocean_conservation_fixer
@@ -29,6 +30,7 @@ pytestmark = pytest.mark.skipif(
 def policy():
     old = get_policy()
     yield lambda name: set_policy(getattr(PrecisionPolicy, name)())
+    clear_module_overrides()
     set_policy(old)
 
 
@@ -217,6 +219,102 @@ def test_fp32_policy_budgets_stay_below_one_fp32_step_of_the_total(policy):
             if tracer == "T":
                 err += np.sum(area * (np.asarray(new.heat_residual.data, np.float64)
                                       - np.asarray(st.heat_residual.data, np.float64)))
-            worst[tracer] = max(worst[tracer], abs(err) / float(np.spacing(np.float32(total))))
+            worst[tracer] = np.maximum(worst[tracer], abs(err) / float(np.spacing(np.float32(total))))
         st = new
     assert worst["T"] < 1.0 and worst["S"] < 1.0, worst
+
+
+def test_fp32_policy_keeps_an_unchanged_state_that_arrives_wider(policy):
+    """Policy fp32 with x64 on: the step hands in float64 fields.  Nothing
+    changed, so the fixer must change nothing; a float32 old thickness against
+    a float64 corrected one used to give a false heat and salt target."""
+    policy("fp32")
+    grid, z, cfg, st, new = _case(jnp.float32)
+    st = new                                      # nonzero eta, still float32
+    wide = st._replace(**{f: getattr(st, f).replace(
+        data=getattr(st, f).data.astype(jnp.float64)) for f in ("T", "S", "eta")})
+    fx = ocean_conservation_fixer(wide, st, grid, z, cfg)
+    for f in ("T", "S", "eta"):
+        np.testing.assert_array_equal(getattr(fx, f).data, getattr(st, f).data, err_msg=f)
+
+
+def test_fp32_storage_with_fp64_compute_closes(policy):
+    """The step casts the state up; the budgets must still close in the
+    float32 the model keeps."""
+    policy("fp32")
+    set_policy(PrecisionPolicy(storage=jnp.float32, compute=jnp.float64,
+                               accumulate=jnp.float64, control=jnp.float64))
+    worst = _worst_step_errors()
+    assert all(w <= 2.0 for w in worst.values()), worst
+
+
+def _omip_precision(mode):
+    from scripts.run.run_omip import apply_run_precision, parse_args
+    apply_run_precision(parse_args(["--grid", "cubed_sphere", "--precision", mode]))
+
+
+def _worst_step_errors(n_steps=5):
+    """Largest per-step change of stored heat (T + residual), salt and volume,
+    in storage quanta of one cell, computed in NumPy float64."""
+    grid, z, cfg, st = _moving_ocean(jnp.float32)
+    model = OceanModel(grid, z, cfg)
+    area = np.asarray(grid.area, np.float64) * np.asarray(st.land_mask.data, np.float64)
+    worst = {"T": 0.0, "S": 0.0, "eta": 0.0}
+    for _ in range(n_steps):
+        new = model.step(st, 600.0)
+        for tracer in ("T", "S"):
+            err, q, _ = _budget(grid, z, cfg, st, new, new, tracer)
+            if tracer == "T":
+                err += np.sum(area * (np.asarray(new.heat_residual.data, np.float64)
+                                      - np.asarray(st.heat_residual.data, np.float64)))
+            worst[tracer] = np.maximum(worst[tracer], abs(err) / q)
+        eta0, eta1 = (np.asarray(s.eta.data) for s in (st, new))
+        dvol = np.sum(area * (eta1.astype(np.float64) - eta0.astype(np.float64)))
+        worst["eta"] = np.maximum(worst["eta"], abs(dvol) / np.max(
+            area * np.spacing(np.abs(eta1)).astype(np.float64)))
+        assert new.T.data.dtype == new.S.data.dtype == new.eta.data.dtype == jnp.float32
+        st = new
+    return worst
+
+
+def test_omip_fp32_run_closes_heat_salt_and_volume(policy):
+    """#2985: with ``run_omip.py --precision fp32`` the stored fp32 state keeps
+    global heat, salt and volume to two cell quanta on every step."""
+    _omip_precision("fp32")
+    worst = _worst_step_errors()
+    assert all(w <= 2.0 for w in worst.values()), worst
+
+
+@pytest.mark.parametrize("grow", [1 + 1e-6, np.nan])
+def test_omip_fp32_budget_check_sees_a_planted_leak(policy, monkeypatch, grow):
+    """Control for the test above: a few-ulp leak, or a NaN, after the fixer
+    must trip every one of its three budgets."""
+    import legoesm.ocean.dynamics.ocean_model as om
+    real = om.ocean_conservation_fixer
+
+    def leaky(*args, **kwargs):
+        out = real(*args, **kwargs)
+        return out._replace(
+            T=out.T.replace(data=out.T.data * grow),
+            S=out.S.replace(data=out.S.data * grow),
+            eta=out.eta.replace(data=out.eta.data + (grow - 1) * out.land_mask.data))
+
+    _omip_precision("fp32")
+    monkeypatch.setattr(om, "ocean_conservation_fixer", leaky)
+    worst = _worst_step_errors(1)
+    assert not any(w <= 2.0 for w in worst.values()), worst
+
+
+def test_omip_fp64_default_step_is_unchanged(policy):
+    """The fp64 default must step bit-identically to the plain fp64 policy."""
+    grid, z, cfg, _ = _moving_ocean(jnp.float64)
+    st = rest_state_ocean(grid, z, land_lat_threshold=60.0)
+    st = st._replace(T=st.T.replace(
+        data=st.T.data + (jnp.cos(grid.lat) * jnp.sin(3 * grid.lon)
+                          * st.land_mask.data)[..., None]))
+    policy("fp64")
+    plain = OceanModel(grid, z, cfg).step(st, 600.0)
+    _omip_precision("fp64")
+    run = OceanModel(grid, z, cfg).step(st, 600.0)
+    assert run.T.data.dtype == jnp.float64
+    jax.tree.map(np.testing.assert_array_equal, run, plain)
