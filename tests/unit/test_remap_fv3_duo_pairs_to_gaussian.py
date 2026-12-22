@@ -174,3 +174,27 @@ def test_a_variable_with_its_own_missing_pattern_is_refused(setup):
     fields["q"][clat.ravel() > 1.0, 0] = np.nan
     with pytest.raises(ValueError, match="validity pattern"):
         remap.remap_state(fields.__getitem__, 2, clon, clat, grid, weights)
+
+
+def test_native_remap_keeps_layer_mass_vapour_and_uniform_fields(setup):
+    clon, clat, grid, weights = setup
+    rng, km = np.random.default_rng(3), 4
+    shape = (6, N, N, km)
+    ps = 9.0e4 + 5.0e3 * np.cos(clat) * np.sin(clon)
+    ak, bk = np.linspace(500.0, 0.0, km + 1), np.linspace(0.0, 1.0, km + 1)
+    delp = np.diff(ak) + np.diff(bk) * ps[..., None]
+    state = dict(delp=delp, delz=np.full(shape, -700.0), pt=np.full(shape, 250.0),
+                 w=np.full(shape, 0.2), q=rng.uniform(0.0, 1e-2, shape))
+    solid = np.broadcast_to((20.0 * np.cos(clat))[..., None], shape)
+    out = remap.remap_native(state, (solid, np.zeros(shape)), ak[0], clon, clat, grid, weights)
+    np.testing.assert_allclose(out["ps"], remap.remap_scalar(ps, weights), rtol=1e-13)
+    for k, v in (("delz", -700.0), ("t", 250.0), ("w", 0.2)):
+        np.testing.assert_allclose(out[k], v, rtol=1e-12)
+    # vapour per cell is the remapped vapour path, not the remapped q
+    layer = np.diff(ak) + np.diff(bk) * out["ps"][..., None]
+    path = remap.remap_scalar(np.moveaxis(delp * state["q"], -1, 0), weights)
+    np.testing.assert_allclose(np.moveaxis(layer * out["q"], -1, 0), path, rtol=1e-12)
+    plain = remap.remap_scalar(np.moveaxis(state["q"], -1, 0), weights)
+    assert np.abs(np.moveaxis(out["q"], -1, 0) / plain - 1).max() > 1e-6
+    want = 20.0 * np.cos(np.asarray(grid.lat))[:, None, None]
+    assert np.abs(out["u"] - want).max() < 1.0 and np.abs(out["v"]).max() < 1.0

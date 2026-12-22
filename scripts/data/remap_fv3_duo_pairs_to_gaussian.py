@@ -117,6 +117,29 @@ def remap_state(get, n_plev, cube_lon, cube_lat, grid, weights):
     return np.moveaxis(stacked, 0, -1).astype(np.float32)
 
 
+def remap_native(state, winds, ptop, cube_lon, cube_lat, grid, weights):
+    """The native model-level state on the Gaussian grid, fp64, for the
+    64-level emulator: ``ps`` (lat, lon); ``u v t delz w q`` (lat, lon, level).
+
+    ``state``: ``delp delz pt w q`` (6, n, n, level) without halos; ``winds``:
+    eastward, northward cell-centre winds likewise.  Thickness is area
+    weighted, everything per unit mass is mass weighted: the layer mass that
+    the remapped ``ps`` implies is then the remapped layer mass, and vapour and
+    internal energy are conserved as well as the weights conserve area.
+    """
+    lev = lambda a: np.moveaxis(np.asarray(a, dtype=np.float64), -1, 0)  # noqa: E731
+    back = lambda a: np.moveaxis(a, 0, -1)  # noqa: E731
+    delp = lev(state["delp"])
+    mass = remap_scalar(delp, weights)
+    out = {"ps": ptop + mass.sum(0), "delz": back(remap_scalar(lev(state["delz"]), weights))}
+    for name, key in (("t", "pt"), ("w", "w"), ("q", "q")):
+        out[name] = back(remap_scalar(delp * lev(state[key]), weights) / mass)
+    u, v = remap_wind(delp * lev(winds[0]), delp * lev(winds[1]), cube_lon, cube_lat,
+                      np.asarray(grid.lon), np.asarray(grid.lat), weights)
+    out["u"], out["v"] = back(u / mass), back(v / mass)
+    return out
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--samples", required=True, help="directory of cube sample stores")
