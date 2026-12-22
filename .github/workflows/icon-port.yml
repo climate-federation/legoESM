@@ -41,6 +41,7 @@ jobs:
           ldd --version | head -1
           lscpu | grep "Model name"
       # One process per file: compiled programs pile up in a long-lived one.
+      # The 2100 s limit lets tests with their own 1800 s subprocess limit report first.
       - name: Run ICON port tests
         env:
           JAX_ENABLE_X64: "1"
@@ -52,8 +53,8 @@ jobs:
           rc=0
           for f in $list; do
             echo "== $f"
-            python -m pytest "$f" --timeout=1800 --tb=short -q --durations=3 || rc=1
+            python -m pytest "$f" --timeout=2100 --tb=short -q --durations=3 || { echo "FAILED (exit $?): $f"; rc=1; }
           done
           exit $rc
         shell: bash
-        timeout-minutes: 120
+        timeout-minutes: 240
