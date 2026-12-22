@@ -497,18 +497,13 @@ def test_spmd_step_refuses_flux_fct():
 # ---------------------------------------------------------------- decks
 _AMIP = pathlib.Path(__file__).resolve().parents[2] / "config" / "amip"
 _DECKS = {
-    "amip_production_centred_smoother.yaml": ("amip_production.yaml",
-                                              {"mpas_tracer_horizontal_scheme": "advective",
-                                               "mpas_qv_smooth_del4_m4s": "3.6421e14"}),  # YAML 1.1 reads this as a string
+    "amip_production_flux_fct.yaml": ("amip_production.yaml",
+                                      {"mpas_tracer_horizontal_scheme": "flux_fct"}),
     "amip_production_kh_pressure.yaml": ("amip_production.yaml",
                                          {"mpas_kh_pressure_surfaces": True}),
     "amip_production_edge_damping.yaml": ("amip_production_saved_mesh.yaml",
                                           {"mpas_edge_scaled_damping": True}),
 }
-
-
-# production's del4 vapour smoother after the 2026-12 switch to flux_fct transport
-_PROD_QV_DEL4 = 0.0
 
 
 def _cfg(deck):
@@ -545,10 +540,8 @@ def test_deck_reaches_the_dycore_and_validates(name):
     m = create_atmosphere_dycore(cfg, MESH, SIGMA).config
     assert m.vertical_form == "as83"
     if "mpas_tracer_horizontal_scheme" in rows:
-        assert m.tracer_horizontal_scheme == rows["mpas_tracer_horizontal_scheme"] == "advective"
-        assert base.dycore.mpas_tracer_horizontal_scheme == "flux_fct"
-        assert (cfg.mpas_qv_smooth_del4_m4s, base.mpas_qv_smooth_del4_m4s) == (
-            3.6421e14, _PROD_QV_DEL4)
+        assert m.tracer_horizontal_scheme == "flux_fct"
+        assert (m.fct_smoothing_width, m.fct_upwind_width_ms) == (1.0e-4, 1.0e-3)
     elif "mpas_kh_pressure_surfaces" in rows:
         assert m.K_h_pressure_surfaces and m.K_h > 0.0
     else:
