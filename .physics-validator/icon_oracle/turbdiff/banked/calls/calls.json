@@ -81,7 +81,8 @@
    "ltkeshs": 1.0,
    "ltkenst": 1.0,
    "loutshs": 1.0,
-   "lcirflx": 0.0
+   "lcirflx": 0.0,
+   "imode_frcsmot": 2.0
   }
  },
  "calls": [

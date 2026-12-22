@@ -61,10 +61,10 @@ def test_the_zero_tendency_branches_are_exempt_and_the_real_ones_are_not():
                 if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
                 and n.func.id == "HydrostaticTendencies")
     kept = len(_tendency_constructions(src))
-    assert total >= 4, total
-    assert kept == 2, (
-        f"{kept} of {total} constructions kept; expected exactly the two that "
-        "carry a real turbulence result (hydrostatic and MPAS)")
+    assert total == 5, total
+    assert kept == 3, (
+        f"{kept} of {total} constructions kept; expected the three flux paths "
+        "(hydrostatic, MPAS and surface bulk)")
 
 
 def test_every_tendency_construction_exports_the_surface_fluxes():

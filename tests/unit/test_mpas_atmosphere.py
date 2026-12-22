@@ -683,19 +683,20 @@ class TestMPASNonHydrostaticCE(unittest.TestCase):
         self.assertTrue(jnp.all(jnp.isfinite(tend.dtracers_dt.data)))
 
     def test_differentiability(self):
-        """Slow tendencies are differentiable w.r.t. theta_prime."""
+        """The step is differentiable w.r.t. theta_prime (pressure force)."""
+        model = MPASCompressibleEulerModel(
+            self.mesh, self.height_coord, self.terrain_metric, self.config)
+
         def loss(theta_p_data):
             s = self.state._replace(
                 theta_prime=self.state.theta_prime.replace(data=theta_p_data))
-            tend = mpas_compressible_euler_slow_tendencies(
-                s, self.mesh, self.height_coord,
-                self.terrain_metric, self.config)
-            return jnp.sum(tend.du_dt.data ** 2)
+            return jnp.sum(model.step(s, 5.0).u.data ** 2)
 
         grad_fn = jax.grad(loss)
         g = grad_fn(self.state_pert.theta_prime.data)
         self.assertEqual(g.shape, self.state_pert.theta_prime.data.shape)
         self.assertTrue(jnp.all(jnp.isfinite(g)))
+        self.assertGreater(float(jnp.max(jnp.abs(g))), 0.0)
 
 
 class TestMPASConfig(unittest.TestCase):

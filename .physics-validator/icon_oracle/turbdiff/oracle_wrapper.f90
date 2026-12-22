@@ -13,7 +13,7 @@ MODULE icon_turb_oracle
   USE turb_transfer, ONLY: turbtran
   USE turb_diffusion, ONLY: turbdiff
   USE turb_vertdiff, ONLY: vertdiff
-  USE turb_utilities, ONLY: zbnd_val, zexner, zpsat_w
+  USE turb_utilities, ONLY: zbnd_val, zexner, zpsat_w, vert_smooth
   IMPLICIT NONE
   PRIVATE
 
@@ -50,7 +50,7 @@ CONTAINS
 
   ! Read back scalar config values the port must use (index list in oracle.py CFG_NAMES).
   SUBROUTINE oracle_cfg(vals) BIND(C, name='oracle_cfg')
-    REAL(c_double), INTENT(OUT) :: vals(79)
+    REAL(c_double), INTENT(OUT) :: vals(80)
     vals(1) = tdc%rsur_sher
     vals(2) = MERGE(1._wp, 0._wp, tdc%lsflcnd)
     vals(3) = REAL(tdc%ilow_def_cond, wp)
@@ -132,7 +132,35 @@ CONTAINS
     vals(77) = MERGE(1._wp, 0._wp, tdc%ltkenst)
     vals(78) = MERGE(1._wp, 0._wp, tdc%loutshs)
     vals(79) = MERGE(1._wp, 0._wp, tdc%lcirflx)
+    vals(80) = REAL(tdc%imode_frcsmot, wp)
   END SUBROUTINE oracle_cfg
+
+  SUBROUTINE oracle_forcing_smoothing(factor, mode) BIND(C, name='oracle_forcing_smoothing')
+    REAL(c_double), VALUE :: factor
+    INTEGER(c_int), VALUE :: mode
+    tdc%frcsmot = factor
+    tdc%imode_frcsmot = mode
+  END SUBROUTINE oracle_forcing_smoothing
+
+  SUBROUTINE oracle_vert_smooth(nvec, nlev, i_st, i_en, k_tp, k_sf, factor, has_mask, use_mask, &
+       cur_tend, disc_mom, smotfac) BIND(C, name='oracle_vert_smooth')
+    INTEGER(c_int), VALUE :: nvec, nlev, i_st, i_en, k_tp, k_sf, has_mask, use_mask
+    REAL(c_double), VALUE :: factor
+    REAL(c_double), INTENT(INOUT) :: cur_tend(nvec,nlev)
+    REAL(c_double), INTENT(IN) :: disc_mom(nvec,nlev)
+    REAL(c_double), INTENT(IN), TARGET :: smotfac(nvec)
+    REAL(wp), POINTER :: mask(:)
+    LOGICAL, TARGET :: apply_mask
+    LOGICAL, POINTER :: apply_mask_arg
+    ! Fortran treats disassociated pointers passed to nonpointer optionals as absent.
+    NULLIFY(mask, apply_mask_arg)
+    IF (has_mask /= 0) mask => smotfac
+    IF (use_mask >= 0) THEN
+      apply_mask = use_mask /= 0
+      apply_mask_arg => apply_mask
+    END IF
+    CALL vert_smooth(i_st, i_en, k_tp, k_sf, cur_tend, disc_mom, factor, mask, apply_mask_arg, .FALSE.)
+  END SUBROUTINE oracle_vert_smooth
 
   ! turbtran as mo_nwp_turbtrans_interface.f90:548 (ntiles_total==1) when linit=0, and as
   ! mo_nwp_phy_init.f90:1663 when iini=1 (that call passes ladsshr=.FALSE.; the caller passes

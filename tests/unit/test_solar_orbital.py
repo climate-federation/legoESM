@@ -31,6 +31,8 @@ from legoesm.atmosphere.physics.radiation.solar import (
     solar_declination,
 )
 
+jax.config.update("jax_enable_x64", True)
+
 
 def _obliquity_rad(orbit: OrbitalParameters) -> float:
     return orbit.obliquity_deg * float(constants.DEG_TO_RAD)

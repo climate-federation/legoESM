@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import jax
 import jax.numpy as jnp
 import pytest
 
@@ -11,6 +12,8 @@ from legoesm.coupler.lake.state import LakeState
 from legoesm.core.coupling_fields import AtmToSurface, TileResponse
 from legoesm.core.field import Field
 from legoesm import constants
+
+jax.config.update("jax_enable_x64", True)
 
 
 SHAPE = (4,)

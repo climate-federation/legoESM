@@ -37,12 +37,14 @@ from legoesm.core.precision import (
 
 @pytest.fixture(autouse=True)
 def _restore_policy():
-    """Save and restore the global precision policy around each test.
+    """Start policy tests at fp32 and restore the incoming science policy.
 
     Without this, test_scalar_libm_transcendental_policy leaves the
     process-wide policy at fp64/libm for every test that runs after it.
     """
     saved = get_policy()
+    jax.config.update("jax_enable_x64", True)  # float64 overrides need it; conftest restores it
+    set_policy(PrecisionPolicy.fp32())
     yield
     set_policy(saved)
 
