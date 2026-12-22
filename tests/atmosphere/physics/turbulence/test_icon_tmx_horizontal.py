@@ -73,7 +73,7 @@ def measure_gaps():
     for name, (fx, st, _) in cases.items():
         ref = ch.run(ch.config(st), grid, fx, st["zfactor"])
         arms = {"limiter_rel_width": ({"limiter_rel_width": WIDTH}, FLOORED),
-                "distance": ({"icon_exact": False}, ("w_tend",))}
+                "distance": ({"exact": False}, ("w_tend",))}
         out[name] = {}
         for arm, (over, names) in arms.items():
             new = ch.run(ch.config(st, **over), grid, fx, st["zfactor"])
@@ -113,7 +113,7 @@ def _tendencies(cfg, grid, fx, st):
 def test_gradients_at_the_default(bank):
     grid, cases = bank
     fx, st, _ = cases["band"]
-    cfg = ch.config(st, limiter_rel_width=WIDTH, icon_exact=False)
+    cfg = ch.config(st, exact=False, limiter_rel_width=WIDTH)
     f, args = _tendencies(cfg, grid, fx, st)
     scale = [1.0 / max(float(jnp.abs(x).max()), 1e-300) for x in jax.tree.leaves(f(*args))]
 
@@ -160,15 +160,17 @@ def test_scalar_tendency_conserves_and_is_down_gradient(bank):
 
 
 def test_cell_rbf_coefficients_solve_icon_system():
-    """ICON's defining equations (mo_intp_rbf_coeffs.f90:960-1145, scale mo_interpol_config.f90:177-186),
+    """ICON's defining equations (mo_intp_rbf_coeffs.f90:960-1145, all three branches of the scale
+    mo_interpol_config.f90:177-186),
     written out independently of ``_rbf_coeffs``: ``A c`` parallel to the right-hand side with the
     Gaussian kernel, and ``sum(c * t.n) = 1``."""
-    for radius, scale in ((constants.R_earth, 0.5), (constants.R_earth / 4000.0, None)):    
+    for shrink, scale in ((1.0, 0.5), (4000.0, None), (40000.0, None)):
+        radius = constants.R_earth / shrink    
         g = create_icon_grid(1, radius=radius)
         if scale is None:
             resol = np.sqrt(4 * np.pi * radius**2 / g.n_cells) / 1000.0
-            assert 0.125 < resol < 2.5                              # the logarithmic branch
-            scale = 0.5 / (1.0 + 1.8 * np.log(2.5 / resol) ** 3.75)
+            assert (0.125 < resol < 2.5) if shrink == 4000.0 else resol < 0.125
+            scale = 0.5 / (1.0 + 1.8 * np.log(2.5 / resol) ** 3.75) * min(1.0, resol / 0.125) ** 0.9
         e, n, x = (np.asarray(a) for a in (g.edge_xyz, g.primal_normal_xyz, g.cell_xyz))
         lat, lon = np.asarray(g.cell_lat), np.asarray(g.cell_lon)
         for c in range(g.n_cells):

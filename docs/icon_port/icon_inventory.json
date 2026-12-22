@@ -4798,7 +4798,7 @@
     "oracle_match": true,
     "differentiable": true,
     "tested": true,
-    "note": "ported (turbulence/icon_tmx_horizontal.py velocity_gradient_tensor), bitwise vs compiled ICON on the 80-cell grid (aes_tmx RULES.md)"
+    "note": "ported (turbulence/icon_tmx_horizontal.py velocity_gradient_tensor), bitwise vs compiled ICON on the 80-cell grid except the sign of zero in resting air (aes_tmx RULES.md)"
    },
    {
     "file": "src/atm_phy_aes/tmx/mo_vdf_atmo.f90",

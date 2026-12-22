@@ -449,3 +449,8 @@ Review of the horizontal port, round 1 (head 01b2b83e3c), codex FIX: (1) the com
 independent check; the test now verifies ICON's defining equations on both branches of the scale
 formula; (3) partition test covers `c2e2c2e` and both coefficient arrays; (4) `icon_exact` moved to
 the end of the config; (5) docstring claims narrowed.
+
+Round 2 (head c2fe70ede1): GLM SHIP, codex FIX: (1) the distance control, its recorded gap and the
+gradient test now leave `icon_exact` at the config's own default; (2) the gradient-tensor inventory note
+names its sign-of-zero difference; (3) the tangential-wind call passes ICON's `opt_rlend` (outputs
+unchanged); (4) the RBF test covers the branch below 125 m.

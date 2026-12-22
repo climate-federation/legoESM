@@ -165,7 +165,7 @@ CONTAINS
     REAL(c_double), INTENT(INOUT) :: vt_e(ne,nlev,1), tend(nc,nlev+1,1)
     REAL(wp) :: hori_tend_e(ne,nlev+1,1), dvn1, dvn2, dvt1, dvt2, flux_up_c, flux_dn_c, flux_up_v, flux_dn_v
     INTEGER :: jb, jk, je, jc, jcn, jbn, jvn, rl_start, rl_end, i_startblk, i_endblk, i_startidx, i_endidx
-    CALL rbf_vec_interpol_edge(vn, patch, p_int, vt_e, lacc=.TRUE.)   ! mo_vdf.f90:1701, min_rledge_int-1
+    CALL rbf_vec_interpol_edge(vn, patch, p_int, vt_e, lacc=.TRUE., opt_rlend=min_rledge_int-1)   ! mo_vdf.f90:1701
 #include "vert_wind.inc"
   END SUBROUTINE oracle_h_vert_wind
 END MODULE icon_tmx_horizontal_oracle

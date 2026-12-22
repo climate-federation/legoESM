@@ -39,8 +39,9 @@ def load(bank):
     return grid, cases
 
 
-def config(st, **over):
-    base = dict(tmx.ICON_TMX_HARD_LIMIT, icon_exact=True, turb_prandtl=st["turb_prandtl"], km_min=st["km_min"])
+def config(st, exact=True, **over):
+    """Hard limit; ``exact=False`` leaves ``icon_exact`` at the config's own default."""
+    base = dict(tmx.ICON_TMX_HARD_LIMIT, **({"icon_exact": True} if exact else {}), turb_prandtl=st["turb_prandtl"], km_min=st["km_min"])
     return tmx.IconTmxConfig(**{**base, **over})
 
 
@@ -82,7 +83,7 @@ def main():
     grid, cases = load(a.bank)
     n = bad = zero = 0
     for name, (fx, st, ref) in cases.items():
-        out = run(config(st, icon_exact=not a.default_distance), grid, fx, st["zfactor"])
+        out = run(config(st, exact=not a.default_distance), grid, fx, st["zfactor"])
         assert set(ref) == set(out), set(ref) ^ set(out)
         for k, v in out.items():
             v, r = np.asarray(v), ref[k]
