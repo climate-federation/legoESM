@@ -65,9 +65,19 @@ jobs:
             | awk -v n="${{ strategy.job-total }}" -v i="${{ strategy.job-index }}" 'NR % n == i')
           [ -n "$list" ] || { echo "ERROR: no ICON test files selected"; exit 1; }
           rc=0
+          heavy=test_gradients_at_the_default
           for f in $list; do
             echo "== $f"
-            python -m pytest "$f" --timeout=3900 --tb=short -q --durations=3 || { echo "FAILED (exit $?): $f"; rc=1; }
+            deselect=()
+            if [[ $f == */test_icon_turb_transfer_smooth.py ]]; then
+              # XLA's fusion pass needs ~49 GB to compile these second-order gradient
+              # tests (1 GB without it).  The other tests in the file are bitwise or
+              # compare recorded gaps, so they keep the default compiler settings.
+              XLA_FLAGS=--xla_disable_hlo_passes=fusion python -m pytest "$f" -k "$heavy" \
+                --timeout=3900 --tb=short -q --durations=3 || { echo "FAILED (exit $?): $f -k $heavy"; rc=1; }
+              deselect=(-k "not $heavy")
+            fi
+            python -m pytest "$f" "${deselect[@]}" --timeout=3900 --tb=short -q --durations=3 || { echo "FAILED (exit $?): $f"; rc=1; }
           done
           exit $rc
         shell: bash
