@@ -16,13 +16,11 @@ from __future__ import annotations
 import pytest
 import jax
 import jax.numpy as jnp
-import numpy as np
 
 from legoesm.core.field import Field
 from legoesm.grids.cubed_sphere import create_cubed_sphere
 from legoesm.grids.cubed_sphere_cdgrid import create_cubed_sphere_cdgrid
 from legoesm.grids.latlon import create_latlon_grid
-from legoesm import constants
 
 jax.config.update("jax_enable_x64", True)
 
@@ -203,7 +201,7 @@ class TestNullSpace:
         we verify that sh_analysis of a constant yields only the (0,0) mode
         and that all other coefficients are negligible.
         """
-        from legoesm.grids.gaussian import sh_analysis, sh_synthesis
+        from legoesm.grids.gaussian import sh_analysis
         grid = gauss_grid
         # Constant field = 42.0 on the Gaussian grid
         const_field = jnp.full((grid.n_lat, grid.n_lon), 42.0)
@@ -437,8 +435,7 @@ class TestAdjointConsistency:
             gradient_x, gradient_y, divergence, global_integral,
         )
         phi_data = jnp.cos(ll_grid.lat2d) * jnp.sin(ll_grid.lon2d)
-        # As on the cube, F = R grad(phi). Orthogonal fields give two
-        # vanishing integrals and a relative error dominated by roundoff.
+        # F = R*grad(phi) gives nonzero inner products, rather than 0/0 noise.
         u_data = jnp.cos(ll_grid.lon2d)
         v_data = -jnp.sin(ll_grid.lat2d) * jnp.sin(ll_grid.lon2d)
 
@@ -460,13 +457,13 @@ class TestAdjointConsistency:
             name="rhs", dims=("lat", "lon"), units="1",
         )
         rhs = float(global_integral(integrand_rhs, ll_grid))
-        assert lhs > 0 and rhs > 0
 
+        assert lhs > 0.0 and rhs > 0.0
         scale = max(abs(lhs), abs(rhs), 1e-30)
         rel_err = abs(lhs - rhs) / scale
-        assert rel_err < 1.0, (
-            f"Adjoint test: LHS={lhs:.6e}, RHS={rhs:.6e}, rel_err={rel_err:.3e}. "
-            f"Expected O(dx^2) error at coarse resolution."
+        # measured 1.61e-3 at 16x32, 4.0x smaller per grid doubling; limit x1.25
+        assert rel_err < 2.0e-3, (
+            f"Adjoint test: LHS={lhs:.6e}, RHS={rhs:.6e}, rel_err={rel_err:.3e}."
         )
 
 

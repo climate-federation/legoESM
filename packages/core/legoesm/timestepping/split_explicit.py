@@ -4,15 +4,16 @@ Uses SSP-RK3 for slow modes (advection, Coriolis, diffusion) with
 forward-backward acoustic substeps for fast modes (sound and gravity waves).
 
 Within each RK3 stage:
-1. Compute slow tendencies once (advection, Coriolis, horizontal PGF, diffusion)
+1. Compute slow tendencies once (advection, Coriolis, diffusion)
 2. Run N_s acoustic substeps via jax.lax.fori_loop:
-   a. Forward: update w using vertical pressure gradient + buoyancy
+   a. Forward: update momentum using the pressure gradient + buoyancy
    b. Backward: update rho', theta' using divergence
 
-The horizontal winds (u, v) are only updated by the slow tendencies
-(once per RK stage), not by acoustic substeps. This is valid because
-horizontal acoustic propagation is slower than the advective CFL limit
-at atmospheric scales.
+Which terms are fast is each core's choice.  The MPAS core steps the
+horizontal pressure force and mass divergence inside the acoustic loop.
+Keeping them on the RK stage while the vertical terms are substepped is NOT
+neutral: it amplifies noise in a resting atmosphere (measured in the MPAS
+core before the change, and in the spectral core, which still does it).
 
 References
 ----------

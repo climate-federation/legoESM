@@ -36,6 +36,8 @@ from legoesm.core.bulk_flux import (
     validate_unstable_scheme,
 )
 
+jax.config.update("jax_enable_x64", True)
+
 REPO = Path(__file__).resolve().parents[2]
 STABLE = ("dyer1974", "beljaars_holtslag1991", "grachev2007_sheba", "gryanik2020")
 ZETA = jnp.linspace(-8.0, 8.0, 801)

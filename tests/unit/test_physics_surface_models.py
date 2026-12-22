@@ -6,6 +6,7 @@ concentration bounds, lake temperature evolution, and EOS sign conventions.
 
 from __future__ import annotations
 
+import jax
 import jax.numpy as jnp
 import pytest
 
@@ -50,8 +51,9 @@ class TestSlabLandPhysics:
     def test_temperature_bounded(self):
         """T_soil stays in [200, 350] K after many steps."""
         state = self.state
+        step = jax.jit(lambda s: self.step(s, self.forcing, self.config, U_min=1.0, dt=300.0)[0])
         for _ in range(20):
-            state, _, _ = self.step(state, self.forcing, self.config, U_min=1.0, dt=300.0)
+            state = step(state)
         assert jnp.all(state.T_soil.data > 200), f"T_soil too cold"
         assert jnp.all(state.T_soil.data < 350), f"T_soil too warm"
 
@@ -66,8 +68,9 @@ class TestSlabLandPhysics:
         """Bucket stays in [0, W_max]."""
         state = self.state
         heavy_rain = make_forcing((16,), precip_total=1e-2)
+        step = jax.jit(lambda s: self.step(s, heavy_rain, self.config, U_min=1.0, dt=300.0)[0])
         for _ in range(50):
-            state, _, _ = self.step(state, heavy_rain, self.config, U_min=1.0, dt=300.0)
+            state = step(state)
         assert jnp.all(state.W_bucket.data >= 0), "Bucket negative"
         assert jnp.all(state.W_bucket.data <= self.config.W_max + 1.0), "Bucket overflow"
 

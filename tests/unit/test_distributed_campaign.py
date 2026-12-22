@@ -321,7 +321,9 @@ def test_assemble_global_campaign_result_multi_replaces_every_field():
     out = assemble_global_campaign_result(res, layout, global_reduce=_serial_sum)
     # local cell 0 holds global id 1, local cell 1 holds global id 0 (reversed).
     np.testing.assert_array_equal(np.asarray(out.final_fields["clubb_lite_C_K"]), [20.0, 10.0])
-    np.testing.assert_array_equal(np.asarray(out.final_fields["clubb_lite_Pr_t"]), [0.7, 0.3])
+    np.testing.assert_array_equal(
+        np.asarray(out.final_fields["clubb_lite_Pr_t"]),
+        np.asarray(res.final_fields["clubb_lite_Pr_t"])[::-1])
 
 
 def test_assemble_global_campaign_result_single_requires_corrected_field():

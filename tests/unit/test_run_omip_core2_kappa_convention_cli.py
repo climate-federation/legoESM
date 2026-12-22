@@ -213,6 +213,7 @@ def test_the_pin_is_load_bearing_sqrt2():
     assert float(jnp.min(KH_nemo)) > c_nemo.kappaH_min
 
 
+@pytest.mark.usefixtures("float64")
 def test_the_nn_mxl_length_really_carries_the_sqrt2():
     """The OTHER half of the double-count argument, which the ratio test
     ASSUMES rather than shows (codex 9400815 #5: the fixture above supplies

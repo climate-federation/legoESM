@@ -174,7 +174,7 @@ def test_binned_refuses_descending_longitude(mesh, tmp_path):
         _terrain(mesh, _write(ds, tmp_path, "box_desc.nc"), "binned")
 
 
-def test_binned_box_land_fraction_is_the_area_binned_source(mesh, tmp_path):
+def test_binned_box_land_fraction_is_the_area_binned_source(x64, mesh, tmp_path):
     ds = mg.idealized("box", box=(10.0, 50.0, 20.0, 80.0))
     _, f = _terrain(mesh, _write(ds, tmp_path, "box.nc"), "binned")
     want = bin_latlon_to_cells(ds["lat"].values, ds["lon"].values,
@@ -184,7 +184,7 @@ def test_binned_box_land_fraction_is_the_area_binned_source(mesh, tmp_path):
     assert np.array_equal(f, want) and f.max() == 1.0
 
 
-def test_grassland_where_the_file_has_no_land_map(tmp_path):
+def test_grassland_where_the_file_has_no_land_map(x64, tmp_path):
     from legoesm.land.clm_surface_map import load_clm_surface, soil_color_albedo
     src = geo.geography_clm_surface(_gen(tmp_path, "aquaplanet"))
     m = load_clm_surface(src, np.array([0.0, 45.0]), np.array([10.0, 200.0]),
@@ -494,7 +494,8 @@ def test_snap_partial_cells_is_the_omip_inline_recipe():
 
 
 def test_coupled_mpas_ocean_reads_the_geography(tmp_path):
-    import jax.numpy as jnp
+    from legoesm.core import precision
+    precision.set_policy(precision.PrecisionPolicy.fp64())  # reference levels match the driver's
     from legoesm.driver.coupled_config import CoupledConfig
     from legoesm.driver.coupled_esm_driver import CoupledESMDriver
     from legoesm.ocean.vertical import OceanPartialCellCoordinate, create_ocean_z_star
@@ -505,7 +506,8 @@ def test_coupled_mpas_ocean_reads_the_geography(tmp_path):
     D = top + 0.1 * float(np.asarray(z.dz_ref)[-1])          # 10% into the last level
     ds = mg.idealized("box", box=(-30.0, 30.0, 60.0, 150.0))
     ds["elevation"] = ds["elevation"].where(ds["elevation"] >= 0.0, -D)
-    d = CoupledESMDriver(_mpas_cfg(_write(ds, tmp_path, "box_snap.nc")), cc,
+    d = CoupledESMDriver(_mpas_cfg(_write(ds, tmp_path, "box_snap.nc"),
+                                  precision="fp64"), cc,
                          output_dir=str(tmp_path / "run"))
     d._atm.setup()     # atmosphere + ocean only: this box has land and no
     d._init_ocean()    # land model, which the coupler refuses
