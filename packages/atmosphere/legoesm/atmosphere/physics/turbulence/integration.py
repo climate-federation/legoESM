@@ -64,6 +64,17 @@ from legoesm.atmosphere.physics.turbulence.holtslag_boville import (
     holtslag_boville_turbulence,
 )
 from legoesm.atmosphere.physics.turbulence.ifs_vdf import IFSVDFLaneConfig, ifs_vdf_turbulence
+from legoesm.atmosphere.physics.turbulence import icon_turb
+from legoesm.atmosphere.physics.turbulence.icon_turb import (
+    ICON_TURB_KINEMATICS,
+    IconTurbColumn,
+    IconTurbInitialization,
+    IconTurbLaneConfig,
+    icon_turb_reference_indices,
+    icon_turb_surface,
+    icon_turb_turbulence,
+    require_icon_turb_carry,
+)
 from legoesm.atmosphere.physics.turbulence.icon_vdiff import (
     IconVdiffLaneConfig,
     icon_vdiff_tiles,
@@ -93,6 +104,7 @@ from legoesm.core.bulk_flux import ocean_surface_q_sat
 from legoesm.core.field import Field
 from legoesm.core.operators_voronoi import cell_to_edge_avg_3d, divergence_cell_3d
 from legoesm.core.state import (
+    HOST_OMEGA_FORCING_KEY,
     HydrostaticState,
     HydrostaticTendencies,
     NonHydrostaticState,
@@ -103,6 +115,8 @@ from legoesm.grids.gaussian import (
     sh_analysis_3d,
     vordiv_from_uv_exact_3d,
 )
+from legoesm.grids.horizontal_kinematics import horizontal_deformation_divergence
+from legoesm.grids.latlon import LatLonGrid
 from legoesm.grids.vertical import (
     HeightCoordinate,
     HybridSigmaPressureCoordinate,
@@ -173,11 +187,6 @@ _ENERGY_FIELD_BY_SCHEME = {
     "icon_turb": "icon_turb_state",
     "icon_vdiff": "icon_vdiff_state",
 }
-
-
-# forcing key under which a host hands the CLUBB bridge its pressure velocity
-# [Pa/s, (nCells, nlev), top first] (TurbulenceConfig.host_omega).
-HOST_OMEGA_FORCING_KEY = "clubb_host_omega"
 
 
 def mpas_flux_form_continuity(state, mesh, sigma_coord):
@@ -255,7 +264,6 @@ def materialize_sub_config(config: TurbulenceConfig) -> TurbulenceConfig:
     other scheme already carries a materialized sub-config by default.
     """
     if config.scheme == "icon_turb" and config.icon_turb is None:
-        from legoesm.atmosphere.physics.turbulence.icon_turb import IconTurbLaneConfig
         return config._replace(icon_turb=IconTurbLaneConfig())
     if config.scheme == "clubb" and config.clubb is None:
         return config._replace(clubb=CLUBBConfig())
@@ -329,7 +337,6 @@ def get_turbulence_fn(config: TurbulenceConfig):
     elif config.scheme == "ifs_vdf":
         return "ifs_vdf", ifs_vdf_turbulence, materialize_sub_config(config).ifs_vdf
     elif config.scheme == "icon_turb":
-        from legoesm.atmosphere.physics.turbulence.icon_turb import icon_turb_turbulence
         return "icon_turb", icon_turb_turbulence, materialize_sub_config(config).icon_turb
     elif config.scheme == "icon_vdiff":
         return "icon_vdiff", icon_vdiff_turbulence, materialize_sub_config(config).icon_vdiff
@@ -397,8 +404,6 @@ def _read_turb_carry(phys_state, carry_field, ncol, nlev, scheme_config, dtype):
     CLUBB. Re-seeds when ``phys_state`` is absent or the stored slot has the wrong
     shape (e.g. a minimal placeholder from a non-clubb init / scheme switch)."""
     if carry_field == "icon_turb_state":
-        from legoesm.atmosphere.physics.turbulence.icon_turb import require_icon_turb_carry
-
         return require_icon_turb_carry(
             getattr(phys_state, "icon_turb_state", None), ncol, nlev)
     if carry_field == "sfclay":
@@ -1011,14 +1016,6 @@ def _icon_cloud_liquid(tracers, shape):
 def icon_hydrostatic_initial_inputs(turbulence_config, state, grid, coord, dt, *,
                                    T_sfc=None, land_frac=None, forcing=None):
     """Build the C3 input from a hydrostatic host's initial atmospheric state."""
-    from legoesm.atmosphere.physics.turbulence.icon_turb import (
-        IconTurbColumn,
-        IconTurbInitialization,
-        icon_turb_reference_indices,
-        icon_turb_surface,
-    )
-    from legoesm.grids.voronoi import reconstruct_cell_velocity
-
     cfg = materialize_sub_config(turbulence_config).icon_turb
     nlev = state.T.data.shape[-1]
     shape = (-1, nlev)
@@ -1055,14 +1052,6 @@ def _run_icon_turbulence(config, phys_state, *, u, v, temperature, q_v, q_c,
                          p_full, p_half, z_full, z_half, rho, T_sfc, q_sfc,
                          grid, coord, dt, forcing=None, land_frac=None,
                          column_only=False, layer_mass=None, surface_flux=None):
-    from legoesm.atmosphere.physics.turbulence.icon_turb import (
-        ICON_TURB_KINEMATICS,
-        IconTurbColumn,
-        icon_turb_column_step,
-        icon_turb_surface,
-    )
-    from legoesm.grids.horizontal_kinematics import horizontal_deformation_divergence
-
     shape = temperature.shape
     carry = _read_turb_carry(phys_state, "icon_turb_state", *shape, config, temperature.dtype)
     if column_only:
@@ -1080,7 +1069,7 @@ def _run_icon_turbulence(config, phys_state, *, u, v, temperature, q_v, q_c,
     )
     surface, l_hori = icon_turb_surface(config, grid, T_sfc, q_sfc,
                                        land_frac=land_frac, forcing=forcing)
-    return icon_turb_column_step(
+    return icon_turb.icon_turb_column_step(
         config, column, surface, carry, dt=dt, l_hori=l_hori, coord=coord,
         hdef2=hdef2.reshape(shape), hdiv=hdiv.reshape(shape), surface_flux=surface_flux,
     )
@@ -1247,9 +1236,6 @@ def _make_hydrostatic_turbulence(
             scheme_config, phys_state, rho)
 
         if scheme_name == "icon_turb":
-            from legoesm.grids.cubed_sphere import CubedSphereGrid
-            from legoesm.grids.latlon import LatLonGrid
-
             turb_out, tke_out = _run_icon_turbulence(
                 step_config, phys_state, u=u, v=v, temperature=T_col, q_v=q_v_col,
                 q_c=_icon_cloud_liquid(state.tracers, T_col.shape),
@@ -2065,8 +2051,6 @@ def _make_mpas_turbulence(
             return jnp.reshape(jnp.asarray(mesh.latCell), (nCells,))
 
         if scheme_name == "icon_turb":
-            from legoesm.grids.voronoi import VoronoiMesh
-
             layer_mass = None
             if hasattr(sigma_coord, "column_z_half"):
                 z_full, z_half = sigma_coord.column_z_full, sigma_coord.column_z_half
