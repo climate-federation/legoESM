@@ -5788,6 +5788,10 @@ def run_baroclinic(tc: TestCase, output_dir: Path, days: float, *,
             _m.pi / 2 - grid.dlat / 2)
         _dt_cap = 200.0 if _gw31 is None else 200.0 / _gw31.X_SCALE
         dt = _latlon_dt(_dx_pole, _dt_cap, tc.case)
+        if _rest:
+            # at 200 s the energy drift is time truncation (1.5e-12 per day,
+            # 2.1e-13 at 100 s), above the 1e-12 limit; A_h is unchanged
+            dt *= 0.5
         ah = _latlon_A_h(ah, _dx_pole, dt, _dt_cap)
         # DCMIP 2012 3-1: the shared-core sb81_theta form with the
         # conservative SB theta transport (the ico lane's vertical numerics,
@@ -7130,6 +7134,12 @@ def run_dcmip_transport(tc: TestCase, output_dir: Path, days: float, *,
 # Runner: AMIP
 # ===========================================================================
 
+#: isothermal start [K] of the amip row.  From 280 K the Held-Suarez forcing
+#: makes 23 % of the columns convectively unstable by day 12 (no convection
+#: scheme here), and the outcome depended on the noise seed; from 300 K 0.15 %.
+_AMIP_T_INIT_K = 300.0
+
+
 def run_amip(tc: TestCase, output_dir: Path, days: float, *,
              radiation: str = "gray") -> tuple[str, float, str]:
     nlev = DEFAULT_NLEV
@@ -7164,7 +7174,7 @@ def run_amip(tc: TestCase, output_dir: Path, days: float, *,
             sb81_omega_conversion=True,
         )
         model = CGridLatLonPrimitiveEquationModel(grid, sigma, config, dt=dt)
-        state_cc = held_suarez_init_latlon(grid, sigma, T_init=280.0)
+        state_cc = held_suarez_init_latlon(grid, sigma, T_init=_AMIP_T_INIT_K)
         state = hydrostatic_to_cgrid(state_cc, grid)
 
         # iter-22: route --radiation flag (was: always HS forcing).
@@ -7219,7 +7229,7 @@ def run_amip(tc: TestCase, output_dir: Path, days: float, *,
         dt = 200.0
         config = _mpas_hydro_config(mesh, sigma)
         model = MPASPrimitiveEquationModel(mesh, sigma, config)
-        state = held_suarez_init_mpas(mesh, sigma, T_init=280.0)
+        state = held_suarez_init_mpas(mesh, sigma, T_init=_AMIP_T_INIT_K)
         grid = mesh
 
         # iter-22: route --radiation flag (was: always HS forcing).
@@ -7283,7 +7293,7 @@ def run_amip(tc: TestCase, output_dir: Path, days: float, *,
         )
         model = SpectralPrimitiveEquationModel(grid, sigma, pe_config)
         state = isothermal_rest_state_spectral(
-            grid, sigma, T_init=280.0)
+            grid, sigma, T_init=_AMIP_T_INIT_K)
 
         # iter-22: route --radiation flag (was: always HS forcing).
         physics_fn = (_make_rrtmgp_physics("spectral_pe", dt, hs_fn=held_suarez_forcing_spectral)
