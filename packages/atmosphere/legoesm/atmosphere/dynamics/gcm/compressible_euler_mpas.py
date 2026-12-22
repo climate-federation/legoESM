@@ -286,16 +286,8 @@ def mpas_compressible_euler_slow_tendencies(
     # over the trailing level axis natively, so the previous per-level
     # ``jax.lax.scan`` + 3 ``jnp.moveaxis`` round-trip is redundant.
 
-    # KE and (K_h > 0) theta-prime gradients at edges, in one gather: both are
-    # (nCells, nlev) and ``gradient_edge_3d`` is passive on the level axis.
     ke_3d = kinetic_energy_cell_3d(u_3d, mesh)             # (nCells, nlev)
-    if config.K_h > 0:
-        _grad = gradient_edge_3d(
-            jnp.concatenate([ke_3d, theta_p], axis=-1), mesh)
-        grad_ke_3d, grad_th_3d = _grad[:, :nlev], _grad[:, nlev:]
-    else:
-        grad_ke_3d = gradient_edge_3d(ke_3d, mesh)
-        grad_th_3d = None
+    grad_ke_3d = gradient_edge_3d(ke_3d, mesh)
 
     # Cell-to-edge averaging for rho and w_full — both are
     # (nCells, nlev) inputs and ``cell_to_edge_avg_3d`` is a pure
@@ -357,19 +349,15 @@ def mpas_compressible_euler_slow_tendencies(
     # gather (``u_edge_3d[edgesOnCell]``) + weighted reduce on the
     # leading axis only — the trailing nlev axis is purely passive.
     # Stack the (nEdges, nlev) flux inputs along a new trailing axis, call
-    # ``divergence_cell_3d`` once on the thicker tensor, then unfold.  With
-    # ``K_h > 0`` the theta diffusion flux ``J rho grad(theta')`` rides along.
+    # ``divergence_cell_3d`` once on the thicker tensor, then unfold.
     n_edges_d, nlev_d = u_3d.shape
     J_edge = 0.5 * (J[c1] + J[c2])  # (nEdges,)
-    _div_inputs = [u_3d, u_3d * w_e_3d]
-    if config.K_h > 0:
-        _div_inputs.append(J_edge[:, None] * rho_e_3d * grad_th_3d)
     _div_outputs = divergence_cell_3d(
-        jnp.stack(_div_inputs, axis=-1).reshape(n_edges_d, -1), mesh,
-    ).reshape(-1, nlev_d, len(_div_inputs))
+        jnp.stack([u_3d, u_3d * w_e_3d], axis=-1).reshape(n_edges_d, -1), mesh,
+    ).reshape(-1, nlev_d, 2)
     div_u_3d = _div_outputs[..., 0]
     div_uw_3d = _div_outputs[..., 1]
-    # Theta advection is in the acoustic loop, on its mass flux.
+    # Theta advection and diffusion are in the acoustic loop, on its mass flux.
     dtheta_p_dt = jnp.zeros_like(theta_p)
 
     # --- 2. Vertical advection of u ---
@@ -423,14 +411,7 @@ def mpas_compressible_euler_slow_tendencies(
     else:
         dtracers_dt = jnp.zeros_like(tracers)
 
-    # --- 6. Scalar diffusion on theta (3D-native) ---
-    if config.K_h > 0:
-        # Flux form: sum(area J dz rho theta) is unchanged.
-        dtheta_p_dt = dtheta_p_dt + (
-            config.K_h * _div_outputs[..., 2]
-            / (J[:, None] * (rho_0 + rho_p)))
-
-    # --- 7. Add physics tendencies (the only slow rho' source) ---
+    # --- 6. Add physics tendencies (the only slow rho' source) ---
     drho_p_dt = jnp.zeros_like(rho_p)
     if physics_tendency is not None:
         du_dt_3d = du_dt_3d + physics_tendency.du_dt.data
@@ -659,11 +640,13 @@ def mpas_acoustic_substeps(
 
     # Horizontal theta edge value, frozen over the substeps; the upwind part
     # takes its sign from each substep's wind.
+    theta_p_eval = theta_p if theta_eval is None else theta_eval.astype(dtype)
     theta_q4, theta_q3 = mpas_edge_reconstruction(
-        theta_0 + (theta_p if theta_eval is None else theta_eval.astype(dtype)),
-        theta_coefs)
+        theta_0 + theta_p_eval, theta_coefs)
     theta_q3 = euler_config.theta_coef_3rd_order * theta_q3
     upwind_width = euler_config.theta_upwind_width_ms
+    if euler_config.K_h > 0:
+        grad_theta = gradient_edge_3d(theta_p_eval, mesh)
 
     def substep_body(i, carry):
         u_c, w_c, theta_p_c, rho_p_c, flux_c = carry
@@ -739,9 +722,11 @@ def mpas_acoustic_substeps(
         mass_flux = rho_J_edge * u_new
         abs_u = (u_new ** 2 / (jnp.hypot(u_new, upwind_width) + upwind_width)
                  if upwind_width > 0 else jnp.abs(u_new))
+        theta_flux = mass_flux * theta_q4 + rho_J_edge * abs_u * theta_q3
+        if euler_config.K_h > 0:                      # down-gradient
+            theta_flux = theta_flux - rho_J_edge * euler_config.K_h * grad_theta
         div = divergence_cell_3d(jnp.concatenate(
-            [mass_flux, mass_flux * theta_q4 + rho_J_edge * abs_u * theta_q3],
-            axis=-1), mesh)                           # > 0 for outflow
+            [mass_flux, theta_flux], axis=-1), mesh)  # > 0 for outflow
         div_h, div_h_theta = div[:, :nlev], div[:, nlev:]
 
         rho_p_new = rho_p_c - dt_s * (vert_div + div_h) / J[:, None]

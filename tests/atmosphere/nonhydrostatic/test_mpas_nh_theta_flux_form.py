@@ -42,7 +42,8 @@ def _drift(model, state, steps=20):
 
 
 @pytest.mark.parametrize("cfg", [
-    {}, {"K_h": 1.0e5}, {"outer_integrator": "ssp_rk34"}])
+    {}, {"K_h": 1.0e5}, {"outer_integrator": "ssp_rk34"},
+    {"outer_integrator": "ssp_rk34", "K_h": 1.0e5}])
 @pytest.mark.parametrize("n_tracers", [0, 1])
 def test_heat_closes_over_mountain(cfg, n_tracers):
     model, state = _tc2a(3, 12, cfg={**cfg, "water_vapour_slot": None,
@@ -132,6 +133,39 @@ def test_fp32_dynamics_stay_fp32_with_fp64_water():
     out = jax.eval_shape(lambda s: model._step_jit(s, 6.0, None, None), state)
     for f in ("u", "w", "theta_prime", "rho_prime"):
         assert getattr(out, f).data.dtype == jnp.float32, f
+
+
+def test_diffusion_at_rest_is_kh_laplacian():
+    """Density is uniform along a level here, so the mass weights cancel."""
+    model, state = _tc2a(3, 12, u0=0.0, chain_h0=0.0)
+    noise = jnp.asarray(np.random.default_rng(1).standard_normal(
+        state.theta_prime.data.shape))
+    state = state._replace(theta_prime=state.theta_prime.replace(data=noise))
+    th = [nh.mpas_acoustic_substeps(
+        state, None, 0.1, 1, nh.SplitExplicitConfig(), model._hc_dyn,
+        model.terrain_metric, model.config._replace(K_h=k), model.mesh,
+        model._theta_coefs).theta_prime.data for k in (1.0e5, 0.0)]
+    lap = nh.divergence_cell_3d(nh.gradient_edge_3d(noise, model.mesh), model.mesh)
+    expect = 0.1 * 1.0e5 * lap
+    np.testing.assert_allclose(th[0] - th[1], expect,
+                               atol=1e-3 * float(jnp.max(jnp.abs(expect))))
+
+
+def test_model_hands_the_evaluation_state_to_the_acoustic_loop(monkeypatch):
+    """ssp_rk34 stage 3 starts from a blend but evaluates at another state."""
+    gaps, real = [], nh.mpas_acoustic_substeps
+
+    def spy(s, *args, theta_eval, **kw):
+        jax.debug.callback(lambda g: gaps.append(float(g)),
+                           jnp.max(jnp.abs(theta_eval - s.theta_prime.data)), ordered=True)
+        return real(s, *args, theta_eval=theta_eval, **kw)
+
+    monkeypatch.setattr(nh, "mpas_acoustic_substeps", spy)
+    model, state = _tc2a(3, 12, cfg={"outer_integrator": "ssp_rk34"})
+    model.step(state, 6.0)
+    jax.effects_barrier()
+    assert len(gaps) == 4 and gaps[2] > 1e-6
+    assert gaps[0] == gaps[1] == gaps[3] == 0.0       # no slow theta source here
 
 
 def test_five_stage_integrator_is_refused():
