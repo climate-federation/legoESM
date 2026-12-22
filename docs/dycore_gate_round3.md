@@ -31,8 +31,7 @@ are reached by all three icosahedral NH cases: rerun TC1/TC2/TC3 unchanged.
 Do not repeat or re-freeze the failed icosahedral hydrostatic/amip/hybrid case.
 Do not cancel Claude's ab_* jobs.
 
-Use scripts.matrix.dycore_gate.make_grid_manifest (canonical generator;
-verify actual function name in source) on PASS artifacts, and record every
+Use scripts.matrix.dycore_gate.build_grid_entry and freeze_identity (canonical generators) on PASS artifacts, and record every
 old/new field in scratch round3/matrix_values.json. Canonical existing budget
 rule remains 1.25x, upward two-significant-digit rounding, 1e-12 floor;
 retain tighter limits where applicable. Latlon rest_state_topo energy stays
@@ -43,3 +42,15 @@ list every remaining failure, never declare a red gate passing.
 
 Artifacts and short final report live at
 /scratch/b/b381103/issue_logs/campaign_2026-12-14/i2750/round3/.
+
+## Registered ocean attribution control, before running
+
+The old/merged comparison found raw differences in all four ocean probes.
+To distinguish #3021 from the other merged ocean change (#2993), repeat only
+these four probes in an exact merged-source archive with only vertical.py
+and ocean_model_mpas.py restored to their pre-#3021 blobs (c49571421e^1).
+All other model source remains merged, including #2993. CONFIRM #3021 as
+sufficient for the observed differences only if this arm restores byte-equal
+old-source raw arrays and finite integrals for each affected probe. Otherwise
+REFUTE sole attribution and retain the combined #2993/#3021 attribution until
+resolved; never raise a probe limit or patch the production model.
