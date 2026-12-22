@@ -174,6 +174,22 @@ def pytest_configure(config):
         set_policy(PrecisionPolicy.fp64())
 
 
+_module_policy = pytest.StashKey()
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_make_collect_report(collector):
+    """A policy that a test file sets at import belongs to that file only."""
+    from legoesm.core.precision import get_policy, set_policy
+
+    session_policy = get_policy()
+    report = yield
+    if isinstance(collector, pytest.Module) and get_policy() != session_policy:
+        collector.stash[_module_policy] = get_policy()
+        set_policy(session_policy)
+    return report
+
+
 def _restore_precision_state():
     """Keep policy tests from changing the precision of later science tests."""
     from legoesm.core.precision import (
@@ -193,9 +209,19 @@ def _restore_precision_state():
 
 
 _isolate_precision_per_test = pytest.fixture(autouse=True)(_restore_precision_state)
+
+
 # Module fixtures run before the per-test one, so their changes need an outer restore.
-_isolate_precision_per_module = pytest.fixture(
-    autouse=True, scope="module")(_restore_precision_state)
+@pytest.fixture(autouse=True, scope="module")
+def _isolate_precision_per_module(request):
+    from legoesm.core.precision import set_policy
+
+    restore = _restore_precision_state()
+    next(restore)
+    if _module_policy in request.node.stash:
+        set_policy(request.node.stash[_module_policy])
+    yield
+    next(restore, None)
 
 
 @pytest.fixture

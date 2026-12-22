@@ -195,3 +195,26 @@ def test_science_policy_is_independent_of_test_order(reverse):
         )
         assert rc == 0, stdout + "\n" + stderr
         assert "7 passed" in stdout
+
+
+def test_policy_set_at_import_stays_in_its_own_file():
+    """A file that sets a policy while being imported keeps it for its own
+    tests and changes neither the files collected after it nor their tests."""
+    root = Path(__file__).resolve().parents[2]
+    with tempfile.TemporaryDirectory(prefix="precision_import_", dir=root / "tests") as tmp:
+        head = ("import jax.numpy as jnp\n"
+                "from legoesm.core.precision import PrecisionPolicy, get_policy, set_policy\n")
+        own, science = Path(tmp) / "test_a_own.py", Path(tmp) / "test_b_science.py"
+        own.write_text(head + "set_policy(PrecisionPolicy(storage=jnp.float64))\n"
+                       "def test_own():\n"
+                       "    assert get_policy() == PrecisionPolicy(storage=jnp.float64)\n")
+        science.write_text(head + "at_import = get_policy()\n"
+                           "def test_science():\n"
+                           "    assert at_import == get_policy() == PrecisionPolicy.fp64()\n")
+        args = ["-o", "addopts=", "-q", "-p", "no:cacheprovider", str(own), str(science)]
+        rc, stdout, stderr = _run_snippet(
+            "import pytest; raise SystemExit(pytest.main(" + repr(args) + "))",
+            env_extra={"JAX_ENABLE_X64": "1"},
+        )
+        assert rc == 0, stdout + "\n" + stderr
+        assert "2 passed" in stdout
