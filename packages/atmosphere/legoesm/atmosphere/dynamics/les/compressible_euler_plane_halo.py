@@ -685,6 +685,7 @@ def plane_compressible_euler_slow_tendencies_halo(
         dw_dt = dw_dt + moisture_buoyancy_w_half(
             state.tracers.data, theta_p, height_coord,
             lambda f: _global_hmean_plane(f, layout),
+            hail_slot=getattr(config, "hail_slot", None),
         )
 
     # 9. Rayleigh sponge (column-local).
@@ -794,6 +795,7 @@ def plane_compressible_euler_slow_tendencies_halo(
             # moist switch and serial/MPI parity hold bit-for-bit at n_ranks==1.
             n2_sgs_h = sgs_brunt_vaisala_sq(
                 theta_total, state.tracers.data, height_coord,
+                hail_slot=getattr(config, "hail_slot", None),
             )
             K_m_int = _compute_smagorinsky_K_m_plane_halo(
                 u_pad, v_pad, w_pad_half, grid, height_coord,

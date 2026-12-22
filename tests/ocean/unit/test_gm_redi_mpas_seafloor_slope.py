@@ -30,6 +30,7 @@ import pytest
 jax.config.update("jax_enable_x64", True)
 
 from legoesm.grids.voronoi import create_voronoi_mesh
+from legoesm.ocean.mpas_config import MPASOceanConfig
 from legoesm.ocean.physics.lateral_mixing.config import GMRediConfig
 from legoesm.ocean.physics.lateral_mixing.gm_redi_mpas import (
     compute_isopycnal_slopes_mpas,
@@ -146,10 +147,12 @@ def test_seafloor_interface_flux_is_zero(mesh, z_ref, cfg):
     dqdt_A = gm_redi_tracer_tendency_centered_mpas(
         q, S_n, mask, em, coord_A, jac, mesh,
         kappa_GM=cfg.kappa_GM, kappa_Redi=cfg.kappa_Redi,
+        layer_thickness=coord_A.h_partial,
     )
     dqdt_B = gm_redi_tracer_tendency_centered_mpas(
         q, S_n, mask, em, coord_B, jac, mesh,
         kappa_GM=cfg.kappa_GM, kappa_Redi=cfg.kappa_Redi,
+        layer_thickness=coord_B.h_partial,
     )
 
     dqdt_A = np.asarray(dqdt_A)
@@ -195,6 +198,7 @@ def test_seafloor_fix_finite_and_differentiable(mesh, z_ref, cfg):
         dqdt = gm_redi_tracer_tendency_centered_mpas(
             q, S_n, mask, em, coord_A, jac, mesh,
             kappa_GM=cfg.kappa_GM, kappa_Redi=cfg.kappa_Redi,
+            layer_thickness=coord_A.h_partial,
         )
         return jnp.sum(dqdt ** 2)
 
@@ -222,6 +226,7 @@ def test_top_level_neutral_slope_density_raises(mesh, z_ref):
     with pytest.raises(NotImplementedError) as exc_info:
         gm_redi_tracer_tendency_mpas(
             T, S, eta, H_bathy, mesh, z_ref, cfg, eos="linear",
+            min_water_column_m=MPASOceanConfig().min_water_column_m,
         )
     msg = str(exc_info.value)
     assert "slope_density" in msg

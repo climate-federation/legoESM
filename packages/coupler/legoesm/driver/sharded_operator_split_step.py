@@ -54,6 +54,7 @@ from legoesm.parallel.latlon_spmd import (
     latlon_band_perms, reconstruct_vface_lower, to_vface_lower)
 from legoesm.parallel.shard_map_compat import shard_map
 from legoesm.forcing.time_utils import day_to_calendar
+from legoesm.grids.vertical import HybridSigmaPressureCoordinate
 from legoesm.atmosphere.dynamics.gcm.sharded_atm_latlon_step import (
     build_band_grids_atm, atm_grid_array_field_names, lat_spec)
 from legoesm.atmosphere.dynamics.gcm.primitive_eq_latlon_cgrid import (
@@ -64,6 +65,15 @@ from legoesm.driver.compiled_segments import (
     fix_segment_dry_mass, mass_fixer_energy_dT, split_physics_single_rank,
     finalize_split_step,
     ghg_array_to_dict)
+
+
+def _band_option_host_omega(model, band_grid, state, dt, T, p_s, moist, options):
+    """Diagnose the native omega on the post-fixer band that enters physics."""
+    if options is None or not isinstance(model.sigma_coord, HybridSigmaPressureCoordinate):
+        return None
+    physics_state = state._replace(
+        T=T, p_s=p_s, tracers={k: v for k, v in moist.items() if v is not None})
+    return model.host_pressure_velocity(physics_state, dt, grid=band_grid)
 
 
 # Carry fields that are per-column state sharded on their leading axis under the
@@ -96,6 +106,8 @@ def _carry_leaf_spec(name, arr, n_dev, valid_leads):
     """PartitionSpec for one carry leaf: P() for scalars / land_ml / leaves whose
     leading dim is not a lat band, else P("lat", None, ...) (grid-shaped OR
     flattened ncol)."""
+    if name in ("option_moisture", "convective_sums") and arr is not None:
+        return {k: _carry_leaf_spec(k, v, n_dev, valid_leads) for k, v in arr.items()}
     if arr is None:
         return None
     if (name in _CARRY_SCALAR_FIELDS or name in _CARRY_REPLICATED_FIELDS
@@ -177,13 +189,11 @@ def shard_operator_split_carry(carry: SegmentCarry, mesh) -> SegmentCarry:
         return carry
     from legoesm.parallel.mesh import multiprocess_safe_device_put
     n_dev = mesh.devices.size
-    vl = _carry_valid_leads(carry)
-    return SegmentCarry(**{
-        name: (None if (v := getattr(carry, name)) is None
-               else multiprocess_safe_device_put(v, NamedSharding(
-                   mesh, _carry_leaf_spec(name, v, n_dev, vl))))
-        for name in SegmentCarry._fields
-    })
+    specs = _carry_specs(carry, n_dev)
+    return jax.tree.map(
+        lambda value, spec: multiprocess_safe_device_put(value, NamedSharding(mesh, spec)),
+        carry, specs)
+
 
 
 def shard_operator_split_forcing(forcing: SegmentForcing, mesh) -> SegmentForcing:
@@ -382,7 +392,11 @@ def _dyn_tracers(carry, advect_moisture: bool) -> dict:
     """The moisture the C-grid band step carries: every present
     ``ADVECTED_TRACER_NAMES`` field of the carry with ``advect_moisture``
     (flux-form transport + T_rho buoyancy, the compiled serial lane's
-    ``_rebuild_state(advect_moisture=True)``), else none (column-locked)."""
+    ``_rebuild_state(advect_moisture=True)``), or the full run registry
+    with option moisture; else none (column-locked)."""
+    if carry.option_moisture is not None:
+        return {nm: value for nm, value in carry_moist(carry).items()
+                if value is not None}
     if not advect_moisture:
         return {}
     return {nm: getattr(carry, nm) for nm in ADVECTED_TRACER_NAMES
@@ -391,8 +405,8 @@ def _dyn_tracers(carry, advect_moisture: bool) -> dict:
 
 def _post_dyn_moist(carry, out_cgrid, advect_moisture: bool):
     """``MOIST_FIELDS`` after the band step (the carry's for a field the
-    step did not carry); ``None`` without ``advect_moisture``."""
-    if not advect_moisture:
+    step did not carry); ``None`` without advection or option moisture."""
+    if not advect_moisture and carry.option_moisture is None:
         return None
     moist = carry_moist(carry)
     moist.update(dict(out_cgrid.tracers or {}))
@@ -466,7 +480,7 @@ def make_sharded_operator_split_step(
         return _fixer_energy_pre(model, persistent_cgrid, carry, u_in, v_in)
 
     def _one_step(carry, band_geom, forcing_band,
-                  polar_mask=None, polar_mask_v=None):
+                  polar_mask=None, polar_mask_v=None, icon_mtnmask=None):
         """Dynamics -> mass fixer -> column-local physics -> finalize, on the
         band (or the full domain when band_geom is the global grid). The band's
         ``_step_cgrid_impl`` produces C-grid faces whose interior-cut boundary
@@ -549,10 +563,11 @@ def make_sharded_operator_split_step(
                 p_s_new, carry_moist(carry) if moist is None else moist,
                 carry.target_mass, band_geom, statics.dsigma,
                 water_names=statics.water_names)
-            if moist is None:
+            if moist is None or carry.option_moisture is not None:
                 carry = carry._replace(
-                    **{_nm: v for _nm, v in _fxm.items() if v is not None})
-            else:
+                    **{nm: _fxm[nm] for nm in ADVECTED_TRACER_NAMES
+                       if _fxm[nm] is not None})
+            if moist is not None:
                 moist.update({_nm: v for _nm, v in _fxm.items()
                               if v is not None})
             # outside the dycore energy window: return its energy as heat
@@ -579,6 +594,7 @@ def make_sharded_operator_split_step(
             statics, grid=band_geom,
             lat=band_geom.grid_lat, lon=band_geom.grid_lon,
             cell_area=band_geom.grid_area,
+            icon_mtnmask=icon_mtnmask,
             forcing=forcing_band)
         # Rebuild ghg_vmr_override from THIS segment's forcing (the serial
         # _make_single_step derives it from forcing.ghg_vmr; the baked statics
@@ -590,13 +606,15 @@ def make_sharded_operator_split_step(
                     forcing_band.ghg_vmr, ghg_keys))
         lz = split_physics_single_rank(
             carry, T_new, u_new, v_new, p_s_new, need_rad, doy, sod,
-            band_statics, moist=moist, u_cc=u_cc, v_cc=v_cc,
-            lift_wind_increment=_lift)
+            band_statics, moist=moist, u_cc=u_cc, v_cc=v_cc, lift_wind_increment=_lift,
+            host_omega=_band_option_host_omega(
+                model, band_geom, out_cgrid, dt, T_new, p_s_new, moist, carry.option_moisture))
         return finalize_split_step(carry, lz, band_statics)
 
     if mesh is None:                       # serial / single-device
         def serial_step(carry, forcing):
-            return _one_step(carry, model.grid, forcing)
+            return _one_step(carry, model.grid, forcing,
+                             icon_mtnmask=statics.icon_mtnmask)
         return serial_step
 
     # --- lat-band SPMD ---
@@ -621,6 +639,8 @@ def make_sharded_operator_split_step(
     # exactly as make_sharded_atm_latlon_step does. Absent otherwise -> _body
     # passes None -> _step_cgrid_impl resolves self._polar_mask (also None).
     nl = int(grid.n_lat) // n_dev
+    if statics.icon_mtnmask is not None:
+        raw["__icon_mtnmask"] = jnp.asarray(statics.icon_mtnmask).reshape(n_dev, nl, grid.n_lon)
     if model._polar_mask is not None:
         raw["__polar_mask"] = jnp.stack(
             [model._polar_mask[r * nl:(r + 1) * nl] for r in range(n_dev)], 0)
@@ -681,7 +701,9 @@ def make_sharded_operator_split_step(
                          if "__polar_mask" in stacks_b else None)
                 pmaskv = (stacks_b["__polar_mask_v"][r]
                           if "__polar_mask_v" in stacks_b else None)
-                return _one_step(carry_b, band_geom, forcing_b, pmask, pmaskv)
+                mask = stacks_b.get("__icon_mtnmask")
+                return _one_step(carry_b, band_geom, forcing_b, pmask, pmaskv,
+                                 None if mask is None else mask[r])
 
             fn = jax.jit(shard_map(
                 _body, mesh=mesh,
@@ -752,7 +774,7 @@ def make_sharded_operator_split_segment(
         return _fixer_energy_pre(model, persistent_cgrid, carry, u_in, v_in)
 
     def _one_step(carry, band_geom, forcing_band,
-                  polar_mask=None, polar_mask_v=None):
+                  polar_mask=None, polar_mask_v=None, icon_mtnmask=None):
         if persistent_cgrid:
             u_face, v_face = carry.u, _v_faces(carry.v)
             _u_in, _v_in = face_to_cell_winds(u_face, v_face)
@@ -809,12 +831,15 @@ def make_sharded_operator_split_segment(
             p_s_new, _fxm = fix_segment_dry_mass(
                 p_s_new, carry_moist(carry) if moist is None else moist,
                 carry.target_mass, band_geom, statics.dsigma,
+                **({"water_names": statics.water_names}
+                   if carry.option_moisture is not None else {}),
             )
-            if moist is None:
+            if moist is None or carry.option_moisture is not None:
                 carry = carry._replace(
-                    **{_nm: v for _nm, v in _fxm.items() if v is not None}
+                    **{nm: _fxm[nm] for nm in ADVECTED_TRACER_NAMES
+                       if _fxm[nm] is not None}
                 )
-            else:
+            if moist is not None:
                 moist.update({_nm: v for _nm, v in _fxm.items()
                               if v is not None})
             _dT_mf = mass_fixer_energy_dT(
@@ -836,6 +861,7 @@ def make_sharded_operator_split_segment(
             statics, grid=band_geom,
             lat=band_geom.grid_lat, lon=band_geom.grid_lon,
             cell_area=band_geom.grid_area, forcing=forcing_band,
+            icon_mtnmask=icon_mtnmask,
         )
         if ghg_keys is not None:
             band_statics = dataclasses.replace(
@@ -846,8 +872,9 @@ def make_sharded_operator_split_segment(
             )
         lz = split_physics_single_rank(
             carry, T_new, u_new, v_new, p_s_new, need_rad, doy, sod,
-            band_statics, moist=moist, u_cc=u_cc, v_cc=v_cc,
-            lift_wind_increment=_lift,
+            band_statics, moist=moist, u_cc=u_cc, v_cc=v_cc, lift_wind_increment=_lift,
+            host_omega=_band_option_host_omega(
+                model, band_geom, out_cgrid, dt, T_new, p_s_new, moist, carry.option_moisture),
         )
         return finalize_split_step(carry, lz, band_statics)
 
@@ -861,7 +888,8 @@ def make_sharded_operator_split_segment(
                 @jax.jit
                 def fn(c_in, f_in):
                     def _scan_body(c, _):
-                        return _one_step(c, model.grid, f_in), None
+                        return _one_step(c, model.grid, f_in,
+                                         icon_mtnmask=statics.icon_mtnmask), None
                     c_out, _ = jax.lax.scan(_scan_body, c_in, xs=None, length=steps)
                     return c_out
                 _serial_cache[steps] = fn
@@ -887,6 +915,8 @@ def make_sharded_operator_split_segment(
         for name in afn
     }
     nl = int(grid.n_lat) // n_dev
+    if statics.icon_mtnmask is not None:
+        raw["__icon_mtnmask"] = jnp.asarray(statics.icon_mtnmask).reshape(n_dev, nl, grid.n_lon)
     if model._polar_mask is not None:
         raw["__polar_mask"] = jnp.stack(
             [model._polar_mask[r * nl:(r + 1) * nl] for r in range(n_dev)], 0,
@@ -952,9 +982,11 @@ def make_sharded_operator_split_segment(
                     if "__polar_mask_v" in stacks_b
                     else None
                 )
+                mask = stacks_b.get("__icon_mtnmask")
 
                 def _scan_step(c_s, _):
-                    return _one_step(c_s, band_geom, forcing_b, pmask, pmaskv), None
+                    return _one_step(c_s, band_geom, forcing_b, pmask, pmaskv,
+                                     None if mask is None else mask[r]), None
 
                 c_out, _ = jax.lax.scan(_scan_step, carry_b, xs=None, length=steps)
                 return c_out

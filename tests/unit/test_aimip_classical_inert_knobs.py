@@ -236,6 +236,27 @@ def test_gate_passes_with_frozen_families_and_aborts_without(tmp_path):
     assert model.raw_values["sbm_tau_c"] == p0.raw_values["sbm_tau_c"]
 
 
+@pytest.mark.parametrize("scheme,variant,overrides", [
+    ("seifert_beheng", "icon_2mom", None),
+    ("icon_cloudice2mom", "gsam_m2005", None),
+    ("seifert_beheng", "gsam_m2005",
+     {"atm.micro.SeifertBehengConfig": {"variant": "icon_2mom"}}),
+    ("seifert_beheng", "icon_2mom",
+     {"atm.micro.SeifertBehengConfig": {"icon_2mom_lprogmelt": True}}),
+])
+def test_aimip_spectral_rejects_option_tracers(scheme, variant, overrides):
+    from legoesm.grids.gaussian import create_gaussian_grid
+    from legoesm.training.aimip_params import make_aimip_classical_spectral_physics
+
+    grid = create_gaussian_grid(10, dealiasing="quadratic")
+    params = AIMIPClassicalParams.from_defaults()
+    with pytest.raises(ValueError, match="warm tracers only.*n_inact"):
+        make_aimip_classical_spectral_physics(
+            params, grid, 300.0, param_overrides=overrides, radiation="gray",
+            convection_scheme="sbm", microphysics_scheme=scheme,
+            seifert_beheng_variant=variant)
+
+
 def test_run_aimip_classical_trains_resolved_knobs_with_gate_on(monkeypatch, tmp_path):
     import sys
     monkeypatch.setitem(sys.modules, "gcsfs", None)

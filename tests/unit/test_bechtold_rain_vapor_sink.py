@@ -166,3 +166,15 @@ def test_unknown_scheme_and_bad_dt_raise():
     for bad in (0.0, -1.0, float("nan")):
         with pytest.raises(ValueError, match="dt > 0"):
             distribute_rain_vapor_sink(form, q_v, dq, dp, bad, "formation")
+
+
+def test_dt_validation_inside_jax_transforms():
+    q_v, dq, dp, form = _column()
+
+    def sink(dt):
+        return distribute_rain_vapor_sink(form, q_v, dq, dp, dt, "formation")[0]
+
+    dt = jnp.asarray(DT)
+    np.testing.assert_array_equal(jax.jit(sink)(dt), sink(dt))
+    with pytest.raises(ValueError, match="dt > 0"):
+        jax.jvp(sink, (-dt,), (jnp.ones_like(dt),))

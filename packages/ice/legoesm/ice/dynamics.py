@@ -49,16 +49,15 @@ from legoesm.core.smooth import max_c1, positive_part_c1, smoothstep_cubic
 from legoesm.core.source_rounding import nemo_source_round
 from legoesm.grids.cubed_sphere import CubedSphereGrid
 from legoesm.grids.halo_latlon import pad_halo_latlon
+from legoesm.grids.horizontal_kinematics import cell_gradient_voronoi, strain_rates
 from legoesm.grids.latlon import LatLonGrid
 from legoesm.grids.operators_latlon_cgrid import fold_row
 from legoesm.grids.voronoi import VoronoiMesh
 from legoesm.ice.config import SeaIceConfig
 from legoesm.ice.rheology import (
-    cell_gradient_voronoi,
     evp_stress_update,
     ice_strength,
     mevp_stress_update,
-    strain_rates,
 )
 
 from legoesm import constants

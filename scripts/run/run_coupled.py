@@ -1116,7 +1116,7 @@ def build_parser():
 # stays well under the limit and gives the same equator-to-pole SST structure.
 _SPECTRAL_HEAVY_MICRO = frozenset(
     {"morrison", "thompson", "p3", "sdm", "seifert_beheng", "fast_sbm",
-     "icon_graupel", "icon_aes_graupel"})
+     "icon_graupel", "icon_cloudice", "icon_cloudice2mom", "icon_aes_graupel"})
 
 def resolve_coupled_microphysics(grid: str, microphysics: str | None):
     """Resolve the per-grid microphysics default for a coupled run.
@@ -1174,6 +1174,9 @@ def main(argv=None, *, build_only=False):
             renamed_keys=_COUPLED_RENAMED_KEYS))
 
     args = parser.parse_args(argv)
+    if args.turbulence == "icon_vdiff":
+        raise ValueError("icon_vdiff: coupled surface handback exports fluxes "
+                         "without tile exchange conductances and skin state")
     ignored = [d for d in main_only if getattr(args, d) != base_defaults[d]]
     if ignored:
         raise SystemExit(
