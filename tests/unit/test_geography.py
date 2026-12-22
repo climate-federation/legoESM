@@ -5,7 +5,6 @@ from __future__ import annotations
 import importlib.util
 from pathlib import Path
 
-import jax
 import numpy as np
 import pytest
 from legoesm.grids import geography as geo
@@ -15,8 +14,6 @@ from legoesm.grids.topography import (
     grid_ownership,
     load_real_topography,
 )
-
-jax.config.update("jax_enable_x64", True)
 
 _GEN = Path(__file__).resolve().parents[2] / "scripts" / "data" / "make_geography.py"
 _spec = importlib.util.spec_from_file_location("make_geography", _GEN)
@@ -177,7 +174,7 @@ def test_binned_refuses_descending_longitude(mesh, tmp_path):
         _terrain(mesh, _write(ds, tmp_path, "box_desc.nc"), "binned")
 
 
-def test_binned_box_land_fraction_is_the_area_binned_source(mesh, tmp_path):
+def test_binned_box_land_fraction_is_the_area_binned_source(x64, mesh, tmp_path):
     ds = mg.idealized("box", box=(10.0, 50.0, 20.0, 80.0))
     _, f = _terrain(mesh, _write(ds, tmp_path, "box.nc"), "binned")
     want = bin_latlon_to_cells(ds["lat"].values, ds["lon"].values,
@@ -187,7 +184,7 @@ def test_binned_box_land_fraction_is_the_area_binned_source(mesh, tmp_path):
     assert np.array_equal(f, want) and f.max() == 1.0
 
 
-def test_grassland_where_the_file_has_no_land_map(tmp_path):
+def test_grassland_where_the_file_has_no_land_map(x64, tmp_path):
     from legoesm.land.clm_surface_map import load_clm_surface, soil_color_albedo
     src = geo.geography_clm_surface(_gen(tmp_path, "aquaplanet"))
     m = load_clm_surface(src, np.array([0.0, 45.0]), np.array([10.0, 200.0]),
