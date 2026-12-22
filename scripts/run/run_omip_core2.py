@@ -1936,6 +1936,7 @@ def build_tripole(nlev: int, H_max: float, mesh_path: str,
                   nemo_domain_cfg: str | None = None,
                   woa_init: bool = False, woa_t=None, woa_s=None, n_gpus: int = 1,
                   pgf_scheme=None, A_h=None, B_h=None, K_bih=None, flat_bottom=False, A_h_eq_boost=None, A_h_eq_sigma_deg=None,
+                  A_h_scale_placement=None,
                   ke_gradient_scheme=None, partial_cell=False,
                   nemo_een_coriolis=False,
                   vertical_momentum_scheme=None,
@@ -2055,6 +2056,7 @@ def build_tripole(nlev: int, H_max: float, mesh_path: str,
                               ("B_h", B_h), ("K_bih", K_bih),
                               ("A_h_eq_boost", A_h_eq_boost),
                               ("A_h_eq_sigma_deg", A_h_eq_sigma_deg),
+                              ("A_h_scale_placement", A_h_scale_placement),
                               ("ke_gradient_scheme", ke_gradient_scheme),
                               ("vertical_momentum_scheme", vertical_momentum_scheme),
                               ("lateral_side_bc", lateral_side_bc),
@@ -2515,6 +2517,7 @@ def build_latlon_bathy(nlev: int, H_max: float, mesh_path: str,
                        n_lat: int = 180, n_lon: int = 360,
                        woa_init: bool = False, woa_t=None, woa_s=None,
                        pgf_scheme=None, A_h=None, B_h=None, K_bih=None, flat_bottom=False, A_h_eq_boost=None, A_h_eq_sigma_deg=None,
+                       A_h_scale_placement=None,
                        ke_gradient_scheme=None, partial_cell=False,
                        adaptive_implicit_vertadv=None, bathy_smoothing_passes=0,
                   momentum_time_integrator=None, barotropic_solver=None,
@@ -2572,6 +2575,7 @@ def build_latlon_bathy(nlev: int, H_max: float, mesh_path: str,
     _ovr = {k: v for k, v in (("K_bih", K_bih),
                               ("A_h_eq_boost", A_h_eq_boost),
                               ("A_h_eq_sigma_deg", A_h_eq_sigma_deg),
+                              ("A_h_scale_placement", A_h_scale_placement),
                               ("ke_gradient_scheme", ke_gradient_scheme),
                               ("adaptive_implicit_vertadv", adaptive_implicit_vertadv),
                               ("momentum_time_integrator", momentum_time_integrator),
@@ -7556,6 +7560,10 @@ def _build_arg_parser() -> argparse.ArgumentParser:
                         "limit so the spurious-w 'vertadv' runaway cannot amplify. The "
                         "NEMO-faithful fix for the OMIP cold-start blowup (eORCA OMIP "
                         "production runs set ln_zad_Aimp=.true.).")
+    p.add_argument("--A-h-scale-placement", choices=("outside", "inside"), default=None,
+                   help="Latitude factors of A_h multiply the divergence and curl (inside, the "
+                        "model default) or the finished Laplacian (outside; required when "
+                        "--slope-foot-alpha > 0 meets a latitude-varying A_h).")
     p.add_argument("--slope-foot-alpha", type=float, default=None,
                    help="MOM6 slope-foot viscosity enhancement at topographic slopes "
                         "(WBCs hug slopes -- the built-in WBC-enhanced-viscosity, NEMO-like). "
@@ -9505,6 +9513,7 @@ def main() -> int:
             pgf_scheme=args.pgf_scheme, A_h=args.A_h, B_h=args.B_h, K_bih=args.K_bih,
             flat_bottom=args.flat_bottom, A_h_eq_boost=args.A_h_eq_boost,
             A_h_eq_sigma_deg=args.A_h_eq_sigma_deg,
+            A_h_scale_placement=args.A_h_scale_placement,
             A_h_profile_file=args.A_h_profile_file,
             nemo_ldf_file=args.nemo_ldf_file,
             ke_gradient_scheme=args.ke_gradient_scheme,
@@ -9765,6 +9774,7 @@ def main() -> int:
             pgf_scheme=args.pgf_scheme, A_h=args.A_h, B_h=args.B_h, K_bih=args.K_bih,
             flat_bottom=args.flat_bottom, A_h_eq_boost=args.A_h_eq_boost,
             A_h_eq_sigma_deg=args.A_h_eq_sigma_deg,
+            A_h_scale_placement=args.A_h_scale_placement,
             ke_gradient_scheme=args.ke_gradient_scheme,
             partial_cell=args.partial_cell,
             adaptive_implicit_vertadv=(True if args.adaptive_implicit_vertadv else None),

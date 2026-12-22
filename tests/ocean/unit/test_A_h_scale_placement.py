@@ -22,6 +22,8 @@ from legoesm.ocean.dynamics.latlon_cgrid_operators import (
     laplacian_scaling_factor, vector_laplacian_cgrid)
 from legoesm.ocean.dynamics.ocean_pe_latlon_cgrid import (
     _bc_horizontal_viscosity, validate_A_h_scale_placement)
+from legoesm.ocean.physics.lateral_mixing.config import GMRediConfig
+from legoesm.ocean.physics.lateral_mixing.eke import EKEConfig
 from legoesm.ocean.state import LatLonCGridOceanConfig
 
 A_H = 2.72e4
@@ -183,3 +185,25 @@ def test_reference_cards_pin_the_outside_form():
     from legoesm.ocean.recipes import get_recipe
     for name in ("legoesm_nemo_like_v1", "nemo_dino_v1"):
         assert get_recipe(name)["A_h_scale_placement"] == "outside"
+
+
+_UNIFORM = dict(A_h_lat_scaling=False, A_h_eq_boost=1.0)
+
+
+def _kdiss_cfg(placement="inside", **kw):
+    return _cfg(placement, gm_redi=GMRediConfig(
+        eke=EKEConfig(source_kdiss_h=True, kdiss_h_flux_form=True)), **kw)
+
+
+def test_slope_foot_is_refused_only_where_the_placements_differ():
+    assert validate_A_h_scale_placement(_cfg("outside", slope_foot_alpha=3.0)) == "outside"
+    assert validate_A_h_scale_placement(_cfg(slope_foot_alpha=3.0, **_UNIFORM)) == "inside"
+    assert validate_A_h_scale_placement(_cfg(slope_foot_alpha=3.0, A_h=0.0)) == "inside"
+
+
+def test_flux_form_dissipation_is_refused_only_where_the_placements_differ(case):
+    with pytest.raises(ValueError, match="K_diss_h"):
+        _friction(case, _kdiss_cfg())
+    _friction(case, _kdiss_cfg("outside"))
+    for a, b in zip(_friction(case, _kdiss_cfg(**_UNIFORM)), _friction(case, _cfg(**_UNIFORM))):
+        np.testing.assert_array_equal(np.asarray(a), np.asarray(b))

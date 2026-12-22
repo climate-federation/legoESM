@@ -450,8 +450,8 @@ def _tend(cfg):
 
 def test_default_is_vector_laplacian_bit_identical():
     """``lateral_viscosity_operator`` defaults to "vector_laplacian", and the explicit
-    value is BYTE-IDENTICAL to the historical (no-field) path through the full
-    ``_bc_horizontal_viscosity`` dispatch — the mandatory default-off regression."""
+    value is BYTE-IDENTICAL to leaving the field unset, through the full
+    ``_bc_horizontal_viscosity`` dispatch."""
     from legoesm.ocean.state import LatLonCGridOceanConfig
     cfg = LatLonCGridOceanConfig.from_flat(A_h=2.2e5, A_h_lat_scaling=True, A_h_cos_power=1)
     assert cfg.lateral_viscosity_operator == "vector_laplacian"

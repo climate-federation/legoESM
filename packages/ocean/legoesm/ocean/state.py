@@ -1888,8 +1888,8 @@ class LateralViscosityConfig(NamedTuple):
     #     vertex rows: work = -sum(A_T div^2 + A_F curl^2) <= 0 per level on
     #     full-thickness layers.  Solid-body rotation still has curl, so net
     #     torque is not zero (it is not for uniform A_h either).
-    # With "vector_laplacian", "inside" refuses slope_foot_alpha > 0 and flux-form
-    # K_diss_h.  NOT APPLICABLE to the other operators, which carry their own
+    # With "vector_laplacian" and a latitude-varying A_h, "inside" refuses
+    # slope_foot_alpha > 0 and flux-form K_diss_h.  B_h keeps its factor outside.  NOT APPLICABLE to the other operators, which carry their own
     # coefficient inside the derivative and never read this field.
     A_h_scale_placement: str = "inside"
 

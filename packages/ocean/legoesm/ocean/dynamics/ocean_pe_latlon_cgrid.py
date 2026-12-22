@@ -265,6 +265,13 @@ VALID_LATERAL_VISCOSITY_OPERATOR = frozenset(
 VALID_A_H_SCALE_PLACEMENT = frozenset({"outside", "inside"})
 
 
+def _A_h_varies_with_latitude(lv) -> bool:
+    """True when an active A_h carries a latitude factor (else both placements agree)."""
+    return is_active(lv.A_h) and (
+        lv.A_h_lat_scaling or lv.A_h_eq_boost != 1.0
+        or lv.A_h_lat_profile is not None or lv.A_h_cap_boost > 1.0)
+
+
 def validate_A_h_scale_placement(config) -> str:
     """Return the placement; raise on an unknown or unsupported selection."""
     placement = config.lateral_viscosity.A_h_scale_placement
@@ -273,6 +280,7 @@ def validate_A_h_scale_placement(config) -> str:
             f"Unknown A_h_scale_placement scheme {placement!r}; "
             f"must be one of {sorted(VALID_A_H_SCALE_PLACEMENT)}")
     if (placement == "inside" and config.lateral_viscosity_operator == "vector_laplacian"
+            and _A_h_varies_with_latitude(config.lateral_viscosity)
             and config.slope_foot_alpha > 0.0):
         raise ValueError(
             "A_h_scale_placement='inside' does not support slope_foot_alpha > 0: "
@@ -3760,7 +3768,8 @@ def _bc_horizontal_viscosity(
     _kdiss_fluxdiv_cell = None  # set by the flux-div A_h branch when _want_kdiss_flux
 
     _scale_inside = (validate_A_h_scale_placement(config) == "inside"
-                     and config.lateral_viscosity_operator == "vector_laplacian")
+                     and config.lateral_viscosity_operator == "vector_laplacian"
+                     and _A_h_varies_with_latitude(config.lateral_viscosity))
     if _scale_inside and _want_kdiss_flux:
         raise ValueError(
             "A_h_scale_placement='inside' dissipates A_T*div^2 + A_F*zeta^2; the "

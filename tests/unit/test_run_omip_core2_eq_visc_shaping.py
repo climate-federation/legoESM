@@ -111,3 +111,11 @@ def test_ah_profile_file_round_trip_and_helper(tmp_path):
         A_h=20000.0, A_h_lat_profile=tuple(float(x) for x in prof))
     assert cfg.lateral_viscosity.A_h_lat_profile is not None
     assert len(cfg.lateral_viscosity.A_h_lat_profile) == 90
+
+
+def test_A_h_scale_placement_round_trip_and_routing():
+    p = _build_arg_parser()
+    assert p.parse_args([]).A_h_scale_placement is None
+    a = p.parse_args(["--A-h-scale-placement", "outside"])
+    out = LatLonCGridOceanConfig().replace_flat(A_h_scale_placement=a.A_h_scale_placement)
+    assert out.lateral_viscosity.A_h_scale_placement == "outside"
