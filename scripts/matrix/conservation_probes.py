@@ -775,7 +775,7 @@ def _wrapper_chain(fn) -> list:
 
 
 def _canonical(obj, _depth: int = 0):
-    """A repr-independent, field-complete serialisation of a config: every
+    """A repr-independent serialisation of a config: every non-None
     NamedTuple / dataclass field (``repr=False`` included), dict items,
     namespace / plain-object attributes, array shape+dtype+bytes digest;
     an object whose identity cannot be established is refused."""
@@ -810,13 +810,14 @@ def _canonical(obj, _depth: int = 0):
         raise ValueError(f"cannot fingerprint config value of type "
                          f"{type(obj).__name__}")
     return (type(obj).__qualname__,
-            sorted((repr(k), _canonical(v, _depth + 1)) for k, v in items))
+            sorted((repr(k), _canonical(v, _depth + 1))
+                   for k, v in items if v is not None))
 
 
 def config_digest(config) -> str:
     """Digest of the stepped config's canonical serialisation: the stepped
-    scheme's identity (any field change -- repr-hidden ones included --
-    changes it)."""
+    scheme's identity (non-None fields, including repr-hidden ones).
+    Adding an unset field is inert; setting or unsetting a value changes it."""
     import hashlib
     return hashlib.sha256(repr(_canonical(config)).encode()).hexdigest()[:10]
 

@@ -515,6 +515,34 @@ def test_config_digest_sees_repr_hidden_fields():
     assert config_digest(Cfg()) != config_digest(Cfg(semi_implicit=False))
 
 
+@pytest.mark.parametrize("kind", ["dict", "namedtuple", "dataclass", "namespace"])
+def test_config_digest_omits_only_unset_fields(kind):
+    import dataclasses
+    from collections import namedtuple
+    from types import SimpleNamespace
+
+    from scripts.matrix.conservation_probes import config_digest
+
+    def config(**fields):
+        if kind == "dict":
+            return fields
+        if kind == "namedtuple":
+            return namedtuple("Cfg", fields)(**fields)
+        if kind == "dataclass":
+            return dataclasses.make_dataclass(
+                "Cfg", [(k, object) for k in fields])(**fields)
+        return SimpleNamespace(**fields)
+
+    original = config(scheme="rk3")
+    unset = config(scheme="rk3", option=None)
+    set_value = config(scheme="rk3", option=False)
+    assert config_digest(original) == config_digest(unset)
+    assert config_digest(unset) != config_digest(set_value)  # None -> value
+    assert config_digest(set_value) != config_digest(unset)  # value -> None
+    # None list/tuple elements are positional values, not unset fields.
+    assert config_digest([None, 1]) != config_digest([1])
+
+
 def test_integrate_latches_a_python_scalar_nan():
     import jax.numpy as jnp
 
