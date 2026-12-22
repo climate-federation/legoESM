@@ -32,7 +32,7 @@ from legoesm.atmosphere.physics.convection.integration import (
 )
 from legoesm.grids.vertical import make_hybrid_levels
 
-from scripts.shared.pipeline_profile import (
+from scripts.validate.shared.pipeline_profile import (
     DT, NLEV, _make_setup, _zm_pipeline_land_step, zm_cmt_latlon_lift_case,
 )
 

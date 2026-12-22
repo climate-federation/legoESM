@@ -9,7 +9,7 @@ import numpy as np
 from legoesm.core.nemo_namelist import overlay, parse_namelist
 from legoesm.ice import bitz_lipscomb as bl
 
-DATA = Path(__file__).resolve().parents[2] / "tests/ice/unit/data" / "orca2_sas_ice_expref"
+DATA = Path(__file__).resolve().parents[3] / "tests/ice/unit/data" / "orca2_sas_ice_expref"
 # phycst.f90:50,68-76 and eosbn2.f90:1944-1945 (ln_teos10); epsi10/epsi20 from par_ice.
 RT0, RHOS, RHOI, RCND_I, RCPI, RLFUS, RTMLT = 273.15, 330.0, 917.0, 2.034396, 2096.7, 0.3333601e06, 0.054  # const-ok: independent oracle transcribes the record build's phycst literals, never the model's constants
 RHO0, RCP = 1026.0, 3991.86795711963

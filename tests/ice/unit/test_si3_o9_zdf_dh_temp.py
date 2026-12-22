@@ -25,7 +25,7 @@ from legoesm.core.precision import PrecisionPolicy, get_policy, set_policy  # no
 from legoesm.ice import bitz_lipscomb as bl  # noqa: E402
 from legoesm.ice.constants_config import NEMO_SI3_CONSTANTS_CONFIG  # noqa: E402
 
-from scripts.shared.si3_columns import (
+from scripts.validate.shared.si3_columns import (
     EPSI10, EPSI20, FLUXES, JPL, MAXSD, MINSD, NLAY_I,
     NLAY_S, R1_RCPI, R1_RHOI, R1_RHOS, RCND_I, RCP, RCPI, RDT, RHO0,
     RHOI, RHOS, RLFUS, RT0, RTMLT, SUM, _categories, _cell, _deck, _entry,

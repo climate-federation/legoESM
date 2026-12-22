@@ -5,7 +5,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from scripts.shared.mpas_land import _patch_land_loaders
+from scripts.validate.shared.mpas_land import _patch_land_loaders
 from tests.unit.test_mpas_multilayer_land_port import (
     _build_driver, TWO_STEPS_DAYS)
 

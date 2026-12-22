@@ -4,8 +4,8 @@ import numpy as np
 
 from legoesm.ice import bitz_lipscomb as bl
 from legoesm.ice.constants_config import NEMO_SI3_CONSTANTS_CONFIG
-from scripts.shared import si3_columns
-from scripts.shared.si3_ponds import (
+from scripts.validate.shared import si3_columns
+from scripts.validate.shared.si3_ponds import (
     DECK_PND_NML,
     GRAVITY,
     R1_NLAY_I,

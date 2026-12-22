@@ -26,7 +26,7 @@ ROOT = Path(__file__).resolve().parents[4]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests/ice/unit"))
 import test_si3_o9_zdf_dh_temp as o9  # noqa: E402
-from scripts.shared import si3_columns  # noqa: E402
+from scripts.validate.shared import si3_columns  # noqa: E402
 
 ZERO_FIELDS = ("evap_ice", "qprec_ice", "sprecip", "qsr_ice", "qtr_ice_top", "qsb_ice_bot", "fhld", "qns_ice",
                "h_s", "hfx_err_dif")

@@ -29,7 +29,7 @@ from legoesm.grids.operators_latlon_cgrid import (  # noqa: E402
     interp_cell_to_uface, interp_cell_to_vface_halo)
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 jax.config.update("jax_enable_x64", True)
-from scripts.shared.pipeline_profile import (  # noqa: E402
+from scripts.validate.shared.pipeline_profile import (  # noqa: E402
     DT, zm_cmt_latlon_lift_case)
 
 OKABE = {"before": "#E69F00", "after": "#0072B2"}

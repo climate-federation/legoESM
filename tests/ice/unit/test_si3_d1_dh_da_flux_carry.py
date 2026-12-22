@@ -12,7 +12,7 @@ from legoesm.core.precision import PrecisionPolicy, get_policy, set_policy
 from legoesm.ice import si3_thd_pnd as pnd_mod
 from legoesm.ice.constants_config import NEMO_SI3_CONSTANTS_CONFIG
 
-from scripts.shared import si3_columns as o9_fixture
+from scripts.validate.shared import si3_columns as o9_fixture
 from tests.ice.unit import test_si3_o10_salinity as o10_fixture
 
 

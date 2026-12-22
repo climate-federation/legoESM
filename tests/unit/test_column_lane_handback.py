@@ -396,7 +396,7 @@ def test_radiation_refuses_an_incomplete_or_unusable_boundary(
 # --------------------------------------------------------------------------
 
 def _driver(tmp_path, monkeypatch, radiation="rrtmgp", days=None, **extra):
-    from scripts.shared import mpas_land as lp
+    from scripts.validate.shared import mpas_land as lp
     from tests.unit.test_mpas_multilayer_land_port import TWO_STEPS_DAYS
     from legoesm.driver.config import (
         DycoreConfig, ExperimentConfig, GridConfig, OutputConfig,
@@ -427,7 +427,7 @@ def _couple(d, H, window_s=None):
     """What the coupled driver installs: a window callback, the window
     length, and the handback hook."""
     import math
-    from scripts.shared import mpas_land as lp
+    from scripts.validate.shared import mpas_land as lp
     if window_s is None:
         k = math.lcm(int(1800 / lp.DT), max(1, d.config.rad_update_steps),
                      max(1, d.config.physics_update_steps))
@@ -488,7 +488,7 @@ def _ocean_driver(tmp_path, monkeypatch, **extra):
     """An all-ocean MPAS column loop with no land model, as the aquaplanet
     geography runs: the land-fraction loader returns zeros."""
     import legoesm.grids.topography as topo
-    from scripts.shared import mpas_land as lp
+    from scripts.validate.shared import mpas_land as lp
     from tests.unit.test_mpas_multilayer_land_port import TWO_STEPS_DAYS
     from legoesm.driver.config import (
         DycoreConfig, ExperimentConfig, GridConfig, OutputConfig,

@@ -18,7 +18,7 @@ from legoesm.atmosphere.physics.radiation.ecrad_ifs import ecrad
 from legoesm.atmosphere.physics.radiation.ecrad_ifs import gas_optics as go
 from legoesm.atmosphere.physics.radiation.ecrad_ifs import mcica_solvers as ms
 
-from scripts.shared.clear_sky import clear_sky_inputs
+from scripts.validate.shared.clear_sky import clear_sky_inputs
 
 jax.config.update("jax_enable_x64", True)
 

@@ -33,7 +33,7 @@ from legoesm.driver.config import (
 from legoesm.driver.model_driver import ModelDriver
 from tests._land_surfdata import require_surfdata
 
-from scripts.shared.mpas_land import DT, MPAS_NLEV, MPAS_RES, _patch_land_loaders
+from scripts.validate.shared.mpas_land import DT, MPAS_NLEV, MPAS_RES, _patch_land_loaders
 
 FOUR_STEPS_DAYS = 1201.0 / 86400.0      # int(1201/300) = 4 steps
 TWO_STEPS_DAYS = 601.0 / 86400.0

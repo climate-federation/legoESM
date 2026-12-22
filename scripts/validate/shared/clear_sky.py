@@ -10,7 +10,7 @@ from legoesm.atmosphere.physics.radiation.config import RRTMGPConfig
 from legoesm.atmosphere.physics.radiation.ecrad_ifs import ecrad, gas_optics as go
 from legoesm.atmosphere.physics.radiation.rrtmgp.rrtmgp import RRTMGP
 
-_FIX = Path(__file__).resolve().parents[2] / "tests/atmosphere" / "oracle_fixtures" / "rrtmgp_rte_clear.npz"
+_FIX = Path(__file__).resolve().parents[3] / "tests/atmosphere" / "oracle_fixtures" / "rrtmgp_rte_clear.npz"
 
 
 def clear_sky_inputs():

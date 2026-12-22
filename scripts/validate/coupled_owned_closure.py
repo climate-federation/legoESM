@@ -332,7 +332,7 @@ def main(argv=None) -> int:
 
     jax.config.update("jax_enable_x64", True)
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-    from scripts.shared import mpas_land as lp
+    from scripts.validate.shared import mpas_land as lp
     from legoesm import constants
     from legoesm.coupler.coupler import initial_handback
     from legoesm.core.state import (

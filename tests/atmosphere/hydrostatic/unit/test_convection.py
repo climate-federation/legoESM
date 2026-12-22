@@ -44,7 +44,7 @@ from legoesm.atmosphere.physics.convection.integration import (
     make_convection_physics,
 )
 from legoesm import constants
-from scripts.shared.kuo_sounding import W_UP, build_sounding
+from scripts.validate.shared.kuo_sounding import W_UP, build_sounding
 
 
 # ===========================================================================

@@ -23,7 +23,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 import test_si3_o9_zdf_dh_temp as o9
-from scripts.shared import si3_columns
+from scripts.validate.shared import si3_columns
 
 from legoesm.core.nemo_namelist import overlay, parse_namelist
 

@@ -80,7 +80,7 @@ from legoesm.training.scale_build import build_mode_components
 
 sys.path.insert(0, ".")
 jax.config.update("jax_enable_x64", True)
-from scripts.shared.spectral_carry import _carry  # noqa: E402
+from scripts.validate.shared.spectral_carry import _carry  # noqa: E402
 
 _COLLECTIVE_RE = re.compile(
     r"=\s*[^\s=]+\s+((?:all-gather|all-reduce|all-to-all|collective-permute|"

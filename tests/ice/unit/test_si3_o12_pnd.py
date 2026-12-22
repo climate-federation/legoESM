@@ -29,7 +29,7 @@ from legoesm.ice import si3_thd_pnd as pnd_mod
 from legoesm.ice.config import MeltPondConfig, SeaIceConfig, SI3PondConfig, SnowConfig
 from legoesm.ice.constants_config import IceConstantsConfig, NEMO_SI3_CONSTANTS_CONFIG
 from legoesm.ice.state import init_dynamic_ice_state
-from scripts.shared import si3_columns as o9_fixture
+from scripts.validate.shared import si3_columns as o9_fixture
 
 
 @pytest.fixture(autouse=True)
@@ -59,7 +59,7 @@ _LIBM_EXP = _LIBM.exp
 _LIBM_EXP.argtypes = (ctypes.c_double,)
 _LIBM_EXP.restype = ctypes.c_double
 
-from scripts.shared.si3_ponds import (
+from scripts.validate.shared.si3_ponds import (
     DECK_PND_NML, GRAVITY, R1_NLAY_I, R1_NLAY_S, R1_RDT, RDT, RHO_0,
     RHO_I, RHO_S, RHO_W, _ORACLE_GRAV, _ORACLE_RCND_I, _ORACLE_RHO0,
     _ORACLE_RHOI, _ORACLE_RHOS, _ORACLE_RHOW, _ORACLE_RLFUS, _ORACLE_RT0,

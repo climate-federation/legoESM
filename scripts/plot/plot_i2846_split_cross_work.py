@@ -21,7 +21,7 @@ def dump(out):
     from legoesm.core.precision import PrecisionPolicy, set_policy
     from legoesm.grids.vertical import make_hybrid_levels
     sys.path.insert(0, os.getcwd())
-    from scripts.shared.pipeline_profile import (
+    from scripts.validate.shared.pipeline_profile import (
         DT, NLEV, _make_setup, _zm_pipeline_land_step)
     set_policy(PrecisionPolicy.fp64())
     grid, _, f, _ = _make_setup(NLEV)

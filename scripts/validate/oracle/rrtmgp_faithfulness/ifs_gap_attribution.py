@@ -18,7 +18,7 @@ from legoesm import constants  # noqa: E402
 from legoesm.atmosphere.physics.radiation.ecrad_ifs import ecrad  # noqa: E402
 from legoesm.atmosphere.physics.radiation.ecrad_ifs import gas_optics as go  # noqa: E402
 jax.config.update("jax_enable_x64", True)
-from scripts.shared.clear_sky import clear_sky_inputs  # noqa: E402
+from scripts.validate.shared.clear_sky import clear_sky_inputs  # noqa: E402
 
 _SPEC = importlib.util.spec_from_file_location("audit", Path(__file__).with_name("audit.py"))
 audit = importlib.util.module_from_spec(_SPEC)

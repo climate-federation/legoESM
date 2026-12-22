@@ -9,7 +9,7 @@ from legoesm.atmosphere.physics.convection.config import BechtoldConfig
 from legoesm.core.precision import PrecisionPolicy, get_policy, set_policy
 from scripts.plot.plot_ifs_ascent_vs_nlev import plot_cloud_depth
 from scripts.validate.ifs_cloud_depth_2208 import depth_snapshot, run_case
-from scripts.shared.ifs_column import _DX, _deep_column, _kwargs
+from scripts.validate.shared.ifs_column import _DX, _deep_column, _kwargs
 
 
 def test_depth_snapshot_half_level_indices_and_threshold():

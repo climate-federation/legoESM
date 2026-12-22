@@ -15,7 +15,7 @@ from legoesm.training.neural_gcm_spectral import (
     _scan_adjoint_window, carry_to_spectral_state, spectral_rollout,
     spectral_state_to_carry,
 )
-from scripts.shared.spectral_carry import _carry
+from scripts.validate.shared.spectral_carry import _carry
 from tests.unit.test_spectral_phys_state_thread import _rad_zero, _stub_physics
 
 

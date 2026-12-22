@@ -23,7 +23,7 @@ from legoesm.training.neural_gcm_spectral import (
     carry_to_spectral_state, spectral_state_to_carry,
 )
 
-from scripts.shared.spectral_carry import _EXTRA, _carry
+from scripts.validate.shared.spectral_carry import _EXTRA, _carry
 
 
 @pytest.mark.parametrize("extras,expected", [(False, 3), (True, 9)])

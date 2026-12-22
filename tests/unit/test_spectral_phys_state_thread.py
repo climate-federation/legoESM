@@ -28,7 +28,7 @@ from legoesm.training.neural_gcm_spectral import (
 )
 
 # Reuse the minimal-carry builder from the tracer-set tests.
-from scripts.shared.spectral_carry import _carry
+from scripts.validate.shared.spectral_carry import _carry
 
 
 def _stub_physics(grid, sigma, *, heat_per_unit_state=1.0e-6):

@@ -18,8 +18,8 @@ import pytest
 from legoesm import constants as canonical_constants
 from legoesm.ice import bitz_lipscomb as bl
 from legoesm.ice.constants_config import NEMO_SI3_CONSTANTS_CONFIG
-from scripts.shared.si3_columns import NML
-from scripts.shared import si3_columns as o9_fixture
+from scripts.validate.shared.si3_columns import NML
+from scripts.validate.shared import si3_columns as o9_fixture
 
 
 RDT = 10800.0

@@ -23,9 +23,9 @@ from scripts.validate.ocean_fidelity.testcases.nemo_si3_o17_ad_probe import (
     DEFAULT_MASTER,
     _case,
 )
-from scripts.shared import si3_columns
-from scripts.shared.si3_loops import _fixture as d194_fixture
-from scripts.shared.si3_ponds import (
+from scripts.validate.shared import si3_columns
+from scripts.validate.shared.si3_loops import _fixture as d194_fixture
+from scripts.validate.shared.si3_ponds import (
     DECK_PND_NML,
     GRAVITY,
     R1_NLAY_I,

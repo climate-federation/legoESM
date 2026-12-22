@@ -12,7 +12,7 @@ running the oracle.  This file keeps the behavioural checks:
   4. Finite outputs and gradients, jit/vmap parity, partition dispatch,
      the ``w_grid`` gate, and the ``convective_mask`` activation scale.
 
-The sounding (scripts/shared/kuo_sounding.py) uses the water branch of the oracle's Huang (2018)
+The sounding (scripts/validate/shared/kuo_sounding.py) uses the water branch of the oracle's Huang (2018)
 saturation curve (at every temperature; the oracle switches to ice below
 freezing) and oracle constants only to BUILD a humidity profile; the scheme
 itself uses legoESM's.
@@ -28,7 +28,7 @@ from legoesm import constants
 from legoesm.atmosphere.physics.convection.kuo import kuo_convection
 from legoesm.atmosphere.physics.convection.config import KuoConfig
 
-from scripts.shared.kuo_sounding import G, W_UP, build_sounding, _build_sounding_with_rh
+from scripts.validate.shared.kuo_sounding import G, W_UP, build_sounding, _build_sounding_with_rh
 
 
 # ---------------------------------------------------------------------------

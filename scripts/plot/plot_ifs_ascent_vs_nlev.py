@@ -21,7 +21,7 @@ import numpy as np  # noqa: E402
 from legoesm.atmosphere.physics.convection.bechtold import bechtold_convection  # noqa: E402
 from legoesm.atmosphere.physics.convection.config import BechtoldConfig  # noqa: E402
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-from scripts.shared.ifs_column import _DX, _deep_column, _kwargs  # noqa: E402
+from scripts.validate.shared.ifs_column import _DX, _deep_column, _kwargs  # noqa: E402
 
 NLEVS = [30, 32, 40, 60, 90, 137]
 # issue #2208 body (2026-09, earlier standalone test-ascent port)

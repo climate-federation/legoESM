@@ -20,7 +20,7 @@ import pytest
 from legoesm.core.precision import PrecisionPolicy, get_policy, set_policy
 from legoesm.ice import bitz_lipscomb as bl
 from legoesm.ice import si3_thd_pnd as pnd_mod
-from scripts.shared.si3_loops import _fixture
+from scripts.validate.shared.si3_loops import _fixture
 
 jax.config.update("jax_enable_x64", True)
 

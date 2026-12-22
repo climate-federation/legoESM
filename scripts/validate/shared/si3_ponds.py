@@ -1,7 +1,7 @@
 """Independent SI3 pond deck and reference constants."""
 import re
 
-from scripts.shared.si3_columns import DATA
+from scripts.validate.shared.si3_columns import DATA
 
 # Independent oracle physical constants transcribed directly from the NEMO 5.0.2
 # record build (ORCA2_SAS_ICE_O7_REF/BLD/ppsrc/nemo/phycst.f90:49-50,68-75,

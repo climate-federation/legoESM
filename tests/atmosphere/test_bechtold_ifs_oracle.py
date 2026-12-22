@@ -29,7 +29,7 @@ from legoesm.atmosphere.physics._ifs_thermo import (
     ifs_thermo, lego_thermo, satur_qsat,
 )
 
-from scripts.shared.ifs_column import _DX, _deep_column, _kwargs
+from scripts.validate.shared.ifs_column import _DX, _deep_column, _kwargs
 
 _FIX = Path(__file__).parent / "oracle_fixtures" / "bechtold_ifs.npz"
 _TOL = 1.0e-10  # user-approved oracle-match tolerance (max relative error, fp64)
