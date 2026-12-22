@@ -8,6 +8,7 @@ import argparse
 import datetime as dt
 import pathlib
 import sys
+import threading
 from concurrent.futures import ThreadPoolExecutor
 
 sys.path.insert(0, str(pathlib.Path(__file__).parent))
@@ -21,6 +22,9 @@ HDF5_MAGIC = b"\x89HDF\r\n\x1a\n"
 SM_SHAPE = (1, 720, 1440)
 
 
+_NC_LOCK = threading.Lock()  # HDF5 is not thread-safe: concurrent opens in run()'s pool segfault
+
+
 def validate_nc(path) -> None:
     """No server checksum exists: file must start with the HDF5 signature and open as netCDF with `sm` of shape
     (1, 720, 1440) (header read only). Raises otherwise."""
@@ -28,7 +32,7 @@ def validate_nc(path) -> None:
     with open(path, "rb") as f:
         if f.read(8) != HDF5_MAGIC:
             raise ValueError(f"{path}: not HDF5/netCDF4")
-    with xr.open_dataset(path) as ds:
+    with _NC_LOCK, xr.open_dataset(path) as ds:
         if tuple(ds["sm"].shape) != SM_SHAPE:
             raise ValueError(f"{path}: sm shape {ds['sm'].shape} != {SM_SHAPE}")
 

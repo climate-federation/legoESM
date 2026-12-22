@@ -295,6 +295,29 @@ def test_esacci_urls_and_run(tmp_path):
     assert len(man["files"]) == 3 and man["version"] == "COMBINED v09.2" and man["failed"] == []
 
 
+def test_esacci_validation_never_opens_two_files_at_once(tmp_path, monkeypatch):
+    import threading
+    from types import SimpleNamespace
+    m = _load("esacci_sm")
+    live, peak, guard = [0], [0], threading.Lock()
+
+    class Ds:
+        def __enter__(self):
+            with guard:
+                live[0] += 1
+                peak[0] = max(peak[0], live[0])
+            threading.Event().wait(0.05)  # time.sleep is stubbed in this module
+            return {"sm": SimpleNamespace(shape=m.SM_SHAPE)}
+
+        def __exit__(self, *exc):
+            with guard:
+                live[0] -= 1
+
+    monkeypatch.setattr("xarray.open_dataset", lambda path: Ds())
+    assert m.run(tmp_path, 2000, 2000, limit=4, threads=4, session=Sess(Resp(_nc_bytes()))) == 0
+    assert peak[0] == 1
+
+
 def test_esacci_failed_day_listed_and_exit_nonzero(tmp_path):
     m = _load("esacci_sm")
     assert m.run(tmp_path, 2000, 2000, limit=2, session=Sess(Resp(b"", 404))) == 1
