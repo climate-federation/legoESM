@@ -36,6 +36,7 @@ import jax
 import jax.numpy as jnp
 
 from legoesm.core.coupling_fields import AtmToSurface
+from legoesm.land.canopy.config import CLMMLCanopyConfig
 
 
 def constant_land_forcing(
@@ -87,12 +88,14 @@ class LandColumnModel:
         self, *, step_fn, state, config, forcing, dt, u_min, multilayer, lat,
         start_day_of_year=0.0,
     ):
+        def step(state, forcing, doy):
+            return step_fn(state, forcing, config, u_min, dt, lat=lat, doy=doy)[:2]
+
         # Compiled once per model: the eager land step rebuilds its solver closures
         # and recompiles them on every call, exhausting the process's memory maps.
-        self._step_fn = jax.jit(
-            lambda state, forcing, doy: step_fn(
-                state, forcing, config, u_min, dt, lat=lat, doy=doy)[:2]
-        )
+        # CLM-ML stays eager: its cold start reads concrete values on the host.
+        clm_ml = isinstance(getattr(config, "surface_scheme", None), CLMMLCanopyConfig)
+        self._step_fn = step if clm_ml else jax.jit(step)
         self.state = state
         self._config = config
         self._forcing = forcing

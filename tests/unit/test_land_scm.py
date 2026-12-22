@@ -112,6 +112,21 @@ def test_repeated_steps_do_not_recompile(config_name, caplog) -> None:
     assert "Finished XLA compilation" not in caplog.text
 
 
+def test_clm_ml_columns_step_from_a_cold_start() -> None:
+    """CLM-ML's first step reads concrete values, so it must not be compiled."""
+    from legoesm.land import CLMMLCanopyConfig, MultiLayerLandConfig
+
+    with jax.enable_x64(True):  # its energy checks abort in float32
+        scm = LandColumnModel.create(
+            config=MultiLayerLandConfig(surface_scheme=CLMMLCanopyConfig()), ncol=2,
+            dt=_DT, forcing=constant_land_forcing(ncol=2), start_day_of_year=180.0,
+        )
+        for _ in range(2):
+            response = scm.step()
+            assert jnp.all(jnp.isfinite(response.shflx))
+            assert jnp.all(jnp.isfinite(response.lhflx))
+
+
 @pytest.mark.parametrize("name", ["dt", "config"])
 def test_compiled_in_settings_are_read_only(name) -> None:
     """A change after construction would not reach the compiled step."""
