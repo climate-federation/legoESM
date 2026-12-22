@@ -384,8 +384,13 @@ tier 1.
     `q_v, q_c, q_r, q_i, q_s, q_g, ...`).
   - Found by the driver route: the production MPAS PE and spectral PE
     configs broke the zero-moisture parity at round-off through the mass
-    fixer (`fix_mass=True`). On float64-built grids both are bit-identical
-    with the fixer on, and the holds were removed 2026-12-22. KNOWN
+    fixer (`fix_mass=True`). Spectral PE is bit-identical on float64-built
+    grids. MPAS PE is machine dependent: local fp64 was bit-identical, while
+    Ubuntu CI measured p_s 2.91e-11 Pa on step one, 5.82e-11 Pa on step two
+    and u 4.74e-15 m/s on step two. Its driver route (including the hail
+    option) bounds each field/step at 10x its measured maximum; all other
+    fields and routes remain bitwise. These are parity bounds, with the
+    conservation budgets unchanged. The holds were removed 2026-12-22. KNOWN
     DIFFERENCE, not gated: on float32-built grids (the default policy) the
     mismatch remains (MPAS p_s 1.7e-10 Pa after two steps, spectral
     lnps_hat 7.1e-15 after one). FV3 duo's factory deck (km=5) holds its
@@ -772,8 +777,8 @@ diagnostics; see "Known debt"):
     (its NH arm's zero-moisture parity with the dry arm passes since
     #2756).
   The driver-route holds of the spectral and MPAS PE were removed
-  2026-12-22 (bit-identical on float64-built grids; see the driver route
-  above for the float32 remainder).
+  2026-12-22 (spectral bit-identical on float64-built grids; MPAS driver
+  parity bounded at measured round-off as detailed above).
   An entry may now hold no direct class (`fails: []`) only while it
   holds a driver-route class or a driver-state gap.
 - The retired cube shallow-water classes, measured as the cube-ocean

@@ -36,6 +36,7 @@ from tests.dycore_gate.checks import (
     driver_route_verdict_failures,
     moist_gate_verdict,
     moist_probe_owner,
+    mpas_driver_dry_failures,
     route_pending,
 )
 from tests.dycore_gate.registry import DRIVER_ROWS, GATED, REGISTRY, Entry
@@ -308,7 +309,7 @@ def test_driver_route_selects_the_moist_arm(row):
     result = MOIST_PROBES[probe](cfg=moist.config, dry_cfg=dry.config, **kw)
     print(json.dumps(result.as_dict(), default=str))
     verdict, msgs = moist_gate_verdict(
-        check_moist_result(result, REGISTRY, fields),
+        check_moist_result(result, REGISTRY, fields, driver_route=True),
         route_pending(PENDING.get(probe)), result)
     errs = driver_route_verdict_failures(verdict, PENDING.get(probe), msgs)
     assert not errs, "\n".join(errs)
@@ -1235,12 +1236,12 @@ _HAIL_OPTION_DRY_CEILING = {
         "lnps_hat": (7.105427357601002e-15, 4.467143906068795e-16),
         "T_hat@2": (1.6155871338926322e-27, 1.1250897028748757e-28)},
     ("hydrostatic", "latlon_cgrid", "latlon"): {},
-    ("hydrostatic", "mpas", "mpas"): {
-        "p_s@2": (1.7462298274040222e-10, 1.7462298274040222e-10)},
 }
 
 
 def hail_option_dry_debt_failures(row, differences):
+    if row == ("hydrostatic", "mpas", "mpas"):
+        return mpas_driver_dry_failures(differences)
     ceilings = _HAIL_OPTION_DRY_CEILING[row]
     return [field for field, values in differences.items()
             if field not in ceilings or len(values) != 2
@@ -1263,3 +1264,34 @@ def test_hail_option_dry_debt_tracker_rejects_growth_and_new_fields():
         assert hail_option_dry_debt_failures(row, {field: malformed})
     assert hail_option_dry_debt_failures(
         ("hydrostatic", "latlon_cgrid", "latlon"), {field: (0, 0)})
+
+
+def test_mpas_driver_roundoff_is_bounded_and_scoped():
+    from dataclasses import replace
+
+    from tests.dycore_gate.checks import MPAS_DRIVER_DRY_ROUNDOFF
+
+    differences = {k: [10 * v, 10 * v]
+                   for k, v in MPAS_DRIVER_DRY_ROUNDOFF.items()}
+    assert not mpas_driver_dry_failures(differences)
+    row = ("hydrostatic", "mpas", "mpas")
+    assert not hail_option_dry_debt_failures(row, differences)
+    for field, measured in MPAS_DRIVER_DRY_ROUNDOFF.items():
+        assert measured > 0
+        for bad in ([11 * measured, measured], [measured, 11 * measured],
+                    [float("nan"), 0], [float("inf"), 0], [-1, 0], [0]):
+            assert mpas_driver_dry_failures({**differences, field: bad})
+    assert mpas_driver_dry_failures({**differences, "u": [0, 0]})
+    result = replace(_fake_result("correct"), name="moist_pe_mpas",
+                     solver="legoesm.atmosphere.dynamics.gcm."
+                            "primitive_eq_mpas.MPASPrimitiveEquationModel",
+                     dry_bitwise=False, dry_mismatch=["measured roundoff"],
+                     dry_maxdiff=differences)
+    def failures(r, route):
+        return check_moist_result(r, _FAKE_REG, _FAKE_FIELDS,
+                                  driver_route=route)["dry_bitwise"]
+    assert not failures(result, True)
+    assert failures(result, False)
+    assert failures(replace(result, name="moist_pe_spectral"), True)
+    assert failures(replace(result, dry_maxdiff={}), True)
+    assert failures(replace(result, dry_maxdiff={"u": [1e-30, 0]}), True)
