@@ -101,10 +101,10 @@ cases, including both graupel and hail file/generation results and
 primary and alternate ASCII paths plus NetCDF3 and NetCDF4,
 184 shedding coefficients and 24 gamma tables per case. Digests include
 dtype and shape and cover every little-endian word in C order. The
-unmodified release graupel data comes from the S26 bank. Each x64
-pytest case rejects its planted violation for the Dmin hail table,
+unmodified release graupel data comes from the S26 bank. During development,
+outside the committed tests, each x64 pytest case rejected a planted violation for the Dmin hail table,
 profiles, Vivek constructors, namelist overrides, shedding coefficients,
-sticking tables or hail diagnostics, respectively. `g5_ccn_override` was added
+sticking tables or hail diagnostics, respectively. Those edits are not committed. `g5_ccn_override` was added
 in review (job 11911202, same library; the first seven cases reproduced exactly)
 and has no planted violation of its own. A one-ULP perturbation
 of the graupel-cloud shedding gamma table changes its digest.

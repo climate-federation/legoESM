@@ -363,7 +363,7 @@ def two_moment_mcrph_init(inwp_gscp, *, table_directory, cfg_2mom=None):
 
     if inwp_gscp not in (4, 5, 7):
         raise ValueError(f"Unknown scheme inwp_gscp={inwp_gscp!r}: the 2-moment setup covers 4, 5 and 7")
-    supplied = {} if cfg_2mom is None else cfg_2mom
+    supplied = {name.lower(): value for name, value in (cfg_2mom or {}).items()}  # Fortran names ignore case
     defaults = tables._CFG | dict(ccn_type=-1, ccn_ncn0=tables.CFG_UNSET, iwarmrain=3)
     overrides = {name for fields in tables._PARTICLE_OVERRIDES.values() for name in fields.values()}
     unknown = supplied.keys() - defaults.keys() - overrides - set(_CFG_NOT_READ)

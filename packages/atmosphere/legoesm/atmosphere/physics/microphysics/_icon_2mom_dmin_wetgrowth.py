@@ -12,6 +12,7 @@ from __future__ import annotations
 import ctypes as C
 import ctypes.util
 import math
+import re
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
@@ -349,6 +350,7 @@ def _read_dmin_ascii(path):
             line = line.split("!", 1)[0].replace(",", " ").replace("D", "E").replace("d", "e")
             for token in line.split():
                 repeats, _, value = token.rpartition("*")
+                value = re.sub(r"(?<=[\d.])(?=[+-]\d+$)", "E", value)  # Fortran 1.0-03 is 1.0E-03
                 count = int(repeats) if repeats else 1
                 values.extend([convert(value)] * min(count, size - len(values)))
                 if len(values) == size:

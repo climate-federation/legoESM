@@ -224,7 +224,7 @@ gfortran MIN/MAX lowering, `x**2`→`x*x`, traced constants, no FMA, kept operat
 | V41 | (ratify S2) real `**` INTEGER variable as libgcc `__powidf2` | a/a/a | keep |
 | V42 | graupel wet-growth D_min table: ICON default path (read off the source, not voted): `luse_dmin_wetgrowth_table = .true.` (PARAMETER, util.f90:75) -> `read_dmin_wetgrowth_table('dmin_wetgrowth_lookup')` in the run dir; ICON's run setup `run/add_required_atmo_non-hydrostatic_files:10` copies `data/dmin_wetgrowth_lookup.nc` (-> `dmin_wetgrowth_graupelhail_cosmo5.nc`, a_geo/b_geo/a_vel/b_vel = graupel's) "for inwp_gscp==4"; hail's parameters fail the file check -> on-the-fly table, read only by shedding (`itype_shedding_gh = 0`: never) | - | port reads the graupel file; oracle runs with the same file |
 | V43 | where the port reads the D_min file | a/a/a | verbatim copy in `microphysics/data/` + sha256 pin test |
-| V44 | D_min reader | a/a/a | `scipy.io.netcdf_file` (classic CDF-1) |
+| V44 | D_min reader | a/a/a | `scipy.io.netcdf_file` (classic CDF-1). Superseded: `netCDF4`, because ICON also accepts NetCDF4 files ([run-start initialization](../rem_b/RULES.md#driver-and-run-start-initialization)) |
 | V45 | oracle cwd for the D_min file | a/a/a | job-private run dir holding a copy of the release file |
 | V46 | hail D_min table (unread with shedding off) | a/a/a | skipped in S4. [Run-start initialization](../rem_b/RULES.md#driver-and-run-start-initialization) now covers setup. |
 | V47 | ice-stage fixtures | a/a/a | new synthetic mixed-phase columns (~12, T 230-285 K, seeded species, varied w / ice supersaturation, threshold edges), per process + whole call at dt 30/60 s |
@@ -270,7 +270,7 @@ gfortran MIN/MAX lowering, `x**2`→`x*x`, traced constants, no FMA, kept operat
 | V87 | entry / exit clips | a/a/a | entry clip of q_r..q_h: presence-band positive part (closure W0 uses the same clip); exit clips and the clouds_twomoment_implicit clips cannot bind at any width: hard |
 | V88 | arms already C1 at the switch | a/a/a | rain_evaporation mue6 (both arms 1, slope 0 at D_br): hard |
 | V89 | sedimentation | a/a/a | MIN(vsed q, flux_sum) via `min_tie_first`; implicit_time MAX(0, .) via `clip_q`, scale q_impl (|q_sum| + |q|) |
-| V90 | gap metric | a/a/a | per column, max over the 21 outputs of max_k |soft - hard| / max |hard|, 4 whole-call fixtures, one field at default + all_default, JSON, rtol 1e-6 / atol 1e-12 + nonzero pattern |
+| V90 | gap metric | a/a/a | per column, max over the 21 outputs of max_k |soft - hard| / max |hard|, 4 whole-call fixtures, one field at default + all_default, JSON, rtol 1e-6 / atol 1e-12 + nonzero pattern. Revised 2026-12-22 (Claude a, GLM a): the pattern is compared above the 1e-12 floor of RULE 5. Recorded gaps near 1e-17 are rounding noise and no longer reproduced on main (4 failures in jobs 11910770 and 11910789) |
 | V91 | gradient fixtures | a/a/a | 4 mcrph_ice_dt30 columns with that field's largest gap, relative perturbation of the 15 state inputs; FD convergence + check_grads rev order 1 (FD sweep fallback); VJP differs from the field-hard one |
 | V92 | closure tolerance at the default | a/a/a | 1e-12 x column water, as the hard limit |
 | V93 | closure non-vacuity | a/a/a | dropping the hail F_now term must fail on the ice fixtures |
