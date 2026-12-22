@@ -2,7 +2,8 @@ name: ICON port
 
 # Oracle tests of the ICON physics ports.  They live under tests/atmosphere/,
 # which ci.yml does not run.  Inputs and ICON outputs are banked in
-# .physics-validator/icon_oracle, so no Fortran is compiled here.
+# .physics-validator/icon_oracle; one test also rebuilds a small setup oracle
+# with the runner's gfortran.
 
 on:
   pull_request:
@@ -31,6 +32,8 @@ jobs:
         shard: [0, 1, 2, 3, 4, 5, 6, 7]
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0  # test_icon_tb_amip_output.py checks out an older commit
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
@@ -41,7 +44,7 @@ jobs:
           ldd --version | head -1
           lscpu | grep "Model name"
       # One process per file: compiled programs pile up in a long-lived one.
-      # The 2100 s limit lets tests with their own 1800 s subprocess limit report first.
+      # The 3900 s limit lets tests with their own limits (up to 3600 s) report first.
       - name: Run ICON port tests
         env:
           JAX_ENABLE_X64: "1"
@@ -53,7 +56,7 @@ jobs:
           rc=0
           for f in $list; do
             echo "== $f"
-            python -m pytest "$f" --timeout=2100 --tb=short -q --durations=3 || { echo "FAILED (exit $?): $f"; rc=1; }
+            python -m pytest "$f" --timeout=3900 --tb=short -q --durations=3 || { echo "FAILED (exit $?): $f"; rc=1; }
           done
           exit $rc
         shell: bash
