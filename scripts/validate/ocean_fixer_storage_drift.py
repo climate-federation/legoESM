@@ -40,18 +40,22 @@ def run(a):
     import jax.numpy as jnp
 
     import legoesm.ocean.dynamics.ocean_model as om
-    from legoesm.core.precision import PrecisionPolicy, set_policy
+    from legoesm.core.precision import PrecisionPolicy, set_module_override, set_policy
     from legoesm.grids.cubed_sphere import create_cubed_sphere
     from legoesm.ocean.init import rest_state_ocean
     from legoesm.ocean.state import OceanConfig
     from legoesm.ocean.vertical import create_ocean_z_star
 
     if jax.config.jax_enable_x64 != (a.mode != "fp32"):
-        raise SystemExit("fp32 needs JAX_ENABLE_X64=0; mixed and fp64 need 1")
-    set_policy(getattr(PrecisionPolicy, a.mode)())
+        raise SystemExit("fp32 needs JAX_ENABLE_X64=0; the other modes need 1")
+    # fp32_x64: policy fp32 with x64 on; fp32_omip: plus run_omip.py's fp64 sums
+    base = a.mode.split("_")[0]
+    set_policy(getattr(PrecisionPolicy, base)())
+    if a.mode == "fp32_omip":
+        set_module_override("ocean_diagnostics", accumulate="fp64")
     store = jnp.float64 if a.mode == "fp64" else jnp.float32
     grid = create_cubed_sphere(a.n, gnomonic="ed",
-                               dtype=jnp.float32 if a.mode == "fp32" else jnp.float64)
+                               dtype=jnp.float32 if base == "fp32" else jnp.float64)
     z = create_ocean_z_star(a.nlev, H_max=4000.0)
     cfg = OceanConfig(barotropic_staggering="fv3_duo", n_barotropic_substeps=30,
                       use_conservation_fixer=a.fixer == "on")
@@ -135,7 +139,8 @@ def plot(a):
 
     from legoesm import constants
 
-    colour = {"fp64": "#000000", "mixed": "#0072B2", "fp32": "#D55E00"}
+    colour = {"fp64": "#000000", "mixed": "#0072B2", "fp32": "#D55E00",
+              "fp32_x64": "#E69F00", "fp32_omip": "#009E73"}
     fig, ax = plt.subplots(2, 2, figsize=(11, 7), sharex=True, constrained_layout=True)
     runs = set()
     for files, ls, tag in ((a.main, "-", "main"), (a.fix, "--", "this PR")):
@@ -173,7 +178,8 @@ def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = p.add_subparsers(dest="cmd", required=True)
     r = sub.add_parser("run")
-    r.add_argument("--mode", choices=("fp64", "mixed", "fp32"), required=True)
+    r.add_argument("--mode", choices=("fp64", "mixed", "fp32", "fp32_x64", "fp32_omip"),
+                   required=True)
     r.add_argument("--fixer", choices=("on", "off"), default="on")
     r.add_argument("--n", type=int, default=12)
     r.add_argument("--nlev", type=int, default=8)
