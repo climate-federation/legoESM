@@ -4888,7 +4888,7 @@
     "oracle_match": false,
     "differentiable": false,
     "tested": false,
-    "note": "same body as _wp under __MIXED_PRECISION (vp=sp); the port covers it in working precision only; mixed-precision build untested"
+    "note": "N/A precision twin of _wp: same body under __MIXED_PRECISION (vp=sp), ported in working precision; mixed-precision build untested (vote)"
    },
    {
     "file": "src/atm_phy_aes/tmx/mo_vdf_atmo.f90",
