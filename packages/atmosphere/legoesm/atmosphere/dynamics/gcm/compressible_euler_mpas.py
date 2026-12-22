@@ -44,8 +44,14 @@ after 1080 s.  The substep must resolve horizontal sound waves too:
 Known differences to MPAS-A in the acoustic loop: no divergence damping and
 no off-centering.
 
+Total energy (:func:`mpas_nh_energy_terms`) closes every step: what damping and
+time truncation remove returns as a uniform heating (``energy_fixer``), the
+CAM ``check_energy_fix`` form of the hydrostatic cores.  With physics the step
+keeps ``dt sum_i b_i dE/dt|physics`` of the RK stages.
+
 Theta transport is in flux form on the acoustic mass flux, so ``sum(area J dz
-rho theta)`` changes only by the named sources: physics, the theta sponge and
+rho theta)`` changes only by the named sources: physics, the theta sponge,
+the energy fixer's heating and
 a rho source (physics) at fixed theta.  Horizontal edge values are the MPAS
 3rd-order upwind-biased reconstruction of the RK stage's theta,
 weighted by the current substep wind; interface values are the 2-point
@@ -72,7 +78,9 @@ from legoesm.core.state import MPASNonHydrostaticState, MPASNonHydrostaticTenden
 from legoesm.core.conservation import (
     apply_packed_option_positivity,
     compute_nh_dry_mass_mpas,
+    conservation_accumulator,
     fix_mass_nonhydrostatic_mpas,
+    nh_energy_fixer_dT_mpas,
 )
 from legoesm.core.operators_voronoi import (
     # 3D-native operators (loop-free per-level computation).
@@ -104,6 +112,7 @@ from legoesm.timestepping.integration import (
     refuse_unthreaded_stateful_physics,
 )
 from legoesm.timestepping.split_explicit import (
+    STAGE_WEIGHTS,
     split_explicit_step,
     SplitExplicitConfig,
     TracerMassHooks,
@@ -136,6 +145,9 @@ class MPASCompressibleEulerConfig(NamedTuple):
     # Width [m/s] of the smooth |u| = hypot(u, width) - width of the upwind
     # part, exactly 0 at rest (theta on sloping levels varies at rest); 0 = |u|.
     theta_upwind_width_ms: float = 1.0e-3
+    # Global total-energy fixer: energy a step loses (damping, time truncation)
+    # returns as a uniform heating, net of the work done by physics.
+    energy_fixer: bool = True
 
 
 class _CEDissipation(NamedTuple):
@@ -775,6 +787,40 @@ def _with_surface_w(u_3d, w, theta_p, rho_p, height_coord, terrain_metric,
 
 
 # ============================================================================
+# Total energy
+# ============================================================================
+
+def mpas_nh_energy_terms(fields, height_coord, terrain_metric, mesh, config):
+    """``(KE + g z [J/kg], 1 + q_t, rho_d [kg/m^3], theta_m, T_m [K])`` per cell
+    and layer, ``T_m = theta_m pi``.
+
+    Their total energy ``rho_d [(1 + q_t)(KE + g z) + c_vd T_m]`` [J/m^3] is the
+    invariant of the continuous equations.  ``fields =
+    (u, w, theta', rho', tracers)``.  KE is the TRiSK cell value of u plus the
+    interface mean of w^2.  Accumulator precision (fp64 under x64).
+    """
+    acc = conservation_accumulator()
+    u, w, theta_p, rho_p, tracers = (f.astype(acc) for f in fields)
+    theta = height_coord.theta_ref.astype(acc) + theta_p
+    rho = height_coord.rho_ref.astype(acc) + rho_p
+    moist = moist_theta_factors(theta, tracers, config.water_vapour_slot,
+                                config.condensate_slots)
+    theta_m = theta if moist is None else theta + moist[0]
+    loading = jnp.ones_like(theta) if moist is None else theta_m / moist[1]
+    T_m = theta_m * (constants.R_d * rho * theta_m / constants.p_ref) ** (
+        constants.R_d / constants.c_vd)
+    z_half = terrain_metric.z_half_3d.astype(acc)
+    z = 0.5 * (z_half[:, :-1] + z_half[:, 1:])
+    ke = kinetic_energy_cell_3d(u, mesh) + 0.25 * (w[:, :-1] ** 2 + w[:, 1:] ** 2)
+    return ke + config.g * z, loading, rho, theta_m, T_m
+
+
+def _energy_fields(s):
+    return (s.u.data, s.w.data, s.theta_prime.data, s.rho_prime.data,
+            s.tracers.data)
+
+
+# ============================================================================
 # Model class
 # ============================================================================
 
@@ -905,6 +951,21 @@ class MPASCompressibleEulerModel(IntegrationMixin):
         conservative = (state.tracers.data.ndim == 3
                         and state.tracers.data.shape[-1] > 0)
 
+        def energy_terms(fields):
+            return mpas_nh_energy_terms(fields, self._hc_dyn,
+                                        self.terrain_metric, self.mesh, config)
+
+        def applied_energy(fields):
+            # The ground w is diagnosed from u: a physics dw there is not applied.
+            u, w, theta_p, rho_p, tracers = fields
+            if self._terrain:
+                w = _with_surface_w(u, w, theta_p, rho_p, self._hc_dyn,
+                                    self.terrain_metric, self.mesh)
+            phi, load, rho, _, T_m = energy_terms((u, w, theta_p, rho_p, tracers))
+            return rho * (load * phi + constants.c_vd * T_m)
+
+        physics_power = []      # dE/dt [W/m^3], one entry per RK stage
+
         def slow_tendency_fn(s):
             # ``phis`` is static (#2704): SSP-RK stage combinations move it
             # by ULPs, so every stage sees the step's input terrain.
@@ -915,6 +976,17 @@ class MPASCompressibleEulerModel(IntegrationMixin):
                     s, self.mesh, self._hc_dyn, self.terrain_metric,
                 )
                 phys = _phys_result[0] if type(_phys_result) is tuple else _phys_result
+                if config.energy_fixer:
+                    fields = _energy_fields(s)
+                    drho, dq = phys.drho_prime_dt.data, phys.dtracers_dt.data
+                    if conservative:     # a rho source leaves rho*q unchanged
+                        dq = dq - s.tracers.data * (drho / density(s))[..., None]
+                    rates = (phys.du_dt.data, phys.dw_dt.data,
+                             phys.dtheta_prime_dt.data, drho, dq)
+                    physics_power.append(jax.jvp(
+                        applied_energy, (fields,),
+                        (tuple(jnp.broadcast_to(r, f.shape).astype(f.dtype)
+                               for r, f in zip(rates, fields)),))[1])
             tend = mpas_compressible_euler_slow_tendencies(
                 s, self.mesh, self._hc_dyn, self.terrain_metric,
                 config, phys, conservative_tracers=conservative,
@@ -1004,11 +1076,40 @@ class MPASCompressibleEulerModel(IntegrationMixin):
                 area=self.mesh.areaCell)
             state_new = state_new._replace(tracers=state_new.tracers.replace(data=tracers))
 
-        if not self._terrain:
+        if self._terrain:
+            state_new = state_new._replace(w=state_new.w.replace(data=_with_surface_w(
+                state_new.u.data, state_new.w.data, state_new.theta_prime.data,
+                state_new.rho_prime.data, self._hc_dyn, self.terrain_metric,
+                self.mesh)))
+        if not config.energy_fixer:
             return state_new
-        return state_new._replace(w=state_new.w.replace(data=_with_surface_w(
-            state_new.u.data, state_new.w.data, state_new.theta_prime.data,
-            state_new.rho_prime.data, self._hc_dyn, self.terrain_metric,
-            self.mesh)))
+        # Last, so the mass fixer and the positivity step are energy-neutral too.
+        phi, load, rho, theta_m, T_m = jax.vmap(energy_terms)(tuple(
+            jnp.stack([a, b]) for a, b in zip(
+                _energy_fields(state), _energy_fields(state_new))))
+        # Old minus new from the change of each factor: exactly 0 at rest, where a
+        # difference of two rounded products or powers is not.
+        # Internal energy ~ (rho theta_m)^(c_p/c_v).
+        ratio = (rho[1] / rho[0]) * (theta_m[1] / theta_m[0])
+        deficit = (rho[0] * load[0] * (phi[0] - phi[1])
+                   + phi[1] * (rho[0] * (load[0] - load[1])
+                               + load[1] * (rho[0] - rho[1]))
+                   - constants.c_vd * rho[0] * T_m[0] * jnp.expm1(
+                       constants.c_pd / constants.c_vd * jnp.log(ratio)))
+        if physics_power:
+            deficit = deficit + dt * sum(
+                b * p for b, p in zip(STAGE_WEIGHTS[config.outer_integrator.lower()],
+                                      physics_power, strict=True))
+        depth = (self.terrain_metric.jacobian.astype(deficit.dtype)[:, None]
+                 * self._hc_dyn.dz.astype(deficit.dtype))
+        dT = nh_energy_fixer_dT_mpas((deficit * depth).sum(-1),
+                                     (rho[1] * depth).sum(-1), self.mesh)
+        # T_m ~ theta^(c_p/c_v) at fixed density and water: raises c_vd T_m by
+        # exactly c_vd dT.
+        theta_p = state_new.theta_prime.data
+        warm = (theta_ref + theta_p) * jnp.expm1(
+            constants.c_vd / constants.c_pd * jnp.log1p(dT / T_m[1]))
+        return state_new._replace(theta_prime=state_new.theta_prime.replace(
+            data=theta_p + warm.astype(theta_p.dtype)))
 
     # integrate() and integrate_scan() inherited from IntegrationMixin

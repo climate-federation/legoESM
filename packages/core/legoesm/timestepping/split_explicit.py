@@ -75,6 +75,14 @@ class SplitExplicitConfig(NamedTuple):
     rounding_safe_combinations: bool = False
 
 
+_RK3_WEIGHTS = (1.0 / 6.0, 1.0 / 6.0, 2.0 / 3.0)
+_RK34_WEIGHTS = (1.0 / 6.0, 1.0 / 6.0, 1.0 / 6.0, 0.5)
+#: Weight of each stage's slow tendency in the full step (the RK ``b_i``).
+STAGE_WEIGHTS = {"ssp_rk3": _RK3_WEIGHTS, "ssp3": _RK3_WEIGHTS, "rk3": _RK3_WEIGHTS,
+                 "ssp_rk34": _RK34_WEIGHTS, "ssp34": _RK34_WEIGHTS,
+                 "rk34": _RK34_WEIGHTS}
+
+
 def select_n_outer_split(
     dt_outer: float,
     dx: float,

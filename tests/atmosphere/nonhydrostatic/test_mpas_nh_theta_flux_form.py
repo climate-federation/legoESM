@@ -122,7 +122,7 @@ def test_edge_theta_comes_from_the_evaluation_state(integrator, order):
 
 
 def test_fp32_dynamics_stay_fp32_with_fp64_water():
-    model, state = _tc2a(2, 6)
+    model, state = _tc2a(2, 6, cfg={"energy_fixer": True})
     to32 = lambda tree: jax.tree.map(  # noqa: E731
         lambda x: x.astype(jnp.float32)
         if getattr(x, "dtype", None) == jnp.float64 else x, tree)

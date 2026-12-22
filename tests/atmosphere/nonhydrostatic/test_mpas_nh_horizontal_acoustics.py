@@ -28,6 +28,7 @@ def _tc2a(level, n_levels, cfg=None, **params):
     state, hc, tm, mesh, base = dcmip25_tc2_init_mpas(
         create_voronoi_mesh(level), n_levels=n_levels, subcase="a", params=params)
     cfg = {"n_acoustic_substeps": 20, "fix_mass": False, "sponge_coeff": 0.0,
+           "energy_fixer": False,          # test the scheme, not its fixer
            **(cfg or {})}
     # The init's wind is float32 (mesh precision); test in fp64.
     state = state._replace(u=state.u.replace(data=state.u.data.astype(jnp.float64)))
