@@ -7,6 +7,8 @@ import os
 import pathlib
 import subprocess
 
+import pytest
+
 from legoesm.driver.run_config_yaml import load_yaml_config
 
 _REPO = pathlib.Path(__file__).resolve().parents[2]
@@ -32,7 +34,13 @@ def test_deck_uses_transition_exponent_2():
     flags = _flags(_AMIP / "amip_sota.sh")
     cfg = run_amip.build_config_from_args(
         run_amip._postprocess_args(parser.parse_args(flags), parser))
-    cfg.validate_strict()
+    # This historical deck predates the column-loop requirement for multilayer land.
+    with pytest.raises(
+        ValueError,
+        match=r"\AInvalid ExperimentConfig:\n  use_multilayer_land runs in production "
+              r"only on the column loop.*\Z",
+    ):
+        cfg.validate_strict()
     assert cfg.grid.transition_exponent == 2
 
 
