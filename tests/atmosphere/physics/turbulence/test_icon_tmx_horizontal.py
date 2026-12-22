@@ -27,7 +27,7 @@ from legoesm import constants  # noqa: E402
 from legoesm.atmosphere.physics.turbulence import icon_tmx as tmx  # noqa: E402
 from legoesm.atmosphere.physics.turbulence import icon_tmx_horizontal as h  # noqa: E402
 from legoesm.core import operators_icon as op  # noqa: E402
-from legoesm.grids.icon_grid import create_icon_grid  # noqa: E402
+from legoesm.grids.icon_grid import create_icon_grid, default_rbf_scale  # noqa: E402
 
 ORACLE = Path(__file__).resolve().parents[4] / ".physics-validator" / "icon_oracle" / "aes_tmx"
 BANK = Path(os.environ.get("ICON_TMX_HORIZONTAL_BANK", ORACLE / "banked" / "horizontal"))
@@ -160,17 +160,17 @@ def test_scalar_tendency_conserves_and_is_down_gradient(bank):
 
 
 def test_cell_rbf_coefficients_solve_icon_system():
-    """ICON's defining equations (mo_intp_rbf_coeffs.f90:960-1145, all three branches of the scale
-    mo_interpol_config.f90:177-186),
+    """ICON's defining equations (mo_intp_rbf_coeffs.f90:960-1145, scale
+    mo_interpol_config.f90:177-183),
     written out independently of ``_rbf_coeffs``: ``A c`` parallel to the right-hand side with the
     Gaussian kernel, and ``sum(c * t.n) = 1``."""
-    for shrink, scale in ((1.0, 0.5), (4000.0, None), (40000.0, None)):
+    for shrink, scale in ((1.0, 0.5), (4000.0, None)):
         radius = constants.R_earth / shrink    
         g = create_icon_grid(1, radius=radius)
         if scale is None:
             resol = np.sqrt(4 * np.pi * radius**2 / g.n_cells) / 1000.0
-            assert (0.125 < resol < 2.5) if shrink == 4000.0 else resol < 0.125
-            scale = 0.5 / (1.0 + 1.8 * np.log(2.5 / resol) ** 3.75) * min(1.0, resol / 0.125) ** 0.9
+            assert 0.125 < resol < 2.5                              # the logarithmic branch
+            scale = 0.5 / (1.0 + 1.8 * np.log(2.5 / resol) ** 3.75)
         e, n, x = (np.asarray(a) for a in (g.edge_xyz, g.primal_normal_xyz, g.cell_xyz))
         lat, lon = np.asarray(g.cell_lat), np.asarray(g.cell_lon)
         for c in range(g.n_cells):
@@ -190,6 +190,16 @@ def test_cell_rbf_coefficients_solve_icon_system():
                 assert np.isfinite(lam) and lam > 0
                 np.testing.assert_allclose(lhs, lam * rhs, atol=1e-6 * np.abs(lam * rhs).max(), rtol=0)
                 np.testing.assert_allclose(coeff @ tn, 1.0, rtol=1e-12)
+
+
+@pytest.mark.parametrize("resol", [0.05, 0.125, 0.3, 2.4, 2.5, 80.0])
+def test_cell_rbf_scale_is_icons(resol):
+    """mo_interpol_config.f90:177-186, resol in km. The branch below 125 m is checked here only: a
+    small sphere with few cells has coarse angular spacing, where the kernel underflows."""
+    ref = 0.5 if resol >= 2.5 else 0.5 / (1.0 + 1.8 * np.log(2.5 / resol) ** 3.75)
+    if resol <= 0.125:
+        ref *= (resol / 0.125) ** 0.9
+    np.testing.assert_allclose(default_rbf_scale("cell", 1000.0 * resol), ref, rtol=1e-14)
 
 
 def test_cell_rbf_reproduces_solid_body_rotation():

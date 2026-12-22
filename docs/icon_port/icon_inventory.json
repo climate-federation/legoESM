@@ -4788,7 +4788,7 @@
     "oracle_match": true,
     "differentiable": true,
     "tested": true,
-    "note": "ported (turbulence/icon_tmx_horizontal.py horizontal_diagnostics, icon_tmx.full_to_half), bitwise vs compiled ICON on the 80-cell grid (aes_tmx RULES.md)"
+    "note": "ported (turbulence/icon_tmx_horizontal.py horizontal_diagnostics, icon_tmx.full_to_half), checked through its vertical differences in the gradient tensor (3rd column), which match compiled ICON on the 80-cell grid (aes_tmx RULES.md)"
    },
    {
     "file": "src/atm_phy_aes/tmx/mo_vdf_atmo.f90",

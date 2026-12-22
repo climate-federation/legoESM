@@ -453,4 +453,7 @@ the end of the config; (5) docstring claims narrowed.
 Round 2 (head c2fe70ede1): GLM SHIP, codex FIX: (1) the distance control, its recorded gap and the
 gradient test now leave `icon_exact` at the config's own default; (2) the gradient-tensor inventory note
 names its sign-of-zero difference; (3) the tangential-wind call passes ICON's `opt_rlend` (outputs
-unchanged); (4) the RBF test covers the branch below 125 m.
+unchanged); (4) the RBF scale below 125 m is tested.
+Round 3 (head adcfa87143): GLM SHIP, codex FIX: the sub-125 m case of the RBF system test underflowed
+(coarse angles on a small sphere), so the scale formula is now tested directly; the inventory says the
+interface normal wind is checked only through its vertical differences.
