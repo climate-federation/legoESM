@@ -9,6 +9,8 @@ import textwrap
 from types import SimpleNamespace
 
 import jax
+
+jax.config.update("jax_enable_x64", True)
 import jax.numpy as jnp
 import numpy as np
 import pytest
