@@ -71,7 +71,8 @@ namelist paths above. CCN 1 is a direct helper case excluded by
 `mo_2mom_mcrph_nml.f90:274–276`. ART gscp 6 calls its own initializer
 (`mo_nwp_phy_init.f90:935–940`), and SBM gscp 8 delegates to gscp 4
 (`mo_sbm_util.f90:1172`). The oracle invokes the initializer directly. The
-bank excludes logger/timer, MPI/OpenACC, malformed file I/O, and rejection
+setup rejects names outside ICON's `t_cfg_2mom` and `inwp_gscp` values other
+than 4, 5 and 7. The bank excludes logger/timer, MPI/OpenACC, malformed file I/O, and rejection
 of generated geometry outside the NetCDF attribute tolerance. S24 still
 applies to runtime shedding.
 The numerical bank also excludes direct-call patterns with only one aerosol
@@ -95,7 +96,7 @@ Run `../run_init.py LIB CASE OUT.json` from a fresh scratch directory per
 case, with the repo packages on `PYTHONPATH`. The case names, explicit
 namelist inputs and table inputs live in the runner. Combine the per-case
 JSON objects keyed by case name into `../banked/init_digests.json.gz`.
-The bank records 4,067 fields and 5,510,182 64-bit words across seven
+The bank records 4,648 fields and 5,655,092 64-bit words across eight
 cases, including both graupel and hail file/generation results and
 primary and alternate ASCII paths plus NetCDF3 and NetCDF4,
 184 shedding coefficients and 24 gamma tables per case. Digests include
@@ -103,7 +104,9 @@ dtype and shape and cover every little-endian word in C order. The
 unmodified release graupel data comes from the S26 bank. Each x64
 pytest case rejects its planted violation for the Dmin hail table,
 profiles, Vivek constructors, namelist overrides, shedding coefficients,
-sticking tables or hail diagnostics, respectively. A one-ULP perturbation
+sticking tables or hail diagnostics, respectively. `g5_ccn_override` was added
+in review (job 11911202, same library; the first seven cases reproduced exactly)
+and has no planted violation of its own. A one-ULP perturbation
 of the graupel-cloud shedding gamma table changes its digest.
 
 ## Open review items (GLM, accepted, documentation)
