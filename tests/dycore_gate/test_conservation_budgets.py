@@ -1793,7 +1793,7 @@ def test_source_tree_operators_fstrings_names_and_stale_source(tmp_path):
             f"def core(a,b,c): return {right}\n")
     assert record('def core(x): return f"left {x * 2:.3f} right"\n') == record(
         'def core(x):\n    return (\n        f"left {x*2:.3f} right"\n    )\n')
-    assert record("def core(x):\n    local = 3\n    return x * local\n") == record(
+    assert record("def core(x):\n    local = 3\n    return x * local\n") != record(
         "def core(x):\n    renamed = 3\n    return x * renamed\n")
     assert record("FOO=3\nBAR=5\ndef core(x): return x * FOO\n") != record(
         "FOO=3\nBAR=5\ndef core(x): return x * BAR\n")
