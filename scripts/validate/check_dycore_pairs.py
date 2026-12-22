@@ -20,6 +20,8 @@ from pathlib import Path
 import numpy as np
 import xarray as xr
 
+NATIVE = {f"state_{k}" for k in ("delp", "delz", "pt", "q", "u", "v", "w")}
+
 
 def check(dirs, manifest, *, mass_rel, energy_w_m2, warm_seconds, total_bytes, n_planned):
     """``(rows, summary, failures)`` for ``dirs`` = {shift in K: directory}."""
@@ -57,9 +59,9 @@ def check(dirs, manifest, *, mass_rel, energy_w_m2, warm_seconds, total_bytes, n
             rows.append(row)
             if ds.attrs["delta_t_k"] != shift:
                 failures.append(f"{shift:+g} K {t}: store was made with {ds.attrs['delta_t_k']} K")
-            if not outputs or inputs != outputs:
+            if not inputs == outputs == NATIVE:
                 failures.append(f"{shift:+g} K {t}: native input {sorted(inputs)} "
-                                f"does not match output {sorted(outputs)}")
+                                f"and output {sorted(outputs)} are not {sorted(NATIVE)}")
             if not all(np.isfinite(ds[k].values).all() for k in native):
                 failures.append(f"{shift:+g} K {t}: non-finite native state")
             for k, bar in (("dry_rel", mass_rel), ("vapour_rel", mass_rel),

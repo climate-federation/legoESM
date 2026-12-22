@@ -7,22 +7,24 @@ import numpy as np
 import pytest
 import xarray as xr
 
-from scripts.validate.check_dycore_pairs import check, main
+from scripts.validate.check_dycore_pairs import NATIVE, check, main
 
 BARS = dict(mass_rel=1e-12, energy_w_m2=1e-3, warm_seconds=300.0, total_bytes=1e12, n_planned=10)
 AREA = 5.0e14
 
 
 def _store(d, start, *, shift=0.0, energy=0.0, dry=0.0, vapour=0.0, seconds=200.0,
-           native_input=True, value=1.0):
+           native_input=True, value=1.0, drop=None):
     d.mkdir(exist_ok=True)
     np.savez(d / "grid_static.npz", area_m2=np.full(10, AREA / 10))
     b0 = dict(dry_mass=5e18, vapour_mass=1e16, closed_energy=1.3e24)
     b1 = dict(dry_mass=5e18 * (1 + dry), vapour_mass=1e16 * (1 + vapour),
               closed_energy=1.3e24 + energy * AREA * 10800.0)
-    data = {"state_pt": ("x", np.full(3, value, np.float32))}
-    if native_input:
-        data["in_state_pt"] = ("x", np.ones(3, np.float32))
+    data = {}
+    for k in NATIVE - {drop}:
+        data[k] = ("x", np.full(3, value, np.float32))
+        if native_input:
+            data[f"in_{k}"] = ("x", np.ones(3, np.float32))
     ds = xr.Dataset(data, attrs=dict(hours=3.0, delta_t_k=shift, sample=json.dumps(
         dict(budgets_start=b0, budgets_end=b1, seconds=dict(advance=seconds)))))
     ds.to_zarr(str(d / f"{start}.zarr"), mode="w")
@@ -64,6 +66,7 @@ def test_good_pairs_meet_every_bar(case, tmp_path):
     (dict(dry=1e-11), "dry_rel"),
     (dict(vapour=-1e-11), "vapour_rel"),
     (dict(native_input=False), "native input"),
+    (dict(drop="state_w"), "native input"),
     (dict(value=np.nan), "non-finite native"),
     (dict(shift=2.0), "made with"),
     (dict(seconds=900.0), "warm median"),
