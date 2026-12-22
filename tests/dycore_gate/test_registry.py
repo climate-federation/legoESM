@@ -151,8 +151,10 @@ FROZEN_WRAPPER_SOURCE = {
     # water_mass_slots declaration forwarded to its physics coupling; the
     # dynamics is still delegated to its core. Re-bound 2026-12-19 (#2975):
     # the phase-timer switch is read through phase_timers_enabled()
+    # Round 3: #2949/#3012/#3014 option microphysics/kinematics/diagnostics;
+    # dry core delegation and dry arithmetic unchanged (reviewed source diff).
     "legoesm.atmosphere.dynamics.gcm.fv3_duo_column.FV3DuoColumnModel":
-        "3bc808cf45e234a9",
+        "428e24107d03fa59",
     # ICON-NH column lane (main #2754), reviewed 2026-12-14: step = the
     # core's step, then one column-physics evaluation applied through the
     # ICON water / energy coupling (docs/icon_nh.md); no dynamics of its own

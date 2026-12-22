@@ -242,6 +242,10 @@ def test_planted_new_case_exception_fails():
 # mass_diagnostic_lnps_mean=None, NH MPAS's nu_div4=0 and inactive top-sponge
 # settings. Removals: NH sponge_profile_shape='sin2' (now fixed), and the
 # inactive spectral NH filter fields (strength=0, order=8). Limits unchanged.
+# Round 3: omit None settings (approved 3-0). Four of the six formerly
+# stale pins now reproduce their originals. MPAS/plane, both FV3 rows and
+# SPEEDY migrate only because pre-existing unset fields are now omitted;
+# all resolved values stay fixed (metadata_merged.json in the round-3 report).
 FROZEN_FACTORY_CONFIGS: dict[tuple[str, str, str], str] = {
     # lat-lon + MPAS rows re-bound 2026-12-13 (codex round 3): products are
     # now built under the deck's fp64 precision policy (the process default
@@ -264,15 +268,15 @@ FROZEN_FACTORY_CONFIGS: dict[tuple[str, str, str], str] = {
     # b1005a091d -> d2e6a44653): the ONLY change is the new consv_te,
     # consv_te_adiabatic, consv_te_include_lid fields (#2978) at their off
     # defaults; without them the config hashes to the old digests exactly
-    ('hydrostatic', 'fv3_duo', 'cubed_sphere'): "b13eb365da",
+    ('hydrostatic', 'fv3_duo', 'cubed_sphere'): "0d3a35c1c6",
     ('hydrostatic', 'latlon_cgrid', 'latlon'): "1a4e2c9b14",
     # re-bound 2026-12-19 (241adf1f48 -> 6b057a8a1f): vertical_form legacy ->
     # as83 (owner decision, #2977) and the new sponge_del2_base = 0.0 (off)
-    ('hydrostatic', 'mpas', 'mpas'): "6b057a8a1f",
+    ('hydrostatic', 'mpas', 'mpas'): "84b17ffe6b",
     ('hydrostatic', 'sfno', 'gaussian'): "7019f5e1a0",
     ('hydrostatic', 'spectral', 'gaussian'): "0ee4a4095d",
     ('hydrostatic', 'u_cast', 'gaussian'): "b252a3024f",
-    ('nonhydrostatic', 'fv3_duo', 'cubed_sphere'): "d2e6a44653",
+    ('nonhydrostatic', 'fv3_duo', 'cubed_sphere'): "2c67ad0f91",
     # NH MPAS + NH spectral re-bound 2026-12-14 after merging main
     # 78192ab4e4: the ONLY config change is the new defaulted fields --
     # sponge_profile_shape='sin2' (#2879, both) and spectral_filter_order=8
@@ -281,7 +285,7 @@ FROZEN_FACTORY_CONFIGS: dict[tuple[str, str, str], str] = {
     # re-bound 2026-12-19 (d1d933d654 -> 580d1ee8a4): #2900 removed the
     # unused, off-by-default fields nu_div4 and sponge_del2_top_layers/_factor
     ('nonhydrostatic', 'mpas', 'mpas'): "580d1ee8a4",
-    ('nonhydrostatic', 'plane', 'plane'): "f7f2645cca",
+    ('nonhydrostatic', 'plane', 'plane'): "29d39dbc3c",
     ('nonhydrostatic', 'spectral', 'gaussian'): "6f97a8cbc5",
     ('shallow_water', 'centered', 'latlon'): "ea5eac5fc9",
     ('shallow_water', 'finite_volume', 'latlon'): "ea5eac5fc9",
@@ -290,7 +294,7 @@ FROZEN_FACTORY_CONFIGS: dict[tuple[str, str, str], str] = {
     ('shallow_water', 'spectral', 'gaussian'): "65be77b570",
     # #2755 (SPEEDY, 2026-12-13): the factory builds the default
     # SpeedyDycoreConfig (the pe_speedy probe's config)
-    ("hydrostatic", "speedy", "gaussian"): "ee2c166012",
+    ("hydrostatic", "speedy", "gaussian"): "3f251c94ce",
     # #2754 (ICON-NH, 2026-12-14): the factory's product config is the
     # nh_icon probe's (both hash to this digest)
     ("nonhydrostatic", "icon", "mpas"): "1040860051",

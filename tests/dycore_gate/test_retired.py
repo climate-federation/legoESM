@@ -112,7 +112,9 @@ FROZEN_PUBLIC_FACTORY_SOURCE = {
 # Main dd80ec00fe (2026-12-19): MPAS hydrostatic 'auto' builds as83 (owner
 # decision, #2977); the MPAS sponge base is 0 (off) by default; ICON takes
 # terrain and ERA5 starts. Solver selection is unchanged.
-FROZEN_DRIVER_FACTORY_SOURCE = "44f3d68014b4a970"
+# Round 3: #3012 option-only physics helpers/hail/omega/liquid width and
+# #2968 ICON sedimentation-flux refusal; existing dry dispatch unchanged.
+FROZEN_DRIVER_FACTORY_SOURCE = "dc76807602bca1f2"
 
 
 def driver_factory_source_hash() -> str:
