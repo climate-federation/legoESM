@@ -41,7 +41,7 @@ every REAL exponent is a glibc `pow` call at -O0) apply, plus:
 | O3 | `Compute_diffusion_hydrometeors` / `_temperature` vertical glue | transcribed in `oracle_wrapper.f90`, each line cited to mo_vdf.f90 | port `vdiff_tracer` / `vdiff_temperature`; horizontal terms (:838-875, :1124-1157) belong to the dycore |
 | O4 | V41 column loops and call sequence | one block, cited `@icon FILE:START-END` spans, real compiled numerics | `check_transcription.py` compares the executable glue to the cited source after whitespace/comment normalization and explicit adapters for supplied horizontal contractions, array/pointer arguments, init and process calls |
 | O5 | horizontal loops of `mo_vdf.f90` (:835-875, :1116-1159, :1324-1430, :1482-1490, :1774-1893) and the call sequence `mo_vdf_atmo.f90:364-430` | the wrapper's locals carry ICON's names; one block, no halo | `extract.py` writes the line ranges byte for byte to `*.inc`, `oracle_horizontal.f90` `#include`s them; no hand transcription |
-| T17 | neighbour sums (`cells2edges/verts_scalar`, `rbf_vec_interpol_*`, `geofac_div`, `e_bln_c_s`) | real `mo_icon_interpolation_scalar.f90`, `mo_intp_rbf.f90` and libiconmath | `operators_icon.nsum`, in stencil order; an all `-0.0` sum gives `+0.0` (vote Z) |
+| T17 | neighbour sums (`cells2edges/verts_scalar`, `rbf_vec_interpol_*`, `geofac_div`, `e_bln_c_s`) | real `mo_icon_interpolation_scalar.f90`, `mo_intp_rbf.f90` and libiconmath | `operators_icon.nsum` (`jnp.sum`; order verified only for eager x64 CPU under the strict flags); an all `-0.0` sum gives `+0.0` (vote Z) |
 | T18 | pentagon vertices | ICON repeats a valid neighbour index with coefficient 0 | repo pads with -1 and masks; `horizontal.py::setup` substitutes the last valid index for the oracle |
 
 ## Scope (vote V7)
@@ -457,3 +457,7 @@ unchanged); (4) the RBF scale below 125 m is tested.
 Round 3 (head adcfa87143): GLM SHIP, codex FIX: the sub-125 m case of the RBF system test underflowed
 (coarse angles on a small sphere), so the scale formula is now tested directly; the inventory says the
 interface normal wind is checked only through its vertical differences.
+Round 4 (head 4f213e7331): GLM SHIP, codex FIX: Gaussian RBF rows that underflow (small sphere, few
+cells) gave 0/0, as in ICON; those rows now use the kernel relative to the nearest edge, all other rows
+are unchanged, and the system test has that case back. The evaluation-order claim is limited to the
+verified configuration.

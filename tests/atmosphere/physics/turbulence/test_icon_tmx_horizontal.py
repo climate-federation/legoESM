@@ -161,16 +161,16 @@ def test_scalar_tendency_conserves_and_is_down_gradient(bank):
 
 def test_cell_rbf_coefficients_solve_icon_system():
     """ICON's defining equations (mo_intp_rbf_coeffs.f90:960-1145, scale
-    mo_interpol_config.f90:177-183),
+    mo_interpol_config.f90:177-186),
     written out independently of ``_rbf_coeffs``: ``A c`` parallel to the right-hand side with the
     Gaussian kernel, and ``sum(c * t.n) = 1``."""
-    for shrink, scale in ((1.0, 0.5), (4000.0, None)):
+    for shrink, scale in ((1.0, 0.5), (4000.0, None), (40000.0, None)):
         radius = constants.R_earth / shrink    
         g = create_icon_grid(1, radius=radius)
         if scale is None:
             resol = np.sqrt(4 * np.pi * radius**2 / g.n_cells) / 1000.0
-            assert 0.125 < resol < 2.5                              # the logarithmic branch
-            scale = 0.5 / (1.0 + 1.8 * np.log(2.5 / resol) ** 3.75)
+            assert (0.125 < resol < 2.5) if shrink == 4000.0 else resol < 0.125
+            scale = 0.5 / (1.0 + 1.8 * np.log(2.5 / resol) ** 3.75) * min(1.0, resol / 0.125) ** 0.9
         e, n, x = (np.asarray(a) for a in (g.edge_xyz, g.primal_normal_xyz, g.cell_xyz))
         lat, lon = np.asarray(g.cell_lat), np.asarray(g.cell_lon)
         for c in range(g.n_cells):
@@ -184,7 +184,8 @@ def test_cell_rbf_coefficients_solve_icon_system():
                                              np.cos(lat[c])]))
             for coeff, t in targets:
                 coeff, tn = np.asarray(coeff)[c], n[idx] @ np.array(t)
-                rhs = tn * np.array([kern(x[c], e[i]) for i in idx])
+                d2 = np.array([np.arccos(np.clip(x[c] @ e[i], -1.0, 1.0)) ** 2 for i in idx]) / scale**2
+                rhs = tn * np.exp(d2.min() - d2)        # any common factor drops out; this one never underflows
                 lhs = A @ coeff
                 lam = (lhs @ rhs) / (rhs @ rhs)
                 assert np.isfinite(lam) and lam > 0
@@ -194,8 +195,7 @@ def test_cell_rbf_coefficients_solve_icon_system():
 
 @pytest.mark.parametrize("resol", [0.05, 0.125, 0.3, 2.4, 2.5, 80.0])
 def test_cell_rbf_scale_is_icons(resol):
-    """mo_interpol_config.f90:177-186, resol in km. The branch below 125 m is checked here only: a
-    small sphere with few cells has coarse angular spacing, where the kernel underflows."""
+    """mo_interpol_config.f90:177-186, resol in km."""
     ref = 0.5 if resol >= 2.5 else 0.5 / (1.0 + 1.8 * np.log(2.5 / resol) ** 3.75)
     if resol <= 0.125:
         ref *= (resol / 0.125) ** 0.9

@@ -9,9 +9,10 @@ horizontal parts of ``mo_vdf.f90`` ``Compute_diffusion_hydrometeors`` / ``_tempe
 Fields are ``[ncell|nedge|nvertex, nlev]`` (full levels) or ``[..., nlev+1]`` (half
 levels), index 0 = model top; ``grid`` is an :class:`legoesm.grids.icon_grid.ICONGrid`.
 Eddy viscosities are density-weighted [kg/(m s)], so a flux divergence divided by density
-is a tendency. Expressions keep the Fortran evaluation order; stencil sums go through
-``operators_icon.nsum``, which starts from ``+0.0`` (ICON does not: a sum of ``-0.0``
-terms differs in the sign of zero).
+is a tendency. Expressions are written in the Fortran evaluation order. Stencil sums go
+through ``operators_icon.nsum`` (``jnp.sum``, whose order JAX does not guarantee): their
+bitwise match is established for eager x64 CPU with the flags of RULES.md. The sum
+starts from ``+0.0`` (ICON does not: a sum of ``-0.0`` terms differs in the sign of zero).
 
 The only traced-state switch is ``MAX(km_min, .)``: smooth at the default
 ``IconTmxConfig.limiter_rel_width``, ICON's hard form at 0 (CLAUDE.md RULE 5).

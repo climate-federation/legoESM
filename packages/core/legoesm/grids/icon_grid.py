@@ -333,6 +333,9 @@ def default_rbf_scale(kind: str, mean_characteristic_length: float) -> float:
     return scale * (resol / 0.125) ** c3 if resol <= 0.125 else scale
 
 
+_PRECISE_MIN = np.finfo(np.float64).tiny / np.finfo(np.float64).eps   # below: smaller terms are subnormal
+
+
 def _rbf_kernel(kind, d, scale):
     val = d / scale
     if kind == "gaussian":
@@ -347,7 +350,11 @@ def _rbf_coeffs(target_xyz, target_lat, target_lon, uv, stencil, edge_xyz, n_car
 
     ``uv``: list of (u, v) target-vector components at the target points.
     Rows with fewer valid stencil entries (pentagons) are solved on their valid
-    prefix, as icon4py does (``n_valid`` grouping)."""
+    prefix, as icon4py does (``n_valid`` grouping).
+
+    Gaussian rows whose right-hand side underflows (small sphere, few cells; ICON gives
+    0/0 there) use the kernel relative to the nearest stencil edge. The final
+    normalisation cancels that factor, and every other row is untouched."""
     n, m = stencil.shape
     valid = stencil >= 0
     safe = np.where(valid, stencil, 0)
@@ -355,6 +362,11 @@ def _rbf_coeffs(target_xyz, target_lat, target_lon, uv, stencil, edge_xyz, n_car
     en = n_cart[safe] * valid[..., None]    # zero-padded normals
     dist_t = _arc(target_xyz[:, None, :], ec)
     rbf_val = _rbf_kernel(kernel, dist_t, scale)
+    if kernel == "gaussian":
+        val = np.where(valid, dist_t, np.inf) / scale
+        lost = np.where(valid, rbf_val, 0.0).max(axis=1) < _PRECISE_MIN
+        near = val[lost].min(axis=1, keepdims=True)
+        rbf_val[lost] = np.exp((near - val[lost]) * (near + val[lost]))
     nxprod = np.einsum("nik,njk->nij", en, en)
     dist_pp = _arc(ec[:, :, None, :], ec[:, None, :, :])
     rbfmat = nxprod * _rbf_kernel(kernel, dist_pp, scale)
