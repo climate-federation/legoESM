@@ -115,6 +115,26 @@ def test_gradients_at_the_default(field, name):
         f"{field}: its smoothing carries no derivative on {name}"
 
 
+def test_forcing_smoothing_gradients():
+    bank = PV / "banked" / "smoothing" / "mode2"
+    c, _, a = next(case for case in sg.turbdiff_calls(bank) if case[0]["file"] == "step.npz")
+    a = {k: jnp.where(jnp.isfinite(v), v, 0.0) for k, v in a.items()}
+    cfg = it.IconTurbConfig()
+    smooth = sg.diff_fn(cfg._replace(frcsmot=0.2), c)
+    unsmoothed = sg.diff_fn(cfg, c)
+
+    def tke(run, change):
+        return run(dict(a, u=a["u"] * (1.0 + change))).tke
+
+    change = jnp.zeros_like(a["u"])
+    direction = jax.random.normal(jax.random.PRNGKey(0), change.shape)
+    _, tangent = jax.jvp(lambda x: tke(smooth, x), (change,), (direction,))
+    _, baseline = jax.jvp(lambda x: tke(unsmoothed, x), (change,), (direction,))
+    assert jnp.all(jnp.isfinite(tangent))
+    assert jnp.max(jnp.abs(tangent - baseline)) > 1e-6 * jnp.max(jnp.abs(tangent))
+    check_grads(lambda x: tke(smooth, x), (change,), **CHECK)
+
+
 @pytest.mark.parametrize("rcld", [0.0, 1.0])
 def test_circulation_term_gradient_at_clear_and_overcast(rcld):
     """circulation_term's SQRT(fakt tls l_hori) at fakt = 1 - 2|rcld - 0.5| = 0 exactly,

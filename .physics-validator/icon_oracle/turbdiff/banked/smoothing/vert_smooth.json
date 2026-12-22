@@ -1,0 +1,62 @@
+[
+ {
+  "file": "half_mask.npz",
+  "i_st": 2,
+  "i_en": 4,
+  "k_tp": 1,
+  "k_sf": 6,
+  "factor": 0.2,
+  "has_mask": 1,
+  "use_mask": 1
+ },
+ {
+  "file": "full_no_optionals.npz",
+  "i_st": 2,
+  "i_en": 4,
+  "k_tp": 0,
+  "k_sf": 6,
+  "factor": 0.25,
+  "has_mask": 0,
+  "use_mask": -1
+ },
+ {
+  "file": "implicit_mask.npz",
+  "i_st": 2,
+  "i_en": 4,
+  "k_tp": 1,
+  "k_sf": 6,
+  "factor": 0.2,
+  "has_mask": 1,
+  "use_mask": -1
+ },
+ {
+  "file": "disabled_mask.npz",
+  "i_st": 2,
+  "i_en": 4,
+  "k_tp": 1,
+  "k_sf": 6,
+  "factor": 0.2,
+  "has_mask": 1,
+  "use_mask": 0
+ },
+ {
+  "file": "two_interior.npz",
+  "i_st": 2,
+  "i_en": 4,
+  "k_tp": 1,
+  "k_sf": 4,
+  "factor": 0.2,
+  "has_mask": 0,
+  "use_mask": 1
+ },
+ {
+  "file": "single_interior.npz",
+  "i_st": 2,
+  "i_en": 4,
+  "k_tp": 1,
+  "k_sf": 3,
+  "factor": 0.2,
+  "has_mask": 0,
+  "use_mask": 0
+ }
+]

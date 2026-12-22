@@ -41,15 +41,15 @@ associated or not (ldiagnose_tke), under the default turbdiff_config: the circul
 term (pat_len > 0, ltkenst), separated horizontal shear (a_hshr > 0, ltkeshs,
 imode_shshear = 2), SSO wake production (ltkesso, imode_tkesso = 1), TKE diffusion
 (c_diff > 0, imode_tkediff = 2), imode_tkvmini = 2 with the stratospheric minima,
-imode_turb = 1, icldm_turb = 2, frcsmot = 0, itype_sher = 0, imode_adshear = 2,
+imode_turb = 1, icldm_turb = 2, itype_sher = 0, imode_adshear = 2,
 imode_tkemini = 1, and ltkecon, ltmpcor, lcpfluc, lexpcor, lcirflx, lsrfshear off.
 :func:`check_path` raises ValueError for any other value of the turbdiff selectors that
 are IconTurbConfig fields (``PORTED_PATH``, vote X2).  The selectors turbtran fixes
 (``icon_turb_transfer.FIXED_SELECTORS``: it_end, imode_tkemini, itype_sher, rsur_sher,
 imode_trancnf, imode_suradap, ...) are not config fields: the port hard-codes them, and
 compare_port.py refuses a bank whose dumped values differ.  The STIC outputs (loutbms,
-loutsso, loutnst with tket_buoy/fshr/gshr/sso/nstc) are not ported, and imode_frcsmot is
-dormant at frcsmot = 0.
+loutsso, loutnst with tket_buoy/fshr/gshr/sso/nstc) are not ported. Positive frcsmot
+smooths the TKE source terms, using the latitude mask at runtime in mode 2.
 
 Arrays are ``(ncol, level)`` with level 0 = Fortran k = 1 (model top); ``tke`` is
 ``(ncol, ke1, 1)``: ICON's callers pass nprv = nzprv = 1, ntur = 1, ntim = 1, the only
@@ -112,7 +112,7 @@ _Z2D3 = 2.0 / 3.0
 
 # value each turbdiff selector must have on the ported path (vote T1)
 PORTED_PATH = {
-    "frcsmot": 0.0, "imode_tkesso": 1, "imode_shshear": 2, "imode_tkediff": 2,
+    "imode_tkesso": 1, "imode_shshear": 2, "imode_tkediff": 2,
     "imode_tkvmini": 2, "imode_adshear": 2, "imode_turb": 1, "icldm_turb": 2,
     "ltkesso": True, "ltkecon": False, "ltkeshs": True, "ltkenst": True,
     "loutshs": True, "lcirflx": False}
@@ -308,6 +308,24 @@ def turbdiff(cfg, *, iini, dt_var, k1500m, nprv, ntur, l_hori, hhl, dp0, gz0, l_
         ahs = jnp.abs(ut_sso * u) + jnp.abs(vt_sso * v)   # S3: the |terms| of hs (AA1)
         w = sw.pos(fmax(0.0, w), w, tu.zbnd_val(ahs[:, 1:], ahs[:, :-1], dp0[:, 1:], dp0[:, :-1]))
         frm = frm.at[:, kf].add(w / tkvm[:, kf])
+
+    if cfg.frcsmot > 0.0:
+        # ICON checks ANY over the geographic mask only on mode 2 time steps.
+        use_mask = cfg.imode_frcsmot == 2 and not lini
+        mask = trop_mask if use_mask else None
+
+        def smooth(forcing):
+            fm, fh, fh_scale = forcing
+            return (
+                tu.vert_smooth(fm, disc, cfg.frcsmot, k_tp=1, k_sf=ke1, smotfac=mask),
+                tu.vert_smooth(fh, disc, cfg.frcsmot, k_tp=1, k_sf=ke1, smotfac=mask),
+                tu.vert_smooth(fh_scale, disc, cfg.frcsmot, k_tp=1, k_sf=ke1,
+                               smotfac=mask, magnitude=True),
+            )
+
+        forcing = (frm, frh, frh_scale)
+        frm, frh, frh_scale = (jax.lax.cond(jnp.any(trop_mask > 0.0), smooth,
+                                          lambda x: x, forcing) if use_mask else smooth(forcing))
 
     wert = 1.0 / tke[:, kf, nvor]
     tkvh = tkvh.at[:, kf].multiply(wert)

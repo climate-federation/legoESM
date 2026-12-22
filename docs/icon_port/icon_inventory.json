@@ -2251,7 +2251,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "N/A OpenACC-only twin of diag_level (vote V19)"
    },
    {
     "file": "src/atm_phy_schemes/turb_transfer.f90",
@@ -2310,7 +2311,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "N/A SCLM-only diagnostics, source typo INTiEGER cannot compile (vote)"
    },
    {
     "file": "src/atm_phy_schemes/turb_utilities.f90",
@@ -2356,10 +2358,11 @@
     "file": "src/atm_phy_schemes/turb_utilities.f90",
     "line": 3091,
     "name": "vert_smooth",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "Bitwise vs compiled ICON on six CPU routine fixtures and five full turbdiff calls at frcsmot=0.2, modes 1 and 2. Latitude-only mask; no new traced switch. Order-2 check_grads on the mode-2 step. OpenACC UNCOVERED."
    },
    {
     "file": "src/atm_phy_schemes/turb_utilities.f90",
@@ -2408,7 +2411,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "N/A no callers in ICON (vote)"
    },
    {
     "file": "src/atm_phy_schemes/turb_utilities.f90",
@@ -2427,7 +2431,8 @@
     "ported": false,
     "oracle_match": false,
     "differentiable": false,
-    "tested": false
+    "tested": false,
+    "note": "N/A no callers in ICON (vote)"
    },
    {
     "file": "src/atm_phy_schemes/turb_utilities.f90",
