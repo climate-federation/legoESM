@@ -545,6 +545,7 @@ def main():
         A_h_eq_boost=args.a_h_eq_boost if args.a_h_eq_boost is not None else 1.0,
         A_h_eq_sigma_deg=args.a_h_eq_sigma_deg if args.a_h_eq_sigma_deg is not None else 5.0,
         slope_foot_alpha=args.slope_foot_alpha if args.slope_foot_alpha is not None else 0.0,
+        A_h_scale_placement="outside" if args.slope_foot_alpha else "inside",
         implicit_vertical_mixing=True,
         tracer_advection="tvd",
         eos="wright",

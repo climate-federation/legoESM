@@ -272,15 +272,12 @@ def validate_A_h_scale_placement(config) -> str:
         raise ValueError(
             f"Unknown A_h_scale_placement scheme {placement!r}; "
             f"must be one of {sorted(VALID_A_H_SCALE_PLACEMENT)}")
-    if placement == "inside":
-        if config.lateral_viscosity_operator != "vector_laplacian":
-            raise ValueError(
-                "A_h_scale_placement='inside' requires lateral_viscosity_operator="
-                f"'vector_laplacian', got {config.lateral_viscosity_operator!r}")
-        if config.slope_foot_alpha > 0.0:
-            raise ValueError(
-                "A_h_scale_placement='inside' does not support slope_foot_alpha > 0: "
-                "that factor multiplies the finished tendency")
+    if (placement == "inside" and config.lateral_viscosity_operator == "vector_laplacian"
+            and config.slope_foot_alpha > 0.0):
+        raise ValueError(
+            "A_h_scale_placement='inside' does not support slope_foot_alpha > 0: "
+            "that factor multiplies the finished tendency. Select "
+            "A_h_scale_placement='outside' to use it.")
     return placement
 
 
@@ -3762,12 +3759,13 @@ def _bc_horizontal_viscosity(
             _vl_vertex_mask, _vl_u_mask, _vl_v_mask, _shlat, grid=grid)
     _kdiss_fluxdiv_cell = None  # set by the flux-div A_h branch when _want_kdiss_flux
 
-    _scale_inside = validate_A_h_scale_placement(config) == "inside"
+    _scale_inside = (validate_A_h_scale_placement(config) == "inside"
+                     and config.lateral_viscosity_operator == "vector_laplacian")
     if _scale_inside and _want_kdiss_flux:
         raise ValueError(
             "A_h_scale_placement='inside' dissipates A_T*div^2 + A_F*zeta^2; the "
             "flux-form K_diss_h credits A_T*(div^2 + zeta^2) and would not close "
-            "the energy budget. Not wired.")
+            "the energy budget. Select A_h_scale_placement='outside' to use it.")
 
     def _scaled_laplacian(scale_u, scale_v, lap_u, lap_v):
         """A_h term with latitude factors at cell (scale_u) / vertex (scale_v) rows."""

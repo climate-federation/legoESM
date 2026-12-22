@@ -136,9 +136,9 @@ def test_every_scaled_branch_honours_the_placement(case, lat_scaling, b_h):
         np.testing.assert_allclose(np.asarray(a - b), np.asarray(c - d), atol=1e-11 * scale)
 
 
-def test_default_is_the_outside_form(case):
+def test_default_is_inside_and_outside_scales_the_finished_laplacian(case):
     geo, m, um, vm, u, v = case
-    assert LatLonCGridOceanConfig().lateral_viscosity.A_h_scale_placement == "outside"
+    assert LatLonCGridOceanConfig().lateral_viscosity.A_h_scale_placement == "inside"
     lu, lv = vector_laplacian_cgrid(u, v, geo, mask=m, u_mask=um, v_mask=vm)
     cu, cv = laplacian_scaling_factor(geo)
     bu, bv = equatorial_boost_factor(geo, 5.0, 4.0)
@@ -163,8 +163,23 @@ def test_inside_is_differentiable_in_A_h_and_matches_under_jit(case):
 
 @pytest.mark.parametrize("kw", [
     dict(A_h_scale_placement="insid"), dict(slope_foot_alpha=3.0),
-    dict(lateral_viscosity_operator="nemo_div_curl", lateral_viscosity_mask_levels="surface"),
-    dict(lateral_viscosity_operator="flux_divergence", lateral_viscosity_mask_levels="surface")])
+    dict(A_h_scale_placement="insid", lateral_viscosity_operator="nemo_div_curl",
+         lateral_viscosity_mask_levels="surface")])
 def test_unsupported_selections_raise(case, kw):
     with pytest.raises(ValueError, match="A_h_scale_placement"):
         validate_A_h_scale_placement(_cfg(**kw))
+
+
+@pytest.mark.parametrize("operator", ["nemo_div_curl", "flux_divergence"])
+def test_placement_does_not_apply_to_other_operators(case, operator):
+    kw = dict(lateral_viscosity_operator=operator, lateral_viscosity_mask_levels="surface",
+              A_h_eq_boost=1.0, A_h_floor=0.0)
+    for a, b in zip(_friction(case, _cfg(**kw)), _friction(case, _cfg("outside", **kw))):
+        assert float(jnp.max(jnp.abs(a))) > 0.0
+        np.testing.assert_array_equal(np.asarray(a), np.asarray(b))
+
+
+def test_reference_cards_pin_the_outside_form():
+    from legoesm.ocean.recipes import get_recipe
+    for name in ("legoesm_nemo_like_v1", "nemo_dino_v1"):
+        assert get_recipe(name)["A_h_scale_placement"] == "outside"

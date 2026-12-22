@@ -1882,14 +1882,16 @@ class LateralViscosityConfig(NamedTuple):
     A_h_lat_profile_v: tuple | None = None
     # Where the latitude factors (cos(lat), floor, equatorial boost, profile,
     # polar cap) act in the "vector_laplacian" operator:
-    #   "outside" (default, bit-identical) - A(lat) * [grad(div) - k x grad(curl)].
+    #   "outside" - A(lat) * [grad(div) - k x grad(curl)].
     #     Kinetic-energy work has no sign guarantee where A varies.
-    #   "inside" - grad(A_T div) - k x grad(A_F curl), A_T at cell rows and A_F at
+    #   "inside" (default) - grad(A_T div) - k x grad(A_F curl), A_T at cell rows and A_F at
     #     vertex rows: work = -sum(A_T div^2 + A_F curl^2) <= 0 per level on
     #     full-thickness layers.  Solid-body rotation still has curl, so net
     #     torque is not zero (it is not for uniform A_h either).
-    # "inside" refuses slope_foot_alpha > 0, flux-form K_diss_h and other operators.
-    A_h_scale_placement: str = "outside"
+    # With "vector_laplacian", "inside" refuses slope_foot_alpha > 0 and flux-form
+    # K_diss_h.  NOT APPLICABLE to the other operators, which carry their own
+    # coefficient inside the derivative and never read this field.
+    A_h_scale_placement: str = "inside"
 
 
 class PolarFilterConfig(NamedTuple):

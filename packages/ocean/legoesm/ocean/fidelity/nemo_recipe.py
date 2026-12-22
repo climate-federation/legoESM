@@ -493,6 +493,7 @@ def nemo_lat_lon_model_config(
         implicit_vertical_mixing=cfg.implicit_vertical_mixing,
         A_h=cfg.A_h,
         A_h_lat_scaling=cfg.A_h_lat_scaling,
+        A_h_scale_placement="outside",  # keeps this reference card's answers
         A_h_cos_power=cfg.A_h_cos_power,
         A_h_floor=cfg.A_h_floor,
         A_h_merid=cfg.A_h_merid,

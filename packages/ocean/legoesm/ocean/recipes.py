@@ -145,6 +145,7 @@ LATLON_RECIPES = {
         "adaptive_implicit_vertadv": True,
         "implicit_vertical_mixing": True,
         "n_barotropic_substeps": 30,
+        "A_h_scale_placement": "outside",
     },
     # DINO (Kamm et al. 2025) NEMO double-gyre approximation — see dino.py for
     # the NEMO-namelist cross-checks (ke_gradient/barotropic ARE NEMO matches;
@@ -161,6 +162,7 @@ LATLON_RECIPES = {
         "tracer_time_integrator": "euler",
         "implicit_vertical_mixing": True,
         "A_h_lat_scaling": True,
+        "A_h_scale_placement": "outside",
     },
     # Proven OMIP tripole eORCA025 (¼°) NEMO-CLIMATE-match dycore — the tripole
     # branch of run_omip.py::_create_setup (nemo_match_tripole_model_config).

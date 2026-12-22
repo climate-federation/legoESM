@@ -4064,6 +4064,7 @@ def dino_lat_lon_model_config(
         barotropic_after_reconcile=cfg.barotropic_after_reconcile,
         A_h=A_h_base,
         A_h_lat_scaling=True,         # cos(lat) per-row scaling — Phase 1B
+        A_h_scale_placement="outside",  # keeps this reference card's answers
         # Node 14: "nemo_div_curl" embeds ahmt/ahmf=½·rn_Uv·MAX(e1,e2) inside the
         # div/curl (ignores A_h_lat_scaling / eq-boost / floor, which stay OFF on
         # the faithful NEMO cards). Default "vector_laplacian" keeps the A_h·cos(φ)

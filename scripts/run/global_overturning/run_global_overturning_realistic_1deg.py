@@ -194,6 +194,7 @@ def main():
         B_h=B_H,
         C_smag=0.2,                 # biharmonic Smagorinsky (OMIP stack)
         slope_foot_alpha=3.0,       # slope-foot viscosity enhancement (OMIP stack)
+        A_h_scale_placement="outside",  # the only form slope_foot_alpha supports
         bottom_drag_bbl_thickness=100.0,
         bottom_drag_bg_velocity=0.1, # quadratic-with-floor drag (OMIP stack)
         pgf_scheme="smc03",

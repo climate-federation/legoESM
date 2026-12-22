@@ -26,6 +26,7 @@ grid:
 ocean:
   A_h: 30000.0                # lateral viscosity [m^2/s]
   A_h_lat_scaling: true       # cos(lat) scaling for uniform grid Reynolds number
+  A_h_scale_placement: inside # latitude factors inside div/curl (closes energy)
   K_h: 600.0                  # lateral tracer diffusivity [m^2/s]
   bottom_drag_r: 0.0025       # linear bottom drag
   eos: wright

@@ -776,9 +776,10 @@ def parse_args(argv: list[str] | None = None):
                    ))
     p.add_argument("--A-h-eq-sigma", type=float, default=5.0,
                    help="Eq A_h boost Gaussian half-width [degrees]. Typical 3-7.")
-    p.add_argument("--A-h-scale-placement", choices=("outside", "inside"), default="outside",
-                   help="Latitude factors of A_h multiply the finished Laplacian (outside) "
-                        "or its divergence and curl (inside; only removes energy on full-thickness layers).")
+    p.add_argument("--A-h-scale-placement", choices=("outside", "inside"), default="inside",
+                   help="Latitude factors of A_h multiply the divergence and curl (inside, default; "
+                        "only removes energy on full-thickness layers) or the finished Laplacian "
+                        "(outside; required with --slope-foot-alpha > 0).")
     p.add_argument("--C-smag", type=float, default=None,
                    help="Smagorinsky biharmonic coefficient (dimensionless, OM4 uses 0.06).")
     p.add_argument("--C-smag-lap", type=float, default=None,
@@ -1847,7 +1848,7 @@ def _create_setup(grid_type: str, resolution: str, nlev: int, H_max: float,
                   K_h_override: float = None,
                   A_h_eq_boost: float = 1.0,
                   A_h_eq_sigma_deg: float = 5.0,
-                  A_h_scale_placement: str = "outside",
+                  A_h_scale_placement: str = "inside",
                   C_smag: float = None,
                   C_smag_lap: float | None = None,
                   A_h_floor: float = 2000.0,

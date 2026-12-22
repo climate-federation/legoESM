@@ -71,7 +71,9 @@ def _acc_recipe_and_model(*, lateral_viscosity_operator=None):
         # "flux_divergence"; the #41 vector-Laplacian energy-consistency tests pin
         # "vector_laplacian"). Override on the model config + rebuild the model.
         cfg = recipe.model_config._replace(
-            lateral_viscosity_operator=lateral_viscosity_operator)
+            lateral_viscosity_operator=lateral_viscosity_operator,
+            lateral_viscosity=recipe.model_config.lateral_viscosity._replace(
+                A_h_scale_placement="outside"))
         recipe = recipe._replace(model_config=cfg)
     model = LatLonCGridOceanModel(recipe.grid, recipe.z_coord, recipe.model_config)
     return recipe, model
