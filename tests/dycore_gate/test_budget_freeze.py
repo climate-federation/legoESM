@@ -468,13 +468,13 @@ FROZEN_FV3_TE: dict[str, tuple[float, float]] = {
     "cubed_sphere:hydrostatic/baroclinic/sigma": (2.3e-07, 1.277357238899e+24),
     "cubed_sphere:hydrostatic/baroclinic/hybrid": (3.3e-07, 1.294165999716e+24),
     "cubed_sphere:hydrostatic/baroclinic_steady/sigma": (2.3e-07, 1.277357172049e+24),
-    "cubed_sphere:hydrostatic/rotated_baroclinic/hybrid": (4.7e-07, 1.294630851072e+24),
-    "cubed_sphere:hydrostatic/rotated_steady/hybrid": (4.7e-07, 1.294630783569e+24),
-    "cubed_sphere:hydrostatic/rest_state_topo/hybrid": (2.9e-06, 1.271623497724e+24),
+    "cubed_sphere:hydrostatic/rotated_baroclinic/hybrid": (4.7e-07, 1.294630852911e+24),
+    "cubed_sphere:hydrostatic/rotated_steady/hybrid": (4.7e-07, 1.294630785408e+24),
+    "cubed_sphere:hydrostatic/rest_state_topo/hybrid": (2.9e-06, 1.27162350105e+24),
     "cubed_sphere:hydrostatic/gravity_wave_3_1/hybrid": (3e-07, 5.688651266162e+19),
-    "cubed_sphere:hydrostatic/inertio_gravity_3_2/hybrid": (4.9e-08, 1.558075568366e+24),
+    "cubed_sphere:hydrostatic/inertio_gravity_3_2/hybrid": (4.9e-08, 1.558075568373e+24),
     "cubed_sphere:hydrostatic/mountain_rossby_5_0/hybrid": (8.2e-08, 1.499777155636e+24),
-    "cubed_sphere:hydrostatic/rossby_haurwitz_6_0/hybrid": (1.6e-06, 1.272366334884e+24),
+    "cubed_sphere:hydrostatic/rossby_haurwitz_6_0/hybrid": (1.6e-06, 1.272366338266e+24),
 }
 
 

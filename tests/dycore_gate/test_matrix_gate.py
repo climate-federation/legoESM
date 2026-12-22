@@ -827,7 +827,7 @@ def _bell_frames(rec, times_days, last_scale=1.0):
     smooth departure; the final frame scaled by ``last_scale``."""
     import numpy as np
     from legoesm import constants
-    from tests.test_cases.cosine_bell import cosine_bell_exact
+    from legoesm.atmosphere.idealized.cosine_bell import cosine_bell_exact
     lat = np.linspace(-90.0, 90.0, 37)                     # _canvas_lat(37)
     lon = np.linspace(-180.0, 180.0, 72, endpoint=False) + 2.5
     lon2d, lat2d = np.meshgrid(np.deg2rad(lon), np.deg2rad(lat))
@@ -865,7 +865,7 @@ def test_recomputed_bell_norms_are_the_shared_norms(bell_baseline):
     weights (each case's own rotation angle: the a0 bell against the
     default-angle bell would not match)."""
     import numpy as np
-    from tests.test_cases.cosine_bell import cosine_bell_error_norms
+    from legoesm.atmosphere.idealized.cosine_bell import cosine_bell_error_norms
     tmp_path, _ = bell_baseline
     for rec in (_BELL, _BELL_A0):
         lat, lon, h = _bell_frames(rec, np.arange(3.0) / 2)

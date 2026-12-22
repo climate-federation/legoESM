@@ -510,7 +510,7 @@ def steady_errors(cdir: Path) -> dict[str, tuple[float, str]]:
 #: the first saved frame (Williamson 2 is steady, DCMIP 1-2 is a flow
 #: reversal whose exact final tracer is the IC -- the runner's own
 #: references; the first frame is pinned by the snapshot IC fingerprint);
-#: ``cosine_bell`` = ``tests.test_cases.cosine_bell.cosine_bell_exact`` at
+#: ``cosine_bell`` = ``legoesm.atmosphere.idealized.cosine_bell.cosine_bell_exact`` at
 #: the last saved time, with the matrix case's rotation angle.
 RECOMPUTED_REFERENCE = {
     "williamson2": ("height", "initial"),
@@ -576,7 +576,7 @@ def recomputed_errors(cdir: Path, rec: dict) -> dict[str, tuple[float, str]]:
         exact = a[0]
     else:
         from legoesm import constants
-        from tests.test_cases.cosine_bell import cosine_bell_exact
+        from legoesm.atmosphere.idealized.cosine_bell import cosine_bell_exact
         lon2d, lat2d = np.meshgrid(np.deg2rad(lon), np.deg2rad(lat))
         exact = np.asarray(cosine_bell_exact(
             lon2d, lat2d, constants.R_earth, t_days * 86400.0,
@@ -584,7 +584,7 @@ def recomputed_errors(cdir: Path, rec: dict) -> dict[str, tuple[float, str]]:
     area = np.broadcast_to(np.cos(np.deg2rad(lat))[:, None],
                            (lat.size, lon.size))
     if final.ndim == 2:
-        from tests.test_cases.cosine_bell import cosine_bell_error_norms
+        from legoesm.atmosphere.idealized.cosine_bell import cosine_bell_error_norms
         norms = cosine_bell_error_norms(final, exact, area)
     else:
         from types import SimpleNamespace as NS

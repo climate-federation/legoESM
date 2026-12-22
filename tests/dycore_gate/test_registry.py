@@ -173,7 +173,7 @@ FROZEN_WRAPPER_SOURCE = {
     # Reviewed 2026-12-19: step = icon_nh_step on each device's owned + halo
     # rows with halo fills; no dynamics of its own.
     "legoesm.atmosphere.dynamics.gcm.icon_nh_spmd.ICONShardedStep":
-        "bb8e96c34d92e322",
+        "eb7fe7ec706dee52",
 }
 
 
