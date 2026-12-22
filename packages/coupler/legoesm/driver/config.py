@@ -441,8 +441,11 @@ class DycoreConfig(NamedTuple):
     # heating dT = (E_before - E_after) / (c_pd * M), E = sum((c_pd*T + KE)
     # dp/g) + phis*p_s/g, before physics.  Default True = the fix.  Wired on
     # the MPAS (serial + MPI), FV3-duo column, lat-lon C-grid and cube C-D
-    # grid hydrostatic lanes (F15b); the other lanes (spectral, the
-    # non-hydrostatic cores, FV3-duo non-column, sub-face-tiled cube) do not
+    # grid hydrostatic lanes (F15b), and on the MPAS non-hydrostatic core in
+    # its height-coordinate form: c_vd instead of c_pd, moist air loading, and
+    # a window over the whole step net of the physics work.  The other lanes
+    # (spectral, the other non-hydrostatic cores, FV3-duo non-column,
+    # sub-face-tiled cube) do not
     # run it (the driver refuses True there, never silently).  On those
     # lanes a dry-mass fixer that runs OUTSIDE the window (after physics on
     # MPAS / lat-lon, after the dycore step on the segment lanes) is made
