@@ -120,7 +120,7 @@ def aggregate(f: dict, lut, starts) -> dict:
 
 def partial_name(member: str) -> str:
     """Collision-free file name for a member's partial (member paths may contain '/')."""
-    return hashlib.sha256(member.encode()).hexdigest()[:32] + ".npz"
+    return hashlib.sha256(member.encode("utf-8", errors="surrogateescape")).hexdigest()[:32] + ".npz"
 
 
 def save_atomic_npz(path: pathlib.Path, arrays: dict) -> None:

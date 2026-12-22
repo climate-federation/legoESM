@@ -171,6 +171,7 @@ def test_dropped_stream_is_retried(tmp_path):
 
 def test_partial_names_do_not_collide():
     assert ts.partial_name("a/b.nc") != ts.partial_name("a__b.nc")
+    assert ts.partial_name("caf\udce9.nc") != ts.partial_name("caf.nc")  # non-UTF-8 tar name (surrogateescape)
 
 
 def test_disk_full_is_not_retried(tmp_path, monkeypatch):
