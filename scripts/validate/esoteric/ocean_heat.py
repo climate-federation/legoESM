@@ -141,9 +141,11 @@ def main(argv):
         if not m.any():
             print(f"{a:4d}..{b:3d} | no wet cells")
             continue
-        lv = [np.sum((T1[m, k] - T0[m, k]) * w) / w.sum() for k in levels]
+        lw = area[m, None] * (h0[m] > 0)   # partial cells: levels below the seabed hold no water
+        lv = [f"{np.sum((T1[m, k] - T0[m, k]) * lw[:, k]) / lw[:, k].sum():+6.2f}" if lw[:, k].any() else "   dry"
+              for k in levels]
         rf, rl = (storage_rate(T0[m], h0[m], T1[m], hh[m], w, span) for hh in (h0, h1))
-        print(f"{a:4d}..{b:3d} | {lv[0]:+6.2f} | {rf:+8.1f} / {rl:+8.1f} | " + " ".join(f"{v:+6.2f}" for v in lv))
+        print(f"{a:4d}..{b:3d} | {lv[0]} | {rf:+8.1f} / {rl:+8.1f} | " + " ".join(lv))
     vmean = lambda S, h: np.sum(S[wet] * h[wet] * aw[:, None]) / np.sum(h[wet] * aw[:, None])
     print(f"SSS area mean day{day} {wmean(S1[:, 0]):.4f}; volume-mean S day{day_from} "
           f"{vmean(S0, h0):.5f} day{day} {vmean(S1, h1):.5f}")
