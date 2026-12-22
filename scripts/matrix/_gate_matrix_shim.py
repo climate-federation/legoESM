@@ -187,14 +187,20 @@ def pin_mesh_centres() -> None:
     import numpy as np
     from legoesm.grids import voronoi
     centres = np.load(MESH_CENTRES)
+    build = voronoi._build_mesh_from_generators
 
-    def pinned(points, n_iter=50, density_fn=None):
-        if points.shape != centres.shape or n_iter != 50 or density_fn is not None:
-            raise ValueError(
-                f"no pinned mesh for {points.shape[0]} cells, {n_iter} Lloyd "
-                f"steps, density {density_fn}: the gate has level 5 only")
-        return centres.copy()
-    voronoi._lloyd_relaxation = pinned
+    def relax(points, n_iter=50, density_fn=None):
+        same = points.shape == centres.shape and n_iter == 50 and density_fn is None
+        return centres.copy() if same else points
+
+    def build_pinned(cell_xyz, *a, **kw):
+        # every Voronoi mesh passes here, relaxed or not
+        if not np.array_equal(cell_xyz, centres):
+            raise ValueError(f"no pinned mesh for these {len(cell_xyz)} cells: "
+                             "the gate has level 5 with 50 Lloyd steps only")
+        return build(cell_xyz, *a, **kw)
+    voronoi._lloyd_relaxation = relax
+    voronoi._build_mesh_from_generators = build_pinned
     os.environ["LEGOESM_MESH_CACHE_DISABLE"] = "1"    # never load another mesh
 
 

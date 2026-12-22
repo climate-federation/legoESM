@@ -328,6 +328,8 @@ def test_pinned_centres_make_the_mesh_independent_of_one_ulp(monkeypatch):
     from legoesm.grids import voronoi
 
     before = get_policy()
+    build = voronoi._build_mesh_from_generators
+    monkeypatch.setattr(voronoi, "_build_mesh_from_generators", build)
     monkeypatch.setattr(voronoi, "_lloyd_relaxation", voronoi._lloyd_relaxation)
     monkeypatch.setenv("LEGOESM_MESH_CACHE_DISABLE", "0")
     shim.pin_mesh_centres()
@@ -337,11 +339,12 @@ def test_pinned_centres_make_the_mesh_independent_of_one_ulp(monkeypatch):
         mesh = voronoi.create_voronoi_mesh(5)
         built = np.stack([mesh.xCell, mesh.yCell, mesh.zCell], 1) / mesh.radius
         np.testing.assert_allclose(built, centres, rtol=0, atol=1e-15)
-        up = voronoi._build_mesh_from_generators(
+        up = build(
             np.nextafter(centres, 2.0), mesh.radius, host_float64=True)
         area = np.asarray(mesh.areaCell)
         assert np.max(np.abs(np.asarray(up.areaCell) - area)) < 1e-11 * area.max()
-        with pytest.raises(ValueError, match="level 5 only"):
-            voronoi.create_voronoi_mesh(3)
+        for level, steps in ((3, 50), (0, 50), (5, 0), (5, 10)):
+            with pytest.raises(ValueError, match="no pinned mesh"):
+                voronoi.create_voronoi_mesh(level, lloyd_iterations=steps)
     finally:
         set_policy(before)
