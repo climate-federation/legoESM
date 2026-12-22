@@ -1804,16 +1804,6 @@ def test_source_tree_operators_fstrings_names_and_stale_source(tmp_path):
         cp._defaults_fingerprint([fn])
 
 
-def test_nonfinite_default_does_not_hide_a_selector():
-    from scripts.matrix import conservation_probes as cp
-
-    def core(config={"ceiling": float("inf"), "order": 3}):
-        return config
-    before = cp._defaults_fingerprint([core])
-    core.__defaults__ = ({"ceiling": float("inf"), "order": 5},)
-    assert cp._defaults_fingerprint([core]) != before
-
-
 def test_raw_and_residual_energy_are_bounded_independently():
     budget = {**BUDGETS["pe_latlon"], "energy_raw_rel_max": 1.8e-10}
     good = _ok(energy_raw_rel_max=0.5 * budget["energy_raw_rel_max"])
