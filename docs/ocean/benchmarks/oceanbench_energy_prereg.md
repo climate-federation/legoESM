@@ -216,3 +216,21 @@ six-day loss numbers above belong to the outside form. Repeated with the boost
 inside (jobs 29884365/69/73/75/76 and 29884378): all 5 dates finite for 10
 days, peak |u| 1.42-1.86 m/s (outside 1.38-1.80); six-day loss on the 16
 training dates 0.15946 (outside 0.15950). Launch waits for the codex review.
+
+### 2026-12-22: codex review, band-seam fix, committed momentum probe
+
+Codex (CODE REJECT, LAUNCH HOLD) found two defects, both confirmed:
+1. The v-face latitude factors (cos, cos^4, equatorial boost, polar cap) took
+   each latitude band's own end-cell latitude at band cuts, so a split
+   (SPMD/MPI) run disagreed with serial there (equator cut with the 4x boost:
+   3 % error in the factor). Fixed: cut faces use the interface latitude from
+   the neighbouring band, physical poles keep the old clamp. Serial output is
+   byte-identical before and after (all four factors, 180x360, fp32 and fp64);
+   a 4-band test matches serial to 1e-12 and fails on the old code. The
+   one-GPU training never splits, so the numbers above are unchanged.
+2. The torque and work numbers above came from an uncommitted probe. Rerun
+   with the committed `scripts/validate/ocean_fidelity/oceanbench_viscosity_momentum.py`
+   at 013b6103b5 (output stamps the SHA and input sha256): every value is
+   reproduced (torque -0.34 / -0.31 / -0.79 / -0.31 / -0.27 % of gross; work
+   -1.91 / -1.46 / -1.70 / -1.46 / -1.70 TW). The earlier numbers were
+   computed after the fact, not preregistered.
