@@ -901,12 +901,13 @@ def test_non_land_fraction_sees_the_ocean_surface(mpas_mesh, sigma_coord,
         np.testing.assert_allclose(np.asarray(a), np.asarray(b), rtol=1e-12,
                                    atol=0, err_msg=name)
     # Turbulent carry (CLUBB/clubb_lite energy, cloud fraction): same.
+    assert jax.tree_util.tree_structure(on[1]) == jax.tree_util.tree_structure(ref[1])
     leaves = list(zip(jax.tree_util.tree_leaves(on[1]),
                       jax.tree_util.tree_leaves(ref[1])))
     if scheme == "icon_turb":
         # ICON untiled mode uses the cell-mean surface temperature (#3054).
         assert all(np.isfinite(x).all() for pair in leaves for x in pair)
-        assert leaves and not all(np.array_equal(a, b) for a, b in leaves)
+        assert not all(np.allclose(a, b, rtol=1e-12, atol=0) for a, b in leaves)
         return
     for a, b in leaves:
         np.testing.assert_allclose(np.asarray(a), np.asarray(b),
