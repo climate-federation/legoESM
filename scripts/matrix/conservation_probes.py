@@ -52,6 +52,8 @@ import numpy as np
 
 from legoesm import constants
 
+_PUBLIC_JAX_ARRAY = jax.Array
+
 # ---------------------------------------------------------------------------
 # Result record + common integration loop
 # ---------------------------------------------------------------------------
@@ -320,7 +322,7 @@ def reachable_functions(fn, owner=None, owners: dict | None = None) -> list:
     queue entries are checked on dequeue, never on enqueue. The bounded
     result retains functions while their identities are in ``seen``; an
     overfull result is refused rather than silently truncated."""
-    out, seen = [], set()
+    out, seen, sources = [], set(), {}
     frontier = deque((f, 0, owner) for f in _wrapper_chain(fn))
     while frontier:
         f, d, own = frontier.popleft()
@@ -359,10 +361,7 @@ def reachable_functions(fn, owner=None, owners: dict | None = None) -> list:
             continue
         nxt = [(g, own) for g in
                (_wrapper_chain(getattr(f, "__wrapped__", None)) or [])]
-        try:
-            cv = inspect.getclosurevars(f)
-        except (TypeError, ValueError):
-            cv = None
+        cv, names = _source_reads(f, sources)
         if cv is not None:
             nxt += [(v, None) for v in cv.nonlocals.values() if callable(v)]
             # methods of captured OBJECTS the function calls (a probe
@@ -374,7 +373,7 @@ def reachable_functions(fn, owner=None, owners: dict | None = None) -> list:
                         isinstance(obj, (bool, int, float, str, bytes,
                                          type(None))):
                     continue
-                for name in f.__code__.co_names:
+                for name in names:
                     attr = _self_attr(obj, name)
                     if inspect.isfunction(attr) or inspect.ismethod(attr) or \
                             isinstance(attr, functools.partial) or \
@@ -387,14 +386,14 @@ def reachable_functions(fn, owner=None, owners: dict | None = None) -> list:
             for mod in (v for v in (*cv.globals.values(),
                                     *cv.nonlocals.values())
                         if inspect.ismodule(v)):
-                for name in f.__code__.co_names:
+                for name in names:
                     attr = getattr(mod, name, None)
                     if inspect.isfunction(attr) or \
                             isinstance(attr, functools.partial) or \
                             getattr(attr, "__wrapped__", None) is not None:
                         nxt.append((attr, None))
         if own is not None:
-            for name in f.__code__.co_names:
+            for name in names:
                 attr = _self_attr(own, name)
                 if inspect.isfunction(attr) or inspect.ismethod(attr) or \
                         isinstance(attr, functools.partial) or \
@@ -404,7 +403,7 @@ def reachable_functions(fn, owner=None, owners: dict | None = None) -> list:
     return out
 
 
-def _code_constants(function, sources=None):
+def _code_constants(function, sources=None, *, source_root=False):
     """Source literals, independent of bytecode folding and Python minor.
 
     Docstrings and annotations are excluded, including nested definitions.
@@ -419,7 +418,7 @@ def _code_constants(function, sources=None):
     try:
         filename = inspect.getsourcefile(code)
         if filename not in sources:
-            text = Path(filename).read_text()
+            text = Path(filename).read_bytes()
             tree = ast.parse(text, filename=filename)
             def codes(c):
                 yield c
@@ -445,7 +444,11 @@ def _code_constants(function, sources=None):
                  code.co_firstlineno]
     if len(roots) != 1:
         raise ValueError(f"source ambiguous for {function.__qualname__}")
+    if source_root:
+        return roots[0]
     def visit(node):
+        if not isinstance(node, ast.AST):
+            return node
         if type(node).__name__ == "TypeAlias":
             return None
         if isinstance(node, ast.Constant):
@@ -461,12 +464,34 @@ def _code_constants(function, sources=None):
                         isinstance(children[0].value, ast.Constant) and \
                         isinstance(children[0].value.value, str):
                     children = children[1:]
-            nested = [visit(child) for child in children
-                      if isinstance(child, ast.AST)]
+            nested = [visit(child) for child in children]
             if nested:
                 fields.append((field, nested))
         return (type(node).__name__, fields)
     return visit(roots[0])
+
+
+def _source_reads(f, sources=None):
+    """Direct source names and attributes; no local alias/data-flow analysis."""
+    import ast
+    root = _code_constants(f, sources, source_root=True)
+    nodes = []
+    def walk(node):
+        nodes.append(node)
+        for field, value in ast.iter_fields(node):
+            if field in ("annotation", "returns", "type_params", "type_comment"):
+                continue
+            for child in value if isinstance(value, list) else [value]:
+                if isinstance(child, ast.AST):
+                    walk(child)
+    walk(root)
+    cells = {k: c.cell_contents for k, c in
+             zip(f.__code__.co_freevars, f.__closure__ or ())}
+    names = {n.id for n in nodes if isinstance(n, ast.Name)}
+    attrs = {n.attr for n in nodes if isinstance(n, ast.Attribute)}
+    return SimpleNamespace(nonlocals=cells, globals={
+        k: f.__globals__[k] for k in sorted(names)
+        if k in f.__globals__ and k not in cells}), attrs
 
 
 #: call sites that pass a fixer ON inside a branch the probe config keeps
@@ -754,25 +779,24 @@ def callsite_fixers(fns, owner=None, field=None, nonzero=False,
     return out
 
 
-def _selector_globals(f) -> dict:
+def _selector_globals(f, sources=None) -> dict:
     """Module-level plain values a function reads (``REMAP_ORDER = 3``)."""
-    try:
-        cv = inspect.getclosurevars(f)
-    except (TypeError, ValueError):
-        return {}
+    cv, names = _source_reads(f, sources)
     g = dict(cv.globals)
     # values captured from an enclosing factory (``make_advance(order)``)
     g.update({f"<closure>.{k}": v for k, v in cv.nonlocals.items()})
     # ``mod.REMAP_ORDER``: plain attributes of modules the function reads
     for mname, mod in (*cv.globals.items(), *cv.nonlocals.items()):
         if inspect.ismodule(mod):
-            for n in f.__code__.co_names:
-                if hasattr(mod, n):
-                    g[f"{mname}.{n}"] = getattr(mod, n)
+            for n in names:
+                if n in vars(mod):
+                    g[f"{mname}.{n}"] = vars(mod)[n]
     out = {}
     for k, v in g.items():
-        if isinstance(v, (bool, int, float, complex, str, bytes, tuple,
-                          frozenset, type(None))):
+        if v is _PUBLIC_JAX_ARRAY:
+            out[k] = ("public class", "jax.Array")
+        elif isinstance(v, (bool, int, float, complex, str, bytes, tuple,
+                            frozenset, type(None), np.generic)):
             try:
                 out[k] = _canonical(v)
             except ValueError:
@@ -813,7 +837,7 @@ def _defaults_fingerprint(fns) -> list:
             except ValueError:
                 d[k] = ("unfingerprintable", type(p.default).__qualname__)
         out.append((f"{f.__module__}.{f.__qualname__}", sorted(d.items()),
-                    consts, sorted(_selector_globals(f).items())))
+                    consts, sorted(_selector_globals(f, sources).items())))
     return sorted(out, key=repr)
 
 
@@ -827,7 +851,7 @@ def _wrapper_chain(fn) -> list:
 
 
 def _rounded_floats(array):
-    """Ten decimal digits relative to the field maximum, read-only.
+    """Eight significant digits relative to the field maximum, read-only.
 
     The exponent is retained, so uniform scaling is not hidden. Changes of
     1e-6 of the field maximum remain visible; smaller elements are resolved
@@ -849,7 +873,7 @@ def _rounded_floats(array):
     if maximum == 0:
         return (0, np.zeros(parts.shape, dtype="<i8"), tags)
     # Round the maximum before choosing the decade (1 +/- 1 ulp agrees).
-    exponent = int(f"{maximum:.9e}".split("e")[1]) - 9
+    exponent = int(f"{maximum:.7e}".split("e")[1]) - 7
     binary_exponent = math.frexp(maximum)[1]
     with localcontext() as ctx:
         ctx.prec = 50
@@ -868,6 +892,8 @@ def _canonical(obj, _depth: int = 0):
     import hashlib
     if _depth > 8:
         raise ValueError("config too deep to fingerprint")
+    if obj is _PUBLIC_JAX_ARRAY:
+        return ("public class", "jax.Array")
     if isinstance(obj, (float, complex, np.floating, np.complexfloating)):
         exponent, coefficients, tags = _rounded_floats(np.asarray(obj))
         value = (type(obj).__name__, exponent, coefficients.tolist())
@@ -890,8 +916,14 @@ def _canonical(obj, _depth: int = 0):
         return value if tags is None else value + (("nonfinite", tags),)
     if isinstance(obj, (list, tuple)) and not hasattr(obj, "_asdict"):
         return (type(obj).__name__, [_canonical(v, _depth + 1) for v in obj])
-    if hasattr(obj, "_asdict"):
-        items = obj._asdict().items()
+    if hasattr(obj, "_asdict") and not inspect.isclass(obj):
+        values = obj._asdict()
+        from legoesm.grids.icon_grid import ICONGrid
+        if type(obj) is ICONGrid:
+            values["pos_on_tplane_e_xy"] = np.stack((
+                values.pop("pos_on_tplane_e_x"),
+                values.pop("pos_on_tplane_e_y")), axis=-1)
+        items = values.items()
     elif dataclasses.is_dataclass(obj) and not isinstance(obj, type):
         items = ((f.name, getattr(obj, f.name))
                  for f in dataclasses.fields(obj))
@@ -915,6 +947,21 @@ def config_digest(config) -> str:
     Adding an unset field is inert; setting or unsetting a value changes it."""
     import hashlib
     return hashlib.sha256(repr(_canonical(config)).encode()).hexdigest()[:10]
+
+
+def _mesh_file(level):
+    return Path(__file__).resolve().parents[2] / "tests/dycore_gate/meshes" / f"voronoi{level}.npz"
+
+
+def probe_mesh(level):
+    """The production saved-mesh loader; never generate geometry on load."""
+    from legoesm.grids.voronoi_mesh_file import load_voronoi_mesh
+    return load_voronoi_mesh(_mesh_file(level))
+
+
+def mesh_sha(level):
+    import hashlib
+    return hashlib.sha256(_mesh_file(level).read_bytes()).hexdigest()
 
 
 def integrate(name: str, *, variant: str, state, diags: Callable,
@@ -1029,7 +1076,7 @@ def integrate(name: str, *, variant: str, state, diags: Callable,
         rcv = rcvs[k] if k < len(rcvs) else None
         if rcv is None or not hasattr(rcv, "__dict__"):
             continue
-        for n in f.__code__.co_names:
+        for n in _source_reads(f)[1]:
             v = vars(rcv).get(n)
             if isinstance(v, (bool, int, float, str, np.bool_, np.integer,
                               np.floating)):
@@ -1068,8 +1115,11 @@ def integrate(name: str, *, variant: str, state, diags: Callable,
     # implementation (``Approved.step = Other.step``) is a different scheme
     raw = inspect.unwrap(step_callable)
     impl = f"{raw.__module__}.{raw.__qualname__}"
+    level = {"nh_icon": 3, "ocean_mpas": 3, "sw_mpas": 4,
+             "pe_mpas": 4, "nh_mpas": 4}.get(name)
+    mesh_id = mesh_sha(level) if level is not None else None
     variant = (f"{variant} "
-               f"cfg={config_digest((step_config, repr(defaults), impl))}")
+               f"cfg={config_digest((step_config, repr(defaults), impl, mesh_id))}")
     assert_fp64_state(state, f"{name} initial state")
     if not _state_ok(state):
         raise ValueError(f"{name}: non-finite initial state")
@@ -1239,12 +1289,11 @@ def probe_sw_mpas(n_steps=40, dt=300.0):
         MPASShallowWaterModel,
     )
     from legoesm.core.operators_voronoi import kinetic_energy_cell
-    from legoesm.grids.voronoi import create_voronoi_mesh
 
     from tests.atmosphere.shallow_water.test_cases.williamson_mpas import (
         williamson_test2_mpas,
     )
-    mesh = create_voronoi_mesh(subdivision_level=4)
+    mesh = probe_mesh(4)
     state = promote_fp64(williamson_test2_mpas(mesh))
     model = MPASShallowWaterModel(mesh, MPASShallowWaterConfig(
         fix_mass=False, anchor_mass_to_initial=False, fix_energy=False))
@@ -1431,6 +1480,8 @@ def probe_pe_latlon(n_steps=20, dt=30.0):
     m = _matrix()
     energy = m._latlon_pe_energy_fn(grid, sigma)
     lid_step = m._latlon_as83_lid_step_work_fn(grid, sigma, model.config)
+    if lid_step is None:
+        raise RuntimeError("pe_latlon requires the matrix moving-lid work callback")
     area = jnp.asarray(grid.area, jnp.float64)
 
     def diags(st):
@@ -1440,8 +1491,7 @@ def probe_pe_latlon(n_steps=20, dt=30.0):
                      evolving=lambda st: (st.u, st.v, st.T, st.p_s), model=model, variant="36x72L8",
                      state=state, diags=diags,
                      n_steps=n_steps, dt=dt,
-                     step_work=(None if lid_step is None else
-                                lambda before, after, dt_: lid_step(before, after)),
+                     step_work=lambda before, after, dt_: lid_step(before, after),
                      notes="HS isothermal rest IC (no forcing), fixers off")
 
 
@@ -1452,8 +1502,7 @@ def probe_pe_mpas(n_steps=20, dt=300.0):
     )
     from legoesm.atmosphere.forcing.idealized.held_suarez import held_suarez_init_mpas
     from legoesm.grids.vertical import create_sigma_coordinate
-    from legoesm.grids.voronoi import create_voronoi_mesh
-    mesh = create_voronoi_mesh(subdivision_level=4)
+    mesh = probe_mesh(4)
     sigma = create_sigma_coordinate(8)
     state = promote_fp64(held_suarez_init_mpas(mesh, sigma, T_init=280.0))
     model = MPASPrimitiveEquationModel(mesh, sigma, MPASPrimitiveEquationConfig(
@@ -1701,13 +1750,12 @@ def probe_ocean_mpas(n_steps=20, dt=600.0):
 
 
 def _probe_ocean_mpas(n_steps, dt):
-    from legoesm.grids.voronoi import create_voronoi_mesh
     from legoesm.ocean.dynamics.ocean_model_mpas import MPASOceanModel
     from legoesm.ocean.init_mpas import rest_state_mpas_ocean
     from legoesm.ocean.mpas_config import MPASOceanConfig
     from legoesm.ocean.vertical import create_ocean_z_star
 
-    mesh = create_voronoi_mesh(subdivision_level=3)
+    mesh = probe_mesh(3)
     z = create_ocean_z_star(8, H_max=4000.0)
     state = promote_fp64(_ssh_bump(rest_state_mpas_ocean(mesh, z),
                                    mesh.latCell, mesh.lonCell))
@@ -1812,13 +1860,12 @@ def probe_nh_mpas(n_steps=20, level=4, nlev=20):
     )
     from legoesm.core.conservation import compute_nh_dry_mass_mpas
     from legoesm.core.operators_voronoi import kinetic_energy_cell_3d
-    from legoesm.grids.voronoi import create_voronoi_mesh
 
     from tests.atmosphere.nonhydrostatic.test_cases.dcmip2025.test_case_1_mpas import (
         dcmip25_tc1_init_mpas,
     )
 
-    mesh = create_voronoi_mesh(level)
+    mesh = probe_mesh(level)
     state, hc, tm, base_state = dcmip25_tc1_init_mpas(
         mesh, n_levels=nlev, params={"mountain_height": 0.0})
     dx_mean = float(jnp.sqrt(4.0 * jnp.pi * mesh.radius ** 2 / mesh.nCells))

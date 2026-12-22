@@ -871,6 +871,8 @@ def check_moist_result(result, registry: dict[str, Entry],
                              if match else None)
     coherent = (len(mismatch_keys) == len(result.dry_maxdiff) and
                 set(mismatch_keys) == set(result.dry_maxdiff))
+    if not result.dry_bitwise and (not result.dry_maxdiff or not coherent):
+        out["probe"].append("zero-moisture mismatch lacks coherent numeric evidence")
     bounded_ok = (bounded_route and bool(result.dry_maxdiff) and
                   coherent and not mpas_driver_dry_failures(result.dry_maxdiff))
     if not result.dry_bitwise and not bounded_ok:

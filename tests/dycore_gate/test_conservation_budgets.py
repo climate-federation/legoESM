@@ -1540,13 +1540,15 @@ def root(): return direct(), chain1()
 
 @pytest.mark.parametrize("partial", [False, True])
 def test_reachable_function_cap_is_closed_and_duplicates_are_allowed(monkeypatch,
-                                                                     partial):
+                                                                     partial, tmp_path):
     import functools
 
     from scripts.matrix import conservation_probes as cp
 
     ns = {"__name__": "tests.dycore_gate.reach_cap"}
-    exec("def leaf(): pass\ndef root(): return first(), second()", ns)
+    path = tmp_path / "cap.py"
+    path.write_text("def leaf(): pass\ndef root(): return first(), second()")
+    exec(compile(path.read_bytes(), str(path), "exec"), ns)
     ns["first"] = ns["second"] = (functools.partial(ns["leaf"])
                                     if partial else ns["leaf"])
     # Exactly the existing cap, including duplicate references, is admitted.
@@ -1558,16 +1560,17 @@ def test_reachable_function_cap_is_closed_and_duplicates_are_allowed(monkeypatch
         cp.reachable_functions(ns["root"])
 
 
-def test_reachable_default_400_function_boundary():
+def test_reachable_default_400_function_boundary(tmp_path):
     from scripts.matrix import conservation_probes as cp
 
     assert cp.REACH_MAX_FUNCTIONS == 400
     ns = {"__name__": "tests.dycore_gate.reach_400"}
-    for i in range(400):
-        exec(f"def f{i}(): pass", ns)
+    functions = "\n".join(f"def f{i}(): pass" for i in range(400))
     for n in (399, 400):
         calls = ",".join(f"f{i}()" for i in range(n))
-        exec(f"def root(): return ({calls})", ns)
+        path = tmp_path / f"cap{n}.py"
+        path.write_text(functions + f"\ndef root(): return ({calls})")
+        exec(compile(path.read_bytes(), str(path), "exec"), ns)
         if n == 399:
             assert len(cp.reachable_functions(ns["root"])) == 400
         else:
@@ -1622,6 +1625,7 @@ def test_digest_roundoff_and_real_relative_change(scale):
 
     a = scale * np.array([0.0, -0.123456789, 0.75, 1.23456789])
     base = config_digest(a)
+    assert config_digest(np.array([1., 1e-10])) == config_digest(np.array([1., 2e-10]))
     assert config_digest(np.nextafter(a, np.inf)) == base
     b = a.copy()
     b[1] += 1e-6 * np.max(np.abs(a))
@@ -1687,6 +1691,50 @@ def test_pe_latlon_energy_includes_lid_work_with_sign_and_amplitude_controls(
     assert full.mass_rel_max == half.mass_rel_max == wrong.mass_rel_max
     assert (full.energy_raw_rel_max == half.energy_raw_rel_max ==
             wrong.energy_raw_rel_max)
+    monkeypatch.setattr(matrix, "_latlon_as83_lid_step_work_fn", lambda *a: None)
+    assert cp.run_probe("pe_latlon").status == "ERROR"
+
+
+def test_fingerprint_source_names_without_compiler_tables(monkeypatch, tmp_path):
+    from scripts.matrix import conservation_probes as cp
+    path = tmp_path / "reads.py"
+    path.write_text("def core(x: annotation): return scale + x\n")
+    ns = {"annotation": int, "scale": 3}
+    exec(compile(path.read_bytes(), str(path), "exec"), ns)
+    monkeypatch.setattr(cp.inspect, "getclosurevars", lambda f: pytest.fail("compiler names"))
+    before = cp._defaults_fingerprint([ns["core"]])
+    ns["annotation"] = float
+    assert cp._defaults_fingerprint([ns["core"]]) == before
+    ns["scale"] = 5
+    assert cp._defaults_fingerprint([ns["core"]]) != before
+    assert cp._canonical(cp._PUBLIC_JAX_ARRAY) == ("public class", "jax.Array")
+    import numpy as np
+    from legoesm.grids.icon_grid import ICONGrid
+    grid = ICONGrid._make([None] * len(ICONGrid._fields))._replace(
+        pos_on_tplane_e_x=np.ones(2), pos_on_tplane_e_y=np.zeros(2))
+    assert cp.config_digest(grid) == cp.config_digest(grid._replace(
+        pos_on_tplane_e_y=np.full(2, 1e-16)))
+    assert cp.config_digest(grid) != cp.config_digest(grid._replace(
+        pos_on_tplane_e_y=np.full(2, 1e-6)))
+
+
+@pytest.mark.parametrize("level", [3, 4])
+def test_pinned_mesh_tracks_production_without_building_on_load(level, monkeypatch):
+    import numpy as np
+    from legoesm.grids import voronoi
+    from scripts.matrix import conservation_probes as cp
+    from legoesm.core.precision import PrecisionPolicy, set_policy, get_policy
+    old = get_policy()
+    try:
+        set_policy(PrecisionPolicy.fp64())
+        monkeypatch.setenv("LEGOESM_MESH_CACHE_DISABLE", "1")
+        fresh = voronoi.create_voronoi_mesh(level)
+        monkeypatch.setattr(voronoi, "create_voronoi_mesh", lambda *a, **k: pytest.fail("build on load"))
+        pinned = cp.probe_mesh(level)
+        assert pinned.areaCell.dtype == np.float64
+        assert np.max(np.abs(pinned.areaCell - fresh.areaCell)) <= .01 * np.max(fresh.areaCell)
+    finally:
+        set_policy(old)
 
 
 def test_portability_capture_records_raw_arrays_and_restores_instrumentation(

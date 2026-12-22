@@ -1300,6 +1300,8 @@ def test_mpas_driver_roundoff_is_bounded_and_scoped():
     assert failures(replace(result, dry_maxdiff={}), True)
     assert failures(replace(result, dry_maxdiff={"u": [1e-30, 0]}), True)
     assert failures(replace(result, dry_mismatch=result.dry_mismatch[:-1]), True)
+    incomplete = replace(result, dry_mismatch=result.dry_mismatch[:-1])
+    assert check_moist_result(incomplete, _FAKE_REG, _FAKE_FIELDS, driver_route=True)["probe"]
     assert failures(replace(result, dry_mismatch=result.dry_mismatch +
                             ["T: max|diff|=1e-10 rms=1e-10"]), True)
     assert failures(replace(result, dry_mismatch=result.dry_mismatch +
@@ -1318,6 +1320,7 @@ def test_mpas_probe_refuses_fp32_geometry(monkeypatch):
     finally:
         set_policy(previous)
     assert mesh.areaCell.dtype == jnp.float32
-    monkeypatch.setattr(voronoi, "create_voronoi_mesh", lambda **kw: mesh)
+    from scripts.matrix import conservation_probes as cp
+    monkeypatch.setattr(cp, "probe_mesh", lambda level: mesh)
     with pytest.raises(TypeError, match="MPAS PE probe mesh.*non-fp64"):
         probe_moist_pe_mpas()

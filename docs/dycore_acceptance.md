@@ -649,13 +649,24 @@ Variant identities read literal constants and expression structure from source
 AST, excluding docstrings and annotations. Unavailable, ambiguous or stale
 source is refused. Compiled code validates the source against the running
 function; bytecode constants never enter the digest. Computed floating values
-use ten decimal digits at each scalar or array maximum; shape, dtype, integer
+use eight significant digits at each scalar or array maximum; shape, dtype, integer
 values and nonfinite positions/payloads remain distinct. This resolves finite
 array changes relative to the field maximum, including uniform rescaling;
 tiny elements are resolved against that maximum. Source literals stay exact.
 Construction still uses the explicit fp64 precision policy. Identity migrations
 require byte-identical raw arrays and unchanged physical configuration before
 rebinding; they do not establish conservation or oracle fidelity.
+
+This is a tripwire against accidental change, not a proof; exotic aliasing is not detected.
+Unfingerprintable defaults/partial arguments and unsupported plain selector values
+retain the `("unfingerprintable", type name)` fallback; properties, slot objects,
+dynamic imports and higher-order callable state have no additional attestation.
+Round 6 preregistration: compare every probe's raw state arrays on Python 3.11
+against 05092a66f0 before rebinding once; all must be byte-identical.
+Then require identical identities on 3.11/3.14/Ubuntu and retain the 1e-6 plants.
+Pinned fp64 Voronoi levels 3/4 use the production saved-mesh format; level 3 also
+feeds ICON's dual builder. The file SHA-256 enters conservation identities.
+Fresh-build area differences must be at most 1e-2 of the maximum; mass0 stays 1e-9.
 
 CI installs the workspace as the repository documents
 (`docs/user-guide/getting_started.md`): `uv sync --extra dev`, then runs

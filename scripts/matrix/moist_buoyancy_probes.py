@@ -808,8 +808,8 @@ def probe_moist_pe_mpas(*, cfg=None, dry_cfg=None, layout="bulk"):
         create_sigma_coordinate,
         standard_hybrid_levels,
     )
-    from legoesm.grids.voronoi import create_voronoi_mesh
-    mesh = create_voronoi_mesh(subdivision_level=4)
+    from scripts.matrix.conservation_probes import probe_mesh
+    mesh = probe_mesh(4)
     assert_fp64_state(mesh, "MPAS PE probe mesh")
     if cfg is not None and cfg.vertical_form.startswith("as83"):
         # MPAS refuses as83 on sigma (its lid moves with p_s): fixed-lid levels
@@ -1064,12 +1064,12 @@ def probe_moist_nh_mpas(level=4, nlev=20, *, cfg=None, dry_cfg=None):
         MPASCompressibleEulerModel,
     )
     from legoesm.core.conservation import global_integral_voronoi
-    from legoesm.grids.voronoi import create_voronoi_mesh
+    from scripts.matrix.conservation_probes import probe_mesh
 
     from tests.atmosphere.nonhydrostatic.test_cases.dcmip2025.test_case_1_mpas import (
         dcmip25_tc1_init_mpas,
     )
-    mesh = create_voronoi_mesh(level)
+    mesh = probe_mesh(level)
     state, hc, tm, base_state = dcmip25_tc1_init_mpas(
         mesh, n_levels=nlev, params={"mountain_height": 0.0})
     dx_mean = float(jnp.sqrt(4.0 * jnp.pi * mesh.radius ** 2 / mesh.nCells))
