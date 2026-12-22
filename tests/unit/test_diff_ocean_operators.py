@@ -927,29 +927,36 @@ class TestAuxiliaryMixingSchemes:
         assert float(jnp.max(jnp.abs(gs[1]))) > 0.0, "ddm d/dalpha_dTdz dead"
         assert float(jnp.max(jnp.abs(gs[2]))) > 0.0, "ddm d/dbeta_dSdz dead"
 
-    @pytest.mark.parametrize("with_unstable", [False, True])
-    def test_grad_internal_wave_mixing(self, with_unstable):
+    @staticmethod
+    def _iwm_inputs(with_unstable, dtype=jnp.float64):
         from legoesm.ocean.physics.vertical_mixing.internal_wave_mixing import (
-            compute_iwm_diffusivity, uniform_iwm_forcing, IWMConfig,
+            uniform_iwm_forcing, IWMConfig,
         )
         n_lat, n_lon, nlev = 4, 6, 5
         cfg = IWMConfig(enabled=True)
-        forcing = uniform_iwm_forcing(cfg, (n_lat, n_lon), dtype=jnp.float64)
+        forcing = uniform_iwm_forcing(cfg, (n_lat, n_lon), dtype=dtype)
         rng = np.random.default_rng(8)
         # depth_cell is (..., nlev) at cell centres; dz_w and N2 live at the
         # (nlev-1) INTERIOR interfaces (NEMO zdfiwm e3w / rn2).
         depth_cell = jnp.asarray(
             np.broadcast_to(np.linspace(10.0, 400.0, nlev),
                             (n_lat, n_lon, nlev)).copy())
-        dz_w = jnp.full((n_lat, n_lon, nlev - 1), 80.0, dtype=jnp.float64)
-        H = jnp.full((n_lat, n_lon), 400.0, dtype=jnp.float64)
+        dz_w = jnp.full((n_lat, n_lon, nlev - 1), 80.0, dtype=dtype)
+        H = jnp.full((n_lat, n_lon), 400.0, dtype=dtype)
         N2 = 1e-5 + 1e-6 * rng.random((n_lat, n_lon, nlev - 1))
         if with_unstable:
             # zero and statically unstable interfaces, clipped to 0 inside the
             # scheme: sqrt(0) there once made the whole gradient NaN
             N2[:, :, 1] = 0.0
             N2[0, :, 2] = -3e-6
-        N2 = jnp.asarray(N2)
+        return forcing, depth_cell, dz_w, H, jnp.asarray(N2), cfg
+
+    @pytest.mark.parametrize("with_unstable", [False, True])
+    def test_grad_internal_wave_mixing(self, with_unstable):
+        from legoesm.ocean.physics.vertical_mixing.internal_wave_mixing import (
+            compute_iwm_diffusivity,
+        )
+        forcing, depth_cell, dz_w, H, N2, cfg = self._iwm_inputs(with_unstable)
 
         def loss(N2_in):
             out = compute_iwm_diffusivity(

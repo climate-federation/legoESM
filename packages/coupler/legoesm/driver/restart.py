@@ -261,6 +261,11 @@ def _stored_spelling(cur, stored):
         names = [n for n in (k, old_of.get(k)) if n in stored] or [k]
         for n in names:
             out[n] = _stored_spelling(v, stored.get(n))
+    # Recreate the archived spelling for hashing, without replacing an
+    # explicit override or dropping any other provenance field.
+    if (cur.get("__type__") == "legoesm.driver.config:ExperimentConfig"
+            and "icon_koe" not in cur and stored.get("icon_koe", _MISSING) is None):
+        out["icon_koe"] = None
     return out
 
 
@@ -577,9 +582,19 @@ def manifest_version_drift(manifest: dict) -> list[str]:
 _MISSING = "<absent>"
 
 
+def _atmosphere_snapshot(record):
+    """Compare archived explicit nulls as unset without mutating stored data."""
+    if record.get("icon_koe", _MISSING) is None:
+        return {k: v for k, v in record.items() if k != "icon_koe"}
+    return record
+
+
 def config_drift_rows(stored: dict, rebuilt: dict, prefix: str = "") -> list:
     """(dotted_field, stored, rebuilt) for every field that differs;
     ``<absent>`` marks a field present on one side only."""
+    if prefix in ("", "atmosphere."):
+        stored = _atmosphere_snapshot(stored)
+        rebuilt = _atmosphere_snapshot(rebuilt)
     rows = []
     for k in sorted(set(stored) | set(rebuilt)):
         a, b = stored.get(k, _MISSING), rebuilt.get(k, _MISSING)
@@ -881,9 +896,13 @@ def manifest_closure_rows(recorded: dict, current: dict, *, ignore_keys=(),
     and size.  Empty when they agree."""
     def view(m):
         cfg, res = m.get("config") or {}, m.get("result") or {}
+        resolved = _without_keys(cfg.get("resolved_config") or {}, ignore_keys)
+        if cfg.get("config_kind", "atmosphere") == "atmosphere":
+            resolved = _atmosphere_snapshot(resolved)
+        if isinstance(resolved.get("atmosphere"), dict):
+            resolved["atmosphere"] = _atmosphere_snapshot(resolved["atmosphere"])
         return {
-            "resolved_config": _without_keys(cfg.get("resolved_config") or {},
-                                             ignore_keys),
+            "resolved_config": resolved,
             "params_applied": cfg.get("params_applied") or {},
             "resolved_physics": cfg.get("resolved_physics"),
             "inputs": inputs(res.get("dataset_provenance") or []),
