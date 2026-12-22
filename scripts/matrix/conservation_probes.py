@@ -89,6 +89,10 @@ class ProbeResult:
     #: a budget may bound each component separately
     #: (``energy_component_rel_max``)
     energy_component_rel_max: list = dataclasses.field(default_factory=list)
+    #: uncorrected energy drift and cumulative external work [J], for
+    #: moving-boundary budgets. Positive work adds energy to the domain.
+    energy_raw_rel_max: float = math.nan
+    energy_work_end: float = 0.0
 
     def as_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -901,11 +905,15 @@ def integrate(name: str, *, variant: str, state, diags: Callable,
               evolving: Callable, n_steps: int, dt: float, model=None,
               step_fn: Callable | None = None, solver: str | None = None,
               config=None, calls: Callable | None = None, notes: str = "",
-              energy_diagnostic: str = "exact") -> ProbeResult:
+              energy_diagnostic: str = "exact",
+              step_work: Callable | None = None) -> ProbeResult:
     """Step ``n_steps`` times, tracking the max relative mass/energy drift
     over EVERY step.  ``diags(state) -> (mass, energy)``; ``energy`` may be a
     tuple of separately conserved quantities (e.g. ocean heat, salt): its
     drift is the max over the components, so they cannot cancel.
+    Optional ``step_work(before, after, dt)`` returns external work [J]
+    for a single-component energy budget: positive INTO the domain, so the
+    residual is E(t) - E(0) - accumulated work. It never changes the state.
 
     The stepped solver is ``model``: its class's own ``step`` is called
     (``type(model).step``) and its identity is ``solver_id(model)``.  Only a
@@ -1055,6 +1063,9 @@ def integrate(name: str, *, variant: str, state, diags: Callable,
     e0 = _components(diags(state)[1])
     if not e0:
         raise ValueError(f"{name}: empty energy diagnostic")
+    if step_work is not None and len(e0) != 1:
+        raise ValueError(f"{name}: step work needs one energy component")
+    work = raw_max = 0.0
     m_max = e_max = 0.0
     m_rel = e_rel = 0.0
     e_comp = [0.0] * len(e0)
@@ -1088,10 +1099,13 @@ def integrate(name: str, *, variant: str, state, diags: Callable,
                 schema0[k] != v for k, v in sch.items() if k in schema0)
         bad_state = bad_state or not _state_ok(state) or sch != schema_ref
         m_d, e_d = diags(state)
+        if step_work is not None:
+            work += float(step_work(prev, state, dt))
         m_rel = rel_drift(m0, _components(m_d)[0])
         e_rel = 0.0
         for j, (a, b) in enumerate(zip(e0, _components(e_d), strict=True)):
-            d = rel_drift(a, b)
+            raw_max = _latch_max(raw_max, rel_drift(a, b))
+            d = rel_drift(a, b - work)
             e_rel = _latch_max(e_rel, d)
             e_comp[j] = _latch_max(e_comp[j], d)
         m_max = _latch_max(m_max, m_rel)
@@ -1109,7 +1123,8 @@ def integrate(name: str, *, variant: str, state, diags: Callable,
                        energy_diagnostic=energy_diagnostic,
                        state_changed=changed, dt=float(dt),
                        mass0=m0, energy0=list(e0),
-                       energy_component_rel_max=list(e_comp))
+                       energy_component_rel_max=list(e_comp),
+                       energy_raw_rel_max=raw_max, energy_work_end=work)
 
 
 @contextlib.contextmanager
@@ -1399,6 +1414,7 @@ def probe_pe_latlon(n_steps=20, dt=30.0):
             fix_mass=False, anchor_mass_to_initial=False, energy_fixer=False))
     m = _matrix()
     energy = m._latlon_pe_energy_fn(grid, sigma)
+    lid_step = m._latlon_as83_lid_step_work_fn(grid, sigma, model.config)
     area = jnp.asarray(grid.area, jnp.float64)
 
     def diags(st):
@@ -1408,6 +1424,8 @@ def probe_pe_latlon(n_steps=20, dt=30.0):
                      evolving=lambda st: (st.u, st.v, st.T, st.p_s), model=model, variant="36x72L8",
                      state=state, diags=diags,
                      n_steps=n_steps, dt=dt,
+                     step_work=(None if lid_step is None else
+                                lambda before, after, dt_: lid_step(before, after)),
                      notes="HS isothermal rest IC (no forcing), fixers off")
 
 

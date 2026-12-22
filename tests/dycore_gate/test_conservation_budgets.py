@@ -1629,3 +1629,85 @@ def test_digest_roundoff_and_real_relative_change(scale):
         float(np.nextafter(a[-1], np.inf)))
     assert config_digest(float(a[-1]) * (1 + 1e-6)) != config_digest(
         float(a[-1]))
+
+
+def test_digest_decade_zero_nonfinite_and_exact_integer_controls():
+    import numpy as np
+
+    from scripts.matrix.conservation_probes import config_digest
+
+    assert config_digest(np.array([1.0, -0.5])) == config_digest(
+        np.array([np.nextafter(1.0, 0), -0.5]))
+    assert config_digest(np.array([0.0])) == config_digest(np.array([-0.0]))
+    assert config_digest(np.array([], dtype=float)) != config_digest(
+        np.zeros(1))
+    tiny = np.nextafter(0.0, 1.0)
+    assert config_digest(np.array([tiny])) != config_digest(np.array([0.0]))
+    assert config_digest(np.array([1, 2])) != config_digest(np.array([1, 3]))
+    for v in (np.nan, np.inf, -np.inf):
+        with pytest.raises(ValueError, match="non-finite"):
+            config_digest(v)
+        with pytest.raises(ValueError, match="non-finite"):
+            config_digest(np.array([v]))
+
+
+def test_pe_latlon_energy_includes_lid_work_with_sign_and_amplitude_controls(
+        monkeypatch):
+    from scripts.matrix import conservation_probes as cp
+
+    matrix = cp._matrix()
+    original = matrix._latlon_as83_lid_step_work_fn
+    results = []
+    for factor in (1.0, 0.5, -1.0):
+        def scaled(grid, sigma, config):
+            work = original(grid, sigma, config)
+            assert work is not None
+            return lambda before, after: factor * work(before, after)
+        monkeypatch.setattr(matrix, "_latlon_as83_lid_step_work_fn", scaled)
+        r = cp.run_probe("pe_latlon")
+        assert r.status == "OK", r.notes
+        results.append(r)
+    full, half, wrong = results
+    limit = BUDGETS["pe_latlon"]["energy_rel_max"]
+    assert full.energy_rel_max <= limit
+    assert half.energy_rel_max > limit
+    assert wrong.energy_rel_max > limit
+    assert full.energy_work_end != 0
+    assert half.energy_work_end == 0.5 * full.energy_work_end
+    assert wrong.energy_work_end == -full.energy_work_end
+    assert full.mass_rel_max == half.mass_rel_max == wrong.mass_rel_max
+    assert (full.energy_raw_rel_max == half.energy_raw_rel_max ==
+            wrong.energy_raw_rel_max)
+
+
+def test_portability_capture_records_raw_arrays_and_restores_instrumentation(
+        monkeypatch):
+    import numpy as np
+
+    from scripts.matrix import conservation_probes as cp
+    from scripts.validate.dycore.capture_portability import capture
+
+    a = np.array([1.234567890123, -0.5])
+    original = (cp._canonical, cp.config_digest, cp._defaults_fingerprint,
+                cp.integrate)
+    def toy():
+        cp.config_digest(a)
+        return _toy_run([2.0, 2.0])
+    monkeypatch.setitem(cp.PROBES, "toy", toy)
+    records, arrays = capture(cp, ["toy"])
+    assert records["toy"]["result"]["status"] == "OK"
+    assert records["toy"]["digests"] and records["toy"]["defaults"]
+    assert len(records["toy"]["states"]) == 5
+    first, last = records["toy"]["states"][0], records["toy"]["states"][-1]
+    assert first.keys() == last.keys() and first != last
+    assert arrays and all(np.array_equal(v, a) for v in arrays.values())
+    assert all(not np.shares_memory(v, a) for v in arrays.values())
+    assert original == (cp._canonical, cp.config_digest, cp._defaults_fingerprint,
+                        cp.integrate)
+    def fail(name):
+        raise RuntimeError("planted capture failure")
+    monkeypatch.setattr(cp, "run_probe", fail)
+    with pytest.raises(RuntimeError, match="planted capture"):
+        capture(cp, ["toy"])
+    assert original == (cp._canonical, cp.config_digest, cp._defaults_fingerprint,
+                        cp.integrate)
