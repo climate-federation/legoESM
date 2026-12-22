@@ -15,7 +15,10 @@ sys.path.insert(0, str(pathlib.Path(__file__).parents[4] / "scripts/data/landben
 import tropomi_sif_caltech as ts  # noqa: E402
 from modis_lai import era5_cell  # noqa: E402
 
-LAND = np.array(sorted({int(era5_cell(10.0, 20.0)), int(era5_cell(-30.0, 140.0))}))
+# hand-computed ERA5 flat indices (row = (90 - lat) / 0.25, col = lon / 0.25 mod 1440, row * 1440 + col),
+# deliberately in non-sorted store order
+C_10N_20E, C_30S_140E, C_10N_20W = 320 * 1440 + 80, 480 * 1440 + 560, 320 * 1440 + 1360
+LAND = np.array([C_30S_140E, C_10N_20W, C_10N_20E])
 T0 = pd.Timestamp("1970-01-01")
 
 
@@ -51,7 +54,8 @@ def test_periods_are_modis_8day():
 
 
 def test_aggregate_screening(tmp_path):
-    rows = [row(), row(dcSIF=-1.0, sif=-2.0),                     # kept (negative kept), same cell -> mean 0
+    rows = [row(), row(dcSIF=-1.0, sif=-2.0, cloud_fraction=0.15),  # kept (negative, cloud at bound), mean 0
+            row(lon=-20.0, dcSIF=5.0),                              # negative longitude wraps to col 1360
             row(cloud_fraction=0.2), row(sza=75.0),                 # cloud / sza rejected
             row(TIME=secs("2017-12-31T23:00")), row(lat=0.0, lon=0.0),  # outside window / not land
             row(dcSIF=-999.0),                                      # fill
@@ -61,9 +65,7 @@ def test_aggregate_screening(tmp_path):
     out = ts.aggregate(f, ts.land_lookup(LAND), starts)
     got = {(int(p), int(c)): (int(n), d, s) for p, c, n, d, s in
            zip(out["period"], out["cell"], out["count"], out["dcSIF"], out["sif"])}
-    first = int(np.searchsorted(LAND, era5_cell(10.0, 20.0)))
-    second = int(np.searchsorted(LAND, era5_cell(-30.0, 140.0)))
-    assert got == {(0, first): (2, 0.0, 0.0), (1, second): (1, 1.0, 2.0)}
+    assert got == {(0, 2): (2, 0.0, 0.0), (0, 1): (1, 5.0, 2.0), (1, 0): (1, 1.0, 2.0)}
 
 
 class _Resp:
@@ -111,7 +113,7 @@ def test_stream_publish_and_resume(tmp_path):
     assert s.calls == 1  # verified archive is not re-streamed
     ts.publish(tmp_path / "s.zarr", pdir, [e], LAND, {}, starts, ends, "1.0")
     ds = xr.open_zarr(tmp_path / "s.zarr", consolidated=False)
-    first = int(np.searchsorted(LAND, era5_cell(10.0, 20.0)))
+    first = 2
     assert int(ds["count"][0, first]) == 2 and float(ds["dcSIF"][0, first]) == 2.0 and float(ds["sif"][0, first]) == 3.0
     assert int(ds["count"].sum()) == 2 and np.isnan(float(ds["dcSIF"][1, first]))
 
@@ -122,3 +124,31 @@ def test_md5_mismatch_deletes_partials(tmp_path):
     with pytest.raises(ts.FetchError, match="md5"):
         ts.stream_archive(e, pdir, ts.land_lookup(LAND), ts.periods()[0], _Session(data))
     assert not (pdir / e["key"]).exists() and not (pdir / f"{e['key']}.verified.json").exists()
+
+
+def test_rerun_replaces_partial_from_a_different_member(tmp_path):
+    """A partial left by an interrupted run is reused only if its member MD5 matches the re-streamed member."""
+    data = nested_archive(tmp_path)
+    e, pdir = entry(data), tmp_path / "p"
+    starts, _ = ts.periods()
+    stale = {k: np.array(v) for k, v in {"period": [0], "cell": [2], "count": np.array([9], np.uint32),
+                                         "dcSIF": [90.0], "sif": [90.0]}.items()}
+    (pdir / e["key"]).mkdir(parents=True)
+    ts.save_atomic_npz(pdir / e["key"] / "TROPO_SIF_2018-01-03_ungridded.nc.npz", {**stale, "src_md5": "0" * 32})
+    ts.stream_archive(e, pdir, ts.land_lookup(LAND), starts, _Session(data))
+    z = np.load(pdir / e["key"] / "TROPO_SIF_2018-01-03_ungridded.nc.npz")
+    assert z["count"].tolist() == [1] and z["dcSIF"].tolist() == [1.0]
+
+
+def test_tar_ending_early_raises(tmp_path):
+    good = io.BytesIO()
+    with tarfile.open(fileobj=good, mode="w") as t:
+        for name in ("a.nc", "b.nc"):
+            ti = tarfile.TarInfo(name)
+            ti.size = 4
+            t.addfile(ti, io.BytesIO(b"abcd"))
+    raw = bytearray(good.getvalue())
+    raw[512 + 512 + 100: 512 + 512 + 108] = b"garbage!"  # second member's header mode field -> bad checksum
+    import gzip
+    with pytest.raises(ValueError, match="ended early"):
+        ts._walk(tarfile.open(fileobj=io.BytesIO(gzip.compress(bytes(raw))), mode="r|gz"), lambda n, b: None)

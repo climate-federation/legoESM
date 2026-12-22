@@ -14,9 +14,13 @@ Periods: per year, starts at DOY 001, 009, ..., 361; half-open; the last one end
 Store (one zarr, dims (time, cell), time = period start, period_end = exclusive end):
   dcSIF, sif          float32 equal-weight mean of accepted soundings, NaN where count == 0
   count               uint32 accepted soundings
-Archives may nest monthly tar.gz members (2018-2019 archive) or hold daily .nc files directly (2020); every .nc
-member at any depth is read, every other member type raises.
-Layout: <store>.partials/<archive>/<nc name>.npz (per-file sums), <store>.partials/<archive>.verified.json.
+Thresholds compare in the source's float32 (cloud_fraction 0.15 stored as float32 is kept).
+Archives may nest monthly tar.gz members one level deep (2018-2019 archive) or hold daily .nc files directly (2020);
+every .nc member is read; directories are skipped; any other member raises; a tar must end in zero padding only (Python
+stops silently on a bad header past the first member). Each of 2018-2020 must be covered by exactly one archive.
+Layout: <store>.partials/<recipe>/<archive>/<nc name>.npz (per-file sums + the member's MD5; reused on a rerun only if
+the re-streamed member's MD5 matches), <store>.partials/<recipe>/<archive>.verified.json; <recipe> hashes the archive
+checksums, ERA5 cell order and screening, so partials from other inputs are never reused.
 Run: tropomi_sif_caltech.py [--store S] [--probe]
 """
 from __future__ import annotations
@@ -95,7 +99,7 @@ def aggregate(f: dict, lut, starts) -> dict:
     """Per-file sums over (period, land cell) of accepted soundings (T2-T8)."""
     t = pd.to_datetime(f["TIME"], unit="s", origin="unix")
     ok = np.all([np.isfinite(f[v]) for v in READ], axis=0)
-    ok &= (f["cloud_fraction"] <= CLOUD_MAX) & (f["sza"] <= SZA_MAX_DEG)
+    ok &= (f["cloud_fraction"] <= float(np.float32(CLOUD_MAX))) & (f["sza"] <= float(np.float32(SZA_MAX_DEG)))
     ok &= (np.abs(f["lat"]) <= 90) & (np.abs(f["lon"]) <= 180)
     ok &= (t >= pd.Timestamp(WINDOW[0])) & (t < pd.Timestamp(WINDOW[1]))
     pos = np.full(len(ok), -1, np.int64)
@@ -130,15 +134,19 @@ class _Hashing:
 
 def _walk(tf, on_nc, depth=0):
     for m in tf:
-        if not m.isfile():
+        if m.isdir():
             continue
-        f = tf.extractfile(m)
-        if m.name.endswith(".nc"):
+        f = tf.extractfile(m) if m.isfile() else None
+        if f is not None and m.name.endswith(".nc"):
             on_nc(pathlib.Path(m.name).name, f.read())
-        elif m.name.endswith((".tar.gz", ".tgz", ".tar")) and depth == 0:
+        elif f is not None and m.name.endswith((".tar.gz", ".tgz", ".tar")) and depth == 0:
             _walk(tarfile.open(fileobj=f, mode="r|*"), on_nc, depth + 1)
         else:
             raise ValueError(f"unexpected archive member {m.name!r}")
+    # ponytail: catches a bad header followed by data; a bad header followed only by zeros still passes
+    while rest := tf.fileobj.read(1 << 20):
+        if rest.count(0) != len(rest):
+            raise ValueError(f"tar ended early at offset {tf.offset}: non-zero bytes after its end")
 
 
 def stream_archive(entry, pdir: pathlib.Path, lut, starts, session) -> None:
@@ -160,12 +168,12 @@ def stream_archive(entry, pdir: pathlib.Path, lut, starts, session) -> None:
         if name in names:
             raise ValueError(f"{entry['key']}: duplicate member {name}")
         names.append(name)
-        p = adir / f"{name}.npz"
-        if not p.exists():
-            save_atomic_npz(p, aggregate(read_nc(buf, name), lut, starts))
+        p, h = adir / f"{name}.npz", hashlib.md5(buf).hexdigest()
+        if not p.exists() or str(np.load(p)["src_md5"]) != h:
+            save_atomic_npz(p, {**aggregate(read_nc(buf, name), lut, starts), "src_md5": h})
 
     _walk(tarfile.open(fileobj=src, mode="r|gz"), on_nc)
-    while src.read(1 << 20):  # tar end padding
+    while src.read(1 << 20):  # gzip trailer
         pass
     if src.n != entry["size"] or src.md5.hexdigest() != md5:
         shutil.rmtree(adir)
@@ -217,16 +225,22 @@ def run(store=STORE, era5_store=ERA5_STORE, session=None, do_probe=False) -> int
     entries = select(rec["files"]["entries"], years)
     if do_probe:
         for e in entries:
-            r = session.get(e["links"]["content"], timeout=60,
-                            headers={"Range": "bytes=0-1023", "Accept-Encoding": "identity", "User-Agent": USER_AGENT})
-            print(e["key"], e["size"], r.status_code, r.content[:2] == GZIP_MAGIC)
+            with session.get(e["links"]["content"], timeout=60, stream=True, headers={
+                    "Range": "bytes=0-1023", "Accept-Encoding": "identity", "User-Agent": USER_AGENT}) as r:
+                print(e["key"], e["size"], r.status_code, r.status_code == 206 and r.raw.read(2) == GZIP_MAGIC)
         return 0
+    cover = [sum(y in archive_years(e["key"]) for e in entries) for y in years]
+    if cover != [1] * len(years):
+        raise SystemExit(f"archives {[e['key'] for e in entries]} cover years {list(years)} {cover} times, not once")
     if store.exists():
         raise SystemExit(f"{store} exists; delete it to rebuild")
     idx, info = era5_land(era5_store)
     lut = land_lookup(idx)
     starts, ends = periods()
-    pdir = store.with_name(f"{store.name}.partials")
+    recipe = hashlib.sha256(json.dumps({"archives": {e["key"]: e["checksum"] for e in entries},
+                                        "era5": info["era5_cell_index_sha256"], "window": WINDOW, "cloud": CLOUD_MAX,
+                                        "sza": SZA_MAX_DEG, "fields": FIELDS}, sort_keys=True).encode()).hexdigest()[:16]
+    pdir = store.with_name(f"{store.name}.partials") / recipe
     for e in entries:
         stream_archive(e, pdir, lut, starts, session)
     publish(store, pdir, entries, idx, info, starts, ends, rec["metadata"].get("version"))
