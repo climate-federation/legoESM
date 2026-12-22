@@ -2459,12 +2459,36 @@ def _cos_lat_uv(grid: LatLonGrid) -> tuple[jnp.ndarray, jnp.ndarray]:
     cos_v_canon = vface_zonal_cos_lat(grid)              # (n_lat+1,), poles 0
     # Replace the exact-zero polar walls with the historical non-zero
     # cell-centre cosine so divisor uses stay finite (interior unchanged).
-    cos_v = jnp.concatenate([
+    # Only a PHYSICAL pole is replaced: a band cut keeps the canonical
+    # neighbour-padded interface value, so a split run matches serial.
+    cos_v = _at_physical_poles(cos_v_canon, jnp.concatenate([
         cos_u[:1],
         cos_v_canon[1:-1],
         cos_u[-1:],
-    ])
+    ]))
     return cos_u, cos_v
+
+
+def _at_physical_poles(faces: jnp.ndarray, pole_value: jnp.ndarray) -> jnp.ndarray:
+    """``pole_value`` on the v-face rows that are physical poles, ``faces`` elsewhere.
+
+    Backend-aware like :func:`zero_polar_lat_ends`: serial = both end rows; a
+    latitude-band split leaves its interior cut rows on ``faces``.
+    """
+    from legoesm.grids.halo_latlon import zero_polar_lat_ends
+    is_pole = zero_polar_lat_ends(jnp.ones_like(faces)) == 0
+    return jnp.where(is_pole, pole_value, faces)
+
+
+def _vface_lat(grid: LatLonGrid) -> jnp.ndarray:
+    """Latitude at the n_lat+1 v-face rows: interface midpoints, band cuts taken
+    from the neighbouring band, physical poles clamped to the end cell centre."""
+    from legoesm.grids.halo_latlon import pad_with_pole_bc_lat
+    lat = grid.lat
+    lat_pad = pad_with_pole_bc_lat(lat, halo=1, south_value=0.0, north_value=0.0)
+    mid = 0.5 * (lat_pad[:-1] + lat_pad[1:])
+    return _at_physical_poles(
+        mid, jnp.concatenate([lat[:1], mid[1:-1], lat[-1:]]))
 
 
 def laplacian_scaling_factor(
@@ -2579,8 +2603,7 @@ def equatorial_boost_factor(
 
     sigma_rad = jnp.deg2rad(sigma_deg)
     lat_u = grid.lat                                       # (n_lat,)
-    lat_v_interior = 0.5 * (lat_u[:-1] + lat_u[1:])         # (n_lat-1,)
-    lat_v = jnp.concatenate([lat_u[:1], lat_v_interior, lat_u[-1:]])
+    lat_v = _vface_lat(grid)                               # (n_lat+1,)
 
     boost_u = 1.0 + (boost - 1.0) * jnp.exp(-(lat_u / sigma_rad) ** 2)
     boost_v = 1.0 + (boost - 1.0) * jnp.exp(-(lat_v / sigma_rad) ** 2)
@@ -2643,8 +2666,7 @@ def polar_cap_boost_factor(
     width_rad = jnp.deg2rad(jnp.maximum(width_deg, 1e-6))
 
     lat_u = grid.lat
-    lat_v_interior = 0.5 * (lat_u[:-1] + lat_u[1:])
-    lat_v = jnp.concatenate([lat_u[:1], lat_v_interior, lat_u[-1:]])
+    lat_v = _vface_lat(grid)
 
     ramp_u = 0.5 * (1.0 + jnp.tanh((jnp.abs(lat_u) - cap_rad) / width_rad))
     ramp_v = 0.5 * (1.0 + jnp.tanh((jnp.abs(lat_v) - cap_rad) / width_rad))
