@@ -27,6 +27,7 @@ def _tc2a(level, n_levels, cfg=None, **params):
     state, hc, tm, mesh, base = dcmip25_tc2_init_mpas(
         create_voronoi_mesh(level), n_levels=n_levels, subcase="a", params=params)
     cfg = {"n_acoustic_substeps": 20, "fix_mass": False, "sponge_coeff": 0.0,
+           "energy_fixer": False,          # test the scheme, not its fixer
            **(cfg or {})}
     # The init's wind is float32 (mesh precision); test in fp64.
     state = state._replace(u=state.u.replace(data=state.u.data.astype(jnp.float64)))
@@ -84,6 +85,6 @@ def test_fp32_loop_stays_fp32_with_fp64_water():
     out = jax.eval_shape(lambda s: mpas_acoustic_substeps(
         s, None, 1.0, 2, SplitExplicitConfig(), to32(model._hc_dyn),
         to32(model.terrain_metric), model.config, to32(model.mesh),
-        terrain=True), state)
+        model._theta_coefs, terrain=True), state)
     for f in ("u", "w", "theta_prime", "rho_prime"):
         assert getattr(out, f).data.dtype == jnp.float32, f

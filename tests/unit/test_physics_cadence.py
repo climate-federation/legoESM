@@ -198,13 +198,26 @@ def test_model_step_held_publishes_cached_diagnostics_and_compiles_once():
     fn_off, fn_write, fn_held = _variants(cfg, dt=dt, n_steps=2, budget_ledger=True)
     ps, ps_seeded = _seeded(fn_write, state, mesh, sigma, cfg)
     s, p = state, ps_seeded
-    n0 = model._step_jit._cache_size()
+    # Each trace of the MPAS step invokes its static physics callback once.
+    # Count those traces directly, independent of JAX's private cache layout.
+    from functools import wraps
+
+    traces = []
+
+    def counted(fn):
+        @wraps(fn)
+        def call(*args, **kwargs):
+            traces.append(fn)
+            return fn(*args, **kwargs)
+        return call
+
+    fn_write, fn_held = counted(fn_write), counted(fn_held)
     sizes = []
     for step in range(6):
         fn = fn_write if step % 2 == 0 else fn_held
         s = model.step(s, dt, physics_fn=fn, phys_state=p)
         p_prev, p = p, model._phys_state
-        sizes.append(model._step_jit._cache_size() - n0)
+        sizes.append(len(traces))
         cache = p.held_physics
         if step % 2 == 1:
             assert _leaves_equal(p, p_prev)
@@ -227,7 +240,7 @@ def test_model_step_held_publishes_cached_diagnostics_and_compiles_once():
             assert np.array_equal(_arr(model._sfc_diag[6]), _arr(cache.shflx_sfc))
         else:
             assert not _leaves_equal(cache, p_prev.held_physics)
-    # Compiles per step, pinned: write on the seeded carry (0) and held (1),
+    # Cumulative traces, pinned: write on the seeded carry (0) and held (1),
     # then NO further compile: both variants are reused, never a per-step
     # retrace (the seed carries strong types, so step 2 does not recompile).
     assert sizes == [1, 2, 2, 2, 2, 2]

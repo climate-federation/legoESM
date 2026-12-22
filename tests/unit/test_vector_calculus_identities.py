@@ -14,12 +14,15 @@ Run with:  JAX_ENABLE_X64=1 python -m pytest tests/unit/test_vector_calculus_ide
 from __future__ import annotations
 
 import pytest
+import jax
 import jax.numpy as jnp
 
 from legoesm.core.field import Field
 from legoesm.grids.cubed_sphere import create_cubed_sphere
 from legoesm.grids.cubed_sphere_cdgrid import create_cubed_sphere_cdgrid
 from legoesm.grids.latlon import create_latlon_grid
+
+jax.config.update("jax_enable_x64", True)
 
 # ---------------------------------------------------------------------------
 # Fixtures

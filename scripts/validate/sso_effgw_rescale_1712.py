@@ -28,7 +28,7 @@ Checks printed (numbers only, no verdict):
     effgw_oro doubles the bottom stress in every column; with production
     limiters, in every column whose bottom stress the limiters leave unchanged;
   * 3-column hand check: the bottom stress of three such columns
-    recomputed in NumPy from the scheme's documented launch formula.
+    recomputed from the documented launch formula and configured smooth cap.
 """
 from __future__ import annotations
 
@@ -139,10 +139,11 @@ def gwd_stress(driver, mcf_overrides=None):
 
 
 def hand_bottom_stress(rec, cols):
-    """NumPy recomputation of effgw*tau0 (no limiter) for *cols*, from the
-    captured inputs, using the scheme's own source/stability helpers."""
+    """Recompute effgw*tau0 (no limiter) for *cols* from the captured inputs
+    using the shared source, stability and smooth-minimum helpers."""
     import jax.numpy as jnp
     from legoesm import constants as c
+    from legoesm.core.smooth import pnorm_smooth_min
     from legoesm.atmosphere.physics.gravity_wave_drag.e3sm_cam import (
         gw_prof, source_direction)
     from legoesm.atmosphere.physics.gravity_wave_drag.oro_source import (
@@ -167,7 +168,9 @@ def hand_bottom_stress(rec, cols):
     U, _, _ = source_direction(usrc, vsrc)
     U, rsrc, nsrc = (np.asarray(x) for x in (U, rsrc, nsrc))
     U_act = U / (1.0 + np.exp(-cfg.min_wind_sharpness * (U - cfg.min_wind)))
-    h2 = np.minimum(hdsp ** 2, cfg.fcrit2 * U_act ** 2 / nsrc ** 2)
+    # The launch Froude cap uses the configured smooth minimum.
+    h2 = np.asarray(pnorm_smooth_min(
+        hdsp ** 2, cfg.fcrit2 * U_act ** 2 / nsrc ** 2, cfg.softmin_sharpness, 0.0))
     tau0 = cfg.G_0 * rsrc * nsrc * cfg.k_wave * h2 * U_act * cfg.directional_spread
     tau0 = np.where(hdsp > _OROHMIN_M, tau0, 0.0)
     return cfg.effgw_oro * lf * tau0

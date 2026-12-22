@@ -8,6 +8,7 @@ a partial flux set.  T10 / 4 levels / gray radiation so it runs in seconds.
 """
 from __future__ import annotations
 
+import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
@@ -23,6 +24,8 @@ from legoesm.training.neural_gcm_spectral import (
 )
 
 from tests.unit.test_learned_column import _mini_spectral_state
+
+jax.config.update("jax_enable_x64", True)
 
 NLEV = 4
 DT = 600.0

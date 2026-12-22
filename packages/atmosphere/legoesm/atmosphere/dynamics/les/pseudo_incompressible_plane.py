@@ -179,6 +179,11 @@ class PseudoIncompressibleGrid(NamedTuple):
     icon_2mom_lwf_bound_width_rel: float | None
     option_slots: tuple[tuple[str, int], ...] | None = None
 
+    @property
+    def rho0(self):
+        """Base-state density [kg/m³] from the anelastic mass weight."""
+        return self.rho0_theta0 / self.theta0
+
 
 class PseudoIncompressibleState(NamedTuple):
     u: jax.Array                     # (ny, nx, nz)   x-faces (u[..,i]=u_{i+½}), C-grid
@@ -739,7 +744,7 @@ def step(state: PseudoIncompressibleState, g: PseudoIncompressibleGrid, dt,
         if tr3 is not None:
             tr3 = tr3 + s * (_shapiro_h(tr3, so) - tr3)
     if g.option_slots is not None:
-        mass = (g.rho0_theta0 / g.theta0) * g.dz
+        mass = g.rho0 * g.dz
         tr3 = apply_packed_option_positivity(tr3, dict(g.option_slots), mass,
                                              width_rel=g.icon_2mom_lwf_bound_width_rel)
     return PseudoIncompressibleState(u=u3, v=v3, w=w3, theta=th3, pi_prev=pi3,
