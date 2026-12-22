@@ -475,8 +475,11 @@ def _assert_no_other_deck_carries_a_lever(cfgdir):
         amip/amip_production.yaml
         amip/amip_cam6_bulk_aerosol.yaml
         amip/amip_canopy_snow_mask_ab.yaml
+        amip/amip_icon_tb.yaml
+        amip/amip_icon_tb_lightning.yaml
         amip/amip_ifs49r1.yaml
         amip/amip_ifs49r1_enthcons.yaml
+        amip/amip_ifs49r1_icon_cariolle.yaml
         amip/amip_prescribed_land.yaml
         amip/amip_production_boutle_relvar.yaml
         amip/amip_production_cam6_cirrus.yaml
@@ -491,6 +494,7 @@ def _assert_no_other_deck_carries_a_lever(cfgdir):
         amip/amip_production_emanuel.yaml
         amip/amip_production_flux_fct.yaml
         amip/amip_production_fp32_land64_micro64.yaml
+        amip/amip_production_icon_reff.yaml
         amip/amip_production_icon_wms.yaml
         amip/amip_production_kh_pressure.yaml
         amip/amip_production_latlon48.yaml
@@ -512,6 +516,9 @@ def _assert_no_other_deck_carries_a_lever(cfgdir):
         esoteric/em2009_drake.yaml
         esoteric/em2009_eqpas.yaml
         esoteric/em2009_ridge.yaml
+        icon_port/amip_icon_cloudice.yaml
+        icon_port/amip_icon_cloudice2mom.yaml
+        icon_port/amip_icon_kessler.yaml
     """.split())
     selected = set()
     for deck in sorted(cfgdir.rglob("*.yaml")):
