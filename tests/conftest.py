@@ -166,25 +166,31 @@ from legoesm.core.field import Field
 from legoesm.core.state import ShallowWaterState
 
 
+_x64_session = pytest.StashKey()
+_module_policy = pytest.StashKey()
+
+
 def pytest_configure(config):
     """x64 science sessions need an explicit policy before collection builds grids."""
     from legoesm.core.precision import PrecisionPolicy, set_policy
 
+    config.stash[_x64_session] = jax.config.jax_enable_x64
     if jax.config.jax_enable_x64:
         set_policy(PrecisionPolicy.fp64())
 
 
-_module_policy = pytest.StashKey()
 
 
 @pytest.hookimpl(wrapper=True)
 def pytest_make_collect_report(collector):
-    """A policy that a test file sets at import belongs to that file only."""
+    """x64 sessions: a policy that a test file sets at import belongs to that
+    file only (to the importing file, when one test file imports another)."""
     from legoesm.core.precision import get_policy, set_policy
 
     session_policy = get_policy()
     report = yield
-    if isinstance(collector, pytest.Module) and get_policy() != session_policy:
+    if (collector.config.stash[_x64_session] and isinstance(collector, pytest.Module)
+            and get_policy() != session_policy):
         collector.stash[_module_policy] = get_policy()
         set_policy(session_policy)
     return report
