@@ -267,6 +267,9 @@ class HydrostaticTendencies(NamedTuple):
     cape: Field | None = None
 
 
+# Pressure velocity [Pa/s, top first] supplied by the host to column physics.
+HOST_OMEGA_FORCING_KEY = "clubb_host_omega"
+
 # Slot contract of the MPAS lean-loop ``sfc_diag`` export tuple, shared by BOTH
 # producers — the serial ``MPASPrimitiveEquationModel._step_jit`` and the MPI
 # ``parallel.voronoi_mpi._step`` — and by the consumer
