@@ -96,8 +96,9 @@ icosahedral `grid.npz`, 7 levels, terrain-dependent layer thickness; cases `smoo
 
 - Oracle, default-real-8 and coverage builds bitwise equal; the stage-1 and stage-2 banks are
   reproduced bitwise by the extended build (gate in the build script).
-- Port at the hard limit with `icon_exact=True`, x64 eager, strict flags: 71 of 72 arrays bitwise;
-  `rest/vt_e` differs in the sign of zero only (T17). Controls: a flipped 2/3 divergence sign and the
+- Port at the hard limit with `icon_exact=True`, x64 eager, strict flags: 82 of 84 arrays bitwise;
+  `rest/vt_e` and `rest/grad` differ in the sign of zero only (T17). Controls: a flipped 2/3 divergence sign,
+  a transposed gradient tensor (seen only in `grad`; the shear and its trace are symmetric) and the
   corrected edge-to-vertex distance both fail.
 - Executed lines: 100 % of the extracted `mo_vdf_atmo` routines and of `oracle_horizontal.f90`.
 - KNOWN DIFFERENCE `icon_exact` (module docstring): edge-to-vertex distance in the `w` diffusion.
@@ -442,3 +443,9 @@ ICON's exact behaviour. The 2026-12-17 decision stands for the default: horizont
 from the shared helper (`grids/horizontal_kinematics.py`). ICON's own gradient-tensor shear
 (`icon_tmx_horizontal.horizontal_diagnostics`) is the `icon_exact=True` form. Nothing selects either
 yet; the wiring PR does. The diffusion tendencies were never covered by the helper.
+
+Review of the horizontal port, round 1 (head 01b2b83e3c), codex FIX: (1) the compare skipped `grad`,
+`shear`, `div_stress`; now compared, with the transpose control; (2) cell RBF coefficients had no
+independent check; the test now verifies ICON's defining equations on both branches of the scale
+formula; (3) partition test covers `c2e2c2e` and both coefficient arrays; (4) `icon_exact` moved to
+the end of the config; (5) docstring claims narrowed.

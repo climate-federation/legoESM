@@ -1,14 +1,15 @@
 """JAX port (turbulence/icon_tmx_horizontal.py) vs the banked compiled oracle.
 
     JAX_ENABLE_X64=1 XLA_FLAGS='--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp' \
-        python compare_horizontal.py BANK_DIR [--mutant] [--default-distance]
+        python compare_horizontal.py BANK_DIR [--mutant] [--transpose] [--default-distance]
 
 Hard limit and ``icon_exact=True``; every array must be bitwise. ``--mutant`` plants a
-sign error in the strain part of the edge-wind flux, ``--default-distance`` uses the
-port's corrected edge-to-vertex distance; both must fail.
+sign error in the strain part of the edge-wind flux, ``--transpose`` transposes the
+velocity-gradient tensor (invisible in the shear and its trace), ``--default-distance`` uses the
+port's corrected edge-to-vertex distance; all must fail.
 
-``rest/vt_e`` equals ICON except for the sign of zero: ICON adds four ``-0.0`` terms to
-``-0.0``, the repo's ``nsum`` starts from ``+0.0`` (reported separately, not as BITWISE).
+``rest/vt_e`` and ``rest/grad`` equal ICON except for the sign of zero: ICON adds ``-0.0``
+terms to ``-0.0``, the repo's ``nsum`` starts from ``+0.0`` (reported separately, not as BITWISE).
 """
 import argparse
 import pathlib
@@ -48,6 +49,7 @@ def run(cfg, grid, fx, zfactor):
     d = h.horizontal_diagnostics(fx["u"], fx["v"], fx["w"], inv_dz_e=fx["inv_dz_e"], wgtfac_e=fx["wgtfac_e"],
                                  wgtfacq_e=fx["wgtfacq_e"], wgtfacq1_e=fx["wgtfacq1_e"], grid=grid)
     out = {k: d[k] for k in ("vn", "u_vert", "v_vert", "w_vert", "w_ie", "div_c")}
+    out.update(grad=d["grad"], shear=d["shear_e"], div_stress=d["div_e"])
     out["mech_prod"] = jnp.pad(tmx._full_to_half_interior(d["shear"], fx["wgtfac_c"]), ((0, 0), (1, 1)))
     km_c = tmx.eddy_viscosity_to_cell(cfg, fx["km_ic"])
     km_iv, km_ie = h.viscosity_at_vertex_and_edge(cfg, fx["km_ic"], grid)
@@ -65,22 +67,23 @@ def run(cfg, grid, fx, zfactor):
     return out
 
 
-ORACLE_ONLY = {"grad", "shear", "div_stress"}      # edge tensor, seen through mech_prod and div_c
-
-
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("bank")
     ap.add_argument("--mutant", action="store_true")
+    ap.add_argument("--transpose", action="store_true")
     ap.add_argument("--default-distance", action="store_true")
     a = ap.parse_args()
     if a.mutant:
         h._Z_2BY3 = -h._Z_2BY3
+    if a.transpose:
+        tensor = h.velocity_gradient_tensor
+        h.velocity_gradient_tensor = lambda *x: jnp.swapaxes(tensor(*x), -1, -2)
     grid, cases = load(a.bank)
     n = bad = zero = 0
     for name, (fx, st, ref) in cases.items():
         out = run(config(st, icon_exact=not a.default_distance), grid, fx, st["zfactor"])
-        assert set(ref) - ORACLE_ONLY == set(out), set(ref) ^ set(out)
+        assert set(ref) == set(out), set(ref) ^ set(out)
         for k, v in out.items():
             v, r = np.asarray(v), ref[k]
             n += 1

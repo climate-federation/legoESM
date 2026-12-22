@@ -9,7 +9,9 @@ horizontal parts of ``mo_vdf.f90`` ``Compute_diffusion_hydrometeors`` / ``_tempe
 Fields are ``[ncell|nedge|nvertex, nlev]`` (full levels) or ``[..., nlev+1]`` (half
 levels), index 0 = model top; ``grid`` is an :class:`legoesm.grids.icon_grid.ICONGrid`.
 Eddy viscosities are density-weighted [kg/(m s)], so a flux divergence divided by density
-is a tendency. Every expression keeps the Fortran evaluation order.
+is a tendency. Expressions keep the Fortran evaluation order; stencil sums go through
+``operators_icon.nsum``, which starts from ``+0.0`` (ICON does not: a sum of ``-0.0``
+terms differs in the sign of zero).
 
 The only traced-state switch is ``MAX(km_min, .)``: smooth at the default
 ``IconTmxConfig.limiter_rel_width``, ICON's hard form at 0 (CLAUDE.md RULE 5).
@@ -26,7 +28,7 @@ vertex minus ``w`` at its midpoint, which are ``edge_vert_length`` apart. ICON d
 triangle; its newer ``mo_sgs_turbmetric.f90:2165,2184`` uses ``edge_vert_length``. The
 default uses ``edge_vert_length``; ``icon_exact=True`` is ICON's division. The default
 therefore scales that one gradient by ``edge_cell_length / edge_vert_length`` (0.58 on an
-equilateral triangle); its share of the ``w`` tendency grows with resolution.
+equilateral triangle).
 
 KNOWN DIFFERENCE (smooth ``MAX(km_min, .)`` at the default width 0.01): at most 0.25 % of
 ``km_min`` on the vertex and edge viscosity, never below ICON's value. Both gaps are
@@ -60,7 +62,7 @@ __physics_contract__ = {
         "Level 0 = model top; w positive up; edge normal points from cell e2c[:, 0] to e2c[:, 1]. "
         "Tendencies are flux(up-normal side) - flux(down-normal side), i.e. down-gradient."
     ),
-    "conserves": ["tracer"],
+    "conserves": ["tracer"],     # sum(area * rho * q) per level only, not area * dz * rho * q
     "differentiable": True,
     "reference": "ICON release-2026.10-public 7de853356c src/atm_phy_aes/tmx/mo_vdf.f90, mo_vdf_atmo.f90",
     "idealized_test": (
@@ -116,7 +118,7 @@ def velocity_gradient_tensor(u_vert, v_vert, w_vert, w, vn_ie, vt_ie, w_ie, inv_
 def horizontal_diagnostics(u, v, w, *, inv_dz_e, wgtfac_e, wgtfacq_e, wgtfacq1_e, grid):
     """Grid part of ``Compute_diagnostics`` before the closure (mo_vdf_atmo.f90, rl calls in order).
 
-    Returns a dict: edge ``vn``, ``w_ie``, vertex ``u_vert``/``v_vert``/``w_vert``, and
+    Returns a dict: edge ``vn``, ``w_ie``, ``grad``, ``shear_e``, ``div_e``, vertex ``u_vert``/``v_vert``/``w_vert``, and
     ``shear``/``div_c`` averaged to full-level cells, the inputs of
     :func:`icon_tmx.compute_column_diagnostics`. This is ICON's own shear, for
     ``icon_exact=True``; the default lane takes it from the shared
@@ -128,9 +130,10 @@ def horizontal_diagnostics(u, v, w, *, inv_dz_e, wgtfac_e, wgtfacq_e, wgtfacq1_e
     u_vert, v_vert = op.rbf_vertex(vn, grid)
     vn_ie = full_to_half(vn, wgtfac_e, wgtfacq_e, wgtfacq1_e)
     vt_ie = op.tangential_wind(vn_ie, grid)
-    shear, div = compute_shear(velocity_gradient_tensor(
-        u_vert, v_vert, w_vert, w, vn_ie, vt_ie, w_ie, inv_dz_e, grid))
+    grad = velocity_gradient_tensor(u_vert, v_vert, w_vert, w, vn_ie, vt_ie, w_ie, inv_dz_e, grid)
+    shear, div = compute_shear(grad)
     return {"vn": vn, "w_ie": w_ie, "u_vert": u_vert, "v_vert": v_vert, "w_vert": w_vert,
+            "grad": grad, "shear_e": shear, "div_e": div,
             "shear": op.edge_to_cell(shear, grid), "div_c": op.edge_to_cell(div, grid)}
 
 

@@ -23,6 +23,7 @@ jax.config.update("jax_enable_x64", True)
 import jax.numpy as jnp  # noqa: E402
 from jax.test_util import check_grads  # noqa: E402
 
+from legoesm import constants  # noqa: E402
 from legoesm.atmosphere.physics.turbulence import icon_tmx as tmx  # noqa: E402
 from legoesm.atmosphere.physics.turbulence import icon_tmx_horizontal as h  # noqa: E402
 from legoesm.core import operators_icon as op  # noqa: E402
@@ -53,11 +54,12 @@ def _subprocess(*args):
 def test_bitwise_vs_oracle():
     r = _subprocess(ORACLE / "port" / "compare_horizontal.py", BANK)
     assert r.returncode == 0, r.stdout[-4000:] + r.stderr[-2000:]
-    assert "RESULT horizontal port-vs-oracle: 72 arrays, 71 BITWISE, 1 sign of zero, 0 differ" in r.stdout
+    assert "RESULT horizontal port-vs-oracle: 84 arrays, 82 BITWISE, 2 sign of zero, 0 differ" in r.stdout
+    assert "rest/grad: EQUAL, sign of zero differs" in r.stdout
     assert "rest/vt_e: EQUAL, sign of zero differs" in r.stdout
 
 
-@pytest.mark.parametrize("flag,array", [("--mutant", "vn_tend"), ("--default-distance", "w_tend")])
+@pytest.mark.parametrize("flag,array", [("--mutant", "vn_tend"), ("--transpose", "grad"), ("--default-distance", "w_tend")])
 def test_controls_fail(flag, array):
     r = _subprocess(ORACLE / "port" / "compare_horizontal.py", BANK, flag)
     assert r.returncode == 1, r.stdout[-2000:] + r.stderr[-2000:]
@@ -155,6 +157,37 @@ def test_scalar_tendency_conserves_and_is_down_gradient(bank):
     assert bool(((d * psi).sum(axis=0) < 0).all())                # variance only decreases
     # exact up to the round-off of a constant's difference, which is 0
     np.testing.assert_array_equal(h.scalar_tendency(cfg, jnp.ones_like(psi), km_ie, rho, grid), 0.0)
+
+
+def test_cell_rbf_coefficients_solve_icon_system():
+    """ICON's defining equations (mo_intp_rbf_coeffs.f90:960-1145, scale mo_interpol_config.f90:177-186),
+    written out independently of ``_rbf_coeffs``: ``A c`` parallel to the right-hand side with the
+    Gaussian kernel, and ``sum(c * t.n) = 1``."""
+    for radius, scale in ((constants.R_earth, 0.5), (constants.R_earth / 4000.0, None)):    
+        g = create_icon_grid(1, radius=radius)
+        if scale is None:
+            resol = np.sqrt(4 * np.pi * radius**2 / g.n_cells) / 1000.0
+            assert 0.125 < resol < 2.5                              # the logarithmic branch
+            scale = 0.5 / (1.0 + 1.8 * np.log(2.5 / resol) ** 3.75)
+        e, n, x = (np.asarray(a) for a in (g.edge_xyz, g.primal_normal_xyz, g.cell_xyz))
+        lat, lon = np.asarray(g.cell_lat), np.asarray(g.cell_lon)
+        for c in range(g.n_cells):
+            idx = [k for nb in np.asarray(g.c2e2c)[c] for k in np.asarray(g.c2e)[nb]]
+            assert idx == np.asarray(g.c2e2c2e)[c].tolist() and len(set(idx)) == 9
+            def kern(a, b):
+                return np.exp(-((np.arccos(np.clip(a @ b, -1.0, 1.0)) / scale) ** 2))
+            A = np.array([[(n[i] @ n[j]) * kern(e[i], e[j]) for j in idx] for i in idx])
+            targets = ((g.rbf_vec_coeff_c1, [-np.sin(lon[c]), np.cos(lon[c]), 0.0]),
+                       (g.rbf_vec_coeff_c2, [-np.sin(lat[c]) * np.cos(lon[c]), -np.sin(lat[c]) * np.sin(lon[c]),
+                                             np.cos(lat[c])]))
+            for coeff, t in targets:
+                coeff, tn = np.asarray(coeff)[c], n[idx] @ np.array(t)
+                rhs = tn * np.array([kern(x[c], e[i]) for i in idx])
+                lhs = A @ coeff
+                lam = (lhs @ rhs) / (rhs @ rhs)
+                assert np.isfinite(lam) and lam > 0
+                np.testing.assert_allclose(lhs, lam * rhs, atol=1e-6 * np.abs(lam * rhs).max(), rtol=0)
+                np.testing.assert_allclose(coeff @ tn, 1.0, rtol=1e-12)
 
 
 def test_cell_rbf_reproduces_solid_body_rotation():

@@ -211,12 +211,12 @@ class IconTmxConfig(NamedTuple):
     turb_prandtl: float = 0.33333333333      # [1]
     km_min: float = 0.001                    # [kg/(m s)]
     dissipation_factor: float = 1.0          # KE dissipation -> heat [1] (aes_vdf_nml)
-    icon_exact: bool = False                 # True: ICON's form where the default corrects it (icon_tmx_horizontal)
     # RULE 5 widths (icon_switches family, vote V9); 0 = ICON (ICON_TMX_HARD_LIMIT)
     limiter_rel_width: float = 0.01          # MAX limiters: C1 band width*(|a|+|b|)
     positive_part_rel_width: float = 0.01    # SQRT(MAX(0, x)): C1 band width*scale
     comparison_rel_width: float = 0.01       # fract_ice > 0.5: C1 step over width*(|a|+|b|)
     ri_abs_width: float = 0.01               # ABS(Ri) -> Ri tanh(Ri/w) [1]
+    icon_exact: bool = False                 # True: ICON's form where the default corrects it (icon_tmx_horizontal)
 
 
 TMX_WIDTH_FIELDS = ("limiter_rel_width", "positive_part_rel_width", "comparison_rel_width", "ri_abs_width")
