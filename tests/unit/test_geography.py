@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib.util
 from pathlib import Path
 
+import jax
 import numpy as np
 import pytest
 from legoesm.grids import geography as geo
@@ -14,6 +15,8 @@ from legoesm.grids.topography import (
     grid_ownership,
     load_real_topography,
 )
+
+jax.config.update("jax_enable_x64", True)
 
 _GEN = Path(__file__).resolve().parents[2] / "scripts" / "data" / "make_geography.py"
 _spec = importlib.util.spec_from_file_location("make_geography", _GEN)

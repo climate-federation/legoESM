@@ -6,6 +6,7 @@ import io
 from pathlib import Path
 import sys
 
+import jax
 import pytest
 
 from legoesm import constants
@@ -22,6 +23,8 @@ from scripts.run.run_amip import (
     build_arg_parser,
     build_config_from_args,
 )
+
+jax.config.update("jax_enable_x64", True)
 
 
 def test_icon_turbulence_selector():

@@ -44,6 +44,8 @@ from legoesm.atmosphere.physics.microphysics.config import MicrophysicsConfig
 from legoesm.atmosphere.physics.gravity_wave_drag.config import GravityWaveDragConfig
 from legoesm.atmosphere.physics.convection.bechtold import bechtold_convection
 
+jax.config.update("jax_enable_x64", True)
+
 
 def _column(
     ncol=2, nlev=16, T_sfc=302.0, q_sfc=16e-3, lapse_rate=7.5,
