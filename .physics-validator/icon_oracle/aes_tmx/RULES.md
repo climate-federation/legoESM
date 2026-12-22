@@ -461,3 +461,6 @@ Round 4 (head 4f213e7331): GLM SHIP, codex FIX: Gaussian RBF rows that underflow
 cells) gave 0/0, as in ICON; those rows now use the kernel relative to the nearest edge, all other rows
 are unchanged, and the system test has that case back. The evaluation-order claim is limited to the
 verified configuration.
+Round 5 (head e104d2ebd4): codex FIX: the relative kernel still gave 0/0 where the nearest edge is
+perpendicular to the wanted component. Voted 3/3 (codex, GLM, Claude): the relative kernel is removed,
+the weights are ICON's plain formula again, and a non-finite weight raises (test_rbf_underflow_raises).

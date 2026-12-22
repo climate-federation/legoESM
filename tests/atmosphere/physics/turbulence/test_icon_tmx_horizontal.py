@@ -164,13 +164,13 @@ def test_cell_rbf_coefficients_solve_icon_system():
     mo_interpol_config.f90:177-186),
     written out independently of ``_rbf_coeffs``: ``A c`` parallel to the right-hand side with the
     Gaussian kernel, and ``sum(c * t.n) = 1``."""
-    for shrink, scale in ((1.0, 0.5), (4000.0, None), (40000.0, None)):
+    for shrink, scale in ((1.0, 0.5), (4000.0, None)):
         radius = constants.R_earth / shrink    
         g = create_icon_grid(1, radius=radius)
         if scale is None:
             resol = np.sqrt(4 * np.pi * radius**2 / g.n_cells) / 1000.0
-            assert (0.125 < resol < 2.5) if shrink == 4000.0 else resol < 0.125
-            scale = 0.5 / (1.0 + 1.8 * np.log(2.5 / resol) ** 3.75) * min(1.0, resol / 0.125) ** 0.9
+            assert 0.125 < resol < 2.5
+            scale = 0.5 / (1.0 + 1.8 * np.log(2.5 / resol) ** 3.75)
         e, n, x = (np.asarray(a) for a in (g.edge_xyz, g.primal_normal_xyz, g.cell_xyz))
         lat, lon = np.asarray(g.cell_lat), np.asarray(g.cell_lon)
         for c in range(g.n_cells):
@@ -184,8 +184,7 @@ def test_cell_rbf_coefficients_solve_icon_system():
                                              np.cos(lat[c])]))
             for coeff, t in targets:
                 coeff, tn = np.asarray(coeff)[c], n[idx] @ np.array(t)
-                d2 = np.array([np.arccos(np.clip(x[c] @ e[i], -1.0, 1.0)) ** 2 for i in idx]) / scale**2
-                rhs = tn * np.exp(d2.min() - d2)        # any common factor drops out; this one never underflows
+                rhs = tn * np.array([kern(x[c], e[i]) for i in idx])
                 lhs = A @ coeff
                 lam = (lhs @ rhs) / (rhs @ rhs)
                 assert np.isfinite(lam) and lam > 0
@@ -200,6 +199,13 @@ def test_cell_rbf_scale_is_icons(resol):
     if resol <= 0.125:
         ref *= (resol / 0.125) ** 0.9
     np.testing.assert_allclose(default_rbf_scale("cell", 1000.0 * resol), ref, rtol=1e-14)
+
+
+@pytest.mark.parametrize("lloyd", [0, 50])
+def test_rbf_underflow_raises(lloyd):
+    """80 cells on a 159 m sphere: ICON's normalisation is 0/0 there."""
+    with pytest.raises(ValueError, match="non-finite gaussian RBF weights"):
+        create_icon_grid(1, radius=constants.R_earth / 40000.0, lloyd_iterations=lloyd)
 
 
 def test_cell_rbf_reproduces_solid_body_rotation():
