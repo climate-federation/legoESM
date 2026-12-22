@@ -129,9 +129,8 @@ def test_forcing_the_diagnosed_ground_w_does_no_work():
 
 
 def test_rank_local_partition_is_refused(monkeypatch):
-    from legoesm.parallel import voronoi_mpi
     model, state = _tc2a(2, 6, cfg={"energy_fixer": True})
-    monkeypatch.setattr(voronoi_mpi, "get_matching_voronoi_layout", lambda mesh: object())
+    monkeypatch.setattr(nh, "get_matching_voronoi_layout", lambda mesh: object())
     with pytest.raises(ValueError, match="one rank's Voronoi partition"):
         model.step(state, 6.0)
 

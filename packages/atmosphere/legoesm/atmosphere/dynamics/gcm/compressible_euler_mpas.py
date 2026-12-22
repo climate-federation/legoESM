@@ -107,6 +107,7 @@ from legoesm.core.sponge import sponge_profile
 from legoesm.atmosphere.dynamics.gcm.primitive_eq_mpas import mpas_momentum_dissipation
 from legoesm.atmosphere.physics._shared import buoyancy_coefficient
 from legoesm.atmosphere.physics.thermodynamics import sanitize_theta_rho
+from legoesm.parallel.voronoi_mpi import get_matching_voronoi_layout
 from legoesm.timestepping.integration import (
     IntegrationMixin,
     refuse_unthreaded_stateful_physics,
@@ -1098,6 +1099,10 @@ class MPASCompressibleEulerModel(IntegrationMixin):
                 self.mesh)))
         if not config.energy_fixer:
             return state_new
+        if get_matching_voronoi_layout(self.mesh) is not None:
+            raise ValueError(
+                "MPASCompressibleEulerModel: energy_fixer needs the whole mesh, "
+                "got one rank's Voronoi partition (its sums miss other ranks).")
         # Last, so the mass fixer and the positivity step are energy-neutral too.
         phi, load, rho, theta_m, T_m = jax.vmap(energy_terms)(tuple(
             jnp.stack([a, b]) for a, b in zip(

@@ -2393,14 +2393,8 @@ def nh_energy_fixer_dT_mpas(deficit, mass, mesh) -> jax.Array:
 
     ``deficit`` [J/m^2] and dry ``mass`` [kg/m^2] per column; the deficit is
     formed per cell before the sum, so it is not rounded against the total.
-    Raises on a rank-local Voronoi partition: the sums would miss other ranks.
+    ``mesh`` must be the whole mesh, not one rank's Voronoi partition.
     """
-    from legoesm.parallel.voronoi_mpi import get_matching_voronoi_layout
-
-    if get_matching_voronoi_layout(mesh) is not None:
-        raise ValueError(
-            "nh_energy_fixer_dT_mpas: the MPAS non-hydrostatic energy fixer "
-            "needs the whole mesh, got one rank's Voronoi partition.")
     lost, total = _batch_global_area_sums_voronoi([deficit, mass], mesh)
     return lost / (constants.c_vd * total)
 
