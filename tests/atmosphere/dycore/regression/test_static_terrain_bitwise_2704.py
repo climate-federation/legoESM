@@ -198,7 +198,7 @@ LANES = {
     "latlon_sw": (_latlon_sw, RK),
     "mpas_sw": (_mpas_sw, RK),
     "mpas_pe": (_mpas_pe, RK),
-    "mpas_nh": (_mpas_nh, ["ssp_rk3", "ssp_rk34", "ssp_rk54"]),
+    "mpas_nh": (_mpas_nh, ["ssp_rk3", "ssp_rk34"]),
     "spectral_pe": (_spectral_pe, RK + ["semi_implicit"]),
     "spectral_sw": (_spectral_sw, RK),
     "spectral_nh": (_spectral_nh, ["ssp_rk3"]),   # split-explicit outer RK3
