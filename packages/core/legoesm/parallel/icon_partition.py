@@ -25,6 +25,7 @@ by the sharded-vs-global parity test, not derived.
 
 from __future__ import annotations
 
+import os
 from collections import defaultdict
 from types import SimpleNamespace
 from typing import NamedTuple
@@ -47,6 +48,14 @@ class ICONShardLayout(NamedTuple):
     fix: dict          # entity -> (n_dev, max_l) local row each row copies after a fill
     real: dict         # entity -> (n_dev, max_l) bool, row is a real local entity
     schedule: dict     # ppermute_schedule_from_maps output (cells + edges)
+
+
+def check_icon_halo_env():
+    # Read at construction AND at every trace: the shared MPAS fill resolves
+    # these switches while tracing.
+    for v in ("LEGOESM_MPAS_HALO_NOCOMM", "LEGOESM_MPAS_HALO_NOSTAGE"):
+        if os.environ.get(v, "") not in ("", "0"):
+            raise ValueError(f"{v} is an MPAS measurement switch; it breaks ICON halos")
 
 
 def partition_icon_grid(grid, n_dev: int, depth: int) -> ICONShardLayout:

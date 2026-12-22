@@ -37,7 +37,7 @@ if TYPE_CHECKING:  # annotation-only: keeps the core import out of the runtime p
     from legoesm.core.state import PlaneNonHydrostaticState
 
 
-def _validate_water_slot_indices(
+def validate_water_slot_indices(
     water_slot_indices: Sequence[int], n_tracers: int,
 ) -> None:
     """Reject duplicates, negatives, and out-of-range slot indices
@@ -132,7 +132,7 @@ def compute_total_water_mass_plane(
     jax.Array (scalar)
     """
     _validate_plane_shapes(state, height_coord, grid)
-    _validate_water_slot_indices(
+    validate_water_slot_indices(
         water_slot_indices, state.tracers.data.shape[-1],
     )
     rho_total = height_coord.rho_ref + state.rho_prime.data    # (ny, nx, nlev)
@@ -208,7 +208,7 @@ def fix_moist_mass_plane(
     """
     _validate_plane_shapes(state, height_coord, grid)
     scaled_slots = (*water_slot_indices, *liquid_subset_slots)
-    _validate_water_slot_indices(
+    validate_water_slot_indices(
         scaled_slots, state.tracers.data.shape[-1],
     )
     current = compute_total_water_mass_plane(

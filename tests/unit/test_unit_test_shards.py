@@ -1,3 +1,5 @@
+import ast
+import json
 from pathlib import Path
 
 from scripts.matrix import unit_test_shards as uts
@@ -38,3 +40,41 @@ def test_an_empty_shard_fails_instead_of_printing_nothing(monkeypatch, capsys):
     assert uts.main(["--shards", "2", "--index", "1"]) == 1
     assert capsys.readouterr().out == ""
     assert uts.main(["--shards", "2", "--index", "0"]) == 0
+
+
+def test_surfdata_manifest_and_github_routing(capsys):
+    manifest = json.loads(uts.SURFDATA.read_text())
+    assert manifest["reason"].strip() and manifest["files"]
+    expected = []
+    for path, names in manifest["files"].items():
+        source = uts.REPO / path
+        assert source.is_file() and names and len(names) == len(set(names))
+        tree = ast.parse(source.read_text())
+        assert any(isinstance(node, ast.ImportFrom)
+                   and node.module == "tests._land_surfdata"
+                   and any(alias.name == "require_surfdata" for alias in node.names)
+                   for node in ast.walk(tree))
+        # Some tests reach require_surfdata via _build_driver or _small_cfg.
+        calls = {
+            fn.name: {node.func.id for node in ast.walk(fn)
+                      if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)}
+            for fn in tree.body if isinstance(fn, ast.FunctionDef)
+        }
+        for name in names:
+            # pytest --deselect matches prefixes, including parametrized cases.
+            assert [key for key in calls if key.startswith(name)] == [name]
+            assert "require_surfdata" in calls[name] or any(
+                "require_surfdata" in calls.get(helper, ()) for helper in calls[name]
+            ), (path, name)
+            expected.append(f"{path}::{name}")
+
+    assert uts.main(["--slurm-surfdata"]) == 0
+    assert capsys.readouterr().out.splitlines() == expected
+    assert uts.main(["--github", "--shards", "1", "--index", "0"]) == 0
+    rows = [line.split() for line in capsys.readouterr().out.splitlines()]
+    assert uts.MPI_BENCH in uts.test_files()
+    assert [row[0] for row in rows] == [p for p in uts.test_files() if p != uts.MPI_BENCH]
+    assert sorted(arg for _, *args in rows for arg in args) == sorted(
+        f"--deselect={node}" for node in expected)
+    for path, *args in rows:
+        assert all(arg.startswith(f"--deselect={path}::") for arg in args)

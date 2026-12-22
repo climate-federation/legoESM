@@ -22,6 +22,10 @@ _spec = importlib.util.spec_from_file_location("run_aimip_wb2_eval", _ENTRY)
 mod = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(mod)          # top-level must NOT import jax
 
+import jax  # noqa: E402
+
+jax.config.update("jax_enable_x64", True)
+
 
 # ---------------------------------------------------------------- arg-parse ---
 def test_argparse_roundtrip():
@@ -232,7 +236,6 @@ def test_valid_variants_tuple_matches_config_dir():
 def test_classical_zm_rollout_gets_the_era5_land_mask(monkeypatch):
     """The standalone evaluator's classical ZM lane runs on the ERA5 land-sea
     mask (the one run_aimip trains on); without it ZM refuses the grid."""
-    import jax
     import jax.numpy as jnp
 
     import legoesm.training.aimip_spatial as sp
