@@ -201,6 +201,32 @@ def test_physics_work_is_kept(name, integrator):
         expect, rtol=1e-2)
 
 
+@pytest.mark.parametrize("old_form", [False, True])
+def test_vertical_wind_transport_keeps_column_momentum_and_energy(old_form):
+    """sum_k d(rho J dz u) and d(rho J dz u^2/2) vanish with continuity's flux."""
+    model, state = _tc2a(3, 12)
+    noise = np.random.default_rng(4).standard_normal
+    mesh, dz = model.mesh, np.asarray(model._hc_dyn.dz, np.float64)
+    c1, c2 = np.asarray(mesh.cellsOnEdge)
+    u = noise(state.u.data.shape)
+    omega = np.pad(noise((mesh.nCells, 11)), ((0, 0), (1, 1)))
+    rho = np.asarray(model._hc_dyn.rho_ref + state.rho_prime.data)
+    J = np.asarray(model.terrain_metric.jacobian, np.float64)
+    J_e = 0.5 * (J[c1] + J[c2])
+    if old_form:                      # planted violation: gradient times mean Omega
+        du = nh._vertical_advection_height_1d(
+            u, 0.5 * (omega[c1] + omega[c2]), dz, model._hc_dyn.dz_half, J_e)
+    else:
+        du = nh._vertical_momentum_transport(u, omega, rho, dz, J_e, c1, c2)
+    F = np.pad(0.5 * (rho[:, 1:] + rho[:, :-1]) * omega[:, 1:-1], ((0, 0), (1, 1)))
+    F = 0.5 * (F[c1] + F[c2])
+    dm = -(F[:, :-1] - F[:, 1:])                          # d(rho J dz)/dt, vertical
+    m_du = J_e[:, None] * 0.5 * (rho[c1] + rho[c2]) * dz * np.asarray(du)
+    for per_level in (m_du + u * dm, u * m_du + 0.5 * u**2 * dm):
+        rel = np.abs(per_level.sum(-1)).max() / np.abs(per_level).max()
+        assert rel > 1e-2 if old_form else rel < 1e-14, rel
+
+
 def test_gradient_through_the_fixer():
     model, state = _tc2a(2, 6, cfg={**DAMPED, "n_acoustic_substeps": 3})
     noise = np.random.default_rng(3).standard_normal

@@ -373,17 +373,14 @@ def mpas_compressible_euler_slow_tendencies(
     dtheta_p_dt = jnp.zeros_like(theta_p)
 
     # --- 2. Vertical advection of u ---
-    # Interpolate w from cells to edges, then apply vertical advection.
     # Transport through z* surfaces uses Omega = w - u.grad z (MPAS-A).
     if terrain:
         omega, _, _ = cross_surface_velocity(
             u_3d, w, rho_total, terrain_metric.z_half_3d, dz, mesh)
     else:
         omega = w
-    w_edge = 0.5 * (omega[c1] + omega[c2])  # (nEdges, nlev+1)
-    du_dt_3d = du_dt_3d + _vertical_advection_height_1d(
-        u_3d, w_edge, dz, dz_half, J_edge,
-    )
+    du_dt_3d = du_dt_3d + _vertical_momentum_transport(
+        u_3d, omega, rho_total, dz, J_edge, c1, c2)
 
     # --- 3. Sponge layer ---
     sponge = sponge_profile(
@@ -446,6 +443,24 @@ def mpas_compressible_euler_slow_tendencies(
         dtracers_dt=Field(data=dtracers_dt, name="dtracers_dt",
                           dims=("nCells", "nlev", "tracer"), units="1/s"),
     )
+
+
+def _vertical_momentum_transport(u, omega, rho_total, dz, J_edge, c1, c2):
+    """Vertical transport of the edge wind on continuity's mass flux [m/s²].
+
+    ``rho J du/dt = -d(F u)/dz* + u dF/dz*`` with ``F`` the edge mean of the
+    upward flux ``rho_half Omega`` (zero at both lids), 2-point interface winds
+    and the edge mass of the acoustic loop.  With that continuity it conserves
+    column momentum and kinetic energy exactly (semi-discrete).  A velocity
+    gradient times a level-mean Omega does not, and grew a one-level jet that
+    blew up DCMIP-2025 TC2a after 5.3 h.
+    """
+    flux = (0.5 * (rho_total[:, :-1] + rho_total[:, 1:])) * omega[:, 1:-1]
+    # F (u_above - u_below) at the inner interfaces; level 0 is the top.
+    work = 0.5 * (flux[c1] + flux[c2]) * (u[:, :-1] - u[:, 1:])
+    work = jnp.pad(work, ((0, 0), (1, 1)))
+    mass = J_edge[:, None] * 0.5 * (rho_total[c1] + rho_total[c2]) * dz
+    return -0.5 * (work[:, :-1] + work[:, 1:]) / mass
 
 
 def _vertical_advection_height_1d(field_3d, w, dz, dz_half, J):
