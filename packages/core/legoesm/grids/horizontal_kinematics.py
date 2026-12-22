@@ -14,8 +14,9 @@ spherical connection terms without a division by cos(latitude).
 * ICON triangles use the existing Green-Gauss east/north gradients.
 * Gaussian grids use spherical-harmonic analysis and the spectral gradient.
 
-The separate ``strain_rates`` entry point retains the sea-ice stencils,
-including the original cubed-sphere and Voronoi metric treatment.
+The separate ``strain_rates`` entry point serves the sea ice. Its cubed-sphere
+branch uses the same Cartesian derivatives; Voronoi keeps its original
+componentwise ones.
 """
 
 from __future__ import annotations
@@ -31,7 +32,7 @@ from legoesm.grids.cubed_sphere import CubedSphereGrid, rotate_winds_grid_to_geo
 from legoesm.grids.factory import FV3DuoGridBundle
 from legoesm.grids.fv3_duo_halos import ext_scalar_sixface_allk
 from legoesm.grids.gaussian import GaussianGrid, sh_analysis_3d, spectral_gradient_3d
-from legoesm.grids.halo import pad_halo_4d, pad_halo_vector
+from legoesm.grids.halo import pad_halo_4d
 from legoesm.grids.halo_latlon import pad_halo_vector_latlon
 from legoesm.grids.icon_grid import ICONGrid
 from legoesm.grids.latlon import LatLonGrid
@@ -131,24 +132,42 @@ def _strain_rates_cubed_sphere(
     v_ice: jnp.ndarray,
     grid: CubedSphereGrid,
 ) -> tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray]:
-    """Strain rate tensor on the cubed sphere (centered FD with vector halos)."""
-    u_pad, v_pad = pad_halo_vector(
-        u_ice,
-        v_ice,
-        grid.cos_angle,
-        grid.sin_angle,
-        grid.cos_angle_padded,
-        grid.sin_angle_padded,
-        interp_offsets=grid.halo_interp_offsets,
-    )
-    du_dx = (u_pad[:, 2:, 1:-1] - u_pad[:, :-2, 1:-1]) / grid.dx
-    du_dy = (u_pad[:, 1:-1, 2:] - u_pad[:, 1:-1, :-2]) / grid.dy
-    dv_dx = (v_pad[:, 2:, 1:-1] - v_pad[:, :-2, 1:-1]) / grid.dx
-    dv_dy = (v_pad[:, 1:-1, 2:] - v_pad[:, 1:-1, :-2]) / grid.dy
-    eps_11 = du_dx
-    eps_22 = dv_dy
-    eps_12 = 0.5 * (du_dy + dv_dx)
-    return eps_11, eps_22, eps_12
+    """Strain rate tensor in the local orthonormal grid basis.
+
+    Grid lines cross at up to 30 degrees from a right angle, so a difference
+    along ``j`` is not the derivative along the second basis vector; the
+    Cartesian form also carries the turning of the basis (#3031).
+    """
+    x, y = _cubed_sphere_basis(grid)
+    wind = u_ice[..., None] * x + v_ice[..., None] * y
+    d_e, d_n = _cubed_sphere_cartesian_gradient(
+        wind[..., None, :], *_tangent_basis(grid.lat, grid.lon), grid)
+    cos_a, sin_a = grid.cos_angle[..., None], grid.sin_angle[..., None]
+    d_x = cos_a * d_e[..., 0, :] + sin_a * d_n[..., 0, :]
+    d_y = -sin_a * d_e[..., 0, :] + cos_a * d_n[..., 0, :]
+    return (jnp.sum(d_x * x, axis=-1), jnp.sum(d_y * y, axis=-1),
+            0.5 * jnp.sum(d_x * y + d_y * x, axis=-1))
+
+
+def cubed_sphere_tensor_divergence(
+    s11: jnp.ndarray,
+    s22: jnp.ndarray,
+    s12: jnp.ndarray,
+    grid: CubedSphereGrid,
+) -> tuple[jnp.ndarray, jnp.ndarray]:
+    """Divergence of a symmetric tangent tensor, both in the grid basis.
+
+    ``S = s11 xx + s22 yy + s12 (xy + yx)`` is differentiated as nine
+    Earth-fixed components (scalars, so face halos need no rotation).
+    """
+    x, y = _cubed_sphere_basis(grid)
+    east, north = _tangent_basis(grid.lat, grid.lon)
+    # rows S[a, :] = x_a (s11 x + s12 y) + y_a (s12 x + s22 y)
+    tensor = (x[..., :, None] * (s11[..., None] * x + s12[..., None] * y)[..., None, :]
+              + y[..., :, None] * (s12[..., None] * x + s22[..., None] * y)[..., None, :])
+    d_e, d_n = _cubed_sphere_cartesian_gradient(tensor, east, north, grid)
+    div = jnp.sum(d_e * east[..., :, None] + d_n * north[..., :, None], axis=-2)
+    return jnp.sum(div * x, axis=-1), jnp.sum(div * y, axis=-1)
 
 
 def _strain_rates_latlon(
@@ -239,14 +258,14 @@ def strain_rates(
     3e-15 to 3e-14 s^-2, consistent with fp64 roundoff.
 
     Grid-agnostic dispatcher:
-        * ``CubedSphereGrid`` → cubed-sphere FD with vector halo
-          exchange + cross-face rotation.
+        * ``CubedSphereGrid`` → centered FD of the Cartesian wind with the
+          oblique grid-line Jacobian.
         * ``LatLonGrid`` → A-grid centered FD with spherical connection terms.
         * ``VoronoiMesh`` → Green-Gauss cell-centered gradient via
           existing MPAS connectivity (``edgesOnCell``,
           ``edgeSignOnCell``, ``angleEdge``).
 
-    Cubed-sphere and Voronoi retain their original componentwise derivatives.
+    Voronoi retains its original componentwise derivatives.
     """
     if _is_voronoi_mesh(grid):
         return _strain_rates_voronoi(u_ice, v_ice, grid)
@@ -263,6 +282,13 @@ def _tangent_basis(lat, lon):
     east = jnp.stack((-sin_lon, cos_lon, jnp.zeros_like(lon)), axis=-1)
     north = jnp.stack((-sin_lat * cos_lon, -sin_lat * sin_lon, cos_lat), axis=-1)
     return east, north
+
+
+def _cubed_sphere_basis(grid):
+    """Orthonormal grid basis: x along ``i`` grid lines, y 90 degrees left of it."""
+    east, north = _tangent_basis(grid.lat, grid.lon)
+    cos_a, sin_a = grid.cos_angle[..., None], grid.sin_angle[..., None]
+    return cos_a * east + sin_a * north, -sin_a * east + cos_a * north
 
 
 def _cubed_sphere_cartesian_gradient(wind, east, north, grid):

@@ -1,0 +1,90 @@
+"""Cube sea-ice stress divergence and strain against exact fields (#3031).
+
+The old operators differenced along the oblique grid lines as if they were
+perpendicular and mixed face bases at panel edges: for the tensor below the
+force error grew from 84 % at C12 to 249 % at C96, and solid rotation had
+0.29 U/R of false strain.
+"""
+import jax
+import jax.numpy as jnp
+import numpy as np
+import pytest
+from jax.test_util import check_grads
+
+from legoesm.core.precision import PrecisionPolicy, get_policy, set_policy
+from legoesm.grids.cubed_sphere import create_cubed_sphere
+from legoesm.grids.horizontal_kinematics import strain_rates
+from legoesm.ice.dynamics import stress_divergence
+
+pytestmark = pytest.mark.skipif(
+    not jax.config.jax_enable_x64, reason="needs JAX_ENABLE_X64=1")
+
+C = np.array([[1.0, 0.4, -0.3], [0.4, -0.5, 0.7], [-0.3, 0.7, 0.2]])
+A = np.array([0.3, -0.8, 0.5])
+
+
+@pytest.fixture(autouse=True)
+def fp64_policy():
+    old = get_policy()
+    set_policy(PrecisionPolicy.fp64())
+    yield
+    set_policy(old)
+
+
+def _frame(n):
+    g = create_cubed_sphere(n)
+    lat, lon, a = (np.asarray(v) for v in (g.lat, g.lon, g.angle))
+    r = np.stack([np.cos(lat) * np.cos(lon), np.cos(lat) * np.sin(lon), np.sin(lat)], -1)
+    e = np.stack([-np.sin(lon), np.cos(lon), 0 * lon], -1)
+    nn = np.cross(r, e)
+    c, s = np.cos(a)[..., None], np.sin(a)[..., None]
+    return g, r, c * e + s * nn, -s * e + c * nn
+
+
+def _rms(g, *errs):
+    w = np.asarray(g.area)
+    return float(np.sqrt(np.sum(w * sum(np.asarray(q) ** 2 for q in errs)) / w.sum()))
+
+
+def _stress_error(n):
+    """S = tangent part of the constant tensor C; exactly div S = -3 (C r) / R."""
+    g, r, x, y = _frame(n)
+    q = lambda p, t: jnp.asarray(np.einsum("...i,ij,...j", p, C, t))  # noqa: E731
+    fx, fy = stress_divergence(q(x, x), q(y, y), q(x, y), g)
+    want = -3.0 * r @ C / float(g.radius)
+    ex, ey = np.sum(want * x, -1), np.sum(want * y, -1)
+    return _rms(g, fx - ex, fy - ey) / _rms(g, ex, ey)
+
+
+def _strain_error(n):
+    """u = tangent part of the constant A: exactly eps = -(A.r) / R times identity."""
+    g, r, x, y = _frame(n)
+    e11, e22, e12 = strain_rates(jnp.asarray(x @ A), jnp.asarray(y @ A), g)
+    want = -(r @ A) / float(g.radius)
+    return _rms(g, e11 - want, e22 - want, e12) / _rms(g, want, want)
+
+
+@pytest.mark.parametrize("error", [_stress_error, _strain_error])
+def test_error_converges(error):
+    e = [error(n) for n in (12, 24, 48)]
+    # C48 measured: stress 1.12e-3, strain 5.1e-4; limit 1.25 x the larger
+    assert e[2] < 1.4e-3, e
+    assert e[0] / e[1] > 2.8 and e[1] / e[2] > 2.8, e     # at least order 1.5
+
+
+def test_solid_rotation_has_no_strain():
+    g, r, x, y = _frame(24)
+    wind = np.cross(A, r)
+    eps = strain_rates(jnp.asarray(np.sum(wind * x, -1)), jnp.asarray(np.sum(wind * y, -1)), g)
+    assert _rms(g, *eps) * float(g.radius) < 1e-3
+
+
+def test_gradient():
+    g, _, x, y = _frame(6)
+
+    def f(k):
+        s = strain_rates(k * jnp.asarray(x @ A), jnp.asarray(y @ A), g)
+        fx, fy = stress_divergence(*s, g)
+        return 1e12 * jnp.sum(fx**2 + fy**2) * 1e12
+
+    check_grads(f, (1.3,), order=2, modes=("fwd", "rev"))
