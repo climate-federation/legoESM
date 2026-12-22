@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import importlib.util
 import pathlib
+import sys
 
 import numpy as np
 import pytest
@@ -14,6 +15,8 @@ _REPO = pathlib.Path(__file__).resolve().parents[4]
 @pytest.fixture(scope="module")
 def m():
     p = _REPO / "scripts/data/landbench/download/era5_recompress.py"
+    if str(p.parent) not in sys.path:  # the script imports its sibling _common
+        sys.path.insert(0, str(p.parent))
     spec = importlib.util.spec_from_file_location("era5_recompress", p)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
