@@ -152,18 +152,18 @@ def _series_drift(vals: list[float]) -> dict:
 FV3_TE_COLUMN = "total_energy_fv3_te"
 
 
-def read_fv3_te(csv_path: Path) -> dict | None:
-    """:func:`_series_drift` of the :data:`FV3_TE_COLUMN` column of a
+def read_scalar_drift(csv_path: Path, column: str = FV3_TE_COLUMN) -> dict | None:
+    """:func:`_series_drift` of the requested column of a
     case's ``mean_timeseries.csv``; None if the file or column is absent
     (an unparsable sample reads NaN and fails)."""
     if not csv_path.is_file():
         return None
     rows = list(csv.DictReader(csv_path.read_text().splitlines()))
-    if not rows or FV3_TE_COLUMN not in rows[0]:
+    if not rows or column not in rows[0]:
         return None
     vals, times = [], []
     for r in rows:
-        for col, out in ((FV3_TE_COLUMN, vals), ("time_days", times)):
+        for col, out in ((column, vals), ("time_days", times)):
             try:
                 out.append(float(r[col]))
             except (KeyError, TypeError, ValueError):
@@ -171,47 +171,49 @@ def read_fv3_te(csv_path: Path) -> dict | None:
     return {**_series_drift(vals), "times": times}
 
 
-def freeze_fv3_te_entry(got: dict) -> dict:
-    """Manifest ``fv3_te`` budget of a reviewed run: the conservation
-    budgets' rule (legacy x1.25 limit, evolution floor, frozen x0)."""
+def freeze_scalar_entry(got: dict, column: str = FV3_TE_COLUMN) -> dict:
+    """A scalar's reviewed drift contract; dry total energy uses exact x1.25."""
     m = got["max"]
     if not math.isfinite(m):
-        raise ValueError(f"non-finite baseline FV3 te drift ({m!r})")
-    return {"column": FV3_TE_COLUMN, "mode": got["mode"], "measured": m,
-            "max": legacy_budget(m), "min": evolution_floor(m),
+        raise ValueError(f"non-finite baseline {column} drift ({m!r})")
+    maximum = m * LEGACY_HEADROOM if column == "total_energy" else legacy_budget(m)
+    return {"column": column, "mode": got["mode"], "measured": m,
+            "max": maximum, "min": evolution_floor(m),
             "x0": got["x0"], "times_days": got["times"]}
 
 
-def fv3_te_failures(frozen: dict | None, got: dict | None,
-                    allow_unfrozen: bool = False) -> list[str]:
-    """The FV3 te drift within its own frozen budget (in ADDITION to the
+def scalar_budget_failures(frozen: dict | None, got: dict | None,
+                           allow_unfrozen: bool = False, *,
+                           label: str = "FV3 te",
+                           column: str = FV3_TE_COLUMN) -> list[str]:
+    """The scalar drift within its own frozen budget (in ADDITION to the
     energy budget on H); a series the manifest does not budget, or a
     budgeted one that disappeared, fails."""
     if got is None:
         return [] if frozen is None else [
-            f"FV3 te series ({FV3_TE_COLUMN}) missing although budgeted"]
+            f"{label} series ({column}) missing although budgeted"]
     if frozen is None:
         return [] if allow_unfrozen else [
-            f"FV3 te series ({FV3_TE_COLUMN}) present but not budgeted in "
-            f"the manifest (register it with --freeze-fv3-te)"]
+            f"{label} series ({column}) present but not budgeted in "
+            "the manifest"]
     fails = []
     want = frozen["times_days"]
     if len(got["times"]) != len(want) or not all(
             math.isclose(a, b, rel_tol=1e-9, abs_tol=1e-9)
             for a, b in zip(got["times"], want)):
-        fails.append("FV3 te sample times differ from the baseline")
+        fails.append(f"{label} sample times differ from the baseline")
     if not math.isclose(got["x0"], frozen["x0"], rel_tol=IC_RTOL,
                         abs_tol=1e-300):
-        fails.append(f"FV3 te initial integral {got['x0']!r} != baseline "
+        fails.append(f"{label} initial integral {got['x0']!r} != baseline "
                      f"{frozen['x0']!r} (initial condition changed)")
     if got["mode"] != frozen["mode"]:
-        fails.append(f"FV3 te drift mode {got['mode']} != manifest "
+        fails.append(f"{label} drift mode {got['mode']} != manifest "
                      f"{frozen['mode']}")
     if not (got["max"] <= frozen["max"]):          # NaN fails
-        fails.append(f"FV3 te max drift {got['max']:.3e} ({frozen['mode']}) "
+        fails.append(f"{label} max drift {got['max']:.3e} ({frozen['mode']}) "
                      f"exceeds its budget {frozen['max']:.3e}")
     if not (got["max"] >= frozen.get("min", 0.0)):
-        fails.append(f"FV3 te max drift {got['max']:.3e} below the evolution "
+        fails.append(f"{label} max drift {got['max']:.3e} below the evolution "
                      f"floor {frozen['min']:.3e}")
     return fails
 
@@ -854,16 +856,16 @@ def freeze_reference_errors(run_dir: Path, grid: str, manifest: dict) -> dict:
 
 
 def freeze_fv3_te(run_dir: Path, grid: str, manifest: dict) -> dict:
-    """Write each PASS case's FV3 te budget (:func:`freeze_fv3_te_entry`)
+    """Write each PASS case's FV3 te budget (:func:`freeze_scalar_entry`)
     into the manifest (only for a run that passes every other check)."""
     summary = json.loads((run_dir / "summary.json").read_text())
     cases = manifest["grids"][grid]["cases"]
     for rec in summary["results"]:
         key = case_key(rec)
         if rec.get("status") == "PASS" and key in cases:
-            got = read_fv3_te(case_dir(run_dir, rec) / "mean_timeseries.csv")
+            got = read_scalar_drift(case_dir(run_dir, rec) / "mean_timeseries.csv")
             if got is not None:
-                cases[key]["fv3_te"] = freeze_fv3_te_entry(got)
+                cases[key]["fv3_te"] = freeze_scalar_entry(got)
             else:
                 cases[key].pop("fv3_te", None)
     return manifest
@@ -964,9 +966,22 @@ def _validate_case(run_dir: Path, rec: dict, exp: dict,
     if not allow_unfrozen_reference:
         fails += reference_error_failures(exp.get("reference_errors"), refs)
     # FV3's native te0_2d energy (cube rows): its own budget, besides H's
-    fails += fv3_te_failures(exp.get("fv3_te"),
-                             read_fv3_te(cdir / "mean_timeseries.csv"),
+    fails += scalar_budget_failures(exp.get("fv3_te"),
+                             read_scalar_drift(cdir / "mean_timeseries.csv"),
                              allow_unfrozen_fv3_te)
+    if (rec.get("grid"), case_key(rec)) == (
+            "icosahedral", "nonhydrostatic/dcmip_tc2/height"):
+        total = exp.get("nh_total_energy")
+        if total is None:
+            fails.append("dry total energy has no reviewed budget")
+        else:
+            fails += scalar_budget_failures(
+                total, read_scalar_drift(cdir / "mean_timeseries.csv", "total_energy"),
+                label="dry total energy", column="total_energy")
+        detector = (exp.get("conservation") or {}).get("energy", {})
+        if detector.get("quantity") != "mean_theta_prime" or \
+                detector.get("role") != "change_detector":
+            fails.append("theta mean must be labelled as a change detector")
     budget = exp.get("conservation")
     got = read_conservation(cdir / "conservation_timeseries.csv")
     if budget is None and "no_conservation" not in exp:
@@ -992,19 +1007,20 @@ def _validate_case(run_dir: Path, rec: dict, exp: dict,
                      f"baseline end {budget['t_end_days']} d)")
     for q in ("mass", "energy"):
         b = budget[q]
+        label = b.get("quantity", q)
         if not math.isclose(got[f"{q}_x0"], b["x0"], rel_tol=IC_RTOL,
                             abs_tol=1e-300):
-            fails.append(f"{q} initial integral {got[f'{q}_x0']!r} != "
+            fails.append(f"{label} initial integral {got[f'{q}_x0']!r} != "
                          f"baseline {b['x0']!r} (initial condition changed)")
         if got[f"{q}_mode"] != b["mode"]:
-            fails.append(f"{q} drift mode {got[f'{q}_mode']} != manifest "
+            fails.append(f"{label} drift mode {got[f'{q}_mode']} != manifest "
                          f"{b['mode']}")
         val = got[f"{q}_max"]
         if not (val <= b["max"]):          # NaN fails
-            fails.append(f"{q} max drift {val:.3e} ({b['mode']}) exceeds "
+            fails.append(f"{label} max drift {val:.3e} ({b['mode']}) exceeds "
                          f"budget {b['max']:.3e}")
         if not (val >= b.get("min", 0.0)):
-            fails.append(f"{q} max drift {val:.3e} below the evolution floor "
+            fails.append(f"{label} max drift {val:.3e} below the evolution floor "
                          f"{b['min']:.3e}: the case did not integrate like "
                          f"its baseline")
     return fails
@@ -1045,9 +1061,9 @@ def build_grid_entry(run_dir: Path, grid: str, skip_reasons: dict) -> dict:
             refs = reference_errors(cdir, rec)
             if refs:
                 entry["reference_errors"] = freeze_reference_entry(refs)
-            fv3 = read_fv3_te(cdir / "mean_timeseries.csv")
+            fv3 = read_scalar_drift(cdir / "mean_timeseries.csv")
             if fv3 is not None:
-                entry["fv3_te"] = freeze_fv3_te_entry(fv3)
+                entry["fv3_te"] = freeze_scalar_entry(fv3)
         got = read_conservation(cdir / "conservation_timeseries.csv")
         if got is not None:
             if not got["times_ok"] or got["n_samples"] < 2:
@@ -1068,6 +1084,13 @@ def build_grid_entry(run_dir: Path, grid: str, skip_reasons: dict) -> dict:
             entry["no_conservation"] = (
                 "the matrix writes no conservation series for this case "
                 "(baseline); conservation is not gated for it")
+        if (grid, key) == ("icosahedral", "nonhydrostatic/dcmip_tc2/height"):
+            total = read_scalar_drift(cdir / "mean_timeseries.csv", "total_energy")
+            if total is None or total["mode"] != "rel":
+                raise ValueError(f"{key}: dry total energy needs a relative series")
+            entry["nh_total_energy"] = freeze_scalar_entry(total, "total_energy")
+            entry["conservation"]["energy"].update(
+                quantity="mean_theta_prime", units="K", role="change_detector")
         cases[key] = entry
     return {"cases": cases}
 

@@ -2593,7 +2593,8 @@ def _save_conservation(output_dir: Path, case_name: str, diag: dict,
     axes[1].axhline(0, color="0.3", ls="--", lw=0.8)
     axes[1].set_ylabel(energy_ylabel)
     axes[1].set_xlabel("Time (days)")
-    axes[1].set_title(f"{energy_key} conservation")
+    energy_role = "change detector" if energy_key == "mean_theta_prime" else "conservation"
+    axes[1].set_title(f"{energy_key} {energy_role}")
     axes[1].grid(True, alpha=0.25)
     fig.suptitle(f"{case_name} — conservation diagnostics", fontsize=12)
     fig.tight_layout()
@@ -5485,6 +5486,42 @@ def _mpas_pe_energy_fn(mesh, sigma):
     return energy
 
 
+def _mpas_nh_dry_energy_fn(mesh, hcoord, terrain_metric, base_state):
+    """Dry total energy [J]: native KE + EOS internal + physical potential.
+
+    Reuse compute_nh_energy's rho J dz dA integral. Singleton axes adapt
+    MPAS cells to that diagnostic's cube layout without changing weights.
+    """
+    from legoesm.core.conservation import compute_nh_energy
+    from legoesm.core.operators_voronoi import kinetic_energy_cell_3d
+    from legoesm.atmosphere.dynamics.gcm.compressible_euler import (
+        compute_exner_perturbation,
+    )
+
+    hc = hcoord if base_state is None else hcoord._replace(
+        rho_ref=base_state.rho, theta_ref=base_state.theta,
+        exner_ref=base_state.exner)
+    grid = SimpleNamespace(area=jnp.asarray(mesh.areaCell)[None, None, :])
+    metric = SimpleNamespace(
+        jacobian=terrain_metric.jacobian[None, None, :])
+
+    def energy(s):
+        # z increases upward; PE is +g*z, using physical terrain heights.
+        theta = hc.theta_ref + s.theta_prime.data
+        exner = hc.exner_ref + compute_exner_perturbation(
+            s.rho_prime.data, s.theta_prime.data, hc)
+        st = SimpleNamespace(**{
+            k: SimpleNamespace(data=getattr(s, k).data[None, None, ...])
+            for k in ("w", "theta_prime", "rho_prime")})
+        return compute_nh_energy(
+            st, grid, hc, metric,
+            temperature=(theta * exner)[None, None, ...],
+            physical_height=terrain_metric.z_full_3d[None, None, ...],
+            horizontal_kinetic_energy=kinetic_energy_cell_3d(
+                s.u.data, mesh)[None, None, ...])["total_energy"]
+    return energy
+
+
 def _duo_pe_energy_fn(duo):
     """FV3 duo total energies [J], ``b -> (H, te)``.
 
@@ -7657,6 +7694,8 @@ def run_nonhydrostatic(tc: TestCase, output_dir: Path, days: float, *,
             fix_mass=True, anchor_mass_to_initial=True)
         model = MPASCompressibleEulerModel(
             mesh, hcoord, tmetric, nh_config, base_state=base_state)
+        energy_fn = (_mpas_nh_dry_energy_fn(mesh, hcoord, tmetric, base_state)
+                     if test_case == "tc2a" else None)
 
         lon_cell = np.asarray(mesh.lonCell, dtype=np.float64) * 180 / np.pi
         lat_cell = np.asarray(mesh.latCell, dtype=np.float64) * 180 / np.pi
@@ -7700,6 +7739,8 @@ def run_nonhydrostatic(tc: TestCase, output_dir: Path, days: float, *,
                 "mass":             float(compute_nh_dry_mass_mpas(
                     s.rho_prime.data, hcoord, tmetric, mesh)),
             }
+            if energy_fn is not None:
+                out["total_energy"] = float(energy_fn(s))
             if _bubble_mask is not None and _bubble_mask.any():
                 w_col = jnp.max(jnp.abs(s.w.data), axis=-1)   # on device
                 out["max_abs_w_bubble"] = float(jnp.max(
@@ -8035,7 +8076,7 @@ def run_nonhydrostatic(tc: TestCase, output_dir: Path, days: float, *,
         mass_key="mean_rho_prime", energy_key="mean_theta_prime",
         scalar_units={
             "max_abs_w": "m/s", "mean_theta_prime": "K",
-            "mean_rho_prime": "kg/m^3"})
+            "mean_rho_prime": "kg/m^3", "total_energy": "J"})
 
     return "PASS" if ok else "FAIL", wall, notes
 

@@ -323,7 +323,7 @@ FROZEN_FACTORY_CONFIGS: dict[tuple[str, str, str], str] = {
 # #2900): seven pairs (nh_mpas, ocean_latlon, ocean_mpas, pe_latlon, pe_mpas,
 # pe_spectral, sw_mpas). All 19 probes were stepped in both trees: every
 # drift and initial integral is identical to every digit. Limits unchanged.
-FROZEN_VARIANT_REBINDS: dict[str, tuple[str, str]] = {
+FROZEN_VARIANT_REBINDS: dict[str, tuple[object, object]] = {
     "nh_cubed_sphere": ("hydrostatic=False km=32 eta=cam6_l32 C36 cfg=767c2b268b", "hydrostatic=False km=32 eta=cam6_l32 C36 cfg=d42e424152"),
     "nh_icon": ("icon3L20 cfg=4f3015d26b", "icon3L20 cfg=84ee9cccfc"),
     "nh_mpas": ("ico4L20 cfg=ef33d7907e", "ico4L20 cfg=4a1d8b05ce"),
@@ -340,6 +340,31 @@ FROZEN_VARIANT_REBINDS: dict[str, tuple[str, str]] = {
     "sw_latlon": ("72x144 cfg=88e6374b1d", "72x144 cfg=e1f72347a7"),
     "sw_mpas": ("ico4 cfg=ee2149cd04", "ico4 cfg=75d2504e3b"),
     "sw_spectral": ("T21 cfg=4b7bdbf72e", "T21 cfg=07decd8fda"),
+    '/grids/icosahedral/cases/nonhydrostatic/dcmip_tc2/height/conservation/energy': (
+        {'max': 0.0031,
+         'measured': 0.002403186491482,
+         'min': 0.001201593245741,
+         'mode': 'abs',
+         'x0': 0.0},
+        {'max': 0.0068,
+         'measured': 0.005406433340839,
+         'min': 0.0027032166704195,
+         'mode': 'abs',
+         'quantity': 'mean_theta_prime',
+         'role': 'change_detector',
+         'units': 'K',
+         'x0': 0.0},
+    ),
+    '/grids/icosahedral/cases/nonhydrostatic/dcmip_tc2/height/artifacts/mean_timeseries.csv/columns': (
+        ['step', 'time_days', 'max_abs_w', 'mean_theta_prime', 'mean_rho_prime', 'mass'],
+        ['step',
+         'time_days',
+         'max_abs_w',
+         'mean_theta_prime',
+         'mean_rho_prime',
+         'mass',
+         'total_energy'],
+    ),
 }
 
 FROZEN_NEW_CASE_LIMITS: dict[str, dict[str, float]] = {
@@ -459,3 +484,24 @@ def test_planted_fv3_te_freeze_failures():
     h = json.loads(json.dumps(base))
     h["grids"][g]["cases"]["new"] = {"fv3_te": {"max": 1.0, "x0": 1.0}}
     assert any("unreviewed" in e for e in fv3_te_freeze_failures(h, fz))
+
+
+# Reviewed dry TC2 energy, ico5/L40, dt=6 s, 300 s. The independent
+# tc2_energy_1 probe and shared diagnostic agree to fp64 roundoff.
+FROZEN_TC2_TOTAL_ENERGY = (1.1383022250042842e-06, 1.4228777812553552e-06, 3.1185268683418905e+21)
+
+
+def test_tc2_total_energy_and_theta_detector_contract():
+    import json
+    from pathlib import Path
+    manifest = json.loads(Path(__file__).with_name("matrix_manifest.json").read_text())
+    case = manifest["grids"]["icosahedral"]["cases"]["nonhydrostatic/dcmip_tc2/height"]
+    energy = case["nh_total_energy"]
+    measured, maximum, initial = FROZEN_TC2_TOTAL_ENERGY
+    assert energy["column"] == "total_energy" and energy["mode"] == "rel"
+    assert energy["measured"] == measured
+    assert energy["max"] == maximum == 1.25 * measured
+    assert energy["x0"] == initial
+    theta = case["conservation"]["energy"]
+    assert theta["quantity"] == "mean_theta_prime"
+    assert theta["units"] == "K" and theta["role"] == "change_detector"

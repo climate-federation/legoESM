@@ -1066,3 +1066,41 @@ def test_manifest_fv3_te_budgets_follow_the_legacy_rule():
             assert b["times_days"] == case["conservation"]["times_days"], (
                 grid, key)
     assert n >= 1
+
+
+def test_tc2_total_energy_and_theta_detector_are_independent(tmp_path):
+    """A theta match cannot hide a total-energy violation (or vice versa)."""
+    from copy import deepcopy
+    rec = dict(_case("nonhydrostatic", "dcmip_tc2", "height"), grid="icosahedral")
+    key = dg.case_key(rec)
+    root = tmp_path / "tc2"
+    _write(root, [rec], {key: [(1.0, 0.0), (1.0, 0.005)]})
+    cdir = dg.case_dir(root, rec)
+    scalar = cdir / "mean_timeseries.csv"
+    scalar.write_text("time_days,total_energy\n0,1e20\n1,9.99999e19\n")
+    exp = dg.build_grid_entry(root, "icosahedral", {})["cases"][key]
+    energy = dg.read_scalar_drift(scalar, "total_energy")
+    exp["nh_total_energy"] = {
+        "column": "total_energy", "mode": "rel", "measured": energy["max"],
+        "min": dg.evolution_floor(energy["max"]),
+        "max": 1.25 * energy["max"], "x0": energy["x0"],
+        "times_days": energy["times"]}
+    exp["conservation"]["energy"].update(
+        quantity="mean_theta_prime", units="K", role="change_detector")
+    def check(e):
+        return dg._validate_case(root, rec, e, False)
+
+    assert check(exp) == []
+    scalar.write_text("time_days,total_energy\n0,1e20\n1,9.99998e19\n")
+    assert any("dry total energy max drift" in e for e in check(exp))
+    scalar.write_text("time_days,total_energy\n0,1e20\n1,9.99999e19\n")
+    path = cdir / "conservation_timeseries.csv"
+    path.write_text(path.read_text().replace("0.005", "0.01"))
+    assert any("mean_theta_prime max drift" in e for e in check(exp))
+    # Removing both declaration and series cannot erase the requirement.
+    del exp["nh_total_energy"]
+    scalar.write_text("time_days,mean_theta_prime\n0,0\n1,0.005\n")
+    assert any("no reviewed budget" in e for e in check(exp))
+    missing = deepcopy(exp)
+    missing["nh_total_energy"] = {**energy, "times_days": energy["times"]}
+    assert any("total_energy) missing" in e for e in check(missing))

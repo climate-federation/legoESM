@@ -414,7 +414,15 @@ def check_ratchet(base: dict, head: dict, what: str,
                         errs.append(f"{what}{path}/{name}/{arr}: schema "
                                     f"loosened {bs[arr]} -> {hs[arr]}")
             else:
-                if hs.get("columns") != bs["columns"] or \
+                columns_path = path + "/" + name + "/columns"
+                pair = (reviewed_rebinds or {}).get(columns_path)
+                rebound_columns = (
+                    columns_path == "/grids/icosahedral/cases/"
+                    "nonhydrostatic/dcmip_tc2/height/artifacts/"
+                    "mean_timeseries.csv/columns"
+                    and pair is not None
+                    and tuple(pair) == (bs["columns"], hs.get("columns")))
+                if (hs.get("columns") != bs["columns"] and not rebound_columns) or \
                         hs.get("rows") != bs["rows"] or \
                         hs.get("ragged_rows", 0) > bs.get("ragged_rows", 0):
                     errs.append(f"{what}{path}/{name}: columns/rows changed")
@@ -424,6 +432,13 @@ def check_ratchet(base: dict, head: dict, what: str,
                                     f"non-finite allowance raised")
 
     def walk(b, h, path):
+        # The authorized TC2 theta statistic is re-frozen as a change
+        # detector. Only this exact reviewed contract transition is admitted.
+        if path == ("/grids/icosahedral/cases/nonhydrostatic/dcmip_tc2/"
+                    "height/conservation/energy"):
+            pair = (reviewed_rebinds or {}).get(path)
+            if pair is not None and tuple(pair) == (b, h):
+                return
         if path.endswith("/range_waivers") and isinstance(b, dict):
             return waivers(b, h, path)
         if path.endswith("/artifacts") and isinstance(b, dict):

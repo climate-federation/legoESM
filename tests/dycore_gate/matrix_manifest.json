@@ -33472,7 +33472,8 @@
         "max_abs_w",
         "mean_theta_prime",
         "mean_rho_prime",
-        "mass"
+        "mass",
+        "total_energy"
        ],
        "rows": 26,
        "nonfinite": {},
@@ -33771,14 +33772,53 @@
       },
       "energy": {
        "mode": "abs",
-       "measured": 0.002403186491482,
-       "max": 0.0031,
-       "min": 0.001201593245741,
-       "x0": 0.0
+       "x0": 0.0,
+       "measured": 0.005406433340839,
+       "max": 0.0068,
+       "min": 0.0027032166704195,
+       "quantity": "mean_theta_prime",
+       "units": "K",
+       "role": "change_detector"
       }
      },
      "identity": {
       "legoesm.atmosphere.dynamics.gcm.compressible_euler_mpas.MPASCompressibleEulerModel|": 50
+     },
+     "nh_total_energy": {
+      "column": "total_energy",
+      "mode": "rel",
+      "measured": 1.1383022250042842e-06,
+      "max": 1.4228777812553552e-06,
+      "min": 5.691511125021421e-07,
+      "x0": 3.1185268683418905e+21,
+      "times_days": [
+       0.0,
+       0.00013889,
+       0.00027778,
+       0.00041667,
+       0.00055556,
+       0.00069444,
+       0.00083333,
+       0.00097222,
+       0.00111111,
+       0.00125,
+       0.00138889,
+       0.00152778,
+       0.00166667,
+       0.00180556,
+       0.00194444,
+       0.00208333,
+       0.00222222,
+       0.00236111,
+       0.0025,
+       0.00263889,
+       0.00277778,
+       0.00291667,
+       0.00305556,
+       0.00319444,
+       0.00333333,
+       0.00347222
+      ]
      }
     },
     "nonhydrostatic/dcmip_tc3/height": {

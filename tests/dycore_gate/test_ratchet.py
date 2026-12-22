@@ -284,3 +284,49 @@ def test_planted_fv3_te_budget_is_ratcheted():
     head = json.loads(json.dumps(base))
     head["grids"]["g"]["cases"]["c"]["fv3_te"]["max"] = 1.1e-7   # tighter
     assert check_ratchet(base, head, "x") == []
+
+
+def test_tc2_exact_contract_rebinds_do_not_exempt_siblings():
+    """Only the two authorized exact old/new TC2 contracts may change."""
+    from copy import deepcopy
+    path = "/grids/icosahedral/cases/nonhydrostatic/dcmip_tc2/height"
+    energy = {"x0": 0.0, "max": 0.003, "measured": 0.002, "mode": "abs"}
+    columns = ["step", "time_days", "mean_theta_prime"]
+    case = {"conservation": {"energy": energy},
+            "artifacts": {"mean_timeseries.csv": {
+                "columns": columns, "rows": 26, "nonfinite": {},
+                "ragged_rows": 0}}}
+    base = {"grids": {"icosahedral": {"cases": {
+        "nonhydrostatic/dcmip_tc2/height": case}}}}
+    head = deepcopy(base)
+    hc = head["grids"]["icosahedral"]["cases"]["nonhydrostatic/dcmip_tc2/height"]
+    newer = {**energy, "max": 0.007, "measured": 0.005,
+             "quantity": "mean_theta_prime", "units": "K", "role": "change_detector"}
+    hc["conservation"]["energy"] = newer
+    hc["artifacts"]["mean_timeseries.csv"]["columns"] = columns + ["total_energy"]
+    rb = {path + "/conservation/energy": (energy, newer),
+          path + "/artifacts/mean_timeseries.csv/columns": (
+              columns, columns + ["total_energy"])}
+    def check(b, h, r):
+        return check_ratchet(b, h, "matrix_manifest.json", None, r)
+
+    assert check(base, head, rb) == []
+    assert check(base, head, {})
+    for key in rb:
+        wrong_old = {**rb, key: ({"wrong": True}, rb[key][1])}
+        wrong_new = {**rb, key: (rb[key][0], {"wrong": True})}
+        assert check(base, head, wrong_old)
+        assert check(base, head, wrong_new)
+    for field, value in [("rows", 1), ("ragged_rows", 1),
+                         ("nonfinite", {"total_energy": [1]})]:
+        bad = deepcopy(head)
+        bad["grids"]["icosahedral"]["cases"]["nonhydrostatic/dcmip_tc2/height"][
+            "artifacts"]["mean_timeseries.csv"][field] = value
+        assert check(base, bad, rb), field
+    # The same exact pair cannot authorize a different case's change.
+    for tree in (base, head):
+        cases = tree["grids"]["icosahedral"]["cases"]
+        cases["nonhydrostatic/dcmip_tc1/height"] = cases.pop(
+            "nonhydrostatic/dcmip_tc2/height")
+    sibling = {k.replace("tc2", "tc1"): v for k, v in rb.items()}
+    assert check(base, head, sibling)

@@ -2013,6 +2013,10 @@ def compute_nh_energy(
     grid: CubedSphereGrid,
     height_coord,
     terrain_metric,
+    *,
+    temperature=None,
+    physical_height=None,
+    horizontal_kinetic_energy=None,
 ) -> dict[str, jax.Array]:
     """Compute energy diagnostics for the non-hydrostatic CE model.
 
@@ -2023,12 +2027,18 @@ def compute_nh_energy(
         'internal_energy': ∫ c_v·T·rho·J·dz·dA
         'potential_energy': ∫ g·z·rho·J·dz·dA
         'total_energy': sum of all three
+
+    By default temperature uses the reference Exner and height uses z*;
+    this is a proxy on terrain. Callers with an exact EOS and physical
+    heights can supply them, plus native horizontal specific kinetic
+    energy for a staggered grid. These arrays use the state's cell layout.
     """
     # iter-43: promote energy fields to fp64 budget accumulator (see
     # compute_hydrostatic_energy docstring above).
     acc = conservation_accumulator()
-    u = state.u.data.astype(acc)
-    v = state.v.data.astype(acc)
+    if horizontal_kinetic_energy is None:
+        u = state.u.data.astype(acc)
+        v = state.v.data.astype(acc)
     w = state.w.data.astype(acc)
     theta_p = state.theta_prime.data.astype(acc)
     rho_p = state.rho_prime.data.astype(acc)
@@ -2045,6 +2055,8 @@ def compute_nh_energy(
     rho_total = rho_0 + rho_p
     theta_total = theta_0 + theta_p
     T = theta_total * exner_0  # approximate T from theta * exner_ref
+    if temperature is not None:
+        T = jnp.asarray(temperature, dtype=acc)
 
     # w at full levels
     w_full = 0.5 * (w[..., :-1] + w[..., 1:])
@@ -2053,9 +2065,15 @@ def compute_nh_energy(
 
     # KE+IE+PE column reductions all share the level axis and
     # ``weight``; stack the integrands and reduce once.
-    _ke_intg = 0.5 * (u**2 + v**2 + w_full**2)
+    if horizontal_kinetic_energy is None:
+        _ke_intg = 0.5 * (u**2 + v**2 + w_full**2)
+    else:
+        _ke_intg = (jnp.asarray(horizontal_kinetic_energy, dtype=acc)
+                    + 0.5 * w_full**2)
     _ie_intg = c_v * T
     _pe_intg = g * jnp.broadcast_to(z_full[None, None, None, :], T.shape)
+    if physical_height is not None:
+        _pe_intg = g * jnp.asarray(physical_height, dtype=acc)
     _col_triple = jnp.sum(
         jnp.stack([_ke_intg, _ie_intg, _pe_intg], axis=-1)
         * weight[..., None],
