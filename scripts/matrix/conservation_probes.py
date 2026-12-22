@@ -404,41 +404,55 @@ def reachable_functions(fn, owner=None, owners: dict | None = None) -> list:
     return out
 
 
-def _code_constants(function) -> list:
+def _code_constants(function, sources=None):
     """Source literals, independent of bytecode folding and Python minor.
 
     Docstrings and annotations are excluded, including nested definitions.
-    Operators remain exact too: a sign or arithmetic-selector change matters.
-    Source positions determine order; AST field additions do not reorder sites.
-    Inspect the code object so decorated functions keep their OWN source.
+    Operators and their expression tree remain exact too. Positions never
+    enter the hash (f-string positions changed in Python 3.12). The complete
+    file must compile to the running code object; stale source is refused.
+    Bytecode is used only for that check, never as the fingerprint payload.
     """
     import ast
-    import textwrap
-
     code = function.__code__
+    sources = {} if sources is None else sources
     try:
-        lines, start = inspect.getsourcelines(code)
-        tree = ast.parse(textwrap.dedent("".join(lines)))
+        filename = inspect.getsourcefile(code)
+        if filename not in sources:
+            text = Path(filename).read_text()
+            tree = ast.parse(text, filename=filename)
+            def codes(c):
+                yield c
+                for value in c.co_consts:
+                    if inspect.iscode(value):
+                        yield from codes(value)
+            compiled = [c for optimize in (0, 1, 2)
+                        for c in codes(compile(text, code.co_filename, "exec",
+                                               dont_inherit=True,
+                                               optimize=optimize))]
+            sources[filename] = tree, compiled
+        tree, compiled = sources[filename]
     except (OSError, IOError, TypeError, SyntaxError) as exc:
         raise ValueError(f"source unavailable for {function.__qualname__}") from exc
+    if not any(c == code for c in compiled):
+        raise ValueError(f"source stale or transformed for {function.__qualname__}")
     if code.co_name == "<lambda>":
         roots = [n for n in ast.walk(tree) if isinstance(n, ast.Lambda)
-                 and n.lineno + start - 1 == code.co_firstlineno]
+                 and n.lineno == code.co_firstlineno]
     else:
-        roots = [n for n in tree.body
+        roots = [n for n in ast.walk(tree)
                  if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
-                 and n.name == code.co_name]
+                 and n.name == code.co_name and
+                 min([n.lineno] + [d.lineno for d in n.decorator_list]) ==
+                 code.co_firstlineno]
     if len(roots) != 1:
         raise ValueError(f"source ambiguous for {function.__qualname__}")
-    sites = []
-
     def visit(node):
         if type(node).__name__ == "TypeAlias":
-            return
+            return None
         if isinstance(node, ast.Constant):
-            sites.append((node.lineno, node.col_offset, "literal",
-                          type(node.value).__name__, repr(node.value)))
-        # Operator nodes have no source coordinates; their parent does.
+            return ("literal", type(node.value).__name__, repr(node.value))
+        fields = []
         for field, value in ast.iter_fields(node):
             if field in ("annotation", "returns", "type_params", "type_comment"):
                 continue
@@ -449,15 +463,12 @@ def _code_constants(function) -> list:
                         isinstance(children[0].value, ast.Constant) and \
                         isinstance(children[0].value.value, str):
                     children = children[1:]
-            for child in children:
-                if isinstance(child, (ast.operator, ast.unaryop,
-                                      ast.boolop, ast.cmpop)):
-                    sites.append((node.lineno, node.col_offset, "operator",
-                                  type(child).__name__, ""))
-                elif isinstance(child, ast.AST):
-                    visit(child)
-    visit(roots[0])
-    return [site[2:] for site in sorted(sites)]
+            nested = [visit(child) for child in children
+                      if isinstance(child, ast.AST)]
+            if nested:
+                fields.append((field, nested))
+        return (type(node).__name__, fields)
+    return visit(roots[0])
 
 
 #: call sites that pass a fixer ON inside a branch the probe config keeps
@@ -776,6 +787,7 @@ def _defaults_fingerprint(fns) -> list:
     variant digest: a scheme selector in a default OR hard-coded in a
     delegate body changes the digest."""
     out = []
+    sources = {}
     for f in fns:
         if isinstance(f, functools.partial):
             def canon(v):
@@ -789,6 +801,7 @@ def _defaults_fingerprint(fns) -> list:
                         [canon(a) for a in f.args],
                         sorted((k, canon(v)) for k, v in f.keywords.items())))
             continue
+        consts = _code_constants(f, sources)
         try:
             params = inspect.signature(f, follow_wrapped=False).parameters
         except (TypeError, ValueError):
@@ -801,7 +814,6 @@ def _defaults_fingerprint(fns) -> list:
                 d[k] = _canonical(p.default)
             except ValueError:
                 d[k] = ("unfingerprintable", type(p.default).__qualname__)
-        consts = _code_constants(f)
         out.append((f"{f.__module__}.{f.__qualname__}", sorted(d.items()),
                     consts, sorted(_selector_globals(f).items())))
     return sorted(out, key=repr)
@@ -828,13 +840,16 @@ def _rounded_floats(array):
     from decimal import Decimal, localcontext
 
     a = np.asarray(array)
-    if not np.all(np.isfinite(a)):
-        raise ValueError("non-finite floating value in a config fingerprint")
     parts = np.stack((a.real, a.imag), axis=-1) if a.dtype.kind == "c" else a
-    parts = np.asarray(parts, dtype=np.float64)
+    finite = np.isfinite(parts)
+    # Keep nonfinite positions, signs and NaN payloads exact, while finite
+    # entries beside them still get the same roundoff treatment.
+    tags = (None if np.all(finite) else
+            np.ascontiguousarray(np.where(finite, 0, parts)).tobytes().hex())
+    parts = np.asarray(np.where(finite, parts, 0), dtype=np.float64)
     maximum = float(np.max(np.abs(parts))) if parts.size else 0.0
     if maximum == 0:
-        return (0, np.zeros(parts.shape, dtype="<i8"))
+        return (0, np.zeros(parts.shape, dtype="<i8"), tags)
     # Round the maximum before choosing the decade (1 +/- 1 ulp agrees).
     exponent = int(f"{maximum:.9e}".split("e")[1]) - 9
     binary_exponent = math.frexp(maximum)[1]
@@ -843,7 +858,7 @@ def _rounded_floats(array):
         quantum = float(Decimal(10) ** exponent /
                         Decimal(2) ** binary_exponent)
     coefficients = np.rint(np.ldexp(parts, -binary_exponent) / quantum)
-    return exponent, coefficients.astype("<i8")
+    return exponent, coefficients.astype("<i8"), tags
 
 
 def _canonical(obj, _depth: int = 0):
@@ -856,8 +871,9 @@ def _canonical(obj, _depth: int = 0):
     if _depth > 8:
         raise ValueError("config too deep to fingerprint")
     if isinstance(obj, (float, complex, np.floating, np.complexfloating)):
-        exponent, coefficients = _rounded_floats(np.asarray(obj))
-        return (type(obj).__name__, exponent, coefficients.tolist())
+        exponent, coefficients, tags = _rounded_floats(np.asarray(obj))
+        value = (type(obj).__name__, exponent, coefficients.tolist())
+        return value if tags is None else value + (("nonfinite", tags),)
     if obj is None or isinstance(obj, (bool, int, str, np.bool_, np.integer)):
         return repr(obj)
     if isinstance(obj, (np.ndarray, jax.Array)):
@@ -866,12 +882,14 @@ def _canonical(obj, _depth: int = 0):
             raise ValueError("object-dtype array in a config: no stable "
                              "fingerprint")
         exponent = None
+        tags = None
         if a.dtype.kind in "fc":
-            exponent, data = _rounded_floats(a)
+            exponent, data, tags = _rounded_floats(a)
         else:
             data = a
-        return ("array", a.shape, repr(a.dtype.descr), exponent,
-                hashlib.sha256(np.ascontiguousarray(data).tobytes()).hexdigest())
+        value = ("array", a.shape, repr(a.dtype.descr), exponent,
+                 hashlib.sha256(np.ascontiguousarray(data).tobytes()).hexdigest())
+        return value if tags is None else value + (("nonfinite", tags),)
     if isinstance(obj, (list, tuple)) and not hasattr(obj, "_asdict"):
         return (type(obj).__name__, [_canonical(v, _depth + 1) for v in obj])
     if hasattr(obj, "_asdict"):

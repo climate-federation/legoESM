@@ -75,7 +75,8 @@ def _ok(name="pe_latlon", **kw):
         energy_rel_max=0.5 * b["energy_rel_max"], mass_rel_end=0.0,
         energy_rel_end=0.0, n_steps=b["deck"]["n_steps"], wall=1.0, x64=True,
         energy_diagnostic=b["energy_diagnostic"], dt=b["deck"]["dt"],
-        mass0=b["deck"]["mass0"], energy0=b["deck"]["energy0"])
+        mass0=b["deck"]["mass0"], energy0=b["deck"]["energy0"],
+        energy_raw_rel_max=0.5 * b.get("energy_raw_rel_max", b["energy_rel_max"]))
     return dataclasses.replace(base, **kw)
 
 
@@ -880,7 +881,7 @@ def test_hardcoded_selector_in_a_delegate_changes_the_variant(tmp_path):
              "        return _Toy.step(self, s, dt)\n")
         path = tmp_path / f"selector{order_src}.py"
         path.write_text(source)
-        exec(compile(source, str(path), "exec"), ns)
+        exec(compile(source, str(path), "exec", dont_inherit=True), ns)
         ns["Core"].__module__ = "tests.dycore_gate.fake"
         ns["Core"].step.__module__ = "tests.dycore_gate.fake"
         ns["Core"]._remap.__module__ = "tests.dycore_gate.fake"
@@ -1513,7 +1514,7 @@ def root(): return direct(), chain1()
 """
     path = tmp_path / "reachable.py"
     path.write_text(source)
-    exec(compile(source, str(path), "exec"), ns)
+    exec(compile(source, str(path), "exec", dont_inherit=True), ns)
     direct = ns["shared"]
     if wrapped:
         direct = functools.partial(direct)
@@ -1591,13 +1592,14 @@ def test_source_literals_ignore_docs_annotations_and_compiler_folding(tmp_path):
         path = tmp_path / f"literals{i}.py"
         path.write_text(source)
         ns = {"__name__": "tests.dycore_gate.literal_fixture"}
-        exec(compile(source, str(path), "exec", optimize=optimize), ns)
+        exec(compile(source, str(path), "exec", optimize=optimize,
+                     dont_inherit=True), ns)
         records.append(cp._defaults_fingerprint([ns["core"]]))
     assert records[0] == records[1]
     changed = source.replace("2 * 5", "2 * 7")
     path = tmp_path / "changed.py"
     path.write_text(changed)
-    exec(compile(changed, str(path), "exec"), ns)
+    exec(compile(changed, str(path), "exec", dont_inherit=True), ns)
     assert cp._defaults_fingerprint([ns["core"]]) != records[0]
 
 
@@ -1623,7 +1625,8 @@ def test_digest_roundoff_and_real_relative_change(scale):
     b[1] += 1e-6 * np.max(np.abs(a))
     assert config_digest(b) != base
     assert config_digest(a * (1 + 1e-6)) != base
-    assert config_digest(a.astype(np.float32)) != base
+    assert config_digest(np.array([0.5], dtype=np.float32)) != config_digest(
+        np.array([0.5], dtype=np.float64))
     assert config_digest(a.reshape(2, 2)) != base
     assert config_digest(float(a[-1])) == config_digest(
         float(np.nextafter(a[-1], np.inf)))
@@ -1645,10 +1648,14 @@ def test_digest_decade_zero_nonfinite_and_exact_integer_controls():
     assert config_digest(np.array([tiny])) != config_digest(np.array([0.0]))
     assert config_digest(np.array([1, 2])) != config_digest(np.array([1, 3]))
     for v in (np.nan, np.inf, -np.inf):
-        with pytest.raises(ValueError, match="non-finite"):
-            config_digest(v)
-        with pytest.raises(ValueError, match="non-finite"):
-            config_digest(np.array([v]))
+        assert config_digest({"nonfinite": v, "order": 3}) != config_digest(
+            {"nonfinite": v, "order": 5})
+        assert config_digest(np.array([v, 3.0])) != config_digest(
+            np.array([v, 5.0]))
+        assert config_digest(np.array([v, 1.23456789])) == config_digest(
+            np.array([v, np.nextafter(1.23456789, np.inf)]))
+        assert config_digest(np.array([v, 3.0])) != config_digest(
+            np.array([3.0, v]))
 
 
 def test_pe_latlon_energy_includes_lid_work_with_sign_and_amplitude_controls(
@@ -1711,3 +1718,59 @@ def test_portability_capture_records_raw_arrays_and_restores_instrumentation(
         capture(cp, ["toy"])
     assert original == (cp._canonical, cp.config_digest, cp._defaults_fingerprint,
                         cp.integrate)
+
+
+def test_source_tree_operators_fstrings_names_and_stale_source(tmp_path):
+    from scripts.matrix import conservation_probes as cp
+
+    count = 0
+    def load(source):
+        nonlocal count
+        count += 1
+        path = tmp_path / f"tree{count}.py"
+        path.write_text(source)
+        ns = {"__name__": "tests.dycore_gate.source_tree"}
+        exec(compile(source, str(path), "exec", dont_inherit=True), ns)
+        return ns["core"], path
+
+    def record(source):
+        fn, _ = load(source)
+        return cp._defaults_fingerprint([fn])
+
+    for left, right in (("a-b+c", "a+b-c"), ("a*b+c", "a+b*c"),
+                        ("a<b<=c", "a<=b<c"), ("-2", "+2")):
+        assert record(f"def core(a,b,c): return {left}\n") != record(
+            f"def core(a,b,c): return {right}\n")
+    assert record('def core(x): return f"left {x * 2:.3f} right"\n') == record(
+        'def core(x):\n    return (\n        f"left {x*2:.3f} right"\n    )\n')
+    assert record("def core(x):\n    local = 3\n    return x * local\n") == record(
+        "def core(x):\n    renamed = 3\n    return x * renamed\n")
+    assert record("FOO=3\nBAR=5\ndef core(x): return x * FOO\n") != record(
+        "FOO=3\nBAR=5\ndef core(x): return x * BAR\n")
+    fn, path = load("def core(a,b,c): return a-b+c\n")
+    cp._defaults_fingerprint([fn])
+    path.write_text("def core(a,b,c): return a+b-c\n")
+    with pytest.raises(ValueError, match="source stale"):
+        cp._defaults_fingerprint([fn])
+
+
+def test_nonfinite_default_does_not_hide_a_selector():
+    from scripts.matrix import conservation_probes as cp
+
+    def core(config={"ceiling": float("inf"), "order": 3}):
+        return config
+    before = cp._defaults_fingerprint([core])
+    core.__defaults__ = ({"ceiling": float("inf"), "order": 5},)
+    assert cp._defaults_fingerprint([core]) != before
+
+
+def test_raw_and_residual_energy_are_bounded_independently():
+    budget = {**BUDGETS["pe_latlon"], "energy_raw_rel_max": 1.8e-10}
+    good = _ok(energy_raw_rel_max=0.5 * budget["energy_raw_rel_max"])
+    assert not check_probe_result(good, budget, REGISTRY, FROZEN_LEGACY)
+    assert any("raw energy" in msg for msg in check_probe_result(
+        dataclasses.replace(good, energy_raw_rel_max=2 * budget["energy_raw_rel_max"]),
+        budget, REGISTRY, FROZEN_LEGACY))
+    assert any("max energy" in msg for msg in check_probe_result(
+        dataclasses.replace(good, energy_rel_max=2 * budget["energy_rel_max"]),
+        budget, REGISTRY, FROZEN_LEGACY))
