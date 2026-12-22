@@ -1565,3 +1565,60 @@ def test_reachable_default_400_function_boundary():
         else:
             with pytest.raises(RuntimeError, match="scan exceeds 400"):
                 cp.reachable_functions(ns["root"])
+
+
+def test_source_literals_ignore_docs_annotations_and_compiler_folding(tmp_path):
+    from scripts.matrix import conservation_probes as cp
+
+    records = []
+    for i, (doc, annotation, optimize) in enumerate((
+            ("first doc", "'annotation A'", 0),
+            ("different doc", "'annotation B'", 2))):
+        source = (f"def core(x: {annotation}) -> {annotation}:\n"
+                  f"    {doc!r}\n"
+                  f"    local: {annotation} = 3\n"
+                  "    def nested():\n"
+                  f"        {doc!r}\n"
+                  "        return 2 * 5\n"
+                  "    return local + nested()\n")
+        path = tmp_path / f"literals{i}.py"
+        path.write_text(source)
+        ns = {"__name__": "tests.dycore_gate.literal_fixture"}
+        exec(compile(source, str(path), "exec", optimize=optimize), ns)
+        records.append(cp._defaults_fingerprint([ns["core"]]))
+    assert records[0] == records[1]
+    changed = source.replace("2 * 5", "2 * 7")
+    path = tmp_path / "changed.py"
+    path.write_text(changed)
+    exec(compile(changed, str(path), "exec"), ns)
+    assert cp._defaults_fingerprint([ns["core"]]) != records[0]
+
+
+def test_source_literals_refuse_unavailable_source():
+    from scripts.matrix import conservation_probes as cp
+
+    ns = {"__name__": "tests.dycore_gate.unavailable"}
+    exec("def core(): return 3", ns)
+    with pytest.raises((ValueError, RuntimeError), match="source"):
+        cp._defaults_fingerprint([ns["core"]])
+
+
+@pytest.mark.parametrize("scale", [1e-100, 1.0, 1e100])
+def test_digest_roundoff_and_real_relative_change(scale):
+    import numpy as np
+
+    from scripts.matrix.conservation_probes import config_digest
+
+    a = scale * np.array([0.0, -0.123456789, 0.75, 1.23456789])
+    base = config_digest(a)
+    assert config_digest(np.nextafter(a, np.inf)) == base
+    b = a.copy()
+    b[1] += 1e-6 * np.max(np.abs(a))
+    assert config_digest(b) != base
+    assert config_digest(a * (1 + 1e-6)) != base
+    assert config_digest(a.astype(np.float32)) != base
+    assert config_digest(a.reshape(2, 2)) != base
+    assert config_digest(float(a[-1])) == config_digest(
+        float(np.nextafter(a[-1], np.inf)))
+    assert config_digest(float(a[-1]) * (1 + 1e-6)) != config_digest(
+        float(a[-1]))
