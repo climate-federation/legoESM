@@ -159,6 +159,10 @@ def cubed_sphere_tensor_divergence(
 
     ``S = s11 xx + s22 yy + s12 (xy + yx)`` is differentiated as nine
     Earth-fixed components (scalars, so face halos need no rotation).
+    Second order, NOT discretely conservative: for a localised stress patch
+    the net torque is 3.8e-5 of the summed force and the work differs from
+    -sum(A S:eps) by 0.03 % at C96. The exact adjoint of ``strain_rates``
+    closes the work but its force at panel edges diverges (47x at C192).
     """
     x, y = _cubed_sphere_basis(grid)
     east, north = _tangent_basis(grid.lat, grid.lon)
@@ -254,9 +258,6 @@ def strain_rates(
 ) -> tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray]:
     """Compute the symmetric strain rate tensor with the sea-ice stencils.
 
-    In the solid-body rotation check, the squared ice strain diagnostic was
-    3e-15 to 3e-14 s^-2, consistent with fp64 roundoff.
-
     Grid-agnostic dispatcher:
         * ``CubedSphereGrid`` → centered FD of the Cartesian wind with the
           oblique grid-line Jacobian.
@@ -293,6 +294,9 @@ def _cubed_sphere_basis(grid):
 
 def _cubed_sphere_cartesian_gradient(wind, east, north, grid):
     nlev = wind.shape[-2]
+    if wind.shape[1] < 2 or wind.shape[2] < 2:
+        raise ValueError("cube horizontal derivatives need at least 2x2 cells "
+                         f"per face, got {wind.shape[1:3]}")
     if isinstance(grid, FV3DuoGridBundle):
         position = jnp.cross(east, north) * grid.ctx_np["radius"]
     else:

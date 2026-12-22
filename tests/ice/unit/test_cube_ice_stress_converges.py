@@ -12,7 +12,7 @@ import pytest
 from jax.test_util import check_grads
 
 from legoesm.core.precision import PrecisionPolicy, get_policy, set_policy
-from legoesm.grids.cubed_sphere import create_cubed_sphere
+from legoesm.grids.cubed_sphere import create_cubed_sphere, create_cubed_sphere_panel
 from legoesm.grids.horizontal_kinematics import strain_rates
 from legoesm.ice.dynamics import stress_divergence
 
@@ -46,30 +46,60 @@ def _rms(g, *errs):
     return float(np.sqrt(np.sum(w * sum(np.asarray(q) ** 2 for q in errs)) / w.sum()))
 
 
-def _stress_error(n):
-    """S = tangent part of the constant tensor C; exactly div S = -3 (C r) / R."""
+def _stress_error(n, dtype=jnp.float64):
+    """S = tangent part of the constant tensor C; exactly div S = -3 P C r / R."""
     g, r, x, y = _frame(n)
-    q = lambda p, t: jnp.asarray(np.einsum("...i,ij,...j", p, C, t))  # noqa: E731
+    q = lambda p, t: jnp.asarray(np.einsum("...i,ij,...j", p, C, t), dtype)  # noqa: E731
     fx, fy = stress_divergence(q(x, x), q(y, y), q(x, y), g)
-    want = -3.0 * r @ C / float(g.radius)
+    want = -3.0 * r @ C / float(g.radius)           # projected on x, y below
     ex, ey = np.sum(want * x, -1), np.sum(want * y, -1)
     return _rms(g, fx - ex, fy - ey) / _rms(g, ex, ey)
 
 
-def _strain_error(n):
+def _strain_error(n, dtype=jnp.float64):
     """u = tangent part of the constant A: exactly eps = -(A.r) / R times identity."""
     g, r, x, y = _frame(n)
-    e11, e22, e12 = strain_rates(jnp.asarray(x @ A), jnp.asarray(y @ A), g)
+    e11, e22, e12 = strain_rates(jnp.asarray(x @ A, dtype), jnp.asarray(y @ A, dtype), g)
     want = -(r @ A) / float(g.radius)
     return _rms(g, e11 - want, e22 - want, e12) / _rms(g, want, want)
 
 
-@pytest.mark.parametrize("error", [_stress_error, _strain_error])
+def _shear_error(n, dtype=jnp.float64):
+    """u = (q.r) (A x r): exactly eps = sym(P q, A x r) / R, with shear and
+    unequal diagonal terms, so a swapped or sign-flipped component shows."""
+    g, r, x, y = _frame(n)
+    q = np.array([0.2, 0.9, -0.4])
+    w = np.cross(A, r)
+    u = (r @ q)[..., None] * w
+    got = strain_rates(*(jnp.asarray(np.sum(u * b, -1), dtype) for b in (x, y)), g)
+    dot = lambda v, b: np.sum(v * b, -1)  # noqa: E731
+    want = [x @ q * dot(w, x), y @ q * dot(w, y),
+            0.5 * (x @ q * dot(w, y) + y @ q * dot(w, x))]
+    want = [k / float(g.radius) for k in want]
+    assert _rms(g, want[2]) > 0.2 * _rms(g, *want)
+    return _rms(g, *(p - k for p, k in zip(got, want))) / _rms(g, *want)
+
+
+@pytest.mark.parametrize("error", [_stress_error, _strain_error, _shear_error])
 def test_error_converges(error):
     e = [error(n) for n in (12, 24, 48)]
     # C48 measured: stress 1.12e-3, strain 5.1e-4; limit 1.25 x the larger
     assert e[2] < 1.4e-3, e
     assert e[0] / e[1] > 2.8 and e[1] / e[2] > 2.8, e     # at least order 1.5
+
+
+@pytest.mark.parametrize("error", [_stress_error, _strain_error, _shear_error])
+def test_float32_is_as_accurate(error):
+    ref = error(48)
+    set_policy(PrecisionPolicy.fp32())
+    assert abs(error(48, jnp.float32) - ref) < 1e-2 * ref
+
+
+def test_one_cell_panel_is_refused():
+    g = create_cubed_sphere_panel(1)
+    z = jnp.zeros((1, 1, 1))
+    with pytest.raises(ValueError, match="at least 2x2"):
+        strain_rates(z, z, g)
 
 
 def test_solid_rotation_has_no_strain():
