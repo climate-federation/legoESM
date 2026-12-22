@@ -62,7 +62,8 @@ def _legs(species):
 #: shrunk 2026-12-13 after #2756 (moisture in buoyancy) merged: the
 #: spectral, lat-lon and MPAS PE and the spectral and MPAS NH direct probes
 #: pass.  Shrunk 2026-12-22: on float64-built grids the spectral and MPAS PE
-#: driver routes are bitwise dry too, so their last holds are gone
+#: spectral driver route is bitwise dry too; MPAS driver parity is bounded
+#: by measured field/step roundoff, so its machine-dependent hold is gone
 FROZEN_MOIST_PENDING = {
     "moist_pe_cubed_sphere": _legs(_KESSLER)[1:],
     "moist_nh_cubed_sphere": _legs(_KESSLER)[1:],
@@ -1285,7 +1286,10 @@ def test_mpas_driver_roundoff_is_bounded_and_scoped():
     result = replace(_fake_result("correct"), name="moist_pe_mpas",
                      solver="legoesm.atmosphere.dynamics.gcm."
                             "primitive_eq_mpas.MPASPrimitiveEquationModel",
-                     dry_bitwise=False, dry_mismatch=["measured roundoff"],
+                     dry_bitwise=False, dry_mismatch=[
+                         "p_s: max|diff|=1e-10 rms=1e-10",
+                         "p_s (second step): max|diff|=1e-10 rms=1e-10",
+                         "u (second step): max|diff|=1e-14 rms=1e-14"],
                      dry_maxdiff=differences)
     def failures(r, route):
         return check_moist_result(r, _FAKE_REG, _FAKE_FIELDS,
@@ -1295,3 +1299,25 @@ def test_mpas_driver_roundoff_is_bounded_and_scoped():
     assert failures(replace(result, name="moist_pe_spectral"), True)
     assert failures(replace(result, dry_maxdiff={}), True)
     assert failures(replace(result, dry_maxdiff={"u": [1e-30, 0]}), True)
+    assert failures(replace(result, dry_mismatch=result.dry_mismatch[:-1]), True)
+    assert failures(replace(result, dry_mismatch=result.dry_mismatch +
+                            ["T: max|diff|=1e-10 rms=1e-10"]), True)
+    assert failures(replace(result, dry_mismatch=result.dry_mismatch +
+                            [result.dry_mismatch[0]]), True)
+
+
+def test_mpas_probe_refuses_fp32_geometry(monkeypatch):
+    from legoesm.core.precision import PrecisionPolicy, get_policy, set_policy
+    from legoesm.grids import voronoi
+    from scripts.matrix.moist_buoyancy_probes import probe_moist_pe_mpas
+
+    previous = get_policy()
+    try:
+        set_policy(PrecisionPolicy.fp32())
+        mesh = voronoi.create_voronoi_mesh(1, lloyd_iterations=0)
+    finally:
+        set_policy(previous)
+    assert mesh.areaCell.dtype == jnp.float32
+    monkeypatch.setattr(voronoi, "create_voronoi_mesh", lambda **kw: mesh)
+    with pytest.raises(TypeError, match="MPAS PE probe mesh.*non-fp64"):
+        probe_moist_pe_mpas()

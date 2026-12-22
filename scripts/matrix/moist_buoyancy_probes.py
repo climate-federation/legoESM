@@ -52,6 +52,7 @@ import numpy as np
 
 from legoesm import constants
 from scripts.matrix.conservation_probes import (
+    assert_fp64_state,
     config_digest,
     promote_fp64,
     require_x64,
@@ -369,7 +370,12 @@ def measure(name: str, *, model, dry_model, base, dry_base, dt: float,
         # keeps level n-1 and refuses a state it did not return)
         if fresh and callable(getattr(type(m), "reset", None)):
             type(m).reset(m)
-        return type(m).step(m, st, dt)
+        if name == "moist_pe_mpas":
+            assert_fp64_state(st, "MPAS PE probe input state")
+        result = type(m).step(m, st, dt)
+        if name == "moist_pe_mpas":
+            assert_fp64_state(result, "MPAS PE probe output state")
+        return result
 
     t0 = time.time()
     base = promote_fp64(base)
@@ -804,6 +810,7 @@ def probe_moist_pe_mpas(*, cfg=None, dry_cfg=None, layout="bulk"):
     )
     from legoesm.grids.voronoi import create_voronoi_mesh
     mesh = create_voronoi_mesh(subdivision_level=4)
+    assert_fp64_state(mesh, "MPAS PE probe mesh")
     if cfg is not None and cfg.vertical_form.startswith("as83"):
         # MPAS refuses as83 on sigma (its lid moves with p_s): fixed-lid levels
         sigma = standard_hybrid_levels(8)

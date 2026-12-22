@@ -8,6 +8,7 @@ from __future__ import annotations
 import importlib
 import math
 import pkgutil
+import re
 
 from tests.dycore_gate.registry import (
     EXEMPT,
@@ -200,6 +201,12 @@ def check_probe_result(result, budget: dict | None,
         if not (math.isfinite(val) and val <= lim):
             errs.append(f"{name}: max {q} drift {val:.3e} > budget {lim:.3e} "
                         f"({budget['kind']})")
+    raw_limit = budget.get("energy_raw_rel_max")
+    if raw_limit is not None and not (
+            math.isfinite(result.energy_raw_rel_max) and
+            result.energy_raw_rel_max <= raw_limit):
+        errs.append(f"{name}: raw energy drift {result.energy_raw_rel_max:.3e} "
+                    f"> budget {raw_limit:.3e}")
     # separately bounded energy components (order of the deck's energy0)
     comp = budget.get("energy_component_rel_max")
     if comp is not None:
@@ -856,8 +863,16 @@ def check_moist_result(result, registry: dict[str, Entry],
     bounded_route = (driver_route and name == "moist_pe_mpas" and
                      result.solver == "legoesm.atmosphere.dynamics.gcm."
                      "primitive_eq_mpas.MPASPrimitiveEquationModel")
+    mismatch_keys = []
+    for text in result.dry_mismatch:
+        match = re.fullmatch(r"(\w+)( \(second step\))?: max\|diff\|=\S+ rms=\S+",
+                             text)
+        mismatch_keys.append((match[1] + ("@2" if match[2] else ""))
+                             if match else None)
+    coherent = (len(mismatch_keys) == len(result.dry_maxdiff) and
+                set(mismatch_keys) == set(result.dry_maxdiff))
     bounded_ok = (bounded_route and bool(result.dry_maxdiff) and
-                  not mpas_driver_dry_failures(result.dry_maxdiff))
+                  coherent and not mpas_driver_dry_failures(result.dry_maxdiff))
     if not result.dry_bitwise and not bounded_ok:
         out["dry_bitwise"].append(
             f"{name}: zero moisture is not bit-identical to the dry "
