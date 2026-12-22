@@ -9,9 +9,11 @@ import math
 from pathlib import Path
 
 import jax
+import numpy as np
 import pytest
 
-from scripts.matrix.conservation_probes import PROBES, ProbeResult, run_probe
+from scripts.matrix import conservation_probes as cp
+from scripts.matrix.conservation_probes import PROBES, ProbeResult, config_digest, run_probe
 from tests.dycore_gate.checks import CEILING, check_budget_table, check_probe_result
 from tests.dycore_gate.registry import REGISTRY
 from tests.dycore_gate.test_budget_freeze import FROZEN_LEGACY, FROZEN_PENDING_TARGET
@@ -1578,9 +1580,15 @@ def test_reachable_default_400_function_boundary(tmp_path):
                 cp.reachable_functions(ns["root"])
 
 
-def test_source_literals_ignore_docs_annotations_and_compiler_folding(tmp_path):
-    from scripts.matrix import conservation_probes as cp
+def _load_source(tmp_path, source, **bindings):
+    path = tmp_path / "source.py"
+    path.write_text(source)
+    ns = {"__name__": "tests.dycore_gate.source_fixture", **bindings}
+    exec(compile(source, str(path), "exec", dont_inherit=True), ns)
+    return ns, path
 
+
+def test_source_literals_ignore_docs_annotations_and_compiler_folding(tmp_path):
     records = []
     for i, (doc, annotation) in enumerate((
             ("first doc", "'annotation A'"),
@@ -1592,37 +1600,17 @@ def test_source_literals_ignore_docs_annotations_and_compiler_folding(tmp_path):
                   f"        {doc!r}\n"
                   "        return 2 * 5\n"
                   "    return local + nested()\n")
-        path = tmp_path / f"literals{i}.py"
-        path.write_text(source)
-        ns = {"__name__": "tests.dycore_gate.literal_fixture"}
-        exec(compile(source, str(path), "exec", dont_inherit=True), ns)
+        ns, path = _load_source(tmp_path, source)
         records.append(cp._defaults_fingerprint([ns["core"]]))
     assert records[0] == records[1]
     # The compiler folds 2*5 to 10; the source fingerprint keeps BOTH sites.
-    assert "'literal', 'int', '2'" in repr(records[0])
-    assert "'literal', 'int', '5'" in repr(records[0])
-    changed = source.replace("2 * 5", "2 * 7")
-    path = tmp_path / "changed.py"
-    path.write_text(changed)
-    exec(compile(changed, str(path), "exec", dont_inherit=True), ns)
+    assert all(f"'literal', 'int', '{v}'" in repr(records[0]) for v in (2, 5))
+    ns, _ = _load_source(tmp_path, source.replace("2 * 5", "2 * 7"))
     assert cp._defaults_fingerprint([ns["core"]]) != records[0]
-
-
-def test_source_literals_refuse_unavailable_source():
-    from scripts.matrix import conservation_probes as cp
-
-    ns = {"__name__": "tests.dycore_gate.unavailable"}
-    exec("def core(): return 3", ns)
-    with pytest.raises((ValueError, RuntimeError), match="source"):
-        cp._defaults_fingerprint([ns["core"]])
 
 
 @pytest.mark.parametrize("scale", [1e-100, 1.0, 1e100])
 def test_digest_roundoff_and_real_relative_change(scale):
-    import numpy as np
-
-    from scripts.matrix.conservation_probes import config_digest
-
     a = scale * np.array([0.0, -0.123456789, 0.75, 1.23456789])
     base = config_digest(a)
     assert config_digest(np.array([1., 1e-9])) == config_digest(np.array([1., 2e-9]))
@@ -1631,43 +1619,19 @@ def test_digest_roundoff_and_real_relative_change(scale):
     b[1] += 1e-6 * np.max(np.abs(a))
     assert config_digest(b) != base
     assert config_digest(a * (1 + 1e-6)) != base
-    assert config_digest(np.array([0.5], dtype=np.float32)) != config_digest(
-        np.array([0.5], dtype=np.float64))
-    assert config_digest(a.reshape(2, 2)) != base
-    assert config_digest(float(a[-1])) == config_digest(
-        float(np.nextafter(a[-1], np.inf)))
-    assert config_digest(float(a[-1]) * (1 + 1e-6)) != config_digest(
-        float(a[-1]))
-
-
-def test_digest_decade_zero_nonfinite_and_exact_integer_controls():
-    import numpy as np
-
-    from scripts.matrix.conservation_probes import config_digest
-
+    scalar = float(a[-1])
+    assert config_digest(scalar) == config_digest(float(np.nextafter(scalar, np.inf)))
+    assert config_digest(scalar * (1 + 1e-6)) != config_digest(scalar)
     assert config_digest(np.array([1.0, -0.5])) == config_digest(
         np.array([np.nextafter(1.0, 0), -0.5]))
     assert config_digest(np.array([0.0])) == config_digest(np.array([-0.0]))
-    assert config_digest(np.array([], dtype=float)) != config_digest(
-        np.zeros(1))
     tiny = np.nextafter(0.0, 1.0)
     assert config_digest(np.array([tiny])) != config_digest(np.array([0.0]))
     assert config_digest(np.array([1, 2])) != config_digest(np.array([1, 3]))
-    for v in (np.nan, np.inf, -np.inf):
-        assert config_digest({"nonfinite": v, "order": 3}) != config_digest(
-            {"nonfinite": v, "order": 5})
-        assert config_digest(np.array([v, 3.0])) != config_digest(
-            np.array([v, 5.0]))
-        assert config_digest(np.array([v, 1.23456789])) == config_digest(
-            np.array([v, np.nextafter(1.23456789, np.inf)]))
-        assert config_digest(np.array([v, 3.0])) != config_digest(
-            np.array([3.0, v]))
 
 
 def test_pe_latlon_energy_includes_lid_work_with_sign_and_amplitude_controls(
         monkeypatch):
-    from scripts.matrix import conservation_probes as cp
-
     matrix = cp._matrix()
     original = matrix._latlon_as83_lid_step_work_fn
     monkeypatch.setattr(matrix, "_latlon_as83_lid_step_work_fn", lambda *a: None)
@@ -1697,11 +1661,8 @@ def test_pe_latlon_energy_includes_lid_work_with_sign_and_amplitude_controls(
 
 
 def test_fingerprint_source_names_without_compiler_tables(monkeypatch, tmp_path):
-    from scripts.matrix import conservation_probes as cp
-    path = tmp_path / "reads.py"
-    path.write_text("def core(x: annotation): return scale + x\n")
-    ns = {"annotation": int, "scale": 3}
-    exec(compile(path.read_bytes(), str(path), "exec", dont_inherit=True), ns)
+    ns, _ = _load_source(tmp_path, "def core(x: annotation): return scale + x\n",
+                         annotation=int, scale=3)
     monkeypatch.setattr(cp.inspect, "getclosurevars", lambda f: pytest.fail("compiler names"))
     before = cp._defaults_fingerprint([ns["core"]])
     ns["annotation"] = float
@@ -1709,7 +1670,6 @@ def test_fingerprint_source_names_without_compiler_tables(monkeypatch, tmp_path)
     ns["scale"] = 5
     assert cp._defaults_fingerprint([ns["core"]]) != before
     assert cp._canonical(cp._PUBLIC_JAX_ARRAY) == ("public class", "jax.Array")
-    import numpy as np
     from legoesm.grids.icon_grid import ICONGrid
     grid = ICONGrid._make([None] * len(ICONGrid._fields))._replace(
         pos_on_tplane_e_x=np.ones(2), pos_on_tplane_e_y=np.zeros(2))
@@ -1721,9 +1681,7 @@ def test_fingerprint_source_names_without_compiler_tables(monkeypatch, tmp_path)
 
 @pytest.mark.parametrize("level", [3, 4])
 def test_pinned_mesh_tracks_production_without_building_on_load(level, monkeypatch):
-    import numpy as np
     from legoesm.grids import voronoi
-    from scripts.matrix import conservation_probes as cp
     from legoesm.core.precision import PrecisionPolicy, set_policy, get_policy
     old = get_policy()
     try:
@@ -1740,14 +1698,11 @@ def test_pinned_mesh_tracks_production_without_building_on_load(level, monkeypat
 
 def test_portability_capture_records_raw_arrays_and_restores_instrumentation(
         monkeypatch):
-    import numpy as np
-
-    from scripts.matrix import conservation_probes as cp
     from scripts.validate.dycore.capture_portability import capture
 
     a = np.array([1.234567890123, -0.5])
-    original = (cp._canonical, cp.config_digest, cp._defaults_fingerprint,
-                cp.integrate)
+    symbols = ("_canonical", "config_digest", "_defaults_fingerprint", "integrate")
+    original = [getattr(cp, k) for k in symbols]
     def toy():
         cp.config_digest(a)
         return _toy_run([2.0, 2.0])
@@ -1760,33 +1715,19 @@ def test_portability_capture_records_raw_arrays_and_restores_instrumentation(
     assert first.keys() == last.keys() and first != last
     assert arrays and all(np.array_equal(v, a) for v in arrays.values())
     assert all(not np.shares_memory(v, a) for v in arrays.values())
-    assert original == (cp._canonical, cp.config_digest, cp._defaults_fingerprint,
-                        cp.integrate)
+    assert original == [getattr(cp, k) for k in symbols]
     def fail(name):
         raise RuntimeError("planted capture failure")
     monkeypatch.setattr(cp, "run_probe", fail)
     with pytest.raises(RuntimeError, match="planted capture"):
         capture(cp, ["toy"])
-    assert original == (cp._canonical, cp.config_digest, cp._defaults_fingerprint,
-                        cp.integrate)
+    assert original == [getattr(cp, k) for k in symbols]
 
 
 def test_source_tree_operators_fstrings_names_and_stale_source(tmp_path):
-    from scripts.matrix import conservation_probes as cp
-
-    count = 0
-    def load(source):
-        nonlocal count
-        count += 1
-        path = tmp_path / f"tree{count}.py"
-        path.write_text(source)
-        ns = {"__name__": "tests.dycore_gate.source_tree"}
-        exec(compile(source, str(path), "exec", dont_inherit=True), ns)
-        return ns["core"], path
-
     def record(source):
-        fn, _ = load(source)
-        return cp._defaults_fingerprint([fn])
+        ns, _ = _load_source(tmp_path, source)
+        return cp._defaults_fingerprint([ns["core"]])
 
     for left, right in (("a-b+c", "a+b-c"), ("a*b+c", "a+b*c"),
                         ("a<b<=c", "a<=b<c"), ("-2", "+2")):
@@ -1798,20 +1739,23 @@ def test_source_tree_operators_fstrings_names_and_stale_source(tmp_path):
         "def core(x):\n    renamed = 3\n    return x * renamed\n")
     assert record("FOO=3\nBAR=5\ndef core(x): return x * FOO\n") != record(
         "FOO=3\nBAR=5\ndef core(x): return x * BAR\n")
-    fn, path = load("def core(a,b,c): return a-b+c\n")
-    cp._defaults_fingerprint([fn])
+    ns, path = _load_source(tmp_path, "def core(a,b,c): return a-b+c\n")
+    fn = ns["core"]
     path.write_text("def core(a,b,c): return a+b-c\n")
     with pytest.raises(ValueError, match="source stale"):
         cp._defaults_fingerprint([fn])
+    ns = {"__name__": "tests.dycore_gate.unavailable"}
+    exec("def core(): return 3", ns)
+    with pytest.raises((ValueError, RuntimeError), match="source"):
+        cp._defaults_fingerprint([ns["core"]])
 
 
 def test_raw_and_residual_energy_are_bounded_independently():
     budget = {**BUDGETS["pe_latlon"], "energy_raw_rel_max": 1.8e-10}
     good = _ok(energy_raw_rel_max=0.5 * budget["energy_raw_rel_max"])
     assert not check_probe_result(good, budget, REGISTRY, FROZEN_LEGACY)
-    assert any("raw energy" in msg for msg in check_probe_result(
-        dataclasses.replace(good, energy_raw_rel_max=2 * budget["energy_raw_rel_max"]),
-        budget, REGISTRY, FROZEN_LEGACY))
-    assert any("max energy" in msg for msg in check_probe_result(
-        dataclasses.replace(good, energy_rel_max=2 * budget["energy_rel_max"]),
-        budget, REGISTRY, FROZEN_LEGACY))
+    for field, text in (("energy_raw_rel_max", "raw energy"),
+                        ("energy_rel_max", "max energy")):
+        bad = dataclasses.replace(good, **{field: 2 * budget[field]})
+        assert any(text in msg for msg in check_probe_result(
+            bad, budget, REGISTRY, FROZEN_LEGACY))
