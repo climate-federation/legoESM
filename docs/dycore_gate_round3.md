@@ -90,3 +90,15 @@ SW MPAS probe now exposes energy drift 6.761155055200225e-12 against its origina
 3e-12 cap; rebinding its identity does not waive that failure. PE latlon, PE
 MPAS, SW latlon and SW MPAS expose historical initial-integral mismatches.
 The earlier mixed-policy atmosphere claim is superseded, not erased.
+
+## Registered NH-MPAS attribution control
+
+To strengthen the #3028 attribution after review, run only the NH-MPAS probe
+in a merged-source archive with the compressible_euler_mpas.py changes from
+1f6c8b3c79 and 02f1999564 reversed, retaining later option plumbing. Use the
+same full-FP64-before-import launcher and deck. CONFIRM attribution only if
+all 132 sampled state arrays and finite diagnostic integrals exactly restore
+the old-source FP64 arm; otherwise withdraw sole attribution. No changed cap,
+reference or production model source. This control does not repeat matrix or
+AMIP jobs. Historical measured numbers are archival: checks.py compares live
+drifts to the explicit caps, not to the stored measured drift or its notes.
