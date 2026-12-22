@@ -67,6 +67,8 @@ from legoesm.ice.state import (
 from legoesm.ice.sea_ice import step_sea_ice
 from legoesm.core.field import Field
 
+jax.config.update("jax_enable_x64", True)
+
 
 # ---- Helpers ----
 
@@ -930,24 +932,25 @@ class TestTransport:
         whose VJP cotangent flowed back through ``jnp.where`` as NaN.
         """
         import jax
-        grid = _make_grid()
-        n = grid.n
-        shape = (6, n, n)
-        # Mostly ice-free cells with a small ice patch.
-        h = jnp.zeros(shape).at[0, n // 2, n // 2].set(1.0)
-        a = jnp.zeros(shape).at[0, n // 2, n // 2].set(0.5)
-        T = jnp.full(shape, 260.0)
-        u = jnp.full(shape, 0.01)
-        v = jnp.zeros(shape)
+        with jax.enable_x64(False):
+            grid = _make_grid()
+            n = grid.n
+            shape = (6, n, n)
+            # Mostly ice-free cells with a small ice patch.
+            h = jnp.zeros(shape).at[0, n // 2, n // 2].set(1.0)
+            a = jnp.zeros(shape).at[0, n // 2, n // 2].set(0.5)
+            T = jnp.full(shape, 260.0)
+            u = jnp.full(shape, 0.01)
+            v = jnp.zeros(shape)
 
-        def _loss(h_in):
-            h_new, _, _ = advect_ice_tracers(
-                h_in, a, T, u, v, grid, 3600.0,
-            )
-            return jnp.sum(h_new)
+            def _loss(h_in):
+                h_new, _, _ = advect_ice_tracers(
+                    h_in, a, T, u, v, grid, 3600.0,
+                )
+                return jnp.sum(h_new)
 
-        g = jax.grad(_loss)(h)
-        assert jnp.all(jnp.isfinite(g)), "NaN/Inf in grad through advect_ice_tracers at ice-free cells"
+            g = jax.grad(_loss)(h)
+            assert jnp.all(jnp.isfinite(g)), "NaN/Inf in grad through advect_ice_tracers at ice-free cells"
 
 
 # ==============================================================================

@@ -35,16 +35,14 @@ All tests run under ``JAX_ENABLE_X64=1``.  Grids are 8x16 / 6x12 with
 
 from __future__ import annotations
 
-import os
-
-os.environ.setdefault("JAX_ENABLE_X64", "1")
-
 import numpy as np
 import jax
 import jax.numpy as jnp
 import pytest
 
 from legoesm import constants
+
+jax.config.update("jax_enable_x64", True)
 
 
 # ============================================================================

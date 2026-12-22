@@ -11,6 +11,7 @@ surface-flux suites were skipped.  This covers the new chain:
     fed evspsbl (the turbulence water flux, never hfls / L_v), absent when unfed.
 """
 
+import jax
 import numpy as np
 import pytest
 
@@ -19,6 +20,8 @@ from legoesm.core.field import Field
 from legoesm.driver.diagnostics import DiagnosticCollector
 from legoesm.io.cmor_output import CMIP6_PLEV19
 from legoesm.grids.factory import create_grid
+
+jax.config.update("jax_enable_x64", True)
 
 NLEV = 6
 

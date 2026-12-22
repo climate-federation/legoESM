@@ -412,13 +412,13 @@ def _qsat_ice_rho(c, tk, rho):
     return qsat_rho(_exp, c["c1es"], c["c3ies"], c["c4ies"], c["tmelt"], c["rv"], tk, rho)
 
 
-def _internal_energy(c, tk, qv, qliq, qice, rho, dz):
+def internal_energy(c, tk, qv, qliq, qice, rho, dz):
     qtot = qliq + qice + qv
     cv = c["cvd"] * (1.0 - qtot) + c["cvv"] * qv + c["clw"] * qliq + c["ci"] * qice
     return rho * dz * (cv * tk - qliq * c["lvc"] - qice * c["lsc"])
 
 
-def _t_from_internal_energy(c, u, qv, qliq, qice, rho, dz):
+def t_from_internal_energy(c, u, qv, qliq, qice, rho, dz):
     qtot = qliq + qice + qv
     cv = (c["cvd"] * (1.0 - qtot) + c["cvv"] * qv + c["clw"] * qliq + c["ci"] * qice) * rho * dz
     return (u + rho * dz * (qliq * c["lvc"] + qice * c["lsc"])) / cv
@@ -872,7 +872,7 @@ def icon_aes_graupel(fields: AesGraupelFields, consts: dict, *, dt, cia, iv_star
         qs_ = {s_: xk[f"q{s_}"] for s_ in _QP_IND}
         qliq = xk["qc"] + qs_["r"]
         qice = qs_["s"] + qs_["i"] + qs_["g"]
-        e_int = _internal_energy(c, t, xk["qv"], qliq, qice, rho, dz) + carry["eflx"]
+        e_int = internal_energy(c, t, xk["qv"], qliq, qice, rho, dz) + carry["eflx"]
         zeta = dt / (2.0 * dz)
         new = dict(carry)
         qn = {}
@@ -889,7 +889,7 @@ def icon_aes_graupel(fields: AesGraupelFields, consts: dict, *, dt, cia, iv_star
         pflx = pflx + new["pr"]
         qliq = xk["qc"] + qn["r"]
         qice = qn["s"] + qn["i"] + qn["g"]
-        t_new = _t_from_internal_energy(c, e_int - eflx, xk["qv"], qliq, qice, rho, dz)
+        t_new = t_from_internal_energy(c, e_int - eflx, xk["qv"], qliq, qice, rho, dz)
         new["eflx"] = if_(run, eflx, carry["eflx"])
         new["pre"] = if_(and_(run, k == nlev - 1), eflx / dt, carry["pre"])
         y = dict(t=if_(run, t_new, t), pflx=if_(run, pflx, xk["pflx"]), **{f"q{s_}": qn[s_] for s_ in _QP_IND})

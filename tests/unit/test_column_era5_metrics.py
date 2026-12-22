@@ -25,6 +25,8 @@ from legoesm.training.column_era5_metrics import (
 )
 from legoesm.training.scm_rce_metrics import weighted_rmse
 
+jax.config.update("jax_enable_x64", True)
+
 
 def test_normalized_mass_weights_sum_to_one():
     dsigma = jnp.array([0.4, 0.3, 0.2, 0.1])

@@ -12,6 +12,7 @@ is offline + portable (no NetCDF, no network, no /tmp dependence).
 
 from __future__ import annotations
 
+import jax
 import numpy as np
 import jax.numpy as jnp
 from types import SimpleNamespace
@@ -21,6 +22,8 @@ from legoesm.driver.config import (
     ExperimentConfig, GridConfig, DycoreConfig, OutputConfig,
 )
 from legoesm.driver.model_driver import ModelDriver
+
+jax.config.update("jax_enable_x64", True)
 
 
 _LOADER_HEADS = []   # the air-entry head each load_clm_surface call received

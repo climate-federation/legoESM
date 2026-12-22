@@ -23,6 +23,8 @@ from legoesm.grids.halo import (
     fill_corners_h1,
 )
 
+jax.config.update("jax_enable_x64", True)
+
 
 N = 8  # Small grid for testing
 
