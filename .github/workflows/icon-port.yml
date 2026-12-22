@@ -3,7 +3,12 @@ name: ICON port
 # Oracle tests of the ICON physics ports.  They live under tests/atmosphere/,
 # which ci.yml does not run.  Inputs and ICON outputs are banked in
 # .physics-validator/icon_oracle; one test also rebuilds a small setup oracle
-# with the runner's gfortran.
+# with the job's gfortran.
+#
+# The environment is pinned because many comparisons are bitwise.  The fixtures
+# and recorded smoothing gaps were banked with glibc 2.28 (as in AlmaLinux 8) and
+# jax 0.9.1; with glibc 2.43 the exact tests fail in the last bits, and with
+# jax 0.10.2 some recorded gaps move.  Changing a pin means re-banking them.
 
 on:
   pull_request:
@@ -26,21 +31,27 @@ jobs:
   icon-port-tests:
     name: ICON port tests shard ${{ matrix.shard }}
     runs-on: ubuntu-latest
+    container: almalinux:8
     strategy:
       fail-fast: false
       matrix:
         shard: [0, 1, 2, 3, 4, 5, 6, 7]
     steps:
+      - name: System packages
+        run: dnf install -y -q git gcc gcc-c++ gcc-gfortran util-linux python3.11 python3.11-devel
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0  # test_icon_tb_amip_output.py checks out an older commit
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.11"
+      - name: Python environment
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          python3.11 -m venv /venv
+          echo "/venv/bin" >> "$GITHUB_PATH"
       - run: python scripts/experiment/install_federation.py --all --extras dev
+      - run: python -m pip install -q jax==0.9.1 jaxlib==0.9.1 numpy==2.4.3 scipy==1.17.1
       - name: Versions and CPU
         run: |
-          python -c "import jax, jaxlib, numpy; print(jax.__version__, jaxlib.__version__, numpy.__version__)"
+          python -c "import jax, jaxlib, numpy, scipy; print(jax.__version__, jaxlib.__version__, numpy.__version__, scipy.__version__)"
           ldd --version | head -1
           lscpu | grep "Model name"
       # One process per file: compiled programs pile up in a long-lived one.
