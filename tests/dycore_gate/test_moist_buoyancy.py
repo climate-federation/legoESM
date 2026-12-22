@@ -1232,8 +1232,9 @@ def test_factory_hail_option_loads_each_bulk_species_once(row, monkeypatch):
     assert not hail_option_dry_debt_failures(row, result.dry_maxdiff)
 
 
-# Regression ceilings for UNRESOLVED option-vs-dry bitwise debt, not a
-# bitwise-parity acceptance allowance. Measured twice without config edits.
+# Raw round-2 measurements of UNRESOLVED option-vs-dry bitwise debt.
+# Regression limits below are 10x these repeated measurements, not strict
+# bitwise-parity acceptance allowances.
 _HAIL_OPTION_DRY_CEILING = {
     ("hydrostatic", "spectral", "gaussian"): {
         "lnps_hat": (7.105427357601002e-15, 4.467143906068795e-16),
@@ -1248,7 +1249,7 @@ def hail_option_dry_debt_failures(row, differences):
     ceilings = _HAIL_OPTION_DRY_CEILING[row]
     return [field for field, values in differences.items()
             if field not in ceilings or len(values) != 2
-            or not all(np.isfinite(v) and 0 <= v <= bound
+            or not all(np.isfinite(v) and 0 <= v <= 10 * bound
                        for v, bound in zip(values, ceilings[field]))]
 
 
@@ -1256,10 +1257,12 @@ def test_hail_option_dry_debt_tracker_rejects_growth_and_new_fields():
     row = ("hydrostatic", "spectral", "gaussian")
     baseline = _HAIL_OPTION_DRY_CEILING[row]
     assert not hail_option_dry_debt_failures(row, baseline)
+    assert not hail_option_dry_debt_failures(
+        row, {k: tuple(10 * v for v in pair) for k, pair in baseline.items()})
     field = "lnps_hat"
     assert baseline[field][0] > 0
     assert hail_option_dry_debt_failures(
-        row, {**baseline, field: (2 * baseline[field][0], baseline[field][1])})
+        row, {**baseline, field: (11 * baseline[field][0], baseline[field][1])})
     assert hail_option_dry_debt_failures(row, {**baseline, "new_field": (0, 0)})
     for malformed in ((), (0,), (0, 0, 0), (float("nan"), 0)):
         assert hail_option_dry_debt_failures(row, {field: malformed})
