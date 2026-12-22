@@ -5,9 +5,9 @@
 # advective operator with the del4 vapour smoother at its old strength.  The
 # centred operator conserves layer water exactly but has no grid-scale damping
 # and amplifies structure where the wind diverges; the smoother held that down
-# and moved ~20 mm/day of water per steep cell, giving +20-30 mm/day of rain in
-# single 5-degree cells (Andes in January, Ethiopia in July).  Not a production
-# candidate.
+# and moved ~20 mm/day of water per steep cell (Andes January rain 36 mm/day
+# against 17-25 without it).  It scores better on July mountain rain, where one
+# Ethiopian cell rains too much when the smoother is off.
 include: amip_production.yaml
 mpas_tracer_horizontal_scheme: advective
 mpas_qv_smooth_del4_m4s: 3.6421e14
