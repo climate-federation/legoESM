@@ -54,3 +54,26 @@ sufficient for the observed differences only if this arm restores byte-equal
 old-source raw arrays and finite integrals for each affected probe. Otherwise
 REFUTE sole attribution and retain the combined #2993/#3021 attribution until
 resolved; never raise a probe limit or patch the production model.
+
+## Corrective precision registration, before repeated source runs
+
+The full-suite run at abab690a0c exposed a harness defect: standalone
+atmosphere probes only promote states, while their Voronoi meshes had been
+constructed under the default fp32 policy. Only the ocean probes explicitly
+enter their own fp64 context. Main #3029 makes pytest_configure set fp64 before
+collection, so its ICON/MPAS atmosphere results differ from those standalone
+runs. Do not bind a fingerprint to the mixed-policy measurement or change any
+physical limit to hide this. The earlier standalone atmosphere comparison is
+superseded as an fp64-oracle claim; its original artifacts remain for audit.
+
+Repeat the same 19 old (50963910df archive) and merged probes, setting
+PrecisionPolicy.fp64() BEFORE importing the probes, grid modules or model
+classes. Print the actual policy as well as legoesm.__path__. Same supplied
+interpreter/env, same decks and limits, same exclusive bb1596 compute jobs.
+CONFIRM the context diagnosis if these merged arrays and finite integrals match
+the already-running full-suite observations, including their initial integrals;
+REFUTE it on any difference. For old-vs-merged source, re-apply the original
+byte-equality/finite-drift criteria; name every responsible upstream PR and
+retain every stored probe number/limit. Ocean #3021 attribution control remains
+valid because those probes already forced fp64 internally. No atmosphere,
+ocean or mesh production source is changed by this correction.
