@@ -1166,6 +1166,7 @@ class MorrisonConfig(NamedTuple):
     sb2001_accretion_qc_ramp_top: float = 2.0e-8
     # MG2's CAM Goff-Gratch q_sat = 1 cap (RULE 5, limiter class): sharpness
     # on e_sat/p; math.inf = CAM's hard cap.  Value approved by user 2026-10-21.
+    # Also rounds the min(1, limited/original) of mg2_precip_sublimation_limiter.
     cam_qsat_cap_sharpness: float = CAM_QSAT_CAP_SHARPNESS
     # RULE 5 smoothing widths of two CAM6 MG2 limits (0 = MG2's hard form;
     # values approved by user 2026-10-21, see the KNOWN DIFFERENCE in _warm_rain.py):
