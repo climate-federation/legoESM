@@ -27,7 +27,7 @@ from tests.dycore_gate.checks import CEILING
 FROZEN_PENDING_TARGET: dict[str, tuple[float, float, str, str]] = {
     "pe_speedy": (1e-12, 6.3e-10,
         "legoesm.atmosphere.dynamics.gcm.speedy_pe.SpeedyPrimitiveEquationModel",
-        "T30L8 cfg=2c1a2b6bfa"),
+        "T30L8 cfg=cd980c9479"),
     # ICON-NH (main #2754): energy only; mass meets the 1e-12 target
     "nh_icon": (1e-12, 2.7e-06,
         "legoesm.atmosphere.dynamics.gcm.icon_nh.ICONNonhydrostaticModel",
@@ -37,13 +37,13 @@ FROZEN_PENDING_TARGET: dict[str, tuple[float, float, str, str]] = {
     # 1e-12 target; heat/salt content drift held at measured x1.25.
     "ocean_cubed_sphere": (1e-12, 4.3e-11,
         "legoesm.ocean.dynamics.ocean_model.OceanModel",
-        "C12L8 cfg=e8a3c60273"),
+        "C12L8 cfg=26fc850b35"),
 }
 
 FROZEN_LEGACY: dict[str, tuple[float, float | None, str, str]] = {
     "sw_spectral": (1e-13, 7.4e-09,
         "legoesm.atmosphere.dynamics.gcm.spectral_sw.SpectralShallowWaterModel",
-        "T21 cfg=33416b13e4"),
+        "T21 cfg=fd80938fb0"),
     "sw_latlon": (1e-13, 3.1e-10,
         "legoesm.atmosphere.dynamics.gcm.shallow_water_latlon_cgrid.CGridLatLonShallowWaterModel",
         "72x144 cfg=901eb225d9"),
@@ -52,10 +52,10 @@ FROZEN_LEGACY: dict[str, tuple[float, float | None, str, str]] = {
         "km=1 C24 cfg=b0f4a4a1cd"),
     "sw_mpas": (1e-13, 3e-12,
         "legoesm.atmosphere.dynamics.gcm.shallow_water_mpas.MPASShallowWaterModel",
-        "ico4 cfg=36b3e4502b"),
+        "ico4 cfg=b5f67bc888"),
     "pe_spectral": (7.5e-12, 1.3e-11,
         "legoesm.atmosphere.dynamics.gcm.spectral_pe.SpectralPrimitiveEquationModel",
-        "T21L8 cfg=0f54ed4c59"),
+        "T21L8 cfg=9b80f60dab"),
     # pe/nh_cubed_sphere variants re-bound 2026-12-02 (696756b95b ->
     # 81052a85e3, f44f6f72b4 -> 0c3199cbbb): #2748 added FV3DuoConfig.d_con
     # (and its step code), so the digest moved; at the probe's d_con = 0 the
@@ -82,41 +82,41 @@ FROZEN_LEGACY: dict[str, tuple[float, float | None, str, str]] = {
     # cannot loosen te0_2d (codex round 2)
     "pe_cubed_sphere": (1e-13, 3.2e-08,
         "legoesm.atmosphere.dynamics.gcm.fv3_duo_dynamics.FV3DuoDynamicsModel",
-        "hydrostatic=True km=32 eta=cam6_l32 C36 cfg=d8347c8d30",
+        "hydrostatic=True km=32 eta=cam6_l32 C36 cfg=d18e268768",
         (3.2e-08, 1.7e-08)),
     "pe_latlon": (1e-13, 1.8e-10,
         "legoesm.atmosphere.dynamics.gcm.primitive_eq_latlon_cgrid.CGridLatLonPrimitiveEquationModel",
-        "36x72L8 cfg=e2d9a57def"),
+        "36x72L8 cfg=8d45c36b66"),
     "pe_mpas": (1e-13, 8e-10,
         "legoesm.atmosphere.dynamics.gcm.primitive_eq_mpas.MPASPrimitiveEquationModel",
-        "ico4L8 cfg=9f51a333b5"),
+        "ico4L8 cfg=1c404413e9"),
     "nh_cubed_sphere": (1e-13, 3.1e-08,
         "legoesm.atmosphere.dynamics.gcm.fv3_duo_dynamics.FV3DuoDynamicsModel",
-        "hydrostatic=False km=32 eta=cam6_l32 C36 cfg=d42e424152",
+        "hydrostatic=False km=32 eta=cam6_l32 C36 cfg=87f0d68e7d",
         (3.1e-08, 1.6e-08)),
     "ocean_latlon": (1e-13, 1e-13,
         "legoesm.ocean.dynamics.ocean_model_latlon_cgrid.LatLonCGridOceanModel",
-        "36x72L8 cfg=cbb121d327"),
+        "36x72L8 cfg=b9dbea23f0"),
     # re-bound 2026-12-13 (main 7092460cda: shared (T,S) vertical-mixing
     # factorization); mass/heat-salt drifts identical to all 17 digits
     "ocean_mpas": (1e-13, 1e-13,
         "legoesm.ocean.dynamics.ocean_model_mpas.MPASOceanModel",
-        "ico3L8 cfg=dd2a34bf83"),
+        "ico3L8 cfg=131f57e7f8"),
     "nh_spectral": (1e-13, 4.7e-06,
         "legoesm.atmosphere.dynamics.gcm.spectral_nh.SpectralCompressibleEulerModel",
-        "T21L20 cfg=8e5c28a35a"),
+        "T21L20 cfg=2e11ccd43c"),
     "nh_mpas": (1e-13, 3.9e-06,
         "legoesm.atmosphere.dynamics.gcm.compressible_euler_mpas.MPASCompressibleEulerModel",
-        "ico4L20 cfg=c0b59f6861"),
+        "ico4L20 cfg=cd9eba9e00"),
     "ocean_spectral": (1e-13, 5.5e-13,
         "legoesm.ocean.dynamics.spectral_ocean_pe.SpectralOceanModel",
-        "T21L8 aquaplanet cfg=8afa46cc09"),
+        "T21L8 aquaplanet cfg=865c899bed"),
     "nh_plane": (3.7e-06, None,
         "legoesm.atmosphere.dynamics.les.compressible_euler_plane.PlaneCompressibleEulerModel",
-        "20x4x20 cfg=1d347ecdf9"),
+        "20x4x20 cfg=62cfcafa07"),
     "nh_plane_spectral": (3.7e-06, None,
         "legoesm.atmosphere.dynamics.les.spectral_plane.SpectralPlaneCompressibleEulerModel",
-        "20x4x20 cfg=33aceaea4c"),
+        "20x4x20 cfg=e431fdd6ef"),
 }
 
 #: the reviewed exemptions (registry key -> category); a new exemption is a
@@ -329,7 +329,8 @@ FROZEN_FACTORY_CONFIGS: dict[tuple[str, str, str], str] = {
 # pairs supersede historical migrations; NH cube stays held. No numeric,
 # component or deck bound changes. NH-cube's historical stored energy maximum
 # differs from BOTH controlled reruns by 2.0677494346153102e-16; its pin and
-# stored payload are retained. The source-paired raw states themselves match.
+# stored payload were retained in round 2. Round 3 explicitly rebinds the pin
+# while retaining that payload; source-paired NH-cube raw states still match.
 # The delegate scanner now uses minimum-depth traversal, keeping depth4
 # and cap400; four-seed and canonical pytest controls verify the identities.
 # budgets.json identity_context is HISTORICAL provenance of the stored
@@ -338,24 +339,27 @@ FROZEN_FACTORY_CONFIGS: dict[tuple[str, str, str], str] = {
 # No CI runtime/config change is made. Full provenance is in the rebind
 # commit message and its round-2 report.
 # Pending-improvement targets use this same exact-pair check, as legacy does.
+# Round 3: 19 probes rechecked; 16 changed identities after None omission/main.
+# Five cores changed numerically within existing limits (#3028, #3021); all
+# numerical payloads remain historical. See docs/dycore_gate_round3.md.
 FROZEN_VARIANT_REBINDS: dict[str, tuple[object, object]] = {
-    # Historical pair retained; NH cube is NOT rebound in round 2.
-    'nh_cubed_sphere': ('hydrostatic=False km=32 eta=cam6_l32 C36 cfg=767c2b268b', 'hydrostatic=False km=32 eta=cam6_l32 C36 cfg=d42e424152'),
+    # Round 3 explicitly includes NH cube; stored numbers and limits stay fixed.
+    'nh_cubed_sphere': ('hydrostatic=False km=32 eta=cam6_l32 C36 cfg=d42e424152', 'hydrostatic=False km=32 eta=cam6_l32 C36 cfg=87f0d68e7d'),
     'nh_icon': ('icon3L20 cfg=84ee9cccfc', 'icon3L20 cfg=b108a2c2cc'),
-    'nh_mpas': ('ico4L20 cfg=4a1d8b05ce', 'ico4L20 cfg=c0b59f6861'),
-    'nh_plane': ('20x4x20 cfg=eff04ad080', '20x4x20 cfg=1d347ecdf9'),
-    'nh_spectral': ('T21L20 cfg=699db8abb9', 'T21L20 cfg=8e5c28a35a'),
-    'ocean_latlon': ('36x72L8 cfg=8e91a78590', '36x72L8 cfg=cbb121d327'),
-    'ocean_mpas': ('ico3L8 cfg=870cfed91c', 'ico3L8 cfg=dd2a34bf83'),
-    'ocean_spectral': ('T21L8 aquaplanet cfg=245be681d3', 'T21L8 aquaplanet cfg=8afa46cc09'),
-    'pe_cubed_sphere': ('hydrostatic=True km=32 eta=cam6_l32 C36 cfg=9fa37dac0e', 'hydrostatic=True km=32 eta=cam6_l32 C36 cfg=d8347c8d30'),
-    'pe_latlon': ('36x72L8 cfg=32960dd98a', '36x72L8 cfg=e2d9a57def'),
-    'pe_mpas': ('ico4L8 cfg=3b5ec5f6e3', 'ico4L8 cfg=9f51a333b5'),
-    'pe_spectral': ('T21L8 cfg=f4504becb2', 'T21L8 cfg=0f54ed4c59'),
+    'nh_mpas': ('ico4L20 cfg=c0b59f6861', 'ico4L20 cfg=cd9eba9e00'),
+    'nh_plane': ('20x4x20 cfg=1d347ecdf9', '20x4x20 cfg=62cfcafa07'),
+    'nh_spectral': ('T21L20 cfg=8e5c28a35a', 'T21L20 cfg=2e11ccd43c'),
+    'ocean_latlon': ('36x72L8 cfg=cbb121d327', '36x72L8 cfg=b9dbea23f0'),
+    'ocean_mpas': ('ico3L8 cfg=dd2a34bf83', 'ico3L8 cfg=131f57e7f8'),
+    'ocean_spectral': ('T21L8 aquaplanet cfg=8afa46cc09', 'T21L8 aquaplanet cfg=865c899bed'),
+    'pe_cubed_sphere': ('hydrostatic=True km=32 eta=cam6_l32 C36 cfg=d8347c8d30', 'hydrostatic=True km=32 eta=cam6_l32 C36 cfg=d18e268768'),
+    'pe_latlon': ('36x72L8 cfg=e2d9a57def', '36x72L8 cfg=8d45c36b66'),
+    'pe_mpas': ('ico4L8 cfg=9f51a333b5', 'ico4L8 cfg=1c404413e9'),
+    'pe_spectral': ('T21L8 cfg=0f54ed4c59', 'T21L8 cfg=9b80f60dab'),
     'sw_cubed_sphere': ('km=1 C24 cfg=e8b8f8f22b', 'km=1 C24 cfg=b0f4a4a1cd'),
     'sw_latlon': ('72x144 cfg=e1f72347a7', '72x144 cfg=901eb225d9'),
-    'sw_mpas': ('ico4 cfg=75d2504e3b', 'ico4 cfg=36b3e4502b'),
-    'sw_spectral': ('T21 cfg=07decd8fda', 'T21 cfg=33416b13e4'),
+    'sw_mpas': ('ico4 cfg=36b3e4502b', 'ico4 cfg=b5f67bc888'),
+    'sw_spectral': ('T21 cfg=33416b13e4', 'T21 cfg=fd80938fb0'),
     '/grids/icosahedral/cases/nonhydrostatic/dcmip_tc2/height/conservation/energy': (
         {'max': 0.0031,
          'measured': 0.002403186491482,
@@ -381,9 +385,9 @@ FROZEN_VARIANT_REBINDS: dict[str, tuple[object, object]] = {
          'mass',
          'total_energy'],
     ),
-    'nh_plane_spectral': ('20x4x20 cfg=f6d82065b7', '20x4x20 cfg=33aceaea4c'),
-    'ocean_cubed_sphere': ('C12L8 cfg=1a75c050f1', 'C12L8 cfg=e8a3c60273'),
-    'pe_speedy': ('T30L8 cfg=f67fe40d86', 'T30L8 cfg=2c1a2b6bfa'),
+    'nh_plane_spectral': ('20x4x20 cfg=33aceaea4c', '20x4x20 cfg=e431fdd6ef'),
+    'ocean_cubed_sphere': ('C12L8 cfg=e8a3c60273', 'C12L8 cfg=26fc850b35'),
+    'pe_speedy': ('T30L8 cfg=2c1a2b6bfa', 'T30L8 cfg=cd980c9479'),
 }
 
 FROZEN_NEW_CASE_LIMITS: dict[str, dict[str, float]] = {
