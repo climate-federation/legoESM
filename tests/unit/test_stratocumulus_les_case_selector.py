@@ -17,7 +17,9 @@ own values.
 from __future__ import annotations
 
 import importlib.util
+import math
 import sys
+from itertools import chain
 from pathlib import Path
 
 import numpy as np
@@ -216,6 +218,7 @@ def test_lagrangian_refuses_ignored_options(drv, flags):
 def test_sdm_initialization_conserves_water_and_enthalpy(drv, perturb):
     import jax.numpy as jnp
     from legoesm import constants
+    from legoesm.atmosphere.physics.microphysics.sdm.particles import represented_water_mass
 
     args = _args(drv, ["--case", "rf02", "--nx", "4", "--ny", "4", "--nz", "24",
                        "--sdm-sd-per-cell", "2", "--perturb", perturb])
@@ -224,15 +227,30 @@ def test_sdm_initialization_conserves_water_and_enthalpy(drv, perturb):
     h0 = constants.c_pd * ref.exner_c * st.theta + constants.L_v * st.tracers[..., 0]
     st1, sdm, cfg = drv._initialize_sdm_cloud(args, jnp.float64, g, st, ref)
     volume = g.dx * g.dy * g.dz
-    water0 = float(jnp.sum(qt0 * ref.rho_c) * volume)
+    water0 = math.fsum(np.asarray(qt0 * ref.rho_c * volume).flat)
+    vapor = np.asarray(st1.tracers[..., 0] * ref.rho_c * volume)
+    liquid = np.asarray(represented_water_mass(sdm.droplets))
+    assert np.all(np.asarray(sdm.surface_precip) == 0)
+    inventory = math.fsum(chain(vapor.flat, liquid.flat))
     water1 = float(drv.total_water_mass(sdm, st1.tracers, g, ref.rho_c))
-    print(f"{perturb} init water residual={water1 - water0:.17e} kg")
+    print(f"{perturb} init water residual={inventory - water0:.17e} kg, "
+          f"reduction error={water1 - inventory:.17e} kg")
     ql, qr_all = drv.diagnose_liquid_mixing_ratios(
         sdm, g, ref.rho_c, cfg.r_rain, r_cloud=0.0,
         assignment=cfg.lagrangian_diagnostic_assignment)
     np.testing.assert_allclose(st1.tracers[..., 0] + ql + qr_all,
                                qt0, rtol=0, atol=4e-18)
-    assert abs(water1 - water0) <= 4 * np.spacing(water0)
+    # Keep the four-spacing conservation gate on accurately summed masses.
+    assert abs(inventory - water0) <= 4 * np.spacing(water0)
+    # lagrangian.total_water_mass uses separate jnp.sum reductions with
+    # backend-dependent trees. Even sequential addition takes at most n-1
+    # additions per branch, then one to combine (zero precip is exact).
+    # Include the final rounding of the independent fsum reference.
+    u = np.finfo(np.float64).eps / 2
+    depth = max(vapor.size, liquid.size) + 1
+    gamma = depth * u / (1 - depth * u)
+    assert abs(water1 - inventory) <= gamma * (
+        math.fsum(np.abs(vapor).flat) + math.fsum(np.abs(liquid).flat))
     np.testing.assert_allclose(constants.c_pd * ref.exner_c * st1.theta
                                + constants.L_v * st1.tracers[..., 0], h0,
                                rtol=0, atol=2e-10)

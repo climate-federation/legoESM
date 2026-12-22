@@ -25,6 +25,8 @@ from legoesm.grids.vertical import create_sigma_coordinate
 from legoesm.ml.sfno import SFNO, SFNOConfig
 from legoesm.ml.channel_packing import PE3DChannelSpec
 
+jax.config.update("jax_enable_x64", True)
+
 # Small grid for fast tests: T10 with 3 levels
 N_MAX = 10
 NLEV = 3

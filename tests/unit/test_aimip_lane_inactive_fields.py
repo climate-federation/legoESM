@@ -21,6 +21,8 @@ import pytest
 
 from legoesm.training import aimip_params as ap
 
+jax.config.update("jax_enable_x64", True)
+
 ROOT = Path(__file__).resolve().parents[2]
 _SB = {"atm.micro.MorrisonConfig." + f for f in ("k_au", "k_ac", "x_star")}
 _KK = {"atm.micro.MorrisonConfig." + f

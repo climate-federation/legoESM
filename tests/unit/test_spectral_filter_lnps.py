@@ -12,6 +12,7 @@ shipped checkpoints were trained and scored under the legacy behaviour.
 """
 import inspect
 
+import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
@@ -21,6 +22,8 @@ from legoesm.atmosphere.dynamics.gcm.spectral_pe import (
     compute_spectral_filter,
 )
 from legoesm.grids.gaussian import create_gaussian_grid, sh_analysis
+
+jax.config.update("jax_enable_x64", True)
 
 
 @pytest.fixture(scope="module")

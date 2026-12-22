@@ -10,23 +10,21 @@ and compares tree structure and every leaf shape.
 """
 from __future__ import annotations
 
-import os
 from types import SimpleNamespace
 
+import equinox as eqx
+import jax
+import numpy as np
 import pytest
 
-os.environ.setdefault("JAX_ENABLE_X64", "1")
-
-import equinox as eqx  # noqa: E402
-import jax  # noqa: E402
-import numpy as np  # noqa: E402
-
-from legoesm.training.model_registry import (  # noqa: E402
+from legoesm.training.model_registry import (
     VALID_VARIANTS,
     VARIANT_DEFAULTS,
     build_variant,
     sfno_arch_config,
 )
+
+jax.config.update("jax_enable_x64", True)
 
 _NLEV = 4
 _N_MAX = 8

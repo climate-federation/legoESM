@@ -1,5 +1,6 @@
 """Capability matrix + validated grid x extent x operators x nesting factory."""
 
+import jax
 import pytest
 
 from legoesm.grids.capability import (
@@ -9,6 +10,8 @@ from legoesm.grids.capability import (
     operator_family,
     supported_extents,
 )
+
+jax.config.update("jax_enable_x64", True)
 
 
 # ---------------------------------------------------------------------------

@@ -11,6 +11,7 @@ build (audit 2026-06-10: microphysics p3/ml_emulator raised
 ``cubed_sphere``, a grid they can never construct on).
 """
 
+import jax
 import pytest
 
 from legoesm.driver.config import DycoreConfig, ExperimentConfig, GridConfig
@@ -26,6 +27,8 @@ from legoesm.driver.physics_pipeline import (
     _resolve_microphysics,
     _resolve_turbulence,
 )
+
+jax.config.update("jax_enable_x64", True)
 
 # Mirrors of the membership tuples in ExperimentConfig.validate_strict
 # (driver/config.py).  Keep in sync — test_validate_strict_coverage.py
