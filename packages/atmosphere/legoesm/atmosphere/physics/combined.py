@@ -44,12 +44,17 @@ import jax
 import jax.numpy as jnp
 
 from legoesm.core.field import Field
+from legoesm.core.tracers import N_INACT_TRACER
 from legoesm.core.state import (
+    MPAS_SFC_DIAG_CONVECTIVE_KEYS,
     HydrostaticTendencies,
     NonHydrostaticTendencies,
 )
 
 from legoesm.atmosphere.physics.radiation.config import RadiationConfig
+from legoesm.atmosphere.physics.clouds.icon_cloud_cover import (
+    IconCloudCoverConfig, validate_icon_koe_config,
+)
 from legoesm.atmosphere.physics.convection.config import ConvectionConfig
 from legoesm.atmosphere.physics.turbulence.config import TurbulenceConfig
 from legoesm.atmosphere.physics.microphysics.config import (
@@ -82,6 +87,7 @@ from legoesm.atmosphere.physics.gravity_wave_drag.integration import (
 )
 from legoesm.atmosphere.physics.physics_state import (
     PHYSSTATE_PER_CALL_INPUTS,
+    require_icon_qc_sgs,
     update_physics_state,
 )
 from legoesm.atmosphere.physics.tofd import (TOFDParameters, TOFD_DIAGNOSTICS, make_tofd_physics,
@@ -125,7 +131,7 @@ class PhysicsConfig(NamedTuple):
     microphysics : MicrophysicsConfig
         Microphysics configuration (schemes: "kessler", "sundqvist",
         "seifert_beheng", "morrison", "thompson", "p3", "sdm",
-        "fast_sbm", "ml_emulator", "ifs_cloudsc", "icon_graupel", "icon_aes_graupel",
+        "fast_sbm", "ml_emulator", "ifs_cloudsc", "icon_graupel", "icon_cloudice", "icon_cloudice2mom", "icon_aes_graupel",
         "none").
     gravity_wave_drag : GravityWaveDragConfig
         Gravity wave drag configuration (schemes: "rayleigh", "lindzen",
@@ -135,6 +141,8 @@ class PhysicsConfig(NamedTuple):
         How the physics is differentiated (frozen modules, gradient stops,
         kernel backward overrides); never changes forward values.  Default:
         the exact derivative.  Hydrostatic/MPAS builder only.
+    icon_koe : IconCloudCoverConfig
+        Shared settings for KOE cloud diagnosis and convection type routing.
     """
     radiation: RadiationConfig = RadiationConfig()
     convection: ConvectionConfig = ConvectionConfig()
@@ -156,6 +164,7 @@ class PhysicsConfig(NamedTuple):
     # a fraction of the residual memory).  Forward values are the same either
     # way.  The spectral and nonhydrostatic builders do not read it.
     module_checkpoint: bool = True
+    icon_koe: IconCloudCoverConfig = IconCloudCoverConfig()
 
 
 def _micro_liquid_from_closure_on(microphysics_config) -> bool:
@@ -204,6 +213,7 @@ def make_physics(
     sfc_albedo_override=None,
     sfc_emissivity_override=None,
     need_rad: bool = True,
+    rad_update_steps: int = 1,
     f_land=None,
     land_beta: float = 1.0,
     budget_ledger: bool = False,
@@ -220,6 +230,7 @@ def make_physics(
     five=None,
     five_host_coord=None,
     tofd_halo_exchange=None,
+    icon_mtnmask=None,
 ) -> Callable:
     """Create a combined physics function for a dynamical core.
 
@@ -228,9 +239,15 @@ def make_physics(
     the combined tendency as ``momentum_rows`` (one row per budget-ledger
     process), the unscaled rates a momentum budget needs.
 
+    With the budget ledger enabled, the combined spectral PE function returns
+    per-column physics rows after the physics state and before any requested
+    surface precipitation.
+
     ``five``: a :class:`~legoesm.atmosphere.physics.five.FiveConfig`; None or
     ``enabled=False`` (default) returns exactly the function built without it.
     ``five_host_coord``: the host hybrid coordinate FIVE nests its fine grid in.
+    ``icon_mtnmask``: the static mountain mask for the hydrostatic/MPAS
+    convection bridge, in local cell order.
 
     The returned function calls each enabled physics module and sums
     their tendencies.
@@ -262,6 +279,9 @@ def make_physics(
         ``step % rad_update_steps`` to run radiation on a coarse (e.g.
         1-hour) cadence (CESM/E3SM standard) while every other module runs
         every step.  When radiation is ``scheme="none"`` the flag is inert.
+    rad_update_steps : int, optional
+        With ICON KOE, a cadence greater than one makes radiation read the
+        profiles carried into the call. At one, it reads the current diagnosis.
 
     Returns
     -------
@@ -296,11 +316,37 @@ def make_physics(
     # a trained value never touches RRTMGPConfig.sfc_* (RRTMGP's solver-cache
     # key). Only the spectral_pe combined path threads them today; reject loudly
     # elsewhere rather than silently dropping a trained surface field.
-    # MPAS land surface boundary knobs (f_land + land_beta): consumed by the
-    # MPAS turbulence factory only.  Reject loudly elsewhere — the FV/spectral
-    # pipelines have their own land tile, so accepting the args there would be
-    # a silently-inert configuration (the 2026-07-23 --slab-land-active lesson).
-    if model_type != "mpas" and (f_land is not None or land_beta != 1.0):
+    # MPAS consumes f_land and land_beta. ICON additionally uses the static
+    # land fraction when the hydrostatic or spectral grid does not supply it.
+    if config.radiation.cloud_scheme == "icon_koe":
+        if config.turbulence.scheme != "icon_turb":
+            raise ValueError("cloud_scheme='icon_koe' requires turbulence='icon_turb'")
+        if config.radiation.scheme != "rrtmgp" or not config.radiation.rrtmgp.include_clouds:
+            raise ValueError("cloud_scheme='icon_koe' requires scheme='rrtmgp' with include_clouds=True")
+        validate_icon_koe_config(config.icon_koe)
+        optics = config.radiation.cloud_config
+        if optics is not None and (optics.scheme != "icon_koe" or optics.cap_floor_on):
+            raise ValueError("ICON KOE requires its own cloud optics without a cover floor")
+        if physics_cadence != "off" or physics_cadence_steps != 1:
+            raise ValueError("cloud_scheme='icon_koe' cannot hold non-radiative physics")
+        if model_type not in ("hydrostatic", "mpas", "spectral_pe"):
+            if model_type == "nonhydrostatic":
+                raise NotImplementedError(
+                    "cloud_scheme='icon_koe' needs the previous PhysicsState.qc_sgs; "
+                    "the native nonhydrostatic CD-grid driver discards PhysicsState")
+            raise ValueError(f"Unknown model_type {model_type!r} has no supported ICON KOE carry path")
+        if model_type == "spectral_pe" and (not need_rad or rad_update_steps != 1):
+            raise NotImplementedError(
+                "Spectral ICON KOE requires every-step radiation: the spectral "
+                "driver does not supply held radiative heating")
+        if cld_macmic_num_steps != 1:
+            raise ValueError("cloud_scheme='icon_koe' requires cld_macmic_num_steps=1")
+        if config.microphysics.scheme == "ifs_cloudsc":
+            raise ValueError("cloud_scheme='icon_koe' cannot run with microphysics='ifs_cloudsc'")
+    icon_structured = (config.turbulence.scheme == "icon_turb"
+                       and model_type in ("hydrostatic", "spectral_pe"))
+    if model_type != "mpas" and (land_beta != 1.0
+                                 or (f_land is not None and not icon_structured)):
         raise ValueError(
             "f_land/land_beta are MPAS-only land surface boundary knobs "
             f"(model_type={model_type!r} would silently ignore them)."
@@ -337,6 +383,10 @@ def make_physics(
         raise ValueError("tofd_beljaars cannot use ifs_cloudsc's prior-state turbulence split")
     if config.tofd_beljaars and model_type != "mpas":
         raise ValueError("tofd_beljaars requires the native MPAS physics lane")
+    # VOTE-PENDING: KOE uses the original radiation state. The isolated
+    # TOFD split applies TOFD before calling radiation on the evolved state.
+    if config.tofd_beljaars and config.radiation.cloud_scheme == "icon_koe":
+        raise ValueError("VOTE-PENDING: select the KOE/TOFD radiation ordering")
     if cld_macmic_num_steps != 1 and model_type not in (
             "hydrostatic", "mpas", "spectral_pe"):
         raise ValueError(
@@ -466,9 +516,10 @@ def make_physics(
     if model_type == "hydrostatic":
         fn = _make_hydrostatic_combined(
             config, dt, column_mesh=column_mesh, need_rad=need_rad,
+            rad_update_steps=rad_update_steps, f_land=f_land,
             cld_macmic_num_steps=cld_macmic_num_steps,
             surface_bulk_coeffs=surface_bulk_coeffs,
-            mynn_initflag=mynn_initflag)
+            mynn_initflag=mynn_initflag, icon_mtnmask=icon_mtnmask)
     elif model_type == "nonhydrostatic":
         fn = _make_nonhydrostatic_combined(config, dt)
     elif model_type == "spectral_pe":
@@ -477,13 +528,16 @@ def make_physics(
             sfc_albedo_override=sfc_albedo_override,
             sfc_emissivity_override=sfc_emissivity_override,
             surface_bulk_coeffs=surface_bulk_coeffs,
-            cld_macmic_num_steps=cld_macmic_num_steps,
+            cld_macmic_num_steps=cld_macmic_num_steps, f_land=f_land,
+            budget_ledger=budget_ledger,
+            budget_ledger_level_weight=budget_ledger_level_weight,
         )
     elif model_type == "mpas":
         # MPAS (Voronoi mesh) uses the unified hydrostatic combined path.
         fn = _make_hydrostatic_combined(
             config, dt, model_type="mpas", column_mesh=column_mesh,
-            need_rad=need_rad, f_land=f_land, land_beta=land_beta,
+            need_rad=need_rad, rad_update_steps=rad_update_steps,
+            f_land=f_land, land_beta=land_beta,
             physics_cadence=physics_cadence,
             physics_cadence_steps=physics_cadence_steps,
             cld_macmic_num_steps=cld_macmic_num_steps,
@@ -495,7 +549,7 @@ def make_physics(
             tofd_halo_exchange=tofd_halo_exchange,
             cam6_radiation_aerosol=cam6_radiation_aerosol,
             cirrus_aerosol=cirrus_aerosol,
-            momentum_rows=momentum_rows)
+            momentum_rows=momentum_rows, icon_mtnmask=icon_mtnmask)
     else:
         raise ValueError(
             f"Unknown model_type: {model_type!r}. "
@@ -504,6 +558,7 @@ def make_physics(
     # mynn25 cold-start build marker (True/False; None for other schemes):
     # loop drivers check it to peel the one initflag step (vote N4).
     fn._mynn_initflag = mynn_initflag
+    fn._runs_icon_koe = config.radiation.cloud_scheme == "icon_koe"
     fn._requires_phys_state = (physics_config_requires_phys_state(config)
                                or physics_cadence != "off")
     if momentum_rows and (model_type != "mpas"
@@ -516,14 +571,15 @@ def make_physics(
         fn = _wrap_five(fn, config, five, model_type, dt, column_mesh, need_rad,
                         f_land, land_beta, budget_ledger, physics_cadence,
                         cld_macmic_num_steps, surface_bulk_coeffs,
-                        cam6_activation, mynn_initflag, five_host_coord)
+                        cam6_activation, mynn_initflag, five_host_coord,
+                        icon_mtnmask)
     return fn
 
 
 def _wrap_five(host_fn, config, five, model_type, dt, column_mesh, need_rad,
                f_land, land_beta, budget_ledger, physics_cadence,
                cld_macmic_num_steps, surface_bulk_coeffs, cam6_activation,
-               mynn_initflag, host_coord):
+               mynn_initflag, host_coord, icon_mtnmask):
     """Build the FIVE fine physics beside ``host_fn`` (docs/85 13.24)."""
     from legoesm.atmosphere.physics.convection.integration import make_convection_physics
     from legoesm.atmosphere.physics import five as five_mod
@@ -555,7 +611,8 @@ def _wrap_five(host_fn, config, five, model_type, dt, column_mesh, need_rad,
     if replay is not None:
         defer = (config.convection.scheme == "zhang_mcfarlane")
         zm_fn = make_convection_physics(config.convection, "mpas", dt,
-                                        defer_detrainment=defer)
+                                        defer_detrainment=defer,
+                                        icon_mtnmask=icon_mtnmask)
     fn = five_mod.make_five_physics(host_fn, fine_fn, zm_fn, G, five, config, dt)
     return _attach_lifecycle_hooks(
         fn, [(f, None, None) for f in (host_fn, fine_fn, zm_fn) if f is not None])
@@ -861,6 +918,9 @@ def held_physics_variant(physics_fn):
     the module chain); carries every hook/marker of the source fn.  Apply any
     outer wrapper (Held-Suarez) to the derived fn separately.
     """
+    if getattr(physics_fn, "_runs_icon_koe", False):
+        raise ValueError("cloud_scheme='icon_koe' cannot hold non-radiative physics")
+
     def held_physics_fn(state, grid, sigma_coord, phys_state=None, forcing=None):
         cache = getattr(phys_state, "held_physics", None) if phys_state is not None else None
         if cache is None:
@@ -913,6 +973,7 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
                                model_type: str = "hydrostatic",
                                column_mesh=None,
                                need_rad: bool = True,
+                               rad_update_steps: int = 1,
                                f_land=None,
                                land_beta: float = 1.0,
                                budget_ledger: bool = False,
@@ -927,7 +988,8 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
                                convection_override=None,
                                cirrus_aerosol=None,
                                momentum_rows: bool = False,
-                               tofd_halo_exchange=None) -> Callable:
+                               tofd_halo_exchange=None,
+                               icon_mtnmask=None) -> Callable:
     """Combined physics for any hydrostatic model (cubed-sphere, lat-lon, MPAS).
 
     ``convection_override``: a module used in place of the configured
@@ -1035,10 +1097,12 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
     # ice-stratus fraction is cut at CLUBB's top (clubb_intr.F90:2535) in
     # radiation and MG2 alike.
     _clubb_cfg = resolved_clubb_config(config.turbulence)
+    _icon_koe = config.radiation.cloud_scheme == "icon_koe"
     _ecrad_rad = config.radiation.scheme == "ecrad_ifs"
     # Derivative treatment (gradient.py): never changes a forward value; the
     # default (exact derivative) leaves every module and kernel unwrapped.
     _grad = config.gradient
+    _rad_entry = None
     if config.radiation.scheme != "none":
         tagged_fns.append((
             apply_freeze("radiation", make_radiation_physics(
@@ -1062,6 +1126,7 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
             _ecrad_rad,
             "ecrad_carry" if _ecrad_rad else None,
         ))
+        _rad_entry = tagged_fns[-1]
     # CAM6 books ZM's detrained condensate in the CLUBB host on the post-CLUBB
     # state of every macmic sub-step (clubb_intr.F90:2345-2376): liquid/ice
     # ramp, fusion heating and number source.  Ported on the MPAS/column lane,
@@ -1095,10 +1160,12 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
                 "microphysics='ifs_cloudsc' is wired on the MPAS column lane "
                 f"only; got model_type={model_type!r}.")
         if not (config.convection.scheme == "bechtold"
-                and config.convection.bechtold.use_ifs_ascent):
+                and config.convection.bechtold.use_ifs_ascent
+                and config.convection.bechtold.ifs_variant == "openifs"):
             raise ValueError(
                 "microphysics='ifs_cloudsc' needs convection='bechtold' with "
-                "use_ifs_ascent=True (CLOUDSC reads CUMASTRN's raw fields).")
+                "use_ifs_ascent=True and ifs_variant='openifs' "
+                "(CLOUDSC reads CUMASTRN's raw fields).")
         if _n_macmic != 1:
             raise ValueError(
                 "microphysics='ifs_cloudsc' runs CLOUDSC once per physics "
@@ -1114,12 +1181,15 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
     _host_omega_once = (model_type == "mpas" and _n_macmic >= 2
                         and config.turbulence.scheme == "clubb"
                         and bool(getattr(config.turbulence, "host_omega", False)))
+    _conv_entry = None
     if config.convection.scheme != "none":
         tagged_fns.append((apply_freeze("convection", make_convection_physics(
             config.convection, model_type, dt,
-            defer_detrainment=_defer_dlf, defer_to_cloudsc=_cloudsc)
+            defer_detrainment=_defer_dlf, defer_to_cloudsc=_cloudsc,
+            icon_koe=_icon_koe, koe_config=config.icon_koe, icon_mtnmask=icon_mtnmask)
             if convection_override is None else convection_override, _grad),
             True, "conv_prog_profile"))
+        _conv_entry = tagged_fns[-1]
     _turb_entry = None
     _micro_entry = None
     if config.turbulence.scheme != "none":
@@ -1132,6 +1202,11 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
         # config-aware refinement of turbulence_scheme_traits.energy_field).
         _turb_sn, _, _turb_sc = get_turbulence_fn(config.turbulence)
         _turb_field = turbulence_carry_field(_turb_sn, _turb_sc)
+        cloud_config = config.radiation.cloud_config
+        if (_turb_sn == "icon_vdiff" and cloud_config is None
+                and config.radiation.cloud_scheme != "none"):
+            from legoesm.atmosphere.physics.clouds.config import CloudConfig
+            cloud_config = CloudConfig(scheme=config.radiation.cloud_scheme)
         tagged_fns.append((
             apply_freeze("turbulence", make_turbulence_physics(
                 config.turbulence, model_type, _dt_sub,
@@ -1139,7 +1214,8 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
                 zm_config=(config.convection.zhang_mcfarlane
                            if _defer_dlf else None),
                 mynn_initflag=mynn_initflag,
-                gradient=gradient_slice(_grad, "turbulence")), _grad),
+                gradient=gradient_slice(_grad, "turbulence"),
+                cloud_config=cloud_config), _grad),
             True,
             _turb_field,
         ))
@@ -1192,7 +1268,9 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
         if model_type != "mpas":
             raise ValueError("ifs_ozone_chem runs only on the MPAS column lane; "
                              f"got model_type={model_type!r}")
-        tagged_fns.append((make_cariolle_physics(config.cariolle, dt), False, None))
+        tagged_fns.append((make_cariolle_physics(
+            config.cariolle, dt, orbit=config.radiation.orbit,
+            obliquity=config.radiation.gray.obliquity), False, None))
     if config.tofd_beljaars:
         tagged_fns.append((make_tofd_physics(dt, config.tofd, tofd_halo_exchange), False, None))
     # Macmic group of each module, PARALLEL to ``tagged_fns`` (same append
@@ -1235,6 +1313,15 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
     _has_rad = config.radiation.scheme != "none"
     _non_rad_fns = tagged_fns[1:] if _has_rad else tagged_fns
     _non_rad_groups = _macmic_group[1:] if _has_rad else _macmic_group
+    if _icon_koe:
+        koe_prefix = ((_rad_entry, _turb_entry) if _conv_entry is None
+                      else (_rad_entry, _conv_entry, _turb_entry))
+        if (any(entry is None for entry in koe_prefix)
+                or tuple(tagged_fns[:len(koe_prefix)]) != koe_prefix):
+            raise AssertionError(
+                "ICON KOE requires radiation, optional convection and turbulence "
+                "at the head of the combined physics sequence")
+        koe_source_count = len(koe_prefix) - 1
 
     # --- Per-process budget-ledger row map (#1311 MPAS attribution) --------
     # A list PARALLEL to ``tagged_fns`` giving each module's ledger row.  Kept
@@ -1391,7 +1478,7 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
                         "rad_absorbed_above_top", "sed_flux_half",
                         *TOFD_DIAGNOSTICS,
                         "shflx_land", "lhflx_land", "evap_land",
-                        "taux_land", "tauy_land")
+                        "taux_land", "tauy_land", *MPAS_SFC_DIAG_CONVECTIVE_KEYS)
         sfc_diag_extras = {k: getattr(first, k, None) for k in _DIAG_FIELDS}
 
         _mom = None
@@ -1527,7 +1614,8 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
         if combined_tracer_tends:
             tracer_tends_out = {
                 k: Field(data=v, name=f"d{k}_dt_phys",
-                         dims=first.dT_dt.dims, units="kg/kg/s")
+                         dims=first.dT_dt.dims,
+                         units="1/(kg s)" if k == N_INACT_TRACER else "kg/kg/s")
                 for k, v in combined_tracer_tends.items()
             }
         combined_dv_dt = None
@@ -1658,7 +1746,7 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
         if ps is None:
             return None
         keep = {k: getattr(ps, k) for k in PHYSSTATE_PER_CALL_INPUTS}
-        return update_physics_state(ps, {**keep, **upd})
+        return update_physics_state(ps, {**keep, **upd}, within_call=True)
 
     def _accumulate_step(fns, groups, state, grid, sigma_coord, phys_state,
                          forcing, ledger_rows=None, held_rad=None):
@@ -1668,6 +1756,61 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
         ``held_rad``: the cached radiative heating [K/s] on a held-radiation
         step (radiation not in ``fns``); CAM's radiation_tend applies it to
         the post-macmic state, so the "once" modules after it see it."""
+        if _icon_koe:
+            from legoesm.atmosphere.physics.clouds.icon_cloud_cover import (
+                KoeCloudProfiles, run_icon_koe,
+            )
+
+            nlev = state.T.data.shape[-1]
+            carry = require_icon_qc_sgs(
+                getattr(phys_state, "qc_sgs", None), state.p_s.data.size, nlev)
+            rad_count = int(need_rad)
+            source_end = rad_count + koe_source_count
+            source_rows = None if ledger_rows is None else ledger_rows[rad_count:source_end]
+            sources = _accumulate(fns[rad_count:source_end], state, grid, sigma_coord,
+                                  phys_state, forcing, ledger_rows=source_rows)
+            cloud_state = _advance_state(state, sources[0], sources[1], sources[2],
+                                         sources[3], sources[5], dt)
+            updates = sources[6]
+            plume = updates.pop("icon_koe_convection", None)
+            if plume is None and config.convection.scheme in ("bechtold", "tiedtke"):
+                raise ValueError(
+                    f"ICON KOE requires a plume from {config.convection.scheme!r} convection")
+            clouds = run_icon_koe(
+                cloud_state, sigma_coord, updates.pop("icon_sdss"),
+                carry[:, 0, :], dt, convection=plume, config=config.icon_koe)
+            updates["qc_sgs"] = clouds.pack_carry(carry.dtype)
+            heating = clouds.ttend_clcov.reshape(state.T.data.shape)
+            sources[9]["ttend_clcov"] = Field(
+                data=heating,
+                name="ttend_clcov", dims=state.T.dims, units="K/s")
+            ledger = sources[10]
+            if ledger is not None:
+                from legoesm.core.conservation import conservation_accumulator
+                from legoesm.diagnostics.process_ledger import ledger_entry_column
+
+                pressure = state.p_s.data.astype(conservation_accumulator())
+                entry = ledger_entry_column(
+                    None, heating, pressure, sigma_coord.dsigma,
+                    dp=sigma_coord.layer_thickness_dp(pressure),
+                    level_weight=_ledger_level_weight)
+                ledger = ledger.at[:, ROW_OTHER, :].add(entry.astype(ledger.dtype))
+            sources = sources[:2] + (sources[2] + heating,) + sources[3:10] + (ledger,)
+            total = sources
+            if need_rad:
+                optics = (KoeCloudProfiles.from_carry(carry)
+                          if rad_update_steps > 1 else clouds.optics)
+                rad_forcing = {**(forcing or {}), "icon_koe_clouds": optics}
+                rad_rows = None if ledger_rows is None else ledger_rows[:1]
+                rad = _accumulate(fns[:1], state, grid, sigma_coord,
+                                  phys_state, rad_forcing, ledger_rows=rad_rows)
+                total = _add_scaled(rad, sources, 1.0)
+            if fns[source_end:]:
+                tail_rows = None if ledger_rows is None else ledger_rows[source_end:]
+                tail = _accumulate(fns[source_end:], state, grid, sigma_coord,
+                                   phys_state, forcing, ledger_rows=tail_rows)
+                total = _add_scaled(total, tail, 1.0)
+            return total
         if _n_macmic == 1 and not _cloudsc and not config.tofd_beljaars:
             return _accumulate(fns, state, grid, sigma_coord, phys_state,
                                forcing, ledger_rows=ledger_rows)
@@ -2105,6 +2248,9 @@ def _make_spectral_pe_combined(
     sfc_albedo_override=None, sfc_emissivity_override=None,
     surface_bulk_coeffs=None,
     cld_macmic_num_steps: int = 1,
+    f_land=None,
+    budget_ledger: bool = False,
+    budget_ledger_level_weight=None,
 ) -> Callable:
     # CAM macrophysics/microphysics sub-cycle (physpkg.F90 tphysbc): turbulence
     # and microphysics are applied IN SEQUENCE, ``cld_macmic_num_steps`` times
@@ -2113,6 +2259,7 @@ def _make_spectral_pe_combined(
     # parallel accumulate byte-identical.
     _n_macmic = int(cld_macmic_num_steps)
     _dt_sub = dt / _n_macmic
+    icon_koe = config.radiation.cloud_scheme == "icon_koe"
     if _n_macmic > 1 and (config.turbulence.scheme == "none"
                           or config.microphysics.scheme == "none"):
         raise ValueError(
@@ -2147,7 +2294,10 @@ def _make_spectral_pe_combined(
             clubb_config=resolved_clubb_config(config.turbulence),
         ), False, None))
     if config.convection.scheme != "none":
-        tagged_fns.append((make_convection_physics(config.convection, "spectral_pe", dt), True, "conv_prog_profile"))
+        tagged_fns.append((make_convection_physics(
+            config.convection, "spectral_pe", dt, icon_koe=icon_koe,
+            koe_config=config.icon_koe),
+            True, "conv_prog_profile"))
     if config.turbulence.scheme != "none":
         # Phase C codex iter-2 high: route MYNN-2.5 to ``qke`` on the
         # spectral PE combined path too.
@@ -2156,7 +2306,9 @@ def _make_spectral_pe_combined(
         _turb_sn, _, _turb_sc = get_turbulence_fn(config.turbulence)
         _turb_field = turbulence_carry_field(_turb_sn, _turb_sc)
         tagged_fns.append((
-            make_turbulence_physics(config.turbulence, "spectral_pe", _dt_sub),
+            make_turbulence_physics(
+                config.turbulence, "spectral_pe", _dt_sub, f_land=f_land,
+                cloud_config=config.radiation.cloud_config),
             True,
             _turb_field,
         ))
@@ -2214,6 +2366,26 @@ def _make_spectral_pe_combined(
             f"{len(tagged_fns)} physics modules — the two append sequences "
             "have drifted; every module needs exactly one group.")
 
+    if budget_ledger:
+        from legoesm.core.conservation import conservation_accumulator
+        from legoesm.diagnostics.process_ledger import (
+            LEDGER_WATER_SPECIES, ROW_CONVECTION, ROW_MICROPHYSICS, ROW_OTHER,
+            ROW_RADIATION, ROW_TURBULENCE, ledger_entry_column, zero_ledger_column,
+        )
+        from legoesm.grids.gaussian import sh_synthesis_3d
+
+        active_rows = [
+            row for enabled, row in (
+                (config.radiation.scheme != "none", ROW_RADIATION),
+                (config.convection.scheme != "none", ROW_CONVECTION),
+                (config.turbulence.scheme != "none", ROW_TURBULENCE),
+                (surface_bulk_coeffs is not None, ROW_OTHER),
+                (config.microphysics.scheme != "none", ROW_MICROPHYSICS),
+                (config.gravity_wave_drag.scheme != "none", ROW_OTHER),
+            ) if enabled
+        ]
+        ledger_row_of = dict(zip((fn for fn, _, _ in tagged_fns), active_rows, strict=True))
+
     def physics_fn(state, grid, sigma_coord, phys_state=None, forcing=None,
                    return_sfc_precip=False):
         if (config.turbulence.scheme == "ysu" and forcing is not None
@@ -2238,17 +2410,29 @@ def _make_spectral_pe_combined(
                 phis_hat=state.phis_hat.replace(data=jnp.zeros_like(state.phis_hat.data)),
                 tracers=zero_tracers,
             )
+            result = (zero_tend, None)
+            if budget_ledger:
+                result += (zero_ledger_column(grid.n_lat * grid.n_lon,
+                                              dtype=conservation_accumulator()),)
             if return_sfc_precip:
                 _p0 = jnp.zeros((grid.n_lat, grid.n_lon),
                                 dtype=jnp.real(state.lnps_hat.data).dtype)
-                return zero_tend, None, (_p0, _p0)
-            return zero_tend, None
+                result += ((_p0, _p0),)
+            return result
 
         # Compute grid-space diagnostics once and reuse across all active modules.
         def _grid_data(value):
             return value.data if hasattr(value, "data") else value
 
-        def _accumulate(fns, st, ps):
+        def _ledger_entry(dq, heating_hat, pressure):
+            p_s = pressure.reshape(-1).astype(conservation_accumulator())
+            heating = sh_synthesis_3d(grid, heating_hat).reshape(p_s.size, -1)
+            return ledger_entry_column(
+                dq, heating, p_s, sigma_coord.dsigma,
+                dp=sigma_coord.layer_thickness_dp(p_s),
+                level_weight=budget_ledger_level_weight)
+
+        def _accumulate(fns, st, ps, step_forcing=forcing):
             """Sum *fns*' tendencies on state *st* — the N=1 behaviour."""
             shared = spectral_pe_to_grid(st, grid, sigma_coord)
             upd = {}
@@ -2260,8 +2444,11 @@ def _make_spectral_pe_combined(
             # microphysics), as the hydrostatic combined does; the frozen
             # part is None (unknown) once any of them leaves it unknown.
             sfc = None
+            ledger = (zero_ledger_column(grid.n_lat * grid.n_lon,
+                                         dtype=conservation_accumulator())
+                      if budget_ledger else None)
             for fn, accepts_ps, field_name in fns:
-                _fwd = ({"forcing": forcing}
+                _fwd = ({"forcing": step_forcing}
                         if getattr(fn, "_wants_forcing", False) else {})
                 # only when the caller asked: the default call keeps every
                 # module's own default (and its checks) unchanged
@@ -2291,6 +2478,15 @@ def _make_spectral_pe_combined(
                     t = _r[0] if _emits else _r
                 if _emits:
                     sfc = _sfc_add(sfc, _r[-1])
+                if ledger is not None:
+                    dq = None
+                    tracers = t.tracers or {}
+                    for name in LEDGER_WATER_SPECIES:
+                        if name in tracers:
+                            rate = _grid_data(tracers[name]).reshape(grid.n_lat * grid.n_lon, -1)
+                            dq = rate if dq is None else dq + rate
+                    entry = _ledger_entry(dq, t.T_hat.data, shared["p_s"])
+                    ledger = ledger.at[:, ledger_row_of[fn], :].add(entry)
                 if first_t is None:
                     first_t = t
                     vor = t.vor_hat.data
@@ -2314,7 +2510,7 @@ def _make_spectral_pe_combined(
                             v_data = _grid_data(v)
                             acc_tr[k] = (acc_tr[k] + v_data if k in acc_tr
                                          else v_data)
-            return (vor, div, T_a, lnps, phis, acc_tr, upd, first_t, sfc)
+            return (vor, div, T_a, lnps, phis, acc_tr, upd, first_t, sfc, ledger)
 
         def _advance(st, r, dt_x):
             """``st + dt_x * tendency`` (CAM ``physics_update``); phis fixed."""
@@ -2343,7 +2539,8 @@ def _make_spectral_pe_combined(
                 tr = (None if r[5] is None
                       else {k: w * v for k, v in r[5].items()})
                 return tuple(w * x for x in r[:5]) + (
-                    tr, dict(r[6]), r[7], _sfc_add(None, r[8], w))
+                    tr, dict(r[6]), r[7], _sfc_add(None, r[8], w),
+                    None if r[9] is None else w * r[9])
             tr = acc[5]
             if r[5] is not None:
                 tr = dict(tr) if tr is not None else {}
@@ -2351,17 +2548,50 @@ def _make_spectral_pe_combined(
                     tr[k] = tr[k] + w * v if k in tr else w * v
             return (tuple(a + w * b for a, b in zip(acc[:5], r[:5]))
                     + (tr, {**acc[6], **r[6]}, acc[7],
-                       _sfc_add(acc[8], r[8], w)))
+                       _sfc_add(acc[8], r[8], w),
+                       None if r[9] is None else acc[9] + w * r[9]))
 
         def _carry_within_call(ps, upd):
             """Hand this call's carries to the next sub-cycled module."""
             if ps is None or not upd:
                 return ps
             keep = {k: getattr(ps, k) for k in PHYSSTATE_PER_CALL_INPUTS}
-            return update_physics_state(ps, {**keep, **upd})
+            return update_physics_state(ps, {**keep, **upd}, within_call=True)
 
         def _accumulate_step(fns, groups, st, ps):
             """``_accumulate`` (N=1, byte-identical) or the CAM macmic loop."""
+            if icon_koe:
+                from legoesm.atmosphere.dynamics.gcm.spectral_pe import grid_view_state
+                from legoesm.atmosphere.physics.clouds.icon_cloud_cover import run_icon_koe
+                from legoesm.grids.gaussian import sh_analysis_3d
+
+                nlev = sigma_coord.n_levels
+                carry = require_icon_qc_sgs(
+                    getattr(ps, "qc_sgs", None), grid.n_lat * grid.n_lon, nlev)
+                source_end = 2 + (config.convection.scheme != "none")
+                sources = _accumulate(fns[1:source_end], st, ps)
+                advanced = grid_view_state(_advance(st, sources, dt), grid, sigma_coord)
+                updates = sources[6]
+                plume = updates.pop("icon_koe_convection", None)
+                if plume is None and config.convection.scheme == "bechtold":
+                    raise ValueError("ICON KOE requires a plume from Bechtold convection")
+                clouds = run_icon_koe(
+                    advanced, sigma_coord, updates.pop("icon_sdss"), carry[:, 0, :], dt,
+                    convection=plume, config=config.icon_koe)
+                updates["qc_sgs"] = clouds.pack_carry(carry.dtype)
+                heat = sh_analysis_3d(grid, clouds.ttend_clcov.reshape(advanced.T.data.shape))
+                heat = heat.astype(sources[2].dtype)
+                ledger = sources[9]
+                if ledger is not None:
+                    pressure = spectral_pe_to_grid(st, grid, sigma_coord)["p_s"]
+                    ledger = ledger.at[:, ROW_OTHER, :].add(_ledger_entry(None, heat, pressure))
+                sources = sources[:2] + (sources[2] + heat,) + sources[3:9] + (ledger,)
+                rad = _accumulate(fns[:1], st, ps,
+                                  {**(forcing or {}), "icon_koe_clouds": clouds.optics})
+                total = _add_scaled(rad, sources, 1.0)
+                if fns[source_end:]:
+                    total = _add_scaled(total, _accumulate(fns[source_end:], st, ps), 1.0)
+                return total
             if _n_macmic == 1:
                 return _accumulate(fns, st, ps)
             sel = {g: [f for f, gg in zip(fns, groups) if gg == g]
@@ -2424,7 +2654,7 @@ def _make_spectral_pe_combined(
             return acc
 
         (vor_hat, div_hat, T_hat, lnps_hat, phis_hat,
-         accumulated_tracers, phys_updates, first, sfc) = _accumulate_step(
+         accumulated_tracers, phys_updates, first, sfc, ledger) = _accumulate_step(
             tuple(tagged_fns), tuple(_macmic_group), state, phys_state)
 
         # Build the final tracers dict for the combined tendency,
@@ -2460,17 +2690,20 @@ def _make_spectral_pe_combined(
             tracers=tracers_combined,
         )
         phys_state_out = update_physics_state(phys_state, phys_updates)
+        result = (combined, phys_state_out)
+        if ledger is not None:
+            result += (ledger,)
         if return_sfc_precip:
             if sfc is None:
                 # no precipitating module (dry): a known zero
                 _p0 = jnp.zeros((grid.n_lat, grid.n_lon),
                                 dtype=jnp.real(state.lnps_hat.data).dtype)
                 sfc = (_p0, _p0)
-            return combined, phys_state_out, sfc
-        return combined, phys_state_out
+            result += (sfc,)
+        return result
 
     physics_fn = _attach_lifecycle_hooks(physics_fn, tagged_fns)
-    # #2277: accepts ``return_sfc_precip=True`` (third return: surface precip
+    # #2277: accepts ``return_sfc_precip=True`` (final return: surface precip
     # (precip, precip_frozen-or-None), each (n_lat, n_lon) [kg/m^2/s, +down]).
     physics_fn._emits_sfc_precip = True
     # Marker: the combined fn consumes a per-step traced ``forcing``

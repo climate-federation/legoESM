@@ -23,6 +23,7 @@ from legoesm.atmosphere.physics.tofd import TOFDParameters, validate_tofd_parame
 from legoesm.core.bulk_flux import (GFS_UNSTABLE_JOIN_WIDTH, MOST_ZETA_CAP_WIDTH,
                                       NCAR_CD_CUTOFF_WIDTH, NCAR_DTHV_WIDTH,
                                       NCAR_NEUTRAL_WIDTH, VALID_UNSTABLE_SCHEMES)
+from legoesm.atmosphere.physics.clouds.icon_cloud_cover import IconCloudCoverConfig
 from legoesm.atmosphere.physics.turbulence.surface_layer import (
     C_E_BULK_DEFAULT, C_H_BULK_DEFAULT)
 from legoesm.land import snow_column as _snow_column
@@ -124,7 +125,7 @@ class GridConfig(NamedTuple):
     # but their ORDER can differ (1,973 of 2,562 level 4 cells moved between a
     # Mac and Snellius), so per-cell inputs built on one machine land on the
     # wrong cells on the other.  When set, the driver loads this file
-    # (scripts/grids/save_mpas_mesh.py) instead of calling create_grid, and
+    # (scripts/data/save_mpas_mesh.py) instead of calling create_grid, and
     # refuses to run unless mpas_mesh_sha256 matches the file's content hash
     # and the file's resolution matches ``resolution``.  "" = regenerate as
     # before (unchanged).
@@ -690,19 +691,30 @@ class OutputConfig(NamedTuple):
 VALID_MICROPHYSICS = (
     "none", "kessler", "sundqvist", "seifert_beheng",
     "morrison", "thompson", "p3", "sdm", "fast_sbm", "ml_emulator",
-    "ifs_cloudsc", "icon_graupel", "icon_aes_graupel",
+    "ifs_cloudsc", "icon_graupel", "icon_cloudice", "icon_cloudice2mom", "icon_aes_graupel",
 )
 
 _CLUBB_LITE_WARNED = False  # one stand-in warning per process
 
 VALID_TURBULENCE = (
     "smagorinsky", "louis", "tke", "mynn25", "clubb_lite", "clubb",
-    "holtslag_boville", "ysu", "edmf", "ifs_vdf", "none",
+    "holtslag_boville", "ysu", "edmf", "ifs_vdf", "icon_turb", "icon_vdiff", "none",
 )
 
 VALID_RADIATION = ("none", "gray", "rrtmgp", "rrtmg", "ecrad_ifs")
 
-VALID_CLOUD_SCHEMES = ("none", "sundqvist", "xu_randall", "resolved", "cam6_clubb")
+VALID_CLOUD_SCHEMES = ("none", "sundqvist", "xu_randall", "resolved", "cam6_clubb", "icon_koe")
+
+
+def icon_koe_pairing_errors(turbulence: str, radiation: str) -> list[str]:
+    """Check KOE's scheme pairing using the public run-config names."""
+    errors = []
+    if turbulence != "icon_turb":
+        errors.append("cloud_scheme='icon_koe' requires turbulence='icon_turb'")
+    if radiation not in ("rrtmg", "rrtmgp"):
+        errors.append("cloud_scheme='icon_koe' requires radiation='rrtmg' or 'rrtmgp'")
+    return errors
+
 
 # ``gravity_wave_drag`` additionally accepts a ``+``-joined COMPOSITION of these
 # (e.g. "hines+mcfarlane"); validate_strict splits on "+" before membership.
@@ -1193,6 +1205,11 @@ class ExperimentConfig(NamedTuple):
     # Zero cover then also removes EXPLICIT ice condensate from the radiative
     # subcolumns, so the model's own cirrus was radiatively invisible there.
     cloud_saturation_scheme: str = "mixed_phase"
+    # Radiative effective radii (CloudConfig.r_eff_scheme): "repo" (default,
+    # unchanged) or "icon_nwp" (ICON mo_reff_main, icalc_reff 1/2);
+    # cloud_icon_reff_hard_limit selects ICON's hard switches.
+    cloud_r_eff_scheme: str = "repo"
+    cloud_icon_reff_hard_limit: bool = False
     #   cloud_p_xr / cloud_alpha_xr — Xu-Randall cloud-fraction sensitivity
     #   knobs; HIGHER p_xr / LOWER alpha_xr => fraction stays fractional as
     #   moisture rises (flattens the overcast runaway).
@@ -2006,10 +2023,9 @@ class ExperimentConfig(NamedTuple):
     # neutral); --no-bechtold-use-ifs-cape-closure restores the legacy
     # surrogate byte-identically.  Mirrors BechtoldConfig.use_ifs_cape_closure.
     bechtold_use_ifs_cape_closure: bool = True
-    # Run the IFS convection as CUMASTRN does (faithful OpenIFS port; the six
-    # run-set fields bechtold_epsilon_deep/delta_deep/rprcon/dnoprc,
-    # epsilon_shallow, cape_qadv_weight reach it, every other Bechtold field
-    # must stay at its default).  Mirrors BechtoldConfig.use_ifs_ascent.
+    # Run the CUMASTRN port selected by bechtold_ifs_variant. The OpenIFS
+    # port reads the six Bechtold run-set levers and ICON uses default
+    # tuning. Mirrors BechtoldConfig.use_ifs_ascent.
     bechtold_use_ifs_ascent: bool = False
     # OpenIFS 49r1 METHOX stratospheric water source (methane oxidation +
     # photolysis, methane_oxidation.py); limit from the run's CH4 (vote M2a).
@@ -2017,6 +2033,7 @@ class ExperimentConfig(NamedTuple):
     # OpenIFS 49r1 Cariolle ozone chemistry on an advected o3_ifs tracer
     # (tracer only: radiation keeps its own ozone; user 2026-11-10).
     ifs_ozone_chem: bool = False
+    ozone_chem_variant: str = "ifs"  # ifs | icon
     # IFS Kessler sub-cloud rain evaporation (cuflxn.F90:436-475).  Default
     # ON (2026-07-16, validated: codex x3 + gray-RCE A/B + C24 AMIP A/B);
     # mirrors BechtoldConfig.use_ifs_subcloud_evap (fallbacks match).
@@ -2697,6 +2714,18 @@ class ExperimentConfig(NamedTuple):
     cam6_radiation_aerosol_physprops_dir: str | None = None
     cam6_radiation_aerosol_delta_scale: bool | None = True
     cam6_radiation_aerosol_rh_cap_width: float = 0.01
+    # Appended to preserve the positional config and checkpoint ABI.
+    bechtold_ifs_variant: str = "openifs"  # openifs | icon
+
+    kessler_variant: str = "escomp"  # escomp, icon
+    seifert_beheng_variant: str = "gsam_m2005"  # gsam_m2005 | icon_2mom
+    # Optional scheme configuration for cloud_scheme='icon_koe'.
+    icon_koe: IconCloudCoverConfig | None = None
+    bechtold_icon_lpi: bool = False
+    bechtold_icon_lfd: bool = False
+    icon_2mom_lprogmelt: bool = False
+    icon_2mom_luse_mu_Dm_rain: bool = False
+    icon_2mom_lwf_bound_width_rel: float | None = None
 
     def _liquid_partition_resolved(self) -> bool:
         """Is CLUBB's cloud-liquid exchange selected, by ANY route?
@@ -2743,6 +2772,31 @@ class ExperimentConfig(NamedTuple):
         return (d.discretization == "mpas"
                 or normalize_grid_type(self.grid.grid_type) == "mpas"
                 or bool(d.column_lane))
+
+    def validate_icon_vdiff_lane(self) -> None:
+        if self.turbulence != "icon_vdiff":
+            return
+        if self.grid.nlev < 3:
+            raise ValueError("icon_vdiff requires at least three levels")
+        if self.dycore.model_type == "nonhydrostatic":
+            if self.dycore.discretization == "icon":
+                raise ValueError(
+                    "icon_vdiff on ICON-NH requires conservative moist remapping "
+                    "of turbulent water, momentum and enthalpy fluxes. The "
+                    "ICON-NH column apply accepts sedimentation transport only.")
+            raise ValueError("icon_vdiff: the nonhydrostatic CD-grid drops PhysicsState "
+                             "between stages and steps")
+        if self.dycore.discretization == "fv3_duo" and not self.dycore.column_lane:
+            raise ValueError("icon_vdiff on FV3-duo needs dycore.column_lane=True; "
+                             "the lean solver runs only Held-Suarez and dynamics")
+        if self.dycore.discretization == "speedy":
+            raise ValueError("icon_vdiff: the SPEEDY physics path has no TTE carry")
+        if self.physics_parameterization != "none":
+            raise ValueError("icon_vdiff cannot run under joint learned physics, "
+                             "which replaces the column turbulence kernel")
+        if self.use_multilayer_land and self.land_surface_scheme == "clm_ml":
+            raise ValueError("icon_vdiff requires native land exchange velocities; "
+                             "land_surface_scheme='clm_ml' does not export them")
 
     def validate_strict(self) -> None:
         """Raise ValueError for invalid parameter values.
@@ -2833,6 +2887,14 @@ class ExperimentConfig(NamedTuple):
         # liquid only, the ML emulator's layout is generic.
         # ifs_cloudsc takes the detrained precipitation itself, through the
         # CUMASTRN hand-off (vote VC2/A7').
+        if self.bechtold_ifs_variant not in ("openifs", "icon"):
+            errors.append(f"Unknown bechtold_ifs_variant {self.bechtold_ifs_variant!r}")
+        if self.bechtold_ifs_variant == "icon" and not self.bechtold_use_ifs_ascent:
+            errors.append("bechtold_ifs_variant='icon' requires bechtold_use_ifs_ascent=True")
+        if ((self.bechtold_icon_lpi or self.bechtold_icon_lfd)
+                and (self.convection != "bechtold" or self.bechtold_ifs_variant != "icon")):
+            errors.append("bechtold_icon_lpi and bechtold_icon_lfd require "
+                          "convection='bechtold' with bechtold_ifs_variant='icon'")
         if (self.convection == "bechtold" and self.bechtold_use_ifs_ascent
                 and self.microphysics not in ("morrison", "thompson",
                                               "ifs_cloudsc")):
@@ -2845,6 +2907,8 @@ class ExperimentConfig(NamedTuple):
         # carries its advected cloud fraction (vote VC16b: the compiled
         # cube/lat-lon and spectral lanes refuse it; follow-up).
         if self.microphysics == "ifs_cloudsc":
+            if self.bechtold_ifs_variant == "icon":
+                errors.append("microphysics='ifs_cloudsc' requires bechtold_ifs_variant='openifs'")
             if not (self.convection == "bechtold"
                     and self.bechtold_use_ifs_ascent):
                 errors.append(
@@ -2867,6 +2931,30 @@ class ExperimentConfig(NamedTuple):
                     "advects its cloud_fraction_ifs tracer; the compiled "
                     "cube/lat-lon and spectral lanes do not carry it "
                     "(follow-up)")
+        from legoesm.core.tracers import N_INACT_INFO, option_tracers
+        options = option_tracers(self)
+        closed_duo = d.discretization == "fv3_duo" and not d.column_lane
+        icon_cloudice = self.microphysics == "icon_cloudice" or options == (N_INACT_INFO,)
+        icon_kessler = self.microphysics == "kessler" and self.kessler_variant == "icon"
+        if d.column_lane and d.discretization == "icon" and options:
+            from legoesm.atmosphere.dynamics.gcm.icon_nh_column import (
+                require_interface_sedimentation_fluxes,
+            )
+            try:
+                require_interface_sedimentation_fluxes(self)
+            except ValueError as exc:
+                errors.append(str(exc))
+        elif ((icon_cloudice or icon_kessler) and d.model_type == "nonhydrostatic"
+                and not d.column_lane and not closed_duo):
+            errors.append(
+                "This ModelDriver nonhydrostatic selection does not initialize "
+                "the dycore's native prognostic state or route native "
+                "microphysics tendencies. Use the dedicated NH/CRM driver or "
+                "the ICON-NH column lane with a supported scheme.")
+        elif closed_duo and icon_cloudice and not options:
+            errors.append(
+                f"microphysics={self.microphysics!r} is unavailable on closed FV3-duo. "
+                "Select a supported column lane.")
         if not self.column_loop_lane:
             for _wms in ("ifs_wms", "icon_wms"):
                 if _wms not in self.gravity_wave_drag.split("+"):
@@ -2879,6 +2967,10 @@ class ExperimentConfig(NamedTuple):
             if self.ifs_methox:
                 errors.append(
                     "ifs_methox runs only on the MPAS column lane")
+        if self.ozone_chem_variant not in ("ifs", "icon"):
+            errors.append(f"Unknown ozone_chem_variant {self.ozone_chem_variant!r}")
+        if self.ozone_chem_variant == "icon" and not self.ifs_ozone_chem:
+            errors.append("ozone_chem_variant=icon requires ifs_ozone_chem")
         if self.ifs_ozone_chem and (not self.column_loop_lane
                                     or bool(self.dycore.column_lane)):
             errors.append(
@@ -2893,7 +2985,7 @@ class ExperimentConfig(NamedTuple):
         if _mesh_file and not _mesh_sha:
             errors.append(
                 f"mpas_mesh_file={_mesh_file!r} needs mpas_mesh_sha256 (the "
-                "hash printed by scripts/grids/save_mpas_mesh.py); a run "
+                "hash printed by scripts/data/save_mpas_mesh.py); a run "
                 "never loads an unpinned mesh")
         if _mesh_sha and not _mesh_file:
             errors.append(
@@ -3348,6 +3440,11 @@ class ExperimentConfig(NamedTuple):
             )
 
         if self.enable_latlon_spmd:
+            if self.bechtold_icon_lpi or self.bechtold_icon_lfd:
+                errors.append(
+                    "ICON lightning flags require field output, which native "
+                    "lat-band SPMD (enable_latlon_spmd=True) does not support"
+                )
             # Single-process multi-device lat-band path (NOT distributed_mode).
             if g.grid_type != "latlon":
                 errors.append(
@@ -3731,6 +3828,12 @@ class ExperimentConfig(NamedTuple):
                 f"cloud_saturation_scheme must be one of {_valid_sat}, "
                 f"got {self.cloud_saturation_scheme!r}"
             )
+        _valid_reff = ("repo", "icon_nwp")
+        if self.cloud_r_eff_scheme not in _valid_reff:
+            errors.append(
+                f"cloud_r_eff_scheme must be one of {_valid_reff}, "
+                f"got {self.cloud_r_eff_scheme!r}"
+            )
         if (self.cloud_partial_coverage_optics != "none"
                 and self.cloud_vertical_overlap_optics != "none"):
             # Caught here as well as at the scheme, so a bad config fails at
@@ -3927,6 +4030,20 @@ class ExperimentConfig(NamedTuple):
                 "(the only cloud-fraction-producing closure); got "
                 f"{self.turbulence!r}."
             )
+        if self.cloud_scheme == "icon_koe":
+            errors.extend(icon_koe_pairing_errors(self.turbulence, self.radiation))
+            if (runs_spectral_lane(d.discretization) and not d.column_lane
+                    and self.output.budget_ledger):
+                errors.append("budget_ledger is not wired through the spectral driver")
+            if self.icon_koe is not None:
+                from legoesm.atmosphere.physics.clouds.icon_cloud_cover import validate_icon_koe_config
+
+                try:
+                    validate_icon_koe_config(self.icon_koe)
+                except ValueError as exc:
+                    errors.append(str(exc))
+        elif self.icon_koe is not None:
+            errors.append("icon_koe overrides require cloud_scheme='icon_koe'")
         # CAM6 cloud fraction (cldfrc2m ice stratus + CLUBB liquid + deepcu):
         # the liquid part IS the CLUBB PDF fraction, so it needs the producer
         # and the carry routing; wired on the MPAS combined-physics lane only
@@ -4003,6 +4120,37 @@ class ExperimentConfig(NamedTuple):
                 f"microphysics must be one of {VALID_MICROPHYSICS}, "
                 f"got {self.microphysics!r}"
             )
+        if self.kessler_variant not in ("escomp", "icon"):
+            errors.append(f"kessler_variant must be 'escomp' or 'icon', got {self.kessler_variant!r}")
+        if self.kessler_variant == "icon" and self.microphysics != "kessler":
+            errors.append("kessler_variant='icon' requires microphysics='kessler'")
+        if self.kessler_variant == "icon" and self.physics_parameterization == "ml":
+            errors.append(
+                "physics_parameterization='ml' replaces the microphysics "
+                "kernel with learned tendencies and has no ICON Kessler model.")
+        if self.seifert_beheng_variant not in ("gsam_m2005", "icon_2mom"):
+            errors.append("seifert_beheng_variant must be 'gsam_m2005' or 'icon_2mom', "
+                          f"got {self.seifert_beheng_variant!r}")
+        if self.seifert_beheng_variant != "gsam_m2005" and self.microphysics != "seifert_beheng":
+            errors.append(
+                f"seifert_beheng_variant={self.seifert_beheng_variant!r} "
+                "requires microphysics='seifert_beheng'"
+            )
+        if not isinstance(self.icon_2mom_lprogmelt, bool) or not isinstance(self.icon_2mom_luse_mu_Dm_rain, bool):
+            errors.append("icon_2mom_lprogmelt and icon_2mom_luse_mu_Dm_rain must be static booleans")
+        elif ((self.icon_2mom_lprogmelt or self.icon_2mom_luse_mu_Dm_rain)
+              and (self.microphysics != "seifert_beheng" or self.seifert_beheng_variant != "icon_2mom")):
+            errors.append("icon_2mom_lprogmelt and icon_2mom_luse_mu_Dm_rain require "
+                          "microphysics='seifert_beheng' with variant='icon_2mom'")
+        if self.icon_2mom_lwf_bound_width_rel is not None:
+            from legoesm.core.smooth import validate_smoothing_width
+            try:
+                validate_smoothing_width("icon_2mom_lwf_bound_width_rel",
+                                         self.icon_2mom_lwf_bound_width_rel)
+            except ValueError as exc:
+                errors.append(str(exc))
+            if self.microphysics != "seifert_beheng":
+                errors.append("icon_2mom_lwf_bound_width_rel requires microphysics='seifert_beheng'")
         # Physics-scheme membership (mirror the integration.py factory sets so
         # a typo fails here, not only at JIT-compile inside integration.py).
         _valid_convection = VALID_CONVECTION_SCHEMES
@@ -4011,6 +4159,7 @@ class ExperimentConfig(NamedTuple):
                 f"convection must be one of {_valid_convection}, "
                 f"got {self.convection!r}"
             )
+        self.validate_icon_vdiff_lane()
         _valid_turbulence = VALID_TURBULENCE
         if self.turbulence not in _valid_turbulence:
             errors.append(
@@ -4269,7 +4418,7 @@ class ExperimentConfig(NamedTuple):
         # the flux through clubb_step's kinematic prescribed-BC interface).
         # Reject any other scheme loudly rather than silently ignoring the
         # request (dispatch hardening).
-        _tiled_turbulence = ("louis", "clubb_lite", "clubb")
+        _tiled_turbulence = ("louis", "clubb_lite", "clubb", "icon_vdiff")
         if self.surface_tiled and self.turbulence not in _tiled_turbulence:
             errors.append(
                 f"surface_tiled=True is currently supported only with "
@@ -6649,8 +6798,10 @@ class ExperimentConfig(NamedTuple):
             tofd_sgh30_path=getattr(amip_cfg, 'tofd_sgh30_path', ''),
             tofd_sgh30_sha256=getattr(amip_cfg, 'tofd_sgh30_sha256', ''),
             tofd=TOFDParameters(**(getattr(amip_cfg, 'tofd', None) or {})),
+            bechtold_ifs_variant=getattr(amip_cfg, 'bechtold_ifs_variant', 'openifs'),
             ifs_methox=getattr(amip_cfg, 'ifs_methox', False),
             ifs_ozone_chem=getattr(amip_cfg, 'ifs_ozone_chem', False),
+            ozone_chem_variant=getattr(amip_cfg, 'ozone_chem_variant', 'ifs'),
             bechtold_use_ifs_subcloud_evap=getattr(
                 amip_cfg, 'bechtold_use_ifs_subcloud_evap', True),
             bechtold_use_ifs_inplume_precip=getattr(
@@ -6683,6 +6834,8 @@ class ExperimentConfig(NamedTuple):
                 amip_cfg, 'bechtold_use_ifs_capdcycl', True),
             bechtold_ifs_shallow_nosupply=amip_cfg.bechtold_ifs_shallow_nosupply,
             bechtold_ifs_hard_switches=amip_cfg.bechtold_ifs_hard_switches,
+            bechtold_icon_lpi=getattr(amip_cfg, 'bechtold_icon_lpi', False),
+            bechtold_icon_lfd=getattr(amip_cfg, 'bechtold_icon_lfd', False),
             bechtold_ifs_openifs_cloud_top_fixer=(
                 amip_cfg.bechtold_ifs_openifs_cloud_top_fixer),
             bechtold_ifs_enthalpy_correction=(
@@ -6744,6 +6897,8 @@ class ExperimentConfig(NamedTuple):
             raise ValueError(
                 "to_amip_config: the legacy AMIP config format cannot carry "
                 f"physics_gradient={self.physics_gradient!r}; it would be dropped.")
+        if self.icon_koe is not None:
+            raise ValueError("to_amip_config: the legacy AMIP config format cannot carry icon_koe")
         from legoesm.forcing.amip_config import AMIPExperimentConfig
         _amip_kwargs = dict(
             resolution=self.grid.resolution,
@@ -6857,8 +7012,10 @@ class ExperimentConfig(NamedTuple):
             tofd_sgh30_path=self.tofd_sgh30_path,
             tofd_sgh30_sha256=self.tofd_sgh30_sha256,
             tofd=self.tofd._asdict(),
+            bechtold_ifs_variant=self.bechtold_ifs_variant,
             ifs_methox=self.ifs_methox,
             ifs_ozone_chem=self.ifs_ozone_chem,
+            ozone_chem_variant=self.ozone_chem_variant,
             bechtold_use_ifs_subcloud_evap=self.bechtold_use_ifs_subcloud_evap,
             bechtold_use_ifs_inplume_precip=self.bechtold_use_ifs_inplume_precip,
             bechtold_dx_m=self.bechtold_dx_m,
@@ -6888,6 +7045,8 @@ class ExperimentConfig(NamedTuple):
             bechtold_use_ifs_capdcycl=self.bechtold_use_ifs_capdcycl,
             bechtold_ifs_shallow_nosupply=self.bechtold_ifs_shallow_nosupply,
             bechtold_ifs_hard_switches=self.bechtold_ifs_hard_switches,
+            bechtold_icon_lpi=self.bechtold_icon_lpi,
+            bechtold_icon_lfd=self.bechtold_icon_lfd,
             bechtold_ifs_openifs_cloud_top_fixer=self.bechtold_ifs_openifs_cloud_top_fixer,
             bechtold_ifs_enthalpy_correction=self.bechtold_ifs_enthalpy_correction,
             bechtold_use_ifs_land_rhebc=self.bechtold_use_ifs_land_rhebc,
@@ -6965,6 +7124,10 @@ def experiment_config_to_dict(config: ExperimentConfig) -> dict:
     positional list (NamedTuple is a tuple), losing field names.
     """
     d = config._asdict()
+    if d["icon_koe"] is None:
+        del d["icon_koe"]
+    else:
+        d["icon_koe"] = config.icon_koe._asdict()
     # ``turbulence_override`` is a RUNTIME-ONLY injection (it may carry a
     # per-column JAX array C_K) — it is NOT persisted: the serialized config is
     # the base config, and the override is re-applied in memory after load (the
@@ -7041,6 +7204,14 @@ def experiment_config_from_dict(d: dict, *, strict: bool = False) -> ExperimentC
     filtered = _lists_to_tuples(
         ExperimentConfig, {k: v for k, v in d.items() if k in known})
     filtered.update(sub_values)
+    icon_koe = filtered.get("icon_koe")
+    if icon_koe is not None:
+        if not isinstance(icon_koe, dict):
+            raise ValueError("icon_koe must contain named ICON KOE options")
+        unknown_koe = set(icon_koe).difference(IconCloudCoverConfig._fields)
+        if unknown_koe:
+            raise ValueError(f"unknown icon_koe option(s): {', '.join(sorted(unknown_koe))}")
+        filtered["icon_koe"] = IconCloudCoverConfig(**icon_koe)
 
     # Legacy migration: ``morrison_dep_coeff`` was declared 1e-8 (1e5 OFF the
     # real MorrisonConfig.dep_coeff=1e-3) while UNWIRED, so every serialized

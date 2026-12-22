@@ -24,11 +24,11 @@ import numpy as np
 import pytest
 
 from legoesm.grids.cubed_sphere import create_cubed_sphere
+from legoesm.grids.horizontal_kinematics import strain_rates
 
 # Rheology
 from legoesm.ice.rheology import (
     ice_strength,
-    strain_rates,
     delta_deformation,
     vp_stress,
     evp_stress_update,
@@ -2256,12 +2256,12 @@ class TestF10LatLonSphericalMetric:
         return slice(3, n_lat - 3)
 
     def test_uniform_zonal_flow_shear_from_metric(self):
-        from legoesm.ice.rheology import _strain_rates_latlon
+        from legoesm.grids.horizontal_kinematics import strain_rates
         grid = self._grid()
         n_lat, n_lon = grid.n_lat, grid.n_lon
         u = jnp.full((n_lat, n_lon), 0.2)
         v = jnp.zeros((n_lat, n_lon))
-        e11, e22, e12 = _strain_rates_latlon(u, v, grid)
+        e11, e22, e12 = strain_rates(u, v, grid)
         # Uniform flow: all gradients zero -> only the metric term survives.
         #   eps_12 = 0.5 * u * tan(theta) / r ;  eps_11 = eps_22 = 0.
         expected_e12 = 0.5 * 0.2 * jnp.tan(grid.lat)[:, None] / grid.radius
@@ -2273,12 +2273,12 @@ class TestF10LatLonSphericalMetric:
         assert float(jnp.max(jnp.abs(e12[ii]))) > 0.0
 
     def test_uniform_meridional_flow_normal_from_metric(self):
-        from legoesm.ice.rheology import _strain_rates_latlon
+        from legoesm.grids.horizontal_kinematics import strain_rates
         grid = self._grid()
         n_lat, n_lon = grid.n_lat, grid.n_lon
         u = jnp.zeros((n_lat, n_lon))
         v = jnp.full((n_lat, n_lon), 0.2)
-        e11, e22, e12 = _strain_rates_latlon(u, v, grid)
+        e11, e22, e12 = strain_rates(u, v, grid)
         #   eps_11 = - v * tan(theta) / r ;  eps_22 = 0 ;  eps_12 = 0.
         expected_e11 = -0.2 * jnp.tan(grid.lat)[:, None] / grid.radius
         ii = self._interior(n_lat)
@@ -2290,12 +2290,12 @@ class TestF10LatLonSphericalMetric:
     def test_metric_antisymmetric_about_equator(self):
         """tan(theta) is odd in latitude, so the metric strain reverses sign
         across the equator and is smallest near it."""
-        from legoesm.ice.rheology import _strain_rates_latlon
+        from legoesm.grids.horizontal_kinematics import strain_rates
         grid = self._grid()
         n_lat, n_lon = grid.n_lat, grid.n_lon
         u = jnp.full((n_lat, n_lon), 0.2)
         v = jnp.zeros((n_lat, n_lon))
-        _, _, e12 = _strain_rates_latlon(u, v, grid)
+        _, _, e12 = strain_rates(u, v, grid)
         ii = self._interior(n_lat)
         lat = grid.lat[ii]
         e12_i = e12[ii][:, 0]
@@ -2314,7 +2314,7 @@ class TestF10LatLonSphericalMetric:
         (~1e3x larger) which would drive spurious polar EVP stress / grid-scale
         noise.  This is the test that ``passing norms NECESSARY != SUFFICIENT''
         (CLAUDE.md) demands for a grid-metric change."""
-        from legoesm.ice.rheology import _strain_rates_latlon
+        from legoesm.grids.horizontal_kinematics import strain_rates
         U0 = 10.0
         prev = None
         for n_lat, n_lon in [(64, 128), (128, 256)]:
@@ -2322,7 +2322,7 @@ class TestF10LatLonSphericalMetric:
             lat = grid.lat[:, None]
             u = U0 * jnp.cos(lat) * jnp.ones((n_lat, n_lon))
             v = jnp.zeros((n_lat, n_lon))
-            e11, e22, e12 = _strain_rates_latlon(u, v, grid)
+            e11, e22, e12 = strain_rates(u, v, grid)
             ii = slice(4, n_lat - 4)
             # Normal strains vanish exactly (no longitude dependence, v = 0).
             assert jnp.allclose(e11[ii], 0.0, atol=1e-15)
@@ -2370,14 +2370,14 @@ class TestF10LatLonSphericalMetric:
 
     def test_strain_rates_differentiable(self):
         import jax
-        from legoesm.ice.rheology import _strain_rates_latlon
+        from legoesm.grids.horizontal_kinematics import strain_rates
         grid = self._grid()
         n_lat, n_lon = grid.n_lat, grid.n_lon
 
         def loss(scale):
             u = jnp.full((n_lat, n_lon), 0.1) * scale
             v = jnp.full((n_lat, n_lon), 0.05)
-            e11, e22, e12 = _strain_rates_latlon(u, v, grid)
+            e11, e22, e12 = strain_rates(u, v, grid)
             return jnp.sum(e11 ** 2 + e22 ** 2 + e12 ** 2)
 
         g = jax.grad(loss)(1.0)
@@ -2392,14 +2392,14 @@ class TestF10LatLonMetricNoClip:
         """On a 1-degree grid (centers at +/-89.5deg, tan>100) the metric term
         equals the exact tan(theta)/r, not a capped value."""
         from legoesm.grids.latlon import create_latlon_grid
-        from legoesm.ice.rheology import _strain_rates_latlon
+        from legoesm.grids.horizontal_kinematics import strain_rates
         grid = create_latlon_grid(n_lat=180, n_lon=360)
         n_lat = grid.n_lat
         u = jnp.zeros((n_lat, 360))
         v = jnp.full((n_lat, 360), 0.1)
         # Uniform u=0 -> du_dx=0 -> eps_11 = -v*tan(theta)/r exactly (the metric
         # term is algebraic, no finite difference, so pole-fold is irrelevant).
-        e11, _, _ = _strain_rates_latlon(u, v, grid)
+        e11, _, _ = strain_rates(u, v, grid)
         hi = int(jnp.argmax(jnp.abs(grid.lat)))   # most poleward row
         assert abs(float(jnp.tan(grid.lat[hi]))) > 100.0, (
             "premise: poleward tan(theta) exceeds the old 1e2 clip"
@@ -2411,12 +2411,12 @@ class TestF10LatLonMetricNoClip:
         """Work-conjugacy: strain rate and stress divergence use the identical
         (uncapped) metric coefficient."""
         from legoesm.grids.latlon import create_latlon_grid
-        from legoesm.ice.rheology import _strain_rates_latlon
+        from legoesm.grids.horizontal_kinematics import strain_rates
         from legoesm.ice.dynamics import _stress_divergence_latlon
         grid = create_latlon_grid(n_lat=180, n_lon=360)
         n_lat = grid.n_lat
         # eps_11 metric coefficient from uniform meridional flow: -v*tan/r.
-        _, _, _ = _strain_rates_latlon(
+        _, _, _ = strain_rates(
             jnp.zeros((n_lat, 360)), jnp.full((n_lat, 360), 1.0), grid)
         # stress Fx metric from uniform sigma_12: -2*sigma_12*tan/r.
         Fx, _ = _stress_divergence_latlon(
@@ -2447,12 +2447,12 @@ class TestF10LatLonMetricNoClip:
         inf/NaN strain (the |cosθ| floor keeps the metric finite); real-grid
         rows are unaffected (exact tanθ)."""
         from legoesm.grids.latlon import create_latlon_grid
-        from legoesm.ice.rheology import _strain_rates_latlon
+        from legoesm.grids.horizontal_kinematics import strain_rates
         grid = create_latlon_grid(n_lat=16, n_lon=32)
         bad = grid._replace(lat=grid.lat.at[-1].set(jnp.pi / 2))
         u = jnp.full((16, 32), 0.1)
         v = jnp.full((16, 32), 0.1)
-        e11, e22, e12 = _strain_rates_latlon(u, v, bad)
+        e11, e22, e12 = strain_rates(u, v, bad)
         assert jnp.all(jnp.isfinite(e11))
         assert jnp.all(jnp.isfinite(e22))
         assert jnp.all(jnp.isfinite(e12))

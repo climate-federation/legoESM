@@ -151,7 +151,9 @@ def main():
     from legoesm.atmosphere.physics.gravity_wave_drag.config import (
         GravityWaveDragConfig,
     )
-    from legoesm.atmosphere.physics.microphysics.config import MicrophysicsConfig
+    from legoesm.atmosphere.physics.microphysics.config import (
+        MicrophysicsConfig, SeifertBehengConfig,
+    )
     from legoesm.atmosphere.physics.physics_state import init_physics_state
     from legoesm.atmosphere.physics.radiation.config import RadiationConfig
     from legoesm.atmosphere.physics.turbulence.config import TurbulenceConfig
@@ -180,6 +182,14 @@ def main():
     )
 
     cfg = _merged_cfg(args.suite, args.variant)
+    if cfg.get("aimip_icon_2mom_lprogmelt", False) or cfg.get("aimip_icon_2mom_luse_mu_Dm_rain", False):
+        raise ValueError("AIMIP spectral training and inference carry warm tracers only. "
+                         "The ICON 2-moment options require cold tracers, including qgl/qhl for lprogmelt.")
+    seifert_beheng_variant = str(cfg.get("aimip_seifert_beheng_variant", "gsam_m2005"))
+    if (seifert_beheng_variant != "gsam_m2005"
+            and str(cfg.get("aimip_microphysics")) != "seifert_beheng"):
+        raise ValueError(
+            "aimip_seifert_beheng_variant requires aimip_microphysics='seifert_beheng'")
 
     # Radiation pin, EVERY variant — an AIMIP run uses rrtmgp. Nested under the
     # classical branch it left the NN paths unchecked (my own AST test caught
@@ -296,7 +306,10 @@ def main():
                 radiation=RadiationConfig(scheme="none"),
                 convection=ConvectionConfig(scheme=str(cfg["aimip_convection"])),
                 turbulence=TurbulenceConfig(scheme=str(cfg["aimip_turbulence"])),
-                microphysics=MicrophysicsConfig(scheme=str(cfg["aimip_microphysics"])),
+                microphysics=MicrophysicsConfig(
+                    scheme=str(cfg["aimip_microphysics"]),
+                    seifert_beheng=SeifertBehengConfig(variant=seifert_beheng_variant),
+                ),
                 gravity_wave_drag=GravityWaveDragConfig(scheme=str(cfg["aimip_gwd"])),
             ),
         )
@@ -394,6 +407,7 @@ def main():
                     cfg.get("aimip_surface_bulk_scheme", "constant")),
                 gwd_scheme=str(cfg["aimip_gwd"]),
                 microphysics_scheme=str(cfg["aimip_microphysics"]),
+                seifert_beheng_variant=seifert_beheng_variant,
                 cloud_scheme=str(cfg.get("aimip_cloud", "xu_randall")),
                 # Same suite waiver as the inference driver.
                 allow_unfilled_families=parse_bool_flag(
@@ -435,6 +449,7 @@ def main():
                 cfg.get("aimip_surface_bulk_scheme", "constant")),
             gwd_scheme=str(cfg["aimip_gwd"]),
             microphysics_scheme=str(cfg["aimip_microphysics"]),
+            seifert_beheng_variant=seifert_beheng_variant,
             cloud_scheme=str(cfg.get("aimip_cloud", "xu_randall")),
             # Same suite waiver (RRTMGP warm-up call).
             allow_unfilled_families=parse_bool_flag(

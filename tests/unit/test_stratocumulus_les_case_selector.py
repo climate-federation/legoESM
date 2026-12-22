@@ -278,3 +278,148 @@ def test_first_budget_window_closes(drv, monkeypatch, tmp_path):
             delta = np.asarray(frames[i + 1]) - np.asarray(frames[i])
             np.testing.assert_allclose(b["tendency"].sum(0) * span, delta,
                                        rtol=0, atol=2e-13)
+
+
+@pytest.mark.parametrize("module_name", ["run_bomex_les", "run_dycoms_les"])
+@pytest.mark.parametrize("flags", [
+    ["--microphysics", "kessler", "--kessler-variant", "icon"],
+    ["--microphysics", "icon_cloudice"],
+    ["--microphysics", "icon_cloudice2mom"],
+    ["--microphysics", "seifert_beheng", "--seifert-beheng-variant", "icon_2mom"],
+])
+def test_lagrangian_refuses_eulerian_icon_selection(module_name, flags, tmp_path, monkeypatch):
+    from importlib import import_module
+
+    driver = import_module(f"scripts.run.{module_name}")
+
+    def unexpected_grid(*args, **kwargs):
+        pytest.fail("LES built a grid before rejecting the Eulerian selection")
+
+    monkeypatch.setattr(driver, "build", unexpected_grid)
+    monkeypatch.setattr(sys, "argv", [module_name, "--lagrangian-sdm",
+                                      "--output", str(tmp_path), *flags])
+    with pytest.raises(ValueError, match="lagrangian-sdm replaces the Eulerian ICON"):
+        driver.main()
+
+
+@pytest.mark.parametrize("driver_name", ["run_dycoms_les", "run_rico_les", "run_bomex_les"])
+@pytest.mark.parametrize("scheme,variant,slots,lwf", [
+    ("seifert_beheng", "gsam_m2005", 9, False),
+    ("seifert_beheng", "icon_2mom", 14, False),
+    ("seifert_beheng", "icon_2mom", 16, True),
+    ("icon_cloudice2mom", "gsam_m2005", 10, False),
+])
+def test_les_option_dispatch_and_transport(driver_name, scheme, variant, slots, lwf,
+                                           tmp_path, monkeypatch):
+    from importlib import import_module
+    import jax
+    import jax.numpy as jnp
+    from legoesm.atmosphere.physics.microphysics import _icon_2mom as icon
+    from legoesm.core.tracers import option_tracer_slots
+
+    driver = import_module(f"scripts.run.{driver_name}")
+    grids = []
+    transported = []
+    final_states = []
+    builder = driver.bx if driver_name == "run_rico_les" else driver
+    make_grid_and_state = builder.build
+    make_microphysics = driver.make_les_microphysics_fn
+
+    def build(*args, **kwargs):
+        out = make_grid_and_state(*args, **kwargs)
+        grid, state = out[:2]
+        assert grid.cfg.n_tracers == state.tracers.shape[-1] == slots
+        grids.append(grid)
+        if lwf:
+            q = (state.tracers.at[..., 0, 5].set(1e-3).at[..., 0, 10].set(1e5)
+                 .at[..., 0, 11].set(1e-3).at[..., 0, 12].set(1e5)
+                 .at[..., 0, 14].set(2.5e-4).at[..., 0, 15].set(5e-4))
+            return (grid, state._replace(tracers=q), *out[2:])
+        return out
+
+    def make_micro(cfg, ref, dz, dt, **kwargs):
+        extra_slots = option_tracer_slots(cfg)
+        assert list(extra_slots.values()) == list(range(9, slots))
+        micro = make_microphysics(cfg, ref, dz, dt, **kwargs)
+        mass = ref.rho_c * dz
+        water_slots = tuple(range(6))
+        if "q_h" in extra_slots:
+            water_slots += (extra_slots["q_h"],)
+            switches = icon.Switches(icon.icon_2mom_widths(cfg.seifert_beheng.icon_2mom))
+
+        def record(theta, tracers, *args, **kwargs):
+            dtheta, dtr, precip = micro(theta, tracers, *args, **kwargs)
+            if extra_slots:
+                assert kwargs["w_half"].shape == theta.shape[:-1] + (theta.shape[-1] + 1,)
+                before = jnp.sum(sum(tracers[..., k] for k in water_slots) * mass, axis=-1)
+                entry_delta = jnp.zeros_like(before)
+                if "q_h" in extra_slots and not lwf:
+                    entry_delta = jnp.sum(sum(
+                        icon._entry_clip(switches, tracers[..., k]) - tracers[..., k]
+                        for k in water_slots[2:]
+                    ) * mass, axis=-1)
+                change = dt * jnp.sum(sum(dtr[..., k] for k in water_slots) * mass, axis=-1)
+                residual = change + dt * precip - entry_delta
+                jax.debug.callback(lambda *x: transported.append(tuple(map(np.asarray, x))),
+                                   tracers[..., 9:], residual, before + entry_delta)
+            return dtheta, dtr, precip
+
+        record.scheme_name = micro.scheme_name
+        return record
+
+    monkeypatch.setattr(builder, "build", build)
+    monkeypatch.setattr(driver, "make_les_microphysics_fn", make_micro)
+    flags = ["--save-state"] if driver_name == "run_dycoms_les" else []
+    if not flags:
+        moist_profiles = builder.moist_profiles
+
+        def capture_final(state, *args, **kwargs):
+            final_states.append(state)
+            return moist_profiles(state, *args, **kwargs)
+
+        monkeypatch.setattr(builder, "moist_profiles", capture_final)
+    option_flags = ["--icon-2mom-lprogmelt"] if lwf else []
+    monkeypatch.setattr(sys, "argv", [driver_name, "--nx", "4", "--ny", "4",
+        "--nz", "24", "--dt", "0.1", "--hours", str(0.2 / 3600),
+        "--record-frames", "0", "--microphysics", scheme, "--seifert-beheng-variant",
+        variant, "--output", str(tmp_path), *flags, *option_flags])
+    assert driver.main() == 0
+    jax.effects_barrier()
+    assert len(grids) == 1
+    assert len(transported) == (2 if slots > 9 else 0)
+    for values, residual, entry_water in transported:
+        assert np.isfinite(values).all() and (values >= 0).all()
+        assert (np.abs(residual) <= 1e-12 * entry_water).all()
+    if flags:
+        with np.load(tmp_path / "final_state.npz") as saved:
+            assert all(np.isfinite(saved[key]).all() for key in ("u", "v", "w", "theta"))
+            state = saved["tracers"]
+        assert state.shape[-1] == (slots if slots > 9 else 3)
+    else:
+        final = final_states[-1]
+        assert all(np.isfinite(x).all() for x in (final.u, final.v, final.w, final.theta))
+        state = final.tracers
+        assert state.shape[-1] == slots
+    assert np.isfinite(state).all() and (state >= 0).all()
+    if lwf:
+        for liquid, parent in ((14, 5), (15, 11)):
+            assert np.any(state[..., liquid] > 0)
+            assert np.all(state[..., liquid] <= state[..., parent])
+
+
+
+@pytest.mark.parametrize("scheme,variant", [
+    ("seifert_beheng", "icon_2mom"),
+    ("icon_cloudice2mom", "gsam_m2005"),
+])
+def test_bomex_rejects_free_clip_for_option_tracers(scheme, variant, monkeypatch):
+    from scripts.run import run_bomex_les
+
+    def unexpected_grid(*args, **kwargs):
+        pytest.fail("BOMEX built a grid before rejecting free clipping")
+
+    monkeypatch.setattr(run_bomex_les, "build", unexpected_grid)
+    monkeypatch.setattr(sys, "argv", ["run_bomex_les", "--microphysics", scheme,
+        "--seifert-beheng-variant", variant, "--positive-mode", "clip"])
+    with pytest.raises(ValueError, match="option tracers require --positive-mode conserving"):
+        run_bomex_les.main()

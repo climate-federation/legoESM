@@ -41,84 +41,105 @@ from typing import Literal, NamedTuple
 import jax
 import jax.numpy as jnp
 
-from legoesm.core.field import Field
-from legoesm.core.state import HydrostaticState, with_dyn_tendencies
-from legoesm.grids.operators_latlon_cgrid import (
-    gradient_x_cgrid,
-    gradient_y_cgrid,
-    divergence_cgrid,
-    vector_laplacian_cgrid,
-    laplacian_cgrid,
-    interp_cell_to_uface,
-    interp_cell_to_vface_halo,
-    cell_to_cgrid_winds,
-    pad_lon_cgrid,
-    is_tripolar,
-    reads_stored_vface_metric,
-)
+import inspect
+
 from legoesm.atmosphere.dynamics.gcm.primitive_eq_generic import (
     cgrid_latlon_pe_tendencies,
     latlon_trisk_kinetic_energy,
+    moist_density_temperature,
     resolve_latlon_vert_scheme,
+    resolve_latlon_vertical_form,
 )
+from legoesm.atmosphere.dynamics.gcm.primitive_eq_generic import moist_density_temperature as _tv
 from legoesm.atmosphere.dynamics.gcm.shallow_water_latlon_cgrid import (
     absolute_vorticity_coriolis,
     latlon_cell_ke,
     nu_del4_row_profiles,
 )
+from legoesm.core.cfl import cfl_max_dt, pole_cell_dx
+from legoesm.core.conservation import (
+    CONDENSATE_TRACERS,
+    apply_physics_water_mass,
+    apply_water_positivity,
+    batch_global_area_sums,
+    conservation_accumulator,
+    dry_surface_pressure,
+    gridded_energy_fixer_dT,
+    latlon_decomposition_sum,
+    zero_mean_tendency,
+)
+from legoesm.core.field import Field
+from legoesm.core.operators_fv_latlon import fv_gradient_lat_3d as _fv_gradient_lat_3d
+from legoesm.core.operators_fv_latlon import fv_gradient_lon_3d as _fv_gradient_lon_3d
 from legoesm.core.operators_fv_latlon_3d import (
-    cgrid_fv_scalar_advection_latlon_3d,
     cgrid_fv_flux_divergence_latlon_3d,
+    cgrid_fv_scalar_advection_latlon_3d,
+)
+from legoesm.core.precision import cast_pytree, finalize_to_storage
+from legoesm.core.sponge import sponge_profile
+from legoesm.core.state import HydrostaticState, with_dyn_tendencies
+from legoesm.grids.halo import get_halo_backend
+from legoesm.grids.halo_latlon import (
+    pad_halo_latlon_3d,
+    pad_with_pole_bc_lat,
+    pad_with_pole_bc_lat_multi,
+    zero_polar_lat_ends,
 )
 from legoesm.grids.latlon import LatLonGrid
+from legoesm.grids.operators_latlon_cgrid import (
+    cell_to_cgrid_winds,
+    divergence_cgrid,
+    gradient_x_cgrid,
+    gradient_y_cgrid,
+    interp_cell_to_uface,
+    interp_cell_to_vface_halo,
+    is_tripolar,
+    laplacian_cgrid,
+    pad_lon_cgrid,
+    reads_stored_vface_metric,
+    vector_laplacian_cgrid,
+)
 from legoesm.grids.polar_filter import (
     compute_polar_filter_mask,
-    fourier_filter_3d,
     fourier_filter,
+    fourier_filter_3d,
 )
 from legoesm.grids.vertical import (
+    HybridSigmaPressureCoordinate,
+    SigmaCoordinate,
     as83_lid_moves,
     as83_lid_window_work,
-    SigmaCoordinate,
-    HybridSigmaPressureCoordinate,
-    pressure_from_sigma,
-    pressure_from_hybrid,
-    dp_from_hybrid,
     cam_pi_B_dT_dp,
     compute_geopotential,
     compute_geopotential_hybrid,
+    compute_mass_flux_from_cumsum,
+    compute_omega_hybrid,
+    compute_pressure_velocity,
+    compute_sigma_dot_from_cumsum,
+    dp_from_hybrid,
+    pressure_from_hybrid,
+    pressure_from_sigma,
+    sb81_full_level_ln_p,
+    sb81_omega_over_p_dyn,
     vertical_advection,
-    vertical_advection_tracer,
     vertical_advection_hybrid,
     vertical_advection_hybrid_sb,
     vertical_advection_hybrid_van_leer,
-    compute_pressure_velocity,
-    compute_mass_flux_from_cumsum,
-    compute_sigma_dot_from_cumsum,
-    compute_omega_hybrid,
+    vertical_advection_tracer,
+)
+from legoesm.parallel.latlon_spmd import (
+    apply_pole_end_masks,
+    make_latlon_band_packed_pad_body,
+    packed_exchange_mesh,
+    spmd_pole_end_masks,
 )
 from legoesm.timestepping.dispatch import dispatch_integrator
 from legoesm.timestepping.integration import (
     IntegrationMixin,
     refuse_unthreaded_stateful_physics,
 )
-from legoesm.core.cfl import pole_cell_dx, cfl_max_dt
-from legoesm.core.conservation import (
-    zero_mean_tendency,
-    batch_global_area_sums,
-    conservation_accumulator,
-    gridded_energy_fixer_dT,
-)
-from legoesm.core.precision import cast_pytree, finalize_to_storage
-from legoesm.core.operators_fv_latlon import (
-    fv_gradient_lon_3d as _fv_gradient_lon_3d,
-    fv_gradient_lat_3d as _fv_gradient_lat_3d,
-)
 
-from legoesm.grids.halo_latlon import pad_halo_latlon_3d
 from legoesm import constants
-from legoesm.core.conservation import CONDENSATE_TRACERS
-import inspect
 
 
 # ==============================================================================
@@ -375,6 +396,7 @@ class CGridLatLonPrimitiveEquationConfig(NamedTuple):
     # ``microphysics.config.condensate_mass_species``; P3 reuses q_s / q_g
     # for rime mass / rime volume): the T_rho loading and the water budgets.
     condensate_species: tuple = CONDENSATE_TRACERS
+    icon_2mom_lwf_bound_width_rel: float | None = None
 
 
 # CAM-FV ldiv4 nondimensional rate tau4*dt (cd_core.F90:620-684); the same
@@ -703,8 +725,6 @@ def latlon_face_metrics_local(grid, *, lat_pad=None, dtype=None):
     energy-identity callers pass the widest float (fp64 under x64) so
     ``A_f = l_f d_f`` and ``l_f``, ``d_f`` agree to fp64 round-off even on an
     fp32 grid (as the former operator probe did)."""
-    from legoesm.grids.halo_latlon import (pad_with_pole_bc_lat,
-                                           zero_polar_lat_ends)
     if is_tripolar(grid) or reads_stored_vface_metric(grid):
         raise NotImplementedError(
             "latlon_face_metrics_local: regular lat-lon geometry only "
@@ -880,7 +900,6 @@ def div4_check_applies(grid) -> bool:
     longitudes).  On an MPI / SPMD band the operators exchange halos and the
     band's ends are not walls, so the check cannot run there."""
     import math
-    from legoesm.grids.halo import get_halo_backend
     lat_v = grid.lat_v
     return (get_halo_backend() == "local"
             and math.isclose(float(lat_v[0]), -0.5 * math.pi, abs_tol=1e-6)
@@ -977,7 +996,6 @@ def latlon_dissipation(du_dt, dv_dt, dT_dt, u, v, T, p_s, grid, sigma_coord,
     # only profile broadcasts over the horizontal (u/v have level as the last
     # axis).  OFF path adds nothing, so production stays bit-for-bit unchanged.
     if config.sponge_coeff > 0.0:
-        from legoesm.core.sponge import sponge_profile
         z_full = -config.sponge_scale_height_m * jnp.log(
             jnp.clip(sigma_coord.sigma_full, 1e-30, None))  # (nlev,), up = large z
         H_top = z_full[0]   # top level has the smallest sigma -> the largest z
@@ -1012,10 +1030,8 @@ def latlon_pole_bc(dv_dt, config):
     # the traced axis_index masks; interior cuts pass through so their cut row
     # keeps the cross-band meridional v-tendency (function-scope import:
     # atmosphere -> core.parallel; returns None off the SPMD backend).
-    from legoesm.parallel.latlon_spmd import spmd_pole_end_masks
     _spmd_pm = spmd_pole_end_masks()
     if _spmd_pm is not None:
-        from legoesm.parallel.latlon_spmd import apply_pole_end_masks
         dv_dt = apply_pole_end_masks(
             dv_dt, _spmd_pm, offset=config.pole_v_bc_offset)
     else:
@@ -1036,6 +1052,7 @@ def latlon_legacy_pe_tendencies(
     *,
     geom_pads: tuple | None = None,
     dt=None,
+    include_host_omega=False,
 ):
     """Compute hydrostatic PE tendencies on the lat-lon C-grid.
 
@@ -1105,8 +1122,6 @@ def latlon_legacy_pe_tendencies(
     # Moisture enters buoyancy (CAM-EUL/CAM-FV): T_v in the hydrostatic
     # geopotential, the PGF and the omega-alpha conversion (dry c_p); the
     # advected variable stays T.  No q_v: Tv IS T (the dry path, bitwise).
-    from legoesm.atmosphere.dynamics.gcm.primitive_eq_generic import (
-        moist_density_temperature)
     Tv = moist_density_temperature(T, tracers, config.condensate_species)
     _is_moist = Tv is not T
 
@@ -1148,7 +1163,6 @@ def latlon_legacy_pe_tendencies(
     # ``ln p_s`` channel.
     n_lat_g, n_lon_g, nlev_g = B.shape
     if _hybrid:
-        from legoesm.grids.vertical import sb81_full_level_ln_p
         lnp_sb = sb81_full_level_ln_p(sigma_coord, p_s)  # (n_lat, n_lon, nlev)
         _Bln_stack = jnp.concatenate(
             [B, lnp_sb], axis=-1,
@@ -1176,13 +1190,10 @@ def latlon_legacy_pe_tendencies(
     # epoch twice (fold h2 + wall h1; one duplicated row per direction,
     # zero extra collectives) to keep the per-field unpacking uniform.
     # Default OFF: the legacy per-exchange pads below, byte-identical.
-    from legoesm.parallel.latlon_spmd import packed_exchange_mesh
     _packed_mesh = packed_exchange_mesh()
     _Bln_pad = None
     _T_ppm_pad = None
     if _packed_mesh is not None:
-        from legoesm.parallel.latlon_spmd import (
-            make_latlon_band_packed_pad_body)
         if _hybrid:
             _ps3 = p_s[..., jnp.newaxis]
             _wall_ins = (T, u, dp, _ps3)
@@ -1238,7 +1249,6 @@ def latlon_legacy_pe_tendencies(
     # dry): 9 -> 6 per-step exchanges on the sigma path.  Serial/local
     # backend: per-field jnp.pads, value-identical (unused ones are
     # dead-code-eliminated).
-    from legoesm.grids.halo_latlon import pad_with_pole_bc_lat_multi
     if _packed_mesh is not None:
         # Entry pads already produced by the packed exchange epoch above.
         pass
@@ -1428,9 +1438,11 @@ def latlon_legacy_pe_tendencies(
         # capture at section 9); the advective v·∇ln p part is added
         # below (shared field).  Default OFF pending the #1029(b) lid
         # treatment — see the config-field comment.
-        from legoesm.grids.vertical import sb81_omega_over_p_dyn
-        adiabatic = kappa * Tv * sb81_omega_over_p_dyn(
+        omega_over_p = sb81_omega_over_p_dyn(
             _cumsum_dp, sigma_coord, p_s, dp_s_dt=_dp_s_dt_raw)
+        adiabatic = kappa * Tv * omega_over_p
+        if include_host_omega:
+            omega = omega_over_p * p_full
     else:
         if _hybrid:
             omega = compute_omega_hybrid(mass_flux, p_s, dp_s_dt, sigma_coord)
@@ -1475,7 +1487,8 @@ def latlon_legacy_pe_tendencies(
 
     dv_dt = latlon_pole_bc(dv_dt, config)
 
-    return du_dt, dv_dt, dT_dt, dp_s_dt, tracer_tends
+    result = du_dt, dv_dt, dT_dt, dp_s_dt, tracer_tends
+    return (*result, omega) if include_host_omega else result
 
 
 # ==============================================================================
@@ -1511,8 +1524,6 @@ class CGridLatLonPrimitiveEquationModel(IntegrationMixin):
         self.sigma_coord = sigma_coord
         self.config = config or CGridLatLonPrimitiveEquationConfig()
         if self.config.vertical_form == "auto":
-            from legoesm.atmosphere.dynamics.gcm.primitive_eq_generic import (
-                resolve_latlon_vertical_form)
             self.config = self.config._replace(
                 vertical_form=resolve_latlon_vertical_form(self.config))
         if (self.config.vertical_form.startswith("as83")
@@ -1670,7 +1681,6 @@ class CGridLatLonPrimitiveEquationModel(IntegrationMixin):
         anchored target and blocked sub-fp32 conservation even after
         iter-2's anchor wiring.
         """
-        from legoesm.core.conservation import dry_surface_pressure
         acc = conservation_accumulator()
         _grid = self.grid if grid is None else grid
         ps_dry = dry_surface_pressure(state.p_s, state.tracers or None, self.sigma_coord,
@@ -1682,6 +1692,18 @@ class CGridLatLonPrimitiveEquationModel(IntegrationMixin):
             state, self.grid, self.sigma_coord, self.config, dt=self.dt,
             vertical_form=self.config.vertical_form,
         )
+
+    def host_pressure_velocity(self, state, dt, *, grid=None, sigma_coord=None,
+                               geom_pads=None):
+        """Native full-level pressure velocity [Pa/s] at the physics state.
+
+        KNOWN DIFFERENCE: native pressure velocity converted to w, not resolved.
+        The dycore handles the omega/p and AS83 conversions (V129/V134).
+        """
+        return cgrid_latlon_pe_tendencies(
+            state, self.grid if grid is None else grid,
+            self.sigma_coord if sigma_coord is None else sigma_coord, self.config,
+            geom_pads=geom_pads, dt=dt, include_host_omega=True)[-1]
 
     # ------------------------------------------------------------------
     # Internal C-grid stepping (raw-array CGridLatLonHydrostaticState)
@@ -1768,6 +1790,7 @@ class CGridLatLonPrimitiveEquationModel(IntegrationMixin):
         pole_v_bc_masks=None,
         geom_pads=None,
         energy_pre=None,
+        include_host_omega=False,
     ) -> tuple:
         """Advance one step on C-grid state (raw arrays). UN-jitted.
 
@@ -2114,8 +2137,6 @@ class CGridLatLonPrimitiveEquationModel(IntegrationMixin):
                 # physical exchange, kept by the fixer target (E(pre) + W).
                 # moist: the lid geopotential is that of the T_v column (the
                 # core's hydrostatics), so the window work takes T_v.
-                from legoesm.atmosphere.dynamics.gcm.primitive_eq_generic import (
-                    moist_density_temperature as _tv)
                 _lid = as83_lid_window_work(
                     sigma_coord,
                     _tv(_pre[0], state_c.tracers, self.config.condensate_species),
@@ -2136,9 +2157,14 @@ class CGridLatLonPrimitiveEquationModel(IntegrationMixin):
             if phys_state is not None:
                 phys_state = with_dyn_tendencies(
                     phys_state, cgrid_to_hydrostatic(state_c, grid), _hs_new, dt)
-            _pr = self._call_physics_raw(
-                physics_fn, _hs_new,
-                phys_state, grid=grid, sigma_coord=sigma_coord)
+            if include_host_omega:
+                omega = self.host_pressure_velocity(
+                    state_new, dt, grid=grid, sigma_coord=sigma_coord, geom_pads=geom_pads)
+                _pr = physics_fn(_hs_new, grid, sigma_coord, phys_state, omega)
+            else:
+                _pr = self._call_physics_raw(
+                    physics_fn, _hs_new,
+                    phys_state, grid=grid, sigma_coord=sigma_coord)
             if type(_pr) is tuple:
                 phys_tend = _pr[0]
                 if len(_pr) > 1 and phys_state is not None:
@@ -2286,7 +2312,6 @@ class CGridLatLonPrimitiveEquationModel(IntegrationMixin):
         unfiltered (mass-exact against the scheme's precipitation); v is
         re-walled at the poles afterwards.
         """
-        from legoesm.core.conservation import apply_physics_water_mass
         dT = dt * phys_tend.dT_dt.data
         dps = dt * phys_tend.dp_s_dt.data
         du_phys = dt * phys_tend.du_dt.data
@@ -2375,7 +2400,6 @@ class CGridLatLonPrimitiveEquationModel(IntegrationMixin):
             # DRY mass (p_top + sum dp(1-Q)): water enters and leaves the
             # column through the physics and the fixer must not refill it
             # (user decision 2026-09-28; the MPAS-lane fixers likewise)
-            from legoesm.core.conservation import dry_surface_pressure
             ps_dry = dry_surface_pressure(state.p_s, state.tracers or None, sigma_coord,
                                           water_names=("q_v",) + tuple(self.config.condensate_species))
             if target_mass is not None:
@@ -2470,8 +2494,6 @@ class CGridLatLonPrimitiveEquationModel(IntegrationMixin):
         # latlon_decomposition_sum: across bands (SPMD psum) / ranks (MPI), so
         # water is conserved globally, not per band; serial is jnp.sum.
         if state.tracers:
-            from legoesm.core.conservation import (
-                apply_water_positivity, latlon_decomposition_sum)
             _hybrid = isinstance(sigma_coord, HybridSigmaPressureCoordinate)
             if _hybrid:
                 _dp = jnp.maximum(dp_from_hybrid(sigma_coord, state.p_s), 0.0)  # +weight
@@ -2479,6 +2501,7 @@ class CGridLatLonPrimitiveEquationModel(IntegrationMixin):
                 _dp = state.p_s[..., jnp.newaxis] * sigma_coord.dsigma
             _tr_out, _T_out = apply_water_positivity(
                 state.tracers, state.T, _dp,
+                width_rel=self.config.icon_2mom_lwf_bound_width_rel,
                 conservative=self.config.conservative_tracer_clamp,
                 energy_consistent=self.config.energy_consistent_moisture_clip,
                 area=grid.area, sum_fn=latlon_decomposition_sum,
@@ -2555,7 +2578,6 @@ class CGridLatLonPrimitiveEquationModel(IntegrationMixin):
                 # HS path: cell-centred Field state.  ``compute_mass``
                 # expects a CGrid state, but the integral is the same
                 # area-weighted sum of p_s.  Iter-12: fp64 budget acc.
-                from legoesm.core.conservation import dry_surface_pressure
                 acc = conservation_accumulator()
                 _tr = ({k: f.data for k, f in state.tracers.items()}
                        if state.tracers else None)

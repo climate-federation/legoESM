@@ -1,5 +1,4 @@
-"""#2574: every lane whose surface fluxes read the stable MOST selector pins
-Beljaars-Holtslag 1991 in its committed deck."""
+"""Pin each deck’s stable MOST selector (#2574, CMIP vote 017cdc2aab)."""
 from __future__ import annotations
 
 import pathlib
@@ -22,15 +21,15 @@ def _parser(driver):
     raise ValueError(driver)
 
 
-@pytest.mark.parametrize("deck, driver", [
-    ("config/amip/amip_sota.yaml", "amip"),
-    ("config/amip/amip_realism_c12.yaml", "amip"),
-    ("config/cmip/cmip_ocean_3D.yaml", "coupled"),
-    ("config/cmip/cmip_ocean_slab.yaml", "coupled"),
+@pytest.mark.parametrize("deck, driver, expected", [
+    ("config/amip/amip_sota.yaml", "amip", _BH91),
+    ("config/amip/amip_realism_c12.yaml", "amip", _BH91),
+    ("config/cmip/cmip_ocean_3D.yaml", "coupled", "dyer1974"),
+    ("config/cmip/cmip_ocean_slab.yaml", "coupled", "dyer1974"),
 ])
-def test_deck_pins_bh91(deck, driver):
+def test_deck_pins_surface_stability_scheme(deck, driver, expected):
     cfg = load_yaml_config(str(_REPO / deck), _parser(driver))
-    assert cfg["surface_stability_scheme"] == _BH91
+    assert cfg["surface_stability_scheme"] == expected
 
 
 def test_omip_deck_pins_bh91():

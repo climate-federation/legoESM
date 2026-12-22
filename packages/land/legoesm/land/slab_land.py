@@ -59,8 +59,9 @@ from legoesm.land.surface_scheme.two_leaf_canopy import (
     advance_TgC_ema,
     compute_prognostic_lai,
 )
+from legoesm.land.topmodel_runoff import partition_topmodel_runoff
 from legoesm.surface_albedo import land_albedo as compute_land_albedo
-from legoesm.thermo import saturation_mixing_ratio, saturation_mixing_ratio_ice
+from legoesm.thermo import saturation_mixing_ratio, saturation_mixing_ratio_ice, surface_latent_heat
 
 from legoesm import constants
 
@@ -207,10 +208,11 @@ def step_land_with_diagnostics(
     are used as-is, so callers that care must count them from ``converged``.
     """
     if isinstance(config.surface_scheme, TwoLeafCanopyConfig):
-        return _step_land_canopy(
+        result = _step_land_canopy(
             state, forcing, config, U_min, dt,
             lat=lat, carbon_state=carbon_state, doy=doy,
             land_params=land_params)
+        return _restore_carry_dtypes(state, carbon_state, result)
 
     # Fail-early: a surface_scheme that is neither canopy nor SimpleSEB would
     # otherwise SILENTLY run the bulk SEB path below (matches the
@@ -281,7 +283,6 @@ def step_land_with_diagnostics(
     has_snow = has_existing_snow | has_surviving_fresh_snow
 
     # Phase-appropriate latent heat: sublimation (L_s) over snow, vaporisation (L_v) over bare soil
-    from legoesm.thermo import surface_latent_heat
     L_eff = surface_latent_heat(T_soil, has_snow)
 
     # --- Snow budget (energy-limited melt) ---
@@ -298,7 +299,8 @@ def step_land_with_diagnostics(
     # The melt consumes latent heat of fusion, reducing the energy
     # available for warming the soil slab.
     heat_cap = C_soil * d_soil
-    melt_energy = snow_melt * constants.L_f / dt  # W/m2 consumed by melt  # latent-ok: melt at T_freeze, L_f(T_freeze) == L_f
+    # Melt at T_freeze uses L_f(T_freeze) == L_f (W/m²).
+    melt_energy = snow_melt * constants.L_f / dt  # latent-ok: deferred #2973
     if not config.two_layer_soil:
         dT_dt = (Q_net - melt_energy) / heat_cap
         T_soil_new = T_soil + dt * dT_dt
@@ -341,7 +343,6 @@ def step_land_with_diagnostics(
     # caller fails LOUDLY rather than silently defaulting to bucket.
     _runoff_scheme = config.runoff_scheme
     if _runoff_scheme == "topmodel":
-        from legoesm.land.topmodel_runoff import partition_topmodel_runoff
         W_new, soil_evap_actual, runoff, _runoff_inf, _runoff_sat = partition_topmodel_runoff(
             W, P_input, soil_evap, dt, W_max,
             K_infiltration, infil_suction_boost, config.topmodel,
@@ -491,6 +492,12 @@ def step_land_with_diagnostics(
         salt_flux=jnp.zeros_like(T_soil),
     )
 
+    result = new_state, response, carbon_state_new, surface_out
+    return _restore_carry_dtypes(state, carbon_state, result)
+
+
+def _restore_carry_dtypes(state, carbon_state, result):
+    new_state, response, carbon_state_new, surface_out = result
     # Carry-dtype stability (mirrors multilayer_land, commit 49e9fa41e): under
     # JAX_ENABLE_X64 float64 forcing / land_params / lat promote the slab
     # updates (T_soil, W_bucket, snow_*, runoff) and the carbon pools to
@@ -673,7 +680,8 @@ def _step_land_canopy(
         T_snow_melt=config.T_snow_melt,
         snow_age_activation_K=config.land_albedo.snow_age_activation_K,
     )
-    melt_energy = snow_melt * constants.L_f / dt  # latent-ok: melt at T_freeze, L_f(T_freeze) == L_f
+    # melt at T_freeze, L_f(T_freeze) == L_f
+    melt_energy = snow_melt * constants.L_f / dt  # latent-ok: deferred #2973
 
     # Slab energy balance: net energy into soil = G - melt_energy.
     # NOTE: the canopy already accounts for SW/LW/SH/LE in G; melt is the
@@ -683,7 +691,6 @@ def _step_land_canopy(
         T_soil_new = T_soil_flat + dt * Q_net_slab / heat_cap_total
 
     # --- Latent mass partition ---
-    from legoesm.thermo import surface_latent_heat
     L_eff = surface_latent_heat(T_soil_flat, has_snow)   # the L the surface solve charged
     evap_rate_demand = surface_out.lhflx / L_eff
 
@@ -701,7 +708,6 @@ def _step_land_canopy(
     P_input = precip_rain + melt_rate
     _runoff_scheme = config.runoff_scheme
     if _runoff_scheme == "topmodel":
-        from legoesm.land.topmodel_runoff import partition_topmodel_runoff
         W_new, soil_evap_actual, runoff, _runoff_inf, _runoff_sat = partition_topmodel_runoff(
             W_flat, P_input, soil_evap_demand, dt, W_max,
             config.K_infiltration, config.infil_suction_boost, config.topmodel,

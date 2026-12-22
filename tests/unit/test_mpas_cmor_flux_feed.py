@@ -1373,6 +1373,29 @@ class TestCloudCmorFeed:
         np.testing.assert_allclose(
             out["field_2d_clwvi"], 3.0e-4 * 1.0e5 / constants.g, rtol=1e-6)
 
+    def test_paths_are_mass_not_icon_reff_capped(self, mesh):
+        """The ICON radius option (``r_eff_scheme="icon_nwp"``) lowers the
+        RADIATIVE water where ICON's set_max_reff caps the radius (here
+        cf = 0, so ICON's in-cloud constant number is 0 and the radius sits
+        at the cap); the published mass path must not see that factor."""
+        from legoesm.atmosphere.physics.clouds.config import build_cloud_config
+
+        icon = build_cloud_config(
+            "sundqvist", convective_cloud=False, r_eff_scheme="icon_nwp")
+        dc, sigma_full = _make_collector(mesh, cloud_config=icon)
+        f = _base_fields(mesh, sigma_full)
+        n = f["p_s"].shape[0]
+        dc.feed_cmip_accumulators_native(
+            day=15.0, **f,
+            q_v=np.full((n, NLEV), 1.0e-10),
+            q_c=np.full((n, NLEV), 2.0e-4),
+            q_i=np.full((n, NLEV), 1.0e-4))
+        out = dc._spatial_monthly.finalize(min_sample_fraction=0)
+        np.testing.assert_allclose(
+            out["field_2d_clivi"], 1.0e-4 * 1.0e5 / constants.g, rtol=1e-6)
+        np.testing.assert_allclose(
+            out["field_2d_clwvi"], 3.0e-4 * 1.0e5 / constants.g, rtol=1e-6)
+
     def test_water_path_note_written_without_snapshot_vars(self, mesh):
         """The "WHICH water path" note is a SEMANTICS statement, not a
         sampling one: a sub-daily MPAS cadence sets no ``cmip_snapshot_vars``

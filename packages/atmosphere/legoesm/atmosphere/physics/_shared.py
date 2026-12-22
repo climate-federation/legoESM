@@ -16,6 +16,7 @@ from legoesm.grids.cubed_sphere import CubedSphereGrid
 from legoesm.grids.gaussian import sh_synthesis_3d, vordiv_from_uv_3d
 
 from legoesm import constants
+from legoesm.thermo import inverse_poisson_power, poisson_power
 from legoesm.thermo import virtual_temperature as _thermo_virtual_temperature
 
 # ---------------------------------------------------------------------------
@@ -361,7 +362,6 @@ def exner_function(p):
     array
         Exner function [-], same shape as ``p``.
     """
-    poisson_exponent = constants.kappa
     # AD-safe pressure floor: Π = (p/p₀)^κ with κ≈0.286<1 has
     # dΠ/dp ∝ p^(κ−1) → ∞ as p→0, so the REVERSE-mode gradient blows up
     # (NaN/Inf) at a p=0 top half-level — even though the forward value
@@ -373,7 +373,7 @@ def exner_function(p):
     # below the 1 Pa floor — times the finite (1 Pa)^(κ−1) — yields a
     # finite (0) gradient there instead of ∞. coeff-ok: 1 Pa AD floor.
     p_safe = jnp.clip(p, 1.0, None)
-    return (p_safe / constants.p_ref) ** poisson_exponent
+    return poisson_power(p_safe / constants.p_ref)
 
 
 def exner_to_pressure(exner):
@@ -395,8 +395,7 @@ def exner_to_pressure(exner):
     array
         Pressure [Pa], same shape as ``exner``.
     """
-    inverse_poisson_exponent = 1.0 / constants.kappa
-    return constants.p_ref * exner ** inverse_poisson_exponent
+    return constants.p_ref * inverse_poisson_power(exner)
 
 
 def surface_buoyancy_flux(wtheta_s, wq_s, theta):
@@ -407,6 +406,13 @@ def surface_buoyancy_flux(wtheta_s, wq_s, theta):
     positive upward, ``theta`` the lowest-level potential temperature [K].
     """
     return wtheta_s + (1.0 / constants.epsilon - 1.0) * theta * wq_s
+
+
+def scaled_buoyancy(anomaly, theta, *, gravity=None, prefactor=None):
+    """Compute (prefactor × g) × anomaly / θ in the scheme's evaluation order."""
+    g = constants.g if gravity is None else gravity
+    scale = g if prefactor is None else prefactor * g
+    return scale * anomaly / theta
 
 
 def buoyancy_coefficient(theta, *, gravity=None):
@@ -460,7 +466,7 @@ def brunt_vaisala_n_squared_from_gradient(theta, dtheta_dz):
     array
         ``N²`` [s⁻²], same shape.
     """
-    return constants.g * dtheta_dz / theta
+    return scaled_buoyancy(dtheta_dz, theta)
 
 
 # --- Deardorff (1980) stable-layer SGS length limit -------------------------
@@ -640,6 +646,7 @@ def mixing_length(z, l_mix_max, z_floor=1.0):
 
 def louis_stability_functions(
     Ri, l_mix, dz, b, c, d, blend_sharpness, b_heat=None, z_full_pair=None,
+    *, operation_order="default", ri_abs=None, power=jnp.power,
 ):
     """Louis Richardson-number stability functions, smoothly blended.
 
@@ -715,6 +722,12 @@ def louis_stability_functions(
         ``(z_k, z_k+1)``: full-level heights above the surface [m] of the
         layers above and below each interface, both > 0 (oracle geometry);
         ``None`` selects the legacy geometry.
+    operation_order : {"default", "icon_vdiff"}
+        ICON VDIFF evaluates the unstable factor alone and applies its own
+        Ri-sign selection. It multiplies by the reciprocal of the denominator.
+    ri_abs, power
+        Optional smoothed absolute Richardson number and real power operation
+        for the ICON VDIFF evaluation.
 
     Returns
     -------
@@ -725,18 +738,23 @@ def louis_stability_functions(
         b_heat = b
 
     # Unstable branch — denominator shared between momentum and heat.
-    Ri_neg = jnp.minimum(Ri, 0.0)
-    sqrt_abs_ri = safe_sqrt(jnp.abs(Ri_neg))  # ICON SQRT(ABS(zri)); finite AD at 0
     if z_full_pair is None:
         geom = 1.0 / (dz ** 2 + 1e-10)  # legacy (YSU) geometry, see docstring
     else:
         # ICON mo_turb_vdiff_diag.f90:523-525 (pghf(jk) = z_k, pghf(jk+1) = z_k+1)
         z_full_upper, z_full_lower = z_full_pair
-        geom = jnp.sqrt(
-            (((z_full_upper / z_full_lower) ** (1.0 / 3.0) - 1.0)
-             / (z_full_upper - z_full_lower)) ** 3
-            / z_full_lower
-        )
+        height_gradient = ((power(z_full_upper / z_full_lower, 1.0 / 3.0) - 1.0)
+                           / (z_full_upper - z_full_lower))
+        if operation_order == "icon_vdiff":
+            # mo_turb_vdiff_diag.f90:511–522. Ri is multiplied before division
+            # and the square root. The caller selects this factor for Ri < 0.
+            magnitude = jnp.abs(Ri) if ri_abs is None else ri_abs
+            geom = safe_sqrt(magnitude * height_gradient**3 / z_full_lower)
+            reciprocal = 1.0 / (1.0 + (3.0 * b * c) * (l_mix * l_mix) * geom)
+            return 1.0 - (2.0 * b) * Ri * reciprocal, 1.0 - (3.0 * b) * Ri * reciprocal
+        geom = jnp.sqrt(height_gradient**3 / z_full_lower)
+    Ri_neg = jnp.minimum(Ri, 0.0)
+    sqrt_abs_ri = safe_sqrt(jnp.abs(Ri_neg))  # ICON SQRT(ABS(zri)); finite AD at 0
     denom_unstable = 1.0 + 3.0 * b * c * l_mix ** 2 * sqrt_abs_ri * geom
     f_unstable_m = 1.0 - 2.0 * b * Ri_neg / denom_unstable
     f_unstable_h = 1.0 - 2.0 * b_heat * Ri_neg / denom_unstable

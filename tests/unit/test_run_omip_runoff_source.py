@@ -24,8 +24,19 @@ def test_cli_and_every_preload_path_passes_the_static_field():
                              "--runoff-file", "/x/CORE2_runoff.nc"])
     assert (a.runoff_source, a.runoff_file) == ("core2_climatology", "/x/CORE2_runoff.nc")
     assert run_omip.parse_args(["--grid", "mpas"]).runoff_source == "jra55_friver"
-    src = inspect.getsource(run_omip)
-    assert src.count('static=jra55_state.get("runoff_static")') == 3
+    import ast
+    tree = ast.parse(inspect.getsource(run_omip))
+    callers = set()
+    for fn in tree.body:
+        if not isinstance(fn, ast.FunctionDef):
+            continue
+        for call in ast.walk(fn):
+            if isinstance(call, ast.Call) and ast.unparse(call.func) == "_route_runoff_stack":
+                kwargs = {kw.arg: ast.unparse(kw.value) for kw in call.keywords}
+                assert kwargs["static"] == "jra55_state.get('runoff_static')", fn.name
+                callers.add(fn.name)
+    assert {"_jra55_step", "_preload_jra55_forcing_block",
+            "_slice_preloaded_records", "_preload_jra55_raw_records"} <= callers
 
 
 def test_core2_loader_zeroes_land_and_regrids_on_host(tmp_path, monkeypatch):

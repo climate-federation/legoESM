@@ -1,0 +1,37 @@
+gcov -b -c, cov build, job 11790659 (all arms, all sets)
+== mo_adjust
+Lines executed:23.22% of 379
+Branches executed:36.05% of 172
+Taken at least once:29.07% of 172
+== mo_cuascn
+Lines executed:57.84% of 536
+Branches executed:61.41% of 482
+Taken at least once:51.87% of 482
+== mo_cucalclfd
+Lines executed:0.00% of 24
+Branches executed:0.00% of 28
+Taken at least once:0.00% of 28
+== mo_cucalclpi
+Lines executed:0.00% of 64
+Branches executed:0.00% of 48
+Taken at least once:0.00% of 48
+== mo_cudescn
+Lines executed:93.48% of 184
+Branches executed:94.52% of 146
+Taken at least once:84.25% of 146
+== mo_cuflxtends
+Lines executed:65.88% of 507
+Branches executed:67.70% of 452
+Taken at least once:58.85% of 452
+== mo_cufunctions
+Lines executed:39.80% of 98
+Branches executed:25.93% of 54
+Taken at least once:25.93% of 54
+== mo_cuinit
+Lines executed:97.82% of 413
+Branches executed:97.04% of 270
+Taken at least once:85.56% of 270
+== mo_cumaster
+Lines executed:69.42% of 798
+Branches executed:57.96% of 1080
+Taken at least once:46.94% of 1080

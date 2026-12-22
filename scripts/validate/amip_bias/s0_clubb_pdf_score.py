@@ -176,17 +176,23 @@ def rh_cover(d, exp):
     """The grid-scale cover the run's cloud scheme diagnoses from the stored
     state (same call as the live radiation entry: raw condensate and number
     tracers handed in), for the provenance control."""
-    from legoesm.atmosphere.physics.clouds.cloud_fraction import compute_cloud_properties
+    from legoesm.atmosphere.physics.clouds.cloud_fraction import (
+        apply_cap_cloud_floor, compute_cloud_properties)
     cfg = cl.resolved_cloud_config(exp)
     p_half = half_pressure(d["vgrid"], d["p_s"])
     p_full = 0.5 * (p_half[:, 1:] + p_half[:, :-1])
     if cfg.convective_cloud and d["conv_precip"] is None:
         raise SystemExit("FATAL: run diagnoses convective cloud but the checkpoint carries "
                          "no physstate_conv_precip")
-    props = compute_cloud_properties(d["T"], p_full, d["q_v"], np.diff(p_half, axis=1), cfg,
+    dp = np.diff(p_half, axis=1)
+    props = compute_cloud_properties(d["T"], p_full, d["q_v"], dp, cfg,
                                      q_cloud=d["trc_q_c"], q_ice=d["trc_q_i"],
                                      n_cloud=d["trc_N_c"], n_ice=d["trc_N_i"],
                                      conv_precip=d["conv_precip"] if cfg.convective_cloud else None)
+    if cfg.cap_floor_on:
+        if d.get("lat_deg") is None:
+            raise SystemExit("FATAL: cloud_cap_floor_on needs mesh latitudes")
+        props = apply_cap_cloud_floor(props, np.deg2rad(d["lat_deg"]), p_full, dp, cfg)
     return np.asarray(props.cloud_fraction)
 
 
@@ -285,6 +291,7 @@ def main(argv=None) -> int:
             raise SystemExit(f"FATAL: day {day}: arms on different vertical grids")
         score_mask = (c["T"] < args.t_max) & (lat >= args.lat_lo)[:, None]
         for nm, d, e in ((args.control, c, exp), (args.arm, a, exp_a)):
+            d["lat_deg"] = lat
             same = check_provenance(nm, d, e, mask=score_mask)
             print(f"provenance {nm} day {day}: stored cf equals grid-scale cover on "
                   f"{same['global']:.1%} of cloudy unsaturated points globally, "
