@@ -180,16 +180,31 @@ def colliding_modons_latlon(grid) -> ShallowWaterState:
 # ---------------------------------------------------------------------------
 
 
+def project_velocity_to_edges(u_east, v_north, mesh):
+    """Project (u_east, v_north) at cell centers onto edge normals.
+
+    For each edge, the normal velocity is:
+        u_n(e) = u_east(e_mid) * cos(angleEdge) + v_north(e_mid) * sin(angleEdge)
+
+    We interpolate cell-center fields to edge midpoints via simple averaging.
+    """
+    c1 = mesh.cellsOnEdge[0]
+    c2 = mesh.cellsOnEdge[1]
+
+    u_e = 0.5 * (u_east[c1] + u_east[c2])
+    v_e = 0.5 * (v_north[c1] + v_north[c2])
+
+    # Project onto edge normal direction
+    u_normal = u_e * jnp.cos(mesh.angleEdge) + v_e * jnp.sin(mesh.angleEdge)
+    return u_normal
+
+
 def colliding_modons_mpas(mesh) -> MPASShallowWaterState:
     """Colliding-modons IC on an MPAS Voronoi mesh.
 
     Projects the geographic (u_east, v_north) onto edge normals via the
     mesh's edge unit vectors, mirroring the MPAS Williamson ICs.
     """
-    from tests.atmosphere.shallow_water.test_cases.williamson_mpas import (
-        _project_velocity_to_edges,
-    )
-
     R = mesh.radius
     lat_c = mesh.latCell
     lon_c = mesh.lonCell
@@ -198,7 +213,7 @@ def colliding_modons_mpas(mesh) -> MPASShallowWaterState:
 
     # Winds at cell centres, then projected/averaged onto edge normals.
     u_east, v_north = _modon_winds_geo(lon_c, lat_c, R)
-    u_edge = _project_velocity_to_edges(u_east, v_north, mesh)
+    u_edge = project_velocity_to_edges(u_east, v_north, mesh)
 
     return MPASShallowWaterState(
         h=Field(data=h_data, name="h", dims=("nCells",), units="m"),

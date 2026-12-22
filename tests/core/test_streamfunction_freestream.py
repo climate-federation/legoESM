@@ -23,7 +23,7 @@ import jax
 
 from legoesm.core.fv_tp_2d import (
     streamfunction_mass_fluxes, streamfunction_transport_step)
-from tests.test_cases.cosine_bell import (
+from legoesm.atmosphere.idealized.cosine_bell import (
     rotation_streamfunction, _rotation_winds_geo,
     cosine_bell_cubesphere, cosine_bell_exact, cosine_bell_error_norms)
 

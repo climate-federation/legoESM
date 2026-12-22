@@ -25,7 +25,7 @@ from legoesm.grids.vertical import (
     make_dcmip2012_gw31_levels,
     pressure_from_hybrid,
 )
-from tests.test_cases.dcmip2012 import gravity_wave_3_1 as gw
+from legoesm.atmosphere.idealized.dcmip2012 import gravity_wave_3_1 as gw
 
 pytestmark = pytest.mark.skipif(not jax.config.jax_enable_x64,
                                 reason="needs JAX_ENABLE_X64=1")

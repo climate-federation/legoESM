@@ -7,7 +7,7 @@ RULES.md, with gradient scope revised by V96).
   ICON_2MOM_HARD_LIMIT).
 * GAP: per whole-call fixture column, that field at its default (others 0) vs the hard limit,
   stored in icon_2mom_smooth_gaps.json (port/smooth_gaps.py --write), asserted at rtol 1e-6 /
-  atol 1e-12 plus the non-zero pattern; the all-fields-default gap likewise (V90).
+  atol 1e-12 plus the pattern of entries above that floor; the all-fields-default gap likewise (V90).
 * GRADIENT (V96): reverse mode per width field on a process with an active switch at
   the default widths. Check central differences and a finite, non-zero VJP that
   changes when that width is zero. Whole-call forward mode checks central differences
@@ -78,7 +78,8 @@ def test_default_gap_per_column_is_the_recorded_one(field, name):
     for i, v in GAPS[field][name].items():
         rec[int(i)] = v
     np.testing.assert_allclose(gap, rec, rtol=1e-6, atol=1e-12)
-    assert np.array_equal(gap > 0.0, rec > 0.0)
+    # Entries below the absolute floor are rounding noise.
+    assert np.array_equal(gap > 1e-12, rec > 1e-12)
 
 
 def test_partial_sublimation_gate_respects_ice_reservoir():

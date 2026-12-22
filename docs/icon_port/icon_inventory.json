@@ -606,11 +606,11 @@
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_driver.f90",
     "line": 1284,
     "name": "two_moment_mcrph_init",
-    "ported": false,
-    "oracle_match": false,
+    "ported": true,
+    "oracle_match": true,
     "differentiable": false,
     "tested": true,
-    "note": "partial: warm ice-free path ported in _icon_2mom.py (stage 1) and bitwise vs compiled ICON oracle (jobs 11790696/11790710, x64 glibc hooks SSE4_2); ice/snow/graupel/hail arms not ported; rem-a RV6: gscp=4 arms covered by S2 host-side tables (bitwise s2_*.npz); non-default init arms (shedding tables, gscp=7 particle sets beyond LWF hail) UNCOVERED"
+    "note": "Standalone host init in _icon_2mom_setup_ext.py. NWP gscp 4/5/7, default/supplied config, CCN override and gscp=5 CCN/IN profiles. Compiled ICON init_digests bank covers primary NetCDF3, alternate NetCDF3/4, primary and alternate ASCII, and generated graupel and hail Dmin. UNCOVERED: source-only Dmin fit, malformed-file and generated-attribute rejection, split aerosol arguments, ART caller, and debug/accelerator side effects."
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_driver.f90",
@@ -636,31 +636,31 @@
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_main.f90",
     "line": 764,
     "name": "init_2mom_scheme",
-    "ported": false,
-    "oracle_match": false,
+    "ported": true,
+    "oracle_match": true,
     "differentiable": false,
     "tested": true,
-    "note": "partial: warm ice-free path ported in _icon_2mom.py (stage 1) and bitwise vs compiled ICON oracle (jobs 11790696/11790710, x64 glibc hooks SSE4_2); ice/snow/graupel/hail arms not ported; rem-a RV6: gscp=4 arms covered by S2 host-side tables (bitwise s2_*.npz); non-default init arms (shedding tables, gscp=7 particle sets beyond LWF hail) UNCOVERED"
+    "note": "Host init in _icon_2mom_tables.py. Each namelist particle override uses ICON's strict > -900 gate. Default, boundary and all-override fixtures in compiled ICON init_digests bank."
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_main.f90",
     "line": 808,
     "name": "init_2mom_types_base",
-    "ported": false,
-    "oracle_match": false,
+    "ported": true,
+    "oracle_match": true,
     "differentiable": false,
-    "tested": false,
-    "note": "rem-a RV6: gscp=4 arms covered by S2 host-side tables (bitwise s2_*.npz); non-default init arms (shedding tables, gscp=7 particle sets beyond LWF hail) UNCOVERED"
+    "tested": true,
+    "note": "Host init in _icon_2mom_tables.py. COSMO5 (gscp 4/5) and Vivek (gscp 7) particle fields, including both liquid-fraction fits, match compiled ICON init_digests bank."
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_main.f90",
     "line": 833,
     "name": "init_2mom_scheme_once",
-    "ported": false,
-    "oracle_match": false,
+    "ported": true,
+    "oracle_match": true,
     "differentiable": false,
     "tested": true,
-    "note": "partial: gscp=4 default arm; shedding coeffs/tables, setup_diag_coeffs and wet-growth Dmin table not ported (RULES.md UNCOVERED); S2 host-side in _icon_2mom_tables.py (float64 at import), bitwise vs compiled ICON oracle (job 11795193 banked, port job 11795201; port/RULES.md S10-S16); rem-a RV6: gscp=4 arms covered by S2 host-side tables (bitwise s2_*.npz); non-default init arms (shedding tables, gscp=7 particle sets beyond LWF hail) UNCOVERED"
+    "note": "Host init in _icon_2mom_setup_ext.py reuses S2, rem-b partial moments, gamma and hail diagnostic setup. Compiled ICON init_digests bank covers namelist-reachable switches, including unconditional shedding setup. UNCOVERED: mu_Dm_rain_typ 0/2/3, nuc_c_typ <= 5 and print-only calls."
    },
    {
     "file": "src/atm_phy_schemes/mo_2mom_mcrph_main.f90",

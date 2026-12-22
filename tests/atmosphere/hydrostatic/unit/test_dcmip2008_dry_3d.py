@@ -101,17 +101,15 @@ class TestInertioGravity32:
     """DCMIP 2008 test 6-3-0 (Sect. 1.6), row name kept."""
 
     def test_cubed_sphere(self, sigma8):
-        from tests.test_cases.dcmip2008.inertio_gravity_3_2 import (
-            inertio_gravity_init,
-        )
+        from legoesm.atmosphere.idealized.dcmip2008 import inertio_gravity_3_2
         grid = create_cubed_sphere(8)
-        state = inertio_gravity_init(grid, sigma8)
+        state = inertio_gravity_3_2.inertio_gravity_init(grid, sigma8)
         _assert_dry3d_state_grid_space(state, T_min=290.0, T_max=310.0)
         _assert_ig_630(state, grid.lon, grid.lat, grid.radius, sigma8)
         assert float(jnp.max(jnp.abs(state.v.data))) == 0.0
 
     def test_latlon(self, sigma8):
-        from tests.test_cases.dcmip2008.inertio_gravity_3_2 import (
+        from legoesm.atmosphere.idealized.dcmip2008.inertio_gravity_3_2 import (
             inertio_gravity_init_latlon,
         )
         grid = create_latlon_grid(24, 48)
@@ -120,7 +118,7 @@ class TestInertioGravity32:
         _assert_ig_630(state, grid.lon2d, grid.lat2d, grid.radius, sigma8)
 
     def test_mpas(self, sigma8):
-        from tests.test_cases.dcmip2008.inertio_gravity_3_2 import (
+        from legoesm.atmosphere.idealized.dcmip2008.inertio_gravity_3_2 import (
             inertio_gravity_init_mpas,
         )
         mesh = create_voronoi_mesh(4)
@@ -132,7 +130,7 @@ class TestInertioGravity32:
     def test_spectral(self, sigma8):
         import numpy as np
         from legoesm.grids.gaussian import sh_analysis, sh_analysis_3d
-        from tests.test_cases.dcmip2008.inertio_gravity_3_2 import (
+        from legoesm.atmosphere.idealized.dcmip2008.inertio_gravity_3_2 import (
             inertio_gravity_init_spectral,
         )
         grid = create_gaussian_grid(21)
@@ -214,7 +212,7 @@ _MR_BOUNDS = dict(T_min=280.0, T_max=295.0, p_s_max=104500.0)
 
 class TestMountainRossby50:
     def test_cubed_sphere(self, sigma8):
-        from tests.test_cases.dcmip2008.mountain_rossby_5_0 import (
+        from legoesm.atmosphere.idealized.dcmip2008.mountain_rossby_5_0 import (
             mountain_rossby_init,
         )
         grid = create_cubed_sphere(8)
@@ -224,7 +222,7 @@ class TestMountainRossby50:
 
     def test_latlon(self, sigma8):
         import numpy as np
-        from tests.test_cases.dcmip2008.mountain_rossby_5_0 import (
+        from legoesm.atmosphere.idealized.dcmip2008.mountain_rossby_5_0 import (
             mountain_rossby_init_latlon,
         )
         grid = create_latlon_grid(24, 48)
@@ -243,7 +241,7 @@ class TestMountainRossby50:
         assert abs(np.degrees(float(grid.lat2d[i])) - 30.0) < 7.5
 
     def test_mpas(self, sigma8):
-        from tests.test_cases.dcmip2008.mountain_rossby_5_0 import (
+        from legoesm.atmosphere.idealized.dcmip2008.mountain_rossby_5_0 import (
             mountain_rossby_init_mpas,
         )
         mesh = create_voronoi_mesh(4)
@@ -252,7 +250,7 @@ class TestMountainRossby50:
         _assert_mr_eq83(state, mesh.lonCell, mesh.latCell, mesh.radius)
 
     def test_spectral(self, sigma8):
-        from tests.test_cases.dcmip2008.mountain_rossby_5_0 import (
+        from legoesm.atmosphere.idealized.dcmip2008.mountain_rossby_5_0 import (
             mountain_rossby_init_spectral,
         )
         grid = create_gaussian_grid(21)
@@ -276,7 +274,7 @@ class TestMountainRossby50:
         mean the reference quotes (~1001.456 hPa, text below Eq. 83).  The
         old IC (1000 hPa exp(-Phi_s/(R_d T0))) has mean 996.93 hPa."""
         import numpy as np
-        from tests.test_cases.dcmip2008.mountain_rossby_5_0 import (
+        from legoesm.atmosphere.idealized.dcmip2008.mountain_rossby_5_0 import (
             P_SP, _phis, eq83_zonal_surface_pressure,
         )
         x, w = np.polynomial.legendre.leggauss(400)
@@ -313,7 +311,7 @@ class TestMountainRossby50:
             SpectralPEConfig, spectral_pe_tendencies)
         from legoesm.grids.gaussian import sh_synthesis_3d
         from legoesm.grids.vertical import make_cam6_l32_levels
-        from tests.test_cases.dcmip2008.mountain_rossby_5_0 import (
+        from legoesm.atmosphere.idealized.dcmip2008.mountain_rossby_5_0 import (
             mountain_rossby_init_spectral,
         )
         grid = create_gaussian_grid(21)
@@ -361,7 +359,7 @@ def _assert_rh_eq70_eq66(state, lon, lat, radius, coord,
 
 class TestRossbyHaurwitz60:
     def test_cubed_sphere(self, sigma8):
-        from tests.test_cases.dcmip2008.rossby_haurwitz_6_0 import (
+        from legoesm.atmosphere.idealized.dcmip2008.rossby_haurwitz_6_0 import (
             rossby_haurwitz_init,
         )
         grid = create_cubed_sphere(8)
@@ -375,7 +373,7 @@ class TestRossbyHaurwitz60:
         assert 20.0 < max_speed < 25.0 + 1e-6
 
     def test_latlon(self, sigma8):
-        from tests.test_cases.dcmip2008.rossby_haurwitz_6_0 import (
+        from legoesm.atmosphere.idealized.dcmip2008.rossby_haurwitz_6_0 import (
             rossby_haurwitz_init_latlon,
         )
         grid = create_latlon_grid(24, 48)
@@ -395,7 +393,7 @@ class TestRossbyHaurwitz60:
                              omega=2.0 * constants.Omega)
 
     def test_mpas(self, sigma8):
-        from tests.test_cases.dcmip2008.rossby_haurwitz_6_0 import (
+        from legoesm.atmosphere.idealized.dcmip2008.rossby_haurwitz_6_0 import (
             rossby_haurwitz_init_mpas,
         )
         mesh = create_voronoi_mesh(4)
@@ -406,7 +404,7 @@ class TestRossbyHaurwitz60:
                              sigma8)
 
     def test_spectral(self, sigma8):
-        from tests.test_cases.dcmip2008.rossby_haurwitz_6_0 import (
+        from legoesm.atmosphere.idealized.dcmip2008.rossby_haurwitz_6_0 import (
             rossby_haurwitz_init_spectral,
         )
         grid = create_gaussian_grid(21)
@@ -418,7 +416,7 @@ class TestRossbyHaurwitz60:
         reference quotes (~1000.377 hPa, text below Eq. 74).  The old IC
         (uniform 1000 hPa) misses the mean by 0.377 hPa."""
         import numpy as np
-        from tests.test_cases.dcmip2008.rossby_haurwitz_6_0 import (
+        from legoesm.atmosphere.idealized.dcmip2008.rossby_haurwitz_6_0 import (
             RH_P_REF, rh_balanced_columns,
         )
         x, w = np.polynomial.legendre.leggauss(200)
@@ -470,7 +468,7 @@ class TestRossbyHaurwitz60:
             SpectralPEConfig, spectral_pe_tendencies)
         from legoesm.grids.gaussian import sh_synthesis_3d
         from legoesm.grids.vertical import make_cam6_l32_levels
-        from tests.test_cases.dcmip2008.rossby_haurwitz_6_0 import (
+        from legoesm.atmosphere.idealized.dcmip2008.rossby_haurwitz_6_0 import (
             rossby_haurwitz_init_spectral,
         )
         grid = create_gaussian_grid(21)
@@ -518,7 +516,9 @@ class TestSmallPlanet:
         from legoesm.atmosphere.idealized.small_planet import (
             make_small_planet_gaussian,
         )
+        from legoesm.atmosphere.idealized.dcmip2008._shared import grid_rotation_rate
         grid = make_small_planet_gaussian(21, factor=125)
+        assert grid_rotation_rate(grid) == pytest.approx(125 * constants.Omega)
         assert float(grid.radius) == pytest.approx(
             constants.R_earth / 125.0, rel=1e-9)
         # f = 2·Ω·sin(lat); at the northern-most Gauss point sin(lat) ≈

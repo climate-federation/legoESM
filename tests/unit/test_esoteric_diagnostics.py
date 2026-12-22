@@ -228,6 +228,8 @@ def test_ocean_heat_refuses_unrebuildable_runs():
     oh.check_supported("qobs", np.full(4, 5200.0), 5200.0)
     with pytest.raises(ValueError, match="qobs"):
         oh.check_supported("rest", np.full(4, 5200.0), 5200.0)
+    with pytest.raises(ValueError, match="geography"):
+        oh.check_supported("qobs", np.full(4, 5200.0), 5200.0, geography="unused.nc")
     with pytest.raises(ValueError, match="partial-cell"):
         oh.check_supported("qobs", np.array([5200.0, 3000.0]), 5200.0)
 
@@ -345,6 +347,54 @@ def test_ocean_heat_cli_between_two_checkpoints(tmp_path):
     assert r.returncode == 0, r.stderr[-2000:]
     r = subprocess.run(cmd[:-1], capture_output=True, text=True)
     assert r.returncode != 0 and "ocean_ic='qobs' only" in r.stderr
+
+
+def test_ocean_heat_cli_partial_cell_checkpoints(tmp_path, mesh):
+    """60 m columns (cutting the 10/105/200 m ladder) south of 20N, full 315 m north of it, land north of 60N."""
+    import json
+    from legoesm import constants
+
+    out = tmp_path / "out"
+    (out / "coupled").mkdir(parents=True)
+    (out / "coupled" / "run_manifest.json").write_text(json.dumps(
+        {"config": {"precision": "fp64", "atmosphere": {"geography": "unused.nc"},
+                    "coupled": {"ocean_nlev": 3, "ocean_H_max_m": 315.0,
+                                "ocean_ic": "deepmip_eocene"},
+                    "resolved_physics": {"ocean": {"min_water_column_m": 0.5}}}}))
+    lat = np.degrees(np.asarray(mesh.latCell))
+    shallow, land, shoal = lat < 20.0, lat >= 60.0, lat < -60.0
+    H = np.where(shallow, 60.0, 315.0)
+    full = np.where(shallow[:, None], [10.0, 50.0, 0.0], [10.0, 105.0, 200.0])
+    k = lambda name: f"ocean3d_.{name}.[<flat index 0>]"
+    T, h = {}, {}
+    # The shoal's SSH leaves 0.2 m of water on day 2, below the 0.5 m minimum column.
+    for day, eta0, t in ((2, -6.0, [10.0, 4.0, 70.0]), (6, 12.0, [14.0, 8.0, 90.0])):
+        eta = np.where(shoal & (day == 2), -59.8, eta0)
+        T[day] = np.tile(t, (lat.size, 1))
+        T[day][shallow, 2] = 1000.0 * day      # below the seabed: must not reach any number
+        T[day][land] = -500.0 * day            # land: likewise
+        h[day] = full * (np.maximum(H + eta, 0.5) / H)[:, None]
+        np.savez(out / f"coupled_day_{day:04d}.npz", _atm_step=day, **{
+            k("T"): T[day], k("S"): np.full((lat.size, 3), 35.0), k("eta"): eta,
+            k("H_bathy"): H, k("land_mask"): (~land).astype(float),
+        })
+        np.savez(out / f"checkpoint_day_{day:04d}.npz", step=day, day=float(day))
+
+    cmd = [sys.executable, str(_DIR / "ocean_heat.py"), str(out), "3", "6", "2"]
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr[-2000:]
+    area = np.asarray(mesh.areaCell) * ~land
+    scale = constants.rho_ocean * constants.c_sw / (4 * 86400.0)
+    rate = lambda h1: scale * np.sum((h1 * T[6] - h[2] * T[2]).sum(1) * area) / area.sum()
+    line = next(l for l in r.stdout.splitlines() if l.startswith("global ocean heat-storage"))
+    got = [float(x.split()[0]) for x in line.split("thickness ")[1:]]
+    assert got == pytest.approx([rate(h[2]), rate(h[6])], abs=0.006)
+
+    bands = {l.split("|")[0].strip(): l.split("|")[-1].split()
+             for l in r.stdout.splitlines() if ".." in l.split("|")[0] and "no wet cells" not in l}
+    deep = {name: levels[2] for name, levels in bands.items()}
+    assert set(deep.values()) == {"dry", "+20.00"}      # never the 1000 K/day set below the seabed
+    assert all(levels[:2] == ["+4.00", "+4.00"] for levels in bands.values())
 
 
 def test_far_from_ridge_wraps_longitude():
