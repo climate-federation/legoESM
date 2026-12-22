@@ -20,11 +20,11 @@ Faithful forms pinned:
   - the LASDD assembly: L_ij/Q_ij Germano stresses at 2Δ/4Δ, the a1..e2 plane-mean
     contractions with the oracle's exact ``2L²``/``TFR^n``/``8L⁴`` weights, the
     aa..ff quintic coefficients, M_ij (β scale-dependence), LM/MM, box-average, and
-    the ``C_s²`` clip mask (MM~0 | C_s²<0 | C_s²>cs_max²).
+    the ``C_s²`` zero mask (MM~0 | C_s²<0 | C_s²>cs_max²).
 
 Departures (legoESM adaptations, documented — the scheme is otherwise faithful):
-  - ``cs_max`` is a CONFIGURABLE clip extension: the default cs_max=1 reproduces the
-    oracle mask exactly, but cs_max != 1 changes the C_s² ceiling (a closure change).
+  - ``cs_max`` is a CONFIGURABLE mask bound: the default cs_max=1 reproduces the
+    oracle mask exactly, but cs_max != 1 zeroes C_s² > cs_max² (a closure change).
   - C_s² uses a RAW divide after flooring the denominator (``LMx/where(|MMx|<1e-10,
     1e-10, MMx)``) — NOT the project ``safe_divide`` helper (forward-identical: the |MM|<1e-10
     cells are masked to 0).
@@ -32,7 +32,7 @@ Departures (legoESM adaptations, documented — the scheme is otherwise faithful
     8-guess Laguerre mis-solved the tiny Germano quintics of a real CBL; see the
     ``test_beta_*`` defect tests).
   - a ``(ny, nx, nz)`` layout (oracle ``(nx, ny, nz)``) — a transpose convention — and
-    an optional MPI y-slab distributed path (serial path pinned here).
+    optional MPI y-slab and x-y pencil paths (serial path pinned here).
 
 The β-solver is pinned to 1e-6 vs numpy.roots, so the full ASSEMBLY pin reuses the
 separately-pinned ``max_real_root_beta`` as a GIVEN (like the shared thermo in
@@ -364,6 +364,15 @@ def test_box3_is_ninth_weight_on_delta():
 
 
 # --------------------------------- β-solver ---------------------------------- #
+
+def test_tangent_root_contract():
+    # Exactly evaluated tangent zero: reported. The same parabola lifted off the axis: not.
+    from legoesm.atmosphere.physics.turbulence.lasd_core import _real_roots_in
+    hit = _np(_real_roots_in(jnp.asarray([1.0, -4.0, 4.0]), 0.0, 5.0))
+    np.testing.assert_array_equal(hit[~np.isnan(hit)], 2.0)
+    assert np.any(hit == 2.0)
+    assert np.all(np.isnan(_np(_real_roots_in(jnp.asarray([1.0, -4.0, 4.0 + 1e-9]), 0.0, 5.0))))
+
 
 def test_beta_matches_numpy_roots():
     # Non-circular: pin the module's β solver against numpy.roots (a DIFFERENT

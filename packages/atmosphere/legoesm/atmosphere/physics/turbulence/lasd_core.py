@@ -25,7 +25,13 @@ filter (cutoff ``round(N/(2·FGR·TFR))``), the 3×3 periodic box average /9, th
 max-real-root-in-(0,5) β rule (default 1.0, cross-checked against ``numpy.roots`` — a
 different algorithm), and the full a1..e2 / aa..ff / M_ij / LM / MM / ``C_s²``-mask
 assembly (with the Lilly-1992 error-functional coefficient ``_LASD_LILLY_COEFF=8`` and
-``_TFR=2``). Documented departures from the oracle:
+``_TFR=2``).  Only the oracle's ``FGR=1`` (``TFR=2``) setting is supported.  History:
+the tier-2 oracle audit (les_sgs_closures, 2026-10-19) RAN jax-alfa v0.0.1 (93fe4658)
+``LASDD`` on the oracle's own 32³ CBL/NBL/SBL LES fields against the EARLIER Laguerre
+solver of this module: ``C_s²`` max abs difference 3.8e-15 / 1.1e-10 / 2.9e-10,
+β ≤ 6.9e-8, and β bitwise equal on the same quintic coefficients.  Those numbers do NOT
+carry over to the present solver, which departs from the oracle on purpose (below) and has
+not been re-run against it.  Documented departures from the oracle:
 - ``cs_max`` is a CONFIGURABLE mask bound: the oracle hardcodes 1.0 (it sets ``C_s²`` to
   ZERO where ``C_s² > 1``; it does not clip to 1), and the default ``cs_max=1``
   reproduces the oracle mask exactly, but ``cs_max != 1`` DOES change the modeled
@@ -37,8 +43,8 @@ assembly (with the Lilly-1992 error-functional coefficient ``_LASD_LILLY_COEFF=8
   way) and keeps the reverse-mode cotangent finite by never dividing by a tiny denominator.
 - the β root is found by exhaustive isolation of the SIGN-CHANGING real roots
   (derivative-root intervals + bisection; a tangent / even-multiplicity root is in fp64
-  indistinguishable from a near-real complex pair and is reported only if round-off makes
-  ``p`` change sign), NOT the oracle's 8-guess Laguerre,
+  indistinguishable from a near-real complex pair and is reported only if ``p`` evaluates
+  to exactly 0 there or round-off makes it change sign), NOT the oracle's 8-guess Laguerre,
   which on the coefficients of a real CBL (O(1e-49..1e-17)) stopped after one step on
   every level, could miss the largest of clustered roots, accepted near-real complex
   roots and averaged gradients over guesses; the Germano moments are normalised per
@@ -251,7 +257,7 @@ def comp_horner(c, x):
 
 
 def _real_roots_in(c, lo, hi):
-    """Every SIGN-CHANGING real root of ``polyval(c, x)`` in the CLOSED ``[lo, hi]``.
+    """Every SIGN-CHANGING (or exactly-evaluated-zero, below) real root of ``polyval(c, x)`` in the CLOSED ``[lo, hi]``.
 
     Exhaustive: the real roots of ``p'`` (recursively, down to the linear case) split
     ``[lo, hi]`` into intervals on which ``p`` is monotone, so each holds at most one
@@ -263,9 +269,9 @@ def _real_roots_in(c, lo, hi):
     compensated product's low parts go subnormal and only absolute precision is kept
     (irrelevant for β, an O(1) ratio of Smagorinsky coefficients). A zero (as evaluated) at an interval end is
     returned exactly on it.
-    Only sign changes certify a root: an even-multiplicity (tangent) root is in fp64
-    indistinguishable from a complex pair within ~sqrt(eps) of the axis, and neither is
-    reported unless round-off makes ``p`` change sign. ``c`` is ``(n+1,)`` DESCENDING;
+    An even-multiplicity (tangent) root is in fp64 indistinguishable from a complex pair
+    within ~sqrt(eps) of the axis: it is reported only where ``p`` evaluates to exactly 0
+    at the computed critical point (e.g. ``(x-2)²``) or round-off makes ``p`` change sign. ``c`` is ``(n+1,)`` DESCENDING;
     returns ``(n,)`` candidates, NaN where an interval holds no root."""
     if lo < 0:
         raise ValueError(f"bit-pattern bisection needs lo >= 0, got {lo}")
