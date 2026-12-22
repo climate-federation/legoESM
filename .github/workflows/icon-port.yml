@@ -7,8 +7,9 @@ name: ICON port
 #
 # The environment is pinned because many comparisons are bitwise.  The fixtures
 # and recorded smoothing gaps were banked with glibc 2.28 (as in AlmaLinux 8) and
-# jax 0.9.1; with glibc 2.43 the exact tests fail in the last bits, and with
-# jax 0.10.2 some recorded gaps move.  Changing a pin means re-banking them.
+# the jax 0.9.1 / numpy 2.4.3 stack.  With glibc 2.43 exact tests fail, and with
+# jax 0.10.2 / numpy 2.4.6 some recorded gaps move.  After changing a pin, rerun
+# every file here and re-bank what moved.
 
 on:
   pull_request:
@@ -70,9 +71,9 @@ jobs:
             echo "== $f"
             deselect=()
             if [[ $f == */test_icon_turb_transfer_smooth.py ]]; then
-              # XLA's fusion pass needs ~49 GB to compile these second-order gradient
-              # tests (1 GB without it).  The other tests in the file are bitwise or
-              # compare recorded gaps, so they keep the default compiler settings.
+              # With XLA's fusion pass these second-order gradient tests peak at
+              # ~49 GB, without it below 3 GB.  The rest of the file keeps the
+              # default settings: some recorded gaps there need the default rounding.
               XLA_FLAGS=--xla_disable_hlo_passes=fusion python -m pytest "$f" -k "$heavy" \
                 --timeout=3900 --tb=short -q --durations=3 || { echo "FAILED (exit $?): $f -k $heavy"; rc=1; }
               deselect=(-k "not $heavy")
