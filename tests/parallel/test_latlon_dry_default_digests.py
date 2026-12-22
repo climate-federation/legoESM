@@ -2,140 +2,34 @@
 
 The moist lat-lon lanes now carry their moisture in the C-grid dycore state
 (serial compiled, per-step and lat-band SPMD).  A DRY run must not change: this
-test pins the SHA-256 of every native final array (face winds or cell winds,
-T, p_s, phis, moisture) of two small dry decks on every lat-lon driver lane.
-The original pins matched the pre-change head (9c20bdc1bb) on 2026-12-14.
-Re-pinned after merging main 9d3f5f8039 (2026-12-18): all 80 native-array
-hashes match that main revision and the merged moisture-handoff change on
-the same node (Python 3.11, jax/jaxlib 0.10.0, CPU/fp64, two host devices).
-The 22 changed pins are the 20 face winds plus T and p_s on the Held-Suarez
-SPMD lane. The decks, loop/sharding checks and other 58 hashes are unchanged.
+test compares every native final array (face winds, T, p_s, phis, moisture) of
+two small dry decks on every lat-lon driver lane with a stored reference.
+The reference is the state whose SHA-256 pins matched main 9d3f5f8039 and the
+moisture change bit for bit on one node (2026-12-18).  Hashes of raw bytes
+differ between CPU types, so the arrays are compared to 1e-10 of each field's
+maximum instead.
 
-Decks (4 steps, 8-degree grid, 8 levels, fp64, CPU): pure Held-Suarez (its
-SPMD run takes the stateless lane) and gray radiation (its SPMD run takes the
+Decks (4 steps, 8-degree grid, 8 levels, fp64): pure Held-Suarez (its SPMD run
+takes the stateless lane) and gray radiation (its SPMD run takes the
 operator-split lane whose moisture wiring changed).  Each serial run must be
 advanced by its own loop; each SPMD run must advance every step through its
 lat-band kernel on 2 devices, outputs sharded, the state threaded
-(``tests/parallel/_spmd_lane_spy.py``).
-
-Digests are bitwise results of one XLA build: pinned with the jax/jaxlib
-versions below; on another version the test SKIPS with a re-pin message
-(re-measure on both revisions before re-pinning).  The SPMD lane needs
+(``tests/parallel/_spmd_lane_spy.py``).  The SPMD lane needs
 ``XLA_FLAGS=--xla_force_host_platform_device_count=2``.
 """
 from __future__ import annotations
 
-import hashlib
+from pathlib import Path
 
 import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
 
-PINNED_VERSIONS = ("0.10.0", "0.10.0")          # (jax, jaxlib)
-#: "deck/disc/lane" -> {array name: sha256(dtype|shape|bytes)[:16]}
-PINNED: dict[str, dict[str, str]] = {
-    "gray/finite_volume/compiled": {
-        "LatLonFaceWindState.T": "190e58475fa979be",
-        "LatLonFaceWindState.p_s": "affd0750a6ab1ca8",
-        "LatLonFaceWindState.phis": "a35f9b33c77d1c9c",
-        "LatLonFaceWindState.u_f": "b5b105d9b249bec8",
-        "LatLonFaceWindState.v_f": "4bf111d46b4d57c8",
-        "tracer.q_c": "fa932e9d3185e3e6",
-        "tracer.q_r": "fa932e9d3185e3e6",
-        "tracer.q_v": "9ccc3c2d82a68e1a",
-    },
-    "gray/finite_volume/per_step": {
-        "LatLonFaceWindState.T": "2bb3251f9c4777ec",
-        "LatLonFaceWindState.p_s": "b09d8da706639cf5",
-        "LatLonFaceWindState.phis": "a35f9b33c77d1c9c",
-        "LatLonFaceWindState.u_f": "47edbd5a58533a92",
-        "LatLonFaceWindState.v_f": "0d6772ef240850d7",
-        "tracer.q_c": "fa932e9d3185e3e6",
-        "tracer.q_r": "fa932e9d3185e3e6",
-        "tracer.q_v": "35c0706a1f57f843",
-    },
-    "gray/latlon_cgrid/compiled": {
-        "LatLonFaceWindState.T": "190e58475fa979be",
-        "LatLonFaceWindState.p_s": "affd0750a6ab1ca8",
-        "LatLonFaceWindState.phis": "a35f9b33c77d1c9c",
-        "LatLonFaceWindState.u_f": "b5b105d9b249bec8",
-        "LatLonFaceWindState.v_f": "4bf111d46b4d57c8",
-        "tracer.q_c": "fa932e9d3185e3e6",
-        "tracer.q_r": "fa932e9d3185e3e6",
-        "tracer.q_v": "9ccc3c2d82a68e1a",
-    },
-    "gray/latlon_cgrid/per_step": {
-        "LatLonFaceWindState.T": "2bb3251f9c4777ec",
-        "LatLonFaceWindState.p_s": "b09d8da706639cf5",
-        "LatLonFaceWindState.phis": "a35f9b33c77d1c9c",
-        "LatLonFaceWindState.u_f": "47edbd5a58533a92",
-        "LatLonFaceWindState.v_f": "0d6772ef240850d7",
-        "tracer.q_c": "fa932e9d3185e3e6",
-        "tracer.q_r": "fa932e9d3185e3e6",
-        "tracer.q_v": "35c0706a1f57f843",
-    },
-    "gray/latlon_cgrid/spmd": {
-        "LatLonFaceWindState.T": "b5b69b07aeffbe60",
-        "LatLonFaceWindState.p_s": "66fe3358f33ad309",
-        "LatLonFaceWindState.phis": "a35f9b33c77d1c9c",
-        "LatLonFaceWindState.u_f": "ee2b30c38c34de31",
-        "LatLonFaceWindState.v_f": "8dc16abbd1259951",
-        "tracer.q_c": "fa932e9d3185e3e6",
-        "tracer.q_r": "fa932e9d3185e3e6",
-        "tracer.q_v": "524aa2afcccc390a",
-    },
-    "hs/finite_volume/compiled": {
-        "LatLonFaceWindState.T": "e94b94fa2309a0e2",
-        "LatLonFaceWindState.p_s": "38723b13dd6cf562",
-        "LatLonFaceWindState.phis": "a35f9b33c77d1c9c",
-        "LatLonFaceWindState.u_f": "9a18e22ba52fb366",
-        "LatLonFaceWindState.v_f": "18867f297b7175a4",
-        "tracer.q_c": "fa932e9d3185e3e6",
-        "tracer.q_r": "fa932e9d3185e3e6",
-        "tracer.q_v": "69432f6fd544e4de",
-    },
-    "hs/finite_volume/per_step": {
-        "LatLonFaceWindState.T": "f08f32995d635688",
-        "LatLonFaceWindState.p_s": "1021d46bbf765ec2",
-        "LatLonFaceWindState.phis": "a35f9b33c77d1c9c",
-        "LatLonFaceWindState.u_f": "5c86121eb2bed3ac",
-        "LatLonFaceWindState.v_f": "0306f28d0b0df856",
-        "tracer.q_c": "fa932e9d3185e3e6",
-        "tracer.q_r": "fa932e9d3185e3e6",
-        "tracer.q_v": "215f51e5f135c49a",
-    },
-    "hs/latlon_cgrid/compiled": {
-        "LatLonFaceWindState.T": "e94b94fa2309a0e2",
-        "LatLonFaceWindState.p_s": "38723b13dd6cf562",
-        "LatLonFaceWindState.phis": "a35f9b33c77d1c9c",
-        "LatLonFaceWindState.u_f": "9a18e22ba52fb366",
-        "LatLonFaceWindState.v_f": "18867f297b7175a4",
-        "tracer.q_c": "fa932e9d3185e3e6",
-        "tracer.q_r": "fa932e9d3185e3e6",
-        "tracer.q_v": "69432f6fd544e4de",
-    },
-    "hs/latlon_cgrid/per_step": {
-        "LatLonFaceWindState.T": "f08f32995d635688",
-        "LatLonFaceWindState.p_s": "1021d46bbf765ec2",
-        "LatLonFaceWindState.phis": "a35f9b33c77d1c9c",
-        "LatLonFaceWindState.u_f": "5c86121eb2bed3ac",
-        "LatLonFaceWindState.v_f": "0306f28d0b0df856",
-        "tracer.q_c": "fa932e9d3185e3e6",
-        "tracer.q_r": "fa932e9d3185e3e6",
-        "tracer.q_v": "215f51e5f135c49a",
-    },
-    "hs/latlon_cgrid/spmd": {
-        "LatLonFaceWindState.T": "5e0080175fc63d8d",
-        "LatLonFaceWindState.p_s": "9da4a5228d404e8e",
-        "LatLonFaceWindState.phis": "a35f9b33c77d1c9c",
-        "LatLonFaceWindState.u_f": "147827eba9a9808b",
-        "LatLonFaceWindState.v_f": "0d10312572125a62",
-        "tracer.q_c": "fa932e9d3185e3e6",
-        "tracer.q_r": "fa932e9d3185e3e6",
-        "tracer.q_v": "1802f96fb28c5d04",
-    },
-}
+#: "deck/disc/lane/array name" -> final array, fp64
+REFERENCE = Path(__file__).with_name("latlon_dry_default_reference.npz")
+#: largest difference allowed, relative to the reference field's maximum
+RTOL = 1e-10
 #: (deck, disc, lane) of every pinned run; lane "spmd" needs 2 devices
 RUNS = tuple((deck, disc, lane)
              for deck in ("hs", "gray")
@@ -143,13 +37,6 @@ RUNS = tuple((deck, disc, lane)
              for lane in ("compiled", "per_step", "spmd")
              if not (lane == "spmd" and disc != "latlon_cgrid"))
 N_STEPS, DT = 4, 300.0
-
-
-def _digest(a) -> str:
-    a = np.asarray(a)
-    h = hashlib.sha256(f"{a.dtype.str}|{a.shape}|".encode())
-    h.update(np.ascontiguousarray(a).tobytes())
-    return h.hexdigest()[:16]
 
 
 def _cfg(out, deck, disc, lane):
@@ -169,9 +56,9 @@ def _cfg(out, deck, disc, lane):
         n_devices=2 if lane == "spmd" else 1)
 
 
-def run_digests(out, deck, disc, lane, monkeypatch) -> dict[str, str]:
-    """Digests of one run's native final arrays, its run loop and SPMD
-    execution checked."""
+def run_arrays(out, deck, disc, lane, monkeypatch) -> dict[str, np.ndarray]:
+    """One run's native final arrays, its run loop and SPMD execution
+    checked."""
     from legoesm.driver.model_driver import ModelDriver
 
     from tests.parallel._spmd_lane_spy import SpmdSpy
@@ -200,10 +87,10 @@ def run_digests(out, deck, disc, lane, monkeypatch) -> dict[str, str]:
     for k in st._fields:
         v = getattr(getattr(st, k), "data", getattr(st, k))
         if hasattr(v, "shape"):
-            out[f"{type(st).__name__}.{k}"] = _digest(v)
+            out[f"{type(st).__name__}.{k}"] = np.asarray(v)
     for k, v in d.tracers.items():
         if v is not None:
-            out[f"tracer.{k}"] = _digest(v)
+            out[f"tracer.{k}"] = np.asarray(v)
     return out
 
 
@@ -211,19 +98,41 @@ def run_digests(out, deck, disc, lane, monkeypatch) -> dict[str, str]:
                          ids=["/".join(r) for r in RUNS])
 def test_dry_default_lane_is_unchanged(deck, disc, lane, tmp_path,
                                        monkeypatch, request):
-    import jaxlib
-    if (jax.__version__, jaxlib.__version__) != PINNED_VERSIONS:
-        pytest.skip(f"digests pinned for jax/jaxlib {PINNED_VERSIONS}, got "
-                    f"{(jax.__version__, jaxlib.__version__)}: re-measure on "
-                    f"the pre-change revision and this one, then re-pin")
-    if jax.default_backend() != "cpu":
-        pytest.skip("digests pinned on CPU")
     if lane == "spmd" and jax.device_count() < 2:
         pytest.skip("needs 2 host devices")
     assert jax.config.jax_enable_x64, "run with JAX_ENABLE_X64=1"
     request.addfinalizer(jax.clear_caches)
-    got = run_digests(tmp_path, deck, disc, lane, monkeypatch)
-    assert got == PINNED[f"{deck}/{disc}/{lane}"]
+    got = run_arrays(tmp_path, deck, disc, lane, monkeypatch)
+    # finite_volume names the same core as latlon_cgrid on these lanes
+    prefix = f"{deck}/latlon_cgrid/{lane}/"
+    with np.load(REFERENCE) as ref:
+        want = {k[len(prefix):]: ref[k] for k in ref.files
+                if k.startswith(prefix)}
+    assert changed(want, got) == []
+
+
+def changed(want: dict, got: dict) -> list[str]:
+    """Fields missing, retyped, reshaped, or off by more than ``RTOL`` of the
+    reference maximum; an all-zero reference field must stay exactly zero."""
+    bad = [f"{k}: only on one side" for k in sorted(set(want) ^ set(got))]
+    for k in sorted(set(want) & set(got)):
+        w, g = want[k], got[k]
+        if (w.dtype, w.shape) != (g.dtype, g.shape):
+            bad.append(f"{k}: {g.dtype}{g.shape}, not {w.dtype}{w.shape}")
+            continue
+        err, scale = np.max(np.abs(g - w)), np.max(np.abs(w))
+        if not err <= RTOL * scale:
+            bad.append(f"{k}: max difference {err:.3e}, field max {scale:.3e}")
+    return bad
+
+
+def test_reference_comparison_catches_each_kind_of_change():
+    w = {"u": np.array([1.0, -20.0]), "q": np.zeros(2)}
+    assert changed(w, {"u": w["u"] * (1 + 1e-14), "q": w["q"]}) == []
+    for g in ({"u": w["u"]}, {**w, "u": w["u"].astype(np.float32)},
+              {**w, "u": w["u"] + 1e-8}, {**w, "q": np.full(2, 1e-300)},
+              {**w, "u": np.array([1.0, np.nan])}):
+        assert len(changed(w, g)) == 1
 
 
 def test_spy_rejects_untracked_fallbacks():

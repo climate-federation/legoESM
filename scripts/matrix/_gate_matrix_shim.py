@@ -13,6 +13,10 @@ variant = the FV3 duo ``hydrostatic`` switch, else empty) and
 ``solver_steps`` (the step-call count per identity).  ``scripts/matrix/dycore_gate.py``
 checks those against the registry.  The wrappers only observe: each calls
 the original unchanged.
+
+The shim also pins the relaxed cell centres of the Voronoi meshes
+(``pin_mesh_centres``): 50 Lloyd steps amplify one ulp to about 1e-3 of a cell
+area, so a mesh relaxed on another CPU is a different initial condition.
 """
 from __future__ import annotations
 
@@ -20,6 +24,7 @@ import collections
 import functools
 import importlib
 import inspect
+import os
 import sys
 from pathlib import Path
 
@@ -172,6 +177,27 @@ def all_step_classes(roots=INSTRUMENT_ROOTS) -> set[str]:
     return found
 
 
+#: unit-sphere cell centres of the 50-step level-5 mesh, fp64 (10242, 3)
+MESH_CENTRES = REPO / "tests" / "dycore_gate" / "meshes" / "voronoi5_centres.npy"
+
+
+def pin_mesh_centres() -> None:
+    """Every Voronoi mesh of this process is built by the production code from
+    the committed centres; a mesh they do not describe is refused."""
+    import numpy as np
+    from legoesm.grids import voronoi
+    centres = np.load(MESH_CENTRES)
+
+    def pinned(points, n_iter=50, density_fn=None):
+        if points.shape != centres.shape or n_iter != 50 or density_fn is not None:
+            raise ValueError(
+                f"no pinned mesh for {points.shape[0]} cells, {n_iter} Lloyd "
+                f"steps, density {density_fn}: the gate has level 5 only")
+        return centres.copy()
+    voronoi._lloyd_relaxation = pinned
+    os.environ["LEGOESM_MESH_CACHE_DISABLE"] = "1"    # never load another mesh
+
+
 def main(argv=None) -> None:
     from tests.dycore_gate.registry import REGISTRY
 
@@ -182,6 +208,7 @@ def main(argv=None) -> None:
                if e.status == "RETIRED_ATMOSPHERE"}
     instrument(sorted(set(REGISTRY) | all_step_classes()), missing_ok=retired,
                always_record=retired)
+    pin_mesh_centres()
     import scripts.matrix.run_atmosphere_test_matrix as matrix
     orig_record = matrix.record
 

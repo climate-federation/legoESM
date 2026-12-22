@@ -317,3 +317,31 @@ def test_instance_installed_step_is_recorded(tmp_path, monkeypatch):
     shim.STEPPED.clear()
     for m in ("gate_inst_pkg.m", "gate_inst_pkg"):
         sys.modules.pop(m, None)
+
+
+def test_pinned_centres_make_the_mesh_independent_of_one_ulp(monkeypatch):
+    """The matrix mesh comes from the committed centres, whatever the seed's
+    last bit, stays the production mesh, and any other mesh is refused."""
+    import numpy as np
+    import pytest
+    from legoesm.core.precision import PrecisionPolicy, get_policy, set_policy
+    from legoesm.grids import voronoi
+
+    before = get_policy()
+    monkeypatch.setattr(voronoi, "_lloyd_relaxation", voronoi._lloyd_relaxation)
+    monkeypatch.setenv("LEGOESM_MESH_CACHE_DISABLE", "0")
+    shim.pin_mesh_centres()
+    set_policy(PrecisionPolicy.fp64())
+    try:
+        centres = np.load(shim.MESH_CENTRES)
+        mesh = voronoi.create_voronoi_mesh(5)
+        built = np.stack([mesh.xCell, mesh.yCell, mesh.zCell], 1) / mesh.radius
+        np.testing.assert_allclose(built, centres, rtol=0, atol=1e-15)
+        up = voronoi._build_mesh_from_generators(
+            np.nextafter(centres, 2.0), mesh.radius, host_float64=True)
+        area = np.asarray(mesh.areaCell)
+        assert np.max(np.abs(np.asarray(up.areaCell) - area)) < 1e-11 * area.max()
+        with pytest.raises(ValueError, match="level 5 only"):
+            voronoi.create_voronoi_mesh(3)
+    finally:
+        set_policy(before)

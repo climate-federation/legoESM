@@ -10,10 +10,8 @@ from legoesm.core.precision import PrecisionPolicy, get_policy, set_policy
 from legoesm.grids.voronoi import create_voronoi_mesh
 
 from legoesm import constants
+from legoesm.atmosphere.idealized.dcmip2025_tc2_mpas import dcmip25_tc2_init_mpas
 from scripts.matrix.run_atmosphere_test_matrix import _mpas_nh_dry_energy_fn
-from tests.atmosphere.nonhydrostatic.test_cases.dcmip2025.test_case_2_mpas import (
-    dcmip25_tc2_init_mpas,
-)
 
 
 def test_mpas_dry_energy_matches_physical_integral_and_is_differentiable():

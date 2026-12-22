@@ -435,13 +435,12 @@ tier 1.
       and split into equal latitude bands, each step's input the previous
       step's output, and the driver's final native state and q_v
       byte-identical (dtype, shape, bytes) to the last kernel output). Dry default: pinned by
-      tests/parallel/test_latlon_dry_default_digests.py -- SHA-256 of
-      every native final array of a dry Held-Suarez and a dry
-      gray-radiation deck (4 steps) on latlon_cgrid x {compiled,
-      per-step, lat-band SPMD} and finite_volume x {compiled, per-step},
-      measured identically on the pre-change branch head and on this
-      change (jax 0.10.0, CPU; another version skips with a re-pin
-      message). Each run's loop is asserted, and on the SPMD lane every
+      tests/parallel/test_latlon_dry_default_digests.py -- every native
+      final array of a dry Held-Suarez and a dry gray-radiation deck
+      (4 steps) on latlon_cgrid x {compiled, per-step, lat-band SPMD} and
+      finite_volume x {compiled, per-step}, compared with stored arrays to
+      1e-10 of each field maximum (raw-byte hashes differ between CPU
+      types). Each run's loop is asserted, and on the SPMD lane every
       step's kernel output is checked latitude-banded over 2 devices and threaded
       into the next step (stateless lane for Held-Suarez, operator-split
       lane for gray radiation). Forcing the moist path on a dry run
@@ -667,6 +666,10 @@ Then require identical identities on 3.11/3.14/Ubuntu and retain the 1e-6 plants
 Pinned fp64 Voronoi levels 3/4 use the production saved-mesh format; level 3 also
 feeds ICON's dual builder. The file SHA-256 enters conservation identities.
 Fresh-build area differences must be at most 1e-2 of the maximum; mass0 stays 1e-9.
+The matrix shim builds every level-5 mesh (icosahedral and ICON rows, any radius or
+rotation) from the committed relaxed cell centres `voronoi5_centres.npy`: one ulp on
+the seed points moves relaxed centres by 5e-6, but on the committed centres it moves
+areas by 3e-13 of the maximum. Any other mesh is refused.
 
 CI installs the workspace as the repository documents
 (`docs/user-guide/getting_started.md`): `uv sync --extra dev`, then runs
