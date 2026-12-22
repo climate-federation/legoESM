@@ -13,6 +13,7 @@ import unittest
 
 import jax
 import jax.numpy as jnp
+import pytest
 
 from legoesm import constants
 from tests.legoesm_paths import legoesm_root_paths, legoesm_source_path
@@ -2252,6 +2253,7 @@ class TestFvTp2dCornerInvariant(unittest.TestCase):
             msg=f"divg_d[:, :, n] not zero; max abs = "
                 f"{float(np.max(np.abs(divg_d[:, :, n]))):.3e}.")
 
+    @pytest.mark.usefixtures("float32_policy")
     def test_divergence_corner_duo_attenuation_factor(self):
         """Iter-556 (Codex follow-up to iter-554/555): lock the EXACT
         0.25 attenuation factor via float32 reproduction of the
@@ -2437,6 +2439,7 @@ class TestFvTp2dCornerInvariant(unittest.TestCase):
                      f"at cube corners per Fortran sw_core.F90:"
                      f"2437-2440).  UPDATE if intentional."))
 
+    @pytest.mark.usefixtures("float32_policy")
     def test_divergence_corner_duo_edge_halo_equivalence(self):
         """Iter-591 (Codex fidelity review): prove the `mode='edge'`
         padding in `_divergence_corner_duo` is SEMANTICALLY EQUIVALENT
@@ -2899,6 +2902,7 @@ class TestFvTp2dCornerInvariant(unittest.TestCase):
         self.assertLess(max_v_diff, 1e-6,
                         f"sina_v helper diverges from cdgrid.rsin_v: {max_v_diff}")
 
+    @pytest.mark.usefixtures("float32_policy")
     def test_sina_u_v_from_sin_sg_matches_fortran_convention(self):
         """Iter-87: `sina_u_v_from_sin_sg` constructs sina_u/sina_v from
         the sin_sg sub-grid per fv_grid_utils.F90:505-518.  Verify:
@@ -5160,7 +5164,7 @@ class TestCosineBellPositivity(unittest.TestCase):
         from legoesm.grids.cubed_sphere_cdgrid import create_cubed_sphere_cdgrid
         from legoesm.core.fv3_sw_core import d2a2c_vect
         from legoesm.core.fv_tp_2d import transport_step
-        from tests.test_cases.cosine_bell import cosine_bell_cubesphere
+        from legoesm.atmosphere.idealized.cosine_bell import cosine_bell_cubesphere
 
         n = 36
         dt = 1800.0  # matches matrix line 1517
@@ -10249,7 +10253,7 @@ class TestCosineBellGoldFileIter712(unittest.TestCase):
             create_cubed_sphere_cdgrid)
         from legoesm.core.fv3_sw_core import d2a2c_vect
         from legoesm.core.fv_tp_2d import transport_step
-        from tests.test_cases.cosine_bell import cosine_bell_cubesphere
+        from legoesm.atmosphere.idealized.cosine_bell import cosine_bell_cubesphere
 
         n = 36
         dt = 1800.0
@@ -10521,6 +10525,7 @@ class TestDSwNativeEndToEndGoldFileIter710(unittest.TestCase):
     stage shifts the fingerprints.
     """
 
+    @pytest.mark.usefixtures("float32_policy")
     def test_d_sw_native_gold_file_nord1(self):
         import numpy as np
         import jax.numpy as jnp
@@ -10660,6 +10665,7 @@ class TestDSwNativeEndToEndGoldFileIter710(unittest.TestCase):
                 msg="u/v kinetic energy fingerprint changed (2026-07-10 "
                     "f3031be24 rebaseline — see interior-cell note).")
 
+    @pytest.mark.usefixtures("float32_policy")
     def test_d_sw_native_gold_file_damp_v_iter727(self):
         """Iter-727 lock: ``_d_sw_native`` with ``damp_v=0.06,
         nord_v=1`` applies the Fortran-faithful mass-transport del-4
@@ -11262,6 +11268,7 @@ class TestDSw5CornerDivergenceGoldFileIter702(unittest.TestCase):
         va = jnp.asarray(rng.standard_normal((6, n, n)))
         return cdgrid, u_d, v_d, ua, va
 
+    @pytest.mark.usefixtures("float32_policy")
     def test_nord0_del2_damping_gold_file(self):
         """nord=0 (del-2 damping): fingerprints recorded on CPU x64.
 
@@ -11297,6 +11304,7 @@ class TestDSw5CornerDivergenceGoldFileIter702(unittest.TestCase):
         self.assertAlmostEqual(float((ke ** 2).sum()), 100798232467.36038,
             places=-2, msg="nord=0 ke L2² fingerprint changed.")
 
+    @pytest.mark.usefixtures("float32_policy")
     def test_nord1_del4_damping_gold_file(self):
         """nord=1 (del-4 damping): fingerprints recorded on CPU x64.
 

@@ -6,6 +6,11 @@ mixed and mixed_fp64_storage modes with correct stored-state dtypes.
 (The #1665 interim refusal of the two mixed modes was lifted by #1675.)
 """
 
+import os
+import subprocess
+import sys
+from pathlib import Path
+
 import pytest
 import jax
 import jax.numpy as jnp
@@ -23,10 +28,11 @@ from legoesm.core.precision import set_policy, PrecisionPolicy
 
 @pytest.fixture(autouse=True)
 def reset_policy():
-    """Reset precision policy to fp32 before each test."""
+    """Use fp32 locally, then restore the incoming science policy."""
+    saved = get_policy()
     set_policy(PrecisionPolicy.fp32())
     yield
-    set_policy(PrecisionPolicy.fp32())
+    set_policy(saved)
 
 
 # ===========================================================================
@@ -246,3 +252,60 @@ class TestSWMPASPrecision:
         s, p = self._run_one_step("mixed_fp64_storage")
         assert s.h.data.dtype == jnp.float64  # storage role is f64
         assert jnp.all(jnp.isfinite(s.h.data))
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_module_fixture_preserves_science_precision(tmp_path_factory, monkeypatch, fails):
+    """The three-mode AMIP fixture restores its caller's state, also on error.
+
+    The runs are stubbed: the fixture's own configuration selects the retired
+    'cdgrid' cube and is refused before any step.
+    """
+    from legoesm.core.precision import get_module_overrides, set_module_override
+    from tests.validation import test_precision_amip as amip
+
+    set_policy(PrecisionPolicy.fp64())
+    set_module_override("fixture_restore_control", compute="fp64")
+    saved_policy, saved_overrides = get_policy(), get_module_overrides()
+    modes = []
+
+    def dirty_run(mode, _tmp_dir):
+        modes.append(mode)
+        set_policy(PrecisionPolicy.fp32())
+        set_module_override("left_by_the_run", compute="fp32")
+        if fails:
+            raise RuntimeError("planted")
+
+    monkeypatch.setattr(amip, "_run_amip", dirty_run)
+    if fails:
+        with pytest.raises(RuntimeError, match="planted"):
+            amip.amip_runs.__wrapped__(tmp_path_factory)
+    else:
+        amip.amip_runs.__wrapped__(tmp_path_factory)
+        assert modes == ["fp64", "fp32", "mixed"]
+    assert get_policy() == saved_policy
+    assert get_module_overrides() == saved_overrides
+
+
+def test_module_fixture_leak_stops_at_the_module(tmp_path):
+    """A module fixture that never restores fp32 must not reach the next file."""
+    root = Path(__file__).resolve().parents[2]
+    (tmp_path / "conftest.py").write_text(
+        "from tests.conftest import pytest_configure, "
+        "_isolate_precision_per_test, _isolate_precision_per_module\n")
+    (tmp_path / "test_a.py").write_text(
+        "import pytest\n"
+        "from legoesm.core.precision import PrecisionPolicy, get_policy, set_policy\n"
+        "@pytest.fixture(scope='module')\n"
+        "def leak():\n    set_policy(PrecisionPolicy.fp32())\n"
+        "def test_a(leak):\n    assert get_policy() == PrecisionPolicy.fp32()\n")
+    (tmp_path / "test_b.py").write_text(
+        "from legoesm.core.precision import PrecisionPolicy, get_policy\n"
+        "def test_b():\n    assert get_policy() == PrecisionPolicy.fp64()\n")
+    env = dict(os.environ, JAX_ENABLE_X64="1", JAX_PLATFORMS="cpu")
+    env["PYTHONPATH"] = f"{root}{os.pathsep}{env.get('PYTHONPATH', '')}"
+    r = subprocess.run(
+        [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider",
+         "--rootdir", str(tmp_path), str(tmp_path)],
+        cwd=tmp_path, env=env, capture_output=True, text=True, timeout=300)
+    assert r.returncode == 0 and "2 passed" in r.stdout, r.stdout + r.stderr

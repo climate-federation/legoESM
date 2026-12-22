@@ -74,3 +74,18 @@ class Oracle:
         for k in M_IN:
             assert np.array_equal(buf[k], before[k], equal_nan=True), f"INTENT(IN) {k} modified"
         return out
+
+    def thermo(self, name, *arrays, nout=1):
+        """Apply one of the elementwise AES thermodynamic oracle entry points."""
+        shape = arrays[0].shape
+        buf = [np.array(a, dtype=np.float64, order="F", copy=True) for a in arrays]
+        for a in buf:
+            assert a.shape == shape
+        out = [np.empty(shape, order="F") for _ in range(nout)]
+        fn = getattr(self.lib, f"oracle_{name}")
+        fn.argtypes = [_I] + [_P] * (len(buf) + nout)
+        fn.restype = None
+        fn(buf[0].size, *buf, *out)
+        for original, received in zip(arrays, buf):
+            assert np.array_equal(original, received, equal_nan=True), f"INTENT(IN) modified by {name}"
+        return out[0] if nout == 1 else tuple(out)

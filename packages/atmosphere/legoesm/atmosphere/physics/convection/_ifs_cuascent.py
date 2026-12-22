@@ -45,6 +45,7 @@ import jax
 import jax.numpy as jnp
 
 from legoesm.core.profile_metrics import safe_sqrt_nan
+from legoesm.core.smooth import step_rel
 
 from .._ifs_smooth import IfsSmooth
 from .._ifs_thermo import (
@@ -205,22 +206,24 @@ def mixing_fraction(sm, x):
     return jnp.minimum(1.0, x) if sm.hard else 1.0 - sm.pos(1.0 - x, _W_ONE)
 
 
-def cloud_to_rain(sm, pr, luk, zluold, zc, zlnew, wpr, zdnoprc):
+def cloud_to_rain(sm, pr, luk, zluold, zc, zlnew, wpr, zdnoprc, w=None):
     """CUASCN's cloud-to-rain conversion (:700-712) on the levels ``pr``:
     returns (cloud water left, precipitation, levels written).  Exact: the
     OpenIFS clamps, ZPRECIP = 0 where LUK <= ZDNOPRC.  Smooth: the caps at
     Z_CLDMAX and ``luk`` from below (``b - pos(b - a) <= b``, the ``luk`` cap
     last, then >= 0) and precipitation exactly what the cloud loses at weight
     ``wpr`` (cloud ``sel(wpr, zlnew, luk)`` + rain = ``luk``); the Z_CLDMAX cap
-    may be exceeded by up to 0.15 of its window."""
+    may be exceeded by up to 0.15 of its window.  ``w``: window (default _W_COND,
+    read at call time; the ICON port passes its own)."""
+    w = _W_COND if w is None else w
     if sm.hard:
         zlnew = jnp.maximum(0.0, jnp.minimum(luk, zlnew))
         zlnew = jnp.minimum(Z_CLDMAX, zlnew)
         pr = pr & (luk > zdnoprc)
         return zlnew, jnp.where(pr, jnp.maximum(0.0, zluold + zc - zlnew), 0.0), pr
-    zlnew = Z_CLDMAX - sm.pos(Z_CLDMAX - zlnew, _W_COND)
-    zlnew = luk - sm.pos(luk - zlnew, _W_COND)
-    zlnew = sm.pos(zlnew, _W_COND)
+    zlnew = Z_CLDMAX - sm.pos(Z_CLDMAX - zlnew, w)
+    zlnew = luk - sm.pos(luk - zlnew, w)
+    zlnew = sm.pos(zlnew, w)
     return zlnew, jnp.where(pr, wpr * (luk - zlnew), 0.0), pr
 
 
@@ -555,7 +558,8 @@ def cubasen(th, K, ptenh, pqenh, pgeoh, paph, pqhfl_sfc, pahfs_sfc, ptenqa,
 def cuascn(th, K, dt, ptenh, pqenh, pten, pqen, pqsen, plitot, pgeo, pgeoh,
            pap, paph, pvervel, pwubase, ldcum, ktype, klab, ptu, pqu, plu,
            pmfub, kcbot, kdpl, njkt7, rprcon=RPRCON, zdnoprc=ZDNOPRC,
-           entrorg=ENTRORG, detrpen=DETRPEN, entshalp=ENTSHALP, sm=None):
+           entrorg=ENTRORG, detrpen=DETRPEN, entshalp=ENTSHALP, sm=None,
+           koe_type_rel_width=0.):
     """Returns dict of the CUASCN outputs (incl. the INOUT PTENH/PQENH).
     LSCV (liquid-only condensation) is carried as a weight in [0, 1]."""
     sm = IfsSmooth(True) if sm is None else sm
@@ -603,14 +607,22 @@ def cuascn(th, K, dt, ptenh, pqenh, pten, pqen, pqsen, plitot, pgeo, pgeoh,
         zoentr=jnp.zeros((), f), zluold=jnp.zeros((), f), lscv=lscv,
         llo3=jnp.bool_(False), zdmfen=jnp.zeros((), f), zdmfde=jnp.zeros((), f),
     )
+    if koe_type_rel_width:
+        st["koe_mid"] = jnp.zeros((), f)
 
     def level(i, st):
         jk = K - 1 - i
         s = dict(st)
         # --- CUBASMCN (KK = JK), cubasmcn.F90:113-138
         kk = jk
-        mid = ((~s["ldcum"]) & (kget(s["klab"], kk + 1) == 0) & (kk > njkt7)
-               & (kget(pqen, kk) > ZMID_RH * kget(pqsen, kk)))
+        mid_threshold = ZMID_RH * kget(pqsen, kk)
+        humidity = kget(pqen, kk)
+        mid_candidate = (~s["ldcum"]) & (kget(s["klab"], kk + 1) == 0) & (kk > njkt7)
+        mid = mid_candidate & (humidity > mid_threshold)
+        if koe_type_rel_width:
+            weight = step_rel(humidity - mid_threshold, mid_threshold, koe_type_rel_width)
+            mid_weight = jnp.where(mid_candidate, weight, 0.)
+            s["koe_mid"] += (1. - s["koe_mid"]) * mid_weight
         tum = (rcpd * kget(pten, kk) + kget(pgeo, kk) - kget(pgeoh, kk + 1)) * zorcpd
         zzzmb = sm.min(sm.max(-kget(pvervel, kk) * zrg, ZMID_MF_MIN, _W_MF), RMFLIA, _W_MF)
         s["ptu"] = kset(s["ptu"], kk + 1, tum, mid)

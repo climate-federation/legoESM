@@ -16,7 +16,10 @@ from __future__ import annotations
 
 import inspect
 
+import jax
 from legoesm.training import training_driver as td
+
+jax.config.update("jax_enable_x64", True)
 
 
 def test_both_trainers_accept_rollout_hours():

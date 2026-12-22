@@ -140,6 +140,8 @@ import pytest
 
 from legoesm import constants
 
+jax.config.update("jax_enable_x64", True)
+
 
 def assert_gradient_ok(grad_array, name="", min_nonzero_frac=0.1):
     """Finiteness + minimum non-zero fraction check on a gradient array."""

@@ -20,6 +20,7 @@ that contract:
 from __future__ import annotations
 
 import jax.numpy as jnp
+import numpy as np
 import pytest
 
 from legoesm.atmosphere.physics.combined import PhysicsConfig
@@ -215,3 +216,108 @@ def test_orchestrator_returns_conv_prog_profile_shape():
         "mass_flux bridge must pack the scalar at [:, -1] with zeros "
         "aloft after the schema migration"
     )
+
+
+def _default_physics_sample():
+    """Inputs shared by the historical fixture and the live regression."""
+    from legoesm.atmosphere.forcing.idealized.held_suarez import held_suarez_init
+    from legoesm.atmosphere.physics.combined import make_physics
+    from legoesm.core.field import Field
+    from legoesm.grids.cubed_sphere import create_cubed_sphere
+    from legoesm.grids.vertical import create_sigma_coordinate
+
+    grid = create_cubed_sphere(2)
+    sigma = create_sigma_coordinate(8)
+    state = held_suarez_init(grid, sigma)
+    temperature = state.T.data
+    state = state._replace(
+        u=state.u.replace(data=jnp.broadcast_to(12. * (1. - sigma.sigma_full), temperature.shape)),
+        tracers={
+            "q_v": Field(data=jnp.broadcast_to(0.012 * sigma.sigma_full, temperature.shape),
+                         name="q_v", dims=state.T.dims, units="kg/kg"),
+        },
+    )
+    cfg = PhysicsConfig()
+    seeded = init_physics_state(state.p_s.data.size, sigma.n_levels, cfg)
+    physics = make_physics(cfg, model_type="hydrostatic", dt=60.)
+    tendencies, carried = physics(state, grid, sigma, phys_state=seeded)
+    return seeded, tendencies, carried
+
+
+def _default_physics_arrays(sample):
+    import jax
+
+    arrays = {}
+    for tag, value in zip(("seed", "tendency", "carry"), sample, strict=True):
+        fields = value._asdict()
+        fields.pop("icon_turb_state", None)
+        fields.pop("qc_sgs", None)
+        for path, leaf in jax.tree_util.tree_flatten_with_path(fields)[0]:
+            arrays[tag + jax.tree_util.keystr(path)] = np.asarray(leaf)
+    return arrays
+
+
+def test_zarr_checkpoint_refuses_isolated_koe_carry(tmp_path, monkeypatch):
+    from legoesm.driver import model_driver
+    from legoesm.driver.config import ExperimentConfig, OutputConfig
+
+    driver = model_driver.ModelDriver(
+        ExperimentConfig(convection="none", rad_update_steps=1,
+                         output=OutputConfig(checkpoint_format="zarr")),
+        output_dir=tmp_path)
+    driver._carry_aux = {"physstate_qc_sgs": jnp.zeros((NCOL, 4, NLEV))}
+    monkeypatch.setattr(driver, "_checkpoint_carry_aux", lambda: driver._carry_aux)
+    monkeypatch.setattr(driver, "cell_centre_state", lambda: None)
+    monkeypatch.setattr(model_driver, "save_restart",
+                        lambda *a, **kw: pytest.fail("writer would drop the KOE carry"))
+    with pytest.raises(ValueError, match="zarr.*stateful"):
+        driver.save_checkpoint(1, 1.)
+
+
+def test_gaussian_grid_checkpoint_rejects_missing_icon_turbulence(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from legoesm.driver import model_driver
+    from legoesm.driver.config import DycoreConfig, ExperimentConfig, GridConfig
+
+    cfg = ExperimentConfig(
+        grid=GridConfig(grid_type="gaussian", nlev=NLEV),
+        dycore=DycoreConfig(discretization="sfno"),
+        turbulence="icon_turb",
+    )
+    driver = model_driver.ModelDriver(cfg, output_dir=tmp_path)
+    state = SimpleNamespace(
+        p_s=SimpleNamespace(data=jnp.ones(NCOL)),
+        T=SimpleNamespace(data=jnp.ones((NCOL, NLEV))),
+    )
+    monkeypatch.setattr(driver, "_check_checkpoint_version_drift", lambda path: None)
+    monkeypatch.setattr(model_driver, "load_restart",
+                        lambda *a, **kw: (state, None, 1, 1., cfg, None, None, None, {}, {}))
+    with pytest.raises(ValueError, match=r"requires PhysicsState\.icon_turb_state"):
+        driver.load_checkpoint(tmp_path / "gaussian.npz")
+
+
+def test_default_physics_matches_pre_icon_bytes():
+    """Compare CPU JAX 0.9.1 x64 outputs banked at 015e78f294.
+
+    Run _default_physics_sample and _default_physics_arrays against that
+    checkout and save the returned arrays with np.savez_compressed.
+    Perturbing default Smagorinsky changes the nonzero wind tendency.
+    """
+    from pathlib import Path
+
+    seeded, tendencies, carried = _default_physics_sample()
+    assert bool(jnp.any(tendencies.du_dt.data != 0))
+    actual = _default_physics_arrays((seeded, tendencies, carried))
+    fixture = Path(__file__).with_name("fixtures") / "default_physics_015e78f294.npz"
+    with np.load(fixture, allow_pickle=False) as expected:
+        assert actual.keys() == set(expected.files)
+        for key, array in actual.items():
+            assert array.shape == expected[key].shape, key
+            assert array.dtype == expected[key].dtype, key
+            assert array.tobytes() == expected[key].tobytes(), key
+
+    for state in (seeded, carried):
+        for placeholder in (state.icon_turb_state, state.qc_sgs):
+            assert placeholder.shape == (24, 1, 1)
+            assert np.asarray(placeholder).tobytes() == np.zeros_like(placeholder).tobytes()

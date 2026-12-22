@@ -26,6 +26,7 @@ Sign conventions in scope (stated per the sign-convention gate):
 
 from __future__ import annotations
 
+import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
@@ -35,6 +36,8 @@ from legoesm.atmosphere.physics.convection.bechtold import bechtold_convection
 from legoesm.atmosphere.physics.convection.config import BechtoldConfig
 
 from tests.unit.test_bechtold import _column
+
+jax.config.update("jax_enable_x64", True)
 
 
 # Production-resolved flag set (scripts/tmp/_probe_amip_bechtold_config.py,

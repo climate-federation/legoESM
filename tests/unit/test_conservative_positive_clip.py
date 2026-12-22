@@ -641,7 +641,7 @@ class TestConservingFormAlways:
         )
         raw, T, p_s, dsigma = self._raw_columns()
         out, T_out, p_s_out = floor_moist_with_mass(
-            raw, T, p_s, dsigma, 300.0, energy_consistent)
+            raw, T, p_s, dsigma, energy_consistent, width_rel=0.0)
         np.testing.assert_allclose(p_s_out, p_s, rtol=0, atol=1e-9)
         for name in MOIST_FIELDS:
             assert bool((out[name] >= 0.0).all()), name
@@ -658,14 +658,32 @@ class TestConservingFormAlways:
         else:
             assert bool((T_out == T).all())
 
+    def test_positive_floor_matches_tendency_path(self):
+        from legoesm.driver.compiled_segments import (
+            WATER_MASS_SPECIES, floor_moist_with_mass, moist_change_with_mass,
+        )
+        raw, T, p_s, dsigma = self._raw_columns()
+        raw = {k: jnp.abs(v) for k, v in raw.items()}
+        ref, ps_ref = moist_change_with_mass(raw, raw, p_s, dsigma, 300.0)
 
-    @pytest.mark.parametrize("energy_consistent", [False, True])
-    def test_net_negative_column_mass_goes_to_p_s(self, energy_consistent):
-        """A net-negative vapour column has nothing to borrow from: it is
-        zeroed, the water that creates moves p_s by exactly that mass, and
-        with the opt-in floor every cell's c_pd*T + L_v*q_v still holds."""
-        from legoesm import constants
-        from legoesm.driver.compiled_segments import floor_moist_with_mass
+        def vapour_mass(q_v):
+            out, temp, ps = floor_moist_with_mass(
+                {**raw, "q_v": q_v}, T, p_s, dsigma, True, width_rel=0.0)
+            return jnp.sum(out["q_v"] * ps[:, None] * dsigma), (out, temp, ps)
+
+        grad, (out, T_out, ps_out) = jax.grad(vapour_mass, has_aux=True)(raw["q_v"])
+        tol = 8 * np.finfo(np.float64).eps
+        np.testing.assert_allclose(grad, p_s[:, None] * dsigma, rtol=tol)
+        np.testing.assert_allclose(ps_out, ps_ref, rtol=tol)
+        np.testing.assert_allclose(T_out, T, rtol=tol)
+        for k in raw:
+            np.testing.assert_allclose(out[k], ref[k], rtol=tol, err_msg=k)
+        water_in = p_s * jnp.sum(dsigma * sum(raw[k] for k in WATER_MASS_SPECIES if k in raw), axis=-1)
+        water_out = ps_out * jnp.sum(dsigma * sum(out[k] for k in WATER_MASS_SPECIES if k in out), axis=-1)
+        np.testing.assert_allclose(water_out, water_in, rtol=tol)
+        np.testing.assert_allclose(ps_out - water_out, p_s - water_in, rtol=tol)
+
+    def _net_negative_columns(self):
         raw, T, p_s, dsigma = self._raw_columns()
         # Mixed-sign, net-negative vapour column; a net-negative NUMBER column
         # too (numbers are not water: zeroing them must not move p_s).
@@ -676,8 +694,43 @@ class TestConservingFormAlways:
                    jnp.array([-2.0e6, 1.0e5, -1.0e6, 2.0e5, -5.0e5]))}
         assert float(jnp.sum(raw["q_v"][0] * dsigma)) < 0.0
         assert float(jnp.sum(raw["N_c"][0] * dsigma)) < 0.0
+        return raw, T, p_s, dsigma
+
+    def test_per_step_net_negative_column_is_exactly_zero(self):
+        from types import SimpleNamespace
+
+        from legoesm.core.conservation import SigmaLayers, WATER_MASS_SPECIES
+        from legoesm.driver.model_driver import ModelDriver
+
+        raw, T, p_s, dsigma = self._net_negative_columns()
+        out = {}
+        driver = SimpleNamespace(
+            sigma=SigmaLayers(dsigma), state=SimpleNamespace(p_s=SimpleNamespace(data=p_s)),
+            config=SimpleNamespace(energy_consistent_moisture_clip=True),
+            grid=None, _qv_smooth_coeff=0.0,
+            _water_mass_names=lambda: WATER_MASS_SPECIES,
+            _per_step_moist=lambda: raw,
+            _set_per_step_moist=lambda moist, ps: out.update(moist, p_s=ps),
+        )
+        physics = SimpleNamespace(**{f"d{k}_dt": jnp.zeros_like(v) for k, v in raw.items()})
+        ModelDriver._per_step_moisture_update(
+            driver, physics, T, 300.0, dsigma, sat_adjust=False,
+            hyperdiffusion_3d=lambda q, grid, coeff: jnp.zeros_like(q))
+        assert bool((out["q_v"][0] == 0.0).all())
+        assert bool((out["N_c"][0] == 0.0).all())
+        created = -p_s[0] * jnp.sum(raw["q_v"][0] * dsigma)
+        np.testing.assert_allclose(out["p_s"], p_s.at[0].add(created), rtol=1e-12)
+
+    @pytest.mark.parametrize("energy_consistent", [False, True])
+    def test_net_negative_column_mass_goes_to_p_s(self, energy_consistent):
+        """A net-negative vapour column has nothing to borrow from: it is
+        zeroed, the water that creates moves p_s by exactly that mass, and
+        with the opt-in floor every cell's c_pd*T + L_v*q_v still holds."""
+        from legoesm import constants
+        from legoesm.driver.compiled_segments import floor_moist_with_mass
+        raw, T, p_s, dsigma = self._net_negative_columns()
         out, T_out, p_s_out = floor_moist_with_mass(
-            raw, T, p_s, dsigma, 300.0, energy_consistent)
+            raw, T, p_s, dsigma, energy_consistent, width_rel=0.0)
         assert bool((out["q_v"][0] == 0.0).all())
         assert bool((out["N_c"][0] == 0.0).all())
         created = -float(jnp.sum(raw["q_v"][0] * dsigma)) * float(p_s[0])

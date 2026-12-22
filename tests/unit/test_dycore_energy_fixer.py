@@ -73,7 +73,7 @@ def mpas():
     from legoesm.core.precision import PrecisionPolicy, get_policy, set_policy
     from legoesm.grids.vertical import create_sigma_coordinate
     from legoesm.grids.voronoi import create_voronoi_mesh
-    from tests.test_cases.baroclinic_wave import baroclinic_wave_init_mpas
+    from legoesm.atmosphere.idealized.baroclinic_wave import baroclinic_wave_init_mpas
     prev = get_policy()
     set_policy(PrecisionPolicy.fp64())
     mesh = create_voronoi_mesh(subdivision_level=2, lloyd_iterations=5)
@@ -179,8 +179,11 @@ def test_voronoi_helper_matches_serial_weights_under_a_split_area(mpas):
     from legoesm.core.conservation import voronoi_energy_fixer_dT
     mesh, sigma, s0 = mpas
     s1 = _mpas_model(mesh, sigma, False).step(s0, DT)
-    whole = float(voronoi_energy_fixer_dT(s0, s1, mesh, sigma, mesh.areaCell))
+    # Resolve the deficit above reduction noise in the two global energies.
+    # Cool only one half so a missing partition changes the correction.
     half = jnp.arange(mesh.nCells) < mesh.nCells // 2
+    s1 = s1._replace(T=s1.T.replace(data=s1.T.data - 2.0 * half[:, None]))
+    whole = float(voronoi_energy_fixer_dT(s0, s1, mesh, sigma, mesh.areaCell))
     parts = []
 
     def capture(x):          # stands in for the allreduce: record the partials

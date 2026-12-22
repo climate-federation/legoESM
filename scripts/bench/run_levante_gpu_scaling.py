@@ -1471,7 +1471,7 @@ def run_benchmark(
             SpectralPrimitiveEquationModel,
             SpectralPEConfig,
         )
-        from tests.test_cases.baroclinic_wave import baroclinic_wave_init_spectral
+        from legoesm.atmosphere.idealized.baroclinic_wave import baroclinic_wave_init_spectral
 
         grid = create_gaussian_grid(n_grid)
         hd = hyperdiff_coeff(n_grid, grid_type)
@@ -1495,7 +1495,7 @@ def run_benchmark(
             MPASPrimitiveEquationModel,
             MPASPrimitiveEquationConfig,
         )
-        from tests.test_cases.baroclinic_wave import baroclinic_wave_init_mpas
+        from legoesm.atmosphere.idealized.baroclinic_wave import baroclinic_wave_init_mpas
 
         grid = create_voronoi_mesh(subdivision_level=n_grid)
 
@@ -1563,7 +1563,7 @@ def run_benchmark(
             CGridLatLonPrimitiveEquationModel,
             CGridLatLonPrimitiveEquationConfig,
         )
-        from tests.test_cases.baroclinic_wave import baroclinic_wave_init_latlon
+        from legoesm.atmosphere.idealized.baroclinic_wave import baroclinic_wave_init_latlon
 
         grid = create_latlon_grid(
             n_lat=n_grid, radius=constants.R_earth, omega=constants.Omega,

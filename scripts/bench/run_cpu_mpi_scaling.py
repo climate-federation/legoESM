@@ -585,7 +585,7 @@ def _build_latlon(resolution, nlev, sigma, dt, dtype, rank, n_ranks,
     )
 
     # Baroclinic wave init for lat-lon (cell-centred HydrostaticState).
-    from tests.test_cases.baroclinic_wave import (
+    from legoesm.atmosphere.idealized.baroclinic_wave import (
         baroclinic_wave_init_latlon,
     )
     _moist = physics_level == "moist"
@@ -712,7 +712,7 @@ def _build_icosahedral(resolution, nlev, sigma, dt, dtype, rank, n_ranks,
         MPASPrimitiveEquationModel,
         MPASPrimitiveEquationConfig,
     )
-    from tests.test_cases.baroclinic_wave import baroclinic_wave_init_mpas
+    from legoesm.atmosphere.idealized.baroclinic_wave import baroclinic_wave_init_mpas
 
     # Build the SCVT mesh ONCE on rank 0 (which populates the disk cache),
     # barrier, then every other rank LOADS it (~0.02 s) instead of all ranks
@@ -809,7 +809,7 @@ def _build_spectral(resolution, nlev, sigma, dt, dtype, physics_level, cast_fn):
         SpectralPrimitiveEquationModel,
         SpectralPEConfig,
     )
-    from tests.test_cases.baroclinic_wave import baroclinic_wave_init_spectral
+    from legoesm.atmosphere.idealized.baroclinic_wave import baroclinic_wave_init_spectral
 
     grid = create_gaussian_grid(resolution)
     config = SpectralPEConfig(

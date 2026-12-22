@@ -24,7 +24,10 @@ from __future__ import annotations
 import types
 import unittest
 
+import jax
 import jax.numpy as jnp
+
+jax.config.update("jax_enable_x64", True)
 
 
 def _with_real_ice_frac(stub):

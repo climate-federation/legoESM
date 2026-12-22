@@ -1,0 +1,19 @@
+# Opt-in ICON Seifert–Beheng sensitivity case with prognostic particle liquid.
+dataset: analytical
+ic: standard
+grid_type: latlon
+discretization: latlon_cgrid
+resolution: 8
+nlev: 8
+vertical_coord: sigma
+dt: 300
+days: 0.01
+precision: fp64
+radiation: none
+convection: none
+turbulence: none
+gravity_wave_drag: none
+microphysics: seifert_beheng
+seifert_beheng_variant: icon_2mom
+icon_2mom_lprogmelt: true
+icon_2mom_luse_mu_Dm_rain: true

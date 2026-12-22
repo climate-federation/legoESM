@@ -510,8 +510,21 @@ def apply_run_precision(args) -> None:
     point. The canonical bridge sets the global policy + x64 and installs the
     mixed-mode per-module overrides; unknown modes raise (dispatch-hardening).
     """
+    from legoesm.core.precision import resolve_dtype, set_module_override
     from legoesm.runtime.precision import apply_precision
     apply_precision(args.precision)
+    if args.precision == "fp32" and not args.no_conservation_fixer:
+        # RULE 0 (#2985): fp32 sums of the global totals (~1e19 K m^3) leak
+        # heat, so the fixer's budgets accumulate in fp64; state and kernels
+        # stay fp32.  Check the RESOLVED dtype: it is fp32 when x64 is off.
+        set_module_override("ocean_diagnostics", accumulate="fp64")
+        if resolve_dtype("ocean_diagnostics", "accumulate") != jnp.float64:
+            raise SystemExit(
+                "--precision fp32 with the conservation fixer needs fp64 "
+                "budget sums, but float64 is not available (JAX x64 is off, or "
+                "the backend has none), and fp32 sums leak heat and salt "
+                "(#2985). Enable x64 (JAX_ENABLE_X64=1), use another "
+                "--precision, or pass --no-conservation-fixer.")
 
 
 # ===========================================================================
@@ -610,7 +623,8 @@ def parse_args(argv: list[str] | None = None):
                    choices=["fp32", "fp64", "mixed"],
                    help=(
                        "Precision policy (default fp64 = prior OMIP behavior): "
-                       "fp32 (storage+compute float32), fp64 (all float64), or "
+                       "fp32 (storage+compute float32; the conservation fixer "
+                       "still sums its budgets in fp64), fp64 (all float64), or "
                        "mixed (fp32 storage/compute, fp64 accumulate/control + "
                        "fp64 overrides on the precision-sensitive ocean kernels "
                        "barotropic_solver/pressure_gradient/equation_of_state/"
@@ -2906,7 +2920,7 @@ def _setup_jra55_forcing_state(args, grid, grid_type,
         if _ice_dynamics != "none" and grid_type not in ("latlon", "mpas"):
             raise SystemExit(
                 f"--ice-dynamics {_ice_dynamics!r} is not supported on "
-                f"--grid {grid_type!r} (rheology.strain_rates has no branch "
+                f"--grid {grid_type!r} (strain_rates has no branch "
                 "for it); use --grid latlon or mpas, or --ice-dynamics none."
             )
         _ice_kw = dict(

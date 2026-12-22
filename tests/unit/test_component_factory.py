@@ -25,6 +25,8 @@ from legoesm.driver.component_factory import (
     DiffusionCoeffs,
 )
 
+jax.config.update("jax_enable_x64", True)
+
 
 # =========================================================================
 # Helpers

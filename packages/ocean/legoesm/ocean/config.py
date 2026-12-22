@@ -857,6 +857,10 @@ def _encode_config(obj):
     if _is_namedtuple(obj):
         out = {"__type__": f"{type(obj).__module__}:{type(obj).__qualname__}"}
         for key, val in obj._asdict().items():
+            # Match the standalone atmosphere snapshot inside coupled records.
+            if (key == "icon_koe" and val is None
+                    and out["__type__"] == "legoesm.driver.config:ExperimentConfig"):
+                continue
             out[key] = _encode_config(val)
         return out
     if isinstance(obj, dict):

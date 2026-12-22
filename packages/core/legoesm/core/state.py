@@ -255,7 +255,20 @@ class HydrostaticTendencies(NamedTuple):
     tauv_tofd_cam_old: Field | None = None
     tauu_tofd_source: Field | None = None
     tauv_tofd_source: Field | None = None
+    # ICON KOE sub-grid condensation heating [K/s], diagnostic only.
+    ttend_clcov: Field | None = None
 
+
+    # Instantaneous ICON convection-scheme output, never fed back to physics.
+    lpi: Field | None = None
+    mlpi: Field | None = None
+    koi: Field | None = None
+    lfd: Field | None = None
+    cape: Field | None = None
+
+
+# Pressure velocity [Pa/s, top first] supplied by the host to column physics.
+HOST_OMEGA_FORCING_KEY = "clubb_host_omega"
 
 # Slot contract of the MPAS lean-loop ``sfc_diag`` export tuple, shared by BOTH
 # producers — the serial ``MPASPrimitiveEquationModel._step_jit`` and the MPI
@@ -329,6 +342,17 @@ MPAS_SFC_DIAG_EXTRA_KEYS = (
 # here rather than being dropped from the tuple, because a SHORTER tuple is
 # what misindexes every slot after it.
 MPAS_SFC_DIAG_MPI_UNPUBLISHED: tuple[str, ...] = ()
+
+# Optional suffix of the surface diagnostic tuple. The legacy tuple keeps
+# its original length when neither lightning diagnostic is enabled.
+MPAS_SFC_DIAG_CONVECTIVE_KEYS = ("lpi", "mlpi", "koi", "lfd", "cape")
+
+
+def convective_sfc_diag_slots(tend) -> tuple:
+    """Append ICON's 2-D slots when either flag's diagnostics were exported."""
+    if getattr(tend, "lpi", None) is None and getattr(tend, "lfd", None) is None:
+        return ()
+    return tuple(getattr(tend, key) for key in MPAS_SFC_DIAG_CONVECTIVE_KEYS)
 
 
 class FV3HydrostaticState(NamedTuple):

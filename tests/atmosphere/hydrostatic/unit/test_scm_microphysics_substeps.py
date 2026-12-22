@@ -68,6 +68,32 @@ def _synthetic_campaign_ref() -> campaign.ReferenceProfiles:
     )
 
 
+@pytest.mark.parametrize("scheme,variant", [
+    ("icon_cloudice", "escomp"), ("icon_cloudice2mom", "escomp"), ("kessler", "icon"),
+])
+def test_scm_rce_campaign_icon_stage5(scheme, variant):
+    from legoesm.atmosphere.physics.combined import PhysicsConfig
+    from legoesm.atmosphere.physics.microphysics.config import KesslerConfig
+
+    ref = _synthetic_campaign_ref()
+    ref.crm_clear_sky_subsidence_m_s = np.full_like(ref.z_m, -0.001)
+    base = PhysicsConfig(microphysics=MicrophysicsConfig(
+        scheme=scheme, kessler=KesslerConfig(variant=variant)))
+    cfg = campaign.make_physics_config(
+        base=base, microphysics=scheme, convection="none", turbulence="none")
+    if scheme == "kessler":
+        assert cfg.microphysics.kessler.variant == variant
+    dt = 60.0
+    result = campaign.run_scm_rce(
+        cfg, ref, label=scheme, days=2 * dt / 86400.0, dt=dt,
+        analysis_days=2 * dt / 86400.0, require_equilibrium=False,
+        require_realism=False, equil_T_tol_K=1e9, equil_qv_tol=1e9,
+        equil_qcond_tol=1e9, scm_microphysics_substeps=2,
+        large_scale_forcing="crm_clear_sky_subsidence",
+    )
+    assert result.status == "ok", result.reason
+
+
 def _campaign_style_min_qcond(scheme: str, microphysics_substeps: int) -> float:
     ref = _synthetic_campaign_ref()
     cfg = campaign.make_physics_config(microphysics=scheme)

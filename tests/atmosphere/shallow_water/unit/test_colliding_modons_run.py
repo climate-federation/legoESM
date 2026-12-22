@@ -30,7 +30,7 @@ from legoesm.atmosphere.dynamics.gcm.shallow_water_fv3_cdgrid import (
 from legoesm.grids.cubed_sphere import create_cubed_sphere
 from legoesm.grids.cubed_sphere_cdgrid import create_cubed_sphere_cdgrid
 
-from tests.test_cases.colliding_modons import (
+from legoesm.atmosphere.idealized.colliding_modons import (
     _MODON_H0,
     _MODON_UMAX,
     _modon_winds_geo,
@@ -194,7 +194,7 @@ def test_latlon_nonrotating_run_stable_and_conserves_mass(fp64_policy):
     )
     from legoesm.grids.latlon import create_latlon_grid
 
-    from tests.test_cases.colliding_modons import (
+    from legoesm.atmosphere.idealized.colliding_modons import (
         _MODON_UMAX,
         _modon_winds_geo,
         colliding_modons_latlon,
@@ -247,7 +247,7 @@ def test_mpas_nonrotating_run_stable_and_conserves_mass(fp64_policy):
     )
     from legoesm.grids.voronoi import create_voronoi_mesh
 
-    from tests.test_cases.colliding_modons import (
+    from legoesm.atmosphere.idealized.colliding_modons import (
         _MODON_UMAX,
         colliding_modons_mpas,
     )
@@ -301,7 +301,7 @@ def test_spectral_nonrotating_run_stable_and_conserves_mass(fp64_policy):
     )
 
     from legoesm import constants
-    from tests.test_cases.colliding_modons import (
+    from legoesm.atmosphere.idealized.colliding_modons import (
         _MODON_H0,
         _MODON_UMAX,
         colliding_modons_spectral,

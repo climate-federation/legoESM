@@ -10,21 +10,16 @@ that computing them never materialises a global field on one device.
 from __future__ import annotations
 
 import importlib.util
-import os
 import sys
 from pathlib import Path
 
-os.environ.setdefault("XLA_FLAGS", "--xla_force_host_platform_device_count=4")
-os.environ.setdefault("JAX_ENABLE_X64", "1")
-
 import jax
 import numpy as np
-import pytest
 
 from legoesm.grids.latlon import create_latlon_grid
 from legoesm.ocean.init_latlon_cgrid import rest_state_latlon_cgrid_ocean
-from legoesm.ocean.state import LatLonCGridOceanConfig
 from legoesm.ocean.vertical import create_ocean_z_star
+from tests.unit.test_driver_spmd_halo_lifecycle import _run_subprocess
 
 _ROOT = Path(__file__).resolve().parents[2]
 _N_LAT, _N_LON, _NLEV = 16, 32, 4
@@ -72,10 +67,21 @@ def _state():
 def _sharded(state):
     from legoesm.ocean.dynamics.sharded_ocean_step import shard_state_latlon
     from legoesm.parallel.mesh import create_latlon_mesh
-    return shard_state_latlon(state, create_latlon_mesh(n_devices=4).mesh)
+    mesh = create_latlon_mesh(n_devices=4)
+    assert mesh.n_devices == 4
+    return shard_state_latlon(state, mesh.mesh)
 
 
 def test_scalars_match_between_sharded_and_replicated():
+    # The pytest worker may have initialized JAX before this module loaded.
+    _run_subprocess("""
+        from tests.unit.test_run_omip_sharded_diagnostics import _check_scalars
+        _check_scalars()
+        print("true")
+    """, n_devices=4)
+
+
+def _check_scalars():
     run_omip = _load_run_omip()
     state, grid, z_coord = _state()
     ref = run_omip._extract_scalars(state, "tripole", grid, z_coord)
@@ -88,7 +94,17 @@ def test_scalars_match_between_sharded_and_replicated():
     assert ref["j_maxu"] >= 0
 
 
-def test_scalars_never_pull_a_state_field_to_the_host(monkeypatch):
+def test_scalars_never_pull_a_state_field_to_the_host():
+    _run_subprocess("""
+        import pytest
+        from tests.unit.test_run_omip_sharded_diagnostics import _check_host_transfers
+        with pytest.MonkeyPatch.context() as patch:
+            _check_host_transfers(patch)
+        print("true")
+    """, n_devices=4)
+
+
+def _check_host_transfers(monkeypatch):
     """Pulling a sharded field to the host is what the gather did, and under
     one process per GPU it is also what fails: the remote bands are not
     addressable.  Any host conversion of a state-sized array is the defect."""

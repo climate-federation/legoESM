@@ -45,6 +45,187 @@ requires_bomex = pytest.mark.skipif(
 )
 
 
+@requires_bomex
+@pytest.mark.parametrize("rad_update_steps", [
+    pytest.param(None, id="turbulence"),
+    pytest.param(1, id="fused"),
+    pytest.param(2, id="cadenced"),
+])
+def test_icon_turb_bomex_single_column_budget(rad_update_steps, monkeypatch):
+    """BOMEX L64, 60 s, three calls with the surface flux in the solver."""
+    from legoesm.atmosphere.forcing.scm import scm as scm_module
+    from legoesm.atmosphere.forcing.scm.scm_forcing import compute_forcing_tendencies
+    from legoesm.atmosphere.physics._shared import compute_rho
+    from legoesm.atmosphere.physics.clouds import icon_cloud_cover
+    from legoesm.atmosphere.physics.combined import PhysicsConfig, make_physics
+    from legoesm.atmosphere.physics.convection.config import ConvectionConfig
+    from legoesm.atmosphere.physics.radiation import integration as radiation
+    from legoesm.atmosphere.physics.radiation.config import RadiationConfig, RRTMGPConfig
+    from legoesm.atmosphere.physics.turbulence.config import TurbulenceConfig
+
+    cloud_koe = rad_update_steps is not None
+    calls = []
+    optics_calls = []
+    rad_profiles = []
+    koe_calls = []
+    koe_temperatures = []
+    compute_cloud_properties = radiation.compute_cloud_properties
+    run_icon_koe = icon_cloud_cover.run_icon_koe
+
+    def record_optics(profiles, temperature, humidity):
+        optics_calls.append(profiles)
+        rad_profiles.append((temperature, humidity))
+
+    def capture_optics(*args, **kwargs):
+        jax.debug.callback(record_optics, kwargs["icon_koe_clouds"],
+                           kwargs["T"], kwargs["q_v"], ordered=True)
+        return compute_cloud_properties(*args, **kwargs)
+
+    def capture_koe(state, *args, **kwargs):
+        koe_temperatures.append(state.T.data)
+        result = run_icon_koe(state, *args, **kwargs)
+        koe_calls.append(result)
+        return result
+
+    def build_cadenced_physics(cfg, **kwargs):
+        full = make_physics(cfg, rad_update_steps=rad_update_steps, **kwargs)
+        held = make_physics(cfg, rad_update_steps=rad_update_steps, need_rad=False, **kwargs)
+
+        def cadence(*args, **call_kwargs):
+            step = full if len(calls) % rad_update_steps == 0 else held
+            return step(*args, **call_kwargs)
+
+        # Both variants share the radiation boundary and calendar hooks.
+        # Only the full variant actually calls the solver.
+        for name in ("set_time", "set_T_sfc_override"):
+            setattr(cadence, name, getattr(full, name))
+        return cadence
+
+    if cloud_koe:
+        monkeypatch.setattr(radiation, "compute_cloud_properties", capture_optics)
+        monkeypatch.setattr(icon_cloud_cover, "run_icon_koe", capture_koe)
+    if rad_update_steps == 2:
+        monkeypatch.setattr(scm_module, "make_physics", build_cadenced_physics)
+    case = load_sam_scm_case("bomex", nlev=64, dt=60.)
+    cfg = PhysicsConfig(
+        turbulence=TurbulenceConfig(scheme="icon_turb"),
+        radiation=(RadiationConfig(scheme="rrtmgp", cloud_scheme="icon_koe",
+                                    rrtmgp=RRTMGPConfig(include_clouds=True))
+                   if cloud_koe else RadiationConfig(scheme="none")),
+        convection=ConvectionConfig(scheme="none"),
+    )
+    forcing = case.forcing._replace(flux_to_closure=True, T_s=lambda t: case.surface["sst"])
+    scm = case.create_scm(
+        physics_config=cfg, cell_area_m2=1.6e9, land_frac=0., sea_ice_frac=0.,
+        q_c_profile=jnp.zeros(64),
+        forcing=forcing, dtype=jnp.float64,
+    )
+    previous_carry = scm.phys_state.icon_turb_state
+    if cloud_koe:
+        np.testing.assert_array_equal(scm.phys_state.qc_sgs, np.zeros((1, 4, 64)))
+    maxima = {}
+    water_residuals = []
+    energy_residuals = []
+    tend_fn = scm._tend_fn
+
+    def capture(state, physics_state, time):
+        tendencies, updated = tend_fn(state, physics_state, time)
+        calls.append((tendencies, updated))
+        return tendencies, updated
+
+    scm._tend_fn = capture
+    for step in range(3):
+        old = scm.state
+        incoming_clouds = scm.phys_state.qc_sgs
+        held_heating = scm.phys_state.rad_heating
+        old_optics_calls = len(optics_calls)
+        q_v = old.tracers["q_v"].data
+        q_c = old.tracers["q_c"].data
+        p_full = scm.sigma_coord.pressure_at_full(old.p_s.data)
+        mass = scm.sigma_coord.layer_thickness_dp(old.p_s.data) / constants.g
+        rho = compute_rho(old.T.data, p_full, q_v)
+        time = scm.t_seconds
+        large_scale = compute_forcing_tendencies(old, scm.sigma_coord, forcing, time)
+        source = large_scale.tracer_tendencies["q_v"].data
+        evap = rho[..., -1] * forcing.w_qv_s(time)
+        new = scm.step()
+        if cloud_koe:
+            jax.effects_barrier()
+        for leaf in jax.tree.leaves((new, scm.phys_state)):
+            assert bool(jnp.all(jnp.isfinite(leaf)))
+        np.testing.assert_array_equal(new.p_s.data, old.p_s.data)
+        dq = (new.tracers["q_v"].data - q_v) + (new.tracers["q_c"].data - q_c)
+        actual = jnp.sum(mass * dq, axis=-1)
+        expected = scm.dt * (evap + jnp.sum(mass * source, axis=-1))
+        # Updating humidity rounds each stored tracer before the subtraction.
+        # Bound that rounding in the stored column water, even if net E plus
+        # large-scale drying nearly cancels.
+        roundoff = jnp.finfo(q_v.dtype).eps * jnp.sum(mass * (q_v + q_c), axis=-1)
+        np.testing.assert_array_less(jnp.abs(actual - expected), roundoff)
+        tendencies, updated = calls[-1]
+        if cloud_koe:
+            assert len(koe_calls) == step + 1
+            assert bool(jnp.any(koe_temperatures[-1] != old.T.data))
+            clouds = koe_calls[-1]
+            current_optics = (clouds.cc_tot, clouds.qc_tot, clouds.qi_tot)
+            np.testing.assert_array_equal(
+                updated.qc_sgs, jnp.stack((clouds.qc_sgs, *current_optics), axis=1))
+            if step % rad_update_steps == 0:
+                assert len(optics_calls) == old_optics_calls + 1
+                rad_T, rad_q_v = rad_profiles[-1]
+                np.testing.assert_array_equal(rad_T, old.T.data.reshape(rad_T.shape))
+                np.testing.assert_array_equal(rad_q_v, q_v.reshape(rad_q_v.shape))
+                expected_optics = (current_optics if rad_update_steps == 1 else
+                                   tuple(incoming_clouds[:, i, :] for i in (1, 2, 3)))
+                np.testing.assert_array_equal(optics_calls[-1], expected_optics)
+                if step == 2:
+                    assert bool(jnp.any(expected_optics[1] > 0.))
+                    if rad_update_steps > 1:
+                        assert bool(jnp.any(expected_optics[1] != current_optics[1]))
+            else:
+                assert len(optics_calls) == old_optics_calls
+                np.testing.assert_array_equal(updated.rad_heating, held_heating)
+            assert tendencies.ttend_clcov is not None
+            rates = {
+                "u": tendencies.du_dt.data, "v": tendencies.dv_dt.data,
+                "T": tendencies.dT_dt.data, "p_s": tendencies.dp_s_dt.data,
+                "phis": tendencies.dphis_dt.data,
+                "q_v": tendencies.tracer_tendencies["q_v"].data,
+                "q_c": tendencies.tracer_tendencies["q_c"].data,
+                "ttend_clcov": tendencies.ttend_clcov.data,
+                "qc_sgs": updated.qc_sgs[:, 0, :],
+            }
+            for name, values in rates.items():
+                assert bool(jnp.all(jnp.isfinite(values)))
+                maxima[name] = max(maxima.get(name, 0.), float(jnp.max(jnp.abs(values))))
+        du = tendencies.du_dt.data - large_scale.du_dt.data
+        dv = tendencies.dv_dt.data - large_scale.dv_dt.data
+        dT = tendencies.dT_dt.data - large_scale.dT_dt.data
+        dq_v = tendencies.tracer_tendencies["q_v"].data - source
+        heat = (rho[..., -1] * constants.c_pd * forcing.w_th_s(time)
+                + constants.L_v * evap)
+        if cloud_koe:
+            dT = dT - updated.rad_heating.reshape(q_v.shape)
+            # Close against the SGS latent-energy change in the carry,
+            # independently of the reported/applied temperature tendency.
+            lvocv = icon_cloud_cover.icon_cloud_cover_constants(
+                icon_cloud_cover.IconCloudCoverConfig())["lvocv"]
+            sgs_change = (updated.qc_sgs[:, 0, :] - incoming_clouds[:, 0, :]).reshape(q_v.shape)
+            heat += jnp.sum(mass * constants.c_pd * lvocv * sgs_change / scm.dt, axis=-1)
+        u_mid = old.u.data + 0.5 * scm.dt * du
+        v_mid = old.v.data + 0.5 * scm.dt * dv
+        energy = jnp.sum(mass * (constants.c_pd * dT + constants.L_v * dq_v
+                                + u_mid * du + v_mid * dv), axis=-1)
+        energy_residuals.append(float(jnp.max(jnp.abs(energy - heat))))
+        water_residuals.append(float(jnp.max(jnp.abs(actual - expected) / jnp.abs(expected))))
+        np.testing.assert_allclose(energy, heat, rtol=1e-12)
+    if cloud_koe:
+        assert bool(jnp.any(scm.phys_state.qc_sgs[:, 0, :] > 0.))
+    print(f"BOMEX cadence {rad_update_steps}", "maxima", maxima,
+          "water relative", water_residuals, "energy W/m²", energy_residuals)
+    assert bool(jnp.any(scm.phys_state.icon_turb_state != previous_carry))
+
+
 # --- dispatch hardening -----------------------------------------------------
 
 def test_unknown_case_raises():

@@ -85,7 +85,7 @@ def _face_max_wind_after_rest_run(coord, *, stratified: bool = False,
         CGridLatLonPrimitiveEquationConfig,
         hydrostatic_to_cgrid,
     )
-    from tests.test_cases.dcmip2012.rest_state_topography import (
+    from legoesm.atmosphere.idealized.dcmip2012.rest_state_topography import (
         rest_state_topography_init_latlon,
     )
     import jax.numpy as jnp
@@ -103,7 +103,7 @@ def _face_max_wind_after_rest_run(coord, *, stratified: bool = False,
     )
     model = CGridLatLonPrimitiveEquationModel(grid, coord, cfg, dt=_DT)
     if stratified:
-        from tests.test_cases.dcmip2012.rest_state_topography import (
+        from legoesm.atmosphere.idealized.dcmip2012.rest_state_topography import (
             lapse_rate_state_topography_init_latlon,
         )
         init = lapse_rate_state_topography_init_latlon(grid, coord, h_0=h_0)
@@ -222,7 +222,7 @@ def _initial_pgf_residual(coord, *, stratified: bool, h_0: float = 2000.0,
         hydrostatic_to_cgrid,
     )
     from legoesm.atmosphere.dynamics.gcm.primitive_eq_generic import cgrid_latlon_pe_tendencies
-    from tests.test_cases.dcmip2012.rest_state_topography import (
+    from legoesm.atmosphere.idealized.dcmip2012.rest_state_topography import (
         lapse_rate_state_topography_init_latlon,
         rest_state_topography_init_latlon,
     )
@@ -342,7 +342,7 @@ def test_sb81_omega_conversion_rest_balanced_and_gate_live():
         CGridLatLonPrimitiveEquationConfig,
         hydrostatic_to_cgrid,
     )
-    from tests.test_cases.dcmip2012.rest_state_topography import (
+    from legoesm.atmosphere.idealized.dcmip2012.rest_state_topography import (
         rest_state_topography_init_latlon,
     )
     import jax.numpy as jnp

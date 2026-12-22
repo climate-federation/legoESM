@@ -40,6 +40,8 @@ from legoesm.coupler.lake.config import LakeConfig
 from legoesm.coupler.lake.state import LakeState
 from legoesm.coupler.lake.two_layer_lake import step_lake
 
+jax.config.update("jax_enable_x64", True)
+
 
 @pytest.fixture(autouse=True)
 def _release_eager_compiles():
@@ -113,7 +115,8 @@ def _make_lake_state(shape=SHAPE, T_epi=285.0, T_hypo=278.0):
 def test_coupling_fields_shapes():
     """AtmToSurface and SurfaceToAtm have correct number of fields."""
     forcing = _make_forcing()
-    assert len(forcing) == 15
+    assert len(forcing) == 16
+    assert forcing.z_lowest is None
     assert forcing.sw_down.shape == SHAPE
 
     z = jnp.zeros(SHAPE)
@@ -128,11 +131,9 @@ def test_coupling_fields_shapes():
     assert len(sfc) == 22
 
     tile = TileResponse(z, z, z, z, z, z, z, z, z, z, z, z, z, z, z, z, z, z, z)
-    # 19 required + T_rad (optional emission-equiv skin T) +
-    # ice_concentration_thermo (optional thermo-time ice area for the
-    # forced-ocean open-water partition) — both trailing None-defaults, so the
-    # 19-positional construction above stays valid.
-    assert len(tile) == 21
+    assert len(tile) == 23
+    assert tile.T_rad is None and tile.ice_concentration_thermo is None
+    assert tile.lhflx_exchange is None and tile.ice_concentration_precip is None
 
 
 # ==============================================================================
@@ -1682,11 +1683,13 @@ def test_ocean_albedo_constant_honoured():
 
 def test_land_q_surface_uses_updated_temperature():
     """Slab land q_surface should be consistent with updated T_sfc."""
+    from legoesm.land.surface_scheme import SimpleSEBConfig
     from legoesm.thermo import saturation_mixing_ratio
 
     state = _make_land_state(T=280.0, W=75.0)
     forcing = _make_forcing(T_lowest=300.0, sw=400.0)  # strong warming
-    config = LandConfig()
+    # The bucket beta times saturation law belongs to SimpleSEB.
+    config = LandConfig(surface_scheme=SimpleSEBConfig())
 
     new_state, resp, _ = step_land(state, forcing, config, U_min=1.0, dt=DT)
 

@@ -10,6 +10,7 @@ All topography generators return surface elevation z_s in meters.
 
 from __future__ import annotations
 
+from collections import Counter
 import logging
 import os
 from typing import NamedTuple
@@ -855,14 +856,15 @@ def load_subgrid_orography_cells(path, n_cells: int, mesh_sha256: str,
     return sgh if cells is None else sgh[np.asarray(cells)]
 
 
-def neighbour_table(grid):
+def neighbour_table(grid, *, vertex_sharing=False):
     """``(nb, area)`` -- ``nb`` ``(K, n_cells)`` int neighbour indices (``-1``
     unused), ``area`` ``(n_cells,)`` -- for a cubed-sphere ``(6, n, n)`` grid
     (cross-face halo), a structured lat-lon ``(n_lat, n_lon)`` grid
     (periodic longitude, no neighbour across a pole) or a Voronoi mesh
     (``cellsOnCell``); ``None`` for a mesh without neighbour information
     (the duo column mesh: its terrain is filtered on the duo faces by
-    ``terrain_filter_duo``)."""
+    ``terrain_filter_duo``). With ``vertex_sharing``, include the structured
+    grids' diagonal neighbours as well as the edge neighbours."""
     coc = getattr(grid, "cellsOnCell", None)
     if coc is not None:
         return np.asarray(coc, dtype=np.int64), np.asarray(grid.grid_area, dtype=np.float64)
@@ -884,6 +886,15 @@ def neighbour_table(grid):
         if len(pairs) != 4 * n_cells or any((j, i) not in pairs for i, j in pairs):
             raise ValueError("neighbour_table: cube neighbour relation is not "
                              "symmetric / 4-regular")
+        if vertex_sharing:
+            # At a cube vertex only three cells meet. The two other cells
+            # are already in the edge table. The double halo corner is a
+            # numerical fill, not an additional cell.
+            p = p.copy()
+            p[:, (0, 0, -1, -1), (0, -1, 0, -1)] = -1
+            diagonals = np.stack([p[:, :-2, :-2], p[:, :-2, 2:],
+                                  p[:, 2:, :-2], p[:, 2:, 2:]])
+            nb = np.concatenate((nb, diagonals.reshape(4, -1).astype(np.int64)))
         return nb, np.asarray(grid.area, dtype=np.float64).reshape(-1)
     if lat.ndim == 2:
         n_lat, n_lon = lat.shape
@@ -891,7 +902,11 @@ def neighbour_table(grid):
         south = np.where(np.arange(n_lat)[:, None] > 0, np.roll(ids, 1, axis=0), -1)
         north = np.where(np.arange(n_lat)[:, None] < n_lat - 1, np.roll(ids, -1, axis=0), -1)
         nb = np.stack([south, north, np.roll(ids, 1, axis=1), np.roll(ids, -1, axis=1)])
-        return nb.reshape(4, -1).astype(np.int64), np.asarray(
+        if vertex_sharing:
+            diagonals = np.stack([np.roll(rows, shift, axis=1)
+                                  for rows in (south, north) for shift in (1, -1)])
+            nb = np.concatenate((nb, diagonals))
+        return nb.reshape(nb.shape[0], -1).astype(np.int64), np.asarray(
             grid.grid_area, dtype=np.float64).reshape(-1)
     return None
 
@@ -924,25 +939,58 @@ def masked_diffusion(q, f_land, nb, area, *, passes: int = 4,
     return q
 
 
-def _corner_neighbours(corners_xyz):
-    """``(K, n)`` neighbour table from shared corners, K the largest count
-    (8 on the cube, up to 12 on the ICON triangles): two cells are neighbours
-    when they share a corner point (edge AND corner neighbours, enough for
-    the quad ownership search)."""
+def _corner_neighbours(corners_xyz, *, shared_vertices: int = 1):
+    """Return a padded neighbour table with width set by the largest count.
+
+    One shared vertex includes corner and edge neighbours (up to 12 on ICON
+    triangles). Two shared vertices select edge neighbours.
+    """
     n = corners_xyz.shape[0]
     key = np.round(corners_xyz.reshape(-1, 3), 9)
     _, inv = np.unique(key, axis=0, return_inverse=True)
-    inv = inv.reshape(n, 4)
+    inv = inv.reshape(corners_xyz.shape[:2])
     by_corner = {}
     for c in range(n):
         for v in inv[c]:
             by_corner.setdefault(int(v), []).append(c)
-    sets = [sorted({d for v in inv[c] for d in by_corner[int(v)] if d != c})
-            for c in range(n)]
+    sets = []
+    for c in range(n):
+        neighbours = (d for v in inv[c] for d in by_corner[int(v)] if d != c)
+        if shared_vertices == 1:
+            sets.append(sorted(set(neighbours)))
+        else:
+            counts = Counter(neighbours)
+            sets.append(sorted(d for d, count in counts.items() if count >= shared_vertices))
     nb = np.full((max(map(len, sets)), n), -1, dtype=np.int64)
     for c, s in enumerate(sets):
         nb[:len(s), c] = s
     return nb
+
+
+def cell_neighbour_tables(grid):
+    """Return vertex- and edge-sharing cell indices for a global grid.
+
+    Uses the local cube halo topology, the lat-lon polar wall and periodic
+    longitude, or MPAS cellsOnCell (three cells meet at each vertex). A flat
+    duo-column mesh carries the same topology through its cell corners.
+    ICON column meshes close their triangular corner ring by repeating the
+    first vertex.
+    """
+    corners_lat = getattr(grid, "cornerLat", None)
+    if corners_lat is not None:
+        corners = _xyz(corners_lat, grid.cornerLon).reshape(*corners_lat.shape, 3)
+        # The ICON column mesh also exposes cellsOnCell, but that table
+        # contains only edge neighbours. Use the corner ring for both.
+        if np.array_equal(corners[:, 0], corners[:, -1]):
+            corners = corners[:, :-1]
+        return (_corner_neighbours(corners),
+                _corner_neighbours(corners, shared_vertices=2))
+    shared = neighbour_table(grid, vertex_sharing=True)
+    if shared is None:
+        raise ValueError("The grid does not provide cell neighbour connectivity")
+    vertices = shared[0]
+    edges = vertices if getattr(grid, "cellsOnCell", None) is not None else vertices[:4]
+    return vertices, edges
 
 
 def grid_ownership(grid) -> dict:

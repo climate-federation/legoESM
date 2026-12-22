@@ -35,6 +35,8 @@ from legoesm.parallel.ensemble import (
     gather_ensemble,
 )
 
+jax.config.update("jax_enable_x64", True)
+
 
 # ---------------------------------------------------------------------------
 # Helpers

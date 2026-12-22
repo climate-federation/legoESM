@@ -105,7 +105,7 @@ INLINE_IMPORT_BUDGET = {
     _ICE / "state.py": 0,
     # Hoist sweep tranche 1: all 9 inline imports moved to module level (six
     # grid-type imports used only for isinstance checks, plus ice.state's
-    # slab_to_dynamic and ice.rheology's strain_rates -- neither module imports
+    # slab_to_dynamic and the shared grids strain_rates -- neither module imports
     # sea_ice back, and sea_ice already imports both at module scope).
     _ICE / "sea_ice.py": 0,
     _LAND / "slab_land.py": 0,
@@ -228,6 +228,7 @@ COLD_IMPORT_MODULES = (
     "legoesm.core.fv3_sw_core",
     "legoesm.core.fv_tp_2d",
     "legoesm.grids.halo",
+    "legoesm.grids.horizontal_kinematics",
     "legoesm.ice.sea_ice",
     "legoesm.ice.state",
     "legoesm.ice.rheology",

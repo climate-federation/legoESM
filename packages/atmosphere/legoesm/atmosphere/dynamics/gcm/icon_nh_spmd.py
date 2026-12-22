@@ -15,8 +15,6 @@ independently by the gradient diagnostic.
 
 from __future__ import annotations
 
-import os
-
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -24,7 +22,7 @@ from jax.sharding import NamedSharding
 from jax.sharding import PartitionSpec as P
 
 from legoesm.atmosphere.dynamics.gcm.icon_nh import ICONPrepAdv, icon_nh_step
-from legoesm.parallel.icon_partition import local_tables, partition_icon_grid
+from legoesm.parallel.icon_partition import check_icon_halo_env, local_tables, partition_icon_grid
 from legoesm.parallel.shard_map_compat import shard_map
 from legoesm.parallel.sharded_dynamics import ppermute_halo_fill
 
@@ -33,14 +31,6 @@ _AX = "device"
 # global step: depth 2 misses by 3e-3..3e-2 (tests/parallel/test_icon_nh_spmd_parity.py).
 MIN_HALO_DEPTH = 3
 _CELL = ("w", "rho", "exner", "theta_v", "exner_pr", "ddt_w_adv", "tracers")
-
-
-def _check_env():
-    # Read at construction AND at every trace: the shared MPAS fill resolves
-    # these switches while tracing.
-    for v in ("LEGOESM_MPAS_HALO_NOCOMM", "LEGOESM_MPAS_HALO_NOSTAGE"):
-        if os.environ.get(v, "") not in ("", "0"):
-            raise ValueError(f"{v} is an MPAS measurement switch; it breaks ICON halos")
 
 
 def _put(a, sharding):
@@ -61,7 +51,7 @@ class ICONShardedStep:
     def __init__(self, model, mesh, depth: int = MIN_HALO_DEPTH, allow_shallow: bool = False):
         if depth < MIN_HALO_DEPTH and not allow_shallow:
             raise ValueError(f"halo depth {depth} < {MIN_HALO_DEPTH} corrupts owned rows")
-        _check_env()
+        check_icon_halo_env()
         g, m = model.grid, model.metrics
         self.mesh = mesh
         self.lay = lay = partition_icon_grid(g, mesh.devices.size, depth)
@@ -89,7 +79,7 @@ class ICONShardedStep:
         cfg, tcfg, flags = model.config, model.tracer_config, self._sharded
 
         def fill(cells, edges, halo_sl, cfix, efix):
-            _check_env()
+            check_icon_halo_env()
             if len({a.dtype for a in cells + edges}) > 1:
                 raise ValueError(f"halo fields mix dtypes {sorted({str(a.dtype) for a in cells + edges})}")
 

@@ -743,6 +743,14 @@ def pad_halo_mpi(
     -------
     padded : jax.Array, shape (6, n+2*halo, n+2*halo)
     """
+    if interp_offsets is not None and topology.tiling != (1, 1):
+        raise NotImplementedError(
+            "pad_halo_mpi(interp_offsets=...) is only supported in "
+            "face-only mode (tiling=(1, 1)); got tiling="
+            f"{topology.tiling}.  Sub-face tiling needs tile-local "
+            "offsets which are not yet derived."
+        )
+
     try:
         import mpi4jax
         from mpi4py import MPI
@@ -751,14 +759,6 @@ def pad_halo_mpi(
             "MPI halo exchange requires mpi4jax and mpi4py. "
             "Install with: pip install mpi4jax mpi4py"
         ) from exc
-
-    if interp_offsets is not None and topology.tiling != (1, 1):
-        raise NotImplementedError(
-            "pad_halo_mpi(interp_offsets=...) is only supported in "
-            "face-only mode (tiling=(1, 1)); got tiling="
-            f"{topology.tiling}.  Sub-face tiling needs tile-local "
-            "offsets which are not yet derived."
-        )
 
     with mpi_timer("pad_halo_mpi"):
         if topology.tiling != (1, 1):
@@ -1311,6 +1311,14 @@ def pad_halo_mpi_4d(
             f"iter-1072 for the silent-corruption probe."
         )
 
+    if interp_offsets is not None and topology.tiling != (1, 1):
+        raise NotImplementedError(
+            "pad_halo_mpi_4d(interp_offsets=...) is only supported in "
+            "face-only mode (tiling=(1, 1)); got tiling="
+            f"{topology.tiling}.  Sub-face tiling needs tile-local "
+            "offsets which are not yet derived."
+        )
+
     try:
         import mpi4jax
         from mpi4py import MPI
@@ -1319,14 +1327,6 @@ def pad_halo_mpi_4d(
             "MPI halo exchange requires mpi4jax and mpi4py. "
             "Install with: pip install mpi4jax mpi4py"
         ) from exc
-
-    if interp_offsets is not None and topology.tiling != (1, 1):
-        raise NotImplementedError(
-            "pad_halo_mpi_4d(interp_offsets=...) is only supported in "
-            "face-only mode (tiling=(1, 1)); got tiling="
-            f"{topology.tiling}.  Sub-face tiling needs tile-local "
-            "offsets which are not yet derived."
-        )
 
     with mpi_timer("pad_halo_mpi_4d"):
         if topology.tiling != (1, 1):

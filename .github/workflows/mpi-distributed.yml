@@ -43,6 +43,9 @@ jobs:
           # jaxlib rejects (API 0.5 vs 0.3).
           pip install -r requirements_mpi.txt --build-constraint requirements_mpi.txt
 
+      - name: Run single-rank coupled lat-lon conservation benchmark
+        run: python -m pytest -q tests/unit/test_bench_coupled_latlon.py
+
       - name: Run MPI Distributed Halo Tests (np=2,3,6)
         env:
           # mpi4jax 0.8's own version self-check predates jax 0.9 and warns
