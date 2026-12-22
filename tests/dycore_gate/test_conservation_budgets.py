@@ -865,19 +865,22 @@ def test_callsite_fixer_keyword_is_rejected():
                   diags=lambda s: (s.sum(), s.sum()), n_steps=2, dt=1.0)
 
 
-def test_hardcoded_selector_in_a_delegate_changes_the_variant():
+def test_hardcoded_selector_in_a_delegate_changes_the_variant(tmp_path):
     import jax.numpy as jnp
 
     from scripts.matrix.conservation_probes import integrate
 
     def make(order_src):
         ns = {"_Toy": _Toy}
-        exec("class Core(_Toy):\n"
+        source = ("class Core(_Toy):\n"
              "    def step(self, s, dt):\n"
              "        return self._remap(s, dt)\n"
              "    def _remap(self, s, dt):\n"
              f"        order = {order_src}\n"
-             "        return _Toy.step(self, s, dt)\n", ns)
+             "        return _Toy.step(self, s, dt)\n")
+        path = tmp_path / f"selector{order_src}.py"
+        path.write_text(source)
+        exec(compile(source, str(path), "exec"), ns)
         ns["Core"].__module__ = "tests.dycore_gate.fake"
         ns["Core"].step.__module__ = "tests.dycore_gate.fake"
         ns["Core"]._remap.__module__ = "tests.dycore_gate.fake"
@@ -1487,7 +1490,8 @@ def test_round25_planted():
 
 
 @pytest.mark.parametrize("wrapped", [False, True])
-def test_reachable_defaults_do_not_depend_on_global_order(monkeypatch, wrapped):
+def test_reachable_defaults_do_not_depend_on_global_order(monkeypatch, wrapped,
+                                                         tmp_path):
     """A deep first encounter must not hide a shallow callee's fixer."""
     import functools
     import inspect
@@ -1497,7 +1501,7 @@ def test_reachable_defaults_do_not_depend_on_global_order(monkeypatch, wrapped):
 
     # Real bytecode/global references, with a direct and a depth-four path.
     ns = {"__name__": "tests.dycore_gate.reach_fixture"}
-    exec("""
+    source = """
 def leaf3(fix_mass=True): pass
 def leaf2(): return leaf3()
 def leaf1(): return leaf2()
@@ -1506,7 +1510,10 @@ def chain3(): return shared()
 def chain2(): return chain3()
 def chain1(): return chain2()
 def root(): return direct(), chain1()
-""", ns)
+"""
+    path = tmp_path / "reachable.py"
+    path.write_text(source)
+    exec(compile(source, str(path), "exec"), ns)
     direct = ns["shared"]
     if wrapped:
         direct = functools.partial(direct)

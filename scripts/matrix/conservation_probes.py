@@ -400,21 +400,60 @@ def reachable_functions(fn, owner=None, owners: dict | None = None) -> list:
     return out
 
 
-def _code_constants(code) -> list:
-    """Literal constants of a code object and its nested code (docstrings
-    excluded): the hard-coded scheme selectors (``remap_order=5``)."""
-    out = []
-    for c in code.co_consts:
-        if hasattr(c, "co_consts"):
-            out.append(("code", c.co_name, _code_constants(c)))
-        elif isinstance(c, (bool, int, float, complex, str, bytes,
-                            type(None))):
-            out.append(repr(c))
-        elif isinstance(c, frozenset):          # hash-seed independent
-            out.append(("frozenset", sorted(repr(x) for x in c)))
-        elif isinstance(c, tuple):
-            out.append(repr(c))
-    return out
+def _code_constants(function) -> list:
+    """Source literals, independent of bytecode folding and Python minor.
+
+    Docstrings and annotations are excluded, including nested definitions.
+    Operators remain exact too: a sign or arithmetic-selector change matters.
+    Source positions determine order; AST field additions do not reorder sites.
+    Inspect the code object so decorated functions keep their OWN source.
+    """
+    import ast
+    import textwrap
+
+    code = function.__code__
+    try:
+        lines, start = inspect.getsourcelines(code)
+        tree = ast.parse(textwrap.dedent("".join(lines)))
+    except (OSError, IOError, TypeError, SyntaxError) as exc:
+        raise ValueError(f"source unavailable for {function.__qualname__}") from exc
+    if code.co_name == "<lambda>":
+        roots = [n for n in ast.walk(tree) if isinstance(n, ast.Lambda)
+                 and n.lineno + start - 1 == code.co_firstlineno]
+    else:
+        roots = [n for n in tree.body
+                 if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
+                 and n.name == code.co_name]
+    if len(roots) != 1:
+        raise ValueError(f"source ambiguous for {function.__qualname__}")
+    sites = []
+
+    def visit(node):
+        if type(node).__name__ == "TypeAlias":
+            return
+        if isinstance(node, ast.Constant):
+            sites.append((node.lineno, node.col_offset, "literal",
+                          type(node.value).__name__, repr(node.value)))
+        # Operator nodes have no source coordinates; their parent does.
+        for field, value in ast.iter_fields(node):
+            if field in ("annotation", "returns", "type_params", "type_comment"):
+                continue
+            children = value if isinstance(value, list) else [value]
+            if field == "body" and isinstance(node, (
+                    ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                if children and isinstance(children[0], ast.Expr) and \
+                        isinstance(children[0].value, ast.Constant) and \
+                        isinstance(children[0].value.value, str):
+                    children = children[1:]
+            for child in children:
+                if isinstance(child, (ast.operator, ast.unaryop,
+                                      ast.boolop, ast.cmpop)):
+                    sites.append((node.lineno, node.col_offset, "operator",
+                                  type(child).__name__, ""))
+                elif isinstance(child, ast.AST):
+                    visit(child)
+    visit(roots[0])
+    return [site[2:] for site in sorted(sites)]
 
 
 #: call sites that pass a fixer ON inside a branch the probe config keeps
@@ -758,8 +797,7 @@ def _defaults_fingerprint(fns) -> list:
                 d[k] = _canonical(p.default)
             except ValueError:
                 d[k] = ("unfingerprintable", type(p.default).__qualname__)
-        doc = f.__doc__
-        consts = [c for c in _code_constants(f.__code__) if c != repr(doc)]
+        consts = _code_constants(f)
         out.append((f"{f.__module__}.{f.__qualname__}", sorted(d.items()),
                     consts, sorted(_selector_globals(f).items())))
     return sorted(out, key=repr)
@@ -774,6 +812,36 @@ def _wrapper_chain(fn) -> list:
     return chain
 
 
+def _rounded_floats(array):
+    """Ten decimal digits relative to the field maximum, read-only.
+
+    The exponent is retained, so uniform scaling is not hidden. Changes of
+    1e-6 of the field maximum remain visible; smaller elements are resolved
+    against that maximum, not their individual magnitude. Quantisation has
+    bin boundaries; it is a portability tripwire, not approximate equality.
+    Binary prescaling avoids decimal overflow/underflow, even for subnormals.
+    """
+    from decimal import Decimal, localcontext
+
+    a = np.asarray(array)
+    if not np.all(np.isfinite(a)):
+        raise ValueError("non-finite floating value in a config fingerprint")
+    parts = np.stack((a.real, a.imag), axis=-1) if a.dtype.kind == "c" else a
+    parts = np.asarray(parts, dtype=np.float64)
+    maximum = float(np.max(np.abs(parts))) if parts.size else 0.0
+    if maximum == 0:
+        return (0, np.zeros(parts.shape, dtype="<i8"))
+    # Round the maximum before choosing the decade (1 +/- 1 ulp agrees).
+    exponent = int(f"{maximum:.9e}".split("e")[1]) - 9
+    binary_exponent = math.frexp(maximum)[1]
+    with localcontext() as ctx:
+        ctx.prec = 50
+        quantum = float(Decimal(10) ** exponent /
+                        Decimal(2) ** binary_exponent)
+    coefficients = np.rint(np.ldexp(parts, -binary_exponent) / quantum)
+    return exponent, coefficients.astype("<i8")
+
+
 def _canonical(obj, _depth: int = 0):
     """A repr-independent serialisation of a config: every non-None
     NamedTuple / dataclass field (``repr=False`` included), dict items,
@@ -783,16 +851,23 @@ def _canonical(obj, _depth: int = 0):
     import hashlib
     if _depth > 8:
         raise ValueError("config too deep to fingerprint")
-    if obj is None or isinstance(obj, (bool, int, float, complex, str,
-                                       np.bool_, np.integer, np.floating)):
+    if isinstance(obj, (float, complex, np.floating, np.complexfloating)):
+        exponent, coefficients = _rounded_floats(np.asarray(obj))
+        return (type(obj).__name__, exponent, coefficients.tolist())
+    if obj is None or isinstance(obj, (bool, int, str, np.bool_, np.integer)):
         return repr(obj)
     if isinstance(obj, (np.ndarray, jax.Array)):
         a = np.asarray(obj)
         if a.dtype.hasobject:
             raise ValueError("object-dtype array in a config: no stable "
                              "fingerprint")
-        return ("array", a.shape, repr(a.dtype.descr),
-                hashlib.sha256(np.ascontiguousarray(a).tobytes()).hexdigest())
+        exponent = None
+        if a.dtype.kind in "fc":
+            exponent, data = _rounded_floats(a)
+        else:
+            data = a
+        return ("array", a.shape, repr(a.dtype.descr), exponent,
+                hashlib.sha256(np.ascontiguousarray(data).tobytes()).hexdigest())
     if isinstance(obj, (list, tuple)) and not hasattr(obj, "_asdict"):
         return (type(obj).__name__, [_canonical(v, _depth + 1) for v in obj])
     if hasattr(obj, "_asdict"):
@@ -935,7 +1010,7 @@ def integrate(name: str, *, variant: str, state, diags: Callable,
             if isinstance(v, (bool, int, float, str, np.bool_, np.integer,
                               np.floating)):
                 built_configs.append((f"{type(rcv).__qualname__}.{n}",
-                                      repr(v)))
+                                      repr(_canonical(v))))
     on += guarded_call_failures(reach, owner)
     if model is not None:
         # switches cached on the INSTANCE (``self._fix_mass = True``)
