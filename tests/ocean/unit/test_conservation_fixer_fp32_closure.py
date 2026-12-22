@@ -285,23 +285,24 @@ def test_omip_fp32_run_closes_heat_salt_and_volume(policy):
     assert all(w <= 2.0 for w in worst.values()), worst
 
 
-def test_omip_fp32_budget_check_sees_a_planted_leak(policy, monkeypatch):
-    """Control for the test above: a few-ulp leak after the fixer must trip
-    every one of its three budgets."""
+@pytest.mark.parametrize("grow", [1 + 1e-6, np.nan])
+def test_omip_fp32_budget_check_sees_a_planted_leak(policy, monkeypatch, grow):
+    """Control for the test above: a few-ulp leak, or a NaN, after the fixer
+    must trip every one of its three budgets."""
     import legoesm.ocean.dynamics.ocean_model as om
     real = om.ocean_conservation_fixer
 
     def leaky(*args, **kwargs):
         out = real(*args, **kwargs)
         return out._replace(
-            T=out.T.replace(data=out.T.data * (1 + 1e-6)),
-            S=out.S.replace(data=out.S.data * (1 + 1e-6)),
-            eta=out.eta.replace(data=out.eta.data + 1e-6 * out.land_mask.data))
+            T=out.T.replace(data=out.T.data * grow),
+            S=out.S.replace(data=out.S.data * grow),
+            eta=out.eta.replace(data=out.eta.data + (grow - 1) * out.land_mask.data))
 
     _omip_precision("fp32")
     monkeypatch.setattr(om, "ocean_conservation_fixer", leaky)
     worst = _worst_step_errors(1)
-    assert all(w > 2.0 for w in worst.values()), worst
+    assert not any(w <= 2.0 for w in worst.values()), worst
 
 
 def test_omip_fp64_default_step_is_unchanged(policy):
