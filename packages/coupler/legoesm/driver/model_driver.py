@@ -3473,6 +3473,10 @@ class ModelDriver:
                     f"land_ml checkpoint field '{name}' has shape "
                     f"{tuple(arr.shape)}, expected {tuple(ref.shape)} "
                     "(resolution / soil-layer-count skew)")
+            if (hasattr(ref, "dtype") and hasattr(arr, "dtype")
+                    and jnp.issubdtype(ref.dtype, jnp.floating)
+                    and arr.dtype != ref.dtype):
+                arr = arr.astype(ref.dtype)
             fields[name] = arr
         self._land_ml_state = template._replace(**fields)
         if _seed_pack:
@@ -5874,7 +5878,8 @@ class ModelDriver:
         # restart round-trips only the core prognostic fields; the optional
         # structural fields would otherwise be None and break the segment scan).
         _template = init_multilayer_land_state(
-            ncol, cfg, T_init=T_init, theta_init=theta_init)
+            ncol, cfg, T_init=T_init, theta_init=theta_init,
+            dtype=storage_dtype)
         _land_ic_path = getattr(self.config, "land_ic_path", "")
         if _land_ic_path:
             # #746 item 1: a spun-up land IC (offline run_land_spinup restart)
@@ -16318,8 +16323,8 @@ class ModelDriver:
                     _params_in = _lml_params_p
                 _lml_cfg_in, _lml_lat_in, _lml_carbon_in = (
                     _lml_cfg_p, _lml_lat_p, _lml_carbon_p)
+                _state_carry, _carbon_carry = _state_in, _lml_carbon_p
                 if _land64:
-                    _state_carry, _carbon_carry = _state_in, _lml_carbon_p
                     (_state_in, _a2s_in, _lml_cfg_in, _params_in,
                      _lml_lat_in, _lml_carbon_in) = cast_pytree(
                         (_state_in, _a2s_in, _lml_cfg_p, _params_in,
@@ -16371,14 +16376,19 @@ class ModelDriver:
                          _lml_lat_in, _lml_carbon_in, doy),
                         _is_col,
                         _land_mesh, _land_keep)
-                if _land64:
-                    # state back to the carry's own per-leaf dtypes; the
-                    # fluxes/diagnostics to the run's storage dtype
-                    new_state = match_leaf_dtypes(new_state, _state_carry)
-                    if _carbon is not None and _carbon_carry is not None:
-                        _carbon = match_leaf_dtypes(_carbon, _carbon_carry)
-                    resp, _sfc = cast_pytree(
-                        (resp, _sfc), None, "storage", allow_downcast=True)
+                # Always restore state to the carry's own per-leaf dtypes and
+                # fluxes/diagnostics to the run's storage dtype (not only when
+                # _land64 is True): under JAX_ENABLE_X64=1, internal land
+                # helpers (e.g. make_soil_grid, clm_multilayer_setup arrays,
+                # _hold_unsolved_columns) can emit float64 leaves even when
+                # land_compute_precision='policy', which would otherwise leak
+                # float64 into forcing, promote an fp32 atmosphere to float64,
+                # and trigger redundant _step_jit retraces.
+                new_state = match_leaf_dtypes(new_state, _state_carry)
+                if _carbon is not None and _carbon_carry is not None:
+                    _carbon = match_leaf_dtypes(_carbon, _carbon_carry)
+                resp, _sfc = cast_pytree(
+                    (resp, _sfc), None, "storage", allow_downcast=True)
                 # resp.albedo is the END-OF-STEP land albedo, already
                 # snow-brightened by the tile (band_albedo / snow_albedo) and
                 # dry-soil-brightened.  It used to be discarded here, so the
@@ -16581,11 +16591,13 @@ class ModelDriver:
 
                 @jax.jit
                 def _land_beta_fn(land_state):
-                    return jnp.clip(
-                        land_tile_beta_soil(
-                            land_state.theta_soil, land_state.T_soil,
-                            _lml_cfg, _lml_params),
-                        0.0, 1.0)
+                    return cast_pytree(
+                        jnp.clip(
+                            land_tile_beta_soil(
+                                land_state.theta_soil, land_state.T_soil,
+                                _lml_cfg, _lml_params),
+                            0.0, 1.0),
+                        None, "storage", allow_downcast=True)
 
                 # The land's SOLVED surface humidity is handed to the
                 # turbulence VERBATIM via forcing["q_sfc_land"] -- review
@@ -17237,7 +17249,8 @@ class ModelDriver:
                                           self.physics.land_ml_cfg)).reshape(-1)
                 _qsat0 = _satmr0(_T_land0, _p_low0)
                 _land_qsfc_cells = (
-                    _q_air0 + _land_beta_cells * (_qsat0 - _q_air0))
+                    _q_air0 + _land_beta_cells * (_qsat0 - _q_air0)
+                ).astype(_q_air0.dtype)
                 # Flux-channel seeds: zero exchange for the one step before
                 # the land produces its first solved fluxes.
                 _land_shflx_cells = jnp.zeros_like(_q_air0)
@@ -17451,10 +17464,12 @@ class ModelDriver:
                 raise ValueError("Malformed checkpoint icon_vdiff land surface exchange")
         if _land_ml_on and _lw_ck:
             (_land_a2s_sum, _land_a2s_n, _land_cz_wsum, _land_w_sum,
-             (_lw_T, _lw_alb, _lw_qlast, _lw_qs, _lw_sh, _lw_lh,
-              _lw_ev, _lw_beta, _lw_Trad, _lw_emis)) = land_window_from_checkpoint(
+             _lw_held) = land_window_from_checkpoint(
                 _lw_ck, _LAND_K,
                 int(jnp.asarray(self.state.p_s.data).reshape(-1).shape[0]))
+            (_lw_T, _lw_alb, _lw_qlast, _lw_qs, _lw_sh, _lw_lh,
+             _lw_ev, _lw_beta, _lw_Trad, _lw_emis) = cast_pytree(
+                _lw_held, None, "storage", allow_downcast=True)
             if _lw_T is not None:
                 _land_T_skin = self._land_T_skin_last = _lw_T
                 _land_albedo_cells = _lw_alb

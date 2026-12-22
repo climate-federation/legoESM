@@ -67,7 +67,9 @@ def _mpas_setup(mesh_level: int, terrain: dict):
     state, hcoord, tmetric, base_state = dcmip25_tc1_init_mpas(
         mesh, n_levels=10, params=terrain,
     )
-    cfg = MPASCompressibleEulerConfig(n_acoustic_substeps=10, fix_mass=False)
+    # The explicit sponge needs rate * dt < 2.5 (default 0.05 1/s, dt = 60 s: 3).
+    cfg = MPASCompressibleEulerConfig(
+        n_acoustic_substeps=10, fix_mass=False, sponge_coeff=0.02)
     model = MPASCompressibleEulerModel(
         mesh, hcoord, tmetric, cfg, base_state=base_state)
     return mesh, state, hcoord, tmetric, model

@@ -262,11 +262,12 @@ def test_unwired_lanes_refuse_the_fixer():
     duo_col = on._replace(dycore=on.dycore._replace(
         discretization="fv3_duo", column_lane=True))
     assert energy_fixer_wired(duo_col, "fv3_duo_primitive_equations")
-    for solver in ("latlon_cgrid_primitive_equations",):     # F15b
+    for solver in ("latlon_cgrid_primitive_equations",       # F15b
+                   "mpas_compressible_euler"):
         assert energy_fixer_wired(on, solver)
         refuse_unwired_energy_fixer(on, solver)
     for solver in ("spectral_primitive_equations",
-                   "mpas_compressible_euler", "fv3_duo_primitive_equations"):
+                   "spectral_compressible_euler", "fv3_duo_primitive_equations"):
         with pytest.raises(ValueError, match="energy_fixer"):
             refuse_unwired_energy_fixer(on, solver)
         off = on._replace(dycore=on.dycore._replace(energy_fixer=False))
