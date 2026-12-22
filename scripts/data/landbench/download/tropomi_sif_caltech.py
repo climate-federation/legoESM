@@ -18,7 +18,7 @@ Thresholds compare in the source's float32 (cloud_fraction 0.15 stored as float3
 Archives may nest monthly tar.gz members one level deep (2018-2019 archive) or hold daily .nc files directly (2020);
 every .nc member is read; directories are skipped; any other member raises; a tar must end in zero padding only (Python
 stops silently on a bad header past the first member). Each of 2018-2020 must be covered by exactly one archive.
-Layout: <store>.partials/<recipe>/<archive>/<nc name>.npz (per-file sums + the member's MD5; reused on a rerun only if
+Layout: <store>.partials/<recipe>/<archive>/<sha256(member path)[:32]>.npz (per-file sums + the member's MD5; reused on a rerun only if
 the re-streamed member's MD5 matches), <store>.partials/<recipe>/<archive>.verified.json; <recipe> hashes the archive
 checksums, ERA5 cell order and screening, so partials from other inputs are never reused.
 Run: tropomi_sif_caltech.py [--store S] [--probe]
@@ -118,6 +118,11 @@ def aggregate(f: dict, lut, starts) -> dict:
     return out
 
 
+def partial_name(member: str) -> str:
+    """Collision-free file name for a member's partial (member paths may contain '/')."""
+    return hashlib.sha256(member.encode()).hexdigest()[:32] + ".npz"
+
+
 def save_atomic_npz(path: pathlib.Path, arrays: dict) -> None:
     tmp = path.with_name(f"{path.name}.tmp.{uuid.uuid4().hex[:8]}.npz")
     np.savez(tmp, **arrays)
@@ -172,7 +177,7 @@ def stream_archive(entry, pdir: pathlib.Path, lut, starts, session) -> None:
         if name in names:
             raise ValueError(f"{entry['key']}: duplicate member {name}")
         names.append(name)
-        p, h = adir / f"{name.replace('/', '__')}.npz", hashlib.md5(buf).hexdigest()
+        p, h = adir / partial_name(name), hashlib.md5(buf).hexdigest()
         if not p.exists() or str(np.load(p)["src_md5"]) != h:
             save_atomic_npz(p, {**aggregate(read_nc(buf, name), lut, starts), "src_md5": h})
 
@@ -187,7 +192,7 @@ def stream_archive(entry, pdir: pathlib.Path, lut, starts, session) -> None:
                                    "verified_utc": utcnow()}, indent=1))
 
 
-TRANSIENT = (OSError, EOFError, zlib.error, tarfile.ReadError, requests.RequestException,
+TRANSIENT = (ConnectionError, TimeoutError, EOFError, zlib.error, tarfile.ReadError, requests.RequestException,
              urllib3.exceptions.HTTPError, FetchError)
 
 
@@ -209,7 +214,7 @@ def publish(store: pathlib.Path, pdir: pathlib.Path, entries, idx, info, starts,
     sums = {v: np.zeros((len(starts), n)) for v in FIELDS}
     for e in entries:
         for name in json.loads((pdir / f"{e['key']}.verified.json").read_text())["members"]:
-            z = np.load(pdir / e["key"] / f"{name.replace('/', '__')}.npz")
+            z = np.load(pdir / e["key"] / partial_name(name))
             np.add.at(count, (z["period"], z["cell"]), z["count"])
             for v in FIELDS:
                 np.add.at(sums[v], (z["period"], z["cell"]), z[v])

@@ -134,7 +134,7 @@ def test_rerun_replaces_partial_from_a_different_member(tmp_path):
     stale = {k: np.array(v) for k, v in {"period": [0], "cell": [2], "count": np.array([9], np.uint32),
                                          "dcSIF": [90.0], "sif": [90.0]}.items()}
     (pdir / e["key"]).mkdir(parents=True)
-    npz = pdir / e["key"] / "TROPO_SIF_2018-01.tar.gz__TROPO_SIF_2018-01-03_ungridded.nc.npz"
+    npz = pdir / e["key"] / ts.partial_name("TROPO_SIF_2018-01.tar.gz/TROPO_SIF_2018-01-03_ungridded.nc")
     ts.save_atomic_npz(npz, {**stale, "src_md5": "0" * 32})
     ts.stream_archive(e, pdir, ts.land_lookup(LAND), starts, _Session(data))
     z = np.load(npz)
@@ -167,3 +167,18 @@ def test_dropped_stream_is_retried(tmp_path):
     e, pdir, s = entry(data), tmp_path / "p", _Flaky(data)
     ts.stream_with_retry(e, pdir, ts.land_lookup(LAND), ts.periods()[0], s, sleep=lambda x: None)
     assert s.calls == 2 and (pdir / f"{e['key']}.verified.json").exists()
+
+
+def test_partial_names_do_not_collide():
+    assert ts.partial_name("a/b.nc") != ts.partial_name("a__b.nc")
+
+
+def test_disk_full_is_not_retried(tmp_path, monkeypatch):
+    calls = []
+    def boom(*a):
+        calls.append(1)
+        raise OSError(28, "No space left on device")
+    monkeypatch.setattr(ts, "stream_archive", boom)
+    with pytest.raises(OSError):
+        ts.stream_with_retry({"key": "k"}, tmp_path, None, None, None, sleep=lambda x: None)
+    assert calls == [1]
