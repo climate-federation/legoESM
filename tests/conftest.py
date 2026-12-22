@@ -255,6 +255,24 @@ def _undo_mpas_gc_freeze():
         md._GC_FROZEN[0] = False
 
 
+def _clear_compiled_code_above(max_maps: int) -> None:
+    """Drop JAX's compiled code if this process holds more than ``max_maps``
+    memory maps.  Does nothing where /proc is absent."""
+    maps = Path("/proc/self/maps")
+    if maps.exists() and maps.read_bytes().count(b"\n") > max_maps:
+        jax.clear_caches()
+
+
+@pytest.fixture(autouse=True)
+def _release_compiled_code_near_map_limit():
+    """XLA on CPU maps memory for everything it compiles and aborts the process
+    at vm.max_map_count, which long files reach.  Clear at half the limit."""
+    yield
+    limit = Path("/proc/sys/vm/max_map_count")
+    if limit.exists():
+        _clear_compiled_code_above(int(limit.read_text()) // 2)
+
+
 @functools.cache
 def _tree_is_dirty() -> bool:
     from legoesm.io.git_provenance import git_provenance

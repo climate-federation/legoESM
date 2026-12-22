@@ -267,6 +267,11 @@ def _make_slab_land():
         out, _resp, *_rest = step_land(s, forcing, config, U_min=1.0, dt=_dt)
         return out
 
+    # Compiled once: an eager land step recompiles its solver on every call, and one
+    # eager gradient fills most of the process's memory maps.  The jit-vs-eager
+    # comparison is therefore weak for land; the dycore adapters stay eager.
+    step = jax.jit(step)
+
     # ``LandState.runoff`` / ``.TgC`` are OPTIONAL fields that default to
     # ``None`` but are POPULATED by ``step_land``.  A hand-built initial
     # state therefore has a different pytree structure from the step

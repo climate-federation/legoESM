@@ -77,7 +77,7 @@ def assert_gradient_ok(
     min_nonzero_frac : float
         Minimum fraction of gradient entries that must be non-zero.
     """
-    grad = jax.grad(loss_fn)(x0)
+    grad = jax.jit(jax.grad(loss_fn))(x0)
     grad = jnp.asarray(grad)
 
     assert jnp.all(jnp.isfinite(grad)), (
@@ -183,9 +183,12 @@ def test_slab_land_grad_through_5_chained_steps():
     T0 = state.T_soil.data
 
     def loss(T_data):
-        st = state._replace(T_soil=state.T_soil.replace(data=T_data))
-        for _ in range(5):
-            st, _, _ = step_land(st, forcing, config, U_min=1.0, dt=600.0)
+        def step(st, _):
+            return step_land(st, forcing, config, U_min=1.0, dt=600.0)[0], None
+
+        # The first step fills in optional state fields, so it stays outside the scan.
+        st, _ = step(state._replace(T_soil=state.T_soil.replace(data=T_data)), None)
+        st, _ = jax.lax.scan(step, st, None, length=4)
         return jnp.sum(st.T_soil.data ** 2)
 
     assert_gradient_ok(loss, T0, name="slab T_soil x5")

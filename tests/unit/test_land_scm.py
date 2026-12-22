@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import jax
 import jax.numpy as jnp
 import pytest
 
@@ -89,6 +90,26 @@ def test_callable_forcing_advances_with_time_and_step_matches_run() -> None:
     )
     final_const, _ = scm_const.run(n)
     assert not jnp.allclose(final_run.T_soil.data, final_const.T_soil.data)
+
+
+@pytest.mark.parametrize("config_name", ["LandConfig", "MultiLayerLandConfig"])
+def test_repeated_steps_do_not_recompile(config_name, caplog) -> None:
+    """Every eager recompile adds memory maps until the process aborts."""
+    import legoesm.land as land
+
+    scm = LandColumnModel.create(
+        config=getattr(land, config_name)(), ncol=_NCOL, dt=_DT,
+        forcing=constant_land_forcing(ncol=_NCOL),
+    )
+    # The second step may retrace once: the first returns strongly typed state.
+    scm.step()
+    scm.step()
+    with jax.log_compiles(True), caplog.at_level("WARNING", logger="jax"):
+        jax.jit(lambda x: x + 1.0)(1.0)  # control: a new function must be logged
+        assert "Finished XLA compilation" in caplog.text
+        caplog.clear()
+        scm.step()
+    assert "Finished XLA compilation" not in caplog.text
 
 
 @pytest.mark.parametrize("bad", [{"nsteps": 0}, {"nsteps": 4, "save_every": 0}])
