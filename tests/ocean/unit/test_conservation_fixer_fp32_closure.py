@@ -219,7 +219,7 @@ def test_fp32_policy_budgets_stay_below_one_fp32_step_of_the_total(policy):
             if tracer == "T":
                 err += np.sum(area * (np.asarray(new.heat_residual.data, np.float64)
                                       - np.asarray(st.heat_residual.data, np.float64)))
-            worst[tracer] = max(worst[tracer], abs(err) / float(np.spacing(np.float32(total))))
+            worst[tracer] = np.maximum(worst[tracer], abs(err) / float(np.spacing(np.float32(total))))
         st = new
     assert worst["T"] < 1.0 and worst["S"] < 1.0, worst
 
@@ -243,10 +243,10 @@ def _worst_step_errors(n_steps=5):
             if tracer == "T":
                 err += np.sum(area * (np.asarray(new.heat_residual.data, np.float64)
                                       - np.asarray(st.heat_residual.data, np.float64)))
-            worst[tracer] = max(worst[tracer], abs(err) / q)
+            worst[tracer] = np.maximum(worst[tracer], abs(err) / q)
         eta0, eta1 = (np.asarray(s.eta.data) for s in (st, new))
         dvol = np.sum(area * (eta1.astype(np.float64) - eta0.astype(np.float64)))
-        worst["eta"] = max(worst["eta"], abs(dvol) / np.max(
+        worst["eta"] = np.maximum(worst["eta"], abs(dvol) / np.max(
             area * np.spacing(np.abs(eta1)).astype(np.float64)))
         assert new.T.data.dtype == new.S.data.dtype == new.eta.data.dtype == jnp.float32
         st = new
