@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import jax
 import jax.numpy as jnp
 import pytest
 
@@ -89,6 +90,49 @@ def test_callable_forcing_advances_with_time_and_step_matches_run() -> None:
     )
     final_const, _ = scm_const.run(n)
     assert not jnp.allclose(final_run.T_soil.data, final_const.T_soil.data)
+
+
+@pytest.mark.parametrize("config_name", ["LandConfig", "MultiLayerLandConfig"])
+def test_repeated_steps_do_not_recompile(config_name, caplog) -> None:
+    """Every eager recompile adds memory maps until the process aborts."""
+    import legoesm.land as land
+
+    scm = LandColumnModel.create(
+        config=getattr(land, config_name)(), ncol=_NCOL, dt=_DT,
+        forcing=constant_land_forcing(ncol=_NCOL),
+    )
+    # The second step may retrace once: the first returns strongly typed state.
+    scm.step()
+    scm.step()
+    with jax.log_compiles(True), caplog.at_level("WARNING", logger="jax"):
+        jax.jit(lambda x: x + 1.0)(1.0)  # control: a new function must be logged
+        assert "Finished XLA compilation" in caplog.text
+        caplog.clear()
+        scm.step()
+    assert "Finished XLA compilation" not in caplog.text
+
+
+def test_clm_ml_columns_step_from_a_cold_start() -> None:
+    """CLM-ML's first step reads concrete values, so it must not be compiled."""
+    from legoesm.land import CLMMLCanopyConfig, MultiLayerLandConfig
+
+    with jax.enable_x64(True):  # its energy checks abort in float32
+        scm = LandColumnModel.create(
+            config=MultiLayerLandConfig(surface_scheme=CLMMLCanopyConfig()), ncol=2,
+            dt=_DT, forcing=constant_land_forcing(ncol=2), start_day_of_year=180.0,
+        )
+        for _ in range(2):
+            response = scm.step()
+            assert jnp.all(jnp.isfinite(response.shflx))
+            assert jnp.all(jnp.isfinite(response.lhflx))
+
+
+@pytest.mark.parametrize("name", ["dt", "config"])
+def test_compiled_in_settings_are_read_only(name) -> None:
+    """A change after construction would not reach the compiled step."""
+    scm = LandColumnModel.create(forcing=constant_land_forcing())
+    with pytest.raises(AttributeError):
+        setattr(scm, name, getattr(scm, name))
 
 
 @pytest.mark.parametrize("bad", [{"nsteps": 0}, {"nsteps": 4, "save_every": 0}])

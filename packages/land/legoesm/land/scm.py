@@ -36,6 +36,7 @@ import jax
 import jax.numpy as jnp
 
 from legoesm.core.coupling_fields import AtmToSurface
+from legoesm.land.canopy.config import CLMMLCanopyConfig
 
 
 def constant_land_forcing(
@@ -87,19 +88,33 @@ class LandColumnModel:
         self, *, step_fn, state, config, forcing, dt, u_min, multilayer, lat,
         start_day_of_year=0.0,
     ):
-        self._step_fn = step_fn
+        def step(state, forcing, doy):
+            return step_fn(state, forcing, config, u_min, dt, lat=lat, doy=doy)[:2]
+
+        # Compiled once per model: the eager land step rebuilds its solver closures
+        # and recompiles them on every call, exhausting the process's memory maps.
+        # CLM-ML stays eager: its cold start reads concrete values on the host.
+        clm_ml = isinstance(getattr(config, "surface_scheme", None), CLMMLCanopyConfig)
+        self._step_fn = step if clm_ml else jax.jit(step)
         self.state = state
-        self.config = config
+        self._config = config
         self._forcing = forcing
-        self.dt = dt
-        self._u_min = u_min
+        self._dt = dt
         self._multilayer = multilayer
-        self._lat = lat
         self._start_doy = start_day_of_year
         # Elapsed model time [s] since construction — advanced by every step() so
         # callable forcing and the seasonal day-of-year stay correct across BOTH
         # public paths (step() and run() share one clock).
         self.elapsed = 0.0
+
+    # Read-only: both are compiled into the step.
+    @property
+    def config(self):
+        return self._config
+
+    @property
+    def dt(self):
+        return self._dt
 
     @classmethod
     def create(
@@ -169,12 +184,9 @@ class LandColumnModel:
         """
         doy = self._start_doy + self.elapsed / 86400.0
         forcing = self._forcing_at(self.elapsed)
-        new_state, response, _carbon = self._step_fn(
-            self.state, forcing, self.config, self._u_min, self.dt,
-            lat=self._lat, doy=doy,
-        )
+        new_state, response = self._step_fn(self.state, forcing, doy)
         self.state = new_state
-        self.elapsed += self.dt
+        self.elapsed += self._dt
         return response
 
     def run(
