@@ -112,6 +112,14 @@ def test_repeated_steps_do_not_recompile(config_name, caplog) -> None:
     assert "Finished XLA compilation" not in caplog.text
 
 
+@pytest.mark.parametrize("name", ["dt", "config"])
+def test_compiled_in_settings_are_read_only(name) -> None:
+    """A change after construction would not reach the compiled step."""
+    scm = LandColumnModel.create(forcing=constant_land_forcing())
+    with pytest.raises(AttributeError):
+        setattr(scm, name, getattr(scm, name))
+
+
 @pytest.mark.parametrize("bad", [{"nsteps": 0}, {"nsteps": 4, "save_every": 0}])
 def test_run_rejects_nonpositive_steps(bad) -> None:
     """run() validates nsteps/save_every rather than stacking empty history."""

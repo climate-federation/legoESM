@@ -94,15 +94,24 @@ class LandColumnModel:
                 state, forcing, config, u_min, dt, lat=lat, doy=doy)[:2]
         )
         self.state = state
-        self.config = config
+        self._config = config
         self._forcing = forcing
-        self.dt = dt
+        self._dt = dt
         self._multilayer = multilayer
         self._start_doy = start_day_of_year
         # Elapsed model time [s] since construction — advanced by every step() so
         # callable forcing and the seasonal day-of-year stay correct across BOTH
         # public paths (step() and run() share one clock).
         self.elapsed = 0.0
+
+    # Read-only: both are compiled into the step.
+    @property
+    def config(self):
+        return self._config
+
+    @property
+    def dt(self):
+        return self._dt
 
     @classmethod
     def create(
@@ -174,7 +183,7 @@ class LandColumnModel:
         forcing = self._forcing_at(self.elapsed)
         new_state, response = self._step_fn(self.state, forcing, doy)
         self.state = new_state
-        self.elapsed += self.dt
+        self.elapsed += self._dt
         return response
 
     def run(
