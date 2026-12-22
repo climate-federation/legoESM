@@ -24,7 +24,7 @@ from legoesm.atmosphere.physics.convection.bechtold import bechtold_convection
 from legoesm.atmosphere.physics.convection.config import BechtoldConfig
 from legoesm.core.precision import PrecisionPolicy, set_policy
 from scripts.plot.plot_ifs_ascent_vs_nlev import _cam_l32_column
-from tests.atmosphere.test_bechtold_ifs_oracle import _DX, _deep_column, _kwargs
+from scripts.validate.shared.ifs_column import _DX, _deep_column, _kwargs
 
 
 def depth_snapshot(paph, kcbot, kctop, ktype, ldcum, threshold_pa):

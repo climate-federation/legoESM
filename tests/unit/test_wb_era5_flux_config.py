@@ -16,6 +16,8 @@ import yaml
 from legoesm.training import inert_params, scale_build
 from legoesm.training.model_registry import build_variant
 
+jax.config.update("jax_enable_x64", True)
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DECKS = sorted((REPO_ROOT / "config" / "wb" / "campaign").glob("*.yaml"))
 

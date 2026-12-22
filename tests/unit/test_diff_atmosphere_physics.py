@@ -410,6 +410,9 @@ class TestMicrophysicsGrad:
 
     @pytest.fixture(autouse=True)
     def setup(self):
+        self.build_column()
+
+    def build_column(self):
         from legoesm.grids.cubed_sphere import create_cubed_sphere
         from legoesm.grids.vertical import create_sigma_coordinate
         n, nlev = 4, 5
@@ -511,6 +514,18 @@ class TestMicrophysicsGrad:
             non-trivial (>0 somewhere) — confirms the override is
             actually wired through and the test isn't ineffective.
         """
+        loss, zero_field = self.ice_loss(scheme)
+        # Cold-start regime: q_i = 0 everywhere.  Without safe_pow this
+        # produces inf gradient through the q_i**(1/3) / fall-speed terms.
+        grad_zero = jax.grad(loss)(zero_field)
+        assert jnp.all(jnp.isfinite(grad_zero)), (
+            f"Microphysics({scheme}) w.r.t. q_i at q_i=0: gradient has NaN/Inf — "
+            "ice fall-speed / N_i^(1/3) AD guard regressed."
+        )
+
+        self.check_active_ice(scheme, loss, zero_field)
+
+    def ice_loss(self, scheme):
         from legoesm.atmosphere.physics.microphysics.integration import make_microphysics_physics
         from legoesm.atmosphere.physics.microphysics.config import (
             MicrophysicsConfig, MorrisonConfig)
@@ -549,14 +564,10 @@ class TestMicrophysicsGrad:
                     total = total + jnp.sum(fld.data ** 2)
             return total
 
-        # Cold-start regime: q_i = 0 everywhere.  Without safe_pow this
-        # produces inf gradient through the q_i**(1/3) / fall-speed terms.
-        grad_zero = jax.grad(loss)(zero_field)
-        assert jnp.all(jnp.isfinite(grad_zero)), (
-            f"Microphysics({scheme}) w.r.t. q_i at q_i=0: gradient has NaN/Inf — "
-            "ice fall-speed / N_i^(1/3) AD guard regressed."
-        )
+        return loss, zero_field
 
+    @staticmethod
+    def check_active_ice(scheme, loss, zero_field):
         # Active regime: q_i = small positive ⇒ qi_data must be
         # *consumed* by the integration ⇒ gradient must be non-trivial.
         # If the override were silently dropped (test ineffective), the

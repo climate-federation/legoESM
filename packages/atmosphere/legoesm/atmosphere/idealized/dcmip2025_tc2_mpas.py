@@ -24,7 +24,7 @@ from legoesm.grids.vertical import (
     compute_base_state_3d,
     BaseState3D,
 )
-from .common import isothermal_theta_ref
+from legoesm.atmosphere.dynamics.gcm.dcmip2025_ic import isothermal_theta_ref
 from legoesm import constants
 from legoesm.atmosphere.dynamics.gcm.compressible_euler_mpas import (
     cross_surface_velocity,

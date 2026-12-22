@@ -131,7 +131,7 @@ ALLOWLIST = {
     # ``self.diagnostics = DiagnosticCollector(... vcoord=self.sigma``)
     # always passes the coordinate, and
     # tests/unit/test_diagnostics_hybrid_pressure.py pins the fallback.
-    "packages/coupler/legoesm/driver/diagnostics.py": [760, 767],
+    "packages/coupler/legoesm/driver/diagnostics.py": [837, 844],
 }
 
 

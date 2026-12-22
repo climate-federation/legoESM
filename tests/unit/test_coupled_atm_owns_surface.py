@@ -393,7 +393,7 @@ def _owned_run(tmp_path, monkeypatch, n_steps):
     """Coupled MPAS (level 3, rrtmgp, multilayer land on the patched
     half-land mask, slab ocean, slab ice seeded at 30 % of the water) with
     the atmosphere owning land + open water; windows of 6 steps."""
-    from tests.unit import test_mpas_multilayer_land_port as lp
+    from scripts.validate.shared import mpas_land as lp
     from legoesm.coupler.coupler import initial_handback
     from legoesm.driver.config import (
         DycoreConfig, ExperimentConfig, GridConfig, OutputConfig,

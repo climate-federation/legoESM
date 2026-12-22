@@ -11,7 +11,6 @@ in-cloud mapping reverted to the grid-mean state.
 """
 from __future__ import annotations
 
-import math
 import sys
 
 import jax
@@ -21,103 +20,10 @@ import pytest
 
 jax.config.update("jax_enable_x64", True)
 
-MINCLD, QSMALL, ICSMALL = 1.0e-4, 1.0e-18, 1.0e-8
-DROPLET_MASS_25UM = 4.0 / 3.0 * math.pi * 1000.0 * (25.0e-6) ** 3
-
-
-def _var_coef(relvar, a):
-    r = min(max(relvar, 0.001), 10.0)          # clubb_intr.F90:2425 clip
-    return math.gamma(r + a) / math.gamma(r) / r ** a
-
-
-def mg2_size_bounded_ncic(qcic, ncic, rho):
-    """size_dist_param_liq (micro_mg_utils.F90:432-472, size_dist_param_basic
-    :478-513): MG2 resets ncic [#/kg] so the mean diameter of the gamma PSD
-    stays in [2, 50] um (and mean mass >= 1e-20 kg) before autoconversion.
-    Ported in the kk2000_cam6 kernel (oracle audit 2026-10-19), so the MG2
-    law below applies it too."""
-    if not qcic > QSMALL:
-        return ncic
-    pgam = 1.0 - 0.7 * math.exp(-0.008 * 1.0e-6 * ncic * rho)
-    pgam = max(1.0 / pgam ** 2 - 1.0, 2.0)
-    shape = math.pi / 6.0 * 1000.0 * (pgam + 1) * (pgam + 2) * (pgam + 3)
-    lo, hi = (pgam + 1.0) / 50.0e-6, (pgam + 1.0) / 2.0e-6
-    ncic = min(ncic, qcic / 1.0e-20)
-    lam = (shape * ncic / qcic) ** (1.0 / 3.0)
-    if lam < lo:
-        ncic = lo ** 3 * qcic / shape
-    elif lam > hi:
-        ncic = hi ** 3 * qcic / shape
-    return ncic
-
-
-def mg2_oracle(qc, qr, qi, nc_vol, cf, rho, *, law, relvar=10.0,
-               accre_enhan=1.0, predict_nc=False):
-    """Grid-mean prc, pra [kg/kg/s] and nprc1 [#/m3/s], MG2 line by line.
-
-    ``law="mg2"`` is size_dist_param_liq + kk2000_liq_autoconversion and
-    accrete_cloud_water_rain WITH var_coef(relvar, 1.15); ``law="sam"`` swaps
-    in the SAM M2005 KK2000 mass law (1350 qc^2.47 Nc^-1.79, no icsmall gate,
-    no droplet-number reset) and the SAM accretion (no var_coef) inside the
-    SAME MG2 in-cloud wrapper."""
-    ncol, nlev = qc.shape
-    prc = np.zeros_like(qc)
-    pra = np.zeros_like(qc)
-    nprc1 = np.zeros_like(qc)
-    for i in range(ncol):
-        lcldm = [max(cf[i, k], MINCLD) for k in range(nlev)]
-        precip_frac = list(lcldm)                 # precip_frac = cldm
-        for k in range(nlev):
-            if k != 0 and qc[i, k] < QSMALL and qi[i, k] < QSMALL:
-                precip_frac[k] = precip_frac[k - 1]
-            if qc[i, k] >= QSMALL:
-                qcic = min(qc[i, k] / lcldm[k], 5.0e-3)
-                nc_kg = nc_vol[i, k] / rho[i, k]
-                ncic = max(nc_kg / lcldm[k], 0.0) if predict_nc else nc_kg
-            else:
-                qcic, ncic = 0.0, 0.0
-            qric = min(qr[i, k] / precip_frac[k], 0.01)
-            if qric < QSMALL:
-                qric = 0.0
-            if law == "mg2":
-                ncic = mg2_size_bounded_ncic(qcic, ncic, rho[i, k])
-                p = (_var_coef(relvar, 2.47) * 0.01 * 1350.0 * qcic ** 2.47
-                     * (ncic * 1.0e-6 * rho[i, k]) ** (-1.1)
-                     if qcic >= ICSMALL else 0.0)
-                vc = _var_coef(relvar, 1.15)
-            else:
-                p = (1350.0 * qcic ** 2.47 * (ncic * 1.0e-6 * rho[i, k]) ** (-1.79)
-                     if qcic > 0.0 else 0.0)
-                vc = 1.0
-            a = (accre_enhan * vc * 67.0 * (qcic * qric) ** 1.15
-                 if (qric >= QSMALL and qcic >= QSMALL) else 0.0)
-            prc[i, k] = p * lcldm[k]
-            pra[i, k] = a * lcldm[k]
-            nprc1[i, k] = (p * ncic / qcic * lcldm[k] * rho[i, k]
-                           if qcic > 0.0 else 0.0)
-    return prc, pra, nprc1
-
-
-def _columns():
-    """Two columns, level 0 = top.  Covers: lcldm floor (cf 1e-6), in-cloud
-    cap (qc/cf > 5e-3), qric cap, sub-qsmall water, qcic in (0, icsmall)
-    (col 1 lev 3: the MG2 law is gated, the SAM law is not), qric in
-    (0, qsmall) under cloud (col 1 lev 8: accretion gated), cloud-free gaps
-    that inherit the precip fraction from above, and a gap with ice that
-    breaks the inheritance."""
-    cf = np.array([
-        [0.3, 1e-6, 0.05, 0.6, 0.0, 0.0, 0.25, 0.0, 1.0, 0.0],
-        [0.8, 0.8, 0.02, 1.0, 0.0, 0.5, 0.9, 0.0, 1.0, 0.4]])
-    qc = np.array([
-        [2e-4, 3e-7, 1e-3, 4e-4, 0.0, 1e-19, 3e-4, 0.0, 6e-4, 5e-9],
-        [6e-4, 3e-4, 2e-5, 5e-10, 0.0, 2e-4, 1e-3, 0.0, 4e-4, 1e-4]])
-    qi = np.zeros_like(qc)
-    qi[0, 7] = 1e-6                                   # breaks inheritance
-    qr = np.array([
-        [1e-6, 2e-6, 4e-5, 1e-4, 2e-4, 1e-4, 3e-4, 2e-4, 5e-4, 4e-4],
-        [0.0, 1e-5, 3e-4, 2e-4, 1e-4, 2e-4, 3e-4, 4e-4, 1e-20, 3e-4]])
-    rho = np.linspace(0.5, 1.2, 10)[None, :].repeat(2, 0)
-    return cf, qc, qr, qi, rho
+from scripts.validate.amip_bias import mg2_incloud_oracle as probe
+from scripts.validate.amip_bias.mg2_incloud_oracle import (
+    MINCLD, QSMALL, _columns, _var_coef, mg2_oracle, mg2_size_bounded_ncic,
+)
 
 
 def _run(mcfg, cf, qc, qr, qi, rho, dt=1.0e-3, N_c=None, jit=False):
@@ -161,7 +67,8 @@ def test_rates_match_the_mg2_transcription(scheme, law, relvar):
     cf, qc, qr, qi, rho = _columns()
     nc = 7.0e7
     cfg = _cfg(warm_rain_scheme=scheme, warm_rain_incloud=True, Nc_0=nc,
-               kk2000_cam6_relvar=relvar, accre_enhan_fact=1.3)
+               kk2000_cam6_relvar=relvar, accre_enhan_fact=1.3,
+               mg2_drop_early_reset_log_width=0.0)
     b = _run(cfg, cf, qc, qr, qi, rho).qc_budget
     prc, pra, _ = mg2_oracle(qc, qr, qi, np.full(qc.shape, nc), cf, rho,
                              law=law, relvar=relvar, accre_enhan=1.3)
@@ -277,7 +184,9 @@ def test_cf_to_zero_limit():
         assert np.isfinite(np.asarray(a[k])).all()
     prc, _, _ = mg2_oracle(qc, qr, qi, np.full(qc.shape, 1e8),
                            np.full(qc.shape, 1e-9), rho, law="mg2")
-    np.testing.assert_allclose(-np.asarray(a["autoconversion"]), prc,
+    hard = _run(cfg._replace(mg2_drop_early_reset_log_width=0.0),
+                np.full(qc.shape, 1e-9), qc, qr, qi, rho).qc_budget
+    np.testing.assert_allclose(-np.asarray(hard["autoconversion"]), prc,
                                rtol=1e-12, atol=1e-300)
     out = _run(cfg, np.full(qc.shape, 1e-9), qc, qr, qi, rho, dt=1800.0)
     removed = -(out.qc_budget["autoconversion"] + out.qc_budget["accretion"]) * 1800.0
@@ -517,33 +426,135 @@ def test_experiment_config_cli_and_threading():
     assert c.morrison_warm_rain_incloud is False
 
 
-def test_real_state_probe_runs_and_passes_on_a_synthetic_checkpoint(tmp_path, capsys):
-    import importlib.util
-    import pathlib
-    src = (pathlib.Path(__file__).resolve().parents[2] / "scripts" / "validate"
-           / "amip_bias" / "mg2_incloud_oracle.py")
-    spec = importlib.util.spec_from_file_location("mg2_incloud_oracle", src)
-    probe = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(probe)
-    cf, qc, qr, qi, _ = _columns()
-    # raw columns (hold sub-qsmall water, outside the bitwise domain) plus the
-    # same columns cleaned into it, so both probe branches run
-    qcc = np.where(qc < QSMALL, 0.0, np.minimum(qc, 5e-3))
-    qrc = np.where(qr < QSMALL, 0.0, qr)
-    cf, qi = np.concatenate([cf, cf, cf[::-1]]), np.concatenate([qi, qi, qi[::-1]])
-    qc = np.concatenate([qc, qcc, qcc[::-1]])
-    qr = np.concatenate([qr, qrc, qrc[::-1]])
-    nlev = qc.shape[1]
-    sig = np.linspace(0.0, 1.0, nlev + 1)
-    path = tmp_path / "ckpt.npz"
-    np.savez(path, T=np.full(qc.shape, 280.0), p_s=np.full(qc.shape[0], 1.0e5),
-             meta_vgrid=np.stack([0.02 * (1 - sig), sig]),
-             trc_q_v=np.full(qc.shape, 5e-3), trc_q_c=qc, trc_q_r=qr,
-             trc_q_i=qi, physstate_cloud_fraction=cf)
-    probe.main([str(path), "--ncol", "6"])
-    out = capsys.readouterr().out
+# MG2 hard-resets specified droplet number. The default smooths the size
+# limits for gradients. Record [max relative prc gap, max relative pra gap]
+# per eligible column in checkpoint order, measured 2026-12-21 at 1a6230e0e4
+# (largest: CAM6 autoconversion at 30/cm3, 2.35e-12). Regenerate from
+# mg2_incloud_oracle.main([synthetic_checkpoint, "--ncol", "6"]) when the
+# smoothing or its default width changes.
+_SMOOTH_GAPS = {
+    ('real-qv', 'kk2000_cam6', 30.0): [
+        [2.3456951405792538e-12, 1.2132268568537422e-15],
+        [5.268810440937561e-15, 1.0401760005600585e-15],
+        [2.3456951405792538e-12, 1.2132268568537422e-15],
+        [5.268810440937561e-15, 1.0401760005600585e-15],
+        [5.268810440937561e-15, 1.0401760005600585e-15],
+        [2.3456951405792538e-12, 1.2132268568537422e-15],
+    ],
+    ('real-qv', 'kk2000_cam6', 100.0): [
+        [6.689254173704831e-15, 1.2132268568537422e-15],
+        [4.68682366525309e-15, 1.0401760005600585e-15],
+        [6.689254173704831e-15, 1.2132268568537422e-15],
+        [4.68682366525309e-15, 1.0401760005600585e-15],
+        [4.68682366525309e-15, 1.0401760005600585e-15],
+        [6.689254173704831e-15, 1.2132268568537422e-15],
+    ],
+    ('real-qv', 'kk2000_cam6', 300.0): [
+        [4.796092781469286e-15, 1.2132268568537422e-15],
+        [1.8107558672536725e-15, 1.0401760005600585e-15],
+        [4.796092781469286e-15, 1.2132268568537422e-15],
+        [1.8107558672536725e-15, 1.0401760005600585e-15],
+        [1.8107558672536725e-15, 1.0401760005600585e-15],
+        [4.796092781469286e-15, 1.2132268568537422e-15],
+    ],
+    ('real-qv', 'kk2000', 30.0): [
+        [1.9605143383051486e-16, 0.0],
+        [1.9019543612916113e-16, 0.0],
+        [1.9605143383051486e-16, 0.0],
+        [1.9019543612916113e-16, 0.0],
+        [1.9019543612916113e-16, 0.0],
+        [1.9605143383051486e-16, 0.0],
+    ],
+    ('real-qv', 'kk2000', 100.0): [
+        [2.716819200615694e-16, 0.0],
+        [1.5232643244130698e-16, 0.0],
+        [2.716819200615694e-16, 0.0],
+        [1.5232643244130698e-16, 0.0],
+        [1.5232643244130698e-16, 0.0],
+        [2.716819200615694e-16, 0.0],
+    ],
+    ('real-qv', 'kk2000', 300.0): [
+        [2.426709536465737e-16, 0.0],
+        [2.7212116741323956e-16, 0.0],
+        [2.426709536465737e-16, 0.0],
+        [2.7212116741323956e-16, 0.0],
+        [2.7212116741323956e-16, 0.0],
+        [2.426709536465737e-16, 0.0],
+    ],
+    ('supersat', 'kk2000_cam6', 30.0): [
+        [2.3456951405792538e-12, 1.2132268568537422e-15],
+        [7.696705256201455e-15, 1.165407766516293e-15],
+        [2.3456951405792538e-12, 1.2132268568537422e-15],
+        [7.696705256201455e-15, 1.165407766516293e-15],
+        [7.696705256201455e-15, 1.165407766516293e-15],
+        [2.3456951405792538e-12, 1.2132268568537422e-15],
+    ],
+    ('supersat', 'kk2000_cam6', 100.0): [
+        [6.689254173704831e-15, 1.2132268568537422e-15],
+        [5.817259637036268e-15, 1.165407766516293e-15],
+        [6.689254173704831e-15, 1.2132268568537422e-15],
+        [5.817259637036268e-15, 1.165407766516293e-15],
+        [5.817259637036268e-15, 1.165407766516293e-15],
+        [6.689254173704831e-15, 1.2132268568537422e-15],
+    ],
+    ('supersat', 'kk2000_cam6', 300.0): [
+        [4.796092781469286e-15, 1.2132268568537422e-15],
+        [2.3398128292623546e-15, 1.165407766516293e-15],
+        [4.796092781469286e-15, 1.2132268568537422e-15],
+        [2.3398128292623546e-15, 1.165407766516293e-15],
+        [2.3398128292623546e-15, 1.165407766516293e-15],
+        [4.796092781469286e-15, 1.2132268568537422e-15],
+    ],
+    ('supersat', 'kk2000', 30.0): [
+        [1.9605143383051486e-16, 0.0],
+        [1.9019543612916113e-16, 0.0],
+        [1.9605143383051486e-16, 0.0],
+        [1.9019543612916113e-16, 0.0],
+        [1.9019543612916113e-16, 0.0],
+        [1.9605143383051486e-16, 0.0],
+    ],
+    ('supersat', 'kk2000', 100.0): [
+        [3.101466607248841e-16, 0.0],
+        [1.946753142765255e-16, 0.0],
+        [3.101466607248841e-16, 0.0],
+        [1.946753142765255e-16, 0.0],
+        [1.946753142765255e-16, 0.0],
+        [3.101466607248841e-16, 0.0],
+    ],
+    ('supersat', 'kk2000', 300.0): [
+        [2.426709536465737e-16, 0.0],
+        [2.7212116741323956e-16, 0.0],
+        [2.426709536465737e-16, 0.0],
+        [2.7212116741323956e-16, 0.0],
+        [2.7212116741323956e-16, 0.0],
+        [2.426709536465737e-16, 0.0],
+    ],
+}
+
+
+@pytest.fixture(scope="module")
+def checkpoint_probe(tmp_path_factory):
+    from contextlib import redirect_stdout
+    from io import StringIO
+
+    path = probe.synthetic_checkpoint(tmp_path_factory.mktemp("mg2"))
+    with redirect_stdout(StringIO()) as out:
+        gaps = probe.main([str(path), "--ncol", "6"])
+    return out.getvalue(), gaps
+
+
+def test_real_state_probe_runs_and_passes_on_a_synthetic_checkpoint(checkpoint_probe):
     import re
+    out, _ = checkpoint_probe
     assert "ORACLE PASS" in out and re.search(r"BITWISE on [1-9]\d* of", out)
+
+
+def test_smooth_checkpoint_gaps(checkpoint_probe):
+    _, gaps = checkpoint_probe
+    assert gaps.keys() == _SMOOTH_GAPS.keys()
+    for case, expected in _SMOOTH_GAPS.items():
+        np.testing.assert_allclose(gaps[case], expected, rtol=1e-6, atol=1e-12,
+                                   err_msg=str(case))
 
 
 def test_production_deck_selects_incloud_and_threads_it():

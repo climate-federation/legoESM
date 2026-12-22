@@ -43,7 +43,7 @@ import jax.numpy as jnp
 from legoesm import constants
 from legoesm.atmosphere.idealized.topography import gaussian_mountain
 
-from tests.test_cases.dcmip2008._shared import (
+from legoesm.atmosphere.idealized.dcmip2008._shared import (
     U0_DEFAULT,
     grid_rotation_rate,
     isothermal_state_cube,

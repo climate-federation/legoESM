@@ -50,7 +50,7 @@ def _setup(coord_kind, seed=7):
     import legoesm.atmosphere.dynamics.gcm.primitive_eq_latlon_cgrid as pl
     from legoesm.grids.latlon import create_latlon_grid
     from legoesm.grids.vertical import create_sigma_coordinate, standard_hybrid_levels
-    from tests.test_cases.dcmip2008.mountain_rossby_5_0 import mountain_rossby_init_latlon
+    from legoesm.atmosphere.idealized.dcmip2008.mountain_rossby_5_0 import mountain_rossby_init_latlon
     grid = create_latlon_grid(24, 48)
     coord = (create_sigma_coordinate(20) if coord_kind == "sigma"
              else standard_hybrid_levels(20))

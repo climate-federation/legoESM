@@ -10,11 +10,14 @@ the (still available) specific-content to mixing-ratio helper, and the hand-off 
 from __future__ import annotations
 
 import legoesm.training.era5_to_state as e2s
+import jax
 import numpy as np
 import pytest
 from legoesm.thermo import specific_condensate_to_mixing_ratio
 from legoesm.training.era5_to_state import TrainingERA5Config, load_era5_slice
 from legoesm.training.era5_to_state import era5_terrain_product
+
+jax.config.update("jax_enable_x64", True)
 
 _LEVELS = (1000.0, 500.0, 100.0)          # hPa, descending
 _NLAT, _NLON, _NLEV = 5, 6, 3

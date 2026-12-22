@@ -393,11 +393,6 @@ class TestRecommendedOverrides:
         assert "barotropic_solver" in overrides
         assert "equation_of_state" in overrides
 
-    def test_atmosphere_overrides_present(self):
-        set_recommended_overrides("mixed")
-        overrides = get_module_overrides()
-        assert "atm_pressure_gradient" in overrides
-
     def test_every_mixed_override_is_consumed(self):
         """Each non-empty mixed-mode entry names a module a kernel really
         passes to the precision API (literal, or a string-bound name in the

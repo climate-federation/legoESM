@@ -85,14 +85,14 @@ The scalar oracle is a literal transcription and shares no numerical model
 helper. Its 14-column fixture hits the drain floor, flush floor,
 `MIN(0,zds)`, initial harmonic early exit, a zero `zmsk` layer, both 50/5 caps,
 repeated loop bodies, and an explicit `h_i = 0`, `t_i = T0` column. The exact
-census is pinned at `tests/ice/unit/test_si3_o10_salinity.py:562-599`.
+census is pinned at `tests/ice/unit/test_si3_o10_salinity.py:546-583`.
 
 Both eager and compiled calls take arrays as arguments; no constant-input JIT
-closure remains. Scalar == eager == JIT is checked bit-for-bit at `:442-452`.
+closure remains. Scalar == eager == JIT is checked bit-for-bit at `:426-436`.
 Four missing-barrier controls now strip `nemo_source_round` from the real VC19,
 flux, RJW, and salinity-core functions, and each changes output bits while the
-protected function agrees with eager, at `:455-512`. The full-output digest is
-pinned at `:551-559`.
+protected function agrees with eager, at `:439-496`. The full-output digest is
+pinned at `:535-543`.
 
 Source-compiled plants flip the two reachable line-644 roles in
 `_si3_ice_thd_sal4_core`. The two-column fixture uses `h_i = 1 m`,
@@ -100,20 +100,20 @@ Source-compiled plants flip the two reachable line-644 roles in
 unchanged production namelist, and initial `sfx_bri = {-0,+0}`. Both columns
 flush once; the protected result is `{+0,+0}`, while either role mutant gives
 `{-0,+0}`. The former NaN and zero-salinity role fixtures no longer exist.
-The real-call test is at `tests/ice/unit/test_si3_o10_salinity.py:603-668`.
+The real-call test is at `tests/ice/unit/test_si3_o10_salinity.py:587-652`.
 
 The three `MASKED` zero paths are now driven through `si3_ice_thd_sal`, not
 only through scalar argument algebra. Two melted boundary columns carry `+0`
 and `-0` salinity into the permeability numerator and `-0` VC19 brine into the
 `zs_brmax` accumulation; their complete model outputs agree bit-for-bit at
-`tests/ice/unit/test_si3_o10_salinity.py:671-704`.
+`tests/ice/unit/test_si3_o10_salinity.py:655-688`.
 
 Real `jpl=5` O9 -> SAL -> TEMP2 composition runs all five categories against
-the scalar oracle and pins the reachability census at `:740-824`. The separate
+the scalar oracle and pins the reachability census at `:724-808`. The separate
 wiring plant gives every array a distinct identity token and checks each
-keyword, SAL ordering, and TEMP2 use at `:898-964`. Required-input and selector
-refusal checks are `:867-895`. The smooth production gradient/finite-difference
-check is `:827-845`, and the melted `h_i = 0` gradient check is `:848-864`.
+keyword, SAL ordering, and TEMP2 use at `:882-948`. Required-input and selector
+refusal checks are `:851-879`. The smooth production gradient/finite-difference
+check is `:811-829`, and the melted `h_i = 0` gradient check is `:832-848`.
 
 ## Edge deviations and analytic reachability
 
@@ -145,7 +145,7 @@ The committed fp64 scan calls TEMP1 on 2,000,000 states: 1,000 energies from
 `35 g/kg`. It finds no exact `T0` and minimum `T0 - t_i =
 5.399650853860294e-3 K` (5.40e-3 K). It also pins the two legal `T0` boundary
 examples. The test is
-`tests/ice/unit/test_si3_o10_salinity.py:707-737`.
+`tests/ice/unit/test_si3_o10_salinity.py:691-721`.
 
 Argon's
 `ORCA2_SAS_ICE_O7_REF/BLD/ppsrc/nemo/icevar.f90:1045` observation identifies
@@ -159,7 +159,7 @@ excluded from flushing by thickness; the other three are gone-ice numerical
 residues (`h_i = 2.17e-19..2.39e-18 m`, `sz_i = 0`, `t_i = T0`) with no melt
 and are excluded by both thickness and melt. Exactly three other columns are
 flush-eligible. These state classes are pinned at
-`tests/ice/unit/test_si3_o10_salinity.py:740-824`.
+`tests/ice/unit/test_si3_o10_salinity.py:724-808`.
 
 Two forward implementations avoid invalid intermediate values:
 
@@ -181,10 +181,10 @@ Two forward implementations avoid invalid intermediate values:
 
 The guard changes zero forward bits against the pre-fix arithmetic on the full
 14-column fixture and deterministic 12,000-column fuzz for both harmonic forms,
-as proved at `tests/ice/unit/test_si3_o10_salinity.py:516-548`. The full fixture
+as proved at `tests/ice/unit/test_si3_o10_salinity.py:500-532`. The full fixture
 digest is also pinned. The explicit `h_i = 0`, all-layer `t_i = T0` column has
 finite gradients, with temperature gradient exactly zero and salinity gradient
-exactly one, at `:848-864`.
+exactly one, at `:832-848`.
 
 ## Citation-gate repair
 
