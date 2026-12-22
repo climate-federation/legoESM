@@ -426,10 +426,8 @@ def _code_constants(function, sources=None):
                 for value in c.co_consts:
                     if inspect.iscode(value):
                         yield from codes(value)
-            compiled = [c for optimize in (0, 1, 2)
-                        for c in codes(compile(text, code.co_filename, "exec",
-                                               dont_inherit=True,
-                                               optimize=optimize))]
+            compiled = list(codes(compile(text, code.co_filename, "exec",
+                                          dont_inherit=True, optimize=-1)))
             sources[filename] = tree, compiled
         tree, compiled = sources[filename]
     except (OSError, IOError, TypeError, SyntaxError) as exc:

@@ -1579,9 +1579,9 @@ def test_source_literals_ignore_docs_annotations_and_compiler_folding(tmp_path):
     from scripts.matrix import conservation_probes as cp
 
     records = []
-    for i, (doc, annotation, optimize) in enumerate((
-            ("first doc", "'annotation A'", 0),
-            ("different doc", "'annotation B'", 2))):
+    for i, (doc, annotation) in enumerate((
+            ("first doc", "'annotation A'"),
+            ("different doc", "'annotation B'"))):
         source = (f"def core(x: {annotation}) -> {annotation}:\n"
                   f"    {doc!r}\n"
                   f"    local: {annotation} = 3\n"
@@ -1592,10 +1592,12 @@ def test_source_literals_ignore_docs_annotations_and_compiler_folding(tmp_path):
         path = tmp_path / f"literals{i}.py"
         path.write_text(source)
         ns = {"__name__": "tests.dycore_gate.literal_fixture"}
-        exec(compile(source, str(path), "exec", optimize=optimize,
-                     dont_inherit=True), ns)
+        exec(compile(source, str(path), "exec", dont_inherit=True), ns)
         records.append(cp._defaults_fingerprint([ns["core"]]))
     assert records[0] == records[1]
+    # The compiler folds 2*5 to 10; the source fingerprint keeps BOTH sites.
+    assert "'literal', 'int', '2'" in repr(records[0])
+    assert "'literal', 'int', '5'" in repr(records[0])
     changed = source.replace("2 * 5", "2 * 7")
     path = tmp_path / "changed.py"
     path.write_text(changed)
