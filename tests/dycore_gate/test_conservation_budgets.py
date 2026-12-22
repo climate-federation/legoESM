@@ -1548,7 +1548,7 @@ def test_reachable_function_cap_is_closed_and_duplicates_are_allowed(monkeypatch
     ns = {"__name__": "tests.dycore_gate.reach_cap"}
     path = tmp_path / "cap.py"
     path.write_text("def leaf(): pass\ndef root(): return first(), second()")
-    exec(compile(path.read_bytes(), str(path), "exec"), ns)
+    exec(compile(path.read_bytes(), str(path), "exec", dont_inherit=True), ns)
     ns["first"] = ns["second"] = (functools.partial(ns["leaf"])
                                     if partial else ns["leaf"])
     # Exactly the existing cap, including duplicate references, is admitted.
@@ -1570,7 +1570,7 @@ def test_reachable_default_400_function_boundary(tmp_path):
         calls = ",".join(f"f{i}()" for i in range(n))
         path = tmp_path / f"cap{n}.py"
         path.write_text(functions + f"\ndef root(): return ({calls})")
-        exec(compile(path.read_bytes(), str(path), "exec"), ns)
+        exec(compile(path.read_bytes(), str(path), "exec", dont_inherit=True), ns)
         if n == 399:
             assert len(cp.reachable_functions(ns["root"])) == 400
         else:
@@ -1670,6 +1670,8 @@ def test_pe_latlon_energy_includes_lid_work_with_sign_and_amplitude_controls(
 
     matrix = cp._matrix()
     original = matrix._latlon_as83_lid_step_work_fn
+    monkeypatch.setattr(matrix, "_latlon_as83_lid_step_work_fn", lambda *a: None)
+    assert cp.run_probe("pe_latlon").status == "ERROR"
     results = []
     for factor in (1.0, 0.5, -1.0):
         def scaled(grid, sigma, config):
@@ -1691,8 +1693,6 @@ def test_pe_latlon_energy_includes_lid_work_with_sign_and_amplitude_controls(
     assert full.mass_rel_max == half.mass_rel_max == wrong.mass_rel_max
     assert (full.energy_raw_rel_max == half.energy_raw_rel_max ==
             wrong.energy_raw_rel_max)
-    monkeypatch.setattr(matrix, "_latlon_as83_lid_step_work_fn", lambda *a: None)
-    assert cp.run_probe("pe_latlon").status == "ERROR"
 
 
 def test_fingerprint_source_names_without_compiler_tables(monkeypatch, tmp_path):
@@ -1700,7 +1700,7 @@ def test_fingerprint_source_names_without_compiler_tables(monkeypatch, tmp_path)
     path = tmp_path / "reads.py"
     path.write_text("def core(x: annotation): return scale + x\n")
     ns = {"annotation": int, "scale": 3}
-    exec(compile(path.read_bytes(), str(path), "exec"), ns)
+    exec(compile(path.read_bytes(), str(path), "exec", dont_inherit=True), ns)
     monkeypatch.setattr(cp.inspect, "getclosurevars", lambda f: pytest.fail("compiler names"))
     before = cp._defaults_fingerprint([ns["core"]])
     ns["annotation"] = float
