@@ -434,3 +434,11 @@ grid's own operators, as for ICON NWP turbulence, via ONE shared grid-generic he
 hdef2 + hdiv from existing operators) being built on feat/icon-physics-turbdiff; this port does not
 build its own. The dycore supplies the horizontal inputs to the V41 column kernels.
 TMX wiring and the driver-lane multi-step drift test start once that helper lands.
+
+## User decisions 2026-12-22 (ICON-grid model) and how they fit the one of 2026-12-17
+
+TMX goes into the ICON-grid model first, conserving by default; one setting (`icon_exact`) restores
+ICON's exact behaviour. The 2026-12-17 decision stands for the default: horizontal deformation comes
+from the shared helper (`grids/horizontal_kinematics.py`). ICON's own gradient-tensor shear
+(`icon_tmx_horizontal.horizontal_diagnostics`) is the `icon_exact=True` form. Nothing selects either
+yet; the wiring PR does. The diffusion tendencies were never covered by the helper.

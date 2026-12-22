@@ -118,7 +118,9 @@ def horizontal_diagnostics(u, v, w, *, inv_dz_e, wgtfac_e, wgtfacq_e, wgtfacq1_e
 
     Returns a dict: edge ``vn``, ``w_ie``, vertex ``u_vert``/``v_vert``/``w_vert``, and
     ``shear``/``div_c`` averaged to full-level cells, the inputs of
-    :func:`icon_tmx.compute_column_diagnostics`.
+    :func:`icon_tmx.compute_column_diagnostics`. This is ICON's own shear, for
+    ``icon_exact=True``; the default lane takes it from the shared
+    :mod:`legoesm.grids.horizontal_kinematics` (user decision 2026-12-17).
     """
     vn = normal_component_at_edge(u, v, grid)
     w_vert = op.cell_to_vertex(w, grid)

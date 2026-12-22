@@ -4568,7 +4568,7 @@
     "oracle_match": true,
     "differentiable": true,
     "tested": true,
-    "note": "vertical part ported (icon_tmx.vdiff_tracer), bitwise vs transcribed glue (RULES.md O3); horizontal part not applicable (V41.4)"
+    "note": "vertical part ported (icon_tmx.vdiff_tracer), bitwise vs transcribed glue (RULES.md O3); horizontal part ported (icon_tmx_horizontal.scalar_tendency), bitwise vs compiled ICON on the 80-cell grid (aes_tmx RULES.md)"
    },
    {
     "file": "src/atm_phy_aes/tmx/mo_vdf.f90",
@@ -4578,7 +4578,7 @@
     "oracle_match": true,
     "differentiable": true,
     "tested": true,
-    "note": "vertical part ported (icon_tmx.vdiff_temperature), bitwise vs transcribed glue (RULES.md O3); horizontal part not applicable (V41.4)"
+    "note": "vertical part ported (icon_tmx.vdiff_temperature), bitwise vs transcribed glue (RULES.md O3); horizontal part ported (icon_tmx_horizontal.scalar_tendency), bitwise vs compiled ICON on the 80-cell grid (aes_tmx RULES.md)"
    },
    {
     "file": "src/atm_phy_aes/tmx/mo_vdf.f90",
@@ -4588,7 +4588,7 @@
     "oracle_match": true,
     "differentiable": true,
     "tested": true,
-    "note": "vertical part ported (icon_tmx.vdiff_hor_wind); edge w-gradient factors, surface normal stress and horizontal tendency are inputs; bitwise vs compiled ICON column oracle (aes_tmx RULES.md); horizontal part not applicable (V41.4)"
+    "note": "vertical part ported (icon_tmx.vdiff_hor_wind); edge w-gradient factors, surface normal stress and horizontal tendency are inputs; bitwise vs compiled ICON column oracle (aes_tmx RULES.md); horizontal part ported (icon_tmx_horizontal.normal_wind_tendency), bitwise vs compiled ICON on the 80-cell grid (aes_tmx RULES.md)"
    },
    {
     "file": "src/atm_phy_aes/tmx/mo_vdf.f90",
@@ -4598,7 +4598,7 @@
     "oracle_match": true,
     "differentiable": true,
     "tested": true,
-    "note": "vertical part ported (icon_tmx.vdiff_vert_wind); cell stress divergence and pre-averaged horizontal tendency are inputs; bitwise vs compiled ICON column oracle (aes_tmx RULES.md); horizontal part not applicable (V41.4)"
+    "note": "vertical part ported (icon_tmx.vdiff_vert_wind); cell stress divergence and pre-averaged horizontal tendency are inputs; bitwise vs compiled ICON column oracle (aes_tmx RULES.md); horizontal part ported (icon_tmx_horizontal.vertical_wind_tendency; default uses the edge-to-vertex distance, icon_exact=True is ICON), bitwise vs compiled ICON on the 80-cell grid (aes_tmx RULES.md)"
    },
    {
     "file": "src/atm_phy_aes/tmx/mo_vdf.f90",
@@ -4774,31 +4774,31 @@
     "file": "src/atm_phy_aes/tmx/mo_vdf_atmo.f90",
     "line": 1147,
     "name": "compute_normal_velocity_edge",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false,
-    "note": "not applicable - ICON triangular-grid horizontal operator; shear/deformation from the shared dycore helper (user decision 2026-12-17)"
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "ported (turbulence/icon_tmx_horizontal.py normal_component_at_edge), bitwise vs compiled ICON on the 80-cell grid (aes_tmx RULES.md)"
    },
    {
     "file": "src/atm_phy_aes/tmx/mo_vdf_atmo.f90",
     "line": 1196,
     "name": "interpolate_normal_velocity_edge_interface",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false,
-    "note": "not applicable - ICON triangular-grid horizontal operator; shear/deformation from the shared dycore helper (user decision 2026-12-17)"
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "ported (turbulence/icon_tmx_horizontal.py horizontal_diagnostics, icon_tmx.full_to_half), bitwise vs compiled ICON on the 80-cell grid (aes_tmx RULES.md)"
    },
    {
     "file": "src/atm_phy_aes/tmx/mo_vdf_atmo.f90",
     "line": 1255,
     "name": "compute_velocity_gradient_tensor",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false,
-    "note": "not applicable - ICON triangular-grid horizontal operator; shear/deformation from the shared dycore helper (user decision 2026-12-17)"
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "ported (turbulence/icon_tmx_horizontal.py velocity_gradient_tensor), bitwise vs compiled ICON on the 80-cell grid (aes_tmx RULES.md)"
    },
    {
     "file": "src/atm_phy_aes/tmx/mo_vdf_atmo.f90",
@@ -4824,21 +4824,21 @@
     "file": "src/atm_phy_aes/tmx/mo_vdf_atmo.f90",
     "line": 1550,
     "name": "get_horizontal_divergence_strain_rate_cell",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false,
-    "note": "not applicable - ICON triangular-grid horizontal operator; shear/deformation from the shared dycore helper (user decision 2026-12-17)"
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "ported (turbulence/icon_tmx_horizontal.py horizontal_diagnostics, edge_to_cell), bitwise vs compiled ICON on the 80-cell grid (aes_tmx RULES.md)"
    },
    {
     "file": "src/atm_phy_aes/tmx/mo_vdf_atmo.f90",
     "line": 1596,
     "name": "interpolate_rate_of_strain_full2half_edge2cell",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false,
-    "note": "not applicable - ICON triangular-grid horizontal operator; shear/deformation from the shared dycore helper (user decision 2026-12-17)"
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "ported (turbulence/icon_tmx_horizontal.py horizontal_diagnostics and icon_tmx.compute_column_diagnostics), bitwise vs compiled ICON on the 80-cell grid (aes_tmx RULES.md)"
    },
    {
     "file": "src/atm_phy_aes/tmx/mo_vdf_atmo.f90",
@@ -4854,21 +4854,21 @@
     "file": "src/atm_phy_aes/tmx/mo_vdf_atmo.f90",
     "line": 1699,
     "name": "interpolate_eddy_viscosity2half_vertex",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false,
-    "note": "not applicable - ICON triangular-grid horizontal operator; shear/deformation from the shared dycore helper (user decision 2026-12-17)"
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "ported (turbulence/icon_tmx_horizontal.py viscosity_at_vertex_and_edge), bitwise vs compiled ICON on the 80-cell grid (aes_tmx RULES.md); default is the smooth km_min floor, gaps in icon_tmx_horizontal_gaps.json"
    },
    {
     "file": "src/atm_phy_aes/tmx/mo_vdf_atmo.f90",
     "line": 1740,
     "name": "interpolate_eddy_viscosity2half_edge",
-    "ported": false,
-    "oracle_match": false,
-    "differentiable": false,
-    "tested": false,
-    "note": "not applicable - ICON triangular-grid horizontal operator; shear/deformation from the shared dycore helper (user decision 2026-12-17)"
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "ported (turbulence/icon_tmx_horizontal.py viscosity_at_vertex_and_edge), bitwise vs compiled ICON on the 80-cell grid (aes_tmx RULES.md); default is the smooth km_min floor, gaps in icon_tmx_horizontal_gaps.json"
    },
    {
     "file": "src/atm_phy_aes/tmx/mo_vdf_atmo.f90",
