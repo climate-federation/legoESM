@@ -842,6 +842,7 @@ def _ocean_sfc_forcing(ncell, f_land, *, with_key=True, T_blend=None):
     f = _land_forcing(ncell, 40.0, 90.0)
     f["T_sfc"] = T_blend
     f["q_sfc_land"] = jnp.full((ncell,), 0.004)
+    f["T_sfc_land"] = jnp.full((ncell,), _T_SKIN)
     if with_key:
         f["T_sfc_ocean"] = T_oc
     return f
@@ -900,16 +901,16 @@ def test_non_land_fraction_sees_the_ocean_surface(mpas_mesh, sigma_coord,
         np.testing.assert_allclose(np.asarray(a), np.asarray(b), rtol=1e-12,
                                    atol=0, err_msg=name)
     # Turbulent carry (CLUBB/clubb_lite energy, cloud fraction): same.
-    c_on, c_ref = on[1], ref[1]
-    if scheme.startswith("icon_"):
-        # Known difference #3054: the ICON carry reads the blended T_sfc.
-        assert not np.allclose(np.asarray(c_on), np.asarray(c_ref),
-                               rtol=1e-12, atol=0), "fixed? update #3054"
-    elif c_on is not None:
-        for a, b in zip(jax.tree_util.tree_leaves(c_on),
-                        jax.tree_util.tree_leaves(c_ref)):
-            np.testing.assert_allclose(np.asarray(a), np.asarray(b),
-                                       rtol=1e-12, atol=0, err_msg="carry")
+    leaves = list(zip(jax.tree_util.tree_leaves(on[1]),
+                      jax.tree_util.tree_leaves(ref[1])))
+    if scheme == "icon_turb":
+        # ICON untiled mode uses the cell-mean surface temperature (#3054).
+        assert all(np.isfinite(x).all() for pair in leaves for x in pair)
+        assert leaves and not all(np.array_equal(a, b) for a, b in leaves)
+        return
+    for a, b in leaves:
+        np.testing.assert_allclose(np.asarray(a), np.asarray(b),
+                                   rtol=1e-12, atol=0, err_msg="carry")
 
 
 def test_non_land_closure_and_sign(mpas_mesh, sigma_coord, state64):
