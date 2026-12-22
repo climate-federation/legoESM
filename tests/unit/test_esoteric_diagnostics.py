@@ -13,8 +13,11 @@ import shutil
 import subprocess
 import sys
 
+import jax
 import numpy as np
 import pytest
+
+jax.config.update("jax_enable_x64", True)
 
 _DIR = pathlib.Path(__file__).resolve().parents[2] / "scripts" / "validate" / "esoteric"
 # Tolerances from a measurement on the level-3 mesh (2026-11-28), with the

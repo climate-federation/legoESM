@@ -18,6 +18,8 @@ import numpy as np
 from legoesm.driver.compiled_segments import SegmentCarry, compute_segment_length
 from legoesm.core.field import Field
 
+jax.config.update("jax_enable_x64", True)
+
 
 # ---------------------------------------------------------------------------
 # SegmentCarry: pure JAX pytree (no Python side effects)

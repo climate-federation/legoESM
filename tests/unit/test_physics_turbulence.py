@@ -16,6 +16,8 @@ from legoesm.core.field import Field
 from legoesm.atmosphere.physics.turbulence.config import TurbulenceConfig
 from legoesm.atmosphere.physics.turbulence.integration import make_turbulence_physics
 
+jax.config.update("jax_enable_x64", True)
+
 
 # ---------------------------------------------------------------------------
 # Helpers

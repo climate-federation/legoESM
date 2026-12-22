@@ -16,6 +16,8 @@ from legoesm import constants
 from legoesm.atmosphere.physics.gravity_wave_drag.config import HinesConfig
 from legoesm.atmosphere.physics.gravity_wave_drag.hines import hines_gwd
 
+jax.config.update("jax_enable_x64", True)
+
 _P_SFC = 1.0e5          # reference surface pressure for the synthetic column
 _H_SCALE = 8000.0       # scale height for the z(p) proxy [m]
 _LAUNCH_P = 7.0e4       # 700 hPa test launch level
