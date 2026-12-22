@@ -215,6 +215,8 @@ def test_cloudsc_reads_mynn_and_convection_increments(monkeypatch):
     def value(s, k):
         return s.T.data if k == "T" else s.tracers[k].data
 
+    for k in ("T", "q_v"):
+        assert float(jnp.abs(tend(conv[1], k)).max()) > 0.0
     for k in ("T", "q_v", "q_c"):
         assert float(jnp.abs(tend(mynn[1], k)).max()) > 0.0
         np.testing.assert_allclose(

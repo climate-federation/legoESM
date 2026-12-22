@@ -335,3 +335,29 @@ def test_scm_substeps_refuse_a_microphysics_carry() -> None:
         SingleColumnModel.create(
             physics_config=cfg, nlev=_NLEV, dt=600.0, T_profile=T0,
             cell_area_m2=1.0e10, microphysics_substeps=2)
+
+
+@pytest.mark.parametrize("scheme,refused", [("mynn25", True), ("louis", False)])
+def test_scm_substeps_refuse_mynn(scheme, refused) -> None:
+    """The substep loop adds a frozen MYNN tendency next to microphysics, so
+    both could remove the same cloud water; other schemes keep the option."""
+    cfg = PhysicsConfig(
+        radiation=RadiationConfig(scheme="none"),
+        convection=ConvectionConfig(scheme="none"),
+        turbulence=TurbulenceConfig(scheme=scheme),
+        gravity_wave_drag=GravityWaveDragConfig(scheme="none"),
+        microphysics=MicrophysicsConfig(scheme="kessler"),
+    )
+
+    def create(substeps):
+        return SingleColumnModel.create(
+            physics_config=cfg, nlev=_NLEV, dt=600.0,
+            T_profile=jnp.linspace(220.0, 300.0, _NLEV),
+            cell_area_m2=1.0e10, microphysics_substeps=substeps)
+
+    if refused:
+        with pytest.raises(ValueError, match="post-MYNN state"):
+            create(2)
+        create(1)
+    else:
+        create(2)

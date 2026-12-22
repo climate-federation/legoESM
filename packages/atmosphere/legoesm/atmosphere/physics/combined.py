@@ -252,7 +252,8 @@ def make_physics(
     The returned function calls each enabled physics module and sums
     their tendencies. In the hydrostatic 3-D and single-column hosts and
     the hydrostatic MPAS host, active microphysics reads the state after
-    one full MYNN update. At one macmic step, other turbulence schemes
+    one full MYNN update (macmic or single-column microphysics sub-stepping
+    with MYNN is refused). At one macmic step, other turbulence schemes
     keep their existing parallel split with microphysics, including on
     spectral PE and nonhydrostatic CD-grid. The compiled column physics
     pipeline is separate and retains its parallel split.
