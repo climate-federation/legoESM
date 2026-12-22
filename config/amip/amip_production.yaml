@@ -542,7 +542,7 @@ land_ic: data/lmip_soil_ic/soil_ic_mpas6_era5T_19790101_v3.npz
 # amip_production_centred_smoother.yaml.
 mpas_tracer_horizontal_scheme: flux_fct
 mpas_qv_smooth_del2_m2s: 0.0
-mpas_qv_smooth_del4_m4s: 0.0   # PROVISIONAL: 0 or 2.2763125e13 (1/16) per the ensemble rain gate
+mpas_qv_smooth_del4_m4s: 0.0   # off: 1/16 strength failed the 5-member ensemble rain gate (2026-12-21)
 mpas_conservative_tracer_clamp: true
 positivity_condensate_from_vapour: true  # pay net-negative column condensate from the column's vapour (ENSO-fork port, 2026-11-20)
 
