@@ -239,6 +239,8 @@ def test_vertical_wind_transport_conserves_over_terrain(old_form, monkeypatch):
 def test_the_core_uses_the_conserving_wind_transport(monkeypatch):
     model, state = _tc2a(3, 12)
     state = model.step(state, 6.0)
+    noise = np.random.default_rng(2).standard_normal(state.u.data.shape)
+    state = state._replace(u=state.u.replace(data=state.u.data + noise))
     seen, real = [], nh._vertical_momentum_transport
     full = model.tendencies(state).du_dt.data
     monkeypatch.setattr(nh, "_vertical_momentum_transport",
