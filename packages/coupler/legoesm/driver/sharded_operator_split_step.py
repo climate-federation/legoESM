@@ -404,10 +404,16 @@ def _dyn_tracers(carry, advect_moisture: bool) -> dict:
 
 
 def _post_dyn_moist(carry, out_cgrid, advect_moisture: bool):
-    """``MOIST_FIELDS`` after the band step (the carry's for a field the
-    step did not carry); ``None`` without advection or option moisture."""
+    """Post-band moisture: retain carry values only for fields not sent;
+    reject any sent field the step dropped.
+    ``None`` without advection or option moisture."""
     if not advect_moisture and carry.option_moisture is None:
         return None
+    missing = sorted(set(_dyn_tracers(carry, advect_moisture))
+                     - set(out_cgrid.tracers or {}))
+    if missing:
+        raise ValueError("C-grid band step dropped advected tracers: "
+                         + ", ".join(missing))
     moist = carry_moist(carry)
     moist.update(dict(out_cgrid.tracers or {}))
     return moist

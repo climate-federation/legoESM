@@ -54,6 +54,48 @@ NLEV = 8
 DT = 100.0
 
 
+@pytest.mark.parametrize("advect,options,missing", [
+    (True, None, "q_v"),
+    (True, None, "q_c"),
+    (False, {"q_h": jnp.ones((2, 2, 2))}, "q_h"),
+    (True, {"q_h": jnp.ones((2, 2, 2))}, "q_h"),
+])
+def test_band_step_rejects_missing_advected_tracer(advect, options, missing):
+    from types import SimpleNamespace
+    from legoesm.driver import sharded_operator_split_step as split
+
+    _, _, carry, _ = _build_harness()
+    carry = carry._replace(q_c=jnp.full_like(carry.q_c, 0.001))
+    if options is not None:
+        options = {k: jnp.ones_like(carry.q_v) for k in options}
+    carry = carry._replace(option_moisture=options)
+    sent = split._dyn_tracers(carry, advect)
+    assert missing in sent
+    assert jnp.any(sent[missing] != 0)
+    returned = {k: v for k, v in sent.items() if k != missing}
+    # A changed layer mass makes falling back to the old mixing ratio unsafe.
+    out = SimpleNamespace(tracers=returned, p_s=1.01 * carry.p_s)
+    with pytest.raises(ValueError, match="dropped advected tracers: " + missing):
+        split._post_dyn_moist(carry, out, advect)
+
+
+def test_band_step_complete_tracers_use_new_values():
+    from types import SimpleNamespace
+    from legoesm.driver import sharded_operator_split_step as split
+
+    _, _, carry, _ = _build_harness()
+    sent = split._dyn_tracers(carry, True)
+    returned = {k: v / 1.01 for k, v in sent.items()}
+    out = SimpleNamespace(tracers=returned, p_s=1.01 * carry.p_s)
+    moist = split._post_dyn_moist(carry, out, True)
+    for k in sent:
+        np.testing.assert_array_equal(moist[k], returned[k])
+        np.testing.assert_allclose(moist[k] * out.p_s[..., None],
+                                   sent[k] * carry.p_s[..., None],
+                                   rtol=2 * np.finfo(np.float64).eps, atol=0)
+    assert split._post_dyn_moist(carry, SimpleNamespace(tracers=None), False) is None
+
+
 def _mesh():
     if len(jax.devices()) < N_DEV:
         pytest.skip(f"needs --xla_force_host_platform_device_count={N_DEV}")
