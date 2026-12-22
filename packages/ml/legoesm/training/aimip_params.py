@@ -1405,6 +1405,9 @@ def make_aimip_classical_spectral_physics(
     surface_bulk_scheme: str = "constant",
     gwd_scheme: str = "mcfarlane",
     microphysics_scheme: str = "sundqvist",
+    seifert_beheng_variant: str = "gsam_m2005",
+    icon_2mom_lprogmelt: bool = False,
+    icon_2mom_luse_mu_Dm_rain: bool = False,
     cloud_scheme: str = "xu_randall",
     # CAM ``trop_cloud_top_press`` [Pa] for turbulence_scheme="clubb": the
     # pressure above which CLUBB's mixing tapers to zero. None keeps
@@ -1466,6 +1469,12 @@ def make_aimip_classical_spectral_physics(
     ``PhysicsPipeline`` cannot host (see
     ``physics_pipeline.py:897`` ``_PIPELINE_UNSUPPORTED_CONVECTION``).
     """
+    if icon_2mom_lprogmelt or icon_2mom_luse_mu_Dm_rain:
+        raise ValueError("AIMIP spectral training and inference carry warm tracers only. "
+                         "The ICON 2-moment options require cold tracers including n_inact "
+                         "and prognostic melting also requires qgl and qhl.")
+    if seifert_beheng_variant != "gsam_m2005" and microphysics_scheme != "seifert_beheng":
+        raise ValueError("The Seifert-Beheng variant requires microphysics='seifert_beheng'")
     # Enforced HERE, not in a single runner: the ablation drivers, the AMIP
     # finetune and the WB spectral lane all build their classical physics
     # through this factory, and a runner-only gate left every one of them
@@ -1802,6 +1811,7 @@ def make_aimip_classical_spectral_physics(
     from legoesm.atmosphere.physics.microphysics.config import (
         MicrophysicsConfig,
         MorrisonConfig,
+        SeifertBehengConfig,
     )
     if microphysics_scheme == "sundqvist":
         micro_cfg = MicrophysicsConfig(
@@ -1811,6 +1821,11 @@ def make_aimip_classical_spectral_physics(
         # Pinned kk2000: an unset law resolves to kk2000_cam6 under mg (needs CLUBB relvar).
         micro_cfg = MicrophysicsConfig(
             scheme="morrison", morrison=MorrisonConfig(warm_rain_scheme="kk2000"))
+    elif microphysics_scheme == "seifert_beheng":
+        micro_cfg = MicrophysicsConfig(
+            scheme=microphysics_scheme,
+            seifert_beheng=SeifertBehengConfig(variant=seifert_beheng_variant),
+        )
     else:
         micro_cfg = MicrophysicsConfig(scheme=microphysics_scheme)
 
@@ -1846,6 +1861,14 @@ def make_aimip_classical_spectral_physics(
         turb_cfg = physics_config.turbulence
         micro_cfg = physics_config.microphysics
         gwd_cfg = physics_config.gravity_wave_drag
+
+    from legoesm.core.tracers import option_tracers
+
+    options = option_tracers(micro_cfg)
+    if options:
+        raise ValueError(
+            "AIMIP spectral training and inference carry warm tracers only. "
+            f"{micro_cfg.scheme!r} requires {[t.name for t in options]}.")
 
     # Combined (legacy) path: a single callable computes every-step
     # physics including radiation.  Returned when ``split_rad=False``

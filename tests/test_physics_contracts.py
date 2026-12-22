@@ -119,12 +119,15 @@ EXCLUDED: frozenset[str] = frozenset(
         # _warm_rain = saturation-adjustment / autoconversion / accretion / rain-
         # evap helpers reused by Kessler/SB/Morrison/P3. Like _shared.py.
         "packages/atmosphere/legoesm/atmosphere/physics/microphysics/_warm_rain.py",
-        # RULE 5 switch primitives + ICON qsat_rho shared by the two ICON graupel
-        # ports (icon_graupel.py, icon_aes_graupel.py carry the contracts).
+        # RULE 5 switch primitives and ICON saturation shared by the ICON
+        # graupel, cloudice and AES graupel ports.
         "packages/atmosphere/legoesm/atmosphere/physics/microphysics/icon_switches.py",
         # WRF v4.8.0 Thompson init half (module PARAMETERs, gamma constants and
         # lookup tables); the scheme (thompson_wrf.py) carries the contract.
         "packages/atmosphere/legoesm/atmosphere/physics/microphysics/thompson_wrf_tables.py",
+        # ICON 2-moment init half (particle types, run-time coefficients, lookup tables,
+        # Phillips tables); the scheme (_icon_2mom.py) carries the contract.
+        "packages/atmosphere/legoesm/atmosphere/physics/microphysics/_icon_2mom_tables.py",
         "packages/atmosphere/legoesm/atmosphere/physics/microphysics/sdm/__init__.py",
         "packages/atmosphere/legoesm/atmosphere/physics/microphysics/sdm/config.py",
         "packages/atmosphere/legoesm/atmosphere/physics/microphysics/sdm/particles.py",

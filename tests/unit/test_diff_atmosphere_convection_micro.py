@@ -43,6 +43,8 @@ from legoesm.thermo import saturation_mixing_ratio
 
 from legoesm import constants
 
+jax.config.update("jax_enable_x64", True)
+
 # --- Fixture scale (kept tiny: gradients, not physics realism) -------------
 _NCOL = 16
 _NLEV = 10

@@ -10,8 +10,11 @@ from __future__ import annotations
 import importlib.util
 import pathlib
 
+import jax
 import numpy as np
 import pytest
+
+jax.config.update("jax_enable_x64", True)
 
 _P = (pathlib.Path(__file__).resolve().parents[2] / "scripts" / "validate"
       / "amip_bias" / "cover_vs_rh.py")

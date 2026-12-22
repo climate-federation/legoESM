@@ -2400,6 +2400,7 @@ class TestSlopeLimitNemoCap:
         rather than silently keep the DM95 taper (codex r7 P1)."""
         from types import SimpleNamespace
 
+        from legoesm.ocean.mpas_config import MPASOceanConfig
         from legoesm.ocean.physics.lateral_mixing.config import GMRediConfig
         from legoesm.ocean.physics.lateral_mixing.gm_redi_mpas import (
             gm_redi_tracer_tendency_mpas,
@@ -2408,7 +2409,8 @@ class TestSlopeLimitNemoCap:
         with pytest.raises(NotImplementedError, match="slope_limit"):
             # entry-guard fires before any mesh access
             gm_redi_tracer_tendency_mpas(
-                None, None, None, None, None, None, cfg)
+                None, None, None, None, None, None, cfg,
+                min_water_column_m=MPASOceanConfig().min_water_column_m)
 
 
 class TestNemoCentredBarotropic:

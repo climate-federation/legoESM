@@ -44,6 +44,8 @@ from legoesm.atmosphere.physics.convection.kain_fritsch import (
 from legoesm.atmosphere.physics.convection._plume import Plume
 from legoesm.atmosphere.physics.convection.mass_flux import compute_column_geometry
 
+jax.config.update("jax_enable_x64", True)
+
 
 def _destabilized_column(
     ncol: int = 2,

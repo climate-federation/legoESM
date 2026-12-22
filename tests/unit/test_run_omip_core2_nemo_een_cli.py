@@ -82,6 +82,7 @@ def test_dm2dc_hold_needs_dm2dc_and_a_day_divisor(monkeypatch):
             _core2().main()
 
 
+@pytest.mark.usefixtures("float64")
 def test_hold_window_mean_conserves_the_daily_shortwave():
     """Block means over 4 h must integrate to the same daily SW as the per-step
     windows (both normalise to a daily mean of 1)."""

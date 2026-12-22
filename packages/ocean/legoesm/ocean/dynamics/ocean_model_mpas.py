@@ -13,6 +13,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
+from legoesm.core.conservation import conservative_positive_clip
 from legoesm.core.field import Field
 from legoesm.core.operators_voronoi import divergence_cell_3d, tangential_velocity_3d
 from legoesm.core.precision import cast_pytree
@@ -1009,7 +1010,7 @@ class MPASOceanModel(IntegrationMixin):
                 T_new, S_new, state.eta.data, state.H_bathy.data,
                 mesh, z_coord, config.gm_redi,
                 eos=config.eos, eos_linear=config.eos_linear,
-                mask=mask,
+                mask=mask, min_water_column_m=config.min_water_column_m,
             )
             T_new = T_new + dt_tr * dT_gm * active_3d
             S_new = S_new + dt_tr * dS_gm * active_3d
@@ -1365,12 +1366,15 @@ class MPASOceanModel(IntegrationMixin):
 
         # Final state construction with explicit land masking
         T_final = T_corrected
-        # Clamp salinity >= 0.  The virtual_salt_flux closure uses a
-        # constant S_ref (not local S) so it can overshoot to negative
-        # values in shallow cells with large freshwater input (e.g.
-        # Hudson Bay).  The real_freshwater closure would avoid this
-        # but virtual_salt_flux is the standard Boussinesq approach.
-        S_final = jnp.maximum(S_corrected, 0.0)
+        # Keep salinity >= 0 without adding salt: the column's other cells pay
+        # for the clip (a column with net negative salt is still zeroed).  Two
+        # things undershoot: the smooth upwind side (#2994), and the
+        # virtual_salt_flux closure, which uses a constant S_ref (not local S)
+        # and can overshoot to negative values in shallow cells with large
+        # freshwater input (e.g. Hudson Bay).  The real_freshwater closure
+        # would avoid the latter, but virtual_salt_flux is the standard
+        # Boussinesq approach.
+        S_final, _ = conservative_positive_clip(S_corrected, h_k_new)
 
         # Padding edges (dvEdge = 0) see wind stress and vertical mixing but
         # nothing that balances them; zero them so they cannot grow without

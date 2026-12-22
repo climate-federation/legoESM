@@ -176,6 +176,7 @@ from __future__ import annotations
 import ctypes
 import ctypes.util
 import math
+from operator import truediv
 from typing import NamedTuple
 
 import jax
@@ -297,6 +298,10 @@ _MMB = (0.476221, -0.015896, 0.165977, 0.007468, -0.000141,
 _GSC_ZCONST_DEN, _GSC_CCSDEP, _GSC_CCDVTP, _GSC_CCDVTP_EXP, _GSC_P0 = 20.0, 0.26, 2.22e-5, -1.94, 101325.0
 _GSC_ZN0R, _GSC_ZN0R_EXP, _GSC_ZN0R_BASE, _GSC_VT_R = 8.0e6, 3.2, 0.01, 130.0
 _GSC_BEV_MU, _GSC_BEV_DEN, _GSC_GAMMA_VZ_OFF, _GSC_V0SNOW_GR = 5.5, 8.0, 4.5, 20.0
+# gscp_data.f90:86,132,217,360-365: getter coefficients and cloudice snow speed.
+_GSC_V0SNOW_CI = 25.0
+_ICON_DICE_CONV = 100.0e-6
+_ICON_DICE_DRIFT = 200.0e-6
 _GSC_CCSDEP_GAM_OFF = 5.0           # ccsdep: GAMMA((zv1s+5)/2)
 _GSC_LOG_BASE = 10.0                # graupel zlog_10 = LOG(10.0)
 # --- gscp_graupel.f90 local PARAMETERs and literals ---
@@ -393,22 +398,31 @@ class IconGraupelFields(NamedTuple):
 
 
 def icon_graupel_coefficients(config: IconGraupelConfig) -> dict[str, float]:
-    """``init_satpres_coeffs`` + ``gscp_set_coefficients(igscp=2)`` + the
-    per-call constants of ``graupel`` that depend only on them, as Python
+    """ICON one-moment initialization for igscp=2."""
+    return icon_1mom_coefficients(config, igscp=2, include_getters=False)
+
+
+def icon_1mom_coefficients(config, *, igscp: int, include_getters: bool = True) -> dict[str, float]:
+    """``init_satpres_coeffs`` + ``gscp_set_coefficients`` + the
+    per-call constants of the NWP one-moment kernels, as Python
     floats in the Fortran operation order (runtime EXP/GAMMA/** via glibc)."""
     if config.itype_satpres not in _SATPRES:
-        raise ValueError(f"Unknown itype_satpres {config.itype_satpres!r} for the ICON graupel "
-                         "scheme: ICON allows 1 (DWD) or 2 (IFS)")
+        raise ValueError(f"Unknown itype_satpres {config.itype_satpres!r} for ICON NWP microphysics "
+                         "(1 for DWD or 2 for IFS)")
+    if igscp not in (1, 2, 3, 9):
+        raise ValueError(f"Unknown ICON one-moment coefficient scheme {igscp!r}")
+    variable_rain = igscp == 2 and config.lvariable_rain_n0
     exp, log, pw, gam = _LIBM.exp, _LIBM.log, _LIBM.pow, _LIBM.tgamma
     c3les, c3ies, c4les, c4ies = _SATPRES[config.itype_satpres]
     mu = float(config.tune_mu_rain)
-    v0snow = _GSC_V0SNOW_GR if config.tune_v0snow <= 0.0 else float(config.tune_v0snow)
+    default_snow = _GSC_V0SNOW_GR if igscp == 2 else _GSC_V0SNOW_CI
+    v0snow = default_snow if config.tune_v0snow <= 0.0 else float(config.tune_v0snow)
     zams = _ZAMS_GR
     ccsvxp = -(_ZV1S / (_ZBMS + 1.0) + 1.0)
     ccsvel = zams * v0snow * gam(_ZBMS + _ZV1S + 1.0) * pw(zams * gam(_ZBMS + 1.0), ccsvxp)
     ccslxp = 1.0 / (_ZBMS + 1.0)
     zn0r = _GSC_ZN0R * exp(_GSC_ZN0R_EXP * mu) * pw(_GSC_ZN0R_BASE, -mu)
-    if not config.lvariable_rain_n0:
+    if not variable_rain:
         zn0r = zn0r * config.tune_rain_n0_factor
     zar = _ICON_PI * _ZRHOW / 6.0 * zn0r * gam(mu + 4.0)
     zcevxp = (mu + 2.0) / (mu + 4.0)
@@ -435,7 +449,7 @@ def icon_graupel_coefficients(config: IconGraupelConfig) -> dict[str, float]:
         zn0r=zn0r, zar=zar, zceff_min=float(config.tune_zceff_min), v0snow=v0snow,
         zcsg=float(config.tune_zcsg), zvz0i=float(config.tune_zvz0i),
         icesedi_exp=float(config.tune_icesedi_exp), rain_n0_factor=float(config.tune_rain_n0_factor),
-        mu_rain=mu, ageo_snow=zams, lvariable_rain_n0=float(config.lvariable_rain_n0),
+        mu_rain=mu, ageo_snow=zams, lvariable_rain_n0=float(variable_rain),
         c1es=_C1ES, c3les=c3les, c3ies=c3ies, c4les=c4les, c4ies=c4ies,
     )
     ln05 = log(0.5)
@@ -449,7 +463,14 @@ def icon_graupel_coefficients(config: IconGraupelConfig) -> dict[str, float]:
         cpv_m_cl=_ICON_CP_V - clw, cpv_m_ci=_ICON_CP_V - _ICON_CI,
     )
     c.update(_fixed_constants())
-    if config.lvariable_rain_n0:   # the mode as dict STRUCTURE: checkable under jit (vote V10)
+    if include_getters:
+        c.update(cloud_num=_ICON_CLOUD_NUM, zami=_ZAMI, zbms=_ZBMS, zams_ci=_ZAMS_GR,
+                 zams_gr=_ZAMS_GR, ztmix=_ZTMIX, zcnue=_ZCNUE, isnow_n0temp=2.0,
+                 zxiconv=_ZAMI * _powi3(getattr(config, "tune_dice_conv", _ICON_DICE_CONV)),
+                 zxidrift=_ZAMI * pw(_ICON_DICE_DRIFT, 3.0))
+    if igscp == 3:
+        c.update(cp_d=_CPD, r_d=_ICON_RD, zxstar=_ZXSTAR, x1o3=1.0 / 3.0, n0s_lo_fac=1.0)
+    if variable_rain:   # the mode as dict STRUCTURE: checkable under jit (vote V10)
         c["rain_n0_variable"] = 1.0
     return c
 
@@ -481,6 +502,9 @@ def _fixed_constants() -> dict[str, float]:
         sgdepw_b=_SGDEPW_B, ssdepe_a=_SSDEPE_A, ssdepe_b=_SSDEPE_B, sgdepe_a=_SGDEPE_A,
         sgdepe_b=_SGDEPE_B, evap_a=_EVAP_A, evap_b=_EVAP_B, evap_c=_EVAP_C, n0fac_q=_N0FAC_Q,
     )
+    # read by the ICON effective-radius port (get_params_for_reff_coefficients /
+    # get_cloud_number; vote E2 in .physics-validator/icon_oracle/effective_radius/port/RULES.md)
+    f.update(zami=_ZAMI, zbms=_ZBMS, cloud_num=_ICON_CLOUD_NUM)
     f.update({f"mma{i + 1}": v for i, v in enumerate(_MMA)})
     f.update({f"mmb{i + 1}": v for i, v in enumerate(_MMB)})
     return f
@@ -504,7 +528,7 @@ def _powi4(x):
     return x2 * x2
 
 
-def _poly_n0s(m, ztc, nnr):
+def poly_n0s(m, ztc, nnr):
     """gscp_graupel.f90:769-775 Field et al. (2005) moment polynomial, Fortran order."""
     return (m[0] + m[1] * ztc + m[2] * nnr + m[3] * ztc * nnr + m[4] * (ztc * ztc)
             + m[5] * (nnr * nnr) + m[6] * (ztc * ztc) * nnr + m[7] * ztc * (nnr * nnr)
@@ -544,7 +568,7 @@ def _rain_n0_multiplier(sw, factor, x):
     return jnp.where(factor >= 1.0, 1.0, 1.0 - sw.min(1.0 - factor, 1.0 - sw.min(1.0, x)))
 
 
-def _snow_dep_cap(sw, ssdep, zsvmax, zsvidep):
+def snow_dep_cap(sw, ssdep, zsvmax, zsvidep):
     """ICON: IF (ssdep > 0) ssdep = MIN(ssdep, zsvmax - zsvidep) (gscp_graupel.f90:1195-1203).
     Differentiable mode: MIN(ssdep, MAX(cap, 0)), equal to ICON's (ssdep and zsvmax
     share the sign of qv - qsat_ice and zsvidep <= zsvmax, so the cap is >= 0
@@ -568,6 +592,133 @@ def _cold_warm_dep(l4, t_le_t0, mw, evm, dep_cold, dep_melt, dep_evap):
     return _w(l4, _w(t_le_t0, dep_cold, _w(mw, _w(evm, dep_melt, zero), dep_evap)), zero)
 
 
+def icon_latent_heats(c, tg, variable):
+    """ICON latent heats used to convert the phase changes to heating."""
+    t0 = c["t0"]
+    if variable:
+        zlhv = c["alv"] + c["cpv_m_cl"] * (tg - t0) - c["r_v"] * tg
+        zlhs = c["als"] + c["cpv_m_ci"] * (tg - t0) - c["r_v"] * tg
+    else:
+        zlhv, zlhs = c["alv"], c["als"]
+    return zlhv, zlhs
+
+
+def icon_snow_sedimentation(exp, sw, c, tg, rhog, qsg, zqsk, llqs, zrho1o2, last, *, divide=truediv):
+    """Field et al. snow PSD and its sedimentation flux at the layer entrance."""
+    t0, w, zero = c["t0"], _w, jnp.zeros_like(tg)
+    wt = sw.w["temperature_width_K"]
+    if wt == 0:
+        ztc = _fmax(_fmin(tg - t0, c["n0s_tc_max"]), c["n0s_tc_min"])
+    else:
+        ztc = smooth_max_c1(smooth_min_c1(tg - t0, c["n0s_tc_max"], wt), c["n0s_tc_min"], wt)
+    nnr = c["n0s_nnr"]
+    alf = exp(poly_n0s([c[f"mma{i}"] for i in range(1, 11)], ztc, nnr) * c["zlog_10"])
+    bet = poly_n0s([c[f"mmb{i}"] for i in range(1, 11)], ztc, nnr)
+    m2s = sw.safe(qsg * rhog / c["zams"], llqs)
+    m3s = alf * exp(bet * _log(m2s))
+    hlp = c["zn0s1"] * exp(c["zn0s2"] * ztc)
+    zn0s = c["n0s_fac"] * m2s * _powi3(divide(m2s, m3s))
+    zn0s = sw.max(zn0s, c["n0s_lo_fac"] * hlp)
+    zn0s = sw.min(zn0s, c["n0s_hi_fac"] * hlp)
+    zn0s = sw.min(zn0s, c["n0s_max"])
+    zn0s = sw.max(zn0s, c["n0s_min"])
+    zn0s = w(llqs, zn0s, c["zn0s0"])
+    zcrim = w(llqs, c["ccsrim"] * zn0s, zero)
+    zcagg = w(llqs, c["ccsagg"] * zn0s, zero)
+    zbsdep = w(llqs, c["zbsdep"], zero)
+    zvz0s = w(llqs, c["ccsvel"] * exp(c["ccsvxp"] * _log(zn0s)), zero)
+    zlnqsk = zvz0s * exp(c["ccswxp"] * _log(sw.safe(zqsk, llqs))) * zrho1o2
+    zlnqsk = w(last, sw.max(zlnqsk, c["v_sedi_snow_min"]), zlnqsk)
+    zpks = w(llqs, zqsk * zlnqsk, zero)
+    return zn0s, zcrim, zcagg, zbsdep, zvz0s, zlnqsk, zpks
+
+
+def icon_first_fall_speed(sw, pres, cv, local):
+    """Initialize the carried fall speed where a species first appears."""
+    return _w(_and(pres, sw.le("comparison_rel_width", cv == 0.0, cv, jnp.abs(local))), local, cv)
+
+
+def icon_rain_sedimentation(exp, sw, c, zqrk, llqr, zrho1o2, last, carried_speed):
+    """Rain predictor shared by both ICON cloud-ice kernels."""
+    local_speed = c["zvz0r0"] * exp(c["zvzxp"] * jnp.log(sw.safe(zqrk, llqr))) * zrho1o2
+    local_speed = _w(last, sw.max(local_speed, c["v_sedi_rain_min"]), local_speed)
+    mass_flux = _w(llqr, zqrk * local_speed, jnp.zeros_like(zqrk))
+    carried = icon_first_fall_speed(sw, llqr, carried_speed, local_speed * c["zvzxp_ln1o2"])
+    return mass_flux, carried
+
+
+def icon_warm_rain(exp, sw, c, qcg, qrg, qnc, sb):
+    """Seifert–Beheng autoconversion and accretion in the selected cloud cells."""
+    w, zero = _w, jnp.zeros_like(qcg)
+    if not sw.diff:
+        ztau = _fmax(_fmin(1.0 - qcg / (qcg + qrg), c["tau_max"]), c["tau_min"])
+    else:   # 0/0 at qc = qr = 0 gives tau_max through gfortran's NaN rule: kept explicitly
+        qcr = qcg + qrg
+        # ztau feeds only scau/scac, which are 0 where sb is exactly 0: no division there
+        # (qc + qr < 1e-154 squares to 0 in the quotient's derivative; review C3, vote V1)
+        ok = (qcr > 0.0) & _on(sb)
+        ztau_c = sw.max(sw.min(1.0 - qcg / jnp.where(ok, qcr, 1.0), c["tau_max"]), c["tau_min"])
+        ztau = jnp.where(ok, ztau_c, _fmax(c["tau_max"], c["tau_min"]))
+    hlp = exp(c["zkphi2"] * _log(ztau))
+    # D28: a zero droplet number only where autoconversion is gated off -> 1 (forward identical)
+    qnc = sw.safe(qnc, (qnc > 0.0) | _on(sb))
+    au, ac = icon_sb_enhancement(c, ztau, hlp)
+    scau = c["zconst"] * qcg * qcg * qcg * qcg / (qnc * qnc) * au
+    scac = c["zkcac"] * qcg * qrg * ac
+    return w(sb, scau, zero), w(sb, scac, zero)
+
+
+def icon_sb_enhancement(c, tau, tau_power):
+    """Seifert–Beheng rain-fraction enhancement factors for the 1mom kernels."""
+    phi = c["zkphi1"] * tau_power * _powi3(1.0 - tau_power)
+    cloud_fraction = 1.0 - tau
+    return (1.0 + phi / (cloud_fraction * cloud_fraction),
+            _powi4(tau / (tau + c["zkphi3"])))
+
+
+def icon_crystal_mass(sw, c, rhog, qig, znin):
+    """Cloud ice mass per crystal within ICON's size limits."""
+    if sw.diff:   # D28: znin <= 0 -> the oracle's own value (+-inf/NaN through MIN/MAX), no gradient
+        okn = znin > 0.0
+        zmi_bad = jax.lax.stop_gradient(_fmax(c["zmi0"], _fmin(rhog * qig / znin, c["zmimax"])))
+        zmi = jnp.where(okn, sw.max(c["zmi0"], sw.min(rhog * qig / jnp.where(okn, znin, 1.0), c["zmimax"])),
+                        zmi_bad)
+    else:
+        zmi = _fmax(c["zmi0"], _fmin(rhog * qig / znin, c["zmimax"]))
+    return zmi
+
+
+def icon_rain_evaporation(exp, sw, c, zbev, zcev, lnqrk, tg, qvg, zqvsw, l6):
+    """ICON rain evaporation with the wet-bulb saturation cap."""
+    t0, zdt = c["t0"], c["zdt"]
+    w, zero = _w, jnp.zeros_like(tg)
+    zx1 = 1.0 + zbev * exp(c["zbevxp"] * lnqrk)
+    temp_c = tg - t0
+    maxevap = ((c["evap_a"] - c["evap_b"] * temp_c + c["evap_c"] * (temp_c * temp_c))
+               * (zqvsw - qvg) / zdt)
+    return w(l6, sw.min(zcev * zx1 * (zqvsw - qvg) * exp(c["zcevxp"] * lnqrk), maxevap), zero)
+
+
+def icon_fall_speed(exp, sw, c, qsum, rhog, v0, xp, fac):
+    """Exit-interface fall speed from the mean hydrometeor mass."""
+    zqmin, w, zero = c["zqmin"], _w, jnp.zeros_like(qsum)
+    p = sw.pres(~(qsum <= zqmin), qsum, zqmin)
+    return w(_not(p), zero, v0 * exp(xp * _log(sw.safe(qsum * 0.5 * rhog, p))) * fac)
+
+
+def icon_deposition_coefficients(exp, sw, c, tg, ppg, rhog, zqvsi, l27, llqs, zn0s, zqsk):
+    """Diffusion and snow PSD coefficients for deposition (section 2.7)."""
+    w = _w
+    zdvtp = c["ccdvtp"] * exp(c["dvtp_exp"] * _log(tg)) / ppg
+    zhi = c["ccshi1"] * zdvtp * rhog * zqvsi / (tg * tg)
+    hlp = zdvtp / (1.0 + zhi)
+    zcidep = w(l27, c["ccidep"] * hlp, c["zcidep0"])
+    cslam = sw.min(exp(c["ccslxp"] * _log(c["ccslam"] * zn0s / sw.safe(zqsk, llqs))), c["cslam_max"])
+    zcslam = w(_and(l27, llqs), cslam, c["zcslam0"])
+    zcsdep = w(_and(l27, llqs), 4.0 * zn0s * hlp, c["zcsdep0"])
+    return zcidep, zcslam, zcsdep
+
+
 def _level(c, opts, sw, carry, x):
     """One ICON k-iteration (gscp_graupel.f90:676-1455) for one column.
 
@@ -581,11 +732,8 @@ def _level(c, opts, sw, carry, x):
     zero = jnp.zeros_like(tg)
 
     # latent heats (:632-639) and rain N0 (:641-648)
-    if opts["lvariable_lh"]:
-        zlhv = c["alv"] + c["cpv_m_cl"] * (tg - t0) - c["r_v"] * tg
-        zlhs = c["als"] + c["cpv_m_ci"] * (tg - t0) - c["r_v"] * tg
-    else:
-        zlhv, zlhs = c["alv"], c["als"]
+    zlhv, zlhs = icon_latent_heats(c, tg, opts["lvariable_lh"])
+
     if opts["lvariable_rain_n0"]:
         q3 = c["n0fac_q"] * qrg
         log_n0fac = _log(_rain_n0_multiplier(sw, c["rain_n0_factor"], q3 * q3))
@@ -612,50 +760,24 @@ def _level(c, opts, sw, carry, x):
     zzai = zqik / zdtdh + carry["zprvi"] + carry["zpki"]
 
     # qs_prepare, isnow_n0temp = 2 (:753-802); llqs here is the pre-sedimentation flag
-    wt = sw.w["temperature_width_K"]
-    if wt == 0:
-        ztc = _fmax(_fmin(tg - t0, c["n0s_tc_max"]), c["n0s_tc_min"])
-    else:
-        ztc = smooth_max_c1(smooth_min_c1(tg - t0, c["n0s_tc_max"], wt), c["n0s_tc_min"], wt)
-    nnr = c["n0s_nnr"]
-    alf = _exp(_poly_n0s([c[f"mma{i}"] for i in range(1, 11)], ztc, nnr) * c["zlog_10"])
-    bet = _poly_n0s([c[f"mmb{i}"] for i in range(1, 11)], ztc, nnr)
-    m2s = sw.safe(qsg * rhog / c["zams"], llqs)
-    m3s = alf * _exp(bet * _log(m2s))
-    hlp = c["zn0s1"] * _exp(c["zn0s2"] * ztc)
-    zn0s = c["n0s_fac"] * m2s * _powi3(m2s / m3s)
-    zn0s = sw.max(zn0s, c["n0s_lo_fac"] * hlp)
-    zn0s = sw.min(zn0s, c["n0s_hi_fac"] * hlp)
-    zn0s = sw.min(zn0s, c["n0s_max"])
-    zn0s = sw.max(zn0s, c["n0s_min"])
-    zn0s = w(llqs, zn0s, c["zn0s0"])
-    zcrim = w(llqs, c["ccsrim"] * zn0s, zero)
-    zcagg = w(llqs, c["ccsagg"] * zn0s, zero)
-    zbsdep = w(llqs, c["zbsdep"], zero)
-    zvz0s = w(llqs, c["ccsvel"] * _exp(c["ccsvxp"] * _log(zn0s)), zero)
-    zlnqsk = zvz0s * _exp(c["ccswxp"] * _log(sw.safe(zqsk, llqs))) * zrho1o2
-    zlnqsk = w(last, sw.max(zlnqsk, c["v_sedi_snow_min"]), zlnqsk)
-    zpks = w(llqs, zqsk * zlnqsk, zero)
+    zn0s, zcrim, zcagg, zbsdep, zvz0s, zlnqsk, zpks = icon_snow_sedimentation(
+        _exp, sw, c, tg, rhog, qsg, zqsk, llqs, zrho1o2, last)
 
-    def first_v(pres, cv, local):
-        """ICON sets the fall speed at the first level holding the species
-        (carry == 0): comparison weight of ``cv <= 0`` with scale ``local``."""
-        return w(_and(pres, sw.le("comparison_rel_width", cv == 0.0, cv, jnp.abs(local))), local, cv)
+    zvzs = icon_first_fall_speed(sw, llqs, carry["zvzs"], zlnqsk * c["ccswxp_ln1o2"])
 
-    zvzs = first_v(llqs, carry["zvzs"], zlnqsk * c["ccswxp_ln1o2"])
 
     # qr_sedi, qg_sedi, qi_sedi (:810-851)
     zlnqrk = zvz0r * _exp(c["zvzxp"] * _log(sw.safe(zqrk, llqr))) * zrho1o2
     zlnqrk = w(last, sw.max(zlnqrk, c["v_sedi_rain_min"]), zlnqrk)
     zpkr = w(llqr, zqrk * zlnqrk, zero)
-    zvzr = first_v(llqr, carry["zvzr"], zlnqrk * c["zvzxp_ln1o2"])
+    zvzr = icon_first_fall_speed(sw, llqr, carry["zvzr"], zlnqrk * c["zvzxp_ln1o2"])
     zlnqgk = c["zvz0g"] * _exp(c["zexpsedg"] * _log(sw.safe(zqgk, llqg))) * zrho1o2
     zlnqgk = w(last, sw.max(zlnqgk, c["v_sedi_graupel_min"]), zlnqgk)
     zpkg = w(llqg, zqgk * zlnqgk, zero)
-    zvzg = first_v(llqg, carry["zvzg"], zlnqgk * c["zexpsedg_ln1o2"])
+    zvzg = icon_first_fall_speed(sw, llqg, carry["zvzg"], zlnqgk * c["zexpsedg_ln1o2"])
     zlnqik = c["zvz0i"] * _exp(c["zbvi"] * _log(sw.safe(zqik, llqi))) * zrhofac_qi
     zpki = w(llqi, zqik * zlnqik, zero)
-    zvzi = first_v(llqi, carry["zvzi"], zlnqik * c["zbvi_ln1o2"])
+    zvzi = icon_first_fall_speed(sw, llqi, carry["zvzi"], zlnqik * c["zbvi_ln1o2"])
     zvzr = w(last, sw.max(zvzr, c["v_sedi_rain_min"]), zvzr)
     zvzs = w(last, sw.max(zvzs, c["v_sedi_snow_min"]), zvzs)
     zvzg = w(last, sw.max(zvzg, c["v_sedi_graupel_min"]), zvzg)
@@ -701,13 +823,8 @@ def _level(c, opts, sw, carry, x):
 
     # 2.7 (:977-988)
     l27 = _or(llqi, llqs)
-    zdvtp = c["ccdvtp"] * _exp(c["dvtp_exp"] * _log(tg)) / ppg
-    zhi = c["ccshi1"] * zdvtp * rhog * zqvsi / (tg * tg)
-    hlp = zdvtp / (1.0 + zhi)
-    zcidep = w(l27, c["ccidep"] * hlp, c["zcidep0"])
-    cslam = sw.min(_exp(c["ccslxp"] * _log(c["ccslam"] * zn0s / sw.safe(zqsk, llqs))), c["cslam_max"])
-    zcslam = w(_and(l27, llqs), cslam, c["zcslam0"])
-    zcsdep = w(_and(l27, llqs), 4.0 * zn0s * hlp, c["zcsdep0"])
+    zcidep, zcslam, zcsdep = icon_deposition_coefficients(
+        _exp, sw, c, tg, ppg, rhog, zqvsi, l27, llqs, zn0s, zqsk)
 
     # 2.8 deposition nucleation (:994-1004)
     l28 = _and(sw.gt("temperature_width_K", tg < c["zthet"], c["zthet"] - tg, 1.0),
@@ -721,24 +838,9 @@ def _level(c, opts, sw, carry, x):
     t_gt_thn = sw.tgt(tg > c["zthn"], tg - c["zthn"])
     warm3 = _and(llqc, t_gt_thn)
     sb = _and(warm3, sw.pres(qcg > c["qc_sb_min"], qcg, c["qc_sb_min"]))
-    if not sw.diff:
-        ztau = _fmax(_fmin(1.0 - qcg / (qcg + qrg), c["tau_max"]), c["tau_min"])
-    else:   # 0/0 at qc = qr = 0 gives tau_max through gfortran's NaN rule: kept explicitly
-        qcr = qcg + qrg
-        # ztau feeds only scau/scac, which are 0 where sb is exactly 0: no division there
-        # (qc + qr < 1e-154 squares to 0 in the quotient's derivative; review C3, vote V1)
-        ok = (qcr > 0.0) & _on(sb)
-        ztau_c = sw.max(sw.min(1.0 - qcg / jnp.where(ok, qcr, 1.0), c["tau_max"]), c["tau_min"])
-        ztau = jnp.where(ok, ztau_c, _fmax(c["tau_max"], c["tau_min"]))
-    hlp = _exp(c["zkphi2"] * _log(ztau))
-    zphi = c["zkphi1"] * hlp * _powi3(1.0 - hlp)
-    qnc3dg = x["qnc3d"] if opts["use3dcdnc"] else x["qnc"]
-    omt = 1.0 - ztau
-    # D28: a zero droplet number only where autoconversion is gated off -> 1 (forward identical)
-    qnc3dg = sw.safe(qnc3dg, (qnc3dg > 0.0) | _on(sb))
-    scau = c["zconst"] * qcg * qcg * qcg * qcg / (qnc3dg * qnc3dg) * (1.0 + zphi / (omt * omt))
-    scac = c["zkcac"] * qcg * qrg * _powi4(ztau / (ztau + c["zkphi3"]))
-    scau, scac = w(sb, scau, zero), w(sb, scac, zero)
+    qnc = x["qnc3d"] if opts["use3dcdnc"] else x["qnc"]
+    scau, scac = icon_warm_rain(_exp, sw, c, qcg, qrg, qnc, sb)
+
     srfrz_ic = c["zcrfrz1"] * (_exp(c["zcrfrz2"] * (c["ztrfrz"] - tg)) - 1.0) * zeln7o4qrk
     srfrz = w(_and(warm3, llqr, t_lt_trfrz, sw.cgt(qrg > c["qr_frz_fac"] * qcg, qrg, c["qr_frz_fac"] * qcg)),
               srfrz_ic, zero)
@@ -807,13 +909,8 @@ def _level(c, opts, sw, carry, x):
     sagg2 = w(ci, zeff * qig * c["zcagg_g"] * zelnrimexp_g, zero)
     siau = w(ci, zeff * c["zciau"] * sw.pos(_fmax(qig - c["qi0"], 0.0), qig - c["qi0"],
                                             jnp.abs(qig) + jnp.abs(c["qi0"])), zero)
-    if sw.diff:   # D28: znin <= 0 -> the oracle's own value (+-inf/NaN through MIN/MAX), no gradient
-        okn = znin > 0.0
-        zmi_bad = jax.lax.stop_gradient(_fmax(c["zmi0"], _fmin(rhog * qig / znin, c["zmimax"])))
-        zmi = jnp.where(okn, sw.max(c["zmi0"], sw.min(rhog * qig / jnp.where(okn, znin, 1.0), c["zmimax"])),
-                        zmi_bad)
-    else:
-        zmi = _fmax(c["zmi0"], _fmin(rhog * qig / znin, c["zmimax"]))
+    zmi = icon_crystal_mass(sw, c, rhog, qig, znin)
+
     znid = rhog * qig / zmi
     kdep = zcidep * znid * _exp(c["dep_exp"] * _log(zmi))
     sidep_c = kdep * zqvsidiff
@@ -833,7 +930,7 @@ def _level(c, opts, sw, carry, x):
     ssdep_c = zcsdep * zxfac * zqvsidiff / (yl * yl)
     ssd_scale = jnp.abs(kssd) * sat_i
     ssdep_c = w(sw.gt("comparison_rel_width", ssdep_c > 0.0, ssdep_c, ssd_scale), ssdep_c * reduce_dep, ssdep_c)
-    ssdep_c = _snow_dep_cap(sw, ssdep_c, zsvmax, zsvidep)
+    ssdep_c = snow_dep_cap(sw, ssdep_c, zsvmax, zsvidep)
     ssdep_c = w(_not(qs_dep), -sw.pos(-_fmin(ssdep_c, 0.0), -ssdep_c, ssd_scale), ssdep_c)
     sgdep_c = ((c["sgdep_a"] - c["sgdep_b"] * tg + c["sgdep_c"] / ppg + c["sgdep_d"] * ppg)
                * zqvsidiff * zeln6qgk)
@@ -881,11 +978,8 @@ def _level(c, opts, sw, carry, x):
     # D27: the ramp sits on the subsaturated side (no negative evaporation)
     l6 = _and(llqr, sw.gt("comparison_rel_width", qvg + qcg <= zqvsw, zqvsw - (qvg + qcg),
                           jnp.abs(qvg + qcg) + jnp.abs(zqvsw)))
-    zx1 = 1.0 + zbev * _exp(c["zbevxp"] * lnqrk)
-    temp_c = tg - t0
-    maxevap = ((c["evap_a"] - c["evap_b"] * temp_c + c["evap_c"] * (temp_c * temp_c))
-               * (zqvsw - qvg) / zdt)
-    sev = w(l6, sw.min(zcev * zx1 * (zqvsw - qvg) * _exp(c["zcevxp"] * lnqrk), maxevap), zero)
+    sev = icon_rain_evaporation(_exp, sw, c, zbev, zcev, lnqrk, tg, qvg, zqvsw, l6)
+
     srfrz = w(_and(l6, t_gt_thn, t_lt_trfrz), srfrz_ic, srfrz)
     srfrz = w(_and(l6, _not(t_gt_thn)), zsrmax, srfrz)
 
@@ -927,16 +1021,14 @@ def _level(c, opts, sw, carry, x):
         f = q * rhog * v
         return w(_not(sw.pres(~(f <= zqmin), f, zqmin)), zero, f)
 
-    def vfall(qsum, v0, xp, fac):
-        p = sw.pres(~(qsum <= zqmin), qsum, zqmin)
-        return w(_not(p), zero, v0 * _exp(xp * _log(sw.safe(qsum * 0.5 * rhog, p))) * fac)
+
 
     zprvr, zprvs = flux(qrg, zvzr), flux(qsg, zvzs)
     zprvg, zprvi = flux(qgg, zvzg), flux(qig, zvzi)
-    nzvzr = vfall(qrg + x["qr_dn"], zvz0r, c["zvzxp"], zrho1o2)
-    nzvzs = vfall(qsg + x["qs_dn"], zvz0s, c["ccswxp"], zrho1o2)
-    nzvzg = vfall(qgg + x["qg_dn"], c["zvz0g"], c["zexpsedg"], zrho1o2)
-    nzvzi = vfall(qig + x["qi_dn"], c["zvz0i"], c["zbvi"], zrhofac_qi)
+    nzvzr = icon_fall_speed(_exp, sw, c, qrg + x["qr_dn"], rhog, zvz0r, c["zvzxp"], zrho1o2)
+    nzvzs = icon_fall_speed(_exp, sw, c, qsg + x["qs_dn"], rhog, zvz0s, c["ccswxp"], zrho1o2)
+    nzvzg = icon_fall_speed(_exp, sw, c, qgg + x["qg_dn"], rhog, c["zvz0g"], c["zexpsedg"], zrho1o2)
+    nzvzi = icon_fall_speed(_exp, sw, c, qig + x["qi_dn"], rhog, c["zvz0i"], c["zbvi"], zrhofac_qi)
     prr = 0.5 * (qrg * rhog * zvzr + zpkr)
     prs = 0.5 * (rhog * qsg * zvzs + zpks)
     pri = 0.5 * (rhog * qig * zvzi + zpki)
@@ -970,15 +1062,81 @@ _CARRY = ("zpkr", "zpks", "zpkg", "zpki", "zprvr", "zprvs", "zprvg", "zprvi", "z
           "zvzg", "zvzi", "dist_cldtop", "zqvsw_up", "qv_up", "qc_up", "qi_up", "qs_up", "qg_up")
 
 
-def _column(c, opts, sw, col):
+def icon_1mom_column(level, carry_names, sedimenting, c, opts, sw, col):
     """Levels k_start..nlev-1 of one column, top to bottom (the Fortran k-loop)."""
     nk = col["t"].shape[0]
-    nxt = {f"{q}_dn": jnp.concatenate([col[q][1:], col[q][-1:]]) for q in ("qr", "qs", "qg", "qi")}
+    nxt = {f"{q}_dn": jnp.concatenate([col[q][1:], col[q][-1:]]) for q in sedimenting}
     idx = jnp.arange(nk)
     xs = dict(col, **nxt, first=idx == 0, last=idx == nk - 1)
-    carry = {k: jnp.zeros((), col["t"].dtype) for k in _CARRY}
-    _, out = jax.lax.scan(lambda cr, x: _level(c, opts, sw, cr, x), carry, xs)
+    carry = {k: jnp.zeros((), col["t"].dtype) for k in carry_names}
+    _, out = jax.lax.scan(lambda cr, x: level(c, opts, sw, cr, x), carry, xs)
     return out
+
+
+def _column(c, opts, sw, col):
+    return icon_1mom_column(_level, _CARRY, ("qr", "qs", "qg", "qi"), c, opts, sw, col)
+
+
+def icon_1mom_bounds(fields, widths, iv_start, iv_end, k_start, name):
+    """Validate the static ICON one-moment switches and active domain."""
+    if set(widths) != set(_HARD_FIELDS):
+        raise ValueError(f"{name}: widths must name exactly {_HARD_FIELDS}, got {sorted(widths)}")
+    for k, v in widths.items():
+        validate_smoothing_width(f"{name} widths[{k!r}]", v)
+    sw = _Switches(widths)
+    f = fields
+    ncol, nlev = f.t.shape
+    if not (0 <= iv_start <= ncol and 0 <= iv_end <= ncol and 0 <= k_start <= nlev):
+        raise ValueError(f"{name}: bounds iv [{iv_start}, {iv_end}) k [{k_start}, {nlev}) "
+                         f"outside the [{ncol}, {nlev}] arrays")
+    return sw, ncol, nlev
+
+
+def icon_1mom_dtype(f, name):
+    """Require the uniform REAL(wp) dtype of ICON fields."""
+    # ICON is all REAL(wp): a float field of another dtype than t broke the scan carry with a
+    # TypeError (review round 4, codex 3, job 11744453; vote V31: refuse, never cast)
+    mixed = {k: str(jnp.asarray(v).dtype) for k, v in f._asdict().items()
+             if v is not None and jnp.issubdtype(jnp.asarray(v).dtype, jnp.floating)
+             and jnp.asarray(v).dtype != jnp.asarray(f.t).dtype}
+    if mixed:
+        raise ValueError(f"{name}: every float field must have t's dtype {jnp.asarray(f.t).dtype}; got {mixed}")
+
+
+def icon_1mom_call_coefficients(dtype, coefs, zdt, qi0, qc0, l_cv):
+    """Prepare the per-call coefficients in the state dtype."""
+    c = {k: jnp.asarray(v, dtype=dtype) for k, v in coefs.items()}
+    c.update(zdt=jnp.asarray(zdt, dtype), qi0=jnp.asarray(qi0, dtype),
+             qc0=jnp.asarray(qc0, dtype))
+    c["zdtr"] = 1.0 / c["zdt"]
+    c["z_heat_cap_r"] = c["cvdr"] if l_cv else c["cpdr"]
+    return c
+
+
+def icon_1mom_update(f, out, cs, ks, c, sw, ldass_lhn, ldiag_ttend, ldiag_qtend, species, surface):
+    """Write active state and pseudo-tendencies, preserving inactive buffers."""
+    upd = {k: getattr(f, k).at[cs, ks].set(out[k]) for k in species}
+    upd["qrsflux"] = f.qrsflux.at[cs, ks].set(out["qrsflux"]) if ldass_lhn else f.qrsflux
+    for k, g in surface:
+        upd[g] = getattr(f, g).at[cs].set(out[k][:, -1])
+    return icon_1mom_tendencies(f, upd, cs, ks, c["zdtr"], sw, ldiag_ttend, ldiag_qtend,
+                                ("qv", "qc", "qi", "qr", "qs"))
+
+
+def icon_1mom_tendencies(f, upd, cs, ks, zdtr, sw, ldiag_ttend, ldiag_qtend, moisture):
+    """Write the requested ICON pseudo-tendencies to their diagnostic subdomain."""
+    if ldiag_ttend:
+        upd["ddt_tend_t"] = f.ddt_tend_t.at[cs, ks].set((upd["t"][cs, ks] - f.t[cs, ks]) * zdtr)
+    if ldiag_qtend:
+        for q in moisture:
+            qin = getattr(f, q)[cs, ks]
+            lo, dq = -qin * zdtr, (upd[q][cs, ks] - qin) * zdtr
+            # dq >= lo always (q_out >= 0, rounding monotone): differentiable mode puts dq
+            # first so the q_in == q_out == 0 tie takes the state branch's derivative
+            # (gfortran keeps the first operand at ties; review round 3, C7, vote V24)
+            tend = _fmax(dq, lo) if sw.w["positive_part_rel_width"] > 0 else _fmax(lo, dq)
+            upd[f"ddt_tend_{q}"] = getattr(f, f"ddt_tend_{q}").at[cs, ks].set(tend)
+    return f._replace(**upd)
 
 
 def icon_graupel(fields: IconGraupelFields, coefs: dict, *, zdt, qi0, qc0, iv_start: int,
@@ -998,39 +1156,21 @@ def icon_graupel(fields: IconGraupelFields, coefs: dict, *, zdt, qi0, qc0, iv_st
     (ICON: OPTIONAL, read only in 3-D CDNC mode).  ``widths`` (static): :func:`icon_graupel_widths` of
     the config (RULE 5 smooth default) or :data:`ICON_GRAUPEL_HARD_LIMIT`
     (the oracle's hard form)."""
-    if set(widths) != set(_HARD_FIELDS):
-        raise ValueError(f"icon_graupel: widths must name exactly {_HARD_FIELDS}, got {sorted(widths)}")
-    for k, v in widths.items():
-        validate_smoothing_width(f"icon_graupel widths[{k!r}]", v)
-    sw = _Switches(widths)
     f = fields
-    ncol, nlev = f.t.shape
-    if not (0 <= iv_start <= ncol and 0 <= iv_end <= ncol and 0 <= k_start <= nlev):
-        raise ValueError(f"icon_graupel: bounds iv [{iv_start}, {iv_end}) k [{k_start}, {nlev}) "
-                         f"outside the [{ncol}, {nlev}] arrays")
+    sw, ncol, nlev = icon_1mom_bounds(f, widths, iv_start, iv_end, k_start, "icon_graupel")
     if ("rain_n0_variable" in coefs) != bool(lvariable_rain_n0):   # key presence is static under jit
         raise ValueError(f"icon_graupel: lvariable_rain_n0={lvariable_rain_n0} but the coefficients were "
                          f"built with lvariable_rain_n0={'rain_n0_variable' in coefs}")
     if use3dcdnc and f.qnc3d is None:
         raise ValueError("icon_graupel: use3dcdnc=True needs qnc3d (it may be None only in 1-D CDNC mode)")
-    # ICON is all REAL(wp): a float field of another dtype than t broke the scan carry with a
-    # TypeError (review round 4, codex 3, job 11744453; vote V31: refuse, never cast)
-    mixed = {k: str(jnp.asarray(v).dtype) for k, v in f._asdict().items()
-             if v is not None and jnp.issubdtype(jnp.asarray(v).dtype, jnp.floating)
-             and jnp.asarray(v).dtype != jnp.asarray(f.t).dtype}
-    if mixed:
-        raise ValueError(f"icon_graupel: every float field must have t's dtype {jnp.asarray(f.t).dtype}; got {mixed}")
+    icon_1mom_dtype(f, "icon_graupel")
     if iv_start >= iv_end:   # ICON: zero column iterations, nothing written
         return f
     if k_start >= nlev:      # ICON still clears the active columns' surface fluxes (gscp_graupel.f90:556-575)
         cs = slice(iv_start, iv_end)
         return f._replace(**{g: getattr(f, g).at[cs].set(0.0)
                              for g in ("prr_gsp", "prs_gsp", "pri_gsp", "prg_gsp")})
-    c = {k: jnp.asarray(v, dtype=f.t.dtype) for k, v in coefs.items()}
-    c.update(zdt=jnp.asarray(zdt, f.t.dtype), qi0=jnp.asarray(qi0, f.t.dtype),
-             qc0=jnp.asarray(qc0, f.t.dtype))
-    c["zdtr"] = 1.0 / c["zdt"]
-    c["z_heat_cap_r"] = c["cvdr"] if l_cv else c["cpdr"]
+    c = icon_1mom_call_coefficients(f.t.dtype, coefs, zdt, qi0, qc0, l_cv)
     opts = dict(lvariable_lh=ithermo_water != 0, lvariable_rain_n0=bool(lvariable_rain_n0),
                 use3dcdnc=bool(use3dcdnc), ldass_lhn=bool(ldass_lhn))
     cs, ks = slice(iv_start, iv_end), slice(k_start, None)
@@ -1038,23 +1178,9 @@ def icon_graupel(fields: IconGraupelFields, coefs: dict, *, zdt, qi0, qc0, iv_st
                                               "qs", "qg", "zninc", "qrsflux") + (("qnc3d",) if use3dcdnc else ())}
     col["qnc"] = jnp.broadcast_to(f.qnc[cs, None], col["t"].shape)
     out = jax.vmap(lambda cl: _column(c, opts, sw, cl))(col)
-    upd = {k: getattr(f, k).at[cs, ks].set(out[k]) for k in ("t", "qv", "qc", "qi", "qr", "qs", "qg")}
-    upd["qrsflux"] = f.qrsflux.at[cs, ks].set(out["qrsflux"]) if ldass_lhn else f.qrsflux
-    for k, g in (("prr", "prr_gsp"), ("prs", "prs_gsp"), ("pri", "pri_gsp"), ("prg", "prg_gsp")):
-        upd[g] = getattr(f, g).at[cs].set(out[k][:, -1])
-    zdtr = c["zdtr"]
-    if ldiag_ttend:
-        upd["ddt_tend_t"] = f.ddt_tend_t.at[cs, ks].set((upd["t"][cs, ks] - f.t[cs, ks]) * zdtr)
-    if ldiag_qtend:
-        for q in ("qv", "qc", "qi", "qr", "qs"):
-            qin = getattr(f, q)[cs, ks]
-            lo, dq = -qin * zdtr, (upd[q][cs, ks] - qin) * zdtr
-            # dq >= lo always (q_out >= 0, rounding monotone): differentiable mode puts dq
-            # first so the q_in == q_out == 0 tie takes the state branch's derivative
-            # (gfortran keeps the first operand at ties; review round 3, C7, vote V24)
-            tend = _fmax(dq, lo) if sw.w["positive_part_rel_width"] > 0 else _fmax(lo, dq)
-            upd[f"ddt_tend_{q}"] = getattr(f, f"ddt_tend_{q}").at[cs, ks].set(tend)
-    return f._replace(**upd)
+    return icon_1mom_update(f, out, cs, ks, c, sw, ldass_lhn, ldiag_ttend, ldiag_qtend,
+                            ("t", "qv", "qc", "qi", "qr", "qs", "qg"),
+                            (("prr", "prr_gsp"), ("prs", "prs_gsp"), ("pri", "pri_gsp"), ("prg", "prg_gsp")))
 
 
 def icon_graupel_microphysics(

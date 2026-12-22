@@ -1,0 +1,411 @@
+"""Cell-centred horizontal kinematics on spherical grids.
+
+Lat-lon uses centred differences, a polar vector halo and explicit
+``tan(latitude) / radius`` terms. On the other grids the diagnostic
+differentiates Earth-fixed Cartesian wind components and projects the
+derivatives onto the local tangent plane. This projection includes the
+spherical connection terms without a division by cos(latitude).
+
+* Cubed sphere uses its centred differences and scalar face halos. The
+  tangent-plane Jacobian accounts for the oblique grid-line directions.
+* FV3 duo uses the same Jacobian on its native A-grid centers and scalar halos.
+* Voronoi/MPAS uses its edge-normal Green-Gauss weights, with the centre
+  value subtracted to annihilate constants.
+* ICON triangles use the existing Green-Gauss east/north gradients.
+* Gaussian grids use spherical-harmonic analysis and the spectral gradient.
+
+The separate ``strain_rates`` entry point serves the sea ice. Its cubed-sphere
+branch uses the same Cartesian derivatives; Voronoi keeps its original
+componentwise ones.
+"""
+
+from __future__ import annotations
+
+from math import isqrt
+
+import jax
+import jax.numpy as jnp
+
+from legoesm.core.operators_3d import gradient_x_3d_core, gradient_y_3d_core
+from legoesm.core.operators_icon import grad_green_gauss
+from legoesm.grids.cubed_sphere import CubedSphereGrid, rotate_winds_grid_to_geo
+from legoesm.grids.factory import FV3DuoGridBundle
+from legoesm.grids.fv3_duo_halos import ext_scalar_sixface_allk
+from legoesm.grids.gaussian import GaussianGrid, sh_analysis_3d, spectral_gradient_3d
+from legoesm.grids.halo import pad_halo_4d
+from legoesm.grids.halo_latlon import pad_halo_vector_latlon
+from legoesm.grids.icon_grid import ICONGrid
+from legoesm.grids.latlon import LatLonGrid
+from legoesm.grids.voronoi import VoronoiMesh
+
+
+def _is_latlon_grid(grid) -> bool:
+    return isinstance(grid, LatLonGrid)
+
+
+def _is_voronoi_mesh(grid) -> bool:
+    return isinstance(grid, VoronoiMesh)
+
+
+def cell_gradient_voronoi(
+    f_cell: jnp.ndarray,
+    mesh: VoronoiMesh,
+) -> tuple[jnp.ndarray, jnp.ndarray]:
+    """Cell-centered Green-Gauss gradient on a Voronoi mesh.
+
+    ∂f/∂x|_C = (1/A_C) Σ_e f_e · n_e_x · L_e · s_{e,C}
+    ∂f/∂y|_C = (1/A_C) Σ_e f_e · n_e_y · L_e · s_{e,C}
+
+    where ``f_e = 0.5 · (f_{c1} + f_{c2})`` is the edge-averaged
+    value, ``n_e = (cos(angleEdge), sin(angleEdge))`` is the
+    edge-normal direction (oriented c1→c2 in ``cellsOnEdge``),
+    ``L_e = dvEdge`` is the edge length, ``s_{e,C} =
+    edgeSignOnCell`` is +1 if the edge-normal points out of C,
+    −1 otherwise, and ``A_C = areaCell``.
+
+    Boundary edges (single-cell) use ``f_e = f_{c1}`` (one-sided).
+
+    Returns
+    -------
+    df_dx, df_dy : array ``(nCells,)``
+    """
+    eoc = mesh.edgesOnCell  # (maxEdges, nCells)
+    sign = mesh.edgeSignOnCell  # (maxEdges, nCells)
+    mask = (eoc >= 0).astype(f_cell.dtype)
+    eoc_safe = jnp.maximum(eoc, 0)
+
+    c1 = mesh.cellsOnEdge[0]
+    c2 = mesh.cellsOnEdge[1]
+    c1_safe = jnp.maximum(c1, 0)
+    c2_safe = jnp.maximum(c2, 0)
+    interior = c2 >= 0
+    f_edge = jnp.where(
+        interior,
+        0.5 * (f_cell[c1_safe] + f_cell[c2_safe]),
+        f_cell[c1_safe],
+    )
+
+    cos_a = jnp.cos(mesh.angleEdge)
+    sin_a = jnp.sin(mesh.angleEdge)
+    dv = mesh.dvEdge
+
+    f_e_x = f_edge * cos_a * dv
+    f_e_y = f_edge * sin_a * dv
+
+    f_e_x_gathered = f_e_x[eoc_safe]  # (maxEdges, nCells)
+    f_e_y_gathered = f_e_y[eoc_safe]
+
+    flux_x = sign * f_e_x_gathered * mask
+    flux_y = sign * f_e_y_gathered * mask
+
+    df_dx = jnp.sum(flux_x, axis=0) / mesh.areaCell
+    df_dy = jnp.sum(flux_y, axis=0) / mesh.areaCell
+    return df_dx, df_dy
+
+
+def _strain_rates_voronoi(
+    u_ice: jnp.ndarray,
+    v_ice: jnp.ndarray,
+    mesh: VoronoiMesh,
+) -> tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray]:
+    """Strain rate tensor on a Voronoi mesh via Green-Gauss cell gradients.
+
+    Cell-centered (u, v) on the MPAS mesh use the same local
+    east-north basis as cubed-sphere / lat-lon.  The Green-Gauss
+    gradient is a first-order-accurate cell-centered estimator
+    that is exact for linear fields.
+
+    Returns
+    -------
+    eps_11, eps_22, eps_12 : array ``(nCells,)``
+    """
+    du_dx, du_dy = cell_gradient_voronoi(u_ice, mesh)
+    dv_dx, dv_dy = cell_gradient_voronoi(v_ice, mesh)
+    eps_11 = du_dx
+    eps_22 = dv_dy
+    eps_12 = 0.5 * (du_dy + dv_dx)
+    return eps_11, eps_22, eps_12
+
+
+def _strain_rates_cubed_sphere(
+    u_ice: jnp.ndarray,
+    v_ice: jnp.ndarray,
+    grid: CubedSphereGrid,
+) -> tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray]:
+    """Strain rate tensor in the local orthonormal grid basis.
+
+    Grid lines cross at up to 30 degrees from a right angle, so a difference
+    along ``j`` is not the derivative along the second basis vector; the
+    Cartesian form also carries the turning of the basis (#3031).
+    """
+    x, y = _cubed_sphere_basis(grid)
+    wind = u_ice[..., None] * x + v_ice[..., None] * y
+    d_e, d_n = _cubed_sphere_cartesian_gradient(
+        wind[..., None, :], *_tangent_basis(grid.lat, grid.lon), grid)
+    cos_a, sin_a = grid.cos_angle[..., None], grid.sin_angle[..., None]
+    d_x = cos_a * d_e[..., 0, :] + sin_a * d_n[..., 0, :]
+    d_y = -sin_a * d_e[..., 0, :] + cos_a * d_n[..., 0, :]
+    return (jnp.sum(d_x * x, axis=-1), jnp.sum(d_y * y, axis=-1),
+            0.5 * jnp.sum(d_x * y + d_y * x, axis=-1))
+
+
+def cubed_sphere_tensor_divergence(
+    s11: jnp.ndarray,
+    s22: jnp.ndarray,
+    s12: jnp.ndarray,
+    grid: CubedSphereGrid,
+) -> tuple[jnp.ndarray, jnp.ndarray]:
+    """Divergence of a symmetric tangent tensor, both in the grid basis.
+
+    ``S = s11 xx + s22 yy + s12 (xy + yx)`` is differentiated as nine
+    Earth-fixed components (scalars, so face halos need no rotation).
+    Second order, NOT discretely conservative: for a localised stress patch
+    the net torque is 3.8e-5 of the summed force and the work differs from
+    -sum(A S:eps) by 0.03 % at C96. The exact adjoint of ``strain_rates``
+    closes the work but its force at panel edges diverges (47x at C192).
+    """
+    x, y = _cubed_sphere_basis(grid)
+    east, north = _tangent_basis(grid.lat, grid.lon)
+    # rows S[a, :] = x_a (s11 x + s12 y) + y_a (s12 x + s22 y)
+    tensor = (x[..., :, None] * (s11[..., None] * x + s12[..., None] * y)[..., None, :]
+              + y[..., :, None] * (s12[..., None] * x + s22[..., None] * y)[..., None, :])
+    d_e, d_n = _cubed_sphere_cartesian_gradient(tensor, east, north, grid)
+    div = jnp.sum(d_e * east[..., :, None] + d_n * north[..., :, None], axis=-2)
+    return jnp.sum(div * x, axis=-1), jnp.sum(div * y, axis=-1)
+
+
+def _strain_rates_latlon(
+    u_ice: jnp.ndarray,
+    v_ice: jnp.ndarray,
+    grid: LatLonGrid,
+) -> tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray]:
+    """Strain rate tensor on a lat-lon A-grid with spherical metric (F10).
+
+    Centered finite differences in (x = r·cosθ·dλ, y = r·dθ)
+    coordinates.  ``grid.dx`` is the 2-cell zonal distance
+    ``2 · r · cosθ · dλ`` and ``grid.dy`` is the 2-cell meridional
+    distance ``2 · r · dθ``, so the centered differences give the
+    ``(1/h)∂/∂`` velocity-gradient terms
+
+        du_dx = (u[i, j+1] - u[i, j-1]) / dx(i)  = (1/(r cosθ)) ∂u/∂λ
+        dv_dy = (v[i+1, j] - v[i-1, j]) / dy(i)  = (1/r) ∂v/∂θ        ...
+
+    The rate-of-strain tensor on a sphere (orthogonal curvilinear coords
+    h1 = r cosθ, h2 = r) additionally carries spherical-METRIC terms from the
+    Christoffel symbols (``∂h1/∂θ = -r sinθ``):
+
+        eps_11 = du_dx - (v · tanθ) / r
+        eps_22 = dv_dy                       (no metric term; ∂h2/∂λ = 0)
+        eps_12 = 0.5 (du_dy + dv_dx) + (u · tanθ) / (2 r)
+
+    These were previously omitted (valid only at low latitude); including them
+    makes divergence / shear correct away from the equator (F10).
+
+    The metric coefficient uses the EXACT ``tanθ`` (MITgcm SEAICE
+    ``k2 = -tanφ/a`` convention) on every cell-center row — it is NOT clipped,
+    so 1° and finer grids (centers at ±89.5° and beyond) get the correct
+    polar value rather than a capped one.  ``create_latlon_grid`` places cell
+    centers strictly inside the poles, so ``tanθ`` is finite; ``step_sea_ice``
+    rejects (with a clear error) any lat-lon grid whose rows reach the exact
+    pole (``cosθ → 0``) under EVP/mEVP.  NOTE: this metric correction does not
+    resolve the missing tripolar fold; very-high-latitude lat-lon EVP should
+    still be cross-checked against the cubed-sphere / MPAS backends (visual
+    ice-drift verification recommended; see CLAUDE.md spatial-artifact guidance).
+
+    Polar rows: the halo padder folds across the pole; centered differences
+    then see physical neighbours.
+
+    Parameters
+    ----------
+    u_ice, v_ice : array ``(n_lat, n_lon)``
+        Ice velocity components [m/s].
+    grid : LatLonGrid
+
+    Returns
+    -------
+    eps_11, eps_22, eps_12 : arrays ``(n_lat, n_lon)``
+        Strain rate tensor components [1/s].
+    """
+    u_pad, v_pad = pad_halo_vector_latlon(u_ice, v_ice, halo=1)
+    dx = grid.dx  # (n_lat, n_lon)
+    dy = grid.dy[:, None]  # broadcast to (n_lat, 1)
+
+    du_dx = (u_pad[1:-1, 2:] - u_pad[1:-1, :-2]) / dx
+    du_dy = (u_pad[2:, 1:-1] - u_pad[:-2, 1:-1]) / dy
+    dv_dx = (v_pad[1:-1, 2:] - v_pad[1:-1, :-2]) / dx
+    dv_dy = (v_pad[2:, 1:-1] - v_pad[:-2, 1:-1]) / dy
+
+    # Spherical-metric coefficient tanθ / r = sinθ / (r cosθ).  Computed via
+    # sin/cos with |cosθ| floored at 1e-12 ONLY at the exact pole: real
+    # cell-centered grids have cosθ >= ~0.009 even at 89.5°, so the floor never
+    # binds and the coefficient is the EXACT tanθ; it only prevents inf/NaN if a
+    # degenerate grid places a row exactly at ±90° (a NaN-safety floor, not a
+    # tunable, and NOT the rejected hard clip — it does not cap real-grid rows).
+    cos_lat = jnp.cos(grid.lat)
+    cos_safe = jnp.where(jnp.abs(cos_lat) < 1e-12, 1e-12, cos_lat)
+    metric = (jnp.sin(grid.lat) / cos_safe / grid.radius)[:, None]  # (n_lat, 1)
+
+    eps_11 = du_dx - v_ice * metric
+    eps_22 = dv_dy
+    eps_12 = 0.5 * (du_dy + dv_dx) + 0.5 * u_ice * metric
+    return eps_11, eps_22, eps_12
+
+
+def strain_rates(
+    u_ice: jnp.ndarray,
+    v_ice: jnp.ndarray,
+    grid,
+) -> tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray]:
+    """Compute the symmetric strain rate tensor with the sea-ice stencils.
+
+    Grid-agnostic dispatcher:
+        * ``CubedSphereGrid`` → centered FD of the Cartesian wind with the
+          oblique grid-line Jacobian.
+        * ``LatLonGrid`` → A-grid centered FD with spherical connection terms.
+        * ``VoronoiMesh`` → Green-Gauss cell-centered gradient via
+          existing MPAS connectivity (``edgesOnCell``,
+          ``edgeSignOnCell``, ``angleEdge``).
+
+    Voronoi retains its original componentwise derivatives.
+    """
+    if _is_voronoi_mesh(grid):
+        return _strain_rates_voronoi(u_ice, v_ice, grid)
+    if _is_latlon_grid(grid):
+        return _strain_rates_latlon(u_ice, v_ice, grid)
+    if not isinstance(grid, CubedSphereGrid):
+        raise TypeError(f"unsupported grid {type(grid).__name__} for strain_rates")
+    return _strain_rates_cubed_sphere(u_ice, v_ice, grid)
+
+
+def _tangent_basis(lat, lon):
+    sin_lat, cos_lat = jnp.sin(lat), jnp.cos(lat)
+    sin_lon, cos_lon = jnp.sin(lon), jnp.cos(lon)
+    east = jnp.stack((-sin_lon, cos_lon, jnp.zeros_like(lon)), axis=-1)
+    north = jnp.stack((-sin_lat * cos_lon, -sin_lat * sin_lon, cos_lat), axis=-1)
+    return east, north
+
+
+def _cubed_sphere_basis(grid):
+    """Orthonormal grid basis: x along ``i`` grid lines, y 90 degrees left of it."""
+    east, north = _tangent_basis(grid.lat, grid.lon)
+    cos_a, sin_a = grid.cos_angle[..., None], grid.sin_angle[..., None]
+    return cos_a * east + sin_a * north, -sin_a * east + cos_a * north
+
+
+def _cubed_sphere_cartesian_gradient(wind, east, north, grid):
+    nlev = wind.shape[-2]
+    if wind.shape[1] < 2 or wind.shape[2] < 2:
+        raise ValueError("cube horizontal derivatives need at least 2x2 cells "
+                         f"per face, got {wind.shape[1:3]}")
+    if isinstance(grid, FV3DuoGridBundle):
+        position = jnp.cross(east, north) * grid.ctx_np["radius"]
+    else:
+        position = jnp.stack((grid.x_cart, grid.y_cart, grid.z_cart), axis=-1) * grid.radius
+    fields = jnp.concatenate((wind.reshape(*wind.shape[:-2], 3 * nlev), position), axis=-1)
+    if isinstance(grid, FV3DuoGridBundle):
+        ng, n = grid.ng, grid.n
+        ci = slice(ng, ng + n)
+        ring = slice(ng - 1, ng + n + 1)
+        stack = jnp.pad(fields, ((0, 0), (ng, ng), (ng, ng), (0, 0)))
+        padded = ext_scalar_sixface_allk(stack, grid.ctx_jax.tab, "A")[:, ring, ring]
+        dx, dy = (jnp.stack([gs[key][ci, ci] for gs in grid.ctx_np["gs6"]])
+                  for key in ("dxa", "dya"))
+    else:
+        offsets = grid.halo_interp_offsets if grid.duogrid is None else None
+        padded = pad_halo_4d(fields, interp_offsets=offsets, duogrid=grid.duogrid)
+        dx, dy = grid.dx, grid.dy
+    dx = gradient_x_3d_core(padded, dx)
+    dy = gradient_y_3d_core(padded, dy)
+
+    # P1: use the same halo and differences for the position Jacobian.
+    x_e = jnp.sum(dx[..., -3:] * east, axis=-1)[..., None, None]
+    x_n = jnp.sum(dx[..., -3:] * north, axis=-1)[..., None, None]
+    y_e = jnp.sum(dy[..., -3:] * east, axis=-1)[..., None, None]
+    y_n = jnp.sum(dy[..., -3:] * north, axis=-1)[..., None, None]
+    det = x_e * y_n - x_n * y_e
+    wind_x = dx[..., :-3].reshape(wind.shape)
+    wind_y = dy[..., :-3].reshape(wind.shape)
+    return (y_n * wind_x - x_n * wind_y) / det, (x_e * wind_y - y_e * wind_x) / det
+
+
+def _voronoi_cartesian_gradient(wind, mesh):
+    fields = wind.reshape(wind.shape[0], 3 * wind.shape[1])
+    # P2: subtract the centre value times the Green-Gauss row sum.
+    fields_with_one = jnp.concatenate((fields, jnp.ones_like(fields[:, :1])), axis=-1)
+    d_e, d_n = jax.vmap(cell_gradient_voronoi, in_axes=(-1, None), out_axes=-1)(
+        fields_with_one, mesh,
+    )
+    return (
+        (d_e[:, :-1] - fields * d_e[:, -1:]).reshape(wind.shape),
+        (d_n[:, :-1] - fields * d_n[:, -1:]).reshape(wind.shape),
+    )
+
+
+def horizontal_deformation_divergence(
+    u: jax.Array,
+    v: jax.Array,
+    grid: CubedSphereGrid | FV3DuoGridBundle | LatLonGrid | VoronoiMesh | ICONGrid | GaussianGrid,
+) -> tuple[jax.Array, jax.Array]:
+    """Return ``(hdef2, hdiv)`` at full-level cell centres.
+
+    ``u`` and ``v`` are horizontal velocities [m/s] with levels last.
+    Cubed sphere uses ``(nface, nx, ny, nlev)`` in the local orthonormal
+    grid wind basis. FV3 duo uses that shape with geographic east/north
+    winds. Lat-lon and Gaussian use ``(nlat, nlon, nlev)`` and
+    Voronoi/MPAS and ICON use ``(ncell, nlev)``, all in geographic east/north.
+
+    The outputs share the input shape. For the symmetric covariant strain
+    tensor ``eps``, ``hdef2 = (eps11 - eps22)**2 + (2 * eps12)**2`` [s^-2]
+    and ``hdiv = eps11 + eps22`` [s^-1]. Each level is independent.
+
+    Raises ValueError for an unsupported grid type.
+    """
+    if isinstance(grid, LatLonGrid):
+        eps11, eps22, eps12 = jax.vmap(strain_rates, in_axes=(-1, -1, None), out_axes=-1)(
+            u, v, grid,
+        )
+        return (eps11 - eps22) ** 2 + (2 * eps12) ** 2, eps11 + eps22
+
+    if isinstance(grid, CubedSphereGrid):
+        lat, lon = grid.lat, grid.lon
+        u, v = rotate_winds_grid_to_geo(u, v, grid.angle[..., None])
+    elif isinstance(grid, FV3DuoGridBundle):
+        ci = slice(grid.ng, grid.ng + grid.n)
+        lat, lon = (jnp.stack([gs[key][ci, ci] for gs in grid.ctx_np["gs6"]])
+                    for key in ("agrid_lat", "agrid_lon"))
+    elif isinstance(grid, VoronoiMesh):
+        lat, lon = grid.latCell, grid.lonCell
+    elif isinstance(grid, ICONGrid):
+        lat, lon = grid.cell_lat, grid.cell_lon
+    elif isinstance(grid, GaussianGrid):
+        lat, lon = grid.lat2d, grid.lon2d
+    else:
+        raise ValueError(f"unsupported grid_type {type(grid).__name__} for horizontal kinematics")
+
+    east, north = _tangent_basis(lat, lon)
+    wind = u[..., None] * east[..., None, :] + v[..., None] * north[..., None, :]
+    if isinstance(grid, (CubedSphereGrid, FV3DuoGridBundle)):
+        d_e, d_n = _cubed_sphere_cartesian_gradient(wind, east, north, grid)
+    elif isinstance(grid, VoronoiMesh):
+        d_e, d_n = _voronoi_cartesian_gradient(wind, grid)
+    elif isinstance(grid, ICONGrid):
+        d_e, d_n = grad_green_gauss(wind, grid)
+    else:  # GaussianGrid, checked above
+        fields = wind.reshape(*u.shape[:-1], 3 * u.shape[-1])
+        # The transforms need static sizes. Recover the same grid dimensions
+        # from array shapes when GaussianGrid is passed as an argument to jit.
+        # Triangular SH packing has n_sh = (n_max + 1) * (n_max + 2) / 2.
+        n_sh = grid.ms.size
+        n_max = (isqrt(8 * n_sh + 1) - 3) // 2
+        if n_sh != (n_max + 1) * (n_max + 2) // 2 or n_sh == 0:
+            raise ValueError(f"Gaussian harmonic count {n_sh} is not triangular")
+        grid = grid._replace(n_lat=grid.lat.size, n_lon=grid.lon.size, n_max=n_max)
+        d_e, d_n = spectral_gradient_3d(grid, sh_analysis_3d(grid, fields))
+        d_e, d_n = d_e.reshape(wind.shape), d_n.reshape(wind.shape)
+
+    east = east[..., None, :]
+    north = north[..., None, :]
+    du_dx = jnp.sum(d_e * east, axis=-1)
+    dv_dy = jnp.sum(d_n * north, axis=-1)
+    shear = jnp.sum(d_e * north + d_n * east, axis=-1)
+    return (du_dx - dv_dy) ** 2 + shear**2, du_dx + dv_dy

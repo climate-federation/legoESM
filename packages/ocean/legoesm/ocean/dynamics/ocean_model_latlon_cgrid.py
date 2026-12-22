@@ -6902,6 +6902,7 @@ class LatLonCGridOceanModel:
             raise ValueError(
                 "implicit_ice_ocean_top_drag=True requires the recorded "
                 "OceanSurfaceForcing.ice_ocean_top_drag_rCdu input")
+        stored = state
         state = cast_pytree(state, None, "compute")
         # store_tracer_budget (static): collect the record of this step's
         # temperature content changes; ``None`` keeps every path untouched.
@@ -12317,8 +12318,9 @@ class LatLonCGridOceanModel:
 
         # 9. Conservation fixers
         if _cfg_b.use_conservation_fixer and _apply_implicit_vmix:
+            # ``stored``: close in the dtype the last cast keeps
             state_new = ocean_conservation_fixer(
-                state_new, state, _grid, _zc, _cfg_b,
+                state_new, stored, _grid, _zc, _cfg_b,
             )
 
         # Prescribed-flow lever: FINAL re-pin.  The implicit vertical-mixing

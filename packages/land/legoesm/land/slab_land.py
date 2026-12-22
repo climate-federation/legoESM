@@ -208,10 +208,11 @@ def step_land_with_diagnostics(
     are used as-is, so callers that care must count them from ``converged``.
     """
     if isinstance(config.surface_scheme, TwoLeafCanopyConfig):
-        return _step_land_canopy(
+        result = _step_land_canopy(
             state, forcing, config, U_min, dt,
             lat=lat, carbon_state=carbon_state, doy=doy,
             land_params=land_params)
+        return _restore_carry_dtypes(state, carbon_state, result)
 
     # Fail-early: a surface_scheme that is neither canopy nor SimpleSEB would
     # otherwise SILENTLY run the bulk SEB path below (matches the
@@ -491,6 +492,12 @@ def step_land_with_diagnostics(
         salt_flux=jnp.zeros_like(T_soil),
     )
 
+    result = new_state, response, carbon_state_new, surface_out
+    return _restore_carry_dtypes(state, carbon_state, result)
+
+
+def _restore_carry_dtypes(state, carbon_state, result):
+    new_state, response, carbon_state_new, surface_out = result
     # Carry-dtype stability (mirrors multilayer_land, commit 49e9fa41e): under
     # JAX_ENABLE_X64 float64 forcing / land_params / lat promote the slab
     # updates (T_soil, W_bucket, snow_*, runoff) and the carbon pools to

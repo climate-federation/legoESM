@@ -496,3 +496,5 @@ nothing at or below saturation.  Supersedes the dry-cell lines above (2.78e-8 kg
 dry-column water source (7.2e-4 kg/m^2): `dry_column_probe.py` (20 levels, 220-300 K, 60 s,
 1000 calls, default widths) gives 9.0e-4 kg/m^2 created at call 1 and 1.6e-3 at call 1000 on the
 old code, exactly 0 on the new; the dry cell alone gives 0.  R3 is closed.
+
+R14 also covers `gscp_graupel.f90:101`, the `#ifdef _OPENACC` body of `make_normalized` (flushes |v| <= 2.225073858507201e-308 to 0). The CPU build compiles the identity at :112. The OpenACC body is uncovered. Vote Q11 (Claude a / GLM a / codex a, stream small-rem 2026-12-21), precedent `gscp_ice.f90:168`.

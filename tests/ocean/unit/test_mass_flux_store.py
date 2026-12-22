@@ -607,8 +607,9 @@ def test_w_identity_residual_tracks_the_state_precision():
 
     if not jax.config.jax_enable_x64:
         pytest.skip("needs JAX_ENABLE_X64=1 to build the float64 arm")
-    _g32, z32, m32, s32 = _setup(store=True)
-    e32, r32, dt32 = _w_identity_residuals(m32, z32, _perturbed(s32))
+    with _precision_policy(PrecisionPolicy.fp32()):
+        _g32, z32, m32, s32 = _setup(store=True)
+        e32, r32, dt32 = _w_identity_residuals(m32, z32, _perturbed(s32))
     with _precision_policy(PrecisionPolicy.fp64()):
         _g64, z64, m64, s64 = _setup(store=True)
         e64, r64, dt64 = _w_identity_residuals(m64, z64, _perturbed(s64))
@@ -867,6 +868,8 @@ def test_seed_normalizes_a_wrong_dtype_stored_slot():
 
     if not jax.config.jax_enable_x64:
         pytest.skip("needs JAX_ENABLE_X64=1 to build an f64 slot")
+    from legoesm.core.precision import PrecisionPolicy, set_policy
+    set_policy(PrecisionPolicy.fp32())  # the slot is f32 storage
     _g, _z, model, state = _setup(store=True)
     stepped = model.step(_perturbed(state), _DT)
     want = np.asarray(stepped.mass_flux_u.data).dtype

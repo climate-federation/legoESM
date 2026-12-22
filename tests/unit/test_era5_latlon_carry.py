@@ -430,3 +430,83 @@ def test_scale_build_latlon_samples_seed_the_ice_skin():
         kws = {k.arg: ast.unparse(k.value) for k in n.keywords if k.arg}
         assert kws.get("ice_skin_prognostic") == "_skin"
     assert "_skin = bool(config.ice_skin_prognostic)" in src
+
+
+@pytest.mark.parametrize("scheme,variant,lwf", [
+    ("seifert_beheng", "icon_2mom", False),
+    ("seifert_beheng", "icon_2mom", True),
+    ("icon_cloudice2mom", "gsam_m2005", False),
+    ("seifert_beheng", "gsam_m2005", False),
+])
+def test_aimip_latlon_option_segment(tmp_path, scheme, variant, lwf):
+    import jax
+    from legoesm import constants
+    from legoesm.core.tracers import option_tracers
+    from legoesm.driver.compiled_segments import pack_forcing
+    from legoesm.driver.config import DycoreConfig, ExperimentConfig, GridConfig
+    from legoesm.driver.model_driver import ModelDriver
+    from legoesm.training.training_driver import build_training_segment
+
+    cfg = ExperimentConfig(
+        grid=GridConfig(grid_type="latlon", resolution=4, nlev=5, vertical_coord="sigma"),
+        dycore=DycoreConfig(discretization="latlon_cgrid", dt=300.0, energy_fixer=False),
+        precision="fp64", radiation="none", convection="none", turbulence="none",
+        gravity_wave_drag="none", microphysics=scheme, seifert_beheng_variant=variant,
+        icon_2mom_lprogmelt=lwf)
+    model = ModelDriver(cfg, output_dir=tmp_path)
+    model.setup()
+    grid, sigma = model.grid, model.sigma
+    carry = era5_to_latlon_carry(
+        _synthetic_era5(), grid, sigma, target_phis=jnp.zeros_like(grid.grid_lat),
+        microphysics=scheme, microphysics_config=cfg)
+    options = {t.name for t in option_tracers(cfg)}
+    if not options:
+        assert carry.option_moisture is None
+        return
+    assert set(carry.option_moisture) == options
+    for value in carry.option_moisture.values():
+        np.testing.assert_array_equal(value, 0.0)
+    seed = carry.option_moisture["n_inact"].at[..., -1].set(1e5)
+    carry = carry._replace(option_moisture={**carry.option_moisture, "n_inact": seed})
+    residuals = []
+    if lwf:
+        z = jnp.zeros_like(carry.T)
+        qg = z.at[..., -1].set(1e-3)
+        qh = z.at[..., -1].set(5e-4)
+        ng = z.at[..., -1].set(1e5)
+        carry = carry._replace(q_g=qg, option_moisture={
+            **carry.option_moisture, "q_h": qh, "N_g": ng, "N_h": ng,
+            "qgl": qg * 0.25, "qhl": qh * 0.5})
+        kernel = model.physics.micro_fn
+
+        def audit(T, q_v, hydrometeors, p_full, p_half, rho, dz, dt, config, **kwargs):
+            out = kernel(T, q_v, hydrometeors, p_full, p_half, rho, dz, dt, config, **kwargs)
+            masses = ("q_c", "q_r", "q_i", "q_s", "q_g", "q_h")
+            water = q_v + sum(getattr(hydrometeors, k) for k in masses)
+            rate = out.dq_v_dt + sum(getattr(out, f"d{k}_dt") for k in masses)
+            storage = jnp.sum(water * rho * dz, axis=-1)
+            residual = dt * (jnp.sum(rate * rho * dz, axis=-1) + out.precipitation)
+            jax.debug.callback(lambda r, w: residuals.append((r, w)), residual, storage)
+            return out
+
+        model.physics.micro_fn = audit
+    forcing = pack_forcing(
+        carry.T[..., -1], jnp.zeros_like(carry.p_s), 1, 0.0,
+        jnp.zeros(14), constants.S_0, jnp.zeros_like(carry.T), jnp.zeros_like(carry.T))
+    segment = build_training_segment(
+        model.model, model.physics.build_step_unified(), grid, sigma, cfg.dycore.dt,
+        microphysics=scheme)
+    final = jax.jit(segment.raw, static_argnums=(1,))(carry, 2, forcing)
+    assert all(np.isfinite(x).all() for x in jax.tree.leaves(final))
+    assert all(np.all(value >= 0) for value in final.option_moisture.values())
+    assert np.any(final.option_moisture["n_inact"] > 0)
+
+    if lwf:
+        jax.effects_barrier()
+        assert len(residuals) == 2
+        for residual, storage in residuals:
+            assert np.all(np.abs(residual) <= 1e-12 * storage)
+        for liquid, parent in (("qgl", final.q_g), ("qhl", final.option_moisture["q_h"])):
+            values = final.option_moisture[liquid]
+            assert np.any(values > 0.0)
+            assert np.all(values <= parent)
