@@ -539,3 +539,17 @@ def test_tc2_total_energy_and_theta_detector_contract():
     theta = case["conservation"]["energy"]
     assert theta["quantity"] == "mean_theta_prime"
     assert theta["units"] == "K" and theta["role"] == "change_detector"
+
+
+def test_moving_lid_raw_energy_cap_is_frozen_and_ratchets():
+    from tests.dycore_gate.checks import check_ratchet
+
+    budget = json.loads(Path(__file__).with_name("budgets.json").read_text())
+    raw = budget["probes"]["pe_latlon"]["energy_raw_rel_max"]
+    # The pre-work-accounting budget remains an independent backstop.
+    assert 0 < raw <= 1.8e-10
+    base = {"probes": {"pe_latlon": {"energy_raw_rel_max": 1.8e-10}}}
+    assert not check_ratchet(base, base, "raw energy")
+    raised = {"probes": {"pe_latlon": {"energy_raw_rel_max": 3.6e-10}}}
+    assert check_ratchet(base, raised, "raw energy")
+    assert check_ratchet(base, {"probes": {"pe_latlon": {}}}, "raw energy")
