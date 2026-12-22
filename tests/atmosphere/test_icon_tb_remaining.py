@@ -1,8 +1,12 @@
 """Oracle, default-gap and gradient tests for ICON TB lightning, FOE and setup."""
 from __future__ import annotations
 
+import functools
 import importlib
 import json
+import os
+import subprocess
+import sys
 from pathlib import Path
 
 import jax
@@ -43,17 +47,34 @@ def libm(monkeypatch, harness):
     monkeypatch.setattr(lpi, "_tanh", transcendentals._libm_tanh)
 
 
+def _exact_xla(test):
+    """Run ``test`` in a child pytest under the flags of the exact comparison (RULES.md D7)."""
+    flags = "--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp"
+
+    @functools.wraps(test)
+    def wrapper(**fixtures):
+        if "_ICON_EXACT_XLA_CHILD" in os.environ:
+            return test(**fixtures)
+        r = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "--tb=short",
+                            f"{__file__}::{test.__name__}"],
+                           env=dict(os.environ, XLA_FLAGS=flags, _ICON_EXACT_XLA_CHILD="1"), cwd=ROOT, capture_output=True, text=True)
+        assert r.returncode == 0 and "1 passed" in r.stdout, r.stdout[-4000:] + r.stderr[-2000:]
+    return wrapper
+
+
 def _verdict(checks, n):
     assert len(checks) == n
     assert not [name for name, ok in checks if not ok]
 
 
+@_exact_xla
 def test_lightning_enabled_cumastrn_bitwise(harness, libm):
     checks = harness.lightning_e2e(BANK, BANK / "fixtures", BANK / "trace")
     _verdict(checks["lightning"], 320)
     _verdict(checks["other"], 2400)
 
 
+@_exact_xla
 def test_lightning_direct_bitwise(harness, libm):
     _verdict(harness.lightning_direct(BANK), 64)
     # Require actual positive diagnostics from the original deep-convection runs.
@@ -62,6 +83,7 @@ def test_lightning_direct_bitwise(harness, libm):
             assert sum(np.count_nonzero(f[k]) for k in f.files if k.endswith("." + key)) == 207
 
 
+@_exact_xla
 def test_lightning_graupel_mutant(harness, libm, monkeypatch):
     monkeypatch.setattr(lpi, "_VGRAUP", 3.1)
     bad = [name.rsplit(".", 1)[1] for name, ok in harness.lightning_direct(BANK) if not ok]
@@ -127,10 +149,12 @@ def test_lightning_preserves_cumastrn_outputs(harness, hard_switches):
         assert not changed, f"Lightning changed default CUMASTRN outputs: {changed}"
 
 
+@_exact_xla
 def test_foe_vector_bitwise(harness, libm):
     _verdict(harness.foe_v_stage(BANK, None), 24)
 
 
+@_exact_xla
 def test_foe_vector_mutant(harness, libm):
     checks = harness.foe_v_stage(BANK, "foeles_r4ies")
     assert [name.split(".")[1] for name, ok in checks if not ok].count("foeles_v") == 4
@@ -153,10 +177,12 @@ def _check_gaps(actual, group):
                 )
 
 
+@_exact_xla
 def test_per_column_default_smooth_gaps(harness, libm):
     _check_gaps(harness.lightning_gaps(BANK), "direct")
 
 
+@_exact_xla
 def test_cumastrn_per_column_default_smooth_gaps(harness, libm):
     _check_gaps(harness.lightning_glue_gaps(BANK, BANK / "fixtures", BANK / "trace"), "cumastrn")
 

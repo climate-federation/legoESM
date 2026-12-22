@@ -66,19 +66,14 @@ jobs:
             | awk -v n="${{ strategy.job-total }}" -v i="${{ strategy.job-index }}" 'NR % n == i')
           [ -n "$list" ] || { echo "ERROR: no ICON test files selected"; exit 1; }
           rc=0
-          heavy=test_gradients_at_the_default
           for f in $list; do
             echo "== $f"
-            deselect=()
-            if [[ $f == */test_icon_turb_transfer_smooth.py ]]; then
-              # With XLA's fusion pass these second-order gradient tests peak at
-              # ~49 GB, without it below 3 GB.  The rest of the file keeps the
-              # default settings: some recorded gaps there need the default rounding.
-              XLA_FLAGS=--xla_disable_hlo_passes=fusion python -m pytest "$f" -k "$heavy" \
-                --timeout=3900 --tb=short -q --durations=3 || { echo "FAILED (exit $?): $f -k $heavy"; rc=1; }
-              deselect=(-k "not $heavy")
-            fi
-            python -m pytest "$f" "${deselect[@]}" --timeout=3900 --tb=short -q --durations=3 || { echo "FAILED (exit $?): $f"; rc=1; }
+            flags=
+            # With XLA's fusion pass this file's second-order gradient tests peak at
+            # ~49 GB, without it below 3 GB.
+            [[ $f == */test_icon_turb_transfer_smooth.py ]] && flags=--xla_disable_hlo_passes=fusion
+            XLA_FLAGS=$flags python -m pytest "$f" --timeout=3900 --tb=short -q --durations=3 \
+              || { echo "FAILED (exit $?): $f"; rc=1; }
           done
           exit $rc
         shell: bash

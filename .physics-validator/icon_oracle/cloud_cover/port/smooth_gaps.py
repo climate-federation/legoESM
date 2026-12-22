@@ -2,7 +2,8 @@
 aes_muphys/port/smooth_gaps.py).
 
 Per smoothing field and banked fixture: the port with that field at its default width
-(others 0) vs all fields 0 (the oracle-bitwise hard form), default XLA path, x64.
+(others 0) vs all fields 0 (the oracle-bitwise hard form), x64, under
+ICON_EXACT_XLA_FLAGS (tests/atmosphere/conftest.py).
 Gap per column = max over the output arrays of max_k |soft - hard| /
 max(max |hard| over the whole fixture array, 1e-300).  ``all_default``: every field at
 its default.  Only non-zero columns stored.

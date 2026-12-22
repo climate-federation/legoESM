@@ -143,6 +143,14 @@ def measure(bank, fields=FIELDS + ("all_default",), routine="turbtran"):
             w = default_widths() if f == "all_default" else one_field(f)
             out[f][c["file"]] = {k: {str(i): float(v) for i, v in enumerate(g) if v > 0.0}
                                  for k, g in column_gaps(run(w, c, a), hard).items()}
+    if routine == "turbdiff":   # forcing-smoothed calls, all widths at their defaults
+        for mode in (1, 2):
+            for c, _, a in turbdiff_calls(Path(bank) / "smoothing" / f"mode{mode}"):
+                opts = {"frcsmot": 0.2, "imode_frcsmot": mode}
+                soft, hard = (run(dict(w, **opts), c, a) for w in (default_widths(), it.ICON_TURB_HARD_LIMIT))
+                out["all_default"][f"mode{mode}/{c['file']}"] = {
+                    k: {str(i): float(v) for i, v in enumerate(g) if v > 0.0}
+                    for k, g in column_gaps(soft, hard).items()}
     return out
 
 

@@ -69,17 +69,9 @@ def test_defaults_and_hard_limit():
 
 @pytest.mark.parametrize("name", sorted(CASES))
 @pytest.mark.parametrize("field", sorted(DEFAULTS) + ["all_default"])
-def test_default_gap_per_column_is_the_recorded_one(field, name):
-    state, dt = CASES[name]
-    hard = sg.run(state, dt, m.ICON_2MOM_HARD_LIMIT)
-    widths = DEFAULTS if field == "all_default" else sg.one_field(field)
-    gap = sg.column_gap(sg.run(state, dt, widths), hard)
-    rec = np.zeros_like(gap)
-    for i, v in GAPS[field][name].items():
-        rec[int(i)] = v
-    np.testing.assert_allclose(gap, rec, rtol=1e-6, atol=1e-12)
-    # Entries below the absolute floor are rounding noise.
-    assert np.array_equal(gap > 1e-12, rec > 1e-12)
+def test_default_gap_per_column_is_the_recorded_one(icon_gaps, field, name):
+    gaps = icon_gaps.measure(PV / "port" / "smooth_gaps.py", PV / "banked" / "fixtures", "--write")
+    icon_gaps.check(gaps[field][name], GAPS[field][name])
 
 
 def test_partial_sublimation_gate_respects_ice_reservoir():
