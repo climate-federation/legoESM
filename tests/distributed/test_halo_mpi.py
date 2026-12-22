@@ -398,6 +398,22 @@ class TestMPIOceanConservation:
             fixed_part.S.data[owned], ref_state.S.data[owned], atol=1e-4,
         ), "S mismatch on owned faces"
 
+    def test_cube_ice_stress_and_strain_match_serial(self, topology):
+        """#3031: the ice strain and stress divergence on owned faces."""
+        from legoesm.grids.horizontal_kinematics import strain_rates
+        from legoesm.ice.dynamics import stress_divergence
+        grid = create_cubed_sphere(8)
+        u, v = jnp.cos(grid.lat) * jnp.sin(2 * grid.lon), jnp.sin(3 * grid.lat)
+        serial = (*strain_rates(u, v, grid), *stress_divergence(u, v, u * v, grid))
+        set_halo_backend("mpi", topology)
+        u, v, uv = (_zero_non_owned(f, topology) for f in (u, v, u * v))
+        got = (*strain_rates(u, v, grid), *stress_divergence(u, v, uv, grid))
+        owned = jnp.array(list(topology.local_face_ids))
+        for a, b in zip(got, serial):
+            assert jnp.max(jnp.abs(b)) > 0
+            assert jnp.allclose(a[owned], b[owned], rtol=0,
+                                atol=1e-5 * float(jnp.max(jnp.abs(b))))
+
     def test_omip_fp32_fixer_budget_matches_serial(self, topology):
         """#2985: under ``run_omip.py --precision fp32`` the budget sums stay
         fp64 through the MPI reduction, and the ranks together close heat and
