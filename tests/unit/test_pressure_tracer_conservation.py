@@ -32,11 +32,10 @@ PATHS += [f"standalone {lane}/sigma/{scheme}"
 
 
 @pytest.fixture(scope="module")
-def routes(tmp_path_factory):
-    assert os.environ.get("PBS_JOBID"), "T24 measurements require PBS"
+def routes():
     previous = get_policy()
     try:
-        return census.all_vertical_paths(tmp_path_factory.mktemp("t24a"), pressure_only=True)
+        return census.pressure_budgets()
     finally:
         set_policy(previous)
 
@@ -89,14 +88,13 @@ def test_unknown_dispatch_raises():
         v.vertical_advection_tracer(None, None, None, scheme="typo")
 
 
-def test_native_vertical_terms_have_fp32_gradients(tmp_path, monkeypatch):
+def test_native_vertical_terms_have_fp32_gradients(monkeypatch):
     """Differentiate each live native vertical term wrt q and its face flux.
 
     The surrounding census provides the actual caller's state/geometry and
     checks that all 22 routes execute; gradients are of its vertical term,
     not a claim about the complete model's precision or climate loss.
     """
-    assert os.environ.get("PBS_JOBID"), "T24 measurements require PBS"
     from legoesm.atmosphere.dynamics.gcm import primitive_eq_mpas as mp
     from legoesm.atmosphere.dynamics.gcm import primitive_eq_latlon_cgrid as ll
     from legoesm.atmosphere.dynamics.gcm import spectral_pe as sp
@@ -128,8 +126,12 @@ def test_native_vertical_terms_have_fp32_gradients(tmp_path, monkeypatch):
         for name in ("vertical_advection_tracer", "vertical_advection_hybrid_sb", "vertical_advection_hybrid_van_leer"):
             if hasattr(module, name):
                 monkeypatch.setattr(module, name, wrap(getattr(module, name), module.__name__ + name))
-    rows = census.all_vertical_paths(tmp_path, pressure_only=True)
-    jax.effects_barrier()
+    previous = get_policy()
+    try:
+        rows = census.pressure_budgets()
+        jax.effects_barrier()
+    finally:
+        set_policy(previous)
     assert set(PATHS) <= {r["path"] for r in rows}
     assert len(checked) >= len(PATHS)
 

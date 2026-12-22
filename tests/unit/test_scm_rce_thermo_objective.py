@@ -632,9 +632,11 @@ def test_the_cape_thresholds_are_trainable_not_tier_zero():
 
     by_name = {m.qualified_name: m for m in build_registry()}
     thresholds = [n for n in by_name if n.endswith(".cape_threshold")]
-    assert len(thresholds) >= 8, (
-        f"expected the CAPE threshold of at least eight schemes, got "
-        f"{sorted(thresholds)}")
+    # The WRF Tiedtke and CAM6 ZM ports have no such trigger. Emanuel's
+    # threshold is diagnostic only. Pin each remaining trainable trigger.
+    expected = {f"atm.conv.{name}Config.cape_threshold" for name in (
+        "Bechtold", "ConvectiveEDMF", "DCA", "MassFlux", "SBM")}
+    assert expected <= set(thresholds), expected.difference(thresholds)
     still_tier0 = [n for n in thresholds if by_name[n].tunable_tier == 0]
     assert not still_tier0, (
         "these CAPE thresholds are still tier 0 despite the trigger being "

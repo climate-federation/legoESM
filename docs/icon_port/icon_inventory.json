@@ -1,0 +1,5237 @@
+{
+ "icon_commit": "7de853356c97db40d9f57105c58e72c3bf822cb0",
+ "schemes": {
+  "nwp_graupel_1mom": [
+   {
+    "file": "src/physics_granules/microphys_1mom/gscp_cloudice.f90",
+    "line": 110,
+    "name": "make_normalized",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "identity in non-OpenACC build (R14)"
+   },
+   {
+    "file": "src/physics_granules/microphys_1mom/gscp_cloudice.f90",
+    "line": 121,
+    "name": "make_normalized",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "identity in non-OpenACC build (R14)"
+   },
+   {
+    "file": "src/physics_granules/microphys_1mom/gscp_cloudice.f90",
+    "line": 132,
+    "name": "cloudice",
+    "ported": true,
+    "oracle_match": false,
+    "differentiable": true,
+    "tested": true,
+    "note": "Synthetic fixtures match bitwise. The real driver input has XLA subnormal differences (R16)."
+   },
+   {
+    "file": "src/physics_granules/microphys_1mom/gscp_data.f90",
+    "line": 270,
+    "name": "gscp_set_coefficients",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": false,
+    "tested": true
+   },
+   {
+    "file": "src/physics_granules/microphys_1mom/gscp_graupel.f90",
+    "line": 101,
+    "name": "make_normalized",
+    "ported": true,
+    "oracle_match": false,
+    "differentiable": true,
+    "tested": false,
+    "note": "R14 CPU identity (:112) used; OpenACC flush body uncovered (vote Q11 small-rem a/a/a, precedent gscp_ice.f90:168)"
+   },
+   {
+    "file": "src/physics_granules/microphys_1mom/gscp_graupel.f90",
+    "line": 112,
+    "name": "make_normalized",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true
+   },
+   {
+    "file": "src/physics_granules/microphys_1mom/gscp_graupel.f90",
+    "line": 123,
+    "name": "graupel",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true
+   },
+   {
+    "file": "src/physics_granules/microphys_1mom/gscp_ice.f90",
+    "line": 168,
+    "name": "make_normalized",
+    "ported": true,
+    "oracle_match": false,
+    "differentiable": true,
+    "tested": false,
+    "note": "R14 CPU identity used for both source entries. OpenACC body uncovered."
+   },
+   {
+    "file": "src/physics_granules/microphys_1mom/gscp_ice.f90",
+    "line": 179,
+    "name": "make_normalized",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true
+   },
+   {
+    "file": "src/physics_granules/microphys_1mom/gscp_ice.f90",
+    "line": 190,
+    "name": "cloudice2mom",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true
+   },
+   {
+    "file": "src/physics_granules/microphys_1mom/gscp_ice.f90",
+    "line": 1781,
+    "name": "het_icenuc_inas_depo",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true
+   },
+   {
+    "file": "src/physics_granules/microphys_1mom/gscp_ice.f90",
+    "line": 1813,
+    "name": "effi2mom",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true
+   },
+   {
+    "file": "src/physics_granules/microphys_1mom/gscp_ice.f90",
+    "line": 1833,
+    "name": "estick",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true
+   },
+   {
+    "file": "src/physics_granules/microphys_1mom/gscp_ice.f90",
+    "line": 1857,
+    "name": "vice2mom",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true
+   },
+   {
+    "file": "src/physics_granules/microphys_1mom/gscp_kessler.f90",
+    "line": 81,
+    "name": "kessler",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "KesslerConfig.variant=icon. Hard iautocon=1 matches compiled ICON with CPU FTZ/DAZ aligned. The smooth host path uses GSAM and bounded water transfers."
+   },
+   {
+    "file": "src/physics_granules/microphys_1mom/microphysics_1mom_schemes.f90",
+    "line": 44,
+    "name": "get_cloud_number",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": false,
+    "tested": true,
+    "note": "ported via coefficient dict"
+   },
+   {
+    "file": "src/physics_granules/microphys_1mom/microphysics_1mom_schemes.f90",
+    "line": 50,
+    "name": "get_mean_crystal_mass",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": false,
+    "tested": true,
+    "note": "ported via coefficient dict"
+   },
+   {
+    "file": "src/physics_granules/microphys_1mom/microphysics_1mom_schemes.f90",
+    "line": 56,
+    "name": "get_mean_snowdrift_mass",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": false,
+    "tested": true,
+    "note": "ported via coefficient dict"
+   },
+   {
+    "file": "src/physics_granules/microphys_1mom/microphysics_1mom_schemes.f90",
+    "line": 62,
+    "name": "get_params_for_reff_coefficients",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": false,
+    "tested": true,
+    "note": "ported via coefficient dict"
+   },
+   {
+    "file": "src/physics_granules/microphys_1mom/microphysics_1mom_schemes.f90",
+    "line": 77,
+    "name": "get_params_for_reff_coefficients_gscp3",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": false,
+    "tested": true,
+    "note": "ported via coefficient dict"
+   },
+   {
+    "file": "src/physics_granules/microphys_1mom/microphysics_1mom_schemes.f90",
+    "line": 84,
+    "name": "get_params_for_ncn_calculation",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": false,
+    "tested": true,
+    "note": "ported via coefficient dict"
+   },
+   {
+    "file": "src/physics_granules/microphys_1mom/microphysics_1mom_schemes.f90",
+    "line": 101,
+    "name": "get_params_for_dbz_calculation",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": false,
+    "tested": true,
+    "note": "ported via coefficient dict"
+   },
+   {
+    "file": "src/physics_granules/microphys_1mom/microphysics_1mom_schemes.f90",
+    "line": 121,
+    "name": "set_terminal_fall_velocity_ice",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": false,
+    "tested": true,
+    "note": "ported via coefficient dict"
+   },
+   {
+    "file": "src/physics_granules/microphys_1mom/microphysics_1mom_schemes.f90",
+    "line": 127,
+    "name": "get_terminal_fall_velocity_ice",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": false,
+    "tested": true,
+    "note": "ported via coefficient dict"
+   },
+   {
+    "file": "src/physics_granules/microphys_1mom/microphysics_1mom_schemes.f90",
+    "line": 133,
+    "name": "get_snow_temperature",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": false,
+    "tested": true,
+    "note": "ported via coefficient dict"
+   },
+   {
+    "file": "src/physics_granules/microphys_1mom/microphysics_1mom_schemes.f90",
+    "line": 139,
+    "name": "microphysics_1mom_init",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": false,
+    "tested": true
+   },
+   {
+    "file": "src/physics_granules/microphys_1mom/microphysics_1mom_schemes.f90",
+    "line": 178,
+    "name": "graupel_run",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true
+   },
+   {
+    "file": "src/physics_granules/microphys_1mom/microphysics_1mom_schemes.f90",
+    "line": 292,
+    "name": "cloudice_run",
+    "ported": true,
+    "oracle_match": false,
+    "differentiable": true,
+    "tested": true,
+    "note": "Synthetic fixtures match bitwise. The real driver input has XLA subnormal differences (R16)."
+   },
+   {
+    "file": "src/physics_granules/microphys_1mom/microphysics_1mom_schemes.f90",
+    "line": 395,
+    "name": "kessler_run",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "KesslerConfig.variant=icon. Hard iautocon=1 matches compiled ICON with CPU FTZ/DAZ aligned. The smooth host path uses GSAM and bounded water transfers."
+   },
+   {
+    "file": "src/physics_granules/microphys_1mom/microphysics_1mom_schemes.f90",
+    "line": 477,
+    "name": "cloudice2mom_run",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_satad.f90",
+    "line": 39,
+    "name": "satad_v_3d",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false,
+    "note": "not ported: repo saturation adjustment, user decision 2026-12-14"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_satad.f90",
+    "line": 248,
+    "name": "satad_v_3d_gpu",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false,
+    "note": "not ported: repo saturation adjustment, user decision 2026-12-14"
+   }
+  ],
+  "nwp_2mom_seifert_beheng": [
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_dmin_wetgrowth.f90",
+    "line": 89,
+    "name": "dmin_wetgrowth_lookupcreate",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": false,
+    "tested": true,
+    "note": "rem-b _icon_2mom_dmin_wetgrowth.py; bitwise vs compiled ICON x64 (rem_b/RULES_dmin.md); setup, not traced"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_dmin_wetgrowth.f90",
+    "line": 468,
+    "name": "write_dmin_wetgrowth_table",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false,
+    "note": "not applicable (voted V5): NetCDF writer"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_dmin_wetgrowth.f90",
+    "line": 633,
+    "name": "check_nc",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false,
+    "note": "not applicable (voted V5): NetCDF status helper"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_dmin_wetgrowth.f90",
+    "line": 655,
+    "name": "get_filebase_dmin_lut_file",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": false,
+    "tested": true,
+    "note": "rem-b _icon_2mom_dmin_wetgrowth.py; bitwise vs compiled ICON x64 (rem_b/RULES_dmin.md); setup, not traced"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_dmin_wetgrowth.f90",
+    "line": 706,
+    "name": "dwg_fpi",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": false,
+    "tested": true,
+    "note": "rem-b _icon_2mom_dmin_wetgrowth.py; bitwise vs compiled ICON x64 (rem_b/RULES_dmin.md); setup, not traced"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_dmin_wetgrowth.f90",
+    "line": 753,
+    "name": "vent_v",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": false,
+    "tested": true,
+    "note": "rem-b _icon_2mom_dmin_wetgrowth.py; bitwise vs compiled ICON x64 (rem_b/RULES_dmin.md); setup, not traced"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_dmin_wetgrowth.f90",
+    "line": 793,
+    "name": "e_colli",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": false,
+    "tested": true,
+    "note": "rem-b _icon_2mom_dmin_wetgrowth.py; bitwise vs compiled ICON x64 (rem_b/RULES_dmin.md); setup, not traced"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_dmin_wetgrowth.f90",
+    "line": 807,
+    "name": "e_collw",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": false,
+    "tested": true,
+    "note": "rem-b _icon_2mom_dmin_wetgrowth.py; bitwise vs compiled ICON x64 (rem_b/RULES_dmin.md); setup, not traced"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_dmin_wetgrowth.f90",
+    "line": 821,
+    "name": "vfall_graupel",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": false,
+    "tested": true,
+    "note": "rem-b _icon_2mom_dmin_wetgrowth.py; bitwise vs compiled ICON x64 (rem_b/RULES_dmin.md); setup, not traced"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_dmin_wetgrowth.f90",
+    "line": 865,
+    "name": "cice",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": false,
+    "tested": true,
+    "note": "rem-b _icon_2mom_dmin_wetgrowth.py; bitwise vs compiled ICON x64 (rem_b/RULES_dmin.md); setup, not traced"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_dmin_wetgrowth.f90",
+    "line": 905,
+    "name": "cwater",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": false,
+    "tested": true,
+    "note": "rem-b _icon_2mom_dmin_wetgrowth.py; bitwise vs compiled ICON x64 (rem_b/RULES_dmin.md); setup, not traced"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_dmin_wetgrowth.f90",
+    "line": 943,
+    "name": "diff_vap_air",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": false,
+    "tested": true,
+    "note": "rem-b _icon_2mom_dmin_wetgrowth.py; bitwise vs compiled ICON x64 (rem_b/RULES_dmin.md); setup, not traced"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_dmin_wetgrowth.f90",
+    "line": 962,
+    "name": "dyn_visc_air",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": false,
+    "tested": true,
+    "note": "rem-b _icon_2mom_dmin_wetgrowth.py; bitwise vs compiled ICON x64 (rem_b/RULES_dmin.md); setup, not traced"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_dmin_wetgrowth.f90",
+    "line": 983,
+    "name": "esat_i",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": false,
+    "tested": true,
+    "note": "rem-b _icon_2mom_dmin_wetgrowth.py; bitwise vs compiled ICON x64 (rem_b/RULES_dmin.md); setup, not traced"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_dmin_wetgrowth.f90",
+    "line": 1010,
+    "name": "esat_w",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": false,
+    "tested": true,
+    "note": "rem-b _icon_2mom_dmin_wetgrowth.py; bitwise vs compiled ICON x64 (rem_b/RULES_dmin.md); setup, not traced"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_dmin_wetgrowth.f90",
+    "line": 1037,
+    "name": "esat_w_bolton",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": false,
+    "tested": true,
+    "note": "rem-b _icon_2mom_dmin_wetgrowth.py; bitwise vs compiled ICON x64 (rem_b/RULES_dmin.md); setup, not traced"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_dmin_wetgrowth.f90",
+    "line": 1066,
+    "name": "lh_m",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": false,
+    "tested": true,
+    "note": "rem-b _icon_2mom_dmin_wetgrowth.py; bitwise vs compiled ICON x64 (rem_b/RULES_dmin.md); setup, not traced"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_dmin_wetgrowth.f90",
+    "line": 1103,
+    "name": "lh_s",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": false,
+    "tested": true,
+    "note": "rem-b _icon_2mom_dmin_wetgrowth.py; bitwise vs compiled ICON x64 (rem_b/RULES_dmin.md); setup, not traced"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_dmin_wetgrowth.f90",
+    "line": 1142,
+    "name": "lh_e",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": false,
+    "tested": true,
+    "note": "rem-b _icon_2mom_dmin_wetgrowth.py; bitwise vs compiled ICON x64 (rem_b/RULES_dmin.md); setup, not traced"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_dmin_wetgrowth.f90",
+    "line": 1191,
+    "name": "conduct_air",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": false,
+    "tested": true,
+    "note": "rem-b _icon_2mom_dmin_wetgrowth.py; bitwise vs compiled ICON x64 (rem_b/RULES_dmin.md); setup, not traced"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_dmin_wetgrowth.f90",
+    "line": 1214,
+    "name": "conduct_water",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": false,
+    "tested": true,
+    "note": "rem-b _icon_2mom_dmin_wetgrowth.py; bitwise vs compiled ICON x64 (rem_b/RULES_dmin.md); setup, not traced"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_dmin_wetgrowth.f90",
+    "line": 1245,
+    "name": "locate",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": false,
+    "tested": true,
+    "note": "rem-b _icon_2mom_dmin_wetgrowth.py; bitwise vs compiled ICON x64 (rem_b/RULES_dmin.md); setup, not traced"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_dmin_wetgrowth.f90",
+    "line": 1296,
+    "name": "linint",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": false,
+    "tested": true,
+    "note": "rem-b _icon_2mom_dmin_wetgrowth.py; bitwise vs compiled ICON x64 (rem_b/RULES_dmin.md); setup, not traced"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_driver.f90",
+    "line": 119,
+    "name": "two_moment_mcrph",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "NWP inwp_gscp=4 default call ported as icon_2mom in _icon_2mom.py (S5); whole-call oracle fixtures mcrph_ice[_lhn]_dt30/60 banked by job 11797843, port job 11797849 lane B bitwise (x64 glibc hooks SSE4_2); not ported (static switches off in that call): i2mom_solver 0/2, prognostic nccn/ninpot, qgl/qhl (lprogmelt), dtemp, ithermo_water/=0, l_cv=F; RULE 5 smooth default (S6, V96 tests); S7 wired as seifert_beheng variant icon_2mom (opt-in, default gsam_m2005 unchanged) on every microphysics lane except ICON-NH and AIMIP spectral (refused); see sb2m/port/RULES.md S7"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_driver.f90",
+    "line": 590,
+    "name": "clouds_twomoment_implicit",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "ported (lmicro_impl=T, lprogmelt=F arm) in _icon_2mom.py icon_2mom (S5); whole-call oracle fixtures mcrph_ice[_lhn]_dt30/60 banked by job 11797843, port job 11797849 lane B bitwise (x64 glibc hooks SSE4_2); lprogmelt (LWF) arm not ported; RULE 5 smooth default (S6, V96 tests)"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_driver.f90",
+    "line": 954,
+    "name": "sedimentation_explicit",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "i2mom_solver 0 incl. lprogmelt arms; rem-a stages 2/3a; RULE 5 smooth default, 3 tests per switch; bitwise vs compiled ICON 2026.10 oracle (rem-a lane B, x64 glibc hooks SSE4_2; sb2m/port/RULES.md 'Stream rem-a')"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_driver.f90",
+    "line": 1157,
+    "name": "check_clouds",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false,
+    "note": "N/A debug-only (RV4): IF(debug) messages; votes RV1-RV31 Claude/GLM/codex"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_driver.f90",
+    "line": 1218,
+    "name": "implicit_core",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "_icon_2mom.py stage 1 bitwise vs compiled ICON oracle (jobs 11790696/11790710, x64 glibc hooks SSE4_2); RULE 5 smooth default (S6, V96 tests)"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_driver.f90",
+    "line": 1258,
+    "name": "implicit_time",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "_icon_2mom.py stage 1 bitwise vs compiled ICON oracle (jobs 11790696/11790710, x64 glibc hooks SSE4_2); RULE 5 smooth default (S6, V96 tests)"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_driver.f90",
+    "line": 1284,
+    "name": "two_moment_mcrph_init",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": false,
+    "tested": true,
+    "note": "Standalone host init in _icon_2mom_setup_ext.py. NWP gscp 4/5/7, default/supplied config, CCN override and gscp=5 CCN/IN profiles. Compiled ICON init_digests bank covers primary NetCDF3, alternate NetCDF3/4, primary and alternate ASCII, and generated graupel and hail Dmin. UNCOVERED: source-only Dmin fit, malformed-file and generated-attribute rejection, split aerosol arguments, ART caller, and debug/accelerator side effects."
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_driver.f90",
+    "line": 1400,
+    "name": "two_mom_reff_coefficients",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false,
+    "note": "N/A (RV7): consumer is radiation effective radius (mo_reff_main), radiation out of scope; votes RV1-RV31 Claude/GLM/codex"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_main.f90",
+    "line": 477,
+    "name": "clouds_twomoment",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "ported (iicephase=1, nuc_c_typ 7 Segal-Khain, auto_typ 3, inwp_gscp/=7 melting) in _icon_2mom.py (S5); whole-call oracle fixtures mcrph_ice[_lhn]_dt30/60 banked by job 11797843, port job 11797849 lane B bitwise (x64 glibc hooks SSE4_2); not ported: nuc_c_typ 0/<6, auto_typ 1/2/4, LWF melting (gscp 7); RULE 5 smooth default (S6, V96 tests)"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_main.f90",
+    "line": 764,
+    "name": "init_2mom_scheme",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": false,
+    "tested": true,
+    "note": "Host init in _icon_2mom_tables.py. Each namelist particle override uses ICON's strict > -900 gate. Default, boundary and all-override fixtures in compiled ICON init_digests bank."
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_main.f90",
+    "line": 808,
+    "name": "init_2mom_types_base",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": false,
+    "tested": true,
+    "note": "Host init in _icon_2mom_tables.py. COSMO5 (gscp 4/5) and Vivek (gscp 7) particle fields, including both liquid-fraction fits, match compiled ICON init_digests bank."
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_main.f90",
+    "line": 833,
+    "name": "init_2mom_scheme_once",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": false,
+    "tested": true,
+    "note": "Host init in _icon_2mom_setup_ext.py reuses S2, rem-b partial moments, gamma and hail diagnostic setup. Compiled ICON init_digests bank covers namelist-reachable switches, including unconditional shedding setup. UNCOVERED: mu_Dm_rain_typ 0/2/3, nuc_c_typ <= 5 and print-only calls."
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_main.f90",
+    "line": 1491,
+    "name": "get_diag_coeffs_2mom",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false,
+    "note": "N/A (RV5): getter read only by mo_opt_nwp_diagnostics, out of scope (V31); votes RV1-RV31 Claude/GLM/codex"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_main.f90",
+    "line": 1496,
+    "name": "check",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false,
+    "note": "N/A debug-only (RV4): ischeck message/finish, no state change; votes RV1-RV31 Claude/GLM/codex"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
+    "line": 217,
+    "name": "sedi_vel_rain",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "all arms incl. luse_mu_Dm_rain (rem-b rain_mue_dm_relation) bitwise; rem-a stage 3a; RULE 5 smooth default, 3 tests per switch; bitwise vs compiled ICON 2026.10 oracle (rem-a lane B, x64 glibc hooks SSE4_2; sb2m/port/RULES.md 'Stream rem-a')"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
+    "line": 269,
+    "name": "sedi_vel_sphere",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "ported in _icon_2mom.py (S5, ice/snow/graupel/hail); whole-call oracle fixtures mcrph_ice[_lhn]_dt30/60 banked by job 11797843, port job 11797849 lane B bitwise (x64 glibc hooks SSE4_2); RULE 5 smooth default (S6, V96 tests)"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
+    "line": 303,
+    "name": "sedi_vel_lwf",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "lprogmelt option, water-conserving default (user RL2), raw ICON arm bitwise, unset vl pinned 0 (RL3); rem-a stage 3a; RULE 5 smooth default, 3 tests per switch; bitwise vs compiled ICON 2026.10 oracle (rem-a lane B, x64 glibc hooks SSE4_2; sb2m/port/RULES.md 'Stream rem-a')"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
+    "line": 360,
+    "name": "init_2mom_sedi_vel",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": false,
+    "tested": true,
+    "note": "S2 host-side in _icon_2mom_tables.py (float64 at import), bitwise vs compiled ICON oracle (job 11795193 banked, port job 11795201; port/RULES.md S10-S16)"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
+    "line": 373,
+    "name": "d_average_factor",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false,
+    "note": "N/A dead code (RV2): never called in ICON 2026.10 (setup.f90 copy is rem-b's); votes RV1-RV31 Claude/GLM/codex"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
+    "line": 391,
+    "name": "diffusivity",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "_icon_2mom.py stage 1 bitwise vs compiled ICON oracle (jobs 11790696/11790710, x64 glibc hooks SSE4_2); RULE 5 smooth default (S6, V96 tests)"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
+    "line": 404,
+    "name": "init_onishi",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "lturb_enhc option (explicit tke input; lane TKE wiring open); rem-a stage 1; RULE 5 smooth default, 3 tests per switch; bitwise vs compiled ICON 2026.10 oracle (rem-a lane B, x64 glibc hooks SSE4_2; sb2m/port/RULES.md 'Stream rem-a')"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
+    "line": 428,
+    "name": "eddy_dissipation_rate",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "lturb_enhc option; rem-a stage 1; RULE 5 smooth default, 3 tests per switch; bitwise vs compiled ICON 2026.10 oracle (rem-a lane B, x64 glibc hooks SSE4_2; sb2m/port/RULES.md 'Stream rem-a')"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
+    "line": 438,
+    "name": "kturb_onishi_au",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "lturb_enhc option; rem-a stage 1; RULE 5 smooth default, 3 tests per switch; bitwise vs compiled ICON 2026.10 oracle (rem-a lane B, x64 glibc hooks SSE4_2; sb2m/port/RULES.md 'Stream rem-a')"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
+    "line": 457,
+    "name": "kturb_onishi_ac",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "lturb_enhc option; rem-a stage 1; RULE 5 smooth default, 3 tests per switch; bitwise vs compiled ICON 2026.10 oracle (rem-a lane B, x64 glibc hooks SSE4_2; sb2m/port/RULES.md 'Stream rem-a')"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
+    "line": 471,
+    "name": "autoconversionsb",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "all arms incl. lturb_enhc (Onishi) bitwise; stage 1 + rem-a stage 1; RULE 5 smooth default, 3 tests per switch; bitwise vs compiled ICON 2026.10 oracle (rem-a lane B, x64 glibc hooks SSE4_2; sb2m/port/RULES.md 'Stream rem-a')"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
+    "line": 546,
+    "name": "accretionsb",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "all arms incl. lturb_enhc bitwise; rem-a stage 1; RULE 5 smooth default, 3 tests per switch; bitwise vs compiled ICON 2026.10 oracle (rem-a lane B, x64 glibc hooks SSE4_2; sb2m/port/RULES.md 'Stream rem-a')"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
+    "line": 612,
+    "name": "autoconversionas",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "iwarmrain 4 static option; rem-a stage 1; RULE 5 smooth default, 3 tests per switch; bitwise vs compiled ICON 2026.10 oracle (rem-a lane B, x64 glibc hooks SSE4_2; sb2m/port/RULES.md 'Stream rem-a')"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
+    "line": 687,
+    "name": "accretionas",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "iwarmrain 4 static option; rem-a stage 1; RULE 5 smooth default, 3 tests per switch; bitwise vs compiled ICON 2026.10 oracle (rem-a lane B, x64 glibc hooks SSE4_2; sb2m/port/RULES.md 'Stream rem-a')"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
+    "line": 749,
+    "name": "rain_selfcollectionsb",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "all arms incl. lturb_enhc bitwise; rem-a stage 1; RULE 5 smooth default, 3 tests per switch; bitwise vs compiled ICON 2026.10 oracle (rem-a lane B, x64 glibc hooks SSE4_2; sb2m/port/RULES.md 'Stream rem-a')"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
+    "line": 812,
+    "name": "autoconversionkb",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "iwarmrain 1 static option; rem-a stage 1; RULE 5 smooth default, 3 tests per switch; bitwise vs compiled ICON 2026.10 oracle (rem-a lane B, x64 glibc hooks SSE4_2; sb2m/port/RULES.md 'Stream rem-a')"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
+    "line": 861,
+    "name": "accretionkb",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "iwarmrain 1 static option; rem-a stage 1; RULE 5 smooth default, 3 tests per switch; bitwise vs compiled ICON 2026.10 oracle (rem-a lane B, x64 glibc hooks SSE4_2; sb2m/port/RULES.md 'Stream rem-a')"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
+    "line": 901,
+    "name": "autoconversionkk",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "iwarmrain 2 static option; rem-a stage 1; RULE 5 smooth default, 3 tests per switch; bitwise vs compiled ICON 2026.10 oracle (rem-a lane B, x64 glibc hooks SSE4_2; sb2m/port/RULES.md 'Stream rem-a')"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
+    "line": 945,
+    "name": "accretionkk",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "iwarmrain 2 static option; rem-a stage 1; RULE 5 smooth default, 3 tests per switch; bitwise vs compiled ICON 2026.10 oracle (rem-a lane B, x64 glibc hooks SSE4_2; sb2m/port/RULES.md 'Stream rem-a')"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
+    "line": 982,
+    "name": "rain_evaporation",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "default arm ported in _icon_2mom.py (stage 1), bitwise vs compiled ICON (jobs 11790696/11790710; re-confirmed 11793068, 11793915, 11795056, 11795165); not ported: luse_mu_Dm_rain=T, rain_gfak<=0, reduce_evaporation; RULE 5 smooth default (S6, V96 tests)"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
+    "line": 1135,
+    "name": "evaporation",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "_icon_2mom.py S3, bitwise vs compiled ICON oracle per call (oracle 11797180, port 11797800, x64 glibc hooks SSE4_2); RULE 5 smooth default (S6, V96 tests)"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
+    "line": 1209,
+    "name": "cloud_freeze",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "_icon_2mom.py S3, bitwise vs compiled ICON oracle per call (oracle 11797180, port 11797800, x64 glibc hooks SSE4_2); RULE 5 smooth default (S6, V96 tests)"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
+    "line": 1289,
+    "name": "ice_nucleation_homhet",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "_icon_2mom.py S3, bitwise vs compiled ICON oracle per call (oracle 11797180, port 11797800, x64 glibc hooks SSE4_2); RULE 5 smooth default (S6, V96 tests)"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
+    "line": 1558,
+    "name": "ice_nucleation_het_philips",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "_icon_2mom.py S3, bitwise vs compiled ICON oracle per call (oracle 11797180, port 11797800, x64 glibc hooks SSE4_2); RULE 5 smooth default (S6, V96 tests)"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
+    "line": 1698,
+    "name": "ice_nucleation_het_hdcp2",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "nuc_typ 1-5 static option; rem-a stage 1; RULE 5 smooth default, 3 tests per switch; bitwise vs compiled ICON 2026.10 oracle (rem-a lane B, x64 glibc hooks SSE4_2; sb2m/port/RULES.md 'Stream rem-a')"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
+    "line": 1791,
+    "name": "vapor_dep_relaxation",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "_icon_2mom.py S3, bitwise vs compiled ICON oracle per call (oracle 11797180, port 11797800, x64 glibc hooks SSE4_2); RULE 5 smooth default (S6, V96 tests)"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
+    "line": 1953,
+    "name": "vapor_deposition_generic",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "_icon_2mom.py S3, bitwise vs compiled ICON oracle per call (oracle 11797180, port 11797800, x64 glibc hooks SSE4_2); RULE 5 smooth default (S6, V96 tests)"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
+    "line": 1995,
+    "name": "rain_freeze_gamlook",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "_icon_2mom.py S4, bitwise vs compiled ICON oracle per call (oracle 11797835, port 11797840, x64 glibc hooks SSE4_2); RULE 5 smooth default (S6, V96 tests)"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
+    "line": 2193,
+    "name": "ice_selfcollection",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "_icon_2mom.py S4, bitwise vs compiled ICON oracle per call (oracle 11797835, port 11797840, x64 glibc hooks SSE4_2); RULE 5 smooth default (S6, V96 tests)"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
+    "line": 2272,
+    "name": "snow_selfcollection",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "_icon_2mom.py S4, bitwise vs compiled ICON oracle per call (oracle 11797835, port 11797840, x64 glibc hooks SSE4_2); RULE 5 smooth default (S6, V96 tests)"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
+    "line": 2337,
+    "name": "snow_melting",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "_icon_2mom.py S3, bitwise vs compiled ICON oracle per call (oracle 11797180, port 11797800, x64 glibc hooks SSE4_2); RULE 5 smooth default (S6, V96 tests)"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
+    "line": 2418,
+    "name": "particle_particle_collection",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "_icon_2mom.py S4, bitwise vs compiled ICON oracle per call (oracle 11797835, port 11797840, x64 glibc hooks SSE4_2); RULE 5 smooth default (S6, V96 tests)"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
+    "line": 2516,
+    "name": "graupel_selfcollection",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "_icon_2mom.py S4, bitwise vs compiled ICON oracle per call (oracle 11797835, port 11797840, x64 glibc hooks SSE4_2); RULE 5 smooth default (S6, V96 tests)"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
+    "line": 2570,
+    "name": "ice_melting",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "_icon_2mom.py S3, bitwise vs compiled ICON oracle per call (oracle 11797180, port 11797800, x64 glibc hooks SSE4_2); RULE 5 smooth default (S6, V96 tests)"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
+    "line": 2626,
+    "name": "particle_cloud_riming",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "_icon_2mom.py S4, bitwise vs compiled ICON oracle per call (oracle 11797835, port 11797840, x64 glibc hooks SSE4_2); shedding arms (itype_shedding_gh 1/2) and llim_gr_prod_rain_riming=T not ported; RULE 5 smooth default (S6, V96 tests)"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
+    "line": 2871,
+    "name": "particle_rain_riming",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "_icon_2mom.py S4, bitwise vs compiled ICON oracle per call (oracle 11797835, port 11797840, x64 glibc hooks SSE4_2); shedding arms (itype_shedding_gh 1/2) and llim_gr_prod_rain_riming=T not ported; RULE 5 smooth default (S6, V96 tests)"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
+    "line": 3096,
+    "name": "graupel_melting",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "_icon_2mom.py S3, bitwise vs compiled ICON oracle per call (oracle 11797180, port 11797800, x64 glibc hooks SSE4_2); RULE 5 smooth default (S6, V96 tests)"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
+    "line": 3189,
+    "name": "hail_melting_simple",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "_icon_2mom.py S3, bitwise vs compiled ICON oracle per call (oracle 11797180, port 11797800, x64 glibc hooks SSE4_2); RULE 5 smooth default (S6, V96 tests)"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
+    "line": 3265,
+    "name": "particle_melting_lwf",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "lprogmelt option, water-conserving default (user RL2), raw arm bitwise; raw residual KNOWN DIFFERENCE; rem-a stage 3a; RULE 5 smooth default, 3 tests per switch; bitwise vs compiled ICON 2026.10 oracle (rem-a lane B, x64 glibc hooks SSE4_2; sb2m/port/RULES.md 'Stream rem-a')"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
+    "line": 3425,
+    "name": "prepare_melting_lwf",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "lprogmelt option; rem-a stage 3a; RULE 5 smooth default, 3 tests per switch; bitwise vs compiled ICON 2026.10 oracle (rem-a lane B, x64 glibc hooks SSE4_2; sb2m/port/RULES.md 'Stream rem-a')"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
+    "line": 3497,
+    "name": "graupel_hail_conv_wet_gamlook",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "_icon_2mom.py S4, bitwise vs compiled ICON oracle per call (oracle 11797835, port 11797840, x64 glibc hooks SSE4_2); RULE 5 smooth default (S6, V96 tests)"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
+    "line": 3609,
+    "name": "ice_riming",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "_icon_2mom.py S4, bitwise vs compiled ICON oracle per call (oracle 11797835, port 11797840, x64 glibc hooks SSE4_2); shedding arms (itype_shedding_gh 1/2) and llim_gr_prod_rain_riming=T not ported; RULE 5 smooth default (S6, V96 tests)"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
+    "line": 3877,
+    "name": "snow_riming",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "_icon_2mom.py S4, bitwise vs compiled ICON oracle per call (oracle 11797835, port 11797840, x64 glibc hooks SSE4_2); shedding arms (itype_shedding_gh 1/2) and llim_gr_prod_rain_riming=T not ported; RULE 5 smooth default (S6, V96 tests)"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
+    "line": 4165,
+    "name": "riming_cloud_core",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "_icon_2mom.py S4, bitwise vs compiled ICON oracle per call (oracle 11797835, port 11797840, x64 glibc hooks SSE4_2); RULE 5 smooth default (S6, V96 tests)"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
+    "line": 4253,
+    "name": "riming_rain_core",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "_icon_2mom.py S4, bitwise vs compiled ICON oracle per call (oracle 11797835, port 11797840, x64 glibc hooks SSE4_2); RULE 5 smooth default (S6, V96 tests)"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
+    "line": 4350,
+    "name": "ccn_activation_sk",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false,
+    "note": "N/A dead code (RV2): imported by main.f90, never CALLed in ICON 2026.10; votes RV1-RV31 Claude/GLM/codex"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
+    "line": 4501,
+    "name": "lookuptable",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false,
+    "note": "N/A dead code (RV2): CONTAINed in the never-called ccn_activation_sk; votes RV1-RV31 Claude/GLM/codex"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
+    "line": 4651,
+    "name": "ip_ndrop_ncn",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false,
+    "note": "N/A dead code (RV2): CONTAINed in the never-called ccn_activation_sk; votes RV1-RV31 Claude/GLM/codex"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
+    "line": 4688,
+    "name": "ip_ndrop_wcb",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false,
+    "note": "N/A dead code (RV2): CONTAINed in the never-called ccn_activation_sk; votes RV1-RV31 Claude/GLM/codex"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
+    "line": 4725,
+    "name": "ccn_activation_hdcp2",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "nuc_c_typ 1-5 static option; rem-a stage 1; RULE 5 smooth default, 3 tests per switch; bitwise vs compiled ICON 2026.10 oracle (rem-a lane B, x64 glibc hooks SSE4_2; sb2m/port/RULES.md 'Stream rem-a')"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
+    "line": 4812,
+    "name": "ccn_activation_sk_4d",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "ccn_type 6/7/8/9 ported (rem-a, codex job 11904101): coefficient sets via set_ccn_cloud_type, type-7 path and RULE 5 smoothing; bitwise vs compiled ICON 2026.10 oracle per type (lane B 76/76); N/A: prognostic CCN n_cn arm, needs prognostic aerosol number (vote RV37 3/3); lincloud_nuc=F arm is a compile-time PARAMETER (dead)"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
+    "line": 5008,
+    "name": "sedi_icon_rain",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "i2mom_solver 0 incl. luse_mu_Dm_rain arm; rem-a stages 2/3a; RULE 5 smooth default, 3 tests per switch; bitwise vs compiled ICON 2026.10 oracle (rem-a lane B, x64 glibc hooks SSE4_2; sb2m/port/RULES.md 'Stream rem-a')"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
+    "line": 5094,
+    "name": "sedi_icon_sphere",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "i2mom_solver 0; rem-a stage 2; RULE 5 smooth default, 3 tests per switch; bitwise vs compiled ICON 2026.10 oracle (rem-a lane B, x64 glibc hooks SSE4_2; sb2m/port/RULES.md 'Stream rem-a')"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
+    "line": 5181,
+    "name": "sedi_icon_sphere_lwf",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "lprogmelt option, precip from q flux only (RL2), raw arm bitwise; rem-a stage 3a; RULE 5 smooth default, 3 tests per switch; bitwise vs compiled ICON 2026.10 oracle (rem-a lane B, x64 glibc hooks SSE4_2; sb2m/port/RULES.md 'Stream rem-a')"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
+    "line": 5294,
+    "name": "set_default_n",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "ported (no n_cn) in _icon_2mom.py (stage 1 cloud/rain, S5 ice/snow/graupel/hail); whole-call oracle fixtures mcrph_ice[_lhn]_dt30/60 banked by job 11797843, port job 11797849 lane B bitwise (x64 glibc hooks SSE4_2); n_cn present arm not ported; RULE 5 smooth default (S6, V96 tests)"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
+    "line": 5377,
+    "name": "sedi_icon_core",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false,
+    "note": "N/A NEC-only compile branch (RV3): __SX__/__NEC_VH__ twin; #else twin l.5484 ported; votes RV1-RV31 Claude/GLM/codex"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
+    "line": 5484,
+    "name": "sedi_icon_core",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "non-NEC twin; compile-time unused (lboxtracking=.TRUE.) but ported and fixture-tested; rem-a stage 2; bitwise vs compiled ICON 2026.10 oracle (rem-a lane B, x64 glibc hooks SSE4_2; sb2m/port/RULES.md 'Stream rem-a')"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
+    "line": 5576,
+    "name": "sedi_icon_box_core",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false,
+    "note": "N/A NEC-only compile branch (RV3); #else twin l.5697 ported; votes RV1-RV31 Claude/GLM/codex"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
+    "line": 5697,
+    "name": "sedi_icon_box_core",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "non-NEC twin used by sedi_icon_rain/sphere; rem-a stage 2; bitwise vs compiled ICON 2026.10 oracle (rem-a lane B, x64 glibc hooks SSE4_2; sb2m/port/RULES.md 'Stream rem-a')"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
+    "line": 5842,
+    "name": "sedi_icon_core_lwf",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false,
+    "note": "N/A NEC-only compile branch (RV3); #else twin l.5971 ported; votes RV1-RV31 Claude/GLM/codex"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
+    "line": 5971,
+    "name": "sedi_icon_core_lwf",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "non-NEC twin, lprogmelt; rem-a stage 3a; bitwise vs compiled ICON 2026.10 oracle (rem-a lane B, x64 glibc hooks SSE4_2; sb2m/port/RULES.md 'Stream rem-a')"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
+    "line": 6071,
+    "name": "sedi_icon_box_core_lwf",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false,
+    "note": "N/A NEC-only compile branch (RV3); #else twin l.6209 ported; votes RV1-RV31 Claude/GLM/codex"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_processes.f90",
+    "line": 6209,
+    "name": "sedi_icon_box_core_lwf",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "non-NEC twin, lprogmelt; rem-a stage 3a; bitwise vs compiled ICON 2026.10 oracle (rem-a lane B, x64 glibc hooks SSE4_2; sb2m/port/RULES.md 'Stream rem-a')"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_setup.f90",
+    "line": 105,
+    "name": "particle_meanmass",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "_icon_2mom.py stage 1 bitwise vs compiled ICON oracle (jobs 11790696/11790710, x64 glibc hooks SSE4_2); RULE 5 smooth default (S6, V96 tests)"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_setup.f90",
+    "line": 118,
+    "name": "particle_diameter",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "_icon_2mom.py stage 1 bitwise vs compiled ICON oracle (jobs 11790696/11790710, x64 glibc hooks SSE4_2); RULE 5 smooth default (S6, V96 tests)"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_setup.f90",
+    "line": 130,
+    "name": "particle_mass",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "rem-b _icon_2mom_setup_ext.py; bitwise vs compiled ICON x64 (rem_b/RULES_setup.md); no traced switch, AD tested"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_setup.f90",
+    "line": 143,
+    "name": "particle_normdiameter",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "rem-b _icon_2mom_setup_ext.py; bitwise vs compiled ICON x64 (rem_b/RULES_setup.md); RULE 5 smooth default + 3 tests per switch"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_setup.f90",
+    "line": 153,
+    "name": "particle_lwf_idx",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "rem-b _icon_2mom_setup_ext.py; bitwise vs compiled ICON x64 (rem_b/RULES_setup.md); RULE 5 smooth default + 3 tests per switch"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_setup.f90",
+    "line": 166,
+    "name": "particle_velocity",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "_icon_2mom.py S3, bitwise vs compiled ICON oracle per call (oracle 11797180, port 11797800, x64 glibc hooks SSE4_2); RULE 5 smooth default (S6, V96 tests)"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_setup.f90",
+    "line": 168,
+    "name": "particle_velocity",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "_icon_2mom.py S3, bitwise vs compiled ICON oracle per call (oracle 11797180, port 11797800, x64 glibc hooks SSE4_2); RULE 5 smooth default (S6, V96 tests)"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_setup.f90",
+    "line": 182,
+    "name": "rain_mue_dm_relation",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "rem-b _icon_2mom_setup_ext.py; bitwise vs compiled ICON x64 (rem_b/RULES_setup.md); switch C1 by construction, exact at every width (vote P16)"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_setup.f90",
+    "line": 184,
+    "name": "rain_mue_dm_relation",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "rem-b _icon_2mom_setup_ext.py; bitwise vs compiled ICON x64 (rem_b/RULES_setup.md); switch C1 by construction, exact at every width (vote P16)"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_setup.f90",
+    "line": 206,
+    "name": "vent_coeff_a",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": false,
+    "tested": true,
+    "note": "S2 host-side in _icon_2mom_tables.py (float64 at import), bitwise vs compiled ICON oracle (job 11795193 banked, port job 11795201; port/RULES.md S10-S16)"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_setup.f90",
+    "line": 218,
+    "name": "vent_coeff_b",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": false,
+    "tested": true,
+    "note": "S2 host-side in _icon_2mom_tables.py (float64 at import), bitwise vs compiled ICON oracle (job 11795193 banked, port job 11795201; port/RULES.md S10-S16)"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_setup.f90",
+    "line": 234,
+    "name": "moment_gamma",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": false,
+    "tested": true,
+    "note": "S2 host-side in _icon_2mom_tables.py (float64 at import), bitwise vs compiled ICON oracle (job 11795193 banked, port job 11795201; port/RULES.md S10-S16)"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_setup.f90",
+    "line": 245,
+    "name": "fracmoment_gamma",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": false,
+    "tested": true,
+    "note": "rem-b _icon_2mom_setup_ext.py; bitwise vs compiled ICON x64 (rem_b/RULES_setup.md); setup, not traced"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_setup.f90",
+    "line": 254,
+    "name": "fracmoment_gamma_explog",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": false,
+    "tested": true,
+    "note": "rem-b _icon_2mom_setup_ext.py; bitwise vs compiled ICON x64 (rem_b/RULES_setup.md); setup, not traced"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_setup.f90",
+    "line": 266,
+    "name": "lambda_gamma",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": false,
+    "tested": true,
+    "note": "rem-b _icon_2mom_setup_ext.py; bitwise vs compiled ICON x64 (rem_b/RULES_setup.md); setup, not traced"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_setup.f90",
+    "line": 280,
+    "name": "coll_delta",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": false,
+    "tested": true,
+    "note": "S2 host-side in _icon_2mom_tables.py (float64 at import), bitwise vs compiled ICON oracle (job 11795193 banked, port job 11795201; port/RULES.md S10-S16)"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_setup.f90",
+    "line": 294,
+    "name": "coll_delta_11",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": false,
+    "tested": true,
+    "note": "S2 host-side in _icon_2mom_tables.py (float64 at import), bitwise vs compiled ICON oracle (job 11795193 banked, port job 11795201; port/RULES.md S10-S16)"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_setup.f90",
+    "line": 302,
+    "name": "coll_delta_22",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": false,
+    "tested": true,
+    "note": "S2 host-side in _icon_2mom_tables.py (float64 at import), bitwise vs compiled ICON oracle (job 11795193 banked, port job 11795201; port/RULES.md S10-S16)"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_setup.f90",
+    "line": 315,
+    "name": "coll_delta_12",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": false,
+    "tested": true,
+    "note": "S2 host-side in _icon_2mom_tables.py (float64 at import), bitwise vs compiled ICON oracle (job 11795193 banked, port job 11795201; port/RULES.md S10-S16)"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_setup.f90",
+    "line": 331,
+    "name": "coll_theta",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": false,
+    "tested": true,
+    "note": "S2 host-side in _icon_2mom_tables.py (float64 at import), bitwise vs compiled ICON oracle (job 11795193 banked, port job 11795201; port/RULES.md S10-S16)"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_setup.f90",
+    "line": 343,
+    "name": "coll_theta_11",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": false,
+    "tested": true,
+    "note": "S2 host-side in _icon_2mom_tables.py (float64 at import), bitwise vs compiled ICON oracle (job 11795193 banked, port job 11795201; port/RULES.md S10-S16)"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_setup.f90",
+    "line": 352,
+    "name": "coll_theta_22",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": false,
+    "tested": true,
+    "note": "S2 host-side in _icon_2mom_tables.py (float64 at import), bitwise vs compiled ICON oracle (job 11795193 banked, port job 11795201; port/RULES.md S10-S16)"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_setup.f90",
+    "line": 361,
+    "name": "coll_theta_12",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": false,
+    "tested": true,
+    "note": "S2 host-side in _icon_2mom_tables.py (float64 at import), bitwise vs compiled ICON oracle (job 11795193 banked, port job 11795201; port/RULES.md S10-S16)"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_setup.f90",
+    "line": 391,
+    "name": "coll_delta_aa_pm_fix",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": false,
+    "tested": true,
+    "note": "rem-b _icon_2mom_setup_ext.py; bitwise vs compiled ICON x64 (rem_b/RULES_setup.md); setup, not traced"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_setup.f90",
+    "line": 405,
+    "name": "coll_delta_ab_pm_fix",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": false,
+    "tested": true,
+    "note": "rem-b _icon_2mom_setup_ext.py; bitwise vs compiled ICON x64 (rem_b/RULES_setup.md); setup, not traced"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_setup.f90",
+    "line": 420,
+    "name": "coll_theta_aa_pm_fix",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": false,
+    "tested": true,
+    "note": "rem-b _icon_2mom_setup_ext.py; bitwise vs compiled ICON x64 (rem_b/RULES_setup.md); setup, not traced"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_setup.f90",
+    "line": 432,
+    "name": "coll_theta_ab_pm_fix",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": false,
+    "tested": true,
+    "note": "rem-b _icon_2mom_setup_ext.py; bitwise vs compiled ICON x64 (rem_b/RULES_setup.md); setup, not traced"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_setup.f90",
+    "line": 446,
+    "name": "coll_delta_aa_pm_bfull_fix",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": false,
+    "tested": true,
+    "note": "rem-b _icon_2mom_setup_ext.py; bitwise vs compiled ICON x64 (rem_b/RULES_setup.md); setup, not traced"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_setup.f90",
+    "line": 461,
+    "name": "coll_delta_bb_pm_bfull_fix",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": false,
+    "tested": true,
+    "note": "rem-b _icon_2mom_setup_ext.py; bitwise vs compiled ICON x64 (rem_b/RULES_setup.md); setup, not traced"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_setup.f90",
+    "line": 477,
+    "name": "coll_delta_ab_pm_bfull_fix",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": false,
+    "tested": true,
+    "note": "rem-b _icon_2mom_setup_ext.py; bitwise vs compiled ICON x64 (rem_b/RULES_setup.md); setup, not traced"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_setup.f90",
+    "line": 494,
+    "name": "coll_theta_aa_pm_bfull_fix",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": false,
+    "tested": true,
+    "note": "rem-b _icon_2mom_setup_ext.py; bitwise vs compiled ICON x64 (rem_b/RULES_setup.md); setup, not traced"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_setup.f90",
+    "line": 507,
+    "name": "coll_theta_bb_pm_bfull_fix",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": false,
+    "tested": true,
+    "note": "rem-b _icon_2mom_setup_ext.py; bitwise vs compiled ICON x64 (rem_b/RULES_setup.md); setup, not traced"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_setup.f90",
+    "line": 524,
+    "name": "coll_theta_ab_pm_bfull_fix",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": false,
+    "tested": true,
+    "note": "rem-b _icon_2mom_setup_ext.py; bitwise vs compiled ICON x64 (rem_b/RULES_setup.md); setup, not traced"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_setup.f90",
+    "line": 545,
+    "name": "momarg_coll",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": false,
+    "tested": true,
+    "note": "rem-b _icon_2mom_setup_ext.py; bitwise vs compiled ICON x64 (rem_b/RULES_setup.md); setup, not traced"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_setup.f90",
+    "line": 568,
+    "name": "momargs_coll_gam",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": false,
+    "tested": true,
+    "note": "rem-b _icon_2mom_setup_ext.py; bitwise vs compiled ICON x64 (rem_b/RULES_setup.md); setup, not traced"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_setup.f90",
+    "line": 585,
+    "name": "d_average_factor",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": false,
+    "tested": true,
+    "note": "rem-b _icon_2mom_setup_ext.py; bitwise vs compiled ICON x64 (rem_b/RULES_setup.md); setup, not traced"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_setup.f90",
+    "line": 603,
+    "name": "diffusivity",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "_icon_2mom.py S3, bitwise vs compiled ICON oracle per call (oracle 11797180, port 11797800, x64 glibc hooks SSE4_2); RULE 5 smooth default (S6, V96 tests)"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_setup.f90",
+    "line": 618,
+    "name": "e_es",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "_icon_2mom.py S3, bitwise vs compiled ICON oracle per call (oracle 11797180, port 11797800, x64 glibc hooks SSE4_2); RULE 5 smooth default (S6, V96 tests)"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_setup.f90",
+    "line": 649,
+    "name": "setup_particle_coeffs",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": false,
+    "tested": true,
+    "note": "S2 host-side in _icon_2mom_tables.py (float64 at import), bitwise vs compiled ICON oracle (job 11795193 banked, port job 11795201; port/RULES.md S10-S16)"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_setup.f90",
+    "line": 660,
+    "name": "setup_cloud_autoconversion_sb",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": false,
+    "tested": true,
+    "note": "rem-b _icon_2mom_setup_ext.py; bitwise vs compiled ICON x64 (rem_b/RULES_setup.md); setup, not traced"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_setup.f90",
+    "line": 685,
+    "name": "setup_ice_selfcollection",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": false,
+    "tested": true,
+    "note": "S2 host-side in _icon_2mom_tables.py (float64 at import), bitwise vs compiled ICON oracle (job 11795193 banked, port job 11795201; port/RULES.md S10-S16)"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_setup.f90",
+    "line": 742,
+    "name": "setup_snow_selfcollection",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": false,
+    "tested": true,
+    "note": "S2 host-side in _icon_2mom_tables.py (float64 at import), bitwise vs compiled ICON oracle (job 11795193 banked, port job 11795201; port/RULES.md S10-S16)"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_setup.f90",
+    "line": 775,
+    "name": "setup_graupel_selfcollection",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": false,
+    "tested": true,
+    "note": "S2 host-side in _icon_2mom_tables.py (float64 at import), bitwise vs compiled ICON oracle (job 11795193 banked, port job 11795201; port/RULES.md S10-S16)"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_setup.f90",
+    "line": 805,
+    "name": "setup_particle_collection_type1",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": false,
+    "tested": true,
+    "note": "S2 host-side in _icon_2mom_tables.py (float64 at import), bitwise vs compiled ICON oracle (job 11795193 banked, port job 11795201; port/RULES.md S10-S16)"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_setup.f90",
+    "line": 826,
+    "name": "setup_particle_collection_type2",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": false,
+    "tested": true,
+    "note": "S2 host-side in _icon_2mom_tables.py (float64 at import), bitwise vs compiled ICON oracle (job 11795193 banked, port job 11795201; port/RULES.md S10-S16)"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_setup.f90",
+    "line": 849,
+    "name": "setup_particle_coll_pm_type1",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": false,
+    "tested": true,
+    "note": "rem-b _icon_2mom_setup_ext.py; bitwise vs compiled ICON x64 (rem_b/RULES_setup.md); setup, not traced"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_setup.f90",
+    "line": 881,
+    "name": "setup_particle_coll_pm_type1_bfull",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": false,
+    "tested": true,
+    "note": "rem-b _icon_2mom_setup_ext.py; bitwise vs compiled ICON x64 (rem_b/RULES_setup.md); setup, not traced"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_setup.f90",
+    "line": 916,
+    "name": "set_ccn_cloud_type",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": false,
+    "tested": true,
+    "note": "rem-b _icon_2mom_setup_ext.py; bitwise vs compiled ICON x64 (rem_b/RULES_setup.md); setup, not traced"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_setup.f90",
+    "line": 1004,
+    "name": "setup_diag_coeffs",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": false,
+    "tested": true,
+    "note": "rem-b _icon_2mom_setup_ext.py; bitwise vs compiled ICON x64 (rem_b/RULES_setup.md); setup, not traced"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_util.f90",
+    "line": 137,
+    "name": "gamma_help_cf",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": false,
+    "tested": true,
+    "note": "S2 host-side in _icon_2mom_tables.py (float64 at import), bitwise vs compiled ICON oracle (job 11795193 banked, port job 11795201; port/RULES.md S10-S16)"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_util.f90",
+    "line": 177,
+    "name": "gamma_help_ser",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": false,
+    "tested": true,
+    "note": "S2 host-side in _icon_2mom_tables.py (float64 at import), bitwise vs compiled ICON oracle (job 11795193 banked, port job 11795201; port/RULES.md S10-S16)"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_util.f90",
+    "line": 223,
+    "name": "gamma_p",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": false,
+    "tested": true,
+    "note": "S2 host-side in _icon_2mom_tables.py (float64 at import), bitwise vs compiled ICON oracle (job 11795193 banked, port job 11795201; port/RULES.md S10-S16)"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_util.f90",
+    "line": 247,
+    "name": "gamma_q",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": false,
+    "tested": true,
+    "note": "rem-b _icon_2mom_util_ext.py; bitwise vs compiled ICON x64 (rem_b/RULES_util.md); setup, not traced"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_util.f90",
+    "line": 279,
+    "name": "incgfct_upper",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": false,
+    "tested": true,
+    "note": "rem-b _icon_2mom_util_ext.py; bitwise vs compiled ICON x64 (rem_b/RULES_util.md); setup, not traced"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_util.f90",
+    "line": 294,
+    "name": "incgfct_lower",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": false,
+    "tested": true,
+    "note": "S2 host-side in _icon_2mom_tables.py (float64 at import), bitwise vs compiled ICON oracle (job 11795193 banked, port job 11795201; port/RULES.md S10-S16)"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_util.f90",
+    "line": 309,
+    "name": "incgfct",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": false,
+    "tested": true,
+    "note": "rem-b _icon_2mom_util_ext.py; bitwise vs compiled ICON x64 (rem_b/RULES_util.md); setup, not traced"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_util.f90",
+    "line": 333,
+    "name": "incgfct_lower_lookupcreate",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": false,
+    "tested": true,
+    "note": "S2 host-side in _icon_2mom_tables.py (float64 at import), bitwise vs compiled ICON oracle (job 11795193 banked, port job 11795201; port/RULES.md S10-S16)"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_util.f90",
+    "line": 448,
+    "name": "incgfct_lower_lookup",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "_icon_2mom.py S4, bitwise vs compiled ICON oracle per call (oracle 11797835, port 11797840, x64 glibc hooks SSE4_2); RULE 5 smooth default (S6, V96 tests)"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_util.f90",
+    "line": 478,
+    "name": "incgfct_lower_lookup_parabolic",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "rem-b _icon_2mom_util_ext.py; bitwise vs compiled ICON x64 (rem_b/RULES_util.md); RULE 5 smooth default + 3 tests per switch"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_util.f90",
+    "line": 604,
+    "name": "incgfct_upper_lookup",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "_icon_2mom.py S4, bitwise vs compiled ICON oracle per call (oracle 11797835, port 11797840, x64 glibc hooks SSE4_2); RULE 5 smooth default (S6, V96 tests)"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_util.f90",
+    "line": 644,
+    "name": "incgfct_upper_lookup_parabolic",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "rem-b _icon_2mom_util_ext.py; bitwise vs compiled ICON x64 (rem_b/RULES_util.md); RULE 5 smooth default + 3 tests per switch"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_util.f90",
+    "line": 772,
+    "name": "init_dmin_wetgrowth",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false,
+    "note": "not applicable (voted V5 claude/glm/codex a): obsolete ASCII-table reader, no file shipped"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_util.f90",
+    "line": 878,
+    "name": "dmin_wetgrowth_graupel",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "rem-b _icon_2mom_util_ext.py; bitwise vs compiled ICON x64 (rem_b/RULES_util.md); RULE 5 smooth default + 3 tests per switch; legacy, unreachable in ICON build"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_util.f90",
+    "line": 1028,
+    "name": "init_dmin_wg_gr_ltab_equi",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": false,
+    "tested": true,
+    "note": "S4 host-side DMIN_WG_GRAUPEL in _icon_2mom_tables.py from the vendored release dmin_wetgrowth_graupelhail_cosmo5.nc (sha256 pinned), ltabdminwgg bitwise vs compiled ICON oracle dump (oracle 11797835, port 11797840); graupel file only, on-the-fly regeneration not ported"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_util.f90",
+    "line": 1221,
+    "name": "read_dmin_wetgrowth_table",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": false,
+    "tested": true,
+    "note": "S4 host-side DMIN_WG_GRAUPEL in _icon_2mom_tables.py from the vendored release dmin_wetgrowth_graupelhail_cosmo5.nc (sha256 pinned), ltabdminwgg bitwise vs compiled ICON oracle dump (oracle 11797835, port 11797840); graupel file only, on-the-fly regeneration not ported"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_util.f90",
+    "line": 1426,
+    "name": "check_nc",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false,
+    "note": "not applicable (voted V5): NetCDF status helper"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_util.f90",
+    "line": 1445,
+    "name": "dmin_wg_gr_ltab_equi",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "_icon_2mom.py S4, bitwise vs compiled ICON oracle per call (oracle 11797835, port 11797840, x64 glibc hooks SSE4_2); RULE 5 smooth default (S6, V96 tests)"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_util.f90",
+    "line": 1531,
+    "name": "get_otab",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": false,
+    "tested": true,
+    "note": "_icon_2mom.py stage 1 host-side table; bitwise vs compiled ICON oracle (jobs 11790696/11790710, x64 glibc hooks SSE4_2); hard form, RULE-5 smoothing pending"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_util.f90",
+    "line": 1647,
+    "name": "equi_table",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": false,
+    "tested": true,
+    "note": "_icon_2mom.py stage 1 host-side table; bitwise vs compiled ICON oracle (jobs 11790696/11790710, x64 glibc hooks SSE4_2); hard form, RULE-5 smoothing pending"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_util.f90",
+    "line": 1783,
+    "name": "dmin_wetgrowth_fun",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "rem-b _icon_2mom_util_ext.py; bitwise vs compiled ICON x64 (rem_b/RULES_util.md); RULE 5 smooth default + 3 tests per switch"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_util.f90",
+    "line": 1835,
+    "name": "dmin_wetgrowth_fun_check",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false,
+    "note": "not applicable (voted V5): print-only fit/table comparison, no model-consumed output"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_util.f90",
+    "line": 1870,
+    "name": "dmin_wetgrowth_fit_check",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": false,
+    "tested": true,
+    "note": "rem-b _icon_2mom_util_ext.py; bitwise vs compiled ICON x64 (rem_b/RULES_util.md); setup, not traced; ported (drives driver's fatal fit check) instead of N/A"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_util.f90",
+    "line": 1890,
+    "name": "e_stick",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "rem-b _icon_2mom_util_ext.py; bitwise vs compiled ICON x64 (rem_b/RULES_util.md); RULE 5 smooth default + 3 tests per switch"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_util.f90",
+    "line": 2021,
+    "name": "init_estick_ltab_equi",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": false,
+    "tested": true,
+    "note": "S2 host-side in _icon_2mom_tables.py (float64 at import), bitwise vs compiled ICON oracle (job 11795193 banked, port job 11795201; port/RULES.md S10-S16)"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_util.f90",
+    "line": 2071,
+    "name": "estick_ltab_equi",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "_icon_2mom.py S4, bitwise vs compiled ICON oracle per call (oracle 11797835, port 11797840, x64 glibc hooks SSE4_2); RULE 5 smooth default (S6, V96 tests)"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_util.f90",
+    "line": 2095,
+    "name": "rat2do3",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "rem-b _icon_2mom_util_ext.py; bitwise vs compiled ICON x64 (rem_b/RULES_util.md); no traced switch, AD tested"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_util.f90",
+    "line": 2114,
+    "name": "dyn_visc_sutherland",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "rem-b _icon_2mom_util_ext.py; bitwise vs compiled ICON x64 (rem_b/RULES_util.md); no traced switch, AD tested"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_util.f90",
+    "line": 2138,
+    "name": "dv_rasmussen",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "rem-b _icon_2mom_util_ext.py; bitwise vs compiled ICON x64 (rem_b/RULES_util.md); no traced switch, AD tested"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_util.f90",
+    "line": 2152,
+    "name": "ka_rasmussen",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "rem-b _icon_2mom_util_ext.py; bitwise vs compiled ICON x64 (rem_b/RULES_util.md); no traced switch, AD tested"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_util.f90",
+    "line": 2167,
+    "name": "lh_evap_rh87",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "rem-b _icon_2mom_util_ext.py; bitwise vs compiled ICON x64 (rem_b/RULES_util.md); no traced switch, AD tested"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_util.f90",
+    "line": 2185,
+    "name": "lh_melt_rh87",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "rem-b _icon_2mom_util_ext.py; bitwise vs compiled ICON x64 (rem_b/RULES_util.md); no traced switch, AD tested"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_util.f90",
+    "line": 2202,
+    "name": "set_qnc",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "ported in _icon_2mom.py _set_default_n (stage 1); whole-call oracle fixtures mcrph_ice[_lhn]_dt30/60 banked by job 11797843, port job 11797849 lane B bitwise (x64 glibc hooks SSE4_2); RULE 5 smooth default (S6, V96 tests)"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_util.f90",
+    "line": 2214,
+    "name": "set_qni",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "ported in _icon_2mom.py _set_default_n_ice (S5); whole-call oracle fixtures mcrph_ice[_lhn]_dt30/60 banked by job 11797843, port job 11797849 lane B bitwise (x64 glibc hooks SSE4_2); RULE 5 smooth default (S6, V96 tests)"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_util.f90",
+    "line": 2226,
+    "name": "set_qnr",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "ported in _icon_2mom.py _set_default_n (stage 1); whole-call oracle fixtures mcrph_ice[_lhn]_dt30/60 banked by job 11797843, port job 11797849 lane B bitwise (x64 glibc hooks SSE4_2); RULE 5 smooth default (S6, V96 tests)"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_util.f90",
+    "line": 2242,
+    "name": "set_qns",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "ported in _icon_2mom.py _set_default_n_ice (S5); whole-call oracle fixtures mcrph_ice[_lhn]_dt30/60 banked by job 11797843, port job 11797849 lane B bitwise (x64 glibc hooks SSE4_2); RULE 5 smooth default (S6, V96 tests)"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_util.f90",
+    "line": 2260,
+    "name": "set_qng",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "ported in _icon_2mom.py _set_default_n_ice (S5); whole-call oracle fixtures mcrph_ice[_lhn]_dt30/60 banked by job 11797843, port job 11797849 lane B bitwise (x64 glibc hooks SSE4_2); RULE 5 smooth default (S6, V96 tests)"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_util.f90",
+    "line": 2278,
+    "name": "set_qnh_dmean",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "rem-b _icon_2mom_util_ext.py; bitwise vs compiled ICON x64 (rem_b/RULES_util.md); no traced switch, AD tested"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_mcrph_util.f90",
+    "line": 2293,
+    "name": "set_qnh_exppsd_n0const",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "ported in _icon_2mom.py _set_default_n_ice (S5, called with 750, 1e6 as set_default_n does); whole-call oracle fixtures mcrph_ice[_lhn]_dt30/60 banked by job 11797843, port job 11797849 lane B bitwise (x64 glibc hooks SSE4_2); RULE 5 smooth default (S6, V96 tests)"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_prepare.f90",
+    "line": 19,
+    "name": "prepare_twomoment",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "ported (no nccn/ninpot/qgl/qhl) in _icon_2mom.py icon_2mom (S5); whole-call oracle fixtures mcrph_ice[_lhn]_dt30/60 banked by job 11797843, port job 11797849 lane B bitwise (x64 glibc hooks SSE4_2); RULE 5 smooth default (S6, V96 tests)"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_2mom_prepare.f90",
+    "line": 196,
+    "name": "post_twomoment",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "ported (no nccn/ninpot/qgl/qhl) in _icon_2mom.py icon_2mom (S5); whole-call oracle fixtures mcrph_ice[_lhn]_dt30/60 banked by job 11797843, port job 11797849 lane B bitwise (x64 glibc hooks SSE4_2); RULE 5 smooth default (S6, V96 tests)"
+   }
+  ],
+  "nwp_turbdiff_turbtran": [
+   {
+    "file": "src/atm_phy_schemes/turb_diffusion.f90",
+    "line": 273,
+    "name": "turbdiff",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "stage 3a: bitwise at the RULE 5 hard limit vs compiled oracle on 6 banked turbdiff calls (glibc exp/log/pow); banked path only (votes T1, T5b; edr/tur_len_scale associated or not), other selectors raise; stage 3b: RULE 5 smooth default, gaps per call/output/column recorded, check_grads order 2 (U1-U5, Z1-Z6, AA1-AA6)"
+   },
+   {
+    "file": "src/atm_phy_schemes/turb_transfer.f90",
+    "line": 217,
+    "name": "turbtran",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "stage 2b: bitwise at the RULE 5 hard limit vs compiled oracle on 6 banked turbtran calls (glibc exp/log/pow); it_end=1, ltkeinp/igz0inp>0 raise; tfm/tfv identically 1 and tkr unchanged off the init call on this bank; RULE 5 smooth default, check_grads order 2 (S1-S8, G1-G3)"
+   },
+   {
+    "file": "src/atm_phy_schemes/turb_transfer.f90",
+    "line": 2225,
+    "name": "diag_level",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "stage 2b: bitwise at the RULE 5 hard limit vs compiled oracle on 6 banked turbtran calls (glibc exp/log/pow); 10 m surface-layer branch (k_2d==ke) UNCOVERED, no fixture column has h_atm < 10 m; RULE 5 smooth default, check_grads order 2 (S1-S8, G1-G3)"
+   },
+   {
+    "file": "src/atm_phy_schemes/turb_transfer.f90",
+    "line": 2297,
+    "name": "diag_level_gpu",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false,
+    "note": "N/A OpenACC-only twin of diag_level (vote V19)"
+   },
+   {
+    "file": "src/atm_phy_schemes/turb_transfer.f90",
+    "line": 2362,
+    "name": "alpha0_char",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "stage 2b: bitwise at the RULE 5 hard limit vs compiled oracle on 6 banked turbtran calls (glibc exp/log/pow); imode_charpar=2 only; RULE 5 smooth default, check_grads order 2 (S1-S8, G1-G3)"
+   },
+   {
+    "file": "src/atm_phy_schemes/turb_utilities.f90",
+    "line": 242,
+    "name": "turb_setup",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "stage 2b: bitwise at the RULE 5 hard limit vs compiled oracle on 6 banked turbtran calls (glibc exp/log/pow); closure coefficients only (closure()); RULE 5 smooth default, check_grads order 2 (S1-S8, G1-G3)"
+   },
+   {
+    "file": "src/atm_phy_schemes/turb_utilities.f90",
+    "line": 438,
+    "name": "init_basic_atmo_turb",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "stage 2b: bitwise at the RULE 5 hard limit vs compiled oracle on 6 banked turbtran calls (glibc exp/log/pow); turbtran call variant (k_is_km, lextinit), ltkeinp branches not ported; RULE 5 smooth default, check_grads order 2 (S1-S8, G1-G3); stage 3a: turbdiff's init call bitwise"
+   },
+   {
+    "file": "src/atm_phy_schemes/turb_utilities.f90",
+    "line": 602,
+    "name": "adjust_satur_equil",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "stage 2b: bitwise at the RULE 5 hard limit vs compiled oracle on 6 banked turbtran calls (glibc exp/log/pow); turbtran's two call variants only (tran, 2m); RULE 5 smooth default, check_grads order 2 (S1-S8, G1-G3); stage 3a: turbdiff's two calls bitwise (smoothing of those = 3b)"
+   },
+   {
+    "file": "src/atm_phy_schemes/turb_utilities.f90",
+    "line": 1045,
+    "name": "solve_turb_budgets",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "stage 2b: bitwise at the RULE 5 hard limit vs compiled oracle on 6 banked turbtran calls (glibc exp/log/pow); turbtran surface-level call only; RULE 5 smooth default, check_grads order 2 (S1-S8, G1-G3); stage 3a: turbdiff call (imode_stke=1, circulation term, edr) bitwise (smoothing = 3b)"
+   },
+   {
+    "file": "src/atm_phy_schemes/turb_utilities.f90",
+    "line": 1861,
+    "name": "turb_stat",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false,
+    "note": "N/A SCLM-only diagnostics, source typo INTiEGER cannot compile (vote)"
+   },
+   {
+    "file": "src/atm_phy_schemes/turb_utilities.f90",
+    "line": 1959,
+    "name": "turb_cloud",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "stage 2b: bitwise at the RULE 5 hard limit vs compiled oracle on 6 banked turbtran calls (glibc exp/log/pow); icldtyp=2, imode_stadlim=2; RULE 5 smooth default, check_grads order 2 (S1-S8, G1-G3)"
+   },
+   {
+    "file": "src/atm_phy_schemes/turb_utilities.f90",
+    "line": 2216,
+    "name": "vert_grad_diff",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "stage 4: vertdiff bitwise vs compiled oracle on 5 banked vertdiff calls; no traced switch on the ported path, check_grads order 2; inlined into vertdiff for its default call (lsfgrduse, igrdcon=0, itndcon=0, no r_air)"
+   },
+   {
+    "file": "src/atm_phy_schemes/turb_utilities.f90",
+    "line": 2683,
+    "name": "prep_impl_vert_diff",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "stage 3a: bitwise at the RULE 5 hard limit vs compiled oracle on 6 banked turbdiff calls (glibc exp/log/pow); lsflucond=ldynimpwt=lprecondi=F, k_tp=1, k_sf=ke1; stage 3b: RULE 5 smooth default, gaps per call/output/column recorded, check_grads order 2 (U1-U5, Z1-Z6, AA1-AA6); stage 4: vertdiff bitwise vs compiled oracle on 5 banked vertdiff calls; no traced switch on the ported path, check_grads order 2 (k_tp=0, lsflucond T/F)"
+   },
+   {
+    "file": "src/atm_phy_schemes/turb_utilities.f90",
+    "line": 2858,
+    "name": "calc_impl_vert_diff",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "stage 3a: bitwise at the RULE 5 hard limit vs compiled oracle on 6 banked turbdiff calls (glibc exp/log/pow); itndcon=0, lsflucond=lprecondi=leff_flux=F; stage 3b: RULE 5 smooth default, gaps per call/output/column recorded, check_grads order 2 (U1-U5, Z1-Z6, AA1-AA6); stage 4: vertdiff bitwise vs compiled oracle on 5 banked vertdiff calls; no traced switch on the ported path, check_grads order 2 (k_tp=0, lsflucond T/F)"
+   },
+   {
+    "file": "src/atm_phy_schemes/turb_utilities.f90",
+    "line": 3091,
+    "name": "vert_smooth",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "Bitwise vs compiled ICON on six CPU routine fixtures and five full turbdiff calls at frcsmot=0.2, modes 1 and 2. Latitude-only mask; no new traced switch. Order-2 check_grads on the mode-2 step. OpenACC UNCOVERED."
+   },
+   {
+    "file": "src/atm_phy_schemes/turb_utilities.f90",
+    "line": 3225,
+    "name": "bound_level_interp",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "stage 3a: bitwise at the RULE 5 hard limit vs compiled oracle on 6 banked turbdiff calls (glibc exp/log/pow); depth+auxil present, k=2..ke; stage 3b: RULE 5 smooth default, gaps per call/output/column recorded, check_grads order 2 (U1-U5, Z1-Z6, AA1-AA6)"
+   },
+   {
+    "file": "src/atm_phy_schemes/turb_utilities.f90",
+    "line": 3365,
+    "name": "zbnd_val",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "stage 2a: bitwise vs compiled oracle (glibc exp/log), check_grads order 2"
+   },
+   {
+    "file": "src/atm_phy_schemes/turb_utilities.f90",
+    "line": 3375,
+    "name": "zexner",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "stage 2a: bitwise vs compiled oracle (glibc exp/log), check_grads order 2"
+   },
+   {
+    "file": "src/atm_phy_schemes/turb_utilities.f90",
+    "line": 3385,
+    "name": "zpsat_w",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "stage 2a: bitwise vs compiled oracle (glibc exp/log), check_grads order 2"
+   },
+   {
+    "file": "src/atm_phy_schemes/turb_utilities.f90",
+    "line": 3394,
+    "name": "zqvap_old",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false,
+    "note": "N/A no callers in ICON (vote)"
+   },
+   {
+    "file": "src/atm_phy_schemes/turb_utilities.f90",
+    "line": 3404,
+    "name": "zqvap",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "stage 2b: bitwise at the RULE 5 hard limit vs compiled oracle on 6 banked turbtran calls (glibc exp/log/pow); reached through adjust_satur_equil/turb_cloud; RULE 5 smooth default, check_grads order 2 (S1-S8, G1-G3)"
+   },
+   {
+    "file": "src/atm_phy_schemes/turb_utilities.f90",
+    "line": 3417,
+    "name": "zdqsdt_old",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false,
+    "note": "N/A no callers in ICON (vote)"
+   },
+   {
+    "file": "src/atm_phy_schemes/turb_utilities.f90",
+    "line": 3427,
+    "name": "zdqsdt",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "stage 2b: bitwise at the RULE 5 hard limit vs compiled oracle on 6 banked turbtran calls (glibc exp/log/pow); reached through adjust_satur_equil; RULE 5 smooth default, check_grads order 2 (S1-S8, G1-G3)"
+   },
+   {
+    "file": "src/atm_phy_schemes/turb_vertdiff.f90",
+    "line": 107,
+    "name": "vertdiff",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "stage 4: vertdiff bitwise vs compiled oracle on 5 banked vertdiff calls; no traced switch on the ported path, check_grads order 2; banked path only (V22): itndcon=0, lsfluse=lsflcnd=T, no expcor/cirflx/tracers/canopy"
+   }
+  ],
+  "nwp_vdiff": [
+   {
+    "file": "src/atm_phy_schemes/mo_turb_vdiff.f90",
+    "line": 109,
+    "name": "vdiff_init",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false,
+    "note": "N/A framework (Q6): global init/refcount, solver index tables (port uses static indices), abort reporting; vote small-rem 2026-12-21 (Claude/GLM/codex a/a/a; vdiff/RULES.md 'Remaining routines')"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_turb_vdiff.f90",
+    "line": 136,
+    "name": "vdiff_cleanup",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false,
+    "note": "N/A framework (Q6): global init/refcount, solver index tables (port uses static indices), abort reporting; vote small-rem 2026-12-21 (Claude/GLM/codex a/a/a; vdiff/RULES.md 'Remaining routines')"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_turb_vdiff.f90",
+    "line": 149,
+    "name": "vdiff_down",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "TTE column portion; explicit surface inputs and transcribed grid-free oracle glue; bitwise at the hard limit on the banked Fortran fixtures (see vdiff RULES.md)"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_turb_vdiff.f90",
+    "line": 757,
+    "name": "vdiff_surface_flux",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "column routine; bitwise at the hard limit on the banked Fortran fixtures (see vdiff RULES.md)"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_turb_vdiff.f90",
+    "line": 784,
+    "name": "vdiff_mixed_time_value",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "column routine; bitwise at the hard limit on the banked Fortran fixtures (see vdiff RULES.md)"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_turb_vdiff.f90",
+    "line": 799,
+    "name": "vdiff_new_time_value",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "column routine; bitwise at the hard limit on the banked Fortran fixtures (see vdiff RULES.md)"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_turb_vdiff.f90",
+    "line": 831,
+    "name": "vdiff_get_richtmyer_coeff_momentum",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "column routine; bitwise at the hard limit on the banked Fortran fixtures (see vdiff RULES.md)"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_turb_vdiff.f90",
+    "line": 906,
+    "name": "vdiff_update_boundary",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "column routine; bitwise at the hard limit on the banked Fortran fixtures (see vdiff RULES.md)"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_turb_vdiff.f90",
+    "line": 1019,
+    "name": "vdiff_get_tke",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "column routine; bitwise at the hard limit on the banked Fortran fixtures (see vdiff RULES.md)"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_turb_vdiff.f90",
+    "line": 1072,
+    "name": "vdiff_up",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "column routine; bitwise at the hard limit on the banked Fortran fixtures (see vdiff RULES.md)"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_turb_vdiff.f90",
+    "line": 1216,
+    "name": "init_vdiff_solver",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false,
+    "note": "N/A framework (Q6): global init/refcount, solver index tables (port uses static indices), abort reporting; vote small-rem 2026-12-21 (Claude/GLM/codex a/a/a; vdiff/RULES.md 'Remaining routines')"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_turb_vdiff.f90",
+    "line": 1302,
+    "name": "cleanup_vdiff_solver",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false,
+    "note": "N/A framework (Q6): global init/refcount, solver index tables (port uses static indices), abort reporting; vote small-rem 2026-12-21 (Claude/GLM/codex a/a/a; vdiff/RULES.md 'Remaining routines')"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_turb_vdiff.f90",
+    "line": 1320,
+    "name": "matrix_setup_elim",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "column routine; bitwise at the hard limit on the banked Fortran fixtures (see vdiff RULES.md)"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_turb_vdiff.f90",
+    "line": 1698,
+    "name": "rhs_setup",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "column routine; bitwise at the hard limit on the banked Fortran fixtures (see vdiff RULES.md)"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_turb_vdiff.f90",
+    "line": 1957,
+    "name": "rhs_elim",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "column routine; bitwise at the hard limit on the banked Fortran fixtures (see vdiff RULES.md)"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_turb_vdiff.f90",
+    "line": 2061,
+    "name": "matrix_to_richtmyer_coeff",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "column routine; bitwise at the hard limit on the banked Fortran fixtures (see vdiff RULES.md)"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_turb_vdiff.f90",
+    "line": 2235,
+    "name": "rhs_bksub",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "column routine; bitwise at the hard limit on the banked Fortran fixtures (see vdiff RULES.md)"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_turb_vdiff.f90",
+    "line": 2265,
+    "name": "vdiff_tendencies",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "TTE path; roughness and KE heating included; bitwise at the hard limit on the banked Fortran fixtures (see vdiff RULES.md)"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_turb_vdiff_diag.f90",
+    "line": 64,
+    "name": "atm_exchange_coeff",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "CPU AES spline and default NWP Tetens TTE closure; bitwise at the hard limit on the banked Fortran fixtures (see vdiff RULES.md)"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_turb_vdiff_diag.f90",
+    "line": 580,
+    "name": "sfc_exchange_coeff",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false,
+    "note": "N/A (Q7): surface exchange/stability come from repo surface code (user decision); vote small-rem 2026-12-21 (Claude/GLM/codex a/a/a; vdiff/RULES.md 'Remaining routines')"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_turb_vdiff_diag.f90",
+    "line": 1322,
+    "name": "lookup_error_",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false,
+    "note": "N/A framework (Q6): global init/refcount, solver index tables (port uses static indices), abort reporting; vote small-rem 2026-12-21 (Claude/GLM/codex a/a/a; vdiff/RULES.md 'Remaining routines')"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_turb_vdiff_sma.f90",
+    "line": 77,
+    "name": "atm_exchange_coeff3d",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false,
+    "note": "N/A (Q8): reached only with turb=VDIFF_TURB_3DSMAGORINSKY; Smagorinsky not selectable (user decision); vote small-rem 2026-12-21 (Claude/GLM/codex a/a/a; vdiff/RULES.md 'Remaining routines')"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_turb_vdiff_sma.f90",
+    "line": 1097,
+    "name": "diffuse_hori_velocity",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false,
+    "note": "N/A (Q8): reached only with turb=VDIFF_TURB_3DSMAGORINSKY; Smagorinsky not selectable (user decision); vote small-rem 2026-12-21 (Claude/GLM/codex a/a/a; vdiff/RULES.md 'Remaining routines')"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_turb_vdiff_sma.f90",
+    "line": 1306,
+    "name": "diffuse_vert_velocity",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false,
+    "note": "N/A (Q8): reached only with turb=VDIFF_TURB_3DSMAGORINSKY; Smagorinsky not selectable (user decision); vote small-rem 2026-12-21 (Claude/GLM/codex a/a/a; vdiff/RULES.md 'Remaining routines')"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_turb_vdiff_sma.f90",
+    "line": 1639,
+    "name": "diffuse_scalar",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false,
+    "note": "N/A (Q8): reached only with turb=VDIFF_TURB_3DSMAGORINSKY; Smagorinsky not selectable (user decision); vote small-rem 2026-12-21 (Claude/GLM/codex a/a/a; vdiff/RULES.md 'Remaining routines')"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_turb_vdiff_sma.f90",
+    "line": 1795,
+    "name": "stability_function_mom",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false,
+    "note": "N/A (Q7): surface exchange/stability come from repo surface code (user decision); vote small-rem 2026-12-21 (Claude/GLM/codex a/a/a; vdiff/RULES.md 'Remaining routines')"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_turb_vdiff_sma.f90",
+    "line": 1819,
+    "name": "stability_function_heat",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false,
+    "note": "N/A (Q7): surface exchange/stability come from repo surface code (user decision); vote small-rem 2026-12-21 (Claude/GLM/codex a/a/a; vdiff/RULES.md 'Remaining routines')"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_turb_vdiff_sma.f90",
+    "line": 1847,
+    "name": "businger_mom",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false,
+    "note": "N/A (Q7): surface exchange/stability come from repo surface code (user decision); vote small-rem 2026-12-21 (Claude/GLM/codex a/a/a; vdiff/RULES.md 'Remaining routines')"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_turb_vdiff_sma.f90",
+    "line": 1890,
+    "name": "businger_heat",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false,
+    "note": "N/A (Q7): surface exchange/stability come from repo surface code (user decision); vote small-rem 2026-12-21 (Claude/GLM/codex a/a/a; vdiff/RULES.md 'Remaining routines')"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_vdftofdc.f90",
+    "line": 24,
+    "name": "vdftofdc",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false,
+    "note": "N/A (Q9): no caller in ICON 2026.10; IFS twin ifs_vdf.ifs_tofd_coefficient differs (alpha=27 fixed, *RVDIFTS*PTMST); vote small-rem 2026-12-21 (Claude/GLM/codex a/a/a; vdiff/RULES.md 'Remaining routines')"
+   }
+  ],
+  "nwp_tiedtke_bechtold": [
+   {
+    "file": "src/atm_phy_schemes/mo_cuascn.f90",
+    "line": 53,
+    "name": "cuascn",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "convection/_icon_cuascn.py; call 1 on oracle CUMASTRN inputs (trace job 11790727) 288/288 bitwise; LLO3 block always entered (ICON GPU semantics, vote V1), mutant cuascn_detr CAUGHT; call 2 (lmfit) not executed at default, UNCOVERED; RULE 5 smooth via hard_switches=False (votes R1-R8, widths measured pin 4dd0bc1757), per-class check_grads, gap bank banked/smooth_gaps.json; KNOWN DIFFERENCE: smooth detrainment max ends 3 marginal clouds per arm (W1)"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_cuascn.f90",
+    "line": 1091,
+    "name": "cubasmcn",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false,
+    "note": "N/A, no live call sites (vote C9)"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_cuascn.f90",
+    "line": 1251,
+    "name": "cuentr",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false,
+    "note": "N/A, no live call sites (vote C9)"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_cuascn.f90",
+    "line": 1395,
+    "name": "custrat",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false,
+    "note": "N/A, no live call sites (vote C9)"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_cucalclfd.f90",
+    "line": 24,
+    "name": "cucalclfd",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "Optional lightning diagnostics, hard binary64 oracle bitwise, per-column smooth gap bank and gradient tests (vote C1/C2/C3). AMIP writes lfd with CAPE to its custom daily and monthly CF tables (D1-D10)."
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_cucalclpi.f90",
+    "line": 25,
+    "name": "cucalclpi",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "Optional lightning diagnostics, hard binary64 oracle bitwise, per-column smooth gap bank and gradient tests (vote C1/C2/C3). AMIP writes lpi with CAPE to its custom daily and monthly CF tables (D1-D10)."
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_cucalclpi.f90",
+    "line": 171,
+    "name": "cucalcmlpi",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "Optional lightning diagnostics, hard binary64 oracle bitwise, per-column smooth gap bank and gradient tests (vote C1/C2/C3). AMIP writes mlpi and koi with CAPE to its custom daily and monthly CF tables (D1-D10)."
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_cudescn.f90",
+    "line": 47,
+    "name": "cudlfsn",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "convection/_icon_cudescn.py; with CUDDRAFN 228/228 bitwise on oracle CUMASTRN inputs, mutant cuddrafn_entr CAUGHT; RULE 5 smooth via hard_switches=False (votes R1-R8, widths measured pin 4dd0bc1757), per-class check_grads, gap bank banked/smooth_gaps.json"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_cudescn.f90",
+    "line": 396,
+    "name": "cuddrafn",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "convection/_icon_cudescn.py; 228/228 bitwise (with CUDLFSN) on oracle CUMASTRN inputs; PDMFDE (never read by CUMASTRN, stale in no-downdraught columns) not returned; RULE 5 smooth via hard_switches=False (votes R1-R8, widths measured pin 4dd0bc1757), per-class check_grads, gap bank banked/smooth_gaps.json"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_cuflxtends.f90",
+    "line": 72,
+    "name": "cuflxn",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "convection/_icon_cuflxn.py; 228/228 port arrays bitwise on oracle CUMASTRN inputs (PSNDE not returned, zero at default), mutant cuflxn_wetb CAUGHT; lmfdsnow/lconv_cdnc_interp raise; RULE 5 smooth via hard_switches=False (votes R1-R8, widths measured pin 4dd0bc1757), per-class check_grads, gap bank banked/smooth_gaps.json"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_cuflxtends.f90",
+    "line": 579,
+    "name": "cudtdqn",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "convection/_icon_cuflxn.py; with CUDUDV+CUBIDIAG 60/60 bitwise on oracle CUMASTRN inputs, mutant cutend_rmfsol CAUGHT; no traced-value switch, implicit-solve level masks structural (vote R2)"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_cuflxtends.f90",
+    "line": 1015,
+    "name": "cududv",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "convection/_icon_cuflxn.py; 60/60 bitwise (with CUDTDQN+CUBIDIAG) on oracle CUMASTRN inputs; no traced-value switch, implicit-solve level masks structural (vote R2)"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_cuflxtends.f90",
+    "line": 1374,
+    "name": "cuctracer",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false,
+    "note": "N/A: ART/ComIn add-on, out of scope by ASKED user decision 'Add-ons: none'"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_cuflxtends.f90",
+    "line": 1780,
+    "name": "cubidiag",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "convection/_icon_cuflxn.py::_cubidiag; 60/60 bitwise via CUDTDQN/CUDUDV; no traced-value switch, implicit-solve level masks structural (vote R2)"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_cuflxtends.f90",
+    "line": 1917,
+    "name": "compute_msgwam_heating",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false,
+    "note": "N/A, MS-GWaM heating is outside this port (vote C13)"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_cufunctions.f90",
+    "line": 132,
+    "name": "foedelta",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "FOE phase helpers, hard binary64 oracle bitwise and R5 phase width tested (vote C5)"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_cufunctions.f90",
+    "line": 139,
+    "name": "foeldcp",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "FOE phase helpers, hard binary64 oracle bitwise and R5 phase width tested (vote C5)"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_cufunctions.f90",
+    "line": 146,
+    "name": "foeewl",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "reused _ifs_thermo.foeeliq unchanged, bitwise vs ICON oracle (job 11790659, glibc exp; tests/atmosphere/test_icon_tiedtke_bechtold_oracle.py); no switch"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_cufunctions.f90",
+    "line": 153,
+    "name": "foeewi",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "reused _ifs_thermo.foeeice unchanged, bitwise vs ICON oracle (job 11790659, glibc exp; tests/atmosphere/test_icon_tiedtke_bechtold_oracle.py); no switch"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_cufunctions.f90",
+    "line": 190,
+    "name": "foealfa",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": false,
+    "tested": true,
+    "note": "reused _ifs_thermo.foealfa unchanged, bitwise vs ICON oracle (job 11790659, glibc exp; tests/atmosphere/test_icon_tiedtke_bechtold_oracle.py); FOEALFA's T clip has no smooth form yet (smoothed when its convection consumer is ported)"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_cufunctions.f90",
+    "line": 204,
+    "name": "foeewm",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": false,
+    "tested": true,
+    "note": "reused _ifs_thermo.foeewm unchanged, bitwise vs ICON oracle (job 11790659, glibc exp; tests/atmosphere/test_icon_tiedtke_bechtold_oracle.py); FOEALFA's T clip has no smooth form yet (smoothed when its convection consumer is ported)"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_cufunctions.f90",
+    "line": 213,
+    "name": "foedem",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": false,
+    "tested": true,
+    "note": "reused _ifs_thermo.foedem unchanged, bitwise vs ICON oracle (job 11790659, glibc exp; tests/atmosphere/test_icon_tiedtke_bechtold_oracle.py); FOEALFA's T clip has no smooth form yet (smoothed when its convection consumer is ported)"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_cufunctions.f90",
+    "line": 221,
+    "name": "foeldcpm",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": false,
+    "tested": true,
+    "note": "reused _ifs_thermo.foeldcpm unchanged, bitwise vs ICON oracle (job 11790659, glibc exp; tests/atmosphere/test_icon_tiedtke_bechtold_oracle.py); FOEALFA's T clip has no smooth form yet (smoothed when its convection consumer is ported)"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_cufunctions.f90",
+    "line": 258,
+    "name": "foealfcu",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "reused _ifs_thermo.foealfcu unchanged, bitwise vs ICON oracle (job 11790659, glibc exp; tests/atmosphere/test_icon_tiedtke_bechtold_oracle.py); smooth form via IfsSmooth sm"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_cufunctions.f90",
+    "line": 272,
+    "name": "foeewmcu",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "reused _ifs_thermo.foeewmcu unchanged, bitwise vs ICON oracle (job 11790659, glibc exp; tests/atmosphere/test_icon_tiedtke_bechtold_oracle.py); smooth form via IfsSmooth sm"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_cufunctions.f90",
+    "line": 285,
+    "name": "foedemcu",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "reused _ifs_thermo.foedemcu unchanged, bitwise vs ICON oracle (job 11790659, glibc exp; tests/atmosphere/test_icon_tiedtke_bechtold_oracle.py); smooth form via IfsSmooth sm"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_cufunctions.f90",
+    "line": 293,
+    "name": "foeldcpmcu",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "reused _ifs_thermo.foeldcpmcu unchanged, bitwise vs ICON oracle (job 11790659, glibc exp; tests/atmosphere/test_icon_tiedtke_bechtold_oracle.py); smooth form via IfsSmooth sm"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_cufunctions.f90",
+    "line": 301,
+    "name": "foelhmcu",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "reused _ifs_thermo.foelhmcu unchanged, bitwise vs ICON oracle (job 11790659, glibc exp; tests/atmosphere/test_icon_tiedtke_bechtold_oracle.py); smooth form via IfsSmooth sm"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_cufunctions.f90",
+    "line": 328,
+    "name": "foeles_v",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "Vector FOE helpers, binary64 oracle bitwise, mixed phase reuses R5 (vote C5)"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_cufunctions.f90",
+    "line": 335,
+    "name": "foeies_v",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "Vector FOE helpers, binary64 oracle bitwise, mixed phase reuses R5 (vote C5)"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_cufunctions.f90",
+    "line": 342,
+    "name": "foeewm_v",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "Vector FOE helpers, binary64 oracle bitwise, mixed phase reuses R5 (vote C5)"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_cufunctions.f90",
+    "line": 350,
+    "name": "foeewmcu_v",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "Vector FOE helpers, binary64 oracle bitwise, mixed phase reuses R5 (vote C5)"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_cufunctions.f90",
+    "line": 478,
+    "name": "cuancape2",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false,
+    "note": "N/A, no live call sites (vote C9)"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_cuinit.f90",
+    "line": 49,
+    "name": "cuinin",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "convection/_icon_cuinit.py; chained SATUR->CUININ->CUBASEN 300/300 bitwise vs ICON oracle (glibc exp), mutant cubasen_zmix CAUGHT; RULE 5 smooth via hard_switches=False (votes R1-R8, widths measured pin 4dd0bc1757), per-class check_grads, gap bank banked/smooth_gaps.json"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_cuinit.f90",
+    "line": 323,
+    "name": "cubasen",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "convection/_icon_cuinit.py; chained SATUR->CUININ->CUBASEN 300/300 bitwise vs ICON oracle (glibc exp), mutant cubasen_zmix CAUGHT; non-default itype_parcel_ascent/lgrayzone/lvv_shallow_deep raise; RULE 5 smooth via hard_switches=False (votes R1-R8, widths measured pin 4dd0bc1757), per-class check_grads, gap bank banked/smooth_gaps.json"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_cumaster.f90",
+    "line": 70,
+    "name": "cumastrn",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "convection/_icon_cumastrn.py; chained end to end 408/408 defined outputs bitwise vs ICON oracle (glibc exp) on 12 sets, random-start, column-alone and fuzz sets; mutant cumastrn_ddlim CAUGHT; XLA exp 240/408, max rel 1.0e-12 (known difference); non-default static switches raise; glue RULE 5 smooth form (hard_switches=False): per-column gap <= 3.01e-10, whole-scheme gradients finite 12/12; glue + callees smooth (hard_switches=False): whole-scheme gradients finite 12/12, nonzero 12/12; opt-in BechtoldConfig.ifs_variant=icon via convection/_icon_faithful.py; setup derivations tested against standalone Fortran (132/132 bitwise), see tiedtke_bechtold/RULES.md W5-W21; Task B wires latitude, global static mountain mask and carried liquid/ice into the unified pipeline and hydrostatic/MPAS bridge; opt-in Morrison deck config/amip/amip_icon_tb.yaml; host neighbour stencils differ from ICON triangles (tiedtke_bechtold/RULES.md)"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_cuparameters.f90",
+    "line": 558,
+    "name": "rlv",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false,
+    "note": "N/A, SUCST print-only dependencies or unused helpers (vote C7)"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_cuparameters.f90",
+    "line": 564,
+    "name": "rls",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false,
+    "note": "N/A, SUCST print-only dependencies or unused helpers (vote C7)"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_cuparameters.f90",
+    "line": 570,
+    "name": "rlf",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false,
+    "note": "N/A, SUCST print-only dependencies or unused helpers (vote C7)"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_cuparameters.f90",
+    "line": 576,
+    "name": "esw",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false,
+    "note": "N/A, print-only saturation-curve duplicates (vote C8)"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_cuparameters.f90",
+    "line": 582,
+    "name": "ess",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false,
+    "note": "N/A, print-only saturation-curve duplicates (vote C8)"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_cuparameters.f90",
+    "line": 588,
+    "name": "es",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false,
+    "note": "N/A, print-only saturation-curve duplicates (vote C8)"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_cuparameters.f90",
+    "line": 599,
+    "name": "rteta",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false,
+    "note": "N/A, SUCST print-only dependencies or unused helpers (vote C7)"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_cuparameters.f90",
+    "line": 605,
+    "name": "rel",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false,
+    "note": "N/A, SUCST print-only dependencies or unused helpers (vote C7)"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_cuparameters.f90",
+    "line": 611,
+    "name": "rem",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false,
+    "note": "N/A, SUCST print-only dependencies or unused helpers (vote C7)"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_cuparameters.f90",
+    "line": 617,
+    "name": "rrs",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false,
+    "note": "N/A, SUCST print-only dependencies or unused helpers (vote C7)"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_cuparameters.f90",
+    "line": 625,
+    "name": "rlls",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false,
+    "note": "N/A, SUCST print-only dependencies or unused helpers (vote C7)"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_cuparameters.f90",
+    "line": 631,
+    "name": "rllls",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false,
+    "note": "N/A, SUCST print-only dependencies or unused helpers (vote C7)"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_cuparameters.f90",
+    "line": 639,
+    "name": "rds",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false,
+    "note": "N/A, SUCST print-only dependencies or unused helpers (vote C7)"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_cuparameters.f90",
+    "line": 645,
+    "name": "ret",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false,
+    "note": "N/A, SUCST print-only dependencies or unused helpers (vote C7)"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_cuparameters.f90",
+    "line": 654,
+    "name": "ndd",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false,
+    "note": "N/A, SUCST print-only dependencies or unused helpers (vote C7)"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_cuparameters.f90",
+    "line": 660,
+    "name": "nmm",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false,
+    "note": "N/A, SUCST print-only dependencies or unused helpers (vote C7)"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_cuparameters.f90",
+    "line": 666,
+    "name": "nccaa",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false,
+    "note": "N/A, SUCST print-only dependencies or unused helpers (vote C7)"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_cuparameters.f90",
+    "line": 672,
+    "name": "naa",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false,
+    "note": "N/A, SUCST print-only dependencies or unused helpers (vote C7)"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_cuparameters.f90",
+    "line": 678,
+    "name": "namd",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false,
+    "note": "N/A, SUCST print-only dependencies or unused helpers (vote C7)"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_cuparameters.f90",
+    "line": 684,
+    "name": "ncth",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false,
+    "note": "N/A, SUCST print-only dependencies or unused helpers (vote C7)"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_cuparameters.f90",
+    "line": 690,
+    "name": "ncent",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false,
+    "note": "N/A, SUCST print-only dependencies or unused helpers (vote C7)"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_cuparameters.f90",
+    "line": 696,
+    "name": "nyearc",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false,
+    "note": "N/A, SUCST print-only dependencies or unused helpers (vote C7)"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_cuparameters.f90",
+    "line": 702,
+    "name": "nconstruct_date",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false,
+    "note": "N/A, SUCST print-only dependencies or unused helpers (vote C7)"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_cuparameters.f90",
+    "line": 708,
+    "name": "nzzaa",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false,
+    "note": "N/A, SUCST print-only dependencies or unused helpers (vote C7)"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_cuparameters.f90",
+    "line": 714,
+    "name": "nzzmm",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false,
+    "note": "N/A, SUCST print-only dependencies or unused helpers (vote C7)"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_cuparameters.f90",
+    "line": 720,
+    "name": "rjudat",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false,
+    "note": "N/A, SUCST print-only dependencies or unused helpers (vote C7)"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_cuparameters.f90",
+    "line": 730,
+    "name": "rtime",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false,
+    "note": "N/A, SUCST print-only dependencies or unused helpers (vote C7)"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_cuparameters.f90",
+    "line": 763,
+    "name": "phihu",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false,
+    "note": "N/A, unused setup data or private lookup-table helpers (vote C7)"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_cuparameters.f90",
+    "line": 769,
+    "name": "phimu",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false,
+    "note": "N/A, unused setup data or private lookup-table helpers (vote C7)"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_cuparameters.f90",
+    "line": 779,
+    "name": "phims",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false,
+    "note": "N/A, unused setup data or private lookup-table helpers (vote C7)"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_cuparameters.f90",
+    "line": 785,
+    "name": "phihs",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false,
+    "note": "N/A, unused setup data or private lookup-table helpers (vote C7)"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_cuparameters.f90",
+    "line": 795,
+    "name": "sucst",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": false,
+    "tested": true,
+    "note": "constants: _ifs_thermo.icon_thermo() (arm N) / lego_thermo() (arm L), bitwise vs ICON oracle (job 11790659, glibc exp; tests/atmosphere/test_icon_tiedtke_bechtold_oracle.py); setup routine, nothing to differentiate"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_cuparameters.f90",
+    "line": 1063,
+    "name": "sucumf",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": false,
+    "tested": true,
+    "note": "convection/_icon_cumastrn.py::icon_sucumf, default path only (non-default flags raise, vote U3); 12/12 fixture files bitwise vs oracle state, mutant sucumf_zres CAUGHT; static tuning in Python floats; shared KCON1/2 search also accepts traced per-step full-level column pressure at the ICON seam (W9)"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_cuparameters.f90",
+    "line": 1522,
+    "name": "su_yoethf",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": false,
+    "tested": true,
+    "note": "constants: _ifs_thermo.icon_thermo() (arm N) / lego_thermo() (arm L), bitwise vs ICON oracle (job 11790659, glibc exp; tests/atmosphere/test_icon_tiedtke_bechtold_oracle.py); setup routine, nothing to differentiate"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_cuparameters.f90",
+    "line": 1575,
+    "name": "sucldp",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false,
+    "note": "N/A, unused setup data or private lookup-table helpers (vote C7)"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_cuparameters.f90",
+    "line": 1661,
+    "name": "suphli",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": false,
+    "tested": true,
+    "note": "Static setup, assignment order and outputs bitwise against the setup oracle (vote C6)"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_cuparameters.f90",
+    "line": 1788,
+    "name": "suvdf",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": false,
+    "tested": true,
+    "note": "Static setup, assignment order and outputs bitwise against the setup oracle (vote C6)"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_cuparameters.f90",
+    "line": 1881,
+    "name": "suvdfs",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false,
+    "note": "N/A, unused setup data or private lookup-table helpers (vote C7)"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_cuparameters.f90",
+    "line": 2063,
+    "name": "sugwd",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": false,
+    "tested": true,
+    "note": "Static setup, assignment order and outputs bitwise against the setup oracle (vote C6)"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_cuparameters.f90",
+    "line": 2246,
+    "name": "dr_hook",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false,
+    "note": "N/A, profiling stub (vote C11)"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_cuparameters.f90",
+    "line": 2259,
+    "name": "vdiv",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false,
+    "note": "N/A, elementwise JAX translations in T19 (vote C11)"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_cuparameters.f90",
+    "line": 2270,
+    "name": "vexp",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false,
+    "note": "N/A, elementwise JAX translations in T19 (vote C11)"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_cuparameters.f90",
+    "line": 2282,
+    "name": "vrec",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false,
+    "note": "N/A, elementwise JAX translations in T19 (vote C11)"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_cuparameters.f90",
+    "line": 2294,
+    "name": "vlog",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false,
+    "note": "N/A, elementwise JAX translations in T19 (vote C11)"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_adjust.f90",
+    "line": 58,
+    "name": "satur",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "_ifs_thermo.icon_satur_qsat (KFLAG 1, LPHYLIN F; zcor from q, unlike OpenIFS), bitwise vs ICON oracle (job 11790659, glibc exp; tests/atmosphere/test_icon_tiedtke_bechtold_oracle.py); 0.5 cap hard (vote D8)"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_adjust.f90",
+    "line": 219,
+    "name": "cuadjtq",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "KCALL 1/2/3 reused _ifs_thermo.cuadjtq unchanged, bitwise vs ICON oracle (job 11790659, glibc exp; tests/atmosphere/test_icon_tiedtke_bechtold_oracle.py); smooth forms via sm; KCALL 0/4/5 and LPHYLIN branches unreachable (lphylin F), not ported (D9)"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_adjust.f90",
+    "line": 777,
+    "name": "cuadjtqs",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false,
+    "note": "N/A, guarded by LPHYLIN which SUPHLI sets false (vote C10)"
+   }
+  ],
+  "nwp_sso_lott_miller": [
+   {
+    "file": "src/atm_phy_schemes/mo_sso_cosmo.f90",
+    "line": 110,
+    "name": "sso",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "ported as icon_sso_drag (standalone, not wired; vote S1); sso/sso_setup/gw_stress/gw_profil in one module; hard form bitwise vs compiled oracle; interface x0.125 + ssolim cap not ported (KNOWN DIFFERENCE)"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_sso_cosmo.f90",
+    "line": 540,
+    "name": "sso_setup",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_sso_cosmo.f90",
+    "line": 1108,
+    "name": "gw_stress",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_sso_cosmo.f90",
+    "line": 1207,
+    "name": "gw_profil",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true
+   }
+  ],
+  "nwp_gwd_orr_ern_bechtold": [
+   {
+    "file": "src/atm_phy_schemes/mo_gwd_wms.f90",
+    "line": 57,
+    "name": "gwdrag_wms",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "icon_wms option of gravity_wave_drag/ifs_wms.py (wms_drag); bitwise vs compiled ICON incl. mo_nwp_gw_interface post-processing; lozpr / nslope / gptwo branches not reachable at ICON settings, not ported"
+   },
+   {
+    "file": "src/atm_phy_schemes/data_gwd.f90",
+    "line": 67,
+    "name": "sugwwms",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "launch level = wms_launch_level (same 450 hPa rule) on the lane's standard pressures; namelist values in icon_wms_config"
+   }
+  ],
+  "nwp_cloud_cover": [
+   {
+    "file": "src/atm_phy_schemes/mo_cover_cosmo.f90",
+    "line": 63,
+    "name": "cover_cosmo",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "icldm_rad=3 branch only (the one ICON NWP calls); oracle .physics-validator/icon_oracle/cloud_cover (job 11790734, 20 fixtures bitwise); RULE 5 smoothing, per-column gaps in tests/atmosphere/clouds/unit; not wired (inputs absent, user question)"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_cloud_cover.f90",
+    "line": 47,
+    "name": "cloud_cover_simple",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "cases 0 and 5; oracle .physics-validator/icon_oracle/cloud_cover (job 11790734, 20 fixtures bitwise); RULE 5 smoothing, per-column gaps in tests/atmosphere/clouds/unit; not wired (inputs absent, user question)"
+   },
+   {
+    "file": "src/physics_granules/cldcov_koe/mo_cldcov_koe.f90",
+    "line": 68,
+    "name": "cldcov_koe_init",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": false,
+    "tested": true,
+    "note": "config glue: IconCloudCoverConfig + icon_koe_config_update (no traced state); oracle .physics-validator/icon_oracle/cloud_cover (job 11790734, 20 fixtures bitwise); RULE 5 smoothing, per-column gaps in tests/atmosphere/clouds/unit; not wired (inputs absent, user question)"
+   },
+   {
+    "file": "src/physics_granules/cldcov_koe/mo_cldcov_koe.f90",
+    "line": 82,
+    "name": "cldcov_koe",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "oracle .physics-validator/icon_oracle/cloud_cover (job 11790734, 20 fixtures bitwise); RULE 5 smoothing, per-column gaps in tests/atmosphere/clouds/unit; not wired (inputs absent, user question)"
+   },
+   {
+    "file": "src/physics_granules/cldcov_koe/mo_cldcov_koe_public.f90",
+    "line": 37,
+    "name": "cldcov_koe_public_init",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": false,
+    "tested": true,
+    "note": "config glue: IconCloudCoverConfig + icon_koe_config_update (no traced state); oracle .physics-validator/icon_oracle/cloud_cover (job 11790734, 20 fixtures bitwise); RULE 5 smoothing, per-column gaps in tests/atmosphere/clouds/unit; not wired (inputs absent, user question)"
+   },
+   {
+    "file": "src/physics_granules/cldcov_koe/mo_cldcov_koe_public.f90",
+    "line": 47,
+    "name": "cldcov_koe_public",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "oracle .physics-validator/icon_oracle/cloud_cover (job 11790734, 20 fixtures bitwise); RULE 5 smoothing, per-column gaps in tests/atmosphere/clouds/unit; not wired (inputs absent, user question)"
+   }
+  ],
+  "nwp_effective_radius": [
+   {
+    "file": "src/atm_phy_schemes/mo_reff_main.f90",
+    "line": 48,
+    "name": "one_mom_reff_coefficients",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": false,
+    "tested": true,
+    "note": "static init (icon_init_reff_calc, glibc tgamma/pow), coefficients read back bitwise; microph_param 4-9 raise (two-moment not ported); oracle .physics-validator/icon_oracle/effective_radius (jobs 11794065, 11794115: 55 fixtures bitwise, no -fdefault-real-8)"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_reff_main.f90",
+    "line": 198,
+    "name": "one_mom_calculate_ncn",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "oracle .physics-validator/icon_oracle/effective_radius (jobs 11794065, 11794115: 55 fixtures bitwise, no -fdefault-real-8); RULE 5 smoothing, per-column gaps in tests/atmosphere/microphysics/unit; not wired (driver state absent, user question)"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_reff_main.f90",
+    "line": 439,
+    "name": "two_mom_reff_coefficients_for_gscp3",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": false,
+    "tested": true,
+    "note": "static init (icon_init_reff_calc, glibc tgamma/pow), coefficients read back bitwise; microph_param 4-9 raise (two-moment not ported); oracle .physics-validator/icon_oracle/effective_radius (jobs 11794065, 11794115: 55 fixtures bitwise, no -fdefault-real-8)"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_reff_main.f90",
+    "line": 522,
+    "name": "init_reff_calc",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": false,
+    "tested": true,
+    "note": "static init (icon_init_reff_calc, glibc tgamma/pow), coefficients read back bitwise; microph_param 4-9 raise (two-moment not ported); oracle .physics-validator/icon_oracle/effective_radius (jobs 11794065, 11794115: 55 fixtures bitwise, no -fdefault-real-8)"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_reff_main.f90",
+    "line": 772,
+    "name": "reff_coeff_monodisperse_spherical",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": false,
+    "tested": true,
+    "note": "static init (icon_init_reff_calc, glibc tgamma/pow), coefficients read back bitwise; microph_param 4-9 raise (two-moment not ported); oracle .physics-validator/icon_oracle/effective_radius (jobs 11794065, 11794115: 55 fixtures bitwise, no -fdefault-real-8)"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_reff_main.f90",
+    "line": 791,
+    "name": "mapping_indices",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "oracle .physics-validator/icon_oracle/effective_radius (jobs 11794065, 11794115: 55 fixtures bitwise, no -fdefault-real-8); RULE 5 smoothing, per-column gaps in tests/atmosphere/microphysics/unit; not wired (driver state absent, user question)"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_reff_main.f90",
+    "line": 922,
+    "name": "mapping_indices_gscp3",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "oracle .physics-validator/icon_oracle/effective_radius (jobs 11794065, 11794115: 55 fixtures bitwise, no -fdefault-real-8); RULE 5 smoothing, per-column gaps in tests/atmosphere/microphysics/unit; not wired (driver state absent, user question)"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_reff_main.f90",
+    "line": 1037,
+    "name": "calculate_reff",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "oracle .physics-validator/icon_oracle/effective_radius (jobs 11794065, 11794115: 55 fixtures bitwise, no -fdefault-real-8); RULE 5 smoothing, per-column gaps in tests/atmosphere/microphysics/unit; not wired (driver state absent, user question)"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_reff_main.f90",
+    "line": 1214,
+    "name": "calculate_ncn",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "oracle .physics-validator/icon_oracle/effective_radius (jobs 11794065, 11794115: 55 fixtures bitwise, no -fdefault-real-8); RULE 5 smoothing, per-column gaps in tests/atmosphere/microphysics/unit; not wired (driver state absent, user question)"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_reff_main.f90",
+    "line": 1383,
+    "name": "combine_reff",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "oracle .physics-validator/icon_oracle/effective_radius (jobs 11794065, 11794115: 55 fixtures bitwise, no -fdefault-real-8); RULE 5 smoothing, per-column gaps in tests/atmosphere/microphysics/unit; not wired (driver state absent, user question)"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_reff_main.f90",
+    "line": 1427,
+    "name": "set_max_reff",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "oracle .physics-validator/icon_oracle/effective_radius (jobs 11794065, 11794115: 55 fixtures bitwise, no -fdefault-real-8); RULE 5 smoothing, per-column gaps in tests/atmosphere/microphysics/unit; not wired (driver state absent, user question)"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_reff_types.f90",
+    "line": 108,
+    "name": "t_reff_calc_construct",
+    "ported": true,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false,
+    "note": "allocation glue, no computation: replaced by the IconReffCalc NamedTuple"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_reff_types.f90",
+    "line": 130,
+    "name": "t_reff_calc_destruct",
+    "ported": true,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false,
+    "note": "allocation glue, no computation: replaced by the IconReffCalc NamedTuple"
+   },
+   {
+    "file": "src/atm_phy_schemes/mo_reff_types.f90",
+    "line": 150,
+    "name": "t_reff_calc_dom_destruct",
+    "ported": true,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false,
+    "note": "allocation glue, no computation: replaced by the IconReffCalc NamedTuple"
+   }
+  ],
+  "aes_muphys_graupel": [
+   {
+    "file": "src/atm_phy_aes/mo_cloud_mig/mo_aes_graupel.f90",
+    "line": 89,
+    "name": "graupel_init",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false,
+    "note": "N/A print-only no-op (votes Q11 stage 4, Q12 small-rem a/a/a)"
+   },
+   {
+    "file": "src/atm_phy_aes/mo_cloud_mig/mo_aes_graupel.f90",
+    "line": 94,
+    "name": "graupel_finalize",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false,
+    "note": "N/A print-only no-op (votes Q11 stage 4, Q12 small-rem a/a/a)"
+   },
+   {
+    "file": "src/atm_phy_aes/mo_cloud_mig/mo_aes_graupel.f90",
+    "line": 99,
+    "name": "graupel_run",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true
+   },
+   {
+    "file": "src/atm_phy_aes/mo_cloud_mig/mo_aes_graupel.f90",
+    "line": 377,
+    "name": "precip",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true
+   },
+   {
+    "file": "src/atm_phy_aes/mo_cloud_mig/mo_aes_graupel.f90",
+    "line": 406,
+    "name": "vm",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true
+   },
+   {
+    "file": "src/atm_phy_aes/mo_cloud_mig/mo_aes_graupel.f90",
+    "line": 451,
+    "name": "snow_number",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true
+   },
+   {
+    "file": "src/atm_phy_aes/mo_cloud_mig/mo_aes_graupel.f90",
+    "line": 502,
+    "name": "snow_lambda",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true
+   },
+   {
+    "file": "src/atm_phy_aes/mo_cloud_mig/mo_aes_graupel.f90",
+    "line": 520,
+    "name": "ice_number",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true
+   },
+   {
+    "file": "src/atm_phy_aes/mo_cloud_mig/mo_aes_graupel.f90",
+    "line": 537,
+    "name": "ice_mass",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true
+   },
+   {
+    "file": "src/atm_phy_aes/mo_cloud_mig/mo_aes_graupel.f90",
+    "line": 552,
+    "name": "ice_sticking",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true
+   },
+   {
+    "file": "src/atm_phy_aes/mo_cloud_mig/mo_aes_graupel.f90",
+    "line": 573,
+    "name": "deposition_factor",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true
+   },
+   {
+    "file": "src/atm_phy_aes/mo_cloud_mig/mo_aes_graupel.f90",
+    "line": 594,
+    "name": "cloud_to_rain",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true
+   },
+   {
+    "file": "src/atm_phy_aes/mo_cloud_mig/mo_aes_graupel.f90",
+    "line": 648,
+    "name": "cloud_x_ice",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true
+   },
+   {
+    "file": "src/atm_phy_aes/mo_cloud_mig/mo_aes_graupel.f90",
+    "line": 663,
+    "name": "cloud_to_snow",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true
+   },
+   {
+    "file": "src/atm_phy_aes/mo_cloud_mig/mo_aes_graupel.f90",
+    "line": 686,
+    "name": "cloud_to_graupel",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true
+   },
+   {
+    "file": "src/atm_phy_aes/mo_cloud_mig/mo_aes_graupel.f90",
+    "line": 707,
+    "name": "rain_to_vapor",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true
+   },
+   {
+    "file": "src/atm_phy_aes/mo_cloud_mig/mo_aes_graupel.f90",
+    "line": 740,
+    "name": "rain_to_graupel",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true
+   },
+   {
+    "file": "src/atm_phy_aes/mo_cloud_mig/mo_aes_graupel.f90",
+    "line": 782,
+    "name": "deposition_auto_conversion",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true
+   },
+   {
+    "file": "src/atm_phy_aes/mo_cloud_mig/mo_aes_graupel.f90",
+    "line": 807,
+    "name": "ice_to_snow",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true
+   },
+   {
+    "file": "src/atm_phy_aes/mo_cloud_mig/mo_aes_graupel.f90",
+    "line": 830,
+    "name": "ice_to_graupel",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true
+   },
+   {
+    "file": "src/atm_phy_aes/mo_cloud_mig/mo_aes_graupel.f90",
+    "line": 855,
+    "name": "snow_to_rain",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true
+   },
+   {
+    "file": "src/atm_phy_aes/mo_cloud_mig/mo_aes_graupel.f90",
+    "line": 879,
+    "name": "snow_to_graupel",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true
+   },
+   {
+    "file": "src/atm_phy_aes/mo_cloud_mig/mo_aes_graupel.f90",
+    "line": 900,
+    "name": "graupel_to_rain",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true
+   },
+   {
+    "file": "src/atm_phy_aes/mo_cloud_mig/mo_aes_graupel.f90",
+    "line": 924,
+    "name": "ice_deposition_nucleation",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true
+   },
+   {
+    "file": "src/atm_phy_aes/mo_cloud_mig/mo_aes_graupel.f90",
+    "line": 943,
+    "name": "vapor_x_ice",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true
+   },
+   {
+    "file": "src/atm_phy_aes/mo_cloud_mig/mo_aes_graupel.f90",
+    "line": 973,
+    "name": "vapor_x_snow",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true
+   },
+   {
+    "file": "src/atm_phy_aes/mo_cloud_mig/mo_aes_graupel.f90",
+    "line": 1028,
+    "name": "vapor_x_graupel",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true
+   },
+   {
+    "file": "src/atm_phy_aes/mo_cloud_mig/mo_cloud_mig.f90",
+    "line": 25,
+    "name": "cloud_mig",
+    "ported": true,
+    "oracle_match": false,
+    "differentiable": true,
+    "tested": true,
+    "note": "ported as icon_aes_graupel_microphysics with the repo saturation adjustment (user 2026-12-15); sequence gap vs ICON recorded as KNOWN DIFFERENCE"
+   },
+   {
+    "file": "src/atm_phy_aes/mo_aes_thermo.f90",
+    "line": 62,
+    "name": "saturation_adjustment",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false,
+    "note": "not ported - replaced by repo saturation_adjustment_gsam (user 2026-12-15); not equivalent, no equivalence test (vote Q5 small-rem a/a/a)"
+   },
+   {
+    "file": "src/atm_phy_aes/mo_aes_thermo.f90",
+    "line": 178,
+    "name": "internal_energy",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true
+   },
+   {
+    "file": "src/atm_phy_aes/mo_aes_thermo.f90",
+    "line": 202,
+    "name": "t_from_internal_energy",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true
+   },
+   {
+    "file": "src/atm_phy_aes/mo_aes_thermo.f90",
+    "line": 226,
+    "name": "potential_temperature",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "icon_aes_graupel.icon_aes_potential_temperature; 0 ULP vs compiled ICON, eager+jit, synthetic + real input (oracle job 11902824); vote Q1 small-rem"
+   },
+   {
+    "file": "src/atm_phy_aes/mo_aes_thermo.f90",
+    "line": 241,
+    "name": "dewpoint_temperature",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "icon_aes_graupel.icon_aes_dewpoint_temperature; 0 ULP vs compiled ICON, eager+jit, synthetic + real input (oracle job 11902824); vote Q1 small-rem; smooth phase/MIN default, per-case gaps stored (max 2.22 K phase band, 0.69 K MIN)"
+   },
+   {
+    "file": "src/atm_phy_aes/mo_aes_thermo.f90",
+    "line": 268,
+    "name": "specific_humidity",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "icon_aes_graupel.icon_aes_specific_humidity; 0 ULP vs compiled ICON, eager+jit, synthetic + real input (oracle job 11902824); vote Q1 small-rem"
+   },
+   {
+    "file": "src/atm_phy_aes/mo_aes_thermo.f90",
+    "line": 285,
+    "name": "sat_pres_water",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "ported via reuse: icon_switches.qsat_rho (shared with NWP graupel, vote V10)"
+   },
+   {
+    "file": "src/atm_phy_aes/mo_aes_thermo.f90",
+    "line": 297,
+    "name": "sat_pres_ice",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "ported via reuse: icon_switches.qsat_rho (shared with NWP graupel, vote V10)"
+   },
+   {
+    "file": "src/atm_phy_aes/mo_aes_thermo.f90",
+    "line": 309,
+    "name": "qsat_rho",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "ported via reuse: icon_switches.qsat_rho (shared with NWP graupel, vote V10)"
+   },
+   {
+    "file": "src/atm_phy_aes/mo_aes_thermo.f90",
+    "line": 321,
+    "name": "qsat_ice_rho",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "ported via reuse: icon_switches.qsat_rho (shared with NWP graupel, vote V10)"
+   },
+   {
+    "file": "src/atm_phy_aes/mo_aes_thermo.f90",
+    "line": 333,
+    "name": "dqsatdt_rho",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false,
+    "note": "not ported - replaced by repo saturation_adjustment_gsam (user 2026-12-15); not equivalent, no equivalence test (vote Q5 small-rem a/a/a)"
+   },
+   {
+    "file": "src/atm_phy_aes/mo_aes_thermo.f90",
+    "line": 345,
+    "name": "dqsatdt",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "icon_aes_graupel.icon_aes_dqsatdT; 0 ULP vs compiled ICON, eager+jit, synthetic + real input (oracle job 11902824); vote Q1 small-rem; PRIVATE in ICON, oracle via one-line PUBLIC visibility patch (vote Q13)"
+   },
+   {
+    "file": "src/atm_phy_aes/mo_aes_thermo.f90",
+    "line": 357,
+    "name": "dqsatdt_ice",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "icon_aes_graupel.icon_aes_dqsatdT_ice; 0 ULP vs compiled ICON, eager+jit, synthetic + real input (oracle job 11902824); vote Q1 small-rem; PRIVATE in ICON, oracle via one-line PUBLIC visibility patch (vote Q13)"
+   },
+   {
+    "file": "src/atm_phy_aes/mo_aes_thermo.f90",
+    "line": 369,
+    "name": "vaporization_energy",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "icon_aes_graupel.icon_aes_vaporization_energy; 0 ULP vs compiled ICON, eager+jit, synthetic + real input (oracle job 11902824); vote Q1 small-rem"
+   },
+   {
+    "file": "src/atm_phy_aes/mo_aes_thermo.f90",
+    "line": 381,
+    "name": "sublimation_energy",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "icon_aes_graupel.icon_aes_sublimation_energy; 0 ULP vs compiled ICON, eager+jit, synthetic + real input (oracle job 11902824); vote Q1 small-rem"
+   }
+  ],
+  "aes_tmx_vdf": [
+   {
+    "file": "src/atm_phy_aes/tmx/mo_tmx_numerics.f90",
+    "line": 39,
+    "name": "step_forward_explicit_euler",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false,
+    "note": "not applicable - framework (OO construct/init/dispatch, memory); no arithmetic; body only calls process%Compute(), the forward-Euler update is a '!TBD' comment (mo_tmx_numerics.f90:48-49)"
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_tmx_numerics.f90",
+    "line": 62,
+    "name": "diffuse_vertical_explicit",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "ported (turbulence/icon_tmx.py), bitwise vs compiled oracle (aes_tmx RULES.md)"
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_tmx_numerics.f90",
+    "line": 132,
+    "name": "diffuse_vertical_implicit",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "ported (turbulence/icon_tmx.py), bitwise vs compiled oracle (aes_tmx RULES.md)"
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_tmx_numerics.f90",
+    "line": 219,
+    "name": "get_normal_velocity_vertex",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false,
+    "note": "not applicable - dead code in ICON 2026.10 (no call site)"
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_tmx_numerics.f90",
+    "line": 240,
+    "name": "get_tangential_velocity_vertex",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false,
+    "note": "not applicable - dead code in ICON 2026.10 (no call site)"
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_tmx_numerics.f90",
+    "line": 262,
+    "name": "vertical_interpolation_scalar_cell",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false,
+    "note": "not applicable - dead code in ICON 2026.10 (no call site)"
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_tmx_numerics.f90",
+    "line": 284,
+    "name": "vertical_interpolation_scalar_vertex",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false,
+    "note": "not applicable - dead code in ICON 2026.10 (no call site)"
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_tmx_smagorinsky.f90",
+    "line": 46,
+    "name": "smagorinsky_init",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "ported (turbulence/icon_tmx.py), bitwise vs compiled oracle (aes_tmx RULES.md)"
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_tmx_smagorinsky.f90",
+    "line": 100,
+    "name": "compute_mixing_length",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "ported (turbulence/icon_tmx.py), bitwise vs compiled oracle (aes_tmx RULES.md)"
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_tmx_smagorinsky.f90",
+    "line": 163,
+    "name": "compute_scaling_factor_louis",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "ported (turbulence/icon_tmx.py), bitwise vs compiled oracle (aes_tmx RULES.md)"
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_tmx_smagorinsky.f90",
+    "line": 204,
+    "name": "smagorinsky_model",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "ported (turbulence/icon_tmx.py), bitwise vs compiled oracle at the hard limit (widths 0); default is the smooth form (positive_part / limiter / ri_abs / comparison), gaps stored in icon_tmx_smooth_gaps.json (aes_tmx RULES.md)"
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_tmx_smagorinsky.f90",
+    "line": 317,
+    "name": "stability_term_classic",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "ported (turbulence/icon_tmx.py), bitwise vs compiled oracle at the hard limit (widths 0); default is the smooth form (positive_part_rel_width), gaps stored in icon_tmx_smooth_gaps.json (aes_tmx RULES.md)"
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_tmx_smagorinsky.f90",
+    "line": 351,
+    "name": "stability_term_louis",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "ported (turbulence/icon_tmx.py), bitwise vs compiled oracle at the hard limit (widths 0); default is the smooth form (limiter_rel_width, ri_abs_width), gaps stored in icon_tmx_smooth_gaps.json (aes_tmx RULES.md)"
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_tmx_surface.f90",
+    "line": 50,
+    "name": "update_land",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false,
+    "note": "not applicable - land tile state and flux exchange with the land model; surface fluxes and surface-layer quantities come from the repo surface/land code (user decision)"
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_tmx_surface.f90",
+    "line": 260,
+    "name": "update_sea_ice",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false,
+    "note": "not applicable - sea-ice tile state and flux exchange with the sea-ice model; surface fluxes and surface-layer quantities come from the repo surface/land code (user decision)"
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_tmx_surface.f90",
+    "line": 406,
+    "name": "compute_lw_rad_net",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false,
+    "note": "not applicable - net longwave radiative surface flux; surface fluxes and surface-layer quantities come from the repo surface/land code (user decision)"
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_tmx_surface.f90",
+    "line": 465,
+    "name": "compute_sw_rad_net",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false,
+    "note": "not applicable - net shortwave radiative surface flux; surface fluxes and surface-layer quantities come from the repo surface/land code (user decision)"
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_tmx_surface.f90",
+    "line": 537,
+    "name": "compute_sfc_roughness",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false,
+    "note": "not applicable - surface momentum and heat roughness lengths by tile type; surface fluxes and surface-layer quantities come from the repo surface/land code (user decision)"
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_tmx_surface.f90",
+    "line": 642,
+    "name": "compute_sfc_sat_spec_humidity",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false,
+    "note": "not applicable - surface saturation specific humidity and moisture availability by tile; surface fluxes and surface-layer quantities come from the repo surface/land code (user decision)"
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_tmx_surface.f90",
+    "line": 730,
+    "name": "compute_sfc_fluxes",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false,
+    "note": "not applicable - tile momentum, heat and moisture fluxes; surface fluxes and surface-layer quantities come from the repo surface/land code (user decision)"
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_tmx_surface.f90",
+    "line": 874,
+    "name": "compute_energy_fluxes",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false,
+    "note": "not applicable - tile internal-energy fluxes from sensible heat and moisture; surface fluxes and surface-layer quantities come from the repo surface/land code (user decision)"
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_tmx_surface.f90",
+    "line": 926,
+    "name": "compute_albedo",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false,
+    "note": "not applicable - surface tile albedo; surface fluxes and surface-layer quantities come from the repo surface/land code (user decision)"
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_tmx_surface.f90",
+    "line": 1016,
+    "name": "compute_10m_wind",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false,
+    "note": "not applicable - 10 m wind diagnostic from tile exchange coefficients; surface fluxes and surface-layer quantities come from the repo surface/land code (user decision)"
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_tmx_surface.f90",
+    "line": 1070,
+    "name": "compute_2m_temperature",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false,
+    "note": "not applicable - 2 m air temperature diagnostic from tile exchange coefficients; surface fluxes and surface-layer quantities come from the repo surface/land code (user decision)"
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_tmx_surface.f90",
+    "line": 1115,
+    "name": "compute_2m_humidity_and_dewpoint",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false,
+    "note": "not applicable - 2 m humidity and dew-point diagnostics from tile exchange coefficients; surface fluxes and surface-layer quantities come from the repo surface/land code (user decision)"
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_vdf.f90",
+    "line": 90,
+    "name": "init_vdf",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false,
+    "note": "not applicable - framework (OO construct/init/dispatch, memory); no arithmetic"
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_vdf.f90",
+    "line": 110,
+    "name": "new_vdf",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false,
+    "note": "not applicable - framework (OO construct/init/dispatch, memory); no arithmetic"
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_vdf.f90",
+    "line": 182,
+    "name": "compute",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "column diffusion sequence ported (icon_tmx.tmx_column_step); start-of-step diagnostics, surface fluxes and wind reconstruction supplied; bitwise vs compiled ICON column oracle (aes_tmx RULES.md)"
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_vdf.f90",
+    "line": 285,
+    "name": "compute_diagnostics",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false,
+    "note": "not applicable - framework routing of tile fractions and process diagnostic dispatch"
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_vdf.f90",
+    "line": 347,
+    "name": "update_diagnostics",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "full-level Km/Kh part ported (icon_tmx.update_viscosity_diagnostics); surface tile and screen-level diagnostics excluded; bitwise vs compiled ICON column oracle (aes_tmx RULES.md)"
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_vdf.f90",
+    "line": 578,
+    "name": "compute_diffusion_hydrometeors",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "vertical part ported (icon_tmx.vdiff_tracer), bitwise vs transcribed glue (RULES.md O3); horizontal part not applicable (V41.4)"
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_vdf.f90",
+    "line": 905,
+    "name": "compute_diffusion_temperature",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "vertical part ported (icon_tmx.vdiff_temperature), bitwise vs transcribed glue (RULES.md O3); horizontal part not applicable (V41.4)"
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_vdf.f90",
+    "line": 1200,
+    "name": "compute_diffusion_hor_wind",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "vertical part ported (icon_tmx.vdiff_hor_wind); edge w-gradient factors, surface normal stress and horizontal tendency are inputs; bitwise vs compiled ICON column oracle (aes_tmx RULES.md); horizontal part not applicable (V41.4)"
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_vdf.f90",
+    "line": 1594,
+    "name": "compute_diffusion_vert_wind",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "vertical part ported (icon_tmx.vdiff_vert_wind); cell stress divergence and pre-averaged horizontal tendency are inputs; bitwise vs compiled ICON column oracle (aes_tmx RULES.md); horizontal part not applicable (V41.4)"
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_vdf.f90",
+    "line": 1918,
+    "name": "sync_uvml_s",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false,
+    "note": "not applicable - framework halo sync of surface stress"
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_vdf.f90",
+    "line": 1931,
+    "name": "update_energy_tendencies",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "ported (turbulence/icon_tmx.py), bitwise vs compiled oracle (aes_tmx RULES.md)"
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_vdf_atmo.f90",
+    "line": 113,
+    "name": "t_vdf_atmo_construct",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false,
+    "note": "not applicable - framework (OO construct/init/dispatch, memory); no arithmetic"
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_vdf_atmo.f90",
+    "line": 147,
+    "name": "init_vdf_atmo",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false,
+    "note": "not applicable - framework (OO construct/init/dispatch, memory); no arithmetic"
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_vdf_atmo.f90",
+    "line": 169,
+    "name": "compute",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false,
+    "note": "not applicable - framework (OO construct/init/dispatch, memory); no arithmetic"
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_vdf_atmo.f90",
+    "line": 182,
+    "name": "compute_diagnostics",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "vertical chain ported (icon_tmx.compute_column_diagnostics); full-level cell shear and stress divergence supplied, bitwise at the hard limit (existing closure widths 0); bitwise vs compiled ICON column oracle (aes_tmx RULES.md)"
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_vdf_atmo.f90",
+    "line": 480,
+    "name": "update_diagnostics",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "column energy diagnostics ported (icon_tmx.update_column_energy_diagnostics); static energy, dissipated kinetic energy and internal-energy tendency; bitwise vs compiled ICON column oracle (aes_tmx RULES.md)"
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_vdf_atmo.f90",
+    "line": 627,
+    "name": "temp_to_energy",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "ported (icon_tmx.temp_to_energy); oracle via transcribed composite glue (RULES.md O3), callees compiled verbatim"
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_vdf_atmo.f90",
+    "line": 687,
+    "name": "energy_to_temp",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "ported (icon_tmx.energy_to_temp); oracle via transcribed composite glue (RULES.md O3), callees compiled verbatim"
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_vdf_atmo.f90",
+    "line": 746,
+    "name": "compute_flux_x",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "ported (turbulence/icon_tmx.py), bitwise vs compiled oracle (aes_tmx RULES.md)"
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_vdf_atmo.f90",
+    "line": 809,
+    "name": "compute_static_energy",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "ported (turbulence/icon_tmx.py), bitwise vs compiled oracle (aes_tmx RULES.md)"
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_vdf_atmo.f90",
+    "line": 844,
+    "name": "compute_temp_from_static_energy",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "ported (turbulence/icon_tmx.py), bitwise vs compiled oracle (aes_tmx RULES.md)"
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_vdf_atmo.f90",
+    "line": 879,
+    "name": "compute_geopotential_height_above_ground",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "ported (turbulence/icon_tmx.py), bitwise vs compiled oracle (aes_tmx RULES.md)"
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_vdf_atmo.f90",
+    "line": 917,
+    "name": "compute_internal_energy",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "ported (turbulence/icon_tmx.py), bitwise vs compiled oracle (aes_tmx RULES.md)"
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_vdf_atmo.f90",
+    "line": 982,
+    "name": "compute_temperature_from_internal_energy",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "ported (turbulence/icon_tmx.py), bitwise vs compiled oracle (aes_tmx RULES.md)"
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_vdf_atmo.f90",
+    "line": 1046,
+    "name": "compute_internal_energy_vi",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "ported (turbulence/icon_tmx.py), bitwise vs compiled oracle (aes_tmx RULES.md)"
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_vdf_atmo.f90",
+    "line": 1111,
+    "name": "get_virtual_potential_temperature",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "ported (turbulence/icon_tmx.py), bitwise vs compiled oracle (aes_tmx RULES.md)"
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_vdf_atmo.f90",
+    "line": 1147,
+    "name": "compute_normal_velocity_edge",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false,
+    "note": "not applicable - ICON triangular-grid horizontal operator; shear/deformation from the shared dycore helper (user decision 2026-12-17)"
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_vdf_atmo.f90",
+    "line": 1196,
+    "name": "interpolate_normal_velocity_edge_interface",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false,
+    "note": "not applicable - ICON triangular-grid horizontal operator; shear/deformation from the shared dycore helper (user decision 2026-12-17)"
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_vdf_atmo.f90",
+    "line": 1255,
+    "name": "compute_velocity_gradient_tensor",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false,
+    "note": "not applicable - ICON triangular-grid horizontal operator; shear/deformation from the shared dycore helper (user decision 2026-12-17)"
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_vdf_atmo.f90",
+    "line": 1417,
+    "name": "compute_shear",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "ported (icon_tmx.compute_shear); pointwise shear and stress divergence from the supplied gradient tensor; bitwise vs compiled ICON column oracle (aes_tmx RULES.md)"
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_vdf_atmo.f90",
+    "line": 1498,
+    "name": "get_velocity_gradient_tensor_edge",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false,
+    "note": "not applicable - dead code in ICON 2026.10 (no call site)"
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_vdf_atmo.f90",
+    "line": 1550,
+    "name": "get_horizontal_divergence_strain_rate_cell",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false,
+    "note": "not applicable - ICON triangular-grid horizontal operator; shear/deformation from the shared dycore helper (user decision 2026-12-17)"
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_vdf_atmo.f90",
+    "line": 1596,
+    "name": "interpolate_rate_of_strain_full2half_edge2cell",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false,
+    "note": "not applicable - ICON triangular-grid horizontal operator; shear/deformation from the shared dycore helper (user decision 2026-12-17)"
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_vdf_atmo.f90",
+    "line": 1655,
+    "name": "interpolate_eddy_viscosity2cell",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "ported (turbulence/icon_tmx.py), bitwise vs compiled oracle at the hard limit (widths 0); default is the smooth form (limiter_rel_width (km_min floor)), gaps stored in icon_tmx_smooth_gaps.json (aes_tmx RULES.md)"
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_vdf_atmo.f90",
+    "line": 1699,
+    "name": "interpolate_eddy_viscosity2half_vertex",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false,
+    "note": "not applicable - ICON triangular-grid horizontal operator; shear/deformation from the shared dycore helper (user decision 2026-12-17)"
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_vdf_atmo.f90",
+    "line": 1740,
+    "name": "interpolate_eddy_viscosity2half_edge",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false,
+    "note": "not applicable - ICON triangular-grid horizontal operator; shear/deformation from the shared dycore helper (user decision 2026-12-17)"
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_vdf_atmo.f90",
+    "line": 1788,
+    "name": "prepare_diffusion_matrix_wp",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "ported (icon_tmx.diffusion_matrix), bitwise vs compiled oracle for minlvl=1 and minlvl=2 half-level wind (aes_tmx RULES.md)"
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_vdf_atmo.f90",
+    "line": 1906,
+    "name": "prepare_diffusion_matrix_mp",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false,
+    "note": "N/A precision twin of _wp: same body under __MIXED_PRECISION (vp=sp), ported in working precision; mixed-precision build untested (vote)"
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_vdf_atmo.f90",
+    "line": 2013,
+    "name": "assign_constant_eddy_viscosity",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "ported (turbulence/icon_tmx.py), bitwise vs compiled oracle (aes_tmx RULES.md)"
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_vdf_atmo_memory.f90",
+    "line": 219,
+    "name": "build_vdf_atmo_config",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false,
+    "note": "not applicable - framework (OO construct/init/dispatch, memory); no arithmetic"
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_vdf_atmo_memory.f90",
+    "line": 263,
+    "name": "build_vdf_atmo_inputs",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false,
+    "note": "not applicable - framework (OO construct/init/dispatch, memory); no arithmetic"
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_vdf_atmo_memory.f90",
+    "line": 328,
+    "name": "build_vdf_atmo_diags",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false,
+    "note": "not applicable - framework (OO construct/init/dispatch, memory); no arithmetic"
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_vdf_diag_smag.f90",
+    "line": 65,
+    "name": "compute_sfc_density",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false,
+    "note": "not applicable - diagnostic moist air density at the surface for tile exchange; surface fluxes and surface-layer quantities come from the repo surface/land code (user decision)"
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_vdf_diag_smag.f90",
+    "line": 122,
+    "name": "compute_wind_speed",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false,
+    "note": "not applicable - surface-relative lowest-level wind speed for tile exchange; surface fluxes and surface-layer quantities come from the repo surface/land code (user decision)"
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_vdf_diag_smag.f90",
+    "line": 189,
+    "name": "compute_atm_potential_temperature",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false,
+    "note": "not applicable - dry and virtual potential temperature of lowest-level air for surface exchange; surface fluxes and surface-layer quantities come from the repo surface/land code (user decision)"
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_vdf_diag_smag.f90",
+    "line": 233,
+    "name": "compute_sfc_potential_temperature",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false,
+    "note": "not applicable - surface dry and virtual potential temperature for tile exchange; surface fluxes and surface-layer quantities come from the repo surface/land code (user decision)"
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_vdf_diag_smag.f90",
+    "line": 290,
+    "name": "compute_moist_richardson",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false,
+    "note": "not applicable - surface-layer moist bulk Richardson number for tile exchange; surface fluxes and surface-layer quantities come from the repo surface/land code (user decision)"
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_vdf_diag_smag.f90",
+    "line": 351,
+    "name": "sfc_exchange_coefficients",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false,
+    "note": "not applicable - surface exchange coefficients and screen-level interpolation factors for a tile; surface fluxes and surface-layer quantities come from the repo surface/land code (user decision)"
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_vdf_diag_smag.f90",
+    "line": 457,
+    "name": "compute_sfc_exchange_coefficients",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false,
+    "note": "not applicable - tile loop for surface exchange coefficients and screen-level interpolation factors; surface fluxes and surface-layer quantities come from the repo surface/land code (user decision)"
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_vdf_diag_smag.f90",
+    "line": 541,
+    "name": "stability_function_mom",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false,
+    "note": "not applicable - surface-layer Louis momentum stability function; surface fluxes and surface-layer quantities come from the repo surface/land code (user decision)"
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_vdf_diag_smag.f90",
+    "line": 565,
+    "name": "stability_function_heat",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false,
+    "note": "not applicable - surface-layer Louis heat stability function; surface fluxes and surface-layer quantities come from the repo surface/land code (user decision)"
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_vdf_diag_smag.f90",
+    "line": 593,
+    "name": "businger_mom",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false,
+    "note": "not applicable - surface-layer Businger momentum profile integral; surface fluxes and surface-layer quantities come from the repo surface/land code (user decision)"
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_vdf_diag_smag.f90",
+    "line": 639,
+    "name": "businger_heat",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false,
+    "note": "not applicable - surface-layer Businger heat profile integral; surface fluxes and surface-layer quantities come from the repo surface/land code (user decision)"
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_vdf_sfc.f90",
+    "line": 82,
+    "name": "t_vdf_sfc_construct",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false,
+    "note": "not applicable - framework surface-process constructor; surface fluxes and surface-layer quantities come from the repo surface/land code (user decision)"
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_vdf_sfc.f90",
+    "line": 112,
+    "name": "init_vdf_sfc",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false,
+    "note": "not applicable - framework initialization of surface states, inputs and diagnostics; surface fluxes and surface-layer quantities come from the repo surface/land code (user decision)"
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_vdf_sfc.f90",
+    "line": 140,
+    "name": "compute",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false,
+    "note": "not applicable - tile surface-state and flux update with grid-mean aggregation; surface fluxes and surface-layer quantities come from the repo surface/land code (user decision)"
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_vdf_sfc.f90",
+    "line": 599,
+    "name": "compute_diagnostics",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false,
+    "note": "not applicable - surface tile state, roughness and exchange diagnostics before flux calculation; surface fluxes and surface-layer quantities come from the repo surface/land code (user decision)"
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_vdf_sfc.f90",
+    "line": 960,
+    "name": "update_diagnostics",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false,
+    "note": "not applicable - tile-to-cell averaging of surface momentum and heat exchange coefficients; surface fluxes and surface-layer quantities come from the repo surface/land code (user decision)"
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_vdf_sfc.f90",
+    "line": 1018,
+    "name": "compute_valid_indices",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false,
+    "note": "not applicable - construction of valid surface tile index lists; surface fluxes and surface-layer quantities come from the repo surface/land code (user decision)"
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_vdf_sfc.f90",
+    "line": 1084,
+    "name": "begin_averaging",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false,
+    "note": "not applicable - framework setup of the tile averaging accumulator; surface fluxes and surface-layer quantities come from the repo surface/land code (user decision)"
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_vdf_sfc.f90",
+    "line": 1089,
+    "name": "end_averaging",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false,
+    "note": "not applicable - framework teardown of the tile averaging accumulator; surface fluxes and surface-layer quantities come from the repo surface/land code (user decision)"
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_vdf_sfc.f90",
+    "line": 1098,
+    "name": "average_tiles",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false,
+    "note": "not applicable - fraction-weighted tile-to-cell averaging; surface fluxes and surface-layer quantities come from the repo surface/land code (user decision)"
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_vdf_sfc_memory.f90",
+    "line": 241,
+    "name": "build_vdf_sfc_config",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false,
+    "note": "not applicable - framework allocation of the surface configuration container; surface fluxes and surface-layer quantities come from the repo surface/land code (user decision)"
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_vdf_sfc_memory.f90",
+    "line": 277,
+    "name": "build_vdf_sfc_inputs",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false,
+    "note": "not applicable - framework allocation of surface input fields; surface fluxes and surface-layer quantities come from the repo surface/land code (user decision)"
+   },
+   {
+    "file": "src/atm_phy_aes/tmx/mo_vdf_sfc_memory.f90",
+    "line": 350,
+    "name": "build_vdf_sfc_diags",
+    "ported": false,
+    "oracle_match": false,
+    "differentiable": false,
+    "tested": false,
+    "note": "not applicable - framework allocation of surface diagnostic fields; surface fluxes and surface-layer quantities come from the repo surface/land code (user decision)"
+   }
+  ],
+  "aes_cariolle_ozone": [
+   {
+    "file": "src/atm_phy_aes/mo_lcariolle.f90",
+    "line": 64,
+    "name": "lcariolle_init",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": false,
+    "tested": true,
+    "note": "lcariolle_init_geometry (pole pads, acos(-1)/180, delta_lat) bitwise vs banked oracle; read_fill_array via read_fill_array; netCDF read + plev hPa->Pa are I/O, not ported (vote Q10 small-rem)"
+   },
+   {
+    "file": "src/atm_phy_aes/mo_lcariolle.f90",
+    "line": 95,
+    "name": "read_fill_array",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "user reversed drop 2026-12-20 ('Add Cariolle'); ported; padding bitwise at 0 ULP, in-memory oracle"
+   },
+   {
+    "file": "src/atm_phy_aes/mo_lcariolle.f90",
+    "line": 118,
+    "name": "lcariolle_init_o3",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "user reversed drop 2026-12-20 ('Add Cariolle'); ported; bitwise at 0 ULP, oracle-only initialization"
+   },
+   {
+    "file": "src/atm_phy_aes/mo_lcariolle.f90",
+    "line": 184,
+    "name": "lcariolle_pres_intp_li",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "user reversed drop 2026-12-20 ('Add Cariolle'); ported; bitwise at 0 ULP, gradient between knots"
+   },
+   {
+    "file": "src/atm_phy_aes/mo_lcariolle.f90",
+    "line": 249,
+    "name": "lcariolle_lat_intp_li",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "user reversed drop 2026-12-20 ('Add Cariolle'); ported; bitwise at 0 ULP, oracle-only uniform latitude"
+   },
+   {
+    "file": "src/atm_phy_aes/mo_lcariolle.f90",
+    "line": 293,
+    "name": "lcariolle_do3dt",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "user reversed drop 2026-12-20 ('Add Cariolle'); ported; hard limit bitwise at 0 ULP, default C1 gap and gradients tested"
+   },
+   {
+    "file": "src/atm_phy_aes/mo_lcariolle.f90",
+    "line": 491,
+    "name": "lcariolle_o3_column",
+    "ported": true,
+    "oracle_match": true,
+    "differentiable": true,
+    "tested": true,
+    "note": "user reversed drop 2026-12-20 ('Add Cariolle'); ported; bitwise at 0 ULP in both accumulation directions"
+   }
+  ]
+ }
+}

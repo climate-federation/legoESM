@@ -101,7 +101,7 @@ if (( DAYS_THIS_JOB <= 0 )); then
 fi
 
 CMD=( "${PY}" -u scripts/run/run_amip.py
-    --dataset analytical
+    --ic default --dataset analytical
     --grid-type voronoi --discretization mpas
     --resolution "${RES}" --nlev "${NLEV}"
     --radiation "${RAD}" --rad-update-steps "${RAD_UPDATE_STEPS}"

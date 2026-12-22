@@ -52,10 +52,7 @@ from legoesm.parallel.geometry_consistency import (
     tree_schema_digest48)
 from jax.sharding import NamedSharding, PartitionSpec as P
 
-try:                                   # JAX >= 0.8 exposes shard_map at top level
-    from jax import shard_map
-except ImportError:                    # pragma: no cover - JAX < 0.8 fallback
-    from jax.experimental.shard_map import shard_map
+from legoesm.parallel.shard_map_compat import shard_map
 
 from legoesm.parallel.latlon_spmd import (
     activate_latlon_spmd_halo,

@@ -8,25 +8,144 @@ hybrid levels, and the CLUBB cloud fraction carry (``physstate_cloud_fraction``)
 as MG2's lcldm.  The applied autoconversion / accretion of
 ``morrison_microphysics(..., cloud_fraction=cf)`` (``publish_qc_budget``, a
 1e-3 s step so the donor clamp cannot bind) must equal the MG2 in-cloud
-transcription in ``tests/unit/test_morrison_warm_rain_incloud.py``
-(``mg2_oracle``) to rtol 1e-12, for both warm-rain laws and several specified
-droplet numbers (production droplet number is specified, not stored).  Also
+transcription below at the hard limit to rtol 1e-12, for both warm-rain laws
+and several specified droplet numbers. Also
 reported: cf=1 vs the switch-off path (autoconversion and accretion must be
 bitwise on real states within the documented domain), and the
 grid-mean/in-cloud rate ratio.
+
+KNOWN DIFFERENCE: MG2 resets specified droplet number at hard size limits.
+The differentiable default rounds these limits in log space. Setting
+mg2_drop_early_reset_log_width=0 recovers the hard reset. The synthetic
+checkpoint test records the smooth gaps by column, vapour, law and number.
 
     mg2_incloud_oracle.py <checkpoint.npz> [--ncol 64]
 """
 from __future__ import annotations
 
 import argparse
+import math
 import subprocess
-import sys
 from pathlib import Path
 
 import numpy as np
 
 NC_CM3 = (30.0, 100.0, 300.0)
+MINCLD, QSMALL, ICSMALL = 1.0e-4, 1.0e-18, 1.0e-8
+
+
+def _var_coef(relvar, a):
+    r = min(max(relvar, 0.001), 10.0)          # clubb_intr.F90:2425 clip
+    return math.gamma(r + a) / math.gamma(r) / r ** a
+
+
+def mg2_size_bounded_ncic(qcic, ncic, rho):
+    """size_dist_param_liq (micro_mg_utils.F90:432-472, size_dist_param_basic
+    :478-513): MG2 resets ncic [#/kg] so the mean diameter of the gamma PSD
+    stays in [2, 50] um (and mean mass >= 1e-20 kg) before autoconversion.
+    Ported in the kk2000_cam6 kernel (oracle audit 2026-10-19), so the MG2
+    law below applies it too."""
+    if not qcic > QSMALL:
+        return ncic
+    pgam = 1.0 - 0.7 * math.exp(-0.008 * 1.0e-6 * ncic * rho)
+    pgam = max(1.0 / pgam ** 2 - 1.0, 2.0)
+    shape = math.pi / 6.0 * 1000.0 * (pgam + 1) * (pgam + 2) * (pgam + 3)
+    lo, hi = (pgam + 1.0) / 50.0e-6, (pgam + 1.0) / 2.0e-6
+    ncic = min(ncic, qcic / 1.0e-20)
+    lam = (shape * ncic / qcic) ** (1.0 / 3.0)
+    if lam < lo:
+        ncic = lo ** 3 * qcic / shape
+    elif lam > hi:
+        ncic = hi ** 3 * qcic / shape
+    return ncic
+
+
+def mg2_oracle(qc, qr, qi, nc_vol, cf, rho, *, law, relvar=10.0,
+               accre_enhan=1.0, predict_nc=False):
+    """Grid-mean prc, pra [kg/kg/s] and nprc1 [#/m3/s], MG2 line by line.
+
+    ``law="mg2"`` is size_dist_param_liq + kk2000_liq_autoconversion and
+    accrete_cloud_water_rain WITH var_coef(relvar, 1.15); ``law="sam"`` swaps
+    in the SAM M2005 KK2000 mass law (1350 qc^2.47 Nc^-1.79, no icsmall gate,
+    no droplet-number reset) and the SAM accretion (no var_coef) inside the
+    SAME MG2 in-cloud wrapper."""
+    ncol, nlev = qc.shape
+    prc = np.zeros_like(qc)
+    pra = np.zeros_like(qc)
+    nprc1 = np.zeros_like(qc)
+    for i in range(ncol):
+        lcldm = [max(cf[i, k], MINCLD) for k in range(nlev)]
+        precip_frac = list(lcldm)                 # precip_frac = cldm
+        for k in range(nlev):
+            if k != 0 and qc[i, k] < QSMALL and qi[i, k] < QSMALL:
+                precip_frac[k] = precip_frac[k - 1]
+            if qc[i, k] >= QSMALL:
+                qcic = min(qc[i, k] / lcldm[k], 5.0e-3)
+                nc_kg = nc_vol[i, k] / rho[i, k]
+                ncic = max(nc_kg / lcldm[k], 0.0) if predict_nc else nc_kg
+            else:
+                qcic, ncic = 0.0, 0.0
+            qric = min(qr[i, k] / precip_frac[k], 0.01)
+            if qric < QSMALL:
+                qric = 0.0
+            if law == "mg2":
+                ncic = mg2_size_bounded_ncic(qcic, ncic, rho[i, k])
+                p = (_var_coef(relvar, 2.47) * 0.01 * 1350.0 * qcic ** 2.47
+                     * (ncic * 1.0e-6 * rho[i, k]) ** (-1.1)
+                     if qcic >= ICSMALL else 0.0)
+                vc = _var_coef(relvar, 1.15)
+            else:
+                p = (1350.0 * qcic ** 2.47 * (ncic * 1.0e-6 * rho[i, k]) ** (-1.79)
+                     if qcic > 0.0 else 0.0)
+                vc = 1.0
+            a = (accre_enhan * vc * 67.0 * (qcic * qric) ** 1.15
+                 if (qric >= QSMALL and qcic >= QSMALL) else 0.0)
+            prc[i, k] = p * lcldm[k]
+            pra[i, k] = a * lcldm[k]
+            nprc1[i, k] = (p * ncic / qcic * lcldm[k] * rho[i, k]
+                           if qcic > 0.0 else 0.0)
+    return prc, pra, nprc1
+
+
+def _columns():
+    """Two columns, level 0 = top.  Covers: lcldm floor (cf 1e-6), in-cloud
+    cap (qc/cf > 5e-3), qric cap, sub-qsmall water, qcic in (0, icsmall)
+    (col 1 lev 3: the MG2 law is gated, the SAM law is not), qric in
+    (0, qsmall) under cloud (col 1 lev 8: accretion gated), cloud-free gaps
+    that inherit the precip fraction from above, and a gap with ice that
+    breaks the inheritance."""
+    cf = np.array([
+        [0.3, 1e-6, 0.05, 0.6, 0.0, 0.0, 0.25, 0.0, 1.0, 0.0],
+        [0.8, 0.8, 0.02, 1.0, 0.0, 0.5, 0.9, 0.0, 1.0, 0.4]])
+    qc = np.array([
+        [2e-4, 3e-7, 1e-3, 4e-4, 0.0, 1e-19, 3e-4, 0.0, 6e-4, 5e-9],
+        [6e-4, 3e-4, 2e-5, 5e-10, 0.0, 2e-4, 1e-3, 0.0, 4e-4, 1e-4]])
+    qi = np.zeros_like(qc)
+    qi[0, 7] = 1e-6                                   # breaks inheritance
+    qr = np.array([
+        [1e-6, 2e-6, 4e-5, 1e-4, 2e-4, 1e-4, 3e-4, 2e-4, 5e-4, 4e-4],
+        [0.0, 1e-5, 3e-4, 2e-4, 1e-4, 2e-4, 3e-4, 4e-4, 1e-20, 3e-4]])
+    rho = np.linspace(0.5, 1.2, 10)[None, :].repeat(2, 0)
+    return cf, qc, qr, qi, rho
+
+
+def synthetic_checkpoint(tmp_path):
+    cf, qc, qr, qi, _ = _columns()
+    # raw columns (hold sub-qsmall water, outside the bitwise domain) plus the
+    # same columns cleaned into it, so both probe branches run
+    qcc = np.where(qc < QSMALL, 0.0, np.minimum(qc, 5e-3))
+    qrc = np.where(qr < QSMALL, 0.0, qr)
+    cf, qi = np.concatenate([cf, cf, cf[::-1]]), np.concatenate([qi, qi, qi[::-1]])
+    qc = np.concatenate([qc, qcc, qcc[::-1]])
+    qr = np.concatenate([qr, qrc, qrc[::-1]])
+    nlev = qc.shape[1]
+    sig = np.linspace(0.0, 1.0, nlev + 1)
+    path = tmp_path / "ckpt.npz"
+    np.savez(path, T=np.full(qc.shape, 280.0), p_s=np.full(qc.shape[0], 1.0e5),
+             meta_vgrid=np.stack([0.02 * (1 - sig), sig]),
+             trc_q_v=np.full(qc.shape, 5e-3), trc_q_c=qc, trc_q_r=qr,
+             trc_q_i=qi, physstate_cloud_fraction=cf)
+    return path
 
 
 def load_columns(path, ncol):
@@ -66,11 +185,9 @@ def main(argv=None):
     jax.config.update("jax_enable_x64", True)
     import jax.numpy as jnp
     root = Path(__file__).resolve().parents[3]
-    sys.path.insert(0, str(root / "tests" / "unit"))
     from legoesm.atmosphere.physics.microphysics.config import MorrisonConfig
     from legoesm.atmosphere.physics.microphysics.morrison import morrison_microphysics
     from legoesm.atmosphere.physics.microphysics.output import HydrometeorState
-    from test_morrison_warm_rain_incloud import mg2_oracle, mg2_size_bounded_ncic
     sha = subprocess.run(["git", "-C", str(root), "rev-parse", "HEAD"],
                          capture_output=True, text=True).stdout.strip()
     print(f"git {sha}; checkpoint {a.checkpoint}; ncol {a.ncol}")
@@ -118,6 +235,7 @@ def main(argv=None):
             jnp.asarray(rho), jnp.asarray(dz), 1.0e-3,
             MorrisonConfig(Nc_0=nc * 1e6, publish_qc_budget=True, **cfg), **kw)
 
+    smooth_gaps = {}
     worst = 0.0
     # Two vapour states: the stored one, and 0.05 kg/kg (supersaturated
     # everywhere) so saturation adjustment adds no cloud-evaporation sink and
@@ -127,8 +245,8 @@ def main(argv=None):
              for sch, law in (("kk2000_cam6", "mg2"), ("kk2000", "sam"))
              for nc in NC_CM3]
     for qv_name, qv_in, scheme, law, nc in cases:
-        b = run(dict(warm_rain_scheme=scheme, warm_rain_incloud=True), cf, nc,
-                qv_in).qc_budget
+        cfg = dict(warm_rain_scheme=scheme, warm_rain_incloud=True)
+        b = run(dict(cfg, mg2_drop_early_reset_log_width=0.0), cf, nc, qv_in).qc_budget
         prc, pra, _ = mg2_oracle(qc, qr, qi, np.full(T.shape, nc * 1e6), cf, rho, law=law)
         # the q_c donor clamp scales every sink where their sum empties the
         # cell within the step (on real, sub-saturated cloud the
@@ -141,21 +259,31 @@ def main(argv=None):
         # binds (micro_mg2_0.F90:1574), so a bound cell applies q_c*(1-1e-5).
         free = ((-sinks * 1.0e-3 < np.clip(qc, 0, None) * (1 - 1e-5) * (1 - 1e-9))
                 & (qc >= 1e-15) & lat_free)
-        ours = np.stack([-np.asarray(b["autoconversion"]), -np.asarray(b["accretion"])])[:, free]
         ref = np.stack([prc, pra])[:, free]
+
+        def gaps(budget):
+            ours = np.stack([-np.asarray(budget[k]) for k in ("autoconversion", "accretion")])[:, free]
+            if not np.isfinite(ours).all():
+                raise SystemExit("FATAL: non-finite rate")
+            return np.abs(ours - ref) / np.where(ref != 0, np.abs(ref), 1)
+
+        rel = gaps(b)
+        smooth = gaps(run(cfg, cf, nc, qv_in).qc_budget)
+        # Compare exactly the same eligible levels in both arms.
+        columns = np.nonzero(free)[0]
+        smooth_gaps[qv_name, scheme, nc] = [
+            smooth[:, columns == i].max(axis=1).tolist() for i in np.unique(columns)
+        ]
         clamped = int(((prc > 0) | (pra > 0))[~free].sum())
         gated = (f"gated prc {int((prc > 0)[free].sum())} pra {int((pra > 0)[free].sum())}"
                  f" (ice-wins {int((ice_wins & free & (prc > 0)).sum())})")
-        if not np.isfinite(ours).all():
-            raise SystemExit("FATAL: non-finite rate")
-        rel = np.where(ref != 0, np.abs(ours - ref) / np.abs(np.where(ref != 0, ref, 1)),
-                       np.abs(ours))
         worst = max(worst, float(rel.max()))
         g, g_a, _ = mg2_oracle(qc, qr, qi, np.full(T.shape, nc * 1e6),
                                np.ones_like(cf), rho, law=law)
         m = (qc >= 1e-6) & (cf > 0.01) & (cf < 0.99)
-        print(f"{qv_name} {scheme:12s} Nc {nc:5.0f}/cm3: max rel diff prc {rel[0].max():.2e} "
-              f"pra {rel[1].max():.2e}; active cells prc {int((prc > 0).sum())} "
+        print(f"{qv_name} {scheme:12s} Nc {nc:5.0f}/cm3: hard max rel diff prc {rel[0].max():.2e} "
+              f"pra {rel[1].max():.2e}; smooth prc {smooth[0].max():.2e} "
+              f"pra {smooth[1].max():.2e}; active cells prc {int((prc > 0).sum())} "
               f"pra {int((pra > 0).sum())}, {gated}, clamp-bound {clamped}; "
               "grid-mean/in-cloud (oracle, 0.01<cf<0.99, qc>=1e-6) autoconv median "
               f"{np.median(g[m] / prc[m]):.3f}, accretion "
@@ -206,6 +334,7 @@ def main(argv=None):
           + f": worst relative difference {worst:.2e} (tol 1e-12)")
     if not ok:
         raise SystemExit(1)
+    return smooth_gaps
 
 
 if __name__ == "__main__":

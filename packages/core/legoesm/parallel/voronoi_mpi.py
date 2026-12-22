@@ -39,12 +39,23 @@ import numpy as np
 import jax
 import jax.numpy as jnp
 
+from legoesm.core.conservation import (
+    apply_physics_water_mass,
+    apply_water_positivity,
+    conservation_accumulator,
+    dry_surface_pressure,
+    shift_ps_keep_tracer_mass,
+    voronoi_energy_fixer_dT,
+)
 from legoesm.core.precision import cast_pytree, finalize_to_storage
 from legoesm.core.state import (
     MPAS_SFC_DIAG_EXTRA_KEYS,
     MPAS_SFC_DIAG_MPI_UNPUBLISHED,
+    convective_sfc_diag_slots,
     MPASHydrostaticState,
+    with_dyn_tendencies,
 )
+
 # NOTE: the MPAS dynamics live in the atmosphere component (a layer ABOVE this
 # shared-substrate ``parallel`` package).  Importing them here would make
 # legoesm-core depend on legoesm-atmosphere (a cycle), so — exactly as
@@ -54,12 +65,24 @@ from legoesm.core.state import (
 # annotation is a lazy string (``from __future__ import annotations``), so it
 # needs no import either.
 from legoesm.grids.voronoi import VoronoiMesh
+from legoesm.parallel.halo_exchange_voronoi import (
+    VoronoiHaloExchange,
+    batched_halo_exchange,
+)
+from legoesm.parallel.reductions import (
+    batch_allreduce_mpi,
+    broadcast_allreduce_sum,
+    global_max_mpi,
+    global_min_mpi,
+    global_sum_mpi,
+    require_mpi_stack,
+)
 from legoesm.parallel.voronoi_partition import (
     BatchedHaloSchedule,
-    complete_cell_rings,
     VoronoiPartition,
     build_batched_halo_schedule,
     build_local_mesh,
+    complete_cell_rings,
     partition_cells_geometric,
     partition_cells_metis,
     partition_cells_sfc,
@@ -67,19 +90,11 @@ from legoesm.parallel.voronoi_partition import (
     resolve_partition_method,
     scatter_to_local,
 )
-from legoesm.parallel.halo_exchange_voronoi import (
-    VoronoiHaloExchange,
-    batched_halo_exchange,
-)
-from legoesm.parallel.reductions import (
-    require_mpi_stack,
-    batch_allreduce_mpi,
-    broadcast_allreduce_sum,
-    global_min_mpi,
-    global_max_mpi,
-    global_sum_mpi,
-)
 from legoesm.timestepping.dispatch import dispatch_integrator
+from legoesm.timestepping.integration import (
+    physics_requires_phys_state,
+    refuse_unthreaded_stateful_physics,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -522,7 +537,6 @@ class MPASOceanHaloRefresh(NamedTuple):
 def make_mpas_ocean_halo_refresh(layout) -> MPASOceanHaloRefresh:
     """Build the in-step refresh callables for an armed
     :class:`VoronoiPartitionLayout` (see :class:`MPASOceanHaloRefresh`)."""
-    from legoesm.parallel.halo_exchange_voronoi import VoronoiHaloExchange
 
     sched = layout.batched_comm
     if sched is None:
@@ -553,7 +567,6 @@ def make_mpas_ocean_halo_refresh(layout) -> MPASOceanHaloRefresh:
         return tuple(_vx.exchange_vertex_field(f) for f in fields)
 
     def _global_sum(vals):
-        from legoesm.parallel.reductions import batch_allreduce_mpi
         return batch_allreduce_mpi(list(vals), op="sum")
 
     return MPASOceanHaloRefresh(edges=_edges, cells=_cells, both=_both,
@@ -691,6 +704,7 @@ def _fix_mass_mpi(
     owned_area: jnp.ndarray,
     total_area: float,
     sigma_coord=None,
+    water_names=None,
 ) -> MPASHydrostaticState:
     """Global DRY-mass fixer: sum only owned cells, allreduce across ranks.
 
@@ -716,13 +730,12 @@ def _fix_mass_mpi(
     # ``mass_old``/``mass_new`` and leave an avoidable dry-mass drift, which
     # under MPI would also break serial parity on fp32 runs.  (With
     # JAX_ENABLE_X64 off, ``float64`` falls back to float32 — same as serial.)
-    from legoesm.core.conservation import conservation_accumulator
     acc = conservation_accumulator()
     area_acc = owned_area.astype(acc)
     if sigma_coord is not None:
-        from legoesm.core.conservation import dry_surface_pressure
-        ps_old = dry_surface_pressure(state_old.p_s.data, state_old.tracers, sigma_coord)
-        ps_new = dry_surface_pressure(state_new.p_s.data, state_new.tracers, sigma_coord)
+        _w = {} if water_names is None else {"water_names": water_names}
+        ps_old = dry_surface_pressure(state_old.p_s.data, state_old.tracers, sigma_coord, **_w)
+        ps_new = dry_surface_pressure(state_new.p_s.data, state_new.tracers, sigma_coord, **_w)
     else:
         ps_old, ps_new = state_old.p_s.data, state_new.p_s.data
     local_mass_old = jnp.sum(ps_old.astype(acc) * area_acc)
@@ -735,7 +748,6 @@ def _fix_mass_mpi(
     # returns p_s to its carry dtype (mirrors serial cast_pytree(..., "storage")).
     correction = (mass_old - mass_new) / total_area
     if sigma_coord is not None:
-        from legoesm.core.conservation import shift_ps_keep_tracer_mass
         ps_new, tr_new = shift_ps_keep_tracer_mass(
             state_new.p_s.data, state_new.tracers, sigma_coord, correction)
         return state_new._replace(p_s=state_new.p_s.replace(data=ps_new),
@@ -919,10 +931,6 @@ def make_voronoi_mpi_step(
     # Issue #405/#413: never silently run stateful physics without a carry.
     # The shared predicates also see a partial / __wrapped__ wrapper that
     # hides the _requires_phys_state tag.
-    from legoesm.timestepping.integration import (
-        physics_requires_phys_state,
-        refuse_unthreaded_stateful_physics,
-    )
     # ``return_phys_state=False`` is a state-only contract that DROPS the
     # carry — refuse a stateful physics_fn at build time.
     if not return_phys_state and physics_requires_phys_state(physics_fn):
@@ -1184,16 +1192,20 @@ def make_voronoi_mpi_step(
         # mixed-precision run's owned cells could diverge from serial beyond
         # the reduction-order residual, and the fp64 mass-fixer correction
         # would otherwise leave p_s in fp64 (carry-dtype instability).
+        phis_in = state.phis  # static terrain (#2704/#2766), input bytes
         state = cast_pytree(state, None, "compute")
+        # ``phis`` is static: SSP-RK stage combinations move a zero-tendency
+        # leaf by ULPs, so every stage sees the step's input terrain and the
+        # integrator's terrain output is dropped (serial #2764 pattern).
         state_new = dispatch_integrator(
-            state, lambda s: _mpi_tendency_fn(s, dt), dt,
+            state,
+            lambda s: _mpi_tendency_fn(s._replace(phis=state.phis), dt), dt,
             config.time_integrator,
-        )
+        )._replace(phis=state.phis)
         if getattr(config, "energy_fixer", False):
             # Dycore energy fixer, mirroring the serial ``_step_jit`` (F15):
             # owned cells + one allreduce-SUM (AD-safe).  The cell KE reads
             # every edge of an owned cell, so both states get a fresh halo.
-            from legoesm.core.conservation import voronoi_energy_fixer_dT
             _dT_fix = voronoi_energy_fixer_dT(
                 _exchange_mpas_state(state), _exchange_mpas_state(state_new),
                 local_mesh, sigma_coord, _owned_area, sum_fn=global_sum_mpi)
@@ -1226,7 +1238,6 @@ def make_voronoi_mpi_step(
             state_phys_in = (
                 state_new if _phys_col_local
                 else _exchange_mpas_state(state_new))
-            from legoesm.core.state import with_dyn_tendencies
             phys_state = with_dyn_tendencies(phys_state, state, state_new, dt)
             _pr = physics_fn(
                 state_phys_in, local_mesh, sigma_coord,
@@ -1255,7 +1266,7 @@ def make_voronoi_mpi_step(
             _extras = tuple(
                 None if _k in MPAS_SFC_DIAG_MPI_UNPUBLISHED
                 else getattr(_pt, _k, None)
-                for _k in MPAS_SFC_DIAG_EXTRA_KEYS)
+                for _k in MPAS_SFC_DIAG_EXTRA_KEYS) + convective_sfc_diag_slots(_pt)
             if (_sw_sfc is not None or _lw_sfc is not None
                     or _pr_sfc is not None
                     or any(_e is not None for _e in _extras)):
@@ -1266,10 +1277,10 @@ def make_voronoi_mpi_step(
                     and _pt.tracer_tendencies is not None):
                 # water tendencies carry their mass (mirrors the serial
                 # _step_jit; shared helper)
-                from legoesm.core.conservation import apply_physics_water_mass
                 _tr_phys, _ps_phys = apply_physics_water_mass(
                     state_phys_in.tracers, _pt.tracer_tendencies, _ps_phys,
-                    sigma_coord, dt)
+                    sigma_coord, dt,
+                    water_names=("q_v",) + tuple(config.condensate_species))
             state_new = MPASHydrostaticState(
                 u=state_phys_in.u.replace(
                     data=state_phys_in.u.data + dt * _pt.du_dt.data),
@@ -1295,6 +1306,7 @@ def make_voronoi_mpi_step(
             state_new = _fix_mass_mpi(
                 state_new, state, _owned_area, _total_area_global,
                 sigma_coord=sigma_coord,
+                water_names=("q_v",) + tuple(config.condensate_species),
             )
             if getattr(config, "energy_fixer", False):
                 # The mass fixer sits outside the energy window: return the
@@ -1329,7 +1341,6 @@ def make_voronoi_mpi_step(
             # decomposition-independent; owned-mask weighting keeps halo cells
             # out of the budget exactly like the mass fixer.  dp = TRUE layer
             # mass (post-mass-fix p_s; non-positive dp zero-weighted).
-            from legoesm.core.conservation import apply_water_positivity
             _ph = sigma_coord.pressure_at_half(state_new.p_s.data)
             _dp = jnp.maximum(_ph[..., 1:] - _ph[..., :-1], 0.0)
             _owned = layout.owned_mask_cells[:, None]
@@ -1344,6 +1355,7 @@ def make_voronoi_mpi_step(
             # per-tracer allreduces in the SAME order (a cross-rank contract).
             _tr_out, _T_out = apply_water_positivity(
                 state_new.tracers, state_new.T.data, _dp,
+                width_rel=config.icon_2mom_lwf_bound_width_rel,
                 conservative=getattr(
                     config, "conservative_tracer_clamp", False),
                 energy_consistent=getattr(
@@ -1354,7 +1366,8 @@ def make_voronoi_mpi_step(
                 sum_fn=_mpi_owned_sum,
                 # column local, so identical on every decomposition
                 condensate_from_vapour=getattr(
-                    config, "positivity_condensate_from_vapour", True))
+                    config, "positivity_condensate_from_vapour", True),
+                condensate=config.condensate_species)
             state_new = state_new._replace(
                 tracers=_tr_out, T=state_new.T.replace(data=_T_out))
 
@@ -1371,9 +1384,8 @@ def make_voronoi_mpi_step(
         # fixer on this lane, so post-physics doubles as pre-fixer.
         _led_step = None
         if _led_phys_rows is not None:
-            from legoesm.diagnostics.process_ledger import (
-                step_ledger_from_stages,
-            )
+            # The process ledger belongs to the optional legoesm-tools package.
+            from legoesm.diagnostics.process_ledger import step_ledger_from_stages
             _led_step = step_ledger_from_stages(
                 _led_phys_rows,
                 (state, _state_postdyn, _state_postphys, _state_postphys,
@@ -1383,8 +1395,10 @@ def make_voronoi_mpi_step(
                                      None),
                 layer_dp=sigma_coord.layer_thickness_dp)
 
+        # #2766: the returned terrain IS the input terrain, bit for bit.
         return (finalize_to_storage(
-                    cast_pytree(state_new, None, "storage")),
+                    cast_pytree(state_new, None, "storage"))._replace(
+                        phis=phis_in),
                 phys_state_out, sfc_diag, _led_step)
 
     logger.info(

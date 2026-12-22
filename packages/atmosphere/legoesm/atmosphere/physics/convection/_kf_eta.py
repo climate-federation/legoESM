@@ -161,14 +161,14 @@ KF_SWITCHES = {
     "E7": ("E", "smooth", "eqf clipped to [0, 1]"),
     "E8": ("E", "smooth", "ee2 >= 0.5"),
     "E9": ("E", "smooth", "CHMIN temperature ramp between 273 and 293 K"),
-    "E10": ("E", "hard", "upstream direction OMG <= 0 in the subsidence advection"),
+    "E10": ("E", "smooth", "upstream direction OMG <= 0 in the subsidence advection (C1 flux split)"),
     "E11": ("E", "hard", "square root kink at zero: GDT, wind speed, shear"),
     "E11c": ("E", "smooth", "CONDLOAD square roots of WTW and G1"),
     "E12": ("E", "hard", "TIMEC = DX/VCONV clamped to [timec_min, timec_max], VCONV > 0"),
-    "E13": ("E", "hard", "PEF clamped to [0.2, 0.9]"),
-    "E14": ("E", "hard", "PEFCBH <= 0.9"),
+    "E13": ("E", "smooth", "PEF clamped to [0.2, 0.9]"),
+    "E14": ("E", "smooth", "PEFCBH <= 0.9"),
     "E15": ("E", "hard", "inflow limit AINCMX: UER-DER > 1e-3 mask, min reduction, AINC <= 1"),
-    "E15s": ("E", "smooth", "AINCMX as a C1 fold of pairwise minima; AINC <= 1 one-sided C1 cap"),
+    "E15s": ("E", "smooth", "AINCMX as a C1 fold of pairwise minima in log space; AINC = C1 min(AINCMX, 1)"),
     "E16": ("E", "hard", "subsidence time step DTT limited by |OMG|*TIMEC > 0.75 DP"),
     "E17": ("E", "hard", "closure qmix >= 0"),
     "E17s": ("E", "smooth", "closure qmix >= 0 one-sided C1 floor"),
@@ -429,8 +429,28 @@ class KFSmoothing(NamedTuple):
       KNOWN DIFFERENCE (fixture, max over columns and levels, vs the hard
       limit's gap): the FABE width moves the sweep's precipitation rate by up
       to 6.9e-5 kg/m2/s (column 68), the DABE width the heating by up to
-      1.1e-6 K/s (arm L_u20_w05), the AINC width by 7.0e-8 K/s; the
+      1.1e-6 K/s (arm L_u20_w05), the AINC width by 1.9e-6 K/s (log-space
+      fold and cap; 7.0e-8 K/s with the additive fold it replaced); the
       saturation, same-AINC and dfda widths move no fixture case.
+      The AINCMX fold takes its C1 minima in log space (``closure_ainc_width``
+      is then a relative width there) and AINC = C1 min(AINCMX, 1) in log space
+      too, so 0 < AINC <= min(AINCMX, 1) and AINCMX <= the hard minimum for any
+      width; the additive
+      fold went negative for tied limits below w/8 and its one-sided cap at 1
+      raised AINC above AINCMX.
+    * Closure-local clamps: ``omg_upwind_width_pas`` (E10, the upwind side of
+      the compensating-subsidence advection; each face's flux is split into
+      non-negative up/down parts carrying their donors, the same parts at
+      both levels the face couples: conservative, donor-proportional; the
+      E16 substep limit reads the split's outflow, see ``_substep_limit``);
+      ``pef_clip_width`` (E13, PEF in [0.2, 0.9], one-sided floor then cap,
+      inside the bounds for any width) and ``pefcbh_cap_width``
+      (E14, PEFCBH <= 0.9, one-sided).  E12 (TIMEC clip) stays hard with the
+      NINT time rounding that follows it (C-NIC): smoothing it alone gives no
+      gradient.  KNOWN DIFFERENCE (fixture, max over arms and columns, vs the
+      hard limit's gap): the upwind width moves heating by up to 2.2e-7 K/s
+      and rain by 1.7e-8 kg/m2/s; no fixture column reaches the E13/E14
+      bands (gaps at the hard gap to 2e-16).
     """
 
     lut_knot_width: float
@@ -471,6 +491,9 @@ class KFSmoothing(NamedTuple):
     closure_ainc_tol_width: float
     closure_dfda_width: float
     closure_dabe_width_jkg: float
+    omg_upwind_width_pas: float
+    pef_clip_width: float
+    pefcbh_cap_width: float
 
 
 KF_HARD = KFSmoothing(*(0.0 for _ in KFSmoothing._fields))
@@ -521,12 +544,14 @@ def validate_kf_smoothing(sm: KFSmoothing) -> None:
         validate_smoothing_width(f"KFSmoothing.{name}", w)  # kfsw: S
     # the stop1 band stays at WTW >= 0; the stop2 band stays above the
     # continuation floor (identity from _CONT_HI_KGS up); the acceptance onset band stays at
-    # TDER > 0 (the run's DDINC divides by its TDER where it is accepted)
+    # TDER > 0 (the run's DDINC divides by its TDER where it is accepted); the
+    # log-space AINCMX fold's relative width stays <= 1 (a factor exp(-1/8)
+    # per tie at most, so AINCMX never underflows to 0 before its log)
     for name, hi in (("lut_knot_width", 1.0), ("prof5_width", _PROF5_WIDTH_MAX),
                      ("top_stop_wtw_width_m2s2", 2.0 * _WTW_STOP),
                      ("top_stop_umf_width_kgs", 2.0 * (_UMF_DETR_MIN - _CONT_HI_KGS)),
                      ("nodd_tder_width_kgs", 2.0 * _TDER_MIN),
-                     ("closure_ainc_tol_width", _AINC_TOL)):
+                     ("closure_ainc_tol_width", _AINC_TOL), ("closure_ainc_width", 1.0)):
         if getattr(sm, name) > hi:  # kfsw: S
             raise ValueError(f"KFSmoothing.{name} must be 0 or in (0, {hi}]; "
                              f"got {getattr(sm, name)!r}")  # kfsw: S
@@ -842,8 +867,8 @@ def _cap_c1(x, cap, w):
     ``cap``, exactly ``x`` below ``cap - w`` (E1 Q0 <= QES and, negated, Q0 >=
     1e-6; E2 TLCL <= TMIX; E4 WLCL <= 3 m/s)."""
     if w:  # kfsw: S
-        return cap - positive_part_c1(cap - x, 1.0 / w)  # kfsw: E1,E2,E4,E15s,E17s,E19s
-    return jnp.minimum(x, cap)  # kfsw: E1,E2,E4,E15s,E17s,E19s
+        return cap - positive_part_c1(cap - x, 1.0 / w)  # kfsw: E1,E2,E4,E14,E17s,E19s
+    return jnp.minimum(x, cap)  # kfsw: E1,E2,E4,E14,E17s,E19s
 
 
 def _glaciate(ab, p, tu, theteu, qu, qliq, qice, qnl, qni, ttemp_prev, sm):
@@ -964,6 +989,15 @@ def _clip_c1(x, lo, hi, w):
     if w:  # kfsw: S
         return smooth_min_c1(smooth_max_c1(x, lo, w), hi, w)  # kfsw: E5,E7,E9
     return jnp.minimum(jnp.maximum(x, lo), hi)  # kfsw: E5,E7,E9
+
+
+def _clip_inside_c1(x, lo, hi, w):
+    """clip(x, lo, hi) (w = 0, the oracle's max-then-min) or a one-sided C1
+    floor then cap, inside [lo, hi] for any width; exact for x >= lo + w below
+    the cap band and x <= hi - w above the floor band (E13 PEF)."""
+    if w:  # kfsw: S
+        return _cap_c1(-_cap_c1(-x, -lo, w), hi, w)
+    return jnp.minimum(jnp.maximum(x, lo), hi)  # kfsw: E13
 
 
 def _gather_at_height(f, Z0, z, kk, valid, LC, w):
@@ -1264,11 +1298,21 @@ def _closure_soft_on(sm: KFSmoothing) -> bool:
 
 
 def _soft_min_levels(v, init, w):
-    """min(init, v_1, ..., v_n) as a fold of C1 pairwise minima (E15; exact where
-    the running minimum and the next value differ by more than w/2)."""
-    init = jnp.asarray(init, v.dtype)
-    out, _ = jax.lax.scan(lambda acc, x: (smooth_min_c1(acc, x, w), None), init, v)  # kfsw: E15s
-    return out
+    """min(init, v_1, ..., v_n) of positive values as a fold of C1 pairwise
+    minima in log space (E15; ``w`` relative: exact where the running minimum
+    and the next value differ by more than a factor exp(w/2)).  Positive, never
+    above the hard minimum, at most a factor exp(-w/8) below it per tie."""
+    if not w:  # kfsw: S
+        return jnp.minimum(jnp.asarray(init, v.dtype), jnp.min(v))  # kfsw: E15s
+    init = jnp.log(jnp.asarray(init, v.dtype))
+    out, _ = jax.lax.scan(lambda acc, x: (smooth_min_c1(acc, x, w), None), init, jnp.log(v))  # kfsw: E15s
+    return jnp.exp(out)
+
+
+def _soft_ainc_cap(aincmx, w):
+    """AINC = C1 min(AINCMX, 1) in log space like the AINCMX fold (E15s, ``w``
+    relative): 0 < AINC <= min(AINCMX, 1) for any width."""
+    return jnp.exp(smooth_min_c1(jnp.log(aincmx), 0.0, w))  # kfsw: E15s
 
 
 def _soft_closure_weights(FABE, FABEOLD, AINC, AINCOLD, AINCMX, ainc_new, noitr, stop_here,
@@ -1790,20 +1834,87 @@ def _column(u0, v0, t0, qv0, p0, dzq, w0, rhoe, *, dt, dx, kc, lut, prm, trigger
                  f_qi=f_qi, f_qs=f_qs, cudt=cudt, KX=KX, GDRY=GDRY, DXSQ=DXSQ)
 
 
-def _upstream_step(X, OMG, FXM, inc, LTOP, kk, src, dtime, EMSD):
+def _upwind_split_c1(x, w):
+    """(max(x, 0), max(-x, 0)) or, w > 0, their C1 form: (x + w/2)^2 / (2w)
+    and (x - w/2)^2 / (2w) inside |x| < w/2 (the values of smooth_max_c1(x,
+    0, w) and of it minus x), written without cancellation so both stay >= 0
+    in fp32 at the band edges; exact outside the band (E10)."""
+    t, u = x + 0.5 * w, x - 0.5 * w
+    up = jnp.where(t <= 0.0, 0.0, jnp.where(u >= 0.0, x, t * t / (2.0 * w)))  # kfsw: E10
+    dn = jnp.where(t <= 0.0, -x, jnp.where(u >= 0.0, 0.0, u * u / (2.0 * w)))  # kfsw: E10
+    return up, dn
+
+
+def _face_outflow(omg, uw):
+    """The |OMG| the E16 substep limit reads: |OMG| (oracle) or, with the E10
+    split (``uw`` as in :func:`_upstream_step`), its total outflow S + Sm
+    (bitwise |OMG| off the band), so the substep covers the flux applied."""
+    if uw is None:  # kfsw: S
+        return jnp.abs(omg)  # kfsw: E16
+    up, dn = _upwind_split_c1(omg, uw[0])
+    return up + dn
+
+
+def _substep_limit(dtt, o, dp_lo, dp_up, timec, b, uw):
+    """E16 at one face (OMG = ``o`` between the layers of thickness ``dp_lo``
+    below and ``dp_up`` above): DTT = min(DTT, 0.75 DP / |OMG|) where
+    |OMG| TIMEC > 0.75 dp_lo, as the oracle (l.1961-1981).  With the E10 split
+    (``uw``) it reads the split's total outflow, and its two-way band exchange,
+    which also drains the upper layer, is bounded by ``dp_up`` too; both are
+    exactly the oracle off the band (the exchange is 0 there).  KNOWN LIMIT:
+    like the oracle's per-face limit, this does not bound a layer's combined
+    outflow through both faces; the split adds at most (w/4) DXSQ/G to it, so
+    a smooth step can go negative only where the oracle's own step leaves a
+    margin below (w/4) DTIME/DP of the donor (<= 9e-3 for DP = 100 Pa,
+    DTIME = 3600 s at the default w = 1e-3 Pa/s)."""
+    ab_ = _face_outflow(o, uw)
+    frdp = _FRDP * dp_lo
+    lim = b & (ab_ * timec > frdp)  # kfsw: E16
+    dtt = jnp.where(lim, jnp.minimum(dtt, frdp / _sd(ab_, lim)), dtt)  # kfsw: E16
+    if uw is not None:  # kfsw: S
+        ex = ab_ - jnp.abs(o)  # kfsw: E16
+        frdp2 = _FRDP * dp_up
+        lim2 = b & (ex * timec > frdp2)  # kfsw: E16
+        dtt = jnp.where(lim2, jnp.minimum(dtt, frdp2 / _sd(ex, lim2)), dtt)  # kfsw: E16
+    return dtt
+
+
+def _upstream_step(X, OMG, FXM, inc, LTOP, kk, src, dtime, EMSD, uw=None):
     """One upstream/forward step of the KF vertical advection (l.1990-2018,
-    l.2336-2375): THFXIN/THFXOUT built exactly as the oracle accumulates them."""
-    le = OMG <= 0.0  # kfsw: E10
+    l.2336-2375): THFXIN/THFXOUT built exactly as the oracle accumulates them.
+    ``uw = (w, DXSQ, G)`` (E10: static band ``w`` in OMG, FXM = OMG DXSQ / G
+    on the advected levels; None = the oracle's upwind choice on the sign of
+    OMG) splits each face's mass flux into two non-negative directional
+    parts, (S, Sm) = :func:`_upwind_split_c1` (OMG, w): P = S DXSQ / G and
+    M = Sm DXSQ / G, each carrying its donor cell's value (DXSQ may be
+    traced).  Both are computed in FXM's own rounding order, so off the band
+    they are FXM / 0 or 0 / -FXM bitwise.  The same P, M on both levels of a
+    face (conservative), inflow and outflow proportional to their donors
+    (positivity-preserving; the face-weight blend it replaced drew -FXM
+    X(k-1) < 0 from a cell for 0 < OMG < w/2), net flux FXM, exact outside
+    |OMG| < w/2 (inside it a two-way exchange of at most DXSQ w / (8 G)).
+    Positivity needs the substep to cover the outflow P + M <= |FXM| +
+    DXSQ w / (4 G): in the smooth path the E16 substep limit reads S + Sm
+    (bitwise |OMG| off the band), not |OMG|."""
     up = jnp.concatenate([X[1:], X[-1:]])  # X(k+1)
     dn = jnp.concatenate([X[:1], X[:-1]])  # X(k-1)
     fxm_up = jnp.concatenate([FXM[1:], FXM[-1:]])
-    le_up = jnp.concatenate([le[1:], le[-1:]])
     a_rng = inc & (kk >= 2)                       # levels processed as NK; kfsw: C-LTOP
     b_rng = inc & (kk + 1 <= LTOP)                # levels touched by NK+1; kfsw: C-LTOP
-    fin = jnp.where(a_rng & le, -FXM * dn, 0.0)  # kfsw: E10
-    fin = jnp.where(b_rng & ~le_up, fin + fxm_up * up, fin)  # kfsw: E10
-    fout = jnp.where(a_rng & ~le, FXM * X, 0.0)  # kfsw: E10
-    fout = jnp.where(b_rng & le_up, fout + (-fxm_up * X), fout)  # kfsw: E10
+    if uw is not None:  # kfsw: S
+        w, dxsq, g = uw
+        S, Sm = _upwind_split_c1(OMG, w)
+        P, M = S * dxsq / g, Sm * dxsq / g
+        P_up, M_up = jnp.concatenate([P[1:], P[-1:]]), jnp.concatenate([M[1:], M[-1:]])
+        fin = a_rng * M * dn + b_rng * P_up * up
+        fout = a_rng * P * X + b_rng * M_up * X
+    else:
+        le = OMG <= 0.0  # kfsw: E10
+        le_up = jnp.concatenate([le[1:], le[-1:]])
+        fin = jnp.where(a_rng & le, -FXM * dn, 0.0)  # kfsw: E10
+        fin = jnp.where(b_rng & ~le_up, fin + fxm_up * up, fin)  # kfsw: E10
+        fout = jnp.where(a_rng & ~le, FXM * X, 0.0)  # kfsw: E10
+        fout = jnp.where(b_rng & le_up, fout + (-fxm_up * X), fout)  # kfsw: E10
     return jnp.where(inc, X + src(fin, fout) * dtime * EMSD, X)  # kfsw: C-LTOP
 
 
@@ -1991,13 +2102,13 @@ def _post(S, sc, U0, V0, T0, P0, Q0, QES, RH, TV0, DP, Z0, DZA, L5, kk, valid, *
     dzc = Z_T - Z0[LCL]  # kfsw: C-KLCL
     VWS = _VWS_SCALE * SHSIGN * _safe_sqrt(VWS) / _sd(dzc, dzc != 0.0)  # kfsw: E11,C-LTOP
     PEF = _PEF_C0 + VWS * (_PEF_C1 + VWS * (_PEF_C2 - VWS * _PEF_C3))
-    PEF = jnp.minimum(jnp.maximum(PEF, _PEF_MIN), _PEF_MAX)  # kfsw: E13
+    PEF = _clip_inside_c1(PEF, _PEF_MIN, _PEF_MAX, sm.pef_clip_width)
     CBH = (sc["ZLCL"] - Z0[1]) * _CBH_FT_PER_M
     RCBH = jnp.where(CBH < _CBH_LOW, _RCBH_LOW,
                      _RCBH_C0 + CBH * (_RCBH_C1 + CBH * (_RCBH_C2 + CBH * (
                          _RCBH_C3 + CBH * (_RCBH_C4 - CBH * _RCBH_C5)))))  # kfsw: D6
     RCBH = jnp.where(CBH > _CBH_HIGH, _RCBH_HIGH, RCBH)  # kfsw: D6
-    PEFCBH = jnp.minimum(1.0 / (1.0 + RCBH), _PEFCBH_MAX)  # kfsw: E14
+    PEFCBH = _cap_c1(1.0 / (1.0 + RCBH), _PEFCBH_MAX, sm.pefcbh_cap_width)
     PEFF = 0.5 * (PEF + PEFCBH)
 
     # --- downdraft (l.1647-1784) ---
@@ -2266,7 +2377,7 @@ def _post(S, sc, U0, V0, T0, P0, Q0, QES, RH, TV0, DP, Z0, DZA, L5, kk, valid, *
     aincm1 = jnp.where(okm, AINCM1, _AINCMX0)  # kfsw: E15
     if soft_cl:  # kfsw: S
         AINCMX = _soft_min_levels(aincm1, _AINCMX0, sm.closure_ainc_width)
-        AINC = _cap_c1(AINCMX, 1.0, sm.closure_ainc_width)
+        AINC = _soft_ainc_cap(AINCMX, sm.closure_ainc_width)
     else:
         AINCMX = jnp.minimum(_AINCMX0, jnp.min(aincm1))  # kfsw: E15
         AINC = jnp.where(AINCMX < 1.0, AINCMX, 1.0)  # kfsw: E15
@@ -2283,10 +2394,14 @@ def _post(S, sc, U0, V0, T0, P0, Q0, QES, RH, TV0, DP, Z0, DZA, L5, kk, valid, *
     PPTFLX = jnp.where(sh, PPTFL2 * ainc_sh, PPTFLX)  # kfsw: B1
     ABE = _sd(sc["ABE"], fired0 & ~sh)  # kfsw: B1
 
+    # E10 band |OMG| < w/2, FXM = OMG DXSQ / G (None: the oracle's upwind choice)
+    uw = (sm.omg_upwind_width_pas, DXSQ, G) if sm.omg_upwind_width_pas else None  # kfsw: S
+
     def advect(X, src, OMG, FXM, nstep, dtime):
         def step(c, s):
             # kfsw: C-NSTEP
-            return jnp.where(s < nstep, _upstream_step(c, OMG, FXM, inc, LTOPD, kk, src, dtime, EMSD), c), None
+            return jnp.where(s < nstep, _upstream_step(c, OMG, FXM, inc, LTOPD, kk, src, dtime, EMSD,
+                                                       uw), c), None
         X, _ = jax.lax.scan(step, X, jnp.arange(_MAX_SUBSTEPS, dtype=i32))  # kfsw: S
         return X
 
@@ -2317,10 +2432,7 @@ def _post(S, sc, U0, V0, T0, P0, Q0, QES, RH, TV0, DP, Z0, DZA, L5, kk, valid, *
             omg, dtt = cc
             b = (NK >= 2) & (NK <= LTOPD)  # kfsw: C-LTOP
             o = omg[NK - 1] - DP[NK - 1] * DOMGDP[NK - 1]  # kfsw: S
-            ab_ = jnp.abs(o)  # kfsw: E16
-            frdp = _FRDP * DP[NK - 1]  # kfsw: S
-            lim = b & (ab_ * TIMEC > frdp)  # kfsw: E16
-            dtt = jnp.where(lim, jnp.minimum(dtt, frdp / _sd(ab_, lim)), dtt)  # kfsw: E16
+            dtt = _substep_limit(dtt, o, DP[NK - 1], DP[NK], TIMEC, b, uw)  # kfsw: S
             return (_put(omg, NK, o, b), dtt)  # kfsw: C-LTOP
 
         OMG, DTT = _scan_levels(omg_body, (c["OMG"], TIMEC), 1, KX)

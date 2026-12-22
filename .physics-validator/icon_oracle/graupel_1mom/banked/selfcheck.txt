@@ -1,0 +1,35 @@
+ gscp_set_coefficients: microphysical values initialized
+ gscp_set_coefficients: microphysical values initialized
+ gscp_set_coefficients: microphysical values initialized
+ gscp_graupel:: Start of hydci_pp_gr
+     nvec =          160
+     ke =           70
+     ivstart =            1
+     ivend   =          160
+       MAX/MIN dz  =  0.409E+03 0.288E+02
+       MAX/MIN T   =  0.283E+03 0.253E+03
+       MAX/MIN p   =  0.101E+06 0.829E+04
+       MAX/MIN rho =  0.125E+01 0.112E+00
+       MAX/MIN qv  =  0.841E-02 0.104E-02
+       MAX/MIN qc  =  0.323E-03 0.000E+00
+       MAX/MIN qr  =  0.144E-04 0.000E+00
+       MAX/MIN qi  =  0.638E-05 0.000E+00
+       MAX/MIN qs  =  0.497E-04 0.000E+00
+       MAX/MIN qg  =  0.481E-04 0.000E+00
+ gscp_graupel: UPDATED VARIABLES
+ graupel  T=      0.283068061E+03     0.252795306E+03
+ graupel qv=      0.841399960E-02     0.103614551E-02
+ graupel qc=      0.191423903E-05     0.000000000E+00
+ graupel qi=      0.648161075E-05     0.000000000E+00
+ graupel qr=      0.297856241E-03     0.000000000E+00
+ graupel qs=      0.506208716E-04     0.000000000E+00
+ graupel qg=      0.473569339E-04     0.000000000E+00
+ gscp_set_coefficients: microphysical values initialized
+RESULT selfcheck graupel_1.nc: 12 driver variables, all bitwise equal
+RESULT selfcheck graupel_2.nc: 18 driver variables, all bitwise equal
+RESULT selfcheck graupel_3.nc: 18 driver variables, all bitwise equal
+RESULT selfcheck graupel_4.nc: 12 driver variables, all bitwise equal
+RESULT selfcheck harness-vs-ICON-driver: BITWISE_EQUAL
+RESULT probtest harness graupel_1: PASS
+RESULT probtest harness graupel_2: PASS
+RESULT probtest harness graupel_3: PASS

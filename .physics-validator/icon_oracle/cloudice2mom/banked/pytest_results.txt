@@ -1,0 +1,26 @@
+SLURM 11809288, CPU, JAX_ENABLE_X64=1. Oracle subprocess uses the specified SSE4.2 flags.
+all-new ================== 81 passed, 1 warning in 608.46s (0:10:08) ===================
+final-rescore ================ 13 passed, 65 deselected in 149.83s (0:02:29) =================
+final-nucleation ================= 9 passed, 68 deselected in 122.88s (0:02:02) =================
+fullgrad ================= 1 passed, 77 deselected in 60.68s (0:01:00) ==================
+adapters ============= 1 failed, 131 passed, 4 skipped in 123.54s (0:02:03) =============
+guard-final ====== 8 failed, 15536 passed, 6 skipped, 3 warnings in 790.07s (0:13:10) ======
+restart ===== 1 failed, 64 passed, 6 deselected, 20 warnings in 1016.85s (0:16:56) =====
+cloud-fraction-restart =================== 1 passed, 1 warning in 107.32s (0:01:47) ===================
+main-checkpoint-io ==================== 1 failed, 8 passed, 1 warning in 9.69s ====================
+
+Candidate failures shared with main 8cd2c279d2
+FAILED tests/unit/test_checkpoint_io.py::test_the_real_classical_skeleton_has_fifty_knobs
+FAILED tests/unit/test_advertised_buildability.py::TestSchemeLiteralsResolveOrExplicitNIE::test_convection[zhang_mcfarlane]
+FAILED tests/test_no_hardcoded_constants.py::test_no_hardcoded_physical_constants[packages/core/legoesm/grids/vertical.py]
+FAILED tests/test_no_hardcoded_constants.py::test_no_hardcoded_physical_constants[tests/atmosphere/test_matrix_cube_duo_dcmip_transport.py]
+FAILED tests/test_no_hardcoded_constants.py::test_no_hardcoded_physical_constants[tests/matrix/test_modon_energy_enstrophy.py]
+FAILED tests/test_no_hardcoded_constants.py::test_no_hardcoded_physical_constants[tests/unit/test_track1_coupled_spmd_and_ad.py]
+FAILED tests/test_no_inline_physics_coeffs.py::test_no_inline_physics_coefficients[packages/ice/legoesm/ice/si3_orca2_state.py]
+FAILED tests/unit/test_param_collector.py::test_spec_modules_matches_gate_annotated_set
+FAILED tests/unit/test_param_collector.py::test_seeded_values_recover_defaults
+FAILED tests/unit/test_param_collector.py::test_as_dict_respects_declared_finite_bounds
+icon-cloudice-final ======================= 104 passed in 886.30s (0:14:46) ========================
+relaxation-band ================= 1 passed, 77 deselected in 76.72s (0:01:16) ==================
+icon-graupel ======================= 139 passed in 2545.32s (0:42:25) =======================
+icon-aes-graupel-final ======================= 66 passed in 2399.27s (0:39:59) ========================

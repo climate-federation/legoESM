@@ -90,7 +90,7 @@ def test_latlon_vertex_f_and_default_unchanged():
 
 
 def test_rotated_jw_frame_matches_coriolis_frame():
-    from tests.test_cases.dcmip2008.jablonowski_rotated import (
+    from legoesm.atmosphere.idealized.dcmip2008.jablonowski_rotated import (
         _build_rotated_state_dense_grid, _rotate_to_rotated_frame)
     from legoesm.grids.vertical import create_sigma_coordinate
     lat, lon = np.meshgrid(np.linspace(-1.4, 1.4, 15), np.linspace(0, 6.2, 31),
@@ -153,7 +153,7 @@ def test_voronoi_cache_does_not_leak_rotation():
 def test_rotated_jw_jet_is_westerly_in_rotated_frame():
     """Signed check: at the rotated-frame jet latitude the wind points along
     pole x position (eastward in the rotated frame), not against it."""
-    from tests.test_cases.dcmip2008.jablonowski_rotated import (
+    from legoesm.atmosphere.idealized.dcmip2008.jablonowski_rotated import (
         _build_rotated_state_dense_grid)
     from legoesm.grids.vertical import create_sigma_coordinate
     lat, lon = np.meshgrid(np.linspace(-1.4, 1.4, 29), np.linspace(0, 6.2, 63),

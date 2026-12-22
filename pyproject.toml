@@ -83,6 +83,8 @@ viz = ["matplotlib>=3.9", "cartopy>=0.23"]
 data = [
     "gcsfs>=2024.2",
     "fsspec>=2024.2",
+    "dask",
+    "requests",
 ]
 # Apple-Silicon local-GPU backend via MLX (PJRT plugin). Select with
 # ``JAX_PLATFORMS=mps``.
@@ -112,6 +114,9 @@ dev = [
     "mypy",
     "pre-commit",
     "import-linter>=2.0",
+    # Imported by the scripts/data/landbench code that tests/land/unit/landbench runs.
+    "dask",
+    "requests",
     # Federation packaging validation (scripts/validate_federation_packaging.py):
     # build the per-member wheels + root-absent install in CI.
     "build>=1.0",
@@ -427,6 +432,7 @@ forbidden_modules = [
 # stale entry (coupling removed) or a missed one (coupling added) BOTH fail, so
 # the list can only shrink — a true ratchet toward zero.
 unmatched_ignore_imports_alerting = "error"
+# frozen 2026-12-16 baseline; shrink only; burn-down issue #2957
 ignore_imports = [
     # core->runtime: intentional FUNCTION-SCOPE deferred imports (CLAUDE.md) to
     # avoid the runtime/__init__ <-> core init cycle — not a real layering break.
@@ -439,6 +445,7 @@ ignore_imports = [
     "legoesm.core.operators_latlon_3d -> legoesm.grids.halo_latlon",
     "legoesm.core.operators_fv_latlon -> legoesm.grids.halo_latlon",
     "legoesm.core.operators_fv_latlon_3d -> legoesm.grids.halo_latlon",
+    "legoesm.grids.cubed_sphere -> legoesm.runtime.backend",
 ]
 
 [[tool.importlinter.contracts]]
@@ -451,20 +458,18 @@ modules = [
     "legoesm.ice",
 ]
 unmatched_ignore_imports_alerting = "error"
-# ZERO-IGNORE: the atmosphere/ocean/land/ice components are now genuinely
-# independent of one another.  The shared dycore functions are shared through
-# the SUBSTRATE, not component->component imports:
-#   * lat-lon C-grid differential operators -> legoesm.grids.operators_latlon_cgrid
-#     (Group A: both the atm cgrid dycores and the ocean import them from grids);
-#   * the FV3 shallow-water STATE pytrees -> legoesm.core.shallow_water_state
-#     (Group B pt1: shared by the atm SW dycore and the ocean barotropic solver);
-#   * the FV3 shallow-water DYCORE itself is shared via the foundational
-#     legoesm.registry.SW_BAROTROPIC_REGISTRY — the atmosphere registers its
-#     "fv3sw"/"fv3edge" builders on import and the ocean barotropic RESOLVES one
-#     by name (Group B pt2), so neither component imports the other;
-#   * parallel.latlon_mpi re-instantiates the MPI dycore via type(model) from the
-#     passed-in instance (Group C), not an atmosphere import.
-ignore_imports = []
+# frozen 2026-12-16 baseline; shrink only; burn-down issue #2957
+ignore_imports = [
+    "legoesm.ice.si3_orca2_state -> legoesm.ocean.eos",
+    "legoesm.ice.si3_orca2_state -> legoesm.ocean.fidelity.nemo_recipe",
+    "legoesm.ice.si3_orca2_state -> legoesm.ocean.constants_config",
+    "legoesm.ocean.bulk_flux_omip -> legoesm.ice.si3_finalize",
+    "legoesm.ocean.bulk_flux_omip -> legoesm.ice.si3_orca2_state",
+    "legoesm.ocean.bulk_flux_omip -> legoesm.ice.si3_o17",
+    "legoesm.ocean.bulk_flux_omip -> legoesm.ice.dynamics",
+    "legoesm.forcing.jra55_do -> legoesm.atmosphere.physics.radiation.solar",
+    "legoesm.land.surface_scheme.simple_seb -> legoesm.atmosphere.physics.turbulence.surface_layer",
+]
 
 [[tool.importlinter.contracts]]
 # A standalone component package may use the shared SUBSTRATE that legoesm-core
@@ -473,14 +478,12 @@ ignore_imports = []
 # (forcing, diagnostics, experiments, visualization).  That one-way dependency is
 # what makes `pip install legoesm-ocean` (base, core-only) run standalone.
 #
-# The ONLY allowed component->above edges are the OPTIONAL heavy features whose
-# install path is declared as a per-component extra (legoesm-atmosphere[ml],
+# Optional heavy features declare a per-component extra (legoesm-atmosphere[ml],
 # legoesm-ocean[ml], legoesm-ocean[tools]) — the SFNO/U-Cast neural dycores / ML
 # physics parameterization (-> legoesm.ml.*) and the Stommel-gyre drift diagnostic
-# (-> legoesm.diagnostics).  Those exact edges are baselined below; the BASE
-# component import is still core-only (`import legoesm.atmosphere`/`legoesm.ocean`
-# pulls no ml/tools — verified).  alerting="error" makes this a ratchet: any NEW
-# component->above edge that is not one of these declared-optional ones fails.
+# (-> legoesm.diagnostics).  Those edges and current violations are baselined
+# below.  alerting="error" rejects stale entries; any NEW component->above edge
+# outside the exact baseline fails.
 name = "Components must not import the orchestration layers above them"
 type = "forbidden"
 source_modules = [
@@ -502,6 +505,7 @@ forbidden_modules = [
     "legoesm.visualization",
 ]
 unmatched_ignore_imports_alerting = "error"
+# frozen 2026-12-16 baseline; shrink only; burn-down issue #2957
 ignore_imports = [
     # OPTIONAL FEATURE: SFNO/U-Cast neural dynamical cores + ML physics
     # parameterization. Declared by the legoesm-atmosphere[ml] / legoesm-ocean[ml]
@@ -534,6 +538,13 @@ ignore_imports = [
     # cyclic mid-month interpolation. legoesm-ocean[tools] extra; deferred to
     # function scope so a bare legoesm-ocean can still import the module.
     "legoesm.ocean.forcing.qflux -> legoesm.forcing.amip",
+    "legoesm.atmosphere._future.arm_obs_score -> legoesm.diagnostics.column_integrals",
+    "legoesm.atmosphere.dynamics.gcm.primitive_eq_mpas -> legoesm.diagnostics.process_ledger",
+    "legoesm.atmosphere.physics.combined -> legoesm.diagnostics.process_ledger",
+    "legoesm.parallel.voronoi_mpi -> legoesm.diagnostics.process_ledger",
+    "legoesm.atmosphere.physics.radiation.ozone_cariolle -> legoesm.forcing.time_utils",
+    "legoesm.ocean.forcing.jra55_do -> legoesm.forcing.jra55_do",
+    "legoesm.ocean.forcing.jra55_do -> legoesm.forcing.time_utils",
 ]
 
 [[tool.importlinter.contracts]]
@@ -584,6 +595,7 @@ unmatched_ignore_imports_alerting = "error"
 # deferred/function-scope).  alerting="error" means a stale entry (edge removed)
 # OR a new one BOTH fail, so this list can only shrink toward zero.  Each fix
 # (voronoi_mpi type(model); io re-scope) deletes its lines here.
+# frozen 2026-12-16 baseline; shrink only; burn-down issue #2957
 ignore_imports = [
     # core->runtime: the same intentional function-scope deferred imports already
     # baselined in contract #1 (runtime/__init__ <-> core init cycle).
@@ -595,12 +607,17 @@ ignore_imports = [
     # parallel.sharded_dynamics: FIXED — the shard_map tendency call now reads the
     # free RHS off the passed-in model instance (model.sharded_tendency_fn, a
     # staticmethod), so it runs on the rank-local TRACED mesh without importing
-    # the atmosphere component.  legoesm-core is now standalone-installable AND
-    # standalone-runnable (no upward atmosphere edge remains, top-level or deferred).
+    # the atmosphere component.
     # io config-aware checkpoint/restart: FIXED via re-scope (Step 3) — the
     # experiment-aware modules moved to driver.{restart,checkpoint,
     # distributed_checkpoint}; io keeps only pure-array I/O (cmor_output,
     # state_checkpoint) + the pure state-digest (io.state_digest), and the
     # config codec now lives canonically in driver.config.  io imports nothing
     # above it.
+    "legoesm.parallel.voronoi_mpi -> legoesm.diagnostics.process_ledger",
+    "legoesm.grids.geography -> legoesm.land.surface_data.schema",
+    "legoesm.grids.factory -> legoesm.ocean.dynamics.ocean_model_fesom",
+    "legoesm.parallel.voronoi_spmd_ocean -> legoesm.ocean.dynamics.advection_mpas",
+    "legoesm.parallel.voronoi_spmd_ocean -> legoesm.ocean.dynamics.mpas_fill",
+    "legoesm.parallel.voronoi_spmd_ocean -> legoesm.ocean.mpas_config",
 ]

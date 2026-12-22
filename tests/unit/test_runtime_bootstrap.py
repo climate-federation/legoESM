@@ -233,11 +233,9 @@ class TestDistributedGuardrails:
         The multi-node branch delegates to
         ``initialize_jax_distributed_multiprocess`` (#749), whose mpi4py hook
         is ``_require_mpi4py`` — mocked here alongside ``require_mpi_stack``.
-        Launcher-size env vars are cleared so the helper probes the mocked
-        COMM_WORLD instead of short-circuiting to single-process, and the
-        scheduler-jobid vars so ``resolve_coordinator_port`` (env override /
-        job-id-derived / legacy 1234) pins the legacy port the assertion
-        expects.
+        Model the two-rank launcher so the bootstrap reaches COMM_WORLD
+        even when mpi4py is absent. Clear job IDs and the port override
+        to exercise the legacy coordinator port.
         """
         for var in ("LEGOESM_COORDINATOR_PORT", "SLURM_JOB_ID", "PBS_JOBID",
                     "OMPI_COMM_WORLD_SIZE", "PMI_SIZE",
@@ -246,6 +244,7 @@ class TestDistributedGuardrails:
         mock_comm = MagicMock()
         mock_comm.Get_rank.return_value = 0
         mock_comm.Get_size.return_value = 2
+        monkeypatch.setenv("OMPI_COMM_WORLD_SIZE", str(mock_comm.Get_size.return_value))
         # Simulate multi-node: ranks on different hosts
         mock_comm.allgather.return_value = ["node0", "node1"]
 
@@ -285,13 +284,9 @@ class TestDistributedGuardrails:
             "legoesm.parallel.distributed.jax.process_index",
             return_value=0,
         ), patch(
-            # ``initialize_distributed`` now skips ``jax.distributed.initialize``
-            # when JAX is already federated (``process_count() != 1``), i.e. when
-            # ``maybe_init_jax_distributed`` ran in early_init.  Model the
-            # not-yet-federated precondition (count==1) so legoESM performs the
-            # federation itself and the coordinator call fires.
+            # Checked after initialization against COMM_WORLD.
             "legoesm.parallel.distributed.jax.process_count",
-            return_value=1,
+            return_value=mock_comm.Get_size.return_value,
         ):
             import legoesm.parallel.distributed as dist_mod
             dist_mod._active_topology = None

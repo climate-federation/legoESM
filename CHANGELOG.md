@@ -38,6 +38,18 @@ All notable changes to legoESM. Format roughly follows
   `--forcing-scale` scales surface forcing amplitude (sensitivity tests /
   cold-start shock reduction). Contributed from the
   legoESM-ocean-runners tripole-OMIP orchestration lane.
+- **physics:** `PhysicsConfig.gradient` (`PhysicsGradientConfig`) selects how
+  the physics is differentiated without changing forward values: modules
+  frozen for the derivative, gradient stops on condensate/number tracers,
+  physics carries and named sites, and per-kernel backward overrides (`exact`,
+  `frozen`) that keep the kernel's exact parameter partials. Default: exact
+  derivative, unchanged behaviour. Run decks select it with one mapping,
+  `physics_gradient:` (`ExperimentConfig.physics_gradient`, CLI
+  `--physics-gradient JSON`), resolved by
+  `physics_pipeline.physics_gradient_config_for` on the column lane (MPAS
+  grid or `dycore.column_lane`; other lanes refuse it);
+  `config/amip/amip_production_dynamics_only_gradient.yaml` freezes all five
+  modules (the dynamics-only derivative).
 
 ### Changed
 
@@ -78,6 +90,25 @@ All notable changes to legoESM. Format roughly follows
   `scripts/matrix/run_atmosphere_test_matrix.py --only sw`.
 
 ### Fixed
+
+- **Keep multilayer land state and MPAS land outputs in the policy storage dtype under `JAX_ENABLE_X64=1`.**
+  `init_multilayer_land_state` now accepts an optional floating-point `dtype`
+  argument, promotes non-floating initial values (e.g. integer Kelvin `T_init`)
+  to float, and allocates all auxiliary fields (`psi_soil`, `TgC`, `runoff_*`,
+  `snow_*`, `surface_water`, `W_canopy`, `W_canopy_snow`) in the state dtype
+  rather than bare `float64`; `coupler.init_surface_state` and
+  `ModelDriver._setup_multilayer_land` pass the active storage dtype, and
+  `_restore_land_ml_from_carry_aux` / held land-window checkpoint restores adopt
+  the storage dtype. On the MPAS driver loop, `_land_step_body` now restores
+  carried land state dtypes and downcasts `resp`/`_sfc` to storage dtype
+  unconditionally (not only when `land_compute_precision="fp64"`), `_land_beta_fn`
+  returns storage dtype, and pre-loop `q_sfc_land` seeding matches the
+  lowest-level air humidity dtype. This stops `fp32` + `JAX_ENABLE_X64=1` runs
+  (including `microphysics_compute_precision="fp64"` with default
+  `land_compute_precision="policy"`) from silently promoting surface forcing and
+  the sampled atmospheric fields to `float64` with repeated `_step_jit` /
+  `_land_step` tracing cache misses, and removes the step-1 `_step_jit` retrace
+  on `fp32` runs with `land_compute_precision="fp64"` and `land_beta_soil=True`.
 
 - **Installs no longer pick Python 3.15.** `requires-python` is now
   `>=3.11,<3.15`: `jaxlib` 0.10.0 has no wheels for Python 3.15, so `uv sync`

@@ -267,7 +267,7 @@ class TestCapability:
     def test_instantiate_builds_nest(self):
         nest = instantiate(
             "latlon", extent="regional", nesting=True,
-            parent_n_lat=24, refinement_ratio=2,
+            parent_n_lat=24, refinement_ratio=2, n_halo=2, n_relax=2,
             lat_south_deg=0.0, lat_north_deg=40.0,
             lon_west_deg=0.0, lon_east_deg=80.0,
         )

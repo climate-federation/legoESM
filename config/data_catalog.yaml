@@ -13,6 +13,19 @@
 #   credentials: optional note on required auth (e.g. CMEMS_USER/CMEMS_PASS)
 
 datasets:
+  era5_prescribed_land_z0m_1979_1998:
+    target: prescribed_land/era5_land_ts_hfss_hfls_alb_z0m_clim_1979-1998_1deg_v2.nc
+    description: >
+      ERA5 1979–1998 monthly prescribed land skin, upward turbulent heat,
+      albedo and momentum roughness; land values only,
+      with land_fraction; CDO 2.2.2 remapcon r360x180.
+      Staging and provenance: docs/land/era5_prescribed_roughness_asset.md.
+    sha256: ae52fffe9963d33ce8d284681363a1e0ebb8be29c93258ab2c83af3ea50a8566
+    credentials: >
+      Levante shared project asset under
+      /work/bb1596/b381103/diffESM/shared_assets/prescribed_land;
+      rebuild requires DKRZ ERA5 pool access. No public download URL.
+
   amip_sst_sic:
     target: amip/sst_sic.nc
     description: >

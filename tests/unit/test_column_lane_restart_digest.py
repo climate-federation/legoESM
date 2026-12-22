@@ -15,9 +15,9 @@ import pytest
 
 from tests.atmosphere.hydrostatic.unit.test_fv3_duo_column import (  # noqa: F401
     _drop_compiled_graphs, _land_stress_cfg)
+from scripts.validate.shared.mpas_land import DT, _patch_land_loaders
 from tests.unit.test_mpas_multilayer_land_port import (
-    DT, _LS_KW, ONE_STEP_DAYS, THREE_STEPS_DAYS, TWO_STEPS_DAYS, _build_driver,
-    _patch_land_loaders)
+    _LS_KW, ONE_STEP_DAYS, THREE_STEPS_DAYS, TWO_STEPS_DAYS, _build_driver)
 
 _PARTS = ("state", "phys", "land", "landio", "ice", "sfc", "forcing",
           "carry", "cmor")

@@ -406,7 +406,8 @@ class TestSub360Periodic:
         assert m.nCells > 100, f"mesh unexpectedly small: nCells={m.nCells}"
         # Every cell centre must lie within the periodic zonal extent.
         lon = np.degrees(np.arctan2(np.asarray(m.yCell), np.asarray(m.xCell)))
-        u = np.mod(lon - (-50.0), 360.0)  # into [0, 360); valid in [0, 10)
+        # Round-off may put a seam cell at -1e-14 deg, which a plain mod sends to 360.
+        u = np.mod(lon - (-50.0) + 1e-6, 360.0) - 1e-6
         assert u.max() <= 10.0 + 1e-6, (
             f"cell centre escaped the periodic extent: u_max={u.max():.6f}° "
             "(should be < 10°) — west-seam fold regressed"

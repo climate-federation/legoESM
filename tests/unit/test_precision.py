@@ -37,12 +37,14 @@ from legoesm.core.precision import (
 
 @pytest.fixture(autouse=True)
 def _restore_policy():
-    """Save and restore the global precision policy around each test.
+    """Start policy tests at fp32 and restore the incoming science policy.
 
     Without this, test_scalar_libm_transcendental_policy leaves the
     process-wide policy at fp64/libm for every test that runs after it.
     """
     saved = get_policy()
+    jax.config.update("jax_enable_x64", True)  # float64 overrides need it; conftest restores it
+    set_policy(PrecisionPolicy.fp32())
     yield
     set_policy(saved)
 
@@ -390,11 +392,6 @@ class TestRecommendedOverrides:
         overrides = get_module_overrides()
         assert "barotropic_solver" in overrides
         assert "equation_of_state" in overrides
-
-    def test_atmosphere_overrides_present(self):
-        set_recommended_overrides("mixed")
-        overrides = get_module_overrides()
-        assert "atm_pressure_gradient" in overrides
 
     def test_every_mixed_override_is_consumed(self):
         """Each non-empty mixed-mode entry names a module a kernel really

@@ -43,7 +43,8 @@ from legoesm.driver.compiled_segments import (
     segment_dry_mass)
 from legoesm.driver.physics_pipeline import PhysicsOutput
 from legoesm.driver.sharded_operator_split_step import (
-    make_sharded_operator_split_step, shard_operator_split_carry,
+    make_sharded_operator_split_segment, make_sharded_operator_split_step,
+    shard_operator_split_carry,
     shard_operator_split_forcing)
 
 N_DEV = 4
@@ -161,6 +162,7 @@ def _build_harness(use_polar_filter=False, energy_fixer=False):
         sigma_full=sigma.sigma_full, dsigma=sigma.dsigma, grid=grid,
         owned_mask=None, qv_smooth_coeff=0.02,
         fric_decay=jnp.ones((NLEV,)), hyperdiffusion_3d=hyperdiffusion_3d,
+        icon_2mom_lwf_bound_width_rel=None,
     )
     return model, statics, carry, forcing
 
@@ -378,6 +380,33 @@ def test_each_band_gets_its_own_cell_areas():
     assert float(np.max(np.abs(q_s - np.asarray(carry.q_v)))) > 0.0
     worst = float(np.max(np.abs(q_b - q_s)))
     assert worst < 1e-11, f"q_v sharded vs serial {worst:.3e} (band areas wrong)"
+
+
+@pytest.mark.parametrize("compiled_segment", [False, True])
+@pytest.mark.parametrize("has_icon_mask", [False, True], ids=["legacy", "icon"])
+def test_each_band_gets_its_own_icon_mountain_mask(compiled_segment, has_icon_mask):
+    mesh = _mesh()
+    model, statics, carry, forcing = _build_harness()
+    # Binary fractions preserve the exact per-cell marker through the
+    # diagnostic. Every latitude band has disjoint values.
+    mask = np.arange(N_LAT * N_LON, dtype=np.float64).reshape(N_LAT, N_LON) / 256
+
+    def record_mask(*args, **kwargs):
+        out, held, t_land = _mock_step_unified_stateful(*args, **kwargs)
+        if not has_icon_mask:
+            assert "icon_mtnmask" not in kwargs
+            return out, held, t_land
+        return out, (held[0], held[1], kwargs["icon_mtnmask"], *held[3:]), t_land
+
+    statics = dataclasses.replace(statics, step_unified=record_mask,
+                                  icon_mtnmask=mask if has_icon_mask else None)
+    factory = (make_sharded_operator_split_segment if compiled_segment
+               else make_sharded_operator_split_step)
+    step = factory(model, mesh, statics, fix_mass=True, rad_update_steps=1, start_day=0.0)
+    args = shard_operator_split_carry(carry, mesh), shard_operator_split_forcing(forcing, mesh)
+    result = step(*args, n_steps=1) if compiled_segment else step(*args)
+    np.testing.assert_array_equal(result.held_lw_net_sfc,
+                                  mask if has_icon_mask else carry.held_lw_net_sfc)
 
 
 def _trisk_energy(carry, grid, sigma, u_face, v_full):

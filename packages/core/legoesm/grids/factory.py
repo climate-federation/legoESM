@@ -35,7 +35,9 @@ Expects a **canonical** ``grid_type`` (legacy aliases like ``voronoi`` /
 
 from __future__ import annotations
 
-from typing import Any, NamedTuple
+from typing import Any
+
+from legoesm.grids.cubed_sphere import FV3DuoGridBundle
 
 #: Global grids ocean and atmosphere share, instantiable via :func:`create_grid`.
 GLOBAL_GRID_TYPES: tuple[str, ...] = (
@@ -149,27 +151,6 @@ def create_grid(grid_type: str, resolution: int | None = None, **kwargs: Any):
         f"create_regional_grid; for a doubly-periodic box/SCM use "
         f"legoesm.grids.plane.create_plane_grid)."
     )
-
-
-class FV3DuoGridBundle(NamedTuple):
-    """The FV3 six-face duo-cube grid pair the ``fv3_duo`` dycore steps on.
-
-    Deliberately NOT a ``GLOBAL_GRID_TYPES`` entry: the driver keeps its
-    standard ``cubed_sphere`` grid for metadata (lat/lon accessors,
-    topography), and the ``fv3_duo`` DISCRETIZATION selects this bundle
-    through the component factory — discretization-keyed wiring, no new
-    driver grid dispatch (L1).
-
-    ``ctx_np`` is the NumPy ``build_six_face_duo_context`` dict (IC
-    assembly, gridstruct metadata); ``ctx_jax`` the frozen
-    ``DuoStepperContext`` the jitted ``fv_dynamics`` step consumes.  Both
-    describe the SAME grid; build once per resolution and reuse (the jax
-    context hashes by identity, so a rebuilt bundle recompiles).
-    """
-    ctx_np: dict
-    ctx_jax: Any
-    n: int
-    ng: int
 
 
 def create_fv3_duo_grid(resolution: int, ng: int = 3, *, phis_fn=None,

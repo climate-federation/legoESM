@@ -44,6 +44,8 @@ from legoesm.atmosphere.physics.microphysics.config import MicrophysicsConfig
 from legoesm.atmosphere.physics.gravity_wave_drag.config import GravityWaveDragConfig
 from legoesm.atmosphere.physics.convection.bechtold import bechtold_convection
 
+jax.config.update("jax_enable_x64", True)
+
 
 def _column(
     ncol=2, nlev=16, T_sfc=302.0, q_sfc=16e-3, lapse_rate=7.5,
@@ -3417,3 +3419,40 @@ def test_snow_refill_gradient_at_default_width():
     g = float(jax.grad(lambda r: melt1(r, _REFILL_WIDTH))(rh))
     g_hard = float(jax.grad(lambda r: melt1(r, 0.0))(rh))
     assert np.isfinite(g) and g != 0.0 and g != g_hard, (g, g_hard)
+
+
+def test_icon_koe_exposes_smooth_bechtold_plume():
+    T, q, pf, ph, u, v = _column()
+    carry = jnp.zeros_like(T)
+    noise = jnp.zeros(T.shape[0])
+    ordinary = bechtold_convection(T, q, pf, ph, u, v, carry, noise, None, 300.)
+    out, *updated = bechtold_convection(T, q, pf, ph, u, v, carry, noise, None, 300.,
+                                       icon_koe=True)
+    assert ordinary[0].icon_koe_convection is None
+    actual = (out._replace(icon_koe_convection=None), *updated)
+    assert jax.tree.structure(actual) == jax.tree.structure(ordinary)
+    jax.tree.map(np.testing.assert_array_equal, actual, ordinary)
+    plume = out.icon_koe_convection
+    assert plume.ktype is None
+    np.testing.assert_allclose(jnp.sum(plume.class_weights, axis=0), 1., rtol=1e-12)
+    assert bool(jnp.any(plume.class_weights[1:] > 0.))
+    assert bool(jnp.any(plume.plu > 0.))
+    assert bool(jnp.all(jnp.isfinite(plume.pmfude_rate)))
+
+
+def test_rain_formation_sink_accepts_traced_timestep():
+    import pytest
+
+    from legoesm.atmosphere.physics.convection.bechtold import distribute_rain_vapor_sink
+
+    rain = jnp.array([[1e-5, 2e-5]])
+    humidity = jnp.full_like(rain, 0.01)
+
+    def sink(dt):
+        return distribute_rain_vapor_sink(
+            rain, humidity, jnp.zeros_like(rain), jnp.full_like(rain, 1e4), dt, "formation")
+
+    with pytest.raises(ValueError, match="dt > 0"):
+        sink(0.)
+    eager = sink(60.)
+    jax.tree.map(np.testing.assert_array_equal, jax.jit(sink)(jnp.asarray(60.)), eager)

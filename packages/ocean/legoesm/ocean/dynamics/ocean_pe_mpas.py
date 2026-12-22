@@ -38,25 +38,27 @@ import jax
 import jax.numpy as jnp
 
 from legoesm.core.field import Field
-from legoesm.core.state import MPASOceanState, MPASOceanTendencies
 from legoesm.core.operators_voronoi import (
     apvm_correction_3d,
     biharmonic_vorticity_del4_3d,
+    curl_vertex_3d,
     divergence_cell_3d,
     gradient_edge_3d,
-    curl_vertex_3d,
     kinetic_energy_cell_3d,
+    leith_biharmonic_3d,
+    nemo_ldf_lap_e3_voronoi_3d,
+    nemo_vertex_thickness_3d,
     potential_vorticity_vertex_3d,
     pv_flux_energy_conserving_3d,
     pv_flux_enstrophy_conserving_3d,
     smagorinsky_biharmonic_3d,
     smagorinsky_laplacian_3d,
-    leith_biharmonic_3d,
     vector_laplacian_del2_3d,
-    nemo_ldf_lap_e3_voronoi_3d,
-    nemo_vertex_thickness_3d,
     vector_laplacian_del4_3d,
 )
+from legoesm.core.state import MPASOceanState, MPASOceanTendencies
+from legoesm.grids.operator_adapters import mpas_neighbour_operators
+from legoesm.ocean.dynamics.mpas_fill import fill_land_cells_mpas
 from legoesm.ocean.dynamics.mpas_partial_cell_helpers import (
     compute_max_level_edge_bot,
     density_jacobian_pgf_smc03_mpas,
@@ -65,8 +67,28 @@ from legoesm.ocean.dynamics.mpas_partial_cell_helpers import (
     partial_cell_pgf_correction_edge,
     vertex_thickness_hybrid,
 )
-from legoesm.ocean.mpas_config import MPASOceanConfig
+from legoesm.ocean.dynamics.ocean_pe_generic import (
+    OceanPECoeffs,
+    OceanPEOperators,
+    ocean_baroclinic_tendencies,
+)
+from legoesm.ocean.dynamics.ocean_tendency_common import (
+    apply_freshwater_virtual_salt_top,
+    apply_sponge_tracer_relaxation,
+    bbl_distributed_drag_face_column,
+    iterate_eos_and_pressure_anomaly,
+    nemo_drag_r_from_speed_sq,
+    validate_bottom_drag_scheme,
+)
 from legoesm.ocean.eos import make_eos_fn
+from legoesm.ocean.freshwater import (
+    FreshwaterForcing,
+    resolve_runoff_spread_arg,
+    runoff_spread_virtual_salt_tendency_3d,
+    salt_flux_salinity_tendency,
+    virtual_closure_temperature_twin,
+)
+from legoesm.ocean.mpas_config import MPASOceanConfig
 from legoesm.ocean.vertical import (
     OceanPartialCellCoordinate,
     OceanZStarCoordinate,
@@ -77,24 +99,7 @@ from legoesm.ocean.vertical import (
     flux_form_vertical_momentum_advection,
     nemo_advective_vertical_momentum_advection,
 )
-from legoesm.ocean.freshwater import (
-    FreshwaterForcing,
-    salt_flux_salinity_tendency,
-)
-from legoesm.ocean.dynamics.ocean_tendency_common import (
-    apply_freshwater_virtual_salt_top,
-    apply_sponge_tracer_relaxation,
-    iterate_eos_and_pressure_anomaly,
-    nemo_drag_r_from_speed_sq,
-    validate_bottom_drag_scheme,
-)
-from legoesm.ocean.dynamics.mpas_fill import fill_land_cells_mpas
-from legoesm.ocean.dynamics.ocean_pe_generic import (
-    OceanPECoeffs,
-    OceanPEOperators,
-    ocean_baroclinic_tendencies,
-)
-from legoesm.grids.operator_adapters import mpas_neighbour_operators
+
 from legoesm import constants
 
 
@@ -591,9 +596,6 @@ def _mpas_tendencies_outside_core(
                 h_safe_bbl = jnp.maximum(h_e_3d, 1e-10)
                 drag_3d = -_r_eff * u_3d * overlap / (h_safe_bbl * H_BBL)
             else:
-                from legoesm.ocean.dynamics.ocean_tendency_common import (
-                    bbl_distributed_drag_face_column,
-                )
                 drag_3d = bbl_distributed_drag_face_column(
                     u_3d, h_e_3d, _r_eff, H_BBL,
                 )
@@ -938,7 +940,6 @@ def mpas_ocean_freshwater_salt_sources(dT_dt_3d, dS_dt_3d, T_3d, S_3d, h_k, mask
         # helper: the MPAS state is the flattened (nCells,) / (nCells, nlev)
         # analogue of the C-grid's per-column arrays.  Static config gate ->
         # legacy top-cell path stays untraced/bit-exact when neither is set.
-        from legoesm.ocean.freshwater import resolve_runoff_spread_arg
         _spread_arg = resolve_runoff_spread_arg(config)
         # Salinity entering the virtual-salt closure (mirrors the lat-lon
         # C-grid gate): "s_ref" = fixed scalar (legacy, bit-identical);
@@ -964,9 +965,6 @@ def mpas_ocean_freshwater_salt_sources(dT_dt_3d, dS_dt_3d, T_3d, S_3d, h_k, mask
                 f"freshwater_salinity must be 's_ref' or 'local', "
                 f"got {_fw_sal!r}")
         if _spread_arg is not None:
-            from legoesm.ocean.freshwater import (
-                runoff_spread_virtual_salt_tendency_3d,
-            )
             dS_fw_3d = runoff_spread_virtual_salt_tendency_3d(
                 freshwater, _S_fw, h_k, config.rho_0, mask,
                 runoff_spread_m=_spread_arg, area=mesh.areaCell,
@@ -985,7 +983,6 @@ def mpas_ocean_freshwater_salt_sources(dT_dt_3d, dS_dt_3d, T_3d, S_3d, h_k, mask
         # Temperature twin (2026-09-05; shared helper, see the lat-lon core):
         # the surface heat flux carries the rain/evap/restoring heat content,
         # so the same water must dilute temperature (NEMO trasbc emp*sst).
-        from legoesm.ocean.freshwater import virtual_closure_temperature_twin
         _dT_twin = virtual_closure_temperature_twin(
             freshwater, T_3d[:, 0], h_k[:, 0], config.rho_0, mask)
         dT_dt_3d = dT_dt_3d.at[:, 0].add(_dT_twin.astype(dT_dt_3d.dtype))

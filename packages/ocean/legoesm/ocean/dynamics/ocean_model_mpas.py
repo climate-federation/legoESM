@@ -13,57 +13,82 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
+from legoesm.core.conservation import conservative_positive_clip
+from legoesm.core.field import Field
+from legoesm.core.operators_voronoi import divergence_cell_3d, tangential_velocity_3d
 from legoesm.core.precision import cast_pytree
 from legoesm.core.state import MPASOceanState, MPASOceanTendencies
-from legoesm.timestepping.integration import IntegrationMixin
 from legoesm.grids.voronoi import VoronoiMesh
+from legoesm.ocean.conservation_mpas import mpas_ocean_conservation_fixer
 from legoesm.ocean.constants_config import ConstantsConfig
-from legoesm.ocean.state import physics_with_constants
-from legoesm.ocean.mpas_config import (
-    K_ZETA_BIH_MAX_SPACING_RATIO,
-    MPASOceanConfig,
-    resolution_scaled_k_zeta_bih,
-)
-from legoesm.ocean.vertical import (
-    OceanPartialCellCoordinate,
-    OceanZStarCoordinate,
-    compute_layer_thickness,
-    diagnose_w_from_flux_div,
-    flux_form_vertical_tracer_advection,
-    flux_form_vertical_tracer_advection_tvd,
-)
-from legoesm.ocean.dynamics.mpas_partial_cell_helpers import min_cell_to_edge
+from legoesm.ocean.dynamics._flux_limiters import resolve_tvd_limiter
 from legoesm.ocean.dynamics.advection_mpas import (
     compute_upup_cells,
     tvd_tracer_to_edges,
 )
-from legoesm.core.operators_voronoi import divergence_cell_3d
-from legoesm.ocean.dynamics.ocean_pe_mpas import mpas_ocean_baroclinic_tendencies
+from legoesm.ocean.dynamics.barotropic_implicit_mpas import (
+    barotropic_implicit_mpas,
+)
 from legoesm.ocean.dynamics.barotropic_mpas import (
     barotropic_substeps_mpas,
     reconcile_3d_velocity,
 )
-from legoesm.ocean.dynamics.barotropic_implicit_mpas import (
-    barotropic_implicit_mpas,
-)
-from legoesm.ocean.conservation_mpas import mpas_ocean_conservation_fixer
-from legoesm.ocean.freshwater import FreshwaterForcing, freshwater_eta_tendency
-from legoesm.core.operators_voronoi import tangential_velocity_3d
 from legoesm.ocean.dynamics.mpas_fill import fill_land_cells_mpas
-from legoesm.ocean.physics.convection.enhanced_diffusion import (
-    apply_nemo_evd, resolve_evd_composition,
+from legoesm.ocean.dynamics.mpas_partial_cell_helpers import (
+    compute_max_level_edge_bot,
+    min_cell_to_edge,
 )
-from legoesm.ocean.physics.mpas_physics import make_mpas_ocean_physics
-from legoesm.ocean.physics.lateral_mixing.gm_redi_mpas import (
-    gm_redi_tracer_tendency_mpas,
-)
-from legoesm.ocean.physics.vertical_mixing import (
-    implicit_vertical_diffusion_ocean,
-    build_dz_half,
-)
+from legoesm.ocean.dynamics.ocean_pe_mpas import mpas_ocean_baroclinic_tendencies
 from legoesm.ocean.dynamics.ocean_tendency_common import (
     masked_background_vmix_coefficient,
 )
+from legoesm.ocean.eos import compute_ocean_rho, freezing_point
+from legoesm.ocean.eos import make_eos_fn as _make_eos_fn
+from legoesm.ocean.freshwater import (
+    FreshwaterForcing,
+    freshwater_eta_tendency,
+    real_freshwater_dilution_tendencies,
+    real_freshwater_entry,
+    refuse_multiprocess_eta_normalization,
+    resolve_runoff_spread_arg,
+)
+from legoesm.ocean.mpas_config import (
+    K_ZETA_BIH_MAX_SPACING_RATIO,
+    MPASOceanConfig,
+    resolution_scaled_k_zeta_bih,
+    resolve_barotropic_pcg_defaults,
+)
+from legoesm.ocean.physics.convection.enhanced_diffusion import (
+    apply_nemo_evd,
+    resolve_evd_composition,
+)
+from legoesm.ocean.physics.lateral_mixing.gm_redi_mpas import (
+    gm_redi_tracer_tendency_mpas,
+)
+from legoesm.ocean.physics.mpas_physics import make_mpas_ocean_physics
+from legoesm.ocean.physics.vertical_mixing import (
+    build_dz_half,
+    implicit_vertical_diffusion_ocean,
+    implicit_vertical_diffusion_ocean_pair,
+)
+from legoesm.ocean.state import physics_with_constants
+from legoesm.ocean.vertical import (
+    OceanPartialCellCoordinate,
+    OceanZStarCoordinate,
+    compute_layer_thickness,
+    compute_ocean_jacobian,
+    diagnose_w_from_flux_div,
+    flux_form_vertical_tracer_advection,
+    flux_form_vertical_tracer_advection_tvd,
+)
+from legoesm.parallel.reductions import (
+    global_sum_mpi,
+    is_multi_process,
+    mpi_world_size,
+)
+from legoesm.timestepping.integration import IntegrationMixin
+
+from legoesm import constants as _consts
 
 
 def _forward_backward_coriolis_mpas_3d(
@@ -259,7 +284,6 @@ class MPASOceanModel(IntegrationMixin):
 
         # Barotropic PCG bundle per JAX backend, written back so the run's
         # config records the solver it used.
-        from legoesm.ocean.mpas_config import resolve_barotropic_pcg_defaults
         self.config = resolve_barotropic_pcg_defaults(self.config)
 
         # Resolution-scaled biharmonic vorticity damping.  Resolved HERE --
@@ -403,7 +427,6 @@ class MPASOceanModel(IntegrationMixin):
         # nemo_seos / veros_* oracle coefficients use their NamedTuple DEFAULTS
         # here (DINO uses the default S-EOS set). A future custom-coefficient
         # field would need threading the matching ``eos_<scheme>`` config too.
-        from legoesm.ocean.eos import make_eos_fn as _make_eos_fn
         self._eos_fn = _make_eos_fn(
             self.config.eos, getattr(self.config, "eos_linear", None))
 
@@ -765,7 +788,6 @@ class MPASOceanModel(IntegrationMixin):
             if (self._conv_config is not None
                     and resolve_evd_composition(self._conv_config)
                     == "nemo_replace"):
-                from legoesm.ocean.vertical import compute_ocean_jacobian
                 from legoesm.ocean.physics.vertical_mixing.mpas_integration import (
                     bn2_ladder_kwargs,
                 )
@@ -787,8 +809,6 @@ class MPASOceanModel(IntegrationMixin):
                     **bn2_ladder_kwargs(self._conv_config, z_coord, state))
             # --- Convective-adjustment K profile (where N²<0) ---
             elif self._conv_config is not None:
-                from legoesm.ocean.eos import compute_ocean_rho
-                from legoesm.ocean.vertical import compute_ocean_jacobian
                 _J_conv = compute_ocean_jacobian(
                     state.eta.data, state.H_bathy.data, z_coord,
                 )
@@ -866,9 +886,6 @@ class MPASOceanModel(IntegrationMixin):
             edge_mask_2d = (mask[c1_e] * mask[c2_e])
             # Build per-edge, per-level mask matching tendency function
             if isinstance(z_coord, OceanPartialCellCoordinate):
-                from legoesm.ocean.dynamics.mpas_partial_cell_helpers import (
-                    compute_max_level_edge_bot,
-                )
                 bot_e = compute_max_level_edge_bot(z_coord.bottom_level, mesh)
                 nlev_u = u_star.shape[1]
                 k_idx = jnp.arange(nlev_u, dtype=bot_e.dtype)
@@ -968,11 +985,8 @@ class MPASOceanModel(IntegrationMixin):
             # Row k of the solve is (1/dz_k)*dt*fluxes, so dz_k/r_k scales
             # that row by r_k: MITgcm GAD_IMPLICIT_R's deltaTLev(k) rows.
             dz_cell_tr = dz_cell if r_tr is None else dz_cell / r_tr
-            T_solved = implicit_vertical_diffusion_ocean(
-                T_solve, K_v_cell, dz_cell_tr, dz_half_cell, dt,
-            )
-            S_solved = implicit_vertical_diffusion_ocean(
-                S_solve, K_v_cell, dz_cell_tr, dz_half_cell, dt,
+            T_solved, S_solved = implicit_vertical_diffusion_ocean_pair(
+                T_solve, S_solve, K_v_cell, dz_cell_tr, dz_half_cell, dt,
             )
             # Restore: use solved values on active cells, keep land-fill
             # values on inactive cells (needed by GM/Redi).
@@ -996,7 +1010,7 @@ class MPASOceanModel(IntegrationMixin):
                 T_new, S_new, state.eta.data, state.H_bathy.data,
                 mesh, z_coord, config.gm_redi,
                 eos=config.eos, eos_linear=config.eos_linear,
-                mask=mask,
+                mask=mask, min_water_column_m=config.min_water_column_m,
             )
             T_new = T_new + dt_tr * dT_gm * active_3d
             S_new = S_new + dt_tr * dS_gm * active_3d
@@ -1083,9 +1097,6 @@ class MPASOceanModel(IntegrationMixin):
                     # normalization lives inside the virtual-salt block,
                     # which real_freshwater skips -- but this eta mean is
                     # still RANK-LOCAL, so guard it here too.
-                    from legoesm.ocean.freshwater import (
-                        refuse_multiprocess_eta_normalization,
-                    )
                     refuse_multiprocess_eta_normalization("MPASOceanModel")
                 area = mesh.areaCell
                 _w_eta = area * mask
@@ -1129,10 +1140,6 @@ class MPASOceanModel(IntegrationMixin):
             # (it builds a partition layout without arming the global
             # halo backend — codex 2026-06-11 CRITICAL); the world-size
             # check trips on any real ``mpirun -np N`` launch.
-            from legoesm.parallel.reductions import (
-                is_multi_process,
-                mpi_world_size,
-            )
             # Multi-rank now SUPPORTED when the Voronoi partition layout
             # is armed (distributed fixed-M PCG: halo-composed A_op +
             # owned-masked area-weighted dots — see
@@ -1269,7 +1276,6 @@ class MPASOceanModel(IntegrationMixin):
 
         use_tvd = config.tracer_advection in ("tvd", "superbee")
         if use_tvd:
-            from legoesm.ocean.dynamics._flux_limiters import resolve_tvd_limiter
             limiter_fn = resolve_tvd_limiter(config.tracer_advection)
         if r_tr is not None:
             # Layer mass divergence (horizontal + vertical) of the transport
@@ -1348,11 +1354,6 @@ class MPASOceanModel(IntegrationMixin):
             # top cell dilutes by -S_1 F/(rho h_1) and the layers below keep
             # S and T (NEMO vvl).  Same normalised rate as eta; ice SALT flux
             # stays on its own channel.  Shared helper with the lat-lon core.
-            from legoesm.ocean.freshwater import (
-                real_freshwater_dilution_tendencies,
-                real_freshwater_entry,
-                resolve_runoff_spread_arg,
-            )
             _F_entry, _entry_heat = real_freshwater_entry(
                 freshwater, F_slow_eta, h_k_new, mask, config.rho_0,
                 T_corrected, runoff_spread_m=resolve_runoff_spread_arg(config),
@@ -1365,12 +1366,15 @@ class MPASOceanModel(IntegrationMixin):
 
         # Final state construction with explicit land masking
         T_final = T_corrected
-        # Clamp salinity >= 0.  The virtual_salt_flux closure uses a
-        # constant S_ref (not local S) so it can overshoot to negative
-        # values in shallow cells with large freshwater input (e.g.
-        # Hudson Bay).  The real_freshwater closure would avoid this
-        # but virtual_salt_flux is the standard Boussinesq approach.
-        S_final = jnp.maximum(S_corrected, 0.0)
+        # Keep salinity >= 0 without adding salt: the column's other cells pay
+        # for the clip (a column with net negative salt is still zeroed).  Two
+        # things undershoot: the smooth upwind side (#2994), and the
+        # virtual_salt_flux closure, which uses a constant S_ref (not local S)
+        # and can overshoot to negative values in shallow cells with large
+        # freshwater input (e.g. Hudson Bay).  The real_freshwater closure
+        # would avoid the latter, but virtual_salt_flux is the standard
+        # Boussinesq approach.
+        S_final, _ = conservative_positive_clip(S_corrected, h_k_new)
 
         # Padding edges (dvEdge = 0) see wind stress and vertical mixing but
         # nothing that balances them; zero them so they cannot grow without
@@ -1448,13 +1452,11 @@ class MPASOceanModel(IntegrationMixin):
             # silently skipping), and the local sums above are
             # owned-masked from the same layout, so this dispatch is
             # globally correct on the partition path.
-            from legoesm.parallel.reductions import is_multi_process
             _gsum = getattr(halo_refresh, "global_sum", None)
             if _gsum is not None:
                 expected_dHeat, expected_dSalt = _gsum(
                     [expected_dHeat_local, expected_dSalt_local])
             elif is_multi_process():
-                from legoesm.parallel.reductions import global_sum_mpi
                 expected_dHeat = global_sum_mpi(expected_dHeat_local)
                 expected_dSalt = global_sum_mpi(expected_dSalt_local)
             else:
@@ -1488,8 +1490,6 @@ class MPASOceanModel(IntegrationMixin):
             if config.freezing.scheme == "constant":
                 floor_c = config.freeze_floor_temp_c
             else:
-                from legoesm import constants as _consts
-                from legoesm.ocean.eos import freezing_point
                 S_sfc = state_new.S.data[..., 0]
                 floor_c = (
                     freezing_point(S_sfc, 0.0, scheme=config.freezing.scheme)
@@ -1526,7 +1526,6 @@ class MPASOceanModel(IntegrationMixin):
             return state
         if state.accel_heat is not None and state.accel_salt is not None:
             return state
-        from legoesm.core.field import Field
         z = jnp.zeros(state.T.data.shape[:-1], dtype=state.T.data.dtype)
         return state._replace(
             accel_heat=Field(data=z, name="accel_heat", dims=("nCells",), units="K m"),
@@ -1547,7 +1546,6 @@ class MPASOceanModel(IntegrationMixin):
             return state
         if state.tke is not None:
             return state
-        from legoesm.core.field import Field
         tke_cfg = self.config.physics.vertical_mixing.tke
         lm = state.land_mask.data
         nlev = state.T.data.shape[-1]

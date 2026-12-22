@@ -275,11 +275,18 @@ def test_absent_time_integrator_stays_auto():
 
 @pytest.mark.parametrize("template", [
     _HS_TEMPLATE, "config/templates/3d_idealized/hydrostatic_gray_1yr.yaml"])
-def test_cube_templates_carry_persistent_dgrid(template):
-    """``atmosphere.persistent_dgrid`` reaches the dycore, and both cube
-    templates set it (#1028: the per-step cc round trip damps the eddies)."""
-    assert Config.from_yaml(template).to_experiment_config(
-        ).dycore.persistent_dgrid is True
+def test_templates_do_not_carry_persistent_dgrid(template):
+    """Both templates moved off the cube (#2779); ``persistent_dgrid`` is
+    retired and refused at run start on every lane, so the key is absent."""
+    import yaml
+    with open(template) as fh:
+        atm = yaml.safe_load(fh).get("atmosphere") or {}
+    assert "persistent_dgrid" not in atm
+
+
+def test_persistent_dgrid_reaches_dycore():
+    assert _ec({"atmosphere": {"persistent_dgrid": True}}
+               ).dycore.persistent_dgrid is True
 
 
 def test_absent_persistent_dgrid_stays_off():

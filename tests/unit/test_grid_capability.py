@@ -1,5 +1,7 @@
 """Capability matrix + validated grid x extent x operators x nesting factory."""
 
+import jax
+import numpy as np
 import pytest
 
 from legoesm.grids.capability import (
@@ -9,6 +11,8 @@ from legoesm.grids.capability import (
     operator_family,
     supported_extents,
 )
+
+jax.config.update("jax_enable_x64", True)
 
 
 # ---------------------------------------------------------------------------
@@ -160,14 +164,21 @@ def test_nesting_unavailable_for_non_latlon_grids():
 def test_latlon_nesting_builds_nested_grid():
     from legoesm.grids.nesting import NestedLatLonGrid
 
-    nest = instantiate(
-        "latlon", extent="regional", nesting=True,
-        parent_n_lat=24, refinement_ratio=2,
-        lat_south_deg=0.0, lat_north_deg=40.0,
+    box = dict(
+        extent="regional", nesting=True, parent_n_lat=24, refinement_ratio=2,
+        lat_south_deg=2.0, lat_north_deg=40.0,
         lon_west_deg=0.0, lon_east_deg=80.0,
     )
+    # The default bands leave this small child no free interior.
+    with pytest.raises(ValueError, match="too large for child 12x24"):
+        instantiate("latlon", **box)
+    nest = instantiate("latlon", **box, n_halo=2, n_relax=2)
     assert isinstance(nest, NestedLatLonGrid)
     assert nest.refinement_ratio == 2
+    # 2-40 N snaps outward to 0-45 N: 6 parent rows of 7.5 deg, refined twice.
+    # (A 0 N request sits on a cell edge, where rounding picks the row.)
+    np.testing.assert_allclose(
+        np.rad2deg(nest.child.lat), 1.875 + 3.75 * np.arange(12), atol=1e-4)
 
 
 def test_latlon_nesting_in_capability_matrix():
@@ -227,15 +238,15 @@ def test_unknown_architecture_precision_integrator_raise():
 
 def test_fp64_on_metal_is_rejected():
     # fp64 storage needs an fp64-capable backend; the Apple GPU (mps) has none.
-    with pytest.raises(ValueError, match="no float64 support"):
+    with pytest.raises(ValueError, match="no native float64 support"):
         validate_runtime(architecture="mps", precision="fp64")
-    with pytest.raises(ValueError, match="no float64 support"):
+    with pytest.raises(ValueError, match="no native float64 support"):
         validate_runtime(architecture="mps", precision="mixed_fp64_storage")
 
 
 def test_instantiate_validates_runtime_before_building():
     # A bad runtime axis is caught before any grid is built (validate-only).
-    with pytest.raises(ValueError, match="no float64 support"):
+    with pytest.raises(ValueError, match="no native float64 support"):
         instantiate("latlon", extent="global", resolution=4,
                     architecture="mps", precision="fp64")
     with pytest.raises(ValueError, match="Unknown time_integrator"):
@@ -258,9 +269,9 @@ def test_fp64_without_named_architecture_checks_current_backend():
     import legoesm.runtime.backend as backend
 
     with mock.patch.object(backend, "supports_float64", return_value=False):
-        with pytest.raises(ValueError, match="no float64 support"):
+        with pytest.raises(ValueError, match="no native float64 support"):
             validate_runtime(precision="fp64")
-        with pytest.raises(ValueError, match="no float64 support"):
+        with pytest.raises(ValueError, match="no native float64 support"):
             validate_runtime(precision="mixed_fp64_storage")
         # fp32 / mixed (fp32 storage) stay fine on an fp64-less backend.
         validate_runtime(precision="fp32")
@@ -276,7 +287,6 @@ def test_fp64_without_named_architecture_checks_current_backend():
 # ---------------------------------------------------------------------------
 
 from legoesm.grids.capability import (
-    COMPONENTS,
     component_complexities,
     validate_complexity,
 )
