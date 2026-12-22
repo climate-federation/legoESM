@@ -7135,8 +7135,9 @@ def run_dcmip_transport(tc: TestCase, output_dir: Path, days: float, *,
 # ===========================================================================
 
 #: isothermal start [K] of the amip row.  From 280 K the Held-Suarez forcing
-#: makes 23 % of the columns convectively unstable by day 12 (no convection
-#: scheme here), and the outcome depended on the noise seed; from 300 K 0.15 %.
+#: makes 23 % of the icosahedral columns convectively unstable by day 12 (no
+#: convection scheme here) and the outcome depended on the noise seed; from
+#: 300 K it is 0.2 %, and four seeds all end day 30 at 15.5 m/s.
 _AMIP_T_INIT_K = 300.0
 
 
