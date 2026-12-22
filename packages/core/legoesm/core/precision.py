@@ -668,8 +668,6 @@ _OCEAN_OVERRIDES = {
 }
 
 _ATMOSPHERE_OVERRIDES = {
-    # Pressure gradient: hydrostatic balance subtraction
-    "atm_pressure_gradient": {"compute": jnp.float64},
     # Radiation: safe in fp32 (optical depths are O(1))
     "radiation": {},
     # Convection: safe in fp32

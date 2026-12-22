@@ -34,7 +34,7 @@ Initial conditions (every formula and constant from the reference)
   model's OWN full-level pressures p = A p0 + B p_s (Eq. 68) or the sigma
   equivalent (Eq. 67).
 - Eq. 70 and Eq. 66 are the constant-lapse-rate columns of
-  :func:`tests.test_cases.dcmip2012.rest_state_topography.lapse_rate_columns`
+  :func:`legoesm.atmosphere.idealized.dcmip2012.rest_state_topography.lapse_rate_columns`
   with ``p_0 = p_ref`` and surface at the equivalent height (Eq. 65)
   ``z_s = -Phi'/g``; that helper is reused, not re-derived.
 
@@ -79,8 +79,8 @@ from legoesm.grids.vertical import (
     HybridSigmaPressureCoordinate,
     SigmaCoordinate,
 )
-from tests.test_cases.dcmip2008._shared import grid_rotation_rate
-from tests.test_cases.dcmip2012.rest_state_topography import (
+from legoesm.atmosphere.idealized.dcmip2008._shared import grid_rotation_rate
+from legoesm.atmosphere.idealized.dcmip2012.rest_state_topography import (
     lapse_rate_columns,
 )
 

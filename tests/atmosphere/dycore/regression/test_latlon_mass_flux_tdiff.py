@@ -220,7 +220,7 @@ def test_default_config_wires_the_mass_flux_form(pressure_surfaces):
     from legoesm.atmosphere.dynamics.gcm.primitive_eq_latlon_cgrid import (
         CGridLatLonPrimitiveEquationConfig, hydrostatic_to_cgrid,
         latlon_mass_flux_T_diffusion)
-    from tests.test_cases.dcmip2012.rest_state_topography import (
+    from legoesm.atmosphere.idealized.dcmip2012.rest_state_topography import (
         lapse_rate_state_topography_init_latlon)
     assert CGridLatLonPrimitiveEquationConfig().A_h_T_form == "mass_flux"
     grid = create_latlon_grid(18, 36)
@@ -247,7 +247,7 @@ def test_unknown_form_refused(A_h):
     from legoesm.grids.latlon import create_latlon_grid
     from legoesm.atmosphere.dynamics.gcm.primitive_eq_latlon_cgrid import (
         CGridLatLonPrimitiveEquationConfig, hydrostatic_to_cgrid)
-    from tests.test_cases.dcmip2012.rest_state_topography import (
+    from legoesm.atmosphere.idealized.dcmip2012.rest_state_topography import (
         lapse_rate_state_topography_init_latlon)
     grid = create_latlon_grid(18, 36)
     coord = _coord("hybrid", 12)
@@ -269,7 +269,7 @@ def test_rest_over_terrain_pressure_surface_flux_form(coord_name):
     from legoesm.grids.latlon import create_latlon_grid
     from legoesm.atmosphere.dynamics.gcm.primitive_eq_latlon_cgrid import (
         CGridLatLonPrimitiveEquationConfig, hydrostatic_to_cgrid)
-    from tests.test_cases.dcmip2012.rest_state_topography import (
+    from legoesm.atmosphere.idealized.dcmip2012.rest_state_topography import (
         lapse_rate_state_topography_init_latlon)
     n_lat, nlev = 36, 20
     A_h = (0.1 * math.sqrt(constants.R_d * 300.0) * math.pi

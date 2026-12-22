@@ -18,10 +18,9 @@ from jax.test_util import check_grads
 from legoesm.atmosphere.dynamics.gcm.compressible_euler_mpas import (
     MPASCompressibleEulerConfig, MPASCompressibleEulerModel,
     mpas_acoustic_substeps)
+from legoesm.atmosphere.idealized.dcmip2025_tc2_mpas import dcmip25_tc2_init_mpas
 from legoesm.grids.voronoi import create_voronoi_mesh
 from legoesm.timestepping.split_explicit import SplitExplicitConfig
-from tests.atmosphere.nonhydrostatic.test_cases.dcmip2025.test_case_2_mpas import (
-    dcmip25_tc2_init_mpas)
 
 
 def _tc2a(level, n_levels, cfg=None, **params):

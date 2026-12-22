@@ -47,7 +47,7 @@ def _dT_dt(stratified: bool, A_h: float, coord, pressure_surfaces: bool = True,
         CGridLatLonPrimitiveEquationConfig, hydrostatic_to_cgrid)
     from legoesm.atmosphere.dynamics.gcm.primitive_eq_generic import (
         cgrid_latlon_pe_tendencies)
-    from tests.test_cases.dcmip2012.rest_state_topography import (
+    from legoesm.atmosphere.idealized.dcmip2012.rest_state_topography import (
         lapse_rate_state_topography_init_latlon, rest_state_topography_init_latlon)
     grid = create_latlon_grid(_N_LAT, _N_LON)
     init = (lapse_rate_state_topography_init_latlon if stratified
@@ -109,7 +109,7 @@ def test_default_off_is_the_eta_surface_laplacian():
     from legoesm.grids.vertical import standard_hybrid_levels
     from legoesm.atmosphere.dynamics.gcm.primitive_eq_latlon_cgrid import (
         CGridLatLonPrimitiveEquationConfig, hydrostatic_to_cgrid)
-    from tests.test_cases.dcmip2012.rest_state_topography import (
+    from legoesm.atmosphere.idealized.dcmip2012.rest_state_topography import (
         lapse_rate_state_topography_init_latlon)
     assert CGridLatLonPrimitiveEquationConfig().A_h_pressure_surfaces is False
     coord = standard_hybrid_levels(_NLEV)
@@ -181,7 +181,7 @@ def test_flat_surface_diffusion_is_the_eta_laplacian():
         CGridLatLonPrimitiveEquationConfig, hydrostatic_to_cgrid)
     from legoesm.atmosphere.dynamics.gcm.primitive_eq_generic import (
         cgrid_latlon_pe_tendencies)
-    from tests.test_cases.dcmip2012.rest_state_topography import (
+    from legoesm.atmosphere.idealized.dcmip2012.rest_state_topography import (
         rest_state_topography_init_latlon)
     grid = create_latlon_grid(_N_LAT, _N_LON)
     coord = standard_hybrid_levels(_NLEV)

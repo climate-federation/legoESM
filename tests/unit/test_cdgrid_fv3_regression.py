@@ -5164,7 +5164,7 @@ class TestCosineBellPositivity(unittest.TestCase):
         from legoesm.grids.cubed_sphere_cdgrid import create_cubed_sphere_cdgrid
         from legoesm.core.fv3_sw_core import d2a2c_vect
         from legoesm.core.fv_tp_2d import transport_step
-        from tests.test_cases.cosine_bell import cosine_bell_cubesphere
+        from legoesm.atmosphere.idealized.cosine_bell import cosine_bell_cubesphere
 
         n = 36
         dt = 1800.0  # matches matrix line 1517
@@ -10253,7 +10253,7 @@ class TestCosineBellGoldFileIter712(unittest.TestCase):
             create_cubed_sphere_cdgrid)
         from legoesm.core.fv3_sw_core import d2a2c_vect
         from legoesm.core.fv_tp_2d import transport_step
-        from tests.test_cases.cosine_bell import cosine_bell_cubesphere
+        from legoesm.atmosphere.idealized.cosine_bell import cosine_bell_cubesphere
 
         n = 36
         dt = 1800.0
