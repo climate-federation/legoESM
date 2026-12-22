@@ -34,3 +34,16 @@ measured max residual at dt=30 s, below existing limit. Half and wrong-sign work
 must exceed it. All new tests must be observed failing with fix reverted after
 commit, and restored. Both full gate suites must report exact summaries and
 all failures, including owner-held/out-of-scope failures.
+
+Additional mesh discrimination (registered before execution): the polygon
+centroid is a fan from vertex zero, using each triangle's normalized vertex
+mean. Test whether changing ONLY the cyclic starting index of the SAME region
+changes the centroid / 50-iteration mesh. Fresh levels 3 and 4, cyclic shifts
+0, 1, 2 without orientation reversal. Shift zero must be byte-identical to
+unhooked production. A nonzero geometric/initial-total change under shift 1 or
+2 confirms start-index dependence; identical outputs refute it. Reuse actual
+probe constructors and initial diagnostics for sw_mpas, ocean_mpas, nh_icon.
+This diagnoses a mechanism, not CI attribution: matching CI's region ordering
+or raw geometry is needed to claim that specific cause. No production mesh
+edit, new tolerance or new accepted initial totals. Votes requested from
+Claude and GLM; execute only after majority.
