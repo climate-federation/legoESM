@@ -13,7 +13,6 @@ import xarray as xr
 
 sys.path.insert(0, str(pathlib.Path(__file__).parents[4] / "scripts/data/landbench/download"))
 import tropomi_sif_caltech as ts  # noqa: E402
-from modis_lai import era5_cell  # noqa: E402
 
 # hand-computed ERA5 flat indices (row = (90 - lat) / 0.25, col = lon / 0.25 mod 1440, row * 1440 + col),
 # deliberately in non-sorted store order
@@ -108,7 +107,8 @@ def test_stream_publish_and_resume(tmp_path):
     s = _Session(data)
     ts.stream_archive(e, pdir, ts.land_lookup(LAND), starts, s)
     v = json.loads((pdir / f"{e['key']}.verified.json").read_text())
-    assert sorted(v["members"]) == ["TROPO_SIF_2018-01-03_ungridded.nc", "TROPO_SIF_2018-01-04_ungridded.nc"]
+    assert sorted(v["members"]) == ["TROPO_SIF_2018-01-04_ungridded.nc",
+                                    "TROPO_SIF_2018-01.tar.gz/TROPO_SIF_2018-01-03_ungridded.nc"]
     ts.stream_archive(e, pdir, ts.land_lookup(LAND), starts, s)
     assert s.calls == 1  # verified archive is not re-streamed
     ts.publish(tmp_path / "s.zarr", pdir, [e], LAND, {}, starts, ends, "1.0")
@@ -134,9 +134,10 @@ def test_rerun_replaces_partial_from_a_different_member(tmp_path):
     stale = {k: np.array(v) for k, v in {"period": [0], "cell": [2], "count": np.array([9], np.uint32),
                                          "dcSIF": [90.0], "sif": [90.0]}.items()}
     (pdir / e["key"]).mkdir(parents=True)
-    ts.save_atomic_npz(pdir / e["key"] / "TROPO_SIF_2018-01-03_ungridded.nc.npz", {**stale, "src_md5": "0" * 32})
+    npz = pdir / e["key"] / "TROPO_SIF_2018-01.tar.gz__TROPO_SIF_2018-01-03_ungridded.nc.npz"
+    ts.save_atomic_npz(npz, {**stale, "src_md5": "0" * 32})
     ts.stream_archive(e, pdir, ts.land_lookup(LAND), starts, _Session(data))
-    z = np.load(pdir / e["key"] / "TROPO_SIF_2018-01-03_ungridded.nc.npz")
+    z = np.load(npz)
     assert z["count"].tolist() == [1] and z["dcSIF"].tolist() == [1.0]
 
 
@@ -152,3 +153,17 @@ def test_tar_ending_early_raises(tmp_path):
     import gzip
     with pytest.raises(ValueError, match="ended early"):
         ts._walk(tarfile.open(fileobj=io.BytesIO(gzip.compress(bytes(raw))), mode="r|gz"), lambda n, b: None)
+
+
+class _Flaky(_Session):
+    """First transfer is cut halfway (truncated gzip), the second is complete."""
+    def get(self, *a, **k):
+        self.calls += 1
+        return _Resp(self.data[: len(self.data) // 2] if self.calls == 1 else self.data)
+
+
+def test_dropped_stream_is_retried(tmp_path):
+    data = nested_archive(tmp_path)
+    e, pdir, s = entry(data), tmp_path / "p", _Flaky(data)
+    ts.stream_with_retry(e, pdir, ts.land_lookup(LAND), ts.periods()[0], s, sleep=lambda x: None)
+    assert s.calls == 2 and (pdir / f"{e['key']}.verified.json").exists()

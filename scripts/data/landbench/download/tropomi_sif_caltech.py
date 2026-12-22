@@ -34,16 +34,20 @@ import re
 import shutil
 import sys
 import tarfile
+import time
 import uuid
+import zlib
 
 import netCDF4
 import numpy as np
 import pandas as pd
 import requests
+import urllib3
 import xarray as xr
 
 sys.path.insert(0, str(pathlib.Path(__file__).parent))
-from _common import USER_AGENT, FetchError, get_json, git_sha, utcnow, write_atomic  # noqa: E402
+import _common  # noqa: E402
+from _common import RETRIES, USER_AGENT, FetchError, get_json, git_sha, utcnow, write_atomic  # noqa: E402
 from earthdata import ERA5_SHAPE, ERA5_STORE, era5_land  # noqa: E402
 from modis_lai import era5_cell  # noqa: E402
 
@@ -132,15 +136,15 @@ class _Hashing:
         return b
 
 
-def _walk(tf, on_nc, depth=0):
+def _walk(tf, on_nc, depth=0, prefix=""):
     for m in tf:
         if m.isdir():
             continue
         f = tf.extractfile(m) if m.isfile() else None
         if f is not None and m.name.endswith(".nc"):
-            on_nc(pathlib.Path(m.name).name, f.read())
+            on_nc(prefix + m.name, f.read())
         elif f is not None and m.name.endswith((".tar.gz", ".tgz", ".tar")) and depth == 0:
-            _walk(tarfile.open(fileobj=f, mode="r|*"), on_nc, depth + 1)
+            _walk(tarfile.open(fileobj=f, mode="r|*"), on_nc, depth + 1, f"{m.name}/")
         else:
             raise ValueError(f"unexpected archive member {m.name!r}")
     # ponytail: catches a bad header followed by data; a bad header followed only by zeros still passes
@@ -168,7 +172,7 @@ def stream_archive(entry, pdir: pathlib.Path, lut, starts, session) -> None:
         if name in names:
             raise ValueError(f"{entry['key']}: duplicate member {name}")
         names.append(name)
-        p, h = adir / f"{name}.npz", hashlib.md5(buf).hexdigest()
+        p, h = adir / f"{name.replace('/', '__')}.npz", hashlib.md5(buf).hexdigest()
         if not p.exists() or str(np.load(p)["src_md5"]) != h:
             save_atomic_npz(p, {**aggregate(read_nc(buf, name), lut, starts), "src_md5": h})
 
@@ -183,13 +187,29 @@ def stream_archive(entry, pdir: pathlib.Path, lut, starts, session) -> None:
                                    "verified_utc": utcnow()}, indent=1))
 
 
+TRANSIENT = (OSError, EOFError, zlib.error, tarfile.ReadError, requests.RequestException,
+             urllib3.exceptions.HTTPError, FetchError)
+
+
+def stream_with_retry(entry, pdir, lut, starts, session, sleep=time.sleep) -> None:
+    """Re-stream after a dropped or corrupt transfer (finished members' partials are reused), RETRIES attempts."""
+    for k in range(RETRIES):
+        try:
+            return stream_archive(entry, pdir, lut, starts, session)
+        except TRANSIENT as err:
+            if k == RETRIES - 1:
+                raise
+            print(f"{entry['key']}: attempt {k + 1} failed ({err!r}); retrying", flush=True)
+            sleep(_common._backoff(k))
+
+
 def publish(store: pathlib.Path, pdir: pathlib.Path, entries, idx, info, starts, ends, version) -> None:
     n = len(idx)
     count = np.zeros((len(starts), n), np.uint32)
     sums = {v: np.zeros((len(starts), n)) for v in FIELDS}
     for e in entries:
         for name in json.loads((pdir / f"{e['key']}.verified.json").read_text())["members"]:
-            z = np.load(pdir / e["key"] / f"{name}.npz")
+            z = np.load(pdir / e["key"] / f"{name.replace('/', '__')}.npz")
             np.add.at(count, (z["period"], z["cell"]), z["count"])
             for v in FIELDS:
                 np.add.at(sums[v], (z["period"], z["cell"]), z[v])
@@ -203,7 +223,7 @@ def publish(store: pathlib.Path, pdir: pathlib.Path, entries, idx, info, starts,
     ds.attrs.update({"product": "TROPOMI SIF 740 nm ungridded (Koehler & Frankenberg)", "doi": "10.22002/D1.1347",
                      "record": "8hm1f-w5492", "record_version": version, "license": "CC0",
                      "archives": json.dumps({e["key"]: e["checksum"] for e in entries}),
-                     "screening": f"finite {list(READ)}; cloud_fraction <= {CLOUD_MAX}; sza <= {SZA_MAX_DEG}; "
+                     "screening": f"finite {list(READ)}; cloud_fraction <= float32({CLOUD_MAX}); sza <= float32({SZA_MAX_DEG}); "
                                   f"TIME in [{WINDOW[0]}, {WINDOW[1]}) UTC; negatives kept",
                      "periods": "MODIS 8-day DOY 001, 009, ..., 361 per year; time = start, period_end exclusive",
                      "cell_rule": "sounding centre -> nearest ERA5 0.25 deg grid point, ties north/east "
@@ -242,7 +262,7 @@ def run(store=STORE, era5_store=ERA5_STORE, session=None, do_probe=False) -> int
                                         "sza": SZA_MAX_DEG, "fields": FIELDS}, sort_keys=True).encode()).hexdigest()[:16]
     pdir = store.with_name(f"{store.name}.partials") / recipe
     for e in entries:
-        stream_archive(e, pdir, lut, starts, session)
+        stream_with_retry(e, pdir, lut, starts, session)
     publish(store, pdir, entries, idx, info, starts, ends, rec["metadata"].get("version"))
     return 0
 
