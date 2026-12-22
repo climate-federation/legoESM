@@ -1,5 +1,7 @@
 """Shared test fixtures for legoESM."""
 
+import contextlib
+import ctypes
 import functools
 import os
 import resource
@@ -344,14 +346,29 @@ def _clear_compiled_code_above(max_maps: int) -> None:
         jax.clear_caches()
 
 
+def _resident_bytes() -> int:
+    """Resident memory of this process; 0 where /proc is absent."""
+    statm = Path("/proc/self/statm")
+    return int(statm.read_text().split()[1]) * os.sysconf("SC_PAGE_SIZE") if statm.exists() else 0
+
+
+def _return_freed_memory_above(max_bytes: int) -> None:
+    """glibc keeps the memory XLA frees after a large compilation (5 GB per land
+    gradient, 17 GB over one file); hand it back.  Does nothing without glibc."""
+    if _resident_bytes() > max_bytes:
+        with contextlib.suppress(OSError, AttributeError):
+            ctypes.CDLL("libc.so.6").malloc_trim(ctypes.c_size_t(0))
+
+
 @pytest.fixture(autouse=True)
-def _release_compiled_code_near_map_limit():
+def _release_compiled_code_and_memory():
     """XLA on CPU maps memory for everything it compiles and aborts the process
     at vm.max_map_count, which long files reach.  Clear at half the limit."""
     yield
     limit = Path("/proc/sys/vm/max_map_count")
     if limit.exists():
         _clear_compiled_code_above(int(limit.read_text()) // 2)
+    _return_freed_memory_above(2 * 1024**3)
 
 
 @functools.cache

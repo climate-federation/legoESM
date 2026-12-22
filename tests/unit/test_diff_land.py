@@ -179,16 +179,18 @@ def test_slab_land_grad_through_5_chained_steps():
     """Gradient accumulation through 5 chained slab-land steps."""
     config = LandConfig()
     forcing = _make_forcing(NCOL)
-    state = _make_slab_state(NCOL)
+
+    def step(st, _):
+        return step_land(st, forcing, config, U_min=1.0, dt=600.0)[0], None
+
+    # One step fills in the optional state fields, so that the scan compiles a
+    # single copy of the model.
+    state, _ = jax.jit(step)(_make_slab_state(NCOL), None)
     T0 = state.T_soil.data
 
     def loss(T_data):
-        def step(st, _):
-            return step_land(st, forcing, config, U_min=1.0, dt=600.0)[0], None
-
-        # The first step fills in optional state fields, so it stays outside the scan.
-        st, _ = step(state._replace(T_soil=state.T_soil.replace(data=T_data)), None)
-        st, _ = jax.lax.scan(step, st, None, length=4)
+        st = state._replace(T_soil=state.T_soil.replace(data=T_data))
+        st, _ = jax.lax.scan(step, st, None, length=5)
         return jnp.sum(st.T_soil.data ** 2)
 
     assert_gradient_ok(loss, T0, name="slab T_soil x5")
@@ -268,13 +270,17 @@ def test_multilayer_land_grad_through_3_chained_steps():
     config = _ml_config()
     forcing = _make_forcing(NCOL, T_lowest=290.0, q_lowest=8e-3, sw_down=300.0,
                             lw_down=350.0, precip_total=1e-4)
-    state = init_multilayer_land_state(NCOL, config, T_init=280.0)
+
+    def step(st, _):
+        return step_multilayer_land(st, forcing, config, U_min=1.0, dt=600.0)[0], None
+
+    # One step fills in the optional state fields, so that the scan compiles a
+    # single copy of the model.
+    state, _ = jax.jit(step)(init_multilayer_land_state(NCOL, config, T_init=280.0), None)
     T0 = state.T_soil
 
     def loss(T_data):
-        st = state._replace(T_soil=T_data)
-        for _ in range(3):
-            st, _, _ = step_multilayer_land(st, forcing, config, U_min=1.0, dt=600.0)
+        st, _ = jax.lax.scan(step, state._replace(T_soil=T_data), None, length=3)
         return jnp.sum(st.T_soil ** 2)
 
     assert_gradient_ok(loss, T0, name="multilayer T_soil x3")
