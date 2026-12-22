@@ -112,7 +112,8 @@ def run(a):
     sha = subprocess.run(["git", "-c", "safe.directory=*", "-C", str(Path(om.__file__).parent),
                           "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
     err = np.array(err).reshape(-1, 3)
-    np.savez(a.out, err=err, series=series, area=weight.sum(), dt=a.dt, mode=a.mode,
+    np.savez(a.out, err=err, series=series, area=weight.sum(), dt=a.dt, n=a.n, nlev=a.nlev,
+             mode=a.mode,
              fixer=a.fixer, sha=sha, dtype=str(plain.T.data.dtype),
              umax=float(np.max(np.abs(np.asarray(plain.u.data)))))
     print(f"{a.mode} fixer={a.fixer} sha={sha[:10]} T={plain.T.data.dtype} module={om.__file__}")
@@ -136,12 +137,13 @@ def plot(a):
 
     colour = {"fp64": "#000000", "mixed": "#0072B2", "fp32": "#D55E00"}
     fig, ax = plt.subplots(2, 2, figsize=(11, 7), sharex=True, constrained_layout=True)
-    n = 0
+    runs = set()
     for files, ls, tag in ((a.main, "-", "main"), (a.fix, "--", "this PR")):
         for f in files:
             d = np.load(f)
             mode, err = str(d["mode"]), d["err"]
             n = len(d["series"]) - 1
+            runs.add((int(d["n"]), int(d["nlev"]), float(d["dt"]), n))
             x = np.arange(1, n + 1)
             wm2 = constants.rho_ocean * constants.c_sw / (float(d["area"]) * float(d["dt"]))
             gm2 = constants.rho_ocean / float(d["area"])          # psu m^3 -> g salt / m^2
@@ -160,7 +162,10 @@ def plot(a):
     for p in ax[1]:
         p.set_yscale("log")
     ax[0, 0].legend(fontsize=8)
-    fig.suptitle(f"Ocean conservation fixer, synthetic unforced C12 L8 ocean, dt 600 s, {n} steps")
+    if len(runs) != 1:
+        raise SystemExit(f"runs differ in (n, nlev, dt, steps): {sorted(runs)}")
+    n, nlev, dt, steps = runs.pop()
+    fig.suptitle(f"Ocean conservation fixer, synthetic unforced C{n} L{nlev} ocean, dt {dt:g} s, {steps} steps")
     fig.savefig(a.out, dpi=150)
 
 
