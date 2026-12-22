@@ -10078,7 +10078,19 @@ def filter_tests(tests: list[TestCase], args) -> list[TestCase]:
     return filtered
 
 
+def _set_run_precision_policy():
+    """An x64 matrix stores grids and initial states in float64: the grid
+    builders take the global policy's storage dtype, which is float32 by
+    default, and float32 geometry gave the cosine-bell cases a mass drift of
+    3e-8 (lat-lon) and 6e-7 (icosahedral) and machine-dependent initial
+    states (#2750). No-op when x64 is off (fp32 matrix)."""
+    if jax.config.jax_enable_x64:
+        from legoesm.core.precision import PrecisionPolicy, set_policy
+        set_policy(PrecisionPolicy.fp64())
+
+
 def main():
+    _set_run_precision_policy()
     parser = build_parser()
     args = parser.parse_args()
 
@@ -10344,6 +10356,8 @@ def main():
     print("=" * 78)
     print(f"  Backend:    {jax.default_backend()}")
     print(f"  X64:        {jax.config.jax_enable_x64}")
+    from legoesm.core.precision import get_policy
+    print(f"  Storage:    {jnp.dtype(get_policy().storage).name}")
     print(f"  Devices:    {jax.devices()}")
     print(f"  Output:     {output_base}")
     print(f"  Radiation:  {args.radiation}")

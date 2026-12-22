@@ -376,6 +376,97 @@ def test_smooth_max_negative_sharpness_saturates_to_min():
     assert float(smooth_max(2.0, 1.0, -1e6)) == 1.0
 
 
+def test_sqrt_positive_part_rel_hard_limit_joins_and_finite_gradient():
+    from legoesm.core.smooth import sqrt_positive_part_rel
+    x = jnp.linspace(-1.0, 3.0, 401)
+    s = jnp.full_like(x, 100.0)                                   # band w = 0.01*100 = 1
+    hard = jnp.sqrt(jnp.maximum(x, 0.0))
+    np.testing.assert_array_equal(np.asarray(sqrt_positive_part_rel(x, s, 0.0)), np.asarray(hard))
+    y = sqrt_positive_part_rel(x, s, 0.01)
+    np.testing.assert_array_equal(np.asarray(y[x <= 0.0]), 0.0)
+    np.testing.assert_array_equal(np.asarray(y[x >= 1.0]), np.asarray(hard[x >= 1.0]))
+    g = jax.vmap(jax.grad(lambda t: sqrt_positive_part_rel(t, 100.0, 0.01)))
+    for j in (0.0, 1.0):                                          # slope continuous at both joins
+        lo, hi = g(jnp.array([j - 1e-4, j + 1e-4]))
+        assert abs(float(lo) - float(hi)) < 2e-3
+    for args in ((0.0, 0.0), (1e-30, 0.0), (0.0, 5.0), (0.5, 100.0)):
+        gx, gs = jax.grad(lambda a, b: sqrt_positive_part_rel(a, b, 0.01), argnums=(0, 1))(*map(jnp.asarray, args))
+        assert np.isfinite(float(gx)) and np.isfinite(float(gs))
+
+
+def test_sqrt_positive_part_rel_propagates_nan():
+    """codex TMX rounds 3-4, vote V28: a NaN argument (or NaN scale) surfaces as NaN, never
+    as a silent 0 that switches the mixing off; an infinite scale at x = 0 is 0, not NaN."""
+    from legoesm.core.smooth import sqrt_positive_part_rel
+    x = jnp.asarray([jnp.nan, 0.5, -1.0])
+    for width in (0.0, 0.01):
+        y = np.asarray(sqrt_positive_part_rel(x, jnp.asarray([1.0, 100.0, 1.0]), width))
+        assert np.isnan(y[0]) and np.isfinite(y[1:]).all(), (width, y)
+    y = np.asarray(sqrt_positive_part_rel(jnp.asarray([0.5, 0.0]), jnp.asarray([jnp.nan, jnp.inf]), 0.01))
+    assert np.isnan(y[0]) and y[1] == 0.0, y
+
+
+def test_sqrt_positive_part_rel_float32_tangent_window():
+    """V34 (documented float32 limitation): forward mode is correct down to scale 1e-27 with a
+    tangent of 100 (finite side of the dx / w overflow window); reverse mode stays finite and
+    correct inside the window (scale 1e-35)."""
+    from legoesm.core.smooth import sqrt_positive_part_rel
+    f = lambda x, s: sqrt_positive_part_rel(x, s, 0.01)  # noqa: E731
+
+    def true(x, s, dx):
+        t = x / (0.01 * s)
+        return (5.0 * t - 4.5 * t * t) / np.sqrt(0.01 * s) * dx
+
+    _, t = jax.jvp(f, (jnp.float32(5e-30), jnp.float32(1e-27)), (jnp.float32(100.0), jnp.float32(0.0)))
+    np.testing.assert_allclose(float(t), true(5e-30, 1e-27, 100.0), rtol=1e-5)
+    g = jax.grad(f)(jnp.float32(5e-38), jnp.float32(1e-35))
+    np.testing.assert_allclose(float(g), true(5e-38, 1e-35, 1.0), rtol=1e-5)
+
+
+def test_abs_tanh_float32_forward_mode_saturated():
+    """V37 (codex round 14): at a tiny accepted width, dx/width overflows float32 where
+    sech**2(x/width) = 0; the forward-mode tangent must stay finite (|x|' = sign(x))."""
+    from legoesm.core.smooth import abs_tanh
+    f = lambda x: abs_tanh(x, 2e-19)  # noqa: E731
+    for x in (jnp.float32(0.4), jnp.float32(-0.4)):
+        _, t = jax.jvp(f, (x,), (jnp.float32(1e21),))
+        assert t.dtype == jnp.float32 and t == jnp.sign(x) * jnp.float32(1e21)
+        assert float(jax.grad(f)(x)) == float(jnp.sign(x))
+    assert float(f(jnp.float32(0.4))) == np.float32(0.4)
+    np.testing.assert_allclose(np.asarray(abs_tanh(jnp.asarray(0.3, jnp.float32), 0.01)),
+                               np.float32(0.3) * np.tanh(np.float32(30.0)), rtol=0, atol=0)
+
+
+def test_abs_and_sign_tanh_float32_forward_mode_no_nan():
+    """V40: float32 forward mode where dx / width overflows: abs_tanh at x = 0 (true slope 0)
+    and sign_tanh where tanh rounds to +-1 (|x/w| = 15, true tangent finite).  Old forms gave
+    0 * inf = NaN."""
+    from legoesm.core.smooth import abs_tanh, sign_tanh
+    w, dx = 2e-19, jnp.float32(1e21)
+    _, t = jax.jvp(lambda x: abs_tanh(x, w), (jnp.float32(0.0),), (dx,))
+    assert t == 0.0
+    big = jnp.float32(1e20)                       # x / w itself overflows to inf (GLM review)
+    _, t = jax.jvp(lambda x: abs_tanh(x, w), (big,), (jnp.float32(1.0),))
+    assert t == 1.0 and jax.grad(lambda x: abs_tanh(x, w))(big) == 1.0
+    x = jnp.float32(15.0 * w)
+    _, t = jax.jvp(lambda v: sign_tanh(v, w), (x,), (dx,))
+    np.testing.assert_allclose(float(t), 1e21 / np.cosh(15.0) ** 2 / 2e-19, rtol=1e-5)
+    _, vjp = jax.vjp(lambda v: sign_tanh(v, w), x)        # codex: cotangent / width overflowed
+    np.testing.assert_allclose(float(vjp(dx)[0]), 1e21 / np.cosh(15.0) ** 2 / 2e-19, rtol=1e-5)
+
+
+def test_abs_and_sign_tanh_custom_jvp_check_grads():
+    """V40: the custom tangents are the exact derivatives, order 2, fwd and rev (x64)."""
+    from jax.test_util import check_grads
+    from legoesm.core.smooth import abs_tanh, sign_tanh
+    with jax.enable_x64(True):
+        x = jnp.asarray([-0.3, -0.004, 0.0, 0.002, 0.05, 0.25])
+        # eps 1e-6: the default step is too coarse for the 0.01 width (plain AD of
+        # x*tanh(x/0.01) fails the default check the same way)
+        check_grads(lambda v: abs_tanh(v, 0.01), (x,), order=2, modes=("fwd", "rev"), eps=1e-6)
+        check_grads(lambda v: sign_tanh(v, 0.01), (x,), order=2, modes=("fwd", "rev"), eps=1e-6)
+
+
 def test_sqrt_rel_is_c1_sqrt_of_max_with_a_relative_band():
     from legoesm.core.smooth import sqrt_rel
     x = jnp.linspace(-1.0, 3.0, 4001)

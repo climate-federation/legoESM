@@ -47,7 +47,7 @@ def run_arm(case, arm, argv, inject_negative=0.0):
     shipped = mod.conserving_positive
     rec = []
 
-    def wrapped(tracers, rho_c, dz, n_water=6, *, theta, exner):
+    def wrapped(tracers, rho_c, dz, n_water=6, *, theta, exner, microphysics_config=None):
         if inject_negative:
             tracers = tracers.at[0, 0, 0, 0].set(-inject_negative)
             tracers = tracers.at[0, 0, :, 1].set(-inject_negative)
@@ -60,7 +60,9 @@ def run_arm(case, arm, argv, inject_negative=0.0):
                                   axis=-1)
             created = jnp.sum(jnp.clip(-q, 0.0, None) * w)
         elif arm == "borrow":
-            out, created, theta = shipped(tracers, rho_c, dz, n_water, theta=theta, exner=exner)
+            out, created, theta = shipped(
+                tracers, rho_c, dz, n_water, theta=theta, exner=exner,
+                microphysics_config=microphysics_config)
         else:
             raise ValueError(f"unknown arm {arm!r}")
         ncol = tracers.shape[0] * tracers.shape[1]
