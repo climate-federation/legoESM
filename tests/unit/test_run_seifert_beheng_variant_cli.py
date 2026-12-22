@@ -213,6 +213,7 @@ def test_aimip_factory_seifert_beheng_variant_requires_matching_scheme(monkeypat
 
 
 @pytest.mark.parametrize("lwf", [False, True])
+@pytest.mark.usefixtures("float64")
 def test_run_aimip_spectral_refuses_seifert_beheng_icon_2mom(load_driver, monkeypatch, tmp_path, lwf):
     from legoesm.atmosphere.physics import combined
     from legoesm.training import aimip_spatial, neural_gcm_spectral
@@ -279,6 +280,7 @@ def test_aimip_amip_seifert_beheng_variant_requires_matching_scheme(name, load_d
 
 
 @pytest.mark.parametrize("name", ("finetune", "inference"))
+@pytest.mark.usefixtures("float64")
 def test_run_aimip_amip_seifert_beheng_variant(name, load_driver, monkeypatch, tmp_path):
     from legoesm.atmosphere.physics import physics_state
     from legoesm.ml import checkpoint_io, training
@@ -362,6 +364,7 @@ def test_run_aimip_wb2_eval_seifert_beheng_variant(load_driver, monkeypatch):
                               None, None, None, None, None)
 
 
+@pytest.mark.usefixtures("float64")
 def test_run_aimip_pressure_spinup_seifert_beheng_variant(load_driver, monkeypatch):
     from evaluations import wb_era5_cases
     from legoesm.ml import checkpoint_io

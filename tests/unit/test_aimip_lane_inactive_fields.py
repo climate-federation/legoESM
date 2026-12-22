@@ -21,6 +21,8 @@ import pytest
 
 from legoesm.training import aimip_params as ap
 
+jax.config.update("jax_enable_x64", True)
+
 ROOT = Path(__file__).resolve().parents[2]
 _SB = {"atm.micro.MorrisonConfig." + f for f in ("k_au", "k_ac", "x_star")}
 _KK = {"atm.micro.MorrisonConfig." + f
@@ -56,13 +58,15 @@ def test_helper_follows_scheme_pins_and_orography():
         "atm.turb.SmagorinskyConfig." + f for f in ("C_s", "Pr_t", "l_mix_max"))
 
 
-def _run_aimip_bundle(monkeypatch):
+def _run_aimip_bundle(monkeypatch, *, overrides=None):
     import legoesm.training.neural_gcm_spectral as ngs
     mod = _load("run_aimip_lane_inactive", "scripts/run/run_aimip.py")
+    if overrides is None:
+        overrides = {"aimip_radiation": "gray", "aimip_rad_update_interval": 1,
+                     "aimip_microphysics": "morrison"}
     cfg = mod._merge(mod._load_yaml(ROOT / "config" / "aimip" / "aimip_era5.yaml"), {
         "n_max": 8, "aimip_variant": "classical", "aimip_spatial_surface": False,
-        "aimip_radiation": "gray", "aimip_rad_update_interval": 1,
-        "aimip_microphysics": "morrison", "aimip_trainable_schemes": "extended"})
+        "aimip_trainable_schemes": "extended", **overrides})
     spec_cfg = mod._build_spectral_config(cfg)
 
     def fake_data(spec_cfg_, grid, sigma, cache_dir, **kw):

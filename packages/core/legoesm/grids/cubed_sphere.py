@@ -23,7 +23,7 @@ References
 from __future__ import annotations
 
 import contextlib
-from typing import NamedTuple
+from typing import Any, NamedTuple
 
 import jax
 import jax.numpy as jnp
@@ -37,6 +37,27 @@ from legoesm.grids.halo import (
     compute_halo_interp_offsets_h2,
     compute_halo_interp_offsets_h3,
 )
+
+
+class FV3DuoGridBundle(NamedTuple):
+    """The FV3 six-face duo-cube grid pair the ``fv3_duo`` dycore steps on.
+
+    Deliberately NOT a ``GLOBAL_GRID_TYPES`` entry: the driver keeps its
+    standard ``cubed_sphere`` grid for metadata (lat/lon accessors,
+    topography), and the ``fv3_duo`` DISCRETIZATION selects this bundle
+    through the component factory — discretization-keyed wiring, no new
+    driver grid dispatch (L1).
+
+    ``ctx_np`` is the NumPy ``build_six_face_duo_context`` dict (IC
+    assembly, gridstruct metadata); ``ctx_jax`` the frozen
+    ``DuoStepperContext`` the jitted ``fv_dynamics`` step consumes.  Both
+    describe the SAME grid; build once per resolution and reuse (the jax
+    context hashes by identity, so a rebuilt bundle recompiles).
+    """
+    ctx_np: dict
+    ctx_jax: Any
+    n: int
+    ng: int
 
 
 class CubedSphereGrid(NamedTuple):

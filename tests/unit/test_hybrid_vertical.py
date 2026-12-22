@@ -40,6 +40,8 @@ from legoesm.grids.vertical import (
     compute_omega_hybrid,
 )
 
+jax.config.update("jax_enable_x64", True)
+
 NLEV = 20
 P_REF = 1e5
 

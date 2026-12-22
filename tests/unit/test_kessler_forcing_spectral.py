@@ -12,9 +12,9 @@ from __future__ import annotations
 
 import os
 
-os.environ.setdefault("JAX_ENABLE_X64", "1")
 os.environ.setdefault("JAX_PLATFORMS", "cpu")
 
+import jax
 import jax.numpy as jnp
 import pytest
 
@@ -24,6 +24,8 @@ from legoesm.grids.vertical import create_sigma_coordinate
 from legoesm.thermo import saturation_mixing_ratio
 from legoesm.atmosphere.forcing.idealized.kessler_forcing import make_kessler_forcing_spectral
 from legoesm.atmosphere.idealized.baroclinic_wave import baroclinic_wave_init_spectral
+
+jax.config.update("jax_enable_x64", True)
 
 _DT = 600.0
 
