@@ -20,6 +20,11 @@ Setting a field to 0 removes that field's gap; all three at 0 recover ICON.
   time-step calls.
 - positive_part_rel_width: on the first time-step call len_scale 0.046, tke 6.5e-3,
   tketens 3.2e-3, rcld 5.6e-5; <= 1e-16 on the other calls.
+With frcsmot = 0.2 and all three widths at 0.01, the same metric gives these peak
+gaps on the forcing-smoothed bank (8663a71219, job 11910802, recorded under
+all_default). Both modes peak at 0.557937 in rcld on init. The step peaks in
+len_scale are 0.0520004 in mode 1 and 0.0458693 in mode 2 with either the mixed
+or the all-zero mask. Zeroing the widths recovers ICON at the same frcsmot and mode.
 The smooth MIN/MAX never cross the hard bound (min_rel <= min, max_rel >= max) and the
 smooth positive part lies in [0, MAX(x, 0)], so tkvh >= con_h, tkvm and tkvh stay above
 the tkvmini floors and the updated TKE**2/2 stays >= 0.
