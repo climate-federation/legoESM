@@ -176,13 +176,30 @@ How it works:
     sub-step. `step()` checks that bound every step, using the smaller of the
     two endpoint air masses. If it needs more sub-steps than configured,
     `step()` raises rather than silently losing q = 1.
-- **Physics** is evaluated at n-1, as in SPEEDY.
+- **Physics** is evaluated at level n, once per step (legoESM departure:
+  SPEEDY evaluates it at n-1 inside the `2 dt` leapfrog tendency).
+  - The increment `dt F` of vorticity, divergence and temperature is added to
+    BOTH stored levels after the RAW filter, in the startup too. Inside the
+    leapfrog the filter removed 1.1 % (rob 0.05) to 4.4 % (rob 0.2) of a steady
+    heating and 11-27 % of one alternating every step, and 5-day T63 runs with
+    CAM6 physics blew up.
+  - The rates belong to the layer mass at p_s(n), the new level holds p_s(n+1):
+    the grid increments are scaled by the ratio, and each layer's l = 0
+    temperature coefficient is shifted, so the heat `int p_s dT dA` closes to
+    round-off (unscaled: -0.011 W/m2 at T63). The wind impulse closes to
+    spectral truncation.
+  - Not budgeted: air added or removed by the physics (dp_s) takes the new
+    level's own T and wind, so against a source evaluated at level n the heat
+    and momentum differ by dp_s (X(n+1) - X(n)).
+  - Forward Euler in the physics: linear damping k multiplies the anomaly by
+    `1 - k dt p_s(n)/p_s(n+1)`, stable for `k dt < 2` at fixed p_s.
+  - Checkpoints written with the older coupling are refused on restart.
   - A tracer dq/dt is a mass source p_s dsigma dq/dt.
   - The water species' sum is also an air source.
   - An explicit physics ln p_s tendency adds air of the local composition,
     which keeps mixing ratios.
 - **Physics air source, split (review 2755).** The physics' air source
-  (water species' sum + explicit ln p_s source, at the lag level) is NOT a
+  (water species' sum + explicit ln p_s source, at level n) is NOT a
   leapfrog tendency. As one, SPEEDY's sequential RAW filter damps it: a
   constant source grows p_s by 0.9884 of itself per step, while the tracer
   step adds all of it, so the difference left through the surface flux.
@@ -199,10 +216,9 @@ How it works:
     the surface (codex round 1, 2026-12-13). `compute_mass()` stays
     `int p_s dA / g`; `compute_modelled_air_mass()` is the budgeted
     `sum(dsigma) int p_s dA / g` (equal at L5/L8).
-  - The lag level (n-1, where the physics is evaluated) carries the
-    increment in p_s but keeps its q, exactly as the RAW filter already
-    changes p_s of n-1 and keeps q. The physics' mass sources are weighted
-    by that p_s; the SAME weighted source moves p_s and the tracers, so the
+  - The older stored level carries the increment in p_s but keeps its q,
+    exactly as the RAW filter already changes its p_s and keeps q. The
+    physics' mass sources are weighted by p_s(n); the SAME weighted source moves p_s and the tracers, so the
     budget is exact either way. Restoring an unincremented n-1 would break
     the leapfrog: each of the two chains would get only every other
     increment.
@@ -219,7 +235,7 @@ How it works:
     RAW-damped physics air source (about -9e-8) cancelled the dycore's own
     air error by chance. After the fix it is +8.9e-8, the dycore's own air
     error alone (dry Held-Suarez: 8.3e-8 at 20 d).
-- **Infeasible sinks are refused.** A lagged physics sink can exceed the
+- **Infeasible sinks are refused.** A physics sink can exceed the
   tracer mass left after transport. `transport_step` reports the largest
   excess (the sink deficit, Pa; a sink draining a cell exactly is not one up
   to the round-off accumulated over the sub-steps, 8 n_sub ulp of
@@ -297,10 +313,13 @@ Known differences in this trial are explicit:
   correction and RAW filtering replace spectral PE's configured del4,
   exponential filter, positivity pass and SI RK3 with three substeps. No
   equivalent coefficients are silently chosen; they are different schemes.
+- The WB lane sets the filter `rob = 0.2` and an isothermal 300 K
+  semi-implicit reference (`tref_surface = 300`, `tref_sigma_floor = 1`); with
+  SPEEDY's own values 900 s runs with CAM6 physics blew up.
 - The WB spectral PE resolver pins `dealiasing_fraction=0.667` and masks its
   high-degree tendencies. Native SPEEDY retains the full triangular band.
   The nominal grid is the same T63; the active tendency bandwidth differs.
-- SPEEDY physics is evaluated once per step at n-1 (at level0 for startup),
+- SPEEDY physics is evaluated once per step at level n,
   rather than at spectral PE's RK stages. The CAM6 factory, scheme selectors,
   parameters, carried physics memory, forcing and radiation cadence are shared.
 - The paired whole-step probe retains the production precision policy and
@@ -331,8 +350,7 @@ spectral lane (`_run_spectral`).
   - Stateless `physics_fn(state, grid, sigma[, forcing_data])`, and prognostic
     `physics_fn(..., phys_state=, forcing=)`, with the dynamics tendencies
     `dyn_tendency_T/qv` supplied.
-  - The physics is evaluated once per step at SPEEDY's physics level (n-1;
-    level 0 in the startup).
+  - The physics is evaluated once per step at level n.
   - It publishes `_phys_state` and `_sfc_precip`.
   - Water mass (legoESM departure; SPEEDY's own physics has no ln p_s
     tendency). The spectral PE's convention, applied as the split increment

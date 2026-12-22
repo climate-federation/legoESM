@@ -1248,7 +1248,7 @@ def spectral_rollout(
         SPEEDY consumes/returns a pure ``SpeedyCarry`` in place of the state;
         a fresh spectral state starts its leapfrog history. A chained caller
         must pass that WHOLE carry, physics state, radiation cache and clock.
-        Physics runs once at SPEEDY's lag level. Native SPEEDY diffusion/RAW
+        Physics runs once per step, at level n. Native SPEEDY diffusion/RAW
         replace the spectral PE integrator and post-step filters; CAM6
         callables, forcing and radiation cadence are shared unchanged.
 
@@ -1819,8 +1819,8 @@ def spectral_rollout(
         state, cached_rad_tendency, phys_state = carry
         if _speedy:
             speedy_history = state
-            # SPEEDY evaluates physics on its lag level, once per step.
-            state = speedy_history.prev
+            # physics once per step, at level n
+            state = speedy_history.curr
         if _flux_frames is not None:
             phys_state = _set_flux_slots(phys_state, _flux_at(step_idx))
         # Radiation reads the carry ENTERING the step (lagged, as the

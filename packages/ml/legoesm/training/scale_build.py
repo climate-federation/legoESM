@@ -1070,7 +1070,11 @@ def _build_mode_components_spectral(cfg, yml, column_mesh=None):
         from legoesm import constants
         from legoesm.atmosphere.dynamics.gcm import speedy_pe as sp
         speedy_cfg = sp.SpeedyDycoreConfig(
-            rgas=constants.R_d, akap=constants.kappa, grav=constants.g)
+            rgas=constants.R_d, akap=constants.kappa, grav=constants.g,
+            # isothermal 300 K semi-implicit reference (max(1, sigma) = 1; gamma
+            # still sets the orographic diffusion correction) and a stronger
+            # filter: with SPEEDY's own values 900 s runs with CAM6 physics blew up
+            rob=0.2, tref_surface=300.0, tref_sigma_floor=1.0)
         speedy_context = (sp.speedy_operators(grid, sigma, speedy_cfg), speedy_cfg)
     # Nested recomputation over the multi-lead forecast (owner 2026-11-04:
     # recompute, never truncate): each segment keeps only its entering state

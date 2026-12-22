@@ -9187,6 +9187,9 @@ class ModelDriver:
                     _save[f"speedy_prev_trc_{_k}"] = np.asarray(
                         getattr(_p.tracers[_k], "data", _p.tracers[_k]))
                 _save["speedy_dt"] = np.asarray(float(self.model._dt))
+                # both levels carry every physics increment (other histories
+                # are refused on load)
+                _save["speedy_physics_coupling"] = np.asarray("shared_increment")
                 # grid tracer masses p_s dsigma q (FV transport) plus the
                 # diagnosed surface reservoir (v3); earlier layouts are
                 # refused on load
@@ -18748,6 +18751,11 @@ class ModelDriver:
             raise ValueError("SPEEDY restart: the checkpoint has no leapfrog "
                              "history (not written by the SPEEDY lane)")
         cur = self.state if cur is None else cur
+        if str(d.get("speedy_physics_coupling", "")) != "shared_increment":
+            raise ValueError(
+                "SPEEDY restart: this checkpoint's n-1 level was written with the "
+                "physics inside the leapfrog tendency; continuing it would lose "
+                "physics heating. Restart from a run of this version")
         if cur.tracers and str(d.get("speedy_tracer_layout", "")) != "grid_mass_v3":
             raise ValueError(
                 "SPEEDY restart: this checkpoint predates the grid tracer masses "

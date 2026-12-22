@@ -119,7 +119,7 @@ def test_coupled_budgets_and_energy_residual(case):
     expected = 0.
     energy_source = 0.
     for i in range(3):
-        lag = state if i == 0 else history.prev
+        lag = state if i == 0 else history.curr
         # Same actual source and lag pressure, not a perturbation of zero.
         gain = 1.0 + i * 0.1
         expected += dt * inventories(lag)[0] * 1e-10 * gain
