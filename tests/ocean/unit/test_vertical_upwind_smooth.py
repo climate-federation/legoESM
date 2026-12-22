@@ -26,13 +26,13 @@ CASES = {
     "in_band": [4.9e-9, -4.9e-9, 0.0, 1e-9],
     "outside": [2e-6, -3e-7, 1e-8, -6e-9],
 }
-# max |div(default) - div(width=0)| per case, measured 2026-12-21 (x64)
+# max |div(default) - div(width=0)| per case, measured 2026-12-22 (x64)
 GAPS = {
     ("upwind", "mixed"): 2.1599999999994847e-09,
     ("upwind", "in_band"): 7.04e-10,
     ("upwind", "outside"): 0.0,
     ("tvd", "mixed"): 7.800004211999951e-10,
-    ("tvd", "in_band"): 2.34666708906667e-10,
+    ("tvd", "in_band"): 2.346666244266672e-10,
     ("tvd", "outside"): 6.776263578034403e-21,
 }
 
@@ -101,10 +101,21 @@ def test_gradient_through_switch(scheme):
     assert np.isfinite(g) and g != 0.0
 
 
-# one step past the column min/max on the in_band case, measured 2026-12-21:
+def test_tvd_second_derivative_is_continuous_at_rest():
+    """A Courant number on |w| would leave a w|w| term: here 2.0 against 1.0."""
+    def flux(x):
+        w = jnp.array([0.0, x, 0.0, 0.0])
+        return flux_form_vertical_tracer_advection_tvd(
+            jnp.array([2.0, 1.0, 0.0]), w, jnp.ones(3), 1.0, upwind_width=1.0)[0]
+
+    h = jax.grad(jax.grad(flux))
+    np.testing.assert_allclose(h(1e-9), h(-1e-9), atol=1e-6)
+
+
+# one step past the column min/max on the in_band case, measured 2026-12-22:
 # the smooth switch is not bounded (the face partly takes the downstream
 # cell); the hard switch is
-OVERSHOOT_DT_1E8 = {"upwind": 0.0014108216432866527, "tvd": 0.0004726252505009576}
+OVERSHOOT_DT_1E8 = {"upwind": 0.0014108216432866527, "tvd": 0.0004679225116901442}
 
 
 @pytest.mark.parametrize("scheme", ["upwind", "tvd"])

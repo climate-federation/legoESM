@@ -3145,8 +3145,10 @@ def flux_form_vertical_tracer_advection_tvd(
     F_interior = F_upwind + 0.5 * jnp.abs(w_interior) * (1.0 - CFL) * phi * delta
     if upwind_width != 0:
         def _one_side(donor, h_don, d_up, sgn):
+            # signed, not |w|: equal where s_up selects this side alone, and
+            # no w*|w| kink in the second derivative at w = 0
             cfl = jnp.minimum(_grad_safe_ratio(
-                jnp.abs(w_interior) * dt_face, jnp.maximum(h_don, eps), h_don > t_grad), 1.0)
+                sgn * w_interior * dt_face, jnp.maximum(h_don, eps), h_don > t_grad), 1.0)
             r_ = _grad_safe_ratio(
                 d_up, jnp.where(jnp.abs(delta) > eps, delta, eps), jnp.abs(delta) > t_grad)
             return w_interior * (donor + sgn * 0.5 * (1.0 - cfl) * limiter_fn(r_) * delta)
