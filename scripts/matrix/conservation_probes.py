@@ -1457,9 +1457,10 @@ def probe_nh_cubed_sphere(n_steps=12):
 
 @contextlib.contextmanager
 def _fp64_policy():
-    """The ocean matrix's precision policy (``run_ocean_test_matrix`` sets
-    ``PrecisionPolicy.fp64()``): without it the ocean step re-casts its state
-    to the default fp32 storage dtype.  Restored on exit."""
+    """Full fp64 policy for construction and stepping, restored on exit.
+
+    State promotion alone cannot recover geometry built under fp32.
+    """
     from legoesm.core.precision import PrecisionPolicy, get_policy, set_policy
     old = get_policy()
     set_policy(PrecisionPolicy.fp64())
@@ -1955,7 +1956,8 @@ def run_probe(name: str) -> ProbeResult:
     """Run one probe; an exception becomes an ``ERROR`` result (NaN drifts)."""
     t0 = time.time()
     try:
-        result = PROBES[name]()
+        with _fp64_policy():
+            result = PROBES[name]()
         if result.name != name:
             raise RuntimeError(f"probe {name!r} reported name {result.name!r}")
         return result

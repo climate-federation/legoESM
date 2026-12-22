@@ -36,6 +36,33 @@ def test_probe_within_budget(name):
     assert not errs, "\n".join(errs)
 
 
+def test_run_probe_uses_fp64_before_construction_and_restores_policy(monkeypatch):
+    from legoesm.core.precision import PrecisionPolicy, get_policy, set_policy
+    from scripts.matrix import conservation_probes as cp
+
+    previous = get_policy()
+    set_policy(PrecisionPolicy.fp32())
+    try:
+        def construct():
+            assert get_policy() == PrecisionPolicy.fp64()
+            return _ok()
+
+        monkeypatch.setitem(cp.PROBES, "pe_latlon", construct)
+        result = cp.run_probe("pe_latlon")
+        assert result.status == "OK", result.notes
+        assert get_policy() == PrecisionPolicy.fp32()
+
+        def fail_construction():
+            assert get_policy() == PrecisionPolicy.fp64()
+            raise ValueError("planted constructor failure")
+
+        monkeypatch.setitem(cp.PROBES, "pe_latlon", fail_construction)
+        assert cp.run_probe("pe_latlon").status == "ERROR"
+        assert get_policy() == PrecisionPolicy.fp32()
+    finally:
+        set_policy(previous)
+
+
 # ---- planted failures -----------------------------------------------------
 
 def _ok(name="pe_latlon", **kw):
