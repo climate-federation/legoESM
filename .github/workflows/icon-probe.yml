@@ -1,54 +1,38 @@
 name: ICON portability probe
 
-# Throwaway: which of glibc and the jax/numpy versions breaks the bitwise tests?
+# Throwaway: do the two files that failed on AMD runners depend on XLA's per-CPU code generation?
 on:
   push:
     branches: [ci/icon-probe]
 
 jobs:
   probe:
-    name: probe ${{ matrix.image }} ${{ matrix.stack }}
+    name: probe ${{ matrix.i }}
     runs-on: ubuntu-latest
-    container: ${{ matrix.image }}
+    container: almalinux:8
     strategy:
       fail-fast: false
       matrix:
-        image: ["almalinux:8", "ubuntu:26.04"]   # glibc 2.28 and 2.43
-        stack: ["cluster", "latest"]
+        i: [0, 1, 2, 3, 4, 5, 6, 7]   # repeats, to land on different CPUs
     steps:
-      - name: System packages
-        run: |
-          if command -v dnf; then
-            dnf install -y -q git gcc gcc-c++ gcc-gfortran util-linux
-          else
-            apt-get update -qq && apt-get install -y -qq git gcc g++ gfortran util-linux curl ca-certificates
-          fi
+      - run: dnf install -y -q git gcc gcc-c++ gcc-gfortran util-linux python3.11 python3.11-devel
       - uses: actions/checkout@v4
-      - name: Python 3.11
-        run: |
-          curl -LsSf https://astral.sh/uv/install.sh | sh
-          $HOME/.local/bin/uv venv --seed --python 3.11 /venv
-          echo "/venv/bin" >> $GITHUB_PATH
-      - run: python scripts/experiment/install_federation.py --all --extras dev
-      - if: matrix.stack == 'cluster'
-        run: python -m pip install -q jax==0.9.1 jaxlib==0.9.1 numpy==2.4.3 scipy==1.17.1
       - run: |
-          python -c "import jax, jaxlib, numpy, scipy; print('VERSIONS', jax.__version__, jaxlib.__version__, numpy.__version__, scipy.__version__)"
-          ldd --version | head -1
-          lscpu | grep "Model name"
-      - name: Failing files
+          python3.11 -m venv /venv
+          echo "/venv/bin" >> "$GITHUB_PATH"
+      - run: python scripts/experiment/install_federation.py --all --extras dev
+      - run: python -m pip install -q jax==0.9.1 jaxlib==0.9.1 numpy==2.4.3 scipy==1.17.1
+      - name: Two files, default and capped
         env:
           JAX_ENABLE_X64: "1"
           JAX_PLATFORMS: cpu
         run: |
-          M=tests/atmosphere/microphysics/unit
-          for f in $M/test_icon_graupel.py $M/test_icon_2mom_setup_ext.py $M/test_icon_aes_graupel.py \
-                   $M/test_icon_effective_radius.py $M/test_icon_aes_thermo_helpers.py $M/test_icon_kessler.py \
-                   $M/test_icon_cloudice.py $M/test_icon_cloudice_smooth.py \
-                   tests/atmosphere/clouds/unit/test_icon_cloud_cover.py \
-                   tests/atmosphere/physics/turbulence/test_icon_turb_transfer.py \
-                   tests/atmosphere/physics/turbulence/test_icon_vdiff_smooth.py; do
-            echo "== $f"
-            python -m pytest "$f" --timeout=1800 --tb=line -q || echo "FAILED: $f"
+          lscpu | grep -E "Model name|^Flags"
+          for cap in "" --xla_cpu_max_isa=AVX512 --xla_cpu_max_isa=AVX2; do
+            for f in tests/atmosphere/test_icon_tb_remaining.py tests/atmosphere/physics/turbulence/test_icon_turb_diffusion_smooth.py; do
+              echo "== cap='$cap' $f"
+              XLA_FLAGS="$cap" python -m pytest "$f" --timeout=1800 --tb=line -q -k "bitwise or gap" || echo "FAILED: cap='$cap' $f"
+            done
           done
-        timeout-minutes: 90
+        shell: bash
+        timeout-minutes: 150
