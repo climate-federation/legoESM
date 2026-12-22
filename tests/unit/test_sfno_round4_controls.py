@@ -89,7 +89,7 @@ def test_generator_refuses_changed_manifest_or_unstamped_policy_before_ingestion
     with pytest.raises(SystemExit, match='clean checkout'):
         gen.main(argv)
     settings = json.loads((out / 'settings.json').read_text())
-    assert settings['precision_policy'] == 'fp64' and settings['native_storage_dtype'] == 'float64'
+    assert settings['precision_policy'] == 'fp64' and settings['native_storage_dtype'] == 'float32'
     assert settings['manifest_starts'] == ['1940-01-04T00']
     assert settings['consv_te'] == 1.0 and settings['consv_te_adiabatic'] is True
     assert settings['consv_te_include_lid'] is True and settings['w_limiter_heat_return'] is True

@@ -61,6 +61,10 @@ def test_one_sample_holds_the_advanced_state_and_its_budgets(tmp_path):
         assert ds[f"state_{k}"].dtype == np.float32
         assert np.array_equal(ds[f"state_{k}"].values, np.asarray(v, dtype=np.float32))
     assert np.array_equal(ds["state_q"].values, np.asarray(ref["q"][0], dtype=np.float32))
+    for k, v in {**ic["state"], "q": ic["q"][0]}.items():
+        assert ds[f"in_state_{k}"].dtype == np.float32
+        assert np.array_equal(ds[f"in_state_{k}"].values, np.asarray(v, dtype=np.float32))
+    assert not np.array_equal(ds["in_state_u"].values, ds["state_u"].values)
     want = gen.probe.pressure_levels(dyn, ref, view, plevs)
     for k in ("z", "t", "u", "v", "w", "q"):
         assert ds[f"out_{k}"].shape == (6 * dyn.grid.n ** 2, 2)

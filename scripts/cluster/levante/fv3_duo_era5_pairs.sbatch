@@ -7,6 +7,8 @@
 # TERRAIN HOURS DCON DCLOSE PLEVS (space-separated hPa) DELTA_T_K (K, 0 = ERA5); LIMIT is the dry-run cap;
 # CONSV_FLAGS, e.g. "--consv-te 1 --consv-te-adiabatic --consv-te-include-lid --w-limiter-heat-return";
 # YEARS (space-separated) keeps only start times in those years.
+# DATE_MANIFEST=<json> replaces FIRST, LAST, GAP_HOURS and YEARS: the training
+# starts of the requested DELTA_T_K in that file.
 #SBATCH --job-name=duo_era5_pairs
 #SBATCH --account=bb1596_gpu
 #SBATCH --partition=gpu
@@ -24,9 +26,14 @@ export PYTHONPATH="$WT/src:$(ls -d "$WT"/packages/*/ | tr '\n' ':')$WT"
 export JAX_PLATFORMS=cuda JAX_ENABLE_X64=1 PYTHONUNBUFFERED=1
 export XLA_PYTHON_CLIENT_PREALLOCATE=false
 mkdir -p "$OUT"
+if [ -n "${DATE_MANIFEST:-}" ]; then
+  SCHEDULE=(--date-manifest "$DATE_MANIFEST")
+else
+  SCHEDULE=(--first "$FIRST" --last "$LAST" --gap-hours "$GAP_HOURS")
+fi
 # shellcheck disable=SC2086
 $PY scripts/data/generate_fv3_duo_era5_pairs.py \
-    --first "$FIRST" --last "$LAST" --gap-hours "$GAP_HOURS" \
+    "${SCHEDULE[@]}" \
     --shard "$SLURM_ARRAY_TASK_ID" --n-shards "$N_SHARDS" ${LIMIT:+--limit "$LIMIT"} ${YEARS:+--years $YEARS} \
     --out-dir "$OUT" --resolution "$RES" --eta "$ETA" --km "$KM" --dt "$DT" \
     --k-split "$KSPLIT" --n-split "$NSPLIT" --terrain-filter-iter "$TERRAIN" \

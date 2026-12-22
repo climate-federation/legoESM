@@ -6,10 +6,9 @@ One Zarr store per start time, ``<out-dir>/<YYYY-MM-DDTHH>.zarr``:
 
 * ``in_*`` / ``out_*``  (cell, plev): the state at t0 and at t0 + ``--hours``
   on pressure levels (``ps`` z t u v w q; NaN outside the column), fp32;
-* ``state_*``: the full native model-level state at t0 + ``--hours`` exactly
-  as the dycore carries it (halo included), fp32.  The model-level INPUT is
-  not stored: the state build is deterministic, the sha256 of its fp64 bytes
-  is in the attrs;
+* ``in_state_*`` / ``state_*``: the full native model-level state at t0 and at
+  t0 + ``--hours`` exactly as the dycore carries it (halo included), fp32; the
+  sha256 of the input's fp64 bytes is in the attrs;
 * ``grid_static.npz`` (once per directory): cell longitude, latitude, area,
   surface height and the level table;
 * attrs: fp64 global budgets (mass, vapour, energy, angular momentum) at
@@ -124,9 +123,9 @@ def make_sample(dyn, view, ic, dt, n_steps, plevs_pa, *, native_budget_audit=Fal
     dims = lambda a: ("cell", "plev")[:np.ndim(a)]  # noqa: E731
     data = {f"{tag}_{k}": (dims(v), f32(v))
             for tag, p in (("in", p0), ("out", p1)) for k, v in p.items()}
-    native = {**b["state"], "q": b["q"][0]}
-    data.update({f"state_{k}": (tuple(f"{k}_dim{i}" for i in range(np.ndim(v))), f32(v))
-                 for k, v in native.items()})
+    for tag, end in (("in_state", ic), ("state", b)):
+        data.update({f"{tag}_{k}": (tuple(f"{k}_dim{i}" for i in range(np.ndim(v))), f32(v))
+                     for k, v in {**end["state"], "q": end["q"][0]}.items()})
     ds = xr.Dataset(data, coords={"plev": np.asarray(plevs_pa, dtype=np.float64)})
     ds["plev"].attrs["units"] = "Pa"
     ds.attrs["missing"] = ("NaN in in_*/out_* = the pressure level is below the "
@@ -227,7 +226,7 @@ def main(argv=None):
                      and not (k in ('years', 'first', 'last', 'gap_hours') and v is None)
                      and not (k == 'native_budget_audit' and not v)}
     settings = json.dumps({**settings_dict, **schedule_identity,
-                           'precision_policy': 'fp64', 'native_storage_dtype': 'float64'}, sort_keys=True)
+                           'precision_policy': 'fp64', 'native_storage_dtype': 'float32'}, sort_keys=True)
     stage = tmp / "settings.json"
     stage.unlink(missing_ok=True)        # never write through a link to the published file
     stage.write_text(settings)
