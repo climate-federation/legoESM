@@ -398,6 +398,8 @@ def make_convection_physics(
     *,
     defer_detrainment: bool = False,
     defer_to_cloudsc: bool = False,
+    icon_koe: bool = False,
+    koe_config=None,
     icon_mtnmask=None,
 ) -> Callable:
     """Create a physics function for convection matching a model's signature.
@@ -437,6 +439,10 @@ def make_convection_physics(
     Callable
         Physics function with the correct signature for the model.
     """
+    if (icon_koe and convection_config.scheme == "bechtold"
+            and convection_config.bechtold.ifs_variant == "icon"):
+        raise ValueError("ICON Bechtold requires a KOE plume mapping")
+
     # ``model_type="mpas"`` reuses the hydrostatic factory: the column
     # physics bridge in ``_make_hydrostatic_convection`` reshapes
     # ``(*shape_2d, nlev)`` to ``(ncol, nlev)`` and never touches grid
@@ -448,7 +454,8 @@ def make_convection_physics(
     if model_type in ("hydrostatic", "mpas"):
         return _make_hydrostatic_convection(
             convection_config, dt, defer_detrainment=defer_detrainment,
-            defer_to_cloudsc=defer_to_cloudsc, icon_mtnmask=icon_mtnmask)
+            defer_to_cloudsc=defer_to_cloudsc, icon_koe=icon_koe, koe_config=koe_config,
+            icon_mtnmask=icon_mtnmask)
     if defer_to_cloudsc:
         raise ValueError(
             "defer_to_cloudsc is implemented by the hydrostatic/MPAS bridge "
@@ -460,7 +467,8 @@ def make_convection_physics(
     if model_type == "nonhydrostatic":
         return _make_nonhydrostatic_convection(convection_config, dt)
     elif model_type == "spectral_pe":
-        return _make_spectral_pe_convection(convection_config, dt)
+        return _make_spectral_pe_convection(
+            convection_config, dt, icon_koe=icon_koe, koe_config=koe_config)
     else:
         raise ValueError(
             f"Unknown model_type: {model_type!r}. "
@@ -498,6 +506,8 @@ def _make_hydrostatic_convection(
     dt: float,
     defer_detrainment: bool = False,
     defer_to_cloudsc: bool = False,
+    icon_koe: bool = False,
+    koe_config=None,
     icon_mtnmask=None,
 ) -> Callable:
     """Create convection physics_fn for PrimitiveEquationModel.
@@ -878,6 +888,8 @@ def _make_hydrostatic_convection(
                     land_frac=_land_frac,
                     shf_w_m2=_shf,
                     lhf_w_m2=_lhf,
+                    icon_koe=icon_koe,
+                    koe_config=koe_config,
                     # GLOBAL column ids for the decomposition-invariant
                     # per-column draw (a lat-band SPMD shard's carry chunk
                     # holds its own global ids); None => leaf arange.
@@ -951,6 +963,8 @@ def _make_hydrostatic_convection(
                     dq_v_dt_pbl=phys_state.turb_tendency_qv.reshape(ncol, nlev),
                     surface_moisture_flux=phys_state.evap_sfc.reshape(ncol),
                     land_frac=land_fraction_for_columns(grid, ncol, scheme_config),
+                    icon_koe=icon_koe,
+                    koe_config=koe_config,
                     sigma=jnp.broadcast_to(
                         sigma_coord.sigma_full, (ncol, nlev)).astype(_state_dtype),
                 )
@@ -1283,6 +1297,9 @@ def _make_hydrostatic_convection(
                     "together (the CAM6 deepcu consumer refuses one without "
                     f"the other); got mass_flux_up={conv_out.mass_flux_up is not None}, "
                     f"icwmr={conv_out.icwmr is not None}.")
+            if conv_out.icon_koe_convection is not None:
+                conv_prog_out["icon_koe_convection"] = (conv_out.icon_koe_convection,
+                                                      conv_out.dq_c_conv_dt)
             if _defer:
                 conv_prog_out = {**conv_prog_out, "conv_dlf": _dlf_pub}
             if _cloudsc_pub is not None:
@@ -1840,6 +1857,7 @@ def _make_nonhydrostatic_convection(
 def _make_spectral_pe_convection(
     convection_config: ConvectionConfig,
     dt: float,
+    *, icon_koe: bool = False, koe_config=None,
 ) -> Callable:
     """Create convection physics_fn for SpectralPEModel.
 
@@ -2094,6 +2112,8 @@ def _make_spectral_pe_convection(
                     # holds its own global ids); None => leaf arange.
                     col_index=(getattr(phys_state, "col_index", None)
                                if phys_state is not None else None),
+                    icon_koe=icon_koe,
+                    koe_config=koe_config,
                 )
                 conv_prog_out = {
                     "conv_prog_profile": prog_new_profile,
@@ -2222,6 +2242,10 @@ def _make_spectral_pe_convection(
                                      **_mf_pub}
                 else:
                     conv_prog_out = _mf_pub
+
+        if icon_koe and scheme_name == "bechtold" and conv_out.icon_koe_convection is not None:
+            conv_prog_out["icon_koe_convection"] = (conv_out.icon_koe_convection,
+                                                   conv_out.dq_c_conv_dt)
 
         # Transform T tendency to spectral space.
         dT_hat = sh_analysis_3d(grid, dT_dt)

@@ -9,6 +9,7 @@ from legoesm.atmosphere.physics.microphysics.integration import (
     get_microphysics_fn, make_microphysics_physics, min_tracer_slots,
 )
 from legoesm.core.tracers import (
+    PARTICLE_LIQUID_PARENTS,
     N_INACT_SCHEMES, N_INACT_TRACER, make_full_moisture_registry, option_tracers,
 )
 from legoesm.driver.config import DycoreConfig, ExperimentConfig, GridConfig, OutputConfig
@@ -33,6 +34,26 @@ def config(scheme):
         n_devices=1, turbulence="none", radiation="none", convection="none",
         microphysics=scheme, gravity_wave_drag="none", cloud_scheme="none",
         precision="fp64")
+
+
+_LWF_SEEDS = {"q_g": 1e-3, "N_g": 1e5, "qgl": 2.5e-4,
+              "q_h": 1e-3, "N_h": 1e5, "qhl": 5e-4}
+
+
+def _seed_particle_liquid(state):
+    fields = state.tracers
+    return state._replace(tracers={
+        **fields, **{k: fields[k].replace(data=fields[k].data.at[..., -1].set(value))
+                     for k, value in _LWF_SEEDS.items()}})
+
+
+def _assert_particle_liquid(tracers, *, width_rel):
+    for liquid, parent in PARTICLE_LIQUID_PARENTS:
+        ql, q = tracers[liquid], np.maximum(tracers[parent], 0.0)
+        slack = q * (width_rel / 2.0)
+        assert np.any(ql > 0.0), liquid
+        assert np.all(ql >= -slack), liquid
+        assert np.all(ql <= q + slack), liquid
 
 
 def test_option_registry_and_lane_dispatch():
@@ -106,11 +127,12 @@ def test_mpas_step_and_old_checkpoint(tmp_path):
     np.testing.assert_array_equal(tracer.data, 0.0)
 
 
-@pytest.mark.parametrize("variant", ["gsam_m2005", "icon_2mom"])
-def test_mpas_pe_seifert_beheng_dispatch_and_restart(variant, tmp_path):
+@pytest.mark.parametrize("variant,lwf", [("gsam_m2005", False),
+                                          ("icon_2mom", False), ("icon_2mom", True)])
+def test_mpas_pe_seifert_beheng_dispatch_and_restart(variant, lwf, tmp_path):
     import jax.numpy as jnp
 
-    cfg = config("seifert_beheng")._replace(seifert_beheng_variant=variant)
+    cfg = config("seifert_beheng")._replace(seifert_beheng_variant=variant, icon_2mom_lprogmelt=lwf)
     driver = ModelDriver(cfg, output_dir=tmp_path)
     driver.setup()
     extra = option_tracers(cfg)
@@ -118,14 +140,20 @@ def test_mpas_pe_seifert_beheng_dispatch_and_restart(variant, tmp_path):
         make_full_moisture_registry().names + tuple(t.name for t in extra))
     if extra:
         micro = MicrophysicsConfig(scheme="seifert_beheng",
-                                   seifert_beheng=SeifertBehengConfig(variant=variant))
+                                   seifert_beheng=SeifertBehengConfig(variant=variant, icon_2mom_lprogmelt=lwf))
         dt = 1.0
         seeded, water, widths = _seed_hydrostatic_closure_column(driver.state, micro)
         bridge = make_microphysics_physics(micro, "mpas", dt)
         out = bridge(seeded, driver.grid, driver.sigma)
         _assert_hydrostatic_column_water(seeded, water, widths, out, driver.sigma, dt)
+    if lwf:
+        driver.state = seeded
     assert driver.run(segment_callback=lambda *_: None) == "COMPLETED"
     assert all(np.isfinite(x).all() for x in jax.tree.leaves(driver.state))
+    if lwf:
+        _assert_particle_liquid(
+            {k: f.data for k, f in driver.state.tracers.items()},
+            width_rel=driver.physics.micro_config.icon_2mom_lwf_bound_width_rel)
     if not extra:
         return
 
@@ -133,7 +161,8 @@ def test_mpas_pe_seifert_beheng_dispatch_and_restart(variant, tmp_path):
         field = driver.state.tracers[tracer.name]
         assert np.all(np.asarray(field.data) >= 0)
         assert field.units == tracer.units
-        driver.state.tracers[tracer.name] = field.replace(data=jnp.full_like(field.data, i))
+        if not lwf:
+            driver.state.tracers[tracer.name] = field.replace(data=jnp.full_like(field.data, i))
     expected = driver.state
     driver.save_checkpoint(2, 0.0)
     path = tmp_path / "checkpoint_day_0000.npz"
@@ -141,7 +170,7 @@ def test_mpas_pe_seifert_beheng_dispatch_and_restart(variant, tmp_path):
     for actual, saved in zip(jax.tree.leaves(driver.state), jax.tree.leaves(expected), strict=True):
         np.testing.assert_array_equal(actual, saved)
 
-    extra_names = {t.name for t in extra}
+    extra_names = {"qgl", "qhl"} if lwf else {t.name for t in extra}
     with np.load(path) as d:
         old = {k: d[k] for k in d.files if k.removeprefix("trc_") not in extra_names}
     old["tracer_names"] = [name for name in old["tracer_names"] if name not in extra_names]
@@ -151,6 +180,12 @@ def test_mpas_pe_seifert_beheng_dispatch_and_restart(variant, tmp_path):
     for name, field in driver.state.tracers.items():
         value = 0.0 if name in extra_names else expected.tracers[name].data
         np.testing.assert_array_equal(field.data, value)
+    if lwf:
+        legacy = ModelDriver(cfg._replace(icon_2mom_lprogmelt=False),
+                             output_dir=tmp_path / "lwf_off")
+        legacy.setup()
+        with pytest.raises(ValueError, match="option tracers.*qgl.*qhl"):
+            legacy.load_checkpoint(path)
 
 
 @pytest.mark.parametrize("scheme,variant", [
@@ -185,6 +220,29 @@ def test_nuclei_positivity_uses_conservative_number_transport():
     assert not np.isclose((jnp.maximum(n_inact, 0.0) * dp).sum(), (n_inact * dp).sum())
 
 
+def test_particle_liquid_is_bounded_after_parent_borrow():
+    import jax.numpy as jnp
+    from legoesm.core.conservation import apply_water_positivity
+
+    mass = jnp.array([[1.0, 3.0]])
+    parent = jnp.array([[-1e-4, 2e-4]])
+    liquid = jnp.array([[0.0, 2e-4]])
+    tracers = {"q_g": parent, "qgl": liquid, "q_h": parent, "qhl": liquid}
+
+    @jax.jit
+    def fix(values):
+        return apply_water_positivity(
+            values, None, mass, conservative=True, energy_consistent=False, area=None, width_rel=0.0)[0]
+
+    fixed = fix(tracers)
+    for subset, total in PARTICLE_LIQUID_PARENTS:
+        assert np.all(fixed[total] >= 0)
+        np.testing.assert_array_equal(fixed[subset], fixed[total])
+        np.testing.assert_allclose(jnp.sum(fixed[total] * mass), jnp.sum(parent * mass),
+                                   rtol=1e-12, atol=0.0)
+        assert np.any(fixed[subset] < liquid)
+
+
 @pytest.mark.parametrize("scheme,variant", [
     ("icon_cloudice", "escomp"), ("icon_cloudice2mom", "escomp"),
     ("kessler", "icon"),
@@ -214,24 +272,26 @@ def test_scm_icon_stage5(scheme, variant):
         assert N_INACT_TRACER not in final.tracers
 
 
-@pytest.mark.parametrize("scheme,variant", [
-    ("seifert_beheng", "gsam_m2005"),
-    ("seifert_beheng", "icon_2mom"),
-    ("icon_cloudice2mom", "gsam_m2005"),
+@pytest.mark.parametrize("scheme,variant,lwf", [
+    ("seifert_beheng", "gsam_m2005", False),
+    ("seifert_beheng", "icon_2mom", False),
+    ("seifert_beheng", "icon_2mom", True),
+    ("icon_cloudice2mom", "gsam_m2005", False),
 ])
-def test_scm_public_option_dispatch_and_subsidence(scheme, variant):
+def test_scm_public_option_dispatch_and_subsidence(scheme, variant, lwf):
     import jax.numpy as jnp
     from legoesm.atmosphere.forcing.scm.scm import SingleColumnModel
-    from legoesm.atmosphere.forcing.scm.scm_forcing import SCMForcing
+    from legoesm.atmosphere.forcing.scm.scm_forcing import SCMForcing, compute_forcing_tendencies
     from legoesm.atmosphere.physics.combined import PhysicsConfig
 
     cfg = MicrophysicsConfig(scheme=scheme,
-                             seifert_beheng=SeifertBehengConfig(variant=variant))
+                             seifert_beheng=SeifertBehengConfig(variant=variant, icon_2mom_lprogmelt=lwf))
     extra = option_tracers(cfg)
     subsidence = jnp.full(3, -0.01)
+    forcing = SCMForcing(subsidence_w=lambda _: subsidence)
     model = SingleColumnModel.create(
         physics_config=PhysicsConfig(microphysics=cfg), nlev=3, dt=30.0,
-        T_profile=jnp.full(3, 285.0), forcing=SCMForcing(subsidence_w=lambda _: subsidence))
+        T_profile=jnp.full(3, 285.0), forcing=forcing)
     assert tuple(model.state.tracers) == (
         make_full_moisture_registry().names + tuple(t.name for t in extra))
     for t in extra:
@@ -241,9 +301,21 @@ def test_scm_public_option_dispatch_and_subsidence(scheme, variant):
         model.state.tracers[N_INACT_TRACER] = nuclei.replace(
             data=nuclei.data.at[..., 0].set(100.0))
 
+    if lwf:
+        model.state = _seed_particle_liquid(model.state)
+        seeded = model.state._replace(tracers={
+            k: f.replace(data=jnp.flip(f.data, axis=-1)) for k, f in model.state.tracers.items()})
+        forced = compute_forcing_tendencies(
+            seeded, model.sigma_coord, forcing, 0.0, option_tracers=extra)
+        for liquid, _ in PARTICLE_LIQUID_PARENTS:
+            assert np.all(forced.tracer_tendencies[liquid].data[..., 1] > 0.0)
     final = model.step()
     final = model.step()
     assert all(np.isfinite(x).all() for x in jax.tree.leaves(final))
+    if lwf:
+        _assert_particle_liquid(
+            {k: f.data for k, f in final.tracers.items()},
+            width_rel=cfg.seifert_beheng.icon_2mom_lwf_bound_width_rel)
     for t in extra:
         assert np.all(np.asarray(final.tracers[t.name].data) >= 0)
     if extra:
@@ -264,7 +336,11 @@ def _seed_hydrostatic_closure_column(state, micro):
         fields["q_h"] = fields["q_h"].replace(data=hail.at[..., -2].set(widths["presence_width"] / 3))
         fields["N_h"] = fields["N_h"].replace(data=fields["N_h"].data.at[..., -1].set(1e5))
         water += ("q_h",)
-    return state._replace(tracers=fields), water, widths
+    state = state._replace(tracers=fields)
+    if micro.seifert_beheng.icon_2mom_lprogmelt:
+        state = _seed_particle_liquid(state)
+        widths = None  # RL8 restores positive trace condensate.
+    return state, water, widths
 
 
 def _assert_hydrostatic_column_water(state, water, widths, out, coord, dt):
@@ -287,18 +363,19 @@ def _assert_hydrostatic_column_water(state, water, widths, out, coord, dt):
                   <= 1e-12 * (before + entry_delta))
 
 
-@pytest.mark.parametrize("scheme,variant", [
-    ("seifert_beheng", "icon_2mom"),
-    ("icon_cloudice2mom", "gsam_m2005"),
+@pytest.mark.parametrize("scheme,variant,lwf", [
+    ("seifert_beheng", "icon_2mom", False),
+    ("seifert_beheng", "icon_2mom", True),
+    ("icon_cloudice2mom", "gsam_m2005", False),
 ])
-def test_scm_option_kernel_closes_host_column_water(scheme, variant):
+def test_scm_option_kernel_closes_host_column_water(scheme, variant, lwf):
     import jax.numpy as jnp
     from legoesm.atmosphere.forcing.scm.scm import SingleColumnModel, with_prescribed_w
     from legoesm.atmosphere.forcing.scm.scm_forcing import SCMForcing
     from legoesm.atmosphere.physics.combined import PhysicsConfig
 
     cfg = MicrophysicsConfig(scheme=scheme,
-                             seifert_beheng=SeifertBehengConfig(variant=variant))
+                             seifert_beheng=SeifertBehengConfig(variant=variant, icon_2mom_lprogmelt=lwf))
     dt = 1.0
     forcing = SCMForcing(subsidence_w=lambda _: jnp.full(3, -0.01))
     model = SingleColumnModel.create(
@@ -371,12 +448,13 @@ def test_spectral_icon_stage5(dycore, scheme, variant, tmp_path):
 
 @pytest.mark.parametrize("vertical_coord", ["sigma", "hybrid"])
 @pytest.mark.parametrize("column_lane", [False, True], ids=["grid", "columns"])
-@pytest.mark.parametrize("scheme,variant", [
-    ("seifert_beheng", "gsam_m2005"),
-    ("icon_cloudice2mom", "gsam_m2005"),
-    ("seifert_beheng", "icon_2mom"),
+@pytest.mark.parametrize("scheme,variant,lwf", [
+    ("seifert_beheng", "gsam_m2005", False),
+    ("icon_cloudice2mom", "gsam_m2005", False),
+    ("seifert_beheng", "icon_2mom", False),
+    ("seifert_beheng", "icon_2mom", True),
 ])
-def test_spectral_pe_option_run_and_restart(scheme, variant, vertical_coord, column_lane, tmp_path):
+def test_spectral_pe_option_run_and_restart(scheme, variant, lwf, vertical_coord, column_lane, tmp_path):
     import jax.numpy as jnp
 
     cfg = config(scheme)._replace(
@@ -384,7 +462,7 @@ def test_spectral_pe_option_run_and_restart(scheme, variant, vertical_coord, col
         dycore=DycoreConfig(model_type="hydrostatic", discretization="spectral",
                             dt=300.0, fix_mass=False, energy_fixer=False,
                             column_lane=column_lane),
-        seifert_beheng_variant=variant)
+        seifert_beheng_variant=variant, icon_2mom_lprogmelt=lwf)
     cfg.validate_strict()
     driver = ModelDriver(cfg, output_dir=tmp_path)
     driver.setup()
@@ -397,6 +475,8 @@ def test_spectral_pe_option_run_and_restart(scheme, variant, vertical_coord, col
         if tracer.name == "n_inact":
             driver.state.tracers[tracer.name] = field.replace(
                 data=jnp.full_like(field.data, 100.0))
+    if lwf:
+        driver.state = _seed_particle_liquid(driver.state)
     run_kwargs = {"segment_callback": lambda *_: None} if column_lane else {}
     assert driver.run(**run_kwargs) == "COMPLETED"
     saved_state = driver.state
@@ -404,6 +484,10 @@ def test_spectral_pe_option_run_and_restart(scheme, variant, vertical_coord, col
     for tracer in extra:
         assert np.all(np.asarray(saved_state.tracers[tracer.name].data) >= 0)
 
+    if lwf:
+        _assert_particle_liquid(
+            {k: f.data for k, f in saved_state.tracers.items()},
+            width_rel=driver.physics.micro_config.icon_2mom_lwf_bound_width_rel)
     path = next(tmp_path.glob("checkpoint_day_*.npz"))
     driver.load_checkpoint(path)
     if column_lane:
@@ -417,7 +501,7 @@ def test_spectral_pe_option_run_and_restart(scheme, variant, vertical_coord, col
         for a, b in zip(jax.tree.leaves(driver.state), jax.tree.leaves(saved_state)):
             np.testing.assert_array_equal(a, b)
     if extra:
-        extra_names = {t.name for t in extra}
+        extra_names = {"qgl", "qhl"} if lwf else {t.name for t in extra}
         with np.load(path) as d:
             old = {k: d[k] for k in d.files if k.removeprefix("trc_") not in extra_names}
         if column_lane:
@@ -434,13 +518,20 @@ def test_spectral_pe_option_run_and_restart(scheme, variant, vertical_coord, col
         for name, field in driver.state.tracers.items():
             expected = 0.0 if name in extra_names else saved_state.tracers[name].data
             np.testing.assert_array_equal(field.data, expected)
+    if lwf:
+        legacy = ModelDriver(cfg._replace(icon_2mom_lprogmelt=False),
+                             output_dir=tmp_path / "lwf_off")
+        legacy.setup()
+        with pytest.raises(ValueError, match="option tracers.*qgl.*qhl"):
+            legacy.load_checkpoint(path)
 
 
-@pytest.mark.parametrize("scheme,variant", [
-    ("icon_cloudice2mom", "gsam_m2005"),
-    ("seifert_beheng", "icon_2mom"),
+@pytest.mark.parametrize("scheme,variant,lwf", [
+    ("icon_cloudice2mom", "gsam_m2005", False),
+    ("seifert_beheng", "icon_2mom", False),
+    ("seifert_beheng", "icon_2mom", True),
 ])
-def test_spectral_hybrid_adapter_uses_native_full_level_omega(scheme, variant, monkeypatch, tmp_path):
+def test_spectral_hybrid_adapter_uses_native_full_level_omega(scheme, variant, lwf, monkeypatch, tmp_path):
     import jax.numpy as jnp
     from legoesm.atmosphere.dynamics.gcm.spectral_pe import (
         spectral_host_omega, spectral_pe_to_grid,
@@ -454,11 +545,11 @@ def test_spectral_hybrid_adapter_uses_native_full_level_omega(scheme, variant, m
         grid=GridConfig(grid_type="gaussian", resolution=8, nlev=8, vertical_coord="hybrid"),
         dycore=DycoreConfig(model_type="hydrostatic", discretization="spectral",
                             dt=300.0, fix_mass=False, energy_fixer=False),
-        seifert_beheng_variant=variant)
+        seifert_beheng_variant=variant, icon_2mom_lprogmelt=lwf)
     driver = ModelDriver(exp, output_dir=tmp_path)
     driver.setup()
-    cfg = MicrophysicsConfig(scheme=scheme,
-                             seifert_beheng=SeifertBehengConfig(variant=variant))
+    cfg = MicrophysicsConfig(scheme=scheme, seifert_beheng=SeifertBehengConfig(
+        variant=variant, icon_2mom_lprogmelt=lwf))
     grid, coord = driver.grid, driver.sigma
     state = driver.state
     q = {name: field.data for name, field in state.tracers.items()}
@@ -472,6 +563,9 @@ def test_spectral_hybrid_adapter_uses_native_full_level_omega(scheme, variant, m
         q["q_h"] = q["q_h"].at[..., -2].set(widths["presence_width"] / 3)
         q["N_h"] = q["N_h"].at[..., -1].set(1e5)
         water += ("q_h",)
+    if lwf:
+        for k, value in _LWF_SEEDS.items():
+            q[k] = q[k].at[..., -1].set(value)
     divergence = 1e-6 * jnp.sin(grid.lat2d)[..., None] * coord.sigma_full
     state = state._replace(
         div_hat=state.div_hat.replace(data=sh_analysis_3d(grid, divergence)),
@@ -505,7 +599,7 @@ def test_spectral_hybrid_adapter_uses_native_full_level_omega(scheme, variant, m
     mass, = calls
     before = jnp.sum(sum(q[k] for k in water).reshape(mass.shape) * mass, axis=-1)
     entry_delta = jnp.zeros_like(before)
-    if variant == "icon_2mom":
+    if variant == "icon_2mom" and not lwf:
         entry_delta = jnp.sum(sum(
             icon._entry_clip(icon.Switches(widths), q[k]) - q[k]
             for k in water[2:]).reshape(mass.shape) * mass, axis=-1)
@@ -515,17 +609,23 @@ def test_spectral_hybrid_adapter_uses_native_full_level_omega(scheme, variant, m
     assert np.all(precip > 0)
     assert np.all(np.abs(change + dt * precip.reshape(-1) - entry_delta)
                   <= 1e-12 * (before + entry_delta))
+    if lwf:
+        _assert_particle_liquid({
+            name: value + dt * tendency.tracers[name].data for name, value in q.items()},
+            width_rel=0.0)
 
 
-@pytest.mark.parametrize("vertical_coord,scheme,variant", [
-    ("sigma", "seifert_beheng", "icon_2mom"),
-    ("sigma", "icon_cloudice2mom", "gsam_m2005"),
-    ("hybrid", "seifert_beheng", "icon_2mom"),
-    ("hybrid", "icon_cloudice2mom", "gsam_m2005"),
-    ("hybrid", "thompson", "gsam_m2005"),
+@pytest.mark.parametrize("vertical_coord,scheme,variant,lwf", [
+    ("sigma", "seifert_beheng", "icon_2mom", False),
+    ("sigma", "seifert_beheng", "icon_2mom", True),
+    ("sigma", "icon_cloudice2mom", "gsam_m2005", False),
+    ("hybrid", "seifert_beheng", "icon_2mom", False),
+    ("hybrid", "seifert_beheng", "icon_2mom", True),
+    ("hybrid", "icon_cloudice2mom", "gsam_m2005", False),
+    ("hybrid", "thompson", "gsam_m2005", False),
 ])
 @pytest.mark.parametrize("grid_type", ["cubed_sphere", "latlon"])
-def test_gridpoint_option_column_closure(grid_type, scheme, variant, vertical_coord):
+def test_gridpoint_option_column_closure(grid_type, scheme, variant, lwf, vertical_coord):
     import jax.numpy as jnp
     from legoesm import constants
     from legoesm.atmosphere.physics.microphysics import _icon_2mom as icon
@@ -534,7 +634,7 @@ def test_gridpoint_option_column_closure(grid_type, scheme, variant, vertical_co
     from legoesm.grids.latlon import create_latlon_grid
     from legoesm.grids.vertical import create_sigma_coordinate, standard_hybrid_levels
 
-    cfg = config(scheme)._replace(seifert_beheng_variant=variant)
+    cfg = config(scheme)._replace(seifert_beheng_variant=variant, icon_2mom_lprogmelt=lwf)
     grid = create_cubed_sphere(4) if grid_type == "cubed_sphere" else create_latlon_grid(4, 8)
     sigma = (standard_hybrid_levels(5) if vertical_coord == "hybrid"
              else create_sigma_coordinate(5))
@@ -556,6 +656,10 @@ def test_gridpoint_option_column_closure(grid_type, scheme, variant, vertical_co
         options["q_h"] = z.at[..., -1].set(1e-3).at[..., -2].set(widths["presence_width"] / 3)
         options["N_h"] = z.at[..., -1].set(1e5)
         water_names += ("q_h",)
+
+    if lwf:
+        for k, value in _LWF_SEEDS.items():
+            (q if k in q else options)[k] = (q if k in q else options)[k].at[..., -1].set(value)
 
     def step(**extra):
         return pipeline.physics_step_no_rad(
@@ -603,7 +707,7 @@ def test_gridpoint_option_column_closure(grid_type, scheme, variant, vertical_co
                  for k in water_names}
         before = jnp.sum(sum(water[n] for n in water_names) * dp_g, axis=-1)
         delta = jnp.zeros_like(before)
-        if switches is not None:
+        if switches is not None and not lwf:
             delta = jnp.sum(sum(icon._entry_clip(switches, water[n]) - water[n]
                                for n in water_names[2:]) * dp_g, axis=-1)
             if i == 0:
@@ -617,6 +721,9 @@ def test_gridpoint_option_column_closure(grid_type, scheme, variant, vertical_co
         assert np.all(np.isfinite(T))
         for value in options.values():
             assert np.all(np.isfinite(value) & (value >= 0))
+    if lwf:
+        _assert_particle_liquid({**q, **options}, width_rel=0.0)
+
 
 
 def _audit_option_column_water(kernel, completed, entry_clips=None):
@@ -625,7 +732,10 @@ def _audit_option_column_water(kernel, completed, entry_clips=None):
     from legoesm.atmosphere.physics.microphysics import _icon_2mom as icon
 
     def check(before, entry_delta, change, precip):
-        assert np.all(np.abs(change + precip - entry_delta) <= 1e-12 * (before + entry_delta))
+        residual = np.abs(change + precip - entry_delta)
+        assert np.all(residual <= 1e-12 * (before + entry_delta)), (
+            f"column water residual {np.max(residual):.8e} kg/m2 after entry cleanup "
+            f"of up to {np.max(np.abs(entry_delta)):.8e} kg/m2")
         completed.append(bool(np.any(precip > 0)))
         if entry_clips is not None:
             entry_clips.append(bool(np.any(np.abs(entry_delta) > 1e-12 * before)))
@@ -640,12 +750,19 @@ def _audit_option_column_water(kernel, completed, entry_clips=None):
         before = jnp.sum((q_v + sum(condensates)) * weight, axis=-1)
         entry_delta = jnp.zeros_like(before)
         if hydrometeors.q_h is not None:
-            switches = icon.Switches(icon.icon_2mom_widths(config.icon_2mom))
-            entry_delta = jnp.sum(sum(icon._entry_clip(switches, q) - q
-                                      for q in condensates[1:]) * weight, axis=-1)
+            if config.icon_2mom_lprogmelt:
+                # RL8 restores positive trace condensate and retains ICON's
+                # entry cleanup of negative precipitating species.
+                entry_delta = jnp.sum(sum(jnp.maximum(-q, 0.0)
+                                          for q in condensates[1:]) * weight, axis=-1)
+            else:
+                switches = icon.Switches(icon.icon_2mom_widths(config.icon_2mom))
+                entry_delta = jnp.sum(sum(icon._entry_clip(switches, q) - q
+                                          for q in condensates[1:]) * weight, axis=-1)
         rates = out.dq_v_dt + sum(getattr(out, f"d{n}_dt") for n in names)
         change = dt * jnp.sum(rates * weight, axis=-1)
-        jax.debug.callback(check, before, entry_delta, change, dt * out.precipitation)
+        jax.debug.callback(check, before, entry_delta, change, dt * out.precipitation,
+                           partitioned=True)
         return out
 
     return audited
@@ -713,32 +830,33 @@ def test_fv3_duo_option_uses_post_remap_full_level_omega(scheme, variant, tmp_pa
     assert checked
 
 
-@pytest.mark.parametrize("scheme,variant", [
-    ("seifert_beheng", "icon_2mom"),
-    ("icon_cloudice2mom", "gsam_m2005"),
+@pytest.mark.parametrize("scheme,variant,lwf", [
+    ("seifert_beheng", "icon_2mom", False),
+    ("seifert_beheng", "icon_2mom", True),
+    ("icon_cloudice2mom", "gsam_m2005", False),
 ])
 @pytest.mark.parametrize("lane", [
     "fv3-closed", "fv3-column", "sb81-column", "as83-column", "per-step", "compiled",
     "per-step-hybrid", "compiled-hybrid",
     "spmd-step-hybrid", "spmd-compiled-hybrid",
 ])
-def test_remaining_option_lanes(lane, scheme, variant, tmp_path, monkeypatch):
+def test_remaining_option_lanes(lane, scheme, variant, lwf, tmp_path, monkeypatch):
     import jax
     import jax.numpy as jnp
 
     spmd = lane.startswith("spmd")
     if spmd and jax.local_device_count() < 2:
         pytest.skip("needs two devices for lat-band SPMD")
-    cfg = _s7b_driver_config(lane, scheme, variant)
+    cfg = _s7b_driver_config(lane, scheme, variant)._replace(icon_2mom_lprogmelt=lwf)
     opts = tuple(t.name for t in option_tracers(cfg))
     driver = ModelDriver(cfg, output_dir=str(tmp_path / "run"))
     legacy = ModelDriver(
-        cfg._replace(microphysics="seifert_beheng", seifert_beheng_variant="gsam_m2005"),
+        cfg._replace(microphysics="seifert_beheng", seifert_beheng_variant="gsam_m2005", icon_2mom_lprogmelt=False),
         output_dir=str(tmp_path / "legacy"))
     assert legacy.tracer_registry.names == make_full_moisture_registry().names
     assert driver.tracer_registry.names == legacy.tracer_registry.names + opts
     completed = []
-    entry_clips = [] if lane.endswith("-hybrid") and "q_h" in opts else None
+    entry_clips = [] if lane.endswith("-hybrid") and "q_h" in opts and not lwf else None
     if spmd:
         from importlib import import_module
         from legoesm.driver.kernel_registry import MICROPHYSICS_REGISTRY
@@ -758,6 +876,8 @@ def test_remaining_option_lanes(lane, scheme, variant, tmp_path, monkeypatch):
             driver.physics.micro_fn, completed, entry_clips)
 
     seeds = {"q_r": 1e-3, "N_r": 1e5, "n_inact": 1e5}
+    if lwf:
+        seeds.update(_LWF_SEEDS)
     if lane == "fv3-closed":
         fresh = driver._fv3_duo_fresh_ic
 
@@ -793,6 +913,14 @@ def test_remaining_option_lanes(lane, scheme, variant, tmp_path, monkeypatch):
         final = {k: v.data for k, v in driver.state.tracers.items()}
     else:
         final = driver.tracers
+    if lwf:
+        bound_width = driver.physics.micro_config.icon_2mom_lwf_bound_width_rel
+        if lane == "fv3-closed":
+            ng, n = driver.model.grid.ng, driver.model.grid.n
+            _assert_particle_liquid({k: v[:, ng:ng+n, ng:ng+n, :] for k, v in final.items()},
+                                    width_rel=bound_width)
+        else:
+            _assert_particle_liquid(final, width_rel=bound_width)
     for name in opts:
         assert np.all(np.isfinite(final[name]))
         # FV3 halo values are interpolation workspaces. Positivity is a
@@ -830,18 +958,19 @@ def test_remaining_option_lanes(lane, scheme, variant, tmp_path, monkeypatch):
         for name in ("T", "p_s", "phis", "u", "v"):
             np.testing.assert_array_equal(getattr(started, name).data, getattr(loaded, name).data)
 
+    missing_names = ("qgl", "qhl") if lwf else opts
     with np.load(checkpoints[-1]) as data:
         old = {k: data[k] for k in data.files
-               if k.removeprefix("carry_dmtr_").removeprefix("trc_") not in opts}
+               if k.removeprefix("carry_dmtr_").removeprefix("trc_") not in missing_names}
     if "tracer_names" in old:
-        old["tracer_names"] = np.asarray([n for n in old["tracer_names"] if n not in opts])
+        old["tracer_names"] = np.asarray([n for n in old["tracer_names"] if n not in missing_names])
     table_key = ("fv3duo_tracer_names" if lane.startswith("fv3") else
                  "latloncol_tracer_names" if lane.endswith("column") else None)
     if table_key is not None:
         leaf_prefix = "q_" if lane.startswith("fv3") else "latloncol_q_"
         names = old[table_key]
         kept = [(name, old.pop(f"{leaf_prefix}{i}")) for i, name in enumerate(names)]
-        kept = [(name, value) for name, value in kept if name not in opts]
+        kept = [(name, value) for name, value in kept if name not in missing_names]
         old[table_key] = np.asarray([n for n, _ in kept])
         old.update({f"{leaf_prefix}{i}": value for i, (_, value) in enumerate(kept)})
         if lane.startswith("fv3"):
@@ -856,33 +985,41 @@ def test_remaining_option_lanes(lane, scheme, variant, tmp_path, monkeypatch):
     else:
         restored = resumed.tracers
     for name in opts:
-        np.testing.assert_array_equal(restored[name], 0.0)
+        np.testing.assert_array_equal(
+            restored[name], 0.0 if name in missing_names else final[name])
 
-    if lane == "fv3-closed":
-        guard_config = cfg._replace(microphysics="kessler", seifert_beheng_variant="gsam_m2005")
+    if lwf:
+        legacy = ModelDriver(cfg._replace(icon_2mom_lprogmelt=False),
+                             output_dir=str(tmp_path / "guard"))
+    elif lane == "fv3-closed":
+        guard_config = cfg._replace(microphysics="kessler", seifert_beheng_variant="gsam_m2005", icon_2mom_lprogmelt=False)
         legacy = ModelDriver(guard_config, output_dir=str(tmp_path / "guard"))
     legacy.setup()
     with pytest.raises(ValueError, match="option tracers") as error:
         legacy.load_checkpoint(checkpoints[-1])
-    assert all(name in str(error.value) for name in opts)
+    assert all(name in str(error.value) for name in missing_names)
 
 
-@pytest.mark.parametrize("scheme,variant", [
-    ("seifert_beheng", "icon_2mom"),
-    ("icon_cloudice2mom", "gsam_m2005"),
+@pytest.mark.parametrize("scheme,variant,lwf", [
+    ("seifert_beheng", "icon_2mom", False),
+    ("seifert_beheng", "icon_2mom", True),
+    ("icon_cloudice2mom", "gsam_m2005", False),
 ])
-def test_per_rank_option_carry_aux(tmp_path, scheme, variant):
+def test_per_rank_option_carry_aux(tmp_path, scheme, variant, lwf):
     import jax.numpy as jnp
     from legoesm.driver.distributed_checkpoint import (
         load_checkpoint_distributed, save_checkpoint_distributed,
     )
 
-    cfg = _s7b_driver_config("compiled", scheme, variant)
+    cfg = _s7b_driver_config("compiled", scheme, variant)._replace(icon_2mom_lprogmelt=lwf)
     driver = ModelDriver(cfg, output_dir=str(tmp_path / "run"))
     driver.setup()
     options = option_tracers(cfg)
     for i, tracer in enumerate(options, start=1):
         driver.tracers[tracer.name] = jnp.full_like(driver.q_v, i)
+    if lwf:
+        for name, value in _LWF_SEEDS.items():
+            driver.tracers[name] = jnp.full_like(driver.q_v, value)
     expected = {t.name: driver.tracers[t.name] for t in options}
     aux = driver._checkpoint_carry_aux()
     save_checkpoint_distributed(tmp_path / "rank", driver.state, 0, 1, 0, 0.0,
@@ -895,10 +1032,30 @@ def test_per_rank_option_carry_aux(tmp_path, scheme, variant):
     for name, value in expected.items():
         np.testing.assert_array_equal(driver.tracers[name], value)
 
-    old = {k: v for k, v in aux.items() if k.removeprefix("dmtr_") not in expected}
+    missing = {"qgl", "qhl"} if lwf else set(expected)
+    old = {k: v for k, v in aux.items() if k.removeprefix("dmtr_") not in missing}
     save_checkpoint_distributed(tmp_path / "old_rank", driver.state, 0, 1, 0, 0.0,
                                 diag_accumulators=old)
     _, _, _, _, driver._carry_aux = load_checkpoint_distributed(tmp_path / "old_rank", 0, 1)
     driver._restore_dm_tracers_from_carry_aux()
-    for name in expected:
-        np.testing.assert_array_equal(driver.tracers[name], 0.0)
+    for name, value in expected.items():
+        np.testing.assert_array_equal(driver.tracers[name], 0.0 if name in missing else value)
+    if lwf:
+        legacy = ModelDriver(cfg._replace(icon_2mom_lprogmelt=False),
+                             output_dir=tmp_path / "lwf_off")
+        legacy.setup()
+        legacy._carry_aux = dict(loaded)
+        with pytest.raises(ValueError, match="option tracers.*qgl.*qhl"):
+            legacy._restore_dm_tracers_from_carry_aux()
+
+
+@pytest.mark.parametrize("lane", ("per-step", "fv3-column"))
+def test_component_factory_uses_resolved_lwf_bound_width(lane, tmp_path):
+    cfg = _s7b_driver_config(lane, "seifert_beheng", "icon_2mom")._replace(
+        icon_2mom_lprogmelt=True, icon_2mom_lwf_bound_width_rel=0.0)
+    driver = ModelDriver(cfg, output_dir=tmp_path)
+    driver.setup()
+
+    dycore = driver.model if lane == "fv3-column" else driver.model.config
+    assert driver.physics.micro_config.icon_2mom_lwf_bound_width_rel == 0.0
+    assert dycore.icon_2mom_lwf_bound_width_rel == 0.0

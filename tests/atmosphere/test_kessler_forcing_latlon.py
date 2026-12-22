@@ -80,10 +80,9 @@ def test_shapes_types_and_no_momentum_source():
         assert jnp.all(jnp.isfinite(out.tracer_tendencies[k].data))
 
 
-# RULE 5 record (x64 SLURM 2026-11-11): at the default the bounded smooth
-# saturation switch moves 5.7693781852e-08 kg/kg/s of vapour into cloud in the
-# subsaturated column (its ln2*q_vs/k residual); 0 at the hard limit.
-DEFAULT_GAP_DRY_COLUMN_DQV = 5.7693781852e-08
+# RULE 5 (fp64, 2026-12-21): the C2 taper gives exactly zero in subsaturated
+# clear air. Softplus gave max |dq_v_dt| of 5.7693781852e-08 kg/kg/s.
+DEFAULT_GAP_DRY_COLUMN_DQV = 0.0
 
 
 @pytest.mark.parametrize("hard", [True, False], ids=["hard_limit", "default"])
@@ -101,8 +100,7 @@ def test_supersaturated_condenses_and_heats(hard):
     assert jnp.all(dqc[0, 0] >= -1e-12)
     cond_mask = dqv[0, 0] < -1e-12
     assert jnp.all(dT[0, 0][cond_mask] > 0.0)
-    # Subsaturated column: no condensation at the hard limit; the recorded
-    # smooth-switch residual at the default.
+    # Subsaturated column: no condensation at the hard limit or with the taper.
     if hard:
         assert jnp.allclose(dqv[0, 1], 0.0, atol=1e-12)
     else:

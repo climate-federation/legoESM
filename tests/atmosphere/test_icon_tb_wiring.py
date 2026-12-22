@@ -314,11 +314,11 @@ def test_default_convection_bitwise_pin(current_pin):
         for key in actual.files:
             reference = expected[key]
             if key.endswith("_tree"):
-                # The four appended diagnostic slots must all be None. Preserve
-                # the structure of every original slot and all pinned leaves.
+                # The inactive KOE plume and four lightning diagnostics are
+                # trailing None slots. Preserve the pinned leaves and carries.
                 fields, end, carries = reference.item().rpartition("]),")
                 assert end
-                reference = np.asarray(fields + ", None, None, None, None" + end + carries)
+                reference = np.asarray(fields + ", None" * 5 + end + carries)
             _bitwise(actual[key], reference)
 
 
@@ -778,7 +778,11 @@ def test_hydrostatic_bechtold_call_kwargs(icon_columns, monkeypatch, variant):
     heat = jnp.full_like(state.p_s.data, 120.0)
     bridge(state, grid, sigma, forcing={"shflx_sfc": heat, "lhflx_sfc": heat})
     [passed] = calls
-    assert set(passed) == _BASE_INPUTS | {"dT_dt_dyn", "dq_dt_dyn", "col_index"} | (
+    assert set(passed) == _BASE_INPUTS | {
+        "dT_dt_dyn", "dq_dt_dyn", "col_index", "icon_koe", "koe_config",
+    } | (
         _ICON_INPUTS if variant == "icon" else set())
+    assert passed["icon_koe"] is False
+    assert passed["koe_config"] is None
     if variant == "icon":
         _assert_icon_inputs(passed, grid, mask, state)

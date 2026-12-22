@@ -251,10 +251,13 @@ class LatLonCGridColumnModel:
                             ps_in = ps_in._replace(
                                 dyn_tendency_T=self.columns_of(ps_in.dyn_tendency_T),
                                 dyn_tendency_qv=self.columns_of(ps_in.dyn_tendency_qv))
-                        physics_forcing = fo
+                        from legoesm.atmosphere.physics.turbulence.icon_turb import with_icon_turb_kinematics
+
+                        physics_forcing = with_icon_turb_kinematics(
+                            fo, ps_in, hs.u.data, hs.v.data, grid)
                         if omega is not None:
                             from legoesm.atmosphere.physics.turbulence.integration import HOST_OMEGA_FORCING_KEY
-                            physics_forcing = {**(fo or {}), HOST_OMEGA_FORCING_KEY:
+                            physics_forcing = {**(physics_forcing or {}), HOST_OMEGA_FORCING_KEY:
                                                self.columns_of(omega)}
                         pr = physics_fn(self._hs_to_columns(hs), self.mesh,
                                         self.sigma_coord, phys_state=ps_in,

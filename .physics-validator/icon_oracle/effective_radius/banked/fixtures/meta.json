@@ -1,0 +1,1407 @@
+{
+ "d1_qc_acdnc": {
+  "kind": "reff",
+  "igscp": 1,
+  "q": "qc",
+  "qtot": "qc_tot",
+  "ncn3d": "acdnc",
+  "ncn2d": false,
+  "opt": {
+   "hydrometeor": 0,
+   "grid_scope": 0,
+   "microph_param": 100,
+   "dsd_type": 2,
+   "nu": 5.0,
+   "mu": 3.0,
+   "reff_param": 0,
+   "ncn_param": 101
+  },
+  "rng": {
+   "is_": 1,
+   "ie": 32,
+   "k_start": 1
+  },
+  "rc": [
+   1,
+   1,
+   1,
+   1
+  ]
+ },
+ "d1_qc_const": {
+  "kind": "reff",
+  "igscp": 1,
+  "q": "qc",
+  "qtot": "qc_tot",
+  "ncn3d": null,
+  "ncn2d": false,
+  "opt": {
+   "hydrometeor": 0,
+   "grid_scope": 0,
+   "microph_param": 100,
+   "dsd_type": 2,
+   "nu": 5.0,
+   "mu": 3.0,
+   "reff_param": 0,
+   "ncn_param": 0
+  },
+  "rng": {
+   "is_": 1,
+   "ie": 32,
+   "k_start": 1
+  },
+  "rc": [
+   1,
+   1,
+   1,
+   1
+  ]
+ },
+ "d1_qi": {
+  "kind": "reff",
+  "igscp": 1,
+  "q": "qi",
+  "qtot": "qi_tot",
+  "ncn3d": null,
+  "ncn2d": false,
+  "opt": {
+   "hydrometeor": 1,
+   "grid_scope": 0,
+   "microph_param": 1,
+   "reff_param": 1,
+   "ncn_param": 1
+  },
+  "rng": {
+   "is_": 1,
+   "ie": 32,
+   "k_start": 1
+  },
+  "rc": [
+   1,
+   1,
+   1,
+   1
+  ]
+ },
+ "d1_qr": {
+  "kind": "reff",
+  "igscp": 1,
+  "q": "qr",
+  "qtot": null,
+  "ncn3d": null,
+  "ncn2d": false,
+  "opt": {
+   "hydrometeor": 2,
+   "grid_scope": 0,
+   "microph_param": 1,
+   "reff_param": 0,
+   "ncn_param": 1
+  },
+  "rng": {
+   "is_": 1,
+   "ie": 32,
+   "k_start": 1
+  },
+  "rc": [
+   1,
+   1,
+   1,
+   1
+  ]
+ },
+ "d1_qs": {
+  "kind": "reff",
+  "igscp": 1,
+  "q": "qs",
+  "qtot": null,
+  "ncn3d": null,
+  "ncn2d": false,
+  "opt": {
+   "hydrometeor": 3,
+   "grid_scope": 0,
+   "microph_param": 1,
+   "reff_param": 1,
+   "ncn_param": 1
+  },
+  "rng": {
+   "is_": 1,
+   "ie": 32,
+   "k_start": 1
+  },
+  "rc": [
+   1,
+   1,
+   1,
+   1
+  ]
+ },
+ "d2_qc_acdnc": {
+  "kind": "reff",
+  "igscp": 2,
+  "q": "qc",
+  "qtot": "qc_tot",
+  "ncn3d": "acdnc",
+  "ncn2d": false,
+  "opt": {
+   "hydrometeor": 0,
+   "grid_scope": 0,
+   "microph_param": 100,
+   "dsd_type": 2,
+   "nu": 5.0,
+   "mu": 3.0,
+   "reff_param": 0,
+   "ncn_param": 101
+  },
+  "rng": {
+   "is_": 1,
+   "ie": 32,
+   "k_start": 1
+  },
+  "rc": [
+   1,
+   1,
+   1,
+   1
+  ]
+ },
+ "d2_qc_const": {
+  "kind": "reff",
+  "igscp": 2,
+  "q": "qc",
+  "qtot": "qc_tot",
+  "ncn3d": null,
+  "ncn2d": false,
+  "opt": {
+   "hydrometeor": 0,
+   "grid_scope": 0,
+   "microph_param": 100,
+   "dsd_type": 2,
+   "nu": 5.0,
+   "mu": 3.0,
+   "reff_param": 0,
+   "ncn_param": 0
+  },
+  "rng": {
+   "is_": 1,
+   "ie": 32,
+   "k_start": 1
+  },
+  "rc": [
+   1,
+   1,
+   1,
+   1
+  ]
+ },
+ "d2_qi": {
+  "kind": "reff",
+  "igscp": 2,
+  "q": "qi",
+  "qtot": "qi_tot",
+  "ncn3d": null,
+  "ncn2d": false,
+  "opt": {
+   "hydrometeor": 1,
+   "grid_scope": 0,
+   "microph_param": 2,
+   "reff_param": 1,
+   "ncn_param": 1
+  },
+  "rng": {
+   "is_": 1,
+   "ie": 32,
+   "k_start": 1
+  },
+  "rc": [
+   1,
+   1,
+   1,
+   1
+  ]
+ },
+ "d2_qr": {
+  "kind": "reff",
+  "igscp": 2,
+  "q": "qr",
+  "qtot": null,
+  "ncn3d": null,
+  "ncn2d": false,
+  "opt": {
+   "hydrometeor": 2,
+   "grid_scope": 0,
+   "microph_param": 2,
+   "reff_param": 0,
+   "ncn_param": 1
+  },
+  "rng": {
+   "is_": 1,
+   "ie": 32,
+   "k_start": 1
+  },
+  "rc": [
+   1,
+   1,
+   1,
+   1
+  ]
+ },
+ "d2_qs": {
+  "kind": "reff",
+  "igscp": 2,
+  "q": "qs",
+  "qtot": null,
+  "ncn3d": null,
+  "ncn2d": false,
+  "opt": {
+   "hydrometeor": 3,
+   "grid_scope": 0,
+   "microph_param": 2,
+   "reff_param": 1,
+   "ncn_param": 1
+  },
+  "rng": {
+   "is_": 1,
+   "ie": 32,
+   "k_start": 1
+  },
+  "rc": [
+   1,
+   1,
+   1,
+   1
+  ]
+ },
+ "d2_qg": {
+  "kind": "reff",
+  "igscp": 2,
+  "q": "qg",
+  "qtot": null,
+  "ncn3d": null,
+  "ncn2d": false,
+  "opt": {
+   "hydrometeor": 4,
+   "grid_scope": 0,
+   "microph_param": 2,
+   "reff_param": 1,
+   "ncn_param": 1
+  },
+  "rng": {
+   "is_": 1,
+   "ie": 32,
+   "k_start": 1
+  },
+  "rc": [
+   1,
+   1,
+   1,
+   1
+  ]
+ },
+ "d101_qc": {
+  "kind": "reff",
+  "igscp": 2,
+  "q": "qc",
+  "qtot": "qc_tot",
+  "ncn3d": "acdnc",
+  "ncn2d": false,
+  "opt": {
+   "hydrometeor": 0,
+   "grid_scope": 0,
+   "microph_param": 101,
+   "reff_param": 0,
+   "ncn_param": 101
+  },
+  "rng": {
+   "is_": 1,
+   "ie": 32,
+   "k_start": 1
+  },
+  "rc": [
+   1,
+   1,
+   1,
+   1
+  ]
+ },
+ "d101_qi": {
+  "kind": "reff",
+  "igscp": 2,
+  "q": "qi",
+  "qtot": "qi_tot",
+  "ncn3d": null,
+  "ncn2d": false,
+  "opt": {
+   "hydrometeor": 1,
+   "grid_scope": 0,
+   "microph_param": 101
+  },
+  "rng": {
+   "is_": 1,
+   "ie": 32,
+   "k_start": 1
+  },
+  "rc": [
+   1,
+   1,
+   1,
+   1
+  ]
+ },
+ "d3_qc": {
+  "kind": "reff",
+  "igscp": 3,
+  "q": "qc",
+  "qtot": "qc_tot",
+  "ncn3d": "acdnc",
+  "ncn2d": false,
+  "opt": {
+   "hydrometeor": 0,
+   "grid_scope": 0,
+   "microph_param": 101,
+   "reff_param": 0,
+   "ncn_param": 101,
+   "gscp3": true
+  },
+  "rng": {
+   "is_": 1,
+   "ie": 32,
+   "k_start": 1
+  },
+  "rc": [
+   1,
+   1,
+   1,
+   1
+  ]
+ },
+ "d3_qi_grid": {
+  "kind": "reff",
+  "igscp": 3,
+  "q": "qi",
+  "qtot": "qi_tot",
+  "ncn3d": "qni",
+  "ncn2d": false,
+  "opt": {
+   "hydrometeor": 1,
+   "grid_scope": 1,
+   "microph_param": 3,
+   "reff_param": 11,
+   "reff_fac": 1.0,
+   "ncn_param": 4,
+   "dsd_type": 1,
+   "gscp3": true
+  },
+  "rng": {
+   "is_": 1,
+   "ie": 32,
+   "k_start": 1
+  },
+  "rc": [
+   1,
+   1,
+   1,
+   1
+  ]
+ },
+ "d3_qi_sub": {
+  "kind": "reff",
+  "igscp": 3,
+  "q": "qi",
+  "qtot": "qi_tot",
+  "ncn3d": null,
+  "ncn2d": false,
+  "opt": {
+   "hydrometeor": 1,
+   "grid_scope": 2,
+   "microph_param": 3,
+   "reff_param": 1,
+   "reff_fac": 1.0,
+   "ncn_param": 1,
+   "gscp3": true
+  },
+  "rng": {
+   "is_": 1,
+   "ie": 32,
+   "k_start": 1
+  },
+  "rc": [
+   1,
+   1,
+   1,
+   1
+  ]
+ },
+ "d3_qr": {
+  "kind": "reff",
+  "igscp": 3,
+  "q": "qr",
+  "qtot": null,
+  "ncn3d": null,
+  "ncn2d": false,
+  "opt": {
+   "hydrometeor": 2,
+   "grid_scope": 0,
+   "microph_param": 1,
+   "reff_param": 0,
+   "ncn_param": 1,
+   "gscp3": true
+  },
+  "rng": {
+   "is_": 1,
+   "ie": 32,
+   "k_start": 1
+  },
+  "rc": [
+   1,
+   1,
+   1,
+   1
+  ]
+ },
+ "d3_qs": {
+  "kind": "reff",
+  "igscp": 3,
+  "q": "qs",
+  "qtot": null,
+  "ncn3d": null,
+  "ncn2d": false,
+  "opt": {
+   "hydrometeor": 3,
+   "grid_scope": 0,
+   "microph_param": 1,
+   "reff_param": 1,
+   "ncn_param": 1,
+   "gscp3": true
+  },
+  "rng": {
+   "is_": 1,
+   "ie": 32,
+   "k_start": 1
+  },
+  "rc": [
+   1,
+   1,
+   1,
+   1
+  ]
+ },
+ "x_qi_spheroid": {
+  "kind": "reff",
+  "igscp": 2,
+  "q": "qi",
+  "qtot": "qi_tot",
+  "ncn3d": null,
+  "ncn2d": false,
+  "opt": {
+   "hydrometeor": 1,
+   "grid_scope": 0,
+   "microph_param": 2,
+   "reff_param": 0,
+   "ncn_param": 1
+  },
+  "rng": {
+   "is_": 1,
+   "ie": 32,
+   "k_start": 1
+  },
+  "rc": [
+   1,
+   1,
+   1,
+   1
+  ]
+ },
+ "x_qr_fu": {
+  "kind": "reff",
+  "igscp": 2,
+  "q": "qr",
+  "qtot": null,
+  "ncn3d": null,
+  "ncn2d": false,
+  "opt": {
+   "hydrometeor": 2,
+   "grid_scope": 0,
+   "microph_param": 2,
+   "reff_param": 1,
+   "ncn_param": 1
+  },
+  "rng": {
+   "is_": 1,
+   "ie": 32,
+   "k_start": 1
+  },
+  "rc": [
+   1,
+   1,
+   1,
+   1
+  ]
+ },
+ "x_qs_spheroid": {
+  "kind": "reff",
+  "igscp": 2,
+  "q": "qs",
+  "qtot": null,
+  "ncn3d": null,
+  "ncn2d": false,
+  "opt": {
+   "hydrometeor": 3,
+   "grid_scope": 0,
+   "microph_param": 2,
+   "reff_param": 0,
+   "ncn_param": 1
+  },
+  "rng": {
+   "is_": 1,
+   "ie": 32,
+   "k_start": 1
+  },
+  "rc": [
+   1,
+   1,
+   1,
+   1
+  ]
+ },
+ "x_qg_spheroid": {
+  "kind": "reff",
+  "igscp": 2,
+  "q": "qg",
+  "qtot": null,
+  "ncn3d": null,
+  "ncn2d": false,
+  "opt": {
+   "hydrometeor": 4,
+   "grid_scope": 0,
+   "microph_param": 2,
+   "reff_param": 0,
+   "ncn_param": 1
+  },
+  "rng": {
+   "is_": 1,
+   "ie": 32,
+   "k_start": 1
+  },
+  "rc": [
+   1,
+   1,
+   1,
+   1
+  ]
+ },
+ "x_qr_dsd1": {
+  "kind": "reff",
+  "igscp": 2,
+  "q": "qr",
+  "qtot": null,
+  "ncn3d": null,
+  "ncn2d": false,
+  "opt": {
+   "hydrometeor": 2,
+   "grid_scope": 0,
+   "microph_param": 2,
+   "reff_param": 0,
+   "ncn_param": 1,
+   "dsd_type": 1
+  },
+  "rng": {
+   "is_": 1,
+   "ie": 32,
+   "k_start": 1
+  },
+  "rc": [
+   1,
+   1,
+   1,
+   1
+  ]
+ },
+ "x_qr_dsd2": {
+  "kind": "reff",
+  "igscp": 2,
+  "q": "qr",
+  "qtot": null,
+  "ncn3d": null,
+  "ncn2d": false,
+  "opt": {
+   "hydrometeor": 2,
+   "grid_scope": 0,
+   "microph_param": 2,
+   "reff_param": 0,
+   "ncn_param": 1,
+   "dsd_type": 2,
+   "mu": 2.0,
+   "nu": 1.0
+  },
+  "rng": {
+   "is_": 1,
+   "ie": 32,
+   "k_start": 1
+  },
+  "rc": [
+   1,
+   1,
+   1,
+   1
+  ]
+ },
+ "x_qi_dsd2_fu": {
+  "kind": "reff",
+  "igscp": 2,
+  "q": "qi",
+  "qtot": "qi_tot",
+  "ncn3d": null,
+  "ncn2d": false,
+  "opt": {
+   "hydrometeor": 1,
+   "grid_scope": 0,
+   "microph_param": 2,
+   "reff_param": 1,
+   "ncn_param": 1,
+   "dsd_type": 2,
+   "mu": 1.0,
+   "nu": 2.0
+  },
+  "rng": {
+   "is_": 1,
+   "ie": 32,
+   "k_start": 1
+  },
+  "rc": [
+   1,
+   1,
+   1,
+   1
+  ]
+ },
+ "x_qc_1mom": {
+  "kind": "reff",
+  "igscp": 2,
+  "q": "qc",
+  "qtot": "qc_tot",
+  "ncn3d": null,
+  "ncn2d": false,
+  "opt": {
+   "hydrometeor": 0,
+   "grid_scope": 0,
+   "microph_param": 2,
+   "reff_param": 0,
+   "ncn_param": 1
+  },
+  "rng": {
+   "is_": 1,
+   "ie": 32,
+   "k_start": 1
+  },
+  "rc": [
+   1,
+   1,
+   1,
+   1
+  ]
+ },
+ "x_qc_1mom_ncn2d": {
+  "kind": "reff",
+  "igscp": 2,
+  "q": "qc",
+  "qtot": "qc_tot",
+  "ncn3d": null,
+  "ncn2d": true,
+  "opt": {
+   "hydrometeor": 0,
+   "grid_scope": 0,
+   "microph_param": 2,
+   "reff_param": 0,
+   "ncn_param": 1
+  },
+  "rng": {
+   "is_": 1,
+   "ie": 32,
+   "k_start": 1
+  },
+  "rc": [
+   1,
+   1,
+   1,
+   1
+  ]
+ },
+ "x_qc_ncn102": {
+  "kind": "reff",
+  "igscp": 2,
+  "q": "qc",
+  "qtot": "qc_tot",
+  "ncn3d": null,
+  "ncn2d": true,
+  "opt": {
+   "hydrometeor": 0,
+   "grid_scope": 0,
+   "microph_param": 100,
+   "ncn_param": 102
+  },
+  "rng": {
+   "is_": 1,
+   "ie": 32,
+   "k_start": 1
+  },
+  "rc": [
+   1,
+   1,
+   1,
+   1
+  ]
+ },
+ "x_qc_100_mono": {
+  "kind": "reff",
+  "igscp": 2,
+  "q": "qc",
+  "qtot": "qc_tot",
+  "ncn3d": null,
+  "ncn2d": false,
+  "opt": {
+   "hydrometeor": 0,
+   "grid_scope": 0,
+   "microph_param": 100,
+   "ncn_param": 0
+  },
+  "rng": {
+   "is_": 1,
+   "ie": 32,
+   "k_start": 1
+  },
+  "rc": [
+   1,
+   1,
+   1,
+   1
+  ]
+ },
+ "x_qc_gs1": {
+  "kind": "reff",
+  "igscp": 2,
+  "q": "qc",
+  "qtot": "qc_tot",
+  "ncn3d": "acdnc",
+  "ncn2d": false,
+  "opt": {
+   "hydrometeor": 0,
+   "grid_scope": 1,
+   "microph_param": 100,
+   "dsd_type": 2,
+   "nu": 5.0,
+   "mu": 3.0,
+   "ncn_param": 101
+  },
+  "rng": {
+   "is_": 1,
+   "ie": 32,
+   "k_start": 1
+  },
+  "rc": [
+   1,
+   1,
+   1,
+   1
+  ]
+ },
+ "x_qc_gs2": {
+  "kind": "reff",
+  "igscp": 2,
+  "q": "qc",
+  "qtot": "qc_tot",
+  "ncn3d": "acdnc",
+  "ncn2d": false,
+  "opt": {
+   "hydrometeor": 0,
+   "grid_scope": 2,
+   "microph_param": 100,
+   "dsd_type": 2,
+   "nu": 5.0,
+   "mu": 3.0,
+   "ncn_param": 101
+  },
+  "rng": {
+   "is_": 1,
+   "ie": 32,
+   "k_start": 1
+  },
+  "rc": [
+   1,
+   1,
+   1,
+   1
+  ]
+ },
+ "x_qc_gs1_noqtot": {
+  "kind": "reff",
+  "igscp": 2,
+  "q": "qc",
+  "qtot": null,
+  "ncn3d": "acdnc",
+  "ncn2d": false,
+  "opt": {
+   "hydrometeor": 0,
+   "grid_scope": 1,
+   "microph_param": 100,
+   "ncn_param": 101
+  },
+  "rng": {
+   "is_": 1,
+   "ie": 32,
+   "k_start": 1
+  },
+  "rc": [
+   1,
+   1,
+   1,
+   1
+  ]
+ },
+ "x_gscp3_gs0_noqtot": {
+  "kind": "reff",
+  "igscp": 3,
+  "q": "qi",
+  "qtot": null,
+  "ncn3d": "qni",
+  "ncn2d": false,
+  "opt": {
+   "hydrometeor": 1,
+   "grid_scope": 0,
+   "microph_param": 3,
+   "reff_param": 11,
+   "ncn_param": 4,
+   "dsd_type": 1,
+   "gscp3": true
+  },
+  "rng": {
+   "is_": 1,
+   "ie": 32,
+   "k_start": 1
+  },
+  "rc": [
+   1,
+   1,
+   1,
+   1
+  ]
+ },
+ "x_gscp3_gs0_qtot": {
+  "kind": "reff",
+  "igscp": 3,
+  "q": "qi",
+  "qtot": "qi_tot",
+  "ncn3d": "qni",
+  "ncn2d": false,
+  "opt": {
+   "hydrometeor": 1,
+   "grid_scope": 0,
+   "microph_param": 3,
+   "reff_param": 11,
+   "ncn_param": 4,
+   "dsd_type": 1,
+   "gscp3": true
+  },
+  "rng": {
+   "is_": 1,
+   "ie": 32,
+   "k_start": 1
+  },
+  "rc": [
+   1,
+   1,
+   1,
+   1
+  ]
+ },
+ "x_gscp3_spheroid_poly": {
+  "kind": "reff",
+  "igscp": 3,
+  "q": "qi",
+  "qtot": "qi_tot",
+  "ncn3d": "qni",
+  "ncn2d": false,
+  "opt": {
+   "hydrometeor": 1,
+   "grid_scope": 1,
+   "microph_param": 3,
+   "reff_param": 0,
+   "ncn_param": 4,
+   "dsd_type": 2,
+   "mu": 4.0,
+   "nu": 1.0,
+   "gscp3": true
+  },
+  "rng": {
+   "is_": 1,
+   "ie": 32,
+   "k_start": 1
+  },
+  "rc": [
+   1,
+   1,
+   1,
+   1
+  ]
+ },
+ "x_gscp3_fu_poly": {
+  "kind": "reff",
+  "igscp": 3,
+  "q": "qi",
+  "qtot": "qi_tot",
+  "ncn3d": "qni",
+  "ncn2d": false,
+  "opt": {
+   "hydrometeor": 1,
+   "grid_scope": 1,
+   "microph_param": 3,
+   "reff_param": 1,
+   "ncn_param": 4,
+   "gscp3": true
+  },
+  "rng": {
+   "is_": 1,
+   "ie": 32,
+   "k_start": 1
+  },
+  "rc": [
+   1,
+   1,
+   1,
+   1
+  ]
+ },
+ "x_gscp3_fac": {
+  "kind": "reff",
+  "igscp": 3,
+  "q": "qi",
+  "qtot": "qi_tot",
+  "ncn3d": "qni",
+  "ncn2d": false,
+  "opt": {
+   "hydrometeor": 1,
+   "grid_scope": 1,
+   "microph_param": 3,
+   "reff_param": 11,
+   "reff_fac": 0.8,
+   "ncn_param": 4,
+   "dsd_type": 1,
+   "gscp3": true
+  },
+  "rng": {
+   "is_": 1,
+   "ie": 32,
+   "k_start": 1
+  },
+  "rc": [
+   1,
+   1,
+   1,
+   1
+  ]
+ },
+ "x_qi_demott_cams": {
+  "kind": "reff",
+  "igscp": 2,
+  "q": "qi",
+  "qtot": "qi_tot",
+  "ncn3d": null,
+  "ncn2d": false,
+  "opt": {
+   "hydrometeor": 1,
+   "grid_scope": 0,
+   "microph_param": 2,
+   "reff_param": 1,
+   "ncn_param": 1,
+   "icpl_aero_ice": 1,
+   "irad_aero": 7
+  },
+  "rng": {
+   "is_": 1,
+   "ie": 32,
+   "k_start": 1
+  },
+  "rc": [
+   1,
+   1,
+   1,
+   1
+  ]
+ },
+ "x_qi_demott_tegen": {
+  "kind": "reff",
+  "igscp": 2,
+  "q": "qi",
+  "qtot": "qi_tot",
+  "ncn3d": null,
+  "ncn2d": false,
+  "opt": {
+   "hydrometeor": 1,
+   "grid_scope": 0,
+   "microph_param": 2,
+   "reff_param": 1,
+   "ncn_param": 1,
+   "icpl_aero_ice": 1,
+   "irad_aero": 6
+  },
+  "rng": {
+   "is_": 1,
+   "ie": 32,
+   "k_start": 1
+  },
+  "rc": [
+   1,
+   1,
+   1,
+   1
+  ]
+ },
+ "x_qc_overrides": {
+  "kind": "reff",
+  "igscp": 2,
+  "q": "qc",
+  "qtot": "qc_tot",
+  "ncn3d": "acdnc",
+  "ncn2d": false,
+  "opt": {
+   "hydrometeor": 0,
+   "grid_scope": 0,
+   "microph_param": 100,
+   "ncn_param": 101,
+   "x_min": 1e-13,
+   "x_max": 2e-11
+  },
+  "rng": {
+   "is_": 1,
+   "ie": 32,
+   "k_start": 1
+  },
+  "rc": [
+   1,
+   1,
+   1,
+   1
+  ]
+ },
+ "x_qc_101_rlimits": {
+  "kind": "reff",
+  "igscp": 2,
+  "q": "qc",
+  "qtot": "qc_tot",
+  "ncn3d": "acdnc",
+  "ncn2d": false,
+  "opt": {
+   "hydrometeor": 0,
+   "grid_scope": 0,
+   "microph_param": 101,
+   "reff_param": 0,
+   "ncn_param": 101,
+   "r_min": 4e-06,
+   "r_max": 1.2e-05
+  },
+  "rng": {
+   "is_": 1,
+   "ie": 32,
+   "k_start": 1
+  },
+  "rc": [
+   1,
+   1,
+   1,
+   1
+  ]
+ },
+ "x_qi_101_rlimits": {
+  "kind": "reff",
+  "igscp": 2,
+  "q": "qi",
+  "qtot": "qi_tot",
+  "ncn3d": null,
+  "ncn2d": false,
+  "opt": {
+   "hydrometeor": 1,
+   "grid_scope": 0,
+   "microph_param": 101,
+   "r_min": 1e-05,
+   "r_max": 6e-05
+  },
+  "rng": {
+   "is_": 1,
+   "ie": 32,
+   "k_start": 1
+  },
+  "rc": [
+   1,
+   1,
+   1,
+   1
+  ]
+ },
+ "x_range_qi": {
+  "kind": "reff",
+  "igscp": 2,
+  "q": "qi",
+  "qtot": "qi_tot",
+  "ncn3d": null,
+  "ncn2d": false,
+  "opt": {
+   "hydrometeor": 1,
+   "grid_scope": 0,
+   "microph_param": 2,
+   "reff_param": 1,
+   "ncn_param": 1
+  },
+  "rng": {
+   "is_": 3,
+   "ie": 30,
+   "k_start": 2
+  },
+  "rc": [
+   1,
+   1,
+   1,
+   1
+  ]
+ },
+ "x_range_gscp3": {
+  "kind": "reff",
+  "igscp": 3,
+  "q": "qi",
+  "qtot": "qi_tot",
+  "ncn3d": "qni",
+  "ncn2d": false,
+  "opt": {
+   "hydrometeor": 1,
+   "grid_scope": 1,
+   "microph_param": 3,
+   "reff_param": 11,
+   "ncn_param": 4,
+   "dsd_type": 1,
+   "gscp3": true
+  },
+  "rng": {
+   "is_": 3,
+   "ie": 30,
+   "k_start": 2
+  },
+  "rc": [
+   1,
+   1,
+   1,
+   1
+  ]
+ },
+ "e_ncn4_no3d": {
+  "kind": "reff",
+  "igscp": 2,
+  "q": "qc",
+  "qtot": "qc_tot",
+  "ncn3d": null,
+  "ncn2d": false,
+  "opt": {
+   "hydrometeor": 0,
+   "grid_scope": 0,
+   "microph_param": 100,
+   "ncn_param": 4
+  },
+  "rng": {
+   "is_": 1,
+   "ie": 32,
+   "k_start": 1
+  },
+  "rc": [
+   0,
+   0,
+   0,
+   0
+  ]
+ },
+ "e_ncn1_rain_100": {
+  "kind": "reff",
+  "igscp": 2,
+  "q": "qr",
+  "qtot": null,
+  "ncn3d": null,
+  "ncn2d": false,
+  "opt": {
+   "hydrometeor": 2,
+   "grid_scope": 0,
+   "microph_param": 100,
+   "ncn_param": 1
+  },
+  "rng": {
+   "is_": 1,
+   "ie": 32,
+   "k_start": 1
+  },
+  "rc": [
+   0,
+   0,
+   0,
+   0
+  ]
+ },
+ "e_dsd2_nomu": {
+  "kind": "reff",
+  "igscp": 2,
+  "q": "qr",
+  "qtot": null,
+  "ncn3d": null,
+  "ncn2d": false,
+  "opt": {
+   "hydrometeor": 2,
+   "grid_scope": 0,
+   "microph_param": 2,
+   "ncn_param": 1,
+   "dsd_type": 2,
+   "nu": 1.0
+  },
+  "rng": {
+   "is_": 1,
+   "ie": 32,
+   "k_start": 1
+  },
+  "rc": [
+   0,
+   0,
+   0,
+   0
+  ]
+ },
+ "e_gs2_noqtot": {
+  "kind": "reff",
+  "igscp": 2,
+  "q": "qc",
+  "qtot": null,
+  "ncn3d": "acdnc",
+  "ncn2d": false,
+  "opt": {
+   "hydrometeor": 0,
+   "grid_scope": 2,
+   "microph_param": 100,
+   "ncn_param": 101
+  },
+  "rng": {
+   "is_": 1,
+   "ie": 32,
+   "k_start": 1
+  },
+  "rc": [
+   0,
+   0,
+   0,
+   0
+  ]
+ },
+ "e_101_rain": {
+  "kind": "reff",
+  "igscp": 2,
+  "q": "qr",
+  "qtot": null,
+  "ncn3d": null,
+  "ncn2d": false,
+  "opt": {
+   "hydrometeor": 2,
+   "grid_scope": 0,
+   "microph_param": 101
+  },
+  "rng": {
+   "is_": 1,
+   "ie": 32,
+   "k_start": 1
+  },
+  "rc": [
+   0,
+   0,
+   0,
+   0
+  ]
+ },
+ "e_ncn101_no3d": {
+  "kind": "reff",
+  "igscp": 2,
+  "q": "qc",
+  "qtot": "qc_tot",
+  "ncn3d": null,
+  "ncn2d": false,
+  "opt": {
+   "hydrometeor": 0,
+   "grid_scope": 0,
+   "microph_param": 100,
+   "ncn_param": 101
+  },
+  "rng": {
+   "is_": 1,
+   "ie": 32,
+   "k_start": 1
+  },
+  "rc": [
+   1,
+   1,
+   0,
+   0
+  ]
+ },
+ "e_ncn102_no2d": {
+  "kind": "reff",
+  "igscp": 2,
+  "q": "qc",
+  "qtot": "qc_tot",
+  "ncn3d": null,
+  "ncn2d": false,
+  "opt": {
+   "hydrometeor": 0,
+   "grid_scope": 0,
+   "microph_param": 100,
+   "ncn_param": 102
+  },
+  "rng": {
+   "is_": 1,
+   "ie": 32,
+   "k_start": 1
+  },
+  "rc": [
+   1,
+   1,
+   0,
+   0
+  ]
+ },
+ "c_full": {
+  "kind": "combine",
+  "rng": {
+   "k_start": 1,
+   "k_end": 14,
+   "is_": 1,
+   "ie": 32
+  }
+ },
+ "c_part": {
+  "kind": "combine",
+  "rng": {
+   "k_start": 2,
+   "k_end": 14,
+   "is_": 3,
+   "ie": 30
+  }
+ },
+ "m_qc": {
+  "kind": "set_max",
+  "rng": {
+   "k_start": 1,
+   "k_end": 14,
+   "is_": 1,
+   "ie": 32
+  },
+  "reff_max": 3e-05
+ },
+ "m_qi": {
+  "kind": "set_max",
+  "rng": {
+   "k_start": 2,
+   "k_end": 14,
+   "is_": 3,
+   "ie": 30
+  },
+  "reff_max": 9.9e-05
+ }
+}

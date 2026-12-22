@@ -396,6 +396,7 @@ class CGridLatLonPrimitiveEquationConfig(NamedTuple):
     # ``microphysics.config.condensate_mass_species``; P3 reuses q_s / q_g
     # for rime mass / rime volume): the T_rho loading and the water budgets.
     condensate_species: tuple = CONDENSATE_TRACERS
+    icon_2mom_lwf_bound_width_rel: float | None = None
 
 
 # CAM-FV ldiv4 nondimensional rate tau4*dt (cd_core.F90:620-684); the same
@@ -2500,6 +2501,7 @@ class CGridLatLonPrimitiveEquationModel(IntegrationMixin):
                 _dp = state.p_s[..., jnp.newaxis] * sigma_coord.dsigma
             _tr_out, _T_out = apply_water_positivity(
                 state.tracers, state.T, _dp,
+                width_rel=self.config.icon_2mom_lwf_bound_width_rel,
                 conservative=self.config.conservative_tracer_clamp,
                 energy_consistent=self.config.energy_consistent_moisture_clip,
                 area=grid.area, sum_fn=latlon_decomposition_sum,

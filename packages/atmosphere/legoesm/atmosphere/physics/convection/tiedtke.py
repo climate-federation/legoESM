@@ -40,8 +40,9 @@ import jax
 import jax.numpy as jnp
 
 from legoesm import constants
-from legoesm.core.smooth import sigmoid_switch
+from legoesm.core.smooth import sigmoid_switch, step_rel, validate_smoothing_width
 from legoesm.thermo import saturation_vapor_pressure
+from legoesm.atmosphere.physics._shared import compute_rho
 from legoesm.atmosphere.physics.convection.output import ConvectionOutput
 
 __all__ = ("tiedtke_convection", "tiedtke_wrf", "TiedtkeWRFOutput")
@@ -93,7 +94,7 @@ _LAND_SWITCH_SHARPNESS = 100.0
 
 def tiedtke_convection(T, q_v, p_full, p_half, u, v, dt, *, geopotential,
                        omega, dq_v_dt_dyn, dq_v_dt_pbl, surface_moisture_flux,
-                       land_frac, sigma):
+                       land_frac, sigma, icon_koe=False, koe_config=None):
     """Run :func:`tiedtke_wrf` and map its outputs onto ConvectionOutput.
 
     Profiles (ncol, nlev) top-down.  Returns ``(ConvectionOutput, mfu)``;
@@ -102,7 +103,28 @@ def tiedtke_convection(T, q_v, p_full, p_half, u, v, dt, *, geopotential,
     ``dq_r_conv_dt`` in the lowest layer so its column integral is exactly that
     precipitation; hosts route it to the surface (trait ``rain_is_net_flux``).
     WRF produces no CAPE diagnostic: ``cape`` is zeros.
+
+    KNOWN DIFFERENCE: KOE blends type responses in one-sided bands spanning
+    1% of WRF's convergence, cloud-depth and midlevel humidity thresholds.
+    When the surface moisture flux threshold is zero, its relative band has
+    zero width and the convergence switch is hard.
+    Eligible midlevel launches accumulate only on the final ascent. The unused
+    share of a midlevel plume goes to the no-convection response.
+    ``IconCloudCoverConfig.tiedtke_type_rel_width=0`` restores integer routing.
+    WRF's ascent, transport and active-plume mask retain their own switches.
+    KOE class weights sum to one. The F2 convergence control has zero cloud
+    cover gap with default lifetimes and a gap of 0.0857849 with doubled deep
+    lifetime. The depth and midlevel controls give 0.0857854 and 0.277751,
+    respectively. Per-column gaps are recorded in test_tiedtke.py.
     """
+    width = 0.0
+    if icon_koe:
+        from legoesm.atmosphere.physics.clouds.icon_cloud_cover import (
+            IconCloudCoverConfig, KoeConvection,
+        )
+
+        config = IconCloudCoverConfig() if koe_config is None else koe_config
+        width = config.tiedtke_type_rel_width
     if land_frac is None:
         land_w = jnp.zeros(T.shape[:1], T.dtype)
     else:
@@ -110,7 +132,7 @@ def tiedtke_convection(T, q_v, p_full, p_half, u, v, dt, *, geopotential,
                                 sharpness=_LAND_SWITCH_SHARPNESS)
     o = tiedtke_wrf(T, q_v, u, v, p_full, p_half, geopotential, omega,
                     dq_v_dt_dyn, dq_v_dt_pbl, surface_moisture_flux, land_w,
-                    sigma, dt)
+                    sigma, dt, icon_koe=icon_koe, koe_type_rel_width=width)
     dp_bot = p_half[:, -1] - p_half[:, -2]
     dq_r = jnp.zeros_like(T).at[:, -1].set(constants.g * o.precip / dp_bot)
     # The port is water only (L_f = 0) but hosts carry its detrained ice as
@@ -119,12 +141,17 @@ def tiedtke_convection(T, q_v, p_full, p_half, u, v, dt, *, geopotential,
     # dp/g - L_f * snow closes.
     dT_dt = (o.dT_dt + (constants.L_f / constants.c_pd) * o.dq_i_dt  # latent-ok: deferred #2973
              + o.dT_dt_snow_fusion)
+    koe_convection = None
+    if icon_koe:
+        ktype = jnp.where(o.ldcum, o.ktype, 0)
+        koe_convection = KoeConvection(ktype, o.koe_class_weights, o.pmfude_rate, o.plu)
     out = ConvectionOutput(
         dT_dt=dT_dt, dq_v_dt=o.dq_v_dt, dq_c_conv_dt=o.dq_c_dt,
         cape=jnp.zeros_like(o.precip),
         convective_mask=o.ldcum.astype(T.dtype),
         du_dt_conv=o.du_dt, dv_dt_conv=o.dv_dt, dq_r_conv_dt=dq_r,
         precip_frozen_sfc=o.precip_snow, dq_i_conv_dt=o.dq_i_dt,
+        icon_koe_convection=koe_convection,
     )
     return out, o.mfu
 
@@ -255,6 +282,9 @@ class TiedtkeWRFOutput(NamedTuple):
     kctop: jax.Array
     precip_snow: jax.Array
     dT_dt_snow_fusion: jax.Array
+    pmfude_rate: jax.Array | None = None
+    plu: jax.Array | None = None
+    koe_class_weights: jax.Array | None = None
 
 
 def _wrf_dlnes_dT(T):
@@ -307,7 +337,7 @@ def _sdiv(a, b, ok):
     return a / jnp.where(ok, b, 1.0)
 
 
-def _wrf_cuasc(c, s):
+def _wrf_cuasc(c, s, *, icon_koe=False, koe_type_rel_width=0.):
     """cuasc_new (lines 1468-1911) incl. cuentr_new and cubasmc; one column.
 
     ``c``: dict of fixed column fields; ``s``: dict of the state cuasc reads
@@ -362,6 +392,10 @@ def _wrf_cuasc(c, s):
               pmfus=pmfus, pmfuq=pmfuq, pmful=zero, plude=zero, pdmfup=zero,
               zoentr=zoentr, zodetr=zodetr, zbuoy=zbuoy, zmfuu=zmfuu,
               zmfuv=zmfuv)
+    if icon_koe:
+        st["mass_detrainment"] = zero
+    if koe_type_rel_width:
+        st["koe_mid"] = jnp.zeros((), pqen.dtype)
     khmin, phhatt, phcbase = c["khmin"], c["zhhatt"], c["zhcbase"]
 
     def level(i, st):
@@ -369,8 +403,16 @@ def _wrf_cuasc(c, s):
         st = dict(st)
         # cubasmc (lines 2613-2688), kk = jk
         kk = jk
-        mid = ((kk < K - 1) & (kk > K - _WRF_MID_NLEV) & (~st["ldcum"])
-               & (st["klab"][kk + 1] == 0) & (pqen[kk] > _WRF_MID_RH * pqsen[kk]))
+        mid_candidate = ((kk < K - 1) & (kk > K - _WRF_MID_NLEV) & (~st["ldcum"])
+                         & (st["klab"][kk + 1] == 0))
+        mid_threshold = _WRF_MID_RH * pqsen[kk]
+        mid = mid_candidate & (pqen[kk] > mid_threshold)
+        if koe_type_rel_width:
+            weight = step_rel(pqen[kk] - mid_threshold, mid_threshold, koe_type_rel_width)
+            # WRF cubasmc (module_cu_tiedtke.F:2661–2677) sets the hard
+            # type. The KOE blend accumulates eligible launches.
+            mid_weight = jnp.where(mid_candidate, weight, 0.)
+            st["koe_mid"] += (1. - st["koe_mid"]) * mid_weight
         zzzmb = jnp.minimum(jnp.maximum(_WRF_CMFCMIN, -pverv[kk] / g), _WRF_CMFCMAX)
         tu_m = (cpd * pten[kk] + pgeo[kk] - pgeoh[kk + 1]) * rcpd
 
@@ -534,6 +576,8 @@ def _wrf_cuasc(c, s):
         put("pmfuq", jk, qu_k * mfu_k)
         put("zoentr", jk, zoentr_k)
         put("zodetr", jk, zodetr_k)
+        if icon_koe:
+            put("mass_detrainment", jk, zdmfde_u)
         put("puu", jk, uu_k)
         put("pvu", jk, vu_k)
         m = loflag & oz
@@ -566,12 +610,18 @@ def _wrf_cuasc(c, s):
         st[nm] = st[nm].at[at].set(jnp.where(ldcum, val, st[nm][at]))
     st["plude"] = st["plude"].at[jk - 1].set(
         jnp.where(ldcum, st["pmful"][jk], st["plude"][jk - 1]))
+    if icon_koe:
+        old = st["mass_detrainment"]
+        st["mass_detrainment"] = old.at[jk].set(jnp.where(ldcum, zdmfde, old[jk]))
+        old = st["mass_detrainment"]
+        st["mass_detrainment"] = old.at[jk - 1].set(
+            jnp.where(ldcum, st["pmfu"][jk], old[jk - 1]))
     st["ldcum"] = ldcum
     return st
 
 
 def _wrf_column(pten, pqen, puen, pven, pverv, pap, paph, pgeo, pqvf, pqvbl,
-                pqhfl, lndj, sig1, ztmst):
+                pqhfl, lndj, sig1, ztmst, *, icon_koe=False, koe_type_rel_width=0.):
     """tiecnv + cumastr_new for ONE column, 1-based padded arrays."""
     K = pten.shape[0] - 1
     g, cpd, rd, rv, alv = (constants.g, constants.c_pd, constants.R_d,
@@ -664,9 +714,14 @@ def _wrf_column(pten, pqen, puen, pven, pverv, pap, paph, pgeo, pqvf, pqvbl,
     # ---- cumastr_new 3(b): moisture convergence and cloud type ----
     dp = paph[2:] - paph[1:-1]                      # level k -> dp[k-1]
     dpf = zero.at[1:].set(dp)
-    zdqcv = jnp.sum(pqte0[1:] * dp)
+    moisture_convergence = pqte0[1:] * dp
+    zdqcv = jnp.sum(moisture_convergence)
     zdqpbl = jnp.sum(jnp.where((lev >= kcbot) & (lev >= 2), pqte0 * dpf, 0.0))
-    ktype = jnp.where(zdqcv > jnp.maximum(0.0, _WRF_TYPE1_EVAP_FACTOR * pqhfl * g), 1, 2)
+    evap_threshold = _WRF_TYPE1_EVAP_FACTOR * pqhfl * g
+    type_threshold = jnp.maximum(0.0, evap_threshold)
+    ktype = jnp.where(zdqcv > type_threshold, 1, 2)
+    if koe_type_rel_width:
+        deep_weight = step_rel(zdqcv - type_threshold, type_threshold, koe_type_rel_width)
     ikb = kcbot
     zqumqe = pqu[ikb] + plu[ikb] - pqenh[ikb]
     zdqmin = jnp.maximum(_WRF_DQMIN_FRAC * pqenh[ikb], _WRF_DQMIN_FLOOR)
@@ -726,6 +781,8 @@ def _wrf_column(pten, pqen, puen, pven, pverv, pap, paph, pgeo, pqvf, pqvbl,
     zpbmpt = paph[kcbot] - paph[kctop]
     ictop0 = jnp.where(ldcum, kctop, a1["kctop0"])
     ktype = jnp.where(ldcum & (ktype == 1) & (zpbmpt < _WRF_ZDNOPRC), 2, ktype)
+    if koe_type_rel_width:
+        deep_weight *= 1. - step_rel(_WRF_ZDNOPRC - zpbmpt, _WRF_ZDNOPRC, koe_type_rel_width)
     zentr = jnp.where(ktype == 2, _WRF_ENTRSCV * (1.0 + (_WRF_LAND_ENTR_FACTOR - 1.0) * land),
                       a1["pentr"])
     zrfl = jnp.sum(a1["pdmfup"][1:])
@@ -865,7 +922,8 @@ def _wrf_column(pten, pqen, puen, pven, pverv, pap, paph, pgeo, pqvf, pqvbl,
     # ---- 6. final ascent ----
     s = dict(ldcum=ldcum, ktype=ktype, klab=a1["klab"], kctop0=ictop0, kcbot=kcbot,
              pmfub=zmfub, pentr=zentr, ptu=ptu, pqu=pqu, puu=puu, pvu=pvu)
-    a2 = _wrf_cuasc(c, s)
+    # The diagnostic blend samples only the ascent that supplies KOE's plume.
+    a2 = _wrf_cuasc(c, s, icon_koe=icon_koe, koe_type_rel_width=koe_type_rel_width)
     ldcum, ktype, kcbot, kctop = a2["ldcum"], a2["ktype"], a2["kcbot"], a2["kctop"]
     pmfu, pmfus, pmfuq, pmful = a2["pmfu"], a2["pmfus"], a2["pmfuq"], a2["pmful"]
     plude, pdmfup, puu, pvu = a2["plude"], a2["pdmfup"], a2["puu"], a2["pvu"]
@@ -1030,17 +1088,32 @@ def _wrf_column(pten, pqen, puen, pven, pverv, pap, paph, pgeo, pqvf, pqvbl,
     # icum = 0 after the first ascent: cumastr_new returns with no tendencies
     k1 = icum1
     z = lambda a: jnp.where(k1, a, 0.0)
-    return dict(
+    out = dict(
         dT_dt=z(ptte), dq_v_dt=z(pqte - zqq), du_dt=z(pvom), dv_dt=z(pvol),
         dq_c_dt=z(dqc), dq_i_dt=z(dqi), detrained_condensate=z(pcte),
         precip=z(prfl + psfl), precip_snow=z(psfl), dT_dt_snow_fusion=z(dtdt_snow), mfu=z(pmfu), mfd=z(pmfd),
         mfub=jnp.where(k1 & ldcum, zmfub, 0.0), ldcum=k1 & ldcum,
         ktype=jnp.where(k1, ktype, a1["ktype"]), kcbot=kcbot - 1, kctop=kctop - 1)
+    if icon_koe:
+        # W21: pressure increases downward. Use the bounding interfaces of
+        # every physical layer to convert mass detrainment to a volume rate.
+        rho = compute_rho(pten[1:], pap[1:], pqen[1:])
+        dz = (paph[2:] - paph[1:-1]) / (g * rho)
+        mass_detrainment = a2["mass_detrainment"][1:]
+        active = k1 & ldcum
+        rate = _sdiv(jnp.where(active, mass_detrainment, 0.), dz, active)
+        out["pmfude_rate"] = jnp.pad(rate, (1, 0))
+        out["plu"] = jnp.where(k1 & ldcum, a2["plu"], 0.)
+        if koe_type_rel_width:
+            from legoesm.atmosphere.physics.clouds.icon_cloud_cover import koe_type_weights
+
+            out["koe_class_weights"] = koe_type_weights(active, ktype, deep_weight, a2["koe_mid"])
+    return out
 
 
 def tiedtke_wrf(T, q_v, u, v, p_full, p_half, geopotential, omega,
                 dq_v_dt_dyn, dq_v_dt_pbl, surface_moisture_flux, land,
-                sigma, dt) -> TiedtkeWRFOutput:
+                sigma, dt, *, icon_koe=False, koe_type_rel_width=0.) -> TiedtkeWRFOutput:
     """WRF v4.8.0 Tiedtke convection (``cu_tiedtke``/``tiecnv``), faithful port.
 
     All profiles (ncol, nlev), top-down (surface at [:, -1]).
@@ -1057,11 +1130,17 @@ def tiedtke_wrf(T, q_v, u, v, p_full, p_half, geopotential, omega,
 
     Returns :class:`TiedtkeWRFOutput`.
     """
+    validate_smoothing_width("Tiedtke KOE type", koe_type_rel_width)
+
     def padf(a):
         return jnp.concatenate([a[:, :1], a], axis=1)
 
     args = (padf(T), padf(q_v), padf(u), padf(v), padf(omega), padf(p_full),
             padf(p_half), padf(geopotential), padf(dq_v_dt_dyn), padf(dq_v_dt_pbl),
             surface_moisture_flux, jnp.asarray(land, T.dtype), padf(sigma))
-    out = jax.vmap(lambda *a: _wrf_column(*a, dt))(*args)
-    return TiedtkeWRFOutput(**{k: (v[:, 1:] if v.ndim == 2 else v) for k, v in out.items()})
+    out = jax.vmap(lambda *a: _wrf_column(
+        *a, dt, icon_koe=icon_koe, koe_type_rel_width=koe_type_rel_width))(*args)
+    weights = out.pop("koe_class_weights", None)
+    return TiedtkeWRFOutput(
+        **{k: (v[:, 1:] if v.ndim == 2 else v) for k, v in out.items()},
+        koe_class_weights=None if weights is None else weights.T)

@@ -83,6 +83,152 @@ def _run(fix, arm, g, dtype=jnp.float64, fn=cumastrn):
     return fn(th, float(fix["dt"]), qsat=qsat, **x)
 
 
+@pytest.mark.parametrize("switch, default_gap, sensitive_gap", [
+    ("depth", 0., 0.08576213731996624),
+    ("midlevel", 0.27775072190989575, 0.27775072190989575),
+])
+def test_ifs_faithful_koe_type_bands(fix, switch, default_gap, sensitive_gap, monkeypatch):
+    from types import SimpleNamespace
+
+    from jax.test_util import check_grads
+
+    from legoesm.atmosphere.physics.clouds.icon_cloud_cover import (
+        IconCloudCoverConfig, KoeConvection, run_icon_koe_columns,
+    )
+    from legoesm.atmosphere.physics.convection import _ifs_cuascent, _ifs_cumastrn, _ifs_faithful
+    from legoesm.atmosphere.physics.convection.config import BechtoldConfig
+    from legoesm.atmosphere.physics.convection.output import ConvectionOutput
+
+    th = _thermo(fix, "L")
+    koe_config = IconCloudCoverConfig()
+    width = koe_config.tiedtke_type_rel_width
+    ix = 9 if switch == "depth" else 12
+    inputs = {k: v[ix:ix + 1] for k, v in _inputs(fix, "L32").items()}
+    qsat = satur_qsat(th, inputs["T"], inputs["p_full"])
+    if switch == "depth":
+        # CUMASTRN sees column 9 just below the reclassification threshold.
+        monkeypatch.setattr(_ifs_cumastrn, "RDEPTHS", 19586.13673150541 / 0.995)
+        scale_inputs = lambda factor: {**inputs, "p_half": factor * inputs["p_half"]}
+        hard_type, blended_type = 2, 1
+    else:
+        monkeypatch.setattr(_ifs_cuascent, "ZMID_RH", 0.9499999920828613 / 1.005)
+        scale_inputs = lambda factor: {**inputs, "q": inputs["q"].at[:, 27].multiply(factor)}
+        hard_type, blended_type = 3, 0
+
+    def run(factor, routing_width):
+        return cumastrn(th, float(fix["dt"]), qsat=qsat, **scale_inputs(factor),
+                        koe_type_rel_width=routing_width)
+
+    hard = run(1., 0.)
+    smooth = run(1., width)
+    np.testing.assert_array_equal(hard.ldcum, [True])
+    np.testing.assert_array_equal(hard.ktype, [hard_type])
+    assert hard.koe_class_weights is None
+    for plain, weighted in zip(jax.tree.leaves(hard), jax.tree.leaves(
+            smooth._replace(koe_class_weights=None)), strict=True):
+        np.testing.assert_array_equal(plain, weighted)
+    expected = np.zeros((1, 4))
+    expected[0, hard_type] = 0.5
+    expected[0, blended_type] = 0.5
+    np.testing.assert_allclose(smooth.koe_class_weights, expected, rtol=1e-6, atol=1e-12)
+
+    x = inputs
+    dt = float(fix["dt"])
+    zero = jnp.zeros_like(x["T"])
+    coord = SimpleNamespace(
+        pressure_at_full=lambda _: x["p_full"],
+        pressure_at_half=lambda _: x["p_half"],
+        reference_z_half=jnp.linspace(30000., 0., x["p_half"].shape[-1]),
+    )
+    # The same prescribed plume isolates the cloud-cover response to type.
+    def cloud_cover(out, config):
+        weights = None if out.koe_class_weights is None else out.koe_class_weights.T
+        plume = KoeConvection(out.ktype, weights, jnp.full_like(zero, 1e-4),
+                              jnp.full_like(zero, 1e-3))
+        return run_icon_koe_columns(
+            x["T"], x["p_half"][:, -1], {"q_v": 1e-3 * x["q"], "q_c": zero},
+            coord, jnp.zeros_like(x["p_half"]), zero, dt,
+            convection=(plume, zero), config=config).cc_tot
+
+    sensitive = koe_config._replace(tune_tau_deep=3000.)
+    for config, gap in ((koe_config, default_gap), (sensitive, sensitive_gap)):
+        measured = jnp.max(jnp.abs(cloud_cover(smooth, config) - cloud_cover(hard, config)), axis=-1)
+        np.testing.assert_allclose(measured, [gap], rtol=1e-6, atol=1e-12)
+
+    def measured_plume(*args, koe_type_rel_width=0., **kwargs):
+        assert koe_type_rel_width == width
+        return smooth
+
+    monkeypatch.setattr(_ifs_faithful, "cumastrn", measured_plume)
+    args = (x["T"], x["q"], x["p_full"], x["p_half"], x["u"], x["v"], dt,
+            BechtoldConfig(use_ifs_ascent=True, dx_m=_DX),
+            -x["ahfs"], -th.RLVTT * x["qhfl"], x["land"], x["ptenta"], x["ptenqa"],
+            x["ptent"], x["ptenq"], x["omega"], ConvectionOutput)
+    with pytest.raises(ValueError, match="explicit koe_config"):
+        _ifs_faithful.ifs_faithful_convection(*args, icon_koe=True)
+    out, _ = _ifs_faithful.ifs_faithful_convection(*args, icon_koe=True, koe_config=koe_config)
+    np.testing.assert_array_equal(out.icon_koe_convection.class_weights,
+                                  smooth.koe_class_weights.T)
+
+    def response(factor):
+        return run(factor, width).koe_class_weights[0, blended_type]
+
+    factor = jnp.asarray(1.)
+    tangent = jax.grad(response)(factor)
+    assert bool(jnp.isfinite(tangent) & (tangent != 0.))
+    check_grads(response, (factor,), order=1, modes=("fwd", "rev"), eps=1e-7,
+                atol=1e-7, rtol=1e-6)
+
+
+def test_ifs_koe_outside_bands_is_one_hot(fix):
+    from legoesm.atmosphere.physics.clouds.icon_cloud_cover import IconCloudCoverConfig
+
+    th = _thermo(fix, "L")
+    x = _inputs(fix, "L32")
+    qsat = satur_qsat(th, x["T"], x["p_full"])
+    out = cumastrn(th, float(fix["dt"]), qsat=qsat, **x,
+                   koe_type_rel_width=IconCloudCoverConfig().tiedtke_type_rel_width)
+    types = jnp.where(out.ldcum, out.ktype, 0)
+    assert set(np.asarray(types)) == {0, 1, 2, 3}
+    np.testing.assert_array_equal(out.koe_class_weights, jax.nn.one_hot(types, 4))
+
+
+@pytest.mark.parametrize("fractions, expected", [((0.5, 0.), 0.5),
+                                                  ((0.5, 0.25), 0.578125)])
+def test_ifs_koe_accumulates_midlevel_launches(fix, monkeypatch, fractions, expected):
+    from legoesm.atmosphere.physics.convection import _ifs_cuascent
+
+    nlev = 8
+    width = 0.01
+    p_half = jnp.linspace(1e4, 1e5, nlev + 1)
+    height = jnp.linspace(2e4, 0., nlev + 1)
+    temp = jnp.full_like(p_half, 280.)
+    sat = jnp.full_like(temp, 0.01)
+    threshold = _ifs_cuascent.ZMID_RH * sat
+    q = jnp.zeros_like(temp).at[6:4:-1].set(
+        threshold[6:4:-1] * (1. + width * jnp.asarray(fractions)))
+    zero = jnp.zeros_like(temp)
+    # Leave the trial parcels unsaturated so both levels can launch.
+    monkeypatch.setattr(_ifs_cuascent, "cuadjtq", lambda th, call, p, t, q, *a, **kw: (t, q))
+    out = _ifs_cuascent.cuascn(
+        _thermo(fix, "L"), nlev, 60., temp, q, temp, q, sat, zero, height, height,
+        p_half, p_half, zero, 0., jnp.bool_(False), jnp.int32(0), zero.astype(jnp.int32),
+        temp, q, zero, 0., jnp.int32(7), jnp.int32(nlev), jnp.int32(3),
+        koe_type_rel_width=width,
+    )
+    assert not out["ldcum"]
+    np.testing.assert_allclose(out["koe_mid"], expected, rtol=1e-12)
+
+
+@pytest.mark.parametrize("width", [-0.01, float("nan"), float("inf"), -float("inf")])
+def test_cumastrn_rejects_invalid_koe_width(fix, width):
+    th = _thermo(fix, "L")
+    x = _inputs(fix, "L32")
+    qsat = satur_qsat(th, x["T"], x["p_full"])
+    with pytest.raises(ValueError, match="IFS KOE type"):
+        cumastrn(th, float(fix["dt"]), qsat=qsat, **x, koe_type_rel_width=width)
+
+
 def _err(v, ref):
     v = np.asarray(v, np.float64)
     if not (np.all(np.isfinite(v)) and np.all(np.isfinite(ref))):
@@ -193,6 +339,7 @@ def test_wrapper_matches_openifs(fix):
     ramp (main #2253) and the default smooth switches are recorded departures
     whose per-column gaps are test_nosupply_default_gap_per_case and
     test_smooth_switches_default_gap_per_case."""
+    from legoesm.atmosphere.physics.clouds.icon_cloud_cover import IconCloudCoverConfig
     from legoesm.atmosphere.physics.convection._ifs_faithful import ifs_faithful_convection
     from legoesm.atmosphere.physics.convection.config import BechtoldConfig
     from legoesm.atmosphere.physics.convection.output import ConvectionOutput
@@ -205,9 +352,14 @@ def test_wrapper_matches_openifs(fix):
                            ifs_hard_switches=True, ifs_enthalpy_correction="off"),
             a("shf_up"), a("lhf_up"),
             a("land"), a("dT_adv"), a("dq_adv"), a("dT_other"), a("dq_other"), a("omega"),
-            ConvectionOutput)
+            ConvectionOutput, icon_koe=True,
+            koe_config=IconCloudCoverConfig(tiedtke_type_rel_width=0.))
         o = lambda t: fix[f"L0_{g}_{t}"]
         g_dp = lego_thermo().RG / np.diff(fix[f"{g}_p_half"], axis=1)
+        plume = out.icon_koe_convection
+        assert plume.class_weights is None
+        np.testing.assert_array_equal(plume.ktype,
+                                      np.where(o("LDCUM") > 0, o("KTYPE"), 0))
         errs = {
             "dT_dt": _err(out.dT_dt, o("PTENT") - fix[f"{g}_dT_other"]),
             "dq_v_dt": _err(out.dq_v_dt, o("PTENQ") - fix[f"{g}_dq_other"]),
@@ -216,6 +368,8 @@ def test_wrapper_matches_openifs(fix):
             "dq_c_dt": _err(out.dq_c_conv_dt, g_dp * o("PLUDE")),
             "cape": _err(out.cape, o("PCAPE")),
             "M_u": _err(mu, o("PMFU")),
+            "plu": _err(plume.plu, o("PLU")),
+            "pmfude_rate": _err(plume.pmfude_rate, o("PMFUDE_RATE")),
         }
         np.testing.assert_array_equal(np.asarray(out.convective_mask), o("LDCUM") > 0)
         print("wrapper", g, {k: f"{v:.2e}" for k, v in errs.items()})

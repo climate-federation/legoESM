@@ -221,6 +221,7 @@ def _phys_state_with_tke(tke):
     from legoesm.atmosphere.physics.physics_state import PhysicsState
 
     return PhysicsState(
+        icon_turb_state=None, qc_sgs=None,
         tke=tke, conv_prog_profile=None, conv_stoch_state=None,
         gwd_spectrum=None, prng_key=None, surface_T_sfc_override=None,
         qke=None, clubb_moments=None, rad_heating=None, col_index=None)

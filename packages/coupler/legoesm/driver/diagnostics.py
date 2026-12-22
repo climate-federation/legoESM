@@ -2362,6 +2362,9 @@ class DiagnosticCollector:
                     cloud_optics_inhomogeneity="constant",
                     cloud_inhomogeneity_factor=1.0,
                     cloud_partial_coverage_optics="none",
+                    # ICON's set_max_reff factor on the radiative water
+                    # (r_eff_scheme "icon_nwp") is optics too.
+                    r_eff_scheme="repo",
                 )
                 cloud_props = compute_cloud_properties(
                     jnp.asarray(T_np),

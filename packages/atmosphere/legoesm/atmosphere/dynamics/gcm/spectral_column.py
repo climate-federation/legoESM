@@ -188,6 +188,9 @@ class SpectralColumnModel:
                 box = {}
 
                 def bridge(hs, grid, sigma, ps_in, fo_):
+                    from legoesm.atmosphere.physics.turbulence.icon_turb import with_icon_turb_kinematics
+
+                    fo_ = with_icon_turb_kinematics(fo_, ps_in, hs.u.data, hs.v.data, grid)
                     pr = physics_fn(self._hs_to_columns(hs), self.mesh,
                                     self.sigma_coord, phys_state=ps_in,
                                     forcing=fo_)
