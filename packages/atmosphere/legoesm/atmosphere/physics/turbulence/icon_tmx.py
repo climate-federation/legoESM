@@ -211,6 +211,7 @@ class IconTmxConfig(NamedTuple):
     turb_prandtl: float = 0.33333333333      # [1]
     km_min: float = 0.001                    # [kg/(m s)]
     dissipation_factor: float = 1.0          # KE dissipation -> heat [1] (aes_vdf_nml)
+    icon_exact: bool = False                 # True: ICON's form where the default corrects it (icon_tmx_horizontal)
     # RULE 5 widths (icon_switches family, vote V9); 0 = ICON (ICON_TMX_HARD_LIMIT)
     limiter_rel_width: float = 0.01          # MAX limiters: C1 band width*(|a|+|b|)
     positive_part_rel_width: float = 0.01    # SQRT(MAX(0, x)): C1 band width*scale
@@ -349,7 +350,12 @@ def constant_eddy_viscosity(rho_ic, km_const, rpr):
 
 def eddy_viscosity_to_cell(cfg, km_ic):
     """``interpolate_eddy_viscosity2cell``: ``MAX(km_min, (km(k) + km(k+1)) 0.5)``."""
-    return _max(_switches(cfg), cfg.km_min, (km_ic[:, :-1] + km_ic[:, 1:]) * 0.5)
+    return eddy_viscosity_floor(cfg, (km_ic[:, :-1] + km_ic[:, 1:]) * 0.5)
+
+
+def eddy_viscosity_floor(cfg, km):
+    """``MAX(km_min, km)``."""
+    return _max(_switches(cfg), cfg.km_min, km)
 
 
 def eddy_viscosity_tmx(cfg, mech_prod, bruvais, rho_ic, mix_len_sq, louis_factor, fract_land, fract_ice):

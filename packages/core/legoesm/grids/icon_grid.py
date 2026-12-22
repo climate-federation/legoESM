@@ -80,6 +80,7 @@ class ICONGrid(NamedTuple):
     e2c2v: jnp.ndarray      # (nE, 4)
     e2c2e: jnp.ndarray      # (nE, 4)
     e2c2eo: jnp.ndarray     # (nE, 5) self first
+    c2e2c2e: jnp.ndarray    # (nC, 9) edges of the 3 neighbour cells
     v2e: jnp.ndarray        # (nV, 6) -1 padded
     v2c: jnp.ndarray        # (nV, 6) -1 padded
     # coordinates (radians / unit-sphere cartesian)
@@ -135,6 +136,8 @@ class ICONGrid(NamedTuple):
     c_intp: jnp.ndarray        # (nV, 6)
     c_bln_avg: jnp.ndarray     # (nC, 4)
     e_flx_avg: jnp.ndarray     # (nE, 5)
+    rbf_vec_coeff_c1: jnp.ndarray  # (nC, 9)
+    rbf_vec_coeff_c2: jnp.ndarray  # (nC, 9)
     rbf_vec_coeff_e: jnp.ndarray   # (nE, 4)
     rbf_vec_coeff_v1: jnp.ndarray  # (nV, 6)
     rbf_vec_coeff_v2: jnp.ndarray  # (nV, 6)
@@ -316,8 +319,10 @@ def _e_flx_avg(c_bln_avg, geofac_div, n_cart, e2c, c2e, c2e2c, e2c2e):
 
 
 def default_rbf_scale(kind: str, mean_characteristic_length: float) -> float:
-    """icon4py ``compute_default_rbf_scale_edge`` / ``_vertex`` (icosahedron)."""
-    if kind == "edge":
+    """ICON ``configure_interpolation`` defaults (icon4py ``compute_default_rbf_scale_*``, icosahedron)."""
+    if kind == "cell":
+        threshold, c1, c2, c3 = 2.5, 1.8, 3.75, 0.9
+    elif kind == "edge":
         threshold, c1, c2, c3 = 2.0, 0.4, 2.0, 0.325
     elif kind == "vertex":
         threshold, c1, c2, c3 = 2.0, 1.8, 3.0, 0.96
@@ -561,6 +566,10 @@ def build_icon_grid(mesh, *, omega: float = constants.Omega,
     char_len = math.sqrt(mean_cell_area)
     (rbf_e,) = _rbf_coeffs(em, elat, elon, [(dn_v1, dn_v2)], e2c2e, em, n_e,
                            "inverse_multiquadratic", default_rbf_scale("edge", char_len))
+    c2e2c2e = c2e[c2e2c].reshape(nC, 9)
+    one, zero = np.ones(nC), np.zeros(nC)
+    rbf_c1, rbf_c2 = _rbf_coeffs(cc, clat, clon, [(one, zero), (zero, one)], c2e2c2e, em, n_e,
+                                 "gaussian", default_rbf_scale("cell", char_len))
     one, zero = np.ones(nV), np.zeros(nV)
     rbf_v1, rbf_v2 = _rbf_coeffs(pts, vlat, vlon, [(one, zero), (zero, one)], v2e, em, n_e,
                                  "gaussian", default_rbf_scale("vertex", char_len))
@@ -582,6 +591,7 @@ def build_icon_grid(mesh, *, omega: float = constants.Omega,
         n_cells=nC, n_edges=nE, n_vertices=nV, radius=radius,
         c2e=i32(c2e), c2v=i32(tri), c2e2c=i32(c2e2c), c2e2co=i32(c2e2co),
         e2c=i32(e2c), e2v=i32(e2v), e2c2v=i32(e2c2v), e2c2e=i32(e2c2e), e2c2eo=i32(e2c2eo),
+        c2e2c2e=i32(c2e2c2e),
         v2e=i32(v2e), v2c=i32(v2c),
         cell_lat=f64(clat), cell_lon=f64(clon), edge_lat=f64(elat), edge_lon=f64(elon),
         vert_lat=f64(vlat), vert_lon=f64(vlon),
@@ -610,6 +620,7 @@ def build_icon_grid(mesh, *, omega: float = constants.Omega,
         geofac_n2s=f64(n2s), geofac_grg_x=f64(grg_x), geofac_grg_y=f64(grg_y),
         geofac_grdiv=f64(grdiv), e_bln_c_s=f64(e_bln_c_s), c_intp=f64(c_intp),
         c_bln_avg=f64(c_bln), e_flx_avg=f64(e_flx_avg),
+        rbf_vec_coeff_c1=f64(rbf_c1), rbf_vec_coeff_c2=f64(rbf_c2),
         rbf_vec_coeff_e=f64(rbf_e), rbf_vec_coeff_v1=f64(rbf_v1), rbf_vec_coeff_v2=f64(rbf_v2),
         pos_on_tplane_e_x=f64(pos_x), pos_on_tplane_e_y=f64(pos_y),
         coeff_gradekin=f64(coeff_gradekin),

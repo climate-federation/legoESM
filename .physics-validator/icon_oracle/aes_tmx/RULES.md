@@ -40,6 +40,9 @@ every REAL exponent is a glibc `pow` call at -O0) apply, plus:
 | O2 | framework types (`t_patch`, `t_domain`, `t_fld`, `t_vdf_atmo_config`) | no arithmetic | `stubs.f90` |
 | O3 | `Compute_diffusion_hydrometeors` / `_temperature` vertical glue | transcribed in `oracle_wrapper.f90`, each line cited to mo_vdf.f90 | port `vdiff_tracer` / `vdiff_temperature`; horizontal terms (:838-875, :1124-1157) belong to the dycore |
 | O4 | V41 column loops and call sequence | one block, cited `@icon FILE:START-END` spans, real compiled numerics | `check_transcription.py` compares the executable glue to the cited source after whitespace/comment normalization and explicit adapters for supplied horizontal contractions, array/pointer arguments, init and process calls |
+| O5 | horizontal loops of `mo_vdf.f90` (:835-875, :1116-1159, :1324-1430, :1482-1490, :1774-1893) and the call sequence `mo_vdf_atmo.f90:364-430` | the wrapper's locals carry ICON's names; one block, no halo | `extract.py` writes the line ranges byte for byte to `*.inc`, `oracle_horizontal.f90` `#include`s them; no hand transcription |
+| T17 | neighbour sums (`cells2edges/verts_scalar`, `rbf_vec_interpol_*`, `geofac_div`, `e_bln_c_s`) | real `mo_icon_interpolation_scalar.f90`, `mo_intp_rbf.f90` and libiconmath | `operators_icon.nsum`, in stencil order; an all `-0.0` sum gives `+0.0` (vote Z) |
+| T18 | pentagon vertices | ICON repeats a valid neighbour index with coefficient 0 | repo pads with -1 and masks; `horizontal.py::setup` substitutes the last valid index for the oracle |
 
 ## Scope (vote V7)
 
@@ -83,6 +86,38 @@ closure is in `mo_tmx_smagorinsky` and is ported).
 
 NOT PORTED, framework: memory/field-container routines (`mo_vdf_atmo_memory`,
 `mo_vdf_sfc_memory`), OO constructors / `Init` / `Compute` dispatch that only move pointers.
+
+## Horizontal terms (stage 3)
+
+Port: `turbulence/icon_tmx_horizontal.py`; oracle: `oracle_horizontal.f90`; fixtures and run:
+`horizontal.py`; compare: `port/compare_horizontal.py`; bank: `banked/horizontal` (80-cell
+icosahedral `grid.npz`, 7 levels, terrain-dependent layer thickness; cases `smooth`,
+`scaled_floor`, `rest`, `band`).
+
+- Oracle, default-real-8 and coverage builds bitwise equal; the stage-1 and stage-2 banks are
+  reproduced bitwise by the extended build (gate in the build script).
+- Port at the hard limit with `icon_exact=True`, x64 eager, strict flags: 71 of 72 arrays bitwise;
+  `rest/vt_e` differs in the sign of zero only (T17). Controls: a flipped 2/3 divergence sign and the
+  corrected edge-to-vertex distance both fail.
+- Executed lines: 100 % of the extracted `mo_vdf_atmo` routines and of `oracle_horizontal.f90`.
+- KNOWN DIFFERENCE `icon_exact` (module docstring): edge-to-vertex distance in the `w` diffusion.
+- UNCOVERED: more than one block, halo exchange, limited-area boundaries, mixed precision, OpenACC,
+  and ICON's own construction of the cell RBF coefficients (`mo_intp_rbf_coeffs.f90:805-1178`; the grid
+  builder uses its stencil, Gaussian kernel and scale, tested by convergence, not against compiled ICON).
+
+| id | question | Claude | GLM | codex |
+|---|---|---|---|---|
+| Q1 | edge-to-vertex distance by default, ICON's under the exact setting | A | A | A |
+| Q2 | 80-cell grid (A) vs 320 (B) | A | A | B |
+| Q3 | cell RBF coefficients in `ICONGrid` | A | A | A |
+| H1 | `icon_exact: bool = False` (A) vs another name (B) | A | B | A |
+| H2 | `ICON_TMX_HARD_LIMIT` stays widths-only | A | A | A |
+| H3 | bank the grid with the fixtures | A | A | A |
+| H4 | `c2e2c2e`, `rbf_vec_coeff_c1/c2` (icon4py names) | A | A | A |
+| H5 | verbatim line ranges (A) vs transcription (B) | A | A | A |
+| H6 | fourth case inside the smoothing band (B) | B | A | B |
+| H7 | per-row stored gaps, coverage asserted | A | A | A |
+| Z | sign of zero as its own asserted class (A) | A | A | A |
 
 ## Evidence
 
