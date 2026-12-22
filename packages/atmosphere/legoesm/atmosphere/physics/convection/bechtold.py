@@ -71,7 +71,7 @@ import jax
 import jax.numpy as jnp
 
 from legoesm import constants
-from legoesm.core.smooth import positive_part_c1, validate_smoothing_width
+from legoesm.core.smooth import positive_part_c1, stable_div, validate_smoothing_width
 from legoesm.thermo import saturation_mixing_ratio, saturation_specific_humidity
 from legoesm.atmosphere.physics._shared import (
     compute_rho,
@@ -371,12 +371,14 @@ def _penetrative_downdraft_transport(
     # negative ratio here would flip and amplify the whole column's transport
     # (r << 0), so the limiter reads max(q_v, 0) and clips r to [0, 1]; such a
     # level shuts the column's transport off, conservatively.
+    # Both ratios can reach the tiny denominator on inactive levels.
+    # Keep their zero cotangents finite without forming tiny**-2.
     r_q = jnp.where(
         drying > 0.0,
-        _DD_CFL_FRAC * jnp.maximum(q_v, 0.0) / (drying * dt + tiny),
+        stable_div(_DD_CFL_FRAC * jnp.maximum(q_v, 0.0), drying * dt + tiny),
         1.0e30,
     )
-    r_t = _BECHTOLD_DTDT_MAX / (jnp.abs(dt_dd) + tiny)
+    r_t = stable_div(_BECHTOLD_DTDT_MAX, jnp.abs(dt_dd) + tiny)
     r = jnp.clip(
         jnp.min(jnp.minimum(r_q, r_t), axis=1, keepdims=True), 0.0, 1.0
     )
@@ -3175,7 +3177,8 @@ def bechtold_convection(
         dT_dt = dT_dt - (constants.L_v / constants.c_pd) * e_dd
         _e_tot = jnp.sum(jnp.maximum(-dd_pdmfdp, 0.0), axis=-1, keepdims=True)
         _dd_scale = jnp.clip(
-            1.0 - _e_tot / jnp.maximum(_rain_tot_dd[:, None], 1e-30), 0.0, 1.0)
+            1.0 - stable_div(_e_tot, jnp.maximum(_rain_tot_dd[:, None], 1e-30)),
+            0.0, 1.0)
         dq_r_conv_dt = dq_r_conv_dt * _dd_scale
 
     # -- IFS Kessler sub-cloud rain evaporation (cuflxn.F90:436-475, default ON) --
