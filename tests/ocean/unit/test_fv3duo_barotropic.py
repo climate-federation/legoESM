@@ -415,9 +415,9 @@ def test_model_step_flushes_heat_residual_into_fp32_storage(setup, fixer):
     """Production path under the mixed policy (fp32 storage, fp64
     accumulation): OceanModel.step moves a seeded heat_residual into T
     (stored fp32) without losing it.  The seeded run is compared with an
-    unseeded one, so only the flush is measured: with the fixer on, the
-    conservation fixer itself moves the fp32 heat by ~1e12 K m^3 per step
-    here, with or without a residual (pre-existing, reported).  Fails if
+    unseeded one, so only the flush is measured.  With the fixer on, the
+    unseeded step itself must also hold heat to two cell quanta (the fixer
+    used to move it by ~1e12 K m^3 per step under fp32 storage).  Fails if
     the step stops flushing (the residual stays) or the flush drops what
     T cannot resolve (the budget breaks)."""
     from legoesm.ocean.budgets import compute_tracer_budget
@@ -459,6 +459,14 @@ def test_model_step_flushes_heat_residual_into_fp32_storage(setup, fixer):
     d_seeded = heat(s1) - heat(s0)
     d_plain = heat(runs[0.0][1]) - heat(runs[0.0][0])
     assert abs(d_seeded - d_plain) < 1e-6 * q_in    # the flush loses nothing
+    if fixer:
+        T = np.asarray(runs[0.0][1].T.data)
+        hk = np.asarray(compute_layer_thickness(
+            jnp.asarray(s1.eta.data, jnp.float64),
+            jnp.asarray(s1.H_bathy.data, jnp.float64), z,
+            min_water_column_m=_CFG.min_water_column_m))
+        quantum = np.max(A[..., None] * hk * np.spacing(np.abs(T)).astype(np.float64))
+        assert abs(d_plain) <= 2.0 * quantum, (d_plain, quantum)
     # the shared tracer-budget diagnostic counts the residual too
     b0, b1 = (compute_tracer_budget(x, z, grid_type="cubed_sphere",
                                     grid=grid).heat_content
