@@ -700,6 +700,13 @@ class FakeMoistCore:
             from scripts.matrix.moist_buoyancy_probes import Q_AMP
             q = jnp.where(jnp.all(q == 0.0) & jnp.any(state.w != 0.0),
                           q.at[:, 1].add(0.1 * Q_AMP), q)
+        elif q.shape[1] and qb in (
+                "small_vapour_when_dry", "small_vapour_on_second_dry_step"):
+            # Create water once: after injection this run is no longer dry.
+            create = jnp.all(q == 0.0)
+            if qb == "small_vapour_on_second_dry_step":
+                create = create & jnp.any(state.w != 0.0)
+            q = jnp.where(create, q.at[:, 0].add(1e-6), q)
         elif q.shape[1] and qb == "uniform_gain":
             # every slot gains 3 %: each slot's RMS change (0.03) passes
             # the per-slot retention check, the total-water budget fails
@@ -838,6 +845,19 @@ def test_planted_moisture_state_bugs_error(q_bug, exc, match):
     zeroed, sign-flipped, non-finite, short a slot, downcast, or breaks on
     the second step fails as a probe error (never pending-able)."""
     with pytest.raises(exc, match=match):
+        _fake_result("correct", q_bug=q_bug)
+    r = run_moist_probe_fn(lambda: _fake_result("correct", q_bug=q_bug))
+    assert r.status == "ERROR"
+    assert check_moist_result(r, _FAKE_REG, _FAKE_FIELDS)["probe"]
+
+
+@pytest.mark.parametrize("q_bug,step", [
+    ("small_vapour_when_dry", "the zero-moisture step"),
+    ("small_vapour_on_second_dry_step", "the second zero-moisture step"),
+])
+def test_zero_moisture_global_water_creation_is_rejected(q_bug, step):
+    """Uniform 1e-6 kg/kg creation passes the local empty-slot check."""
+    with pytest.raises(ValueError, match=f"global total water changed.*{step}"):
         _fake_result("correct", q_bug=q_bug)
     r = run_moist_probe_fn(lambda: _fake_result("correct", q_bug=q_bug))
     assert r.status == "ERROR"

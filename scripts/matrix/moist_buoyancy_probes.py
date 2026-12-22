@@ -335,7 +335,8 @@ def measure(name: str, *, model, dry_model, base, dry_base, dt: float,
     prognostics stay finite, fp64 and of the reference schema.
     ``water_mass(state) -> float`` is the core's global mass-weighted total
     water (every slot): each of the two steps must keep it
-    (:func:`_water_checked`).
+    (:func:`_water_checked`), including the zero-moisture steps, whose
+    budget changes are normalized by the first leg's input water.
     ``response_fields[kind]`` names the gated, directly excited fields of
     each leg kind (:data:`LEG_KINDS`); the legs are :func:`legs_for`
     ``(condensate)``.  Both
@@ -423,6 +424,12 @@ def measure(name: str, *, model, dry_model, base, dry_base, dt: float,
         moist_out[leg] = {"1": m1, "2": _moisture_checked(
             name, f"the second {leg} step", q1, moisture(s2))}
         w0, w1, w2 = (float(water_mass(x)) for x in (moist, s1, s2))
+        if leg == legs[0]:
+            wz = float(water_mass(base))
+            _water_checked(name, "the zero-moisture step", w0, wz,
+                           float(water_mass(z1)))
+            _water_checked(name, "the second zero-moisture step", w0, wz,
+                           float(water_mass(z2)))
         water_out[leg] = [
             _water_checked(name, f"the {leg} step", w0, w0, w1),
             # cumulative: the second output against the leg input too
