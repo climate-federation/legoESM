@@ -581,7 +581,6 @@ def _model_config(
                 adaptive_implicit_vertadv=False,
                 implicit_vertical_mixing=True,
                 A_h=1.0e5,
-                A_h_scale_placement="outside",
                 A_h_lat_scaling=False,
                 A_h_floor=0.0,
                 C_smag_lap=0.0,
