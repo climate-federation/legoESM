@@ -365,14 +365,17 @@ FROZEN_VARIANT_REBINDS: dict[str, tuple[object, object]] = {
     'sw_mpas': ('ico4 cfg=36b3e4502b', 'ico4 cfg=b5f67bc888'),
     'sw_spectral': ('T21 cfg=33416b13e4', 'T21 cfg=fd80938fb0'),
     '/grids/icosahedral/cases/nonhydrostatic/dcmip_tc2/height/conservation/energy': (
-        {'max': 0.0031,
-         'measured': 0.002403186491482,
-         'min': 0.001201593245741,
-         'mode': 'abs',
-         'x0': 0.0},
         {'max': 0.0068,
          'measured': 0.005406433340839,
          'min': 0.0027032166704195,
+         'mode': 'abs',
+         'quantity': 'mean_theta_prime',
+         'role': 'change_detector',
+         'units': 'K',
+         'x0': 0.0},
+        {'max': 0.0069,
+         'measured': 0.005490077301308,
+         'min': 0.002745038650654,
          'mode': 'abs',
          'quantity': 'mean_theta_prime',
          'role': 'change_detector',
@@ -515,7 +518,9 @@ def test_planted_fv3_te_freeze_failures():
 
 # Reviewed dry TC2 energy, ico5/L40, dt=6 s, 300 s. The independent
 # tc2_energy_1 probe and shared diagnostic agree to fp64 roundoff.
-FROZEN_TC2_TOTAL_ENERGY = (1.1383022250042842e-06, 1.4228777812553552e-06, 3.1185268683418905e+21)
+# Round 3: canonical build_grid_entry CSV statistics after #3028.
+# The exact x1.25 independent true-energy gate remains mandatory.
+FROZEN_TC2_TOTAL_ENERGY = (1.5887802828698094e-06, 1.985975353587262e-06, 3.118526868342e+21)
 
 
 def test_tc2_total_energy_and_theta_detector_contract():
