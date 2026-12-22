@@ -645,13 +645,17 @@ disable this coverage. Local runs retain the tests' version/backend skip policy.
 passing, skipped, empty, missing-report and failed-pytest controls. This workflow
 code does not enable Actions or change repository settings.
 
-Variant identity pins are validated in the workflow's Python 3.11 / JAX 0.10.0
-context. Their current implementation includes compiled Python constants and
-import-time dtype defaults, so another interpreter/import context can change
-an identity without changing physics. The 2026-12-18 refresh checked the
-reviewed source and merged main on the original decks: every numerical,
-component and deck/IC bound remains unchanged. This is an identity migration,
-not a new conservation or oracle-fidelity claim.
+Variant identities read literal constants and expression structure from source
+AST, excluding docstrings and annotations. Unavailable, ambiguous or stale
+source is refused. Compiled code validates the source against the running
+function; bytecode constants never enter the digest. Computed floating values
+use ten decimal digits at each scalar or array maximum; shape, dtype, integer
+values and nonfinite positions/payloads remain distinct. This resolves finite
+array changes relative to the field maximum, including uniform rescaling;
+tiny elements are resolved against that maximum. Source literals stay exact.
+Construction still uses the explicit fp64 precision policy. Identity migrations
+require byte-identical raw arrays and unchanged physical configuration before
+rebinding; they do not establish conservation or oracle fidelity.
 
 CI installs the workspace as the repository documents
 (`docs/user-guide/getting_started.md`): `uv sync --extra dev`, then runs
