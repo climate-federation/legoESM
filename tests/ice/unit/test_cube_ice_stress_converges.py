@@ -95,6 +95,48 @@ def test_float32_is_as_accurate(error):
     assert abs(error(48, jnp.float32) - ref) < 1e-2 * ref
 
 
+def _budget(n):
+    """Localised stress patch: net torque / summed force, and the relative
+    gap between the work of the force and -sum(area S:eps)."""
+    g, r, x, y = _frame(n)
+    w = np.asarray(g.area)
+    c0 = np.array([0.5, 0.6, 0.62])
+    patch = 1e4 * np.exp(-(1 - r @ (c0 / np.linalg.norm(c0))) / 0.1)
+    s11, s22, s12 = (np.einsum("...i,ij,...j", p, C, q) * patch
+                     for p, q in ((x, x), (y, y), (x, y)))
+    fx, fy = (np.asarray(f) for f in stress_divergence(*map(jnp.asarray, (s11, s22, s12)), g))
+    force = fx[..., None] * x + fy[..., None] * y
+    torque = np.sum(w[..., None] * np.cross(r, force), axis=(0, 1, 2))
+    u, v = (np.asarray(b @ A) * np.cos(3 * r[..., 0]) for b in (x, y))
+    e11, e22, e12 = (np.asarray(e) for e in strain_rates(jnp.asarray(u), jnp.asarray(v), g))
+    work = np.sum(w * (u * fx + v * fy))
+    loss = -np.sum(w * (e11 * s11 + e22 * s22 + 2 * e12 * s12))
+    return (np.linalg.norm(torque) / np.sum(w * np.linalg.norm(force, axis=-1)),
+            abs(work - loss) / abs(loss))
+
+
+def test_torque_and_work_remainders_shrink():
+    """KNOWN LEAK (RULE 0, #3031): not closed to round-off.  C48 measured
+    1.52e-4 (torque) and 1.19e-3 (work); limits are 1.25 x those.  The old
+    operators gave 7.1e-2 and 1.8e-1 at every resolution."""
+    coarse, fine = _budget(24), _budget(48)
+    assert fine[0] < 1.9e-4 and fine[1] < 1.5e-3, fine
+    assert all(a / b > 2.8 for a, b in zip(coarse, fine)), (coarse, fine)
+
+
+def test_regional_panel_matches_the_global_face():
+    """Away from the walls a one-face panel has the global stencil."""
+    g, _, x, y = _frame(8)
+    panel = create_cubed_sphere_panel(8)
+    fields = [jnp.asarray(b @ A) for b in (x, y)]
+    for op, args in ((strain_rates, fields), (stress_divergence, [*fields, fields[0] * fields[1]])):
+        whole, part = op(*args, g), op(*(f[:1] for f in args), panel)
+        for a, b in zip(whole, part):
+            assert np.all(np.isfinite(b))
+            np.testing.assert_allclose(b[0, 1:-1, 1:-1], a[0, 1:-1, 1:-1],
+                                       rtol=0, atol=1e-12 * float(jnp.max(jnp.abs(a))))
+
+
 def test_one_cell_panel_is_refused():
     g = create_cubed_sphere_panel(1)
     z = jnp.zeros((1, 1, 1))
