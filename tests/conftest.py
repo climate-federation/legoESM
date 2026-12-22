@@ -166,6 +166,87 @@ from legoesm.core.field import Field
 from legoesm.core.state import ShallowWaterState
 
 
+_x64_session = pytest.StashKey()
+_module_policy = pytest.StashKey()
+
+
+def pytest_configure(config):
+    """x64 science sessions need an explicit policy before collection builds grids."""
+    from legoesm.core.precision import PrecisionPolicy, set_policy
+
+    config.stash[_x64_session] = jax.config.jax_enable_x64
+    if jax.config.jax_enable_x64:
+        set_policy(PrecisionPolicy.fp64())
+
+
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_make_collect_report(collector):
+    """x64 sessions: a policy that a test file sets at import belongs to that
+    file only (to the importing file, when one test file imports another)."""
+    from legoesm.core.precision import get_policy, set_policy
+
+    session_policy = get_policy()
+    report = yield
+    if (collector.config.stash[_x64_session] and isinstance(collector, pytest.Module)
+            and get_policy() != session_policy):
+        collector.stash[_module_policy] = get_policy()
+        set_policy(session_policy)
+    return report
+
+
+def _restore_precision_state():
+    """Keep policy tests from changing the precision of later science tests."""
+    from legoesm.core.precision import (
+        clear_module_overrides, get_module_overrides, get_policy,
+        set_module_override, set_policy,
+    )
+
+    saved_policy = get_policy()
+    saved_overrides = get_module_overrides()
+    saved_x64 = jax.config.jax_enable_x64
+    yield
+    set_policy(saved_policy)
+    clear_module_overrides()
+    for module, roles in saved_overrides.items():
+        set_module_override(module, **roles)
+    jax.config.update("jax_enable_x64", saved_x64)
+
+
+_isolate_precision_per_test = pytest.fixture(autouse=True)(_restore_precision_state)
+
+
+# Module fixtures run before the per-test one, so their changes need an outer restore.
+@pytest.fixture(autouse=True, scope="module")
+def _isolate_precision_per_module(request):
+    from legoesm.core.precision import set_policy
+
+    restore = _restore_precision_state()
+    next(restore)
+    if _module_policy in request.node.stash:
+        set_policy(request.node.stash[_module_policy])
+    yield
+    next(restore, None)
+
+
+@pytest.fixture
+def float64(_isolate_precision_per_test):
+    """For tests that need float64 whatever the session runs in; the per-test
+    fixture above restores the session's precision afterwards."""
+    from legoesm.core.precision import PrecisionPolicy, set_policy
+
+    set_policy(PrecisionPolicy.fp64())
+
+
+@pytest.fixture
+def float32_policy(_isolate_precision_per_test):
+    """For reference values recorded under the float32 policy; leaves x64 as is."""
+    from legoesm.core.precision import PrecisionPolicy, set_policy
+
+    set_policy(PrecisionPolicy.fp32())
+
+
 def _neutralize_broken_mps_gelu_patch() -> None:
     """Undo ``jax-mps``'s broken monkeypatch of ``jax.nn.gelu`` / ``dot_product_attention``.
 

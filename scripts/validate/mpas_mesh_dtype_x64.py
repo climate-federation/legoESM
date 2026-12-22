@@ -35,7 +35,7 @@ def main():
     from legoesm.grids.voronoi import create_voronoi_mesh
     from legoesm.atmosphere.dynamics.gcm.primitive_eq_mpas import (
         MPASPrimitiveEquationConfig, MPASPrimitiveEquationModel)
-    from tests.test_cases.baroclinic_wave import baroclinic_wave_init_mpas
+    from legoesm.atmosphere.idealized.baroclinic_wave import baroclinic_wave_init_mpas
 
     default_storage = str(np.dtype(get_policy().storage))
     m32 = create_voronoi_mesh(4)

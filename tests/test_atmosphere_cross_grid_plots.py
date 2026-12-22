@@ -2050,7 +2050,7 @@ class TestHeldSuarezInitConsistency:
 
         # Walk the body to find every init call.
         expected_callees = {
-            "held_suarez_init",
+            "build_duo_hydro",
             "held_suarez_init_latlon",
             "held_suarez_init_mpas",
             "isothermal_rest_state_spectral",
@@ -2755,86 +2755,10 @@ class TestHeldSuarezDissipationImbalance:
             f"A_h ~ n^2.322), got {slope:.4f}.  See FV3_3D.md iter 39."
         )
 
-    def test_cube_has_strict_superset_of_latlon_dissipation(self):
-        """Cube uses 4 dissipation terms; latlon uses 1.
-
-        iter-59 codex HIGH: scope the source checks to the cube
-        branch ONLY (was matching anywhere in ``run_held_suarez``,
-        which would let a spectral / MPAS / comment match cover
-        for a cube branch that dropped a term).  Use AST parsing
-        to find the ``elif tc.grid_type == "cubed_sphere":`` /
-        ``if tc.grid_type == "cubed_sphere":`` branch body.
-        """
+    def test_latlon_laplacian_only(self):
         import ast
-        import inspect
-        src = inspect.getsource(M.run_held_suarez)
-        tree = ast.parse(src)
-        # Find the function definition.
-        func_def = None
-        for node in ast.walk(tree):
-            if isinstance(node, ast.FunctionDef) and node.name == "run_held_suarez":
-                func_def = node
-                break
-        assert func_def is not None
 
-        # Walk if/elif chain, find the branch whose test is
-        # ``tc.grid_type == "cubed_sphere"``.
-        cube_branch_body = None
-        latlon_branch_body = None
-
-        def _matches_grid_type(test, value):
-            return (
-                isinstance(test, ast.Compare)
-                and len(test.ops) == 1
-                and isinstance(test.ops[0], ast.Eq)
-                and isinstance(test.left, ast.Attribute)
-                and test.left.attr == "grid_type"
-                and len(test.comparators) == 1
-                and isinstance(test.comparators[0], ast.Constant)
-                and test.comparators[0].value == value
-            )
-
-        def _walk_if_chain(node):
-            nonlocal cube_branch_body, latlon_branch_body
-            if not isinstance(node, ast.If):
-                return
-            if _matches_grid_type(node.test, "cubed_sphere"):
-                cube_branch_body = node.body
-            elif _matches_grid_type(node.test, "latlon"):
-                latlon_branch_body = node.body
-            for sub in node.orelse:
-                _walk_if_chain(sub)
-
-        for node in func_def.body:
-            _walk_if_chain(node)
-
-        assert cube_branch_body is not None, (
-            "could not locate ``tc.grid_type == 'cubed_sphere'`` "
-            "branch in run_held_suarez"
-        )
-        assert latlon_branch_body is not None, (
-            "could not locate ``tc.grid_type == 'latlon'`` branch "
-            "in run_held_suarez"
-        )
-
-        # Dump just those branches as source.
-        cube_src = "\n".join(ast.unparse(s) for s in cube_branch_body)
-        latlon_src = "\n".join(ast.unparse(s) for s in latlon_branch_body)
-
-        # iter-57 audit: cube branch must reference all four.
-        for term in (
-            "hyperdiff_coeff",
-            "hyperdiff_ps_coeff",
-            "div_damp_coeff",
-            "A_h",
-        ):
-            assert term in cube_src, (
-                f"iter-57: cube branch dropped dissipation term "
-                f"``{term}``.  Update the iter-57 audit in §5 of "
-                f"CROSS_GRID_COMPARISON_REPORT.md alongside this "
-                f"change."
-            )
-
+        latlon_src = "\n".join(map(ast.unparse, self._find_branch_body("latlon")))
         # iter-59 codex HIGH: latlon branch must use ``A_h`` (the
         # iter-57 finding asserts latlon has Laplacian-only
         # dissipation).  A future change that drops ``A_h`` from
@@ -2983,205 +2907,21 @@ class TestHeldSuarezDissipationImbalance:
                     return node
         return None
 
-    def test_cube_branch_config_wires_helpers_via_local_aliases(self):
-        """iter-60 codex HIGH/MEDIUM: walk the AST to verify the
-        cube branch actually wires the helpers through the
-        ``PrimitiveEquationConfig(...)`` call:
-
-          n   = int(tc.resolution[1:])      # from tc
-          hd  = _hyperdiff_cube(n)
-          dd  = _div_damp_cube(n)
-          ah  = _laplacian_visc_cube(n)
-          config = PrimitiveEquationConfig(
-              hyperdiff_coeff=hd,
-              hyperdiff_ps_coeff=hd,
-              div_damp_coeff=dd,
-              A_h=ah,
-              ...)
-
-        Every step in this chain must be checked at the AST
-        level.  Substring matches let dead code or dataflow
-        breaks pass.
-        """
+    # e137cbf996 retired the cube viscosity aliases and resolve_dt_cube.
+    @pytest.mark.parametrize("runner,builder", [
+        ("run_held_suarez", "build_duo_hydro"),
+        ("run_baroclinic", "build_duo_hydro"),
+        ("run_shallow_water", "build_duo_sw"),
+        ("run_cosine_bell", "build_duo_cosine_bell"),
+    ])
+    def test_cube_uses_duo_timestep(self, runner, builder):
         import ast
-        body = self._find_branch_body("cubed_sphere")
 
-        # Each local assignment has the right RHS.
-        dd_rhs = self._resolve_local_assignment(body, "dd")
-        n_rhs = self._resolve_local_assignment(body, "n")
-
-        # For ``hd``: #1028 added a ``LEGOESM_HS_HD_SCALE`` probe multiply
-        # after the helper call, so (like ``ah`` below) the branch may have
-        # multiple ``hd = ...`` assignments — ANY of them must invoke the
-        # canonical helper.
-        hd_assignments = []
-        for stmt in body:
-            for node in ast.walk(stmt):
-                if (
-                    isinstance(node, ast.Assign)
-                    and len(node.targets) == 1
-                    and isinstance(node.targets[0], ast.Name)
-                    and node.targets[0].id == "hd"
-                ):
-                    hd_assignments.append(node.value)
-        assert hd_assignments and any(
-            "_hyperdiff_cube" in ast.unparse(rhs) for rhs in hd_assignments
-        ), (
-            f"iter-60 codex MEDIUM: cube ``hd`` should derive from "
-            f"``_hyperdiff_cube(n)`` somewhere in the chain.  Saw: "
-            f"{[ast.unparse(rhs) for rhs in hd_assignments]}"
-        )
-        assert dd_rhs is not None and self._is_call_to(dd_rhs, "_div_damp_cube", "n"), (
-            "iter-60 codex MEDIUM: ``dd = _div_damp_cube(n)`` "
-            "expected in cube HS branch"
-        )
-        # For ``ah``: iter-34 added a ``LEGOESM_AH_SCALE`` env-var
-        # multiply for C72+ stability (see FV3_3D.md iter 33-37).
-        # The cube HS branch may have multiple ``ah = ...`` assignments
-        # (one for the helper call, one for the env-var multiply).
-        # Match the latlon test's pattern: ANY assignment must invoke
-        # the canonical helper.
-        import ast
-        ah_assignments = []
-        for stmt in body:
-            for node in ast.walk(stmt):
-                if (
-                    isinstance(node, ast.Assign)
-                    and len(node.targets) == 1
-                    and isinstance(node.targets[0], ast.Name)
-                    and node.targets[0].id == "ah"
-                ):
-                    ah_assignments.append(node.value)
-        assert ah_assignments, (
-            "iter-60/iter-34 codex: cube HS branch must compute an "
-            "``ah`` Laplacian-viscosity local"
-        )
-        ah_helper_used = any(
-            "_laplacian_visc_cube" in ast.unparse(rhs)
-            for rhs in ah_assignments
-        )
-        assert ah_helper_used, (
-            f"iter-60/iter-34 codex: cube ``ah`` should derive from "
-            f"``_laplacian_visc_cube(...)`` somewhere in the chain.  "
-            f"Saw: {[ast.unparse(rhs) for rhs in ah_assignments]}"
-        )
-        # ``n = int(tc.resolution[1:])`` is the canonical idiom for
-        # parsing the cube resolution string (e.g. ``C48`` → 48).
-        # Pin that ``n`` is derived from ``tc.resolution`` rather
-        # than hardcoded.
-        assert n_rhs is not None, "``n = ...`` assignment missing"
-        n_src = ast.unparse(n_rhs)
-        assert "tc.resolution" in n_src, (
-            f"iter-60 codex MEDIUM: ``n`` must be derived from "
-            f"``tc.resolution``, got ``n = {n_src!r}``"
-        )
-
-        # PrimitiveEquationConfig(...) call must use the local
-        # aliases.  Find the call.
-        ctor_call = self._find_config_call(body, "PrimitiveEquationConfig")
-        assert ctor_call is not None, (
-            "iter-60 codex HIGH: cube HS branch must invoke "
-            "``PrimitiveEquationConfig(...)``"
-        )
-        kwargs = {kw.arg: kw.value for kw in ctor_call.keywords}
-        for field, expected_alias in (
-            ("hyperdiff_coeff", "hd"),
-            ("hyperdiff_ps_coeff", "hd"),
-            ("div_damp_coeff", "dd"),
-            ("A_h", "ah"),
-        ):
-            assert field in kwargs, (
-                f"iter-60 codex HIGH: cube HS branch's "
-                f"``PrimitiveEquationConfig`` call is missing "
-                f"keyword ``{field}``"
-            )
-            value = kwargs[field]
-            assert (
-                isinstance(value, ast.Name)
-                and value.id == expected_alias
-            ), (
-                f"iter-60 codex HIGH: ``PrimitiveEquationConfig({field}=...)`` "
-                f"must reference local alias ``{expected_alias}``, "
-                f"got ``{ast.unparse(value)}``"
-            )
-
-    def test_baroclinic_cube_branch_uses_resolve_dt_cube_helper(self):
-        """iter 89 / iter 94: parallel to
-        test_cube_branch_dt_uses_resolve_dt_cube_helper but for the
-        baroclinic function.  Catches the same silent-revert
-        regression mode for the second cube hydrostatic call site
-        (line ~3197 in matrix).
-
-        iter 94 upgraded from textual to AST walk after extending
-        _find_branch_body to support multiple functions.
-        """
-        import ast
-        body = self._find_branch_body("cubed_sphere", fn_name="run_baroclinic")
-        # Walk all dt assignments in the cube branch.
-        dt_assignments = []
-        for stmt in body:
-            for node in ast.walk(stmt):
-                if (
-                    isinstance(node, ast.Assign)
-                    and len(node.targets) == 1
-                    and isinstance(node.targets[0], ast.Name)
-                    and node.targets[0].id == "dt"
-                ):
-                    dt_assignments.append(node.value)
-        assert dt_assignments, (
-            "iter-66/67/89/94: run_baroclinic cube branch must compute "
-            "a ``dt`` local"
-        )
-        helper_used = any(
-            "_resolve_dt_cube" in ast.unparse(rhs)
-            for rhs in dt_assignments
-        )
-        assert helper_used, (
-            f"iter-66/67/89/94: run_baroclinic cube branch's ``dt`` "
-            f"must derive from ``_resolve_dt_cube(...)`` (which honors "
-            f"LEGOESM_HS_CUBE_DT_CFL).  A future edit that reverts to "
-            f"``dt = 200.0`` would silently disable the env var.  "
-            f"Saw: {[ast.unparse(rhs) for rhs in dt_assignments]}"
-        )
-
-    def test_cube_branch_dt_uses_resolve_dt_cube_helper(self):
-        """iter 68: pin that the cube HS branch's ``dt`` assignment
-        invokes ``_resolve_dt_cube`` rather than reverting to a
-        hardcoded ``200.0``.
-
-        The iter-66/67 wiring depends on this dataflow: a future
-        edit that replaces ``dt = _resolve_dt_cube(n, ...)`` with
-        ``dt = 200.0`` would silently disable the
-        ``LEGOESM_HS_CUBE_DT_CFL`` env var without changing any
-        other test result.  This catches that regression.
-        """
-        import ast
-        body = self._find_branch_body("cubed_sphere")
-        # Walk for any ``dt = ...`` assignment in the cube branch.
-        dt_assignments = []
-        for stmt in body:
-            for node in ast.walk(stmt):
-                if (
-                    isinstance(node, ast.Assign)
-                    and len(node.targets) == 1
-                    and isinstance(node.targets[0], ast.Name)
-                    and node.targets[0].id == "dt"
-                ):
-                    dt_assignments.append(node.value)
-        assert dt_assignments, (
-            "iter-66/67: cube HS branch must compute a ``dt`` local"
-        )
-        # At least one assignment must invoke the iter-67 helper.
-        helper_used = any(
-            "_resolve_dt_cube" in ast.unparse(rhs)
-            for rhs in dt_assignments
-        )
-        assert helper_used, (
-            f"iter-66/67: cube HS branch's ``dt`` must derive from "
-            f"``_resolve_dt_cube(...)`` (which honors "
-            f"LEGOESM_HS_CUBE_DT_CFL).  Saw: "
-            f"{[ast.unparse(rhs) for rhs in dt_assignments]}"
-        )
+        body = self._find_branch_body("cubed_sphere", runner)
+        dt = self._resolve_local_assignment(body, "dt")
+        assert ast.unparse(dt) == "duo.dt"
+        assert any(isinstance(node, ast.Call) and ast.unparse(node.func) == builder
+                   for stmt in body for node in ast.walk(stmt))
 
     def test_latlon_branch_config_wires_A_h_via_local_alias(self):
         """iter-60 codex HIGH: pin that the latlon HS branch
@@ -3828,7 +3568,7 @@ class TestRunAmipFiniteCheck:
 
         with pytest.raises(SystemExit) as exc_info:
             m.main([
-                "--dataset", "analytical", "--days", "1",
+                "--dataset", "analytical", "--ic", "default", "--days", "1",
                 "--resolution", "16", "--dt", "600",
             ])
         assert exc_info.value.code == 1

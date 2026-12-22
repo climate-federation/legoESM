@@ -367,7 +367,7 @@ def ifs_vdfexcu(u, v, T, q, p_half, geo_full, geo_half, cptgz, hrlw, hrsw, z0m,
                 cfg: IFSVDFConfig = IFSVDFConfig(), g: float = constants.g,
                 rd: float = constants.R_d, cpd: float = constants.c_pd,
                 retv: float = constants.R_v / constants.R_d - 1.0,
-                lv: float = constants.L_v, rlam: float = _RLAM_M):
+                lv: float = constants.L_v, rlam: float = _RLAM_M):  # latent-ok: IFS VDF oracle CRLVTT
     """VDFEXCU, one column.  Integer arguments are 1-based Fortran levels.
 
     Returns :class:`IFSVDFExcuOutput` with entries 1..KLEV-1 (Python 0..KLEV-2)

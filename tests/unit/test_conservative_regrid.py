@@ -627,3 +627,17 @@ def test_polar_fill_refuses_to_extrapolate_beyond_its_gap_budget():
         require_full_coverage=True, normalization="fracarea", polar_fill=True,
         max_polar_gap_deg=15.0,
     )
+
+
+def test_source_area_deposition_integral_cotangent_and_empty_targets():
+    from legoesm.grids.conservative_regrid import source_area_deposition_weights
+    src = np.array([[1.,0.,0.], [0.,1.,0.], [-1.,0.,0.]])
+    dst = np.array([[1.,0.,0.], [0.,1.,0.], [-1.,0.,0.], [0.,0.,1.]])
+    source_area = np.array([2.,3.,0.])
+    target_area = jnp.array([.5, 1.5, 1., 1.])
+    w = source_area_deposition_weights(src, source_area, dst, target_area)
+    field = jnp.array([-7.,11.,1.e8])
+    fn = lambda x: jnp.sum(apply_conservative_regrid(x,w)*target_area)
+    np.testing.assert_allclose(jax.jit(fn)(field), np.sum(source_area*np.asarray(field)), rtol=1e-12)
+    np.testing.assert_allclose(jax.grad(fn)(field), source_area, rtol=1e-12, atol=1e-12)
+    np.testing.assert_array_equal(apply_conservative_regrid(field,w)[2:], 0.)

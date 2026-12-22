@@ -242,21 +242,29 @@ class TestSetupTemplateCoverage:
             f"unknown names in coverage buckets: "
             f"{sorted(accounted - set(AVAILABLE_EXPERIMENTS))}")
 
-    def test_validate_passing_but_not_instantiated_is_runner_guarded(self):
-        """A (name, grid) can pass the package-level validate_strict (grid in
-        the experiment's grid_support + the matrix grid set) yet have no
-        concrete matrix case — e.g. lock_exchange/mpas. validate_strict cannot
-        see the scripts/ matrix catalog (layering), so the matrix runner is the
-        safety net: ``--only =name`` selecting zero cases raises (not a silent
-        no-op). This test pins that boundary so the contract is explicit."""
+    def test_validate_passing_but_not_instantiated_is_runner_guarded(self, monkeypatch):
+        """A missing matrix case must fail even when the setup is valid."""
+        monkeypatch.syspath_prepend(str(_REPO_ROOT / "scripts" / "matrix"))
+        import run_ocean_test_matrix as runner
+
         cfg = OceanExperimentConfig.from_dict(
             {"model": {"type": "ocean_only"},
              "setup": {"name": "lock_exchange", "grid": "mpas"}})
-        cfg.validate_strict()  # passes: mpas is in lock_exchange grid_support
-        assert ("lock_exchange", "mpas") not in _matrix_case_pairs()
-        # the runner guard (run_ocean_test_matrix.main) raises SystemExit on an
-        # empty exact-match selection — verified by inspection of the
-        # `if str(args.only).startswith("="): raise SystemExit` guard.
+        cfg.validate_strict()
+        # This pair now ships. Plant the missing-case condition in the
+        # runner's catalog while retaining the other grids and experiments.
+        reduced = [case for case in runner.TEST_MATRIX
+                   if (case.case, case.grid_type) != ("lock_exchange", "mpas")]
+        assert len(reduced) < len(runner.TEST_MATRIX)
+        monkeypatch.setattr(runner, "TEST_MATRIX", reduced)
+        monkeypatch.setattr(sys, "argv", [
+            "run_ocean_test_matrix.py", "--only", "=lock_exchange", "--grid", "mpas",
+        ])
+        monkeypatch.setattr("legoesm.core.precision.set_policy", lambda policy: None)
+        for key in ("DEFAULT_NLEV", "DEFAULT_DT"):
+            monkeypatch.setattr(runner, key, getattr(runner, key))
+        with pytest.raises(SystemExit, match="no ocean test case matches.*lock_exchange.*mpas"):
+            runner.main()
 
 
 # ---------------------------------------------------------- BENCH harness #2113

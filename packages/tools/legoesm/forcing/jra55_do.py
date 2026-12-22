@@ -1128,7 +1128,8 @@ def jra55_to_freshwater(
     if evap is None:
         # Legacy heat-only entry: the caller has no water flux.  The tile
         # path (run_omip) passes ``evap=tile.surface_mass_flux`` instead.
-        L = constants.L_v if L_v is None else L_v   # latent-ok: heat-only legacy entry, no surface temperature in scope
+        # heat-only legacy entry, no surface temperature in scope
+        L = constants.L_v if L_v is None else L_v   # latent-ok: deferred #2973
         evap = lhflx / L
     return FreshwaterForcing(
         precip=slice.prra + slice.prsn,

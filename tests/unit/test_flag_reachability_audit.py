@@ -117,7 +117,9 @@ _RESOLVERS = {
          # inert guard), so the flag-on host makes it legally probeable.
          {"microphysics": "morrison", "homogeneous_ice_nucleation": True},
          {"microphysics": "thompson"},
-         {"microphysics": "kessler"}, {"microphysics": "p3"}],
+         {"microphysics": "kessler"}, {"microphysics": "p3"},
+         {"microphysics": "seifert_beheng"},
+         {"microphysics": "seifert_beheng", "seifert_beheng_variant": "icon_2mom"}],
     ),
 }
 
@@ -167,6 +169,7 @@ _STRING_ALTS = {
     "convective_precip_split": "autoconversion",
     "bechtold_subsidence_solve": "advective",
     "morrison_flavor": "sam",
+    "seifert_beheng_variant": "icon_2mom",
     "zm_land_fraction": "none",
 }
 
@@ -437,6 +440,14 @@ def test_every_resolver_read_reaches_the_leaf():
     assert not moved, (
         f"UNPROBEABLE_READS entries are now probeable — shrink the baseline: "
         f"{sorted(moved)}")
+
+
+@pytest.mark.parametrize("field", ("icon_2mom_lprogmelt", "icon_2mom_luse_mu_Dm_rain"))
+def test_icon_2mom_flags_reach_the_leaf(field):
+    name = "_resolve_microphysics"
+    resolver, hosts = _RESOLVERS[name]
+    assert field in _reads(pp._resolve_microphysics)
+    assert _probe(name, resolver, hosts, field) == _LIVE
 
 
 # ---------------------------------------------------------------------------

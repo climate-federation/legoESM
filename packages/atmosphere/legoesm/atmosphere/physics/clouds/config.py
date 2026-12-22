@@ -386,6 +386,14 @@ class CloudConfig(NamedTuple):
     # RH_liquid 0.662 against an rh_crit of 0.85.  "liquid" is retained for
     # byte-identical reproduction of earlier runs.
     saturation_scheme: str = "mixed_phase"
+    # Radiative droplet / ice effective radii (compute_cloud_properties):
+    # "repo" = the radii computed below (default, unchanged); "icon_nwp" = ICON's
+    # mo_reff_main for icalc_reff 1/2 (microphysics/icon_effective_radius.py
+    # icon_nwp_cloud_reff), including ICON's 30 / 99 um cap on the radiative water.
+    # Unknown => raise.  icon_reff_hard_limit selects ICON's hard switches (oracle
+    # form) instead of the RULE 5 smooth default.
+    r_eff_scheme: str = "repo"
+    icon_reff_hard_limit: bool = False
     # --- CAM6 cloud macrophysics (scheme="cam6_clubb"; CESM2.1
     # cam_cesm2_1_rel_60): cloud_frac = min(max(alst, aist) + deepcu, 1) with
     # alst = the CLUBB PDF liquid fraction (``cloud_fraction_override``),
@@ -512,6 +520,8 @@ def build_cloud_config(
     clubb_cf_override_strength: float | None = None,
     clubb_cf_override_floor: float | None = None,
     saturation_scheme: str | None = None,
+    r_eff_scheme: str | None = None,
+    icon_reff_hard_limit: bool | None = None,
     cover_condensate_q_ref: float | None = None,
     cap_floor_on: bool | None = None,
     cap_floor_lat_deg: float | None = None,
@@ -582,6 +592,10 @@ def build_cloud_config(
         overrides["clubb_cf_override_floor"] = clubb_cf_override_floor
     if saturation_scheme is not None:
         overrides["saturation_scheme"] = saturation_scheme
+    if r_eff_scheme is not None:
+        overrides["r_eff_scheme"] = r_eff_scheme
+    if icon_reff_hard_limit is not None:
+        overrides["icon_reff_hard_limit"] = icon_reff_hard_limit
     if cover_condensate_q_ref is not None:
         overrides["cover_condensate_q_ref"] = cover_condensate_q_ref
     for _name, _val in (("cam6_rhmini", cam6_rhmini), ("cam6_rhmaxi", cam6_rhmaxi),

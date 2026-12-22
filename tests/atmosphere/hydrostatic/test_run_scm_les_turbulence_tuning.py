@@ -87,6 +87,14 @@ def test_unknown_scheme_raises():
 
 # --- the control the whole comparison rests on ------------------------------
 
+def test_icon_kessler_variant_reaches_the_scm_tuning_config():
+    args = drv.parse_args(["--microphysics", "kessler", "--kessler-variant", "icon"])
+    config = drv.build_physics_config(
+        "louis", prescribed_fluxes=False,
+        microphysics=args.microphysics, kessler_variant=args.kessler_variant)
+    assert config.microphysics.kessler.variant == "icon"
+
+
 def test_arms_differ_only_in_turbulence():
     configs = {s: drv.build_physics_config(s, prescribed_fluxes=False)
                for s in drv.TURBULENCE_SCHEMES}

@@ -12,7 +12,7 @@ running the oracle.  This file keeps the behavioural checks:
   4. Finite outputs and gradients, jit/vmap parity, partition dispatch,
      the ``w_grid`` gate, and the ``convective_mask`` activation scale.
 
-The sounding (tests/_kuo_sounding.py) uses the water branch of the oracle's Huang (2018)
+The sounding (scripts/validate/shared/kuo_sounding.py) uses the water branch of the oracle's Huang (2018)
 saturation curve (at every temperature; the oracle switches to ice below
 freezing) and oracle constants only to BUILD a humidity profile; the scheme
 itself uses legoESM's.
@@ -28,7 +28,7 @@ from legoesm import constants
 from legoesm.atmosphere.physics.convection.kuo import kuo_convection
 from legoesm.atmosphere.physics.convection.config import KuoConfig
 
-from tests._kuo_sounding import G, W_UP, build_sounding, qsat_huang
+from scripts.validate.shared.kuo_sounding import G, W_UP, build_sounding, _build_sounding_with_rh
 
 
 # ---------------------------------------------------------------------------
@@ -288,16 +288,6 @@ def test_kuo_w_grid_gradients_finite():
 # ---------------------------------------------------------------------------
 # Anthes moistening fraction b is clamped to [0, 1] (fix 2026-07).
 # ---------------------------------------------------------------------------
-
-def _build_sounding_with_rh(rh_target):
-    """The reference sounding with the moisture profile replaced by a
-    UNIFORM relative humidity ``rh_target`` (same T, pressures, and
-    moisture-convergence bump)."""
-    T, qv, pf, ph, ptenq = build_sounding()
-    qs = qsat_huang(np.asarray(pf)[0], np.asarray(T)[0])
-    qv_new = jnp.asarray(rh_target * qs)[None, :]
-    return T, qv_new, pf, ph, ptenq
-
 
 def test_kuo_anthes_offset_changes_partition_in_midrange_rh_column():
     """In a mid-RH column different ``anthes_rh_offset`` values MUST produce

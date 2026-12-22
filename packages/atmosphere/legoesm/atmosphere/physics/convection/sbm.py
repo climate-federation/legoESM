@@ -111,7 +111,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from legoesm import constants
-from legoesm.thermo import saturation_vapor_pressure
+from legoesm.thermo import inverse_poisson_power, poisson_power, saturation_vapor_pressure
 from legoesm.atmosphere.physics.convection.config import SBMConfig
 from legoesm.atmosphere.physics.convection.output import ConvectionOutput
 from legoesm.atmosphere.physics.convection._triggers import cape_trigger
@@ -196,8 +196,8 @@ def _lcl_temp_table():
     with jax.enable_x64(True), jax.ensure_compile_time_eval():
         tmin = jnp.asarray(_T_MIN_K, dtype=dt)
         tmax = jnp.asarray(_T_MAX_K, dtype=dt)
-        val_min = jnp.log(saturation_vapor_pressure(tmin) / (tmin ** (1.0 / kappa)))
-        val_max = jnp.log(saturation_vapor_pressure(tmax) / (tmax ** (1.0 / kappa)))
+        val_min = jnp.log(saturation_vapor_pressure(tmin) / inverse_poisson_power(tmin))
+        val_max = jnp.log(saturation_vapor_pressure(tmax) / inverse_poisson_power(tmax))
         n = int(math.ceil((float(val_max) - float(val_min)) / _LCL_VAL_INC))
 
         def lcl_temp(guess, value):
@@ -207,7 +207,7 @@ def _lcl_temp_table():
 
             def body(c):
                 T, _, it = c
-                diff = value - jnp.log(saturation_vapor_pressure(T) * T ** (-1.0 / kappa))
+                diff = value - jnp.log(saturation_vapor_pressure(T) * inverse_poisson_power(T, reciprocal=True))
                 ddiff = 1.0 / kappa * T ** -1 - constants.L_v / constants.R_v * T ** -2
                 dT = diff / ddiff
                 return T - dT, dT, it + 1
@@ -276,9 +276,9 @@ def _cape_calculation(T, r, pf, ph, table_vals, dry_gate_width=0.0):
     Tp_sat = T0 + (r0 - rs) / ((cp / (Lv + _SMALL)) + (Lv * rs) / Rv / T0 ** 2)
     rp_sat = _mixing_ratio(saturation_vapor_pressure(Tp_sat), pf[ks])
     # unsaturated: LCL from the lookup table
-    theta0 = T[ks] * (pref / pf[ks]) ** kappa
+    theta0 = T[ks] * poisson_power(pref / pf[ks])
     r0_safe = jnp.where(r0 > 0.0, r0, 1.0)
-    value = jnp.log(theta0 ** (-1.0 / kappa) * pref * r0_safe / (Rd / Rv + r0_safe))
+    value = jnp.log(inverse_poisson_power(theta0, reciprocal=True) * pref * r0_safe / (Rd / Rv + r0_safe))
     tlcl_tab, lut_bad = _get_lcl_temp(value, val_min, val_max, table)
     # no vapour, or so little that the LCL lies below the table's coldest
     # entry (the oracle's FATAL 'value to low'): no convection.  Above that
@@ -290,10 +290,10 @@ def _cape_calculation(T, r, pf, ph, table_vals, dry_gate_width=0.0):
                                            / jnp.where(w > 0, w, 1.0) - 4.0),
                      jnp.ones((), T.dtype))
     gate = jnp.where(saturated | skip, jnp.ones((), T.dtype), gate)
-    plcl_tab = pref * (tlcl_tab / theta0) ** (1.0 / kappa)
+    plcl_tab = pref * inverse_poisson_power(tlcl_tab / theta0)
     lcl_above_top = plcl_tab < pf[0]
     pLCL = jnp.where(lcl_above_top, pf[0], plcl_tab)
-    TLCL = jnp.where(lcl_above_top, theta0 * (pLCL / pref) ** kappa, tlcl_tab)
+    TLCL = jnp.where(lcl_above_top, theta0 * poisson_power(pLCL / pref), tlcl_tab)
     # kLCL: first level, upward from the surface, with p_full <= pLCL
     n_dry = jnp.sum(jnp.cumprod((pf > pLCL)[::-1].astype(jnp.int32)))
     kLCL = jnp.where(saturated, ks, ks - n_dry)
@@ -311,7 +311,7 @@ def _cape_calculation(T, r, pf, ph, table_vals, dry_gate_width=0.0):
         at = (~skip) & (k == kLCL)
         rk = active & (((~saturated) & at) | ((~skip) & (k < kLCL)))
         # dry adiabat below the LCL
-        T_dry = theta0 * (pf[k] / pref) ** kappa
+        T_dry = theta0 * poisson_power(pf[k] / pref)
         r_dry = _mixing_ratio(saturation_vapor_pressure(T_dry), pf[k])
         # RK2 in ln p from the LCL (at kLCL) or from the level below
         Ts = jnp.where(at, TLCL, Tp1)

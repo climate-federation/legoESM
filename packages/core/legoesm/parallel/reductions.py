@@ -19,6 +19,7 @@ import warnings
 
 import jax
 
+from legoesm.grids.halo import get_halo_backend, get_spmd_mesh
 from legoesm.parallel.profiling import mpi_timer
 
 
@@ -805,7 +806,6 @@ def spmd_reduce_axis() -> str | None:
     lane's ``"device"`` axis.  Raises when the backend says ``"spmd"`` but no
     mesh is set (an invalid arming reachable only via the raw setter).
     """
-    from legoesm.grids.halo import get_halo_backend, get_spmd_mesh
     if get_halo_backend() != "spmd":
         return None
     mesh = get_spmd_mesh()

@@ -85,7 +85,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from legoesm.core.smooth import smooth_max
+from legoesm.core.smooth import smooth_max, step_rel, validate_smoothing_width
 
 from .mass_flux import ifs_ztaures
 from .._ifs_smooth import IfsSmooth
@@ -321,6 +321,7 @@ class CumastrnOut(NamedTuple):
     pdiss: jax.Array
     pqsen: jax.Array        # INOUT: melting-adjusted saturation humidity (cuflxn)
     pdmfup: jax.Array       # local ZDMFUP handed to CUDTDQN (precipitation sink of q)
+    koe_class_weights: jax.Array | None = None
 
 
 def njkt_levels(K, pap):
@@ -462,7 +463,7 @@ def cuddrafn(th, K, lddraf, ptenh, pqenh, pgeo, pgeoh, paph, prfl, ptd, pqd,
     return jax.lax.fori_loop(0, K - 2, body, st)
 
 
-def _cap_min(sm, a, b, w):
+def cap_min(sm, a, b, w):
     """Smooth min(a, b) floored at 0, for a >= 0: pos(b) - pos(b - a).
     Exactly 0 where a = 0 or b <= 0 (b - pos(b - a) is not: the C1 positive
     part sits below x on 0 < x < w, so it gave up to 4w/27 with nothing to
@@ -473,7 +474,7 @@ def _cap_min(sm, a, b, w):
     return bp - sm.pos(b - a, w)
 
 
-def _nonneg_precip(sm, r1, s1, dpmel):
+def nonneg_precip(sm, r1, s1, dpmel, w=None):
     """Smooth, conservative form of CUFLXN's negative-flux fixers (:427-438,
     :489-500).  Total T = r1 + s1 becomes pos(T); the added amount pos(T) - T
     is returned as ``deficit`` for the caller's sink (PDMFDP above, PDMFUP
@@ -488,14 +489,16 @@ def _nonneg_precip(sm, r1, s1, dpmel):
     that much water appears from nothing; here the sink takes -(r1 + s1),
     which closes (fires on no fixture column; the exact branch keeps
     OpenIFS's form).  Melting goes with the surviving flux; it is dropped
-    only for T < 0 (OpenIFS keeps it at T = 0)."""
-    t_new = sm.pos(r1 + s1, _W_PFLX)
-    pr = sm.pos(r1, _W_PFLX)
-    ps = sm.pos(s1, _W_PFLX)
+    only for T < 0 (OpenIFS keeps it at T = 0).  ``w``: window (default _W_PFLX,
+    read at call time; the ICON port passes its own)."""
+    w = _W_PFLX if w is None else w
+    t_new = sm.pos(r1 + s1, w)
+    pr = sm.pos(r1, w)
+    ps = sm.pos(s1, w)
     ok = pr + ps > 0.0
     r2 = t_new * sdiv(pr, pr + ps, ok) * ok
     s2 = t_new - r2
-    return r2, s2, t_new - (r1 + s1), dpmel * sm.on(r1 + s1, 0.0, _W_PFLX, strict=False)
+    return r2, s2, t_new - (r1 + s1), dpmel * sm.on(r1 + s1, 0.0, w, strict=False)
 
 
 # ---------------------------------------------------------------------------
@@ -624,7 +627,7 @@ def cuflxn(th, K, dt, pten, pqen, pqsen, ptenh, pqenh, paph, pap, pgeoh, land,
             # bounded: 0 <= melt <= snow flux (zero without snow or below RTT)
             # melt only above RTT (zfac < 0 for T < RTT - 1/ZMELT_DT would otherwise "melt")
             zsnmlt = zfac * sm.pos(zten - rtt, _W_TFRZ)
-            dpmel = _cap_min(sm, zsnmlt, sk, _W_PFLX)
+            dpmel = cap_min(sm, zsnmlt, sk, _W_PFLX)
             melt = sm.on(sk, 0.0, _W_PFLX)
             melt = melt * sm.on(zten, rtt, _W_TFRZ)
             # dpmel > 0 only where zfac > 0 (hard division guard, as OpenIFS's gate)
@@ -647,8 +650,8 @@ def cuflxn(th, K, dt, pten, pqen, pqsen, ptenh, pqenh, paph, pap, pgeoh, land,
             sn1 = sm.min(sn1, av1, _W_PFLX)
             sn2 = sm.min(sn2, av2, _W_PFLX)
         else:   # bounded: detrained snow/rain never exceed what is available
-            sn1 = _cap_min(sm, sn1, av1, _W_PFLX)
-            sn2 = _cap_min(sm, sn2, av2, _W_PFLX)
+            sn1 = cap_min(sm, sn1, av1, _W_PFLX)
+            sn2 = cap_min(sm, sn2, av2, _W_PFLX)
         sn1 = jnp.where(dsn, sm.pos(sn1, _W_PFLX), 0.0)
         sn2 = jnp.where(dsn, sm.pos(sn2, _W_PFLX), 0.0)
         r1 = rk + zalfaw * (dmfup + dmfdp) + dpmel - sn1
@@ -662,7 +665,7 @@ def cuflxn(th, K, dt, pten, pqen, pqsen, ptenh, pqenh, paph, pap, pgeoh, land,
             s2 = jnp.where(allneg, 0.0, jnp.where(rneg, s1 + r1, jnp.where(sneg, 0.0, s1)))
             dpmel = jnp.where(allneg, 0.0, dpmel)
         else:
-            r2, s2, deficit, dpmel = _nonneg_precip(sm, r1, s1, dpmel)
+            r2, s2, deficit, dpmel = nonneg_precip(sm, r1, s1, dpmel)
             dmfdp_n = dmfdp + deficit
         s["pmflxr"] = kset(s["pmflxr"], jk + 1, r2, on)
         s["pmflxs"] = kset(s["pmflxs"], jk + 1, s2, on)
@@ -718,7 +721,7 @@ def cuflxn(th, K, dt, pten, pqen, pqsen, ptenh, pqenh, paph, pap, pgeoh, land,
             s2 = jnp.where(allneg, 0.0, jnp.where(rneg, s1 + r1, jnp.where(sneg, 0.0, s1)))
             dpmel_n = jnp.where(allneg, 0.0, dpmel)
         else:
-            r2, s2, deficit, dpmel_n = _nonneg_precip(sm, r1, s1, dpmel)
+            r2, s2, deficit, dpmel_n = nonneg_precip(sm, r1, s1, dpmel)
             dmfup = dmfup + deficit
         a = on & has
         b = on & ~has
@@ -913,7 +916,7 @@ def cududv(th, K, dt, kctop, ldcum, paph, puen, pven, pmfu, pmfd, puu, pud, pvu,
 def cumastrn_column(th, K, dt, pgaw, pten, pqen, puen, pven, plitot, pvervel, pqsen,
                     pqhfl_sfc, pahfs_sfc, pap, paph, pgeo, pgeoh, land, ptent,
                     ptenq, ptenu, ptenv, ptenta, ptenqa, ldshcv, njkt,
-                    tun=IfsTunables()):
+                    tun=IfsTunables(), *, koe_type_rel_width=0.):
     """CUMASTRN for one column.  Arrays are 1-based padded (full levels K+1,
     half levels K+2; index 0 a finite copy of index 1).  ``njkt`` is the
     tuple of :func:`njkt_levels`; ``pgaw`` the Gaussian weight PGAW (ZDX =
@@ -968,7 +971,7 @@ def cumastrn_column(th, K, dt, pgaw, pten, pqen, puen, pven, plitot, pvervel, pq
                pap, paph, pvervel, b["pwubase"], ldcum, ktype, b["klab"], b["ptu"],
                b["pqu"], b["plu"], zmfub, kcbot, idpl, njkt7, rprcon=tun.rprcon,
                zdnoprc=tun.zdnoprc, entrorg=tun.entrorg, detrpen=tun.detrpen,
-               entshalp=tun.entshalp, sm=sm)
+               entshalp=tun.entshalp, sm=sm, koe_type_rel_width=koe_type_rel_width)
     ztenh, zqenh = a["ptenh"], a["pqenh"]
     ldcum, ktype, kcbot, kctop = a["ldcum"], a["ktype"], a["kcbot"], a["kctop"]
     ptu, pqu, plu, plrain = a["ptu"], a["pqu"], a["plu"], a["plrain"]
@@ -1170,7 +1173,7 @@ def cumastrn_column(th, K, dt, pgaw, pten, pqen, puen, pven, plitot, pvervel, pq
         zfacl = sm.min(-(pqen + zmfa) / zdzt, plude, _W_LUDE)
     else:   # bounded: 0 <= ZFAC <= PLUDE, zero unless q + ZMFA < 0 and PLUDE > 0
         zneed = sm.pos(-(pqen + zmfa) / zdzt, _W_LUDE)
-        zfacl = _cap_min(sm, zneed, plude, _W_LUDE)
+        zfacl = cap_min(sm, zneed, plude, _W_LUDE)
         lim2 = near
     if tun.openifs_cloud_top_fixer:
         # OpenIFS :1171-1173 as written: ADDS ZFAC to PLUDE, so the humidity
@@ -1303,6 +1306,13 @@ def cumastrn_column(th, K, dt, pgaw, pten, pqen, puen, pven, plitot, pvervel, pq
     rsud1 = ZRSUD_UNIT * zrho_inv * spow(pmflxr[:K + 1] * ZRSUD_HR * ZAR, ZBR)
     rsud2 = 0.5 * ZRSUD_UNIT * zrho_inv * spow(ZRSUD_SNOW * pmflxs[:K + 1] * ZRSUD_HR * ZAS, ZBS)
     z = lambda x: jnp.where(fin, x, 0.0)
+    class_weights = None
+    if koe_type_rel_width:
+        from legoesm.atmosphere.physics.clouds.icon_cloud_cover import koe_type_weights
+
+        # IFS assigns the threshold itself to the deep class.
+        deep_weight = 1. - step_rel(RDEPTHS - zpbmpt, RDEPTHS, koe_type_rel_width)
+        class_weights = koe_type_weights(ldcum, ktype, deep_weight, a["koe_mid"])
     return CumastrnOut(
         ptent=ptent, ptenq=ptenq, ptenu=ptenu, ptenv=ptenv, ldcum=ldcum, ktype=ktype,
         kcbot=kcbot, kctop=kctop, kbotsc=b["kbotsc"], ldsc=b["ldsc"],
@@ -1313,7 +1323,7 @@ def cumastrn_column(th, K, dt, pgaw, pten, pqen, puen, pven, plitot, pvervel, pq
         pmfu=z(pmfu), pmfd=z(pmfd), pmfude_rate=z(pmfude_rate * zro),
         pmfdde_rate=z(pmfdde_rate * zro), pcape=b["pcape"], pwmean=pwmean,
         pvdiscu=pvdiscu, pdiss=z(zdiss), pqsen=pqsen_c,
-        pdmfup=z(zdmfup))
+        pdmfup=z(zdmfup), koe_class_weights=class_weights)
 
 
 def _pad(a):
@@ -1323,7 +1333,7 @@ def _pad(a):
 
 def cumastrn(th, dt, pgaw, T, q, u, v, plitot, omega, qsat, ahfs, qhfl, p_full,
              p_half, geo_full, geo_half, land, ptent, ptenq, ptenu, ptenv, ptenta,
-             ptenqa, ldshcv=True, tun=IfsTunables()):
+             ptenqa, ldshcv=True, tun=IfsTunables(), *, koe_type_rel_width=0.):
     """CUMASTRN over a batch of columns.
 
     Arrays are (ncol, nlev) top-down (half levels (ncol, nlev+1)); ``ahfs``,
@@ -1333,6 +1343,7 @@ def cumastrn(th, dt, pgaw, T, q, u, v, plitot, omega, qsat, ahfs, qhfl, p_full,
     with the padding removed: level arrays (ncol, nlev) [half: nlev+1],
     level indices (KCBOT, KCTOP, KBOTSC) in Fortran numbering 1..nlev.
     """
+    validate_smoothing_width("IFS KOE type", koe_type_rel_width)
     if tun.shallow_nosupply not in SHALLOW_NOSUPPLY_MODES:
         raise ValueError(
             f"unknown shallow-closure no-supply scheme "
@@ -1360,9 +1371,10 @@ def cumastrn(th, dt, pgaw, T, q, u, v, plitot, omega, qsat, ahfs, qhfl, p_full,
         o = cumastrn_column(
             th, K, dt, pg, _pad(t), _pad(qq), _pad(uu), _pad(vv), _pad(lit), _pad(om),
             _pad(qs), qf, hf, pap, _pad(ph), _pad(gf), _pad(gh), ld, _pad(tt), _pad(tq),
-            _pad(tu), _pad(tv), _pad(ta), _pad(qa), ldshcv, njkt_levels(K, pap), tun)
+            _pad(tu), _pad(tv), _pad(ta), _pad(qa), ldshcv, njkt_levels(K, pap), tun,
+            koe_type_rel_width=koe_type_rel_width)
         return o._replace(**{k: getattr(o, k)[..., 1:] for k in o._fields
-                             if getattr(o, k).ndim >= 1})
+                             if k != "koe_class_weights" and getattr(o, k).ndim >= 1})
 
     return jax.vmap(col)(pgaw, T, q, u, v, plitot, omega, qsat, ahfs, qhfl, p_full,
                          p_half, geo_full, geo_half, land, ptent, ptenq, ptenu, ptenv,

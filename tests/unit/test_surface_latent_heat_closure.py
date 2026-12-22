@@ -8,6 +8,7 @@ the pipeline-level kick is pinned in test_air_sea_flux_coupling_conservation.
 """
 from __future__ import annotations
 
+import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
@@ -24,6 +25,8 @@ from legoesm.thermo import (
     latent_heat_vaporization,
     surface_latent_heat,
 )
+
+jax.config.update("jax_enable_x64", True)
 
 SHAPE = (2, 3)
 

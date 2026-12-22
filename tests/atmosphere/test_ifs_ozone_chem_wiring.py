@@ -207,3 +207,51 @@ def test_packaged_top_seed_is_positive_everywhere():
     seed = k[:, 5, 0] - k[:, 0, 0] * (pf[0] - ph[0]) / constants.g
     assert seed.min() > 0.0
 
+
+
+def test_icon_variant_hardens_dispatch():
+    from legoesm.driver.config import ExperimentConfig
+
+    with pytest.raises(ValueError, match="Unknown Cariolle ozone variant"):
+        oc.make_cariolle_physics(oc.OzoneCariolleConfig(variant="bogus"), 600.0)
+    with pytest.raises(ValueError, match="Unknown ozone_chem_variant"):
+        ExperimentConfig(ozone_chem_variant="bogus").validate_strict()
+    with pytest.raises(ValueError, match="icon requires ifs_ozone_chem"):
+        ExperimentConfig(ozone_chem_variant="icon").validate_strict()
+
+
+def test_icon_mpas_uses_traced_pressure_and_step_daylight(mpas):
+    from legoesm.atmosphere.physics.radiation.solar import cos_zenith_angle
+
+    mesh, coord, state, k = mpas
+    with np.load(oc.CARIOLLE_FILE) as table:
+        plev = jnp.asarray(table["p_std_full"], dtype=jnp.float64)
+    a = oc.icon_cariolle_coefficients(k)
+    # Give a8 a nonzero value to make the solar wiring observable.
+    a[..., -1] = -1e-6
+    state = state._replace(T=state.T.replace(
+        data=jnp.full(state.T.data.shape, oc.ICON_PSC_TEMPERATURE_K, dtype=jnp.float64)))
+    cfg = oc.OzoneCariolleConfig(enabled=True, variant="icon")
+    fn = oc.make_cariolle_physics(cfg, 600.0)
+    forcing = dict(cariolle_coef=jnp.asarray(a), cariolle_plev=jnp.asarray(plev),
+                   day_of_year=jnp.asarray(100.0))
+
+    @jax.jit
+    def step(state, seconds):
+        return fn(state, mesh, coord, forcing=dict(forcing, seconds_of_day=seconds)
+                  ).tracer_tendencies[oc.CARIOLLE_TRACER].data
+
+    ps = state.p_s.data.astype(jnp.float64) * 0.96
+    state = state._replace(p_s=state.p_s.replace(data=ps))
+    o3 = state.tracers[oc.CARIOLLE_TRACER].data
+    T = state.T.data
+    outputs = []
+    for seconds in (0.0, 43200.0):
+        got = step(state, jnp.asarray(seconds))
+        mu = cos_zenith_angle(mesh.latCell, mesh.lonCell, 100.0, seconds / 3600)
+        want = oc.icon_cariolle_tendency(o3, T, coord.pressure_at_full(ps),
+                                        coord.pressure_at_half(ps), a, jnp.asarray(plev),
+                                        mu > oc.ICON_DAYLIGHT_COSINE, cfg)
+        np.testing.assert_allclose(got, want, rtol=1e-13, atol=1e-24)
+        outputs.append(got)
+    assert np.any(np.asarray(outputs[0]) != np.asarray(outputs[1]))

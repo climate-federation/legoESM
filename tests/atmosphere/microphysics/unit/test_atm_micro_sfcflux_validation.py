@@ -194,10 +194,10 @@ class TestKessler:
         assert jnp.isfinite(g)
         assert g > 0.0  # more autoconversion -> more rain produced
 
-    # RULE 5 record (x64 SLURM 2026-11-11): max |dT_dt|, |dq_v_dt|, |P| at the
-    # default on the rh=0.5 column (the bounded smooth switch's residual);
-    # zero at the hard limit.
-    DEFAULT_GAP_SUBSAT = (8.638727896e-09, 3.4701365754e-12, 0.0)
+    # RULE 5 (fp64, 2026-12-21): the C2 taper gives exactly zero in subsaturated
+    # clear air. Softplus gave max |dT_dt|, |dq_v_dt|, |P| of
+    # (8.638727896e-09, 3.4701365754e-12, 0.0) on this rh=0.5 column.
+    DEFAULT_GAP_SUBSAT = (0.0, 0.0, 0.0)
 
     @pytest.mark.parametrize("hard", [True, False], ids=["hard_limit", "default"])
     def test_idealized_subsaturated_no_condensation(self, hard):

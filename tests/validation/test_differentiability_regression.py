@@ -246,7 +246,7 @@ class TestOceanDifferentiability:
         from legoesm.ocean.init import rest_state_ocean
         from legoesm.ocean.state import OceanConfig
 
-        grid = create_cubed_sphere(8)
+        grid = create_cubed_sphere(8, gnomonic="ed")
         z_coord = create_ocean_z_star(n_levels=5, H_max=5500.0)
         state = rest_state_ocean(grid, z_coord)
         config = OceanConfig(
@@ -271,7 +271,7 @@ class TestOceanDifferentiability:
         from legoesm.ocean.init import rest_state_ocean
         from legoesm.ocean.state import OceanConfig
 
-        grid = create_cubed_sphere(8)
+        grid = create_cubed_sphere(8, gnomonic="ed")
         z_coord = create_ocean_z_star(n_levels=5, H_max=5500.0)
         state = rest_state_ocean(grid, z_coord)
         config = OceanConfig(
@@ -299,7 +299,7 @@ class TestOceanDifferentiability:
         from legoesm.ocean.init import rest_state_ocean
         from legoesm.ocean.state import OceanConfig
 
-        grid = create_cubed_sphere(8)
+        grid = create_cubed_sphere(8, gnomonic="ed")
         z_coord = create_ocean_z_star(n_levels=5, H_max=5500.0)
         state = rest_state_ocean(grid, z_coord)
 

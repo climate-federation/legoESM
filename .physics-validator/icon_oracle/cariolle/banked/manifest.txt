@@ -1,0 +1,20 @@
+worktree_base 67dcd4e717efd7acdcc36695ac354c7aa8e4986a
+icon_sha 7de853356c97db40d9f57105c58e72c3bf822cb0
+GNU Fortran (GCC) 8.5.0 20210514 (Red Hat 8.5.0-26)
+flags -O0 -ffp-contract=off -fcheck=bounds -ffree-line-length-none -fPIC
+XLA_FLAGS --xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp
+jax 0.9.1 jaxlib 0.9.1
+node g008 job 11870568
+c58d7e6b763feabc2cf242b0640ef7fae7ca9fac5b6e431b25c215033c0cba70  .physics-validator/icon_oracle/cariolle/oracle_wrapper.f90
+5b1b4a2ba2013b31f0cc6b1ec754e2df34c3593170c1813d59af2cca94e31181  .physics-validator/icon_oracle/cariolle/shims/io.f90
+9da9f0e8546af6b69f40f724db1a3f0cda38e573f389d7900bfb45165a0ebd24  .physics-validator/icon_oracle/cariolle/run_oracle.py
+a24e10f6cf0fcaf9472f64dc320c3c3714625a6f920fac0c22e246a1c9280107  .physics-validator/icon_oracle/cariolle/port/compare_port.py
+583411017fb84b6242c73eb28b1aba93b9b3a2fd038e10078e751b14c39a661b  packages/atmosphere/legoesm/atmosphere/physics/radiation/ozone_cariolle.py
+43cebf58add96435d7543d37d510994bf2a4b969b1a1feb5c3789bc77f2bc375  packages/atmosphere/legoesm/atmosphere/physics/radiation/data/cariolle_48r1_t63_cam_l32.npz
+61afc7094cb1d9214caf973c9e8c77941e76739263ed8d826956d42436c3af66  tests/atmosphere/oracle_fixtures/ifs_wms_ozone.npz
+1918e87a51d53fbbd694b23a47d88892ab16a41386ab9dc2ebd3b05eec4c4d0e  real/mo_lcariolle.f90
+dfebd48e8525b899e6c8cd60bdab53ce6dae3ff82b0d2a3af4c3cdf420fc5fad  real/liboracle.so
+643d85dc5ade1b9c3d10764a41b2628acf986aacc833b54fdeac649c6038322e  synthetic/mo_lcariolle.f90
+5ec3f0dd976248a7ffffe27c89dd286fe0201a3582d0d22d25e695aee76e7075  synthetic/liboracle.so
+22e67bf4b6460fff3ef051b1a3dd9964371a43b5fcbe225b01de8f7ec8abe3fa  fixtures/real.npz
+346d5d29730af6e0fda0074bd21543ffc555fe6b4c786c4fe2f96e4b8dca9531  fixtures/synthetic.npz

@@ -4,6 +4,7 @@ import importlib.util
 from pathlib import Path
 
 import numpy as np
+import pytest
 
 _PATH = (Path(__file__).resolve().parents[2]
          / "scripts/validate/oracle/orbit_insolation/compare_insolation.py")
@@ -24,6 +25,7 @@ def test_model_side_orbits_match_pmip4_table(tmp_path):
         assert abs(((mp - 180.0) % 360.0) - peri_m180) <= 5e-3
 
 
+@pytest.mark.usefixtures("float64")
 def test_probe_kepler_reference_agrees_with_model_solver():
     import jax.numpy as jnp
     from legoesm.atmosphere.physics.radiation.solar import (

@@ -38,7 +38,7 @@ order.
 Dtypes
 ------
 :func:`save_voronoi_mesh` stores arrays in the dtype they have in memory.
-``scripts/grids/save_mpas_mesh.py`` builds under the float64 storage policy,
+``scripts/data/save_mpas_mesh.py`` builds under the float64 storage policy,
 so its files hold the full float64 geometry.  :func:`load_voronoi_mesh`
 returns floats in the CURRENT precision policy's storage dtype, exactly as
 ``_build_mesh_from_generators`` does (it computes in float64 NumPy and casts),
@@ -334,7 +334,7 @@ def load_voronoi_mesh(path, expected_sha256: str | None = None) -> VoronoiMesh:
                     f"{path}: field {name} is stored as {a.dtype} but the "
                     f"run's storage dtype is {fdtype}; the precision cannot "
                     "be recovered. Rebuild the file with "
-                    "scripts/grids/save_mpas_mesh.py (float64).")
+                    "scripts/data/save_mpas_mesh.py (float64).")
             fields[name] = jnp.array(a, dtype=fdtype)
         elif a.dtype.kind in "iu":
             i32 = np.iinfo(np.int32)
@@ -378,7 +378,7 @@ def load_voronoi_mesh_for_run(
     if not expected_sha256 or not str(expected_sha256).strip():
         raise MeshFileError(
             f"mesh file {path} given without its SHA-256; set "
-            "mpas_mesh_sha256 (printed by scripts/grids/save_mpas_mesh.py). "
+            "mpas_mesh_sha256 (printed by scripts/data/save_mpas_mesh.py). "
             "A run never loads an unpinned mesh.")
     if not os.path.isfile(path):
         raise MeshFileError(f"mesh file {path} does not exist")

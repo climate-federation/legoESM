@@ -487,7 +487,8 @@ def solve_lw(
       # ``safe_divide`` avoids the -a/b^2 VJP overflow at the tau floor
       # (same rationale as the shortwave aerosol mix in ``solve_sw``).
       tau_bg = jnp.maximum(precomputed_props['optical_depth'], 1.0e-12)
-      tau_aer = jnp.maximum(aerosol_absorption_optical_depth, 0.0)
+      tau_aer = jnp.maximum(_band_of(aerosol_absorption_optical_depth, tau_bg,
+                                     optics_lib.gas_optics_lw, igpt), 0.0)
       tau_tot = tau_bg + tau_aer
       w_tot = jnp.clip(
           safe_divide(
@@ -643,6 +644,7 @@ def compute_sw_optical_props_gpt(
     aerosol_asymmetry_factor: float | Array,
     cloud_snow=None,
     aerosol_volcanic_moments: Array | None = None,
+    aerosol_delta_scaling: bool = True,
 ) -> dict[str, Array]:
   """Per-g-point shortwave optical properties (optical_depth / ssa / asymmetry).
 
@@ -667,7 +669,15 @@ def compute_sw_optical_props_gpt(
   return _mix_sw_aerosol_and_clip(
       igpt, optics_lib, sw_optical_props, aerosol_optical_depth,
       aerosol_single_scattering_albedo, aerosol_asymmetry_factor,
-      aerosol_volcanic_moments)
+      aerosol_volcanic_moments, aerosol_delta_scaling)
+
+
+def _band_of(aerosol_tau, background, gas_optics, igpt):
+  """A per-band aerosol optical depth (leading band axis) at this g-point's
+  band; a band-independent one (same rank as ``background``) unchanged."""
+  if aerosol_tau.ndim > background.ndim:
+    return aerosol_tau[gas_optics.g_point_to_bnd[igpt]]
+  return aerosol_tau
 
 
 def _mix_sw_aerosol_and_clip(
@@ -678,8 +688,20 @@ def _mix_sw_aerosol_and_clip(
     aerosol_single_scattering_albedo: float | Array,
     aerosol_asymmetry_factor: float | Array,
     aerosol_volcanic_moments: Array | None = None,
+    aerosol_delta_scaling: bool = True,
 ) -> dict[str, Array]:
   """Mix aerosol into one g-point's SW gas(+cloud) optics, then clip ssa/g.
+
+  ``aerosol_delta_scaling`` (static): delta-scale each aerosol component
+  (grey and volcanic) with its own forward fraction ``f = g**2`` before the
+  mix, as the cloud optics are (``_apply_delta_scaling_for_cloud``).  In
+  moment form that subtracts ``d = tau*ssa*g**2 = (tau*ssa*g)**2/(tau*ssa)``
+  from each of ``tau``, ``tau*ssa`` and ``tau*ssa*g``, so the absorption
+  ``tau*(1-ssa)`` is unchanged.  False = no aerosol delta-scaling.
+  KNOWN DIFFERENCE: CAM6 RRTMG (``rrtmg_sw_spcvmc``) delta-scales the
+  Rayleigh + aerosol MIXTURE with the mixture's ``g**2``; here each aerosol
+  component is scaled alone (the RTE-RRTMGP ``delta_scale`` convention), so
+  the cloud optics already mixed in are not scaled twice.
 
   ``aerosol_volcanic_moments`` ``(3, n_bnd_sw, *layer_shape)``: a second
   aerosol component with its OWN per-band optics, given as scattering
@@ -711,10 +733,18 @@ def _mix_sw_aerosol_and_clip(
     w_bg = sw_optical_props['ssa']
     g_bg = sw_optical_props['asymmetry_factor']
     w_num = tau_bg * w_bg + tau_aer * ssa_aer
+    # Delta-scaling forward-peak moment removed from all three sums.
+    d_fwd = tau_aer * ssa_aer * g_aer**2 if aerosol_delta_scaling else 0.0
     if aerosol_volcanic_moments is not None:
       volc = aerosol_volcanic_moments[:, optics_lib.gas_optics_sw.g_point_to_bnd[igpt]]
       tau_tot = tau_tot + volc[0]
       w_num = w_num + volc[1]
+      if aerosol_delta_scaling:
+        # Same 1e-12 floor as the mix below: (m2/m1)**2 <= 1 keeps the VJP
+        # bounded; below it the dropped scaling is < 1e-12 in tau.
+        d_fwd = d_fwd + safe_divide(volc[2]**2, volc[1], eps=1.0e-12, fill=0.0)
+    tau_tot = tau_tot - d_fwd
+    w_num = w_num - d_fwd
     # AD-safe SW optical-property mixing (restored from commit 59407953
     # after AIMIP-#312 merge reverted it).  ``a / jnp.maximum(b, eps)``
     # has a ``-a/b**2`` VJP that overflows when ``b`` is at the floor —
@@ -735,6 +765,7 @@ def _mix_sw_aerosol_and_clip(
     )
     if aerosol_volcanic_moments is not None:
       g_num = g_num + volc[2]
+    g_num = g_num - d_fwd
     g_denom = tau_tot * jnp.maximum(w_tot, 1.0e-12)
     g_tot = jnp.clip(
         safe_divide(g_num, g_denom, eps=1.0e-12, fill=0.0),
@@ -779,6 +810,7 @@ def compute_sw_optical_field(
     aerosol_single_scattering_albedo: float | Array = _AEROSOL_SSA_DEFAULT,
     aerosol_asymmetry_factor: float | Array = _AEROSOL_ASYM_DEFAULT,
     aerosol_volcanic_moments: Array | None = None,
+    aerosol_delta_scaling: bool = True,
 ) -> dict[str, Array]:
   """Stack per-g-point shortwave optical fields for the 3D MC ray tracer.
 
@@ -802,6 +834,7 @@ def compute_sw_optical_field(
         cloud_fraction, aerosol_optical_depth,
         aerosol_single_scattering_albedo, aerosol_asymmetry_factor,
         aerosol_volcanic_moments=aerosol_volcanic_moments,
+        aerosol_delta_scaling=aerosol_delta_scaling,
     )
     # Gas Rayleigh scattering optical depth (the gas scatter is ALL Rayleigh) as
     # a fraction of TOTAL scattering (gas + cloud + aerosol) -> the per-cell
@@ -864,7 +897,9 @@ def compute_lw_optical_field(
     if aerosol_absorption_optical_depth is not None:
       # LW aerosol is a pure absorber (ssa=0): add its absorption OD directly,
       # matching the solve_lw aerosol treatment.
-      abs_od = abs_od + jnp.maximum(aerosol_absorption_optical_depth, 0.0)
+      abs_od = abs_od + jnp.maximum(_band_of(
+          aerosol_absorption_optical_depth, abs_od, optics_lib.gas_optics_lw,
+          igpt), 0.0)
     return {
         'abs_optical_depth': abs_od,
         'planck_src': planck['planck_src'],
@@ -899,6 +934,7 @@ def solve_sw(
     clear_sky: bool = False,
     cloud_snow=None,
     aerosol_volcanic_moments: Array | None = None,
+    aerosol_delta_scaling: bool = True,
 ) -> dict[str, Array]:
   """Solves the two-stream radiative transfer equation for shortwave.
 
@@ -935,6 +971,8 @@ def solve_sw(
     aerosol_volcanic_moments: Optional second aerosol component with per-band
       optics, ``(3, n_bnd_sw, *temperature.shape)`` moments
       ``(tau, tau*ssa, tau*ssa*g)`` (see ``_mix_sw_aerosol_and_clip``).
+    aerosol_delta_scaling: Static; delta-scale the aerosol optics before the
+      mix (see ``_mix_sw_aerosol_and_clip``).
     solar_fraction_by_gpt: Optional external spectral solar weights by g-point.
     use_scan: Whether to use scan or for loops for the recurrent operation.
 
@@ -1034,6 +1072,7 @@ def solve_sw(
           cloud_fraction, aerosol_optical_depth,
           aerosol_single_scattering_albedo, aerosol_asymmetry_factor,
           aerosol_volcanic_moments=aerosol_volcanic_moments,
+          aerosol_delta_scaling=aerosol_delta_scaling,
           **snow_kw,
       )
       sw_fluxes = _sw_gpoint_fluxes(igpt, sw_optical_props)
@@ -1046,7 +1085,8 @@ def solve_sw(
           igpt, gas_props, False, cloud_r_eff_liq, liq_g,
           cloud_r_eff_ice, ice_g, cloud_fraction=cloud_fraction, **snow_kw)
       _aer = (aerosol_optical_depth, aerosol_single_scattering_albedo,
-              aerosol_asymmetry_factor, aerosol_volcanic_moments)
+              aerosol_asymmetry_factor, aerosol_volcanic_moments,
+              aerosol_delta_scaling)
       sw_fluxes = _sw_gpoint_fluxes(
           igpt, _mix_sw_aerosol_and_clip(igpt, optics_lib, cloudy_props, *_aer))
       sw_fluxes_clr = _sw_gpoint_fluxes(

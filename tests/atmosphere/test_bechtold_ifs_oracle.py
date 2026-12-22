@@ -29,6 +29,8 @@ from legoesm.atmosphere.physics._ifs_thermo import (
     ifs_thermo, lego_thermo, satur_qsat,
 )
 
+from scripts.validate.shared.ifs_column import _DX, _deep_column, _kwargs
+
 _FIX = Path(__file__).parent / "oracle_fixtures" / "bechtold_ifs.npz"
 _TOL = 1.0e-10  # user-approved oracle-match tolerance (max relative error, fp64)
 _GROUPS = ("L32", "L137", "STRESS")
@@ -79,6 +81,152 @@ def _run(fix, arm, g, dtype=jnp.float64, fn=cumastrn):
     # PQSEN exactly as the driver forms it (SATUR, KFLAG = 0)
     qsat = satur_qsat(th, x["T"], x["p_full"])
     return fn(th, float(fix["dt"]), qsat=qsat, **x)
+
+
+@pytest.mark.parametrize("switch, default_gap, sensitive_gap", [
+    ("depth", 0., 0.08576213731996624),
+    ("midlevel", 0.27775072190989575, 0.27775072190989575),
+])
+def test_ifs_faithful_koe_type_bands(fix, switch, default_gap, sensitive_gap, monkeypatch):
+    from types import SimpleNamespace
+
+    from jax.test_util import check_grads
+
+    from legoesm.atmosphere.physics.clouds.icon_cloud_cover import (
+        IconCloudCoverConfig, KoeConvection, run_icon_koe_columns,
+    )
+    from legoesm.atmosphere.physics.convection import _ifs_cuascent, _ifs_cumastrn, _ifs_faithful
+    from legoesm.atmosphere.physics.convection.config import BechtoldConfig
+    from legoesm.atmosphere.physics.convection.output import ConvectionOutput
+
+    th = _thermo(fix, "L")
+    koe_config = IconCloudCoverConfig()
+    width = koe_config.tiedtke_type_rel_width
+    ix = 9 if switch == "depth" else 12
+    inputs = {k: v[ix:ix + 1] for k, v in _inputs(fix, "L32").items()}
+    qsat = satur_qsat(th, inputs["T"], inputs["p_full"])
+    if switch == "depth":
+        # CUMASTRN sees column 9 just below the reclassification threshold.
+        monkeypatch.setattr(_ifs_cumastrn, "RDEPTHS", 19586.13673150541 / 0.995)
+        scale_inputs = lambda factor: {**inputs, "p_half": factor * inputs["p_half"]}
+        hard_type, blended_type = 2, 1
+    else:
+        monkeypatch.setattr(_ifs_cuascent, "ZMID_RH", 0.9499999920828613 / 1.005)
+        scale_inputs = lambda factor: {**inputs, "q": inputs["q"].at[:, 27].multiply(factor)}
+        hard_type, blended_type = 3, 0
+
+    def run(factor, routing_width):
+        return cumastrn(th, float(fix["dt"]), qsat=qsat, **scale_inputs(factor),
+                        koe_type_rel_width=routing_width)
+
+    hard = run(1., 0.)
+    smooth = run(1., width)
+    np.testing.assert_array_equal(hard.ldcum, [True])
+    np.testing.assert_array_equal(hard.ktype, [hard_type])
+    assert hard.koe_class_weights is None
+    for plain, weighted in zip(jax.tree.leaves(hard), jax.tree.leaves(
+            smooth._replace(koe_class_weights=None)), strict=True):
+        np.testing.assert_array_equal(plain, weighted)
+    expected = np.zeros((1, 4))
+    expected[0, hard_type] = 0.5
+    expected[0, blended_type] = 0.5
+    np.testing.assert_allclose(smooth.koe_class_weights, expected, rtol=1e-6, atol=1e-12)
+
+    x = inputs
+    dt = float(fix["dt"])
+    zero = jnp.zeros_like(x["T"])
+    coord = SimpleNamespace(
+        pressure_at_full=lambda _: x["p_full"],
+        pressure_at_half=lambda _: x["p_half"],
+        reference_z_half=jnp.linspace(30000., 0., x["p_half"].shape[-1]),
+    )
+    # The same prescribed plume isolates the cloud-cover response to type.
+    def cloud_cover(out, config):
+        weights = None if out.koe_class_weights is None else out.koe_class_weights.T
+        plume = KoeConvection(out.ktype, weights, jnp.full_like(zero, 1e-4),
+                              jnp.full_like(zero, 1e-3))
+        return run_icon_koe_columns(
+            x["T"], x["p_half"][:, -1], {"q_v": 1e-3 * x["q"], "q_c": zero},
+            coord, jnp.zeros_like(x["p_half"]), zero, dt,
+            convection=(plume, zero), config=config).cc_tot
+
+    sensitive = koe_config._replace(tune_tau_deep=3000.)
+    for config, gap in ((koe_config, default_gap), (sensitive, sensitive_gap)):
+        measured = jnp.max(jnp.abs(cloud_cover(smooth, config) - cloud_cover(hard, config)), axis=-1)
+        np.testing.assert_allclose(measured, [gap], rtol=1e-6, atol=1e-12)
+
+    def measured_plume(*args, koe_type_rel_width=0., **kwargs):
+        assert koe_type_rel_width == width
+        return smooth
+
+    monkeypatch.setattr(_ifs_faithful, "cumastrn", measured_plume)
+    args = (x["T"], x["q"], x["p_full"], x["p_half"], x["u"], x["v"], dt,
+            BechtoldConfig(use_ifs_ascent=True, dx_m=_DX),
+            -x["ahfs"], -th.RLVTT * x["qhfl"], x["land"], x["ptenta"], x["ptenqa"],
+            x["ptent"], x["ptenq"], x["omega"], ConvectionOutput)
+    with pytest.raises(ValueError, match="explicit koe_config"):
+        _ifs_faithful.ifs_faithful_convection(*args, icon_koe=True)
+    out, _ = _ifs_faithful.ifs_faithful_convection(*args, icon_koe=True, koe_config=koe_config)
+    np.testing.assert_array_equal(out.icon_koe_convection.class_weights,
+                                  smooth.koe_class_weights.T)
+
+    def response(factor):
+        return run(factor, width).koe_class_weights[0, blended_type]
+
+    factor = jnp.asarray(1.)
+    tangent = jax.grad(response)(factor)
+    assert bool(jnp.isfinite(tangent) & (tangent != 0.))
+    check_grads(response, (factor,), order=1, modes=("fwd", "rev"), eps=1e-7,
+                atol=1e-7, rtol=1e-6)
+
+
+def test_ifs_koe_outside_bands_is_one_hot(fix):
+    from legoesm.atmosphere.physics.clouds.icon_cloud_cover import IconCloudCoverConfig
+
+    th = _thermo(fix, "L")
+    x = _inputs(fix, "L32")
+    qsat = satur_qsat(th, x["T"], x["p_full"])
+    out = cumastrn(th, float(fix["dt"]), qsat=qsat, **x,
+                   koe_type_rel_width=IconCloudCoverConfig().tiedtke_type_rel_width)
+    types = jnp.where(out.ldcum, out.ktype, 0)
+    assert set(np.asarray(types)) == {0, 1, 2, 3}
+    np.testing.assert_array_equal(out.koe_class_weights, jax.nn.one_hot(types, 4))
+
+
+@pytest.mark.parametrize("fractions, expected", [((0.5, 0.), 0.5),
+                                                  ((0.5, 0.25), 0.578125)])
+def test_ifs_koe_accumulates_midlevel_launches(fix, monkeypatch, fractions, expected):
+    from legoesm.atmosphere.physics.convection import _ifs_cuascent
+
+    nlev = 8
+    width = 0.01
+    p_half = jnp.linspace(1e4, 1e5, nlev + 1)
+    height = jnp.linspace(2e4, 0., nlev + 1)
+    temp = jnp.full_like(p_half, 280.)
+    sat = jnp.full_like(temp, 0.01)
+    threshold = _ifs_cuascent.ZMID_RH * sat
+    q = jnp.zeros_like(temp).at[6:4:-1].set(
+        threshold[6:4:-1] * (1. + width * jnp.asarray(fractions)))
+    zero = jnp.zeros_like(temp)
+    # Leave the trial parcels unsaturated so both levels can launch.
+    monkeypatch.setattr(_ifs_cuascent, "cuadjtq", lambda th, call, p, t, q, *a, **kw: (t, q))
+    out = _ifs_cuascent.cuascn(
+        _thermo(fix, "L"), nlev, 60., temp, q, temp, q, sat, zero, height, height,
+        p_half, p_half, zero, 0., jnp.bool_(False), jnp.int32(0), zero.astype(jnp.int32),
+        temp, q, zero, 0., jnp.int32(7), jnp.int32(nlev), jnp.int32(3),
+        koe_type_rel_width=width,
+    )
+    assert not out["ldcum"]
+    np.testing.assert_allclose(out["koe_mid"], expected, rtol=1e-12)
+
+
+@pytest.mark.parametrize("width", [-0.01, float("nan"), float("inf"), -float("inf")])
+def test_cumastrn_rejects_invalid_koe_width(fix, width):
+    th = _thermo(fix, "L")
+    x = _inputs(fix, "L32")
+    qsat = satur_qsat(th, x["T"], x["p_full"])
+    with pytest.raises(ValueError, match="IFS KOE type"):
+        cumastrn(th, float(fix["dt"]), qsat=qsat, **x, koe_type_rel_width=width)
 
 
 def _err(v, ref):
@@ -181,9 +329,6 @@ def test_column_water_budget(fix, arm):
     assert rel <= _TOL
 
 
-_DX = 1.0e5  # m, the grid length make_fixture.py encoded in PGAW
-
-
 def test_wrapper_matches_openifs(fix):
     """The BechtoldConfig.use_ifs_ascent path, seam included (pipeline
     surface fluxes negated into the IFS sign, PGAW from dx_m, hydrostatic
@@ -194,6 +339,7 @@ def test_wrapper_matches_openifs(fix):
     ramp (main #2253) and the default smooth switches are recorded departures
     whose per-column gaps are test_nosupply_default_gap_per_case and
     test_smooth_switches_default_gap_per_case."""
+    from legoesm.atmosphere.physics.clouds.icon_cloud_cover import IconCloudCoverConfig
     from legoesm.atmosphere.physics.convection._ifs_faithful import ifs_faithful_convection
     from legoesm.atmosphere.physics.convection.config import BechtoldConfig
     from legoesm.atmosphere.physics.convection.output import ConvectionOutput
@@ -206,9 +352,14 @@ def test_wrapper_matches_openifs(fix):
                            ifs_hard_switches=True, ifs_enthalpy_correction="off"),
             a("shf_up"), a("lhf_up"),
             a("land"), a("dT_adv"), a("dq_adv"), a("dT_other"), a("dq_other"), a("omega"),
-            ConvectionOutput)
+            ConvectionOutput, icon_koe=True,
+            koe_config=IconCloudCoverConfig(tiedtke_type_rel_width=0.))
         o = lambda t: fix[f"L0_{g}_{t}"]
         g_dp = lego_thermo().RG / np.diff(fix[f"{g}_p_half"], axis=1)
+        plume = out.icon_koe_convection
+        assert plume.class_weights is None
+        np.testing.assert_array_equal(plume.ktype,
+                                      np.where(o("LDCUM") > 0, o("KTYPE"), 0))
         errs = {
             "dT_dt": _err(out.dT_dt, o("PTENT") - fix[f"{g}_dT_other"]),
             "dq_v_dt": _err(out.dq_v_dt, o("PTENQ") - fix[f"{g}_dq_other"]),
@@ -217,6 +368,8 @@ def test_wrapper_matches_openifs(fix):
             "dq_c_dt": _err(out.dq_c_conv_dt, g_dp * o("PLUDE")),
             "cape": _err(out.cape, o("PCAPE")),
             "M_u": _err(mu, o("PMFU")),
+            "plu": _err(plume.plu, o("PLU")),
+            "pmfude_rate": _err(plume.pmfude_rate, o("PMFUDE_RATE")),
         }
         np.testing.assert_array_equal(np.asarray(out.convective_mask), o("LDCUM") > 0)
         print("wrapper", g, {k: f"{v:.2e}" for k, v in errs.items()})
@@ -291,37 +444,6 @@ def test_wrapper_tunable_reaches_cumastrn(fix, field):
 # --- #2209 (main): reverse-mode gradients through the clamped square roots,
 # carried onto this port.  Sounding and kwargs as the removed reduced chain's
 # tests/unit/test_ifs_faithful.py.
-
-def _deep_column(nlev=30, ps=101300.0):
-    from legoesm import constants
-    from legoesm.atmosphere.physics.thermodynamics import compute_moist_adiabat
-    from legoesm.thermo import saturation_specific_humidity
-
-    sig_h = np.linspace(0.0, 1.0, nlev + 1)
-    p_half = (sig_h * ps)[None, :].astype(np.float32).copy()
-    p_half[0, 0] = max(p_half[0, 0], 1000.0)
-    p_full = 0.5 * (p_half[:, 1:] + p_half[:, :-1])
-    pf = p_full[0].astype(np.float64)
-    T0, q0 = 300.0, 0.017
-    rcpl = constants.R_d / constants.c_pd
-    Tad = np.asarray(compute_moist_adiabat(
-        jnp.array([T0]), jnp.array(pf)[None, :], jnp.array([q0])))[0]
-    T = np.where(pf > 95000, T0 * (pf / ps) ** rcpl, Tad - 1.0)
-    T = np.where(pf < 15000, np.maximum(T, 200.0), T)
-    qs = np.asarray(saturation_specific_humidity(jnp.array(T), jnp.array(pf)))
-    q = np.minimum(np.where(pf > 95000, q0, 0.8 * qs), q0)
-    return (jnp.asarray(T[None, :], jnp.float32), jnp.asarray(q[None, :], jnp.float32),
-            jnp.asarray(p_full), jnp.asarray(p_half))
-
-
-def _kwargs(ncol, nlev):
-    z = jnp.zeros((ncol, nlev))
-    return dict(u=z, v=z, conv_prog_profile=z, conv_stoch_state=jnp.zeros(ncol),
-                prng_key=None, dt=112.5, land_frac=jnp.zeros(ncol),
-                shf_w_m2=jnp.full((ncol,), -20.0),
-                lhf_w_m2=jnp.full((ncol,), -100.0),
-                dT_dt_dyn=z, dq_dt_dyn=z)
-
 
 @pytest.fixture
 def _x64():
@@ -847,17 +969,17 @@ _SITE_POINTS = {
         ('STRESS', 0, 'inject', None, 0.0, 0.0001, ()),
     ('pmfdde_rate + sm.pos(-zer, _W_RATE), pmfdde_rate)', 'pos'):
         ('L32', 10, 'inject', None, 0.0, 0.01, ()),
-    ('pr = sm.pos(r1, _W_PFLX)', 'pos'):
+    ('pr = sm.pos(r1, w)', 'pos'):
         ('L32', 10, 'inject', None, 0.0, 0.0001, ()),
-    ('ps = sm.pos(s1, _W_PFLX)', 'pos'):
+    ('ps = sm.pos(s1, w)', 'pos'):
         ('L32', 10, 'inject', None, 0.0, 0.0001, ()),
-    ('return r2, s2, t_new - (r1 + s1), dpmel * sm.on(r1 + s1, 0.0, _W_PFLX, strict=False)', 'on'):
+    ('return r2, s2, t_new - (r1 + s1), dpmel * sm.on(r1 + s1, 0.0, w, strict=False)', 'on'):
         ('L32', 10, 'inject', None, 0.0, 0.0001, ()),
     ('sn1 = jnp.where(dsn, sm.pos(sn1, _W_PFLX), 0.0)', 'pos'):
         ('L32', 10, 'inject', None, 0.0, 0.0001, ()),
     ('sn2 = jnp.where(dsn, sm.pos(sn2, _W_PFLX), 0.0)', 'pos'):
         ('L32', 10, 'inject', None, 0.0, 0.0001, ()),
-    ('t_new = sm.pos(r1 + s1, _W_PFLX)', 'pos'):
+    ('t_new = sm.pos(r1 + s1, w)', 'pos'):
         ('L32', 10, 'inject', None, 0.0, 0.0001, ()),
     ('zbuoyz = -sm.pos(-zbuoyz, _W_DDBUO)   # bounded: <= 0', 'pos'):
         ('L32', 10, 'inject', None, 0.0, 0.0001, ()),
@@ -999,13 +1121,13 @@ _SITE_SYNTHETIC = {
     ('zleen = sm.sel(sm.on(lit, RLMIN, _W_COND), lit * zdmfen, 0.0)', 'on'):
         ('RLMIN', '_W_COND',
          'successor (review round 1: caps bounded from below, fraction <= 1) of a site whose full-scheme injection point failed the per-site test (check_grads through the whole scheme disagrees with autodiff to 1e-3 relative)', 'cuascent'),
-    ('zlnew = Z_CLDMAX - sm.pos(Z_CLDMAX - zlnew, _W_COND)', 'pos'):
+    ('zlnew = Z_CLDMAX - sm.pos(Z_CLDMAX - zlnew, w)', 'pos'):
         ('0.0', '_W_COND',
          'successor (review round 1: caps bounded from below, fraction <= 1) of a site whose full-scheme injection point failed the per-site test (check_grads through the whole scheme disagrees with autodiff to 1e-3 relative)', 'cuascent'),
-    ('zlnew = luk - sm.pos(luk - zlnew, _W_COND)', 'pos'):
+    ('zlnew = luk - sm.pos(luk - zlnew, w)', 'pos'):
         ('0.0', '_W_COND',
          'successor (review round 1: caps bounded from below, fraction <= 1) of a site whose full-scheme injection point failed the per-site test (check_grads through the whole scheme disagrees with autodiff to 1e-3 relative)', 'cuascent'),
-    ('zlnew = sm.pos(zlnew, _W_COND)', 'pos'):
+    ('zlnew = sm.pos(zlnew, w)', 'pos'):
         ('0.0', '_W_COND',
          'successor (review round 1: caps bounded from below, fraction <= 1) of a site whose full-scheme injection point failed the per-site test (check_grads through the whole scheme disagrees with autodiff to 1e-3 relative)', 'cuascent'),
     ('zrnew = lr - sm.pos(lr - zrnew, _W_COND)   # <= lr', 'pos'):
@@ -1192,16 +1314,16 @@ def test_smooth_mixing_fraction_keeps_the_parcel_blend_convex():
 
 
 @pytest.mark.parametrize("site", [
-    ("zlnew = luk - sm.pos(luk - zlnew, _W_COND)", "pos"),
-    ("zlnew = Z_CLDMAX - sm.pos(Z_CLDMAX - zlnew, _W_COND)", "pos"),
+    ("zlnew = luk - sm.pos(luk - zlnew, w)", "pos"),
+    ("zlnew = Z_CLDMAX - sm.pos(Z_CLDMAX - zlnew, w)", "pos"),
     ("zrnew = lr - sm.pos(lr - zrnew, _W_COND)   # <= lr", "pos"),
     ("return jnp.minimum(1.0, x) if sm.hard else 1.0 - sm.pos(1.0 - x, _W_ONE)", "pos"),
     # part 3: melt cap, detrained-precipitation caps, flux positivity fixer,
     # evaporation bound, downdraught entrainment bound, cloud-top fixer
-    ("bp = sm.pos(b, w)", "pos"),   # _cap_min: melt, detrained precip, cloud-top fixer
+    ("bp = sm.pos(b, w)", "pos"),   # cap_min: melt, detrained precip, cloud-top fixer
     ("return bp - sm.pos(b - a, w)", "pos"),
-    ("t_new = sm.pos(r1 + s1, _W_PFLX)", "pos"),
-    ("pr = sm.pos(r1, _W_PFLX)", "pos"),
+    ("t_new = sm.pos(r1 + s1, w)", "pos"),
+    ("pr = sm.pos(r1, w)", "pos"),
     ("zrfln = sm.pos(zrnew, _W_PFLX)", "pos"),
     ("zdrfl = -sm.pos(zrfl - zrfln, _W_PFLX)    # bounded: <= 0 (evaporation only)", "pos"),
     ("en = -sm.pos(-en, _W_DDEN)     # bounded: en <= 0 (entrainment only)", "pos"),
@@ -1249,7 +1371,7 @@ def test_precip_positivity_fixer_conserves_and_has_the_openifs_limit():
            for b in (-3.0, -0.6, 0.0, 0.2, 0.9, 5.0)]
     for r1, s1 in pts:
         for hard in (True, False):
-            r2, s2, deficit, mel = (float(x) for x in M._nonneg_precip(
+            r2, s2, deficit, mel = (float(x) for x in M.nonneg_precip(
                 IfsSmooth(hard), jnp.asarray(r1), jnp.asarray(s1), 0.25 * w))
             # deficit >= 0 at the hard limit; the C1 positive part sits up
             # to 4w/27 below T inside its window
@@ -1260,7 +1382,7 @@ def test_precip_positivity_fixer_conserves_and_has_the_openifs_limit():
                                            rtol=1e-12, atol=1e-12 * w)
     # outside every window the smooth form is the exact one
     np.testing.assert_allclose(
-        [float(x) for x in M._nonneg_precip(IfsSmooth(False), jnp.asarray(50.0 * w),
+        [float(x) for x in M.nonneg_precip(IfsSmooth(False), jnp.asarray(50.0 * w),
                                             jnp.asarray(5.0 * w), 0.25 * w)],
         _ref_nonneg(50.0 * w, 5.0 * w, 0.25 * w), rtol=1e-12)
 
@@ -1275,7 +1397,7 @@ def test_precip_positivity_fixer_gradient_at_default():
     w = M._W_PFLX
 
     def f(r1, s1, hard=False):   # in units of w
-        r2, s2, d, mel = M._nonneg_precip(IfsSmooth(hard), r1 * w, s1 * w, 0.25 * w)
+        r2, s2, d, mel = M.nonneg_precip(IfsSmooth(hard), r1 * w, s1 * w, 0.25 * w)
         return (r2 + 2.0 * s2 + 3.0 * d + 5.0 * mel) / w
 
     for r1, s1 in ((0.4, 0.2), (0.5, -0.2), (-0.1, 0.6)):
@@ -1287,7 +1409,7 @@ def test_precip_positivity_fixer_gradient_at_default():
 
 
 def test_cap_min_is_zero_with_nothing_to_cap():
-    """_cap_min (smooth bounded min used by the melt cap, the detrained-
+    """cap_min (smooth bounded min used by the melt cap, the detrained-
     precipitation caps and the cloud-top fixer): exactly 0 where a = 0 or
     b <= 0, across b's window (the former form b - pos(b - a) gave up to
     4w/27 there: snow melted below freezing); 0 <= f <= max(b, 0),
@@ -1299,19 +1421,19 @@ def test_cap_min_is_zero_with_nothing_to_cap():
     sm = IfsSmooth(False)
     a = jnp.linspace(0.0, 3.0, 61)[:, None] * w
     b = jnp.linspace(-1.0, 3.0, 81)[None, :] * w
-    f = np.asarray(M._cap_min(sm, a, b, w))
+    f = np.asarray(M.cap_min(sm, a, b, w))
     np.testing.assert_array_equal(f[0], 0.0)                 # a = 0
     np.testing.assert_array_equal(f[:, np.asarray(b[0]) <= 0.0], 0.0)
     assert np.all(f >= 0.0) and np.all(f <= np.maximum(np.asarray(b), 0.0))
     assert np.all(f <= np.asarray(a) + 4.0 * w / 27.0 * (1.0 + 1e-12))
     # hard limit: pos(b) - pos(b - a) = b - (b - a) rounds (codex round 2)
-    np.testing.assert_allclose(np.asarray(M._cap_min(IfsSmooth(True), a, b, w)),
+    np.testing.assert_allclose(np.asarray(M.cap_min(IfsSmooth(True), a, b, w)),
                                np.maximum(np.minimum(np.asarray(a), np.asarray(b)), 0.0),
                                rtol=1e-12, atol=1e-12 * w)
 
 
 def test_cap_min_gradient_at_default():
-    """check_grads through _cap_min inside both windows; the derivative
+    """check_grads through cap_min inside both windows; the derivative
     differs from the exact min's."""
     from jax.test_util import check_grads
     from legoesm.atmosphere.physics._ifs_smooth import IfsSmooth
@@ -1320,7 +1442,7 @@ def test_cap_min_gradient_at_default():
     w = M._W_PFLX
 
     def f(a, b, hard=False):   # in units of w
-        return M._cap_min(IfsSmooth(hard), a * w, b * w, w) / w
+        return M.cap_min(IfsSmooth(hard), a * w, b * w, w) / w
 
     for a, b in ((2.0, 0.5), (0.4, 0.9), (1.2, 1.5)):
         x = (jnp.asarray(a), jnp.asarray(b))
@@ -1340,7 +1462,7 @@ def test_smooth_melt_cap_is_zero_below_freezing_full_scheme(fix, monkeypatch):
     from legoesm.atmosphere.physics.convection import _ifs_cumastrn as M
     from legoesm.atmosphere.physics.convection._ifs_cumastrn import IfsTunables
 
-    orig, rec = M._cap_min, []
+    orig, rec = M.cap_min, []
 
     def spy(sm, a, b, w):
         fr = sys._getframe(1)
@@ -1351,7 +1473,7 @@ def test_smooth_melt_cap_is_zero_below_freezing_full_scheme(fix, monkeypatch):
             return f
         return orig(sm, a, b, w)
 
-    monkeypatch.setattr(M, "_cap_min", spy)
+    monkeypatch.setattr(M, "cap_min", spy)
     th, x = _thermo(fix, "L"), _inputs(fix, "L32", jnp.float64)
     cumastrn(th, float(fix["dt"]), qsat=satur_qsat(th, x["T"], x["p_full"]),
              tun=IfsTunables(hard_switches=False), **x)

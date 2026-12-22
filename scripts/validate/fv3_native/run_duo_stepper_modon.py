@@ -4,7 +4,7 @@ stepper — the bounded-conventions lane's answer to the production cube's
 soliton dispersal (2026-07-18 battery: ico5 preserves the dipoles at
 day 100, production A-L C36 disperses them into wave debris).
 
-IC: tests/test_cases/colliding_modons (two zonal Gaussian bursts with the
+IC: packages/atmosphere/legoesm/atmosphere/idealized/colliding_modons (two zonal Gaussian bursts with the
 Lin et al. 2017 values U0=40 m/s, r0=500 km, h0=10 km -- the module's
 constants; FV3's case-8 namelist defaults are 50 m/s / 750 km / 5 km --
 NON-rotating planet omega=0), projected to D-grid covariant winds with the certified
@@ -156,7 +156,7 @@ def main():
     sys.path.insert(0, str(here.parent))       # sibling runner import
     sys.path.insert(0, str(here.parents[3]))   # repo root: tests.test_cases
     from run_duo_stepper_w2 import build_nearest_map
-    from tests.test_cases.colliding_modons import (
+    from legoesm.atmosphere.idealized.colliding_modons import (
         _MODON_H0,
         _MODON_SIZE,
         _MODON_UMAX,
@@ -414,7 +414,7 @@ def main():
         git_sha=np.array(_git_sha()),
         k2e_nord=np.array(args.k2e_nord),
         protocol="six-face duo stepper, " + ic_desc + " "
-                 "(tests.test_cases.colliding_modons formulas, certified "
+                 "(legoesm.atmosphere.idealized.colliding_modons formulas, certified "
                  "edge-midpoint D projection), omega=0; c2l_ord2 lens + "
                  "nearest-cell 1deg sampling; preset=" + args.preset
                  + f", nord={nord_effective}, d_ext={d_ext}"

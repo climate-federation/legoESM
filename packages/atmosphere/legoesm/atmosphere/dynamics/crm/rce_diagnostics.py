@@ -535,6 +535,7 @@ class CRMComparisonProfiles(NamedTuple):
 def crm_comparison_profiles_plane(
     state, height_coord, qv_slot: int = 0, qc_slot: int = 1,
     cloud_threshold: float = 1.0e-6,
+    *, hail_slot: int | None = None,
 ) -> CRMComparisonProfiles:
     """Assemble the full CRM comparison bundle from a plane state.
 
@@ -544,7 +545,8 @@ def crm_comparison_profiles_plane(
     """
     _validate_plane_state(state, height_coord)
     means = domain_mean_profiles_plane(state, height_coord, qv_slot=qv_slot)
-    cond = condensate_profile_plane(state, height_coord)
+    precip_slots = (2, 4, 5) if hail_slot is None else (2, 4, 5, hail_slot)
+    cond = condensate_profile_plane(state, height_coord, precip_slots=precip_slots)
     return CRMComparisonProfiles(
         z_full=jnp.asarray(height_coord.z_full),
         z_half=jnp.asarray(height_coord.z_half),

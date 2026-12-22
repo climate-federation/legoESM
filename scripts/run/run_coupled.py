@@ -541,7 +541,7 @@ def _alias(parser, dest, *option_strings, store_true=False, store_false=False):
 # decks and launchers were written against these; changing any is a run
 # decision, not a refactor (CLAUDE.md RULE 3).
 _COUPLED_PARSER_DEFAULTS = dict(
-    grid_type="cubed_sphere",
+    grid_type="latlon",         # user decision 2026-12-05 (#2782): cube refused
     nlev=20,
     dt=450.0,
     days=30,
@@ -773,6 +773,9 @@ def build_parser():
     _alias(parser, "conv_cloud_max", "--conv-cloud-max")
     _alias(parser, "rrtmgp_gpoint_checkpoint", "--rrtmgp-gpoint-checkpoint",
            store_true=True)
+    _alias(parser, "physics_module_checkpoint", "--physics-module-checkpoint",
+           store_true=True)
+    _alias(parser, "mpas_rrtmgp_fp32", "--mpas-rrtmgp-fp32", store_true=True)
     _alias(parser, "unfused_radiation", "--no-unfused-radiation", store_false=True)
     acts = {a.dest: a for a in parser._actions}
     for dest, extra in _COUPLED_EXTRA_CHOICES.items():
@@ -1113,7 +1116,7 @@ def build_parser():
 # stays well under the limit and gives the same equator-to-pole SST structure.
 _SPECTRAL_HEAVY_MICRO = frozenset(
     {"morrison", "thompson", "p3", "sdm", "seifert_beheng", "fast_sbm",
-     "icon_graupel", "icon_aes_graupel"})
+     "icon_graupel", "icon_cloudice", "icon_cloudice2mom", "icon_aes_graupel"})
 
 def resolve_coupled_microphysics(grid: str, microphysics: str | None):
     """Resolve the per-grid microphysics default for a coupled run.
@@ -1171,6 +1174,9 @@ def main(argv=None, *, build_only=False):
             renamed_keys=_COUPLED_RENAMED_KEYS))
 
     args = parser.parse_args(argv)
+    if args.turbulence == "icon_vdiff":
+        raise ValueError("icon_vdiff: coupled surface handback exports fluxes "
+                         "without tile exchange conductances and skin state")
     ignored = [d for d in main_only if getattr(args, d) != base_defaults[d]]
     if ignored:
         raise SystemExit(

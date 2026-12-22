@@ -1,0 +1,5 @@
+initialized logger with level INFO
+reading config file from probtest.json
+applying a factor of 5.0 to the spread
+checking cloudice2mom_2 against /burg/glab/users/pg2328/icon-model-2026.10/test/microphysics_1mom_schemes/reference/cloudice2mom_2_ref using tolerances from /burg/glab/users/pg2328/icon-model-2026.10/test/microphysics_1mom_schemes/tolerance/cloudice2mom_2
+RESULT: check PASSED for cloudice2mom_2

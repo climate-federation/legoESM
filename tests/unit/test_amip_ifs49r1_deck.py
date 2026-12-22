@@ -154,3 +154,21 @@ def test_icon_wms_deck_differs_from_production_in_the_drag_row_only():
     assert _strict_errors(icon) <= _strict_errors(prod)
     name, _, sub = get_gwd_fn(GravityWaveDragConfig(scheme="icon_wms"))
     assert name == "icon_wms" and sub == icon_wms_config()
+
+
+def test_icon_cariolle_deck_differs_from_ifs_in_one_row():
+    from legoesm.atmosphere.physics.radiation.ozone_cariolle import OzoneCariolleConfig
+    from legoesm.driver.config import ExperimentConfig
+
+    icon_path = _AMIP / "amip_ifs49r1_icon_cariolle.yaml"
+    ifs_parser, _ = _args(_IFS)
+    icon_parser, _ = _args(icon_path)
+    ifs_yaml = load_yaml_config(str(_IFS), ifs_parser)
+    icon_yaml = load_yaml_config(str(icon_path), icon_parser)
+    assert icon_yaml == dict(ifs_yaml, ozone_chem_variant="icon")
+    ifs, icon = _cfg(_IFS), _cfg(icon_path)
+    assert ifs.ozone_chem_variant == ExperimentConfig().ozone_chem_variant == "ifs"
+    assert OzoneCariolleConfig().variant == "ifs"
+    assert icon.ozone_chem_variant == "icon" and icon.ifs_ozone_chem
+    assert _flat(icon) == dict(_flat(ifs), ozone_chem_variant="icon")
+    assert _strict_errors(ifs) == _strict_errors(icon)

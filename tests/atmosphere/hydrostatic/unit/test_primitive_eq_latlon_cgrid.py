@@ -18,7 +18,7 @@ from legoesm.atmosphere.forcing.idealized.held_suarez import (
     held_suarez_init_latlon,
     held_suarez_forcing_latlon,
 )
-from tests.test_cases.baroclinic_wave import baroclinic_wave_init_latlon
+from legoesm.atmosphere.idealized.baroclinic_wave import baroclinic_wave_init_latlon
 from legoesm import constants
 
 

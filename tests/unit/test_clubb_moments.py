@@ -115,12 +115,31 @@ def test_no_forcing_no_coriolis_steady_uniform():
 
 
 def test_matches_committed_golden():
-    g = np.load(_FIX / "clubb_windm_golden.npz")
-    um, vm, upwp, vpwp = advance_windm_edsclrm(**_windm_inputs())
-    np.testing.assert_array_equal(np.asarray(um), g["um"])
-    np.testing.assert_array_equal(np.asarray(vm), g["vm"])
-    np.testing.assert_array_equal(np.asarray(upwp), g["upwp"])
-    np.testing.assert_array_equal(np.asarray(vpwp), g["vpwp"])
+    inputs = _windm_inputs()
+    result = advance_windm_edsclrm(**inputs)
+    n = inputs["um"].shape[-1]
+    # tridiagonal.py, lapack_dgtsv, per independent velocity column:
+    # n-1 elimination rows (divide, multiply, subtract on the carry),
+    # last division, penultimate multiply/subtract/divide, then n-2 rows
+    # with two multiply/subtract pairs and a division. Count both stacks
+    # at unit roundoff eps/2. Columns and wind components run in parallel.
+    solve_depth = 3 * (n - 1) + 1 + 3 + 5 * (n - 2)
+    with np.load(_FIX / "clubb_windm_golden.npz") as golden:
+        for name, value in zip(("um", "vm", "upwp", "vpwp"), result, strict=True):
+            ref = golden[name]
+            # calc_xpwp uses a difference and two products, then the
+            # second Crank-Nicolson half scales and adds the flux.
+            depth = solve_depth + (5 if name in ("upwp", "vpwp") else 0)
+            rtol = np.finfo(np.float64).eps * depth
+            actual = np.asarray(value)
+            assert actual.shape == ref.shape and actual.dtype == ref.dtype
+            np.testing.assert_allclose(actual, ref, rtol=rtol, atol=0, equal_nan=False)
+            changed = ref.copy()
+            i = np.abs(ref).argmax()
+            assert ref.flat[i] != 0
+            changed.flat[i] *= 1 + 1e-9
+            with pytest.raises(AssertionError):
+                np.testing.assert_allclose(changed, ref, rtol=rtol, atol=0, equal_nan=False)
 
 
 def test_jit_and_grad():

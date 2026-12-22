@@ -20,6 +20,42 @@ from typing import Callable
 import jax
 import jax.numpy as jnp
 
+from legoesm.atmosphere.dynamics.gcm.spectral_pe import (
+    SpectralHydrostaticState,
+    spectral_pe_to_grid,
+)
+from legoesm.atmosphere.physics.gravity_wave_drag.config import GravityWaveDragConfig
+from legoesm.atmosphere.physics.gravity_wave_drag.e3sm_cam import (
+    e3sm_cam_gwd,
+    load_mfcc_table,
+)
+from legoesm.atmosphere.physics.gravity_wave_drag.frontogenesis import (
+    compute_frontogenesis,
+)
+from legoesm.atmosphere.physics.gravity_wave_drag.hines import hines_gwd
+from legoesm.atmosphere.physics.gravity_wave_drag.ifs_wms import (
+    WMS_SCHEMES,
+    ifs_wms_gwd,
+    wms_carry_seed,
+    wms_carry_shape,
+    wms_launch_level,
+)
+from legoesm.atmosphere.physics.gravity_wave_drag.lindzen import lindzen_gwd
+from legoesm.atmosphere.physics.gravity_wave_drag.mcfarlane import mcfarlane_gwd
+from legoesm.atmosphere.physics.gravity_wave_drag.ml_emulator import (
+    GWDEmulator,
+    ml_gwd,
+)
+from legoesm.atmosphere.physics.gravity_wave_drag.output import GWDOutput
+from legoesm.atmosphere.physics.gravity_wave_drag.prognostic_spectral import (
+    prognostic_spectral_gwd,
+)
+from legoesm.atmosphere.physics.gravity_wave_drag.rayleigh import rayleigh_gwd
+from legoesm.atmosphere.physics.thermodynamics import (
+    pressure_from_eos,
+    reconstruct_half_level_pressure_hydrostatic,
+    sanitize_theta_rho,
+)
 from legoesm.core.field import Field
 from legoesm.core.state import (
     HydrostaticState,
@@ -28,43 +64,18 @@ from legoesm.core.state import (
     NonHydrostaticTendencies,
 )
 from legoesm.grids.cubed_sphere import CubedSphereGrid
+from legoesm.grids.gaussian import (
+    sh_analysis_3d,
+    vordiv_from_uv_exact_3d,
+)
 from legoesm.grids.vertical import (
     HeightCoordinate,
     SigmaCoordinate,
     TerrainMetric,
 )
-from legoesm import constants
+from legoesm.grids.voronoi import cell_vector_to_edge_normal, reconstruct_cell_velocity
 
-from legoesm.atmosphere.physics.gravity_wave_drag.config import GravityWaveDragConfig
-from legoesm.atmosphere.dynamics.gcm.spectral_pe import (
-    SpectralHydrostaticState,
-    spectral_pe_to_grid,
-)
-from legoesm.grids.gaussian import (
-    sh_analysis_3d,
-    vordiv_from_uv_exact_3d,
-)
-from legoesm.atmosphere.physics.gravity_wave_drag.rayleigh import rayleigh_gwd
-from legoesm.atmosphere.physics.gravity_wave_drag.lindzen import lindzen_gwd
-from legoesm.atmosphere.physics.gravity_wave_drag.mcfarlane import mcfarlane_gwd
-from legoesm.atmosphere.physics.gravity_wave_drag.hines import hines_gwd
-from legoesm.atmosphere.physics.gravity_wave_drag.prognostic_spectral import (
-    prognostic_spectral_gwd,
-)
-from legoesm.atmosphere.physics.gravity_wave_drag.e3sm_cam import e3sm_cam_gwd
-from legoesm.atmosphere.physics.gravity_wave_drag.ifs_wms import (
-    WMS_SCHEMES, ifs_wms_gwd, wms_carry_seed, wms_carry_shape,
-)
-from legoesm.atmosphere.physics.gravity_wave_drag.ml_emulator import (
-    ml_gwd,
-    GWDEmulator,
-)
-from legoesm.atmosphere.physics.gravity_wave_drag.output import GWDOutput
-from legoesm.atmosphere.physics.thermodynamics import (
-    pressure_from_eos,
-    reconstruct_half_level_pressure_hydrostatic,
-    sanitize_theta_rho,
-)
+from legoesm import constants
 
 
 def get_gwd_fn(config: GravityWaveDragConfig):
@@ -308,7 +319,7 @@ def _combined_gwd(
     ``mcfarlane`` part only; its tracer tendencies are returned in ``dq_dt``.
     """
     parts = config.scheme.split("+")
-    du = dv = dT = eps = dq = None
+    du = dv = dT = eps = dq = sso = None
     spectrum_out = spectrum_in
     for part in parts:
         # Per-part single-scheme dispatch reuses get_gwd_fn (which raises on an
@@ -338,6 +349,9 @@ def _combined_gwd(
                 u, v, T, p_full, p_half, z_full, z_half, rho, lat, dt,
                 sub_cfg,
             )
+        source_sso = orographic_acceleration(part, out)
+        if source_sso is not None:
+            sso = source_sso if sso is None else (sso[0] + source_sso[0], sso[1] + source_sso[1])
         du = out.du_dt if du is None else du + out.du_dt
         dv = out.dv_dt if dv is None else dv + out.dv_dt
         dT = out.dT_dt if dT is None else dT + out.dT_dt
@@ -346,8 +360,25 @@ def _combined_gwd(
             dq = dict(out.dq_dt) if dq is None else {
                 k: dq.get(k, 0.0) + out.dq_dt.get(k, 0.0)
                 for k in set(dq) | set(out.dq_dt)}
-    return (GWDOutput(du_dt=du, dv_dt=dv, dT_dt=dT, eps_gwd=eps, dq_dt=dq),
+    return (GWDOutput(du_dt=du, dv_dt=dv, dT_dt=dT, eps_gwd=eps, dq_dt=dq, sso=sso),
             spectrum_out)
+
+
+def orographic_acceleration(scheme, output):
+    """Return the orographic part of a single or composite GWD output."""
+    if scheme in _GWD_OROGRAPHIC_PARTS:
+        return output.du_dt, output.dv_dt
+    return getattr(output, "sso", None)
+
+
+def _gwd_carry_with_icon_sso(phys_state, scheme, output, spectrum):
+    packed = getattr(phys_state, "icon_turb_state", None)
+    if packed is None or packed.shape[1] == 1:
+        return spectrum
+    sso = orographic_acceleration(scheme, output)
+    if sso is None:
+        sso = (jnp.zeros_like(output.du_dt), jnp.zeros_like(output.dv_dt))
+    return {"icon_sso": sso} if spectrum is None else {"gwd_spectrum": spectrum, "icon_sso": sso}
 
 
 def _combined_spec_in(config, phys_state, ncol):
@@ -370,8 +401,8 @@ def _combined_spec_in(config, phys_state, ncol):
 
 from legoesm.atmosphere.physics._shared import (
     compute_heights_from_sigma as _compute_heights_from_sigma,
-    compute_rho as _compute_rho,
 )
+from legoesm.atmosphere.physics._shared import compute_rho as _compute_rho
 
 
 def make_gwd_physics(
@@ -428,9 +459,6 @@ def e3sm_mfcc_table(gwd_config: GravityWaveDragConfig):
     path = gwd_config.e3sm_cam.beres.mfcc_table_path
     if not path:
         return None
-    from legoesm.atmosphere.physics.gravity_wave_drag.e3sm_cam import (
-        load_mfcc_table,
-    )
     ec = gwd_config.e3sm_cam
     tbl = load_mfcc_table(str(path), int(ec.pgwv))
     want = (int(ec.beres.maxh), 2 * int(ec.beres.maxuh) + 1, 2 * int(ec.pgwv) + 1)
@@ -474,9 +502,6 @@ def _e3sm_source_kwargs(
         kw["netdt_col"] = heat
         kw["mfcc_table"] = mfcc_table
     if "frontal" in srcs:
-        from legoesm.atmosphere.physics.gravity_wave_drag.frontogenesis import (
-            compute_frontogenesis,
-        )
         if u_grid.ndim == 2 and not hasattr(grid, "cellsOnEdge"):
             raise ValueError(
                 "gravity_wave_drag frontal source needs horizontal gradients "
@@ -682,7 +707,8 @@ def _make_hydrostatic_gwd(
             dphis_dt=Field(data=jnp.zeros(shape_2d, dtype=_ps_dtype), name="dphis_dt_gwd", dims=dims_2d, units="m^2/s^3"),
             tracer_tendencies=_gwd_tracer_tendencies(gwd_out, _tracers),
         )
-        return tendencies, gwd_spectrum_out
+        return tendencies, _gwd_carry_with_icon_sso(
+            phys_state, scheme_name, gwd_out, gwd_spectrum_out)
 
     def reset_state():
         _ml_model_cache[0] = None
@@ -826,7 +852,6 @@ def _make_mpas_gwd(
     _mfcc = e3sm_mfcc_table(gwd_config)
 
     def physics_fn(state, mesh, sigma_coord, phys_state=None):
-        from legoesm.grids.voronoi import reconstruct_cell_velocity
 
         gwd_spectrum_out = None
         if gwd_fn is None:
@@ -966,7 +991,6 @@ def _make_mpas_gwd(
             # The shared projection (same plain two-cell mean and the same
             # operation order as the inline copy it replaces); under MPI it
             # takes the owners' cell values on the partition cut.
-            from legoesm.grids.voronoi import cell_vector_to_edge_normal
             du_edge_normal = cell_vector_to_edge_normal(du_cell, dv_cell, mesh)
             _dv_leaf = None
         dT_cell = gwd_out.dT_dt
@@ -981,7 +1005,8 @@ def _make_mpas_gwd(
             dphis_dt=state.phis.replace(data=zero_ps, name="dphis_dt_gwd"),
             tracer_tendencies=_gwd_tracer_tendencies(gwd_out, state.tracers),
         )
-        return tendencies, gwd_spectrum_out
+        return tendencies, _gwd_carry_with_icon_sso(
+            phys_state, scheme_name, gwd_out, gwd_spectrum_out)
 
     def reset_state():
         return None
@@ -994,7 +1019,6 @@ def _wms_with_launch_level(scheme_config, sigma_coord):
     """``scheme_config`` (IFSWMSConfig, or the composite's full config) with
     SUGWWMS's launch level set from ``sigma_coord`` at the standard surface
     pressure (SUSTA VP00; votes V5a, G3a), evaluated at trace time."""
-    from legoesm.atmosphere.physics.gravity_wave_drag.ifs_wms import wms_launch_level
     with jax.ensure_compile_time_eval():
         stpre = [float(x) for x in jnp.asarray(sigma_coord.pressure_at_full(
             jnp.asarray([constants.p_atm_std]))).reshape(-1)]
@@ -1169,7 +1193,8 @@ def _make_nonhydrostatic_gwd(
             dphis_dt=Field(data=jnp.zeros(shape_2d, dtype=_phis_dtype), name="dphis_dt_gwd", dims=dims_2d, units="m^2/s^3"),
             dtracers_dt=Field(data=jnp.zeros_like(tracers), name="dtracers_dt_gwd", dims=dims_tr, units="1/s"),
         )
-        return tendencies, gwd_spectrum_out
+        return tendencies, _gwd_carry_with_icon_sso(
+            phys_state, scheme_name, gwd_out, gwd_spectrum_out)
 
     def reset_state():
         _ml_model_cache[0] = None
@@ -1346,7 +1371,8 @@ def _make_spectral_pe_gwd(
             phis_hat=state.phis_hat.replace(data=jnp.zeros_like(state.phis_hat.data)),
             tracers=_gwd_tracer_tendencies(gwd_out, _tracers),
         )
-        return tendencies, gwd_spectrum_out
+        return tendencies, _gwd_carry_with_icon_sso(
+            phys_state, scheme_name, gwd_out, gwd_spectrum_out)
 
     def reset_state():
         _ml_model_cache[0] = None

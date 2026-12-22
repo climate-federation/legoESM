@@ -137,7 +137,8 @@ def test_silent_no_op_paths_refuse():
     from types import SimpleNamespace
 
     def cfg(grid, disc, on=True):
-        return SimpleNamespace(cloud_cap_floor_on=on, grid=SimpleNamespace(grid_type=grid),
+        return SimpleNamespace(cloud_cap_floor_on=on, enable_latlon_spmd=False,
+                               grid=SimpleNamespace(grid_type=grid),
                                dycore=SimpleNamespace(discretization=disc))
     assert cap_floor_lane_applies(cfg("mpas", "finite_volume"))
     assert cap_floor_lane_applies(cfg("latlon", "spectral"))
@@ -154,7 +155,7 @@ def test_silent_no_op_paths_refuse():
     class _Entered(Exception):
         pass
     def run_with(config):
-        stub = SimpleNamespace(config=config, _mpas_step_exported=False)
+        stub = SimpleNamespace(config=config, _mpas_step_exported=False, diagnostics=None)
         stub._reject_shallow_water_unrunnable = lambda: (_ for _ in ()).throw(_Entered())
         return ModelDriver.run(stub)
     with pytest.raises(_Entered):                     # MPAS + floor on: proceeds

@@ -19,6 +19,8 @@ from legoesm.ml.conservation import (
     clip_humidity,
 )
 
+jax.config.update("jax_enable_x64", True)
+
 GRID = create_gaussian_grid(n_max=8)
 N_LAT = GRID.weights.shape[0]
 N_LON = GRID.n_lon

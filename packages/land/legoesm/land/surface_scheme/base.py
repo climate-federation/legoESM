@@ -247,3 +247,5 @@ class SurfaceFluxOutput(NamedTuple):
     # L_s; included in the surface mass flux.  Filled in by the land step
     # (appended last, same positional reason).  None when canopy snow is off.
     canopy_snow_sublimation: jax.Array | None = None
+    # Native surface-solve momentum/heat mass conductances [kg/m2/s].
+    exchange: tuple[jax.Array, jax.Array] | None = None

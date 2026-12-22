@@ -13,8 +13,15 @@ port reuses them instead of a second copy:
 from __future__ import annotations
 
 import jax.numpy as jnp
-
-from legoesm.core.smooth import max_rel, min_rel, positive_part_rel, step_rel, validate_smoothing_width
+from legoesm.core.profile_metrics import safe_sqrt
+from legoesm.core.smooth import (
+    max_rel,
+    min_rel,
+    positive_part_rel,
+    sqrt_rel,
+    step_rel,
+    validate_smoothing_width,
+)
 
 SWITCH_WIDTH_FIELDS = ("presence_width", "temperature_width_K", "limiter_rel_width",
                        "positive_part_rel_width", "comparison_rel_width")
@@ -42,6 +49,18 @@ def fmin(a, *rest):
     for b in rest:
         m = jnp.where((b < m) | jnp.isnan(m), b, m)
     return m
+
+
+def fmax_gf10(a, b):
+    """gfortran 10.2 -O0 MAX(a, b) = (a > b) ? a : b (compiled probe, aes_tmx
+    banked/probe_minmax.npz): differs from :func:`fmax` only for a NaN second operand
+    and signed-zero ties (vote V24)."""
+    return jnp.where(a > b, a, b)
+
+
+def fmin_gf10(a, b):
+    """gfortran 10.2 -O0 MIN(a, b) = (a < b) ? a : b (see :func:`fmax_gf10`)."""
+    return jnp.where(a < b, a, b)
 
 
 def is_bool(c):
@@ -146,11 +165,27 @@ class Switches:
         w = self.w["positive_part_rel_width"]
         return hard if w == 0 else positive_part_rel(x, scale, w)
 
+    def sqrt_pos(self, hard, x, scale):
+        """``sqrt(max(x, 0))`` whose hard form is ``hard``: one C1 function under the
+        positive-part width (a smooth positive part under a sqrt keeps a kink)."""
+        w = self.w["positive_part_rel_width"]
+        return hard if w == 0 else sqrt_rel(x, scale, w)
+
+    def sqrt(self, x):
+        """SQRT of an argument that can be exactly 0: zero derivative there in
+        differentiable mode (any width > 0); all-hard mode the literal ``jnp.sqrt``."""
+        return safe_sqrt(x) if self.diff else jnp.sqrt(x)
+
     def safe(self, x, ok):
         """Differentiable mode only (any width > 0): ``x`` where ``ok``, else 1
         (the result there is multiplied by an exactly-0 weight; keeps log/
         division gradients finite).  All-hard mode: ``x`` unchanged."""
         return jnp.where(nonzero(ok), x, 1.0) if self.diff else x
+
+
+def tetens_vapor_pressure(exp, c1es, c3, c4, tmelt, t):
+    """ICON Tetens saturation pressure, in Fortran operation order."""
+    return c1es * exp(c3 * (t - tmelt) / (t - c4))
 
 
 def qsat_rho(exp, c1es, c3, c4, tmelt, rv, t, rho):
@@ -159,7 +194,7 @@ def qsat_rho(exp, c1es, c3, c4, tmelt, rv, t, rho):
     ``c1es*EXP(c3*(T-tmelt)/(T-c4)) / (rho*rv*T)`` in Fortran operation order;
     ``exp`` is the caller's hook (the oracle tests swap in glibc's).  Shared by
     both ICON graupel ports (vote V10, 2026-12-15)."""
-    return c1es * exp(c3 * (t - tmelt) / (t - c4)) / (rho * rv * t)
+    return tetens_vapor_pressure(exp, c1es, c3, c4, tmelt, t) / (rho * rv * t)
 
 
 def min_tie_first(sw, a, b):

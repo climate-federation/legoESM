@@ -225,6 +225,8 @@ def fix_moist_mass_plane_mpi(
     state, height_coord, grid, layout, owned_mask,
     target_total_water,
     water_slot_indices: Sequence[int] = (0, 1, 2),
+    *,
+    liquid_subset_slots: Sequence[int] = (),
 ):
     """MPI-aware moist-mass fixer.
 
@@ -240,7 +242,10 @@ def fix_moist_mass_plane_mpi(
         return fix_moist_mass_plane(
             state, height_coord, grid, target_total_water,
             water_slot_indices=water_slot_indices,
+            liquid_subset_slots=liquid_subset_slots,
         )
+    scaled_slots = (*water_slot_indices, *liquid_subset_slots)
+    _validate_water_slot_indices(scaled_slots, state.tracers.data.shape[-1])
     current_global = compute_total_water_mass_plane_mpi(
         state, height_coord, grid, layout, owned_mask,
         water_slot_indices=water_slot_indices,
@@ -250,7 +255,7 @@ def fix_moist_mass_plane_mpi(
         current_global > 0.0, target_total_water / safe_current, 1.0,
     )
     new_tracers = state.tracers.data
-    for idx in water_slot_indices:
+    for idx in scaled_slots:
         new_tracers = new_tracers.at[..., idx].set(
             new_tracers[..., idx] * factor,
         )

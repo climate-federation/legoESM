@@ -9,6 +9,7 @@ below (measured on main before the change, oracle form, hard saturation limit).
 """
 from __future__ import annotations
 
+import math
 from pathlib import Path
 
 import jax
@@ -20,7 +21,7 @@ jax.config.update("jax_enable_x64", True)
 
 ROOT = Path(__file__).resolve().parents[4]
 FIXTURE = ROOT / "tests/atmosphere/oracle_fixtures/kessler.npz"
-HARD = dict(saturation_sharpness=1.0e30)
+HARD = dict(saturation_sharpness=1.0e30, autoconversion_rel_width=0.0)
 CONSERVE_RTOL = 1.0e-10        # of the column's surface rain (voted 3-0)
 # (column water change + surface rain) / surface rain, oracle form, hard limit;
 # 0.0 is the fixture's rain-free column.
@@ -79,6 +80,34 @@ def test_traced_switch_raises():
     with pytest.raises(ValueError, match="conserving_sedimentation"):
         jax.jit(lambda flag: kessler_step_states(
             *args, 300.0, KesslerConfig(conserving_sedimentation=flag)))(True)
+
+
+def test_traced_saturation_sharpness_raises():
+    from legoesm.atmosphere.physics.microphysics.config import KesslerConfig
+    from legoesm.atmosphere.physics.microphysics.kessler import kessler_step_states
+    f = np.load(FIXTURE)
+    args = [jnp.asarray(f[k]) for k in (
+        "col_T", "col_q_v", "col_q_c", "col_q_r", "col_p_full", "col_rho",
+        "col_dz")]
+    with pytest.raises(ValueError, match="saturation_sharpness"):
+        jax.jit(lambda sharpness: kessler_step_states(
+            *args, 300.0, KesslerConfig(saturation_sharpness=sharpness)))(100.0)
+
+
+@pytest.mark.parametrize("sharpness", [0.0, -100.0, -math.inf, math.nan])
+def test_nonpositive_saturation_sharpness_raises(sharpness):
+    with pytest.raises(ValueError, match="saturation_sharpness"):
+        _excess(300.0, saturation_sharpness=sharpness)
+
+
+def test_negative_autoconversion_rate_raises():
+    with pytest.raises(ValueError, match="autoconversion_rate"):
+        _excess(300.0, autoconversion_rate=-1.0e-3)
+
+
+def test_unknown_saturation_form_raises():
+    with pytest.raises(ValueError, match="saturation_form"):
+        _excess(300.0, saturation_form="softplus")
 
 
 def test_top_layer_courant_is_limited():

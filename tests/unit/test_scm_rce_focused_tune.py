@@ -142,8 +142,8 @@ def test_include_naming_an_inactive_scheme_is_a_hard_error(monkeypatch):
         camp.tune_focused_params(
             cfg, object(), {},
             categories=FOCUSED_TUNE_CATEGORIES,
-            # Tiedtke's downdraft knob with Bechtold active.
-            include=("atm.conv.TiedtkeConfig.downdraft_evap_efficiency",),
+            # Zhang-McFarlane's ocean conversion coefficient with Bechtold active.
+            include=("atm.conv.ZhangMcFarlaneConfig.c0_ocn",),
             days=0.01, dt=600.0, analysis_days=0.01,
             require_equilibrium=False, require_realism=False,
             tune_evals=1, seed=0,

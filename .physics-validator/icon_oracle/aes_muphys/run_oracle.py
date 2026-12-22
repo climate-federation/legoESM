@@ -13,6 +13,8 @@ Subcommands
       entry points, bitwise.
   compare DIR_A DIR_B
       Bitwise comparison of every output array of every banked call in two runs.
+  thermo-fixtures LIB OUT_DIR --input INPUT
+      Runs the seven AES thermodynamic helpers on synthetic and real columns.
 
 Every verdict line printed starts with 'RESULT'.  Bitwise = identical bytes.
 """
@@ -23,6 +25,7 @@ import sys
 from pathlib import Path
 
 import numpy as np
+from legoesm import constants
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
@@ -30,6 +33,16 @@ import fixtures as fx  # noqa: E402
 import oracle as orc  # noqa: E402
 
 nwp_orc = fx.load_nwp("oracle")   # driver-input reader and calc_dz replica
+
+THERMO_ARGS = {
+    "potential_temperature": ("t", "p"),
+    "dewpoint_temperature": ("t", "qv", "p"),
+    "specific_humidity": ("pvapor", "p"),
+    "dqsatdT": ("qs", "t"),
+    "dqsatdT_ice": ("qs_ice", "t"),
+    "vaporization_energy": ("t",),
+    "sublimation_energy": ("t",),
+}
 
 
 def same(a, b):
@@ -62,6 +75,47 @@ def input_arrays(path):
 def mig_arrays(a):
     return dict(dz=a["dz"], rho=a["rho"], pf=a["p"], ta=a["t"], qv=a["qv"], qc=a["qc"],
                 qi=a["qi"], qr=a["qr"], qs=a["qs"], qg=a["qg"])
+
+
+def thermo_inputs(inp):
+    tmelt = constants.T_freeze  # ICON mo_granules_phys.f90:22, bitwise equal
+    temperatures = np.sort(np.r_[np.linspace(180.0, 330.0, 16),
+                                 tmelt + np.array([-0.1, 0.0, 0.05, 0.1])])
+    grid = np.meshgrid(temperatures, np.geomspace(1.0e3, 1.1e5, 5),
+                       np.geomspace(1.0e-6, 3.0e-2, 9), indexing="ij")
+    yield "synthetic", dict(zip(("t", "p", "qv"), (a.ravel() for a in grid)))
+    real = input_arrays(inp)
+    yield "icon_input", {key: real[key] for key in ("t", "p", "qv")}
+
+
+def thermo_fixture(oracle, inputs):
+    # ICON's pressure-based qsat uses specific_humidity(sat_pres_*(T), p)
+    # (mo_tmx_surface.f90:697-699).
+    pvapor, pvapor_ice = oracle.thermo("saturation_pressures", inputs["t"], nout=2)
+    p = inputs["p"]
+    arrays = dict(inputs, pvapor=pvapor,
+                  qs=oracle.thermo("specific_humidity", pvapor, p),
+                  qs_ice=oracle.thermo("specific_humidity", pvapor_ice, p))
+    record = {f"in_{key}": value for key, value in arrays.items()}
+    for name, keys in THERMO_ARGS.items():
+        record[f"out_{name}"] = oracle.thermo(name, *(arrays[key] for key in keys))
+    return record
+
+
+def cmd_thermo_fixtures(lib, out_dir, inp):
+    oracle = orc.Oracle(lib)
+    # Resolve every entry point before writing either fixture.
+    for name in (*THERMO_ARGS, "saturation_pressures"):
+        if not hasattr(oracle.lib, f"oracle_{name}"):
+            raise RuntimeError(f"The compiled AES oracle is missing oracle_{name}")
+    out_dir.mkdir(parents=True, exist_ok=True)
+    for name, inputs in thermo_inputs(inp):
+        record = thermo_fixture(oracle, inputs)
+        if any(not np.isfinite(value).all() for value in record.values()):
+            raise FloatingPointError(f"Non-finite AES thermodynamic fixture {name}")
+        np.savez_compressed(out_dir / f"thermo_helpers_{name}.npz", **record)
+        print(f"RESULT thermo_helpers_{name}: {len(THERMO_ARGS)} outputs, {inputs['t'].size} points each")
+    return 0
 
 
 def cmd_fixtures(lib, out_dir, inp):
@@ -182,11 +236,15 @@ def main():
     s = sp.add_parser("fixtures"); s.add_argument("lib"); s.add_argument("out_dir"); s.add_argument("--input")
     s = sp.add_parser("compare"); s.add_argument("a"); s.add_argument("b")
     s = sp.add_parser("selfcheck"); s.add_argument("lib"); s.add_argument("--input")
+    s = sp.add_parser("thermo-fixtures"); s.add_argument("lib"); s.add_argument("out_dir")
+    s.add_argument("--input", required=True)
     a = ap.parse_args()
     if a.cmd == "selfcheck":
         return cmd_selfcheck(a.lib, a.input)
     if a.cmd == "fixtures":
         return cmd_fixtures(a.lib, Path(a.out_dir), a.input)
+    if a.cmd == "thermo-fixtures":
+        return cmd_thermo_fixtures(a.lib, Path(a.out_dir), a.input)
     return cmd_compare(Path(a.a), Path(a.b))
 
 

@@ -12,7 +12,7 @@ from legoesm.grids.latlon import create_latlon_grid
 from legoesm.grids.vertical import standard_hybrid_levels
 from legoesm.grids.voronoi import create_voronoi_mesh
 
-from tests.test_cases.dcmip2012.rest_state_topography import (
+from legoesm.atmosphere.idealized.dcmip2012.rest_state_topography import (
     rest_state_topography_init,
     rest_state_topography_init_latlon,
     rest_state_topography_init_mpas,
@@ -89,7 +89,7 @@ def test_lapse_rate_spectral_ic_survives_first_step_projection():
     from legoesm.grids.vertical import make_cam6_l32_levels
     from legoesm.atmosphere.dynamics.gcm.spectral_pe import (
         SpectralPEConfig, SpectralPrimitiveEquationModel)
-    from tests.test_cases.dcmip2012.rest_state_topography import (
+    from legoesm.atmosphere.idealized.dcmip2012.rest_state_topography import (
         lapse_rate_state_topography_init_spectral)
 
     grid = create_gaussian_grid(21, omega=0.0)

@@ -1,14 +1,15 @@
 ! BIND(C) entry points for the compiled ICON AES muphys graupel oracle (called via ctypes).
 !
 ! Scalars by VALUE, arrays as explicit-shape (nvec, ke) column-major buffers owned
-! by the caller.  The wrapper only forwards to ICON's own public routines
-! (mo_aes_graupel::graupel_run, mo_aes_thermo::saturation_adjustment,
-! mo_cloud_mig::cloud_mig), as ICON's AES physics calls them.
+! by the caller. The wrapper forwards to ICON's own routines in mo_aes_graupel,
+! mo_aes_thermo and mo_cloud_mig.
 MODULE icon_aes_oracle
   USE, INTRINSIC :: iso_c_binding, ONLY: c_int, c_double
   USE mo_kind, ONLY: wp, i4
   USE mo_aes_graupel, ONLY: graupel_run
-  USE mo_aes_thermo, ONLY: saturation_adjustment
+  ! The build-local visibility patch exposes dqsatdT and dqsatdT_ice.
+  USE mo_aes_thermo, ONLY: saturation_adjustment, potential_temperature, dewpoint_temperature, &
+       specific_humidity, dqsatdT, dqsatdT_ice, vaporization_energy, sublimation_energy, sat_pres_water, sat_pres_ice
   USE mo_cloud_mig, ONLY: cloud_mig
   IMPLICIT NONE
   PRIVATE
@@ -59,5 +60,87 @@ CONTAINS
          tend_qv, tend_qc, tend_qi, tend_qr, tend_qs, tend_qg, pr_rain, pr_ice, pr_snow, &
          pr_grpl, pr_eflx)
   END SUBROUTINE oracle_cloud_mig
+
+  SUBROUTINE oracle_potential_temperature(n, t, p, theta) BIND(C, name='oracle_potential_temperature')
+    INTEGER(c_int), VALUE :: n
+    REAL(c_double), INTENT(IN) :: t(n), p(n)
+    REAL(c_double), INTENT(OUT) :: theta(n)
+    INTEGER :: i
+    DO i = 1, n
+      theta(i) = potential_temperature(t(i), p(i))
+    END DO
+  END SUBROUTINE oracle_potential_temperature
+
+  SUBROUTINE oracle_dewpoint_temperature(n, t, qv, p, td) BIND(C, name='oracle_dewpoint_temperature')
+    INTEGER(c_int), VALUE :: n
+    REAL(c_double), INTENT(IN) :: t(n), qv(n), p(n)
+    REAL(c_double), INTENT(OUT) :: td(n)
+    INTEGER :: i
+    DO i = 1, n
+      td(i) = dewpoint_temperature(t(i), qv(i), p(i))
+    END DO
+  END SUBROUTINE oracle_dewpoint_temperature
+
+  SUBROUTINE oracle_specific_humidity(n, pvapor, p, qv) BIND(C, name='oracle_specific_humidity')
+    INTEGER(c_int), VALUE :: n
+    REAL(c_double), INTENT(IN) :: pvapor(n), p(n)
+    REAL(c_double), INTENT(OUT) :: qv(n)
+    INTEGER :: i
+    DO i = 1, n
+      qv(i) = specific_humidity(pvapor(i), p(i))
+    END DO
+  END SUBROUTINE oracle_specific_humidity
+
+  SUBROUTINE oracle_dqsatdT(n, qs, t, slope) BIND(C, name='oracle_dqsatdT')
+    INTEGER(c_int), VALUE :: n
+    REAL(c_double), INTENT(IN) :: qs(n), t(n)
+    REAL(c_double), INTENT(OUT) :: slope(n)
+    INTEGER :: i
+    DO i = 1, n
+      slope(i) = dqsatdT(qs(i), t(i))
+    END DO
+  END SUBROUTINE oracle_dqsatdT
+
+  SUBROUTINE oracle_dqsatdT_ice(n, qs, t, slope) BIND(C, name='oracle_dqsatdT_ice')
+    INTEGER(c_int), VALUE :: n
+    REAL(c_double), INTENT(IN) :: qs(n), t(n)
+    REAL(c_double), INTENT(OUT) :: slope(n)
+    INTEGER :: i
+    DO i = 1, n
+      slope(i) = dqsatdT_ice(qs(i), t(i))
+    END DO
+  END SUBROUTINE oracle_dqsatdT_ice
+
+  SUBROUTINE oracle_vaporization_energy(n, t, energy) BIND(C, name='oracle_vaporization_energy')
+    INTEGER(c_int), VALUE :: n
+    REAL(c_double), INTENT(IN) :: t(n)
+    REAL(c_double), INTENT(OUT) :: energy(n)
+    INTEGER :: i
+    DO i = 1, n
+      energy(i) = vaporization_energy(t(i))
+    END DO
+  END SUBROUTINE oracle_vaporization_energy
+
+  SUBROUTINE oracle_sublimation_energy(n, t, energy) BIND(C, name='oracle_sublimation_energy')
+    INTEGER(c_int), VALUE :: n
+    REAL(c_double), INTENT(IN) :: t(n)
+    REAL(c_double), INTENT(OUT) :: energy(n)
+    INTEGER :: i
+    DO i = 1, n
+      energy(i) = sublimation_energy(t(i))
+    END DO
+  END SUBROUTINE oracle_sublimation_energy
+
+  ! Compiled saturation pressures for the pressure-based saturation humidity inputs.
+  SUBROUTINE oracle_saturation_pressures(n, t, water, ice) BIND(C, name='oracle_saturation_pressures')
+    INTEGER(c_int), VALUE :: n
+    REAL(c_double), INTENT(IN) :: t(n)
+    REAL(c_double), INTENT(OUT) :: water(n), ice(n)
+    INTEGER :: i
+    DO i = 1, n
+      water(i) = sat_pres_water(t(i))
+      ice(i) = sat_pres_ice(t(i))
+    END DO
+  END SUBROUTINE oracle_saturation_pressures
 
 END MODULE icon_aes_oracle

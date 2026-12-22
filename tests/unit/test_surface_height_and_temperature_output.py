@@ -129,13 +129,8 @@ def test_actual_mpas_loop_samples_hourly_across_restart():
     """Execute the actual loop's scheduling statements, including its feed call."""
     tree = ast.parse(inspect.getsource(inspect.getmodule(ModelDriver)))
     loop = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == '_run_column')
-    block = next(n for n in ast.walk(loop) if isinstance(n, ast.For)
-                 and any(isinstance(s, ast.Assign) and any(
-                     isinstance(t, ast.Name) and t.id == '_sample_day' for t in s.targets)
-                         for s in n.body))
-    i = next(i for i, n in enumerate(block.body) if isinstance(n, ast.Assign)
-             and any(isinstance(t, ast.Name) and t.id == '_sample_day' for t in n.targets))
-    code = compile(ast.Module(body=block.body[i:i+3], type_ignores=[]), '<hourly loop>', 'exec')
+    from tests.unit.test_mpas_hourly_state_means import _hourly_hook
+    code = _hourly_hook(loop)
     samples = []
     driver = NS(_mpas_cmip_feed_on=True,
                 _feed_mpas_cmip_accumulators=lambda day, **kw: samples.append((day, kw)))
@@ -215,7 +210,8 @@ def test_clm_warm_reference_geometry_is_traceable_and_correction_once():
     _ensure_clm_initialized()
     forcing = _forcing()._replace(z_lowest=heights[1:])
     stubs = _build_stubs(
-        2, forcing, CLMMLCanopyConfig(), MultiLayerLandConfig(), None,
+        2, forcing, CLMMLCanopyConfig(soil_resistance_scheme="fixed"),
+        MultiLayerLandConfig(), None,
         jnp.full(2, 290.), None, None, np.array([.1, .2]), None)
     np.testing.assert_array_equal(stubs['atm2lnd'].forc_t_downscaled_col[1:],
                                   forcing.T_lowest)

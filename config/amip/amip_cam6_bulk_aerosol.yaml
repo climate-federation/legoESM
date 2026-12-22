@@ -1,0 +1,12 @@
+# B16: campaign bulk approximation to CAM modal optics; explicit selectors.
+# Retains production dynamics and cloud choices; replaces radiation aerosol only.
+include: amip_production.yaml
+rrtmgp_aerosol_delta_scaling: true
+cam6_radiation_aerosol_bulk_file: /work/bb1596/b309178/diffESM/legoesm_ap/data/cesm_inputdata/atm/cam/chem/trop_mozart_aero/aero/aero_1.9x2.5_L26_2000clim_c091112.nc
+cam6_radiation_aerosol_strat_file: /work/bb1596/b309178/diffESM/legoesm_ap/data/cesm_inputdata/atm/cam/ozone_strataero/ozone_strataero_WACCM_L70_zm5day_18500101-20150103_CMIP6ensAvg_c180923.nc
+cam6_radiation_aerosol_strat_cyclic: false
+cam6_radiation_aerosol_strat_use_chemtrop: true
+cam6_radiation_aerosol_strat_cut_width_pa: 1000.0
+cam6_radiation_aerosol_physprops_dir: /work/bb1596/b309178/diffESM/legoesm_ap/data/cesm_inputdata/atm/cam/physprops
+cam6_radiation_aerosol_delta_scale: true
+cam6_radiation_aerosol_rh_cap_width: 0.01

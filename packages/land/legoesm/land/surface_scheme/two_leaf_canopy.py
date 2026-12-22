@@ -763,6 +763,7 @@ def compute_two_leaf_canopy_fluxes(
     return SurfaceFluxOutput(
         shflx=H_tot, lhflx=LE_tot,
         tau_x=tau_x, tau_y=tau_y,
+        exchange=(tau_mag / wind_speed, rhoa / fluxes_per_col["rah_above"]),
         sw_net=sw_net, lw_net=lw_net, lw_up=lw_up_out,
         G_soil=G_clamped,
         T_surface=T_surface,

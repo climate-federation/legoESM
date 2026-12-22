@@ -73,8 +73,27 @@ __physics_contract__ = {
 }
 
 
+def land_tile_surface_cfg(ocean_cfg, z0_land):
+    """The LAND tile law, derived from the OCEAN tile law.
+
+    Fixed-roughness Monin-Obukhov (``"most"``) at ``z0_land``, no
+    Charnock/gustiness, and the default thermodynamic convention even when the
+    ocean tile runs aerobulk (AIR-SEA-only option, #762).
+
+    One owner, called by the atmosphere's land tile AND by the unified slab
+    surface-energy balance (and by the MPAS turbulence's
+    prescribed-land ice-sheet share), so the two can never diverge into different land
+    flux laws again -- and callable without a pipeline, so a probe can ask
+    instead of reconstruct (#1320).
+    """
+    return ocean_cfg._replace(
+        bulk_scheme="most", z0=z0_land, gustiness_w_zi=0.0,
+        thermo_convention="legoesm",
+    )
+
+
 def surface_fluxes_at_lowest_level(u, v, T, q_v, T_sfc, q_sfc, rho, config,
-                                   z_low, *, return_wind_speed=False):
+                                   z_low, *, return_wind_speed=False, return_exchange=False):
     """``compute_surface_fluxes`` told how high its own input actually is.
 
     Every turbulence kernel feeds the surface solver the LOWEST FULL LEVEL's
@@ -118,11 +137,12 @@ def surface_fluxes_at_lowest_level(u, v, T, q_v, T_sfc, q_sfc, rho, config,
             or config.bulk_scheme not in _STABILITY_SCHEMES):
         return compute_surface_fluxes(u, v, T, q_v, T_sfc, q_sfc, rho, config,
                                       t_bot=T,
-                                      return_wind_speed=return_wind_speed)
+                                      return_wind_speed=return_wind_speed,
+                                      return_exchange=return_exchange)
     T_ref, z_ref = surface_reference_state(T, config.z_ref, z_low)
     return compute_surface_fluxes(
         u, v, T_ref, q_v, T_sfc, q_sfc, rho, config, z_ref=z_ref, t_bot=T,
-        return_wind_speed=return_wind_speed)
+        return_wind_speed=return_wind_speed, return_exchange=return_exchange)
 
 
 def compute_surface_fluxes(
@@ -137,6 +157,7 @@ def compute_surface_fluxes(
     z_ref=None,
     t_bot=None,
     return_wind_speed=False,
+    return_exchange=False,
 ) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
     """Compute bulk aerodynamic surface fluxes.
 
@@ -187,6 +208,10 @@ def compute_surface_fluxes(
         Only with ``return_wind_speed=True`` (appended last): the wind speed
         [m/s] the selected scheme put in its flux formulas (gustiness and
         floors included), the ``wspd`` WRF MYNN pairs with ``ustar``.
+    exchange : tuple
+        With ``return_exchange=True``, append momentum and heat exchange
+        velocities [m/s] and momentum roughness [m] from the surface solve.
+        Prescribed fluxes leave these native exchange velocities intact.
     """
     validate_bulk_scheme(config.bulk_scheme)
     if return_wind_speed and (config.prescribed_tau_x_pa is not None
@@ -196,6 +221,8 @@ def compute_surface_fluxes(
             "prescribed surface stress rebuilds u* from the stress, so the "
             "pair would no longer belong to one exchange")
     _ws = {"return_wind_speed": True} if return_wind_speed else {}
+    if return_exchange:
+        _ws["return_exchange"] = True
     # Route every stability-dependent bulk scheme — the fixed-roughness
     # Monin-Obukhov land scheme ("most") as well as the ocean air-sea schemes
     # ("coare3"/"large_yeager") — through the iterative MOST solver.  "most"
@@ -259,9 +286,11 @@ def compute_surface_fluxes(
         u, v, T, q_v, T_sfc, q_sfc, rho, wind_speed, Cd, Ch,
     )
 
+    extra = (wind_speed,) if return_wind_speed else ()
+    if return_exchange:
+        extra += (Cd * wind_speed, Ch * wind_speed, config.z0)
     return _apply_prescribed_scalar_fluxes(
-        config, tau_x, tau_y, shflx, lhflx, ustar, rho) + (
-            (wind_speed,) if return_wind_speed else ())
+        config, tau_x, tau_y, shflx, lhflx, ustar, rho) + extra
 
 
 # Floor on the prescribed stress magnitude inside ustar's nested roots; far
@@ -303,7 +332,8 @@ def latent_enthalpy_correction(lhflx, evap):
     ``shflx``/``lhflx`` (those stay the physical fluxes).  Exactly zero when
     the surface charged the constant.
     """
-    return lhflx - constants.L_v * evap   # latent-ok: moist-enthalpy reference L_v of the atmosphere
+    # moist-enthalpy reference L_v of the atmosphere
+    return lhflx - constants.L_v * evap   # latent-ok: deferred #2973
 
 
 # --- constant-coefficient bulk exchange (ExperimentConfig.C_H / C_E defaults) ---
@@ -330,6 +360,42 @@ def constant_bulk_surface_fluxes(T_low, q_low, u_low, v_low, p_low, p_s,
     lhflx = (rho_low * charged_latent_heat("constant", T_sfc) * C_E
              * wind_speed * (q_sat_sfc - q_low))
     return shflx, lhflx
+
+
+def implicit_bulk_surface_fluxes(T_low, q_low, u_low, v_low, p_low, p_s,
+                                 T_sfc, C_H, C_E, dp_low, dt, heat_gain=1.0):
+    """:func:`constant_bulk_surface_fluxes` over one linearised backward-Euler
+    step of ``dt`` [s], the interval the lane applies the tendency over: the
+    exchange coefficient frozen at the current state, each flux divided by
+    ``1 + dt * a`` with ``a`` the lowest layer's relaxation rate under the
+    same law.  Sensible heat relaxes the layer toward ``T_sfc`` and vapour
+    toward ``q_sat(T_sfc)`` without crossing at any step; moist, the charged
+    latent heat's enthalpy correction shifts the heat balance point off
+    ``T_sfc``.  ``heat_gain``: the lane's temperature change per unit of the
+    fixed-pressure ``dT`` (``c_pd / c_vd`` where heat goes in at fixed
+    volume); it enters ``a`` only.  ``dt -> 0`` recovers the explicit law.
+    The bound holds per forward application of the tendency over ``dt``
+    (and so for SSP Runge-Kutta stages); a multistep scheme that
+    extrapolates it (the single-column model's Adams-Bashforth 2) can still
+    cross.
+    """
+    from legoesm.thermo import charged_latent_heat
+
+    def law(Ts, ql):
+        return constant_bulk_surface_fluxes(T_low, ql, u_low, v_low, p_low,
+                                            p_s, Ts, C_H, C_E)
+
+    shflx, lhflx = law(T_sfc, q_low)
+    # k = d(flux)/d(driver), exact: the law is linear in T_sfc (sensible) and
+    # q_low (latent) at fixed rho_low.  Differentiating in T_low would fold in
+    # rho(T_low) and let a cooling step cross T_sfc.
+    _, (k_T, _) = jax.jvp(law, (T_sfc, q_low),
+                          (jnp.ones_like(T_sfc), jnp.zeros_like(q_low)))
+    _, (_, k_q) = jax.jvp(law, (T_sfc, q_low),
+                          (jnp.zeros_like(T_sfc), jnp.ones_like(q_low)))
+    a_T = heat_gain * constants.g * k_T / (constants.c_pd * dp_low)
+    a_q = -constants.g * k_q / (charged_latent_heat("constant", T_sfc) * dp_low)
+    return shflx / (1.0 + dt * a_T), lhflx / (1.0 + dt * a_q)
 
 
 def bottom_layer_surface_kick(shflx, lhflx, T_sfc, dp_low, evap=None):
@@ -632,7 +698,8 @@ def _single_tile_flux(
     config: SurfaceLayerConfig,
     z_ref=None,
     t_bot=None,
-) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
+    return_exchange=False,
+) -> tuple[jax.Array, ...]:
     """Single-tile surface flux with correct fixed-roughness MOST routing.
 
     Like :func:`compute_surface_fluxes`, but routes the fixed-roughness
@@ -650,6 +717,7 @@ def _single_tile_flux(
             z_bot=(config.z_ref if z_ref is None else z_ref),
             variant="cesm", t_bot=t_bot,
             zeta_cap_width=config.most_zeta_cap_width,
+            return_exchange=return_exchange,
         )
     if config.bulk_scheme in ("most", "coare3", "large_yeager"):
         return compute_most_fluxes(
@@ -666,6 +734,7 @@ def _single_tile_flux(
             stable_beta=config.most_stable_beta,
             z0h_z0_ratio=config.z0h_z0_ratio,
             **surface_flux_widths(config),
+            return_exchange=return_exchange,
         )
 
     # Constant neutral coefficients.
@@ -675,7 +744,11 @@ def _single_tile_flux(
         u, v, T, q_v, T_sfc, q_sfc, rho, wind_speed,
         config.Cd_neutral, config.Ch_neutral,
     )
-    return tau_x, tau_y, shflx, lhflx, ustar
+    flux = tau_x, tau_y, shflx, lhflx, ustar
+    if return_exchange:
+        return (*flux, config.Cd_neutral * wind_speed, config.Ch_neutral * wind_speed,
+                config.z0)
+    return flux
 
 
 def compute_tiled_surface_fluxes(
@@ -690,6 +763,8 @@ def compute_tiled_surface_fluxes(
     config_land: SurfaceLayerConfig,
     z_low=None,
     return_water: bool = False,
+    return_exchange: bool = False,
+    native_land_exchange=None,
 ):
     """Area-weighted (mosaic) surface fluxes over ocean / ice / land tiles.
 
@@ -728,6 +803,8 @@ def compute_tiled_surface_fluxes(
         heat fluxes [W/m^2] (positive upward), and friction velocity
         [m/s], each shape ``(ncol,)``.
     """
+    if return_exchange and not return_water:
+        raise ValueError("tiled surface exchange requires return_water=True")
     # Each tile HAS a real surface temperature, so the reference-height
     # correction applies here exactly as on the single-surface path: when the
     # caller supplies the lowest level's height above ground, the air is
@@ -747,14 +824,23 @@ def compute_tiled_surface_fluxes(
                 or not getattr(cfg, "z_ref_model_level", False)
                 or cfg.bulk_scheme not in _STABILITY_SCHEMES):
             return _single_tile_flux(u, v, T, q_v, T_sfc_tile, q_sfc_tile,
-                                     rho, cfg, t_bot=T)
+                                     rho, cfg, t_bot=T, return_exchange=return_exchange)
         return _single_tile_flux(
             u, v, T + (constants.g / constants.c_pd) * z_low, q_v,
-            T_sfc_tile, q_sfc_tile, rho, cfg, z_ref=z_low, t_bot=T)
+            T_sfc_tile, q_sfc_tile, rho, cfg, z_ref=z_low, t_bot=T,
+            return_exchange=return_exchange)
 
     f_ocean = _tile(tiles.T_ocean, tiles.q_sfc_ocean, config_ocean)
     f_ice = _tile(tiles.T_ice, tiles.q_sfc_ice, config_ice)
     f_land = _tile(tiles.T_land, tiles.q_sfc_land, config_land)
+    native_evap = None
+    if native_land_exchange is not None:
+        # Native land heat and water already drove the land budget. Its
+        # conductances are in mass units from the density at that solve.
+        sh, lh, native_evap, km, kh = native_land_exchange
+        f_land = (*f_land[:2], sh, lh, f_land[4],
+                  jnp.where(kh > 0, km / rho, f_land[5]),
+                  jnp.where(kh > 0, kh / rho, f_land[6]), f_land[7])
 
     def _blend(idx: int) -> jax.Array:
         return (
@@ -786,7 +872,17 @@ def compute_tiled_surface_fluxes(
     # information; the coupled lane's sea-ice model charges L_s itself and
     # hands its water down the coupler's evaporation channel instead.
     from legoesm.thermo import charged_latent_heat as _L
+    land_water = (tiles.frac_land * f_land[3] / _L(config_land.bulk_scheme, tiles.T_land)
+                  if native_evap is None else tiles.frac_land * native_evap)
     water = (tiles.frac_ocean * f_ocean[3] / _L(config_ocean.bulk_scheme, tiles.T_ocean)
              + tiles.frac_ice * f_ice[3] / _L(config_ice.bulk_scheme, tiles.T_ice)
-             + tiles.frac_land * f_land[3] / _L(config_land.bulk_scheme, tiles.T_land))
-    return (tau_x, tau_y, shflx, lhflx, ustar), water
+             + land_water)
+    flux = (tau_x, tau_y, shflx, lhflx, ustar)
+    if return_exchange:
+        specs = (
+            (tiles.frac_ocean, tiles.T_ocean, tiles.q_sfc_ocean, f_ocean[-3:]),
+            (tiles.frac_ice, tiles.T_ice, tiles.q_sfc_ice, f_ice[-3:]),
+            (tiles.frac_land, tiles.T_land, tiles.q_sfc_land, f_land[-3:]),
+        )
+        return flux, water, specs
+    return flux, water

@@ -1,0 +1,87 @@
+{
+  "dx1": {
+    "dtype": "float64",
+    "sha256": "2d6351abbe718b4f19aa015c71600a1bb880f4633b6b00461fdf85004d3e5eff",
+    "shape": []
+  },
+  "dx2": {
+    "dtype": "float64",
+    "sha256": "4cfa5b42ca669328764e67cd9a34bb8f90b16ed7ca8d85e8443783d7ccce15ed",
+    "shape": []
+  },
+  "dx3": {
+    "dtype": "float64",
+    "sha256": "368aaac092e1111922c792eb5ed0447d199be35ee7f3e6d1f338f2e72712808b",
+    "shape": []
+  },
+  "dx4": {
+    "dtype": "float64",
+    "sha256": "368aaac092e1111922c792eb5ed0447d199be35ee7f3e6d1f338f2e72712808b",
+    "shape": []
+  },
+  "ltable": {
+    "dtype": "float64",
+    "sha256": "883c13f84b396b2e18e38abde9f1b2beeba72c23d6e1d743566de4f02c73fb9a",
+    "shape": [
+      8,
+      61,
+      48,
+      48
+    ]
+  },
+  "n": {
+    "dtype": "int64",
+    "sha256": "4814c753b9b9d795a776ab37bb1af135e73a2fb0bbdebd8e376abed13d1ab053",
+    "shape": [
+      4
+    ]
+  },
+  "odx1": {
+    "dtype": "float64",
+    "sha256": "244daf676b076b34d5be3f723196f6a9a2fa7e81a05c781394a14fa645e1d6d8",
+    "shape": []
+  },
+  "odx2": {
+    "dtype": "float64",
+    "sha256": "3f710ac088db33363087de2b9a657541fe5447821debaa9fe5cbd538eb1a5f29",
+    "shape": []
+  },
+  "odx3": {
+    "dtype": "float64",
+    "sha256": "8bf8f02d248cac981639ce4f026cc4fde3e8e9663a9842d5f3a09f7472871f2d",
+    "shape": []
+  },
+  "odx4": {
+    "dtype": "float64",
+    "sha256": "8bf8f02d248cac981639ce4f026cc4fde3e8e9663a9842d5f3a09f7472871f2d",
+    "shape": []
+  },
+  "x1": {
+    "dtype": "float64",
+    "sha256": "4594eccbf27eb23817b1df7400b11b248febc1647c2857a46f8fc59c1e5a86c4",
+    "shape": [
+      8
+    ]
+  },
+  "x2": {
+    "dtype": "float64",
+    "sha256": "d7305ab3031d496c3dd52d5eed824032757fefd20d820f72a20e58d845ea1f7b",
+    "shape": [
+      61
+    ]
+  },
+  "x3": {
+    "dtype": "float64",
+    "sha256": "d79806eded890f3aecbb2c5db111e198f0a6b274efaae22fa9dc2496fcf4d31b",
+    "shape": [
+      48
+    ]
+  },
+  "x4": {
+    "dtype": "float64",
+    "sha256": "d79806eded890f3aecbb2c5db111e198f0a6b274efaae22fa9dc2496fcf4d31b",
+    "shape": [
+      48
+    ]
+  }
+}

@@ -43,22 +43,23 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 from legoesm.core import transcendentals
-from legoesm.core.field import Field
-from legoesm.core.operators import gradient_x, gradient_y
 from legoesm.core.smooth import max_c1, positive_part_c1, smoothstep_cubic
 from legoesm.core.source_rounding import nemo_source_round
 from legoesm.grids.cubed_sphere import CubedSphereGrid
 from legoesm.grids.halo_latlon import pad_halo_latlon
+from legoesm.grids.horizontal_kinematics import (
+    cell_gradient_voronoi,
+    cubed_sphere_tensor_divergence,
+    strain_rates,
+)
 from legoesm.grids.latlon import LatLonGrid
 from legoesm.grids.operators_latlon_cgrid import fold_row
 from legoesm.grids.voronoi import VoronoiMesh
 from legoesm.ice.config import SeaIceConfig
 from legoesm.ice.rheology import (
-    cell_gradient_voronoi,
     evp_stress_update,
     ice_strength,
     mevp_stress_update,
-    strain_rates,
 )
 
 from legoesm import constants
@@ -384,35 +385,8 @@ def _grid_coriolis(grid) -> jnp.ndarray:
 
 
 # ==============================================================================
-# Raw-array operator wrappers (avoid Field allocation in fori_loop)
-# ==============================================================================
-
-
-def _gradient_x_raw(data: jnp.ndarray, grid: CubedSphereGrid) -> jnp.ndarray:
-    f = Field(data=data, name="f", dims=("face", "x", "y"), units="")
-    return gradient_x(f, grid).data
-
-
-def _gradient_y_raw(data: jnp.ndarray, grid: CubedSphereGrid) -> jnp.ndarray:
-    f = Field(data=data, name="f", dims=("face", "x", "y"), units="")
-    return gradient_y(f, grid).data
-
-
-# ==============================================================================
 # Stress divergence
 # ==============================================================================
-
-
-def _stress_divergence_cubed_sphere(
-    sigma_11: jnp.ndarray,
-    sigma_22: jnp.ndarray,
-    sigma_12: jnp.ndarray,
-    grid: CubedSphereGrid,
-) -> tuple[jnp.ndarray, jnp.ndarray]:
-    """Stress divergence on the cubed sphere."""
-    Fx = _gradient_x_raw(sigma_11, grid) + _gradient_y_raw(sigma_12, grid)
-    Fy = _gradient_x_raw(sigma_12, grid) + _gradient_y_raw(sigma_22, grid)
-    return Fx, Fy
 
 
 def _stress_divergence_latlon(
@@ -505,9 +479,8 @@ def stress_divergence(
     r"""Compute the divergence of the internal stress tensor.
 
     Grid-agnostic dispatcher:
-        * ``CubedSphereGrid`` → cubed-sphere FD gradients (treats σ
-          as local scalar; cross-face rotation incurs O(dx) error
-          at coarse resolution, damped by EVP elastic relaxation).
+        * ``CubedSphereGrid`` → centered FD of the Cartesian tensor
+          components with the oblique grid-line Jacobian.
         * ``LatLonGrid`` → A-grid centered FD with periodic-lon +
           pole-fold halo.
         * ``VoronoiMesh`` → Green-Gauss cell-centered gradient.
@@ -519,7 +492,7 @@ def stress_divergence(
     if _is_latlon_grid(grid):
         return _stress_divergence_latlon(sigma_11, sigma_22, sigma_12, grid)
     if isinstance(grid, CubedSphereGrid):
-        return _stress_divergence_cubed_sphere(sigma_11, sigma_22, sigma_12, grid)
+        return cubed_sphere_tensor_divergence(sigma_11, sigma_22, sigma_12, grid)
     raise TypeError(f"unsupported grid {type(grid).__name__} for stress_divergence")
 
 

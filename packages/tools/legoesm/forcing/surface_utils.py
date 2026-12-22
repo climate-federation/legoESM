@@ -304,7 +304,7 @@ def surface_temperature_for_lw_boundary(
     A scheme reproduces the surface's true upward LW flux ``LW_out`` only if it
     is fed the temperature consistent with its OWN emissivity convention:
 
-    * ``rrtmgp`` / ``rrtmg`` — use the radiative-equivalent ``T_rad`` paired with
+    * ``rrtmgp`` / ``rrtmg`` / ``ecrad_ifs`` — use the radiative-equivalent ``T_rad`` paired with
       the tile-blended ``eps_col`` (``eps_col*sigma*T_rad^4 = LW_emit``); the
       ``(1-eps_col)*La`` reflection term then completes ``LW_out``.
     * ``gray`` / ``none`` — gray emits as a BLACK surface (``eps = 1``) and
@@ -329,7 +329,7 @@ def surface_temperature_for_lw_boundary(
     T : array
         Surface temperature to hand the LW boundary.
     """
-    if radiation in ("rrtmgp", "rrtmg"):
+    if radiation in ("rrtmgp", "rrtmg", "ecrad_ifs"):
         return T_rad
     # gray / none: black-surface brightness temperature from the full upward flux.
     return (jnp.maximum(lw_up, 1.0e-6) / constants.sigma_sb) ** 0.25
@@ -350,10 +350,10 @@ def surface_emissivity_for_lw_inversion(
     surface-energy bias leaks in (the emissivity mismatch is independent of the
     skin temperature used).  This returns that matching emissivity:
 
-    * ``rrtmgp`` / ``rrtmg`` WITH the dynamic surface-radiation feedback — the
+    * ``rrtmgp`` / ``rrtmg`` / ``ecrad_ifs`` WITH the dynamic surface-radiation feedback — the
       tile-blended ``eps_col`` (``dynamic_emissivity``, not ``None``), exactly
       what ``solve_columns(sfc_emissivity=emis_col)`` used.
-    * ``rrtmgp`` / ``rrtmg`` WITHOUT the feedback (or before the first coupler
+    * ``rrtmgp`` / ``rrtmg`` / ``ecrad_ifs`` WITHOUT the feedback (or before the first coupler
       response) — the static config surface emissivity it emitted with.
     * ``gray`` / ``none`` — an idealized BLACK surface (``eps = 1.0``).  Gray
       radiation keeps ``GrayRadiationConfig.sfc_emissivity = 1.0`` and the
@@ -363,7 +363,7 @@ def surface_emissivity_for_lw_inversion(
     Parameters
     ----------
     radiation : str
-        Active radiation scheme (``"rrtmgp"``, ``"rrtmg"``, ``"gray"``,
+        Active radiation scheme (``"rrtmgp"``, ``"rrtmg"``, ``"ecrad_ifs"``, ``"gray"``,
         ``"none"``, ...).
     dynamic_emissivity : array or None
         The coupler's tile-blended surface emissivity for this segment, or
@@ -376,7 +376,7 @@ def surface_emissivity_for_lw_inversion(
     eps : float or array
         Emissivity to use for the ``lw_net`` -> ``lw_down`` inversion.
     """
-    if radiation in ("rrtmgp", "rrtmg"):
+    if radiation in ("rrtmgp", "rrtmg", "ecrad_ifs"):
         if dynamic_emissivity is not None:
             return dynamic_emissivity
         return static_sfc_emissivity

@@ -13,7 +13,7 @@ from legoesm.grids.latlon import create_latlon_grid
 from legoesm.grids.vertical import standard_hybrid_levels
 from legoesm.grids.voronoi import create_voronoi_mesh
 
-from tests.test_cases.dcmip2008.jablonowski_rotated import (
+from legoesm.atmosphere.idealized.dcmip2008.jablonowski_rotated import (
     _rotate_to_rotated_frame,
     _wind_rotation_factors,
     rotated_baroclinic_init,
@@ -115,7 +115,7 @@ def test_spectral_init_finite(sigma8):
 def test_steady_alpha_zero_matches_jw(sigma8):
     """At α=0, the rotated steady IC should reduce to the existing
     Jablonowski-Williamson steady-state (within bisection tolerance)."""
-    from tests.test_cases.baroclinic_wave import baroclinic_wave_init
+    from legoesm.atmosphere.idealized.baroclinic_wave import baroclinic_wave_init
 
     grid = create_cubed_sphere(8)
     rotated = rotated_steady_init(grid, sigma8, alpha=0.0)

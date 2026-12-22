@@ -71,17 +71,27 @@ def test_run_smoke_ocean_only_with_a_real_land_mask_excludes_land(tmp_path, caps
     assert 0 < n_ocean < n_total                          # land columns were EXCLUDED
 
 
-def test_run_smoke_ocean_only_on_a_cubed_sphere_grid(tmp_path):
-    """REGRESSION (iter 485): --ocean-only must validate end-to-end on a CUBED-SPHERE grid
-    too. The iter-484 flat-mask bug was grid-shape-specific — the fix reshapes the mask to the
-    grid shape, which for cubed-sphere is the 3-D (6,n,n), a DIFFERENT shape than lat-lon's
-    (nlat,nlon). This smokes the full harness (ERA5 regrid -> compare -> rank -> ocean mask)
-    on (6,4,4), confirming the fix generalizes beyond lat-lon."""
-    from scripts.experiment.smoke_compare_reanalysis import run_smoke
+def test_run_smoke_ocean_only_on_a_cubed_sphere_grid(monkeypatch):
+    """The retired cube CLUBB-lite driver cannot run the full smoke chain.
+    Exercise the campaign's flat-to-face mask conversion directly (iter 484).
+    The lat-lon smoke above exercises the full chain with a real mask.
+    """
+    from types import SimpleNamespace
 
-    rc = run_smoke(str(tmp_path), grid_type="cubed_sphere", resolution=4, nlev=5,
-                   era5_nlat=8, era5_nlon=16, ocean_only=True, surface_flux=True)
-    assert rc == 0
+    import numpy as np
+    import legoesm.driver.model_driver as md
+    from scripts.run.run_correction_campaign import (
+        _maybe_ocean_mask, assert_per_column_fields_match_grid)
+
+    land = np.zeros((6, 4, 4))
+    land[1, 2, 3] = 1.
+    driver = SimpleNamespace(static_land_fraction=lambda: land)
+    monkeypatch.setattr(md, "ModelDriver", lambda cfg: driver)
+    mask = _maybe_ocean_mask(SimpleNamespace(ocean_only=True, max_land_fraction=0.5),
+                             base_cfg=object())
+    np.testing.assert_array_equal(mask, land == 0.)
+    assert_per_column_fields_match_grid(
+        land.shape, area_weights=np.ones_like(land), valid_mask=mask)
 
 
 def test_main_with_explicit_workdir_returns_zero(tmp_path, capsys):

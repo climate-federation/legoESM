@@ -463,7 +463,7 @@ def test_latlon_gradient_through_the_corrected_tendency():
         CGridLatLonPrimitiveEquationConfig, hydrostatic_to_cgrid)
     from legoesm.grids.latlon import create_latlon_grid
     from legoesm.grids.vertical import create_sigma_coordinate
-    from tests.test_cases.dcmip2012.rest_state_topography import (
+    from legoesm.atmosphere.idealized.dcmip2012.rest_state_topography import (
         lapse_rate_state_topography_init_latlon)
     prev = get_policy()
     set_policy(PrecisionPolicy.fp64())

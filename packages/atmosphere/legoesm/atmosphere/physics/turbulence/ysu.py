@@ -52,7 +52,9 @@ from legoesm import constants
 from legoesm.core.profile_metrics import safe_sqrt
 from legoesm.timestepping.tridiagonal import thomas_solve_batched
 from legoesm.atmosphere.physics._shared import (
+    buoyancy_coefficient,
     exner_function,
+    scaled_buoyancy,
     half_to_iface_zero_ends,
 )
 from legoesm.atmosphere.physics.turbulence.config import YSUConfig
@@ -332,7 +334,7 @@ def bl_ysu_run(u, v, T, q_v, p_full, p_half, exner, dz, ust, hfx, qfx,
     thermal1 = thvx[:, 0]
 
     spdk2 = jnp.maximum(ux[:, 1:] ** 2 + vx[:, 1:] ** 2, _SPDK2_MIN)
-    gza = g * za[:, 1:] / thvx[:, :1]
+    gza = scaled_buoyancy(za[:, 1:], thvx[:, :1], gravity=g)
 
     def scan(thermal, brcr):
         """One bulk-Ri pass (l.624-648): first level k >= 2 with brup > brcr,
@@ -516,7 +518,7 @@ def bl_ysu_run(u, v, T, q_v, p_full, p_half, exner, dz, ust, hfx, qfx,
     dv = vx[:, 1:] - vx[:, :-1]
     dzi = dza[:, 1:]
     ss = (du * du + dv * dv) / (dzi * dzi) + _SS_EPS
-    govrthv = g / (0.5 * (thvx[:, 1:] + thvx[:, :-1]))
+    govrthv = buoyancy_coefficient(0.5 * (thvx[:, 1:] + thvx[:, :-1]), gravity=g)
     ri = govrthv * (thvx[:, 1:] - thvx[:, :-1]) / (ss * dzi)
     zk = karman * zqi
     rlamdz = jnp.minimum(dzi, jnp.minimum(jnp.maximum(_RLAMDZ_FRAC * dzi, _RLAM), _RLAMDZ_MAX))

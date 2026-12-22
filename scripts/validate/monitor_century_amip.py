@@ -30,13 +30,14 @@ import numpy as np
 
 # Major stratospheric eruptions in the CMIP6 volcanic deck, for the watch list.
 VOLCANOES = {"Agung": 1963, "El Chichon": 1982, "Pinatubo": 1991}
-_RESUME_RE = re.compile(r"Resuming from .*?checkpoint_day_0*(\d+)\.npz")
+_RESUME_RE = re.compile(
+    r"(?:Resuming from|Loading checkpoint:) .*?checkpoint_day_0*(\d+)\.npz")
 _DAY_RE = re.compile(
     r"^\s*Day\s+([\d.]+):\s*T=\[([\d.]+),([\d.]+)\]K\s+mean=([\d.]+)K"
     r".*?\|u\|_max=([\d.]+)m/s\s+CWV=([\d.]+)")
 
 
-def parse_day_lines(run_dir: Path):
+def parse_day_lines(run_dir: Path, pattern: str = "slurm-*.out"):
     """(day, T_min, T_max, T_mean, u_max, CWV) from every link log, ordered.
 
     Each link restarts its in-link day counter at 1, so the absolute day is
@@ -49,7 +50,7 @@ def parse_day_lines(run_dir: Path):
     reported day 204 for a run genuinely at 182.
     """
     rows = []
-    for log in sorted(run_dir.glob("slurm-*.out"),
+    for log in sorted(run_dir.glob(pattern),
                       key=lambda p: p.stat().st_mtime):
         text = log.read_text(errors="replace")
         m_resume = _RESUME_RE.search(text)

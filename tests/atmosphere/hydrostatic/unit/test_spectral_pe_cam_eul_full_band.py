@@ -97,7 +97,7 @@ def test_default_model_step_keeps_n_above_two_thirds():
     from legoesm.grids.vertical import create_sigma_coordinate
     from legoesm.atmosphere.dynamics.gcm.spectral_pe import (
         SpectralPEConfig, SpectralPrimitiveEquationModel)
-    from tests.test_cases.baroclinic_wave import baroclinic_wave_init_spectral
+    from legoesm.atmosphere.idealized.baroclinic_wave import baroclinic_wave_init_spectral
     grid = create_gaussian_grid(21)
     sigma = create_sigma_coordinate(8)
     # only the Table 4 K4 is set: the full band comes from the DEFAULT
@@ -118,7 +118,7 @@ def test_rest_topo_terrain_band_limited_to_full_truncation():
     from legoesm.grids.gaussian import create_gaussian_grid
     from legoesm.grids.vertical import create_sigma_coordinate
     from legoesm.atmosphere.dynamics.gcm.spectral_pe import SpectralPEConfig
-    from tests.test_cases.dcmip2012.rest_state_topography import (
+    from legoesm.atmosphere.idealized.dcmip2012.rest_state_topography import (
         lapse_rate_state_topography_init_spectral)
     grid = create_gaussian_grid(21)
     sigma = create_sigma_coordinate(8)

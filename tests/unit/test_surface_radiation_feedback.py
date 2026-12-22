@@ -108,12 +108,13 @@ class TestOverrideSfc:
         # Untouched (still the sentinel, hook not installed).
         assert atm.get_sfc_override == "sentinel"
 
-    def test_seeds_static_blend_before_first_response(self):
+    @pytest.mark.parametrize("scheme", ["rrtmgp", "ecrad_ifs"])
+    def test_seeds_static_blend_before_first_response(self, scheme):
         # RRTMGP (conservative) path: seed returns a grid-shaped emissivity array.
         sst = jnp.full((2, 2), 290.0)
         sic = jnp.zeros((2, 2))
         atm = self._atm(sst, sic)
-        drv = self._drv(atm, "rrtmgp")
+        drv = self._drv(atm, scheme)
         CoupledESMDriver._override_sfc(drv)
         assert atm.get_sfc_override is not None
         alb, T, emis = atm.get_sfc_override(0.0)
@@ -128,7 +129,8 @@ class TestOverrideSfc:
         assert emis is not None and emis.shape == sst.shape
         assert jnp.allclose(emis, constants.emissivity_ocean)
 
-    def test_seed_emissivity_includes_land_blend(self):
+    @pytest.mark.parametrize("scheme", ["rrtmgp", "ecrad_ifs"])
+    def test_seed_emissivity_includes_land_blend(self, scheme):
         # Pre-first-response, RRTMGP emits with the seed override; that seed must
         # be the SAME emissivity the lw_net inversion reconstructs with — the
         # pipeline's land-inclusive blend — or land cells bias the initial
@@ -137,7 +139,7 @@ class TestOverrideSfc:
         sic = jnp.zeros((2, 2))
         f_land = jnp.ones((2, 2))   # all land
         atm = self._atm(sst, sic, f_land=f_land)
-        drv = self._drv(atm, "rrtmgp")
+        drv = self._drv(atm, scheme)
         CoupledESMDriver._override_sfc(drv)
         _, _, emis = atm.get_sfc_override(0.0)
         # All-land -> the configured land emissivity (0.96), NOT the ocean value.
@@ -160,12 +162,13 @@ class TestOverrideSfc:
         assert jnp.allclose(alb, 0.20)
         assert not jnp.allclose(alb, 0.06)
 
-    def test_passes_through_sfc_response(self):
+    @pytest.mark.parametrize("scheme", ["rrtmgp", "ecrad_ifs"])
+    def test_passes_through_sfc_response(self, scheme):
         # RRTMGP: dynamic albedo + radiative-equivalent T_rad + emissivity flow.
         sst = jnp.full((2, 2), 290.0)
         sic = jnp.zeros((2, 2))
         atm = self._atm(sst, sic)
-        drv = self._drv(atm, "rrtmgp")
+        drv = self._drv(atm, scheme)
         CoupledESMDriver._override_sfc(drv)
         drv._last_sfc_response = SimpleNamespace(
             albedo=jnp.full((2, 2), 0.5), T_sfc=jnp.full((2, 2), 250.0),

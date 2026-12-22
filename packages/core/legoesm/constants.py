@@ -26,6 +26,13 @@ c_vd = c_pd - R_d               # Specific heat at constant volume [J/(kg*K)] = 
 kappa = R_d / c_pd              # Poisson constant R_d/c_pd (~0.2857)
 p_ref = 1.0e5                   # Reference pressure [Pa] (1000 hPa)
 p_atm_std = 101325.0            # Standard atmosphere [Pa] (1013.25 hPa)
+# ICON 2026.10 mo_physical_constants (gscp_ice).
+k_B_icon = 1.3806504e-23        # [J/K]
+# ICON gscp_ice homogeneous-nucleation inputs, noflag REAL(4) promoted to wp.
+rho_ice_icon_nucleation = 900.0  # [kg/m^3]
+M_water_icon_nucleation = float.fromhex("0x1.2729900000000p-6")  # [kg/mol]
+M_dry_icon_nucleation = float.fromhex("0x1.da7b0c0000000p-6")    # [kg/mol]
+
 # ICON reference atmosphere (mo_vertical_grid / icon4py constants.py):
 # T(z) = (T0 - dT) + dT exp(-z/H), surface pressure p_atm_std.
 icon_ref_t0sl_bg = 288.15       # Sea-level temperature of the ICON reference state [K]
@@ -260,6 +267,18 @@ ice_full_cover_margin_nemo = 1.0e-3
 ice_landfast_margin_nemo501 = 1.0e-2  # [-] NEMO 5.0.1 icesbc.F90:412 rn_amax - 0.01
 ice_growth_thickness_stop_nemo = 3.0  # [m]
 
+# ICON release-2026.10-public physics granules (mo_granules_phys.f90:15-22): rd differs
+# from R_d; cpd, rv and tmelt equal c_pd, R_v and T_freeze.
+R_d_icon = 287.04               # [J/(kg*K)] rd
+p0ref_icon = 1.0e5              # [Pa] mo_physical_constants.f90:156 p0ref (Exner reference)
+g_icon = 9.80665                # [m/s^2] grav
+L_v_icon = 2.5008e6             # [J/kg] alv
+kappa_h_icon = 2.2e-5           # [m^2/s] mo_physical_constants.f90:109 con_h (scalar conductivity of dry air)
+rcpl_icon = 3.1733              # [-] mo_physical_constants.f90:143 rcpl = cp_d/cp_l - 1
+
+L_s_icon = 2.8345e6             # [J/kg] mo_granules_phys.f90:21 als
+Omega_icon = 7.29212e-5          # [rad/s] mo_physical_constants.f90:93 earth_angular_velocity
+
 # WRF v4.8.0 Thompson microphysics (phys/module_mp_thompson.F, commit
 # 06d4240ae989cc3e50af412bb472df3d9048783c) carries its OWN thermodynamic
 # constants; the faithful port (microphysics/thompson_wrf.py) uses these so
@@ -423,6 +442,7 @@ M_ch4 = 0.01604246              # [kg/mol] methane (NIST, 16.04246 g/mol)
 
 # Avogadro's number (CODATA 2019 SI redefinition — exact value).
 N_A = 6.02214076e23             # [1/mol] particles per mole
+N_A_icon = 6.02214179e23        # [1/mol] ICON 2026.10 mo_physical_constants.f90:41 (avo)
 
 # Dobson unit: molecules per m2 in a 10 um layer at 273.15 K / 101325 Pa
 # (Loschmidt 2.6867811e25 m-3 x 1e-5 m, WMO); kg/m2 per DU of ozone is

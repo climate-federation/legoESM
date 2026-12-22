@@ -39,6 +39,7 @@ from typing import NamedTuple
 
 import jax
 import jax.numpy as jnp
+import numpy as np
 from legoesm.core.nonlinear import make_implicit_newton_solver
 from legoesm.land.canopy.config import (
     RH_CAP_WIDTH_MAX, VALID_LE_MODULES, ZETA_CAP_WIDTH_MAX, CanopyConfig)
@@ -105,8 +106,11 @@ _LM_RTOL, _LM_ATOL = 1.0e-8, 1.0e-12     # [-] on the SQUARED residual norm
 # +/-5 cap on the step.  The step is instead bounded by the adaptive damping and
 # the accept-only-if-the-residual-drops rule; a component's move is
 # xscale[i]*dz[i], which the damping shrinks whenever a trial is rejected.
-_LM_XSCALE = jnp.array([5.0, 5.0, 5.0, 5.0, 5.0, 5.0e-3])
-_LM_FSCALE = jnp.array([1.0, 1.0, 1.0, 1.0, 1.0, 1.0e-3])
+# Preserve import-time rounding on the host. The solver materializes these
+# scales in its working dtype inside the solve (core/nonlinear.py).
+_LM_DTYPE = jax.dtypes.canonicalize_dtype(np.float64)
+_LM_XSCALE = np.array([5.0, 5.0, 5.0, 5.0, 5.0, 5.0e-3], dtype=_LM_DTYPE)
+_LM_FSCALE = np.array([1.0, 1.0, 1.0, 1.0, 1.0, 1.0e-3], dtype=_LM_DTYPE)
 
 # --- Root certificate (numerics; containment thresholds, not tunable physics) --
 # The relative gate above (residual reduced 1e8x from the SEED) cannot certify a

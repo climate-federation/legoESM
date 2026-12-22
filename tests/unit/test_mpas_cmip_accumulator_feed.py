@@ -44,6 +44,12 @@ def _as_driver(ns):
     import functools
 
     from legoesm.driver.model_driver import ModelDriver
+    # MPAS stores edge-normal winds. A separate v field selects the column model.
+    ns.state.__dict__.setdefault("v", None)
+    ns._column_model = functools.partial(ModelDriver._column_model, ns)
+    if not hasattr(ns, "_feed_mpas_moisture_budget"):
+        ns._feed_mpas_moisture_budget = functools.partial(
+            ModelDriver._feed_mpas_moisture_budget, ns)
     ns._mpas_cmip_native_kwargs = functools.partial(
         ModelDriver._mpas_cmip_native_kwargs, ns)
     if not hasattr(ns, "sigma"):
@@ -580,7 +586,8 @@ def test_feed_gate_serial_mpi_singlerank(mesh):
     # still report feed_on=False. This is what keeps the #1545 refusal a live
     # tripwire instead of dead code: written the lazy way ("layout is None or
     # world <= 1 or partitioned") this case would wrongly read as feedable.
-    unfed = types.SimpleNamespace(_voronoi_layout=None, _mpi_world_size=4)
+    unfed = types.SimpleNamespace(_voronoi_layout=None, _mpi_world_size=4,
+                                  _is_spmd_multiprocess=lambda: False)
     assert ModelDriver._mpas_cmip_feed_enabled(unfed, dc) == (False, True)
 
 

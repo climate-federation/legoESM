@@ -130,7 +130,7 @@ def build_columns():
     for _ in range(60):
         qs = qsat(T, pf)
         ql = np.maximum(qt - qs, 0.0)
-        Tn = th_l * (pf / 1.0e5) ** kap + C.L_v / C.c_pd * ql  # latent-ok: tier-1 audit column recipe (fixture inputs)
+        Tn = th_l * (pf / 1.0e5) ** kap + C.L_v / C.c_pd * ql  # latent-ok: CAM6 MG2 DYCOMS-II input uses mg2_driver.F90:34 latvap
         T = 0.5 * T + 0.5 * Tn
     T = np.maximum(T, 200.0)
     qs = qsat(T, pf)

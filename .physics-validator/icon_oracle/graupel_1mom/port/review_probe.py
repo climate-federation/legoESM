@@ -50,8 +50,8 @@ _PATCHES = [
     ("    ssdep_c = w(sw.gt(\"comparison_rel_width\", ssdep_c > 0.0, ssdep_c, ssd_scale), ssdep_c * reduce_dep, ssdep_c)\n",
      "    ssdep_c = w(sw.gt(\"comparison_rel_width\", ssdep_c > 0.0, ssdep_c, ssd_scale), ssdep_c * reduce_dep, ssdep_c)\n"
      "    _D['ss_pre'] = ssdep_c\n"),
-    ("    ssdep_c = _snow_dep_cap(sw, ssdep_c, zsvmax, zsvidep)\n",
-     "    ssdep_c = _snow_dep_cap(sw, ssdep_c, zsvmax, zsvidep)\n"
+    ("    ssdep_c = snow_dep_cap(sw, ssdep_c, zsvmax, zsvidep)\n",
+     "    ssdep_c = snow_dep_cap(sw, ssdep_c, zsvmax, zsvidep)\n"
      "    _D['ss_capped'] = ssdep_c\n    _D['ss_cap'] = zsvmax - zsvidep\n"),
     ("              zsimax / sw.safe(den, den > 0.0), 0.0)\n",
      "              zsimax / sw.safe(den, den > 0.0), 0.0)\n    _D['zcorr_i'] = _wt(zcorr)\n"),

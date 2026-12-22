@@ -13,20 +13,22 @@ from typing import Any, NamedTuple
 import jax
 import jax.numpy as jnp
 
-from legoesm import constants
-from legoesm.core.precision import get_policy
 from legoesm.core.bulk_flux import (
-    simple_bulk_fluxes, compute_most_fluxes, compute_sam_oceflx_fluxes,
+    apply_gustiness,
+    compute_most_fluxes,
+    compute_sam_oceflx_fluxes,
+    ocean_surface_q_sat,
+    simple_bulk_fluxes,
     surface_flux_widths,
     surface_reference_state,
-    apply_gustiness,
-    ocean_surface_q_sat,
 )
-from legoesm.land.canopy.config import CLMMLCanopyConfig
-from legoesm.land.multilayer_land import init_multilayer_land_state
-from legoesm.land.surface_params import reshape_params
-from legoesm.surface_albedo import ocean_albedo as compute_ocean_albedo
+from legoesm.core.coupling_fields import (
+    AtmToSurface,
+    SurfaceToAtm,
+    TileResponse,
+)
 from legoesm.core.field import Field
+from legoesm.core.precision import get_policy
 from legoesm.coupler.accumulator import (
     FluxAccumulator,
     accumulate,
@@ -35,11 +37,12 @@ from legoesm.coupler.accumulator import (
     reset_accumulator,
 )
 from legoesm.coupler.config import CouplerConfig, TileConfig
-from legoesm.core.coupling_fields import (
-    AtmToSurface,
-    SurfaceToAtm,
-    TileResponse,
-)
+from legoesm.land.canopy.config import CLMMLCanopyConfig
+from legoesm.land.multilayer_land import init_multilayer_land_state
+from legoesm.land.surface_params import reshape_params
+from legoesm.surface_albedo import ocean_albedo as compute_ocean_albedo
+
+from legoesm import constants
 
 # LY09 sea-surface saturation reduction for typical seawater salinity (~35 PSU).
 # The saturation vapor pressure over saline water is ~2 % lower than over
@@ -54,17 +57,22 @@ from legoesm.coupler.tile_fractions import (
 )
 from legoesm.ice.config import SeaIceConfig
 from legoesm.ice.sea_ice import (
-    slab_surface_albedo, step_sea_ice, uses_new_physics,
+    slab_surface_albedo,
+    step_sea_ice,
+    uses_new_physics,
 )
 from legoesm.ice.state import (
-    SeaIceState, DynamicSeaIceState, init_dynamic_ice_state,
+    DynamicSeaIceState,
+    SeaIceState,
+    init_dynamic_ice_state,
 )
-from legoesm.land.carbon.config import CarbonState
 from legoesm.land.carbon.carbon_cycle import init_carbon_state
+from legoesm.land.carbon.config import CarbonState
 from legoesm.land.config import LandConfig, MultiLayerLandConfig
-from legoesm.land.slab_land import step_land
 from legoesm.land.multilayer_land import step_multilayer_land
+from legoesm.land.slab_land import step_land
 from legoesm.land.state import LandState
+from legoesm.thermo import charged_latent_heat
 
 
 class SurfaceState(NamedTuple):
@@ -581,7 +589,6 @@ def ocean_tile_response(
     # (core.bulk_flux), the constant L_v for the CESM shr_flux_atmOcn port,
     # which charges its oracle's constant (thermo.charged_latent_heat).
     # Positive = freshwater INTO ocean.
-    from legoesm.thermo import charged_latent_heat
     # kg/m²/s, positive = up (ocean → atm)
     evap_rate = lhflx / charged_latent_heat(config.bulk_scheme, ocean_sst)
     freshwater_flux = forcing.precip_total - evap_rate

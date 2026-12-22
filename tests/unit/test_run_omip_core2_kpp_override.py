@@ -180,18 +180,25 @@ def test_mpas_tke_callsite_runs_full_card_with_seed():
     scan carry). Source tripwires + card behavior — a dropped seed call or a
     re-pinned diagnostic would either crash step 1 or silently degrade the
     closure."""
+    import ast
     import inspect
-    import re
 
     import scripts.run.run_omip_core2 as core2
 
-    src = inspect.getsource(core2)
-    m = re.search(
-        r'build_tripole_vmix_config\("tke",\s*iwm=None\)\s*\n\s*'
-        r'if args\.mpas_vmix == "tke"', src)
-    assert m, "--mpas-vmix tke call-site no longer runs the full ORCA1 card"
-    assert "state = model.seed_tke(state)" in src, (
-        "the MPAS host loop no longer seeds the prognostic TKE carry")
+    tree = ast.parse(inspect.getsource(core2.main))
+    card, = (n.body for n in ast.walk(tree) if isinstance(n, ast.IfExp)
+             and ast.unparse(n.test) == "args.mpas_vmix == 'tke'"
+             and isinstance(n.body, ast.Call)
+             and ast.unparse(n.body.func) == "build_tripole_vmix_config")
+    assert ast.literal_eval(card.args[0]) == "tke"
+    kwargs = {kw.arg: ast.unparse(kw.value) for kw in card.keywords}
+    assert kwargs["iwm"] == "_iwm_cfg"
+    for key in ("tke_prognostic", "tke_mxl_choice", "tke_surface_bc", "tke_eice"):
+        assert kwargs[key] == f"args.{key}"
+    seed, = (n for n in ast.walk(tree) if isinstance(n, ast.Assign)
+             and ast.unparse(n) == "state = model.seed_tke(state)")
+    loop, = (n for n in tree.body[0].body if isinstance(n, ast.For) and ast.unparse(n.target) == "step")
+    assert seed.lineno < loop.lineno
     # The card carries prognostic Mode-A + Dirichlet surface BC + nn_eice=3,
     # and since 2026-08-13 tke_mxl_choice=4 -- ORCA1's namelist_cfg sets
     # `nn_mxl = 2`, which is legoESM choice 4, not 3. The card had carried 3

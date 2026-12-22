@@ -21,7 +21,6 @@ References
 
 from __future__ import annotations
 
-import os
 import warnings
 from functools import partial
 from typing import NamedTuple
@@ -29,6 +28,7 @@ from typing import NamedTuple
 import jax
 import jax.numpy as jnp
 
+from legoesm.core.environment import parse_cross_face_halo_env as _parse_cross_face_halo_env
 from legoesm.core.fv3_sw_core import fv3_fb_sw_step
 from legoesm.core.precision import cast_pytree
 # SW state pytrees now live in core (shared with the ocean barotropic solver).
@@ -1146,23 +1146,6 @@ def _warn_if_not_fv3_native_grid(model_name: str, grid) -> None:
             FutureWarning,
             stacklevel=3,
         )
-
-
-def _parse_cross_face_halo_env():
-    """LEGOESM_SW_FB_CROSS_FACE_HALO -> d_sw5 divg ghost mode.
-
-    0 = zero-ring (default), 1 = attenuated nearest-row ghost,
-    2 = FAITHFUL certified k2e ring map (ED duogrid only).  Sampled at
-    TRACE time (the FB step is jitted with static self): set it before
-    model construction; changing it afterwards does not retrace.
-    """
-    raw = os.environ.get("LEGOESM_SW_FB_CROSS_FACE_HALO", "0")
-    table = {"0": False, "1": True, "2": "faithful"}
-    if raw not in table:
-        raise ValueError(
-            "LEGOESM_SW_FB_CROSS_FACE_HALO must be one of 0/1/2 "
-            f"(zero-ring / nearest-row / faithful); got {raw!r}")
-    return table[raw]
 
 
 class FV3FBShallowWaterModel:

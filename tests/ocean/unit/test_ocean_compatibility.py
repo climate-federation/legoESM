@@ -37,7 +37,7 @@ from legoesm.ocean.conservation import ocean_conservation_fixer
 
 @pytest.fixture
 def grid():
-    return create_cubed_sphere(8)
+    return create_cubed_sphere(8, gnomonic="ed")
 
 
 @pytest.fixture

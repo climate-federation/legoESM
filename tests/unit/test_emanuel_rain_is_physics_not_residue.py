@@ -1,6 +1,6 @@
 """Is Emanuel's convective rain the oracle's ``EP·CLW``, or just a residual?
 
-The water-leak fix emits ``dq_r_conv_dt = max(-net_water, 0)`` — the NET column
+The water-leak fix uses the one-sided positive part of ``-net_water`` — the NET column
 residual of ``(dq_v + dq_c)`` — distributed by where vapour was removed.  A
 reviewer raised the consequence that matters: the residual is not identically
 the oracle's ``EP·CLW``.  It is the gross precipitation production MINUS any
@@ -100,13 +100,10 @@ def test_a_positive_residual_would_not_be_routed_to_rain():
     from legoesm.atmosphere.physics.convection import emanuel as E
 
     src = inspect.getsource(E)
-    # Anchor on the RAIN-SOURCE assignment specifically.  A bare substring
-    # check on "jnp.maximum(-net_water, 0.0)" is vacuous against the named
-    # threat: the same expression exists in the LEGACY deficit block, so a
-    # two-sided rain residual would still pass it (third-review finding).
-    assert "_residual = jnp.maximum(-net_water, 0.0)" in src, (
-        "the rain residual is no longer the one-sided clamp assigned to "
-        "_residual; a two-sided form would emit water CREATION as negative "
-        "rain")
-    assert "_residual[:, None] * add_weight" in src, (
-        "the rain source no longer distributes the clamped residual")
+    # Pin the rain assignment, since other budget paths also clamp deficits.
+    assert "_residual = positive_part_c1(-net_water, config.rain_column_sharpness)" in src
+    assert "dq_r_conv_dt = _residual[:, None] * (" in src
+    assert "(1.0 - f_unif) * add_weight + f_unif * constants.g / _col_dp" in src
+    for sharpness in (1.0, float("inf")):
+        assert E.positive_part_c1(jnp.asarray(-1.0), sharpness) == 0.0
+        assert E.positive_part_c1(jnp.asarray(1.0), sharpness) > 0.0

@@ -279,6 +279,8 @@ _SLOT_POLICY: dict[str, str] = {
     # --- ocean prognostics -------------------------------------------------
     "u": _SLOT_PROGNOSTIC, "v": _SLOT_PROGNOSTIC,
     "T": _SLOT_PROGNOSTIC, "S": _SLOT_PROGNOSTIC, "eta": _SLOT_PROGNOSTIC,
+    # Cube frictional heat not yet resolved by T's storage dtype [K m].
+    "heat_residual": _SLOT_PROGNOSTIC,
     # NEMO key_RK3's separately prognostic depth-mean velocity (restart.F90:
     # 175-182 writes Kbb uu_n/vv_n; :304-314 reads it).  This is live input to
     # the next external-mode window and S-21 transport, never diagnostic.

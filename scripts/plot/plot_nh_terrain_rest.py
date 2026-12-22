@@ -36,7 +36,7 @@ def run(label: str, out: Path) -> None:
     from legoesm.atmosphere.dynamics.gcm.dcmip2025_ic import isothermal_theta_ref
     from legoesm.grids.vertical import compute_reference_state
     from legoesm.grids.voronoi import create_voronoi_mesh
-    from tests.atmosphere.nonhydrostatic.test_cases.dcmip2025.test_case_2_mpas import (
+    from legoesm.atmosphere.idealized.dcmip2025_tc2_mpas import (
         dcmip25_tc2_init_mpas)
 
     init = dcmip25_tc2_init_mpas(create_voronoi_mesh(4), n_levels=30,

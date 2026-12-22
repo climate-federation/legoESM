@@ -44,6 +44,7 @@ if not _F32:
 import jax.numpy as jnp  # noqa: E402
 
 from legoesm import constants  # noqa: E402
+from legoesm.core.tracers import option_tracers  # noqa: E402
 from legoesm.thermo import saturation_mixing_ratio  # noqa: E402
 from legoesm.atmosphere.dynamics.les import spectral_les_plane as sl  # noqa: E402
 from legoesm.atmosphere.dynamics.les.spectral_les_moist import (  # noqa: E402
@@ -53,7 +54,9 @@ from legoesm.atmosphere.dynamics.les.spectral_les_moist import (  # noqa: E402
 )
 from legoesm.atmosphere.physics.microphysics.config import (  # noqa: E402
     MicrophysicsConfig,
+    SeifertBehengConfig,
     MorrisonConfig,
+    KesslerConfig,
 )
 from legoesm.atmosphere.forcing.sam_case_forcing import (  # noqa: E402
     read_sam_lsf,
@@ -61,6 +64,7 @@ from legoesm.atmosphere.forcing.sam_case_forcing import (  # noqa: E402
     read_sam_sfc,
     surface_at_day,
 )
+from legoesm.atmosphere.forcing.scm.sam_case_scm import SAM_SCM_CASES  # noqa: E402
 from legoesm.timestepping.split_explicit import select_dt  # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -93,6 +97,14 @@ def parse_args():
     p.add_argument("--hours", type=float, default=24.0)
     p.add_argument("--dt", type=float, default=2.0)
     p.add_argument("--f32", action="store_true")
+    p.add_argument("--seifert-beheng-variant", choices=("gsam_m2005", "icon_2mom"),
+                   default="gsam_m2005")
+    p.add_argument("--icon-2mom-lprogmelt", action=argparse.BooleanOptionalAction,
+                   default=False, help="Carry prognostic liquid within ICON graupel and hail.")
+    p.add_argument("--icon-2mom-luse-mu-dm-rain", dest="icon_2mom_luse_mu_Dm_rain",
+                   action=argparse.BooleanOptionalAction, default=False,
+                   help="Use the ICON rain shape relation based on mean diameter.")
+    p.add_argument("--kessler-variant", choices=("escomp", "icon"), default="escomp")
     p.add_argument("--microphysics", default="morrison")
     p.add_argument("--n-tracers", type=int, default=9)
     p.add_argument("--scalar-advection", choices=["van_leer","weno5","weno5_hv"], default="van_leer",
@@ -131,19 +143,33 @@ def main():
     args = parse_args()
     dtype = jnp.float32 if args.f32 else jnp.float64
     args.output.mkdir(parents=True, exist_ok=True)
-    # The BOMEX build covers everything deck-driven (snd IC + lsf forcing +
-    # reference column); only the surface coupling differs (interactive bulk).
-    g, st, ref, forc, _th = bx.build(args, dtype)
-    sfc0 = forc["sfc"]
-    sst = sfc0["sst"]
+    # RICO uses the BOMEX sounding and reference-column builder with its own deck.
+    g, st, ref, forc, _th = bx.build(args, dtype, microphysics_config=args)
+    sst = forc["sfc"]["sst"]
     p_sfc = float(read_sam_snd(Path(args.case_dir) / "snd").pres0) * 100.0
+    if args.kessler_variant != "escomp" and args.microphysics != "kessler":
+        raise ValueError("--kessler-variant requires --microphysics kessler.")
+    if args.seifert_beheng_variant != "gsam_m2005" and args.microphysics != "seifert_beheng":
+        raise ValueError("--seifert-beheng-variant requires --microphysics seifert_beheng.")
+    if ((args.icon_2mom_lprogmelt or args.icon_2mom_luse_mu_Dm_rain)
+            and args.seifert_beheng_variant != "icon_2mom"):
+        raise ValueError("ICON 2-moment switches require --seifert-beheng-variant icon_2mom.")
     micro_cfg = (MicrophysicsConfig(
         scheme="morrison", morrison=MorrisonConfig(morrison_flavor="sam"))
         if args.microphysics == "morrison"
-        else MicrophysicsConfig(scheme=args.microphysics))
+        else MicrophysicsConfig(
+            scheme=args.microphysics,
+            kessler=KesslerConfig(variant=args.kessler_variant),
+            seifert_beheng=SeifertBehengConfig(
+                variant=args.seifert_beheng_variant,
+                icon_2mom_lprogmelt=args.icon_2mom_lprogmelt,
+                icon_2mom_luse_mu_Dm_rain=args.icon_2mom_luse_mu_Dm_rain,
+            )))
+    options = option_tracers(micro_cfg)
     dt0 = float(args.dt)
     micro = make_les_microphysics_fn(micro_cfg, ref, g.dz,
-                                     dt0 * args.micro_every)
+                                    dt0 * args.micro_every, z_f=g.z_f,
+                                    latitude_deg=SAM_SCM_CASES["rico"].latitude_deg)
     forcing = bx.make_forcing_fn(g, ref, forc, dtype)
     rho_c = jnp.asarray(ref.rho_c, dtype)            # for conserving positivity
 
@@ -175,20 +201,28 @@ def main():
                             first=first, force=(0.0, 0.0),
                             sfc_theta_flux=th_flux, sfc_qv_flux=qv_flux)
         state = forcing(state, dt)
+        if options:
+            tr, transport_created, theta = conserving_positive(
+                state.tracers, rho_c, g.dz, theta=state.theta, exner=ref.exner_c,
+                microphysics_config=micro_cfg)
+            state = state._replace(theta=theta, tracers=tr)
         if do_micro:
-            dth, dtr, pr = micro(state.theta, state.tracers)
+            dth, dtr, pr = micro(state.theta, state.tracers, w_half=state.w)
             # Column-conserving positivity (as BOMEX): a plain clip adds the
             # negative water as a source with no sink (#2786). ``created`` is
             # the rho*dz-weighted water the clip WOULD have added.
             tr, created, theta = conserving_positive(
                 state.tracers + dt * args.micro_every * dtr, rho_c, g.dz,
-                theta=state.theta + dt * args.micro_every * dth, exner=ref.exner_c)
+                theta=state.theta + dt * args.micro_every * dth, exner=ref.exner_c,
+                microphysics_config=micro_cfg)
             state = state._replace(
                 theta=theta, tracers=tr)
             precip = jnp.mean(pr)                 # domain-mean [kg/m²/s]
         else:
             created = jnp.asarray(0.0, state.theta.dtype)
             precip = jnp.asarray(0.0, state.theta.dtype)
+        if options:
+            created = created + transport_created
         rc = (dt / tau_sp) * spc
         rf = (dt / tau_sp) * spf
         u = state.u - rc * (state.u - state.u.mean((0, 1), keepdims=True))

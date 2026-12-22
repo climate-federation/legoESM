@@ -74,12 +74,15 @@ from legoesm.atmosphere.physics.radiation.config import (
     RRTMGPConfig,
 )
 from legoesm.atmosphere.physics.radiation.integration import sam_ocean_albedo
-from legoesm.atmosphere.forcing.scm.scm import SingleColumnModel, apply_tendencies
+from legoesm.atmosphere.forcing.scm.scm import (
+    SingleColumnModel, apply_tendencies, with_prescribed_w,
+)
 from legoesm.atmosphere.forcing.scm.scm_forcing import (
     SCMForcing,
     add_tendencies,
     compute_forcing_tendencies,
 )
+from legoesm.core.tracers import N_INACT_SCHEMES, N_INACT_TRACER
 from legoesm.core.field import Field
 from legoesm.core.state import HydrostaticTendencies
 from legoesm.grids.vertical import SigmaCoordinate
@@ -171,6 +174,7 @@ SCM_MICROPHYSICS_SUBSTEP_SCHEMES = (
     "seifert_beheng",
     "morrison",
     "p3",
+    "icon_cloudice2mom",
 )
 DEFAULT_DAYS = 100.0
 DEFAULT_LAST_REFERENCE_FILES = 5
@@ -813,7 +817,8 @@ def reference_evap_from_hfls(reference_dir: Path) -> tuple[float, str] | None:
         return None
     tail = finite[-max(1, finite.size // 4):]
     hfls = float(np.mean(tail))
-    return (hfls / constants.L_v * SECONDS_PER_DAY,  # latent-ok: mm/day readout of a reported hfls, no surface temperature in scope
+    # mm/day readout of a reported hfls, no surface temperature in scope
+    return (hfls / constants.L_v * SECONDS_PER_DAY,  # latent-ok: deferred #2973
             f"measured hfls_avg={hfls:.2f} W/m^2 "
             f"(last {tail.size}/{finite.size} samples)")
 
@@ -1205,7 +1210,10 @@ def _preseed_column_tracers(scm: SingleColumnModel, microphysics_scheme: str) ->
                 units="kg/kg" if not name.startswith("N_") else "1/kg",
             )
     slots = min_tracer_slots(microphysics_scheme)
-    if slots > len(("q_v", "q_c", "q_r", "q_i", "q_s", "q_g", "N_c", "N_r", "N_i")):
+    available = len(("q_v", "q_c", "q_r", "q_i", "q_s", "q_g", "N_c", "N_r", "N_i"))
+    if microphysics_scheme in N_INACT_SCHEMES and N_INACT_TRACER in tracers:
+        available += 1
+    if slots > available:
         raise ValueError(
             f"microphysics={microphysics_scheme!r} requires {slots} tracer slots, "
             "more than the SCM campaign standard allocation."
@@ -1581,6 +1589,7 @@ def run_scm_rce(
     sigma_coord = scm.sigma_coord
     dt_arr = jnp.asarray(dt, dtype=jnp.float64)
     microphysics_scheme = cfg.microphysics.scheme
+    ice_nuclei = microphysics_scheme in N_INACT_SCHEMES
     # _make_microphysics_precip_diagnostic is NOT built here any more: it was
     # the wrong-dt second evaluation whose value the score used to report, and
     # leaving a loaded closure around for someone to reach for again is how the
@@ -1615,9 +1624,15 @@ def run_scm_rce(
         return tend, phys_out
 
     def fixed_sst_tendency(state, phys_state, t):
+        phys_input = (with_prescribed_w(phys_state, forcing, t, state)
+                      if ice_nuclei else phys_state)
         tend, phys_out = _call_physics_with_fixed_sst(
-            physics_fn, state, phys_state,
+            physics_fn, state, phys_input,
         )
+        if ice_nuclei:
+            # Prescribed w is a per-step input. Keep the scan carry's structure
+            # even when the non-microphysics stack returns its input unchanged.
+            phys_out = phys_out._replace(dyn_w_ls=phys_state.dyn_w_ls)
         forcing_tend = compute_forcing_tendencies(
             state, sigma_coord, forcing, t,
         )
@@ -1680,7 +1695,7 @@ def run_scm_rce(
         )
         return new_state, new_phys, precip_rate, sfc_rate
 
-    def apply_split_microphysics_step(state, tend):
+    def apply_split_microphysics_step(state, tend, phys_state, t):
         if effective_microphysics_substeps <= 1:
             return (
                 apply_tendencies(state, tend, dt),
@@ -1693,8 +1708,11 @@ def run_scm_rce(
             dtype=state.T.data.dtype,
         )
 
+        micro_kwargs = ({"phys_state": with_prescribed_w(phys_state, forcing, t, state)}
+                        if ice_nuclei else {})
+
         def substep(sub_state, _i):
-            micro_tend = microphysics_fn(sub_state, grid, sigma_coord)
+            micro_tend = microphysics_fn(sub_state, grid, sigma_coord, **micro_kwargs)
             new_sub_state = apply_tendencies(
                 sub_state, add_tendencies(tend, micro_tend), sub_dt)
             # Read precip from MICRO_TEND, not from the sum: add_tendencies
@@ -1718,7 +1736,7 @@ def run_scm_rce(
         base_tend, new_phys, physics_precip = fixed_sst_tendency(
             state, phys_state, t)
         new_state, micro_precip = apply_split_microphysics_step(
-            state, base_tend,
+            state, base_tend, new_phys, t,
         )
         (new_state, new_phys, convective_precip,
          convective_sfc_precip) = apply_convection_substeps(
@@ -1785,7 +1803,7 @@ def run_scm_rce(
             operand=None,
         )
         new_state, micro_precip = apply_split_microphysics_step(
-            state, add_tendencies(nonrad_tend, rad_tend),
+            state, add_tendencies(nonrad_tend, rad_tend), new_phys, t,
         )
         (new_state, new_phys, convective_precip,
          convective_sfc_precip) = apply_convection_substeps(
@@ -2175,7 +2193,8 @@ def applied_evap_mm_day(applied_tend, like) -> jax.Array:
         raise ValueError(
             f"applied_evap_mm_day expects a single-column state, got "
             f"{flat.shape[0]} columns.")
-    return flat[0] / constants.L_v * SECONDS_PER_DAY  # latent-ok: mm/day readout of a reported hfls, no surface temperature in scope
+    # mm/day readout of a reported hfls, no surface temperature in scope
+    return flat[0] / constants.L_v * SECONDS_PER_DAY  # latent-ok: deferred #2973
 
 
 def physical_profile_rmse(

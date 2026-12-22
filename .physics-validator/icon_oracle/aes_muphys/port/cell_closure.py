@@ -31,7 +31,7 @@ def closure(arrays, opts, widths):
     t_new, out = jax.jit(lambda x: ag._cell(Switches(widths), c, opts["dt"], opts["cia"], nc, x))(x)
 
     def u(t, q):
-        return ag._internal_energy(c, t, q["v"], q["c"] + q["r"], q["i"] + q["s"] + q["g"], x["rho"],
+        return ag.internal_energy(c, t, q["v"], q["c"] + q["r"], q["i"] + q["s"] + q["g"], x["rho"],
                                    jnp.asarray(arrays["dz"]))
     q0 = {s: x[f"q{s}"] for s in SP}
     w0 = sum(q0[s] for s in SP)

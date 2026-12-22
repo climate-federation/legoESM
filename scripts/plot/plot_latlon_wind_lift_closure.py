@@ -10,6 +10,9 @@ the same interpolators) and the fixed lift.  Polar filter off.
 Usage: JAX_ENABLE_X64=1 python scripts/plot/plot_latlon_wind_lift_closure.py OUT.png
 """
 import sys
+from pathlib import Path
+
+import jax
 
 import jax.numpy as jnp
 import matplotlib
@@ -24,7 +27,9 @@ from legoesm.atmosphere.dynamics.gcm.primitive_eq_latlon_cgrid import (  # noqa:
     latlon_face_ke_weights)
 from legoesm.grids.operators_latlon_cgrid import (  # noqa: E402
     interp_cell_to_uface, interp_cell_to_vface_halo)
-from tests.unit.test_pipeline_profile_convection import (  # noqa: E402
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+jax.config.update("jax_enable_x64", True)
+from scripts.validate.shared.pipeline_profile import (  # noqa: E402
     DT, zm_cmt_latlon_lift_case)
 
 OKABE = {"before": "#E69F00", "after": "#0072B2"}

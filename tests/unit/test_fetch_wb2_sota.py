@@ -32,8 +32,7 @@ load_sota_headline = _baselines.load_sota_headline
 def test_argparse_defaults():
     cfg = mod.build_fetch_config_from_args([])
     assert cfg.source == mod.WB2_RESULTS_BUCKET
-    assert cfg.resolution == mod.WB2_RESOLUTION
-    assert cfg.year == mod.WB2_YEAR
+    assert cfg.resolution_dir == mod.WB2_RESOLUTION_DIR
     assert cfg.models == mod.DEFAULT_MODELS
     assert cfg.leads_hours == mod.DEFAULT_LEADS_HOURS
     assert cfg.out == "config/wb/sota/wb2_headline_rmse.csv"
@@ -41,13 +40,12 @@ def test_argparse_defaults():
 
 def test_argparse_overrides():
     cfg = mod.build_fetch_config_from_args(
-        ["--source", "gs://my/benchmark_results", "--resolution", "64x32",
-         "--year", "2018", "--models", "hres,graphcast", "--leads", "24,120",
+        ["--source", "gs://my/benchmark_results", "--resolution-dir", "64x32",
+         "--models", "IFS-HRES,GraphCast", "--leads", "24,120",
          "--out", "out/wb2.csv"])
     assert cfg.source == "gs://my/benchmark_results"
-    assert cfg.resolution == "64x32"
-    assert cfg.year == 2018
-    assert cfg.models == ("hres", "graphcast")
+    assert cfg.resolution_dir == "64x32"
+    assert cfg.models == ("IFS-HRES", "GraphCast")
     assert cfg.leads_hours == (24, 120)
     assert cfg.out == "out/wb2.csv"
 
@@ -60,18 +58,18 @@ def test_local_source_override_accepted():
 def test_unknown_model_hard_errors():
     """A typo'd/unknown reference model is a hard SystemExit, not a silent skip."""
     with pytest.raises(SystemExit, match="unknown reference model"):
-        mod.build_fetch_config_from_args(["--models", "graphcast,BogusNet"])
+        mod.build_fetch_config_from_args(["--models", "GraphCast,BogusNet"])
 
 
 # -------------------------------------------------------- filename template ---
 def test_result_filename_template():
-    """The bucket filename is {model}_vs_era5_{resolution}_{year}.nc (flat)."""
-    assert mod.result_filename("graphcast", "240x121", 2020) == (
+    """The live flat-bucket templates pin the benchmark year (d6a6a16a7d)."""
+    assert mod.MODEL_FILENAMES["GraphCast"].format(res="240x121") == (
         "graphcast_vs_era5_240x121_2020.nc")
-    assert mod.result_filename("neuralgcm_hres", "240x121", 2020) == (
+    assert mod.MODEL_FILENAMES["NeuralGCM"].format(res="240x121") == (
         "neuralgcm_hres_vs_era5_240x121_2020.nc")
-    assert mod.result_filename("climatology", "64x32", 2018) == (
-        "climatology_vs_era5_64x32_2018.nc")
+    assert mod.MODEL_FILENAMES["ERA5-climatology"].format(res="64x32") == (
+        "climatology_vs_era5_64x32_2020.nc")
 
 
 def test_bad_leads_rejected():
@@ -82,7 +80,7 @@ def test_bad_leads_rejected():
 
 
 # ------------------------------------------------------------- CSV writer -----
-# Synthetic records use the REAL emitted schema: 'variable' holds the WB2 LONG
+# The committed CSV uses the long-name schema: 'variable' holds the WB2 LONG
 # name and 'level' the hPa int (that is what load_sota_headline + the plotter's
 # FIELD_KEY_TO_SOTA key on), and 'model' the display name.
 def _records():
@@ -118,7 +116,7 @@ def test_write_csv_roundtrips_through_baselines(tmp_path):
 
 def test_write_csv_duplicate_key_raises(tmp_path):
     dup = _records() + [
-        {"model": "IFS-HRES", "variable": "z500", "level": 500,
+        {"model": "IFS-HRES", "variable": "geopotential", "level": 500,
          "lead_hours": 24, "rmse": 200.0}]          # same (model,var,level,lead)
     with pytest.raises(ValueError, match="duplicate SOTA key"):
         mod.write_sota_csv(dup, tmp_path / "dup.csv")
@@ -147,42 +145,29 @@ def test_write_csv_empty_raises(tmp_path):
 
 
 # --------------------------------------------------- mapping self-consistency -
-# The CRUX of the overlay lining up: each emitted (csv_variable, csv_level) must
-# match a value in plot_wb_scorecard.FIELD_KEY_TO_SOTA (which the plotter uses to
-# select SOTA rows for a scorecard field_key). The plotter is import-light + JAX-
-# free, so we load it by file path (like the fetch script) to read the real map.
 _plotter = _load_by_path("plot_wb_scorecard", "scripts/plot/plot_wb_scorecard.py")
 
 
 def test_emitted_var_level_pairs_match_plotter_mapping():
-    """Every (csv_variable, csv_level) we emit overlays a real scorecard field.
-
-    The plotter maps field_key -> (wb2_variable, level) in FIELD_KEY_TO_SOTA and
-    matches SOTA rows by that pair. If a row we write is not a value in that map,
-    the overlay would silently drop it. (t500 is intentionally exempt: it is not a
-    scorecard headline field, just a harmless extra upper-air row.)
-    """
-    valid_pairs = set(_plotter.FIELD_KEY_TO_SOTA.values())
+    """The plotter accepts both committed long names and fetched short keys."""
     for hv in mod.HEADLINE_VARS:
-        pair = (hv.csv_variable, hv.csv_level)
-        if hv.scorecard_field_key == "t500":
-            assert pair not in valid_pairs   # sanity: t500 truly is not mapped
-            continue
-        assert pair in valid_pairs, (hv.scorecard_field_key, pair)
-        # and the declared scorecard_field_key resolves to exactly this pair
-        assert _plotter.FIELD_KEY_TO_SOTA[hv.scorecard_field_key] == pair
+        assert _plotter.FIELD_KEY_TO_SOTA[hv.csv_variable] == (hv.wb2_var, hv.csv_level)
+        for key in (hv.wb2_var, hv.csv_variable):
+            sota = {"GraphCast": {(key, hv.csv_level, 24): 1.0}}
+            leads, _ = _plotter._sota_series_for_field(sota, "GraphCast", hv.csv_variable)
+            assert leads == [24], hv
 
 
-def test_headline_vars_are_upper_air_only():
-    """Surface fields (t2m/mslp/10m wind) are dropped — none present in HEADLINE_VARS."""
-    surface = {"2m_temperature", "mean_sea_level_pressure",
-               "10m_wind_speed", "10m_u_component_of_wind",
-               "10m_v_component_of_wind"}
+def test_headline_surface_and_pressure_levels():
+    surface = {hv.wb2_var for hv in mod.HEADLINE_VARS if hv.level_hpa is None}
+    assert surface == {"2m_temperature", "10m_wind_speed"}
     for hv in mod.HEADLINE_VARS:
-        assert hv.wb2_var not in surface, hv.wb2_var
-        assert hv.csv_level != 0, hv          # no surface (level-0) rows
+        assert hv.csv_level == (0 if hv.level_hpa is None else hv.level_hpa)
 
 
 def test_display_names_cover_default_models():
-    for m in mod.DEFAULT_MODELS:
-        assert m in mod.MODEL_DISPLAY_NAMES
+    assert set(mod.DEFAULT_MODELS) == {
+        "IFS-HRES", "GraphCast", "Pangu-Weather", "GenCast", "NeuralGCM",
+        "ERA5-climatology",
+    }
+    assert set(mod.DEFAULT_MODELS) <= mod.MODEL_FILENAMES.keys()

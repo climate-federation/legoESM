@@ -186,13 +186,23 @@ def test_lw_net_formula_explicit():
     eps = 0.97
     T = 288.0
     lw_down = 350.0
-    _, lw_net, _ = surface_radiation_fluxes(
-        jnp.array(0.0), jnp.array(lw_down), jnp.array(T), jnp.array(0.0), eps
-    )
+    def net(down, temperature):
+        zero = jnp.float32(0)
+        return surface_radiation_fluxes(
+            zero, jnp.float32(down), jnp.float32(temperature), zero, eps
+        )[1]
+
+    absorbed = float(net(lw_down, 0))
+    emitted = -float(net(0, T))
+    actual = float(net(lw_down, T))
+    # Both terms are in [256, 512), spacing 2**-15 W/m². Each rounds
+    # within half a spacing. Sterbenz makes their subtraction exact.
+    half_spacing = 2.0 ** -16
+    assert abs(absorbed - eps * lw_down) <= half_spacing
+    assert abs(emitted - eps * constants.sigma_sb * T ** 4) <= half_spacing
+    assert actual == absorbed - emitted
     expected = eps * lw_down - eps * constants.sigma_sb * T ** 4
-    assert jnp.isclose(lw_net, expected, rtol=1e-7), (
-        f"lw_net = {float(lw_net):.4f}, expected {expected:.4f}"
-    )
+    assert abs(actual - expected) <= 2 * half_spacing
 
 
 # ---------------------------------------------------------------------------

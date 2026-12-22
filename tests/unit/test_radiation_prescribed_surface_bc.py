@@ -21,6 +21,13 @@ from legoesm.grids.vertical import create_sigma_coordinate
 from legoesm import constants
 
 
+@pytest.fixture(scope="module", autouse=True)
+def _mixed_precision():
+    # Keep explicit float32 inputs/outputs alongside the float64 reference.
+    with jax.enable_x64(True):
+        yield
+
+
 @pytest.fixture(scope="module")
 def setup():
     grid = create_gaussian_grid(n_max=8)

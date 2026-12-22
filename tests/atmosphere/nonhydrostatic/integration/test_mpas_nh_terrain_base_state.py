@@ -20,7 +20,7 @@ from legoesm.grids.vertical import (
     create_height_coordinate,
 )
 from legoesm.grids.voronoi import create_voronoi_mesh
-from tests.atmosphere.nonhydrostatic.test_cases.dcmip2025.test_case_2_mpas import (
+from legoesm.atmosphere.idealized.dcmip2025_tc2_mpas import (
     dcmip25_tc2_init_mpas,
 )
 
@@ -112,12 +112,13 @@ def test_flat_tendency_and_acoustic_jit_with_default_terrain_flag():
         create_voronoi_mesh(3), n_levels=10, subcase="b",
         params={"mountain_h0": 0.0})
     assert float(jnp.max(jnp.abs(tm.z_s))) == 0.0
+    state = state._replace(u=state.u.replace(data=state.u.data.astype(jnp.float64)))
     cfg = MPASCompressibleEulerConfig()
     f = jax.jit(lambda s: mpas_compressible_euler_slow_tendencies(
         s, mesh, hc, tm, cfg).du_dt.data)
     assert bool(jnp.all(jnp.isfinite(f(state))))
     a = jax.jit(lambda s: mpas_acoustic_substeps(
-        s, None, 1.0, 1, SplitExplicitConfig(), hc, tm, cfg).w.data)
+        s, None, 1.0, 1, SplitExplicitConfig(), hc, tm, cfg, mesh).w.data)
     assert bool(jnp.all(jnp.isfinite(a(state))))
     # Metric as a traced jit ARGUMENT: terrain path, equal to the flat path.
     g = jax.jit(lambda s, m: mpas_compressible_euler_slow_tendencies(
@@ -164,7 +165,7 @@ def test_ground_w_matches_analytic_upslope_wind():
     mountain under the 20 m/s eastward init wind, cells with z_s > 200 m.
     Measured max relative error 15.6 / 4.1 / 0.99 % at dx 22 / 11 / 5.6 km.
     Limit 6 % at 11 km (user 2026-10-24)."""
-    from tests.atmosphere.nonhydrostatic.test_cases.dcmip2025.test_case_2_mpas import (
+    from legoesm.atmosphere.idealized.dcmip2025_tc2_mpas import (
         TC2_PARAMS, _gaussian_mountain_mpas,
     )
     p = TC2_PARAMS
@@ -197,19 +198,24 @@ def test_flat_step_with_base_state_is_bitwise_the_1d_path():
 
 
 def test_traced_terrain_metric_takes_the_terrain_path():
-    """Non-flat metric as a jit argument == explicit terrain=True."""
+    """Non-flat metric as a jit argument == explicit terrain=True (the slope
+    pressure force acts on u in the acoustic loop)."""
     from legoesm.atmosphere.dynamics.gcm.compressible_euler_mpas import (
-        mpas_compressible_euler_slow_tendencies)
+        mpas_acoustic_substeps)
+    from legoesm.timestepping.split_explicit import SplitExplicitConfig
     state, hc, tm, mesh, base = dcmip25_tc2_init_mpas(
         create_voronoi_mesh(3), n_levels=10, subcase="b")
     hc3 = hc._replace(rho_ref=base.rho, theta_ref=base.theta,
                       exner_ref=base.exner)
     cfg = MPASCompressibleEulerConfig()
     state = state._replace(
+        u=state.u.replace(data=state.u.data.astype(jnp.float64)),
         theta_prime=state.theta_prime.replace(data=state.theta_prime.data + 0.5))
     def tend(m, terrain=None):
-        return mpas_compressible_euler_slow_tendencies(
-            state, mesh, hc3, m, cfg, terrain=terrain).du_dt.data
+        out = mpas_acoustic_substeps(
+            state, None, 1.0, 1, SplitExplicitConfig(), hc3, m, cfg, mesh,
+            terrain=terrain)
+        return out.u.data - state.u.data
 
     # All three compiled, so only the path selection differs.
     traced = jax.jit(tend)(tm)

@@ -89,6 +89,9 @@ ifs-source/
 # DATA (~187 KB), a required input the canopy turbulence reads, not a runtime
 # output.  Ships with the land package so legoESM needs no external clm-ml-jax.
 !packages/land/legoesm/land/canopy/clm_ml_backend/multilayer_canopy/data/*.nc
+# Exception: ICON's graupel wet-growth D_min table (dmin_wetgrowth_graupelhail_cosmo5.nc,
+# verbatim release copy, ~3.4 MB) -- committed MODEL DATA read by the ICON 2-moment port.
+!packages/atmosphere/legoesm/atmosphere/physics/microphysics/data/*.nc
 # `!src/legoesm/ml/data/` is the minimum un-ignore needed for git to
 # descend into the directory (since `data/` above ignores it).  That
 # ALONE would allow arbitrary non-`.py` files in.  Re-ignore

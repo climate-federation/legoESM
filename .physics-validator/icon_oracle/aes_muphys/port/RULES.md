@@ -146,3 +146,38 @@ The NWP port's table (`../../graupel_1mom/port/RULES.md`, R1-R16) applies unchan
 | V21 | per-column water closure test tolerance 1e-12, hard and default | a | a | a | 1e-12 |
 | V22 | temperature gradient test at cells on T thresholds (C1 band edge, FD error 10x/decade): accept first-order convergence, no check_grads there | a | b (shift T inside band) | a | a |
 | V23 | comparison-field check_grads replaced by an asserted FD sweep on its own projection: min r <= 1e-3 and >= 5x drops 1e-8 -> 1e-10 | b | b | a | b |
+
+## Stage 4 (2026-12-20): unused mo_aes_thermo helpers mapped to repo equivalents (vote Q10 author a / GLM a / codex c -> a; graupel_init/finalize Q11 a/a/a)
+
+The seven unused helpers are mapped in `docs/icon_port/icon_inventory.json` (commit `0154ae3780`). The mappings identify existing implementations for future callers. ICON AES `graupel_init` and `graupel_finalize` have no state and only print messages (`mo_aes_graupel.f90:89–97`).
+
+| ICON AES helper in `mo_aes_thermo.f90` | Repository equivalent | Constants, formula and guards |
+|---|---|---|
+| `potential_temperature` (226–237) | `thermodynamics.potential_temperature_from_temperature` | Both evaluate `T * (p_ref / p) ** (R_d / c_pd)`. The repo uses a power and ICON uses exp/log. The repo uses dry gas constant 287.05 versus ICON's 287.04 J/(kg K). Both use 100,000 Pa and 1004.64 J/(kg K) for reference pressure and dry heat capacity. The repo floors temperature at 50 K and clips pressure to 1–20,000,000 Pa. ICON uses the inputs directly. |
+| `dewpoint_temperature` (241–264) | `thompson_wrf._t_dew` | WRF liquid fit uses mixing ratio with a `1e-8` offset and epsilon 0.622 to compute vapour pressure before the log fit. ICON uses specific humidity and the liquid or ice Tetens coefficients according to ambient temperature. ICON caps the result at ambient temperature. WRF takes no ambient temperature argument. |
+| `specific_humidity` (268–281) | `thermo._specific_humidity_from_esat_cam` | Both use `epsilon * e / (p - (1 - epsilon) * e)` in the uncapped limit. The repo uses the shared epsilon from its gas constants and the CAM cap at vapour pressure equal to total pressure (smooth by default, exact with infinite sharpness). ICON uses its gas constants and the uncapped ratio. |
+| `dqsatdT` (345–353) | `thermo.saturation_specific_humidity_dT` | The repo differentiates the Bolton liquid fit and its specific-humidity conversion with a JVP (Bolton uses 611.2 Pa and 17.67 where ICON Tetens uses 610.78 Pa and 17.269), including the 150 K temperature floor, softplus denominator floor and smooth mixing-ratio cap. ICON takes precomputed saturation specific humidity and evaluates the analytic slope of its liquid Tetens fit directly. |
+| `dqsatdT_ice` (357–365) | `thermo.nemo_si3_dq_sat_dt_ice` | The repo takes temperature and pressure and uses the NEMO Goff–Gratch ice curve, its constants and evaluates the slope at the temperature floored to 180 K. ICON takes precomputed saturation specific humidity and evaluates its ice Tetens slope without a temperature floor. |
+| `vaporization_energy` (369–377) | `icon_graupel.icon_latent_heats(variable=True)`, first result | Same temperature-linear internal-energy form once ICON AES's `cvv = cpv - rv` is substituted. The repo uses the ICON NWP vapour heat capacity 1850 versus AES 1869.46 J/(kg K). The reference latent heat and liquid heat capacity agree. Both evaluate the linear expression directly. |
+| `sublimation_energy` (381–389) | `icon_graupel.icon_latent_heats(variable=True)`, second result | Same temperature-linear internal-energy form with the `-rv*T` term. The repo uses vapour heat capacity 1850 versus AES 1869.46 J/(kg K). The reference latent heat and ice heat capacity agree. Both evaluate the linear expression directly. |
+
+## Stage 5 (2026-12-21, stream small-rem): mo_aes_thermo helpers ported; Stage 4 mapping withdrawn
+
+The Stage 4 repo mappings are not equivalent (different constants and guards, table above), so they cannot count as mappings with an equivalence test. Votes in `/burg-archive/glab/users/pg2328/_codex_icon_review/small-rem/vote1.txt` (Claude / GLM glm-5.4 / codex, codex job 11902664):
+
+| vote | decision | Claude | GLM | codex |
+|---|---|---|---|---|
+| Q1 | port the 7 helpers bitwise into `icon_aes_graupel.py` with ICON AES constants; oracle = new BIND(C) entries in this wrapper; Stage 4 table kept as "not equivalent" cross-reference | a | a | a |
+| Q2 | `dewpoint_temperature` smooth default: phase `TK > tmelt` C1 step over `temperature_width_K`; `MIN(TK, td)` via `smooth_min_c1` with `limiter_rel_width`; widths 0 = ICON | a | a | a |
+| Q3 | fixtures: deterministic T/p/qv grid incl. tmelt and tmelt±0.1, plus the real 160x70 `icon_input`; 0 ULP eager and jit | a | a | a |
+| Q4 | two mutants: potential temperature via power; dewpoint with c3les/c3ies swapped | a | a | a |
+| Q5 | `saturation_adjustment`, `dqsatdT_rho` stay not ported, replaced by `saturation_adjustment_gsam` (user 2026-12-15); no equivalence test | a | a | a |
+| Q12 | `graupel_init` / `graupel_finalize` stay N/A (print-only) | a | a | a |
+
+Votes Q13 (oracle compiles a copy of `mo_aes_thermo.f90` with the single line `PUBLIC :: dqsatdT, dqsatdT_ice`; both helpers are PRIVATE and uncalled in ICON 2026.10) and Q14 (Cariolle mutant `pi*lat/180`): Claude a / GLM a / codex a.
+
+Evidence (pinned oracle job 11902824 at `06989124c7`, banked here; pinned pytest job 11902926 at `73ce12141a`): all 7 helpers 0 ULP eager and jit on the synthetic grid (900 points, incl. tmelt and tmelt±0.1) and the real 160x70 input; both mutants fail; the 10 existing fixtures and `meta.json` are byte-identical under the patched build; oracle/noflag/cov 131/131 bitwise; gcov: every line of the 7 helpers executed and both dewpoint branches taken (`banked/coverage.txt`, `banked/mo_aes_thermo_visibility.diff`).
+
+KNOWN DIFFERENCE (default widths, `tests/atmosphere/microphysics/unit/icon_aes_thermo_helpers_smooth_gaps.json`, 1e-6 rel / 1e-12 abs): `dewpoint_temperature` phase blend over [tmelt, tmelt+0.1 K] max 2.218691 K (synthetic; 0 on real input), smooth MIN max 0.478764 K synthetic / 0.685131 K real. Widths 0 recover ICON.
+
+Review (final head): Claude SHIP; GLM SHIP on the helper diff, FIX on one point (prove `test_no_saturation_reimpl[_icon_2mom.py]` pre-existing) resolved: it fails identically on main `f0ed885b76`; this branch does not touch that file. Gemini unavailable (403); GLM full-diff prompts timed out twice, so GLM reviewed the diff in two parts.

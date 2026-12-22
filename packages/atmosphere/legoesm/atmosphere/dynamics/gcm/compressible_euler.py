@@ -487,6 +487,7 @@ class CompressibleEulerConfig(NamedTuple):
                                           # storage dtype each stage, SSP-RK3 uses
                                           # rounding-safe combinations, and the
                                           # dry-mass fixer sums run in fp64.
+    hail_slot: int | None = None         # plane CRM slot from option_tracers
 
 
 # ==============================================================================

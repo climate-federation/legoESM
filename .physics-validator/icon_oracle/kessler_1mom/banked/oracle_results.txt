@@ -1,0 +1,18 @@
+RESULT probtest kessler_1 PASS
+ICON driver replay 9/9 fields bitwise
+RESULT FTZ control icon_input_kessler_1: IEEE oracle vs bank 0 differing values, changing oracle FP mode changes 24 values, FTZ oracle vs XLA 10/10 arrays bitwise
+JAX 0.9.1 XLA_FLAGS=--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp glibc-exp=True mutant=False
+RESULT base 32700/32700 bitwise coefs=5/5 mismatches={} coefficients=[]
+RESULT l_cv_off 32700/32700 bitwise coefs=5/5 mismatches={} coefficients=[]
+RESULT ldass_lhn 32700/32700 bitwise coefs=5/5 mismatches={} coefficients=[]
+RESULT no_diag 32700/32700 bitwise coefs=5/5 mismatches={} coefficients=[]
+RESULT qc0 32700/32700 bitwise coefs=5/5 mismatches={} coefficients=[]
+RESULT satpres_ifs 32700/32700 bitwise coefs=5/5 mismatches={} coefficients=[]
+RESULT subdomain 32700/32700 bitwise coefs=5/5 mismatches={} coefficients=[]
+RESULT dt180 32700/32700 bitwise coefs=5/5 mismatches={} coefficients=[]
+RESULT tunes 32700/32700 bitwise coefs=5/5 mismatches={} coefficients=[]
+RESULT rain_n0_factor 32700/32700 bitwise coefs=5/5 mismatches={} coefficients=[]
+RESULT switch_edges 950/950 bitwise coefs=5/5 mismatches={} coefficients=[]
+RESULT icon_input_kessler_1 100960/100960 bitwise coefs=5/5 mismatches={} coefficients=[]
+JAX 0.9.1 XLA_FLAGS=--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp glibc-exp=True mutant=True
+RESULT base 22945/32700 bitwise coefs=5/5 mismatches={'t': 1186, 'qv': 946, 'qr': 2598, 'prr_gsp': 295, 'ddt_tend_t': 1186, 'ddt_tend_qv': 946, 'ddt_tend_qr': 2598} coefficients=[]

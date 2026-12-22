@@ -233,3 +233,24 @@ def test_make_grid_validates():
 
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-v"]))
+
+
+@pytest.mark.parametrize("scheme,slots", [
+    ("icon_cloudice", 5), ("kessler", 3), ("icon_cloudice2mom", 10),
+])
+def test_pseudo_incompressible_microphysics_icon_stage5(scheme, slots):
+    from legoesm.atmosphere.physics.microphysics.config import KesslerConfig, MicrophysicsConfig
+
+    grid = pip.make_grid(_cfg(nx=8, ny=4, nz=10, n_tracers=slots))
+    config = MicrophysicsConfig(scheme=scheme, kessler=KesslerConfig(variant="icon"))
+    if scheme == "icon_cloudice2mom":
+        with pytest.raises(ValueError, match="domain latitude.*n_inact"):
+            pip.make_microphysics(grid, config, dt=1.0)
+        return
+
+    micro = pip.make_microphysics(grid, config, dt=1.0)
+    theta = _rest_state(grid).theta
+    tracers = jnp.zeros(theta.shape + (slots,)).at[..., 0].set(0.02)
+    dtheta, dtr, _ = micro(theta, tracers)
+    assert jnp.all(jnp.isfinite(dtheta))
+    assert jnp.any(dtr[..., 0] < 0)

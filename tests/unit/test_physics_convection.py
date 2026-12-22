@@ -7,8 +7,11 @@ schemes.
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import jax
 import jax.numpy as jnp
+import numpy as np
 import pytest
 
 from legoesm import constants
@@ -80,41 +83,6 @@ def _make_saturated_unstable_column(nlev=20, ncol=4):
     RH = jnp.where(sigma_full[None, :] > 0.7, 1.05, 0.5)
     q_v = RH * q_sat
 
-    return T, q_v, p_full, p_half
-
-
-def _make_dry_unstable_column(nlev=20, ncol=4):
-    """Conditionally-unstable, MODERATELY dry column (RH = 0.5 everywhere).
-
-    Relaxing toward ``q_ref = rh_ref * q_sat(T_moist)`` then NET-MOISTENS the
-    column (the cloud-layer mass-mean ``q_ref - q_v`` > 0), i.e. the Frierson
-    (2007) SHALLOW regime — the case the SBM column-water conservation fix
-    addresses.  ``_make_unstable_column`` (RH up to 0.95) net-DRIES, so it
-    cannot exercise the shallow branch.
-
-    RH = 0.5, NOT lower: the 2026-07-17 shallow-branch A/B showed the regime
-    splits in two.  STRONGLY moistening soundings (RH ~ 0.2, this fixture's
-    old value) are zeroed OUTRIGHT by the #771 drying gate — output
-    identically 0, so the "scheme fired" assertions below can never hold
-    (the fixture predated the gate and the test sat red).  At RH ~ 0.5 the
-    shallow redistribution cancels the column integral and the gate passes
-    the redistributed LOCAL tendencies — the LIVE conserving shallow regime
-    this test exists to pin (see test_sbm_faithful.py::
-    test_shallow_branch_is_live_in_the_moderate_moistening_regime).
-    """
-    p_s = 1.0e5
-    sigma_half = jnp.linspace(0.0, 1.0, nlev + 1)
-    sigma_full = 0.5 * (sigma_half[:-1] + sigma_half[1:])
-    p_half = jnp.broadcast_to((sigma_half * p_s)[None, :], (ncol, nlev + 1))
-    p_full = jnp.broadcast_to((sigma_full * p_s)[None, :], (ncol, nlev))
-
-    T_sfc = 300.0
-    T = T_sfc * jnp.clip(sigma_full, 0.01, None) ** 0.19
-    T = jnp.maximum(T, 200.0)
-    T = jnp.broadcast_to(T[None, :], (ncol, nlev))
-
-    q_sat = saturation_mixing_ratio(T, p_full)
-    q_v = 0.5 * q_sat  # moderate dryness -> the LIVE shallow regime (see docstring)
     return T, q_v, p_full, p_half
 
 
@@ -218,14 +186,13 @@ def test_moisture_conservation(scheme):
 
 
 def test_sbm_column_water_conserved_in_shallow_moistening_regime():
-    """CONSERVATION (truth tier): in the net-MOISTENING (Frierson 2007 shallow)
-    regime the deep references moisten the column with NO compensating sink —
-    ``col_net_drying`` clips to 0 so ``dq_c_conv_dt`` cannot absorb it — which
-    creates water from nothing.  The shallow branch shifts ``q_ref``/``T_ref``
-    so the column-integrated ``dq_v`` -> 0 (pure redistribution), giving
-    Σ(dq_v + dq_c)·dp/g ~ 0.  (Physics review: conv/sbm conservation, 2026-06-29.)
-    """
-    T, q_v, p_full, p_half = _make_dry_unstable_column()
+    """Isca's shallower branch redistributes vapour without precipitation."""
+    path = Path(__file__).parents[1] / "atmosphere/oracle_fixtures/sbm_qe.npz"
+    with np.load(path) as fx:
+        shallow = ((fx["ora_flag"] == 1) & (fx["ora_dq"].min(axis=1) < 0)
+                   & (fx["ora_dq"].max(axis=1) > 0))
+        T, q_v, p_full, p_half = (jnp.asarray(fx[k][shallow])
+                                  for k in ("T", "q", "p_full", "p_half"))
     out = _call_scheme("sbm", T, q_v, p_full, p_half)
     dp = p_half[:, 1:] - p_half[:, :-1]
     col_dqv = jnp.sum(out.dq_v_dt * dp / constants.g, axis=1)
@@ -237,13 +204,14 @@ def test_sbm_column_water_conserved_in_shallow_moistening_regime():
     assert float(jnp.sum(jnp.maximum(out.dq_v_dt, 0.0))) > 0.0   # moistening levels
     assert float(jnp.sum(jnp.maximum(-out.dq_v_dt, 0.0))) > 0.0  # drying levels
     gross = jnp.sum(jnp.abs(out.dq_v_dt) * dp / constants.g, axis=1)
+    assert bool(jnp.all(col_dqc == 0.0))
     for i in range(col_total.shape[0]):
-        if float(gross[i]) > 1e-10:
-            rel = abs(float(col_total[i])) / float(gross[i])
-            assert rel < 1e-4, (
-                f"sbm col {i}: shallow-regime water residual rel = {rel:.3e} "
-                f"(col_total={float(col_total[i]):.3e})"
-            )
+        assert float(gross[i]) > 1e-10
+        rel = abs(float(col_total[i])) / float(gross[i])
+        assert rel < 1e-4, (
+            f"sbm col {i}: shallow-regime water residual rel = {rel:.3e} "
+            f"(col_total={float(col_total[i]):.3e})"
+        )
 
 
 # ============================================================================
@@ -489,7 +457,9 @@ def test_cmt_gregory_1997_applies_stratospheric_gate():
     dp = p_half[:, 1:] - p_half[:, :-1]
     du_layer = jnp.diff(u_env, axis=-1, prepend=u_env[:, :1])
     flux_ref = -c_u * (M_u * gate) * du_layer
-    dflux_ref = jnp.diff(flux_ref, axis=-1, append=flux_ref[:, -1:])
+    # No convective momentum crosses the surface.
+    surface = jnp.zeros_like(flux_ref[:, -1:])
+    dflux_ref = jnp.diff(flux_ref, axis=-1, append=surface)
     g = constants.g
     du_dt_ref = -g * dflux_ref / dp
 
@@ -507,7 +477,7 @@ def test_cmt_gregory_1997_applies_stratospheric_gate():
     # value (gate is effectively closed at 35 hPa).
     flux_ungated = -c_u * M_u * du_layer
     dflux_ungated = jnp.diff(
-        flux_ungated, axis=-1, append=flux_ungated[:, -1:],
+        flux_ungated, axis=-1, append=surface,
     )
     du_dt_ungated = -g * dflux_ungated / dp
     ratio_top = float(jnp.abs(du_dt_func[0, 0])

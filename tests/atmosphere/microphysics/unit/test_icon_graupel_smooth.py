@@ -353,7 +353,7 @@ def test_snow_deposition_never_above_its_cap():
     zsvmax = jnp.asarray([1e-6, 1e-6, 1e-6, -1e-6])
     zsvidep = jnp.asarray([1e-6 - 1e-12, 9.9e-7, 0.0, 0.0])
     ssdep = jnp.asarray([5e-12, 5e-9, 5e-7, -3e-7])
-    out = np.asarray(ig._snow_dep_cap(sw, ssdep, zsvmax, zsvidep))
+    out = np.asarray(ig.snow_dep_cap(sw, ssdep, zsvmax, zsvidep))
     cap = np.asarray(zsvmax - zsvidep)
     assert (out[:3] <= cap[:3]).all() and (out[:3] > 0).all(), (out, cap)
     assert out[3] == -3e-7

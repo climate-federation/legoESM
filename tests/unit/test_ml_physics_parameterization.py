@@ -37,6 +37,8 @@ from legoesm.ml.physics import (
 from legoesm.ml.physics.io import PhysicsNormalizationBundle
 from legoesm.ml.normalization import NormalizationStats
 
+jax.config.update("jax_enable_x64", True)
+
 
 
 def _sq_fresh(T):

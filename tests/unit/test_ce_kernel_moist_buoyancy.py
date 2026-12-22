@@ -97,37 +97,25 @@ def _cgrid(q_c, moist=True, si=False, ib=False):
 SI = [(False, False), (True, False), (True, True)]
 
 
+@pytest.mark.parametrize("moist", [True, False])
 @pytest.mark.parametrize("si,ib", SI, ids=["explicit", "si", "si_implicit_buoy"])
-def test_cgrid_condensate_loading_pulls_down(monkeypatch, si, ib):
+def test_cgrid_step_refuses_water(si, ib, moist):
+    """#2900: the lane does not transport tracers, so a water-carrying state
+    (moist or passive) would not conserve water mass; the step refuses it."""
     from legoesm.atmosphere._future import compressible_euler_latlon_cgrid as cg
-    from legoesm.atmosphere.dynamics.gcm import primitive_eq_generic
-    assert cg.moist_density_temperature is primitive_eq_generic.moist_density_temperature
-    calls = []
-    real = cg.moist_density_temperature
-    monkeypatch.setattr(cg, "moist_density_temperature",
-                        lambda *a, **k: calls.append(1) or real(*a, **k))
-    # constant-pressure construction for the moist EOS: rho theta_rho =
-    # rho_0 theta_0 (theta' = 0, theta_rho = theta_0 (1 - q_c)) so pi' = 0 and
-    # only the condensate-loading buoyancy acts: both interfaces of the loaded
-    # cell accelerate downward.
-    q_c = 1e-2
-    st, grid, hc, tm, cfg = _cgrid(q_c, si=si, ib=ib)
-    rho0 = float(hc.rho_ref[4])
-    st = st._replace(rho_prime=st.rho_prime.at[6, 12, 4].set(rho0 / (1.0 - q_c) - rho0))
-    out = cg.cgrid_latlon_nh_step(st, grid, hc, tm, dt=2.0, config=cfg)
-    assert calls
-    assert float(out.w[6, 12, 4]) < -1e-4 and float(out.w[6, 12, 5]) < -1e-4
-    st, grid, hc, tm, cfg = _cgrid(1e-2, moist=False, si=si, ib=ib)
-    out_off = cg.cgrid_latlon_nh_step(st, grid, hc, tm, dt=2.0, config=cfg)
-    assert float(jnp.max(jnp.abs(out_off.w))) == 0.0  # passive water: rest stays rest
+    st, grid, hc, tm, cfg = _cgrid(1e-2, moist=moist, si=si, ib=ib)
+    for tr in (st.tracers, {"q_c": st.tracers["q_c"]}, {"q_v": st.tracers["q_v"]}):
+        with pytest.raises(ValueError, match="not be conserved"):
+            cg.cgrid_latlon_nh_step(st._replace(tracers=tr), grid, hc, tm, dt=2.0, config=cfg)
 
 
 @pytest.mark.parametrize("si,ib", SI, ids=["explicit", "si", "si_implicit_buoy"])
-def test_cgrid_zero_water_is_the_dry_run(si, ib):
+def test_cgrid_non_water_tracers_are_the_dry_run(si, ib):
     from legoesm.atmosphere._future import compressible_euler_latlon_cgrid as cg
     st, grid, hc, tm, cfg = _cgrid(0.0, si=si, ib=ib)
     th = st.theta_prime.at[3, 5, 2].set(1.0)
-    wet = cg.cgrid_latlon_nh_step(st._replace(theta_prime=th), grid, hc, tm, dt=2.0, config=cfg)
+    wet = cg.cgrid_latlon_nh_step(st._replace(theta_prime=th, tracers={"o3": th}), grid, hc, tm,
+                                  dt=2.0, config=cfg)
     dry = cg.cgrid_latlon_nh_step(st._replace(theta_prime=th, tracers={}), grid, hc, tm,
                                   dt=2.0, config=cfg)
     for k in ("u", "v", "w", "theta_prime", "rho_prime"):

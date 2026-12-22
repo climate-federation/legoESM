@@ -39,7 +39,7 @@ from legoesm.training.neural_gcm_spectral import (
     carry_to_spectral_state, spectral_rollout, spectral_state_to_carry,
 )
 
-from tests.unit.test_spectral_carry_tracer_set import _carry
+from scripts.validate.shared.spectral_carry import _carry
 
 
 def _state(n_max=5, nlev=4, q_v=1.0e-3):

@@ -3,6 +3,7 @@ sam -> kk2000) at the driver and the scheme, and every committed deck that
 runs Morrison names its law."""
 from pathlib import Path
 
+import jax
 import pytest
 import yaml
 
@@ -12,6 +13,8 @@ from legoesm.atmosphere.physics.microphysics.config import (
 from legoesm.atmosphere.physics.microphysics.morrison import (
     resolve_morrison_flavor)
 from legoesm.driver.config import ExperimentConfig
+
+jax.config.update("jax_enable_x64", True)
 
 ROOT = Path(__file__).resolve().parents[2]
 
