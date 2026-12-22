@@ -5386,12 +5386,11 @@ class ExperimentConfig(NamedTuple):
                 "them (CLI: --mpas-vert4-log-form-tracers with no names; YAML: "
                 "mpas_vert4_log_form_tracers: [])")
         from legoesm.atmosphere.dynamics.gcm.primitive_eq_generic import VERTICAL_FORMS
-        from legoesm.driver.component_factory import driver_solver_name, resolve_vertical_form
-        _run_vf = resolve_vertical_form(self)
         if d.vertical_form not in VERTICAL_FORMS + ("auto",):
             errors.append(f"dycore.vertical_form must be 'auto' or one of "
                           f"{VERTICAL_FORMS}, got {d.vertical_form!r}")
-        elif _run_vf != "legacy":
+        elif d.vertical_form not in ("legacy", "auto"):
+            from legoesm.driver.component_factory import driver_solver_name
             _solver = driver_solver_name(self)
             if _solver not in ("latlon_cgrid_primitive_equations",
                                "mpas_primitive_equations"):
@@ -5399,23 +5398,24 @@ class ExperimentConfig(NamedTuple):
                     f"dycore.vertical_form={d.vertical_form!r} is only wired into "
                     "the lat-lon C-grid and MPAS hydrostatic dycores; on solver "
                     f"{_solver!r} it would be silently inert.  Leave it at 'legacy'.")
-            if _run_vf.startswith("as83"):
+            if d.vertical_form.startswith("as83"):
                 # lat-lon runs as83 on sigma through the A = 0 hybrid view
                 if (g.vertical_coord == "sigma"
                         and _solver != "latlon_cgrid_primitive_equations"):
                     errors.append(
-                        f"dycore.vertical_form={_run_vf!r} needs a hybrid "
+                        f"dycore.vertical_form={d.vertical_form!r} needs a hybrid "
                         "vertical coordinate on MPAS (the sigma lid moves); use "
                         "'sb81_theta' or 'legacy' on vertical_coord='sigma'.")
             # serial-parity tests on these two lanes exist for the
             # Arakawa-Suarez forms only (MPI np=2 step, (2,2) tiled tendency)
             if (_solver == "latlon_cgrid_primitive_equations"
-                    and not _run_vf.startswith("as83")
+                    and not d.vertical_form.startswith("as83")
                     and (self.distributed or self.enable_tiled_dycore)):
                 errors.append(
                     f"dycore.vertical_form={d.vertical_form!r} is untested on the "
                     "lat-lon MPI and 2-D tiled lanes; they take 'legacy' or "
                     "'as83'.")
+        from legoesm.driver.component_factory import driver_solver_name
         if d.tracer_vertical_scheme not in (None, "sb", "van_leer"):
             errors.append("dycore.tracer_vertical_scheme must be None, 'sb' or 'van_leer'")
         else:
@@ -5488,6 +5488,8 @@ class ExperimentConfig(NamedTuple):
             errors.append(
                 "dycore.mpas_nu_vert4_tracer must be None or a finite number "
                 f">= 0 [1/s]; got {_nu4t!r}.")
+        from legoesm.driver.component_factory import resolve_vertical_form
+        _run_vf = resolve_vertical_form(self)
         if d.mpas_vert_advection_scheme == "ppm" and _run_vf != "legacy":
             errors.append(
                 "dycore.mpas_vert_advection_scheme='ppm' is wired into the MPAS "

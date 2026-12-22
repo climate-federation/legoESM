@@ -176,7 +176,7 @@ def _mpas_cfg(**kw):
     kw.setdefault("radiation", "gray")
     return ExperimentConfig(
         grid=GridConfig(grid_type="mpas", resolution=1, nlev=8,
-                        vertical_coord="hybrid"),
+                        vertical_coord="sigma"),
         dycore=DycoreConfig(dt=600.0, discretization="mpas"),
         output=OutputConfig(diag_days=1),
         days=1, dataset="analytical",
