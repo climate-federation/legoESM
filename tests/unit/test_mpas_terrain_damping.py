@@ -192,11 +192,10 @@ def test_fct_plateau_does_not_creep_at_the_default():
     assert float(q.min()) >= -1e-12          # measured -2.5e-17 (round-off)
 
 
-
 def _centred_layer_mass_residual(seed, one_sided=False):
     """Per-level sum over cells of A (dp dq/dt + q d(dp)/dt), d(dp)/dt =
     -div(u dp_edge), for the centred advective operator; and the scale it is
-    measured against (sum of A |dp dq/dt|)."""
+    measured against (sum of A (|dp dq/dt| + |q d(dp)/dt|))."""
     from legoesm.atmosphere.dynamics.gcm.tracer_transport_mpas import tracer_horizontal_advection
     q, u, dp, dpe = _fct_case(seed)
     if one_sided:
@@ -205,14 +204,15 @@ def _centred_layer_mass_residual(seed, one_sided=False):
     ddp = -divergence_cell_3d(u * dpe, MESH)
     a = MESH.areaCell[:, None, None]
     res = jnp.sum(a * (dp[..., None] * t + q * ddp[..., None]), axis=0)
-    return float(jnp.max(jnp.abs(res))), float(jnp.sum(a * jnp.abs(dp[..., None] * t)))
+    scale = jnp.sum(a * (jnp.abs(dp[..., None] * t) + jnp.abs(q * ddp[..., None])))
+    return float(jnp.max(jnp.abs(res))), float(scale)
 
 
 @pytest.mark.parametrize("seed", [0, 1, 2])
 def test_centred_advection_conserves_layer_mass_with_mean_edge_dp(seed):
-    """The centred operator conserves each layer's tracer mass exactly when
-    paired with the continuity's mean-of-cells dp_edge (per-edge cancellation
-    of the q_e dp jump, the q div(u) term and the continuity term)."""
+    """Semi-discrete identity, to round-off: the centred operator conserves
+    each layer's tracer mass when paired with the continuity's mean-of-cells
+    dp_edge.  Says nothing about the time integrator."""
     res, scale = _centred_layer_mass_residual(seed)
     assert res <= 1e-13 * scale
     # non-vacuous: a one-sided edge layer mass breaks the cancellation
@@ -221,17 +221,18 @@ def test_centred_advection_conserves_layer_mass_with_mean_edge_dp(seed):
 
 
 @pytest.mark.parametrize("seed", [0, 1])
-def test_centred_advection_grows_variance_where_wind_diverges(seed):
-    """sum A q dq/dt = 1/2 sum A q^2 div(u) for the centred operator: its only
-    source of area-weighted variance is the divergent wind (growth where
-    div u > 0), so it has no grid-scale damping of its own."""
+def test_centred_advection_second_moment_changes_only_through_divergence(seed):
+    """sum A q dq/dt = 1/2 sum A q^2 div(u) for the centred operator: the
+    global second moment (not variance) has no intrinsic damping term."""
     from legoesm.atmosphere.dynamics.gcm.tracer_transport_mpas import tracer_horizontal_advection
     q, u, _, _ = _fct_case(seed)
     a = MESH.areaCell[:, None, None]
     lhs = jnp.sum(a * q * tracer_horizontal_advection(q, u, MESH), axis=0)
-    rhs = 0.5 * jnp.sum(a * q ** 2 * divergence_cell_3d(u, MESH)[..., None], axis=0)
-    assert float(jnp.max(jnp.abs(rhs))) > 0.0
-    np.testing.assert_allclose(lhs, rhs, rtol=1e-10, atol=1e-12 * float(jnp.max(jnp.abs(rhs))))
+    term = 0.5 * a * q ** 2 * divergence_cell_3d(u, MESH)[..., None]
+    rhs, scale = jnp.sum(term, axis=0), float(jnp.sum(jnp.abs(term)))
+    assert float(jnp.max(jnp.abs(rhs))) > 1e-6 * scale
+    np.testing.assert_allclose(lhs, rhs, rtol=0.0, atol=1e-13 * scale)
+
 
 def test_fct_in_out_sums_bound_the_hard_sums_from_above():
     rng = np.random.default_rng(11)
