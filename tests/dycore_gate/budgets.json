@@ -30,9 +30,9 @@
    "deck": {
     "n_steps": 20,
     "dt": 300.0,
-    "mass0": 1.2053275017411072e+18,
+    "mass0": 1.2053275256487386e+18,
     "energy0": [
-     1.5435095008847036e+22
+     1.5435095449521854e+22
     ]
    },
    "measured": {
@@ -41,7 +41,7 @@
     "solver": "legoesm.atmosphere.dynamics.gcm.shallow_water_latlon_cgrid.CGridLatLonShallowWaterModel",
     "variant": "72x144 cfg=256667f17e"
    },
-   "note": "frozen legacy debt, may only decrease: measured max over the run (fp64, fixers off, 2 identical runs 2026-12-01) x1.25, rounded up to 2 significant digits, floor 1e-13 (round-off)"
+   "note": "frozen legacy debt, may only decrease: measured max over the run (fp64, fixers off, 2 identical runs 2026-12-01) x1.25, rounded up to 2 significant digits, floor 1e-13 (round-off); initial integrals re-measured 2026-12-22 on float64 grids and noise (the stored ones came from float32-built decks)"
   },
   "sw_cubed_sphere": {
    "kind": "legacy",
@@ -67,23 +67,23 @@
   "sw_mpas": {
    "kind": "legacy",
    "mass_rel_max": 1e-13,
-   "energy_rel_max": 3e-12,
+   "energy_rel_max": 2.8e-13,
    "energy_diagnostic": "exact",
    "deck": {
-    "n_steps": 20,
-    "dt": 600.0,
-    "mass0": 1.205378931521655e+18,
+    "n_steps": 40,
+    "dt": 300.0,
+    "mass0": 1.2053789441690908e+18,
     "energy0": [
-     1.5435937629631167e+22
+     1.5435937857944798e+22
     ]
    },
    "measured": {
-    "mass_rel_max": 2.123813460306164e-16,
-    "energy_rel_max": 2.380839604323552e-12,
+    "mass_rel_max": 2.1238134384077003e-16,
+    "energy_rel_max": 2.166993331265821e-13,
     "solver": "legoesm.atmosphere.dynamics.gcm.shallow_water_mpas.MPASShallowWaterModel",
     "variant": "ico4 cfg=315f4dddfb"
    },
-   "note": "frozen legacy debt, may only decrease: measured max over the run (fp64, fixers off, 2 identical runs 2026-12-01) x1.25, rounded up to 2 significant digits, floor 1e-13 (round-off)"
+   "note": "frozen legacy debt, may only decrease: measured max over the run (fp64, fixers off, 2 identical runs 2026-12-01) x1.25, rounded up to 2 significant digits, floor 1e-13 (round-off); initial integrals re-measured 2026-12-22 on float64 grids and noise (the stored ones came from float32-built decks); deck dt 600 -> 300 s at the same length: the 600 s drift (6.8e-12) was time truncation; energy limit lowered 3e-12 -> 2.8e-13 by the same x1.25 rule"
   },
   "pe_spectral": {
    "kind": "legacy",
@@ -144,9 +144,9 @@
    "deck": {
     "n_steps": 20,
     "dt": 30.0,
-    "mass0": 5.201843920902616e+18,
+    "mass0": 5.201843945109937e+18,
     "energy0": [
-     1.448642474877881e+24
+     1.4486688762591292e+24
     ]
    },
    "measured": {
@@ -155,7 +155,7 @@
     "solver": "legoesm.atmosphere.dynamics.gcm.primitive_eq_latlon_cgrid.CGridLatLonPrimitiveEquationModel",
     "variant": "36x72L8 cfg=08cbe75afa"
    },
-   "note": "frozen legacy debt, may only decrease: measured max over the run (fp64, fixers off, 2 identical runs 2026-12-01) x1.25, rounded up to 2 significant digits, floor 1e-13 (round-off)"
+   "note": "frozen legacy debt, may only decrease: measured max over the run (fp64, fixers off, 2 identical runs 2026-12-01) x1.25, rounded up to 2 significant digits, floor 1e-13 (round-off); initial integrals re-measured 2026-12-22 on float64 grids and noise (the stored ones came from float32-built decks)"
   },
   "pe_mpas": {
    "kind": "legacy",
@@ -165,9 +165,9 @@
    "deck": {
     "n_steps": 20,
     "dt": 300.0,
-    "mass0": 5.201843944627785e+18,
+    "mass0": 5.201843945109927e+18,
     "energy0": [
-     1.4486377639394815e+24
+     1.4486616270928352e+24
     ]
    },
    "measured": {
@@ -176,7 +176,7 @@
     "solver": "legoesm.atmosphere.dynamics.gcm.primitive_eq_mpas.MPASPrimitiveEquationModel",
     "variant": "ico4L8 cfg=6fe6eb2c82"
    },
-   "note": "frozen legacy debt, may only decrease: measured max over the run (fp64, fixers off, 2 identical runs 2026-12-01) x1.25, rounded up to 2 significant digits, floor 1e-13 (round-off)"
+   "note": "frozen legacy debt, may only decrease: measured max over the run (fp64, fixers off, 2 identical runs 2026-12-01) x1.25, rounded up to 2 significant digits, floor 1e-13 (round-off); initial integrals re-measured 2026-12-22 on float64 grids and noise (the stored ones came from float32-built decks)"
   },
   "nh_cubed_sphere": {
    "kind": "legacy",

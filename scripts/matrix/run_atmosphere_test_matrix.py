@@ -771,6 +771,27 @@ def _apply_jet_strength_floor(
     return ok, notes
 
 
+# --- Held-Suarez wind ceiling -----------------------------------------------
+# Idealised Held-Suarez-forced rows peak at 15-35 m/s on every grid.  The
+# 1000 m/s blow-up threshold passed a run that reached 731 m/s.
+_HELD_SUAREZ_MAX_WIND_MS = 150.0
+
+
+def _apply_held_suarez_wind_ceiling(
+    ok: bool, notes: str, max_wind_series, radiation: str,
+) -> tuple[bool, str]:
+    """FAIL an idealised Held-Suarez-forced run whose recorded wind exceeds
+    the ceiling at ANY sample.  Reads the ``max_wind`` series, not the time
+    loop's blow-up metric: that metric is a temperature on the spectral grid."""
+    peak = float(np.max(max_wind_series)) if len(max_wind_series) else float("nan")
+    # ``not (<=)`` also catches NaN; the runners force every label but
+    # "rrtmgp" with Held-Suarez
+    if radiation != "rrtmgp" and not (peak <= _HELD_SUAREZ_MAX_WIND_MS):
+        return False, (f"{notes}; WIND CEILING peak max|v|={peak:.1f} > "
+                       f"{_HELD_SUAREZ_MAX_WIND_MS:.0f} m/s")
+    return ok, notes
+
+
 # --- Matrix known-failures (#1029) ------------------------------------------
 # (case, grid, vertical_coord) -> {issue, min_days} for cases whose numerical
 # BLOWUP (status FAIL) is EXPECTED and tracked by an open issue — reported as
@@ -5271,6 +5292,8 @@ def run_held_suarez(tc: TestCase, output_dir: Path, days: float, *,
     ok, notes = _apply_mass_drift_tolerance(
         ok, notes, mass_drift, HELD_SUAREZ_MASS_DRIFT_TOL,
         n_samples=len(diag.get("mass", [])))
+    ok, notes = _apply_held_suarez_wind_ceiling(
+        ok, notes, diag.get("max_wind", []), radiation)
     # #1028: a full run that never develops a jet is a dead-circulation FAIL,
     # not a PASS. No-op for quick runs and the topo case (see helper).
     ok, notes = _apply_jet_strength_floor(ok, notes, max_wind, tc.case, days)
@@ -7330,6 +7353,8 @@ def run_amip(tc: TestCase, output_dir: Path, days: float, *,
     ok, notes = _apply_mass_drift_tolerance(
         ok, notes, mass_drift, _DYCORE_MASS_DRIFT_TOL,
         n_samples=len(diag.get("mass", [])))
+    ok, notes = _apply_held_suarez_wind_ceiling(
+        ok, notes, diag.get("max_wind", []), radiation)
     if tc.grid_type == "latlon":
         notes = f"{notes}; {_LATLON_A_H_PRESSURE_SURFACES_NOTE}"
 

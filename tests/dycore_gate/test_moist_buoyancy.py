@@ -60,12 +60,9 @@ def _legs(species):
 
 #: shrunk 2026-12-13 after #2756 (moisture in buoyancy) merged: the
 #: spectral, lat-lon and MPAS PE and the spectral and MPAS NH direct probes
-#: pass; the PE entries stay only for their driver-route / driver-state
-#: holds below
+#: pass.  Shrunk 2026-12-22: on float64-built grids the spectral and MPAS PE
+#: driver routes are bitwise dry too, so their last holds are gone
 FROZEN_MOIST_PENDING = {
-    "moist_pe_spectral": (),
-    "moist_pe_latlon": (),
-    "moist_pe_mpas": (),
     "moist_pe_cubed_sphere": _legs(_KESSLER)[1:],
     "moist_nh_cubed_sphere": _legs(_KESSLER)[1:],
 }
@@ -134,11 +131,9 @@ def test_moist_exemptions_are_frozen():
     assert got == FROZEN_MOIST_EXEMPT
 
 
-#: the driver routes' extra held classes as introduced (shrink only)
-FROZEN_ROUTE_PENDING = {
-    "moist_pe_spectral": ("dry_bitwise",),
-    "moist_pe_mpas": ("dry_bitwise",),
-}
+#: the driver routes' extra held classes as introduced (shrink only).
+#: Emptied 2026-12-22 (see FROZEN_MOIST_PENDING)
+FROZEN_ROUTE_PENDING: dict[str, tuple[str, ...]] = {}
 
 
 #: the driver-state holds as introduced (shrink only).  Emptied

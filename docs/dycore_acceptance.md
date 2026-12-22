@@ -382,12 +382,14 @@ tier 1.
   - The probes' tracer layouts must equal the driver's tracer registries
     (`moisture_registry_for`: Kessler `q_v, q_c, q_r`; Morrison/Thompson
     `q_v, q_c, q_r, q_i, q_s, q_g, ...`).
-  - Found by the driver route (held in `MOIST_PENDING` `driver_route`): the
-    production MPAS PE and spectral PE configs break the zero-moisture
-    parity (p_s 5.8e-11 Pa, lnps_hat 7.1e-15 after one step). On MPAS
-    the cause is confirmed: the production mass fixer (`fix_mass=True`);
-    with it off the step is bit-identical. FV3 duo's factory deck (km=5)
-    holds its own mixed-leg signature.
+  - Found by the driver route: the production MPAS PE and spectral PE
+    configs broke the zero-moisture parity at round-off through the mass
+    fixer (`fix_mass=True`). On float64-built grids both are bit-identical
+    with the fixer on, and the holds were removed 2026-12-22. KNOWN
+    DIFFERENCE, not gated: on float32-built grids (the default policy) the
+    mismatch remains (MPAS p_s 1.7e-10 Pa after two steps, spectral
+    lnps_hat 7.1e-15 after one). FV3 duo's factory deck (km=5) holds its
+    own mixed-leg signature.
   - **Driver-initialized state**
     (`test_driver_initialized_state_carries_and_keeps_moisture`): for every
     route row, `ModelDriver(<Kessler deck>).setup()` must hold the factory
@@ -769,9 +771,9 @@ diagnostics; see "Known debt"):
   - FV3 duo (both arms): virtual temperature but no condensate loading
     (its NH arm's zero-moisture parity with the dry arm passes since
     #2756).
-  - driver route of the spectral and MPAS PE: the production mass fixer
-    makes zero moisture differ from no tracers at round-off
-    (`dry_bitwise`: lnps_hat 7.1e-15, p_s 5.8e-11 Pa).
+  The driver-route holds of the spectral and MPAS PE were removed
+  2026-12-22 (bit-identical on float64-built grids; see the driver route
+  above for the float32 remainder).
   An entry may now hold no direct class (`fails: []`) only while it
   holds a driver-route class or a driver-state gap.
 - The retired cube shallow-water classes, measured as the cube-ocean

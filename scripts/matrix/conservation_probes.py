@@ -1125,7 +1125,9 @@ def probe_sw_latlon(n_steps=20, dt=300.0):
                      n_steps=n_steps, dt=dt, notes="W2, 72x144, fixers off")
 
 
-def probe_sw_mpas(n_steps=20, dt=600.0):
+def probe_sw_mpas(n_steps=40, dt=300.0):
+    # dt 300 s, not 600: at 600 s the drift is RK4 time truncation (6.8e-12,
+    # falling ~31x per halving to round-off), which hides a leak below it.
     from legoesm.atmosphere.dynamics.gcm.shallow_water_mpas import (
         MPASShallowWaterConfig,
         MPASShallowWaterModel,

@@ -143,10 +143,15 @@ def test_gated_cores_have_matrix_coverage_or_a_frozen_exception():
 #: its own dynamics update next to the delegated core call is a reviewed
 #: change, not a silent expansion of the exemption
 FROZEN_WRAPPER_SOURCE = {
+    # Spectral, lat-lon and ICON re-bound 2026-12-22, diffs reviewed since
+    # 50963910df: #2949 turbulence kinematics handed to physics, #3014
+    # convective surface diagnostics, #3012 option-tracer units and optional
+    # omega handed to physics, and (ICON) heights on the physics coordinate.
+    # All on the physics side; the step still delegates to the same core.
     "legoesm.atmosphere.dynamics.gcm.spectral_column.SpectralColumnModel":
-        "a05e19dabb2a2f0c",
+        "54cc86114c40a3f4",
     "legoesm.atmosphere.dynamics.gcm.latlon_cgrid_column."
-    "LatLonCGridColumnModel": "cd3b46de8d4856f8",
+    "LatLonCGridColumnModel": "7e91fa0edbf59cea",
     # re-bound 2026-12-13 (#2756): the wrapper only gained the
     # water_mass_slots declaration forwarded to its physics coupling; the
     # dynamics is still delegated to its core. Re-bound 2026-12-19 (#2975):
@@ -164,7 +169,7 @@ FROZEN_WRAPPER_SOURCE = {
     # the step's delegation is unchanged.
     # Main bb64ca2248 (2026-12-19, #2975): one source comment only.
     "legoesm.atmosphere.dynamics.gcm.icon_nh_column.ICONColumnModel":
-        "c48df21677fd0bf8",
+        "945bb9e89f3126cd",
     # Reviewed 2026-12-19: step = icon_nh_step on each device's owned + halo
     # rows with halo fills; no dynamics of its own.
     "legoesm.atmosphere.dynamics.gcm.icon_nh_spmd.ICONShardedStep":

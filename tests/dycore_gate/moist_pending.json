@@ -1,48 +1,6 @@
 {
   "_doc": "MOIST_PENDING (CODEOWNERS-protected): open violations of the STRICT moist-buoyancy rule, being fixed on the tracking branch. May only SHRINK (tests/dycore_gate/test_moist_buoyancy.py ratchets it against the base commit and a frozen copy). Each probe still RUNS, xfail(strict=True): a fix makes it XPASS and fails the gate until the entry (or the fixed class) is removed. 'fails' = the held-open legs / 'dry_bitwise'; any other failure is a hard gate failure. 'held_ratio' = each held leg's failure signature (0.0 = passive: moisture leaves the gated fields bit-unchanged; else [ratio, cos] per field, kept within MOIST_HELD_TOL); 'held_dry' = the held q=0-vs-dry max |diff| per field (may not grow beyond MOIST_HELD_DRY_FACTOR or appear in a new field). Measured 2026-12-01 on e58acc332a. 'driver_route' = what the driver-route probe (the production factory's moist/dry configs) is additionally held to: extra 'fails', its own held_ratio / held_dry signatures; same shrink-only rules. Since #2756 (2026-12-13) an entry may hold NO direct class ('fails': []) when it holds a 'driver_route' class or a 'driver_state' gap ('driver_state' = the driver-initialized dycore state carries no moisture; xfail(strict) on test_driver_initialized_state_carries_and_keeps_moisture, removable only). Held leg signatures are [ratio, cos] after one step, [ratio2, cos2] after two and [ratio_t, cos_t] of the second transition (extended 2026-12-13, first pair unchanged); held_dry keys '<field>@2' are the second step's zero-moisture mismatch.",
   "pending": {
-    "moist_pe_spectral": {
-      "fails": [],
-      "branch": "work/moist-buoyancy",
-      "reason": "direct probe PASSES since #2756 (moisture enters buoyancy); held only on the driver route below",
-      "driver_route": {
-        "fails": [
-          "dry_bitwise"
-        ],
-        "held_dry": {
-          "lnps_hat": [
-            7.11e-15,
-            4.47e-16
-          ],
-          "T_hat@2": [
-            1.62e-27,
-            1.13e-28
-          ]
-        },
-        "reason": "the PRODUCTION factory config (Kessler deck, fixers as the driver sets them) with zero-moisture tracers is not bit-identical to the same config with no tracers (lnps_hat max |diff| 7.1e-15 after one step); PLAUSIBLE cause: the production mass fixer, as confirmed on MPAS PE"
-      }
-    },
-    "moist_pe_mpas": {
-      "fails": [],
-      "branch": "work/moist-buoyancy",
-      "reason": "direct probe PASSES since #2756 (moisture enters buoyancy); held only on the driver route below",
-      "driver_route": {
-        "fails": [
-          "dry_bitwise"
-        ],
-        "held_dry": {
-          "p_s": [
-            5.83e-11,
-            5.83e-11
-          ],
-          "p_s@2": [
-            1.31e-10,
-            1.31e-10
-          ]
-        },
-        "reason": "the PRODUCTION factory config (Kessler deck, fixers as the driver sets them) with zero-moisture tracers is not bit-identical to the same config with no tracers (p_s max |diff| 5.8e-11 Pa after one step); CONFIRMED cause: the production mass fixer (fix_mass=True; with it off the same configs are bit-identical)"
-      }
-    },
     "moist_pe_cubed_sphere": {
       "fails": [
         "condensate:q_c",

@@ -50,7 +50,9 @@ FROZEN_LEGACY: dict[str, tuple[float, float | None, str, str]] = {
     "sw_cubed_sphere": (1e-13, 9e-07,
         "legoesm.core.fv3_duo_stepper.advance_duo_outer_step",
         "km=1 C24 cfg=b0f4a4a1cd"),
-    "sw_mpas": (1e-13, 3e-12,
+    # energy lowered 3e-12 -> 2.8e-13 2026-12-22: probe dt halved (the old
+    # deck measured time truncation)
+    "sw_mpas": (1e-13, 2.8e-13,
         "legoesm.atmosphere.dynamics.gcm.shallow_water_mpas.MPASShallowWaterModel",
         "ico4 cfg=315f4dddfb"),
     "pe_spectral": (7.5e-12, 1.3e-11,
