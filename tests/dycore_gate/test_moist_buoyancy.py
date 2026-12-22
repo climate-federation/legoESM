@@ -48,7 +48,8 @@ PENDING = json.loads((HERE / PENDING_FILE).read_text())["pending"]
 #: MOIST_PENDING as introduced (2026-12-01): the JSON may only be a SUBSET
 #: (entries and failure classes); shrink this with the JSON when a core is
 #: fixed, never grow it
-_BULK = ("q_c", "q_r", "q_i", "q_s", "q_g")
+_BULK = ("q_c", "q_r", "q_i", "q_s", "q_g", "q_h")
+_STANDARD = ("q_c", "q_r", "q_i", "q_s", "q_g")
 _KESSLER = ("q_c", "q_r")
 
 
@@ -243,9 +244,17 @@ ROUTE_DECK_RES = {"latlon": 36, "mpas": 4}
 
 #: rows whose moist (Kessler) driver deck carries a different tracer layout
 #: than the direct probe: the route re-runs the probe in the driver's
-#: layout (the plane's direct probe uses the six bulk slots; Kessler runs
-#: three)
-DRIVER_ROUTE_LAYOUT = {("nonhydrostatic", "plane", "plane"): "kessler"}
+#: layout (the plane's direct probe uses seven bulk slots, including
+#: explicitly declared hail; Kessler runs three). PE Kessler products
+#: declare the five standard condensates, without an option hail tracer.
+DRIVER_ROUTE_LAYOUT = {
+    ("nonhydrostatic", "plane", "plane"): "kessler",
+    ("hydrostatic", "spectral", "gaussian"): "standard",
+    ("hydrostatic", "centered", "latlon"): "standard",
+    ("hydrostatic", "finite_volume", "latlon"): "standard",
+    ("hydrostatic", "latlon_cgrid", "latlon"): "standard",
+    ("hydrostatic", "mpas", "mpas"): "standard",
+}
 
 #: in-scope rows the driver REFUSES to run moist (no moist driver route):
 #: row -> the refusal text.  If the driver starts accepting one, this test
@@ -291,9 +300,16 @@ def test_driver_route_selects_the_moist_arm(row):
     assert not errs, "\n".join(errs)
     kw, fields = {}, FROZEN_MOIST_FIELDS[probe]
     if row in DRIVER_ROUTE_LAYOUT:
-        assert DRIVER_ROUTE_LAYOUT[row] == "kessler" and probe not in PENDING
-        kw = {"layout": "kessler"}
-        fields = _all(_KESSLER, *fields["vapour"])
+        layout = DRIVER_ROUTE_LAYOUT[row]
+        if layout == "standard":
+            # Fixed expectation, not inferred from whatever the product loads.
+            assert moist.config.condensate_species == _STANDARD
+            species = _STANDARD
+        else:
+            assert layout == "kessler" and probe not in PENDING
+            species = _KESSLER
+        kw = {"layout": layout}
+        fields = _all(species, *fields["vapour"])
     result = MOIST_PROBES[probe](cfg=moist.config, dry_cfg=dry.config, **kw)
     print(json.dumps(result.as_dict(), default=str))
     verdict, msgs = moist_gate_verdict(
@@ -613,9 +629,14 @@ def test_probe_tracer_layouts_are_the_drivers():
     )
     assert ("q_v",) + kessler_species() == tuple(
         moisture_registry_for("kessler").names)
+    assert bulk_species() == _BULK
+    assert bulk_species("standard") == _STANDARD
+    with pytest.raises(ValueError, match="bulk tracer layout"):
+        bulk_species("unknown")
     for scheme in ("morrison", "thompson"):
         names = tuple(moisture_registry_for(scheme).names)
-        assert names[:1 + len(bulk_species())] == ("q_v",) + bulk_species()
+        assert names[:1 + len(_STANDARD)] == ("q_v",) + _STANDARD
+        assert "q_h" not in names  # hail is an option, never a number slot
 
 
 # ---- planted failures ---------------------------------------------------------
@@ -1174,3 +1195,73 @@ def test_planted_driver_route_verdict_mismatch_fails():
     # direct held, route passes or fails differently: fail
     assert driver_route_verdict_failures("pass", held, [])
     assert driver_route_verdict_failures("fail", held, ["x"])
+
+
+@pytest.mark.parametrize("row", [
+    ("hydrostatic", "spectral", "gaussian"),
+    ("hydrostatic", "latlon_cgrid", "latlon"),
+    ("hydrostatic", "mpas", "mpas"),
+], ids=lambda r: "-".join(r))
+def test_factory_hail_option_loads_each_bulk_species_once(row, monkeypatch):
+    """Certify loading, not zero-moisture bitwise parity, of the hail product."""
+    from tests.dycore_gate import test_factory_products as factory
+
+    original = factory.deck_config
+
+    def hail_deck(row, microphysics="none", res=None):
+        cfg = original(row, microphysics, res)
+        if microphysics == "seifert_beheng":
+            cfg = cfg._replace(seifert_beheng_variant="icon_2mom")
+        return cfg
+
+    monkeypatch.setattr(factory, "deck_config", hail_deck)
+    res = ROUTE_DECK_RES.get(row[2])
+    dry = factory._build(row, "none", res)
+    moist = factory._build(row, "seifert_beheng", res)
+    assert moist.config.condensate_species == _BULK
+    probe = DRIVER_MOIST_ROUTES[row][0]
+    result = MOIST_PROBES[probe](cfg=moist.config, dry_cfg=dry.config)
+    print(json.dumps(result.as_dict(), default=str))
+    assert "condensate:q_h" in result.legs
+    failures = check_moist_result(result, REGISTRY, FROZEN_MOIST_FIELDS[probe])
+    # Keep the independent dry-product comparison visible above: spectral
+    # and MPAS currently differ by roundoff on this option lane. Existing
+    # strict dry-bitwise gates remain unchanged; this test scores loading.
+    assert not {kind: msgs for kind, msgs in failures.items()
+                if kind != "dry_bitwise" and msgs}
+    assert not hail_option_dry_debt_failures(row, result.dry_maxdiff)
+
+
+# Regression ceilings for UNRESOLVED option-vs-dry bitwise debt, not a
+# bitwise-parity acceptance allowance. Measured twice without config edits.
+_HAIL_OPTION_DRY_CEILING = {
+    ("hydrostatic", "spectral", "gaussian"): {
+        "lnps_hat": (7.105427357601002e-15, 4.467143906068795e-16),
+        "T_hat@2": (1.6155871338926322e-27, 1.1250897028748757e-28)},
+    ("hydrostatic", "latlon_cgrid", "latlon"): {},
+    ("hydrostatic", "mpas", "mpas"): {
+        "p_s@2": (1.7462298274040222e-10, 1.7462298274040222e-10)},
+}
+
+
+def hail_option_dry_debt_failures(row, differences):
+    ceilings = _HAIL_OPTION_DRY_CEILING[row]
+    return [field for field, values in differences.items()
+            if field not in ceilings or len(values) != 2
+            or not all(np.isfinite(v) and 0 <= v <= bound
+                       for v, bound in zip(values, ceilings[field]))]
+
+
+def test_hail_option_dry_debt_tracker_rejects_growth_and_new_fields():
+    row = ("hydrostatic", "spectral", "gaussian")
+    baseline = _HAIL_OPTION_DRY_CEILING[row]
+    assert not hail_option_dry_debt_failures(row, baseline)
+    field = "lnps_hat"
+    assert baseline[field][0] > 0
+    assert hail_option_dry_debt_failures(
+        row, {**baseline, field: (2 * baseline[field][0], baseline[field][1])})
+    assert hail_option_dry_debt_failures(row, {**baseline, "new_field": (0, 0)})
+    for malformed in ((), (0,), (0, 0, 0), (float("nan"), 0)):
+        assert hail_option_dry_debt_failures(row, {field: malformed})
+    assert hail_option_dry_debt_failures(
+        ("hydrostatic", "latlon_cgrid", "latlon"), {field: (0, 0)})

@@ -578,11 +578,17 @@ def density_temperature_rel(qd: dict, condensate: tuple):
 
 
 #: the production condensate species: the bulk-microphysics water set
-#: (spectral/lat-lon/MPAS PE dicts; plane tracer slots 1..5 in this order)
+#: (spectral/lat-lon/MPAS PE dicts; plane condensate slots 1..6)
 #: and the Kessler slot layout (FV3 duo, spectral NH, MPAS NH)
-def bulk_species():
+def bulk_species(layout="bulk"):
+    """Full bulk water set, or the standard host layout without option hail."""
     from legoesm.core.conservation import CONDENSATE_TRACERS
-    return tuple(CONDENSATE_TRACERS)
+    from legoesm.atmosphere.physics.microphysics.config import condensate_mass_species
+    if layout == "bulk":
+        return tuple(CONDENSATE_TRACERS)
+    if layout == "standard":
+        return condensate_mass_species("kessler")
+    raise ValueError(f"bulk tracer layout {layout!r}")
 
 
 def kessler_species():
@@ -628,7 +634,7 @@ def _sigma_water(q: dict | None, p_s, dsigma, area) -> float:
 # hydrostatic PE (T and total p_s fixed)
 # ---------------------------------------------------------------------------
 
-def probe_moist_pe_spectral(*, cfg=None, dry_cfg=None):
+def probe_moist_pe_spectral(*, cfg=None, dry_cfg=None, layout="bulk"):
     from legoesm.atmosphere.dynamics.gcm.spectral_pe import (
         SpectralPEConfig,
         SpectralPrimitiveEquationModel,
@@ -647,7 +653,7 @@ def probe_moist_pe_spectral(*, cfg=None, dry_cfg=None):
         fix_mass=False, anchor_mass_to_initial=False, energy_fixer=False))
     pat = (sphere_bump(np.asarray(grid.lat2d), np.asarray(grid.lon2d))[..., None]
            * level_profile(sigma.n_levels))
-    cond = bulk_species()
+    cond = bulk_species(layout)
 
     def tr(qd):
         return {n: Field(data=jnp.asarray(a), name=n,
@@ -679,7 +685,7 @@ def probe_moist_pe_spectral(*, cfg=None, dry_cfg=None):
             sigma.dsigma, grid.grid_area),
         convention="hydrostatic", variant="T21L8",
         notes="isothermal 300 K rest; grid-space tracer dict q_v + "
-              "q_c/q_r/q_i/q_s/q_g")
+              "q_c/q_r/q_i/q_s/q_g (plus q_h in bulk layout)")
 
 
 def probe_moist_pe_speedy(*, cfg=None, dry_cfg=None):
@@ -731,10 +737,10 @@ def probe_moist_pe_speedy(*, cfg=None, dry_cfg=None):
             / constants.g),
         convention="hydrostatic", variant="T30L8",
         notes="SPEEDY rest atmosphere (flat); grid-space tracer dict q_v + "
-              "q_c/q_r/q_i/q_s/q_g")
+              "q_c/q_r/q_i/q_s/q_g (plus q_h in bulk layout)")
 
 
-def probe_moist_pe_latlon(*, cfg=None, dry_cfg=None):
+def probe_moist_pe_latlon(*, cfg=None, dry_cfg=None, layout="bulk"):
     from legoesm.atmosphere.dynamics.gcm.primitive_eq_latlon_cgrid import (
         CGridLatLonPrimitiveEquationConfig,
         CGridLatLonPrimitiveEquationModel,
@@ -756,7 +762,7 @@ def probe_moist_pe_latlon(*, cfg=None, dry_cfg=None):
             fix_mass=False, anchor_mass_to_initial=False, energy_fixer=False))
     pat = (sphere_bump(np.asarray(grid.lat2d), np.asarray(grid.lon2d))[..., None]
            * level_profile(sigma.n_levels))
-    cond = bulk_species()
+    cond = bulk_species(layout)
 
     def tr(qd):
         return {n: jnp.asarray(a) for n, a in qd.items()}
@@ -780,10 +786,10 @@ def probe_moist_pe_latlon(*, cfg=None, dry_cfg=None):
         water_mass=lambda st: _sigma_water(st.tracers, st.p_s, sigma.dsigma,
                                            grid.area),
         notes="HS isothermal 280 K rest (no noise); tracer dict q_v + "
-              "q_c/q_r/q_i/q_s/q_g")
+              "q_c/q_r/q_i/q_s/q_g (plus q_h in bulk layout)")
 
 
-def probe_moist_pe_mpas(*, cfg=None, dry_cfg=None):
+def probe_moist_pe_mpas(*, cfg=None, dry_cfg=None, layout="bulk"):
     from legoesm.atmosphere.dynamics.gcm.primitive_eq_mpas import (
         MPASPrimitiveEquationConfig,
         MPASPrimitiveEquationModel,
@@ -810,7 +816,7 @@ def probe_moist_pe_mpas(*, cfg=None, dry_cfg=None):
         fix_mass=False, anchor_mass_to_initial=False, energy_fixer=False))
     pat = (sphere_bump(np.asarray(mesh.latCell), np.asarray(mesh.lonCell))
            [:, None] * level_profile(sigma.n_levels))
-    cond = bulk_species()
+    cond = bulk_species(layout)
 
     def tr(qd):
         return {n: Field(data=jnp.asarray(a), name=n, units="kg/kg")
@@ -840,7 +846,7 @@ def probe_moist_pe_mpas(*, cfg=None, dry_cfg=None):
             for q in st.tracers.values()) / constants.g),
         convention="hydrostatic", variant="ico4L8",
         notes="HS isothermal 280 K rest (no noise); tracer dict q_v + "
-              "q_c/q_r/q_i/q_s/q_g")
+              "q_c/q_r/q_i/q_s/q_g (plus q_h in bulk layout)")
 
 
 # ---------------------------------------------------------------------------
@@ -1201,7 +1207,7 @@ def probe_moist_nh_icon(*, cfg=None, dry_cfg=None):
 def _plane_moist(name: str, *, spectral: bool, cfg=None, dry_cfg=None,
                  layout: str = "bulk"):
     """Plane NH core on a small rest deck (the ``nh_plane`` settings).
-    Moisture: tracer slots ``[q_v, q_c, q_r, q_i, q_s, q_g]`` (``q_v`` +
+    Moisture: tracer slots ``[q_v, q_c, q_r, q_i, q_s, q_g, q_h]`` (``q_v`` +
     the bulk condensate set in slot order).  SAM-form buoyancy is relative
     to the LEVEL MEAN, so the dry equivalent heats by the level-mean-removed
     density-temperature increment at fixed pressure (exact isobaric:
@@ -1230,7 +1236,9 @@ def _plane_moist(name: str, *, spectral: bool, cfg=None, dry_cfg=None,
         sponge_coeff=0.05, sponge_width=1000.0, hyperdiff_coeff=0.0,
         hyperdiff_rho_coeff=0.0, hyperdiff_w_coeff=0.0,
         semi_implicit_acoustic=False, use_coriolis=False,
-        fix_mass=False, anchor_mass_to_initial=False)
+        fix_mass=False, anchor_mass_to_initial=False,
+        hail_slot=((1 + bulk_species().index("q_h"))
+                   if layout == "bulk" else None))
     cls = (SpectralPlaneCompressibleEulerModel if spectral
            else PlaneCompressibleEulerModel)
     # the moist arm is the PRODUCTION default (moist_buoyancy defaults on)
@@ -1312,7 +1320,7 @@ def _plane_moist(name: str, *, spectral: bool, cfg=None, dry_cfg=None,
         notes=("rest state; non-negative x-and-y-structured anomaly; "
                "moist_buoyancy=True vs the dry configuration "
                "(moist_buoyancy=False, no tracer slots); slots "
-               "[q_v, q_c, q_r, q_i, q_s, q_g]"))
+               "[q_v, q_c, q_r, q_i, q_s, q_g, q_h]"))
 
 
 def probe_moist_nh_plane(*, cfg=None, dry_cfg=None, layout="bulk"):
