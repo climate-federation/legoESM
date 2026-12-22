@@ -26,6 +26,8 @@ from legoesm.land.soil_grid import make_soil_grid, SoilGridConfig, SoilGrid
 from legoesm.core.coupling_fields import AtmToSurface, TileResponse
 from legoesm import constants
 
+jax.config.update("jax_enable_x64", True)
+
 
 NCOL = 8
 CONFIG = MultiLayerLandConfig()
@@ -78,7 +80,12 @@ class Test2a_SmokeMultilayer:
             arr = getattr(new_state, name)
             if arr is None:            # feature-gated fields (ponding, elevation bands)
                 continue
-            assert jnp.all(jnp.isfinite(arr)), f"MultiLayerLandState.{name} has non-finite values"
+            if name == "canopy_x":
+                # Cold-start cache rows stay NaN until the first converged solve.
+                assert jnp.all(jnp.all(jnp.isnan(arr), axis=-1)
+                               | jnp.all(jnp.isfinite(arr), axis=-1))
+            else:
+                assert jnp.all(jnp.isfinite(arr)), f"MultiLayerLandState.{name} has non-finite values"
         for name in TileResponse._fields:
             arr = getattr(response, name)
             if arr is None:

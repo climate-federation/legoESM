@@ -99,6 +99,11 @@ def parse_args():
     p.add_argument("--f32", action="store_true")
     p.add_argument("--seifert-beheng-variant", choices=("gsam_m2005", "icon_2mom"),
                    default="gsam_m2005")
+    p.add_argument("--icon-2mom-lprogmelt", action=argparse.BooleanOptionalAction,
+                   default=False, help="Carry prognostic liquid within ICON graupel and hail.")
+    p.add_argument("--icon-2mom-luse-mu-dm-rain", dest="icon_2mom_luse_mu_Dm_rain",
+                   action=argparse.BooleanOptionalAction, default=False,
+                   help="Use the ICON rain shape relation based on mean diameter.")
     p.add_argument("--kessler-variant", choices=("escomp", "icon"), default="escomp")
     p.add_argument("--microphysics", default="morrison")
     p.add_argument("--n-tracers", type=int, default=9)
@@ -146,13 +151,20 @@ def main():
         raise ValueError("--kessler-variant requires --microphysics kessler.")
     if args.seifert_beheng_variant != "gsam_m2005" and args.microphysics != "seifert_beheng":
         raise ValueError("--seifert-beheng-variant requires --microphysics seifert_beheng.")
+    if ((args.icon_2mom_lprogmelt or args.icon_2mom_luse_mu_Dm_rain)
+            and args.seifert_beheng_variant != "icon_2mom"):
+        raise ValueError("ICON 2-moment switches require --seifert-beheng-variant icon_2mom.")
     micro_cfg = (MicrophysicsConfig(
         scheme="morrison", morrison=MorrisonConfig(morrison_flavor="sam"))
         if args.microphysics == "morrison"
         else MicrophysicsConfig(
             scheme=args.microphysics,
             kessler=KesslerConfig(variant=args.kessler_variant),
-            seifert_beheng=SeifertBehengConfig(variant=args.seifert_beheng_variant)))
+            seifert_beheng=SeifertBehengConfig(
+                variant=args.seifert_beheng_variant,
+                icon_2mom_lprogmelt=args.icon_2mom_lprogmelt,
+                icon_2mom_luse_mu_Dm_rain=args.icon_2mom_luse_mu_Dm_rain,
+            )))
     options = option_tracers(micro_cfg)
     dt0 = float(args.dt)
     micro = make_les_microphysics_fn(micro_cfg, ref, g.dz,

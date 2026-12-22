@@ -125,6 +125,44 @@ _PARTICLE_SRC = {
 }
 PARTICLES = {sp: dict(zip(PARTICLE_FIELDS, (_f32(v) if isinstance(v, str) else v for v in vals)))
              for sp, vals in _PARTICLE_SRC.items()}
+_HAIL_VIVEK = dict(x_max=5.40e-4, a_geo=1.28e-1)  # main.f90:256,258 (double literals)
+_VIVEK_LWF = dict(zip(PARTICLE_FIELDS[-5:], map(_f32, ("0.5", "4.0", "0.5", "7.246261", "0.666666"))))
+
+# t_cfg_2mom: unset default, and the strict lower gate of a namelist override
+CFG_UNSET, CFG_SET_ABOVE = -999.99, -900.0
+
+# init_2mom_scheme, main.f90:772–803. The other particle fields are fixed.
+_SHAPE_FIELDS = ("nu", "mu", "a_geo", "b_geo", "a_vel", "b_vel")
+_PARTICLE_OVERRIDES = {
+    "rain": {"nu": "nu_r"},
+    "ice": dict(zip(_SHAPE_FIELDS, ("nu_i", "mu_i", "ageo_i", "bgeo_i", "avel_i", "bvel_i")),
+                cap="cap_ice"),
+    "snow": dict(zip(_SHAPE_FIELDS, ("nu_s", "mu_s", "ageo_s", "bgeo_s", "avel_s", "bvel_s")),
+                 cap="cap_snow", vsedi_max="vsedi_max_s"),
+    "graupel": dict(zip(_SHAPE_FIELDS, ("nu_g", "mu_g", "ageo_g", "bgeo_g", "avel_g", "bvel_g"))),
+    "hail": dict(zip(_SHAPE_FIELDS, ("nu_h", "mu_h", "ageo_h", "bgeo_h", "avel_h", "bvel_h")),
+                 x_max="xmax_h"),
+}
+
+
+def init_2mom_types_base(inwp_gscp):
+    """Select particle constructors using the first domain's inwp_gscp."""
+    particles = {sp: p.copy() for sp, p in PARTICLES.items()}
+    if inwp_gscp == 7:
+        particles["graupel"].update(_VIVEK_LWF)
+        particles["hail"].update(_VIVEK_LWF, **_HAIL_VIVEK)
+    return particles
+
+
+def init_2mom_scheme(inwp_gscp, cfg):
+    """Apply the twomom_mcrph_nml particle overrides to the base set."""
+    particles = init_2mom_types_base(inwp_gscp)
+    for sp, fields in _PARTICLE_OVERRIDES.items():
+        for field, name in fields.items():
+            value = float(cfg.get(name, CFG_UNSET))
+            if value > CFG_SET_ABOVE:
+                particles[sp][field] = value
+    return particles
 
 # rainSBBcoeffs (alfa, beta default REAL; the rest double) and cfg_2mom_default rain_cmu*
 _RAIN_SBB = dict(alfa=_f32("9.292000"), beta=_f32("9.623000"), gama=6.222e+2, cmu2=1.000e+3,
@@ -236,23 +274,23 @@ def _collection(pa, pb, typ):
     return {k: d[k] for k in (COLL1_FIELDS if typ == 1 else COLL2_FIELDS)}
 
 
-def _particle_coeffs():
+def _particle_coeffs(particles=PARTICLES, cfg=_CFG):
     """init_2mom_scheme_once: every species' particle_coeffs, in call order."""
-    pc = {sp: dict.fromkeys(PCOEFF_FIELDS, _MISSING) for sp in PARTICLES}
+    pc = {sp: dict.fromkeys(PCOEFF_FIELDS, _MISSING) for sp in particles}
     pc["rain"]["cmu5"] = _RAIN_SBB["cmu5"]
 
     def setup(sp):                      # setup_particle_coeffs
-        p = PARTICLES[sp]
+        p = particles[sp]
         pc[sp].update(c_i=1.0 / p["cap"], a_f=_vent_coeff_a(p, 1),
                       b_f=_vent_coeff_b(p, 1) * _NSC_NF_SQRT_NUL[0] / _NSC_NF_SQRT_NUL[1],
                       c_z=_moment_gamma(p, 2))
 
     setup("rain")
     pc["rain"].update(alfa=_RAIN_SBB["alfa"], beta=_RAIN_SBB["beta"], gama=_RAIN_SBB["gama"],
-                      cmu2=_RAIN_SBB["cmu2"], cmu0=_CFG["rain_cmu0"], cmu1=_CFG["rain_cmu1"],
-                      cmu3=_CFG["rain_cmu3"], cmu4=_CFG["rain_cmu4"])
+                      cmu2=_RAIN_SBB["cmu2"], cmu0=cfg["rain_cmu0"], cmu1=cfg["rain_cmu1"],
+                      cmu3=cfg["rain_cmu3"], cmu4=cfg["rain_cmu4"])
     for sp in ("ice", "snow", "graupel", "hail"):     # init_2mom_sedi_vel (INTENT(OUT))
-        p = PARTICLES[sp]
+        p = particles[sp]
         g1, g2 = _g12(p)
         pc[sp].update(
             coeff_alfa_n=p["a_vel"] * _gamma((p["nu"] + p["b_vel"] + 1.0) / p["mu"]) / g1,
@@ -260,21 +298,21 @@ def _particle_coeffs():
             coeff_lambda=g1 / g2)
     for sp in ("ice", "graupel", "hail", "snow"):
         setup(sp)
-    g = PARTICLES["graupel"]                          # setup_graupel_selfcollection
+    g = particles["graupel"]                          # setup_graupel_selfcollection
     delta_n = 2.0 * _coll_delta(g, 0) + _coll_delta_12(g, g, 0)
     theta_n = (2.0 * _coll_theta(g, 0) - _coll_theta_12(g, g, 0)) ** 0.5
     pc["graupel"]["sc_coll_n"] = _PI8 * delta_n * theta_n
-    s = PARTICLES["snow"]                             # setup_snow_selfcollection
+    s = particles["snow"]                             # setup_snow_selfcollection
     pc["snow"].update(sc_delta_n=2.0 * _coll_delta(s, 0) + _coll_delta_12(s, s, 0),
                       sc_theta_n=2.0 * _coll_theta(s, 0) - _coll_theta_12(s, s, 0))
-    i = PARTICLES["ice"]                              # setup_ice_selfcollection
+    i = particles["ice"]                              # setup_ice_selfcollection
     pc["ice"].update(
         sc_delta_n=_coll_delta(i, 0) + _coll_delta_12(i, i, 0) + _coll_delta(i, 0),
         sc_delta_q=_coll_delta(i, 0) + _coll_delta_12(i, i, 1) + _coll_delta(i, 1),
         sc_theta_n=_coll_theta(i, 0) - _coll_theta_12(i, i, 0) + _coll_theta(i, 0),
         sc_theta_q=_coll_theta(i, 0) - _coll_theta_12(i, i, 1) + _coll_theta(i, 1))
     setup("cloud")
-    c = PARTICLES["cloud"]                            # setup_cloud_autoconversion_sb, mu == 1
+    c = particles["cloud"]                            # setup_cloud_autoconversion_sb, mu == 1
     if c["mu"] != 1.0:
         raise ValueError("cloud mu /= 1: the Seifert (2002) k_au branch is not ported")
     nu = c["nu"]
@@ -282,6 +320,19 @@ def _particle_coeffs():
         k_au=_KC_AUTOCON / c["x_max"] * _AU_TWENTIETH * (nu + 2.0) * (nu + 4.0) / ((nu + 1.0) * (nu + 1.0)),
         k_sc=_KC_AUTOCON * (nu + 2.0) / (nu + 1.0))
     return pc
+
+
+def lwf_hail_coefficients():
+    """Kernel fields changed by the gscp=7 hail_vivek geometry (main.f90:252)."""
+    particles = init_2mom_types_base(7)
+    hail = particles["hail"]
+    pc = _particle_coeffs(particles)["hail"]
+    return dict(
+        hail_x_max=hail["x_max"], hail_a_geo=hail["a_geo"],
+        hail_a_f=pc["a_f"], hail_b_f=pc["b_f"], hail_af_aven=pc["a_f"] / hail["a_ven"],
+        **{f"{name}_{key}": value for name, a, b, typ in COLL_PAIRS if "hail" in (a, b)
+           for key, value in _collection(particles[a], particles[b], typ).items()},
+    )
 
 
 # --- incomplete-gamma lookup tables (mo_2mom_mcrph_util.f90:137-419) ---
@@ -401,7 +452,9 @@ def _e_stick(t_a: float, istick: int) -> float:
             if t_c >= lo:
                 return -(slope * (t_c + shift)) + off   # -0.01_wp*(T_c+10_wp)+0.24_wp
         return _E5_LO
-    raise ValueError(f"istick {istick} not ported (default config uses 10 and 5)")
+    from ._icon_2mom_util_ext import e_stick
+
+    return e_stick(t_a, istick, sw=None)
 
 
 def init_estick_ltab_equi(istick: int) -> dict:
@@ -448,29 +501,38 @@ def phillips_tables(path: Path = PHILLIPS_INCF) -> dict[str, np.ndarray]:
 DMIN_NC = Path(__file__).resolve().parent / "data" / "dmin_wetgrowth_graupelhail_cosmo5.nc"
 DMIN_NC_SHA256 = "94aaa4bdf9af8588badc881f9078b53cd61416a22861ff8a31dd0f52ec2afc32"
 _DMIN_NDT = 61
-_DMIN_ATTR_TOL = 1e-3                    # read_dmin_wetgrowth_table: ABS(nc_x - parti%x) > 1e-3_wp
+DMIN_ATTR_TOL = 1e-3                    # read_dmin_wetgrowth_table: ABS(nc_x - parti%x) > 1e-3_wp
 _DMIN_FILL_TOL = 1e-6                    # WHERE (ABS(dmin - fillval) < 1e-6_wp)
 _DMIN_FILL = _f32("999.99")              # ... dmin = 999.99 (default-REAL literal, S1)
 _DMIN_HPA, _DMIN_G, _DMIN_MM = 100.0, 0.001, 0.001   # hPa -> Pa, g/m3 -> kg/m3, mm -> m
 
 
-def dmin_wetgrowth_table(path: Path = DMIN_NC, ndt: int = _DMIN_NDT) -> dict:
-    """ltabdminwgg as init_dmin_wg_gr_ltab_equi builds it from the graupel file: grids x1 (p),
+class DminGeometryMismatch(ValueError):
+    """NetCDF lookup belongs to a different particle geometry."""
+
+
+def dmin_wetgrowth_table(path: Path = DMIN_NC, ndt: int = _DMIN_NDT, *, particle=None) -> dict:
+    """Read ICON's NetCDF lookup for the given particle: grids x1 (p),
     x2 (T, equidistant, ndt), x3 (q_w), x4 (q_i), dx*/odx*, ltable[i, j, k, l] = Fortran
-    ltable(i+1, j+1, k+1, l+1), host float64 in Fortran operation order.  Only the file's
-    graupel case is ported: a file whose attributes fail ICON's check raises (ICON would fall back
-    to an on-the-fly table, not ported, V46)."""
-    from scipy.io import netcdf_file
-    with netcdf_file(str(path), "r", mmap=False) as f:
-        gp = PARTICLES["graupel"]
+    ltable(i+1, j+1, k+1, l+1), host float64 in Fortran operation order."""
+    from netCDF4 import Dataset
+
+    with Dataset(path, "r") as f:
+        # nf90_get_var reads the stored values. ICON applies its own fill and unit rules.
+        f.set_auto_maskandscale(False)
+        gp = PARTICLES["graupel"] if particle is None else particle
+        if particle is not None:
+            # Required by the driver reader. A different name only prints in ICON.
+            f.getncattr("hydrometeorType")
         for att in ("a_geo", "b_geo", "a_vel", "b_vel"):
-            if abs(float(f._attributes[att]) - gp[att]) > _DMIN_ATTR_TOL:
-                raise ValueError(f"{path}: {att} is not graupel's (ICON would regenerate the table)")
+            if abs(float(f.getncattr(att)) - gp[att]) > DMIN_ATTR_TOL:
+                raise DminGeometryMismatch(f"{path}: {att} differs from the particle geometry")
         v = f.variables
-        x1, tvec, x3, x4 = (np.array(v[k].data, dtype=np.float64) for k in ("p", "T", "qw", "qi"))
+        x1, tvec, x3, x4 = (np.asarray(v[k][:], dtype=np.float64) for k in ("p", "T", "qw", "qi"))
         # file dims (nqi, nqw, ntemp, npres), C order = Fortran (npres, ntemp, nqw, nqi)
-        dmin = np.array(v["Dmin_wetgrowth_table"].data, dtype=np.float64).transpose(3, 2, 1, 0)
-        fill = float(v["Dmin_wetgrowth_table"]._attributes["_FillValue"])
+        variable = v["Dmin_wetgrowth_table"]
+        dmin = np.asarray(variable[:], dtype=np.float64).transpose(3, 2, 1, 0)
+        fill = float(variable.getncattr("_FillValue"))
     dmin = np.where(np.abs(dmin - fill) < _DMIN_FILL_TOL, _DMIN_FILL, dmin)
     x1 = x1 * _DMIN_HPA
     tvec = tvec + _T3
@@ -503,41 +565,41 @@ def resample_dmin_wetgrowth(x1, tvec, x3, x4, dmin, ndt: int = _DMIN_NDT) -> dic
                 odx3=1.0 / dx3, odx4=1.0 / dx4, ltable=lt)
 
 
+def _scheme_tables(particles, cfg, ccn, cloud_type, *, pc):
+    """The S2 coefficient and lookup groups shared by both host entry points."""
+    nm = {f"{sp}_nm{i}": (particles[sp]["nu"] + i) / particles[sp]["mu"]
+          for sp, count in (("rain", 3), ("graupel", 2)) for i in range(1, count + 1)}
+    gammas = {f"{k[:-4]}_ltable{k[-1]}": incgfct_lower_lookupcreate(v) for k, v in nm.items()}
+    sticking = {sp: init_estick_ltab_equi(cfg[key]) for sp, key in
+                (("ice", "iice_stick"), ("snow", "isnow_stick"), ("parti", "iparti_stick"))}
+    coeffs = {
+        **{f"{sp}_{f}": p[f] for sp, p in particles.items() for f in PARTICLE_FIELDS},
+        **{f"{sp}_coeffs_{f}": pc[sp][f] for sp in particles for f in PCOEFF_FIELDS},
+        **{f"{name}_{f}": v for name, a, b, t in COLL_PAIRS
+           for f, v in _collection(particles[a], particles[b], t).items()},
+        **{f"ccn_{k}": v for k, v in ccn.items()},
+        "rain_gfak": 1.0,  # mu_Dm_rain_typ = 1 (PARAMETER)
+        **{k: nm[k] for k in ("rain_nm1", "rain_nm2", "rain_nm3")},
+        "rain_g1": float(gammas["rain_ltable1"]["igf"][-1]),
+        "rain_g2": float(gammas["rain_ltable2"]["igf"][-1]),
+        **{k: nm[k] for k in ("graupel_nm1", "graupel_nm2")},
+        "graupel_g1": float(gammas["graupel_ltable1"]["igf"][-1]),
+        "graupel_g2": float(gammas["graupel_ltable2"]["igf"][-1]),
+        **{f"cfg_{k}": cfg[k] for k in _CFG_REAL_READ},
+    }
+    ints = {
+        "ice_typ": cloud_type // 1000, "nuc_i_typ": (cloud_type // 100) % 10,
+        "nuc_c_typ": (cloud_type // 10) % 10, "auto_typ": cloud_type % 10,
+        "rain_coeffs_cmu5": pc["rain"]["cmu5"],
+        **{f"{t}_{k}": n for t in gammas for k, n in (("n", NLOOKUP), ("nhr", NLOOKUPHR_DUMMY))},
+        "estick_ice_iflag": cfg["iice_stick"], "estick_snow_iflag": cfg["isnow_stick"],
+        "estick_parti_iflag": cfg["iparti_stick"],
+    }
+    return coeffs, ints, gammas, sticking
+
+
 # --- assembled at import ---
 _PC = _particle_coeffs()
-_P = PARTICLES
-_NM = dict(rain_nm1=(_P["rain"]["nu"] + 1.0) / _P["rain"]["mu"],
-           rain_nm2=(_P["rain"]["nu"] + 2.0) / _P["rain"]["mu"],
-           rain_nm3=(_P["rain"]["nu"] + 3.0) / _P["rain"]["mu"],
-           graupel_nm1=(_P["graupel"]["nu"] + 1.0) / _P["graupel"]["mu"],
-           graupel_nm2=(_P["graupel"]["nu"] + 2.0) / _P["graupel"]["mu"])
-GAMMA_TABLES = {f"{k[:-4]}_ltable{k[-1]}": incgfct_lower_lookupcreate(v) for k, v in _NM.items()}
-ESTICK_TABLES = {"ice": init_estick_ltab_equi(_CFG["iice_stick"]),
-                 "snow": init_estick_ltab_equi(_CFG["isnow_stick"]),
-                 "parti": init_estick_ltab_equi(_CFG["iparti_stick"])}
+COEFFICIENTS, INTS, GAMMA_TABLES, ESTICK_TABLES = _scheme_tables(PARTICLES, _CFG, _CCN, CLOUD_TYPE, pc=_PC)
 PHILLIPS = phillips_tables()
 DMIN_WG_GRAUPEL = dmin_wetgrowth_table()
-
-COEFFICIENTS: dict[str, float] = {
-    **{f"{sp}_{f}": _P[sp][f] for sp in _P for f in PARTICLE_FIELDS},
-    **{f"{sp}_coeffs_{f}": _PC[sp][f] for sp in _P for f in PCOEFF_FIELDS},
-    **{f"{name}_{f}": v for name, a, b, t in COLL_PAIRS
-       for f, v in _collection(_P[a], _P[b], t).items()},
-    **{f"ccn_{k}": v for k, v in _CCN.items()},
-    "rain_gfak": 1.0,                                 # mu_Dm_rain_typ = 1
-    **{k: _NM[k] for k in ("rain_nm1", "rain_nm2", "rain_nm3")},
-    "rain_g1": float(GAMMA_TABLES["rain_ltable1"]["igf"][-1]),
-    "rain_g2": float(GAMMA_TABLES["rain_ltable2"]["igf"][-1]),
-    **{k: _NM[k] for k in ("graupel_nm1", "graupel_nm2")},
-    "graupel_g1": float(GAMMA_TABLES["graupel_ltable1"]["igf"][-1]),
-    "graupel_g2": float(GAMMA_TABLES["graupel_ltable2"]["igf"][-1]),
-    **{f"cfg_{k}": _CFG[k] for k in _CFG_REAL_READ},
-}
-INTS: dict[str, int] = {
-    "ice_typ": CLOUD_TYPE // 1000, "nuc_i_typ": (CLOUD_TYPE // 100) % 10,
-    "nuc_c_typ": (CLOUD_TYPE // 10) % 10, "auto_typ": CLOUD_TYPE % 10,
-    "rain_coeffs_cmu5": _PC["rain"]["cmu5"],
-    **{f"{t}_{k}": n for t in GAMMA_TABLES for k, n in (("n", NLOOKUP), ("nhr", NLOOKUPHR_DUMMY))},
-    "estick_ice_iflag": _CFG["iice_stick"], "estick_snow_iflag": _CFG["isnow_stick"],
-    "estick_parti_iflag": _CFG["iparti_stick"],
-}

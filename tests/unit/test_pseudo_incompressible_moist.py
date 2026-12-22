@@ -76,16 +76,17 @@ def test_cloudice2mom_needs_caller_latitude():
         pip.make_microphysics(grid, cfg, dt=1.0)
 
 
-@pytest.mark.parametrize("scheme,variant,count", [
-    ("seifert_beheng", "gsam_m2005", 9),
-    ("seifert_beheng", "icon_2mom", 14),
-    ("icon_cloudice2mom", "gsam_m2005", 10),
+@pytest.mark.parametrize("scheme,variant,count,lwf", [
+    ("seifert_beheng", "gsam_m2005", 9, False),
+    ("seifert_beheng", "icon_2mom", 14, False),
+    ("seifert_beheng", "icon_2mom", 16, True),
+    ("icon_cloudice2mom", "gsam_m2005", 10, False),
 ])
-def test_option_tracers_transport_and_close_column_water(scheme, variant, count):
+def test_option_tracers_transport_and_close_column_water(scheme, variant, count, lwf):
     from legoesm.atmosphere.physics.microphysics import _icon_2mom as icon
 
     cfg = MicrophysicsConfig(scheme=scheme,
-                             seifert_beheng=SeifertBehengConfig(variant=variant))
+                             seifert_beheng=SeifertBehengConfig(variant=variant, icon_2mom_lprogmelt=lwf))
     base = _grid(nz=30).cfg._replace(n_tracers=9)
     g = pip.make_grid(base, microphysics_config=cfg)
     assert g.cfg.n_tracers == count
@@ -111,6 +112,10 @@ def test_option_tracers_transport_and_close_column_water(scheme, variant, count)
         graupel = tracers.at[..., 5].set(tracers[..., hail]).at[..., hail].set(0.0)
         np.testing.assert_array_equal(pip.buoyancy_faces(theta, tracers, g),
                                       pip.buoyancy_faces(theta, graupel, g))
+    if lwf:
+        tracers = tracers.at[..., 0, 5].set(1e-3).at[..., 0, slots["N_g"]].set(1e5)
+        tracers = tracers.at[..., 0, slots["qgl"]].set(2.5e-4)
+        tracers = tracers.at[..., 0, slots["qhl"]].set(5e-4)
     zero = jnp.zeros(shape)
     w = jnp.zeros(shape[:-1] + (shape[-1] + 1,))
     state = pip.PseudoIncompressibleState(zero, zero, w, theta, zero, tracers)
@@ -124,7 +129,7 @@ def test_option_tracers_transport_and_close_column_water(scheme, variant, count)
         if slots:
             before = jnp.sum(sum(state.tracers[..., k] for k in water_slots) * mass, axis=-1)
             delta = jnp.zeros_like(before)
-            if "q_h" in slots:
+            if "q_h" in slots and not lwf:
                 delta = jnp.sum(sum(
                     icon._entry_clip(icon.Switches(widths), state.tracers[..., k])
                     - state.tracers[..., k] for k in water_slots[2:]
@@ -134,6 +139,12 @@ def test_option_tracers_transport_and_close_column_water(scheme, variant, count)
         state = state._replace(theta=state.theta + dt * dtheta,
                                tracers=state.tracers + dt * dtr)
     assert all(np.isfinite(x).all() for x in state)
+    if lwf:
+        for liquid, parent in (("qgl", 5), ("qhl", slots["q_h"])):
+            values = state.tracers[..., slots[liquid]]
+            assert jnp.any(values > 0)
+            assert jnp.all((values >= 0) & (values <= state.tracers[..., parent]))
+
 
 
 if __name__ == "__main__":

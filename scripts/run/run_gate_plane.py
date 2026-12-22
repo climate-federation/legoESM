@@ -96,6 +96,11 @@ def parse_args():
     p.add_argument("--microphysics", default="morrison")
     p.add_argument("--seifert-beheng-variant", choices=("gsam_m2005", "icon_2mom"),
                    default="gsam_m2005")
+    p.add_argument("--icon-2mom-lprogmelt", action=argparse.BooleanOptionalAction,
+                   default=False, help="Carry prognostic liquid within ICON graupel and hail.")
+    p.add_argument("--icon-2mom-luse-mu-dm-rain", dest="icon_2mom_luse_mu_Dm_rain",
+                   action=argparse.BooleanOptionalAction, default=False,
+                   help="Use the ICON rain shape relation based on mean diameter.")
     p.add_argument("--kessler-variant", choices=("escomp", "icon"), default="escomp")
     p.add_argument("--radiation", default="rrtmgp",
                    help="GATE prm: dolongwave+doshortwave (interactive RRTM) ⇒ "
@@ -124,7 +129,8 @@ def parse_args():
 
 def run_gate_ideal(case_dir, *, nx=8, ny=8, nlev=64, H=20000.0, dx=1000.0,
                    dt=2.0, steps=20, microphysics="morrison", kessler_variant="escomp",
-                   seifert_beheng_variant="gsam_m2005", radiation="rrtmgp",
+                   seifert_beheng_variant="gsam_m2005", icon_2mom_lprogmelt=False,
+                   icon_2mom_luse_mu_Dm_rain=False, radiation="rrtmgp",
                    hyperdiff=None, smag_cs=0.19, print_every=5, verbose=True,
                    vertical_tracer_advection="van_leer", use_sam_grd=False,
                    radiation_interval=None, emit_profiles=False, seed_amp=0.1,
@@ -167,7 +173,9 @@ def run_gate_ideal(case_dir, *, nx=8, ny=8, nlev=64, H=20000.0, dx=1000.0,
                              coriolis_mode="none", lat0=8.5, dtype=dtype)
     microphysics_config = rcp._build_microphysics_config(
         microphysics, kessler_variant=kessler_variant,
-        seifert_beheng_variant=seifert_beheng_variant)
+        seifert_beheng_variant=seifert_beheng_variant,
+        icon_2mom_lprogmelt=icon_2mom_lprogmelt,
+        icon_2mom_luse_mu_Dm_rain=icon_2mom_luse_mu_Dm_rain)
     options = option_tracer_slots(microphysics_config) if microphysics_config is not None else {}
     n_tracers = max(options.values()) + 1 if options else (11 if microphysics == "morrison" else 10)
     setup = build_gate_ideal_setup(case_dir, grid, nlev=nlev, H=H,
@@ -275,6 +283,8 @@ def main():
         dx=args.dx, dt=args.dt, steps=args.steps,
         microphysics=args.microphysics, kessler_variant=args.kessler_variant,
         seifert_beheng_variant=args.seifert_beheng_variant,
+        icon_2mom_lprogmelt=args.icon_2mom_lprogmelt,
+        icon_2mom_luse_mu_Dm_rain=args.icon_2mom_luse_mu_Dm_rain,
         radiation=args.radiation,
         hyperdiff=args.hyperdiff, smag_cs=args.smag_cs,
         radiation_interval=args.radiation_interval,

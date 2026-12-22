@@ -230,6 +230,7 @@ def test_norm_stats_streamed_matches_stacked_and_bounds_memory():
     assert float(np.ptp(np.asarray(got.std))) > 1e-3
 
 
+@pytest.mark.usefixtures("float64")
 def test_norm_stats_empty_raises():
     from legoesm.grids.gaussian import create_gaussian_grid
     from legoesm.grids.vertical import create_sigma_coordinate

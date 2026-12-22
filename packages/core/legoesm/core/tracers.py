@@ -49,6 +49,13 @@ _ICON_2MOM_TRACERS = (
     N_INACT_INFO,
 )
 
+# Liquid already included in the corresponding total particle mass.
+PARTICLE_LIQUID_PARENTS = (("qgl", "q_g"), ("qhl", "q_h"))
+_ICON_2MOM_LWF_TRACERS = (
+    TracerInfo("qgl", long_name="liquid within graupel"),
+    TracerInfo("qhl", long_name="liquid within hail"),
+)
+
 
 def option_tracers(microphysics_config) -> tuple[TracerInfo, ...]:
     """Extra tracers in packed order after the nine standard slots.
@@ -60,10 +67,14 @@ def option_tracers(microphysics_config) -> tuple[TracerInfo, ...]:
         scheme = microphysics_config.scheme
         icon_2mom = (scheme == "seifert_beheng"
                      and microphysics_config.seifert_beheng.variant == "icon_2mom")
+        lwf = icon_2mom and microphysics_config.seifert_beheng.icon_2mom_lprogmelt
     else:
         scheme = microphysics_config.microphysics
         icon_2mom = (scheme == "seifert_beheng"
                      and microphysics_config.seifert_beheng_variant == "icon_2mom")
+        lwf = icon_2mom and getattr(microphysics_config, "icon_2mom_lprogmelt", False)
+    if lwf:
+        return _ICON_2MOM_TRACERS + _ICON_2MOM_LWF_TRACERS
     if icon_2mom:
         return _ICON_2MOM_TRACERS
     if scheme in N_INACT_SCHEMES:
@@ -84,17 +95,18 @@ def option_tracer_slots(microphysics_config) -> dict[str, int]:
 
 def option_tracer_units() -> dict[str, str]:
     """Metadata for rebuilding named Fields from the packed segment carry."""
-    return {tracer.name: tracer.units for tracer in _ICON_2MOM_TRACERS}
+    return {tracer.name: tracer.units for tracer in _ICON_2MOM_TRACERS + _ICON_2MOM_LWF_TRACERS}
 
 
 def checkpoint_option_tracers(names) -> tuple[str, ...]:
     """Recognize option tracers in a named checkpoint's tracer inventory.
 
-    Hail names identify the ICON Seifert–Beheng layout. Snow and graupel
-    numbers alone also appear in legacy layouts, so they cannot identify it.
+    Hail or particle-liquid names identify the ICON Seifert–Beheng layout.
+    Snow and graupel numbers alone also appear in legacy layouts.
     """
-    if "q_h" in names or "N_h" in names:
-        return tuple(t.name for t in _ICON_2MOM_TRACERS if t.name in names)
+    liquid = tuple(t.name for t in _ICON_2MOM_LWF_TRACERS if t.name in names)
+    if "q_h" in names or "N_h" in names or liquid:
+        return tuple(t.name for t in _ICON_2MOM_TRACERS if t.name in names) + liquid
     return (N_INACT_TRACER,) if N_INACT_TRACER in names else ()
 
 

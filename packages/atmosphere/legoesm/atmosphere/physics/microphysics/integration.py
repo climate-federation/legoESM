@@ -1693,6 +1693,7 @@ def _make_plane_microphysics(
     physics_fn.reset_state = reset_state
     if options:
         physics_fn.option_tracer_slots = options
+        physics_fn.icon_2mom_lwf_bound_width_rel = microphysics_config.seifert_beheng.icon_2mom_lwf_bound_width_rel
     return physics_fn
 
 
@@ -1916,6 +1917,7 @@ def _make_mpas_nh_microphysics(
     physics_fn.reset_state = reset_state
     if options:
         physics_fn.option_tracer_slots = options
+        physics_fn.icon_2mom_lwf_bound_width_rel = microphysics_config.seifert_beheng.icon_2mom_lwf_bound_width_rel
     return physics_fn
 
 

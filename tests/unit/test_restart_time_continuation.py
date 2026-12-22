@@ -250,7 +250,7 @@ def _spy_forcing_days(driver: ModelDriver) -> list:
     return days
 
 
-def _build_small_latlon_driver(tmpdir: str, days: float) -> ModelDriver:
+def _build_small_latlon_driver(tmpdir: str, days: float, **physics) -> ModelDriver:
     cfg = ExperimentConfig(
         grid=GridConfig(grid_type="latlon", resolution=4, nlev=5),
         dycore=DycoreConfig(energy_fixer=False, dt=600.0,
@@ -258,7 +258,7 @@ def _build_small_latlon_driver(tmpdir: str, days: float) -> ModelDriver:
         output=OutputConfig(output_dir="", diag_days=1, checkpoint_days=1),
         days=days, dataset="analytical", radiation="gray",
         rad_update_steps=2,
-        convection="none", turbulence="none", precision="fp64",
+        convection="none", turbulence="none", precision="fp64", **physics,
     )
     d = ModelDriver(cfg, output_dir=tmpdir)
     d.setup()
@@ -361,6 +361,71 @@ def test_spectral_bitexact_restart_continuation(tmp_path):
 # Per-step (compiled=False) path: warmup radiation cadence
 # ======================================================================
 
+def test_per_step_sundqvist_bitexact_restart(tmp_path, monkeypatch):
+    """Four real steps vs 2 + 2, including held radiation on resumed warmup.
+
+    The column budget is test_pipeline_sundqvist_carry.py::
+    test_column_water_closes_with_carry (fresh and lagged physics).
+    """
+    from legoesm.driver.physics_pipeline import PhysicsPipeline
+
+    def build(tag, steps):
+        return _build_small_latlon_driver(
+            str(tmp_path / tag), steps * 600.0 / 86400.0, microphysics="sundqvist")
+
+    straight = build("straight", 4)
+    assert straight.run(compiled=False) == "COMPLETED"
+    first = build("first", 2)
+    resumed = build("resumed", 4)
+
+    # Check every handoff, even if a column's tendencies are insensitive to
+    # a stale lag. Keep the published state across the checkpoint boundary.
+    original = PhysicsPipeline.build_step_unified
+    published = []
+
+    def observe(self, *args, **kwargs):
+        physics = original(self, *args, **kwargs)
+
+        def step_with_carry(*a, **kw):
+            result = physics(*a, **kw)
+            if published:
+                for key, value in published[-1].items():
+                    np.testing.assert_array_equal(kw[key], value, err_msg=key)
+            published.append(result[0].sundqvist_carry)
+            return result
+
+        return step_with_carry
+
+    monkeypatch.setattr(PhysicsPipeline, "build_step_unified", observe)
+    assert first.run(compiled=False) == "COMPLETED"
+    checkpoint, = (tmp_path / "first").glob("checkpoint_day_*.npz")
+    step, day = resumed.load_checkpoint(checkpoint)
+    assert step == 2
+    keys = ("sundqvist_zc_T_prev", "sundqvist_zc_q_v_prev", "sundqvist_zc_p_s_prev")
+    for key in keys:
+        saved = np.asarray(first._carry_aux[key])
+        assert np.isfinite(saved).all() and np.any(saved)
+        np.testing.assert_array_equal(resumed._carry_aux[key], saved)
+    assert resumed.run(start_step=step, start_day=day, compiled=False) == "COMPLETED"
+    assert len(published) == 4
+
+    def fields(driver):
+        return {
+            **{k: getattr(driver.state, k).data for k in ("T", "p_s", "u_f", "v_f")},
+            **driver.tracers,
+            **{k: driver._carry_aux[k] for k in (*keys, "held_dT_rad")},
+        }
+
+    expected, actual = fields(straight), fields(resumed)
+    assert expected.keys() == actual.keys()
+    assert expected["T"].dtype == np.float64
+    for name in expected:
+        a, b = np.asarray(expected[name]), np.asarray(actual[name])
+        assert np.isfinite(a).all() and np.isfinite(b).all(), name
+        assert a.shape == b.shape and a.dtype == b.dtype, name
+        assert a.tobytes() == b.tobytes(), name
+
+
 def test_per_step_bitexact_restart_off_radiation_boundary(tmp_path):
     """Per-step chain == straight run, BITWISE, when the checkpoint step
     is NOT a radiation boundary (codex iteration-2 finding, high).
@@ -458,7 +523,8 @@ def _build_sigma_mpas_driver(tmpdir: str, days: float,
         grid=GridConfig(grid_type="mpas", resolution=MPAS_RES,
                         nlev=MPAS_NLEV, vertical_coord="sigma",
                         tropopause_refine=tropopause_refine),
-        dycore=DycoreConfig(discretization="mpas", dt=DT),
+        dycore=DycoreConfig(discretization="mpas", dt=DT,
+                            vertical_form="legacy"),
         output=OutputConfig(output_dir="", diag_days=0, checkpoint_days=1),
         days=days, start_day=0.0,
         dataset="analytical", radiation="gray",

@@ -840,6 +840,8 @@ def test_icon_nh_refuses_cloudice_without_sedimentation_flux(tmp_path, scheme):
 
 @pytest.mark.parametrize("selection", [
     dict(microphysics="seifert_beheng", seifert_beheng_variant="icon_2mom"),
+    dict(microphysics="seifert_beheng", seifert_beheng_variant="icon_2mom",
+         icon_2mom_lprogmelt=True),
     dict(microphysics="icon_cloudice2mom"),
 ])
 def test_icon_nh_refuses_bottom_only_sedimentation_fluxes(tmp_path, selection):

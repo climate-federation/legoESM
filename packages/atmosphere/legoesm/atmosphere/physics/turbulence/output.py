@@ -122,3 +122,6 @@ class TurbulenceOutput(NamedTuple):
     # only; None otherwise).  Appended LAST.
     mf_cloudfrac: jax.Array | None = None
     mf_qc: jax.Array | None = None
+    # ICON turbdiff saturation-deficit standard deviation [kg/kg] on half
+    # levels, consumed by KOE cloud cover during the same physics call.
+    sdss: jax.Array | None = None

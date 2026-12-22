@@ -442,6 +442,7 @@ def _compose_nh_moist_physics(model_type: str, dt: float,
 
     if options:
         physics_fn.option_tracer_slots = options
+        physics_fn.icon_2mom_lwf_bound_width_rel = microphysics_config.seifert_beheng.icon_2mom_lwf_bound_width_rel
     return physics_fn
 
 
@@ -819,6 +820,11 @@ def main():
     p.add_argument("--kessler-variant", choices=("escomp", "icon"), default="escomp")
     p.add_argument("--seifert-beheng-variant", choices=("gsam_m2005", "icon_2mom"),
                    default="gsam_m2005")
+    p.add_argument("--icon-2mom-lprogmelt", action=argparse.BooleanOptionalAction,
+                   default=False, help="Carry prognostic liquid within ICON graupel and hail.")
+    p.add_argument("--icon-2mom-luse-mu-dm-rain", dest="icon_2mom_luse_mu_Dm_rain",
+                   action=argparse.BooleanOptionalAction, default=False,
+                   help="Use the ICON rain shape relation based on mean diameter.")
     p.add_argument(
         "--n-cubed-sphere", type=int, default=4,
         help="iter-287: cubed-sphere face size n (default 4 = C4 "
@@ -983,6 +989,10 @@ def main():
             f"error: --cubed-n-acoustic={args.cubed_n_acoustic} "
             f"must be >= 1."
         )
+    if ((args.icon_2mom_lprogmelt or args.icon_2mom_luse_mu_Dm_rain)
+            and (args.grid != "mpas" or not args.moist)):
+        raise ValueError("The RCEMIP-long ICON 2-moment options require --grid mpas --moist; "
+                         "the nonhydrostatic cube adapter is retired.")
     if (args.microphysics != "kessler" or args.kessler_variant != "escomp"
             or args.seifert_beheng_variant != "gsam_m2005") and (
                 args.grid != "mpas" or not args.moist):
@@ -1006,7 +1016,10 @@ def main():
             from scripts.run import run_rcemip_plane
             common_kwargs["microphysics_config"] = run_rcemip_plane._build_microphysics_config(
                 args.microphysics, kessler_variant=args.kessler_variant,
-                seifert_beheng_variant=args.seifert_beheng_variant)
+                seifert_beheng_variant=args.seifert_beheng_variant,
+                icon_2mom_lprogmelt=args.icon_2mom_lprogmelt,
+                icon_2mom_luse_mu_Dm_rain=args.icon_2mom_luse_mu_Dm_rain,
+            )
         # iter-309 (Codex iter-307/308 round-1 HIGH): MPAS now
         # accepts the shared --sfc-* CLI flags (forwarded into
         # _make_mpas_surface_flux_tendency).

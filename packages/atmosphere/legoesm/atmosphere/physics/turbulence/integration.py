@@ -170,6 +170,7 @@ _ENERGY_FIELD_BY_SCHEME = {
     # WRF surface-layer state carried by YSU (sfclayrev ust/mol/znt/hfx/qfx +
     # YSU pblh), shape (ncol, 6), not an energy profile (R4 vote J3).
     "ysu": "sfclay",
+    "icon_turb": "icon_turb_state",
     "icon_vdiff": "icon_vdiff_state",
 }
 
@@ -253,6 +254,9 @@ def materialize_sub_config(config: TurbulenceConfig) -> TurbulenceConfig:
     ``scheme="none"`` keeps ``None``: it genuinely has no sub-config.  Every
     other scheme already carries a materialized sub-config by default.
     """
+    if config.scheme == "icon_turb" and config.icon_turb is None:
+        from legoesm.atmosphere.physics.turbulence.icon_turb import IconTurbLaneConfig
+        return config._replace(icon_turb=IconTurbLaneConfig())
     if config.scheme == "clubb" and config.clubb is None:
         return config._replace(clubb=CLUBBConfig())
     if config.scheme == "ifs_vdf" and config.ifs_vdf is None:
@@ -324,6 +328,9 @@ def get_turbulence_fn(config: TurbulenceConfig):
         return "edmf", edmf_turbulence, config.edmf
     elif config.scheme == "ifs_vdf":
         return "ifs_vdf", ifs_vdf_turbulence, materialize_sub_config(config).ifs_vdf
+    elif config.scheme == "icon_turb":
+        from legoesm.atmosphere.physics.turbulence.icon_turb import icon_turb_turbulence
+        return "icon_turb", icon_turb_turbulence, materialize_sub_config(config).icon_turb
     elif config.scheme == "icon_vdiff":
         return "icon_vdiff", icon_vdiff_turbulence, materialize_sub_config(config).icon_vdiff
     elif config.scheme == "none":
@@ -353,7 +360,7 @@ def schemes_accepting_surface_flux() -> tuple[str, ...]:
     """
     names = []
     for name in ("smagorinsky", "louis", "tke", "mynn25", "clubb_lite",
-                 "clubb", "holtslag_boville", "ysu", "edmf", "ifs_vdf", "icon_vdiff"):
+                 "clubb", "holtslag_boville", "ysu", "edmf", "ifs_vdf", "icon_turb", "icon_vdiff"):
         _n, fn, _cfg = get_turbulence_fn(TurbulenceConfig(scheme=name))
         if kernel_accepts_surface_flux(fn):
             names.append(name)
@@ -373,6 +380,8 @@ def turbulence_carry_field(scheme_name: str, scheme_config) -> str:
         return "qke"
     if scheme_name == "ysu":
         return "sfclay"
+    if scheme_name == "icon_turb":
+        return "icon_turb_state"
     if scheme_name == "icon_vdiff":
         return "icon_vdiff_state"
     if scheme_name == "clubb" and getattr(scheme_config, "prognostic", False):
@@ -387,6 +396,11 @@ def _read_turb_carry(phys_state, carry_field, ncol, nlev, scheme_config, dtype):
     TKE/qke, or the packed CLUBB moments ``(ncol, 15, nlev+1)`` for prognostic
     CLUBB. Re-seeds when ``phys_state`` is absent or the stored slot has the wrong
     shape (e.g. a minimal placeholder from a non-clubb init / scheme switch)."""
+    if carry_field == "icon_turb_state":
+        from legoesm.atmosphere.physics.turbulence.icon_turb import require_icon_turb_carry
+
+        return require_icon_turb_carry(
+            getattr(phys_state, "icon_turb_state", None), ncol, nlev)
     if carry_field == "sfclay":
         # No floor reseed for the WRF surface-layer state (vote X5/J3): a
         # missing or wrong-shape carry is a caller that dropped it.
@@ -785,6 +799,8 @@ def _carry_update_with_cloud_fraction(carry_field, carry_val, turb_out):
     # (kept only where PhysicsState materialises those slots).
     updates = {"pblh": turb_out.h_pbl, "turb_tendency_qv": turb_out.dq_v_dt,
                "evap_sfc": turb_out.evap_sfc}
+    if turb_out.sdss is not None:
+        updates["icon_sdss"] = turb_out.sdss
     if turb_out.cloud_fraction is not None:
         updates["cloud_fraction"] = turb_out.cloud_fraction
         if turb_out.relvar is not None:
@@ -826,9 +842,8 @@ def make_turbulence_physics(
         Model time step [s].
     f_land : array or None
         Static per-cell land fraction in [0, 1] for the MPAS land surface
-        boundary (baked as a closure constant).  MPAS-only: the FV /
-        spectral pipelines carry their own land tile, so passing it for any
-        other ``model_type`` raises rather than being silently inert.
+        boundary. ICON also consumes it on the hydrostatic and spectral
+        factories so cold-start and running geography can share one mask.
     land_beta : float
         Land evaporation efficiency in [0, 1] applied on the ``f_land``
         fraction of the surface humidity (MPAS-only, with ``f_land``).
@@ -890,7 +905,10 @@ def make_turbulence_physics(
             "zm_config feeds the MPAS CLUBB bridge's booking of ZM's detrained "
             f"condensate; the {model_type!r} turbulence lane does not book it "
             "(it would be silently inert here).")
-    if model_type != "mpas" and (f_land is not None or land_beta != 1.0):
+    icon_structured = (turbulence_config.scheme == "icon_turb"
+                       and model_type in ("hydrostatic", "spectral_pe"))
+    if model_type != "mpas" and (land_beta != 1.0
+                                 or (f_land is not None and not icon_structured)):
         raise ValueError(
             "f_land/land_beta are the MPAS land surface boundary knobs; the "
             f"{model_type!r} pipeline has its own land tile (they would be "
@@ -947,11 +965,13 @@ def make_turbulence_physics(
         require_default_gradient(gradient, f"the {model_type!r} turbulence lane")
     if model_type == "hydrostatic":
         return _make_hydrostatic_turbulence(turbulence_config, dt,
-                                            mynn_initflag, gradient=gradient, cloud_config=cloud_config)
+                                            mynn_initflag, gradient=gradient, f_land=f_land,
+                                            cloud_config=cloud_config)
     if model_type == "nonhydrostatic":
         return _make_nonhydrostatic_turbulence(turbulence_config, dt)
     elif model_type == "spectral_pe":
-        return _make_spectral_pe_turbulence(turbulence_config, dt, cloud_config=cloud_config)
+        return _make_spectral_pe_turbulence(
+            turbulence_config, dt, f_land=f_land, cloud_config=cloud_config)
     elif model_type == "mpas":
         # UNBLOCKED: ``MPASPrimitiveEquationModel.step`` now (a) carries
         # ``state.tracers`` (q_v advected by the dycore — Phase B) and (b)
@@ -980,6 +1000,91 @@ def make_turbulence_physics(
 # ===========================================================================
 # Hydrostatic PE
 # ===========================================================================
+
+def _icon_cloud_liquid(tracers, shape):
+    if tracers is None or "q_v" not in tracers or "q_c" not in tracers:
+        raise ValueError("ICON turbulence requires atmospheric q_v and q_c tracers")
+    qc = tracers["q_c"]
+    return getattr(qc, "data", qc).reshape(shape)
+
+
+def icon_hydrostatic_initial_inputs(turbulence_config, state, grid, coord, dt, *,
+                                   T_sfc=None, land_frac=None, forcing=None):
+    """Build the C3 input from a hydrostatic host's initial atmospheric state."""
+    from legoesm.atmosphere.physics.turbulence.icon_turb import (
+        IconTurbColumn,
+        IconTurbInitialization,
+        icon_turb_reference_indices,
+        icon_turb_surface,
+    )
+    from legoesm.grids.voronoi import reconstruct_cell_velocity
+
+    cfg = materialize_sub_config(turbulence_config).icon_turb
+    nlev = state.T.data.shape[-1]
+    shape = (-1, nlev)
+    temperature = state.T.data.reshape(shape)
+    q_c = _icon_cloud_liquid(state.tracers, temperature.shape)
+    q_v = state.tracers["q_v"]
+    q_v = getattr(q_v, "data", q_v).reshape(shape)
+    if state.v is None:
+        u, v = reconstruct_cell_velocity(state.u.data, grid)
+    else:
+        u, v = state.u.data, state.v.data
+    p_full = coord.pressure_at_full(state.p_s.data).reshape(shape)
+    p_half = coord.pressure_at_half(state.p_s.data).reshape(-1, nlev + 1)
+    z_full, z_half = _compute_heights_from_sigma(temperature, p_half, q_v=q_v)
+    rho = _compute_rho(temperature, p_full, q_v=q_v)
+    layer_mass = jnp.diff(p_half, axis=-1) / constants.g
+    if hasattr(coord, "column_z_half"):
+        z_full, z_half = coord.column_z_full, coord.column_z_half
+        rho, dz = coord.column_rho_dz
+        layer_mass = rho * dz
+    if T_sfc is None:
+        raise ValueError("ICON turbulence cold start requires host surface temperature")
+    T_sfc = jnp.broadcast_to(jnp.asarray(T_sfc).reshape(-1), temperature.shape[:1])
+    q_sfc = saturation_specific_humidity(T_sfc, state.p_s.data.reshape(-1))
+    surface, l_hori = icon_turb_surface(cfg, grid, T_sfc, q_sfc,
+                                       land_frac=land_frac, forcing=forcing)
+    column = IconTurbColumn(u.reshape(shape), v.reshape(shape), temperature, q_v, q_c,
+                           p_full, p_half, z_full, z_half, rho, layer_mass)
+    k1500m, _ = icon_turb_reference_indices(coord)
+    return IconTurbInitialization(column, surface, l_hori, k1500m, dt)
+
+
+def _run_icon_turbulence(config, phys_state, *, u, v, temperature, q_v, q_c,
+                         p_full, p_half, z_full, z_half, rho, T_sfc, q_sfc,
+                         grid, coord, dt, forcing=None, land_frac=None,
+                         column_only=False, layer_mass=None, surface_flux=None):
+    from legoesm.atmosphere.physics.turbulence.icon_turb import (
+        ICON_TURB_KINEMATICS,
+        IconTurbColumn,
+        icon_turb_column_step,
+        icon_turb_surface,
+    )
+    from legoesm.grids.horizontal_kinematics import horizontal_deformation_divergence
+
+    shape = temperature.shape
+    carry = _read_turb_carry(phys_state, "icon_turb_state", *shape, config, temperature.dtype)
+    if column_only:
+        if forcing is None or forcing.get(ICON_TURB_KINEMATICS) is None:
+            raise ValueError(f"ICON turbulence requires forcing[{ICON_TURB_KINEMATICS!r}] "
+                             "on the column lane")
+        hdef2, hdiv = forcing[ICON_TURB_KINEMATICS]
+    else:
+        hdef2, hdiv = horizontal_deformation_divergence(u, v, grid)
+    if layer_mass is None:
+        layer_mass = jnp.diff(p_half, axis=-1) / constants.g
+    column = IconTurbColumn(
+        u.reshape(shape), v.reshape(shape), temperature, q_v, q_c, p_full, p_half,
+        z_full, z_half, rho, layer_mass,
+    )
+    surface, l_hori = icon_turb_surface(config, grid, T_sfc, q_sfc,
+                                       land_frac=land_frac, forcing=forcing)
+    return icon_turb_column_step(
+        config, column, surface, carry, dt=dt, l_hori=l_hori, coord=coord,
+        hdef2=hdef2.reshape(shape), hdiv=hdiv.reshape(shape), surface_flux=surface_flux,
+    )
+
 
 def icon_vdiff_single_surface(u, v, T, q_v, rho, z_low, T_sfc, q_sfc, config):
     """The existing host bulk law with its native ICON boundary conductances."""
@@ -1041,6 +1146,7 @@ def _make_hydrostatic_turbulence(
     dt: float,
     mynn_initflag=None,
     gradient=None,
+    f_land=None,
     cloud_config=None,
 ) -> Callable:
     """Create turbulence physics_fn for PrimitiveEquationModel.
@@ -1085,7 +1191,7 @@ def _make_hydrostatic_turbulence(
         p_half = sigma_coord.pressure_at_half(p_s)
 
         # Reshape to columns
-        ncol = T.size // nlev
+        ncol = p_s.size
         T_col = T.reshape(ncol, nlev)
         u_col = u.reshape(ncol, nlev)
         v_col = v.reshape(ncol, nlev)
@@ -1104,8 +1210,8 @@ def _make_hydrostatic_turbulence(
         else:
             q_v_col = jnp.zeros((ncol, nlev), dtype=_state_dtype)
 
-        dims_3d = ("face", "x", "y", "level")
-        dims_2d = ("face", "x", "y")
+        dims_3d = state.T.dims if scheme_name == "icon_turb" else ("face", "x", "y", "level")
+        dims_2d = state.p_s.dims if scheme_name == "icon_turb" else ("face", "x", "y")
 
         if turb_fn is None:
             return HydrostaticTendencies(
@@ -1127,14 +1233,32 @@ def _make_hydrostatic_turbulence(
         rho = _compute_rho(T_col, p_full_col, q_v=q_v_col)
 
         # Surface conditions
-        T_sfc = _resolve_T_sfc(T_col, phys_state)
-        q_sfc = saturation_specific_humidity(T_sfc, p_full_col[:, -1])
+        if scheme_name == "icon_turb":
+            if forcing is None or forcing.get("T_sfc") is None:
+                raise ValueError("ICON turbulence requires host forcing['T_sfc']")
+            T_sfc = jnp.broadcast_to(jnp.asarray(forcing["T_sfc"]).reshape(-1), (ncol,))
+            q_sfc = saturation_specific_humidity(T_sfc, p_s.reshape(ncol))
+        else:
+            T_sfc = _resolve_T_sfc(T_col, phys_state)
+            q_sfc = saturation_specific_humidity(T_sfc, p_full_col[:, -1])
         # A per-step prescribed surface flux (a diurnal cycle the run-constant
         # config scalar cannot carry) enters here; identity without one.
         step_config = _resolve_prescribed_surface_fluxes(
             scheme_config, phys_state, rho)
 
-        if icon_vdiff:
+        if scheme_name == "icon_turb":
+            from legoesm.grids.cubed_sphere import CubedSphereGrid
+            from legoesm.grids.latlon import LatLonGrid
+
+            turb_out, tke_out = _run_icon_turbulence(
+                step_config, phys_state, u=u, v=v, temperature=T_col, q_v=q_v_col,
+                q_c=_icon_cloud_liquid(state.tracers, T_col.shape),
+                p_full=p_full_col, p_half=p_half_col, z_full=z_full, z_half=z_half,
+                rho=rho, T_sfc=T_sfc, q_sfc=q_sfc, grid=grid, coord=sigma_coord,
+                dt=dt, forcing=forcing, land_frac=f_land,
+                column_only=not isinstance(grid, (CubedSphereGrid, LatLonGrid)),
+            )
+        elif icon_vdiff:
             turb_out, tke_out = _icon_vdiff_grid_step(
                 grid, state.tracers, state.phis.data, phys_state, forcing,
                 cloud_config, step_config, dt, u_col, v_col, T_col, q_v_col,
@@ -1188,7 +1312,7 @@ def _make_hydrostatic_turbulence(
         # lane kwargs refused a state without it), q_i where the state has it.
         for _nm, _dq in (("q_c", turb_out.dq_c_dt),
                          ("q_i", turb_out.dq_i_dt)):
-            if (_mynn or icon_vdiff) and _dq is not None:
+            if (_mynn or icon_vdiff or scheme_name == "icon_turb") and _dq is not None:
                 tracer_tends[_nm] = Field(
                     data=_dq.reshape(shape_3d), name=f"d{_nm}_dt_turb",
                     dims=dims_3d, units="kg/kg/s")
@@ -1230,6 +1354,8 @@ def _make_hydrostatic_turbulence(
     if icon_vdiff:
         physics_fn._wants_forcing = True
     physics_fn.reset_state = reset_state
+    if scheme_name == "icon_turb":
+        physics_fn._wants_forcing = True
     return physics_fn
 
 
@@ -1385,12 +1511,15 @@ def _make_mpas_turbulence(
         # with the radiation surface boundary; else the SCM/phys-carry value.
         if forcing is not None and forcing.get("T_sfc") is not None:
             T_sfc = jnp.asarray(forcing["T_sfc"]).reshape(nCells)
+        elif scheme_name == "icon_turb":
+            raise ValueError("ICON turbulence requires host forcing['T_sfc']")
         else:
             T_sfc = _resolve_T_sfc(T_col, phys_state)
         # Static switches from the scheme's surface sub-config (the per-step
         # prescribed-flux fold below does not touch these fields).
         _surf = scheme_config.surface
-        q_sfc = saturation_specific_humidity(T_sfc, p_full_col[:, -1])
+        q_sfc = saturation_specific_humidity(
+            T_sfc, p_s.reshape(nCells) if scheme_name == "icon_turb" else p_full_col[:, -1])
         # The ocean correction is added AFTER the land paths below, on the
         # ocean fraction only, so the land-beta / traced-land humidity keeps
         # today's fresh-water base (codex whole-branch review, P1).
@@ -1874,7 +2003,8 @@ def _make_mpas_turbulence(
                 "forcing['T_sfc_ocean'] (non-land surface anchor) is only "
                 "consumed together with the land's own heat fluxes "
                 "(forcing['shflx_land']); without them it would be ignored.")
-        elif forcing is not None and forcing.get("sea_ice_frac") is not None:
+        elif (scheme_name != "icon_turb" and forcing is not None
+              and forcing.get("sea_ice_frac") is not None):
             raise ValueError(
                 "forcing['sea_ice_frac'] (sea_ice_flux_split) is only "
                 "consumed together with the land's own heat fluxes "
@@ -1934,7 +2064,25 @@ def _make_mpas_turbulence(
                     "CAM's chemistry tropopause; this mesh has none.")
             return jnp.reshape(jnp.asarray(mesh.latCell), (nCells,))
 
-        if icon_vdiff:
+        if scheme_name == "icon_turb":
+            from legoesm.grids.voronoi import VoronoiMesh
+
+            layer_mass = None
+            if hasattr(sigma_coord, "column_z_half"):
+                z_full, z_half = sigma_coord.column_z_full, sigma_coord.column_z_half
+                rho, dz = sigma_coord.column_rho_dz
+                layer_mass = rho * dz
+            turb_out, tke_out = _run_icon_turbulence(
+                step_config, phys_state, u=u_col, v=v_col,
+                temperature=T_col, q_v=q_v_col,
+                q_c=_icon_cloud_liquid(state.tracers, T_col.shape),
+                p_full=p_full_col, p_half=p_half_col, z_full=z_full, z_half=z_half,
+                rho=rho, T_sfc=T_sfc, q_sfc=q_sfc, grid=mesh, coord=sigma_coord,
+                dt=dt, forcing=forcing, land_frac=f_land,
+                column_only=not isinstance(mesh, VoronoiMesh),
+                surface_flux=_surface_flux, layer_mass=layer_mass,
+            )
+        elif icon_vdiff:
             carry = getattr(phys_state, "icon_vdiff_state", None)
             check_icon_vdiff_carry(carry, nCells, nlev)
             if state.tracers is None or not {"q_v", "q_c"} <= state.tracers.keys():
@@ -2115,10 +2263,10 @@ def _make_mpas_turbulence(
                 )
             else:
                 tracer_tends["q_c"] = turb_out.dq_c_dt.reshape(_qc_raw.shape)
-        if scheme_name in ("mynn25", "ifs_vdf", "icon_vdiff"):
-            # WRF MYNN-EDMF condensate tendencies (vote N6); the lane kwargs
-            # refused a state without q_c, q_i is None without an ice tracer.
-            # IFS VDF: its REPQMI correction moves cloud water to vapour.
+        if scheme_name in ("mynn25", "ifs_vdf", "icon_turb", "icon_vdiff"):
+            # These schemes publish condensate exchange once. ICON publishes
+            # liquid diffusion only. MYNN (N6), IFS VDF (REPQMI) and ICON TTE can
+            # also publish ice exchange.
             for _nm, _dq in (("q_c", turb_out.dq_c_dt),
                              ("q_i", turb_out.dq_i_dt)):
                 if _dq is None:
@@ -2416,6 +2564,10 @@ def _make_nonhydrostatic_turbulence(
     scheme_name, turb_fn, scheme_config = get_turbulence_fn(turbulence_config)
     needs_tke = turbulence_scheme_traits(scheme_name).carries_energy
     carry_field = turbulence_carry_field(scheme_name, scheme_config)
+    if scheme_name == "icon_turb":
+        raise NotImplementedError(
+            "ICON turbulence requires a dynamics driver that persists PhysicsState. "
+            "The nonhydrostatic CD-grid driver discards it after every physics call.")
     if carry_field == "sfclay":
         # R4 vote J4: this driver drops the returned PhysicsState, so the WRF
         # surface-layer carry would re-initialise every step.
@@ -2582,6 +2734,8 @@ def _make_nonhydrostatic_turbulence(
 def _make_spectral_pe_turbulence(
     turbulence_config: TurbulenceConfig,
     dt: float,
+    *,
+    f_land=None,
     cloud_config=None,
 ) -> Callable:
     """Create turbulence physics_fn for SpectralPEModel.
@@ -2721,14 +2875,28 @@ def _make_spectral_pe_turbulence(
         z_full, z_half = _compute_heights_from_sigma(T_col, p_half_col, q_v=q_v_col)
         rho = _compute_rho(T_col, p_full_col, q_v=q_v_col)
 
-        T_sfc = _resolve_T_sfc(T_col, phys_state)
-        q_sfc = saturation_specific_humidity(T_sfc, p_full_col[:, -1])
+        if scheme_name == "icon_turb":
+            if forcing is None or forcing.get("T_sfc") is None:
+                raise ValueError("ICON turbulence requires host forcing['T_sfc']")
+            T_sfc = jnp.broadcast_to(jnp.asarray(forcing["T_sfc"]).reshape(-1), (ncol,))
+            q_sfc = saturation_specific_humidity(T_sfc, p_s.reshape(ncol))
+        else:
+            T_sfc = _resolve_T_sfc(T_col, phys_state)
+            q_sfc = saturation_specific_humidity(T_sfc, p_full_col[:, -1])
         # A per-step prescribed surface flux (a diurnal cycle the run-constant
         # config scalar cannot carry) enters here; identity without one.
         step_config = _resolve_prescribed_surface_fluxes(
             scheme_config, phys_state, rho)
 
-        if icon_vdiff:
+        if scheme_name == "icon_turb":
+            turb_out, tke_out = _run_icon_turbulence(
+                step_config, phys_state, u=u, v=v, temperature=T_col, q_v=q_v_col,
+                q_c=_icon_cloud_liquid(state.tracers, T_col.shape),
+                p_full=p_full_col, p_half=p_half_col, z_full=z_full, z_half=z_half,
+                rho=rho, T_sfc=T_sfc, q_sfc=q_sfc, grid=grid, coord=sigma_coord, dt=dt,
+                forcing=forcing, land_frac=f_land,
+            )
+        elif icon_vdiff:
             if forcing is not None and forcing.get("T_sfc") is None and forcing.get("sst") is not None:
                 forcing = {**forcing, "T_sfc": forcing["sst"]}
             turb_out, tke_out = _icon_vdiff_grid_step(
@@ -2805,7 +2973,7 @@ def _make_spectral_pe_turbulence(
                     "vapour tendency has already had that liquid removed, so "
                     "routing only the vapour half would destroy it.")
             dq_c_dt = (turb_out.dq_c_dt.reshape(n_lat, n_lon, nlev)
-                       if _liquid_partition or icon_vdiff else None)
+                       if _liquid_partition or icon_vdiff or scheme_name == "icon_turb" else None)
             tracers_tend = {}
             for name, template in state.tracers.items():
                 if name == "q_v":
@@ -2844,4 +3012,6 @@ def _make_spectral_pe_turbulence(
     if icon_vdiff:
         physics_fn._wants_forcing = True
     physics_fn.reset_state = reset_state
+    if scheme_name == "icon_turb":
+        physics_fn._wants_forcing = True
     return physics_fn

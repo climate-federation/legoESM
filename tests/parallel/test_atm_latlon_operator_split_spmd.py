@@ -162,6 +162,7 @@ def _build_harness(use_polar_filter=False, energy_fixer=False):
         sigma_full=sigma.sigma_full, dsigma=sigma.dsigma, grid=grid,
         owned_mask=None, qv_smooth_coeff=0.02,
         fric_decay=jnp.ones((NLEV,)), hyperdiffusion_3d=hyperdiffusion_3d,
+        icon_2mom_lwf_bound_width_rel=None,
     )
     return model, statics, carry, forcing
 

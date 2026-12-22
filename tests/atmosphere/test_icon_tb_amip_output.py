@@ -675,7 +675,17 @@ def _run_flags_off(route, output):
             def observe_pack(pack):
                 def wrapped(*args, **kwargs):
                     packed = pack(*args, **kwargs)
-                    structures.setdefault(pack.__name__, []).append(str(tree_structure(packed)))
+                    structure = str(tree_structure(packed))
+                    # The pinned main tree predates the inactive turbulence and KOE slots.
+                    if (pack.__name__ == "pack_carry"
+                            and "icon_turb_state" in compiled_segments.SegmentCarry._fields):
+                        assert type(packed) is compiled_segments.SegmentCarry
+                        assert packed._fields[-2:] == ("icon_turb_state", "qc_sgs")
+                        assert packed.icon_turb_state is None and packed.qc_sgs is None
+                        suffix = ", None, None]))"
+                        assert structure.endswith(suffix)
+                        structure = structure.removesuffix(suffix) + "]))"
+                    structures.setdefault(pack.__name__, []).append(structure)
                     return packed
                 return wrapped
 

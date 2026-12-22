@@ -176,6 +176,7 @@ class PseudoIncompressibleGrid(NamedTuple):
     z_f: jax.Array                   # (nz+1,)
     theta0: jax.Array                # (nz,) base-state θ
     rho0_theta0: jax.Array           # (nz,) base-state ρ0·θ0 (anelastic mass weight)
+    icon_2mom_lwf_bound_width_rel: float | None
     option_slots: tuple[tuple[str, int], ...] | None = None
 
 
@@ -229,6 +230,9 @@ def make_grid(cfg: PseudoIncompressibleConfig, dtype=jnp.float64, *, microphysic
     rho0_theta0 = pi0 ** (cv / rd) * p00 / rd
     return PseudoIncompressibleGrid(cfg=cfg, dx=dx, dy=dy, dz=dz, z_c=z_c, z_f=z_f,
                                     theta0=theta0, rho0_theta0=rho0_theta0,
+                                    icon_2mom_lwf_bound_width_rel=(
+                                        microphysics_config.seifert_beheng.icon_2mom_lwf_bound_width_rel
+                                        if microphysics_config is not None else None),
                                     option_slots=tuple(options.items()) if options else None)
 
 
@@ -736,6 +740,7 @@ def step(state: PseudoIncompressibleState, g: PseudoIncompressibleGrid, dt,
             tr3 = tr3 + s * (_shapiro_h(tr3, so) - tr3)
     if g.option_slots is not None:
         mass = (g.rho0_theta0 / g.theta0) * g.dz
-        tr3 = apply_packed_option_positivity(tr3, dict(g.option_slots), mass)
+        tr3 = apply_packed_option_positivity(tr3, dict(g.option_slots), mass,
+                                             width_rel=g.icon_2mom_lwf_bound_width_rel)
     return PseudoIncompressibleState(u=u3, v=v3, w=w3, theta=th3, pi_prev=pi3,
                                      tracers=tr3)
