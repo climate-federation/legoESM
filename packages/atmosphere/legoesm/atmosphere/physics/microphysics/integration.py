@@ -23,6 +23,7 @@ import numpy as np
 from legoesm import constants
 from legoesm.atmosphere.dynamics.gcm.spectral_pe import (
     SpectralHydrostaticState,
+    spectral_host_omega,
     spectral_pe_to_grid,
 )
 from legoesm.atmosphere.dynamics.shared.tracer_positivity import clip_positive
@@ -98,10 +99,12 @@ from legoesm.atmosphere.physics.thermodynamics import (
     reconstruct_half_level_pressure_hydrostatic,
     sanitize_theta_rho,
 )
+from legoesm.atmosphere.physics.turbulence.integration import mpas_host_omega
 from legoesm.core.conservation import WATER_MASS_SPECIES
 from legoesm.core.field import Field
 from legoesm.core.precision import with_precision_override
 from legoesm.core.state import (
+    HOST_OMEGA_FORCING_KEY,
     HydrostaticState,
     HydrostaticTendencies,
     MPASNonHydrostaticState,
@@ -655,7 +658,6 @@ def _hydrostatic_w_for_thompson(state, grid, sigma_coord, phys_state, T_col,
             and hasattr(grid, "edgesOnCell") and state.v is None):
         # Pure-sigma uses Thompson's existing diagnosis. For hybrid MPAS,
         # take the native dycore omega already exposed for CLUBB.
-        from legoesm.atmosphere.physics.turbulence.integration import mpas_host_omega
         omega = mpas_host_omega(state, grid, sigma_coord)
         return diagnose_grid_w_from_omega(omega, T_col, p_full_col, q_v_col)
     if isinstance(sigma_coord, HybridSigmaPressureCoordinate):
@@ -1063,9 +1065,6 @@ def _make_hydrostatic_microphysics(
                     q_v_col, ncol, nlev)))
             if options:
                 def option_w():
-                    from legoesm.atmosphere.physics.turbulence.integration import (
-                        HOST_OMEGA_FORCING_KEY,
-                    )
                     native_omega = None if forcing is None else forcing.get(HOST_OMEGA_FORCING_KEY)
                     if native_omega is not None:
                         return diagnose_grid_w_from_omega(
@@ -2090,9 +2089,6 @@ def _make_spectral_pe_microphysics(
                         raise ValueError(f"microphysics={scheme_name!r} needs spectral grid "
                                          "divergence to diagnose resolved w.")
                     if isinstance(sigma_coord, HybridSigmaPressureCoordinate):
-                        from legoesm.atmosphere.dynamics.gcm.spectral_pe import (
-                            spectral_host_omega,
-                        )
                         omega = spectral_host_omega(state, grid, sigma_coord, fields)
                         return diagnose_grid_w_from_omega(
                             omega.reshape(ncol, nlev), T_col, p_full_col, q_v_col)

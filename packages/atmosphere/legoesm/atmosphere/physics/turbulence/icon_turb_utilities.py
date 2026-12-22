@@ -37,6 +37,7 @@ from typing import NamedTuple
 
 import jax
 import jax.numpy as jnp
+from legoesm.atmosphere.physics.microphysics.icon_aes_graupel import icon_aes_graupel_constants
 from legoesm.atmosphere.physics.microphysics.icon_switches import (
     Switches,
     and_,
@@ -44,6 +45,7 @@ from legoesm.atmosphere.physics.microphysics.icon_switches import (
     fmin,
     if_,
     not_,
+    tetens_vapor_pressure,
 )
 from legoesm.core.smooth import validate_smoothing_width
 
@@ -141,9 +143,8 @@ CON_H = constants.kappa_h_icon  # con_h [m^2/s]
 
 # --- saturation vapour pressure over water, itype_satpres_coeffs=1 (COSMO/DWD) ---
 # --- init_satpres_coeffs, mo_granules_phys.f90:96-120 ---
-_B1 = 610.78                    # c1es [Pa]
-_B2W = 17.269                   # c3les
-_B4W = 35.86                    # c4les [K]
+_TETENS = icon_aes_graupel_constants()
+_B1, _B2W, _B4W = _TETENS["c1es"], _TETENS["c3les"], _TETENS["c4les"]
 _B234W = _B2W * (_TMELT - _B4W)  # c5les [K]
 
 # --- turb_cloud PARAMETERs (turb_utilities.f90) ---
@@ -272,7 +273,7 @@ def zexner(zpres):
 
 def zpsat_w(ztemp):
     """turb_utilities.f90 zpsat_w: saturation vapour pressure over water [Pa]."""
-    return _B1 * _exp(_B2W * (ztemp - _TMELT) / (ztemp - _B4W))
+    return tetens_vapor_pressure(_exp, _B1, _B2W, _B4W, _TMELT, ztemp)
 
 
 def zqvap(zpvap, zpdry):

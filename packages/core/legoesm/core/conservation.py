@@ -172,7 +172,7 @@ def bound_packed_particle_liquid(tracers, slots, *, width_rel):
 #: fixed needs ``dT = -(coef_X / c_pd) * deficit``:
 #:   q_v          -> −L_v/c_pd * d   (cool: undo the phantom condensation heat)
 #:   q_c, q_r     -> 0               (liquid is the reference phase)
-#:   q_i,q_s,q_g  -> +L_f/c_pd * d   (warm: adding −L_f-mass needs +L_f heat)
+#:   q_i,q_s,q_g,q_h -> +L_f/c_pd * d   (warm: adding −L_f-mass needs +L_f heat)
 #: Signs confirmed 2026-08-25 (codex + GLM), against this exact h.  This is the
 #: HARD-floor certificate only; the BORROW is h-neutral for every species with
 #: no T change (it conserves each column integral), so it needs none of this.
@@ -181,8 +181,8 @@ _FLOOR_LATENT_COEF = {
     "q_v": constants.L_v,  # latent-ok: deferred #2973
     "q_c": 0.0, "q_r": 0.0,
     # atmosphere moist-enthalpy reference L (constant by convention; surface gap booked by surface_layer.latent_enthalpy_correction)
-    "q_i": -constants.L_f, "q_s": -constants.L_f, "q_g": -constants.L_f,  # latent-ok: deferred #2973
-    "q_h": -constants.L_f,  # latent-ok: deferred #2973 (same frozen reference as q_g)
+    "q_i": -constants.L_f, "q_s": -constants.L_f,  # latent-ok: deferred #2973
+    **dict.fromkeys(("q_g", "q_h"), -constants.L_f),  # latent-ok: deferred #2973
 }
 
 

@@ -27,8 +27,7 @@ import jax.numpy as jnp
 
 from legoesm.core.operators_3d import gradient_x_3d_core, gradient_y_3d_core
 from legoesm.core.operators_icon import grad_green_gauss
-from legoesm.grids.cubed_sphere import CubedSphereGrid, rotate_winds_grid_to_geo
-from legoesm.grids.factory import FV3DuoGridBundle
+from legoesm.grids.cubed_sphere import CubedSphereGrid, FV3DuoGridBundle, rotate_winds_grid_to_geo
 from legoesm.grids.fv3_duo_halos import ext_scalar_sixface_allk
 from legoesm.grids.gaussian import GaussianGrid, sh_analysis_3d, spectral_gradient_3d
 from legoesm.grids.halo import pad_halo_4d, pad_halo_vector
