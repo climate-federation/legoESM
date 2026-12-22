@@ -88,7 +88,7 @@ def test_moist_column_equal_p_T_density_buoyancy(q_c):
                    theta_prime=s.theta_prime.replace(data=0.0 * s.theta_prime.data))
     dt = 1.0e-3
     out = mpas_acoustic_substeps(s, None, dt, 1, SplitExplicitConfig(), hc, tm,
-                                 MPASCompressibleEulerConfig())
+                                 MPASCompressibleEulerConfig(), mesh)
     dwdt = np.asarray(out.w.data[:, 1:-1]) / dt
     ratio = (1.0 + eps_inv * q_v) / (1.0 + q_v + q_c) - 1.0      # T_rho/T - 1
     expect = constants.g * 0.5 * (ratio[:-1] + ratio[1:])
