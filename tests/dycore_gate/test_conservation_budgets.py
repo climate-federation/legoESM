@@ -1671,7 +1671,8 @@ def test_pe_latlon_energy_includes_lid_work_with_sign_and_amplitude_controls(
     matrix = cp._matrix()
     original = matrix._latlon_as83_lid_step_work_fn
     monkeypatch.setattr(matrix, "_latlon_as83_lid_step_work_fn", lambda *a: None)
-    assert cp.run_probe("pe_latlon").status == "ERROR"
+    refused = cp.run_probe("pe_latlon")
+    assert refused.status == "ERROR" and "moving-lid work callback" in refused.notes
     results = []
     for factor in (1.0, 0.5, -1.0):
         def scaled(grid, sigma, config):
