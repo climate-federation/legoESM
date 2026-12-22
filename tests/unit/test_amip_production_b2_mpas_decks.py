@@ -14,6 +14,7 @@ _PROD = _AMIP / "amip_production.yaml"
 _DECKS = {
     "amip_production_ppm.yaml": {"vertical_form": "legacy",
                                  "mpas_tracer_horizontal_scheme": "advective",
+                                 "mpas_qv_smooth_del4_m4s": "3.6421e14",  # YAML 1.1 string
                                  "mpas_vert_advection_scheme": "ppm",
                                  "mpas_vert_ppm_limiter_sharpness": 1.0e4,
                                  "tracer_vertical_scheme": None},
