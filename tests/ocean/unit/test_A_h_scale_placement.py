@@ -207,3 +207,10 @@ def test_flux_form_dissipation_is_refused_only_where_the_placements_differ(case)
     _friction(case, _kdiss_cfg("outside"))
     for a, b in zip(_friction(case, _kdiss_cfg(**_UNIFORM)), _friction(case, _cfg(**_UNIFORM))):
         np.testing.assert_array_equal(np.asarray(a), np.asarray(b))
+
+
+@pytest.mark.parametrize("name", ["GYRE-zco", "LOCK_EXCHANGE-zco", "OVERFLOW-zps"])
+def test_nemo_cards_state_the_placement(name):
+    from legoesm.ocean.fidelity.nemo_testcase_recipe import build_nemo_testcase_card
+    lv = build_nemo_testcase_card(name).recipe.model_config.lateral_viscosity
+    assert lv.A_h_scale_placement == "outside"

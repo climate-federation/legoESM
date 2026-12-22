@@ -114,6 +114,7 @@ def _cases():
     # Case 1: implicit vertical mixing + GM/Redi + sponge + diagnostics path.
     cfg1 = LatLonCGridOceanConfig.from_flat(
         A_h=2.0e3, A_h_lat_scaling=True, A_h_cos_power=1, A_h_eq_boost=3.0,
+        A_h_scale_placement="outside",  # the form the golden was generated with
         K_h=5.0e2, bottom_drag_r=1.0e-3, implicit_vertical_mixing=True,
         gm_redi=GMRediConfig(), eos="wright", n_barotropic_substeps=2,
         enable_runtime_checks=False,
@@ -126,7 +127,7 @@ def _cases():
     # Case 2: explicit vertical mixing + biharmonic + Smagorinsky + meridional
     # viscosity (a different set of stages / branches).
     cfg2 = LatLonCGridOceanConfig.from_flat(
-        A_h=1.0e3, A_h_merid=5.0e2, B_h=1.0e9, B_h_lat_scaling=True,
+        A_h_scale_placement="outside", A_h=1.0e3, A_h_merid=5.0e2, B_h=1.0e9, B_h_lat_scaling=True,
         C_smag=0.15, C_smag_lap=0.1, K_h=2.0e2, K_bih=1.0e8,
         A_v=1.0e-3, K_v=1.0e-4, bottom_drag_r=2.0e-3,
         implicit_vertical_mixing=False, eos="linear",
@@ -140,7 +141,7 @@ def _cases():
     # Case 3: Hollingsworth KE gradient (exercises the nkeg_HW branch that the
     # centered-default cases above skip).
     cfg3 = LatLonCGridOceanConfig.from_flat(
-        A_h=1.0e3, ke_gradient_scheme="hollingsworth", K_h=2.0e2,
+        A_h_scale_placement="outside", A_h=1.0e3, ke_gradient_scheme="hollingsworth", K_h=2.0e2,
         bottom_drag_r=1.0e-3, implicit_vertical_mixing=True,
         n_barotropic_substeps=2, enable_runtime_checks=False,
     )
