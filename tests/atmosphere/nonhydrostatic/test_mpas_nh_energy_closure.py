@@ -201,29 +201,51 @@ def test_physics_work_is_kept(name, integrator):
 
 
 @pytest.mark.parametrize("old_form", [False, True])
-def test_vertical_wind_transport_keeps_column_momentum_and_energy(old_form):
-    """sum_k d(rho J dz u) and d(rho J dz u^2/2) vanish with continuity's flux."""
+def test_vertical_wind_transport_conserves_over_terrain(old_form, monkeypatch):
+    """Edge momentum and the core's own (TRiSK) kinetic energy, with d(J rho)
+    from the vertical part of the acoustic loop's continuity."""
     model, state = _tc2a(3, 12)
-    noise = np.random.default_rng(4).standard_normal
-    mesh, dz = model.mesh, np.asarray(model._hc_dyn.dz, np.float64)
-    c1, c2 = np.asarray(mesh.cellsOnEdge)
-    u = noise(state.u.data.shape)
-    omega = np.pad(noise((mesh.nCells, 11)), ((0, 0), (1, 1)))
-    rho = np.asarray(model._hc_dyn.rho_ref + state.rho_prime.data)
-    J = np.asarray(model.terrain_metric.jacobian, np.float64)
-    J_e = 0.5 * (J[c1] + J[c2])
     if old_form:                      # planted violation: gradient times mean Omega
-        du = nh._vertical_advection_height_1d(
-            u, 0.5 * (omega[c1] + omega[c2]), dz, model._hc_dyn.dz_half, J_e)
+        monkeypatch.setattr(nh, "_vertical_momentum_transport",
+                            lambda u, om, rho, dz, J, c1, c2:
+                            nh._vertical_advection_height_1d(
+                                u, 0.5 * (om[c1] + om[c2]), dz,
+                                model._hc_dyn.dz_half, 0.5 * (J[c1] + J[c2])))
+    noise = np.random.default_rng(4).standard_normal
+    mesh, dz = model.mesh, jnp.asarray(model._hc_dyn.dz, jnp.float64)
+    c1, c2 = mesh.cellsOnEdge
+    J = jnp.exp(0.2 * noise(mesh.nCells))                        # steep terrain
+    rho = jnp.exp(0.2 * noise(state.rho_prime.data.shape))
+    u = jnp.asarray(noise(state.u.data.shape))
+    omega = jnp.pad(noise((mesh.nCells, 11)), ((0, 0), (1, 1)))
+    du = nh._vertical_momentum_transport(u, omega, rho, dz, J, c1, c2)
+    F = jnp.pad(0.5 * (rho[:, 1:] + rho[:, :-1]) * omega[:, 1:-1], ((0, 0), (1, 1)))
+    m = J[:, None] * rho * dz                                    # cell mass [kg/m^2]
+    dm = -(F[:, :-1] - F[:, 1:])
+
+    edge = lambda x: 0.5 * (x[c1] + x[c2])  # noqa: E731
+    momentum = np.asarray(edge(m) * du + u * edge(dm))
+    area = jnp.asarray(mesh.areaCell, jnp.float64)[:, None]
+    ke = jax.jvp(lambda m_, u_: area * m_ * kinetic_energy_cell_3d(u_, mesh),
+                 (m, u), (dm, du))[1]
+    rel = (np.abs(momentum.sum(-1)).max() / np.abs(momentum).max(),
+           abs(float(ke.sum())) / float(jnp.abs(ke).sum()))
+    if old_form:
+        assert min(rel) > 1e-3, rel
     else:
-        du = nh._vertical_momentum_transport(u, omega, rho, dz, J_e, c1, c2)
-    F = np.pad(0.5 * (rho[:, 1:] + rho[:, :-1]) * omega[:, 1:-1], ((0, 0), (1, 1)))
-    F = 0.5 * (F[c1] + F[c2])
-    dm = -(F[:, :-1] - F[:, 1:])                          # d(rho J dz)/dt, vertical
-    m_du = J_e[:, None] * 0.5 * (rho[c1] + rho[c2]) * dz * np.asarray(du)
-    for per_level in (m_du + u * dm, u * m_du + 0.5 * u**2 * dm):
-        rel = np.abs(per_level.sum(-1)).max() / np.abs(per_level).max()
-        assert rel > 1e-2 if old_form else rel < 1e-14, rel
+        assert max(rel) < 1e-12, rel
+
+
+def test_the_core_uses_the_conserving_wind_transport(monkeypatch):
+    model, state = _tc2a(3, 12)
+    state = model.step(state, 6.0)
+    seen, real = [], nh._vertical_momentum_transport
+    full = model.tendencies(state).du_dt.data
+    monkeypatch.setattr(nh, "_vertical_momentum_transport",
+                        lambda *a: seen.append(real(*a)) or jnp.zeros_like(a[0]))
+    without = model.tendencies(state).du_dt.data
+    assert len(seen) == 1 and float(jnp.max(jnp.abs(seen[0]))) > 1e-6
+    np.testing.assert_allclose(full - without, seen[0], atol=1e-14)
 
 
 def test_gradient_through_the_fixer():

@@ -381,7 +381,7 @@ def mpas_compressible_euler_slow_tendencies(
     else:
         omega = w
     du_dt_3d = du_dt_3d + _vertical_momentum_transport(
-        u_3d, omega, rho_total, dz, J_edge, c1, c2)
+        u_3d, omega, rho_total, dz, J, c1, c2)
 
     # --- 3. Sponge layer ---
     sponge = sponge_profile(
@@ -446,13 +446,15 @@ def mpas_compressible_euler_slow_tendencies(
     )
 
 
-def _vertical_momentum_transport(u, omega, rho_total, dz, J_edge, c1, c2):
+def _vertical_momentum_transport(u, omega, rho_total, dz, J, c1, c2):
     """Vertical transport of the edge wind on continuity's mass flux [m/s²].
 
-    ``rho J du/dt = -d(F u)/dz* + u dF/dz*`` with ``F`` the edge mean of the
-    upward flux ``rho_half Omega`` (zero at both lids), 2-point interface winds
-    and the edge mass of the acoustic loop.  With that continuity it conserves
-    column momentum and kinetic energy exactly (semi-discrete).  A velocity
+    ``m du/dt = -d(F u)/dz* + u dF/dz*`` with ``F`` the edge mean of the upward
+    flux ``rho_half Omega`` (zero at both lids), 2-point interface winds and
+    ``m`` the edge mean of ``J rho``, the weight of u^2 in the TRiSK kinetic
+    energy.  Continuity's vertical part gives ``dm/dt = -dF/dz*``, so column
+    momentum ``m u`` and kinetic energy are conserved exactly in the
+    semi-discrete equations, over terrain too.  A velocity
     gradient times a level-mean Omega does not, and grew a one-level jet that
     blew up DCMIP-2025 TC2a after 5.3 h.
     """
@@ -460,7 +462,8 @@ def _vertical_momentum_transport(u, omega, rho_total, dz, J_edge, c1, c2):
     # F (u_above - u_below) at the inner interfaces; level 0 is the top.
     work = 0.5 * (flux[c1] + flux[c2]) * (u[:, :-1] - u[:, 1:])
     work = jnp.pad(work, ((0, 0), (1, 1)))
-    mass = J_edge[:, None] * 0.5 * (rho_total[c1] + rho_total[c2]) * dz
+    J_rho = J[:, None] * rho_total
+    mass = 0.5 * (J_rho[c1] + J_rho[c2]) * dz
     return -0.5 * (work[:, :-1] + work[:, 1:]) / mass
 
 
