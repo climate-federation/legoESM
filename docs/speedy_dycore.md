@@ -158,7 +158,8 @@ How it works:
   - The area-mean residual is the dycore's own global air-mass error. It
     leaves as a uniform surface flux.
 - **Tracer step.** A forward step from level n (paired with the carried W)
-  to the final n+1, in `tracer_substeps` sub-steps (default 8). The air of
+  to the final n+1, in `tracer_substeps` sub-steps (default 24; T63 at 900 s
+  needed up to 16, in the row next to the pole). The air of
   each sub-step evolves with the same fluxes.
   - Tracer flux = air flux x van Leer upwind face value (longitude,
     latitude with polar fold, sigma).

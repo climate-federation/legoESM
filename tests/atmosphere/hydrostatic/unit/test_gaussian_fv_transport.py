@@ -270,6 +270,28 @@ def test_required_substeps_matches_the_outflow_bound(case):
                                                  n - 1)) * (1 + 0.025) > 1.0
 
 
+def test_default_substeps_keep_a_uniform_tracer_at_the_t63_polar_need(case):
+    """Zonal wind scaled to need 16 sub-steps, the largest count measured at
+    T63 L32, 900 s with CAM6 physics (8 dates x 120 h): the default keeps
+    q = 1, the former 8 did not."""
+    grid, sigma, m, u, _, ps0, _ = case
+    ds = jnp.asarray(sigma.dsigma)
+    dt = 900.0
+    Pi0 = ps0[..., None] * ds
+
+    def fluxes(scale):
+        return _fluxes(m, scale * u, 0.0 * u, ps0, ps0, ds, dt)[0]
+    per_unit = float(fv.max_air_outflow_fraction(Pi0, fluxes(1.0), m, dt, 1)) * 1.025
+    air = fluxes(15.5 / per_unit)
+    assert int(fv.required_substeps(Pi0, Pi0, air, m, dt, 0.05)) == 16
+
+    def error(n):
+        W, _, _ = fv.transport_step({"one": Pi0}, Pi0, air, m, sigma, dt, n, 0.05)
+        return float(jnp.max(jnp.abs(W["one"] / Pi0 - 1.0)))
+    assert error(sp.SpeedyDycoreConfig().tracer_substeps) < 1e-12
+    assert error(8) > 1e-3
+
+
 def test_composition_sink_uses_the_current_mixing_ratio(case):
     """An explicit air sink of local composition removes tracer at the
     sub-step's own q: a cell holding no tracer loses none (no negative mass),

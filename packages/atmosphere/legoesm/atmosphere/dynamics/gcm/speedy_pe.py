@@ -156,7 +156,9 @@ class SpeedyDycoreConfig(NamedTuple):
     # FV sub-steps per model step (static: the positivity / q = 1 margin needs
     # every cell to export < 1/(1 + width/2) of its air per sub-step) and the
     # width of the C1 positive-definite limiter (0 = the hard min, RULE 5).
-    tracer_substeps: int = 8
+    # 24: the row next to the pole needed up to 16 at T63, 900 s (8 left a
+    # uniform tracer 48 % off there); a traced run records but cannot refuse.
+    tracer_substeps: int = 24
     tracer_limiter_width: float = 0.05
     # The global-mean (n = 0) ln p_s coefficient as a DIAGNOSTIC of the
     # conserved global mass (legoESM, docs/speedy_dycore.md "Exact mass"):
