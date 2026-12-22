@@ -820,6 +820,7 @@ def energy_fixer_wired(config: ExperimentConfig, solver_name: str) -> bool:
     """Whether the dycore ``solver_name`` runs ``DycoreConfig.energy_fixer``
     (the CAM-style global total-energy fixer, review 2026-10-10 F15): the
     MPAS hydrostatic core (serial ``_step_jit`` + MPI ``voronoi_mpi._step``),
+    the MPAS non-hydrostatic core,
     the FV3-duo COLUMN lane, the lat-lon C-grid hydrostatic core (every lane
     runs ``_step_cgrid_impl``). Every other solver does not run it."""
     return (solver_name in _ENERGY_FIXER_SOLVERS
@@ -831,6 +832,7 @@ def energy_fixer_wired(config: ExperimentConfig, solver_name: str) -> bool:
 _ENERGY_FIXER_SOLVERS = frozenset({
     "mpas_primitive_equations",
     "latlon_cgrid_primitive_equations",
+    "mpas_compressible_euler",
 })
 
 
@@ -843,7 +845,7 @@ def refuse_unwired_energy_fixer(config: ExperimentConfig,
                                                              solver_name):
         raise ValueError(
             f"DycoreConfig.energy_fixer=True, but the dycore total-energy "
-            f"fixer is wired only on the MPAS, lat-lon C-grid "
+            f"fixer is wired only on the MPAS (both cores), lat-lon C-grid "
             f"hydrostatic and FV3-duo / spectral column lanes; {solver_name!r} would run WITHOUT it and leave the "
             f"damping/numerical energy sink open.  Set energy_fixer=False "
             f"(run_amip/run_coupled --no-energy-fixer) to accept that sink "
@@ -1338,6 +1340,7 @@ def create_atmosphere_dycore(
             K_h=diff.K_h_A,
             fix_mass=dc.fix_mass and dc.conservation_fixer,
             anchor_mass_to_initial=dc.fix_mass and dc.conservation_fixer,
+            energy_fixer=dc.energy_fixer,
         )
         return MPASCompressibleEulerModel(grid, height_coord, terrain_metric, nh_cfg)
 
