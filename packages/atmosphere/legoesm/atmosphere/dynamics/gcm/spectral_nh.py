@@ -60,34 +60,6 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from legoesm.core.field import Field
-from legoesm.parallel.metal import place_spectral_grid
-from legoesm.core.operators_3d import (
-    vertical_advection_height,
-)
-from legoesm.grids.gaussian import (
-    GaussianGrid,
-    create_gaussian_grid,
-    sh_analysis,
-    sh_synthesis,
-    sh_analysis_3d,
-    sh_synthesis_3d,
-    sh_analysis_oc2_3d,
-    sh_analysis_dmu_3d,
-    uv_from_vordiv_3d,
-    spectral_hyperdiffusion_3d,
-    sh_synthesis_H_3d,
-    dealiasing_mask,
-    spectral_gradient_3d,
-)
-from legoesm.grids.vertical import (
-    HeightCoordinate,
-    TerrainMetric,
-    create_height_coordinate,
-    compute_terrain_metric,
-)
-from legoesm.thermo import saturation_mixing_ratio
-from legoesm.timestepping.tridiagonal import thomas_solve_batched
 from legoesm.atmosphere.dynamics.gcm.compressible_euler import (
     NH_CONDENSATE_SLOTS,
     NH_VAPOUR_SLOT,
@@ -95,13 +67,56 @@ from legoesm.atmosphere.dynamics.gcm.compressible_euler import (
     moist_theta_factors,
     precompute_si_tridiag_bands,
 )
-from legoesm.core.sponge import sponge_profile
+from legoesm.atmosphere.dynamics.gcm.dcmip2025_ic import (
+    TC1_PARAMS,
+    TC2_PARAMS,
+    TC3_PARAMS,
+    isothermal_theta_ref,
+    piecewise_lapse_theta_ref,
+    tc3_balanced_perturbations,
+)
+from legoesm.atmosphere.dynamics.gcm.dcmip2025_ic import (
+    squall_line_sounding as _squall_line_sounding,
+)
+from legoesm.atmosphere.dynamics.gcm.dcmip2025_ic import (
+    squall_line_theta_fn as _squall_line_theta_fn,
+)
 from legoesm.atmosphere.physics.thermodynamics import sanitize_theta_rho
+from legoesm.core.field import Field
+from legoesm.core.operators_3d import (
+    vertical_advection_height,
+)
+from legoesm.core.sponge import sponge_profile
+from legoesm.grids.gaussian import (
+    GaussianGrid,
+    create_gaussian_grid,
+    dealiasing_mask,
+    sh_analysis,
+    sh_analysis_3d,
+    sh_analysis_dmu_3d,
+    sh_analysis_oc2_3d,
+    sh_synthesis,
+    sh_synthesis_3d,
+    sh_synthesis_H_3d,
+    spectral_gradient_3d,
+    spectral_hyperdiffusion_3d,
+    uv_from_vordiv_3d,
+)
+from legoesm.grids.vertical import (
+    HeightCoordinate,
+    TerrainMetric,
+    compute_terrain_metric,
+    create_height_coordinate,
+)
+from legoesm.parallel.metal import place_spectral_grid
+from legoesm.thermo import saturation_mixing_ratio
 from legoesm.timestepping.integration import refuse_unthreaded_stateful_physics
 from legoesm.timestepping.split_explicit import (
-    split_explicit_step,
     SplitExplicitConfig,
+    split_explicit_step,
 )
+from legoesm.timestepping.tridiagonal import thomas_solve_batched
+
 from legoesm import constants
 
 _COS_LAT_MIN = 1.0e-6
@@ -1657,10 +1672,6 @@ def dcmip25_tc1_init_spectral(
     terrain_metric : TerrainMetric
         Terrain metric on Gaussian grid.
     """
-    from legoesm.atmosphere.dynamics.gcm.dcmip2025_ic import (
-        piecewise_lapse_theta_ref,
-        TC1_PARAMS,
-    )
 
     p = {**TC1_PARAMS, **(params or {})}
 
@@ -1836,10 +1847,6 @@ def dcmip25_tc2_init_spectral(
         orography is truncated to it (:func:`band_limited_orography`).
         Must equal the model's ``SpectralNHConfig.dealiasing_fraction``.
     """
-    from legoesm.atmosphere.dynamics.gcm.dcmip2025_ic import (
-        isothermal_theta_ref,
-        TC2_PARAMS,
-    )
 
     p = {**TC2_PARAMS, **(params or {})}
     factor = p["small_earth_factor"]
@@ -1967,11 +1974,6 @@ def dcmip25_tc3_init_spectral(
     params : dict, optional
         Override default parameters.
     """
-    from legoesm.atmosphere.dynamics.gcm.dcmip2025_ic import (
-        TC3_PARAMS,
-        squall_line_sounding as _squall_line_sounding,
-        squall_line_theta_fn as _squall_line_theta_fn,
-    )
 
     p = {**TC3_PARAMS, **(params or {})}
     factor = p["small_earth_factor"]
@@ -2014,9 +2016,6 @@ def dcmip25_tc3_init_spectral(
     n_sh = small_grid.n_sh
     w_hat = jnp.zeros((n_sh, nlev + 1), dtype=jnp.complex128)
     if balanced:
-        from legoesm.atmosphere.dynamics.gcm.dcmip2025_ic import (
-            tc3_balanced_perturbations,
-        )
         theta_bal_p, rho_bal_p = tc3_balanced_perturbations(   # (n_lat, nlev)
             small_grid.lat, height_coord, u_profile)
         ones = jnp.ones((1, n_lon, 1))

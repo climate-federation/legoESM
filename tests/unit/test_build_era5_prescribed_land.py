@@ -11,7 +11,8 @@ from scripts.data import build_era5_prescribed_land as b
 _LAT = np.arange(-89.5, 90.0, 1.0)
 _LON = np.arange(0.5, 360.0, 1.0)
 # ERA5-convention January-like values: accumulations positive DOWNWARD [J m-2/day]
-_ERA5 = {235: 286.0, 243: 0.17, 146: -15.0 * 86400.0, 147: -80.0 * 86400.0}
+_ERA5 = {235: 286.0, 243: 0.17, 146: -15.0 * 86400.0, 147: -80.0 * 86400.0,
+         244: 0.12}
 
 
 def _fake_ymonmean(sign=1.0):
@@ -42,9 +43,11 @@ def test_build_writes_the_reader_contract_with_fluxes_positive_up(tmp_path, monk
         grid_lon = np.deg2rad(np.array([0.0, 180.0]))
         from legoesm import constants
         areaCell = np.full(2, 2 * np.pi * constants.R_earth ** 2)
-    pl = load_prescribed_land(str(out), _G(), land_fraction=np.ones(2))
+    pl = load_prescribed_land(str(out), _G(), land_fraction=np.ones(2),
+                              load_z0m=True)
     np.testing.assert_allclose(np.mean(pl.hfls), 80.0)
     np.testing.assert_allclose(pl.albedo, 0.17)
+    np.testing.assert_allclose(pl.z0m, 0.12)       # ERA5 fsr -> z0m [m]
 
 
 def test_build_flips_both_signs(tmp_path, monkeypatch):
@@ -76,11 +79,12 @@ def _mask_commands(tmp_path, monkeypatch):
 def test_builder_preserves_land_numerators_and_excludes_ocean():
     mask = np.array([[0., .25], [1., .5]])
     raw = {k: np.full((12, 2, 2), v) * mask for k, v in
-           (("ts",286.),("albedo",.17),("hfss",-15.*86400.),("hfls",-80.*86400.))}
+           (("ts",286.),("albedo",.17),("hfss",-15.*86400.),("hfls",-80.*86400.),("z0m",.12))}
     ds = b.build_dataset(raw, [-45.,45.], [90.,270.], "synthetic", land_fraction=mask)
     np.testing.assert_allclose(ds.hfls.values[:, mask > 0], 80.)
     np.testing.assert_allclose(ds.ts.values[:, mask > 0], 286.)
     np.testing.assert_array_equal(ds.hfls.values[:, mask == 0], 0)
+    np.testing.assert_allclose(ds.z0m.values[:, mask > 0], .12)
     np.testing.assert_allclose((ds.hfls.values * mask).sum(axis=(1,2)), 80.*mask.sum())
 
 

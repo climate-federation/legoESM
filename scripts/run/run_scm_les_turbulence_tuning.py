@@ -68,7 +68,7 @@ from legoesm import constants  # noqa: E402
 from legoesm.atmosphere.physics._shared import exner_function  # noqa: E402
 from legoesm.atmosphere.physics.combined import PhysicsConfig  # noqa: E402
 from legoesm.atmosphere.physics.microphysics.config import (  # noqa: E402
-    MorrisonConfig,
+    MorrisonConfig, apply_microphysics_experiment_flags,
 )
 from legoesm.atmosphere.physics.turbulence.clubb import CLUBBConfig  # noqa: E402
 from legoesm.atmosphere.physics.turbulence.config import (  # noqa: E402
@@ -425,6 +425,7 @@ def unimplemented_params(module, config_cls) -> frozenset[str]:
 
 def build_physics_config(scheme: str, *, prescribed_fluxes: bool,
                          microphysics: str = "morrison",
+                         kessler_variant: str = "escomp",
                          n_c_m3: float | None = None,
                          bulk_ch: float | None = None,
                          bulk_ce: float | None = None,
@@ -506,8 +507,8 @@ def build_physics_config(scheme: str, *, prescribed_fluxes: bool,
         # entire energy source of those cases. Held identical across arms
         # either way, so the ranking was never biased between closures; it was
         # the wrong regime for all of them.
-        microphysics=_microphysics_config(base.microphysics, microphysics,
-                                          n_c_m3),
+        microphysics=_microphysics_config(
+            base.microphysics, microphysics, n_c_m3, kessler_variant),
         gravity_wave_drag=_scheme_none(base.gravity_wave_drag),
     )
 
@@ -516,7 +517,8 @@ def _scheme_none(component):
     return component._replace(scheme="none")
 
 
-def _microphysics_config(base, scheme: str, n_c_m3: float | None):
+def _microphysics_config(base, scheme: str, n_c_m3: float | None,
+                         kessler_variant: str = "escomp"):
     """Microphysics sub-config, carrying the case's own droplet concentration.
 
     ``n_c_m3`` is the value the case's LES driver prescribes (140e6 for DYCOMS
@@ -530,6 +532,9 @@ def _microphysics_config(base, scheme: str, n_c_m3: float | None):
     LES uses too.
     """
     cfg = base._replace(scheme=scheme)
+    if kessler_variant != "escomp":
+        cfg = cfg._replace(kessler=apply_microphysics_experiment_flags(
+            cfg.kessler, scheme, kessler_variant=kessler_variant))
     if scheme == "morrison" and cfg.morrison.warm_rain_scheme is None:
         # Pinned kk2000: an unset law resolves to kk2000_cam6 under mg (needs CLUBB relvar).
         cfg = cfg._replace(morrison=cfg.morrison._replace(warm_rain_scheme="kk2000"))
@@ -933,6 +938,7 @@ def _arm_config(scheme: str, arm: "CaseArm", args) -> PhysicsConfig:
     return build_physics_config(
         scheme, prescribed_fluxes=arm.prescribed_fluxes,
         microphysics=args.microphysics,
+        kessler_variant=getattr(args, "kessler_variant", "escomp"),
         n_c_m3=arm.case.spec.les_n_c_m3,
         simple_lw=arm.name in _SIMPLE_LW_CASES,
         bulk_ch=arm.case.spec.bulk_ch, bulk_ce=arm.case.spec.bulk_ce,
@@ -1440,6 +1446,7 @@ def parse_args(argv=None):
                         "case's own LES z0 (which reproduces the LES u*), and "
                         "is required whenever the case prescribes its surface "
                         "heat flux, since the MOST path would double-count it.")
+    p.add_argument("--kessler-variant", choices=("escomp", "icon"), default="escomp")
     p.add_argument("--microphysics", default="morrison",
                    help="microphysics scheme, held identical across arms. "
                         "Defaults to morrison, which is the scheme every LES "
@@ -1990,6 +1997,8 @@ def _write_outputs(outdir: Path, args, arms, results) -> None:
             "relative_norm_floor": args.relative_norm_floor,
                         "radiation": "none", "convection": "none",
             "microphysics": args.microphysics,
+            **({"kessler_variant": args.kessler_variant}
+               if getattr(args, "kessler_variant", "escomp") != "escomp" else {}),
             "scored_variables_per_case": {a.name: list(a.scored) for a in arms},
             "note": (
                 "All arms share one column and forcing built from the same "

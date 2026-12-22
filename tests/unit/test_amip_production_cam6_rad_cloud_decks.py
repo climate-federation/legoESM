@@ -1,6 +1,6 @@
 """config/amip/amip_production_cam6_{conv_water_rad,snow_rad,rad_specified_nc}.yaml:
 the production deck with one CAM6 cloud-radiation option each (ported from the
-ENSO fork).  Each RESOLVED ExperimentConfig differs from production in exactly
+ENSO fork); amip_production_icon_reff.yaml the same for the ICON effective radii.  Each RESOLVED ExperimentConfig differs from production in exactly
 its own rows, and production keeps every option off.
 """
 from __future__ import annotations
@@ -25,6 +25,8 @@ _ARMS = {
     "amip_production_cam6_rad_specified_nc.yaml": {
         "cloud_cam6_rad_specified_nc": (False, True),
         "nc_from_aerosol": (True, False)},
+    "amip_production_icon_reff.yaml": {
+        "cloud_r_eff_scheme": ("repo", "icon_nwp")},
 }
 
 

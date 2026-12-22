@@ -79,15 +79,30 @@ def test_dp_chunk_sizes_requires_attribute_on_custom_loader():
         _dp_chunk_sizes(_loader_without, 8)
 
 
-def test_sfno_full_rejects_data_parallel():
-    # sfno_full uses a separate loop that does NOT average gradients, so DP would
-    # silently run independent serial training on every rank -> reject up front.
+def test_sfno_full_reduces_gradients_before_the_parallel_update():
+    # #1512 added the MPI update. Check that the averaged gradients reach
+    # optax on the rank-only path without loading any ERA5 training data.
+    import ast
+    import inspect
     from legoesm.training.neural_gcm_spectral import (
-        NeuralGCMSpectralConfig,
-        train_sfno_full_spectral,
+        _train_sfno_full_loop, train_sfno_full_spectral,
     )
-    with pytest.raises(NotImplementedError, match="sfno_full"):
-        train_sfno_full_spectral(config=NeuralGCMSpectralConfig(data_parallel=True))
+
+    entry = ast.parse(inspect.getsource(train_sfno_full_spectral))
+    assert any(isinstance(n, ast.Return) and isinstance(n.value, ast.Call)
+               and ast.unparse(n.value.func) == "_train_sfno_full_loop"
+               for n in ast.walk(entry))
+    loop = ast.parse(inspect.getsource(_train_sfno_full_loop))
+    branch, = (n for n in ast.walk(loop) if isinstance(n, ast.If)
+               and ast.unparse(n.test) == "dp_on" and n.orelse
+               and any(isinstance(st, ast.Assign) and isinstance(st.value, ast.Call)
+                       and ast.unparse(st.value.func) == "dp_grad_step" for st in n.body))
+    calls = [(ast.unparse(st.targets[0]), ast.unparse(st.value))
+             for st in branch.body if isinstance(st, ast.Assign)]
+    reduce_at = calls.index(("grads", "_all_reduce_grad_mean(grads, dp_nproc, comm=dp_comm)"))
+    update_at, = (i for i, (_, rhs) in enumerate(calls)
+                  if rhs.startswith("optimizer.update(grads,"))
+    assert reduce_at < update_at
 
 
 def test_mpi_rank_size_no_launcher_is_single():

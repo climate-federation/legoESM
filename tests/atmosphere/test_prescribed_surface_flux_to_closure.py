@@ -201,6 +201,7 @@ def _phys_state_stub(*, wth=None, wqv=None, ncol=1):
     )
     z1 = jnp.zeros((ncol, 1))
     return PhysicsState(
+        icon_turb_state=jnp.zeros((ncol, 1, 1)), qc_sgs=jnp.zeros((ncol, 1, 1)),
         tke=z1, conv_prog_profile=z1, conv_stoch_state=jnp.zeros((ncol,)),
         gwd_spectrum=jnp.zeros((ncol, 1, 1)),
         prng_key=jax.random.PRNGKey(0),

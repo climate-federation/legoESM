@@ -13,6 +13,8 @@ static ``land_fraction`` [1] and regular lat-lon ``ts`` [K], ``hfss`` and ``hfls
 POSITIVE UPWARD, out of the surface into the atmosphere -- the model's land
 flux convention], optional ``albedo`` [1, in [0, 1]], on a ``time`` axis of at
 most 12 mid-month days of a 365-day climatological year (0 = 1 January 00:00).
+Optional ``z0m`` [m, > 0]: the momentum roughness length (ERA5 ``fsr``), read
+only under ``ExperimentConfig.land_prescribed_z0m_from_file``.
 
 State regridding reuses the AMIP SST/SIC owner (``regrid_monthly_latlon_to_grid``,
 bilinear); time interpolation reuses its cyclic mid-month bracket
@@ -38,7 +40,7 @@ from legoesm.forcing.time_utils import NOLEAP_DAYS_PER_YEAR
 REQUIRED_VARS = ("ts", "hfss", "hfls")
 OPTIONAL_VARS = ("albedo",)
 # Units the file must declare (the builder writes exactly these).
-_UNITS = {"ts": "K", "hfss": "W m-2", "hfls": "W m-2", "albedo": "1"}
+_UNITS = {"ts": "K", "hfss": "W m-2", "hfls": "W m-2", "albedo": "1", "z0m": "m"}
 _UPWARD_FLUXES = ("hfss", "hfls")
 # climatology_interp_indices wraps on the 365-day year only for <= 12 records.
 _MAX_RECORDS = 12
@@ -58,14 +60,19 @@ class PrescribedLand(NamedTuple):
     hfls: np.ndarray        # (ntime, ncol) latent heat flux [W m-2], positive up
     path: str
     albedo: np.ndarray | None = None   # (ntime, ncol) broadband albedo [1], or None
+    z0m: np.ndarray | None = None      # (ntime, ncol) momentum roughness [m], or None
 
 
-def load_prescribed_land(path: str, grid, *, land_fraction=None) -> PrescribedLand:
+def load_prescribed_land(path: str, grid, *, land_fraction=None,
+                         load_z0m: bool = False) -> PrescribedLand:
     """Read the climatology file and regrid every record onto ``grid``'s
     columns. Explicit target land_fraction and grid.areaCell are required.
     Raises on a missing file, a missing variable, a wrong unit or
     flux sign convention, a time axis that is not a <= 12-record climatology
-    inside one 365-day year, non-finite values, or an albedo outside [0, 1]."""
+    inside one 365-day year, non-finite values, or an albedo outside [0, 1].
+    ``load_z0m`` reads and validates the optional roughness channel, including
+    after bilinear regridding (which can extrapolate near the poles). When
+    false, the channel is ignored, including its units and values."""
     import xarray as xr
 
     if not os.path.isfile(path):
@@ -84,6 +91,8 @@ def load_prescribed_land(path: str, grid, *, land_fraction=None) -> PrescribedLa
             raise ValueError(f"{path}: land_fraction must carry units='1'")
         source_land = np.asarray(ds["land_fraction"].values, dtype=np.float64)
         present = REQUIRED_VARS + tuple(v for v in OPTIONAL_VARS if v in ds)
+        if load_z0m and "z0m" in ds:
+            present += ("z0m",)
         for v in present:
             units = str(ds[v].attrs.get("units", ""))
             if units != _UNITS[v]:
@@ -147,6 +156,9 @@ def load_prescribed_land(path: str, grid, *, land_fraction=None) -> PrescribedLa
     if alb is not None and (alb.min() < 0.0 or alb.max() > 1.0):
         raise ValueError(
             f"{path}: albedo outside [0, 1]: [{alb.min()}, {alb.max()}]")
+    z0 = fields.get("z0m")
+    if z0 is not None and np.any(z0[:, source_land > 0] <= 0.0):
+        raise ValueError(f"{path}: z0m must be > 0 m over land")
     if land_fraction is None:
         raise ValueError("prescribed land regrid requires target land_fraction")
     from legoesm import constants
@@ -199,13 +211,18 @@ def load_prescribed_land(path: str, grid, *, land_fraction=None) -> PrescribedLa
             idx, _ = inverse_distance_weights(src_xyz[mask.ravel()], dst_xyz, 1)
             near = arr.reshape(times.size, -1)[:, np.flatnonzero(mask)[idx[:, 0]]]
             cols[v] = np.divide(num, den[None], out=near.copy(), where=den[None] > 0)
+    z0_cols = cols.get("z0m")
+    if z0_cols is not None and (not np.all(np.isfinite(z0_cols))
+                                or np.any(z0_cols <= 0.0)):
+        raise ValueError(f"{path}: regridded z0m must be finite and > 0 m")
     for v, arr in cols.items():
         if not np.all(np.isfinite(arr)):
             raise ValueError(f"{path}: remapped {v} contains non-finite values")
     if "albedo" in cols and np.any((cols["albedo"] < 0) | (cols["albedo"] > 1)):
         raise ValueError(f"{path}: remapped albedo outside [0, 1]")
     return PrescribedLand(times_doy=times, ts=cols["ts"], hfss=cols["hfss"],
-                          hfls=cols["hfls"], path=path, albedo=cols.get("albedo"))
+                          hfls=cols["hfls"], path=path, albedo=cols.get("albedo"),
+                          z0m=cols.get("z0m"))
 
 
 def prescribed_land_at_day(pl: PrescribedLand, day: float):
@@ -219,6 +236,20 @@ def prescribed_land_at_day(pl: PrescribedLand, day: float):
     return tuple(None if a is None else (1.0 - w) * a[i0] + w * a[i1]
                  for a in (pl.ts, pl.hfss, pl.hfls, pl.albedo))
 
+
+def prescribed_land_z0m_at_day(pl: PrescribedLand, day: float):
+    """Momentum roughness length [m] at simulated ``day``, the same time
+    interpolation as :func:`prescribed_land_at_day` (linear between the
+    mid-month anchors of a positive field: stays > 0).  Raises when the file
+    has no ``z0m``."""
+    if pl.z0m is None:
+        raise ValueError(
+            f"{pl.path}: no z0m variable (rebuild with "
+            "scripts/data/build_era5_prescribed_land.py, ERA5 fsr)")
+    i0, i1, w = climatology_interp_indices(
+        jnp.asarray(pl.times_doy), float(day))
+    i0, i1, w = int(i0), int(i1), float(w)
+    return (1.0 - w) * pl.z0m[i0] + w * pl.z0m[i1]
 
 
 def prescribed_land_external_budget(f_land, evap, precip, shflx, lhflx,

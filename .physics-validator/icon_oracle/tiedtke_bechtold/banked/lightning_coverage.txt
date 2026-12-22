@@ -1,0 +1,19 @@
+ICON 7de853356c, gfortran 8.5.0 -O0 -ffp-contract=off -fdefault-real-8 --coverage, glibc 2.28.
+SLURM job 11902684. Existing coverage objects with updated C binding wrapper, lib 2034a37b37d6afef.
+RESULT enabled/disabled Fortran controls: 2400/2400 other arrays bitwise
+RESULT banked 80 CUMASTRN sets; deep columns in window / nonzero: {'lpi': [239, 207], 'lfd': [239, 207]}
+RESULT direct bank: 16 sets; FOE vector bank: 4 arms
+File 'mo_cucalclpi.f90'
+Lines executed:100.00% of 64
+Branches executed:100.00% of 48
+Taken at least once:100.00% of 48
+No calls
+Creating 'mo_cucalclpi.f90.gcov'
+
+File 'mo_cucalclfd.f90'
+Lines executed:100.00% of 24
+Branches executed:100.00% of 28
+Taken at least once:100.00% of 28
+No calls
+Creating 'mo_cucalclfd.f90.gcov'
+

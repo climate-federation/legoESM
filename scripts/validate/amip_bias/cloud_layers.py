@@ -132,7 +132,7 @@ def radiation_paths(cloud_props, cloud_cfg):
 
 def resolved_cloud_config(exp):
     """The run's cloud configuration, from its resolved experiment_config.json.
-    Every key is read explicitly; a missing key is an error, not a default."""
+    Require the original keys. Later additions default as in the driver."""
     from legoesm.atmosphere.physics.clouds.config import build_cloud_config
     need = ["cloud_scheme", "convective_cloud", "cloud_rh_crit",
             "cloud_q_c_diagnostic", "cloud_saturation_scheme",
@@ -150,6 +150,20 @@ def resolved_cloud_config(exp):
         raise SystemExit("FATAL: run routes CLUBB's cloud fraction into the "
                          "optics; that override is not in the checkpoint and "
                          "cannot be rebuilt here")
+    # analyse_checkpoint passes raw number tracers, without the CAM6
+    # density conversion, CLUBB fractions or additional radiation inputs.
+    for key, required in (
+        ("clubb_mf", "plume cloud fraction and condensate"),
+        ("cloud_cam6_snow_in_rad", "snow mass and number"),
+        ("cloud_cam6_rad_prognostic_nc", "volume-based prognostic N_c"),
+        ("cloud_cam6_rad_specified_nc", "microphysics specified N_c"),
+        ("cloud_cam6_conv_water_in_rad", "convective mass flux and condensate"),
+    ):
+        if exp.get(key):
+            raise SystemExit(f"FATAL: {key} needs {required}, unavailable in this probe")
+    if exp["cloud_scheme"] == "cam6_clubb":
+        raise SystemExit("FATAL: cam6_clubb needs the CLUBB PDF cloud fraction "
+                         "and CLUBB config, unavailable in this probe")
     return build_cloud_config(
         exp["cloud_scheme"], convective_cloud=bool(exp["convective_cloud"]),
         rh_crit=exp["cloud_rh_crit"], q_c_diagnostic=exp["cloud_q_c_diagnostic"],
@@ -169,6 +183,25 @@ def resolved_cloud_config(exp):
         clubb_cf_override_floor=exp["cloud_clubb_cf_override_floor"],
         # runs older than the lever have no key: None => scheme default (off)
         cover_condensate_q_ref=exp.get("cloud_cover_condensate_q_ref"),
+        clubb_mf_cloud=bool(exp.get("clubb_mf")) or None,
+        mf_cldfrac_fac=exp.get("cloud_clubb_mf_cldfrac_fac"),
+        cam6_rhmini=exp.get("cloud_cam6_rhmini"),
+        cam6_rhmaxi=exp.get("cloud_cam6_rhmaxi"),
+        cam6_rhminis=exp.get("cloud_cam6_rhminis"),
+        cam6_rhmaxis=exp.get("cloud_cam6_rhmaxis"),
+        cam6_do_subgrid_growth=exp.get("cloud_cam6_do_subgrid_growth"),
+        cam6_conv_water_in_rad=exp.get("cloud_cam6_conv_water_in_rad"),
+        cam6_conv_water_frac_limit=exp.get("cloud_cam6_conv_water_frac_limit"),
+        cam6_snow_in_rad=exp.get("cloud_cam6_snow_in_rad"),
+        cam6_snow_optics_file=exp.get("cloud_cam6_snow_optics_file"),
+        cam6_rad_specified_nc=exp.get("cloud_cam6_rad_specified_nc"),
+        cam6_rad_prognostic_nc=exp.get("cloud_cam6_rad_prognostic_nc"),
+        cam6_rad_gate_log_width=exp.get("cloud_cam6_rad_gate_log_width"),
+        cap_floor_on=exp.get("cloud_cap_floor_on"),
+        cap_floor_lat_deg=exp.get("cloud_cap_floor_lat_deg"),
+        cap_floor_p_max_pa=exp.get("cloud_cap_floor_p_max_pa"),
+        cap_floor_cf=exp.get("cloud_cap_floor_cf"),
+        cap_floor_q_c=exp.get("cloud_cap_floor_q_c"),
         # FV-pipeline-only knobs (no ExperimentConfig field records them yet):
         # None => scheme default, same as every run so far
         conv_cloud_coeff=exp.get("cloud_conv_cloud_coeff"),
@@ -194,11 +227,11 @@ def cell_order(z, ncell):
     return order
 
 
-def analyse_checkpoint(path, cloud_cfg, ncell):
+def analyse_checkpoint(path, cloud_cfg, ncell, lat_deg=None):
     """Per-cell cover, radiation-visible vs prognostic paths, and the layer
     fields needed for profiles, from one checkpoint (in global mesh order)."""
     from legoesm.atmosphere.physics.clouds.cloud_fraction import (
-        compute_cloud_properties, cover_saturation_specific_humidity)
+        apply_cap_cloud_floor, compute_cloud_properties, cover_saturation_specific_humidity)
     from legoesm import constants
 
     z = np.load(path)
@@ -236,6 +269,10 @@ def analyse_checkpoint(path, cloud_cfg, ncell):
                                      q_cloud=q_c, q_ice=q_i,
                                      n_cloud=col("trc_N_c"), n_ice=col("trc_N_i"),
                                      conv_precip=conv)
+    if cloud_cfg.cap_floor_on:
+        if lat_deg is None:
+            raise SystemExit("FATAL: cloud_cap_floor_on needs mesh latitudes")
+        props = apply_cap_cloud_floor(props, np.deg2rad(lat_deg), p_full, dp, cloud_cfg)
     cf = np.asarray(props.cloud_fraction)
     lwp_rad, iwp_rad = radiation_paths(props, cloud_cfg)
     g = constants.g
@@ -343,7 +380,7 @@ def main(argv=None):
 
     acc = {}
     for c in cks:
-        r = analyse_checkpoint(c, cloud_cfg, lat.shape[0])
+        r = analyse_checkpoint(c, cloud_cfg, lat.shape[0], lat)
         # secondary sanity on top of the col_index permutation: a polar cell
         # must be cold at the lowest level
         corr = np.corrcoef(np.abs(lat), r["T_lowest"])[0, 1]

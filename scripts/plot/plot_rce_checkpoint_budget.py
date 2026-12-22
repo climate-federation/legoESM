@@ -54,18 +54,24 @@ def measure(loader_path):
     mod = _module(loader_path)
     load_params = inspect.signature(mod.load).parameters
     takes_hc = "hc" in load_params
-    takes_scheme = "microphysics" in inspect.signature(mod.save).parameters
+    save_params = inspect.signature(mod.save).parameters
+    save_kw = {}
+    if "microphysics" in save_params:
+        save_kw["microphysics"] = "morrison"
+    if "has_n_inact" in save_params:
+        save_kw["has_n_inact"] = False
     rows = []
     for label, n_ckpt, n_tmpl, kw in PATHS:
         src, hc = t._state(n_ckpt)
         src = t._cloudy(src)
         with tempfile.TemporaryDirectory() as d:
-            save_kw = {"microphysics": "morrison"} if takes_scheme else {}
             path = mod.save(d, 1, 0.0, src, **save_kw)
             load_kw = dict(kw)
             if "auto_reset_condensate" in load_kw and "auto_reset_condensate" not in load_params:
                 # Baseline production policy reset every two-moment leg.
                 load_kw = {"reset_condensate": True}
+            if "has_snow_number" in load_params:
+                load_kw["has_snow_number"] = n_tmpl == 11
             tmpl, _ = t._state(n_tmpl)
             out, _, _ = mod.load(path, tmpl, **load_kw, **({"hc": hc} if takes_hc else {}))
         W0, E0 = t._budget(src, hc)

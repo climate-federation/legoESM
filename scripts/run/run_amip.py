@@ -321,7 +321,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--mpas-mesh-file", type=str, default="",
                         dest="mpas_mesh_file",
                         help="Saved global MPAS mesh (.npz from "
-                             "scripts/grids/save_mpas_mesh.py). The run loads "
+                             "scripts/data/save_mpas_mesh.py). The run loads "
                              "it instead of regenerating the mesh, so every "
                              "machine steps the same cells in the same order. "
                              "Needs --mpas-mesh-sha256; the file's resolution "
@@ -1392,6 +1392,17 @@ def build_arg_parser() -> argparse.ArgumentParser:
                              "the TTL/anvil (#1521) and 0.662 at 230 K / "
                              "900 hPa, which left the February Arctic with "
                              "0.0 %% cover against 35-40 %% observed.")
+    parser.add_argument("--cloud-r-eff-scheme", dest="cloud_r_eff_scheme",
+                        choices=["repo", "icon_nwp"], default="repo",
+                        help="Radiative droplet / ice effective radii. 'repo' "
+                             "(default, unchanged) = the cloud scheme's own radii; "
+                             "'icon_nwp' = ICON NWP mo_reff_main (icalc_reff 1/2: "
+                             "spherical droplets, Fu hexagonal ice with the Cooper "
+                             "number, 30 / 99 um cap on the radiative water).")
+    parser.add_argument("--cloud-icon-reff-hard-limit", dest="cloud_icon_reff_hard_limit",
+                        action="store_true", default=False,
+                        help="With --cloud-r-eff-scheme icon_nwp: ICON's hard switches "
+                             "(oracle form) instead of the differentiable default.")
     parser.add_argument("--cloud-fsd", dest="cloud_fsd", type=float, default=None,
                         help="Fractional std-dev of in-cloud water for the "
                              "two_region optic [0,1] (Shonk-Hogan ~0.75; width "
@@ -1945,13 +1956,15 @@ def build_arg_parser() -> argparse.ArgumentParser:
                              "--no-bechtold-use-ifs-cape-closure disables a "
                              "config-file default. Default "
                              f"{_EXPERIMENT_DEFAULTS.bechtold_use_ifs_cape_closure}.")
+    parser.add_argument("--bechtold-ifs-variant", choices=("openifs", "icon"),
+                        default=_EXPERIMENT_DEFAULTS.bechtold_ifs_variant,
+                        help="CUMASTRN implementation for --bechtold-use-ifs-ascent.")
     parser.add_argument("--bechtold-use-ifs-ascent",
                         dest="bechtold_use_ifs_ascent",
                         action=argparse.BooleanOptionalAction,
                         default=_EXPERIMENT_DEFAULTS.bechtold_use_ifs_ascent,
-                        help="Run the IFS convection as CUMASTRN does (the "
-                             "faithful OpenIFS port); only the six run-set "
-                             "Bechtold fields may differ from their defaults. "
+                        help="Run the faithful CUMASTRN port selected by "
+                             "--bechtold-ifs-variant. "
                              "Default "
                              f"{_EXPERIMENT_DEFAULTS.bechtold_use_ifs_ascent}.")
     parser.add_argument("--tofd-beljaars", action=argparse.BooleanOptionalAction,
@@ -1977,6 +1990,9 @@ def build_arg_parser() -> argparse.ArgumentParser:
                              "advected o3_ifs tracer (not fed to radiation). "
                              "Default "
                              f"{_EXPERIMENT_DEFAULTS.ifs_ozone_chem}.")
+    parser.add_argument("--ozone-chem-variant", choices=("ifs", "icon"),
+                        default=_EXPERIMENT_DEFAULTS.ozone_chem_variant,
+                        help="Cariolle variant for --ifs-ozone-chem.")
     parser.add_argument("--bechtold-use-ifs-subcloud-evap",
                         dest="bechtold_use_ifs_subcloud_evap",
                         action=argparse.BooleanOptionalAction,
@@ -2049,6 +2065,14 @@ def build_arg_parser() -> argparse.ArgumentParser:
                              "RULE 5 smooth forms; the cloud "
                              "levels are exact either way. Default "
                              f"{_EXPERIMENT_DEFAULTS.bechtold_ifs_hard_switches}.")
+    parser.add_argument("--bechtold-icon-lpi", action="store_true",
+                        default=_EXPERIMENT_DEFAULTS.bechtold_icon_lpi,
+                        help="Enable the ICON Bechtold LPI, MLPI and KOI diagnostics. "
+                             "--cmip-output writes daily and monthly means with CAPE.")
+    parser.add_argument("--bechtold-icon-lfd", action="store_true",
+                        default=_EXPERIMENT_DEFAULTS.bechtold_icon_lfd,
+                        help="Enable the ICON Bechtold lightning flash density diagnostic. "
+                             "--cmip-output writes daily and monthly means with CAPE.")
     parser.add_argument("--bechtold-ifs-openifs-cloud-top-fixer",
                         dest="bechtold_ifs_openifs_cloud_top_fixer",
                         action=argparse.BooleanOptionalAction,
@@ -2136,13 +2160,24 @@ def build_arg_parser() -> argparse.ArgumentParser:
     # Clouds & microphysics (full-physics defaults — see the policy note above)
     parser.add_argument("--clouds", type=str, default="xu_randall",
                         choices=["none", "sundqvist", "xu_randall",
-                                 "cam6_clubb", "resolved"],
+                                 "cam6_clubb", "resolved", "icon_koe"],
                         help="'resolved' requires --microphysics ifs_cloudsc")
     parser.add_argument("--microphysics", type=str, default="sundqvist",
                         choices=["none", "kessler", "sundqvist",
                                  "seifert_beheng", "morrison", "thompson",
                                  "p3", "sdm", "fast_sbm", "ifs_cloudsc",
-                                 "icon_graupel", "icon_aes_graupel"])
+                                 "icon_graupel", "icon_cloudice", "icon_cloudice2mom", "icon_aes_graupel"])
+    parser.add_argument("--kessler-variant", choices=("escomp", "icon"), default="escomp",
+                        help="Warm-rain implementation for --microphysics kessler")
+    parser.add_argument("--seifert-beheng-variant", choices=("gsam_m2005", "icon_2mom"),
+                        default="gsam_m2005", help="Implementation for --microphysics seifert_beheng")
+    parser.add_argument("--icon-2mom-lprogmelt", action=argparse.BooleanOptionalAction,
+                   default=False, help="Carry prognostic liquid within ICON graupel and hail.")
+    parser.add_argument("--icon-2mom-lwf-bound-width-rel", type=float, default=None,
+                        help="Relative host liquid subset smoothing width (0 selects the hard limit).")
+    parser.add_argument("--icon-2mom-luse-mu-dm-rain", dest="icon_2mom_luse_mu_Dm_rain",
+                   action=argparse.BooleanOptionalAction, default=False,
+                   help="Use the ICON rain shape relation based on mean diameter.")
     # Sundqvist large-scale-condensation tunables (override the SundqvistConfig
     # defaults / AIMIP-trained leaves).  These are the precipitation-efficiency
     # knobs: qc_crit is the autoconversion cloud-water threshold (rain forms only
@@ -2343,6 +2378,16 @@ def build_arg_parser() -> argparse.ArgumentParser:
                         help="Roughness length [m] of the land-tile law used "
                              "for the ice-sheet sensible heat (default 0.0024, "
                              "CLM5 snow roughness).")
+    parser.add_argument("--land-prescribed-z0m-from-file",
+                        action=argparse.BooleanOptionalAction,
+                        default=_EXPERIMENT_DEFAULTS.land_prescribed_z0m_from_file,
+                        dest="land_prescribed_z0m_from_file",
+                        help="Prescribed land 'ts_lh'/'ts_fluxes': the land "
+                             "fraction's surface stress from the land-tile "
+                             "Monin-Obukhov law at the file's momentum "
+                             "roughness z0m (ERA5 fsr) instead of "
+                             "--land-prescribed-z0-m; heat and water keep "
+                             "that fixed value. Default off.")
     parser.add_argument("--use-multilayer-land", default=False,
                         action=argparse.BooleanOptionalAction,
                         help="Replace the slab land tile with the differentiable "
@@ -2877,6 +2922,10 @@ def build_arg_parser() -> argparse.ArgumentParser:
                              "droplet size reset (before autoconversion and "
                              "snow riming), both droplet-number paths; 0 = "
                              "MG2's hard clip.")
+    parser.add_argument("--morrison-mg2-slope-floor-rel-width", type=float,
+                        default=ExperimentConfig._field_defaults[
+                            "morrison_mg2_slope_floor_rel_width"],
+                        help="Relative MG2 slope-argument floor width; 0 restores the hard floor.")
     parser.add_argument("--morrison-mg2-drop-sed-reset-log-width", type=float,
                         default=ExperimentConfig._field_defaults[
                             "morrison_mg2_drop_sed_reset_log_width"],
@@ -3782,6 +3831,11 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
                                        if args.clubb_q_flux_scale_sigma_band
                                        is not None else None),
         microphysics=args.microphysics,
+        kessler_variant=args.kessler_variant,
+        seifert_beheng_variant=args.seifert_beheng_variant,
+        icon_2mom_lprogmelt=args.icon_2mom_lprogmelt,
+        icon_2mom_lwf_bound_width_rel=args.icon_2mom_lwf_bound_width_rel,
+        icon_2mom_luse_mu_Dm_rain=args.icon_2mom_luse_mu_Dm_rain,
         nc_from_aerosol=args.aerosol_ccn,
         subgrid_autoconversion=args.subgrid_autoconversion,
         hard_saturation_adjustment=args.hard_saturation_adjustment,
@@ -3818,6 +3872,8 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         cloud_optics_inhomogeneity=args.cloud_optics_inhomogeneity,
         cloud_partial_coverage_optics=args.cloud_partial_coverage_optics,
         cloud_saturation_scheme=args.cloud_saturation_scheme,
+        cloud_r_eff_scheme=args.cloud_r_eff_scheme,
+        cloud_icon_reff_hard_limit=args.cloud_icon_reff_hard_limit,
         cloud_vertical_overlap_optics=args.cloud_vertical_overlap_optics,
         cloud_n_subcolumns=args.cloud_n_subcolumns,
         cloud_fsd=args.cloud_fsd,
@@ -3852,6 +3908,7 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         land_prescribed_ice_sheet_bulk_sensible=(
             args.land_prescribed_ice_sheet_bulk_sensible),
         land_prescribed_ice_sheet_z0_m=args.land_prescribed_ice_sheet_z0_m,
+        land_prescribed_z0m_from_file=args.land_prescribed_z0m_from_file,
         land_soil_freeze_thaw=args.land_soil_freeze_thaw,
         land_snow_scheme=args.land_snow_scheme,
         land_snow_emissivity=args.land_snow_emissivity,
@@ -3956,6 +4013,7 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         morrison_mg2_drop_readjust_log_width=args.morrison_mg2_drop_readjust_log_width,
         morrison_mg2_drop_early_reset_log_width=args.morrison_mg2_drop_early_reset_log_width,
         morrison_mg2_drop_sed_reset_log_width=args.morrison_mg2_drop_sed_reset_log_width,
+        morrison_mg2_slope_floor_rel_width=args.morrison_mg2_slope_floor_rel_width,
         morrison_qsfm_freeze_ramp_K=args.morrison_qsfm_freeze_ramp_K,
         morrison_cirrus_T_width_K=args.morrison_cirrus_T_width_K,
         morrison_cirrus_rel_width=args.morrison_cirrus_rel_width,
@@ -4091,8 +4149,10 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         bechtold_downdraft_detrain_scale_m=args.bechtold_downdraft_detrain_scale_m,
         bechtold_use_ifs_cape_closure=args.bechtold_use_ifs_cape_closure,
         bechtold_use_ifs_ascent=args.bechtold_use_ifs_ascent,
+        bechtold_ifs_variant=args.bechtold_ifs_variant,
         ifs_methox=args.ifs_methox,
         ifs_ozone_chem=args.ifs_ozone_chem,
+        ozone_chem_variant=args.ozone_chem_variant,
         bechtold_use_ifs_subcloud_evap=args.bechtold_use_ifs_subcloud_evap,
         bechtold_use_ifs_inplume_precip=args.bechtold_use_ifs_inplume_precip,
         bechtold_dx_m=args.bechtold_dx_m,
@@ -4104,6 +4164,8 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         bechtold_use_ifs_capdcycl=args.bechtold_use_ifs_capdcycl,
         bechtold_ifs_shallow_nosupply=args.bechtold_ifs_shallow_nosupply,
         bechtold_ifs_hard_switches=args.bechtold_ifs_hard_switches,
+        bechtold_icon_lpi=args.bechtold_icon_lpi,
+        bechtold_icon_lfd=args.bechtold_icon_lfd,
         bechtold_ifs_openifs_cloud_top_fixer=args.bechtold_ifs_openifs_cloud_top_fixer,
         bechtold_ifs_enthalpy_correction=args.bechtold_ifs_enthalpy_correction,
         bechtold_use_ifs_land_rhebc=args.bechtold_use_ifs_land_rhebc,
@@ -5214,6 +5276,13 @@ def main(argv: list[str] | None = None):
                     and _is_root):
                 print(f"  Restored CMOR accumulator state from "
                       f"{_cmor_sidecar.name}")
+            if getattr(driver.diagnostics, "convective_diagnostic_names", ()):
+                from legoesm.driver.diagnostics import convective_accumulator_path
+
+                _convective_sidecar = convective_accumulator_path(
+                    restart_path.parent, start_step, start_day)
+                driver.diagnostics.load_cmor_accumulators(
+                    _convective_sidecar, convective_only=True)
         if args.restart_start_day is not None:
             start_day = args.restart_start_day
             if _is_root:

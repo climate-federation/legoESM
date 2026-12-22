@@ -51,7 +51,7 @@ def test_unknown_value_raises():
 def test_nemo_z0_requires_the_dirichlet_surface_value():
     """The virtual surface row IS the held value, so a flux BC makes nemo_z0
     meaningless rather than merely different."""
-    with pytest.raises(ValueError, match="nemo_dirichlet"):
+    with pytest.raises(ValueError, match="nemo_z0.*surface_bc='veros_flux' supplies no held value"):
         _core2().orca1_zdftke_config(surface_bc_level="nemo_z0",
                                      surface_bc="veros_flux")
 
@@ -161,7 +161,7 @@ def test_preconditions_read_the_resolved_card_not_its_defaults():
     with pytest.raises(ValueError, match="tke_mxl_choice"):
         _core2().orca1_zdftke_config(surface_bc_level="nemo_z0", mxl_choice=2)
     # same shape for the surface BC
-    with pytest.raises(ValueError, match="nemo_dirichlet"):
+    with pytest.raises(ValueError, match="nemo_z0.*surface_bc='veros_flux' supplies no held value"):
         _core2().orca1_zdftke_config(surface_bc_level="nemo_z0",
                                      surface_bc="veros_flux")
     # and the legal combination still resolves

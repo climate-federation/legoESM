@@ -1,0 +1,9 @@
+# OpenIFS AMIP deck with the ICON variant of Kessler microphysics.
+# Sundqvist cloud fraction supplies radiation when CLOUDSC is absent.
+# Use the host Bechtold path, which supports the selected microphysics.
+include: ../amip/amip_ifs49r1.yaml
+
+microphysics: kessler
+kessler_variant: icon
+clouds: sundqvist
+bechtold_use_ifs_ascent: false

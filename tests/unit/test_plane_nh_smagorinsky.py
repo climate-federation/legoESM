@@ -903,11 +903,18 @@ def test_vertical_sgs_diffusion_matches_padded_reference_exactly():
         vertical_K_diffusion_full,
     )
     _, grid, hc, _, _ = _setup()
+    # Keep flux arithmetic exact across different JIT fusions. Vary density
+    # with height so dropping either density factor still changes the result.
+    hc = hc._replace(
+        dz=jnp.full_like(hc.dz, 512), dz_half=jnp.full_like(hc.dz_half, 512),
+        rho_ref=jnp.array([0.125, 0.25, 0.5, 1.0]),
+        rho_ref_half=jnp.array([0.0625, 0.1875, 0.375, 0.75, 1.25]))
     rng = np.random.default_rng(15)
-    f = jnp.asarray(rng.standard_normal((grid.ny, grid.nx, grid.nlev)))
-    K = jnp.asarray(np.abs(rng.standard_normal((grid.ny, grid.nx, grid.nlev))))
+    f = jnp.asarray(rng.integers(-16, 17, (grid.ny, grid.nx, grid.nlev)), dtype=jnp.float64)
+    K = jnp.asarray(rng.integers(1, 17, f.shape), dtype=jnp.float64)
     got = np.asarray(jax.jit(vertical_K_diffusion_full)(f, K, hc))
     ref = np.asarray(jax.jit(_vertical_K_diffusion_padded_reference)(f, K, hc))
+    assert np.any(ref[..., 0]) and np.any(ref[..., -1])
     np.testing.assert_array_equal(got, ref)
 
 

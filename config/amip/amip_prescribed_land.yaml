@@ -62,6 +62,17 @@ sea_ice_flux_split: false
 land_prescribed_z0_m: 0.1
 land_prescribed_phase_width_K: 1.0
 
+# ---- land momentum roughness under prescribed land ----------------------------
+# OFF (named, equals the code default): the land fraction's stress uses the
+# fixed land_prescribed_z0_m above.  On: the same land-tile Monin-Obukhov law
+# at the ERA5 fsr climatology z0m (stress only; heat keeps the fixed value),
+# which needs the flux file WITH z0m and land_fraction:
+# data/prescribed_land/era5_land_ts_hfss_hfls_alb_z0m_clim_1979-1998_1deg_v2.nc
+# Shared asset, checksum and staging recipe:
+# docs/land/era5_prescribed_roughness_asset.md.
+# Select the z0m file explicitly when enabling this switch.
+land_prescribed_z0m_from_file: false
+
 # ---- surface emissivity [-] (as amip_production.yaml) -------------------------
 sfc_emissivity: 0.98        # open water
 emissivity_ice: 0.97

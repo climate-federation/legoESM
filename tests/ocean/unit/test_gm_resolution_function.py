@@ -27,6 +27,7 @@ import numpy as np
 import pytest
 
 from legoesm import constants
+from legoesm.ocean.mpas_config import MPASOceanConfig
 from legoesm.ocean.physics.lateral_mixing._gm_redi_common import (
     _RESFN_F_FLOOR_S,
     EPS,
@@ -594,15 +595,17 @@ class TestMPASWiring:
             gm_redi_tracer_tendency_mpas,
         )
         mesh, z, T, S, eta, H = _mpas_setup()
+        min_water_column_m = MPASOceanConfig().min_water_column_m
         base = dict(kappa_GM=1000.0, kappa_Redi=0.0, S_max=1e-2,
                     slope_scheme="centered")
         dT_off, _ = gm_redi_tracer_tendency_mpas(
-            T, S, eta, H, mesh, z, GMRediConfig(**base), eos="linear")
+            T, S, eta, H, mesh, z, GMRediConfig(**base), eos="linear",
+            min_water_column_m=min_water_column_m)
         dT_on, _ = gm_redi_tracer_tendency_mpas(
             T, S, eta, H, mesh, z,
             GMRediConfig(**base, resolution_function=True,
                          resfn_gamma=1.0e-3, resfn_cbcl_ms=2.0),
-            eos="linear")
+            eos="linear", min_water_column_m=min_water_column_m)
         off_mag = float(jnp.max(jnp.abs(dT_off)))
         on_mag = float(jnp.max(jnp.abs(dT_on)))
         assert np.all(np.isfinite(np.asarray(dT_on)))
@@ -616,15 +619,17 @@ class TestMPASWiring:
             gm_redi_tracer_tendency_mpas,
         )
         mesh, z, T, S, eta, H = _mpas_setup()
+        min_water_column_m = MPASOceanConfig().min_water_column_m
         base = dict(kappa_GM=0.0, kappa_Redi=1000.0, S_max=1e-2,
                     slope_scheme="centered")
         dT_off, dS_off = gm_redi_tracer_tendency_mpas(
-            T, S, eta, H, mesh, z, GMRediConfig(**base), eos="linear")
+            T, S, eta, H, mesh, z, GMRediConfig(**base), eos="linear",
+            min_water_column_m=min_water_column_m)
         dT_on, dS_on = gm_redi_tracer_tendency_mpas(
             T, S, eta, H, mesh, z,
             GMRediConfig(**base, resolution_function=True,
                          resfn_gamma=1.0e-3, resfn_cbcl_ms=2.0),
-            eos="linear")
+            eos="linear", min_water_column_m=min_water_column_m)
         assert float(jnp.max(jnp.abs(dT_off))) > 0.0, (
             "MPAS pure-Redi tendency vacuously zero")
         np.testing.assert_array_equal(np.asarray(dT_off), np.asarray(dT_on))

@@ -4193,60 +4193,24 @@ class TestW2BoundaryErrorBudget(unittest.TestCase):
                  f"L2={L2:.3e} exceeds 4.0e-4 ceiling.  iter-761 "
                  f"baseline was 2.07e-4."))
 
-    def test_matrix_script_uses_iter761_canonical_config(self):
-        """Iter-761b/c: source-inspection sentinel that actually
-        detects a rollback of the matrix-default config for the
-        W2/W5 shallow-water test branch specifically.
+    def test_matrix_w2_w5_use_duo_decks(self):
+        """#2513 replaced iter1009_dual_target_config with the duo adapter."""
+        from unittest.mock import patch
+        from scripts.matrix import _cube_duo_adapters as adapter
+        from scripts.matrix import run_atmosphere_test_matrix as matrix
 
-        Iter-761c fix: the earlier iter-761b implementation checked
-        required tokens anywhere in the matrix script.  That was
-        insufficient because:
-          - The cosine bell config (line 1561) also has
-            `damp_v=0.06`, `nord_v=2`, `hyperdiff_coeff=0.0`, so a
-            revert of ONLY the W2/W5 block would be missed.
-          - A comment line could incidentally contain the tokens.
-        Iter-761c locates the W2/W5 CDGridShallowWaterConfig BLOCK
-        by anchoring to the `williamson_test2(grid) if test_num == 2`
-        marker (unique to the W2/W5 branch) and verifies the nearest
-        preceding `CDGridShallowWaterConfig(...)` instantiation
-        contains all iter-761 tokens.
-        """
-        import pathlib
-        import re
-        matrix_path = (
-            pathlib.Path(__file__).resolve().parent.parent.parent
-            / "scripts" / "matrix" / "run_atmosphere_test_matrix.py")
-        assert matrix_path.is_file(), (
-            f"Matrix script not found at {matrix_path}")
-        lines = matrix_path.read_text().splitlines()
+        class DeckSelected(Exception):
+            pass
 
-        # 2026-06-04 REWRITE: the matrix script's cube W2/W5 SW branch was
-        # refactored to the canonical config FACTORY
-        # ``iter1009_dual_target_config(n)`` (iter-1030 dual-target calibration:
-        # div_damp_factor=8.0, damp_v=0.030, hyperdiff_coeff=0.0) — which
-        # SUPERSEDES the iter-761 inline (damp_v=0.06, nord_v=2) tuning this
-        # test originally pinned.  The old logic (anchor on a single-line
-        # williamson selector, then scan backward for an inline
-        # ``CDGridShallowWaterConfig(...)`` with iter-761 tokens) is obsolete:
-        # the selector is now line-wrapped and the config is a factory call.
-        # New intent-preserving check: the W2/W5 branch must (a) still exist and
-        # (b) use the canonical factory — a rollback to an inline/older config
-        # trips this.
-        text = "\n".join(lines)
-        anchor = re.search(
-            r"williamson_test2\(grid\)\s*if\s*test_num\s*==\s*2", text)
-        self.assertIsNotNone(
-            anchor,
-            msg="W2/W5 IC selector 'williamson_test2(grid) if test_num == 2' "
-                "not found in the matrix script — has the W2/W5 SW branch "
-                "been removed?")
-        self.assertIn(
-            "iter1009_dual_target_config(", text,
-            msg="scripts/matrix/run_atmosphere_test_matrix.py no longer calls "
-                "the canonical iter1009_dual_target_config(n) factory for the "
-                "W2/W5 cube SW branch — a rollback of the iter-1030 dual-target "
-                "calibration (div=8, damp_v=0.030) has occurred. See "
-                "docs/fv3_faithful.md.")
+        rows = matrix._build_test_matrix()
+        for case in (2, 5):
+            row, = (r for r in rows if r.grid_type == "cubed_sphere"
+                    and r.case == f"williamson{case}")
+            with patch.object(adapter, "build_duo_sw", side_effect=DeckSelected) as build:
+                with self.assertRaises(DeckSelected):
+                    matrix.run_shallow_water(row, None, row.quick_days)
+                build.assert_called_once_with(case, int(row.resolution[1:]))
+            self.assertEqual(adapter._SW_DECKS[case]["d4_bg"], 0.12)
 
     def test_fortran_dir_aware_corners_is_known_broken(self):
         """Iter-765c/d/e/f regression sentinel: the
@@ -9698,248 +9662,34 @@ class TestBgridKeTransportDuogridIter685(unittest.TestCase):
                  f"ignoring uc."))
 
     def test_d_sw4_corner_ke_fix_absent_from_python_source(self):
-        """Lock the Fortran-fidelity invariant that d_sw4's corner-KE
-        fix (sw_core.F90:1441-1466) is ABSENT in Python.
-
-        Fortran applies the corner fix only when
-        `.not. bounded_domain .or. .not. duogrid`.  In Python production
-        (duogrid + bounded_domain both TRUE), the gate is FALSE and the
-        block is SKIPPED.  Python has NO counterpart — verified by
-        inspection — matching Fortran's SKIP behaviour.
-
-        Iter-692 strengthening (closes Codex iter-691 critique that the
-        proximity-based regex "weakens the lock and can miss wrapped
-        offending code"): replaced text/proximity heuristics with an
-        AST walk that detects the UNIQUE Fortran d_sw4 signature
-        `(ut[...] + vt[...]) * u[...]` from Fortran line 1446
-        `(ut(1,1) + vt(1,1)) * u(0,1)`.  This cross-term — a sum of a
-        `ut`-indexed expression and a `vt`-indexed expression —
-        appears in NO other d_sw operator.  AST-based detection is
-        robust to formatting, wrapping, and comment structure.
-
-        Verified against the whole repo: no `ut[...] + vt[...]` node
-        exists today (`grep -rE 'ut\\[.*\\]\\s*\\+\\s*vt\\['` returns
-        empty).  An accidental reintroduction of the Fortran corner
-        fix — regardless of how it's spread across helper functions or
-        formatted — will contain this cross-term and fail the lock.
-        """
+        """The corner KE correction must be unreachable on bounded duo grids."""
         import ast
 
-        # Iter-699: delegate to module-level _dsw4_has_ut_plus_vt_crossterm
-        # so this lock is covered by TestDSw4StructuralLockAstScanner.
-        # The local closures below are kept for backwards compatibility
-        # with any in-flight debugging; the actual scan uses the
-        # factored helper.
-
-        def is_subscript_of(node, name):
-            """True if node is `{name}[...]`."""
-            return (isinstance(node, ast.Subscript)
-                    and isinstance(node.value, ast.Name)
-                    and node.value.id == name)
-
-        def resolve_name_to_origin(name_id, env):
-            """Transitively resolve a Name to its origin subscript-base
-            name ('ut', 'vt', 'other') by following single-assignment
-            chains within the current function scope.  Handles:
-              a = ut[...]       → 'ut'
-              b = a             → 'ut' (follows aliases)
-              x = foo + bar     → 'other'
-            Returns None if the name is not defined in env.
-            """
-            seen = set()
-            while name_id in env and name_id not in seen:
-                seen.add(name_id)
-                origin = env[name_id]
-                if origin in ('ut', 'vt', 'other'):
-                    return origin
-                # Alias: follow the chain.
-                name_id = origin
-            return None
-
-        def classify_rhs(rhs):
-            """Return origin tag for an assignment RHS."""
-            if is_subscript_of(rhs, 'ut'):
-                return 'ut'
-            if is_subscript_of(rhs, 'vt'):
-                return 'vt'
-            if isinstance(rhs, ast.Name):
-                return rhs.id  # alias — will be resolved later
-            return 'other'
-
-        def add_operand_origin(node, env):
-            """Classify a BinOp operand as 'ut', 'vt', or 'other'.
-            Handles direct subscripts AND Name references that
-            transitively alias a ut/vt subscript."""
-            if is_subscript_of(node, 'ut'):
-                return 'ut'
-            if is_subscript_of(node, 'vt'):
-                return 'vt'
-            if isinstance(node, ast.Name):
-                return resolve_name_to_origin(node.id, env) or 'other'
-            return 'other'
-
-        def merge_env(parent, branch):
-            """MAY-analysis merge: propagate any ut/vt bindings set
-            inside a branch back to the parent so code AFTER the
-            compound statement sees them.  Called after each branch
-            body completes.
-
-            For each name bound in the branch to 'ut' or 'vt' (or an
-            alias chain resolving to one), record that binding in
-            parent — because after the compound statement, the name
-            COULD hold that value (if the branch was taken).  This is
-            an over-approximation: may flag a ut+vt BinOp that only
-            fires in one branch-conditional, which is the correct
-            behaviour for a reintroduction detector.
-            """
-            for name, origin_tag in branch.items():
-                # Resolve alias chains in the branch env to get
-                # concrete origin for the binding.
-                resolved = resolve_name_to_origin(name, branch)
-                if resolved in ('ut', 'vt'):
-                    # A branch set this name to a ut/vt origin; the
-                    # parent must treat it as potentially that value
-                    # after the compound statement.
-                    parent[name] = resolved
-                elif name not in parent:
-                    # Other bindings are recorded so resolve() can
-                    # find them, but not forced to propagate ut/vt.
-                    parent[name] = origin_tag
-
-        def scan_stmt_list(stmts, env):
-            """Flow-sensitive walk of a statement list.  Maintains env
-            by applying each Assign BEFORE evaluating BinOps in
-            subsequent statements.  Returns True as soon as a
-            ut+vt BinOp is detected at the CURRENT env state.
-
-            Iter-695 fix (Codex finding on iter-694): compound-statement
-            handling was DROPPING branch-local bindings after the
-            compound stmt finished.  A violation like
-                if cond: a = ut[...]
-                b = vt[...]
-                return (a + b) * u   # post-branch, a='ut' must propagate
-            was missed because `dict(env)` isolated branch writes from
-            the parent scope.  Now MAY-analysis merges branch env back
-            into parent after each branch completes.
-            """
-            for stmt in stmts:
-                # First: scan any BinOps inside this statement's
-                # expression with the CURRENT env (before applying
-                # any assignment this stmt may do).
-                for sub in ast.walk(stmt):
-                    # Stop descending into nested FunctionDef bodies —
-                    # those get their own scope walk.
-                    if sub is not stmt and isinstance(sub,
-                            (ast.FunctionDef, ast.AsyncFunctionDef)):
-                        continue
-                    if isinstance(sub, ast.BinOp) and isinstance(sub.op, ast.Add):
-                        lo = add_operand_origin(sub.left, env)
-                        ro = add_operand_origin(sub.right, env)
-                        if {lo, ro} == {'ut', 'vt'}:
-                            return True
-                # Then: apply Assign to update env for subsequent stmts.
-                if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1 \
-                        and isinstance(stmt.targets[0], ast.Name):
-                    env[stmt.targets[0].id] = classify_rhs(stmt.value)
-                elif isinstance(stmt, ast.Try):
-                    # Iter-698 (Codex iter-697 finding): orelse runs
-                    # ONLY on body-success, handlers run ONLY on
-                    # body-failure — mutually exclusive paths.  Handlers
-                    # MUST NOT inherit orelse bindings (which would be
-                    # a false positive: a name assigned in orelse can
-                    # never be live inside a handler at runtime).
-                    #
-                    # Correct flow:
-                    #   1. Run body on body_env → state after body.
-                    #   2. SNAPSHOT body_env here → this is the
-                    #      pre-branch state that handlers inherit.
-                    #   3. Run orelse on body_env (mutating it further)
-                    #      → state along the success path.
-                    #   4. Each handler inherits body_env_snapshot
-                    #      (NOT the orelse-updated env).
-                    #   5. MAY-merge body_env (success+orelse) AND each
-                    #      handler env into parent.
-                    #   6. finalbody runs sequentially on merged env.
-                    body_env = dict(env)
-                    if scan_stmt_list(stmt.body, body_env):
-                        return True
-                    # Snapshot handler-visible state BEFORE orelse.
-                    body_env_for_handlers = dict(body_env)
-                    orelse = getattr(stmt, 'orelse', [])
-                    if orelse and scan_stmt_list(orelse, body_env):
-                        return True
-                    # body_env now holds body + orelse (success path).
-                    handler_envs = []
-                    for handler in getattr(stmt, 'handlers', []):
-                        h_env = dict(body_env_for_handlers)
-                        if scan_stmt_list(handler.body, h_env):
-                            return True
-                        handler_envs.append(h_env)
-                    # MAY-merge alternatives into parent env.
-                    merge_env(env, body_env)
-                    for h_env in handler_envs:
-                        merge_env(env, h_env)
-                    # finalbody runs sequentially on the merged env
-                    # (it ALWAYS executes; bindings flow through).
-                    final = getattr(stmt, 'finalbody', [])
-                    if final and scan_stmt_list(final, env):
-                        return True
-                elif isinstance(stmt, (ast.If, ast.For, ast.While, ast.With)):
-                    # True branch/loop-body alternatives: MAY-merge
-                    # branch-local bindings into the parent.
-                    for body_attr in ('body', 'orelse'):
-                        body = getattr(stmt, body_attr, [])
-                        if body:
-                            branch_env = dict(env)
-                            if scan_stmt_list(body, branch_env):
-                                return True
-                            merge_env(env, branch_env)
-            return False
-
-        def has_ut_plus_vt_crossterm(tree):
-            """Flow-sensitive scan: find ut+vt BinOp whose operand
-            origins are valid AT THE STATEMENT LINE where the BinOp
-            appears.  Closes iter-693's gap where a later
-            reassignment could mask an earlier violation.
-
-            Walks each function scope AND the module top level.
-            """
-            scopes = [tree]
-            for node in ast.walk(tree):
-                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                    scopes.append(node)
-            for scope in scopes:
-                body = getattr(scope, 'body', [])
-                if scan_stmt_list(body, {}):
-                    return True
-            return False
-
-        # Iter-869b introduced `_apply_legacy_d_sw4_corner_ke_fix` as
-        # a Fortran-fidelity OPT-IN helper (gated behind the default-
-        # OFF `apply_legacy_d_sw4_corner_ke_fix` config flag, covered
-        # by iter-873 inventory).  This helper INTENTIONALLY contains
-        # the `ut + vt` cross-term per Fortran sw_core.F90:1446.  iter-
-        # 915 strips that function from the AST tree before scanning
-        # so the iter-685 lock continues to catch ACCIDENTAL
-        # reintroductions in any OTHER function but allows iter-869b's
-        # opt-in helper to retain the cross-term.
-        EXEMPT_FUNCTIONS = {"_apply_legacy_d_sw4_corner_ke_fix"}
-
-        def _strip_exempt_functions(tree):
-            """Walk `tree` and remove any FunctionDef whose name is in
-            EXEMPT_FUNCTIONS.  Returns a new tree with those functions
-            replaced by harmless empty function bodies."""
-            class _Stripper(ast.NodeTransformer):
-                def visit_FunctionDef(self, node):
-                    if node.name in EXEMPT_FUNCTIONS:
-                        # Replace body with `pass` to neutralize the AST
-                        # while preserving the function shell so the
-                        # scanner doesn't crash on missing references.
-                        node.body = [ast.Pass()]
-                        return node
-                    self.generic_visit(node)
-                    return node
-            return _Stripper().visit(tree)
+        def bounded_tree(tree, path):
+            for fn in tree.body:
+                if not isinstance(fn, ast.FunctionDef):
+                    continue
+                if fn.name == "_apply_legacy_d_sw4_corner_ke_fix":
+                    # Existing opt-in, covered separately by the flag inventory.
+                    fn.body = [ast.Pass()]
+                elif path == "core/fv3_native_d_sw.py" and fn.name == "d_sw":
+                    for stmt in fn.body:
+                        if isinstance(stmt, ast.If) and ast.unparse(stmt.test) == "not bounded_domain":
+                            stmt.body = [ast.Pass()]
+                elif path == "core/fv3_native_duo_sw_core.py" and fn.name == "d_sw4_duo":
+                    # Only discard a corner body when its flag explicitly
+                    # excludes bounded grids (sw_core.F90:1440).
+                    assignments = [ast.unparse(st) for st in fn.body if isinstance(st, ast.Assign)]
+                    self.assertIn("bounded = bool(gs.get('bounded_domain', False))", assignments)
+                    for corner in ("sw_corner", "se_corner", "ne_corner", "nw_corner"):
+                        self.assertIn(
+                            f"{corner} = not bounded and bool(gs.get('{corner}', True))",
+                            assignments)
+                    for stmt in fn.body:
+                        if isinstance(stmt, ast.If) and ast.unparse(stmt.test) in (
+                                "sw_corner", "se_corner", "ne_corner", "nw_corner"):
+                            stmt.body = [ast.Pass()]
+            return tree
 
         offenders = []
         for src_dir in legoesm_root_paths():
@@ -9949,22 +9699,11 @@ class TestBgridKeTransportDuogridIter685(unittest.TestCase):
                     tree = ast.parse(text)
                 except (SyntaxError, UnicodeDecodeError):
                     continue
-                tree = _strip_exempt_functions(tree)
+                tree = bounded_tree(tree, py_file.relative_to(src_dir).as_posix())
                 if _dsw4_has_ut_plus_vt_crossterm(tree):
                     offenders.append(str(py_file.relative_to(src_dir)))
 
-        self.assertEqual(offenders, [],
-            msg=(f"Found `ut[...] + vt[...]` (or `vt + ut`) cross-term "
-                 f"in {offenders} (excluding iter-869b's "
-                 f"`_apply_legacy_d_sw4_corner_ke_fix` opt-in helper).  "
-                 f"This AST signature is UNIQUE to the Fortran d_sw4 "
-                 f"corner KE fix (sw_core.F90:1446): "
-                 f"`(ut(i,j) + vt(i,j)) * u(...)`.  That block is gated "
-                 f"on `.not. bounded_domain .or. .not. duogrid` and must "
-                 f"stay ABSENT in the Python duogrid-production path.  "
-                 f"If this is an intentional addition, either gate it "
-                 f"behind a config flag in iter-873 inventory OR update "
-                 f"this iter-692 invariant + the EXEMPT_FUNCTIONS list."))
+        self.assertEqual(offenders, [], "unguarded d_sw4 corner KE cross-term")
 
     def test_bgrid_ke_transport_gold_file_non_constant(self):
         """Gold-file regression test: run `_bgrid_ke_transport` on a

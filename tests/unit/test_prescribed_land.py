@@ -33,8 +33,8 @@ class _Grid:
     areaCell = np.full(4, np.pi * constants.R_earth ** 2)
 
 
-def load_prescribed_land(path, grid):
-    return _load_prescribed_land(path, grid, land_fraction=np.ones_like(grid.grid_lat))
+def load_prescribed_land(path, grid, **kw):
+    return _load_prescribed_land(path, grid, land_fraction=np.ones_like(grid.grid_lat), **kw)
 
 
 def _fields(nt):
@@ -218,6 +218,104 @@ def test_regrid_to_mesh_keeps_the_land_mean_of_a_smooth_field(tmp_path):
     assert np.abs(ts - want_cells).max() < 2e-2
 
 
+# --------------------------------------------------------------------------
+# optional momentum roughness z0m (ERA5 fsr; land_prescribed_z0m_from_file)
+# --------------------------------------------------------------------------
+def _with_z0m(path, *, units="m", value=None):
+    ds = xr.load_dataset(path, decode_times=False)
+    nt = ds.sizes["time"]
+    z = (np.broadcast_to(0.05 + 0.01 * np.arange(nt)[:, None, None],
+                         (nt, _LAT.size, _LON.size)).copy()
+         if value is None else np.full((nt, _LAT.size, _LON.size), value))
+    ds["z0m"] = (("time", "lat", "lon"), z, {"units": units})
+    out = path.replace(".nc", "_z0m.nc")
+    ds.to_netcdf(out)
+    return out
+
+
+def test_z0m_is_optional_read_and_interpolated(tmp_path):
+    from legoesm.forcing.prescribed_land import prescribed_land_z0m_at_day
+    pl0 = load_prescribed_land(_write(tmp_path), _Grid())
+    assert pl0.z0m is None
+    with pytest.raises(ValueError, match="no z0m"):
+        prescribed_land_z0m_at_day(pl0, 10.0)
+    pl = load_prescribed_land(_with_z0m(_write(tmp_path, name="z.nc")), _Grid(),
+                              load_z0m=True)
+    assert pl.z0m.shape == (12, 4)
+    np.testing.assert_allclose(prescribed_land_z0m_at_day(pl, _MID[3]),
+                               0.05 + 0.03, rtol=1e-12)
+    mid = 0.5 * (_MID[3] + _MID[4])
+    np.testing.assert_allclose(prescribed_land_z0m_at_day(pl, mid),
+                               0.05 + 0.035, rtol=1e-12)
+    # the four other channels are read exactly as without z0m
+    for k in ("ts", "hfss", "hfls", "albedo"):
+        np.testing.assert_array_equal(getattr(pl, k), getattr(pl0, k))
+
+
+@pytest.mark.parametrize("kw,match", [(dict(units="cm"), "units='m'"),
+                                      (dict(value=0.0), "must be > 0")])
+def test_z0m_refused_when_malformed(tmp_path, kw, match):
+    with pytest.raises(ValueError, match=match):
+        load_prescribed_land(_with_z0m(_write(tmp_path), **kw), _Grid(),
+                             load_z0m=True)
+
+
+@pytest.mark.parametrize("kw", [dict(units="cm"), dict(value=0.0), dict(value=np.nan)])
+def test_unused_z0m_is_not_read_or_validated(tmp_path, kw):
+    plain = _write(tmp_path)
+    want = load_prescribed_land(plain, _Grid())
+    pl = load_prescribed_land(_with_z0m(plain, **kw), _Grid())
+    assert pl.z0m is None
+    np.testing.assert_array_equal(pl.hfss, want.hfss)
+
+
+def test_positive_source_z0m_can_extrapolate_negative_at_pole(tmp_path):
+    path = _with_z0m(_write(tmp_path))
+    ds = xr.load_dataset(path, decode_times=False)
+    ds["z0m"].values[:] = 0.3
+    ds["z0m"].values[:, -1, :] = 0.01
+    out = tmp_path / "pole.nc"
+    ds.to_netcdf(out)
+
+    class Pole:
+        grid_lat = np.deg2rad(np.array([90.0]))
+        grid_lon = np.deg2rad(np.array([10.0]))
+        areaCell = np.ones(1)
+
+    with pytest.raises(ValueError, match="regridded z0m must be finite and > 0"):
+        load_prescribed_land(str(out), Pole(), load_z0m=True)
+
+
+def test_nonfinite_regridded_z0m_is_refused(tmp_path, monkeypatch):
+    import legoesm.forcing.prescribed_land as reader
+    original = reader.regrid_monthly_latlon_to_grid
+
+    def corrupt_roughness(arr, lat, lon, grid):
+        out = original(arr, lat, lon, grid)
+        return np.full_like(out, np.nan) if np.max(arr) < 0.2 else out
+
+    monkeypatch.setattr(reader, "regrid_monthly_latlon_to_grid", corrupt_roughness)
+    with pytest.raises(ValueError, match="regridded z0m must be finite and > 0"):
+        load_prescribed_land(_with_z0m(_write(tmp_path)), _Grid(), load_z0m=True)
+
+
+def test_ocean_roughness_never_enters_the_land_value(tmp_path):
+    path = _with_z0m(_write(tmp_path))
+    ds = xr.load_dataset(path, decode_times=False)
+    sea = np.zeros((_LAT.size, _LON.size), bool)
+    sea[:, 100:] = True
+    ds["land_fraction"].values[:] = np.where(sea, 0.0, 0.3)
+    ds["z0m"].values[:] = np.where(sea, 1e-4, 0.5)
+    out = str(tmp_path / "coast.nc")
+    ds.to_netcdf(out)
+
+    class Coast(_Grid):
+        grid_lon = np.deg2rad(np.array([10.0, 100.0, 100.3, 300.0]))
+
+    np.testing.assert_allclose(
+        load_prescribed_land(out, Coast(), load_z0m=True).z0m, 0.5, rtol=1e-12)
+
+
 def test_coastal_remap_masks_ocean_and_closes_signed_integrals(tmp_path):
     from legoesm import constants
     from legoesm.grids.conservative_regrid import cell_edges_1d
@@ -327,11 +425,11 @@ def test_distributed_remap_uses_global_owned_mask_then_slices(tmp_path, monkeypa
     import sys
     from types import SimpleNamespace
     from legoesm.driver.model_driver import ModelDriver
-    path = _write(tmp_path)
+    path = _with_z0m(_write(tmp_path))
     global_grid = _Grid()
     global_grid.nCells = 4
     f = np.array([0., .2, .7, 1.])
-    reference = _load_prescribed_land(path, global_grid, land_fraction=f)
+    reference = _load_prescribed_land(path, global_grid, land_fraction=f, load_z0m=True)
     pieces = [(np.array([0,1]), f[:2]), (np.array([2,3]), f[2:])]
     calls = []
     def gather(piece):
@@ -346,8 +444,8 @@ def test_distributed_remap_uses_global_owned_mask_then_slices(tmp_path, monkeypa
         driver = SimpleNamespace(_surface_data_grid=lambda: local_grid,
             _grid_global=global_grid, _voronoi_layout=SimpleNamespace(
                 partition=SimpleNamespace(local_cells=ids, n_owned_cells=owned)))
-        local = ModelDriver._load_prescribed_land(driver, path, f[ids])
-        for name in ("ts", "hfss", "hfls", "albedo"):
+        local = ModelDriver._load_prescribed_land(driver, path, f[ids], load_z0m=True)
+        for name in ("ts", "hfss", "hfls", "albedo", "z0m"):
             np.testing.assert_array_equal(getattr(local,name), getattr(reference,name)[:,ids])
         np.testing.assert_array_equal(calls[-1][0], ids[:owned])
     assert len(calls) == 2
