@@ -100,6 +100,8 @@ def _worker(tmp_dir: str) -> None:
                                   jnp.int32(0), ice0)
 
     # --- production SPMD path ---
+    run_omip._spmd_sea_ice_guard(args.ice_dynamics, args.ice_categories)
+    js["spmd_ice_ok"] = True
     model.prime_step_caches(state)
     dev = create_latlon_mesh(n_devices=4)
     spmd_step = make_sharded_ocean_step(model, dev.mesh)

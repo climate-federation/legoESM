@@ -20,6 +20,8 @@ from legoesm.driver.physics_pipeline import PhysicsOutput
 from legoesm.grids.cubed_sphere import create_cubed_sphere
 from legoesm.grids.vertical import create_sigma_coordinate
 
+jax.config.update("jax_enable_x64", True)
+
 N = 4
 NLEV = 3
 _GRID = create_cubed_sphere(N)

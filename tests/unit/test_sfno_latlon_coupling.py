@@ -25,6 +25,8 @@ from legoesm.training.sfno_dycore_coupling import (
     make_sfno_step_unified_latlon,
 )
 
+jax.config.update("jax_enable_x64", True)
+
 NLEV = 2
 N_LAT_LL, N_LON_LL = 8, 16
 
