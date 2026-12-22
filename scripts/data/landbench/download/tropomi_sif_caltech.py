@@ -101,15 +101,17 @@ def read_nc(buf: bytes, name: str) -> dict:
 
 def aggregate(f: dict, lut, starts) -> dict:
     """Per-file sums over (period, land cell) of accepted soundings (T2-T8)."""
-    t = pd.to_datetime(f["TIME"], unit="s", origin="unix")
+    t = f["TIME"]  # float seconds since 1970 UTC; compared as seconds (pandas refuses sub-us ns -> us casts)
+    epoch, sec = pd.Timestamp("1970-01-01"), pd.Timedelta(seconds=1)
+    w0, w1 = ((pd.Timestamp(w) - epoch) / sec for w in WINDOW)
     ok = np.all([np.isfinite(f[v]) for v in READ], axis=0)
     ok &= (f["cloud_fraction"] <= float(np.float32(CLOUD_MAX))) & (f["sza"] <= float(np.float32(SZA_MAX_DEG)))
     ok &= (np.abs(f["lat"]) <= 90) & (np.abs(f["lon"]) <= 180)
-    ok &= (t >= pd.Timestamp(WINDOW[0])) & (t < pd.Timestamp(WINDOW[1]))
+    ok &= (t >= w0) & (t < w1)
     pos = np.full(len(ok), -1, np.int64)
     pos[ok] = lut[era5_cell(f["lat"][ok], f["lon"][ok])]
     ok &= pos >= 0
-    per = starts.searchsorted(t[ok], side="right") - 1
+    per = np.searchsorted(np.asarray((starts - epoch) / sec), t[ok], side="right") - 1
     key = per.astype(np.int64) * len(lut) + pos[ok]
     u, inv = np.unique(key, return_inverse=True)
     out = {"period": u // len(lut), "cell": u % len(lut), "count": np.bincount(inv).astype(np.uint32)}

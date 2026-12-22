@@ -58,7 +58,7 @@ def test_aggregate_screening(tmp_path):
             row(cloud_fraction=0.2), row(sza=75.0),                 # cloud / sza rejected
             row(TIME=secs("2017-12-31T23:00")), row(lat=0.0, lon=0.0),  # outside window / not land
             row(dcSIF=-999.0),                                      # fill
-            row(lat=-30.0, lon=140.0, TIME=secs("2018-01-10"))]     # second cell, second period
+            row(lat=-30.0, lon=140.0, TIME=secs("2018-01-10") + 0.346999884)]  # 2nd cell+period, sub-us time
     f = ts.read_nc(nc_bytes(tmp_path, rows), "x.nc")
     starts, _ = ts.periods()
     out = ts.aggregate(f, ts.land_lookup(LAND), starts)
