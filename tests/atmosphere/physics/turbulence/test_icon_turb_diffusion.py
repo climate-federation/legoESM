@@ -18,17 +18,41 @@ ROOT = Path(__file__).resolve().parents[4]
 PV = ROOT / ".physics-validator" / "icon_oracle" / "turbdiff"
 
 
-def _compare(*extra, bank=PV / "banked"):
+def _compare(*extra, bank=PV / "banked", routine="turbdiff"):
     env = dict(os.environ, JAX_ENABLE_X64="1", JAX_PLATFORMS="cpu",
                XLA_FLAGS="--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp")
     r = subprocess.run([sys.executable, str(PV / "compare_port.py"), str(bank), "--libm",
-                        "--routine", "turbdiff", *extra],
+                        "--routine", routine, *extra],
                        env=env, capture_output=True, text=True, timeout=1200)
     return r, [ln for ln in r.stdout.splitlines() if ln.startswith("RESULT")]
 
 
 def test_turbdiff_bitwise_vs_oracle():
     r, result = _compare()
+    assert result == ["RESULT turbdiff: BITWISE_EQUAL"], r.stdout + r.stderr
+    assert r.returncode == 0
+
+
+def test_vert_smooth_bitwise_vs_oracle():
+    bank = PV / "banked" / "smoothing"
+    cases = json.loads((bank / "vert_smooth.json").read_text())
+    assert [c["file"] for c in cases] == [
+        "half_mask.npz", "full_no_optionals.npz", "implicit_mask.npz", "disabled_mask.npz",
+        "two_interior.npz", "single_interior.npz",
+    ]
+    r, result = _compare(bank=bank, routine="vert_smooth")
+    assert result == ["RESULT vert_smooth: BITWISE_EQUAL"], r.stdout + r.stderr
+    assert r.returncode == 0
+
+
+@pytest.mark.parametrize("mode", [1, 2])
+def test_smoothed_turbdiff_bitwise_vs_oracle(mode):
+    bank = PV / "banked" / "smoothing" / f"mode{mode}"
+    cases = json.loads((bank / "calls" / "calls.json").read_text())["calls"]
+    assert [c["file"] for c in cases] == (
+        ["init.npz", "step.npz"] if mode == 1 else ["init.npz", "step.npz", "zero_mask.npz"])
+    r, result = _compare("--frcsmot", "0.2", "--imode-frcsmot", str(mode),
+                         bank=bank)
     assert result == ["RESULT turbdiff: BITWISE_EQUAL"], r.stdout + r.stderr
     assert r.returncode == 0
 
@@ -71,7 +95,7 @@ def test_invalid_bank_is_refused(tamper, tmp_path):
 
 
 @pytest.mark.parametrize("field,value", [("imode_tkediff", 1), ("ltkecon", True),
-                                         ("frcsmot", 0.1), ("c_diff", 0.0)])
+                                         ("imode_shshear", 1), ("c_diff", 0.0)])
 def test_unported_path_raises(field, value):
     with pytest.raises(ValueError, match="turbdiff port covers only"):
         td.check_path(tu.IconTurbConfig()._replace(**{field: value}))

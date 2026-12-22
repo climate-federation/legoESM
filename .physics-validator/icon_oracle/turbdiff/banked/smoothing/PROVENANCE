@@ -1,0 +1,33 @@
+Slurm job 11906983, g006, development build from worktree base 3f632f72a8.
+ICON 7de853356c97db40d9f57105c58e72c3bf822cb0, GNU Fortran (GCC) 10.2.0,
+-O0 -ffp-contract=off, glibc 2.28. Oracle and -fdefault-real-8 control share
+SHA-256 d9675e25bb5b79390683daa73f983eba17f531e898a9d551d49010a699339c41.
+The independent --coverage build produces identical fixture files.
+Port comparison uses JAX/jaxlib 0.9.1, x64 CPU, the glibc hooks,
+--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp.
+
+Regenerate with bank_smoothing.py --lib <compiled liboracle.so> --out <bank>.
+Six vert_smooth cases cover explicit, absent and disabled mask choices;
+full and half levels; top, interior and bottom updates; and zero interior
+loop iterations. One case exercises coincident endpoint updates. Each
+case has five columns with three active. The full-level dyadic case also
+checks the exact discretized-momentum-weighted sum.
+
+Five turbdiff calls replay banked init or first-step inputs with frcsmot=0.2.
+Mode 1: init and step. Mode 2: init, mixed geographic mask on the step,
+and a separate all-zero mask step. Mixed masks include 0, 0.5 and 1.
+The zero-factor oracle re-bank matches the existing bank via --superset
+(all 17 calls plus pure.npz). The only existing manifest addition is the
+compiled default imode_frcsmot=2.
+
+gcov confirms both branches of the positive-factor check (including the
+existing zero-factor bank), the geographic dispatch and the mask ANY,
+and both calls to the stencil. The CPU-only bank leaves the OpenACC
+directive path UNCOVERED.
+
+Hard-limit comparisons match 180 routine values and 47,920 defined full-call
+values. A separate before/after capture of all six existing port calls at
+frcsmot=0 matches 59 output arrays (36,490 entries) at each setting of the
+RULE 5 widths: defaults and hard limit. Replacing vert_smooth with an
+identity fails all four new pytest cases, including the gradient check's
+requirement that smoothing change the TKE tangent.
