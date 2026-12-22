@@ -1625,7 +1625,7 @@ def test_digest_roundoff_and_real_relative_change(scale):
 
     a = scale * np.array([0.0, -0.123456789, 0.75, 1.23456789])
     base = config_digest(a)
-    assert config_digest(np.array([1., 1e-10])) == config_digest(np.array([1., 2e-10]))
+    assert config_digest(np.array([1., 1e-9])) == config_digest(np.array([1., 2e-9]))
     assert config_digest(np.nextafter(a, np.inf)) == base
     b = a.copy()
     b[1] += 1e-6 * np.max(np.abs(a))
