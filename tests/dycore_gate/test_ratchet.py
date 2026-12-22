@@ -330,3 +330,24 @@ def test_tc2_exact_contract_rebinds_do_not_exempt_siblings():
             "nonhydrostatic/dcmip_tc2/height")
     sibling = {k.replace("tc2", "tc1"): v for k, v in rb.items()}
     assert check(base, head, sibling)
+
+
+def test_pending_target_identity_requires_the_exact_reviewed_pair():
+    """Frozen pending debt has the same exact identity control as legacy debt."""
+    from copy import deepcopy
+    base = {"probes": {"p": {"kind": "target", "pending_improvement": True,
+                             "measured": {"solver": "legoesm.x.Core",
+                                          "variant": "old"}}}}
+    head = deepcopy(base)
+    head["probes"]["p"]["measured"]["variant"] = "new"
+    correct = {"p": ("old", "new")}
+    assert check_ratchet(base, head, "budgets.json", None, correct) == []
+    for wrong in ({}, {"p": ("wrong", "new")}, {"p": ("old", "wrong")}):
+        assert any("pending target identity changed" in e
+                   for e in check_ratchet(base, head, "budgets.json", None, wrong))
+    head["probes"]["p"]["measured"]["solver"] = "legoesm.x.Other"
+    assert any("pending target identity changed" in e
+               for e in check_ratchet(base, head, "budgets.json", None, correct))
+    # Removing inherited debt and meeting the ordinary target remains allowed.
+    del head["probes"]["p"]["pending_improvement"]
+    assert check_ratchet(base, head, "budgets.json") == []

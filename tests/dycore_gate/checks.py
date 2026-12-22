@@ -525,7 +525,9 @@ def check_ratchet(base: dict, head: dict, what: str,
                     # ``reviewed_rebinds[probe] = (old, new)`` admits ONE
                     # reviewed variant re-bind (same solver, base variant ==
                     # old, head variant == new); anything else still fails
-                    if h.get("kind") == "legacy":
+                    pending_target = (h.get("kind") == "target"
+                                      and "pending_improvement" in h)
+                    if h.get("kind") == "legacy" or pending_target:
                         rb = (reviewed_rebinds or {}).get(
                             path.rsplit("/", 1)[-1])
                         hm = h.get("measured") or {}
@@ -535,8 +537,9 @@ def check_ratchet(base: dict, head: dict, what: str,
                             if f == "variant" and rb is not None and \
                                     tuple(rb) == (bv.get(f), hm.get(f)):
                                 continue
+                            debt = "pending target" if pending_target else "legacy"
                             errs.append(f"{what}{path}/measured/{f}: "
-                                        f"legacy identity changed")
+                                        f"{debt} identity changed")
                     continue
                 if k not in h:
                     if k == "pending_improvement" and \

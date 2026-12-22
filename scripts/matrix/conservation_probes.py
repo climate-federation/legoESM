@@ -39,6 +39,7 @@ import math
 import re
 import time
 import traceback
+from collections import deque
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -309,30 +310,43 @@ def reachable_functions(fn, owner=None, owners: dict | None = None) -> list:
     on the receiver -- the model for its own methods, the captured object
     for a method reached through it (``duo.step`` -> ``self._advance``) --
     to a bounded depth.  ``owners`` (optional) receives ``id(f) -> receiver``
-    for every reached method."""
+    for every reached method. A 0–1 breadth-first walk visits each function
+    at its minimum depth, independent of closure/global enumeration order.
+    Partial/JIT unwrap edges retain depth; delegate edges consume one level. Duplicate
+    queue entries are checked on dequeue, never on enqueue. The bounded
+    result retains functions while their identities are in ``seen``; an
+    overfull result is refused rather than silently truncated."""
     out, seen = [], set()
-    frontier = [(f, 0, owner) for f in _wrapper_chain(fn)]
-    while frontier and len(out) < REACH_MAX_FUNCTIONS:
-        f, d, own = frontier.pop()
+    frontier = deque((f, 0, owner) for f in _wrapper_chain(fn))
+    while frontier:
+        f, d, own = frontier.popleft()
         bound_self = getattr(f, "__self__", None)
         if inspect.ismethod(f) and not inspect.isclass(bound_self):
             own = bound_self                     # bound method: its receiver
         f = getattr(f, "__func__", f)            # bound method -> function
         if not inspect.isfunction(f) and not isinstance(f, functools.partial) \
                 and getattr(f, "__wrapped__", None) is not None:
-            frontier.append((f.__wrapped__, d, own))  # jax.jit & co.
+            frontier.appendleft((f.__wrapped__, d, own))  # jax.jit & co.
             continue
         if isinstance(f, functools.partial):
             if id(f) not in seen:
+                if len(out) >= REACH_MAX_FUNCTIONS:
+                    raise RuntimeError(f"reachable function scan exceeds "
+                                       f"{REACH_MAX_FUNCTIONS}; cannot attest "
+                                       "scheme or fixers")
                 seen.add(id(f))
                 out.append(f)           # its bound arguments are scanned
-                frontier.append((f.func, d, own))
+                frontier.appendleft((f.func, d, own))
             continue
         # one visit per (function, receiver): two instances sharing a
         # method (split-step pre/post stages) are both walked
         if not inspect.isfunction(f) or (id(f), id(own)) in seen or \
                 not (f.__module__ or "").startswith(_OWN_CODE):
             continue
+        if len(out) >= REACH_MAX_FUNCTIONS:
+            raise RuntimeError(f"reachable function scan exceeds "
+                               f"{REACH_MAX_FUNCTIONS}; cannot attest "
+                               "scheme or fixers")
         seen.add((id(f), id(own)))
         out.append(f)
         if owners is not None:
@@ -382,7 +396,7 @@ def reachable_functions(fn, owner=None, owners: dict | None = None) -> list:
                         isinstance(attr, functools.partial) or \
                         getattr(attr, "__wrapped__", None) is not None:
                     nxt.append((attr, own))
-        frontier += [(g, d + 1, o) for g, o in nxt]
+        frontier.extend((g, d + 1, o) for g, o in nxt)
     return out
 
 

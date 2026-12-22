@@ -1429,3 +1429,84 @@ def test_round25_planted():
     base = split(3, 3)
     assert split(5, 3) != base
     assert split(3, 5) != base
+
+
+@pytest.mark.parametrize("wrapped", [False, True])
+def test_reachable_defaults_do_not_depend_on_global_order(monkeypatch, wrapped):
+    """A deep first encounter must not hide a shallow callee's fixer."""
+    import functools
+    import inspect
+    from types import SimpleNamespace
+
+    from scripts.matrix import conservation_probes as cp
+
+    # Real bytecode/global references, with a direct and a depth-four path.
+    ns = {"__name__": "tests.dycore_gate.reach_fixture"}
+    exec("""
+def leaf3(fix_mass=True): pass
+def leaf2(): return leaf3()
+def leaf1(): return leaf2()
+def shared(): return leaf1()
+def chain3(): return shared()
+def chain2(): return chain3()
+def chain1(): return chain2()
+def root(): return direct(), chain1()
+""", ns)
+    direct = ns["shared"]
+    if wrapped:
+        direct = functools.partial(direct)
+        # Non-function JIT-style unwraps consume no delegate depth.
+        for _ in range(4):
+            direct = SimpleNamespace(__wrapped__=direct)
+    ns["direct"] = direct
+    original = inspect.getclosurevars
+    records = []
+    for reverse in (False, True):
+        def ordered(fn):
+            cv = original(fn)
+            return cv._replace(globals=dict(sorted(cv.globals.items(),
+                                                    reverse=reverse)))
+        monkeypatch.setattr(cp.inspect, "getclosurevars", ordered)
+        reach = cp.reachable_functions(ns["root"])
+        assert ns["leaf3"] in reach  # at minimum depth four, not six/seven
+        assert any("fix_mass" in f for f in cp._delegate_fixers(ns["leaf3"]))
+        records.append(cp._defaults_fingerprint(reach))
+        assert len({id(f) for f in reach}) == len(reach)
+    assert records[0] == records[1]
+
+
+@pytest.mark.parametrize("partial", [False, True])
+def test_reachable_function_cap_is_closed_and_duplicates_are_allowed(monkeypatch,
+                                                                     partial):
+    import functools
+
+    from scripts.matrix import conservation_probes as cp
+
+    ns = {"__name__": "tests.dycore_gate.reach_cap"}
+    exec("def leaf(): pass\ndef root(): return first(), second()", ns)
+    ns["first"] = ns["second"] = (functools.partial(ns["leaf"])
+                                    if partial else ns["leaf"])
+    # Exactly the existing cap, including duplicate references, is admitted.
+    count = 3 if partial else 2
+    monkeypatch.setattr(cp, "REACH_MAX_FUNCTIONS", count)
+    assert len(cp.reachable_functions(ns["root"])) == count
+    monkeypatch.setattr(cp, "REACH_MAX_FUNCTIONS", count - 1)
+    with pytest.raises(RuntimeError, match="reachable function scan exceeds"):
+        cp.reachable_functions(ns["root"])
+
+
+def test_reachable_default_400_function_boundary():
+    from scripts.matrix import conservation_probes as cp
+
+    assert cp.REACH_MAX_FUNCTIONS == 400
+    ns = {"__name__": "tests.dycore_gate.reach_400"}
+    for i in range(400):
+        exec(f"def f{i}(): pass", ns)
+    for n in (399, 400):
+        calls = ",".join(f"f{i}()" for i in range(n))
+        exec(f"def root(): return ({calls})", ns)
+        if n == 399:
+            assert len(cp.reachable_functions(ns["root"])) == 400
+        else:
+            with pytest.raises(RuntimeError, match="scan exceeds 400"):
+                cp.reachable_functions(ns["root"])
