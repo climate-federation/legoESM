@@ -1,6 +1,6 @@
 """ICON 2026.10 wet-growth diameter initialization (7de853356c).
 
-Host float64 setup, not traced. The solver takes ICON's fixed COSMO5 particle
+Host float64 setup, not traced. The solver takes ICON particle
 geometry and evaluates the heat-balance iteration in source order. The raw
 table uses (pressure, Celsius temperature, liquid water, ice water) axis order.
 The equidistant lookup uses kelvin and ICON's file round-trip arithmetic in memory.
@@ -12,13 +12,18 @@ from __future__ import annotations
 import ctypes as C
 import ctypes.util
 import math
+import re
 from collections.abc import Mapping, Sequence
+from pathlib import Path
 
 import numpy as np
 
 from legoesm import constants
 from legoesm.atmosphere.physics.microphysics._icon_2mom_tables import (
     PARTICLES,
+    DMIN_ATTR_TOL,
+    DminGeometryMismatch,
+    dmin_wetgrowth_table,
     fortran_nint,
     fortran_real,
     resample_dmin_wetgrowth,
@@ -279,8 +284,8 @@ def _fill_missing(plane):
         plane[plane < _MISS_THRESH] = _DIAMETER_CAP
 
 
-def _lookupcreate(species):
-    geometry = tuple(PARTICLES[species][key] for key in _GEOMETRY)
+def _lookupcreate(species, *, particle=None):
+    geometry = tuple((PARTICLES[species] if particle is None else particle)[key] for key in _GEOMETRY)
     pres = [_START_P + i * _DELTA_P for i in range(_N_PRES)]
     temp, step = [_START_T], 2.0
     for _ in range(1, _N_TEMP):
@@ -314,15 +319,16 @@ def _lookupcreate(species):
     return lookup, counts, before_fill
 
 
-def dmin_wetgrowth_lookupcreate(species: str) -> dict:
-    """Generate the raw ICON lookup for ``PARTICLES["hail"]`` or ``PARTICLES["graupel"]``.
+def dmin_wetgrowth_lookupcreate(species: str, *, particle=None) -> dict:
+    """Generate the raw ICON lookup using the selected particle geometry.
 
+    Without a particle override, use the COSMO5 geometry for the species.
     The float64 table and x1–x4 axes are in (Pa, Celsius, kg/m³, kg/m³) order.
     Call :func:`resample_generated_dmin` for the equidistant runtime layout.
     """
     if species not in ("hail", "graupel"):
         raise ValueError("wet-growth lookup requires COSMO5 hail or graupel")
-    lookup, _, _ = _lookupcreate(species)
+    lookup, _, _ = _lookupcreate(species, particle=particle)
     return lookup
 
 
@@ -334,3 +340,56 @@ def resample_generated_dmin(raw: Mapping[str, np.ndarray]) -> dict:
     x4 = raw["x4"] * _WRITE_WATER_DIAMETER * _READ_WATER_DIAMETER
     table = raw["ltable"] * _WRITE_WATER_DIAMETER * _READ_WATER_DIAMETER
     return resample_dmin_wetgrowth(x1, x2, x3, x4, table)
+
+
+def _read_dmin_ascii(path):
+    # The legacy .dat format is already in SI, in Fortran array order.
+    def read_list(file, size, convert):
+        values = []
+        for line in file:
+            line = line.split("!", 1)[0].replace(",", " ").replace("D", "E").replace("d", "e")
+            for token in line.split():
+                repeats, _, value = token.rpartition("*")
+                value = re.sub(r"(?<=[\d.])(?=[+-]\d+$)", "E", value)  # Fortran 1.0-03 is 1.0E-03
+                count = int(repeats) if repeats else 1
+                values.extend([convert(value)] * min(count, size - len(values)))
+                if len(values) == size:
+                    return values
+        raise ValueError(f"{path}: incomplete ICON Dmin ASCII record")
+
+    with path.open() as file:
+        n = read_list(file, 4, int)
+        axes = [np.array(read_list(file, size, float)) for size in n]
+        table = np.fromiter((read_list(file, 1, float)[0] for _ in range(math.prod(n))), dtype=np.float64,
+                            count=math.prod(n)).reshape(n, order="F")
+    return resample_dmin_wetgrowth(*axes, table)
+
+
+def init_dmin_wg_gr_ltab_equi(species, particle, table_directory):
+    """Resolve the usual and geometry-specific ICON files, then generate in memory.
+
+    ICON also writes the generated table to the geometry-specific file. This does not.
+    """
+    basename = Path(table_directory) / "dmin_wetgrowth_lookup"
+    alternate = basename.with_name(get_filebase_dmin_lut_file(basename.name, particle))
+    for candidate in (basename, alternate):
+        netcdf = Path(str(candidate) + ".nc")
+        try:
+            return dmin_wetgrowth_table(netcdf, particle=particle)
+        except (DminGeometryMismatch, AttributeError, KeyError):
+            if candidate == alternate:
+                # ICON's writer cannot replace an existing alternate file.
+                raise
+        except OSError:  # NetCDF open failed; try the legacy ASCII name.
+            ascii_file = Path(str(candidate) + ".dat")
+            if ascii_file.is_file():
+                return _read_dmin_ascii(ascii_file)
+            if candidate == alternate and netcdf.exists():
+                raise
+    raw = dmin_wetgrowth_lookupcreate(species, particle=particle)
+    # ICON writes geometry attributes as default REAL, then validates them on re-read.
+    for key in _GEOMETRY:
+        value = particle[key]
+        if abs(float(np.float32(value)) - value) > DMIN_ATTR_TOL:
+            raise DminGeometryMismatch(f"generated {species} Dmin metadata: {key} differs after re-read")
+    return resample_generated_dmin(raw)

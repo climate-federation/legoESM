@@ -180,6 +180,7 @@ def test_prescaled_bulk_solver_override_avoids_double_scaling():
     assert float(jnp.max(jnp.abs(on.solve_columns(**kw).sw_flux_up - ref.sw_flux_up))) > 0.1
 
 
+@pytest.mark.usefixtures("float64")
 def test_bulk_moments_conserve_absorption_before_solver():
     """Independent absorption/transport budgets; not flux-divergence identities."""
     tau = jnp.asarray([0.03, 0.2, 0.7])
@@ -194,6 +195,7 @@ def test_bulk_moments_conserve_absorption_before_solver():
     print('bulk absorption residual:', np.asarray(absorption), 'transport residual:', np.asarray(transport))
 
 
+@pytest.mark.usefixtures("float64")
 def test_column_factory_replaces_external_aerosol_and_bypasses_second_scaling(monkeypatch):
     from types import SimpleNamespace
     from legoesm.atmosphere.physics.radiation import integration

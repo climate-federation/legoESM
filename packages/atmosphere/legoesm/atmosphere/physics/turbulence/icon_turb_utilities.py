@@ -37,7 +37,6 @@ from typing import NamedTuple
 
 import jax
 import jax.numpy as jnp
-from legoesm.atmosphere.physics.microphysics.icon_aes_graupel import icon_aes_graupel_constants
 from legoesm.atmosphere.physics.microphysics.icon_switches import (
     Switches,
     and_,
@@ -45,7 +44,6 @@ from legoesm.atmosphere.physics.microphysics.icon_switches import (
     fmin,
     if_,
     not_,
-    tetens_vapor_pressure,
 )
 from legoesm.core.smooth import validate_smoothing_width
 
@@ -118,7 +116,7 @@ __param_spec__ = {
             "impl_s": "ICON default; tiers/bounds voted at wiring (V26, T4)",
             "impl_t": "ICON default; tiers/bounds voted at wiring (V26, T4)",
             "vel_max": "ICON default; tiers/bounds voted at wiring (V26, T4)",
-            "frcsmot": "selector-like: only 0 is ported (T1)",
+            "frcsmot": "static ICON forcing-smoothing configuration",
             "limiter_rel_width": "RULE 5 smoothing width (numerics), not trainable (S1)",
             "positive_part_rel_width": "RULE 5 smoothing width (numerics), not trainable (S1)",
             "comparison_rel_width": "RULE 5 smoothing width (numerics), not trainable (S1)",
@@ -143,8 +141,9 @@ CON_H = constants.kappa_h_icon  # con_h [m^2/s]
 
 # --- saturation vapour pressure over water, itype_satpres_coeffs=1 (COSMO/DWD) ---
 # --- init_satpres_coeffs, mo_granules_phys.f90:96-120 ---
-_TETENS = icon_aes_graupel_constants()
-_B1, _B2W, _B4W = _TETENS["c1es"], _TETENS["c3les"], _TETENS["c4les"]
+_B1 = 610.78                    # c1es [Pa]; satcurve-ok: ICON-bitwise oracle fidelity (turbdiff RULES.md)
+_B2W = 17.269                   # c3les
+_B4W = 35.86                    # c4les [K]
 _B234W = _B2W * (_TMELT - _B4W)  # c5les [K]
 
 # --- turb_cloud PARAMETERs (turb_utilities.f90) ---
@@ -204,7 +203,7 @@ class IconTurbConfig(NamedTuple):
     impl_s: float = 1.2         # implicit weight near the surface
     impl_t: float = 0.75        # implicit weight near the model top
     vel_max: float = 30.0       # [m/s] maximal velocity scale (dissipation)
-    frcsmot: float = 0.0        # vertical smoothing of TKE forcing; only 0 is ported (T1)
+    frcsmot: float = 0.0        # vertical smoothing of TKE forcing, active when positive
     # --- turbdiff selectors and switches: only these values are ported (vote T1) ---
     imode_tkesso: int = 1
     imode_shshear: int = 2
@@ -223,6 +222,7 @@ class IconTurbConfig(NamedTuple):
     limiter_rel_width: float = 0.01        # MIN/MAX of traced operands: C1 band width*(|a|+|b|)
     positive_part_rel_width: float = 0.01  # MAX(0, x): C1 band width*(sum |terms| of x)
     comparison_rel_width: float = 0.01     # a > b / sign tests: C1 step over width*(|a|+|b|)
+    imode_frcsmot: int = 2      # 1: global; 2: tropical mask after initialisation
 
 
 WIDTH_FIELDS = ("limiter_rel_width", "positive_part_rel_width", "comparison_rel_width")
@@ -273,7 +273,7 @@ def zexner(zpres):
 
 def zpsat_w(ztemp):
     """turb_utilities.f90 zpsat_w: saturation vapour pressure over water [Pa]."""
-    return tetens_vapor_pressure(_exp, _B1, _B2W, _B4W, _TMELT, ztemp)
+    return _B1 * _exp(_B2W * (ztemp - _TMELT) / (ztemp - _B4W))
 
 
 def zqvap(zpvap, zpdry):
@@ -524,6 +524,46 @@ def dissipation(cfg, cl, tke, tls):
     array, so ICON's MIN(tke(nvor), tke(ntur), vel_max) is this exactly (vote U2)."""
     m = switches(cfg).min(tke, cfg.vel_max)
     return m * m * m / (cl.d_m * tls)
+
+
+def vert_smooth(cur_tend, disc_mom, vertsmot, *, k_tp, k_sf, smotfac=None,
+                luse_mask=None, magnitude=False):
+    """ICON's mass-weighted forcing smoother (turb_utilities.f90:3091).
+
+    Operates on the supplied columns, with ICON's level bounds k_tp and k_sf.
+    Each neighbour is read from the original profile, as in ICON's saved levels.
+    For the S3 sign-test scale, pass the original term magnitudes and use the
+    absolute multiplier of each term (the physical mask and factor are nonnegative).
+    """
+    factor = vertsmot
+    if smotfac is not None and luse_mask is not False:
+        factor = vertsmot * smotfac[:, None]
+    edge = 1.0 - factor
+    interior = 1.0 - 2.0 * factor
+    if magnitude:
+        edge, interior = jnp.abs(edge), jnp.abs(interior)
+
+    first, last = k_tp, k_sf - 2
+    top = slice(first, first + 1)
+    below_top = slice(first + 1, first + 2)
+    bottom = slice(last, last + 1)
+    above_bottom = slice(last - 1, last)
+    mid = slice(first + 1, last)
+    prev = slice(first, last - 1)
+    nxt = slice(first + 2, last + 1)
+    upper = edge * cur_tend[:, top] + (
+        factor * cur_tend[:, below_top] * disc_mom[:, below_top] / disc_mom[:, top])
+    if first == last:
+        # ICON executes both endpoint assignments and reuses the saved top tendency.
+        lower = edge * upper + (
+            factor * cur_tend[:, top] * disc_mom[:, above_bottom] / disc_mom[:, top])
+        return cur_tend.at[:, top].set(lower)
+    middle = interior * cur_tend[:, mid] + factor * (
+        cur_tend[:, prev] * disc_mom[:, prev] + cur_tend[:, nxt] * disc_mom[:, nxt]
+    ) / disc_mom[:, mid]
+    lower = edge * cur_tend[:, bottom] + (
+        factor * cur_tend[:, above_bottom] * disc_mom[:, above_bottom] / disc_mom[:, bottom])
+    return cur_tend.at[:, first:last + 1].set(jnp.concatenate((upper, middle, lower), axis=1))
 
 
 def bound_level_interp(ml, dep):

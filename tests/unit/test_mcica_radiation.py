@@ -6,6 +6,7 @@ solve and a clear sky the cloud-free one, exactly.
 """
 from __future__ import annotations
 
+import jax
 import numpy as np
 import jax.numpy as jnp
 import pytest
@@ -13,6 +14,8 @@ import pytest
 from legoesm.atmosphere.physics.clouds.subcolumns import in_cloud_paths
 from legoesm.atmosphere.physics.radiation.config import RRTMGPConfig
 from legoesm.atmosphere.physics.radiation.rrtmgp_radiation import _get_instance
+
+jax.config.update("jax_enable_x64", True)
 
 NCOL, NLEV = 8, 20
 

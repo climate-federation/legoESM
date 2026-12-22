@@ -14,7 +14,7 @@ import jax.numpy as jnp
 from legoesm import constants
 from legoesm.atmosphere.physics.microphysics.output import sedimentation_tendency
 from legoesm.core.smooth import (max_rel, positive_part_c1, sigmoid_switch, smooth_clamp, smooth_max,
-                                 smooth_min, smoothstep_quintic)
+                                 smooth_min, smoothstep_quintic, stable_div)
 from legoesm.thermo import (
     latent_heat_fusion,
     latent_heat_sublimation,
@@ -2218,7 +2218,7 @@ def autoconversion_kk2000(q_c, N_c_eff, rho, dt, fact=1.0):
     # loses (NPRC1 uses the 25 µm CONS29 mass, which need not satisfy that
     # on its own). q_c floored only inside the ratio (prc=0 at q_c=0).
     nprc = jnp.minimum(
-        prc * N_c_eff / jnp.clip(q_c_pos, 1.0e-20),
+        stable_div(prc * N_c_eff, jnp.clip(q_c_pos, 1.0e-20)),
         jnp.clip(N_c_eff, 0.0) / jnp.clip(dt, 1.0),
     )
     dN_r_au = jnp.minimum(prc * rho / _KK2000_CONS29, nprc)
@@ -2548,8 +2548,8 @@ def self_collection_breakup_sb2001(N_r, q_r, rho, config, dt=None):
     qr_pos = jnp.clip(q_r, 0.0)
     nr_pos = jnp.clip(N_r, 0.0)
     lamr = safe_pow(
-        jnp.pi * constants.rho_water * nr_pos
-        / jnp.maximum(rho * qr_pos, 1.0e-20), 1.0 / 3.0)
+        stable_div(jnp.pi * constants.rho_water * nr_pos,
+                   jnp.maximum(rho * qr_pos, 1.0e-20)), 1.0 / 3.0)
     lamr = jnp.clip(lamr, config.lamr_min, config.lamr_max)
     inv_lamr = 1.0 / lamr
     d0 = config.rain_breakup_d0
@@ -2595,8 +2595,8 @@ def rain_freezing_bigg(q_r, N_r, T, rho, config, dt=None):
     qr_pos = jnp.clip(q_r, 0.0)
     nr_pos = jnp.clip(N_r, 0.0)
     lamr = safe_pow(
-        jnp.pi * constants.rho_water * nr_pos
-        / jnp.maximum(rho * qr_pos, 1.0e-20), 1.0 / 3.0)
+        stable_div(jnp.pi * constants.rho_water * nr_pos,
+                   jnp.maximum(rho * qr_pos, 1.0e-20)), 1.0 / 3.0)
     lamr = jnp.clip(lamr, config.lamr_min, config.lamr_max)
     # Supercooling [K], capped at 100 K (everything is frozen well before
     # that) so AIMM·ΔT can't overflow expm1 in f32 (codex iter-24 F defensive).
@@ -2944,8 +2944,8 @@ def snow_deposition_m2005(q_v, q_s, N_s, q_sat_i, T, p, rho, config, dt=None):
     qs_pos = jnp.clip(q_s, 0.0)
     ns_pos = jnp.clip(N_s, 0.0)
     lams = safe_pow(
-        config.rho_snow * jnp.pi * ns_pos
-        / jnp.maximum(qs_pos, 1.0e-20), 1.0 / 3.0)
+        stable_div(config.rho_snow * jnp.pi * ns_pos,
+                   jnp.maximum(qs_pos, 1.0e-20)), 1.0 / 3.0)
     lams = jnp.clip(lams, config.lams_min, config.lams_max)
     n0s = ns_pos * lams
     dv, mu, sc = _air_transport_props(T, p, rho)
@@ -2990,8 +2990,8 @@ def snow_riming_psacws(q_c, q_s, N_s, T, rho, config, dt=None):
     qs_pos = jnp.clip(q_s, 0.0)
     ns_pos = jnp.clip(N_s, 0.0)
     lams = safe_pow(
-        config.rho_snow * jnp.pi * ns_pos
-        / jnp.maximum(qs_pos, 1.0e-20), 1.0 / 3.0)
+        stable_div(config.rho_snow * jnp.pi * ns_pos,
+                   jnp.maximum(qs_pos, 1.0e-20)), 1.0 / 3.0)
     lams = jnp.clip(lams, config.lams_min, config.lams_max)
     n0s = ns_pos * lams
     asn = config.fall_a_s * safe_pow(config.rho_su / jnp.clip(rho, _RHO_FLOOR), _FALL_RHO_EXPONENT)
@@ -3029,8 +3029,8 @@ def snow_melting_psmlt(q_s, N_s, T, p, rho, config, dt=None):
     qs_pos = jnp.clip(q_s, 0.0)
     ns_pos = jnp.clip(N_s, 0.0)
     lams = safe_pow(
-        config.rho_snow * jnp.pi * ns_pos
-        / jnp.maximum(qs_pos, 1.0e-20), 1.0 / 3.0)
+        stable_div(config.rho_snow * jnp.pi * ns_pos,
+                   jnp.maximum(qs_pos, 1.0e-20)), 1.0 / 3.0)
     lams = jnp.clip(lams, config.lams_min, config.lams_max)
     n0s = ns_pos * lams
     dv, mu, sc = _air_transport_props(T, p, rho)
@@ -3093,7 +3093,7 @@ def snow_self_aggregation_nsagg(q_s, N_s, rho, config, dt=None):
         # and the effective average sink is N₀·(1 − that)/dt. Reduces to the
         # explicit rate when r≪1 (τ≫dt, the normal regime); never drives N_s<0.
         p = (4.0 - bs) / 3.0
-        r = loss * dt / jnp.maximum(ns_pos, 1.0e-30)
+        r = stable_div(loss * dt, jnp.maximum(ns_pos, 1.0e-30))
         ratio = safe_pow(1.0 + (p - 1.0) * r, 1.0 / (1.0 - p))
         loss = ns_pos * (1.0 - ratio) / jnp.maximum(dt, 1.0e-12)
         loss = jnp.minimum(loss, ns_pos / jnp.maximum(dt, 1.0e-12))
@@ -3115,12 +3115,12 @@ def graupel_lamg(q_g, rho, config, N_g=None):
     rho_eff = jnp.clip(rho, _RHO_FLOOR)
     if N_g is None:
         lamg = safe_pow(
-            jnp.pi * config.rho_graupel * config.n0_graupel
-            / jnp.maximum(rho_eff * qg_pos, 1.0e-20), 0.25)
+            stable_div(jnp.pi * config.rho_graupel * config.n0_graupel,
+                       jnp.maximum(rho_eff * qg_pos, 1.0e-20)), 0.25)
     else:
         lamg = safe_pow(
-            jnp.pi * config.rho_graupel * jnp.clip(N_g, 0.0)
-            / jnp.maximum(qg_pos, 1.0e-20), 1.0 / 3.0)
+            stable_div(jnp.pi * config.rho_graupel * jnp.clip(N_g, 0.0),
+                       jnp.maximum(qg_pos, 1.0e-20)), 1.0 / 3.0)
     return jnp.clip(lamg, config.lamg_min, config.lamg_max)
 
 
@@ -3281,8 +3281,8 @@ def graupel_rain_accretion_pracg(q_r, N_r, q_g, T, rho, config, dt=None,
     dum = safe_pow(config.rho_su / rho_eff, _FALL_RHO_EXPONENT)
     # Rain PSD (per-mass: N_r per-volume ⇒ /ρ in LAMR), same as the sed block.
     lamr = safe_pow(
-        jnp.pi * constants.rho_water * nr_pos
-        / jnp.maximum(rho_eff * qr_pos, 1.0e-20), 1.0 / 3.0)
+        stable_div(jnp.pi * constants.rho_water * nr_pos,
+                   jnp.maximum(rho_eff * qr_pos, 1.0e-20)), 1.0 / 3.0)
     lamr = jnp.clip(lamr, config.lamr_min, config.lamr_max)
     n0rr = nr_pos / rho_eff * lamr             # per-mass rain intercept
     lamg, n0g_m = graupel_lamg_n0g(q_g, rho, config, N_g=N_g)
@@ -3330,8 +3330,8 @@ def snow_to_graupel_pgsacw(q_c, q_s, N_s, psacws, rho, config, dt):
     qs_pos = jnp.clip(q_s, 0.0)
     ns_pos = jnp.clip(N_s, 0.0)
     lams = safe_pow(
-        config.rho_snow * jnp.pi * ns_pos
-        / jnp.maximum(qs_pos, 1.0e-20), 1.0 / 3.0)
+        stable_div(config.rho_snow * jnp.pi * ns_pos,
+                   jnp.maximum(qs_pos, 1.0e-20)), 1.0 / 3.0)
     lams = jnp.clip(lams, config.lams_min, config.lams_max)
     n0s = ns_pos * lams
     asn = config.fall_a_s * safe_pow(config.rho_su / jnp.clip(rho, _RHO_FLOOR), _FALL_RHO_EXPONENT)
@@ -3455,8 +3455,8 @@ def rain_evaporation_m2005(q_v, q_r, N_r, q_sat, T, p, rho, config, dt=None):
     qr_pos = jnp.clip(q_r, 0.0)
     nr_pos = jnp.clip(N_r, 0.0)
     lamr = safe_pow(
-        jnp.pi * constants.rho_water * nr_pos
-        / jnp.maximum(rho * qr_pos, 1.0e-20), 1.0 / 3.0)
+        stable_div(jnp.pi * constants.rho_water * nr_pos,
+                   jnp.maximum(rho * qr_pos, 1.0e-20)), 1.0 / 3.0)
     lamr = jnp.clip(lamr, config.lamr_min, config.lamr_max)
     n0r = nr_pos * lamr
     dv, mu, sc = _air_transport_props(T, p, rho)
