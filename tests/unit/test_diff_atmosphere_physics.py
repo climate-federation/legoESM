@@ -21,6 +21,8 @@ import pytest
 from legoesm.core.field import Field
 from legoesm.core.state import HydrostaticState
 
+jax.config.update("jax_enable_x64", True)
+
 
 def _micro_call(micro_fn, s, grid, sigma):
     """Call a hydrostatic microphysics adapter; a carry-writing scheme

@@ -42,6 +42,8 @@ from tests._zm_cold_start import (  # ZM at CAM's cold-start pblh = 0
     zm_cold_start as zhang_mcfarlane_convection,
 )
 
+jax.config.update("jax_enable_x64", True)
+
 
 # ---------------------------------------------------------------------------
 # Synthetic single-column setup
@@ -449,25 +451,26 @@ def test_hydro_bridge_routes_zm_net_rain_to_surface_precip():
     no condensate (codex round 1, #3); the bridge must column-integrate it
     to surface precipitation instead, with ``q_c`` receiving only the
     detrained cloud water (``dlf >= 0``)."""
-    n, nlev = 4, 12
-    state, grid, sigma = _convecting_3d_state(n, nlev)
-    physics_fn = make_physics(_make_zm_only_config(), model_type="hydrostatic", dt=300.0)
-    ps = init_physics_state(6 * n * n, nlev, _make_zm_only_config())
-    tend, _ = physics_fn(state, grid, sigma, phys_state=ps)
+    with jax.enable_x64(False):
+        n, nlev = 4, 12
+        state, grid, sigma = _convecting_3d_state(n, nlev)
+        physics_fn = make_physics(_make_zm_only_config(), model_type="hydrostatic", dt=300.0)
+        ps = init_physics_state(6 * n * n, nlev, _make_zm_only_config())
+        tend, _ = physics_fn(state, grid, sigma, phys_state=ps)
 
-    assert tend.precip is not None, "ZM rain must leave through the surface precip field"
-    precip = tend.precip.data
-    assert float(precip.max()) > 0.0, "ZM must fire on this state"
-    tt = tend.tracer_tendencies
-    assert "q_r" not in tt
-    dq_c = tt["q_c"].data
-    assert bool((dq_c >= 0.0).all()), "q_c must receive only the detrained cloud water"
-    # This fixture is float32; its residual (1.19e-7 of the precipitation) is
-    # float32 roundoff, hence ~8 float32 ulps here. The exact budget is
-    # asserted in float64 below.
-    dp = sigma.layer_thickness_dp(state.p_s.data)
-    sink = -jnp.sum((tt["q_v"].data + dq_c) * dp, axis=-1) / constants.g
-    np.testing.assert_allclose(np.asarray(precip), np.asarray(sink), rtol=1e-6, atol=1e-14)
+        assert tend.precip is not None, "ZM rain must leave through the surface precip field"
+        precip = tend.precip.data
+        assert float(precip.max()) > 0.0, "ZM must fire on this state"
+        tt = tend.tracer_tendencies
+        assert "q_r" not in tt
+        dq_c = tt["q_c"].data
+        assert bool((dq_c >= 0.0).all()), "q_c must receive only the detrained cloud water"
+        # This fixture is float32; its residual (1.19e-7 of the precipitation) is
+        # float32 roundoff, hence ~8 float32 ulps here. The exact budget is
+        # asserted in float64 below.
+        dp = sigma.layer_thickness_dp(state.p_s.data)
+        sink = -jnp.sum((tt["q_v"].data + dq_c) * dp, axis=-1) / constants.g
+        np.testing.assert_allclose(np.asarray(precip), np.asarray(sink), rtol=1e-6, atol=1e-14)
 
 
 def test_zm_column_water_budget_closes_in_float64():
