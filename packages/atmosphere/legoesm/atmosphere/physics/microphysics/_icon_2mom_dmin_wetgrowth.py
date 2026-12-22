@@ -364,7 +364,10 @@ def _read_dmin_ascii(path):
 
 
 def init_dmin_wg_gr_ltab_equi(species, particle, table_directory):
-    """Resolve the usual and geometry-specific ICON files, then generate in memory."""
+    """Resolve the usual and geometry-specific ICON files, then generate in memory.
+
+    ICON also writes the generated table to the geometry-specific file. This does not.
+    """
     basename = Path(table_directory) / "dmin_wetgrowth_lookup"
     alternate = basename.with_name(get_filebase_dmin_lut_file(basename.name, particle))
     for candidate in (basename, alternate):

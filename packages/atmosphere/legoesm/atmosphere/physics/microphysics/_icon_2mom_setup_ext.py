@@ -346,6 +346,11 @@ def init_2mom_scheme_once(inwp_gscp, cfg, cloud_type, ccn_coeffs):
                 diagnostics=setup_diag_coeffs(particles["hail"]), segal_khain=segal_khain)
 
 
+# t_cfg_2mom fields (mo_2mom_mcrph_config.f90) the run-start setup does not read.
+_CFG_NOT_READ = ("i2mom_solver", "iicephase", "itype_shedding_gh", "llim_gr_prod_rain_riming",
+                 "lturb_enhc", "luse_mu_dm_rain", "turb_len")
+
+
 def two_moment_mcrph_init(inwp_gscp, *, table_directory, cfg_2mom=None):
     """Host initialization for the NWP gscp 4, 5 and 7 call patterns.
 
@@ -357,7 +362,12 @@ def two_moment_mcrph_init(inwp_gscp, *, table_directory, cfg_2mom=None):
     if inwp_gscp not in (4, 5, 7):
         raise ValueError(f"Unknown inwp_gscp {inwp_gscp!r}: the 2-moment setup covers 4, 5 and 7")
     supplied = {} if cfg_2mom is None else cfg_2mom
-    cfg = tables._CFG | dict(ccn_type=-1, ccn_ncn0=-999.99, iwarmrain=3) | supplied
+    defaults = tables._CFG | dict(ccn_type=-1, ccn_ncn0=-999.99, iwarmrain=3)
+    overrides = {name for fields in tables._PARTICLE_OVERRIDES.values() for name in fields.values()}
+    unknown = supplied.keys() - defaults.keys() - overrides - set(_CFG_NOT_READ)
+    if unknown:
+        raise ValueError(f"Unknown twomom_mcrph_nml names: {sorted(unknown)}")
+    cfg = defaults | supplied
     ccn_type, cloud_type, ccn = set_ccn_cloud_type(
         ccn_type=cfg["ccn_type"], n_cn0=0.0 if inwp_gscp == 5 else None, wcb_min=cfg["ccn_wcb_min"])
     cloud_type += cfg["iwarmrain"]

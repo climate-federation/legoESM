@@ -18,7 +18,7 @@ def digests():
 
 
 @pytest.mark.parametrize("case", (
-    "g4_default", "g5_profiles", "g7_vivek", "g7_overrides", "g4_polluted",
+    "g4_default", "g5_profiles", "g5_ccn_override", "g7_vivek", "g7_overrides", "g4_polluted",
     "g4_intermediate", "g4_continental",
 ))
 def test_initializer_bitwise(case, tmp_path, monkeypatch, digests):
@@ -47,3 +47,10 @@ def test_unknown_scheme_raises(tmp_path):
 
     with pytest.raises(ValueError, match="Unknown inwp_gscp 6"):
         setup.two_moment_mcrph_init(6, table_directory=tmp_path)
+
+
+def test_unknown_namelist_name_raises(tmp_path):
+    from legoesm.atmosphere.physics.microphysics import _icon_2mom_setup_ext as setup
+
+    with pytest.raises(ValueError, match="nu_ice"):
+        setup.two_moment_mcrph_init(4, table_directory=tmp_path, cfg_2mom={"nu_ice": 0.5})

@@ -36,6 +36,7 @@ OVERRIDES = dict(
 CASES = {
     "g4_default": (4, None, "release", 0),
     "g5_profiles": (5, {}, "alternate_ascii", 8),
+    "g5_ccn_override": (5, dict(ccn_ncn0=125e6), "ascii", 0),
     "g7_vivek": (7, {}, "generate", 0),
     "g7_overrides": (7, OVERRIDES, "alternates", 0),
     "g4_polluted": (4, dict(ccn_type=9, iwarmrain=1, itype_shedding_gh=1,
