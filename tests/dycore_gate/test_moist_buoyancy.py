@@ -1299,29 +1299,21 @@ def test_mpas_driver_roundoff_is_bounded_and_scoped():
     assert failures(replace(result, name="moist_pe_spectral"), True)
     assert failures(replace(result, dry_maxdiff={}), True)
     assert failures(replace(result, dry_maxdiff={"u": [1e-30, 0]}), True)
-    assert failures(replace(result, dry_mismatch=result.dry_mismatch[:-1]), True)
-    incomplete = replace(result, dry_mismatch=result.dry_mismatch[:-1])
-    assert "zero-moisture mismatch lacks coherent numeric evidence" in check_moist_result(
-        incomplete, _FAKE_REG, _FAKE_FIELDS, driver_route=True)["probe"]
-    assert failures(replace(result, dry_mismatch=result.dry_mismatch +
-                            ["T: max|diff|=1e-10 rms=1e-10"]), True)
-    assert failures(replace(result, dry_mismatch=result.dry_mismatch +
-                            [result.dry_mismatch[0]]), True)
+    for mismatch in (result.dry_mismatch[:-1],
+                     result.dry_mismatch + ["T: max|diff|=1e-10 rms=1e-10"],
+                     result.dry_mismatch + [result.dry_mismatch[0]]):
+        incomplete = replace(result, dry_mismatch=mismatch)
+        assert failures(incomplete, True)
+        assert "zero-moisture mismatch lacks coherent numeric evidence" in check_moist_result(
+            incomplete, _FAKE_REG, _FAKE_FIELDS, driver_route=True)["probe"]
 
 
 def test_mpas_probe_refuses_fp32_geometry(monkeypatch):
-    from legoesm.core.precision import PrecisionPolicy, get_policy, set_policy
-    from legoesm.grids import voronoi
-    from scripts.matrix.moist_buoyancy_probes import probe_moist_pe_mpas
-
-    previous = get_policy()
-    try:
-        set_policy(PrecisionPolicy.fp32())
-        mesh = voronoi.create_voronoi_mesh(1, lloyd_iterations=0)
-    finally:
-        set_policy(previous)
-    assert mesh.areaCell.dtype == jnp.float32
     from scripts.matrix import conservation_probes as cp
+    from scripts.matrix.moist_buoyancy_probes import probe_moist_pe_mpas
+    mesh = cp.probe_mesh(3)
+    mesh = mesh._replace(areaCell=mesh.areaCell.astype(jnp.float32))
+    assert mesh.areaCell.dtype == jnp.float32
     monkeypatch.setattr(cp, "probe_mesh", lambda level: mesh)
     with pytest.raises(TypeError, match="MPAS PE probe mesh.*non-fp64"):
         probe_moist_pe_mpas()
