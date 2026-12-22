@@ -319,3 +319,54 @@ def setup_diag_coeffs(hail):
         * _DIAG_KINETIC_FACTOR
         * fracmoment_gamma_explog(hail, b_vel + 1.0),
     )
+
+
+def init_2mom_scheme_once(inwp_gscp, cfg, cloud_type, ccn_coeffs):
+    """Build ICON's run-start tables from the first domain's host configuration."""
+    particles = tables.init_2mom_scheme(inwp_gscp, cfg)
+    pc = tables._particle_coeffs(particles, cfg)
+    coeffs, ints, gamma, estick = tables._scheme_tables(particles, cfg, ccn_coeffs, cloud_type, pc=pc)
+    shedding_coeffs, shedding_gamma = {}, {}
+    for collector, letter in (("graupel", "g"), ("hail", "h")):
+        for collected, suffix in (("cloud", "c"), ("rain", "r")):
+            prefix = f"{letter}shed{suffix}"
+            pair = setup_particle_coll_pm_type1_bfull(particles[collector], particles[collected])
+            shedding_coeffs[prefix] = pair
+            for term, index in ((f"d{letter}{letter}", 3), (f"d{letter}r", 2), ("drr", 1),
+                                (f"t{letter}{letter}", 5), (f"t{letter}{letter}", 3),
+                                (f"t{letter}r", 4)):
+                shedding_gamma[f"{prefix}_ltab_{term}_{index:02d}"] = (
+                    tables.incgfct_lower_lookupcreate(pair["moma"][0][index - 1]))
+    segal_khain = None
+    if ints["nuc_c_typ"] > 5:
+        lut, axes, spacing = kernel._SK_TABLE
+        segal_khain = lut.copy(), tuple(axis.copy() for axis in axes), spacing
+    return dict(particles=particles, coefficients=coeffs, ints=ints, gamma=gamma, estick=estick,
+                shedding_coefficients=shedding_coeffs, shedding_gamma=shedding_gamma,
+                diagnostics=setup_diag_coeffs(particles["hail"]), segal_khain=segal_khain)
+
+
+def two_moment_mcrph_init(inwp_gscp, *, table_directory, cfg_2mom=None):
+    """Host initialization for the NWP gscp 4, 5 and 7 call patterns.
+
+    The gscp=5 caller requests both aerosol profiles. This setup builds the
+    lookup tables regardless of the later riming shedding switch.
+    """
+    from ._icon_2mom_dmin_wetgrowth import init_dmin_wg_gr_ltab_equi
+
+    if inwp_gscp not in (4, 5, 7):
+        raise ValueError(f"Unknown inwp_gscp {inwp_gscp!r}: the 2-moment setup covers 4, 5 and 7")
+    supplied = {} if cfg_2mom is None else cfg_2mom
+    cfg = tables._CFG | dict(ccn_type=-1, ccn_ncn0=-999.99, iwarmrain=3) | supplied
+    ccn_type, cloud_type, ccn = set_ccn_cloud_type(
+        ccn_type=cfg["ccn_type"], n_cn0=0.0 if inwp_gscp == 5 else None, wcb_min=cfg["ccn_wcb_min"])
+    cloud_type += cfg["iwarmrain"]
+    if cfg["ccn_ncn0"] > -900.0:
+        ccn["ncn0"] = cfg["ccn_ncn0"]
+    setup = init_2mom_scheme_once(inwp_gscp, cfg, cloud_type, ccn)
+    setup["ints"].update(ccn_type=ccn_type, cloud_type=cloud_type)
+    setup["dmin"] = {sp: init_dmin_wg_gr_ltab_equi(sp, setup["particles"][sp], table_directory)
+                     for sp in ("graupel", "hail")}
+    setup["aerosol_profiles"] = ((ccn["ncn0"], ccn["z0"], ccn["z1e"], 200.0e6, 3000.0, 1000.0)
+                                 if inwp_gscp == 5 else ())
+    return setup
