@@ -77,3 +77,16 @@ byte-equality/finite-drift criteria; name every responsible upstream PR and
 retain every stored probe number/limit. Ocean #3021 attribution control remains
 valid because those probes already forced fp64 internally. No atmosphere,
 ocean or mesh production source is changed by this correction.
+
+## Corrected FP64 result
+
+The repeated 19-source-pair measurement compares 2,644 raw arrays: 14 cores
+are byte-identical; only NH MPAS (#3028) and the four oceans (#3021) change.
+All five changed-source drifts are within their unchanged limits. All 19
+merged outputs and finite integrals match the first full-suite observer
+exactly. Seven atmosphere identities are corrected to this construction policy.
+All historical numbers, decks and limits remain untouched. The unchanged-source
+SW MPAS probe now exposes energy drift 6.761155055200225e-12 against its original
+3e-12 cap; rebinding its identity does not waive that failure. PE latlon, PE
+MPAS, SW latlon and SW MPAS expose historical initial-integral mismatches.
+The earlier mixed-policy atmosphere claim is superseded, not erased.

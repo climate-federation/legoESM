@@ -39,7 +39,7 @@
     "mass_rel_max": 5.946931427056759e-15,
     "energy_rel_max": 2.4017004804447924e-10,
     "solver": "legoesm.atmosphere.dynamics.gcm.shallow_water_latlon_cgrid.CGridLatLonShallowWaterModel",
-    "variant": "72x144 cfg=901eb225d9"
+    "variant": "72x144 cfg=256667f17e"
    },
    "note": "frozen legacy debt, may only decrease: measured max over the run (fp64, fixers off, 2 identical runs 2026-12-01) x1.25, rounded up to 2 significant digits, floor 1e-13 (round-off)"
   },
@@ -81,7 +81,7 @@
     "mass_rel_max": 2.123813460306164e-16,
     "energy_rel_max": 2.380839604323552e-12,
     "solver": "legoesm.atmosphere.dynamics.gcm.shallow_water_mpas.MPASShallowWaterModel",
-    "variant": "ico4 cfg=b5f67bc888"
+    "variant": "ico4 cfg=315f4dddfb"
    },
    "note": "frozen legacy debt, may only decrease: measured max over the run (fp64, fixers off, 2 identical runs 2026-12-01) x1.25, rounded up to 2 significant digits, floor 1e-13 (round-off)"
   },
@@ -102,7 +102,7 @@
     "mass_rel_max": 5.923708655075593e-12,
     "energy_rel_max": 1.0236775740933113e-11,
     "solver": "legoesm.atmosphere.dynamics.gcm.spectral_pe.SpectralPrimitiveEquationModel",
-    "variant": "T21L8 cfg=9b80f60dab"
+    "variant": "T21L8 cfg=7d6fc8551b"
    },
    "note": "frozen legacy debt, may only decrease: measured max over the run (fp64, fixers off, 2 identical runs 2026-12-01) x1.25, rounded up to 2 significant digits, floor 1e-13 (round-off)"
   },
@@ -153,7 +153,7 @@
     "mass_rel_max": 5.905598181552035e-16,
     "energy_rel_max": 1.386754794051603e-10,
     "solver": "legoesm.atmosphere.dynamics.gcm.primitive_eq_latlon_cgrid.CGridLatLonPrimitiveEquationModel",
-    "variant": "36x72L8 cfg=8d45c36b66"
+    "variant": "36x72L8 cfg=08cbe75afa"
    },
    "note": "frozen legacy debt, may only decrease: measured max over the run (fp64, fixers off, 2 identical runs 2026-12-01) x1.25, rounded up to 2 significant digits, floor 1e-13 (round-off)"
   },
@@ -174,7 +174,7 @@
     "mass_rel_max": 1.889791409477473e-14,
     "energy_rel_max": 6.365875577116746e-10,
     "solver": "legoesm.atmosphere.dynamics.gcm.primitive_eq_mpas.MPASPrimitiveEquationModel",
-    "variant": "ico4L8 cfg=1c404413e9"
+    "variant": "ico4L8 cfg=6fe6eb2c82"
    },
    "note": "frozen legacy debt, may only decrease: measured max over the run (fp64, fixers off, 2 identical runs 2026-12-01) x1.25, rounded up to 2 significant digits, floor 1e-13 (round-off)"
   },
@@ -314,7 +314,7 @@
     "mass_rel_max": 3.8814018782746025e-16,
     "energy_rel_max": 3.1160603661858646e-06,
     "solver": "legoesm.atmosphere.dynamics.gcm.compressible_euler_mpas.MPASCompressibleEulerModel",
-    "variant": "ico4L20 cfg=cd9eba9e00"
+    "variant": "ico4L20 cfg=b0db2244ce"
    },
    "note": "frozen legacy debt, may only decrease: measured max over the run (fp64, fixers off, 2 identical runs 2026-12-01) x1.25, rounded up to 2 significant digits, floor 1e-13 (round-off); energy is a PROXY form (regression tripwire only): energy conservation UNMET"
   },
@@ -423,7 +423,7 @@
     "mass_rel_max": 2.0084873808496963e-16,
     "energy_rel_max": 2.1474900432251682e-06,
     "solver": "legoesm.atmosphere.dynamics.gcm.icon_nh.ICONNonhydrostaticModel",
-    "variant": "icon3L20 cfg=b108a2c2cc"
+    "variant": "icon3L20 cfg=70fad972a7"
    },
    "note": "PENDING-IMPROVEMENT target for energy (user authorization 2026-12-13, docs/icon_nh.md 'Dynamics energy drift'): mass meets the 1e-12 target; energy measured max over the run (fp64, no fixer exists on this core, 2 identical runs 2026-12-13) x1.25, rounded up to 2 significant digits, on the gate's 20-step minimum NH target deck (main's standalone probe runs 12 steps: 1.381e-6 there); may only decrease",
    "source_sink": "Mass: flux-form rho update, edge fluxes antisymmetric, zero vertical flux at lid and surface: round-off (2.0e-16). Energy: ICON-NH is not designed to conserve total energy (off-centred implicit solve, divergence damping, diffusion, Exner extrapolation). docs/icon_nh.md sensitivities on this deck: full config -1.381e-6; dynamics only (no diffusion, no divergence damping) -8.04e-7, of which the flux/velocity averaging e_flx_avg is the largest lever (-2.61e-7 with divavg_cntrwgt=1); Coriolis term -1.9e-8."
