@@ -54,7 +54,6 @@ mpas_sponge_del2_top_factor: 1.0
 mpas_div_damp4_scale: 0.0          # B2: fv3_duo_nord / fv3_duo_d4_bg replace it
 mpas_vert_advection_scheme: upwind # B4: no FV3 counterpart (vertically Lagrangian + kord remap)
 mpas_qv_smooth_del4_m4s: 0.0       # B5: OFF on the duo (no FV3 counterpart)
-mpas_tracer_horizontal_scheme: advective  # B6: MPAS shared-PE option; FV3 duo has its own tracer transport
 
 # ---- land initial state on THIS lane's columns ------------------------------
 # The MPAS deck's land IC is on the res-6 Voronoi cells.  This one is the same
