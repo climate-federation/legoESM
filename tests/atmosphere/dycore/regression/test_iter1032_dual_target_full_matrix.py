@@ -40,7 +40,7 @@ from tests.atmosphere.shallow_water.test_cases.williamson import (
     williamson_test2,
     williamson_test5,
 )
-from tests.test_cases.cosine_bell import cosine_bell_cubesphere
+from legoesm.atmosphere.idealized.cosine_bell import cosine_bell_cubesphere
 from tests.atmosphere.dycore.regression.test_iter921_w2_v_vs_h_pareto_sentinel import (
     cell_centre_angles_from_4edge,
 )

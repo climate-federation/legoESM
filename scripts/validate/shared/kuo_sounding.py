@@ -11,6 +11,8 @@ from __future__ import annotations
 import jax.numpy as jnp
 import numpy as np
 
+from legoesm import constants
+
 # Resolved ascent [m/s] handed to the w_lcl > 0 gate wherever a convergence is
 # given (the oracle fixture's L32 value); Kuo raises without one.
 W_UP = 0.01
@@ -31,7 +33,7 @@ EPS = 287.04 / 461.5
 
 def esat_huang(T):
     aw, bw, cw, d1w, d2w = 34.494, 4924.99, 1.57, 237.1, 105.0
-    Tc = T - 273.15
+    Tc = T - constants.T_freeze
     return np.exp(aw - bw / (Tc + d1w)) / (Tc + d2w) ** cw
 
 
@@ -58,3 +60,13 @@ def build_sounding():
     ptenq = peak * np.exp(-((p - 850e2) / 120e2) ** 2)
     to = lambda a: jnp.asarray(a)[None, :]
     return to(T), to(qv), to(p), to(ph), to(ptenq)
+
+
+def _build_sounding_with_rh(rh_target):
+    """The reference sounding with the moisture profile replaced by a
+    UNIFORM relative humidity ``rh_target`` (same T, pressures, and
+    moisture-convergence bump)."""
+    T, qv, pf, ph, ptenq = build_sounding()
+    qs = qsat_huang(np.asarray(pf)[0], np.asarray(T)[0])
+    qv_new = jnp.asarray(rh_target * qs)[None, :]
+    return T, qv_new, pf, ph, ptenq

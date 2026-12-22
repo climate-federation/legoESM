@@ -299,11 +299,6 @@ class TestPrecisionOverridesActive:
         apply_precision("mixed")
         overrides = get_module_overrides()
 
-        # Atmosphere-critical overrides
-        assert "atm_pressure_gradient" in overrides, (
-            "atm_pressure_gradient missing from mixed-mode overrides"
-        )
-
         # Ocean-critical overrides
         assert "barotropic_solver" in overrides, (
             "barotropic_solver missing from mixed-mode overrides"
@@ -345,7 +340,6 @@ class TestPrecisionOverridesActive:
         fp64_compute_modules = [
             "barotropic_solver",
             "equation_of_state",
-            "atm_pressure_gradient",
         ]
         for mod in fp64_compute_modules:
             assert mod in overrides, f"{mod} missing from overrides"

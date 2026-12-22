@@ -156,7 +156,7 @@ def test_held_suarez_rrtmgp_keeps_fixer(M, tmp_path, monkeypatch, grid_type,
 
 def test_pe_ics_promoted_to_fp64(M):
     from legoesm.grids.voronoi import create_voronoi_mesh
-    from tests.test_cases.dcmip2012.rest_state_topography import (
+    from legoesm.atmosphere.idealized.dcmip2012.rest_state_topography import (
         lapse_rate_state_topography_init_mpas)
     mesh = create_voronoi_mesh(4)
     sigma = M._create_vertical(10, "hybrid")
@@ -260,7 +260,7 @@ def jw_latlon_energy(M):
     from legoesm.grids.latlon import create_latlon_grid
     from legoesm.atmosphere.dynamics.gcm.primitive_eq_latlon_cgrid import (
         hydrostatic_to_cgrid)
-    from tests.test_cases.baroclinic_wave import baroclinic_wave_init_latlon
+    from legoesm.atmosphere.idealized.baroclinic_wave import baroclinic_wave_init_latlon
     grid = create_latlon_grid(72, 144)
     sigma = M._create_vertical(M.DEFAULT_NLEV, "hybrid")
     s = M._state_run_precision(hydrostatic_to_cgrid(
@@ -274,7 +274,7 @@ def test_spectral_energy_step_zero(M, jw_latlon_energy):
     g / layer-mass scaling errors in the spectral wiring."""
     from legoesm.grids.gaussian import create_gaussian_grid
     from legoesm.atmosphere.dynamics.gcm.spectral_pe import spectral_pe_to_grid
-    from tests.test_cases.baroclinic_wave import baroclinic_wave_init_spectral
+    from legoesm.atmosphere.idealized.baroclinic_wave import baroclinic_wave_init_spectral
     grid = create_gaussian_grid(21)
     sigma = M._create_vertical(M.DEFAULT_NLEV, "hybrid")
     f = spectral_pe_to_grid(baroclinic_wave_init_spectral(

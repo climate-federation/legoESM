@@ -179,7 +179,7 @@ def test_build_duo_hydro_admits_exactly_the_gw31_configuration(monkeypatch):
     assert "small-planet step" in duo.note
     assert "small-planet step" not in ctl.note
     # the Courant check binds: a step above 1920 s * a / FV3_RADIUS_M
-    from tests.test_cases.dcmip2012.gravity_wave_3_1 import check_step
+    from legoesm.atmosphere.idealized.dcmip2012.gravity_wave_3_1 import check_step
     check_step(600.0 / 39)       # lands on 600 / 3600 s, but 15.38 > 15.36
     monkeypatch.setattr(A, "DUO_GW31_DT_ATMOS", 600.0 / 39)
     with pytest.raises(ValueError, match="geometric step ceiling"):

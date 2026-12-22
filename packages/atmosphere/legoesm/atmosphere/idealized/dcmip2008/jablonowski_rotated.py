@@ -1,7 +1,7 @@
 """Rotated baroclinic-wave tests (DCMIP 2008 rotation recipe, 1-3-0 / 2-3-0).
 
 Rotates the DCMIP-2016 / Ullrich et al. (2014) baroclinic-wave state of
-:mod:`tests.test_cases.baroclinic_wave` (NOT the Jablonowski-Williamson
+:mod:`legoesm.atmosphere.idealized.baroclinic_wave` (NOT the Jablonowski-Williamson
 2006 state the DCMIP 2008 tests use) about the y-axis by an angle
 ``alpha`` with the DCMIP 2008 Appendix E rotation recipe, exposing dycore biases tied to
 the polar lat-lon singularities or to cubed-sphere face/edge alignments.
@@ -32,7 +32,7 @@ We therefore:
    components at (lon, lat) using the local rotation between the two
    frames.
 
-All thermodynamic helpers from :mod:`tests.test_cases.baroclinic_wave`
+All thermodynamic helpers from :mod:`legoesm.atmosphere.idealized.baroclinic_wave`
 are reused — no analytic formulas are re-derived here.
 """
 
@@ -47,7 +47,7 @@ from legoesm.core.field import Field
 from legoesm.core.state import HydrostaticState
 from legoesm.grids.vertical import SigmaCoordinate
 
-from tests.test_cases.baroclinic_wave import (
+from legoesm.atmosphere.idealized.baroclinic_wave import (
     P0,
     compute_zonal_wind,
     evaluate_pressure_temperature,
