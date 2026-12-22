@@ -85,6 +85,6 @@ def test_fp32_loop_stays_fp32_with_fp64_water():
     out = jax.eval_shape(lambda s: mpas_acoustic_substeps(
         s, None, 1.0, 2, SplitExplicitConfig(), to32(model._hc_dyn),
         to32(model.terrain_metric), model.config, to32(model.mesh),
-        terrain=True), state)
+        model._theta_coefs, terrain=True), state)
     for f in ("u", "w", "theta_prime", "rho_prime"):
         assert getattr(out, f).data.dtype == jnp.float32, f

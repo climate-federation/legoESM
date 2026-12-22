@@ -50,6 +50,9 @@ class TracerMassHooks(NamedTuple):
     instead. Recovery must not re-encode that mass from projected public q.
     The original density/tracer callbacks are unused by blends in this mode;
     omitted optional callbacks retain the original grid-space arithmetic.
+
+    ``acoustic_eval_state=True`` also passes ``eval_state=`` to
+    ``acoustic_update_fn``, for transport done inside the acoustic loop.
     """
 
     density: Callable
@@ -58,6 +61,7 @@ class TracerMassHooks(NamedTuple):
     finish_stage: Callable
     mass: Callable | None = None
     with_mass: Callable | None = None
+    acoustic_eval_state: bool = False
 
 
 class SplitExplicitConfig(NamedTuple):
@@ -452,8 +456,10 @@ def _rk_stage_with_acoustics(
 
     # Then run acoustic substeps to update w, theta', rho'
     dt_substep = dt * weight / config.n_substeps
+    extra = ({"eval_state": eval_state}
+             if tracer_mass is not None and tracer_mass.acoustic_eval_state else {})
     state_out = acoustic_update_fn(
-        state_slow, slow_tend, dt_substep, config.n_substeps, config,
+        state_slow, slow_tend, dt_substep, config.n_substeps, config, **extra,
     )
     if tracer_mass is None:
         return state_out

@@ -8,6 +8,7 @@ jax.config.update("jax_enable_x64", True)
 import jax.numpy as jnp
 import pytest
 
+from legoesm.core.operators_voronoi import mpas_advection_coefficients
 from legoesm.atmosphere.dynamics.gcm.compressible_euler_mpas import (
     MPASCompressibleEulerConfig,
     MPASCompressibleEulerModel,
@@ -117,8 +118,9 @@ def test_flat_tendency_and_acoustic_jit_with_default_terrain_flag():
     f = jax.jit(lambda s: mpas_compressible_euler_slow_tendencies(
         s, mesh, hc, tm, cfg).du_dt.data)
     assert bool(jnp.all(jnp.isfinite(f(state))))
+    coefs = mpas_advection_coefficients(mesh)
     a = jax.jit(lambda s: mpas_acoustic_substeps(
-        s, None, 1.0, 1, SplitExplicitConfig(), hc, tm, cfg, mesh).w.data)
+        s, None, 1.0, 1, SplitExplicitConfig(), hc, tm, cfg, mesh, coefs).w.data)
     assert bool(jnp.all(jnp.isfinite(a(state))))
     # Metric as a traced jit ARGUMENT: terrain path, equal to the flat path.
     g = jax.jit(lambda s, m: mpas_compressible_euler_slow_tendencies(
@@ -211,10 +213,12 @@ def test_traced_terrain_metric_takes_the_terrain_path():
     state = state._replace(
         u=state.u.replace(data=state.u.data.astype(jnp.float64)),
         theta_prime=state.theta_prime.replace(data=state.theta_prime.data + 0.5))
+    coefs = mpas_advection_coefficients(mesh)
+
     def tend(m, terrain=None):
         out = mpas_acoustic_substeps(
             state, None, 1.0, 1, SplitExplicitConfig(), hc3, m, cfg, mesh,
-            terrain=terrain)
+            coefs, terrain=terrain)
         return out.u.data - state.u.data
 
     # All three compiled, so only the path selection differs.
