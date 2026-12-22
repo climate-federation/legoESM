@@ -224,6 +224,30 @@ def test_fp32_policy_budgets_stay_below_one_fp32_step_of_the_total(policy):
     assert worst["T"] < 1.0 and worst["S"] < 1.0, worst
 
 
+def test_fp32_policy_keeps_an_unchanged_state_that_arrives_wider(policy):
+    """Policy fp32 with x64 on: the step hands in float64 fields.  Nothing
+    changed, so the fixer must change nothing; a float32 old thickness against
+    a float64 corrected one used to give a false heat and salt target."""
+    policy("fp32")
+    grid, z, cfg, st, new = _case(jnp.float32)
+    st = new                                      # nonzero eta, still float32
+    wide = st._replace(**{f: getattr(st, f).replace(
+        data=getattr(st, f).data.astype(jnp.float64)) for f in ("T", "S", "eta")})
+    fx = ocean_conservation_fixer(wide, st, grid, z, cfg)
+    for f in ("T", "S", "eta"):
+        np.testing.assert_array_equal(getattr(fx, f).data, getattr(st, f).data, err_msg=f)
+
+
+def test_fp32_storage_with_fp64_compute_closes(policy):
+    """The step casts the state up; the budgets must still close in the
+    float32 the model keeps."""
+    policy("fp32")
+    set_policy(PrecisionPolicy(storage=jnp.float32, compute=jnp.float64,
+                               accumulate=jnp.float64, control=jnp.float64))
+    worst = _worst_step_errors()
+    assert all(w <= 2.0 for w in worst.values()), worst
+
+
 def _omip_precision(mode):
     from scripts.run.run_omip import apply_run_precision, parse_args
     apply_run_precision(parse_args(["--grid", "cubed_sphere", "--precision", mode]))
