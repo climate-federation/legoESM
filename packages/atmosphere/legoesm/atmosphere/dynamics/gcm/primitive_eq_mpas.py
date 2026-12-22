@@ -284,7 +284,9 @@ class MPASPrimitiveEquationConfig(NamedTuple):
     vert_ppm_limiter_sharpness: float = 1.0e4
     # Terrain and variable-mesh options (ENSO fork port; shared PE core only,
     # the legacy vertical form refuses them).  Horizontal tracer transport:
-    # "advective" (centred, neither conservative nor positive) or "flux_fct"
+    # "advective" (centred two-cell average: semi-discretely conserves layer
+    # tracer mass with the continuity's mean-of-cells dp_edge, but is neither
+    # positive nor damping) or "flux_fct"
     # (flux form on the continuity's layer mass flux, upwind + Zalesak FCT,
     # ``tracer_transport_mpas.tracer_horizontal_flux_fct``).
     tracer_horizontal_scheme: str = "advective"
