@@ -27,14 +27,17 @@ export JAX_PLATFORMS=cuda JAX_ENABLE_X64=1 PYTHONUNBUFFERED=1
 export XLA_PYTHON_CLIENT_PREALLOCATE=false
 mkdir -p "$OUT"
 if [ -n "${DATE_MANIFEST:-}" ]; then
+  [ -z "${FIRST:-}${LAST:-}${GAP_HOURS:-}${YEARS:-}" ] || {
+    echo "DATE_MANIFEST excludes FIRST, LAST, GAP_HOURS and YEARS" >&2; exit 2; }
   SCHEDULE=(--date-manifest "$DATE_MANIFEST")
 else
-  SCHEDULE=(--first "$FIRST" --last "$LAST" --gap-hours "$GAP_HOURS")
+  # shellcheck disable=SC2206
+  SCHEDULE=(--first "$FIRST" --last "$LAST" --gap-hours "$GAP_HOURS" ${YEARS:+--years $YEARS})
 fi
 # shellcheck disable=SC2086
 $PY scripts/data/generate_fv3_duo_era5_pairs.py \
     "${SCHEDULE[@]}" \
-    --shard "$SLURM_ARRAY_TASK_ID" --n-shards "$N_SHARDS" ${LIMIT:+--limit "$LIMIT"} ${YEARS:+--years $YEARS} \
+    --shard "$SLURM_ARRAY_TASK_ID" --n-shards "$N_SHARDS" ${LIMIT:+--limit "$LIMIT"} \
     --out-dir "$OUT" --resolution "$RES" --eta "$ETA" --km "$KM" --dt "$DT" \
     --k-split "$KSPLIT" --n-split "$NSPLIT" --terrain-filter-iter "$TERRAIN" \
     --hours "$HOURS" --d-con "$DCON" --d-con-nh-closure "$DCLOSE" --plevs-hpa $PLEVS \
