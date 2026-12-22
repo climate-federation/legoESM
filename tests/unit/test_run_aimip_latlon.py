@@ -29,7 +29,7 @@ def test_parser_defaults():
     args = mod.build_parser().parse_args([])
     assert args.n_lat == 72
     assert "classical" in args.variants
-    assert mod._ROLLOUT_HOURS == 6       # short horizon: adjoint stability
+    assert mod._ROLLOUT_HOURS == 24      # training horizon from the adjoint sweep
     assert args.w_flux_olr > 0.0         # flux supervision on by default
     # AMIP physics stack defaults (user directive: NO gray; full stack).
     assert args.radiation == "rrtmgp"    # band model, not gray

@@ -53,7 +53,7 @@ from legoesm.grids.vertical import (
     pressure_from_hybrid,
 )
 
-from tests.test_cases.dcmip2008._shared import (
+from legoesm.atmosphere.idealized.dcmip2008._shared import (
     isothermal_state_cube,
     isothermal_state_latlon,
     isothermal_state_mpas,

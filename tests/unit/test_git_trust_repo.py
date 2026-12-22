@@ -20,17 +20,29 @@ pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
 def repo(tmp_path, monkeypatch):
     r = tmp_path / "r"
     r.mkdir()
-    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_CONFIG_")}
+    # No inherited safe.directory wildcard, repository override or config.
+    for key in list(os.environ):
+        if key.startswith("GIT_"):
+            monkeypatch.delenv(key)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+    monkeypatch.setenv("LC_ALL", "C")
+    env = os.environ.copy()
     subprocess.run(["git", "init", "-q", str(r)], check=True, env=env)
     subprocess.run(["git", "-C", str(r), "-c", "user.email=a@b", "-c", "user.name=a",
                     "commit", "-q", "--allow-empty", "-m", "x"], check=True, env=env)
     sha = subprocess.run(["git", "-C", str(r), "rev-parse", "HEAD"], check=True, env=env,
                          capture_output=True, text=True).stdout.strip()
-    for k in list(os.environ):
-        if k.startswith("GIT_CONFIG_"):
-            monkeypatch.delenv(k)
     # git's own switch for simulating a repo owned by someone else
     monkeypatch.setenv("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1")
+    refused = subprocess.run(["git", "-C", str(r), "rev-parse", "HEAD"],
+                             capture_output=True, text=True)
+    assert refused.returncode != 0 and "dubious ownership" in refused.stderr, (
+        "GIT_TEST_ASSUME_DIFFERENT_OWNER did not trigger ownership refusal",
+        refused,
+    )
     return r, sha
 
 
@@ -42,9 +54,6 @@ def _env_after_sourcing(path, pre=""):
 
 def test_helper_makes_the_refused_repo_readable(repo):
     r, sha = repo
-    refused = subprocess.run(["git", "-C", str(r), "rev-parse", "HEAD"],
-                             capture_output=True, text=True)
-    assert refused.returncode != 0 and "dubious ownership" in refused.stderr
     env = _env_after_sourcing(r)
     got = subprocess.run(["git", "-C", str(r), "rev-parse", "HEAD"], env=env,
                          capture_output=True, text=True)

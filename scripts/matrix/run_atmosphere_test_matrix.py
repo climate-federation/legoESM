@@ -267,7 +267,7 @@ def _gw31_diag_every(dt: float) -> int:
     document's 3000 s and 3600 s analysis times.  Raises if ``dt`` itself
     does not divide 600 s (the run could not hit those times either) or
     exceeds 100 s."""
-    from tests.test_cases.dcmip2012.gravity_wave_3_1 import check_step
+    from legoesm.atmosphere.idealized.dcmip2012.gravity_wave_3_1 import check_step
     if not (0.0 < dt <= 100.0):
         raise ValueError(f"gravity_wave_3_1: dt={dt!r} s is not in (0, 100] s")
     m = check_step(dt)    # the same rule as the cube adapter
@@ -3686,7 +3686,7 @@ def _latlon_sw_initial_state(grid, test_num: int):
         # depth, NON-ROTATING (omega=0 grid above).  Same face-midpoint
         # analytic wind init as W6 (winds depend on lon AND lat), via
         # _modon_winds_geo; v_north is identically zero (pole-safe).
-        from tests.test_cases.colliding_modons import (
+        from legoesm.atmosphere.idealized.colliding_modons import (
             colliding_modons_latlon, _modon_winds_geo,
         )
         _cm = colliding_modons_latlon(grid)
@@ -3727,7 +3727,7 @@ def _ico_sw_initial_state(mesh, test_num: int):
     elif test_num == 8:
         # Colliding modons: geographic winds projected onto edge
         # normals (same pattern as the Williamson MPAS ICs).
-        from tests.test_cases.colliding_modons import (
+        from legoesm.atmosphere.idealized.colliding_modons import (
             colliding_modons_mpas)
         init_fns = {8: colliding_modons_mpas}
     else:
@@ -3809,7 +3809,7 @@ def run_shallow_water(tc: TestCase, output_dir: Path, days: float, *,
         # on the colliding_modons depth (Lin et al. 2017: 10 km,
         # sqrt(g*1e4) ~ 313 m/s), the Williamson cases on ~3000 m
         # equivalent.
-        from tests.test_cases.colliding_modons import _MODON_H0
+        from legoesm.atmosphere.idealized.colliding_modons import _MODON_H0
         _c_grav = _m.sqrt(_consts_grav.g * (_MODON_H0 if test_num == 8
                                             else 3000.0))
         dt = min(300.0, 0.5 * _dx_pole / _c_grav)
@@ -3953,7 +3953,7 @@ def run_shallow_water(tc: TestCase, output_dir: Path, days: float, *,
         import math
         # shallow-water wave speed; the modons use their own (deeper,
         # Lin et al. 2017: 10 km) depth so the CFL law still holds
-        from tests.test_cases.colliding_modons import _MODON_H0
+        from legoesm.atmosphere.idealized.colliding_modons import _MODON_H0
         _c_gw = math.sqrt(constants.g * (_MODON_H0 if test_num == 8
                                          else 5960.0))
         dt = min(600.0, 0.5 * grid.radius / (n_max * _c_gw))
@@ -4006,7 +4006,7 @@ def run_shallow_water(tc: TestCase, output_dir: Path, days: float, *,
             state = williamson_test6_spectral(grid)
             state = model.filter_initial_state(state)
         elif test_num == 8:
-            from tests.test_cases.colliding_modons import (
+            from legoesm.atmosphere.idealized.colliding_modons import (
                 colliding_modons_spectral)
             state = colliding_modons_spectral(grid)
             # One-time IC cleanup INCLUDING the wind fields: the modon
@@ -4250,7 +4250,7 @@ def run_cosine_bell(tc: TestCase, output_dir: Path, days: float, *,
     crossing only face EDGES (issue 504 isolation diagnostic, matching the
     FV3 ``test_cases.F90`` namelist default ``alpha = 0.0``).
     """
-    from tests.test_cases.cosine_bell import (
+    from legoesm.atmosphere.idealized.cosine_bell import (
         cosine_bell_cubesphere, cosine_bell_latlon,
         cosine_bell_mpas, cosine_bell_spectral,
         cosine_bell_error_norms, cosine_bell_exact,
@@ -4699,7 +4699,7 @@ def _speedy_lane(tc: "TestCase"):
             data=state.T_hat.data + noise.T_hat.data))
         physics_fn = held_suarez_forcing_spectral
     elif tc.case in ("baroclinic", "baroclinic_steady"):
-        from tests.test_cases.baroclinic_wave import baroclinic_wave_init_spectral
+        from legoesm.atmosphere.idealized.baroclinic_wave import baroclinic_wave_init_spectral
         grid = sp.create_speedy_grid(30, radius=constants.R_earth,
                                      omega=constants.Omega)
         model = sp.SpeedyPrimitiveEquationModel(grid, sigma, sp.SpeedyDycoreConfig(
@@ -5351,7 +5351,7 @@ def _build_dcmip2008_state(case: str, grid_kind: str, grid_or_mesh, sigma):
     runner expects.
     """
     if case == "inertio_gravity_3_2":
-        from tests.test_cases.dcmip2008 import inertio_gravity_3_2 as _m
+        from legoesm.atmosphere.idealized.dcmip2008 import inertio_gravity_3_2 as _m
         fn = {
             "cube": _m.inertio_gravity_init,
             "latlon": _m.inertio_gravity_init_latlon,
@@ -5359,7 +5359,7 @@ def _build_dcmip2008_state(case: str, grid_kind: str, grid_or_mesh, sigma):
             "spectral": _m.inertio_gravity_init_spectral,
         }[grid_kind]
     elif case == "mountain_rossby_5_0":
-        from tests.test_cases.dcmip2008 import mountain_rossby_5_0 as _m
+        from legoesm.atmosphere.idealized.dcmip2008 import mountain_rossby_5_0 as _m
         fn = {
             "cube": _m.mountain_rossby_init,
             "latlon": _m.mountain_rossby_init_latlon,
@@ -5367,7 +5367,7 @@ def _build_dcmip2008_state(case: str, grid_kind: str, grid_or_mesh, sigma):
             "spectral": _m.mountain_rossby_init_spectral,
         }[grid_kind]
     elif case == "rossby_haurwitz_6_0":
-        from tests.test_cases.dcmip2008 import rossby_haurwitz_6_0 as _m
+        from legoesm.atmosphere.idealized.dcmip2008 import rossby_haurwitz_6_0 as _m
         fn = {
             "cube": _m.rossby_haurwitz_init,
             "latlon": _m.rossby_haurwitz_init_latlon,
@@ -5683,7 +5683,7 @@ def run_baroclinic(tc: TestCase, output_dir: Path, days: float, *,
     # recipe, see _cube_duo_adapters.)
     _gw31 = None
     if tc.case == "gravity_wave_3_1":
-        from tests.test_cases.dcmip2012 import gravity_wave_3_1 as _gw31
+        from legoesm.atmosphere.idealized.dcmip2012 import gravity_wave_3_1 as _gw31
 
     if tc.grid_type == "cubed_sphere":
         if tc.case not in ("baroclinic", "baroclinic_steady",
@@ -5761,7 +5761,7 @@ def run_baroclinic(tc: TestCase, output_dir: Path, days: float, *,
         from legoesm.atmosphere.dynamics.gcm.primitive_eq_latlon_cgrid import (
             CGridLatLonPrimitiveEquationModel, CGridLatLonPrimitiveEquationConfig,
             hydrostatic_to_cgrid)
-        from tests.test_cases.baroclinic_wave import (
+        from legoesm.atmosphere.idealized.baroclinic_wave import (
             baroclinic_wave_init_latlon)
 
         n_lat, n_lon = (int(x) for x in tc.resolution.split("x"))
@@ -5818,13 +5818,13 @@ def run_baroclinic(tc: TestCase, output_dir: Path, days: float, *,
         )
         model = CGridLatLonPrimitiveEquationModel(grid, sigma, config, dt=dt)
         if _rotated:
-            from tests.test_cases.dcmip2008.jablonowski_rotated import (
+            from legoesm.atmosphere.idealized.dcmip2008.jablonowski_rotated import (
                 rotated_baroclinic_init_latlon)
             state_cc = rotated_baroclinic_init_latlon(
                 grid, sigma,
                 perturbed=_rot_perturbed, alpha=_rot_alpha)
         elif _rest:
-            from tests.test_cases.dcmip2012.rest_state_topography import (
+            from legoesm.atmosphere.idealized.dcmip2012.rest_state_topography import (
                 lapse_rate_state_topography_init_latlon)
             state_cc = lapse_rate_state_topography_init_latlon(
                 grid, sigma, h_0=_rest_h0)
@@ -5895,7 +5895,7 @@ def run_baroclinic(tc: TestCase, output_dir: Path, days: float, *,
         from legoesm.grids.vertical import create_sigma_coordinate
         from legoesm.atmosphere.dynamics.gcm.primitive_eq_mpas import (
             MPASPrimitiveEquationModel, MPASPrimitiveEquationConfig)
-        from tests.test_cases.baroclinic_wave import (
+        from legoesm.atmosphere.idealized.baroclinic_wave import (
             baroclinic_wave_init_mpas)
 
         level = int(tc.resolution.replace("ico", ""))
@@ -5924,13 +5924,13 @@ def run_baroclinic(tc: TestCase, output_dir: Path, days: float, *,
         config = config._replace(**_pe_mass_fixer_kw("mpas"))
         model = MPASPrimitiveEquationModel(mesh, sigma, config)
         if _rotated:
-            from tests.test_cases.dcmip2008.jablonowski_rotated import (
+            from legoesm.atmosphere.idealized.dcmip2008.jablonowski_rotated import (
                 rotated_baroclinic_init_mpas)
             state = rotated_baroclinic_init_mpas(
                 mesh, sigma,
                 perturbed=_rot_perturbed, alpha=_rot_alpha)
         elif _rest:
-            from tests.test_cases.dcmip2012.rest_state_topography import (
+            from legoesm.atmosphere.idealized.dcmip2012.rest_state_topography import (
                 lapse_rate_state_topography_init_mpas)
             state = lapse_rate_state_topography_init_mpas(
                 mesh, sigma, h_0=_rest_h0)
@@ -5999,7 +5999,7 @@ def run_baroclinic(tc: TestCase, output_dir: Path, days: float, *,
             SpectralPrimitiveEquationModel, SpectralPEConfig,
             spectral_pe_to_grid,
         )
-        from tests.test_cases.baroclinic_wave import baroclinic_wave_init_spectral
+        from legoesm.atmosphere.idealized.baroclinic_wave import baroclinic_wave_init_spectral
 
         n_max = int(tc.resolution.replace("T", ""))
         _gauss_kwargs = {}
@@ -6044,13 +6044,13 @@ def run_baroclinic(tc: TestCase, output_dir: Path, days: float, *,
             _spec_tdamp_note = f"{_spec_tdamp_note}; {_spec_diss_note}"
         model = SpectralPrimitiveEquationModel(grid, sigma, pe_config)
         if _rotated:
-            from tests.test_cases.dcmip2008.jablonowski_rotated import (
+            from legoesm.atmosphere.idealized.dcmip2008.jablonowski_rotated import (
                 rotated_baroclinic_init_spectral)
             state = rotated_baroclinic_init_spectral(
                 grid, sigma,
                 perturbed=_rot_perturbed, alpha=_rot_alpha)
         elif _rest:
-            from tests.test_cases.dcmip2012.rest_state_topography import (
+            from legoesm.atmosphere.idealized.dcmip2012.rest_state_topography import (
                 lapse_rate_state_topography_init_spectral)
             # Orography on the band the model keeps (its lnps is truncated
             # to it every step): the first-step p_s adjustment drops from
@@ -7683,7 +7683,7 @@ def run_nonhydrostatic(tc: TestCase, output_dir: Path, days: float, *,
             state, hcoord, tmetric, base_state = dcmip25_tc1_init_mpas(
                 mesh, n_levels=nlev)
         elif test_case == "tc2a":
-            from tests.atmosphere.nonhydrostatic.test_cases.dcmip2025.test_case_2_mpas import (
+            from legoesm.atmosphere.idealized.dcmip2025_tc2_mpas import (
                 dcmip25_tc2_init_mpas)
             state, hcoord, tmetric, mesh, base_state = dcmip25_tc2_init_mpas(
                 mesh, n_levels=nlev, subcase="a")
@@ -8170,7 +8170,7 @@ def run_icon_nh(tc: TestCase, output_dir: Path, days: float, *,
         topo = np.asarray(dcmip_2_0_0_mountain(lon, lat, radius))
         flat_h, lowest = cs["top"], 0.0
     elif tc.case == "icon_mountain_rossby":
-        from tests.test_cases.dcmip2008 import mountain_rossby_5_0 as _mr
+        from legoesm.atmosphere.idealized.dcmip2008 import mountain_rossby_5_0 as _mr
         H0, LAT_C, LON_C, SIGMA_M, T0_MR = _mr.H0, _mr.LAT_C, _mr.LON_C, _mr.SIGMA_M, _mr.T0_MR
         eq83_zonal_surface_pressure = _mr.eq83_zonal_surface_pressure
         topo = np.asarray(gaussian_mountain(lon, lat, radius, h_0=H0, lon_c=float(LON_C),

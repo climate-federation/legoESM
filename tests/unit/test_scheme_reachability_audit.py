@@ -328,6 +328,14 @@ def test_every_offered_scheme_passes_validate_strict(parsers, driver):
             # algorithm as the ocean tile), so satisfy it rather than trip it.
             if axis == "surface_bulk_scheme" and scheme not in ("constant", "none"):
                 kwargs["turbulence"] = "louis"
+            # The closed cube lacks the ICON cloud-ice and VDIFF carries.
+            if (axis, scheme) in {("microphysics", "icon_cloudice"),
+                                  ("turbulence", "icon_vdiff")}:
+                from legoesm.driver.config import DycoreConfig, GridConfig
+                kwargs.update(dycore=DycoreConfig(discretization="mpas"),
+                              grid=GridConfig(grid_type="mpas"))
+            if axis == "clouds" and scheme == "icon_koe":
+                kwargs.update(turbulence="icon_turb", radiation="rrtmg")
             # CAM6's cloud fraction IS the CLUBB PDF fraction plus the carry
             # routing, and is wired on the MPAS lane only (documented
             # cross-field contract, validate_strict enforces all three).

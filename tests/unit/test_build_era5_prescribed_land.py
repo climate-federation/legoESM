@@ -2,6 +2,8 @@
 the file contract the prescribed-land reader expects (cdo stubbed out)."""
 from __future__ import annotations
 
+import shutil
+
 import numpy as np
 import pytest
 import xarray as xr
@@ -112,6 +114,7 @@ def test_ymonmean_masks_native_fields_before_conservative_remap(tmp_path, monkey
 
 def test_native_cdo_chain_conserves_masked_coastal_numerator(tmp_path, monkeypatch):
     """Real CDO executable, synthetic two-year monthly files, no ERA5 download."""
+    monkeypatch.setattr(b, "CDO", shutil.which("cdo") or b.CDO)
     lat, lon = np.array([-67.5,-22.5,22.5,67.5]), np.arange(0.,360.,45.)
     mask = np.broadcast_to(np.tile([0.,.25,.5,1.],2), (4,8)).copy()
     temperature = np.where(mask > 0, 280., 900.)

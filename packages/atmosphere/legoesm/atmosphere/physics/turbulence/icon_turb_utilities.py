@@ -141,7 +141,7 @@ CON_H = constants.kappa_h_icon  # con_h [m^2/s]
 
 # --- saturation vapour pressure over water, itype_satpres_coeffs=1 (COSMO/DWD) ---
 # --- init_satpres_coeffs, mo_granules_phys.f90:96-120 ---
-_B1 = 610.78                    # c1es [Pa]
+_B1 = 610.78                    # c1es [Pa]; satcurve-ok: ICON-bitwise oracle fidelity (turbdiff RULES.md)
 _B2W = 17.269                   # c3les
 _B4W = 35.86                    # c4les [K]
 _B234W = _B2W * (_TMELT - _B4W)  # c5les [K]

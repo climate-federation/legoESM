@@ -18,6 +18,8 @@ from legoesm.atmosphere.physics.neural_physics import (
 from legoesm.training.era5_to_state import era5_terrain_product
 from legoesm.atmosphere.physics.neural_physics import NeuralPhysics
 
+jax.config.update("jax_enable_x64", True)
+
 
 def _perturb_output_head(model: NeuralPhysics, key, scale: float = 0.1):
     """Give the final layer nonzero weights (simulate a trained network).

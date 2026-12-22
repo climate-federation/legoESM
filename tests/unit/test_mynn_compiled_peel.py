@@ -61,7 +61,7 @@ def test_pipeline_step_build_needs_the_flag():
     from legoesm.atmosphere.physics.turbulence.mynn_wrf_adapter import (
         mynn_wrf_turbulence)
     assert _is_mynn_kernel(mynn_wrf_turbulence)
-    pipe = SimpleNamespace(turbulence_fn=mynn_wrf_turbulence)
+    pipe = SimpleNamespace(turbulence_fn=mynn_wrf_turbulence, _cloud_scheme="none")
     from legoesm.driver.physics_pipeline import PhysicsPipeline
     with pytest.raises(ValueError, match="mynn_initflag"):
         PhysicsPipeline.build_step_unified(pipe, static_need_rad=True)

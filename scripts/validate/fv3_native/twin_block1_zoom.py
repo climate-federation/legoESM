@@ -29,7 +29,7 @@ def main():
     from pathlib import Path
     here = Path(__file__).resolve()
     sys.path.insert(0, str(here.parents[3]))
-    from tests.test_cases.colliding_modons import _MODON_H0, _modon_winds_geo
+    from legoesm.atmosphere.idealized.colliding_modons import _MODON_H0, _modon_winds_geo
 
     from legoesm.core.fv3_native_duo_stepper import (
         SW_CFG_CASE8,

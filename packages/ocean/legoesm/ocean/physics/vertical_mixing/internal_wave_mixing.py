@@ -56,6 +56,7 @@ import jax.numpy as jnp
 
 from legoesm import constants
 from legoesm.core.profile_metrics import safe_sqrt, safe_sqrt_nan
+from legoesm.core.smooth import stable_div
 from legoesm.core.source_rounding import nemo_source_round
 from legoesm.core.transcendentals import exp as precision_exp
 from legoesm.core.transcendentals import log10 as precision_log10
@@ -353,13 +354,13 @@ def compute_iwm_diffusivity(
     # --- total local energy density available for mixing [W/kg] ------------
     # (cri + bot are CDF differences / e3w; nsq + sho are densities already)
     dz_w_safe = jnp.maximum(dz_w, _EPS_DENOM)
-    zemx = (cri_part + bot_part) / dz_w_safe + zfact3 * N2_pos + zfact4 * N_pos
+    zemx = stable_div(cri_part + bot_part, dz_w_safe) + zfact3 * N2_pos + zfact4 * N_pos
 
     # --- turbulence intensity parameter and diffusivity ---------------------
     # Reb = zemx / max(1e-20, nu * N²)  — NEMO uses the RAW rn2 here; our
     # insitu N2 is clipped >= 0 upstream, which lands in the same floor
     # branch for statically unstable interfaces (K saturates at k_max).
-    reb = zemx / jnp.maximum(_EPS_DENOM, nu * N2)
+    reb = stable_div(zemx, jnp.maximum(_EPS_DENOM, nu * N2))
     # Constant mixing efficiency Γ = 1/6 (F90:216).
     k_wave = reb * (1.0 / 6.0) * nu
     if cfg.mevar:
@@ -471,7 +472,7 @@ def nemo_zdf_iwm(avt, avs, avm, forcing: IWMForcing, rn2, stretch, ht_0,
     zemx = r(r(r(r(r(cri + bot) * wm) / e3w_k)
                + r(zfact3[..., None] * n2_pos))
              + r(zfact4[..., None] * n_pos))                # :263-275
-    zreb = r(zemx / jnp.maximum(_EPS_DENOM, r(nu * rn2)))   # :278
+    zreb = r(stable_div(zemx, jnp.maximum(_EPS_DENOM, r(nu * rn2))))   # :278
     zav_wave = r(r(zreb * _NEMO_IWM_R1_6) * nu)             # :280
     zav_wave = r(jnp.minimum(jnp.maximum(cfg.k_min, zav_wave), cfg.k_max)
                  * wm)                                      # :294

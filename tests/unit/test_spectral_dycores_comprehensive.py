@@ -55,6 +55,8 @@ from legoesm.atmosphere.dynamics.gcm.spectral_pe import (
 from legoesm.core.field import Field
 from legoesm import constants
 
+jax.config.update("jax_enable_x64", True)
+
 
 # ============================================================================
 # Helpers
