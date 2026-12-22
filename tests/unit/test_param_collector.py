@@ -59,6 +59,16 @@ def test_spec_modules_matches_gate_annotated_set() -> None:
     )
 
 
+def test_clubb_mf_alphturb_is_trained_only_from_a_named_start() -> None:
+    """Its default 0 means off and sits on the bound, so no tier selects it."""
+    name = "atm.turb.CLUBBConfig.mf_alphturb"
+    assert name not in {c.name for c in build_trainable_params(tier="aggressive").constraints}
+    with pytest.raises(ValueError, match="explicit_only"):
+        build_trainable_params(tier="core", include=(name,))
+    p = build_trainable_params(tier="core", include=(name,), init_values={name: 3.0})
+    np.testing.assert_allclose(float(p.as_dict()[name]), 3.0, rtol=1e-5)
+
+
 # --- tier continuum --------------------------------------------------------
 def test_tier_core_selects_only_tier1() -> None:
     reg = {m.qualified_name: m for m in build_registry()}
