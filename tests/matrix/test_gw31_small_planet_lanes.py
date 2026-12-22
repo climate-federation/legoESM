@@ -118,7 +118,7 @@ def test_latlon_lane_runs_the_small_planet(mm, monkeypatch, tmp_path):
     import math
     import numpy as np
     from legoesm import constants
-    from tests.test_cases.dcmip2012 import gravity_wave_3_1 as gw
+    from legoesm.atmosphere.idealized.dcmip2012 import gravity_wave_3_1 as gw
     seen = _spy_model(monkeypatch,
                       "legoesm.atmosphere.dynamics.gcm.primitive_eq_latlon_cgrid",
                       "CGridLatLonPrimitiveEquationModel")
@@ -210,7 +210,7 @@ def test_ico_lane_runs_the_small_planet(mm, monkeypatch, tmp_path):
     dt = 200 s / X = 1.6 s and del-4 nu = (Earth-mesh value) / X^3."""
     import numpy as np
     from legoesm.grids.voronoi import create_voronoi_mesh
-    from tests.test_cases.dcmip2012 import gravity_wave_3_1 as gw
+    from legoesm.atmosphere.idealized.dcmip2012 import gravity_wave_3_1 as gw
     monkeypatch.delenv("LEGOESM_MPAS_INTEGRATOR", raising=False)
     seen = _spy_model(monkeypatch,
                       "legoesm.atmosphere.dynamics.gcm.primitive_eq_mpas",
@@ -312,7 +312,7 @@ def test_ico_control_row_keeps_the_earth_lane(mm, monkeypatch, tmp_path):
         np.asarray(mesh.fEdge),
         2 * float(constants.Omega) * np.sin(np.asarray(mesh.latEdge)),
         rtol=1e-6, atol=1e-12)                     # the rotating Earth
-    from tests.test_cases.dcmip2008.inertio_gravity_3_2 import (
+    from legoesm.atmosphere.idealized.dcmip2008.inertio_gravity_3_2 import (
         inertio_gravity_init_mpas)
     ref = inertio_gravity_init_mpas(mesh, sigma)
     for k in ("T", "u", "p_s", "phis"):
@@ -330,7 +330,7 @@ def test_spectral_lane_runs_the_small_planet(mm, monkeypatch, tmp_path):
     exp filter, full band (user decision 2026-11-27)."""
     import numpy as np
     from legoesm.grids.gaussian import sh_synthesis_3d
-    from tests.test_cases.dcmip2012 import gravity_wave_3_1 as gw
+    from legoesm.atmosphere.idealized.dcmip2012 import gravity_wave_3_1 as gw
     seen = _spy_model(monkeypatch, _SPEC, "SpectralPrimitiveEquationModel")
     s = _loop_args(mm, monkeypatch, tmp_path, "spectral", "T21")
     assert s["dt"] == 4.8 and s["n_steps"] == 750 and s["diag_every"] == 5
@@ -441,7 +441,7 @@ def test_spectral_control_row_keeps_the_earth_lane(mm, monkeypatch,
     # T21, no exp filter; test_spectral_dcmip2008_dissipation.py)
     assert cfg.hyperdiff_coeff == 2.0e16
     assert cfg.spectral_filter_strength == 0.0
-    from tests.test_cases.dcmip2008.inertio_gravity_3_2 import (
+    from legoesm.atmosphere.idealized.dcmip2008.inertio_gravity_3_2 import (
         inertio_gravity_init_spectral)
     ref_state = inertio_gravity_init_spectral(grid, sigma)
     for k in ("vor_hat", "div_hat", "T_hat", "lnps_hat", "phis_hat"):

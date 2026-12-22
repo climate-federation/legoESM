@@ -69,6 +69,7 @@ import jax
 import jax.numpy as jnp
 
 from legoesm import constants
+from legoesm.core.smooth import stable_div
 from legoesm.thermo import saturation_specific_humidity
 from legoesm.atmosphere.physics._shared import compute_rho, virtual_temperature
 from legoesm.atmosphere.physics.thermodynamics import (
@@ -715,9 +716,11 @@ def entraining_detraining_plume(
         # super-adiabatic, ~30 K-too-cold RCE.  The damped factor reduces
         # to ``dz`` as ``ε → 0`` (weakly-entraining behaviour preserved).
         eps_dz = eps * dz
+        # The inactive quotient still enters AD when entrainment is tiny.
+        # Avoid forming eps**-2 in float32.
         source_factor = jnp.where(
             eps_dz > 1e-6,
-            -jnp.expm1(-eps_dz) / jnp.maximum(eps, 1e-30),
+            stable_div(-jnp.expm1(-eps_dz), jnp.maximum(eps, 1e-30)),
             dz,
         )
         T_u = T_u_ent + dT_dz * source_factor

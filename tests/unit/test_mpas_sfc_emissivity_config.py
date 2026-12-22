@@ -69,7 +69,7 @@ def test_mixed_elevated_cell_emits_land_at_its_full_lapse_anchor(
     """The land tile of a part-land cell is cooled by the whole lapse
     correction; the sea tile by none of it."""
     from legoesm import constants
-    from tests.unit import test_mpas_multilayer_land_port as lp
+    from scripts.validate.shared import mpas_land as lp
     lp._patch_land_loaders(monkeypatch)
     z, lapse = 2000.0, 6.5
     cfg = ExperimentConfig(

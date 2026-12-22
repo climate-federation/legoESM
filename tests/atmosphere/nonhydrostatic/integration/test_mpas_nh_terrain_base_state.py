@@ -21,7 +21,7 @@ from legoesm.grids.vertical import (
     create_height_coordinate,
 )
 from legoesm.grids.voronoi import create_voronoi_mesh
-from tests.atmosphere.nonhydrostatic.test_cases.dcmip2025.test_case_2_mpas import (
+from legoesm.atmosphere.idealized.dcmip2025_tc2_mpas import (
     dcmip25_tc2_init_mpas,
 )
 
@@ -167,7 +167,7 @@ def test_ground_w_matches_analytic_upslope_wind():
     mountain under the 20 m/s eastward init wind, cells with z_s > 200 m.
     Measured max relative error 15.6 / 4.1 / 0.99 % at dx 22 / 11 / 5.6 km.
     Limit 6 % at 11 km (user 2026-10-24)."""
-    from tests.atmosphere.nonhydrostatic.test_cases.dcmip2025.test_case_2_mpas import (
+    from legoesm.atmosphere.idealized.dcmip2025_tc2_mpas import (
         TC2_PARAMS, _gaussian_mountain_mpas,
     )
     p = TC2_PARAMS

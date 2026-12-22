@@ -9,9 +9,12 @@ import types
 from collections import namedtuple
 from pathlib import Path
 
+import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
+
+jax.config.update("jax_enable_x64", True)
 
 _ROOT = Path(__file__).resolve().parents[2]
 _Spec = namedtuple("_Spec", "pe_config dt n_levels n_train_days windows rollout_hours")

@@ -262,7 +262,7 @@ def section_2_load_bearing() -> list[str]:
     failures: list[str] = []
 
     # --- ICE half ------------------------------------------------------------
-    q_sat_i = float(thermo.saturation_mixing_ratio_ice(
+    q_sat_i = float(thermo.saturation_specific_humidity_ice(
         jnp.asarray(COLD_T_K), jnp.asarray(COLD_P_PA)))
     ramp = float(thermo.homogeneous_freezing_rh_factor(jnp.asarray(COLD_T_K)))
     q_v_cold = COLD_RH_ICE * q_sat_i
@@ -298,7 +298,7 @@ def section_2_load_bearing() -> list[str]:
                 f"{GSAM_QCI_GATE:.0e} withdrawal gate (delta={on2 - off2:+.3e})")
 
         # CONTROL 2 — warm: the ramp is 1.0 above 235 K, so likewise a no-op.
-        q_sat_i_warm = float(thermo.saturation_mixing_ratio_ice(
+        q_sat_i_warm = float(thermo.saturation_specific_humidity_ice(
             jnp.asarray(ICE_NOOP_T_K), jnp.asarray(COLD_P_PA)))
         q_v3, rest3 = _column(ICE_NOOP_T_K, COLD_P_PA,
                               COLD_RH_ICE * q_sat_i_warm, q_i=COLD_Q_ICE)
@@ -311,7 +311,7 @@ def section_2_load_bearing() -> list[str]:
                 f"(delta={on3 - off3:+.3e})")
 
     # --- LIQUID half ---------------------------------------------------------
-    q_sat_l = float(thermo.saturation_mixing_ratio(
+    q_sat_l = float(thermo.saturation_specific_humidity(
         jnp.asarray(WARM_T_K), jnp.asarray(WARM_P_PA)))
     print(f"  warm cell: T={WARM_T_K} K, p={WARM_P_PA / 100:.0f} hPa, "
           f"q_sat_liq={q_sat_l:.3e} kg/kg, RH_liq={WARM_RH_LIQ:.2f}; "
@@ -408,7 +408,7 @@ def section_2b_target_isolation() -> list[str]:
     the cause is UNKNOWN, not "small", and p3 is held only to the gross bound.
     """
     failures: list[str] = []
-    q_sat_i = float(thermo.saturation_mixing_ratio_ice(
+    q_sat_i = float(thermo.saturation_specific_humidity_ice(
         jnp.asarray(COLD_T_K), jnp.asarray(COLD_P_PA)))
     ramp = float(thermo.homogeneous_freezing_rh_factor(jnp.asarray(COLD_T_K)))
     s_on = COLD_RH_ICE

@@ -39,7 +39,7 @@ import jax.numpy as jnp
 from legoesm import constants
 from legoesm.atmosphere.idealized.topography import great_circle_distance
 
-from tests.test_cases.dcmip2008._shared import (
+from legoesm.atmosphere.idealized.dcmip2008._shared import (
     P0_DEFAULT,
     T0_DEFAULT,
     height_isothermal,

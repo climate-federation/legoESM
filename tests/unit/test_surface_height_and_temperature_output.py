@@ -210,7 +210,8 @@ def test_clm_warm_reference_geometry_is_traceable_and_correction_once():
     _ensure_clm_initialized()
     forcing = _forcing()._replace(z_lowest=heights[1:])
     stubs = _build_stubs(
-        2, forcing, CLMMLCanopyConfig(), MultiLayerLandConfig(), None,
+        2, forcing, CLMMLCanopyConfig(soil_resistance_scheme="fixed"),
+        MultiLayerLandConfig(), None,
         jnp.full(2, 290.), None, None, np.array([.1, .2]), None)
     np.testing.assert_array_equal(stubs['atm2lnd'].forc_t_downscaled_col[1:],
                                   forcing.T_lowest)

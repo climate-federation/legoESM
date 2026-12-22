@@ -178,6 +178,8 @@ def resolved_cloud_config(exp):
         cloud_optics_inhomogeneity=exp["cloud_optics_inhomogeneity"],
         cloud_inhomogeneity_factor=exp["cloud_inhomogeneity_factor"],
         cloud_fsd=exp["cloud_fsd"],
+        r_eff_scheme=exp.get("cloud_r_eff_scheme"),
+        icon_reff_hard_limit=exp.get("cloud_icon_reff_hard_limit"),
         cloud_partial_coverage_optics=exp["cloud_partial_coverage_optics"],
         clubb_cf_override_strength=exp["cloud_clubb_cf_override_strength"],
         clubb_cf_override_floor=exp["cloud_clubb_cf_override_floor"],

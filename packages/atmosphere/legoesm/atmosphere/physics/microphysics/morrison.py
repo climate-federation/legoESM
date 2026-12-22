@@ -76,7 +76,7 @@ from legoesm import constants
 from legoesm.thermo import latent_heat_fusion, latent_heat_vaporization
 from legoesm.thermo import saturation_specific_humidity as _saturation_specific_humidity
 from legoesm.thermo import saturation_specific_humidity_goff_gratch as _qsat_water_goff_gratch
-from legoesm.core.smooth import smooth_min
+from legoesm.core.smooth import smooth_min, stable_div
 from legoesm.thermo import saturation_specific_humidity_ice as _saturation_specific_humidity_ice
 from legoesm.thermo import saturation_specific_humidity_ice_goff_gratch as _qsat_ice_goff_gratch
 from legoesm.thermo import homogeneous_freezing_rh_factor as _homogeneous_freezing_rh_factor
@@ -1112,7 +1112,7 @@ def morrison_microphysics(
     else:
         lami_lo, lami_hi = config.lami_min, config.lami_max
     lami_ac = cons12_cbrt * safe_pow(
-        jnp.clip(N_i, 0.0) / jnp.maximum(q_i_eff, 1.0e-20), 1.0 / 3.0)
+        stable_div(jnp.clip(N_i, 0.0), jnp.maximum(q_i_eff, 1.0e-20)), 1.0 / 3.0)
     n0i_ac = jnp.clip(N_i, 0.0) * lami_ac
     if mg2_snow:
         # CAM6 MG2 ice_deposition_sublimation on MG2's ice slope (S10.6, user
@@ -1498,7 +1498,7 @@ def morrison_microphysics(
     else:
         melt_heat_scale = jnp.where(
             total_melt > heat_avail,
-            heat_avail / jnp.maximum(total_melt, 1.0e-30), 1.0)
+            stable_div(heat_avail, jnp.maximum(total_melt, 1.0e-30)), 1.0)
     melt_ice = melt_ice * melt_heat_scale
     melt_snow = melt_snow * melt_heat_scale
     melt_graupel = melt_graupel * melt_heat_scale
@@ -2159,15 +2159,15 @@ def morrison_microphysics(
         # So LAMR converts N_r→per-mass via N_r/ρ (extra ρ in the denominator),
         # while LAMI uses N_i/q_i directly. QSMALL=1e-14 matches SAM.
         lamr = safe_pow(
-            jnp.pi * constants.rho_water * jnp.clip(N_r, 0.0)
-            / jnp.maximum(rho * qr_pos, 1.0e-20), 1.0 / 3.0)
+            stable_div(jnp.pi * constants.rho_water * jnp.clip(N_r, 0.0),
+                       jnp.maximum(rho * qr_pos, 1.0e-20)), 1.0 / 3.0)
         lamr = jnp.clip(lamr, config.lamr_min, config.lamr_max)
         V_t_r = config.fall_a_r * cons4 * safe_pow(lamr, -config.fall_b_r) * dum
         V_t_r = jnp.minimum(V_t_r, _VT_CAP_RAIN * dum)
         V_t_r = jnp.where(qr_pos > 1.0e-14, V_t_r, 0.0)
         lami = safe_pow(
-            config.rho_cloud_ice * jnp.pi * jnp.clip(N_i, 0.0)
-            / jnp.maximum(qi_pos, 1.0e-20), 1.0 / 3.0)
+            stable_div(config.rho_cloud_ice * jnp.pi * jnp.clip(N_i, 0.0),
+                       jnp.maximum(qi_pos, 1.0e-20)), 1.0 / 3.0)
         lami = jnp.clip(lami, lami_lo, lami_hi)
         V_t_i = config.fall_a_i * cons28 * safe_pow(lami, -config.fall_b_i) * dum_i
         dum_i_cap = _VT_CAP_SNOW_ICE * dum_i
@@ -2180,8 +2180,8 @@ def morrison_microphysics(
             #   UNS = AS·Γ(1+BS)·LAMS^−BS·(ρ_su/ρ)^0.54     (number).
             qs_pos = jnp.clip(q_s, 0.0)
             lams = safe_pow(
-                config.rho_snow * jnp.pi * jnp.clip(N_s, 0.0)
-                / jnp.maximum(qs_pos, 1.0e-20), 1.0 / 3.0)
+                stable_div(config.rho_snow * jnp.pi * jnp.clip(N_s, 0.0),
+                           jnp.maximum(qs_pos, 1.0e-20)), 1.0 / 3.0)
             lams = jnp.clip(lams, config.lams_min, config.lams_max)
             cons3_s = math.gamma(4.0 + config.fall_b_s) / 6.0
             cons5_s = math.gamma(1.0 + config.fall_b_s)
