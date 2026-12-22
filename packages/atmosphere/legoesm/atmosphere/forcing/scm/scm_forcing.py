@@ -255,6 +255,7 @@ def compute_forcing_tendencies(
     sigma_coord,
     forcing: SCMForcing,
     t_seconds: float,
+    *, option_tracers=(),
 ) -> HydrostaticTendencies:
     """Assemble HydrostaticTendencies from external SCM forcing at time ``t``.
 
@@ -334,7 +335,8 @@ def compute_forcing_tendencies(
         du_dt = du_dt + forcing.f_c * (v - v_g)
         dv_dt = dv_dt - forcing.f_c * (u - u_g)
 
-    # --- Large-scale subsidence on theta and q_v -----------------------
+    extra_tendencies = {}
+    # --- Large-scale subsidence on theta, q_v and selected tracers --------
     if forcing.subsidence_w is not None:
         w_ls = _eval_profile(
             forcing.subsidence_w, t_seconds, nlev, sd,
@@ -351,6 +353,12 @@ def compute_forcing_tendencies(
                 -w_ls * dqv_dz, w_ls,
             )
             dqv_dt = dqv_dt + dqv_subs
+        for tracer in option_tracers:
+            field = state.tracers[tracer.name]
+            # Positive-up w and top-first upwinding, as for vapour above.
+            grad = _upwind_dphi_dz_top2bottom(field.data, z_full, w_ls)
+            extra_tendencies[tracer.name] = field.replace(
+                data=_mask_inflow_endpoint_tendency(-w_ls * grad, w_ls))
 
     # --- Prescribed surface kinematic fluxes (prescribe="fluxes") ----
     # ``w_th_s`` [K m/s] and ``w_qv_s`` [(kg/kg) m/s] are bulk-formula
@@ -408,6 +416,8 @@ def compute_forcing_tendencies(
     tracer_tend = None
     if dqv_dt is not None and q_v_fld is not None:
         tracer_tend = {"q_v": q_v_fld.replace(data=dqv_dt)}
+    if extra_tendencies:
+        tracer_tend = {**(tracer_tend or {}), **extra_tendencies}
 
     return HydrostaticTendencies(
         du_dt=state.u.replace(data=du_dt),
@@ -561,5 +571,5 @@ def add_tendencies(
                 tracers[k] = b_tr[k]
     return HydrostaticTendencies(
         du_dt=du, dT_dt=dT, dp_s_dt=dps, dphis_dt=dphis,
-        dv_dt=dv, tracer_tendencies=tracers,
+        dv_dt=dv, tracer_tendencies=tracers, ttend_clcov=a.ttend_clcov,
     )

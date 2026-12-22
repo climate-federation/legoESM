@@ -38,7 +38,7 @@ CONVECTION_LITERALS = (
 MICROPHYSICS_LITERALS = (
     "none", "kessler", "sundqvist", "seifert_beheng",
     "morrison", "thompson", "p3", "sdm", "fast_sbm", "ml_emulator",
-    "icon_graupel", "icon_aes_graupel",
+    "icon_graupel", "icon_cloudice", "icon_cloudice2mom", "icon_aes_graupel",
 )
 TURBULENCE_LITERALS = (
     "smagorinsky", "louis", "tke", "mynn25", "clubb_lite", "clubb",
@@ -103,10 +103,43 @@ class TestSchemeLiteralsResolveOrExplicitNIE:
                 assert isinstance(resolved, ZhangMcFarlaneConfig)
             assert callable(conv_fn)
 
+    def test_icon_kessler_is_resolved_by_the_pipeline(self):
+        config = _cfg(microphysics="kessler", kessler_variant="icon")
+        _, leaf = _resolve_microphysics(config)
+        assert leaf.variant == "icon"
+
+    def test_learned_physics_refuses_icon_kessler(self):
+        from legoesm.driver.physics_pipeline import _resolve_physics_parameterization
+        config = ExperimentConfig(
+            physics_parameterization="ml", microphysics="kessler", kessler_variant="icon",
+            convection="mass_flux", turbulence="louis")
+        with pytest.raises(ValueError, match="no ICON Kessler model"):
+            _resolve_physics_parameterization(config, nlev=8)
+
+    def test_validate_strict_refuses_learned_physics_with_icon_kessler(self):
+        config = ExperimentConfig(
+            physics_parameterization="ml", microphysics="kessler", kessler_variant="icon",
+            convection="mass_flux", turbulence="louis")
+        with pytest.raises(ValueError, match="no ICON Kessler model"):
+            config.validate_strict()
+
+    def test_validate_warns_without_raising_for_learned_physics_with_icon_kessler(self):
+        config = ExperimentConfig(
+            physics_parameterization="ml", microphysics="kessler", kessler_variant="icon",
+            convection="mass_flux", turbulence="louis")
+        warns = config.validate()
+        assert isinstance(warns, list)
+
     @pytest.mark.parametrize("scheme", MICROPHYSICS_LITERALS)
     def test_microphysics(self, scheme):
-        config = _cfg(microphysics=scheme, **(
-            {"morrison_warm_rain_scheme": "kk2000"} if scheme == "morrison" else {}))
+        if scheme in ("icon_cloudice", "icon_cloudice2mom"):
+            config = ExperimentConfig(
+                microphysics=scheme, grid=GridConfig(grid_type="mpas", resolution=3, nlev=8),
+                dycore=DycoreConfig(model_type="hydrostatic", discretization="mpas"))
+            config.validate_strict()
+        else:
+            config = _cfg(microphysics=scheme, **(
+                {"morrison_warm_rain_scheme": "kk2000"} if scheme == "morrison" else {}))
         if scheme == "none":
             assert _resolve_microphysics(config) == (None, None)
         elif scheme in _PIPELINE_UNSUPPORTED_MICROPHYSICS:

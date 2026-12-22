@@ -22,6 +22,7 @@ jax.config.update("jax_enable_x64", True)
 
 from legoesm import constants
 from legoesm.grids.voronoi import create_voronoi_mesh
+from legoesm.ocean.mpas_config import MPASOceanConfig
 from legoesm.ocean.physics.lateral_mixing.config import GMRediConfig, VisbeckConfig
 from legoesm.ocean.physics.lateral_mixing.gm_redi_mpas import (
     _visbeck_kappa_gm_mpas,
@@ -31,7 +32,13 @@ from legoesm.ocean.physics.lateral_mixing.gm_redi_mpas import (
     gm_redi_tracer_tendency_mpas,
     gm_redi_tracer_tendency_triads_mpas,
 )
-from legoesm.ocean.vertical import create_ocean_z_star
+from legoesm.ocean.vertical import (
+    compute_layer_thickness,
+    create_ocean_z_star,
+    create_partial_cell_coordinate,
+)
+
+_MIN_WATER_COLUMN_M = MPASOceanConfig().min_water_column_m
 
 
 # ============================================================================
@@ -234,6 +241,7 @@ def test_centered_constant_q_zero_tendency(mesh, z_coord, cfg):
     dqdt = gm_redi_tracer_tendency_centered_mpas(
         q, S_n, mask, em, z_coord, jac, mesh,
         kappa_GM=cfg.kappa_GM, kappa_Redi=cfg.kappa_Redi,
+        layer_thickness=z_coord.dz_ref * jac[:, None],
     )
 
     np.testing.assert_allclose(np.asarray(dqdt), 0.0, atol=1e-14)
@@ -273,6 +281,7 @@ def test_centered_q_eq_rho_redi_residual_small(mesh, z_coord, cfg):
         q, S_n, mask, em, z_coord, jac, mesh,
         kappa_GM=cfg_redi_only.kappa_GM,
         kappa_Redi=cfg_redi_only.kappa_Redi,
+        layer_thickness=z_coord.dz_ref * jac[:, None],
     )
 
     # Exclude the top and bottom rows (zero-flux BCs and surface/
@@ -309,6 +318,7 @@ def test_centered_pure_horizontal_q_diffuses(mesh, z_coord, cfg):
     dqdt = gm_redi_tracer_tendency_centered_mpas(
         q, S_n, mask, em, z_coord, jac, mesh,
         kappa_GM=cfg.kappa_GM, kappa_Redi=cfg.kappa_Redi,
+        layer_thickness=z_coord.dz_ref * jac[:, None],
     )
 
     # The diffusive tendency on a sin(lat) field has the opposite sign
@@ -347,12 +357,13 @@ def test_centered_conserves_mass_globally(mesh, z_coord, cfg):
     q = jnp.cos(mesh.lonCell)[:, None] + 0.0 * z[None, :]
     q = jnp.broadcast_to(q, (mesh.nCells, nlev))
 
+    dz_actual = z_coord.dz_ref * jac[:, None]                  # (nCells, nlev)
     dqdt = gm_redi_tracer_tendency_centered_mpas(
         q, S_n, mask, em, z_coord, jac, mesh,
         kappa_GM=cfg.kappa_GM, kappa_Redi=cfg.kappa_Redi,
+        layer_thickness=dz_actual,
     )
 
-    dz_actual = z_coord.dz_ref * jac[:, None]                  # (nCells, nlev)
     integrand = np.asarray(dqdt) * np.asarray(mesh.areaCell)[:, None] \
         * np.asarray(dz_actual)
     total = float(np.sum(integrand))
@@ -365,6 +376,97 @@ def test_centered_conserves_mass_globally(mesh, z_coord, cfg):
     assert rel < 1e-10, (
         f"global tracer integral drift = {total:.3e}, rel = {rel:.3e}"
     )
+
+
+@pytest.mark.parametrize("gm_only", [False, True], ids=["gm-redi", "gm-only"])
+def test_tracer_tendencies_conserve_live_partial_cell_volume(mesh, z_coord, cfg, gm_only):
+    mask = _all_ocean_mask(mesh).at[0].set(0.0)
+    lat = jnp.asarray(mesh.latCell, dtype=jnp.float64)
+    lon = jnp.asarray(mesh.lonCell, dtype=jnp.float64)
+    signal = jnp.sin(lat) + jnp.cos(lon)
+    deepest = jnp.argmin(jnp.where(mask > 0, signal, jnp.inf))
+    z_interfaces = jnp.abs(z_coord.z_half_ref)
+    shallow_depth = 0.5 * (z_interfaces[2] + z_interfaces[3])
+    deep_depth = 0.5 * (z_interfaces[3] + z_interfaces[4])
+    H = jnp.where(mask > 0, shallow_depth, 0.0).at[deepest].set(deep_depth)
+    coord = create_partial_cell_coordinate(z_coord, H)
+    eta = -0.05 * H * signal
+    shape = (mesh.nCells, z_coord.n_levels)
+    T = jnp.broadcast_to(10.0 + signal[:, None], shape)
+    S = jnp.broadcast_to(35.0 - signal[:, None], shape)
+    cfg = cfg._replace(slope_scheme="centered")
+    if gm_only:
+        cfg = cfg._replace(kappa_Redi=0.0)
+
+    dT, dS = gm_redi_tracer_tendency_mpas(
+        T, S, eta, H, mesh, coord, cfg, eos="linear", mask=mask,
+        min_water_column_m=_MIN_WATER_COLUMN_M,
+    )
+    volume = mesh.areaCell[:, None] * compute_layer_thickness(
+        eta, H, coord, min_water_column_m=_MIN_WATER_COLUMN_M,
+    )
+    wet = (mask[:, None] > 0) & coord.is_active
+
+    # Vertical tracer gradients vanish, so GM-only isolates the vertical
+    # slope/gradient flux. The old reference divisor underweights the bottom
+    # cell. The old horizontal term leaks with the same sign because live
+    # thickness decreases with T along every open level.
+    for tend in (dT, dS):
+        assert jnp.all(tend[~wet] == 0)
+    _assert_conserves_tracer_content(dT, dS, volume)
+
+
+def _assert_conserves_tracer_content(dT, dS, volume):
+    for tracer, tend in (("T", dT), ("S", dS)):
+        assert tend.dtype == jnp.float64
+        content = volume * tend
+        scale = jnp.sum(jnp.abs(content))
+        assert scale > 0, tracer
+        rel = jnp.abs(jnp.sum(content)) / scale
+        assert rel < 1e-12, f"{tracer} relative conservation residual = {rel}"
+
+
+def test_stratified_tracer_tendencies_conserve_partial_cell_volume(mesh, z_coord, cfg):
+    """A uniform partial bottom exposes the old vertical flux divisor."""
+    z_interfaces = jnp.abs(z_coord.z_half_ref)
+    depth = 0.5 * (z_interfaces[2] + z_interfaces[3])
+    H = jnp.full((mesh.nCells,), depth, dtype=jnp.float64)
+    eta = jnp.zeros_like(H)
+    coord = create_partial_cell_coordinate(z_coord, H)
+    signal = jnp.sin(mesh.latCell).astype(jnp.float64)
+    profile = signal[:, None] + 0.005 * _z_centers(z_coord)[None, :]
+    T = 10.0 + profile
+    S = 35.0 - 0.1 * profile
+    cfg = cfg._replace(slope_scheme="centered", kappa_Redi=0.5 * cfg.kappa_GM)
+
+    dT, dS = gm_redi_tracer_tendency_mpas(
+        T, S, eta, H, mesh, coord, cfg, eos="linear",
+        min_water_column_m=_MIN_WATER_COLUMN_M,
+    )
+    volume = mesh.areaCell[:, None] * compute_layer_thickness(
+        eta, H, coord, min_water_column_m=_MIN_WATER_COLUMN_M,
+    )
+    _assert_conserves_tracer_content(dT, dS, volume)
+
+
+def test_tracer_tendencies_conserve_flat_bottom_volume_with_varying_eta(mesh, z_coord, cfg):
+    """Varying eta exposes the old area-only horizontal divergence."""
+    H = jnp.full((mesh.nCells,), z_coord.H_max, dtype=jnp.float64)
+    signal = jnp.sin(mesh.latCell).astype(jnp.float64)
+    eta = -0.05 * H * signal
+    shape = (mesh.nCells, z_coord.n_levels)
+    T = jnp.broadcast_to(10.0 + signal[:, None], shape)
+    S = jnp.broadcast_to(35.0 - 0.1 * signal[:, None], shape)
+    cfg = cfg._replace(slope_scheme="centered")
+
+    dT, dS = gm_redi_tracer_tendency_mpas(
+        T, S, eta, H, mesh, z_coord, cfg, eos="linear",
+        min_water_column_m=_MIN_WATER_COLUMN_M,
+    )
+    volume = mesh.areaCell[:, None] * compute_layer_thickness(
+        eta, H, z_coord, min_water_column_m=_MIN_WATER_COLUMN_M,
+    )
+    _assert_conserves_tracer_content(dT, dS, volume)
 
 
 def test_centered_respects_land_mask(mesh, z_coord, cfg):
@@ -386,6 +488,7 @@ def test_centered_respects_land_mask(mesh, z_coord, cfg):
     dqdt = gm_redi_tracer_tendency_centered_mpas(
         q, S_n, mask, em, z_coord, jac, mesh,
         kappa_GM=cfg.kappa_GM, kappa_Redi=cfg.kappa_Redi,
+        layer_thickness=z_coord.dz_ref * jac[:, None],
     )
 
     # Land cell tendency = 0.
@@ -466,6 +569,7 @@ def test_top_level_runs_and_returns_correct_shapes(mesh, z_coord):
 
     dT_dt, dS_dt = gm_redi_tracer_tendency_mpas(
         T, S, eta, H_bathy, mesh, z_coord, cfg,
+        min_water_column_m=_MIN_WATER_COLUMN_M,
         eos="linear",  # avoid pressure dependence in this smoke test
     )
 
@@ -504,6 +608,7 @@ def test_top_level_with_visbeck_matches_explicit_call(mesh, z_coord):
 
     dT_top, _ = gm_redi_tracer_tendency_mpas(
         T, S, eta, H_bathy, mesh, z_coord, cfg, eos="linear",
+        min_water_column_m=_MIN_WATER_COLUMN_M,
     )
 
     # Hand-stitch the same pipeline.
@@ -527,6 +632,9 @@ def test_top_level_with_visbeck_matches_explicit_call(mesh, z_coord):
     kappa_GM = _visbeck_kappa_gm_mpas(rho, S_n, mesh, z_coord, jac, f_cor, visbeck)
     dT_ref = gm_redi_tracer_tendency_centered_mpas(
         T, S_n, mask, em, z_coord, jac, mesh, kappa_GM, cfg.kappa_Redi,
+        layer_thickness=compute_layer_thickness(
+            eta, H_bathy, z_coord, min_water_column_m=_MIN_WATER_COLUMN_M,
+        ),
     )
 
     np.testing.assert_allclose(np.asarray(dT_top), np.asarray(dT_ref), atol=1e-14)
@@ -546,6 +654,7 @@ def test_top_level_triads_not_implemented_yet(mesh, z_coord):
     with pytest.raises(NotImplementedError) as exc_info:
         gm_redi_tracer_tendency_mpas(
             T, S, eta, H_bathy, mesh, z_coord, cfg, eos="linear",
+            min_water_column_m=_MIN_WATER_COLUMN_M,
         )
     msg = str(exc_info.value)
     assert "triad" in msg.lower()

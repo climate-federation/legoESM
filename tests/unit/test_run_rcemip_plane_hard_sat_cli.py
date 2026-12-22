@@ -38,7 +38,7 @@ def _load():
 # too (the ccpp zhaocarr_gscond port, #2434)
 GUARDED = ("morrison", "p3", "ml_emulator")
 EXEMPT = ("sdm", "fast_sbm", "kessler", "seifert_beheng", "thompson",
-          "sundqvist")
+          "sundqvist", "icon_cloudice", "icon_cloudice2mom")
 
 
 @pytest.mark.parametrize("scheme", GUARDED)
@@ -183,3 +183,16 @@ def test_param_lists_partition_the_cli_choices(monkeypatch):
 def test_none_scheme_still_returns_none():
     rcp = _load()
     assert rcp._build_microphysics_config("none") is None
+
+
+@pytest.mark.parametrize("scheme,variant,slots", [
+    ("icon_cloudice", "escomp", 5),
+    ("icon_cloudice2mom", "escomp", 10), ("kessler", "icon", 3),
+])
+def test_icon_crm_driver_selects_kernel_and_slots(scheme, variant, slots):
+    mod = _load()
+    cfg = mod._build_microphysics_config(scheme, kessler_variant=variant)
+    assert cfg.scheme == scheme
+    assert mod.microphysics_n_tracers(scheme) == slots
+    if scheme == "kessler":
+        assert cfg.kessler.variant == "icon"

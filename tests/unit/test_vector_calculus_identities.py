@@ -389,9 +389,14 @@ class TestAdjointConsistency:
         from legoesm.core.operators import (
             gradient_x, gradient_y, divergence, global_integral,
         )
+        from legoesm.grids.cubed_sphere import rotate_winds_geo_to_grid
+
         phi_data = jnp.cos(cs_grid.lat) * jnp.sin(cs_grid.lon)
-        u_data = jnp.sin(cs_grid.lat) * jnp.cos(cs_grid.lon)
-        v_data = jnp.cos(2.0 * cs_grid.lat)
+        # F = R grad(phi) analytically, so both integrals are positive.
+        u_data, v_data = rotate_winds_geo_to_grid(
+            jnp.cos(cs_grid.lon), -jnp.sin(cs_grid.lat) * jnp.sin(cs_grid.lon),
+            cs_grid.angle,
+        )
 
         phi_f = Field(data=phi_data, name="phi", dims=("face", "x", "y"), units="1")
         u_f = Field(data=u_data, name="u", dims=("face", "x", "y"), units="1")
@@ -411,6 +416,7 @@ class TestAdjointConsistency:
             name="rhs", dims=("face", "x", "y"), units="1",
         )
         rhs = float(global_integral(integrand_rhs, cs_grid))
+        assert lhs > 0 and rhs > 0
 
         # At C8 resolution the adjoint is only approximate (O(dx^2))
         scale = max(abs(lhs), abs(rhs), 1e-30)
@@ -452,9 +458,9 @@ class TestAdjointConsistency:
         assert lhs > 0.0 and rhs > 0.0
         scale = max(abs(lhs), abs(rhs), 1e-30)
         rel_err = abs(lhs - rhs) / scale
-        assert rel_err < 1.0, (
-            f"Adjoint test: LHS={lhs:.6e}, RHS={rhs:.6e}, rel_err={rel_err:.3e}. "
-            f"Expected O(dx^2) error at coarse resolution."
+        # measured 1.61e-3 at 16x32, 4.0x smaller per grid doubling; limit x1.25
+        assert rel_err < 2.0e-3, (
+            f"Adjoint test: LHS={lhs:.6e}, RHS={rhs:.6e}, rel_err={rel_err:.3e}."
         )
 
 

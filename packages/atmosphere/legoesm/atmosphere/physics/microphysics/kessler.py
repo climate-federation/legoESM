@@ -1,6 +1,6 @@
-"""Kessler warm-rain microphysics column backend -- faithful port.
+"""ESCOMP and ICON Kessler warm-rain microphysics column backends.
 
-Port of ``kessler_run`` from ESCOMP/atmospheric_physics tag
+The default ``variant="escomp"`` ports ``kessler_run`` from ESCOMP/atmospheric_physics tag
 ``atmos_phys0_31_000`` (SHA 856127273a3f8b6a64315967e0d7d42ce4d02994),
 ``schemes/kessler/kessler.F90`` (the 2020 CFL-subcycled reformulation of the
 DCMIP2016 Kessler code by C. Jablonowski and P. Ullrich, after J. Klemp).
@@ -33,20 +33,54 @@ Mapping onto legoESM (each one a recorded convention, not oracle physics):
 * precipitation is returned in kg m-2 s-1 (the oracle's m s-1 of water times
   the water density cancels against its ``/rhoqr``).
 
-Differentiability: the oracle's switches are kept exact (``jnp.maximum`` /
-``jnp.minimum``, piecewise differentiable); fractional powers go through
-``safe_pow``.  The existing ``KesslerConfig.saturation_sharpness`` smooths the
-saturation-adjustment switch ``max(prod, -q_c) = -q_c + clip(prod + q_c, 0,
-q_v + q_c)`` (the upper bound never binds in the oracle, since ``prod <
-q_v``) by smoothing both sides of the clip with ``smooth_positive_part`` at a
-width of ``q_vs / k`` (1 % of saturation at the default ``k = 100``): the cloud
-left after adjustment lies in ``[0, q_v + q_c]``, so neither the cloud nor the
-vapour floor creates water, and it equals the oracle exactly as ``sharpness
--> inf``.  The price is a condensate residual of at most ``ln 2 * q_vs / k`` at
-``prod + q_c = 0`` (and never more than the water present), decaying
-exponentially below it (vapour -> cloud, water conserved).  The earlier absolute-width sigmoid blend evaporated about half
-of ``|prod|`` of cloud that did not exist in dry air, so the positivity floor
-created water.
+Differentiability: fractional powers go through ``safe_pow``. Saturation
+adjustment uses a C2 taper and autoconversion uses a C1 taper. The other
+ESCOMP switches use piecewise-differentiable ``jnp.maximum`` / ``jnp.minimum``.
+The saturation taper is
+``-q_c + q_vs * zero_at_or_below(x, 0, 1/k)``, with
+``x = (prod + q_c) / q_vs`` and ``k = KesslerConfig.saturation_sharpness``.
+
+KNOWN DIFFERENCE (saturation adjustment smoothing)
+The reference uses ``max(prod, -q_c)``.  The port uses a C2 taper over
+``q_vs / k`` in the units of the moisture variable, with default ``k = 100``.
+Over both fixture timesteps the maximum absolute gaps are 0.110 K in T,
+4.4e-5, 2.7e-5 and 9.1e-6 kg/kg in q_v, q_c and q_r, respectively, and
+4.0e-5 kg m-2 s-1 in precipitation. At 290 K the band-cell cloud-water
+gap reaches 3.4e-5 kg/kg. The measured
+gaps at that setting are recorded per fixture column and band case in
+``tests/atmosphere/microphysics/unit/kessler_smooth_gaps.json``.
+Finite ``k`` must keep ``1/k >= finfo(dtype).tiny`` in the working dtype.
+Set ``saturation_sharpness=math.inf`` to recover the reference switch
+(``1e30`` in the oracle tests).  Cloud-free air at or below Kessler saturation
+never condenses. Cloud after adjustment lies in ``[0, q_v + q_c]``.
+Inside ``0 < x < 1/k`` the taper condenses less than the reference (by up to
+about ``0.273 * q_vs / k``), so thin cloud can retain residual supersaturation.
+A supersaturated cell holding less than ``q_vs / k`` of cloud can even lose
+cloud where the reference condenses (up to about ``0.273 * q_vs / k``); for
+example, ``q_c = 0.5 q_vs/k`` and ``x = 0.6/k`` evaporate ``0.09 q_vs/k`` where
+the reference condenses ``0.1 q_vs/k``.
+The old softplus condensed ``ln(2) * q_vs / k`` at saturation and a positive,
+exponentially decreasing amount in subsaturated clear air
+(``scripts/validate/oracle/kessler/clear_air_probe.py``).
+In the 6 h BOMEX SCM run, mean cloud fraction at k = 100 and at the hard
+limit was 2.95 % and 3.11 % with Holtslag–Boville and 2.07 % and 2.73 %
+with Louis. Softplus at k = 100 gave 14.3 % and 14.5 %, respectively.
+
+KNOWN DIFFERENCE (autoconversion cutoff smoothing)
+The reference uses ``max(k1 * (q_c - thr), 0)``. The port uses the C1 rate
+``k1 * x * t * (2 - t)`` for ``x = q_c - thr`` and ``t = x / (w * thr)``
+inside the band. The band follows the traced threshold with relative width
+``w = autoconversion_rel_width`` (default 0.01). The rate is exactly zero
+at or below ``thr`` and equals the reference from ``thr * (1 + w)`` upward.
+It never exceeds the reference rate. The peak shortfall is
+``(4 / 27) * k1 * w * thr``.
+Set ``autoconversion_rel_width=0`` to recover the reference.
+Autoconversion transfers the same amount from cloud to rain. With both tapers
+enabled and oracle sedimentation, the maximum absolute fixture gaps over
+300 s and 1200 s are 0.109655 K in T, 4.40480e-5, 2.72918e-5 and
+9.12655e-6 kg/kg in q_v, q_c and q_r, respectively, and 3.96949e-5
+kg m-2 s-1 in precipitation. The 290 K autoconversion-band cells have a
+maximum absolute gap of 1.40625e-9 kg/kg each in q_c and q_r.
 
 DEPARTURE FROM THE ORACLE (user decision 2026-11-09):
 ``KesslerConfig.conserving_sedimentation`` (default True) divides the
@@ -77,6 +111,37 @@ Oracle-match test: ``tests/atmosphere/microphysics/unit/test_kessler_oracle.py``
 (fixture generated by running the compiled oracle,
 ``scripts/validate/oracle/kessler/``).
 
+KNOWN DIFFERENCE (ICON variant)
+-------------------------------
+``variant="icon"`` selects ICON 2026.10 ``gscp_kessler.f90:kessler`` with
+``iautocon=1``. The host runs its GSAM saturation adjustment before and after
+the kernel. The bitwise oracle covers the intervening kernel and its
+``kessler_run`` driver entry. The hard-limit test uses fp64, SSE4.2, disabled
+XLA algebraic simplification, glibc exp and the compiled oracle's CPU
+flush-to-zero mode. The raw IEEE bank retains 24 subnormal rain tendencies.
+
+The default uses a C1 presence ramp (1e-9 in the tested mass units) and
+relative comparison, limiter and positive-part bands (0.01). Their maximum
+per-column normalized effects when disabled individually on the bank are
+4.33649016 (presence_width), 320.644437 (comparison_rel_width), 0.296981426
+(limiter_rel_width), and 2.73235321 (positive_part_rel_width). The maxima
+occur on the targeted threshold columns. Normalization uses the maximum
+absolute oracle value per fixture field, with a 1e-12 scale floor. Zeroing all
+four fields selects the literal oracle arithmetic. Kessler has no temperature
+switch. See ``test_icon_kessler.py`` and its per-column gap JSON.
+
+ICON deletes trace condensate, gates rain evaporation on cloud absence,
+and clips cloud and vapour after calculating the transfers. Its SB2001
+autoconversion omits the droplet-number divisor and can drain more cloud
+than exists. Smooth mode keeps the inactive condensate in its original
+species, admits partial cloud and evaporation rates in the presence band,
+and transfers the bounded donor changes to rain. It gives up ICON's exact
+zeroing, abrupt process exclusivity and unbounded rain production.
+The default's largest column-water residual was 1.34e-15 kg/m² per step
+on the bank. The ICON hard form's standalone input reached 2.02e9 kg/m².
+Latent heating follows the realised vapour transfer. LHN flux diagnostics
+are available through ``sed_flux_half`` when ``ldass_lhn`` is enabled.
+
 References
 ----------
 - Kessler (1969), Meteorol. Monogr. 10(32).
@@ -86,22 +151,48 @@ References
 
 from __future__ import annotations
 
+import math
+from typing import NamedTuple
+
 import equinox as eqx
 import jax
 import jax.numpy as jnp
 
 from legoesm import constants
 from legoesm.atmosphere.physics._shared import heights_from_layer_dz
-from legoesm.atmosphere.physics.convection._triggers import smooth_positive_part
-from legoesm.atmosphere.physics.microphysics._warm_rain import safe_pow
+from legoesm.atmosphere.physics.microphysics._warm_rain import (
+    safe_pow,
+    saturation_adjustment_gsam,
+)
 from legoesm.atmosphere.physics.microphysics.config import (
+    IconCloudiceConfig,
     KesslerConfig,
     MorrisonConfig,
+)
+from legoesm.atmosphere.physics.microphysics.icon_graupel import (
+    icon_1mom_bounds,
+    icon_1mom_call_coefficients,
+    icon_1mom_coefficients,
+    icon_1mom_column,
+    icon_1mom_dtype,
+    icon_1mom_tendencies,
+    icon_sb_enhancement,
+)
+from legoesm.atmosphere.physics.microphysics.icon_switches import (
+    SWITCH_WIDTH_FIELDS,
+    and_,
+    clip_q,
+    fmax,
+    if_,
+    min_tie_first,
+    not_,
+    qsat_rho,
 )
 from legoesm.atmosphere.physics.microphysics.output import (
     HydrometeorState,
     MicrophysicsOutput,
 )
+from legoesm.core.smooth import positive_part_rel, validate_smoothing_width, zero_at_or_below
 
 # --- KW78 / DK83 coefficients as coded in atmos_phys0_31_000 kessler.F90 ---
 _KESSLER_ACCR_EXP = 0.875      # collection exponent on q_r (KW78 2.13b)
@@ -139,7 +230,8 @@ __physics_contract__ = {
         "Kessler (1969) warm-rain microphysics as the ESCOMP atmos_phys0_31_000 "
         "kessler_run: CFL-subcycled rain sedimentation, KW78 autoconversion + "
         "semi-implicit collection, DK83 saturation adjustment, KW78 rain "
-        "evaporation, surface precipitation."
+        "evaporation, surface precipitation. The ICON variant instead uses "
+        "one top-down implicit sedimentation pass and GSAM adjustment on both sides."
     ),
     "inputs": {
         "T": "K", "q_v": "kg/kg", "hydrometeors.q_c": "kg/kg",
@@ -161,17 +253,21 @@ __physics_contract__ = {
         "compensated; the bounded smooth saturation adjustment keeps cloud and "
         "vapour non-negative up to round-off, so it feeds no water into the "
         "cloud and vapour floors (the rain floor is the oracle's; see module "
-        "docstring)."
+        "docstring). ICON smooth mode closes water across the column plus rain "
+        "fallout and balances its latent heating with the actual vapour change."
     ),
     "conserves": ["none"],
     "differentiable": True,
     "reference": (
         "ESCOMP/atmospheric_physics atmos_phys0_31_000 schemes/kessler/"
-        "kessler.F90; Klemp & Wilhelmson (1978); Durran & Klemp (1983)"
+        "kessler.F90; Klemp & Wilhelmson (1978); Durran & Klemp (1983); "
+        "ICON 2026.10 gscp_kessler.f90 and microphysics_1mom_schemes.f90"
     ),
     "idealized_test": (
         "tests/atmosphere/microphysics/unit/test_kessler_oracle.py -- compiled "
-        "oracle outputs on 7 columns at dt 1200 and 300 s, max rel err <= 1e-10."
+        "oracle outputs on 7 columns at dt 1200 and 300 s, max rel err <= 1e-10. "
+        "tests/atmosphere/microphysics/unit/test_icon_kessler.py verifies the ICON "
+        "hard limit, smooth per-column gaps, gradients and water/latent budgets."
     ),
 }
 
@@ -185,6 +281,20 @@ def _require_oracle_defaults(config: KesslerConfig) -> None:
                 f"KesslerConfig.{name}={value!r}: the Kessler scheme is the "
                 "faithful port of the ESCOMP kessler_run, which has no such "
                 f"parameter; leave it at its default {getattr(default, name)!r}.")
+
+
+_VARIANT_INDEX = KesslerConfig._fields.index("variant")
+_ESCOMP_FIELDS = KesslerConfig._fields[:_VARIANT_INDEX]
+_ICON_FIELDS = KesslerConfig._fields[_VARIANT_INDEX + 1:]
+
+
+def _require_variant_defaults(config, inactive_fields):
+    default = KesslerConfig()
+    for name in inactive_fields:
+        value = getattr(config, name)
+        if isinstance(value, jax.core.Tracer) or value != getattr(default, name):
+            raise ValueError(f"KesslerConfig.{name} is inactive for variant={config.variant!r}; "
+                             f"leave it at its default {getattr(default, name)!r}")
 
 
 def _terminal_velocity(q_r, r, rhalf):
@@ -235,6 +345,11 @@ def kessler_microphysics(
     MicrophysicsOutput with ``(state_after - state)/dt`` tendencies and the
     step-mean surface precipitation [kg m-2 s-1].
     """
+    if config.variant == "icon":
+        _require_variant_defaults(config, _ESCOMP_FIELDS)
+        return icon_kessler_microphysics(T, q_v, hydrometeors, p_full, rho, dz, dt, config)
+    if config.variant != "escomp":
+        raise ValueError(f"Unknown Kessler variant {config.variant!r}; expected 'escomp' or 'icon'")
     del p_half
     q_c0 = hydrometeors.q_c
     q_r0 = hydrometeors.q_r
@@ -288,6 +403,25 @@ def kessler_step_states(T, q_v, q_c0, q_r0, p_full, rho, dz, dt,
     ``conserving_sedimentation`` its divergence is the rain's sedimentation
     mass change ``rho dz dq_r`` exactly (each subcycle's ``rho q_r V dt0``).
     """
+    if config.variant != "escomp":
+        raise ValueError(f"Unknown ESCOMP step variant {config.variant!r}; use kessler_microphysics")
+    rw = config.autoconversion_rel_width
+    validate_smoothing_width("KesslerConfig.autoconversion_rel_width", rw)
+    # k1 * taper(q_c - thr) would move rain back into cloud for k1 < 0 and
+    # create water at the rain floor; a traced (trained, sigmoid-bounded) k1
+    # is not checked.
+    k1 = config.autoconversion_rate
+    if not isinstance(k1, jax.core.Tracer) and k1 < 0:
+        raise ValueError(f"KesslerConfig.autoconversion_rate must be >= 0, got {k1!r}.")
+    sharpness = config.saturation_sharpness
+    if isinstance(sharpness, jax.core.Tracer):
+        raise ValueError("KesslerConfig.saturation_sharpness must be a static Python number.")
+    if not sharpness > 0:   # also rejects NaN; math.inf is the reference switch
+        raise ValueError(f"KesslerConfig.saturation_sharpness must be > 0, got {sharpness!r}.")
+    if config.saturation_form != "c2_taper":
+        raise ValueError(f"Unknown Kessler saturation formula {config.saturation_form!r}. "
+                         "KesslerConfig.saturation_form must be 'c2_taper'.")
+    _require_variant_defaults(config, _ICON_FIELDS)
     _require_oracle_defaults(config)
     conserving = config.conserving_sedimentation
     if not isinstance(conserving, bool):
@@ -297,12 +431,15 @@ def kessler_step_states(T, q_v, q_c0, q_r0, p_full, rho, dz, dt,
     # One working dtype for the loop carry: the inputs' ordinary JAX type
     # promotion, applied once up front (the arithmetic promotes anyway).
     dtype = jnp.result_type(T, q_v, q_c0, q_r0, p_full, rho, dz)
+    saturation_width = 1.0 / sharpness
+    if math.isfinite(sharpness) and saturation_width < float(jnp.finfo(dtype).tiny):
+        raise ValueError(
+            f"KesslerConfig.saturation_sharpness={sharpness!r} makes 1/k "
+            f"smaller than finfo({dtype}).tiny. Use math.inf for the hard switch.")
     T, q_v, q_c0, q_r0, p_full, rho, dz = (
         jnp.asarray(a, dtype) for a in (T, q_v, q_c0, q_r0, p_full, rho, dz))
     dt = jnp.asarray(dt, dtype)   # a Python float is weakly typed anyway
     ncol = T.shape[0]
-    sharpness = config.saturation_sharpness
-    k1 = config.autoconversion_rate
     qc_thr = config.autoconversion_threshold
     k2 = config.accretion_coeff
 
@@ -348,7 +485,8 @@ def kessler_step_states(T, q_v, q_c0, q_r0, p_full, rho, dz, dt,
         sed_top = -dt0 * qr[:, 0] * vel[:, 0] / div_top
         sed = jnp.concatenate([sed_top[:, None], sed_below], axis=1)
         # autoconversion + semi-implicit collection (KW78 2.13a,b)
-        qrprod = qc - (qc - dt0c * jnp.maximum(k1 * (qc - qc_thr), 0.0)) / (
+        autoconversion = k1 * positive_part_rel(qc - qc_thr, qc_thr, rw)
+        qrprod = qc - (qc - dt0c * autoconversion) / (
             1.0 + dt0c * k2 * safe_pow(qr, _KESSLER_ACCR_EXP))
         qc_n = jnp.maximum(qc - qrprod, 0.0)
         qr_n = jnp.maximum(qr + qrprod + sed, 0.0)
@@ -364,14 +502,10 @@ def kessler_step_states(T, q_v, q_c0, q_r0, p_full, rho, dz, dt,
                     / (_EVAP_D1 * pc / (_QVS_P_HPA * qvs) + _EVAP_D2))
             * (jnp.maximum(qvs - qv, 0.0) / (r * qvs)),
             jnp.maximum(-prod - qc_n, 0.0)), qr_n)
-        # saturation adjustment max(prod, -qc) = -qc + clip(prod + qc, 0, qv + qc)
-        # (the upper bound never binds in the oracle), each side smoothed with a
-        # width of qvs/sharpness: the cloud left is in [0, qv + qc], so neither
-        # positivity floor (cloud, vapour) creates water
+        # The taper leaves at most max(prod + qc_n, 0) cloud, within the
+        # available water since prod < qv. Positive adj condenses and warms.
         x = (prod + qc_n) / qvs
-        avail = (qv + qc_n) / qvs
-        adj = -qc_n + qvs * (smooth_positive_part(x, sharpness)
-                             - smooth_positive_part(x - avail, sharpness))
+        adj = -qc_n + qvs * zero_at_or_below(x, 0.0, saturation_width)
         theta_n = theta + lv_cp_pk * (adj - ern)
         qv_n = jnp.maximum(qv - adj + ern, 0.0)
         qc_n = qc_n + adj
@@ -415,3 +549,191 @@ def kessler_step_states(T, q_v, q_c0, q_r0, p_full, rho, dz, dt,
         "shorten the physics step")
     poison = jnp.where(overflow, jnp.nan, 1.0).astype(T.dtype)
     return tuple(o * poison for o in outs)
+
+
+# ICON gscp_kessler.f90. The fall-speed exponent is fixed at 1/8 even when
+# the DSD tuning changes zvz0r0. The evaporation coefficient is signed.
+_ICON_KESSLER_ZNULL = 1.0e-20
+_ICON_KESSLER_FALL_EXP = 1.0 / 8.0
+_ICON_KESSLER_VENT_EXP = 3.0 / 16.0
+_ICON_KESSLER_EVAP_A, _ICON_KESSLER_EVAP_B, _ICON_KESSLER_VENT = 3.86e-3, 9.41e-5, 9.0
+ICON_KESSLER_HARD_LIMIT = dict.fromkeys(SWITCH_WIDTH_FIELDS, 0.0)
+_ICON_STATE = ("t", "qv", "qc", "qr")
+_ICON_CARRY = ("predictor", "exit_flux", "speed")
+_exp = jnp.exp  # The CPU oracle comparison injects the Fortran build's glibc exp.
+
+
+class IconKesslerFields(NamedTuple):
+    """The warm-rain arrays of ICON kessler_run, oriented top to bottom."""
+
+    dz: jax.Array
+    t: jax.Array
+    p: jax.Array
+    rho: jax.Array
+    qv: jax.Array
+    qc: jax.Array
+    qr: jax.Array
+    prr_gsp: jax.Array
+    qrsflux: jax.Array
+    ddt_tend_t: jax.Array
+    ddt_tend_qv: jax.Array
+    ddt_tend_qc: jax.Array
+    ddt_tend_qr: jax.Array
+
+
+def icon_kessler_coefficients(config: KesslerConfig) -> dict[str, float]:
+    """Initialize only the coefficients read by the ICON warm-rain kernel."""
+    init = IconCloudiceConfig(tune_mu_rain=config.tune_mu_rain,
+                             tune_rain_n0_factor=config.tune_rain_n0_factor,
+                             itype_satpres=config.itype_satpres)
+    all_coefs = icon_1mom_coefficients(init, igscp=9, include_getters=False)
+    return {k: all_coefs[k] for k in ("t0", "alv", "r_v", "cpdr", "cvdr", "c1es", "c3les", "c4les",
+                                      "zconst", "zkcac", "zkphi1", "zkphi2", "zkphi3", "zvz0r0",
+                                      "zqmin", "qc_sb_min", "tau_max")}
+
+
+def icon_kessler_widths(config: KesslerConfig) -> dict[str, float]:
+    """The four traced-switch widths. Kessler has no temperature threshold."""
+    return {k: getattr(config, k) if k != "temperature_width_K" else 0.0
+            for k in SWITCH_WIDTH_FIELDS}
+
+
+def _icon_warm_rain_rates(c, sw, qc, qr, active):
+    total = sw.safe(qc + qr, active)
+    tau = sw.min(1.0 - qc / total, c["tau_max"])
+    if sw.diff:
+        # The fractional power's zero endpoint has an infinite slope in ICON.
+        # Reuse the comparison ramp, scaled by SB's accretion transition.
+        positive = tau > 0.0
+        weight = sw.gt("comparison_rel_width", positive, tau, c["zkphi3"])
+        tau_power = if_(weight, jnp.power(jnp.where(positive, tau, 1.0), c["zkphi2"]), 0.0)
+    else:
+        tau_power = jnp.power(tau, c["zkphi2"])
+    au, ac = icon_sb_enhancement(c, tau, tau_power)
+    # ICON's iautocon=1 has no cloud-number factor.
+    return if_(active, c["zconst"] * qc * qc * qc * qc * au, 0.0), if_(
+        active, c["zkcac"] * qc * qr * ac, 0.0)
+
+
+def _icon_evaporation(c, t, rho, qv, rain_mass, ln_rain_mass):
+    qsat = qsat_rho(_exp, c["c1es"], c["c3les"], c["c4les"], c["t0"], c["r_v"], t, rho)
+    a = _ICON_KESSLER_EVAP_A - _ICON_KESSLER_EVAP_B * (t - c["t0"])
+    coeff = a * jnp.sqrt(rain_mass) * (1.0 + _ICON_KESSLER_VENT * _exp(
+        ln_rain_mass * _ICON_KESSLER_VENT_EXP))
+    return -coeff * (qv - qsat)
+
+
+def _icon_kessler_level(c, opts, sw, carry, x):
+    t, qv, rho = x["t"], x["qv"], x["rho"]
+    zmin, znull = c["zqmin"], _ICON_KESSLER_ZNULL
+    qc = if_(sw.pres(x["qc"] >= zmin, x["qc"], zmin), x["qc"], 0.0)
+    qr = if_(sw.pres(x["qr"] >= zmin, x["qr"], zmin), x["qr"], 0.0)
+    rain_mass = qr * rho
+    half_dt_dz = 0.5 * c["zdt"] / x["dz"]
+    available = rain_mass / half_dt_dz + carry["exit_flux"] + carry["predictor"]
+    has_mass = sw.cgt(rain_mass > znull, rain_mass, znull)
+    log_mass = jnp.log(sw.safe(rain_mass, has_mass))
+    predictor = if_(has_mass, rain_mass * c["zvz0r0"] * _exp(_ICON_KESSLER_FALL_EXP * log_mass), 0.0)
+    predictor = min_tie_first(sw, predictor, available)
+    available_mass = half_dt_dz * (available - predictor)
+    speed = jnp.where(x["first"], c["zvz0r0"] * _exp(_ICON_KESSLER_FALL_EXP * jnp.log(
+        sw.max(0.5 * rain_mass, znull))), carry["speed"])
+    implicit = 1.0 / (1.0 + speed * half_dt_dz)
+    rain_sed = available_mass * implicit
+    available_q = available_mass * (1.0 / rho)
+
+    cloud = sw.pres(qc > 0.0, qc, 0.0)
+    sb = and_(cloud, sw.cgt(qc > c["qc_sb_min"], qc, c["qc_sb_min"]))
+    auto, accr = _icon_warm_rain_rates(c, sw, qc, qr, sb)
+    rain = sw.pres(rain_sed > 0.0, rain_sed, 0.0)
+    evaporates = and_(not_(cloud), rain)
+    log_live = sw.cgt(rain_sed > znull, rain_sed, znull)
+    ln_rain = if_(log_live, jnp.log(sw.safe(rain_sed, log_live)), 0.0)
+    evap = _icon_evaporation(c, t, rho, qv, sw.safe(rain_sed, evaporates), ln_rain)
+    evap = if_(evaporates, sw.min(available_q * c["zdtr"], evap), 0.0)
+
+    dqc = (-auto - accr) * c["zdt"]
+    dqv = evap * c["zdt"]
+    qc_new = clip_q(sw, fmax(0.0, qc + dqc), qc + dqc, jnp.abs(qc) + jnp.abs(dqc))
+    qv_new = clip_q(sw, fmax(0.0, qv + dqv), qv + dqv, jnp.abs(qv) + jnp.abs(dqv))
+    if sw.diff:
+        # Every bounded transfer has a matching donor and receiver.
+        # Keep the inactive portion of the trace condensate in its species.
+        dqv = qv_new - qv
+        qr_new = (available_q + (qc - qc_new) - dqv) * implicit
+        heat = (-c["alv"] * dqv) * c["z_heat_cap_r"]
+    else:
+        qr_change = if_(cloud, auto + accr, -evap)
+        qr_new = if_(cloud | evaporates, fmax(0.0, (available_q + qr_change * c["zdt"]) * implicit), qr)
+        heat = (-c["alv"] * evap * c["z_heat_cap_r"]) * c["zdt"]
+
+    exit_flux = qr_new * rho * speed
+    flux = 0.5 * (exit_flux + predictor)
+    next_speed = c["zvz0r0"] * _exp(_ICON_KESSLER_FALL_EXP * jnp.log(sw.max(
+        (qr_new + x["qr_dn"]) * 0.5 * rho, znull)))
+    if sw.diff:
+        qr_new = qr_new + (x["qr"] - qr)
+        qc_new = qc_new + (x["qc"] - qc)
+    return (dict(predictor=predictor, exit_flux=exit_flux, speed=next_speed),
+            dict(t=t + heat, qv=qv_new, qc=qc_new, qr=qr_new, qrsflux=flux))
+
+
+def icon_kessler_run(fields: IconKesslerFields, coefs: dict, *, zdt, qc0,
+                     iv_start: int, iv_end: int, k_start: int, l_cv: bool,
+                     ldass_lhn: bool, ldiag_ttend: bool, ldiag_qtend: bool,
+                     widths: dict) -> IconKesslerFields:
+    """ICON kessler_run, including its diagnostic slice and buffer writes.
+
+    Indices are zero-based and the horizontal end is exclusive. The state
+    loop starts at the top even when the diagnostic k_start is below it.
+    """
+    f = fields
+    sw, _, nlev = icon_1mom_bounds(f, widths, iv_start, iv_end, k_start, "kessler_run")
+    icon_1mom_dtype(f, "kessler_run")
+    for flag in (l_cv, ldass_lhn, ldiag_ttend, ldiag_qtend):
+        if type(flag) is not bool:
+            raise ValueError("kessler_run flags must be static Python bools")
+    c = icon_1mom_call_coefficients(f.t.dtype, coefs, zdt, 0.0, qc0, l_cv)
+    upd = {"prr_gsp": jnp.zeros_like(f.prr_gsp)}
+    if ldass_lhn:
+        upd["qrsflux"] = jnp.zeros_like(f.qrsflux)
+    if iv_end <= iv_start or nlev == 0:
+        return f._replace(**upd)
+    cs, ks = slice(iv_start, iv_end), slice(k_start, None)
+    columns = {k: getattr(f, k)[cs] for k in (*_ICON_STATE, "dz", "rho")}
+    out = jax.vmap(lambda col: icon_1mom_column(
+        _icon_kessler_level, _ICON_CARRY, ("qr",), c, None, sw, col))(columns)
+    upd.update({k: getattr(f, k).at[cs].set(out[k]) for k in _ICON_STATE})
+    upd["prr_gsp"] = upd["prr_gsp"].at[cs].set(out["qrsflux"][:, -1])
+    if ldass_lhn:
+        upd["qrsflux"] = upd["qrsflux"].at[cs].set(out["qrsflux"])
+    return icon_1mom_tendencies(f, upd, cs, ks, c["zdtr"], sw, ldiag_ttend, ldiag_qtend, _ICON_STATE[1:])
+
+
+def icon_kessler_microphysics(T, q_v, hydrometeors, p_full, rho, dz, dt, config):
+    """Repository GSAM adjustment, ICON warm rain, then GSAM adjustment."""
+    dz, p_full, rho = (jnp.asarray(x, T.dtype) for x in (dz, p_full, rho))
+    sat = dict(excess_sharpness=config.gsam_satadj_excess_sharpness,
+               qc_floor_sharpness=config.gsam_satadj_qc_floor_sharpness,
+               p_min_width_pa=config.gsam_satadj_p_min_width_pa)
+    qc, qr = hydrometeors.q_c, hydrometeors.q_r
+    t1, qv1, qc1 = saturation_adjustment_gsam(T, q_v, qc, p_full, **sat)
+    ncol = T.shape[0]
+    z = jnp.zeros_like(T)
+    zcol = jnp.zeros((ncol,), dtype=T.dtype)
+    fields = IconKesslerFields(dz, t1, p_full, rho, qv1, qc1, qr, zcol, z, z, z, z, z)
+    out = icon_kessler_run(
+        fields, icon_kessler_coefficients(config), zdt=dt, qc0=config.qc0,
+        iv_start=0, iv_end=ncol, k_start=0, l_cv=config.l_cv, ldass_lhn=config.ldass_lhn,
+        ldiag_ttend=False, ldiag_qtend=False, widths=icon_kessler_widths(config))
+    t2, qv2, qc2 = saturation_adjustment_gsam(out.t, out.qv, out.qc, p_full, **sat)
+    flux = None
+    if config.ldass_lhn:
+        # ICON qrsflux is the downward flux at each layer's lower interface.
+        interfaces = jnp.pad(out.qrsflux, ((0, 0), (1, 0)))
+        flux = jnp.zeros(interfaces.shape + (6,), T.dtype).at[..., 2].set(interfaces)
+    return MicrophysicsOutput(
+        dT_dt=(t2 - T) / dt, dq_v_dt=(qv2 - q_v) / dt, dq_c_dt=(qc2 - qc) / dt,
+        dq_r_dt=(out.qr - qr) / dt, dq_i_dt=z, dq_s_dt=z, dq_g_dt=z,
+        dN_c_dt=z, dN_r_dt=z, dN_i_dt=z, precipitation=out.prr_gsp, precip_frozen=zcol, sed_flux_half=flux,
+    )

@@ -396,6 +396,7 @@ class CGridLatLonPrimitiveEquationConfig(NamedTuple):
     # ``microphysics.config.condensate_mass_species``; P3 reuses q_s / q_g
     # for rime mass / rime volume): the T_rho loading and the water budgets.
     condensate_species: tuple = CONDENSATE_TRACERS
+    icon_2mom_lwf_bound_width_rel: float | None = None
 
 
 # CAM-FV ldiv4 nondimensional rate tau4*dt (cd_core.F90:620-684); the same
@@ -1051,6 +1052,7 @@ def latlon_legacy_pe_tendencies(
     *,
     geom_pads: tuple | None = None,
     dt=None,
+    include_host_omega=False,
 ):
     """Compute hydrostatic PE tendencies on the lat-lon C-grid.
 
@@ -1436,8 +1438,11 @@ def latlon_legacy_pe_tendencies(
         # capture at section 9); the advective v·∇ln p part is added
         # below (shared field).  Default OFF pending the #1029(b) lid
         # treatment — see the config-field comment.
-        adiabatic = kappa * Tv * sb81_omega_over_p_dyn(
+        omega_over_p = sb81_omega_over_p_dyn(
             _cumsum_dp, sigma_coord, p_s, dp_s_dt=_dp_s_dt_raw)
+        adiabatic = kappa * Tv * omega_over_p
+        if include_host_omega:
+            omega = omega_over_p * p_full
     else:
         if _hybrid:
             omega = compute_omega_hybrid(mass_flux, p_s, dp_s_dt, sigma_coord)
@@ -1482,7 +1487,8 @@ def latlon_legacy_pe_tendencies(
 
     dv_dt = latlon_pole_bc(dv_dt, config)
 
-    return du_dt, dv_dt, dT_dt, dp_s_dt, tracer_tends
+    result = du_dt, dv_dt, dT_dt, dp_s_dt, tracer_tends
+    return (*result, omega) if include_host_omega else result
 
 
 # ==============================================================================
@@ -1687,6 +1693,18 @@ class CGridLatLonPrimitiveEquationModel(IntegrationMixin):
             vertical_form=self.config.vertical_form,
         )
 
+    def host_pressure_velocity(self, state, dt, *, grid=None, sigma_coord=None,
+                               geom_pads=None):
+        """Native full-level pressure velocity [Pa/s] at the physics state.
+
+        KNOWN DIFFERENCE: native pressure velocity converted to w, not resolved.
+        The dycore handles the omega/p and AS83 conversions (V129/V134).
+        """
+        return cgrid_latlon_pe_tendencies(
+            state, self.grid if grid is None else grid,
+            self.sigma_coord if sigma_coord is None else sigma_coord, self.config,
+            geom_pads=geom_pads, dt=dt, include_host_omega=True)[-1]
+
     # ------------------------------------------------------------------
     # Internal C-grid stepping (raw-array CGridLatLonHydrostaticState)
     # ------------------------------------------------------------------
@@ -1772,6 +1790,7 @@ class CGridLatLonPrimitiveEquationModel(IntegrationMixin):
         pole_v_bc_masks=None,
         geom_pads=None,
         energy_pre=None,
+        include_host_omega=False,
     ) -> tuple:
         """Advance one step on C-grid state (raw arrays). UN-jitted.
 
@@ -2138,9 +2157,14 @@ class CGridLatLonPrimitiveEquationModel(IntegrationMixin):
             if phys_state is not None:
                 phys_state = with_dyn_tendencies(
                     phys_state, cgrid_to_hydrostatic(state_c, grid), _hs_new, dt)
-            _pr = self._call_physics_raw(
-                physics_fn, _hs_new,
-                phys_state, grid=grid, sigma_coord=sigma_coord)
+            if include_host_omega:
+                omega = self.host_pressure_velocity(
+                    state_new, dt, grid=grid, sigma_coord=sigma_coord, geom_pads=geom_pads)
+                _pr = physics_fn(_hs_new, grid, sigma_coord, phys_state, omega)
+            else:
+                _pr = self._call_physics_raw(
+                    physics_fn, _hs_new,
+                    phys_state, grid=grid, sigma_coord=sigma_coord)
             if type(_pr) is tuple:
                 phys_tend = _pr[0]
                 if len(_pr) > 1 and phys_state is not None:
@@ -2477,6 +2501,7 @@ class CGridLatLonPrimitiveEquationModel(IntegrationMixin):
                 _dp = state.p_s[..., jnp.newaxis] * sigma_coord.dsigma
             _tr_out, _T_out = apply_water_positivity(
                 state.tracers, state.T, _dp,
+                width_rel=self.config.icon_2mom_lwf_bound_width_rel,
                 conservative=self.config.conservative_tracer_clamp,
                 energy_consistent=self.config.energy_consistent_moisture_clip,
                 area=grid.area, sum_fn=latlon_decomposition_sum,

@@ -1,0 +1,122 @@
+ICON dmin fixture manifest
+SLURM job 11902675, node g165
+worktree_sha f0ed885b7634ed27742a9952d3d273bbdcd7b747
+icon_sha 7de853356c97db40d9f57105c58e72c3bf822cb0
+GNU Fortran (GCC) 8.5.0 20210514 (Red Hat 8.5.0-26)
+ldd (GNU libc) 2.28
+fortran-support f15d8eb5e67487363e60f614d5b89b3748c694b2
+iconmath a66ba16b446d4e816613532b14694368d2fc57b7
+flags -O0 -ffp-contract=off
+29d4449f9ac7895da815ee6c263ffaf9ca7e982a16ef5a80063704e68f1256ee  liboracle.so
+7766459a68ef50f18254d8f9809c6e5d98d1a6abfc0efeed80110a93c3517196  libaccess.so
+Shared recipe sourced in the compute job. check_icon, build_libraries and generate_fixtures dmin ran with a fresh stage-private OUT.
+The shared main() tracked-worktree gate was not used for this explicitly uncommitted delivery.
+19f357daa879f1c259393b33d6e1f6308683e68a3478777bf2640d46bcc3ae50  /burg-archive/glab/users/pg2328/_icon_2mom-rem-b_wt/scripts/cluster/icon_physics/build_run_sb2m_rem_b_oracle.sbatch
+f7d44a3ac59f47a77b26a2cb137a7acf08670f597a7cbd2ffabd4419a2b4b5b4  .physics-validator/icon_oracle/sb2m/rem_b/wrapper_dmin.f90
+eb7385a4ced053e3d0695d6766ba5c18285f67d168907a50148e6ffd85036da8  .physics-validator/icon_oracle/sb2m/rem_b/wrapper_dmin_acc.f90
+9d17567abcaa7c5d09bba2ef1fb35f4944212811b875f25b3f857f327a865295  .physics-validator/icon_oracle/sb2m/rem_b/run_dmin.py
+94aaa4bdf9af8588badc881f9078b53cd61416a22861ff8a31dd0f52ec2afc32  packages/atmosphere/legoesm/atmosphere/physics/microphysics/data/dmin_wetgrowth_graupelhail_cosmo5.nc
+
+Access-copy recipe (shared build supplies all three copies; this stage uses dmin_wetgrowth_acc):
+    sed -e '0,/^\s*PRIVATE\s*$/s//  PUBLIC/' -e 's/\bMODULE \(mo_2mom_mcrph_[a-z_]*\)\b/MODULE \1_acc/I' \
+      "$original" > "$copy"
+The recipe reverses the edits and cmp verifies the original bytes.
+020c0cd7ea49356951062d994e69ff2202b0041f0560a6f5f993e4fc82b5b67d  mo_2mom_mcrph_dmin_wetgrowth_acc.f90
+--- mo_2mom_mcrph_dmin_wetgrowth.f90
++++ mo_2mom_mcrph_dmin_wetgrowth_acc.f90
+@@ -20,7 +20,7 @@
+ 
+ !NEC$ options "-finline-max-depth=3 -finline-max-function-size=1000"
+ 
+-MODULE mo_2mom_mcrph_dmin_wetgrowth
++MODULE mo_2mom_mcrph_dmin_wetgrowth_acc
+ 
+   USE mo_kind,             ONLY : wp
+   USE mo_2mom_mcrph_types, ONLY : particle
+@@ -46,7 +46,7 @@
+ 
+   IMPLICIT NONE
+ 
+-  PRIVATE
++  PUBLIC
+ 
+   PUBLIC :: dmin_wetgrowth_lookupcreate, write_dmin_wetgrowth_table, get_filebase_dmin_lut_file
+ 
+@@ -1317,4 +1317,4 @@
+ !**********************************************************************
+ !
+ 
+-END MODULE mo_2mom_mcrph_dmin_wetgrowth
++END MODULE mo_2mom_mcrph_dmin_wetgrowth_acc
+
+Fixture SHA-256
+6f170bceefee92f088764b5c76d3f16b591cf6c307e53d456ff5dbc607d603d7  dmin_filebase.npz
+72dc6289fbcdcca542f591fb0e028a5a1a4e2a4633034c9346b92100e6c3d654  dmin_graupel.npz
+56125c479268d4cb93022ed1e343dfa9e6300e3a51e4b90d4b6665762bb81976  dmin_hail.npz
+a981d1aafef4f05e4f8ff48141c75e4ef2f9a4b88720b8bfee3686328a778c62  dmin_hail_resampled_digest.json
+3348a2c01c93c410e693bea22eba8d51d619217be20a2612147f5745b94175d8  dmin_helpers.npz
+
+Clean-build fixture evidence
+RESULT hail: 2667003 iterations, initial misses 15120, filled (p,t,qw) rows 744, pressure indices [0, 1, 2, 3, 4, 5, 6, 7], temperature indices [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11], post-fill misses 0, caps 333, max iterations 10
+RESULT graupel: 2585228 iterations, initial misses 15120, filled (p,t,qw) rows 744, pressure indices [0, 1, 2, 3, 4, 5, 6, 7], temperature indices [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11], post-fill misses 0, caps 0, max iterations 28
+RESULT release generation max absolute difference 561.54357210214425 m at (7, 7, 2, 34) (generated 560.54457210214423 m, release -0.999 m); max excluding release fill 0.0045721021442659548 m; release fill entries 15120, axis max gaps [0.0, 0.0, 1.734723475976807e-18, 1.734723475976807e-18]
+RESULT dmin compare: 75/75 arrays bitwise equal
+RESULT dmin compare: 75/75 arrays bitwise equal
+RESULT dmin fresh generation byte-identical
+
+Second fresh shared build, after the shared script's stage-handling update
+14197b461108f9dcb6213da84d55492d220b23f97baf982664b2cc3dba40f8ea  /burg/glab/users/pg2328/_icon_oracle_build/sb2m_rem_b/dmin/shared-recipe.sbatch
+worktree_sha f0ed885b7634ed27742a9952d3d273bbdcd7b747
+icon_sha 7de853356c97db40d9f57105c58e72c3bf822cb0
+GNU Fortran (GCC) 8.5.0 20210514 (Red Hat 8.5.0-26)
+ldd (GNU libc) 2.28
+fortran-support f15d8eb5e67487363e60f614d5b89b3748c694b2
+iconmath a66ba16b446d4e816613532b14694368d2fc57b7
+flags -O0 -ffp-contract=off
+29d4449f9ac7895da815ee6c263ffaf9ca7e982a16ef5a80063704e68f1256ee  liboracle.so
+f6566ef3308f6240c01408a20916cae2614a09a17477407fe844e4ec0e20deeb  libaccess.so
+RESULT dmin compare: 75/75 arrays bitwise equal
+RESULT dmin compare: 75/75 arrays bitwise equal
+RESULT dmin clean rebuild and repeat reproduce all banked bytes
+
+Port verification on the banked fixtures
+22f9c2e2dc79cf08fdf701f452c333291122a33528b5782442cba7d4f7b0e14b  packages/atmosphere/legoesm/atmosphere/physics/microphysics/_icon_2mom_dmin_wetgrowth.py
+2644b6cf66d180d65122861d95e0998de27c2d8d90f8d7e2fe45c1b934b51f38  packages/atmosphere/legoesm/atmosphere/physics/microphysics/_icon_2mom_tables.py
+0b4cf1ea4d18d4f3c590407525ef5b0e5072170ba5d76a010fabb3191a6d7ff5  tests/atmosphere/microphysics/unit/test_icon_2mom_dmin_wetgrowth.py
+tests/atmosphere/microphysics/unit/test_icon_2mom_dmin_wetgrowth.py .........................RESULT dmin compare: 39/39 arrays bitwise equal
+  differs: dmin_helpers.npz:out_conduct_air mismatched entries 23/23
+RESULT dmin compare: 38/39 arrays bitwise equal
+============== 158 passed, 15054 deselected in 121.68s (0:02:01) ===============
+
+Final fixture refresh added observed diameter endpoints to the helper cases.
+RESULT dmin compare: 75/75 arrays bitwise equal
+RESULT dmin compare: 75/75 arrays bitwise equal
+RESULT dmin repeat reproduces all banked bytes
+
+Full repository ratchets
+FAILED tests/test_no_saturation_reimpl.py::test_no_saturation_curve_reimpl[packages/atmosphere/legoesm/atmosphere/physics/microphysics/_icon_2mom.py]
+====== 1 failed, 15181 passed, 4 skipped, 2 warnings in 163.61s (0:02:43) ======
+
+Final tests with refreshed endpoint fixtures
+tests/atmosphere/microphysics/unit/test_icon_2mom_dmin_wetgrowth.py .........................RESULT dmin compare: 39/39 arrays bitwise equal
+  differs: dmin_helpers.npz:out_conduct_air mismatched entries 23/23
+RESULT dmin compare: 38/39 arrays bitwise equal
+======================== 26 passed in 70.26s (0:01:10) =========================
+
+Fix round 1, P13 digest fixture
+SLURM job 11902819, worktree base 7cd0062534fc20f61249f6b8122a7feff0063343
+The shared check_icon, build_libraries, generate_fixtures and verify_banks functions
+ran from a fresh build directory with the uncommitted fix-round harness.
+efab9e673ce0930d63df00d7bf524f0c0b1357063dff8e46fa455eedb448ed33  scripts/cluster/icon_physics/build_run_sb2m_rem_b_oracle.sbatch
+125dfb3b93083fa363a0671a77093567527353feca87046b2d0232ae3ea05c2d  .physics-validator/icon_oracle/sb2m/rem_b/run_dmin.py
+29d4449f9ac7895da815ee6c263ffaf9ca7e982a16ef5a80063704e68f1256ee  liboracle.so
+1bfc56043eee24dd554c42aff825810ed92c28f72500709b4b8d30dd8b213eaf  libaccess.so
+The unmodified ICON initializer supplied ltabdminwgh. Each field records its
+shape, dtype and SHA-256 of its little-endian uint64 bytes in C order.
+All 14 fields matched the previous full bank as uint64 after resampling the
+banked raw hail table and matched the fresh ICON digests.
+RESULT dmin banked fixtures reproduced byte-identical
+RESULT setup banked fixtures reproduced byte-identical
+RESULT util banked fixtures reproduced byte-identical
+RESULT dmin compare: 14/14 digests equal
+RESULT dmin compare: 61/61 arrays bitwise equal

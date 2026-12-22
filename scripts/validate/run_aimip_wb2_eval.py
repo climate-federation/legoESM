@@ -557,6 +557,8 @@ def _build_rollout_fn(variant, trained, cfg, spec_cfg, grid, sigma, pe_config,
             gwd_scheme=str(cfg.get("aimip_gwd", "mcfarlane")),
             microphysics_scheme=str(cfg.get(
                 "aimip_microphysics", _default_schemes()["microphysics"])),
+            seifert_beheng_variant=str(cfg.get(
+                "aimip_seifert_beheng_variant", "gsam_m2005")),
             allow_unfilled_families=parse_bool_flag(
     cfg.get("aimip_allow_unfilled_families", False)),
             cloud_scheme=str(cfg.get("aimip_cloud", "xu_randall")),

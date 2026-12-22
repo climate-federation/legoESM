@@ -126,9 +126,25 @@ def _tunables(config):
 
 def ifs_faithful_convection(T, q_v, p_full, p_half, u, v, dt, config, shf_w_m2,
                             lhf_w_m2, land_frac, dT_dt_adv, dq_dt_adv, dT_dt_other,
-                            dq_dt_other, omega, out_ctor):
-    """Run CUMASTRN on the pipeline's columns.  Returns (ConvectionOutput, M_u)."""
+                            dq_dt_other, omega, out_ctor, *, icon_koe=False,
+                            koe_config=None):
+    """Run CUMASTRN on the pipeline's columns. Returns (ConvectionOutput, M_u).
+
+    KNOWN DIFFERENCE: KOE blends the IFS plume-type response in 1% bands
+    at the final cloud depth and midlevel humidity thresholds. Width zero
+    (IconCloudCoverConfig.tiedtke_type_rel_width) restores integer routing.
+    Plume activation, transport, and CLOUDSC retain the IFS switches.
+    Eligible midlevel launches accumulate over CUASCN. The unused midlevel
+    weight goes to the no-convection response.
+    The depth and humidity controls in test_bechtold_ifs_oracle.py each
+    transfer 0.5 of the hard class weight to the adjacent KOE response at
+    the middle of the default band. The peak cloud fraction gaps are 0 and
+    0.277751 at default lifetimes. Doubling the deep lifetime exposes a
+    0.0857621 gap in the depth control. The convection tendencies are identical.
+    """
     _check_config(config)
+    if icon_koe and koe_config is None:
+        raise ValueError("IFS ICON KOE requires an explicit koe_config")
     if shf_w_m2 is None or lhf_w_m2 is None or land_frac is None:
         raise ValueError("use_ifs_ascent needs shf_w_m2, lhf_w_m2 and land_frac "
                          "(cubasen's surface parcel and cumastrn's land switches)")
@@ -146,12 +162,22 @@ def ifs_faithful_convection(T, q_v, p_full, p_half, u, v, dt, config, shf_w_m2,
     ptent, ptenq = z(dT_dt_other), z(dq_dt_other)
     ncol = T.shape[0]
     pgaw = jnp.full((ncol,), (config.dx_m / (2.0 * th.RA)) ** 2 / math.pi, T.dtype)
+    width = 0.
+    if icon_koe:
+        from legoesm.atmosphere.physics.clouds.icon_cloud_cover import KoeConvection
+
+        width = koe_config.tiedtke_type_rel_width
     o = cumastrn(
         th, dt, pgaw, T, q_v, u, v, zero, z(omega), satur_qsat(th, T, p_full),
         -shf_w_m2, -lhf_w_m2 / th.RLVTT, p_full, p_half, geo_full, geo_half,
         jnp.asarray(land_frac, T.dtype), ptent, ptenq, zero, zero, z(dT_dt_adv),
-        z(dq_dt_adv), tun=_tunables(config))
+        z(dq_dt_adv), tun=_tunables(config), koe_type_rel_width=width)
     g_dp = th.RG / (p_half[:, 1:] - p_half[:, :-1])
+    koe_convection = None
+    if icon_koe:
+        ktype = jnp.where(o.ldcum, o.ktype, 0)
+        weights = None if o.koe_class_weights is None else o.koe_class_weights.T
+        koe_convection = KoeConvection(ktype, weights, o.pmfude_rate, o.plu)
     out = out_ctor(
         dT_dt=o.ptent - ptent,
         dq_v_dt=o.ptenq - ptenq,
@@ -164,6 +190,7 @@ def ifs_faithful_convection(T, q_v, p_full, p_half, u, v, dt, config, shf_w_m2,
         precip_frozen_sfc=o.pmflxs[:, -1],
         dq_r_detr_dt=g_dp * o.psnde[:, 0],
         dq_s_detr_dt=g_dp * o.psnde[:, 1],
+        icon_koe_convection=koe_convection,
         # raw, as CUMASTRN hands them to CLOUDSC (callpar), for a host that
         # runs CLOUDSC (vote A7'); (ncol, k, nlev) -> (ncol, nlev, k)
         ifs_cloudsc_conv=CloudscConvection(

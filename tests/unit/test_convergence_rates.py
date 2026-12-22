@@ -148,7 +148,7 @@ class TestWilliamsonTC2Convergence:
         cos_lat = jnp.cos(lat_corner)
         u_geo = u_0 * cos_lat
         u_d_init = u_geo * cdgrid.cos_angle_corner
-        v_d_init = u_geo * cdgrid.sin_angle_corner
+        v_d_init = -u_geo * cdgrid.sin_angle_corner
 
         h_s = jnp.zeros_like(h_init)
 

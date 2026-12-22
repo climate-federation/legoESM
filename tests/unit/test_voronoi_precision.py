@@ -60,8 +60,6 @@ class TestVoronoiPrecisionGuard:
         """Must succeed with x64 and produce float64 geometry."""
         code = """\
         from legoesm.grids.voronoi import create_voronoi_mesh
-        import jax
-        jax.config.update("jax_enable_x64", True)
         from legoesm.core.precision import PrecisionPolicy, set_policy
         set_policy(PrecisionPolicy.fp64())
         m = create_voronoi_mesh(1, lloyd_iterations=2)
@@ -70,9 +68,7 @@ class TestVoronoiPrecisionGuard:
         assert m.weightsOnEdge.dtype.name == "float64", f"weightsOnEdge dtype: {m.weightsOnEdge.dtype}"
         print("OK")
         """
-        rc, stdout, stderr = _run_snippet(
-            code, env_extra={"JAX_ENABLE_X64": "1"},
-        )
+        rc, stdout, stderr = _run_snippet(code)
         assert rc == 0, (
             f"create_voronoi_mesh failed with x64 enabled.\n"
             f"stdout: {stdout}\nstderr: {stderr}"
@@ -80,13 +76,14 @@ class TestVoronoiPrecisionGuard:
         assert "OK" in stdout
 
     def test_env_var_enables_x64(self):
-        """x64 enables the backend; application storage still defaults to fp32."""
+        """JAX_ENABLE_X64 enables fp64 arithmetic while storage follows policy."""
         code = """\
-        from legoesm.grids.voronoi import create_voronoi_mesh
         import jax
-        from legoesm.core.precision import PrecisionPolicy, get_policy
         assert jax.config.jax_enable_x64
-        assert get_policy() == PrecisionPolicy.fp32()
+        from legoesm.core.precision import PrecisionPolicy, set_policy
+        from legoesm.grids.voronoi import create_voronoi_mesh
+        assert create_voronoi_mesh(1, lloyd_iterations=2).areaCell.dtype.name == "float32"
+        set_policy(PrecisionPolicy.fp64())
         m = create_voronoi_mesh(1, lloyd_iterations=2)
         print(m.areaCell.dtype)
         """
@@ -94,7 +91,7 @@ class TestVoronoiPrecisionGuard:
             code, env_extra={"JAX_ENABLE_X64": "1"},
         )
         assert rc == 0, f"Failed with JAX_ENABLE_X64=1.\nstderr: {stderr}"
-        assert "float32" in stdout
+        assert "float64" in stdout
 
 
 class TestRequireX64Utility:

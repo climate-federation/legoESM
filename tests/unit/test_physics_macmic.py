@@ -52,15 +52,16 @@ def _cfg(rad="none", conv="sbm"):
     )
 
 
-def _moist_setup():
+def _moist_setup(*, unstable=False):
     mesh, sigma, model, state = _setup()
     ncol, _ = state.T.data.shape
     sig = jnp.asarray(sigma.sigma_full)[None, :] * jnp.ones((ncol, 1))
     tr = {"q_v": 0.03 * sig ** 3, "q_c": 2.0e-4 * sig ** 2, "q_r": 1.0e-4 * sig ** 2}
-    # a warm, moist boundary layer so the convection scheme is ACTIVE (the
-    # dry Held-Suarez column leaves sbm at exactly zero)
+    # Isca SBM needs buoyancy above the lowest parcel, then a stable lid.
+    T = (jnp.maximum(215.0, state.T.data * sig ** 0.20) if unstable
+         else state.T.data + 20.0 * sig ** 8)
     state = state._replace(
-        T=state.T.replace(data=state.T.data + 20.0 * sig ** 8),
+        T=state.T.replace(data=T),
         tracers={k: state.T.replace(data=v, name=k, units="kg/kg") for k, v in tr.items()})
     return mesh, sigma, state
 
@@ -77,7 +78,7 @@ def _advance(state, t, dt):
 
 
 def _reference(cfg, state, mesh, sigma, ps, dt, n):
-    """CAM tphysbc order from the standalone module factories."""
+    """Standalone modules in parallel at N=1 and CAM tphysbc order at N>1."""
     from legoesm.atmosphere.physics.convection.integration import make_convection_physics
     from legoesm.atmosphere.physics.microphysics.integration import make_microphysics_physics
     from legoesm.atmosphere.physics.turbulence.integration import make_turbulence_physics
@@ -86,21 +87,25 @@ def _reference(cfg, state, mesh, sigma, ps, dt, n):
     micro = make_microphysics_physics(cfg.microphysics, "mpas", dt / n)
     t_c, upd_c = conv(state, mesh, sigma, phys_state=ps)
     assert float(jnp.abs(t_c.dT_dt.data).max()) > 0.0   # the "pre" increment is live
-    state_m = _advance(state, t_c, dt)
-    ps_m = update_physics_state(ps, (upd_c if isinstance(upd_c, dict)
-                                     else {} if upd_c is None
-                                     else {"conv_prog_profile": upd_c}))
+    state_m, ps_m = state, ps
+    if n > 1:
+        state_m = _advance(state, t_c, dt)
+        ps_m = update_physics_state(ps, (upd_c if isinstance(upd_c, dict)
+                                         else {} if upd_c is None
+                                         else {"conv_prog_profile": upd_c}))
     dT = t_c.dT_dt.data
     du = t_c.du_dt.data
     dq = {k: v.data for k, v in t_c.tracer_tendencies.items()}
-    precip = 0.0
+    precip = t_c.precip.data  # SBM column drying leaves once, before the loop
     for _ in range(n):
         t_t, tke = turb(state_m, mesh, sigma, phys_state=ps_m)
-        state_m = _advance(state_m, t_t, dt / n)
+        if n > 1:
+            state_m = _advance(state_m, t_t, dt / n)
         # multi-field carry (tke + the published pblh) merges as combined.py does
         ps_m = update_physics_state(ps_m, tke if isinstance(tke, dict) else {"tke": tke})
         t_m = micro(state_m, mesh, sigma)
-        state_m = _advance(state_m, t_m, dt / n)
+        if n > 1:
+            state_m = _advance(state_m, t_m, dt / n)
         dT = dT + (t_t.dT_dt.data + t_m.dT_dt.data) / n
         du = du + (t_t.du_dt.data + t_m.du_dt.data) / n
         for t in (t_t, t_m):
@@ -110,19 +115,9 @@ def _reference(cfg, state, mesh, sigma, ps, dt, n):
     return dT, du, dq, precip, ps_m
 
 
-# Column sums of the N=1 (default) tendency on the moist fixture, computed at
-# the PARENT commit 0870fdb52 (before the macmic loop existed), CPU x64:
-# sum dT_dt, sum |dT_dt|, sum dq_v_dt, sum dq_r_dt.  The N=1 path must keep
-# reproducing them (codex round 3: default-vs-explicit-1 was tautological).
-# RE-PINNED 2026-09-29 (stale on the branch tip since the water-convention
-# change; re-measured on this tree, x64 CPU)
-_N1_PARENT_PINS = (-0.4611021771782278, 0.6144506363259733,
-                   0.0001995275043366081, -1.506372466518208e-05)
-
-
 def test_n1_default_is_the_parallel_split():
     from legoesm.atmosphere.physics.combined import make_physics
-    mesh, sigma, state = _moist_setup()
+    mesh, sigma, state = _moist_setup(unstable=True)
     cfg = _cfg()
     ps = init_physics_state(*state.T.data.shape, cfg)
     t0, p0 = make_physics(cfg, model_type="mpas", dt=1800.0)(state, mesh, sigma, phys_state=ps)
@@ -133,13 +128,17 @@ def test_n1_default_is_the_parallel_split():
            float(jnp.sum(t0.tracer_tendencies["q_v"].data)),
            float(jnp.sum(t0.tracer_tendencies["q_r"].data)))
     if _X64 and jax.default_backend() == "cpu":
-        # CPU-x64 pins (summation order); f32 differs from them by ~2 %
-        np.testing.assert_allclose(got, _N1_PARENT_PINS, rtol=1e-10)
+        # Compare with the standalone modules, independent of combined dispatch.
+        dT, _, dq, precip, _ = _reference(cfg, state, mesh, sigma, ps, 1800.0, 1)
+        expected = (jnp.sum(dT), jnp.sum(jnp.abs(dT)),
+                    jnp.sum(dq["q_v"]), jnp.sum(dq["q_r"]))
+        np.testing.assert_allclose(got, expected, rtol=1e-10)
+        np.testing.assert_allclose(t0.precip.data, precip, rtol=1e-10)
 
 
 def test_macmic_matches_the_sequential_reference_and_is_not_a_rescaling():
     from legoesm.atmosphere.physics.combined import make_physics
-    mesh, sigma, state = _moist_setup()
+    mesh, sigma, state = _moist_setup(unstable=True)
     cfg = _cfg()
     dt, n = 1800.0, 3
     ps = init_physics_state(*state.T.data.shape, cfg)

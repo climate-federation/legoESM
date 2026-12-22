@@ -212,7 +212,9 @@ class SpectralHydrostaticState(NamedTuple):
 _SPECTRAL_COEFF_NAMES = ("vor_hat", "div_hat", "T_hat", "lnps_hat", "phis_hat")
 
 
-def reconstruct_spectral_state_from_npz(d, *, template: SpectralHydrostaticState | None = None):
+def reconstruct_spectral_state_from_npz(
+    d, *, template: SpectralHydrostaticState | None = None, option_names=(),
+):
     """Rebuild a :class:`SpectralHydrostaticState` + ``(step, day)`` from a saved
     spectral checkpoint dict ``d`` (the keys ``ModelDriver.save_checkpoint`` writes
     for a ``discretization='spectral'`` run: the five ``*_hat`` complex coefficient
@@ -294,6 +296,18 @@ def reconstruct_spectral_state_from_npz(d, *, template: SpectralHydrostaticState
 
     tracers = None
     names = [_name(n) for n in d["tracer_names"]] if "tracer_names" in keys else None
+    from legoesm.core.tracers import N_INACT_TRACER, PARTICLE_LIQUID_PARENTS
+    if template is not None:
+        absent = [name for name, _ in PARTICLE_LIQUID_PARENTS
+                  if (name in (names or ()) or f"trc_{name}" in keys)
+                  and name not in (template.tracers or {})]
+        if absent:
+            raise ValueError(f"Checkpoint carries option tracers {absent} absent from the configured run.")
+    selected = tuple(dict.fromkeys((*option_names, N_INACT_TRACER)))
+    for name in selected:
+        if (name in (names or ())) != (f"trc_{name}" in keys):
+            raise ValueError(
+                f"spectral checkpoint {name} leaf and tracer_names disagree.")
     if names is not None:
         if template is not None:
             if template.tracers is None:
@@ -301,7 +315,9 @@ def reconstruct_spectral_state_from_npz(d, *, template: SpectralHydrostaticState
                     f"spectral checkpoint carries tracers {names} but the configured "
                     "run has none — refusing to silently drop water."
                 )
-            if set(names) != set(template.tracers):
+            missing_options = set(selected).intersection(template.tracers).difference(names)
+            expected = set(template.tracers).difference(missing_options)
+            if set(names) != expected:
                 raise ValueError(
                     f"spectral checkpoint tracers {sorted(names)} != configured "
                     f"{sorted(template.tracers)} — refusing to add/drop a tracer "
@@ -321,6 +337,11 @@ def reconstruct_spectral_state_from_npz(d, *, template: SpectralHydrostaticState
                 tracers[k] = cur_t.replace(data=arr)
             else:
                 tracers[k] = Field(arr)
+        if template is not None:
+            for name in template.tracers:
+                if name in missing_options:
+                    tracer = template.tracers[name]
+                    tracers[name] = tracer.replace(data=jnp.zeros_like(tracer.data))
     elif template is not None and template.tracers is not None:
         # The checkpoint carries NO tracers but the configured run is moist — a
         # bit-exact spectral save always writes tracer_names for a moist run, so
@@ -470,6 +491,7 @@ class SpectralPEConfig(NamedTuple):
     # ``microphysics.config.condensate_mass_species``; P3 reuses q_s / q_g
     # for rime mass / rime volume): the T_rho loading and the water budgets.
     condensate_species: tuple = CONDENSATE_TRACERS
+    icon_2mom_lwf_bound_width_rel: float | None = None
 
 
 # =============================================================================
@@ -561,6 +583,42 @@ def _compute_omega_gaussian(sigma_dot, p_s, dp_s_dt, sigma_coord):
     sigma_dot_full = 0.5 * (sigma_dot[..., :-1] + sigma_dot[..., 1:])
     omega = sigma_full * dp_s_dt[..., None] + p_s[..., None] * sigma_dot_full
     return omega
+
+
+def _hybrid_continuity(div, dp, p_s, v_grad_lnps, sigma_coord):
+    """Native hybrid mass flux and surface-pressure tendency."""
+    div_dp_flux = div * dp + sigma_coord.dB * p_s[..., None] * v_grad_lnps
+    cumsum_dp = jnp.cumsum(div_dp_flux, axis=-1)
+    total = cumsum_dp[..., -1:]
+    mass_flux = compute_mass_flux_from_cumsum(cumsum_dp, total, sigma_coord)
+    dlnps_dt = -total[..., 0] / (p_s * sigma_coord.B_range)
+    return mass_flux, dlnps_dt
+
+
+def _lnps_gradients(grid, lnps_hat, dfdlon_lnps):
+    a_cos = grid.radius * jnp.clip(grid.cos_lat[:, None], _COS_LAT_MIN, None)
+    return dfdlon_lnps / a_cos, -sh_synthesis_H(grid, lnps_hat) / a_cos
+
+
+def _sigma_dlnps_dt(total, sigma_coord):
+    return -total[..., 0] / (1.0 - sigma_coord.sigma_half[0])
+
+
+def spectral_host_omega(state, grid, sigma_coord, fields):
+    """Native PE pressure velocity on full levels [Pa/s]."""
+    lnps_hat = state.lnps_hat.data
+    # Use the same bounded pressure and divergence as the dynamical RHS.
+    p_s = jnp.exp(soft_clip_lnps(sh_synthesis(grid, lnps_hat)))
+    dlon = sh_synthesis(grid, (1j * grid.ms) * lnps_hat)
+    dx, dy = _lnps_gradients(grid, lnps_hat, dlon)
+    v_grad_lnps = fields["u"] * dx[..., None] + fields["v"] * dy[..., None]
+    if isinstance(sigma_coord, HybridSigmaPressureCoordinate):
+        mass_flux, dlnps_dt = _hybrid_continuity(
+            fields["div"], dp_from_hybrid(sigma_coord, p_s), p_s, v_grad_lnps, sigma_coord)
+        return compute_omega_hybrid(mass_flux, p_s, p_s * dlnps_dt, sigma_coord)
+    sigma_dot, total = _compute_sigma_dot_gaussian(fields["div"] + v_grad_lnps, sigma_coord)
+    return _compute_omega_gaussian(
+        sigma_dot, p_s, p_s * _sigma_dlnps_dt(total, sigma_coord), sigma_coord)
 
 
 def _tracer_global_mass(q, dp, area_w):
@@ -809,10 +867,7 @@ def spectral_pe_tendencies(
     # global mass fixer only restores the integral, not the pattern).
     # ∇lnps is synthesized here — before step 8 — and reused by the PGF
     # correction and the adiabatic v·∇lnps term below.
-    cos_lat_2d = jnp.clip(grid.cos_lat[:, None], _COS_LAT_MIN, None)
-    dlnps_dx = _dfdlon_lnps / (a * cos_lat_2d)
-    dfdtheta_cos = sh_synthesis_H(grid, state.lnps_hat.data)
-    dlnps_dy = -dfdtheta_cos / (a * cos_lat_2d)
+    dlnps_dx, dlnps_dy = _lnps_gradients(grid, state.lnps_hat.data, _dfdlon_lnps)
     # Unscaled v·∇lnps (the hybrid thermodynamic term rescales its own copy).
     v_grad_lnps = u * dlnps_dx[..., None] + v * dlnps_dy[..., None]
 
@@ -821,12 +876,7 @@ def spectral_pe_tendencies(
         # both the mass flux (shared boundary closure) and, via the last
         # entry, the surface-pressure tendency in step 8 — one cross-level
         # collective per RK3 stage under level-sharding, as before.
-        div_dp_flux = div * dp + sigma_coord.dB * p_s[..., None] * v_grad_lnps
-        _cumsum_dp = jnp.cumsum(div_dp_flux, axis=-1)
-        _D_total_p_full = _cumsum_dp[..., -1:]
-        mass_flux = compute_mass_flux_from_cumsum(
-            _cumsum_dp, _D_total_p_full, sigma_coord,
-        )
+        mass_flux, dlnps_dt_grid = _hybrid_continuity(div, dp, p_s, v_grad_lnps, sigma_coord)
         sigma_dot = None   # hybrid path uses ``mass_flux`` instead
         _D_total_sigma_full = None
     else:
@@ -838,23 +888,11 @@ def spectral_pe_tendencies(
         sigma_dot, _D_total_sigma_full = _compute_sigma_dot_gaussian(
             div + v_grad_lnps, sigma_coord,
         )
-        _D_total_p_full = None
 
     # --- 8. Surface pressure tendency ---
-    if _hybrid:
-        # ``_D_total_p_full`` has trailing-axis size 1; drop the
-        # singleton to match the original ``jnp.sum(...)`` shape.
-        D_total_p = _D_total_p_full[..., 0]
-        dlnps_dt_grid = -D_total_p / (p_s * sigma_coord.B_range)
-        dp_s_dt_grid = p_s * dlnps_dt_grid
-    else:
-        sigma_top = sigma_coord.sigma_half[0]
-        sigma_range = 1.0 - sigma_top
-        # ``D_total_sigma_full`` has trailing-axis size 1; drop the
-        # singleton to match the original ``jnp.sum(...)`` shape.
-        D_total = _D_total_sigma_full[..., 0]
-        dlnps_dt_grid = -D_total / sigma_range
-        dp_s_dt_grid = p_s * dlnps_dt_grid
+    if not _hybrid:
+        dlnps_dt_grid = _sigma_dlnps_dt(_D_total_sigma_full, sigma_coord)
+    dp_s_dt_grid = p_s * dlnps_dt_grid
 
     # --- 9. Spectral operators ---
     im_over_a = 1j * grid.ms.astype(p_s.dtype) / a  # (n_sh,)
@@ -2210,6 +2248,7 @@ class SpectralPrimitiveEquationModel:
             dp = self._tracer_layer_mass(state)
         tracers_out, _ = apply_water_positivity(
             state.tracers, None, dp,
+            width_rel=self.config.icon_2mom_lwf_bound_width_rel,
             conservative=self.config.conservative_tracer_clamp,
             energy_consistent=False,  # T is spectral here — borrow is the E-C path
             area=self.grid.grid_area)
@@ -2564,7 +2603,7 @@ class SpectralPrimitiveEquationModel:
         self._ensure_tracer_filter(dt)
 
     def column_split_impl(self, state, dt, physics_fn, forcing_data,
-                          phys_state, target_mass=None):
+                          phys_state, target_mass=None, *, include_host_omega=False):
         """The column lane's operator-split step, un-jitted (the column
         adapter owns the jit, after :meth:`prepare_column_split`): a
         dynamics-only step, the sponge / filter / truncation /
@@ -2591,6 +2630,13 @@ class SpectralPrimitiveEquationModel:
                     "dry_mass_trunc_rel_mean": zero}
         else:
             hs = grid_view_state(res, self.grid, self.sigma_coord)
+            if include_host_omega:
+                from legoesm.atmosphere.physics.turbulence.integration import (
+                    HOST_OMEGA_FORCING_KEY,
+                )
+                fields = spectral_pe_to_grid(res, self.grid, self.sigma_coord)
+                omega = spectral_host_omega(res, self.grid, self.sigma_coord, fields)
+                forcing_data = {**(forcing_data or {}), HOST_OMEGA_FORCING_KEY: omega}
             pr = physics_fn(hs, self.grid, self.sigma_coord, phys_state,
                             forcing_data)
             tend, pout = (pr[0], pr[1]) if type(pr) is tuple else (pr, phys_state)
@@ -2681,7 +2727,7 @@ class SpectralPrimitiveEquationModel:
                 phys_state=phys_state, forcing=forcing_data,
                 **({"return_sfc_precip": True} if _emits else {}))
             _phys_tend_now, _phys_state_out = _r[0], _r[1]
-            _sfc_now = _r[2] if _emits else None
+            _sfc_now = _r[-1] if _emits else None
             self._phys_state = _phys_state_out
             if self._state_prev is None or self._prev_phys_tend is None:
                 _phys_tend = _phys_tend_now          # Euler startup: forward (n)

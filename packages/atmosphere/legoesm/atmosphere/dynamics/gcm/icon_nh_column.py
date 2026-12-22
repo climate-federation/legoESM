@@ -34,6 +34,10 @@ apply through ``dp_s_dt``.  Water moves between layers only with the
 scheme's reported sedimentation fluxes (``apply_with_sedimentation``: mass,
 momentum and energy carried); water tendencies without them are refused here
 and schemes that cannot report them are refused at build time.  Single device.
+
+KNOWN DIFFERENCE: the ICON two-moment bridges return only bottom fluxes.
+The moist ICON-NH column needs per-interface sedimentation fluxes, so both
+``seifert_beheng`` with ``icon_2mom`` and ``icon_cloudice2mom`` raise.
 """
 
 from __future__ import annotations
@@ -48,10 +52,20 @@ from legoesm import constants
 from legoesm.core import operators_icon as op
 from legoesm.core.conservation import WATER_MASS_SPECIES
 from legoesm.core.field import Field
+from legoesm.core.tracers import option_tracers
 from legoesm.grids.column_mesh import ColumnMesh
 
 from .icon_nh import (ICONNHState, ICONNonhydrostaticModel, add_heat_at_fixed_density,
                       cell_kinetic_energy_h, cell_kinetic_energy_w, make_state)
+
+
+def require_interface_sedimentation_fluxes(config):
+    """Reject option schemes that report only bottom sedimentation fluxes."""
+    if option_tracers(config):
+        raise ValueError(
+            f"ICON-NH column lane: microphysics={config.microphysics!r} returns "
+            "only bottom fluxes. The moist lane needs per-interface sedimentation fluxes."
+        )
 
 
 def _pressures(nat, m):
@@ -145,13 +159,17 @@ class ICONPressureCoord:
     (``sigma_full``, ``dsigma``, ...) are NOT offered (AttributeError): they
     would describe the driver's reference grid, not these columns."""
 
-    def __init__(self, base, p_full, p_half, column_rho_dz=None):
+    def __init__(self, base, p_full, p_half, column_rho_dz=None, metrics=None):
         self._base, self._pf, self._ph = base, p_full, p_half
         self.n_levels = int(p_full.shape[1])
         #: the column's actual (rho, dz): microphysics uses them, so its
         #: sedimentation fluxes and the lane's layer masses agree
         #: (rho dz = dp/g exactly)
         self.column_rho_dz = column_rho_dz
+        if metrics is not None:
+            self.column_z_full = metrics.z_mc
+            self.column_z_half = metrics.z_ifc
+            self.reference_z_half = metrics.vct_a
 
     def _scale(self, p_s):
         if jnp.shape(p_s) != self._pf.shape[:1]:
@@ -430,7 +448,7 @@ class ICONColumnModel:
     def pressure_coord(self, nat):
         m = self.dyn.metrics
         return ICONPressureCoord(self.sigma_coord, *_pressures(nat, m),
-                                 column_rho_dz=(nat.rho, m.ddqz_z_full))
+                                 column_rho_dz=(nat.rho, m.ddqz_z_full), metrics=m)
 
     def apply_tendencies(self, nat, tend, dt):
         """ICON slow-physics increments over ``dt`` (see module docstring)."""
@@ -626,7 +644,7 @@ class ICONColumnModel:
         forcing=)``, ``coord`` an :class:`ICONPressureCoord`) applied as
         increments.  Stashes ``_phys_state`` / ``_sfc_diag`` (slot-merged)
         like the other column lanes."""
-        from legoesm.core.state import MPAS_SFC_DIAG_EXTRA_KEYS
+        from legoesm.core.state import MPAS_SFC_DIAG_EXTRA_KEYS, convective_sfc_diag_slots
         from legoesm.timestepping.integration import refuse_unthreaded_stateful_physics
         refuse_unthreaded_stateful_physics(physics_fn, phys_state,
                                            where="ICONColumnModel.step()")
@@ -640,13 +658,17 @@ class ICONColumnModel:
                 new = self.dyn._step(nat, jnp.asarray(dt_, nat.rho.dtype))[0]
                 if physics_fn is None:
                     return self._view(new), ps, None
-                pr = physics_fn(self._view(new), self.mesh, self.pressure_coord(new),
+                from legoesm.atmosphere.physics.turbulence.icon_turb import with_icon_turb_kinematics
+
+                columns = self._view(new)
+                fo = with_icon_turb_kinematics(fo, ps, columns.u.data, columns.v.data, self.grid)
+                pr = physics_fn(columns, self.mesh, self.pressure_coord(new),
                                 phys_state=ps, forcing=fo)
                 tend, out = (pr[0], pr[1]) if type(pr) is tuple else (pr, ps)
                 new = self.apply_tendencies(new, tend, dt_)
                 sfc = (getattr(tend, "sw_net_sfc", None), getattr(tend, "lw_net_sfc", None),
                        getattr(tend, "precip", None)) + tuple(
-                    getattr(tend, k, None) for k in MPAS_SFC_DIAG_EXTRA_KEYS)
+                    getattr(tend, k, None) for k in MPAS_SFC_DIAG_EXTRA_KEYS) + convective_sfc_diag_slots(tend)
                 if all(x is None for x in sfc):
                     sfc = None
                 return self._view(new), out, sfc
@@ -656,7 +678,8 @@ class ICONColumnModel:
         if physics_fn is not None:
             self._phys_state = phys_out
         if sfc is not None:
-            prev = self._sfc_diag or (None,) * len(sfc)
+            prev = self._sfc_diag or ()
+            prev += (None,) * (len(sfc) - len(prev))
             self._sfc_diag = tuple(n if n is not None else o for n, o in zip(sfc, prev))
         return new
 
