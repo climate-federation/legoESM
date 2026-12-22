@@ -128,6 +128,9 @@ PARTICLES = {sp: dict(zip(PARTICLE_FIELDS, (_f32(v) if isinstance(v, str) else v
 _HAIL_VIVEK = dict(x_max=5.40e-4, a_geo=1.28e-1)  # main.f90:256,258 (double literals)
 _VIVEK_LWF = dict(zip(PARTICLE_FIELDS[-5:], map(_f32, ("0.5", "4.0", "0.5", "7.246261", "0.666666"))))
 
+# t_cfg_2mom: unset default, and the strict lower gate of a namelist override
+CFG_UNSET, CFG_SET_ABOVE = -999.99, -900.0
+
 # init_2mom_scheme, main.f90:772–803. The other particle fields are fixed.
 _SHAPE_FIELDS = ("nu", "mu", "a_geo", "b_geo", "a_vel", "b_vel")
 _PARTICLE_OVERRIDES = {
@@ -156,8 +159,8 @@ def init_2mom_scheme(inwp_gscp, cfg):
     particles = init_2mom_types_base(inwp_gscp)
     for sp, fields in _PARTICLE_OVERRIDES.items():
         for field, name in fields.items():
-            value = float(cfg.get(name, -999.99))
-            if value > -900.0:
+            value = float(cfg.get(name, CFG_UNSET))
+            if value > CFG_SET_ABOVE:
                 particles[sp][field] = value
     return particles
 
@@ -498,13 +501,13 @@ def phillips_tables(path: Path = PHILLIPS_INCF) -> dict[str, np.ndarray]:
 DMIN_NC = Path(__file__).resolve().parent / "data" / "dmin_wetgrowth_graupelhail_cosmo5.nc"
 DMIN_NC_SHA256 = "94aaa4bdf9af8588badc881f9078b53cd61416a22861ff8a31dd0f52ec2afc32"
 _DMIN_NDT = 61
-_DMIN_ATTR_TOL = 1e-3                    # read_dmin_wetgrowth_table: ABS(nc_x - parti%x) > 1e-3_wp
+DMIN_ATTR_TOL = 1e-3                    # read_dmin_wetgrowth_table: ABS(nc_x - parti%x) > 1e-3_wp
 _DMIN_FILL_TOL = 1e-6                    # WHERE (ABS(dmin - fillval) < 1e-6_wp)
 _DMIN_FILL = _f32("999.99")              # ... dmin = 999.99 (default-REAL literal, S1)
 _DMIN_HPA, _DMIN_G, _DMIN_MM = 100.0, 0.001, 0.001   # hPa -> Pa, g/m3 -> kg/m3, mm -> m
 
 
-class _DminGeometryMismatch(ValueError):
+class DminGeometryMismatch(ValueError):
     """NetCDF lookup belongs to a different particle geometry."""
 
 
@@ -522,8 +525,8 @@ def dmin_wetgrowth_table(path: Path = DMIN_NC, ndt: int = _DMIN_NDT, *, particle
             # Required by the driver reader. A different name only prints in ICON.
             f.getncattr("hydrometeorType")
         for att in ("a_geo", "b_geo", "a_vel", "b_vel"):
-            if abs(float(f.getncattr(att)) - gp[att]) > _DMIN_ATTR_TOL:
-                raise _DminGeometryMismatch(f"{path}: {att} differs from the particle geometry")
+            if abs(float(f.getncattr(att)) - gp[att]) > DMIN_ATTR_TOL:
+                raise DminGeometryMismatch(f"{path}: {att} differs from the particle geometry")
         v = f.variables
         x1, tvec, x3, x4 = (np.asarray(v[k][:], dtype=np.float64) for k in ("p", "T", "qw", "qi"))
         # file dims (nqi, nqw, ntemp, npres), C order = Fortran (npres, ntemp, nqw, nqi)

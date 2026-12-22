@@ -20,8 +20,8 @@ import numpy as np
 from legoesm import constants
 from legoesm.atmosphere.physics.microphysics._icon_2mom_tables import (
     PARTICLES,
-    _DMIN_ATTR_TOL,
-    _DminGeometryMismatch,
+    DMIN_ATTR_TOL,
+    DminGeometryMismatch,
     dmin_wetgrowth_table,
     fortran_nint,
     fortran_real,
@@ -374,7 +374,7 @@ def init_dmin_wg_gr_ltab_equi(species, particle, table_directory):
         netcdf = Path(str(candidate) + ".nc")
         try:
             return dmin_wetgrowth_table(netcdf, particle=particle)
-        except (_DminGeometryMismatch, AttributeError, KeyError):
+        except (DminGeometryMismatch, AttributeError, KeyError):
             if candidate == alternate:
                 # ICON's writer cannot replace an existing alternate file.
                 raise
@@ -388,6 +388,6 @@ def init_dmin_wg_gr_ltab_equi(species, particle, table_directory):
     # ICON writes geometry attributes as default REAL, then validates them on re-read.
     for key in _GEOMETRY:
         value = particle[key]
-        if abs(float(np.float32(value)) - value) > _DMIN_ATTR_TOL:
-            raise _DminGeometryMismatch(f"generated {species} Dmin metadata: {key} differs after re-read")
+        if abs(float(np.float32(value)) - value) > DMIN_ATTR_TOL:
+            raise DminGeometryMismatch(f"generated {species} Dmin metadata: {key} differs after re-read")
     return resample_generated_dmin(raw)
