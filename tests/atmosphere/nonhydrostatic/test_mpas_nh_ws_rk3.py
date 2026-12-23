@@ -137,9 +137,13 @@ def test_step_passes_each_stage_its_evaluation_density(monkeypatch):
     calls = []
     real = nh.mpas_acoustic_substeps
 
+    outs = []
+
     def spy(s, *a, **kw):
         calls.append((s.rho_prime.data, kw.get("rho_eval"), kw.get("theta_eval")))
-        return real(s, *a, **kw)
+        out = real(s, *a, **kw)
+        outs.append(out[0] if isinstance(out, tuple) else out)
+        return out
 
     monkeypatch.setattr(nh, "mpas_acoustic_substeps", spy)
     model, state = _tc2a(3, 12, cfg={"outer_integrator": "ws_rk3",
@@ -149,5 +153,9 @@ def test_step_passes_each_stage_its_evaluation_density(monkeypatch):
     for k, (start, rho_e, th_e) in enumerate(calls):
         assert rho_e is not None and th_e is not None
         assert float(jnp.max(jnp.abs(start - state.rho_prime.data))) == 0.0
-        moved = float(jnp.max(jnp.abs(rho_e - state.rho_prime.data)))
-        assert (moved == 0.0) if k == 0 else (moved > 0.0), (k, moved)
+        # the evaluation state is the previous stage's output (dry: no
+        # tracer re-transport), time n for stage 1
+        prev = state if k == 0 else outs[k - 1]
+        assert bool(jnp.all(rho_e == prev.rho_prime.data)), k
+        assert bool(jnp.all(th_e == prev.theta_prime.data)), k
+    assert float(jnp.max(jnp.abs(outs[1].rho_prime.data - outs[0].rho_prime.data))) > 0
