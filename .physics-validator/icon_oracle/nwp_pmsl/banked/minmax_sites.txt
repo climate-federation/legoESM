@@ -1,6 +1,21 @@
-# gfortran 10.2 -O0 oracle objects (job 11922687): every maxsd/minsd with the preceding 9 instructions.
+# gfortran 10.2 -O0 oracle objects (job 11922708): every maxsd/minsd with the preceding 24 instructions.
 # AT&T 'maxsd src,dst' = (dst > src) ? dst : src; 'minsd src,dst' = (dst < src) ? dst : src.
 == mo_nh_diagnose_pmsl.o <__mo_nh_diagnose_pmsl_MOD_diagnose_pmsl>:
+     a18:	movsd  -0x150(%rbp),%xmm0
+     a20:	subsd  %xmm1,%xmm0
+     a24:	mov    0x0(%rip),%rax        # a2b <__mo_nh_diagnose_pmsl_MOD_diagnose_pmsl+0xa2b>
+			a27: R_X86_64_REX_GOTPCRELX	__mo_initicon_config_MOD_zpbl1-0x4
+     a2b:	movsd  (%rax),%xmm1
+     a2f:	divsd  %xmm1,%xmm0
+     a33:	movsd  %xmm0,-0x160(%rbp)
+     a3b:	movsd  -0x158(%rbp),%xmm0
+     a43:	subsd  -0x150(%rbp),%xmm0
+     a4b:	movapd %xmm0,%xmm2
+     a4f:	mov    0x0(%rip),%rax        # a56 <__mo_nh_diagnose_pmsl_MOD_diagnose_pmsl+0xa56>
+			a52: R_X86_64_REX_GOTPCRELX	__mo_initicon_config_MOD_zpbl2-0x4
+     a56:	movsd  (%rax),%xmm0
+     a5a:	mov    0x0(%rip),%rax        # a61 <__mo_nh_diagnose_pmsl_MOD_diagnose_pmsl+0xa61>
+			a5d: R_X86_64_REX_GOTPCRELX	__mo_initicon_config_MOD_zpbl1-0x4
      a61:	movsd  (%rax),%xmm1
      a65:	subsd  %xmm1,%xmm0
      a69:	movapd %xmm0,%xmm1
@@ -12,6 +27,21 @@
 			a89: R_X86_64_PC32	.rodata+0xbc
      a8d:	maxsd  %xmm1,%xmm0
 == mo_nh_diagnose_pmsl.o <__mo_nh_diagnose_pmsl_MOD_diagnose_pmsl>:
+     a2f:	divsd  %xmm1,%xmm0
+     a33:	movsd  %xmm0,-0x160(%rbp)
+     a3b:	movsd  -0x158(%rbp),%xmm0
+     a43:	subsd  -0x150(%rbp),%xmm0
+     a4b:	movapd %xmm0,%xmm2
+     a4f:	mov    0x0(%rip),%rax        # a56 <__mo_nh_diagnose_pmsl_MOD_diagnose_pmsl+0xa56>
+			a52: R_X86_64_REX_GOTPCRELX	__mo_initicon_config_MOD_zpbl2-0x4
+     a56:	movsd  (%rax),%xmm0
+     a5a:	mov    0x0(%rip),%rax        # a61 <__mo_nh_diagnose_pmsl_MOD_diagnose_pmsl+0xa61>
+			a5d: R_X86_64_REX_GOTPCRELX	__mo_initicon_config_MOD_zpbl1-0x4
+     a61:	movsd  (%rax),%xmm1
+     a65:	subsd  %xmm1,%xmm0
+     a69:	movapd %xmm0,%xmm1
+     a6d:	divsd  %xmm1,%xmm2
+     a71:	movapd %xmm2,%xmm0
      a75:	movsd  %xmm0,-0x168(%rbp)
      a7d:	movsd  -0x168(%rbp),%xmm1
      a85:	movsd  0x0(%rip),%xmm0        # a8d <__mo_nh_diagnose_pmsl_MOD_diagnose_pmsl+0xa8d>
@@ -23,6 +53,21 @@
 			aa5: R_X86_64_PC32	.rodata+0xc4
      aa9:	minsd  %xmm1,%xmm0
 == mo_nh_diagnose_pmsl.o <__mo_nh_diagnose_pmsl_MOD_diagnose_pmsl>:
+     ccf:	movsd  0x0(%rip),%xmm0        # cd7 <__mo_nh_diagnose_pmsl_MOD_diagnose_pmsl+0xcd7>
+			cd3: R_X86_64_PC32	.rodata+0xec
+     cd7:	addsd  %xmm1,%xmm0
+     cdb:	movapd %xmm0,%xmm1
+     cdf:	movsd  0x0(%rip),%xmm0        # ce7 <__mo_nh_diagnose_pmsl_MOD_diagnose_pmsl+0xce7>
+			ce3: R_X86_64_PC32	.rodata+0xf4
+     ce7:	mulsd  %xmm1,%xmm0
+     ceb:	movsd  %xmm0,-0x60(%rbp)
+     cf0:	jmp    d4b <__mo_nh_diagnose_pmsl_MOD_diagnose_pmsl+0xd4b>
+     cf2:	movsd  -0x60(%rbp),%xmm0
+     cf7:	comisd 0x0(%rip),%xmm0        # cff <__mo_nh_diagnose_pmsl_MOD_diagnose_pmsl+0xcff>
+			cfb: R_X86_64_PC32	.rodata+0xfc
+     cff:	jbe    d4b <__mo_nh_diagnose_pmsl_MOD_diagnose_pmsl+0xd4b>
+     d01:	movsd  -0x60(%rbp),%xmm1
+     d06:	movsd  0x0(%rip),%xmm0        # d0e <__mo_nh_diagnose_pmsl_MOD_diagnose_pmsl+0xd0e>
 			d0a: R_X86_64_PC32	.rodata+0xfc
      d0e:	addsd  %xmm1,%xmm0
      d12:	movapd %xmm0,%xmm1
@@ -34,6 +79,21 @@
 			d2b: R_X86_64_PC32	.rodata+0x104
      d2f:	minsd  -0x60(%rbp),%xmm0
 == mo_nh_diagnose_pmsl.o <__mo_nh_diagnose_pmsl_MOD_diagnose_pmsl>:
+     cdf:	movsd  0x0(%rip),%xmm0        # ce7 <__mo_nh_diagnose_pmsl_MOD_diagnose_pmsl+0xce7>
+			ce3: R_X86_64_PC32	.rodata+0xf4
+     ce7:	mulsd  %xmm1,%xmm0
+     ceb:	movsd  %xmm0,-0x60(%rbp)
+     cf0:	jmp    d4b <__mo_nh_diagnose_pmsl_MOD_diagnose_pmsl+0xd4b>
+     cf2:	movsd  -0x60(%rbp),%xmm0
+     cf7:	comisd 0x0(%rip),%xmm0        # cff <__mo_nh_diagnose_pmsl_MOD_diagnose_pmsl+0xcff>
+			cfb: R_X86_64_PC32	.rodata+0xfc
+     cff:	jbe    d4b <__mo_nh_diagnose_pmsl_MOD_diagnose_pmsl+0xd4b>
+     d01:	movsd  -0x60(%rbp),%xmm1
+     d06:	movsd  0x0(%rip),%xmm0        # d0e <__mo_nh_diagnose_pmsl_MOD_diagnose_pmsl+0xd0e>
+			d0a: R_X86_64_PC32	.rodata+0xfc
+     d0e:	addsd  %xmm1,%xmm0
+     d12:	movapd %xmm0,%xmm1
+     d16:	movsd  0x0(%rip),%xmm0        # d1e <__mo_nh_diagnose_pmsl_MOD_diagnose_pmsl+0xd1e>
 			d1a: R_X86_64_PC32	.rodata+0xf4
      d1e:	mulsd  %xmm1,%xmm0
      d22:	movsd  %xmm0,-0x60(%rbp)
@@ -45,6 +105,21 @@
 			d3d: R_X86_64_PC32	.rodata+0x10c
      d41:	maxsd  -0x60(%rbp),%xmm0
 == mo_nh_diagnose_pmsl.o <__mo_nh_diagnose_pmsl_MOD_diagnose_pmsl_ifs>:
+    1cf3:	cmp    $0x3,%eax
+    1cf6:	jne    1d05 <__mo_nh_diagnose_pmsl_MOD_diagnose_pmsl_ifs+0xad0>
+    1cf8:	movsd  -0x130(%rbp),%xmm0
+    1d00:	movsd  %xmm0,-0x48(%rbp)
+    1d05:	movsd  0x0(%rip),%xmm1        # 1d0d <__mo_nh_diagnose_pmsl_MOD_diagnose_pmsl_ifs+0xad8>
+			1d09: R_X86_64_PC32	.rodata+0xac
+    1d0d:	mov    -0x34(%rbp),%eax
+    1d10:	cltq   
+    1d12:	imul   %r12,%rax
+    1d16:	mov    -0x3b0(%rbp),%rdi
+    1d1d:	lea    (%rdi,%rax,1),%rdx
+    1d21:	mov    -0x110(%rbp),%eax
+    1d27:	cltq   
+    1d29:	imul   %r13,%rax
+    1d2d:	add    %rax,%rdx
     1d30:	mov    -0x38(%rbp),%eax
     1d33:	cltq   
     1d35:	imul   %rbx,%rax
