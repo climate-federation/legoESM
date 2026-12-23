@@ -37,16 +37,22 @@ FLAGS_ORACLE="-O0 -ffp-contract=off"
 FLAGS_R8="-O0 -ffp-contract=off -fdefault-real-8"
 OUT=${OUT:-$B/out_${SLURM_JOB_ID:-manual}}
 
+clean() {  # clean <repo> [<path>]: tracked files unmodified; a failing git status is a failure, not "clean"
+  local st
+  st=$(git -C "$1" status --porcelain --untracked-files=no ${2:+-- "$2"}) || return 1
+  [ -z "$st" ]
+}
 [ -n "${EXPECT_SHA:-}" ] || { echo "EXPECT_SHA not set"; exit 2; }
 [ "$(git -C "$WT" rev-parse HEAD)" = "$EXPECT_SHA" ] || { echo "worktree HEAD != EXPECT_SHA"; exit 2; }
-[ -z "$(git -C "$WT" status --porcelain --untracked-files=no)" ] || { echo "worktree dirty"; exit 2; }
+clean "$WT" || { echo "worktree dirty"; exit 2; }
 [ "$(git -C "$ICON" rev-parse HEAD)" = "$ICON_SHA" ] || { echo "ICON clone not at $ICON_SHA"; exit 2; }
-[ -z "$(git -C "$ICON" status --porcelain --untracked-files=no -- src)" ] || { echo "ICON src dirty"; exit 2; }
+clean "$ICON" src || { echo "ICON src dirty"; exit 2; }
 for d in fortran-support iconmath; do   # support checkouts at ICON's pinned gitlinks, unmodified
   pin=$(git -C "$ICON" ls-tree HEAD "externals/$d" | awk '$2 == "commit" {print $3}')
   [ -n "$pin" ] && [ "$(git -C "$EXT/$d" rev-parse HEAD)" = "$pin" ] || { echo "$d not at ICON gitlink ${pin:-?}"; exit 2; }
-  [ -z "$(git -C "$EXT/$d" status --porcelain --untracked-files=no)" ] || { echo "$d dirty"; exit 2; }
+  clean "$EXT/$d" || { echo "$d dirty"; exit 2; }
 done
+[ -z "$(ls -A "$OUT" 2>/dev/null)" ] || { echo "output directory $OUT is not empty"; exit 2; }   # no stale fixtures
 mkdir -p "$OUT"
 : > "$OUT/failures.txt"
 fail() { echo "GATE FAILED: $*" | tee -a "$OUT/failures.txt"; }
@@ -97,9 +103,10 @@ for n in oracle r8 cov; do
 done
 bitcmp() {  # bitcmp <label> <dirA> <dirB> <log>: bitwise comparison of two fixture sets, gate on the RESULT line
   echo "== $1"
-  $PY "$PV/run_oracle.py" compare "$2" "$3" > "$4" 2>&1 || true
+  local rc=0
+  $PY "$PV/run_oracle.py" compare "$2" "$3" > "$4" 2>&1 || rc=$?
   tail -5 "$4"
-  grep -q "RESULT compare .*BITWISE" "$4" || fail "$1: not bitwise"
+  [ $rc = 0 ] && grep -q "RESULT compare .*BITWISE" "$4" || fail "$1: not bitwise (exit $rc)"
 }
 bitcmp "control: oracle vs -fdefault-real-8" "$OUT/fix_oracle" "$OUT/fix_r8" "$OUT/compare_r8.log"
 bitcmp "control: oracle vs --coverage build" "$OUT/fix_oracle" "$OUT/fix_cov" "$OUT/compare_cov.log"

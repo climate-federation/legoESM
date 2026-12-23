@@ -170,6 +170,8 @@ def fixtures_mode(lib_path, outdir):
     assert lib.oracle_wp_ok() == 1
     outdir = pathlib.Path(outdir)
     outdir.mkdir(parents=True, exist_ok=True)
+    if any(outdir.iterdir()):
+        raise SystemExit(f"{outdir} is not empty: stale fixtures would be compared and banked")
     dflt = defaults(lib)
     print("defaults", {k: v for k, v in dflt.items() if k != "tegen_tables"})
     for name, kernels, mk, over in fixtures.CASES:
@@ -222,17 +224,21 @@ def coverage_mode(d):
     for f in (pathlib.Path(d) / f"{stem}.f90.gcov" for stem in ("mo_nwp_ecrad_prep_aerosol", "mo_nwp_ecrad_utilities")):
         if not f.is_file():
             raise SystemExit(f"coverage: {f} missing")
-        never, untaken, src = [], [], None
+        never, untaken, src, executed = [], [], None, 0
         for ln in f.read_text().splitlines():
             m = re.match(r"\s*([^:]+):\s*(\d+):(.*)", ln)
             if m:
                 src = (int(m.group(2)), m.group(3).strip())
                 if m.group(1).strip() == "#####":
                     never.append(src)
+                elif re.fullmatch(r"\d+\*?", m.group(1).strip()):
+                    executed += 1
             elif src and re.match(r"branch\s+\d+ (never executed|taken 0(%| |$))", ln):
                 untaken.append(src)
         stem = f.name.split(".")[0]
-        print(f"RESULT coverage {stem}: {len(never)} lines never executed, "
+        if executed == 0:
+            raise SystemExit(f"coverage: {f} has no executed line (empty or unreadable report)")
+        print(f"RESULT coverage {stem}: {executed} lines executed, {len(never)} lines never executed, "
               f"{len(set(untaken))} lines with an untaken branch")
         for n, t in never:
             print(f"  never-executed {stem}:{n}: {t[:100]}")
