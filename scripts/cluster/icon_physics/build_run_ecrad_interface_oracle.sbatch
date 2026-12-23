@@ -116,7 +116,10 @@ bitcmp() {  # bitcmp <label> <dirA> <dirB> <log>: bitwise comparison of two fixt
 }
 bitcmp "control: oracle vs -fdefault-real-8" "$OUT/fix_oracle" "$OUT/fix_r8" "$OUT/compare_r8.log"
 bitcmp "control: oracle vs --coverage build" "$OUT/fix_oracle" "$OUT/fix_cov" "$OUT/compare_cov.log"
-if [ -e "$PV/banked" ]; then   # required once fixtures are banked; an unreadable or empty banked/ fails
+# Required whenever the pinned COMMIT holds banked fixtures (asked of git, not of the file system: a checkout
+# without the files, e.g. a sparse one, then fails the comparison instead of skipping it).
+BANKED=$(git -C "$WT" ls-tree -r --name-only HEAD -- ".physics-validator/icon_oracle/$KEY/banked")
+if [ -n "$BANKED" ]; then
   bitcmp "banked fixtures vs this run" "$PV/banked" "$OUT/fix_oracle" "$OUT/compare_banked.log"
 else
   echo "== no banked fixtures in this commit yet"
