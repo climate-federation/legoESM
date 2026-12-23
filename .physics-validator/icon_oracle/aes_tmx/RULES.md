@@ -501,7 +501,7 @@ Round 2 (head 66f87e76ec): codex SHIP, GLM SHIP; the four side-swap mutants fail
 
 E2: both reviewers corrected the wording: the mass also brings its `g z cvd/cpd`. `evaporated_temperature`
 does so after ICON's unchanged solve, by returning the displaced dry air at `ta`. `evaporation_energy_flux`
-is transcribed; its compiled-oracle comparison comes with the lane.
+is bitwise equal to the compiled `compute_energy_fluxes` (`port/compare_energy_fluxes.py`, 1000 columns).
 
 | id | question (native step, default form) | Claude | GLM | codex | result |
 |---|---|---|---|---|---|
@@ -526,3 +526,17 @@ already carries. codex voted before C was proposed.
 Z1: "exact" covers the formulas and limiters. The surface fluxes stay the repo's shared surface layer
 (GLM, codex: promise no bitwise parity of a run). Z2: the published sensible heat stays uncorrected
 (codex). Z6: a missing `--column-lane` or another grid stops at the command line (GLM, codex).
+
+### Evidence for the lane (2026-12-23)
+
+- UNCOVERED by a compiled oracle: the composition in `tmx_step`, i.e. ICON's `Compute` (mo_vdf.f90:182-281) with
+  its call order and old/new arguments. It is checked by reading; ICON's object framework is not built here. The
+  single kernels it calls are bitwise.
+- E1 residual, `port/probe_lane.py energy`: synthetic moist windy state over terrain (320 cells, 12 levels, 600 s),
+  global mean sensible heat 127 W/m2 and `L_v E` 102 W/m2. In the energy the lane's sedimentation test uses
+  (`c_vd T + L_v q_v + g z + K`) the default misses -1.2 W/m2: -0.4 without any surface flux, most of the rest
+  because ICON heats air of heat capacity `c_v,moist`, 0.8 % above `c_vd` there. ICON's form misses -9.7 W/m2.
+  In ICON's own internal energy the default closes to 1e-12 (`test_default_closes_energy`).
+- The surface exchange is explicit, as in ICON. `port/probe_lane.py cold`: 230 K air at 10 m/s over 273-303 K
+  water, 50 m bottom layer, 12 steps: the lowest temperature never passes the water's at dt 600 s and 1800 s.
+- One simulated day from `config/icon_port/icon_nh_tmx.yaml` (1280 cells, 20 levels, dt 600 s) completes.
