@@ -10,6 +10,7 @@
 # Build + run the compiled ICON oracle of src/atm_phy_aes/mo_aes_phy_diag.f90 (droplet_number,
 # get_cvair; ForTress, CLAUDE.md RULE 6; .physics-validator/icon_oracle/aes_phy_diag_helpers/RULES.md).
 #   sbatch --export=ALL,EXPECT_SHA=$(git -C <job tree> rev-parse HEAD) build_run_aes_phy_diag_oracle.sbatch
+# The rebuilt outputs must equal the banked ones bitwise; BOOTSTRAP=1 (first banking only) skips that gate.
 # Builds (gfortran 10.2):
 #   oracle : -O0 -ffp-contract=off       -> liboracle.so
 #   r8     : oracle + -fdefault-real-8   -> control, outputs must be bitwise equal
@@ -72,11 +73,19 @@ for n in oracle r8 cov; do
 done
 $PY "$PV/run_oracle.py" compare "$OUT/fix_oracle" "$OUT/fix_r8" 2>&1 | tee "$OUT/compare_r8.log" || fail "compare oracle vs r8"
 $PY "$PV/run_oracle.py" compare "$OUT/fix_oracle" "$OUT/fix_cov" 2>&1 | tee "$OUT/compare_cov.log" || fail "compare oracle vs cov"
-if ls "$PV"/banked/*.npz > /dev/null 2>&1; then   # the banked outputs must not move
-  $PY "$PV/run_oracle.py" compare "$OUT/fix_oracle" "$PV/banked" 2>&1 | sed 's/^/banked: /' | tee "$OUT/compare_banked.log"
-  grep -q "RESULT compare .* BITWISE" "$OUT/compare_banked.log" || fail "banked fixtures moved"
+# Self-test of the comparison: one flipped bit in one output must make it fail.
+$PY "$PV/run_oracle.py" mutate "$OUT/fix_oracle" "$OUT/fix_mutant"
+$PY "$PV/run_oracle.py" compare "$OUT/fix_oracle" "$OUT/fix_mutant" > "$OUT/compare_mutant.log" 2>&1 || true
+if grep -q "RESULT compare .* 1 arrays differ" "$OUT/compare_mutant.log"; then
+  echo "selftest: mutated copy rejected: $(grep '^DIFF' "$OUT/compare_mutant.log" | tr '\n' ' ') $(tail -1 "$OUT/compare_mutant.log")"
 else
-  echo "banked: no banked fixtures in this commit yet"
+  fail "the comparison did not reject a copy with one flipped bit"
+fi
+if [ -n "${BOOTSTRAP:-}" ]; then
+  echo "banked: BOOTSTRAP run, no comparison with banked fixtures"
+else   # the banked outputs must exist and must not move
+  $PY "$PV/run_oracle.py" compare "$OUT/fix_oracle" "$PV/banked" 2>&1 | sed 's/^/banked: /' | tee "$OUT/compare_banked.log" || true
+  grep -q "RESULT compare .* BITWISE" "$OUT/compare_banked.log" || fail "banked fixtures missing or moved"
 fi
 
 (cd "$OUT/build/cov/obj" && $GCC/bin/gcov -b -c -o . mo_aes_phy_diag.o > "$OUT/gcov_stdout.txt" 2>&1) || fail "gcov"
@@ -87,7 +96,9 @@ objdump -dr --no-show-raw-insn "$OUT/build/oracle/obj/mo_aes_phy_diag.o" > "$OUT
 for r in droplet_number get_cvair; do
   echo "== __mo_aes_phy_diag_MOD_$r (gfortran 10.2.0 $FLAGS_ORACLE)"
   awk -v f="<__mo_aes_phy_diag_MOD_$r>:" '$0 ~ f {on=1; next} on && /^$/ {on=0} on' "$OUT/disasm_mo_aes_phy_diag.txt" \
-    | grep -E "minsd|maxsd|mulsd|divsd|addsd|subsd|comisd|sqrtsd|call|R_X86_64_PLT32" | sed -E 's/^ +[0-9a-f]+:\s+//' || true
+    | grep -E "minsd|maxsd|mulsd|divsd|addsd|subsd|comisd|sqrtsd|call|R_X86_64_PLT32" | sed -E 's/^ +[0-9a-f]+:\s+//' \
+    | tee "$OUT/sites_$r.txt" || true
+  [ -s "$OUT/sites_$r.txt" ] || fail "no arithmetic instructions extracted for $r"
 done > "$OUT/arithmetic_sites.txt"
 echo "arithmetic_sites: $(grep -c . "$OUT/arithmetic_sites.txt") lines, libm calls: $(grep -o -E 'PLT32\s+\w+' "$OUT/arithmetic_sites.txt" | sort | uniq -c | tr -s ' \n' ' ')"
 

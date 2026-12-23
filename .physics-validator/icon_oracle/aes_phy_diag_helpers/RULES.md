@@ -53,10 +53,13 @@ ICON's own code, compiled unchanged from the pinned clone
 - Three builds with gfortran 10.2.0: oracle `-O0 -ffp-contract=off`; control `+ -fdefault-real-8`;
   coverage `+ --coverage`. Common flags `-fPIC -cpp -ffree-line-length-none` (the last one because
   `mo_aes_sfc_indices.f90:38` is 139 characters long; it does not touch arithmetic).
-- Gates of the job (vote G1): no fixture is written if an output of a case not named `*_nonfinite`
-  is non-finite or if the oracle call changed an input array; the job fails if the control or the
-  coverage build differs from the oracle build in any byte of any array, or if a rebuilt output
-  differs from the banked one.
+- Gates of the job (vote G1): the run stops and the job fails at the first case with a non-finite
+  output (cases named `*_nonfinite` excepted) or with an input the oracle call changed (arrays, the
+  four droplet numbers, the tracer slots); the job fails if the control or the coverage build differs
+  from the oracle build in any byte of any array, if the banked files are missing, or if a rebuilt
+  output differs from a banked one (`BOOTSTRAP=1`, used once for the first banking, skips the last
+  two). Self-test in every run: a copy of the outputs with ONE bit of one value flipped must be
+  rejected by the comparison (`run_oracle.py mutate`).
 
 Build output: `/burg-archive/glab/users/pg2328/_icon2_build/aes_phy_diag_helpers/out/<job id>/`.
 
@@ -73,8 +76,8 @@ disassembly of the oracle object, `banked/arithmetic_sites.txt` (job 11922625).
 | T4 | `80000._wp/p` with `p = 0`, subnormal, negative, `-0` | IEEE division, ICON has no guard: `+inf` -> `MIN` gives 8; `-inf` or a negative ratio passes `MIN` and is squared | plain division, no clamp. `p = 0` and the smallest positive double are in `dn_default` / `dn_alt`; negative, `-0`, `+-inf`, NaN only in `dn_nonfinite` |
 | T5 | `IF (p .LT. 80000._wp) ... ELSE zn2*1.e6_wp` (:189) | branch on TRACED pressure; NaN `p` -> ELSE | hard: `jnp.where(p < 80000, upper, lower)`; RULE 5 switch for stage C (see "Switches") |
 | T6 | `lland = sftlf > 0`, `lglac = sftgif > 0`, `IF (lland .AND. .NOT. lglac)` (:170-182) | static surface masks, state-independent (RULE 5 out of scope); NaN, `-0.0`, negative -> false; smallest positive double -> true | exact boolean selection of `(cn1lnd, cn2lnd)` or `(cn1sea, cn2sea)`. A glacier cell with land takes the SEA numbers |
-| T7 | `1.e6_wp*(zn1+(zn2-zn1)*(EXP(...)))` and `zn2*1.e6_wp` | disassembly order: `subsd` (`zn2 - zn1`), `call exp`, `mulsd`, `addsd zn1`, `mulsd 1e6` | same order; do not factor `1e6` out or merge the two branches |
-| T8 | `get_cvair` (:232-237) | left-to-right `addsd` / `mulsd`: `qliq = qc + qr`; `qice = (qi + qs) + qg`; `qtot = (qvap + qice) + qliq`; `cv = ((cvd*(1 - qtot) + cvv*qvap) + clw*qliq) + ci*qice`; `cvair = cv*mair` | not ported (vote R2); recorded in case a bitwise form is ever asked for |
+| T7 | `1.e6_wp*(zn1+(zn2-zn1)*(EXP(...)))` and `zn2*1.e6_wp` | disassembly order: `subsd` (`zn2 - zn1`), `call exp`, `mulsd`, `addsd zn1`, `mulsd 1e6` (grouping only, as in T8) | same grouping; do not factor `1e6` out or merge the two branches |
+| T8 | `get_cvair` (:232-237) | GROUPING of the sums as written, left to right: `qliq = qc + qr`; `qice = (qi + qs) + qg`; `qtot = (qvap + qice) + qliq`; `cv = ((cvd*(1 - qtot) + cvv*qvap) + clw*qliq) + ci*qice`; `cvair = cv*mair`. Which operand of a single `addsd` / `mulsd` is the destination is the compiler's choice per instruction (it decides only which payload survives when BOTH operands are NaN; not claimed, no fixture has that) | not ported (vote R2); recorded in case a bitwise form is ever asked for |
 | T9 | physical constants are taken by MODULE OF IMPORT, never by name | `mo_aes_phy_diag.f90:17` imports `cvd, cvv, clw, ci` from `mo_physical_constants`. Compiled values (job 11922625): `cvd = 717.5999999999999` (0x1.66cccccccccccp+9), `cvv = 1407.95`, `clw = 4192.6641119999995`, `ci = 2106.0`. This `ci` is the sea-ice block value (`mo_physical_constants.f90:198`), NOT the 2108.0 of `mo_aes_thermo.f90:48` / `mo_aes_graupel.f90:72` | compare any repo constant with the banked `set_cvd / set_cvv / set_clw / set_ci` before use. `icon_aes_graupel_constants()["ci"]` (2108) is not this `ci`. Repo values for the measurement of stage B: `c_vd = 717.59`, `c_pv - R_v = 1384.49`, `c_pw = 4218`, `c_pi = 2106` |
 | T10 | tracer slots `iqv, iqc, iqi, iqr, iqs, iqg` are run-time indices (`mo_run_config`) | static index picks | species are passed by name; `cv_permuted` banks a 9-slot permuted layout |
 | T11 | default droplet numbers | `init_aes_cop_config` (`mo_aes_cop_config.f90:84-87`), compiled and returned: `cn1lnd, cn2lnd, cn1sea, cn2sea = 20, 180, 20, 80` [1e6 m-3] | config fields with these defaults (banked as `set_default_cn`) |
@@ -116,8 +119,12 @@ Size of the banked data: 249,076 bytes in total (five `.npz` files 244,665 bytes
 
 - Fixtures written: `RESULT fixtures 5 cases written to .../out/11922625/fix_oracle`.
 - Control `-fdefault-real-8` against oracle: `RESULT compare 5 cases BITWISE`. The two libraries are
-  the same file: `lib_oracle` and `lib_r8` both have sha256 `873e5533...4870003c`, so no
-  default-kind real exists in the compiled code.
+  byte-identical (`lib_oracle` and `lib_r8` both have sha256 `873e5533...4870003c`): under the tested
+  flags the option changes nothing in the object code, so this control cannot differ. That the option
+  reached the compiler is shown by gfortran's warning in the same log, printed between `built oracle`
+  and `built r8`: `... NUMERIC_STORAGE_SIZE ... is incompatible with option -fdefault-real-8`. (This
+  is not a statement that the sources hold no default-kind real: `mo_kind.f90:111-112` has two,
+  `= 1.0`, exact in either kind.)
 - Coverage build against oracle: `RESULT compare 5 cases BITWISE`.
 - Both branches are populated: `case dn_default: cells p<80000: 1801 of 1920, land-and-not-glacier
   columns: 15 of 48`; gcov counts over the three droplet cases: land branch 1600, sea branch 4160,
@@ -141,6 +148,7 @@ Not exercised, and not visible as a gcov line:
 - a partial or empty block range (`jcs > 1`, `jce < nproma`, `jcs > jce`), a second block or domain
   (`jb`, `jg` above 1): framework loop bounds, a kernel has none (vote B3);
 - `get_cvair` with non-finite input: no case (the routine has no branch, vote F2);
+- NaN payloads: which of two NaN operands survives an addition or a multiplication (rules T7, T8);
 - the operand order of the `MIN` at :180: not observable in any output (rule T2);
 - droplet numbers `cn*` that are negative, zero or non-finite;
 - `eval_aes_cop_config`, `print_aes_cop_config`, `init_sfc_indices` (compiled, never called).

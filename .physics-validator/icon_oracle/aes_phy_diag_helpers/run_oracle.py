@@ -2,12 +2,13 @@
 
     python run_oracle.py fixtures <liboracle.so> <outdir>
     python run_oracle.py compare <dirA> <dirB>        # bitwise, every array of every case
+    python run_oracle.py mutate <dirA> <dirB>         # copy of <dirA> with one bit of one output flipped
     python run_oracle.py coverage <mo_aes_phy_diag.f90.gcov> <gcov stdout> <out.txt>
 
 Each case writes <outdir>/<case>.npz: the fixture inputs (``in_*``), the settings and
 ICON's compiled constants (``set_*``) and the oracle outputs (``out_*``).  Gate (vote G1):
-no fixture is written if an output of a case not named ``*_nonfinite`` is non-finite or
-if the oracle call changed an input array.
+the run stops, and the job fails, at the first case with a non-finite output (cases named
+``*_nonfinite`` excepted) or with an input the oracle call changed.
 """
 import ctypes
 import pathlib
@@ -32,33 +33,35 @@ def ptr(a):
     return a.ctypes.data_as(P)
 
 
-def check_unchanged(name, fx, passed):
-    bad = [k for k, a in passed.items() if a.tobytes() != np.asarray(fx[k], dtype=np.float64).tobytes()]
+def check_unchanged(name, before, passed):
+    bad = [k for k, a in passed.items() if a.tobytes() != np.asarray(before[k], dtype=a.dtype).tobytes()]
     if bad:
-        raise SystemExit(f"case {name}: the oracle call changed the inputs {bad}; no fixture written")
+        raise SystemExit(f"case {name}: the oracle call changed the inputs {bad}; case not written")
 
 
 def run_dn(lib, name, fx, cn):
     n, k = fx["pfull"].shape
     a = {nm: fcopy(fx[nm]) for nm in ("sftlf", "sftgif", "pfull")}
-    acdnc, cn = np.zeros((n, k), order="F"), fcopy(cn)
-    lib.oracle_droplet_number(I(n), I(k), ptr(cn), ptr(a["sftlf"]), ptr(a["sftgif"]), ptr(a["pfull"]), ptr(acdnc))
-    check_unchanged(name, fx, a)
+    acdnc, a["cn"] = np.zeros((n, k), order="F"), fcopy(cn)
+    lib.oracle_droplet_number(I(n), I(k), ptr(a["cn"]), ptr(a["sftlf"]), ptr(a["sftgif"]), ptr(a["pfull"]),
+                              ptr(acdnc))
+    check_unchanged(name, dict(fx, cn=cn), a)
     return dict(acdnc=acdnc)
 
 
 def run_cv(lib, name, fx, iq):
     n, k, nt = fx["qtrc"].shape
     a = {nm: fcopy(fx[nm]) for nm in ("qtrc", "mair")}
-    cvair = np.zeros((n, k), order="F")
-    lib.oracle_get_cvair(I(n), I(k), I(nt), (I * 6)(*iq), ptr(a["qtrc"]), ptr(a["mair"]), ptr(cvair))
-    check_unchanged(name, fx, a)
+    cvair, iq_c = np.zeros((n, k), order="F"), np.array(iq, dtype=np.intc)
+    lib.oracle_get_cvair(I(n), I(k), I(nt), iq_c.ctypes.data_as(P), ptr(a["qtrc"]), ptr(a["mair"]), ptr(cvair))
+    check_unchanged(name, dict(fx, iq=iq), dict(a, iq=iq_c))
     return dict(cvair=cvair)
 
 
 def fixtures_mode(lib_path, outdir):
     lib = ctypes.CDLL(str(lib_path))
-    assert lib.oracle_wp_ok() == 1
+    if lib.oracle_wp_ok() != 1:
+        raise SystemExit("oracle: wp is not the C double")
     outdir = pathlib.Path(outdir)
     outdir.mkdir(parents=True, exist_ok=True)
     consts, default_cn = np.zeros(4), np.zeros(4)
@@ -83,7 +86,7 @@ def fixtures_mode(lib_path, outdir):
             note = f"tracers {mk['ntracer']}, slots {mk['iq']}"
         bad = [k for k, v in out.items() if not np.all(np.isfinite(v))]
         if bad and not name.endswith("_nonfinite"):
-            raise SystemExit(f"case {name}: non-finite oracle outputs {bad}; no fixture written")
+            raise SystemExit(f"case {name}: non-finite oracle outputs {bad}; case not written")
         arrs = {f"in_{k}": np.ascontiguousarray(v) for k, v in fx.items()}
         arrs.update({f"set_{k}": np.asarray(v) for k, v in {**icon, **st}.items()})
         arrs.update({f"out_{k}": np.ascontiguousarray(v) for k, v in out.items()})
@@ -115,6 +118,22 @@ def compare_mode(a, b):
                 print(f"DIFF {fa.stem}/{k}")
     print(f"RESULT compare {len(files)} cases {'BITWISE' if bad == 0 else f'{bad} arrays differ'}")
     return bad == 0
+
+
+def mutate_mode(a, b):
+    """Self-test input of ``compare``: every case of <a> copied to <b>, with the lowest bit of
+    the last value of ONE output array (first case, first ``out_*`` key) flipped."""
+    a, b = pathlib.Path(a), pathlib.Path(b)
+    b.mkdir(parents=True, exist_ok=True)
+    for i, f in enumerate(sorted(a.glob("*.npz"))):
+        z = dict(np.load(f))
+        if i == 0:
+            key = sorted(k for k in z if k.startswith("out_"))[0]
+            bits = np.ascontiguousarray(z[key]).view(np.uint64)
+            bits.flat[-1] ^= np.uint64(1)
+            z[key] = bits.view(np.float64)
+            print(f"mutant: {f.stem}/{key} last value, lowest bit flipped")
+        np.savez_compressed(b / f.name, **z)
 
 
 def coverage_mode(gcov_file, gcov_stdout, out_txt):
@@ -167,6 +186,8 @@ if __name__ == "__main__":
         fixtures_mode(sys.argv[2], sys.argv[3])
     elif sys.argv[1] == "compare":
         sys.exit(0 if compare_mode(sys.argv[2], sys.argv[3]) else 1)
+    elif sys.argv[1] == "mutate":
+        mutate_mode(sys.argv[2], sys.argv[3])
     elif sys.argv[1] == "coverage":
         coverage_mode(*sys.argv[2:5])
     else:
