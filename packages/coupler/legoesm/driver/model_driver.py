@@ -2722,6 +2722,7 @@ class ModelDriver:
                 grid=config.grid._replace(grid_type=canonical_grid_type),
             )
         config.validate_icon_vdiff_lane()
+        config.validate_icon_tmx_lane()
         self.config = config
         # Cube-vertex halo fill is a module global read at trace time, so it
         # is applied here, before anything is traced.  Only the cubed-sphere

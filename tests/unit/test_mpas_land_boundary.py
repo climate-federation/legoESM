@@ -274,7 +274,8 @@ def test_the_admissible_set_matches_the_hand_written_split():
     from legoesm.atmosphere.physics.turbulence.integration import (
         schemes_accepting_surface_flux,
     )
-    assert set(schemes_accepting_surface_flux()) == set(_LAND_FLUX_ACCEPTED)
+    # icon_tmx takes the flux too, but only on the ICON-grid lane (test_icon_nh_driver_lane.py)
+    assert set(schemes_accepting_surface_flux()) == {*_LAND_FLUX_ACCEPTED, "icon_tmx"}
     assert not set(schemes_accepting_surface_flux()) & set(_LAND_FLUX_REFUSED)
 
 
@@ -347,6 +348,14 @@ def test_land_fluxes_actually_reach_every_scheme_the_guard_admits(
     assert (dq_wetter > dq_with).all(), (
         f"{scheme}: raising the land latent flux from 40 to 400 W/m2 must "
         "moisten the surface layer more; the hand-over has the wrong sign")
+
+
+def test_icon_tmx_is_refused_off_the_icon_grid(mpas_mesh, sigma_coord, mpas_state):
+    """Here nothing would apply the surface fluxes that scheme publishes."""
+    fn = _make_mpas_turbulence(TurbulenceConfig(scheme="icon_tmx"), 300.0)
+    with pytest.raises(ValueError, match="ICON-NH column lane"):
+        fn(mpas_state, mpas_mesh, sigma_coord,
+           forcing={"T_sfc": jnp.full((mpas_state.T.data.shape[0],), 300.0)})
 
 
 def test_mpas_turbulence_beta_one_bit_identical(mpas_mesh, sigma_coord,

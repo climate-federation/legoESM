@@ -104,6 +104,10 @@ from legoesm.atmosphere.physics.microphysics.icon_aes_graupel import (
 from legoesm.atmosphere.physics.microphysics.icon_switches import Switches, if_
 from legoesm.atmosphere.physics.microphysics.icon_switches import fmax_gf10 as fmax
 from legoesm.atmosphere.physics.microphysics.icon_switches import fmin_gf10 as fmin
+from legoesm.atmosphere.physics.turbulence.config import SurfaceLayerConfig
+from legoesm.atmosphere.physics.turbulence.output import TurbulenceOutput
+from legoesm.atmosphere.physics.turbulence.pbl_height import diagnose_pbl_height
+from legoesm.atmosphere.physics.turbulence.surface_layer import surface_moisture_flux
 from legoesm.core.smooth import abs_tanh, sqrt_positive_part_rel, stable_div, validate_smoothing_width
 from legoesm.timestepping.tridiagonal import thomas_solve
 
@@ -217,6 +221,30 @@ class IconTmxConfig(NamedTuple):
     comparison_rel_width: float = 0.01       # fract_ice > 0.5: C1 step over width*(|a|+|b|)
     ri_abs_width: float = 0.01               # ABS(Ri) -> Ri tanh(Ri/w) [1]
     icon_exact: bool = False                 # True: ICON's form where the default corrects it (icon_tmx_horizontal)
+
+
+class IconTmxLaneConfig(NamedTuple):
+    """``turbulence='icon_tmx'``: ICON's closure and the repo surface layer that feeds it."""
+
+    kernel: IconTmxConfig = IconTmxConfig()
+    surface: SurfaceLayerConfig = SurfaceLayerConfig()
+
+
+def icon_tmx_turbulence(u, v, T, q_v, p_full, p_half, z_full, z_half, T_sfc, q_sfc, rho, dt, config,
+                        *, surface_flux):
+    """Column-physics half of TMX: own the surface exchange, change nothing (vote X2).
+
+    TMX mixes edge winds and ``w`` across cells, so it runs on the native state after the
+    column physics (``dynamics/gcm/icon_nh_tmx.py``) with ``surface_flux`` = ``(tau_x, tau_y,
+    shflx, lhflx, ustar)`` as its lower boundary. All tendencies here are zero and
+    the diffusivities, not known here, are NaN. The boundary-layer height is the shared diagnostic.
+    """
+    _, _, shflx, lhflx, ustar = surface_flux
+    zero, unknown = jnp.zeros_like(T), jnp.full_like(T, jnp.nan)
+    return TurbulenceOutput(du_dt=zero, dv_dt=zero, dT_dt=zero, dq_v_dt=zero, Km=unknown, Kh=unknown,
+                            shflx=shflx, lhflx=lhflx, ustar=ustar,
+                            h_pbl=diagnose_pbl_height(T, q_v, u, v, p_full, z_full),
+                            evap_sfc=surface_moisture_flux(config.surface, lhflx, T_sfc))
 
 
 TMX_WIDTH_FIELDS = ("limiter_rel_width", "positive_part_rel_width", "comparison_rel_width", "ri_abs_width")

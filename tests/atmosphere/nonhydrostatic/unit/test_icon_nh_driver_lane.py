@@ -19,6 +19,7 @@ import jax.numpy as jnp  # noqa: E402
 from legoesm.atmosphere.dynamics.gcm.icon_nh_column import (  # noqa: E402
     ICONColumnModel, ICONColumnState, ICONPressureCoord, cell_wind, edge_normal_tendency,
 )
+from legoesm.core.state import MPAS_SFC_DIAG_EXTRA_KEYS  # noqa: E402
 
 RES, NLEV, DT = 2, 8, 1800.0
 
@@ -172,6 +173,9 @@ def test_wind_transfer_is_frame_consistent_near_the_pole(tmp_path):
     # the moist lane needs reported sedimentation fluxes (owner decision)
     (dict(microphysics="kessler", convection="sbm"), "sedimentation fluxes"),
     (dict(microphysics="kessler", turbulence="louis"), "sedimentation fluxes"),
+    # icon_tmx is exempt itself (user decision 2026-12-22), what runs next to it is not
+    (dict(microphysics="kessler", turbulence="icon_tmx", convection="sbm"), "sedimentation fluxes"),
+    (dict(turbulence="icon_tmx"), "sedimentation fluxes"),
     (dict(microphysics="sundqvist"), "sedimentation fluxes"),
     (dict(microphysics="kessler", physics_update_steps=2, rad_update_steps=2),
      "no longer match the water moved"),
@@ -569,7 +573,8 @@ def test_passive_tracers_keep_the_dry_thermodynamics(tmp_path):
                                   np.asarray(st.native.theta_v * st.native.exner))
 
 
-def test_moist_driver_run_keeps_dry_mass_and_restarts_bitwise(tmp_path):
+@pytest.mark.parametrize("turbulence", ["none", "icon_tmx"])
+def test_moist_driver_run_keeps_dry_mass_and_restarts_bitwise(tmp_path, turbulence):
     """Kessler + gray radiation, 2 days straight vs 1 + checkpoint + 1:
     dry air mass exact to round-off over the run (water comes and goes with
     the surface fluxes and rain), native state and tracers bitwise."""
@@ -577,7 +582,7 @@ def test_moist_driver_run_keeps_dry_mass_and_restarts_bitwise(tmp_path):
     for name, days in (("c", 2.0), ("a", 1.0)):
         d = tmp_path / name
         d.mkdir()
-        drv = _driver(d, days=days, checkpoint_days=1, microphysics="kessler")
+        drv = _driver(d, days=days, checkpoint_days=1, microphysics="kessler", turbulence=turbulence)
         dm0, dry0 = _masses(drv.model, drv.state.native)
         assert drv.run() == "COMPLETED"
         runs[name] = drv
@@ -591,7 +596,7 @@ def test_moist_driver_run_keeps_dry_mass_and_restarts_bitwise(tmp_path):
             assert abs(dm1.sum() / dm0.sum() - 1.0) > 1e-9      # water moved mass
     b = tmp_path / "b"
     b.mkdir()
-    drv_b = _driver(b, days=1.0, checkpoint_days=1, microphysics="kessler")
+    drv_b = _driver(b, days=1.0, checkpoint_days=1, microphysics="kessler", turbulence=turbulence)
     step, day = drv_b.load_checkpoint(tmp_path / "a" / "checkpoint_day_0001.npz")
     assert drv_b.run(start_step=step, start_day=day) == "COMPLETED"
     nc, nb = runs["c"].state.native, drv_b.state.native
@@ -879,3 +884,43 @@ def test_moist_lane_buoyancy_uses_the_shared_density_temperature(monkeypatch):
                         lambda T, d, *a, **k: seen.append(sorted(d)) or real(T, d, *a, **k))
     icol.tv_factor(tr_, names)
     assert seen and "q_v" in seen[0]
+
+
+def test_icon_tmx_step_applies_the_published_surface_fluxes(tmp_path):
+    """One driver step with the scheme on and off from a windy state: the lowest wind slows,
+    dry air is kept, and the water gained is the published evaporation minus the rain."""
+    new, water = {}, {}
+    for name in ("none", "icon_tmx"):
+        (tmp_path / name).mkdir()
+        drv = _driver(tmp_path / name, microphysics="kessler", turbulence=name, days=DT / 86400.0)
+        col, g = drv.model, drv.model.grid
+        assert (col.tmx is None) == (name == "none")
+        nat = drv.state.native
+        east = np.cross([0.0, 0.0, 10.0], np.asarray(g.edge_xyz))       # 10 m/s solid rotation
+        nat = nat._replace(vn=nat.vn + jnp.sum(g.primal_normal_xyz * east, axis=1)[:, None])
+        drv.state = col._view(nat)
+        dm0, dry0 = _masses(col, nat)
+        assert drv.run() == "COMPLETED"
+        new[name] = drv.state.native
+        dm1, dry1 = _masses(col, new[name])
+        assert abs(dry1.sum() / dry0.sum() - 1.0) < 1e-13
+        water[name] = dm1.sum() - dm0.sum()
+        if name == "icon_tmx":
+            d = dict(zip(("precip", *MPAS_SFC_DIAG_EXTRA_KEYS), col._sfc_diag[2:]))
+            flux = {k: np.asarray(getattr(d[k], "data", d[k]))
+                    for k in ("precip", "evap_sfc", "shflx_sfc", "taux_sfc", "tauy_sfc")}
+            area = np.asarray(g.cell_area)
+            gain = DT * float((area * (flux["evap_sfc"] - flux["precip"])).sum())
+            np.testing.assert_allclose(water[name], gain, rtol=1e-6)
+            assert np.abs(flux["taux_sfc"]).max() > 1e-3 and np.abs(flux["shflx_sfc"]).max() > 1.0
+    assert abs(water["icon_tmx"]) > 100.0 * abs(water["none"])
+    low = {k: float((np.asarray(n.vn[:, -1]) ** 2).mean()) for k, n in new.items()}
+    assert low["icon_tmx"] < 0.95 * low["none"], low
+
+
+@pytest.mark.parametrize("lane", [dict(), dict(discretization="icon", model_type="nonhydrostatic")])
+def test_icon_tmx_needs_the_icon_column_lane(lane):
+    from legoesm.driver.config import DycoreConfig, ExperimentConfig
+    assert ExperimentConfig().turbulence != "icon_tmx"
+    with pytest.raises(ValueError, match="icon_tmx"):
+        ExperimentConfig(turbulence="icon_tmx", dycore=DycoreConfig(**lane)).validate_strict()

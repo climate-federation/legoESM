@@ -512,3 +512,17 @@ is transcribed; its compiled-oracle comparison comes with the lane.
 Y3: codex found that A creates momentum inside its band. C is exact and smooth without a parameter; it
 replaces X3's separate rule for dew (dew leaving with the layer wind), whose turbulent momentum the stress
 already carries. codex voted before C was proposed.
+
+| id | question (selector `turbulence="icon_tmx"`) | Claude | GLM | codex | result |
+|---|---|---|---|---|---|
+| Z1 | exact ICON: one run-level bool selecting ICON's formulas and zero widths (A), formulas only (B), Python override only (C) | A | A | A | A |
+| Z2 | heat handed to TMX by default: `shflx + lhflx - L_v evap` as the other schemes (A), `shflx` alone (B); exact form always `shflx` | A | A | A | A |
+| Z3 | `Km`, `Kh` of the column-physics output, not known there: NaN (A), zero (B) | A | A | A | A |
+| Z4 | with `microphysics="none"`: refuse like every water-moving scheme of this lane (A), allow (B) | A | A | A | A |
+| Z5 | committed run file: only what the lane needs (A), built on an AMIP deck (B) | A | A | A | A |
+| Z6 | `run_amip --discretization icon` implies the nonhydrostatic model (A), separate JSON and script (B) | A | A | A | A |
+| Z7 | name `icon_tmx_exact` | A | not asked | A | A |
+
+Z1: "exact" covers the formulas and limiters. The surface fluxes stay the repo's shared surface layer
+(GLM, codex: promise no bitwise parity of a run). Z2: the published sensible heat stays uncorrected
+(codex). Z6: a missing `--column-lane` or another grid stops at the command line (GLM, codex).
