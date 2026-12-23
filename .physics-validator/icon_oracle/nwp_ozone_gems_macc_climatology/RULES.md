@@ -1,0 +1,302 @@
+# ICON NWP ozone for radiation (GEMS/MACC climatology, o3_pl2ml, o3_timeint) - ForTress rules (CLAUDE.md RULE 6)
+
+Reference: ICON release-2026.10 at `7de853356c97db40d9f57105c58e72c3bf822cb0`, files
+`src/atm_phy_schemes/mo_o3_util.f90` (1809 lines), `mo_o3_gems_data.f90`, `mo_o3_macc_data.f90`.
+State of this file: **stage A is done** (compiled oracle, banked fixtures, controls, coverage).
+There is no JAX port yet; stages B to E follow. Read `## HANDOFF` at the end first.
+
+What the scheme does: it gives radiation the ozone mass mixing ratio [kg/kg] on model levels.
+`calc_o3_gems` takes monthly zonal-mean ozone tables (GEMS and MACC, 64 latitudes x 91 pressure
+levels x 12 months), interpolates in time and latitude, redistributes the ozone column onto the model
+layers as a pressure integral, adds DWD's stratospheric tuning and shifts ozone to follow the
+diagnosed thermal tropopause. `o3_timeint` and `o3_pl2ml` do the same job for an ozone climatology
+read from a file on pressure levels (two-month blend, then a column-integral-preserving remap).
+
+## Scope: one row per routine (votes V2, V12; details in `docs/icon_port/schemes/nwp_ozone_gems_macc_climatology.json`)
+
+| routine (mo_o3_util.f90) | line | decision |
+|---|---|---|
+| `o3_interface` | 72 | not applicable - host dispatch on `irad_o3` and scheduling of the file read; its kernels are the three rows marked "port" |
+| `o3_timeint` | 258 | port (stage B); oracle banked |
+| `o3_pl2ml` | 294 | port (stage B); oracle banked |
+| `o3_zl2ml` | 523 | not applicable - no caller in ICON 2026.10 (`mo_nwp_phy_init.f90:63,1205`, USE and CALL commented out) |
+| `calc_o3_clim` | 576 | not applicable - deprecated GME T5 climatology. PROVISIONAL, see OPEN FOR COORDINATOR O1 |
+| `o3_par_t5` | 756 | same (called only by `calc_o3_clim`) |
+| `legtri_vec` | 974 | same (called only by `calc_o3_clim`) |
+| `calc_o3_gems` | 1097 | port (stage B); oracle banked |
+
+The two data modules contain no routine. Their tables are packaged (O3). Two pieces of ICON that
+`calc_o3_gems` and `o3_timeint` need live outside the scheme's three files and are run by the oracle
+as well: the ozone tuning set-up of `configure_atm_phy_nwp`
+(`src/configure_model/mo_atm_phy_nwp_config.f90:588-699`) and the time weights
+(`src/shared/mo_bcs_time_interpolation.f90:44`). Whether stage B ports them is O2 and O3.
+
+Search before building (RULE 4), run in the edit tree on 2026-12-23:
+`grep -rIl -i -E 'rghg7|o3_gems|o3_macc|o3_pl2ml|calc_o3|o3_timeint|gems.*ozone|ozone.*gems|su_ghgclim|icpl_o3|itune_o3|fac_ozone|shapefunc_ozone' packages src/legoesm .physics-validator tests scripts docs`
+returned nothing: no table, no routine and no oracle of this lineage exists in the repository. Same
+process, other lineage: `radiation/ozone_cariolle.py` (its `cariolle_month_weights` puts the months
+on day 15 of a no-leap calendar, which is not ICON's rule - see T13), `ozone_mls.py`, `ozone_ml.py`.
+For the fixture generator: `tiedtke_bechtold/fixtures.py::level_indices` computes k850 by the same
+ICON rule but does not return it and belongs to another oracle, so the six-line rule is written again
+in `fixtures.py::k850`.
+
+## Oracle
+
+- **O1 whole files.** `mo_o3_util.f90`, `mo_o3_gems_data.f90`, `mo_o3_macc_data.f90` are compiled
+  unmodified, with the real `mo_kind`, `mo_physical_constants`, `mo_impl_constants(_grf)`,
+  `mo_bcs_time_interpolation`, iconmath `mo_math_constants` / `mo_math_types`, fortran-support
+  `mo_iconlib_kind` and the mtime library (C and Fortran) at the commits ICON pins as submodules
+  (mtime `9e4c2bf28a`, iconmath `a66ba16b44`, fortran-support `f15d8eb5e6`; clones under
+  `/burg-archive/glab/users/pg2328/_icon2_build/nwp_ozone_gems_macc_climatology/ext/`).
+  `stubs.f90` stands in for the 16 framework modules `mo_o3_util` USEs: storage, switches and
+  loop bounds only (one block, `nproma = ncol`), no arithmetic.
+- **O2 wrapper.** `oracle_wrapper.f90` has BIND(C) entry points that fill ICON's types from plain
+  arrays and call the public ICON routines `calc_o3_gems`, `o3_timeint`, `o3_pl2ml` and
+  `calculate_time_interpolation_weights`. No arithmetic is typed in it.
+- **O3 tables.** `extract_tables.py` parses the Fortran literals of `rghg7`, `rghg7_macc` and of
+  the `zrefp`, `zmday`, `zytime` PARAMETER arrays local to `calc_o3_gems` with Python `float`
+  and writes `packages/atmosphere/legoesm/atmosphere/physics/radiation/data/icon_o3_gems_macc.npz`
+  (float64, 1,046,494 bytes) with a `.json` sidecar (ICON commit, source sha256, per-array sha256,
+  licence Apache-2.0 of the ECMWF-derived files). The oracle job compares all 139,891 values bitwise
+  with the compiled code (the tables as module variables, the three local arrays through a
+  wrapper routine that INCLUDEs the declaration span `mo_o3_util.f90:1112-1148`), and the committed
+  file with a fresh extraction.
+- **O4 tuning set-up.** The wrapper INCLUDEs `mo_atm_phy_nwp_config.f90:588-699` byte for byte
+  (sha256 in `banked/manifest.txt`), with local variables of ICON's names. It yields `fac_ozone`,
+  `shapefunc_ozone`, `ozone_maxinc` and the `itune_o3` that ICON resets to 0 unless `irad_o3` is
+  7, 79 or 97. The fixtures feed these outputs to `calc_o3_gems`, so no `irad_o3` x `itune_o3`
+  combination that ICON cannot produce is banked.
+- **O5 abort.** The stub of `finish` counts the call and returns. A case with a count above 0 banks
+  the count and its inputs only (ozone is stored as NaN): what ICON computes after an abort is not
+  defined.
+- **O6 builds** (gfortran 10.2.0, `scripts/cluster/icon_physics/build_run_o3_gems_oracle.sbatch`):
+  `oracle` = `-O0 -ffp-contract=off` (source of the bank); `r8` = oracle + `-fdefault-real-8`;
+  `guard` = oracle + `-finit-real=snan -finit-integer=-9999999 -fcheck=bounds`; `cov` = oracle +
+  `--coverage`. mtime is built once with the plain flags and linked into all four (vote V13).
+
+## Translation rules found so far (pattern, guard, emission)
+
+Stage A reads these off the Fortran; none is applied or verified yet. Stage B turns each into
+code, checks it bitwise and adds its audit record. "Static" means the value does not depend on
+traced model state (table grid, date, options, latitude, reference heights).
+
+| ID | ICON pattern (mo_o3_util.f90 unless noted) | Guard | JAX emission |
+|---|---|---|---|
+| T1 | Month selection :1234-1270: `IDY = day-1`; February uses `IF(IDY == 28) IDY=IDY-1` and the literal `1452.8571`; `MOD(ZXTIME, 525960)`; three branches give `im1, im2, ztimi`; knots with `<=` | date is host input, never traced | plain Python/NumPy float64 in ICON's operation order before tracing |
+| T2 | Climatology half levels :1273-1285: `ZPRESH(0)=0`, `ZPRESH(91)=110000`, else `(zrefp(k)+zrefp(k+1))*0.5` | static | constant array |
+| T3 | Latitudes :1290-1295: `zlatint = 180/64`; `zlat(jl) = (-90+0.5*zlatint+(jl-1)*zlatint)*deg2rad`, jl = 0..65 | static; the array keeps lower bound 0 | constant array of 66 values, index not rebased |
+| T4 | Table preparation :1300-1510 per `irad_o3` arm (7 and 10: GEMS; 9: MACC; 79, 97: blend with the masks `wfac_lat`, `wfac_p`, `wfac_tr`, `wfac_p_tr`, `wfac_p_tr2`, `wfac_p_mst`, `tuneo3_1`, `tuneo3_2`, `wfac_p_ant`, the `MERGE(.., 0, im1==11)` and `im>=1 .AND. im<=5` terms, `trfac`), then `* (ZPRESH(JK)-ZPRESH(JK-1))`; pad rows 0 and 65 copy rows 1 and 64 | static; `irad_o3` in {7, 9, 79, 97, 10} - any other value leaves `zozn` unassigned in ICON | NumPy on constants with the same operation order (`amo3/amd * trfac * (..)` left to right; `wfac_lat**2` as `x*x`); Python `if` on options and months; `ValueError` on another `irad_o3` |
+| T5 | Latitude interpolation :1538-1547: `zjl = 1+(rad2deg*lat+90-.5*zlatint)/zlatint`; `INT(zjl)` (truncation; `zjl >= 0.5` for lat >= -90 deg); `a + (b-a)/(zlat(i)-zlat(i+1))*(zlat(i)-lat)` | latitude is a grid property, not traced | index pick exact; weight linear in lat |
+| T6 | Column accumulation :1560-1570: `zozovi(k) = zozovi(k-1) + zo3(k)`, top to bottom | - | sequential left-to-right sum (not a tree or pairwise reduction) |
+| T7 | Redistribution :1587-1631: for each model interface find `jkk` with `RCLPR(jkk) <= p < RCLPR(jkk+1)`; `zint`; for `3 <= jkk <= 88` the spline-like form with `z1`, `z2`, `zgrad` and `zint**2`, else linear | `0 <= p < 110000 Pa`, see U1; the level pick depends on TRACED pressure | hard form = exact pick; `zint**2` as `zint*zint`; stage C decides the smooth form (the function is continuous at the knots) |
+| T8 | `o3 = (zviozo(jk)-zviozo(jk-1))/dpres_mc` :1641 | - | same |
+| T9 | Tuning :1645-1650: `zadd = MIN(ozone_maxinc, o3*fac_ozone(jk)*MERGE(shapefunc, 1, fac_ozone(jk) > 0))` under `itune_o3 >= 1` | `MERGE` condition static; the `MIN` caps a TRACED value | gfortran 10.2 operand order `fmin_gf10(maxinc, x)`; stage C smooths the cap |
+| T10 | Tropopause coupling :1662-1796 (`icpl_o3_tp` 1 or 2): layer thickness and lapse rate :1667-1669; WMO search with the -2 K/km threshold and the 2 km check :1685-1711; sharpness weight :1706-1708; 100 hPa level and `wfac2` :1715-1725; copy `o3_clim` :1733-1735; shift by at most `o3_shift = 12500 Pa` :1736-1789 | latitude threshold 25 deg static; everything else switches on TRACED temperature and pressure | hard form first; `SUM(deltaz(jc,jk1:jk-1))` is recomputed for every `jk1` as an ascending sum from `jk1` (not a running sum); `MIN/MAX` operand order per site (:1707-1708); stage C smooths |
+| T11 | `o3_pl2ml` :294-521: constant value above the first / below the last climatology level; linear interpolation `(zdp1*o(jkk-1)+zdp2*o(jkk))/(zdp1+zdp2)`; climatology integral down to `pph(:,klev)` (the interface ABOVE the lowest layer, :473, :487), model integral down to `pph(:,klev+1)` :498-503; `zozonem/zozintm*zozintc` | level picks on TRACED pressure | hard form exact, sequential sums; stage C |
+| T12 | `o3_timeint` :287-288: `w1*ext(:,:,m1+1) + w2*ext(:,:,m2+1)` with months 0..13 stored at 1..14 | static weights | same, index rebased |
+| T13 | Time weights, `mo_bcs_time_interpolation.f90:44-122`: seconds since the start of the month incl. `ms/1000`; first half (`<=` the middle) `w1 = (mid - s)/(mid + mid_prev)`, `w2 = 1-w1`, months `m-1, m`; second half `w2 = (s - mid)/(mid + mid_next)`, `w1 = 1-w2`, months `m, m+1`; month lengths from the calendar | static; outside the scheme's files (O3 below) | Python before tracing |
+| T14 | Tuning set-up, `mo_atm_phy_nwp_config.f90:588-699`: constants per `irad_o3`/`itune_o3`; `fac_ozone` from the reference mid-level height with `sin(..)**2`, `cos(..)**2` and strict inequalities; `shapefunc_ozone` with `COS(lat*90/tune_lat)**2` or `1 - 1*(COS(..))**0.25` | static; outside the scheme's files (O2 below) | NumPy before tracing; `**2` as `x*x`, `**0.25_wp` through `pow` (glibc hooks for the bitwise comparison) |
+
+`calc_o3_gems`, `o3_pl2ml` and `o3_timeint` contain no `exp`, `log`, `sqrt` or non-integer power:
+their bitwise comparison needs IEEE add, multiply and divide only.
+
+Traps recorded for stage B (RULE 6 list):
+
+- **U1, measured.** An interface pressure above 110000 Pa sets `l_found` but leaves `zviozo`
+  unassigned (:1613-1615); a pressure of exactly 110000 Pa matches neither branch (:1597-1598,
+  :1613). `:1641` then reads the unassigned value. Job 11922672, probe: the plain build returns
+  -6.49e-05 kg/kg and zeros in the 5 affected layers (a negative ozone mixing ratio), the guard
+  build NaN. ICON's result there is undefined; what the port does is a stage-B vote.
+- **U2.** `deltaz` and `dtdz` are assigned for levels 1..nlev-1 (:1665-1671). A tropopause test at
+  `jk >= nlev-1` reads the unassigned `dtdz(nlev)` (:1689 or :1706). The search starts at k850, so
+  this needs k850 >= nlev-1 (the third-lowest full level at least 1457 m above ground) and a
+  full-level pressure below 375 hPa there: a very coarse grid over very high ground.
+- **U3.** A model top below the 100 hPa level with a tropopause found gives `k100 = -1` and
+  `finish('100 hPa level not found!')` (:1729-1730, :1796). A JAX kernel cannot abort inside
+  `jit`: stage-B vote. Banked as `gems_low_top` (count 1).
+- **U4.** `irad_o3` outside {7, 9, 79, 97, 10} leaves `zozn` unassigned (no `CASE DEFAULT`, :1300-1504).
+- **U5.** 29 February is treated as 28 February; the February day length is the literal 1452.8571.
+- **U6.** The climatology integral of `o3_pl2ml` stops at `pph(:,klev)`, the model integral at
+  `pph(:,klev+1)`: the remap is not exactly column-conserving. Port it as it is.
+- **U7.** `MIN/MAX` on traced values: `:1646` (`ozone_maxinc` first), `:1707-1708` (`1` first, `0`
+  first). On constants: `:1472-1481`. No fixture carries NaN or signed zeros, so the gfortran 10.2
+  operand-order rule is not exercised by this bank.
+
+## Fixtures (votes V8-V11; `fixtures.py`, all synthetic and deterministic, no random numbers)
+
+Banked under `banked/`, written by job 11922663 and reproduced bitwise by job 11922672. Oracle
+outputs are the arrays `out_*` with the case as leading axis; inputs carry their own names.
+
+| file | what | cases x columns x levels | bytes |
+|---|---|---|---|
+| `gems_table_grid.npz` | `calc_o3_gems` on the climatology's own grid (64 table latitudes + both poles, interfaces on the climatology half levels 0..90), tuning and tropopause coupling off: isolates month selection, table preparation, latitude interpolation | 17 x 66 x 90 | 745,541 |
+| `gems_columns.npz` | `calc_o3_gems` on 50 hydrostatic columns (top 75 km, heights `75000*(k/90)**2`, 10 tropopause shapes, surface pressure 420..1085 hPa, latitudes on and next to 0, 20, 25, 30, 45, 60, 90 deg): 11 dates, `irad_o3` 7/9/79/97/10, `itune_o3` 0..4, `icpl_o3_tp` 0/1/2, one `l_scm_mode` case | 31 x 50 x 90 | 1,137,586 |
+| `gems_near_top.npz` | model top 14 km above 3 km high ground: the 2 km WMO check runs out of levels; a column without tropopause | 3 x 6 x 40 | 14,162 |
+| `gems_low_top.npz` | model top below 100 hPa: `finish` count 0 without coupling, 1 with `icpl_o3_tp` 1 and 2 | 3 x 8 x 40 | 16,532 |
+| `tune_setup.npz` | the tuning set-up alone, mid-level heights on every multiple of 500 m, latitudes on and one ulp beside 30 and 45 deg | 14 x 49 latitudes x 72 levels | 3,022 |
+| `pl2ml.npz` | `o3_pl2ml`: the 50 columns against a 40-level and a short 25-level climatology grid, model levels exactly on climatology levels, one case with `opt_o3_initval` and `jcs = 2, jce = ncol-1` | 3 x 50 x 90 | 185,568 |
+| `timeint.npz` | `o3_timeint` and ICON's time weights for 34 dates over the proleptic Gregorian, 365-day and 360-day calendars | 34 dates x 5 columns x 40 levels | 73,217 |
+
+Total banked: 2,175,628 bytes of fixtures plus the 1,046,494-byte table file. The 11 dates reach
+every branch of the month selection (before mid-January, exactly on the January and July knots,
+29 February, the months that switch each `MERGE` term, after mid-December, 31 December 23:59).
+`irad_o3 = 10` (`io3_art`) reaches `calc_o3_gems` only through the ART call
+`mo_nh_interface_nwp.f90:1082`; it is banked as a kernel case. The short climatology grid of
+`pl2ml.npz` ends at 45000 Pa, which is synthetic (ICON's reader ends every grid at 125000 Pa,
+`mo_bc_ozone.f90:517`); it is the only way to reach the `MIN(jk1-1, nlev_pres)` clamp at :487.
+
+## Evidence (job 11922672 on commit `6ecbcc0c1b`, node g006, log `oracle_11922672.log`)
+
+All job logs are in `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/nwp_ozone_gems_macc_climatology/`.
+
+- Tables: `RESULT tables compiled vs extracted: BITWISE (139891 values)` and
+  `RESULT tables committed vs extracted: BITWISE (5 arrays + sidecar)`.
+- Fixtures written by the oracle build: `RESULT fixtures 7 families written to .../fix_oracle`;
+  `gems_columns` finish counts `[0]`, `gems_near_top` `[0]`, `gems_low_top` `[0, 1]`.
+- Controls: `RESULT compare BITWISE (7 files)` four times (oracle against r8, guard, cov, and
+  against `banked/`). The r8 library is byte-identical to the oracle library
+  (`lib_oracle` = `lib_r8` = `13ab907b17...` in `banked/manifest.txt`): the ICON sources have no
+  default-kind real.
+- Guard validated on a known uninitialised read:
+  `RESULT probe guard build VALIDATED: ordinary column finite and bitwise equal in both builds = True`,
+  with NaN in exactly the layers whose lower interface is at or above 110000 Pa
+  (`[85, 86, 87, 88, 89]` for a 1120 hPa surface, `[89]` for a 1100 hPa surface). So the bitwise
+  equality of oracle and guard on the bank shows that no banked number depends on an uninitialised
+  real or integer local or on an out-of-bounds read.
+- The tropopause coupling acts: it changes 33 of the 50 columns (`d00_79_2_1` against
+  `d00_79_2_0`); the unchanged shapes poleward of 25.1 deg are `none` (no tropopause between 375
+  and 100 hPa) and `weak` (sharpness weight 0). The 2 km rule rejected a tropopause candidate
+  (:1696) 292 times over the two coverage passes.
+- Harness sanity, a one-off check on job 11922647's files, not a test: on the table grid the
+  oracle returns `amo3/amd * (rghg7(im2) + ztimi*(rghg7(im1)-rghg7(im2)))` to a relative
+  2.5e-12 for `irad_o3 = 7` on 2021-01-05 and 9.4e-13 for `irad_o3 = 9` on 2021-11-25
+  (64 latitudes x 90 levels); the pole columns equal the edge rows exactly.
+- Reproducible: the content sha256 of each fixture file (`banked/manifest.txt`) is the same in
+  jobs 11922663 (node g064) and 11922672 (node g006).
+
+## UNCOVERED (`banked/coverage.txt`, gcc 10.2 `gcov -b -c` of the cov build over all fixtures)
+
+Lines executed: `o3_timeint` 7 of 8, `o3_pl2ml` 67 of 67, `calc_o3_gems` 278 of 285, tuning set-up
+span 69 of 70. Never reached by any fixture:
+
+- `calc_o3_gems` :1613-1615, the false outcome of :1624 and the running-out of the loop :1594:
+  interface pressure at or above 110000 Pa. ICON's output is undefined there (U1); the probe that
+  shows it is not a fixture (vote V7).
+- :1722-1723 (`ELSE IF pres < 10000 ... EXIT` in the 100 hPa search) and the running-out of the
+  two shift-source searches :1748, :1771: these need pressure that does not increase downward
+  (vote V10).
+- :1267-1268 `finish('Problem with time interpolation in suecozc!')`: `im1`/`im2` stay 0 only for
+  a non-finite time.
+- The fifth outcome of the `SELECT CASE (irad_o3)` (reported on :1497): no matching case (U4);
+  ICON's callers never pass another value.
+- U2 (`dtdz(nlev)`): no fixture has its lowest two levels above 375 hPa.
+- Host-only code: the OpenACC argument (`:1097`, `:1178`, `o3_timeint` :279, `o3_pl2ml` :352), more
+  than one block (:1190), allocation-failure paths (:1188, :1807 and the ALLOCATE of the set-up
+  span, lines 68-69 of `tune_ozone.inc`), `o3_pl2ml` :296 and `o3_timeint` :260, :292
+  (argument and array-descriptor branches).
+- gcov artefacts, not gaps: :1750 and :1773 are continuation lines of IF conditions whose bodies
+  ran (:1751 1223 times, :1774 113 times over the two coverage passes).
+- Reached only in the cases ICON aborts in (`banked/coverage_abort_only.diff`, from a second
+  coverage pass without them): :1730, the true outcome of :1729, the running-out of :1717 and the
+  call in :1796, i.e. the abort path itself.
+
+Not exercised at all: more than one block or domain, OpenACC, NaN or signed-zero inputs, a
+`k850` other than the one ICON's rule gives for the three vertical grids used (78, 28, 90).
+Not compiled into any fixture: the GME arm (`calc_o3_clim`, `o3_par_t5`, `legtri_vec`, CASE(6) of
+`o3_interface`) and `o3_zl2ml`.
+
+## Votes (author Claude / GLM / codex; majority wins)
+
+Prompt and answers: `vote_A1_prompt.md`, `vote_A1_codex.out` (job 11922622) in the log directory.
+
+| Vote | Decision taken | Claude | GLM | codex |
+|---|---|---|---|---|
+| V1 | Compile the three ICON files whole and unmodified with storage-only stubs and the real mtime (not byte-copied spans with fed time weights) | A | A | A |
+| V2 | The wrapper calls `calc_o3_gems`, `o3_timeint`, `o3_pl2ml` directly; `o3_interface` is not driven | A | A | A |
+| V3 | `fac_ozone`, `shapefunc_ozone`, `ozone_maxinc` and the `itune_o3` reset come from the verbatim span `mo_atm_phy_nwp_config.f90:588-699` | A | A | A |
+| V4 | Tables extracted by script, every value compared bitwise with the compiled code, one float64 .npz + .json in `radiation/data/`, committed in stage A, single copy | A | A | A |
+| V5 | `finish` stub counts and returns; a case with a count above 0 banks count and inputs only | A | A | A |
+| V6 | Fourth "guard" build (`-finit-real=snan -finit-integer -fcheck=bounds`), validated by a positive control | A | A | A |
+| V7 | Interface pressure at or above 110000 Pa is not a fixture; UNCOVERED; port behaviour is a stage-B vote | A | A | A |
+| V8 | Time-weight fixtures on all three mtime calendars | A | A | A |
+| V9 | Synthetic families "table grid", "columns", "low top" (no real columns) | A | A | A |
+| V10 | Branches that need unphysical input stay UNCOVERED with the reason | A | A | A |
+| V11 | `o3_pl2ml`: two synthetic climatology grids, knot cases, one `opt_o3_initval` case with a reduced column range | A | A | A |
+| V12 | Rows of `o3_zl2ml` and `o3_interface` as in the scope table | A | A | A |
+| V13 | `-fdefault-real-8` applies to ICON sources, stubs and wrapper; mtime is built once with the plain flags | A | A | A |
+| V14 | File names and locations of the harness | A | A | A |
+
+Remarks of the voters, each checked:
+
+- GLM on V6: `-fcheck=bounds` might abort on `k100 = -1` in the low-top case. Measured: the guard
+  build ran `gems_low_top` (job 11922672, `fix_guard.log`, finish counts `[0, 1]`); `k100` is used
+  as an index only inside the `ELSE` of `IF (k100 < 0)`.
+- codex on V5: do not credit coverage that only the aborted cases produce. Done: second coverage
+  pass without them, see UNCOVERED; the family `gems_near_top` was added so that the truncated
+  2 km check (:1692) and the tropopause search that runs to level 3 (:1685) are reached without an
+  abort.
+- codex on V7: record "equal to" and "above" 110000 Pa separately. Done: two probe columns.
+- codex on V10: "surface pressure below 375 hPa" was imprecise. Correct: the initial value
+  `k375 = k850` (:1683) is kept when the level 1457 m above ground is already above 375 hPa, which
+  a 420 hPa surface reaches - two such columns were added to `gems_columns`; the unassigned
+  `dtdz(nlev)` needs more than that (U2) and stays UNCOVERED.
+- codex on V9 and V11: `irad_o3 = 10` labelled kernel-only, the 110000 Pa end point is left out
+  of the table grid, the short grid's 45000 Pa end is labelled synthetic. Done (Fixtures).
+- V4 quoted "about 0.7 MB" for the table file; it is 1.05 MB (float64 hardly compresses).
+
+Choices of this stage: V1-V14 VOTED (table above). UNASKED: none.
+
+## Review record
+
+(see HANDOFF; filled by the review rounds of this stage)
+
+## OPEN FOR COORDINATOR
+
+- **O1 GME arm.** `calc_o3_clim`, `o3_par_t5`, `legtri_vec` and the CASE(6) arithmetic of
+  `o3_interface` (about 550 lines) are marked "not applicable - deprecated" on the scout's
+  recommendation: `irad_o3 = 6` aborts in `mo_nml_crosscheck.f90:496-502` unless ICON is built
+  with `-D__DEPRECATED`. Leaving out part of a scheme is your decision. If it is to be converted:
+  the routines are already inside `liboracle.so` (whole-file build with the real mtime); it needs
+  wrapper entry points and fixtures, and `calc_o3_clim` keeps a SAVEd day counter per domain.
+- **O2 tuning set-up.** `fac_ozone`, `shapefunc_ozone`, `ozone_maxinc` and the `itune_o3` reset
+  are computed in `mo_atm_phy_nwp_config.f90:588-699`, a file of no scope-2 group. Without them
+  `calc_o3_gems` cannot run in ICON's default configuration (`irad_o3 = 79`, `itune_o3 = 2`).
+  The oracle banks them (`tune_setup.npz`). Recommended: stage B ports this span (112 lines,
+  static) as part of this scheme. Same question, smaller: `k850` (`mo_nwp_phy_init.f90:1369-1383`)
+  is taken as a plain integer input.
+- **O3 time weights.** `o3_timeint` gets its weights from
+  `src/shared/mo_bcs_time_interpolation.f90` (124 lines, calendar arithmetic, no scope-2 group). No
+  repository helper implements ICON's rule. The oracle banks the weights for 34 dates.
+  Recommended: stage B ports the function (static, NumPy) next to `o3_timeint`.
+- **O4 abort and undefined inputs.** ICON aborts when the model top is below 100 hPa and a
+  tropopause is found (U3) and returns undefined ozone for interface pressures at or above
+  1100 hPa (U1). The port's behaviour in both is a stage-B vote unless you rule on it.
+- **O5 for information.** The oracle build needs clones of three ICON submodules that the ICON
+  tree does not check out (mtime, iconmath, fortran-support) under `_icon2_build/<key>/ext/`; the
+  job refuses to run unless they are at ICON's pinned commits and clean. The 1.05 MB table file
+  is new package data from Apache-2.0 sources (licence recorded in the sidecar).
+
+## HANDOFF
+
+- Branch `feat/icon2-nwp_ozone_gems_macc_climatology`; stage A complete. The oracle job last ran
+  on commit `6ecbcc0c1b` (job 11922672, `O3_ORACLE_JOB_DONE`); later commits add records only.
+- Done, with the proof: see Evidence. Decisive lines of `oracle_11922672.log`:
+  `RESULT tables compiled vs extracted: BITWISE (139891 values)`,
+  `RESULT fixtures 7 families written to .../fix_oracle`, four times
+  `RESULT compare BITWISE (7 files)` (r8, guard, cov, banked),
+  `RESULT probe guard build VALIDATED`, `O3_ORACLE_JOB_DONE`.
+- To rerun the oracle: push, check out the commit in the job tree, then
+  `sbatch --export=ALL,WT=<job tree>,EXPECT_SHA=<sha> -o <log> scripts/cluster/icon_physics/build_run_o3_gems_oracle.sbatch`
+  (about one minute of run time). It fails unless the bank and the table file are reproduced bitwise.
+- Next (stage B, hard port): one module, proposed
+  `packages/atmosphere/legoesm/atmosphere/physics/radiation/ozone_icon_nwp.py` (location and
+  name are a stage-B vote), loading `data/icon_o3_gems_macc.npz`; follow T1-T14; compare with
+  every `out_*` array of the seven banked files under
+  `XLA_FLAGS='--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp'`; start with
+  `gems_table_grid` (static part), then `gems_columns` cases with `icpl_o3_tp = 0`, then the
+  coupling. Constants: ICON's `amd = 28.970`, `amo3 = 47.9982`, `rd`, `grav` - check
+  `legoesm.constants` for the ICON set before adding any.
+- Open votes for stage B: port behaviour for U1 and U3 (O4), module name and location, whether
+  the month selection and time weights take a date or pre-computed weights.
+- OPEN FOR COORDINATOR: O1 (GME arm, provisional "not applicable"), O2 (tuning set-up span), O3
+  (time-weight function), O4, O5.
