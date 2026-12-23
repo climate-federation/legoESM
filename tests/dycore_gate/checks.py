@@ -397,7 +397,8 @@ def _energy_upgrade_failures(base: dict, head: dict, what: str,
     ``energy_diagnostic`` is ``proxy`` / ``content`` and whose head is
     ``exact`` measures a different quantity, so its energy limits and deck
     ``energy0`` are not comparable to the base's.  For a probe listed in
-    ``upgrades[probe] = {"base": {...}, "energy0": [...],
+    ``upgrades[probe] = {"base": {...}, "schedule": {...}, "identity":
+    [...], "mass0": {"base": m, "head": m'}, "energy0": [...],
     "energy_rel_max": x, "energy_component_rel_max": [...] | None}`` (the
     code-owner-reviewed re-freeze; ``base`` = the reviewed source energy
     fields, which the base must carry exactly), the head must carry
@@ -435,6 +436,7 @@ def _energy_upgrade_failures(base: dict, head: dict, what: str,
         # the new limits were calibrated on
         sched = rev.get("schedule") or {}
         ident = list(rev.get("identity") or [])
+        rm = rev.get("mass0") or {}
         hm = h.get("measured") or {}
         if not sched or any(
                 (x.get("deck") or {}).get(k) != sched.get(k)
@@ -442,6 +444,13 @@ def _energy_upgrade_failures(base: dict, head: dict, what: str,
                 [hm.get("solver"), hm.get("variant")] != ident:
             errs.append(f"{where}: energy-diagnostic upgrade schedule or "
                         f"identity is not the reviewed {sched!r} {ident!r}")
+            continue
+        # ... and to the reviewed initial mass of both decks (exact)
+        if not ("base" in rm and "head" in rm) or \
+                (b.get("deck") or {}).get("mass0") != rm["base"] or \
+                (h.get("deck") or {}).get("mass0") != rm["head"]:
+            errs.append(f"{where}: energy-diagnostic upgrade deck mass0 is "
+                        f"not the reviewed {rm!r}")
             continue
         e0 = (h.get("deck") or {}).get("energy0")
         want = rev.get("energy0") or []

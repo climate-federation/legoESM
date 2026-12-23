@@ -428,7 +428,8 @@ FROZEN_VARIANT_REBINDS: dict[str, tuple[object, object]] = {
 #: (``base``: the reviewed SOURCE energy fields on the ratchet base; an
 #: upgrade whose base differs -- e.g. a later tightening -- is not admitted;
 #: ``schedule`` / ``identity``: the deck n_steps/dt both sides must run and
-#: the head's measured solver/variant the limits were calibrated on):
+#: the head's measured solver/variant the limits were calibrated on;
+#: ``mass0``: the base and head decks' initial mass, exactly):
 #: the exact energy is another quantity, so its limits and deck energy0
 #: re-freeze (checks._energy_upgrade_failures admits exactly these against
 #: the ratchet base).  energy0 = the probe's initial (component) integrals;
@@ -444,6 +445,7 @@ FROZEN_VARIANT_REBINDS: dict[str, tuple[object, object]] = {
 FROZEN_ENERGY_UPGRADES: dict[str, dict] = {
     "nh_cubed_sphere": {
         "schedule": {"n_steps": 12, "dt": 1920.0},
+        "mass0": {"base": 5.089461067713464e+19, "head": 5.089461067713464e+19},
         "identity": ["legoesm.atmosphere.dynamics.gcm.fv3_duo_dynamics.FV3DuoDynamicsModel",
                      "hydrostatic=False km=32 eta=cam6_l32 C36 cfg=134499f602"],
         "base": {"energy_diagnostic": "proxy", "energy_rel_max": 3.1e-08,
@@ -454,6 +456,7 @@ FROZEN_ENERGY_UPGRADES: dict[str, dict] = {
         "energy_component_rel_max": [3.3e-08, 1.8e-08]},
     "ocean_latlon": {
         "schedule": {"n_steps": 20, "dt": 600.0},
+        "mass0": {"base": 2.762934689169492e+18, "head": 2.762934689169492e+18},
         "identity": ["legoesm.ocean.dynamics.ocean_model_latlon_cgrid.LatLonCGridOceanModel",
                      "36x72L8 cfg=a42c9527a5"],
         "base": {"energy_diagnostic": "content", "energy_rel_max": 1e-13,
@@ -465,6 +468,7 @@ FROZEN_ENERGY_UPGRADES: dict[str, dict] = {
         "energy_component_rel_max": [2.5e-08, 1e-13, 1e-13]},
     "ocean_mpas": {
         "schedule": {"n_steps": 20, "dt": 600.0},
+        "mass0": {"base": 2.743293481222204e+18, "head": 2.743293481222204e+18},
         "identity": ["legoesm.ocean.dynamics.ocean_model_mpas.MPASOceanModel",
                      "ico3L8 cfg=958d37bea2"],
         "base": {"energy_diagnostic": "content", "energy_rel_max": 1e-13,
@@ -476,6 +480,7 @@ FROZEN_ENERGY_UPGRADES: dict[str, dict] = {
         "energy_component_rel_max": [2.6e-08, 1e-13, 1e-13]},
     "ocean_spectral": {
         "schedule": {"n_steps": 20, "dt": 600.0},
+        "mass0": {"base": 2.0404056830232146e+18, "head": 2.0404056830232146e+18},
         "identity": ["legoesm.ocean.dynamics.spectral_ocean_pe.SpectralOceanModel",
                      "T21L8 aquaplanet cfg=c8aed49648"],
         "base": {"energy_diagnostic": "content", "energy_rel_max": 5.5e-13,
@@ -487,6 +492,7 @@ FROZEN_ENERGY_UPGRADES: dict[str, dict] = {
         "energy_component_rel_max": [5.7e-08, 5.5e-13, 5.5e-13]},
     "ocean_cubed_sphere": {
         "schedule": {"n_steps": 20, "dt": 600.0},
+        "mass0": {"base": 2.7684866585948365e+18, "head": 2.7684866585948365e+18},
         "identity": ["legoesm.ocean.dynamics.ocean_model.OceanModel",
                      "C12L8 cfg=c9ee5ce388"],
         "base": {"energy_diagnostic": "content", "energy_rel_max": 4.3e-11,
@@ -500,6 +506,7 @@ FROZEN_ENERGY_UPGRADES: dict[str, dict] = {
     # the limit is unchanged and there are no components
     "nh_mpas": {
         "schedule": {"n_steps": 20, "dt": 2.689321114384813},
+        "mass0": {"base": 5.276444089604028e+18, "head": 5.276444090093085e+18},
         "identity": ["legoesm.atmosphere.dynamics.gcm.compressible_euler_mpas.MPASCompressibleEulerModel",
                      "ico4L20 cfg=f93b80305b"],
         "base": {"energy_diagnostic": "proxy", "energy_rel_max": 3.9e-06,
@@ -676,6 +683,7 @@ def test_energy_upgrades_match_the_budgets_and_the_freeze():
     for name, rev in FROZEN_ENERGY_UPGRADES.items():
         b = probes[name]
         assert b["energy_diagnostic"] == "exact", name
+        assert b["deck"]["mass0"] == rev["mass0"]["head"], name
         e0 = b["deck"]["energy0"]
         assert len(e0) == len(rev["energy0"]) and all(
             x == y

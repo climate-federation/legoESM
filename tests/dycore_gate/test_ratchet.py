@@ -369,7 +369,8 @@ def _upgrade_pair():
     rev = {"p": {"energy0": [-8.0, 2.0, 3.0], "energy_rel_max": 2.5e-8,
                  "energy_component_rel_max": [2.5e-8, 1e-13, 1e-13],
                  "schedule": {"n_steps": 20, "dt": 600.0},
-                 "identity": ["legoesm.x.Core", "v"]}}
+                 "identity": ["legoesm.x.Core", "v"],
+                 "mass0": {"base": 1.0, "head": 1.0}}}
     _review_source(rev, base)
     return base, head, rev
 
@@ -430,6 +431,20 @@ def test_planted_reviewed_energy_upgrade_refreezes_only_energy():
     h3["probes"]["p"]["measured"]["variant"] = "w"
     errs = check_ratchet(base, h3, "x", None, None, rev)
     assert any("schedule or identity" in e for e in errs), errs
+    # (c2) a different initial mass (both sides, or either side) than the
+    # reviewed decks' is not the reviewed calibration either
+    for sides in ((True, True), (True, False), (False, True)):
+        b3, h3 = json.loads(json.dumps(base)), json.loads(json.dumps(head))
+        for on, x in zip(sides, (b3, h3)):
+            if on:
+                x["probes"]["p"]["deck"]["mass0"] = 1.1
+        errs = check_ratchet(b3, h3, "x", None, None, rev)
+        assert any("mass0 is not the reviewed" in e for e in errs), \
+            (sides, errs)
+    r3 = json.loads(json.dumps(rev))
+    r3["p"].pop("mass0")
+    errs = check_ratchet(base, head, "x", None, None, r3)
+    assert any("mass0 is not the reviewed" in e for e in errs), errs
     # (d) a content upgrade without reviewed components is refused
     r3 = json.loads(json.dumps(rev))
     r3["p"]["energy_component_rel_max"] = None
