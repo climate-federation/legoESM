@@ -3,10 +3,12 @@
     python run_oracle.py fixtures <liboracle.so> <outdir> <icon data dir>
     python run_oracle.py compare <dirA> <dirB>          # bitwise, every array of every case file
     python run_oracle.py coverage <gcov dir> <report>   # lines / branches the fixtures never reach
+    python run_oracle.py selfcheck <dir>                # wiring identities and switch-side counts
 
-A case file holds the inputs (``in_*``), the resolved configuration (``set_*``), the spectral metadata
-of the library stand-ins (``spec_*``), the oracle outputs (``out_*``) and, for the whole-driver cases,
-what the host handed to the library (``cap_*``) and the order of the library calls (``log``).
+A case file holds the resolved configuration (``set_*``), the oracle outputs (``out_*``) and, for the
+whole-driver cases, what the host handed to the library (``cap_*``) and the order of the library calls
+(``log``).  The whole-driver cases share one set of inputs (``in_*``) and spectral metadata (``spec_*``)
+in chain_inputs.npz; a case file repeats only what it replaces (``load_case``).
 Nothing here computes scheme arithmetic: arrays go to the compiled ICON routines and come back.
 """
 import ctypes
@@ -150,25 +152,33 @@ def prefixed(prefix, d):
     return {prefix + k: np.asarray(v) for k, v in d.items()}
 
 
-def run_chain(orc, case, overrides, opt, spectra, tables):
+def chain_inputs(spectra, tables):
+    """The one set of columns and library replies every whole-driver case runs on."""
     n, k = NCOL_CHAIN, KLEV_CHAIN
-    sp = spectra[opt.get("spectral", "real")]
-    nbsw, ngsw, nblw = sp["sw_band_lims_wvn"].shape[1], sp["sw_solar_source"].size, sp["lw_band_lims_wvn"].shape[1]
-    jcs, jce = opt.get("jcs", 1), opt.get("jce", n)
-    ov = dict(fx.RUN, nproma_sub=opt.get("nproma_sub", n), **overrides)
-    seed = fx.CASE_SEED + sorted(fx.CHAIN).index(case)
-    col = fx.columns(n, k, seed, float(tables["grav"][0]), ntracer=int(ov["ntracer"]))
-    rep = fx.replays(n, k, nbsw, ngsw, nblw, seed)
+    col = fx.columns(n, k, fx.CASE_SEED, float(tables["grav"][0]))
     # the 14-band irradiance the caller hands over: the CMIP6 table rotated to RRTMGP band order and
     # scaled (mo_aes_phy_bcs.f90:331-335, not part of this scheme); a plain input here
     col["ssi_radt"] = np.roll(tables["ssi_cmip6_picontrol"], 1) * 1.0325
-    vct_a = col["zh"][0]
-    cfg = orc.configure(ov, vct_a)
-    orc.spectral(sp)
+    col["vct_a"] = col["zh"][0]
+    return col, {name: chain_replies(sp) for name, sp in spectra.items()}
 
-    arrays = prefixed("in_", {**col, **rep, "vct_a": vct_a})
-    arrays.update(prefixed("set_", {**cfg, "jcs": jcs, "jce": jce, "nproma": n, "klev": k}))
-    arrays.update(prefixed("spec_", sp))
+
+def chain_replies(sp):
+    return fx.replays(NCOL_CHAIN, KLEV_CHAIN, sp["sw_band_lims_wvn"].shape[1], sp["sw_solar_source"].size,
+                      sp["lw_band_lims_wvn"].shape[1], fx.CASE_SEED)
+
+
+def run_chain(orc, case, overrides, opt, spectra, col, replies):
+    n, k = NCOL_CHAIN, KLEV_CHAIN
+    layout = opt.get("spectral", "real")
+    sp, rep = spectra[layout], replies[layout]
+    jcs, jce = opt.get("jcs", 1), opt.get("jce", n)
+    cfg = orc.configure(dict(fx.RUN, nproma_sub=opt.get("nproma_sub", n), **overrides), col["vct_a"])
+    orc.spectral(sp)
+    arrays = prefixed("set_", {**cfg, "jcs": jcs, "jce": jce, "nproma": n, "klev": k})
+    if layout != "real":      # this case replaces the spectral layout and the replies of chain_inputs.npz
+        arrays.update(prefixed("in_", rep))
+        arrays.update(prefixed("spec_", sp))
 
     # the configuration-dependent leaves on the same columns, called directly
     ntr = int(cfg["ntracer"])
@@ -181,7 +191,7 @@ def run_chain(orc, case, overrides, opt, spectra, tables):
 
     # the whole driver
     orc.clear()
-    put = dict(col)
+    put = {key: v for key, v in col.items() if key != "vct_a"}
     put["o3_model_levels"] = rep["o3_model_levels"]
     put.update({key: v for key, v in rep.items() if key.startswith("kinne_")})
     lw = (["clr"] if cfg["lclrsky_lw"] else []) + ["all"]
@@ -329,10 +339,13 @@ def run_leaves(orc, spectra, tables, edge):
         full = {}
         for name, v in sfc.items():      # only the surface level is given; a read elsewhere would return NaN
             a = np.full((m, nlev, ngpt), np.nan)
-            a[:, nlev - 1 if top else 0, :] = v
+            if is_sw and is_all:         # the only call that reads g-point fluxes (mo_fluxes_icon.f90:142)
+                a[:, nlev - 1 if top else 0, :] = v
+                ins[name + "_sfc"] = v
             full[name] = a
-        res = orc.call("reduce_icon", (m, nlev, ngpt, lims.shape[1], is_sw, is_all, top), {**ins, **full})
-        out.update(prefixed(f"reduce_{tag}__in_", {**ins, **{name + "_sfc": v for name, v in sfc.items()}}))
+        res = orc.call("reduce_icon", (m, nlev, ngpt, lims.shape[1], is_sw, is_all, top),
+                       {**full, **{key: v for key, v in ins.items() if not key.endswith("_sfc")}})
+        out.update(prefixed(f"reduce_{tag}__in_", ins))
         out.update(prefixed(f"reduce_{tag}__out_", res))
         out[f"reduce_{tag}__dim_flags"] = np.array([is_sw, is_all, top])
     for i, field in enumerate(fields):
@@ -350,10 +363,179 @@ def fixtures_mode(lib_path, outdir, data):
                                                          for k, v in fx.synthetic_spectral().items()}}
     save(outdir, "leaf_default", run_leaves(orc, spectra, tables, 0))
     save(outdir, "leaf_edge", run_leaves(orc, spectra, tables, 1))
+    col, replies = chain_inputs(spectra, tables)
+    save(outdir, "chain_inputs", {**prefixed("in_", {**col, **replies["real"]}), **prefixed("spec_", spectra["real"])})
     for case, (overrides, opt) in fx.CHAIN.items():
-        save(outdir, case, run_chain(orc, case, overrides, opt, spectra, tables))
+        save(outdir, case, run_chain(orc, case, overrides, opt, spectra, col, replies))
     size = sum(f.stat().st_size for f in outdir.glob("*.npz"))
-    print(f"RESULT fixtures {len(fx.CHAIN) + 3} case files written to {outdir}, {size} bytes")
+    print(f"RESULT fixtures {len(fx.CHAIN) + 4} files written to {outdir}, {size} bytes")
+
+
+def load_case(d, case):
+    """A whole-driver case = the shared chain_inputs.npz overlaid with the case file."""
+    z = dict(np.load(d / "chain_inputs.npz"))
+    z.update(np.load(d / f"{case}.npz"))
+    return z
+
+
+def selfcheck_mode(d):
+    """Checks of the INSTRUMENT, none of which needs scheme arithmetic: (1) bitwise identities between
+    banked arrays that hold if keys, shapes, column blocks and library replies are wired correctly;
+    (2) how many fixture points fall on each side of every MIN / MAX / MERGE / IF of the host (gcov
+    sees no branch in a MIN, MAX or MERGE)."""
+    d, ok, bad, sides = pathlib.Path(d), 0, 0, {}
+
+    def same(case, what, a, b):
+        nonlocal ok, bad
+        if a.shape == b.shape and a.tobytes() == b.tobytes():
+            ok += 1
+        else:
+            bad += 1
+            print(f"FAILED {case}: {what}")
+
+    def add(name, **kw):
+        for k, v in kw.items():
+            sides.setdefault(name, {})[k] = sides.get(name, {}).get(k, 0) + int(np.sum(v))
+
+    for case in fx.CHAIN:
+        z = load_case(d, case)
+        jcs, jce, n = int(z["set_jcs"]), int(z["set_jce"]), int(z["set_nproma"])
+        c = slice(jcs - 1, jce)
+        outside = np.ones(n, bool)
+        outside[c] = False
+        for band in ("lw", "sw"):
+            up, dn = z[f"in_replay_{band}_all_flux_up"][c], z[f"in_replay_{band}_all_flux_dn"][c]
+            for dr in ("up", "dn"):
+                same(case, f"{band} all-sky {dr} profile is the library reply", z[f"out_{band}_{dr}w"][c],
+                     z[f"in_replay_{band}_all_flux_{dr}"][c])
+                x = z[f"out_{band}_{dr}w_clr"][c]
+                ref = z[f"in_replay_{band}_clr_flux_{dr}"][c] if z[f"set_lclrsky_{band}"] else np.full_like(x, SENTINEL)
+                same(case, f"{band} clear-sky {dr} profile (reply, or unwritten when off)", x, ref)
+            for name, ref in (("up_toa", up[:, 0]), ("dn_sfc", dn[:, -1]), ("up_sfc", up[:, -1])):
+                same(case, f"{band}_{name} is a pick of the profile", z[f"out_{band}_{name}"][c], ref)
+        same(case, "sw_dn_toa is a pick of the profile", z["out_sw_dn_toa"][c], z["in_replay_sw_all_flux_dn"][c][:, 0])
+        for key in sorted(z):
+            if key.startswith("out_") and key not in ("out_lts", "out_cinhoml", "out_reff_ice"):
+                v = z[key][outside]
+                same(case, f"{key} unwritten outside jcs:jce", v, np.full_like(v, SENTINEL))
+        same(case, "lts outside jcs:jce keeps its previous value", z["out_lts"][outside], z["in_lts"][outside])
+        same(case, "cinhoml outside jcs:jce keeps its previous value", z["out_cinhoml"][outside], z["in_cinhoml"][outside])
+        same(case, "reff_ice unchanged", z["out_reff_ice"], z["in_reff_ice"])
+        same(case, "surface temperature handed to the library", z["cap_lw_tsfc"], z["in_tk_sfc"][c])
+        g = "leaf_gas_profiles_out_xvmr_"
+        for lib, host in (("h2o", "vap"), ("co2", "co2"), ("ch4", "ch4"), ("o2", "o2"), ("o3", "o3"), ("n2o", "n2o")):
+            same(case, f"{lib} handed to the library = gas_profiles called directly", z["cap_vmr_" + lib], z[g + host][c])
+        for i, lib in enumerate(("cfc11", "cfc12")):
+            same(case, f"{lib} handed to the library = gas_profiles called directly", z["cap_vmr_" + lib], z[g + "cfc"][c][:, :, i])
+        same(case, "xv_ozn output = ozone of gas_profiles", z["out_xv_ozn"][c], z[g + "o3"][c])
+        for b in range(z["cap_lw_all_sfc_emis"].shape[0]):
+            same(case, f"emissivity in LW band {b + 1}", z["cap_lw_all_sfc_emis"][b], z["in_emissivity"][c])
+        for name in ("play", "plev", "tlay"):
+            same(case, f"{name}: SW gas optics gets what LW gets", z["cap_sw_" + name], z["cap_lw_" + name])
+        if z["set_irad_aero"] != 0:      # index-coded aerosol arrays: where does each element end up?
+            same(case, "aerosol LW = Kinne array flipped vertically", z["cap_aer_lw_tau"], z["in_kinne_tau_lw"][c][:, ::-1, :])
+            for cap, src in (("tau", "tau"), ("ssa", "ssa"), ("g", "asy")):
+                same(case, f"aerosol SW {cap} = Kinne array flipped vertically, last band moved first",
+                     z[f"cap_aer_sw_{cap}"], np.roll(z[f"in_kinne_{src}_sw"][c][:, ::-1, :], 1, axis=2))
+        if z["set_cinhoml_sf"] == z["set_cinhoml_cfo"]:
+            same(case, "lts unwritten without the stability blend", z["out_lts"], z["in_lts"])
+        add("stability blend of the liquid factor (cinhoml_sf /= cinhoml_cfo)",
+            on=z["set_cinhoml_sf"] != z["set_cinhoml_cfo"], off=z["set_cinhoml_sf"] == z["set_cinhoml_cfo"])
+        pc, mu = z["in_pcos_mu0"][c], z["cap_sw_all_mu0"]
+        add("mu0 = MAX(1e-10, MIN(1, pcos_mu0))", floored=mu > pc, capped=mu < pc, unchanged=mu == pc)
+        dark = np.all(z["cap_sw_all_inc_flux"] == 0.0, axis=1)
+        same(case, "incident flux is zero in exactly the columns with pcos_mu0 <= 0", dark, ~(pc > 0.0))
+        add("day / night factor (pcos_mu0 > 0)", day=~dark, night=dark, zero_or_negative_zero=pc == 0.0)
+        qc, qi = z["in_xq_trc"][..., int(z["set_iqc"]) - 1], z["in_xq_trc"][..., int(z["set_iqi"]) - 1]
+        low = np.arange(qc.shape[1])[None, :] >= int(z["set_jks_cloudy"]) - 1
+        on = (z["set_irad_h2o"] == 1) & (z["set_frad_h2o"] != 0.0)
+        liq, ice = z["leaf_cloud_profiles_out_xm_liq"], z["leaf_cloud_profiles_out_xm_ice"]
+        cloudy = (qc + qi >= z["set_cqx"]) & low & on
+        same(case, "cloud water only where the 0/1 mask allows", (liq != 0.0) | (ice != 0.0), cloudy & ((qc > 0.0) | (qi > 0.0)))
+        add("cloud mask (qc + qi >= cqx, level >= jks_cloudy, frad_h2o /= 0)", cloudy=cloudy,
+            below_cqx=(qc + qi < z["set_cqx"]) & low & on & ((qc > 0.0) | (qi > 0.0)), exactly_cqx=(qc + qi == z["set_cqx"]) & low & on,
+            above_jks_cloudy=~low & (qc + qi >= z["set_cqx"]), switched_off=~np.broadcast_to(on, qc.shape))
+        add("cloud mass MAX(q m frad, 0)", negative_clipped=cloudy & ((qc < 0.0) | (qi < 0.0)), kept=cloudy & (qc > 0.0))
+        for gas in ("vap", "co2", "o3", "ch4", "n2o", "o2", "cfc"):
+            v = z[g + gas]
+            add("gas MAX(vmr frad, 0)", zero=v == 0.0, positive=v > 0.0)
+        add("gas source (irad): " + ", ".join(f"{x}={int(z['set_irad_' + x])}" for x in
+                                               ("h2o", "co2", "ch4", "n2o", "o3", "o2", "cfc11", "cfc12")), cases=1)
+        lw_l, sw_l = z["cap_lw_cld_lwp"], z["cap_sw_cld_lwp"]
+        same(case, "LW cloud optics gets zero liquid path exactly where SW does", lw_l == 0.0, sw_l == 0.0)
+
+    for f in ("leaf_default", "leaf_edge"):
+        z = np.load(d / f"{f}.npz")
+        tags = sorted({k.split("__")[0] for k in z.files})
+        for tag in tags:
+            if tag.startswith("clamp_"):
+                src, tgt = z[f"{tag}__in_src"], z[f"{tag}__out_tgt"]
+                add("clamp_pressure" if tag[6] == "p" else "clamp_temperature", raised=tgt > src, lowered=tgt < src,
+                    unchanged=(tgt == src) & (np.signbit(tgt) == np.signbit(src)), zero_sign_changed=(tgt == src) & (np.signbit(tgt) != np.signbit(src)))
+            elif tag == "cloud_mass":
+                for ph, o in (("liq", "zlwp"), ("ice", "ziwp")):
+                    x, y = z[f"{tag}__in_xm_{ph}"], z[f"{tag}__out_{o}"]
+                    add("water path threshold (xm > 1e-7 kg/m2)", above=y != 0.0, not_above=y == 0.0, exactly_at=x == 1.0e-7)
+            elif tag == "particle_size":
+                zl, zi = z[f"{tag}__in_zlwp"], z[f"{tag}__in_ziwp"]
+                rd, rc = z[f"{tag}__out_re_drop"], z[f"{tag}__out_re_cryst"]
+                lo, hi = z[f"{tag}__in_relmin"], z[f"{tag}__in_relmax"]
+                add("droplet radius (zlwp > 0; MAX(relmin, MIN(relmax, r)))", no_liquid=~(zl > 0.0), at_min=(zl > 0.0) & (rd == lo),
+                    at_max=(zl > 0.0) & (rd == hi), inside=(zl > 0.0) & (rd > lo) & (rd < hi))
+                lo, hi = z[f"{tag}__in_reimin"], z[f"{tag}__in_reimax"]
+                add("ice radius (ziwp > 0; MAX(reimin, MIN(reimax, 1e6 reff)))", no_ice=~(zi > 0.0), at_min=(zi > 0.0) & (rc == lo),
+                    at_max=(zi > 0.0) & (rc == hi), inside=(zi > 0.0) & (rc > lo) & (rc < hi))
+                land = (z[f"{tag}__in_laland"] > 0.5) & ~(z[f"{tag}__in_laglac"] > 0.5)
+                add("breadth parameter (land and not glacier)", continental=land, maritime=~land)
+            elif tag.startswith("inhomogeneity"):
+                blend = z[f"{tag}__in_cinhoml_sf"] != z[f"{tag}__in_cinhoml_cfo"]
+                add("leaf inhomogeneity: stability blend", on=blend, off=~blend)
+                add("leaf inhomogeneity: level index MIN(cinhoml_jk, nlay)",
+                    limited=z[f"{tag}__dim_cinhoml_jk"] > z[f"{tag}__in_tk_fl"].shape[1],
+                    not_limited=z[f"{tag}__dim_cinhoml_jk"] <= z[f"{tag}__in_tk_fl"].shape[1])
+                if blend:
+                    x = z[f"{tag}__out_lts"] - z[f"{tag}__in_cinhoml_del2"]
+                    add("leaf inhomogeneity: atan2 argument lts - del2", negative=x < 0.0, zero=x == 0.0, positive=x > 0.0)
+                else:
+                    same(f, f"{tag}: lts unwritten without the blend", z[f"{tag}__out_lts"], z[f"{tag}__in_lts"])
+                land = (z[f"{tag}__in_laland"] > 0.5) & ~(z[f"{tag}__in_laglac"] > 0.5)
+                add("leaf inhomogeneity: land factor used (land and not glacier)", land=land, other=~land)
+            elif tag == "set_fractions":
+                v = z[f"{tag}__out_frc_vis"]
+                add("visible fraction of a band MAX(0, MIN(1, x))", zero=v == 0.0, one=v == 1.0, between=(v > 0.0) & (v < 1.0))
+                same(f, "frc_nir + frc_vis: frc_par is nonzero in bands 9-11 only",
+                     np.flatnonzero(z[f"{tag}__out_frc_par"]), np.array([8, 9, 10]))
+            elif tag.startswith("reduce_"):
+                sw, allsky, top = z[f"{tag}__dim_flags"]
+                add("reduce_icon: surface partition (SW and all-sky only)", computed=sw and allsky, skipped=not (sw and allsky))
+                add("reduce_icon: top_at_1", true=top, false=not top)
+                part = np.stack([z[f"{tag}__out_{a}_{b}_sfc"] for a in ("vis", "par", "nir") for b in ("dn_dir", "dn_dff", "up")])
+                if not (sw and allsky):
+                    same(f, f"{tag}: partition unwritten", part, np.full_like(part, SENTINEL))
+                itoa, isfc = (0, -1) if top else (-1, 0)
+                same(f, f"{tag}: TOA / surface picks", np.stack([z[f"{tag}__out_flux_up_toa"], z[f"{tag}__out_flux_dn_sfc"]]),
+                     np.stack([z[f"{tag}__in_flux_up"][:, itoa], z[f"{tag}__in_flux_dn"][:, isfc]]))
+            elif tag.startswith(("reorient_", "rearrange_")):
+                x, y = z[f"{tag}__in_field"], z[f"{tag}__out_field"]
+                same(f, f"{tag}: index permutation", y, x[:, ::-1, :] if tag.startswith("reorient_") else np.roll(x, 1, axis=2))
+
+    sp = np.load(d / "chain_inputs.npz")
+    lims, frc = sp["spec_sw_band_lims_wvn"], np.load(d / "leaf_default.npz")
+    print("FACT ICON SW table (data/rrtmgp-gas-sw-g112.nc) band limits [cm-1] and compiled fractions par / vis / nir:")
+    for b in range(lims.shape[1]):
+        print(f"FACT   band {b + 1:2d}: {lims[0, b]:7.0f} - {lims[1, b]:7.0f}   par {frc['set_fractions__out_frc_par'][b]:.6f}"
+              f"   vis {frc['set_fractions__out_frc_vis'][b]:.6f}   nir {frc['set_fractions__out_frc_nir'][b]:.6f}")
+    print("FACT ICON SW bands in mo_radiation_general.f90 order (wavenum1 - wavenum2), for comparison:")
+    t = np.load(d / "tables.npz")
+    print("FACT   " + "  ".join(f"{i + 1}:{a:.0f}-{b:.0f}" for i, (a, b) in enumerate(zip(t["out_wavenum1"], t["out_wavenum2"]))))
+    empty = 0
+    for name in sorted(sides):
+        txt = ", ".join(f"{k}={v}" for k, v in sides[name].items())
+        zero = [k for k, v in sides[name].items() if v == 0]
+        empty += len(zero)
+        print(f"RESULT sides {name}: {txt}" + (f"   NOT REACHED: {zero}" if zero else ""))
+    print(f"RESULT selfcheck identities: {ok} bitwise, {bad} FAILED; switch sides never reached: {empty}")
+    return bad == 0
 
 
 def compare_mode(a, b):
@@ -418,5 +600,7 @@ if __name__ == "__main__":
         sys.exit(0 if compare_mode(sys.argv[2], sys.argv[3]) else 1)
     elif mode == "coverage":
         coverage_mode(sys.argv[2], sys.argv[3])
+    elif mode == "selfcheck":
+        sys.exit(0 if selfcheck_mode(sys.argv[2]) else 1)
     else:
         raise SystemExit(f"unknown mode {mode!r}")

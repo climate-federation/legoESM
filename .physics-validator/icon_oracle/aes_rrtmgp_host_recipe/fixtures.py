@@ -12,10 +12,13 @@ CASE_SEED = 20261223
 
 # ICON run setup every case states explicitly (mo_aes_rad_config.f90:132: isolrad has no default
 # and the model stops without one; tracer indices as mo_aes_phy_init.f90 assigns them).
-RUN = dict(isolrad=2, ntracer=6, iqv=1, iqc=2, iqi=3, iqs=5, iqt=7, ico2=0, io3=0, jks_cloudy=3)
-TRACERS8 = dict(ntracer=8, io3=7, ico2=8)
+# Eight tracers in every case (qv, qc, qi, qr, qs, qg and two more); the last two are registered as
+# O3 and CO2 (io3, ico2) only in the case that reads them.
+RUN = dict(isolrad=2, ntracer=8, iqv=1, iqc=2, iqi=3, iqs=5, iqt=7, ico2=0, io3=0, jks_cloudy=3)
 
 # name -> (configuration overrides, options).  Options: columns (jcs, jce), nproma_sub, spectral.
+# All cases run on the SAME columns and library replies (chain_inputs.npz), so two cases differ only
+# in the configuration values listed here.
 CHAIN = {
     "chain_default": ({}, {}),
     "chain_clrsky_kinne": (dict(lclrsky_lw=1, lclrsky_sw=1, irad_aero=12, lrad_aero_diag=1), {}),
@@ -24,7 +27,7 @@ CHAIN = {
     "chain_shifted": ({}, dict(jcs=3, jce=10, nproma_sub=8)),
     "chain_chunked": (dict(lclrsky_lw=1, lclrsky_sw=1, irad_aero=13), dict(nproma_sub=5)),
     "chain_gas_tracer": (dict(irad_co2=1, irad_o3=1, irad_ch4=3, irad_n2o=3, frad_co2=4.0, frad_o3=0.5,
-                              ghg_ch4vmr=1.8e-6, ghg_n2ovmr=3.2e-7, **TRACERS8), {}),
+                              ghg_ch4vmr=1.8e-6, ghg_n2ovmr=3.2e-7, io3=7, ico2=8), {}),
     "chain_gas_scenario_tanh": (dict(irad_co2=3, irad_ch4=13, irad_n2o=12, irad_cfc11=3, irad_cfc12=3,
                                      ghg_co2vmr=4.1e-4, ghg_ch4vmr=1.9e-6, ghg_n2ovmr=3.3e-7,
                                      ghg_cfcvmr1=2.3e-10, ghg_cfcvmr2=5.0e-10), {}),
@@ -112,12 +115,16 @@ def replays(ncol, klev, nbndsw, ngptsw, nbndlw, seed):
         r[f"replay_{tag}_flux_dn"] = dn * rng.random((ncol, klev + 1))
     for name in ("up", "dn", "dir"):
         r[f"replay_sw_all_gpt_{name}_sfc"] = 12.0 * rng.random((ncol, ngptsw))
-    # aerosol optical properties as the Kinne routine would deliver them: SW bands in the
-    # 14-band RRTMG order of mo_radiation_general.f90, levels bottom-up
-    r["kinne_tau_sw"] = 0.05 * rng.random((ncol, klev, nbndsw))
-    r["kinne_ssa_sw"] = 0.8 + 0.2 * rng.random((ncol, klev, nbndsw))
-    r["kinne_asy_sw"] = 0.5 + 0.3 * rng.random((ncol, klev, nbndsw))
-    r["kinne_tau_lw"] = 0.02 * rng.random((ncol, klev, nbndlw))
+    # Aerosol arrays as the Kinne routine would hand them over (bands in ICON's RRTMG order, levels
+    # bottom-up).  The host only reorders and copies them, so each element carries its own index
+    # (column + 100 level + 10000 band, plus a marker per field) instead of an optical value.
+    def coded(nb, marker):
+        i, j, b = np.meshgrid(np.arange(1, ncol + 1), np.arange(1, klev + 1), np.arange(1, nb + 1), indexing="ij")
+        return i + 100.0 * j + 10000.0 * b + marker
+    r["kinne_tau_sw"] = coded(nbndsw, 0.0)
+    r["kinne_ssa_sw"] = coded(nbndsw, 0.25)
+    r["kinne_asy_sw"] = coded(nbndsw, 0.5)
+    r["kinne_tau_lw"] = coded(nbndlw, 0.75)
     o3 = 1.0e-8 + 8.0e-6 * rng.random((ncol, klev))
     o3[2 % ncol, 4] = -3.0e-9             # negative ozone: MAX(.., 0) in gas_profiles
     r["o3_model_levels"] = o3

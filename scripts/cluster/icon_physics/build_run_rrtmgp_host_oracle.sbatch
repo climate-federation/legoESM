@@ -127,11 +127,14 @@ if [ -n "$(ls "$PV/banked"/*.npz 2>/dev/null)" ]; then   # the banked fixtures m
 else
   echo "RESULT compare banked: nothing banked yet"
 fi
+"$PY" "$PV/run_oracle.py" selfcheck "$OUT/fix_oracle" > "$OUT/selfcheck.txt" 2>&1 || fail "selfcheck (wiring identities)"
+cat "$OUT/selfcheck.txt"
 mkdir -p "$OUT/gcov"
 (cd "$OUT/build_cov/obj" && for f in $SCHEME; do
    $GCC/bin/gcov -b -c -o . "$(basename "${f%.*}").o" > "$OUT/gcov/gcov_$(basename "${f%.*}").txt" 2>&1 || true
  done; cp -f ./*.gcov "$OUT/gcov/" 2>/dev/null || true)
 "$PY" "$PV/run_oracle.py" coverage "$OUT/gcov" "$OUT/coverage.txt" || fail "coverage report"
-du -cb "$OUT"/fix_oracle/*.npz | tail -1 | sed 's/^/RESULT banked bytes /'
+mkdir -p "$OUT/bank" && cp -f "$OUT"/fix_oracle/*.npz "$OUT/manifest.txt" "$OUT/coverage.txt" "$OUT/selfcheck.txt" "$OUT/bank/"
+du -cb "$OUT"/bank/* | tail -1 | sed 's/^/RESULT bank bytes (npz + manifest + coverage + selfcheck) /'
 if [ -s "$OUT/failures.txt" ]; then echo "ORACLE_JOB_FAILED $OUT"; exit 1; fi
 echo "ORACLE_JOB_DONE $OUT"
