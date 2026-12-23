@@ -83,9 +83,9 @@ Level indices are banked exactly as ICON has them: 1-based, in `1..nlev-1` (vote
 |---|---|---|---|
 | `icon_default` | 43 x 30 | ICON's (`out_kextrap_ifs`, `out_zextrap_ifs`, `out_wfac_extrap_ifs`, the same with `_dwd`, `out_kpbl1`, `out_wfacpbl1`, `out_kpbl2`, `out_wfacpbl2`) | plausible columns, ICON settings |
 | `icon_alt` | 32 x 22 | ICON's | other seed, `zpbl1/zpbl2 = 300/800`, `z_target = 100`, `extrapol_dist = -300` |
-| `thresholds` | 268 x 6 | hand-set (`in_kextrap`, `in_wfac_extrap`, `in_zextrap`, `in_kpbl1`, `in_wfacpbl1`, `in_kpbl2`, `in_wfacpbl2`) | every IF arm, exact ties with one-ulp neighbours |
+| `thresholds` | 268 x 6 | hand-set (`in_kextrap`, `in_wfac_extrap`, `in_zextrap`, `in_kpbl1`, `in_wfacpbl1`, `in_kpbl2`, `in_wfacpbl2`) | every IF arm that finite inputs can reach, exact ties with neighbours on either side |
 | `free_random` | 200 x 12 | hand-set, random | wide ranges: T 190-330 K, terrain -500..8500 m, 10 % of the columns within 0.3 mm of sea level, weights for `kextrap` in [-0.5, 1] |
-| `nan_probe` | 17 x 6 | hand-set | one NaN input per column (hard limit only) |
+| `nan_probe` | 17 x 6 | hand-set | 15 columns with one NaN input each, 2 finite twin columns (hard limit only) |
 
 `icon_*` (recipe of vote Q17): half-level heights above ground `h_j = d1 j + (top - d1 nlev)(j/nlev)^3`,
 top 23 km, lowest layer `d1` 6-380 m so the lowest full level is 3-190 m above ground; full levels are
@@ -103,13 +103,17 @@ when that level is above the start height.
 `thresholds` (labels say which routine a column is built for; all five outputs are banked for every
 column). With `p_sfc = p(nlev)` the GME surface temperature equals `temp(nlev)` exactly; with weight 1
 and `zextrap = 0` the IFS surface temperature equals `temp(kextrap)`; with weights 1 the SAI
-temperatures equal `tempv(kpbl1)`, `tempv(kpbl2)`. Ties built: 255.0 and 290.5 K (GME, IFS; each at
-several terrain heights incl. +0, -0, below sea level); GME sea-level temperature exactly 290.5 K
-with the surface colder and, below sea level, warmer; terrain +-0, +-1e-5 .. +-1 m around the two
-`zalph` thresholds and around `MAX(1e-4, |z|)`; IFS `|vtgrad| = 1e-4` exactly; SAI gradient clamps at
-exactly -8e-3 and -5e-3 K/m; lowest level at exactly +-zpbl1, +-3 zpbl1 and at `-extrapol_dist`; the
-SAI limits 255.65, 290.65 K and the 298.15 K cap; SAI `|vtgrad_up_out| = 1e-4` exactly;
-`|vtgrad_pbl_in| = 1e-4` is not representable, its two nearest representable neighbours are used.
+temperatures equal `tempv(kpbl1)`, `tempv(kpbl2)`. Ties built, each with a neighbour on either side:
+surface temperature 255.0 and 290.5 K for GME at terrain 800 m and -300 m and for IFS at 800, -300,
++0, -0 and 4000 m; GME sea-level temperature exactly 290.5 K with the surface colder (800 m) and,
+below sea level (-300 m), warmer; IFS `|vtgrad| = 1e-4` exactly; SAI gradient clamps at exactly -8e-3
+and -5e-3 K/m; lowest level at exactly +-zpbl1, +-3 zpbl1 and at `-extrapol_dist`; the SAI limits
+255.65 and 290.65 K; the 298.15 K cap (its neighbours are two ulp away in the input, because the
+averaging before the `MIN` halves the spacing); SAI `|vtgrad_up_out| = 1e-4` exactly. Not ties but
+ladders: GME terrain +-0, +-1e-5, +-1e-4, +-1.5e-4, +-1.6e-4, +-2e-4, +-1 m at 250, 280 and 300 K
+(`|ztmsl - ztstar| = 1e-6` falls between 1.5e-4 and 1.6e-4 m); IFS terrain +-5e-5 .. +-1e-3 m around
+`MAX(1e-4, |z|)`. `|vtgrad_pbl_in| = 1e-4` is not representable; its two nearest representable
+neighbours are used.
 `fixtures.py` builds each tie by repeating ONLY the compared operand (+ - * / in ICON's order, never
 exp/log) and asserts that the repetition hits the tie with a neighbour on either side (vote Q19).
 That says how the column was built; which arm ICON took is claimed only from the gcov counts below.
@@ -123,10 +127,12 @@ Block layouts (votes Q3, Q11, Q25): ICON works on blocks of `nproma` columns. Ev
 three times, in blocks of 16 with a shorter last block, as one block, and with every column alone in
 its block; the per-column outputs must be bitwise equal or nothing is written. Padded input slots
 hold NaN (indices: the most negative int32), output buffers are pre-filled the same way, and the
-padding ICON sets is checked (pressure 0, index `nlev`, weight 0.5). The `zextrap` padding is never
-set by ICON and is neither checked nor banked (vote Q26).
+padding ICON sets is checked (pressure 0, index `nlev`, weight 0.5) wherever the 16-column layout has
+padding: 5 slots in `icon_default`, 4 in `thresholds`, 8 in `free_random`, 15 in `nan_probe`, none in
+`icon_alt` (two full blocks). The `zextrap` padding is never set by ICON and is neither checked nor
+banked (vote Q26). No fixture file is written unless every case passed all of this.
 
-Banked size: 218,811 bytes for the five `.npz` files, about 232 kB with the text records.
+Banked size: 218,815 bytes for the five `.npz` files, 232,552 bytes with the text records.
 
 ## Translation rules found so far
 
@@ -178,16 +184,21 @@ Gold 6226R nodes, glibc 2.28, python 3.11.15, numpy 2.4.3 (`banked/manifest.txt`
 | 11922657 | 9cc25f6383 | first build, two block layouts (node g064) | `ORACLE_JOB_DONE`; its five fixture sha256 are the ones banked later |
 | 11922687 | 3009b04858 | wrote the banked fixtures (node g006) | `case thresholds: 268 columns x 6 levels, 17 blocks of 16 (last 12) == 1 block of 268 == 268 blocks of 1: BITWISE; 5 outputs, non-finite: []` (and the same line for the other cases); `RESULT compare .../fix_oracle vs .../fix_r8: BITWISE`, likewise `fix_cov`, `fix_chk`; `ORACLE_JOB_DONE` |
 | 11922708 | cb9657cd50 | verification with the fixtures committed (node g006) | `RESULT compare <job tree>/.physics-validator/icon_oracle/nwp_pmsl/banked vs .../replay_banked: BITWISE`; `INFO regenerated fixtures equal the banked ones: BITWISE`; the three control compares `BITWISE`; `ORACLE_JOB_DONE` |
+| 11922742 | 4285ec8141 | after review round 1: rewrote `thresholds` (two columns of the 298.15 K cap), other four cases unchanged (node g064) | `case thresholds: 268 columns x 6 levels, 17 blocks of 16 (last 12) == 1 block of 268 == 268 blocks of 1: BITWISE; 5 outputs, non-finite: []`; `RESULT compare .../fix_oracle vs .../fix_r8: BITWISE`, likewise `fix_cov`, `fix_chk`; `INFO regenerated fixtures differ from the banked ones (not a gate): 2 arrays, thresholds`; `RESULT uncovered: 36 entries in 6 routines`; `ORACLE_JOB_DONE` |
 
-- Fixtures written: `RESULT fixtures 5 cases written to .../pmsl_11922687/fix_oracle`, `fixture bytes 218811 total`.
+- Fixtures written: `RESULT fixtures 5 cases written to .../pmsl_11922742/fix_oracle`, `fixture bytes 218815 total`
+  (the banked files: `thresholds.npz` from job 11922742; the other four have the same sha256 in jobs
+  11922657, 11922687, 11922708 and 11922742; `banked/manifest.txt` is the one of job 11922742).
 - `-fdefault-real-8` control: bitwise equal. The log also shows `built oracle: 956cc251c555424c` and
-  `built r8: 956cc251c555424c`: the two libraries are the same bytes, because every REAL in the compiled
-  sources has an explicit kind. The control therefore proves that no default-kind REAL exists, not more.
+  `built r8: 956cc251c555424c`: the two libraries are the same bytes, so the equality of their outputs
+  holds by construction. It shows that the compiled code does not depend on the default REAL kind; it
+  does not show that the sources hold no default-kind literal (`mo_kind.f90:111-112` has two, both
+  exactly representable).
 - `-fcheck=all` control: bitwise equal, no run-time error: no fixture reads out of bounds.
 - Coverage (`cov` build, all five cases in three layouts plus the abort runs): kernels
   `Lines executed:100.00% of 114`, `Taken at least once:80.77% of 104`; helpers
   `Lines executed:100.00% of 65`, `Taken at least once:83.16% of 95`; `RESULT uncovered: 36 entries`.
-  gcov counts of job 11922708: GME :162 6 times (2 probe columns x 3 layouts); the two arms of the four
+  The numbers are the same in jobs 11922687, 11922708 and 11922742. gcov counts of job 11922708: GME :162 6 times (2 probe columns x 3 layouts); the two arms of the four
   formula switches: IFS 3895 / 1146 (:304 / :307), SAI step 1 1653 / 27, step 2 1641 / 39, step 3 1632 / 48.
 - Abort paths, each in its own process, in the `oracle`, `cov` and `chk` builds:
   `RESULT [oracle] abort ifs_method_2 (mo_nh_diagnose_pmsl.f90:247-250): rc=1, ICON message found -> DIED AS EXPECTED`,
@@ -195,7 +206,8 @@ Gold 6226R nodes, glibc 2.28, python 3.11.15, numpy 2.4.3 (`banked/manifest.txt`
   `RESULT [oracle] abort prepare_extrap_no_kpbl (mo_nh_vert_interp.f90:1133-1136): rc=1, ICON message found -> DIED AS EXPECTED`,
   `RESULT [oracle] abort control prepare_extrap_control (same call without the NaN height): rc=0 -> RETURNED`.
 - Reproducibility: jobs 11922657 (node g064), 11922687 and 11922708 (node g006) wrote fixture files with
-  the same five sha256 (`fixture ...` lines of each log).
+  the same five sha256 (`fixture ...` lines of each log); job 11922742 (node g064) changed only
+  `thresholds.npz`, on purpose.
 - Not measured here: any JAX result. Nothing in this stage imports JAX.
 
 ## UNCOVERED
@@ -240,7 +252,7 @@ at 23 km and the `chk` build confirms no out-of-bounds read), and the OpenACC va
 ## Votes (Claude / GLM / codex; majority wins)
 
 Prompts and answers: `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/nwp_pmsl/voteA*`
-(codex jobs 11922603, 11922619, 11922659, 11922681; GLM through its tool, answers quoted below).
+(codex jobs 11922603, 11922619, 11922659, 11922681, and 11922719 for Q27-Q29; GLM through its tool).
 
 | id | question | Claude | GLM | codex | result |
 |---|---|---|---|---|---|
@@ -269,10 +281,10 @@ Prompts and answers: `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/nwp_
 | Q23 | ICON's constants for the tie construction come from the compiled library (A) / literals (B) | A | A | A | A |
 | Q24 | control builds replay the oracle build's inputs (A) / regenerate (B) | A | A | A | A |
 | Q25 | third block layout, every column alone in its block (A) / a sixth case of thick-layer columns (B) / neither (C) | A | A | A | A |
-| Q26 | no check on the `zextrap` padding, which ICON never sets (A) / keep "still NaN" (B) | A | no answer (tool rate limit, 4 tries) | A | A |
-| Q27 | `free_random`: weight of the IFS interpolation drawn from [-0.5, 1] because ICON returns negative weights (A) / [0, 1] as Q4 was worded (B) | A | pending | pending | pending |
-| Q28 | job fails if an index from ICON is outside `1..nlev-1`, if the padding ICON sets is not exactly (0, nlev, 0.5), or if the coefficients for methods 3 and 4 differ (A) / no such checks (B) | A | pending | pending | pending |
-| Q29 | keep the two finite twin columns in `nan_probe` (A) / remove (B) | A | pending | pending | pending |
+| Q26 | no check on the `zextrap` padding, which ICON never sets (A) / keep "still NaN" (B) | A | no answer (tool rate limit) | A | A |
+| Q27 | `free_random`: weight of the IFS interpolation drawn from [-0.5, 1] because ICON returns negative weights (A) / [0, 1] as Q4 was worded (B) | A | no answer (tool rate limit) | A | A |
+| Q28 | job fails if an index from ICON is outside `1..nlev-1`, if the padding ICON sets is not exactly (0, nlev, 0.5), or if the coefficients for methods 3 and 4 differ (A) / no such checks (B) | A | no answer (tool rate limit) | A | A |
+| Q29 | keep the two finite twin columns in `nan_probe` (A) / remove (B) | A | no answer (tool rate limit) | A | A |
 
 Notes on the votes.
 - Q17: GLM answered B only to require that the terrain bands (<= 1500, 1500-2000, >= 2000 m) and the
@@ -294,7 +306,31 @@ Notes on the votes.
 
 ## Review record (stage A)
 
-Round 1 runs on the commit that first contains this file; its record is added by the next commit.
+Round 1, commit `4041c68942`. codex (job 11922719, `reviewA1_codex.out`): **FIX**, nine findings, all
+checked against the files and all accepted:
+1. A failing `git status` passed the clean-tree checks of the sbatch file -> `clean()` now fails on it.
+2. With no banked fixtures the job skipped the replay gate and still printed `ORACLE_JOB_DONE` -> the
+   banked fixtures are required (`BOOTSTRAP=1` only for a first run).
+3. A missing routine or an empty `.gcov` gave a clean coverage listing -> `run_oracle.py uncovered`
+   fails unless all six routines have line and branch data; the gcov summary must hold both files.
+4. Fixture files were written case by case, so a failure in a later case left earlier files -> all
+   cases run first, files are written only if every case passed.
+5. RULES.md claimed GME ties at 255 / 290.5 K at terrain +-0; they exist at 800 and -300 m only (at
+   terrain 0 the GME result is `p_sfc` whatever the temperature) -> the text now lists what is built.
+6. The two neighbours of the 298.15 K cap were one ulp away in the input and the averaging before the
+   `MIN` rounded them back onto the tie. Consistent with it, in the fixtures banked before the fix the
+   "above" column gave the same pressure as the tie (100724.32095194193 Pa) -> neighbours two ulp away, the
+   operand of the `MIN` asserted on either side; `thresholds.npz` rewritten (job 11922742: two input
+   values and their `out_pmsl_sai` changed, nothing else).
+7. "thresholds covers every IF arm" was too strong (GME's last ELSE needs NaN, the abort needs its
+   subprocess) -> reworded.
+8. `icon_alt` has no padding to check, and `nan_probe` is 15 one-NaN columns plus 2 finite twins ->
+   stated.
+9. Identical `oracle` and `r8` libraries do not prove that the sources hold no default-kind REAL ->
+   the claim now says what the control shows.
+GLM: not reached. Its tool answered "429 Rate limit reached for requests" to every review request.
+
+Round 2 runs on the commit that carries these fixes; its record is added by the next commit.
 
 ## OPEN FOR COORDINATOR
 
@@ -312,15 +348,15 @@ Round 1 runs on the commit that first contains this file; its record is added by
 
 ## HANDOFF
 
-Branch `feat/icon2-nwp_pmsl` (pushed). Fixtures were written at commit `3009b04858` (job 11922687) and
-verified from the committed files at `cb9657cd50` (job 11922708); later commits of stage A change only
-`RULES.md`, the three generated text records in `banked/`, and what the review record above lists.
+Branch `feat/icon2-nwp_pmsl` (pushed). The banked fixtures: four cases as first written at commit
+`3009b04858` (job 11922687), `thresholds` as rewritten at `4285ec8141` (job 11922742) after review
+round 1. The job that verifies the committed files is the last row of the Evidence table.
 
 Done in stage A (proof: the Evidence table)
 - Routine table: `docs/icon_port/schemes/nwp_pmsl.json`, three rows, all flags false.
 - Oracle harness in this directory and `scripts/cluster/icon_physics/build_run_pmsl_oracle.sbatch`.
-- Five banked cases, 560 columns, 218,811 bytes; reproduced bitwise from their own inputs
-  (`RESULT compare .../banked vs .../replay_banked: BITWISE`, job 11922708).
+- Five banked cases, 560 columns, 218,815 bytes; reproduced bitwise from their own inputs
+  (`RESULT compare .../banked vs .../replay_banked: BITWISE`, last row of the Evidence table).
 - Controls: `-fdefault-real-8`, `--coverage`, `-fcheck=all` builds bitwise equal; three block layouts
   bitwise equal; both abort paths die with ICON's message and their valid twins return.
 - Coverage: every line and every source-level IF arm of the three kernels; UNCOVERED section above.

@@ -40,4 +40,4 @@
   BRANCH 1186#2: taken 0 |      zagl_extrap = zagl_extrap_1
   BRANCH 1227#1: taken 0 |      jk_start = start_idx_diff_threshold(zagl_extrap_2, z3d_in(:,:,jb), z3d_h_in(:,nlevs_in+1,jb), nlen, nlevs_in, lacc=.TRUE.)
   BRANCH 1227#6: taken 0 (fallthrough) |      jk_start = start_idx_diff_threshold(zagl_extrap_2, z3d_in(:,:,jb), z3d_h_in(:,nlevs_in+1,jb), nlen, nlevs_in, lacc=.TRUE.)
-RESULT uncovered: 36 entries
+RESULT uncovered: 36 entries in 6 routines
