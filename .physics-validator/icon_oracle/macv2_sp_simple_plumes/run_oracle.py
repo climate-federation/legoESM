@@ -46,11 +46,16 @@ def outbuf(*shape):
     return np.full(shape, fx.SENTINEL, order="F")
 
 
+def check_pad(buf, ncol, what, fill=None):
+    """The unused columns of a buffer still hold their prefill."""
+    pad = np.concatenate([buf[:fx.PAD[0]].ravel(), buf[fx.PAD[0] + ncol:].ravel()])
+    if not (pad == (fx.SENTINEL if fill is None else fill)).all():
+        raise SystemExit(f"{what}: ICON wrote outside jcs:jce")
+
+
 def active(buf, ncol, what):
     """The active columns of an output; the unused columns must be untouched."""
-    pad = np.concatenate([buf[:fx.PAD[0]].ravel(), buf[fx.PAD[0] + ncol:].ravel()])
-    if not (pad == fx.SENTINEL).all():
-        raise SystemExit(f"{what}: ICON wrote outside jcs:jce")
+    check_pad(buf, ncol, what)
     return np.ascontiguousarray(buf[fx.PAD[0]:fx.PAD[0] + ncol])
 
 
@@ -100,6 +105,8 @@ class Case:
         self.lib.oracle_nwp_plume(*dims, ptr(np.asfortranarray(tw)), ptr(np.asfortranarray(tb)), ptr(p["z"]),
                                   ptr(p["dz"]), ptr(p["oro"]), ptr(p["lon"]), ptr(p["lat"]), I(with_dn),
                                   ptr(aod), ptr(dn))
+        check_pad(aod, self.ncol, "nwp_plume aod_550")
+        check_pad(dn, self.ncol, "nwp_plume dNovrN")
         return aod, dn
 
     def nwp_wavelength(self, lam, aod_550_padded):
@@ -126,6 +133,8 @@ class Case:
         p = self.pad
         self.lib.oracle_aes_precalc(I(self.nproma), I(self.jcs), I(self.jce),
                                     ptr(p["lon"] if lon is None else lon), ptr(p["lat"]), *map(ptr, f))
+        for a in f:
+            check_pad(a, self.ncol, "aes_precalc f1..f4", fx.AES_F_INIT)
 
     def aes_profile(self, lam, year_fr, f):
         p = self.pad
@@ -140,6 +149,8 @@ class Case:
         self.lib.oracle_aes_add(*self.dims, I(wv1.size), idate(d), ptr(p["lon_rad"]), ptr(p["lat_rad"]),
                                 ptr(p["zf"]), ptr(p["dz_td"]), ptr(p["oro"]), ptr(wv1), ptr(wv2), *map(ptr, o),
                                 I(with_x), ptr(x), *map(ptr, f), ptr(tw), ptr(tb))
+        for a in f:
+            check_pad(a, self.ncol, "aes_add f1..f4", fx.AES_F_INIT)
         return ([active(a, self.ncol, "aes_add") for a in o], active(x, self.ncol, "aes_add x_cdnc"),
                 np.ascontiguousarray(tw), np.ascontiguousarray(tb))
 
@@ -179,7 +190,14 @@ def run_table(lib, name, table, nyears, host_limits):
     if name == "clamp":                       # cloud number only; ICON's lazy setup inside cloud_num_scaling_factor
         ins["cloud_num_pairs"] = run_cloud_num(case, name, out, notes)
         tws = [case.nwp_time_weight(d) for d in fx.CLAMP_KERNEL_DATES]
-        out["nwp_dnovrn"] = np.stack([active(case.nwp_plume(*tw)[1], case.ncol, "nwp_plume") for tw in tws])
+        dns = []
+        for tw in tws:
+            aod, dn = case.nwp_plume(*tw)
+            aod = active(aod, case.ncol, "nwp_plume")          # not banked for this table, but checked
+            if not np.isfinite(aod).all() or (aod == fx.SENTINEL).any():
+                raise SystemExit("clamp table: non-finite or unwritten aod_550")
+            dns.append(active(dn, case.ncol, "nwp_plume dNovrN"))
+        out["nwp_dnovrn"] = np.stack(dns)
         ins["kernel_dates"] = np.array(fx.CLAMP_KERNEL_DATES, dtype=np.int32)
         fac, dn = out["cloud_num_fac"][:, 0], out["nwp_dnovrn"][:, 0]       # column 0: centre of plume 1
         # fac[2]: the floor of NWP :773 is the denominator (kernel dNovrN of 1851 over 1e-6), inside the limits
@@ -221,9 +239,10 @@ def run_table(lib, name, table, nyears, host_limits):
         dns.append(active(dn, case.ncol, "nwp_plume dNovrN"))
     out["nwp_aod_550"] = np.stack([active(a, case.ncol, "nwp_plume") for a in aods])
     out["nwp_dnovrn"] = np.stack(dns)
-    notes.append(f"negative zeros in the NWP aod_550: {int(np.signbit(out['nwp_aod_550']).sum())} of "
-                 f"{out['nwp_aod_550'].size} values; kernel dNovrN min {out['nwp_dnovrn'].min()!r} max "
-                 f"{out['nwp_dnovrn'].max()!r}")
+    a = out["nwp_aod_550"]
+    notes.append(f"NWP aod_550: {int((np.signbit(a) & (a == 0.0)).sum())} negative zeros and "
+                 f"{int((a < 0.0).sum())} negative values among {a.size}; kernel dNovrN min "
+                 f"{out['nwp_dnovrn'].min()!r} max {out['nwp_dnovrn'].max()!r}")
     aod, dn = case.nwp_plume(*tws[d_nwp.index(fx.FULL_DATE)], with_dn=0)
     if not same([aod], [aods[0]]):
         raise SystemExit("NWP plume without dNovrN: aod_550 differs")
@@ -273,6 +292,11 @@ def run_table(lib, name, table, nyears, host_limits):
     out["aes_dnovrn"] = np.stack([case.aes_profile(550.0, fx.year_fraction(d), f)[0] for d in fx.KERNEL_DATES])
     if not same([out["aes_dnovrn"][0]], [pr[0][0]]):
         raise SystemExit("AES dNovrN not reproducible")
+    for k, d in enumerate(fx.KERNEL_DATES):   # where both variants select the same weights the kernels are comparable
+        if same(tws[d_aes.index(d)], (out["nwp_time_weight"][d_nwp.index(d)], out["nwp_time_weight_bg"][d_nwp.index(d)])):
+            diff = np.abs(out["nwp_dnovrn"][k] - out["aes_dnovrn"][k])
+            notes.append(f"kernel date {d}: NWP and AES have the same time weights; their dNovrN is bitwise equal in "
+                         f"{int((diff == 0.0).sum())} of {diff.size} columns, largest difference {diff.max()!r}")
 
     f = case.new_f()
     opt, x, _, _ = case.aes_add(fx.FULL_DATE, wv1, wv2, bg, f)

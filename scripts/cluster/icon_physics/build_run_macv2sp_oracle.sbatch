@@ -42,6 +42,8 @@ BANDS=$ICON/data/rrtmgp-gas-sw-g112.nc
 [ -n "${EXPECT_SHA:-}" ] || { echo "EXPECT_SHA not set"; exit 2; }
 [ "$(git -C "$WT" rev-parse HEAD)" = "$EXPECT_SHA" ] || { echo "worktree HEAD != EXPECT_SHA"; exit 2; }
 [ -z "$(git -C "$WT" status --porcelain --untracked-files=no)" ] || { echo "worktree dirty"; exit 2; }
+# also no untracked file next to the harness (an include file there would shadow the generated one)
+[ -z "$(git -C "$WT" status --porcelain -- "$PV" scripts/cluster/icon_physics)" ] || { echo "untracked harness files"; exit 2; }
 [ "$(git -C "$ICON" rev-parse HEAD)" = "$ICON_SHA" ] || { echo "ICON clone not at $ICON_SHA"; exit 2; }
 [ -z "$(git -C "$ICON" status --porcelain --untracked-files=no -- src data)" ] || { echo "ICON src/data dirty"; exit 2; }
 [ "$(git -C "$IM" rev-parse HEAD)" = "$IM_SHA" ] || { echo "iconmath not at $IM_SHA"; exit 2; }
@@ -102,13 +104,14 @@ done
 $PY "$PV/run_oracle.py" compare "$OUT/fix_oracle" "$OUT/fix_r8" 2>&1 | tee "$OUT/compare_r8.log" || fail "compare oracle vs r8"
 $PY "$PV/run_oracle.py" compare "$OUT/fix_oracle" "$OUT/fix_cov" 2>&1 | tee "$OUT/compare_cov.log" || fail "compare oracle vs cov"
 cmp "$OUT/abort_cases_oracle.txt" "$OUT/abort_cases_r8.txt" || fail "abort cases differ oracle vs r8"
-if ls "$PV"/banked/*.npz > /dev/null 2>&1; then   # the banked outputs must not move
-  $PY "$PV/run_oracle.py" compare "$OUT/fix_oracle" "$PV/banked" 2>&1 | sed 's/^/banked: /' | tee "$OUT/compare_banked.log"
+if [ -z "${FIRST_BANK:-}" ]; then   # the banked outputs must exist and must not move (FIRST_BANK=1: before banking)
+  for t in real synthetic clamp; do [ -s "$PV/banked/$t.npz" ] || fail "banked $t.npz missing"; done
+  $PY "$PV/run_oracle.py" compare "$OUT/fix_oracle" "$PV/banked" 2>&1 | sed 's/^/banked: /' | tee "$OUT/compare_banked.log" || true
   grep -q "RESULT compare BITWISE" "$OUT/compare_banked.log" || fail "banked fixtures moved"
   cmp "$OUT/abort_cases_oracle.txt" "$PV/banked/abort_cases.txt" || fail "banked abort cases moved"
   (cd "$PV/banked" && sha256sum ./*.npz) | sed 's/^/banked /' >> "$OUT/manifest.txt"
 else
-  echo "banked: nothing banked yet"
+  echo "banked: FIRST_BANK set, no comparison with the bank"
 fi
 
 ( cd "$OUT/build/cov" && $GCC/bin/gcov -b -c mo_bc_aeropt_splumes.o mo_bc_aeropt_splumes_opt.o > "$OUT/gcov_summary.txt" 2>&1 ) || fail "gcov"

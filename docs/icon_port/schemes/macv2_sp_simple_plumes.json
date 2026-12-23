@@ -130,7 +130,7 @@
    "oracle_match": false,
    "differentiable": false,
    "tested": false,
-   "note": "stage A: compiled oracle and banked fixtures (.physics-validator/icon_oracle/macv2_sp_simple_plumes); no JAX port yet. AES geometry factors f1..f4 (feature weight times Gaussian), computed once per block (negative first element = not yet computed)."
+   "note": "stage A: compiled oracle and banked fixtures (.physics-validator/icon_oracle/macv2_sp_simple_plumes); no JAX port yet. AES geometry factors f1..f4 (feature weight times Gaussian), computed once per block (ICON recomputes only while f1(jcs, 1), the first active column of plume 1, is negative)."
   },
   {
    "file": "src/atm_phy_bcs/mo_bc_aeropt_splumes_opt.f90",

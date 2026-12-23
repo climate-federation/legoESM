@@ -100,12 +100,12 @@ Wavelengths at kernel level: 300, 550, 700 minus one step, 700, 700 plus one ste
 Background optics for the mixing: uniform random optical depth in [0, 0.3], single-scattering albedo in [0.7, 1],
 asymmetry in [0.5, 0.8]; columns 0 and 1 are all zero.
 
-Harness rules: the block is declared with 3 extra columns (`jcs = 2`); unused input columns hold NaN; every
-output buffer is prefilled with -777 outside `jcs:jce`, and the run stops if ICON writes there or returns a
-non-finite value or one of fill-value size (>= 1e30). Pure outputs (time weights of both variants, `aod_550`,
-`dNovrN`, wavelength profiles, geometry factors, `cloud_num_fac`, `x_cdnc`) are prefilled inside `jcs:jce` too (the
-AES geometry factors with -99999, the AES module time weights through the wrapper), so a value ICON does not
-assign is detected. The optics arrays of the two interfaces are `INTENT(INOUT)` and enter with the background: an
+Harness rules: the block is declared with 3 extra columns (`jcs = 2`). Unused input columns hold NaN. The unused
+columns of every buffer ICON may write are prefilled (-777; the AES geometry factors with ICON's -99999), and each
+call checks that they are untouched. Pure outputs (time weights of both variants, `aod_550`, `dNovrN`, wavelength
+profiles, geometry factors, `cloud_num_fac`, `x_cdnc`) are prefilled inside `jcs:jce` too (the AES module time
+weights through the wrapper), and nothing is banked that is still at its prefill, non-finite, or of fill-value
+size (>= 1e30). The optics arrays of the two interfaces are `INTENT(INOUT)` and enter with the background: an
 assignment ICON skipped there would not be detected by a prefill. Only the active columns are banked.
 
 Stop cases (dates outside the table) run in their own process, because ICON stops the model:
@@ -242,7 +242,9 @@ fixture run; K6: stop case `aes_add_2100_12_31`).
   single and mixed precision, OpenACC, MPI.
 - More than one block or domain; the lazy NWP setup is taken in the `real` and `clamp` processes only.
 - libmtime itself (O4) and ICON's real NetCDF reader (O2); the reader's dimension-error branches (not ported).
-- The kernels of the two variants on the SAME time weights (each variant is banked with its own week).
+- The wavelength kernels and the interfaces of the two variants on the SAME time weights: they are banked for
+  2005-07-01 12:00, where the variants select different weeks. (`dNovrN` is banked for 1851-01-01, where both
+  select week 1 of 1851.)
 
 ## Votes (author Claude, GLM, codex; majority)
 
@@ -289,6 +291,12 @@ Prompts and answers: `icon_port_jobs/scope2/macv2_sp_simple_plumes/voteA_prompt.
 | codex review 1 | bank table: synthetic has 746 AES dates; the banked manifest had no `.npz` hashes | confirmed; corrected, manifest taken from the proof job |
 | codex review 1 | T15: the two profile forms also differ in the sign of zero below the orography | confirmed by reading; reworded |
 | codex review 1 | AES :629 branches are not a copy-back (the dummies are `INTENT(IN)`) | confirmed; reworded |
+| codex review 2 (job 11922743, commit 9dde46df41, `reviewA2_codex.out`: FIX) | the job passed if the banked files were deleted | confirmed; the bank is required unless `FIRST_BANK=1` |
+| codex review 2 | an untracked include file next to `shims.f90` would shadow the generated one | confirmed as possible; the preflight refuses untracked files next to the harness |
+| codex review 2 | not every buffer was checked: the clamp `aod_550` was discarded unchecked, the AES geometry padding uses -99999 | confirmed; every call checks the unused columns of its buffers, the clamp `aod_550` is checked, the text states the two prefill values |
+| codex review 2 | the "negative zeros" note counted the sign bit, so a negative value would count too | confirmed; the note counts negative zeros and negative values separately |
+| codex review 2 | "the two variants are never banked on the same time weights" is wrong for 1851-01-01 | confirmed; the UNCOVERED entry is narrowed and the run reports the `dNovrN` comparison on that date |
+| codex review 2 | routine table: the AES cache test is on `f1(jcs, 1)`, not on the first element | confirmed; note corrected |
 
 ## OPEN FOR COORDINATOR
 
