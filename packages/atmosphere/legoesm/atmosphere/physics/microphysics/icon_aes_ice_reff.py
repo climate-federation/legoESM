@@ -27,7 +27,8 @@ literals ``1.0e-8`` are single precision, as in ICON's build (rule S1).  The con
 read from the traced ``consts`` pytree, so XLA cannot regroup ``(x * 83.8) * 1e-6``
 (vote B5).  With x64, ``XLA_FLAGS='--xla_cpu_max_isa=SSE4_2
 --xla_disable_hlo_passes=algsimp'`` and glibc ``pow`` / ``exp`` the two functions equal the
-compiled oracle bitwise on the banked fixtures (``port/compare_port.py``).
+compiled oracle bitwise on the banked fixtures (``port/compare_port.py``; 7426 points in
+five cases), except in the subnormal cells described under KNOWN DIFFERENCE.
 
 NOT YET DIFFERENTIABLE BY DEFAULT (CLAUDE.md RULE 5 is the next stage): the three
 traced-state switches -- ``iwc > 0``, ``temp < tmelt`` and the cap ``MIN(nimax, ...)``
@@ -35,12 +36,13 @@ inside ``ice_number`` -- are hard.  The radius jumps to ``1e-8`` m at ``iwc = 0`
 derivative is unbounded as ``iwc -> 0+``, the unselected ``pow`` of ``iwc <= 0`` is not
 guarded against a NaN derivative (vote B6), and ``ice_x`` jumps at ``tmelt``.
 
-KNOWN DIFFERENCE (measured, RULES.md): XLA's CPU backend treats subnormal numbers as
-zero.  Where ``qi``, ``1000 qi`` or ``iwc`` is subnormal (below 2.2e-308) ICON returns the
-Moss radius of that ``iwc`` and this port the no-ice value ``1e-8`` m; ``ice_x`` is 0 where
-ICON's is subnormal.  With a NaN temperature ``ice_number`` returns ``nimax / rho`` (the
-graupel port's gfortran 8 MIN rule) where gfortran 10.2 returns NaN; ICON defines no
-behaviour for non-finite input.
+KNOWN DIFFERENCE (measured on the banked case ``subnormal``, job 11922794, RULES.md):
+XLA's CPU backend treats subnormal numbers as zero.  Where ``qi``, ``1000 qi`` or ``iwc`` is
+subnormal (below 2.2e-308) ICON returns the Moss radius of that ``iwc`` (1.2e-74 to 4.5e-71 m
+in the 60 banked cells) and this port the no-ice value ``1e-8`` m; ``ice_x`` is 0 where
+ICON's is subnormal (37 banked cells).  NOT MEASURED, read off the code: with a NaN
+temperature ``ice_number`` returns ``nimax / rho`` (the graupel port's gfortran 8 MIN rule)
+where gfortran 10.2 returns NaN; ICON defines no behaviour for non-finite input.
 
 Conventions: elementwise, arrays of any broadcastable shape; every input finite,
 ``rho > 0``.  ``temp`` [K], ``rho`` [kg/m3], ``qi`` [kg/kg] (mass of ice per mass of air).

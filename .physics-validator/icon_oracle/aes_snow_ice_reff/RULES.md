@@ -1,6 +1,7 @@
 # ICON AES ice / snow effective radius (`mo_snow_ice_reff`) — ForTress rules (CLAUDE.md RULE 6)
 
-Stage A (compiled oracle and fixtures) is done; the JAX port does not exist yet. Read `## HANDOFF` first.
+Stage A (compiled oracle and fixtures) and stage B (hard-form JAX port of `ice_reff_moss` and `ice_x`, bitwise
+against the oracle) are done; the differentiable default (stage C) does not exist yet. Read `## HANDOFF` first.
 
 Source: ICON release 2026.10, commit 7de853356c97db40d9f57105c58e72c3bf822cb0,
 `src/atm_phy_aes/mo_cloud_mig/mo_snow_ice_reff.f90` (168 lines, 8 routines). What it computes:
@@ -11,7 +12,8 @@ radii of ice and snow from the mean particle mass (`*_funeedles`, coefficients f
 
 ## Scope and routine table (vote D1; the coordinator has the last word, see OPEN FOR COORDINATOR)
 
-Machine-readable copy: `docs/icon_port/schemes/aes_snow_ice_reff.json` (all flags false at stage A).
+Machine-readable copy: `docs/icon_port/schemes/aes_snow_ice_reff.json` (since stage B the two ported rows are
+`ported`, `oracle_match`, `tested`; `differentiable` stays false until stage C).
 
 | line | routine | decision | reason (checked with `grep -rn -i -w` over `src/` of the pinned ICON tree) |
 |---|---|---|---|
@@ -28,10 +30,11 @@ Not rows of this scheme (they live in `mo_aes_graupel.f90`, already ported and o
 `ice_number`, `snow_number`, `snow_lambda`. RULE 4 search: `grep -rn -i -E
 'snow_ice_reff|funeedles|ice_reff_moss|reff_moss' .physics-validator scripts packages src tests docs/icon_port`
 gave no hit before this work (no earlier harness, port or inventory row); the three helpers exist as
-`icon_aes_graupel._ice_number` (:497), `_snow_number` (:451), `_snow_lambda` (:467) in
+`icon_aes_graupel.ice_number` (:497; named `_ice_number` until stage B made it public, vote B2),
+`_snow_number` (:451), `_snow_lambda` (:467) in
 `packages/atmosphere/legoesm/atmosphere/physics/microphysics/icon_aes_graupel.py`, and the Moss constants
 of ICON's NWP radius kernel as `_RRTM_QI_C1/_C2` in `microphysics/icon_effective_radius.py:142` (a
-different routine: clamped, constants pre-multiplied). The port must reuse the helpers, not copy them.
+different routine: clamped, constants pre-multiplied). The port reuses `ice_number`, it does not copy it.
 
 The oracle and the banked fixtures cover ALL eight routines (vote D2), so a later decision to port the
 Fu-needle functions needs no new oracle.
@@ -86,11 +89,11 @@ What each control proves:
   size of the differences in `ice_x`, `snow_x` and in the public Fu radii where their mean mass differs
   (a cell-by-cell prediction would need ICON's arithmetic retyped in the checker).
 
-## Translation rules found so far (pattern, guard, emission)
+## Translation rules (pattern, guard, emission)
 
 Evidence at stage A is the compiler's own tree dump of the module (`banked/mo_snow_ice_reff.tree-original.txt`,
-gfortran `-fdump-tree-original`, vote E3) and the control builds. "Emission" is the proposal for stage B,
-which must confirm each rule bitwise and revise it on a counterexample. The rule tables of the earlier
+gfortran `-fdump-tree-original`, vote E3) and the control builds. "Emission" was the proposal for stage B;
+what stage B confirmed, per rule, is the audit table under "Stage B". The rule tables of the earlier
 ports apply too (`../graupel_1mom/port/RULES.md` R1-R16, `../aes_muphys/port/RULES.md` A1-A6,
 `../effective_radius/port/RULES.md` E-R1..E-R10).
 
@@ -240,7 +243,142 @@ Not covered, and why:
   branches of gfortran, no source branch exists.
 - One compiler, one glibc, one CPU type (manifest). `pow` on another libm may round differently; stage B
   compares through the glibc hooks.
-- Subnormal behaviour of the later port under XLA (rule S12): open for stage B.
+- Subnormal behaviour of the port under XLA (rule S12): settled in stage B (vote B8, "KNOWN DIFFERENCE" below).
+
+## Stage B: hard-form JAX port (2026-12-23)
+
+Ported (vote D1): `ice_reff_moss` and `ice_x`, as `icon_aes_ice_reff_moss(consts, rho, qi)` and
+`icon_aes_ice_x(consts, temp, rho, qi)` in the new module
+`packages/atmosphere/legoesm/atmosphere/physics/microphysics/icon_aes_ice_reff.py` (votes B1, B3), with
+`icon_aes_ice_reff_constants()` for the traced constants (vote B5). ICON's hard form only: the module
+says so in its docstring and its `__physics_contract__` has `"differentiable": False` (vote B12).
+
+RULE 4 search before writing (edit tree at 479cad2e22):
+- `grep -rn -i -E 'snow_ice_reff|funeedles|ice_reff_moss|reff_moss|\bmoss\b' packages src tests scripts --include=*.py`: no hit.
+- `grep -rn -E '83\.8|0\.216' packages src --include=*.py`: one relevant hit,
+  `icon_effective_radius.py:142` (`_RRTM_QI_C1, _RRTM_QI_C2 = 83.8e-6, 0.216`), the Moss-type branch of
+  ICON-NWP's `calculate_reff` (:596-598: the water content divided by the cloud fraction,
+  `c1 * exp(c2 * log(x))`, clamped to 4-99 um): another routine with other arithmetic, not reusable
+  bitwise (rule S6).
+- `grep -rn -i -E 'def [a-z_0-9]*ice_number|def [a-z_0-9]*cooper' packages src --include=*.py`:
+  `icon_aes_graupel.py:497 _ice_number` (mo_aes_graupel's `ice_number`: reused) and
+  `icon_effective_radius.py:479 _cooper` (ICON-NWP's: capped by the caller with the NWP scheme's
+  `znimax`, no division by the density; another routine).
+- `grep -rn -i -E 'def [a-z_0-9]*(ice_x|x_ice|ice_mass|mean_ice|crystal_mass)' packages src --include=*.py`:
+  `icon_aes_graupel._ice_mass` (`MAX(m0_ice, MIN(qi/ni, mi_max))`, a clamped mass, not `ice_x`) and
+  `icon_graupel.icon_crystal_mass` (NWP): neither is `qi / (ncn + eps)` with the `tmelt` gate.
+
+Reused, not written again: `icon_aes_graupel.ice_number` (with that module's constants dict, `Switches`
+and `_exp` hook), `icon_switches.Switches`, and for the comparison the AES graupel harness's `glibc_hook`
+and `stats` (`../aes_muphys/port/compare_port.py`, loaded by path as the NWP radius harness does).
+The only change to existing code: `_ice_number` is renamed `ice_number` in `icon_aes_graupel.py`
+(definition and its one call site, :497 and :726; vote B2), because the repository forbids importing a
+private name from another module. The AES graupel port's own bitwise test still passes after the rename
+(job 11922797 at d537ad036d: `2 passed in 56.16s`).
+
+### Rules as the port uses them: audit records
+
+Source spans are lines of `mo_snow_ice_reff.f90` at 7de853356c unless another file is named. "Compare"
+is `port/compare_port.py --libm` under x64 and
+`XLA_FLAGS='--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp'` (job 11922794, commit
+d537ad036d, node g207, jax 0.9.1); the mutants are job 11922795 at the same commit. No rule had to be
+revised: the first comparison was bitwise. S12, which stage A had left open, was settled by a
+measurement and vote B8.
+
+| rule | source span | assumptions | evidence | known failure conditions |
+|---|---|---|---|---|
+| S1 single-precision `1.0e-8` -> `float(np.float32(1.0e-8))` (`_REFF_EPS`, key `reff_eps`) | :106 (`eps` of `ice_x`), :164 (else value of `ice_reff_moss`) | ICON built without `-fdefault-real-8`; `wp` is real64 | compare bitwise; mutant `eps64` (the double 1e-8) differs in the 432 `grid` and 205 `random` else-cells of the Moss radius and in 36 / 8 / 210 `ice_x` cells of `grid` / `random` / `eps_observable`, the counts of stage A's plain r8 control | an ICON build with `-fdefault-real-8` would need the double |
+| S4 real `**` -> `_pow` hook (glibc `pow` in the compare, `jnp.power` otherwise) | :162 | real(8) base at run time, `-O0`: gfortran calls glibc `pow` | compare bitwise; mutant `powexp` (`exp(b*log(x))`) differs in 1552 of 2880 `grid` cells, up to 210 ulp | another libm may round differently (glibc 2.28 here). Measured, not relied on: without the hooks (job 11922796) the Moss radius is still bitwise in all five cases, i.e. XLA's float64 `pow` gave glibc's bits on these points with this jax build |
+| S5 `iwc = (1000 * qi) * rho` | :160 | left to right | compare bitwise; tree dump (stage A) | no mutant: whether `1000 * (qi * rho)` would also pass on these fixtures is not measured |
+| S6 `(83.8 * pow(iwc, 0.216)) * 1.0e-6`, three separate constants | :162 | left to right | compare bitwise; mutant `premul` (`83.8e-6` as one constant) differs in 1792 of 2880 `grid` cells and 2994 of 4096 `random` cells, by at most 2 ulp | constants closed over as Python floats could be regrouped by XLA when its algebraic simplifier is on; avoided by S14, not measured |
+| S8 `IF (iwc > 0)` -> `where(iwc > 0, ..., eps)` | :161-165 | strict; `+0`, `-0` and negative `iwc` give the else value | compare bitwise incl. the else-cells (`grid` 432 with q = -1e-6, -0.0, 0.0; `random` 205); in-process test of the else value; source mutant `>=` fails the test file (job 11922835) | subnormal `iwc` (S12). The unselected `pow` sees `iwc <= 0` (NaN for a negative base, never selected; numpy prints "invalid value encountered in pow" from the hook): no guard, vote B6, so the derivative is unusable there until stage C |
+| S9 `ice_x = 0; IF (temp < tmelt) ice_x = qi / (ncn + eps)` -> `where(temp < tmelt, qi / (ice_number + eps), 0.0)` | :108-112 | strict `<`; `+0.0` at and above `tmelt` whatever the sign of `qi` | compare bitwise; `grid` holds `tmelt` and its two neighbours with negative and `-0.0` q; in-process test | subnormal `qi` or result (S12) |
+| S11 `ice_number` -> repo `icon_aes_graupel.ice_number(Switches(hard), consts, temp, rho)` | `mo_aes_graupel.f90:519-531` | finite `temp`, `rho > 0`; the helper carries gfortran 8's MIN rule (its own oracle's compiler), this oracle is gfortran 10.2 | the banked `out_ice_number` is compared by itself: bitwise on all 7426 points, no exemption. Without the glibc `exp` hook it is not (job 11922796: 340 of 2880 `grid` cells, at most 3 ulp, from XLA's own `exp`) | NaN `temp`: the helper returns `nimax / rho`, gfortran 10.2 NaN (read off the two MIN rules, not measured; ICON defines no NaN handling; vote B7) |
+| S12 subnormal operands and results | every operation | XLA's CPU backend treats subnormal operands as zero and flushes subnormal results (seen in probe job 11922748: `q > 0` false for q = 1e-310) | case `subnormal` (100 points): see "KNOWN DIFFERENCE" below; compared cells bitwise | the port cannot reproduce ICON where a quantity of the chain is subnormal |
+| S14 (new) every literal of the two routines is a key of the traced `consts` dict | :106, :160-164 | a traced value cannot be folded or regrouped by XLA | vote B5; the compare runs with the dict | none known |
+
+Rules S2, S3, S7, S10 and S13 concern the six routines that are not ported (vote D1). Stage B has no
+evidence for them beyond stage A's.
+
+### Comparison with the oracle (deliverables 2 to 4)
+
+`port/compare_port.py FIXTURE_DIR --libm`: the port, under `jax.jit`, on the banked inputs of the five
+temperature / density / q cases; three arrays per case (`ice_reff_moss`, `ice_x`, and `ice_number` from
+the reused helper, so that a mismatch can be assigned to the helper or to the new code). Bitwise means
+identical bytes including the sign of zero; the "both sides subnormal" exemption of the earlier ports
+(R16) is NOT applied. The run aborts unless exactly these five cases were compared.
+
+Job 11922794 (commit d537ad036d):
+- `RESULT grid: BITWISE 3/3 arrays, 2880 points`
+- `RESULT random: BITWISE 3/3 arrays, 4096 points`
+- `RESULT thresholds: BITWISE 3/3 arrays, 62 points`
+- `RESULT eps_observable: BITWISE 3/3 arrays, 288 points`
+- `RESULT subnormal: BITWISE 3/3 arrays, 100 points` (158 of its 300 values compared, see below)
+- `RESULT port-vs-oracle (hard, libm=True, mutant=''): 5 cases, 15 arrays of ported routines, 22136 values compared, 142 exempt (subnormal chain): ALL BITWISE`
+
+Not compared, by name (vote B9): the arrays `ice_reff_funeedles`, `snow_x`, `snow_reff_funeedles`,
+`snow_number`, `snow_lambda` of those five cases, the cases `fu_x` (1004 points) and `fu_x_subnormal`
+(4 points), and `coeff.npz`. They belong to the six routines that are not ported. So "every banked
+fixture" here means every banked array of a ported routine: 15 of 68 banked arrays, 22278 of 92146
+banked values.
+
+Controls that the comparison can fail (job 11922795, same commit; each run ends
+`NOT ALL BITWISE`, exit status 4):
+- `--mutant eps64`: `RESULT grid: DIFF {"ice_reff_moss": [432, 36736058, 6.08e-09], "ice_x": [36, 2, 2.9e-16]}`
+  (cells, largest difference in ulp, largest relative difference), `eps_observable` `ice_x` 210 cells.
+- `--mutant premul`: `ice_reff_moss` differs in 1792 / 2994 / 62 / 216 / 36 cells of `grid` / `random` /
+  `thresholds` / `eps_observable` / `subnormal`, at most 2 ulp.
+- `--mutant powexp`: `ice_reff_moss` differs in 1552 / 2178 / 49 / 216 / 36 cells, up to 210 ulp.
+- Without the hooks (`compare_port.py` without `--libm`, job 11922796): `ice_number` and `ice_x` are not
+  bitwise (`RESULT grid: DIFF {"ice_x": [280, 3, 4.4e-16], "ice_number": [340, 2, 3.5e-16]}`), the Moss
+  radius is. The hooks are therefore part of the bitwise configuration.
+
+Test file `tests/atmosphere/microphysics/unit/test_icon_aes_ice_reff.py` (vote B11), 7 tests: the
+bitwise comparison with the verdict line pinned (22136 compared, 142 exempt, so the exemption cannot
+grow unseen), the three mutants, the banked cases taking both arms of both IFs, and the two else-values
+in process (eager and jitted). Job 11922834 (commit 058a7a3a83): `7 passed in 24.41s`.
+Non-vacuity of the test file (job 11922835, throwaway tree at 058a7a3a83 with the one source edit
+`iwc > 0.0` -> `iwc >= 0.0`): `3 failed, 4 passed` — the bitwise test and both in-process tests fail;
+the four that pass are the three mutant tests (a mutant of a mutant is still not bitwise) and the
+fixture test (it reads the bank only).
+
+Repository rule checks at d537ad036d (job 11922798: contracts, private cross-imports, inline
+coefficients, hardcoded constants, parameter specs, saturation and formula re-implementation):
+`1 failed, 15400 passed, 4 skipped`; the failure is
+`test_no_formula_reimpl[exner_potential_temperature]`, which fails on `main` too (files under
+`idealized/dcmip*`, not touched here).
+
+### KNOWN DIFFERENCE: subnormal numbers (rule S12, vote B8)
+
+XLA's CPU backend treats subnormal numbers (below 2.2250738585072014e-308) as zero. ICON does not.
+Stage A put every such point into the case `subnormal`; the comparison checks that the other four
+cases declare none and that its own numpy masks reproduce the counts stage A banked (q 60, `iwc` 48,
+`ice_x` 37), otherwise it aborts. In `subnormal` a cell is left out of the verdict iff a quantity of
+that routine's own chain is subnormal in IEEE arithmetic (Moss: q, 1000 q, 1000 q rho; `ice_x`: q or
+the banked `ice_x`). Measured (job 11922794):
+- `ice_reff_moss`: 64 of 100 cells exempt. In 4 the port equals the oracle anyway (`iwc` underflows to
+  0 in ICON as well). In the other 60 the port returns the no-ice value 9.99999993922529e-09 m where
+  ICON returns the Moss radius of the subnormal `iwc`, 1.228e-74 to 4.459e-71 m.
+- `ice_x`: 78 of 100 cells exempt. In 41 the port equals the oracle; in the other 37 the port returns
+  0.0 where ICON has a subnormal mass, 4.9e-324 to 4.0e-309 kg.
+- `ice_number`: no exempt cell.
+The remaining 36 + 22 + 100 = 158 values of the case are bitwise. Physical meaning: ice contents below
+about 1e-308 kg/kg are "no ice" for the port. The differences are far below any cloud-optics table
+range (ICON clamps `reff_ice` afterwards), but they are differences from ICON's hard form, so they are
+recorded here and in the module docstring, not hidden.
+
+### UNCOVERED by the port comparison
+
+- The 142 exempt values above (reported, not "passing").
+- The six routines not ported, their fixtures and arrays (listed above).
+- NaN / Inf inputs and `rho <= 0`: no fixture (stage A); the NaN-temperature difference of S11 is read
+  off the code.
+- float32 state: the comparison is x64 only.
+- Default XLA flags (no ISA cap, algebraic simplifier on) and `jnp.power` / XLA `exp` instead of glibc:
+  not bitwise by construction; with the fixed flags and no hooks `ice_number` / `ice_x` differ by at most
+  3 ulp on the banked points (job 11922796); with default flags nothing is measured.
+- Derivatives: stage B is the hard form; no gradient is tested.
+- The evaluation order of `1000 * qi * rho` (S5) has no mutant.
 
 ## Votes (2026-12-23; Claude / GLM glm-5.4 / codex; prompts and answers in
 `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/aes_snow_ice_reff/vote_A*`, codex jobs 11922601, 11922611)
@@ -275,6 +413,29 @@ Voters' remarks that changed the harness: codex's underflow correction and subno
 visibility copy (done). R1-R7 were voted after the fact, together with review round 2 (codex job
 11922679, GLM by pasted diff): they are choices made while fixing round 1 or while turning the voted
 fixture design into code. Choices made without a vote: none.
+
+Stage B votes (2026-12-23; prompt `vote_B_body.md`, answers `vote_B_claude.md` (written before the others
+were read), `vote_B_glm.out`, `vote_B_codex.out`, codex job 11922762):
+
+| id | question | Claude | GLM | codex | result |
+|---|---|---|---|---|---|
+| B1 | where the kernels live: in `icon_effective_radius.py` (A) / new module `microphysics/icon_aes_ice_reff.py` (B) / inside `icon_aes_graupel.py` (C) | B | B | B | B |
+| B2 | how `_ice_number` becomes importable: renamed `ice_number` in place, definition and one call site (A) / a public function that calls it (B) | A | A | A | A |
+| B3 | names `icon_aes_ice_reff_moss(consts, rho, qi)`, `icon_aes_ice_x(consts, temp, rho, qi)`, `icon_aes_ice_reff_constants()` (A) / ICON's bare names (B) | A | A | A | A |
+| B4 | ICON's unused argument `temp` of `ice_reff_moss`: dropped (A) / kept (B) | A | B | A | A |
+| B5 | constants: traced dict = the whole graupel constants dict + `reff_eps`, `moss_g_per_kg`, `moss_a_um`, `moss_b`, `moss_um_to_m` (A) / only the keys read today (B) / Python floats closed over (C) | A | A | A | A |
+| B6 | hard form `where(iwc > 0, pow(iwc, b) ..., eps)` without a guard of the unselected `pow` (A) / guard now (B) | A | A | B | A |
+| B7 | reuse the helper unchanged although its MIN rule is gfortran 8's; compare it with the banked trace; record the NaN case (A) / a second `ice_number` with the 10.2 rule (B) | A | A | A | A |
+| B8 | case `subnormal`: exempt exactly the cells whose own chain holds an IEEE subnormal, count them, record what the port returns; no exemption anywhere else, not even R16 (A) / R16 only, stage ends not bitwise (B) / drop the case (C) | A | A | A | A |
+| B9 | compare `ice_reff_moss`, `ice_x`, `ice_number`; list the Fu / snow arrays and cases as not ported (A) / port all eight routines (B) | A | A | A | A |
+| B10 | controls: three built-in one-site mutants (`eps64`, `premul`, `powexp`) plus one mutant tree with a source edit (A) / one mutant (B) | A | A | A | A |
+| B11 | test file `tests/atmosphere/microphysics/unit/test_icon_aes_ice_reff.py` (A) / `tests/atmosphere/test_icon_aes_ice_reff_oracle.py` (B) | A | A | A | A |
+| B12 | ship `__physics_contract__` with the new module now, `differentiable: False` (A) / leave it to stage D (B) | A | A | A | A |
+
+Remarks: codex on B6, "guard the inactive power argument to prevent NaN gradients while preserving
+selected results bitwise" (outvoted for stage B; it is exactly what stage C must do); codex on B7,
+"finite temperature alone does not guarantee finite exponential output" (true: an overflowing `EXP`
+gives +Inf, and both MIN rules then return `nimax`). GLM answered at the third attempt (two HTTP 429).
 
 ## Review record
 

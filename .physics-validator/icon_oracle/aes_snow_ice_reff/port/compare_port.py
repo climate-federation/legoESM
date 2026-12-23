@@ -126,14 +126,14 @@ def main():
         if name != EXEMPT_CASE and m["subnormal_counts"]:
             raise SystemExit(f"{name}: subnormal values outside the case {EXEMPT_CASE!r}: {m['subnormal_counts']}")
         out = {k: np.asarray(v) for k, v in fn(consts, z["in_temp"], z["in_rho"], z["in_q"]).items()}
-        ok, bad, notes = True, {}, []
+        ok, bad, notes, case_exempt = True, {}, [], 0
         for k in PORTED:
             ref = z[f"out_{k}"]
             if out[k].shape != ref.shape or out[k].dtype != ref.dtype:
                 raise AssertionError(f"{name} {k}: port {out[k].shape} {out[k].dtype} vs oracle {ref.shape} {ref.dtype}")
             ex = exempt[k] if name == EXEMPT_CASE else np.zeros(ref.shape, bool)
             r = stats(out[k][~ex], ref[~ex])
-            n_arrays, n_values, n_exempt = n_arrays + 1, n_values + r["n"], n_exempt + int(ex.sum())
+            n_arrays, n_values, case_exempt = n_arrays + 1, n_values + r["n"], case_exempt + int(ex.sum())
             if r["n_not_bitwise"]:
                 ok, bad[k] = False, (r["n_not_bitwise"], r["max_ulp"], r["max_rel"])
             if ex.any():
@@ -145,9 +145,11 @@ def main():
                              f".. {float(np.abs(ref[ex][~same]).max()) if (~same).any() else 0.0:.3e}")
         compared.append(name)
         all_ok &= ok
+        n_exempt += case_exempt
         n = z["in_q"].size
+        tail = f", {case_exempt} of {len(PORTED) * n} values exempt (subnormal chain, vote B8)" if case_exempt else ""
         print(f"RESULT {name}: " + (f"BITWISE {len(PORTED)}/{len(PORTED)} arrays, {n} points" if ok
-                                    else f"DIFF {json.dumps(bad)} (cells, max ulp, max rel) of {n} points"))
+                                    else f"DIFF {json.dumps(bad)} (cells, max ulp, max rel) of {n} points") + tail)
         for line in notes:
             print(f"    {line}")
     if compared != list(CASES):

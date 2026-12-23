@@ -46,11 +46,11 @@
    "file": "src/atm_phy_aes/mo_cloud_mig/mo_snow_ice_reff.f90",
    "line": 100,
    "name": "ice_x",
-   "ported": false,
-   "oracle_match": false,
+   "ported": true,
+   "oracle_match": true,
    "differentiable": false,
-   "tested": false,
-   "note": "to port (stage B): mean ice crystal mass, called at mo_interface_aes_rad.f90:131 (output diagnostic x_ice); its ice_number is mo_aes_graupel's, already in the repo (icon_aes_graupel._ice_number); vote D1"
+   "tested": true,
+   "note": "hard form ported (stage B): microphysics/icon_aes_ice_reff.py icon_aes_ice_x, bitwise vs the compiled oracle on the 5 banked temp/rho/q cases except 78 cells of the case subnormal whose chain holds a subnormal (XLA flushes them, vote B8); ice_number is mo_aes_graupel's, reused from icon_aes_graupel.ice_number; smooth default (RULE 5) not written yet; called at mo_interface_aes_rad.f90:131 (output diagnostic x_ice); vote D1"
   },
   {
    "file": "src/atm_phy_aes/mo_cloud_mig/mo_snow_ice_reff.f90",
@@ -76,11 +76,11 @@
    "file": "src/atm_phy_aes/mo_cloud_mig/mo_snow_ice_reff.f90",
    "line": 147,
    "name": "ice_reff_moss",
-   "ported": false,
-   "oracle_match": false,
+   "ported": true,
+   "oracle_match": true,
    "differentiable": false,
-   "tested": false,
-   "note": "to port (stage B): Moss et al. 1996 ice effective radius, called at mo_interface_aes_rad.f90:132 whenever the AES radiation interface is active (:93-95); reff_ice feeds the RRTMGP cloud optics; vote D1"
+   "tested": true,
+   "note": "hard form ported (stage B): microphysics/icon_aes_ice_reff.py icon_aes_ice_reff_moss (ICON's unused argument temp dropped, vote B4), bitwise vs the compiled oracle on the 5 banked temp/rho/q cases except 64 cells of the case subnormal whose chain holds a subnormal (XLA flushes them, vote B8); smooth default (RULE 5) not written yet; Moss et al. 1996 ice effective radius, called at mo_interface_aes_rad.f90:132 whenever the AES radiation interface is active (:93-95); reff_ice feeds the RRTMGP cloud optics; vote D1"
   }
  ]
 }
