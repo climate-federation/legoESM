@@ -25,8 +25,9 @@ import sys
 REL = "atm_phy_schemes/mo_radiation.f90"
 ICON_SHA256 = "7c5818df63885f502ade7361bf20290e9c1dda356ec074313d3f782936c432cf"  # release-2026.10-public 7de853356c
 ROUTINES = ["pre_radiation_nwp_steps", "pre_radiation_nwp", "radheat"]
-# mtime date decoding, copied byte for byte into <name>.inc (oracle_wrapper.f90 #includes them).
-INCLUDES = {"time_steps": (326, 339), "time_heat": (608, 621)}
+# Line ranges copied byte for byte into <name>.inc (oracle_wrapper.f90 #includes them): mtime date decoding;
+# nsteps: the sub-step count (:322, identical to :241), for the validity of the banked decoding (vote G2).
+INCLUDES = {"time_steps": (326, 339), "time_heat": (608, 621), "nsteps": (322, 322)}
 LIT_OLD, LIT_NEW = "**0.15)", "**0.15_wp)"     # mo_radiation.f90:2100
 MODULE = "radheat_zenith_x"
 HEAD = """\

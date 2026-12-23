@@ -143,6 +143,14 @@ CONTAINS
 #include "time_steps.inc"
   END SUBROUTINE oracle_time_steps
 
+  ! Number of sub-steps of pre_radiation_nwp_steps: mo_radiation.f90:322 (identical to :241), nsteps.inc.
+  INTEGER(c_int) FUNCTION oracle_nsteps(p_inc_rad, p_inc_radheat) BIND(C, name='oracle_nsteps')
+    REAL(c_double), VALUE :: p_inc_rad, p_inc_radheat
+    INTEGER :: nsteps
+#include "nsteps.inc"
+    oracle_nsteps = nsteps
+  END FUNCTION oracle_nsteps
+
   ! Date decoding of pre_radiation_nwp: mo_radiation.f90:608-621 (time_heat.inc).
   SUBROUTINE oracle_time_heat(p_sim_time, p_inc_rad, p_sim_time_rad, jj, itaja, zstunde) &
        BIND(C, name='oracle_time_heat')

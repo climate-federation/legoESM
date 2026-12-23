@@ -9,6 +9,7 @@
 # Build + run the compiled ICON oracle of mo_radiation.f90: radheat, pre_radiation_nwp_steps,
 # pre_radiation_nwp (ForTress, CLAUDE.md RULE 6; .physics-validator/icon_oracle/nwp_radheat_zenith/RULES.md).
 #   sbatch -o <log> --export=ALL,EXPECT_SHA=$(git -C <job tree> rev-parse HEAD) build_run_radheat_zenith_oracle.sbatch
+# The fresh oracle output must be bitwise equal to the banked fixtures; NO_BANK=1 skips that for a first banking.
 # Builds (gfortran 10.2):
 #   oracle : -O0 -ffp-contract=off                     -> the oracle (unpatched ICON)
 #   cov    : oracle flags + --coverage                 -> must be bitwise equal; line/branch coverage
@@ -104,8 +105,10 @@ $PY "$PV/run_oracle.py" compare "$OUT/fix_oracle" "$OUT/fix_r8" --r8 2>&1 | tee 
 $PY "$PV/run_oracle.py" compare "$OUT/fix_r8" "$OUT/fix_lit" 2>&1 | tee "$OUT/compare_lit.log" || fail "r8 vs lit"
 if ls "$PV"/banked/*.npz > /dev/null 2>&1; then   # the banked oracle outputs must not move
   $PY "$PV/run_oracle.py" compare "$OUT/fix_oracle" "$PV/banked" 2>&1 | tee "$OUT/compare_banked.log" || fail "banked fixtures moved"
+elif [ "${NO_BANK:-}" = 1 ]; then               # only for the first banking or a deliberate re-banking
+  echo "NO_BANK=1: no banked fixtures to compare against"
 else
-  echo "no banked fixtures yet: nothing to compare against"
+  fail "no banked fixtures in $PV/banked (set NO_BANK=1 for a first banking)"
 fi
 (cd "$OUT/build/cov/obj" && $GCC/bin/gcov -b -c -o . radheat_zenith_x.o > "$OUT/gcov_summary.txt" 2>&1 || true
  cp -f radheat_zenith_x.f90.gcov "$OUT/" 2>/dev/null || true)

@@ -54,7 +54,7 @@ confirmed bitwise by stage B (a mismatch revises the rule).
 |---|---|---|---|
 | O1 | routines of a module that cannot be compiled whole | span copied byte for byte, file sha256 pinned, span sha256 printed | `extract.py` |
 | O2 | framework modules (`t_patch`, `time_config`, config variables) | storage only, values set from the fixture settings | `stubs.f90`, `oracle_set_config` |
-| O3 | mtime date arithmetic | real libmtime at ICON's pin; ICON's own decode lines (:326-339, :608-621) included byte for byte | `oracle_time_steps`, `oracle_time_heat` -> `dgn_time` |
+| O3 | mtime date arithmetic | real libmtime at ICON's pin; ICON's own decode lines (:326-339, :608-621) and sub-step count (:322) included byte for byte | `oracle_time_steps`, `oracle_time_heat`, `oracle_nsteps` -> `dgn_time` (NaN where ICON does not decode), `dgn_nsteps` |
 | O4 | SAVE variables (`itaja_zsct_previous`, `zsct_save`, `zdtzgl`, `zdeksin`, `zdekcos`) | process-global state | every zenith case is a call sequence in a fresh process; port: explicit carry |
 | O5 | outputs ICON does not write | INTENT(INOUT/OUT) | prefilled: zeros for the six fields ICON's call site zeroes (mo_nh_interface_nwp.f90:1850-1853, 1878-1879), NaN elsewhere; `wrt_*` masks banked |
 | T1 | `DO jk; DO jc = jcs, jce`, level 1 = TOA, `klevp1` = surface | whole block | vectorise over the leading column axis, 0-based levels |
@@ -70,7 +70,8 @@ confirmed bitwise by stage B (a mismatch revises the rule).
 | T11 | `NINT(p_inc_rad/p_inc_radheat)` (:241, :322) | -O0: `lround`, half away from zero; ratio 2.5 -> 3 in `steps_izenith4_nint_ms` | not `round`; static integer |
 | T12 | `INT(1000.0_wp*t, i8)` milliseconds, then mtime | truncation toward zero | year, day of year and hour come from the caller's calendar; ICON's values are banked (`dgn_time`) |
 | T13 | `REAL((jj-1949)/4, wp)` (:344, :642) | INTEGER division truncates toward zero | integer `//` only for jj >= 1949; otherwise truncate |
-| T14 | `SIN`, `COS`, `ASIN`, `ATAN2`, `SQRT` | -O0: libm calls (object file: 30 `cos`, 22 `sin`, 1 `asin`, 1 `atan2`) | the existing compare scripts hook only `exp`/`pow`/`log`: stage B must add or measure `sin`/`cos`/`asin`/`atan2` |
+| T14 | `SIN`, `COS`, `ASIN`, `ATAN2` | -O0: libm calls (object file: 30 `cos`, 22 `sin`, 1 `asin`, 1 `atan2`) | the existing compare scripts hook only `exp`/`pow`/`log`: stage B must add or measure `sin`/`cos`/`asin`/`atan2` |
+| T16 | `SQRT` (:296, :374, :404, :675, :2078) | inline `sqrtsd` (5 in the object file, no libm call) | `jnp.sqrt` (correctly rounded in both) |
 | T15 | `lat_scm * pi/180.`, `zphi_sun < 0.0` | default-real literals that are exact | plain float64 |
 
 ## Fixture design (`fixtures.py`; votes D5-D7, D11, D13, D14, F1, F3)
@@ -86,7 +87,8 @@ tiles), `rh_tiles_calc_trsolclr` and `rh_tiles_calc_trsolclr_absent` (clear-sky 
 `rh_onetile_lists_slope1` (one tile with tile fields), `rh_minimal` (call site :1985), `rh_minimal_noflux`
 (the four net-flux outputs absent), `rh_no_nh_corr_absent`, `rh_no_nh_corr_false` (see hazard H1),
 `rh_thresholds_klev1` (one layer; column water vapour exactly 15, 10 and 1 kg/m2 and the neighbouring float on
-each side, checked in float64 by the generator), `rh_subrange` (`jcs = 3`, `jce = 30`), `nan_dry_column`
+each side, checked in float64 by the generator; these nine columns have a surface temperature change of
+-3.5 K so that the longwave correction, which carries the `tqv > 15` switch, is not zero), `rh_subrange` (`jcs = 3`, `jce = 30`), `nan_dry_column`
 (zero water vapour). Columns: surface pressure 500-1040 hPa; column water vapour 0.2-72 kg/m2; cloud paths 0,
 5e-4 ... 1.3 kg/m2; cos(zenith) 0, 1e-6 ... 1; surface transmissivity 0, 5e-4 ... 0.8; four columns built to hit
 the 0.1 floor of the tile shortwave flux. Surface layout: land columns 0-17, lake 18-20, open water 21-28, sea ice
@@ -98,10 +100,12 @@ the date line: `steps_*` (8 cases, 32 calls) for `pre_radiation_nwp_steps`, `hea
 second call on the same day (saved solar constant), an interval across midnight, a first call across midnight
 and across the year change 2024 (leap, day 366) -> 2025 (two evaluations averaged), `isolrad = 2`; a step ratio
 of exactly 2.5 and times with fractional milliseconds; `islope_rad` 0, 1, 2, 3 with 24 and 7 horizon sectors.
-Per sub-step, ICON's decoded (time, year, day of year, hour) is banked in `dgn_time`.
+Per sub-step, ICON's decoded (time, year, day of year, hour) is banked in `dgn_time` (NaN in the rows ICON does
+not compute: sub-steps beyond `dgn_nsteps`, and the static zenith modes), with ICON's own sub-step count in
+`dgn_nsteps`.
 
 npz layout: `in_*` inputs, `set_*` settings (`set_absent`: OPTIONAL arguments not passed; `set_undefined`:
-outputs ICON leaves undefined, not banked), `out_*` oracle outputs, `wrt_*` expected-written masks, `dgn_*`
+outputs ICON leaves undefined, not banked), `out_*` oracle outputs, `wrt_*` expected-written masks (`wrt_tiles` only where the tile outputs are passed), `dgn_*`
 design diagnostics computed by the generator (NOT oracle output), `const_*`. Zenith arrays carry a leading call
 axis. The generator refuses to write a case whose NaN pattern differs from the expected "ICON does not write
 this element" mask, or (outside `nan_*` cases) whose written elements are not finite.
@@ -134,7 +138,8 @@ this element" mask, or (outside `nan_*` cases) whose written elements are not fi
 Line coverage of the three routines (gcov 10.2, `banked/coverage.txt`): 440 of 442 executable lines.
 1. :1915 and :1924 — the two `finish()` aborts of radheat (missing optional arguments).
 2. `izenith` outside 0..6 (the not-taken side of :439 and :722): ICON writes no zenith angle; the port will raise.
-3. More than one block: the `kbdim` side of `ie = MERGE(kbdim, npromz_c, jb /= nblks_c)` (vote F2).
+3. More than one block (the `kbdim` side of `ie = MERGE(kbdim, npromz_c, jb /= nblks_c)`, vote F2), and a last
+   block shorter than `kbdim` (`npromz_c < kbdim`: the tail of the zenith outputs stays unwritten).
 4. OpenACC-only lines (`#ifdef _OPENACC`) are not compiled.
 5. The 365-day and 360-day calendars (vote D9); mtime runs with ICON's default, proleptic Gregorian.
 6. radheat without the non-hydrostatic correction: the longwave outputs (hazard H1) are not banked.
@@ -158,13 +163,19 @@ Line coverage of the three routines (gcov 10.2, `banked/coverage.txt`): 440 of 4
   `pre_radiation_nwp` writes neither `cosmu0_slp` nor `shading_mask` (`heat_izenith4_slope2`, and
   `heat_static` for izenith other than 4), which radheat would then read.
 - H4 the kind-less exponent of rule T2.
+- H6 the zenith routines key the saved solar constant on the day of year only. If `tsi_radt` changed within a
+  day while `isolrad /= 2`, they would return the stale value. ICON changes `tsi_radt` during a run only for
+  `isolrad = 2` (mo_nwp_rad_interface.f90:219-241; otherwise once in mo_nwp_phy_init.f90:1021-1100), so this is
+  unreachable there; no fixture banks it (vote G1). The state is observable all the same: an interval across
+  midnight returns the solar constant of the new day only (`steps_izenith4_day`, call 4), not a mean.
 - H5 zero column water vapour at night gives 0/0 inside `MAX(0.02_wp, .)` at :2100; in the compiled ICON no
   non-finite value reaches a written output (`nan_dry_column`: `nonfinite_written=0`).
 
 ## Votes (author Claude / GLM glm-5.4 / codex; majority wins)
 
 Prompts and answers: `icon_port_jobs/scope2/nwp_radheat_zenith/vote_A_body.md`, `vote_A_glm.out`,
-`vote_A_codex.out` (job 11922617), `vote_A2_body.md`, `vote_A2_glm.out`, `vote_A2_codex.out` (job 11922621).
+`vote_A_codex.out` (job 11922617), `vote_A2_body.md`, `vote_A2_glm.out`, `vote_A2_codex.out` (job 11922621),
+`vote_A3_glm.out`, `vote_A3_codex.out` (job 11922694; G2-G6: codex's vote is its own review finding).
 
 | id | decision | Claude | GLM | codex | result |
 |---|---|---|---|---|---|
@@ -186,6 +197,12 @@ Prompts and answers: `icon_port_jobs/scope2/nwp_radheat_zenith/vote_A_body.md`, 
 | F1 | add a `jcs = 3, jce = kbdim-2` radheat case (a) / not (b) | a | b | a | a |
 | F2 | add a two-block zenith case (a) / one block everywhere (b) | b | b | a | b |
 | F3 | one `pre_radiation_nwp` case with `islope_rad = 2`, radheat with 0/1/3 only (a) / none (b) | a | a | b | a |
+| G1 | bank a same-day change of `tsi_radt` with `isolrad = 1` (stale saved value) (a) / hazard in prose only (b) | a | b | b | b |
+| G2 | bank ICON's sub-step count and NaN the decode rows ICON does not compute (a) / leave (b) | a | a | a | a |
+| G3 | threshold columns get a non-zero surface temperature change (a) / leave (b) | a | a | a | a |
+| G4 | `wrt_tiles` only when the tile outputs are passed (a) / leave (b) | a | a | a | a |
+| G5 | the r8 gate fails if an allow-listed array was never seen (a) / leave (b) | a | a | a | a |
+| G6 | a missing bank fails the job unless `NO_BANK=1` (a) / leave (b) | a | a | a | a |
 
 Voters' remarks acted on. codex D10: the decode spans are :326-339 and :608-621 (my first numbers were off by
 one line and cut the hour expression; checked with sha256: the izenith 3 copy :245-258 is identical to

@@ -209,6 +209,8 @@ def radheat_case(const, seed, klev=KLEV, ntiles=3, slope=0, nh_corr=True, use_tr
     ptsfctrad = rng.uniform(230.0, 320.0, n)
     ptsfc = ptsfctrad + rng.uniform(-6.0, 6.0, n)
     ptsfc[::5] = ptsfctrad[::5]                    # no change of surface temperature
+    for c in crafted:                              # the threshold columns need a change: it carries lwfac1 (G3)
+        ptsfc[c] = ptsfctrad[c] - 3.5
     dn = tsfc_tr / (1.0 - albedo)                  # downward surface transmissivity
     diff = dn * rng.uniform(0.1, 1.0, n)
     diff[1::9] = dn[1::9] * 1.2 + 0.15             # diffuse > total: third operand of MAX(0.1, a, b) :1996

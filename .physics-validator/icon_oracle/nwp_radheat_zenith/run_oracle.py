@@ -106,7 +106,9 @@ def run_radheat(lib, const, name):
     arrs.update({f"set_{key}": np.asarray(v) for key, v in st.items()})
     arrs.update(set_absent=np.array(sorted(case["absent"]), dtype="U32"),
                 set_undefined=np.array(sorted(undefined), dtype="U32"),
-                dgn_tqv=case["tqv"], dgn_path=case["path"], wrt_tiles=w["pflxsfcsw_t"])
+                dgn_tqv=case["tqv"], dgn_path=case["path"])
+    if "pflxsfcsw_t" in out:                                   # no mask for tile fields that are not passed
+        arrs["wrt_tiles"] = w["pflxsfcsw_t"]
     arrs.update({f"out_{key}": np.ascontiguousarray(v) for key, v in out.items() if key not in undefined})
     # census of switch sides (design check from the inputs; the tile floor from the oracle output)
     r = slice(st["jcs"] - 1, st["jce"])
@@ -149,8 +151,15 @@ def run_zenith(lib, const, name):
         zsmu0, slp, shd = (np.full((n, 1), np.nan, order="F") for _ in range(3))
         zsct = D(np.nan)
         zref = ctypes.byref(zsct) if c["zsct"] else None
+        # ICON decodes the date only for izenith 3/4 (steps: nsteps sub-steps) resp. izenith 3/4/5 (heat);
+        # rows ICON does not compute stay NaN (vote G2).  nsteps comes from ICON's own line (:322).
+        if kind == "steps":
+            nsub = lib.oracle_nsteps(D(c["inc_rad"]), D(c["inc_heat"])) if s["izenith"] in (3, 4) else 0
+            assert nsub <= NSUB, (name, nsub)
+        else:
+            nsub = int(s["izenith"] not in (0, 1, 2, 6))
         tim = np.full((NSUB if kind == "steps" else 1, 4), np.nan)
-        for j in range(tim.shape[0]):
+        for j in range(nsub):
             tr, zs, jj, it = D(), D(), I(), I()
             if kind == "steps":
                 lib.oracle_time_steps(D(c["t"]), D(c["inc_heat"]), I(j + 1), *map(ctypes.byref, (tr, jj, it, zs)))
@@ -174,8 +183,9 @@ def run_zenith(lib, const, name):
         if np.isfinite(zsct.value) != c["zsct"]:
             raise SystemExit(f"case {name}: zsct present={c['zsct']} but value {zsct.value}; no fixture written")
         for key, v in (("in_t", c["t"]), ("in_inc_rad", c["inc_rad"]), ("in_inc_heat", c["inc_heat"]),
-                       ("set_with_zsct", c["zsct"]), ("out_zsct", zsct.value), ("dgn_time", tim)):
-            rec[key].append(v)
+                       ("set_with_zsct", c["zsct"]), ("out_zsct", zsct.value), ("dgn_time", tim),
+                       ("dgn_nsteps", nsub)):
+            rec.setdefault(key, []).append(v)
         for key, v in s.items():
             rec.setdefault(f"set_{key}", []).append(v)
     arrs = {key: np.asarray(v) for key, v in rec.items()}
@@ -250,6 +260,10 @@ def compare_mode(a, b, r8=False):
             else:
                 bad += 1
                 print(f"DIFF {fa.stem}/{key}")
+    need = sum(len(v) for v in fixtures.R8_DIFF.values()) if r8 else 0
+    if diff_ok != need:                      # an allow-listed array that was never seen is a failure too
+        bad += 1
+        print(f"MISSING expected-different arrays: {diff_ok} seen, {need} listed in fixtures.R8_DIFF")
     tag = "compare-r8" if r8 else "compare"
     extra = f"; {diff_ok} expected-different arrays differ" if r8 else ""
     print(f"RESULT {tag} {'BITWISE' if bad == 0 else 'FAILED'}: {same} arrays of {len(files)} cases equal, "
