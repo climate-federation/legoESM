@@ -74,7 +74,7 @@ confirmed bitwise by stage B (a mismatch revises the rule).
 | T16 | `SQRT` (:296, :374, :404, :675, :2078) | inline `sqrtsd` (5 in the object file, no libm call) | `jnp.sqrt` (correctly rounded in both) |
 | T15 | `lat_scm * pi/180.`, `zphi_sun < 0.0` | default-real literals that are exact | plain float64 |
 
-## Fixture design (`fixtures.py`; votes D5-D7, D11, D13, D14, F1, F3)
+## Fixture design (`fixtures.py`; votes D5-D7, D11, D13, D14, F1, F3, G2-G4)
 
 All inputs are synthetic and seeded. One block (`nblks_c = 1`, `npromz_c = kbdim`). ICON's constants are read back
 from the compiled library and banked as `const_*` (pi, rpi, rad2deg, grav 9.80665, stbo 5.6704e-8,
@@ -112,26 +112,47 @@ this element" mask, or (outside `nan_*` cases) whose written elements are not fi
 
 ## Evidence
 
-- Job 11922652 (commit 6f2756bbf0, node g064; log `icon_port_jobs/scope2/nwp_radheat_zenith/oracle_11922652.log`):
-  `RESULT fixtures 32 cases written` for each of the four builds; the fixtures banked here are its output.
-- Coverage build vs oracle: `RESULT compare BITWISE: 1777 arrays of 32 cases equal, 0 unexpected`.
-- `-fdefault-real-8` control vs oracle: `RESULT compare-r8 BITWISE: 1774 arrays of 32 cases equal, 0 unexpected;
+All logs are in `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/nwp_radheat_zenith/` (`oracle_<job>.log`).
+
+- The banked fixtures are the output of job 11922698 (commit a12655336b, node g006, `NO_BANK=1`):
+  `RESULT fixtures 32 cases written` for each of the four builds, `ORACLE_JOB_DONE`.
+- Coverage build vs oracle, same job: `RESULT compare BITWISE: 1792 arrays of 32 cases equal, 0 unexpected`.
+- `-fdefault-real-8` control vs oracle: `RESULT compare-r8 BITWISE: 1789 arrays of 32 cases equal, 0 unexpected;
   3 expected-different arrays differ` — the three are `out_pflxsfcsw_t` of `rh_tiles_calc_trsolclr` (23 of 192
   elements, max relative difference 1.3e-9), `rh_tiles_calc_trsolclr_absent` (23, 6.6e-9) and
   `rh_thresholds_klev1` (21, 3.4e-9). This is rule T2: the exponent `0.15` at :2100 has no kind.
 - Literal control (the extracted copy with that one token written `0.15_wp`, default flags) vs the
-  `-fdefault-real-8` build: `RESULT compare BITWISE: 1777 arrays of 32 cases equal, 0 unexpected`. So that literal
-  is the only kind-sensitive site of the three routines; the banked oracle stays the unpatched ICON.
-- Job 11922640 (commit daf74c3e37, the first run) gave the same arrays: `run_oracle.py compare` of its
-  `fix_oracle` with job 11922652's (run by hand, numpy only, no log file) printed `RESULT compare BITWISE: 1777
-  arrays of 32 cases equal, 0 unexpected`.
-- Banked size: 1 177 871 bytes in 32 npz files (`banked/manifest.txt` lists their sha256), plus `manifest.txt`,
+  `-fdefault-real-8` build: `RESULT compare BITWISE: 1792 arrays of 32 cases equal, 0 unexpected`. So that literal
+  is the only kind-sensitive site the fixtures reach in the three routines; the banked oracle stays the unpatched
+  ICON.
+- The bank is reproduced from the committed tree: job JOB5 (see HANDOFF), fresh oracle output vs `banked/`.
+- The compare gate can fail: comparing the bank with the `-fdefault-real-8` output WITHOUT the allow-list gives
+  `RESULT compare FAILED: 1774 arrays of 32 cases equal, 3 unexpected`, exit status 1
+  (`planted_compare_r8_no_allowlist.log`, first bank).
+- Input labelling, checked on `rh_tiles` with exact identities in numpy (bitwise): `swflxall = ptrmsw*pi0`,
+  `pflxsfcsw`, `pflxtoasw`, the seven `swflx_* = pi0*trsol_*`, `pdtdtradsw = (F(k)-F(k+1))/(pmair*(pcd+(pcv-pcd)*
+  pqv))`, and unchanged `pflxsfclw`, `lwflx_up_sfc` where `ptsfc = ptsfctrad`. The 69 dummies of the wrapper are in
+  the same order as the Python call and the 70 keywords of the call of radheat are `name=name` except `jg=1`,
+  `lacc=.FALSE.`, `swflxall=` pointer (the wrapper has `nt`, which ICON has not, and lacks `jg`, `lacc`).
+- Physical sanity of the bank: solar constant 1317.22 W/m2 on 20 June and 1409.10 around 1 January for
+  `tsi_radt` 1361.371 (factors 0.968 and 1.035); cos(zenith) at the north pole on 20 June 0.3978 = sin(23.44 deg);
+  the static modes return `tsi/4`, `tsi/pi`, `cos(lat)`, `cos(lat)/pi`, `cos(38 deg)`; date decoding 2024 day 366
+  -> 2025 day 1 across the year change.
+- History: job 11922640 (daf74c3e37) and job 11922652 (6f2756bbf0) produced the first bank; job 11922662
+  (b400a21576, another node) reproduced it bitwise (`RESULT compare BITWISE: 1777 arrays`, four times). Review
+  round 1 then changed the fixtures; `rebank_diff_b400a21576_vs_11922698.log`: 1759 arrays unchanged; changed only
+  `rh_thresholds_klev1` (`in_ptsfc`, `in_ptsfc_t` and its five longwave outputs), `dgn_time` (unused rows NaN, used
+  rows bitwise unchanged), `dgn_nsteps` added (18 cases), `wrt_tiles` removed from the three cases without tile
+  outputs.
+- Banked size: 1 180 584 bytes in 32 npz files (`banked/manifest.txt` lists their sha256), plus `manifest.txt`,
   `coverage.txt`, `census.txt`.
 - Census of switch sides (`banked/census.txt`; from the inputs, the tile floor from the outputs): both sides of
   tqv > 15, tqv < 1, tqv > 10; all three regimes of the cloud-path clamp; surface transmissivity below and above
   1e-3; 3 cos(zenith) below and above 0.25; tile flux floor active (4-16 tile points per tile case) and inactive;
   all three operands of the slope `MAX` (:1999); angle ratio above and below 10; shaded and unshaded columns;
   zenith: dark columns (`cosmu0_dark`), the 0.05 floor, slope cosine zero and positive, shading 0 and 1.
+- The bank is the result of ICON compiled at `-O0 -ffp-contract=off` (the convention of all oracles here), not
+  of a production binary with contracted multiply-adds.
 
 ## UNCOVERED (not reached by any fixture; nothing here is "passing")
 
@@ -213,6 +234,27 @@ cases are bitwise equal between the oracle, coverage and literal builds on every
 values do not leak into what is banked. codex D12: an invalid izenith still executes the final slope
 assignments of `pre_radiation_nwp` (:750-751); wording of UNCOVERED item 2 says "no zenith angle" accordingly.
 
+## Review record
+
+### Round 1 — commit b400a21576: codex FIX (job 11922669, `review_A1_codex.out`), GLM FIX (`review_A1_glm.out`)
+
+| who | finding | disposition |
+|---|---|---|
+| codex 1 | the two `rh_no_nh_corr_*` cases execute undefined longwave arithmetic | kept (vote D7, 2:1). Read off the code: the banked arrays of these cases depend on `zflxsw` only. Measured: they are bitwise equal between the oracle, coverage and literal builds and on two nodes |
+| codex 2 | `wrt_tiles` banked true for cases without tile outputs | fixed (G4) |
+| codex 3 | the tqv = 15 column had `ptsfc = ptsfctrad`, hiding the strict `>` | fixed (G3) |
+| codex 4 | decode rows banked for sub-steps ICON does not run | fixed (G2): NaN rows, `dgn_nsteps` from ICON's line :322 |
+| codex 5 | the r8 gate does not notice a missing allow-listed array | fixed (G5) |
+| codex 6 | a missing bank passes | fixed (G6) |
+| codex 7 | `SQRT` is an inline `sqrtsd`, not a libm call | confirmed (5 `sqrtsd`, no `sqrt` relocation); rule T16 |
+| codex 8 | a short last block is not covered and not listed | UNCOVERED item 3 |
+| GLM 1a | `swflxall` is assigned as a whole array, so the mask "jcs:jce" is wrong | refuted: :1976-1984 loops `jc = jcs, jce`; `rh_subrange` keeps the NaN prefill outside the range (the generator would have refused the case) |
+| GLM 1b | the finite check can abort on the undefined longwave outputs | refuted: `run_oracle.py` skips the check for, and does not bank, the outputs of `UNDEFINED_LW` |
+| GLM 2 | `dflxsw_o_dalb`, `trsolclr` are in no mask | refuted: they are local variables of radheat, not arguments; only arguments can be banked without editing ICON's code |
+| GLM 3 | no fixture changes `tsi_radt` within a day, a stateless port would pass | vote G1 = b (hazard H6); the state is observable in `steps_izenith4_day` call 4. Loop bound: G2 |
+| GLM 4 | the bank is the specification of this -O0 build, not of production | stated under Evidence |
+| GLM 5 | "69 dummies, 70 keywords" | explained under Evidence (`nt`; `jg`, `lacc`) |
+
 ## Choices made in stage A
 
 Every decision above is VOTED (table). UNASKED: none.
@@ -241,24 +283,29 @@ submodule pins, file locations following the existing oracles.
 
 ## HANDOFF
 
-- Branch `feat/icon2-nwp_radheat_zenith`. Stage A commits: daf74c3e37 (harness), 6f2756bbf0 (routine table,
-  census), then the commit that adds this file and `banked/`, then a commit that only fills in the job id below.
-- Done, with proof:
-  - oracle job 11922652 at 6f2756bbf0: `RESULT fixtures 32 cases written` (four builds), `RESULT compare BITWISE:
-    1777 arrays of 32 cases equal, 0 unexpected` (coverage build), `RESULT compare-r8 BITWISE: 1774 arrays of 32
-    cases equal, 0 unexpected; 3 expected-different arrays differ`, `RESULT compare BITWISE: 1777 arrays ...`
-    (literal control vs r8), `COVERAGE ... 440 of 442 executable lines executed`, `ORACLE_JOB_DONE`;
-  - banked fixtures re-derived from the committed tree: job JOBID3 (see "Evidence of the bank" below).
+- Branch `feat/icon2-nwp_radheat_zenith`. Stage A commits: daf74c3e37 (harness), 6f2756bbf0 (routine table),
+  b400a21576 (first bank, RULES.md), a12655336b (review round 1 fixes), then the re-bank commit, then commits
+  that only edit this file (job ids, review record).
+- Done, with proof (logs in `icon_port_jobs/scope2/nwp_radheat_zenith/`):
+  - fixtures written and controls: job 11922698 at a12655336b — `RESULT fixtures 32 cases written` (four builds),
+    `RESULT compare BITWISE: 1792 arrays of 32 cases equal, 0 unexpected` (coverage build), `RESULT compare-r8
+    BITWISE: 1789 arrays of 32 cases equal, 0 unexpected; 3 expected-different arrays differ`, `RESULT compare
+    BITWISE: 1792 arrays ...` (literal control vs r8), `COVERAGE ... 440 of 442 executable lines executed`,
+    `ORACLE_JOB_DONE`;
+  - the committed bank reproduced from the committed tree: job JOB5.
 - Next (stage B, hard port): decide the module location after a RULE 4 search (`physics/radiation/` is where the
   IFS counterpart lives); port `radheat` first (rules T1-T10), then the zenith kernels if the coordinator keeps
-  them (rules T11-T15, explicit SAVE carry O4). Read the operand order of every `MAX`/`MIN` (T6) from
-  `<job out>/radheat_zenith_x.objdump` (rerun the sbatch file to get it; it is not banked). Add glibc hooks for
+  them (rules T11-T16, explicit SAVE carry O4). Read the operand order of every `MAX`/`MIN` (T6) from
+  `<job out>/radheat_zenith_x.objdump` (written by every run of the sbatch file under
+  `/burg-archive/glab/users/pg2328/_icon2_build/nwp_radheat_zenith/out/<job>/`; not banked). Add glibc hooks for
   `sin`/`cos`/`asin`/`atan2` to the compare script or measure XLA against them (T14). Compare only where
   `wrt_*` is true (or where the output is not NaN); for the zero-prefilled tile fields use `wrt_tiles`.
-  `rh_no_nh_corr_*` bank no longwave output (H1). A one-site mutant must make the comparison fail.
-  Stage B may need one more fixture for UNCOVERED item 8 (a column on the terminator); that is a fixture-design
-  vote.
+  `rh_no_nh_corr_*` bank no longwave output (H1). Intermediate quantities of radheat (`trsolclr`,
+  `dflxsw_o_dalb`, `dlwflxall_o_dtg`) are locals and are not banked: localise a mismatch with the simple outputs
+  first (`swflxall`, the `swflx_*`, `lwflx_up_sfc`, then heating, then tiles). A one-site mutant must make the
+  comparison fail. Stage B may need one more fixture for UNCOVERED item 8 (a column on the terminator); that is
+  a fixture-design vote.
 - Open votes: none. OPEN FOR COORDINATOR: the five items above.
 - Rerun: `sbatch -o <log> --export=ALL,EXPECT_SHA=$(git -C <job tree> rev-parse HEAD)
   <job tree>/scripts/cluster/icon_physics/build_run_radheat_zenith_oracle.sbatch` (about 2 minutes; it compares
-  the fresh oracle output with `banked/` and fails if any array moved).
+  the fresh oracle output with `banked/` and fails if any array moved or the bank is missing).
