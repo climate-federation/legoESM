@@ -5,9 +5,12 @@
                          (inputs ``in_*`` captured before the call, outputs ``out_*`` after)
                          and OUT_DIR/meta.json
   compare DIR_A DIR_B    every input and output array of two runs must be bitwise equal
-  r8diff ORACLE R8       the plain -fdefault-real-8 control: list where it differs and
-                         check that the differences are where the five unsuffixed
-                         ``1.0e-8`` literals of the module are read (RULES.md, vote D5/E6)
+  r8diff ORACLE R8       the plain -fdefault-real-8 control: count where it differs and
+                         gate what can be predicted without redoing ICON's arithmetic
+                         (RULES.md "Oracle", votes D5/E6, review round 1): coefficients and
+                         helper traces bitwise; Moss and direct Fu radii differ exactly in
+                         the else-branch cells; ice_x differs only below tmelt; a public Fu
+                         radius differs only where its x differs or x <= 0
   coverage GCOV_DIR      never-executed lines and untaken branches of mo_snow_ice_reff.f90
                          and of the three mo_aes_graupel helpers (gcov -b -c files; vote E4)
 
@@ -26,14 +29,15 @@ _PD = np.ctypeslib.ndpointer(dtype=np.float64, ndim=1, flags="C_CONTIGUOUS")
 SEED = 20261223
 EPS32, EPS64 = float(np.float32(1.0e-8)), 1.0e-8      # the literal as ICON builds it / under -fdefault-real-8
 TINY = np.finfo(np.float64).tiny
-QMIN, RHO_S_MN = 1.0e-15, 2.0e-7                      # mo_aes_graupel.f90:65, :459 (tie targets, inputs only)
-NI_A, NI_B, NI_MAX = 5.0, 0.304, 250.0e3              # mo_aes_graupel.f90:525-527 (tie target, inputs only)
+QMIN, RHO_S_MN = 1.0e-15, 2.0e-7                      # mo_aes_graupel.f90:66, :459 (tie targets, inputs only)
+NI_A, NI_B, NI_MAX = 5.0, 0.304, 250.0e3              # mo_aes_graupel.f90:526-528 (tie target, inputs only)
 SUBNORMAL_CASES = ("subnormal", "fu_x_subnormal")     # the only cases that may hold subnormal values (vote E1)
 REFF_OUT = ("ice_x", "ice_reff_moss", "ice_reff_funeedles", "snow_x", "snow_reff_funeedles")
 HELPER_OUT = ("ice_number", "snow_number", "snow_lambda")
 FU_OUT = ("reff_funeedles_ice", "reff_funeedles_snow")
 R8_BITWISE = ("reff_coeff_fu_ice", "reff_coeff_fu_snow") + HELPER_OUT   # no default-kind literal involved
 R8_ELSE_ONLY = ("ice_reff_moss",) + FU_OUT            # differ exactly where the else-branch literal is returned
+R8_PUBLIC_FU = {"ice_reff_funeedles": "ice_x", "snow_reff_funeedles": "snow_x"}   # radius -> its mean mass x
 # gcov report: file -> (first, last) source line reported; helpers = snow_number .. ice_number
 COVERAGE_SPANS = {"mo_snow_ice_reff.f90.gcov": (1, 10**9), "mo_aes_graupel.f90.gcov": (451, 533)}
 
@@ -47,7 +51,7 @@ class Oracle:
 
     def __init__(self, libpath):
         lib = self.lib = C.CDLL(str(libpath))
-        lib.oracle_wp_ok.restype = C.c_int
+        lib.oracle_wp_ok.restype = lib.oracle_default_real_kind.restype = C.c_int
         lib.oracle_tmelt.restype = C.c_double
         lib.oracle_init.restype = lib.oracle_coeff.restype = None
         lib.oracle_coeff.argtypes = [_PD, _PD]
@@ -56,9 +60,11 @@ class Oracle:
         lib.oracle_helpers.argtypes = [C.c_int] + [_PD] * 6
         for f in (lib.oracle_reff, lib.oracle_fu_x, lib.oracle_helpers):
             f.restype = None
-        assert lib.oracle_wp_ok() == 1, "ICON wp is not c_double"
+        if lib.oracle_wp_ok() != 1:
+            raise RuntimeError("ICON wp is not c_double")
         lib.oracle_init()                              # init_reff_funeedles (as mo_rte_rrtmgp_setup.f90:75)
         self.tmelt = float(lib.oracle_tmelt())
+        self.default_real_kind = int(lib.oracle_default_real_kind())   # 4, or 8 under -fdefault-real-8
 
     def _call(self, fn, ins, out_names):
         ins = {k: _a(v).copy() for k, v in ins.items()}
@@ -67,7 +73,8 @@ class Oracle:
         outs = {k: np.full(n, np.nan) for k in out_names}
         fn(n, *ins.values(), *outs.values())
         for k in ins:
-            assert ins[k].tobytes() == before[k].tobytes(), f"INTENT(IN) {k} modified"
+            if ins[k].tobytes() != before[k].tobytes():
+                raise RuntimeError(f"INTENT(IN) {k} modified")
         return outs
 
     def coeff(self):
@@ -153,7 +160,10 @@ def cmd_fixtures(lib, out_dir):
     out_dir.mkdir(parents=True, exist_ok=True)
     o = Oracle(lib)
     meta, bad = {"tmelt": o.tmelt, "seed": SEED, "cases": {}}, []
-    np.savez_compressed(out_dir / "coeff.npz", **{f"out_{k}": v for k, v in o.coeff().items()})
+    coeff = o.coeff()
+    np.savez_compressed(out_dir / "coeff.npz", **{f"out_{k}": v for k, v in coeff.items()})
+    if not all(np.isfinite(v).all() and not _n_subnormal(v) for v in coeff.values()):
+        bad.append("coeff: non-finite or subnormal coefficient")
     for name, (kind, arrs, desc) in make_inputs(o.tmelt).items():
         if kind == "trq":
             temp, rho, q = arrs
@@ -183,7 +193,7 @@ def cmd_fixtures(lib, out_dir):
     (out_dir / "meta.json").write_text(json.dumps(meta, indent=1) + "\n")
     cells = sum(c["n"] for c in meta["cases"].values())
     print(f"RESULT fixtures {out_dir.name}: {len(meta['cases'])} cases, {cells} points and the coefficient arrays "
-          f"written; refused: {bad or 'none'}")
+          f"written; refused: {bad or 'none'}; default real kind {o.default_real_kind}")
     return 1 if bad else 0
 
 
@@ -225,12 +235,16 @@ def cmd_r8diff(a, b):
     if pairs is None:
         print(f"RESULT r8diff {a.name} vs {b.name}: FILE SETS DIFFER or empty")
         return 1
-    fails, total, ncell, ice_x_eps = [], 0, 0, 0
+    tmelt = json.loads((a / "meta.json").read_text())["tmelt"]
+    fails, total, ncell, n_eps = [], 0, 0, {"ice_x": 0, "snow_x": 0}
     for f, za, zb in pairs:
         case = f[:-4]
+        if sorted(za.files) != sorted(zb.files) or any(za[k].shape != zb[k].shape for k in za.files):
+            fails.append(f"{case}: key sets or shapes differ")
+            continue
+        diff = {k: _bits_differ(za[k], zb[k]) for k in za.files}
         for k in sorted(za.files):
-            x, y, name = za[k], zb[k], k[4:]
-            d = _bits_differ(x, y)
+            x, y, name, d = za[k], zb[k], k[4:], diff[k]
             ncell += x.size
             if k.startswith("in_"):
                 if d.any():
@@ -247,14 +261,28 @@ def cmd_r8diff(a, b):
                 if not np.array_equal(d, els) or not (y[els] == EPS64).all():
                     fails.append(f"{case} {name}: differences are not exactly the else-branch cells "
                                  f"({int(d.sum())} differ, {int(els.sum())} else-branch)")
-            if case == "eps_observable" and name == "ice_x":
-                ice_x_eps = int(d.sum())
-    if ice_x_eps == 0:
-        fails.append("eps_observable ice_x: no cell depends on the kind of eps")
+            if name == "ice_x" and d[za["in_temp"] >= tmelt].any():
+                fails.append(f"{case} ice_x: differs at temp >= tmelt, where eps is not read")
+            if name in R8_PUBLIC_FU:
+                xk = "out_" + R8_PUBLIC_FU[name]
+                xa, xb = za[xk], zb[xk]
+                els = (xa <= 0) & (xb <= 0)
+                if ((xa > 0) != (xb > 0)).any():
+                    fails.append(f"{case} {name}: its x changes branch between the builds")
+                if d[~diff[xk] & (xa > 0)].any():
+                    fails.append(f"{case} {name}: differs although its x is identical and > 0")
+                if not ((x[els] == EPS32).all() and (y[els] == EPS64).all()):
+                    fails.append(f"{case} {name}: an else-branch cell is not the literal")
+            if name in n_eps and (case == "eps_observable" or name == "snow_x") and case not in SUBNORMAL_CASES:
+                n_eps[name] += int(d.sum())
+    for name, n in n_eps.items():
+        if n == 0:
+            fails.append(f"{name}: no cell depends on the kind of eps"
+                         + (" (case eps_observable)" if name == "ice_x" else ""))
     for m in fails:
         print(f"  GATE FAILED: {m}")
     print(f"RESULT r8diff {a.name} vs {b.name}: plain -fdefault-real-8 NOT bitwise, {total} of {ncell} values differ; "
-          f"{'differences only where the 1.0e-8 literals are read, as predicted' if not fails else 'PREDICTION FAILED'}")
+          f"{'every gated prediction holds' if not fails else 'PREDICTION FAILED'}")
     return 1 if fails else 0
 
 
@@ -284,6 +312,7 @@ def cmd_coverage(gcov_dir):
                 if not int(m.group(2) or 0):
                     untaken.append(src)
         mod = fname.split(".")[0]
+        rc = rc or int(n_exec == 0)                    # nothing parsed: not a report
         print(f"RESULT coverage {mod} lines {lo}-{min(hi, 99999)}: {n_run}/{n_exec} executable lines executed, "
               f"{len(never)} never executed, {len(set(untaken))} lines with an untaken branch")
         for (n, t), c in sorted(branches.items()):

@@ -22,6 +22,11 @@ CONTAINS
     oracle_wp_ok = MERGE(1, 0, wp == c_double)
   END FUNCTION oracle_wp_ok
 
+  ! 4 in ICON's build, 8 under -fdefault-real-8: lets the job check which build it loaded.
+  INTEGER(c_int) FUNCTION oracle_default_real_kind() BIND(C, name='oracle_default_real_kind')
+    oracle_default_real_kind = KIND(1.0)
+  END FUNCTION oracle_default_real_kind
+
   ! ICON's melting temperature, so the fixture generator builds its temperature ties from
   ! the compiled constant instead of a retyped literal.
   REAL(c_double) FUNCTION oracle_tmelt() BIND(C, name='oracle_tmelt')
@@ -39,7 +44,7 @@ CONTAINS
     CALL init_reff_funeedles
   END SUBROUTINE oracle_init
 
-  ! The six public ELEMENTAL functions of (temp, rho, q); q is qi for the ice functions and
+  ! The five public ELEMENTAL functions of (temp, rho, q); q is qi for the ice functions and
   ! qs for the snow functions.
   SUBROUTINE oracle_reff(n, temp, rho, q, o_ice_x, o_ice_reff_moss, o_ice_reff_funeedles, &
        o_snow_x, o_snow_reff_funeedles) BIND(C, name='oracle_reff')

@@ -46,6 +46,7 @@ LITERAL_LINES='81 106 127 143 164 '
 [ -z "$(git -C "$WT" status --porcelain --untracked-files=no)" ] || { echo "worktree dirty"; exit 2; }
 [ "$(git -C "$ICON" rev-parse HEAD)" = "$ICON_SHA" ] || { echo "ICON clone not at $ICON_SHA"; exit 2; }
 [ -z "$(git -C "$ICON" status --porcelain --untracked-files=no -- src)" ] || { echo "ICON src dirty"; exit 2; }
+[ ! -e "$OUT" ] || [ -z "$(ls -A "$OUT")" ] || { echo "OUT $OUT is not empty (stale artefacts)"; exit 2; }
 mkdir -p "$OUT/src/vis" "$OUT/src/pin" "$OUT/banked/fixtures"
 : > "$OUT/failures.txt"
 fail() { echo "GATE FAILED: $*" | tee -a "$OUT/failures.txt"; }
@@ -95,12 +96,22 @@ build() {  # build <name> <flags> <module copy> [extra flags for the module]
   done
   (cd "$O/obj" && $FC $cf -c "$PV/oracle_wrapper.f90" -o "$O/obj/oracle_wrapper.o")
   $FC -shared -Wl,-Bsymbolic $flags -o "$O/liboracle.so" "$O"/obj/*.o
-  echo "built $name: $(sha256sum "$O/liboracle.so" | cut -c1-16)  flags='$flags'"
+  echo "built $name: $(sha256sum "$O/liboracle.so" | cut -c1-16)  flags='$flags'  module copy $(basename "$(dirname "$copy")")/ $(sha256sum "$copy" | cut -c1-16)"
 }
 build oracle "$FLAGS_ORACLE" "$VIS" -fdump-tree-original
 build cov "$FLAGS_ORACLE --coverage" "$VIS"
 build r8pin "$FLAGS_R8" "$PIN"
 build r8 "$FLAGS_R8" "$VIS"
+
+# Every object except the wrapper (which reports KIND(1.0)) must be the same bytes with and without
+# -fdefault-real-8 once the five literals are kind-pinned: no other code depends on the default real kind.
+objdiff=
+for o in "$OUT"/build_oracle/obj/*.o; do
+  cmp -s "$o" "$OUT/build_r8pin/obj/$(basename "$o")" || objdiff="$objdiff $(basename "$o")"
+done
+if [ "$objdiff" = " oracle_wrapper.o" ]; then
+  echo "RESULT objects oracle vs r8pin: $(($(ls "$OUT"/build_oracle/obj/*.o | wc -l) - 1)) of $(ls "$OUT"/build_oracle/obj/*.o | wc -l) object files byte-identical; only oracle_wrapper.o differs (default real kind probe)"
+else fail "objects oracle vs r8pin differ in:${objdiff:- nothing (the kind probe must differ)}"; fi
 
 # --- what the compiler emitted (report only, vote E3) ----------------------------------------------
 DUMP=$(ls "$OUT"/build_oracle/obj/*.original 2>/dev/null | head -1 || true)
@@ -129,8 +140,10 @@ nm -u "$OUT/build_oracle/obj/mo_snow_ice_reff.o" | tr -s ' ' | tr '\n' ';'; echo
   (cd "$PV" && sha256sum oracle_wrapper.f90 stubs.f90 run_oracle.py | sed 's/^/harness_sha256 /')
 } > "$OUT/banked/manifest.txt"
 
-for n in oracle cov r8pin r8; do
+for nk in oracle:4 cov:4 r8pin:8 r8:8; do   # build : the default real kind its library must report
+  n=${nk%:*}
   $PY "$PV/run_oracle.py" fixtures "$OUT/build_$n/liboracle.so" "$OUT/fix_$n" 2>&1 | tee "$OUT/fix_$n.log" || fail "fixtures $n"
+  grep -q "default real kind ${nk#*:}\$" "$OUT/fix_$n.log" || fail "build $n: default real kind is not ${nk#*:}"
 done
 $PY "$PV/run_oracle.py" compare "$OUT/fix_oracle" "$OUT/fix_cov" 2>&1 | tee "$OUT/compare_cov.log" || fail "oracle vs coverage build"
 $PY "$PV/run_oracle.py" compare "$OUT/fix_oracle" "$OUT/fix_r8pin" 2>&1 | tee "$OUT/compare_r8pin.log" || fail "oracle vs -fdefault-real-8 with kind-pinned literals"
@@ -147,8 +160,13 @@ if [ -f "$PV/banked/fixtures/meta.json" ]; then   # a rebuild must reproduce the
 fi
 
 (cd "$OUT/build_cov/obj" && for f in mo_snow_ice_reff mo_aes_graupel oracle_wrapper; do
-   "$GCC/bin/gcov" -b -c -o . "$f.o" > "$OUT/gcov_$f.txt" 2>&1 || true; done; cp -f ./*.gcov "$OUT/" 2>/dev/null || true)
+   "$GCC/bin/gcov" -b -c -o . "$f.o" > "$OUT/gcov_$f.txt" 2>&1 || exit 1; done && cp -f ./*.gcov "$OUT/") || fail "gcov"
 $PY "$PV/run_oracle.py" coverage "$OUT" 2>&1 | tee "$OUT/banked/coverage.txt" || fail "coverage report"
+for r in coverage.txt r8_control.txt; do   # a rebuild must reproduce the committed reports too
+  if [ -f "$PV/banked/$r" ]; then
+    cmp -s "$OUT/banked/$r" "$PV/banked/$r" && echo "RESULT $r: identical to the committed report" || fail "$r differs from the committed report"
+  fi
+done
 
 cp -f "$OUT"/fix_oracle/*.npz "$OUT/fix_oracle/meta.json" "$OUT/banked/fixtures/"
 (cd "$OUT/banked/fixtures" && sha256sum ./*.npz meta.json | sed 's/^/fixture_sha256 /') >> "$OUT/banked/manifest.txt"
