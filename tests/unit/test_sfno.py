@@ -449,6 +449,24 @@ class TestPerDegreeSFNO:
             assert bool(jnp.all(jnp.isfinite(leaf))) and bool(jnp.any(leaf != 0.0))
 
 
+def test_gradient_checkpoint_survives_the_compiler(grid_t10, key):
+    """Every block's recomputation is behind an optimization barrier (without
+    it the GPU compiler merges it away and no memory is saved), and neither
+    output nor gradient changes."""
+    x = jax.random.normal(key, (grid_t10.n_lat, grid_t10.n_lon, 4), dtype=jnp.float32)
+    grads, barriers = [], []
+    for ck in (False, True):
+        model = SFNO(SFNOConfig(embed_dim=8, n_blocks=3, gradient_checkpoint=ck,
+                                spectral_weights="per_degree_complex"), grid_t10, key=key)
+        arrays, static = eqx.partition(model, eqx.is_array)
+        g = jax.jit(jax.grad(lambda a: jnp.sum(eqx.combine(a, static)(x, grid_t10) ** 2)))
+        barriers.append(g.lower(arrays).as_text().count("optimization_barrier"))
+        grads.append(jax.tree.leaves(g(arrays)))
+    assert barriers[0] == 0 and barriers[1] >= 3, barriers
+    for a, b in zip(*grads):
+        np.testing.assert_allclose(a, b, rtol=1e-4, atol=1e-6 * float(jnp.max(jnp.abs(a))))
+
+
 class TestEastWest:
     """A network of real per-degree filters and pointwise maps commutes with
     mirroring longitude, so it cannot represent a zonal derivative."""

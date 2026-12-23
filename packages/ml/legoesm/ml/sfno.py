@@ -178,9 +178,10 @@ class SFNO(eqx.Module):
         )
         for block, block_key in zip(self.blocks, block_keys):
             if self.config.gradient_checkpoint:
+                # keep prevent_cse=True (JAX's default): outside a scan the GPU
+                # compiler otherwise merges the recomputation away
                 x = jax.checkpoint(
                     lambda x_, k_, b=block: b(x_, grid, key=k_),
-                    prevent_cse=False,
                 )(x, block_key)
             else:
                 x = block(x, grid, key=block_key)
