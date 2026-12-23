@@ -60,7 +60,7 @@
    "oracle_match": false,
    "differentiable": false,
    "tested": false,
-   "note": "port pending (stage B); compiled-oracle fixtures banked in stage A (.physics-validator/icon_oracle/nwp_ecrad_interface_kernels): net SW transmissivities and LW net fluxes, TOA / surface / clear-sky transmissivities, NIR / VIS / PAR band transmissivities and diffuse fractions, optional 3-D flux copies (l_3d_rad_fluxes)"
+   "note": "port pending (stage B); compiled-oracle fixtures banked in stage A (.physics-validator/icon_oracle/nwp_ecrad_interface_kernels): net SW transmissivities and LW net fluxes, TOA / surface / clear-sky transmissivities, NIR / VIS / PAR band transmissivities and diffuse fractions, optional 3-D flux outputs with l_3d_rad_fluxes (LW copied, SW multiplied by the solar constant zsct)"
   },
   {
    "file": "src/atm_phy_nwp/mo_nwp_ecrad_utilities.f90",
