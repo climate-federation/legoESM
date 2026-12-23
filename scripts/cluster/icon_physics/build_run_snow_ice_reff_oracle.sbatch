@@ -16,8 +16,9 @@
 #   r8pin  : -fdefault-real-8, the module's five unsuffixed `1.0e-8` written `1.0e-8_4`
 #                                                      -> must be bitwise equal (the literals are the
 #                                                         only dependence on the default real kind)
-#   r8     : plain -fdefault-real-8                    -> NOT bitwise by construction; must differ exactly
-#                                                         where the literals are read (run_oracle.py r8diff)
+#   r8     : plain -fdefault-real-8                    -> NOT bitwise by construction; negative control:
+#                                                         every prediction run_oracle.py r8diff gates
+#                                                         must hold (RULES.md "Oracle")
 # ICON sources are compiled from the pinned, clean ICON tree. The module itself is compiled from a
 # copy whose blank line 15 holds one PUBLIC statement for four PRIVATE entities (line numbers kept).
 # Output: $OUT/banked/ is the directory to commit as .physics-validator/.../aes_snow_ice_reff/banked/.
@@ -148,7 +149,10 @@ done
 $PY "$PV/run_oracle.py" compare "$OUT/fix_oracle" "$OUT/fix_cov" 2>&1 | tee "$OUT/compare_cov.log" || fail "oracle vs coverage build"
 $PY "$PV/run_oracle.py" compare "$OUT/fix_oracle" "$OUT/fix_r8pin" 2>&1 | tee "$OUT/compare_r8pin.log" || fail "oracle vs -fdefault-real-8 with kind-pinned literals"
 $PY "$PV/run_oracle.py" r8diff "$OUT/fix_oracle" "$OUT/fix_r8" 2>&1 | tee "$OUT/banked/r8_control.txt" || fail "plain -fdefault-real-8 control"
-# controls: both comparison tools must be able to fail
+# controls: a failing fixture run must fail its `| tee` pipeline, and both comparison tools must be able to fail
+if $PY "$PV/run_oracle.py" fixtures "$OUT/no_such_library.so" "$OUT/control_no_library" 2>&1 | tee "$OUT/control_pipe.log" > /dev/null; then
+  fail "control: a failing fixtures run went unnoticed through the pipe"
+else echo "CONTROL a failing fixtures run fails its pipeline: $(tail -1 "$OUT/control_pipe.log" | cut -c1-80)"; fi
 if $PY "$PV/run_oracle.py" compare "$OUT/fix_oracle" "$OUT/fix_r8" > "$OUT/control_compare.log" 2>&1; then
   fail "control: compare called the plain -fdefault-real-8 run bitwise"
 else echo "CONTROL compare can fail: $(tail -1 "$OUT/control_compare.log")"; fi
@@ -157,7 +161,7 @@ if $PY "$PV/run_oracle.py" r8diff "$OUT/fix_oracle" "$OUT/fix_r8pin" > "$OUT/con
 else echo "CONTROL r8diff can fail: $(tail -1 "$OUT/control_r8diff.log")"; fi
 if [ -f "$PV/banked/fixtures/meta.json" ]; then   # a rebuild must reproduce the committed bank
   $PY "$PV/run_oracle.py" compare "$OUT/fix_oracle" "$PV/banked/fixtures" 2>&1 | tee "$OUT/compare_banked.log" || fail "banked fixtures moved"
-fi
+else echo "NOTE no committed fixtures: comparison skipped"; fi
 
 (cd "$OUT/build_cov/obj" && for f in mo_snow_ice_reff mo_aes_graupel oracle_wrapper; do
    "$GCC/bin/gcov" -b -c -o . "$f.o" > "$OUT/gcov_$f.txt" 2>&1 || exit 1; done && cp -f ./*.gcov "$OUT/") || fail "gcov"
@@ -165,7 +169,7 @@ $PY "$PV/run_oracle.py" coverage "$OUT" 2>&1 | tee "$OUT/banked/coverage.txt" ||
 for r in coverage.txt r8_control.txt; do   # a rebuild must reproduce the committed reports too
   if [ -f "$PV/banked/$r" ]; then
     cmp -s "$OUT/banked/$r" "$PV/banked/$r" && echo "RESULT $r: identical to the committed report" || fail "$r differs from the committed report"
-  fi
+  else echo "NOTE no committed $r: comparison skipped"; fi
 done
 
 cp -f "$OUT"/fix_oracle/*.npz "$OUT/fix_oracle/meta.json" "$OUT/banked/fixtures/"

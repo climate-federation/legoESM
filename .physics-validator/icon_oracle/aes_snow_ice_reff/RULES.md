@@ -172,6 +172,11 @@ rebuilt it on another node and reproduced it BITWISE (`RESULT compare fix_oracle
 68/68 input and output arrays equal, 92146 values`). In those two runs, before the wrapper got its kind
 probe, the oracle and r8pin libraries had the same sha256 (14830a05...).
 
+Job 11922675 (job tree at 169447bf5a, node g006) rebuilt everything against the committed bank:
+`RESULT compare fix_oracle vs fixtures: BITWISE; 68/68 input and output arrays equal, 92146 values`,
+`RESULT coverage.txt: identical to the committed report`, `RESULT r8_control.txt: identical to the
+committed report`, `ORACLE_JOB_DONE .../out/11922675`.
+
 Not shown to fire: the fixture writer's refusals (a non-finite value; a subnormal value outside the two
 subnormal cases). No case violated them. The subnormal counter itself does see subnormals
 (`meta.json`: 60 / 56 / 48 / 37 / 36 in the `subnormal` case).
@@ -256,11 +261,20 @@ Not covered, and why:
 | E4 | coverage report: whole module + helper lines 451-533 (A) / module only (B) / all of `mo_aes_graupel` (C) | A | A | A | A |
 | E5 | random case and `fu_x` sweep as specified, seed 20261223 (A) / other (B) | A | A | A | A |
 | E6 | report r8-with-pinned-literals as the bitwise control and plain r8 as the gated negative control, and say plainly that plain r8 is not bitwise (A) / first two comparisons only (B) | A | A | A | A |
+| R1 | plain r8 gate: logic-only localisation, sizes of the remaining differences counted (A) / recompute ICON's two `eps` lines in numpy inside the checker (B) / rewording only (C) | A | A | A | A |
+| R2 | proof that a build used `-fdefault-real-8`: wrapper returns `KIND(1.0)` + object-file identity gate (A) / grep the compiler's warning (B) / log the command (C) | A | A | A | A |
+| R3 | a rebuild must reproduce the committed bank: hard gates (A) / report only (B) | A | A | A | A |
+| R4 | coverage summary fails only on a missing or empty gcov report; unreached lines are reported and pinned through R3 (A) / fail on any unreached line (B) | A | A | A | A |
+| R5 | concrete values behind the fixture design (`grid` densities, the 62 `thresholds` points, `eps_observable` temperatures and q) as banked (A) / change (B) | A | A | A | A |
+| R6 | `tmelt` for the fixture generator from the compiled ICON constant (A) / from `legoesm.constants` (B) | A | A | A | A |
+| R7 | bank also holds `coverage.txt`, `r8_control.txt`, the two source-copy diffs and the tree dump (A) / fixtures and manifest only (B) | A | A | A | A |
 
 Voters' remarks that changed the harness: codex's underflow correction and subnormal-intermediate remark
 (E1, the `iwc` count); GLM's request to assert that line 15 is blank and that the helper span is still
 451-533 (both gates are in the job); codex's request that the five `_4` edits be compared against the
-visibility copy (done). Choices made without a vote: none.
+visibility copy (done). R1-R7 were voted after the fact, together with review round 2 (codex job
+11922679, GLM by pasted diff): they are choices made while fixing round 1 or while turning the voted
+fixture design into code. Choices made without a vote: none.
 
 ## Review record
 
@@ -282,7 +296,18 @@ VERDICT FIX. Each finding was checked before anything changed; fixes are in 6b87
 | 11 | GLM | `oracle_wp_ok` might be vacuous | it compares `wp` with `c_double`, which is its purpose | no change (REFUTED) |
 | 12 | GLM | no coverage of `mo_aes_graupel` | the three helpers are reported (20/20 lines); the rest is the graupel scheme, not this one (vote E4) | no change |
 
-Round 2: see HANDOFF.
+Round 2 (commit 169447bf5a; codex job 11922679, answer `review_A2_codex.out`; GLM by pasted diff):
+codex VERDICT SHIP with two wording findings, GLM VERDICT FIX with one conditional finding.
+
+| # | reviewer | finding | check | outcome |
+|---|---|---|---|---|
+| 13 | codex LOW | the job script's header still said the plain r8 build "must differ exactly where the literals are read" | true (1800 cold `grid` cells, 36 differing `ice_x`) | comment reworded |
+| 14 | codex LOW | the `r8diff` verdict printed "NOT bitwise" even with 0 differing values (the control line) | true | prints "bitwise" when nothing differs; the banked report is unchanged |
+| 15 | GLM HIGH, conditional on the job not using `pipefail` | `fixtures ... \| tee log \|\| fail` would take tee's status and swallow a failed fixture run | the script starts with `set -euo pipefail` (line 25), so the status is python's: REFUTED | no change to the gate; a control now runs the fixture command on a missing library and requires the pipeline to fail |
+| 16 | GLM LOW | failure messages of `r8diff` without case names; a hardcoded "12 of 13" | artefacts of the abridged paste: the code names case and array and counts the objects | no change (REFUTED) |
+| 17 | GLM LOW | the comparison with the committed reports is skipped silently when a banked file is missing | true | the job prints a NOTE line when it skips |
+
+Round 3: see HANDOFF.
 
 ## OPEN FOR COORDINATOR
 
@@ -303,8 +328,8 @@ Round 2: see HANDOFF.
 ## HANDOFF
 
 - Branch `feat/icon2-aes_snow_ice_reff`, pushed. Commits: 947f15790c harness and routine table;
-  a555b5b4ea first bank and this file; 62493c1f6e controls; 6b8715f618 review round 1 fixes; then the
-  bank of job 11922668 and this file (see `git log`). Job ids:
+  a555b5b4ea first bank and this file; 62493c1f6e controls; 6b8715f618 review round 1 fixes; 169447bf5a
+  the bank of job 11922668; then review round 2 fixes and this file (see `git log`). Job ids:
   `icon_port_jobs/scope2/aes_snow_ice_reff/jobids.txt`.
 - Done, with proof (lines quoted under Evidence): routine table
   (`docs/icon_port/schemes/aes_snow_ice_reff.json`, all flags false); compiled oracle of all eight
@@ -313,10 +338,15 @@ Round 2: see HANDOFF.
   differs in 6532 values with every gated prediction holding; coverage 51/51 lines and both arms of all
   four IFs of the module; three controls show the gates can fail; the bank was reproduced bitwise on a
   second node (job 11922637) and by the final harness (job 11922668).
-- Review: round 1 by codex and GLM, both FIX, twelve findings handled (table above). Round 2 and the
+- Review: round 1 by codex and GLM, both FIX, twelve findings handled; round 2 codex SHIP, GLM FIX on a
+  finding that reading the script refutes, five more findings handled (tables above). Round 3 and the
   rebuild at the commit holding this text are reported in the stage report and in the log directory
-  (`review_A2_*`, last `oracle_*.log`); a finished scheme needs both reviewers' SHIP on its final commit
+  (`review_A3_*`, last `oracle_*.log`); a finished scheme needs both reviewers' SHIP on its final commit
   anyway (stage E).
+- `banked/manifest.txt` is the manifest of the job that produced the bank (11922668 at 6b8715f618); its
+  `harness_sha256` lines are the harness files of that commit. Later commits changed messages, comments
+  and controls only, and every later job reproduced the bank (fixtures bitwise, both reports byte for
+  byte: job 11922675 at 169447bf5a, node g006).
 - Next (stage B, hard port): read the rule table S1-S13. Suggested home, to be voted: add the kernels to
   `packages/atmosphere/legoesm/atmosphere/physics/microphysics/icon_effective_radius.py` beside the NWP
   kernels (the scout's recommendation) and reuse `icon_aes_graupel._ice_number` (and `_snow_number`,
