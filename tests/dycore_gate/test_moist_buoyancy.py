@@ -1341,16 +1341,41 @@ def test_eager_dry_parity_is_the_reviewed_scope():
 
 
 def test_compiled_dry_parity_bound_rejects_a_real_divergence():
-    """The eager-parity probes still bound the COMPILED zero-moisture vs dry
-    step: the observed fusion round-off passes, a planted divergence, a
-    perturbation-scale error on a near-zero field, or a missing field fail."""
+    """The per-field compiled bound: the observed fusion round-off passes; a
+    planted divergence, a u error far above u's round-off, an unlisted
+    field's difference, or a missing field fail."""
     import numpy as np
 
     import scripts.matrix.moist_buoyancy_probes as mbp
-    dry = {"w": np.full(8, 1.266e-7), "u": np.full(8, 20.0)}
-    ok = {"w": dry["w"] + 2.294e-15, "u": dry["u"].copy()}   # observed
-    assert mbp._compiled_excess(ok, dry, "") == {}
-    bad = {"w": dry["w"] * (1 + 1e-3), "u": dry["u"].copy()}
-    assert list(mbp._compiled_excess(bad, dry, "@2")) == ["w@2 (compiled)"]
-    assert mbp._compiled_excess({"w": dry["w"]}, dry, "")      # u missing
-    assert mbp._compiled_excess({**ok, "u": dry["u"] + 1e-4}, dry, "")
+    rel = mbp.DRY_PARITY_COMPILED_REL["moist_nh_mpas"]
+    dry = {"w": np.full(8, 1.266e-7), "u": np.full(8, 20.0),
+           "theta_prime": np.full(8, 5.512e-4)}
+    ok = {"w": dry["w"] + 3.412e-15, "u": dry["u"] + 4.441e-16,
+          "theta_prime": dry["theta_prime"] + 2.559e-16}   # observed
+    assert mbp._compiled_excess(ok, dry, "", rel) == {}
+    bad = {**ok, "w": dry["w"] * (1 + 1e-3)}
+    assert list(mbp._compiled_excess(bad, dry, "@2", rel)) == \
+        ["w@2 (compiled)"]
+    assert mbp._compiled_excess({**ok, "u": dry["u"] + 1e-9}, dry, "", rel)
+    assert mbp._compiled_excess({k: ok[k] for k in ("w", "u")}, dry, "", rel)
+    odd = {"q": np.ones(8)}
+    assert mbp._compiled_excess(odd, {"q": np.ones(8) + 1e-15}, "", rel)
+
+
+def test_measure_fails_a_compiled_only_dry_divergence(monkeypatch):
+    """END TO END: ``measure`` turns a compiled-only mismatch above its
+    bound into ``dry_bitwise=False`` while the eager steps agree.  The real
+    MPAS NH compiled round-off is planted as "above the bound" by tightening
+    the bound to 1e-12 (w: 2.7e-8 / 8.9e-11 at steps 1 / 2)."""
+    import scripts.matrix.moist_buoyancy_probes as mbp
+    monkeypatch.setitem(mbp.DRY_PARITY_COMPILED_REL, "moist_nh_mpas",
+                        {"w": 1e-12, "rho_prime": 1.0, "theta_prime": 1.0,
+                         "u": 1.0})
+    r = mbp.probe_moist_nh_mpas()
+    comp = [m for m in r.dry_mismatch if "(compiled)" in m]
+    assert not r.dry_bitwise, r.dry_mismatch
+    assert comp and all(m.startswith(("w (compiled)", "w@2 (compiled)"))
+                        for m in comp), comp
+    assert any(m.startswith("w@2 (compiled)") for m in comp), comp
+    # the eager steps themselves are bitwise (only compiled entries)
+    assert len(comp) == len(r.dry_mismatch), r.dry_mismatch
