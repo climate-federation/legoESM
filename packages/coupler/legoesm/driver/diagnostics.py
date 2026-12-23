@@ -1162,10 +1162,10 @@ class DiagnosticCollector:
         p_full = jnp.asarray(self._p_full(p_s_col))
         dp = jnp.asarray(self._dp(p_s_col))
         # Cloud fraction takes CLOUD ice q_i only, matching the radiation
-        # call (physics_pipeline ``q_ice=q_i_col``) and now also the clivi ice
-        # path.  Including the precipitating q_s/q_g would over-count
-        # condensate for the condensate-dependent schemes
-        # (xu_randall/resolved).
+        # call (physics_pipeline ``q_ice=q_i_col``).  The published clivi mass
+        # may add snow (``snow_in_radiation``); the fraction does not:
+        # including the precipitating q_s/q_g would over-count condensate for
+        # the condensate-dependent schemes (xu_randall/resolved).
         q_ice_col = None if q_i is None else jnp.reshape(q_i, (ncol, nlev))
         cloud_props = compute_cloud_properties(
             jnp.reshape(T, (ncol, nlev)),
@@ -1556,7 +1556,8 @@ class DiagnosticCollector:
 
             # Cloud-ice path (clivi), condensed-water path (clwvi) and total
             # cloud cover (clt).  clivi = column-integrated frozen
-            # condensate the radiation reads (see q_frozen below); clwvi = that plus the liquid path.
+            # condensate the radiation reads (see q_frozen below); clwvi = that
+            # plus the liquid path.
             # Earlier code hardcoded clivi=0 (a warm-rain-era placeholder)
             # which threw away all model ice; the fix then over-corrected by
             # summing q_i+q_s+q_g.
