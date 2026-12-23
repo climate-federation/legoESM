@@ -10,7 +10,8 @@ What the scheme does: it gives radiation the ozone mass mixing ratio [kg/kg] on 
 levels x 12 months), interpolates in time and latitude, redistributes the ozone column onto the model
 layers as a pressure integral, adds DWD's stratospheric tuning and shifts ozone to follow the
 diagnosed thermal tropopause. `o3_timeint` and `o3_pl2ml` do the same job for an ozone climatology
-read from a file on pressure levels (two-month blend, then a column-integral-preserving remap).
+read from a file on pressure levels (two-month blend, then a remap that rescales the model column
+to the climatology's column integral; the two integrals do not end at the same level, see U6).
 
 ## Scope: one row per routine (votes V2, V12; details in `docs/icon_port/schemes/nwp_ozone_gems_macc_climatology.json`)
 
@@ -68,8 +69,8 @@ in `fixtures.py::k850`.
   reference heights and latitudes, so no `irad_o3` x `itune_o3` combination and no tuning field
   that ICON cannot produce is banked.
 - **O5 abort.** The stub of `finish` counts the call and returns. A case with a count above 0 banks
-  the count and its inputs only (ozone is stored as NaN): what ICON computes after an abort is not
-  defined.
+  the count, its inputs and the outputs of the tuning set-up (which ran before the abort); its
+  ozone is stored as NaN: what ICON computes after an abort is not defined.
 - **O6 builds** (gfortran 10.2.0, `scripts/cluster/icon_physics/build_run_o3_gems_oracle.sbatch`):
   `oracle` = `-O0 -ffp-contract=off` (source of the bank); `r8` = oracle + `-fdefault-real-8`;
   `guard` = oracle + `-finit-real=snan -finit-integer=-9999999 -fcheck=bounds`; `cov` = oracle +
@@ -92,7 +93,7 @@ traced model state (table grid, date, options, latitude, reference heights).
 | T7 | Redistribution :1587-1631: for each model interface find `jkk` with `RCLPR(jkk) <= p < RCLPR(jkk+1)`; `zint`; for `3 <= jkk <= 88` the spline-like form with `z1`, `z2`, `zgrad` and `zint**2`, else linear | `0 <= p < 110000 Pa`, see U1; the level pick depends on TRACED pressure | hard form = exact pick; `zint**2` as `zint*zint`; stage C decides the smooth form (the function is continuous at the knots) |
 | T8 | `o3 = (zviozo(jk)-zviozo(jk-1))/dpres_mc` :1641 | - | same |
 | T9 | Tuning :1645-1650: `zadd = MIN(ozone_maxinc, o3*fac_ozone(jk)*MERGE(shapefunc, 1, fac_ozone(jk) > 0))` under `itune_o3 >= 1` | `MERGE` condition static; the `MIN` caps a TRACED value | gfortran 10.2 operand order `fmin_gf10(maxinc, x)`; stage C smooths the cap |
-| T10 | Tropopause coupling :1662-1796 (`icpl_o3_tp` 1 or 2): layer thickness and lapse rate :1667-1669; WMO search with the -2 K/km threshold and the 2 km check :1685-1711; sharpness weight :1706-1708; 100 hPa level and `wfac2` :1715-1725; copy `o3_clim` :1733-1735; above the tropopause ozone is blended with climatological ozone from a level at most `o3_shift = 12500 Pa` away in pressure (or with the 100 hPa value), below it with the value at `k375`, without a distance limit :1736-1789 | latitude threshold 25 deg static; everything else switches on TRACED temperature and pressure | hard form first; `SUM(deltaz(jc,jk1:jk-1))` is recomputed for every `jk1` as an ascending sum from `jk1` (not a running sum); `MIN/MAX` operand order per site (:1707-1708); stage C smooths |
+| T10 | Tropopause coupling :1662-1796 (`icpl_o3_tp` 1 or 2): layer thickness and lapse rate :1667-1669; WMO search with the -2 K/km threshold and the 2 km check :1685-1711; sharpness weight :1706-1708; 100 hPa level and `wfac2` :1715-1725; copy `o3_clim` :1733-1735; blend with weight `wfac` :1736-1789. Variant 1: a level above the tropopause takes the 100 hPa value (`o3_clim(k100)`, `o3_clim(k100-1)` weighted with `wfac2`) while its pressure is below 22500 Pa, otherwise `o3_clim(jk1)` of the level `jk1` found by `p(jk)-p(jk1-1) >= o3_shift > p(jk)-p(jk1)`, `o3_shift = 12500 Pa`. Variant 2: one source level `jkk` is found the same way from the tropopause level (or `k100`), and only levels within 12500 Pa above the tropopause take `o3_clim(jkk)`, `o3_clim(jkk-1)` weighted with `wfac2`. In both, levels below the tropopause take `o3_clim(k375)` | latitude threshold 25 deg static; everything else switches on TRACED temperature and pressure | hard form first; `SUM(deltaz(jc,jk1:jk-1))` is recomputed for every `jk1` as an ascending sum from `jk1` (not a running sum); `MIN/MAX` operand order per site (:1707-1708); stage C smooths |
 | T11 | `o3_pl2ml` :294-521: constant value above the first / below the last climatology level; linear interpolation `(zdp1*o(jkk-1)+zdp2*o(jkk))/(zdp1+zdp2)`; climatology integral down to `pph(:,klev)` (the interface ABOVE the lowest layer, :473, :487), model integral down to `pph(:,klev+1)` :498-503; `zozonem/zozintm*zozintc` | level picks on TRACED pressure | hard form exact, sequential sums; stage C |
 | T12 | `o3_timeint` :287-288: `w1*ext(:,:,m1+1) + w2*ext(:,:,m2+1)` with months 0..13 stored at 1..14 | static weights | same, index rebased |
 | T13 | Time weights, `mo_bcs_time_interpolation.f90:44-122`: seconds since the start of the month incl. `ms/1000`; first half (`<=` the middle) `w1 = (mid - s)/(mid + mid_prev)`, `w2 = 1-w1`, months `m-1, m`; second half `w2 = (s - mid)/(mid + mid_next)`, `w1 = 1-w2`, months `m, m+1`; month lengths from the calendar | static; outside the scheme's files (O3 below) | Python before tracing |
@@ -185,8 +186,9 @@ All job logs are in `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/nwp_o
   and 100 hPa) and `weak` (sharpness weight 0). The 2 km rule rejected 194 of 2016 tropopause
   candidates (execution counts of :1690 and :1705 over the two coverage passes).
 - Harness sanity, a one-off check on job 11922647's files, not a test: on the table grid the
-  oracle returns `amo3/amd * (rghg7(im2) + ztimi*(rghg7(im1)-rghg7(im2)))` to a relative
-  2.5e-12 for `irad_o3 = 7` on 2021-01-05 and 9.4e-13 for `irad_o3 = 9` on 2021-11-25
+  oracle returns `amo3/amd * (t(im2) + ztimi*(t(im1)-t(im2)))` to a relative 2.5e-12 with
+  `t = rghg7` for `irad_o3 = 7` on 2021-01-05 and 9.4e-13 with `t = rghg7_macc` for `irad_o3 = 9`
+  on 2021-11-25
   (64 latitudes x 90 levels); the pole columns equal the edge rows exactly.
 - Reproducible: the content sha256 of each fixture file (`banked/manifest.txt`) is the same in
   jobs 11922871 (node g207) and 11922872 (node g006); the five files that never changed were
@@ -242,7 +244,7 @@ Prompt and answers: `vote_A1_prompt.md`, `vote_A1_codex.out` (job 11922622) in t
 | V2 | The wrapper calls `calc_o3_gems`, `o3_timeint`, `o3_pl2ml` directly; `o3_interface` is not driven | A | A | A |
 | V3 | `fac_ozone`, `shapefunc_ozone`, `ozone_maxinc` and the `itune_o3` reset come from the verbatim span `mo_atm_phy_nwp_config.f90:588-699` | A | A | A |
 | V4 | Tables extracted by script, every value compared bitwise with the compiled code, one float64 .npz + .json in `radiation/data/`, committed in stage A, single copy | A | A | A |
-| V5 | `finish` stub counts and returns; a case with a count above 0 banks count and inputs only | A | A | A |
+| V5 | `finish` stub counts and returns; a case with a count above 0 banks no ozone (count, inputs and set-up outputs only) | A | A | A |
 | V6 | Fourth "guard" build (`-finit-real=snan -finit-integer -fcheck=bounds`), validated by a positive control | A | A | A |
 | V7 | Interface pressure at or above 110000 Pa is not a fixture; UNCOVERED; port behaviour is a stage-B vote | A | A | A |
 | V8 | Time-weight fixtures on all three mtime calendars | A | A | A |

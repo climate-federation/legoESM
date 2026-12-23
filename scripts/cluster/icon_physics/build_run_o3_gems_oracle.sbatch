@@ -48,9 +48,9 @@ OUT=${OUT:-$B/out/o3_${SLURM_JOB_ID:-manual}}
 
 [ -n "${EXPECT_SHA:-}" ] || { echo "EXPECT_SHA not set"; exit 2; }
 [ "$(git -C "$WT" rev-parse HEAD)" = "$EXPECT_SHA" ] || { echo "worktree HEAD != EXPECT_SHA"; exit 2; }
-clean() {  # clean <repo> <pathspec>: stops unless git status succeeds and reports nothing
+clean() {  # clean <repo> <pathspec>: stops unless git status succeeds and reports nothing, untracked files included
   local st
-  st=$(git -C "$1" status --porcelain --untracked-files=no -- "$2") || { echo "git status failed in $1"; exit 2; }
+  st=$(git -C "$1" status --porcelain --untracked-files=all -- "$2") || { echo "git status failed in $1"; exit 2; }
   [ -z "$st" ] || { echo "$1 dirty"; exit 2; }
 }
 clean "$WT" .
@@ -59,6 +59,7 @@ for r in "$ICON $ICON_SHA src" "$MT $MT_SHA ." "$IM $IM_SHA ." "$FS $FS_SHA ."; 
   [ "$(git -C "$1" rev-parse HEAD)" = "$2" ] || { echo "$1 not at $2"; exit 2; }
   clean "$1" "$3"
 done
+[ ! -e "$OUT" ] || { echo "$OUT exists: every run builds in a fresh directory"; exit 2; }
 mkdir -p "$OUT"
 : > "$OUT/failures.txt"
 fail() { echo "GATE FAILED: $*" | tee -a "$OUT/failures.txt"; }

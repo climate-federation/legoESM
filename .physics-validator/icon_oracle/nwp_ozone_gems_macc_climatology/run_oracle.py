@@ -248,10 +248,14 @@ def probe_mode(lib_path, guard_path):
         lib = load(path)
         name, d, irad, itune, icpl, scm = fx["cases"][0]
         it, fac, shape, maxinc = tune(lib, irad, itune, fx["vct_a"], fx["lat"])
-        res.append(gems(lib, fx, fixtures.DATES[d], irad, it, icpl, scm, fac, shape, maxinc)[0])
+        o3, nfin = gems(lib, fx, fixtures.DATES[d], irad, it, icpl, scm, fac, shape, maxinc)
+        if nfin != 0:
+            raise SystemExit(f"probe: finish count {nfin}")
+        res.append(o3)
     plain, guard = res
     nan = np.isnan(guard)
-    ok = not nan[0].any() and plain[~nan].tobytes() == guard[~nan].tobytes()
+    ok = (np.isfinite(plain[0]).all() and np.isfinite(guard[~nan]).all()
+          and plain[~nan].tobytes() == guard[~nan].tobytes())
     for c, what in ((1, "above"), (2, "exactly at")):
         low = fx["pres_ifc"][c, 1:] >= 110000.0
         # NaN in exactly the undefined layers, and only because of the guard flags: the plain build
@@ -261,7 +265,7 @@ def probe_mode(lib_path, guard_path):
               f"{np.flatnonzero(low).tolist()}, guard build NaN in layers {np.flatnonzero(nan[c]).tolist()} "
               f"(0-based), plain build there {plain[c][nan[c]].tolist()}")
     print(f"RESULT probe guard build {'VALIDATED' if ok else 'NOT VALIDATED'}: ordinary column finite and "
-          f"bitwise equal in both builds = {not nan[0].any() and plain[0].tobytes() == guard[0].tobytes()}")
+          f"bitwise equal in both builds = {bool(np.isfinite(guard[0]).all()) and plain[0].tobytes() == guard[0].tobytes()}")
     return ok
 
 
@@ -285,14 +289,14 @@ def coverage_mode(gcov_util, gcov_tune, out):
         for name, (a, b) in ranges.items():
             sel = {n: v for n, v in lines.items() if a <= n <= b and v[0] != "-"}
             miss = [n for n, v in sel.items() if v[0] in ("#####", "=====")]
-            br = [(n, sum("never executed" in x or re.search(r"taken 0\b", x) is not None for x in v[2]), len(v[2]))
-                  for n, v in sel.items() if v[2]]
-            nbr, nmiss = sum(t for _, _, t in br), sum(u for _, u, _ in br)
+            br = [(n, [i for i, x in enumerate(v[2]) if "never executed" in x or re.search(r"taken 0\b", x)],
+                   len(v[2])) for n, v in sel.items() if v[2]]          # (line, never-taken outcomes, outcomes)
+            nbr, nmiss = sum(t for _, _, t in br), sum(len(u) for _, u, _ in br)
             ok = ok and len(sel) > len(miss) and nbr > nmiss
             summary.append(f"{name}: {len(sel) - len(miss)} of {len(sel)} executable lines executed; "
                            f"{nbr - nmiss} of {nbr} branch outcomes taken")
             rows += [f"UNEXECUTED {name}:{n}: {sel[n][1].strip()}" for n in miss]
-            rows += [f"BRANCH {name}:{n}: {u} of {t} outcomes never taken: {sel[n][1].strip()}"
+            rows += [f"BRANCH {name}:{n}: outcomes {u} of {t} never taken: {sel[n][1].strip()}"
                      for n, u, t in br if u and n not in miss]
     pathlib.Path(out).write_text("\n".join(summary + rows) + "\n")
     print("\n".join(summary))
