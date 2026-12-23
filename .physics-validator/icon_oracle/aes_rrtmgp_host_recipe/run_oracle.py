@@ -544,6 +544,16 @@ def selfcheck_mode(d):
     print("FACT ICON SW bands in mo_radiation_general.f90 order (wavenum1 - wavenum2), for comparison:")
     t = np.load(d / "tables.npz")
     print("FACT   " + "  ".join(f"{i + 1}:{a:.0f}-{b:.0f}" for i, (a, b) in enumerate(zip(t["out_wavenum1"], t["out_wavenum2"]))))
+    z, e = load_case(d, "chain_default"), np.load(d / "leaf_edge.npz")
+    print("FACT configuration resolved by ICON's init_/eval_aes_*_config for chain_default (isolrad and the run setup are "
+          "the fixture's): " + ", ".join(f"{k[4:]}={float(z[k]):.10g}" for k in sorted(z) if k.startswith("set_")))
+    print("FACT table limits read by the host: " + ", ".join(f"{k[5:]}={float(z[k]):.10g}" for k in sorted(z)
+                                                              if k.startswith("spec_") and np.ndim(z[k]) == 0))
+    unit = e["particle_size_unit__out_re_drop"][:, 0]
+    print("FACT droplet radius at water content / droplet number = 1 (prefactor x breadth parameter): "
+          + ", ".join(f"land={int(a)} glacier={int(b)}: {r!r}" for a, b, r in
+                      zip(e["particle_size_unit__in_laland"], e["particle_size_unit__in_laglac"], unit.tolist())))
+    print("FACT compiled constants: " + ", ".join(f"{k[4:]}={float(t[k][0])!r}" for k in sorted(t.files) if t[k].size == 1))
     empty = 0
     for name in sorted(sides):
         txt = ", ".join(f"{k}={v}" for k, v in sides[name].items())
