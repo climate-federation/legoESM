@@ -13,7 +13,9 @@
 # Builds (gfortran 10.2, -O0 -ffp-contract=off):
 #   oracle : -O0 -ffp-contract=off       -> liboracle.so
 #   r8     : oracle + -fdefault-real-8   -> control, every banked array must be bitwise equal
-#   cov    : oracle flags + --coverage   -> lines / branches the fixtures never reach (UNCOVERED)
+#   cov    : oracle flags, --coverage on the six scheme files -> lines / branches the fixtures never
+#            reach (UNCOVERED).  The harness files are not instrumented: gfortran 10.2 stops with an
+#            internal compiler error in coverage_begin_function on stubs.f90 (job 11922671).
 # Real ICON sources, compiled whole and unmodified: the six scheme files of
 # src/atm_phy_rte_rrtmgp, mo_aes_{rad,cop,cov}_config, mo_coupling_config, constants.  The three
 # scheme files with PRIVATE leaves get the cpp define -DPRIVATE=PUBLIC (vote V1).  RTE+RRTMGP is
@@ -68,8 +70,8 @@ atm_phy_rte_rrtmgp/mo_fluxes_icon.f90 @pub:atm_phy_rte_rrtmgp/mo_cloud_gas_profi
 @pub:atm_phy_rte_rrtmgp/mo_rte_rrtmgp_interface.f90 @pub:atm_phy_rte_rrtmgp/mo_rte_rrtmgp_radiation.f90
 @wrapper"
 
-build() {  # build <name> <flags>
-  local name=$1 flags=$2 O=$OUT/build_$1 s src extra
+build() {  # build <name> <flags> [flag for the six scheme files only]
+  local name=$1 flags=$2 scheme_flag=${3:-} O=$OUT/build_$1 s src extra
   rm -rf "$O"; mkdir -p "$O/mod" "$O/obj"
   local cf="$flags -fPIC -cpp -J$O/mod -I$O/mod"
   for s in $SRCS; do
@@ -82,15 +84,16 @@ build() {  # build <name> <flags>
       @pub:*) src=$ICON/src/${s#@pub:}; extra=-DPRIVATE=PUBLIC ;;
       *) src=$ICON/src/$s ;;
     esac
+    case $src in $ICON/src/atm_phy_rte_rrtmgp/*) extra="$extra $scheme_flag" ;; esac
     (cd "$O/obj" && $FC $cf $extra -c "$src" -o "$O/obj/$(basename "${src%.*}").o") || { echo "COMPILE FAILED $name $src"; exit 1; }
   done
-  $FC -shared -Wl,-Bsymbolic $flags -o "$O/liboracle.so" "$O"/obj/*.o
+  $FC -shared -Wl,-Bsymbolic $flags $scheme_flag -o "$O/liboracle.so" "$O"/obj/*.o
   echo "built $name: $(sha256sum "$O/liboracle.so" | cut -c1-16)  flags='$flags'"
 }
 build oracle "$FLAGS_ORACLE"
 [ "${BUILD_ONLY:-}" = 1 ] && { echo "BUILD_ONLY done $OUT"; exit 0; }
 build r8 "$FLAGS_R8"
-build cov "$FLAGS_ORACLE --coverage"
+build cov "$FLAGS_ORACLE" --coverage
 
 { echo "worktree_sha $EXPECT_SHA"; echo "icon_sha $ICON_SHA"; echo "iconmath_sha $IM_SHA"; echo "fortran_support_sha $FS_SHA"
   $FC --version | head -1
