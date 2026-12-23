@@ -220,6 +220,9 @@ def run_table(lib, name, table, nyears, host_limits):
         dns.append(active(dn, case.ncol, "nwp_plume dNovrN"))
     out["nwp_aod_550"] = np.stack([active(a, case.ncol, "nwp_plume") for a in aods])
     out["nwp_dnovrn"] = np.stack(dns)
+    notes.append(f"negative zeros in the NWP aod_550: {int(np.signbit(out['nwp_aod_550']).sum())} of "
+                 f"{out['nwp_aod_550'].size} values; kernel dNovrN min {out['nwp_dnovrn'].min()!r} max "
+                 f"{out['nwp_dnovrn'].max()!r}")
     aod, dn = case.nwp_plume(*tws[d_nwp.index(fx.FULL_DATE)], with_dn=0)
     if not same([aod], [aods[0]]):
         raise SystemExit("NWP plume without dNovrN: aod_550 differs")
@@ -238,6 +241,9 @@ def run_table(lib, name, table, nyears, host_limits):
     tws = [case.aes_time_weight(y) for y in yfr]
     ins["dates_aes"], ins["aes_year_fr"] = np.array(d_aes, dtype=np.int32), np.array(yfr)
     out["aes_time_weight"], out["aes_time_weight_bg"] = (np.stack(a) for a in zip(*tws))
+    notes.append(f"NWP and AES select bitwise equal time weights on "
+                 f"{sum(same(a, b) for a, b in zip(tws, zip(out['nwp_time_weight'], out['nwp_time_weight_bg'])))} "
+                 f"of the {len(d_aes)} common dates")
     one = [a[:, :, :1].copy() for a in bg]
     f, n = case.new_f(), 0
     for d, tw in zip(d_aes, tws):          # the interface's own year fraction selects the same weights

@@ -30,7 +30,12 @@ def read_table(path):
 
     with netCDF4.Dataset(path) as nc:
         nc.set_auto_mask(False)
-        table = {k: np.asarray(nc[k][:], dtype=np.float64).T.copy() for k in TABLE_VARS}
+        table = {}
+        for k in TABLE_VARS:
+            raw = np.asarray(nc[k][:])
+            big = np.abs(raw) >= FILL_LIMIT          # every such value is the variable's own _FillValue
+            assert not big.any() or (raw[big] == getattr(nc[k], "_FillValue", None)).all(), k
+            table[k] = raw.astype(np.float64).T.copy()
         nyears = len(nc.dimensions["years"])
     return table, nyears
 

@@ -102,6 +102,8 @@ cmp "$OUT/abort_cases_oracle.txt" "$OUT/abort_cases_r8.txt" || fail "abort cases
 if ls "$PV"/banked/*.npz > /dev/null 2>&1; then   # the banked outputs must not move
   $PY "$PV/run_oracle.py" compare "$OUT/fix_oracle" "$PV/banked" 2>&1 | sed 's/^/banked: /' | tee "$OUT/compare_banked.log"
   grep -q "RESULT compare BITWISE" "$OUT/compare_banked.log" || fail "banked fixtures moved"
+  cmp "$OUT/abort_cases_oracle.txt" "$PV/banked/abort_cases.txt" || fail "banked abort cases moved"
+  (cd "$PV/banked" && sha256sum ./*.npz) | sed 's/^/banked /' >> "$OUT/manifest.txt"
 else
   echo "banked: nothing banked yet"
 fi

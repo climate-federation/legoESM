@@ -1,0 +1,29 @@
+worktree_sha 6dbc17c4ec2f86e5ebcb8e09fd9589d5ee2e08e1
+icon_sha 7de853356c97db40d9f57105c58e72c3bf822cb0
+iconmath_sha a66ba16b446d4e816613532b14694368d2fc57b7
+fortran_support_sha f15d8eb5e67487363e60f614d5b89b3748c694b2
+GNU Fortran (GCC) 10.2.0
+flags_oracle -O0 -ffp-contract=off
+flags_r8 -O0 -ffp-contract=off -fdefault-real-8
+flags_cov -O0 -ffp-contract=off --coverage
+preprocessor_defines none (wp = dp, rp = dp: no __SINGLE_PRECISION, __MIXED_PRECISION, __SINGLE_PRECISION_ECRAD, _OPENACC)
+glibc ldd (GNU libc) 2.28
+cpu Intel(R) Xeon(R) Gold 6226R CPU @ 2.90GHz node g207 job 11922682
+python numpy 2.4.3 netCDF4 1.7.4
+lib_oracle cc91e844817a8d73211fe6352c9045565f82a75c905cecef034f0e7e39b026cf
+lib_r8 cc91e844817a8d73211fe6352c9045565f82a75c905cecef034f0e7e39b026cf
+lib_cov d4f5795ee447fb41fbac2123dbae082dd1c33a61443ca8f72a31a20dae05bd38
+input 57a68b18a83cd0d3247162aede5a4bace4f5d1a5189cca5e9d4388bd706a1717 data/MACv2.0-SP_v1.nc (ICON tree, CC-BY-4.0 per ICON REUSE.toml)
+input 53f64b9f2b8ec009937acfe9f8a8da31be8bdcc33a9997938f079b40c3b0d3ad data/rrtmgp-gas-sw-g112.nc (bnd_limits_wavenumber only)
+2f4f210c776f66b538e8b706436ac0f09b91a7b5ad2b8080d24c2580ec9a74ca  .physics-validator/icon_oracle/macv2_sp_simple_plumes/prepare.py
+919fcd6e9d67acea9d5707012dfd45e6e56488c7a584641c423817cb6011b5d3  .physics-validator/icon_oracle/macv2_sp_simple_plumes/shims.f90
+52a2a697ae676e767befdc1424ae32ccf939150fd1217267b62ff1488832987b  .physics-validator/icon_oracle/macv2_sp_simple_plumes/oracle_wrapper.f90
+1d17ecee5778f3bc530275a25478657b319a7153c4f9bcbe4eb2ae9714a8e049  .physics-validator/icon_oracle/macv2_sp_simple_plumes/fixtures.py
+d7c56cfe0e3596c9475574cd9db6f9b40a7f6a23496468386642a8836540d4aa  .physics-validator/icon_oracle/macv2_sp_simple_plumes/run_oracle.py
+prepare: file src/atm_phy_bcs/mo_bc_aeropt_splumes.f90 sha256 78c0a8b42adb4ffa863ee6fbdfe1ecbb60b8a76d252c11fc443949d4821a335a
+prepare:   build copy differs from the pinned file in line 32 only: PUBLIC :: set_time_weight, sp_plume_profile_550, sp_aop_profile_wavelength, nyears
+prepare: file src/atm_phy_bcs/mo_bc_aeropt_splumes_opt.f90 sha256 b1faf0dc25cf197367a837ac38de7d27e5bf233a7c2a236d21125bf09a1c3db1
+prepare:   build copy differs from the pinned file in line 32 only: PUBLIC :: set_time_weight, sp_aop_profile, precalc_sp_aop_profile, time_weight, time_weight_bg
+prepare: file src/atm_phy_bcs/mo_bc_aeropt_splumes_memory.f90 sha256 707f00f43a83628d31907196b9453833d31151e04056c52b9835ed095e18d7c6
+prepare:   span src/atm_phy_bcs/mo_bc_aeropt_splumes_memory.f90:45-54 sha256 e9e8684c62393b21359403ece1677e8d04f315bab5723dea39d67ced5d07aad2
+prepare:   span src/atm_phy_bcs/mo_bc_aeropt_splumes_memory.f90:57-61 sha256 2146e9bfc4bc3f444345d9837743bec2cb1d7150ed7b2e538c7abfdc33a59fd5
