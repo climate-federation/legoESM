@@ -31,23 +31,28 @@ from __future__ import annotations
 
 import math
 
+import equinox as eqx
 import jax
 import jax.numpy as jnp
 
-from legoesm import constants
-from legoesm.thermo import (
-    charged_latent_heat, latent_heat_sublimation, saturation_mixing_ratio,
-    saturation_mixing_ratio_ice, surface_latent_heat)
 from legoesm.core.coupling_fields import AtmToSurface, TileResponse
 from legoesm.core.surface_energy import surface_radiation_fluxes
-from legoesm.land.carbon.config import CarbonState
 from legoesm.land.carbon.carbon_cycle import step_carbon
+from legoesm.land.carbon.config import CarbonState
 from legoesm.land.config import MultiLayerLandConfig
-from legoesm.land.snow_budget import update_snow
-from legoesm.land.state import MultiLayerLandState
-from legoesm.land.soil_grid import make_soil_grid
-from legoesm.land.stomata_utils import compute_effective_beta
 from legoesm.land.richards import dry_floor, solve_richards
+from legoesm.land.snow_budget import update_snow, update_snow_age
+from legoesm.land.snow_column import (
+    SnowColumnState,
+    new_snow_bulk_density,
+    seed_snow_state,
+    snow_add_mass,
+    snow_phase_and_percolate,
+    snow_remap_compact,
+    snow_thermal_props,
+    total_water,
+)
+from legoesm.land.soil_grid import exponential_root_fraction, make_soil_grid
 from legoesm.land.soil_hydraulics import psi_from_theta
 from legoesm.land.soil_thermal import (
     compute_apparent_heat_capacity,
@@ -63,17 +68,17 @@ from legoesm.land.soil_thermal import (
     solve_snow_soil_thermal,
     solve_soil_thermal,
 )
-from legoesm.land.snow_budget import update_snow_age
-from legoesm.land.snow_column import (
-    SnowColumnState,
-    new_snow_bulk_density,
-    seed_snow_state,
-    snow_add_mass,
-    snow_phase_and_percolate,
-    snow_remap_compact,
-    snow_thermal_props,
-    total_water,
+from legoesm.land.state import MultiLayerLandState
+from legoesm.land.stomata_utils import compute_effective_beta
+from legoesm.thermo import (
+    charged_latent_heat,
+    latent_heat_sublimation,
+    saturation_mixing_ratio,
+    saturation_mixing_ratio_ice,
+    surface_latent_heat,
 )
+
+from legoesm import constants
 
 # Sub-steps of the final soil-thermal solve when soil freeze/thaw is on: at the
 # 1800 s land step a single apparent-heat-capacity step overshoots the 0 C
@@ -91,6 +96,7 @@ FINAL_THERMAL_SUBSTEPS = 6
 FALLBACK_MAX_TOP_SOIL_CHANGE_K = 20.0
 FALLBACK_MAX_FLUX_W_M2 = 1000.0
 from legoesm.core.smooth import min_rel
+from legoesm.land.canopy.clm_ml_interface import compute_clm_ml_canopy_fluxes
 from legoesm.land.canopy.config import CLMMLCanopyConfig
 from legoesm.land.canopy.interception import (
     CLM5_CANOPY_WATER,
@@ -101,39 +107,41 @@ from legoesm.land.canopy.interception import (
     max_canopy_water,
     split_wet_evap,
     validate_canopy_snow_config,
-    wetted_fraction as interception_wetted_fraction,
 )
-from legoesm.land.surface_scheme import (
-    SimpleSEBConfig,
-    TwoLeafCanopyConfig,
-    compute_simple_seb_fluxes,
-    compute_two_leaf_canopy_fluxes,
-)
+from legoesm.land.canopy.interception import wetted_fraction as interception_wetted_fraction
 from legoesm.land.canopy.radiative_transfer import (
     broadband_albedo,
     canopy_masked_snow_albedo,
     clm5_exposed_area,
     split_sw_components,
 )
-from legoesm.land.soil_albedo import rewet_soil_bands
-from legoesm.land.surface_scheme.two_leaf_canopy import (
-    advance_TgC_ema,
-    compute_prognostic_lai,
-    static_canopy_roughness,
-)
-from legoesm.surface_albedo import land_albedo as compute_land_albedo
-from legoesm.surface_albedo import (
-    dry_soil_brightening,
-    land_vegetation_albedo,
-    snow_albedo,
-    snow_cover_fraction,
-)
+from legoesm.land.canopy.state import CanopyState
 from legoesm.land.snow_bands import (
     band_albedo,
     band_net_radiation,
     band_precip_snow,
     step_snow_bands,
 )
+from legoesm.land.soil_albedo import rewet_soil_bands
+from legoesm.land.surface_scheme import (
+    SimpleSEBConfig,
+    TwoLeafCanopyConfig,
+    compute_simple_seb_fluxes,
+    compute_two_leaf_canopy_fluxes,
+)
+from legoesm.land.surface_scheme.two_leaf_canopy import (
+    advance_TgC_ema,
+    compute_prognostic_lai,
+    static_canopy_roughness,
+)
+from legoesm.surface_albedo import (
+    dry_soil_brightening,
+    land_vegetation_albedo,
+    snow_albedo,
+    snow_cover_fraction,
+)
+from legoesm.surface_albedo import land_albedo as compute_land_albedo
+from legoesm.thermo import latent_heat_sublimation as _lhs
 
 # ln 10: CLM5 writes the ice impedance as a power of ten.
 _LN10 = math.log(10.0)
@@ -224,7 +232,7 @@ def resolve_plant_wilting_point(land_params, config):
 
 
 def root_zone_moisture_stress(theta, beta_min, root_depth, theta_wp, theta_fc,
-                              z_centers, ncol):
+                              z_interface, ncol):
     """Root-zone soil-moisture evaporative efficiency ``beta_soil`` in
     ``[beta_min, 1]`` plus its per-layer pieces.
 
@@ -240,7 +248,9 @@ def root_zone_moisture_stress(theta, beta_min, root_depth, theta_wp, theta_fc,
         w_frac_rz  = clip(sum_layers(root_frac * beta_root), 0, 1)
         beta_soil  = beta_min + (1 - beta_min) * w_frac_rz
 
-    ``root_frac`` is the exponential root density normalised over the column.
+    ``root_frac`` is the exponential root density integrated over each layer
+    between the ``z_interface`` depths and normalised over the column
+    (:func:`~legoesm.land.soil_grid.exponential_root_fraction`).
     ``root_depth``/``theta_wp``/``theta_fc`` may be scalars (config) or
     per-column arrays (``LandSurfaceParams``); both are promoted to ``(ncol,)``.
     Returns ``(beta_soil, root_frac, beta_root, w_frac_rz)``.
@@ -255,8 +265,7 @@ def root_zone_moisture_stress(theta, beta_min, root_depth, theta_wp, theta_fc,
     theta_wp_c   = _to_ncol(theta_wp)
     theta_fc_c   = _to_ncol(theta_fc)
 
-    root_frac = jnp.exp(-z_centers[None, :] / root_depth_c[:, None])
-    root_frac = root_frac / jnp.sum(root_frac, axis=-1, keepdims=True)
+    root_frac = exponential_root_fraction(z_interface, root_depth_c)
     # Delegate the moisture-stress arithmetic (beta_root, beta_soil, and the
     # audit-#6 theta_fc-theta_wp range floor) to the single kernel
     # root_zone_beta_soil so the formula lives in exactly one place; add
@@ -299,7 +308,7 @@ def land_tile_beta_soil(theta_soil, T_soil, config, land_params=None):
     beta_soil, _, _, _ = root_zone_moisture_stress(
         liquid_soil_water(theta_soil, T_soil, config),
         config.beta_min, root_depth, theta_wp, theta_fc,
-        grid.z_node, theta_soil.shape[0])
+        grid.z_interface, theta_soil.shape[0])
     return beta_soil
 
 
@@ -816,7 +825,6 @@ def _step_multilayer_land_impl(
 
     # --- Root distribution and per-layer moisture stress (shared) ---
     theta_r = config.hydraulics.theta_r
-    z_centers = grid.z_node
 
     # ``root_depth``, ``theta_wp``, ``theta_fc`` may be scalars (from the
     # config) or per-column arrays (from ``LandSurfaceParams``).  Handle
@@ -833,8 +841,7 @@ def _step_multilayer_land_impl(
     theta_wp_c   = _to_ncol(theta_wp_plant)
     theta_fc_c   = _to_ncol(theta_fc)
 
-    root_frac = jnp.exp(-z_centers[None, :] / root_depth_c[:, None])
-    root_frac = root_frac / jnp.sum(root_frac, axis=-1, keepdims=True)
+    root_frac = exponential_root_fraction(grid.z_interface, root_depth_c)
 
     # --- Moisture availability from root-zone water content ---
     # Root-zone moisture stress via the shared helper (single source of truth;
@@ -1053,7 +1060,6 @@ def _step_multilayer_land_impl(
         #   3. ``canopy_state.t_a10_arr`` (np.ndarray, shape (ncol,)) carries the
         #      10-day running-mean air temperature on the Python host between steps.
         # Lazy import keeps clm_ml_jax optional.
-        from legoesm.land.canopy.clm_ml_interface import compute_clm_ml_canopy_fluxes
 
         # Prognostic LAI feedback for CLM-ML — mirrors the two-leaf branch above.
         # When ``CLMMLCanopyConfig.use_prognostic_lai`` is set AND differland
@@ -1277,8 +1283,8 @@ def _step_multilayer_land_impl(
     # Energy into the surface budget: seasonal-snow + ablation-ice melt CONSUME L_f;
     # rain-on-snow refreezing (gap 6) RELEASES L_f; blowing-snow sublimation (gap 5)
     # consumes L_s.  (Frozen glacier discharge leaves as ice — no fusion.)
-    from legoesm.thermo import latent_heat_sublimation as _lhs
-    melt_energy = ((snow_melt + ice_melt - refreeze) * constants.L_f / dt   # latent-ok: melt at T_freeze, L_f(T_freeze) == L_f
+    # melt at T_freeze, L_f(T_freeze) == L_f
+    melt_energy = ((snow_melt + ice_melt - refreeze) * constants.L_f / dt   # latent-ok: deferred #2973
                    + blow_subl * _lhs(T_surface))
     G_surface = G_surface - melt_energy
 
@@ -1492,7 +1498,8 @@ def _step_multilayer_land_impl(
         snow_advected_heat = snow_advected_heat + rain_pack * (
             constants.c_pw * (jnp.maximum(forcing.T_lowest, constants.T_freeze)
                               - constants.T_freeze)
-            + constants.L_f)  # latent-ok: pack enthalpy is referenced to ice at T_freeze, where L_f(T_freeze) == L_f
+            # pack enthalpy is referenced to ice at T_freeze, where L_f(T_freeze) == L_f
+            + constants.L_f)  # latent-ok: deferred #2973
         pack = snow_add_mass(pack, 0.0, forcing.T_lowest, rain=rain_pack,
                              T_rain=forcing.T_lowest)
         infil_rain = infil_rain - rain_pack / dt
@@ -1818,7 +1825,8 @@ def _step_multilayer_land_impl(
             Q_solve = compute_apparent_heat_capacity(
                 T_soil, theta, config.hydraulics, config.thermal) * dz * (
                     T_soil_new - T_soil)                               # J/m2
-            W_moved = (constants.rho_water * constants.L_f  # latent-ok: T_freeze reference
+            # T_freeze reference
+            W_moved = (constants.rho_water * constants.L_f  # latent-ok: deferred #2973
                        * dz * (richards_out.theta_new - theta))        # J/m2
             # The pack's drainage leaves it with c_liq (T - T_freeze) + L_f per
             # kg; W_moved books the L_f of what the soil takes in.  The sensible
@@ -1826,7 +1834,8 @@ def _step_multilayer_land_impl(
             # the top soil layer for the share of the surface water the soil
             # accepts; the surface runoff carries its own share away.
             snow_drain_sensible = drainage_heat_to_soil(
-                snow_drainage_heat - constants.L_f * snow_drainage,  # latent-ok: T_freeze reference
+                # T_freeze reference
+                snow_drainage_heat - constants.L_f * snow_drainage,  # latent-ok: deferred #2973
                 richards_out.runoff_surface, infil_rain + melt_rate)
             E_target = (soil_layer_enthalpy(T_soil, theta, dz, config.hydraulics,
                                             config.thermal)
@@ -2553,12 +2562,26 @@ def soil_ice_log_impedance(
     return -config.richards.ice_impedance_exponent * _LN10 * icefrac
 
 
+def lift_to_dry_floor(theta_seed, hydraulics, storage_dtype):
+    """Raise a cold-start soil-water seed [m3/m3] to the Richards dry floor.
+
+    The floor is cast to the seed's own dtype (at least ``storage_dtype``),
+    the same rule :func:`init_multilayer_land_state` uses to check it, so a
+    float64 seed is never lifted to a rounded-down float32 floor and then
+    refused.
+    """
+    floor = jnp.asarray(dry_floor(hydraulics)[1]).astype(
+        jnp.result_type(theta_seed, storage_dtype))
+    return jnp.maximum(theta_seed, floor)
+
+
 def init_multilayer_land_state(
     ncol: int,
     config: MultiLayerLandConfig,
     T_init: float = 280.0,  # coeff-ok: initial condition (default land skin/soil temperature)
     theta_init: float | None = None,
     TgC_init: float | None = None,
+    dtype=None,
 ) -> MultiLayerLandState:
     """Create initial multi-layer land state.
 
@@ -2572,7 +2595,9 @@ def init_multilayer_land_state(
         Initial uniform soil temperature [K].
     theta_init : float or None
         Initial uniform volumetric water content [m3/m3].
-        If None, uses 0.5 * theta_sat.
+        If None, uses 0.5 * theta_sat. Each cell must be at or above
+        ``dry_floor(config.hydraulics)[1]``; smaller values raise an error
+        rather than silently adding water on the first Richards step.
     TgC_init : float or None
         Initial value of the 30-day air-temperature EMA in [°C].  Only
         consumed by the two-leaf canopy surface scheme.  When ``None``,
@@ -2581,6 +2606,12 @@ def init_multilayer_land_state(
         instantaneous ``forcing.T_lowest - 273.15``).  Pass a numerical
         value (typically ``T_init - 273.15``) to enable the in-state
         EMA accumulator.
+    dtype : jnp.dtype or None
+        Optional explicit floating-point storage dtype for all state arrays.
+        When ``None`` (default), ``T_soil`` and ``theta_soil`` preserve
+        explicit floating input dtypes (promoting non-floating inputs such as
+        integer Kelvin temperatures to the active default float dtype) and
+        auxiliary zero-initialized fields match ``T_soil.dtype``.
 
     Returns
     -------
@@ -2593,20 +2624,72 @@ def init_multilayer_land_state(
     if theta_init is None:
         theta_init = 0.5 * config.hydraulics.theta_sat
 
+    _dtype = None
+    if dtype is not None:
+        _dtype = jnp.dtype(dtype)
+        if not jnp.issubdtype(_dtype, jnp.floating):
+            raise ValueError(
+                "init_multilayer_land_state dtype must be a floating-point "
+                f"dtype, got {_dtype!r}."
+            )
+    _default_float = jnp.asarray(0.0).dtype
+
     # T_init may be a scalar (uniform column, legacy) or a per-column (ncol,)
     # array (spatial warm start, e.g. lat-varying near-surface air T) — #671.
+    # Promote non-floating inputs (e.g. integer Kelvin T_init=280) to the
+    # active default floating dtype so auxiliary water/snow/TgC stores never
+    # inherit an integer dtype and truncate fractional updates.
     _T = jnp.asarray(T_init)
+    if _dtype is not None:
+        _T = _T.astype(_dtype)
+    elif not jnp.issubdtype(_T.dtype, jnp.floating):
+        _T = _T.astype(_default_float)
+    else:
+        _T = _T.astype(_T.dtype)
     if _T.ndim == 0:
-        T_soil = jnp.full((ncol, nlayers), T_init)
+        T_soil = jnp.full((ncol, nlayers), _T, dtype=_T.dtype)
     else:
         T_soil = jnp.broadcast_to(_T.reshape(ncol, 1), (ncol, nlayers))
+    _state_dtype = T_soil.dtype
     # broadcast_to (not full) so a PER-COLUMN theta_init (ncol,1) from a spatial
     # theta_sat works; scalar theta_init broadcasts identically.
-    theta_soil = jnp.broadcast_to(jnp.asarray(theta_init), (ncol, nlayers))
-    psi_soil = psi_from_theta(theta_soil, config.hydraulics)
+    _theta = jnp.asarray(theta_init)
+    if _dtype is not None:
+        _theta = _theta.astype(_dtype)
+    elif not jnp.issubdtype(_theta.dtype, jnp.floating):
+        _theta = _theta.astype(_default_float)
+    else:
+        _theta = _theta.astype(_theta.dtype)
+    theta_soil = jnp.broadcast_to(_theta, (ncol, nlayers))
+    # The solver cannot retain water below this curve point. Refuse the IC
+    # instead of allowing its first floor clamp to create unbudgeted water.
+    # Compared in the STORED dtype: a float32 state cannot hold the float64
+    # floor exactly, and the solver's clamp is a no-op once cast back.
+    _, theta_floor = dry_floor(config.hydraulics)
+    # Integer input is promoted to float first, so theta_init=0 cannot round
+    # the floor to zero and pass.
+    theta_cmp = theta_soil.astype(jnp.result_type(theta_soil.dtype, jnp.float32))
+    below_floor = jnp.any(
+        theta_cmp < jnp.asarray(theta_floor).astype(theta_cmp.dtype))
+    message = (
+        "theta_init is below the Richards dry floor [m3/m3]. Supply "
+        "theta_init >= dry_floor(config.hydraulics)[1] in every soil cell; "
+        "initial water is never adjusted automatically.")
+    try:
+        invalid = bool(below_floor)
+    except jax.errors.TracerBoolConversionError:
+        theta_soil = eqx.error_if(
+            theta_soil, below_floor, message, on_error="raise")
+    else:
+        if invalid:
+            raise ValueError(
+                f"{message} Minimum theta_init={float(jnp.min(theta_soil)):.9g}, "
+                f"maximum required floor={float(jnp.max(theta_floor)):.9g}.")
+    psi_soil = psi_from_theta(theta_soil, config.hydraulics).astype(
+        theta_soil.dtype)
 
     if TgC_init is not None:
-        TgC = jnp.full(ncol, TgC_init)
+        TgC = jnp.full(ncol, TgC_init, dtype=_state_dtype)
     else:
         TgC = None
 
@@ -2615,10 +2698,9 @@ def init_multilayer_land_state(
     # soil dtype so the banded fields do not start float32 under a float64 state.
     if config.elev_bands is not None:
         _nb = config.elev_bands.band_dz.shape[-1]
-        _bdt = T_soil.dtype
-        snow_bands = jnp.zeros((ncol, _nb), dtype=_bdt)
-        snow_age_bands = jnp.zeros((ncol, _nb), dtype=_bdt)
-        ice_bands = jnp.zeros((ncol, _nb), dtype=_bdt)
+        snow_bands = jnp.zeros((ncol, _nb), dtype=_state_dtype)
+        snow_age_bands = jnp.zeros((ncol, _nb), dtype=_state_dtype)
+        ice_bands = jnp.zeros((ncol, _nb), dtype=_state_dtype)
     else:
         snow_bands = snow_age_bands = ice_bands = None
 
@@ -2627,7 +2709,6 @@ def init_multilayer_land_state(
     # allocates it lazily on the first call to compute_clm_ml_canopy_fluxes
     # when canopy_state is None.
     if isinstance(config.surface_scheme, CLMMLCanopyConfig):
-        from legoesm.land.canopy.state import CanopyState
         canopy_state = CanopyState(mlcanopy=None)
     else:
         canopy_state = None
@@ -2636,27 +2717,29 @@ def init_multilayer_land_state(
         T_soil=T_soil,
         psi_soil=psi_soil,
         theta_soil=theta_soil,
-        runoff_surface=jnp.zeros(ncol),
-        runoff_subsurface=jnp.zeros(ncol),
-        snow_depth=jnp.zeros(ncol),
-        snow_age=jnp.zeros(ncol),
+        runoff_surface=jnp.zeros(ncol, dtype=_state_dtype),
+        runoff_subsurface=jnp.zeros(ncol, dtype=_state_dtype),
+        snow_depth=jnp.zeros(ncol, dtype=_state_dtype),
+        snow_age=jnp.zeros(ncol, dtype=_state_dtype),
         TgC=TgC,
-        surface_water=jnp.zeros(ncol),   # coupled ponding cell (#671)
+        surface_water=jnp.zeros(ncol, dtype=_state_dtype),   # coupled ponding cell (#671)
         snow_bands=snow_bands,
         snow_age_bands=snow_age_bands,
         ice_bands=ice_bands,
         canopy_state=canopy_state,
         # Dry canopy at start; carried only when interception is configured.
-        W_canopy=(jnp.zeros(ncol) if config.interception is not None else None),
+        W_canopy=(jnp.zeros(ncol, dtype=_state_dtype)
+                  if config.interception is not None else None),
         # Empty canopy snow store; carried only when canopy snow is configured.
-        W_canopy_snow=(jnp.zeros(ncol) if config.canopy_snow is not None else None),
+        W_canopy_snow=(jnp.zeros(ncol, dtype=_state_dtype)
+                       if config.canopy_snow is not None else None),
         # Canopy warm-start cache, allocated (as "no converged solution yet")
         # only for the scheme that has a Newton closure to seed.  It must be
         # ALLOCATED here rather than left None and filled on the first step: a
         # ``lax.scan`` carry cannot change pytree structure mid-scan.  All-NaN
         # is the honest sentinel — the canopy tests it with ``isfinite`` and
         # cold-starts every column on the first step, exactly as before.
-        canopy_x=(jnp.full((ncol, 6), jnp.nan, dtype=T_soil.dtype)
+        canopy_x=(jnp.full((ncol, 6), jnp.nan, dtype=_state_dtype)
                   if (isinstance(config.surface_scheme, TwoLeafCanopyConfig)
                       and not isinstance(config.surface_scheme,
                                          CLMMLCanopyConfig)) else None),

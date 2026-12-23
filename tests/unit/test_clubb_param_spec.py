@@ -21,6 +21,8 @@ from legoesm.training.param_collector import (
 
 _PARAMS_KEY = "atm.turb.CLUBBParams"
 _CONFIG_KEY = "atm.turb.CLUBBConfig"
+_CONFIG_TUNABLE = {"pdf_variance_scale", "mf_alphturb"}
+_CONFIG_FIXED = {"q_flux_scale", "q_flux_scale_sigma_lo", "q_flux_scale_sigma_hi"}
 # The canonical primary CLUBB tuning knobs (what tier-1 "core" must select).
 _EXPECTED_CORE = {"C1", "C8", "C11", "C14", "beta", "c_K", "gamma_coef", "mu"}
 
@@ -30,8 +32,9 @@ def test_spec_present_and_registered():
     assert set(spec) == {"CLUBBParams", "CLUBBConfig"}
     assert spec["CLUBBParams"]["scheme_key"] == _PARAMS_KEY
     assert spec["CLUBBConfig"]["scheme_key"] == _CONFIG_KEY
-    # CLUBBConfig floats are all tolerances/timestep/reference -> nothing tunable.
-    assert spec["CLUBBConfig"]["params"] == {}
+    params = spec["CLUBBConfig"]["params"]
+    assert set(params) == _CONFIG_FIXED | _CONFIG_TUNABLE
+    assert {k for k, v in params.items() if v["tunable_tier"] == 0} == _CONFIG_FIXED
     from legoesm.training.param_collector import SPEC_MODULES
     assert "legoesm.atmosphere.physics.turbulence.clubb" in SPEC_MODULES
 
@@ -62,26 +65,22 @@ def test_every_param_default_seeds_and_round_trips():
 
 def test_registry_and_tier_continuum():
     reg = {m.qualified_name: m for m in build_registry() if m.scheme_key == _PARAMS_KEY}
-    # 78 tunable = 8 core + 40 extended + 30 aggressive (9 off-in-CAM zero-default
-    # terms are excluded — a sigmoid seed cannot represent a lower-bound default).
-    assert len(reg) == 78
+    assert len(reg) == 51
     core = build_trainable_params(active_scheme_keys={_PARAMS_KEY}, tier="core")
     ext = build_trainable_params(active_scheme_keys={_PARAMS_KEY}, tier="extended")
     agg = build_trainable_params(active_scheme_keys={_PARAMS_KEY}, tier="aggressive")
     core_fields = {n.split(".")[-1] for n in core.raw_values}
     assert core_fields == _EXPECTED_CORE
     # continuum is monotone and covers every registered param at "aggressive".
-    assert len(core.raw_values) < len(ext.raw_values) < len(agg.raw_values)
-    assert len(agg.raw_values) == 78
+    assert set(core.raw_values) < set(ext.raw_values) < set(agg.raw_values)
+    assert set(agg.raw_values) == set(reg)
 
 
-def test_config_key_has_no_tunable_params():
-    # The CLUBBConfig entry exists only to classify its float fields (all
-    # excluded: tolerances / sub-step / reference T0). It contributes no
-    # trainable params, so it never becomes a registered scheme_key.
-    scheme_keys = {m.scheme_key for m in build_registry()}
-    assert _PARAMS_KEY in scheme_keys
-    assert _CONFIG_KEY not in scheme_keys
+def test_config_key_selects_only_the_two_extended_knobs():
+    for tier in ("core", "extended", "aggressive"):
+        tp = build_trainable_params(active_scheme_keys={_CONFIG_KEY}, tier=tier)
+        expected = set() if tier == "core" else _CONFIG_TUNABLE
+        assert set(tp.raw_values) == {f"{_CONFIG_KEY}.{k}" for k in expected}
 
 
 def test_override_round_trips_into_nested_params():

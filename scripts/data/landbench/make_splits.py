@@ -16,7 +16,9 @@ import pandas as pd
 FRAC = 0.2
 SEED = 20261211
 MIN_STRATUM = 5  # strata smaller than this stay in train
-TEST_YEARS = [2018, 2019, 2020, 2021, 2022, 2023]
+TEST_YEARS = [2015, 2016, 2017, 2018, 2019, 2020]  # main new-time test; train = 2000-2014
+LATE_TEST_YEARS = [2021, 2022, 2023]  # scored only on LATE_TEST_NETWORKS (most other point records end by 2020)
+LATE_TEST_NETWORKS = ["nwis_camels", "snotel", "scan", "uscrn"]
 DAILY_STORE = "/burg/glab/projects/LandBench/towers_daily.zarr"
 OUT = "docs/landbench/splits_v1.json"
 
@@ -55,14 +57,14 @@ def main():
     r = draw_site_split(sites)
     le = ds["LE_F_MDS"].sel(time=slice(f"{TEST_YEARS[0]}-01-01", f"{TEST_YEARS[-1]}-12-31"))
     has = le.notnull().any("time").to_series()
-    r["test_space_has_le_2018_2023"] = {s: bool(has[s]) for s in r["test_space"]}
+    r["test_space_has_le_in_test_years"] = {s: bool(has[s]) for s in r["test_space"]}
     git = subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
-    r.update(test_years=TEST_YEARS, seed=SEED, frac=FRAC, min_stratum=MIN_STRATUM, git_sha=git,
+    r.update(test_years=TEST_YEARS, late_test_years=LATE_TEST_YEARS, late_test_networks=LATE_TEST_NETWORKS, seed=SEED, frac=FRAC, min_stratum=MIN_STRATUM, git_sha=git,
              source_store=a.store, utc_time=dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"))
     with open(a.out, "w") as f:
         json.dump(r, f, indent=1)
     print({k: len(r[k]) for k in ("train", "test_space", "train_unstratified")},
-          "test with LE:", sum(r["test_space_has_le_2018_2023"].values()))
+          "test with LE:", sum(r["test_space_has_le_in_test_years"].values()))
 
 
 if __name__ == "__main__":

@@ -48,6 +48,8 @@ REALISM_TODO = {
     },
     "turbulence": set(),
     "gravity_wave_drag": {"prognostic_spectral"},
+    # Standalone ICON fidelity is checked, with the equilibrium SCM run pending.
+    "microphysics": {"icon_cloudice"},
 }
 
 

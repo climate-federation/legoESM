@@ -31,7 +31,7 @@ Hydrostatic base state ``(θ0, π0, ρ0)`` per LEX (``dπ0/dz=−g/(Cp θ0)``,
 Moisture / lego
 ---------------
 Moisture enters the buoyancy and the Poisson weighting through the density
-potential temperature ``θ_ρ=θ·(1+reps·q_v)/(1+q_t)`` (``q_v`` slot 0, ``q_t`` = vapour +
+potential temperature ``θ_ρ=θ·(1+(R_v/R_d)·q_v)/(1+q_t)`` (``q_v`` slot 0, ``q_t`` = vapour +
 the condensate slots 1-5 carried; LEX's vapour-only form when no condensate is
 carried).  ``cfg.moist=None`` (default, user rule "moisture always enters buoyancy")
 is moist whenever ``n_tracers >= 1``; an explicit ``False`` declares the tracers passive. Water tracers (standard
@@ -48,8 +48,6 @@ from __future__ import annotations
 
 from typing import NamedTuple
 
-import math
-
 import jax
 import jax.numpy as jnp
 
@@ -58,8 +56,9 @@ from legoesm.atmosphere.dynamics.les import plane_fd_advection as _adv
 from legoesm.atmosphere.dynamics.les.plane_operators import horizontal_laplacian
 from legoesm.atmosphere.dynamics.les import pseudo_incompressible_poisson as _poisson
 from legoesm.atmosphere.dynamics.les.spectral_les_plane import most_surface_flux
-from legoesm.core.sponge import sponge_profile, validate_sponge_shape
 from legoesm.core.bulk_flux import MOST_ZETA_CAP_WIDTH
+from legoesm.core.conservation import apply_packed_option_positivity
+from legoesm.core.tracers import option_tracer_slots
 from legoesm.atmosphere.dynamics.gcm.compressible_euler import moist_theta_factors
 from legoesm.atmosphere.physics.turbulence.vreman import (
     VREMAN_BBETA_GUARD_WIDTH, vreman_nu_t)
@@ -150,18 +149,6 @@ class PseudoIncompressibleConfig(NamedTuple):
     #                                  into tracer slot 0 (BOMEX LHF). 0 ⇒ off.
     most_zeta_cap_width: float = MOST_ZETA_CAP_WIDTH  # RULE 5 half-width of the smooth
     #                                  |zeta| cap at 10 (most_cooling surface); 0 = hard clip.
-    # --- OPT-IN top sponge (SAM damping.f90; legoesm.core.sponge) ----------
-    # Same names/meaning as CompressibleEulerConfig. sponge_coeff = rate scale
-    # [1/s] (the lid rate for sin2), 0 => OFF (bit-identical); sponge_width [m] from the
-    # lid; sponge_profile_shape "sin2" | "sam_rational" (SAM's
-    # coeff*zzz/(1+zzz)). As SAM 6.11 damping.f90: u, v relax to their
-    # PLANAR MEAN (diagnose.f90 u0/v0; the mean wind is kept), w to 0;
-    # theta and moisture are NOT damped (commented out in SAM).
-    # sponge_w_only damps w alone.
-    sponge_coeff: float = 0.0
-    sponge_width: float = 0.0
-    sponge_profile_shape: str = "sin2"
-    sponge_w_only: bool = False
 
 
 class PseudoIncompressibleForcing(NamedTuple):
@@ -189,6 +176,13 @@ class PseudoIncompressibleGrid(NamedTuple):
     z_f: jax.Array                   # (nz+1,)
     theta0: jax.Array                # (nz,) base-state θ
     rho0_theta0: jax.Array           # (nz,) base-state ρ0·θ0 (anelastic mass weight)
+    icon_2mom_lwf_bound_width_rel: float | None
+    option_slots: tuple[tuple[str, int], ...] | None = None
+
+    @property
+    def rho0(self):
+        """Base-state density [kg/m³] from the anelastic mass weight."""
+        return self.rho0_theta0 / self.theta0
 
 
 class PseudoIncompressibleState(NamedTuple):
@@ -200,8 +194,11 @@ class PseudoIncompressibleState(NamedTuple):
     tracers: jax.Array | None = None  # (ny, nx, nz, n_tracers)
 
 
-def make_grid(cfg: PseudoIncompressibleConfig, dtype=jnp.float64
+def make_grid(cfg: PseudoIncompressibleConfig, dtype=jnp.float64, *, microphysics_config=None
               ) -> PseudoIncompressibleGrid:
+    options = {} if microphysics_config is None else option_tracer_slots(microphysics_config)
+    if options:
+        cfg = cfg._replace(n_tracers=max(options.values()) + 1)
     if cfg.scheme not in _adv._SCHEMES:
         raise ValueError(f"scheme must be one of {_adv._SCHEMES}, got {cfg.scheme!r}.")
     if cfg.momentum_scheme is not None and cfg.momentum_scheme not in _adv._SCHEMES:
@@ -225,10 +222,6 @@ def make_grid(cfg: PseudoIncompressibleConfig, dtype=jnp.float64
                          f"got {cfg.momentum_shapiro_order!r}.")
     if not isinstance(cfg.shapiro_order, int) or cfg.shapiro_order < 1:
         raise ValueError(f"shapiro_order must be an int >= 1, got {cfg.shapiro_order!r}.")
-    validate_sponge_shape(cfg.sponge_profile_shape)
-    if not math.isfinite(cfg.sponge_coeff) or cfg.sponge_coeff < 0.0 or (cfg.sponge_coeff > 0.0 and not 0.0 < cfg.sponge_width <= cfg.Lz):
-        raise ValueError(f"sponge_coeff must be >= 0 and, when on, 0 < sponge_width <= Lz; "
-                         f"got {cfg.sponge_coeff}, {cfg.sponge_width}")
     nz = cfg.nz
     dx, dy, dz = cfg.Lx / cfg.nx, cfg.Ly / cfg.ny, cfg.Lz / nz
     z_c = (jnp.arange(nz, dtype=dtype) + 0.5) * dz
@@ -241,7 +234,11 @@ def make_grid(cfg: PseudoIncompressibleConfig, dtype=jnp.float64
     pi0 = 1.0 - (g / (cp * cfg.theta_ref0)) * z_c
     rho0_theta0 = pi0 ** (cv / rd) * p00 / rd
     return PseudoIncompressibleGrid(cfg=cfg, dx=dx, dy=dy, dz=dz, z_c=z_c, z_f=z_f,
-                                    theta0=theta0, rho0_theta0=rho0_theta0)
+                                    theta0=theta0, rho0_theta0=rho0_theta0,
+                                    icon_2mom_lwf_bound_width_rel=(
+                                        microphysics_config.seifert_beheng.icon_2mom_lwf_bound_width_rel
+                                        if microphysics_config is not None else None),
+                                    option_slots=tuple(options.items()) if options else None)
 
 
 # --------------------------------------------------------------------------- #
@@ -253,8 +250,8 @@ def is_moist(cfg) -> bool:
     return bool(cfg.moist) if cfg.moist is not None else cfg.n_tracers >= 1
 
 
-def _theta_rho(theta, tracers, cfg):
-    """Density potential temperature ``θ_ρ = θ·(1+reps·q_v)/(1+q_t)`` (θ when
+def _theta_rho(theta, tracers, cfg, option_slots=None):
+    """Density potential temperature ``θ_ρ = θ·(1+(R_v/R_d)·q_v)/(1+q_t)`` (θ when
     dry); ``q_t = q_v`` + the condensate slots 1-5 the state carries (slots
     >= 6 are numbers).  Vapour-only (no condensate slot) is LEX's form."""
     n_state = 0 if tracers is None else tracers.shape[-1]
@@ -264,15 +261,24 @@ def _theta_rho(theta, tracers, cfg):
     if is_moist(cfg):
         if n_state < 1:
             raise ValueError("moist=True needs the vapour tracer slot 0")
+        if tracers.ndim < 3:
+            raise ValueError(f"moist _theta_rho needs (..., nz, n_tracers) tracers with "
+                             f">= 3 dims (the shared moist_theta_factors contract), got "
+                             f"shape {tracers.shape}")
         # the shared MPAS dry-density form theta_m / (1 + q_t) (slot 0 vapour,
         # 1-5 condensate), bit for bit the former inline copy
-        return moist_theta_factors(theta, tracers, 0, (1, 2, 3, 4, 5), density="dry")[1]
+        condensate = (1, 2, 3, 4, 5)
+        if option_slots is not None:
+            hail_slot = dict(option_slots).get("q_h")
+            if hail_slot is not None:
+                condensate += (hail_slot,)
+        return moist_theta_factors(theta, tracers, 0, condensate, density="dry")[1]
     return theta
 
 
 def buoyancy_faces(theta, tracers, g: PseudoIncompressibleGrid):
     """Buoyancy ``b=g·(θ_ρ−θ_ρ0)/θ_ρ0`` interpolated to w-faces (walls 0)."""
-    th_rho = _theta_rho(theta, tracers, g.cfg)
+    th_rho = _theta_rho(theta, tracers, g.cfg, g.option_slots)
     th_rho0 = g.theta0[None, None, :]                 # dry base θ_ρ0 = θ0
     b_c = constants.g * (th_rho - th_rho0) / th_rho0   # centres (ny,nx,nz)
     b_f = _adv._centre_to_face_z(b_c)                  # (ny,nx,nz+1)
@@ -281,7 +287,7 @@ def buoyancy_faces(theta, tracers, g: PseudoIncompressibleGrid):
 
 def _rtt(theta, tracers, g: PseudoIncompressibleGrid):
     """Variable Poisson coefficient C = ρ0θ0·θ_ρ (the moist density weighting)."""
-    return g.rho0_theta0[None, None, :] * _theta_rho(theta, tracers, g.cfg)
+    return g.rho0_theta0[None, None, :] * _theta_rho(theta, tracers, g.cfg, g.option_slots)
 
 
 # --------------------------------------------------------------------------- #
@@ -337,7 +343,7 @@ def project(u, v, w, theta, tracers, pi_prev, dt, g: PseudoIncompressibleGrid):
     pi, _info = _poisson.solve_pressure(
         rhs, c, g.dx, g.dy, g.dz, x0=pi_prev,
         tol=tol, atol=atol, maxiter=cfg.poisson_maxiter)
-    th_rho = _theta_rho(theta, tracers, cfg)
+    th_rho = _theta_rho(theta, tracers, cfg, g.option_slots)
     # horizontal: gradient + θ_ρ both at the i+½ / j+½ faces (C-grid).
     thr_xf = 0.5 * (th_rho + jnp.roll(th_rho, -1, axis=_AX))
     thr_yf = 0.5 * (th_rho + jnp.roll(th_rho, -1, axis=_AY))
@@ -633,21 +639,6 @@ def tendencies(u, v, w, theta, tracers, g: PseudoIncompressibleGrid, forcing=Non
         aw = aw + _hyperdiff(w, g); ath = ath + _hyperdiff(theta, g)
         if has_tracers:
             atr = atr + _hyperdiff(tracers, g)
-    # Opt-in SAM top sponge (SAM 6.11 damping.f90: u, v -> planar mean, w -> 0;
-    # theta/moisture undamped). coeff=0 => no-op, default path unchanged.
-    if cfg.sponge_coeff > 0.0:
-        if sfc_means is not None:
-            raise NotImplementedError(
-                "top sponge on the MPI path needs GLOBAL planar means of u, v "
-                "(not wired); run the sponge serial or add the means")
-        r_c = sponge_profile(g.z_c, g.z_f[-1], cfg.sponge_width, cfg.sponge_coeff,
-                             shape=cfg.sponge_profile_shape)
-        r_f = sponge_profile(g.z_f, g.z_f[-1], cfg.sponge_width, cfg.sponge_coeff,
-                             shape=cfg.sponge_profile_shape)
-        aw = aw - r_f * w
-        if not cfg.sponge_w_only:
-            pm = lambda f: jnp.mean(f, axis=(0, 1), keepdims=True)  # noqa: E731
-            au = au - r_c * (u - pm(u)); av = av - r_c * (v - pm(v))
     # re-zero w walls (covers buoyancy + any hyperdiff contribution; w=0 there anyway)
     aw = aw.at[..., 0].set(0.0).at[..., -1].set(0.0)
     return au, av, aw, ath, atr
@@ -667,7 +658,7 @@ def _euler_then_project(s_u, s_v, s_w, s_th, s_tr, theta_for_p, tr_for_p,
 
 
 def make_microphysics(g: PseudoIncompressibleGrid, micro_config, dt,
-                      p_sfc=constants.p_ref, qv_prof=None):
+                      p_sfc=constants.p_ref, qv_prof=None, *, latitude_deg=None):
     """Composable microphysics adapter (OPERATOR-SPLIT) — reuses the shared LES adapter
     ``spectral_les_moist.make_les_microphysics_fn`` so ANY scheme (kessler/morrison/
     thompson/…) swaps in via ``MicrophysicsConfig`` (dispatch raises on unknown). Returns
@@ -680,6 +671,11 @@ def make_microphysics(g: PseudoIncompressibleGrid, micro_config, dt,
         dth, dtr, _ = micro(s.theta, s.tracers)
         s = s._replace(theta=s.theta + dt*dth, tracers=s.tracers + dt*dtr)
 
+    For option tracers, build the grid with the same microphysics config and pass
+    the state velocity as ``micro(s.theta, s.tracers, w_half=s.w)``. It is positive
+    up and bottom first, like the grid heights. Cloudice2mom requires the
+    caller's ``latitude_deg``.
+
     The latent heating enters θ through the reference Exner; total water is conserved by
     the scheme. Requires ``cfg.moist`` + enough ``n_tracers`` for the chosen scheme."""
     if not is_moist(g.cfg) or g.cfg.n_tracers < 1:
@@ -690,7 +686,8 @@ def make_microphysics(g: PseudoIncompressibleGrid, micro_config, dt,
         make_anelastic_reference, make_les_microphysics_fn)
     ref = make_anelastic_reference(g.z_c, g.z_f, p_sfc, g.theta0, qv_prof,
                                    dtype=g.z_c.dtype)
-    return make_les_microphysics_fn(micro_config, ref, g.dz, dt)
+    return make_les_microphysics_fn(micro_config, ref, g.dz, dt,
+                                    z_f=g.z_f, latitude_deg=latitude_deg)
 
 
 def step(state: PseudoIncompressibleState, g: PseudoIncompressibleGrid, dt,
@@ -746,5 +743,9 @@ def step(state: PseudoIncompressibleState, g: PseudoIncompressibleGrid, dt,
         th3 = th3 + s * (_shapiro_h(th3, so) - th3)
         if tr3 is not None:
             tr3 = tr3 + s * (_shapiro_h(tr3, so) - tr3)
+    if g.option_slots is not None:
+        mass = g.rho0 * g.dz
+        tr3 = apply_packed_option_positivity(tr3, dict(g.option_slots), mass,
+                                             width_rel=g.icon_2mom_lwf_bound_width_rel)
     return PseudoIncompressibleState(u=u3, v=v3, w=w3, theta=th3, pi_prev=pi3,
                                      tracers=tr3)

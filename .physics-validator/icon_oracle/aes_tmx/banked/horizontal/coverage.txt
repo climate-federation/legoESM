@@ -1,0 +1,10 @@
+File '/burg/glab/users/pg2328/_icon_oracle_build/out/tmx_h_bc6ca6fbed/extract/tmx_vdf_atmo_h_x.f90'
+Lines executed:100.00% of 120
+Branches executed:100.00% of 76
+Taken at least once:82.89% of 76
+Calls executed:100.00% of 8
+File '/burg-archive/glab/users/pg2328/_icon_tmx_lane_wt/.physics-validator/icon_oracle/aes_tmx/oracle_horizontal.f90'
+Lines executed:100.00% of 80
+Branches executed:89.10% of 936
+Taken at least once:64.53% of 936
+Calls executed:59.62% of 52

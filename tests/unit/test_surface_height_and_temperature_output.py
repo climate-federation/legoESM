@@ -12,7 +12,7 @@ import pytest
 
 from legoesm import constants
 from legoesm.core.coupling_fields import AtmToSurface
-from legoesm.driver.model_driver import ModelDriver
+from legoesm.driver.model_driver import ModelDriver, mpas_land_forcing
 from legoesm.driver.diagnostics import DiagnosticCollector
 from legoesm.grids.vertical import create_sigma_coordinate, make_cam6_l32_levels
 from legoesm.diagnostics.monthly_means import SpatialDailyAccumulator
@@ -32,22 +32,17 @@ def _forcing():
 
 @pytest.mark.parametrize('coordinate', [make_cam6_l32_levels, lambda: create_sigma_coordinate(36)])
 def test_driver_land_closure_uses_grid_height(coordinate):
-    """Execute the REAL nested closure; it cannot be imported as a top-level API."""
-    tree = ast.parse(inspect.getsource(inspect.getmodule(ModelDriver)))
-    node, = [n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)
-             and n.name == '_marshal_land_forcing']
+    """The MPAS loop's land forcing (``_marshal_land_forcing`` jits and calls
+    ``mpas_land_forcing``; it only gathers the arrays) puts the land's
+    reference height at the grid's lowest-level height, not at a pressure."""
     T = jnp.array([[270., 290.], [265., 280.]])
     ps = jnp.array([100000., 72000.])  # pressure/topography must not become altitude
     sigma = coordinate()
-    driver = NS(state=NS(T=NS(data=T), p_s=NS(data=ps), tracers={},
-                         u=NS(data=jnp.ones_like(T))), sigma=sigma, grid=None,
-                model=NS(_sfc_diag=tuple(NS(data=jnp.ones(2)) for _ in range(10))))
-    env = dict(self=driver, cfg=NS(co2_ppmv=412.), jnp=jnp, constants=constants,
-               AtmToSurface=AtmToSurface, _doy=32., _sod=3600.,
-               reconstruct_cell_velocity=lambda u, grid: (u, u * 0),
-               _cos_zen_fn=lambda day, hour: jnp.ones(2))
-    exec(compile(ast.Module(body=[node], type_ignores=[]), '<driver closure>', 'exec'), env)
-    forcing = env['_marshal_land_forcing']()
+    ones = jnp.ones(2)
+    forcing = mpas_land_forcing(
+        ones, ones, None, None, T[:, -1], None, ps, None, ones, ones * 0,
+        32., 3600., 412., None, precip_published=False, sigma=sigma,
+        cos_zen_fn=lambda day, hour: jnp.ones(2), recon_fn=None)
     expected = (constants.R_d * T[:, -1] / constants.g
                 * jnp.log(sigma.pressure_at_half(ps)[:, -1]
                           / sigma.pressure_at_full(ps)[:, -1]))
@@ -134,13 +129,8 @@ def test_actual_mpas_loop_samples_hourly_across_restart():
     """Execute the actual loop's scheduling statements, including its feed call."""
     tree = ast.parse(inspect.getsource(inspect.getmodule(ModelDriver)))
     loop = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == '_run_column')
-    block = next(n for n in ast.walk(loop) if isinstance(n, ast.For)
-                 and any(isinstance(s, ast.Assign) and any(
-                     isinstance(t, ast.Name) and t.id == '_sample_day' for t in s.targets)
-                         for s in n.body))
-    i = next(i for i, n in enumerate(block.body) if isinstance(n, ast.Assign)
-             and any(isinstance(t, ast.Name) and t.id == '_sample_day' for t in n.targets))
-    code = compile(ast.Module(body=block.body[i:i+3], type_ignores=[]), '<hourly loop>', 'exec')
+    from tests.unit.test_mpas_hourly_state_means import _hourly_hook
+    code = _hourly_hook(loop)
     samples = []
     driver = NS(_mpas_cmip_feed_on=True,
                 _feed_mpas_cmip_accumulators=lambda day, **kw: samples.append((day, kw)))
@@ -220,7 +210,8 @@ def test_clm_warm_reference_geometry_is_traceable_and_correction_once():
     _ensure_clm_initialized()
     forcing = _forcing()._replace(z_lowest=heights[1:])
     stubs = _build_stubs(
-        2, forcing, CLMMLCanopyConfig(), MultiLayerLandConfig(), None,
+        2, forcing, CLMMLCanopyConfig(soil_resistance_scheme="fixed"),
+        MultiLayerLandConfig(), None,
         jnp.full(2, 290.), None, None, np.array([.1, .2]), None)
     np.testing.assert_array_equal(stubs['atm2lnd'].forc_t_downscaled_col[1:],
                                   forcing.T_lowest)

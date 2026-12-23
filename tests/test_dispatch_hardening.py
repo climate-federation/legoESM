@@ -135,6 +135,14 @@ def discover_hardened_dispatchers() -> tuple[set[tuple[str, str]], list[str]]:
 # justification) only when a dispatcher is intentionally renamed/removed.
 BASELINE_DISPATCHERS: frozenset[tuple[str, str]] = frozenset(
     {
+        ("packages/core/legoesm/grids/horizontal_kinematics.py", "horizontal_deformation_divergence"),
+        ("packages/atmosphere/legoesm/atmosphere/physics/microphysics/seifert_beheng.py", "seifert_beheng_microphysics"),
+        ("packages/atmosphere/legoesm/atmosphere/physics/microphysics/_icon_2mom.py", "icon_2mom"),
+        ("packages/atmosphere/legoesm/atmosphere/physics/microphysics/_icon_2mom_setup_ext.py",
+         "two_moment_mcrph_init"),
+        ("packages/atmosphere/legoesm/atmosphere/physics/microphysics/kessler.py", "kessler_microphysics"),
+        ("packages/atmosphere/legoesm/atmosphere/physics/microphysics/kessler.py",
+         "kessler_step_states"),  # ESCOMP variant and saturation formula
         ("packages/core/legoesm/grids/vertical.py", "vertical_advection_tracer"),
         ("packages/atmosphere/legoesm/atmosphere/dynamics/gcm/primitive_eq_mpas.py", "mpas_tracer_tendencies"),
         ("packages/atmosphere/legoesm/atmosphere/dynamics/gcm/primitive_eq_latlon_cgrid.py",
@@ -148,10 +156,16 @@ BASELINE_DISPATCHERS: frozenset[tuple[str, str]] = frozenset(
         ("packages/atmosphere/legoesm/atmosphere/dynamics/gcm/tracer_transport_mpas.py", "tracer_advection_tendency"),
         ("packages/atmosphere/legoesm/atmosphere/dynamics/shared/tracer_transport.py", "tracer_tendencies"),
         ("packages/atmosphere/legoesm/atmosphere/dynamics/gcm/spectral_pe.py", "spectral_pe_tendencies"),
+        # The Cariolle factory must reject unknown IFS/ICON variants.
+        ("packages/atmosphere/legoesm/atmosphere/physics/radiation/ozone_cariolle.py",
+         "make_cariolle_physics"),
         # RRTMGP gas-table set: an unknown name must raise, never fall back
         # to the reduced tables.
         ("packages/atmosphere/legoesm/atmosphere/physics/radiation/rrtmgp/rrtmgp.py",
          "gas_table_files"),
+        # CAM6 cloud ice/liquid selectors must reject unknown table names.
+        ("packages/atmosphere/legoesm/atmosphere/physics/radiation/rrtmgp/rrtmgp.py",
+         "_build_optics_and_vmr"),
         # SI3 aEVP lateral boundary: an unknown north_fold / lbc point type
         # must raise, never fall back to the doubly periodic halo.
         ("packages/ice/legoesm/ice/dynamics.py", "_si3_halo"),
@@ -195,6 +209,7 @@ BASELINE_DISPATCHERS: frozenset[tuple[str, str]] = frozenset(
         ("packages/atmosphere/legoesm/atmosphere/physics/convection/integration.py", "_get_convection_fn"),
         ("packages/atmosphere/legoesm/atmosphere/physics/convection/integration.py", "make_convection_physics"),
         ("packages/atmosphere/legoesm/atmosphere/physics/convection/kuo.py", "kuo_convection"),
+        # Bechtold CUMASTRN variant (openifs | icon) and convective precip split.
         # Convective precip-split selector (precip_split_scheme: constant vs the
         # physical Sundqvist-1978 autoconversion on the plume q_c_u); a typo must
         # raise, not silently run the wrong precip physics.
@@ -223,6 +238,10 @@ BASELINE_DISPATCHERS: frozenset[tuple[str, str]] = frozenset(
         # Aerosol -> cloud-droplet activation scheme selector (proxy vs ARG2000);
         # a typo'd scheme must raise, not silently run different activation.
         ("packages/atmosphere/legoesm/atmosphere/physics/microphysics/arg_activation.py", "activated_nc_field"),
+        # Shared ICON graupel/cloudice saturation-pressure set (1 | 2): an unknown
+        # value must raise (ICON finish()es), never fall back to set 1.
+        ("packages/atmosphere/legoesm/atmosphere/physics/microphysics/icon_graupel.py", "icon_1mom_coefficients"),
+        # Includes the opt-in ICON cloudice2mom dispatch.
         ("packages/atmosphere/legoesm/atmosphere/physics/microphysics/integration.py", "_get_microphysics_fn"),
         ("packages/atmosphere/legoesm/atmosphere/physics/microphysics/integration.py", "make_microphysics_physics"),
         ("packages/atmosphere/legoesm/atmosphere/physics/microphysics/morrison.py", "morrison_microphysics"),
@@ -231,6 +250,8 @@ BASELINE_DISPATCHERS: frozenset[tuple[str, str]] = frozenset(
         ("packages/atmosphere/legoesm/atmosphere/physics/radiation/rrtmgp/optics/optics.py", "optics_factory"),
         ("packages/atmosphere/legoesm/atmosphere/physics/turbulence/integration.py", "get_turbulence_fn"),
         ("packages/atmosphere/legoesm/atmosphere/physics/turbulence/integration.py", "make_turbulence_physics"),
+        # MPAS split ice-tile law selector (#1320 stage 2): a typo must raise.
+        ("packages/atmosphere/legoesm/atmosphere/physics/turbulence/integration.py", "_make_mpas_turbulence"),
         # CLUBB cloud_source selector (native ADG1-PDF vs shared grid-scale saturation;
         # the D9 forced-shared control). A typo must raise, not silently run the PDF cloud.
         ("packages/atmosphere/legoesm/atmosphere/physics/turbulence/clubb.py", "diagnose_cloud_and_buoyancy"),

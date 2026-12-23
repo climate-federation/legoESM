@@ -34,8 +34,10 @@ Everything that defines SPEEDY's numerics is SPEEDY's own, term by term:
   correction of the zonal modes, levels 2 .. kx-1);
 * ``d ln p_s / dt = -vbar.grad(ln p_s) - Dbar``; SPEEDY sets its global-mean
   (n = 0) part to zero, which conserves int ln p_s instead of the mass.
-  legoESM keeps it by default (mass conservation; departure documented in
-  docs/speedy_dycore.md); ``speedy_mean_lnps_invariant=True`` is SPEEDY;
+  legoESM (departure, docs/speedy_dycore.md) instead diagnoses the n = 0
+  coefficient of every stored level from the conserved global mass
+  (``mass_diagnostic_lnps_mean``, default on: mass to round-off; the n > 0
+  modes are SPEEDY's); ``speedy_mean_lnps_invariant=True`` is SPEEDY;
 * horizontal diffusion of the tendencies against the ``n - 1`` fields,
   backward-implicit over the step: del^(2 npowhd) on vor / T (``thd``) and div
   (``thdd``), T diffused with SPEEDY's orographic correction; the
@@ -156,6 +158,33 @@ class SpeedyDycoreConfig(NamedTuple):
     # width of the C1 positive-definite limiter (0 = the hard min, RULE 5).
     tracer_substeps: int = 8
     tracer_limiter_width: float = 0.05
+    # The global-mean (n = 0) ln p_s coefficient as a DIAGNOSTIC of the
+    # conserved global mass (legoESM, docs/speedy_dycore.md "Exact mass"):
+    # SPEEDY's leapfrog, semi-implicit trapezoid and RAW filter combine time
+    # levels of ln p_s affinely while the mass int exp(ln p_s) dA is convex
+    # in it, so these updates do not keep the mass (Jensen; O(dt^2) drift,
+    # ~7e-8 on Held-Suarez).
+    # True: the prognostic pair is (n > 0 ln p_s modes, mass M); dM/dt =
+    # -int div(p_s vbar) dA = 0 exactly (plus the physics air source), and
+    # each stored level's n = 0 coefficient is the one giving it mass M --
+    # SPEEDY's own treatment of n = 0 (prescribed, not integrated), with the
+    # mass instead of int ln p_s as the invariant.  False: the n = 0
+    # tendency is integrated (the pre-2026-12-14 default, bit-identical).
+    # None (default) = True unless speedy_mean_lnps_invariant (faithful
+    # SPEEDY, kept bit-identical); True with it is refused (two invariants).
+    mass_diagnostic_lnps_mean: bool | None = None
+
+    @property
+    def mass_diagnostic_n0(self) -> bool:
+        """The resolved ``mass_diagnostic_lnps_mean`` (None -> auto)."""
+        if self.mass_diagnostic_lnps_mean is None:
+            return not self.speedy_mean_lnps_invariant
+        if self.mass_diagnostic_lnps_mean and self.speedy_mean_lnps_invariant:
+            raise ValueError(
+                "mass_diagnostic_lnps_mean=True conflicts with "
+                "speedy_mean_lnps_invariant=True: the n = 0 ln p_s mode can "
+                "conserve the mass or int ln p_s, not both")
+        return bool(self.mass_diagnostic_lnps_mean)
 
     @property
     def time_integrator(self) -> str:
@@ -403,6 +432,70 @@ def speedy_density_temperature_increment(T, tracers):
     return moist_density_temperature(T, tracers) - T
 
 
+def speedy_lnps_with_mass(lnps_hat, mass, grid):
+    """``lnps_hat`` with its n = 0 coefficient DIAGNOSED from the n > 0 modes
+    and the quadrature mass ``mass = sum(grid_area exp(ln p_s))`` [Pa m^2]:
+    ``c_0 = ln(mass / sum(grid_area exp(L'))) / Y_00``, ``L'`` the synthesis
+    of the n > 0 modes and ``Y_00`` the transform's OWN synthesis of a unit
+    l = 0 coefficient (1/sqrt(4 pi) analytically; dividing by the value the
+    synthesis multiplies with).  The incoming n = 0 coefficient is not read;
+    the n > 0 modes are returned unchanged.
+
+    One refinement step follows, against the mass of the ACTUAL synthesis
+    of the result: the first estimate's rounding (the ``ln`` of an O(1e5)
+    ratio, and ``synthesis(L' + c_0 e_0) != L' + c_0 Y_00`` bitwise) is
+    nearly the same every step on a slowly varying state, so without it the
+    mass drifted SYSTEMATICALLY (-6e-16 per step, 2.7e-13 in 12 d of
+    Held-Suarez).  The correction is ``ln`` of a ratio near 1 (precise),
+    leaving the final rounding of the coefficient (~1e-15 of the mass, not
+    sign-biased: 2e-14 in 12 d)."""
+    shape = lnps_hat.at[0].set(0.0)
+    y = sh_synthesis(grid, shape)
+    y00 = sh_synthesis(grid, jnp.zeros_like(lnps_hat).at[0].set(1.0))[0, 0]
+    c = jnp.log(mass / jnp.sum(grid.grid_area * jnp.exp(y))) / y00
+    first = shape.at[0].set(c.astype(lnps_hat.dtype))
+    r = jnp.log(mass / jnp.sum(grid.grid_area * jnp.exp(sh_synthesis(grid, first)))) / y00
+    return first.at[0].add(r.astype(lnps_hat.dtype))
+
+
+def _quadrature_mass(state, grid):
+    return jnp.sum(grid.grid_area * _surface_pressure(state, grid))
+
+
+def _with_mass(mass, grid, *states):
+    """Each state with its n = 0 ln p_s coefficient diagnosed from ``mass``."""
+    return tuple(st._replace(lnps_hat=st.lnps_hat.replace(
+        data=speedy_lnps_with_mass(st.lnps_hat.data, mass, grid)))
+        for st in states)
+
+
+def _physics_mass_gain(S, grid, ops, dt):
+    """The quadrature-mass gain ``dt int S_col dA / sum(dsigma)`` [Pa m^2] of
+    the physics air source ``S`` (layers, [Pa/s]): the modelled air
+    ``p_s sum(dsigma)`` gains ``dt int S_col`` -- the SAME ``S`` and global
+    target as :func:`speedy_physics_lnps_increment`.  A non-positive target
+    mass needs ``sum_cols area (air + dt S_col) <= 0``, so some column has
+    ``air + dt S_col <= 0``: that increment's ``air_deficit`` is then > 0
+    (the step is refused by ``step()``, reported to traced callers)."""
+    return dt * jnp.sum(grid.grid_area * jnp.sum(S, axis=-1)) / jnp.sum(ops.dhs)
+
+
+def _post_source_mass(m, S, grid, ops, dt, air_def):
+    """``(target, deficit)``: the post-source quadrature mass the diagnosis
+    is handed and the air deficit [Pa] with the TARGET itself checked too
+    (round-off near total air removal could pass every column check yet
+    leave a target <= 0): a non-positive target reports ``tiny - target /
+    area`` (> 0; -inf gives +inf), NaN or +inf (an overflowing global sum)
+    gives NaN; both are refused by ``step()`` and reported to traced callers
+    as any other infeasible sink (``jnp.maximum`` propagates NaN)."""
+    target = m + _physics_mass_gain(S, grid, ops, dt)
+    ok = jnp.isfinite(target) & (target > 0)
+    bad = jnp.where(ok, 0.0, jnp.where(
+        target <= 0, jnp.finfo(target.dtype).tiny - target / jnp.sum(grid.grid_area),
+        jnp.nan))
+    return target, jnp.maximum(air_def, bad)
+
+
 class _Tend(NamedTuple):
     vor: jax.Array
     div: jax.Array
@@ -566,6 +659,7 @@ def _check_alph(cfg: SpeedyDycoreConfig) -> None:
     disagree, so it is refused (static config check)."""
     if not (cfg.alph == 0.0 or 0.5 <= cfg.alph <= 1.0):
         raise ValueError(f"alph must be 0 or in [0.5, 1], got {cfg.alph!r}")
+    cfg.mass_diagnostic_n0   # refuses a conflicting n = 0 choice
 
 
 def speedy_step_tendency(state_nl, state_lin, grid, ops, cfg, dt,
@@ -797,16 +891,25 @@ def speedy_startup(state0, grid, sigma_coord, ops, cfg, dt,
     ph0 = (physics_tend if physics_tend is not None
            else _physics(physics_fn, state0, grid, sigma_coord))
     W0 = speedy_tracer_mass(state0, grid, ops.dhs)
+    diag = cfg.mass_diagnostic_n0
+    m0 = _quadrature_mass(state0, grid) if diag else None
     half = _advance(state0, speedy_step_tendency(
         state0, state0, grid, ops, cfg, 0.5 * dt, ph0), 0.5 * dt)
+    if diag:   # every level carries its diagnosed n = 0 (no tendency reads it)
+        (half,) = _with_mass(m0, grid, half)
     x1 = _advance(state0, speedy_step_tendency(
         half, state0, grid, ops, cfg, dt, ph0), dt)
+    if diag:
+        (x1,) = _with_mass(m0, grid, x1)
     prev, air_def = state0, jnp.zeros(())
     if ph0 is not None:
         # physics air source, split: the same increment on both levels
         _, S, _ = speedy_physics_air_sources(ph0, state0, grid, ops)
         d, air_def = speedy_physics_lnps_increment(x1, S, grid, ops, dt)
         prev, x1 = _add_lnps(state0, d), _add_lnps(x1, d)
+        if diag:   # the shared n > 0 increment; both at the post-source mass
+            target, air_def = _post_source_mass(m0, S, grid, ops, dt, air_def)
+            prev, x1 = _with_mass(target, grid, prev, x1)
     W1, x1, need, R, deficit = speedy_tracer_step(state0, W0, x1, grid, ops,
                                                   cfg, dt, ph0, state0)
     return SpeedyCarry(prev=prev, curr=x1, w_prev=W0, w_curr=W1,
@@ -836,6 +939,12 @@ def speedy_leapfrog_step(carry: SpeedyCarry, grid, sigma_coord, ops, cfg, dt,
             cfg.rob, cfg.wil)
         curr_f = _with_prognostic(curr, f_n)      # keeps curr's q
         new = _with_prognostic(new, f_np1)
+    diag = cfg.mass_diagnostic_n0
+    if diag:
+        # the conserved mass of level n: both stored levels carry it (their
+        # integrated / filtered n = 0 coefficients are not read)
+        m_n = _quadrature_mass(curr, grid)
+        curr_f, new = _with_mass(m_n, grid, curr_f, new)
     air_def = jnp.zeros(())
     if ph is not None:
         # physics air source, split after the filter: the SAME increment on
@@ -844,6 +953,9 @@ def speedy_leapfrog_step(carry: SpeedyCarry, grid, sigma_coord, ops, cfg, dt,
         _, S, _ = speedy_physics_air_sources(ph, prev, grid, ops)
         d, air_def = speedy_physics_lnps_increment(new, S, grid, ops, dt)
         curr_f, new = _add_lnps(curr_f, d), _add_lnps(new, d)
+        if diag:   # the shared n > 0 increment; both at the post-source mass
+            target, air_def = _post_source_mass(m_n, S, grid, ops, dt, air_def)
+            curr_f, new = _with_mass(target, grid, curr_f, new)
     # tracers: from level n as the tracer saw it (curr, paired with w_curr)
     # to the FINAL n+1 (filtered), so the air change includes the filter
     w_new, new, need, R, deficit = speedy_tracer_step(curr, w_curr, new, grid,

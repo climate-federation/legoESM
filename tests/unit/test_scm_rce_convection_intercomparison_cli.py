@@ -25,10 +25,13 @@ from __future__ import annotations
 import json
 import types
 
+import jax
 import numpy as np
 import pytest
 
 import scripts.run.run_scm_rce_convection_intercomparison as driver
+
+jax.config.update("jax_enable_x64", True)
 
 camp = driver.camp
 

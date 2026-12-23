@@ -31,7 +31,7 @@ def main():
     from pathlib import Path
     here = Path(__file__).resolve()
     sys.path.insert(0, str(here.parents[3]))   # repo root: tests.test_cases
-    from tests.test_cases.colliding_modons import _MODON_H0, _modon_winds_geo
+    from legoesm.atmosphere.idealized.colliding_modons import _MODON_H0, _modon_winds_geo
 
     from legoesm.core.fv3_native_duo_stepper import (
         build_six_face_duo_context,
@@ -99,7 +99,7 @@ def main():
     out["ng"] = np.array(ctx["ng"])
     out["protocol"] = np.array(
         "bounded-conventions ctx, use_ext_bundle, case-8 two-burst IC "
-        "(tests.test_cases.colliding_modons, FV3 GRAV delp), first "
+        "(legoesm.atmosphere.idealized.colliding_modons, FV3 GRAV delp), first "
         "D-grid ext_vector call; numpy index [p,q] = Fortran "
         "(p+1-ng_lattice, q+1-ng_lattice); model lattice ng=3, "
         "geographic p1 lattice ng=4")

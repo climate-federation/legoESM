@@ -301,7 +301,7 @@ def test_every_scheme_takes_a_zero_lower_boundary_condition(turb):
         _inputs, _pipeline, _sigma, _step)
     pipe = _pipeline(create_latlon_grid(8, 16), turbulence=turb,
                      radiation="none", convection="none")
-    _, s2 = _inputs(pipe)
+    inp, s2 = _inputs(pipe)
     z = jnp.zeros(s2)
     carry = dict(tke=jnp.full((pipe.adapter.ncol, 4), 0.1),
                  qke=jnp.full((pipe.adapter.ncol, 4), 0.2))
@@ -316,12 +316,19 @@ def test_every_scheme_takes_a_zero_lower_boundary_condition(turb):
 
     assert col(zero.du_dt) < 1e-12 and col(zero.dq_v_dt) < 1e-15
     assert float(np.abs(np.asarray(zero.shflx)).max()) == 0.0
-    assert float(np.abs(np.asarray(zero.lhflx)).max()) == 0.0
+    if turb == "tke":
+        # MYJ charges the column's actual water increment, including
+        # roundoff. Removing that charge must recover exactly zero input.
+        from legoesm.thermo import charged_latent_heat
+        latent = charged_latent_heat(pipe.turbulence_config.surface.bulk_scheme, inp["sst"])
+        assert float(jnp.max(jnp.abs(zero.evap_sfc))) < 1e-15
+        np.testing.assert_array_equal(zero.lhflx, latent * zero.evap_sfc)
+    else:
+        assert float(np.abs(np.asarray(zero.lhflx)).max()) == 0.0
     assert col(bulk.du_dt) > 1e-3 and col(bulk.dq_v_dt) > 1e-6
     # The column heat a scheme still produces is internal (dissipation,
     # mixing of an unstable profile): it does not see the surface temperature.
     from tests.unit.test_prescribed_surface_fluxes_driver_path import NLEV
-    inp, _ = _inputs(pipe)
     held3, held2 = jnp.zeros((*s2, NLEV)), jnp.zeros(s2)
     heat = []
     for sst in (260.0, 320.0):

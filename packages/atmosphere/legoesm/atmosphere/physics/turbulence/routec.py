@@ -53,6 +53,8 @@ import jax
 import jax.numpy as jnp
 
 from legoesm import constants
+from legoesm.atmosphere.physics._shared import scaled_buoyancy
+from legoesm.thermo import poisson_power
 from legoesm.core.smooth import max_c1, positive_part_c1, smooth_clamp, smoothstep_cubic, sqrt_c1
 
 __physics_contract__ = {
@@ -279,7 +281,7 @@ def _sat_adjust(thl, rt, p, exner, w: RouteCWidths):
     CLUBB's Flatau saturation curve; r_c = C1 positive part of r_t - r_s of
     width ``w.ql`` (0 = max(., 0))."""
     from legoesm.atmosphere.physics.turbulence.clubb import sat_mixrat_liq
-    lv_cp = constants.L_v / constants.c_pd
+    lv_cp = constants.L_v / constants.c_pd  # latent-ok: deferred #2973
     T_l = thl * exner
     sh = _sharp(w.ql)
 
@@ -343,7 +345,7 @@ def entrainment_velocity(e_i, z_i, jump_thvl, theta_v0, E):
     l_inf = eta_l z_i, D_i b = g D_i theta_vl / theta_v0."""
     l_inf = ETA_L * z_i
     l_i = KAPPA_VK * z_i / (1.0 + KAPPA_VK * z_i / l_inf)
-    db = constants.g * jump_thvl / theta_v0
+    db = scaled_buoyancy(jump_thvl, theta_v0)
     A = A1L * (1.0 + A2L * E)
     e = jnp.maximum(e_i, 0.0)
     return _safe_div(A * e * _sqrt0(e), l_i * db)
@@ -379,7 +381,7 @@ def clubb_routec_terms(thlm, rtm, rcm, em, thv_ds_zm, rho_ds_zm, rho_ds_zt, p_sf
     pi_i = cand.pi_top - m_ev * cand.dpi_a
     p_i = p_sfc[:, None] - pi_i                # mixing evaluated at the inversion
     E, _ = evaporative_enhancement(thlm[:, kb - 1], rtm[:, kb - 1], dthl, drt, p_i,
-                                   (p_i / constants.p_ref) ** constants.kappa, w)
+                                   poisson_power(p_i / constants.p_ref), w)
     w_e = entrainment_velocity(e_i, z_i, cand.jump_thvl, th0, E)
     xi = _safe_div(cand.pi_bot - cand.pi_low, pi_i - cand.pi_low)
     # GB01 C12-C14 interpolate the mass flux rho w'x' in pi; CLUBB solves the

@@ -39,6 +39,7 @@ import functools
 
 import jax
 import jax.numpy as jnp
+from legoesm.core.conservation import apply_packed_option_positivity
 
 from legoesm.atmosphere.dynamics.les import plane_operators as _plane_ops
 from legoesm.atmosphere.dynamics.gcm.compressible_euler import (
@@ -955,6 +956,8 @@ def sgs_brunt_vaisala_sq(
     height_coord: HeightCoordinate,
     phase_blend_width_K: float = 20.0,
     sat_blend_rel_width: float = 0.02,
+    *,
+    hail_slot: int | None = None,
 ) -> jax.Array:
     """Sub-grid Brunt–Väisälä frequency ``N²`` for the SAM ``dosmagor``
     stratification correction, switching between a CLEAR (virtual-θ) and a
@@ -1069,6 +1072,8 @@ def sgs_brunt_vaisala_sq(
         q_cond = jnp.sum(tracers[..., 1:n_cond], axis=-1)
     else:
         q_cond = jnp.zeros_like(q_v)
+    if hail_slot is not None:
+        q_cond = q_cond + tracers[..., hail_slot]
     q_w = q_v + q_cond                         # total water mixing ratio
 
     # Cloud condensate (cloud water slot 1, cloud ice slot 3) sets the
@@ -1772,6 +1777,8 @@ def moisture_buoyancy_w_half(
     theta_prime: jax.Array,
     height_coord: HeightCoordinate,
     hmean_fn,
+    *,
+    hail_slot: int | None = None,
 ) -> jax.Array:
     """SAM moist buoyancy on ``w`` at half levels (``buoyancy.f90``).
 
@@ -1857,6 +1864,8 @@ def moisture_buoyancy_w_half(
         q_cond = jnp.sum(tracers[..., 1:n_cond], axis=-1)
     else:
         q_cond = jnp.zeros_like(q_v)
+    if hail_slot is not None:
+        q_cond = q_cond + tracers[..., hail_slot]
 
     eps_v = 1.0 / constants.epsilon - 1.0
     qv_bar = hmean_fn(q_v)                     # (1,1,nlev) — SAM qv0
@@ -1917,7 +1926,8 @@ def _acoustic_moist_buoyancy_w(state, height_coord, euler_config, layout=None):
         def _hmean(f):
             return jnp.mean(f, axis=(0, 1), keepdims=True)
     return moisture_buoyancy_w_half(
-        state.tracers.data, state.theta_prime.data, height_coord, _hmean)
+        state.tracers.data, state.theta_prime.data, height_coord, _hmean,
+        hail_slot=getattr(euler_config, "hail_slot", None))
 
 
 # Valid SGS turbulence closures — single source shared by validate_plane_config()
@@ -2172,6 +2182,7 @@ def plane_compressible_euler_slow_tendencies(
         dw_dt = dw_dt + moisture_buoyancy_w_half(
             state.tracers.data, theta_p, height_coord,
             lambda f: jnp.mean(f, axis=(0, 1), keepdims=True),
+            hail_slot=getattr(config, "hail_slot", None),
         )
 
     # 9. Rayleigh sponge layer (top-of-model damping). Zero when
@@ -2330,6 +2341,7 @@ def plane_compressible_euler_slow_tendencies(
             # stay bit-identical.
             n2_sgs = sgs_brunt_vaisala_sq(
                 theta_total, state.tracers.data, height_coord,
+                hail_slot=getattr(config, "hail_slot", None),
             )
             # DYNAMIC Smagorinsky (Germano/Lilly): replace the fixed
             # config.smagorinsky_cs with a plane-averaged C_s(z) diagnosed from
@@ -3749,6 +3761,10 @@ class PlaneCompressibleEulerModel:
         target_mass: jax.Array | None,
         physics_fn=None,
     ) -> PlaneNonHydrostaticState:
+        options = getattr(physics_fn, "option_tracer_slots", {})
+        config = self.config
+        if "q_h" in options:
+            config = config._replace(hail_slot=options["q_h"])
         se_config = SplitExplicitConfig(
             n_substeps=self.config.n_acoustic_substeps,
             outer_integrator=self.config.outer_integrator,
@@ -3759,7 +3775,7 @@ class PlaneCompressibleEulerModel:
         def slow_tendency_fn(s: PlaneNonHydrostaticState):
             tend = plane_compressible_euler_slow_tendencies(
                 s, self.grid, self.height_coord, self.terrain_metric,
-                self.config, conservative_tracers=conservative,
+                config, conservative_tracers=conservative,
             )
             if physics_fn is not None:
                 phys = physics_fn(
@@ -3804,26 +3820,26 @@ class PlaneCompressibleEulerModel:
                 tracers=s.tracers.replace(data=tend.dtracers_dt.data),
             )
 
-        if getattr(self.config, "substep_horizontal_acoustic", False):
+        if getattr(config, "substep_horizontal_acoustic", False):
             # Full split (horizontal + vertical acoustics substepped); the
             # vertical leg is implicit or explicit per semi_implicit_acoustic.
             def acoustic_update_fn(s, slow_tend, dt_s, n_sub, cfg):
                 return plane_acoustic_substeps_si_horizontal(
                     s, slow_tend, dt_s, n_sub, cfg,
-                    self.height_coord, self.terrain_metric, self.config,
+                    self.height_coord, self.terrain_metric, config,
                     self.grid, return_mass_flux=conservative,
                 )
-        elif self.config.semi_implicit_acoustic:
+        elif config.semi_implicit_acoustic:
             def acoustic_update_fn(s, slow_tend, dt_s, n_sub, cfg):
                 return plane_acoustic_substeps_semi_implicit(
                     s, slow_tend, dt_s, n_sub, cfg,
-                    self.height_coord, self.terrain_metric, self.config,
+                    self.height_coord, self.terrain_metric, config,
                 )
         else:
             def acoustic_update_fn(s, slow_tend, dt_s, n_sub, cfg):
                 return plane_acoustic_substeps(
                     s, slow_tend, dt_s, n_sub, cfg,
-                    self.height_coord, self.terrain_metric, self.config,
+                    self.height_coord, self.terrain_metric, config,
                 )
 
         tracer_mass = self._tracer_mass_hooks() if conservative else None
@@ -3846,5 +3862,14 @@ class PlaneCompressibleEulerModel:
             if conservative:
                 state_new = _hold_tracer_mass(
                     state_new, rho_before, self.height_coord)
+        centered = (config.horizontal_advection_scheme == "centered"
+                    or config.vertical_tracer_advection == "centered")
+        if options and ("q_h" in options or centered):
+            mass = plane_total_density(state_new, self.height_coord) * self.height_coord.dz
+            tracers = apply_packed_option_positivity(
+                state_new.tracers.data, options, mass,
+                width_rel=(physics_fn.icon_2mom_lwf_bound_width_rel
+                           if "qgl" in options or "qhl" in options else None))
+            state_new = state_new._replace(tracers=state_new.tracers.replace(data=tracers))
         return (_cast_like(state_new, state) if self.config.mixed_precision
                 else state_new)

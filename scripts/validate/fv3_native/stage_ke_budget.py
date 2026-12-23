@@ -64,7 +64,7 @@ def main():
         FV3_RADIUS_M,
         analytic_swcore_state,
     )
-    from tests.test_cases.colliding_modons import (
+    from legoesm.atmosphere.idealized.colliding_modons import (
         _MODON_H0,
         _MODON_SIZE,
         _MODON_UMAX,

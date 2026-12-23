@@ -199,9 +199,13 @@ def _fake_driver(mesh, dc, f, *, tracers):
     def _field(a):
         return types.SimpleNamespace(data=np.asarray(a))
 
+    from tests.unit.test_mpas_cmip_accumulator_feed import _as_driver
+
     n_edges = int(mesh.nEdges)
-    return types.SimpleNamespace(
+    return _as_driver(types.SimpleNamespace(
         diagnostics=dc, grid=mesh,
+        config=types.SimpleNamespace(
+            output=types.SimpleNamespace(diag_days=1.0, clear_sky_diag=True)),
         state=types.SimpleNamespace(
             u=_field(np.full((n_edges, NLEV), 5.0)),
             T=_field(f["T"]), p_s=_field(f["p_s"]), phis=_field(f["phis"]),
@@ -210,7 +214,7 @@ def _fake_driver(mesh, dc, f, *, tracers):
         model=types.SimpleNamespace(
             _sfc_diag=(None, None, _field(f["precip"])),
         ),
-    )
+    ))
 
 
 def test_driver_forwards_condensate_so_clt_is_published(mesh):
@@ -310,16 +314,6 @@ def test_driver_scores_the_advected_ifs_cloud_fraction_over_the_whole_column(mes
     a = np.full_like(f["q_c"], 0.5)
     fake = _fake_driver(mesh, dc, f, tracers={
         "q_v": f["q_v"], "q_c": f["q_c"], "cloud_fraction_ifs": a})
-    # bind the native-kwargs builder the feed delegates to (as
-    # test_mpas_cmor_flux_feed._as_driver does)
-    import functools
-    import types
-    fake._mpas_cmip_native_kwargs = functools.partial(
-        ModelDriver._mpas_cmip_native_kwargs, fake)
-    fake.config = types.SimpleNamespace(
-        output=types.SimpleNamespace(diag_days=1.0, clear_sky_diag=True))
-    fake.state.v = None
-    fake._feed_mpas_moisture_budget = lambda *a, **k: None
     direct = dc._clt_percent(f["T"], f["p_s"], f["q_v"], f["q_c"],
                              cloud_fraction=a)
     np.testing.assert_allclose(direct, 50.0, rtol=0, atol=1e-6)

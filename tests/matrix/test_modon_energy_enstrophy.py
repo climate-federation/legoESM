@@ -90,7 +90,7 @@ def _check(d, z_tol=0.12):
 def test_latlon_ic(M):
     from legoesm.grids.latlon import create_latlon_grid
     from legoesm import constants
-    from tests.test_cases.colliding_modons import (
+    from legoesm.atmosphere.idealized.colliding_modons import (
         colliding_modons_latlon, _modon_winds_geo)
     from legoesm.atmosphere.dynamics.gcm.shallow_water_latlon_cgrid import (
         CGridLatLonShallowWaterState)
@@ -113,7 +113,7 @@ def test_latlon_ic(M):
 def test_mpas_ic(M):
     from legoesm.grids.voronoi import create_voronoi_mesh
     from legoesm import constants
-    from tests.test_cases.colliding_modons import colliding_modons_mpas
+    from legoesm.atmosphere.idealized.colliding_modons import colliding_modons_mpas
     mesh = create_voronoi_mesh(5, omega=0.0)
     d = M._modon_energy_enstrophy_mpas(colliding_modons_mpas(mesh), mesh)
     _check(d)
@@ -123,7 +123,7 @@ def test_mpas_ic(M):
 
 def test_spectral_ic(M):
     from legoesm.grids.gaussian import create_gaussian_grid
-    from tests.test_cases.colliding_modons import colliding_modons_spectral
+    from legoesm.atmosphere.idealized.colliding_modons import colliding_modons_spectral
     grid = create_gaussian_grid(63, omega=0.0)
     d = M._modon_energy_enstrophy_spectral(colliding_modons_spectral(grid),
                                            grid)
@@ -139,7 +139,7 @@ def test_cube_ic(M):
     d = M._modon_energy_enstrophy_cube(duo.state, duo)
     _check(d)
     pe = 0.5 * duo.grav * 1e4 ** 2 * float(np.sum(duo.area))
-    ke_ref = _KE0_ANALYTIC * (duo.radius / 6.371e6) ** 2
+    ke_ref = _KE0_ANALYTIC * (duo.radius / 6.371e6) ** 2  # const-ok: analytic quadrature radius
     assert abs((d["energy_total_E"] - pe) / ke_ref - 1.0) < 0.12
 
 

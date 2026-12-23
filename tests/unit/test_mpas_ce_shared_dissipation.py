@@ -1,7 +1,7 @@
 """MPAS CE momentum dissipation is the shared
-``primitive_eq_mpas.mpas_momentum_dissipation`` (audit item 7), which also
-brings the opt-in CAM-FV div-4 damping (``nu_div4``, default 0 = off) and the
-MPAS/CAM top del2 sponge to the MPAS CE."""
+``primitive_eq_mpas.mpas_momentum_dissipation`` (audit item 7), del2 / del4
+only: the PE's div-4 damping and top del2 sponge are not offered on the CE
+(#2900: no config selects them there and their KE loss has no recorded sink)."""
 
 import jax
 import jax.numpy as jnp
@@ -75,35 +75,36 @@ def _legacy_ce(du, u, mesh, cfg):
 def test_bitwise_equal_to_former_inline_block(setup, dt, kw):
     if dt == "float64" and not jax.config.jax_enable_x64:
         pytest.skip("float64 needs x64")
+    from legoesm.core.precision import PrecisionPolicy, set_policy
+    set_policy(PrecisionPolicy.fp32() if dt == "float32" else PrecisionPolicy.fp64())
     mesh, _, _, st = setup
+    mesh = jax.tree.map(
+        lambda x: x.astype(dt) if hasattr(x, "dtype")
+        and jnp.issubdtype(x.dtype, jnp.floating) else x, mesh)
     u = st.u.data.astype(dt)
     du = (0.1 * st.u.data).astype(dt)
     cfg = cem.MPASCompressibleEulerConfig(**kw)
-    got = cem.mpas_momentum_dissipation(du, u, mesh, cfg)
+    got = cem.mpas_momentum_dissipation(du, u, mesh, cem._CEDissipation(cfg.nu_del2, cfg.nu_del4))
     want = _legacy_ce(du, u, mesh, cfg)
     assert got.dtype == want.dtype == u.dtype           # mesh operators keep u's dtype
     assert np.array_equal(np.asarray(got).view(np.uint8), np.asarray(want).view(np.uint8))
 
 
-@_X64
-def test_div4_tendency_and_top_sponge_multipliers(setup):
-    from legoesm.core.operators_voronoi import div_damp_del4_3d, vector_laplacian_del2_3d
-    mesh, _, _, st = setup
-    u = st.u.data
-    z = jnp.zeros_like(u)
-    cfg = cem.MPASCompressibleEulerConfig()
-    assert cfg.nu_div4 == 0.0 and cfg.sponge_del2_top_layers == 0
-    d = cem.mpas_momentum_dissipation(z, u, mesh, cfg._replace(nu_div4=1e15))
-    np.testing.assert_array_equal(d, -1e15 * div_damp_del4_3d(u, mesh))     # CAM-FV ldiv4 sign
-    lap = vector_laplacian_del2_3d(u, mesh)
-    t = cem.mpas_momentum_dissipation(z, u, mesh, cfg._replace(
-        nu_del2=1e4, sponge_del2_top_layers=2, sponge_del2_top_factor=8.0))
-    mult = np.array([8.0, 8.0 ** 0.5] + [1.0] * (NLEV - 2))   # k=0 is the top
-    np.testing.assert_allclose(np.asarray(t), 1e4 * mult[None, :] * np.asarray(lap),
-                               rtol=1e-12, atol=0)
-    assert np.array_equal(np.asarray(t)[:, 2:], np.asarray(1e4 * lap)[:, 2:])   # exact below
-    base = _u(setup, nu_del2=1e4)                    # options reach the CE step
-    div4 = _u(setup, nu_del2=1e4, nu_div4=1e15)
-    top = _u(setup, nu_del2=1e4, sponge_del2_top_layers=2, sponge_del2_top_factor=8.0)
-    assert np.isfinite(div4).all() and np.isfinite(top).all()
-    assert not np.array_equal(div4, base) and not np.array_equal(top, base)
+def test_ce_offers_no_div4_or_top_sponge():
+    """#2900: the withdrawn opt-ins are not CE fields (passing one raises), and
+    the CE hands the shared helper del2 / del4 with both of them off."""
+    fields = cem.MPASCompressibleEulerConfig._fields
+    for k in ("nu_div4", "sponge_del2_top_layers", "sponge_del2_top_factor"):
+        assert k not in fields
+        with pytest.raises(TypeError):
+            cem.MPASCompressibleEulerConfig(**{k: 1})
+
+
+def test_ce_dissipation_view_has_options_off(setup, monkeypatch):
+    seen = []
+    real = pem.mpas_momentum_dissipation
+    monkeypatch.setattr(cem, "mpas_momentum_dissipation",
+                        lambda du, u, mesh, cfg, *a: seen.append(cfg) or real(du, u, mesh, cfg, *a))
+    _u(setup, nu_del2=1e4, nu_del4=1e13)
+    assert seen and all((c.nu_del2, c.nu_del4, c.nu_div4, c.sponge_del2_top_layers)
+                        == (1e4, 1e13, 0.0, 0) for c in seen)

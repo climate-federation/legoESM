@@ -170,9 +170,11 @@ print(int(re.search(r'ckpt_0*(\d+)\.npz','$CKPT').group(1)))
 
     # Double-moment schemes cannot inherit single-moment (kessler) condensate:
     # bare mass with zero number concentration is inconsistent and blows up.
+    # The loader preserves verified same-scheme checkpoints, including their
+    # spun-up condensate and numbers; unknown/cross-scheme states still reset.
     case "$MICRO" in
         kessler|sundqvist) EXTRA="" ;;
-        *)                 EXTRA="--restart-reset-condensate" ;;
+        *)                 EXTRA="--restart-auto-reset-condensate" ;;
     esac
 
     mkdir -p "$OUT"

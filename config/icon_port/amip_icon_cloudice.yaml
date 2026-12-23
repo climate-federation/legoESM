@@ -1,0 +1,8 @@
+# OpenIFS AMIP deck with ICON cloudice microphysics.
+# Sundqvist cloud fraction supplies radiation when CLOUDSC is absent.
+# Use the host Bechtold path, which supports the selected microphysics.
+include: ../amip/amip_ifs49r1.yaml
+
+microphysics: icon_cloudice
+clouds: sundqvist
+bechtold_use_ifs_ascent: false

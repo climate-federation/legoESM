@@ -204,7 +204,7 @@ def test_compute_nh_dry_mass_mpas_returns_fp64():
     )
 
     mesh = create_voronoi_mesh(4)
-    state, hcoord, tmetric = dcmip25_tc1_init_mpas(mesh, n_levels=8)
+    state, hcoord, tmetric, _ = dcmip25_tc1_init_mpas(mesh, n_levels=8)
     m = compute_nh_dry_mass_mpas(state.rho_prime.data, hcoord, tmetric, mesh)
     assert m.dtype == jnp.float64, (
         f"compute_nh_dry_mass_mpas dropped fp64: {m.dtype}"

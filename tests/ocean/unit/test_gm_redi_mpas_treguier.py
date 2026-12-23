@@ -32,11 +32,14 @@ from legoesm.ocean.physics.lateral_mixing.config import (
     TreguierConfig,
     VisbeckConfig,
 )
+from legoesm.ocean.mpas_config import MPASOceanConfig
 from legoesm.ocean.physics.lateral_mixing.gm_redi_mpas import (
     compute_isopycnal_slopes_mpas,
     gm_redi_tracer_tendency_mpas,
 )
 from legoesm.ocean.vertical import create_ocean_z_star
+
+_MIN_WATER_COLUMN_M = MPASOceanConfig().min_water_column_m
 
 
 @pytest.fixture(scope="module")
@@ -82,7 +85,8 @@ class TestTreguierRuns:
     def test_no_longer_refuses(self, mesh, z_coord):
         T, S, eta, H = _state(mesh)
         dT, dS = gm_redi_tracer_tendency_mpas(
-            T, S, eta, H, mesh, z_coord, _cfg(treguier=True), eos="linear")
+            T, S, eta, H, mesh, z_coord, _cfg(treguier=True), eos="linear",
+            min_water_column_m=_MIN_WATER_COLUMN_M)
         assert dT.shape == (mesh.nCells, 5)
         assert np.all(np.isfinite(np.asarray(dT)))
         assert np.all(np.isfinite(np.asarray(dS)))
@@ -95,9 +99,11 @@ class TestTreguierRuns:
         """
         T, S, eta, H = _state(mesh)
         dT_const = np.asarray(gm_redi_tracer_tendency_mpas(
-            T, S, eta, H, mesh, z_coord, _cfg(), eos="linear")[0])
+            T, S, eta, H, mesh, z_coord, _cfg(), eos="linear",
+            min_water_column_m=_MIN_WATER_COLUMN_M)[0])
         dT_treg = np.asarray(gm_redi_tracer_tendency_mpas(
-            T, S, eta, H, mesh, z_coord, _cfg(treguier=True), eos="linear")[0])
+            T, S, eta, H, mesh, z_coord, _cfg(treguier=True), eos="linear",
+            min_water_column_m=_MIN_WATER_COLUMN_M)[0])
         scale = np.abs(dT_const).max()
         # Guard the comparison itself: both tendencies are ~1e-11 here, so an
         # absolute-tolerance test (np.allclose) would call them equal whatever
@@ -111,7 +117,8 @@ class TestTreguierRuns:
         with pytest.raises(ValueError, match="mutually exclusive"):
             gm_redi_tracer_tendency_mpas(
                 T, S, eta, H, mesh, z_coord,
-                _cfg(treguier=True, visbeck=True), eos="linear")
+                _cfg(treguier=True, visbeck=True), eos="linear",
+                min_water_column_m=_MIN_WATER_COLUMN_M)
 
     def test_disabled_path_does_not_touch_the_new_return_value(
             self, mesh, z_coord):
@@ -129,9 +136,11 @@ class TestTreguierRuns:
             kappa_GM=1e3, kappa_Redi=1e3, S_max=1e-2, slope_scheme="centered")
         assert not bare.treguier.enabled
         d1, s1 = gm_redi_tracer_tendency_mpas(
-            T, S, eta, H, mesh, z_coord, bare, eos="linear")
+            T, S, eta, H, mesh, z_coord, bare, eos="linear",
+            min_water_column_m=_MIN_WATER_COLUMN_M)
         d2, s2 = gm_redi_tracer_tendency_mpas(
-            T, S, eta, H, mesh, z_coord, _cfg(treguier=False), eos="linear")
+            T, S, eta, H, mesh, z_coord, _cfg(treguier=False), eos="linear",
+            min_water_column_m=_MIN_WATER_COLUMN_M)
         np.testing.assert_array_equal(np.asarray(d1), np.asarray(d2))
         np.testing.assert_array_equal(np.asarray(s1), np.asarray(s2))
         # and the two-value unpack still works on the default path

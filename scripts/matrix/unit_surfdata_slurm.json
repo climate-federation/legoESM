@@ -1,0 +1,21 @@
+{
+  "reason": "The two-leaf canopy requires harmonized per-PFT surfdata (LEGOESM_TEST_SURFDATA) available on SLURM.",
+  "files": {
+    "tests/unit/test_land_ml_checkpoint_integration.py": [
+      "test_multilayer_land_survives_real_driver_checkpoint",
+      "test_slab_driver_checkpoint_has_no_land_ml"
+    ],
+    "tests/unit/test_mpas_multilayer_land_port.py": [
+      "test_setup_builds_land_columns_on_voronoi",
+      "test_run_steps_land_and_stays_finite",
+      "test_traced_beta_soil_reaches_turbulence",
+      "test_checkpoint_roundtrips_land_state",
+      "test_radiation_upward_lw_is_the_lw_the_land_lost",
+      "test_land_compute_precision_runs_land_in_fp64",
+      "test_setup_snaps_roundoff_land_fraction_to_one"
+    ],
+    "tests/unit/test_prescribed_land_driver.py": [
+      "test_explicit_ice_sheet_option_marks_only_ice_sheets"
+    ]
+  }
+}
