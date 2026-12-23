@@ -311,6 +311,8 @@ def check_budget_table(budgets: dict, frozen_legacy: dict,
                 errs.append(f"{name}: pending-improvement limit raised above "
                             f"the frozen ({frz[0]!r}, {frz[1]!r}); it may "
                             f"only decrease")
+            if frz is not None:
+                errs += _component_failures(name, frz, b, "pending-improvement")
             ss = b.get("source_sink")
             if not isinstance(ss, str) or not ss.strip():
                 errs.append(f"{name}: a pending-improvement target needs a "
@@ -339,18 +341,8 @@ def check_budget_table(budgets: dict, frozen_legacy: dict,
                                                    meas.get("variant")):
                 errs.append(f"{name}: frozen legacy identity != the budget's "
                             f"measured identity")
-            fc = frozen_legacy[name][4] if len(frozen_legacy[name]) > 4 \
-                else None
-            bc = b.get("energy_component_rel_max")
-            if fc is not None and not (
-                    isinstance(bc, list) and len(bc) == len(fc)
-                    and all(isinstance(x, (int, float)) and x <= y
-                            for x, y in zip(bc, fc))):
-                errs.append(f"{name}: legacy energy component limits {bc!r} "
-                            f"missing or raised above the frozen {list(fc)}")
-            if fc is None and bc is not None:
-                errs.append(f"{name}: energy component limits without a "
-                            f"frozen entry")
+            errs += _component_failures(name, frozen_legacy[name], b,
+                                        "legacy")
             fm, fe = frozen_legacy[name][:2]
             bm, be = b.get("mass_rel_max"), b.get("energy_rel_max")
             raised = not isinstance(bm, (int, float)) or bm > fm
@@ -365,6 +357,24 @@ def check_budget_table(budgets: dict, frozen_legacy: dict,
     return errs
 
 
+def _component_failures(name: str, frz: tuple, b: dict,
+                        label: str) -> list[str]:
+    """A frozen entry's optional 5th element bounds the budget's
+    ``energy_component_rel_max`` (same length, each at or under); without
+    it the budget may carry none."""
+    fc = frz[4] if len(frz) > 4 else None
+    bc = b.get("energy_component_rel_max")
+    if fc is not None and not (
+            isinstance(bc, list) and len(bc) == len(fc)
+            and all(isinstance(x, (int, float)) and x <= y
+                    for x, y in zip(bc, fc))):
+        return [f"{name}: {label} energy component limits {bc!r} missing "
+                f"or raised above the frozen {list(fc)}"]
+    if fc is None and bc is not None:
+        return [f"{name}: energy component limits without a frozen entry"]
+    return []
+
+
 def _has_nonfinite(artifacts: dict) -> bool:
     """Any non-finite allowance in an artifact schema (npz ``nbad`` or a
     CSV column's non-finite rows)."""
@@ -377,15 +387,145 @@ def _has_nonfinite(artifacts: dict) -> bool:
     return False
 
 
+#: the energy leaves an upgrade to the exact diagnostic re-freezes
+_UPGRADE_KEYS = ("energy_rel_max", "energy_component_rel_max")
+
+
+def _energy_upgrade_failures(base: dict, head: dict, what: str,
+                             upgrades: dict) -> tuple[dict, list[str]]:
+    """Admit the REVIEWED energy-diagnostic upgrades: a probe whose base
+    ``energy_diagnostic`` is ``proxy`` / ``content`` and whose head is
+    ``exact`` measures a different quantity, so its energy limits and deck
+    ``energy0`` are not comparable to the base's.  For a probe listed in
+    ``upgrades[probe] = {"base": {...}, "energy0": [...],
+    "energy_rel_max": x, "energy_component_rel_max": [...] | None}`` (the
+    code-owner-reviewed re-freeze; ``base`` = the reviewed source energy
+    fields, which the base must carry exactly), the head must carry
+    exactly that ``energy0`` (bitwise) and limits at or under the
+    reviewed ones; the base's energy leaves are then
+    replaced by the head's before the ordinary walk, so every OTHER leaf
+    still ratchets.  An unlisted upgrade, a downgrade, or any other change
+    keeps the ordinary rules.  Returns (patched base, failures)."""
+    errs: list[str] = []
+    bp, hp = (base or {}).get("probes"), (head or {}).get("probes")
+    if not (isinstance(bp, dict) and isinstance(hp, dict) and upgrades):
+        return base, errs
+    out = dict(base)
+    out["probes"] = dict(bp)
+    for name, rev in upgrades.items():
+        b, h = bp.get(name), hp.get(name)
+        if not (isinstance(b, dict) and isinstance(h, dict)):
+            continue
+        if not (b.get("energy_diagnostic") in ("proxy", "content")
+                and h.get("energy_diagnostic") == "exact"):
+            continue
+        where = f"{what}/probes/{name}"
+        # bound to the reviewed SOURCE: the base's energy fields must be the
+        # ones the review saw (a base tightened since is not waived)
+        src = rev.get("base") or {}
+        got = {"energy_diagnostic": b.get("energy_diagnostic"),
+               "energy_rel_max": b.get("energy_rel_max"),
+               "energy_component_rel_max": b.get("energy_component_rel_max"),
+               "energy0": (b.get("deck") or {}).get("energy0")}
+        if got != {k: src.get(k) for k in got}:
+            errs.append(f"{where}: energy-diagnostic upgrade base energy "
+                        f"fields {got!r} are not the reviewed source")
+            continue
+        # ... and to the reviewed schedule (both sides) and the head identity
+        # the new limits were calibrated on
+        sched = rev.get("schedule") or {}
+        ident = list(rev.get("identity") or [])
+        hm = h.get("measured") or {}
+        if not sched or any(
+                (x.get("deck") or {}).get(k) != sched.get(k)
+                for x in (b, h) for k in ("n_steps", "dt")) or \
+                [hm.get("solver"), hm.get("variant")] != ident:
+            errs.append(f"{where}: energy-diagnostic upgrade schedule or "
+                        f"identity is not the reviewed {sched!r} {ident!r}")
+            continue
+        e0 = (h.get("deck") or {}).get("energy0")
+        want = rev.get("energy0") or []
+        if not (isinstance(e0, list) and len(e0) == len(want) and all(
+                isinstance(x, (int, float)) and x == y
+                for x, y in zip(e0, want))):
+            errs.append(f"{where}: energy-diagnostic upgrade energy0 {e0!r} "
+                        f"is not the reviewed {want!r}")
+            continue
+        lim = h.get("energy_rel_max")
+        if not (isinstance(lim, (int, float)) and not isinstance(lim, bool)
+                and lim <= rev["energy_rel_max"]):
+            errs.append(f"{where}: energy-diagnostic upgrade limit {lim!r} "
+                        f"above the reviewed {rev['energy_rel_max']!r}")
+            continue
+        rc, hc = rev.get("energy_component_rel_max"), \
+            h.get("energy_component_rel_max")
+        if rc is not None and not (
+                isinstance(hc, list) and len(hc) == len(rc) and all(
+                    isinstance(x, (int, float)) and not isinstance(x, bool)
+                    and x <= y for x, y in zip(hc, rc))):
+            errs.append(f"{where}: energy-diagnostic upgrade component "
+                        f"limits {hc!r} above the reviewed {rc!r}")
+            continue
+        # a content base's components (heat, salt) are RETAINED by the
+        # exact energy as its components after the first: the base's
+        # scalar and per-component limits still bind them, and their
+        # initial integrals (energy0 fingerprints) must be the base's
+        # (a content upgrade MUST review its components: without them the
+        # old scalar heat/salt cap could not bind the retained quantities)
+        if b.get("energy_diagnostic") == "content" and rc is None:
+            errs.append(f"{where}: a content -> exact upgrade needs reviewed "
+                        f"component limits")
+            continue
+        if b.get("energy_diagnostic") == "content":
+            bl = b.get("energy_rel_max")
+            bc = b.get("energy_component_rel_max")
+            be0 = (b.get("deck") or {}).get("energy0")
+            ret = hc[1:] if isinstance(hc, list) else None
+            caps = [bl] * len(ret or []) if bc is None else bc
+            if not (isinstance(ret, list) and isinstance(bl, (int, float))
+                    and len(ret) == len(caps) and all(
+                        isinstance(x, (int, float)) and x <= bl and x <= c
+                        for x, c in zip(ret, caps))):
+                errs.append(f"{where}: energy-diagnostic upgrade retained "
+                            f"content component limits {ret!r} above the "
+                            f"base content limits ({bl!r}, {bc!r})")
+                continue
+            # rel 1e-12: the retained integrals agree to summation-order
+            # round-off, any real change of the deck moves them far more
+            if not (isinstance(be0, list) and len(be0) == len(e0) - 1
+                    and all(math.isclose(x, y, rel_tol=1e-12)
+                            for x, y in zip(e0[1:], be0))):
+                errs.append(f"{where}: energy-diagnostic upgrade retained "
+                            f"content energy0 {e0[1:]!r} is not the base's "
+                            f"{be0!r}")
+                continue
+        nb = dict(b)
+        for k in _UPGRADE_KEYS:
+            if k == "energy_component_rel_max" and rc is None:
+                continue        # unreviewed components keep ratcheting
+            if k in h:
+                nb[k] = h[k]
+            else:
+                nb.pop(k, None)
+        nb["energy_diagnostic"] = h["energy_diagnostic"]
+        nb["deck"] = dict(b.get("deck") or {}, energy0=list(e0))
+        out["probes"][name] = nb
+    return out, errs
+
+
 def check_ratchet(base: dict, head: dict, what: str,
                   reviewed_new_cases: dict | None = None,
-                  reviewed_rebinds: dict | None = None) -> list[str]:
+                  reviewed_rebinds: dict | None = None,
+                  reviewed_energy_upgrades: dict | None = None) -> list[str]:
     """Nothing loosens against the protected base branch: every numeric
     ``*max*`` leaf of ``head`` <= the same leaf in ``base``, and no base key
     (probe / grid / case / budget) disappears.  New keys are allowed (they
     are checked by the policy tests).  ``measured`` sub-trees are records,
-    not limits, and are skipped."""
-    errs: list[str] = []
+    not limits, and are skipped.  ``reviewed_energy_upgrades`` admits the
+    reviewed proxy/content -> exact energy re-freezes
+    (:func:`_energy_upgrade_failures`)."""
+    base, errs = _energy_upgrade_failures(base, head, what,
+                                          reviewed_energy_upgrades or {})
 
     def waivers(b, h, path):
         if not isinstance(h, dict):
@@ -589,7 +729,15 @@ def check_ratchet(base: dict, head: dict, what: str,
                 errs.append(f"{what}{path}: target -> {h!r} (weaker)")
         elif isinstance(b, list) and path.endswith("/deck/energy0") and h != b:
             errs.append(f"{what}{path}: changed deck")
-        elif path.endswith(("/deck/n_steps", "/deck/dt", "/deck/mass0",
+        elif path.endswith("/deck/mass0") and h != b:
+            # a reviewed re-bind (``reviewed_rebinds[path] = (old, new)``,
+            # exact) admits ONE initial-mass change made by the core's own
+            # initializer on main; anything else still fails
+            pair = (reviewed_rebinds or {}).get(path)
+            if pair is None or tuple(pair) != (b, h):
+                errs.append(f"{what}{path}: {b!r} -> {h!r} (changed "
+                            f"schedule)")
+        elif path.endswith(("/deck/n_steps", "/deck/dt",
                             "/t_end_days",
                             "/n_samples_baseline")) and h != b:
             errs.append(f"{what}{path}: {b!r} -> {h!r} (changed schedule)")

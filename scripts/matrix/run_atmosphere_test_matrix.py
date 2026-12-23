@@ -5509,11 +5509,16 @@ def _mpas_pe_energy_fn(mesh, sigma):
     return energy
 
 
-def _mpas_nh_dry_energy_fn(mesh, hcoord, terrain_metric, base_state):
+def _mpas_nh_dry_energy_fn(mesh, hcoord, terrain_metric, base_state,
+                           w_ke="average_then_square"):
     """Dry total energy [J]: native KE + EOS internal + physical potential.
 
     Reuse compute_nh_energy's rho J dz dA integral. Singleton axes adapt
     MPAS cells to that diagnostic's cube layout without changing weights.
+    ``w_ke`` is compute_nh_energy's vertical-KE form: the default squares
+    the averaged half-level w (the matrix rows' frozen form);
+    ``"mean_of_squares"`` averages the half-level KE, 0.25 (w_lo^2 +
+    w_hi^2), the norm a staggered w carries.
     """
     from legoesm.core.conservation import compute_nh_energy
     from legoesm.core.operators_voronoi import kinetic_energy_cell_3d
@@ -5541,7 +5546,8 @@ def _mpas_nh_dry_energy_fn(mesh, hcoord, terrain_metric, base_state):
             temperature=(theta * exner)[None, None, ...],
             physical_height=terrain_metric.z_full_3d[None, None, ...],
             horizontal_kinetic_energy=kinetic_energy_cell_3d(
-                s.u.data, mesh)[None, None, ...])["total_energy"]
+                s.u.data, mesh)[None, None, ...],
+            w_ke=w_ke)["total_energy"]
     return energy
 
 
