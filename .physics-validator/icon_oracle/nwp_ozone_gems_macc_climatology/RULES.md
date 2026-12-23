@@ -64,8 +64,9 @@ in `fixtures.py::k850`.
 - **O4 tuning set-up.** The wrapper INCLUDEs `mo_atm_phy_nwp_config.f90:588-699` byte for byte
   (sha256 in `banked/manifest.txt`), with local variables of ICON's names. It yields `fac_ozone`,
   `shapefunc_ozone`, `ozone_maxinc` and the `itune_o3` that ICON resets to 0 unless `irad_o3` is
-  7, 79 or 97. The fixtures feed these outputs to `calc_o3_gems`, so no `irad_o3` x `itune_o3`
-  combination that ICON cannot produce is banked.
+  7, 79 or 97. Every `calc_o3_gems` case is fed these outputs, computed from the family's own
+  reference heights and latitudes, so no `irad_o3` x `itune_o3` combination and no tuning field
+  that ICON cannot produce is banked.
 - **O5 abort.** The stub of `finish` counts the call and returns. A case with a count above 0 banks
   the count and its inputs only (ozone is stored as NaN): what ICON computes after an abort is not
   defined.
@@ -104,13 +105,14 @@ Traps recorded for stage B (RULE 6 list):
 
 - **U1, measured.** An interface pressure above 110000 Pa sets `l_found` but leaves `zviozo`
   unassigned (:1613-1615); a pressure of exactly 110000 Pa matches neither branch (:1597-1598,
-  :1613). `:1641` then reads the unassigned value. Job 11922672, probe: the plain build returns
+  :1613). `:1641` then reads the unassigned value. Job 11922808, probe: the plain build returns
   -6.49e-05 kg/kg and zeros in the 5 affected layers (a negative ozone mixing ratio), the guard
   build NaN. ICON's result there is undefined; what the port does is a stage-B vote.
-- **U2.** `deltaz` and `dtdz` are assigned for levels 1..nlev-1 (:1665-1671). A tropopause test at
-  `jk >= nlev-1` reads the unassigned `dtdz(nlev)` (:1689 or :1706). The search starts at k850, so
-  this needs k850 >= nlev-1 (the third-lowest full level at least 1457 m above ground) and a
-  full-level pressure below 375 hPa there: a very coarse grid over very high ground.
+- **U2.** `deltaz` and `dtdz` are assigned for levels 1..nlev-1 (:1665-1671). The unassigned
+  `dtdz(nlev)` is read at :1689 when the search tests `jk = nlev`, and at :1706 (`dtdz(jc,jk+1)`)
+  when a candidate at `jk = nlev-1` survives the 2 km check. The search starts at k850, so both
+  need k850 >= nlev-1 (the third-lowest full level at least 1457 m above ground) and a full-level
+  pressure below 375 hPa there: a very coarse grid over very high ground.
 - **U3.** A model top below the 100 hPa level with a tropopause found gives `k100 = -1` and
   `finish('100 hPa level not found!')` (:1729-1730, :1796). A JAX kernel cannot abort inside
   `jit`: stage-B vote. Banked as `gems_low_top` (count 1).
@@ -119,17 +121,19 @@ Traps recorded for stage B (RULE 6 list):
 - **U6.** The climatology integral of `o3_pl2ml` stops at `pph(:,klev)`, the model integral at
   `pph(:,klev+1)`: the remap is not exactly column-conserving. Port it as it is.
 - **U7.** `MIN/MAX` on traced values: `:1646` (`ozone_maxinc` first), `:1707-1708` (`1` first, `0`
-  first). On constants: `:1472-1481`. No fixture carries NaN or signed zeros, so the gfortran 10.2
-  operand-order rule is not exercised by this bank.
+  first). On constants: `:1472-1481`. No fixture INPUT carries NaN or a signed zero, so the
+  gfortran 10.2 operand-order rule is not exercised by this bank. (The only NaN in the bank is the
+  placeholder stored as ozone of the cases ICON aborts in, O5.)
 
 ## Fixtures (votes V8-V11; `fixtures.py`, all synthetic and deterministic, no random numbers)
 
-Banked under `banked/`, written by job 11922663 and reproduced bitwise by job 11922672. Oracle
+Banked under `banked/`, written by jobs 11922663 and 11922787 (table grid) and reproduced bitwise by
+job 11922808. Oracle
 outputs are the arrays `out_*` with the case as leading axis; inputs carry their own names.
 
 | file | what | cases x columns x levels | bytes |
 |---|---|---|---|
-| `gems_table_grid.npz` | `calc_o3_gems` on the climatology's own grid (64 table latitudes + both poles, interfaces on the climatology half levels 0..90), tuning and tropopause coupling off: isolates month selection, table preparation, latitude interpolation | 17 x 66 x 90 | 745,541 |
+| `gems_table_grid.npz` | `calc_o3_gems` on the climatology's own grid (64 table latitudes + both poles, interfaces on the climatology half levels 0..90), reference heights above every tuning band so that ICON's set-up returns `fac_ozone = 0`, tropopause coupling off: isolates month selection, table preparation, latitude interpolation | 17 x 66 x 90 | 745,822 |
 | `gems_columns.npz` | `calc_o3_gems` on 50 hydrostatic columns (top 75 km, heights `75000*(k/90)**2`, 10 tropopause shapes, surface pressure 420..1085 hPa, latitudes on and next to 0, 20, 25, 30, 45, 60, 90 deg): 11 dates, `irad_o3` 7/9/79/97/10, `itune_o3` 0..4, `icpl_o3_tp` 0/1/2, one `l_scm_mode` case | 31 x 50 x 90 | 1,137,586 |
 | `gems_near_top.npz` | model top 14 km above 3 km high ground: the 2 km WMO check runs out of levels; a column without tropopause | 3 x 6 x 40 | 14,162 |
 | `gems_low_top.npz` | model top below 100 hPa: `finish` count 0 without coupling, 1 with `icpl_o3_tp` 1 and 2 | 3 x 8 x 40 | 16,532 |
@@ -137,7 +141,7 @@ outputs are the arrays `out_*` with the case as leading axis; inputs carry their
 | `pl2ml.npz` | `o3_pl2ml`: the 50 columns against a 40-level and a short 25-level climatology grid, model levels exactly on climatology levels, one case with `opt_o3_initval` and `jcs = 2, jce = ncol-1` | 3 x 50 x 90 | 185,568 |
 | `timeint.npz` | `o3_timeint` and ICON's time weights for 34 dates over the proleptic Gregorian, 365-day and 360-day calendars | 34 dates x 5 columns x 40 levels | 73,217 |
 
-Total banked: 2,175,628 bytes of fixtures plus the 1,046,494-byte table file. The 11 dates reach
+Total banked: 2,175,909 bytes of fixtures plus the 1,046,494-byte table file. The 11 dates reach
 every branch of the month selection (before mid-January, exactly on the January and July knots,
 29 February, the months that switch each `MERGE` term, after mid-December, 31 December 23:59).
 `irad_o3 = 10` (`io3_art`) reaches `calc_o3_gems` only through the ART call
@@ -145,7 +149,7 @@ every branch of the month selection (before mid-January, exactly on the January 
 `pl2ml.npz` ends at 45000 Pa, which is synthetic (ICON's reader ends every grid at 125000 Pa,
 `mo_bc_ozone.f90:517`); it is the only way to reach the `MIN(jk1-1, nlev_pres)` clamp at :487.
 
-## Evidence (job 11922672 on commit `6ecbcc0c1b`, node g006, log `oracle_11922672.log`)
+## Evidence (job 11922808 on commit `574c86297f`, node g006, log `oracle_11922808.log`)
 
 All job logs are in `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/nwp_ozone_gems_macc_climatology/`.
 
@@ -155,24 +159,33 @@ All job logs are in `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/nwp_o
   `gems_columns` finish counts `[0]`, `gems_near_top` `[0]`, `gems_low_top` `[0, 1]`.
 - Controls: `RESULT compare BITWISE (7 files)` four times (oracle against r8, guard, cov, and
   against `banked/`). The r8 library is byte-identical to the oracle library
-  (`lib_oracle` = `lib_r8` = `13ab907b17...` in `banked/manifest.txt`): the ICON sources have no
-  default-kind real.
+  (`lib_oracle` = `lib_r8` = `13ab907b17...` in `banked/manifest.txt`): no default-kind real
+  reaches the compiled code. (The sources do contain one, the unused PARAMETER
+  `BOUNDARY_MISSVAL = -999.e-10` at `mo_impl_constants.f90:653`.)
 - Guard validated on a known uninitialised read:
   `RESULT probe guard build VALIDATED: ordinary column finite and bitwise equal in both builds = True`,
   with NaN in exactly the layers whose lower interface is at or above 110000 Pa
-  (`[85, 86, 87, 88, 89]` for a 1120 hPa surface, `[89]` for a 1100 hPa surface). So the bitwise
-  equality of oracle and guard on the bank shows that no banked number depends on an uninitialised
-  real or integer local or on an out-of-bounds read.
+  (`[85, 86, 87, 88, 89]` for a 1120 hPa surface, `[89]` for a 1100 hPa surface; the probe fails
+  unless the NaN mask equals that set). So the bitwise equality of oracle and guard on the bank
+  is evidence that no banked number depends on an uninitialised real or integer local or on an
+  out-of-bounds read in the Fortran compiled with the guard flags (ICON, iconmath, stubs,
+  wrapper). It says nothing about mtime, which is built with the plain flags, nor about the ozone
+  of the two aborted cases, which is replaced by NaN before the comparison.
 - The tropopause coupling acts: it changes 33 of the 50 columns (`d00_79_2_1` against
   `d00_79_2_0`); the unchanged shapes poleward of 25.1 deg are `none` (no tropopause between 375
-  and 100 hPa) and `weak` (sharpness weight 0). The 2 km rule rejected a tropopause candidate
-  (:1696) 292 times over the two coverage passes.
+  and 100 hPa) and `weak` (sharpness weight 0). The 2 km rule rejected 194 of 2010 tropopause
+  candidates (execution counts of :1690 and :1705 over the two coverage passes).
 - Harness sanity, a one-off check on job 11922647's files, not a test: on the table grid the
   oracle returns `amo3/amd * (rghg7(im2) + ztimi*(rghg7(im1)-rghg7(im2)))` to a relative
   2.5e-12 for `irad_o3 = 7` on 2021-01-05 and 9.4e-13 for `irad_o3 = 9` on 2021-11-25
   (64 latitudes x 90 levels); the pole columns equal the edge rows exactly.
 - Reproducible: the content sha256 of each fixture file (`banked/manifest.txt`) is the same in
-  jobs 11922663 (node g064) and 11922672 (node g006).
+  jobs 11922787 (node g064) and 11922808 (node g006); six of the seven files were also reproduced
+  by jobs 11922672 (g006) and 11922692 (g207) before the table-grid family changed.
+- The bank gate can fail: in job 11922787 three arrays of `gems_table_grid.npz` differed from the
+  bank on purpose (new tuning fields, see review round 1) and the job ended with
+  `GATE FAILED: banked fixtures differ from this run` and `O3_ORACLE_JOB_FAILED`; the ozone of
+  that file was not among the differing arrays.
 
 ## UNCOVERED (`banked/coverage.txt`, gcc 10.2 `gcov -b -c` of the cov build over all fixtures)
 
@@ -182,9 +195,12 @@ span 69 of 70. Never reached by any fixture:
 - `calc_o3_gems` :1613-1615, the false outcome of :1624 and the running-out of the loop :1594:
   interface pressure at or above 110000 Pa. ICON's output is undefined there (U1); the probe that
   shows it is not a fixture (vote V7).
-- :1722-1723 (`ELSE IF pres < 10000 ... EXIT` in the 100 hPa search) and the running-out of the
-  two shift-source searches :1748, :1771: these need pressure that does not increase downward
-  (vote V10).
+- :1722-1723 (`ELSE IF pres < 10000 ... EXIT` in the 100 hPa search): dead for finite pressure.
+  The search starts at `ktp` with `pres > 10000` and leaves at the first level whose upper
+  neighbour is at or below 10000 Pa (:1718-1721), so every level it visits has `pres > 10000`.
+- The running-out of the two shift-source searches :1748, :1771: with pressure increasing
+  downward a source level always exists between `k100` and the target level, and the search
+  start `jkk` never passes it; a miss needs non-monotone pressure (vote V10).
 - :1267-1268 `finish('Problem with time interpolation in suecozc!')`: `im1`/`im2` stay 0 only for
   a non-finite time.
 - The fifth outcome of the `SELECT CASE (irad_o3)` (reported on :1497): no matching case (U4);
@@ -229,7 +245,7 @@ Prompt and answers: `vote_A1_prompt.md`, `vote_A1_codex.out` (job 11922622) in t
 Remarks of the voters, each checked:
 
 - GLM on V6: `-fcheck=bounds` might abort on `k100 = -1` in the low-top case. Measured: the guard
-  build ran `gems_low_top` (job 11922672, `fix_guard.log`, finish counts `[0, 1]`); `k100` is used
+  build ran `gems_low_top` (job 11922808, `fix_guard.log`, finish counts `[0, 1]`); `k100` is used
   as an index only inside the `ELSE` of `IF (k100 < 0)`.
 - codex on V5: do not credit coverage that only the aborted cases produce. Done: second coverage
   pass without them, see UNCOVERED; the family `gems_near_top` was added so that the truncated
@@ -248,7 +264,45 @@ Choices of this stage: V1-V14 VOTED (table above). UNASKED: none.
 
 ## Review record
 
-(see HANDOFF; filled by the review rounds of this stage)
+Reviewers: codex (Slurm job, read-only on the pushed commit) and GLM (pasted code). Prompts and
+answers are in the log directory (`review_A*_prompt.md`, `review_A*_codex.out`).
+
+### Round 1 (commit `21a5467366`): codex FIX, GLM FIX
+
+codex (job 11922691), 12 findings, all checked and all accepted; none changed a banked ozone value:
+
+1. The guard probe accepted any NaN in the two undefined columns. Fixed: the NaN mask must equal
+   the set of layers whose lower interface is at or above 110000 Pa.
+2. The coverage report succeeded when a gcov file was missing. Fixed: it fails on a missing file
+   and on a routine without an executed line.
+3. The cleanliness checks ignored a failing `git status`. Fixed (`clean` in the sbatch file).
+4. The compare gates hid the exit status behind `|| true`. Fixed: the gate is the exit status of
+   `run_oracle.py compare`.
+5. The table-grid family substituted zero tuning fields while `itune_o3` stayed positive, which
+   ICON's set-up does not produce. Fixed: the family now gives ICON's set-up reference heights
+   above every tuning band. Job 11922787: only `vct_a`, `out_shapefunc_ozone` and
+   `out_ozone_maxinc` of that file changed; its ozone is bitwise the same.
+6. "292 rejections" counted statements, not candidates. Corrected: 194 of 2010.
+7. ICON's namelist default is `irad_o3 = 0`, not 79. Corrected (O2).
+8. "No default-kind real in the sources" was too strong. Corrected (Evidence).
+9. The guard says nothing about mtime or the aborted cases. Corrected (Evidence).
+10. U2 named the wrong statement for `jk = nlev-1`. Corrected.
+11. :1722-1723 cannot be reached with any finite pressure, monotone or not; I had written that
+    non-monotone pressure reaches it. Corrected (UNCOVERED).
+12. "No fixture carries NaN" ignored the NaN placeholder of the aborted cases. Corrected (U7).
+
+GLM, 4 findings, all refuted - each came from the shortened text of the wrapper I had pasted:
+
+1. "Argument order of the `calc_o3_gems` call is scrambled": it read the order of the declaration
+   statements as the dummy order. The dummy list (`oracle_wrapper.f90:95-96`) and the ctypes call
+   (`run_oracle.py::gems`) are in the same order; with scrambled arrays the table-grid sanity
+   check (2.5e-12) could not hold.
+2. "`lat_scm` is in radians": ICON converts it with `lat_scm * pi/180._wp` (:1191), so degrees.
+3. "The reset `itune_o3` is discarded": `tune` keeps the `c_int` and returns its value; in the
+   bank the case `d07_9_2_1` of `gems_columns.npz` (requested `itune_o3 = 2` with `irad_o3 = 9`)
+   has `out_itune_eff = 0`, as have the four such cases of `tune_setup.npz`.
+4. "No null check and no deallocation of the datetime": both are there
+   (`oracle_wrapper.f90:114,145,164,177`); the prompt had left them out.
 
 ## OPEN FOR COORDINATOR
 
@@ -260,7 +314,8 @@ Choices of this stage: V1-V14 VOTED (table above). UNASKED: none.
   wrapper entry points and fixtures, and `calc_o3_clim` keeps a SAVEd day counter per domain.
 - **O2 tuning set-up.** `fac_ozone`, `shapefunc_ozone`, `ozone_maxinc` and the `itune_o3` reset
   are computed in `mo_atm_phy_nwp_config.f90:588-699`, a file of no scope-2 group. Without them
-  `calc_o3_gems` cannot run in ICON's default configuration (`irad_o3 = 79`, `itune_o3 = 2`).
+  `calc_o3_gems` cannot run as most ICON NWP run scripts use it (`irad_o3 = 79` with the default
+  `itune_o3 = 2`; the namelist default itself is `irad_o3 = 0`, no ozone).
   The oracle banks them (`tune_setup.npz`). Recommended: stage B ports this span (112 lines,
   static) as part of this scheme. Same question, smaller: `k850` (`mo_nwp_phy_init.f90:1369-1383`)
   is taken as a plain integer input.
@@ -279,8 +334,8 @@ Choices of this stage: V1-V14 VOTED (table above). UNASKED: none.
 ## HANDOFF
 
 - Branch `feat/icon2-nwp_ozone_gems_macc_climatology`; stage A complete. The oracle job last ran
-  on commit `6ecbcc0c1b` (job 11922672, `O3_ORACLE_JOB_DONE`); later commits add records only.
-- Done, with the proof: see Evidence. Decisive lines of `oracle_11922672.log`:
+  on commit `574c86297f` (job 11922808, `O3_ORACLE_JOB_DONE`); later commits add records only.
+- Done, with the proof: see Evidence. Decisive lines of `oracle_11922808.log`:
   `RESULT tables compiled vs extracted: BITWISE (139891 values)`,
   `RESULT fixtures 7 families written to .../fix_oracle`, four times
   `RESULT compare BITWISE (7 files)` (r8, guard, cov, banked),
