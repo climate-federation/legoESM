@@ -119,8 +119,11 @@ def run_humidity(lib):
         gate((o["rh_ifs"] > 100.0).any() and (o["rh_ifs"] < 100.0).any(), "rh_ifs on both sides of 100")
         gate(o["rh_ifs_clip"].tobytes() == np.where(o["rh_ifs"] > 100.0, 100.0, o["rh_ifs"]).tobytes(),
              "clip == 100 exactly where rh_ifs > 100, untouched elsewhere")
-        gate((o["rh_ifs"] != o["rh_wmo"]).any() and (o["rh_ifs"] == o["rh_wmo"]).any(),
-             "ifs and wmo agree above t3 and differ below")
+        warm, cold = fx["temp"] > fxm.T3, (fx["temp"] < fxm.T3 - 23.0) & (fx["qv"] > 0.0)
+        gate(warm.sum() > 100 and (o["rh_ifs"][warm] == o["rh_wmo"][warm]).all(),
+             "above t3 rel_hum_ifs is rel_hum (both over water) at every point")
+        gate(cold.sum() > 100 and (o["rh_ifs"][cold] != o["rh_wmo"][cold]).all(),
+             "below t3-23 rel_hum_ifs (over ice) differs from rel_hum at every point with vapour")
         for k, full in (("rh_wmo_sub", "rh_wmo"), ("rh_ifs_clip_sub", "rh_ifs_clip")):
             gate((o[k][~inside] == SENT).all() and (o[k][inside] == o[full][inside]).all(),
                  "the sub-range writes exactly its levels and columns")
@@ -149,6 +152,9 @@ def run_virtual_temp(lib):
         lib.oracle_virtual_temp(*map(I, dims), iptr(m), *map(ptr, a), ptr(out[f"temp_v_{name}"]))
     st = dict(nblks=dims[2], npromz_c=dims[3], set_names=np.array(list(fxm.VT_SETS)),
               present_qc_qi_qr_qs_qg_qh=np.array(list(fxm.VT_SETS.values()), dtype=np.int32))
+    written = np.ones(dims[:3], dtype=bool)           # temp_v is INTENT(OUT): the rest is undefined in Fortran
+    written[dims[3]:, :, -1] = False
+    st["written"] = written
     # harness controls: absent arguments are absent (qv = 0 and no condensate passed gives temp back bit for
     # bit); the last block is written up to npromz_c only
     gate(out["temp_v_qv"][0, 0, 0] == fx["temp"][0, 0, 0], "qv = 0 and no condensate passed returns temp")
@@ -200,6 +206,8 @@ def run_phytend(lib, name):
     else:
         gate((out["rain_con_rate_corr"] == SENT).all() and (out["snow_con_rate_corr"] == SENT).all(),
              "without convection the corrected rates are not written")
+        gate((fx["tracer"][:, :, 0] < 0.0).any() and (out["tracer"][:, :, 0] >= 0.0).all(),
+             "without convection the last clip starts at qv (negative vapour in, none out)")
     return fx, st, out
 
 
@@ -302,96 +310,144 @@ def fixtures_mode(lib_path, outdir):
 
 
 # ------------------------------------------------------------------ comparisons
-def r8_expected(name, z):
+def expected_files():
+    """The inventory every comparison requires: it comes from the case tables, not from what is on disk."""
+    return sorted([f"{n}.npz" for n in FILES] + [f"phytend_{n}.npz" for n in fxm.PHYTEND_CASES])
+
+
+def r8_expected(name):
     """{key: tracer slice or None} that the -fdefault-real-8 build MUST change (votes V7, W7): the
     default-REAL literal of set_qni (mo_2mom_mcrph_util.f90:2221) and the default-REAL lapse_lim of
-    inversion_height_index (mo_util_phys.f90:872)."""
+    inversion_height_index (mo_util_phys.f90:872).  Derived from the case tables, not from the files."""
     if name == "set_qn":
         return {"out_qni": None}
     if name == "inversion_f32edge":
         return {"out_k_inversion": None, "out_k_ent_zone": None}
-    if name.startswith("phytend_") and int(z["set_l2moment"]) and int(z["set_inwp_convection"]):
-        return {"out_tracer": int(z["set_iqni"]) - 1}
+    if name.startswith("phytend_"):
+        st = dict(fxm.PHYTEND_DEFAULT, **fxm.PHYTEND_CASES[name[len("phytend_"):]])
+        if st["l2moment"] and st["conv"]:
+            return {"out_tracer": fxm.LAYOUTS[st["gscp"]]["iqni"] - 1}
     return {}
 
 
-def _ndiff(xa, xb):
-    """Number of elements whose bytes differ."""
+R8_EXPECTED_COUNT = sum(len(r8_expected(f[:-4])) for f in expected_files())
+
+
+def _diffmask(xa, xb):
+    """Elementwise: do the BYTES differ (so +0.0 and -0.0 count as different)."""
     xa, xb = np.ascontiguousarray(xa), np.ascontiguousarray(xb)
     w = xa.dtype.itemsize
-    return int((xa.view(np.uint8).reshape(-1, w) != xb.view(np.uint8).reshape(-1, w)).any(axis=1).sum())
+    return (xa.view(np.uint8).reshape(-1, w) != xb.view(np.uint8).reshape(-1, w)).any(axis=1).reshape(xa.shape)
+
+
+def _r8_item(name, k, sl, za, zb):
+    """One expected-different item: where the difference MUST be and where it MAY be.  Returns a list of
+    problems (empty = as expected) and the number of differing elements."""
+    xa, xb = (za[k], zb[k]) if sl is None else (za[k][..., sl], zb[k][..., sl])
+    dm = _diffmask(xa, xb)
+    bad = []
+    if name == "set_qn":                       # qi / 1e-10: every non-zero argument changes, zero does not
+        if not np.array_equal(dm, za["in_x"] != 0.0):
+            bad.append("out_qni must differ exactly where the argument is not zero")
+    elif name == "inversion_f32edge":          # every column sits between the two thresholds
+        if not dm.all():
+            bad.append(f"{k} must differ in every column")
+        if k == "out_k_inversion":             # design: unpromoted = no inversion, promoted = level below the layer
+            if not (za[k] == int(za["set_jkbot"])).all():
+                bad.append("unpromoted k_inversion must be jkbot (no inversion)")
+            if not np.array_equal(zb[k], za["set_strong_layer_upper_level"] + 1):
+                bad.append("promoted k_inversion must be the level below the strong layer")
+    else:                                      # qni: only where the convective ice tendency is not zero,
+        act = np.zeros(dm.shape, dtype=bool)   # inside the columns and levels the routine writes
+        act[int(za["set_i_startidx"]) - 1:int(za["set_i_endidx"]), int(za["set_kstart_moist"]) - 1:] = True
+        allowed = act & (za["in_ddt_tracer_pconv"][..., int(za["set_iqi"]) - 1] != 0.0)
+        if not dm.any():
+            bad.append("the iqni slice must differ somewhere")
+        if (dm & ~allowed).any():
+            bad.append("the iqni slice differs where the ice tendency is zero or outside the written region")
+        rest = [i for i in range(za[k].shape[-1]) if i != sl]
+        if za[k][..., rest].tobytes() != zb[k][..., rest].tobytes():
+            bad.append(f"a tracer other than index {sl} differs")
+    return bad, int(dm.sum()), xa.size
+
+
+def _plant(plant, stem, za, zb):
+    """Deliberate corruption of the second run, for the self-test of the gates."""
+    if plant == "one_bit" and stem == "gusts":
+        zb["out_ustar"] = zb["out_ustar"].copy()
+        zb["out_ustar"][7] = np.nextafter(zb["out_ustar"][7], np.inf)
+    if plant == "wrong_value" and stem == "inversion_f32edge":
+        zb["out_k_inversion"] = np.array([29, 30, 30, 30], dtype=zb["out_k_inversion"].dtype)
+    if plant == "wrong_place" and stem == "phytend_twomom":       # a qni change where the ice tendency is zero
+        qni = int(za["set_iqni"]) - 1
+        i = np.argwhere(za["in_ddt_tracer_pconv"][..., int(za["set_iqi"]) - 1] == 0.0)[0]
+        zb["out_tracer"] = zb["out_tracer"].copy()
+        zb["out_tracer"][i[0], i[1], qni] = np.nextafter(zb["out_tracer"][i[0], i[1], qni], np.inf)
+    return zb
 
 
 def compare(a, b, r8=False, plant=None, quiet=False):
     a, b = pathlib.Path(a), pathlib.Path(b)
     say = (lambda *s: None) if quiet else print
+    tag = "compare-r8" if r8 else "compare"
     bad = must = 0
-    files = sorted(a.glob("*.npz"))
-    if not files or [f.name for f in files] != sorted(f.name for f in b.glob("*.npz")):
-        say(f"RESULT compare FAILED: file lists differ ({len(files)} vs {len(list(b.glob('*.npz')))})")
+    names = [[f.name for f in sorted(d.glob("*.npz")) if not (plant == "missing_file" and f.stem == "set_qn")]
+             for d in (a, b)]
+    if names[0] != expected_files() or names[1] != expected_files():
+        say(f"RESULT {tag} FAILED: the fixture files are not the expected {len(expected_files())} "
+            f"({len(names[0])} and {len(names[1])} found)")
         return False
-    for fa in files:
-        za = dict(np.load(fa))
-        zb = dict(np.load(fa if plant == "identical" else b / fa.name))
-        if plant == "one_bit" and fa.stem == "gusts":
-            zb["out_ustar"] = zb["out_ustar"].copy()
-            zb["out_ustar"][7] = np.nextafter(zb["out_ustar"][7], np.inf)
+    for fname in names[0]:
+        stem = fname[:-4]
+        za = dict(np.load(a / fname))
+        zb = _plant(plant, stem, za, dict(np.load((a if plant == "identical" else b) / fname)))
         if sorted(za) != sorted(zb):
             bad += 1
-            say(f"DIFF {fa.stem}: keys {sorted(set(za) ^ set(zb))}")
-        expect = r8_expected(fa.stem, za) if r8 else {}
+            say(f"DIFF {stem}: keys {sorted(set(za) ^ set(zb))}")
+        expect = r8_expected(stem) if r8 else {}
         for k in za:
             if k not in zb or za[k].shape != zb[k].shape or za[k].dtype != zb[k].dtype:
                 bad += 1
-                say(f"DIFF {fa.stem}/{k}: missing / shape / dtype")
-                continue
-            if k not in expect:
+                say(f"DIFF {stem}/{k}: missing / shape / dtype")
+            elif k not in expect:
                 if za[k].tobytes() != zb[k].tobytes():
                     bad += 1
-                    say(f"DIFF {fa.stem}/{k}")
-                continue
-            sl = expect[k]
-            xa, xb = (za[k], zb[k]) if sl is None else (za[k][..., sl], zb[k][..., sl])
-            ndiff = _ndiff(xa, xb)
-            if ndiff == 0:
-                bad += 1
-                say(f"NOT DIFFERENT {fa.stem}/{k}{'' if sl is None else f'[..., {sl}]'}: a default-REAL site "
-                    "was expected to change it")
+                    say(f"DIFF {stem}/{k}")
             else:
-                must += 1
-                say(f"expected difference {fa.stem}/{k}{'' if sl is None else f'[..., {sl}]'}: "
-                    f"{ndiff} of {xa.size} elements")
-            if sl is not None:                          # every other tracer slice must be bitwise
-                rest = [i for i in range(za[k].shape[-1]) if i != sl]
-                if za[k][..., rest].tobytes() != zb[k][..., rest].tobytes():
+                problems, ndiff, size = _r8_item(stem, k, expect[k], za, zb)
+                where = f"{stem}/{k}" + ("" if expect[k] is None else f"[..., {expect[k]}]")
+                for msg in problems:
                     bad += 1
-                    say(f"DIFF {fa.stem}/{k}: a tracer other than index {sl}")
-                # the differences lie in the region the routine writes (levels >= kstart_moist, its columns)
-                d = za[k][..., sl] != zb[k][..., sl]
-                act = np.zeros(d.shape, dtype=bool)
-                act[int(za["set_i_startidx"]) - 1:int(za["set_i_endidx"]), int(za["set_kstart_moist"]) - 1:] = True
-                if (d & ~act).any():
-                    bad += 1
-                    say(f"DIFF {fa.stem}/{k}: difference outside the active region")
-    tag = "compare-r8" if r8 else "compare"
+                    say(f"UNEXPECTED {where}: {msg}")
+                if not problems:
+                    must += 1
+                    say(f"expected difference {where}: {ndiff} of {size} elements")
+    if r8 and must != R8_EXPECTED_COUNT:
+        bad += 1
+        say(f"UNEXPECTED: {must} expected differences confirmed, {R8_EXPECTED_COUNT} required")
     if bad == 0:
-        say(f"RESULT {tag} BITWISE on every array of {len(files)} files"
-            + (f" except the {must} expected default-REAL differences, all present" if r8 else ""))
+        say(f"RESULT {tag} BITWISE on every array of {len(names[0])} files"
+            + (f" except the {must} expected default-REAL differences, all present and nowhere else" if r8 else ""))
     else:
         say(f"RESULT {tag} FAILED: {bad} problems")
     return bad == 0
 
 
 def selftest(d_oracle, d_r8):
-    """Planted controls (W7): each gate must reject what it is there to reject."""
+    """Planted controls (W7, review round 1): each gate must reject what it is there to reject."""
     res = dict(
         plain_one_bit=compare(d_oracle, d_oracle, plant="one_bit", quiet=True),
+        plain_missing_file=compare(d_oracle, d_oracle, plant="missing_file", quiet=True),
         r8_one_bit_in_unlisted_array=compare(d_oracle, d_r8, r8=True, plant="one_bit", quiet=True),
-        r8_listed_arrays_identical=compare(d_oracle, d_r8, r8=True, plant="identical", quiet=True))
+        r8_listed_arrays_identical=compare(d_oracle, d_r8, r8=True, plant="identical", quiet=True),
+        r8_wrong_promoted_inversion=compare(d_oracle, d_r8, r8=True, plant="wrong_value", quiet=True),
+        r8_qni_change_at_zero_tendency=compare(d_oracle, d_r8, r8=True, plant="wrong_place", quiet=True),
+        r8_missing_file=compare(d_oracle, d_r8, r8=True, plant="missing_file", quiet=True))
     for k, passed in res.items():
         print(f"selftest {k}: {'NOT REJECTED' if passed else 'rejected'}")
-    ok = not any(res.values()) and compare(d_oracle, d_oracle, quiet=True)
-    print(f"RESULT selftest {'3 planted failures rejected, clean pair accepted' if ok else 'FAILED'}")
+    ok = not any(res.values()) and compare(d_oracle, d_oracle, quiet=True) and compare(d_oracle, d_r8, r8=True,
+                                                                                         quiet=True)
+    print(f"RESULT selftest {f'{len(res)} planted failures rejected, clean pairs accepted' if ok else 'FAILED'}")
     return ok
 
 

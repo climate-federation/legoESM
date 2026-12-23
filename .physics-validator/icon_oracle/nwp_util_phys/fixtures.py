@@ -190,8 +190,9 @@ def phytend_inputs(name):
     """Inputs of one tracer_add_phytend case.  Columns come in 8 equal groups (ncol/8 each):
     0 nothing to clip; 1 hydrometeors over-consumed low down (vapour absorbs it); 2 vapour itself
     negative, rain large; 3 rain exhausted, snow reduced; 4 rain and snow exhausted; 5 exact
-    cancellation rho*q + dt*tend == 0; 6 signed zeros; 7 everything over-consumed, or (pdtime 1)
-    the 1e-20 arguments of set_qnr / set_qns."""
+    cancellation rho*q + dt*tend == 0; 6 signed zeros; 7 everything over-consumed with some negative
+    vapour coming in, or (pdtime 1) the 1e-20 arguments of set_qnr / set_qns.  Without convection
+    there are tiny negative vapour values in every group."""
     st = dict(PHYTEND_DEFAULT, **PHYTEND_CASES[name])
     lay = dict(dict(iqni=0, iqnr=0, iqns=0, iqnc=0, ininact=0), **LAYOUTS[st["gscp"]])
     ncol, nlev, nt, dt, mmax = st["ncol"], st["nlev"], lay["ntracer"], st["pdtime"], lay["iqm_max"]
@@ -272,6 +273,11 @@ def phytend_inputs(name):
         else:
             tend[c] = -rng.uniform(1.5, 4.0, tend[c].shape) * np.abs(rho[c][:, None] * tr[c, :, :5]) / dt - 1e-12
             tend[c, :, 0] = -0.2 * rho[c] * tr[c, :, 0] / dt
+            lev = rng.uniform(size=nlev) < 0.25                              # negative vapour coming in
+            tr[c, lev, 0] = -(10.0 ** rng.uniform(-17.0, -12.0, int(lev.sum())))
+    if not st["conv"]:                       # without convection qv itself only meets the last clip (iq_start = 1)
+        negv = rng.uniform(size=shp) < 0.06
+        tr[negv, 0] = -(10.0 ** rng.uniform(-17.0, -12.0, int(negv.sum())))
 
     nconv = 2
     conv = 10.0 ** rng.uniform(-9.0, -6.0, shp + (nconv,)) * (rng.uniform(size=shp + (nconv,)) > 0.2)
