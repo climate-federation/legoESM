@@ -315,6 +315,32 @@ def _ratio_cos(rm, rd):
     return ratio, cos
 
 
+#: ``dry_parity_eager`` probes: the bound on the COMPILED zero-moisture vs
+#: dry step, per field, relative to the dry field's max|.|.  Observed
+#: (MPAS NH, main #3040, fp64 CPU): the largest is w at step 1,
+#: 2.3e-15 / 1.3e-7 = 1.8e-8 (w is a small perturbation near rest, so its
+#: round-off is large RELATIVE to it); rho' 1.8e-10, theta' 1.5e-13,
+#: u 5e-19.  1e-6 keeps ~50x headroom over that; a compiled-only
+#: scheme divergence is O(1) relative.
+DRY_PARITY_COMPILED_REL = 1e-6
+
+
+def _compiled_excess(fa: dict, fb: dict, tag: str,
+                     rel: float | None = None) -> dict:
+    """``{"<field><tag> (compiled)": [max|diff|, max|dry|]}`` of the fields
+    of ``fa`` (zero moisture) and ``fb`` (dry) whose difference exceeds
+    ``rel`` (default :data:`DRY_PARITY_COMPILED_REL`) x the dry field's
+    max|.|; a missing, reshaped or non-finite field always counts."""
+    rel = DRY_PARITY_COMPILED_REL if rel is None else rel
+    out = {}
+    for k, (dmax, _) in _mismatch(fa, fb).items():
+        ref = float(np.max(np.abs(np.asarray(
+            getattr(fb[k], "data", fb[k]))))) if k in fb else 0.0
+        if not (math.isfinite(dmax) and dmax <= rel * ref):
+            out[f"{k}{tag} (compiled)"] = [dmax, ref]
+    return out
+
+
 def measure(name: str, *, model, dry_model, base, dry_base, dt: float,
             add_moisture: Callable, dry_equivalent: Callable,
             dynamics: Callable, response_fields: dict, condensate: tuple,
@@ -514,7 +540,18 @@ def measure(name: str, *, model, dry_model, base, dry_base, dt: float,
     # ``dry_parity_eager``: both sides re-stepped op by op (jax.disable_jit):
     # the SCHEME's arithmetic, without the backend compiling two
     # differently shaped step graphs (whose fusion rounds differently)
+    compiled_excess: dict = {}
     if dry_parity_eager:
+        # the COMPILED steps are still checked: per field, max|diff| at most
+        # DRY_PARITY_COMPILED_REL of the dry field's max|.| (fusion round-off
+        # of two differently shaped graphs), so a compiled-only divergence
+        # that eager execution does not reproduce still fails
+        dry1 = _step(dry_model, dry_base, fresh=True)
+        fd = _finite(name, "the dry step", dynamics(dry1))
+        fd2 = _finite(name, "the second dry step",
+                      dynamics(_step(dry_model, dry1)))
+        compiled_excess = {**_compiled_excess(fz, fd, ""),
+                           **_compiled_excess(fz2, fd2, "@2")}
         with jax.disable_jit():
             z1 = _step(model, base, fresh=True)
             fz = _finite(name, "the eager zero-moisture step", dynamics(z1))
@@ -537,11 +574,13 @@ def measure(name: str, *, model, dry_model, base, dry_base, dt: float,
     return MoistProbeResult(
         name=name, solver=solver_id(model), variant=variant,
         convention=convention, legs=out_legs,
-        dry_bitwise=not mismatch and not mismatch2,
+        dry_bitwise=not mismatch and not mismatch2 and not compiled_excess,
         dry_mismatch=tuple(f"{k}: max|diff|={v[0]:.3e} rms={v[1]:.3e}"
                            for k, v in mismatch.items())
         + tuple(f"{k} (second step): max|diff|={v[0]:.3e} rms={v[1]:.3e}"
-                for k, v in mismatch2.items()),
+                for k, v in mismatch2.items())
+        + tuple(f"{k}: max|diff|={v[0]:.3e} > {DRY_PARITY_COMPILED_REL:g} x "
+                f"max|dry|={v[1]:.3e}" for k, v in compiled_excess.items()),
         # both steps' signatures: a step-two mismatch is keyed "<field>@2"
         dry_maxdiff={**mismatch,
                      **{f"{k}@2": v for k, v in mismatch2.items()}},
