@@ -129,10 +129,9 @@ def run_radheat(lib, const, name):
         t, day = w["pflxsfcsw_t"], (fx["pi0"] > 0.0)[:, None]
         floor = out["pflxsfcsw_t"] == 0.1 * out["pflxsfcsw"][:, None]      # MAX returned its first operand
         cen.update({"tile_floor": t & day & floor, "tile_no_floor": t & day & ~floor})
-    nonfin = {key: int((~np.isfinite(v)).sum()) for key, v in arrs.items()
-              if key.startswith("out_") and name.startswith("nan_")}
-    print(f"CENSUS {name}: " + " ".join(f"{key}={int(np.sum(v))}" for key, v in cen.items())
-          + (f" nonfinite={ {key: v for key, v in nonfin.items() if v} }" if nonfin else ""))
+    if name.startswith("nan_"):                    # non-finite values ICON WROTE (the NaN prefill does not count)
+        cen["nonfinite_written"] = sum(int(np.sum(~np.isfinite(a[w[nm]]))) for nm, a in out.items())
+    print(f"CENSUS {name}: " + " ".join(f"{key}={int(np.sum(v))}" for key, v in cen.items()))
     return arrs, len(out) - len(undefined)
 
 
