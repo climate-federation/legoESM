@@ -32,6 +32,7 @@ GCC=/burg/opt/gcc-10.2.0
 FC=$GCC/bin/gfortran
 export LD_LIBRARY_PATH=$GCC/lib64:${LD_LIBRARY_PATH:-}
 export PYTHONDONTWRITEBYTECODE=1
+unset PYTHONOPTIMIZE   # the fixture generator relies on its assertions
 FLAGS_ORACLE="-O0 -ffp-contract=off"
 FLAGS_R8="-O0 -ffp-contract=off -fdefault-real-8"
 B=/burg-archive/glab/users/pg2328/_icon2_build/macv2_sp_simple_plumes

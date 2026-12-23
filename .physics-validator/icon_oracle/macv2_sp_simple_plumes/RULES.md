@@ -191,7 +191,7 @@ None is tested by a port yet: stage B tests them on the bank and revises them on
 |---|---|---|---|
 | T1 | `eta**(beta_a-1._wp)`, `(1._wp-eta)**(beta_b-1._wp)` | real exponent, real(8), -O0: two `pow` calls per level (`pow pow` in both profile routines) | glibc `pow` hook; form the exponent first |
 | T2 | `(lon1)**2`, `sig**2` | integer exponent 2: no call in the routine | `x * x` |
-| T3 | `lfactor**4` | integer exponent 4: one `__powidf2` call each (two per plume) | `(x*x)*(x*x)`. UNVERIFIED: libgcc's squaring order is recalled, not read; the wavelength fixtures decide |
+| T3 | `lfactor**4` | integer exponent 4: one `__powidf2` call per occurrence, two per evaluation of `ssa` (NWP: once per plume; AES: inside the column loop, per column and plume) | `(x*x)*(x*x)`. UNVERIFIED: libgcc's squaring order is recalled, not read; the wavelength fixtures decide |
 | T4 | `EXP`, `LOG`, `SIN`, `COS`; `SQRT(lfactor)` | glibc calls; `sqrtsd` inline | glibc hooks for `exp`, `log`, `sin`, `cos` in the compare; `jnp.sqrt` |
 | T5 | `MIN`/`MAX` (one `minsd`/`maxsd` per call; which operand wins a tie or a NaN is per site) | gfortran 10.2 -O0 | NWP :313 `eta = (0.0 > q) ? 0.0 : q`, then `(1.0 < eta) ? 1.0 : eta`, `q = z/15000`; AES :314 `m = (1.0 < q) ? 1.0 : q`, then `(0.0 > m) ? 0.0 : m`. Both give `-0.0` for `z = -0.0` (pinned by 3 negative zeros in the synthetic `out_nwp_aod_550`). NWP :433 and AES :376 `lfactor = (q < 1.0) ? q : 1.0`, `q = 700/lambda`. NWP :773 `(x_ref > 1e-6) ? x_ref : 1e-6`; :774 `v = (fac > 0.1) ? fac : 0.1`, then `(3.0 < v) ? 3.0 : v` |
 | T6 | NWP week: `iyear = INT(year) - 1849`; `iweek = 1 + FLOOR(REAL(doy-1)/REAL(ndays)*ntimes)` | stop unless `1 <= iweek <= 52` and `1 <= iyear <= nyears`; `nyears` is the file's dimension | integer index from static inputs; out of range raises |
@@ -202,7 +202,7 @@ None is tested by a port yet: stage B tests them on the bank and revises them on
 | T11 | rotation: `lon1 = COS(th)*dlon + SIN(th)*dlat`; `lat1 = -SIN(th)*dlon + COS(th)*dlat` | `-SIN(th)*dlon` is `-(SIN(th)*dlon)` | same order |
 | T12 | NWP `f1 = time_weight * ftr_weight * EXP(-(a*(lon1**2) + (b*(lat1**2))))` | left to right: `(tw*ftr)*exp` | NWP order |
 | T13 | AES `f1 = ftr_weight * EXP(-1._wp*(a*(lon1**2) + (b*(lat1**2))))`, cached; later `f1s = time_weight * f1` | `tw*(ftr*exp)`: not the NWP order; `f3 = f1`, `f4 = f2` bitwise (measured) | AES order; the cache test `f1(jcs,1) < 0` is state independent |
-| T14 | column weights `cw_an = f1*aod_spmx + f2*aod_spmx`; `cw_bg = f3*aod_fmbg + f4*aod_fmbg` | not factored | same |
+| T14 | column weights `cw_an = f1*aod_spmx + f2*aod_spmx`; `cw_bg = f3*aod_fmbg + f4*aod_fmbg` | not factored. NWP: the `f1..f4` of T12. AES: the TIME-WEIGHTED `f1s..f4s` of T13 (opt :365-372), not the cached factors | same, one form per variant |
 | T15 | profile: `prof(k) = (pow(eta, a-1) * pow(1-eta, b-1)) * dz(k)`; `beta_sum` summed from the lowest level up; NWP `prof = prof/beta_sum` if `z >= oro` else `0`; AES `prof = prof/beta_sum * z_beta`, `z_beta = MERGE(1, 0, z >= oro)` | the sum includes levels below `oro` | sequential sum over levels; one form per variant. Below the orography the forms differ for a non-finite quotient (AES keeps NaN, NWP writes 0) and in the sign of zero (a `-0.0` profile value stays `-0.0` in AES, becomes `+0.0` in NWP); neither case is in the bank (the AES per-plume value is a local) |
 | T16 | `aod_550(k,p) = prof(k)*cw_an`; `caod_sp += aod_550`; `caod_bg = 0.02`, `+= prof(k)*cw_bg` | plume loop outside, level loop inside, lowest level first | sequential sums in that order |
 | T17 | `dNovrN = LOG((1000*(caod_sp+caod_bg)) + 1)/LOG((1000*caod_bg) + 1)` | | same |
@@ -311,6 +311,12 @@ Prompts and answers: `icon_port_jobs/scope2/macv2_sp_simple_plumes/voteA_prompt.
 | codex review 3 | the `dNovrN` comparison note called `a - b == 0` bitwise | confirmed; it compares bytes |
 | codex review 3 | "the flag would be read uninitialised" overstated for the CPU build | confirmed; reworded |
 | codex review 3 | the negative-zero count was quoted from a job older than the corrected counter | confirmed; quoted from job 11922773 |
+| GLM review of the wrapper (commit 02293aac30) | first answer FIX with four points (shared `dz` orientation, reused optics buffers, the time-weight prefill, one datetime for two uses) on a condensed listing that had dropped the per-entry dummy arguments | all four refuted against the code (each call has its own entry and fresh buffers; kernels get `z`/`dz` bottom-up, interfaces `zf`/`dz_td` top-down; the interface cloud-number factor equals kernel `dNovrN/1e-6` bit for bit on the designed column); second answer on the full description: `VERDICT: SHIP` |
+| codex review 4 (job 11922783, commit 02293aac30, `reviewA4_codex.out`: FIX) | the committed manifest had no hashes of the banked files (it came from the `FIRST_BANK=1` job) | confirmed; replaced by the manifest of proof job 11922782 |
+| codex review 4 | `PYTHONOPTIMIZE` inherited by the job would remove the generator's assertions | confirmed as possible; the job unsets it |
+| codex review 4 | T14 read as if AES used the cached factors without the time weight | confirmed (wording); T14 names the factors per variant |
+| codex review 4 | T3: AES evaluates the two integer powers inside the column loop | confirmed; reworded |
+| codex review 4 | routine table: the NWP year index comes from the calendar year, not from the day of year | confirmed; note corrected |
 
 ## OPEN FOR COORDINATOR
 
@@ -352,13 +358,17 @@ Every choice below was made while implementing the voted design and then put to 
   build output `_icon2_build/macv2_sp_simple_plumes/out_<job>`.
 - Done: oracle harness, three builds, banked fixtures, coverage, stop cases, routine table (all flags false).
   Bank written by job 11922773 (commit 27ea2803a0), lines quoted under "Results".
-  Proof that a fresh build reproduces the committed bank: pending at this commit (the job runs on it); the next commit fills it in.
+  Proof that a fresh build reproduces the committed bank: job 11922782 (commit 02293aac30, log
+  `oracle_11922782.log`): `banked: RESULT compare BITWISE (170 arrays, 3 files)`, `RESULT compare BITWISE (170
+  arrays, 3 files)` twice (control build, coverage build), `RESULT aborts ALL STOPPED: 9 cases`,
+  `ORACLE_JOB_DONE`. `banked/manifest.txt` is that job's manifest (it lists the sha256 of the three banked files).
 - Rerun: `sbatch -o <log> --export=ALL,WT=<job tree>,EXPECT_SHA=<its HEAD>
   scripts/cluster/icon_physics/build_run_macv2sp_oracle.sbatch` (about 4 minutes). It rebuilds, regenerates and
   fails if the banked arrays or stop cases are missing or move (`FIRST_BANK=1` skips that, for re-banking only).
-- Reviews: codex three rounds, each FIX, every finding acted on (table above); the fourth round is named in the
-  coordinator report. GLM voted in all three vote rounds and reviewed the fixture design (vote round 2); its
-  review of the final wrapper could not be obtained (HTTP 429 on four attempts).
+- Reviews: codex four rounds, each FIX, every finding acted on (table above); no round found a wrong banked
+  value. GLM voted in all three vote rounds, reviewed the fixture design (vote round 2) and answered
+  `VERDICT: SHIP` on the wrapper and its caller as of commit 02293aac30 (see the table). Stage A is NOT at
+  "both SHIP on one commit": codex has not answered SHIP.
 - Next (stage B): one JAX module with BOTH variants at the hard limit, compared bitwise on `real.npz`,
   `synthetic.npz` and `clamp.npz`, entry by entry (time weights, `aod_550`, `dNovrN`, wavelength profiles,
   geometry factors, interfaces, cloud-number factor); a one-site mutant; then RULE 5 for the switches listed above.

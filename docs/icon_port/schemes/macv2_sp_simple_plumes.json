@@ -20,7 +20,7 @@
    "oracle_match": false,
    "differentiable": false,
    "tested": false,
-   "note": "stage A: compiled oracle and banked fixtures (.physics-validator/icon_oracle/macv2_sp_simple_plumes); no JAX port yet. NWP time weights: year index and week index from (day of year - 1) / days in year."
+   "note": "stage A: compiled oracle and banked fixtures (.physics-validator/icon_oracle/macv2_sp_simple_plumes); no JAX port yet. NWP time weights: year index from the calendar year, week index from (day of year - 1) / days in year."
   },
   {
    "file": "src/atm_phy_bcs/mo_bc_aeropt_splumes.f90",
