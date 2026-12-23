@@ -324,8 +324,10 @@ tier 1.
     (`jax.disable_jit`, the scheme's arithmetic op by op): jitted, XLA
     rounds the differently shaped q = 0 and dry step graphs differently
     (<= 3e-15 in w), while eager and `--xla_backend_optimization_level=0`
-    steps are bit-identical.  The eager scope is frozen
-    (`FROZEN_EAGER_DRY_PARITY`).
+    steps are bit-identical.  The COMPILED steps stay bounded too: per
+    field, max|diff| <= `DRY_PARITY_COMPILED_REL` (1e-6) x the dry field's
+    max|.| (observed worst: w at step 1, 1.8e-8).  The eager scope is
+    frozen (`FROZEN_EAGER_DRY_PARITY`).
   - A run resets a core's run-anchored state at its first step, as a
     production run starts: a first-step mass-fixer target snapshot (MPAS
     `anchor_mass_to_initial`) and a leapfrog core's previous level

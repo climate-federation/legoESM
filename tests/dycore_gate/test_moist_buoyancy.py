@@ -1338,3 +1338,19 @@ def test_eager_dry_parity_is_the_reviewed_scope():
                             and k.value.value is False)
                    for k in ast.walk(fn))}
     assert got == FROZEN_EAGER_DRY_PARITY, got
+
+
+def test_compiled_dry_parity_bound_rejects_a_real_divergence():
+    """The eager-parity probes still bound the COMPILED zero-moisture vs dry
+    step: the observed fusion round-off passes, a planted divergence, a
+    perturbation-scale error on a near-zero field, or a missing field fail."""
+    import numpy as np
+
+    import scripts.matrix.moist_buoyancy_probes as mbp
+    dry = {"w": np.full(8, 1.266e-7), "u": np.full(8, 20.0)}
+    ok = {"w": dry["w"] + 2.294e-15, "u": dry["u"].copy()}   # observed
+    assert mbp._compiled_excess(ok, dry, "") == {}
+    bad = {"w": dry["w"] * (1 + 1e-3), "u": dry["u"].copy()}
+    assert list(mbp._compiled_excess(bad, dry, "@2")) == ["w@2 (compiled)"]
+    assert mbp._compiled_excess({"w": dry["w"]}, dry, "")      # u missing
+    assert mbp._compiled_excess({**ok, "u": dry["u"] + 1e-4}, dry, "")
