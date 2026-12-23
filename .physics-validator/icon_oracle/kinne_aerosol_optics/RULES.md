@@ -181,9 +181,10 @@ Columns of `clim` (0-based):
 In every file case the coarse SW file and the coarse LW file carry DIFFERENT height profiles. ICON reads
 both into the same array (:330, :339), the LW file last; the banked `out_tab_z_km_aer_c_mo` is the LW one.
 
-Instrument check (not part of the bank; job 11922645 outputs, `clim`): in the regular columns 0, 1, 2, 9,
-10, 11 the sum over levels of `out_tau_sw` equals the time-blended coarse + fine column optical depth to
-a relative difference of at most 6e-16 on all 7 dates, as the normalisation of the profile requires.
+Instrument check (a physical invariant, not part of the build): because the profile is normalised over
+the model column, the sum over levels of `out_tau_sw` must equal the time-blended coarse + fine column
+optical depth. On the bank it does, in the regular columns of `clim` (0, 1, 2, 9, 10, 11) on all 7 dates,
+to 5.76e-16 relative (see Evidence); the designed columns 3-8 deviate as intended.
 
 ## Translation rules found so far
 
@@ -216,19 +217,19 @@ grid), K7, and the `tau /= 0` test of K10. K11 and K13 are state-independent.
 
 ## Evidence (stage A)
 
-Job 11922645 (node g064, job tree at `07635986a6a24d785a957d821af2a95ee0bc729f`, gfortran 10.2.0, glibc
-2.28, Xeon Gold 6226R, numpy 2.4.3), log
-`/burg-archive/glab/users/pg2328/_icon2_build/kinne_aerosol_optics/logs/kinne-oracle-11922645.out`:
+The bank was written by job 11922736 (node g064, job tree at `122279ac559d09d07ccb6bf4a00f2a30bb378da5`,
+gfortran 10.2.0, glibc 2.28, Xeon Gold 6226R, numpy 2.4.3), log
+`/burg-archive/glab/users/pg2328/_icon2_build/kinne_aerosol_optics/logs/kinne-oracle-11922736.out`:
 
 ```text
 patch: 33a34 >   PUBLIC :: t_ext_aeropt_kinne, ext_aeropt_kinne, pre_year, is_transient, lev_clim, dz_clim, rdz_clim, imonth_beg, imonth_end
-built oracle: 798c7bdd11a26cf1  flags='-O0 -ffp-contract=off'
-built r8: 798c7bdd11a26cf1  flags='-O0 -ffp-contract=off -fdefault-real-8'
-built cov: b6f0c9e63b285013  flags='-O0 -ffp-contract=off --coverage'
-built chk: 739af524cc49a8e8  flags='-O0 -ffp-contract=off -fcheck=bounds -finit-real=snan -finit-integer=-99999'
+built oracle: e867beb5e1157de8  flags='-O0 -ffp-contract=off'
+built r8: e867beb5e1157de8  flags='-O0 -ffp-contract=off -fdefault-real-8'
+built cov: 747a22607494e910  flags='-O0 -ffp-contract=off --coverage'
+built chk: 6ccfc9a19d4c3694  flags='-O0 -ffp-contract=off -fcheck=bounds -finit-real=snan -finit-integer=-99999'
 case clim: 7 dates, (7, 12, 26, 14) tau_sw, month slots 0..13, dz_clim 500.0, arrays with NaN: []
 case transient: 3 dates, (3, 4, 26, 14) tau_sw, month slots 0..13, dz_clim 400.0, arrays with NaN: []
-case coupler: 1 dates, (1, 4, 26, 14) tau_sw, month slots 1..1, dz_clim 500.0, arrays with NaN: []
+case coupler: 2 dates, (2, 4, 26, 14) tau_sw, month slots 1..1, dz_clim 500.0, arrays with NaN: []
 case subrange: 1 dates, (1, 6, 26, 14) tau_sw, month slots 0..13, dz_clim 500.0, arrays with NaN: []
 case bands53: 2 dates, (2, 3, 26, 5) tau_sw, month slots 0..13, dz_clim 500.0, arrays with NaN: []
 case blocks: 1 dates, (1, 6, 26, 14) tau_sw, month slots 0..13, dz_clim 500.0, arrays with NaN: []
@@ -237,37 +238,63 @@ case nan_piz0: 1 dates, (1, 2, 26, 14) tau_sw, month slots 0..13, dz_clim 500.0,
 case tiw_gregorian: 75 dates, weights only, arrays with NaN: []
 case tiw_365: 60 dates, weights only, arrays with NaN: []
 case tiw_360: 60 dates, weights only, arrays with NaN: []
-RESULT fixtures 11 cases written to .../out/kinne_11922645/fix_oracle
+RESULT fixtures 11 cases written to .../out/kinne_11922736/fix_oracle
 RESULT compare fix_oracle vs fix_r8: BITWISE (11 cases, 507 arrays)
 RESULT compare fix_oracle vs fix_cov: BITWISE (11 cases, 507 arrays)
 RESULT compare fix_oracle vs fix_chk: BITWISE (11 cases, 507 arrays)
 RESULT coverage set_bc_aeropt_kinne (ICON lines 372-677): 106 executable lines, 3 never executed, 1 lines with a branch never taken
 RESULT coverage calculate_time_interpolation_weights (ICON lines 44-122): 38 executable lines, 0 never executed, 0 lines with a branch never taken
-RESULT fixture bytes 2194086	total
-ORACLE_JOB_DONE .../out/kinne_11922645
+RESULT fixture bytes 2217789	total
 ```
 
-The bank is that job's `fix_oracle` directory, its `manifest.txt` (sha256 of every source, library and
-case) and `coverage.txt`: 2,210,108 bytes in total (`du -sb banked`), 2,194,086 of them the 11 `.npz`.
-The kernel ran 20 times (7 + 3 + 1 + 1 + 2 + 2 + 3 + 1), the weights function 250 times (gcov call counts).
+That job ended `ORACLE_JOB_FAILED` on one gate only, as it had to: the bank committed at that commit was
+the previous one (`RESULT compare banked vs fix_oracle: 168 DIFFER`, `GATE FAILED: banked fixtures differ
+from this build`), which also shows that the comparison can fail. The bank in this directory is that
+job's `fix_oracle`, `manifest.txt` and `coverage.txt`; the confirming rerun at the commit that holds the
+bank is quoted in HANDOFF.
 
-ICON's reader was really exercised: the log shows, per case, `Allocating Kinne aerosols for months 0 to 13`
-(3 to 6 in `short`, 1 to 1 in `coupler`) and the file names it asked for, e.g.
+Size of the bank: 2,233,811 bytes in total (`du -sb banked`), 2,217,789 of them the 11 `.npz`
+(`clim` 888 kB, `transient` 327 kB, `blocks` 306 kB, `subrange` 264 kB, `short` 168 kB, `nan_piz0` 106 kB,
+`bands53` 91 kB, `coupler` 59 kB, the three weight tables 8 kB).
+
+Counts (gcov call counts of the coverage build): the kernel ran 21 times (7 + 3 + 2 + 1 + 2 + 2 + 3 + 1,
+`blocks` being one date in two blocks); the weights function ran 252 times, of which 215 are banked
+records (195 dates in the three weight tables, 20 dates of the kernel cases), 21 are the kernel's own
+calls and 16 are `su_`'s.
+
+The library hash of a rebuild differs from the manifest's although the source is the same: the patched
+ICON file is compiled from a path that contains the job id, and gfortran stores that path in the library.
+The `oracle` and `r8` libraries of one job are byte-identical to each other.
+
+ICON's reader was really exercised: the log shows, per case, `Allocating Kinne aerosols for months  0 to 13`
+(`3 to  6` in `short`, `1 to  1` in `coupler`) and the file names it asked for, e.g.
 `bc_aeropt_kinne_sw_b14_fin_2020.nc`, `_2021.nc`, `_2022.nc` in `transient`.
 
 Branch counts of the kernel in the coverage build, all cases together (gcov, ICON line numbers):
 
 | line | test | true | false |
 |---|---|---|---|
-| 432 | `PRESENT(opt_from_coupler)` | 17 | 3 |
-| 471 / 559 / 600 | `from_coupler` | 1 | 19 |
-| 477 | `kindex <= lev_clim`, coupler path | 93 | 11 |
+| 432 | `PRESENT(opt_from_coupler)` | 18 | 3 |
+| 471 / 559 / 600 | `from_coupler` | 2 | 19 |
+| 477 | `kindex <= lev_clim`, coupler path | 186 | 22 |
 | 491 | `kindex <= lev_clim`, file path | 2629 | 517 |
-| 520 | `zq_int <= 0` (coarse) | 28 | 97 |
-| 547 | `zq_int <= 0` (fine) | 21 | 104 |
-| 652, 662 | `tau /= 0` | 31407 | 12689 |
-| 436 | stale-data abort | 0 | 20 |
-| time interpolation :64 | first half of the month | 151 | 99 |
+| 520 | `zq_int <= 0` (coarse) | 28 | 101 |
+| 547 | `zq_int <= 0` (fine) | 21 | 108 |
+| 652, 662 | `tau /= 0` | 32623 | 12929 |
+| 436 | stale-data abort | 0 | 21 |
+| time interpolation :64 | first half of the month | 151 | 101 |
+
+Instrument checks on the bank (numpy on the committed `.npz`, not part of the build job):
+- `clim`, regular columns 0, 1, 2, 9, 10, 11, all 7 dates: the largest relative difference between the sum
+  over levels of `out_tau_sw` and the blended coarse + fine column optical depth is 5.76e-16.
+- `coupler`: the four results are bitwise identical on the two dates, whose weights differ
+  (weight1 0.971 with slots 8, 9 and 0.518 with slots 2, 3).
+- `nan_piz0`: 368 NaN in `out_cg_sw`, exactly the 368 places where `out_tau_sw /= 0` and `out_piz_sw = 0`.
+- `out_rdz_clim == 1.0 / out_dz_clim` exactly in all 8 kernel cases (0.002 and 0.0025).
+- A lookup clamped at the table top instead of returning 0 would change at least one column in every
+  kernel case (columns with a level above the table and a non-zero top bin: `bands53` 0; `blocks` 1, 2, 4;
+  `clim` 2, 9; `coupler` 2; `nan_piz0` 0, 1; `short` 0; `subrange` 1, 2, 4; `transient` 1).
+- `subrange`: columns 0, 1, 4, 5 hold -999 everywhere, columns 2, 3 nowhere.
 
 ## UNCOVERED
 
@@ -286,7 +313,7 @@ Ported routine `set_bc_aeropt_kinne`, from `banked/coverage.txt` and by construc
   profile shapes are synthetic; the physical band order (which wavelength each of the 14 / 16 bands is)
   plays no role in the kernel and is a wiring matter.
 
-`calculate_time_interpolation_weights`: all 38 executable lines and both arms executed (250 calls, three
+`calculate_time_interpolation_weights`: all 38 executable lines and both arms executed (252 calls, three
 calendars). Not exercised: dates mtime rejects, calendars other than mtime's three.
 
 Routines that are not ported, for the record (`banked/coverage.txt`): `shift_months_bc_aeropt_kinne` never
