@@ -40,7 +40,7 @@
    "oracle_match": false,
    "differentiable": false,
    "tested": false,
-   "note": "to port (stage A: compiled oracle banked): the reset of the diagnostic cloud fields above kstart_moist :229-240 followed by the sanity-check call :434-447, as one kernel entry that defines all levels (vote Q4). Not here: tfac = foealfcu(T) :269-275 - not ported, replaced by repo legoesm.atmosphere.physics._ifs_thermo.foealfcu (the ported function, matched to compiled ICON by the tiedtke_bechtold oracle, banked foe_foealfcu); the scheme dispatch and the default inversion index, already in clouds/icon_cloud_cover.py (run_icon_koe_columns, icon_cover_cosmo, icon_cloud_cover_simple); inversion_height_index (scheme nwp_util_phys); cloud_diag with its tot_cld(qi) = 0 :420 and the FSD call (scheme nwp_cloud_diag_fsd); ART dusty cirrus (not compiled)."
+   "note": "to port (stage A: compiled oracle banked): the reset of the diagnostic cloud fields above kstart_moist :229-240 followed by the sanity-check call :434-447, as one kernel entry that defines all levels (vote Q4). Not here: the SELECT CASE over inwp_cldcover :243-432 - a static selection, left to wiring; the schemes of cases 0, 1, 3, 5 are converted as separate functions in clouds/icon_cloud_cover.py, the repo has no dispatcher over inwp_cldcover; tfac = foealfcu(T) :269-275 - not ported, replaced by repo legoesm.atmosphere.physics._ifs_thermo.foealfcu (the converted function, compared with compiled ICON by the tiedtke_bechtold oracle when given ICON's native constants); inversion_height_index (scheme nwp_util_phys); cloud_diag with its tot_cld(qi) = 0 :420 and the FSD call (scheme nwp_cloud_diag_fsd); ART dusty cirrus (not compiled)."
   },
   {
    "file": "src/atm_phy_nwp/mo_nwp_cldcov_interface.f90",

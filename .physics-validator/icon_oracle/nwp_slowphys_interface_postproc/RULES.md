@@ -19,7 +19,7 @@ One row per SUBROUTINE / FUNCTION of the three files (also `docs/icon_port/schem
 | `nwp_convection` | conv:69 | port the interface arithmetic (blocks below); the rest is framework |
 | `nwp_gwdrag` | gw:52 | port the SSO part; the non-orographic part is already in the repo; precipitation sum not ported |
 | `nwp_cldcov_init` | cldcov:98 | not applicable - configuration copy and OpenACC guards, no arithmetic |
-| `nwp_cldcov` | cldcov:130 | port the reset above `kstart_moist` plus the sanity-check call; dispatch already in the repo |
+| `nwp_cldcov` | cldcov:130 | port the reset above `kstart_moist` plus the sanity-check call; the scheme selection is static and left to wiring |
 | `nwp_cldcov_sanity_check` | cldcov:512 | port (whole routine) |
 
 Block by block, with what the oracle compiles (`extract.py` copies these line ranges byte for byte):
@@ -34,7 +34,7 @@ Block by block, with what the oracle compiles (`extract.py` copies these line ra
 | conv :541-546 | SPPT pointer for cumastrn | no | out by scope vote V2f |
 | conv :565-648 | `CALL cumastrn` | no | converted already (`nwp_tiedtke_bechtold`) |
 | conv :654-814 | one contiguous block: `ddt_temp_pconv = (z_dtdt - z_dtdt_sv) cpd/cvd` (:660-666); detrained ice to liquid where the ice tendency is positive and T > 256.15 K, with its latent heat (:676-699); SBM branch `inwp_gscp == 8`, two arms on `ldetrain_conv_prec` (:721-757); rain / snow split of the surface convective precipitation (:761-769); convective gust (:775-791); running maxima `lpi_con_max`, `mlpi_con_max`, `lfd_con_max` (:794-812) | `conv_post.inc`, entry `oracle_conv_post` | port (vote Q1); which pieces the kernel offers is settled in stage B (see OPEN FOR COORDINATOR 1, 2) |
-| conv, `#ifdef __MSGWAM` blocks | gravity-wave source coupling | not compiled (macro undefined, as in ICON's default build) | not applicable |
+| conv, `#ifdef __MSGWAM` blocks | gravity-wave source coupling | not compiled (the macro is not defined in the oracle build) | not applicable |
 | gw :117-129 | `ssolim(jk)`: 0.05 m/s2 up to a nominal full-level height of 20 km, `0.05 exp(-1e-4 (zf - 20000))` above, from `vct_a` and `nshift_total` | `gw_ssolim.inc`, entry `oracle_sso_post` | port |
 | gw :151-178 | `CALL sso` | no | converted already (`nwp_sso_lott_miller`) |
 | gw :180-205 | SSO tendencies: top layer x 0.125, then `SIGN(MIN(ssolim(jk), ABS(x)), x)` | `gw_sso_post.inc`, same entry | port (this is what the SSO port's record D7 left out) |
@@ -44,8 +44,8 @@ Block by block, with what the oracle compiles (`extract.py` copies these line ra
 | gw :281-304 | SPPT perturbation of both drags | no | out by scope vote V2f |
 | cldcov :98-127 | `nwp_cldcov_init` | no | not applicable |
 | cldcov :229-240 | above `kstart_moist`: `tot_cld(qv) = qv`, `tot_cld(qc) = tot_cld(qi) = clc = 0` | `cldcov_reset.inc`, entry `oracle_cldcov` | port (vote Q4) |
-| cldcov :243-432 | scheme dispatch (`inwp_cldcover`) | no | already in `clouds/icon_cloud_cover.py` |
-| cldcov :269-275 | `tfac = foealfcu(T)` | no | not ported here - replaced by repo `legoesm.atmosphere.physics._ifs_thermo.foealfcu`, the converted ICON function, matched to the compiled `mo_cufunctions.foealfcu` by the convection oracle (`tiedtke_bechtold/oracle_wrapper.f90:134`, bank `foe_foealfcu`, 18024 temperatures) (vote R9) |
+| cldcov :243-432 | `SELECT CASE (inwp_cldcover)`: static selection among the cloud schemes, no arithmetic of its own | no | not part of this kernel (the selected scheme's output is its input). The schemes of cases 0, 1, 3, 5 are converted as separate functions in `clouds/icon_cloud_cover.py` (`icon_cloud_cover_simple`, `icon_cldcov_koe`, `icon_cover_cosmo`); case 4 (`cloud_diag`) is scheme `nwp_cloud_diag_fsd`. The repo has no dispatcher over `inwp_cldcover` (codex round 5); choosing a scheme is wiring |
+| cldcov :269-275 | `tfac = foealfcu(T)` | no | not ported here - replaced by repo `legoesm.atmosphere.physics._ifs_thermo.foealfcu`, the converted ICON function; given ICON's native constants (`icon_thermo()`, triple point 273.16 K) it is compared with the compiled `mo_cufunctions.foealfcu` by the convection oracle (`tiedtke_bechtold/oracle_wrapper.f90:134`, `port/compare_port.py:38`, bank `foe_foealfcu`, 18024 temperatures) (vote R9) |
 | cldcov :278-305 | inversion height index or its default `nlev` | no | `inversion_height_index` belongs to scheme `nwp_util_phys`; the default is in `icon_cloud_cover.py` (`kcinv = nlev`) |
 | cldcov :420 | `tot_cld(qi) = 0` in the `cloud_diag` arm (`inwp_cldcover = 4`) | no | belongs to that arm (scheme `nwp_cloud_diag_fsd`); for this kernel it is an input condition |
 | cldcov :434-447 | `CALL nwp_cldcov_sanity_check` | `cldcov_call.inc`, same entry | port |
@@ -145,7 +145,7 @@ All jobs: gfortran 10.2.0, glibc 2.28, Xeon Gold 6226R; logs in
 | 11922733 | b6c874499f | after review round 2 and vote R10 (signed-zero cells): THE BANKED RUN (node g207) |
 | 11922750 | 60f9cc96f1 | the banking commit rebuilt on another node (g064): `RESULT compare fix_oracle vs fixtures: 364/364 items (arrays of 36 files + meta.json) BITWISE equal` |
 | 11922769 | 8bd474e6dd | the same gates after review round 3: 364/364 items bitwise against the committed bank; `RESULT negative control: compare exits 4 on exactly the flipped array` |
-| see HANDOFF | the last code commit of stage A | the same gates after review round 4 |
+| 11922778 | d3d17e305d | THE LAST CODE COMMIT of stage A (node g064), after review round 4: `RESULT compare fix_oracle vs fix_r8: 364/364 items ... BITWISE equal`, `RESULT compare fix_oracle vs fixtures: 364/364 items ... BITWISE equal`, `RESULT negative control: compare exits 4 on exactly the flipped array`, census 38 sites, coverage total 0 |
 
 Decisive lines of job 11922733 (the banked run):
 
@@ -227,7 +227,7 @@ Round 2, decisions that came up while the harness was written and reviewed (prom
 | R7 | default double precision only, mixed precision UNCOVERED (A) or a mixed-precision arm now (B) | A | A | A | A |
 | R8 | zero resets conv :349-362: add to the oracle (A) or record "already in the repo seam" (B) | B | B | B | B |
 | R9 | `tfac = foealfcu(T)`: compile again here (A) or "replaced by repo `_ifs_thermo.foealfcu`" (B) | B | B | B | B |
-| R10 | signed-zero pairs at the MIN / MAX sites that can receive them: add cells and rebank (A) or state "unobservable on the bank" (B) | A | no answer (HTTP 429, 4 attempts) | A | A |
+| R10 | signed-zero pairs at the MIN / MAX sites that can receive them: add cells and rebank (A) or state "unobservable on the bank" (B) | A | no answer (HTTP 429, repeated attempts) | A | A |
 
 Decisions named by the voters and taken over without a separate vote because they were forced by the method
 (all three agreed in substance): constants only from the compiled `mo_physical_constants`; conv :188-192
@@ -241,7 +241,8 @@ extracted verbatim; the index guards O9; `nwp_cldcov_init` classified as configu
 | 2 | b0ffb55543 | FIX, 2 of the 6 half done + 8 new (job 11922714) | no answer (HTTP 429) | all acted on, see below |
 | 3 | 60f9cc96f1 | FIX: 3 of the round-2 items incomplete + 2 statements in this file (job 11922751) | no answer (HTTP 429); the Gemini stand-in failed too (job 11922753, 403 permission denied) | all acted on, see below |
 | 4 | 8bd474e6dd | FIX: round 3 resolved, 2 new (job 11922770) | no answer (HTTP 429) | both acted on, see below |
-| 5 | see HANDOFF | see HANDOFF | see HANDOFF | |
+| 5 | d3d17e305d | FIX: round 4 resolved, 2 statements of this file wrong (job 11922779) | no answer (HTTP 429) | both corrected, see below |
+| 6 | the commit that adds this row | see HANDOFF | no answer (HTTP 429) | |
 
 Codex round 1, each finding measured before acting:
 
@@ -296,6 +297,14 @@ Codex round 4 (on 8bd474e6dd; "All five round-3 findings are resolved"), each ch
 2. `compare` printed a wrong "equal / total" count when the array names of a file differ (the exit status was
    right). Fixed: such a file counts as one item.
 
+Codex round 5 (on d3d17e305d; "Both round-4 findings are resolved"), each checked with grep:
+
+1. The Scope table credited `icon_cloud_cover.py` with the scheme dispatch. It holds the schemes as separate
+   functions and no dispatcher over `inwp_cldcover` (only `icon_cloud_cover_simple` takes 0 or 5). Corrected,
+   also in the routine table.
+2. OPEN FOR COORDINATOR 7 said the 273.15 / 273.16 K difference of the liquid fraction is recorded in
+   `icon_cloud_cover.py`. It is not; the item now states it as an unmeasured finding.
+
 ## OPEN FOR COORDINATOR
 
 1. Constant-pressure against constant-volume heating. ICON's interface returns `ddt_temp_pconv` multiplied by
@@ -316,11 +325,13 @@ Codex round 4 (on 8bd474e6dd; "All five round-3 findings are resolved"), each ch
    branch of `gwdrag_wms` the repo does not have.
 6. The SSO cap profile needs the nominal half-level heights `vct_a`. No ICON production table is in the repo;
    the kernel will take the heights as an input, the fixtures use the SSO oracle's own grids.
-7. `nwp_cldcov` :273: the lane seam `icon_cloud_cover.koe_liquid_fraction` (smooth, 273.15-based) and the
-   converted `_ifs_thermo.foealfcu` (bitwise ICON, 273.16-based) are two forms of the same input; the
-   difference is recorded in `icon_cloud_cover.py`. Nothing changed here.
+7. Finding, existing code, nothing changed here: `nwp_cldcov` :273 feeds the Koehler scheme `foealfcu(T)`, a
+   quadratic ramp between 235.16 K and 273.16 K (ICON `rtt` = 273.16, mo_cuparameters.f90:956, :1552-1558). The
+   repo's lane seam `icon_cloud_cover.koe_liquid_fraction` ramps between `T_freeze - 38` = 235.15 K and
+   273.15 K. I found no measurement of that 0.01 K shift against ICON (the numbers in `icon_cloud_cover.py`
+   :740-742 compare the smooth and the hard form of the repo's own function; codex round 5).
 8. GLM answered both vote rounds Q1-Q12 and R1-R9 but was rate-limited (HTTP 429) for vote R10 and for the
-   harness review (4 and 5 attempts over about 40 minutes, thirteen agents sharing the quota). R10 is decided
+   harness review (about ten attempts in all over roughly an hour, thirteen agents sharing the quota). R10 is decided
    2 of 3 (Claude and codex agree). The harness therefore has codex's review only: the stage-B agent should
    ask GLM to review `oracle_wrapper.f90` and `run_oracle.py` once the quota allows, or the coordinator may
    prefer the Gemini reviewer (`review.sbatch agy`).
@@ -347,7 +358,14 @@ Done, with the proof:
   `RESULT compare fix_oracle vs fixtures: 364/364 items ... BITWISE equal`,
   `RESULT census fix_oracle: 38 sites (expected 38); sites with an arm never taken: none`,
   `RESULT coverage total: 0 uncovered lines / source branches in the extracted ICON code`.
-- Gates on the last code commit of stage A and the last review round: HANDOFF_LAST
+- Last code commit of stage A: d3d17e305d. Job 11922778 on it (log `oracle-11922778.log`):
+  `RESULT compare fix_oracle vs fix_r8: 364/364 items (arrays of 36 files + meta.json) BITWISE equal`,
+  `RESULT compare fix_oracle vs fixtures: 364/364 items (arrays of 36 files + meta.json) BITWISE equal`,
+  `SLOWPHYS_ORACLE_JOB_DONE`. Later commits change RULES.md and the routine-table notes only.
+- Review: codex five rounds on the harness (FIX each time, with fewer and smaller items; every item acted on,
+  Review record above); round 6 on the documentation: see the last line of this section. GLM voted in both
+  vote rounds but could not be reached for R10 and for the harness review (HTTP 429 throughout); the Gemini
+  stand-in failed with a permission error (job 11922753).
 
 Next (stage B, hard port; nothing of it exists yet):
 
@@ -368,5 +386,7 @@ Open votes: none. Decided 2 of 3 with GLM silent: R10. Harness review by GLM is 
 did the review rounds listed above.
 
 OPEN FOR COORDINATOR: the eight items of the section above (cp against cv heating; SBM branch; `nwp_con_gust`
-shared with `nwp_util_phys`; the SSO record D7; gw :219-231 not ported; `vct_a` as an input; the two forms of
-`tfac`; GLM's missing harness review).
+shared with `nwp_util_phys`; the SSO record D7; gw :219-231 not ported; `vct_a` as an input; the 0.01 K shift of
+the lane's liquid fraction; GLM's missing harness review).
+
+Codex round 6: ROUND6_VERDICT
