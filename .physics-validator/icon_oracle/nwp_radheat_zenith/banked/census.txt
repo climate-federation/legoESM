@@ -1,0 +1,32 @@
+CENSUS rh_tiles: tqv>15=13 tqv<=15=19 tqv<1=8 tqv>10=18 path<1.008e-3=426 path>0.30119=164 path_between=210 ptrmsw_sfc<1e-3=7 3cosmu0<0.25=19 night=5 tsfc=tsfctrad=7 trsol_clr<1e-3=7 tile_floor=10 tile_no_floor=32
+CENSUS rh_tiles_calc_trsolclr: tqv>15=12 tqv<=15=20 tqv<1=8 tqv>10=18 path<1.008e-3=426 path>0.30119=164 path_between=210 ptrmsw_sfc<1e-3=7 3cosmu0<0.25=19 night=5 tsfc=tsfctrad=7 trsol_clr<1e-3=7 tile_floor=15 tile_no_floor=27
+CENSUS rh_tiles_calc_trsolclr_absent: tqv>15=15 tqv<=15=17 tqv<1=8 tqv>10=18 path<1.008e-3=426 path>0.30119=164 path_between=210 ptrmsw_sfc<1e-3=6 3cosmu0<0.25=19 night=5 tsfc=tsfctrad=7 trsol_clr<1e-3=6 tile_floor=13 tile_no_floor=29
+CENSUS rh_tiles_slope1: tqv>15=14 tqv<=15=18 tqv<1=8 tqv>10=18 path<1.008e-3=426 path>0.30119=164 path_between=210 ptrmsw_sfc<1e-3=7 3cosmu0<0.25=19 night=5 tsfc=tsfctrad=7 trsol_clr<1e-3=7 solrad=0.1=7 solrad=diff=4 solrad=dn=21 cosmu0<1e-5=7 ratio>10=6 shaded=0
+CENSUS rh_tiles_slope3: tqv>15=12 tqv<=15=20 tqv<1=8 tqv>10=18 path<1.008e-3=426 path>0.30119=164 path_between=210 ptrmsw_sfc<1e-3=7 3cosmu0<0.25=19 night=5 tsfc=tsfctrad=7 trsol_clr<1e-3=7 solrad=0.1=8 solrad=diff=4 solrad=dn=20 cosmu0<1e-5=7 ratio>10=7 shaded=17
+CENSUS rh_onetile_lists: tqv>15=14 tqv<=15=18 tqv<1=8 tqv>10=18 path<1.008e-3=426 path>0.30119=164 path_between=210 ptrmsw_sfc<1e-3=7 3cosmu0<0.25=19 night=5 tsfc=tsfctrad=7 trsol_clr<1e-3=7
+CENSUS rh_onetile_lists_slope1: tqv>15=13 tqv<=15=19 tqv<1=8 tqv>10=18 path<1.008e-3=426 path>0.30119=164 path_between=210 ptrmsw_sfc<1e-3=6 3cosmu0<0.25=19 night=5 tsfc=tsfctrad=7 trsol_clr<1e-3=6 solrad=0.1=10 solrad=diff=4 solrad=dn=18 cosmu0<1e-5=7 ratio>10=6 shaded=0
+CENSUS rh_minimal: tqv>15=10 tqv<=15=22 tqv<1=8 tqv>10=18 path<1.008e-3=426 path>0.30119=164 path_between=210 ptrmsw_sfc<1e-3=7 3cosmu0<0.25=19 night=5 tsfc=tsfctrad=7
+CENSUS rh_minimal_noflux: tqv>15=11 tqv<=15=21 tqv<1=8 tqv>10=18 path<1.008e-3=426 path>0.30119=164 path_between=210 ptrmsw_sfc<1e-3=7 3cosmu0<0.25=19 night=5 tsfc=tsfctrad=7
+CENSUS rh_no_nh_corr_absent: tqv>15=10 tqv<=15=22 tqv<1=8 tqv>10=18 path<1.008e-3=426 path>0.30119=164 path_between=210 ptrmsw_sfc<1e-3=7 3cosmu0<0.25=19 night=5 tsfc=tsfctrad=7
+CENSUS rh_no_nh_corr_false: tqv>15=11 tqv<=15=21 tqv<1=8 tqv>10=18 path<1.008e-3=426 path>0.30119=164 path_between=210 ptrmsw_sfc<1e-3=7 3cosmu0<0.25=19 night=5 tsfc=tsfctrad=7 trsol_clr<1e-3=7
+CENSUS rh_thresholds_klev1: tqv>15=9 tqv<=15=23 tqv<1=7 tqv>10=17 path<1.008e-3=47 path>0.30119=8 path_between=9 ptrmsw_sfc<1e-3=8 3cosmu0<0.25=19 night=5 tsfc=tsfctrad=7 trsol_clr<1e-3=8 tile_floor=16 tile_no_floor=26
+CENSUS rh_subrange: tqv>15=13 tqv<=15=15 tqv<1=4 tqv>10=18 path<1.008e-3=348 path>0.30119=164 path_between=188 ptrmsw_sfc<1e-3=5 3cosmu0<0.25=16 night=3 tsfc=tsfctrad=5 trsol_clr<1e-3=5 tile_floor=9 tile_no_floor=31
+CENSUS nan_dry_column: tqv>15=0 tqv<=15=32 tqv<1=32 tqv>10=0 path<1.008e-3=426 path>0.30119=164 path_between=210 ptrmsw_sfc<1e-3=8 3cosmu0<0.25=19 night=5 tsfc=tsfctrad=7 trsol_clr<1e-3=8 tile_floor=4 tile_no_floor=38 nonfinite_written=0
+CENSUS steps_static: calls=12 dark=0 floor0.05=0 zsmu0<0=0
+CENSUS steps_izenith3: calls=5 dark=85 floor0.05=0 zsmu0<0=85
+CENSUS steps_izenith4_day: calls=5 dark=116 floor0.05=13 zsmu0<0=116
+CENSUS steps_izenith4_newyear: calls=2 dark=46 floor0.05=2 zsmu0<0=46
+CENSUS steps_izenith4_isolrad2: calls=2 dark=56 floor0.05=3 zsmu0<0=56
+CENSUS steps_izenith4_nozsct: calls=2 dark=42 floor0.05=4 zsmu0<0=42
+CENSUS steps_izenith4_scm: calls=2 dark=0 floor0.05=0 zsmu0<0=0
+CENSUS steps_izenith4_nint_ms: calls=2 dark=42 floor0.05=5 zsmu0<0=42
+CENSUS heat_static: calls=21 dark=0 floor0.05=0 zsmu0<0=0 slp=0=432 slp>0=0 shade=0=0 shade=1=624
+CENSUS heat_izenith3_5: calls=6 dark=0 floor0.05=0 zsmu0<0=98 slp=0=240 slp>0=0 shade=0=0 shade=1=240
+CENSUS heat_izenith4: calls=6 dark=0 floor0.05=0 zsmu0<0=137 slp=0=288 slp>0=0 shade=0=0 shade=1=288
+CENSUS heat_izenith4_slope1: calls=4 dark=0 floor0.05=0 zsmu0<0=101 slp=0=96 slp>0=96 shade=0=0 shade=1=192
+CENSUS heat_izenith4_slope3: calls=4 dark=0 floor0.05=0 zsmu0<0=111 slp=0=100 slp>0=92 shade=0=147 shade=1=45
+CENSUS heat_izenith4_slope3_nhori7: calls=3 dark=0 floor0.05=0 zsmu0<0=68 slp=0=65 slp>0=79 shade=0=91 shade=1=53
+CENSUS heat_izenith4_slope2: calls=1 dark=0 floor0.05=0 zsmu0<0=22 slp=0=0 slp>0=0 shade=0=0 shade=1=0
+CENSUS heat_izenith4_isolrad2: calls=2 dark=0 floor0.05=0 zsmu0<0=40 slp=0=96 slp>0=0 shade=0=0 shade=1=96
+CENSUS heat_izenith4_scm: calls=2 dark=0 floor0.05=0 zsmu0<0=0 slp=0=48 slp>0=48 shade=0=0 shade=1=96
+CENSUS heat_izenith4_nozsct_first: calls=3 dark=0 floor0.05=0 zsmu0<0=82 slp=0=144 slp>0=0 shade=0=0 shade=1=144

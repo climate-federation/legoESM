@@ -1,0 +1,46 @@
+COVERAGE mo_radiation.f90 (three extracted routines): 440 of 442 executable lines executed
+UNCOVERED lines (2):
+  :1915  CALL finish('radheat','error: if opt_nh_corr, pqc, pqi, and ppres_ifc must be present.')
+  :1924  CALL finish('radheat', 'output fields for slope-dependent shortwave fluxes are missing')
+lines with gcov branches never taken (41; includes compiler-generated loop/descriptor branches):
+  :176 [9]  ALLOCATE(scm_center(SIZE(pt_patch%cells%center,1),SIZE(pt_patch%cells%center,2)))
+  :179 [1]  ie = MERGE(kbdim, pt_patch%npromz_c, jb /= pt_patch%nblks_c)
+  :197 [1]  ie = MERGE(kbdim, pt_patch%npromz_c, jb /= pt_patch%nblks_c)
+  :211 [1]  ie = MERGE(kbdim, pt_patch%npromz_c, jb /= pt_patch%nblks_c)
+  :226 [1]  ie = MERGE(kbdim, pt_patch%npromz_c, jb /= pt_patch%nblks_c)
+  :261 [1]  ie = MERGE(kbdim, pt_patch%npromz_c, jb /= pt_patch%nblks_c)
+  :285 [1]  ie = MERGE(kbdim, pt_patch%npromz_c, jb /= pt_patch%nblks_c)
+  :370 [1]  ie = MERGE(kbdim, pt_patch%npromz_c, jb /= pt_patch%nblks_c)
+  :396 [1]  ie = MERGE(kbdim, pt_patch%npromz_c, jb /= pt_patch%nblks_c)
+  :434 [1]  ie = MERGE(kbdim, pt_patch%npromz_c, jb /= pt_patch%nblks_c)
+  :439 [1]  ELSEIF (izenith == 6) THEN
+  :445 [1]  ie = MERGE(kbdim, pt_patch%npromz_c, jb /= pt_patch%nblks_c)
+  :454 [1]  DEALLOCATE(scm_center)
+  :459 [1]  END SUBROUTINE pre_radiation_nwp_steps
+  :536 [9]  ALLOCATE(scm_center(SIZE(pt_patch%cells%center,1),SIZE(pt_patch%cells%center,2)))
+  :538 [1]  ie = MERGE(kbdim, pt_patch%npromz_c, jb /= pt_patch%nblks_c)
+  :556 [1]  ie = MERGE(kbdim, pt_patch%npromz_c, jb /= pt_patch%nblks_c)
+  :569 [1]  ie = MERGE(kbdim, pt_patch%npromz_c, jb /= pt_patch%nblks_c)
+  :583 [1]  ie = MERGE(kbdim, pt_patch%npromz_c, jb /= pt_patch%nblks_c)
+  :599 [1]  ie = MERGE(kbdim, pt_patch%npromz_c, jb /= pt_patch%nblks_c)
+  :627 [1]  ie = MERGE(kbdim, pt_patch%npromz_c, jb /= pt_patch%nblks_c)
+  :670 [1]  ie = MERGE(kbdim, pt_patch%npromz_c, jb /= pt_patch%nblks_c)
+  :722 [1]  ELSEIF (izenith == 5) THEN
+  :730 [1]  ie = MERGE(kbdim, pt_patch%npromz_c, jb /= pt_patch%nblks_c)
+  :746 [1]  ie = MERGE(kbdim, pt_patch%npromz_c, jb /= pt_patch%nblks_c)
+  :757 [1]  DEALLOCATE(scm_center)
+  :762 [1]  END SUBROUTINE pre_radiation_nwp
+  :1737 [2]  &                 ptsfc_t       ,  & ! optional: tile-specific ground temperature
+  :1742 [2]  &                 albedo, albedo_t,& ! optional: albedo fields
+  :1759 [2]  &                 gp_count_t,      & ! optional: number of land points per tile
+  :1760 [2]  &                 idx_lst_t,       & ! optional: index list of land points per tile
+  :1771 [2]  &                 pflxsfcsw_os   ,  &
+  :1772 [2]  &                 pflxsfcsw_tan_os   ,  &
+  :1774 [2]  &                 pflxsfcsw_t   ,  &
+  :1775 [2]  &                 pflxsfclw_t   ,  &
+  :1781 [2]  &                 swflx_up_sfc_os,  &
+  :1782 [2]  &                 swflx_up_sfc_tan_os,  &
+  :1786 [2]  &                 swflx_par_sfc_tan_os,  &
+  :1914 [1]  IF (l_nh_corr .AND. .NOT.(PRESENT(pqc).AND.PRESENT(pqi).AND.PRESENT(ppres_ifc))) THEN
+  :1921 [1]  IF ( (islope_rad(jg)> 0).AND. .NOT. &
+  :2293 [15]  END SUBROUTINE radheat
