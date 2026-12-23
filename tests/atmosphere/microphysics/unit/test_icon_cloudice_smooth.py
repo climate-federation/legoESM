@@ -130,11 +130,10 @@ def test_gradients_at_the_default(field):
         if not (min(errs) <= 1e-5 or converging):
             bad[name] = errs
     assert not bad, bad
-    # The one-step VJP check crosses narrow bands for these two sets of
-    # columns. Use the converged array-wise sweep above and the adjoint
-    # identity below for their reverse-mode check.
-    if field not in ("limiter_rel_width", "presence_width"):
-        check_grads(f, (u,), order=1, modes=["rev"], eps=1e-7, atol=1e-6, rtol=1e-3)
+    # The one-step VJP check crosses narrow bands for the limiter's columns even at 1e-9:
+    # the converged sweep above and the adjoint identity below are its reverse-mode check.
+    if field != "limiter_rel_width":
+        check_grads(f, (u,), order=1, modes=["rev"], eps=1e-9, atol=1e-6, rtol=1e-3)
     ct = jax.random.normal(jax.random.PRNGKey(0), jax.eval_shape(f, u).shape)
     g = np.asarray(jax.jit(lambda v: jax.vjp(f, v)[1](ct)[0])(u))
     f_hard = jax.jit(_relative_state_fn(_sub(arrays, cols), init, opts, dict(DEFAULTS, **{field: 0.0})))

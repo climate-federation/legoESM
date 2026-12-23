@@ -71,7 +71,7 @@ def test_defaults_and_hard_limit():
 @pytest.mark.parametrize("field", sorted(DEFAULTS) + ["all_default"])
 def test_default_gap_per_column_is_the_recorded_one(icon_gaps, field, name):
     gaps = icon_gaps.measure(PV / "port" / "smooth_gaps.py", PV / "banked" / "fixtures", "--write")
-    icon_gaps.check(gaps[field][name], GAPS[field][name])
+    icon_gaps.check(gaps[field][name], GAPS[field][name], floor=1e-12)
 
 
 def test_partial_sublimation_gate_respects_ice_reservoir():

@@ -128,8 +128,8 @@ def column_gaps(soft, hard):
     g = {}
     for k in sorted(hard):
         s, h = soft[k].reshape(soft[k].shape[0], -1), hard[k].reshape(hard[k].shape[0], -1)
-        if not np.isfinite(s).all():
-            raise FloatingPointError(f"non-finite smooth output in {k}")
+        if not (np.isfinite(s).all() and np.isfinite(h).all()):
+            raise FloatingPointError(f"non-finite output in {k}")
         g[k] = np.abs(s - h).max(axis=1) / max(float(np.abs(h).max()), 1e-300)
     return g
 

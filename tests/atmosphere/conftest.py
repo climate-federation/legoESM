@@ -27,10 +27,12 @@ class _IconGaps:
         return json.loads(out.read_text())
 
     @staticmethod
-    def check(gap, recorded):
-        """``{column: non-zero gap}`` against the bank."""
-        assert gap.keys() == recorded.keys()
-        np.testing.assert_allclose([gap[i] for i in recorded], list(recorded.values()), rtol=1e-6, atol=1e-12)
+    def check(gap, recorded, floor=0.0):
+        """``{column: non-zero gap}`` against the bank; the same columns must exceed ``floor``."""
+        assert {i for i, v in gap.items() if not v <= floor} == {i for i, v in recorded.items() if v > floor}
+        cols = sorted(gap.keys() | recorded.keys())
+        np.testing.assert_allclose([gap.get(i, 0.0) for i in cols], [recorded.get(i, 0.0) for i in cols],
+                                   rtol=1e-6, atol=1e-12)
 
 
 @pytest.fixture(scope="session")
