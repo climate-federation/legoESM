@@ -4,8 +4,8 @@
 Sweeps a configurable list of cumulus convection schemes — Tiedtke,
 Zhang-McFarlane, Emanuel, Bechtold, Kuo, Kain-Fritsch, simple mass-flux —
 with the same column physics scaffolding for every run: gray radiation
-(Frierson 2006), bulk-aerodynamic boundary layer, minimal one-sided
-warm-rain microphysics (sat-adj → autoconversion → instant fall),
+(Frierson 2006), bulk-aerodynamic boundary layer, Kessler
+warm-rain microphysics,
 Rayleigh BL friction.  SST is held fixed at ``--sst-init`` so the
 column relaxes toward each scheme's moist-convective equilibrium
 without ocean drift.
@@ -30,17 +30,9 @@ plume's actual cloud-water source is computed correctly instead of
 the broken ``max(q_u − q_sat(T_u, p), 0)`` that always returned ~0.
 
 The script *additionally* tightens ``M_b_max`` to 1.0e-5 in the
-per-scheme configs because this minimal RCE setup lacks two
-production ingredients:
-
-- **PBL turbulence**, which would smear the schemes' first-firing
-  shocks horizontally and absorb the wind feedback.
-- **A full microphysics chain** (autoconversion + sedimentation +
-  rain evaporation), which would transfer the schemes' ``q_c_conv``
-  to surface precipitation through a physically smoothed pathway.
-
-In production these absorb the schemes' transients; here we cap
-``M_b`` instead.  The literature-peak tropical M_b is ~0.1 kg/m²/s,
+per-scheme configs because this RCE setup lacks PBL turbulence,
+which would spread the schemes' first-firing shocks and absorb wind
+feedback. The literature-peak tropical M_b is ~0.1 kg/m²/s,
 so 1.0e-5 is ~10⁴× tighter than peak — appropriate only for this
 stripped-down scaffolding.  CMT and AR1 stochasticity remain
 disabled for the same reason: the lat-lon FV cell-centred wind is
@@ -88,11 +80,16 @@ import sys
 import time
 from pathlib import Path
 
-sys.stdout.reconfigure(line_buffering=True)
-
 import jax
 import jax.numpy as jnp
 import numpy as np
+
+from legoesm.atmosphere.physics._shared import compute_layer_dz, compute_rho
+from legoesm.atmosphere.physics.microphysics.config import KesslerConfig
+from legoesm.atmosphere.physics.microphysics.kessler import (
+    KESSLER_SCHEME_ID, kessler_microphysics, kessler_saturation_mixing_ratio,
+)
+from legoesm.atmosphere.physics.microphysics.output import make_zero_hydrometeors
 
 
 # tiedtke is not offered: the WRF port needs the dynamics q_v tendency,
@@ -187,10 +184,8 @@ def _build_convection_call(scheme: str, dt: float):
     # Gregory et al. 1997 produces a momentum-feedback loop, and (b)
     # the multi-scheme comparison should be deterministic.
 
-    # M_b_max override.  Production default is 0.05 kg/m²/s (half the
-    # literature peak); the script forces a tighter 1e-4 because it
-    # runs without PBL turbulence or a proper microphysics chain, both
-    # of which absorb the schemes' first-step kicks in production.
+    # Cap M_b more tightly than the production default because the sweep
+    # lacks the PBL turbulence that absorbs the schemes' first-step kicks.
     M_B_MAX_RCE = 1.0e-5
 
     if scheme == "sbm":
@@ -330,6 +325,25 @@ def _build_convection_call(scheme: str, dt: float):
     return call, init_carry_fn
 
 
+def apply_kessler(T, q_v, q_c, q_r, p_full, p_half, dt):
+    """Advance the column fields and return the mean surface rain flux."""
+    hydrometeors = make_zero_hydrometeors(*T.shape, dtype=T.dtype)._replace(
+        q_c=q_c, q_r=q_r,
+    )
+    rho = compute_rho(T, p_full, q_v)
+    dz = compute_layer_dz(T, p_half, q_v)
+    out = kessler_microphysics(
+        T, q_v, hydrometeors, p_full, p_half, rho, dz, dt, KesslerConfig(),
+    )
+    return (
+        T + dt * out.dT_dt,
+        q_v + dt * out.dq_v_dt,
+        q_c + dt * out.dq_c_dt,
+        q_r + dt * out.dq_r_dt,
+        out.precipitation,
+    )
+
+
 def run_one_scheme(scheme: str, args, *, output_root: Path):
     """Run a single fixed-SST RCE on lat-lon FV with the requested scheme."""
     from legoesm import constants
@@ -352,20 +366,9 @@ def run_one_scheme(scheme: str, args, *, output_root: Path):
         hyperdiffusion_3d as hyperdiffusion_3d_ll,
     )
     from legoesm.diagnostics.column_integrals import column_water_vapor
-    # NOTE on microphysics choice — we deliberately do NOT call
-    # ``kessler_microphysics`` from
-    # ``legoesm.atmosphere.physics.microphysics.kessler``: with its
-    # default ``saturation_sharpness=100`` the soft sigmoid lets the
-    # leaf produce *negative* condensation (spurious "evaporation
-    # from nothing") in undersaturated air with no q_c, which yields
-    # ~2000 K/day cooling on the first call from the RCE initial state
-    # (T=295 K, q_v=80 % q_sat × σ²).  Instead we use the one-sided
-    # minimal microphysics defined inline below: condensation only
-    # when q_v > q_sat, autoconversion q_c → q_r when q_c exceeds a
-    # threshold, and instant fall of q_r as surface precipitation.
-    # This honours the architectural rule (precipitation belongs to
-    # microphysics, not convection) without inheriting the Kessler
-    # leaf's sharpness-default bug.
+    # The merged Kessler uses the KW78 saturation curve and a C2 taper.
+    # It processes convective cloud water, carries rain between steps,
+    # and reports the surface flux from its conserving sedimentation.
 
     N = args.N
     NLEV = args.nlev
@@ -421,7 +424,7 @@ def run_one_scheme(scheme: str, args, *, output_root: Path):
     S_0 = gray_config.S_0
     dsigma = sigma.dsigma
 
-    # --- Convection backend + minimal microphysics -------------------------
+    # --- Convection backend ------------------------------------------------
     # Convection update interval — production atmosphere models call
     # deep convection every 30 min (``update_interval_steps`` field on
     # ConvectionConfig) rather than every dynamics step.  Holding the
@@ -441,22 +444,11 @@ def run_one_scheme(scheme: str, args, *, output_root: Path):
     ncol = n_lat * n_lon
     carry_dtype = state.T.data.dtype
     conv_carry = init_carry_fn(ncol, NLEV, carry_dtype)
-    # Cloud-water and rain-water buckets, ``(ncol, nlev)`` each.  q_c is
-    # sourced by convection's ``dq_c_conv_dt``; q_r is produced by
-    # autoconversion + accretion; q_r is removed instantly via the
-    # surface-precipitation diagnostic to keep the bookkeeping minimal.
+    # Cloud and rain carried between outer steps, in column layout.
     q_c_state = jnp.zeros((ncol, NLEV), dtype=carry_dtype)
     q_r_state = jnp.zeros((ncol, NLEV), dtype=carry_dtype)
-    AUTOCONV_THRESHOLD = 1.0e-3   # kg/kg (Kessler default)
-    AUTOCONV_RATE = 1.0e-3        # 1/s (Kessler default)
-    ACCRETION_COEFF = 2.2         # 1/s (Kessler default)
 
-    # --- JIT physics step --------------------------------------------------
-    # Order: radiation + convection + BL → accumulate convective q_c source
-    # into the cloud-water bucket → Kessler microphysics processes the
-    # bucket and emits surface precipitation.  Kessler's saturation
-    # adjustment also handles any residual super-saturation, so there is
-    # no separate ad-hoc saturation-adjustment step.
+    # Radiation, convection and BL precede vapour hyperdiffusion and Kessler.
     @jax.jit
     def call_convection(T, p_s, q_v, u, v, conv_carry):
         """Run the convection leaf and return its raw column tendencies.
@@ -555,70 +547,17 @@ def run_one_scheme(scheme: str, args, *, output_root: Path):
         new_qv_col = jnp.maximum(new_qv_col, 0.0)
         new_qc = jnp.maximum(q_c_state + DT * dq_c_conv_col, 0.0)
 
-        # (e) Minimal microphysics — one-sided saturation adjustment,
-        #     autoconversion + accretion, instant rain fall.
-        #
-        # Per the architectural rule, surface precipitation is owned
-        # here and not by convection.  We avoid Kessler's leaf because
-        # of the soft-sigmoid bug noted above.
-
-        # Saturation adjustment (one-sided): condense any q_v above
-        # q_sat and release latent heat.  One pass is sufficient here:
-        # after clipping q_v to q_sat(T_pre), the latent release raises
-        # T and so raises q_sat further, so the resulting state is
-        # *under*-saturated relative to the new q_sat — no second pass
-        # would condense more vapor.  No spontaneous evaporation from
-        # undersaturated air with no q_c.  A *final* sat-adj after
-        # hyperdiffusion (below) catches any residual super-saturation
-        # that hyperdiff imports into a saturated cell from neighbours.
-        q_sat_col = saturation_mixing_ratio(new_T_col, p_full_col)
-        excess = jnp.maximum(new_qv_col - q_sat_col, 0.0)
-        new_qv_col = new_qv_col - excess
-        new_T_col = new_T_col + constants.L_v * excess / constants.c_pd
-        new_qc = new_qc + excess        # condensate joins cloud water
-
-        # Autoconversion + accretion (Kessler-style, but applied
-        # explicitly with a per-step cap to keep the explicit Euler
-        # update positive).  Total q_c → q_r conversion rate per step
-        # is bounded by the available q_c.
-        autoconv = AUTOCONV_RATE * jnp.maximum(new_qc - AUTOCONV_THRESHOLD, 0.0)
-        accretion = ACCRETION_COEFF * new_qc * jnp.clip(q_r_state, 0.0)
-        c2r = jnp.minimum(autoconv + accretion, new_qc / DT)  # cap by available
-        new_qc = jnp.maximum(new_qc - DT * c2r, 0.0)
-        q_r_new = jnp.maximum(q_r_state + DT * c2r, 0.0)
-
-        # Instant rain fall: rain that exists at end of step is removed
-        # to surface as precipitation [kg/m^2/s].  Column-integrated:
-        # ∫ q_r * (dp/g) over the column, divided by DT.
-        dp_col = p_half_col[:, 1:] - p_half_col[:, :-1]
-        precip_col = jnp.sum(q_r_new * dp_col / constants.g, axis=1) / DT
-        q_r_new = jnp.zeros_like(q_r_new)
-
-        new_T = new_T_col.reshape(T.shape)
-        new_qv = new_qv_col.reshape(q_v.shape)
-
         # Hyperdiffusion on q_v (lat-lon dycore handles wind/T diffusion).
+        new_qv = new_qv_col.reshape(q_v.shape)
         new_qv = new_qv + DT * hyperdiffusion_3d_ll(new_qv, grid, HYPERDIFF)
         new_qv = jnp.maximum(new_qv, 0.0)
 
-        # Final saturation adjustment AFTER hyperdiffusion: hyperdiff is
-        # ∇⁴ q_v which is sign-indeterminate — in convergence cells it
-        # *imports* q_v from neighbours and can push a saturated cell
-        # above q_sat (the residual ZM-zonal-mean RH ≈ 1.04 at the
-        # surface that we observed is exactly this pathway).  Do one
-        # more sat-adj on the diffused field; the latent release goes
-        # back into T (consistent with the energy / water budget).
-        new_qv_col_final = new_qv.reshape(ncol, nlev)
-        T_col_final = new_T.reshape(ncol, nlev)
-        q_sat_col_final = saturation_mixing_ratio(T_col_final, p_full_col)
-        excess_final = jnp.maximum(new_qv_col_final - q_sat_col_final, 0.0)
-        new_qv_col_final = new_qv_col_final - excess_final
-        T_col_final = (
-            T_col_final + constants.L_v * excess_final / constants.c_pd
+        new_T_col, new_qv_col, new_qc, q_r_new, precip_col = apply_kessler(
+            new_T_col, new_qv.reshape(ncol, nlev), new_qc, q_r_state,
+            p_full_col, p_half_col, DT,
         )
-        new_qc = new_qc + excess_final
-        new_qv = new_qv_col_final.reshape(q_v.shape)
-        new_T = T_col_final.reshape(T.shape)
+        new_T = new_T_col.reshape(T.shape)
+        new_qv = new_qv_col.reshape(q_v.shape)
 
         du_cmt = du_conv_col.reshape(u.shape)
         dv_cmt = dv_conv_col.reshape(v.shape)
@@ -657,7 +596,7 @@ def run_one_scheme(scheme: str, args, *, output_root: Path):
     # cross-sections.  ``snap3d_interval`` is set in days at the top
     # of ``main()``.
     snap3d = {
-        "day": [], "T": [], "q_v": [], "q_c": [],
+        "day": [], "T": [], "q_v": [], "q_c": [], "q_r": [],
         "precip": [], "u": [], "v": [], "p_s": [],
     }
     snap3d_interval = max(1, int(args.snap3d_days * 86400 / DT))
@@ -688,7 +627,7 @@ def run_one_scheme(scheme: str, args, *, output_root: Path):
             )
 
         # 2) operator-split physics — physics_step applies rad + cached
-        # conv + BL + minimal microphysics internally; loop wraps the
+        # conv + BL + Kessler internally; loop wraps the
         # result.
         (
             new_T, q_v, du_cmt, dv_cmt, precip,
@@ -707,6 +646,17 @@ def run_one_scheme(scheme: str, args, *, output_root: Path):
             v=state.v.replace(data=(state.v.data + DT * dv_cmt) * fric_decay),
         )
 
+        finite = jnp.all(jnp.stack([
+            jnp.all(jnp.isfinite(field)) for field in (
+                state.u.data, state.v.data, state.T.data, state.p_s.data,
+                q_v, q_c_state, q_r_state, precip,
+            )
+        ]))
+        if not finite:
+            print(f"  BLOWUP at day {((step + 1) * DT / 86400.0):.1f}")
+            blowup = True
+            break
+
         # 3.5) periodic 3D snapshot capture
         if step == next_snap3d_step:
             jax.block_until_ready(state.T.data)
@@ -716,6 +666,9 @@ def run_one_scheme(scheme: str, args, *, output_root: Path):
             snap3d["q_v"].append(np.asarray(q_v))
             snap3d["q_c"].append(
                 np.asarray(q_c_state.reshape(n_lat, n_lon, NLEV))
+            )
+            snap3d["q_r"].append(
+                np.asarray(q_r_state.reshape(n_lat, n_lon, NLEV))
             )
             snap3d["precip"].append(np.asarray(precip))
             snap3d["u"].append(np.asarray(state.u.data))
@@ -751,18 +704,8 @@ def run_one_scheme(scheme: str, args, *, output_root: Path):
             ts["max_v"].append(max_v)
             print(f"  {day:6.1f}  {mean_sfc:8.2f}  {mean_T:8.2f}  "
                   f"{mean_precip:9.3f}  {mean_cwv:7.2f}  {max_v:8.2f}")
-            # Check ALL prognostic fields, not just u — NaN can appear
-            # in T or q_v before propagating to wind.  Also gate on the
-            # diagnostic floats themselves so a NaN snapshot can never
-            # be marked OK by the summary.
-            any_nan = (
-                not jnp.all(jnp.isfinite(state.u.data))
-                or not jnp.all(jnp.isfinite(state.v.data))
-                or not jnp.all(jnp.isfinite(state.T.data))
-                or not jnp.all(jnp.isfinite(q_v))
-                or any(not (val == val) for val in
-                       (mean_T, mean_precip, mean_cwv, max_v))
-            )
+            any_nan = any(not (val == val) for val in
+                          (mean_T, mean_precip, mean_cwv, max_v))
             if any_nan or max_v > 500.0:
                 print(f"  BLOWUP at day {day:.1f}")
                 blowup = True
@@ -790,6 +733,7 @@ def run_one_scheme(scheme: str, args, *, output_root: Path):
         # this file.  Plotter asserts all loaded snapshots share the
         # same signature.
         "run_id": _RUN_ID,
+        "microphysics": KESSLER_SCHEME_ID,
         # Time series (length = number of diag intervals reached)
         "ts_day": np.asarray(ts["day"]),
         "ts_T_atm": np.asarray(ts["T_atm"]),
@@ -804,6 +748,9 @@ def run_one_scheme(scheme: str, args, *, output_root: Path):
         "qc_profile": np.asarray(jnp.mean(
             q_c_state.reshape(n_lat, n_lon, NLEV), axis=(0, 1)
         )),
+        "qr_profile": np.asarray(jnp.mean(
+            q_r_state.reshape(n_lat, n_lon, NLEV), axis=(0, 1)
+        )),
         # Convection tendency profile (last cached refresh; domain-mean)
         "dT_conv_profile": np.asarray(jnp.mean(
             dT_conv_cache.reshape(n_lat, n_lon, NLEV), axis=(0, 1)
@@ -817,7 +764,7 @@ def run_one_scheme(scheme: str, args, *, output_root: Path):
         # RH for context (domain-mean)
         "rh_profile": np.asarray(
             jnp.mean(q_v, axis=(0, 1)) / jnp.mean(
-                saturation_mixing_ratio(
+                kessler_saturation_mixing_ratio(
                     state.T.data,
                     state.p_s.data[..., None] * sigma.sigma_full,
                 ),
@@ -844,6 +791,7 @@ def run_one_scheme(scheme: str, args, *, output_root: Path):
             "RH_init": float(args.RH_init),
             "snap3d_days": float(args.snap3d_days),
             "run_id": _RUN_ID,
+            "microphysics": KESSLER_SCHEME_ID,
             "sigma_full": np.asarray(sigma.sigma_full),
             "lat": np.asarray(grid.grid_lat),       # (n_lat, n_lon)
             "lon": np.asarray(grid.grid_lon),       # (n_lat, n_lon)
@@ -851,6 +799,7 @@ def run_one_scheme(scheme: str, args, *, output_root: Path):
             "T": np.stack(snap3d["T"]),             # (n_snaps, n_lat, n_lon, nlev)
             "q_v": np.stack(snap3d["q_v"]),
             "q_c": np.stack(snap3d["q_c"]),
+            "q_r": np.stack(snap3d["q_r"]),
             "precip": np.stack(snap3d["precip"]),   # (n_snaps, n_lat, n_lon)
             "u": np.stack(snap3d["u"]),
             "v": np.stack(snap3d["v"]),
@@ -864,6 +813,7 @@ def run_one_scheme(scheme: str, args, *, output_root: Path):
 
 
 def main():
+    sys.stdout.reconfigure(line_buffering=True)
     parser = argparse.ArgumentParser(
         description="RCE convection-scheme sweep on lat-lon FV with fixed SST",
     )
