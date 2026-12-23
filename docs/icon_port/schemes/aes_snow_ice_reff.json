@@ -1,0 +1,86 @@
+{
+ "scheme": "aes_snow_ice_reff",
+ "icon_commit": "7de853356c97db40d9f57105c58e72c3bf822cb0",
+ "routines": [
+  {
+   "file": "src/atm_phy_aes/mo_cloud_mig/mo_snow_ice_reff.f90",
+   "line": 28,
+   "name": "init_reff_funeedles",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "not applicable - called once (mo_rte_rrtmgp_setup.f90:75), but the two coefficient arrays it sets are read only by the Fu-needle functions, which have no call site in ICON 2026.10; compiled-oracle values banked (coeff.npz); vote D1 Claude/GLM/codex A/A/A, coordinator decides"
+  },
+  {
+   "file": "src/atm_phy_aes/mo_cloud_mig/mo_snow_ice_reff.f90",
+   "line": 65,
+   "name": "snow_reff_funeedles",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "not applicable - dead code in ICON 2026.10 (no call site); compiled-oracle fixtures banked; vote D1"
+  },
+  {
+   "file": "src/atm_phy_aes/mo_cloud_mig/mo_snow_ice_reff.f90",
+   "line": 75,
+   "name": "snow_x",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "not applicable - dead code in ICON 2026.10 (called only by snow_reff_funeedles, which has no call site); compiled-oracle fixtures banked; vote D1"
+  },
+  {
+   "file": "src/atm_phy_aes/mo_cloud_mig/mo_snow_ice_reff.f90",
+   "line": 89,
+   "name": "ice_reff_funeedles",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "not applicable - dead code in ICON 2026.10 (no call site); compiled-oracle fixtures banked; vote D1"
+  },
+  {
+   "file": "src/atm_phy_aes/mo_cloud_mig/mo_snow_ice_reff.f90",
+   "line": 100,
+   "name": "ice_x",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "to port (stage B): mean ice crystal mass, called at mo_interface_aes_rad.f90:131 (output diagnostic x_ice); its ice_number is mo_aes_graupel's, already in the repo (icon_aes_graupel._ice_number); vote D1"
+  },
+  {
+   "file": "src/atm_phy_aes/mo_cloud_mig/mo_snow_ice_reff.f90",
+   "line": 114,
+   "name": "reff_funeedles_snow",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "not applicable - dead code in ICON 2026.10 (PRIVATE; its only caller snow_reff_funeedles has no call site); compiled-oracle fixtures banked; vote D1"
+  },
+  {
+   "file": "src/atm_phy_aes/mo_cloud_mig/mo_snow_ice_reff.f90",
+   "line": 130,
+   "name": "reff_funeedles_ice",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "not applicable - dead code in ICON 2026.10 (PRIVATE; its only caller ice_reff_funeedles has no call site); compiled-oracle fixtures banked; vote D1"
+  },
+  {
+   "file": "src/atm_phy_aes/mo_cloud_mig/mo_snow_ice_reff.f90",
+   "line": 147,
+   "name": "ice_reff_moss",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "to port (stage B): Moss et al. 1996 ice effective radius, called at mo_interface_aes_rad.f90:132 on every AES radiation call (reff_ice for the RRTMGP cloud optics); vote D1"
+  }
+ ]
+}
