@@ -5,8 +5,8 @@
 15d14
 < UNEXECUTED calc_o3_gems:1730: lk100_less_than_0 = .TRUE.
 26d24
-< BRANCH calc_o3_gems:1717: 1 of 2 outcomes never taken: DO jk = ktp, 3, -1
+< BRANCH calc_o3_gems:1717: outcomes [1] of 2 never taken: DO jk = ktp, 3, -1
 28d25
-< BRANCH calc_o3_gems:1729: 1 of 2 outcomes never taken: IF (k100 < 0) THEN
+< BRANCH calc_o3_gems:1729: outcomes [0] of 2 never taken: IF (k100 < 0) THEN
 31d27
-< BRANCH calc_o3_gems:1796: 1 of 2 outcomes never taken: IF (lk100_less_than_0) CALL finish(TRIM(routine),'100 hPa level not found!')
+< BRANCH calc_o3_gems:1796: outcomes [0] of 2 never taken: IF (lk100_less_than_0) CALL finish(TRIM(routine),'100 hPa level not found!')
