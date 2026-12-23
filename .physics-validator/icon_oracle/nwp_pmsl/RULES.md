@@ -193,6 +193,7 @@ Gold 6226R nodes, glibc 2.28, python 3.11.15, numpy 2.4.3 (the `cpu`, `glibc` an
 | 11922785 | a2d69b33ab | rerun after review round 2 (tighter gates; node g006) | same lines as job 11922754; `RESULT [oracle] abort ifs_method_2 (mo_nh_diagnose_pmsl.f90:247-250): rc=1, ICON message found -> DIED AS EXPECTED`; `ORACLE_JOB_DONE` |
 | 11922802 | ad4b9d6705 | rerun after review round 3 (job file without the bootstrap exemption; node g006) | `RESULT compare <job tree>/.physics-validator/icon_oracle/nwp_pmsl/banked vs .../replay_banked: BITWISE`; `INFO regenerated fixtures equal the banked ones: BITWISE`; the three control compares `BITWISE`; `RESULT uncovered: 36 entries in 6 routines`; `ORACLE_JOB_DONE` |
 | 11922846 | c5c17deda2 | rerun after review round 5 (job file without `DEV` and `BUILD_ONLY`; node g006) | `RESULT compare <job tree>/.physics-validator/icon_oracle/nwp_pmsl/banked vs .../replay_banked: BITWISE`; `INFO regenerated fixtures equal the banked ones: BITWISE`; the three control compares `BITWISE`; `RESULT uncovered: 36 entries in 6 routines`; `ORACLE_JOB_DONE` |
+| 11922896 | 7cef83bb28 | rerun after review round 6 (the job file as it is now; node g006) | `RESULT fixtures 5 cases written to .../pmsl_11922896/fix_oracle`; `RESULT compare .../fix_oracle vs .../fix_r8: BITWISE`, likewise `fix_cov`, `fix_chk`; `RESULT compare <job tree>/.physics-validator/icon_oracle/nwp_pmsl/banked vs .../replay_banked: BITWISE`; `INFO regenerated fixtures equal the banked ones: BITWISE`; `RESULT uncovered: 36 entries in 6 routines`; `ORACLE_JOB_DONE` |
 
 - Fixtures written: `RESULT fixtures 5 cases written to .../pmsl_11922742/fix_oracle`, `fixture bytes 218815 total`
   (the banked files: `thresholds.npz` from job 11922742; the other four have the same sha256 in jobs
@@ -425,7 +426,9 @@ Branch `feat/icon2-nwp_pmsl` (pushed). The banked fixtures: four cases as first 
 round 1. The committed files were verified by job 11922754 at commit `3c3b80a044` (replay of the banked
 inputs bitwise equal to the banked outputs; regenerated fixtures bitwise equal to the banked ones).
 Later commits changed gates of the job file and of `run_oracle.py uncovered` and this file, never a banked
-`.npz`; every later job in the Evidence table replayed the committed files bitwise again.
+`.npz`; every later job in the Evidence table replayed the committed files bitwise again, the last one
+(11922896) at commit `7cef83bb28`, which holds the harness as it is now. The commit after it changes
+this file only.
 
 Done in stage A (proof: the Evidence table)
 - Routine table: `docs/icon_port/schemes/nwp_pmsl.json`, three rows, all flags false.
