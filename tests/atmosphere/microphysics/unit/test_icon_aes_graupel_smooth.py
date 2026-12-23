@@ -89,16 +89,9 @@ def test_defaults_and_hard_limit():
 
 @pytest.mark.parametrize("name", sorted(CASES))
 @pytest.mark.parametrize("field", sorted(DEFAULTS) + ["all_default"])
-def test_default_gap_per_column_is_the_recorded_one(field, name):
-    arrays, opts = CASES[name]
-    hard = sg.run(arrays, opts, ag.ICON_AES_GRAUPEL_HARD_LIMIT)
-    widths = DEFAULTS if field == "all_default" else sg.one_field(field)
-    gap = sg.column_gap(sg.run(arrays, opts, widths), hard)
-    rec = np.zeros_like(gap)
-    for i, v in GAPS[field][name].items():
-        rec[int(i)] = v
-    np.testing.assert_allclose(gap, rec, rtol=1e-6, atol=1e-12)
-    assert np.array_equal(gap > 0.0, rec > 0.0)
+def test_default_gap_per_column_is_the_recorded_one(icon_gaps, field, name):
+    gaps = icon_gaps.measure(PV / "port" / "smooth_gaps.py", PV / "banked" / "fixtures", "--write")
+    icon_gaps.check(gaps[field][name], GAPS[field][name])
 
 
 def _cols(field, n=4):
