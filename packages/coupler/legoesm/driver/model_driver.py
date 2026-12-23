@@ -608,6 +608,16 @@ def trace_windows(spec: str | None, rank: str, n_windows: str | None = None,
             for k in range(nw)]
 
 
+def snow_in_radiation(cfg) -> bool:
+    """True when the run's radiation reads the snow tracer: ecRad (snow joins
+    the ice) or CAM6 snow in RRTMGP.  CMIP6 then counts snow in clivi/clwvi."""
+    radiation = getattr(cfg, "radiation", "none")
+    return radiation == "ecrad_ifs" or (
+        radiation in ("rrtmg", "rrtmgp")
+        and getattr(cfg, "cloud_scheme", "none") == "cam6_clubb"
+        and bool(getattr(cfg, "cloud_cam6_snow_in_rad", False)))
+
+
 def _standalone_cloud_config(cfg, cloud_scheme: str,
                              allow_convective_cloud: bool = False):
     """Tuned ``CloudConfig`` for the standalone (MPAS/spectral) radiation path.
@@ -6759,6 +6769,7 @@ class ModelDriver:
             start_year=self.config.start_year,
             cloud_config=diag_cloud_config,
             clubb_config=diag_clubb_config,
+            snow_in_radiation=snow_in_radiation(self.config),
             # tas 2 m profile uses the SAME MOST bulk scheme and stable-branch
             # functions as the surface fluxes (defaults are byte-identical:
             # "constant" keeps the historical coare3 profile stand-in).
@@ -12289,6 +12300,7 @@ class ModelDriver:
         # which the collector skips rather than publishing a zero.
         q_c = None
         q_i = None
+        q_s = None
         _out_cfg = getattr(getattr(self, "config", None), "output", None)
         if (getattr(_out_cfg, "clear_sky_diag", False)
                 and state.tracers is not None):
@@ -12296,6 +12308,8 @@ class ModelDriver:
                 q_c = state.tracers["q_c"].data
             if "q_i" in state.tracers:
                 q_i = state.tracers["q_i"].data
+            if snow_in_radiation(self.config):
+                q_s = state.tracers["q_s"].data
         # Flux fields (slots of the sfc_diag contract: 2 precip
         # [kg/m2/s], 3 lw_up_toa, 4 sw_up_toa, 5 sw_down_toa, 6 shflx,
         # 7 lhflx) — INTERVAL MEANS from the per-step accumulator when
@@ -12432,6 +12446,7 @@ class ModelDriver:
             q_v=q_v,
             q_c=q_c,
             q_i=q_i,
+            q_s=q_s,
             u_east=u_east,
             v_north=v_north,
             precip=precip,
