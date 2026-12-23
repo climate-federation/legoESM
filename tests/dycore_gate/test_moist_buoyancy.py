@@ -1376,6 +1376,24 @@ def test_measure_fails_a_compiled_only_dry_divergence(monkeypatch):
     assert not r.dry_bitwise, r.dry_mismatch
     assert comp and all(m.startswith(("w (compiled)", "w@2 (compiled)"))
                         for m in comp), comp
+    # BOTH compiled steps feed the verdict
+    assert any(m.startswith("w (compiled)") for m in comp), comp
     assert any(m.startswith("w@2 (compiled)") for m in comp), comp
     # the eager steps themselves are bitwise (only compiled entries)
     assert len(comp) == len(r.dry_mismatch), r.dry_mismatch
+
+
+#: the REVIEWED compiled dry-parity caps (2026-12-23, ~100x the measured
+#: worst; scripts/matrix/moist_buoyancy_probes.py): raising one, or adding a
+#: probe/field, is a review change here
+FROZEN_DRY_PARITY_COMPILED_REL = {
+    "moist_nh_mpas": {"w": 3e-6, "rho_prime": 3e-8, "theta_prime": 1e-10,
+                      "u": 1e-14},
+}
+
+
+def test_compiled_dry_parity_caps_are_the_reviewed_ones():
+    import scripts.matrix.moist_buoyancy_probes as mbp
+    assert mbp.DRY_PARITY_COMPILED_REL == FROZEN_DRY_PARITY_COMPILED_REL
+    assert set(mbp.DRY_PARITY_COMPILED_REL) == {
+        n.removeprefix("probe_") for n in FROZEN_EAGER_DRY_PARITY}
