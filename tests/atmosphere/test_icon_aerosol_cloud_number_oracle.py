@@ -1,0 +1,125 @@
+"""ICON NWP aerosol / cloud-droplet-number port (mo_cpl_aerosol_microphys) vs the compiled oracle.
+
+Fixtures: ``.physics-validator/icon_oracle/nwp_aerosol_cloud_number_coupling/banked/fixtures``
+(inputs before / outputs after each oracle call; gfortran 10.2 -O0, ICON's literal kinds; coverage
+and the UNCOVERED lines in RULES.md there).  The bitwise run is a subprocess with
+``XLA_FLAGS='--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp'`` and glibc exp / log
+hooks.  Hard form only: the port has no smooth default yet.
+"""
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+import jax
+
+jax.config.update("jax_enable_x64", True)
+import jax.numpy as jnp  # noqa: E402
+
+from legoesm.atmosphere.physics.microphysics import icon_aerosol_cloud_number as acn  # noqa: E402
+
+PV = (Path(__file__).resolve().parents[2] / ".physics-validator" / "icon_oracle"
+      / "nwp_aerosol_cloud_number_coupling")
+FIX = PV / "banked" / "fixtures"
+META = json.loads((FIX / "meta.json").read_text())
+NOT_PORTED = sorted(n for n, m in META.items() if m["entry"] == "inas_dust")
+ENV = dict(os.environ, XLA_FLAGS="--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp",
+           JAX_ENABLE_X64="1", JAX_PLATFORMS="cpu")
+
+
+def _compare(*extra):
+    return subprocess.run([sys.executable, str(PV / "port" / "compare_port.py"), str(FIX), "--libm", *extra],
+                          capture_output=True, text=True, env=ENV, timeout=1800)
+
+
+def _verdicts(stdout):
+    """{fixture: verdict text} of the per-fixture RESULT lines."""
+    out = {}
+    for ln in stdout.splitlines():
+        if ln.startswith("RESULT ") and not ln.startswith("RESULT port-vs-oracle"):
+            name, _, verdict = ln[len("RESULT "):].partition(": ")
+            out[name] = verdict
+    return out
+
+
+def test_icon_aerosol_cloud_number_oracle_bitwise():
+    """Every banked fixture of a ported routine, every output array incl. the cells ICON leaves
+    unwritten, bitwise; the two fixtures of the routine that is not ported are named, not counted."""
+    r = _compare()
+    tail = r.stdout[-4000:] + r.stderr[-4000:]
+    assert NOT_PORTED == ["inas_dust_full", "inas_dust_sub"]
+    assert r.returncode == 0, tail
+    assert (f"{len(META) - 2} fixtures compared, 90 output arrays, 2 fixtures not ported {NOT_PORTED}: "
+            "ALL BITWISE") in r.stdout, tail
+    v = _verdicts(r.stdout)
+    assert set(v) == set(META)
+    assert all(v[n] == "BITWISE" for n in META if n not in NOT_PORTED), tail
+    assert all(v[n].startswith("NOT PORTED") for n in NOT_PORTED), tail
+
+
+@pytest.mark.parametrize("mutant, differ, same", [
+    # the Tegen pi as a double: only what passes through the Tegen profile may move
+    ("pi64", {"ncn_tegen_full", "ncn_tegen_lowest", "ncn_tegen_sub", "update_cloud_num_full"},
+     {"tables", "interp4d_random", "specccn_cams_full", "cdnc_default", "dust"}),
+    # no reset: results on the 1e-8 floor of the table come back as 9.99e-9, not 0
+    ("reset0", {"tables", "interp4d_nodes", "interp2d_grid"}, {"ncn_tegen_full", "cdnc_default", "cooper"}),
+    # numpy's float32 log10 of 2.24 is 1 float32 ulp off: organic matter (CAMS species 7) moves
+    ("log10f", {"specccn_cams_single", "specccn_cams_full"}, {"tables", "ncn_tegen_full", "interp4d_random"}),
+])
+def test_mutant_is_caught(mutant, differ, same):
+    """Control: the comparison must fail, with numbers, when one operation of the port changes."""
+    r = _compare("--mutant", mutant)
+    tail = r.stdout[-4000:] + r.stderr[-4000:]
+    assert r.returncode == 4 and "NOT ALL BITWISE" in r.stdout, tail
+    v = _verdicts(r.stdout)
+    assert all(v[n].startswith("DIFF") for n in differ), tail
+    assert all(v[n] == "BITWISE" for n in same), tail
+
+
+def test_fixtures_reach_every_ported_routine():
+    assert {m["entry"] for m in META.values()} == {
+        "lookupcreate", "create2d", "interp4d", "interp2d", "specccn_simple", "specccn_cams", "ncn_tegen",
+        "cdnc", "init_cloud_num_cdnc", "update_cloud_num", "calc_cloud_num_cdnc", "cooper", "demott", "dust",
+        "inas_dust"}
+
+
+def test_tables_and_lookup_on_a_node():
+    """Direct use of the module: table shapes, the 2-D cut, and a lookup on a table node."""
+    c = acn.icon_aerosol_cloud_number_constants()
+    tab4, tab2 = acn.icon_lookupcreate_segalkhain(c)
+    assert tab4.ltable.shape == (3, 5, 8, 11) and tab2.ltable.shape == (8, 11)
+    # ICON's last table row (:647-648): r2 = 0.04, lsigs = 0.5, w = 5 m/s
+    np.testing.assert_array_equal(tab4.ltable[2, 4, :, 10], [5.0e7, 1.0e8, 1.8162e8, 3.1940e8, 5.6170e8,
+                                                             9.5390e8, 1.4939e9, 2.4647e9])
+    assert not np.any(np.asarray(tab4.ltable[:, :, :, 0]))          # no activation without updraft
+    node = acn.icon_interpol_nccn_segalkhain_4d(c, tab4, 0.04, 0.5, 6.4e9, 5.0)
+    np.testing.assert_allclose(node, 2.4647e9, rtol=1e-12)
+    np.testing.assert_allclose(tab2.ltable, np.minimum(np.asarray(tab4.ltable[1, 2]),
+                                                       np.exp(np.asarray(tab4.x3))[:, None]), rtol=1e-12)
+    # clipped to the aerosol number, and reset to exactly 0 below 2e-8
+    assert float(acn.icon_interpol_nccn_segalkhain_2d(c, tab2, 1.0e3, 9.0)) == 1.0e3
+    assert float(acn.icon_interpol_nccn_segalkhain_2d(c, tab2, 0.0, 1.0)) == 0.0
+
+
+def test_dispatch_arms_and_unknown_options():
+    """ICON's documented option values that match no arm return the buffers unchanged; values ICON
+    does not document raise (vote B9); the constant arm is ICON's 200e6 in every column."""
+    c = acn.icon_aerosol_cloud_number_constants()
+    tabs = acn.icon_lookupcreate_segalkhain(c)
+    z = np.load(FIX / "init_g3_c1.npz")
+    a = {k[3:]: jnp.asarray(z[k]) for k in z.files if k.startswith("in_") and z[k].ndim}
+    args = (a["w"], a["rho"], a["hhl"], a["cdnc"], a["cloud_num"])
+    cdnc, cloud_num = acn.icon_init_cloud_num_cdnc(c, tabs, 3, 1, *args)
+    assert cdnc is a["cdnc"] and cloud_num is a["cloud_num"]
+    _, const = acn.icon_init_cloud_num_cdnc(c, tabs, 0, 0, *args)
+    np.testing.assert_array_equal(const, np.full(a["cloud_num"].shape, 200.0e6))
+    for gscp, conv in ((4, 0), (-1, 1), (1, 2)):
+        with pytest.raises(ValueError, match="icpl_aero_"):
+            acn.icon_init_cloud_num_cdnc(c, tabs, gscp, conv, *args)
+    with pytest.raises(ValueError, match="icpl_aero_gscp"):
+        acn.icon_calc_cloud_num_cdnc(c, tabs, 5, None, None, a["w"], a["rho"], None, None, 1000.0,
+                                     a["cdnc"], a["cloud_num"])
