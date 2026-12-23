@@ -8,7 +8,8 @@ surface fluxes as the lower boundary condition.  Kernels: ``physics/turbulence/i
 KNOWN DIFFERENCES of the default from ICON (``IconTmxConfig.icon_exact=True`` restores each;
 exact ICON also needs ``ICON_TMX_HARD_LIMIT``):
 
-* evaporation adds air mass to the lowest layer, with its energy and no momentum;
+* evaporation adds air mass to the lowest layer, with its energy and no momentum (dew takes
+  none away either): the stress is the only momentum exchange with the surface;
 * horizontal terms carry the layer thickness;
 * the horizontal deformation comes from ``grids.horizontal_kinematics``;
 * the edge wind itself is diffused; ICON diffuses the edge projection of its cell wind and
@@ -27,7 +28,6 @@ from legoesm import constants
 from legoesm.atmosphere.physics.turbulence import icon_tmx as tmx
 from legoesm.atmosphere.physics.turbulence import icon_tmx_horizontal as tmxh
 from legoesm.core import operators_icon as op
-from legoesm.core.smooth import positive_part_c1
 from legoesm.grids.horizontal_kinematics import horizontal_deformation_divergence
 
 from .icon_nh import ICONNHState, cell_kinetic_energy_h, cell_kinetic_energy_w
@@ -35,8 +35,6 @@ from .icon_nh_column import cell_wind, eos_exner_theta, tv_factor
 
 _DIFFUSED = ("q_v", "q_c", "q_i")          # ICON itrac 1..3; rain, snow and graupel are not
 _ENERGY_ONLY = ("q_r", "q_s", "q_g")
-# RULE 5 band of "evaporation, not dew" [kg m-2 s-1], about 0.25 W m-2 of latent heat
-_EVAPORATION_BAND = 1.0e-7
 
 
 class TmxSurfaceFluxes(NamedTuple):
@@ -156,10 +154,8 @@ def tmx_step(nat: ICONNHState, dt, *, grid, metrics, tracer_names, cfg: tmx.Icon
             dt, mair, evapotrans, *(tracers[:, :, i] for i in range(len(names))))
         tracers = jnp.stack(each, axis=2)
         T1 = tmx.evaporated_temperature(dt, mair, evapotrans, T[:, -1], T1, *water)
-        # evaporated mass arrives at rest; dew leaves with the wind of its layer (vote X3)
-        gain = dt * positive_part_c1(surface.evap, 1.0 / _EVAPORATION_BAND)
-        m_e, gain_e = op.cell_to_edge(mair[:, -1], grid), op.cell_to_edge(gain, grid)
-        vn1 = vn1.at[:, -1].multiply(m_e / (m_e + gain_e))
+        # water crosses the surface at rest, both ways: m' vn' = m vn (votes X3, Y3)
+        vn1 = vn1.at[:, -1].multiply(op.cell_to_edge(mair[:, -1], grid) / op.cell_to_edge(mair1[:, -1], grid))
         lost = (mair * (cell_kinetic_energy_h(nat.vn, grid) + cell_kinetic_energy_w(nat.w))
                 - mair1 * (cell_kinetic_energy_h(vn1, grid) + cell_kinetic_energy_w(w1)))
         water1 = [each[names.index(k)] if k in names else x for k, x in zip(_DIFFUSED + _ENERGY_ONLY, water)]

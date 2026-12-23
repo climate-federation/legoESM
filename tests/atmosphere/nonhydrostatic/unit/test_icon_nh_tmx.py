@@ -101,7 +101,28 @@ def test_icon_form_keeps_the_air_mass_and_loses_dry_air(case):
     _, w0, d0, _, _ = _masses(case, nat)
     _, w1, d1, _, _ = _masses(case, new)
     np.testing.assert_allclose(d1 - d0, -(w1 - w0), rtol=1e-6)
-    assert abs((w1 - w0) - gain) > 1e-9 * w0
+    np.testing.assert_allclose(w1 - w0, gain, rtol=1e-6)
+
+
+def test_strong_sideways_mixing_over_terrain_conserves_water_only_in_the_default(case):
+    """A large constant viscosity makes the missing thickness of ICON's form show."""
+    g, _, nat, sfc = case
+    gain = float((g.cell_area * sfc.evap).sum()) * DT
+    a0, w0, *_ = _masses(case, nat)
+    strong = dict(use_km_const=True, km_const=1.0e4)
+    new, icon = (abs(_masses(case, _step(case, c._replace(**strong)))[1] - w0 - gain) for c in (DEFAULT, EXACT))
+    assert new < 1e-14 * a0 and icon > 100.0 * 1e-14 * a0, (new / a0, icon / a0)
+
+
+def test_water_crosses_the_surface_without_momentum(case):
+    g, m, nat, sfc = case
+    dry = _step(case, DEFAULT, sfc=sfc._replace(evap=0 * sfc.evap))
+    wet = _step(case, DEFAULT)
+    c = np.asarray(g.c_lin_e)[:, :, None]
+    m_dry, m_wet = ((c * np.asarray(n.rho * m.ddqz_z_full)[np.asarray(g.e2c)]).sum(axis=1) for n in (dry, wet))
+    p = np.asarray(m_dry * dry.vn)
+    assert np.abs(m_wet - m_dry).max() > 1e-3 and np.asarray(sfc.evap).min() < 0 < np.asarray(sfc.evap).max()
+    np.testing.assert_allclose(m_wet * np.asarray(wet.vn), p, rtol=0, atol=1e-13 * np.abs(p).max())
 
 
 def test_surface_drag_slows_the_lowest_layer(case):

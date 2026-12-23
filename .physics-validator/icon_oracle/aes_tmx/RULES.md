@@ -502,3 +502,13 @@ Round 2 (head 66f87e76ec): codex SHIP, GLM SHIP; the four side-swap mutants fail
 E2: both reviewers corrected the wording: the mass also brings its `g z cvd/cpd`. `evaporated_temperature`
 does so after ICON's unchanged solve, by returning the displaced dry air at `ta`. `evaporation_energy_flux`
 is transcribed; its compiled-oracle comparison comes with the lane.
+
+| id | question (native step, default form) | Claude | GLM | codex | result |
+|---|---|---|---|---|---|
+| Y1 | dissipation heat: loss of the model's own kinetic energy, edge winds and `w` (A), ICON's cell winds (B) | A | A | A | A |
+| Y2 | diffuse the prognostic edge wind (A), ICON's edge-cell-edge route (B) | A | A | A | A |
+| Y3 | momentum of surface water: smooth positive part (A), hard maximum (B), `vn m/m'` for both signs (C) | A, then C | A, then C | B | C |
+
+Y3: codex found that A creates momentum inside its band. C is exact and smooth without a parameter; it
+replaces X3's separate rule for dew (dew leaving with the layer wind), whose turbulent momentum the stress
+already carries. codex voted before C was proposed.
