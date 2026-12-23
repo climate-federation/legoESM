@@ -48,11 +48,16 @@ OUT=${OUT:-$B/out/o3_${SLURM_JOB_ID:-manual}}
 
 [ -n "${EXPECT_SHA:-}" ] || { echo "EXPECT_SHA not set"; exit 2; }
 [ "$(git -C "$WT" rev-parse HEAD)" = "$EXPECT_SHA" ] || { echo "worktree HEAD != EXPECT_SHA"; exit 2; }
-[ -z "$(git -C "$WT" status --porcelain --untracked-files=no)" ] || { echo "worktree dirty"; exit 2; }
+clean() {  # clean <repo> <pathspec>: stops unless git status succeeds and reports nothing
+  local st
+  st=$(git -C "$1" status --porcelain --untracked-files=no -- "$2") || { echo "git status failed in $1"; exit 2; }
+  [ -z "$st" ] || { echo "$1 dirty"; exit 2; }
+}
+clean "$WT" .
 for r in "$ICON $ICON_SHA src" "$MT $MT_SHA ." "$IM $IM_SHA ." "$FS $FS_SHA ."; do
   set -- $r
   [ "$(git -C "$1" rev-parse HEAD)" = "$2" ] || { echo "$1 not at $2"; exit 2; }
-  [ -z "$(git -C "$1" status --porcelain --untracked-files=no -- "$3")" ] || { echo "$1 dirty"; exit 2; }
+  clean "$1" "$3"
 done
 mkdir -p "$OUT"
 : > "$OUT/failures.txt"
@@ -111,12 +116,12 @@ cp -f "$OUT/build/cov/obj/mo_o3_util.f90.gcov" "$OUT/build/cov/obj/tune_ozone.in
 diff "$OUT/coverage_noabort.txt" "$OUT/coverage.txt" > "$OUT/coverage_abort_only.diff" || true
 echo "lines and branch outcomes reached only by the aborted cases:"; grep '^<' "$OUT/coverage_abort_only.diff" || echo "  (none)"
 
-for n in r8 guard cov; do
-  run compare "$OUT/fix_oracle" "$OUT/fix_$n" 2>&1 | tee "$OUT/compare_$n.log" | tail -3 || true
-  grep -q 'RESULT compare BITWISE' "$OUT/compare_$n.log" || fail "oracle vs $n"
+for n in r8 guard cov; do   # run_oracle.py compare exits 1 unless every array of every file is bitwise equal
+  run compare "$OUT/fix_oracle" "$OUT/fix_$n" > "$OUT/compare_$n.log" 2>&1 || fail "oracle vs $n"
+  tail -3 "$OUT/compare_$n.log"
 done
-run compare "$OUT/fix_oracle" "$PV/banked" 2>&1 | tee "$OUT/compare_banked.log" | tail -3 || true
-grep -q 'RESULT compare BITWISE' "$OUT/compare_banked.log" || fail "banked fixtures differ from this run"
+run compare "$OUT/fix_oracle" "$PV/banked" > "$OUT/compare_banked.log" 2>&1 || fail "banked fixtures differ from this run"
+tail -3 "$OUT/compare_banked.log"
 run probe "$OUT/build/oracle/liboracle.so" "$OUT/build/guard/liboracle.so" 2>&1 | tee "$OUT/probe.log" || fail "guard probe"
 
 { echo "worktree_sha $EXPECT_SHA"; echo "icon_sha $ICON_SHA"; echo "mtime_sha $MT_SHA"; echo "iconmath_sha $IM_SHA"

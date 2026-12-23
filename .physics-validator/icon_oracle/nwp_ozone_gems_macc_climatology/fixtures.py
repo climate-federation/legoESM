@@ -145,7 +145,10 @@ def gems_near_top():
 
 def gems_table_grid(zrefp):
     """Columns on the climatology's own grid: 64 table latitudes + both poles, interfaces on the
-    climatology half levels 0..90 (the 91st, 110000 Pa, is left out: ICON does not assign it)."""
+    climatology half levels 0..90 (the 91st, 110000 Pa, is left out: ICON does not assign it).
+    The reference heights vct_a given to ICON's tuning set-up lie between 30 and 75 km, above
+    every tune_ozone_ztop, so the set-up itself returns fac_ozone = 0 on all levels and the
+    family isolates month selection, table preparation and latitude interpolation."""
     zlatint = 180.0 / 64
     lat = np.concatenate(([-0.5 * np.pi],
                           (-90.0 + 0.5 * zlatint + np.arange(64) * zlatint) * (np.pi / 180.0), [0.5 * np.pi]))
@@ -153,7 +156,7 @@ def gems_table_grid(zrefp):
     ph = np.concatenate(([0.0], 0.5 * (zrefp[:-1] + zrefp[1:])))            # zpresh(0..90)
     fx = dict(lat=lat, lon=np.zeros(n), pres_ifc=np.tile(ph, (n, 1)), pres=np.tile(zrefp[:90], (n, 1)),
               temp=np.full((n, 90), 220.0), dpres_mc=np.tile(np.diff(ph), (n, 1)),
-              k850=np.full(n, 90, dtype=np.int32), vct_a=half_heights(90, ZTOP))
+              k850=np.full(n, 90, dtype=np.int32), vct_a=30000.0 + half_heights(90, ZTOP - 30000.0))
     cases = [("d00_79_2", 0, 79, 2, 0, 0), ("d04_79_2", 4, 79, 2, 0, 0), ("d06_79_2", 6, 79, 2, 0, 0),
              ("d07_79_2", 7, 79, 2, 0, 0), ("d10_79_2", 10, 79, 2, 0, 0), ("d07_79_0", 7, 79, 0, 0, 0),
              ("d07_79_1", 7, 79, 1, 0, 0), ("d07_79_3", 7, 79, 3, 0, 0), ("d07_79_4", 7, 79, 4, 0, 0),

@@ -70,17 +70,12 @@ def gems(lib, fx, date, irad, itune, icpl, scm, fac, shape, maxinc):
     return o3, nfin.value
 
 
-def gems_family(lib, fx, tuned=True):
-    """Every case of one calc_o3_gems family; fac_ozone / shapefunc_ozone / maxinc from ICON's own
-    set-up (tuned) or switched off (table grid)."""
-    ncol, nlev = fx["pres"].shape
+def gems_family(lib, fx):
+    """Every case of one calc_o3_gems family; itune_o3, fac_ozone, shapefunc_ozone and ozone_maxinc
+    always come from ICON's own set-up, run on the family's vct_a and latitudes."""
     out = {k: [] for k in ("o3", "nfinish", "itune_eff", "fac_ozone", "shapefunc_ozone", "ozone_maxinc")}
     for name, d, irad, itune, icpl, scm in fx["cases"]:
-        if tuned:
-            it, fac, shape, maxinc = tune(lib, irad, itune, fx["vct_a"], fx["lat"])
-        else:
-            it, fac, shape, maxinc = tune(lib, irad, itune, fx["vct_a"], fx["lat"])[0], np.zeros(nlev), \
-                np.ones(ncol), 0.0
+        it, fac, shape, maxinc = tune(lib, irad, itune, fx["vct_a"], fx["lat"])
         o3, nfin = gems(lib, fx, fixtures.DATES[d], irad, it, icpl, scm, fac, shape, maxinc)
         if nfin != 0:                 # ICON aborted: what it computed is not defined (vote V5)
             o3 = np.full_like(o3, np.nan)
@@ -103,13 +98,13 @@ def fixtures_mode(lib_path, tables_path, outdir):
     outdir.mkdir(parents=True, exist_ok=True)
     zrefp = np.load(tables_path)["zrefp"]
 
-    for fam, fx, tuned in (("gems_columns", fixtures.gems_columns(), True),
-                           ("gems_low_top", fixtures.gems_low_top(), True),
-                           ("gems_near_top", fixtures.gems_near_top(), True),
-                           ("gems_table_grid", fixtures.gems_table_grid(zrefp), False)):
+    for fam, fx in (("gems_columns", fixtures.gems_columns()), ("gems_low_top", fixtures.gems_low_top()),
+                    ("gems_near_top", fixtures.gems_near_top()), ("gems_table_grid", fixtures.gems_table_grid(zrefp))):
         if os.environ.get("O3_SKIP_ABORT"):       # coverage pass without the cases ICON aborts in
             fx["cases"] = [c for c in fx["cases"] if fam != "gems_low_top" or c[4] == 0]
-        arrs = gems_family(lib, fx, tuned)
+        arrs = gems_family(lib, fx)
+        if fam == "gems_table_grid" and arrs["out_fac_ozone"].any():
+            raise SystemExit("table grid: ICON's set-up returned a non-zero fac_ozone")
         np.savez_compressed(outdir / f"{fam}.npz", **arrs)
         o3, nfin, name = arrs["out_o3"], arrs["out_nfinish"], list(arrs["case_name"])
         print(f"family {fam}: {len(name)} cases x {o3.shape[1]} columns x {o3.shape[2]} levels, "
@@ -253,7 +248,7 @@ def probe_mode(lib_path, guard_path):
     ok = not nan[0].any() and plain[~nan].tobytes() == guard[~nan].tobytes()
     for c, what in ((1, "above"), (2, "exactly at")):
         low = fx["pres_ifc"][c, 1:] >= 110000.0
-        ok = ok and bool(nan[c].any())
+        ok = ok and bool(low.any()) and np.array_equal(nan[c], low)     # NaN in exactly the undefined layers
         print(f"probe column {c} (surface {what} 110000 Pa): layers with lower interface >= 110000 Pa "
               f"{np.flatnonzero(low).tolist()}, guard build NaN in layers {np.flatnonzero(nan[c]).tolist()} "
               f"(0-based), plain build there {plain[c][nan[c]].tolist()}")
@@ -263,12 +258,14 @@ def probe_mode(lib_path, guard_path):
 
 
 def coverage_mode(gcov_util, gcov_tune, out):
-    """Unexecuted lines and never-taken branches of the ported routines, from gcov -b -c."""
-    rows, summary = [], []
+    """Unexecuted lines and never-taken branches of the ported routines, from gcov -b -c.
+    Fails when a gcov file is missing or shows no executed line for a routine."""
+    rows, summary, ok = [], [], True
     for path, ranges in ((gcov_util, PORTED), (gcov_tune, {"tune_ozone (mo_atm_phy_nwp_config.f90:588-699)": (1, 10**9)})):
         cur, lines = None, {}
         if not pathlib.Path(path).exists():
             summary.append(f"MISSING gcov file {path}")
+            ok = False
             continue
         for raw in pathlib.Path(path).read_text().splitlines():
             m = re.match(r"\s*([^:]+):\s*(\d+):(.*)$", raw)
@@ -283,6 +280,7 @@ def coverage_mode(gcov_util, gcov_tune, out):
             br = [(n, sum("never executed" in x or re.search(r"taken 0\b", x) is not None for x in v[2]), len(v[2]))
                   for n, v in sel.items() if v[2]]
             nbr, nmiss = sum(t for _, _, t in br), sum(u for _, u, _ in br)
+            ok = ok and len(sel) > len(miss) and nbr > nmiss
             summary.append(f"{name}: {len(sel) - len(miss)} of {len(sel)} executable lines executed; "
                            f"{nbr - nmiss} of {nbr} branch outcomes taken")
             rows += [f"UNEXECUTED {name}:{n}: {sel[n][1].strip()}" for n in miss]
@@ -292,17 +290,17 @@ def coverage_mode(gcov_util, gcov_tune, out):
     print("\n".join(summary))
     print(f"RESULT coverage: {sum(r.startswith('UNEXECUTED') for r in rows)} unexecuted lines, "
           f"{sum(r.startswith('BRANCH') for r in rows)} executed lines with a branch outcome never taken -> {out}")
+    return ok
 
 
 if __name__ == "__main__":
     mode, args = sys.argv[1], sys.argv[2:]
     if mode == "fixtures":
         fixtures_mode(*args)
-    elif mode == "coverage":
-        coverage_mode(*args)
     elif mode == "digest":
         digest_mode(*args)
-    elif mode in ("tables", "compare", "probe"):
-        sys.exit(0 if {"tables": tables_mode, "compare": compare_mode, "probe": probe_mode}[mode](*args) else 1)
+    elif mode in ("tables", "compare", "probe", "coverage"):
+        sys.exit(0 if {"tables": tables_mode, "compare": compare_mode, "probe": probe_mode,
+                       "coverage": coverage_mode}[mode](*args) else 1)
     else:
         raise SystemExit(f"unknown mode {mode!r}")
