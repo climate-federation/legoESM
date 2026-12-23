@@ -886,41 +886,43 @@ def test_moist_lane_buoyancy_uses_the_shared_density_temperature(monkeypatch):
     assert seen and "q_v" in seen[0]
 
 
-def test_icon_tmx_step_applies_the_published_surface_fluxes(tmp_path):
-    """One driver step with the scheme on and off from a windy state: the lowest wind slows,
-    dry air is kept, and the water gained is the published evaporation minus the rain."""
-    new, water = {}, {}
-    for name in ("none", "icon_tmx"):
+def test_icon_tmx_step_applies_the_published_surface_fluxes(tmp_path, monkeypatch):
+    """One windy driver step against the same step with the handed fluxes set to zero: dry air is
+    kept, the water gained is the published evaporation minus the rain, the lowest wind slows and
+    the lowest air warms where the published heat flux is upward."""
+    from legoesm.atmosphere.dynamics.gcm import icon_nh_tmx
+    orig, new, water, flux = icon_nh_tmx.tmx_step, {}, {}, {}
+    for name, factor in (("on", 1.0), ("zero", 0.0)):
+        monkeypatch.setattr(icon_nh_tmx, "tmx_step", lambda *a, surface, factor=factor, **k: orig(
+            *a, surface=jax.tree.map(lambda x: factor * x, surface), **k))
         (tmp_path / name).mkdir()
-        drv = _driver(tmp_path / name, microphysics="kessler", turbulence=name, days=DT / 86400.0)
+        drv = _driver(tmp_path / name, microphysics="kessler", turbulence="icon_tmx", days=DT / 86400.0)
         col, g = drv.model, drv.model.grid
-        assert (col.tmx is None) == (name == "none")
         nat = drv.state.native
         east = np.cross([0.0, 0.0, 10.0], np.asarray(g.edge_xyz))       # 10 m/s solid rotation
         nat = nat._replace(vn=nat.vn + jnp.sum(g.primal_normal_xyz * east, axis=1)[:, None])
         drv.state = col._view(nat)
         dm0, dry0 = _masses(col, nat)
         assert drv.run() == "COMPLETED"
-        new[name] = drv.state.native
-        dm1, dry1 = _masses(col, new[name])
+        new[name] = drv.state
+        dm1, dry1 = _masses(col, drv.state.native)
         assert abs(dry1.sum() / dry0.sum() - 1.0) < 1e-13
-        water[name] = dm1.sum() - dm0.sum()
-        if name == "icon_tmx":
-            d = dict(zip(("precip", *MPAS_SFC_DIAG_EXTRA_KEYS), col._sfc_diag[2:]))
-            flux = {k: np.asarray(getattr(d[k], "data", d[k]))
-                    for k in ("precip", "evap_sfc", "shflx_sfc", "taux_sfc", "tauy_sfc")}
-            area = np.asarray(g.cell_area)
-            gain = DT * float((area * (flux["evap_sfc"] - flux["precip"])).sum())
-            np.testing.assert_allclose(water[name], gain, rtol=1e-6)
-            assert np.abs(flux["taux_sfc"]).max() > 1e-3 and np.abs(flux["shflx_sfc"]).max() > 1.0
-    assert abs(water["icon_tmx"]) > 100.0 * abs(water["none"])
-    low = {k: float((np.asarray(n.vn[:, -1]) ** 2).mean()) for k, n in new.items()}
-    assert low["icon_tmx"] < 0.95 * low["none"], low
+        d = dict(zip(("precip", *MPAS_SFC_DIAG_EXTRA_KEYS), col._sfc_diag[2:]))
+        flux[name] = {k: np.asarray(getattr(d[k], "data", d[k])) for k in ("precip", "evap_sfc", "shflx_sfc")}
+        water[name] = float(dm1.sum() - dm0.sum())
+    on, area = flux["on"], np.asarray(g.cell_area)
+    np.testing.assert_allclose(water["on"], DT * float((area * (on["evap_sfc"] - on["precip"])).sum()), rtol=1e-6)
+    assert water["on"] > 100.0 * abs(water["zero"])
+    ke = {k: float((np.asarray(n.native.vn[:, -1]) ** 2).mean()) for k, n in new.items()}
+    assert ke["on"] < 0.95 * ke["zero"], ke
+    warming = np.asarray(new["on"].T.data - new["zero"].T.data)[:, -1]
+    strong = np.abs(on["shflx_sfc"]) > 5.0
+    assert strong.sum() > 0.5 * strong.size and (warming[strong] * on["shflx_sfc"][strong] > 0).all()
 
 
 @pytest.mark.parametrize("lane", [dict(), dict(discretization="icon", model_type="nonhydrostatic")])
 def test_icon_tmx_needs_the_icon_column_lane(lane):
     from legoesm.driver.config import DycoreConfig, ExperimentConfig
-    assert ExperimentConfig().turbulence != "icon_tmx"
+    assert ExperimentConfig().turbulence != "icon_tmx" and not ExperimentConfig().icon_tmx_exact
     with pytest.raises(ValueError, match="icon_tmx"):
         ExperimentConfig(turbulence="icon_tmx", dycore=DycoreConfig(**lane)).validate_strict()

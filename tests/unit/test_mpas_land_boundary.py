@@ -38,7 +38,6 @@ from legoesm.atmosphere.physics.turbulence.config import TurbulenceConfig
 from legoesm.atmosphere.physics.turbulence.integration import (
     _make_mpas_turbulence,
     make_turbulence_physics,
-    schemes_accepting_surface_flux,
 )
 
 
@@ -694,7 +693,7 @@ def _stress_forcing(ncell, mag, valid=True):
                 z0m_land=jnp.full((ncell,), 0.5), d_land=jnp.full((ncell,), 5.0))
 
 
-@pytest.mark.parametrize("scheme", schemes_accepting_surface_flux())
+@pytest.mark.parametrize("scheme", _LAND_FLUX_ACCEPTED)
 def test_land_stress_reaches_the_momentum_tendency(mpas_mesh, sigma_coord,
                                                    state64, scheme):
     """Every scheme the land stress can be handed to (no scheme may recompute

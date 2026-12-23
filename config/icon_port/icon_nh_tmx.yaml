@@ -1,6 +1,7 @@
 # ICON-grid nonhydrostatic model with ICON's own 3D Smagorinsky turbulence (AES TMX).
 # Only what this model needs is set; resolution, levels, time step and input paths come from
-# the command line. The conserving form runs unless icon_tmx_exact is set.
+# the command line, with --allow-disabled-physics because convection and gravity-wave drag are off.
+# The conserving form runs unless icon_tmx_exact is set.
 discretization: icon
 grid_type: mpas
 column_lane: true
