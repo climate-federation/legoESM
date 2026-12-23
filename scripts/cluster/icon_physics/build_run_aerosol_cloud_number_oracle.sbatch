@@ -88,8 +88,10 @@ nlit=$(wc -l < "$OUT/bank/literals_r8k.txt")
   || { echo "r8k literal edit changed $nlit lines, expected $N_LITERALS"; exit 2; }
 [ "$(cut -d: -f1 "$OUT/bank/literals_r8k.txt" | tr '\n' ' ' | sed 's/ $//')" = "$LITERAL_LINES" ] \
   || { echo "r8k literal edit touched other lines than the listed ones"; exit 2; }
-awk 'NR == FNR {a[FNR] = $0; next} a[FNR] != $0 {t = $0; if (gsub(/_4/, "", t) != 1 || t != a[FNR]) bad++} END {exit bad > 0}' \
-  "$SRC_O" "$SRC_K" || { echo "an r8k edit is not exactly one appended _4"; exit 2; }
+awk 'NR == FNR {a[FNR] = $0; next}
+     a[FNR] != $0 {t = $0; i = index($0, "_4"); c = index($0, "!")   # one _4, right after a digit, before any comment
+       if (gsub(/_4/, "", t) != 1 || t != a[FNR] || i < 2 || substr($0, i - 1, 1) !~ /[0-9]/ || (c > 0 && i > c)) bad++}
+     END {exit bad > 0}' "$SRC_O" "$SRC_K" || { echo "an r8k edit is not exactly one _4 appended to a literal"; exit 2; }
 echo "RESULT source: r8k copy appends _4 to one literal on each of the $nlit listed lines, nothing else (bank/literals_r8k.txt)"
 
 SRCS="shared/mo_kind.f90 physics_granules/common/mo_granules_kind.f90
@@ -157,24 +159,25 @@ fi
 $PY "$PV/run_oracle.py" coverage "$OUT/mo_cpl_aerosol_microphys.f90.gcov" "$SCHEME" > "$OUT/bank/coverage.txt" || fail "coverage"
 grep '^RESULT' "$OUT/bank/coverage.txt"
 OBJ=$OUT/build_oracle/obj/mo_cpl_aerosol_microphys.o
-{ echo "# gfortran 10.2 -O0 oracle object (job ${SLURM_JOB_ID:-manual}): every maxsd/minsd with the 6 preceding lines."
+{ echo "# gfortran 10.2 -O0 oracle object: every maxsd/minsd with the 6 preceding lines."
   echo "# AT&T 'maxsd src,dst' = (dst > src) ? dst : src; 'minsd src,dst' = (dst < src) ? dst : src."
   objdump -dr "$OBJ" | awk '/^[0-9a-f]+ <.*>:$/ {fn = $2; n = 0; next}
     {buf[n++ % 7] = $0}
     /\t(max|min)sd / {print "== " fn; for (i = (n > 7 ? n - 7 : 0); i < n; i++) print buf[i % 7]}'
 } > "$OUT/bank/minmax_sites.txt"
-{ echo "# gfortran 10.2 -O0 oracle object (job ${SLURM_JOB_ID:-manual}): external call SITES emitted per routine (count of"
-  echo "# sites, not of executed calls), without the gfortran run-time and module procedures: an intrinsic that is"
-  echo "# NOT here was folded at compile time."
+{ echo "# gfortran 10.2 -O0 oracle object: external call SITES emitted per routine (count of sites, not of"
+  echo "# executed calls), without the gfortran run-time and module procedures: an intrinsic that is NOT here"
+  echo "# was folded at compile time."
   objdump -dr "$OBJ" | awk '/^[0-9a-f]+ <.*>:$/ {fn = $2} /R_X86_64_PLT32/ {split($NF, a, "-"); c[fn " " a[1]]++}
     END {for (k in c) print k, c[k]}' | grep -v -E ' (_gfortran_|__)' | sort
 } > "$OUT/bank/libm_calls.txt"
 echo "RESULT sites: $(grep -c '^==' "$OUT/bank/minmax_sites.txt") maxsd/minsd sites, $(grep -vc '^#' "$OUT/bank/libm_calls.txt") routine/callee pairs"
 
-if [ -d "$PV/banked" ]; then   # the banked listings must be what this run produces (job-id header lines aside)
+if [ -d "$PV/banked" ]; then   # the banked listings must be byte for byte what this run produces
   nt=0
   for f in coverage.txt literals_r8k.txt minmax_sites.txt libm_calls.txt; do
-    cmp -s <(grep -v '^#' "$OUT/bank/$f") <(grep -v '^#' "$PV/banked/$f") || { fail "banked $f differs from this run"; nt=$((nt + 1)); }
+    [ -s "$OUT/bank/$f" ] && [ -s "$PV/banked/$f" ] && cmp -s "$OUT/bank/$f" "$PV/banked/$f" \
+      || { fail "banked $f differs from this run (or is empty)"; nt=$((nt + 1)); }
   done
   echo "RESULT banked text: $nt of 4 banked listings differ from this run"
 fi

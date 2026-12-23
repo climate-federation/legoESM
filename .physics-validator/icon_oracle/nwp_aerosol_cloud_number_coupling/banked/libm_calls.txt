@@ -1,5 +1,6 @@
-# gfortran 10.2 -O0 oracle object (job 11922632): external calls per routine (count), without
-# the gfortran run-time and module procedures: what is NOT here was folded at compile time.
+# gfortran 10.2 -O0 oracle object: external call SITES emitted per routine (count of sites, not of
+# executed calls), without the gfortran run-time and module procedures: an intrinsic that is NOT here
+# was folded at compile time.
 <height_profile_simple.1>: exp 1
 <__mo_cpl_aerosol_microphys_MOD_calc_cdnc_from_cloud_num>: exp 1
 <__mo_cpl_aerosol_microphys_MOD_calc_cdnc_from_cloud_num>: free 1

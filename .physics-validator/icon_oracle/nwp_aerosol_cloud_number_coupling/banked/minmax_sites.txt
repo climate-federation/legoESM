@@ -1,4 +1,4 @@
-# gfortran 10.2 -O0 oracle object (job 11922632): every maxsd/minsd with the 6 preceding lines.
+# gfortran 10.2 -O0 oracle object: every maxsd/minsd with the 6 preceding lines.
 # AT&T 'maxsd src,dst' = (dst > src) ? dst : src; 'minsd src,dst' = (dst < src) ? dst : src.
 == <__mo_cpl_aerosol_microphys_MOD_calc_cdnc_from_cloud_num>:
     15af:	48 98                	cltq   

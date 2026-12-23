@@ -67,9 +67,10 @@ def cmd_compare(a, b, sp):
     if not na or na != nb:
         print(f"RESULT compare {a.name} vs {b.name}: FILE SETS DIFFER or empty")
         return 1
-    meta, meta_b = (json.loads((d / "meta.json").read_text()) for d in (a, b))
+    text, text_b = ((d / "meta.json").read_text() for d in (a, b))
+    meta = json.loads(text)
     wrong = []                                   # structural mismatches: always a failure
-    if meta != meta_b or sorted(meta) != sorted(f[:-4] for f in na):
+    if text != text_b or sorted(meta) != sorted(f[:-4] for f in na):   # text: 1 / true, 0.0 / -0.0 are not equal
         print("  meta.json: the two runs differ, or it does not describe exactly the banked cases")
         wrong.append("meta.json")
     n = nbad = 0

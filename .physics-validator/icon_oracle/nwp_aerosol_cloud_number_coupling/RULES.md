@@ -64,21 +64,23 @@ from `icon_port_jobs/scope2/nwp_aerosol_cloud_number_coupling/oracle_11922632.lo
 | r8k | r8 flags on a copy in which 48 literal lines carry an explicit kind 4 (`banked/literals_r8k.txt`) | bitwise equal to oracle | `fix_oracle vs fix_r8k: 94/94 output arrays bitwise equal -> BITWISE` |
 
 Why two `-fdefault-real-8` controls (vote A4). This module has unsuffixed real literals, which are single
-precision in ICON's build and become double under `-fdefault-real-8`. So the plain control CANNOT be bitwise
-equal wherever such a literal is not exactly representable; it differs in 22 of 94 arrays by at most 6.5e-8
-relative, and those 22 are exactly the arrays predicted in advance. The r8k control gives those literals (and
-only those: the job counts 48 edited lines) an explicit single kind and is bitwise equal on all 94 arrays.
+precision in ICON's build and become double under `-fdefault-real-8`. So the plain control is not bitwise
+equal: it differs in 22 of 94 arrays by at most 6.5e-8 relative, and those 22 are exactly the arrays
+predicted in advance (the outputs that such a literal reaches; an inexact literal need not change an output,
+see below). The r8k control gives 48 literal lines an explicit single kind and is bitwise equal on all 94
+arrays.
 Together: for the 43 banked calls, pinning the 48 lines of `banked/literals_r8k.txt` removes every effect of
 the default real kind, so on those inputs no other literal's precision matters. The list is sufficient, not
 minimal (the five `sulfrac = 1.0` lines are exact in both kinds, and most `r2` values are clipped to the
 table range before use), and it says nothing about code or inputs the fixtures do not execute (codex and GLM,
-review round 1). The job checks that the edit touches exactly the listed lines and appends exactly one `_4`
-on each.
+review round 1). The job checks that the edit touches exactly the listed lines and that each edit is one
+`_4` appended to a number, before any comment (it rejects a `_4` planted in the comment of line 1097 or
+after a letter; checked on the login node against the sources of job 11922676).
 
 The job also checks that its gates can fail: the plain bitwise comparison must reject the r8 build and the
 literal-set gate must reject the r8k build, each with its verdict line (a crash does not count); and it
-compares the fresh outputs with `banked/fixtures` (case list, `meta.json`, key sets, inputs, shapes, dtypes,
-bytes) and the four banked listings with the fresh ones. A commit without banked fixtures fails unless
+compares the fresh outputs with `banked/fixtures` (case list, `meta.json` as text, key sets, inputs, shapes,
+dtypes, bytes) and the four banked listings byte for byte with the fresh ones. A commit without banked fixtures fails unless
 `FIRST_BANK=1`. `run_oracle.py compare` was shown to reject seven planted changes of a copy of the bank
 (one output moved by 1 ulp, an output stored as float32, `+0.0` replaced by `-0.0`, a changed input, an
 extra key, an edited `meta.json`, a missing file): each returned 1 with its verdict line.
@@ -235,8 +237,20 @@ finding was checked before any change:
 | RULES.md: "reached only through mo_reff_main" and "no caller" read as statements about ICON; completeness and "every IF had both outcomes" overstated | both | true as worded | reworded in Scope, The oracle, UNCOVERED |
 | the banked job predates the controls and the banked comparison | codex (note) | true for job 11922632 | jobs 11922643 and the final one below ran them |
 
-No finding concerned the wrapper, the fixtures, the tags or the banked arrays; the banked files are unchanged
-since job 11922632.
+Round 2, commit c38e01fdc0. GLM: all four of its findings closed, no new hole, SHIP (three notes: the
+literal-set control passes on any mismatch, which is safe because the positive r8k gate exists; the ICON
+cleanliness check uses the pathspec `src`; the listing comparison would pass on two empty files). Codex
+(job 11922677): its findings 2, 3, 4, 5 closed, FIX for three:
+
+| finding | checked | outcome |
+|---|---|---|
+| `meta.json` compared as parsed JSON accepts `true` for `1` and `-0.0` for `0.0` (codex: blocker) | true for Python equality; the scalars are also in the `in_*` arrays, which are compared by bytes, so no banked number depended on it | compared as text now |
+| the `_4` check accepted a `_4` inserted in a comment; "cannot be bitwise equal wherever a literal is inexact" overstated | planted both: the old check accepted a `_4` in the comment of line 1097 | position check added (see The oracle); sentence reworded |
+| the listing comparison dropped the header lines and would pass on two failed `grep`s | true as written | headers no longer carry the job id (it is in `manifest.txt`); the four listings are compared whole and must be non-empty. The headers of the two banked disassembly listings were rewritten accordingly; their bodies are unchanged |
+
+No finding of either round concerned the wrapper, the fixtures, the tags or the banked arrays; the banked
+`.npz` files, `meta.json`, `manifest.txt`, `coverage.txt` and `literals_r8k.txt` are unchanged since job
+11922632.
 
 ## OPEN FOR COORDINATOR
 
