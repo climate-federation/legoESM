@@ -124,14 +124,14 @@ $PY "$PV/run_oracle.py" uncovered "$OUT/extract_manifest.txt" "$OUT"/{mo_nh_diag
   > "$OUT/uncovered.txt" || fail "uncovered listing"
 cat "$OUT/coverage.txt"; tail -1 "$OUT/uncovered.txt"
 
-# MAX/MIN operand order: every maxsd/minsd of the oracle objects with the 9 preceding instructions
-{ echo "# gfortran 10.2 -O0 oracle objects (job ${SLURM_JOB_ID:-manual}): every maxsd/minsd with the preceding 9 instructions."
+# MAX/MIN operand order: every maxsd/minsd of the oracle objects with the 24 preceding instructions
+{ echo "# gfortran 10.2 -O0 oracle objects (job ${SLURM_JOB_ID:-manual}): every maxsd/minsd with the preceding 24 instructions."
   echo "# AT&T 'maxsd src,dst' = (dst > src) ? dst : src; 'minsd src,dst' = (dst < src) ? dst : src."
   for f in mo_nh_diagnose_pmsl pmsl_vert_interp_x; do
     objdump -dr --no-show-raw-insn "$OUT/build/oracle/obj/$f.o" | awk -v f="$f.o" '
       /^[0-9a-f]+ <.*>:$/ {fn=$2}
       {buf[NR]=$0}
-      /maxsd|minsd/ {print "== " f " " fn; for (i=NR-9; i<=NR; i++) print buf[i]}'
+      /maxsd|minsd/ {print "== " f " " fn; for (i=NR-24; i<=NR; i++) print buf[i]}'
   done; } > "$OUT/minmax_sites.txt"
 echo "minmax sites: $(grep -c '^==' "$OUT/minmax_sites.txt")"
 

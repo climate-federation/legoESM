@@ -1,0 +1,43 @@
+== diagnose_pmsl_gme (mo_nh_diagnose_pmsl.f90:69-180): 0 of 33 executable lines not executed; 5 of 28 branch outcomes never taken
+  BRANCH 69#1: taken 0 |  SUBROUTINE diagnose_pmsl_gme(pres3d_in, pres_sfc_in, temp3d_in, z3d_in, pres_out, &
+  BRANCH 69#3: taken 0 |  SUBROUTINE diagnose_pmsl_gme(pres3d_in, pres_sfc_in, temp3d_in, z3d_in, pres_out, &
+  BRANCH 69#5: taken 0 |  SUBROUTINE diagnose_pmsl_gme(pres3d_in, pres_sfc_in, temp3d_in, z3d_in, pres_out, &
+  BRANCH 69#7: taken 0 |  SUBROUTINE diagnose_pmsl_gme(pres3d_in, pres_sfc_in, temp3d_in, z3d_in, pres_out, &
+  BRANCH 69#9: taken 0 |  SUBROUTINE diagnose_pmsl_gme(pres3d_in, pres_sfc_in, temp3d_in, z3d_in, pres_out, &
+== diagnose_pmsl_ifs (mo_nh_diagnose_pmsl.f90:199-316): 0 of 36 executable lines not executed; 7 of 36 branch outcomes never taken
+  BRANCH 199#1: taken 0 |  SUBROUTINE diagnose_pmsl_ifs(pres_sfc_in, temp3d_in, z3d_in, pmsl_out,      &
+  BRANCH 199#3: taken 0 |  SUBROUTINE diagnose_pmsl_ifs(pres_sfc_in, temp3d_in, z3d_in, pmsl_out,      &
+  BRANCH 200#1: taken 0 |    &                          nblks, npromz, nlevs_in, wfac_extrap, kextrap, &
+  BRANCH 200#3: taken 0 |    &                          nblks, npromz, nlevs_in, wfac_extrap, kextrap, &
+  BRANCH 200#5: taken 0 |    &                          nblks, npromz, nlevs_in, wfac_extrap, kextrap, &
+  BRANCH 201#1: taken 0 |    &                          zextrap, method, lacc)
+  BRANCH 201#3: taken 0 |    &                          zextrap, method, lacc)
+== diagnose_pmsl (mo_nh_diagnose_pmsl.f90:332-496): 0 of 45 executable lines not executed; 8 of 40 branch outcomes never taken
+  BRANCH 332#1: taken 0 |  SUBROUTINE diagnose_pmsl(pres_in, tempv_in, z3d_in, pmsl_out, nblks, npromz, nlevs_in, &
+  BRANCH 332#3: taken 0 |  SUBROUTINE diagnose_pmsl(pres_in, tempv_in, z3d_in, pmsl_out, nblks, npromz, nlevs_in, &
+  BRANCH 333#1: taken 0 |                           wfacpbl1, kpbl1, wfacpbl2, kpbl2, z_target, extrapol_dist, lacc)
+  BRANCH 333#3: taken 0 |                           wfacpbl1, kpbl1, wfacpbl2, kpbl2, z_target, extrapol_dist, lacc)
+  BRANCH 333#5: taken 0 |                           wfacpbl1, kpbl1, wfacpbl2, kpbl2, z_target, extrapol_dist, lacc)
+  BRANCH 333#7: taken 0 |                           wfacpbl1, kpbl1, wfacpbl2, kpbl2, z_target, extrapol_dist, lacc)
+  BRANCH 333#9: taken 0 |                           wfacpbl1, kpbl1, wfacpbl2, kpbl2, z_target, extrapol_dist, lacc)
+  BRANCH 333#11: taken 0 |                           wfacpbl1, kpbl1, wfacpbl2, kpbl2, z_target, extrapol_dist, lacc)
+== start_idx_diff_threshold (atm_dyn_iconam/mo_nh_vert_interp.f90:89-127): 0 of 7 executable lines not executed; 1 of 14 branch outcomes never taken
+  BRANCH 105#5: taken 0 |      IF (MINVAL(z2d_in(1:nlen,jk)-z_reference(1:nlen)) <= threshold) THEN
+== prepare_extrap (atm_dyn_iconam/mo_nh_vert_interp.f90:1040-1138): 0 of 30 executable lines not executed; 7 of 38 branch outcomes never taken
+  BRANCH 1041#1: taken 0 |                            kpbl1, wfacpbl1, kpbl2, wfacpbl2, lacc )
+  BRANCH 1041#3: taken 0 |                            kpbl1, wfacpbl1, kpbl2, wfacpbl2, lacc )
+  BRANCH 1041#5: taken 0 |                            kpbl1, wfacpbl1, kpbl2, wfacpbl2, lacc )
+  BRANCH 1041#7: taken 0 |                            kpbl1, wfacpbl1, kpbl2, wfacpbl2, lacc )
+  BRANCH 1041#9: taken 0 |                            kpbl1, wfacpbl1, kpbl2, wfacpbl2, lacc )
+  BRANCH 1098#1: taken 0 |      jk_start = start_idx_diff_threshold(zpbl2, z3d_in(:, : ,jb), z3d_in(:,nlevs_in,jb), nlen, nlevs_in, lzacc)
+  BRANCH 1098#6: taken 0 (fallthrough) |      jk_start = start_idx_diff_threshold(zpbl2, z3d_in(:, : ,jb), z3d_in(:,nlevs_in,jb), nlen, nlevs_in, lzacc)
+== prepare_extrap_ifspp (atm_dyn_iconam/mo_nh_vert_interp.f90:1151-1256): 0 of 28 executable lines not executed; 8 of 43 branch outcomes never taken
+  BRANCH 1151#1: taken 0 |  SUBROUTINE prepare_extrap_ifspp(z3d_h_in, z3d_in, nblks, npromz, nlevs_in, kextrap, zextrap, wfac_extrap, lacc)
+  BRANCH 1151#3: taken 0 |  SUBROUTINE prepare_extrap_ifspp(z3d_h_in, z3d_in, nblks, npromz, nlevs_in, kextrap, zextrap, wfac_extrap, lacc)
+  BRANCH 1151#5: taken 0 |  SUBROUTINE prepare_extrap_ifspp(z3d_h_in, z3d_in, nblks, npromz, nlevs_in, kextrap, zextrap, wfac_extrap, lacc)
+  BRANCH 1151#7: taken 0 |  SUBROUTINE prepare_extrap_ifspp(z3d_h_in, z3d_in, nblks, npromz, nlevs_in, kextrap, zextrap, wfac_extrap, lacc)
+  BRANCH 1151#9: taken 0 |  SUBROUTINE prepare_extrap_ifspp(z3d_h_in, z3d_in, nblks, npromz, nlevs_in, kextrap, zextrap, wfac_extrap, lacc)
+  BRANCH 1186#2: taken 0 |      zagl_extrap = zagl_extrap_1
+  BRANCH 1227#1: taken 0 |      jk_start = start_idx_diff_threshold(zagl_extrap_2, z3d_in(:,:,jb), z3d_h_in(:,nlevs_in+1,jb), nlen, nlevs_in, lacc=.TRUE.)
+  BRANCH 1227#6: taken 0 (fallthrough) |      jk_start = start_idx_diff_threshold(zagl_extrap_2, z3d_in(:,:,jb), z3d_h_in(:,nlevs_in+1,jb), nlen, nlevs_in, lacc=.TRUE.)
+RESULT uncovered: 36 entries

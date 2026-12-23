@@ -1,0 +1,21 @@
+worktree_sha 3009b04858fcb31fb5d01425e4c0b437dcb637b4
+icon_sha 7de853356c97db40d9f57105c58e72c3bf822cb0
+fortran-support f15d8eb5e67487363e60f614d5b89b3748c694b2
+GNU Fortran (GCC) 10.2.0
+flags_oracle -O0 -ffp-contract=off
+flags_r8 -O0 -ffp-contract=off -fdefault-real-8
+flags_cov -O0 -ffp-contract=off --coverage
+flags_chk -O0 -ffp-contract=off -fcheck=all
+glibc ldd (GNU libc) 2.28
+cpu Intel(R) Xeon(R) Gold 6226R CPU @ 2.90GHz node g006 job 11922687
+python 3.11.15 numpy 2.4.3
+icon_file c7e025d4a7c3adf8fef59cd40eb8a7350f673a0b303eae9300551ade8a218336  atm_phy_nwp/mo_nh_diagnose_pmsl.f90
+lib_oracle 956cc251c555424c968f17d2cfeef55cd34ac0e65f538110d7f33cd9c630a6ae
+lib_r8 956cc251c555424c968f17d2cfeef55cd34ac0e65f538110d7f33cd9c630a6ae
+lib_cov f93df3a15e895c27506ee503b956feae7951a2cd0abcbbcb5e33fcb83e2d5b3e
+lib_chk 23c210a8dac7e538b8e7a6b5d7dc2e66970321aade6c753bf05f26f28e379ea4
+fixture 93021cecd0fda7bf1cce998b2a8439e9de6bdd0e93550b77e8591f4534ea87a2  ./free_random.npz
+fixture f84c1c33bd65fef172819e966036a0b2faf23609fcacdf56632837eae02649e6  ./icon_alt.npz
+fixture 7db9c0e42ab17ecbde64bbeab939281ec100c9c28ab2bc5f42f0d4d142ba636c  ./icon_default.npz
+fixture a6dd0053d1bb63a160a8267c787cb56e550641680582e87807d1de543aa2dd0e  ./nan_probe.npz
+fixture 279f48c89b197c7bc61e9c1496db95e8f4608395d15d11d2f6fb0753d6465814  ./thresholds.npz
