@@ -74,17 +74,23 @@ def gems_family(lib, fx):
     """Every case of one calc_o3_gems family; itune_o3, fac_ozone, shapefunc_ozone and ozone_maxinc
     always come from ICON's own set-up, run on the family's vct_a and latitudes."""
     out = {k: [] for k in ("o3", "nfinish", "itune_eff", "fac_ozone", "shapefunc_ozone", "ozone_maxinc")}
-    for name, d, irad, itune, icpl, scm in fx["cases"]:
+    for name, d, irad, itune, icpl, scm, *cal in fx["cases"]:
         it, fac, shape, maxinc = tune(lib, irad, itune, fx["vct_a"], fx["lat"])
+        lib.oracle_set_calendar(I(cal[0] if cal else 1))      # the date must exist in the case's calendar
         o3, nfin = gems(lib, fx, fixtures.DATES[d], irad, it, icpl, scm, fac, shape, maxinc)
+        lib.oracle_set_calendar(I(1))
+        if nfin != (1 if name in fx.get("abort", ()) else 0):
+            raise SystemExit(f"case {name}: finish count {nfin} is not the expected one")
         if nfin != 0:                 # ICON aborted: what it computed is not defined (vote V5)
             o3 = np.full_like(o3, np.nan)
         elif not np.isfinite(o3).all():
             raise SystemExit(f"case {name}: non-finite ozone without a finish call")
         for k, v in zip(out, (o3, nfin, it, fac, shape, maxinc)):
             out[k].append(v)
-    arrs = {k: np.asarray(v) for k, v in fx.items() if k != "cases"}
+    arrs = {k: np.asarray(v) for k, v in fx.items() if k not in ("cases", "abort")}
     arrs["case_name"] = np.array([c[0] for c in fx["cases"]])
+    if any(len(c) > 6 for c in fx["cases"]):      # mtime calendar per case, only where one differs from 1
+        arrs["case_calendar"] = np.array([c[6] if len(c) > 6 else 1 for c in fx["cases"]], dtype=np.int32)
     arrs["case_date"] = fixtures.DATES[[c[1] for c in fx["cases"]]]
     for j, k in enumerate(("irad_o3", "itune_o3", "icpl_o3_tp", "l_scm_mode"), start=2):
         arrs[f"case_{k}"] = np.array([c[j] for c in fx["cases"]], dtype=np.int32)
@@ -101,7 +107,7 @@ def fixtures_mode(lib_path, tables_path, outdir):
     for fam, fx in (("gems_columns", fixtures.gems_columns()), ("gems_low_top", fixtures.gems_low_top()),
                     ("gems_near_top", fixtures.gems_near_top()), ("gems_table_grid", fixtures.gems_table_grid(zrefp))):
         if os.environ.get("O3_SKIP_ABORT"):       # coverage pass without the cases ICON aborts in
-            fx["cases"] = [c for c in fx["cases"] if fam != "gems_low_top" or c[4] == 0]
+            fx["cases"] = [c for c in fx["cases"] if c[0] not in fx.get("abort", ())]
         arrs = gems_family(lib, fx)
         if fam == "gems_table_grid" and arrs["out_fac_ozone"].any():
             raise SystemExit("table grid: ICON's set-up returned a non-zero fac_ozone")
@@ -248,7 +254,9 @@ def probe_mode(lib_path, guard_path):
     ok = not nan[0].any() and plain[~nan].tobytes() == guard[~nan].tobytes()
     for c, what in ((1, "above"), (2, "exactly at")):
         low = fx["pres_ifc"][c, 1:] >= 110000.0
-        ok = ok and bool(low.any()) and np.array_equal(nan[c], low)     # NaN in exactly the undefined layers
+        # NaN in exactly the undefined layers, and only because of the guard flags: the plain build
+        # must return its (arbitrary) numbers there, not NaN
+        ok = ok and bool(low.any()) and np.array_equal(nan[c], low) and not np.isnan(plain[c][low]).any()
         print(f"probe column {c} (surface {what} 110000 Pa): layers with lower interface >= 110000 Pa "
               f"{np.flatnonzero(low).tolist()}, guard build NaN in layers {np.flatnonzero(nan[c]).tolist()} "
               f"(0-based), plain build there {plain[c][nan[c]].tolist()}")

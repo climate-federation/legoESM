@@ -113,8 +113,13 @@ gcov_report "$OUT/coverage_noabort.txt"
 run fixtures "$OUT/build/cov/liboracle.so" "$EXT" "$OUT/fix_cov" > "$OUT/fix_cov.log" 2>&1 || fail "fixtures cov"
 gcov_report "$OUT/coverage.txt"
 cp -f "$OUT/build/cov/obj/mo_o3_util.f90.gcov" "$OUT/build/cov/obj/tune_ozone.inc.gcov" "$OUT/" 2>/dev/null || true
-diff "$OUT/coverage_noabort.txt" "$OUT/coverage.txt" > "$OUT/coverage_abort_only.diff" || true
+rc=0; diff "$OUT/coverage_noabort.txt" "$OUT/coverage.txt" > "$OUT/coverage_abort_only.diff" || rc=$?
+[ "$rc" -le 1 ] || fail "diff of the two coverage reports (status $rc)"
 echo "lines and branch outcomes reached only by the aborted cases:"; grep '^<' "$OUT/coverage_abort_only.diff" || echo "  (none)"
+# ratchet: the reports must be the banked ones, line for line (a change in either direction is re-banked on purpose)
+for f in coverage.txt coverage_abort_only.diff; do
+  cmp "$OUT/$f" "$PV/banked/$f" || fail "$f differs from the banked report"
+done
 
 for n in r8 guard cov; do   # run_oracle.py compare exits 1 unless every array of every file is bitwise equal
   run compare "$OUT/fix_oracle" "$OUT/fix_$n" > "$OUT/compare_$n.log" 2>&1 || fail "oracle vs $n"

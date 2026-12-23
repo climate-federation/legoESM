@@ -10,7 +10,7 @@ from legoesm import constants
 
 NLEV, ZTOP = 90, 75000.0            # "columns": ICON-like 90 levels, model top 75 km
 NLEV_LOW, ZTOP_LOW = 40, 14000.0    # "low top": model top below the 100 hPa level
-H850_STANDARD = 1457.235199         # [m] mo_nwp_phy_init.f90:1356
+H850_STANDARD = 1457.235199         # [m] mo_nwp_phy_init.f90:1355
 P_SEA = 101325.0                    # [Pa] reference sea-level pressure of the synthetic columns
 
 # (year, month, day, hour, minute, second); the branch of the month selection in calc_o3_gems
@@ -25,8 +25,9 @@ DATES = np.array([
     (2021, 11, 1, 0, 0, 0),       # 6  10 -> 11: im2 == 11
     (2021, 11, 25, 18, 0, 0),     # 7  11 -> 12: im1 == 11
     (2021, 12, 25, 9, 45, 0),     # 8  after mid-December: 12 -> 1
-    (2021, 12, 31, 23, 59, 59),   # 9  last minute of the year
+    (2021, 12, 31, 23, 59, 59),   # 9  last minute of the year: 12 -> 1, ztimi about 0.5
     (2021, 7, 16, 12, 0, 0),      # 10 exactly zytime(7): 6 -> 7 with ztimi = 0
+    (2021, 2, 30, 12, 0, 0),      # 11 30 February, 360-day calendar only: idy = 29 is not clamped
 ], dtype=np.int32)
 
 _UPPER = [(20.0, 1.0), (32.0, 2.8), (47.0, 0.0), (51.0, -2.8), (71.0, -2.0)]
@@ -66,7 +67,7 @@ def temperature(z, t0, kind):
 
 
 def k850(hag_full):
-    """ICON's rule (mo_nwp_phy_init.f90:1369-1383): lowest index whose level is < 1457 m above ground."""
+    """ICON's rule (mo_nwp_phy_init.f90:1367-1387): lowest index whose level is < 1457 m above ground."""
     nlev = hag_full.size
     k = nlev
     for jk in range(nlev, 0, -1):
@@ -109,7 +110,7 @@ def gems_columns():
     # above 375 hPa, so k375 keeps its initial value k850 (mo_o3_util.f90:1683)
     fx = columns(LAT_DEG + [28.5, -33.0], [PS[c % len(PS)] for c in range(n)] + [42000.0, 42000.0],
                  [names[c % len(names)] for c in range(n)] + ["standard", "sharp"])
-    cases = [(f"d{d:02d}_79_2_1", d, 79, 2, 1, 0) for d in range(len(DATES))]
+    cases = [(f"d{d:02d}_79_2_1", d, 79, 2, 1, 0) for d in range(11)]       # the 11 Gregorian dates
     cases += [("d00_79_2_0", 0, 79, 2, 0, 0), ("d00_79_2_2", 0, 79, 2, 2, 0),
               ("d05_79_2_0", 5, 79, 2, 0, 0), ("d05_79_2_2", 5, 79, 2, 2, 0),
               ("d05_7_0_0", 5, 7, 0, 0, 0), ("d05_7_1_0", 5, 7, 1, 0, 0), ("d05_7_1_1", 5, 7, 1, 1, 0),
@@ -123,23 +124,26 @@ def gems_columns():
 
 
 def gems_low_top():
-    """Model top near 14 km, i.e. below the 100 hPa level: with tropopause coupling ICON aborts."""
+    """Model top near 14 km, i.e. below the 100 hPa level: with tropopause coupling ICON aborts
+    ('100 hPa level not found!'); the cases listed under "abort" must give a finish count of 1."""
     lat_deg = [10.0, 26.0, 35.0, 50.0, -62.0, 80.0, -20.0, 45.0]
     kinds = ["standard", "standard", "low", "standard", "low", "standard", "low", "weak"]
     fx = columns(lat_deg, [P_SEA, 100000.0, 85000.0, 102000.0, 98000.0, 70000.0, 100000.0, 60000.0], kinds,
                  nlev=NLEV_LOW, ztop=ZTOP_LOW)
     cases = [("d05_79_2_0", 5, 79, 2, 0, 0), ("d05_79_2_1", 5, 79, 2, 1, 0), ("d05_79_2_2", 5, 79, 2, 2, 0)]
-    return dict(fx, cases=cases, lat_scm=0.0, lon_scm=0.0)
+    return dict(fx, cases=cases, abort=("d05_79_2_1", "d05_79_2_2"), lat_scm=0.0, lon_scm=0.0)
 
 
 def gems_near_top():
-    """Model top near 14 km above ground over 3 km high ground: the 100 hPa level exists (no abort),
-    but the model top is less than 2 km above the tropopause of columns 0, 2 and 3, so the 2 km
-    WMO check runs out of levels (mo_o3_util.f90:1692). Column 4 has no tropopause and a top below
-    100 hPa: the tropopause search runs to level 3 without a hit (:1685)."""
+    """Model top near 14 km above ground over 3 km high ground: the 100 hPa level exists (no abort).
+    Columns 0, 2 and 3 are built so that level 2, where the 2 km WMO check stops, is less than
+    2 km above the tropopause level: the check runs out of levels (mo_o3_util.f90:1692). Column 4
+    has no tropopause and a top below 100 hPa: the tropopause search runs to level 3 without a
+    hit (:1685). The last case is a 30 February in mtime's 360-day calendar (7th entry = calendar)."""
     fx = columns([40.0, -55.0, 32.0, 70.0, 50.0, 10.0], [70000.0, 70000.0, 66000.0, 68000.0, P_SEA, P_SEA],
                  ["high15", "high15", "high15", "high", "none", "standard"], nlev=NLEV_LOW, ztop=ZTOP_LOW)
-    cases = [("d05_79_2_0", 5, 79, 2, 0, 0), ("d05_79_2_1", 5, 79, 2, 1, 0), ("d05_79_2_2", 5, 79, 2, 2, 0)]
+    cases = [("d05_79_2_0", 5, 79, 2, 0, 0), ("d05_79_2_1", 5, 79, 2, 1, 0), ("d05_79_2_2", 5, 79, 2, 2, 0),
+             ("d11_79_2_1_cal360", 11, 79, 2, 1, 0, 3)]
     return dict(fx, cases=cases, lat_scm=0.0, lon_scm=0.0)
 
 
