@@ -36,10 +36,13 @@ OUT=${OUT:-$B/out/${SLURM_JOB_ID:-manual}}
 
 [ -n "${EXPECT_SHA:-}" ] || { echo "EXPECT_SHA not set"; exit 2; }
 [ "$(git -C "$WT" rev-parse HEAD)" = "$EXPECT_SHA" ] || { echo "worktree HEAD != EXPECT_SHA"; exit 2; }
-[ -z "$(git -C "$WT" status --porcelain --untracked-files=no)" ] || { echo "worktree dirty"; exit 2; }
+dirty=$(git -C "$WT" status --porcelain --untracked-files=no) || { echo "git status failed in the worktree"; exit 2; }
+[ -z "$dirty" ] || { echo "worktree dirty"; exit 2; }
 [ "$(git -C "$ICON" rev-parse HEAD)" = "$ICON_SHA" ] || { echo "ICON clone not at $ICON_SHA"; exit 2; }
-[ -z "$(git -C "$ICON" status --porcelain --untracked-files=no -- src)" ] || { echo "ICON src dirty"; exit 2; }
-mkdir -p "$OUT"
+dirty=$(git -C "$ICON" status --porcelain --untracked-files=no -- src) || { echo "git status failed in the ICON clone"; exit 2; }
+[ -z "$dirty" ] || { echo "ICON src dirty"; exit 2; }
+mkdir -p "$(dirname "$OUT")"
+mkdir "$OUT" || { echo "output directory exists already (stale fixtures would be compared): $OUT"; exit 2; }
 : > "$OUT/failures.txt"
 fail() { echo "GATE FAILED: $*" | tee -a "$OUT/failures.txt"; }
 echo "node $(hostname)  job ${SLURM_JOB_ID:-manual}  wt $EXPECT_SHA  icon $ICON_SHA  $($FC --version | head -1)"
