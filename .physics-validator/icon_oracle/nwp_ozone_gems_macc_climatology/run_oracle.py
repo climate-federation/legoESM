@@ -115,7 +115,7 @@ def fixtures_mode(lib_path, tables_path, outdir):
         print(f"family {fam}: {len(name)} cases x {o3.shape[1]} columns x {o3.shape[2]} levels, "
               f"finish counts {sorted(set(nfin.tolist()))}, itune_o3 after set-up {sorted(set(arrs['out_itune_eff'].tolist()))}")
         for d in ("d00", "d05"):      # how many columns each coupling variant changes
-            if f"{d}_79_2_0" in name and not nfin.any():
+            if all(f"{d}_79_2_{i}" in name for i in (0, 1, 2)) and not nfin.any():
                 base = o3[name.index(f"{d}_79_2_0")]
                 for c in (f"{d}_79_2_1", f"{d}_79_2_2"):
                     ch = np.any(o3[name.index(c)] != base, axis=1)

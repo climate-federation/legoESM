@@ -1,0 +1,86 @@
+{
+ "scheme": "nwp_ozone_gems_macc_climatology",
+ "icon_commit": "7de853356c97db40d9f57105c58e72c3bf822cb0",
+ "routines": [
+  {
+   "file": "src/atm_phy_schemes/mo_o3_util.f90",
+   "line": 72,
+   "name": "o3_interface",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "not applicable - host dispatch on irad_o3 and scheduling of the ozone file read (read_bc_ozone); its kernels are the rows calc_o3_gems, o3_timeint and o3_pl2ml. Its CASE(6) inline vertical distribution of vio3/hmo3 belongs to the GME arm (calc_o3_clim row)"
+  },
+  {
+   "file": "src/atm_phy_schemes/mo_o3_util.f90",
+   "line": 258,
+   "name": "o3_timeint",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "to port (stage B). Compiled oracle banked: timeint.npz, 34 dates over the three mtime calendars. The time weights come from calculate_time_interpolation_weights (src/shared/mo_bcs_time_interpolation.f90:44, outside this scheme's files) and are banked as oracle outputs"
+  },
+  {
+   "file": "src/atm_phy_schemes/mo_o3_util.f90",
+   "line": 294,
+   "name": "o3_pl2ml",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "to port (stage B). Compiled oracle banked: pl2ml.npz, 3 cases x 50 columns x 90 levels"
+  },
+  {
+   "file": "src/atm_phy_schemes/mo_o3_util.f90",
+   "line": 523,
+   "name": "o3_zl2ml",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "not applicable - no caller in ICON 2026.10 (USE and CALL commented out, mo_nwp_phy_init.f90:63,1205); thin wrapper over mo_nh_vert_interp prepare_lin_intp/lin_intp"
+  },
+  {
+   "file": "src/atm_phy_schemes/mo_o3_util.f90",
+   "line": 576,
+   "name": "calc_o3_clim",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "not applicable - deprecated GME T5 ozone climatology: irad_o3=6 aborts in mo_nml_crosscheck.f90:496-502 unless ICON is built with -D__DEPRECATED. PROVISIONAL (scout recommendation): leaving out part of the scheme is the coordinator's decision, see RULES.md OPEN FOR COORDINATOR O1. No oracle fixtures"
+  },
+  {
+   "file": "src/atm_phy_schemes/mo_o3_util.f90",
+   "line": 756,
+   "name": "o3_par_t5",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "not applicable - deprecated GME T5 ozone climatology (called only by calc_o3_clim). PROVISIONAL, see calc_o3_clim"
+  },
+  {
+   "file": "src/atm_phy_schemes/mo_o3_util.f90",
+   "line": 974,
+   "name": "legtri_vec",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "not applicable - deprecated GME T5 ozone climatology (called only by calc_o3_clim). PROVISIONAL, see calc_o3_clim"
+  },
+  {
+   "file": "src/atm_phy_schemes/mo_o3_util.f90",
+   "line": 1097,
+   "name": "calc_o3_gems",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "to port (stage B). Compiled oracle banked: gems_table_grid.npz, gems_columns.npz, gems_near_top.npz, gems_low_top.npz. Its inputs fac_ozone, shapefunc_ozone and ozone_maxinc are computed in configure_atm_phy_nwp (src/configure_model/mo_atm_phy_nwp_config.f90:588-699, outside this scheme's files); that span is run verbatim by the oracle and banked (tune_setup.npz), see RULES.md OPEN FOR COORDINATOR O2. The tables rghg7 (mo_o3_gems_data.f90) and rghg7_macc (mo_o3_macc_data.f90) are data-only modules without routines; they are packaged as radiation/data/icon_o3_gems_macc.npz"
+  }
+ ]
+}
