@@ -106,12 +106,16 @@ bitcmp "control: oracle vs --coverage build" "$OUT/fix_oracle" "$OUT/fix_cov" "$
 if ls "$PV"/banked/*.npz > /dev/null 2>&1; then
   bitcmp "banked fixtures vs this run" "$PV/banked" "$OUT/fix_oracle" "$OUT/compare_banked.log"
 fi
-(cd "$OUT/build_cov/obj" && for f in mo_nwp_ecrad_utilities mo_nwp_ecrad_prep_aerosol; do
-   $GCC/bin/gcov -b -c -o . "$f.o" > "$OUT/gcov_$f.txt" 2>&1 && command cp -f "$f.f90.gcov" "$OUT/"; done) || fail "gcov"
+for f in mo_nwp_ecrad_utilities mo_nwp_ecrad_prep_aerosol; do   # each file's report is required
+  (cd "$OUT/build_cov/obj" && $GCC/bin/gcov -b -c -o . "$f.o" > "$OUT/gcov_$f.txt" 2>&1 \
+     && command cp -f "$f.f90.gcov" "$OUT/") || fail "gcov $f"
+done
 echo "== coverage"
-$PY "$PV/run_oracle.py" coverage "$OUT" | tee "$OUT/coverage.txt" || fail "coverage report"
+$PY "$PV/run_oracle.py" coverage "$OUT" > "$OUT/coverage.txt" 2>&1 || fail "coverage report"
+cat "$OUT/coverage.txt"
 echo "== census"
-$PY "$PV/run_oracle.py" census "$OUT/fix_oracle" | tee "$OUT/census.txt" || fail "census"
+$PY "$PV/run_oracle.py" census "$OUT/fix_oracle" > "$OUT/census.txt" 2>&1 || fail "census"
+cat "$OUT/census.txt"
 echo "fixture bytes: $(du -cb "$OUT"/fix_oracle/*.npz | tail -1 | cut -f1) in $(ls "$OUT"/fix_oracle/*.npz | wc -l) files"
 if [ -s "$OUT/failures.txt" ]; then echo "ORACLE_JOB_FAILED $OUT"; exit 1; fi
 echo "ORACLE_JOB_DONE $OUT"

@@ -129,7 +129,7 @@ def tegen_synthetic_tables(rng):
                      rng.uniform(0.3, 0.9, (NLW + NSW, 5))], axis=-1)
 
 
-def make(seed, n=NCOL, k=NLEV, defaults=None, design=None, n_tegen=4, synthetic_tables=False, cosmu0=None):
+def make(seed, n=NCOL, k=NLEV, defaults=None, design=None, synthetic_tables=False, cosmu0=None):
     rng = np.random.default_rng(seed)
     fx = dict(ncol=n, nlev=k)
     fx.update(grid(rng, n, k))
@@ -138,7 +138,7 @@ def make(seed, n=NCOL, k=NLEV, defaults=None, design=None, n_tegen=4, synthetic_
     fx.update(gas(rng, n, k))
     fx.update(band_weights(defaults["sentinel"]))
     fx.update(fluxes(rng, n, k, fx["cosmu0"], dark_nonzero=(design == "thresholds")))
-    fx["zaeq"] = logu(rng, -4.0, -1.0, (n_tegen, k, 5))
+    fx["zaeq"] = logu(rng, -4.0, -1.0, (n, k, 5))
     fx["scal"] = tegen_synthetic_tables(rng) if synthetic_tables else defaults["tegen_tables"]
     if design:
         DESIGNS[design](fx, rng, defaults)
@@ -164,12 +164,11 @@ def design_thresholds(fx, rng, d):
     """Vote F5: every threshold tie on its own column (all outputs stay finite)."""
     n, k = fx["ncol"], fx["nlev"]
     clc_min = d["clc_min"]
-    # cloud fraction threshold (strict >): at, one ulp above, overcast, clear
+    # cloud fraction threshold (strict >): at, one ulp above, overcast (clear cells are in every random column)
     fx["clc"][0, :] = clc_min
     fx["clc"][1, :] = np.nextafter(clc_min, 1.0)
     fx["clc"][2, :] = 1.0
-    fx["clc"][3, :] = 0.0
-    fx["q"][0:4, :, 0:2] = np.maximum(fx["q"][0:4, :, 0:2], 1e-6)   # water present on those columns
+    fx["q"][0:3, :, 0:2] = np.maximum(fx["q"][0:3, :, 0:2], 1e-6)   # water present on those columns
     # add_3D_diffuse_rad: pres / pres(nlev) > 0.75 (strict), column 4 has the exact tie at 75000 / 100000
     fx["pres"][4, -6:] = [60000.0, 70000.0, 75000.0, 80000.0, 90000.0, 100000.0]
     fx["pres"][4, :-6] = np.linspace(100.0, 50000.0, k - 6)
@@ -183,6 +182,10 @@ def design_thresholds(fx, rng, d):
     fx["pres"][6, :-6] = np.linspace(100.0, 70000.0, k - 6)
     fx["clc"][6, -6:] = [0.1, 0.2, 0.4, 0.8, 0.9, 0.95]
     fx["pres_ifc"][4:7] = ifc_from_full(fx["pres"][4:7])
+    # cosmu0 > 0.05 (strict): column 3 (cosmu0 = 0.05) is a twin of column 4 (one ulp above) in everything
+    # add_3D_diffuse_rad reads but cosmu0 and the incoming fractions, so both have the same non-zero correction
+    for key in ("pres", "pres_ifc", "temp", "clc"):
+        fx[key][3] = fx[key][4]
     fx["clc"][11, -4:] = [0.3, 0.5, 0.2, 0.6]                 # low cloud under an all-diffuse sky (see band below)
     # store_fluxes: surface band fluxes (nb, n, [total, direct])
     band = fx["band"]
@@ -204,11 +207,12 @@ def design_edge_acdnc(fx, rng, d):
     fx["q"][1, :, 0] = 0.0                                    # lwc = 0: 0 / 0
     fx["acdnc"][2, :] = 0.0
     fx["clc"][2, :] = 0.0                                     # clear sky: liwcfac = 0, 0 / 0
-    fx["acdnc"][3, :] = 1e-300                                # overflow of the ratio
+    fx["acdnc"][3, :] = 1e-310                                # acdnc * 1e-6 subnormal: the ratio overflows to +Inf
 
 
 def design_edge_tegen(fx, rng, d):
-    """Vote F4: zero optical depth (0 / 0 in ssa and g) and a band without scattering (g = x / 0)."""
+    """Vote F4: zero optical depth (0 / 0 in ssa and g) and a band without scattering (ssa = 0, g = 0 / 0:
+    the numerator of g carries the scattering factor too, so x / 0 with x != 0 cannot occur for inputs >= 0)."""
     fx["zaeq"][0] = 0.0                                       # no aerosol at all
     fx["zaeq"][1, :, :4] = 0.0                                # stratospheric background only
     fx["scal"] = fx["scal"].copy()
@@ -236,13 +240,15 @@ CASES = [
     ("general_reff0", ("clouds",), dict(seed=3),
      dict(use_general_cloud_optics=1, hyd=(IQC, IQI, IQS))),
     ("general_reff2", ("clouds",), dict(seed=4, design="reff_ties"),
-     dict(use_general_cloud_optics=1, icpl_reff=2, hyd=(IQC, IQI, IQS, IQR, IQG))),
+     dict(use_general_cloud_optics=1, icpl_reff=2, hyd=(IQC, IQI, IQS, IQR, IQG), iqg_present=1)),
+    ("general_reff2_nograupel", ("clouds",), dict(seed=20, n=4),          # graupel pointers stay NULL (iqg = 0)
+     dict(use_general_cloud_optics=1, icpl_reff=2, hyd=(IQC, IQI, IQS, IQR))),
     ("scm", ("single_level", "clouds"), dict(seed=5),
      dict(l_scm_mode=1, lon_scm=14.12, lat_scm=52.21, decorr_pole=416.0, decorr_equator=2899.0,
           idate=(31, 23, 59))),
     ("thresholds", ("thermodynamics", "clouds", "store_fluxes", "add_3d"),
      dict(seed=6, design="thresholds", cosmu0=COSMU0_TIES), dict()),
-    ("tegen_synthetic", ("tegen",), dict(seed=7, synthetic_tables=True), dict()),
+    ("tegen_synthetic", ("tegen",), dict(seed=7, n=4, synthetic_tables=True), dict()),
     ("gas_external", ("gas",), dict(seed=8, n=4), {f"irad_{g}": -1 for g in _GAS}),
     ("gas_zero", ("gas",), dict(seed=9, n=4), {f"irad_{g}": 0 for g in _GAS}),
     ("gas_file", ("gas",), dict(seed=10, n=4), irad(co2=4, ch4=4, n2o=4, o3=10, cfc11=4, cfc12=4)),
@@ -254,5 +260,5 @@ CASES = [
     ("gas_o3_scm", ("gas",), dict(seed=16, n=4), irad(o3=11)),
     ("gas_invalid", ("gas",), dict(seed=17, n=4), {f"irad_{g}": 99 for g in _GAS}),
     ("edge_acdnc_zero", ("clouds",), dict(seed=18, n=4, design="edge_acdnc"), dict()),
-    ("edge_tegen_zero", ("tegen",), dict(seed=19, synthetic_tables=True, design="edge_tegen"), dict()),
+    ("edge_tegen_zero", ("tegen",), dict(seed=19, n=4, synthetic_tables=True, design="edge_tegen"), dict()),
 ]

@@ -67,6 +67,7 @@ def defaults(lib):
              ecrad_check_input=int(ldef[0]), lcalculate_fsd=int(ldef[1]),
              vpp_ch4=np.array(vpp[:, 0]), vpp_n2o=np.array(vpp[:, 1]), tegen_tables=np.array(tab),
              icpl_reff=0,                         # icpl_rad_reff_def, mo_nwp_phy_nml.f90:207
+             iqg_present=0,                       # iqg = 0 unless the microphysics has graupel, mo_run_config.f90:124
              use_general_cloud_optics=0,          # mo_radiation_nml.f90:321
              hyd=(fixtures.IQC, fixtures.IQI),    # two cloud types without general optics (ecRad allocate default)
              l_3d_rad_fluxes=0,                   # only if a 3-D flux is in the output, mo_atm_phy_nwp_config.f90:800
@@ -98,7 +99,7 @@ def k_clouds(lib, fx, st):
     n, k, hyd = fx["ncol"], fx["nlev"], FI(st["hyd"])
     nt = hyd.size
     iopt = FI([st["use_general_cloud_optics"], st["icpl_reff"], st["ecrad_check_input"], st["lcalculate_fsd"],
-               st["l_scm_mode"]])
+               st["l_scm_mode"], st["iqg_present"]])
     ropt = F([st["decorr_pole"], st["decorr_equator"], st["fact_reffc"], st["clc_min"], st["lon_scm"], st["lat_scm"]])
     frac, mixr, effr, fstd, dec, cnt = z(n, k), z(n, k, nt), z(n, k, nt), z(n, k), z(n), zi(2)
     lib.oracle_clouds(I(n), I(k), I(nt), ptr(hyd), ptr(iopt), ptr(ropt), ptr(F(fx["lon"])), ptr(F(fx["lat"])),
@@ -145,7 +146,7 @@ def k_add_3d(lib, fx, st, store):
 
 def k_tegen(lib, fx, st):
     k, zaeq, scal = fx["nlev"], F(fx["zaeq"]), F(fx["scal"])
-    n, nlw, nsw = zaeq.shape[0], fixtures.NLW, fixtures.NSW
+    n, nlw, nsw = fx["ncol"], fixtures.NLW, fixtures.NSW
     lw, sw = [z(nlw, k, n) for _ in range(3)], [z(nsw, k, n) for _ in range(3)]
     lib.oracle_aerosol_tegen(I(n), I(k), I(nlw), I(nsw), ptr(FI([1, 1])), ptr(zaeq), ptr(scal),   # do_lw = do_sw = T,
                              *map(ptr, lw), *map(ptr, sw))                                        # mo_nwp_ecrad_init.f90:301-303
@@ -218,7 +219,9 @@ def compare_mode(a, b):
 
 def coverage_mode(d):
     """List what the fixtures never reach in the two ICON files (gcov -b -c output)."""
-    for f in sorted(pathlib.Path(d).glob("mo_nwp_ecrad_*.f90.gcov")):
+    for f in (pathlib.Path(d) / f"{stem}.f90.gcov" for stem in ("mo_nwp_ecrad_prep_aerosol", "mo_nwp_ecrad_utilities")):
+        if not f.is_file():
+            raise SystemExit(f"coverage: {f} missing")
         never, untaken, src = [], [], None
         for ln in f.read_text().splitlines():
             m = re.match(r"\s*([^:]+):\s*(\d+):(.*)", ln)
@@ -266,7 +269,8 @@ def census_mode(d):
                 row.update({f"add3d_{b}_changed": cnt(a != s), f"add3d_{b}_at_cap1": cnt((a == 1) & lit)})
             a, s = c["out_add_3d_trsol_dn_sfc_diff"], c["out_store_fluxes_trsol_dn_sfc_diff"]
             tot = np.divide(c["in_flx"][:, -1, 0], mu, out=np.zeros_like(mu), where=lit)   # first operand of the MIN (:1117)
-            row.update(add3d_lit=cnt(lit), add3d_trsol_changed=cnt(a != s), add3d_trsol_at_total=cnt((a == tot) & lit))
+            row.update(add3d_lit=cnt(lit), add3d_trsol_changed=cnt(a != s), add3d_trsol_at_total=cnt((a == tot) & lit),
+                       add3d_changed_cols=np.flatnonzero(a != s).tolist(), add3d_cosmu0_le_005_cols=np.flatnonzero(~lit).tolist())
         if "gas" in kern:
             u = c["out_gas_units"]
             row.update(gas_units=dict(zip(GAS_NAMES, u.tolist())), gas_finish=int(c["out_gas_n_finish"][0]),

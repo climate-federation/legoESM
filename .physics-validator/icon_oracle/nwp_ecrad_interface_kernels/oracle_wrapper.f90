@@ -149,7 +149,8 @@ END SUBROUTINE oracle_thermodynamics
 
 ! ecrad_set_clouds (call: :392-403; pointer association :308-340).
 !   hyd  : ecrad_hyd_list (used only with general cloud optics)
-!   iopt : use_general_cloud_optics, icpl_reff, ecrad_check_input, lcalculate_fsd, l_scm_mode
+!   iopt : use_general_cloud_optics, icpl_reff, ecrad_check_input, lcalculate_fsd, l_scm_mode,
+!          graupel tracer present (iqg > 0)
 !   ropt : decorr_pole, decorr_equator, fact_reffc, clc_min, lon_scm, lat_scm
 !   q(:,:,1:5) = qc, qi, qr, qs, qg;  land(:,1:2) = fr_land, fr_glac
 !   reff(:,:,1:5) = reff_liq, reff_frz, reff_rain, reff_snow, reff_graupel
@@ -165,7 +166,7 @@ SUBROUTINE oracle_clouds(n, k, nt, hyd, iopt, ropt, lon, lat, q, clc, temp, pres
   USE mo_ecrad, ONLY: t_ecrad_cloud_type, t_ecrad_thermodynamics_type, ecrad_hyd_list
   USE mo_nwp_ecrad_utilities, ONLY: ecrad_set_clouds
   INTEGER(c_int), VALUE :: n, k, nt
-  INTEGER(c_int), INTENT(IN) :: hyd(nt), iopt(5)
+  INTEGER(c_int), INTENT(IN) :: hyd(nt), iopt(6)
   REAL(c_double), INTENT(IN) :: ropt(6), lon(n), lat(n), clc(n,k), temp(n,k), pres(n,k)
   REAL(c_double), INTENT(IN), TARGET :: q(n,k,5), acdnc(n,k), land(n,2), reff(n,k,5), fsd(n,k)
   REAL(c_double), INTENT(OUT) :: fraction(n,k), mixr(n,k,nt), effr(n,k,nt), fstd(n,k), decorr(n)
@@ -222,10 +223,10 @@ SUBROUTINE oracle_clouds(n, k, nt, hyd, iopt, ropt, lon, lat, q, clc, temp, pres
   IF (icpl_reff == 2) THEN                    ! :332-340
     p_qr => q(:,:,3)
     p_qs => q(:,:,4)
-    p_qg => q(:,:,5)
+    IF (iopt(6) /= 0) p_qg => q(:,:,5)        ! IF (iqg > 0), :336
     p_rrain => reff(:,:,3)
     p_rsnow => reff(:,:,4)
-    p_rgraupel => reff(:,:,5)
+    IF (iopt(6) /= 0) p_rgraupel => reff(:,:,5)   ! IF (iqg > 0), :339
   END IF
 
   n_finish = 0
