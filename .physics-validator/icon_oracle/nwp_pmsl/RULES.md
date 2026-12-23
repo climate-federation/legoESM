@@ -377,7 +377,15 @@ is affected.
 GLM: not reached for a review in any round ("429 Rate limit reached for requests" on every review request;
 its tool answered only the vote on Q26-Q29 in between).
 
-Round 5 (codex, on the commit with that wording): its verdict is added by the commit after it and reported to the coordinator.
+Round 5, commit `1785959deb` (RULES.md only since round 4). codex (job 11922840, `reviewA5_codex.out`):
+**FIX**, one new item and nothing else: any non-empty `DEV` (also `DEV=0`) skipped the HEAD and
+clean-tree checks of the job file while the manifest still recorded `EXPECT_SHA` -> the `DEV` and
+`BUILD_ONLY` switches are deleted (they were never used in this work); the job file has no exemption
+left: it needs `EXPECT_SHA`, a clean worktree at that commit, and five banked files.
+GLM: not reached.
+
+Round 6 (the last one the brief allows) runs on the commit that carries this fix; its verdict is added
+by the commit after it and reported to the coordinator.
 
 ## OPEN FOR COORDINATOR
 

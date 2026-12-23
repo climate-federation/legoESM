@@ -46,11 +46,10 @@ clean() {  # clean <tree> [<path>]: the tree is at a commit with no local change
   st=$(git -C "$1" status --porcelain --untracked-files=no -- ${2:-.}) || { echo "git status failed in $1"; exit 2; }
   [ -z "$st" ] || { echo "$1 has local changes"; exit 2; }
 }
-if [ -z "${DEV:-}" ]; then   # DEV=1: development build of a working tree, never banked
-  [ -n "${EXPECT_SHA:-}" ] || { echo "EXPECT_SHA not set"; exit 2; }
-  [ "$(git -C "$WT" rev-parse HEAD)" = "$EXPECT_SHA" ] || { echo "worktree HEAD != EXPECT_SHA"; exit 2; }
-  clean "$WT"
-fi
+# no exemption: the job reads a clean worktree at the commit the caller names
+[ -n "${EXPECT_SHA:-}" ] || { echo "EXPECT_SHA not set"; exit 2; }
+[ "$(git -C "$WT" rev-parse HEAD)" = "$EXPECT_SHA" ] || { echo "worktree HEAD != EXPECT_SHA"; exit 2; }
+clean "$WT"
 [ "$(git -C "$ICON" rev-parse HEAD)" = "$ICON_SHA" ] || { echo "ICON clone not at $ICON_SHA"; exit 2; }
 clean "$ICON" src
 [ "$(git -C "$FS" rev-parse HEAD)" = "$FS_SHA" ] || { echo "fortran-support not at $FS_SHA"; exit 2; }
@@ -58,7 +57,7 @@ clean "$FS"
 mkdir -p "$OUT"
 : > "$OUT/failures.txt"
 fail() { echo "GATE FAILED: $*" | tee -a "$OUT/failures.txt"; }
-echo "node $(hostname)  job ${SLURM_JOB_ID:-manual}  wt ${EXPECT_SHA:-DEV}  icon $ICON_SHA  $($FC --version | head -1)"
+echo "node $(hostname)  job ${SLURM_JOB_ID:-manual}  wt $EXPECT_SHA  icon $ICON_SHA  $($FC --version | head -1)"
 
 $PY "$PV/extract.py" "$ICON/src" "$OUT/extract" | tee "$OUT/extract_manifest.txt"
 
@@ -92,7 +91,6 @@ build oracle "$FLAGS_ORACLE"
 build r8 "$FLAGS_R8"
 build cov "$FLAGS_COV"
 build chk "$FLAGS_CHK"
-[ "${BUILD_ONLY:-}" = 1 ] && exit 0
 lib() { echo "$OUT/build/$1/liboracle.so"; }
 
 # fixtures from the oracle build; the three control builds rerun the SAME inputs
@@ -142,7 +140,7 @@ cat "$OUT/coverage.txt"; tail -1 "$OUT/uncovered.txt"
   done; } > "$OUT/minmax_sites.txt"
 echo "minmax sites: $(grep -c '^==' "$OUT/minmax_sites.txt")"
 
-{ echo "worktree_sha ${EXPECT_SHA:-DEV}"; echo "icon_sha $ICON_SHA"; echo "fortran-support $FS_SHA"
+{ echo "worktree_sha $EXPECT_SHA"; echo "icon_sha $ICON_SHA"; echo "fortran-support $FS_SHA"
   $FC --version | head -1
   echo "flags_oracle $FLAGS_ORACLE"; echo "flags_r8 $FLAGS_R8"; echo "flags_cov $FLAGS_COV"; echo "flags_chk $FLAGS_CHK"
   echo "glibc $(ldd --version | head -1)"
