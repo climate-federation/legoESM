@@ -174,14 +174,14 @@ def cmd_fixtures(lib, out_dir):
             empty = [k for k, v in sides.items() if v == 0 and k != "tie"]   # a MIN/MAX tie has one value
             lines.append(f"census {kind} | {site} | " + " ".join(f"{k}={v}" for k, v in sides.items())
                          + (f" | UNCOVERED arm: {', '.join(empty)}" if empty else ""))
-            if empty and not site.startswith("154 MAX"):   # the one arm only a NaN could reach (vote A12)
+            if empty and not site.startswith("152 sign"):   # negative ratios are excluded (vote A12), gated below
                 bad.append(f"no cell on a reachable arm: {kind} | {site} | {', '.join(empty)}")
     (out_dir / "census.txt").write_text("\n".join(lines) + "\n")
     print("\n".join(lines))
     order = census["calculate_fsd_mod"]
     if not all(order[k]["cells"] > 0 for k in order if k.startswith("136 ")):
         bad.append("no column tells the qsum_col accumulation orders apart")
-    if any(order[k]["below"] > 0 for k in order if k.startswith("154 MAX")):
+    if any(order[k]["below"] > 0 for k in order if k.startswith("152 sign")):
         bad.append("negative qx_conv / qsum_col: NaN under **0.4, outside the domain ICON defines (vote A12)")
     base, flipped = np.load(out_dir / "fsd_base.npz"), np.load(out_dir / "fsd_flipped.npz")
     for k in (k for k in base.files if k.startswith("in_")):       # same cells, levels reversed, nothing else

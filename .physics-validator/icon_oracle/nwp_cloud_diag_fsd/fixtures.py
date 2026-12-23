@@ -333,7 +333,8 @@ def fsd_census(a, out, o):
         s_np = (a["qc_tot"] + a["qi_tot"])[:, o["kstart"] - 1:].sum(axis=1)
         cen.update({
             "154 MIN(1,ratio), ratio = (qx_conv/qsum_col)**0.4": _sides(ratio_num, ratio_den),
-            "154 MAX(0,ratio), from qx_conv/qsum_col (below: NaN under **0.4)": _sides(ratio_num / ratio_den, 0.0),
+            "152 sign of qx_conv/qsum_col (below: negative base of **0.4, NaN, excluded)": _sides(
+                ratio_num / ratio_den, 0.0),
             "220 min((qv+qi) g/kg,30), ice cells": _sides(x, 30.0),
             "220 max(.,1e-5), ice cells": _sides(x, 0.00001),
             "222 min(dz km,0.5), ice cells": _sides(z, 0.5),

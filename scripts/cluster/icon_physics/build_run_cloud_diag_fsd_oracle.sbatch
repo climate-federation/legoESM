@@ -21,8 +21,9 @@
 #                                           (instruction stream checked identical to oracle)
 # Result for banking: $OUT/bank (fixtures, meta.json, census.txt, coverage.txt,
 # minmax_sites.txt, manifest.txt).  If the worktree holds anything in banked/, the new
-# run must reproduce every .npz bitwise and coverage.txt / minmax_sites.txt byte for
-# byte; a missing file fails.  A harness change that moves one of the text files
+# run must reproduce every .npz bitwise and coverage.txt / census.txt /
+# minmax_sites.txt byte for byte, and the banked manifest must name the same build;
+# a missing file fails.  A harness change that moves one of the text files
 # therefore ends in ORACLE_JOB_FAILED with that one gate: re-bank from that run on
 # purpose, and the run at the re-banking commit must be DONE.
 set -euo pipefail
@@ -125,9 +126,14 @@ cp -f "$OUT"/fix_oracle/*.npz "$OUT/fix_oracle/meta.json" "$OUT/fix_oracle/censu
 echo "RESULT bank: $(ls "$OUT/bank" | wc -l) files, $(du -sb "$OUT/bank" | cut -f1) bytes in $OUT/bank"
 if [ -n "$(ls -A "$PV/banked" 2> /dev/null)" ]; then   # anything banked: all of it must be there and reproduced
   $PY "$PV/run_oracle.py" compare "$OUT/fix_oracle" "$PV/banked" 2>&1 | tail -5 || fail "banked fixtures moved or incomplete"
-  for f in coverage.txt minmax_sites.txt; do   # coverage, census and the site listing must not move either
-    cmp -s "$OUT/$f" "$PV/banked/$f" && echo "RESULT banked $f: identical" || fail "banked $f moved or missing"
+  for f in coverage.txt census.txt minmax_sites.txt; do   # coverage, census and the site listing must not move either
+    cmp -s "$OUT/bank/$f" "$PV/banked/$f" && echo "RESULT banked $f: identical" || fail "banked $f moved or missing"
   done
+  # the banked manifest must describe the same build: compiler, flags, glibc, source and oracle-library hashes
+  prov() { grep -E '^(icon_sha|iconmath_sha|fortran-support_sha|GNU Fortran|flags_|glibc|lib_oracle|lib_r8|src |reused )' "$1"; }
+  [ -f "$PV/banked/manifest.txt" ] && diff <(prov "$OUT/manifest.txt") <(prov "$PV/banked/manifest.txt") > /dev/null \
+    && echo "RESULT banked manifest.txt: same compiler, flags, sources and oracle library" \
+    || fail "banked manifest.txt missing or of another build"
 else
   echo "RESULT banked: none in the worktree yet (first run)"
 fi
