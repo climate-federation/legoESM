@@ -16,6 +16,14 @@ NCOL, NLEV, NLW, NSW = 12, 16, 16, 14          # vote F2; 16 LW + 14 SW bands = 
 QCRIT_RAD = 5e-5                               # mo_nwp_ecrad_utilities.f90:356 (only to place the tie)
 IQC, IQI, IQR, IQS, IQG = 1, 2, 3, 4, 5        # mo_ecrad.f90:155
 KERNELS = ("single_level", "thermodynamics", "clouds", "gas", "store_fluxes", "add_3d", "tegen")
+KERNEL_INPUTS = dict(                           # what each oracle entry reads (run_oracle.py k_*); banked per case
+    single_level=("lon", "lat", "sfc"),
+    thermodynamics=("temp", "pres", "pres_ifc"),
+    clouds=("lon", "lat", "q", "clc", "temp", "pres", "acdnc", "land", "reff", "fsd"),
+    gas=("ghg", "o3", "qv", "pres", "ext"),
+    store_fluxes=("cosmu0", "mask", "nw", "ib", "wgt", "flx", "band", "zsct"),
+    add_3d=("clc", "pres", "temp", "cosmu0", "flx"),
+    tegen=("zaeq", "scal"))
 
 
 def grid(rng, n, k):
@@ -148,6 +156,7 @@ def design_reff_ties(fx, rng, d):
     for i in (2, 3, 4):                                       # qr, qs, qg
         fx["q"][1, :3, i] = [QCRIT_RAD, np.nextafter(QCRIT_RAD, 1), np.nextafter(QCRIT_RAD, 0)]
     fx["clc"][2, :2] = np.nextafter(1.0, 2.0)
+    fx["q"][2, :2, 2:] = 0.0                                 # no large hydrometeor there (it would set fraction = 1)
     fx["clc"][1, :3] = 0.0                                    # large hydrometeors in clear air set fraction = 1
 
 
@@ -172,7 +181,7 @@ def design_thresholds(fx, rng, d):
     # column 6: thin layers, clc(jk - 1) / clc(jk) below EXP(-dz / zdecorr)
     fx["pres"][6, -6:] = [80000.0, 85000.0, 90000.0, 94000.0, 97000.0, 100000.0]
     fx["pres"][6, :-6] = np.linspace(100.0, 70000.0, k - 6)
-    fx["clc"][6, -6:] = [0.1, 0.2, 0.4, 0.8, 0.9, 1.0]
+    fx["clc"][6, -6:] = [0.1, 0.2, 0.4, 0.8, 0.9, 0.95]
     fx["pres_ifc"][4:7] = ifc_from_full(fx["pres"][4:7])
     fx["clc"][11, -4:] = [0.3, 0.5, 0.2, 0.6]                 # low cloud under an all-diffuse sky (see band below)
     # store_fluxes: surface band fluxes (nb, n, [total, direct])

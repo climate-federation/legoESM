@@ -181,7 +181,8 @@ def fixtures_mode(lib_path, outdir):
         bad = [k for k, v in out.items() if not np.all(np.isfinite(v))]
         if bad and not name.startswith("edge_"):
             raise SystemExit(f"case {name}: non-finite oracle outputs {bad}; no fixture written")
-        arrs = {f"in_{k}": np.asarray(v) for k, v in fx.items()}
+        used = {"ncol", "nlev"}.union(*(fixtures.KERNEL_INPUTS[kern] for kern in kernels))
+        arrs = {f"in_{k}": np.asarray(v) for k, v in fx.items() if k in used}
         arrs.update({f"set_{k}": np.asarray(v) for k, v in st.items() if k != "tegen_tables"})
         arrs["set_kernels"] = np.array(kernels)
         arrs.update({f"out_{k}": np.ascontiguousarray(v) for k, v in out.items()})
@@ -251,20 +252,21 @@ def census_mode(d):
                        liq_2um=cnt(liq == 2e-6), liq_32um=cnt(liq == 32e-6), liq_mid=cnt((liq > 2e-6) & (liq < 32e-6)),
                        ice_4um=cnt(ice == 4e-6), ice_5um=cnt(ice == 5e-6), ice_99um=cnt(ice == 99e-6),
                        ice_mid=cnt((ice > 5e-6) & (ice < 99e-6)), unset=cnt(c["out_clouds_mixing_ratio"] == sent),
-                       nonfinite=cnt(~np.isfinite(re_)))
+                       nonfinite=cnt(~np.isfinite(re_)), clc_in_gt1=cnt(c["in_clc"] > 1))
         if "store_fluxes" in kern:
             for b in ("nir", "vis", "par"):
                 fd = c[f"out_store_fluxes_fr_{b}_sfc_diff"]
                 row.update({f"fr_{b}_0": cnt(fd == 0), f"fr_{b}_1": cnt(fd == 1), f"fr_{b}_mid": cnt((fd > 0) & (fd < 1))})
             row.update(dark=cnt(c["in_mask"] == 0), flux3d_unset=cnt(c["out_store_fluxes_swflx_up"] == sent))
         if "add_3d" in kern:
+            mu = c["in_cosmu0"]
+            lit = mu > 0.05                                    # the columns add_3D_diffuse_rad touches (:1110)
             for b in ("nir", "vis", "par"):
                 a, s = c[f"out_add_3d_fr_{b}_sfc_diff"], c[f"out_store_fluxes_fr_{b}_sfc_diff"]
-                row.update({f"add3d_{b}_changed": cnt(a != s), f"add3d_{b}_capped1": cnt((a == 1) & (s < 1))})
+                row.update({f"add3d_{b}_changed": cnt(a != s), f"add3d_{b}_at_cap1": cnt((a == 1) & lit)})
             a, s = c["out_add_3d_trsol_dn_sfc_diff"], c["out_store_fluxes_trsol_dn_sfc_diff"]
-            mu = c["in_cosmu0"]
-            tot = np.divide(c["in_flx"][:, -1, 0], mu, out=np.zeros_like(mu), where=mu > 0.05)   # exact operands of the MIN
-            row.update(add3d_trsol_changed=cnt(a != s), add3d_trsol_capped=cnt((a == tot) & (a != s)))
+            tot = np.divide(c["in_flx"][:, -1, 0], mu, out=np.zeros_like(mu), where=lit)   # first operand of the MIN (:1117)
+            row.update(add3d_lit=cnt(lit), add3d_trsol_changed=cnt(a != s), add3d_trsol_at_total=cnt((a == tot) & lit))
         if "gas" in kern:
             u = c["out_gas_units"]
             row.update(gas_units=dict(zip(GAS_NAMES, u.tolist())), gas_finish=int(c["out_gas_n_finish"][0]),
