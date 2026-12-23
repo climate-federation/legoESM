@@ -40,6 +40,7 @@ Search before building (CLAUDE.md RULE 4), run in the edit tree at `origin/main`
   `ozone_cariolle.cariolle_month_weights` (IFS day-of-year weights, a different rule from ICON's, see
   `../cariolle/RULES.md` "Month weights"), `nemo_fld_time_interp` (ocean forcing records),
   `cam6_aerosol_climatology._time_interp`. None is ICON's month-midpoint rule.
+- `grep -rn "set_bc_aeropt\|aod_f_s\|aod_c_s\|z_km_aer\|rdz_clim\|bc_aeropt_kinne" packages src --include=*.py`: no hit.
 - `grep -rli kinne packages src --include=*.py`: `forcing/external.py`, `driver/physics_pipeline.py`,
   `driver/config.py`, `microphysics/aerosol_activation.py`, `radiation/integration.py`. These are the
   repo's own Kinne path (lat-lon files, one gray optical depth); none is a port of this routine.
@@ -208,6 +209,7 @@ are PROPOSALS for stage B; none is verified against the bank yet. Arithmetic is 
 | K11 | `from_coupler`: month slot 1, no weights (:478-481, :564, :585-587, :605-612) | static flag, independent of model state | a Python `if` on a static argument; ported exactly, never smoothed |
 | K12 | loops run over `jcs:jce`; `INTENT(OUT)` arrays are not touched outside | block-loop bookkeeping | port computes every column; comparisons use `jcs..jce`. That the -999 pre-fill survives outside `jcs:jce` is gfortran behaviour for `INTENT(OUT)` explicit-shape arrays (formally undefined), recorded as such (vote 2 W5) |
 | K13 | `tiw = calculate_time_interpolation_weights(current_date)` (:434), also computed and ignored in the coupler path | depends on the date and the calendar only, never on model state | the four numbers `out_tiw_{month1_index,month2_index,weight1,weight2}` are inputs of the kernel port; porting the function is OPEN FOR COORDINATOR |
+| K14 | the kernel uses only `+ - * /`, `INT`, `MAX` and comparisons (no `EXP`, `LOG`, `**`, `SQRT`, `MIN`, `NINT` in :372-677; same for the weights function :44-122) | grep of the source | no glibc `exp`/`pow`/`log` hooks are needed for a bitwise comparison; the strict XLA flags are |
 | O1 | whole-file compile, one inserted PUBLIC line | sha256 of the file, exact one-line diff | build script |
 | O2 | framework modules (`t_patch`, `time_config`, `nproma`, `n_dom`, timers, messages, reads, coupler) | storage, in-memory records, no arithmetic | `stubs.f90` |
 | O3 | PRIVATE tables filled by ICON's own reader | copied out after the read | `out_tab_*`, `out_dz_clim`, `out_rdz_clim`, `out_state_*` |
@@ -386,14 +388,20 @@ Vote 4 (proposals from review round 1):
 
 | id | question | Claude | GLM | codex | result |
 |---|---|---|---|---|---|
-| Y1 | every case gets a column whose profiles are non-zero in all 40 bins (A) | A | no answer | A | A |
-| Y2 | a longwave band with zero optical depth (A) or not, the longwave path has no branch (B) | B | no answer (proposer) | B | B |
-| Y3 | a second date in the coupler case, results must be identical (A) | A | no answer (proposer) | A | A |
+| Y1 | every case gets a column whose profiles are non-zero in all 40 bins (A) | A | A | A | A |
+| Y2 | a longwave band with zero optical depth (A) or not, the longwave path has no branch (B) | B | B | B | B |
+| Y3 | a second date in the coupler case, results must be identical (A) | A | A | A | A |
 
-GLM could not be reached for vote 4: every call returned `429 Rate limit reached for requests` (six
-attempts over about 40 minutes on 2026-12-23). Each item already had two equal votes.
+GLM's answer to vote 4 came late: five calls returned `429 Rate limit reached for requests` before one
+went through (2026-12-23), by which time the two equal votes of Claude and codex had decided each item
+and the change was made.
 
-Vote 5: see HANDOFF (asked with review round 3).
+Vote 5 (leftovers, asked with review round 3):
+
+| id | question | Claude | GLM | codex | result |
+|---|---|---|---|---|---|
+| Z1 | the wrapper passes `lacc=.FALSE.` whenever it passes `opt_from_coupler` and omits both otherwise (A) | A | A | A | A |
+| Z2 | keep the bank of job 11922736 although the `coverage` mode of `run_oracle.py` changed afterwards; the rerun at the newer commit must reproduce every array (A), or re-bank everything (B) | A | A | A | A |
 
 ## Review rounds
 
@@ -426,8 +434,89 @@ GLM: no answer (rate limit).
 | c10 | K2's guard should bound `z rdz_clim + 0.5`, not `z rdz_clim` | true | corrected |
 | c11 | the coverage parser printed a RESULT line even for an empty gcov file, so the 7-line check could not fail | true | the parser aborts on a span without executable lines; shown on an empty file (exit 1) and on the real one (exit 0) |
 
-Round 3: see HANDOFF.
+Round 3, commit `89ffd6f485` (codex job 11922777; GLM on a description of the same state): codex "c9
+FIXED, c10 FIXED, c11 FIXED ... Remaining defects: None found ... VERDICT: SHIP"; GLM "Remaining real
+defects: none ... VERDICT: SHIP". codex noted that the logs it was given did not yet contain a rerun at
+`89ffd6f485`; that rerun is job 11922776 (below).
 
 ## HANDOFF
 
-(filled at the end of stage A)
+Stage A (compiled oracle and fixtures) is finished. State on 2026-12-23:
+
+- Branch `feat/icon2-kinne_aerosol_optics`, pushed. Commits: `07635986a6` harness; `f07e55eb61` first
+  bank, rules, routine table; `ab87f5e9f8` review round 1 (runner checks); `122279ac55` vote-4 fixtures
+  (the bank was written at this commit); `a91d516e44` the bank; `89ffd6f485` review round 2 (coverage
+  mode). `89ffd6f485` is the last commit that changes anything except this file.
+- Edit tree `/burg-archive/glab/users/pg2328/_icon2_kinne_aerosol_optics_edit`, job tree
+  `/burg-archive/glab/users/pg2328/_icon2_kinne_aerosol_optics_job` (detached at the branch head, clean),
+  build directory `/burg-archive/glab/users/pg2328/_icon2_build/kinne_aerosol_optics` (`ext/mtime` = ICON's
+  pinned libmtime, `logs/`, `out/kinne_<job>/`), prompts, answers and job ids in
+  `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/kinne_aerosol_optics/`.
+
+Done, with the line that proves it:
+
+| claim | job, log | decisive line |
+|---|---|---|
+| fixtures written by compiled ICON | 11922736, `.../_icon2_build/kinne_aerosol_optics/logs/kinne-oracle-11922736.out` | `RESULT fixtures 11 cases written to .../out/kinne_11922736/fix_oracle` |
+| default-real-8 control bitwise | 11922776 (at `89ffd6f485`), `.../logs/kinne-oracle-11922776.out` | `RESULT compare fix_oracle vs fix_r8: BITWISE (11 cases, 507 arrays)` |
+| coverage and bounds-check builds bitwise | 11922776 | `RESULT compare fix_oracle vs fix_cov: BITWISE (11 cases, 507 arrays)`, `RESULT compare fix_oracle vs fix_chk: BITWISE (11 cases, 507 arrays)` |
+| the committed bank is what the build produces | 11922776; also 11922756 on node g207 at `a91d516e44` | `RESULT compare banked vs fix_oracle: BITWISE (11 cases, 507 arrays)`, `ORACLE_JOB_DONE` |
+| the comparison can fail | 11922736 (stale bank at that commit) | `RESULT compare banked vs fix_oracle: 168 DIFFER (11 cases, 507 arrays)`, `GATE FAILED: banked fixtures differ from this build` |
+| coverage of the kernel | 11922776, `banked/coverage.txt` | `RESULT coverage set_bc_aeropt_kinne (ICON lines 372-677): 106 executable lines, 3 never executed, 1 lines with a branch never taken` |
+| coverage of the weights function | 11922776 | `RESULT coverage calculate_time_interpolation_weights (ICON lines 44-122): 38 executable lines, 0 never executed, 0 lines with a branch never taken` |
+| size of the bank | 11922776 | `RESULT fixture bytes 2217789	total` (2,233,811 bytes with manifest and coverage report) |
+| a submodule cannot export the PRIVATE tables | 11922624, `.../scope2/kinne_aerosol_optics/probe_submodule_11922624.log` | `f951: Fatal Error: Module file 'm.smod' has not been generated` |
+
+`banked/manifest.txt` is that of job 11922736: its `worktree_sha` and its sha256 of `run_oracle.py` are
+those of commit `122279ac55`. Afterwards only the `coverage` mode of `run_oracle.py` changed
+(`git diff 122279ac55 89ffd6f485 -- .physics-validator/icon_oracle/kinne_aerosol_optics/run_oracle.py`);
+the bank was kept by vote (Z2) and job 11922776 reproduced all of it at `89ffd6f485`.
+
+Reviews: codex SHIP on `89ffd6f485` (it read the commit) and GLM SHIP on a pasted description of the
+same state (round 3). This is a stage-A review of the harness, not the final review of the scheme.
+
+Next, stage B (hard port, bitwise):
+1. Read "Layout of a banked case" and the rules K1-K14. The port's inputs are `in_zf`, `in_dz`,
+   `out_tab_*` with `out_state_month_beg`, `out_dz_clim`, `out_tiw_{month1_index,month2_index,weight1,weight2}`
+   and the static flag `set_from_coupler == 1`; compare with `out_tau_sw`, `out_piz_sw`, `out_cg_sw`,
+   `out_tau_lw` on columns `set_jcs..set_jce` (per block of `ncol / set_nblks` columns) of every case, all
+   dates. `nan_piz0` is hard-limit only (NaN compared by position). Check `1/out_dz_clim` against
+   `out_rdz_clim`.
+2. Search first (RULE 4) for the module's home; the radiation package
+   `packages/atmosphere/legoesm/atmosphere/physics/radiation/` holds the other aerosol and ozone inputs.
+   Module name, signature and result order are stage-B votes.
+3. The emissions in the rules table are proposals; verify each against the bank. A one-site mutant must
+   fail. Measured on the bank: a lookup clamped at the table top changes a column in every case, and in
+   `transient` the fine-mode slots 0 and 13 differ from 12 and 1. By design but not measured: a missing
+   vertical flip, the two months swapped. Unknown: whether a different summation order in K6 or a division
+   by `dz_clim` instead of the multiplication by `rdz_clim` in K2 changes any banked bit.
+4. No file in this directory needs to change for the port; add `port/compare_port.py` next to it.
+
+Open votes: none.
+
+UNASKED (choices made without a vote; none changes what ICON computes; each can be changed on request):
+- Which column carries the flat profile in each case (vote 4 Y1 fixed the principle): `transient` 1,
+  `subrange` 2, `bands53` 0, `blocks` 1 and 4, `short` 0, `nan_piz0` 1, `coupler` 2; and the second date
+  of the coupler case, 2020-02-29 23:00 (Y3 fixed the principle). Both reviewers saw them in round 3.
+- The random seeds 20261223..20261230 (vote 2 W8 fixed the generator).
+
+OPEN FOR COORDINATOR:
+1. `calculate_time_interpolation_weights` (`src/shared/mo_bcs_time_interpolation.f90`, 79 lines, needs
+   only days-in-month and seconds-elapsed-in-month of the calendar): the kernel calls it, it is not in this
+   scheme's file list, and the repo has no port (its nearest relative, `cariolle_month_weights`, is IFS's
+   day-of-year rule). The bank supports a bitwise port (215 records, three calendars, both arms). Other
+   boundary-condition schemes of this wave call the same function (the build directories of
+   `nwp_ozone_gems_macc_climatology` and `nwp_radheat_zenith` also hold a clone of mtime), so two branches
+   may port it twice. Decide who owns it; until then stage B takes the four numbers as inputs.
+2. ICON's kernel has no guard for a single-scattering albedo of 0 with a non-zero optical depth: the
+   asymmetry factor becomes NaN (:663-665, case `nan_piz0`). The hard form reproduces it. What the
+   differentiable default returns there is a stage-C vote; if it must be finite it differs from ICON in
+   exactly that situation.
+3. The build needs ICON's pinned libmtime, which is absent from the ICON checkout (`externals/mtime` is
+   empty). It was cloned (source code, no data) into this scheme's build directory; two other schemes
+   cloned the same commit into theirs. A shared `ext/` would avoid the copies.
+4. Kinne's real files are not on this machine and no reader is ported (coordinator's note). Band order
+   and wavelength mapping, the reader, the choice between this per-band path and the repo's gray Kinne
+   path (double counting), and any consumer are wiring questions outside this branch.
+5. GLM answered several calls with `429 Rate limit reached for requests` during this stage (thirteen
+   agents share it); its vote 4 arrived after the decision, and its round-2 review was merged into round 3.
