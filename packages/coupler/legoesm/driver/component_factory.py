@@ -1647,6 +1647,13 @@ def create_atmosphere_dycore(
             hyperdiff_rho_coeff=0.0,
             hyperdiff_w_coeff=0.0,
             semi_implicit_acoustic=False,
+            # Full Klemp-Wilhelmson split (horizontal + vertical acoustics
+            # on the substep, explicit vertical): the vertical-only split
+            # (flag False) is unstable at every dt tested for modes with both
+            # horizontal and vertical structure (#82, nh_plane probe).
+            # Acoustic bound (explicit vertical, flat): combined substep
+            # Courant c_s*(dt/n_acoustic_substeps)*sqrt(dx^-2+dy^-2+dz^-2) < 1.
+            substep_horizontal_acoustic=True,
             use_coriolis=False,
             # conservation_fixer=False overrides fix_mass=True (lat-lon
             # contract; codex 2026-07-12 round 2).

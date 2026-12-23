@@ -105,6 +105,10 @@ def _model_and_initial_state():
         hyperdiff_rho_coeff=0.0,
         hyperdiff_w_coeff=0.0,
         semi_implicit_acoustic=False,
+        # Full Klemp-Wilhelmson split (horizontal + vertical acoustics on
+        # the substep, explicit vertical): the vertical-only split (default
+        # False) is unstable at every dt tested (0.1-0.5 s) and NaNs this deck by ~20 s.
+        substep_horizontal_acoustic=True,
         use_coriolis=False,
         fix_mass=True,
         anchor_mass_to_initial=True,
