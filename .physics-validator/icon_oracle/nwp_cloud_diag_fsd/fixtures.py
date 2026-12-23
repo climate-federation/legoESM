@@ -8,6 +8,7 @@ side of each MIN/MAX a cell lies (gfortran 10.2 -O0 compiles MIN/MAX without a
 branch, so gcov cannot see their arms).
 """
 import importlib.util
+import json
 from pathlib import Path
 
 import numpy as np
@@ -166,6 +167,14 @@ def fsd_arrays(seed=21):
     qc_tot[3, 5], qi_tot[3, 9] = 2.0e-8, 3.0e-8
     qx_conv[3, :] = 1.0e-6
     cc[3, 5], cc[3, 9] = 0.4, 0.97
+    # columns 5-7: every level ice-cloudy, condensate growing by 4.5 decades downward, so the
+    # top-down column sum (mo_fsd.f90:136) and the bottom-up one differ by several ulp (vote C1)
+    for c in (5, 6, 7):
+        qi_tot[c] = 10.0 ** np.linspace(-7.5, -3.0, L) * rng.uniform(0.5, 1.5, L)
+        qc_tot[c] = qi_tot[c] * rng.uniform(0.2, 3.0, L)
+        qx_conv[c] = (qc_tot[c] + qi_tot[c]) * rng.uniform(0.05, 0.5, L)
+        cc[c] = rng.uniform(0.01, 0.9, L)
+        strato[c] = 0
     return dict(deltaz=deltaz, qv=qv, qi=qi, cc_tot=cc, qv_tot=qv_tot, qc_tot=qc_tot, qi_tot=qi_tot,
                 qx_conv=qx_conv, stratocumulus=strato, fsd=np.full((n, L), SENTINEL["fsd"]))
 
@@ -182,9 +191,13 @@ def fsd_chain_arrays(koe_fixture):
     SYNTHETIC chain, not an ICON run: qv_tot is rebuilt as mo_nwp_cldcov_interface.f90:550
     and the sanity checks :553-566 that ICON applies before the FSD call are NOT applied."""
     z = np.load(CLOUD_COVER / "banked" / "fixtures" / f"{koe_fixture}.npz")
+    cfg = json.loads((CLOUD_COVER / "banked" / "fixtures" / "meta.json").read_text())[koe_fixture]["config"]
+    assert cfg["loutput_strato"]
     qv_tot = z["in_qv"] + z["in_qc"] + z["in_qi"] - z["out_qc_tot"] - z["out_qi_tot"]
+    # without loutput_qnx cldcov_koe does not write qx_conv; ICON's interface zero-initialises it (:179)
+    qx_conv = z["out_qx_conv"] if cfg.get("loutput_qnx") else np.zeros_like(z["in_qv"])
     return dict(deltaz=z["in_deltaz"], qv=z["in_qv"], qi=z["in_qi"], cc_tot=z["out_cc_tot"], qv_tot=qv_tot,
-                qc_tot=z["out_qc_tot"], qi_tot=z["out_qi_tot"], qx_conv=z["out_qx_conv"],
+                qc_tot=z["out_qc_tot"], qi_tot=z["out_qi_tot"], qx_conv=qx_conv,
                 stratocumulus=z["out_lstrato"].astype(np.int32),
                 fsd=np.full(z["in_qv"].shape, SENTINEL["fsd"]))
 
@@ -276,7 +289,7 @@ def fsd_census(a, out, o):
         s_np = (a["qc_tot"] + a["qi_tot"])[:, o["kstart"] - 1:].sum(axis=1)
         cen.update({
             "154 MIN(1,ratio), ratio = (qx_conv/qsum_col)**0.4": _sides(ratio_num, ratio_den),
-            "154 MAX(0,.): qx_conv/qsum_col < 0 (NaN under **0.4)": dict(cells=int((ratio_num / ratio_den < 0).sum())),
+            "154 MAX(0,ratio), from qx_conv/qsum_col (below: NaN under **0.4)": _sides(ratio_num / ratio_den, 0.0),
             "220 min((qv+qi) g/kg,30), ice cells": _sides(x, 30.0),
             "220 max(.,1e-5), ice cells": _sides(x, 0.00001),
             "222 min(dz km,0.5), ice cells": _sides(z, 0.5),

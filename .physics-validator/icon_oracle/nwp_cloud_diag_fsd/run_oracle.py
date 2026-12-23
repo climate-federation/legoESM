@@ -167,7 +167,7 @@ def cmd_fixtures(lib, out_dir):
     lines = []
     for kind, sites in census.items():
         for site, sides in sites.items():
-            empty = [k for k, v in sides.items() if v == 0]
+            empty = [k for k, v in sides.items() if v == 0 and k != "tie"]   # a MIN/MAX tie has one value
             lines.append(f"census {kind} | {site} | " + " ".join(f"{k}={v}" for k, v in sides.items())
                          + (f" | UNCOVERED arm: {', '.join(empty)}" if empty else ""))
     (out_dir / "census.txt").write_text("\n".join(lines) + "\n")
@@ -175,6 +175,8 @@ def cmd_fixtures(lib, out_dir):
     order = census["calculate_fsd_mod"]
     if not all(order[k]["cells"] > 0 for k in order if k.startswith("136 ")):
         bad.append("no column tells the qsum_col accumulation orders apart")
+    if any(order[k]["below"] > 0 for k in order if k.startswith("154 MAX")):
+        bad.append("negative qx_conv / qsum_col: NaN under **0.4, outside the domain ICON defines (vote A12)")
     base, flipped = np.load(out_dir / "fsd_base.npz"), np.load(out_dir / "fsd_flipped.npz")
     assert same(base["in_qc_tot"], flipped["in_qc_tot"][:, ::-1])
     moved = int((base["out_fsd"] != flipped["out_fsd"][:, ::-1]).sum())
@@ -253,13 +255,14 @@ def cmd_sites(obj_dir, names):
     """objdump -dlr of objects compiled with the oracle flags plus -g.  AT&T operand order:
     'maxsd src,dst' = (dst > src) ? dst : src;  'minsd src,dst' = (dst < src) ? dst : src."""
     print("# gfortran 10.2 -O0 -ffp-contract=off -g objects (instruction stream identical to the oracle")
-    print("# objects, checked in the job): every maxsd / minsd with the 6 preceding instructions, and")
-    print("# every call into libm, each with the source line objdump -l attributes it to.")
+    print("# objects, checked in the job), inside the source spans of the ported routines: every maxsd /")
+    print("# minsd with the 14 preceding lines, and every external call (pow, exp, __powidf2 = integer")
+    print("# power), each with the source line objdump -l attributes it to.")
     print("# AT&T 'maxsd src,dst' = (dst > src) ? dst : src; 'minsd src,dst' = (dst < src) ? dst : src.")
     for name in names:
         txt = subprocess.run(["objdump", "-dlr", "--no-show-raw-insn", f"{name}.o"], cwd=obj_dir, check=True,
                              capture_output=True, text=True).stdout
-        func, line, last, calls = "?", "?", deque(maxlen=6), {}
+        func, line, inside, last, calls = "?", "?", False, deque(maxlen=14), {}
         for ln in txt.splitlines():
             m = re.match(r"[0-9a-f]+ <(\S+)>:", ln)
             if m:
@@ -268,11 +271,12 @@ def cmd_sites(obj_dir, names):
             m = re.match(r"\S+/([^/\s]+\.[fF]90):(\d+)", ln)
             if m:
                 line = f"{m.group(1)}:{m.group(2)}"
+                inside = any(lo <= int(m.group(2)) <= hi for lo, hi, _ in SPANS.get(m.group(1), []))
                 continue
             m = re.search(r"R_X86_64_PLT32\s+(\w+)", ln)
-            if m and m.group(1) in ("pow", "exp", "log", "sqrt", "cbrt", "__powidf2"):
+            if m and inside and not m.group(1).startswith("_gfortran"):
                 calls[(func, line, m.group(1))] = calls.get((func, line, m.group(1)), 0) + 1
-            if re.search(r"\b(maxsd|minsd)\b", ln):
+            if inside and re.search(r"\b(maxsd|minsd)\b", ln):
                 print(f"== {name}.o <{func}> {line}")
                 print("\n".join(last))
                 print(ln)
