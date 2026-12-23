@@ -1,0 +1,184 @@
+"""Fixture inputs of the MACv2-SP oracle (RULES.md "Fixture design", vote D7).
+
+Pure numpy and deterministic.  Parameter tables are dicts of float64 arrays whose numpy shape is
+ICON's Fortran shape: per plume ``(9,)``, per feature ``(2, 9)``, ``year_weight (nyears, 9)``,
+``ann_cycle (2, 52, 9)``.
+"""
+import datetime
+
+import numpy as np
+
+NPLUMES, NFEATURES, NTIMES = 9, 2, 52
+PER_PLUME = ("plume_lat", "plume_lon", "beta_a", "beta_b", "aod_spmx", "aod_fmbg", "ssa550", "asy550", "angstrom")
+PER_FEATURE = ("sig_lat_W", "sig_lat_E", "sig_lon_W", "sig_lon_E", "theta", "ftr_weight")
+TABLE_VARS = PER_PLUME + PER_FEATURE + ("year_weight", "ann_cycle")
+TABLES = ("real", "synthetic", "clamp")
+
+NLEV = 16
+PAD = (1, 2)                     # unused columns before / after the active block (jcs = 2)
+SENTINEL = -777.0                # prefill of every output; a value left at it was not written by ICON
+AES_F_INIT = -99999.0            # mo_bc_aeropt_splumes_memory.f90:151 (initial value of aer_sp_f1..f4)
+LAMBDAS = np.array([300.0, 550.0, np.nextafter(700.0, 0.0), 700.0, np.nextafter(700.0, 1e9), 3470.0])
+BAND_CENTRES_NM = (550.0, 700.0, 300.0, 3470.0)   # designed zero-width bands appended to the host's 14
+
+
+def read_table(path):
+    """ICON's ``data/MACv2.0-SP_v1.nc`` as the netCDF Fortran interface delivers it: float32 widened
+    to float64 (exact), dimension order reversed, data order kept (mo_read_netcdf_broadcast_2.f90:762-824)."""
+    import netCDF4
+
+    with netCDF4.Dataset(path) as nc:
+        nc.set_auto_mask(False)
+        table = {k: np.asarray(nc[k][:], dtype=np.float64).T.copy() for k in TABLE_VARS}
+        nyears = len(nc.dimensions["years"])
+    return table, nyears
+
+
+def synthetic(real):
+    """The real table times deterministic factors: every plume, feature, week and year entry distinct
+    (the real file has one angstrom and one asy550 for all plumes).  Plume positions are kept, exponents
+    stay above one, ssa550 and asy550 stay inside (0, 1).  Plume 2 gets beta_a = 2 exactly."""
+    t = {k: v.copy() for k, v in real.items()}
+    i = np.arange(NPLUMES, dtype=np.float64)
+    f = np.arange(NFEATURES, dtype=np.float64)[:, None]
+    t["angstrom"] *= 0.6 + 0.1 * i
+    t["asy550"] *= 0.9 + 0.02 * i
+    t["ssa550"] *= 0.95 + 0.005 * i
+    t["beta_a"] *= 1.0 + 0.03 * i
+    t["beta_a"][1] = 2.0
+    t["beta_b"] *= 1.0 - 0.02 * i
+    t["aod_spmx"] *= 1.0 + 0.07 * i
+    t["aod_fmbg"] *= 1.0 + 0.05 * i
+    for n, k in enumerate(("sig_lat_W", "sig_lat_E", "sig_lon_W", "sig_lon_E")):
+        t[k] *= 1.0 + 0.11 * n + 0.01 * (f + 2.0 * i)
+    t["theta"] += 0.05 * (f + 1.0) * (i + 1.0)
+    t["ftr_weight"] *= 1.0 + 0.03 * f - 0.01 * i
+    t["year_weight"] = t["year_weight"] * (1.0 + 0.02 * i) + 0.001 * (i + 1.0)
+    w = np.arange(NTIMES, dtype=np.float64)[None, :, None]
+    t["ann_cycle"] *= (1.0 + 0.05 * f[:, :, None]) * (1.0 + 0.001 * w)
+    return t
+
+
+def clamp(real):
+    """Designed, unphysical table that makes the guards of cloud_num_scaling_factor bind: no
+    background plume AOD, plume 1 = one feature of column AOD -0.02 active in 1850 only.  At the
+    centre of plume 1 the 1850 column then has caod_sp + caod_bg = 0, so dNovrN = 0."""
+    t = {k: v.copy() for k, v in real.items()}
+    t["aod_fmbg"][:] = 0.0
+    t["aod_spmx"][0] = -0.02
+    t["ftr_weight"][:, 0] = (1.0, 0.0)
+    t["ann_cycle"][:, :, 0] = 1.0
+    t["year_weight"][:, 0] = 0.0
+    t["year_weight"][0, :] = 0.0
+    t["year_weight"][0, 0] = 1.0
+    return t
+
+
+def date(year, month, day, seconds=0):
+    """(year, day of year, days in year, seconds elapsed in the day), proleptic Gregorian.
+    Day of year 1 = 1 January (ICON: mo_bc_greenhouse_gases.f90:144 subtracts 1 to count from 0)."""
+    d = datetime.date(year, month, day)
+    return (year, d.timetuple().tm_yday, datetime.date(year, 12, 31).timetuple().tm_yday, seconds)
+
+
+def year_days(year):
+    n = datetime.date(year, 12, 31).timetuple().tm_yday
+    return [(year, doy, n, 0) for doy in range(1, n + 1)]
+
+
+FULL_DATE = date(2005, 7, 1, 43200)          # the date of the interface-level and wavelength outputs
+KERNEL_DATES = (FULL_DATE, date(1851, 1, 1), date(2024, 12, 24))
+NO_PLUME_DATE = date(1850, 7, 1)             # year <= 1850: both interfaces return without a change
+EDGE_DATES = (
+    FULL_DATE, date(1851, 1, 1), date(2000, 2, 29, 21600), date(2024, 12, 24), date(2024, 12, 31, 86399),
+    date(2100, 6, 15, 64800), date(2100, 12, 30, 86399),
+    date(2005, 4, 1, 21599), date(2005, 4, 1, 21600),   # AES: (91 + 0.25) / 365 = 0.25 exactly -> week 14
+    date(1850, 7, 1), date(1850, 1, 1), date(1850, 12, 30, 86399),
+)
+# NWP only: AES rolls 31 December of 2100 into 2101 and stops (abort case)
+NWP_ONLY_DATES = (date(2100, 12, 31),)
+CLOUD_NUM_PAIRS = {  # (local date, reference date)
+    "real": ((date(1900, 7, 1), FULL_DATE), (date(2090, 7, 1), FULL_DATE), (date(1850, 7, 1), FULL_DATE),
+             (FULL_DATE, FULL_DATE), (FULL_DATE, date(1850, 7, 1)), (date(2005, 1, 15), FULL_DATE)),
+    "clamp": ((FULL_DATE, date(1850, 7, 1)), (date(1850, 7, 1), FULL_DATE)),
+}
+CLOUD_NUM_PAIRS["synthetic"] = CLOUD_NUM_PAIRS["real"]
+ABORTS = {  # name: (entry, argument)
+    "nwp_time_weight_2101": ("nwp_time_weight", date(2101, 1, 1)),
+    "nwp_add_2101": ("nwp_add", date(2101, 1, 1)),
+    "nwp_cloud_num_local_1849": ("nwp_cloud_num", date(1849, 7, 1)),
+    "aes_add_2100_12_31": ("aes_add", date(2100, 12, 31)),
+    "aes_time_weight_1849": ("aes_time_weight", 1849.5),
+}
+
+
+def dates_all():
+    return list(EDGE_DATES) + year_days(2005) + year_days(2024)
+
+
+def year_fraction(d):
+    """Same operations, in the same order, as mo_bc_aeropt_splumes_opt.f90:582-585."""
+    year, doy, ndays, secs = d
+    return float(year) + ((float(doy) + float(secs) / 86400.0) / float(ndays))
+
+
+def columns(table):
+    """Longitude and latitude in degrees for the kernel-level calls."""
+    plon, plat = table["plume_lon"], table["plume_lat"]
+    rng = np.random.default_rng(20261223)
+    lon = list(plon)                                    # 0-8: plume centres, delta_lon = 0 for the own plume
+    lat = list(plat)
+    up, down = np.inf, -np.inf
+    for base, la in ((plon[0] + 260.0, plat[0] + 3.0), (plon[0] - 260.0, plat[0] - 3.0)):   # 9-12: plume 1, 260 deg
+        lon += [base, np.nextafter(base, np.copysign(np.inf, base))]
+        lat += [la, la]
+    for base, la in ((plon[2] + 180.0, plat[2] + 2.0), (plon[2] - 180.0, plat[2] - 2.0)):   # 13-16: plume 3, 180 deg
+        lon += [base, np.nextafter(base, np.copysign(np.inf, base))]
+        lat += [la, la]
+    lon += [np.nextafter(plon[3], up), np.nextafter(plon[3], down), 0.0, 180.0]             # 17-18 east/west; 19-20 poles
+    lat += [plat[3], plat[3], 90.0, -90.0]
+    lon += list(rng.uniform(-180.0, 180.0, 7)) + list(rng.uniform(0.0, 360.0, 8))           # 21-27, 28-35
+    lat += list(rng.uniform(-90.0, 90.0, 15))
+    lon, lat = np.array(lon), np.array(lat)
+    # the realised offsets are the intended ones (vote D7, codex)
+    assert lon[9] - plon[0] == 260.0 and lon[10] - plon[0] > 260.0
+    assert lon[11] - plon[0] == -260.0 and lon[12] - plon[0] < -260.0
+    assert lon[13] - plon[2] == 180.0 and lon[14] - plon[2] > 180.0
+    assert lon[15] - plon[2] == -180.0 and lon[16] - plon[2] < -180.0
+    assert lon[17] - plon[3] > 0.0 > lon[18] - plon[3]
+    assert all(lon[i] - plon[i] == 0.0 for i in range(NPLUMES))
+    return lon, lat
+
+
+def geometry(table):
+    """Kernel-level inputs (bottom-up levels, degrees) and interface-level inputs (top-down, radians)."""
+    lon, lat = columns(table)
+    ncol = lon.size
+    surface = np.array([0.0, 300.0, 1500.0, 5000.0, -400.0])[np.arange(ncol) % 5]
+    eta = (np.arange(NLEV + 1) / NLEV) ** 1.5
+    zh = surface[:, None] + (30000.0 - surface[:, None]) * eta[None, :]
+    z, dz = 0.5 * (zh[:, 1:] + zh[:, :-1]), zh[:, 1:] - zh[:, :-1]
+    oro = surface.copy()
+    oro[21] = z[21, 2] + 10.0                      # three lowest levels below the orography argument
+    oro[22] = z[22, 0]                             # a level exactly at z = oro
+    z[23, np.argmin(np.abs(z[23] - 15000.0))] = 15000.0   # a level exactly at the 15 km clip
+    z[24, 0], z[24, 1] = -0.0, 0.0                 # signed zeros
+    assert (z[4, 0] < 0.0) and (z[:, -1] > 15000.0).all()
+    lon180 = (lon + 180.0) % 360.0 - 180.0         # ICON cell centres are in [-pi, pi)
+    return dict(lon=lon, lat=lat, z=z, dz=dz, oro=oro, lon_rad=np.deg2rad(lon180), lat_rad=np.deg2rad(lat),
+                zf=z[:, ::-1].copy(), dz_td=dz[:, ::-1].copy())
+
+
+def bands(host_limits):
+    """wv1, wv2 [cm-1]: the host's SW bands plus zero-width bands at the designed centres."""
+    centre = np.array([1.0e7 / nm for nm in BAND_CENTRES_NM])
+    return np.concatenate([host_limits[:, 0], centre]), np.concatenate([host_limits[:, 1], centre])
+
+
+def background(ncol, nlev, nb):
+    """Background optics, index 1 = lowest level (the `_vr` arrays of ICON); two all-zero columns."""
+    rng = np.random.default_rng(1850)
+    aod, ssa, asy = (rng.uniform(lo, hi, (ncol, nlev, nb)) for lo, hi in ((0.0, 0.3), (0.7, 1.0), (0.5, 0.8)))
+    for a in (aod, ssa, asy):
+        a[:2] = 0.0
+    return aod, ssa, asy
