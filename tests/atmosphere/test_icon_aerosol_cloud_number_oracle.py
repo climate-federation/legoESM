@@ -6,6 +6,7 @@ and the UNCOVERED lines in RULES.md there).  The bitwise run is a subprocess wit
 ``XLA_FLAGS='--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp'`` and glibc exp / log
 hooks.  Hard form only: the port has no smooth default yet.
 """
+import importlib.util
 import json
 import os
 import subprocess
@@ -83,6 +84,55 @@ def test_mutant_is_caught(mutant, differ, same):
     v = _verdicts(r.stdout)
     assert all(v[n].startswith("DIFF") for n in differ), tail
     assert all(v[n] == "BITWISE" for n in same), tail
+
+
+def test_comparison_rejects_a_wrong_dtype(monkeypatch):
+    """Control of the comparison itself: 200e6 survives float32 exactly, the verdict must not."""
+    spec = importlib.util.spec_from_file_location("aerosol_compare_port", PV / "port" / "compare_port.py")
+    cp = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(cp)
+    c = acn.icon_aerosol_cloud_number_constants()
+    tabs = acn.icon_lookupcreate_segalkhain(c)
+    rec = cp.compare_fixture(FIX, "init_g0_c0", META["init_g0_c0"], c, tabs)
+    assert all(r["n_not_bitwise"] == 0 for r in rec.values())
+    run = cp.RUNNERS["init_cloud_num_cdnc"]
+    monkeypatch.setitem(cp.RUNNERS, "init_cloud_num_cdnc", lambda *a: {
+        k: np.asarray(v, np.float32) if k == "cloud_num" else v for k, v in run(*a).items()})
+    with pytest.raises(AssertionError, match="float32"):
+        cp.compare_fixture(FIX, "init_g0_c0", META["init_g0_c0"], c, tabs)
+
+
+def test_cells_icon_does_not_write_keep_the_callers_values():
+    """Vote B3 as a property of the port: with a pre-call buffer of distinct values (the banked ones
+    are uniform), cells outside the column / level range come back bit-identical and cells inside
+    hold the value of the full-range call."""
+    c = acn.icon_aerosol_cloud_number_constants()
+    tab4, tab2 = acn.icon_lookupcreate_segalkhain(c)
+    z, t, d = (np.load(FIX / f"{n}.npz") for n in ("specccn_cams_full", "ncn_tegen_full", "cdnc_sc7"))
+    ncol, nlev = z["in_rho"].shape
+    rng = np.random.default_rng(5)
+    buf1, buf2 = rng.uniform(1.0, 2.0, ncol), rng.uniform(1.0, 2.0, (ncol, nlev))
+    aer = [t[f"in_{k}"] for k in ("aer_ss", "aer_so4", "aer_org", "aer_dust")]
+    cols, levs = dict(iv_start=3, iv_end=11), dict(k_start=2, k_end=9)
+    cases = {
+        "tegen": (lambda b, **r: acn.icon_ncn_from_tau_aerosol_speccnconst(c, t["in_hhl"], *aer, b, **r),
+                  buf2, dict(cols, **levs)),
+        "simple": (lambda b, **r: acn.icon_specccn_segalkhain_simple(c, tab2, t["out_ncn"][:, -1], b, **r),
+                   buf1, cols),
+        "cams": (lambda b, **r: acn.icon_specccn_segalkhain_cams(c, tab4, z["in_ncn"], z["in_w"], z["in_rho"],
+                                                                 b, **r)[1], buf1, cols),
+        "cdnc": (lambda b, **r: acn.icon_calc_cdnc_from_cloud_num(
+            c, d["in_pres_sfc"], d["in_pres"], b, d["in_cloud_num"], d["in_kc_inv"] - 1, d["in_eis"], 7.0, **r),
+            buf2, cols),
+        "update": (lambda b, **r: acn.icon_update_cloud_num(c, tab2, t["in_hhl"], *aer, b, **r), buf1, cols),
+    }
+    for name, (fn, buf, rng_kw) in cases.items():
+        part, full = np.asarray(fn(buf, **rng_kw)), np.asarray(fn(buf))
+        inside = np.zeros(buf.shape, bool)
+        inside[(slice(3, 11), slice(2, 9))[:1 + ("k_start" in rng_kw)]] = True
+        assert part[~inside].tobytes() == buf[~inside].tobytes(), name
+        np.testing.assert_allclose(part[inside], full[inside], rtol=1e-12, err_msg=name)
+        assert not np.any(full == buf), name          # the full-range call writes every cell
 
 
 def test_fixtures_reach_every_ported_routine():

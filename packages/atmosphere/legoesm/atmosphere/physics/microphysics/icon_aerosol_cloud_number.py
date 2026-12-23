@@ -35,9 +35,11 @@ is a later stage of this port).  Nothing calls this module: standalone kernels.
 Bitwise translation (RULES.md in the oracle directory): Fortran evaluation order is kept;
 MAX / MIN use the operand order gfortran 10.2 emitted per call site
 (``banked/minmax_sites.txt``); EXP / LOG go through the ``_exp`` / ``_log`` hooks that the
-oracle comparison swaps for glibc's, also in the table creation; ``**2`` is ``x*x``; every
-real the kernels read comes from :func:`icon_aerosol_cloud_number_constants` and must be
-passed TRACED (a jit argument) so XLA cannot fold a division by a literal.  ICON builds
+oracle comparison swaps for glibc's, also in the table creation; ``**2`` is ``x*x``; the
+constants of the kernels come from :func:`icon_aerosol_cloud_number_constants` and the tables
+from :func:`icon_lookupcreate_segalkhain`, both to be passed TRACED (jit arguments) so XLA
+cannot fold a division by a literal; only the exact values 0, 0.5, 1 and 2 are written
+inline.  ICON builds
 without ``-fdefault-real-8``, so its unsuffixed literals are single precision: ``pi`` and
 ``ln 2`` of the Tegen profile and the CAMS species constants are rounded to float32 and
 widened; ``LOG10(1.9)`` etc. are the correctly rounded float32 logarithm (folded at compile
@@ -355,8 +357,9 @@ class IconLookup2D(NamedTuple):
 
 
 def icon_aerosol_cloud_number_constants() -> dict:
-    """Every real the kernels read, as Python floats in ICON's folding order; pass it
-    TRACED (a jit argument) so XLA cannot fold a division by a literal (vote B15)."""
+    """The constants of the kernels (all but the table data and the exact 0, 0.5, 1, 2), as
+    Python floats in ICON's folding order; pass it TRACED (a jit argument) so XLA cannot fold
+    a division by a literal (vote B15)."""
     z1oe_rho = _TEGEN_Z12 / _TEGEN_LN2
     c = dict(
         sk_eps=_SK_EPS, sk_reset=_SK_RESET_FACTOR * _SK_EPS,

@@ -13,8 +13,11 @@
            ulp, one at a time, and report which moves change a banked output (the others are
            NOT discriminated by the fixtures; RULES.md lists them).  Informational, no exit code.
 
-Every banked output array is compared, also the cells ICON leaves unwritten: the port gets the
-banked pre-call buffer (in_<name>) and must return it with exactly ICON's cells replaced.
+Every banked output array is compared (shape, dtype, bytes), also the cells ICON leaves unwritten:
+the port gets the banked pre-call buffer (in_<name>) and must return it with exactly ICON's cells
+replaced.  The banked pre-call buffers are uniform (-999, or 200e6 for update_cloud_num), so this
+shows which cells are written, not that arbitrary pre-call values survive: that is the port's own
+test (test_cells_icon_does_not_write_keep_the_callers_values).
 Index arguments of the fixtures are ICON's 1-based inclusive ones; they are converted here to the
 port's 0-based, end-exclusive ones (kc_inv: minus 1).
 The three routines of the same Fortran file that icon_effective_radius.py already holds
@@ -63,12 +66,12 @@ def _cols(s):
 
 
 def _tab4_out(t):
-    return dict(nn4=np.array(t.ltable.shape), x1=t.x1, x2=t.x2, x3=t.x3, x4=t.x4,
+    return dict(nn4=np.array(t.ltable.shape, np.int32), x1=t.x1, x2=t.x2, x3=t.x3, x4=t.x4,
                 d4=jnp.stack([t.dx1, t.dx2, t.dx3, t.dx4, t.odx1, t.odx2, t.odx3, t.odx4]), tab4=t.ltable)
 
 
 def _tab2_out(t):
-    return dict(nn2=np.array(t.ltable.shape), y1=t.x1, y2=t.x2,
+    return dict(nn2=np.array(t.ltable.shape, np.int32), y1=t.x1, y2=t.x2,
                 d2=jnp.stack([t.dx1, t.dx2, t.odx1, t.odx2]), tab2=t.ltable)
 
 
@@ -190,7 +193,7 @@ def compare_fixture(fdir, name, m, c, tabs):
     rec = {}
     for k in ref:
         got = np.asarray(res[k])
-        if got.shape != ref[k].shape or (got.dtype.kind == "f") != (ref[k].dtype.kind == "f"):
+        if got.shape != ref[k].shape or got.dtype != ref[k].dtype:
             raise AssertionError(f"{name} {k}: port {got.shape} {got.dtype} vs oracle {ref[k].shape} {ref[k].dtype}")
         rec[k] = stats(got.astype(np.float64), ref[k].astype(np.float64))
     return rec
