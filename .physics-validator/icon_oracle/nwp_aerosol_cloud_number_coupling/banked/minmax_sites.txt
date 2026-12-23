@@ -1,0 +1,290 @@
+# gfortran 10.2 -O0 oracle object (job 11922632): every maxsd/minsd with the 6 preceding lines.
+# AT&T 'maxsd src,dst' = (dst > src) ? dst : src; 'minsd src,dst' = (dst < src) ? dst : src.
+== <__mo_cpl_aerosol_microphys_MOD_calc_cdnc_from_cloud_num>:
+    15af:	48 98                	cltq   
+    15b1:	49 0f af c5          	imul   %r13,%rax
+    15b5:	48 01 c2             	add    %rax,%rdx
+    15b8:	48 8b 45 b0          	mov    -0x50(%rbp),%rax
+    15bc:	f2 0f 10 14 d0       	movsd  (%rax,%rdx,8),%xmm2
+    15c1:	f2 0f 5e c2          	divsd  %xmm2,%xmm0
+    15c5:	f2 0f 5d c8          	minsd  %xmm0,%xmm1
+== <__mo_cpl_aerosol_microphys_MOD_calc_cdnc_from_cloud_num>:
+    15bc:	f2 0f 10 14 d0       	movsd  (%rax,%rdx,8),%xmm2
+    15c1:	f2 0f 5e c2          	divsd  %xmm2,%xmm0
+    15c5:	f2 0f 5d c8          	minsd  %xmm0,%xmm1
+    15c9:	f2 0f 10 05 00 00 00 	movsd  0x0(%rip),%xmm0        # 15d1 <__mo_cpl_aerosol_microphys_MOD_calc_cdnc_from_cloud_num+0x5fd>
+    15d0:	00 
+			15cd: R_X86_64_PC32	.rodata+0x3894
+    15d1:	f2 0f 5f c1          	maxsd  %xmm1,%xmm0
+== <__mo_cpl_aerosol_microphys_MOD_calc_cdnc_from_cloud_num>:
+    15f1:	48 8d 14 07          	lea    (%rdi,%rax,1),%rdx
+    15f5:	48 8b 85 78 ff ff ff 	mov    -0x88(%rbp),%rax
+    15fc:	f2 0f 10 0c d0       	movsd  (%rax,%rdx,8),%xmm1
+    1601:	f2 0f 10 05 00 00 00 	movsd  0x0(%rip),%xmm0        # 1609 <__mo_cpl_aerosol_microphys_MOD_calc_cdnc_from_cloud_num+0x635>
+    1608:	00 
+			1605: R_X86_64_PC32	.rodata+0x389c
+    1609:	f2 0f 5d c1          	minsd  %xmm1,%xmm0
+== <__mo_cpl_aerosol_microphys_MOD_ice_nucleation_demott>:
+    2052:	f2 0f 11 00          	movsd  %xmm0,(%rax)
+    2056:	48 8b 45 e8          	mov    -0x18(%rbp),%rax
+    205a:	f2 0f 10 08          	movsd  (%rax),%xmm1
+    205e:	f2 0f 10 05 00 00 00 	movsd  0x0(%rip),%xmm0        # 2066 <__mo_cpl_aerosol_microphys_MOD_ice_nucleation_demott+0xc4>
+    2065:	00 
+			2062: R_X86_64_PC32	.rodata+0x38d4
+    2066:	f2 0f 5d c8          	minsd  %xmm0,%xmm1
+== <__mo_cpl_aerosol_microphys_MOD_ice_nucleation_demott>:
+    2065:	00 
+			2062: R_X86_64_PC32	.rodata+0x38d4
+    2066:	f2 0f 5d c8          	minsd  %xmm0,%xmm1
+    206a:	f2 0f 10 05 00 00 00 	movsd  0x0(%rip),%xmm0        # 2072 <__mo_cpl_aerosol_microphys_MOD_ice_nucleation_demott+0xd0>
+    2071:	00 
+			206e: R_X86_64_PC32	.rodata+0x38dc
+    2072:	f2 0f 5f c1          	maxsd  %xmm1,%xmm0
+== <__mo_cpl_aerosol_microphys_MOD_ncn_from_tau_aerosol_speccnconst_dust>:
+    2117:	f2 0f 11 45 f8       	movsd  %xmm0,-0x8(%rbp)
+    211c:	f2 0f 10 05 00 00 00 	movsd  0x0(%rip),%xmm0        # 2124 <__mo_cpl_aerosol_microphys_MOD_ncn_from_tau_aerosol_speccnconst_dust+0x49>
+    2123:	00 
+			2120: R_X86_64_PC32	.rodata+0x3904
+    2124:	48 8b 45 d8          	mov    -0x28(%rbp),%rax
+    2128:	f2 0f 10 08          	movsd  (%rax),%xmm1
+    212c:	f2 0f 5f c1          	maxsd  %xmm1,%xmm0
+== <__mo_cpl_aerosol_microphys_MOD_ncn_from_tau_aerosol_speccnconst_dust>:
+    2310:	f2 0f 11 00          	movsd  %xmm0,(%rax)
+    2314:	48 8b 45 c0          	mov    -0x40(%rbp),%rax
+    2318:	f2 0f 10 08          	movsd  (%rax),%xmm1
+    231c:	f2 0f 10 05 00 00 00 	movsd  0x0(%rip),%xmm0        # 2324 <__mo_cpl_aerosol_microphys_MOD_ncn_from_tau_aerosol_speccnconst_dust+0x249>
+    2323:	00 
+			2320: R_X86_64_PC32	.rodata+0x3954
+    2324:	f2 0f 5d c8          	minsd  %xmm0,%xmm1
+== <__mo_cpl_aerosol_microphys_MOD_ncn_from_tau_aerosol_speccnconst_dust>:
+    2323:	00 
+			2320: R_X86_64_PC32	.rodata+0x3954
+    2324:	f2 0f 5d c8          	minsd  %xmm0,%xmm1
+    2328:	f2 0f 10 05 00 00 00 	movsd  0x0(%rip),%xmm0        # 2330 <__mo_cpl_aerosol_microphys_MOD_ncn_from_tau_aerosol_speccnconst_dust+0x255>
+    232f:	00 
+			232c: R_X86_64_PC32	.rodata+0x3894
+    2330:	f2 0f 5f c1          	maxsd  %xmm1,%xmm0
+== <__mo_cpl_aerosol_microphys_MOD_ncn_from_tau_aerosol_speccnconst>:
+    26de:	f2 0f 10 05 00 00 00 	movsd  0x0(%rip),%xmm0        # 26e6 <__mo_cpl_aerosol_microphys_MOD_ncn_from_tau_aerosol_speccnconst+0x3a7>
+    26e5:	00 
+			26e2: R_X86_64_PC32	.rodata+0x3904
+    26e6:	48 8d 0c 38          	lea    (%rax,%rdi,1),%rcx
+    26ea:	48 8b 55 10          	mov    0x10(%rbp),%rdx
+    26ee:	f2 0f 10 0c ca       	movsd  (%rdx,%rcx,8),%xmm1
+    26f3:	f2 0f 5f c1          	maxsd  %xmm1,%xmm0
+== <__mo_cpl_aerosol_microphys_MOD_ncn_from_tau_aerosol>:
+    2e79:	f2 0f 10 05 00 00 00 	movsd  0x0(%rip),%xmm0        # 2e81 <__mo_cpl_aerosol_microphys_MOD_ncn_from_tau_aerosol+0x357>
+    2e80:	00 
+			2e7d: R_X86_64_PC32	.rodata+0x3904
+    2e81:	48 8d 0c 38          	lea    (%rax,%rdi,1),%rcx
+    2e85:	48 8b 95 48 ff ff ff 	mov    -0xb8(%rbp),%rdx
+    2e8c:	f2 0f 10 0c ca       	movsd  (%rdx,%rcx,8),%xmm1
+    2e91:	f2 0f 5f c1          	maxsd  %xmm1,%xmm0
+== <__mo_cpl_aerosol_microphys_MOD_specccn_segalkhain_simple>:
+    3256:	48 8d 50 ff          	lea    -0x1(%rax),%rdx
+    325a:	48 8b 45 98          	mov    -0x68(%rbp),%rax
+    325e:	f2 0f 10 0c d0       	movsd  (%rax,%rdx,8),%xmm1
+    3263:	f2 0f 10 05 00 00 00 	movsd  0x0(%rip),%xmm0        # 326b <__mo_cpl_aerosol_microphys_MOD_specccn_segalkhain_simple+0xf1>
+    326a:	00 
+			3267: R_X86_64_PC32	.rodata+0x38d4
+    326b:	f2 0f 5f c1          	maxsd  %xmm1,%xmm0
+== <__mo_cpl_aerosol_microphys_MOD_specccn_segalkhain_cams>:
+    3916:	ff 
+    3917:	f2 0f 10 8d a8 fe ff 	movsd  -0x158(%rbp),%xmm1
+    391e:	ff 
+    391f:	f2 0f 10 05 00 00 00 	movsd  0x0(%rip),%xmm0        # 3927 <__mo_cpl_aerosol_microphys_MOD_specccn_segalkhain_cams+0x690>
+    3926:	00 
+			3923: R_X86_64_PC32	.rodata+0x3a2c
+    3927:	f2 0f 5f c1          	maxsd  %xmm1,%xmm0
+== <__mo_cpl_aerosol_microphys_MOD_specccn_segalkhain_cams>:
+    394c:	48 01 c2             	add    %rax,%rdx
+    394f:	48 8b 45 10          	mov    0x10(%rbp),%rax
+    3953:	f2 0f 10 0c d0       	movsd  (%rax,%rdx,8),%xmm1
+    3958:	f2 0f 10 05 00 00 00 	movsd  0x0(%rip),%xmm0        # 3960 <__mo_cpl_aerosol_microphys_MOD_specccn_segalkhain_cams+0x6c9>
+    395f:	00 
+			395c: R_X86_64_PC32	.rodata+0x3a34
+    3960:	f2 0f 5f c1          	maxsd  %xmm1,%xmm0
+== <__mo_cpl_aerosol_microphys_MOD_specccn_segalkhain_cams>:
+    3aad:	ff 
+    3aae:	f2 0f 10 8d a8 fe ff 	movsd  -0x158(%rbp),%xmm1
+    3ab5:	ff 
+    3ab6:	f2 0f 10 05 00 00 00 	movsd  0x0(%rip),%xmm0        # 3abe <__mo_cpl_aerosol_microphys_MOD_specccn_segalkhain_cams+0x827>
+    3abd:	00 
+			3aba: R_X86_64_PC32	.rodata+0x3a2c
+    3abe:	f2 0f 5f c1          	maxsd  %xmm1,%xmm0
+== <__mo_cpl_aerosol_microphys_MOD_specccn_segalkhain_cams>:
+    3ae3:	48 01 c2             	add    %rax,%rdx
+    3ae6:	48 8b 45 10          	mov    0x10(%rbp),%rax
+    3aea:	f2 0f 10 0c d0       	movsd  (%rax,%rdx,8),%xmm1
+    3aef:	f2 0f 10 05 00 00 00 	movsd  0x0(%rip),%xmm0        # 3af7 <__mo_cpl_aerosol_microphys_MOD_specccn_segalkhain_cams+0x860>
+    3af6:	00 
+			3af3: R_X86_64_PC32	.rodata+0x3a34
+    3af7:	f2 0f 5f c1          	maxsd  %xmm1,%xmm0
+== <__mo_cpl_aerosol_microphys_MOD_specccn_segalkhain_cams>:
+    3c21:	48 8b 4d 20          	mov    0x20(%rbp),%rcx
+    3c25:	f2 0f 10 14 f1       	movsd  (%rcx,%rsi,8),%xmm2
+    3c2a:	f2 0f 10 0d 00 00 00 	movsd  0x0(%rip),%xmm1        # 3c32 <__mo_cpl_aerosol_microphys_MOD_specccn_segalkhain_cams+0x99b>
+    3c31:	00 
+			3c2e: R_X86_64_PC32	.rodata+0x38d4
+    3c32:	f2 0f 59 ca          	mulsd  %xmm2,%xmm1
+    3c36:	f2 0f 5f c1          	maxsd  %xmm1,%xmm0
+== <__mo_cpl_aerosol_microphys_MOD_specccn_segalkhain_cams>:
+    3caf:	f2 0f 10 14 f1       	movsd  (%rcx,%rsi,8),%xmm2
+    3cb4:	66 0f 28 c8          	movapd %xmm0,%xmm1
+    3cb8:	f2 0f 5e ca          	divsd  %xmm2,%xmm1
+    3cbc:	f2 0f 10 05 00 00 00 	movsd  0x0(%rip),%xmm0        # 3cc4 <__mo_cpl_aerosol_microphys_MOD_specccn_segalkhain_cams+0xa2d>
+    3cc3:	00 
+			3cc0: R_X86_64_PC32	.rodata+0x38d4
+    3cc4:	f2 0f 5f c1          	maxsd  %xmm1,%xmm0
+== <__mo_cpl_aerosol_microphys_MOD_specccn_segalkhain_cams>:
+    3d8d:	f2 42 0f 10 04 c7    	movsd  (%rdi,%r8,8),%xmm0
+    3d93:	48 83 c0 01          	add    $0x1,%rax
+    3d97:	eb c5                	jmp    3d5e <__mo_cpl_aerosol_microphys_MOD_specccn_segalkhain_cams+0xac7>
+    3d99:	f2 0f 10 0d 00 00 00 	movsd  0x0(%rip),%xmm1        # 3da1 <__mo_cpl_aerosol_microphys_MOD_specccn_segalkhain_cams+0xb0a>
+    3da0:	00 
+			3d9d: R_X86_64_PC32	.rodata+0x38d4
+    3da1:	f2 0f 5f c1          	maxsd  %xmm1,%xmm0
+== <__mo_cpl_aerosol_microphys_MOD_specccn_segalkhain>:
+    489b:	48 8d 14 06          	lea    (%rsi,%rax,1),%rdx
+    489f:	8b 45 cc             	mov    -0x34(%rbp),%eax
+    48a2:	48 98                	cltq   
+    48a4:	48 01 c2             	add    %rax,%rdx
+    48a7:	48 8b 45 38          	mov    0x38(%rbp),%rax
+    48ab:	f2 0f 10 04 d0       	movsd  (%rax,%rdx,8),%xmm0
+    48b0:	f2 0f 5f 45 b8       	maxsd  -0x48(%rbp),%xmm0
+== <__mo_cpl_aerosol_microphys_MOD_specccn_segalkhain>:
+    4b1e:	48 8d 14 07          	lea    (%rdi,%rax,1),%rdx
+    4b22:	8b 45 cc             	mov    -0x34(%rbp),%eax
+    4b25:	48 98                	cltq   
+    4b27:	48 01 c2             	add    %rax,%rdx
+    4b2a:	48 8b 45 38          	mov    0x38(%rbp),%rax
+    4b2e:	f2 0f 10 04 d0       	movsd  (%rax,%rdx,8),%xmm0
+    4b33:	f2 0f 5f 45 b8       	maxsd  -0x48(%rbp),%xmm0
+== <__mo_cpl_aerosol_microphys_MOD_specccn_segalkhain>:
+    4baf:	48 01 c2             	add    %rax,%rdx
+    4bb2:	48 8b 45 18          	mov    0x18(%rbp),%rax
+    4bb6:	f2 0f 10 0c d0       	movsd  (%rax,%rdx,8),%xmm1
+    4bbb:	f2 0f 10 05 00 00 00 	movsd  0x0(%rip),%xmm0        # 4bc3 <__mo_cpl_aerosol_microphys_MOD_specccn_segalkhain+0xdef>
+    4bc2:	00 
+			4bbf: R_X86_64_PC32	.rodata+0x3a34
+    4bc3:	f2 0f 5f c1          	maxsd  %xmm1,%xmm0
+== <__mo_cpl_aerosol_microphys_MOD_specccn_segalkhain>:
+    4c54:	48 8d 14 06          	lea    (%rsi,%rax,1),%rdx
+    4c58:	8b 45 cc             	mov    -0x34(%rbp),%eax
+    4c5b:	48 98                	cltq   
+    4c5d:	48 01 c2             	add    %rax,%rdx
+    4c60:	48 8b 45 38          	mov    0x38(%rbp),%rax
+    4c64:	f2 0f 10 04 d0       	movsd  (%rax,%rdx,8),%xmm0
+    4c69:	f2 0f 5f 45 b8       	maxsd  -0x48(%rbp),%xmm0
+== <__mo_cpl_aerosol_microphys_MOD_specccn_segalkhain>:
+    4d15:	f2 0f 10 14 f1       	movsd  (%rcx,%rsi,8),%xmm2
+    4d1a:	66 0f 28 c8          	movapd %xmm0,%xmm1
+    4d1e:	f2 0f 5e ca          	divsd  %xmm2,%xmm1
+    4d22:	f2 0f 10 05 00 00 00 	movsd  0x0(%rip),%xmm0        # 4d2a <__mo_cpl_aerosol_microphys_MOD_specccn_segalkhain+0xf56>
+    4d29:	00 
+			4d26: R_X86_64_PC32	.rodata+0x38d4
+    4d2a:	f2 0f 5f c1          	maxsd  %xmm1,%xmm0
+== <height_profile_simple.1>:
+    4dcd:	66 48 0f 6e c0       	movq   %rax,%xmm0
+    4dd2:	e8 00 00 00 00       	callq  4dd7 <height_profile_simple.1+0x47>
+			4dd3: R_X86_64_PLT32	exp-0x4
+    4dd7:	f2 0f 10 0d 00 00 00 	movsd  0x0(%rip),%xmm1        # 4ddf <height_profile_simple.1+0x4f>
+    4dde:	00 
+			4ddb: R_X86_64_PC32	.rodata+0x3894
+    4ddf:	f2 0f 5d c1          	minsd  %xmm1,%xmm0
+== <__mo_cpl_aerosol_microphys_MOD_interpol_nccn_segalkhain_2d>:
+    4e17:	48 8b 45 90          	mov    -0x70(%rbp),%rax
+    4e1b:	48 8b 00             	mov    (%rax),%rax
+    4e1e:	66 48 0f 6e c0       	movq   %rax,%xmm0
+    4e23:	e8 00 00 00 00       	callq  4e28 <__mo_cpl_aerosol_microphys_MOD_interpol_nccn_segalkhain_2d+0x2f>
+			4e24: R_X86_64_PLT32	log-0x4
+    4e28:	66 0f ef c9          	pxor   %xmm1,%xmm1
+    4e2c:	f2 0f 5f c1          	maxsd  %xmm1,%xmm0
+== <__mo_cpl_aerosol_microphys_MOD_interpol_nccn_segalkhain_2d>:
+    4ea3:	48 8b 45 98          	mov    -0x68(%rbp),%rax
+    4ea7:	48 8b 40 48          	mov    0x48(%rax),%rax
+    4eab:	48 8b 55 98          	mov    -0x68(%rbp),%rdx
+    4eaf:	48 8b 52 50          	mov    0x50(%rdx),%rdx
+    4eb3:	48 83 c2 01          	add    $0x1,%rdx
+    4eb7:	f2 0f 10 0c d0       	movsd  (%rax,%rdx,8),%xmm1
+    4ebc:	f2 0f 5f c1          	maxsd  %xmm1,%xmm0
+== <__mo_cpl_aerosol_microphys_MOD_interpol_nccn_segalkhain_2d>:
+    4f80:	48 8d 34 3a          	lea    (%rdx,%rdi,1),%rsi
+    4f84:	4c 01 de             	add    %r11,%rsi
+    4f87:	f2 0f 10 0c f1       	movsd  (%rcx,%rsi,8),%xmm1
+    4f8c:	f2 0f 10 05 00 00 00 	movsd  0x0(%rip),%xmm0        # 4f94 <__mo_cpl_aerosol_microphys_MOD_interpol_nccn_segalkhain_2d+0x19b>
+    4f93:	00 
+			4f90: R_X86_64_PC32	.rodata+0x3a5c
+    4f94:	f2 0f 5f c1          	maxsd  %xmm1,%xmm0
+== <__mo_cpl_aerosol_microphys_MOD_interpol_nccn_segalkhain_2d>:
+    50f6:	48 8b 45 80          	mov    -0x80(%rbp),%rax
+    50fa:	f2 0f 11 00          	movsd  %xmm0,(%rax)
+    50fe:	48 8b 45 80          	mov    -0x80(%rbp),%rax
+    5102:	f2 0f 10 00          	movsd  (%rax),%xmm0
+    5106:	48 8b 45 90          	mov    -0x70(%rbp),%rax
+    510a:	f2 0f 10 08          	movsd  (%rax),%xmm1
+    510e:	f2 0f 5d c1          	minsd  %xmm1,%xmm0
+== <__mo_cpl_aerosol_microphys_MOD_interpol_nccn_segalkhain_4d>:
+    5194:	48 8b 85 98 fe ff ff 	mov    -0x168(%rbp),%rax
+    519b:	48 8b 40 10          	mov    0x10(%rax),%rax
+    519f:	48 8b 95 98 fe ff ff 	mov    -0x168(%rbp),%rdx
+    51a6:	48 8b 52 18          	mov    0x18(%rdx),%rdx
+    51aa:	48 83 c2 01          	add    $0x1,%rdx
+    51ae:	f2 0f 10 0c d0       	movsd  (%rax,%rdx,8),%xmm1
+    51b3:	f2 0f 5f c1          	maxsd  %xmm1,%xmm0
+== <__mo_cpl_aerosol_microphys_MOD_interpol_nccn_segalkhain_4d>:
+    51c9:	48 8b 4a 18          	mov    0x18(%rdx),%rcx
+    51cd:	48 8b 95 98 fe ff ff 	mov    -0x168(%rbp),%rdx
+    51d4:	8b 12                	mov    (%rdx),%edx
+    51d6:	48 63 d2             	movslq %edx,%rdx
+    51d9:	48 01 ca             	add    %rcx,%rdx
+    51dc:	f2 0f 10 0c d0       	movsd  (%rax,%rdx,8),%xmm1
+    51e1:	f2 0f 5d c1          	minsd  %xmm1,%xmm0
+== <__mo_cpl_aerosol_microphys_MOD_interpol_nccn_segalkhain_4d>:
+    525d:	48 8b 85 98 fe ff ff 	mov    -0x168(%rbp),%rax
+    5264:	48 8b 40 50          	mov    0x50(%rax),%rax
+    5268:	48 8b 95 98 fe ff ff 	mov    -0x168(%rbp),%rdx
+    526f:	48 8b 52 58          	mov    0x58(%rdx),%rdx
+    5273:	48 83 c2 01          	add    $0x1,%rdx
+    5277:	f2 0f 10 0c d0       	movsd  (%rax,%rdx,8),%xmm1
+    527c:	f2 0f 5f c1          	maxsd  %xmm1,%xmm0
+== <__mo_cpl_aerosol_microphys_MOD_interpol_nccn_segalkhain_4d>:
+    5292:	48 8b 4a 58          	mov    0x58(%rdx),%rcx
+    5296:	48 8b 95 98 fe ff ff 	mov    -0x168(%rbp),%rdx
+    529d:	8b 52 04             	mov    0x4(%rdx),%edx
+    52a0:	48 63 d2             	movslq %edx,%rdx
+    52a3:	48 01 ca             	add    %rcx,%rdx
+    52a6:	f2 0f 10 0c d0       	movsd  (%rax,%rdx,8),%xmm1
+    52ab:	f2 0f 5d c1          	minsd  %xmm1,%xmm0
+== <__mo_cpl_aerosol_microphys_MOD_interpol_nccn_segalkhain_4d>:
+    531d:	48 8b 85 80 fe ff ff 	mov    -0x180(%rbp),%rax
+    5324:	48 8b 00             	mov    (%rax),%rax
+    5327:	66 48 0f 6e c0       	movq   %rax,%xmm0
+    532c:	e8 00 00 00 00       	callq  5331 <__mo_cpl_aerosol_microphys_MOD_interpol_nccn_segalkhain_4d+0x1e6>
+			532d: R_X86_64_PLT32	log-0x4
+    5331:	66 0f ef c9          	pxor   %xmm1,%xmm1
+    5335:	f2 0f 5f c1          	maxsd  %xmm1,%xmm0
+== <__mo_cpl_aerosol_microphys_MOD_interpol_nccn_segalkhain_4d>:
+    53c2:	48 8b 85 98 fe ff ff 	mov    -0x168(%rbp),%rax
+    53c9:	48 8b 80 d0 00 00 00 	mov    0xd0(%rax),%rax
+    53d0:	48 8b 95 98 fe ff ff 	mov    -0x168(%rbp),%rdx
+    53d7:	48 8b 92 d8 00 00 00 	mov    0xd8(%rdx),%rdx
+    53de:	48 83 c2 01          	add    $0x1,%rdx
+    53e2:	f2 0f 10 0c d0       	movsd  (%rax,%rdx,8),%xmm1
+    53e7:	f2 0f 5f c1          	maxsd  %xmm1,%xmm0
+== <__mo_cpl_aerosol_microphys_MOD_interpol_nccn_segalkhain_4d>:
+    556a:	4a 8d 04 12          	lea    (%rdx,%r10,1),%rax
+    556e:	4c 01 f0             	add    %r14,%rax
+    5571:	f2 41 0f 10 0c c0    	movsd  (%r8,%rax,8),%xmm1
+    5577:	f2 0f 10 05 00 00 00 	movsd  0x0(%rip),%xmm0        # 557f <__mo_cpl_aerosol_microphys_MOD_interpol_nccn_segalkhain_4d+0x434>
+    557e:	00 
+			557b: R_X86_64_PC32	.rodata+0x3a5c
+    557f:	f2 0f 5f c1          	maxsd  %xmm1,%xmm0
+== <__mo_cpl_aerosol_microphys_MOD_interpol_nccn_segalkhain_4d>:
+    5976:	48 8b 85 70 fe ff ff 	mov    -0x190(%rbp),%rax
+    597d:	f2 0f 11 00          	movsd  %xmm0,(%rax)
+    5981:	48 8b 85 70 fe ff ff 	mov    -0x190(%rbp),%rax
+    5988:	f2 0f 10 00          	movsd  (%rax),%xmm0
+    598c:	48 8b 85 80 fe ff ff 	mov    -0x180(%rbp),%rax
+    5993:	f2 0f 10 08          	movsd  (%rax),%xmm1
+    5997:	f2 0f 5d c1          	minsd  %xmm1,%xmm0

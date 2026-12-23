@@ -1,0 +1,539 @@
+{
+ "tables": {
+  "entry": "lookupcreate",
+  "sp": [],
+  "note": "lookupcreate_segalkhain: 4-D table and the 2-D table for r2_fix, lsigs_fix",
+  "scalars": {}
+ },
+ "create2d_0": {
+  "entry": "create2d",
+  "sp": [],
+  "note": "nccn_lookupcreate_segalkhain_2D for another (lsigs, r2)",
+  "scalars": {
+   "lsigs": 0.1,
+   "r2": 0.02
+  }
+ },
+ "create2d_1": {
+  "entry": "create2d",
+  "sp": [],
+  "note": "nccn_lookupcreate_segalkhain_2D for another (lsigs, r2)",
+  "scalars": {
+   "lsigs": 0.5,
+   "r2": 0.04
+  }
+ },
+ "create2d_2": {
+  "entry": "create2d",
+  "sp": [],
+  "note": "nccn_lookupcreate_segalkhain_2D for another (lsigs, r2)",
+  "scalars": {
+   "lsigs": 0.37,
+   "r2": 0.026
+  }
+ },
+ "create2d_3": {
+  "entry": "create2d",
+  "sp": [],
+  "note": "nccn_lookupcreate_segalkhain_2D for another (lsigs, r2)",
+  "scalars": {
+   "lsigs": 0.05,
+   "r2": 0.01
+  }
+ },
+ "create2d_4": {
+  "entry": "create2d",
+  "sp": [],
+  "note": "nccn_lookupcreate_segalkhain_2D for another (lsigs, r2)",
+  "scalars": {
+   "lsigs": 0.7,
+   "r2": 0.06
+  }
+ },
+ "interp4d_random": {
+  "entry": "interp4d",
+  "sp": [],
+  "note": "",
+  "scalars": {
+   "n": 600
+  }
+ },
+ "interp4d_nodes": {
+  "entry": "interp4d",
+  "sp": [],
+  "note": "",
+  "scalars": {
+   "n": 1320
+  }
+ },
+ "interp4d_edges": {
+  "entry": "interp4d",
+  "sp": [],
+  "note": "",
+  "scalars": {
+   "n": 1056
+  }
+ },
+ "interp2d_random": {
+  "entry": "interp2d",
+  "sp": [],
+  "note": "",
+  "scalars": {
+   "n": 600,
+   "mode": 0,
+   "lsigs": 0.0,
+   "r2": 0.0
+  }
+ },
+ "interp2d_grid": {
+  "entry": "interp2d",
+  "sp": [],
+  "note": "table nodes and edge values",
+  "scalars": {
+   "n": 437,
+   "mode": 0,
+   "lsigs": 0.0,
+   "r2": 0.0
+  }
+ },
+ "interp2d_custom": {
+  "entry": "interp2d",
+  "sp": [],
+  "note": "table built for (lsigs, r2) = (0.37, 0.026)",
+  "scalars": {
+   "n": 600,
+   "mode": 1,
+   "lsigs": 0.37,
+   "r2": 0.026
+  }
+ },
+ "specccn_simple_full": {
+  "entry": "specccn_simple",
+  "sp": [],
+  "note": "",
+  "scalars": {
+   "ie": 64,
+   "istart": 1,
+   "iend": 64
+  }
+ },
+ "specccn_simple_sub": {
+  "entry": "specccn_simple",
+  "sp": [],
+  "note": "",
+  "scalars": {
+   "ie": 64,
+   "istart": 5,
+   "iend": 40
+  }
+ },
+ "ncn_tegen_full": {
+  "entry": "ncn_tegen",
+  "sp": [
+   "ncn"
+  ],
+  "note": "",
+  "scalars": {
+   "ie": 16,
+   "ke": 12,
+   "istart": 1,
+   "iend": 16,
+   "kstart": 1,
+   "kend": 12
+  }
+ },
+ "ncn_tegen_lowest": {
+  "entry": "ncn_tegen",
+  "sp": [
+   "ncn"
+  ],
+  "note": "",
+  "scalars": {
+   "ie": 16,
+   "ke": 12,
+   "istart": 1,
+   "iend": 16,
+   "kstart": 12,
+   "kend": 12
+  }
+ },
+ "ncn_tegen_sub": {
+  "entry": "ncn_tegen",
+  "sp": [
+   "ncn"
+  ],
+  "note": "",
+  "scalars": {
+   "ie": 16,
+   "ke": 12,
+   "istart": 3,
+   "iend": 13,
+   "kstart": 4,
+   "kend": 9
+  }
+ },
+ "specccn_cams_full": {
+  "entry": "specccn_cams",
+  "sp": [
+   "qnc",
+   "cloud_num"
+  ],
+  "note": "",
+  "scalars": {
+   "ie": 16,
+   "ke": 12,
+   "istart": 1,
+   "iend": 16,
+   "kend": 12
+  }
+ },
+ "specccn_cams_sub": {
+  "entry": "specccn_cams",
+  "sp": [
+   "qnc",
+   "cloud_num"
+  ],
+  "note": "",
+  "scalars": {
+   "ie": 16,
+   "ke": 12,
+   "istart": 3,
+   "iend": 12,
+   "kend": 8
+  }
+ },
+ "specccn_cams_single": {
+  "entry": "specccn_cams",
+  "sp": [
+   "qnc",
+   "cloud_num"
+  ],
+  "note": "one CAMS species per column",
+  "scalars": {
+   "ie": 12,
+   "ke": 12,
+   "istart": 1,
+   "iend": 12,
+   "kend": 12
+  }
+ },
+ "cdnc_default": {
+  "entry": "cdnc",
+  "sp": [],
+  "note": "",
+  "scalars": {
+   "ie": 16,
+   "nlev": 12,
+   "istart": 1,
+   "iend": 16,
+   "tune_sc_eis": 1000.0
+  }
+ },
+ "cdnc_sc7": {
+  "entry": "cdnc",
+  "sp": [],
+  "note": "",
+  "scalars": {
+   "ie": 16,
+   "nlev": 12,
+   "istart": 1,
+   "iend": 16,
+   "tune_sc_eis": 7.0
+  }
+ },
+ "cdnc_sc7_sub": {
+  "entry": "cdnc",
+  "sp": [],
+  "note": "",
+  "scalars": {
+   "ie": 16,
+   "nlev": 12,
+   "istart": 4,
+   "iend": 11,
+   "tune_sc_eis": 7.0
+  }
+ },
+ "init_g1_c0": {
+  "entry": "init_cloud_num_cdnc",
+  "sp": [
+   "cloud_num"
+  ],
+  "note": "arm: tegen",
+  "scalars": {
+   "icpl_aero_gscp": 1,
+   "icpl_aero_conv": 0,
+   "form": 1,
+   "ie": 16,
+   "ke": 12,
+   "istart": 2,
+   "iend": 15,
+   "kend": 12
+  }
+ },
+ "init_g1_c1": {
+  "entry": "init_cloud_num_cdnc",
+  "sp": [
+   "cloud_num"
+  ],
+  "note": "arm: tegen",
+  "scalars": {
+   "icpl_aero_gscp": 1,
+   "icpl_aero_conv": 1,
+   "form": 1,
+   "ie": 16,
+   "ke": 12,
+   "istart": 2,
+   "iend": 15,
+   "kend": 12
+  }
+ },
+ "init_g0_c1": {
+  "entry": "init_cloud_num_cdnc",
+  "sp": [
+   "cloud_num"
+  ],
+  "note": "arm: tegen",
+  "scalars": {
+   "icpl_aero_gscp": 0,
+   "icpl_aero_conv": 1,
+   "form": 1,
+   "ie": 16,
+   "ke": 12,
+   "istart": 2,
+   "iend": 15,
+   "kend": 12
+  }
+ },
+ "init_g2_c0": {
+  "entry": "init_cloud_num_cdnc",
+  "sp": [
+   "cdnc",
+   "cloud_num"
+  ],
+  "note": "arm: cams",
+  "scalars": {
+   "icpl_aero_gscp": 2,
+   "icpl_aero_conv": 0,
+   "form": 2,
+   "ie": 16,
+   "ke": 12,
+   "istart": 2,
+   "iend": 15,
+   "kend": 12
+  }
+ },
+ "init_g2_c1": {
+  "entry": "init_cloud_num_cdnc",
+  "sp": [
+   "cdnc",
+   "cloud_num"
+  ],
+  "note": "arm: cams",
+  "scalars": {
+   "icpl_aero_gscp": 2,
+   "icpl_aero_conv": 1,
+   "form": 2,
+   "ie": 16,
+   "ke": 12,
+   "istart": 2,
+   "iend": 15,
+   "kend": 12
+  }
+ },
+ "init_g0_c0": {
+  "entry": "init_cloud_num_cdnc",
+  "sp": [],
+  "note": "arm: const",
+  "scalars": {
+   "icpl_aero_gscp": 0,
+   "icpl_aero_conv": 0,
+   "form": 1,
+   "ie": 16,
+   "ke": 12,
+   "istart": 2,
+   "iend": 15,
+   "kend": 12
+  }
+ },
+ "init_g3_c0": {
+  "entry": "init_cloud_num_cdnc",
+  "sp": [],
+  "note": "arm: none",
+  "scalars": {
+   "icpl_aero_gscp": 3,
+   "icpl_aero_conv": 0,
+   "form": 1,
+   "ie": 16,
+   "ke": 12,
+   "istart": 2,
+   "iend": 15,
+   "kend": 12
+  }
+ },
+ "init_g3_c1": {
+  "entry": "init_cloud_num_cdnc",
+  "sp": [],
+  "note": "arm: none",
+  "scalars": {
+   "icpl_aero_gscp": 3,
+   "icpl_aero_conv": 1,
+   "form": 1,
+   "ie": 16,
+   "ke": 12,
+   "istart": 2,
+   "iend": 15,
+   "kend": 12
+  }
+ },
+ "update_cloud_num_full": {
+  "entry": "update_cloud_num",
+  "sp": [
+   "cloud_num"
+  ],
+  "note": "",
+  "scalars": {
+   "ie": 16,
+   "ke": 12,
+   "istart": 1,
+   "iend": 16,
+   "kend": 12
+  }
+ },
+ "update_cloud_num_sub": {
+  "entry": "update_cloud_num",
+  "sp": [
+   "cloud_num"
+  ],
+  "note": "",
+  "scalars": {
+   "ie": 16,
+   "ke": 12,
+   "istart": 2,
+   "iend": 15,
+   "kend": 12
+  }
+ },
+ "calc_g1": {
+  "entry": "calc_cloud_num_cdnc",
+  "sp": [],
+  "note": "arm: cdnc",
+  "scalars": {
+   "icpl_aero_gscp": 1,
+   "ie": 16,
+   "ke": 12,
+   "istart": 2,
+   "iend": 15,
+   "kend": 12,
+   "tune_sc_eis": 7.0
+  }
+ },
+ "calc_g2": {
+  "entry": "calc_cloud_num_cdnc",
+  "sp": [
+   "cdnc",
+   "cloud_num"
+  ],
+  "note": "arm: cams",
+  "scalars": {
+   "icpl_aero_gscp": 2,
+   "ie": 16,
+   "ke": 12,
+   "istart": 2,
+   "iend": 15,
+   "kend": 12,
+   "tune_sc_eis": 7.0
+  }
+ },
+ "calc_g0": {
+  "entry": "calc_cloud_num_cdnc",
+  "sp": [],
+  "note": "arm: none",
+  "scalars": {
+   "icpl_aero_gscp": 0,
+   "ie": 16,
+   "ke": 12,
+   "istart": 2,
+   "iend": 15,
+   "kend": 12,
+   "tune_sc_eis": 7.0
+  }
+ },
+ "calc_g3": {
+  "entry": "calc_cloud_num_cdnc",
+  "sp": [],
+  "note": "arm: none",
+  "scalars": {
+   "icpl_aero_gscp": 3,
+   "ie": 16,
+   "ke": 12,
+   "istart": 2,
+   "iend": 15,
+   "kend": 12,
+   "tune_sc_eis": 7.0
+  }
+ },
+ "cooper": {
+  "entry": "cooper",
+  "sp": [],
+  "note": "",
+  "scalars": {
+   "n": 64
+  }
+ },
+ "demott": {
+  "entry": "demott",
+  "sp": [],
+  "note": "",
+  "scalars": {
+   "n": 64
+  }
+ },
+ "dust": {
+  "entry": "dust",
+  "sp": [
+   "ncn_dust"
+  ],
+  "note": "",
+  "scalars": {
+   "n": 192
+  }
+ },
+ "dust_inverted": {
+  "entry": "dust",
+  "sp": [
+   "ncn_dust"
+  ],
+  "note": "hhl1 > hhl: outside ICON's call domain, executes the z > z0 arm (vote A9)",
+  "scalars": {
+   "n": 192
+  }
+ },
+ "inas_dust_full": {
+  "entry": "inas_dust",
+  "sp": [],
+  "note": "",
+  "scalars": {
+   "ie": 16,
+   "ke": 12,
+   "istart": 1,
+   "iend": 16,
+   "kstart": 1,
+   "kend": 12,
+   "aod_crit": 0.2
+  }
+ },
+ "inas_dust_sub": {
+  "entry": "inas_dust",
+  "sp": [],
+  "note": "",
+  "scalars": {
+   "ie": 16,
+   "ke": 12,
+   "istart": 3,
+   "iend": 14,
+   "kstart": 4,
+   "kend": 12,
+   "aod_crit": 0.2
+  }
+ }
+}

@@ -125,6 +125,13 @@ done
 $PY "$PV/run_oracle.py" compare "$OUT/fix_oracle" "$OUT/fix_cov" 2>&1 | tee "$OUT/compare_cov.log" || fail "oracle vs cov"
 $PY "$PV/run_oracle.py" compare "$OUT/fix_oracle" "$OUT/fix_r8k" 2>&1 | tee "$OUT/compare_r8k.log" || fail "oracle vs r8k"
 $PY "$PV/run_oracle.py" compare --sp "$OUT/fix_oracle" "$OUT/fix_r8" 2>&1 | tee "$OUT/compare_r8.log" || fail "oracle vs r8 (sp set)"
+# controls that the two gates can fail: the plain comparison must reject r8, the sp gate must reject r8k
+if $PY "$PV/run_oracle.py" compare "$OUT/fix_oracle" "$OUT/fix_r8" > "$OUT/control_plain.log" 2>&1; then
+  fail "the bitwise comparison accepted the r8 build"
+else echo "RESULT control: the bitwise comparison rejects oracle vs r8 ($(tail -1 "$OUT/control_plain.log" | sed 's/.*: //'))"; fi
+if $PY "$PV/run_oracle.py" compare --sp "$OUT/fix_oracle" "$OUT/fix_r8k" > "$OUT/control_sp.log" 2>&1; then
+  fail "the sp gate accepted the r8k build"
+else echo "RESULT control: the sp gate rejects oracle vs r8k ($(tail -1 "$OUT/control_sp.log" | sed 's/.*-> //' | cut -c1-60))"; fi
 if [ -d "$PV/banked/fixtures" ]; then   # the banked outputs must not move
   $PY "$PV/run_oracle.py" compare "$OUT/fix_oracle" "$PV/banked/fixtures" 2>&1 | tee "$OUT/compare_banked.log" || fail "banked fixtures moved"
 else
