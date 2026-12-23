@@ -387,8 +387,10 @@ def cmd_fixtures(lib, out_dir):
     for name, (a, kstart), s in cases:
         hit = ((a["ddt_tracer_pconv"][:, kstart - 1:, QI] > 0.0) & (a["temp"][:, kstart - 1:] > c["ticeini"])).any(axis=1)
         L = a["temp"].shape[1]
-        # ICON reads temp(mtop_con) in a re-partitioning column and levels k and k - 1 of k850 / k950:
-        # an index outside the arrays is undefined behaviour, so it never reaches the compiled code
+        # ICON reads temp(mtop_con) in a re-partitioning column, temp(k950) in every column and levels
+        # k, k - 1 of k850 / k950 where ktype == 1; an index outside the arrays is undefined behaviour and
+        # never reaches the compiled code.  The fixtures keep ICON's own floor k >= 2
+        # (mo_nwp_phy_init.f90:1385-1387) in every column, which is stricter than what the reads need
         if not np.all((a["mtop_con"][hit] >= 1) & (a["mtop_con"][hit] <= L)):
             raise SystemExit(f"{name}: mtop_con outside 1..nlev in a column that re-partitions ice")
         if not all(2 <= int(a[k].min()) and int(a[k].max()) <= L for k in ("k850", "k950")):
@@ -467,6 +469,7 @@ def cmd_compare(a, b):
     for name in na:
         za, zb = np.load(a / name), np.load(b / name)
         if sorted(za.files) != sorted(zb.files):
+            n += 1                       # counted as one item, so "equal/total" stays a true statistic
             bad += 1
             print(f"  {name}: array names differ: NOT bitwise")
             continue

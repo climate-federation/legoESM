@@ -65,7 +65,7 @@ Block by block, with what the oracle compiles (`extract.py` copies these line ra
 | O6 | cells ICON's lines never write | the Python driver prefills every pure output with NaN and asserts the exact set of NaN cells afterwards (vote Q7). Unwritten by ICON: `z_dtdt_sv` above `kstart_moist` (never read: the post-processing loops start at `kstart_moist`), `z_qhfl` / `z_shfl` at levels 1..nlev (only level nlev+1 is set). INOUT state gets seeded "before" values banked as inputs, and the driver asserts what must stay untouched (vote R2): everything above `kstart_moist` in `ddt_temp_pconv` and the tracer tendencies; the qv, qr, qs tendency slots outside the SBM branch; the running maxima when their flag is off |
 | O7 | `lcompute_lpi`, `lcompute_lfd` | ICON derives them from `SIZE()` of optional output fields (conv :256-260); the oracle takes two flags (vote R6) |
 | O8 | builds | gfortran 10.2.0: `-O0 -ffp-contract=off` (banked), the same plus `-fdefault-real-8` (control), the same plus `--coverage`. `scripts/cluster/icon_physics/build_run_slowphys_oracle.sbatch`; it refuses a dirty tree, a wrong commit or a modified ICON `src` |
-| O9 | index guards | ICON reads `temp(jc, mtop_con(jc))` in every column that re-partitions ice and levels `k` and `k - 1` of `k850`, `k950`. `run_oracle.py` stops before the compiled call unless `1 <= mtop_con <= nlev` in those columns and `2 <= k850, k950 <= nlev` (an index outside is undefined behaviour in ICON; non-convective columns of the convection bank carry `mtop_con = -1`, which ICON never reads) |
+| O9 | index guards | ICON reads `temp(jc, mtop_con(jc))` in every column that re-partitions ice, `temp(jc, k950)` in every column, and the wind levels `k` and `k - 1` of `k850`, `k950` where `ktype == 1`; an index outside the arrays there is undefined behaviour. `run_oracle.py` stops before the compiled call unless `1 <= mtop_con <= nlev` in the re-partitioning columns and `2 <= k850, k950 <= nlev` in every column. The second condition is ICON's own floor (mo_nwp_phy_init.f90:1385-1387) and stricter than the reads need: `k950 = 1` with `ktype /= 1` is defined in ICON and not in the fixtures (codex round 4). Non-convective columns of the convection bank carry `mtop_con = -1`, which ICON never reads |
 
 ## Translation rules found so far (Fortran pattern, guard, JAX emission)
 
@@ -144,7 +144,8 @@ All jobs: gfortran 10.2.0, glibc 2.28, Xeon Gold 6226R; logs in
 | 11922685 | a797bd1270 | that bank rebuilt on another node (g064 against g207): 364/364 items bitwise against the committed files |
 | 11922733 | b6c874499f | after review round 2 and vote R10 (signed-zero cells): THE BANKED RUN (node g207) |
 | 11922750 | 60f9cc96f1 | the banking commit rebuilt on another node (g064): `RESULT compare fix_oracle vs fixtures: 364/364 items (arrays of 36 files + meta.json) BITWISE equal` |
-| see HANDOFF | the last code commit of stage A | the same gates after review round 3 (comparison exit status, negative control) |
+| 11922769 | 8bd474e6dd | the same gates after review round 3: 364/364 items bitwise against the committed bank; `RESULT negative control: compare exits 4 on exactly the flipped array` |
+| see HANDOFF | the last code commit of stage A | the same gates after review round 4 |
 
 Decisive lines of job 11922733 (the banked run):
 
@@ -187,8 +188,9 @@ Not reached by any fixture, therefore neither "passing" nor banked:
   produces one (rule S1).
 - `inwp_turb` values other than 0 and 1 (all of them take the same `CASE DEFAULT`).
 - Tracer index layouts other than qv, qc, qi, qr, qs = 1..5.
-- NaN and Inf inputs; `mtop_con` outside 1..nlev in a re-partitioning column and `k850`, `k950` outside
-  2..nlev (undefined behaviour in ICON, refused by the driver).
+- NaN and Inf inputs. Refused by the driver (O9): `mtop_con` outside 1..nlev in a re-partitioning column
+  (undefined behaviour in ICON) and `k850`, `k950` outside 2..nlev (ICON's floor is 2; `k950 = 1` in a column
+  without penetrative convection would be defined in ICON and is not exercised).
 - Everything listed "no" in the Scope table: stochastic convection, SPPT, MSGWAM, gw :219-231, ART.
 
 ## Votes (Claude / GLM / codex; majority wins)
@@ -238,7 +240,8 @@ extracted verbatim; the index guards O9; `nwp_cldcov_init` classified as configu
 | 1 | 70eb8b6210 | FIX, 6 findings (job 11922635) | no answer (HTTP 429) | all six acted on, see below |
 | 2 | b0ffb55543 | FIX, 2 of the 6 half done + 8 new (job 11922714) | no answer (HTTP 429) | all acted on, see below |
 | 3 | 60f9cc96f1 | FIX: 3 of the round-2 items incomplete + 2 statements in this file (job 11922751) | no answer (HTTP 429); the Gemini stand-in failed too (job 11922753, 403 permission denied) | all acted on, see below |
-| 4 | see HANDOFF | see HANDOFF | see HANDOFF | |
+| 4 | 8bd474e6dd | FIX: round 3 resolved, 2 new (job 11922770) | no answer (HTTP 429) | both acted on, see below |
+| 5 | see HANDOFF | see HANDOFF | see HANDOFF | |
 
 Codex round 1, each finding measured before acting:
 
@@ -284,6 +287,14 @@ Codex round 3 (on 60f9cc96f1; it confirmed the signed-zero cells and the census 
 4. "every output is asserted finite" contradicted the NaN cells of O6. Reworded.
 5. "the ice clip binds only for negative available water": false by rounding at exactly zero water (their
    example reproduced: pre-clip value -8.5e-22). Reworded.
+
+Codex round 4 (on 8bd474e6dd; "All five round-3 findings are resolved"), each checked against the source:
+
+1. O9 called every `k850` / `k950` outside 2..nlev undefined behaviour. ICON reads level `k - 1` only where
+   `ktype == 1` (conv :776-787) and `temp(k950)` everywhere (:764). O9 and UNCOVERED reworded; the guard itself
+   stays (it is ICON's own floor).
+2. `compare` printed a wrong "equal / total" count when the array names of a file differ (the exit status was
+   right). Fixed: such a file counts as one item.
 
 ## OPEN FOR COORDINATOR
 
