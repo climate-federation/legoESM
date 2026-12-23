@@ -97,7 +97,7 @@ table the compiled interpolation returns MIN(table value, N_CN) to 6.33e-15 rela
 return exactly 0, and the default 2-D table equals the 4-D slice at (r2, lsigs) = (0.03, 0.3) to 3.26e-15.
 This shows the wrapper passes r2, lsigs, N_CN and w in the right order.
 
-Banked (`banked/`, 585,816 bytes in total): `fixtures/*.npz` (43 files; `in_*` = every argument as passed,
+Banked (`banked/`, 586,024 bytes in total): `fixtures/*.npz` (43 files; `in_*` = every argument as passed,
 `out_*` = every INOUT buffer read back) with `fixtures/meta.json`, `manifest.txt` (ICON and library commits,
 compiler, flags, glibc, CPU, sha256 of the four libraries, of the harness files and of every fixture),
 `coverage.txt`, `literals_r8k.txt`, `minmax_sites.txt`, `libm_calls.txt`.
@@ -318,7 +318,7 @@ columns, 600-point batches, the listed edge values) are inside A6.
   - coverage: `RESULT coverage total over the routines to port: 6 lines never executed, 24 executed lines with an untaken branch` (all explained under UNCOVERED)
   - last line `ORACLE_JOB_DONE`. The banked files themselves were written by job 11922632 (commit 49e378efcb).
 - Reviews of the harness: codex SHIP (job 11922711) and GLM SHIP, both on 74b91e9c8f, after four rounds
-  (Review record). Banked data: 585,816 bytes.
+  (Review record). Banked data: 586,024 bytes (`du -sb banked`).
 - To rebuild: commit, push, check out that commit in the job tree, then
   `sbatch --export=ALL,WT=<job tree>,EXPECT_SHA=<sha> -o <log> <job tree>/scripts/cluster/icon_physics/build_run_aerosol_cloud_number_oracle.sbatch`
   (under 2 minutes of run time). The job compares its fresh outputs with `banked/fixtures` and fails if they moved. Build
