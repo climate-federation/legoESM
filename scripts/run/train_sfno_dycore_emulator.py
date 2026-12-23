@@ -22,6 +22,12 @@ Loss: the shared area-weighted squared error, with per-entry weights
 largest channel weight is one), so every channel's 3 h change counts alike
 and no missing value is scored.
 
+Model-level data (``remap ... --native``: no missing values, no level flags)
+needs ``--conserve-q-width``: the network's output then passes through
+``conserve_native_totals``, which gives it exactly the input's global air mass,
+vapour mass and closed energy, before the loss (vote codex / GLM / author, 3-0),
+so the loss scores the state the emulator delivers.
+
 Held-out whole years (vote author / GLM / codex, 2-1 for the spread):
 validation 1958, 1978, 1998, 2018; test 1959, 1979, 1999, 2020.  The test
 years are never read here.
@@ -47,6 +53,8 @@ import hashlib
 import json
 import os
 import time
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import equinox as eqx
@@ -153,14 +161,62 @@ def make_features(stats, static, n_plev):
 
 class Emulator(eqx.Module):
     """``state + network(the input channels in ``keep``)``: the constant state
-    channels are not shown to the network and get the correction alone."""
+    channels are not shown to the network and get the correction alone.
+    ``project(input state, output state)``, if any, is applied last."""
     net: eqx.Module
     keep: tuple = eqx.field(static=True)
     n_state: int = eqx.field(static=True)
+    project: object = eqx.field(static=True, default=None)
 
     def __call__(self, x, grid):
         import jax.numpy as jnp
-        return x[..., :self.n_state] + self.net(x[..., jnp.asarray(self.keep)], grid)
+        y = x[..., :self.n_state] + self.net(x[..., jnp.asarray(self.keep)], grid)
+        return y if self.project is None else self.project(x[..., :self.n_state], y)
+
+
+def unpack_native(state):
+    """``(lat, lon, channel)`` in the order of the native stores -> fields."""
+    import jax.numpy as jnp
+    parts = jnp.split(state[..., 1:], 6, axis=-1)
+    return {"ps": state[..., 0], **dict(zip(("u", "v", "t", "delz", "w", "q"), parts))}
+
+
+def make_projection(static, stats, grid, q_width):
+    """``(x, y) -> y`` in normalised units, with the global air mass, vapour
+    mass and closed energy of ``x`` (fp64 inside, returned in ``y``'s type)."""
+    import jax.numpy as jnp
+    from legoesm.grids.fv3_native_gridstruct import FV3_GRAV
+    from legoesm.ml.conservation import conserve_native_totals, native_totals
+    const = constant_inputs(stats)
+    mean, std = normalisation(stats)
+    # an input channel without spread reaches the network as zeros
+    x_mean, x_std = np.where(const, stats["mean"], mean), np.where(const, 0.0, std)
+    geometry = (FV3_GRAV * np.asarray(static["surface_height_m"], dtype=np.float64),
+                static["ak_pa"], static["bk"], np.asarray(grid.grid_area, dtype=np.float64))
+
+    def project(x, y):
+        start = unpack_native(x.astype(jnp.float64) * x_std + x_mean)
+        fixed = conserve_native_totals(
+            unpack_native(y.astype(jnp.float64) * std + mean),
+            native_totals(start, *geometry), *geometry, q_width=q_width)
+        out = jnp.concatenate([fixed["ps"][..., None]] + [
+            fixed[k] for k in ("u", "v", "t", "delz", "w", "q")], axis=-1)
+        return ((out - mean) / std).astype(y.dtype)
+
+    return project
+
+
+def prefetch(make, items, depth=2):
+    """``make(item)`` in order, the next ``depth`` made in a background thread
+    (an error surfaces at its own item)."""
+    with ThreadPoolExecutor(1) as pool:
+        ahead = deque()
+        for item in items:
+            ahead.append(pool.submit(make, item))
+            if len(ahead) > depth:
+                yield ahead.popleft().result()
+        while ahead:
+            yield ahead.popleft().result()
 
 
 def named_leaves(tree):
@@ -188,7 +244,7 @@ def cast_precision(tree, precision):
         if eqx.is_array(a) and jnp.issubdtype(a.dtype, jnp.floating) else a, tree)
 
 
-def build(run, n_state, n_plev, const, grid):
+def build(run, n_state, n_plev, const, grid, project=None):
     """``(model, optimizer)`` of the run recorded in ``run`` (run.json), the
     model in the run's precision; ``const`` = indices of the constant input
     state channels.  ``grid`` must be in the same precision."""
@@ -200,7 +256,7 @@ def build(run, n_state, n_plev, const, grid):
     config = SFNOConfig(in_channels=len(keep), out_channels=n_state,
                         embed_dim=run["embed_dim"], n_blocks=run["n_blocks"],
                         mlp_expansion=4, residual_prediction=False,   # added in Emulator
-                        gradient_checkpoint=False, dropout=0.0,
+                        gradient_checkpoint=run.get("gradient_checkpoint", False), dropout=0.0,
                         spectral_weights=run["spectral_weights"])
     steps_per_epoch = -(-len(run["train"]) // run["batch_size"])
     tconf = TrainingConfig(warmup_steps=run["warmup_steps"],
@@ -209,7 +265,8 @@ def build(run, n_state, n_plev, const, grid):
           f"batch {run['batch_size']} seed {run['seed']} precision {run['precision']}",
           flush=True)
     # same initial weights in either precision (drawn in double, then cast)
-    model = Emulator(SFNO(config, grid, key=jax.random.PRNGKey(run["seed"])), keep, n_state)
+    model = Emulator(SFNO(config, grid, key=jax.random.PRNGKey(run["seed"])), keep, n_state,
+                     project)
     return cast_precision(model, run["precision"]), create_optimizer(tconf)
 
 
@@ -294,6 +351,11 @@ def main(argv=None):
                     help="continue from the latest epoch or atomic partial state")
     ap.add_argument("--checkpoint-every-steps", type=int, default=0,
                     help="atomic partial checkpoint cadence; 0 = epoch files only")
+    ap.add_argument("--conserve-q-width", type=float, default=None,
+                    help="model-level data only, required there: width [kg/kg] of the "
+                    "positivity of vapour in the conservation step")
+    ap.add_argument("--gradient-checkpoint", action="store_true",
+                    help="recompute each block in the backward pass (less memory, slower)")
     args = ap.parse_args(argv)
     if args.checkpoint_every_steps < 0 or args.batch_size <= 0 or args.epochs <= 0:
         ap.error("checkpoint cadence must be >=0; batch size and epochs must be >0")
@@ -310,6 +372,8 @@ def main(argv=None):
     static = np.load(data / "grid_static.npz")
     grid = make_grid(static, args.precision)
     n_plev, n_state = static["plev_pa"].size, static["channels"].size
+    if ("ak_pa" in static.files) != (args.conserve_q_width is not None):
+        raise SystemExit("--conserve-q-width goes with model-level data, and only with it")
     dirs = [data, *map(Path, args.extra_data)]
     if len({d.resolve() for d in dirs}) != len(dirs):
         raise SystemExit("a data directory is given twice")
@@ -339,7 +403,8 @@ def main(argv=None):
     elif not ((saved or partial.exists()) and run_file.exists() and stats_file.exists()):
         raise SystemExit(f"--resume: no complete run (checkpoint, run.json, stats.npz) in {out}")
     run = {**{k: v for k, v in vars(args).items()
-              if k != "resume" and (k != "checkpoint_every_steps" or v != 0)},
+              if k != "resume" and (k not in ("checkpoint_every_steps", "conserve_q_width",
+                                              "gradient_checkpoint") or v)},
            # resolved, so a scorer elsewhere recognises the directories trained on
            "data": str(data.resolve()), "extra_data": [str(d.resolve()) for d in dirs[1:]],
            "train": [str(p.resolve()) for p in train], "validation": [str(p.resolve()) for p in val],
@@ -366,7 +431,9 @@ def main(argv=None):
         cols = zip(*(features(*load_pair(p)) for p in paths))
         return tuple(jnp.asarray(np.stack(c)) for c in cols)
 
-    model, optimizer = build(run, n_state, n_plev, const, grid)
+    project = (make_projection(static, stats, grid, args.conserve_q_width)
+               if args.conserve_q_width is not None else None)
+    model, optimizer = build(run, n_state, n_plev, const, grid, project)
     opt_state = optimizer.init(eqx.filter(model, eqx.is_array))
     first = 0
     if args.resume and saved:
@@ -406,9 +473,10 @@ def main(argv=None):
         start = int(progress["next_sample"]) if progress is not None else 0
         losses = (list(np.asarray(progress["losses"])[: -(-start // args.batch_size)])
                   if progress is not None else [])
-        for s in range(start, len(train), args.batch_size):
-            model, opt_state, loss = step(
-                model, opt_state, *batch([train[i] for i in order[s:s + args.batch_size]]))
+        firsts = range(start, len(train), args.batch_size)
+        for s, b in zip(firsts, prefetch(
+                lambda s: batch([train[i] for i in order[s:s + args.batch_size]]), firsts)):
+            model, opt_state, loss = step(model, opt_state, *b)
             losses.append(float(loss))
             if not np.isfinite(losses[-1]):
                 raise SystemExit(f"non-finite loss at epoch {epoch} step {len(losses) - 1}")
@@ -426,7 +494,9 @@ def main(argv=None):
         row = {"epoch": epoch, "train_loss": float(np.mean(losses)),
                "validation_loss": (float(np.mean(sum(by_dir.values(), []))) if val else None),
                "validation_loss_by_dir": {d: float(np.mean(v)) for d, v in by_dir.items() if v},
-               "seconds": time.perf_counter() - tic}
+               "seconds": time.perf_counter() - tic,
+               "peak_gib": (jax.devices()[0].memory_stats() or {}).get(
+                   "peak_bytes_in_use", 0) / 2 ** 30}
         require_finite((model, opt_state), f"state after epoch {epoch} (not checkpointed)")
         record_epoch(out, row)
         save_checkpoint((model, opt_state, jnp.asarray(epoch)), out / f"epoch_{epoch:04d}.eqx")

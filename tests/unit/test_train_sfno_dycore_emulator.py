@@ -386,3 +386,89 @@ def test_partial_controls_refuse_planted_changes():
             bad[field].flat[0] += 1
         with pytest.raises(SystemExit, match='partial'):
             trainer.validate_progress(bad, run)
+
+
+# --- model-level data ------------------------------------------------------
+
+KM = 4
+
+
+@pytest.fixture(scope="module")
+def native_data(tmp_path_factory):
+    root = tmp_path_factory.mktemp("native")
+    grid = create_gaussian_grid(6, dealiasing="quadratic")
+    rng = np.random.default_rng(1)
+    ak, bk = np.linspace(3000.0, 0.0, KM + 1), np.linspace(0.0, 1.0, KM + 1)
+    names = ["ps"] + [f"{v}_{k:02d}" for v in ("u", "v", "t", "delz", "w", "q") for k in range(KM)]
+    np.savez(root / "grid_static.npz", lat_deg=np.rad2deg(np.asarray(grid.lat)),
+             lon_deg=np.rad2deg(np.asarray(grid.lon)),
+             surface_height_m=rng.uniform(0.0, 2000.0, (grid.n_lat, grid.n_lon)).astype(np.float32),
+             channels=np.array(names), plev_pa=np.zeros(0), ak_pa=ak, bk=bk,
+             n_max=6, dealiasing="quadratic")
+    noise = lambda s: s * rng.normal(size=(grid.n_lat, grid.n_lon, KM))  # noqa: E731
+    for tag in TAGS:
+        fields = lambda d: np.concatenate([  # noqa: E731
+            9.5e4 + 1e3 * rng.normal(size=(grid.n_lat, grid.n_lon, 1)), noise(10.0), noise(10.0),
+            260.0 + noise(10.0), -3000.0 + noise(50.0), noise(d), np.abs(noise(5e-3))], axis=-1)
+        x, y = fields(0.0), fields(0.1)
+        xr.Dataset({"x": (("lat", "lon", "channel"), x.astype(np.float32)),
+                    "y": (("lat", "lon", "channel"), y.astype(np.float32))}
+                   ).to_zarr(str(root / f"{tag}.zarr"), mode="w")
+    return root, grid
+
+
+def test_native_model_output_has_the_input_totals(native_data):
+    from legoesm.grids.fv3_native_gridstruct import FV3_GRAV
+    from legoesm.ml.conservation import native_totals
+    root, grid = native_data
+    stores = trainer.split_stores(root)["train"]
+    stats, static = trainer.compute_stats(stores, grid.weights), np.load(root / "grid_static.npz")
+    n_state = static["channels"].size
+    inp, _, _ = trainer.make_features(stats, static, 0)(*trainer.load_pair(stores[0]))
+    run = dict(train=[0], batch_size=1, embed_dim=4, n_blocks=1, warmup_steps=1, epochs=1, seed=0,
+               spectral_weights="per_degree_complex", precision="double")
+    const = np.flatnonzero(trainer.constant_inputs(stats))
+    assert const.tolist() == list(range(1 + 4 * KM, 1 + 5 * KM))         # w
+    mean, std = trainer.normalisation(stats)
+    geometry = (FV3_GRAV * np.asarray(static["surface_height_m"], dtype=np.float64),
+                static["ak_pa"], static["bk"], np.asarray(grid.grid_area))
+    start = np.asarray(inp[..., :n_state], np.float64) * np.where(stats["std"] > 0, std, 0.0) \
+        + np.where(stats["std"] > 0, mean, 0.0)
+    want = native_totals(trainer.unpack_native(start), *geometry)
+    error = {}
+    for project in (None, trainer.make_projection(static, stats, grid, 1e-8)):
+        model, _ = trainer.build(run, n_state, 0, const, grid, project)
+        out = np.asarray(model(jax.numpy.asarray(inp, dtype=np.float64), grid)) * std + mean
+        got = native_totals(trainer.unpack_native(out), *geometry)
+        error[project is None] = {k: abs(float(got[k] / want[k]) - 1.0) for k in want}
+    assert max(error[False].values()) < 1e-12, error
+    assert min(error[True].values()) > 1e-6, error             # without the step: not closed
+
+
+def test_native_training_runs_resumes_and_needs_its_flag(native_data, data, tmp_path, monkeypatch):
+    for k in trainer.SH_ENV:
+        monkeypatch.delenv(k, raising=False)
+    root, _ = native_data
+    flag = ("--conserve-q-width", "1e-8", "--gradient-checkpoint")
+    out = tmp_path / "run"
+    trainer.main(_args(root, out, 2, *flag))
+    run = json.loads((out / "run.json").read_text())
+    assert run["conserve_q_width"] == 1e-8 and run["gradient_checkpoint"] is True
+    whole = [json.loads(line)["train_loss"] for line in (out / "metrics.jsonl").read_text().splitlines()]
+    (out / "epoch_0001.eqx").unlink()
+    trainer.main(_args(root, out, 2, *flag, "--resume"))
+    again = [json.loads(line)["train_loss"] for line in (out / "metrics.jsonl").read_text().splitlines()]
+    assert np.all(np.isfinite(whole)) and whole == again
+    with pytest.raises(SystemExit, match="model-level"):
+        trainer.main(_args(root, tmp_path / "a", 1))
+    with pytest.raises(SystemExit, match="model-level"):
+        trainer.main(_args(data[0], tmp_path / "b", 1, *flag[:2]))
+
+
+def test_prefetch_keeps_the_order_and_raises_at_the_failing_item():
+    assert list(trainer.prefetch(lambda i: i * i, range(7))) == [i * i for i in range(7)]
+    got = []
+    with pytest.raises(ZeroDivisionError):
+        for v in trainer.prefetch(lambda i: 1 / (3 - i), range(6)):
+            got.append(v)
+    assert len(got) == 3

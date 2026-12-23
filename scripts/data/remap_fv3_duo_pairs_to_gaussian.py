@@ -10,6 +10,11 @@ a level is below ground or above the model top) and writes, per start time,
   after the step.  Channels: ``ps``, then ``z t u v w q`` at every level.
   NaN = no value (see below).
 
+With ``--native`` the channels are instead the model-level state the dycore
+integrates (``remap_native``): ``ps``, then ``u v t delz w q`` at every model
+level, top first, no missing values; ``plev_pa`` is then empty and the hybrid
+coordinate ``ak_pa``/``bk`` is stored with the grid.
+
 and once per directory ``grid_static.npz`` (Gaussian latitudes and longitudes
 in degrees, the remapped surface height, the channel names, the truncation).
 
@@ -27,6 +32,7 @@ depends on which one is chosen.
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
 import os
 import shutil
@@ -36,6 +42,7 @@ from types import SimpleNamespace
 import numpy as np
 
 LEVEL_VARS = ("z", "t", "u", "v", "w", "q")
+NATIVE_VARS = ("u", "v", "t", "delz", "w", "q")
 # Vote (author / GLM / codex), 2-1: a Gaussian cell is valid when at least
 # half of its source weight is.
 MIN_VALID_WEIGHT = 0.5
@@ -140,6 +147,45 @@ def remap_native(state, winds, ptop, cube_lon, cube_lat, grid, weights):
     return out
 
 
+def native_channel_names(km):
+    return ["ps"] + [f"{v}_{k:02d}" for v in NATIVE_VARS for k in range(km)]
+
+
+def native_reader(src):
+    """``(dyn, view, read)`` for the cube samples in ``src``: the dycore they were
+    made with, its wind view, and ``read(ds, tag)`` -> ``(full, inner, winds)``,
+    the stored native state in fp64 with halos, without, and its eastward and
+    northward cell-centre winds."""
+    from legoesm.atmosphere.dynamics.gcm.fv3_duo_dynamics import FV3DuoConfig, FV3DuoDynamicsModel
+    from legoesm.core.fv3_native_physics_coupling import stack_held_suarez_metrics
+    from legoesm.grids.factory import create_fv3_duo_grid
+    from legoesm.grids.fv3_native_gridstruct import FV3_GRAV
+    spec = importlib.util.spec_from_file_location(
+        "bench_fv3_duo_era5_nh_3h",
+        Path(__file__).resolve().parents[1] / "bench/bench_fv3_duo_era5_nh_3h.py")
+    probe = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(probe)
+    settings = json.loads((Path(src) / "settings.json").read_text())
+    n, ng = settings["resolution"], 3
+    height = np.asarray(np.load(Path(src) / "grid_static.npz")["surface_height_m"],
+                        dtype=np.float64).reshape(6, n, n)
+    cube = create_fv3_duo_grid(n, ng, phis6=FV3_GRAV * np.pad(
+        height, ((0, 0), (ng, ng), (ng, ng)), mode="edge"))
+    dyn = FV3DuoDynamicsModel(cube, FV3DuoConfig(hydrostatic=False, km=settings["km"],
+                                                 eta=settings["eta"]))
+    view = probe.make_view(dyn, stack_held_suarez_metrics(cube.ctx_np)[0])
+    ci = slice(cube.ng, cube.ng + n)
+
+    def read(ds, tag):
+        full = {k: np.asarray(ds[f"{tag}_{k}"].values, dtype=np.float64)
+                for k in ("delp", "delz", "pt", "w", "q", "u", "v")}
+        inner = {k: full[k] if k == "delz" else full[k][:, ci, ci]
+                 for k in ("delp", "delz", "pt", "w", "q")}
+        return full, inner, [np.asarray(x)[:, ci, ci] for x in view(full)[:2]]
+
+    return dyn, view, read
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--samples", required=True, help="directory of cube sample stores")
@@ -148,6 +194,8 @@ def main(argv=None):
     ap.add_argument("--dealiasing", required=True, help="create_gaussian_grid's dealiasing")
     ap.add_argument("--shard", type=int, required=True, help="this task's index")
     ap.add_argument("--n-shards", type=int, required=True)
+    ap.add_argument("--native", action="store_true",
+                    help="the model-level state instead of the pressure-level fields")
     args = ap.parse_args(argv)
 
     import jax
@@ -170,6 +218,25 @@ def main(argv=None):
     shutil.rmtree(tmp, ignore_errors=True)
     tmp.mkdir()
     plev = np.asarray(xr.open_zarr(str(stores[0]))["plev"].values, dtype=np.float64)
+    if args.native:
+        from legoesm.core.precision import PrecisionPolicy, set_policy
+        set_policy(PrecisionPolicy.fp64())
+        read = native_reader(src)[2]
+        names = native_channel_names(static["ak_pa"].size - 1)
+        extra = {k: np.asarray(static[k], dtype=np.float64) for k in ("ak_pa", "bk")}
+
+        def state(ds, tag):
+            _, inner, winds = read(ds, {"in": "in_state", "out": "state"}[tag])
+            s = remap_native(inner, winds, float(static["ptop_pa"]), cube_lon, cube_lat, grid,
+                             weights)
+            return np.concatenate([s["ps"][..., None], *(s[v] for v in NATIVE_VARS)],
+                                  axis=-1).astype(np.float32)
+    else:
+        names, extra = channel_names(plev), {}
+
+        def state(ds, tag):
+            return remap_state(lambda v: ds[f"{tag}_{v}"].values, plev.size,
+                               cube_lon, cube_lat, grid, weights)
     # The directory's identity: a rerun or another shard must describe the same
     # dataset (grid, levels, channels, surface height, the generator's
     # settings), or it is refused before
@@ -178,7 +245,7 @@ def main(argv=None):
                  surface_height_m=remap_scalar(
                      np.asarray(static["surface_height_m"], dtype=np.float64).reshape(6, n, n),
                      weights).astype(np.float32),
-                 channels=np.array(channel_names(plev)), plev_pa=plev,
+                 channels=np.array(names), plev_pa=plev[:0] if args.native else plev, **extra,
                  n_max=np.asarray(args.n_max), dealiasing=np.asarray(args.dealiasing),
                  source_settings=np.asarray(source_settings(src)))
     np.savez(tmp / "grid_static.npz", **ident)
@@ -203,13 +270,14 @@ def main(argv=None):
         if not np.array_equal(ds["plev"].values, plev):
             raise SystemExit(f"{store}: pressure levels differ from {stores[0]}")
         data = {name: (("lat", "lon", "channel"),
-                       remap_state(lambda v, t=tag: ds[f"{t}_{v}"].values, plev.size,
-                                   cube_lon, cube_lat, grid, weights))
+                       state(ds, tag))
                 for name, tag in (("x", "in"), ("y", "out"))}
         new = xr.Dataset(data, coords={"lat": lat_deg, "lon": lon_deg,
-                                       "channel": channel_names(plev)})
+                                       "channel": names})
         new.attrs.update(ds.attrs, remapped_from=str(store), n_max=args.n_max,
                          dealiasing=args.dealiasing, min_valid_weight=MIN_VALID_WEIGHT)
+        if args.native and not all(np.isfinite(new[v].values).all() for v in "xy"):
+            raise SystemExit(f"{store}: non-finite native state")
         new.to_zarr(str(tmp / store.name), mode="w")
         os.rename(tmp / store.name, done)
         print(f"[REMAP] {store.name} -> {done}", flush=True)

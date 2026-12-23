@@ -76,9 +76,6 @@ def main(argv=None):
     jax.config.update("jax_enable_x64", True)
     from legoesm.core.precision import PrecisionPolicy, set_policy
     set_policy(PrecisionPolicy.fp64())
-    from legoesm.atmosphere.dynamics.gcm.fv3_duo_dynamics import FV3DuoConfig, FV3DuoDynamicsModel
-    from legoesm.core.fv3_native_physics_coupling import stack_held_suarez_metrics
-    from legoesm.grids.factory import create_fv3_duo_grid
     from legoesm.grids.fv3_native_gridstruct import FV3_GRAV
     probe = _script("scripts/bench/bench_fv3_duo_era5_nh_3h.py")
     remap = _script("scripts/data/remap_fv3_duo_pairs_to_gaussian.py")
@@ -87,29 +84,19 @@ def main(argv=None):
     settings = json.loads((src / "settings.json").read_text())
     static = np.load(src / "grid_static.npz")
     n = settings["resolution"]
-    ng = 3
     height = np.asarray(static["surface_height_m"], dtype=np.float64).reshape(6, n, n)
-    cube = create_fv3_duo_grid(n, ng, phis6=FV3_GRAV * np.pad(
-        height, ((0, 0), (ng, ng), (ng, ng)), mode="edge"))
-    dyn = FV3DuoDynamicsModel(cube, FV3DuoConfig(hydrostatic=False, km=settings["km"],
-                                                 eta=settings["eta"]))
-    view = probe.make_view(dyn, stack_held_suarez_metrics(cube.ctx_np)[0])
+    dyn, view, read = remap.native_reader(src)
     grid, weights = remap.build_remap(static["lon_deg"], static["lat_deg"],
                                       args.n_max, args.dealiasing)
     lon, lat = (np.deg2rad(static[k]).reshape(6, n, n) for k in ("lon_deg", "lat_deg"))
     phis = FV3_GRAV * remap.remap_scalar(
         height, weights)
     geometry = (phis, static["ak_pa"], static["bk"], np.asarray(grid.grid_area, dtype=np.float64))
-    ci = slice(cube.ng, cube.ng + n)
 
     def on_gaussian(ds, tag):
-        full = {k: np.asarray(ds[f"{tag}_{k}"].values, dtype=np.float64)
-                for k in ("delp", "delz", "pt", "w", "q", "u", "v")}
+        full, inner, winds = read(ds, tag)
         budget = probe.budgets(dyn, {"state": full, "q": [np.asarray(
             ds[f"{tag}_q"].values, dtype=np.float64)]}, view)
-        winds = [np.asarray(x)[:, ci, ci] for x in view(full)[:2]]
-        inner = {k: full[k] if k == "delz" else full[k][:, ci, ci]
-                 for k in ("delp", "delz", "pt", "w", "q")}
         return remap.remap_native(inner, winds, float(static["ptop_pa"]), lon, lat, grid,
                                   weights), budget["closed_energy"]
 

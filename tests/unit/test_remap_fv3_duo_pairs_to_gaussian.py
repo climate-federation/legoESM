@@ -198,3 +198,45 @@ def test_native_remap_keeps_layer_mass_vapour_and_uniform_fields(setup):
     assert np.abs(np.moveaxis(out["q"], -1, 0) / plain - 1).max() > 1e-6
     want = 20.0 * np.cos(np.asarray(grid.lat))[:, None, None]
     assert np.abs(out["u"] - want).max() < 1.0 and np.abs(out["v"]).max() < 1.0
+
+
+def test_native_main_packs_the_model_level_state(tmp_path, setup, monkeypatch):
+    clon, clat, grid, weights = setup
+    src, out, km = tmp_path / "cube", tmp_path / "gauss", 3
+    src.mkdir()
+    lon, lat = _cube_lonlat(N)
+    ak, bk = np.linspace(500.0, 0.0, km + 1), np.linspace(0.0, 1.0, km + 1)
+    np.savez(src / "grid_static.npz", lon_deg=lon, lat_deg=lat, ptop_pa=ak[0], ak_pa=ak, bk=bk,
+             surface_height_m=1000.0 * np.cos(np.deg2rad(lat)) ** 2)
+    (src / "settings.json").write_text('{"hours": 3.0, "n_shards": 1}')
+    xr.Dataset(coords={"plev": np.array([5e4, 1e5])}).to_zarr(
+        str(src / "1957-01-01T00.zarr"), mode="w")
+
+    def read(ds, tag):
+        shape = (6, N, N, km)
+        ramp = np.arange(km) + (10.0 if tag == "state" else 0.0)
+        full = lambda c: np.broadcast_to(c + ramp, shape)  # noqa: E731
+        inner = dict(delp=np.full(shape, 3.0e4), delz=full(-900.0), pt=full(250.0),
+                     w=full(0.0), q=full(0.0) * 1e-3)
+        return None, inner, (np.zeros(shape), np.zeros(shape))
+
+    monkeypatch.setattr(remap, "native_reader", lambda _: (None, None, read))
+    args = ["--samples", str(src), "--out-dir", str(out), "--n-max", "10", "--dealiasing",
+            "quadratic", "--shard", "0", "--n-shards", "1", "--native"]
+    remap.main(args)
+    static = np.load(out / "grid_static.npz")
+    names = list(static["channels"])
+    assert len(names) == 1 + 6 * km and names[:2] == ["ps", "u_00"] and names[-1] == "q_02"
+    assert static["plev_pa"].size == 0
+    np.testing.assert_array_equal(static["ak_pa"], ak)
+    ds = xr.open_zarr(str(out / "1957-01-01T00.zarr"))
+    for tag, first in (("x", 0.0), ("y", 10.0)):
+        a = ds[tag].values
+        assert a.shape == (grid.n_lat, grid.n_lon, len(names)) and a.dtype == np.float32
+        for name, want in (("ps", 500.0 + 9.0e4), ("t_02", 252.0 + first), ("w_01", 1.0 + first),
+                           ("delz_00", -900.0 + first), ("q_01", 1e-3 * (1.0 + first)),
+                           ("u_01", 0.0)):
+            np.testing.assert_allclose(a[..., names.index(name)], want, rtol=1e-6, atol=1e-6)
+    # the pressure-level form of the same samples is another dataset
+    with pytest.raises((SystemExit, KeyError)):
+        remap.main(args[:-1])
