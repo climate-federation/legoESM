@@ -170,6 +170,8 @@ def cmd_fixtures(lib, out_dir):
             empty = [k for k, v in sides.items() if v == 0 and k != "tie"]   # a MIN/MAX tie has one value
             lines.append(f"census {kind} | {site} | " + " ".join(f"{k}={v}" for k, v in sides.items())
                          + (f" | UNCOVERED arm: {', '.join(empty)}" if empty else ""))
+            if empty and not site.startswith("154 MAX"):   # the one arm only a NaN could reach (vote A12)
+                bad.append(f"no cell on a reachable arm: {kind} | {site} | {', '.join(empty)}")
     (out_dir / "census.txt").write_text("\n".join(lines) + "\n")
     print("\n".join(lines))
     order = census["calculate_fsd_mod"]
