@@ -101,8 +101,11 @@ np.savez_compressed(b / "conv_post_synth.npz", **z)
 PYEOF
 if $PY "$PV/run_oracle.py" compare "$OUT/fix_oracle" "$OUT/fix_flip" > "$OUT/compare_flip.log" 2>&1; then
   fail "negative control: compare passed with a flipped bit"
+elif [ "$(grep -c '^  .*NOT bitwise$' "$OUT/compare_flip.log")" = 1 ] && grep -q '^  conv_post_synth.npz out_con_gust: NOT bitwise$' "$OUT/compare_flip.log" \
+     && grep -q '^RESULT compare .* NOT bitwise$' "$OUT/compare_flip.log"; then
+  echo "RESULT negative control: compare fails on exactly the flipped array: $(tail -1 "$OUT/compare_flip.log")"
 else
-  echo "RESULT negative control: compare fails on one flipped bit: $(grep 'NOT bitwise' "$OUT/compare_flip.log" | head -1 | sed 's/^ *//')"
+  fail "negative control: compare failed, but not with the planted mismatch"
 fi
 $PY "$PV/run_oracle.py" census "$OUT/fix_oracle" 2>&1 | tee "$OUT/census.txt" || fail "census: a designed arm is never taken"
 objdump -d "$OUT/build_oracle/obj/oracle_wrapper.o" > "$OUT/oracle_wrapper.objdump.txt" 2>/dev/null \
@@ -132,7 +135,7 @@ for f in files:
             src = (int(m.group(2)), m.group(3).strip())
             tag = m.group(1).strip()
             nexec += tag not in ("-", "#####", "=====")
-            if tag == "#####":
+            if tag in ("#####", "====="):
                 never.append(src)
         elif src and re.match(r"branch\s+\d+ (never executed|taken 0(%| |$))", ln):
             untaken.append(src)

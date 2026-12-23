@@ -6,9 +6,11 @@ scripts/cluster/icon_physics/build_run_slowphys_oracle.sbatch; RULES.md in this 
   compare DIR_A DIR_B    bitwise comparison of every array of two runs, and of their meta.json
   census DIR             how often each arm of every IF / MIN / MAX / SIGN is taken on the banked
                          inputs (numpy re-evaluation of the switch ARGUMENTS: a census of the
-                         fixtures, NOT an oracle; gcov cannot see branchless MIN / MAX at -O0)
+                         fixtures, NOT an oracle; gcov cannot see branchless MIN / MAX at -O0).
+                         The operand order of a compiled MIN / MAX shows only on a (+0, -0) pair
+                         or a NaN; the census counts the signed-zero pairs the fixtures plant.
 
-Five oracle entries (oracle_wrapper.f90), each ICON's own lines:
+Five oracle entries (oracle_wrapper.f90; a sixth returns the constants), each ICON's own lines:
   conv_pre   mo_nwp_conv_interface.f90:284-347   inputs of cumastrn
   conv_post  mo_nwp_conv_interface.f90:654-814   post-processing of cumastrn's output
   sso        mo_nwp_gw_interface.f90:117-129, :180-205   SSO limit profile, x 0.125, cap
@@ -18,7 +20,7 @@ Five oracle entries (oracle_wrapper.f90), each ICON's own lines:
 Fixtures (votes Q8, Q10, Q11).  "Realistic" inputs are outputs of the compiled ICON schemes
 already banked in this repository (tiedtke_bechtold, sso_cosmo, gwd_wms, cloud_cover); what
 those banks lack is built here and banked as input: rho = p / (rd T), k850 by the rule of
-mo_nwp_phy_init.f90:1366-1386, t_2m = T(lowest level) + seeded offset in [-3, 3] K, seeded w
+mo_nwp_phy_init.f90:1368-1387, t_2m = T(lowest level) + seeded offset in [-3, 3] K, seeded w
 and radiation / turbulence tendencies.  "Synthetic" columns are seeded draws with designed
 cells on both sides of every switch and on exact ties.  Synthetic stress, not climate.
 Pure outputs are prefilled with NaN: a NaN left in a banked output marks a cell ICON's lines do
@@ -47,6 +49,7 @@ SSO_GRIDS = {"l90_default": (90, 75000.0, 1.8), "l90_strong": (90, 75000.0, 1.8)
              "l60_enhanced": (60, 30000.0, 1.5)}   # sso_cosmo/run_oracle.py fixture grids (ke, top [m], exponent)
 SSO_FACTORS = (1.0, 8.0)             # raw banked tendency x factor (8: the 0.05 cap binds below 20 km)
 TB_SETS = ("N40_L32", "N40_L137", "N40_STRESS")
+N_SITES = 38                         # census sites; any other count fails the job (an empty census cannot pass)
 CLD_SETS = {"koe_base": ("cc_tot", "qv_tot", "qc_tot", "qi_tot", 1), "koe_base_k5": ("cc_tot", "qv_tot", "qc_tot", "qi_tot", 5),
             "cosmo_base": ("zclc", "zwv", "zclwc", "zciwc", 3), "simple_gridscale": ("cc_tot", "qv_tot", "qc_tot", "qi_tot", 1)}
 
@@ -135,8 +138,8 @@ class Oracle:
 
 # --------------------------------------------------------------------------- fixture inputs
 def _k850(hag):
-    """1-based k850 by mo_nwp_phy_init.f90:1366-1386 (lowest index whose height above ground is
-    below h850_standard, floor 2)."""
+    """1-based k850 by mo_nwp_phy_init.f90:1368-1387 (lowest index whose height above ground is
+    below h850_standard; floor 2 at :1387)."""
     n, L = hag.shape
     k = np.full(n, L)
     for c in range(n):
@@ -221,7 +224,7 @@ def synth_conv_post(c, seed, kstart, n=24, L=20):
     mtop = rng.integers(max(kstart, 4), L - 5, n).astype(np.int32)     # 1-based, in [4, L-6]
     k950 = rng.integers(L - 2, L + 1, n).astype(np.int32)              # L-2 .. L
     k850 = rng.integers(L - 6, L - 2, n).astype(np.int32)              # L-6 .. L-3
-    k850[0] = k950[0] = 2                # floor of mo_nwp_phy_init.f90:1383-1385: both read levels 1, 2
+    k850[0] = k950[0] = 2                # floor of mo_nwp_phy_init.f90:1385-1387: both read levels 1, 2
     T[col, mtop - 1] = tice + np.resize(TTOP_OFFSETS, n)
     T[1, L - 4] = tice                                   # tie: T > ticeini is false
     T[2, L - 4] = np.nextafter(tice, np.inf)
@@ -247,6 +250,9 @@ def synth_conv_post(c, seed, kstart, n=24, L=20):
     lpi, mlpi, lfd = (rng.uniform(0.0, 5.0, n) for _ in range(3))
     lpimax, mlpimax, lfdmax = (rng.uniform(0.0, 5.0, n) for _ in range(3))
     lpimax[6], mlpimax[7], lfdmax[8] = lpi[6], mlpi[7], lfd[8]          # ties of the running maxima
+    lpimax[9], lpi[9] = -0.0, 0.0        # zeros of opposite sign: the only finite pairs on which the
+    mlpimax[10], mlpi[10] = 0.0, -0.0    # operand order of the compiled MAX shows (vote R10)
+    lfdmax[11], lfd[11] = -0.0, 0.0
     return dict(
         z_dtdt=dt, z_dtdt_sv=sv, temp=T, rho=rng.uniform(0.2, 1.25, (n, L)), u=u, v=v, mtop_con=mtop, k850=k850,
         k950=k950, ktype=np.resize(KTYPE, n).astype(np.int32), t_2m=(tmelt + 1.5) + d2,
@@ -320,6 +326,8 @@ def synth_cldcov(c, seed, n=24, L=20):
     qc[9:11], qi[9:11], qit[9:11] = 0.0, 0.0, 0.0
     qct[11], qit[11] = 0.0, 0.0                          # clear sky with a stale cover
     qv[12], qc[12], qi[12], qct[12], qit[12] = 1e-9, 0.0, 0.0, zl, 0.0   # limiter with sum = zcldlim (tie of the MAX)
+    # vote R10: MAX(0, -0.0) at :555 (qc_tot = -0.0, zf_ice = 1), cloud kept (0.9 qv >= zcldlim) so :561 leaves the sign
+    qv[13], qc[13], qi[13], qct[13], qit[13] = 1e-6, 0.0, 0.0, -0.0, 2e-6
     tracer = _slots(n, L, rng, 1e-5, qv=qv, qc=qc, qi=qi)
     return tracer, cc, np.stack([rng.uniform(0.0, 1e-2, (n, L)), qct, qit], axis=2)
 
@@ -452,9 +460,9 @@ def cmd_compare(a, b):
         print(f"RESULT compare {a} vs {b}: FILE SETS DIFFER or empty")
         return 1
     n += 1
-    if json.loads((a / "meta.json").read_text()) != json.loads((b / "meta.json").read_text()):
+    if (a / "meta.json").read_bytes() != (b / "meta.json").read_bytes():
         bad += 1
-        print("  meta.json (constants, switches, sources): DIFFERENT")
+        print("  meta.json (constants, switches, sources): NOT bitwise")
     for name in na:
         za, zb = np.load(a / name), np.load(b / name)
         if sorted(za.files) != sorted(zb.files):
@@ -522,6 +530,8 @@ def cmd_census(d):
                 for k in keys:
                     if m[flag]:
                         add(f"conv_post MAX({k}_max, {k}) [new < max, tie, new > max]", _arms(g(k), g(f"{k}_max")))
+                        add(f"conv_post MAX({k}_max, {k}) zeros of opposite sign [cells]",
+                            [int(np.sum((g(k) == 0) & (g(f"{k}_max") == 0) & (np.signbit(g(k)) != np.signbit(g(f"{k}_max")))))])
         elif m["entry"] == "sso":
             lim = z["out_ssolim"]
             vct, ns = g("vct_a"), m["nshift_total"]
@@ -555,15 +565,17 @@ def cmd_census(d):
             nc, ni = qct + (qvt - 0.1 * qv) * (1.0 - zf), qit + (qvt - 0.1 * qv) * zf
             add("cldcov :555 MAX(0, qc_tot + ...) [x < 0 (clip), tie, x > 0]", _arms(nc[lim]))
             add("cldcov :556 MAX(0, qi_tot + ...) [x < 0 (clip), tie, x > 0]", _arms(ni[lim]))
+            minus0 = lim & (nc == 0) & np.signbit(nc)
             qct, qit = np.where(lim, np.maximum(0.0, nc), qct), np.where(lim, np.maximum(0.0, ni), qit)
+            add("cldcov :555 MAX(0, -0.0) with the cloud kept at :561 [cells]", [int(np.sum(minus0 & (qct + qit >= zl)))])
             add("cldcov :561 qc_tot + qi_tot - zcldlim [< 0 (removed), tie, > 0]", _arms(qct + qit, zl))
             add("cldcov :561 removed after the limiter [cells]", [int(np.sum(lim & (qct + qit < zl)))])
     zero = []
     for site, counts in S.items():
         print(f"  census {site}: {[int(x) for x in counts]}")
         zero += [site for x in counts if int(x) == 0]
-    print(f"RESULT census {d.name}: {len(S)} sites; sites with an arm never taken: {sorted(set(zero)) or 'none'}")
-    return 1 if zero else 0
+    print(f"RESULT census {d.name}: {len(S)} sites (expected {N_SITES}); sites with an arm never taken: {sorted(set(zero)) or 'none'}")
+    return 1 if zero or len(S) != N_SITES else 0
 
 
 def main():
