@@ -3,7 +3,7 @@ scripts/cluster/icon_physics/build_run_slowphys_oracle.sbatch; RULES.md in this 
 
   fixtures LIB OUT_DIR   run every fixture, bank inputs before and outputs after each call
                          (OUT_DIR/<name>.npz + meta.json)
-  compare DIR_A DIR_B    bitwise comparison of every array of two runs
+  compare DIR_A DIR_B    bitwise comparison of every array of two runs, and of their meta.json
   census DIR             how often each arm of every IF / MIN / MAX / SIGN is taken on the banked
                          inputs (numpy re-evaluation of the switch ARGUMENTS: a census of the
                          fixtures, NOT an oracle; gcov cannot see branchless MIN / MAX at -O0)
@@ -376,11 +376,14 @@ def cmd_fixtures(lib, out_dir):
               ("conv_post_synth_sbm", (synth_conv_post(c, 31, 1), 1), dict(gscp=8, det=0, lpi=0, lfd=0)),
               ("conv_post_synth_sbm_detrain", (synth_conv_post(c, 32, 1), 1), dict(gscp=8, det=1, lpi=1, lfd=0))]
     for name, (a, kstart), s in cases:
-        hit = (a["ddt_tracer_pconv"][:, kstart - 1:, QI] > 0.0) & (a["temp"][:, kstart - 1:] > c["ticeini"])
+        hit = ((a["ddt_tracer_pconv"][:, kstart - 1:, QI] > 0.0) & (a["temp"][:, kstart - 1:] > c["ticeini"])).any(axis=1)
         L = a["temp"].shape[1]
-        keep(name, "mtop_con outside 1..nlev in a column that re-partitions ice (ICON reads temp there)",
-             np.all((a["mtop_con"][hit.any(axis=1)] >= 1) & (a["mtop_con"][hit.any(axis=1)] <= L)))
-        keep(name, "k850 / k950 below 2 (ICON reads level k - 1)", a["k850"].min() >= 2 and a["k950"].min() >= 2)
+        # ICON reads temp(mtop_con) in a re-partitioning column and levels k and k - 1 of k850 / k950:
+        # an index outside the arrays is undefined behaviour, so it never reaches the compiled code
+        if not np.all((a["mtop_con"][hit] >= 1) & (a["mtop_con"][hit] <= L)):
+            raise SystemExit(f"{name}: mtop_con outside 1..nlev in a column that re-partitions ice")
+        if not all(2 <= int(a[k].min()) and int(a[k].max()) <= L for k in ("k850", "k950")):
+            raise SystemExit(f"{name}: k850 / k950 outside 2..nlev")
         before, out = bank(name, "conv_post", o.conv_post(a, kstart, s["gscp"], s["det"], s["lpi"], s["lfd"]),
                            kstart_moist=kstart, inwp_gscp=s["gscp"], ldetrain_conv_prec=bool(s["det"]),
                            lcompute_lpi=bool(s["lpi"]), lcompute_lfd=bool(s["lfd"]))
@@ -448,6 +451,10 @@ def cmd_compare(a, b):
     if not na or na != nb:
         print(f"RESULT compare {a} vs {b}: FILE SETS DIFFER or empty")
         return 1
+    n += 1
+    if json.loads((a / "meta.json").read_text()) != json.loads((b / "meta.json").read_text()):
+        bad += 1
+        print("  meta.json (constants, switches, sources): DIFFERENT")
     for name in na:
         za, zb = np.load(a / name), np.load(b / name)
         if sorted(za.files) != sorted(zb.files):
@@ -459,7 +466,7 @@ def cmd_compare(a, b):
             if not same(za[k], zb[k]):
                 bad += 1
                 print(f"  {name} {k}: NOT bitwise")
-    print(f"RESULT compare {a.name} vs {b.name}: {n - bad}/{n} arrays in {len(na)} files "
+    print(f"RESULT compare {a.name} vs {b.name}: {n - bad}/{n} items (arrays of {len(na)} files + meta.json) "
           f"{'BITWISE equal' if bad == 0 else 'NOT bitwise'}")
     return 0 if bad == 0 else 1
 
@@ -506,7 +513,8 @@ def cmd_census(d):
             add("conv_post :764 MIN(1, product) [x < 1, tie, x > 1]", _arms(np.maximum(0.0, f1) * np.maximum(0.0, f2), 1.0))
             pen = g("ktype") == 1
             add("conv_post :776 ktype == 1 [no, yes]", [int(np.sum(~pen)), int(np.sum(pen))])
-            sp = lambda k: np.hypot(0.5 * (g("u")[col, k - 1] + g("u")[col, k - 2]), 0.5 * (g("v")[col, k - 1] + g("v")[col, k - 2]))
+            mid = lambda a, k: 0.5 * (g(a)[col, k - 1] + g(a)[col, k - 2])
+            sp = lambda k: np.sqrt(mid("u", k) * mid("u", k) + mid("v", k) * mid("v", k))   # mo_util_phys.f90:152
             add("nwp_con_gust MAX(0, |V850| - |V950|) where ktype == 1 [x < 0, tie, x > 0]", _arms((sp(g("k850")) - sp(g("k950")))[pen]))
             add("conv_post :787 MIN(1, 0.5 z_ddspeed) where ktype == 1 [x < 1, tie, x > 1]", _arms(0.5 * g("z_ddspeed")[pen], 1.0))
             for flag, keys in (("lcompute_lpi", ("lpi_con", "mlpi_con")), ("lcompute_lfd", ("lfd_con",))):

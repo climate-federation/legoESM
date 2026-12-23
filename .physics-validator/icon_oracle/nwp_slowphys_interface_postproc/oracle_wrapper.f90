@@ -157,7 +157,8 @@ CONTAINS
 
   ! nwp_cldcov: reset above kstart_moist (mo_nwp_cldcov_interface.f90:229-240), then the call of
   ! nwp_cldcov_sanity_check (:434-447).  clc / tot_cld arrive holding the cloud scheme's output
-  ! at levels kstart..nlev (the scheme dispatch between the two spans writes only there).
+  ! at levels kstart..nlev.  The scheme dispatch between the two spans writes those levels; only
+  ! CASE (4) also sets tot_cld(qi) = 0 on every level (:420), the value the reset has put above.
   SUBROUTINE oracle_cldcov(ncol, nlev, kstart, tracer, clc, tot_cld) BIND(C, name="oracle_cldcov")
     INTEGER(c_int), VALUE, INTENT(IN) :: ncol, nlev, kstart
     REAL(c_double), INTENT(IN) :: tracer(ncol,nlev,5)

@@ -86,11 +86,32 @@ if [ -d "$PV/banked/fixtures" ]; then   # a banked set must not move
 else
   echo "RESULT no banked fixtures in this commit yet (first run)"
 fi
+# negative control: the comparison must be able to fail (one flipped bit in one output array)
+$PY - "$OUT/fix_oracle" "$OUT/fix_flip" <<'PYEOF'
+import pathlib, shutil, sys
+import numpy as np
+a, b = map(pathlib.Path, sys.argv[1:3])
+shutil.rmtree(b, ignore_errors=True)
+shutil.copytree(a, b)
+z = dict(np.load(b / "conv_post_synth.npz"))
+x = z["out_con_gust"].copy()
+x.view(np.uint64)[0] ^= 1
+z["out_con_gust"] = x
+np.savez_compressed(b / "conv_post_synth.npz", **z)
+PYEOF
+if $PY "$PV/run_oracle.py" compare "$OUT/fix_oracle" "$OUT/fix_flip" > "$OUT/compare_flip.log" 2>&1; then
+  fail "negative control: compare passed with a flipped bit"
+else
+  echo "RESULT negative control: compare fails on one flipped bit: $(grep 'NOT bitwise' "$OUT/compare_flip.log" | head -1 | sed 's/^ *//')"
+fi
 $PY "$PV/run_oracle.py" census "$OUT/fix_oracle" 2>&1 | tee "$OUT/census.txt" || fail "census: a designed arm is never taken"
+objdump -d "$OUT/build_oracle/obj/oracle_wrapper.o" > "$OUT/oracle_wrapper.objdump.txt" 2>/dev/null \
+  && objdump -d "$OUT/build_oracle/obj/slowphys_icon_x.o" > "$OUT/slowphys_icon_x.objdump.txt" 2>/dev/null \
+  || echo "objdump not available (MIN / MAX operand order per site is read from it in the port stage)"
 
 (cd "$OUT/build_cov/obj" && for f in oracle_wrapper slowphys_icon_x; do
-   $GCC/bin/gcov -b -c -o . "$f.o" > "$OUT/gcov_$f.txt" 2>&1 || true; done
- command cp -f ./*.gcov "$OUT/" 2>/dev/null) || fail "gcov report"
+   $GCC/bin/gcov -b -c -o . "$f.o" > "$OUT/gcov_$f.txt" 2>&1 || exit 1; done
+ command cp -f ./*.gcov "$OUT/") || fail "gcov report"
 $PY - "$OUT" "$PV/extract.py" <<'PYEOF' | tee "$OUT/coverage.txt" || fail "coverage report"
 import importlib.util, pathlib, re, sys
 out = pathlib.Path(sys.argv[1])
@@ -99,6 +120,9 @@ first = {f"{k}.inc": (rel, b) for k, (rel, b, e) in ex.INCLUDES.items()}
 files = sorted(f for f in out.glob("*.gcov") if f.name.split(".gcov")[0] in (*first, "slowphys_icon_x.f90"))
 if len(files) != len(first) + 1:
     print(f"RESULT coverage: gcov files missing, found {[f.name for f in files]}"); sys.exit(1)
+# gfortran's own branches on the header of nwp_cldcov_sanity_check (assumed-shape dummies), not source branches
+HEADER = ("& qv, qc, qi,", "& cc_tot, qv_tot, qc_tot, qi_tot,")
+gaps = 0
 for f in files:
     name = f.name[:-5]
     never, untaken, src, nexec = [], [], None, 0
@@ -114,12 +138,20 @@ for f in files:
             untaken.append(src)
     rel, off = first.get(name, ("generated module slowphys_icon_x", 1))
     where = lambda n: f"{rel}:{n + off - 1}" if name in first else f"slowphys_icon_x.f90:{n}"
-    print(f"RESULT coverage {name}: {nexec} lines executed, {len(never)} never executed, {len(set(untaken))} lines with an untaken branch")
-    for n, t in sorted(set(untaken)):
-        print(f"  untaken-branch {where(n)}: {t[:100]}")
+    header = sorted(x for x in set(untaken) if x[1].startswith(HEADER))
+    source = sorted(x for x in set(untaken) if not x[1].startswith(HEADER))
+    gaps += len(never) + len(source) + (nexec == 0)
+    print(f"RESULT coverage {name}: {nexec} lines executed, {len(never)} never executed, {len(source)} lines with an "
+          f"untaken source branch, {len(header)} routine-header lines with compiler branches")
+    for n, t in source:
+        print(f"  UNCOVERED untaken-branch {where(n)}: {t[:100]}")
     for n, t in never:
-        print(f"  never-executed {where(n)}: {t[:100]}")
+        print(f"  UNCOVERED never-executed {where(n)}: {t[:100]}")
+    for n, t in header:
+        print(f"  header (compiler) {where(n)}: {t[:100]}")
+print(f"RESULT coverage total: {gaps} uncovered lines / source branches in the extracted ICON code")
+sys.exit(1 if gaps else 0)
 PYEOF
-du -sh "$OUT/fix_oracle" | sed 's/^/RESULT banked size /'
+du -sh --apparent-size "$OUT/fix_oracle" | sed 's/^/RESULT banked size /'
 if [ -s "$OUT/failures.txt" ]; then echo "SLOWPHYS_ORACLE_JOB_FAILED $OUT"; exit 1; fi
 echo "SLOWPHYS_ORACLE_JOB_DONE $OUT"

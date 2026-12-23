@@ -1,0 +1,56 @@
+{
+ "scheme": "nwp_slowphys_interface_postproc",
+ "icon_commit": "7de853356c97db40d9f57105c58e72c3bf822cb0",
+ "routines": [
+  {
+   "file": "src/atm_phy_nwp/mo_nwp_conv_interface.f90",
+   "line": 69,
+   "name": "nwp_convection",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "to port (stage A: compiled oracle banked, .physics-validator/icon_oracle/nwp_slowphys_interface_postproc): the interface arithmetic only - inputs of cumastrn :284-347 (surface-flux seam, zero above kstart_moist, omega from w and rho, moisture convergence, temperature-tendency sum, qc+qi) and post-processing :654-814 (cp-to-cv factor, detrained ice to liquid above 256.15 K with latent heat, SBM branch inwp_gscp=8, rain/snow split, convective gust, running maxima of lpi/mlpi/lfd). Not here: cumastrn itself (ported, nwp_tiedtke_bechtold); the zero resets of the accumulated outputs :349-362 and ldshcv = .TRUE. :388-390 (already in convection/_icon_faithful.py); block loop, pointer and tracer-list set-up, ART/ComIn (framework); stochastic convection :394-495 and SPPT :541-546 (scope votes V2e, V2f); __MSGWAM blocks (not compiled). nwp_con_gust (mo_util_phys.f90:140) is compiled verbatim in the oracle and belongs to scheme nwp_util_phys."
+  },
+  {
+   "file": "src/atm_phy_nwp/mo_nwp_gw_interface.f90",
+   "line": 52,
+   "name": "nwp_gwdrag",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "to port (stage A: compiled oracle banked): the SSO limit profile :117-129 and the SSO post-processing :180-205 (top layer x0.125, |tendency| <= ssolim). The same two operations for the non-orographic scheme (:255-277) are already ported in gravity_wave_drag/ifs_wms.py (wms_drag: top_layer_factor, tendency_cap_m_s2); the oracle runs these lines on the gwd_wms bank's raw tendencies and reproduces that bank's post-processed tendencies bitwise. Not ported: :219-231 total precipitation rate and latitude - their only consumer is the lozpr branch of gwdrag_wms, which is not ported (vote Q3); SPPT :281-304 (scope vote V2f). The calls of sso and gwdrag_wms are ported elsewhere (nwp_sso_lott_miller, nwp_gwd_orr_ern_bechtold)."
+  },
+  {
+   "file": "src/atm_phy_nwp/mo_nwp_cldcov_interface.f90",
+   "line": 98,
+   "name": "nwp_cldcov_init",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "not applicable - configuration copy (icldscheme, clc_diag, q_crit into cloud_cover_config) and OpenACC guards; no arithmetic. The repo carries these fields in IconCloudCoverConfig (clouds/icon_cloud_cover.py)."
+  },
+  {
+   "file": "src/atm_phy_nwp/mo_nwp_cldcov_interface.f90",
+   "line": 130,
+   "name": "nwp_cldcov",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "to port (stage A: compiled oracle banked): the reset of the diagnostic cloud fields above kstart_moist :229-240 followed by the sanity-check call :434-447, as one kernel entry that defines all levels (vote Q4). Not here: tfac = foealfcu(T) :269-275 - not ported, replaced by repo legoesm.atmosphere.physics._ifs_thermo.foealfcu (the ported function, matched to compiled ICON by the tiedtke_bechtold oracle, banked foe_foealfcu); the scheme dispatch and the default inversion index, already in clouds/icon_cloud_cover.py (run_icon_koe_columns, icon_cover_cosmo, icon_cloud_cover_simple); inversion_height_index (scheme nwp_util_phys); cloud_diag with its tot_cld(qi) = 0 :420 and the FSD call (scheme nwp_cloud_diag_fsd); ART dusty cirrus (not compiled)."
+  },
+  {
+   "file": "src/atm_phy_nwp/mo_nwp_cldcov_interface.f90",
+   "line": 512,
+   "name": "nwp_cldcov_sanity_check",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "to port (stage A: compiled oracle banked, whole routine extracted verbatim): total-water consistency of the diagnosed cloud (qv_tot from conservation, qv_tot >= 0.1 qv limiter with phase-proportional removal, removal of clouds below zcldlim = 1e-8 kg/kg)."
+  }
+ ]
+}
