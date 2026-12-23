@@ -99,13 +99,15 @@ x.view(np.uint64)[0] ^= 1
 z["out_con_gust"] = x
 np.savez_compressed(b / "conv_post_synth.npz", **z)
 PYEOF
-if $PY "$PV/run_oracle.py" compare "$OUT/fix_oracle" "$OUT/fix_flip" > "$OUT/compare_flip.log" 2>&1; then
-  fail "negative control: compare passed with a flipped bit"
-elif [ "$(grep -c '^  .*NOT bitwise$' "$OUT/compare_flip.log")" = 1 ] && grep -q '^  conv_post_synth.npz out_con_gust: NOT bitwise$' "$OUT/compare_flip.log" \
-     && grep -q '^RESULT compare .* NOT bitwise$' "$OUT/compare_flip.log"; then
-  echo "RESULT negative control: compare fails on exactly the flipped array: $(tail -1 "$OUT/compare_flip.log")"
+rc=0; $PY "$PV/run_oracle.py" compare "$OUT/fix_oracle" "$OUT/fix_flip" > "$OUT/compare_flip.log" 2>&1 || rc=$?
+# exit 4 = the comparison ran to its end and found a difference (a crash exits with another status);
+# the only difference reported must be the planted one
+if [ "$rc" = 4 ] && [ "$(grep -c 'NOT bitwise' "$OUT/compare_flip.log")" = 2 ] \
+   && [ "$(sed -n 1p "$OUT/compare_flip.log")" = "  conv_post_synth.npz out_con_gust: NOT bitwise" ] \
+   && grep -q '^RESULT compare fix_oracle vs fix_flip: .* NOT bitwise$' "$OUT/compare_flip.log"; then
+  echo "RESULT negative control: compare exits 4 on exactly the flipped array: $(tail -1 "$OUT/compare_flip.log")"
 else
-  fail "negative control: compare failed, but not with the planted mismatch"
+  fail "negative control: status $rc, expected 4 with the planted mismatch only"
 fi
 $PY "$PV/run_oracle.py" census "$OUT/fix_oracle" 2>&1 | tee "$OUT/census.txt" || fail "census: a designed arm is never taken"
 objdump -d "$OUT/build_oracle/obj/oracle_wrapper.o" > "$OUT/oracle_wrapper.objdump.txt" 2>/dev/null \

@@ -4,6 +4,7 @@ scripts/cluster/icon_physics/build_run_slowphys_oracle.sbatch; RULES.md in this 
   fixtures LIB OUT_DIR   run every fixture, bank inputs before and outputs after each call
                          (OUT_DIR/<name>.npz + meta.json)
   compare DIR_A DIR_B    bitwise comparison of every array of two runs, and of their meta.json
+                         (exit 0 = equal, 4 = a difference was found; any other status is a crash)
   census DIR             how often each arm of every IF / MIN / MAX / SIGN is taken on the banked
                          inputs (numpy re-evaluation of the switch ARGUMENTS: a census of the
                          fixtures, NOT an oracle; gcov cannot see branchless MIN / MAX at -O0).
@@ -457,8 +458,8 @@ def cmd_compare(a, b):
     bad = n = 0
     na, nb = sorted(f.name for f in a.glob("*.npz")), sorted(f.name for f in b.glob("*.npz"))
     if not na or na != nb:
-        print(f"RESULT compare {a} vs {b}: FILE SETS DIFFER or empty")
-        return 1
+        print(f"RESULT compare {a} vs {b}: FILE SETS DIFFER or empty: NOT bitwise")
+        return 4
     n += 1
     if (a / "meta.json").read_bytes() != (b / "meta.json").read_bytes():
         bad += 1
@@ -467,7 +468,7 @@ def cmd_compare(a, b):
         za, zb = np.load(a / name), np.load(b / name)
         if sorted(za.files) != sorted(zb.files):
             bad += 1
-            print(f"  {name}: array names differ")
+            print(f"  {name}: array names differ: NOT bitwise")
             continue
         for k in sorted(za.files):
             n += 1
@@ -476,7 +477,7 @@ def cmd_compare(a, b):
                 print(f"  {name} {k}: NOT bitwise")
     print(f"RESULT compare {a.name} vs {b.name}: {n - bad}/{n} items (arrays of {len(na)} files + meta.json) "
           f"{'BITWISE equal' if bad == 0 else 'NOT bitwise'}")
-    return 0 if bad == 0 else 1
+    return 0 if bad == 0 else 4
 
 
 # --------------------------------------------------------------------------- census (not an oracle)
