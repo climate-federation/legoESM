@@ -1,6 +1,6 @@
 """Compare the JAX ICON aerosol / cloud-droplet-number port with the banked compiled-oracle fixtures.
 
-    python compare_port.py FIXTURE_DIR [--libm] [--mutant NAME]
+    python compare_port.py FIXTURE_DIR [--libm] [--mutant NAME] [--literal-sweep]
 
 --libm     swap the port's _exp / _log hooks for glibc's (host callbacks); run with
            XLA_FLAGS='--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp' and x64.
@@ -9,6 +9,9 @@
            'reset0'  the reset "IF (nccn < 2*eps) nccn = 0" of the lookup removed;
            'log10f'  the CAMS widths LOG10(2.24) ... through numpy's float32 log10 (1 float32
                      ulp off the correctly rounded value gfortran folds, for 2.24).
+--literal-sweep  after the comparison: move each of ICON's single-precision literals by one float32
+           ulp, one at a time, and report which moves change a banked output (the others are
+           NOT discriminated by the fixtures; RULES.md lists them).  Informational, no exit code.
 
 Every banked output array is compared, also the cells ICON leaves unwritten: the port gets the
 banked pre-call buffer (in_<name>) and must return it with exactly ICON's cells replaced.
@@ -47,6 +50,11 @@ glibc_hook, stats = aes.glibc_hook, aes.stats
 MISMATCH_EXIT = 4
 NOT_PORTED = {"inas_dust": "aerosol_prepare_inas_dust (ICON-ART only, proposed not applicable)"}
 AER = ("aer_ss", "aer_so4", "aer_org", "aer_dust")
+_JIT = {}   # fixture name -> compiled kernel (the constants and tables are traced arguments)
+
+
+def _jit(name, fn):
+    return _JIT.setdefault(name, jax.jit(fn))
 
 
 def _cols(s):
@@ -64,68 +72,68 @@ def _tab2_out(t):
                 d2=jnp.stack([t.dx1, t.dx2, t.odx1, t.odx2]), tab2=t.ltable)
 
 
-def run_lookupcreate(a, s, c, tabs):
+def run_lookupcreate(n, a, s, c, tabs):
     tab4, tab2 = acn.icon_lookupcreate_segalkhain(c)      # eager, as ICON's init call
     return dict(_tab4_out(tab4), **_tab2_out(tab2))
 
 
-def run_create2d(a, s, c, tabs):
+def run_create2d(n, a, s, c, tabs):
     return _tab2_out(acn.icon_nccn_lookupcreate_segalkhain_2d(c, tabs[0], s["lsigs"], s["r2"]))
 
 
-def run_interp4d(a, s, c, tabs):
-    f = jax.jit(lambda a, c, t: acn.icon_interpol_nccn_segalkhain_4d(c, t, a["r2"], a["lsigs"], a["ncn"], a["wcb"]))
+def run_interp4d(n, a, s, c, tabs):
+    f = _jit(n, lambda a, c, t: acn.icon_interpol_nccn_segalkhain_4d(c, t, a["r2"], a["lsigs"], a["ncn"], a["wcb"]))
     return dict(nccn=f(a, c, tabs[0]))
 
 
-def run_interp2d(a, s, c, tabs):
+def run_interp2d(n, a, s, c, tabs):
     tab2 = tabs[1] if s["mode"] == 0 else acn.icon_nccn_lookupcreate_segalkhain_2d(c, tabs[0], s["lsigs"], s["r2"])
-    f = jax.jit(lambda a, c, t: acn.icon_interpol_nccn_segalkhain_2d(c, t, a["ncn"], a["wcb"]))
+    f = _jit(n, lambda a, c, t: acn.icon_interpol_nccn_segalkhain_2d(c, t, a["ncn"], a["wcb"]))
     return dict(nccn=f(a, c, tab2))
 
 
-def run_specccn_simple(a, s, c, tabs):
-    f = jax.jit(lambda a, c, t: acn.icon_specccn_segalkhain_simple(c, t, a["ncn"], a["cloud_num"], **_cols(s)))
+def run_specccn_simple(n, a, s, c, tabs):
+    f = _jit(n, lambda a, c, t: acn.icon_specccn_segalkhain_simple(c, t, a["ncn"], a["cloud_num"], **_cols(s)))
     return dict(cloud_num=f(a, c, tabs[1]))
 
 
-def run_specccn_cams(a, s, c, tabs):
-    f = jax.jit(lambda a, c, t: acn.icon_specccn_segalkhain_cams(
+def run_specccn_cams(n, a, s, c, tabs):
+    f = _jit(n, lambda a, c, t: acn.icon_specccn_segalkhain_cams(
         c, t, a["ncn"], a["w"], a["rho"], a["cloud_num"], k_end=s["kend"], **_cols(s)))
     qnc, cloud_num = f(a, c, tabs[0])
     return dict(qnc=qnc, cloud_num=cloud_num)
 
 
-def run_ncn_tegen(a, s, c, tabs):
-    f = jax.jit(lambda a, c: acn.icon_ncn_from_tau_aerosol_speccnconst(
+def run_ncn_tegen(n, a, s, c, tabs):
+    f = _jit(n, lambda a, c: acn.icon_ncn_from_tau_aerosol_speccnconst(
         c, a["hhl"], *(a[k] for k in AER), a["ncn"], k_start=s["kstart"] - 1, k_end=s["kend"], **_cols(s)))
     return dict(ncn=f(a, c))
 
 
-def run_cdnc(a, s, c, tabs):
-    f = jax.jit(lambda a, c, tune: acn.icon_calc_cdnc_from_cloud_num(
+def run_cdnc(n, a, s, c, tabs):
+    f = _jit(n, lambda a, c, tune: acn.icon_calc_cdnc_from_cloud_num(
         c, a["pres_sfc"], a["pres"], a["acdnc"], a["cloud_num"], a["kc_inv"] - 1, a["eis"], tune, **_cols(s)))
     return dict(acdnc=f(a, c, s["tune_sc_eis"]), cloud_num=a["cloud_num"])    # ICON never writes cloud_num here
 
 
-def run_init(a, s, c, tabs):
+def run_init(n, a, s, c, tabs):
     # form 1 / 2: ICON's two call forms (Tegen optical depths present / CAMS mixing ratios present)
     opt = dict(ncn=a["ncn"]) if s["form"] == 2 else {k: a[k] for k in AER}
-    f = jax.jit(lambda a, c, t, opt: acn.icon_init_cloud_num_cdnc(
+    f = _jit(n, lambda a, c, t, opt: acn.icon_init_cloud_num_cdnc(
         c, t, s["icpl_aero_gscp"], s["icpl_aero_conv"], a["w"], a["rho"], a["hhl"], a["cdnc"],
         a["cloud_num"], **opt, **_cols(s)))
     cdnc, cloud_num = f(a, c, tabs, opt)
     return dict(cdnc=cdnc, cloud_num=cloud_num)
 
 
-def run_update(a, s, c, tabs):
-    f = jax.jit(lambda a, c, t: acn.icon_update_cloud_num(
+def run_update(n, a, s, c, tabs):
+    f = _jit(n, lambda a, c, t: acn.icon_update_cloud_num(
         c, t, a["hhl"], *(a[k] for k in AER), a["cloud_num"], **_cols(s)))
     return dict(cloud_num=f(a, c, tabs[1]))
 
 
-def run_calc(a, s, c, tabs):
-    f = jax.jit(lambda a, c, t, tune: acn.icon_calc_cloud_num_cdnc(
+def run_calc(n, a, s, c, tabs):
+    f = _jit(n, lambda a, c, t, tune: acn.icon_calc_cloud_num_cdnc(
         c, t, s["icpl_aero_gscp"], a["pres_sfc"], a["pres"], a["w"], a["rho"], a["kc_inv"] - 1, a["eis"],
         tune, a["cdnc"], a["cloud_num"], ncn=a["ncn"], **_cols(s)))
     cdnc, cloud_num = f(a, c, tabs, s["tune_sc_eis"])
@@ -138,17 +146,17 @@ def _reff_consts():
     return ire.icon_reff_constants(calc), ire._sw(ire.ICON_REFF_HARD_LIMIT)
 
 
-def run_cooper(a, s, c, tabs):
+def run_cooper(n, a, s, c, tabs):
     cr, _ = _reff_consts()
     return dict(znin=jax.jit(lambda t, cr: ire._cooper(cr, t))(a["t"], cr))
 
 
-def run_demott(a, s, c, tabs):
+def run_demott(n, a, s, c, tabs):
     cr, sw = _reff_consts()
     return dict(znin=jax.jit(lambda a, cr: ire._demott(sw, cr, a["t"], a["aerncn"]))(a, cr))
 
 
-def run_dust(a, s, c, tabs):
+def run_dust(n, a, s, c, tabs):
     cr, sw = _reff_consts()
     return dict(ncn_dust=jax.jit(lambda a, cr: ire._dust(sw, cr, a["hhl"], a["hhl1"], a["aer_dust"]))(a, cr))
 
@@ -171,11 +179,53 @@ def apply_mutant(name):
         raise ValueError(f"unknown mutant {name!r}")
 
 
+def compare_fixture(fdir, name, m, c, tabs):
+    """Per output array: the difference statistics of port vs oracle."""
+    z = np.load(fdir / f"{name}.npz")
+    arrays = {k[3:]: jnp.asarray(z[k]) for k in z.files if k.startswith("in_") and z[k].ndim}
+    res = RUNNERS[m["entry"]](name, arrays, m["scalars"], c, tabs)
+    ref = {k[4:]: z[k] for k in z.files if k.startswith("out_")}
+    if set(res) != set(ref):
+        raise AssertionError(f"{name}: port outputs {sorted(res)} vs oracle {sorted(ref)}")
+    rec = {}
+    for k in ref:
+        got = np.asarray(res[k])
+        if got.shape != ref[k].shape or (got.dtype.kind == "f") != (ref[k].dtype.kind == "f"):
+            raise AssertionError(f"{name} {k}: port {got.shape} {got.dtype} vs oracle {ref[k].shape} {ref[k].dtype}")
+        rec[k] = stats(got.astype(np.float64), ref[k].astype(np.float64))
+    return rec
+
+
+def _bitwise(rec):
+    return all(r["n_not_bitwise"] == r["n_subnormal_only"] for r in rec.values())
+
+
+def literal_sweep(fdir, meta, tabs):
+    """One float32 ulp on one single-precision literal at a time: does any banked output move?"""
+    up = lambda v: float(np.nextafter(np.float32(v), np.float32(np.inf)))  # noqa: E731
+    cams = [n for n, m in meta.items() if m["entry"] == "specccn_cams"]
+    tegen = [n for n, m in meta.items() if m["entry"] == "ncn_tegen"]
+    todo = [(fam, j, cams) for fam in ("_CAMS_SULFRAC", "_CAMS_AERMPM", "_CAMS_R2", "_CAMS_LSIGS") for j in range(11)]
+    todo += [("_TEGEN_PI", None, tegen), ("_TEGEN_LN2", None, tegen)]
+    hit, miss = [], []
+    for fam, j, names in todo:
+        keep = getattr(acn, fam)
+        setattr(acn, fam, up(keep) if j is None else tuple(up(v) if i == j else v for i, v in enumerate(keep)))
+        c = acn.icon_aerosol_cloud_number_constants()      # the tables do not read these literals
+        moved = sum(not _bitwise(compare_fixture(fdir, n, meta[n], c, tabs)) for n in names)
+        setattr(acn, fam, keep)
+        (hit if moved else miss).append(fam[1:].lower() + ("" if j is None else f"({j + 1})"))
+    print(f"RESULT literal-sweep: {len(todo)} single-precision literals moved by 1 float32 ulp, one at a time "
+          f"(CAMS: on {cams}; Tegen: on {tegen}): {len(hit)} change a banked output, {len(miss)} do not")
+    print(f"RESULT literal-sweep not discriminated by the fixtures: {miss}")
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("fixture_dir")
     ap.add_argument("--libm", action="store_true")
     ap.add_argument("--mutant", default="")
+    ap.add_argument("--literal-sweep", action="store_true")
     a = ap.parse_args()
     if a.libm:
         acn._exp, acn._log = glibc_hook("exp", 1), glibc_hook("log", 1)
@@ -197,19 +247,8 @@ def main():
             skipped.append(name)
             print(f"RESULT {name}: NOT PORTED, not compared ({NOT_PORTED[m['entry']]})")
             continue
-        z = np.load(fdir / f"{name}.npz")
-        arrays = {k[3:]: jnp.asarray(z[k]) for k in z.files if k.startswith("in_") and z[k].ndim}
-        res = RUNNERS[m["entry"]](arrays, m["scalars"], c, tabs)
-        ref = {k[4:]: z[k] for k in z.files if k.startswith("out_")}
-        if set(res) != set(ref):
-            raise AssertionError(f"{name}: port outputs {sorted(res)} vs oracle {sorted(ref)}")
-        rec = {}
-        for k in ref:
-            got = np.asarray(res[k])
-            if got.shape != ref[k].shape or (got.dtype.kind == "f") != (ref[k].dtype.kind == "f"):
-                raise AssertionError(f"{name} {k}: port {got.shape} {got.dtype} vs oracle {ref[k].shape} {ref[k].dtype}")
-            rec[k] = stats(got.astype(np.float64), ref[k].astype(np.float64))
-        ok = all(r["n_not_bitwise"] == r["n_subnormal_only"] for r in rec.values())
+        rec = compare_fixture(fdir, name, m, c, tabs)
+        ok = _bitwise(rec)
         n_sub = sum(r["n_subnormal_only"] for r in rec.values())
         n_cmp += 1
         n_arr += len(rec)
@@ -219,6 +258,8 @@ def main():
                                     else "DIFF (cells, of, max ulp, max rel) " + json.dumps(bad)))
     print(f"RESULT port-vs-oracle (libm={a.libm}, mutant={a.mutant!r}): {n_cmp} fixtures compared, {n_arr} output "
           f"arrays, {len(skipped)} fixtures not ported {skipped}: {'ALL BITWISE' if all_ok else 'NOT ALL BITWISE'}")
+    if a.literal_sweep and all_ok:
+        literal_sweep(fdir, meta, tabs)
     return 0 if all_ok else MISMATCH_EXIT
 
 
