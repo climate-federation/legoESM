@@ -20,6 +20,7 @@ SENTINEL = -777.0                # prefill of every output; a value left at it w
 AES_F_INIT = -99999.0            # mo_bc_aeropt_splumes_memory.f90:151 (initial value of aer_sp_f1..f4)
 LAMBDAS = np.array([300.0, 550.0, np.nextafter(700.0, 0.0), 700.0, np.nextafter(700.0, 1e9), 3470.0])
 BAND_CENTRES_NM = (550.0, 700.0, 300.0, 3470.0)   # designed zero-width bands appended to the host's 14
+FILL_LIMIT = 1.0e30              # the netCDF default fill value 9.96921e36 lies above it
 
 
 def read_table(path):
@@ -34,11 +35,23 @@ def read_table(path):
     return table, nyears
 
 
+def valid_years(table):
+    """Number of leading years whose year_weight is data; the rest of the file is the netCDF fill value."""
+    ok = (np.abs(table["year_weight"]) < FILL_LIMIT).all(axis=1)
+    n = int(ok.sum())
+    assert ok[:n].all() and not ok[n:].any()
+    return n
+
+
 def synthetic(real):
     """The real table times deterministic factors: every plume, feature, week and year entry distinct
     (the real file has one angstrom and one asy550 for all plumes).  Plume positions are kept, exponents
-    stay above one, ssa550 and asy550 stay inside (0, 1).  Plume 2 gets beta_a = 2 exactly."""
+    stay above one, ssa550 and asy550 stay inside (0, 1).  Plume 2 gets beta_a = 2 exactly.  The years the
+    real file leaves at the fill value get a linear ramp down from the last year with data."""
     t = {k: v.copy() for k, v in real.items()}
+    n = valid_years(t)
+    k = np.arange(1, t["year_weight"].shape[0] - n + 1, dtype=np.float64)[:, None]
+    t["year_weight"][n:] = t["year_weight"][n - 1] * (1.0 - 0.004 * k)
     i = np.arange(NPLUMES, dtype=np.float64)
     f = np.arange(NFEATURES, dtype=np.float64)[:, None]
     t["angstrom"] *= 0.6 + 0.1 * i
@@ -86,23 +99,28 @@ def year_days(year):
     return [(year, doy, n, 0) for doy in range(1, n + 1)]
 
 
+# ICON's data/MACv2.0-SP_v1.nc has year_weight data for 1850-2016 only; 2017-2100 are the netCDF fill
+# value, which ICON would use as a number.  Dates of the real table stay inside 1850-2016 (the AES
+# variant reads the NEXT year on 31 December); the synthetic table covers the years up to 2100.
 FULL_DATE = date(2005, 7, 1, 43200)          # the date of the interface-level and wavelength outputs
-KERNEL_DATES = (FULL_DATE, date(1851, 1, 1), date(2024, 12, 24))
+KERNEL_DATES = (FULL_DATE, date(1851, 1, 1), date(2012, 12, 24))
 NO_PLUME_DATE = date(1850, 7, 1)             # year <= 1850: both interfaces return without a change
 EDGE_DATES = (
-    FULL_DATE, date(1851, 1, 1), date(2000, 2, 29, 21600), date(2024, 12, 24), date(2024, 12, 31, 86399),
-    date(2100, 6, 15, 64800), date(2100, 12, 30, 86399),
+    FULL_DATE, date(1851, 1, 1), date(2000, 2, 29, 21600),
+    date(2012, 12, 24), date(2012, 12, 31, 86399),      # AES: week 52; then week 1 of 2013
+    date(2016, 6, 15, 64800), date(2016, 12, 30, 86399),
     date(2005, 4, 1, 21599), date(2005, 4, 1, 21600),   # AES: (91 + 0.25) / 365 = 0.25 exactly -> week 14
     date(1850, 7, 1), date(1850, 1, 1), date(1850, 12, 30, 86399),
 )
-# NWP only: AES rolls 31 December of 2100 into 2101 and stops (abort case)
-NWP_ONLY_DATES = (date(2100, 12, 31),)
+NWP_ONLY_DATES = (date(2016, 12, 31),)       # AES would read 2017 here
+SYNTHETIC_DATES = (date(2024, 12, 31, 86399), date(2100, 6, 15, 64800), date(2100, 12, 30, 86399))
+SYNTHETIC_NWP_ONLY_DATES = (date(2100, 12, 31),)   # AES rolls it into 2101 and stops (abort case)
 CLOUD_NUM_PAIRS = {  # (local date, reference date)
-    "real": ((date(1900, 7, 1), FULL_DATE), (date(2090, 7, 1), FULL_DATE), (date(1850, 7, 1), FULL_DATE),
+    "real": ((date(1900, 7, 1), FULL_DATE), (date(1975, 7, 1), FULL_DATE), (date(1850, 7, 1), FULL_DATE),
              (FULL_DATE, FULL_DATE), (FULL_DATE, date(1850, 7, 1)), (date(2005, 1, 15), FULL_DATE)),
     "clamp": ((FULL_DATE, date(1850, 7, 1)), (date(1850, 7, 1), FULL_DATE)),
 }
-CLOUD_NUM_PAIRS["synthetic"] = CLOUD_NUM_PAIRS["real"]
+CLOUD_NUM_PAIRS["synthetic"] = CLOUD_NUM_PAIRS["real"] + ((date(2090, 7, 1), FULL_DATE),)
 ABORTS = {  # name: (entry, argument)
     "nwp_time_weight_2101": ("nwp_time_weight", date(2101, 1, 1)),
     "nwp_add_2101": ("nwp_add", date(2101, 1, 1)),
@@ -112,14 +130,29 @@ ABORTS = {  # name: (entry, argument)
 }
 
 
-def dates_all():
-    return list(EDGE_DATES) + year_days(2005) + year_days(2024)
+def dates(name, variant):
+    """Dates of the time-weight fixtures of table `name` for `variant` in ("nwp", "aes")."""
+    d = list(EDGE_DATES) + year_days(2005) + year_days(2012)
+    if name == "synthetic":
+        d += list(SYNTHETIC_DATES)
+    if variant == "nwp":
+        d += list(NWP_ONLY_DATES) + (list(SYNTHETIC_NWP_ONLY_DATES) if name == "synthetic" else [])
+    return d
 
 
 def year_fraction(d):
     """Same operations, in the same order, as mo_bc_aeropt_splumes_opt.f90:582-585."""
     year, doy, ndays, secs = d
     return float(year) + ((float(doy) + float(secs) / 86400.0) / float(ndays))
+
+
+def beyond(base, centre):
+    """The first longitude past `base` (away from zero) whose offset from `centre` differs from the
+    offset of `base`: the next representable longitude can round back onto the threshold."""
+    x = base
+    while x - centre == base - centre:
+        x = np.nextafter(x, np.copysign(np.inf, base))
+    return x
 
 
 def columns(table):
@@ -130,10 +163,10 @@ def columns(table):
     lat = list(plat)
     up, down = np.inf, -np.inf
     for base, la in ((plon[0] + 260.0, plat[0] + 3.0), (plon[0] - 260.0, plat[0] - 3.0)):   # 9-12: plume 1, 260 deg
-        lon += [base, np.nextafter(base, np.copysign(np.inf, base))]
+        lon += [base, beyond(base, plon[0])]
         lat += [la, la]
     for base, la in ((plon[2] + 180.0, plat[2] + 2.0), (plon[2] - 180.0, plat[2] - 2.0)):   # 13-16: plume 3, 180 deg
-        lon += [base, np.nextafter(base, np.copysign(np.inf, base))]
+        lon += [base, beyond(base, plon[2])]
         lat += [la, la]
     lon += [np.nextafter(plon[3], up), np.nextafter(plon[3], down), 0.0, 180.0]             # 17-18 east/west; 19-20 poles
     lat += [plat[3], plat[3], 90.0, -90.0]

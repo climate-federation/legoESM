@@ -195,7 +195,7 @@ def run_table(lib, name, table, nyears, host_limits):
     notes.append("NWP add in 1850 returns the background unchanged (bitwise)")
 
     # --- NWP kernels
-    d_nwp = fx.dates_all() + list(fx.NWP_ONLY_DATES)
+    d_nwp = fx.dates(name, "nwp")
     tws = [case.nwp_time_weight(d) for d in d_nwp]
     ins["dates_nwp"] = np.array(d_nwp, dtype=np.int32)
     out["nwp_time_weight"], out["nwp_time_weight_bg"] = (np.stack(a) for a in zip(*tws))
@@ -219,7 +219,7 @@ def run_table(lib, name, table, nyears, host_limits):
 
     # --- AES kernels (private) and interface (public)
     lib.oracle_setup(I(2))
-    d_aes = fx.dates_all()
+    d_aes = fx.dates(name, "aes")
     yfr = [fx.year_fraction(d) for d in d_aes]
     tws = [case.aes_time_weight(y) for y in yfr]
     ins["dates_aes"], ins["aes_year_fr"] = np.array(d_aes, dtype=np.int32), np.array(yfr)
@@ -273,17 +273,23 @@ def fixtures_mode(lib_path, outdir, name, table_nc, bands_nc):
 
     lib, info = load(lib_path)
     real, nyears = fx.read_table(table_nc)
-    if not all(np.isfinite(v).all() and np.abs(v).max() < 1e30 for v in real.values()):
-        raise SystemExit("the parameter file holds fill values")
+    if not all(np.isfinite(v).all() and (k == "year_weight" or np.abs(v).max() < fx.FILL_LIMIT)
+               for k, v in real.items()):
+        raise SystemExit("the parameter file holds non-finite or fill values outside year_weight")
+    nvalid = fx.valid_years(real)
     assert real["sig_lon_E"].shape == (NF, NP) and tuple(real["sig_lon_E"][:, 0]) == (13.0, 80.0)
     assert real["year_weight"].shape == (nyears, NP) and real["ann_cycle"].shape == (NF, fx.NTIMES, NP)
     with netCDF4.Dataset(bands_nc) as nc:
         host_limits = np.asarray(nc["bnd_limits_wavenumber"][:], dtype=np.float64)
     table = {"real": lambda t: t, "synthetic": fx.synthetic, "clamp": fx.clamp}[name](real)
     ins, out, notes = run_table(lib, name, table, nyears, host_limits)
-    bad = [k for k, v in out.items() if not np.isfinite(v).all() or (v == fx.SENTINEL).any()]
-    if bad:                                 # vote D5: no NaN, Inf or unwritten value is banked
-        raise SystemExit(f"table {name}: non-finite or unwritten oracle outputs {bad}; no fixture written")
+    bad = [k for k, v in out.items()
+           if not np.isfinite(v).all() or (v == fx.SENTINEL).any() or np.abs(v).max() >= fx.FILL_LIMIT]
+    if bad:                                 # vote D5: no NaN, Inf, fill-value or unwritten result is banked
+        raise SystemExit(f"table {name}: non-finite, fill or unwritten oracle outputs {bad}; no fixture written")
+    ins["valid_years"] = np.int32(fx.valid_years(table))
+    print(f"NOTE {name}: year_weight of ICON's file is data for {nvalid} years (1850-{1849 + nvalid}) and the "
+          f"netCDF fill value for the other {nyears - nvalid}; this table has data for {int(ins['valid_years'])} years")
     arrs = {f"par_{k}": v for k, v in table.items()}
     arrs.update({f"in_{k}": np.asarray(v) for k, v in ins.items()})
     arrs.update({f"out_{k}": v for k, v in out.items()})
@@ -331,6 +337,8 @@ def aborts_mode(lib_path, out_txt, table_nc):
         called, returned = f"CALLING {name}" in r.stdout, f"RETURNED {name}" in r.stdout
         msg = [ln.strip() for ln in r.stderr.splitlines() if "FINISH" in ln or "STOP" in ln]
         ok &= called and not returned and bool(msg)
+        if not (called and not returned and bool(msg)):
+            print(f"UNEXPECTED {name}: stdout {r.stdout[-300:]!r} stderr {r.stderr[-1500:]!r}")
         lines.append(f"{name}: called={called} returned={returned} exit_status={r.returncode} "
                      f"message={msg[:2]}")
     pathlib.Path(out_txt).write_text("\n".join(lines) + "\n")
@@ -422,7 +430,7 @@ def sites_mode(objdump_txt, out_txt):
             continue
         m = re.match(r"\s*[0-9a-f]+:\s+(\w+)\s+(.*)$", raw)
         if m:
-            ins = f"{m.group(1)} {m.group(2).strip()}"
+            ins = f"{m.group(1)} {m.group(2).split('#')[0].strip()}"
             if m.group(1) in ("maxsd", "minsd", "sqrtsd"):
                 seq.append(m.group(1))
                 seq.append("    " + " | ".join(prev[-3:] + [ins]))
