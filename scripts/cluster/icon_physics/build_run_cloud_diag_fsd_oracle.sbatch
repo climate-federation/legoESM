@@ -87,7 +87,7 @@ build dbg "$FLAGS_ORACLE -g"
   (cd "$OUT/src" && sha256sum $ORDER | sed 's/^/src /')
   (cd "$PV" && sha256sum oracle_wrapper.f90 fixtures.py run_oracle.py | sed 's/^/harness /')
   (cd "$PV/../cloud_cover" && sha256sum fixtures.py banked/fixtures/meta.json banked/fixtures/koe_outputs.npz \
-     banked/fixtures/koe_strato.npz | sed 's/^/reused cloud_cover\//')
+     banked/fixtures/koe_strato.npz | sed 's/^/reused /; s|  |  cloud_cover/|')
 } > "$OUT/manifest.txt"
 
 export PYTHONPATH=$WT/src:$WT$(printf ':%s' "$WT"/packages/*) JAX_PLATFORMS=cpu JAX_ENABLE_X64=1 PYTHONDONTWRITEBYTECODE=1
