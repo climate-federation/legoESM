@@ -162,7 +162,7 @@ PHYTEND_CASES = {
     "gscp1_detrain": dict(gscp=1, ldetrain=1),
     "gscp2_kstart5_noacc": dict(gscp=2, kstart=5, lacc_avg=0),
     "gscp2_detrain": dict(gscp=2, ldetrain=1),
-    "gscp2_detrain_partial": dict(gscp=2, ldetrain=1, partial=1),
+    "gscp2_twomom_layout_detrain_partial": dict(gscp=2, layout=4, ldetrain=1, partial=1),
     "gscp3": dict(gscp=3, extra=2),
     "gscp3_twomom_layout_detrain_zxiconv2_kstart5_partial": dict(gscp=3, layout=4, ldetrain=1,
                                                                   zxiconv=2.0 * ZXICONV, kstart=5, partial=2),
@@ -295,6 +295,9 @@ def phytend_inputs(name):
     conv = 10.0 ** rng.uniform(-9.0, -6.0, shp + (nconv,)) * (rng.uniform(size=shp + (nconv,)) > 0.2)
     conv_tend = rho[:, :, None] * conv / dt * rng.uniform(-2.0, 1.0, shp + (nconv,))
     acc = {k: rng.uniform(0.0, 50.0, ncol) for k in ("rain_con", "snow_con", "prec_con", "prec_con_d")}
+    # the corrected rates are INOUT: distinct incoming values show where ICON leaves them alone (review round 6)
+    acc["rain_con_rate_corr"] = rng.uniform(1.0e-3, 2.0e-3, ncol)
+    acc["snow_con_rate_corr"] = rng.uniform(2.0e-3, 3.0e-3, ncol)
     iqbin = np.zeros(NBIN, dtype=np.int32)
     if st["gscp"] == 8:
         iqbin[:] = 7 + np.arange(1, NBIN + 1)                               # mo_advection_utils.f90:506-507
@@ -319,8 +322,8 @@ def phytend_inputs(name):
 
 # ---------------------------------------------------------------- inversion_height_index
 INV_NLEV = 30
-INV_LIM64 = GRAV / CPD * 2.0                      # mo_util_phys.f90:880, evaluated in double ...
-INV_LIM32 = float(np.float32(INV_LIM64))          # ... and stored in the default-REAL lapse_lim (:872)
+INV_LIM64 = GRAV / CPD * 2.0                      # mo_util_phys.f90:881, evaluated in double ...
+INV_LIM32 = float(np.float32(INV_LIM64))          # ... and stored in the default-REAL lapse_lim (:873)
 
 
 def _theta_to_te(theta, z):

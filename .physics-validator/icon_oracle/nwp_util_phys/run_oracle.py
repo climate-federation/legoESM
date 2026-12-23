@@ -185,9 +185,9 @@ def run_phytend(lib, name):
     iqbin = np.asfortranarray(st["iqbin"], dtype=np.int32)
     ins = [F(fx[k]) for k in ("rho", "ddqz_z_full", "ddt_tracer_pconv", "rain_con_rate", "snow_con_rate",
                               "conv_tracer_tend")]
-    out = dict(tracer=np.array(fx["tracer"], order="F"), rain_con_rate_corr=filled(ncol),
-               snow_con_rate_corr=filled(ncol), **{k: np.array(fx[k]) for k in ("rain_con", "snow_con", "prec_con",
-                                                                                 "prec_con_d")},
+    out = dict(tracer=np.array(fx["tracer"], order="F"),
+               **{k: np.array(fx[k]) for k in ("rain_con_rate_corr", "snow_con_rate_corr", "rain_con", "snow_con",
+                                               "prec_con", "prec_con_d")},
                conv_tracer=np.array(fx["conv_tracer"], order="F"))            # INOUT: copies, never aliased
     lib.oracle_phytend(I(ncol), I(nlev), I(nt), I(nconv), iptr(icfg), iptr(iqbin), D(st["pdtime"]), D(st["dt_loc"]),
                        D(st["zxiconv"]), I(st["i_startidx"]), I(st["i_endidx"]), *map(ptr, ins),
@@ -212,7 +212,9 @@ def run_phytend(lib, name):
         if cat != want or min(want.values()) == 0:
             raise SystemExit(f"case {name}: column groups did not reach their branches: {cat} != {want}")
     else:
-        gate((rc == SENT).all() and (sc == SENT).all(), "without convection the corrected rates are not written")
+        gate(rc.tobytes() == fx["rain_con_rate_corr"][cols].tobytes()
+             and sc.tobytes() == fx["snow_con_rate_corr"][cols].tobytes(),
+             "without convection the corrected rates keep their incoming values")
         qv_in, qv_out = fx["tracer"][:, :, 0], out["tracer"][:, :, 0]
         gate((qv_in[act] < 0.0).any() and (qv_out[act] >= 0.0).all(),
              "without convection the last clip starts at qv (negative vapour in, none out)")
@@ -221,10 +223,15 @@ def run_phytend(lib, name):
              "without convection the mass tracers are only clipped")
     # ICON keeps to its columns and levels; the ART loop alone starts at level 1 and needs lart AND lart_conv
     gate(out["tracer"][~act].tobytes() == fx["tracer"][~act].tobytes()
-         and all(out[k][~cols].tobytes() == fx[k][~cols].tobytes() for k in ("rain_con", "snow_con", "prec_con",
-                                                                             "prec_con_d", "conv_tracer"))
-         and (out["rain_con_rate_corr"][~cols] == SENT).all() and (out["snow_con_rate_corr"][~cols] == SENT).all(),
+         and all(out[k][~cols].tobytes() == fx[k][~cols].tobytes()
+                 for k in ("rain_con", "snow_con", "prec_con", "prec_con_d", "conv_tracer", "rain_con_rate_corr",
+                           "snow_con_rate_corr")),
          "nothing is written outside the column range or above kstart_moist")
+    if st["iqni"] and not (st["l2moment"] or st["inwp_gscp"] == 3):   # e.g. a one-moment domain of a nested run
+        num = slice(st["iqni"] - 1, st["ininact"])
+        gate((fx["tracer"][act][:, num] < 0.0).any()
+             and out["tracer"][:, :, num].tobytes() == fx["tracer"][:, :, num].tobytes(),
+             "number tracers are clipped only with l2moment or inwp_gscp 3")
     x = slice(nt - st["nextra"], nt)          # the tracers after the last moisture / number tracer
     gate(st["nextra"] == 0 or ((fx["tracer"][act][:, x] < 0.0).any(axis=0).all()
                                and out["tracer"][:, :, x].tobytes() == fx["tracer"][:, :, x].tobytes()),
@@ -358,7 +365,7 @@ def expected_files():
 def r8_expected(name):
     """{key: tracer slice or None} that the -fdefault-real-8 build MUST change (votes V7, W7): the
     default-REAL literal of set_qni (mo_2mom_mcrph_util.f90:2221) and the default-REAL lapse_lim of
-    inversion_height_index (mo_util_phys.f90:872).  Derived from the case tables, not from the files."""
+    inversion_height_index (mo_util_phys.f90:873).  Derived from the case tables, not from the files."""
     if name == "set_qn":
         return {"out_qni": None}
     if name == "inversion_f32edge":
