@@ -127,6 +127,10 @@ ABORTS = {  # name: (entry, argument)
     "nwp_cloud_num_local_1849": ("nwp_cloud_num", date(1849, 7, 1)),
     "aes_add_2100_12_31": ("aes_add", date(2100, 12, 31)),
     "aes_time_weight_1849": ("aes_time_weight", 1849.5),
+    # calendar numbers no calendar returns, and a negative year: the remaining range checks
+    "nwp_time_weight_day_0": ("nwp_time_weight", (2005, 0, 365, 0)),
+    "nwp_time_weight_day_366_of_365": ("nwp_time_weight", (2005, 366, 365, 0)),
+    "aes_time_weight_negative": ("aes_time_weight", -0.5),
 }
 
 

@@ -196,8 +196,9 @@ CONTAINS
     IF (with_x /= 0) THEN
       CALL add_bc_aeropt_splumes_opt(1, jcs, jce, nproma, nlev, 1, nb, dt, zf, dz, z_sfc, wv1, wv2, aod, ssa, asy, &
         & x_cdnc)
-    ELSE
-      CALL add_bc_aeropt_splumes_opt(1, jcs, jce, nproma, nlev, 1, nb, dt, zf, dz, z_sfc, wv1, wv2, aod, ssa, asy)
+    ELSE   ! as ICON's caller: no x_cdnc, opt_use_acc given (mo_rte_rrtmgp_interface.f90:320-325)
+      CALL add_bc_aeropt_splumes_opt(1, jcs, jce, nproma, nlev, 1, nb, dt, zf, dz, z_sfc, wv1, wv2, aod, ssa, asy, &
+        & opt_use_acc=.FALSE.)
     END IF
     DEALLOCATE (dt)
     f1 = bc_spl_field(1)%aer_sp_f1(:, :, 1)
