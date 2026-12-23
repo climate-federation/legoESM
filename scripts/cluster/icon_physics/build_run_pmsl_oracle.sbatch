@@ -106,11 +106,9 @@ done
 for n in oracle cov chk; do
   $PY "$PV/run_oracle.py" aborts "$(lib $n)" 2>&1 | sed "s/^RESULT/RESULT [$n]/" | tee "$OUT/aborts_$n.log" || fail "aborts $n"
 done
-# the banked fixtures must reproduce from their own banked inputs; only BOOTSTRAP=1 with an empty bank skips it
-NBANK=$(ls "$PV"/banked/*.npz 2> /dev/null | wc -l)
-if [ "${BOOTSTRAP:-}" = 1 ] && [ "$NBANK" = 0 ]; then
-  echo "INFO BOOTSTRAP: nothing is banked yet, no replay"
-elif [ "$NBANK" != 5 ]; then
+# the banked fixtures must reproduce from their own banked inputs
+NBANK=$( (ls "$PV"/banked/*.npz 2> /dev/null || true) | wc -l)
+if [ "$NBANK" != 5 ]; then
   fail "expected 5 banked fixtures in $PV/banked, found $NBANK"
 else
   $PY "$PV/run_oracle.py" replay "$(lib oracle)" "$PV/banked" "$OUT/replay_banked" > "$OUT/replay_banked.log" 2>&1 || fail "replay banked"
