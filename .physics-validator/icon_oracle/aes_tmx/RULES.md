@@ -540,3 +540,10 @@ Z1: "exact" covers the formulas and limiters. The surface fluxes stay the repo's
 - The surface exchange is explicit, as in ICON. `port/probe_lane.py cold`: 230 K air at 10 m/s over 273-303 K
   water, 50 m bottom layer, 12 steps: the lowest temperature never passes the water's at dt 600 s and 1800 s.
 - One simulated day from `config/icon_port/icon_nh_tmx.yaml` (1280 cells, 20 levels, dt 600 s) completes.
+
+Wiring round 1: codex FIX (head 3c62da5801), GLM SHIP. Fixed: with land or coupler fluxes the bulk
+exchange read hydrostatic heights and density, without them ICON's own; both now read ICON's column
+(`test_icon_tmx_surface_exchange_uses_one_column_with_and_without_land`, fails on the old code). The
+boundary-layer height included the terrain height (author). Documented: `q_snocpymlt` and CO2 are left out.
+The mixing assertion now uses zero surface fluxes. Not changed: no stability guard on the explicit
+horizontal terms (GLM; ICON has none), NaN `Km`/`Kh` (vote Z3).

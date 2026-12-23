@@ -17,9 +17,9 @@ exact ICON also needs ``ICON_TMX_HARD_LIMIT``):
 * the heat is the loss of the model's own kinetic energy (edge winds and ``w``), so total
   energy closes; ICON uses the cell winds and leaves out ``w``.
 
-In both forms only vapour, cloud water and cloud ice are mixed, as in ICON: rain, snow, graupel and
-passive tracers are not. In both forms ICON's lowest-layer cooling by snow melting on the canopy (``q_snocpymlt``, its land
-model JSBACH only) is left out: no land model here reports it.
+Left out of both forms: ICON's optional CO2 tracer (vapour, cloud water and cloud ice are mixed, rain,
+snow, graupel and passive tracers are not, as in ICON), and the lowest-layer cooling by snow melting
+on the canopy (``q_snocpymlt``, ICON's land model JSBACH only; no land model here reports it).
 """
 from __future__ import annotations
 
