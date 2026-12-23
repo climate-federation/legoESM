@@ -53,17 +53,21 @@ LITERALS=(-e '1097,1136s/^( *[a-z0-9]+\([0-9]+\) *= *)([0-9.]+(E-[0-9]+)?)/\1\2_
           -e '1360s/3\.141592653589793/&_4/' -e '1479s/3\.141592653589793/&_4/'
           -e '1399s/0\.693147180559945286/&_4/' -e '1503s/0\.693147180559945286/&_4/')
 N_LITERALS=48
+LITERAL_LINES=$(echo {1097..1107} {1111..1121} {1126..1136} {1138..1148} 1360 1399 1479 1503)
 
+clean() {  # clean <repo> [pathspec]: tracked files unmodified; a failing git is "not clean"
+  local s; s=$(git -C "$1" status --porcelain --untracked-files=no "${@:2}") || return 1; [ -z "$s" ]
+}
 [ -n "${EXPECT_SHA:-}" ] || { echo "EXPECT_SHA not set"; exit 2; }
 [ "$(git -C "$WT" rev-parse HEAD)" = "$EXPECT_SHA" ] || { echo "worktree HEAD != EXPECT_SHA"; exit 2; }
-[ -z "$(git -C "$WT" status --porcelain --untracked-files=no)" ] || { echo "worktree dirty"; exit 2; }
+clean "$WT" || { echo "worktree dirty (or git failed)"; exit 2; }
 [ "$(git -C "$ICON" rev-parse HEAD)" = "$ICON_SHA" ] || { echo "ICON clone not at $ICON_SHA"; exit 2; }
-[ -z "$(git -C "$ICON" status --porcelain --untracked-files=no -- src)" ] || { echo "ICON src dirty"; exit 2; }
+clean "$ICON" -- src || { echo "ICON src dirty (or git failed)"; exit 2; }
 [ "$(sha256sum < "$ICON/$MODF" | cut -d' ' -f1)" = "$MODF_SHA256" ] || { echo "scheme file sha256 mismatch"; exit 2; }
 [ "$(git -C "$FS" rev-parse HEAD)" = "$FS_SHA" ] || { echo "fortran-support not at $FS_SHA"; exit 2; }
-[ -z "$(git -C "$FS" status --porcelain --untracked-files=no)" ] || { echo "fortran-support dirty"; exit 2; }
+clean "$FS" || { echo "fortran-support dirty (or git failed)"; exit 2; }
 [ "$(git -C "$IM" rev-parse HEAD)" = "$IM_SHA" ] || { echo "iconmath not at $IM_SHA"; exit 2; }
-[ -z "$(git -C "$IM" status --porcelain --untracked-files=no)" ] || { echo "iconmath dirty"; exit 2; }
+clean "$IM" || { echo "iconmath dirty (or git failed)"; exit 2; }
 mkdir -p "$OUT/src/oracle" "$OUT/src/r8k" "$OUT/bank"
 : > "$OUT/failures.txt"
 fail() { echo "GATE FAILED: $*" | tee -a "$OUT/failures.txt"; }
@@ -82,7 +86,11 @@ awk 'NR == FNR {a[FNR] = $0; next} a[FNR] != $0 {print FNR ": " a[FNR] "  ->  " 
 nlit=$(wc -l < "$OUT/bank/literals_r8k.txt")
 [ "$nlit" = "$N_LITERALS" ] && [ "$(wc -l < "$SRC_O")" = "$(wc -l < "$SRC_K")" ] \
   || { echo "r8k literal edit changed $nlit lines, expected $N_LITERALS"; exit 2; }
-echo "RESULT source: r8k copy adds an explicit kind 4 to $nlit literal lines (bank/literals_r8k.txt)"
+[ "$(cut -d: -f1 "$OUT/bank/literals_r8k.txt" | tr '\n' ' ' | sed 's/ $//')" = "$LITERAL_LINES" ] \
+  || { echo "r8k literal edit touched other lines than the listed ones"; exit 2; }
+awk 'NR == FNR {a[FNR] = $0; next} a[FNR] != $0 {t = $0; if (gsub(/_4/, "", t) != 1 || t != a[FNR]) bad++} END {exit bad > 0}' \
+  "$SRC_O" "$SRC_K" || { echo "an r8k edit is not exactly one appended _4"; exit 2; }
+echo "RESULT source: r8k copy appends _4 to one literal on each of the $nlit listed lines, nothing else (bank/literals_r8k.txt)"
 
 SRCS="shared/mo_kind.f90 physics_granules/common/mo_granules_kind.f90
 physics_granules/common/mo_granules_phys.f90 shared/mo_physical_constants.f90
@@ -125,17 +133,22 @@ done
 $PY "$PV/run_oracle.py" compare "$OUT/fix_oracle" "$OUT/fix_cov" 2>&1 | tee "$OUT/compare_cov.log" || fail "oracle vs cov"
 $PY "$PV/run_oracle.py" compare "$OUT/fix_oracle" "$OUT/fix_r8k" 2>&1 | tee "$OUT/compare_r8k.log" || fail "oracle vs r8k"
 $PY "$PV/run_oracle.py" compare --sp "$OUT/fix_oracle" "$OUT/fix_r8" 2>&1 | tee "$OUT/compare_r8.log" || fail "oracle vs r8 (sp set)"
-# controls that the two gates can fail: the plain comparison must reject r8, the sp gate must reject r8k
-if $PY "$PV/run_oracle.py" compare "$OUT/fix_oracle" "$OUT/fix_r8" > "$OUT/control_plain.log" 2>&1; then
-  fail "the bitwise comparison accepted the r8 build"
-else echo "RESULT control: the bitwise comparison rejects oracle vs r8 ($(tail -1 "$OUT/control_plain.log" | sed 's/.*: //'))"; fi
-if $PY "$PV/run_oracle.py" compare --sp "$OUT/fix_oracle" "$OUT/fix_r8k" > "$OUT/control_sp.log" 2>&1; then
-  fail "the sp gate accepted the r8k build"
-else echo "RESULT control: the sp gate rejects oracle vs r8k ($(tail -1 "$OUT/control_sp.log" | sed 's/.*-> //' | cut -c1-60))"; fi
+# controls that the two gates can fail: the plain comparison must reject r8, the sp gate must reject r8k,
+# each with its own verdict line (a crash is not a rejection)
+rc=0; $PY "$PV/run_oracle.py" compare "$OUT/fix_oracle" "$OUT/fix_r8" > "$OUT/control_plain.log" 2>&1 || rc=$?
+if [ "$rc" = 1 ] && tail -1 "$OUT/control_plain.log" | grep -q -- '-> NOT BITWISE$'; then
+  echo "RESULT control: the bitwise comparison rejects oracle vs r8 ($(tail -1 "$OUT/control_plain.log" | sed 's/.*: //'))"
+else fail "control: the bitwise comparison did not reject the r8 build with a verdict (rc=$rc)"; fi
+rc=0; $PY "$PV/run_oracle.py" compare --sp "$OUT/fix_oracle" "$OUT/fix_r8k" > "$OUT/control_sp.log" 2>&1 || rc=$?
+if [ "$rc" = 1 ] && tail -1 "$OUT/control_sp.log" | grep -q -- '-> SP SET MISMATCH'; then
+  echo "RESULT control: the sp gate rejects oracle vs r8k ($(tail -1 "$OUT/control_sp.log" | sed 's/.*-> //' | cut -c1-60))"
+else fail "control: the sp gate did not reject the r8k build with a verdict (rc=$rc)"; fi
 if [ -d "$PV/banked/fixtures" ]; then   # the banked outputs must not move
   $PY "$PV/run_oracle.py" compare "$OUT/fix_oracle" "$PV/banked/fixtures" 2>&1 | tee "$OUT/compare_banked.log" || fail "banked fixtures moved"
+elif [ "${FIRST_BANK:-}" = 1 ]; then
+  echo "RESULT banked: FIRST_BANK=1, nothing banked in this commit yet"
 else
-  echo "RESULT banked: no banked fixtures in this commit yet"
+  fail "no banked fixtures in this commit (FIRST_BANK=1 is for the first banking run only)"
 fi
 
 # --- coverage, MIN/MAX operand order, run-time libm calls ---------------------------------------
@@ -150,12 +163,21 @@ OBJ=$OUT/build_oracle/obj/mo_cpl_aerosol_microphys.o
     {buf[n++ % 7] = $0}
     /\t(max|min)sd / {print "== " fn; for (i = (n > 7 ? n - 7 : 0); i < n; i++) print buf[i % 7]}'
 } > "$OUT/bank/minmax_sites.txt"
-{ echo "# gfortran 10.2 -O0 oracle object (job ${SLURM_JOB_ID:-manual}): external calls per routine (count), without"
-  echo "# the gfortran run-time and module procedures: what is NOT here was folded at compile time."
+{ echo "# gfortran 10.2 -O0 oracle object (job ${SLURM_JOB_ID:-manual}): external call SITES emitted per routine (count of"
+  echo "# sites, not of executed calls), without the gfortran run-time and module procedures: an intrinsic that is"
+  echo "# NOT here was folded at compile time."
   objdump -dr "$OBJ" | awk '/^[0-9a-f]+ <.*>:$/ {fn = $2} /R_X86_64_PLT32/ {split($NF, a, "-"); c[fn " " a[1]]++}
     END {for (k in c) print k, c[k]}' | grep -v -E ' (_gfortran_|__)' | sort
 } > "$OUT/bank/libm_calls.txt"
 echo "RESULT sites: $(grep -c '^==' "$OUT/bank/minmax_sites.txt") maxsd/minsd sites, $(grep -vc '^#' "$OUT/bank/libm_calls.txt") routine/callee pairs"
+
+if [ -d "$PV/banked" ]; then   # the banked listings must be what this run produces (job-id header lines aside)
+  nt=0
+  for f in coverage.txt literals_r8k.txt minmax_sites.txt libm_calls.txt; do
+    cmp -s <(grep -v '^#' "$OUT/bank/$f") <(grep -v '^#' "$PV/banked/$f") || { fail "banked $f differs from this run"; nt=$((nt + 1)); }
+  done
+  echo "RESULT banked text: $nt of 4 banked listings differ from this run"
+fi
 
 # --- what gets banked ---------------------------------------------------------------------------
 mkdir -p "$OUT/bank/fixtures"

@@ -3,9 +3,10 @@ scripts/cluster/icon_physics/build_run_aerosol_cloud_number_oracle.sbatch).
 
   fixtures LIB OUT_DIR        run every case of fixtures.py; bank the inputs as passed (in_*) and the
                               buffers read back (out_*) in OUT_DIR/<name>.npz, plus meta.json
-  compare DIR_A DIR_B [--sp]  bitwise comparison of every banked output of two runs.  With --sp
-                              (plain -fdefault-real-8 control): the set of arrays that differ must
-                              be exactly the outputs tagged sp in fixtures.py
+  compare DIR_A DIR_B [--sp]  bitwise comparison of every banked output of two runs; the case list,
+                              meta.json, the key sets, the inputs, shapes and dtypes must agree.
+                              With --sp (plain -fdefault-real-8 control): the set of arrays that
+                              differ must be exactly the outputs tagged sp in fixtures.py
   coverage GCOV SCHEME_JSON   never-executed lines and untaken branches per routine of the table
 
 Verdict lines start with RESULT.  Bitwise = identical bytes, shape and dtype."""
@@ -66,29 +67,40 @@ def cmd_compare(a, b, sp):
     if not na or na != nb:
         print(f"RESULT compare {a.name} vs {b.name}: FILE SETS DIFFER or empty")
         return 1
-    meta = json.loads((a / "meta.json").read_text())
+    meta, meta_b = (json.loads((d / "meta.json").read_text()) for d in (a, b))
+    wrong = []                                   # structural mismatches: always a failure
+    if meta != meta_b or sorted(meta) != sorted(f[:-4] for f in na):
+        print("  meta.json: the two runs differ, or it does not describe exactly the banked cases")
+        wrong.append("meta.json")
     n = nbad = 0
-    differ, wrong = set(), []
+    differ = set()                               # arrays of equal shape and dtype whose bytes differ
     for fa in sorted(a.glob("*.npz")):
         za, zb = np.load(fa), np.load(b / fa.name)
-        keys = {k for k in za.files if k.startswith("out_")}
-        if keys != {k for k in zb.files if k.startswith("out_")} or not keys:
-            print(f"  {fa.stem}: output key sets differ or empty")
+        keys = sorted(k for k in za.files if k.startswith("out_"))
+        if set(za.files) != set(zb.files) or not keys:
+            print(f"  {fa.stem}: key sets differ or no output")
             wrong.append(fa.stem)
             continue
         if any(not same(za[k], zb[k]) for k in za.files if k.startswith("in_")):
             print(f"  {fa.stem}: INPUTS differ")
             wrong.append(fa.stem)
-        for k in sorted(keys):
+        for k in keys:
             n += 1
-            if not same(za[k], zb[k]):
+            x, y = za[k], zb[k]
+            if x.shape != y.shape or x.dtype != y.dtype:
+                nbad += 1
+                wrong.append(f"{fa.stem}:{k[4:]}")
+                print(f"  {fa.stem} {k}: shape or dtype differs ({x.shape} {x.dtype} vs {y.shape} {y.dtype})")
+            elif not same(x, y):
                 nbad += 1
                 differ.add(f"{fa.stem}:{k[4:]}")
-                x, y = za[k].astype(float), zb[k].astype(float)
-                cells = x != y
-                rel = np.abs(x - y)[cells] / np.maximum(np.abs(x[cells]), np.abs(y[cells]))
-                print(f"  {fa.stem} {k}: NOT bitwise ({int(cells.sum())} of {x.size} cells, max rel diff {rel.max():.3e})")
+                cells = x != y                   # can be empty: signed zeros differ in bytes only
+                rel = (np.abs(x - y)[cells] / np.maximum(np.abs(x[cells]), np.abs(y[cells]))).max() if cells.any() else 0.0
+                print(f"  {fa.stem} {k}: NOT bitwise ({int(cells.sum())} of {x.size} cells differ in value,"
+                      f" max rel diff {rel:.3e})")
     head = f"RESULT compare {a.name} vs {b.name}: {n - nbad}/{n} output arrays bitwise equal"
+    if wrong:
+        head += f"; STRUCTURE MISMATCH in {wrong}"
     if not sp:
         ok = nbad == 0 and not wrong
         print(head + (" -> BITWISE" if ok else " -> NOT BITWISE"))

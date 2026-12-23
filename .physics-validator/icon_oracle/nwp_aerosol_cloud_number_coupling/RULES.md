@@ -19,8 +19,8 @@ existing in the repository was changed.
 | decision | routines |
 |---|---|
 | to port, 12 | `nccn_lookupcreate_segalkhain_4D` (:217), `nccn_lookupcreate_segalkhain_2D` (:653), `interpol_nccn_segalkhain_4D` (:711), `interpol_nccn_segalkhain_2D` (:769), `specccn_segalkhain_cams` (:1059), `specccn_segalkhain_simple` (:1191), `ncn_from_tau_aerosol_speccnconst` (:1333), `calc_cdnc_from_cloud_num` (:1682), and the four thin dispatchers `init_cloud_num_cdnc` (:90), `update_cloud_num` (:144), `calc_cloud_num_cdnc` (:178), `lookupcreate_segalkhain` (:701) (vote A1i) |
-| already ported, not ported again, 3 | `ice_nucleation_cooper` (:1553), `ice_nucleation_demott` (:1583), `ncn_from_tau_aerosol_speccnconst_dust` (:1455): they are `_cooper`, `_demott`, `_dust` of `packages/atmosphere/legoesm/atmosphere/physics/microphysics/icon_effective_radius.py`, bitwise there against this module built with gfortran 8.5, reached only through `mo_reff_main` (`../effective_radius/port/RULES.md`). This oracle adds direct gfortran 10.2 calls of the three (vote A1iii) |
-| not applicable, dead code, 4 | `specccn_segalkhain` (:816) with its CONTAINed `height_profile_simple` (:1028) and `height_profile` (:1038), and `ncn_from_tau_aerosol` (:1224): no caller anywhere in `src/` at the pinned commit (grep of every public name over `src/`, and of every `CALL` inside the module). Same convention as the inventory rows "N/A dead code (RV2)". No fixtures (vote A1iv) |
+| already ported, not ported again, 3 | `ice_nucleation_cooper` (:1553), `ice_nucleation_demott` (:1583), `ncn_from_tau_aerosol_speccnconst_dust` (:1455): they are `_cooper`, `_demott`, `_dust` of `packages/atmosphere/legoesm/atmosphere/physics/microphysics/icon_effective_radius.py`, bitwise there against this module built with gfortran 8.5 (`../effective_radius/port/RULES.md`); that oracle exercises them only through `mo_reff_main`. In ICON they are also called from `mo_nwp_gscp_interface.f90:350-410`. This oracle adds direct gfortran 10.2 calls of the three (vote A1iii) |
+| not applicable, dead code, 4 | `specccn_segalkhain` (:816) with its CONTAINed `height_profile_simple` (:1028) and `height_profile` (:1038), and `ncn_from_tau_aerosol` (:1224). `specccn_segalkhain` and `ncn_from_tau_aerosol` have no caller anywhere in `src/` at the pinned commit (grep of the names over `src/` and of every `CALL` inside the module); `height_profile_simple` is called only from inside the dead `specccn_segalkhain` (:928-1005), `height_profile` from nowhere. Same convention as the inventory rows "N/A dead code (RV2)". No fixtures (vote A1iv) |
 | not applicable, PROPOSED, 1 | `aerosol_prepare_inas_dust` (:1620): called only inside `#ifndef _OPENACC / #ifdef __ICON_ART` for `icpl_aero_ice == 3` with ICON-ART dust tracers (`mo_nwp_gscp_interface.f90:367-383`); the repository's cloudice2mom port has no external-dust arm. Leaving physics out is the coordinator's call, so it is listed OPEN; the oracle banks fixtures for it so a later port needs no new oracle (vote A1v) |
 
 Facts about reachability in ICON, read from the callers (they matter for wiring, which is not part of this work):
@@ -68,9 +68,20 @@ precision in ICON's build and become double under `-fdefault-real-8`. So the pla
 equal wherever such a literal is not exactly representable; it differs in 22 of 94 arrays by at most 6.5e-8
 relative, and those 22 are exactly the arrays predicted in advance. The r8k control gives those literals (and
 only those: the job counts 48 edited lines) an explicit single kind and is bitwise equal on all 94 arrays.
-Together: on every path the fixtures execute, the list in `banked/literals_r8k.txt` is the complete list of
-literals whose precision matters, and nothing else in the module depends on the default real kind. The list
-is complete only for executed code (codex, vote A4).
+Together: for the 43 banked calls, pinning the 48 lines of `banked/literals_r8k.txt` removes every effect of
+the default real kind, so on those inputs no other literal's precision matters. The list is sufficient, not
+minimal (the five `sulfrac = 1.0` lines are exact in both kinds, and most `r2` values are clipped to the
+table range before use), and it says nothing about code or inputs the fixtures do not execute (codex and GLM,
+review round 1). The job checks that the edit touches exactly the listed lines and appends exactly one `_4`
+on each.
+
+The job also checks that its gates can fail: the plain bitwise comparison must reject the r8 build and the
+literal-set gate must reject the r8k build, each with its verdict line (a crash does not count); and it
+compares the fresh outputs with `banked/fixtures` (case list, `meta.json`, key sets, inputs, shapes, dtypes,
+bytes) and the four banked listings with the fresh ones. A commit without banked fixtures fails unless
+`FIRST_BANK=1`. `run_oracle.py compare` was shown to reject seven planted changes of a copy of the bank
+(one output moved by 1 ulp, an output stored as float32, `+0.0` replaced by `-0.0`, a changed input, an
+extra key, an edited `meta.json`, a missing file): each returned 1 with its verdict line.
 
 Instrument check (printed by `run_oracle.py fixtures`, not a gate): on the 1200 non-zero nodes of the 4-D
 table the compiled interpolation returns MIN(table value, N_CN) to 6.33e-15 relative, the 120 zero nodes
@@ -155,8 +166,10 @@ and in the Tegen profile `z0 = MAX(3000, surface height)` and `IF (z <= z0)`, wh
 
 ## UNCOVERED (coverage build of job 11922632, `gcov -b -c`, `banked/coverage.txt`)
 
-Routines to port and the three already ported: every executable line was executed except the ones below;
-every source-level IF had both outcomes.
+The coverage build returns bit-identical outputs, so this listing comes from a run that gave the banked
+results. Routines to port and the three already ported: every executable line was executed except the ones
+below; every source-level IF had both outcomes except the unreachable one at :1161 (with the IF nested in it
+at :1162).
 
 | where | what | why |
 |---|---|---|
@@ -201,6 +214,29 @@ header says so); codex A1iv "height_profile_simple is transitively dead" (the ro
 Implementation details inside voted options: the PUBLIC statement replaces blank line 21 instead of being
 added as a new line (A2: the vote text said "one inserted line"; the difference keeps ICON's line numbers);
 `libm_calls.txt` also lists `malloc` / `free` / `memcpy` call sites.
+
+## Review record
+
+Stage A had one review of the harness by both reviewers (the SHIP round on the final commit of the whole
+scheme belongs to stage E). Prompts and answers: `icon_port_jobs/scope2/nwp_aerosol_cloud_number_coupling/review/`.
+
+Round 1, commit e1989ad5ba. GLM part 1 (wrapper against the ICON signatures, ctypes order, optional
+arguments, kinds, shapes): no defect, SHIP. GLM part 2 and codex (job 11922644) on the gates: FIX. Every
+finding was checked before any change:
+
+| finding | by | checked | outcome |
+|---|---|---|---|
+| a control credited any non-zero exit, also a crash | both | read the job file: true | the controls now require exit 1 and the verdict line |
+| `compare` crashes when bytes differ but values compare equal (`-0.0` / `+0.0`) | both | planted `-0.0` in a copy of the bank: the old code raised on an empty selection | fixed; the planted case now returns NOT BITWISE |
+| a wrong dtype or shape of a tagged output could pass the `--sp` gate as a "difference" | codex | read the code: true | structure mismatches are a separate, always fatal class; planted float32 output is rejected by both modes |
+| the banked comparison ignored the bank's `meta.json` and extra keys; a missing bank only printed a notice | codex (blocker), GLM | read the code: true | `meta.json`, key sets and the case list are compared; a missing bank fails unless `FIRST_BANK=1`; the four listings are compared too |
+| cleanliness checks pass if `git status` itself fails | codex | read the code: true (`[ -z "$(failing command)" ]`) | `clean()` returns failure when git fails |
+| "48 edited lines" was a count only | GLM | true | the job checks the line numbers and that each edit is one appended `_4` |
+| RULES.md: "reached only through mo_reff_main" and "no caller" read as statements about ICON; completeness and "every IF had both outcomes" overstated | both | true as worded | reworded in Scope, The oracle, UNCOVERED |
+| the banked job predates the controls and the banked comparison | codex (note) | true for job 11922632 | jobs 11922643 and the final one below ran them |
+
+No finding concerned the wrapper, the fixtures, the tags or the banked arrays; the banked files are unchanged
+since job 11922632.
 
 ## OPEN FOR COORDINATOR
 
