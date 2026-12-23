@@ -78,11 +78,11 @@ awk -v l="$PUBLIC_LINE" 'NR == 21 {print l; next} {print}' "$ICON/$MODF" > "$SRC
   || { echo "oracle module source differs from ICON beyond line 21"; exit 2; }
 echo "RESULT source: oracle module = ICON file (sha256 ${MODF_SHA256:0:16}) with line 21 (blank) -> PUBLIC statement, all other lines identical"
 sed -E "${LITERALS[@]}" "$SRC_O" > "$SRC_K"
-diff "$SRC_O" "$SRC_K" | grep '^[<>]' > "$OUT/bank/literals_r8k.diff" || true
-nlit=$(grep -c '^>' "$OUT/bank/literals_r8k.diff" || true)
+awk 'NR == FNR {a[FNR] = $0; next} a[FNR] != $0 {print FNR ": " a[FNR] "  ->  " $0}' "$SRC_O" "$SRC_K" > "$OUT/bank/literals_r8k.txt"
+nlit=$(wc -l < "$OUT/bank/literals_r8k.txt")
 [ "$nlit" = "$N_LITERALS" ] && [ "$(wc -l < "$SRC_O")" = "$(wc -l < "$SRC_K")" ] \
   || { echo "r8k literal edit changed $nlit lines, expected $N_LITERALS"; exit 2; }
-echo "RESULT source: r8k copy adds an explicit kind 4 to $nlit literal lines (bank/literals_r8k.diff)"
+echo "RESULT source: r8k copy adds an explicit kind 4 to $nlit literal lines (bank/literals_r8k.txt)"
 
 SRCS="shared/mo_kind.f90 physics_granules/common/mo_granules_kind.f90
 physics_granules/common/mo_granules_phys.f90 shared/mo_physical_constants.f90
