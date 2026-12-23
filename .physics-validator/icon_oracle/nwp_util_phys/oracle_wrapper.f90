@@ -7,6 +7,7 @@ MODULE oracle_wrapper
   USE iso_c_binding,             ONLY: c_int, c_double
   USE mo_kind,                   ONLY: wp
   USE mo_parallel_config,        ONLY: nproma
+  USE mo_granules_phys,          ONLY: init_satpres_coeffs
   USE mo_model_domain,           ONLY: t_patch
   USE mo_nonhydro_types,         ONLY: t_nh_prog, t_nh_diag, t_nh_metrics
   USE mo_nwp_phy_types,          ONLY: t_nwp_phy_diag, t_nwp_phy_tend
@@ -28,6 +29,14 @@ CONTAINS
   INTEGER(c_int) FUNCTION oracle_wp_ok() BIND(C, name='oracle_wp_ok')
     oracle_wp_ok = MERGE(1_c_int, 0_c_int, wp == c_double)
   END FUNCTION oracle_wp_ok
+
+  ! ICON's start-up call (mo_atmo_nonhydrostatic.f90:331): sets the saturation-pressure coefficients that
+  ! sat_pres_water / sat_pres_ice read (module variables, zero before).  itype = itype_satpres_coeffs
+  ! (1 = DWD, the namelist default; 2 = IFS).  Returns ICON's error code (0 = ok).
+  INTEGER(c_int) FUNCTION oracle_init_satpres(itype) BIND(C, name='oracle_init_satpres')
+    INTEGER(c_int), VALUE, INTENT(IN) :: itype
+    oracle_init_satpres = init_satpres_coeffs(itype)
+  END FUNCTION oracle_init_satpres
 
   ! nwp_dyn_gust (elemental) with the three tuning variables it reads from mo_nwp_tuning_config
   SUBROUTINE oracle_dyn_gust(n, itune, gust_factor, gustsso_lim, u_10m, v_10m, tcm, u1, v1, u_env, v_env, &

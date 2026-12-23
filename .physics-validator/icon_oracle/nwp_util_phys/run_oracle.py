@@ -35,17 +35,23 @@ def F(x):
 
 
 def ptr(a):
-    assert a.flags.f_contiguous and a.dtype == np.float64
+    gate(a.flags.f_contiguous and a.dtype == np.float64, "float64 Fortran-contiguous array expected")
     return a.ctypes.data_as(P)
 
 
 def iptr(a):
-    assert a.flags.f_contiguous and a.dtype == np.int32
+    gate(a.flags.f_contiguous and a.dtype == np.int32, "int32 Fortran-contiguous array expected")
     return a.ctypes.data_as(P)
 
 
 def filled(*shape):
     return np.full(shape, SENT, order="F")
+
+
+def gate(cond, what):
+    """Hard gate of the harness (X2): unlike ``assert`` it cannot be switched off by ``python -O``."""
+    if not cond:
+        raise SystemExit(f"HARNESS GATE FAILED: {what}")
 
 
 # ------------------------------------------------------------------ one function per banked file
@@ -62,9 +68,11 @@ def run_gusts(lib):
               itune_gust_diag=np.array([c[1] for c in fxm.GUST_CASES], dtype=np.int32),
               tune_gust_factor=np.array([c[2] for c in fxm.GUST_CASES]),
               tune_gustsso_lim=np.array([c[3] for c in fxm.GUST_CASES]), nspecial=nspecial)
-    assert out["vgust_itune0_lim100"].tobytes() == out["vgust_itune1_lim100"].tobytes()   # W1: CASE default
-    assert out["vgust_itune5_lim100"].tobytes() != out["vgust_itune1_lim100"].tobytes()   # ocean shift active
-    assert out["vgust_itune3_lim20_fac7p25"].tobytes() != out["vgust_itune3_lim20"].tobytes()
+    g = {k[6:]: v.tobytes() for k, v in out.items() if k.startswith("vgust_")}
+    gate(g["itune0_lim100"] == g["itune1_lim100"], "itune 0 takes CASE default like itune 1 (W1)")
+    gate(g["itune5_lim100"] != g["itune1_lim100"], "itune 5 has the ocean shift (W1)")
+    gate(g["itune3_lim20_fac7p25"] != g["itune3_lim20"], "tune_gust_factor is read (W2)")
+    gate(len(set(g.values())) == len(g) - 1, "every other gust case differs from every other")
     return fx, st, out
 
 
@@ -73,7 +81,7 @@ def run_con_gust(lib):
     a = [F(fx[k]) for k in ("u_850", "u_950", "v_850", "v_950")]
     out = {"vgust_con": filled(a[0].size)}
     lib.oracle_con_gust(I(a[0].size), *map(ptr, a), ptr(out["vgust_con"]))
-    assert (out["vgust_con"] == 0.0).any() and (out["vgust_con"] > 0.0).any()
+    gate((out["vgust_con"] == 0.0).any() and (out["vgust_con"] > 0.0).any(), "con_gust on both sides of its clip")
     return fx, dict(nspecial=nspecial), out
 
 
@@ -81,8 +89,10 @@ def run_humidity(lib):
     fx = fxm.humidity_inputs()
     ncol, nlev = fx["temp"].shape
     t, q, e, p = (F(fx[k]) for k in ("temp", "qv", "exner", "pres"))
-    out = {"rel_hum": filled(ncol, nlev), "vap_pres": filled(ncol, nlev)}
-    lib.oracle_rel_hum(I(ncol * nlev), ptr(t), ptr(q), ptr(e), ptr(out["rel_hum"]))
+    st = dict(itype_satpres_coeffs=np.array([1, 2], dtype=np.int32), sub_slev=3, sub_elev=10, sub_istart=3,
+              sub_iend=ncol - 2)
+    sub = (st["sub_slev"], st["sub_elev"], st["sub_istart"], st["sub_iend"])
+    out = {"vap_pres": filled(ncol, nlev)}
     lib.oracle_vap_pres(I(ncol * nlev), ptr(q), ptr(p), ptr(out["vap_pres"]))
 
     def field(variant, lclip, slev, elev, istart, iend):
@@ -90,24 +100,33 @@ def run_humidity(lib):
         lib.oracle_rel_hum_field(I(ncol), I(nlev), I(variant), I(lclip), I(slev), I(elev), I(istart), I(iend),
                                  ptr(t), ptr(q), ptr(e), ptr(o))
         return o
-    st = dict(sub_slev=3, sub_elev=10, sub_istart=3, sub_iend=ncol - 2)
-    sub = (st["sub_slev"], st["sub_elev"], st["sub_istart"], st["sub_iend"])
-    out["rh_wmo"] = field(0, -1, 0, 0, 1, ncol)
-    out["rh_ifs"] = field(1, -1, 0, 0, 1, ncol)                 # opt_lclip absent
-    out["rh_ifs_noclip"] = field(1, 0, 0, 0, 1, ncol)           # opt_lclip = .FALSE.
-    out["rh_ifs_clip"] = field(1, 1, 0, 0, 1, ncol)             # opt_lclip = .TRUE.
-    out["rh_wmo_sub"] = field(0, -1, *sub)
-    out["rh_ifs_clip_sub"] = field(1, 1, *sub)
-    # harness controls: the field routine is the elemental function; absent opt_lclip is .FALSE.; the clip bites;
-    # the sub-range writes exactly its levels and columns
-    assert out["rel_hum"].tobytes() == out["rh_wmo"].tobytes()
-    assert out["rh_ifs"].tobytes() == out["rh_ifs_noclip"].tobytes()
-    assert (out["rh_ifs"] > 100.0).any() and out["rh_ifs_clip"].max() == 100.0
-    assert (out["rh_ifs"] != out["rh_wmo"]).any() and (out["rh_ifs"] == out["rh_wmo"]).any()
     inside = np.zeros((ncol, nlev), dtype=bool)
     inside[sub[2] - 1:sub[3], sub[0] - 1:sub[1]] = True
-    for k, full in (("rh_wmo_sub", "rh_wmo"), ("rh_ifs_clip_sub", "rh_ifs_clip")):
-        assert (out[k][~inside] == SENT).all() and (out[k][inside] == out[full][inside]).all()
+    for itype in (1, 2):                                        # X1: both coefficient sets of init_satpres_coeffs
+        gate(lib.oracle_init_satpres(I(itype)) == 0, "init_satpres_coeffs error code")
+        o = {"rel_hum": filled(ncol, nlev)}
+        lib.oracle_rel_hum(I(ncol * nlev), ptr(t), ptr(q), ptr(e), ptr(o["rel_hum"]))
+        o["rh_wmo"] = field(0, -1, 0, 0, 1, ncol)
+        o["rh_ifs"] = field(1, -1, 0, 0, 1, ncol)               # opt_lclip absent
+        o["rh_ifs_noclip"] = field(1, 0, 0, 0, 1, ncol)         # opt_lclip = .FALSE.
+        o["rh_ifs_clip"] = field(1, 1, 0, 0, 1, ncol)           # opt_lclip = .TRUE.
+        o["rh_wmo_sub"] = field(0, -1, *sub)
+        o["rh_ifs_clip_sub"] = field(1, 1, *sub)
+        # harness identities (X2 iii): the field routine is the elemental function; absent opt_lclip is .FALSE.;
+        # the clip bites; the sub-range writes exactly its levels and columns
+        gate(o["rel_hum"].tobytes() == o["rh_wmo"].tobytes(), "elemental rel_hum == wmo field routine")
+        gate(o["rh_ifs"].tobytes() == o["rh_ifs_noclip"].tobytes(), "absent opt_lclip == .FALSE.")
+        gate((o["rh_ifs"] > 100.0).any() and (o["rh_ifs"] < 100.0).any(), "rh_ifs on both sides of 100")
+        gate(o["rh_ifs_clip"].tobytes() == np.where(o["rh_ifs"] > 100.0, 100.0, o["rh_ifs"]).tobytes(),
+             "clip == 100 exactly where rh_ifs > 100, untouched elsewhere")
+        gate((o["rh_ifs"] != o["rh_wmo"]).any() and (o["rh_ifs"] == o["rh_wmo"]).any(),
+             "ifs and wmo agree above t3 and differ below")
+        for k, full in (("rh_wmo_sub", "rh_wmo"), ("rh_ifs_clip_sub", "rh_ifs_clip")):
+            gate((o[k][~inside] == SENT).all() and (o[k][inside] == o[full][inside]).all(),
+                 "the sub-range writes exactly its levels and columns")
+        out.update({f"{k}_satpres{itype}": v for k, v in o.items()})
+    gate(lib.oracle_init_satpres(I(1)) == 0, "init_satpres_coeffs error code")      # back to the namelist default
+    gate(out["rel_hum_satpres1"].tobytes() != out["rel_hum_satpres2"].tobytes(), "the coefficient set is read (X1)")
     return fx, st, out
 
 
@@ -132,9 +151,10 @@ def run_virtual_temp(lib):
               present_qc_qi_qr_qs_qg_qh=np.array(list(fxm.VT_SETS.values()), dtype=np.int32))
     # harness controls: absent arguments are absent (qv = 0 and no condensate passed gives temp back bit for
     # bit); the last block is written up to npromz_c only
-    assert out["temp_v_qv"][0, 0, 0] == fx["temp"][0, 0, 0]
-    assert (out["temp_v_twomom"][dims[3]:, :, -1] == SENT).all() and (out["temp_v_twomom"][:, :, 0] != SENT).all()
-    assert len({o.tobytes() for o in out.values()}) == len(out)
+    gate(out["temp_v_qv"][0, 0, 0] == fx["temp"][0, 0, 0], "qv = 0 and no condensate passed returns temp")
+    gate((out["temp_v_twomom"][dims[3]:, :, -1] == SENT).all() and (out["temp_v_twomom"][:, :, 0] != SENT).all(),
+         "the last block is written up to npromz_c only")
+    gate(len({o.tobytes() for o in out.values()}) == len(out), "the five argument sets give five results")
     return fx, st, out
 
 
@@ -175,10 +195,11 @@ def run_phytend(lib, name):
         want = dict(untouched=(g <= 1).sum(), rain_reduced=(g == 2).sum(),
                     rain_gone_snow_reduced=(g == 3).sum(), both_gone=(g == 4).sum())
         print(f"  {name}: precipitation correction columns {cat}")
-        if cat != want:
+        if cat != want or min(want.values()) == 0:
             raise SystemExit(f"case {name}: column groups did not reach their branches: {cat} != {want}")
     else:
-        assert (out["rain_con_rate_corr"] == SENT).all() and (out["snow_con_rate_corr"] == SENT).all()
+        gate((out["rain_con_rate_corr"] == SENT).all() and (out["snow_con_rate_corr"] == SENT).all(),
+             "without convection the corrected rates are not written")
     return fx, st, out
 
 
@@ -200,9 +221,9 @@ def run_inversion(lib):
     found = out["k_inversion"] < nlev
     print("  inversion: columns with an inversion, by engineered type 0..7:",
           [int(found[k::8].sum()) for k in range(8)], "of", ncol // 8, "each")
-    assert found.any() and not found.all()
-    assert (out["partial_k_inversion"][[0, 1, -2, -1]] == ISENT).all()
-    assert (out["partial_k_inversion"][2:-2] == out["k_inversion"][2:-2]).all()
+    gate(found.any() and not found.all(), "columns with and without an inversion")
+    gate((out["partial_k_inversion"][[0, 1, -2, -1]] == ISENT).all(), "columns outside the range are not written")
+    gate((out["partial_k_inversion"][2:-2] == out["k_inversion"][2:-2]).all(), "partial range == full range inside")
     return fx, st, out
 
 
@@ -250,7 +271,8 @@ FILES = dict(gusts=run_gusts, con_gust=run_con_gust, humidity=run_humidity, swdi
 
 def fixtures_mode(lib_path, outdir):
     lib = ctypes.CDLL(str(lib_path))
-    assert lib.oracle_wp_ok() == 1
+    gate(lib.oracle_wp_ok() == 1, "wp == c_double")
+    gate(lib.oracle_init_satpres(I(1)) == 0, "init_satpres_coeffs error code")   # ICON default itype_satpres_coeffs
     outdir = pathlib.Path(outdir)
     outdir.mkdir(parents=True, exist_ok=True)
     jobs = [(name, fn) for name, fn in FILES.items()]

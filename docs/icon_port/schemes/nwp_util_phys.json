@@ -1,0 +1,30 @@
+{
+ "scheme": "nwp_util_phys",
+ "icon_commit": "7de853356c97db40d9f57105c58e72c3bf822cb0",
+ "routines": [
+  {"file": "src/atm_phy_nwp/mo_util_phys.f90", "line": 71, "name": "nwp_dyn_gust", "ported": false, "oracle_match": false, "differentiable": false, "tested": false,
+   "note": "to port (vote V8.1): 10 m dynamic gust; oracle fixtures banked/gusts.npz (11 tuning cases incl. itune_gust_diag 0..5, tune_gust_factor 8 and 7.25, tune_gustsso_lim 100 and 20)"},
+  {"file": "src/atm_phy_nwp/mo_util_phys.f90", "line": 116, "name": "calc_ustar", "ported": false, "oracle_match": false, "differentiable": false, "tested": false,
+   "note": "to port (vote V8.1): friction velocity with the 5e-4 floor on tcm; oracle fixture banked/gusts.npz out_ustar"},
+  {"file": "src/atm_phy_nwp/mo_util_phys.f90", "line": 140, "name": "nwp_con_gust", "ported": false, "oracle_match": false, "differentiable": false, "tested": false,
+   "note": "to port (vote V8.1): convective gust from the 850-950 hPa speed difference; oracle fixture banked/con_gust.npz"},
+  {"file": "src/atm_phy_nwp/mo_util_phys.f90", "line": 166, "name": "virtual_temp", "ported": false, "oracle_match": false, "differentiable": false, "tested": false,
+   "note": "not ported - replaced by repo legoesm.thermo.density_temperature (vote V8.2 claude a / glm a only if the difference is exactly 0 / codex a); the difference is to be measured by the next stage on banked/virtual_temp.npz (5 argument sets of ICON's callers; ICON sums the condensates in the order qc, qr, qi, qs, qg, qh)"},
+  {"file": "src/atm_phy_nwp/mo_util_phys.f90", "line": 263, "name": "swdir_s", "ported": false, "oracle_match": false, "differentiable": false, "tested": false,
+   "note": "to port (vote V8.1): direct shortwave flux at the surface from net flux, albedo and diffuse flux; oracle fixture banked/swdir.npz"},
+  {"file": "src/atm_phy_nwp/mo_util_phys.f90", "line": 280, "name": "rel_hum", "ported": false, "oracle_match": false, "differentiable": false, "tested": false,
+   "note": "to port (vote V8.4 a/a/a): relative humidity in percent from temperature, specific humidity and Exner pressure with ICON's Tetens curve (reuse the repo's existing ICON port of sat_pres_water); also measure the difference to the repo thermo composition; oracle fixture banked/humidity.npz"},
+  {"file": "src/atm_phy_nwp/mo_util_phys.f90", "line": 310, "name": "rel_hum_ifs", "ported": false, "oracle_match": false, "differentiable": false, "tested": false,
+   "note": "to port (vote V8.4 a/a/a): as rel_hum with the IFS mixed-phase saturation pressure (water above t3, ice below t3-23, quadratic blend between; two branches on temperature are RULE 5 switches); PRIVATE in ICON, reached through compute_field_rel_hum_ifs; oracle fixture banked/humidity.npz"},
+  {"file": "src/atm_phy_nwp/mo_util_phys.f90", "line": 346, "name": "compute_field_rel_hum_wmo", "ported": false, "oracle_match": false, "differentiable": false, "tested": false,
+   "note": "not applicable - block and level loop over the elemental rel_hum (vote V8.5 a/a/a); compiled and run in the oracle, its output is bitwise the elemental function's"},
+  {"file": "src/atm_phy_nwp/mo_util_phys.f90", "line": 425, "name": "compute_field_rel_hum_ifs", "ported": false, "oracle_match": false, "differentiable": false, "tested": false,
+   "note": "not applicable - block and level loop over rel_hum_ifs (vote V8.5 a/a/a); its optional MIN(100, rh) clip becomes an argument of the ported rel_hum_ifs kernel (fixtures with opt_lclip absent, false and true)"},
+  {"file": "src/atm_phy_nwp/mo_util_phys.f90", "line": 517, "name": "vap_pres", "ported": false, "oracle_match": false, "differentiable": false, "tested": false,
+   "note": "not ported - replaced by repo legoesm.thermo.vapor_pressure_from_specific_humidity (vote V8.3 claude a / glm a only if the difference is exactly 0 / codex a); the difference is to be measured by the next stage on banked/humidity.npz out_vap_pres"},
+  {"file": "src/atm_phy_nwp/mo_util_phys.f90", "line": 546, "name": "tracer_add_phytend", "ported": false, "oracle_match": false, "differentiable": false, "tested": false,
+   "note": "to port (vote V8.1) as a standalone kernel: convective tracer tendencies added to rho*q, negatives clipped, clipped water taken from vapour, then from convective rain, then snow; two-moment number update through the repo's existing set_qn* ports; ART and SBM clipping; accumulations. 17 oracle cases banked/phytend_*.npz. Not covered: the call of apply_ls_forc_nudge_qv (single-column large-scale forcing, other file)"},
+  {"file": "src/atm_phy_nwp/mo_util_phys.f90", "line": 848, "name": "inversion_height_index", "ported": false, "oracle_match": false, "differentiable": false, "tested": false,
+   "note": "to port (vote V8.1): level index of the lowest inversion and of the entrainment-zone base (Van Weverberg et al. 2021); integer outputs; the lapse-rate limit is the float32 value of 2g/cpd (default-REAL variable); oracle fixtures banked/inversion*.npz"}
+ ]
+}
