@@ -106,7 +106,8 @@ def main(argv=None):
     if not tr.same_grid(data / "grid_static.npz", Path(run["data"]) / "grid_static.npz"):
         raise SystemExit(f"{data} is not on the grid the run was trained on")
     static = np.load(data / "grid_static.npz")
-    grid = tr.make_grid(static, args.precision)      # the precision evaluated
+    full = run.get("full_truncation", False)
+    grid = tr.make_grid(static, args.precision, full)      # the precision evaluated
     plev, names = static["plev_pa"], [str(c) for c in static["channels"]]
     n_plev, n_state = plev.size, len(names)
     stats = dict(np.load(run_dir / "stats.npz"))
@@ -124,7 +125,7 @@ def main(argv=None):
         project = tr.make_projection(static, stats, run["conserve_q_width"])
         budget = {"air_rel": [], "vapour_rel": [], "energy_w_m2": []}
     model, optimizer = tr.build(run, n_state, n_plev, const,
-                                tr.make_grid(static, run["precision"]), project)
+                                tr.make_grid(static, run["precision"], full), project)
     newest = sorted(run_dir.glob("epoch_*.eqx"))[-1]
     model, _, epoch = load_checkpoint(
         (model, optimizer.init(eqx.filter(model, eqx.is_array)), jnp.asarray(0)), newest)

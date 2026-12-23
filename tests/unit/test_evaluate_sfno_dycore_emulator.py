@@ -149,7 +149,12 @@ def test_scores_another_directory_on_the_same_grid_only(data, tmp_path):  # noqa
 def test_scores_model_level_data_with_the_conservation_step(native_data, tmp_path):  # noqa: F811
     root, grid = native_data
     run = tmp_path / "run"
-    trainer.main(_args(root, run, 1, "--conserve-q-width", "1e-8"))
+    trainer.main(_args(root, run, 1, "--conserve-q-width", "1e-8", "--full-truncation"))
+    static = np.load(root / "grid_static.npz")
+    fine, data_grid = (trainer.make_grid(static, "double", f) for f in (True, False))
+    assert fine.n_max == fine.n_lat - 1 > data_grid.n_max == int(static["n_max"])
+    np.testing.assert_array_equal(fine.lat, data_grid.lat)
+    np.testing.assert_array_equal(fine.lon, data_grid.lon)
     _, y = trainer.load_pair(root / "1958-01-01T00.zarr")
     w = np.broadcast_to(np.asarray(grid.weights)[:, None], y.shape[:2])
     spread = np.sqrt(np.cov(y.reshape(-1, y.shape[-1]).T.astype(np.float64), ddof=0,

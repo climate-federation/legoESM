@@ -243,12 +243,17 @@ def named_leaves(tree):
             for p, v in jax.tree.leaves_with_path(eqx.filter(tree, eqx.is_array))}
 
 
-def make_grid(static, precision):
-    """The data's Gaussian grid with transforms in ``precision``."""
+def make_grid(static, precision, full_truncation=False):
+    """The data's Gaussian grid with transforms in ``precision``; with
+    ``full_truncation`` at the highest degree its latitudes carry (n_lat - 1)
+    instead of the data's dealiased ``n_max``: the same cells, finer filters."""
     import jax.numpy as jnp
     from legoesm.grids.gaussian import create_gaussian_grid
+    n_max, rule = int(static["n_max"]), str(static["dealiasing"])
+    if full_truncation:
+        n_max, rule = static["lat_deg"].size - 1, "linear"
     return create_gaussian_grid(
-        int(static["n_max"]), dealiasing=str(static["dealiasing"]),
+        n_max, dealiasing=rule,
         run_dtype={"double": jnp.float64, "single": jnp.float32}[precision])
 
 
@@ -372,6 +377,9 @@ def main(argv=None):
     ap.add_argument("--conserve-q-width", type=float, default=None,
                     help="model-level data only, required there and recorded for the scorer: "
                     "width [kg/kg] of the positivity of vapour in the conservation step")
+    ap.add_argument("--full-truncation", action="store_true",
+                    help="spectral filters up to degree n_lat - 1 instead of the data's "
+                    "dealiased truncation")
     ap.add_argument("--gradient-checkpoint", action="store_true",
                     help="recompute each block in the backward pass (less memory, slower)")
     args = ap.parse_args(argv)
@@ -388,7 +396,7 @@ def main(argv=None):
     data, out = Path(args.data), Path(args.out_dir)
     out.mkdir(parents=True, exist_ok=True)
     static = np.load(data / "grid_static.npz")
-    grid = make_grid(static, args.precision)
+    grid = make_grid(static, args.precision, args.full_truncation)
     n_plev, n_state = static["plev_pa"].size, static["channels"].size
     if ("ak_pa" in static.files) != (args.conserve_q_width is not None):
         raise SystemExit("--conserve-q-width goes with model-level data, and only with it")
@@ -424,7 +432,7 @@ def main(argv=None):
         raise SystemExit(f"--resume: no complete run (checkpoint, run.json, stats.npz) in {out}")
     run = {**{k: v for k, v in vars(args).items()
               if k != "resume" and (k not in ("checkpoint_every_steps", "conserve_q_width",
-                                              "gradient_checkpoint") or v)},
+                                              "gradient_checkpoint", "full_truncation") or v)},
            # resolved, so a scorer elsewhere recognises the directories trained on
            "data": str(data.resolve()), "extra_data": [str(d.resolve()) for d in dirs[1:]],
            "train": [str(p.resolve()) for p in train], "validation": [str(p.resolve()) for p in val],
