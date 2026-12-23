@@ -37,16 +37,16 @@ instead of `d*d`).
 
 In ICON's call path but outside the scheme's files: the interface zeroes the diagnosed cloud ice
 after `cloud_diag` (`mo_nwp_cldcov_interface.f90:420`), and `nwp_cldcov_sanity_check`
-(:434, body :503-571; scheme `nwp_slowphys_interface_postproc`) changes `qv_tot`, `qc_tot`,
+(called at :434, subroutine :512-571; scheme `nwp_slowphys_interface_postproc`) changes `qv_tot`, `qc_tot`,
 `qi_tot`, `cc_tot` between the cloud scheme and the FSD call.
 
 Search before building (RULE 4), all in the edit tree at origin/main 5aee8e3658:
 `grep -rn -i 'cloud_diag\|calculate_fsd\|mo_fsd\|ahlgrimm' --include='*.py' packages src/legoesm
 tests .physics-validator` finds no port of either routine (the hits are the unrelated
 `cloud_diagnostic_condensate_scheme` switch, comments citing CAM's `cloud_diagnostics.F90`, a
-literature citation in `icon_graupel.py:172` and `itype_icecloud_diag`). Harness code: `cloud_cover/oracle.py`, `aes_tmx/run_oracle.py` and
-`cariolle/run_oracle.py` each bind their own library and there is no shared binding module, so
-this harness has its own short binding; the thermodynamic base columns ARE reused from
+literature citation in `icon_graupel.py:172` and `itype_icecloud_diag`). Harness code:
+`cloud_cover/oracle.py`, `aes_tmx/run_oracle.py` and `cariolle/run_oracle.py` each bind their
+own library and there is no shared binding module, so this harness has its own short binding; the thermodynamic base columns ARE reused from
 `cloud_cover/fixtures.py::base_columns`.
 
 ## Oracle
@@ -89,7 +89,7 @@ The output buffers are pre-filled with sentinels (clc -1, clwc -3, fsd -9).
   below the tie, the tie, one ulp above): `dq = 0` with `rcld = 0` (the `sig <= 0` branch:
   `SIGN(1, dq)` at zero); `dq = 0` with `rcld = 2**-10`; `q = -q_crit`; `q = zq_max` (the last
   two for the default parameters only). They are placed without the oracle: at `T = tmelt` and
-  `qc = 0` the `EXP` argument is exactly 0, so `qs = rdv*c1es/(p - o_m_rdv*c1es)` is three IEEE
+  `qc = 0` the `EXP` argument is exactly 0, so `qs = rdv*c1es/(p - o_m_rdv*c1es)` is four IEEE
   operations that numpy repeats exactly, and a whole-pascal pressure is searched for which
   `qv = qs + target` satisfies `qv - qs == target`. The fixture step fails unless the numpy
   replica of `dq` equals the target at the tie and the ORACLE OUTPUTS bracket it: `clc` 0 / 1 / 1
@@ -122,7 +122,7 @@ the sanity checks :553-566 that ICON applies before the FSD call are NOT applied
 `cldcov_koe` call did not write `qx_conv` the chain passes 0, as ICON's interface initialises
 it at :179, vote C2).
 
-Gates of the fixture step (it exits non-zero and nothing is banked otherwise): INTENT(IN)
+Gates of the fixture step (otherwise it exits non-zero and the job ends with `ORACLE_JOB_FAILED`): INTENT(IN)
 arrays unchanged; every banked value finite (A16); cells outside the assigned index ranges
 unchanged and `fsd = fsd_background` above `kstart` (B4); the tie checks above; at least one
 column whose sums differ between accumulation orders and at least one `fsd` cell that differs
@@ -152,14 +152,24 @@ Logs in `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/nwp_cloud_diag_fs
   above 30 g/kg; layer-depth clips 272 below 1 m and 822 above 500 m; detrainment ratio 3160
   below 1 / 108 above; final clip 131 cells at 0.1 / 4300 inside / 217 at 3.575.
 * Accumulation order: `RESULT order: 21 of 448 fsd cells differ between fsd_base and
-  fsd_flipped`. The first design gave 1 cell (job 11922641) and 3 (job 11922651), because the
-  detrainment ratios of the constructed columns were 1e-6..0.2.
+  fsd_flipped`. Without columns built for it the count was 1 (job 11922641); the first built
+  columns gave 3 (job 11922651), because their detrainment ratios were 2e-6..0.22.
 * Refuted on the way (job 11922641): the first chained fixture carried the cloud-cover
   harness's untouched sentinel -5 as `qx_conv` in 367 cells; `(negative)**0.4` is NaN and
   gfortran's `MAX(0, MIN(1, NaN))` returned a finite 1, so nothing looked wrong in the outputs.
   The census caught it; fixed by vote C2 and gated since.
 * `banked/`: 28 files, 571471 bytes (23 `.npz`, `meta.json`, `census.txt`, `coverage.txt`,
   `minmax_sites.txt`, `manifest.txt`).
+* Job 11922718 (commit 7657cbc789, the commit that added the banked files, node g006) rebuilt
+  everything and reproduced them: `RESULT compare fix_oracle vs banked: 253/253 arrays of 23
+  calls equal, BITWISE`, again `BITWISE` against `r8` and `cov`, `ORACLE_JOB_DONE`.
+* The gates can fail (control job 11922722 at 7657cbc789, on a copy of the banked files): one
+  output cell of `fsd_base` moved by one ulp gives `252/253 arrays of 23 calls equal, NOT
+  BITWISE` and exit status 1 (the unchanged copy: `253/253 ... BITWISE`, status 0); the qv of
+  the `dq = 0` tie cell moved by one ulp gives `tie sig0_dq0 input dq below < target == tie <
+  above: MISSED` (unchanged: all ten tie checks `ok`). The other gates of the fixture step are
+  not exercised by a control; the negative-ratio gate was written after job 11922641 had shown
+  the condition (367 cells).
 
 Things the banked OUTPUTS show that a port must reproduce and must not "repair":
 
@@ -183,7 +193,7 @@ The tables of the earlier ICON ports apply (`../graupel_1mom/port/RULES.md` R1-R
 |---|---|---|---|
 | N1 | `(...)**2` with an integer exponent: `mo_cloud_diag.f90:189`, `:196`, `mo_thdyn_functions.f90:219`, `zqtot**2` at `mo_fsd.f90:190` | gfortran 10.2 -O0: inline multiply, no call in `banked/minmax_sites.txt` | `y * y` |
 | N2 | `zqtot**3` (`mo_fsd.f90:190`) | one `__powidf2` call at :190 (libgcc: `x * (x*x)`) | `x * (x * x)` |
-| N3 | real exponents: `**0.4_wp` (:152), `**(1._wp/3._wp)`, `**1.5_wp`, `**(-0.17_wp)` (:198), `**(1/3)`, `**zu3`, `**ZU4` (:217), `**.11_wp`, `**.03_wp` (:223); `EXP` (:192, `mo_thdyn_functions.f90:103`) | `pow` x1, x3, x3, x2 and `exp` x1, x1 in the listing; `1._wp/3._wp` is folded at compile time | glibc `pow` / `exp` through the `_pow` / `_exp` hooks of the compare script |
+| N3 | real exponents: `**0.4_wp` (:152), `**(1._wp/3._wp)`, `**1.5_wp`, `**(-0.17_wp)` (:198), `**(1/3)`, `**zu3`, `**ZU4` (:217), `**.11_wp`, `**.03_wp` (:223); `EXP` (:192, `mo_thdyn_functions.f90:103`) | `pow` x1, x3, x3, x2 and `exp` x1, x1 in the listing; `1._wp/3._wp` is a constant expression (the IEEE quotient, whenever it is evaluated) | glibc `pow` / `exp` through the `_pow` / `_exp` hooks of the compare script |
 | N4 | `SIGN(1.0, dq)` (`mo_cloud_diag.f90:212`) | +1 for `dq = +0` (tie cell: `clc = 1`); `dq = -0` cannot come out of `qt - qs` | sign transfer (`copysign(1, dq)`), never `jnp.sign` (0 at 0) |
 | N5 | `ql = clc(i,j,k) * gam * dq` with `clc = 0` | left to right; gives `-0.0` for `dq < 0` | keep the product, do not replace it by a literal 0 |
 | N6 | statement-function renames `zqvap(zpsat_w(tl), pres)`, `zdqsdt(qs, tl)` | `mo_cloud_diag.f90:27-30`: `spec_humi(sat_pres_water(tl), pres)`, `dqsatdT(zqsat = qs, temp = tl)` (humidity first) | the NWP `mo_thdyn_functions` forms: `(1 + vtmpc1*qs)`, total pressure, `(T - c4les)**2` by N1 |
@@ -288,9 +298,13 @@ the unassigned `fsd` cells: `fsd` is INTENT(INOUT), so those cells are defined t
 caller's values; the harness checks it. GLM (C) asked whether the port must match the
 accumulation order bitwise: yes, the brief requires the hard form bitwise. GLM (D) asked for a
 `clc_diag /= 0.5` fixture: it exists (A8). codex (A) asked for pinned sources, kind checks,
-INTENT(IN) checks and the three-build comparison: all in the harness.
+INTENT(IN) checks and the three-build comparison: all in the harness. codex (C) asked that the
+level-flip check verify every reversed input array, not one: done.
 
-Choices of this stage, as CLAUDE.md asks: every one above is VOTED. UNASKED: none known.
+Choices of this stage, as CLAUDE.md asks: every item of the table is VOTED. UNASKED (1): which
+gates the control job 11922722 exercises and how (one ulp in one output cell; one ulp in the
+qv of one tie cell). It is a measurement on a scratch copy and changed no file; to revert it,
+ignore its log.
 Taken from the brief or the templates without a vote (not choices): gfortran 10.2 with
 `-O0 -ffp-contract=off`, the `-fdefault-real-8` control and the `--coverage` build, bitwise
 comparison, the `.npz` layout `in_*` / `out_*`, the Slurm resources of the template job files,
@@ -305,8 +319,8 @@ the conda python the other oracle jobs use.
    `nwp_cldcov_sanity_check` (scheme `nwp_slowphys_interface_postproc`). A chain test
    cloud cover -> sanity check -> FSD needs both branches merged; the two chained fixtures here
    skip the sanity check and are labelled synthetic.
-3. The RH branch (`itype_wcld = 1`) is ported although no ICON caller reaches it (vote A2,
-   3 of 3). Say so if it should be left out instead.
+3. The RH branch (`itype_wcld = 1`) has banked fixtures and is meant to be ported, although no
+   ICON caller reaches it (vote A2, 3 of 3). Say so if it should be left out instead.
 4. Two votes were 2 to 1: B2 (GLM against the computed ties) and B4 (codex wanted the
    unassigned `clc` / `clwc` cells banked as NaN).
 
@@ -317,7 +331,8 @@ Branch `feat/icon2-nwp_cloud_diag_fsd` (edit tree
 `.../_icon2_nwp_cloud_diag_fsd_job`); logs and vote files in
 `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/nwp_cloud_diag_fsd/`
 (job ids in `jobids.txt`); build output in
-`/burg-archive/glab/users/pg2328/_icon2_build/nwp_cloud_diag_fsd/out/<job id>/`.
+`/burg-archive/glab/users/pg2328/_icon2_build/nwp_cloud_diag_fsd/out/<job id>/` (about 3.5 MB per
+run; `control_11922722/` beside it is the control's scratch copy; all of it can be deleted).
 
 Done (stage A):
 
@@ -326,9 +341,11 @@ Done (stage A):
 * Oracle harness and job file; fixtures banked from job 11922702 at commit 71974b2997
   (`253/253 arrays of 23 calls equal, BITWISE` against the `-fdefault-real-8` control and
   against the coverage build; `problems: none`).
-* The banked files are re-generated and compared by the same job at the commit that adds them
-  (its id and decisive line are filled in by the next commit, which changes only this file and
-  the json note).
+* The banked files were re-generated and compared at the commit that added them: job 11922718
+  at 7657cbc789, `RESULT compare fix_oracle vs banked: 253/253 arrays of 23 calls equal,
+  BITWISE`, `ORACLE_JOB_DONE`; control job 11922722 shows the comparison and the tie check
+  failing on a one-ulp change. The commit after 7657cbc789 changes only this file and the json
+  note.
 * Coverage: every line of both routines executed; UNCOVERED list above.
 
 Next (stage B, hard port):
@@ -348,5 +365,10 @@ Next (stage B, hard port):
    `>=` at `q = zq_max` (column 0 level 10) changes a bit is not known: the two arms agree to
    rounding there. `<` for `<=` at `q = -q_crit` cannot be seen (both arms give +0 at the tie).
 4. The MIN/MAX operand order cannot be tested (UNCOVERED 2): take it from the table.
+
+To re-run the oracle job (about 20 s once it starts): `git -C <job tree> checkout --detach <sha>`
+on a pushed commit, then `sbatch -o <log> --export=ALL,WT=<job tree>,EXPECT_SHA=<sha>
+<job tree>/scripts/cluster/icon_physics/build_run_cloud_diag_fsd_oracle.sbatch`; the decisive
+lines are `RESULT compare fix_oracle vs banked: ... BITWISE` and `ORACLE_JOB_DONE`.
 
 Open votes: none. OPEN FOR COORDINATOR: the four items above.
