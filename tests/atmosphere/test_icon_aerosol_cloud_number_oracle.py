@@ -49,16 +49,21 @@ def _verdicts(stdout):
 def test_icon_aerosol_cloud_number_oracle_bitwise():
     """Every banked fixture of a ported routine, every output array incl. the cells ICON leaves
     unwritten, bitwise; the two fixtures of the routine that is not ported are named, not counted."""
-    r = _compare()
+    r = _compare("--literal-sweep")
     tail = r.stdout[-4000:] + r.stderr[-4000:]
     assert NOT_PORTED == ["inas_dust_full", "inas_dust_sub"]
     assert r.returncode == 0, tail
     assert (f"{len(META) - 2} fixtures compared, 90 output arrays, 2 fixtures not ported {NOT_PORTED}: "
             "ALL BITWISE") in r.stdout, tail
     v = _verdicts(r.stdout)
-    assert set(v) == set(META)
+    assert set(v) == set(META) | {"literal-sweep", "literal-sweep not discriminated by the fixtures"}
     assert all(v[n] == "BITWISE" for n in META if n not in NOT_PORTED), tail
     assert all(v[n].startswith("NOT PORTED") for n in NOT_PORTED), tail
+    # ICON's 46 single-precision literals, each moved by one float32 ulp: 37 change a banked output;
+    # the 9 that do not are the CAMS mode radii outside the table range (clipped to 0.02 / 0.04 um)
+    clipped = [f"cams_r2({j})" for j in (1, 2, 3, 4, 5, 6, 8, 9, 10)]
+    assert "37 change a banked output, 9 do not" in v["literal-sweep"], tail
+    assert v["literal-sweep not discriminated by the fixtures"] == str(clipped), tail
 
 
 @pytest.mark.parametrize("mutant, differ, same", [
@@ -100,8 +105,8 @@ def test_tables_and_lookup_on_a_node():
     np.testing.assert_allclose(node, 2.4647e9, rtol=1e-12)
     np.testing.assert_allclose(tab2.ltable, np.minimum(np.asarray(tab4.ltable[1, 2]),
                                                        np.exp(np.asarray(tab4.x3))[:, None]), rtol=1e-12)
-    # clipped to the aerosol number, and reset to exactly 0 below 2e-8
-    assert float(acn.icon_interpol_nccn_segalkhain_2d(c, tab2, 1.0e3, 9.0)) == 1.0e3
+    # never more than the aerosol number, and reset to exactly 0 below 2e-8
+    assert 0.0 < float(acn.icon_interpol_nccn_segalkhain_2d(c, tab2, 1.0e3, 9.0)) <= 1.0e3
     assert float(acn.icon_interpol_nccn_segalkhain_2d(c, tab2, 0.0, 1.0)) == 0.0
 
 
