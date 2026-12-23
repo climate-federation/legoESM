@@ -12,6 +12,7 @@ Every kernel runs under ``jax.jit`` with glibc ``exp``/``log``/``sin``/``cos``/`
   DIFF           it does not (max abs / rel difference, number of differing elements)
   UNWRITTEN-OK   ICON leaves the field unwritten or undefined and the port returns None
   NOT-COMPARED   the two per-tile outputs of radheat, which are not ported (RULES.md)
+  HELPER MISMATCH  a constant, a sub-step count or a sub-step time of the port is not the bank's
 
 Zenith cases are call sequences: the port carries ICON's SAVE state from call to call and is
 fed ICON's own date decoding (``dgn_time``); the sub-step count and the sub-step times of the
@@ -109,7 +110,7 @@ def bits_equal(o, p):
 
 class Report:
     def __init__(self):
-        self.n = self.bad = self.unwritten = self.tile = self.schema = 0
+        self.n = self.bad = self.unwritten = self.tile = self.schema = self.helpers = 0
 
     def array(self, tag, o, p, require_finite=True):
         """``o``: ICON where it wrote; ``p``: the port there."""
@@ -139,6 +140,8 @@ class Report:
             print(f"{tag}: PORT WRITES what ICON does not ({why})")
 
     def check(self, tag, ok, detail=""):
+        """A constant or a helper of the port (sub-step count, sub-step times) against the bank."""
+        self.helpers += 1
         if not ok:
             self.schema += 1
             print(f"{tag}: HELPER MISMATCH {detail}")
@@ -283,7 +286,8 @@ def main():
         raise SystemExit(1)
     print(f"RESULT port-vs-oracle (hard, libm={not a.no_libm}, mutant={a.mutant}): {len(files)} cases, "
           f"{rep.n} arrays compared, {rep.n - rep.bad} BITWISE, {rep.bad} differ; {rep.unwritten} fields ICON "
-          f"does not write are None in the port; {rep.tile} per-tile arrays NOT COMPARED (not ported)")
+          f"does not write are None in the port; {rep.tile} per-tile arrays NOT COMPARED (not ported); "
+          f"{rep.helpers} constant and time-helper checks equal")
     if rep.bad:
         raise SystemExit(MISMATCH_EXIT)
 
