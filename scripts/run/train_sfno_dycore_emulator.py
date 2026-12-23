@@ -432,6 +432,8 @@ def main(argv=None):
            "stats_sha256": hashlib.sha256(stats_file.read_bytes()).hexdigest(),
            "grid_static_sha256": hashlib.sha256(
                (data / "grid_static.npz").read_bytes()).hexdigest()}
+    if args.conserve_q_width is not None:
+        run["loss_on"] = "raw output"       # refuses to resume a run trained through the step
     if args.checkpoint_every_steps:
         run["shuffle_numpy_version"] = np.__version__
     if run["sh_env"]["LEGOESM_SH_GEMM_BF16"] not in ("", "0"):

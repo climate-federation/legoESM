@@ -461,6 +461,10 @@ def test_native_training_runs_resumes_and_needs_its_flag(native_data, data, tmp_
     whole = [json.loads(line)["train_loss"] for line in (out / "metrics.jsonl").read_text().splitlines()]
     (out / "epoch_0001.eqx").unlink()
     trainer.main(_args(root, out, 2, *flag, "--resume"))
+    old = {k: v for k, v in run.items() if k != "loss_on"}      # trained through the step
+    (out / "run.json").write_text(json.dumps(old))
+    with pytest.raises(SystemExit, match="differ"):
+        trainer.main(_args(root, out, 2, *flag, "--resume"))
     again = [json.loads(line)["train_loss"] for line in (out / "metrics.jsonl").read_text().splitlines()]
     assert np.all(np.isfinite(whole)) and whole == again
     with pytest.raises(SystemExit, match="model-level"):
