@@ -303,8 +303,8 @@ def uncovered_mode(manifest, gcov_files):
             body = rows[beg[0]:end[0] + 1]
             lines = [r for r in body if r[0].startswith(("#", "="))]
             executable = [r for r in body if r[0] != "-"]
-            if len(end) != 1 or not executable or not any(r[3] for r in body):
-                raise SystemExit(f"{path}: no gcov line or branch data for {name}")
+            if len(end) != 1 or not any(r[0][0].isdigit() for r in body) or not any(r[3] for r in body):
+                raise SystemExit(f"{path}: no executed line or no branch data for {name} (missing .gcda?)")
             branches = [(r, i, o) for r in body for i, o in enumerate(r[3])]
             dead = [(r, i, o) for r, i, o in branches if o.startswith(("never executed", "taken 0"))]
             total += len(lines) + len(dead)

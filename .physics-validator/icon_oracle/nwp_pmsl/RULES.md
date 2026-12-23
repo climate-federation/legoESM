@@ -83,7 +83,7 @@ Level indices are banked exactly as ICON has them: 1-based, in `1..nlev-1` (vote
 |---|---|---|---|
 | `icon_default` | 43 x 30 | ICON's (`out_kextrap_ifs`, `out_zextrap_ifs`, `out_wfac_extrap_ifs`, the same with `_dwd`, `out_kpbl1`, `out_wfacpbl1`, `out_kpbl2`, `out_wfacpbl2`) | plausible columns, ICON settings |
 | `icon_alt` | 32 x 22 | ICON's | other seed, `zpbl1/zpbl2 = 300/800`, `z_target = 100`, `extrapol_dist = -300` |
-| `thresholds` | 268 x 6 | hand-set (`in_kextrap`, `in_wfac_extrap`, `in_zextrap`, `in_kpbl1`, `in_wfacpbl1`, `in_kpbl2`, `in_wfacpbl2`) | every IF arm that finite inputs can reach, exact ties with neighbours on either side |
+| `thresholds` | 268 x 6 | hand-set (`in_kextrap`, `in_wfac_extrap`, `in_zextrap`, `in_kpbl1`, `in_wfacpbl1`, `in_kpbl2`, `in_wfacpbl2`) | every arm of the per-column IFs except GME's last ELSE (reached by `nan_probe` only); exact ties with neighbours on either side. The `method < 3` abort is not a column case: it runs in its own process |
 | `free_random` | 200 x 12 | hand-set, random | wide ranges: T 190-330 K, terrain -500..8500 m, 10 % of the columns within 0.3 mm of sea level, weights for `kextrap` in [-0.5, 1] |
 | `nan_probe` | 17 x 6 | hand-set | 15 columns with one NaN input each, 2 finite twin columns (hard limit only) |
 
@@ -146,7 +146,7 @@ These are what the Fortran requires; stage B confirms each against the banked ou
 | P4 | `EXP`, `LOG` | real(8), `-O0`: calls of glibc `exp`, `log` | the glibc hooks of the existing compare scripts |
 | P5 | `MAX`/`MIN`, five sites | gfortran 10.2 `-O0`: one `maxsd`/`minsd` per site, operand order chosen by the compiler (`banked/minmax_sites.txt`): `:300 MAX(1e-4, ABS(z))` = `(ABS(z) > 1e-4) ? ABS(z) : 1e-4`; `:410 MAX(v, -8e-3)` = `(-8e-3 > v) ? -8e-3 : v`; `:411 MIN(v, -5e-3)` = `(-5e-3 < v) ? -5e-3 : v`; `:446 MIN(298.15, x)` = `(298.15 < x) ? 298.15 : x`; `:447 MAX(248.15, x)` = `(248.15 > x) ? 248.15 : x` | `icon_switches.fmax_gf10(p, q)` / `fmin_gf10(p, q)` with `p` = the operand before `?` above |
 | P6 | `SIGN(MAX(1e-4, ABS(z)), z)` | `z = -0.0` gives the negative sign (columns with terrain `-0.0` are banked) | `jnp.copysign` |
-| P7 | `IF / ELSE IF / ELSE` on real comparisons | strict `<`, `>` as written; with NaN every comparison is false and the last ELSE runs | `jnp.where` chain in ICON's order (hard form) |
+| P7 | `IF / ELSE IF / ELSE` on real comparisons | operators exactly as written: all strict (`<`, `>`) except `tsfc_mod >= t_high` (:291; a `>` there changes the banked 290.5 K columns at 800 and 4000 m); with NaN every comparison is false and the last ELSE runs | `jnp.where` chain in ICON's order (hard form) |
 | P8 | `zrg = 1/grav`, `zthird = 1/3`, `zlapse*rd*zrg*(...)`, `zlapse*zrg*geop_sfc`, `-grav/(rd*vtgrad)*LOG(...)` | evaluated left to right as written; `zrg` is a run-time division | same association order |
 | P9 | `IF (method < 3) CALL finish(...)` | static integer; any `method >= 3` is accepted and all but 3 behave as 4 | raise at entry on the static value |
 | P10 | module variables `zpbl1`, `zpbl2`; arguments `z_target`, `extrapol_dist`; literals 255.0, 290.5, 255.65, 290.65, 298.15, 248.15, 1e-4, 1e-6, -8e-3, -5e-3, 6.5e-3 | namelist defaults 500, 1000 (`mo_initicon_nml.f90:276-277`); caller constants 0, -500 (`mo_pp_tasks.f90:1088-1089`) | config fields and module-level constants |
@@ -184,6 +184,7 @@ Gold 6226R nodes, glibc 2.28, python 3.11.15, numpy 2.4.3 (`banked/manifest.txt`
 | 11922657 | 9cc25f6383 | first build, two block layouts (node g064) | `ORACLE_JOB_DONE`; its five fixture sha256 are the ones banked later |
 | 11922687 | 3009b04858 | wrote the banked fixtures (node g006) | `case thresholds: 268 columns x 6 levels, 17 blocks of 16 (last 12) == 1 block of 268 == 268 blocks of 1: BITWISE; 5 outputs, non-finite: []` (and the same line for the other cases); `RESULT compare .../fix_oracle vs .../fix_r8: BITWISE`, likewise `fix_cov`, `fix_chk`; `ORACLE_JOB_DONE` |
 | 11922708 | cb9657cd50 | verification with the fixtures committed (node g006) | `RESULT compare <job tree>/.physics-validator/icon_oracle/nwp_pmsl/banked vs .../replay_banked: BITWISE`; `INFO regenerated fixtures equal the banked ones: BITWISE`; the three control compares `BITWISE`; `ORACLE_JOB_DONE` |
+| 11922754 | 3c3b80a044 | verification of the committed files after the rewrite (node g207) | `RESULT compare <job tree>/.physics-validator/icon_oracle/nwp_pmsl/banked vs .../replay_banked: BITWISE`; `INFO regenerated fixtures equal the banked ones: BITWISE`; the three control compares `BITWISE`; `RESULT uncovered: 36 entries in 6 routines`; `ORACLE_JOB_DONE` |
 | 11922742 | 4285ec8141 | after review round 1: rewrote `thresholds` (two columns of the 298.15 K cap), other four cases unchanged (node g064) | `case thresholds: 268 columns x 6 levels, 17 blocks of 16 (last 12) == 1 block of 268 == 268 blocks of 1: BITWISE; 5 outputs, non-finite: []`; `RESULT compare .../fix_oracle vs .../fix_r8: BITWISE`, likewise `fix_cov`, `fix_chk`; `INFO regenerated fixtures differ from the banked ones (not a gate): 2 arrays, thresholds`; `RESULT uncovered: 36 entries in 6 routines`; `ORACLE_JOB_DONE` |
 
 - Fixtures written: `RESULT fixtures 5 cases written to .../pmsl_11922742/fix_oracle`, `fixture bytes 218815 total`
@@ -198,7 +199,7 @@ Gold 6226R nodes, glibc 2.28, python 3.11.15, numpy 2.4.3 (`banked/manifest.txt`
 - Coverage (`cov` build, all five cases in three layouts plus the abort runs): kernels
   `Lines executed:100.00% of 114`, `Taken at least once:80.77% of 104`; helpers
   `Lines executed:100.00% of 65`, `Taken at least once:83.16% of 95`; `RESULT uncovered: 36 entries`.
-  The numbers are the same in jobs 11922687, 11922708 and 11922742. gcov counts of job 11922708: GME :162 6 times (2 probe columns x 3 layouts); the two arms of the four
+  The numbers are the same in jobs 11922687, 11922708, 11922742 and 11922754. gcov counts of job 11922708: GME :162 6 times (2 probe columns x 3 layouts); the two arms of the four
   formula switches: IFS 3895 / 1146 (:304 / :307), SAI step 1 1653 / 27, step 2 1641 / 39, step 3 1632 / 48.
 - Abort paths, each in its own process, in the `oracle`, `cov` and `chk` builds:
   `RESULT [oracle] abort ifs_method_2 (mo_nh_diagnose_pmsl.f90:247-250): rc=1, ICON message found -> DIED AS EXPECTED`,
@@ -207,7 +208,7 @@ Gold 6226R nodes, glibc 2.28, python 3.11.15, numpy 2.4.3 (`banked/manifest.txt`
   `RESULT [oracle] abort control prepare_extrap_control (same call without the NaN height): rc=0 -> RETURNED`.
 - Reproducibility: jobs 11922657 (node g064), 11922687 and 11922708 (node g006) wrote fixture files with
   the same five sha256 (`fixture ...` lines of each log); job 11922742 (node g064) changed only
-  `thresholds.npz`, on purpose.
+  `thresholds.npz`, on purpose, and job 11922754 (node g207) wrote the same five files as 11922742.
 - Not measured here: any JAX result. Nothing in this stage imports JAX.
 
 ## UNCOVERED
@@ -222,9 +223,11 @@ code for an array descriptor with stride 0. They have no counterpart in the Fort
 
 What the fixtures reach only in a special way, or not at all:
 - `zalph = rd*zlapse*zrg` (GME, :161-162) ran only for the two NaN probe columns
-  (`gme:temp(nlev)=nan,z_sfc=0`, `gme+ifs:z_sfc=nan`; gcov count 6 = 2 columns x 3 layouts). For finite inputs it is
-  unreachable: it needs `|zrg*geop_sfc| <= 1e-4` and `|ztmsl - ztstar| >= 1e-6`, but there
-  `|ztmsl - ztstar| <= 6.5e-3 * 1e-4 = 6.5e-7` (votes Q8).
+  (`gme:temp(nlev)=nan,z_sfc=0`, `gme+ifs:z_sfc=nan`; gcov count 6 = 2 columns x 3 layouts). It is
+  unreachable whenever the surface temperature `ztstar` and the surface height are finite numbers: it
+  needs `|zrg*geop_sfc| <= 1e-4` and `|ztmsl - ztstar| >= 1e-6`, but there
+  `|ztmsl - ztstar| <= 6.5e-3 * 1e-4 = 6.5e-7` (vote Q8). Finite inputs that make `ztstar` NaN (both
+  pressures zero) reach it like a NaN input does; no fixture does that.
 - `tempv_out_pbl1 = MAX(248.15, tempv_out_pbl1)` (SAI, :447) runs, but can never change its operand,
   which is above 290.65 K at that point.
 - The abort `method < 3` (:247-250) runs only in the abort subprocess (below).
@@ -330,7 +333,25 @@ checked against the files and all accepted:
    the claim now says what the control shows.
 GLM: not reached. Its tool answered "429 Rate limit reached for requests" to every review request.
 
-Round 2 runs on the commit that carries these fixes; its record is added by the next commit.
+Round 2, commit `3c3b80a044`. codex (job 11922755, `reviewA2_codex.out`): **FIX**. It confirmed the
+fixes of findings 1, 3 (in part), 4, 5, 6, 8, 9 and reported:
+- finding 2 only partly fixed: any non-empty `BOOTSTRAP` skipped the replay, even with fixtures banked
+  -> the replay is skipped only for `BOOTSTRAP=1` AND an empty bank; otherwise five banked files are
+  required and replayed.
+- the HANDOFF cited job 11922742 as the verification of the rewritten `thresholds` case; that job had
+  replayed the previous file -> job 11922754 (commit `3c3b80a044`) is the verification and is cited.
+- the coverage listing could pass without execution data (a missing `.gcda` gives `.gcov` files full of
+  unexecuted lines) -> `run_oracle.py uncovered` fails unless every routine has an executed line. Checked
+  by hand on the `.gcov` of job 11922754 with every count replaced by `#####`: refused with "no executed
+  line or no branch data for start_idx_diff_threshold (missing .gcda?)"; the real file gives
+  `RESULT uncovered: 36 entries in 6 routines`.
+- P7 said all comparisons are strict; `tsfc_mod >= t_high` (:291) is not -> P7 corrected.
+- "unreachable for finite inputs" (GME :161-162) was too broad: zero pressures give a NaN `ztstar` ->
+  the claim now requires a finite `ztstar` and surface height.
+- finding 7 only partly fixed: the abort is reachable with finite inputs -> the table row says so.
+GLM: still not reached (same rate limit).
+
+Round 3 runs on the commit that carries these fixes; its record is added by the next commit.
 
 ## OPEN FOR COORDINATOR
 
@@ -350,13 +371,16 @@ Round 2 runs on the commit that carries these fixes; its record is added by the 
 
 Branch `feat/icon2-nwp_pmsl` (pushed). The banked fixtures: four cases as first written at commit
 `3009b04858` (job 11922687), `thresholds` as rewritten at `4285ec8141` (job 11922742) after review
-round 1. The job that verifies the committed files is the last row of the Evidence table.
+round 1. The committed files were verified by job 11922754 at commit `3c3b80a044` (replay of the banked
+inputs bitwise equal to the banked outputs; regenerated fixtures bitwise equal to the banked ones).
+The gates of the job file and of `run_oracle.py uncovered` were tightened after that job (review round 2);
+the rerun with the final harness is added to the Evidence table by the next commit.
 
 Done in stage A (proof: the Evidence table)
 - Routine table: `docs/icon_port/schemes/nwp_pmsl.json`, three rows, all flags false.
 - Oracle harness in this directory and `scripts/cluster/icon_physics/build_run_pmsl_oracle.sbatch`.
 - Five banked cases, 560 columns, 218,815 bytes; reproduced bitwise from their own inputs
-  (`RESULT compare .../banked vs .../replay_banked: BITWISE`, last row of the Evidence table).
+  (`RESULT compare .../banked vs .../replay_banked: BITWISE`, job 11922754).
 - Controls: `-fdefault-real-8`, `--coverage`, `-fcheck=all` builds bitwise equal; three block layouts
   bitwise equal; both abort paths die with ICON's message and their valid twins return.
 - Coverage: every line and every source-level IF arm of the three kernels; UNCOVERED section above.
