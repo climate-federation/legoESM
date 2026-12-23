@@ -47,7 +47,7 @@ def droplet_inputs(seed, odd=False):
 
 
 def cvair_inputs(seed, ntracer, iq):
-    """Columns 0..29, 46, 47: log-uniform moist air (condensates zero in half of the cells).
+    """Columns 0..29, 46, 47: log-uniform moist air (each condensate zero with probability 1/2 per cell).
     30: dry.  31..36: one species alone.  37: qv = 1.  38: species summing to exactly 1.
     39: sum 1.5.  40, 41: small negative / mixed-sign values.  42..45: mair = 0, -0, 1e-3, 1e5.
     ``iq``: 1-based slot of each ``SPECIES`` in ``qtrc``; other slots hold large values."""

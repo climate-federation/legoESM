@@ -57,8 +57,8 @@ ICON's own code, compiled unchanged from the pinned clone
   output (cases named `*_nonfinite` excepted) or with an input the oracle call changed (arrays, the
   four droplet numbers, the tracer slots); the job fails if the control or the coverage build differs
   from the oracle build in any byte of any array, if the banked files are missing, or if a rebuilt
-  output differs from a banked one (`BOOTSTRAP=1`, used once for the first banking, skips the last
-  two). Self-test in every run: a copy of the outputs with ONE bit of one value flipped must be
+  output differs from a banked one (only the literal `BOOTSTRAP=1`, used for a banking run, skips the
+  last two). Self-test in every run: a copy of the outputs with ONE bit of one value flipped must be
   rejected by the comparison (`run_oracle.py mutate`).
 
 Build output: `/burg-archive/glab/users/pg2328/_icon2_build/aes_phy_diag_helpers/out/<job id>/`.
@@ -109,7 +109,7 @@ in every case) and `out_*` (oracle outputs). Arrays are `(ncol, nlev)`, tracers 
 | `dn_default` | `droplet_number` | `set_cn` = ICON's compiled defaults 20/180/20/80 | columns 0-23: levels log-spaced from 1 Pa to a surface pressure of 520-1050 hPa; columns 24-47: all twelve threshold pressures (0, smallest positive double, 1, 10000 and its two neighbouring doubles, 80000/sqrt(8), 80000 and its two neighbours, 101325, 110000 Pa) plus 28 random ones, shuffled. Masks `sftlf`, `sftgif` from {0, -0.0, smallest positive double, -1, 0.5, 1}: columns 0-35 hold all 36 pairs, and the threshold columns hold all four land / glacier truth combinations |
 | `dn_alt` | same | `set_cn` = 55.5/220.25/97/41.5: four distinct numbers with `cn1sea > cn2sea` (the defaults have `cn1lnd = cn1sea`, which would hide a swapped land / sea argument) | same design, another seed |
 | `dn_nonfinite` | same | the `dn_alt` numbers | nine levels of every column replaced by NaN, +inf, -inf, -0.0, the negative smallest double, -1, -10000, -80000, -110000 Pa; masks from {NaN, +inf, -inf, 0, 1, -0.5}. For the hard limit only. All outputs are finite; negative numbers occur (`p = -inf` gives `zprat = 0` and `EXP(1)`) |
-| `cv_default` | `get_cvair` | 6 tracers, slots qv, qc, qi, qr, qs, qg = 1..6 (`mo_advection_utils.f90:362-391`) | log-uniform moist air (qv 1e-6..2.5e-2, condensates 1e-9..2e-3 and zero in half of the cells, `mair` 0.5..3000 kg m-2); column 30 dry; 31-36 one species alone; 37 `qv = 1`; 38 species summing to exactly 1; 39 sum 1.5; 40-41 small negative and mixed-sign values; 42-45 `mair` = 0, -0.0, 1e-3, 1e5 |
+| `cv_default` | `get_cvair` | 6 tracers, slots qv, qc, qi, qr, qs, qg = 1..6 (`mo_advection_utils.f90:362-391`) | log-uniform moist air (qv 1e-6..2.5e-2; each of the five condensates 1e-9..2e-3 and, independently, zero with probability 1/2 in every cell; `mair` 0.5..3000 kg m-2); column 30 dry; 31-36 one species alone; 37 `qv = 1`; 38 species summing to exactly 1; 39 sum 1.5; 40-41 small negative and mixed-sign values; 42-45 `mair` = 0, -0.0, 1e-3, 1e5 |
 | `cv_permuted` | same | 9 tracers, slots qv, qc, qi, qr, qs, qg = 7, 3, 9, 1, 4, 6; the three unused slots hold values of 1e2..1e4 | same design, another seed |
 
 Size of the banked data: 249,076 bytes in total (five `.npz` files 244,665 bytes, plus `manifest.txt`,

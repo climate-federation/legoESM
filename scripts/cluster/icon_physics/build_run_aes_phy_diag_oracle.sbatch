@@ -75,13 +75,14 @@ $PY "$PV/run_oracle.py" compare "$OUT/fix_oracle" "$OUT/fix_r8" 2>&1 | tee "$OUT
 $PY "$PV/run_oracle.py" compare "$OUT/fix_oracle" "$OUT/fix_cov" 2>&1 | tee "$OUT/compare_cov.log" || fail "compare oracle vs cov"
 # Self-test of the comparison: one flipped bit in one output must make it fail.
 $PY "$PV/run_oracle.py" mutate "$OUT/fix_oracle" "$OUT/fix_mutant"
-$PY "$PV/run_oracle.py" compare "$OUT/fix_oracle" "$OUT/fix_mutant" > "$OUT/compare_mutant.log" 2>&1 || true
-if grep -q "RESULT compare .* 1 arrays differ" "$OUT/compare_mutant.log"; then
-  echo "selftest: mutated copy rejected: $(grep '^DIFF' "$OUT/compare_mutant.log" | tr '\n' ' ') $(tail -1 "$OUT/compare_mutant.log")"
+if $PY "$PV/run_oracle.py" compare "$OUT/fix_oracle" "$OUT/fix_mutant" > "$OUT/compare_mutant.log" 2>&1; then
+  fail "the comparison returned success on a copy with one flipped bit"
+elif grep -q "RESULT compare .* 1 arrays differ" "$OUT/compare_mutant.log"; then
+  echo "selftest: mutated copy rejected (exit status non-zero): $(grep '^DIFF' "$OUT/compare_mutant.log" | tr '\n' ' ') $(tail -1 "$OUT/compare_mutant.log")"
 else
-  fail "the comparison did not reject a copy with one flipped bit"
+  fail "the comparison failed on the mutated copy without reporting exactly one differing array"
 fi
-if [ -n "${BOOTSTRAP:-}" ]; then
+if [ "${BOOTSTRAP:-}" = 1 ]; then
   echo "banked: BOOTSTRAP run, no comparison with banked fixtures"
 else   # the banked outputs must exist and must not move
   $PY "$PV/run_oracle.py" compare "$OUT/fix_oracle" "$PV/banked" 2>&1 | sed 's/^/banked: /' | tee "$OUT/compare_banked.log" || true
