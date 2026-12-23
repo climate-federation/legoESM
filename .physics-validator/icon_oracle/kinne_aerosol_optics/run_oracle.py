@@ -19,7 +19,7 @@ Each case writes <outdir>/<case>.npz:
                  out_dz_clim, out_rdz_clim.  These, zf, dz and out_tiw_* are the inputs of a port.
     out_tau_sw, out_piz_sw, out_cg_sw (ndate, ncol, klev, nb_sw), out_tau_lw (ndate, ncol, klev, nb_lw)
                  the kernel's results, vertically reversed as ICON returns them (index 0 = lowest level).
-                 Columns outside set_jcs..set_jce (1-based, per block) keep set_prefill.
+                 Columns outside set_jcs..set_jce (1-based, per block) keep set_prefill (-999).
 """
 import ctypes
 import pathlib
@@ -158,25 +158,34 @@ def run_case(lib, name, case):
             for k, v in zip(res, o):
                 res[k][i, cols] = v
     active = slice(case["jcs"] - 1, case["jce"])
+    assert np.isfinite(case["prefill"])
     for k, v in res.items():
         v = v.reshape((len(dates), nblks, ncol) + v.shape[2:])
-        if np.isnan(case["prefill"]):
-            unwritten = np.isnan(v[:, :, active]) if k != "cg_sw" or not name.startswith("nan_") else np.zeros(1, bool)
-        else:
-            unwritten = v[:, :, active] == case["prefill"]
         outside = np.delete(v, np.r_[active], axis=2)
-        if unwritten.any() or (outside.size and not (outside == case["prefill"]).all()):
+        if (v[:, :, active] == case["prefill"]).any() or not (outside == case["prefill"]).all():
             raise SystemExit(f"case {name}: {k} unwritten inside jcs:jce or written outside it")
-        if not name.startswith("nan_") and not np.isfinite(v[:, :, active]).all():
-            raise SystemExit(f"case {name}: non-finite {k}; no fixture written")
     out.update(res)
     return arrs, out
+
+
+def check_finite(name, out):
+    """No fixture is written with a non-finite value, except the designed 0/0 of the nan_* cases:
+    there cg_sw must be NaN exactly where ICON's tau_sw is not 0 and its piz_sw is 0."""
+    nan = {k for k, v in out.items() if v.dtype.kind == "f" and not np.isfinite(v).all()}
+    if name.startswith("nan_"):
+        mask = (out["tau_sw"] != 0.0) & (out["piz_sw"] == 0.0)
+        if not mask.any() or not np.array_equal(np.isnan(out["cg_sw"]), mask) or np.isinf(out["cg_sw"]).any():
+            raise SystemExit(f"case {name}: cg_sw is not NaN exactly where tau_sw /= 0 and piz_sw = 0")
+        nan.discard("cg_sw")
+    if nan:
+        raise SystemExit(f"case {name}: non-finite {sorted(nan)}; no fixture written")
 
 
 def case_mode(lib_path, name, outdir):
     lib = ctypes.CDLL(str(lib_path))
     assert lib.oracle_wp_ok() == 1
     arrs, out = run_case(lib, name, fixtures.CASES[name]())
+    check_finite(name, out)
     arrs.update({f"out_{k}": v for k, v in out.items()})
     np.savez_compressed(pathlib.Path(outdir) / f"{name}.npz", **arrs)
     nan = sorted(k for k, v in out.items() if v.dtype.kind == "f" and np.isnan(v).any())

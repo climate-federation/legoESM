@@ -109,12 +109,13 @@ fi
 
 (cd "$OUT/build/cov/obj" && for f in mo_bc_aeropt_kinne mo_bcs_time_interpolation; do
    $GCC/bin/gcov -b -c -o . "$f.o" > "$OUT/gcov_$f.txt" 2>&1 || true; done; cp -f ./*.f90.gcov "$OUT/" 2>/dev/null || true)
-{ grep -A4 -E "^File '.*(mo_bc_aeropt_kinne|mo_bcs_time_interpolation)\.f90'" "$OUT"/gcov_mo_bc_aeropt_kinne.txt "$OUT"/gcov_mo_bcs_time_interpolation.txt -h | sed "s#$OUT/src/##; s#$ICON/##" || true
+{ grep -h -A4 -E "^File '.*(mo_bc_aeropt_kinne|mo_bcs_time_interpolation)\.f90'" "$OUT"/gcov_mo_bc_aeropt_kinne.txt "$OUT"/gcov_mo_bcs_time_interpolation.txt | sed "s#$OUT/src/##; s#$ICON/##" &&
   $PY "$PV/run_oracle.py" coverage "$OUT/mo_bc_aeropt_kinne.f90.gcov" 33 set_bc_aeropt_kinne:372-677 \
       su_bc_aeropt_kinne:75-176 shift_months_bc_aeropt_kinne:181-217 read_bc_aeropt_kinne:223-366 \
-      read_months_bc_aeropt_kinne:685-810 read_single_month_bc_aeropt_kinne:812-848
+      read_months_bc_aeropt_kinne:685-810 read_single_month_bc_aeropt_kinne:812-848 &&
   $PY "$PV/run_oracle.py" coverage "$OUT/mo_bcs_time_interpolation.f90.gcov" 1000000 calculate_time_interpolation_weights:44-122
 } > "$OUT/coverage.txt" 2>&1 || fail "coverage report"
+grep -c "^RESULT coverage" "$OUT/coverage.txt" | grep -qx 7 || fail "coverage report incomplete"
 cat "$OUT/coverage.txt"
 
 { echo "worktree_sha $EXPECT_SHA"; echo "icon_sha $ICON_SHA"; echo "mtime_sha $MT_SHA"; $FC --version | head -1

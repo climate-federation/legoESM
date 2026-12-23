@@ -16,7 +16,7 @@ Nothing of the scheme is computed here.  A case is a dict that ``run_oracle.py``
                    profile (ncol, 40, 12), delta_z            (from_coupler < 1)
     coupler        dict of the ten coupled fields (ncol, nband or 40)   (from_coupler == 1)
     jcs, jce       1-based column range the kernel is called with
-    prefill        value the four output arrays hold before the call
+    prefill        finite value the four output arrays hold before the call
 
 Random numbers come from ``numpy.random.RandomState`` (frozen stream, vote 2 W8).
 """
@@ -87,7 +87,7 @@ def base(rs, zf, dz, dates, year=2020, **over):
     case = dict(calendar=GREGORIAN, dates=dates, zf=zf, dz=dz, nblks=1, nb_sw=NSW, nb_lw=NLW,
                 run_start=(year, 1, 1, 0, 0, 0, 0), run_stop=(year + 1, 1, 1, 0, 0, 0, 0),
                 read_date=(year, 1, 1, 0, 0, 0, 0), filename_year=0, from_coupler=0,
-                jcs=1, jce=ncol, prefill=np.nan)
+                jcs=1, jce=ncol, prefill=-999.0)
     case.update(over)
     if "files" not in case and "coupler" not in case:
         case["files"] = files(rs, ncol, case["nb_sw"], case["nb_lw"])
@@ -95,7 +95,7 @@ def base(rs, zf, dz, dates, year=2020, **over):
 
 
 def clim():
-    """Climatological files, months 0..13, the columns that reach every arm of the kernel."""
+    """Climatological files, months 0..13; twelve columns built for the kernel's guards (RULES.md)."""
     rs = np.random.RandomState(20261223)
     zf, dz = columns([(0.0, 20.0, 1.27), (5500.0, 25.0, 1.25), (-400.0, 15.0, 1.29), (120.0, 20.0, 1.27),
                       (850.0, 30.0, 1.24), (30.0, 18.0, 1.28), (300.0, 22.0, 1.26), (1500.0, 20.0, 1.26),
@@ -147,10 +147,10 @@ def coupler():
 
 
 def subrange():
-    """Kernel called on columns 3..4 of 6; the outputs hold -999 before the call."""
+    """Kernel called on columns 3..4 of 6; the other columns keep the pre-fill value."""
     rs = np.random.RandomState(20261226)
     zf, dz = small_columns(6)
-    return base(rs, zf, dz, [(2020, 5, 5, 5, 5, 5, 5)], jcs=3, jce=4, prefill=-999.0)
+    return base(rs, zf, dz, [(2020, 5, 5, 5, 5, 5, 5)], jcs=3, jce=4)
 
 
 def bands53():
