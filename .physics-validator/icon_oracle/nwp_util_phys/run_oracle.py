@@ -208,6 +208,29 @@ def run_phytend(lib, name):
              "without convection the corrected rates are not written")
         gate((fx["tracer"][:, :, 0] < 0.0).any() and (out["tracer"][:, :, 0] >= 0.0).all(),
              "without convection the last clip starts at qv (negative vapour in, none out)")
+        m = st["iqm_max"]                     # whatever ldetrain_conv_prec says, no tendency is applied
+        gate(np.array_equal(out["tracer"][:, :, :m], np.maximum(fx["tracer"][:, :, :m], 0.0)),
+             "without convection the mass tracers are only clipped")
+    # ICON keeps to its columns and levels; the ART loop alone starts at level 1 and needs lart AND lart_conv
+    cols = np.zeros(ncol, dtype=bool)
+    cols[st["i_startidx"] - 1:st["i_endidx"]] = True
+    k0 = st["kstart_moist"] - 1
+    gate(np.array_equal(out["tracer"][~cols], fx["tracer"][~cols])
+         and np.array_equal(out["tracer"][:, :k0], fx["tracer"][:, :k0])
+         and all(np.array_equal(out[k][~cols], fx[k][~cols]) for k in ("rain_con", "snow_con", "prec_con",
+                                                                       "prec_con_d", "conv_tracer")),
+         "nothing is written outside the column range or above kstart_moist")
+    changed = out["conv_tracer"] != fx["conv_tracer"]
+    if st["lart"] and st["lart_conv"]:
+        gate(changed[cols, :max(k0, 1)].any() and changed[cols, k0:].any(), "the ART loop starts at level 1")
+    else:
+        gate(not changed.any(), "ART tracers are touched only with lart and lart_conv")
+    if st["lcalc_acc_avg"]:
+        gate(all((out[k][cols] != fx[k][cols]).any() for k in ("rain_con", "snow_con", "prec_con", "prec_con_d")),
+             "the accumulators move inside the column range")
+    else:
+        gate(all(np.array_equal(out[k], fx[k]) for k in ("rain_con", "snow_con", "prec_con", "prec_con_d")),
+             "without lcalc_acc_avg the accumulators stay")
     return fx, st, out
 
 

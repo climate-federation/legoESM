@@ -158,17 +158,18 @@ PHYTEND_CASES = {
     "gscp2_detrain": dict(gscp=2, ldetrain=1),
     "gscp2_detrain_partial": dict(gscp=2, ldetrain=1, partial=1),
     "gscp3": dict(gscp=3),
-    "gscp3_zxiconv2": dict(gscp=3, zxiconv=2.0 * ZXICONV),
+    "gscp3_zxiconv2_partial": dict(gscp=3, zxiconv=2.0 * ZXICONV, partial=1),
     "twomom": dict(gscp=4, l2moment=1),
     "twomom_detrain_kstart5": dict(gscp=4, l2moment=1, ldetrain=1, kstart=5),
     "twomom_detrain_dt1": dict(gscp=4, l2moment=1, ldetrain=1, pdtime=1.0),
-    "twomom_lwf_detrain": dict(gscp=7, l2moment=1, ldetrain=1),
-    "sbm": dict(gscp=8, ncol=8),
-    "sbm_l2moment": dict(gscp=8, ncol=8, l2moment=1),
-    "noconv": dict(gscp=1, conv=0),
-    "noconv_twomom": dict(gscp=4, conv=0, l2moment=1),
-    "art_kstart5": dict(gscp=1, lart=1, lart_conv=1, nconv_tracer=2, kstart=5),
+    "twomom_lwf_detrain_partial": dict(gscp=7, l2moment=1, ldetrain=1, partial=1),
+    "sbm_noconv": dict(gscp=8, ncol=8, conv=0),
+    "sbm_l2moment_partial": dict(gscp=8, ncol=8, l2moment=1, partial=1),
+    "noconv_gscp3": dict(gscp=3, conv=0),
+    "noconv_twomom_detrain": dict(gscp=4, conv=0, l2moment=1, ldetrain=1),
+    "art_kstart5_partial": dict(gscp=1, lart=1, lart_conv=1, nconv_tracer=2, kstart=5, partial=1),
     "art_noconvtr": dict(gscp=1, lart=1, lart_conv=0, nconv_tracer=2),
+    "art_lartoff": dict(gscp=1, lart=0, lart_conv=1, nconv_tracer=2),
 }
 PHYTEND_DEFAULT = dict(conv=1, ldetrain=0, l2moment=0, lacc_avg=1, lart=0, lart_conv=0, nconv_tracer=0, kstart=1,
                        pdtime=600.0, ncol=32, nlev=20, partial=0, zxiconv=ZXICONV)
@@ -286,7 +287,9 @@ def phytend_inputs(name):
     iqbin = np.zeros(NBIN, dtype=np.int32)
     if st["gscp"] == 8:
         iqbin[:] = 7 + np.arange(1, NBIN + 1)
-    istart, iend = (3, ncol - 2) if st["partial"] else (1, ncol)
+    istart, iend = (1, ncol)
+    if st["partial"]:                        # 3..ncol-2; with 8 columns 2..7 so that no column group is lost
+        istart, iend = (3, ncol - 2) if ncol >= 16 else (2, ncol - 1)
     settings = dict(inwp_gscp=st["gscp"], inwp_convection=st["conv"], ldetrain_conv_prec=st["ldetrain"],
                     l2moment=st["l2moment"], lcalc_acc_avg=st["lacc_avg"], lart=st["lart"], lart_conv=st["lart_conv"],
                     nconv_tracer=st["nconv_tracer"], kstart_moist=st["kstart"], iqv=1, iqc=2, iqi=3, iqr=4, iqs=5,
