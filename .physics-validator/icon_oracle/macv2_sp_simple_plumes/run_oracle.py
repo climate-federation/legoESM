@@ -294,9 +294,10 @@ def run_table(lib, name, table, nyears, host_limits):
         raise SystemExit("AES dNovrN not reproducible")
     for k, d in enumerate(fx.KERNEL_DATES):   # where both variants select the same weights the kernels are comparable
         if same(tws[d_aes.index(d)], (out["nwp_time_weight"][d_nwp.index(d)], out["nwp_time_weight_bg"][d_nwp.index(d)])):
-            diff = np.abs(out["nwp_dnovrn"][k] - out["aes_dnovrn"][k])
+            a, b = out["nwp_dnovrn"][k], out["aes_dnovrn"][k]
             notes.append(f"kernel date {d}: NWP and AES have the same time weights; their dNovrN is bitwise equal in "
-                         f"{int((diff == 0.0).sum())} of {diff.size} columns, largest difference {diff.max()!r}")
+                         f"{sum(x.tobytes() == y.tobytes() for x, y in zip(a, b))} of {a.size} columns, largest "
+                         f"difference {np.abs(a - b).max()!r}")
 
     f = case.new_f()
     opt, x, _, _ = case.aes_add(fx.FULL_DATE, wv1, wv2, bg, f)

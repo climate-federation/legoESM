@@ -49,10 +49,12 @@ def valid_years(table):
 
 
 def synthetic(real):
-    """The real table times deterministic factors: every plume, feature, week and year entry distinct
-    (the real file has one angstrom and one asy550 for all plumes).  Plume positions are kept, exponents
-    stay above one, ssa550 and asy550 stay inside (0, 1).  Plume 2 gets beta_a = 2 exactly.  The years the
-    real file leaves at the fill value get a linear ramp down from the last year with data."""
+    """The real table with deterministic factors and offsets, so that index mix-ups show: the per-plume
+    scalars differ between plumes (the real file has one angstrom and one asy550 for all plumes), east and
+    west widths differ for every feature, the year weights of a plume differ between all years and the annual
+    cycle of a feature between all weeks (asserted below).  Plume positions are kept, exponents stay above
+    one, ssa550 and asy550 stay inside (0, 1).  Plume 2 gets beta_a = 2 exactly.  The years the real file
+    leaves at the fill value get a linear ramp down from the last year with data."""
     t = {k: v.copy() for k, v in real.items()}
     n = valid_years(t)
     k = np.arange(1, t["year_weight"].shape[0] - n + 1, dtype=np.float64)[:, None]
@@ -71,9 +73,17 @@ def synthetic(real):
         t[k] *= 1.0 + 0.11 * n + 0.01 * (f + 2.0 * i)
     t["theta"] += 0.05 * (f + 1.0) * (i + 1.0)
     t["ftr_weight"] *= 1.0 + 0.03 * f - 0.01 * i
-    t["year_weight"] = t["year_weight"] * (1.0 + 0.02 * i) + 0.001 * (i + 1.0)
+    y = np.arange(t["year_weight"].shape[0], dtype=np.float64)[:, None]
+    t["year_weight"] = t["year_weight"] * (1.0 + 0.02 * i) + 0.001 * (i + 1.0) + 1.0e-5 * y
     w = np.arange(NTIMES, dtype=np.float64)[None, :, None]
-    t["ann_cycle"] *= (1.0 + 0.05 * f[:, :, None]) * (1.0 + 0.001 * w)
+    t["ann_cycle"] = t["ann_cycle"] * (1.0 + 0.05 * f[:, :, None]) * (1.0 + 0.001 * w) + 1.0e-4 * w
+    for k in ("angstrom", "asy550", "ssa550", "beta_a", "beta_b", "aod_spmx", "aod_fmbg"):
+        assert np.unique(t[k]).size == NPLUMES, k
+    assert (t["sig_lon_E"] != t["sig_lon_W"]).all() and (t["sig_lat_E"] != t["sig_lat_W"]).all()
+    assert all(np.unique(t["year_weight"][:, p]).size == t["year_weight"].shape[0] for p in range(NPLUMES))
+    assert all(np.unique(t["ann_cycle"][q, :, p]).size == NTIMES for q in range(NFEATURES) for p in range(NPLUMES))
+    assert (t["beta_a"] > 1.0).all() and (t["beta_b"] > 1.0).all() and (t["year_weight"] >= 0.0).all()
+    assert (0.0 < t["ssa550"]).all() and (t["ssa550"] < 1.0).all() and (t["asy550"] < 1.0).all()
     return t
 
 
