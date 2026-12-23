@@ -199,9 +199,14 @@ def cmd_fixtures(lib, out_dir):
     return 1 if bad else 0
 
 
+KINDS = {"cloud_diag": (CD_IN, CD_OUT), "calculate_fsd_mod": (FSD_IN, FSD_OUT)}
+
+
 def _expected_keys(kind):
-    ins, outs = (CD_IN, CD_OUT) if kind == "cloud_diag" else (FSD_IN, FSD_OUT)
-    return {f"in_{k}" for k in ins + outs} | {f"out_{k}" for k in outs}
+    if kind not in KINDS:
+        raise ValueError(f"unknown call kind {kind!r} in meta.json")
+    ins, outs = KINDS[kind]
+    return sorted([f"in_{k}" for k in ins + outs] + [f"out_{k}" for k in outs])
 
 
 def cmd_compare(a, b):
@@ -217,7 +222,7 @@ def cmd_compare(a, b):
     for name in na:
         za, zb = np.load(a / name), np.load(b / name)
         want = _expected_keys(meta[name[:-4]]["kind"])
-        if set(za.files) != want or set(zb.files) != want or any(za[k].size == 0 for k in want):
+        if sorted(za.files) != want or sorted(zb.files) != want or any(za[k].size == 0 for k in want):
             print(f"  {name}: not the expected arrays of a {meta[name[:-4]]['kind']} call, or an empty array")
             n, bad = n + 1, bad + 1
             continue

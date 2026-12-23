@@ -20,8 +20,11 @@
 #   dbg    : oracle + -g                 -> source-line listing of the MIN/MAX and libm sites
 #                                           (instruction stream checked identical to oracle)
 # Result for banking: $OUT/bank (fixtures, meta.json, census.txt, coverage.txt,
-# minmax_sites.txt, manifest.txt).  If the worktree already holds banked fixtures the
-# new run must reproduce them bitwise.
+# minmax_sites.txt, manifest.txt).  If the worktree holds anything in banked/, the new
+# run must reproduce every .npz bitwise and coverage.txt / minmax_sites.txt byte for
+# byte; a missing file fails.  A harness change that moves one of the text files
+# therefore ends in ORACLE_JOB_FAILED with that one gate: re-bank from that run on
+# purpose, and the run at the re-banking commit must be DONE.
 set -euo pipefail
 WT=${WT:?WT (pinned job worktree) not set}
 ICON=/burg/glab/users/pg2328/icon-model-2026.10
@@ -120,12 +123,10 @@ echo "RESULT sites: $(grep -c '^== ' "$OUT/minmax_sites.txt") MIN/MAX instructio
 cp -f "$OUT"/fix_oracle/*.npz "$OUT/fix_oracle/meta.json" "$OUT/fix_oracle/census.txt" "$OUT/coverage.txt" \
       "$OUT/minmax_sites.txt" "$OUT/manifest.txt" "$OUT/bank/"
 echo "RESULT bank: $(ls "$OUT/bank" | wc -l) files, $(du -sb "$OUT/bank" | cut -f1) bytes in $OUT/bank"
-if ls "$PV"/banked/*.npz > /dev/null 2>&1; then
-  $PY "$PV/run_oracle.py" compare "$OUT/fix_oracle" "$PV/banked" 2>&1 | tail -5 || fail "banked fixtures moved"
+if [ -n "$(ls -A "$PV/banked" 2> /dev/null)" ]; then   # anything banked: all of it must be there and reproduced
+  $PY "$PV/run_oracle.py" compare "$OUT/fix_oracle" "$PV/banked" 2>&1 | tail -5 || fail "banked fixtures moved or incomplete"
   for f in coverage.txt minmax_sites.txt; do   # coverage, census and the site listing must not move either
-    if [ -f "$PV/banked/$f" ]; then
-      cmp -s "$OUT/$f" "$PV/banked/$f" && echo "RESULT banked $f: identical" || fail "banked $f moved"
-    fi
+    cmp -s "$OUT/$f" "$PV/banked/$f" && echo "RESULT banked $f: identical" || fail "banked $f moved or missing"
   done
 else
   echo "RESULT banked: none in the worktree yet (first run)"

@@ -88,8 +88,12 @@ The output buffers are pre-filled with sentinels (clc -1, clwc -3, fsd -9).
   the cap `zsig_max = 1e-3`, 5 % exactly the cap, the rest `1e-6..1e-3`.
 * Exact ties (votes A6, B2, D3), column 0, levels 0-11, in four groups of three cells (qv one ulp
   below the tie, the tie, one ulp above): `dq = 0` with `rcld = 0` (the `sig <= 0` branch:
-  `SIGN(1, dq)` at zero); `dq = 0` with `rcld = 2**-10`; `q = -q_crit`; `q = zq_max` (the last
-  two for the default parameters only). They are placed without the oracle: at `T = tmelt` and
+  `SIGN(1, dq)` at zero); `dq = 0` with `rcld = 2**-10`; `q = -q_crit` with `q_crit = 1.6`;
+  `q = zq_max` with `zq_max = 1.6`. The cells are the same in every `cloud_diag` fixture, so
+  the lower tie is a tie wherever `q_crit = 1.6` (`cd_gauss_base`, `_clc075`, `_satpres_ifs`,
+  `_split_pressure`) and the upper one wherever also `clc_diag = 0.5` (the same without
+  `_clc075`); the sub-domain calls do not include column 0. The checks below run on
+  `cd_gauss_base`. They are placed without the oracle: at `T = tmelt` and
   `qc = 0` the `EXP` argument is exactly 0, so `qs = rdv*c1es/(p - o_m_rdv*c1es)` is four IEEE
   operations that numpy repeats exactly, and a whole-pascal pressure is searched for which
   `qv = qs + target` satisfies `qv - qs == target`. The fixture step fails unless the numpy
@@ -219,7 +223,7 @@ The tables of the earlier ICON ports apply (`../graupel_1mom/port/RULES.md` R1-R
 | F5 | `zliqf = qc_tot/(qi_tot + qc_tot)`, `zicef = qi_tot/(qi_tot + qc_tot)` | only inside their `> zcldlim` tests; 0 otherwise | `where` on the same tests with a safe denominator in the inactive arm |
 | F6 | `IF (stratocumulus(jl) .OR. cc_tot > 0.95) zfracsdc = 0.17*zphic` | logical column input | state-independent selection for the flag; the `cc_tot` test is a traced switch (stage C) |
 | F7 | `zdelz / .24_wp`, `zqtot / 10._wp`, `1.0/clc_diag`, `q/q_crit` | XLA folds a division by a literal into a multiplication | divisors read from a traced constants pytree (cloud-cover rule C4 / W2) |
-| F8 | `fsd_background` is `REAL(rp)` | `rp = dp` in this build (`oracle_kinds_ok`); `rp = sp` needs `__SINGLE_PRECISION_ECRAD` | double; the single-precision build is not covered |
+| F8 | `fsd_background` is `REAL(rp)` | `rp = dp` in this build (`oracle_kinds_ok`); `rp = sp` under `__SINGLE_PRECISION` or `__SINGLE_PRECISION_ECRAD` (`mo_kind.f90:53-73`) | double; the single-precision build is not covered |
 | F9 | `fsd_gridlen**(1/3)` and the other grid-length powers | recomputed per cell at -O0, inputs are configuration | may be computed once per call (same `pow`, same operands) |
 
 MIN/MAX operand order (N11), read from `banked/minmax_sites.txt` (`maxsd src,dst` gives
@@ -258,10 +262,10 @@ still compare bitwise: stage B must take it from this table.
 4. `zcldlim` other than `1e-8` (a PARAMETER in ICON); `je > 1`; `ike < ke`; `lacc = .TRUE.`
    (OpenACC); the `rp = sp` build; `ipsat = 2` in `mo_thdyn_functions` (a PARAMETER, dead code).
 5. Ties on computed thresholds other than the four placed ones, for instance `q = -q_crit` with
-   non-default parameters. A tie inside a MIN/MAX returns the same value from either operand;
-   the two placed Gaussian ties ARE such ties (cover argument exactly 0 and exactly 1), the
-   input-derived census rows show 0 further ones except 203 cells with `rcld = zsig_max` and 7
-   with `cc_tot = 0.1`.
+   `q_crit` 0.6 or 2.6. A tie inside a MIN/MAX returns the same value from either operand; the
+   two placed Gaussian ties ARE such ties (cover argument exactly 0 and exactly 1), and the
+   input-derived rows of `banked/census.txt` count 203 cells with `rcld = zsig_max`, 7 with
+   `cc_tot = 0.1` and 1694 with a zero detrainment ratio (`MAX(0, 0)`), 0 at the other sites.
 6. Real ICON model input: every fixture is synthetic, including the two chains.
 
 ## Votes (author / GLM glm-5.4 / codex; majority wins)
@@ -340,7 +344,25 @@ the conda python the other oracle jobs use.
   and the stratocumulus flag: corrected. GLM: not answered yet (the API was rate-limited); result in the next commit.
 * Controls (non-vacuity). Job 11922722 at 7657cbc789, before round 1: one output cell moved by
   one ulp gives `252/253 arrays of 23 calls equal, NOT BITWISE`, exit status 1; the qv of the
-  `dq = 0` tie cell moved by one ulp gives `MISSED`. Controls of the round-1 fixes: next commit.
+  `dq = 0` tie cell moved by one ulp gives `MISSED`. Job 11922792 at 89d65193fb, on copies of
+  the banked files, after the round-1 fixes: unchanged copy `253/253 ... BITWISE`, status 0;
+  one ulp in one output cell `252/253 ... NOT BITWISE`, status 1; two archives holding only an
+  empty `out_fsd` (codex's scenario 4) `0/1 arrays of 1 calls equal, NOT BITWISE`, status 1;
+  banked tie cells all `ok`; `rcld` halved in the upper tie cell (codex's scenario 2) `tie
+  gauss_q_upper inputs ...: MISSED`; qv of the `dq = 0` tie moved by one ulp `MISSED`.
+* Round 2, commit 89d65193fb. codex (job 11922793): FIX, four findings; round-1 findings 2, 3,
+  5, 6 closed and "the approximate cover expressions, sufficient FSD strict-clip conditions and
+  all 15 MIN/MAX operand orders agree with the source and listing". Accepted and fixed in the
+  next commit: (1) this file missed the 1694 zero-ratio ties of the census and wrongly limited
+  the lower Gaussian tie to the default parameters; measured on the banked files: the tie cell
+  of `cd_gauss_clc075` returns `+0.0` and its upper neighbour -6.4e-20, so a `<` for `<=`
+  mutant is expected to show there (text corrected, UNCOVERED 5 and HANDOFF); (2) `compare`
+  treated an unknown call kind as FSD and compared array names as sets: unknown kinds raise,
+  names are compared as sorted lists (duplicates differ); (3) the banked-file gate skipped
+  missing files (job 11922767 ended DONE without a coverage comparison, by design of that
+  transitional commit): the gate now fails on any missing or moved banked file as soon as
+  `banked/` holds anything; (4) rule F8 named only one of the two macros that give `rp = sp`:
+  corrected.
 
 ## OPEN FOR COORDINATOR
 
@@ -376,7 +398,12 @@ Done (stage A):
   and, after the fixes of review round 1, 11922767 at 2db65015f7 (`RESULT compare fix_oracle vs
   banked: 253/253 arrays of 23 calls equal, BITWISE`, `ORACLE_JOB_DONE`); the banked text files
   are that job's.
-* The run at this commit and the review verdicts are filled in by the next commit (documentation only).
+* Run at 89d65193fb, the commit that re-banked the text files: job 11922790, `RESULT compare
+  fix_oracle vs banked: 253/253 arrays of 23 calls equal, BITWISE`, `RESULT banked coverage.txt:
+  identical`, `RESULT banked minmax_sites.txt: identical`, `ORACLE_JOB_DONE`. Commits after
+  2db65015f7 changed gates and documentation only (`git diff 2db65015f7 HEAD` is empty for
+  `fixtures.py` and `oracle_wrapper.f90`); the run at the branch head is the newest
+  `oracle_<job>.log` in the log directory and is quoted in the stage-A report.
 * Coverage: every line of both routines executed; UNCOVERED list above.
 
 Next (stage B, hard port):
@@ -392,9 +419,12 @@ Next (stage B, hard port):
 3. Mutant controls, each to be SHOWN not bitwise (none is measured yet): `jnp.sign` for N4
    (the tie cell `cd_gauss_base` column 0 level 1 would give cover 0.5 instead of 1), another
    summation order for F2 (`fsd_base` and `fsd_flipped` differ in 21 cells), clipping every
-   level for F1 (`fsd_subdomain_bg4` holds 4.0 above `kstart`), `pow` for N2. Whether `>` for
-   `>=` at `q = zq_max` (column 0 level 10) changes a bit is not known: the two arms agree to
-   rounding there. `<` for `<=` at `q = -q_crit` cannot be seen (both arms give +0 at the tie).
+   level for F1 (`fsd_subdomain_bg4` holds 4.0 above `kstart`), `pow` for N2. `<` for `<=` at
+   `q = -q_crit` (column 0 level 7): in `cd_gauss_base` both arms give +0 at the tie, but in
+   `cd_gauss_clc075` the middle arm would give `-0.0` (`q + zq_max < 0` there) where ICON's
+   banked value is `+0.0` (the neighbour one ulp above is -6.4e-20), so that fixture should
+   catch it (codex, review round 2). Whether `>` for `>=` at `q = zq_max` (column 0 level 10)
+   changes a bit is not known: the two arms agree to rounding there.
 4. The MIN/MAX operand order cannot be tested (UNCOVERED 2): take it from the table.
 
 To re-run the oracle job (about 20 s once it starts): `git -C <job tree> checkout --detach <sha>`
