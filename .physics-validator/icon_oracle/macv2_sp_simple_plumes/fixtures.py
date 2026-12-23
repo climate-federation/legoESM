@@ -74,16 +74,19 @@ def synthetic(real):
 
 def clamp(real):
     """Designed, unphysical table that makes the guards of cloud_num_scaling_factor bind: no
-    background plume AOD, plume 1 = one feature of column AOD -0.02 active in 1850 only.  At the
-    centre of plume 1 the 1850 column then has caod_sp + caod_bg = 0, so dNovrN = 0."""
+    background plume AOD; plume 1 = one feature of column AOD -0.02, active in 1850 and 1851 only and
+    alone there.  At the centre of plume 1 the 1850 column has caod_sp + caod_bg = 0 up to rounding
+    (dNovrN of order 1e-15, below the 1e-6 floor); in 1851 the weight 1 - 1.5e-7 leaves
+    caod_sp + caod_bg = 3e-9, so dNovrN is about 1e-6: divided by the floor it lies inside (0.1, 3)."""
     t = {k: v.copy() for k, v in real.items()}
     t["aod_fmbg"][:] = 0.0
     t["aod_spmx"][0] = -0.02
     t["ftr_weight"][:, 0] = (1.0, 0.0)
     t["ann_cycle"][:, :, 0] = 1.0
     t["year_weight"][:, 0] = 0.0
-    t["year_weight"][0, :] = 0.0
+    t["year_weight"][:2, :] = 0.0
     t["year_weight"][0, 0] = 1.0
+    t["year_weight"][1, 0] = 1.0 - 1.5e-7
     return t
 
 
@@ -118,8 +121,12 @@ SYNTHETIC_NWP_ONLY_DATES = (date(2100, 12, 31),)   # AES rolls it into 2101 and 
 CLOUD_NUM_PAIRS = {  # (local date, reference date)
     "real": ((date(1900, 7, 1), FULL_DATE), (date(1975, 7, 1), FULL_DATE), (date(1850, 7, 1), FULL_DATE),
              (FULL_DATE, FULL_DATE), (FULL_DATE, date(1850, 7, 1)), (date(2005, 1, 15), FULL_DATE)),
-    "clamp": ((FULL_DATE, date(1850, 7, 1)), (date(1850, 7, 1), FULL_DATE)),
+    # at the centre of plume 1: upper limit (floor active, masked by the limit); lower limit; floor
+    # value inside the limits; floor against an equal numerator (1 without the floor)
+    "clamp": ((FULL_DATE, date(1850, 7, 1)), (date(1850, 7, 1), FULL_DATE),
+              (date(1851, 7, 1), date(1850, 7, 1)), (date(1850, 7, 1), date(1850, 7, 1))),
 }
+CLAMP_KERNEL_DATES = (FULL_DATE, date(1850, 7, 1), date(1851, 7, 1))
 CLOUD_NUM_PAIRS["synthetic"] = CLOUD_NUM_PAIRS["real"] + ((date(2090, 7, 1), FULL_DATE),)
 ABORTS = {  # name: (entry, argument)
     "nwp_time_weight_2101": ("nwp_time_weight", date(2101, 1, 1)),
@@ -131,6 +138,12 @@ ABORTS = {  # name: (entry, argument)
     "nwp_time_weight_day_0": ("nwp_time_weight", (2005, 0, 365, 0)),
     "nwp_time_weight_day_366_of_365": ("nwp_time_weight", (2005, 366, 365, 0)),
     "aes_time_weight_negative": ("aes_time_weight", -0.5),
+    # year_fr - FLOOR(year_fr) rounds to exactly 1: the only way to week 53 in the AES variant (vote F6, codex)
+    "aes_time_weight_minus_2_pow_55": ("aes_time_weight", -2.0 ** -55),
+}
+ABORT_EXPECT = {  # variant: (line on stderr, exit status)
+    "nwp": ("FINISH mo_bc_aeropt_splumes:set_time_weight: time index out of bounds", 1),
+    "aes": ("STOP Time out of bounds in set_time_weight", 0),
 }
 
 

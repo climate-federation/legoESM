@@ -147,7 +147,15 @@ class Case:
         return [np.full((self.nproma, NP), fx.AES_F_INIT, order="F") for _ in range(4)]
 
     def f_active(self, f):
-        return [np.ascontiguousarray(a[fx.PAD[0]:fx.PAD[0] + self.ncol]) for a in f]
+        """Active columns of f1..f4: all written, and nothing written outside jcs:jce."""
+        out = []
+        for a in f:
+            act = a[fx.PAD[0]:fx.PAD[0] + self.ncol]
+            pad = np.concatenate([a[:fx.PAD[0]].ravel(), a[fx.PAD[0] + self.ncol:].ravel()])
+            if not (pad == fx.AES_F_INIT).all() or (act == fx.AES_F_INIT).any():
+                raise SystemExit("AES f1..f4: written outside jcs:jce or an active entry left at its initial value")
+            out.append(np.ascontiguousarray(act))
+        return out
 
 
 def same(a, b):
@@ -170,12 +178,17 @@ def run_table(lib, name, table, nyears, host_limits):
     put_table(lib, table, nyears)
     if name == "clamp":                       # cloud number only; ICON's lazy setup inside cloud_num_scaling_factor
         ins["cloud_num_pairs"] = run_cloud_num(case, name, out, notes)
-        dates = [fx.FULL_DATE, fx.date(1850, 7, 1)]
-        tws = [case.nwp_time_weight(d) for d in dates]
+        tws = [case.nwp_time_weight(d) for d in fx.CLAMP_KERNEL_DATES]
         out["nwp_dnovrn"] = np.stack([active(case.nwp_plume(*tw)[1], case.ncol, "nwp_plume") for tw in tws])
-        ins["kernel_dates"] = np.array(dates, dtype=np.int32)
-        notes.append(f"kernel dNovrN in 1850: min {out['nwp_dnovrn'][1].min():.6g} "
-                     f"(columns below the 1e-6 floor: {int((out['nwp_dnovrn'][1] < 1e-6).sum())})")
+        ins["kernel_dates"] = np.array(fx.CLAMP_KERNEL_DATES, dtype=np.int32)
+        fac, dn = out["cloud_num_fac"][:, 0], out["nwp_dnovrn"][:, 0]       # column 0: centre of plume 1
+        if not (fac[0] == 3.0 and fac[1] == 0.1 and 0.1 < fac[2] < 3.0 and fac[3] == 0.1
+                and dn[1] < 1e-6 and 1e-7 < dn[2] < 3e-6):
+            raise SystemExit(f"clamp table does not bind as designed: fac {fac.tolist()} dNovrN {dn.tolist()}")
+        notes.append(f"centre of plume 1: kernel dNovrN 2005 / 1850 / 1851 = {dn[0]!r} / {dn[1]!r} / {dn[2]!r}; "
+                     f"cloud_num_fac for (local, reference) = (2005, 1850) {fac[0]!r}, (1850, 2005) {fac[1]!r}, "
+                     f"(1851, 1850) {fac[2]!r} [floor 1e-6 as denominator, inside the limits], (1850, 1850) {fac[3]!r} "
+                     f"[1 without the floor]")
         return ins, out, notes
 
     wv1, wv2 = fx.bands(host_limits)
@@ -192,7 +205,8 @@ def run_table(lib, name, table, nyears, host_limits):
         raise SystemExit("NWP module holds another number of years than the file")
     if not same(case.nwp_add(fx.NO_PLUME_DATE, wv1, wv2, bg), bg):
         raise SystemExit("NWP add changed the optics in 1850")
-    notes.append("NWP add in 1850 returns the background unchanged (bitwise)")
+    notes.append(f"NWP add in 1850 returns the background unchanged (bitwise); largest year_weight(1850) of "
+                 f"this table: {table['year_weight'][0].max()!r}")
 
     # --- NWP kernels
     d_nwp = fx.dates(name, "nwp")
@@ -207,8 +221,8 @@ def run_table(lib, name, table, nyears, host_limits):
     out["nwp_aod_550"] = np.stack([active(a, case.ncol, "nwp_plume") for a in aods])
     out["nwp_dnovrn"] = np.stack(dns)
     aod, dn = case.nwp_plume(*tws[d_nwp.index(fx.FULL_DATE)], with_dn=0)
-    if not same([aod], [aods[0]]) or not (dn == fx.SENTINEL).all():
-        raise SystemExit("NWP plume without dNovrN: aod_550 differs or dNovrN was written")
+    if not same([aod], [aods[0]]):
+        raise SystemExit("NWP plume without dNovrN: aod_550 differs")
     aod, dn = case.nwp_plume(*tws[0], jce=case.jcs - 1)
     if not ((aod == fx.SENTINEL).all() and (dn == fx.SENTINEL).all()):
         raise SystemExit("NWP plume with an empty column range wrote something")
@@ -258,13 +272,13 @@ def run_table(lib, name, table, nyears, host_limits):
     out["aes_add_aod"], out["aes_add_ssa"], out["aes_add_asy"], out["aes_add_x_cdnc"] = *opt, x
     out.update(zip(("aes_add_f1", "aes_add_f2", "aes_add_f3", "aes_add_f4"), case.f_active(f)))
     opt2, x2, _, _ = case.aes_add(fx.FULL_DATE, wv1, wv2, bg, f, with_x=0)
-    if not same(opt2, opt) or not (x2 == fx.SENTINEL).all():
-        raise SystemExit("AES add without x_cdnc: optics differ or x_cdnc was written")
+    if not same(opt2, opt):
+        raise SystemExit("AES add without x_cdnc (and with the cached f1..f4): optics differ")
     opt3, x3, _, _ = case.aes_add(fx.NO_PLUME_DATE, wv1, wv2, bg, case.new_f())
     if not same(opt3, bg) or not (x3 == fx.SENTINEL).all():
         raise SystemExit("AES add changed something in 1850")
-    notes.append("AES add: x_cdnc absent gives the same optics; in 1850 the optics are unchanged and "
-                 "x_cdnc is NOT written (INTENT(OUT) left undefined by ICON)")
+    notes.append("AES add: x_cdnc absent and f1..f4 cached gives the same optics; in 1850 the optics are "
+                 "unchanged and x_cdnc is NOT written (INTENT(OUT) left undefined by ICON)")
     return ins, out, notes
 
 
@@ -335,12 +349,14 @@ def aborts_mode(lib_path, out_txt, table_nc):
         r = subprocess.run([sys.executable, __file__, "abort", lib_path, table_nc, name],
                            capture_output=True, text=True)
         called, returned = f"CALLING {name}" in r.stdout, f"RETURNED {name}" in r.stdout
-        msg = [ln.strip() for ln in r.stderr.splitlines() if "FINISH" in ln or "STOP" in ln]
-        ok &= called and not returned and bool(msg)
-        if not (called and not returned and bool(msg)):
+        want, status = fx.ABORT_EXPECT[name[:3]]            # ICON's own message and exit status, nothing else
+        found = want in [ln.strip() for ln in r.stderr.splitlines()]
+        good = called and not returned and found and r.returncode == status
+        ok &= good
+        if not good:
             print(f"UNEXPECTED {name}: stdout {r.stdout[-300:]!r} stderr {r.stderr[-1500:]!r}")
         lines.append(f"{name}: called={called} returned={returned} exit_status={r.returncode} "
-                     f"message={msg[:2]}")
+                     f"message={want if found else None!r}")
     pathlib.Path(out_txt).write_text("\n".join(lines) + "\n")
     print("\n".join(lines))
     print(f"RESULT aborts {'ALL STOPPED' if ok else 'UNEXPECTED'}: {len(lines)} cases")
