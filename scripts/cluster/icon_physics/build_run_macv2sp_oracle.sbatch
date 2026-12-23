@@ -38,20 +38,29 @@ FLAGS_R8="-O0 -ffp-contract=off -fdefault-real-8"
 B=/burg-archive/glab/users/pg2328/_icon2_build/macv2_sp_simple_plumes
 OUT=${OUT:-$B/out_${SLURM_JOB_ID:-manual}}
 TABLE=$ICON/data/MACv2.0-SP_v1.nc
+TABLE_SHA=57a68b18a83cd0d3247162aede5a4bace4f5d1a5189cca5e9d4388bd706a1717
 BANDS=$ICON/data/rrtmgp-gas-sw-g112.nc
+BANDS_SHA=53f64b9f2b8ec009937acfe9f8a8da31be8bdcc33a9997938f079b40c3b0d3ad
 
+clean() {  # clean <repository> [git status arguments]: false if git fails or reports anything
+  local out
+  out=$(git -C "$1" status --porcelain "${@:2}") || { echo "git status failed in $1"; exit 2; }
+  [ -z "$out" ]
+}
 [ -n "${EXPECT_SHA:-}" ] || { echo "EXPECT_SHA not set"; exit 2; }
 [ "$(git -C "$WT" rev-parse HEAD)" = "$EXPECT_SHA" ] || { echo "worktree HEAD != EXPECT_SHA"; exit 2; }
-[ -z "$(git -C "$WT" status --porcelain --untracked-files=no)" ] || { echo "worktree dirty"; exit 2; }
+clean "$WT" --untracked-files=no || { echo "worktree dirty"; exit 2; }
 # also no untracked file next to the harness (an include file there would shadow the generated one)
-[ -z "$(git -C "$WT" status --porcelain -- "$PV" scripts/cluster/icon_physics)" ] || { echo "untracked harness files"; exit 2; }
+clean "$WT" -- "$PV" scripts/cluster/icon_physics || { echo "untracked harness files"; exit 2; }
 [ ! -e "$PV/splumes_memory_decl.inc" ] || { echo "stale include file next to shims.f90"; exit 2; }
 [ "$(git -C "$ICON" rev-parse HEAD)" = "$ICON_SHA" ] || { echo "ICON clone not at $ICON_SHA"; exit 2; }
-[ -z "$(git -C "$ICON" status --porcelain --untracked-files=no -- src data)" ] || { echo "ICON src/data dirty"; exit 2; }
+clean "$ICON" --untracked-files=no -- src data || { echo "ICON src/data dirty"; exit 2; }
 [ "$(git -C "$IM" rev-parse HEAD)" = "$IM_SHA" ] || { echo "iconmath not at $IM_SHA"; exit 2; }
-[ -z "$(git -C "$IM" status --porcelain --untracked-files=no)" ] || { echo "iconmath dirty"; exit 2; }
+clean "$IM" --untracked-files=no || { echo "iconmath dirty"; exit 2; }
 [ "$(git -C "$FS" rev-parse HEAD)" = "$FS_SHA" ] || { echo "fortran-support not at $FS_SHA"; exit 2; }
-[ -z "$(git -C "$FS" status --porcelain --untracked-files=no)" ] || { echo "fortran-support dirty"; exit 2; }
+clean "$FS" --untracked-files=no || { echo "fortran-support dirty"; exit 2; }
+[ "$(sha256sum "$TABLE" | cut -d' ' -f1)" = "$TABLE_SHA" ] || { echo "MACv2-SP table is not the pinned file"; exit 2; }
+[ "$(sha256sum "$BANDS" | cut -d' ' -f1)" = "$BANDS_SHA" ] || { echo "band-limit file is not the pinned file"; exit 2; }
 [ ! -e "$OUT" ] || { echo "output directory $OUT exists already"; exit 2; }
 mkdir -p "$OUT"
 : > "$OUT/failures.txt"

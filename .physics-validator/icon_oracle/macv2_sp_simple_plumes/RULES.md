@@ -85,10 +85,11 @@ Geometry, the same for every table: 36 columns, 16 levels, half levels `z_sfc + 
 - 19-20: the poles; 21-27 random in [-180, 180); 28-35 random in [0, 360).
 - column 21: the three lowest levels lie below the orography argument; column 22: a level exactly at the
   orography; column 23: a level exactly at 15000 m; column 24: lowest level at `z = -0.0`, next at `+0.0`;
-  the -400 m columns have levels with `z < 0`.
+  the other -400 m columns (4, 9, 14, 19, 29, 34) have a lowest level with `z < 0`.
 Every intended longitude offset is asserted on the realised floating-point values.
 
-Dates: 12 edge dates and every day of 2005 and of 2012 at 00:00 (743 dates for AES, 744 for NWP; the synthetic
+Dates: 12 edge dates and every day of 2005 and of 2012 at 00:00 (743 banked dates for AES, 744 for NWP; one of
+them, 2012-12-24 00:00, is both an edge date and a day of the sweep and is banked twice; the synthetic
 table adds three dates in 2024 and 2100, and 2100-12-31 for NWP). Edge dates include 1851-01-01, 2000-02-29,
 2012-12-24 (AES week 52), 2012-12-31 23:59:59 (AES reads week 1 of 2013), 2016-12-30 23:59:59, and
 2005-04-01 05:59:59 / 06:00:00 (the AES week index changes between them: (91 + 0.25) / 365 = 0.25 exactly).
@@ -195,7 +196,7 @@ None is tested by a port yet: stage B tests them on the bank and revises them on
 | T4 | `EXP`, `LOG`, `SIN`, `COS`; `SQRT(lfactor)` | glibc calls; `sqrtsd` inline | glibc hooks for `exp`, `log`, `sin`, `cos` in the compare; `jnp.sqrt` |
 | T5 | `MIN`/`MAX` (one `minsd`/`maxsd` per call; which operand wins a tie or a NaN is per site) | gfortran 10.2 -O0 | NWP :313 `eta = (0.0 > q) ? 0.0 : q`, then `(1.0 < eta) ? 1.0 : eta`, `q = z/15000`; AES :314 `m = (1.0 < q) ? 1.0 : q`, then `(0.0 > m) ? 0.0 : m`. Both give `-0.0` for `z = -0.0` (pinned by 3 negative zeros in the synthetic `out_nwp_aod_550`). NWP :433 and AES :376 `lfactor = (q < 1.0) ? q : 1.0`, `q = 700/lambda`. NWP :773 `(x_ref > 1e-6) ? x_ref : 1e-6`; :774 `v = (fac > 0.1) ? fac : 0.1`, then `(3.0 < v) ? 3.0 : v` |
 | T6 | NWP week: `iyear = INT(year) - 1849`; `iweek = 1 + FLOOR(REAL(doy-1)/REAL(ndays)*ntimes)` | stop unless `1 <= iweek <= 52` and `1 <= iyear <= nyears`; `nyears` is the file's dimension | integer index from static inputs; out of range raises |
-| T7 | AES week: `year_fr = REAL(year) + ((REAL(doy) + REAL(secs)/86400)/REAL(ndays))`; `iyear = FLOOR(year_fr) - 1849`; `iweek = FLOOR((year_fr - FLOOR(year_fr))*ntimes) + 1` | no `doy - 1`: one day later than NWP, and any time on 31 December gives week 1 of the NEXT year; `nyears = 251` is a PARAMETER | as T6. Real table: `NWP and AES select bitwise equal time weights on 635 of the 743 common dates` (synthetic: 637 of 746) |
+| T7 | AES week: `year_fr = REAL(year) + ((REAL(doy) + REAL(secs)/86400)/REAL(ndays))`; `iyear = FLOOR(year_fr) - 1849`; `iweek = FLOOR((year_fr - FLOOR(year_fr))*ntimes) + 1` | no `doy - 1`: one day later than NWP, and any time on 31 December gives week 1 of the NEXT year; `nyears = 251` is a PARAMETER | as T6. Real table: `NWP and AES select bitwise equal time weights on 635 of the 743 common dates` (synthetic: 637 of 746). One date is banked twice (2012-12-24 00:00, a date on which they differ): 107 of 742 distinct dates differ |
 | T8 | time weights: `tw(f,p) = year_weight(iyear,p) * ann_cycle(f,iweek,p)`, `tw_bg(f,p) = ann_cycle(f,iweek,p)` | | gather; Fortran `(feature, plume)`, `(year, plume)`, `(feature, week, plume)`, 1-based |
 | T9 | geometry: `dlat = lat - plume_lat`; `dlon = lon - plume_lon`; `dlon = dlon - SIGN(360, dlon)` if `ABS(dlon) > t`, `t = 260` for plume 1, else 180 | strict `>`; one wrap only; state independent | exact selection (`where`) |
 | T10 | widths: `a = 0.5/(MERGE(sig_lon_E, sig_lon_W, dlon > 0)**2)`, `b` likewise with `sig_lat_E/W` | chosen on the WRAPPED `dlon`; `dlon = 0` takes W | exact selection; `0.5/(s*s)` |
@@ -317,6 +318,9 @@ Prompts and answers: `icon_port_jobs/scope2/macv2_sp_simple_plumes/voteA_prompt.
 | codex review 4 | T14 read as if AES used the cached factors without the time weight | confirmed (wording); T14 names the factors per variant |
 | codex review 4 | T3: AES evaluates the two integer powers inside the column loop | confirmed; reworded |
 | codex review 4 | routine table: the NWP year index comes from the calendar year, not from the day of year | confirmed; note corrected |
+| codex review 5 (job 11922807, commit 798b2fdbad, `reviewA5_codex.out`: FIX) | 2012-12-24 00:00 is banked twice, so "108 of 743 dates differ" counts it twice | confirmed; stated as 107 of 742 distinct dates (the bank is unchanged) |
+| codex review 5 | a failing `git status` counted as a clean tree; the two ICON data files were hashed but not checked | confirmed as possible; the job fails if `git status` fails and requires the pinned sha256 of both files |
+| codex review 5 | column 24 (-400 m surface) has no level with `z < 0` (its two lowest are the signed zeros) | confirmed; the text names the six columns that have one |
 
 ## OPEN FOR COORDINATOR
 
@@ -331,8 +335,8 @@ Prompts and answers: `icon_port_jobs/scope2/macv2_sp_simple_plumes/voteA_prompt.
 3. **Where the port reads the parameter table at run time.** Stage A banks the table inside the fixtures only.
    ICON's file (18960 bytes, CC-BY-4.0) differs from the 20080-byte `MACv2.0-SP_v1.nc` staged under
    `data/cmip6_forcing/aerosol/raw_macv2sp` of the main checkout (not compared).
-4. **Which variant the repo uses when it is wired** (NWP or AES: they select different weights on 108 of the 743
-   dates of the real table, and AES reads the next year on 31 December). Not blocking: both are oracles and both can be ported.
+4. **Which variant the repo uses when it is wired** (NWP or AES: they select different weights on 107 of the 742
+   distinct dates of the real table, and AES reads the next year on 31 December). Not blocking: both are oracles and both can be ported.
 5. **Inputs that only wiring can supply**: the host's shortwave band limits, the calendar numbers (O4), and for
    the droplet factor an external droplet-number climatology (ICON multiplies `ext_data%atm%cdnc`).
 
