@@ -53,8 +53,14 @@ What is compiled (gfortran 10.2.0, `-O0 -ffp-contract=off`, glibc 2.28):
   blank, and that every other line is identical. Replacing the blank line instead of adding a line keeps
   ICON's line numbers in the coverage listing.
 
-Four builds and what the job requires of them (job 11922632, node g006, commit 49e378efcb; quoted lines are
-from `icon_port_jobs/scope2/nwp_aerosol_cloud_number_coupling/oracle_11922632.log`):
+Four builds and what the job requires of them. The banked files come from job 11922632 (node g006, commit
+49e378efcb); the quoted lines are from `icon_port_jobs/scope2/nwp_aerosol_cloud_number_coupling/oracle_11922632.log`.
+Jobs 11922643 (node g064, e1989ad5ba), 11922676 (g006, c38e01fdc0), 11922700 (g064, 4b0f907ed8) and 11922710
+(g064, 74b91e9c8f, the last commit that changes harness code) printed the same four lines and found their
+fresh outputs equal to the bank: `RESULT compare fix_oracle vs fixtures: 94/94 output arrays bitwise equal ->
+BITWISE` (`oracle_11922710.log`). The first submission, job 11922630, stopped at its own literal-count gate
+before building (GNU diff folded an unchanged blank line into a hunk and gave 49 lines for 48 edits; the
+count is done line by line since).
 
 | build | flags / source | gate | result |
 |---|---|---|---|
@@ -220,8 +226,8 @@ added as a new line (A2: the vote text said "one inserted line"; the difference 
 
 ## Review record
 
-Stage A had one review of the harness by both reviewers (the SHIP round on the final commit of the whole
-scheme belongs to stage E). Prompts and answers: `icon_port_jobs/scope2/nwp_aerosol_cloud_number_coupling/review/`.
+Stage A put the harness before both reviewers in four rounds (the SHIP round on the final commit of the
+whole scheme belongs to stage E). Result: codex SHIP and GLM SHIP on commit 74b91e9c8f. Prompts and answers: `icon_port_jobs/scope2/nwp_aerosol_cloud_number_coupling/review/`.
 
 Round 1, commit e1989ad5ba. GLM part 1 (wrapper against the ICON signatures, ctypes order, optional
 arguments, kinds, shapes): no defect, SHIP. GLM part 2 and codex (job 11922644) on the gates: FIX. Every
@@ -236,7 +242,7 @@ finding was checked before any change:
 | cleanliness checks pass if `git status` itself fails | codex | read the code: true (`[ -z "$(failing command)" ]`) | `clean()` returns failure when git fails |
 | "48 edited lines" was a count only | GLM | true | the job checks the line numbers and that each edit is one appended `_4` |
 | RULES.md: "reached only through mo_reff_main" and "no caller" read as statements about ICON; completeness and "every IF had both outcomes" overstated | both | true as worded | reworded in Scope, The oracle, UNCOVERED |
-| the banked job predates the controls and the banked comparison | codex (note) | true for job 11922632 | jobs 11922643 and the final one below ran them |
+| the banked job predates the controls and the banked comparison | codex (note) | true for job 11922632 | jobs 11922643, 11922676, 11922700 and 11922710 ran them |
 
 Round 2, commit c38e01fdc0. GLM: all four of its findings closed, no new hole, SHIP (three notes: the
 literal-set control passes on any mismatch, which is safe because the positive r8k gate exists; the ICON
@@ -255,6 +261,11 @@ true: planted and accepted by that version), now replaced by the four line forms
 of `libm_calls.txt` said every absent intrinsic was folded, which is wrong for inline ones (MIN, MAX, FLOOR,
 integer powers): header rewritten. GLM could not be reached in this round (rate limit); it reviewed the
 same diff together with the round-3 fix in round 4.
+
+Round 4, commit 74b91e9c8f. Codex (job 11922711): both round-3 findings closed, no new contradiction with
+the source, the manifest or the log, SHIP. GLM (rounds 3 and 4 in one answer): `meta.json` as text, the four
+line forms, the whole-file listing comparison and the header all closed, no new hazard, SHIP. The commit
+after 74b91e9c8f changes this file only (job ids and this record).
 
 No finding of any round concerned the wrapper, the fixtures, the tags or the banked arrays; the banked
 `.npz` files, `meta.json`, `manifest.txt`, `coverage.txt` and `literals_r8k.txt` are unchanged since job
@@ -296,13 +307,18 @@ columns, 600-point batches, the listed edge values) are inside A6.
   `/burg-archive/glab/users/pg2328/_icon2_nwp_aerosol_cloud_number_coupling_edit`, job tree
   `..._job` (detached). Logs, vote files and job ids:
   `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/nwp_aerosol_cloud_number_coupling/`.
-- Done in stage A, with the job that proves it (job 11922632, commit 49e378efcb, log `oracle_11922632.log`):
+- Done in stage A. Proof: job 11922710 at commit 74b91e9c8f (the last commit that changes harness code; the
+  branch head differs from it in this file only), log `oracle_11922710.log`:
   - fixtures written: `RESULT fixtures .../fix_oracle: 43 calls banked, 543120 bytes; non-finite or bad outputs in: none`
   - coverage build equal: `RESULT compare fix_oracle vs fix_cov: 94/94 output arrays bitwise equal -> BITWISE`
-  - `-fdefault-real-8` with pinned literals equal: `RESULT compare fix_oracle vs fix_r8k: 94/94 output arrays bitwise equal -> BITWISE`
+  - `-fdefault-real-8` with the 48 literals pinned equal: `RESULT compare fix_oracle vs fix_r8k: 94/94 output arrays bitwise equal -> BITWISE`
   - plain `-fdefault-real-8`: `72/94 output arrays bitwise equal; arrays that differ: 22, arrays tagged single-precision literal: 22 -> SP SET MATCHES`
+  - the gates can fail: `RESULT control: the bitwise comparison rejects oracle vs r8 (72/94 output arrays bitwise equal -> NOT BITWISE)` and `RESULT control: the sp gate rejects oracle vs r8k (SP SET MISMATCH ...`
+  - the bank is what the job produces: `RESULT compare fix_oracle vs fixtures: 94/94 output arrays bitwise equal -> BITWISE`, `RESULT banked text: 0 of 4 banked listings differ from this run`
   - coverage: `RESULT coverage total over the routines to port: 6 lines never executed, 24 executed lines with an untaken branch` (all explained under UNCOVERED)
-  - last line `ORACLE_JOB_DONE`.
+  - last line `ORACLE_JOB_DONE`. The banked files themselves were written by job 11922632 (commit 49e378efcb).
+- Reviews of the harness: codex SHIP (job 11922711) and GLM SHIP, both on 74b91e9c8f, after four rounds
+  (Review record). Banked data: 585,816 bytes.
 - To rebuild: commit, push, check out that commit in the job tree, then
   `sbatch --export=ALL,WT=<job tree>,EXPECT_SHA=<sha> -o <log> <job tree>/scripts/cluster/icon_physics/build_run_aerosol_cloud_number_oracle.sbatch`
   (under 2 minutes of run time). The job compares its fresh outputs with `banked/fixtures` and fails if they moved. Build
