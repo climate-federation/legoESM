@@ -135,6 +135,13 @@ done
 $PY "$PV/run_oracle.py" compare "$OUT/fix_oracle" "$OUT/fix_cov" 2>&1 | tee "$OUT/compare_cov.log" || fail "oracle vs coverage build"
 $PY "$PV/run_oracle.py" compare "$OUT/fix_oracle" "$OUT/fix_r8pin" 2>&1 | tee "$OUT/compare_r8pin.log" || fail "oracle vs -fdefault-real-8 with kind-pinned literals"
 $PY "$PV/run_oracle.py" r8diff "$OUT/fix_oracle" "$OUT/fix_r8" 2>&1 | tee "$OUT/banked/r8_control.txt" || fail "plain -fdefault-real-8 control"
+# controls: both comparison tools must be able to fail
+if $PY "$PV/run_oracle.py" compare "$OUT/fix_oracle" "$OUT/fix_r8" > "$OUT/control_compare.log" 2>&1; then
+  fail "control: compare called the plain -fdefault-real-8 run bitwise"
+else echo "CONTROL compare can fail: $(tail -1 "$OUT/control_compare.log")"; fi
+if $PY "$PV/run_oracle.py" r8diff "$OUT/fix_oracle" "$OUT/fix_r8pin" > "$OUT/control_r8diff.log" 2>&1; then
+  fail "control: r8diff accepted a run without any difference"
+else echo "CONTROL r8diff can fail: $(tail -1 "$OUT/control_r8diff.log")"; fi
 if [ -f "$PV/banked/fixtures/meta.json" ]; then   # a rebuild must reproduce the committed bank
   $PY "$PV/run_oracle.py" compare "$OUT/fix_oracle" "$PV/banked/fixtures" 2>&1 | tee "$OUT/compare_banked.log" || fail "banked fixtures moved"
 fi

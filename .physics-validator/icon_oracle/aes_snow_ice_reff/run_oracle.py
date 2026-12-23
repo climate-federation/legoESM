@@ -266,11 +266,12 @@ def cmd_coverage(gcov_dir):
             print(f"RESULT coverage {fname}: MISSING")
             rc = 1
             continue
-        never, untaken, branches, src, n_exec, n_run = [], [], {}, None, 0, 0
+        never, untaken, branches, src, n_exec, n_run, n_outside = [], [], {}, None, 0, 0, 0
         for ln in f.read_text().splitlines():
             m = re.match(r"\s*([^:]+):\s*(\d+):(.*)", ln)
             if m:
                 cnt, src = m.group(1).strip(), (int(m.group(2)), m.group(3).strip())
+                n_outside += cnt == "#####" and not lo <= src[0] <= hi
                 if lo <= src[0] <= hi and cnt != "-":
                     n_exec += 1
                     n_run += cnt != "#####"
@@ -291,6 +292,9 @@ def cmd_coverage(gcov_dir):
             print(f"  untaken-branch {mod}:{n}: {t[:110]}")
         for n, t in never:
             print(f"  never-executed {mod}:{n}: {t[:110]}")
+        if hi < 10**9:      # control: the rest of that file is not called here, the parser must see it
+            print(f"  control {mod}: {n_outside} never-executed lines outside lines {lo}-{hi} (code this oracle does not call)")
+            rc = rc or int(n_outside == 0)
     return rc
 
 
