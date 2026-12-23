@@ -7659,6 +7659,49 @@ def _make_kessler_nh_physics_fn(height_coord, dt_phys, tendencies_cls):
 # Runner: Non-Hydrostatic (DCMIP-2025)
 # ===========================================================================
 
+def mpas_nh_matrix_config(test_case: str, dx_mean: float):
+    """The MPAS NH core's configuration for the matrix DCMIP rows (``tc1``,
+    ``tc2a``, ``tc3``; ``dx_mean`` [m] the mean cell spacing): sponge,
+    acoustic substeps, del-4, the anchored MASS fixer (on in every row) and,
+    for ``tc2a`` only, the global ENERGY fixer off (that row gates the
+    scheme's dry total energy, which the fixer would close)."""
+    from legoesm.atmosphere.dynamics.gcm.compressible_euler_mpas import (
+        MPASCompressibleEulerConfig)
+    # Sponge config per test case
+    if test_case == "tc2a":
+        _sponge_w, _sponge_c = 15000.0, 1.0 / (0.1 * 86400.0)
+    elif test_case == "tc3":
+        _sponge_w, _sponge_c = 12000.0, 0.3
+    else:
+        _sponge_w, _sponge_c = 10000.0, 0.05
+    # TC2/TC3 need more acoustic substeps and stronger diffusion
+    # than TC1 due to mountain-generated and convective instabilities.
+    if test_case == "tc2a":
+        _n_acoustic = 20
+        _nu_del4 = dx_mean ** 4 / (12.0 * 3600.0)  # 4x stronger
+    elif test_case == "tc3":
+        _n_acoustic = 25
+        _nu_del4 = dx_mean ** 4 / (6.0 * 3600.0)   # 8x stronger
+    else:
+        _n_acoustic = 10
+        _nu_del4 = dx_mean ** 4 / (48.0 * 3600.0)
+    nh_config = MPASCompressibleEulerConfig(
+        n_acoustic_substeps=_n_acoustic, sponge_width=_sponge_w,
+        sponge_coeff=_sponge_c,
+        nu_del4=_nu_del4,
+        # iter-8: opt into anchored mass fixer (same on/off semantics
+        # as the cubed-sphere NH config in iter-7).
+        fix_mass=True, anchor_mass_to_initial=True,
+        # TC2 gates the scheme's dry TOTAL energy drift: the global
+        # ENERGY fixer (default on since main #3040) is off there so it
+        # cannot close the budget it measures (codex vote 2026-12-23); the
+        # anchored MASS fixer stays on (measured 2026-12-23 with it off
+        # too: the total-energy series is identical at CSV precision, 13
+        # digits, drift 1.2479e-6 both); TC1/TC3 keep the default energy fixer
+        **({"energy_fixer": False} if test_case == "tc2a" else {}))
+    return nh_config
+
+
 def run_nonhydrostatic(tc: TestCase, output_dir: Path, days: float, *,
                        radiation: str = "gray") -> tuple[str, float, str]:
     test_case = tc.run_kwargs["test_case"]
@@ -7703,36 +7746,7 @@ def run_nonhydrostatic(tc: TestCase, output_dir: Path, days: float, *,
         _dt_scale = 6.0
         _dt_cap = 0.5 if test_case == "tc3" else 6.0
         dt = min(max(0.2, _dt_scale * (200.0 / (dx_mean / 1000.0))), _dt_cap)
-        # Sponge config per test case
-        if test_case == "tc2a":
-            _sponge_w, _sponge_c = 15000.0, 1.0 / (0.1 * 86400.0)
-        elif test_case == "tc3":
-            _sponge_w, _sponge_c = 12000.0, 0.3
-        else:
-            _sponge_w, _sponge_c = 10000.0, 0.05
-        # TC2/TC3 need more acoustic substeps and stronger diffusion
-        # than TC1 due to mountain-generated and convective instabilities.
-        if test_case == "tc2a":
-            _n_acoustic = 20
-            _nu_del4 = dx_mean ** 4 / (12.0 * 3600.0)  # 4x stronger
-        elif test_case == "tc3":
-            _n_acoustic = 25
-            _nu_del4 = dx_mean ** 4 / (6.0 * 3600.0)   # 8x stronger
-        else:
-            _n_acoustic = 10
-            _nu_del4 = dx_mean ** 4 / (48.0 * 3600.0)
-        nh_config = MPASCompressibleEulerConfig(
-            n_acoustic_substeps=_n_acoustic, sponge_width=_sponge_w,
-            sponge_coeff=_sponge_c,
-            nu_del4=_nu_del4,
-            # iter-8: opt into anchored mass fixer (same on/off semantics
-            # as the cubed-sphere NH config in iter-7).
-            fix_mass=True, anchor_mass_to_initial=True,
-            # TC2 gates the scheme's dry TOTAL energy drift: the global
-            # energy fixer (default on since main #3040) is off there so it
-            # cannot close the budget it measures (fixers-off rule; codex
-            # vote 2026-12-23); TC1/TC3 keep the default
-            **({"energy_fixer": False} if test_case == "tc2a" else {}))
+        nh_config = mpas_nh_matrix_config(test_case, dx_mean)
         model = MPASCompressibleEulerModel(
             mesh, hcoord, tmetric, nh_config, base_state=base_state)
         energy_fn = (_mpas_nh_dry_energy_fn(mesh, hcoord, tmetric, base_state)
