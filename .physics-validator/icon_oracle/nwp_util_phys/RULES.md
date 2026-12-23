@@ -67,7 +67,7 @@ The NWP graupel table (`../graupel_1mom/port/RULES.md`) and the AES TMX rules T1
 | U1 | `REAL :: lapse_lim`; `lapse_lim = grav/cpd*2._wp`; `dthetadz > lapse_lim` (:872, :880, :917) | default REAL = single precision in ICON's build | the threshold is `float(np.float32(2 g/cpd))` = 0.019522715359926224, NOT the double 0.01952271460423634; evidence: `inversion_f32edge` (4 columns between the two values) gives `k_inversion` 30,30,30,30 in the oracle and 27,25,21,16 in the `-fdefault-real-8` build (every job since 11922670) |
 | U2 | `set_qni = qi / 1e-10` (mo_2mom_mcrph_util.f90:2221) | default-REAL literal | already in the repo as `_icon_2mom._QNI_DIV` (float32 value); evidence: `set_qn.npz out_qni` differs in the r8 build at 4094 of 4096 points |
 | U3 | `sat_pres_water/ice` read `c1es, c3les, c3ies, c4les, c4ies` | module variables set by `init_satpres_coeffs(itype)` | coefficient set is a config input (`itype_satpres`, as in the repo's ICON microphysics configs); public helper `icon_switches.tetens_vapor_pressure(exp, c1es, c3, c4, tmelt, t)` |
-| U4 | `IF (temp > t3) ... ELSE IF (temp < (t3-23._wp)) ... ELSE` blend with `t_i = 250.16_wp` (:319-333) | `t3-23._wp` = 250.16000000000003, one ulp above the PARAMETER `t_i` = 250.16 | branch limit is the computed `t3 - 23`, the blend uses `t_i`; fixture rows at both values and their neighbours (`humidity.npz`, columns 0-3, levels 31-42); at `temp == t3-23` itself the blend weight is ~1e-30 and the result equals the ice branch bit for bit, so `<` against `<=` is NOT observable there (the strict `>` at `t3` is: the blend with weight 1 need not return the water value bit for bit) |
+| U4 | `IF (temp > t3) ... ELSE IF (temp < (t3-23._wp)) ... ELSE` blend with `t_i = 250.16_wp` (:319-333) | `t3-23._wp` = 250.16000000000003, one ulp above the PARAMETER `t_i` = 250.16 | branch limit is the computed `t3 - 23`, the blend uses `t_i`; fixture rows at both values and their neighbours (`humidity.npz`, columns 0-3, levels 31-42); NEITHER strict comparison is observable: at `temp == t3-23` the blend weight is ~1e-30 and the result equals the ice branch bit for bit; at `temp == t3` the weight is exactly 1 and `e_ice + (e_water - e_ice)` returns the water value bit for bit (the subtraction is exact; measured: `rh_ifs == rh_wmo` at all 4 points with T = t3, job 11922849) |
 | U5 | `MAX(a,b)`, `MIN(a,b)` on reals: 20 sites (11 `tracer_add_phytend`, 6 `nwp_dyn_gust`, 1 each `calc_ustar`, `nwp_con_gust`, `compute_field_rel_hum_ifs`) | gfortran 10.2 -O0, one `maxsd`/`minsd` per site, operand order chosen per site (aes_tmx T2) | `icon_switches.fmax_gf10/fmin_gf10(p, q)` with `p` read per site from `banked/minmax_sites.txt` (objdump of the oracle object); the fixtures carry -0.0 inputs so the order is observable (`phytend_*` column group 6, gust / con_gust / swdir special rows) |
 | U6 | `pres = p0ref * EXP((cpd/rd)*LOG(p_ex))` | `cpd/rd` folded by the compiler | glibc `exp`/`log` hooks; fold `cpd/rd` in Python as one IEEE division |
 | U7 | `u**2`, `((temp - t_i)/(t3 - t_i))**2` | integer exponent 2 | `x*x` (gfortran expands; RULE 6 trap) |
@@ -102,8 +102,8 @@ per case. `inversion_height_index` returns integer indices chosen by comparisons
 Synthetic, seeded (numpy `default_rng`), no NaN or Inf anywhere (ICON defines no NaN handling
 here; the job refuses to write a file with a non-finite output). Keys: `in_*` inputs, `set_*`
 settings, `out_*` oracle outputs. Level index 0 = ICON `jk = 1` (model top); all indices stored in
-a fixture are ICON's 1-based values. 28 files, 4,367,832 bytes; with the four text files
-`banked/` is 4,384,242 bytes (job 11922823).
+a fixture are ICON's 1-based values. 28 files, 4,437,019 bytes; with the four text files
+`banked/` is 4,453,455 bytes (job 11922849).
 
 | file | routine(s) | content |
 |---|---|---|
@@ -113,20 +113,20 @@ a fixture are ICON's 1-based values. 28 files, 4,367,832 bytes; with the four te
 | `swdir.npz` | `swdir_s` | 4096 points, albedo 0-0.95 plus 0, 0.999999 and 1-2^-53, signed-zero fluxes |
 | `virtual_temp.npz` | `virtual_temp` | (16, 20, 2 blocks), last block filled to `npromz_c` = 13; the five argument sets of ICON's callers (mo_initicon.f90:1091-1131); `set_written` marks the elements ICON defines |
 | `set_qn.npz` | the four callees | 4096 arguments: 1e-30-1e-2 of both signs, +-0, exactly 1e-20 and its two neighbours (W6) |
-| `phytend_<case>.npz` (18) | `tracer_add_phytend` | 32 columns (SBM: 8) x 20 levels, pdtime 600 s (one case 1 s), dt_loc = pdtime/4, `lcalc_acc_avg` on except in one case. The cases carry 0, 1 or 2 extra tracers after the last moisture / number tracer (ICON allows TKE, CO2, ... there), 10 % of their values negative, which must come back untouched. Cases: `gscp1`, `gscp1_detrain`; `gscp2_kstart5_noacc` (`kstart_moist` 5, accumulation off); `gscp2_detrain`; `gscp2_detrain_partial` (columns 3..28); `gscp3` (2 extra tracers); `gscp3_detrain_zxiconv2_kstart5_partial` (columns 1..27; zxiconv = 130*(1e-4)^3 in the first, twice that here, W5); two-moment with the gscp 4 layout: `twomom` (no extra tracer: the array ends at `ininact`), `twomom_detrain_kstart5` (2 extra), `twomom_detrain_dt1` (pdtime 1 with the exact 1e-20 arguments of `set_qnr/qns`); `twomom_gscp4_lwf_layout_detrain_partial` (`inwp_gscp` 4 on the gscp 7 index layout, as in a nested run where ICON takes the layout of the highest scheme, mo_advection_utils.f90:384; W14); SBM (gscp 8, 132 bins, W3): `sbm_noconv` (`l2moment` false, convection off, the usual SBM set-up) and `sbm_l2moment_kstart5_partial` (convection on, columns 2..6 of 8); convection off: `noconv_gscp3_kstart5_partial` (columns 1..27), `noconv_twomom_detrain_art` (`ldetrain_conv_prec` on, which must not matter; ART on, which must still run); ART: `art1_kstart5_partial` (both switches, 1 of the 2 stored tracers, `kstart_moist` 5, columns 3..28), `art_noconvtr` (`lart` without `lart_conv`), `art_lartoff` (`lart_conv` without `lart`). Columns come in 8 groups: nothing to clip / hydrometeors over-consumed and vapour absorbs it / vapour itself negative with rain large / rain exhausted, snow reduced / both exhausted / exact cancellation `rho*q + dt*tend == 0` / signed zeros / everything over-consumed with some negative vapour coming in. Tiny negative "transport noise" in every tracer but qv (in qv too in the three cases without convection), clearly negative numbers, non-zero initial accumulators, `prec_con` not equal to rain + snow on input; `ddqz_z_full` varies with level and column; the convective tendencies are non-zero also in the cases without convection |
+| `phytend_<case>.npz` (18) | `tracer_add_phytend` | 32 columns (SBM: 8) x 20 levels, pdtime 600 s (one case 1 s), dt_loc = pdtime/4, `lcalc_acc_avg` on except in one case. The cases carry 0, 1 or 2 extra tracers after the last moisture / number tracer (ICON allows TKE, CO2, ... there), 10 % of their values negative, which must come back untouched. Cases: `gscp1`, `gscp1_detrain`; `gscp2_kstart5_noacc` (`kstart_moist` 5, accumulation off); `gscp2_detrain`; `gscp2_detrain_partial` (columns 3..28); `gscp3` (2 extra tracers, zxiconv = 130*(1e-4)^3); `gscp3_twomom_layout_detrain_zxiconv2_kstart5_partial` (`inwp_gscp` 3 on the gscp 4 index layout, as in a nested run where ICON takes the layout of the highest scheme, mo_advection_utils.f90:384; twice the zxiconv, W5; columns 1..27); two-moment: `twomom` (gscp 4, no extra tracer: the array ends at `ininact`), `twomom_detrain_dt1` (pdtime 1 with the exact 1e-20 arguments of `set_qnr/qns`), `twomom_lwf_detrain_kstart5` (gscp 7 and its layout, W14; 2 extra), `twomom_gscp4_lwf_layout_detrain_partial` (gscp 4 on the gscp 7 layout); SBM (gscp 8, 132 bins, W3): `sbm_detrain_kstart5_partial` (`l2moment` false, convection and detrainment on, columns 2..6 of 8) and `sbm_l2moment_noconv` (convection off); convection off: `noconv_gscp3_kstart5_partial` (columns 1..27), `noconv_twomom_detrain_art` (`ldetrain_conv_prec` on, which must not matter; ART on, which must still run); ART: `art1_kstart5_partial` (both switches, 1 of the 2 stored tracers, `kstart_moist` 5, columns 3..28), `art_noconvtr` (`lart` without `lart_conv`), `art_lartoff` (`lart_conv` without `lart`). Columns come in 8 groups: nothing to clip / hydrometeors over-consumed and vapour absorbs it / vapour itself negative with rain large / rain exhausted, snow reduced / both exhausted / exact cancellation `rho*q + dt*tend == 0` / signed zeros / everything over-consumed with some negative vapour coming in. Tiny negative "transport noise" in every tracer but qv (in qv too in the three cases without convection), clearly negative numbers, non-zero initial accumulators, `prec_con` not equal to rain + snow on input; `ddqz_z_full` varies with level and column; the convective tendencies (all five slots, qv..qs) are non-zero in every case |
 | `inversion.npz` | `inversion_height_index` | 64 columns, 30 levels to 20 km, 8 engineered types (none; one sharp layer; strong only below 100 m; strong only above 3000 m; two inversions; sub-threshold layer pushed over by cloud water; 3-layer zone; noisy), full and partial (3..59) column range |
 | `inversion_shallow.npz` | same | grid top 2500 m so the search reaches `jktop`; `jktop` 1 and 4 |
-| `inversion_exact.npz` | same | 16 columns with exact arithmetic (Exner 1, qc 0, levels at exactly 100 m and 3000 m above the base, 128 m spacing, dyadic temperature steps): `z(jk+1) == 100 + zsurf` and +-1 m, plateau ties and 2^-30 K asymmetries, `z(jk) == 3000 + zsurf` and +-1 m, the two controls just outside the float32/float64 gap, none / one / two inversions, strong layers the search never tests |
+| `inversion_exact.npz` | same | 17 columns with exact arithmetic (Exner 1, qc 0, levels at exactly 100 m and 3000 m above the base, 128 m spacing, dyadic temperature steps): `z(jk+1) == 100 + zsurf` and +-1 m, plateau ties and 2^-30 K asymmetries, `z(jk) == 3000 + zsurf` and +-1 m, the two controls just outside the float32/float64 gap, none / one / two inversions, strong layers the search never tests, and a first candidate that fails only because the layer below it (the initial `dthetadz(1)`) is stronger |
 | `inversion_f32edge.npz` | same | 5 columns whose only strong gradient lies in (double, float32] of 2g/cpd (U1): four at the midpoint, one exactly ON the float32 value, where the strict `>` decides |
 
 Layouts not banked: gscp 5 and 6 (same code lines, other index values).
-The `sbm_l2moment_kstart5_partial` case is an explicit fixture setting, not an ICON production state: ICON leaves
+The `sbm_l2moment_noconv` case is an explicit fixture setting, not an ICON production state: ICON leaves
 `l2moment` unset for gscp 8 (mo_atm_phy_nwp_config.f90:361-373; static storage, so .FALSE. in a
 gfortran build).
 
 Gates inside the oracle job that judge the fixtures and the harness, not ICON (X2; they are
-`gate()` calls that `python -O` cannot switch off): the 16 exact columns give the `k_inversion`
-they were built for (0,28,0,0,26,27,6,0,6,27,0,0,21,21,0,0 with 0 = none); every
+`gate()` calls that `python -O` cannot switch off): the 17 exact columns give the `k_inversion`
+they were built for (0,28,0,0,26,27,6,0,6,27,0,0,21,21,0,0,0 with 0 = none); every
 `tracer_add_phytend` case with convection has its column groups in the intended branch of the
 rain/snow correction (8 untouched, 4 rain reduced, 4 rain gone and snow reduced, 4 both gone of
 32 columns, the other 12 being the zero / cancellation / over-consumption groups; 6/4/4/4 on the
@@ -146,23 +146,23 @@ at qv); itune 0 equals itune 1 and itune 5 does not; the factor-7.25 and coeffic
 from their defaults; setting qc to zero changes `k_inversion` (8 of 64 columns); `jktop` 1 and 4
 differ (25 of 64 columns in `k_ent_zone`).
 
-## Evidence (job 11922823, commit ee112c1591, node g006, log `icon_port_jobs/scope2/nwp_util_phys/oracle_11922823.log`)
+## Evidence (job 11922849, commit 1ad2242bf7, node g006, log `icon_port_jobs/scope2/nwp_util_phys/oracle_11922849.log`)
 
-- Fixtures written: `RESULT fixtures 28 files written to .../out/11922823/fix_oracle, 4367832 bytes in total`.
-- Promotion control: `RESULT compare-r8 BITWISE on every array of 28 files except the 8 expected
-  default-REAL differences, all present and nowhere else`. The 8 are exactly the two default-REAL
+- Fixtures written: `RESULT fixtures 28 files written to .../out/11922849/fix_oracle, 4437019 bytes in total`.
+- Promotion control: `RESULT compare-r8 BITWISE on every array of 28 files except the 7 expected
+  default-REAL differences, all present and nowhere else`. The 7 are exactly the two default-REAL
   sites U1 and U2, and the gate PREDICTS both builds there, byte for byte (each site is one IEEE
   operation): `set_qn/out_qni` is the argument divided by float32(1e-10) unpromoted and by the
   double 1e-10 promoted (4094 of 4096 differ: every non-zero argument); the `iqni` slice of
-  `out_tracer` in the five cases with `l2moment` and convection is
+  `out_tracer` in the four cases with `l2moment` and convection is
   `MAX(0, qni + pdtime*tend_qi/literal/rho)` with the respective literal wherever the ice tendency
   is not zero inside the written region (`twomom` 247 of 640 elements differ,
-  `twomom_detrain_dt1` 255, `twomom_detrain_kstart5` 190,
-  `twomom_gscp4_lwf_layout_detrain_partial` 214, `sbm_l2moment_kstart5_partial` 40 of 160);
-  `inversion_f32edge` gives `k_inversion` 30,30,30,30,30 (none) and `k_ent_zone` 5,5,6,5,5 (last
-  level above 3000 m) unpromoted and 27,25,21,16,27 (the level below the strong layer) in both
-  outputs promoted. Every other tracer slice and every other array is bitwise. **The promoted
-  build cannot be bitwise at these two sites; the port has to match the unpromoted (ICON) build.**
+  `twomom_detrain_dt1` 255, `twomom_lwf_detrain_kstart5` 209,
+  `twomom_gscp4_lwf_layout_detrain_partial` 205); `inversion_f32edge` gives `k_inversion`
+  30,30,30,30,30 (none) and `k_ent_zone` 5,5,6,5,5 (last level above 3000 m) unpromoted and
+  27,25,21,16,27 (the level below the strong layer) in both outputs promoted. Every other tracer
+  slice and every other array is bitwise. **The promoted build cannot be bitwise at these two
+  sites; the port has to match the unpromoted (ICON) build.**
 - Coverage build equals the oracle: `RESULT compare BITWISE on every array of 28 files`.
 - The gates can fail: `RESULT selftest 10 planted failures rejected, clean pairs accepted` (plain
   comparison: one bit flipped in `gusts/out_ustar`, a missing file; r8 comparison: the same two,
@@ -330,6 +330,27 @@ Wrapper, stubs, state, the 12 routine rows and the round-2 fixes were found OK.
    Fixed: fifth column of `inversion_f32edge` (unpromoted: no inversion; promoted: found).
 The round-3 fixes, wrapper, stubs, state and routine table were found OK. In the same round the
 author made dt_loc differ from pdtime (see W13).
+
+### Stage A round 5 (codex, commit 7357f2d46d, job 11922828): FIX, two fixture findings and one correction; "no wrong banked reference identified"
+
+1. The initial lower gradient `dthetadz(1)` never decided a column (a port starting it at zero
+   matched). HELD. Fixed: column 16 of `inversion_exact` (oracle: no inversion).
+2. Every gscp 3 case used its own layout (`iqni` 6); with a two-moment child domain ICON gives the
+   gscp 3 domain the two-moment layout (`iqni` 8). HELD. Fixed:
+   `gscp3_twomom_layout_detrain_zxiconv2_kstart5_partial`.
+3. Correction: this file said the strict `>` at `t3` in `rel_hum_ifs` was observable. It is not.
+   HELD, measured (see U4) and corrected.
+Wrapper and state, the r8 gate and inventory, the 12 routine rows and the round-4 fixes: OK.
+
+### Stage A, GLM round 2 on the `tracer_add_phytend` fixtures (description of commit 7357f2d46d): FIX, three points
+
+1. The bin scheme with `l2moment` off ran only without convection. HELD. Fixed: the two SBM cases
+   are now `sbm_detrain_kstart5_partial` (convection and detrainment on, `l2moment` off) and
+   `sbm_l2moment_noconv`.
+2. `inwp_gscp` 7 was no longer set by any case. HELD. Fixed: `twomom_lwf_detrain_kstart5`.
+3. "Detrainment never meets snow." Did not hold: qs is tracer 5 in every layout and every
+   detrainment case applies the qr and qs tendencies.
+GLM found the loop bounds pinned.
 ## OPEN FOR COORDINATOR (not decided here)
 
 1. `apply_ls_forc_nudge_qv` (src/atm_phy_les/mo_ls_forcing.f90:1373-1432): `tracer_add_phytend`
@@ -359,8 +380,8 @@ author made dt_loc differ from pdtime (see W13).
 Stage A is complete; nothing of stages B-E exists.
 
 - Branch `feat/icon2-nwp_util_phys`. Harness commits 35e175e11d, 66bcaca565, b6d2462ff8,
-  b06fc3f604, 40430eeb9d, 13da4ecd6e, c2f3ebb645, ee112c1591 (the banked data come from the last
-  one); the commits that
+  b06fc3f604, 40430eeb9d, 13da4ecd6e, c2f3ebb645, ee112c1591, 1ad2242bf7 (the banked data come
+  from the last one); the commits that
   add the banked data and this file follow (the stage's final answer names the head).
 - Edit tree `/burg-archive/glab/users/pg2328/_icon2_nwp_util_phys_edit`, job tree
   `/burg-archive/glab/users/pg2328/_icon2_nwp_util_phys_job`, build output
@@ -370,13 +391,13 @@ Stage A is complete; nothing of stages B-E exists.
   scripts/cluster/icon_physics/build_run_nwp_util_phys_oracle.sbatch` (about 15 s). It rebuilds the
   three libraries, regenerates all fixtures, runs every gate, and compares the fresh oracle outputs
   with `banked/` (`RESULT compare BITWISE` is the line to look for).
-- Done, with the proving lines (job 11922823 unless noted): fixtures written; promotion control
-  bitwise except the 8 predicted differences; coverage build bitwise; self-test of the gates;
+- Done, with the proving lines (job 11922849 unless noted): fixtures written; promotion control
+  bitwise except the 7 predicted differences; coverage build bitwise; self-test of the gates;
   coverage listing; all quoted under Evidence. Earlier runs kept for the record: 11922650 (failed:
   humidity Inf, saturation coefficients not initialised); 11922666, 11922670, 11922703, 11922768,
-  11922789 (complete; superseded by the cloud-column change and by the review rounds); 11922684,
-  11922715, 11922726, 11922771, 11922799 (earlier banked sets reproduced bitwise on the commits
-  that held them).
+  11922789, 11922823 (complete; superseded by the cloud-column change and by the review rounds);
+  11922684, 11922715, 11922726, 11922771, 11922799, 11922827 (earlier banked sets reproduced
+  bitwise on the commits that held them).
 - Next (stage B, hard port): one JAX module (search first, RULE 4: scout found no existing code
   for gusts, swdir_s, the IFS blend, the inversion index or tracer_add_phytend), bitwise against
   every `out_*` here, reading `set_*` for the configuration. Start with the pointwise kernels
