@@ -294,6 +294,16 @@ Vote A2 (detail decisions made while building). Questions: `vote_A2_questions.md
 | G9 Tegen on all columns of its case: a) all, b) 4 + count | a | a | a | a |
 | G10 file layout | a | a | a | accepted |
 
+Vote A3 (decisions that had been taken without a vote, put to one at the end of the stage). Questions:
+`vote_A3_questions.md`; codex answer `vote_A3_codex.out` (job 11922833).
+
+| item | Claude | GLM | codex | result |
+|---|---|---|---|---|
+| H1 error exit utilities:546-547 (external radii not associated): a) UNCOVERED, the returning stand-in `finish` would run into a NULL dereference, b) fixture it with a jumping `finish` | a | a | a | a |
+| H2 default of the hydrometeor SELECT (:455): a) UNCOVERED, unreachable in ICON, b) add a case | a | a | a | a |
+| H3 each case file banks only the inputs its kernels read: a) yes, b) all generated inputs | a | a | a | a |
+| H4 job gates added during review (fresh output directory; failing `git status`, comparison exit status, missing gcov report, unreproduced banked files fail the job): a) accept, b) other | a | a | a | a |
+
 Dictated, not voted: gfortran 10.2 and the flags (PORT_BRIEF section 3); `rp` = double (ICON's default
 configure); ecRad never built (coordinator note).
 
@@ -330,10 +340,11 @@ files have the codex rounds only.
 
 ## Choices made in stage A
 
-Every choice is in the two vote tables above (VOTED, three votes shown) or dictated (end of the Votes
-section). Changes made on review findings (the fixture corrections of round 1, before anything was banked;
-the job gates of rounds 2 and 3) were proposed by codex and accepted by the author, two of the three
-votes; the case list and designs as they now stand were then confirmed 3:0 in vote A2 (G1, G7, G9).
+Every choice is in the three vote tables above (VOTED, three votes shown) or dictated (end of the Votes
+section). The fixture corrections made on review round 1 (before anything was banked) are part of the case
+list and designs confirmed 3:0 in vote A2 (G1, G7, G9); the job gates added on rounds 2, 3 and 6 were
+confirmed 3:0 in vote A3 (H4; the round-6 condition is of the same kind, proposed by codex and accepted by
+the author).
 UNASKED: none.
 
 ## OPEN FOR COORDINATOR
@@ -375,7 +386,8 @@ commit 410095a999 only in this file.
   11922774 (d4ead3b4af) and 11922813 (52235a42e5).
 - Routine table: 18 rows in `docs/icon_port/schemes/nwp_ecrad_interface_kernels.json`, 13 to port, 5 not
   applicable, all flags false.
-- Votes A1 (13 items) and A2 (10 items), three votes each, tables above. No open vote. UNASKED: none.
+- Votes A1 (13 items), A2 (10 items) and A3 (4 items), three votes each, tables above. No open vote.
+  UNASKED: none.
 - Review: table above. codex: six rounds, the last finding fixed but not re-reviewed (not converged). GLM:
   wrapper calls and fixture ties only.
 
