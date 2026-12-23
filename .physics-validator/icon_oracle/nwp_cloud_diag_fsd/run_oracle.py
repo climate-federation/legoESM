@@ -257,13 +257,13 @@ def cmd_sites(obj_dir, names):
     'maxsd src,dst' = (dst > src) ? dst : src;  'minsd src,dst' = (dst < src) ? dst : src."""
     print("# gfortran 10.2 -O0 -ffp-contract=off -g objects (instruction stream identical to the oracle")
     print("# objects, checked in the job), inside the source spans of the ported routines: every maxsd /")
-    print("# minsd with the 14 preceding lines, and every external call (pow, exp, __powidf2 = integer")
+    print("# minsd with the 24 preceding lines, and every external call (pow, exp, __powidf2 = integer")
     print("# power), each with the source line objdump -l attributes it to.")
     print("# AT&T 'maxsd src,dst' = (dst > src) ? dst : src; 'minsd src,dst' = (dst < src) ? dst : src.")
     for name in names:
         txt = subprocess.run(["objdump", "-dlr", "--no-show-raw-insn", f"{name}.o"], cwd=obj_dir, check=True,
                              capture_output=True, text=True).stdout
-        func, line, inside, last, calls = "?", "?", False, deque(maxlen=14), {}
+        func, line, inside, last, calls = "?", "?", False, deque(maxlen=24), {}
         for ln in txt.splitlines():
             m = re.match(r"[0-9a-f]+ <(\S+)>:", ln)
             if m:

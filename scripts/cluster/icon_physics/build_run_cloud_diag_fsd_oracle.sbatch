@@ -86,12 +86,14 @@ build dbg "$FLAGS_ORACLE -g"
   for n in oracle r8 cov; do echo "lib_$n $(sha256sum "$OUT/build_$n/liboracle.so" | cut -d' ' -f1)"; done
   (cd "$OUT/src" && sha256sum $ORDER | sed 's/^/src /')
   (cd "$PV" && sha256sum oracle_wrapper.f90 fixtures.py run_oracle.py | sed 's/^/harness /')
+  (cd "$PV/../cloud_cover" && sha256sum fixtures.py banked/fixtures/meta.json banked/fixtures/koe_outputs.npz \
+     banked/fixtures/koe_strato.npz | sed 's/^/reused cloud_cover\//')
 } > "$OUT/manifest.txt"
 
 export PYTHONPATH=$WT/src:$WT$(printf ':%s' "$WT"/packages/*) JAX_PLATFORMS=cpu JAX_ENABLE_X64=1 PYTHONDONTWRITEBYTECODE=1
 for n in oracle r8 cov; do
   $PY "$PV/run_oracle.py" fixtures "$OUT/build_$n/liboracle.so" "$OUT/fix_$n" > "$OUT/fix_$n.log" 2>&1 || fail "fixtures $n"
-  if [ "$n" = oracle ]; then cat "$OUT/fix_$n.log"; else tail -1 "$OUT/fix_$n.log"; fi
+  if [ "$n" = oracle ]; then grep -v '^census' "$OUT/fix_$n.log" || true; else tail -1 "$OUT/fix_$n.log"; fi
 done
 $PY "$PV/run_oracle.py" compare "$OUT/fix_oracle" "$OUT/fix_r8" 2>&1 | tail -5 || fail "oracle vs r8 not bitwise"
 $PY "$PV/run_oracle.py" compare "$OUT/fix_oracle" "$OUT/fix_cov" 2>&1 | tail -5 || fail "oracle vs cov not bitwise"
