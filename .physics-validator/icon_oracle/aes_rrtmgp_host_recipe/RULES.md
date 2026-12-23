@@ -124,7 +124,7 @@ every REAL exponent is a glibc `pow` call at -O0; gfortran 10.2 picks the operan
 |---|---|---|---|
 | H1 | half-level temperature, radiation:363-365, :376-377 | real(8), -O0, no contraction | products left to right, sum, then ONE true division; top level `t1 - p1*(t1 - th2)/(p1 - ph2)`; surface level = `tk_sfc`. Not `* (1/x)` |
 | H2 | `tgt_min(j) = low + (j-1)*epsilon`, `tgt_max(j) = high - (n-j)*epsilon`, `min(tgt_max(j), max(tgt_min(j), src))`, interface:535-544 | j is the 1-based LEVEL index, n the number of levels of that array (klev+1 for `plev`, klev for `play`); epsilon = 2^-52 | level index rebased to 0; bounds built per level; the offsets vanish in double precision when the bound is large (1e6, 109663 Pa) and are one ulp per level near 1 Pa |
-| H3 | `min(high, max(low, src))`, `MAX(1e-10, MIN(1, pcos_mu0))`, `MAX(x, 0)`, `MAX(lo, MIN(hi, r))` | signed zero and operand order matter only at a zero or a tie | `icon_switches.fmax_gf10` / `fmin_gf10` with the operand order read from the edge cases: `leaf_edge` holds `-0.0` inputs at each site, and one clamp site per kind returns a zero of the other sign (`selfcheck.txt`: `zero_sign_changed=1`) |
+| H3 | `min(high, max(low, src))`, `MAX(1e-10, MIN(1, pcos_mu0))`, `MAX(x, 0)`, `MAX(lo, MIN(hi, r))` | signed zero and operand order matter only at a zero or a tie | `icon_switches.fmax_gf10` / `fmin_gf10`, operand order per site. What the bank holds: `leaf_edge` gives `clamp_pressure` and `clamp_temperature` a `-0.0` input against a `+0` bound, and each returns one zero of the other sign (`selfcheck.txt`: `zero_sign_changed=1`), which fixes the operand order of these two sites only. `pcos_mu0 = -0.0` is in the driver columns (its result 1e-10 carries no sign information). `MAX(x, 0)` meets a signed-zero tie only in `chain_frad_h2o_0` (negative tracer times `frad = 0`); the self-check compares those cells as numbers and the port comparison decides the order. The radius sites never see a zero (`zlwp > 0` guard, positive radii) |
 | H4 | `MERGE(a, b, mask)`; `IF (zlwp > 0)`; `xm > ccwmin`; `qc + qi >= cqx`; `pcos_mu0 > 0` | strict `>` everywhere except the cloud mask (`>=`); `-0.0 > 0` is false | `jnp.where(mask, a, b)` for the HARD form; both values are evaluated |
 | H5 | `effective_radius = 1.0e6*droplet_scale*(3.0e-9/(4*pi*rhoh2o))**(1.0/3.0)`, interface:1842 | every operand is a PARAMETER or a literal: gfortran folds the whole expression at COMPILE time (correctly rounded), it is not a run-time `pow` | a module constant; check it with `leaf_edge` case `particle_size_unit`, whose output is prefactor x breadth parameter: 6681.174786986542 (maritime, 1.077) and 7090.606110980147 (continental, 1.143) |
 | H6 | `(zlwc/cdnc)**(1.0_wp/3.0_wp)`, `(1e5_wp/p)**rd_o_cpd` | run-time real exponent | glibc `pow` hook; `effective_radius*zkap*pow(..)` multiplied left to right |
@@ -317,6 +317,12 @@ Round 2 on commit f3ef75c827 (codex job 11922805, `review2_codex_answer.txt`: FI
 | GLM b: albedo blend possibly vacuous | counted | 16 fractional band shares in the driver cases (one band per layout) |
 | GLM c: night side not asserted | `run_oracle.py`, "incident flux is zero in exactly the columns with pcos_mu0 <= 0" | already asserted |
 | GLM d, e: clamp margins uncompared, interior `tlev` unchecked | - | accepted: see the two clamp rows above; interior `tlev` within 1e-12 |
+
+Round 3 on commit d372044652 (codex job 11922854, `review3_codex_answer.txt`): its five round-2 findings RESOLVED;
+"No new incorrect or undefined numerical oracle value identified"; one LOW documentation finding, rule H3
+overstated the signed-zero evidence (it holds for the two clamp routines only) -> H3 rewritten. Verdict FIX for
+that sentence. Oracle job 11922853 on the same commit: `RESULT compare fix_oracle vs banked_npz: BITWISE (3199 arrays in 20 files)`,
+`RESULT selfcheck identities: 1252 bitwise, 32 within 1e-12, 0 FAILED; ...`, `ORACLE_JOB_DONE`.
 
 ## Votes (author / GLM / codex; majority wins; all 2026-12-23)
 
