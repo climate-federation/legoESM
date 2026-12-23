@@ -101,7 +101,7 @@ duplicate (all four statements below are read off the code, not measured):
 | O2 | ICON numbers and expressions that live in other files | sha-checked line spans `#include`d: `mo_ecrad.f90:109-156,160-176` (band-weight arrays, `t_opt_ptrs`, hydrometeor list and indices), `mo_radiation_nml.f90:280-287,295-300,305-306,309,318`, `mo_nwp_tuning_nml.f90:570`, `mo_nwp_ecrad_init.f90:333`, `mo_nwp_ecrad_interface.f90:202` (`fact_reffc`), `mo_aerosol_util.f90:43-50,111-177` (Tegen tables) |
 | O3 | ecRad types | `stubs.f90` `mo_ecrad`: storage and call counters; harness codes gas index 1..11 (h2o, co2, o3, n2o, co, ch4, o2, cfc11, cfc12, hcfc22, ccl4), unit 1 = mass mixing ratio, 2 = volume mixing ratio, 0 = never put. These are NOT ecRad's enumerator values (ICON passes them through) |
 | O4 | framework modules | `stubs.f90`: `mo_exception` (`finish` counts instead of aborting, `message` counts), `mo_fortran_tools` / `fortran_support` (as the library without OpenACC), `mtime` (three integers), `mo_atm_phy_nwp_config`, `mo_bc_greenhouse_gases`, `mo_parallel_config`, `mo_grid_config`, `mo_scm_nml`, `mo_aerosol_util` (table storage, band counts) |
-| O5 | untouched storage | every REAL output array is pre-filled with the sentinel `-7.77e33` and the seed array with `-777777777`, stored in each file as `set_sentinel` / `set_isentinel`; a NaN or Inf in an output therefore always comes from ICON arithmetic. The per-gas unit codes, put counts and well-mixed flags are not sentinel-filled: they start at 0 (unit code 0 = never put), while the mixing ratio of a gas that was never put keeps the sentinel |
+| O5 | untouched storage | the wrapper pre-fills with the sentinel `-7.77e33` every REAL array it hands to ICON for output, and the seed array with `-777777777` (stored in each file as `set_sentinel` / `set_isentinel`); a NaN or Inf in an output therefore always comes from ICON arithmetic. Two INOUT paths cannot be pre-filled and enter with values: `cosmu0` of `ecrad_store_fluxes` (returned as `out_store_fluxes_cosmu0`) and the four fields of `add_3D_diffuse_rad` (they enter with the results of `ecrad_store_fluxes`). The per-gas unit codes, put counts and well-mixed flags are not sentinel-filled: they start at 0 (unit code 0 = never put), while the mixing ratio of a gas that was never put keeps the sentinel |
 | O6 | POINTER arguments | associated exactly when ICON's caller associates them (`mo_nwp_ecrad_interface.f90:308-349`, graupel only if `iqg > 0`), NULL otherwise: a branch that read a field its caller does not supply would crash the run |
 | O7 | index range | always the whole array (`i_startidx = 1`, `i_endidx = ncol`); sub-block bookkeeping is framework |
 | O8 | settings | ICON's defaults are read back from the compiled spans (`oracle_defaults`); switches whose defaults live in files the harness does not compile are typed in `run_oracle.py::defaults` with file:line (`icpl_rad_reff = 0`, general optics off, `l_scm_mode` off, `iqg = 0`, `l_3d_rad_fluxes` off) |
@@ -301,8 +301,8 @@ configure); ecRad never built (coordinator note).
 
 codex ran read-only on the pinned job tree (`review.sbatch`); prompts and answers are in
 `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/nwp_ecrad_interface_kernels/review_A<n>_codex*`.
-Every finding was checked against the code, the coverage file or the census before it was acted on; all
-22 held, none was refuted. Only round 1 changed fixtures, and that was before anything was banked.
+Every codex finding was checked against the code, the logs, the coverage file or the census before it was
+acted on; all 27 held, none was refuted. Only round 1 changed fixtures, and that was before anything was banked.
 
 | round | commit | job | verdict | findings and what was done |
 |---|---|---|---|---|
@@ -310,14 +310,26 @@ Every finding was checked against the code, the coverage file or the census befo
 | 2 | 385886d599 | 11922683 | FIX | four gate weaknesses: a failing `git status` counted as clean; the comparison gate ignored the exit status; an empty gcov file passed; a reused output directory could hold stale fixtures. Fixed in 7a89dc2902 |
 | 3 | 682fdb1af5 | 11922746 | FIX | four gates (unreadable output directory, skipped banked comparison, command substitutions inside `echo`, executed-line pattern accepting 0) and four statements (line 203 missing from the compiler-generated branches, 3 dates not 4, two call sites of the constant-aerosol routine, the unqualified sentence on radii under clear sky). Fixed in b34d66fda8 |
 | 4 | b34d66fda8 | 11922765 | FIX | "I found no incorrect banked number or realistic remaining gate bypass"; four statements corrected in this file and the JSON: the large-hydrometeor threshold needs `icpl_reff > 0`; the 3-D SW outputs are multiplied by `zsct`; gas unit codes / counts / flags start at 0, not at the sentinel; the wrapper has entries only for the PUBLIC routines to be ported |
-| 5 | this commit | pending | pending | the verdict is recorded in the next, text-only commit |
+| 5 | d4ead3b4af | 11922775 | FIX | "I found no incorrect banked number or realistic remaining gate bypass"; five statements of this file corrected in the commit after d4ead3b4af: d4ead3b4af changed one JSON note, not two; job 11922689 ran on node g064; `in_band` is `(band, column, 2)`; the input list of `add_3d` was incomplete; rule O5 did not except the two INOUT paths |
+| 6 | the commit after d4ead3b4af | - | not in this file | the sixth and last round the brief allows runs after this text is committed; its verdict is in the stage report to the coordinator |
 
-GLM: answered both votes (A1, A2). Its review of the harness is pending: the review calls of 2026-12-23
-returned `429 Rate limit reached for requests`; the outcome is recorded in the next, text-only commit.
+GLM cannot read files; it was given the code as text. It answered both votes (A1, A2). Review of
+2026-12-23, three answered calls: (i) argument order and output slots of the `ecrad_store_fluxes` and
+`add_3D_diffuse_rad` calls: no mismatch, SHIP; (ii) argument order and pointer conditions of the other five
+ICON calls: FIX with two findings, both refuted with evidence and withdrawn by GLM (the excerpt had left out
+`REAL(rp) :: clc_min` / `clc_min = ropt(4)`, `oracle_wrapper.f90:181,190`; the generic
+`nwp_ecrad_prep_aerosol` is the module's only PUBLIC name and resolves to the Tegen routine: gcov shows only
+that routine's lines executed in the file); (iii) the arithmetic of the designed ties (seed, pressure, twin
+columns, droplet-number overflow): confirmed, SHIP. NOT reviewed by GLM: `stubs.f90`, `run_oracle.py`,
+`extract.py`, the job file (nine other review calls returned `429 Rate limit reached for requests`); those
+files have the codex rounds only.
 
 ## Choices made in stage A
 
-Every choice is in the two vote tables above (VOTED, three votes shown) or dictated (previous section).
+Every choice is in the two vote tables above (VOTED, three votes shown) or dictated (end of the Votes
+section). Changes made on review findings (the fixture corrections of round 1, before anything was banked;
+the job gates of rounds 2 and 3) were proposed by codex and accepted by the author, two of the three
+votes; the case list and designs as they now stand were then confirmed 3:0 in vote A2 (G1, G7, G9).
 UNASKED: none.
 
 ## OPEN FOR COORDINATOR
@@ -341,21 +353,21 @@ UNASKED: none.
 
 **Branch** `feat/icon2-nwp_ecrad_interface_kernels` (off `origin/main` 5aee8e3658). Stage A is complete; this
 section was written with the last commit of stage A (`git log -1`), which differs from the job-tested
-commit b34d66fda8 only in this file and in two note texts of the JSON table.
+commit d4ead3b4af only in this file.
 
 **Done, with the evidence**
 
 - Compiled oracle of ICON's own code (two files whole, ecRad not built), wrapper, fixture generator, job file.
 - 20 banked cases, 773,202 bytes of `.npz` (797,644 bytes with `manifest.txt`, `extract_manifest.txt`,
-  `coverage.txt`, `census.txt`), 284 output arrays. Produced by job 11922689 (commit 7a89dc2902, node g006,
+  `coverage.txt`, `census.txt`), 284 output arrays. Produced by job 11922689 (commit 7a89dc2902, node g064,
   `lib_oracle f34753359293b51a...`).
-- Controls, job 11922761 on commit b34d66fda8 (log `oracle_11922761.log`):
+- Controls, job 11922774 on commit d4ead3b4af (log `oracle_11922774.log`):
   `== control: oracle vs -fdefault-real-8` / `RESULT compare 20 cases 1198 arrays: BITWISE`;
   `== control: oracle vs --coverage build` / `RESULT compare 20 cases 1198 arrays: BITWISE`;
   `== banked fixtures vs this run` / `RESULT compare 20 cases 1198 arrays: BITWISE`;
   `RESULT coverage mo_nwp_ecrad_utilities: 334 lines executed, 31 lines never executed, 46 lines with an untaken branch`;
   `fixture bytes: 773202 in 20 files`; `ORACLE_JOB_DONE`.
-  The same three BITWISE lines were printed by job 11922745 (682fdb1af5).
+  The same three BITWISE lines were printed by jobs 11922745 (682fdb1af5) and 11922761 (b34d66fda8).
 - Routine table: 18 rows in `docs/icon_port/schemes/nwp_ecrad_interface_kernels.json`, 13 to port, 5 not
   applicable, all flags false.
 - Votes A1 (13 items) and A2 (10 items), three votes each, tables above. No open vote. UNASKED: none.
@@ -372,8 +384,11 @@ output directory, and fails if the committed `banked/` files are not reproduced 
 `in_*` their inputs (`fixtures.KERNEL_INPUTS` says which kernel reads which), `set_*` every setting,
 `out_<kernel>_<name>` the outputs. Array layouts are documented at each entry of `oracle_wrapper.f90` and
 in `run_oracle.py` (`k_*` functions, name tuples `FLX1`, `FLX2`, `SFC_OUT`, `GAS_NAMES`). Level 0 is the
-model top. Band arrays are `(band, level, column)` for Tegen and `(band, column)` for the surface fluxes.
-`add_3d` inputs are the `store_fluxes` outputs of the same case plus `in_flx[:, :, 0]` (ecRad's `sw_dn`).
+model top. The Tegen outputs are `(band, level, column)`; the surface band input `in_band` is
+`(band, column, 2)` with total and direct flux on the last axis. `add_3d` reads `in_clc`, `in_pres`,
+`in_temp`, `in_cosmu0`, `in_flx[:, :, 0]` (ecRad's `sw_dn`), `set_tune_difrad_3dcont`, and the four
+`store_fluxes` outputs of the same case `fr_nir_sfc_diff`, `fr_vis_sfc_diff`, `fr_par_sfc_diff`,
+`trsol_dn_sfc_diff`.
 Compare only what ICON writes: values equal to `set_sentinel` are unwritten storage.
 
 **Next: stage B (hard port)**
@@ -396,4 +411,5 @@ Stage C then needs the switch inventory above ("RULE 5 switches").
 
 **OPEN FOR COORDINATOR**: the six items of the section above (ecRad-side pieces and ICON's missing ecRad
 fork; synthetic band weights; Tegen tables as inputs; `fact_reffc` from the caller; the unported debug
-clamp of `prep_aerosol_td`; no consumer until `radheat` is ported), plus the pending GLM review.
+clamp of `prep_aerosol_td`; no consumer until `radheat` is ported), plus: GLM reviewed only the wrapper's
+ICON calls and the fixture ties (rate limit), see the review record.
