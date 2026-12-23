@@ -1,6 +1,7 @@
 # gfortran 10.2 -O0 oracle object: external call SITES emitted per routine (count of sites, not of
-# executed calls), without the gfortran run-time and module procedures: an intrinsic that is NOT here
-# was folded at compile time.
+# executed calls), without the gfortran run-time and module procedures. An EXP, LOG, LOG10 or real power
+# that is not listed for a routine is no library call there (folded at compile time, or an integer power
+# expanded inline). MIN, MAX and FLOOR are inline instructions, never calls (see minmax_sites.txt).
 <height_profile_simple.1>: exp 1
 <__mo_cpl_aerosol_microphys_MOD_calc_cdnc_from_cloud_num>: exp 1
 <__mo_cpl_aerosol_microphys_MOD_calc_cdnc_from_cloud_num>: free 1

@@ -89,9 +89,13 @@ nlit=$(wc -l < "$OUT/bank/literals_r8k.txt")
 [ "$(cut -d: -f1 "$OUT/bank/literals_r8k.txt" | tr '\n' ' ' | sed 's/ $//')" = "$LITERAL_LINES" ] \
   || { echo "r8k literal edit touched other lines than the listed ones"; exit 2; }
 awk 'NR == FNR {a[FNR] = $0; next}
-     a[FNR] != $0 {t = $0; i = index($0, "_4"); c = index($0, "!")   # one _4, right after a digit, before any comment
-       if (gsub(/_4/, "", t) != 1 || t != a[FNR] || i < 2 || substr($0, i - 1, 1) !~ /[0-9]/ || (c > 0 && i > c)) bad++}
-     END {exit bad > 0}' "$SRC_O" "$SRC_K" || { echo "an r8k edit is not exactly one _4 appended to a literal"; exit 2; }
+     a[FNR] != $0 {t = $0   # the edited line has one of the four forms, and without its single _4 it is the original
+       form = ($0 ~ /^ *(sulfrac|aermpm|r2)\([0-9]+\) *= *[0-9.]+(E-[0-9]+)?_4( *!.*)?$/ ||
+               $0 ~ /^ *lsigs\([0-9]+\) *= *LOG10\([0-9.]+_4\) *$/ ||
+               $0 ~ /^ *REAL\(KIND=wp\), PARAMETER :: pi = 3\.141592653589793_4 *$/ ||
+               $0 ~ /^ *z1oe_rho = z12 \/ 0\.693147180559945286_4 *!/)
+       if (!form || gsub(/_4/, "", t) != 1 || t != a[FNR]) bad++}
+     END {exit bad > 0}' "$SRC_O" "$SRC_K" || { echo "an r8k edit is not exactly one _4 appended to the real literal"; exit 2; }
 echo "RESULT source: r8k copy appends _4 to one literal on each of the $nlit listed lines, nothing else (bank/literals_r8k.txt)"
 
 SRCS="shared/mo_kind.f90 physics_granules/common/mo_granules_kind.f90
@@ -166,8 +170,9 @@ OBJ=$OUT/build_oracle/obj/mo_cpl_aerosol_microphys.o
     /\t(max|min)sd / {print "== " fn; for (i = (n > 7 ? n - 7 : 0); i < n; i++) print buf[i % 7]}'
 } > "$OUT/bank/minmax_sites.txt"
 { echo "# gfortran 10.2 -O0 oracle object: external call SITES emitted per routine (count of sites, not of"
-  echo "# executed calls), without the gfortran run-time and module procedures: an intrinsic that is NOT here"
-  echo "# was folded at compile time."
+  echo "# executed calls), without the gfortran run-time and module procedures. An EXP, LOG, LOG10 or real power"
+  echo "# that is not listed for a routine is no library call there (folded at compile time, or an integer power"
+  echo "# expanded inline). MIN, MAX and FLOOR are inline instructions, never calls (see minmax_sites.txt)."
   objdump -dr "$OBJ" | awk '/^[0-9a-f]+ <.*>:$/ {fn = $2} /R_X86_64_PLT32/ {split($NF, a, "-"); c[fn " " a[1]]++}
     END {for (k in c) print k, c[k]}' | grep -v -E ' (_gfortran_|__)' | sort
 } > "$OUT/bank/libm_calls.txt"

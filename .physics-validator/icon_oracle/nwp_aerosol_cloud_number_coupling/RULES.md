@@ -73,9 +73,10 @@ Together: for the 43 banked calls, pinning the 48 lines of `banked/literals_r8k.
 the default real kind, so on those inputs no other literal's precision matters. The list is sufficient, not
 minimal (the five `sulfrac = 1.0` lines are exact in both kinds, and most `r2` values are clipped to the
 table range before use), and it says nothing about code or inputs the fixtures do not execute (codex and GLM,
-review round 1). The job checks that the edit touches exactly the listed lines and that each edit is one
-`_4` appended to a number, before any comment (it rejects a `_4` planted in the comment of line 1097 or
-after a letter; checked on the login node against the sources of job 11922676).
+review round 1). The job checks that the edit touches exactly the listed lines, that each edited line has
+one of the four expected forms (`name(j) = <number>_4`, `lsigs(j) = LOG10(<number>_4)`, the `pi` and the
+`z1oe_rho` lines) and that removing its single `_4` gives back the original line. Planted on the sources of
+job 11922676 and rejected: a `_4` in the comment of line 1097, `sulfrac_4(4)`, `sulfrac(1_4) = 1.0`.
 
 The job also checks that its gates can fail: the plain bitwise comparison must reject the r8 build and the
 literal-set gate must reject the r8k build, each with its verdict line (a crash does not count); and it
@@ -248,9 +249,17 @@ cleanliness check uses the pathspec `src`; the listing comparison would pass on 
 | the `_4` check accepted a `_4` inserted in a comment; "cannot be bitwise equal wherever a literal is inexact" overstated | planted both: the old check accepted a `_4` in the comment of line 1097 | position check added (see The oracle); sentence reworded |
 | the listing comparison dropped the header lines and would pass on two failed `grep`s | true as written | headers no longer carry the job id (it is in `manifest.txt`); the four listings are compared whole and must be non-empty. The headers of the two banked disassembly listings were rewritten accordingly; their bodies are unchanged |
 
-No finding of either round concerned the wrapper, the fixtures, the tags or the banked arrays; the banked
+Round 3, commit 4b0f907ed8. Codex (job 11922701): round-2 findings on `meta.json` and the listings closed,
+FIX for two: the `_4` position check still accepted a suffix on the integer subscript (`sulfrac(1_4) = 1.0`;
+true: planted and accepted by that version), now replaced by the four line forms above; and the new header
+of `libm_calls.txt` said every absent intrinsic was folded, which is wrong for inline ones (MIN, MAX, FLOOR,
+integer powers): header rewritten. GLM could not be reached in this round (rate limit); it reviewed the
+same diff together with the round-3 fix in round 4.
+
+No finding of any round concerned the wrapper, the fixtures, the tags or the banked arrays; the banked
 `.npz` files, `meta.json`, `manifest.txt`, `coverage.txt` and `literals_r8k.txt` are unchanged since job
-11922632.
+11922632 (the manifest therefore lists the harness file checksums of that commit, 49e378efcb; the later
+commits changed gates, headers and this file only).
 
 ## OPEN FOR COORDINATOR
 
