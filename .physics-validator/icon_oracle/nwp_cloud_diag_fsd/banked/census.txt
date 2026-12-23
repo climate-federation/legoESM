@@ -1,10 +1,13 @@
 census cloud_diag itype_wcld=2 | 206 MIN(zsig_max,rcld) | below=2347 tie=203 above=446
 census cloud_diag itype_wcld=2 | 211 rcld vs 0 | below=203 tie=518 above=2275
 census cloud_diag itype_wcld=2 | 216 MIN(1,MAX(0,x)), from clc where rcld > 0 | at_lo=571 inside=1128 at_hi=576
+census cloud_diag itype_wcld=2 | 216 strict clip, approximate argument | below=563 above=570
 census cloud_diag itype_wcld=1 | 188 MAX(0,MIN(1,x))**2, from clc | at_lo=528 inside=952 at_hi=620
+census cloud_diag itype_wcld=1 | 188 strict clip, approximate argument | below=528 above=620
 census calculate_fsd_mod | 178 MIN(total water g/kg,30) | below=4576 tie=0 above=72
 census calculate_fsd_mod | 194 MAX(cc_tot,0.1), liquid cells | below=681 tie=7 above=2134
 census calculate_fsd_mod | 256 MIN(MAX(0.1,fsd),3.575), from fsd | at_lo=131 inside=4300 at_hi=217
+census calculate_fsd_mod | 256 strict clip, from inputs | below=98 above=177
 census calculate_fsd_mod | 154 MIN(1,ratio), ratio = (qx_conv/qsum_col)**0.4 | below=3160 tie=0 above=108
 census calculate_fsd_mod | 154 MAX(0,ratio), from qx_conv/qsum_col (below: NaN under **0.4) | below=0 tie=1694 above=1574 | UNCOVERED arm: below
 census calculate_fsd_mod | 220 min((qv+qi) g/kg,30), ice cells | below=2216 tie=0 above=38

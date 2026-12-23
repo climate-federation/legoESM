@@ -75,8 +75,9 @@ own library and there is no shared binding module, so this harness has its own s
 
 ## Fixture design (votes A2-A16, B1-B4, C1-C2, D1-D8)
 
-All arrays are 32 columns x 14 levels (448 cells), level 0 at the top, seeded
-(`fixtures.py`). 23 calls are banked: 12 of `cloud_diag`, 11 of `calculate_fsd_mod`.
+The profile arrays are 32 columns x 14 levels (448 cells), level 0 at the top; `rcld` is
+32 x 15 (half levels; the routine reads the first 14), `ps` and the stratocumulus flag have one
+value per column. All are seeded (`fixtures.py`). 23 calls are banked: 12 of `cloud_diag`, 11 of `calculate_fsd_mod`.
 The output buffers are pre-filled with sentinels (clc -1, clwc -3, fsd -9).
 
 `cloud_diag` (pointwise; one input set, seed 11, plus a split-pressure twin):
@@ -122,35 +123,53 @@ the sanity checks :553-566 that ICON applies before the FSD call are NOT applied
 `cldcov_koe` call did not write `qx_conv` the chain passes 0, as ICON's interface initialises
 it at :179, vote C2).
 
-Gates of the fixture step (otherwise it exits non-zero and the job ends with `ORACLE_JOB_FAILED`): INTENT(IN)
-arrays unchanged; every banked value finite (A16); cells outside the assigned index ranges
-unchanged and `fsd = fsd_background` above `kstart` (B4); the tie checks above; at least one
-column whose sums differ between accumulation orders and at least one `fsd` cell that differs
-between `fsd_base` and `fsd_flipped` (B3, C1); no negative `qx_conv/qsum_col` (C2); no
-reachable MIN/MAX arm without a cell (E1).
+Gates of the fixture step (otherwise it exits non-zero and the job ends with
+`ORACLE_JOB_FAILED`): INTENT(IN) arrays unchanged; every banked value finite (A16); cells outside
+the assigned index ranges unchanged and `fsd = fsd_background` above `kstart` (B4); the tie
+checks above, including that the tie cells still carry `T = tmelt`, `qc = 0` and their `rcld`;
+at least one column whose sums differ between accumulation orders and at least one `fsd` cell
+that differs between `fsd_base` and `fsd_flipped` (B3, C1); no negative `qx_conv/qsum_col`
+(C2); no reachable MIN/MAX arm without a cell (E1). Gates of the job: the output directory must
+be new; a gcov error or a gcov file without an executed line fails; `compare` requires exactly
+the arrays of each call kind, none empty, and the file set of `meta.json`; a new run must
+reproduce the banked `.npz` bitwise and the banked `coverage.txt` and `minmax_sites.txt` byte
+for byte; the worktree must be unchanged when the job ends.
 
 ## Evidence (stage A)
 
-Logs in `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/nwp_cloud_diag_fsd/`.
+Logs in `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/nwp_cloud_diag_fsd/`
+(`oracle_<job>.log`, `control_<job>.log`).
 
-* Job 11922702 (commit 71974b2997, node g207), the run the banked files come from
-  (`banked/manifest.txt`): `RESULT fixtures fix_oracle: 23 calls banked, 540245 bytes of npz;
-  problems: none`; `RESULT compare fix_oracle vs fix_r8: 253/253 arrays of 23 calls equal,
-  BITWISE`; `RESULT compare fix_oracle vs fix_cov: 253/253 arrays of 23 calls equal, BITWISE`;
-  `ORACLE_JOB_DONE`. The `oracle` and `r8` libraries differ (sha256 c83b537a... and c80b2dd4...),
-  so the control is not a comparison of a library with itself.
-* Coverage, same job (`banked/coverage.txt`): `mo_cloud_diag.f90 (cloud_diag :47-235): 37 lines
+* Job 11922702 (commit 71974b2997, node g207) wrote the banked `.npz`: `RESULT fixtures
+  fix_oracle: 23 calls banked, 540245 bytes of npz; problems: none`; `RESULT compare fix_oracle
+  vs fix_r8: 253/253 arrays of 23 calls equal, BITWISE`; `RESULT compare fix_oracle vs fix_cov:
+  253/253 arrays of 23 calls equal, BITWISE`; `ORACLE_JOB_DONE`. The `oracle` and `r8` libraries
+  differ (sha256 c83b537a... and c80b2dd4...), so the control is not a library compared with
+  itself.
+* Job 11922767 (commit 2db65015f7, node g207, after review round 1) rebuilt everything and
+  reproduced them: `RESULT compare fix_oracle vs banked: 253/253 arrays of 23 calls equal,
+  BITWISE`, again `BITWISE` against `r8` and `cov`, `RESULT banked minmax_sites.txt: identical`,
+  `ORACLE_JOB_DONE`. The banked text files (`manifest.txt`, `census.txt`, `coverage.txt`) are
+  this job's; the `.npz` have not changed since job 11922702 (also reproduced by jobs 11922718
+  and 11922734).
+* Coverage (`banked/coverage.txt`): `mo_cloud_diag.f90 (cloud_diag :47-235): 37 lines
   executed, 0 lines never executed, 1 lines with a never-taken branch`; `mo_fsd.f90
   (calculate_fsd_mod :39-263): 57 lines executed, 0 lines never executed, 0 lines with a
   never-taken branch`; `mo_thdyn_functions.f90 (sat_pres_water, spec_humi, dqsatdT): 10 lines
   executed, 0 never executed, 0 never-taken`.
-* MIN/MAX census, same job (cells summed over the fixtures of each kind; gfortran 10.2 compiles
-  MIN/MAX without a branch, so gcov cannot see their arms): Gaussian `MIN(zsig_max, rcld)` 2347
-  below / 203 tie / 446 above; `rcld` < 0 / = 0 / > 0: 203 / 518 / 2275; Gaussian cover clip
-  571 at 0 / 1128 inside / 576 at 1; RH cover clip 528 / 952 / 620; FSD total-water cap 4576
-  below / 72 above; `MAX(cc_tot, 0.1)` 681 / 7 ties / 2134; ice-water clips 24 below 1e-5 and 38
-  above 30 g/kg; layer-depth clips 272 below 1 m and 822 above 500 m; detrainment ratio 3160
-  below 1 / 108 above; final clip 131 cells at 0.1 / 4300 inside / 217 at 3.575.
+* MIN/MAX census (`banked/census.txt`; cells summed over the fixtures of each kind; gfortran
+  10.2 compiles MIN/MAX without a branch, so gcov cannot see their arms). From the inputs:
+  Gaussian `MIN(zsig_max, rcld)` 2347 below / 203 tie / 446 above; `rcld` < 0 / = 0 / > 0:
+  203 / 518 / 2275; FSD total-water cap 4576 below / 72 above; `MAX(cc_tot, 0.1)` 681 / 7 ties /
+  2134; ice-water clips 24 below 1e-5 and 38 above 30 g/kg; layer-depth clips 272 below 1 m and
+  822 above 500 m; detrainment ratio 3160 below 1 / 108 above. Clips of computed values, read
+  from the outputs (a cell AT a bound may be a strict clip or an exact tie): Gaussian cover 571
+  at 0 / 1128 inside / 576 at 1; RH cover 528 / 952 / 620; final FSD clip 131 at 0.1 / 4300
+  inside / 217 at 3.575. Strict clips of the same three sites, counted separately: Gaussian
+  cover 563 below 0 / 570 above 1 and RH cover 528 / 620 (an approximate numpy replica of the
+  cover argument, outside [0, 1] by more than 1e-9); final FSD clip 98 cells whose unclipped
+  value is exactly 0 (cloudy, neither branch entered) and 177 clear cells holding a background
+  of 4.0.
 * Accumulation order: `RESULT order: 21 of 448 fsd cells differ between fsd_base and
   fsd_flipped`. Without columns built for it the count was 1 (job 11922641); the first built
   columns gave 3 (job 11922651), because their detrainment ratios were 2e-6..0.22.
@@ -158,18 +177,9 @@ Logs in `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/nwp_cloud_diag_fs
   harness's untouched sentinel -5 as `qx_conv` in 367 cells; `(negative)**0.4` is NaN and
   gfortran's `MAX(0, MIN(1, NaN))` returned a finite 1, so nothing looked wrong in the outputs.
   The census caught it; fixed by vote C2 and gated since.
-* `banked/`: 28 files, 571471 bytes (23 `.npz`, `meta.json`, `census.txt`, `coverage.txt`,
+* `banked/`: 28 files, 571997 bytes (23 `.npz`, `meta.json`, `census.txt`, `coverage.txt`,
   `minmax_sites.txt`, `manifest.txt`).
-* Job 11922718 (commit 7657cbc789, the commit that added the banked files, node g006) rebuilt
-  everything and reproduced them: `RESULT compare fix_oracle vs banked: 253/253 arrays of 23
-  calls equal, BITWISE`, again `BITWISE` against `r8` and `cov`, `ORACLE_JOB_DONE`.
-* The gates can fail (control job 11922722 at 7657cbc789, on a copy of the banked files): one
-  output cell of `fsd_base` moved by one ulp gives `252/253 arrays of 23 calls equal, NOT
-  BITWISE` and exit status 1 (the unchanged copy: `253/253 ... BITWISE`, status 0); the qv of
-  the `dq = 0` tie cell moved by one ulp gives `tie sig0_dq0 input dq below < target == tie <
-  above: MISSED` (unchanged: all ten tie checks `ok`). The other gates of the fixture step are
-  not exercised by a control; the negative-ratio gate was written after job 11922641 had shown
-  the condition (367 cells).
+* The gates can fail: see the control jobs in the review record.
 
 Things the banked OUTPUTS show that a port must reproduce and must not "repair":
 
@@ -248,7 +258,10 @@ still compare bitwise: stage B must take it from this table.
 4. `zcldlim` other than `1e-8` (a PARAMETER in ICON); `je > 1`; `ike < ke`; `lacc = .TRUE.`
    (OpenACC); the `rp = sp` build; `ipsat = 2` in `mo_thdyn_functions` (a PARAMETER, dead code).
 5. Ties on computed thresholds other than the four placed ones, for instance `q = -q_crit` with
-   non-default parameters. Ties of MIN/MAX on computed operands (0 cells; value-neutral).
+   non-default parameters. A tie inside a MIN/MAX returns the same value from either operand;
+   the two placed Gaussian ties ARE such ties (cover argument exactly 0 and exactly 1), the
+   input-derived census rows show 0 further ones except 203 cells with `rcld = zsig_max` and 7
+   with `cc_tot = 0.1`.
 6. Real ICON model input: every fixture is synthetic, including the two chains.
 
 ## Votes (author / GLM glm-5.4 / codex; majority wins)
@@ -310,6 +323,25 @@ Taken from the brief or the templates without a vote (not choices): gfortran 10.
 comparison, the `.npz` layout `in_*` / `out_*`, the Slurm resources of the template job files,
 the conda python the other oracle jobs use.
 
+## Review record (stage A harness; the port does not exist yet)
+
+* Round 1, commit 4dbb68f06d. codex (job 11922735): FIX, six findings, all accepted and fixed in
+  2db65015f7: (1) the census read clip counts from clipped outputs, which cannot tell a strict
+  clip from a tie at the bound, and this file claimed no MIN/MAX tie on computed operands
+  although the two placed Gaussian ties are exactly that: strict-clip rows added (measured:
+  563 / 570, 528 / 620, 98 / 177), claim corrected (UNCOVERED 5); (2) the tie check did not
+  verify `rcld`, so a halved `rcld` in a tie cell left it green: the cells' `T`, `qc`, `rcld`
+  are now checked; (3) a failed gcov call or an empty gcov file could end in `ORACLE_JOB_DONE`,
+  and a requeued job reused its output directory: all three gated; (4) `compare` accepted two
+  archives holding only an empty array: expected array names per call kind, non-empty arrays
+  and the `meta.json` file set are required; (5) the wrapper was compiled from the working
+  tree: it is written from the commit with `git show` like the ICON sources, and the job fails
+  if the worktree changed while it ran; (6) "all arrays are 32 x 14" was wrong for `rcld`, `ps`
+  and the stratocumulus flag: corrected. GLM: not answered yet (the API was rate-limited); result in the next commit.
+* Controls (non-vacuity). Job 11922722 at 7657cbc789, before round 1: one output cell moved by
+  one ulp gives `252/253 arrays of 23 calls equal, NOT BITWISE`, exit status 1; the qv of the
+  `dq = 0` tie cell moved by one ulp gives `MISSED`. Controls of the round-1 fixes: next commit.
+
 ## OPEN FOR COORDINATOR
 
 1. Wiring is not part of this unit (brief). When it is decided: `cloud_diag` returns negative
@@ -338,14 +370,13 @@ Done (stage A):
 
 * Routine table: this file and `docs/icon_port/schemes/nwp_cloud_diag_fsd.json` (2 rows, all
   flags false).
-* Oracle harness and job file; fixtures banked from job 11922702 at commit 71974b2997
+* Oracle harness and job file; the `.npz` banked from job 11922702 at commit 71974b2997
   (`253/253 arrays of 23 calls equal, BITWISE` against the `-fdefault-real-8` control and
-  against the coverage build; `problems: none`).
-* The banked files were re-generated and compared at the commit that added them: job 11922718
-  at 7657cbc789, `RESULT compare fix_oracle vs banked: 253/253 arrays of 23 calls equal,
-  BITWISE`, `ORACLE_JOB_DONE`; control job 11922722 shows the comparison and the tie check
-  failing on a one-ulp change. The commit after 7657cbc789 changes only this file and the json
-  note.
+  against the coverage build; `problems: none`), reproduced bitwise by jobs 11922718, 11922734
+  and, after the fixes of review round 1, 11922767 at 2db65015f7 (`RESULT compare fix_oracle vs
+  banked: 253/253 arrays of 23 calls equal, BITWISE`, `ORACLE_JOB_DONE`); the banked text files
+  are that job's.
+* The run at this commit and the review verdicts are filled in by the next commit (documentation only).
 * Coverage: every line of both routines executed; UNCOVERED list above.
 
 Next (stage B, hard port):
