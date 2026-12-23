@@ -466,7 +466,8 @@ def main(argv=None):
 
     if first == 0 and progress is None:
         order = np.random.default_rng([args.seed, 0]).permutation(len(train))
-        grads = eqx.filter_grad(loss_of)(model, *batch([train[i] for i in order[:args.batch_size]]))
+        # compiled: op by op it holds far more memory than a training step
+        grads = eqx.filter_jit(eqx.filter_grad(loss_of))(model, *batch([train[i] for i in order[:args.batch_size]]))
         assert_no_inert(named_leaves(grads))
         require_finite(grads, "gradient at step one")
         print(f"[GRADCHECK] {len(named_leaves(grads))} trainable leaves, "
