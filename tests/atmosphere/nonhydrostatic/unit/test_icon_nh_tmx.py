@@ -74,9 +74,10 @@ def test_default_conserves_mass_and_water(case):
     np.testing.assert_allclose(c1 - c0, sfc.evap * DT, atol=1e-10)     # air: every column
     np.testing.assert_allclose([a1 - a0, w1 - w0], gain, atol=1e-14 * a0)
     np.testing.assert_allclose([d1, p1], [d0, p0], rtol=1e-13)
-    # without surface fluxes the interior still mixes the passive tracer
+    # without surface fluxes the interior still mixes vapour, cloud water and ice, and only those
     calm = _step(case, DEFAULT, sfc=TmxSurfaceFluxes(*(0 * x for x in sfc)))
-    assert float(jnp.abs(calm.tracers - nat.tracers)[:, :-1, 6].max()) > 1e-6
+    moved = np.abs(np.asarray(calm.tracers - nat.tracers))[:, :-1].max(axis=(0, 1))
+    assert (moved[:3] > 1e-3 * np.asarray(nat.tracers).max(axis=(0, 1))[:3]).all() and (moved[3:] == 0).all(), moved
 
 
 def test_default_closes_energy(case):
