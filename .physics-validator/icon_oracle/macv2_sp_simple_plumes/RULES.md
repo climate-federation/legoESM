@@ -106,9 +106,11 @@ Harness rules: the block is declared with 3 extra columns (`jcs = 2`). Unused in
 columns of every buffer ICON may write are prefilled (-777; the AES geometry factors with ICON's -99999), and each
 call checks that they are untouched. Pure outputs (time weights of both variants, `aod_550`, `dNovrN`, wavelength
 profiles, geometry factors, `cloud_num_fac`, `x_cdnc`) are prefilled inside `jcs:jce` too (the AES module time
-weights through the wrapper), and nothing is banked that is still at its prefill, non-finite, or of fill-value
-size (>= 1e30). The optics arrays of the two interfaces are `INTENT(INOUT)` and enter with the background: an
-assignment ICON skipped there would not be detected by a prefill. Only the active columns are banked.
+weights through the wrapper), and no oracle OUTPUT is banked that is still at its prefill, non-finite, or of
+fill-value size (>= 1e30). The banked parameter tables are the tables as ICON reads them: `par_year_weight` of
+`real.npz` and `clamp.npz` holds the file's fill value for 2017-2100 (`in_valid_years` = 167). The optics arrays
+of the two interfaces are `INTENT(INOUT)` and enter with the background: an assignment ICON skipped there would
+not be detected by a prefill. Only the active columns are banked.
 
 Stop cases (dates outside the table) run in their own process, because ICON stops the model:
 `banked/abort_cases.txt`. Nine cases; each must stop with ICON's own message
@@ -229,8 +231,8 @@ fixture run; K6: stop case `aes_add_2100_12_31`).
   ICON multiplies with it.
 - K2 a column with no level strictly between 0 and 15 km: `beta_sum = 0` and `0/0` (NWP where `z >= oro`, AES in the
   whole column).
-- K3 `beta_a < 1` or `beta_b < 1` with a level at or beyond the clip: `0**negative`. The real table has
-  `beta_a` 1.2 to 7 and `beta_b` 8 to 35.
+- K3 `beta_a < 1` with a level at or below sea level (`eta = 0`), or `beta_b < 1` with a level at or above 15 km
+  (`eta = 1`): `0**negative` (NWP :314, AES :343). The real table has `beta_a` 1.2 to 7 and `beta_b` 8 to 35.
 - K4 a zero width `sig_*`: division by zero.
 - K5 AES: `x_cdnc` is `INTENT(OUT)` and not written for `year <= 1850`.
 - K6 AES: on 31 December 2100 the year index leaves the table and the model stops.
@@ -321,6 +323,9 @@ Prompts and answers: `icon_port_jobs/scope2/macv2_sp_simple_plumes/voteA_prompt.
 | codex review 5 (job 11922807, commit 798b2fdbad, `reviewA5_codex.out`: FIX) | 2012-12-24 00:00 is banked twice, so "108 of 743 dates differ" counts it twice | confirmed; stated as 107 of 742 distinct dates (the bank is unchanged) |
 | codex review 5 | a failing `git status` counted as a clean tree; the two ICON data files were hashed but not checked | confirmed as possible; the job fails if `git status` fails and requires the pinned sha256 of both files |
 | codex review 5 | column 24 (-400 m surface) has no level with `z < 0` (its two lowest are the signed zeros) | confirmed; the text names the six columns that have one |
+| codex review 6 (job 11922822, commit 51d1e0a11b, `reviewA6_codex.out`: FIX) | "nothing of fill-value size is banked" is true for the outputs only: `par_year_weight` holds the file's fill values | confirmed; the claim is restricted to oracle outputs |
+| codex review 6 | K3: `0**negative` needs the matching end (`beta_a < 1` at `eta = 0`, `beta_b < 1` at `eta = 1`) | confirmed; reworded |
+| codex review 6 | the handoff counted four codex rounds | confirmed; corrected |
 
 ## OPEN FOR COORDINATOR
 
@@ -362,17 +367,20 @@ Every choice below was made while implementing the voted design and then put to 
   build output `_icon2_build/macv2_sp_simple_plumes/out_<job>`.
 - Done: oracle harness, three builds, banked fixtures, coverage, stop cases, routine table (all flags false).
   Bank written by job 11922773 (commit 27ea2803a0), lines quoted under "Results".
-  Proof that a fresh build reproduces the committed bank: job 11922782 (commit 02293aac30, log
-  `oracle_11922782.log`): `banked: RESULT compare BITWISE (170 arrays, 3 files)`, `RESULT compare BITWISE (170
-  arrays, 3 files)` twice (control build, coverage build), `RESULT aborts ALL STOPPED: 9 cases`,
-  `ORACLE_JOB_DONE`. `banked/manifest.txt` is that job's manifest (it lists the sha256 of the three banked files).
+  Proof that a fresh build reproduces the committed bank: job 11922821 (commit 51d1e0a11b, the last commit
+  that changes the harness; log `oracle_11922821.log`): `banked: RESULT compare BITWISE (170 arrays, 3 files)`,
+  `RESULT compare BITWISE (170 arrays, 3 files)` twice (control build, coverage build), `RESULT aborts ALL
+  STOPPED: 9 cases`, `ORACLE_JOB_DONE`. Jobs 11922782 and 11922806 showed the same on the two commits before.
+  `banked/manifest.txt` is the manifest of job 11922821 (it lists the sha256 of the three banked files).
 - Rerun: `sbatch -o <log> --export=ALL,WT=<job tree>,EXPECT_SHA=<its HEAD>
   scripts/cluster/icon_physics/build_run_macv2sp_oracle.sbatch` (about 4 minutes). It rebuilds, regenerates and
   fails if the banked arrays or stop cases are missing or move (`FIRST_BANK=1` skips that, for re-banking only).
-- Reviews: codex four rounds, each FIX, every finding acted on (table above); no round found a wrong banked
-  value. GLM voted in all three vote rounds, reviewed the fixture design (vote round 2) and answered
-  `VERDICT: SHIP` on the wrapper and its caller as of commit 02293aac30 (see the table). Stage A is NOT at
-  "both SHIP on one commit": codex has not answered SHIP.
+- Reviews: codex six rounds (the limit), each `VERDICT: FIX`, every finding acted on (table above); no round
+  found a wrong banked value; rounds 4 to 6 found wording and job-hardening points only. The three findings of
+  round 6 are corrected in the commit that adds this line and are not re-reviewed. GLM voted in all three vote
+  rounds, reviewed the fixture design (vote round 2) and answered `VERDICT: SHIP` on the wrapper and its caller
+  as of commit 02293aac30 (wrapper unchanged since). Stage A is therefore NOT at "codex and GLM both SHIP on one
+  commit": not converged within six rounds.
 - Next (stage B): one JAX module with BOTH variants at the hard limit, compared bitwise on `real.npz`,
   `synthetic.npz` and `clamp.npz`, entry by entry (time weights, `aod_550`, `dNovrN`, wavelength profiles,
   geometry factors, interfaces, cloud-number factor); a one-site mutant; then RULE 5 for the switches listed above.
