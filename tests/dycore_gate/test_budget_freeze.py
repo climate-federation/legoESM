@@ -527,7 +527,9 @@ def test_planted_fv3_te_freeze_failures():
 # tc2_energy_1 probe and shared diagnostic agree to fp64 roundoff.
 # Round 3: canonical build_grid_entry CSV statistics after #3028.
 # The exact x1.25 independent true-energy gate remains mandatory.
-FROZEN_TC2_TOTAL_ENERGY = (1.5887802828698094e-06, 1.985975353587262e-06, 3.118526868342e+21)
+# 2026-12-23: re-frozen fixers-OFF (main #3040 made the MPAS NH energy
+# fixer default-on; it closed this budget to ~4e-10): 1.589e-6 -> 1.248e-6.
+FROZEN_TC2_TOTAL_ENERGY = (1.2479100435654231e-06, 1.5598875544567789e-06, 3.118526868342e+21)
 
 
 def test_tc2_total_energy_and_theta_detector_contract():
@@ -541,6 +543,10 @@ def test_tc2_total_energy_and_theta_detector_contract():
     assert energy["measured"] == measured
     assert energy["max"] == maximum == 1.25 * measured
     assert energy["x0"] == initial
+    # the row gates the SCHEME's drift: the matrix runs TC2 fixers-off
+    src = (Path(__file__).parents[2] / "scripts/matrix/"
+           "run_atmosphere_test_matrix.py").read_text()
+    assert '**({"energy_fixer": False} if test_case == "tc2a" else {})' in src
     theta = case["conservation"]["energy"]
     assert theta["quantity"] == "mean_theta_prime"
     assert theta["units"] == "K" and theta["role"] == "change_detector"
