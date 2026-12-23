@@ -1317,3 +1317,24 @@ def test_mpas_probe_refuses_fp32_geometry(monkeypatch):
     monkeypatch.setattr(cp, "probe_mesh", lambda level: mesh)
     with pytest.raises(TypeError, match="MPAS PE probe mesh.*non-fp64"):
         probe_moist_pe_mpas()
+
+
+#: the probes whose zero-moisture parity is checked EAGERLY (the scheme's
+#: arithmetic, op by op; jitted, XLA rounds the q = 0 and dry step graphs
+#: differently).  Reviewed per probe: a new entry is a gate change.
+FROZEN_EAGER_DRY_PARITY = {"probe_moist_nh_mpas"}
+
+
+def test_eager_dry_parity_is_the_reviewed_scope():
+    import ast
+    import inspect
+
+    import scripts.matrix.moist_buoyancy_probes as mbp
+    tree = ast.parse(inspect.getsource(mbp))
+    got = {fn.name for fn in ast.walk(tree)
+           if isinstance(fn, ast.FunctionDef) and fn.name != "measure"
+           and any(isinstance(k, ast.keyword) and k.arg == "dry_parity_eager"
+                   and not (isinstance(k.value, ast.Constant)
+                            and k.value.value is False)
+                   for k in ast.walk(fn))}
+    assert got == FROZEN_EAGER_DRY_PARITY, got
