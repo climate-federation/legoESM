@@ -1,0 +1,163 @@
+# gfortran 10.2 -O0 mo_util_phys.o: every maxsd/minsd with the preceding 6 lines of objdump -dr.
+# AT&T 'maxsd src,dst' = (dst > src) ? dst : src; 'minsd src,dst' = (dst < src) ? dst : src.
+== __mo_util_phys_MOD_tracer_add_phytend
+    1518:	add    %rdx,%rsi
+    151b:	mov    -0x34(%rbp),%edx
+    151e:	movslq %edx,%rdx
+    1521:	add    %rdx,%rsi
+    1524:	mov    -0x70(%rbp),%rdx
+    1528:	movsd  (%rdx,%rsi,8),%xmm1
+    152d:	minsd  %xmm0,%xmm1
+== __mo_util_phys_MOD_tracer_add_phytend
+    159e:	add    %rdx,%rsi
+    15a1:	mov    -0x34(%rbp),%edx
+    15a4:	movslq %edx,%rdx
+    15a7:	add    %rdx,%rsi
+    15aa:	mov    -0x70(%rbp),%rdx
+    15ae:	movsd  (%rdx,%rsi,8),%xmm1
+    15b3:	maxsd  %xmm1,%xmm0
+== __mo_util_phys_MOD_tracer_add_phytend
+    184b:	mov    -0x88(%rbp),%rdx
+    1852:	movsd  (%rdx,%rsi,8),%xmm0
+    1857:	addsd  %xmm1,%xmm0
+    185b:	movsd  %xmm0,-0xa8(%rbp)
+    1863:	pxor   %xmm0,%xmm0
+    1867:	movapd %xmm0,%xmm2
+    186b:	minsd  -0xa8(%rbp),%xmm2
+== __mo_util_phys_MOD_tracer_add_phytend
+    193d:	imul   %r12,%rdx
+    1941:	add    %rdx,%rsi
+    1944:	mov    -0x48(%rbp),%rdx
+    1948:	movsd  (%rdx,%rsi,8),%xmm2
+    194d:	movsd  -0xa8(%rbp),%xmm0
+    1955:	divsd  %xmm2,%xmm0
+    1959:	maxsd  %xmm1,%xmm0
+== __mo_util_phys_MOD_tracer_add_phytend
+    1a7b:	mov    -0x34(%rbp),%eax
+    1a7e:	cltq   
+    1a80:	lea    -0x1(%rax),%rcx
+    1a84:	mov    -0x98(%rbp),%rax
+    1a8b:	movsd  (%rax,%rcx,8),%xmm1
+    1a90:	addsd  %xmm2,%xmm1
+    1a94:	maxsd  %xmm1,%xmm0
+== __mo_util_phys_MOD_tracer_add_phytend
+    1b3d:	mov    -0x220(%rbp),%rax
+    1b44:	mov    0x78(%rax),%rax
+    1b48:	imul   %rcx,%rax
+    1b4c:	add    %rsi,%rax
+    1b4f:	movsd  (%rax),%xmm1
+    1b53:	addsd  %xmm2,%xmm1
+    1b57:	minsd  %xmm1,%xmm0
+== __mo_util_phys_MOD_tracer_add_phytend
+    1bd0:	mov    -0x34(%rbp),%eax
+    1bd3:	cltq   
+    1bd5:	lea    -0x1(%rax),%rcx
+    1bd9:	mov    -0x98(%rbp),%rax
+    1be0:	movsd  (%rax,%rcx,8),%xmm1
+    1be5:	addsd  %xmm2,%xmm1
+    1be9:	maxsd  %xmm1,%xmm0
+== __mo_util_phys_MOD_tracer_add_phytend
+    2f96:	imul   %r12,%rax
+    2f9a:	add    %rax,%rdi
+    2f9d:	mov    -0x48(%rbp),%rax
+    2fa1:	movsd  (%rax,%rdi,8),%xmm3
+    2fa6:	divsd  %xmm3,%xmm0
+    2faa:	addsd  %xmm2,%xmm0
+    2fae:	maxsd  %xmm1,%xmm0
+== __mo_util_phys_MOD_tracer_add_phytend
+    32d9:	add    %rcx,%rdi
+    32dc:	mov    -0x228(%rbp),%rcx
+    32e3:	mov    0x90(%rcx),%rcx
+    32ea:	imul   %rdi,%rcx
+    32ee:	add    %r8,%rcx
+    32f1:	movsd  (%rcx),%xmm1
+    32f5:	maxsd  %xmm1,%xmm0
+== __mo_util_phys_MOD_tracer_add_phytend
+    34f3:	add    %rcx,%rdi
+    34f6:	mov    -0x228(%rbp),%rcx
+    34fd:	mov    0x90(%rcx),%rcx
+    3504:	imul   %rdi,%rcx
+    3508:	add    %r8,%rcx
+    350b:	movsd  (%rcx),%xmm1
+    350f:	maxsd  %xmm1,%xmm0
+== __mo_util_phys_MOD_tracer_add_phytend
+    36fd:	add    %rcx,%rdi
+    3700:	mov    -0x228(%rbp),%rcx
+    3707:	mov    0x90(%rcx),%rcx
+    370e:	imul   %rdi,%rcx
+    3712:	add    %r8,%rcx
+    3715:	movsd  (%rcx),%xmm1
+    3719:	maxsd  %xmm1,%xmm0
+== __mo_util_phys_MOD_compute_field_rel_hum_ifs
+    4821:	mov    -0x34(%rbp),%eax
+    4824:	cltq   
+    4826:	imul   %rbx,%rax
+    482a:	add    %rax,%rdx
+    482d:	mov    -0x48(%rbp),%rax
+    4831:	movsd  (%rax,%rdx,8),%xmm1
+    4836:	minsd  %xmm1,%xmm0
+== __mo_util_phys_MOD_nwp_con_gust
+    7347:	addsd  %xmm4,%xmm5
+    734b:	movapd %xmm5,%xmm0
+    734f:	sqrtsd %xmm0,%xmm0
+    7353:	addsd  %xmm3,%xmm2
+    7357:	sqrtsd %xmm2,%xmm2
+    735b:	subsd  %xmm2,%xmm0
+    735f:	maxsd  %xmm0,%xmm1
+== __mo_util_phys_MOD_calc_ustar
+    738d:	mov    %rsi,-0x20(%rbp)
+    7391:	mov    %rdx,-0x28(%rbp)
+    7395:	mov    -0x18(%rbp),%rax
+    7399:	movsd  (%rax),%xmm1
+    739d:	movsd  0x0(%rip),%xmm0        # 73a5 <__mo_util_phys_MOD_calc_ustar+0x20>
+			73a1: R_X86_64_PC32	.rodata+0xf4
+    73a5:	maxsd  %xmm0,%xmm1
+== __mo_util_phys_MOD_nwp_dyn_gust
+    744b:	addsd  %xmm4,%xmm5
+    744f:	movapd %xmm5,%xmm0
+    7453:	sqrtsd %xmm0,%xmm0
+    7457:	addsd  %xmm3,%xmm1
+    745b:	sqrtsd %xmm1,%xmm1
+    745f:	subsd  %xmm1,%xmm0
+    7463:	maxsd  %xmm2,%xmm0
+== __mo_util_phys_MOD_nwp_dyn_gust
+    74d2:	movsd  %xmm0,-0x8(%rbp)
+    74d7:	jmp    7502 <__mo_util_phys_MOD_nwp_dyn_gust+0x11b>
+    74d9:	pxor   %xmm1,%xmm1
+    74dd:	movsd  0x0(%rip),%xmm0        # 74e5 <__mo_util_phys_MOD_nwp_dyn_gust+0xfe>
+			74e1: R_X86_64_PC32	.rodata+0xfc
+    74e5:	subsd  -0x10(%rbp),%xmm0
+    74ea:	maxsd  %xmm1,%xmm0
+== __mo_util_phys_MOD_nwp_dyn_gust
+    7574:	movsd  -0x20(%rbp),%xmm0
+    7579:	subsd  -0x8(%rbp),%xmm0
+    757e:	movapd %xmm0,%xmm2
+    7582:	movsd  0x0(%rip),%xmm0        # 758a <__mo_util_phys_MOD_nwp_dyn_gust+0x1a3>
+			7586: R_X86_64_PC32	.rodata+0x114
+    758a:	mulsd  %xmm2,%xmm0
+    758e:	minsd  %xmm0,%xmm1
+== __mo_util_phys_MOD_nwp_dyn_gust
+    757e:	movapd %xmm0,%xmm2
+    7582:	movsd  0x0(%rip),%xmm0        # 758a <__mo_util_phys_MOD_nwp_dyn_gust+0x1a3>
+			7586: R_X86_64_PC32	.rodata+0x114
+    758a:	mulsd  %xmm2,%xmm0
+    758e:	minsd  %xmm0,%xmm1
+    7592:	pxor   %xmm0,%xmm0
+    7596:	maxsd  %xmm1,%xmm0
+== __mo_util_phys_MOD_nwp_dyn_gust
+    75da:	movsd  -0x38(%rbp),%xmm0
+    75df:	movapd %xmm0,%xmm2
+    75e3:	divsd  %xmm3,%xmm2
+    75e7:	movsd  0x0(%rip),%xmm0        # 75ef <__mo_util_phys_MOD_nwp_dyn_gust+0x208>
+			75eb: R_X86_64_PC32	.rodata+0x10c
+    75ef:	subsd  %xmm2,%xmm0
+    75f3:	minsd  %xmm0,%xmm1
+== __mo_util_phys_MOD_nwp_dyn_gust
+    75e3:	divsd  %xmm3,%xmm2
+    75e7:	movsd  0x0(%rip),%xmm0        # 75ef <__mo_util_phys_MOD_nwp_dyn_gust+0x208>
+			75eb: R_X86_64_PC32	.rodata+0x10c
+    75ef:	subsd  %xmm2,%xmm0
+    75f3:	minsd  %xmm0,%xmm1
+    75f7:	pxor   %xmm0,%xmm0
+    75fb:	maxsd  %xmm1,%xmm0
+# 20 sites
