@@ -16,7 +16,9 @@ the remapped stores it was trained on, and writes to ``--out-dir``:
 
 The emulator sees 13 pressure levels, so its energy is not the model's
 conserved total: the proxy is computed identically for prediction and truth
-and only their difference is reported.
+and only their difference is reported.  For model-level data the emulator's
+conservation step is applied, and the changes of the global air mass, vapour
+mass and closed energy from the input state are reported instead.
 """
 from __future__ import annotations
 
@@ -31,7 +33,8 @@ from pathlib import Path
 import numpy as np
 
 OKABE_ITO = ("#0072B2", "#D55E00", "#009E73", "#CC79A7", "#E69F00", "#56B4E9", "#F0E442")
-MAP_CHANNELS = ("ps", "z500", "t850", "u500", "w500", "q850")
+MAP_CHANNELS = ("ps", "z500", "t850", "u500", "w500", "q850",
+                "t_50", "u_40", "delz_50", "w_40", "q_50")
 
 
 def _trainer():
@@ -110,7 +113,18 @@ def main(argv=None):
     mean, std = tr.normalisation(stats)
     features = tr.make_features(stats, static, n_plev)
     const = np.flatnonzero(tr.constant_inputs(stats))
-    model, optimizer = tr.build(run, n_state, n_plev, const, tr.make_grid(static, run["precision"]))
+    native = "ak_pa" in static.files
+    project = None
+    if native:
+        from legoesm.grids.fv3_native_gridstruct import FV3_GRAV
+        from legoesm.ml.conservation import native_totals
+        exact = tr.make_grid(static, "double")          # areas, whatever the inference precision
+        geometry = (FV3_GRAV * np.asarray(static["surface_height_m"], dtype=np.float64),
+                    static["ak_pa"], static["bk"], np.asarray(exact.grid_area))
+        project = tr.make_projection(static, stats, exact, run["conserve_q_width"])
+        budget = {"air_rel": [], "vapour_rel": [], "energy_w_m2": []}
+    model, optimizer = tr.build(run, n_state, n_plev, const,
+                                tr.make_grid(static, run["precision"]), project)
     newest = sorted(run_dir.glob("epoch_*.eqx"))[-1]
     model, _, epoch = load_checkpoint(
         (model, optimizer.init(eqx.filter(model, eqx.is_array)), jnp.asarray(0)), newest)
@@ -119,15 +133,17 @@ def main(argv=None):
               else [data / name for name in run[args.split]])
     if not stores:
         raise SystemExit(f"the run has no {args.split} samples")
-    forward = eqx.filter_jit(lambda m, x: m(x, grid))
-    lat_w = np.asarray(grid.weights)
+    forward = eqx.filter_jit(lambda m, x, start: m(x, grid, start))
+    lat_w = np.asarray(grid.weights, dtype=np.float64)   # sums in fp64 at either precision
 
-    sums = np.zeros((3, n_state))                       # weight, emulator, persistence
+    # weight, emulator, persistence, target, target squared
+    sums = np.zeros((5, n_state))
     ps_err, energy_err, first = [], [], None
     for store in stores:
         x, y = (a.astype(np.float64) for a in tr.load_pair(store))
         inp, _, _ = features(x, y)
-        pred = np.asarray(forward(model, jnp.asarray(inp)), dtype=np.float64) * std + mean
+        start = jnp.asarray(x) if native else None
+        pred = np.asarray(forward(model, jnp.asarray(inp), start), dtype=np.float64) * std + mean
         # scored where the target AND the input have a value, for both
         # (a missing input gives persistence nothing to persist)
         valid = np.isfinite(y) & np.isfinite(x)
@@ -135,22 +151,33 @@ def main(argv=None):
         w = lat_w[:, None, None] * valid
         sums += [w.sum((0, 1)),
                  (np.where(valid, pred - y, 0.0) ** 2 * w).sum((0, 1)),
-                 (np.where(valid, base - y, 0.0) ** 2 * w).sum((0, 1))]
+                 (np.where(valid, base - y, 0.0) ** 2 * w).sum((0, 1)),
+                 (np.where(valid, y, 0.0) * w).sum((0, 1)),
+                 (np.where(valid, y, 0.0) ** 2 * w).sum((0, 1))]
         ps_err.append(float(area_mean(pred[..., 0] - y[..., 0], lat_w)))
-        ok = valid[..., 1 + n_plev:1 + 2 * n_plev]
-        energy_err.append(float(area_mean(
-            column_energy(pred, plev, ok) - column_energy(y, plev, ok), lat_w))
-            / (args.hours * 3600.0))
+        if native:
+            a, b = (native_totals(tr.unpack_native(jnp.asarray(s)), *geometry) for s in (x, pred))
+            budget["air_rel"].append(float(b["air"] / a["air"] - 1.0))
+            budget["vapour_rel"].append(float(b["vapour"] / a["vapour"] - 1.0))
+            budget["energy_w_m2"].append(float(b["energy"] - a["energy"])
+                                         / (geometry[3].sum() * args.hours * 3600.0))
+        else:
+            ok = valid[..., 1 + n_plev:1 + 2 * n_plev]
+            energy_err.append(float(area_mean(
+                column_energy(pred, plev, ok) - column_energy(y, plev, ok), lat_w))
+                / (args.hours * 3600.0))
         if first is None:
-            first = (store.name, x, y, pred, jnp.asarray(inp))
+            first = (store.name, x, y, pred, jnp.asarray(inp), start)
     rmse, rmse_p = np.sqrt(sums[1] / sums[0]), np.sqrt(sums[2] / sums[0])
+    # area-weighted std of the targets over all scored samples: the 1 % bar's unit
+    spread = np.sqrt(np.maximum(sums[4] / sums[0] - (sums[3] / sums[0]) ** 2, 0.0))
     coverage = sums[0] / (len(stores) * lat_w.sum() * grid.n_lon)
 
-    forward(model, first[4]).block_until_ready()        # compiled above; warm
+    forward(model, *first[4:]).block_until_ready()      # compiled above; warm
     times = []
     for _ in range(args.timing_calls):
         tic = time.perf_counter()
-        forward(model, first[4]).block_until_ready()
+        forward(model, *first[4:]).block_until_ready()
         times.append(time.perf_counter() - tic)
 
     scores = {"run": str(run_dir), "checkpoint": newest.name, "epoch": int(epoch),
@@ -161,14 +188,17 @@ def main(argv=None):
               "rmse_persistence": dict(zip(names, rmse_p.tolist())),
               "ps_mean_error_pa": {"mean": float(np.mean(ps_err)),
                                    "max_abs": float(np.max(np.abs(ps_err)))},
-              "energy_proxy_error_w_m2": {"mean": float(np.mean(energy_err)),
-                                          "std": float(np.std(energy_err)),
-                                          "max_abs": float(np.max(np.abs(energy_err)))},
+              "target_spread": dict(zip(names, spread.tolist())),
+              **({"budget_max_abs": {k: float(np.max(np.abs(v))) for k, v in budget.items()}}
+                 if native else
+                 {"energy_proxy_error_w_m2": {"mean": float(np.mean(energy_err)),
+                                              "std": float(np.std(energy_err)),
+                                              "max_abs": float(np.max(np.abs(energy_err)))}}),
               "seconds_per_step": {"median": float(np.median(times)), "min": float(np.min(times)),
                                    "calls": args.timing_calls},
               "precision": args.precision, "trained_in": run["precision"]}
     (out / "scores.json").write_text(json.dumps(scores, indent=1))
-    print(f"[SCORES] {json.dumps({k: scores[k] for k in ('epoch', 'precision', 'n_samples', 'ps_mean_error_pa', 'energy_proxy_error_w_m2', 'seconds_per_step')})}")
+    print(f"[SCORES] {json.dumps({k: scores[k] for k in ('epoch', 'precision', 'n_samples', 'ps_mean_error_pa', 'energy_proxy_error_w_m2', 'budget_max_abs', 'seconds_per_step') if k in scores})}")
 
     rows = [json.loads(line) for line in (run_dir / "metrics.jsonl").read_text().splitlines()]
     fig, ax = plt.subplots(figsize=(6, 4))
@@ -183,7 +213,11 @@ def main(argv=None):
     fig, ax = plt.subplots(figsize=(8, 4))
     ax.axhline(1.0, color="0.4", lw=0.8)
     ax.plot([0], [rmse[0] / rmse_p[0]], "o", color=OKABE_ITO[6], mec="k", label="ps")
-    for i, var in enumerate(("z", "t", "u", "v", "w", "q")):
+    if native:                                          # mid-levels at 1000 hPa surface pressure
+        half = static["ak_pa"] + 1.0e5 * static["bk"]
+        plev, n_plev = 0.5 * (half[1:] + half[:-1]), half.size - 1
+    for i, var in enumerate(("u", "v", "t", "delz", "w", "q") if native
+                            else ("z", "t", "u", "v", "w", "q")):
         sl = slice(1 + i * n_plev, 1 + (i + 1) * n_plev)
         ax.plot(plev / 100.0, rmse[sl] / rmse_p[sl], "o-", color=OKABE_ITO[i], label=var)
     ax.set_xlabel("pressure level (hPa); ps at 0"); ax.set_ylabel("RMSE / persistence RMSE")
@@ -191,7 +225,7 @@ def main(argv=None):
     ax.set_title(f"{args.split}: {len(stores)} samples, epoch {int(epoch)}")
     fig.savefig(out / "skill.png", dpi=130, bbox_inches="tight")
 
-    name, x, y, pred, _ = first
+    name, x, y, pred = first[:4]
     chans = [c for c in MAP_CHANNELS if c in names] or names[:1]
     fig, axes = plt.subplots(len(chans), 3, figsize=(15, 2.6 * len(chans)), squeeze=False)
     for row, c in zip(axes, chans):

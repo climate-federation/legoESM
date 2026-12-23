@@ -8,7 +8,12 @@ from pathlib import Path
 
 import numpy as np
 
-from tests.unit.test_train_sfno_dycore_emulator import _args, data, trainer  # noqa: F401
+from tests.unit.test_train_sfno_dycore_emulator import (  # noqa: F401
+    _args,
+    data,
+    native_data,
+    trainer,
+)
 
 _spec = importlib.util.spec_from_file_location(
     "evaluate_sfno_dycore_emulator",
@@ -139,3 +144,23 @@ def test_scores_another_directory_on_the_same_grid_only(data, tmp_path):  # noqa
     np.savez(other / "grid_static.npz", **g)
     with pytest.raises(SystemExit, match="not on the grid"):
         ev.main(common + ["--split", "all", "--data", str(other), "--out-dir", str(tmp_path / "y")])
+
+
+def test_scores_model_level_data_with_the_conservation_step(native_data, tmp_path):  # noqa: F811
+    root, grid = native_data
+    run = tmp_path / "run"
+    trainer.main(_args(root, run, 1, "--conserve-q-width", "1e-8"))
+    _, y = trainer.load_pair(root / "1958-01-01T00.zarr")
+    w = np.broadcast_to(np.asarray(grid.weights)[:, None], y.shape[:2])
+    spread = np.sqrt(np.cov(y.reshape(-1, y.shape[-1]).T.astype(np.float64), ddof=0,
+                            aweights=w.ravel()).diagonal())
+    for precision in ("double", "single"):
+        out = tmp_path / precision
+        ev.main(["--run", str(run), "--split", "validation", "--hours", "3", "--timing-calls",
+                 "1", "--out-dir", str(out), "--precision", precision])
+        s = json.loads((out / "scores.json").read_text())
+        b = s["budget_max_abs"]
+        assert b["air_rel"] < 1e-12 and b["vapour_rel"] < 1e-12 and b["energy_w_m2"] < 1e-8, b
+        np.testing.assert_allclose(list(s["target_spread"].values()), spread, rtol=1e-6)
+        np.testing.assert_allclose(list(s["scored_area_fraction"].values()), 1.0, rtol=1e-12)
+        assert "energy_proxy_error_w_m2" not in s and (out / "skill.png").stat().st_size > 0

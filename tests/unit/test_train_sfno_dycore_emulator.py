@@ -417,28 +417,30 @@ def native_data(tmp_path_factory):
     return root, grid
 
 
-def test_native_model_output_has_the_input_totals(native_data):
+@pytest.mark.parametrize("precision", ["double", "single"])
+def test_native_model_output_has_the_input_totals(native_data, precision):
     from legoesm.grids.fv3_native_gridstruct import FV3_GRAV
     from legoesm.ml.conservation import native_totals
     root, grid = native_data
     stores = trainer.split_stores(root)["train"]
     stats, static = trainer.compute_stats(stores, grid.weights), np.load(root / "grid_static.npz")
     n_state = static["channels"].size
-    inp, _, _ = trainer.make_features(stats, static, 0)(*trainer.load_pair(stores[0]))
+    pair = trainer.load_pair(stores[0])
+    inp, _, _ = trainer.make_features(stats, static, 0)(*pair)
     run = dict(train=[0], batch_size=1, embed_dim=4, n_blocks=1, warmup_steps=1, epochs=1, seed=0,
-               spectral_weights="per_degree_complex", precision="double")
+               spectral_weights="per_degree_complex", precision=precision)
     const = np.flatnonzero(trainer.constant_inputs(stats))
     assert const.tolist() == list(range(1 + 4 * KM, 1 + 5 * KM))         # w
     mean, std = trainer.normalisation(stats)
     geometry = (FV3_GRAV * np.asarray(static["surface_height_m"], dtype=np.float64),
                 static["ak_pa"], static["bk"], np.asarray(grid.grid_area))
-    start = np.asarray(inp[..., :n_state], np.float64) * np.where(stats["std"] > 0, std, 0.0) \
-        + np.where(stats["std"] > 0, mean, 0.0)
+    start = jax.numpy.asarray(pair[0], dtype=np.float64)          # the stored input itself
+    run_grid = trainer.make_grid(static, precision)
     want = native_totals(trainer.unpack_native(start), *geometry)
     error = {}
     for project in (None, trainer.make_projection(static, stats, grid, 1e-8)):
-        model, _ = trainer.build(run, n_state, 0, const, grid, project)
-        out = np.asarray(model(jax.numpy.asarray(inp, dtype=np.float64), grid)) * std + mean
+        model, _ = trainer.build(run, n_state, 0, const, run_grid, project)
+        out = np.asarray(model(jax.numpy.asarray(inp), run_grid, start), np.float64) * std + mean
         got = native_totals(trainer.unpack_native(out), *geometry)
         error[project is None] = {k: abs(float(got[k] / want[k]) - 1.0) for k in want}
     assert max(error[False].values()) < 1e-12, error
@@ -463,6 +465,9 @@ def test_native_training_runs_resumes_and_needs_its_flag(native_data, data, tmp_
         trainer.main(_args(root, tmp_path / "a", 1))
     with pytest.raises(SystemExit, match="model-level"):
         trainer.main(_args(data[0], tmp_path / "b", 1, *flag[:2]))
+    for bad in ("0", "-1e-8", "nan", "inf"):
+        with pytest.raises(SystemExit, match="positive and finite"):
+            trainer.main(_args(root, tmp_path / "c", 1, f"--conserve-q-width={bad}"))
 
 
 def test_prefetch_keeps_the_order_and_raises_at_the_failing_item():

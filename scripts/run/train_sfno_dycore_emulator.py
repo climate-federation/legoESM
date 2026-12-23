@@ -162,16 +162,17 @@ def make_features(stats, static, n_plev):
 class Emulator(eqx.Module):
     """``state + network(the input channels in ``keep``)``: the constant state
     channels are not shown to the network and get the correction alone.
-    ``project(input state, output state)``, if any, is applied last."""
+    ``project``, if any, is applied last (:func:`make_projection`); ``start`` is
+    passed on to it."""
     net: eqx.Module
     keep: tuple = eqx.field(static=True)
     n_state: int = eqx.field(static=True)
     project: object = eqx.field(static=True, default=None)
 
-    def __call__(self, x, grid):
+    def __call__(self, x, grid, start=None):
         import jax.numpy as jnp
         y = x[..., :self.n_state] + self.net(x[..., jnp.asarray(self.keep)], grid)
-        return y if self.project is None else self.project(x[..., :self.n_state], y)
+        return y if self.project is None else self.project(x[..., :self.n_state], y, start)
 
 
 def unpack_native(state):
@@ -182,8 +183,10 @@ def unpack_native(state):
 
 
 def make_projection(static, stats, grid, q_width):
-    """``(x, y) -> y`` in normalised units, with the global air mass, vapour
-    mass and closed energy of ``x`` (fp64 inside, returned in ``y``'s type)."""
+    """``(x, y, start) -> y`` in normalised units and fp64 (casting it down
+    breaks the closure), with the global air mass, vapour mass and closed
+    energy of ``start``, the input state in physical units.  Without ``start``
+    (training) they are those of ``x``, the input as the network reads it."""
     import jax.numpy as jnp
     from legoesm.grids.fv3_native_gridstruct import FV3_GRAV
     from legoesm.ml.conservation import conserve_native_totals, native_totals
@@ -194,14 +197,15 @@ def make_projection(static, stats, grid, q_width):
     geometry = (FV3_GRAV * np.asarray(static["surface_height_m"], dtype=np.float64),
                 static["ak_pa"], static["bk"], np.asarray(grid.grid_area, dtype=np.float64))
 
-    def project(x, y):
-        start = unpack_native(x.astype(jnp.float64) * x_std + x_mean)
+    def project(x, y, start=None):
+        if start is None:
+            start = x.astype(jnp.float64) * x_std + x_mean
         fixed = conserve_native_totals(
             unpack_native(y.astype(jnp.float64) * std + mean),
-            native_totals(start, *geometry), *geometry, q_width=q_width)
+            native_totals(unpack_native(start), *geometry), *geometry, q_width=q_width)
         out = jnp.concatenate([fixed["ps"][..., None]] + [
             fixed[k] for k in ("u", "v", "t", "delz", "w", "q")], axis=-1)
-        return ((out - mean) / std).astype(y.dtype)
+        return (out - mean) / std
 
     return project
 
@@ -374,6 +378,8 @@ def main(argv=None):
     n_plev, n_state = static["plev_pa"].size, static["channels"].size
     if ("ak_pa" in static.files) != (args.conserve_q_width is not None):
         raise SystemExit("--conserve-q-width goes with model-level data, and only with it")
+    if args.conserve_q_width is not None and not 0.0 < args.conserve_q_width < np.inf:
+        raise SystemExit("--conserve-q-width must be positive and finite")
     dirs = [data, *map(Path, args.extra_data)]
     if len({d.resolve() for d in dirs}) != len(dirs):
         raise SystemExit("a data directory is given twice")
