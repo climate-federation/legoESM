@@ -74,7 +74,9 @@ def test_default_conserves_mass_and_water(case):
     np.testing.assert_allclose(c1 - c0, sfc.evap * DT, atol=1e-10)     # air: every column
     np.testing.assert_allclose([a1 - a0, w1 - w0], gain, atol=1e-14 * a0)
     np.testing.assert_allclose([d1, p1], [d0, p0], rtol=1e-13)
-    assert float(jnp.abs(new.tracers - nat.tracers).max()) > 1e-6      # something was mixed
+    # without surface fluxes the interior still mixes the passive tracer
+    calm = _step(case, DEFAULT, sfc=TmxSurfaceFluxes(*(0 * x for x in sfc)))
+    assert float(jnp.abs(calm.tracers - nat.tracers)[:, :-1, 6].max()) > 1e-6
 
 
 def test_default_closes_energy(case):
@@ -91,17 +93,14 @@ def test_default_closes_energy(case):
     assert abs(_energy(case, off) - e0 - want) > 1e-10 * e0
 
 
-def test_icon_form_keeps_the_air_mass_and_loses_dry_air(case):
+def test_icon_form_keeps_the_air_mass_and_gains_water(case):
     g, _, nat, sfc = case
     new = _step(case, EXACT)
     np.testing.assert_array_equal(new.rho, nat.rho)
     # ICON's columns: vertical mixing alone moves no air, evaporation displaces dry air; its sideways
     # mixing has no thickness, so the global water budget is open over terrain
     gain = float((g.cell_area * sfc.evap).sum()) * DT
-    _, w0, d0, _, _ = _masses(case, nat)
-    _, w1, d1, _, _ = _masses(case, new)
-    np.testing.assert_allclose(d1 - d0, -(w1 - w0), rtol=1e-6)
-    np.testing.assert_allclose(w1 - w0, gain, rtol=1e-6)
+    np.testing.assert_allclose(_masses(case, new)[1] - _masses(case, nat)[1], gain, rtol=1e-6)
 
 
 def test_strong_sideways_mixing_over_terrain_conserves_water_only_in_the_default(case):

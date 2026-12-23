@@ -16,6 +16,9 @@ exact ICON also needs ``ICON_TMX_HARD_LIMIT``):
   returns the tendency through cells, which smooths twice;
 * the heat is the loss of the model's own kinetic energy (edge winds and ``w``), so total
   energy closes; ICON uses the cell winds and leaves out ``w``.
+
+In both forms ICON's lowest-layer cooling by snow melting on the canopy (``q_snocpymlt``, its land
+model JSBACH only) is left out: no land model here reports it.
 """
 from __future__ import annotations
 

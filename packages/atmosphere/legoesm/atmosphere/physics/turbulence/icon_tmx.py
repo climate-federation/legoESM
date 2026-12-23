@@ -243,7 +243,7 @@ def icon_tmx_turbulence(u, v, T, q_v, p_full, p_half, z_full, z_half, T_sfc, q_s
     zero, unknown = jnp.zeros_like(T), jnp.full_like(T, jnp.nan)
     return TurbulenceOutput(du_dt=zero, dv_dt=zero, dT_dt=zero, dq_v_dt=zero, Km=unknown, Kh=unknown,
                             shflx=shflx, lhflx=lhflx, ustar=ustar,
-                            h_pbl=diagnose_pbl_height(T, q_v, u, v, p_full, z_full),
+                            h_pbl=diagnose_pbl_height(T, q_v, u, v, p_full, z_full - z_half[:, -1:]),
                             evap_sfc=surface_moisture_flux(config.surface, lhflx, T_sfc))
 
 

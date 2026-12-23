@@ -1497,8 +1497,16 @@ def _make_mpas_turbulence(
             _qc_col = (_qc_raw.data if hasattr(_qc_raw, "data")
                        else _qc_raw).reshape(nCells, nlev)
 
-        z_full, z_half = _compute_heights_from_sigma(T_col, p_half_col, q_v=q_v_col)
-        rho = _compute_rho(T_col, p_full_col, q_v=q_v_col)
+        if scheme_name == "icon_tmx":
+            # the native column, for every route the surface exchange can take below
+            if not hasattr(sigma_coord, "column_z_half") or isinstance(mesh, VoronoiMesh):
+                raise ValueError("icon_tmx: only the ICON-NH column lane mixes the native state; here "
+                                 "the surface fluxes would be dropped")
+            z_full, z_half = sigma_coord.column_z_full, sigma_coord.column_z_half
+            rho = sigma_coord.column_rho_dz[0]
+        else:
+            z_full, z_half = _compute_heights_from_sigma(T_col, p_half_col, q_v=q_v_col)
+            rho = _compute_rho(T_col, p_full_col, q_v=q_v_col)
 
         # Surface temperature for the bulk fluxes: the prescribed SST from the
         # per-step traced ``forcing["T_sfc"]`` (AMIP path) when supplied, so
@@ -2121,11 +2129,6 @@ def _make_mpas_turbulence(
                 phis=state.phis.data, coriolis=mesh.grid_coriolis, lat=mesh.grid_lat,
                 cloud_config=cloud_config, conv_precip=getattr(phys_state, "conv_precip", None))
         elif scheme_name == "icon_tmx":
-            if not hasattr(sigma_coord, "column_z_half") or isinstance(mesh, VoronoiMesh):
-                raise ValueError("icon_tmx: only the ICON-NH column lane mixes the native state; here "
-                                 "the surface fluxes would be dropped")
-            z_full, z_half = sigma_coord.column_z_full, sigma_coord.column_z_half
-            rho = sigma_coord.column_rho_dz[0]
             if _surface_flux is None:
                 _surface_flux = surface_fluxes_at_lowest_level(
                     u_col[:, -1], v_col[:, -1], T_col[:, -1], q_v_col[:, -1], T_sfc, q_sfc,

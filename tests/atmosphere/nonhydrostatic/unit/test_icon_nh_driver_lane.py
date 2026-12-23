@@ -926,3 +926,33 @@ def test_icon_tmx_needs_the_icon_column_lane(lane):
     assert ExperimentConfig().turbulence != "icon_tmx" and not ExperimentConfig().icon_tmx_exact
     with pytest.raises(ValueError, match="icon_tmx"):
         ExperimentConfig(turbulence="icon_tmx", dycore=DycoreConfig(**lane)).validate_strict()
+
+
+def test_icon_tmx_surface_exchange_uses_one_column_with_and_without_land(tmp_path):
+    """Handing over land fluxes leaves the ocean cells' own exchange unchanged, and the land cells
+    get exactly the land's fluxes. The boundary-layer height does not include the terrain height."""
+    from legoesm.atmosphere.physics.turbulence.config import TurbulenceConfig
+    from legoesm.atmosphere.physics.turbulence.integration import _make_mpas_turbulence
+    drv = _driver(tmp_path, microphysics="kessler", turbulence="icon_tmx", topography="gaussian")
+    col, g = drv.model, drv.model.grid
+    nat = drv.state.native
+    east = np.cross([0.0, 0.0, 10.0], np.asarray(g.edge_xyz))
+    nat = nat._replace(vn=nat.vn + jnp.sum(g.primal_normal_xyz * east, axis=1)[:, None])
+    view, n = col._view(nat), g.n_cells
+    land = np.arange(n) % 2 == 0
+    fn = _make_mpas_turbulence(TurbulenceConfig(scheme="icon_tmx"), DT, f_land=jnp.asarray(land, jnp.float64))
+    keys = ("shflx_sfc", "lhflx_sfc", "evap_sfc", "taux_sfc", "tauy_sfc")
+    given = dict(shflx_land=jnp.full(n, 40.0), lhflx_land=jnp.full(n, 90.0), evap_land=jnp.full(n, 3.0e-5))
+
+    def fluxes(**extra):
+        tend, updates = fn(view, col.mesh, col.pressure_coord(nat),
+                           forcing={"T_sfc": view.T.data[:, -1] + 3.0, **extra})
+        return {k: np.asarray(getattr(tend, k).data) for k in keys}, np.asarray(updates["pblh"])
+    (ocean, pblh), (both, _) = fluxes(), fluxes(**given)
+    for k in keys:
+        assert np.abs(ocean[k][~land]).max() > 0.0
+        np.testing.assert_allclose(both[k][~land], ocean[k][~land], rtol=1e-12, err_msg=k)
+    for k, v in zip(keys, (40.0, 90.0, 3.0e-5)):
+        np.testing.assert_allclose(both[k][land], v, rtol=1e-12, err_msg=k)
+    z_s = np.asarray(col.dyn.metrics.topography)
+    assert z_s.max() > 1000.0 and pblh[z_s.argmax()] < z_s.max(), (pblh[z_s.argmax()], z_s.max())
