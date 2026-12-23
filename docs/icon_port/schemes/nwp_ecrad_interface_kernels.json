@@ -1,0 +1,186 @@
+{
+ "scheme": "nwp_ecrad_interface_kernels",
+ "icon_commit": "7de853356c97db40d9f57105c58e72c3bf822cb0",
+ "routines": [
+  {
+   "file": "src/atm_phy_nwp/mo_nwp_ecrad_utilities.f90",
+   "line": 87,
+   "name": "ecrad_check_input_fields",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "not applicable - debug-only input check that aborts the run (CALL finish when pressure is not monotone or the model top is below 100 hPa); called only if ecrad_check_input, default .FALSE. (mo_radiation_nml.f90:309); no model arithmetic (vote A1-R1 a/a/a)"
+  },
+  {
+   "file": "src/atm_phy_nwp/mo_nwp_ecrad_utilities.f90",
+   "line": 135,
+   "name": "ecrad_set_single_level",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "port pending (stage B); compiled-oracle fixtures banked in stage A (.physics-validator/icon_oracle/nwp_ecrad_interface_kernels): copies of cosmu0, surface temperature, 4 albedos, emissivity and the McICA seed per column; SCM branch (lon_scm, lat_scm in degrees) covered by case scm"
+  },
+  {
+   "file": "src/atm_phy_nwp/mo_nwp_ecrad_utilities.f90",
+   "line": 212,
+   "name": "ecrad_set_thermodynamics",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "port pending (stage B); compiled-oracle fixtures banked in stage A (.physics-validator/icon_oracle/nwp_ecrad_interface_kernels): half-level temperature (interior pressure-weighted, linear extrapolation to top and surface) and copies of pressure / temperature; ecRad's calc_saturation_wrt_liquid and out_of_physical_bounds are outside the oracle (coordinator note); repo candidate for the interior levels radiation/ecrad_ifs/lane.py half_level_temperature differs in form (multiplies by a reciprocal), to be measured in stage B"
+  },
+  {
+   "file": "src/atm_phy_nwp/mo_nwp_ecrad_utilities.f90",
+   "line": 302,
+   "name": "ecrad_set_clouds",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "port pending (stage B); compiled-oracle fixtures banked in stage A (.physics-validator/icon_oracle/nwp_ecrad_interface_kernels): latitude-dependent decorrelation length, cloud-fraction threshold, in-cloud water factor, effective radii (own formulas, clamped external ones, general-optics hydrometeor list), fsd copy, ecrad_check_input clamp MIN(fraction, 1); ecRad's set_overlap_param is outside the oracle (repo ecrad_ifs/ifs_interface.py overlap_param exists)"
+  },
+  {
+   "file": "src/atm_phy_nwp/mo_nwp_ecrad_utilities.f90",
+   "line": 611,
+   "name": "ecrad_set_gas",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "port pending (stage B); compiled-oracle fixtures banked in stage A (.physics-validator/icon_oracle/nwp_ecrad_interface_kernels): per gas the unit (mass or volume mixing ratio) and the value or profile selected by irad_* (every selector value fixtured, invalid values counted as finish calls); ecRad's put / put_well_mixed / set_gas_units are recording stand-ins"
+  },
+  {
+   "file": "src/atm_phy_nwp/mo_nwp_ecrad_utilities.f90",
+   "line": 800,
+   "name": "ecrad_store_fluxes",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "port pending (stage B); compiled-oracle fixtures banked in stage A (.physics-validator/icon_oracle/nwp_ecrad_interface_kernels): net SW transmissivities and LW net fluxes, TOA / surface / clear-sky transmissivities, NIR / VIS / PAR band transmissivities and diffuse fractions, optional 3-D flux copies (l_3d_rad_fluxes)"
+  },
+  {
+   "file": "src/atm_phy_nwp/mo_nwp_ecrad_utilities.f90",
+   "line": 990,
+   "name": "transmissivity_in_band",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "port pending (stage B); compiled-oracle fixtures banked in stage A (.physics-validator/icon_oracle/nwp_ecrad_interface_kernels): PRIVATE, reached through ecrad_store_fluxes (6 calls per case); the branch without the nbands argument (:1009) is dead in ICON and UNCOVERED"
+  },
+  {
+   "file": "src/atm_phy_nwp/mo_nwp_ecrad_utilities.f90",
+   "line": 1039,
+   "name": "add_3D_diffuse_rad",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "port pending (stage B); compiled-oracle fixtures banked in stage A (.physics-validator/icon_oracle/nwp_ecrad_interface_kernels): low-cloud cover by the exponential-random overlap recursion and the correction of the diffuse fractions; run on the outputs of ecrad_store_fluxes as in ICON"
+  },
+  {
+   "file": "src/atm_phy_nwp/mo_nwp_ecrad_utilities.f90",
+   "line": 1135,
+   "name": "create_rdm_seed_in_time",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "port pending (stage B); compiled-oracle fixtures banked in stage A (.physics-validator/icon_oracle/nwp_ecrad_interface_kernels): PRIVATE, reached through ecrad_set_single_level (4 dates)"
+  },
+  {
+   "file": "src/atm_phy_nwp/mo_nwp_ecrad_utilities.f90",
+   "line": 1176,
+   "name": "create_rdm_seed",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "port pending (stage B); compiled-oracle fixtures banked in stage A (.physics-validator/icon_oracle/nwp_ecrad_interface_kernels): PRIVATE, reached through ecrad_set_single_level; NINT ties of both signs and parities fixtured; repo candidate ecrad_ifs/ifs_interface.py _nint / mcica_seed (IFS constants differ), to be measured in stage B"
+  },
+  {
+   "file": "src/atm_phy_nwp/mo_nwp_ecrad_utilities.f90",
+   "line": 1199,
+   "name": "reff_crystal",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "port pending (stage B); compiled-oracle fixtures banked in stage A (.physics-validator/icon_oracle/nwp_ecrad_interface_kernels): PRIVATE, reached through ecrad_set_clouds (icpl_reff = 0); repo candidate microphysics/icon_effective_radius.py RRTM branch differs in form (exp/log instead of pow), to be measured in stage B"
+  },
+  {
+   "file": "src/atm_phy_nwp/mo_nwp_ecrad_utilities.f90",
+   "line": 1222,
+   "name": "reff_droplet",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "port pending (stage B); compiled-oracle fixtures banked in stage A (.physics-validator/icon_oracle/nwp_ecrad_interface_kernels): PRIVATE, reached through ecrad_set_clouds (icpl_reff = 0); droplet number 0 banked as edge case (NaN / upper clamp); repo candidate microphysics/icon_effective_radius.py RRTM branch differs in form (ncn + eps, exp/log), to be measured in stage B"
+  },
+  {
+   "file": "src/atm_phy_nwp/mo_nwp_ecrad_utilities.f90",
+   "line": 1254,
+   "name": "gas_profile",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "port pending (stage B); compiled-oracle fixtures banked in stage A (.physics-validator/icon_oracle/nwp_ecrad_interface_kernels): PRIVATE, reached through ecrad_set_gas (irad_ch4 = irad_n2o = 3, ICON's default)"
+  },
+  {
+   "file": "src/atm_phy_nwp/mo_nwp_ecrad_utilities.f90",
+   "line": 1348,
+   "name": "get_indices_rad_subblock",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "not applicable - framework (start / end indices of the nproma sub-blocks, loop bookkeeping; no model arithmetic) (vote A1-R2 a/a/a)"
+  },
+  {
+   "file": "src/atm_phy_nwp/mo_nwp_ecrad_prep_aerosol.f90",
+   "line": 52,
+   "name": "nwp_ecrad_prep_aerosol_constant",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "not applicable - framework: writes the optional scalars od / ssa / g (absent, hence zero, in ICON's only call mo_nwp_ecrad_interface.f90:423) to every band, level and column of the ecRad aerosol storage; no arithmetic (vote A1-R3 a/a/a)"
+  },
+  {
+   "file": "src/atm_phy_nwp/mo_nwp_ecrad_prep_aerosol.f90",
+   "line": 137,
+   "name": "nwp_ecrad_prep_aerosol_tegen",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "port pending (stage B); compiled-oracle fixtures banked in stage A (.physics-validator/icon_oracle/nwp_ecrad_interface_kernels): Tegen 5-species optical depths to band optical depth, single-scattering albedo and asymmetry; ICON's RRTM band tables (mo_aerosol_util.f90:111-177) and a synthetic table as plain inputs; zero optical depth banked as edge case (0/0); namelist default irad_aero = 2 does not call it"
+  },
+  {
+   "file": "src/atm_phy_nwp/mo_nwp_ecrad_prep_aerosol.f90",
+   "line": 255,
+   "name": "nwp_ecrad_prep_aerosol_td",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "not applicable - framework: copies per-band od / ssa / g computed elsewhere (Kinne, ART, external) into the ecRad aerosol storage; its only arithmetic, ssa_sw = MIN(ssa_sw, 1) at :311-320, runs only with the debug switch ecrad_check_input (default .FALSE.) and is not ported (vote A1-R4 a/a/b)"
+  },
+  {
+   "file": "src/atm_phy_nwp/mo_nwp_ecrad_prep_aerosol.f90",
+   "line": 328,
+   "name": "nwp_ecrad_prep_aerosol_CAMS",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "not applicable - framework: copies the 11 CAMS aerosol tracers into the ecRad aerosol storage; no arithmetic (vote A1-R3 a/a/a)"
+  }
+ ]
+}

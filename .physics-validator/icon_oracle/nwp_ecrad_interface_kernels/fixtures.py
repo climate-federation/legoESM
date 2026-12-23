@@ -13,7 +13,7 @@ input dict.  The same dict feeds the compiled oracle (run_oracle.py) and, later,
 import numpy as np
 
 NCOL, NLEV, NLW, NSW = 12, 16, 16, 14          # vote F2; 16 LW + 14 SW bands = RRTMG (ICON's default gas model)
-QCRIT_RAD = 5e-5                               # mo_nwp_ecrad_utilities.f90:356 (only to place the tie)
+QCRIT_RAD = 5e-5                               # mo_nwp_ecrad_utilities.f90:357 (only to place the tie)
 IQC, IQI, IQR, IQS, IQG = 1, 2, 3, 4, 5        # mo_ecrad.f90:155
 KERNELS = ("single_level", "thermodynamics", "clouds", "gas", "store_fluxes", "add_3d", "tegen")
 KERNEL_INPUTS = dict(                           # what each oracle entry reads (run_oracle.py k_*); banked per case
