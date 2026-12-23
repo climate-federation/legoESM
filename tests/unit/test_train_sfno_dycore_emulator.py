@@ -438,13 +438,15 @@ def test_native_model_output_has_the_input_totals(native_data, precision):
     run_grid = trainer.make_grid(static, precision)
     want = native_totals(trainer.unpack_native(start), *geometry)
     error = {}
-    for project in (None, trainer.make_projection(static, stats, 1e-8)):
-        model, _ = trainer.build(run, n_state, 0, const, run_grid, project)
-        out = np.asarray(model(jax.numpy.asarray(inp), run_grid, start), np.float64) * std + mean
+    model, _ = trainer.build(run, n_state, 0, const, run_grid,
+                             trainer.make_projection(static, stats, 1e-8))
+    for delivered in (True, False):
+        out = np.asarray(model(jax.numpy.asarray(inp), run_grid, start if delivered else None),
+                         np.float64) * std + mean
         got = native_totals(trainer.unpack_native(out), *geometry)
-        error[project is None] = {k: abs(float(got[k] / want[k]) - 1.0) for k in want}
-    assert max(error[False].values()) < 1e-12, error
-    assert min(error[True].values()) > 1e-6, error             # without the step: not closed
+        error[delivered] = {k: abs(float(got[k] / want[k]) - 1.0) for k in want}
+    assert max(error[True].values()) < 1e-12, error
+    assert min(error[False].values()) > 1e-6, error            # the raw output: not closed
 
 
 def test_native_training_runs_resumes_and_needs_its_flag(native_data, data, tmp_path, monkeypatch):

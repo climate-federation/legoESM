@@ -23,10 +23,13 @@ largest channel weight is one), so every channel's 3 h change counts alike
 and no missing value is scored.
 
 Model-level data (``remap ... --native``: no missing values, no level flags)
-needs ``--conserve-q-width``: the network's output then passes through
+needs ``--conserve-q-width``: the state the emulator delivers passes through
 ``conserve_native_totals``, which gives it exactly the input's global air mass,
-vapour mass and closed energy, before the loss (vote codex / GLM / author, 3-0),
-so the loss scores the state the emulator delivers.
+vapour mass and closed energy.  The loss is on the network's raw output.  With
+that step inside the loss, vapour cells predicted below zero (10 % of all, half
+of them at some levels) had no gradient, and the delivered vapour error on the
+training pairs was larger (median over levels 12.3 against 10.8 % of spread,
+width 256, 25 epochs, 20 pairs).
 
 Held-out whole years (vote author / GLM / codex, 2-1 for the spread):
 validation 1958, 1978, 1998, 2018; test 1959, 1979, 1999, 2020.  The test
@@ -178,8 +181,8 @@ def make_features(stats, static, n_plev):
 class Emulator(eqx.Module):
     """``state + network(the input channels in ``keep``)``: the constant state
     channels are not shown to the network and get the correction alone.
-    ``project``, if any, is applied last (:func:`make_projection`); ``start`` is
-    passed on to it."""
+    Given ``start``, the input state in physical units, the result is the
+    delivered state: ``project`` (:func:`make_projection`) is applied last."""
     net: eqx.Module
     keep: tuple = eqx.field(static=True)
     n_state: int = eqx.field(static=True)
@@ -188,7 +191,7 @@ class Emulator(eqx.Module):
     def __call__(self, x, grid, start=None):
         import jax.numpy as jnp
         y = x[..., :self.n_state] + self.net(x[..., jnp.asarray(self.keep)], grid)
-        return y if self.project is None else self.project(x[..., :self.n_state], y, start)
+        return y if start is None else self.project(y, start)
 
 
 def unpack_native(state):
@@ -199,24 +202,18 @@ def unpack_native(state):
 
 
 def make_projection(static, stats, q_width):
-    """``(x, y, start) -> y`` in normalised units and fp64 (casting it down
-    breaks the closure), with the global air mass, vapour mass and closed
-    energy of ``start``, the input state in physical units.  Without ``start``
-    (training) they are those of ``x``, the input as the network reads it."""
+    """``(y, start) -> y`` in normalised units and fp64 (casting it down breaks
+    the closure), with the global air mass, vapour mass and closed energy of
+    ``start``, the input state in physical units."""
     import jax.numpy as jnp
     from legoesm.grids.fv3_native_gridstruct import FV3_GRAV
     from legoesm.ml.conservation import conserve_native_totals, native_totals
-    const = constant_inputs(stats)
     mean, std = normalisation(stats)
-    # an input channel without spread reaches the network as zeros
-    x_mean, x_std = np.where(const, stats["mean"], mean), np.where(const, 0.0, std)
     geometry = (FV3_GRAV * np.asarray(static["surface_height_m"], dtype=np.float64),
                 static["ak_pa"], static["bk"],
                 np.asarray(make_grid(static, "double").grid_area))   # whatever the run's precision
 
-    def project(x, y, start=None):
-        if start is None:
-            start = x.astype(jnp.float64) * x_std + x_mean
+    def project(y, start):
         fixed = conserve_native_totals(
             unpack_native(y.astype(jnp.float64) * std + mean),
             native_totals(unpack_native(start), *geometry), *geometry, q_width=q_width)
@@ -373,8 +370,8 @@ def main(argv=None):
     ap.add_argument("--checkpoint-every-steps", type=int, default=0,
                     help="atomic partial checkpoint cadence; 0 = epoch files only")
     ap.add_argument("--conserve-q-width", type=float, default=None,
-                    help="model-level data only, required there: width [kg/kg] of the "
-                    "positivity of vapour in the conservation step")
+                    help="model-level data only, required there and recorded for the scorer: "
+                    "width [kg/kg] of the positivity of vapour in the conservation step")
     ap.add_argument("--gradient-checkpoint", action="store_true",
                     help="recompute each block in the backward pass (less memory, slower)")
     args = ap.parse_args(argv)
@@ -454,9 +451,7 @@ def main(argv=None):
         cols = zip(*(features(*p) for p in pairs))
         return tuple(jnp.stack(c) for c in cols)
 
-    project = (make_projection(static, stats, args.conserve_q_width)
-               if args.conserve_q_width is not None else None)
-    model, optimizer = build(run, n_state, n_plev, const, grid, project)
+    model, optimizer = build(run, n_state, n_plev, const, grid)
     opt_state = optimizer.init(eqx.filter(model, eqx.is_array))
     first = 0
     if args.resume and saved:
