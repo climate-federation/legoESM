@@ -206,9 +206,12 @@ Things the banked OUTPUTS show that a port must reproduce and must not "repair":
 * Three separate tests decide the FSD of a cell (`mo_fsd.f90:185`, `:215`, `:241`). If
   `qc_tot + qi_tot > zcldlim` but neither branch is entered (liquid not above `zcldlim`, and
   ice not above it or the ice FSD switched off), the cell gets `0*zifsd + 0*zlfsd = 0`, clipped
-  to 0.1; if `qc_tot + qi_tot <= zcldlim` it keeps the background. `fsd_no_ice` holds both side
-  by side (column 2, 0-based): level 1 with `qi_tot = zcldlim` exactly returns 1.0, level 4 with
-  `qi_tot` one ulp above returns 0.1 (1.351 in `fsd_base`, where the ice branch is on).
+  to 0.1; if `qc_tot + qi_tot <= zcldlim` the weighted value is not assigned and the background
+  goes into the final clip (:256), which applies to every cell of `kstart:klev`. `fsd_no_ice`
+  holds both side by side (column 2, 0-based): level 1 with `qi_tot = zcldlim` exactly returns
+  the background 1.0, level 4 with `qi_tot` one ulp above returns 0.1 (1.351 in `fsd_base`,
+  where the ice branch is on); in `fsd_bg4` the same level 1 returns 3.575, the clipped
+  background 4.0.
 
 ## Translation rules found so far
 
@@ -229,11 +232,11 @@ The tables of the earlier ICON ports apply (`../graupel_1mom/port/RULES.md` R1-R
 | N9 | `IF (itype_wcld == 1) ... ELSEIF (itype_wcld == 2)` | static integer; any other value falls through (clc unassigned, `clwc = qc`) | static Python dispatch; unknown value raises (vote A3) |
 | N10 | loops `iis:iie`, `iks:ike` over INTENT(OUT) `clc`, `clwc` | cells outside are never assigned (formally undefined; gfortran leaves the caller's values, which is what is banked) | open: pass the caller's arrays through, or mask those cells in the compare (stage-B vote, B4) |
 | N11 | `MIN` / `MAX` | gfortran 10.2 -O0: one `minsd` / `maxsd` per call, operand order chosen per site | `icon_switches.fmin_gf10 / fmax_gf10(p, q)` with `p` from the table below |
-| F1 | `fsd(jl,jk) = fsd_background` for `jk = 1, klev` then the clip only inside `jk = kstart, klev` | `mo_fsd.f90:164-168`, `:256` | background, unclipped, above `kstart`; INOUT cells outside `kidia:kfdia` untouched (defined by the standard, unlike N10) |
+| F1 | `fsd(jl,jk) = fsd_background` for `jk = 1, klev`, then the clip `MIN(MAX(0.1, fsd), 3.575)` on EVERY cell of `jk = kstart, klev`, cloudy or not | `mo_fsd.f90:164-168`, `:256` | background, unclipped, above `kstart`; clipped background in clear cells from `kstart` down; INOUT cells outside `kidia:kfdia` untouched (defined by the standard, unlike N10) |
 | F2 | `qsum_col = qsum_col + qc_tot + qi_tot` over `jk = kstart, klev` | sequential, top down, `(s + qc) + qi` | explicit loop over levels from `kstart`; not `jnp.sum` (21 output cells show the order) |
 | F3 | `.2 + .01*zqtot + .0027*zqtot**2 - .00008*zqtot**3` | left to right | same order, N1 and N2 for the powers |
 | F4 | `zqtot` is assigned twice | :178 from the DIAGNOSED `qv_tot + qc_tot + qi_tot` (liquid branch), :220 from the PROGNOSTIC `qv + qi` (ice branch) | two variables |
-| F5 | `zliqf = qc_tot/(qi_tot + qc_tot)`, `zicef = qi_tot/(qi_tot + qc_tot)`, `fsd = zicef*zifsd + zliqf*zlfsd` | three separate tests: `zliqf` only if `qc_tot > zcldlim` (:185), `zicef` only if `lcalculate_ice_fsd .AND. qi_tot > zcldlim` (:215), both 0 otherwise; the combination is assigned only if `qi_tot + qc_tot > zcldlim` (:241), else the background stays | three `where`s on exactly these tests (the ice one includes the static flag), safe denominator in the inactive arms |
+| F5 | `zliqf = qc_tot/(qi_tot + qc_tot)`, `zicef = qi_tot/(qi_tot + qc_tot)`, `fsd = zicef*zifsd + zliqf*zlfsd` | three separate tests: `zliqf` only if `qc_tot > zcldlim` (:185), `zicef` only if `lcalculate_ice_fsd .AND. qi_tot > zcldlim` (:215), both 0 otherwise; the combination is assigned only if `qi_tot + qc_tot > zcldlim` (:241), else the background stays; either value then passes the final clip (:256, rule F1) | three `where`s on exactly these tests (the ice one includes the static flag), safe denominator in the inactive arms, then the clip on every cell of `kstart:klev` |
 | F6 | `IF (stratocumulus(jl) .OR. cc_tot > 0.95) zfracsdc = 0.17*zphic` | logical column input | state-independent selection for the flag; the `cc_tot` test is a traced switch (stage C) |
 | F7 | `zdelz / .24_wp`, `zqtot / 10._wp`, `1.0/clc_diag`, `q/q_crit` | XLA folds a division by a literal into a multiplication | divisors read from a traced constants pytree (cloud-cover rule C4 / W2) |
 | F8 | `fsd_background` is `REAL(rp)` | `rp = dp` in this build (`oracle_kinds_ok`); `rp = sp` under `__SINGLE_PRECISION` or `__SINGLE_PRECISION_ECRAD` (`mo_kind.f90:53-73`) | double; the single-precision build is not covered |
@@ -387,6 +390,12 @@ the conda python the other oracle jobs use.
   (1.0 and 0.1); (3) UNCOVERED 2 said a NaN reaches the lower arm of the detrainment MAX: with
   the listed operand order the inner MIN returns 1.0 for NaN, the arm is unreachable; text and
   the census label corrected.
+* Round 4, commit 473e9082a5. codex (job 11922832): FIX, one finding, documentation only
+  ("all three round-3 findings are closed. The HEAD rerun confirms bitwise reproduction of all
+  253 arrays and successful banked-file gates"): this file said a clear cell "keeps the
+  background" without saying that the final clip still applies to it (`fsd_bg4`, column 2
+  level 1: background 4.0, banked value 3.575). Rules F1 and F5 and the paragraph on the three
+  tests now say so.
 
 ## OPEN FOR COORDINATOR
 
