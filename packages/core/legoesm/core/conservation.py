@@ -2017,8 +2017,24 @@ def compute_nh_energy(
     temperature=None,
     physical_height=None,
     horizontal_kinetic_energy=None,
+    exner_prime: jax.Array | None = None,
+    w_ke: str = "average_then_square",
 ) -> dict[str, jax.Array]:
     """Compute energy diagnostics for the non-hydrostatic CE model.
+
+    Defaults (bit-identical to the original diagnostic): ``T = theta *
+    exner_ref`` (approximate: the reference Exner, no perturbation) and the
+    vertical KE ``0.5 * (mean of the two bounding half-level w)^2``.
+
+    Opt-in exact form (``exner_prime`` given, ``w_ke="mean_of_squares"``):
+    ``T = theta * (exner_ref + exner_prime)`` with ``exner_prime`` the
+    CALLER's model's own equation of state (e.g. the dycore's
+    ``compute_exner_perturbation``, the pi' its PGF uses), and the vertical
+    KE ``0.25 * (w_lo^2 + w_hi^2)`` (the ICON-NH ``total_energy`` form:
+    the half-level KE averaged to the cell, which a staggered w conserves;
+    squaring the averaged w drops its 2-dz content).  Then the result is
+    the dry compressible-Euler total energy ``KE + c_v T + g z``.
+    ``temperature`` (a caller-formed T) and ``exner_prime`` are exclusive.
 
     Returns
     -------
@@ -2054,22 +2070,35 @@ def compute_nh_energy(
 
     rho_total = rho_0 + rho_p
     theta_total = theta_0 + theta_p
-    T = theta_total * exner_0  # approximate T from theta * exner_ref
+    if temperature is not None and exner_prime is not None:
+        raise ValueError("compute_nh_energy: pass temperature OR "
+                         "exner_prime, not both")
     if temperature is not None:
         T = jnp.asarray(temperature, dtype=acc)
+    elif exner_prime is not None:
+        T = theta_total * (exner_0 + exner_prime.astype(acc))
+    else:
+        T = theta_total * exner_0  # approximate T from theta * exner_ref
 
-    # w at full levels
-    w_full = 0.5 * (w[..., :-1] + w[..., 1:])
+    if w_ke == "average_then_square":
+        # w at full levels
+        w_full = 0.5 * (w[..., :-1] + w[..., 1:])
+        w2_full = w_full**2
+    elif w_ke == "mean_of_squares":
+        w2_full = 0.5 * (w[..., :-1] ** 2 + w[..., 1:] ** 2)
+    else:
+        raise ValueError(f"w_ke={w_ke!r}: 'average_then_square' or "
+                         f"'mean_of_squares'")
 
     weight = J[..., None] * dz[None, None, None, :] * rho_total  # (6,n,n,nlev)
 
     # KE+IE+PE column reductions all share the level axis and
     # ``weight``; stack the integrands and reduce once.
     if horizontal_kinetic_energy is None:
-        _ke_intg = 0.5 * (u**2 + v**2 + w_full**2)
+        _ke_intg = 0.5 * (u**2 + v**2 + w2_full)
     else:
         _ke_intg = (jnp.asarray(horizontal_kinetic_energy, dtype=acc)
-                    + 0.5 * w_full**2)
+                    + 0.5 * w2_full)
     _ie_intg = c_v * T
     _pe_intg = g * jnp.broadcast_to(z_full[None, None, None, :], T.shape)
     if physical_height is not None:

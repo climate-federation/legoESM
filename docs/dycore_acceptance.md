@@ -91,8 +91,20 @@ fp64 mass and energy conservation budgets. The gate has three tiers.
     new variant, and that variant loses the frozen legacy allowance.
   - Where the matrix has an energy diagnostic for that core, the probe reuses it.
   - Ocean probes start from rest plus a 0.1 m sea-surface bump, so the flow
-    moves. They check heat and salt content separately, so their errors
-    cannot cancel.
+    moves. Their energy has three components, each with its own limit:
+    the Boussinesq total energy E (Young 2010: `rho_0 (|u|^2/2 + h_dagger)
+    dV + rho_0 g eta^2/2 dA`, `h_dagger` the dynamic enthalpy of the
+    core's own EOS; `legoesm.ocean.budgets.compute_boussinesq_total_energy`)
+    and the heat and salt contents, so their errors cannot cancel.
+  - NH probes gate the exact dry total energy: spectral
+    `compute_nh_energy` in its exact form (`T = theta (exner_ref + pi')`,
+    pi' from the core's own `compute_exner_perturbation`; staggered-w KE
+    `0.25 (w_lo^2 + w_hi^2)`); MPAS the matrix's own
+    `_mpas_nh_dry_energy_fn` (main #3040: EOS temperature, physical height,
+    TRiSK KE) with the same staggered-w KE (`w_ke="mean_of_squares"`; the
+    matrix rows keep their default); FV3 duo NH FV3's own NH
+    `compute_total_energy` (main #2978 `total_energy_2d_nonhydrostatic_jax`,
+    fv_mapz.F90:1154-1183), te and the lid-work H (`include_lid`).
   - Each probe labels its energy diagnostic:
     - `exact`: gated as a conservation claim;
     - `proxy`: gated only as a regression tripwire;
@@ -131,7 +143,11 @@ fp64 mass and energy conservation budgets. The gate has three tiers.
     - a changed frozen identity, schedule or deck, or a legacy allowance
       moved to another solver or variant;
     - a weaker or different energy diagnostic (only an upgrade to `exact`
-      is a tightening);
+      is a tightening); an upgrade from `proxy`/`content` to `exact`
+      measures another quantity, so its energy limits and deck `energy0`
+      re-freeze ONLY as listed in the reviewed `FROZEN_ENERGY_UPGRADES`
+      (`test_budget_freeze.py`: exact `energy0`, limits at or under the
+      reviewed ones; every other leaf keeps ratcheting);
     - a new grid's or a new case's first conservation budget without a
       reviewed `FROZEN_NEW_CASE_LIMITS` entry;
     - a re-introduced `pending_improvement`.
@@ -791,7 +807,7 @@ diagnostics; see "Known debt"):
   dycore's matrix output beyond the frozen limits.
 - The tier-2 shim records only FV3's hydrostatic switch as a variant.
 - Executed-transition counting inside compiled loops.
-- NH and ocean total-energy diagnostics; ocean tier 2; the cube NH matrix
+- Ocean tier 2; the cube NH matrix
   adapter.
 - No identity migration path for a replacement solver.
 
@@ -822,26 +838,64 @@ diagnostics; see "Known debt"):
   (`d_con = 1`, hydrostatic arm only) and report H = te + p_top*Phi_top.
   The probes gate BOTH H (the energy a constant-p_top column conserves)
   and FV3's own `te0_2d` (what FV3's `consv_te` closes), each against
-  its own limit: H frozen 2026-12-13 at measured x1.25 (hydrostatic
-  2.50e-8 -> 3.2e-8, NH 2.46e-8 -> 3.1e-8, NH in hydrostatic form: a
-  proxy), te0_2d kept at its previous limit (1.7e-8 / 1.6e-8; measured
-  1.29e-8 / 1.28e-8). The
+  its own limit: hydrostatic H frozen 2026-12-13 at measured x1.25
+  (2.50e-8 -> 3.2e-8), te0_2d kept at its previous limit (1.7e-8;
+  measured 1.29e-8).  The NH probe re-froze 2026-12-23 on FV3's NH
+  energy pair (NH te_2d: cv*T + gz from delz + w^2/2 + K_D; H = te +
+  p_top*Phi_top with the NH lid height): measured H 2.64e-8 -> 3.3e-8,
+  te 1.41e-8 -> 1.8e-8 (the hydrostatic-form proxy read 2.46e-8 /
+  1.28e-8). The
   `d_con = 1` deck is gated by tier 2 (cube matrix rows). At `d_con = 0`
   the dissipated kinetic energy is not returned as heat, so neither form
   closes exactly: legacy debt.
-- The NH energy of the spectral and MPAS probes is an approximate proxy:
-  temperature comes from the reference Exner function. The FV3 NH probe uses
-  the hydrostatic energy form.
+- NH total energy (exact since 2026-12-23).  Spectral (T21L20) and MPAS
+  (ico4L20) DCMIP25 TC1: drift 3.71e-6 / 3.12e-6 (limits 4.7e-6 / 3.9e-6,
+  unchanged), the same to 4 digits as the old proxy because pi' = 0 at the
+  TC1 IC.  The drift is the top sponge (matrix TC1 settings): sponge and
+  del-4 off 4.7e-14 (spectral; proxy form 1.5e-12) / 1.3e-11 (MPAS,
+  sponge off alone 1.7e-11; 1.3e-15 before main #3040/#3053 changed the
+  core; the w-KE form moves E by < 2e-16 on this deck).  The MPAS probe steps main #3040's default-on
+  `energy_fixer` off (fixers off).  The probe
+  decks are frozen with the sponge on, so their energy gate is a sponge
+  tripwire, not an inviscid conservation claim (open: an adiabatic
+  companion `target` probe).
 - The FESOM adapter has no probe: it needs `fesom_jax`, which is not
   installed (EXEMPT `external_adapter`).
 - The plane NH core loses 2.9e-6 of its mass over 10 s with the fixer off;
-  the driver runs it with the fixer on. Its energy is not gated: there is no
-  valid plane energy diagnostic.
+  the driver runs it with the fixer on (the loss is the sponge: 1.9e-15
+  with it off).  Its energy is not gated.  The exact NH energy shows why:
+  the 20x4x20 warm-bubble deck is UNSTABLE (sponge off: 6.8e-9 at step 10,
+  2.7e-4 at 20, 0.52 at 30, NaN by 40; the same with the sponge on; the
+  validation deck's finiteness tests are xfail).  Root cause (open PR
+  #3060): the default split (`substep_horizontal_acoustic=False`) is
+  linearly unstable.  The probe keeps the approximate form so its frozen
+  deck is unchanged; re-gate it on the exact energy with
+  `substep_horizontal_acoustic=True` after #3060 merges.
 - The column wrappers step their core through its internal operator-split
   implementation plus physics. The lane's own conservation is not probed.
-- NH energy conservation is UNMET. Proxies only.
-- Ocean total-energy conservation is UNMET. Only heat and salt content are
-  checked.
+- Ocean total energy (exact since 2026-12-23): E drift 1.97e-8 (lat-lon),
+  2.03e-8 (MPAS), 4.52e-8 (spectral), 2.02e-8 (cube, FV3 duo barotropic,
+  pending-improvement target) of |E0| ~8e23 J (3.5e23 spectral); limits
+  2.5e-8 / 2.6e-8 / 5.7e-8 / 2.6e-8.  KE is
+  each core's native norm (C-grid C2 mean of squared face velocities,
+  MPAS TRiSK, collocated 0.5|u|^2), the dynamic enthalpy is integrated
+  exactly over each moving layer.  About 1.6e16 J over 12000 s on every
+  grid (~4 mW/m^2): the K_v = 1e-4 background vertical diffusion raising
+  the potential energy of the stratification -- a parameterized source,
+  not a scheme error.  With K_v, A_h and barotropic diffusion off the
+  residual is 6.9e-10 (MPAS), 8.9e-10 (spectral, hyperdiffusion off too),
+  4.2e-10 (cube, K_v and A_h off; lat-lon K_v off alone 8.7e-11), the same at dt
+  600/300/150 s: a monotone interior-PE gain (KE + surface PE exchange
+  as expected).  It is the upwind tracer advection's numerical
+  diapycnal mixing: MPAS with `tracer_advection="tvd"` drops it to
+  9.4e-12 (the probe deck runs the default `"upwind"`); the cube and
+  spectral cores use the interface-upwind `vertical_advection_ocean`
+  (consistent, not switch-tested).  LIMITATION: the E limits' headroom
+  over the measured drift (~4.5e15 J) exceeds the 0.1 m bump's initial
+  surface PE (~2.9e14 J), so a defect that dissipated the whole surface
+  wave would pass: E gates the background-diffusion drift, not the
+  wave-energy exchange.  Open: an adiabatic companion probe (or a
+  separately bounded mechanical-energy balance) to gate that.
 - With the flow moving, the cube ocean (`OceanModel`, C12L8) loses 2.7e-8
   of its volume in 20 steps. This is PLAUSIBLE either scheme drift or an area
   mismatch between the probe's diagnostic and the model's operators; it is

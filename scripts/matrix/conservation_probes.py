@@ -1525,6 +1525,58 @@ def probe_pe_mpas(n_steps=20, dt=300.0):
 FV3_PROBE_D_CON = 0.0
 
 
+def _duo_nh_energy_fn(duo):
+    """FV3 duo NONHYDROSTATIC total energies [J], ``b -> (H, te)``, the NH
+    twins of the matrix's hydrostatic ``_duo_pe_energy_fn`` pair:
+
+    * ``te`` is FV3's own NH ``compute_total_energy`` te_2d
+      (fv_mapz.F90:1154-1183): sum_k delp*(cv*T + gz + w^2/2 + K_D) / g,
+      with gz the layer-mean height geopotential from ``delz`` (not the
+      hydrostatic recurrence), w the NH vertical velocity and K_D FV3's
+      D-grid KE norm;
+    * ``H = te + p_top*Phi_top/g`` adds the work of the constant-pressure
+      lid (Phi_top = hs - g*sum(delz), the model-top geopotential), the
+      energy a constant-p_top NH column conserves (the hydrostatic H of
+      the matrix, with the NH lid height).
+
+    Both are main's ``legoesm.core.fv3_dynamics.
+    total_energy_2d_nonhydrostatic_jax`` (#2978, the consv_te fixer's own
+    definition): ``include_lid=True`` is H, ``include_lid=False`` te.
+
+    Both over the compute-window cell areas, FV3's cv_air = cp_air - rdgas
+    (the dry deck: zvir = 0, so pt is temperature)."""
+    from legoesm.core.fv3_dynamics import total_energy_2d_nonhydrostatic_jax
+    from legoesm.grids.fv3_native_gridstruct import (
+        FV3_CP_AIR, FV3_GRAV, FV3_RDGAS)
+    ctx = duo.grid.ctx_np
+    n, ng = int(ctx["n"]), int(ctx["ng"])
+    gs = ctx["gs6"]
+
+    def _stack(key):
+        return jnp.asarray(np.stack([np.asarray(gs[t][key], np.float64)
+                                     for t in range(6)]))
+    rsin2, cosa_s = _stack("rsin2"), _stack("cosa_s")
+    area = _stack("area")[:, ng:ng + n, ng:ng + n]
+    hs6 = ctx.get("hs6")
+    hs = (jnp.zeros((6, n + 2 * ng, n + 2 * ng), jnp.float64) if hs6 is None
+          else jnp.asarray(np.stack([np.asarray(hs6[t], np.float64)
+                                     for t in range(6)])))
+    ptop = float(duo.model.ptop)
+
+    def energy(b):
+        st = b["state"]
+        args = (st["pt"], st["delp"], st["u"], st["v"], st["delz"],
+                st["w"], hs, rsin2, cosa_s)
+        kw = dict(cv=FV3_CP_AIR - FV3_RDGAS, grav=FV3_GRAV, ptop=ptop,
+                  n=n, ng=ng)
+        h = total_energy_2d_nonhydrostatic_jax(*args, **kw)
+        te = total_energy_2d_nonhydrostatic_jax(*args, **kw,
+                                                include_lid=False)
+        return (float(jnp.sum(h * area) / FV3_GRAV),
+                float(jnp.sum(te * area) / FV3_GRAV))
+    return energy
+
+
 def _duo_probe(name: str, *, hydrostatic: bool, n_steps: int):
     """FV3 duo ``FV3DuoDynamicsModel`` on the matrix's C36 CAM6-L32 deck
     (``build_duo_hydro``: dt_atmos 1920 s, n_split 8), DCMIP16 baroclinic
@@ -1557,7 +1609,10 @@ def _duo_probe(name: str, *, hydrostatic: bool, n_steps: int):
                            f"{model.config.hydrostatic} d_con="
                            f"{model.config.d_con}, wanted {hydrostatic}, "
                            f"{FV3_PROBE_D_CON}")
-    energy_pair = m._duo_pe_energy_fn(duo)
+    # hydrostatic: the matrix's own (H, te0_2d) pair (tier 1 and tier 2
+    # measure the same energy); NH: FV3's NH te_2d and its lid-work H
+    energy_pair = (m._duo_pe_energy_fn(duo) if hydrostatic
+                   else _duo_nh_energy_fn(duo))
 
     def energy(b):
         # BOTH components, drift = the max of the two (they cannot cancel):
@@ -1567,7 +1622,7 @@ def _duo_probe(name: str, *, hydrostatic: bool, n_steps: int):
         # fv_mapz.F90:1128-1151), the diagnostic FV3's consv_te closes
         pair = energy_pair(b)
         if not (isinstance(pair, tuple) and len(pair) == 2):
-            raise TypeError(f"{name}: _duo_pe_energy_fn returned {pair!r}, "
+            raise TypeError(f"{name}: the duo energy pair returned {pair!r}, "
                             f"expected (H, te)")
         return pair
     area = duo.area
@@ -1588,8 +1643,8 @@ def _duo_probe(name: str, *, hydrostatic: bool, n_steps: int):
     note += ("; energy = max drift of H (te + p_top*Phi_top, the "
              "constant-lid conserved form) and FV3's te0_2d")
     if not hydrostatic:
-        note += ("; both in the HYDROSTATIC form (no NH energy diagnostic "
-                 "is ported: w KE and delz PE are not counted)")
+        note += ("; both in FV3's NONHYDROSTATIC form (compute_total_energy "
+                 "NH branch: cv*T + gz from delz + w^2/2 + K_D)")
     return integrate(name, model=model, variant=variant,
                      # every prognostic: delp, pt, u, v, the tracer; NH adds
                      # w and delz (hydrostatic w is unused and stationary)
@@ -1600,7 +1655,7 @@ def _duo_probe(name: str, *, hydrostatic: bool, n_steps: int):
                                                 b["state"]["delz"])),
                      state=promote_fp64(state), diags=diags,
                      n_steps=n_steps, dt=dt, notes=note,
-                     energy_diagnostic="exact" if hydrostatic else "proxy")
+                     energy_diagnostic="exact")
 
 
 def probe_pe_cubed_sphere(n_steps=12):
@@ -1630,11 +1685,13 @@ def _fp64_policy():
         set_policy(old)
 
 
-def _ocean_diags(state, z, area):
-    """Total volume (mass) and, SEPARATELY, the heat (sum T h A) and salt
-    (sum S h A) contents (the "energy" components: drift is the max of the
-    two, so heat and salt errors cannot cancel).  KE/PE are not tracked:
-    this is a content check, not total energy."""
+def _ocean_diags(state, z, area, energy=None):
+    """Total volume (mass) and the energy components ``(E, heat, salt)``:
+    ``E = energy(state)`` the Boussinesq total energy
+    (:func:`_ocean_total_energy_fn`), and, SEPARATELY, the heat (sum T h A)
+    and salt (sum S h A) contents.  The drift is the max over the three
+    and each is bounded on its own (``energy_component_rel_max``), so heat
+    and salt errors can neither cancel each other nor hide under E."""
     from legoesm.ocean.vertical import compute_layer_thickness
     eta, temp, salt = state.eta.data, state.T.data, state.S.data
     mask = state.land_mask.data
@@ -1646,7 +1703,37 @@ def _ocean_diags(state, z, area):
     vol = jnp.sum(h_k * m_col * a_col)
     heat = jnp.sum(temp * h_k * m_col * a_col)
     salt_c = jnp.sum(salt * h_k * m_col * a_col)
-    return vol, (heat, salt_c)
+    if energy is None:
+        raise TypeError("_ocean_diags: the total-energy function is required")
+    return vol, (energy(state), heat, salt_c)
+
+
+def _ocean_total_energy_fn(config, z, *, grid_type, grid, cell_velocity=None):
+    """``state -> E`` [J]: ``legoesm.ocean.budgets.
+    compute_boussinesq_total_energy`` (Young 2010 Boussinesq total energy:
+    rho_0 (KE + dynamic enthalpy h_dagger) dV + 0.5 rho_0 g eta^2 dA) with
+    the core's OWN equation of state (``make_eos_fn(config.eos,
+    config.eos_linear)``, the construction every probed core uses),
+    ``config.rho_0`` and ``config.g``, on the probe's layer thicknesses
+    (``min_water_column_m=1``), KE in the core's native norm (C-grid C2,
+    MPAS TRiSK, collocated cube).  ``cell_velocity(state) -> (u, v)``
+    supplies collocated winds instead (spectral grid-space winds)."""
+    from legoesm.ocean.budgets import compute_boussinesq_total_energy
+    from legoesm.ocean.eos import make_eos_fn
+    if config.eos not in ("wright", "linear"):
+        raise ValueError(f"ocean probe energy: eos {config.eos!r} is built "
+                         f"with extra coefficients by the core; extend "
+                         f"_ocean_total_energy_fn first")
+    eos_fn = make_eos_fn(config.eos, config.eos_linear)
+    rho_0, g = float(config.rho_0), float(config.g)
+
+    def energy(state):
+        uv = (None, None) if cell_velocity is None else cell_velocity(state)
+        return compute_boussinesq_total_energy(
+            state, z, grid_type=grid_type, grid=grid, eos_fn=eos_fn,
+            rho_0=rho_0, g_val=g, u_cell=uv[0], v_cell=uv[1],
+            min_water_column_m=1.0).total
+    return energy
 
 
 #: ocean probe IC: a 0.1 m Gaussian sea-surface bump (e-folding 0.3 rad) at
@@ -1688,8 +1775,10 @@ def _ocean_evolving(st):
 
 
 _OCEAN_NOTE = ("rest state + 0.1 m SSH bump, fixers off, fp64 policy; "
-               "mass = volume; 'energy' = max(heat, salt) content drift "
-               "(CONTENT, not total energy: ocean KE/PE not tracked)")
+               "mass = volume; energy components (E, heat, salt): E the "
+               "Boussinesq TOTAL energy (rho_0 (|u|^2/2 + dynamic enthalpy "
+               "with the core's EOS) dV + rho_0 g eta^2/2 dA), heat and "
+               "salt contents bounded separately")
 
 
 def probe_ocean_cubed_sphere(n_steps=20, dt=600.0):
@@ -1710,11 +1799,13 @@ def _probe_ocean_cubed_sphere(n_steps, dt):
                                    grid.lat, grid.lon))
     model = OceanModel(grid, z, OceanConfig(
         barotropic_staggering="fv3_duo", **_OCEAN_FIXERS_OFF))
+    energy = _ocean_total_energy_fn(model.config, z,
+                                    grid_type="cubed_sphere", grid=grid)
     return integrate("ocean_cubed_sphere", model=model, variant="C12L8",
                      evolving=_ocean_evolving, state=state,
-                     diags=lambda s: _ocean_diags(s, z, grid.area),
+                     diags=lambda s: _ocean_diags(s, z, grid.area, energy),
                      n_steps=n_steps, dt=dt, notes=_OCEAN_NOTE,
-                     energy_diagnostic="content")
+                     energy_diagnostic="exact")
 
 
 def probe_ocean_latlon(n_steps=20, dt=600.0):
@@ -1737,11 +1828,13 @@ def _probe_ocean_latlon(n_steps, dt):
                                    lat2, lon2))
     model = LatLonCGridOceanModel(grid, z, LatLonCGridOceanConfig.from_flat(
         **_OCEAN_FIXERS_OFF, fix_eta_drift=False))
+    energy = _ocean_total_energy_fn(model.config, z, grid_type="latlon",
+                                    grid=grid)
     return integrate("ocean_latlon", model=model, variant="36x72L8",
                      evolving=_ocean_evolving, state=state,
-                     diags=lambda s: _ocean_diags(s, z, grid.area),
+                     diags=lambda s: _ocean_diags(s, z, grid.area, energy),
                      n_steps=n_steps, dt=dt, notes=_OCEAN_NOTE,
-                     energy_diagnostic="content")
+                     energy_diagnostic="exact")
 
 
 def probe_ocean_mpas(n_steps=20, dt=600.0):
@@ -1760,27 +1853,44 @@ def _probe_ocean_mpas(n_steps, dt):
     state = promote_fp64(_ssh_bump(rest_state_mpas_ocean(mesh, z),
                                    mesh.latCell, mesh.lonCell))
     model = MPASOceanModel(mesh, z, MPASOceanConfig(**_OCEAN_FIXERS_OFF))
+    energy = _ocean_total_energy_fn(model.config, z, grid_type="mpas",
+                                    grid=mesh)
     return integrate("ocean_mpas", model=model, variant="ico3L8",
                      evolving=_ocean_evolving, state=state,
-                     diags=lambda s: _ocean_diags(s, z, mesh.areaCell),
+                     diags=lambda s: _ocean_diags(s, z, mesh.areaCell, energy),
                      n_steps=n_steps, dt=dt, notes=_OCEAN_NOTE,
-                     energy_diagnostic="content")
+                     energy_diagnostic="exact")
 
 
 # ---------------------------------------------------------------------------
 # Non-hydrostatic: total energy through the shared NH formula
 # ---------------------------------------------------------------------------
 
-def _nh_energy(u, v, w, theta_p, rho_p, hcoord, jacobian, area, lead):
-    """``legoesm.core.conservation.compute_nh_energy`` on a non-cube grid.
+def _nh_energy(u, v, w, theta_p, rho_p, hcoord, jacobian, area, lead, *,
+               exact=True):
+    """EXACT dry total energy of the NH height-coordinate cores (spectral,
+    MPAS): ``legoesm.core.conservation.compute_nh_energy`` in its exact
+    form, KE + c_v T + g z weighted rho J dz dA, with
+    ``T = (theta_ref + theta') * (exner_ref + pi')`` where pi' is the
+    cores' OWN equation of state
+    (``compressible_euler.compute_exner_perturbation``, the pi' both
+    cores' PGF uses: ``pi = (R_d rho theta / p_0)^(R_d/c_v)``) and the
+    vertical KE ``0.25 (w_lo^2 + w_hi^2)`` of the staggered half-level w
+    (the ICON-NH form).  With the rigid lid (w = 0 at the top and the flat
+    bottom) this is the energy the dry inviscid equations conserve.
 
     That function is written for (6, n, n, nlev) arrays (it broadcasts dz /
     z_full as ``[None, None, None, :]``); ``lead`` leading singleton axes are
     added to every field so a (n_lat, n_lon, nlev) Gaussian field (lead=1) or
-    a (nCells, nlev) Voronoi field (lead=2) has that rank.  The formula is
-    unchanged: KE + c_v T + g z, weighted rho J dz dA, with
-    ``T = (theta_ref + theta') * exner_ref`` and ``z = z_full`` (z*).
+    a (nCells, nlev) Voronoi field (lead=2) has that rank.
+
+    ``exact=False`` is the original approximate form (``T = theta *
+    exner_ref``, KE of the averaged w), kept ONLY for the ungated plane
+    probe so its frozen deck fingerprint (``energy0``) is unchanged.
     """
+    from legoesm.atmosphere.dynamics.gcm.compressible_euler import (
+        compute_exner_perturbation,
+    )
     from legoesm.core.conservation import compute_nh_energy
 
     def f(x):
@@ -1791,15 +1901,23 @@ def _nh_energy(u, v, w, theta_p, rho_p, hcoord, jacobian, area, lead):
     tm = SimpleNamespace(jacobian=jacobian.reshape((1,) * lead
                                                    + jacobian.shape))
     grid = SimpleNamespace(area=area.reshape((1,) * lead + area.shape))
-    return compute_nh_energy(st, grid, hcoord, tm)["total_energy"]
+    if not exact:
+        return compute_nh_energy(st, grid, hcoord, tm)["total_energy"]
+    pi_p = compute_exner_perturbation(rho_p, theta_p, hcoord)
+    return compute_nh_energy(st, grid, hcoord, tm,
+                             exner_prime=pi_p.reshape((1,) * lead
+                                                      + pi_p.shape),
+                             w_ke="mean_of_squares")["total_energy"]
 
 
-_NH_NOTE = ("energy = compute_nh_energy formula (KE + c_v*theta*exner_ref + "
-            "g*z_full, rho J dz dA): APPROXIMATE (T from the reference Exner, "
-            "no p' contribution), so energy drift is a PROXY (regression "
-            "tripwire, not a conservation claim); "
+_NH_NOTE = ("energy = EXACT dry total energy (compute_nh_energy exact form: "
+            "KE + c_v T + g z_full, rho J dz dA, T = theta * (exner_ref + "
+            "pi') with pi' the core's own EOS compute_exner_perturbation, "
+            "w KE 0.25(w_lo^2 + w_hi^2)); rigid lid, dry (no tracers); "
             "flat terrain (mountain_height=0) so z_full is the physical "
-            "height; sponge + del-4 hyperdiffusion ON (matrix TC1 settings)")
+            "height; sponge + del-4 hyperdiffusion ON (matrix TC1 settings): "
+            "they dissipate KE without returning it as heat, so the drift "
+            "is the core's real energy change, not round-off")
 
 
 def probe_nh_spectral(n_steps=20, n_max=21, nlev=20):
@@ -1848,7 +1966,7 @@ def probe_nh_spectral(n_steps=20, n_max=21, nlev=20):
                      state=promote_fp64(state),
                      diags=diags, n_steps=n_steps, dt=dt,
                      notes=f"DCMIP25 TC1 flat, fixers off; {_NH_NOTE}",
-                     energy_diagnostic="proxy")
+                     energy_diagnostic="exact")
 
 
 def probe_nh_mpas(n_steps=20, level=4, nlev=20):
@@ -1859,7 +1977,6 @@ def probe_nh_mpas(n_steps=20, level=4, nlev=20):
         MPASCompressibleEulerModel,
     )
     from legoesm.core.conservation import compute_nh_dry_mass_mpas
-    from legoesm.core.operators_voronoi import kinetic_energy_cell_3d
 
     from tests.atmosphere.nonhydrostatic.test_cases.dcmip2025.test_case_1_mpas import (
         dcmip25_tc1_init_mpas,
@@ -1873,31 +1990,31 @@ def probe_nh_mpas(n_steps=20, level=4, nlev=20):
     cfg = MPASCompressibleEulerConfig(
         n_acoustic_substeps=10, sponge_width=10000.0, sponge_coeff=0.05,
         nu_del4=dx_mean ** 4 / (48.0 * 3600.0),
-        fix_mass=False, anchor_mass_to_initial=False)
+        fix_mass=False, anchor_mass_to_initial=False, energy_fixer=False)
     model = MPASCompressibleEulerModel(mesh, hc, tm, cfg, base_state=base_state)
-    area = jnp.asarray(mesh.areaCell, jnp.float64)
+    # the matrix's own MPAS NH dry energy: compute_nh_energy with T = theta
+    # * (exner_ref + pi') from the core's compute_exner_perturbation,
+    # physical heights and the TRiSK horizontal KE; the vertical KE in the
+    # staggered norm 0.25 (w_lo^2 + w_hi^2) (squaring the averaged w drops
+    # the 2-dz content of the half-level w: not the invariant)
+    energy = _matrix()._mpas_nh_dry_energy_fn(mesh, hc, tm, base_state,
+                                              w_ke="mean_of_squares")
 
     def diags(s):
-        # On this flat deck the initializer's 3-D base is the exact 1-D
-        # reference broadcast (compute_base_state_3d), so hc's diagnostic
-        # reference is also the one used by the stepped model.
-        # TRiSK cell KE (= 0.5|u|^2); passed as u = sqrt(2 KE), v = 0 so the
-        # shared formula's 0.5(u^2+v^2) reproduces it exactly.
-        ke = kinetic_energy_cell_3d(s.u.data, mesh)
-        u_eq = jnp.sqrt(2.0 * ke)
-        e = _nh_energy(u_eq, jnp.zeros_like(u_eq), s.w.data,
-                       s.theta_prime.data, s.rho_prime.data, hc,
-                       tm.jacobian, area, 2)
-        return compute_nh_dry_mass_mpas(s.rho_prime.data, hc, tm, mesh), e
+        return (compute_nh_dry_mass_mpas(s.rho_prime.data, hc, tm, mesh),
+                energy(s))
 
     return integrate("nh_mpas",
                      evolving=lambda st: (st.u, st.w, st.theta_prime, st.rho_prime), model=model,
                      variant=f"ico{level}L{nlev}", state=promote_fp64(state),
                      diags=diags, n_steps=n_steps, dt=dt,
-                     notes=("DCMIP25 TC1 flat, fixers off; no MPAS NH energy "
-                            "function exists, KE = TRiSK kinetic_energy_cell_3d; "
-                            + _NH_NOTE),
-                     energy_diagnostic="proxy")
+                     notes=("DCMIP25 TC1 flat, fixers off; energy = the "
+                            "matrix's _mpas_nh_dry_energy_fn (EXACT: EOS "
+                            "temperature, physical height, TRiSK KE; "
+                            "staggered w KE 0.25 (w_lo^2 + w_hi^2)); sponge + del-4 ON (matrix "
+                            "TC1 settings): they dissipate KE without "
+                            "returning it as heat"),
+                     energy_diagnostic="exact")
 
 
 def probe_nh_plane(n_steps=20, dt=0.5):
@@ -1938,7 +2055,8 @@ def probe_nh_plane(n_steps=20, dt=0.5):
 
     def diags(st):
         e = _nh_energy(st.u.data, st.v.data, st.w.data, st.theta_prime.data,
-                       st.rho_prime.data, hc, tm.jacobian, area, 1)
+                       st.rho_prime.data, hc, tm.jacobian, area, 1,
+                       exact=False)
         return compute_dry_mass_plane(st, grid, hc, tm), e
 
     return integrate("nh_plane",
@@ -1948,10 +2066,20 @@ def probe_nh_plane(n_steps=20, dt=0.5):
                      state=state, diags=diags,
                      n_steps=n_steps, dt=dt, energy_diagnostic="none",
                      notes=("warm bubble, fixers off; energy NOT gated: the "
+                            "reported value is the approximate "
                             "compute_nh_energy form (T from the reference "
-                            "Exner) reads 1.6e-4 here and is no conserved "
-                            "quantity of this core (no plane energy "
-                            "diagnostic exists; open debt)"))
+                            "Exner, 1.6e-4), kept for the frozen deck; the "
+                            "EXACT form (exact=True) reads 2.6e-4 because "
+                            "this deck is unstable (sponge off: exact "
+                            "energy 6.8e-9 at step 10, 2.7e-4 at 20, 0.52 at "
+                            "30, NaN by 40; the same blow-up with the "
+                            "sponge on; the validation deck's finiteness "
+                            "tests are xfail): the default split "
+                            "(substep_horizontal_acoustic=False) is "
+                            "linearly unstable (open PR #3060); re-gate on "
+                            "the exact energy with "
+                            "substep_horizontal_acoustic=True after #3060 "
+                            "merges"))
 
 
 def probe_nh_plane_spectral(n_steps=20, dt=0.5):
@@ -2024,6 +2152,7 @@ def _probe_ocean_spectral(n_steps, dt, n_max):
         sh_analysis_3d,
         sh_synthesis,
         sh_synthesis_3d,
+        uv_from_vordiv_3d,
     )
     from legoesm.ocean.dynamics.spectral_ocean_pe import (
         SpectralOceanModel,
@@ -2057,6 +2186,18 @@ def _probe_ocean_spectral(n_steps, dt, n_max):
     g = model.grid
     area = (g.radius ** 2) * g.weights[:, None] * (2.0 * jnp.pi / g.n_lon)
 
+    cos3 = jnp.maximum(g.cos_lat[:, None, None], 1.0e-6)
+
+    def winds(view):
+        # the core's own grid-space winds (spectral_ocean_pe tendencies:
+        # uv_from_vordiv_3d / max(cos lat, 1e-6); aquaplanet, all wet)
+        u_cos, v_cos = uv_from_vordiv_3d(g, view.vor_hat, view.div_hat)
+        return u_cos / cos3, v_cos / cos3
+
+    energy = _ocean_total_energy_fn(
+        model.config, z, grid_type="spectral",
+        grid=SimpleNamespace(area=area), cell_velocity=winds)
+
     def diags(s):
         # grid-space view of the spectral state for the shared _ocean_diags
         def as_field(x):
@@ -2066,19 +2207,19 @@ def _probe_ocean_spectral(n_steps, dt, n_max):
             T=as_field(sh_synthesis_3d(g, s.T_hat.data).real),
             S=as_field(sh_synthesis_3d(g, s.S_hat.data).real),
             H_bathy=as_field(sh_synthesis(g, s.H_bathy_hat.data).real),
-            land_mask=s.land_mask_grid)
-        return _ocean_diags(view, z, area)
+            land_mask=s.land_mask_grid,
+            vor_hat=s.vor_hat.data, div_hat=s.div_hat.data)
+        return _ocean_diags(view, z, area, energy)
 
     return integrate("ocean_spectral", model=model,
                      evolving=lambda st: (st.eta_hat, st.vor_hat, st.div_hat,
                                           st.T_hat, st.S_hat),
                      variant=f"T{n_max}L8 aquaplanet", state=state,
                      diags=diags, n_steps=n_steps, dt=dt,
-                     energy_diagnostic="content",
-                     notes=("rest state + SSH bump + salinity anomaly, aquaplanet, "
-           "mass=volume, 'energy' = "
-                            "max(heat, salt) content drift (CONTENT, not "
-                            "total energy), grid-space synthesis"))
+                     energy_diagnostic="exact",
+                     notes=("rest state + SSH bump + salinity anomaly, "
+                            "aquaplanet, mass=volume, grid-space synthesis; "
+                            + _OCEAN_NOTE.split("; ", 1)[1]))
 
 
 

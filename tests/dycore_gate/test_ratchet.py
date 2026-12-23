@@ -38,9 +38,10 @@ def test_no_loosening_against_base(name):
         pytest.skip(f"{name} not on {ref} yet (introducing commit)")
     head = json.loads((HERE / name).read_text())
     from tests.dycore_gate.test_budget_freeze import (
-        FROZEN_NEW_CASE_LIMITS, FROZEN_VARIANT_REBINDS)
+        FROZEN_ENERGY_UPGRADES, FROZEN_NEW_CASE_LIMITS,
+        FROZEN_VARIANT_REBINDS)
     errs = check_ratchet(base, head, name, FROZEN_NEW_CASE_LIMITS,
-                         FROZEN_VARIANT_REBINDS)
+                         FROZEN_VARIANT_REBINDS, FROZEN_ENERGY_UPGRADES)
     assert not errs, "\n".join(errs)
 
 
@@ -351,3 +352,154 @@ def test_pending_target_identity_requires_the_exact_reviewed_pair():
     # Removing inherited debt and meeting the ordinary target remains allowed.
     del head["probes"]["p"]["pending_improvement"]
     assert check_ratchet(base, head, "budgets.json") == []
+
+
+def _upgrade_pair():
+    base = {"probes": {"p": {
+        "kind": "legacy", "mass_rel_max": 1e-13, "energy_rel_max": 1e-13,
+        "energy_diagnostic": "content",
+        "measured": {"solver": "legoesm.x.Core", "variant": "v"},
+        "deck": {"n_steps": 20, "dt": 600.0, "mass0": 1.0,
+                 "energy0": [2.0, 3.0]}}}}
+    head = json.loads(json.dumps(base))
+    hp = head["probes"]["p"]
+    hp.update(energy_diagnostic="exact", energy_rel_max=2.5e-8,
+              energy_component_rel_max=[2.5e-8, 1e-13, 1e-13])
+    hp["deck"]["energy0"] = [-8.0, 2.0, 3.0]
+    rev = {"p": {"energy0": [-8.0, 2.0, 3.0], "energy_rel_max": 2.5e-8,
+                 "energy_component_rel_max": [2.5e-8, 1e-13, 1e-13],
+                 "schedule": {"n_steps": 20, "dt": 600.0},
+                 "identity": ["legoesm.x.Core", "v"],
+                 "mass0": {"base": 1.0, "head": 1.0}}}
+    _review_source(rev, base)
+    return base, head, rev
+
+
+def _review_source(rev, base):
+    """The reviewed source = the base's current energy fields."""
+    b = base["probes"]["p"]
+    rev["p"]["base"] = {
+        "energy_diagnostic": b.get("energy_diagnostic"),
+        "energy_rel_max": b.get("energy_rel_max"),
+        "energy_component_rel_max": b.get("energy_component_rel_max"),
+        "energy0": b["deck"]["energy0"]}
+
+
+def test_planted_reviewed_energy_upgrade_refreezes_only_energy():
+    """A reviewed content/proxy -> exact upgrade re-freezes the energy
+    limits and deck energy0 (a different quantity); without the review, a
+    raised limit or a changed energy0 still fails, and every other leaf
+    (mass, schedule) keeps ratcheting through an admitted upgrade."""
+    base, head, rev = _upgrade_pair()
+    assert check_ratchet(base, head, "x", None, None, rev) == []
+    errs = check_ratchet(base, head, "x")
+    assert any("raised" in e for e in errs), errs
+    assert any("changed deck" in e for e in errs), errs
+    for mut, expect in (
+            (lambda p: p.update(energy_rel_max=3e-8), "above the reviewed"),
+            (lambda p: p["energy_component_rel_max"].__setitem__(1, 1e-12),
+             "component limits"),
+            (lambda p: p["deck"].update(energy0=[-9.0, 2.0, 3.0]),
+             "not the reviewed"),
+            (lambda p: p.update(mass_rel_max=1e-12), "raised"),
+            (lambda p: p["deck"].update(n_steps=10), "changed schedule"),
+            (lambda p: p.update(energy_diagnostic="proxy"), "weaker")):
+        h = json.loads(json.dumps(head))
+        mut(h["probes"]["p"])
+        errs = check_ratchet(base, h, "x", None, None, rev)
+        assert any(expect in e for e in errs), (expect, errs)
+    # a base tightened BELOW the reviewed retained heat/salt caps (its
+    # scalar or one component) still binds, and a changed retained
+    # fingerprint fails
+    # (a) a base changed since the review is not waived at all
+    for mut in (lambda p: p.update(energy_rel_max=1e-14),
+                lambda p: p.update(energy_component_rel_max=[5e-14, 1e-13]),
+                lambda p: p["deck"].update(energy0=[2.1, 3.0])):
+        b3 = json.loads(json.dumps(base))
+        mut(b3["probes"]["p"])
+        errs = check_ratchet(b3, head, "x", None, None, rev)
+        assert any("not the reviewed source" in e for e in errs), errs
+    # (c) a different schedule (both sides) or head identity is not the
+    # reviewed calibration
+    for mut in (lambda x: x["deck"].update(n_steps=10),
+                lambda x: x["deck"].update(dt=300.0)):
+        b3, h3 = json.loads(json.dumps(base)), json.loads(json.dumps(head))
+        mut(b3["probes"]["p"]); mut(h3["probes"]["p"])
+        errs = check_ratchet(b3, h3, "x", None, None, rev)
+        assert any("schedule or identity" in e for e in errs), errs
+    h3 = json.loads(json.dumps(head))
+    h3["probes"]["p"]["measured"]["variant"] = "w"
+    errs = check_ratchet(base, h3, "x", None, None, rev)
+    assert any("schedule or identity" in e for e in errs), errs
+    # (c2) a different initial mass (both sides, or either side) than the
+    # reviewed decks' is not the reviewed calibration either
+    for sides in ((True, True), (True, False), (False, True)):
+        b3, h3 = json.loads(json.dumps(base)), json.loads(json.dumps(head))
+        for on, x in zip(sides, (b3, h3)):
+            if on:
+                x["probes"]["p"]["deck"]["mass0"] = 1.1
+        errs = check_ratchet(b3, h3, "x", None, None, rev)
+        assert any("mass0 is not the reviewed" in e for e in errs), \
+            (sides, errs)
+    r3 = json.loads(json.dumps(rev))
+    r3["p"].pop("mass0")
+    errs = check_ratchet(base, head, "x", None, None, r3)
+    assert any("mass0 is not the reviewed" in e for e in errs), errs
+    # (d) a content upgrade without reviewed components is refused
+    r3 = json.loads(json.dumps(rev))
+    r3["p"]["energy_component_rel_max"] = None
+    h3 = json.loads(json.dumps(head))
+    h3["probes"]["p"].pop("energy_component_rel_max")
+    errs = check_ratchet(base, h3, "x", None, None, r3)
+    assert any("needs reviewed component" in e for e in errs), errs
+    # (e) energy0 must be the reviewed one bitwise
+    h3 = json.loads(json.dumps(head))
+    h3["probes"]["p"]["deck"]["energy0"] = [-8.0 * (1 + 1e-12), 2.0, 3.0]
+    errs = check_ratchet(base, h3, "x", None, None, rev)
+    assert any("not the reviewed" in e for e in errs), errs
+    # (b) even a review OF such a base cannot loosen the retained ones
+    for mut, expect in (
+            (lambda p: p.update(energy_rel_max=1e-14),
+             "retained content component"),
+            (lambda p: p.update(energy_component_rel_max=[5e-14, 1e-13]),
+             "retained content component"),
+            (lambda p: p["deck"].update(energy0=[2.1, 3.0]),
+             "retained content energy0")):
+        b3 = json.loads(json.dumps(base))
+        mut(b3["probes"]["p"])
+        r3 = json.loads(json.dumps(rev))
+        _review_source(r3, b3)
+        errs = check_ratchet(b3, head, "x", None, None, r3)
+        assert any(expect in e for e in errs), (expect, errs)
+    # tighter than reviewed: fine
+    h = json.loads(json.dumps(head))
+    h["probes"]["p"]["energy_rel_max"] = 2e-8
+    h["probes"]["p"]["energy_component_rel_max"][0] = 2e-8
+    assert check_ratchet(base, h, "x", None, None, rev) == []
+    # an already-exact base is not an upgrade: ordinary rules
+    b2 = json.loads(json.dumps(base))
+    b2["probes"]["p"]["energy_diagnostic"] = "exact"
+    assert check_ratchet(b2, head, "x", None, None, rev) != []
+
+
+def test_planted_upgrade_without_reviewed_components_keeps_them():
+    """An upgrade entry with no reviewed component limits re-freezes only
+    the scalar limit and energy0: the base's component limits still ratchet
+    (removing or raising them fails)."""
+    base, head, rev = _upgrade_pair()
+    # a PROXY base with components (as nh_cubed_sphere): a content base
+    # must review its components (planted above)
+    base["probes"]["p"]["energy_diagnostic"] = "proxy"
+    base["probes"]["p"]["energy_component_rel_max"] = [1e-13, 1e-13]
+    base["probes"]["p"]["deck"]["energy0"] = [2.0, 3.0]
+    rev["p"]["energy_component_rel_max"] = None
+    _review_source(rev, base)
+    for comps, ok in (([1e-13, 1e-13, 1e-13], False), (None, False),
+                      ([1e-13, 1e-13], True), ([1e-13, 1e-12], False)):
+        h = json.loads(json.dumps(head))
+        if comps is None:
+            h["probes"]["p"].pop("energy_component_rel_max")
+        else:
+            h["probes"]["p"]["energy_component_rel_max"] = comps
+        assert (check_ratchet(base, h, "x", None, None, rev) == []) is ok, \
+            comps
