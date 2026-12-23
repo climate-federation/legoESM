@@ -264,7 +264,7 @@ Not covered, and why:
 | R1 | plain r8 gate: logic-only localisation, sizes of the remaining differences counted (A) / recompute ICON's two `eps` lines in numpy inside the checker (B) / rewording only (C) | A | A | A | A |
 | R2 | proof that a build used `-fdefault-real-8`: wrapper returns `KIND(1.0)` + object-file identity gate (A) / grep the compiler's warning (B) / log the command (C) | A | A | A | A |
 | R3 | a rebuild must reproduce the committed bank: hard gates (A) / report only (B) | A | A | A | A |
-| R4 | coverage summary fails only on a missing or empty gcov report; unreached lines are reported and pinned through R3 (A) / fail on any unreached line (B) | A | A | A | A |
+| R4 | coverage summary fails only on a missing or empty gcov report (and when its own control sees no unexecuted line of `mo_aes_graupel` outside the helper span, i.e. the parser is blind); unreached lines are reported and pinned through R3 (A) / fail on any unreached line (B) | A | A | A | A |
 | R5 | concrete values behind the fixture design (`grid` densities, the 62 `thresholds` points, `eps_observable` temperatures and q) as banked (A) / change (B) | A | A | A | A |
 | R6 | `tmelt` for the fixture generator from the compiled ICON constant (A) / from `legoesm.constants` (B) | A | A | A | A |
 | R7 | bank also holds `coverage.txt`, `r8_control.txt`, the two source-copy diffs and the tree dump (A) / fixtures and manifest only (B) | A | A | A | A |
@@ -307,7 +307,21 @@ codex VERDICT SHIP with two wording findings, GLM VERDICT FIX with one condition
 | 16 | GLM LOW | failure messages of `r8diff` without case names; a hardcoded "12 of 13" | artefacts of the abridged paste: the code names case and array and counts the objects | no change (REFUTED) |
 | 17 | GLM LOW | the comparison with the committed reports is skipped silently when a banked file is missing | true | the job prints a NOTE line when it skips |
 
-Round 3: see HANDOFF.
+Round 3 (commit a39f4e7e26; codex job 11922706, answer `review_A3_codex.out`; GLM by pasted text):
+codex VERDICT SHIP, GLM VERDICT SHIP, both on a39f4e7e26. Job 11922705 ran that commit:
+`CONTROL a failing fixtures run fails its pipeline: OSError: ...`, `CONTROL r8diff can fail: RESULT
+r8diff fix_oracle vs fix_r8pin: plain -fdefault-real-8 bitwise, 0 of 92146 values differ; PREDICTION
+FAILED`, `RESULT compare fix_oracle vs fixtures: BITWISE; 68/68 input and output arrays equal, 92146
+values`, `RESULT coverage.txt: identical to the committed report`, `RESULT r8_control.txt: identical to
+the committed report`, `ORACLE_JOB_DONE .../out/11922705`.
+
+| # | reviewer | finding | outcome |
+|---|---|---|---|
+| 18 | codex LOW | vote R4's text did not mention that the coverage summary also fails when its control finds no unexecuted line outside the helper span | text of R4 completed (this commit) |
+| 19 | codex LOW | the `r8diff` verdict line can read "bitwise ... PREDICTION FAILED" when the failure is differing inputs or shapes, which are not counted in the number of differing values; the gate itself fails correctly | OPEN, cosmetic: left as is so that the reviewed code is unchanged; fix with the next change to `run_oracle.py` |
+| 20 | GLM, non-blocking | the pipeline control assumes `no_such_library.so` does not exist in the fresh output directory; a stale file could only make the control fail, never pass wrongly | no change (the job refuses a non-empty output directory) |
+
+Commits after a39f4e7e26 change this file only.
 
 ## OPEN FOR COORDINATOR
 
@@ -329,20 +343,19 @@ Round 3: see HANDOFF.
 
 - Branch `feat/icon2-aes_snow_ice_reff`, pushed. Commits: 947f15790c harness and routine table;
   a555b5b4ea first bank and this file; 62493c1f6e controls; 6b8715f618 review round 1 fixes; 169447bf5a
-  the bank of job 11922668; then review round 2 fixes and this file (see `git log`). Job ids:
+  the bank of job 11922668; a39f4e7e26 review round 2 fixes; then this file only (see `git log`). Job ids:
   `icon_port_jobs/scope2/aes_snow_ice_reff/jobids.txt`.
 - Done, with proof (lines quoted under Evidence): routine table
   (`docs/icon_port/schemes/aes_snow_ice_reff.json`, all flags false); compiled oracle of all eight
   routines; 7 fixture cases, 8434 points, 92146 values, banked (429 kB in 15 files) by job 11922668 at
   6b8715f618; coverage build and kind-pinned `-fdefault-real-8` build BITWISE; plain `-fdefault-real-8`
   differs in 6532 values with every gated prediction holding; coverage 51/51 lines and both arms of all
-  four IFs of the module; three controls show the gates can fail; the bank was reproduced bitwise on a
-  second node (job 11922637) and by the final harness (job 11922668).
-- Review: round 1 by codex and GLM, both FIX, twelve findings handled; round 2 codex SHIP, GLM FIX on a
-  finding that reading the script refutes, five more findings handled (tables above). Round 3 and the
-  rebuild at the commit holding this text are reported in the stage report and in the log directory
-  (`review_A3_*`, last `oracle_*.log`); a finished scheme needs both reviewers' SHIP on its final commit
-  anyway (stage E).
+  four IFs of the module; four controls show the gates can fail; the bank was reproduced bitwise on a
+  second node (job 11922637) and by every later job (11922675 on node g006, 11922705 on node g064).
+- Review: three rounds (tables above). Round 3: codex SHIP and GLM SHIP on a39f4e7e26, the last commit
+  that touches code; one cosmetic finding (19) is open. Commits after it change this file only; the
+  rebuild at the branch head is the last `oracle_*.log` in the log directory and is named in the stage
+  report. A finished scheme needs both reviewers' SHIP on its final commit again (stage E).
 - `banked/manifest.txt` is the manifest of the job that produced the bank (11922668 at 6b8715f618); its
   `harness_sha256` lines are the harness files of that commit. Later commits changed messages, comments
   and controls only, and every later job reproduced the bank (fixtures bitwise, both reports byte for
