@@ -1,0 +1,273 @@
+# ICON NWP slow-physics interface post-processing: ForTress rules (CLAUDE.md RULE 6)
+
+Scheme key `nwp_slowphys_interface_postproc`. What this is: the arithmetic ICON 2026.10 applies in its
+*interface* routines around three schemes that are already converted in this repository (Tiedtke-Bechtold
+convection, sub-grid orography and non-orographic gravity-wave drag, cloud cover). The schemes themselves
+are not touched; their outputs are plain inputs here. Standalone kernel, nothing is wired.
+
+Oracle: ICON release-2026.10-public, commit 7de853356c, files
+`src/atm_phy_nwp/mo_nwp_conv_interface.f90`, `mo_nwp_gw_interface.f90`, `mo_nwp_cldcov_interface.f90`.
+Status after stage A (2026-12-23): compiled oracle built, fixtures banked, routine table written. No JAX
+code yet (stages B to E).
+
+## Scope
+
+One row per SUBROUTINE / FUNCTION of the three files (also `docs/icon_port/schemes/nwp_slowphys_interface_postproc.json`):
+
+| routine | file:line | decision |
+|---|---|---|
+| `nwp_convection` | conv:69 | port the interface arithmetic (blocks below); the rest is framework |
+| `nwp_gwdrag` | gw:52 | port the SSO part; the non-orographic part is already in the repo; precipitation sum not ported |
+| `nwp_cldcov_init` | cldcov:98 | not applicable - configuration copy and OpenACC guards, no arithmetic |
+| `nwp_cldcov` | cldcov:130 | port the reset above `kstart_moist` plus the sanity-check call; dispatch already in the repo |
+| `nwp_cldcov_sanity_check` | cldcov:512 | port (whole routine) |
+
+Block by block, with what the oracle compiles (`extract.py` copies these line ranges byte for byte):
+
+| ICON lines | content | in the oracle | decision |
+|---|---|---|---|
+| conv :188-192 | `lfocvd = alf/cvd`, `lvocvd`, `lsocvd`, `cpdocvd = cpd/cvd`, `ticeini = 256.15` | `conv_const.inc` | port |
+| conv :284-347 | surface-flux seam (`inwp_turb = 0`: fixed -4.79846e-5 kg/m2/s and -17 W/m2; otherwise `qhfl_s`, `shfl_s` passed through), zero above `kstart_moist`, `z_omega_p = -0.5 (w(k) + w(k+1)) rho grav`, `z_dtdqv = ddt_tracer_adv(qv) + ddt_tracer_turb(qv)`, `z_dtdt = radsw + radlw + turb + dyn`, `z_dtdt_sv`, `z_plitot = qc + qi` | `conv_pre.inc`, entry `oracle_conv_pre` | port (vote Q2) |
+| conv :349-362 | `ddt_u_pconv`, `ddt_v_pconv`, `rain_con_rate_3d`, `snow_con_rate_3d` set to zero before `cumastrn` | no | assignment of zero, no arithmetic; already in `convection/_icon_faithful.py` (`ptenu`, `ptenv`, `pmflxr`, `pmflxs` zero-initialised) (vote R8) |
+| conv :388-390 | `ldshcv = .TRUE.` | no | already in `_icon_faithful.py` (`ldshcv=jnp.ones`) |
+| conv :394-495 | stochastic convection (seeds, halo averages, cloud ensemble pointers) | no | out by scope vote V2e |
+| conv :541-546 | SPPT pointer for cumastrn | no | out by scope vote V2f |
+| conv :565-648 | `CALL cumastrn` | no | converted already (`nwp_tiedtke_bechtold`) |
+| conv :654-814 | one contiguous block: `ddt_temp_pconv = (z_dtdt - z_dtdt_sv) cpd/cvd` (:660-666); detrained ice to liquid where the ice tendency is positive and T > 256.15 K, with its latent heat (:676-699); SBM branch `inwp_gscp == 8`, two arms on `ldetrain_conv_prec` (:721-757); rain / snow split of the surface convective precipitation (:761-769); convective gust (:775-791); running maxima `lpi_con_max`, `mlpi_con_max`, `lfd_con_max` (:794-812) | `conv_post.inc`, entry `oracle_conv_post` | port (vote Q1); which pieces the kernel offers is settled in stage B (see OPEN FOR COORDINATOR 1, 2) |
+| conv, `#ifdef __MSGWAM` blocks | gravity-wave source coupling | not compiled (macro undefined, as in ICON's default build) | not applicable |
+| gw :117-129 | `ssolim(jk)`: 0.05 m/s2 up to a nominal full-level height of 20 km, `0.05 exp(-1e-4 (zf - 20000))` above, from `vct_a` and `nshift_total` | `gw_ssolim.inc`, entry `oracle_sso_post` | port |
+| gw :151-178 | `CALL sso` | no | converted already (`nwp_sso_lott_miller`) |
+| gw :180-205 | SSO tendencies: top layer x 0.125, then `SIGN(MIN(ssolim(jk), ABS(x)), x)` | `gw_sso_post.inc`, same entry | port (this is what the SSO port's record D7 left out) |
+| gw :219-231 | `ztot_prec_rate` = sum of four surface precipitation rates, `pgelat` = latitude | no | not ported: the only consumer is the `lozpr` branch of `gwdrag_wms`, which the repo's `icon_wms` does not have (vote Q3, 2:1) |
+| gw :234-253 | `CALL gwdrag_wms` | no | converted already (`nwp_gwd_orr_ern_bechtold`) |
+| gw :255-277 | non-orographic tendencies: top layer x 0.125, `SIGN(MIN(0.05, ABS(x)), x)` | `gw_gwd_post.inc`, entry `oracle_gwd_post` | ALREADY PORTED in `gravity_wave_drag/ifs_wms.py::wms_drag` (`top_layer_factor`, `tendency_cap_m_s2`); the oracle only proves that these lines are the ones that port was matched to (vote Q9, evidence below). Nothing is converted twice |
+| gw :281-304 | SPPT perturbation of both drags | no | out by scope vote V2f |
+| cldcov :98-127 | `nwp_cldcov_init` | no | not applicable |
+| cldcov :229-240 | above `kstart_moist`: `tot_cld(qv) = qv`, `tot_cld(qc) = tot_cld(qi) = clc = 0` | `cldcov_reset.inc`, entry `oracle_cldcov` | port (vote Q4) |
+| cldcov :243-432 | scheme dispatch (`inwp_cldcover`) | no | already in `clouds/icon_cloud_cover.py` |
+| cldcov :269-275 | `tfac = foealfcu(T)` | no | not ported here - replaced by repo `legoesm.atmosphere.physics._ifs_thermo.foealfcu`, the converted ICON function, matched to the compiled `mo_cufunctions.foealfcu` by the convection oracle (`tiedtke_bechtold/oracle_wrapper.f90:134`, bank `foe_foealfcu`, 18024 temperatures) (vote R9) |
+| cldcov :278-305 | inversion height index or its default `nlev` | no | `inversion_height_index` belongs to scheme `nwp_util_phys`; the default is in `icon_cloud_cover.py` (`kcinv = nlev`) |
+| cldcov :420 | `tot_cld(qi) = 0` in the `cloud_diag` arm (`inwp_cldcover = 4`) | no | belongs to that arm (scheme `nwp_cloud_diag_fsd`); for this kernel it is an input condition |
+| cldcov :434-447 | `CALL nwp_cldcov_sanity_check` | `cldcov_call.inc`, same entry | port |
+| cldcov :449-500 | ART dusty cirrus, FSD call | no | ART not compiled; FSD is scheme `nwp_cloud_diag_fsd` |
+| cldcov :512-571 | `nwp_cldcov_sanity_check` | generated module `slowphys_icon_x` | port |
+| mo_util_phys :140-154 | `nwp_con_gust` (called at conv :787) | generated module `slowphys_icon_x` | compiled verbatim for the oracle; the routine is in the scope of scheme `nwp_util_phys` (OPEN FOR COORDINATOR 3) |
+
+## The oracle harness
+
+| id | what | how |
+|---|---|---|
+| O1 | ICON lines that sit in modules which cannot be compiled (they USE the patch, the NWP state types, ART, mtime) | `extract.py`: the sha256 of each ICON file is pinned; the line ranges of the table above are written byte for byte to `*.inc`; `nwp_cldcov_sanity_check`, `nwp_con_gust` and the PARAMETER line `zcldlim` (mo_atm_phy_nwp_config.f90:256) go verbatim into module `slowphys_icon_x`; the sha256 of every span is in `banked/extract_manifest.txt` (vote Q5) |
+| O2 | framework objects the lines refer to (`p_prog%w`, `prm_diag%tot_cld`, `atm_phy_nwp_config(jg)%inwp_gscp`, `kstart_moist(jg)`, `vct_a`, `p_patch%nshift_total`, tracer indices) | `stubs.f90`: derived types with ICON's component names and declared kinds, ALLOCATABLE storage only, no arithmetic. One block (`jb = 1`), one domain (`jg = 1`), `i_startidx = 1`, `i_endidx = nproma = ncol`. Arrays are (column, level, block[, tracer]); tracer slots qv, qc, qi, qr, qs = 1..5 (vote R3) |
+| O3 | `oracle_wrapper.f90` | five BIND(C) entries. It declares locals with ICON's names and kinds, copies the C arrays into the stubs and back, sets the loop bounds, and `#include`s the spans in ICON's execution order. It types no arithmetic |
+| O4 | real ICON modules compiled whole | `mo_kind`, `mo_granules_kind`, `mo_granules_phys`, `mo_physical_constants` (constants `grav`, `alf`, `alv`, `als`, `cvd`, `cpd`, `tmelt`, `rd`) |
+| O5 | `set_acc_host_or_device` (called by the sanity check) | the shim of the sso_cosmo oracle, `../sso_cosmo/shims/mo_fortran_tools.f90`, reused, not copied (vote Q6) |
+| O6 | cells ICON's lines never write | the Python driver prefills every pure output with NaN and asserts the exact set of NaN cells afterwards (vote Q7). Unwritten by ICON: `z_dtdt_sv` above `kstart_moist` (never read: the post-processing loops start at `kstart_moist`), `z_qhfl` / `z_shfl` at levels 1..nlev (only level nlev+1 is set). INOUT state gets seeded "before" values banked as inputs, and the driver asserts what must stay untouched (vote R2): everything above `kstart_moist` in `ddt_temp_pconv` and the tracer tendencies; the qv, qr, qs tendency slots outside the SBM branch; the running maxima when their flag is off |
+| O7 | `lcompute_lpi`, `lcompute_lfd` | ICON derives them from `SIZE()` of optional output fields (conv :256-260); the oracle takes two flags (vote R6) |
+| O8 | builds | gfortran 10.2.0: `-O0 -ffp-contract=off` (banked), the same plus `-fdefault-real-8` (control), the same plus `--coverage`. `scripts/cluster/icon_physics/build_run_slowphys_oracle.sbatch`; it refuses a dirty tree, a wrong commit or a modified ICON `src` |
+| O9 | index guards | ICON reads `temp(jc, mtop_con(jc))` in every column that re-partitions ice and levels `k` and `k - 1` of `k850`, `k950`. `run_oracle.py` stops before the compiled call unless `1 <= mtop_con <= nlev` in those columns and `2 <= k850, k950 <= nlev` (an index outside is undefined behaviour in ICON; non-convective columns of the convection bank carry `mtop_con = -1`, which ICON never reads) |
+
+## Translation rules found so far (Fortran pattern, guard, JAX emission)
+
+Read off the extracted lines and the banked numbers; stage B confirms each one by the bitwise comparison and
+revises it on the first counterexample. The graupel table (`../graupel_1mom/port/RULES.md`) and aes_tmx T2
+(gfortran 10.2 MIN / MAX) apply as well.
+
+| id | Fortran pattern | guard | JAX emission |
+|---|---|---|---|
+| S1 | `MAX(0._wp, x)`, `MIN(1._wp, x)`, `MIN(0._wp, x)`, `MAX(zcldlim, s)`, `MIN(ssolim(jk), ABS(x))`, `MAX(a_max, a)`: 18 sites | gfortran 10.2 -O0 emits one `minsd` / `maxsd` per site; which Fortran operand is the destination differs per site and decides the result on a tie (+0 against -0) and for NaN. `banked/minmax_sites.txt` is the disassembly of all 18 sites of the banked library | `icon_switches.fmin_gf10 / fmax_gf10(p, q)` with `p` read per site from that listing. The fixtures contain exact ties at every site (census below), so a wrong order shows |
+| S2 | `SIGN(MIN(lim, ABS(x)), x)` | real(8); SIGN copies the sign bit, also of -0.0 | `jnp.copysign(fmin(...), x)`. Banked evidence: `sso_synth_low` column 1 (all inputs -0.0) returns -0.0 in every cell, column 0 (+0.0) returns +0.0 |
+| S3 | `0.05_vp*EXP(-1.e-4_vp*(zf-20000._vp))` | real(8) at -O0 calls glibc `exp`; `zf` depends on the static vertical grid only | glibc `exp` hook for the bitwise comparison; no smoothing (static geometry, RULE 5 out of scope) |
+| S4 | `- 4.79846_wp*1.e-5_wp` | product of two literals, folded as one IEEE product | emit `-(4.79846 * 1.0e-5)`, not the literal -4.79846e-5: the banked value is -4.798460000000001e-05 (`conv_pre_tb_l137_turb0`, `out_z_qhfl`) |
+| S5 | `u_850**2`, `v_850**2` in `nwp_con_gust` | integer power 2, gfortran lowers to `x*x`; `SQRT` is correctly rounded | `x * x`, `jnp.sqrt` |
+| S6 | loops `jk = kstart_moist(jg), nlev` | 1-based | slice `[:, kstart - 1:]`; above it: zero (`z_omega_p`, `z_dtdqv`, `z_dtdt`, `z_plitot`), untouched (state) or unwritten (`z_dtdt_sv`) as banked |
+| S7 | `temp(jc, mtop_con(jc))`, `temp(jc, k950)`, `u(jc, k850)`, `u(jc, k850 - 1)` | 1-based index arrays; guard O9 | `jnp.take_along_axis(a, (idx - 1)[:, None], axis=1)` |
+| S8 | in-place updates inside the IF at conv :679-697 | the three statements all use the ice tendency before it is scaled | compute `wfac` and the old ice tendency once; `qc += wfac ti`, `dT -= ((lfocvd wfac) ti) / rho`, `ti = (1 - wfac) ti` |
+| S9 | SBM branch conv :725-739 / :745-753 | temperature increment uses the tendencies before they are zeroed; `qv + qc + qi (+ qr + qs)` summed left to right; `(lvocvd qc - lvocvd qr - lsocvd qi - lsocvd qs) / rho` as written | same order; the branch is a static selection on `inwp_gscp`, `ldetrain_conv_prec` |
+| S10 | sanity check :550-566 | sequential: the limiter (:553-558) updates `qc_tot`, `qi_tot`, `qv_tot`; the removal test (:561) uses the updated values; `qv + qc + qi - qc_tot - qi_tot` left to right; `(qv_tot - 0.1 qv)` formed twice with the same operands | same order with `where` on the same conditions |
+| S11 | `t_2m - (tmelt + 1.5_wp)`, `radsw + radlw + turb + dyn`, `-0.5_wp*(w(k)+w(k+1))*rho*grav` | parentheses and left-to-right association as written | keep the grouping (the 24 x 20 synthetic input fixture mixes magnitudes from 1e-12 to 1e-3 so a re-association shows) |
+| S12 | constants | ICON's `mo_physical_constants` as the compiled oracle returns them: `banked/fixtures/meta.json` "constants" (grav 9.80665, alv 2.5008e6, als 2.8345e6, alf 333700, cpd 1004.64, cvd 717.5999999999999, rd 287.04, tmelt 273.15; `lfocvd` 465.0222965440357, `cpdocvd` 1.4000000000000001, `ticeini` 256.15, `zcldlim` 1e-8) | ICON constant set already in the repo (`R_d_icon`, `g_icon`, ...); derived values folded with the same IEEE operations; a constant that divides is read from a traced value (XLA turns `x / literal` into `x * (1 / literal)`, cloud_cover vote W2) |
+
+Switches on traced model state that stage C must smooth (RULE 5), found in the spans: the gate
+`ice tendency > 0 .AND. T > 256.15`, the three MIN / MAX of `wfac`, the three of `convfac`, the gust
+`MAX(0, |V850| - |V950|)` and `MIN(1, 0.5 z_ddspeed)`, the running maxima, the SSO cap, the limiter
+`qv_tot < 0.1 qv` with its `MAX(zcldlim, .)` and two `MAX(0, .)`, and the removal `qc_tot + qi_tot < zcldlim`
+(which also sets the cover to 0). `ktype == 1` and the index `mtop_con` are integer outputs of the convection
+scheme: how RULE 5 treats them is a stage C vote. State-independent, ported exactly: `inwp_turb`, `inwp_gscp`,
+`ldetrain_conv_prec`, the two lightning flags, `kstart_moist`, `k850`, `k950`, `zf <= 20000` (grid).
+
+## Fixtures (votes Q8, Q10, Q11, R2)
+
+36 oracle calls, inputs (`in_*`) and outputs (`out_*`) in `banked/fixtures/<name>.npz`, switches and
+sources in `meta.json`; 0.9 MB in total. Arrays [column, level], level 0 = model top.
+
+- Realistic inputs are outputs of the compiled ICON schemes already banked in this repository: the convection
+  bank `tiedtke_bechtold/banked/fixtures` (N40_L32 16 x 32, N40_L137 5 x 137, N40_STRESS 3 x 32: cumastrn's
+  tendencies, `ktype`, `kctop`, surface rain / snow flux, downdraft speed, `k950`), the SSO bank
+  `sso_cosmo/banked/fixtures` (l90_default, l90_strong 14 x 90, l60_enhanced 7 x 60, raw `dudt` / `dvdt` at
+  factors 1 and 8), all 13 fixtures of `gwd_wms/banked/fixtures`, and `cloud_cover/banked/fixtures`
+  (koe_base at `kstart_moist` 1 and 5, cosmo_base, simple_gridscale, 32 x 14).
+- What those banks lack is built by `run_oracle.py` and banked as input: `rho = p / (rd T)`, `k850` by the rule of
+  mo_nwp_phy_init.f90:1366-1386, `t_2m = T(lowest level) + seeded offset in [-3, 3] K`, seeded `w` and
+  radiation / turbulence tendencies, `vct_a` = the SSO fixture's own half-level heights
+  (`top ((ke - i) / ke)**expo`, 75 km and 1.8 for 90 levels, 30 km and 1.5 for 60; checked against the bank's
+  full-level geopotential), seeded "before" values of INOUT state.
+- Synthetic seeded columns (24 x 20 for convection and cloud cover, 12 x 20 and 12 x 8 for the drags) put
+  cells on both sides of every switch and on exact ties: T = 256.15 and its next float, 0.25 (T - 256.15) = 1,
+  `wfac` sum exactly 0, ice tendency 0 and -0.0, `convfac` factors 0 / inside (0, 1) / product exactly 1,
+  `z_ddspeed` 0 / 0.7 / 2.0, equal 850 and 950 hPa winds (`k850 = k950 = 2`), |tendency| = cap and its two
+  neighbours, top-level 0.4 (x 0.125 = 0.05), +0.0 and -0.0 columns, a full-level height of exactly 20000 m,
+  `nshift_total = 3`, `qc_tot + qi_tot = zcldlim`, `qv_tot = 0.1 qv` (found by search), one arm per static
+  switch (`inwp_turb` 0 / 1, `inwp_gscp` 1 / 8, `ldetrain_conv_prec`, the lightning flags, `kstart_moist` 1 / 3 / 4 / 5 / 6 / 44).
+  Synthetic stress, not climate.
+- No NaN or Inf inputs: ICON defines no handling for them here. The only NaN the oracle receives sits in array
+  slots ICON must not read (rain / snow flux above the surface level); every output is asserted finite.
+- Correction to the premise of vote Q10: the liquid clip `MAX(0, qc_tot + ...)` (:555) DOES bind with
+  non-negative inputs when `qc_tot + qi_tot < zcldlim`, because the floor in the denominator of `zf_ice`
+  detaches the two shares (column 3 of `cldcov_synth`: qv 1e-9, `qc_tot` 3e-9, `qi_tot` 2e-9; codex pointed at the
+  same case). The ice clip (:556) binds only when `0.9 qv + qc + qi` is negative. Columns 4 and 5 carry such
+  cells (qc = -1e-9 at qv = 1e-10; qi = -1e-12 at qv = 0). The vote's choice (add them) stands.
+
+## Evidence (stage A)
+
+All jobs: gfortran 10.2.0, glibc 2.28, Xeon Gold 6226R; logs in
+`/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/nwp_slowphys_interface_postproc/oracle-<job>.log`.
+
+| job | commit | what it shows |
+|---|---|---|
+| 11922633 | 70eb8b6210 | first build; 363/363 arrays bitwise between the builds |
+| 11922680 | d50990cede | the run that was banked (node g207), after review round 1 |
+| 11922685 | a797bd1270 | the banking commit, rebuilt and rerun on another node (g064) |
+
+Decisive lines of job 11922685:
+
+- `RESULT fixtures .../fix_oracle: 36 calls banked, 0.91 MB; problems: none`
+- `RESULT compare fix_oracle vs fix_r8: 364/364 items (arrays of 36 files + meta.json) BITWISE equal`.
+  The `-fdefault-real-8` library is byte-identical to the oracle library (`banked/manifest.txt`: `lib_oracle`
+  and `lib_r8` have the same sha256 d08dd5cd1b40...), i.e. no literal in the compiled code lacks a kind suffix.
+- `RESULT compare fix_oracle vs fix_cov: 364/364 items ... BITWISE equal`
+- `RESULT compare fix_oracle vs fixtures: 364/364 items ... BITWISE equal` (fresh run against the committed bank)
+- `RESULT negative control: compare fails on one flipped bit: conv_post_synth.npz out_con_gust: NOT bitwise`
+- `RESULT gwd span vs gwd_wms bank (out_tenu_post / out_tenv_post): 26/26 arrays bitwise equal`: lines gw :255-277,
+  extracted here by script, applied to the raw tendencies of the 13 fixtures of the earlier gwd_wms bank, give
+  that bank's post-processed tendencies. `ifs_wms.wms_drag` was matched bitwise against those (inventory row
+  `gwdrag_wms`), so the non-orographic factor and cap are already ported and are not converted again.
+- `RESULT census fix_oracle: 34 sites; sites with an arm never taken: none` (`banked/census.txt`)
+- `RESULT coverage total: 0 uncovered lines / source branches in the extracted ICON code` (`banked/coverage.txt`)
+
+Size of the effects on the realistic fixtures (job 11922680 bank, read with numpy): the ice-to-liquid
+re-partition changes 12 of 512 cells (convection bank L32), 3 of 685 (L137), 10 of 96 (STRESS); the SSO cap
+changes 8 (l90_default) and 21 (l90_strong) of 1260 u-tendency cells at factor 1, none on 60 levels (top at
+30 km); the sanity check changes `qc_tot` in 22 of 448 cells after the Koehler scheme and 106 of 384 after the
+COSMO scheme and removes the cover in 18 and 98 cells.
+
+## UNCOVERED
+
+Not reached by any fixture, therefore neither "passing" nor banked:
+
+- Every line and source branch of the extracted ICON code is executed (gcov, job 11922685). gcov reports
+  untaken branches only on two header lines of `nwp_cldcov_sanity_check` (`slowphys_icon_x.f90:27-28`); these
+  are gfortran's own branches for the assumed-shape dummies, not branches of the source.
+- `__MIXED_PRECISION` builds (`vp` = single for `ddt_temp_pconv`, the SSO / GWD tendencies, `ssolim`,
+  `ddt_temp_dyn`): the oracle is ICON's default double-precision build (vote R7).
+- Partial blocks (`i_startidx > 1` or `i_endidx < nproma`), more than one block or domain, OpenACC. In ICON the
+  zeroing above `kstart_moist` at conv :311-318 runs over `1..nproma`, every other loop over
+  `i_startidx..i_endidx`; a JAX kernel has no padding columns (vote R1).
+- `inwp_turb` values other than 0 and 1 (all of them take the same `CASE DEFAULT`).
+- Tracer index layouts other than qv, qc, qi, qr, qs = 1..5.
+- NaN and Inf inputs; `mtop_con` outside 1..nlev in a re-partitioning column and `k850`, `k950` outside
+  2..nlev (undefined behaviour in ICON, refused by the driver).
+- Everything listed "no" in the Scope table: stochastic convection, SPPT, MSGWAM, gw :219-231, ART.
+
+## Votes (Claude / GLM / codex; majority wins)
+
+Round 1, before the harness was written (prompts and answers:
+`icon_port_jobs/scope2/nwp_slowphys_interface_postproc/voteA_*`; codex job 11922615):
+
+| id | question | Claude | GLM | codex | result |
+|---|---|---|---|---|---|
+| Q1 | whole post-processing block conv :654-814 in the oracle (A) or only the three default-on pieces (B) | A | A | A | A |
+| Q2 | whole input block conv :284-347 (A) or only the loop :321-346 (B) | A | A | A | A |
+| Q3 | gw :219-231 precipitation sum and latitude: include and convert (A) or not ported, consumer branch absent (B) | B | B | A | B |
+| Q4 | `nwp_cldcov`: reset above `kstart_moist` + sanity-check call as one entry (A) or driver not applicable (B) | A | A | A | A |
+| Q5 | sha-checked extraction into include files (A) or hand copy with a diff script (B) | A | A | A | A |
+| Q6 | `set_acc_host_or_device`: shim (A) or build fortran-support (B) | A | A | A | A |
+| Q7 | unwritten cells: NaN prefill kept in the bank (A), zero-initialise (B), bank written slices only (C) | A | A | A | A |
+| Q8 | fixtures: realistic from the upstream banks + designed synthetic (A) or synthetic only (B) | A | A | A | A |
+| Q9 | GWD lines gw :255-277: include and gate against the gwd_wms bank (A) or leave out (B) | A | A | A | A |
+| Q10 | negative qc / qi stress cells for the two clips (A) or list the arms UNCOVERED (B) | A | A | A | A |
+| Q11 | `vct_a` from each SSO fixture's own grid + synthetic nest / 20 km tie (A) or a real ICON table (B) | A | A | A | A |
+| Q12 | numpy census of the MIN / MAX / SIGN arms, failing the job on an empty arm (A) or gcov only (B) | A | A | A | A |
+
+Round 2, decisions that came up while the harness was written and reviewed (prompts and answers:
+`voteB_questions.md`, `reviewA1_codex_*`, `reviewA2_*`):
+
+| id | question | Claude | GLM | codex | result |
+|---|---|---|---|---|---|
+| R1 | partial blocks: add `i_startidx` / `i_endidx` and a fixture (A) or full blocks, UNCOVERED (B) | B | B | B | B |
+| R2 | INOUT "before" values: seeded, banked, untouched parts asserted (A) or zeros (B) | A | A | A | A |
+| R3 | tracer slots fixed at 1..5 (A) or indices passed in (B) | A | A | A | A |
+| R4 | census gate fails the job on any empty arm (A) or prints only (B) | A | A | A | A |
+| R5 | negative control of the comparison in the build job (A) or none (B) | A | A | A | A |
+| R6 | lightning switches as two flags (A) or emulated `SIZE()` test (B) | A | A | A | A |
+| R7 | default double precision only, mixed precision UNCOVERED (A) or a mixed-precision arm now (B) | A | A | A | A |
+| R8 | zero resets conv :349-362: add to the oracle (A) or record "already in the repo seam" (B) | B | B | pending | B (2 of 3 so far) |
+| R9 | `tfac = foealfcu(T)`: compile again here (A) or "replaced by repo `_ifs_thermo.foealfcu`" (B) | B | B | pending | B (2 of 3 so far) |
+
+Decisions named by the voters and taken over without a separate vote because they were forced by the method
+(all three agreed in substance): constants only from the compiled `mo_physical_constants`; conv :188-192
+extracted verbatim; the index guards O9; `nwp_cldcov_init` classified as configuration.
+
+## Review record
+
+| round | commit | codex | GLM | outcome |
+|---|---|---|---|---|
+| 1 | 70eb8b6210 | FIX, 6 findings (job 11922635) | rate-limited (HTTP 429), no answer | see below |
+| 2 | (the commit that adds this file) | pending | pending | |
+
+Codex round 1, each finding measured before acting:
+
+1. "`tfac = foealfcu(T)` (cldcov :269-275) is left out and the cloud-cover bank feeds a linear ramp." Held as a
+   scope gap in the table, not as a missing conversion: `_ifs_thermo.foealfcu` is the converted function and
+   the convection oracle compares it with the compiled one (`tiedtke_bechtold/oracle_wrapper.f90:134`,
+   `port/compare_port.py:38`). Recorded in the Scope table and the routine table (vote R9). The linear ramp
+   in `cloud_cover/fixtures.py:72` is an arbitrary INPUT of that oracle, not a claim about `foealfcu`.
+2. "The zero resets conv :353-361 and `tot_cld(qi) = 0` at cldcov :420 are outside the spans." True; both are
+   assignments of zero. Recorded in the Scope table (vote R8); the wrapper comment that said the dispatch
+   writes only levels `kstart..nlev` was wrong for `CASE (4)` and is corrected.
+3. "The census uses `np.hypot`, ICON squares, adds and takes the root." Adopted (census only; no banked number
+   changed: `compare` of job 11922633 against 11922680 is 364/364 bitwise).
+4. "Index guards report after the compiled call and lack upper bounds." Adopted: hard stop before the call (O9).
+5. "`compare` ignores meta.json." Adopted.
+6. "gcov failures are swallowed and an empty coverage report passes." Adopted: gcov errors, a span without an
+   executed line, a never-executed line or an untaken source branch fail the job.
+
+## OPEN FOR COORDINATOR
+
+1. Constant-pressure against constant-volume heating. ICON's interface returns `ddt_temp_pconv` multiplied by
+   `cpd/cvd` (conv :664) and the re-partition latent heat with `alf/cvd` (:686), because its dynamical core
+   integrates at constant volume. The repo's ICON convection seam keeps constant-pressure tendencies
+   (`_icon_faithful.py:9-10`). The oracle banks ICON's values; the hard form of the kernel will equal them.
+   Whether a lane wants the constant-pressure form is a wiring question.
+2. The SBM branch (`inwp_gscp == 8`, conv :721-757) is in the oracle (two static arms). The repo has no ICON
+   SBM microphysics that would consume it. Convert it with the rest (default plan of stage B: yes, it is a
+   static branch of ten lines) or leave it out?
+3. `nwp_con_gust` (mo_util_phys.f90:140) is needed by this kernel's gust and is in the scope of the parallel
+   branch `feat/icon2-nwp_util_phys`. Stage B needs the function before that branch merges; one symbol should
+   serve both after the merges.
+4. The SSO port's record D7 (`icon_sso.py:71-72`, `sso_cosmo/port/RULES.md:104, :118`: "interface x0.125 +
+   ssolim not ported") is to point at the new kernel once it exists. That edits an existing file's docstring:
+   not done here.
+5. gw :219-231 (total precipitation rate, latitude) is not ported (vote Q3, codex dissenting): it only feeds a
+   branch of `gwdrag_wms` the repo does not have.
+6. The SSO cap profile needs the nominal half-level heights `vct_a`. No ICON production table is in the repo;
+   the kernel will take the heights as an input, the fixtures use the SSO oracle's own grids.
+7. `nwp_cldcov` :273: the lane seam `icon_cloud_cover.koe_liquid_fraction` (smooth, 273.15-based) and the
+   converted `_ifs_thermo.foealfcu` (bitwise ICON, 273.16-based) are two forms of the same input; the
+   difference is recorded in `icon_cloud_cover.py`. Nothing changed here.
+8. GLM was rate-limited (HTTP 429) during part of this stage; see the vote and review tables for what it
+   answered.
+
+## HANDOFF
+
+Written at the end of stage A, see the next commit.
