@@ -40,7 +40,7 @@ from legoesm.driver.config import VALID_CONVECTION_SCHEMES, ExperimentConfig
 
 _TURBULENCE_SCHEMES = (
     "smagorinsky", "louis", "tke", "mynn25", "clubb_lite", "clubb",
-    "holtslag_boville", "ysu", "edmf", "icon_vdiff", "none",
+    "holtslag_boville", "ysu", "edmf", "ifs_vdf", "icon_turb", "icon_vdiff", "none",
 )
 
 
