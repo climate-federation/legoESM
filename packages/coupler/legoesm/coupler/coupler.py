@@ -356,7 +356,7 @@ def init_surface_state(
         ncol = math.prod(shape)
         T_init_col = T_soil_init if _Tsi.ndim == 0 else _Tsi.reshape(ncol)
         land = init_multilayer_land_state(
-            ncol, land_config, T_init=T_init_col,
+            ncol, land_config, T_init=T_init_col, dtype=_sd,
         )
     else:
         T_soil_data = (jnp.full(shape, T_soil_init, dtype=_sd) if _Tsi.ndim == 0
