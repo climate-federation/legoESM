@@ -1,0 +1,22 @@
+  eps_observable ice_reff_funeedles: 227 of 288 cells differ, max relative difference 6.077e-09
+  eps_observable ice_x: 210 of 288 cells differ, max relative difference 6.074e-09
+  fu_x reff_funeedles_ice: 3 of 1004 cells differ, max relative difference 6.077e-09
+  fu_x reff_funeedles_snow: 3 of 1004 cells differ, max relative difference 6.077e-09
+  grid ice_reff_funeedles: 1360 of 2880 cells differ, max relative difference 6.077e-09
+  grid ice_reff_moss: 432 of 2880 cells differ, max relative difference 6.077e-09
+  grid ice_x: 36 of 2880 cells differ, max relative difference 2.891e-16
+  grid snow_reff_funeedles: 1175 of 2880 cells differ, max relative difference 6.077e-09
+  grid snow_x: 902 of 2880 cells differ, max relative difference 7.597e-13
+  random ice_reff_funeedles: 1224 of 4096 cells differ, max relative difference 6.077e-09
+  random ice_reff_moss: 205 of 4096 cells differ, max relative difference 6.077e-09
+  random ice_x: 8 of 4096 cells differ, max relative difference 2.913e-16
+  random snow_reff_funeedles: 324 of 4096 cells differ, max relative difference 6.077e-09
+  random snow_x: 192 of 4096 cells differ, max relative difference 7.597e-13
+  subnormal ice_reff_funeedles: 51 of 100 cells differ, max relative difference 6.077e-09
+  subnormal ice_reff_moss: 4 of 100 cells differ, max relative difference 6.077e-09
+  subnormal snow_reff_funeedles: 76 of 100 cells differ, max relative difference 6.077e-09
+  subnormal snow_x: 60 of 100 cells differ, max relative difference 7.596e-13
+  thresholds ice_reff_funeedles: 16 of 62 cells differ, max relative difference 6.077e-09
+  thresholds snow_reff_funeedles: 12 of 62 cells differ, max relative difference 2.910e-13
+  thresholds snow_x: 12 of 62 cells differ, max relative difference 7.596e-13
+RESULT r8diff fix_oracle vs fix_r8: plain -fdefault-real-8 NOT bitwise, 6532 of 92146 values differ; differences only where the 1.0e-8 literals are read, as predicted

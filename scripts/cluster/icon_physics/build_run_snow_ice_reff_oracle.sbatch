@@ -145,6 +145,6 @@ $PY "$PV/run_oracle.py" coverage "$OUT" 2>&1 | tee "$OUT/banked/coverage.txt" ||
 
 cp -f "$OUT"/fix_oracle/*.npz "$OUT/fix_oracle/meta.json" "$OUT/banked/fixtures/"
 (cd "$OUT/banked/fixtures" && sha256sum ./*.npz meta.json | sed 's/^/fixture_sha256 /') >> "$OUT/banked/manifest.txt"
-echo "banked directory: $(du -sk "$OUT/banked" | cut -f1) kB in $(find "$OUT/banked" -type f | wc -l) files"
+echo "banked directory: $(du -sk --apparent-size "$OUT/banked" | cut -f1) kB in $(find "$OUT/banked" -type f | wc -l) files"
 if [ -s "$OUT/failures.txt" ]; then echo "ORACLE_JOB_FAILED $OUT"; exit 1; fi
 echo "ORACLE_JOB_DONE $OUT"

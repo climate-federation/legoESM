@@ -1,0 +1,269 @@
+# ICON AES ice / snow effective radius (`mo_snow_ice_reff`) — ForTress rules (CLAUDE.md RULE 6)
+
+Stage A (compiled oracle and fixtures) is done; the JAX port does not exist yet. Read `## HANDOFF` first.
+
+Source: ICON release 2026.10, commit 7de853356c97db40d9f57105c58e72c3bf822cb0,
+`src/atm_phy_aes/mo_cloud_mig/mo_snow_ice_reff.f90` (168 lines, 8 routines). What it computes:
+the effective radius of cloud ice that AES radiation uses, after Moss, Francis and Johnson (1996),
+`r = 83.8 IWC^0.216` micrometres with IWC in g/m3 (`ice_reff_moss`); the mean mass of an ice crystal,
+`qi / (ice_number(T, rho) + eps)` (`ice_x`); and, unused by ICON 2026.10, Fu random-hexagonal-needle
+radii of ice and snow from the mean particle mass (`*_funeedles`, coefficients from `init_reff_funeedles`).
+
+## Scope and routine table (vote D1; the coordinator has the last word, see OPEN FOR COORDINATOR)
+
+Machine-readable copy: `docs/icon_port/schemes/aes_snow_ice_reff.json` (all flags false at stage A).
+
+| line | routine | decision | reason (checked with `grep -rn -i -w` over `src/` of the pinned ICON tree) |
+|---|---|---|---|
+| 28 | `init_reff_funeedles` | not applicable | called once (`mo_rte_rrtmgp_setup.f90:75`), but the two coefficient arrays it sets are read only by the Fu-needle functions below, which nobody calls |
+| 65 | `snow_reff_funeedles` | not applicable | dead code: no call site |
+| 75 | `snow_x` | not applicable | dead code: called only by `snow_reff_funeedles` |
+| 89 | `ice_reff_funeedles` | not applicable | dead code: no call site |
+| 100 | `ice_x` | port | called at `mo_interface_aes_rad.f90:131`; fills the output diagnostic `x_ice` (written to the output list only, `mo_aes_phy_memory.f90:916-917`) |
+| 114 | `reff_funeedles_snow` | not applicable | dead code: PRIVATE, only caller is `snow_reff_funeedles` |
+| 130 | `reff_funeedles_ice` | not applicable | dead code: PRIVATE, only caller is `ice_reff_funeedles` |
+| 147 | `ice_reff_moss` | port | called at `mo_interface_aes_rad.f90:132` on every AES radiation call; `reff_ice` feeds the RRTMGP cloud optics |
+
+Not rows of this scheme (they live in `mo_aes_graupel.f90`, already ported and oracle-tested):
+`ice_number`, `snow_number`, `snow_lambda`. RULE 4 search: `grep -rn -i -E
+'snow_ice_reff|funeedles|ice_reff_moss|reff_moss' .physics-validator scripts packages src tests docs/icon_port`
+gave no hit before this work (no earlier harness, port or inventory row); the three helpers exist as
+`icon_aes_graupel._ice_number` (:497), `_snow_number` (:451), `_snow_lambda` (:467) in
+`packages/atmosphere/legoesm/atmosphere/physics/microphysics/icon_aes_graupel.py`, and the Moss constants
+of ICON's NWP radius kernel as `_RRTM_QI_C1/_C2` in `microphysics/icon_effective_radius.py:142` (a
+different routine: clamped, constants pre-multiplied). The port must reuse the helpers, not copy them.
+
+The oracle and the banked fixtures cover ALL eight routines (vote D2), so a later decision to port the
+Fu-needle functions needs no new oracle.
+
+## Oracle
+
+- Harness: `oracle_wrapper.f90` (BIND(C) entries, no arithmetic: every output is the result of an ICON
+  routine or a copy of an ICON module variable), `stubs.f90` (`mo_exception` with empty `message` /
+  `print_value`; `mo_cloud_mig_config` needs the module to compile and calls it only in a print routine
+  that is never executed; vote D3), `run_oracle.py` (fixture generator, runner, comparisons, gcov
+  summary), `scripts/cluster/icon_physics/build_run_snow_ice_reff_oracle.sbatch`.
+- Compiled from the pinned, clean ICON tree, whole files: `mo_kind`, `mo_granules_kind`,
+  `mo_granules_phys`, `mo_physical_constants`, `mo_impl_constants_grf`, `mo_impl_constants`,
+  `mo_cloud_mig_types`, `mo_cloud_mig_config`, `mo_aes_thermo`, `mo_aes_graupel`, `mo_snow_ice_reff`
+  (sha256 of each in `banked/manifest.txt`).
+- The module is compiled from a copy that differs from ICON's file in line 15 only: the blank line holds
+  `PUBLIC :: reff_coeff_fu_ice, reff_coeff_fu_snow, reff_funeedles_snow, reff_funeedles_ice`, so the
+  wrapper can read the two coefficient arrays and call the two private functions, and every line keeps
+  ICON's number (votes D4, E2). The job checks this against `git show 7de853356c:<file>` and stops
+  otherwise (`banked/visibility.diff`).
+- Compiler gfortran 10.2.0, `-O0 -ffp-contract=off`, glibc 2.28, Intel Xeon Gold 6226R. ICON's gcc
+  configurations never pass `-fdefault-real-8` (`grep -rn fdefault-real config/` in the ICON tree: no
+  hit), so the oracle build does not either (same as vote F1 of the NWP effective-radius port).
+- Four builds, one job:
+
+| build | flags | role | result (job 11922631) |
+|---|---|---|---|
+| oracle | `-O0 -ffp-contract=off` | the oracle | fixtures banked |
+| cov | oracle + `--coverage` | must be bitwise equal; gcov | BITWISE, 68/68 arrays, 92146 values |
+| r8pin | `-fdefault-real-8`, module copy with the five `1.0e-8` written `1.0e-8_4` | must be bitwise equal | BITWISE, 68/68 arrays; the library file itself has the oracle's sha256 |
+| r8 | plain `-fdefault-real-8` | cannot be bitwise (see below); must differ only where predicted | 6532 of 92146 values differ, all where predicted |
+
+Why a plain `-fdefault-real-8` control cannot be bitwise here: the module holds five unsuffixed literals
+`1.0e-8` (lines 81, 106, 127, 143, 164). They are default REAL, i.e. single precision in ICON's build
+(9.99999993922529e-09 once converted to `wp`), and become the double 1e-8 under `-fdefault-real-8`.
+The r8pin build proves these five literals are the ONLY dependence on the default real kind: with them
+written `1.0e-8_4` (job-checked: exactly those five lines change, each only by the suffix,
+`banked/literal_kind.diff`) the `-fdefault-real-8` library is byte-identical to the oracle library
+(`lib_oracle` = `lib_r8pin` = 14830a05... in the manifest). The plain r8 build is the negative control
+(`run_oracle.py r8diff`, gated, `banked/r8_control.txt`): the coefficient arrays and the three helper
+traces are bitwise; `ice_reff_moss` and the two direct Fu radius functions differ in exactly the
+else-branch cells (oracle float32(1e-8), control 1e-8) and in no other cell; `ice_x` and `snow_x` differ
+where `ncn + eps` rounds differently.
+
+## Translation rules found so far (pattern, guard, emission)
+
+Evidence at stage A is the compiler's own tree dump of the module (`banked/mo_snow_ice_reff.tree-original.txt`,
+gfortran `-fdump-tree-original`, vote E3) and the control builds. "Emission" is the proposal for stage B,
+which must confirm each rule bitwise and revise it on a counterexample. The rule tables of the earlier
+ports apply too (`../graupel_1mom/port/RULES.md` R1-R16, `../aes_muphys/port/RULES.md` A1-A6,
+`../effective_radius/port/RULES.md` E-R1..E-R10).
+
+| id | Fortran pattern | guard | JAX emission | stage-A evidence |
+|---|---|---|---|---|
+| S1 | unsuffixed `1.0e-8` (`eps` in `snow_x` :81 and `ice_x` :106; else-branch results :127, :143, :164) | build without `-fdefault-real-8` | `float(np.float32(1.0e-8))` (the repo already has it as `_REFF_EPS`, `icon_effective_radius.py:147`; rule E-R1) | dump lines 18, 42, 66, 82, 117 all read `9.99999993922529029077850282192230224609375e-9`; plain r8 control differs exactly there |
+| S2 | PARAMETER-only expressions with `SQRT`, real `**` and `GAMMA` (`init_reff_funeedles` :36-58) | every operand is a PARAMETER (`rhoi`, `a_geo_*`, `b_geo_*`, `nu`, `mu`): gfortran folds them at compile time, no libm call at run time | module constants equal to the folded values (the dump prints them exactly; `coeff.npz` holds the final arrays), NOT glibc `pow` / `tgamma` (this differs from E-R2 of the NWP port, where the operands are run-time variables) | dump of `init_reff_funeedles`: twelve constant assignments, 0 calls; `nm -u mo_snow_ice_reff.o` lists `pow` only (no `tgamma`, no `sqrt`) |
+| S3 | `reff_coeff_fu_snow(1) = reff_coeff_fu_snow(1)*bf1`, `(3) = (3)*bf3` (:60-61) | the only run-time arithmetic of the init routine | one IEEE double multiplication each: `47.61769212057387... * 0.79043052394155444...`, `0.11374313166077326... * 0.70710678118654757...` | dump; banked `reff_coeff_fu_snow = [37.63847733175283, -0.25, 0.08042853971072707, -0.5, 0.5]` |
+| S4 | `x**c` with a run-time REAL(wp) base (:124-125, :140-141, :162) | real(8), `-O0` | glibc `pow` through the `_pow` hook (rule A1) | dump: five `__builtin_pow` calls on three lines; `nm -u`: `pow` |
+| S5 | `iwc = 1000.0_wp * qi * rho` (:160) | left to right | `(qi * 1000.0) * rho` | dump: `iwc = (*qi * 1.0e+3) * *rho` |
+| S6 | `83.8_wp * iwc**0.216_wp * 1.0e-6_wp` (:162) | left to right, three separate constants | `(pow(iwc, 0.216) * 83.8) * 1.0e-6`; NOT `83.8e-6 * pow(...)` (the NWP kernel's pre-multiplied `_RRTM_QI_C1` is another routine's constant) | dump: `(__builtin_pow (D, 2.16e-1) * 8.38e+1) * 9.99999999999999954748e-7` |
+| S7 | `c5 / (c1 * x**c2 + c3 * x**c4)` (:124-125, :140-141) | as written | `c5 / (c1 * pow(x, c2) + c3 * pow(x, c4))` | dump |
+| S8 | `IF (x > 0._wp)`, `IF (iwc > 0._wp)`: strict; `+0`, `-0` and negative values take the else branch | scalar branch on traced state | hard form `where(x > 0, then, eps32)`; the `pow` argument of the unselected branch must be made safe (negative base gives NaN) — RULE 5 switch for stage C | gcov: both arms of each IF taken (counts below) |
+| S9 | `ice_x = 0._wp; IF (temp < tmelt) ... ice_x = qi/(ncn+eps)` (:108-112) | strict `<`; `temp = tmelt` gives 0 | `where(temp < tmelt, qi / (ice_number + eps32), 0.0)`: `+0.0` at and above `tmelt` whatever the sign of `qi` | gcov line 109: 10388 / 4464; `grid` holds `tmelt` and its two neighbours |
+| S10 | `snow_x`: `ncn = snow_number(temp, rho*qs)`, `ncn = ncn / snow_lambda(rho*qs, ncn)`, `snow_x = rho*qs / (ncn + eps)` (:84-86) | `rho*qs` evaluated three times (same value); the snow number is passed to `snow_lambda` before the division | same order; helpers from `icon_aes_graupel` | dump of `snow_x` |
+| S11 | `ice_number`, `snow_number`, `snow_lambda` | `mo_aes_graupel`, already ported | repo `icon_aes_graupel._ice_number` / `_snow_number` / `_snow_lambda` (RULE 4, not ported again); their compiled values are banked as `out_ice_number`, `out_snow_number`, `out_snow_lambda` so a mismatch can be assigned to "helper" or "new code" (vote D7) | r8 control: helper traces bitwise |
+| S12 | subnormal operands or results | XLA CPU runs with flush-to-zero / denormals-are-zero (graupel rule R16) | no rule possible; all such points are in the cases `subnormal` and `fu_x_subnormal` (vote E1); stage B decides how the port is compared there | `meta.json` `subnormal_counts`: zero in the five other cases (writer refuses otherwise) |
+| S13 | `reff_coeff_fu_*` are unset until `init_reff_funeedles` runs | ICON calls it once in the RRTMGP setup | constants at import; the oracle calls the init routine before anything else | wrapper `oracle_init`, called in `Oracle.__init__` |
+
+Folded values of `init_reff_funeedles` as the compiler emitted them (dump; index 0-based there):
+ice `[10.8431814001012600812146047246642410755157470703125, -0.333333333333333314829616256247390992939472198486328125, 2.1935544544784253417901709326542913913726806640625, same as [1], 0.5]`;
+snow before broadening `[47.61769212057387079539694241248071193695068359375, -0.25, 0.113743131660773266755626309532090090215206146240234375, -0.5, 0.5]`,
+`bf1 = 0.79043052394155444151380152106867171823978424072265625`,
+`bf3 = 0.70710678118654757273731092936941422522068023681640625`.
+
+## Fixture design (votes D6, D7, E1, E5)
+
+All inputs are 1-D arrays; `q` is passed as `qi` to the ice functions and as `qs` to the snow functions.
+Inputs are finite with `rho > 0`; ICON defines no handling of NaN / Inf or `rho <= 0`, so none is banked,
+and the writer refuses a case with a non-finite output. `tmelt` is read from the compiled ICON constant
+(`oracle_tmelt`), not retyped. Random draws: `numpy.random.default_rng(20261223)`, order: `random`
+temp, rho, q, then `fu_x`. Files: `banked/fixtures/<case>.npz` with `in_*` (captured before the call;
+`in_rho_s = rho*q` is the argument given to the snow helpers) and `out_*`, `coeff.npz`, `meta.json`.
+
+| case | points | inputs | reaches |
+|---|---|---|---|
+| `grid` | 2880 | 16 temperatures (180, tmelt-60, tmelt-40 and its two neighbours, 240, tmelt-20, tmelt-10, 270, tmelt and its two neighbours, 275, 290, 310, 330 K) x 9 densities (1e-3, 1e-2, 0.05, 0.1, 0.3, 0.6, 1, 1.225, 1.5 kg/m3) x 20 q (-1e-6, -0.0, 0.0, 1e-290, 1e-200, 1e-30, 1e-18, 1e-15, 1e-13, 1e-10, 1e-9, 1e-8, 2e-7, 1e-6, 1e-5, 1e-4, 1e-3, 5e-3, 2e-2, 0.1) | every IF both ways, negative and signed-zero q, strict ties in temperature; 432 Moss else-cells |
+| `random` | 4096 | temp uniform 185-305 K, rho log-uniform 0.01-1.5, q log-uniform 1e-14-1e-2, every 20th q = 0 | the physical range; 205 Moss else-cells |
+| `thresholds` | 62 | `rho*q` at `qmin = 1e-15` and at `rho_s_mn = 2e-7` with one ulp either side (rho 1 and 0.5); temp at tmelt-40 and tmelt with both neighbours; temperatures around the crossing of `5 EXP(0.304 (tmelt-T))` with `nimax = 250e3` (237.5586 K, both neighbours) | the helper thresholds from both sides |
+| `eps_observable` | 288 | rho in {1e2, 1e4, 1e6, 1e8, 1e10, 1e12} x 8 temperatures x 6 q | makes the kind of `eps` in `qi/(ncn+eps)` visible in most cells (210 of 288 `ice_x` values differ between single and double eps, up to 6e-9 relative) |
+| `subnormal` | 100 | q in {5e-324, 1e-320, 1e-310, 2.2250738585072014e-308, 1e-300} x rho in {1e-5, 1e-3, 0.3, 1, 1.5} x temp in {200, 250, 270, 280} | subnormal q (60), `rho*q` (56), `iwc` (48), `ice_x` (37), `snow_x` (36); 4 cells with `iwc = +0` although `q > 0` |
+| `fu_x` | 1004 | x in {0.0, -0.0, -1e-12, 1e-300} + 400 log-spaced + 600 random log-uniform values in 1e-18..1e-2 kg | the two private radius functions directly, 3 else-cells |
+| `fu_x_subnormal` | 4 | x in {5e-324, 1e-320, 1e-315, 1e-310} | subnormal mean mass |
+
+Total 8434 points, 68 arrays, 92146 banked values; `banked/` is 428 kB in 15 files (`du --apparent-size`).
+
+Sanity check of the oracle against hand arithmetic (`grid`, T = tmelt-20, rho = 1, q = 1e-5): Moss radius
+3.09916014655863e-05 m (83.8e-6 x 0.01^0.216 = 3.0992e-05), `ice_number` 2185.1459735919575 (= 5 e^6.08),
+`ice_x` 4.576353305823e-09 kg. Over `random` the Moss radius spans 0.13 to 144 micrometres: the routine
+has no clamp (ICON clamps later, see HANDOFF).
+
+## Evidence (job 11922631, job tree at 947f15790c, log `icon_port_jobs/scope2/aes_snow_ice_reff/oracle_11922631.log`)
+
+- `RESULT visibility copy: differs from ICON's file in line 15 only (blank -> one PUBLIC statement)`
+- `RESULT literal-kind copy: differs in lines 81 106 127 143 164  only, each by the suffix _4`
+- `RESULT fixtures fix_oracle: 7 cases, 8434 points and the coefficient arrays written; refused: none`
+- `RESULT compare fix_oracle vs fix_cov: BITWISE; 68/68 input and output arrays equal, 92146 values`
+- `RESULT compare fix_oracle vs fix_r8pin: BITWISE; 68/68 input and output arrays equal, 92146 values`
+- `RESULT r8diff fix_oracle vs fix_r8: plain -fdefault-real-8 NOT bitwise, 6532 of 92146 values differ; differences only where the 1.0e-8 literals are read, as predicted`
+- `RESULT tree dump: 3 lines call pow/tgamma/sqrt in the whole module, 0 of them in init_reff_funeedles`
+- `RESULT coverage mo_snow_ice_reff lines 1-99999: 51/51 executable lines executed, 0 never executed, 0 lines with an untaken branch`
+- `RESULT coverage mo_aes_graupel lines 451-533: 20/20 executable lines executed, 0 never executed, 0 lines with an untaken branch`
+- `ORACLE_JOB_DONE /burg-archive/glab/users/pg2328/_icon2_build/aes_snow_ice_reff/out/11922631`
+
+Plain `-fdefault-real-8` control, cells that differ from the oracle (`banked/r8_control.txt`):
+
+| case | `ice_x` | `snow_x` | `ice_reff_moss` (= else-cells) | `ice_reff_funeedles` | `snow_reff_funeedles` | direct Fu ice / snow |
+|---|---|---|---|---|---|---|
+| `grid` (2880) | 36 | 902 | 432 | 1360 | 1175 | |
+| `random` (4096) | 8 | 192 | 205 | 1224 | 324 | |
+| `thresholds` (62) | 0 | 12 | 0 | 16 | 12 | |
+| `eps_observable` (288) | 210 | 0 | 0 | 227 | 0 | |
+| `subnormal` (100) | 0 | 60 | 4 | 51 | 76 | |
+| `fu_x` (1004) | | | | | | 3 / 3 |
+| `fu_x_subnormal` (4) | | | | | | 0 / 0 |
+
+Largest relative difference: 6.08e-9 where the literal is the result, 7.6e-13 in `snow_x`, 2.9e-16
+(one ulp) in `ice_x` of the physical cases.
+
+## Findings checked by measurement
+
+- Batch-1 "fact" REFUTED (found by GLM, measured in job 11922631): it said that with physical densities
+  no fixture can tell a single-precision from a double `eps` in `ice_x`. The plain r8 control shows
+  `ice_x` differing by one ulp in 36 of 2880 `grid` cells and 8 of 4096 `random` cells. A port with a
+  double 1e-8 therefore fails on the physical cases too, only rarely; `eps_observable` makes it fail in
+  210 of 288 cells. The case is kept.
+- codex, batch 1: the planned underflow cell `q = 1e-320, rho = 1e-5` gives `iwc` about 1e-322, not 0.
+  CONFIRMED by arithmetic; the `subnormal` case uses `q = 5e-324, rho = 1e-5` and holds 4 cells with
+  `iwc = +0`, `q > 0` (`meta.json`: `iwc_else = 4`).
+- codex, batch 2: subnormal counts of inputs and outputs do not exclude subnormal intermediates. The
+  writer therefore also counts `iwc` recomputed as `1000*q*rho` (the one intermediate of the module that
+  is not an input or output); zero outside the `subnormal` case.
+- GLM, batch 1: helper traces might not be bitwise under `-fdefault-real-8`. Measured: bitwise (gate).
+- GLM, batch 1: points with `q <= 0` must not be dropped by the finite-output rule. Measured: no case
+  refused; `grid` has 432 cells with `snow_x <= 0` and they reach the snow else-branch.
+
+## UNCOVERED
+
+By gcov (`banked/coverage.txt`, gcc 10.2 `gcov -b -c` over all fixture calls of the coverage build):
+`mo_snow_ice_reff.f90` 51 of 51 executable lines executed, no untaken branch. Branch counts (taken / not
+taken): `temp < tmelt` (:109) 10388 / 4464; `x > 0` snow (:123) 7778 / 656; `x > 0` ice (:139)
+5755 / 2679; `iwc > 0` (:161) 6785 / 641. The three helpers (`mo_aes_graupel.f90:451-533`) 20 of 20
+lines, `rho_s > qmin` (:485, :510) 17646 / 4632.
+
+Not covered, and why:
+- NaN / Inf inputs and `rho <= 0` (division by zero in `ice_number`): ICON defines no behaviour; no fixture.
+- Calls before `init_reff_funeedles` (coefficient arrays unset in ICON): not exercised.
+- OpenACC paths (`!$ACC` lines are comments in this CPU build).
+- An exact tie `5 EXP(0.304 (tmelt-T)) = nimax`: not constructible in floating point; the computed
+  crossing and its two neighbours are banked, 2860 points take the `nimax` arm and 4566 the other.
+- `MIN` / `MAX` of the three helpers are branchless at `-O0` with gfortran 10.2, so gcov cannot see their
+  arms. Counted on the banked inputs instead (points with snow, `rho_s > qmin`: 5882): temperature clamp
+  of `snow_number` above tmelt 1588, below tmelt-40 1968, inside 2106, exact ties 110 + 110;
+  `MAX(rho_s, rho_s_mn)` 2449 / 3411 and 22 exact ties; snow number at its cap 1e9 in 506 points.
+  NOT counted (needs the formula, i.e. the port): which operand wins in `MIN(n0smx, MAX(n0smn, n0s))`
+  apart from the cap, and `MAX(n0s4*y, n0s5)` (its second arm is listed as `untaken-branch mo_aes_graupel:491`
+  in the graupel oracle's own coverage, `../aes_muphys/banked/coverage.txt`). These lines belong to the
+  already ported graupel scheme.
+- Wrapper `oracle_wrapper.f90`: 100 % of lines; untaken gcov branches there are loop / array-descriptor
+  branches of gfortran, no source branch exists.
+- One compiler, one glibc, one CPU type (manifest). `pow` on another libm may round differently; stage B
+  compares through the glibc hooks.
+- Subnormal behaviour of the later port under XLA (rule S12): open for stage B.
+
+## Votes (2026-12-23; Claude / GLM glm-5.4 / codex; prompts and answers in
+`/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/aes_snow_ice_reff/vote_A*`, codex jobs 11922601, 11922611)
+
+| id | question | Claude | GLM | codex | result |
+|---|---|---|---|---|---|
+| D1 | routine table: port `ice_reff_moss` and `ice_x`; the other six not applicable (A) / port all eight (B) / only `ice_reff_moss` (C). Recommendation only: the coordinator decides | A | A | A | A, pending coordinator |
+| D2 | oracle and fixtures cover all eight routines (A) / only the ported ones (B) | A | A | A | A |
+| D3 | `mo_exception`: two-routine stub (A) / build libfortran-support (B) | A | A | A | A |
+| D4 | PRIVATE entities exposed by one PUBLIC statement in a checked build copy (A) / no source change (B) | A | A | A | A |
+| D5 | default-real-kind control: coverage build bitwise + r8 with kind-pinned literals bitwise + plain r8 gated to the literal cells (A) / plain r8 listed only (B) / first two only (C) | A | A | A | A |
+| D6 | fixture cases `grid`, `random`, `thresholds`, `eps_observable`, `fu_x` (A) / random only (B) | A | A | A | A, amended by E1 |
+| D7 | bank the three helper traces (A) / not (B) | A | A | A | A |
+| D8 | job script name `build_run_snow_ice_reff_oracle.sbatch` (A) / `build_run_aes_reff_oracle.sbatch` (B) | A | A | A | A |
+| E1 | subnormal points only in the two extra cases `subnormal`, `fu_x_subnormal`, writer refuses them elsewhere; `grid` q 5e-324, 1e-300 replaced by 1e-290, 1e-200 (A) / keep them in `grid` and `fu_x` (B) / none at all (C) | A | A | A | A |
+| E2 | PUBLIC statement replaces blank line 15, ICON's line numbers kept (A) / inserted line (B) | A | A | A | A |
+| E3 | bank the compiler's tree dump as evidence for the folding and literal rules, report only (A) / no dump (B) | A | A | A | A |
+| E4 | coverage report: whole module + helper lines 451-533 (A) / module only (B) / all of `mo_aes_graupel` (C) | A | A | A | A |
+| E5 | random case and `fu_x` sweep as specified, seed 20261223 (A) / other (B) | A | A | A | A |
+| E6 | report r8-with-pinned-literals as the bitwise control and plain r8 as the gated negative control, and say plainly that plain r8 is not bitwise (A) / first two comparisons only (B) | A | A | A | A |
+
+Voters' remarks that changed the harness: codex's underflow correction and subnormal-intermediate remark
+(E1, the `iwc` count); GLM's request to assert that line 15 is blank and that the helper span is still
+451-533 (both gates are in the job); codex's request that the five `_4` edits be compared against the
+visibility copy (done). Choices made without a vote: none.
+
+## OPEN FOR COORDINATOR
+
+1. Scope (vote D1, A/A/A as a recommendation): port only `ice_reff_moss` and `ice_x`; mark the six
+   Fu-needle items not applicable. `init_reff_funeedles` IS called by ICON, but nothing reads what it
+   sets. Also: is `ice_x` wanted at all (it only fills the output field `x_ice`)? Either answer is
+   covered by the banked oracle.
+2. The stage brief asks for "the -fdefault-real-8 control build bitwise equal". ICON's own source makes
+   that impossible for this module (five default-kind literals). Delivered instead: `-fdefault-real-8`
+   with those literals kind-pinned is bitwise (byte-identical library), and the plain build differs in
+   6532 of 92146 values, every one where predicted. Say if another control is wanted.
+3. For the wiring decision later (nothing wired here): ICON clamps `reff_ice` to the cloud-optics table
+   range only afterwards, in `mo_rte_rrtmgp_interface.f90:1838` (group `rte_rrtmgp`); the routine itself
+   returns 1e-8 m for no ice and has no upper bound. The comment at `mo_rte_rrtmgp_radiation.f90:66`
+   calls `reff_ice` "Fu needles" while the code passes the Moss radius (`mo_interface_aes_rad.f90:132`).
+
+## HANDOFF
+
+- Branch `feat/icon2-aes_snow_ice_reff`, pushed. Stage A is complete at the commit that adds this file
+  and `banked/`; the oracle harness itself is commit 947f15790c.
+- Done, with proof (job 11922631 on the job tree at 947f15790c; lines quoted under Evidence): routine
+  table (`docs/icon_port/schemes/aes_snow_ice_reff.json`, all flags false); compiled oracle of all eight
+  routines; 7 fixture cases, 8434 points, banked (428 kB); coverage build and kind-pinned r8 build
+  BITWISE; plain r8 differs only where predicted; coverage 51/51 lines, no untaken branch in the module.
+- Next (stage B, hard port): read the rule table S1-S13. Suggested home, to be voted: add the kernels to
+  `packages/atmosphere/legoesm/atmosphere/physics/microphysics/icon_effective_radius.py` beside the NWP
+  kernels (the scout's recommendation) and reuse `icon_aes_graupel._ice_number` (and `_snow_number`,
+  `_snow_lambda` if the snow functions are ported). Compare bitwise on every banked case with x64, the
+  XLA flags of the brief and the glibc `pow` / `exp` hooks (`../aes_tmx/port/compare_port.py`); expect
+  the two subnormal cases to need their own treatment (S12). Mutant controls that must fail: `eps` as a
+  double 1e-8 (fails in `eps_observable`: 210 cells), `83.8e-6` pre-multiplied (S6), `pow` replaced by
+  `exp(c log x)`. To rebuild the oracle: `sbatch -o <log> --export=ALL,WT=<job tree>,EXPECT_SHA=<sha>
+  scripts/cluster/icon_physics/build_run_snow_ice_reff_oracle.sbatch` (8 s); it also checks that the
+  rebuilt outputs equal the committed bank.
+- Stage C will need smooth forms for three traced-state switches: `iwc > 0` (the derivative of
+  `iwc**0.216` is unbounded as `iwc -> 0`: use a guarded power), `x > 0`, `temp < tmelt`; the helpers'
+  switches already have smooth forms in `icon_aes_graupel`.
+- Open votes: none. OPEN FOR COORDINATOR: the three items above.
