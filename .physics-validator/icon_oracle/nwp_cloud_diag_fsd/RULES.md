@@ -77,7 +77,8 @@ own library and there is no shared binding module, so this harness has its own s
 
 The profile arrays are 32 columns x 14 levels (448 cells), level 0 at the top; `rcld` is
 32 x 15 (half levels; the routine reads the first 14), `ps` and the stratocumulus flag have one
-value per column. All are seeded (`fixtures.py`). 23 calls are banked: 12 of `cloud_diag`, 11 of `calculate_fsd_mod`.
+value per column. All are seeded (`fixtures.py`). Column and level numbers in this file are
+0-based array indices unless marked 1-based. 23 calls are banked: 12 of `cloud_diag`, 11 of `calculate_fsd_mod`.
 The output buffers are pre-filled with sentinels (clc -1, clwc -3, fsd -9).
 
 `cloud_diag` (pointwise; one input set, seed 11, plus a split-pressure twin):
@@ -336,16 +337,25 @@ accumulation order bitwise: yes, the brief requires the hard form bitwise. GLM (
 INTENT(IN) checks and the three-build comparison: all in the harness. codex (C) asked that the
 level-flip check verify every reversed input array, not one: done.
 
-Choices of this stage, as CLAUDE.md asks: every item of the table is VOTED. UNASKED (1): which
-gates the control job 11922722 exercises and how (one ulp in one output cell; one ulp in the
-qv of one tie cell). It is a measurement on a scratch copy and changed no file; to revert it,
-ignore its log.
+Choices of this stage, as CLAUDE.md asks: every item of the table is VOTED. Changes made on a
+reviewer's finding without a separate vote (author and codex agree, GLM not asked): the fixes
+of review rounds 1-4 listed in the review record (strict-clip census rows with a 1e-9 margin,
+the extra tie-input check, the stricter `compare`, the job gates on banked files and on the
+output directory, the census label). UNASKED (1): which gates the control jobs 11922722 and
+11922792 exercise and how (one ulp in one output cell, one ulp in the qv of one tie cell, a
+halved `rcld`, two archives with an empty array). They are measurements on scratch copies and
+changed no file; to revert them, ignore their logs.
 Taken from the brief or the templates without a vote (not choices): gfortran 10.2 with
 `-O0 -ffp-contract=off`, the `-fdefault-real-8` control and the `--coverage` build, bitwise
 comparison, the `.npz` layout `in_*` / `out_*`, the Slurm resources of the template job files,
 the conda python the other oracle jobs use.
 
 ## Review record (stage A harness; the port does not exist yet)
+
+GLM REVIEW MISSING: the GLM API answered every review request with HTTP 429 (rate limit;
+eight attempts during rounds 1-5), so the harness has been reviewed by codex only. GLM did cast
+all its votes (rounds A-E above). Stage B should obtain the GLM review of the harness before
+relying on it, or say UNREVIEWED-BY-GLM.
 
 * Round 1, commit 4dbb68f06d. codex (job 11922735): FIX, six findings, all accepted and fixed in
   2db65015f7: (1) the census read clip counts from clipped outputs, which cannot tell a strict
@@ -359,7 +369,7 @@ the conda python the other oracle jobs use.
   and the `meta.json` file set are required; (5) the wrapper was compiled from the working
   tree: it is written from the commit with `git show` like the ICON sources, and the job fails
   if the worktree changed while it ran; (6) "all arrays are 32 x 14" was wrong for `rcld`, `ps`
-  and the stratocumulus flag: corrected. GLM: not answered yet (the API was rate-limited); result in the next commit.
+  and the stratocumulus flag: corrected.
 * Controls (non-vacuity). Job 11922722 at 7657cbc789, before round 1: one output cell moved by
   one ulp gives `252/253 arrays of 23 calls equal, NOT BITWISE`, exit status 1; the qv of the
   `dq = 0` tie cell moved by one ulp gives `MISSED`. Job 11922792 at 89d65193fb, on copies of
@@ -396,6 +406,11 @@ the conda python the other oracle jobs use.
   background" without saying that the final clip still applies to it (`fsd_bg4`, column 2
   level 1: background 4.0, banked value 3.575). Rules F1 and F5 and the paragraph on the three
   tests now say so.
+* Round 5, commit a0040bd143. codex (job 11922859): `VERDICT: SHIP` ("Round 4 is closed. F1 and
+  F5 now correctly describe the unconditional final clip within kstart:klev. No additional
+  defects found that would cause a faithful stage-B implementation to fail bitwise comparison
+  or rely on an incorrect fixture."). The commit after a0040bd143 adds only the paragraph on
+  the missing GLM review, this entry and the run lines of the handoff.
 
 ## OPEN FOR COORDINATOR
 
@@ -410,6 +425,8 @@ the conda python the other oracle jobs use.
    ICON caller reaches it (vote A2, 3 of 3). Say so if it should be left out instead.
 4. Two votes were 2 to 1: B2 (GLM against the computed ties) and B4 (codex wanted the
    unassigned `clc` / `clwc` cells banked as NaN).
+5. The harness review is codex-only (SHIP in round 5 after four FIX rounds); the GLM API was
+   rate-limited for every review request (its votes were obtained earlier).
 
 ## HANDOFF
 
@@ -419,7 +436,8 @@ Branch `feat/icon2-nwp_cloud_diag_fsd` (edit tree
 `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/nwp_cloud_diag_fsd/`
 (job ids in `jobids.txt`); build output in
 `/burg-archive/glab/users/pg2328/_icon2_build/nwp_cloud_diag_fsd/out/<job id>/` (about 3.5 MB per
-run; `control_11922722/` beside it is the control's scratch copy; all of it can be deleted).
+run; `control_11922722/` and `control_11922792/` beside it are the controls' scratch copies;
+all of it can be deleted).
 
 Done (stage A):
 
@@ -429,13 +447,19 @@ Done (stage A):
   (`253/253 arrays of 23 calls equal, BITWISE` against the `-fdefault-real-8` control and
   against the coverage build; `problems: none`), reproduced bitwise by jobs 11922718, 11922734
   and, after the fixes of review round 1, 11922767 at 2db65015f7 (`RESULT compare fix_oracle vs
-  banked: 253/253 arrays of 23 calls equal, BITWISE`, `ORACLE_JOB_DONE`); the banked text files
-  are that job's.
+  banked: 253/253 arrays of 23 calls equal, BITWISE`, `ORACLE_JOB_DONE`).
 * The banked text files were re-banked twice after review fixes that changed the census rows
-  (jobs 11922767 and 11922825); the fixture values never moved. The wrapper is unchanged since
+  (jobs 11922767 and 11922825; the current ones are job 11922825's); the fixture values never
+  moved. The wrapper is unchanged since
   the first banking commit and `fixtures.py` changed only in `_qs_ref` (a coefficient-set
-  argument; same bits for the default set), `cd_census` / `fsd_census` and comments (`git diff 71974b2997 HEAD -- <harness>/fixtures.py`). The run at the branch head is
-  the newest `oracle_<job>.log` in the log directory and is quoted in the stage-A report.
+  argument; same bits for the default set), `cd_census` / `fsd_census` and comments
+  (`git diff 71974b2997 HEAD -- <harness>/fixtures.py`). Run at 473e9082a5, the commit that
+  re-banked them last: job 11922831, `RESULT compare fix_oracle vs banked: 253/253 arrays of 23
+  calls equal, BITWISE`, `RESULT banked coverage.txt: identical`, `RESULT banked census.txt:
+  identical`, `RESULT banked minmax_sites.txt: identical`, `RESULT banked manifest.txt: same
+  compiler, flags, sources and oracle library`, `ORACLE_JOB_DONE`; the same lines at a0040bd143
+  (job 11922858). Later commits change only this file; the run at the branch head is the
+  newest `oracle_<job>.log` in the log directory and is quoted in the stage-A report.
 * Coverage: every line of both routines executed; UNCOVERED list above.
 
 Next (stage B, hard port):
@@ -464,4 +488,5 @@ on a pushed commit, then `sbatch -o <log> --export=ALL,WT=<job tree>,EXPECT_SHA=
 <job tree>/scripts/cluster/icon_physics/build_run_cloud_diag_fsd_oracle.sbatch`; the decisive
 lines are `RESULT compare fix_oracle vs banked: ... BITWISE` and `ORACLE_JOB_DONE`.
 
-Open votes: none. OPEN FOR COORDINATOR: the four items above.
+Open votes: none. Open review: GLM (see the review record). OPEN FOR COORDINATOR: the five
+items above.
