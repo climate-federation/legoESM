@@ -1,11 +1,12 @@
 """Fixtures for the compiled ICON oracle of cloud_diag (mo_cloud_diag.f90) and
-calculate_fsd_mod (mo_fsd.f90).  Design voted in RULES.md (A2-A14, B1-B3).
+calculate_fsd_mod (mo_fsd.f90).  Design voted in RULES.md (A2-A16, B1-B4, C1-C2, D1-D8).
 
-Arrays [ncol, nlev], level 0 = model top, Fortran order on the way into the oracle.
-Deterministic (numpy default_rng(seed)).  Nothing here is the oracle: the saturation
-curve below only PLACES the humidity inputs, and the census only COUNTS on which
-side of each MIN/MAX a cell lies (gfortran 10.2 -O0 compiles MIN/MAX without a
-branch, so gcov cannot see their arms).
+Arrays [ncol, nlev] with level 0 = model top (rcld [ncol, nlev + 1]; ps and the
+stratocumulus flag [ncol]), Fortran order on the way into the oracle.  Deterministic
+(numpy default_rng(seed)).  Nothing here is the oracle: the saturation curve below
+only PLACES the humidity inputs, and the census only COUNTS on which side of each
+MIN/MAX a cell lies (gfortran 10.2 -O0 compiles MIN/MAX without a branch, so gcov
+cannot see their arms).
 """
 import importlib.util
 import json
@@ -45,9 +46,15 @@ def qs_at_tmelt(pres):
     return RDV * C1ES / (pres - O_M_RDV * C1ES)
 
 
-def _qs_ref(t, p):
-    """Approximate liquid saturation specific humidity, ONLY to place qv around saturation."""
-    es = C1ES * np.exp(17.269 * (t - TMELT) / (t - 35.86))
+_SATPRES = {1: (17.269, 35.86), 2: (17.502, 32.19)}    # c3les, c4les of init_satpres_coeffs(1 | 2)
+PRECLIP_MARGIN = 1.0e-9                # census: "strictly outside [0, 1]" for the approximate cover argument
+
+
+def _qs_ref(t, p, itype_satpres=1):
+    """Approximate liquid saturation specific humidity (numpy exp, not the oracle's): ONLY
+    to place qv around saturation and to count strict clipping in the census."""
+    c3les, c4les = _SATPRES[itype_satpres]
+    es = C1ES * np.exp(c3les * (t - TMELT) / (t - c4les))
     return RDV * es / (p - O_M_RDV * es)
 
 
@@ -63,7 +70,7 @@ def _exact_dq_cell(target, p_start):
     raise RuntimeError(f"no exact cell for dq = {target!r} from {p_start}")
 
 
-# tie groups of TIE_COL: (first level, rcld, target dq); three cells each: qv one ulp
+# tie groups of TIE_COL: (name, first level, rcld, target dq); three cells each: qv one ulp
 # below the tie, the tie, one ulp above.  Targets for the DEFAULT (clc_diag, q_crit).
 ZQ_MAX = Q_CRIT * (1.0 / CLC_DIAG - 1.0)          # mo_cloud_diag.f90:161
 TIE_GROUPS = [
@@ -260,14 +267,30 @@ def _sides(x, thr):
     return dict(below=int((x < thr).sum()), tie=int((x == thr).sum()), above=int((x > thr).sum()))
 
 
+def _strict_sides(x):
+    """Cells whose APPROXIMATE cover argument lies outside [0, 1] by more than the margin:
+    clipped for certain, not an exact tie at the bound."""
+    return dict(below=int((x < -PRECLIP_MARGIN).sum()), above=int((x > 1.0 + PRECLIP_MARGIN).sum()))
+
+
 def cd_census(a, out, o):
-    """Cells on each side of every MIN/MAX of cloud_diag, inside the assigned region."""
+    """Cells on each side of every MIN/MAX of cloud_diag, inside the assigned region.  The
+    'approximate argument' rows repeat the cover argument x of mo_cloud_diag.f90:188-189 /
+    :216-217 with numpy's exp, only to tell a strict clip from a tie at the bound."""
     reg = (slice(o["iis"] - 1, o["iie"]), slice(o["iks"] - 1, o["ike"]))
     rcld, clc = a["rcld"][:, :NLEV][reg], out["clc"][reg]
+    pres, qt = (a["p0"] + a["pp"])[reg], (a["qc"] + a["qv"])[reg]
+    qs = _qs_ref(a["t"][reg] - ALVDCP * a["qc"][reg], pres, o["itype_satpres"])
     if o["itype_wcld"] == 1:
-        return {"188 MAX(0,MIN(1,x))**2, from clc": _clip_sides(clc, 0.0, 1.0)}
+        zs = pres / a["ps"][reg[0], None]
+        uc = 0.95 - 0.8 * zs * (1.0 - zs) * (1.0 + np.sqrt(3.0) * (zs - 0.5))
+        return {"188 MAX(0,MIN(1,x))**2, from clc": _clip_sides(clc, 0.0, 1.0),
+                "188 strict clip, approximate argument": _strict_sides(o["clc_diag"] * ((qt / qs - uc) / (1.0 - uc)))}
+    pos = rcld > 0.0
+    q = (qt - qs)[pos] / np.minimum(ZSIG_MAX, rcld[pos])
     return {"206 MIN(zsig_max,rcld)": _sides(rcld, ZSIG_MAX), "211 rcld vs 0": _sides(rcld, 0.0),
-            "216 MIN(1,MAX(0,x)), from clc where rcld > 0": _clip_sides(clc[rcld > 0.0], 0.0, 1.0)}
+            "216 MIN(1,MAX(0,x)), from clc where rcld > 0": _clip_sides(clc[pos], 0.0, 1.0),
+            "216 strict clip, approximate argument": _strict_sides(o["clc_diag"] * (1.0 + q / o["q_crit"]))}
 
 
 def _clip_sides(x, lo, hi):
@@ -291,9 +314,14 @@ def fsd_census(a, out, o):
     liq = g["qc_tot"] > o["zcldlim"]
     ice = (g["qi_tot"] > o["zcldlim"]) & bool(o["lcalculate_ice_fsd"])
     qsum = fsd_qsum_col(a, o)
+    # final clip, strict by construction: a cloudy cell entering neither branch gets
+    # 0*bg + 0*bg = 0 < 0.1; a clear cell keeps the background, strict if it is above 3.575
+    no_branch = cloudy & ~liq & ~ice
     cen = {"178 MIN(total water g/kg,30)": _sides((g["qv_tot"] + g["qc_tot"] + g["qi_tot"]) * 1000.0, 30.0),
            "194 MAX(cc_tot,0.1), liquid cells": _sides(g["cc_tot"][liq], 0.1),
-           "256 MIN(MAX(0.1,fsd),3.575), from fsd": _clip_sides(out["fsd"][reg], 0.1, 3.575)}
+           "256 MIN(MAX(0.1,fsd),3.575), from fsd": _clip_sides(out["fsd"][reg], 0.1, 3.575),
+           "256 strict clip, from inputs": dict(
+               below=int(no_branch.sum()), above=int((~cloudy).sum()) if o["fsd_background"] > 3.575 else 0)}
     if o["lcalculate_ice_fsd"]:
         x = ((g["qv"] + g["qi"]) * 1000.0)[ice]
         z = (g["deltaz"] * 0.001)[ice]

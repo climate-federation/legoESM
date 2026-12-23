@@ -116,6 +116,10 @@ def check_ties(out_dir):
     clc, clwc = z["out_clc"][fx.TIE_COL], z["out_clwc"][fx.TIE_COL]
     checks = {f"{name} input dq below < target == tie < above": lo < target == tie < hi
               for name, lo, tie, hi, target in fx.cd_tie_inputs_ok(a)}
+    for name, k0, rc, _ in fx.TIE_GROUPS:      # the other inputs of the cells are the designed ones
+        cells = (fx.TIE_COL, slice(k0, k0 + 3))
+        checks[f"{name} inputs T = tmelt, qc = 0, rcld = {rc!r}"] = bool(
+            (a["t"][cells] == fx.TMELT).all() and (a["qc"][cells] == 0.0).all() and (a["rcld"][cells] == rc).all())
 
     def zero(x, negative):
         return bool(x == 0.0 and np.signbit(x) == negative)
@@ -195,10 +199,16 @@ def cmd_fixtures(lib, out_dir):
     return 1 if bad else 0
 
 
+def _expected_keys(kind):
+    ins, outs = (CD_IN, CD_OUT) if kind == "cloud_diag" else (FSD_IN, FSD_OUT)
+    return {f"in_{k}" for k in ins + outs} | {f"out_{k}" for k in outs}
+
+
 def cmd_compare(a, b):
     na, nb = sorted(f.name for f in a.glob("*.npz")), sorted(f.name for f in b.glob("*.npz"))
-    if not na or na != nb:
-        print(f"RESULT compare {a.name} vs {b.name}: FILE SETS DIFFER or empty")
+    meta = json.loads((a / "meta.json").read_text())
+    if not na or na != nb or na != sorted(f"{k}.npz" for k in meta):
+        print(f"RESULT compare {a.name} vs {b.name}: FILE SETS DIFFER, are empty or do not match meta.json")
         return 1
     bad, n = 0, 0
     if (a / "meta.json").read_text() != (b / "meta.json").read_text():
@@ -206,8 +216,9 @@ def cmd_compare(a, b):
         print("  meta.json differs")
     for name in na:
         za, zb = np.load(a / name), np.load(b / name)
-        if set(za.files) != set(zb.files) or not any(k.startswith("out_") for k in za.files):
-            print(f"  {name}: key sets differ or no output")
+        want = _expected_keys(meta[name[:-4]]["kind"])
+        if set(za.files) != want or set(zb.files) != want or any(za[k].size == 0 for k in want):
+            print(f"  {name}: not the expected arrays of a {meta[name[:-4]]['kind']} call, or an empty array")
             n, bad = n + 1, bad + 1
             continue
         for k in sorted(za.files):
@@ -245,6 +256,8 @@ def cmd_coverage(gcov_dir):
                     r"branch\s+\d+ (never executed|taken 0(%| |$))", ln):
                 untaken.append(src)
         names = ", ".join(f"{nm} :{lo}-{hi}" for lo, hi, nm in spans)
+        if nexec == 0:                     # no executed line inside the spans: not a coverage result
+            rc = 1
         print(f"RESULT coverage {fname} ({names}): {nexec} lines executed, {len(never)} lines never "
               f"executed, {len(set(untaken))} lines with a never-taken branch")
         for n, t in never:

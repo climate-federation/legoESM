@@ -44,6 +44,7 @@ OUT=$B/out/${SLURM_JOB_ID:-manual}
 [ -n "${EXPECT_SHA:-}" ] || { echo "EXPECT_SHA not set"; exit 2; }
 [ "$(git -C "$WT" rev-parse HEAD)" = "$EXPECT_SHA" ] || { echo "worktree HEAD != EXPECT_SHA"; exit 2; }
 [ -z "$(git -C "$WT" status --porcelain --untracked-files=no)" ] || { echo "worktree dirty"; exit 2; }
+[ ! -e "$OUT" ] || { echo "$OUT exists (requeued job?): refusing to reuse old outputs"; exit 2; }
 mkdir -p "$OUT/src" "$OUT/gcov" "$OUT/bank"
 : > "$OUT/failures.txt"
 fail() { echo "GATE FAILED: $*" | tee -a "$OUT/failures.txt"; }
@@ -59,6 +60,8 @@ for f in shared/mo_kind.f90 physics_granules/common/mo_granules_kind.f90 \
          atm_phy_schemes/mo_cloud_diag.f90 atm_phy_schemes/mo_fsd.f90; do
   get "$ICON" "$ICON_SHA" "src/$f"
 done
+git -C "$WT" show "$EXPECT_SHA:.physics-validator/icon_oracle/nwp_cloud_diag_fsd/oracle_wrapper.f90" \
+  > "$OUT/src/oracle_wrapper.f90"
 ORDER="mo_iconlib_kind.F90 mo_math_constants.f90 mo_kind.f90 mo_granules_kind.f90 mo_granules_phys.f90
 mo_physical_constants.f90 mo_lookup_tables_constants.f90 mo_thdyn_functions.f90 mo_cloud_diag.f90 mo_fsd.f90"
 PORTED="mo_cloud_diag mo_fsd mo_thdyn_functions"
@@ -69,7 +72,7 @@ build() {  # build <name> <flags>
   for s in $ORDER; do
     (cd "$O/obj" && $FC $flags -fPIC -cpp -J"$O/mod" -I"$O/mod" -c "$OUT/src/$s" -o "${s%.*}.o")
   done
-  (cd "$O/obj" && $FC $flags -fPIC -cpp -J"$O/mod" -I"$O/mod" -c "$PV/oracle_wrapper.f90" -o oracle_wrapper.o)
+  (cd "$O/obj" && $FC $flags -fPIC -cpp -J"$O/mod" -I"$O/mod" -c "$OUT/src/oracle_wrapper.f90" -o oracle_wrapper.o)
   $FC -shared -Wl,-Bsymbolic $flags -o "$O/liboracle.so" "$O"/obj/*.o
   echo "built $1: $(sha256sum "$O/liboracle.so" | cut -c1-16)  flags='$flags'"
 }
@@ -85,7 +88,8 @@ build dbg "$FLAGS_ORACLE -g"
   echo "cpu $(lscpu | grep 'Model name' | sed 's/.*: *//') node $(hostname)"
   for n in oracle r8 cov; do echo "lib_$n $(sha256sum "$OUT/build_$n/liboracle.so" | cut -d' ' -f1)"; done
   (cd "$OUT/src" && sha256sum $ORDER | sed 's/^/src /')
-  (cd "$PV" && sha256sum oracle_wrapper.f90 fixtures.py run_oracle.py | sed 's/^/harness /')
+  (cd "$OUT/src" && sha256sum oracle_wrapper.f90 | sed 's/^/harness /')
+  (cd "$PV" && sha256sum fixtures.py run_oracle.py | sed 's/^/harness /')
   (cd "$PV/../cloud_cover" && sha256sum fixtures.py banked/fixtures/meta.json banked/fixtures/koe_outputs.npz \
      banked/fixtures/koe_strato.npz | sed 's/^/reused /; s|  |  cloud_cover/|')
 } > "$OUT/manifest.txt"
@@ -100,7 +104,7 @@ $PY "$PV/run_oracle.py" compare "$OUT/fix_oracle" "$OUT/fix_cov" 2>&1 | tail -5 
 
 # coverage of the ported routines (gcov) + the MIN/MAX census of the oracle run
 (cd "$OUT/build_cov/obj" && for f in $PORTED; do
-   $GCC/bin/gcov -b -c -o . "$f.o" > "$OUT/gcov/gcov_$f.txt" 2>&1 || true; done; cp -f ./*.gcov "$OUT/gcov/")
+   $GCC/bin/gcov -b -c -o . "$f.o" > "$OUT/gcov/gcov_$f.txt" 2>&1 || fail "gcov $f"; done; cp -f ./*.gcov "$OUT/gcov/")
 { $PY "$PV/run_oracle.py" coverage "$OUT/gcov" || fail "coverage"; cat "$OUT/fix_oracle/census.txt"; } | tee "$OUT/coverage.txt"
 
 # MIN/MAX operand order and libm calls, by source line (the -g objects carry the same instructions)
@@ -118,8 +122,15 @@ cp -f "$OUT"/fix_oracle/*.npz "$OUT/fix_oracle/meta.json" "$OUT/fix_oracle/censu
 echo "RESULT bank: $(ls "$OUT/bank" | wc -l) files, $(du -sb "$OUT/bank" | cut -f1) bytes in $OUT/bank"
 if ls "$PV"/banked/*.npz > /dev/null 2>&1; then
   $PY "$PV/run_oracle.py" compare "$OUT/fix_oracle" "$PV/banked" 2>&1 | tail -5 || fail "banked fixtures moved"
+  for f in coverage.txt minmax_sites.txt; do   # coverage, census and the site listing must not move either
+    if [ -f "$PV/banked/$f" ]; then
+      cmp -s "$OUT/$f" "$PV/banked/$f" && echo "RESULT banked $f: identical" || fail "banked $f moved"
+    fi
+  done
 else
   echo "RESULT banked: none in the worktree yet (first run)"
 fi
+[ "$(git -C "$WT" rev-parse HEAD)" = "$EXPECT_SHA" ] && [ -z "$(git -C "$WT" status --porcelain --untracked-files=no)" ] \
+  || fail "worktree changed while the job ran"
 if [ -s "$OUT/failures.txt" ]; then echo "ORACLE_JOB_FAILED $OUT"; exit 1; fi
 echo "ORACLE_JOB_DONE $OUT"
