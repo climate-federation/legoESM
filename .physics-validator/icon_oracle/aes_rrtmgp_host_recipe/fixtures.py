@@ -173,7 +173,7 @@ def edge_particle_size(lim):
     ncol, klev = 4, zl.size
     reff = np.array([reimin, reimax, np.nextafter(reimin, 0.0), np.nextafter(reimax, np.inf), 0.5 * (reimin + reimax),
                      2.0 * reimax, 0.1 * reimin, 40.0]) * 1.0e-6
-    cdnc = np.array([1.0e3, 5.0e7, 1.0e8, 1.0e12, 2.0e7, 1.8e8, 4.0e7, 9.0e7])
+    cdnc = np.array([1.0e3, 5.0e7, 1.0e8, 2.0e7, 2.0e7, 1.8e8, 4.0e7, 1.0e12])   # column 4: radius above relmax
     return dict(zlwp=np.tile(zl, (ncol, 1)), ziwp=np.tile(zi, (ncol, 1)), cdnc=np.tile(cdnc, (ncol, 1)),
                 reff_ice=np.tile(reff, (ncol, 1)), dz=np.tile(np.linspace(120.0, 900.0, klev), (ncol, 1)),
                 laland=np.array([0., 1., 1., 0.]), laglac=np.array([0., 0., 1., 1.]),

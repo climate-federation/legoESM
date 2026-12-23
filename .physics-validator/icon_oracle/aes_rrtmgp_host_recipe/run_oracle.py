@@ -465,6 +465,16 @@ def selfcheck_mode(d):
         for gas in ("vap", "co2", "o3", "ch4", "n2o", "o2", "cfc"):
             v = z[g + gas]
             add("gas MAX(vmr frad, 0)", zero=v == 0.0, positive=v > 0.0)
+        src = {"o3": z["in_o3_model_levels"] if z["set_irad_o3"] in (4, 5, 6) or z["set_coupled_to_o3"] else None}
+        for gas, idx in (("o3", "io3"), ("co2", "ico2")):
+            if z["set_irad_" + gas] == 1:
+                src[gas] = z["in_xq_trc"][..., int(z["set_" + idx]) - 1]
+        for gas, v in src.items():
+            if v is not None and z["set_frad_" + gas] > 0.0:
+                same(case, f"{gas}: zero exactly where its source is not positive", z[g + gas] == 0.0, ~(v > 0.0))
+                add("gas MAX(vmr frad, 0): negative source", clipped=v < 0.0, kept=v > 0.0)
+        if case in ("chain_default", "chain_clrsky_kinne"):
+            print(f"FACT call order {case}: " + " ".join(str(x) for x in z["log"]))
         add("gas source (irad): " + ", ".join(f"{x}={int(z['set_irad_' + x])}" for x in
                                                ("h2o", "co2", "ch4", "n2o", "o3", "o2", "cfc11", "cfc12")), cases=1)
         lw_l, sw_l = z["cap_lw_cld_lwp"], z["cap_sw_cld_lwp"]
