@@ -254,6 +254,8 @@ def coverage_mode(gcov, shift_after, spans):
                 cur["untaken"].append(src)
     for label, a, b in spans:
         r = rows[label]
+        if r["lines"] == 0:
+            raise SystemExit(f"coverage {label}: no executable line of ICON lines {a}-{b} in {gcov}")
         print(f"RESULT coverage {label} (ICON lines {a}-{b}): {r['lines']} executable lines, "
               f"{len(r['never'])} never executed, {len(r['untaken'])} lines with a branch never taken")
         for n, t in r["never"]:

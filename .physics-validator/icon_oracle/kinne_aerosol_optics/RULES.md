@@ -184,7 +184,8 @@ both into the same array (:330, :339), the LW file last; the banked `out_tab_z_k
 Instrument check (a physical invariant, not part of the build): because the profile is normalised over
 the model column, the sum over levels of `out_tau_sw` must equal the time-blended coarse + fine column
 optical depth. On the bank it does, in the regular columns of `clim` (0, 1, 2, 9, 10, 11) on all 7 dates,
-to 5.76e-16 relative (see Evidence); the designed columns 3-8 deviate as intended.
+to 5.76e-16 relative (see Evidence). Columns 3, 4, 5, 7 and 8 deviate as designed (a missing or
+negative profile); in column 6 both sides are exactly 0.
 
 ## Translation rules found so far
 
@@ -195,7 +196,7 @@ are PROPOSALS for stage B; none is verified against the bank yet. Arithmetic is 
 | id | Fortran pattern (line) | guard | proposed JAX emission |
 |---|---|---|---|
 | K1 | `zdeltag_vr(jl,jk)=dz(jl,klev-jk+1)`, `zh_vr(jl,jk)=zf(jl,klev-jk+1)` (:453-459); every later array is indexed with the reversed `jk` | inputs: level 1 = model top; results: level 1 = lowest level | flip the level axis of `zf`, `dz` once; results stay in the reversed order of `out_*` |
-| K2 | `kindex = MAX(INT(zh_vr*rdz_clim+0.5_wp),1)`; `IF (kindex > 0 .and. kindex <= lev_clim)` else profile 0 (:476-477, :490-491) | `INT` truncates toward zero; product then sum; \|z rdz_clim\| < 2^31; `kindex > 0` is always true after the `MAX` (gfortran folds the test into one range check); `lev_clim = 40` | `k = maximum(trunc(z*rdz + 0.5) as int32, 1)`; multiply by the reciprocal, do not divide by `dz_clim`; gather table row `k-1` (1-based to 0-based) where `k <= 40`, else exactly 0 (not a clamped gather) |
+| K2 | `kindex = MAX(INT(zh_vr*rdz_clim+0.5_wp),1)`; `IF (kindex > 0 .and. kindex <= lev_clim)` else profile 0 (:476-477, :490-491) | `INT` truncates toward zero; product then sum; \|z rdz_clim + 0.5\| < 2^31; `kindex > 0` is always true after the `MAX` (gfortran folds the test into one range check); `lev_clim = 40` | `k = maximum(trunc(z*rdz + 0.5) as int32, 1)`; multiply by the reciprocal, do not divide by `dz_clim`; gather table row `k-1` (1-based to 0-based) where `k <= 40`, else exactly 0 (not a clamped gather) |
 | K3 | `rdz_clim = 1._wp/dz_clim` (:134 with `dz_clim = 500.0`, :351 with the file's `delta_z`) | computed outside the kernel | port computes `1.0/dz_clim`; check bitwise against `out_rdz_clim` (0.002 and 0.0025 in the bank) |
 | K4 | two-month blend: profiles `X(m1)*w1 + X(m2)*w2` (:493-497); band quantities `w1*X(m1) + w2*X(m2)` (:572-573, :591-592, :620-633) | two products, then one addition with the month-1 term first; no FMA | `w1*x1 + w2*x2` under the bitwise XLA flags |
 | K5 | tables are indexed by month SLOT `tiw%month1_index`, `tiw%month2_index`, array bounds `imonth_beg:imonth_end` (0..13 for a full year, 3..6 in `short`, 1..1 in `coupler`) | Fortran lower bound is not 1 | array index = slot - `out_state_month_beg` |
@@ -366,11 +367,66 @@ arithmetic (`rdz_clim`, :134, :351)" is right (rule K3); codex, "the coupler pat
 weights and ignores them" is right (:434, K13). GLM asked whether slots 0 and 13 are filled by the
 reader itself: yes (:750-765, :786-801), and `su_` zero-fills every table (:164-174).
 
-Vote 3: see "Review rounds".
+Vote 3 (fixture and harness details as built; asked together with review round 1):
+
+| id | question | Claude | GLM | codex | result |
+|---|---|---|---|---|---|
+| X1 | synthetic value ranges and profile shapes as listed under "Fixture design" (A) | A | A | A | A |
+| X2 | column geometry: 26 levels, geometric thickness, surface -400..5500 m, the two special columns (A) | A | A | A | A |
+| X3 | dates of the small cases; five instants per month in the weight tables, 75 / 60 / 60 dates (A) | A | A | A | A |
+| X4 | mtime built once (`gcc -std=gnu99`, gfortran `-cpp -ffree-line-length-none`, both `-O0 -ffp-contract=off`) and linked into all four libraries (A) | A | A | A | A |
+| X5 | stub behaviour: messages printed, `finish` aborts, timers off, read stub aborts on anything unexpected (A) | A | A | A | A |
+| X6 | the runner's refusals as first built (A) or stricter (B): finite pre-fill everywhere, exact NaN mask in `nan_*`, weights and state checked | A | B | B | B, implemented |
+| X7 | npz layout: blocks flattened to columns, reversed vertical order kept, tables as `out_tab_*`, file records kept (A) | A | A | A | A |
+| X8 | one domain everywhere, more domains UNCOVERED (A) | A | A | A | A |
+| X9 | bank = npz + manifest + coverage report; no gcov listings, no libraries (A) | A | A | A | A |
+| X10 | routine-table notes as first written (A) or with banked records and executions told apart (B) | A | B | B | B, implemented |
+
+Vote 4 (proposals from review round 1):
+
+| id | question | Claude | GLM | codex | result |
+|---|---|---|---|---|---|
+| Y1 | every case gets a column whose profiles are non-zero in all 40 bins (A) | A | no answer | A | A |
+| Y2 | a longwave band with zero optical depth (A) or not, the longwave path has no branch (B) | B | no answer (proposer) | B | B |
+| Y3 | a second date in the coupler case, results must be identical (A) | A | no answer (proposer) | A | A |
+
+GLM could not be reached for vote 4: every call returned `429 Rate limit reached for requests` (six
+attempts over about 40 minutes on 2026-12-23). Each item already had two equal votes.
+
+Vote 5: see HANDOFF (asked with review round 3).
 
 ## Review rounds
 
-(filled at the end of stage A)
+Reviewers: codex (Slurm, read-only on the pushed commit) and GLM (pasted code). The author does not
+review his own work. A finding is a hypothesis: each one below was checked before anything changed.
+
+Round 1, commit `f07e55eb61` (codex job 11922665, GLM): codex FIX, GLM FIX.
+
+| # | finding | check | outcome |
+|---|---|---|---|
+| c1 | in `nan_piz0` an untouched output could not be told from ICON's NaN (NaN pre-fill) | true: `run_oracle.py` skipped the check for `cg_sw` | pre-fill -999 in every case; `check_finite` demands NaN exactly where `tau_sw /= 0` and `piz_sw = 0` (368 places in the bank) |
+| c2 | weights and copied state were not checked for finiteness | true | `check_finite` covers every floating-point array |
+| c3 | a failing first coverage report was hidden by a succeeding second one | true (`{ a; b; } \|\| fail`) | `&&` chain; the report must hold 7 `RESULT coverage` lines |
+| c4 | "the five routines still run" contradicts `shift_months_` never running | true (`banked/coverage.txt`: 0 of 22 lines) | text corrected |
+| c5 | bitwise equality of the `chk` build cannot prove that no uninitialised value is read | true | text says what the control can and cannot show |
+| c6 | the column description was false for `clim` column 9 | true | text corrected, tops measured on the bank |
+| c7 | `clim`'s docstring claimed every arm of the kernel | true (stale-data abort, coupler arms) | docstring corrected |
+| c8 | "banked for 250 calls" mixed records and executions | true | table note: 215 banked records, 252 executions |
+| g1 | the `nan_*` exemption was wholesale | same as c1, c2 | fixed with them |
+| g2 | no single zero longwave band: "its tau = 0 guard" untested | REFUTED: the longwave result is a product (:585-592), there is no guard and no division | no change (vote 4 Y2) |
+| g3 | the coupler path ran once | no arm of that path depends on the date, the month slot or the band count; but a second date makes "weights ignored" a banked fact | second date added (vote 4 Y3) |
+| g4 | only one column showed clamp-versus-zero above the table | measured: four columns in three cases, and none in `transient`, the only case with 400 m spacing | a flat-profile column in every case (vote 4 Y1) |
+
+Round 2, commit `a91d516e44` (codex job 11922757): all eight round-1 findings FIXED; three new ones; FIX.
+GLM: no answer (rate limit).
+
+| # | finding | check | outcome |
+|---|---|---|---|
+| c9 | "columns 3-8 deviate" from the optical-depth invariant includes column 6, where both sides are 0 | true | text corrected |
+| c10 | K2's guard should bound `z rdz_clim + 0.5`, not `z rdz_clim` | true | corrected |
+| c11 | the coverage parser printed a RESULT line even for an empty gcov file, so the 7-line check could not fail | true | the parser aborts on a span without executable lines; shown on an empty file (exit 1) and on the real one (exit 0) |
+
+Round 3: see HANDOFF.
 
 ## HANDOFF
 
