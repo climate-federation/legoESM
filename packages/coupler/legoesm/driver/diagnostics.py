@@ -1540,8 +1540,9 @@ class DiagnosticCollector:
             # Cloud-ice path (clivi), condensed-water path (clwvi) and total
             # cloud cover (clt).  clivi = column-integrated cloud ice (see the
             # q_frozen block below); clwvi = that plus the liquid path.
-            # Earlier code hardcoded clivi=0 (a warm-rain-era placeholder) which threw away all model ice; the fix then
-            # over-corrected by summing q_i+q_s+q_g.
+            # Earlier code hardcoded clivi=0 (a warm-rain-era placeholder)
+            # which threw away all model ice; the fix then over-corrected by
+            # summing q_i+q_s+q_g.
             # clt is a random-overlap approximation of a soft layer cloud
             # fraction (sigmoid on total condensate) — useful for spatial
             # diagnosis of cloud-deficit regions, not a max-random overlap scheme.
