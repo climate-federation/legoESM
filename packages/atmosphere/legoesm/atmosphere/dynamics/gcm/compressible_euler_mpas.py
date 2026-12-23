@@ -679,8 +679,21 @@ def mpas_acoustic_substeps(
     if euler_config.K_h > 0:
         grad_theta = gradient_edge_3d(theta_p_eval, mesh)
 
+    # MPAS-A adds the large-step tendencies in every acoustic substep
+    # (``config.slow_in_acoustic``, the ws_rk3 split); otherwise the caller
+    # has added them once before the substeps.
+    slow_in_loop = getattr(config, "slow_in_acoustic", False)
+    if slow_in_loop:
+        slow_fields = tuple(f.astype(dtype) for f in (
+            slow_tend.u.data, slow_tend.w.data,
+            slow_tend.theta_prime.data, slow_tend.rho_prime.data))
+
     def substep_body(i, carry):
         u_c, w_c, theta_p_c, rho_p_c, flux_c = carry
+        if slow_in_loop:
+            u_c, w_c, theta_p_c, rho_p_c = (
+                f + dt_s * df for f, df in zip(
+                    (u_c, w_c, theta_p_c, rho_p_c), slow_fields))
 
         theta_total, rho_total = sanitize_theta_rho(
             theta_0 + theta_p_c, rho_0 + rho_p_c,
@@ -790,7 +803,9 @@ def mpas_acoustic_substeps(
         theta_prime=state.theta_prime.replace(data=theta_p_final),
         rho_prime=state.rho_prime.replace(data=rho_p_final),
         phis=state.phis,
-        tracers=state.tracers,
+        tracers=(state.tracers.replace(data=state.tracers.data + (
+            n_substeps * dt_s) * slow_tend.tracers.data) if slow_in_loop
+                 else state.tracers),
     )
     return (out, flux_sum) if return_mass_flux else out
 
@@ -963,9 +978,12 @@ class MPASCompressibleEulerModel(IntegrationMixin):
         hail_slot = options.get("q_h")
         if hail_slot is not None and hail_slot not in config.condensate_slots:
             config = config._replace(condensate_slots=config.condensate_slots + (hail_slot,))
+        # ws_rk3 is the MPAS-A split: the slow tendency enters every
+        # acoustic substep, as in atm_advance_acoustic_step.
         se_config = SplitExplicitConfig(
             n_substeps=config.n_acoustic_substeps,
             outer_integrator=config.outer_integrator,
+            slow_in_acoustic=config.outer_integrator.lower() == "ws_rk3",
         )
         conservative = (state.tracers.data.ndim == 3
                         and state.tracers.data.shape[-1] > 0)
