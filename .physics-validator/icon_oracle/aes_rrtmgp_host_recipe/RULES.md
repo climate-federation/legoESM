@@ -33,8 +33,8 @@ Harness files: `stubs.f90`, `oracle_wrapper.f90` (C entry points; arrays travel 
 store whose keys are ICON's dummy-argument names, every ICON call uses keyword arguments),
 `fixtures.py` (inputs only), `run_oracle.py` (modes `fixtures`, `compare`, `coverage`,
 `selfcheck`), `scripts/cluster/icon_physics/build_run_rrtmgp_host_oracle.sbatch`.
-Banked: `banked/*.npz` (19 files), `manifest.txt`, `coverage.txt`, `selfcheck.txt`; 1 856 557
-bytes in total (job 11922713, line `RESULT bank bytes ... 1856557`).
+Banked: `banked/*.npz` (20 files), `manifest.txt`, `coverage.txt`, `selfcheck.txt`; 1 961 029
+bytes in total (job 11922784, line `RESULT bank bytes ... 1961029`).
 
 ## Scope: the 21 routines (also `docs/icon_port/schemes/aes_rrtmgp_host_recipe.json`)
 
@@ -70,7 +70,9 @@ Outside this scheme, taken as plain inputs: the library calls; ozone remapped to
 (`o3_pl2ml`, `o3_timeint`: scheme `nwp_ozone_gems_macc_climatology`); Kinne, simple-plume and
 volcanic aerosol optical properties and `rad_aero_diag`; the band irradiance `ssi_radt` the caller
 prepares (`mo_aes_phy_bcs.f90:331-335`: table rotated by one band, divided by the squared sun-earth
-distance, times `fsolrad`); `cdnc`, `reff_ice`, land and glacier masks (`mo_interface_aes_rad.f90`);
+distance, times `fsolrad`); the library's default solar source per g-point (the host only rescales
+it band by band; the fixtures use the quiet-sun source of ICON's table, the library's own default
+spectrum is not reproduced, so the within-band weights of a real ICON run are NOT verified here); `cdnc`, `reff_ice`, land and glacier masks (`mo_interface_aes_rad.f90`);
 the level indices `jks_cloudy` (`mo_aes_phy_config.f90:341-346`) and `cinhoml_jk`
 (`mo_aes_cop_config.f90:127-133`, derived here by ICON's own `eval_aes_cop_config`).
 
@@ -105,7 +107,8 @@ Read from the source and confirmed by the banked call logs (`log` in every `chai
    Shortwave: gas optics; band scaling of the library's default source to `ssi_radt` with the
    day/night factor; [aerosol]; [clear-sky fluxes]; particle sizes with the SW cloud-table limits;
    THEN `modify_hydrometeor_conc_by_inhomogeneity` (writes `lts`, `cinhoml`, scales both paths);
-   cloud optics with the SCALED paths; all-sky fluxes with the VIS / PAR / NIR partition.
+   cloud optics with the SCALED paths (the library then delta-scales the cloud properties and adds
+   them to the gas optics); all-sky fluxes with the VIS / PAR / NIR partition.
    Heating `q_rlw`, `q_rsw`, `q_rad` = flux differences across each layer [W/m2].
    So the inhomogeneity factors act on the shortwave only, and the particle sizes are computed
    from the unscaled paths in both bands.
@@ -125,7 +128,7 @@ every REAL exponent is a glibc `pow` call at -O0; gfortran 10.2 picks the operan
 | H5 | `effective_radius = 1.0e6*droplet_scale*(3.0e-9/(4*pi*rhoh2o))**(1.0/3.0)`, interface:1842 | every operand is a PARAMETER or a literal: gfortran folds the whole expression at COMPILE time (correctly rounded), it is not a run-time `pow` | a module constant; check it with `leaf_edge` case `particle_size_unit`, whose output is prefactor x breadth parameter: 6681.174786986542 (maritime, 1.077) and 7090.606110980147 (continental, 1.143) |
 | H6 | `(zlwc/cdnc)**(1.0_wp/3.0_wp)`, `(1e5_wp/p)**rd_o_cpd` | run-time real exponent | glibc `pow` hook; `effective_radius*zkap*pow(..)` multiplied left to right |
 | H7 | `TANH(LOG(p/vpp2)/vpp3)`, `atan2(del1, lts - del2)/pi` | glibc `log`, `tanh`, `atan2` at -O0 | hooks as for `pow` (the existing compare scripts carry `pow`/`exp`/`log`; `tanh` and `atan2` must be added or shown bitwise without a hook) |
-| H8 | `ssrc_bnd = ssrc_bnd + toa_flux(1,gpt)` over the g-points of a band, interface:1152-1156; partition sums in fluxes_icon:172-196 | sequential, from 0.0, bands then g-points, `frc*flux` then add, diffuse = `frc*(dn - dir)` | Python loop in the same order (not `jnp.sum`); column 1 supplies the default source |
+| H8 | `ssrc_bnd = ssrc_bnd + toa_flux(1,gpt)` over the g-points of a band, interface:1152-1156; partition sums in fluxes_icon:172-196 | sequential, from 0.0, bands then g-points, `frc*flux` then add, diffuse = `frc*(dn - dir)`; the library's default source is the same in every column, so ICON's use of column 1 is no convention of its own | Python loop in the same order (not `jnp.sum`); the default source is a per-g-point input |
 | H9 | `toa_flux*scale_gpt*MERGE(1,0,pcos_mu0 > 0)` | left to right | `(toa*scale)*where(...)`; `scale_bnd = ssi_radt(band)/ssrc_bnd` is one division |
 | H10 | `alb_vis*frc + alb_nir*(1 - frc)`, `frc = MAX(0, MIN(1, (hi - 14500)/(hi - lo)))` | band limits are table constants: STATE-INDEPENDENT | exact, not smoothed; NumPy at set-up |
 | H11 | `(dn(j) - up(j)) - (dn(j+1) - up(j+1))`, `q_rad = q_rlw + q_rsw` | as written | same parenthesisation |
@@ -133,7 +136,7 @@ every REAL exponent is a glibc `pow` call at -O0; gfortran 10.2 picks the operan
 | H13 | `SELECT CASE (irad)` per gas; `irad >= 12` -> tanh profile; then `MAX(profile*frad, 0)` for all eight | static configuration; ICON's `eval_aes_rad_config` rejects other values | static dispatch that raises on an unknown value; order: source, tanh, frad, floor |
 | H14 | `(1 - (zx_m/zx_p)*TANH(..)) * gas * zx_p * 0.5` | left to right | same order |
 | H15 | 1-based indices: `cinhoml_jk` (level of the stability temperature, `MIN(cinhoml_jk, nlay)`), `frc_par(9:11)`, `band2gpt`, TOA = level 1 | host constant `top_at_1 = .true.` | rebased by one |
-| H16 | outputs ICON does not write: `lts` when `cinhoml_sf == cinhoml_cfo`; clear-sky arrays when `lclrsky_* = .false.`; the partition unless SW all-sky; columns outside `jcs:jce` | the oracle pre-fills every output with -7777.0 (V7) | such cells are "unwritten": never part of a numerical verdict (codex, V7); `lts`/`cinhoml` keep the caller's previous value |
+| H16 | outputs ICON does not write: `lts` when `cinhoml_sf == cinhoml_cfo`; clear-sky arrays when `lclrsky_* = .false.`; the partition unless SW all-sky; columns outside `jcs:jce` | the oracle pre-fills every output with -7777.0 (V7), `lts` and `cinhoml` included (V15): an `INTENT(OUT)` dummy ICON does not write is formally undefined | such cells are "unwritten": never part of a numerical verdict; the port documents which outputs it leaves undefined in the same situations |
 | H17 | unsuffixed literals (`droplet_scale = 1.0e2`, `wavenum2 = (/3250., .../)`, `frc_par = 0.0`) | all exactly representable | no single-precision constant: the `-fdefault-real-8` build is bitwise equal |
 | H18 | aerosol hand-over: `rearrange_bands2rrtmgp` then `reorient_3d_wrt2` | SW arrays only get the band rotation; LW and SW get the flip | `x[:, ::-1, :]`, and `jnp.roll(x, 1, axis=2)` for SW (verified element by element with index-coded arrays) |
 
@@ -162,9 +165,11 @@ values that reaches every side of every switch. Layout (column, level[, tracer o
   1e-300 water paths; both clamps of both radii; all four land / glacier masks; the stability blend
   off, with a different land factor, with `cinhoml_jk` beyond the column and at the top, with
   `lts - del2` exactly zero (from a first oracle pass), `del1` zero and negative; pressure equal to
-  the tanh reference pressure; 14 band limits around 14500 cm-1; `reduce_icon` bottom-up. No NaN or
-  Inf input anywhere (ICON defines no NaN handling).
-- `chain_inputs.npz` + 15 `chain_<case>.npz`: the whole driver on 12 columns x 20 levels x 8
+  the tanh reference pressure; 14 band limits around 14500 cm-1; `reduce_icon` bottom-up;
+  `cloud_profiles` with the first cloudy level at the top, at the bottom and below the column; the gas
+  table with tracer indices above `ntracer` and with ozone options 5 coupled, 6 uncoupled, 4 coupled
+  (V19). No NaN or Inf input anywhere (ICON defines no NaN handling).
+- `chain_inputs.npz` + 16 `chain_<case>.npz`: the whole driver on 12 columns x 20 levels x 8
   tracers. All cases use the SAME inputs and library replies, so two cases differ only in the
   configuration values of `fixtures.CHAIN` (one-variable comparisons). A case file repeats `in_*` /
   `spec_*` only when it replaces them (`chain_synthetic_bands`); load with `run_oracle.load_case`.
@@ -173,7 +178,12 @@ values that reaches every side of every switch. Layout (column, level[, tracer o
   5, aerosol 13), `chain_gas_tracer` (CO2 and O3 from tracers, 4xCO2, CH4/N2O scenario),
   `chain_gas_scenario_tanh`, `chain_gas_zero` (every gas off, no clouds), `chain_ozone4`,
   `chain_ozone5`, `chain_ozone6_coupled` (coupled: 6 becomes 4), `chain_frad_h2o_0`,
-  `chain_noblend_land`, `chain_synthetic_bands` (12 SW / 5 LW bands unlike the tables).
+  `chain_noblend_land`, `chain_cinhomi_0` (ice path scaled to zero after the ice radius is computed),
+  `chain_synthetic_bands` (12 SW / 5 LW bands unlike the tables).
+  Two columns carry half-level pressures outside 0..1e6 Pa (-1e-3 Pa at the model top, 1.05e6 Pa at
+  the surface; V18) so that the `plev` clamp binds at its call site; one full level lies below and one
+  above the table pressure range, temperatures reach 92 K and 358 K, one vapour, one ozone, one CO2
+  and several cloud cells are negative.
 - Spectral metadata the host reads from the library objects comes from ICON's own
   `data/rrtmgp-gas-{lw-g128,sw-g112}.nc` and `rrtmgp-cloud-optics-coeffs-{lw,sw}.nc` (sha256 in the
   manifest) and is banked as `spec_*`: 14 SW bands / 112 g-points, 16 LW bands, table limits
@@ -194,15 +204,19 @@ cases: `in_*` inputs, `set_*` configuration, `spec_*` spectral metadata, `out_*`
 column)` for `*_sfc_emis` and `*_sfc_alb_*`, else `(column, level[, band])`), `leaf_*_out_*` the
 configuration-dependent leaves called directly on the same columns, `log`, `blocks`.
 
-How many fixture points fall on each side of each switch (gcov sees no branch in MIN, MAX or
-MERGE), from `banked/selfcheck.txt` (job 11922713): clamp_pressure raised 80 / lowered 29 /
-unchanged 870; clamp_temperature 9 / 6 / 792; mu0 floored 74 / capped 15 / unchanged 87; day 131 /
-night 45 (30 of them at +-0); cloud mask cloudy 1274 / below cqx 13 / exactly cqx 26 / above
-`jks_cloudy` 15 / switched off 480; negative cloud mass clipped 26; path threshold above 181 / not
-above 627 / exactly at 4; droplet radius no liquid 334 / at min 14 / at max 4 / inside 64; ice
-radius no ice 293 / at min 13 / at max 4 / inside 106; negative gas source clipped 5; visible
-fraction zero 12 / one 8 / between 8; blend argument negative 63 / zero 2 / positive 15. Last
-line: `switch sides never reached: 0`.
+How many fixture points fall on each side of each switch (coverage of the fixtures, not a
+correctness statement; gcov sees no branch in MIN, MAX or MERGE), from `banked/selfcheck.txt` (job
+11922784): clamp_pressure raised 81 / lowered 30 / unchanged 868; clamp_temperature 9 / 6 / 792; in
+the driver cases the clamps bind at their call sites in 31 (`play`), 31 (`plev`), 48 (`tlay`) and 16
+(`tlev` at the surface) cells; mu0 floored 79 / capped 16 / unchanged 93; day 140 / night 48 (32 of
+them at +-0); cloud mask cloudy 1372 / below cqx 14 / exactly cqx 28 / above `jks_cloudy` 16 /
+switched off 480; negative cloud mass clipped 28; path threshold above 181 / not above 627 / exactly
+at 4; droplet radius no liquid 334 / at min 14 / at max 4 / inside 64; ice radius no ice 293 / at
+min 13 / at max 4 / inside 106; negative gas source clipped: vapour 14, ozone 4, CO2 1; visible
+fraction zero 12 / one 8 / between 8; blend argument negative 62 / zero 2 / positive 16; 545 driver
+cells where a droplet radius computed from the SCALED path would differ, 68 where an ice radius
+would (cinhomi = 0). Last line: `switch sides never reached: 0; side categories missing: []`; the
+job fails otherwise.
 
 ## Findings (facts of the ICON code the port must reproduce in its HARD form)
 
@@ -219,35 +233,63 @@ line: `switch sides never reached: 0`.
 - F3, `tk_sfc` goes to the longwave gas optics unclamped while `tlev`/`tlay` are clamped.
 - F4, ICON's tables at this commit are the EXTENDED ones: temperature 100-355 K (the repo's
   RRTMGP tables start at 160 K), so the lower temperature clamp differs from the repo kernel's range.
-- F5, `lw_dn_toa`, `lw_up_sfc_clr`, `sw_dn_toa_clr` are local dummies of the host and are not returned.
-- F6, the driver declares `reff_ice` INOUT but never changes it (`out_reff_ice` = `in_reff_ice`, 15 cases).
+- F5, `lw_dn_toa`, `lw_dn_toa_clr`, `lw_up_sfc_clr`, `sw_dn_toa_clr` are local dummies of the host
+  (interface:760-763) and are not returned.
+- F6, the driver declares `reff_ice` INOUT but never changes it (`out_reff_ice` = `in_reff_ice`, 16 cases).
 - F7, the r8 control library differs in its bytes from the working build (sha256 4909cf1e vs fba509ab:
   unsuffixed literals are promoted) and every banked array is bitwise equal.
 
 ## Evidence
 
-- Oracle job 11922713 (node g064, Xeon Gold 6226R, glibc 2.28, python 3.11.15, numpy 2.4.3; job
-  tree at 2d5e4515ff), log `oracle_11922713.log` in
-  `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/aes_rrtmgp_host_recipe/`:
-  `RESULT fixtures 19 files written to .../out_11922713/fix_oracle, 1816528 bytes`;
-  `RESULT compare fix_oracle vs fix_r8: BITWISE (2993 arrays in 19 files)`;
-  `RESULT compare fix_oracle vs fix_cov: BITWISE (2993 arrays in 19 files)`;
-  `RESULT selfcheck identities: 1506 bitwise, 0 FAILED; switch sides never reached: 0`;
-  `ORACLE_JOB_DONE`. The banked files are the output of this job.
-- Instrument self-check (`run_oracle.py selfcheck`, 1506 identities that need no scheme arithmetic):
-  flux profiles returned by the driver are the library replies, bit for bit; TOA / surface values are
-  picks of those profiles; outputs outside `jcs:jce` and clear-sky outputs with clear-sky off are
-  unwritten; gases handed to the library equal `gas_profiles` called directly; the shortwave gas
-  optics gets the same `play, plev, tlay` as the longwave; the aerosol arrays arrive flipped (and
-  rotated by one band in the shortwave); incident flux is zero in exactly the columns with
-  `pcos_mu0 <= 0`; cloud mass is non-zero exactly where the mask allows.
-- Earlier jobs: 11922671 (first build: working and r8 libraries built; gfortran 10.2 internal
-  compiler error `in coverage_begin_function` when `stubs.f90` is compiled with `--coverage`, so only
-  the six scheme files are instrumented), 11922673 (first complete run, 4.78 MB of fixtures), 11922695,
+Logs, vote and review files: `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/aes_rrtmgp_host_recipe/`.
+
+- Oracle job 11922784 (node g064, Xeon Gold 6226R, glibc 2.28, python 3.11.15, numpy 2.4.3; job tree
+  at 4f806b7146), `oracle_11922784.log`; the banked files are the output of this job:
+  `RESULT fixtures 20 files written to .../out_11922784/fix_oracle, 1919434 bytes`;
+  `RESULT compare fix_oracle vs fix_r8: BITWISE (3199 arrays in 20 files)`;
+  `RESULT compare fix_oracle vs fix_cov: BITWISE (3199 arrays in 20 files)`;
+  `RESULT selfcheck identities: 1219 bitwise, 16 within 1e-12, 0 FAILED; switch sides never reached: 0; side categories missing: []`;
+  `ORACLE_JOB_DONE`.
+- Instrument self-check (`run_oracle.py selfcheck`; it checks the WIRING of the harness and can never be
+  the source of a banked value). Pure identities: flux profiles returned by the driver are the library
+  replies; TOA / surface values are picks of those profiles; outputs outside `jcs:jce` and clear-sky
+  outputs with clear-sky off are unwritten; gases handed to the library equal `gas_profiles` called
+  directly; the aerosol arrays arrive flipped (and rotated by one band in the shortwave); incident flux
+  is zero in exactly the columns with `pcos_mu0 <= 0`. Cross-checks against NumPy, bitwise because each
+  is one IEEE operation per element (V17): heating = net-flux difference, `q_rad` = sum, band albedo,
+  LW path = 1000 x cloud mass above 1e-7, SW path = LW path x `cinhoml` (ice x `cinhomi`), droplet and
+  ice radius for SW = for LW, pressure and temperature handed to the library = model values inside the
+  limits, constant gas sources x `frad`, table entries of the gas-table variants. Within 1e-12
+  relative: band sums of the incident flux = `ssi_radt` in day columns (16 cases). Comparisons of empty
+  arrays are not counted.
+- First bank: job 11922713 (1506 identities, 700 of them on empty arrays as codex found), confirmed by
+  job 11922725 at commit 96e3443aa3: `RESULT compare fix_oracle vs banked_npz: BITWISE (2993 arrays in 19 files)`.
+  Replaced after review round 1 (fixtures changed on purpose, `REBANK=1`).
+- Earlier jobs: 11922671 (first build: working and r8 libraries built; gfortran 10.2 internal compiler
+  error `in coverage_begin_function` when `stubs.f90` is compiled with `--coverage`, so only the six
+  scheme files are instrumented), 11922673 (first complete run, 4.78 MB of fixtures), 11922695,
   11922699 (self-check: upper droplet-radius clamp not reached -> edge value added), 11922707.
-- Votes: codex job 11922620 (`vote1_codex_answer.txt`), GLM `vote1_glm_answer.txt`, same directory.
-- NOT done in stage A: no JAX code, no port comparison, no review round of a port. The harness itself
-  has had no codex / GLM code review yet (only the design vote): UNREVIEWED until stage B's first round.
+- NOT done in stage A: no JAX code, no port comparison.
+
+## Review record
+
+Round 1 on commit 96e3443aa3 (codex job 11922728, `review1_codex_answer.txt`: FIX; GLM,
+`review1_glm_answer.txt`: FIX). Each finding was treated as a hypothesis and checked first.
+
+| reviewer finding | check | outcome |
+|---|---|---|
+| codex 1: `lts` is `INTENT(OUT)` in the leaf and unwritten without the blend; "previous value kept" must not be banked as a fact | interface:1885, :1904-1913 | accepted: `lts` and `cinhoml` enter as the sentinel (V15), rule H16 rewritten |
+| codex 2: unreached switch sides did not fail the job; absent categories escape | `run_oracle.py` | accepted: the self-check fails on an unreached side and on a missing category (`REQUIRED_SIDES`) |
+| codex 3: 700 of 1506 identities compared empty arrays | counted | accepted: empty comparisons are skipped; 1219 + 16 real ones now |
+| codex 4: no independent check of heating, band albedo, irradiance magnitude; liquid / ice exchange and wrong scaling would survive | - | accepted: NumPy cross-checks (V17); all hold bitwise on the first run (job 11922784) |
+| codex 5: tracer index cap, ozone 5 coupled / 6 uncoupled, negative vapour untested | gas_profiles:89, :109, :112-114, :300 | accepted: gas-table leaf variants, one negative vapour cell, per-gas counts (V19) |
+| codex 6: the fixture's solar source is the quiet-sun table source, not the library's default | load_coefficients:227-232 | accepted as a documentation limit: the source is an input of the host; within-band weights not verified (see Scope, UNCOVERED) |
+| codex 7: recipe omitted the delta scaling; F5 omitted `lw_dn_toa_clr`; node name; manifest lacked some source hashes | - | fixed; the manifest lists every compiled source file |
+| GLM 1: stand-ins for optical properties are "argument-blind", host reads of `%tau/%ssa/%g` would see empty values | `grep -n '%tau\|%ssa\|%g\b'` on the interface file: only the aerosol copies (:972, :1195-1197) and three DEALLOCATEs | refuted: the host never reads optical-property values |
+| GLM 2: radius from the scaled instead of the unscaled water path could go unnoticed | counted | accepted: 545 liquid cells discriminate; `chain_cinhomi_0` added, 68 ice cells discriminate |
+| GLM 3: `jks` = 1 / nlev, call-site bounds of the `plev` clamp, `cdnc` = 0, `pcos_mu0` = 1e-10, `tk_sfc` beyond the limits | - | `jks` variants and binding half-level pressures added (V18, V19); `tk_sfc` beyond the limits is reached (16 cells); `cdnc` = 0 stays out (V16); a tie of two equal positive values (1e-10) carries no information, not added |
+| GLM 4: with a column-invariant default source the "column 1" convention is unfalsifiable | the library returns one source for all columns | refuted as a fixture gap: a per-column source would bank behaviour ICON never shows; noted in rule H8 |
+| GLM 5: two identities validate the harness only | - | agreed and labelled so; independent expectations added (constant gas sources) |
 
 ## Votes (author / GLM / codex; majority wins; all 2026-12-23)
 
@@ -267,20 +309,28 @@ line: `switch sides never reached: 0`.
 | V12 | remaining rows of the routine table as listed above | A | A | A |
 | V13 | names of the sbatch file, harness files and banked files | A | A | A |
 | V14 | fixture sizes (leaves 16 x 24, driver 12 x 20, about a dozen configurations, target under 2 MB) | A | A | A |
+| V15 | `lts` and `cinhoml` enter every fixture as the sentinel -7777.0 (replaces the V7 clause "previous values") | A | A | pending |
+| V16 | `cdnc` = 0 with liquid present stays out of the fixtures (ICON divides without a guard; its own `cdnc` is >= 20e6) | A | A | pending |
+| V17 | the self-check may re-evaluate simple host expressions in NumPy as wiring checks, never as oracle values | A | A | pending |
+| V18 | half-level pressures of -1e-3 Pa (top) and 1.05e6 Pa (surface) in two driver columns, so the `plev` clamp binds at its call site | A | A | pending |
+| V19 | extra cases: `chain_cinhomi_0`; `cloud_profiles` with `jks_cloudy` = 1, nlev, nlev+1; gas-table variants; one negative vapour cell (A = all) | A | C | pending |
 
 Voter remarks kept: GLM on V4, a stand-in that only logs must leave every array the host reads
 later defined (they are INOUT arrays already filled; the diagnostics stay at the sentinel). codex
 on V7, unwritten `INTENT(OUT)` elements are formally undefined and must be masked from numerical
 verdicts (rule H16). codex on V14, ozone options 5 and 6 share one source arm (gas_profiles:256).
+GLM on V19 (C): add everything except the negative vapour cell and, "unless ICON demonstrably clamps
+it", the tracer index above `ntracer`; ICON does clamp it (`MIN(ico2, ntracer)`, gas_profiles:89, :109),
+and the vapour floor is the same statement as for every other gas (:300).
 
 End-of-stage list of choices: every item above is VOTED. Made without a vote and NOT changing what
 any ICON routine computes: `ltimer = .FALSE.` in the timer stand-in; the stand-ins initialise the
 library containers with zeros; the store key names; values and seeds of the synthetic inputs
 within the voted fixture design; the 15 driver configurations (V14 voted the list in outline);
 the shared-inputs layout of the driver cases (adopted to meet the voted size target, 4.78 MB ->
-1.86 MB). UNASKED and affecting oracle results: none.
+1.96 MB). UNASKED and affecting oracle results: none.
 
-## UNCOVERED (gcov -b -c of the six scheme files, `banked/coverage.txt`, job 11922713)
+## UNCOVERED (gcov -b -c of the six scheme files, `banked/coverage.txt`, job 11922784)
 
 Executable lines / never executed: radiation 106 / 0, interface 541 / 15, gas_profiles 147 / 14,
 fluxes_icon 73 / 1; the two data modules have no executable line.
@@ -301,8 +351,9 @@ Not source arms: interface:281-283, :367-369, :1623-1625, :1643-1645 are the all
 gfortran attaches to the continuation lines of executed `ALLOCATE` statements; `END MODULE` lines;
 the remaining "untaken branch" lines are array-descriptor and zero-trip-loop branches on routine
 headers and array statements (listed in full in `coverage.txt`).
-Not exercised by design: NaN / Inf inputs; `cdnc = 0`, `dz = 0`, non-positive pressures (ICON has no
-guard there and its own inputs never take these values).
+Not exercised by design: NaN / Inf inputs; `cdnc = 0` (V16), `dz = 0`, non-positive FULL-level
+pressures (ICON has no guard there and its own inputs never take these values).
+Not verified: the within-band weights of the library's default solar source (an input here).
 
 ## OPEN FOR COORDINATOR
 
@@ -313,7 +364,9 @@ guard there and its own inputs never take these values).
    kernels): ICON's gas tables are the extended 100-355 K ones and its cloud-optics tables differ
    from the repo's; ICON's longwave call uses absorption-only optical properties; the library
    version ICON pins (0a8f3011) is not on disk.
-3. The harness has had a design vote but no codex / GLM code review yet (see Evidence).
+3. The fixtures use the quiet-sun source of ICON's shortwave table as the library's default solar
+   source. Which spectrum the wired kernel uses is a wiring question; the host arithmetic does not
+   depend on it.
 
 ## HANDOFF
 
@@ -321,10 +374,9 @@ guard there and its own inputs never take these values).
   logs, vote files, job ids and `submit_oracle.sh` in
   `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/aes_rrtmgp_host_recipe/`; build output in
   `/burg-archive/glab/users/pg2328/_icon2_build/aes_rrtmgp_host_recipe/out_<job>/`.
-- Stage A is done: harness, 19 banked fixture files (1.86 MB with manifest, coverage and self-check),
-  routine table (JSON, all flags false), this file. Proof: job 11922713 lines quoted under Evidence;
-  the job that re-ran the oracle against the committed bank is named in the last commit message of
-  the stage and in the coordinator report.
+- Stage A is done: harness, 20 banked fixture files (1.96 MB with manifest, coverage and self-check),
+  routine table (JSON, all flags false), this file. Proof: job 11922784 lines quoted under Evidence;
+  jobs and reviews after that are listed in `jobids.txt` and in the coordinator report.
 - To rerun the oracle: `submit_oracle.sh` (moves the job tree to the pushed head, submits
   `build_run_rrtmgp_host_oracle.sbatch`; about 3 minutes). It fails if any banked array moves.
 - Stage B, hard port. One module, suggested home `packages/atmosphere/legoesm/atmosphere/physics/radiation/`
@@ -341,3 +393,4 @@ guard there and its own inputs never take these values).
   `rd_o_cpd`, `rhoh2o`, `pi`, `grav`); add a constant only if truly missing (coordinator note).
 - Stage C: smooth every traced switch listed under "Switches for RULE 5", three tests each.
 - Open votes: none. Open for the coordinator: the three items above.
+- Review state of the harness: see "Review record".
