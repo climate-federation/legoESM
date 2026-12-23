@@ -302,7 +302,7 @@ configure); ecRad never built (coordinator note).
 codex ran read-only on the pinned job tree (`review.sbatch`); prompts and answers are in
 `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/nwp_ecrad_interface_kernels/review_A<n>_codex*`.
 Every codex finding was checked against the code, the logs, the coverage file or the census before it was
-acted on; all 27 held, none was refuted. Only round 1 changed fixtures, and that was before anything was banked.
+acted on; all 28 held, none was refuted. Only round 1 changed fixtures, and that was before anything was banked.
 
 | round | commit | job | verdict | findings and what was done |
 |---|---|---|---|---|
@@ -311,7 +311,11 @@ acted on; all 27 held, none was refuted. Only round 1 changed fixtures, and that
 | 3 | 682fdb1af5 | 11922746 | FIX | four gates (unreadable output directory, skipped banked comparison, command substitutions inside `echo`, executed-line pattern accepting 0) and four statements (line 203 missing from the compiler-generated branches, 3 dates not 4, two call sites of the constant-aerosol routine, the unqualified sentence on radii under clear sky). Fixed in b34d66fda8 |
 | 4 | b34d66fda8 | 11922765 | FIX | "I found no incorrect banked number or realistic remaining gate bypass"; four statements corrected in this file and the JSON: the large-hydrometeor threshold needs `icpl_reff > 0`; the 3-D SW outputs are multiplied by `zsct`; gas unit codes / counts / flags start at 0, not at the sentinel; the wrapper has entries only for the PUBLIC routines to be ported |
 | 5 | d4ead3b4af | 11922775 | FIX | "I found no incorrect banked number or realistic remaining gate bypass"; five statements of this file corrected in the commit after d4ead3b4af: d4ead3b4af changed one JSON note, not two; job 11922689 ran on node g064; `in_band` is `(band, column, 2)`; the input list of `add_3d` was incomplete; rule O5 did not except the two INOUT paths |
-| 6 | the commit after d4ead3b4af | - | not in this file | the sixth and last round the brief allows runs after this text is committed; its verdict is in the stage report to the coordinator |
+| 6 | 52235a42e5 | 11922814 | FIX | "All five round-5 corrections are accurate ... No incorrect banked number found"; one gate finding: the job asked the file system whether banked fixtures exist, so a checkout without the files (a sparse one) would skip the comparison. Now asked of git (`git ls-tree` of the pinned commit). Fixed in 410095a999 |
+
+Six rounds are the limit set by the brief. The fix of round 6 (one condition in the job file, commit
+410095a999) therefore has no codex verdict: formally the review has NOT converged to SHIP. Rounds 4, 5 and 6
+each state that no banked number is wrong.
 
 GLM cannot read files; it was given the code as text. It answered both votes (A1, A2). Review of
 2026-12-23, three answered calls: (i) argument order and output slots of the `ecrad_store_fluxes` and
@@ -321,7 +325,7 @@ ICON calls: FIX with two findings, both refuted with evidence and withdrawn by G
 `nwp_ecrad_prep_aerosol` is the module's only PUBLIC name and resolves to the Tegen routine: gcov shows only
 that routine's lines executed in the file); (iii) the arithmetic of the designed ties (seed, pressure, twin
 columns, droplet-number overflow): confirmed, SHIP. NOT reviewed by GLM: `stubs.f90`, `run_oracle.py`,
-`extract.py`, the job file (nine other review calls returned `429 Rate limit reached for requests`); those
+`extract.py`, the job file (ten other review calls returned `429 Rate limit reached for requests`); those
 files have the codex rounds only.
 
 ## Choices made in stage A
@@ -353,7 +357,7 @@ UNASKED: none.
 
 **Branch** `feat/icon2-nwp_ecrad_interface_kernels` (off `origin/main` 5aee8e3658). Stage A is complete; this
 section was written with the last commit of stage A (`git log -1`), which differs from the job-tested
-commit d4ead3b4af only in this file.
+commit 410095a999 only in this file.
 
 **Done, with the evidence**
 
@@ -361,17 +365,19 @@ commit d4ead3b4af only in this file.
 - 20 banked cases, 773,202 bytes of `.npz` (797,644 bytes with `manifest.txt`, `extract_manifest.txt`,
   `coverage.txt`, `census.txt`), 284 output arrays. Produced by job 11922689 (commit 7a89dc2902, node g064,
   `lib_oracle f34753359293b51a...`).
-- Controls, job 11922774 on commit d4ead3b4af (log `oracle_11922774.log`):
+- Controls, job 11922824 on commit 410095a999 (log `oracle_11922824.log`):
   `== control: oracle vs -fdefault-real-8` / `RESULT compare 20 cases 1198 arrays: BITWISE`;
   `== control: oracle vs --coverage build` / `RESULT compare 20 cases 1198 arrays: BITWISE`;
   `== banked fixtures vs this run` / `RESULT compare 20 cases 1198 arrays: BITWISE`;
   `RESULT coverage mo_nwp_ecrad_utilities: 334 lines executed, 31 lines never executed, 46 lines with an untaken branch`;
   `fixture bytes: 773202 in 20 files`; `ORACLE_JOB_DONE`.
-  The same three BITWISE lines were printed by jobs 11922745 (682fdb1af5) and 11922761 (b34d66fda8).
+  The same three BITWISE lines were printed by jobs 11922745 (682fdb1af5), 11922761 (b34d66fda8),
+  11922774 (d4ead3b4af) and 11922813 (52235a42e5).
 - Routine table: 18 rows in `docs/icon_port/schemes/nwp_ecrad_interface_kernels.json`, 13 to port, 5 not
   applicable, all flags false.
 - Votes A1 (13 items) and A2 (10 items), three votes each, tables above. No open vote. UNASKED: none.
-- Review: table above.
+- Review: table above. codex: six rounds, the last finding fixed but not re-reviewed (not converged). GLM:
+  wrapper calls and fixture ties only.
 
 **How to rerun the oracle** (about 3 minutes; the job refuses a dirty tree, another commit, or an existing
 output directory, and fails if the committed `banked/` files are not reproduced bitwise):
@@ -411,5 +417,5 @@ Stage C then needs the switch inventory above ("RULE 5 switches").
 
 **OPEN FOR COORDINATOR**: the six items of the section above (ecRad-side pieces and ICON's missing ecRad
 fork; synthetic band weights; Tegen tables as inputs; `fact_reffc` from the caller; the unported debug
-clamp of `prep_aerosol_td`; no consumer until `radheat` is ported), plus: GLM reviewed only the wrapper's
-ICON calls and the fixture ties (rate limit), see the review record.
+clamp of `prep_aerosol_td`; no consumer until `radheat` is ported), plus the state of the review: codex
+not converged within six rounds (last fix unreviewed), GLM partial (rate limit); see the review record.
