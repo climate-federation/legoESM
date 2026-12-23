@@ -111,7 +111,7 @@ for f in $PORTED; do
     || fail "dbg object $f differs from the oracle object"
 done
 $PY "$PV/run_oracle.py" sites "$OUT/build_dbg/obj" $PORTED > "$OUT/minmax_sites.txt" || fail "sites"
-echo "RESULT sites: $(grep -c '^== ' "$OUT/minmax_sites.txt") MIN/MAX instructions, $(grep -c '^call ' "$OUT/minmax_sites.txt") libm call lines"
+echo "RESULT sites: $(grep -c '^== ' "$OUT/minmax_sites.txt") MIN/MAX instructions, $(grep -c '^call ' "$OUT/minmax_sites.txt") external call lines (pow, exp, __powidf2, module functions, malloc/free)"
 
 cp -f "$OUT"/fix_oracle/*.npz "$OUT/fix_oracle/meta.json" "$OUT/fix_oracle/census.txt" "$OUT/coverage.txt" \
       "$OUT/minmax_sites.txt" "$OUT/manifest.txt" "$OUT/bank/"

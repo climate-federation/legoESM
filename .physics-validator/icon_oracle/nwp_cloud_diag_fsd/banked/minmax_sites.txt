@@ -1,0 +1,409 @@
+# gfortran 10.2 -O0 -ffp-contract=off -g objects (instruction stream identical to the oracle
+# objects, checked in the job), inside the source spans of the ported routines: every maxsd /
+# minsd with the 24 preceding lines, and every external call (pow, exp, __powidf2 = integer
+# power), each with the source line objdump -l attributes it to.
+# AT&T 'maxsd src,dst' = (dst > src) ? dst : src; 'minsd src,dst' = (dst < src) ? dst : src.
+== mo_cloud_diag.o <__mo_cloud_diag_MOD_cloud_diag> mo_cloud_diag.f90:189
+ 8d6:	movsd  0x0(%rip),%xmm0        # 8de <__mo_cloud_diag_MOD_cloud_diag+0x8de>
+			8da: R_X86_64_PC32	.rodata-0x4
+ 8de:	addsd  %xmm2,%xmm0
+ 8e2:	mulsd  %xmm0,%xmm1
+ 8e6:	movsd  0x0(%rip),%xmm0        # 8ee <__mo_cloud_diag_MOD_cloud_diag+0x8ee>
+			8ea: R_X86_64_PC32	.rodata+0x24
+ 8ee:	subsd  %xmm1,%xmm0
+ 8f2:	movsd  %xmm0,-0x160(%rbp)
+ 8fa:	movsd  0x0(%rip),%xmm1        # 902 <__mo_cloud_diag_MOD_cloud_diag+0x902>
+			8fe: R_X86_64_PC32	.rodata-0x4
+ 902:	mov    0x70(%rbp),%rax
+ 906:	movsd  (%rax),%xmm2
+ 90a:	movsd  -0x178(%rbp),%xmm3
+ 912:	movsd  -0x128(%rbp),%xmm0
+ 91a:	divsd  %xmm3,%xmm0
+ 91e:	subsd  -0x160(%rbp),%xmm0
+ 926:	movapd %xmm0,%xmm3
+ 92a:	movsd  0x0(%rip),%xmm0        # 932 <__mo_cloud_diag_MOD_cloud_diag+0x932>
+			92e: R_X86_64_PC32	.rodata-0x4
+ 932:	subsd  -0x160(%rbp),%xmm0
+ 93a:	movapd %xmm0,%xmm4
+ 93e:	divsd  %xmm4,%xmm3
+ 942:	movapd %xmm3,%xmm0
+ 946:	mulsd  %xmm2,%xmm0
+ 94a:	minsd  %xmm0,%xmm1
+== mo_cloud_diag.o <__mo_cloud_diag_MOD_cloud_diag> mo_cloud_diag.f90:189
+ 8de:	addsd  %xmm2,%xmm0
+ 8e2:	mulsd  %xmm0,%xmm1
+ 8e6:	movsd  0x0(%rip),%xmm0        # 8ee <__mo_cloud_diag_MOD_cloud_diag+0x8ee>
+			8ea: R_X86_64_PC32	.rodata+0x24
+ 8ee:	subsd  %xmm1,%xmm0
+ 8f2:	movsd  %xmm0,-0x160(%rbp)
+ 8fa:	movsd  0x0(%rip),%xmm1        # 902 <__mo_cloud_diag_MOD_cloud_diag+0x902>
+			8fe: R_X86_64_PC32	.rodata-0x4
+ 902:	mov    0x70(%rbp),%rax
+ 906:	movsd  (%rax),%xmm2
+ 90a:	movsd  -0x178(%rbp),%xmm3
+ 912:	movsd  -0x128(%rbp),%xmm0
+ 91a:	divsd  %xmm3,%xmm0
+ 91e:	subsd  -0x160(%rbp),%xmm0
+ 926:	movapd %xmm0,%xmm3
+ 92a:	movsd  0x0(%rip),%xmm0        # 932 <__mo_cloud_diag_MOD_cloud_diag+0x932>
+			92e: R_X86_64_PC32	.rodata-0x4
+ 932:	subsd  -0x160(%rbp),%xmm0
+ 93a:	movapd %xmm0,%xmm4
+ 93e:	divsd  %xmm4,%xmm3
+ 942:	movapd %xmm3,%xmm0
+ 946:	mulsd  %xmm2,%xmm0
+ 94a:	minsd  %xmm0,%xmm1
+ 94e:	pxor   %xmm0,%xmm0
+ 952:	maxsd  %xmm1,%xmm0
+== mo_cloud_diag.o <__mo_cloud_diag_MOD_cloud_diag> mo_cloud_diag.f90:206
+ ab1:	movsd  -0x48(%rbp),%xmm1
+ ab6:	mulsd  %xmm1,%xmm0
+ aba:	movsd  %xmm0,-0x48(%rbp)
+ abf:	jmpq   d3a <__mo_cloud_diag_MOD_cloud_diag+0xd3a>
+ ac4:	mov    0x80(%rbp),%rax
+ acb:	mov    (%rax),%eax
+ acd:	cmp    $0x2,%eax
+ ad0:	jne    d3a <__mo_cloud_diag_MOD_cloud_diag+0xd3a>
+ ad6:	movsd  0x0(%rip),%xmm0        # ade <__mo_cloud_diag_MOD_cloud_diag+0xade>
+			ada: R_X86_64_PC32	.rodata+0x34
+ ade:	mov    -0x3c(%rbp),%eax
+ ae1:	cltq   
+ ae3:	imul   -0x200(%rbp),%rax
+ aeb:	mov    -0x210(%rbp),%rcx
+ af2:	lea    (%rcx,%rax,1),%rdx
+ af6:	mov    -0x38(%rbp),%eax
+ af9:	cltq   
+ afb:	imul   %r14,%rax
+ aff:	add    %rax,%rdx
+ b02:	mov    -0x34(%rbp),%eax
+ b05:	cltq   
+ b07:	add    %rax,%rdx
+ b0a:	mov    0x60(%rbp),%rax
+ b0e:	movsd  (%rax,%rdx,8),%xmm1
+ b13:	minsd  %xmm1,%xmm0
+== mo_cloud_diag.o <__mo_cloud_diag_MOD_cloud_diag> mo_cloud_diag.f90:217
+ bcd:	cltq   
+ bcf:	add    %rax,%rdx
+ bd2:	mov    -0x198(%rbp),%rax
+ bd9:	movsd  (%rax,%rdx,8),%xmm0
+ bde:	mulsd  -0x140(%rbp),%xmm0
+ be6:	movsd  -0x138(%rbp),%xmm1
+ bee:	mulsd  %xmm1,%xmm0
+ bf2:	movsd  %xmm0,-0x48(%rbp)
+ bf7:	jmpq   d3a <__mo_cloud_diag_MOD_cloud_diag+0xd3a>
+ bfc:	movsd  -0x138(%rbp),%xmm0
+ c04:	divsd  -0x148(%rbp),%xmm0
+ c0c:	movsd  %xmm0,-0x150(%rbp)
+ c14:	pxor   %xmm1,%xmm1
+ c18:	mov    0x70(%rbp),%rax
+ c1c:	movsd  (%rax),%xmm2
+ c20:	mov    0x78(%rbp),%rax
+ c24:	movsd  (%rax),%xmm4
+ c28:	movsd  -0x150(%rbp),%xmm0
+ c30:	movapd %xmm0,%xmm3
+ c34:	divsd  %xmm4,%xmm3
+ c38:	movsd  0x0(%rip),%xmm0        # c40 <__mo_cloud_diag_MOD_cloud_diag+0xc40>
+			c3c: R_X86_64_PC32	.rodata-0x4
+ c40:	addsd  %xmm3,%xmm0
+ c44:	mulsd  %xmm2,%xmm0
+ c48:	maxsd  %xmm0,%xmm1
+== mo_cloud_diag.o <__mo_cloud_diag_MOD_cloud_diag> mo_cloud_diag.f90:217
+ bd9:	movsd  (%rax,%rdx,8),%xmm0
+ bde:	mulsd  -0x140(%rbp),%xmm0
+ be6:	movsd  -0x138(%rbp),%xmm1
+ bee:	mulsd  %xmm1,%xmm0
+ bf2:	movsd  %xmm0,-0x48(%rbp)
+ bf7:	jmpq   d3a <__mo_cloud_diag_MOD_cloud_diag+0xd3a>
+ bfc:	movsd  -0x138(%rbp),%xmm0
+ c04:	divsd  -0x148(%rbp),%xmm0
+ c0c:	movsd  %xmm0,-0x150(%rbp)
+ c14:	pxor   %xmm1,%xmm1
+ c18:	mov    0x70(%rbp),%rax
+ c1c:	movsd  (%rax),%xmm2
+ c20:	mov    0x78(%rbp),%rax
+ c24:	movsd  (%rax),%xmm4
+ c28:	movsd  -0x150(%rbp),%xmm0
+ c30:	movapd %xmm0,%xmm3
+ c34:	divsd  %xmm4,%xmm3
+ c38:	movsd  0x0(%rip),%xmm0        # c40 <__mo_cloud_diag_MOD_cloud_diag+0xc40>
+			c3c: R_X86_64_PC32	.rodata-0x4
+ c40:	addsd  %xmm3,%xmm0
+ c44:	mulsd  %xmm2,%xmm0
+ c48:	maxsd  %xmm0,%xmm1
+ c4c:	movsd  0x0(%rip),%xmm0        # c54 <__mo_cloud_diag_MOD_cloud_diag+0xc54>
+			c50: R_X86_64_PC32	.rodata-0x4
+ c54:	minsd  %xmm1,%xmm0
+call mo_cloud_diag.o <__mo_cloud_diag_MOD_cloud_diag> mo_cloud_diag.f90:172: __mo_thdyn_functions_MOD_sat_pres_water x1
+call mo_cloud_diag.o <__mo_cloud_diag_MOD_cloud_diag> mo_cloud_diag.f90:172: __mo_thdyn_functions_MOD_spec_humi x1
+call mo_cloud_diag.o <__mo_cloud_diag_MOD_cloud_diag> mo_cloud_diag.f90:174: __mo_thdyn_functions_MOD_dqsatdt x1
+== mo_fsd.o <__mo_fsd_MOD_calculate_fsd_mod> mo_fsd.f90:154
+     7bd:	mov    -0x38(%rbp),%eax
+     7c0:	cltq   
+     7c2:	lea    (%rdx,%rax,1),%rbx
+     7c6:	movsd  0x0(%rip),%xmm0        # 7ce <__mo_fsd_MOD_calculate_fsd_mod+0x7ce>
+			7ca: R_X86_64_PC32	.rodata-0x4
+     7ce:	movapd %xmm0,%xmm1
+     7d2:	movq   %rcx,%xmm0
+     7d7:	callq  7dc <__mo_fsd_MOD_calculate_fsd_mod+0x7dc>
+			7d8: R_X86_64_PLT32	pow-0x4
+     7dc:	movq   %xmm0,%rdx
+     7e1:	mov    -0x120(%rbp),%rax
+     7e8:	mov    %rdx,(%rax,%rbx,8)
+     7ec:	movsd  0x0(%rip),%xmm0        # 7f4 <__mo_fsd_MOD_calculate_fsd_mod+0x7f4>
+			7f0: R_X86_64_PC32	.rodata+0x4
+     7f4:	mov    -0x34(%rbp),%eax
+     7f7:	cltq   
+     7f9:	imul   %r13,%rax
+     7fd:	mov    -0x1d0(%rbp),%rbx
+     804:	lea    (%rbx,%rax,1),%rdx
+     808:	mov    -0x38(%rbp),%eax
+     80b:	cltq   
+     80d:	add    %rax,%rdx
+     810:	mov    -0x120(%rbp),%rax
+     817:	movsd  (%rax,%rdx,8),%xmm1
+     81c:	minsd  %xmm0,%xmm1
+== mo_fsd.o <__mo_fsd_MOD_calculate_fsd_mod> mo_fsd.f90:154
+     7c2:	lea    (%rdx,%rax,1),%rbx
+     7c6:	movsd  0x0(%rip),%xmm0        # 7ce <__mo_fsd_MOD_calculate_fsd_mod+0x7ce>
+			7ca: R_X86_64_PC32	.rodata-0x4
+     7ce:	movapd %xmm0,%xmm1
+     7d2:	movq   %rcx,%xmm0
+     7d7:	callq  7dc <__mo_fsd_MOD_calculate_fsd_mod+0x7dc>
+			7d8: R_X86_64_PLT32	pow-0x4
+     7dc:	movq   %xmm0,%rdx
+     7e1:	mov    -0x120(%rbp),%rax
+     7e8:	mov    %rdx,(%rax,%rbx,8)
+     7ec:	movsd  0x0(%rip),%xmm0        # 7f4 <__mo_fsd_MOD_calculate_fsd_mod+0x7f4>
+			7f0: R_X86_64_PC32	.rodata+0x4
+     7f4:	mov    -0x34(%rbp),%eax
+     7f7:	cltq   
+     7f9:	imul   %r13,%rax
+     7fd:	mov    -0x1d0(%rbp),%rbx
+     804:	lea    (%rbx,%rax,1),%rdx
+     808:	mov    -0x38(%rbp),%eax
+     80b:	cltq   
+     80d:	add    %rax,%rdx
+     810:	mov    -0x120(%rbp),%rax
+     817:	movsd  (%rax,%rdx,8),%xmm1
+     81c:	minsd  %xmm0,%xmm1
+     820:	pxor   %xmm0,%xmm0
+     824:	maxsd  %xmm1,%xmm0
+== mo_fsd.o <__mo_fsd_MOD_calculate_fsd_mod> mo_fsd.f90:178
+     975:	lea    (%rdi,%rax,1),%rdx
+     979:	mov    -0x38(%rbp),%eax
+     97c:	cltq   
+     97e:	add    %rax,%rdx
+     981:	mov    0x50(%rbp),%rax
+     985:	movsd  (%rax,%rdx,8),%xmm0
+     98a:	addsd  %xmm0,%xmm1
+     98e:	mov    -0x34(%rbp),%eax
+     991:	cltq   
+     993:	imul   %r15,%rax
+     997:	mov    -0x1b8(%rbp),%rcx
+     99e:	lea    (%rcx,%rax,1),%rdx
+     9a2:	mov    -0x38(%rbp),%eax
+     9a5:	cltq   
+     9a7:	add    %rax,%rdx
+     9aa:	mov    0x58(%rbp),%rax
+     9ae:	movsd  (%rax,%rdx,8),%xmm0
+     9b3:	addsd  %xmm1,%xmm0
+     9b7:	movapd %xmm0,%xmm1
+     9bb:	movsd  0x0(%rip),%xmm0        # 9c3 <__mo_fsd_MOD_calculate_fsd_mod+0x9c3>
+			9bf: R_X86_64_PC32	.rodata+0xc
+     9c3:	mulsd  %xmm0,%xmm1
+     9c7:	movsd  0x0(%rip),%xmm0        # 9cf <__mo_fsd_MOD_calculate_fsd_mod+0x9cf>
+			9cb: R_X86_64_PC32	.rodata+0x14
+     9cf:	minsd  %xmm1,%xmm0
+== mo_fsd.o <__mo_fsd_MOD_calculate_fsd_mod> mo_fsd.f90:194
+     b32:	mulsd  %xmm1,%xmm0
+     b36:	movq   0x0(%rip),%xmm1        # b3e <__mo_fsd_MOD_calculate_fsd_mod+0xb3e>
+			b3a: R_X86_64_PC32	.rodata+0x4c
+     b3e:	xorpd  %xmm1,%xmm0
+     b42:	movq   %xmm0,%rax
+     b47:	movq   %rax,%xmm0
+     b4c:	callq  b51 <__mo_fsd_MOD_calculate_fsd_mod+0xb51>
+			b4d: R_X86_64_PLT32	exp-0x4
+     b51:	movsd  0x0(%rip),%xmm1        # b59 <__mo_fsd_MOD_calculate_fsd_mod+0xb59>
+			b55: R_X86_64_PC32	.rodata+0x5c
+     b59:	mulsd  %xmm1,%xmm0
+     b5d:	movsd  %xmm0,-0x140(%rbp)
+     b65:	mov    -0x34(%rbp),%eax
+     b68:	cltq   
+     b6a:	imul   -0x1e0(%rbp),%rax
+     b72:	mov    -0x1f0(%rbp),%rdi
+     b79:	lea    (%rdi,%rax,1),%rdx
+     b7d:	mov    -0x38(%rbp),%eax
+     b80:	cltq   
+     b82:	add    %rax,%rdx
+     b85:	mov    0x40(%rbp),%rax
+     b89:	movsd  (%rax,%rdx,8),%xmm1
+     b8e:	movsd  0x0(%rip),%xmm0        # b96 <__mo_fsd_MOD_calculate_fsd_mod+0xb96>
+			b92: R_X86_64_PC32	.rodata+0x64
+     b96:	maxsd  %xmm1,%xmm0
+== mo_fsd.o <__mo_fsd_MOD_calculate_fsd_mod> mo_fsd.f90:220
+     e6f:	mov    -0x230(%rbp),%rbx
+     e76:	lea    (%rbx,%rax,1),%rdx
+     e7a:	mov    -0x38(%rbp),%eax
+     e7d:	cltq   
+     e7f:	add    %rax,%rdx
+     e82:	mov    0x20(%rbp),%rax
+     e86:	movsd  (%rax,%rdx,8),%xmm1
+     e8b:	mov    -0x34(%rbp),%eax
+     e8e:	cltq   
+     e90:	imul   -0x290(%rbp),%rax
+     e98:	mov    -0x240(%rbp),%rsi
+     e9f:	lea    (%rsi,%rax,1),%rdx
+     ea3:	mov    -0x38(%rbp),%eax
+     ea6:	cltq   
+     ea8:	add    %rax,%rdx
+     eab:	mov    0x28(%rbp),%rax
+     eaf:	movsd  (%rax,%rdx,8),%xmm0
+     eb4:	addsd  %xmm1,%xmm0
+     eb8:	movapd %xmm0,%xmm1
+     ebc:	movsd  0x0(%rip),%xmm0        # ec4 <__mo_fsd_MOD_calculate_fsd_mod+0xec4>
+			ec0: R_X86_64_PC32	.rodata+0xc
+     ec4:	mulsd  %xmm0,%xmm1
+     ec8:	movsd  0x0(%rip),%xmm0        # ed0 <__mo_fsd_MOD_calculate_fsd_mod+0xed0>
+			ecc: R_X86_64_PC32	.rodata+0x14
+     ed0:	minsd  %xmm0,%xmm1
+== mo_fsd.o <__mo_fsd_MOD_calculate_fsd_mod> mo_fsd.f90:220
+     e7d:	cltq   
+     e7f:	add    %rax,%rdx
+     e82:	mov    0x20(%rbp),%rax
+     e86:	movsd  (%rax,%rdx,8),%xmm1
+     e8b:	mov    -0x34(%rbp),%eax
+     e8e:	cltq   
+     e90:	imul   -0x290(%rbp),%rax
+     e98:	mov    -0x240(%rbp),%rsi
+     e9f:	lea    (%rsi,%rax,1),%rdx
+     ea3:	mov    -0x38(%rbp),%eax
+     ea6:	cltq   
+     ea8:	add    %rax,%rdx
+     eab:	mov    0x28(%rbp),%rax
+     eaf:	movsd  (%rax,%rdx,8),%xmm0
+     eb4:	addsd  %xmm1,%xmm0
+     eb8:	movapd %xmm0,%xmm1
+     ebc:	movsd  0x0(%rip),%xmm0        # ec4 <__mo_fsd_MOD_calculate_fsd_mod+0xec4>
+			ec0: R_X86_64_PC32	.rodata+0xc
+     ec4:	mulsd  %xmm0,%xmm1
+     ec8:	movsd  0x0(%rip),%xmm0        # ed0 <__mo_fsd_MOD_calculate_fsd_mod+0xed0>
+			ecc: R_X86_64_PC32	.rodata+0x14
+     ed0:	minsd  %xmm0,%xmm1
+     ed4:	movsd  0x0(%rip),%xmm0        # edc <__mo_fsd_MOD_calculate_fsd_mod+0xedc>
+			ed8: R_X86_64_PC32	.rodata+0xc4
+     edc:	maxsd  %xmm1,%xmm0
+== mo_fsd.o <__mo_fsd_MOD_calculate_fsd_mod> mo_fsd.f90:222
+     ec8:	movsd  0x0(%rip),%xmm0        # ed0 <__mo_fsd_MOD_calculate_fsd_mod+0xed0>
+			ecc: R_X86_64_PC32	.rodata+0x14
+     ed0:	minsd  %xmm0,%xmm1
+     ed4:	movsd  0x0(%rip),%xmm0        # edc <__mo_fsd_MOD_calculate_fsd_mod+0xedc>
+			ed8: R_X86_64_PC32	.rodata+0xc4
+     edc:	maxsd  %xmm1,%xmm0
+     ee0:	movsd  %xmm0,-0x128(%rbp)
+     ee8:	mov    -0x34(%rbp),%eax
+     eeb:	cltq   
+     eed:	imul   -0x298(%rbp),%rax
+     ef5:	mov    -0x250(%rbp),%rbx
+     efc:	lea    (%rbx,%rax,1),%rdx
+     f00:	mov    -0x38(%rbp),%eax
+     f03:	cltq   
+     f05:	add    %rax,%rdx
+     f08:	mov    0x18(%rbp),%rax
+     f0c:	movsd  (%rax,%rdx,8),%xmm1
+     f11:	movsd  0x0(%rip),%xmm0        # f19 <__mo_fsd_MOD_calculate_fsd_mod+0xf19>
+			f15: R_X86_64_PC32	.rodata+0xcc
+     f19:	mulsd  %xmm1,%xmm0
+     f1d:	movsd  %xmm0,-0x160(%rbp)
+     f25:	movsd  -0x160(%rbp),%xmm1
+     f2d:	movsd  0x0(%rip),%xmm0        # f35 <__mo_fsd_MOD_calculate_fsd_mod+0xf35>
+			f31: R_X86_64_PC32	.rodata+0xd4
+     f35:	minsd  %xmm0,%xmm1
+== mo_fsd.o <__mo_fsd_MOD_calculate_fsd_mod> mo_fsd.f90:222
+     ed4:	movsd  0x0(%rip),%xmm0        # edc <__mo_fsd_MOD_calculate_fsd_mod+0xedc>
+			ed8: R_X86_64_PC32	.rodata+0xc4
+     edc:	maxsd  %xmm1,%xmm0
+     ee0:	movsd  %xmm0,-0x128(%rbp)
+     ee8:	mov    -0x34(%rbp),%eax
+     eeb:	cltq   
+     eed:	imul   -0x298(%rbp),%rax
+     ef5:	mov    -0x250(%rbp),%rbx
+     efc:	lea    (%rbx,%rax,1),%rdx
+     f00:	mov    -0x38(%rbp),%eax
+     f03:	cltq   
+     f05:	add    %rax,%rdx
+     f08:	mov    0x18(%rbp),%rax
+     f0c:	movsd  (%rax,%rdx,8),%xmm1
+     f11:	movsd  0x0(%rip),%xmm0        # f19 <__mo_fsd_MOD_calculate_fsd_mod+0xf19>
+			f15: R_X86_64_PC32	.rodata+0xcc
+     f19:	mulsd  %xmm1,%xmm0
+     f1d:	movsd  %xmm0,-0x160(%rbp)
+     f25:	movsd  -0x160(%rbp),%xmm1
+     f2d:	movsd  0x0(%rip),%xmm0        # f35 <__mo_fsd_MOD_calculate_fsd_mod+0xf35>
+			f31: R_X86_64_PC32	.rodata+0xd4
+     f35:	minsd  %xmm0,%xmm1
+     f39:	movsd  0x0(%rip),%xmm0        # f41 <__mo_fsd_MOD_calculate_fsd_mod+0xf41>
+			f3d: R_X86_64_PC32	.rodata+0xcc
+     f41:	maxsd  %xmm1,%xmm0
+== mo_fsd.o <__mo_fsd_MOD_calculate_fsd_mod> mo_fsd.f90:256
+    11b9:	mov    -0x34(%rbp),%eax
+    11bc:	cltq   
+    11be:	imul   -0x1c0(%rbp),%rax
+    11c6:	mov    -0x1f8(%rbp),%rcx
+    11cd:	lea    (%rcx,%rax,1),%rdx
+    11d1:	mov    -0x38(%rbp),%eax
+    11d4:	cltq   
+    11d6:	add    %rax,%rdx
+    11d9:	addsd  %xmm1,%xmm0
+    11dd:	mov    0x78(%rbp),%rax
+    11e1:	movsd  %xmm0,(%rax,%rdx,8)
+    11e6:	movsd  0x0(%rip),%xmm0        # 11ee <__mo_fsd_MOD_calculate_fsd_mod+0x11ee>
+			11ea: R_X86_64_PC32	.rodata+0x64
+    11ee:	mov    -0x34(%rbp),%eax
+    11f1:	cltq   
+    11f3:	mov    -0x1c0(%rbp),%rcx
+    11fa:	imul   %rcx,%rax
+    11fe:	mov    -0x1f8(%rbp),%rbx
+    1205:	lea    (%rbx,%rax,1),%rdx
+    1209:	mov    -0x38(%rbp),%eax
+    120c:	cltq   
+    120e:	add    %rax,%rdx
+    1211:	mov    0x78(%rbp),%rax
+    1215:	movsd  (%rax,%rdx,8),%xmm1
+    121a:	maxsd  %xmm0,%xmm1
+== mo_fsd.o <__mo_fsd_MOD_calculate_fsd_mod> mo_fsd.f90:256
+    11c6:	mov    -0x1f8(%rbp),%rcx
+    11cd:	lea    (%rcx,%rax,1),%rdx
+    11d1:	mov    -0x38(%rbp),%eax
+    11d4:	cltq   
+    11d6:	add    %rax,%rdx
+    11d9:	addsd  %xmm1,%xmm0
+    11dd:	mov    0x78(%rbp),%rax
+    11e1:	movsd  %xmm0,(%rax,%rdx,8)
+    11e6:	movsd  0x0(%rip),%xmm0        # 11ee <__mo_fsd_MOD_calculate_fsd_mod+0x11ee>
+			11ea: R_X86_64_PC32	.rodata+0x64
+    11ee:	mov    -0x34(%rbp),%eax
+    11f1:	cltq   
+    11f3:	mov    -0x1c0(%rbp),%rcx
+    11fa:	imul   %rcx,%rax
+    11fe:	mov    -0x1f8(%rbp),%rbx
+    1205:	lea    (%rbx,%rax,1),%rdx
+    1209:	mov    -0x38(%rbp),%eax
+    120c:	cltq   
+    120e:	add    %rax,%rdx
+    1211:	mov    0x78(%rbp),%rax
+    1215:	movsd  (%rax,%rdx,8),%xmm1
+    121a:	maxsd  %xmm0,%xmm1
+    121e:	movsd  0x0(%rip),%xmm0        # 1226 <__mo_fsd_MOD_calculate_fsd_mod+0x1226>
+			1222: R_X86_64_PC32	.rodata+0xfc
+    1226:	minsd  %xmm1,%xmm0
+call mo_fsd.o <__mo_fsd_MOD_calculate_fsd_mod> mo_fsd.f90:106: malloc x1
+call mo_fsd.o <__mo_fsd_MOD_calculate_fsd_mod> mo_fsd.f90:104: malloc x1
+call mo_fsd.o <__mo_fsd_MOD_calculate_fsd_mod> mo_fsd.f90:152: pow x1
+call mo_fsd.o <__mo_fsd_MOD_calculate_fsd_mod> mo_fsd.f90:190: __powidf2 x1
+call mo_fsd.o <__mo_fsd_MOD_calculate_fsd_mod> mo_fsd.f90:192: exp x1
+call mo_fsd.o <__mo_fsd_MOD_calculate_fsd_mod> mo_fsd.f90:198: pow x3
+call mo_fsd.o <__mo_fsd_MOD_calculate_fsd_mod> mo_fsd.f90:217: pow x3
+call mo_fsd.o <__mo_fsd_MOD_calculate_fsd_mod> mo_fsd.f90:223: pow x2
+call mo_fsd.o <__mo_fsd_MOD_calculate_fsd_mod> mo_fsd.f90:104: free x1
+call mo_fsd.o <__mo_fsd_MOD_calculate_fsd_mod> mo_fsd.f90:106: free x1
+call mo_thdyn_functions.o <__mo_thdyn_functions_MOD_sat_pres_water> mo_thdyn_functions.f90:103: exp x1
