@@ -622,6 +622,7 @@ def mpas_acoustic_substeps(
     terrain: bool | None = None,
     return_mass_flux: bool = False,
     theta_eval: jax.Array | None = None,
+    rho_eval: jax.Array | None = None,
 ) -> (MPASNonHydrostaticState
       | tuple[MPASNonHydrostaticState, jax.Array]):
     """Forward-backward acoustic substeps on MPAS.
@@ -636,7 +637,9 @@ def mpas_acoustic_substeps(
 
     ``theta_coefs`` is ``mpas_advection_coefficients(mesh)``; ``theta_eval``
     the theta' the horizontal edge values are reconstructed from (the RK
-    stage's evaluation state; default the input state).
+    stage's evaluation state; default the input state). ``rho_eval`` is the
+    evaluation state's rho' (default the input state's), at which the
+    rho*theta source of an in-loop slow tendency is formed once per stage.
 
     ``return_mass_flux=True`` also returns the time-integrated horizontal
     mass flux ``sum dt_s J_edge rho_edge u`` [kg/m^2] (nEdges, nlev), the
@@ -679,6 +682,21 @@ def mpas_acoustic_substeps(
     if euler_config.K_h > 0:
         grad_theta = gradient_edge_3d(theta_p_eval, mesh)
 
+    # MPAS-A adds the large-step tendencies in every acoustic substep
+    # (``config.slow_in_acoustic``, the ws_rk3 split), each in its own
+    # update: wind with the pressure force (forward), density and
+    # rho*theta with the flux divergences (backward); otherwise the caller
+    # has added them once before the substeps.
+    slow_in_loop = getattr(config, "slow_in_acoustic", False)
+    if slow_in_loop:
+        s_u, s_w, s_theta, s_rho = (f.astype(dtype) for f in (
+            slow_tend.u.data, slow_tend.w.data,
+            slow_tend.theta_prime.data, slow_tend.rho_prime.data))
+        # d(rho theta)/dt of the slow tendency, frozen at the evaluation
+        # state for the whole stage (MPAS-A tend_rt)
+        rho_e = rho_0 + (rho_p if rho_eval is None else rho_eval.astype(dtype))
+        s_rt = rho_e * s_theta + (theta_0 + theta_p_eval) * s_rho
+
     def substep_body(i, carry):
         u_c, w_c, theta_p_c, rho_p_c, flux_c = carry
 
@@ -715,6 +733,8 @@ def mpas_acoustic_substeps(
         if terrain:
             buoy = buoyancy_coefficient(theta_0, gravity=g) * theta_b
             du_dt = du_dt + slope_e * 0.5 * (buoy[c1] + buoy[c2])
+        if slow_in_loop:
+            du_dt = du_dt + s_u
         u_new = u_c + dt_s * du_dt
 
         # Exner gradient at half levels
@@ -732,6 +752,8 @@ def mpas_acoustic_substeps(
             + buoyancy
         )
 
+        if slow_in_loop:              # MPAS-A: tend_rw at inner interfaces only
+            dw_dt_inner = dw_dt_inner + s_w[:, 1:-1]
         w_new = w_c.at[:, 1:-1].set(
             w_c[:, 1:-1] + dt_s * dw_dt_inner
         )
@@ -761,6 +783,8 @@ def mpas_acoustic_substeps(
         div_h, div_h_theta = div[:, :nlev], div[:, nlev:]
 
         rho_p_new = rho_p_c - dt_s * (vert_div + div_h) / J[:, None]
+        if slow_in_loop:
+            rho_p_new = rho_p_new + dt_s * s_rho
 
         # --- Backward: update theta' ---
         # (J rho theta)_new - (J rho theta) = -dt_s (div_h_theta + vert_theta),
@@ -771,6 +795,11 @@ def mpas_acoustic_substeps(
         vert_theta = (rho_w_theta[:, :-1] - rho_w_theta[:, 1:]) / dz
         theta_p_new = theta_p_c - dt_s / (J[:, None] * (rho_0 + rho_p_new)) * (
             div_h_theta + vert_theta - theta_raw * (div_h + vert_div))
+        if slow_in_loop:
+            # rho*theta gains dt_s * s_rt; theta_raw * s_rho of it is already
+            # in rho_new
+            theta_p_new = theta_p_new + dt_s * (
+                s_rt - theta_raw * s_rho) / (rho_0 + rho_p_new)
 
         return (u_new, w_new, theta_p_new, rho_p_new,
                 flux_c + dt_s * mass_flux)
@@ -790,7 +819,9 @@ def mpas_acoustic_substeps(
         theta_prime=state.theta_prime.replace(data=theta_p_final),
         rho_prime=state.rho_prime.replace(data=rho_p_final),
         phis=state.phis,
-        tracers=state.tracers,
+        tracers=(state.tracers.replace(data=state.tracers.data + (
+            n_substeps * dt_s) * slow_tend.tracers.data) if slow_in_loop
+                 else state.tracers),
     )
     return (out, flux_sum) if return_mass_flux else out
 
@@ -963,9 +994,12 @@ class MPASCompressibleEulerModel(IntegrationMixin):
         hail_slot = options.get("q_h")
         if hail_slot is not None and hail_slot not in config.condensate_slots:
             config = config._replace(condensate_slots=config.condensate_slots + (hail_slot,))
+        # ws_rk3 is the MPAS-A split: the slow tendency enters every
+        # acoustic substep, as in atm_advance_acoustic_step.
         se_config = SplitExplicitConfig(
             n_substeps=config.n_acoustic_substeps,
             outer_integrator=config.outer_integrator,
+            slow_in_acoustic=config.outer_integrator.lower() == "ws_rk3",
         )
         conservative = (state.tracers.data.ndim == 3
                         and state.tracers.data.shape[-1] > 0)
@@ -1026,6 +1060,7 @@ class MPASCompressibleEulerModel(IntegrationMixin):
                 self._hc_dyn, self.terrain_metric, config, self.mesh,
                 self._theta_coefs, terrain=self._terrain, return_mass_flux=True,
                 theta_eval=eval_state.theta_prime.data,
+                rho_eval=eval_state.rho_prime.data,
             )
 
         # RK blends act on rho*theta' and rho*tracer, theta' riding as the last

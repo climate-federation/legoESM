@@ -67,6 +67,7 @@ def _wet(state):
 @pytest.mark.parametrize("wet", [False, True])
 @pytest.mark.parametrize("extra", [
     {}, {"outer_integrator": "ssp_rk34"},
+    {"outer_integrator": "ws_rk3", "n_acoustic_substeps": 24},
     {"fix_mass": True, "anchor_mass_to_initial": True}])
 def test_energy_closes_over_mountain_with_damping(wet, extra):
     rel = {}
@@ -161,7 +162,7 @@ SOURCES = {"heat": ("theta_prime", 1.0e-3), "vapour": ("tracers", 1.0e-7),
            "air": ("rho_prime", 1.0e-7), "wind": ("u", 1.0e-3)}
 
 
-@pytest.mark.parametrize("integrator", ["ssp_rk3", "ssp_rk34"])
+@pytest.mark.parametrize("integrator", ["ssp_rk3", "ssp_rk34", "ws_rk3"])
 @pytest.mark.parametrize("name", SOURCES)
 def test_physics_work_is_kept(name, integrator):
     """The energy a physics source brings stays in; the fixer must not undo it.
@@ -170,7 +171,9 @@ def test_physics_work_is_kept(name, integrator):
     """
     field, rate = SOURCES[name]
     model, state = _tc2a(3, 12, cfg={**DAMPED, "outer_integrator": integrator,
-                                     "condensate_slots": (1,)})
+                                     "condensate_slots": (1,),
+                                     **({"n_acoustic_substeps": 24}
+                                        if integrator == "ws_rk3" else {})})
     state = _wet(state)
 
     def source(s):
