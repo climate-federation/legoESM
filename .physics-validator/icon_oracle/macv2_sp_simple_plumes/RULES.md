@@ -100,9 +100,13 @@ Wavelengths at kernel level: 300, 550, 700 minus one step, 700, 700 plus one ste
 Background optics for the mixing: uniform random optical depth in [0, 0.3], single-scattering albedo in [0.7, 1],
 asymmetry in [0.5, 0.8]; columns 0 and 1 are all zero.
 
-Harness rules: the block is declared with 3 extra columns (`jcs = 2`); unused input columns hold NaN; every output
-is prefilled with -777; the run stops if ICON writes outside `jcs:jce`, leaves an active value unwritten, or
-returns a non-finite value or one of fill-value size (>= 1e30). Only the active columns are banked.
+Harness rules: the block is declared with 3 extra columns (`jcs = 2`); unused input columns hold NaN; every
+output buffer is prefilled with -777 outside `jcs:jce`, and the run stops if ICON writes there or returns a
+non-finite value or one of fill-value size (>= 1e30). Pure outputs (time weights of both variants, `aod_550`,
+`dNovrN`, wavelength profiles, geometry factors, `cloud_num_fac`, `x_cdnc`) are prefilled inside `jcs:jce` too (the
+AES geometry factors with -99999, the AES module time weights through the wrapper), so a value ICON does not
+assign is detected. The optics arrays of the two interfaces are `INTENT(INOUT)` and enter with the background: an
+assignment ICON skipped there would not be detected by a prefill. Only the active columns are banked.
 
 Stop cases (dates outside the table) run in their own process, because ICON stops the model:
 `banked/abort_cases.txt`. Nine cases; each must stop with ICON's own message
@@ -124,8 +128,8 @@ ICON returned. Shapes are ICON's Fortran index order: `par_*` per plume `(9,)`, 
 | `in_zf`, `in_dz_td` | (36, 16) | interface inputs, **index 0 = top level** (ICON's model order) |
 | `in_bg_aod/ssa/asy`, `out_*_add_aod/ssa/asy` | (36, 16, 18) | optics at the interfaces, **index 0 = lowest level** (ICON's `_vr` arrays are mixed directly with the bottom-up plume profile, NWP :617-634, AES :631-647) |
 | `in_wv1`, `in_wv2` | (18,) | band limits [cm-1] |
-| `in_dates_nwp`, `in_dates_aes` | (n, 4) | year, day of year, days in year, seconds in the day |
-| `in_aes_year_fr` | (743,) | fractional year given to the AES kernels |
+| `in_dates_nwp`, `in_dates_aes` | (744, 4) and (743, 4) real; (748, 4) and (746, 4) synthetic | year, day of year, days in year, seconds in the day |
+| `in_aes_year_fr` | (743,) real, (746,) synthetic | fractional year given to the AES kernels |
 | `out_nwp_time_weight`, `_bg`; `out_aes_time_weight`, `_bg` | (n, 2, 9) | per date, (feature, plume) |
 | `out_nwp_aod_550` | (3, 36, 16, 9) | per kernel date; 550 nm optical depth per level (index 0 = lowest) and plume |
 | `out_nwp_dnovrn`, `out_aes_dnovrn` | (3, 36) | per kernel date |
@@ -138,7 +142,12 @@ Other banked files: `manifest.txt` (all source shas, compiler, flags, glibc, CPU
 sha256, harness sha256, the `prepare:` lines, sha256 of the banked `.npz`), `coverage.txt`, `abort_cases.txt`,
 `libm_sites.txt`. Size: `real.npz` 842492, `synthetic.npz` 940794, `clamp.npz` 17072 bytes; 1.8 MB in all.
 
-## Results (job 11922682 on commit 6dbc17c4ec, log `icon_port_jobs/scope2/macv2_sp_simple_plumes/oracle_11922682.log`)
+## Results
+
+The bank was written by job 11922682 (commit 6dbc17c4ec, log
+`icon_port_jobs/scope2/macv2_sp_simple_plumes/oracle_11922682.log`). Later jobs rebuild everything and must
+reproduce it: job 11922709 (commit 1e18c9d557) printed `banked: RESULT compare BITWISE (170 arrays, 3 files)`.
+The lines below are quoted from these two logs.
 
 - `RESULT compare BITWISE (170 arrays, 3 files)` for oracle against the `-fdefault-real-8` control. The two
   libraries are byte-identical (`built oracle: cc91e844817a8d73`, `built r8: cc91e844817a8d73`): the flag does not
@@ -157,6 +166,9 @@ sha256, harness sha256, the `prepare:` lines, sha256 of the banked `.npz`), `cov
 - `AES: the interface (its own year fraction) and the kernel (banked aes_year_fr) select bitwise equal time
   weights on 740 dates` (real; 743 synthetic).
 - `AES f3 == f1 and f4 == f2 bitwise: True`.
+- `negative zeros in the NWP aod_550: 0 of 15552 values` (real), `3 of 15552 values` (synthetic: the level at
+  `z = -0.0` with `beta_a(2) = 2`); kernel `dNovrN` between 1.0 and 1.376787926348695 (real) and up to
+  1.394055983020454 (synthetic).
 - Both interfaces return the background unchanged for a date in 1850; the AES interface does not write `x_cdnc`
   then. This also holds for the synthetic table, whose 1850 weights are not zero: the skip is the year test
   (`year > 1850`), not the weight.
@@ -176,7 +188,7 @@ None is tested by a port yet: stage B tests them on the bank and revises them on
 | T4 | `EXP`, `LOG`, `SIN`, `COS`; `SQRT(lfactor)` | glibc calls; `sqrtsd` inline | glibc hooks for `exp`, `log`, `sin`, `cos` in the compare; `jnp.sqrt` |
 | T5 | `MIN`/`MAX` (one `minsd`/`maxsd` per call; which operand wins a tie or a NaN is per site) | gfortran 10.2 -O0 | NWP :313 `eta = (0.0 > q) ? 0.0 : q`, then `(1.0 < eta) ? 1.0 : eta`, `q = z/15000`; AES :314 `m = (1.0 < q) ? 1.0 : q`, then `(0.0 > m) ? 0.0 : m`. Both give `-0.0` for `z = -0.0` (pinned by 3 negative zeros in the synthetic `out_nwp_aod_550`). NWP :433 and AES :376 `lfactor = (q < 1.0) ? q : 1.0`, `q = 700/lambda`. NWP :773 `(x_ref > 1e-6) ? x_ref : 1e-6`; :774 `v = (fac > 0.1) ? fac : 0.1`, then `(3.0 < v) ? 3.0 : v` |
 | T6 | NWP week: `iyear = INT(year) - 1849`; `iweek = 1 + FLOOR(REAL(doy-1)/REAL(ndays)*ntimes)` | stop unless `1 <= iweek <= 52` and `1 <= iyear <= nyears`; `nyears` is the file's dimension | integer index from static inputs; out of range raises |
-| T7 | AES week: `year_fr = REAL(year) + ((REAL(doy) + REAL(secs)/86400)/REAL(ndays))`; `iyear = FLOOR(year_fr) - 1849`; `iweek = FLOOR((year_fr - FLOOR(year_fr))*ntimes) + 1` | no `doy - 1`: one day later than NWP, and any time on 31 December gives week 1 of the NEXT year; `nyears = 251` is a PARAMETER | as T6. The two variants agree on 635 of 743 dates (ad-hoc count on job 11922648; the log line comes with the next job) |
+| T7 | AES week: `year_fr = REAL(year) + ((REAL(doy) + REAL(secs)/86400)/REAL(ndays))`; `iyear = FLOOR(year_fr) - 1849`; `iweek = FLOOR((year_fr - FLOOR(year_fr))*ntimes) + 1` | no `doy - 1`: one day later than NWP, and any time on 31 December gives week 1 of the NEXT year; `nyears = 251` is a PARAMETER | as T6. Real table: `NWP and AES select bitwise equal time weights on 635 of the 743 common dates` (synthetic: 637 of 746) |
 | T8 | time weights: `tw(f,p) = year_weight(iyear,p) * ann_cycle(f,iweek,p)`, `tw_bg(f,p) = ann_cycle(f,iweek,p)` | | gather; Fortran `(feature, plume)`, `(year, plume)`, `(feature, week, plume)`, 1-based |
 | T9 | geometry: `dlat = lat - plume_lat`; `dlon = lon - plume_lon`; `dlon = dlon - SIGN(360, dlon)` if `ABS(dlon) > t`, `t = 260` for plume 1, else 180 | strict `>`; one wrap only; state independent | exact selection (`where`) |
 | T10 | widths: `a = 0.5/(MERGE(sig_lon_E, sig_lon_W, dlon > 0)**2)`, `b` likewise with `sig_lat_E/W` | chosen on the WRAPPED `dlon`; `dlon = 0` takes W | exact selection; `0.5/(s*s)` |
@@ -184,7 +196,7 @@ None is tested by a port yet: stage B tests them on the bank and revises them on
 | T12 | NWP `f1 = time_weight * ftr_weight * EXP(-(a*(lon1**2) + (b*(lat1**2))))` | left to right: `(tw*ftr)*exp` | NWP order |
 | T13 | AES `f1 = ftr_weight * EXP(-1._wp*(a*(lon1**2) + (b*(lat1**2))))`, cached; later `f1s = time_weight * f1` | `tw*(ftr*exp)`: not the NWP order; `f3 = f1`, `f4 = f2` bitwise (measured) | AES order; the cache test `f1(jcs,1) < 0` is state independent |
 | T14 | column weights `cw_an = f1*aod_spmx + f2*aod_spmx`; `cw_bg = f3*aod_fmbg + f4*aod_fmbg` | not factored | same |
-| T15 | profile: `prof(k) = (pow(eta, a-1) * pow(1-eta, b-1)) * dz(k)`; `beta_sum` summed from the lowest level up; NWP `prof = prof/beta_sum` if `z >= oro` else `0`; AES `prof = prof/beta_sum * z_beta`, `z_beta = MERGE(1, 0, z >= oro)` | the sum includes levels below `oro` | sequential sum over levels; the two forms differ only for non-finite `prof/beta_sum` |
+| T15 | profile: `prof(k) = (pow(eta, a-1) * pow(1-eta, b-1)) * dz(k)`; `beta_sum` summed from the lowest level up; NWP `prof = prof/beta_sum` if `z >= oro` else `0`; AES `prof = prof/beta_sum * z_beta`, `z_beta = MERGE(1, 0, z >= oro)` | the sum includes levels below `oro` | sequential sum over levels; one form per variant. Below the orography the forms differ for a non-finite quotient (AES keeps NaN, NWP writes 0) and in the sign of zero (a `-0.0` profile value stays `-0.0` in AES, becomes `+0.0` in NWP); neither case is in the bank (the AES per-plume value is a local) |
 | T16 | `aod_550(k,p) = prof(k)*cw_an`; `caod_sp += aod_550`; `caod_bg = 0.02`, `+= prof(k)*cw_bg` | plume loop outside, level loop inside, lowest level first | sequential sums in that order |
 | T17 | `dNovrN = LOG((1000*(caod_sp+caod_bg)) + 1)/LOG((1000*caod_bg) + 1)` | | same |
 | T18 | wavelength: `lfactor = MIN(1, 700/lambda)`; `ssa = (ssa550*lfactor**4)/((ssa550*lfactor**4) + ((1-ssa550)*lfactor))`; `asy = asy550*SQRT(lfactor)`; `aod_lmd = aod_550*EXP(-angstrom*LOG(lambda/550))` | per plume | same |
@@ -220,8 +232,9 @@ fixture run; K6: stop case `aes_add_2100_12_31`).
 - AES kernels called without `opt_use_acc` (opt :214, :294, :471, branch "absent"): no ICON caller omits it; the
   flag would be read uninitialised.
 - AES :219, the branch of `FLOOR` for a negative product: the product is never negative.
-- AES :619 and :629, four branches each: compiler-generated copy-back for the four pointer-array arguments
-  (`_gfortran_internal_pack` / `_unpack` are in the object; the arrays are contiguous, so no copy is made).
+- AES :619 and :629, four branches each: compiler-generated handling of a packed temporary for each of the four
+  pointer-array arguments (copy-back and free at :619, where the dummies are `INTENT(INOUT)`; free only at :629,
+  where they are `INTENT(IN)`). The arrays are contiguous, so no temporary is made and these branches are not taken.
 - In both `set_time_weight` the four range conditions are one branch at -O0. The stop cases make `iyear > nyears`,
   `iyear < 1`, NWP `iweek < 1` and `iweek > ntimes` true. AES `iweek > ntimes` is true only for a year fraction like
   -2**-55 (also `iyear < 1`); AES `iweek < 1` cannot be true.
@@ -269,6 +282,13 @@ Prompts and answers: `icon_port_jobs/scope2/macv2_sp_simple_plumes/voteA_prompt.
 | codex | two checks on omitted optional arguments could not fail | confirmed; removed |
 | GLM | `f3 == f1` would hide a mix-up of this and next year's weights | refuted: f1..f4 are geometry factors without time; the time weights are banked for 743 dates |
 | GLM | "background unchanged in 1850" holds only where `year_weight(1850) = 0` | refuted by the synthetic table (non-zero 1850 weights, background still unchanged): the skip is the year test |
+| codex review 1 (job 11922712, commit 1e18c9d557, `reviewA1_codex.out`: FIX) | the build check looked at `wp` only | confirmed; `run_oracle.load` requires `wp` = `rp` = 64 bit, and the AES size PARAMETER `nyears` must equal the file's dimension |
+| codex review 1 | the floor-sensitive ratio was only required to lie inside the limits | confirmed; it must now equal kernel `dNovrN(1851) / 1e-6` exactly (it does: 0.9853747388460443) |
+| codex review 1 | a Fortran `STOP` exits with status 0, so on a first run a table could be missing in all three builds unnoticed | confirmed as possible; the job requires each `.npz`, its result line and a fresh output directory |
+| codex review 1 | the prefill does not protect `INTENT(INOUT)` optics, and the AES time weights came from module storage | confirmed; the wrapper seeds the module weights with the caller's prefill; the limit for the optics is stated under "Harness rules" |
+| codex review 1 | bank table: synthetic has 746 AES dates; the banked manifest had no `.npz` hashes | confirmed; corrected, manifest taken from the proof job |
+| codex review 1 | T15: the two profile forms also differ in the sign of zero below the orography | confirmed by reading; reworded |
+| codex review 1 | AES :629 branches are not a copy-back (the dummies are `INTENT(IN)`) | confirmed; reworded |
 
 ## OPEN FOR COORDINATOR
 
@@ -283,8 +303,8 @@ Prompts and answers: `icon_port_jobs/scope2/macv2_sp_simple_plumes/voteA_prompt.
 3. **Where the port reads the parameter table at run time.** Stage A banks the table inside the fixtures only.
    ICON's file (18960 bytes, CC-BY-4.0) differs from the 20080-byte `MACv2.0-SP_v1.nc` staged under
    `data/cmip6_forcing/aerosol/raw_macv2sp` of the main checkout (not compared).
-4. **Which variant the repo uses when it is wired** (NWP or AES: they select different weeks on 108 of 743 dates
-   and AES reads the next year on 31 December). Not blocking: both are oracles and both can be ported.
+4. **Which variant the repo uses when it is wired** (NWP or AES: they select different weights on 108 of the 743
+   dates of the real table, and AES reads the next year on 31 December). Not blocking: both are oracles and both can be ported.
 5. **Inputs that only wiring can supply**: the host's shortwave band limits, the calendar numbers (O4), and for
    the droplet factor an external droplet-number climatology (ICON multiplies `ext_data%atm%cdnc`).
 

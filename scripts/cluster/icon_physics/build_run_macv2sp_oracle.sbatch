@@ -48,6 +48,7 @@ BANDS=$ICON/data/rrtmgp-gas-sw-g112.nc
 [ -z "$(git -C "$IM" status --porcelain --untracked-files=no)" ] || { echo "iconmath dirty"; exit 2; }
 [ "$(git -C "$FS" rev-parse HEAD)" = "$FS_SHA" ] || { echo "fortran-support not at $FS_SHA"; exit 2; }
 [ -z "$(git -C "$FS" status --porcelain --untracked-files=no)" ] || { echo "fortran-support dirty"; exit 2; }
+[ ! -e "$OUT" ] || { echo "output directory $OUT exists already"; exit 2; }
 mkdir -p "$OUT"
 : > "$OUT/failures.txt"
 fail() { echo "GATE FAILED: $*" | tee -a "$OUT/failures.txt"; }
@@ -92,6 +93,8 @@ for n in oracle r8 cov; do
   for t in real synthetic clamp; do
     $PY "$PV/run_oracle.py" fixtures "$OUT/build/$n/liboracle.so" "$OUT/fix_$n" "$t" "$TABLE" "$BANDS" 2>&1 \
       | tee -a "$OUT/fix_$n.log" || fail "fixtures $n $t"
+    # a Fortran STOP ends the process with status 0: require the file and the result line
+    [ -s "$OUT/fix_$n/$t.npz" ] && grep -q "^RESULT fixtures $t:" "$OUT/fix_$n.log" || fail "no fixture $n $t"
   done
   $PY "$PV/run_oracle.py" aborts "$OUT/build/$n/liboracle.so" "$OUT/abort_cases_$n.txt" "$TABLE" 2>&1 \
     | tee "$OUT/aborts_$n.log" || fail "abort cases $n"

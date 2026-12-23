@@ -147,6 +147,8 @@ CONTAINS
   SUBROUTINE oracle_aes_time_weight(year_fr, tw, tw_bg) BIND(C, name="oracle_aes_time_weight")
     REAL(c_double), VALUE :: year_fr
     REAL(c_double), INTENT(INOUT) :: tw(nfeatures, nplumes), tw_bg(nfeatures, nplumes)
+    aes_time_weight = tw       ! the caller's prefill: a weight ICON does not assign stays recognisable
+    aes_time_weight_bg = tw_bg
     CALL aes_set_time_weight(year_fr, opt_use_acc=.FALSE.)
     tw = aes_time_weight
     tw_bg = aes_time_weight_bg
@@ -192,6 +194,8 @@ CONTAINS
     bc_spl_field(1)%aer_sp_f2(:, :, 1) = f2
     bc_spl_field(1)%aer_sp_f3(:, :, 1) = f3
     bc_spl_field(1)%aer_sp_f4(:, :, 1) = f4
+    aes_time_weight = tw       ! the caller's prefill, as in oracle_aes_time_weight
+    aes_time_weight_bg = tw_bg
     dt => new_dt(date)
     IF (with_x /= 0) THEN
       CALL add_bc_aeropt_splumes_opt(1, jcs, jce, nproma, nlev, 1, nb, dt, zf, dz, z_sfc, wv1, wv2, aod, ssa, asy, &

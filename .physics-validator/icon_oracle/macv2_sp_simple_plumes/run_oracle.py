@@ -58,7 +58,7 @@ def load(lib_path):
     lib = ctypes.CDLL(str(lib_path))
     info = (I * 6)()
     lib.oracle_info(info)
-    if list(info)[:1] != [64] or list(info)[2:5] != [NP, NF, fx.NTIMES]:
+    if list(info)[:5] != [64, 64, NP, NF, fx.NTIMES]:       # the oracle is the wp = rp = 64 bit build
         raise SystemExit(f"unexpected build: wp bits, rp bits, nplumes, nfeatures, ntimes, nyears = {list(info)}")
     return lib, list(info)
 
@@ -182,8 +182,9 @@ def run_table(lib, name, table, nyears, host_limits):
         out["nwp_dnovrn"] = np.stack([active(case.nwp_plume(*tw)[1], case.ncol, "nwp_plume") for tw in tws])
         ins["kernel_dates"] = np.array(fx.CLAMP_KERNEL_DATES, dtype=np.int32)
         fac, dn = out["cloud_num_fac"][:, 0], out["nwp_dnovrn"][:, 0]       # column 0: centre of plume 1
-        if not (fac[0] == 3.0 and fac[1] == 0.1 and 0.1 < fac[2] < 3.0 and fac[3] == 0.1
-                and dn[1] < 1e-6 and 1e-7 < dn[2] < 3e-6):
+        # fac[2]: the floor of NWP :773 is the denominator (kernel dNovrN of 1851 over 1e-6), inside the limits
+        if not (fac[0] == 3.0 and fac[1] == 0.1 and 0.1 < fac[2] < 3.0 and fac[2] == dn[2] / 1e-6
+                and fac[3] == 0.1 and dn[1] < 1e-6 and 1e-7 < dn[2] < 3e-6):
             raise SystemExit(f"clamp table does not bind as designed: fac {fac.tolist()} dNovrN {dn.tolist()}")
         notes.append(f"centre of plume 1: kernel dNovrN 2005 / 1850 / 1851 = {dn[0]!r} / {dn[1]!r} / {dn[2]!r}; "
                      f"cloud_num_fac for (local, reference) = (2005, 1850) {fac[0]!r}, (1850, 2005) {fac[1]!r}, "
@@ -293,6 +294,8 @@ def fixtures_mode(lib_path, outdir, name, table_nc, bands_nc):
 
     lib, info = load(lib_path)
     real, nyears = fx.read_table(table_nc)
+    if info[5] != nyears:
+        raise SystemExit(f"the AES size PARAMETER nyears = {info[5]} is not the file's years dimension {nyears}")
     if not all(np.isfinite(v).all() and (k == "year_weight" or np.abs(v).max() < fx.FILL_LIMIT)
                for k, v in real.items()):
         raise SystemExit("the parameter file holds non-finite or fill values outside year_weight")
