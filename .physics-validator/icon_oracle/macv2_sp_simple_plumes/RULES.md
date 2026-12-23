@@ -68,10 +68,11 @@ Three parameter tables, one process per table:
 - `real`: ICON's `data/MACv2.0-SP_v1.nc` (sha256 `57a68b18...`, 18960 bytes, licence CC-BY-4.0 per ICON's
   `REUSE.toml`). **Its `year_weight` is data for 167 years, 1850-2016, and the netCDF fill value 9.96921e36 for the
   84 years 2017-2100.** All dates of this table stay inside the years with data.
-- `synthetic`: the real table times deterministic factors, so that every plume, feature, week and year entry is
-  distinct (the real file has `angstrom = 2` and `asy550 = 0.63` for all nine plumes, so an index mix-up there
-  would be invisible). Plume positions are kept. `beta_a(2) = 2` exactly. The years 2017-2100 get a linear ramp, so
-  the year index is exercised up to 2100.
+- `synthetic`: the real table with deterministic factors and offsets, so that index mix-ups show (the real file
+  has `angstrom = 2` and `asy550 = 0.63` for all nine plumes). Asserted by the generator: the per-plume scalars
+  differ between plumes, east and west widths differ for every feature, the year weights of a plume differ between
+  all years, the annual cycle of a feature between all weeks. Plume positions are kept. `beta_a(2) = 2` exactly.
+  The years 2017-2100 get a linear ramp, so the year index is exercised up to 2100.
 - `clamp`: designed and unphysical (a plume of negative optical depth). It makes the guards of
   `cloud_num_scaling_factor` bind; only cloud-number outputs are banked from it.
 
@@ -140,25 +141,26 @@ ICON returned. Shapes are ICON's Fortran index order: `par_*` per plume `(9,)`, 
 
 Other banked files: `manifest.txt` (all source shas, compiler, flags, glibc, CPU, library sha256, input-file
 sha256, harness sha256, the `prepare:` lines, sha256 of the banked `.npz`), `coverage.txt`, `abort_cases.txt`,
-`libm_sites.txt`. Size: `real.npz` 842492, `synthetic.npz` 940794, `clamp.npz` 17072 bytes; 1.8 MB in all.
+`libm_sites.txt`. Size: `real.npz` 842492, `synthetic.npz` 947982, `clamp.npz` 17072 bytes; 1.8 MB in all.
 
 ## Results
 
-The bank was written by job 11922682 (commit 6dbc17c4ec, log
-`icon_port_jobs/scope2/macv2_sp_simple_plumes/oracle_11922682.log`). Later jobs rebuild everything and must
-reproduce it: job 11922709 (commit 1e18c9d557) printed `banked: RESULT compare BITWISE (170 arrays, 3 files)`.
-The lines below are quoted from these two logs.
+The bank was written by job 11922773 (commit 27ea2803a0, log
+`icon_port_jobs/scope2/macv2_sp_simple_plumes/oracle_11922773.log`); the lines below are quoted from that log.
+`real.npz` and `clamp.npz` are byte-identical to the ones first written by job 11922682; `synthetic.npz` was
+regenerated after the synthetic table changed (review 3). Every later job rebuilds everything and must reproduce
+the bank; the proof job is named in HANDOFF.
 
 - `RESULT compare BITWISE (170 arrays, 3 files)` for oracle against the `-fdefault-real-8` control. The two
-  libraries are byte-identical (`built oracle: cc91e844817a8d73`, `built r8: cc91e844817a8d73`): the flag does not
+  libraries are byte-identical (`built oracle: 2ebedc505bdc986e`, `built r8: 2ebedc505bdc986e`): the flag does not
   change the generated code (the one default-real literal found, `-1.` at opt :505-506, is exact in both kinds).
 - `RESULT compare BITWISE (170 arrays, 3 files)` for oracle against the coverage build.
 - `RESULT aborts ALL STOPPED: 9 cases` in each of the three builds.
 - `RESULT fixtures real: 29 oracle arrays, 155088 values`, `synthetic: 29 oracle arrays, 155376 values`,
   `clamp: 2 oracle arrays, 252 values`.
 - Real table: `cloud_num_fac min 0.728897 max 1.37194; values at the lower clamp 0.1: 0, at the upper clamp 3: 0,
-  of 216`. Synthetic: `min 0.726952 max 1.37561`, no limit reached either. The limits never bind with physical
-  tables on these columns.
+  of 216`. Synthetic: `min 0.726784 max 1.37593`, no limit reached either (252 values). The limits do not bind
+  with these two tables on these columns.
 - Clamp table, centre of plume 1: `kernel dNovrN 2005 / 1850 / 1851 = 1.0112103400556998 /
   3.4278270713879606e-15 / 9.853747388460442e-07`; `cloud_num_fac` for (local, reference) = (2005, 1850) `3.0`,
   (1850, 2005) `0.1`, (1851, 1850) `0.9853747388460443` (the 1e-6 floor is the denominator and the result lies
@@ -166,9 +168,14 @@ The lines below are quoted from these two logs.
 - `AES: the interface (its own year fraction) and the kernel (banked aes_year_fr) select bitwise equal time
   weights on 740 dates` (real; 743 synthetic).
 - `AES f3 == f1 and f4 == f2 bitwise: True`.
-- `negative zeros in the NWP aod_550: 0 of 15552 values` (real), `3 of 15552 values` (synthetic: the level at
-  `z = -0.0` with `beta_a(2) = 2`); kernel `dNovrN` between 1.0 and 1.376787926348695 (real) and up to
-  1.394055983020454 (synthetic).
+- `NWP aod_550: 0 negative zeros and 0 negative values among 15552` (real), `3 negative zeros and 0 negative
+  values among 15552` (synthetic: the level at `z = -0.0` with `beta_a(2) = 2`); kernel `dNovrN` between 1.0 and
+  1.376787926348695 (real) and up to 1.3944031900683713 (synthetic).
+- The two variants at kernel level on the one banked date where they select the same weights:
+  `kernel date (1851, 1, 365, 0): NWP and AES have the same time weights; their dNovrN is bitwise equal in 36 of 36
+  columns` (both tables of this bank). With the earlier synthetic table the same line read `35 of 36 columns,
+  largest difference 2.220446049250313e-16` (job 11922758): the two variants are NOT the same floating-point
+  expression (T12, T13), and equality on this bank's `dNovrN` does not show that one order serves both.
 - Both interfaces return the background unchanged for a date in 1850; the AES interface does not write `x_cdnc`
   then. This also holds for the synthetic table, whose 1850 weights are not zero: the skip is the year test
   (`year > 1850`), not the weight.
@@ -229,8 +236,9 @@ fixture run; K6: stop case `aes_add_2100_12_31`).
 
 ## UNCOVERED (not reached by any fixture)
 
-- AES kernels called without `opt_use_acc` (opt :214, :294, :471, branch "absent"): no ICON caller omits it; the
-  flag would be read uninitialised.
+- AES kernels called without `opt_use_acc` (opt :214, :294, :471, branch "absent"): no ICON caller omits it. In
+  this CPU build the flag is used only inside OpenACC directives (and passed on at :301), so the branch has no
+  numerical effect.
 - AES :219, the branch of `FLOOR` for a negative product: the product is never negative.
 - AES :619 and :629, four branches each: compiler-generated handling of a packed temporary for each of the four
   pointer-array arguments (copy-back and free at :619, where the dummies are `INTENT(INOUT)`; free only at :629,
@@ -297,6 +305,12 @@ Prompts and answers: `icon_port_jobs/scope2/macv2_sp_simple_plumes/voteA_prompt.
 | codex review 2 | the "negative zeros" note counted the sign bit, so a negative value would count too | confirmed; the note counts negative zeros and negative values separately |
 | codex review 2 | "the two variants are never banked on the same time weights" is wrong for 1851-01-01 | confirmed; the UNCOVERED entry is narrowed and the run reports the `dNovrN` comparison on that date |
 | codex review 2 | routine table: the AES cache test is on `f1(jcs, 1)`, not on the first element | confirmed; note corrected |
+| codex review 3 (job 11922759, commit aa42d1b099, `reviewA3_codex.out`: FIX) | any non-empty `FIRST_BANK` skipped the bank comparison | confirmed; only `FIRST_BANK=1` does |
+| codex review 3 | an ignored include file would pass the untracked-file check | confirmed as possible; the job refuses `splumes_memory_decl.inc` next to `shims.f90` explicitly |
+| codex review 3 | the synthetic year weights were not all distinct (plume 3: 1850 = 1851) | confirmed; offsets per year and per week added, what the table promises is asserted, `synthetic.npz` regenerated (changes the numbers voted in G6: codex's finding, the author agreed; GLM not reachable, HTTP 429) |
+| codex review 3 | the `dNovrN` comparison note called `a - b == 0` bitwise | confirmed; it compares bytes |
+| codex review 3 | "the flag would be read uninitialised" overstated for the CPU build | confirmed; reworded |
+| codex review 3 | the negative-zero count was quoted from a job older than the corrected counter | confirmed; quoted from job 11922773 |
 
 ## OPEN FOR COORDINATOR
 
@@ -337,10 +351,14 @@ Every choice below was made while implementing the voted design and then put to 
   `_icon2_macv2_sp_simple_plumes_job` (jobs); logs `icon_port_jobs/scope2/macv2_sp_simple_plumes/`;
   build output `_icon2_build/macv2_sp_simple_plumes/out_<job>`.
 - Done: oracle harness, three builds, banked fixtures, coverage, stop cases, routine table (all flags false).
-  Proof: job 11922682 (commit 6dbc17c4ec), lines quoted under "Results".
+  Bank written by job 11922773 (commit 27ea2803a0), lines quoted under "Results".
+  Proof that a fresh build reproduces the committed bank: pending at this commit (the job runs on it); the next commit fills it in.
 - Rerun: `sbatch -o <log> --export=ALL,WT=<job tree>,EXPECT_SHA=<its HEAD>
   scripts/cluster/icon_physics/build_run_macv2sp_oracle.sbatch` (about 4 minutes). It rebuilds, regenerates and
-  fails if the banked arrays or stop cases move.
+  fails if the banked arrays or stop cases are missing or move (`FIRST_BANK=1` skips that, for re-banking only).
+- Reviews: codex three rounds, each FIX, every finding acted on (table above); the fourth round is named in the
+  coordinator report. GLM voted in all three vote rounds and reviewed the fixture design (vote round 2); its
+  review of the final wrapper could not be obtained (HTTP 429 on four attempts).
 - Next (stage B): one JAX module with BOTH variants at the hard limit, compared bitwise on `real.npz`,
   `synthetic.npz` and `clamp.npz`, entry by entry (time weights, `aod_550`, `dNovrN`, wavelength profiles,
   geometry factors, interfaces, cloud-number factor); a one-site mutant; then RULE 5 for the switches listed above.
