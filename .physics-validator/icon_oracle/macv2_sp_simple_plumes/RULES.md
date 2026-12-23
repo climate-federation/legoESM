@@ -348,7 +348,17 @@ Prompts and answers: `icon_port_jobs/scope2/macv2_sp_simple_plumes/voteA_prompt.
 ## Choices of stage A
 
 Every choice below was made while implementing the voted design and then put to the vote
-(`voteG_prompt.md`, `voteG_codex.out`, job 11922697). VOTED: D1-D11, F1-F6, G1-G7. UNASKED: none known.
+(`voteG_prompt.md`, `voteG_codex.out`, job 11922697). VOTED: D1-D11, F1-F6, G1-G7.
+
+UNASKED (decided without a vote of all three; each can be reverted by the next stage):
+- U1 the two offsets added to the synthetic table after codex review 3 (`+ 1e-5` per year in `year_weight`,
+  `+ 1e-4` per week in `ann_cycle`). Codex asked for distinct year entries; the two numbers are the author's; GLM
+  was not reachable (HTTP 429). Revert: remove the offsets and regenerate `synthetic.npz` with `FIRST_BANK=1`.
+- U2 job hardening taken from codex review findings with the author's agreement only (GLM not asked): the exact
+  check `cloud_num_fac == dNovrN(1851)/1e-6` on the clamp table, the bank required unless `FIRST_BANK=1`, the
+  refusal of untracked files and of a stale include file next to the harness, the pinned sha256 of the two ICON
+  data files, `unset PYTHONOPTIMIZE`, the build check `wp = rp = 64 bit`. None changes a banked value.
+- U3 the file name `prepare.py` (the other harness file names follow the templates).
 
 | id | question | Claude | GLM | codex | result |
 |---|---|---|---|---|---|
