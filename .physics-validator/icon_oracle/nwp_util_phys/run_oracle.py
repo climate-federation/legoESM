@@ -90,7 +90,7 @@ def run_humidity(lib):
     ncol, nlev = fx["temp"].shape
     t, q, e, p = (F(fx[k]) for k in ("temp", "qv", "exner", "pres"))
     st = dict(itype_satpres_coeffs=np.array([1, 2], dtype=np.int32), sub_slev=3, sub_elev=10, sub_istart=3,
-              sub_iend=ncol - 2)
+              sub_iend=ncol - 5)
     sub = (st["sub_slev"], st["sub_elev"], st["sub_istart"], st["sub_iend"])
     out = {"vap_pres": filled(ncol, nlev)}
     lib.oracle_vap_pres(I(ncol * nlev), ptr(q), ptr(p), ptr(out["vap_pres"]))
@@ -220,9 +220,10 @@ def run_phytend(lib, name):
                                                                              "prec_con_d", "conv_tracer"))
          and (out["rain_con_rate_corr"][~cols] == SENT).all() and (out["snow_con_rate_corr"][~cols] == SENT).all(),
          "nothing is written outside the column range or above kstart_moist")
-    x = st["iextra"] - 1
-    gate((fx["tracer"][act][:, x] < 0.0).any() and out["tracer"][:, :, x].tobytes() == fx["tracer"][:, :, x].tobytes(),
-         "the tracer after the last moisture / number tracer is never touched")
+    x = slice(nt - st["nextra"], nt)          # the tracers after the last moisture / number tracer
+    gate(st["nextra"] == 0 or ((fx["tracer"][act][:, x] < 0.0).any(axis=0).all()
+                               and out["tracer"][:, :, x].tobytes() == fx["tracer"][:, :, x].tobytes()),
+         "the tracers after the last moisture / number tracer are never touched")
     changed = out["conv_tracer"] != fx["conv_tracer"]
     if st["lart"] and st["lart_conv"]:
         n = st["nconv_tracer"]
@@ -252,9 +253,12 @@ def _inversion(lib, fx, jktop, istart=1, iend=None):
 def run_inversion(lib):
     fx = fxm.inversion_inputs(seed=21)
     ncol, nlev = fx["z"].shape
-    st = dict(jktop=1, jkbot=nlev, partial_istart=3, partial_iend=ncol - 2)
+    st = dict(jktop=1, jkbot=nlev, partial_istart=3, partial_iend=ncol - 5)
+    inside = np.zeros(ncol, dtype=bool)
+    inside[st["partial_istart"] - 1:st["partial_iend"]] = True
     out = dict(zip(("k_inversion", "k_ent_zone"), _inversion(lib, fx, 1)))
-    out.update(zip(("partial_k_inversion", "partial_k_ent_zone"), _inversion(lib, fx, 1, 3, ncol - 2)))
+    out.update(zip(("partial_k_inversion", "partial_k_ent_zone"),
+                   _inversion(lib, fx, 1, st["partial_istart"], st["partial_iend"])))
     found = out["k_inversion"] < nlev
     print("  inversion: columns with an inversion, by engineered type 0..7:",
           [int(found[k::8].sum()) for k in range(8)], "of", ncol // 8, "each")
@@ -263,8 +267,9 @@ def run_inversion(lib):
     print("  inversion: columns whose k_inversion changes when qc is set to zero:",
           int((dry != out["k_inversion"]).sum()))
     gate((dry != out["k_inversion"]).any(), "cloud water is read (the liquid-water term decides a column)")
-    gate((out["partial_k_inversion"][[0, 1, -2, -1]] == ISENT).all(), "columns outside the range are not written")
-    gate((out["partial_k_inversion"][2:-2] == out["k_inversion"][2:-2]).all(), "partial range == full range inside")
+    for k in ("k_inversion", "k_ent_zone"):
+        gate((out[f"partial_{k}"][~inside] == ISENT).all(), "columns outside the range are not written")
+        gate((out[f"partial_{k}"][inside] == out[k][inside]).all(), "partial range == full range inside")
     return fx, st, out
 
 
@@ -304,7 +309,8 @@ def run_inversion_f32edge(lib):
     print("  inversion_f32edge: k_inversion", out["k_inversion"].tolist(), "k_ent_zone", out["k_ent_zone"].tolist(),
           f"lapse_lim float32 {fxm.INV_LIM32!r} double {fxm.INV_LIM64!r}")
     st = dict(jktop=1, jkbot=nlev, lapse_lim_float32=fxm.INV_LIM32, lapse_lim_float64=fxm.INV_LIM64,
-              strong_layer_upper_level=np.array([lv for lv, _ in fxm.F32EDGE_LEVELS], dtype=np.int32))
+              strong_layer_upper_level=np.array([c[0] for c in fxm.F32EDGE_COLUMNS], dtype=np.int32),
+              strong_layer_gradient=np.array([c[2] for c in fxm.F32EDGE_COLUMNS]))
     return fx, st, out
 
 
@@ -355,7 +361,7 @@ def r8_expected(name):
     if name.startswith("phytend_"):
         st = dict(fxm.PHYTEND_DEFAULT, **fxm.PHYTEND_CASES[name[len("phytend_"):]])
         if st["l2moment"] and st["conv"]:
-            return {"out_tracer": fxm.LAYOUTS[st["gscp"]]["iqni"] - 1}
+            return {"out_tracer": fxm.LAYOUTS[st["layout"] or st["gscp"]]["iqni"] - 1}
     return {}
 
 

@@ -141,41 +141,44 @@ def set_qn_inputs(seed=16, n=4096):
 # ---------------------------------------------------------------- tracer_add_phytend
 # init_tracer_settings, mo_advection_utils.f90:362-528.  iqv..iqs = 1..5 always; mass tracers are 1..iqm_max;
 # number tracers are iqni..ininact; gscp 8 adds the 132 SBM bins at 8..139.  0 = tracer absent.  ICON allows
-# further tracers after these (TKE, CO2, ...: iqt and up); every layout here carries ONE such extra tracer as
-# its last index, which the routine must never touch (review round 3).
+# further tracers after these (TKE, CO2, ...: iqt and up): a case appends `extra` (0, 1 or 2) such tracers,
+# which the routine must never touch (review rounds 3 and 4).
 LAYOUTS = {
-    1: dict(ntracer=6, iqm_max=5, nqtendphy=3),
-    2: dict(ntracer=7, iqm_max=6, nqtendphy=3),
-    3: dict(ntracer=8, iqm_max=5, nqtendphy=3, iqni=6, ininact=7),
-    4: dict(ntracer=15, iqm_max=7, nqtendphy=3, iqni=8, iqnr=9, iqns=10, iqnc=13, ininact=14),
-    7: dict(ntracer=17, iqm_max=9, nqtendphy=3, iqni=10, iqnr=11, iqns=12, iqnc=15, ininact=16),
-    8: dict(ntracer=147, iqm_max=7, nqtendphy=73, iqni=140, iqnr=141, iqns=142, iqnc=145, ininact=146),
+    1: dict(ntracer=5, iqm_max=5, nqtendphy=3),
+    2: dict(ntracer=6, iqm_max=6, nqtendphy=3),
+    3: dict(ntracer=7, iqm_max=5, nqtendphy=3, iqni=6, ininact=7),
+    4: dict(ntracer=14, iqm_max=7, nqtendphy=3, iqni=8, iqnr=9, iqns=10, iqnc=13, ininact=14),
+    7: dict(ntracer=16, iqm_max=9, nqtendphy=3, iqni=10, iqnr=11, iqns=12, iqnc=15, ininact=16),
+    8: dict(ntracer=146, iqm_max=7, nqtendphy=73, iqni=140, iqnr=141, iqns=142, iqnc=145, ininact=146),
 }
 NBIN = 132
 # name -> settings.  Defaults: convection on, no detrainment, accumulation on, kstart_moist 1, pdtime 600 s,
-# all columns.  Every switch is varied against at least one other (review rounds 1-3).
+# all columns, one extra tracer, tracer layout of the case's own inwp_gscp.  `layout` differs from `gscp` in a
+# nested set-up: ICON takes the layout of the highest inwp_gscp of all domains (mo_advection_utils.f90:384).
+# partial: 1 = columns 3..ncol-4 (8 columns: 2..6), 2 = columns 1..ncol-5 (a last, partly filled block).
+# Every switch is varied against at least one other (review rounds 1-4).
 PHYTEND_CASES = {
     "gscp1": dict(gscp=1),
     "gscp1_detrain": dict(gscp=1, ldetrain=1),
     "gscp2_kstart5_noacc": dict(gscp=2, kstart=5, lacc_avg=0),
     "gscp2_detrain": dict(gscp=2, ldetrain=1),
     "gscp2_detrain_partial": dict(gscp=2, ldetrain=1, partial=1),
-    "gscp3": dict(gscp=3),
-    "gscp3_detrain_zxiconv2_kstart5_partial": dict(gscp=3, ldetrain=1, zxiconv=2.0 * ZXICONV, kstart=5, partial=1),
-    "twomom": dict(gscp=4, l2moment=1),
-    "twomom_detrain_kstart5": dict(gscp=4, l2moment=1, ldetrain=1, kstart=5),
+    "gscp3": dict(gscp=3, extra=2),
+    "gscp3_detrain_zxiconv2_kstart5_partial": dict(gscp=3, ldetrain=1, zxiconv=2.0 * ZXICONV, kstart=5, partial=2),
+    "twomom": dict(gscp=4, l2moment=1, extra=0),
+    "twomom_detrain_kstart5": dict(gscp=4, l2moment=1, ldetrain=1, kstart=5, extra=2),
     "twomom_detrain_dt1": dict(gscp=4, l2moment=1, ldetrain=1, pdtime=1.0),
-    "twomom_lwf_detrain_partial": dict(gscp=7, l2moment=1, ldetrain=1, partial=1),
+    "twomom_gscp4_lwf_layout_detrain_partial": dict(gscp=4, layout=7, l2moment=1, ldetrain=1, partial=1),
     "sbm_noconv": dict(gscp=8, ncol=8, conv=0),
     "sbm_l2moment_kstart5_partial": dict(gscp=8, ncol=8, l2moment=1, kstart=5, partial=1),
-    "noconv_gscp3_kstart5_partial": dict(gscp=3, conv=0, kstart=5, partial=1),
+    "noconv_gscp3_kstart5_partial": dict(gscp=3, conv=0, kstart=5, partial=2),
     "noconv_twomom_detrain_art": dict(gscp=4, conv=0, l2moment=1, ldetrain=1, lart=1, lart_conv=1, nconv_tracer=2),
     "art1_kstart5_partial": dict(gscp=1, lart=1, lart_conv=1, nconv_tracer=1, kstart=5, partial=1),
     "art_noconvtr": dict(gscp=1, lart=1, lart_conv=0, nconv_tracer=2),
     "art_lartoff": dict(gscp=1, lart=0, lart_conv=1, nconv_tracer=2),
 }
 PHYTEND_DEFAULT = dict(conv=1, ldetrain=0, l2moment=0, lacc_avg=1, lart=0, lart_conv=0, nconv_tracer=0, kstart=1,
-                       pdtime=600.0, ncol=32, nlev=20, partial=0, zxiconv=ZXICONV)
+                       pdtime=600.0, ncol=32, nlev=20, partial=0, zxiconv=ZXICONV, extra=1, layout=0)
 
 
 def exact_cancel(x, dt):
@@ -198,8 +201,9 @@ def phytend_inputs(name):
     vapour coming in, or (pdtime 1) the 1e-20 arguments of set_qnr / set_qns.  Without convection
     there are tiny negative vapour values in every group."""
     st = dict(PHYTEND_DEFAULT, **PHYTEND_CASES[name])
-    lay = dict(dict(iqni=0, iqnr=0, iqns=0, iqnc=0, ininact=0), **LAYOUTS[st["gscp"]])
-    ncol, nlev, nt, dt, mmax = st["ncol"], st["nlev"], lay["ntracer"], st["pdtime"], lay["iqm_max"]
+    lay = dict(dict(iqni=0, iqnr=0, iqns=0, iqnc=0, ininact=0), **LAYOUTS[st["layout"] or st["gscp"]])
+    ncol, nlev, dt, mmax = st["ncol"], st["nlev"], st["pdtime"], lay["iqm_max"]
+    nt = lay["ntracer"] + st["extra"]
     rng = np.random.default_rng(1000 + sorted(PHYTEND_CASES).index(name))
     shp = (ncol, nlev)
     sig = (np.arange(nlev) + 0.5) / nlev                                     # 0 = model top
@@ -228,8 +232,9 @@ def phytend_inputs(name):
         num = tr[:, :, lay["iqni"] - 1:lay["ininact"]]                      # view
         big = rng.uniform(size=num.shape) < 0.05
         num[big] = -(10.0 ** rng.uniform(-3.0, 2.0, int(big.sum())))
-    big = rng.uniform(size=shp) < 0.1                                       # the extra tracer: never clipped
-    tr[big, nt - 1] = -(10.0 ** rng.uniform(-3.0, 2.0, int(big.sum())))
+    for i in range(lay["ntracer"], nt):                                     # the extra tracers: never clipped
+        big = rng.uniform(size=shp) < 0.1
+        tr[big, i] = -(10.0 ** rng.uniform(-3.0, 2.0, int(big.sum())))
 
     rq = rho[:, :, None] * tr[:, :, :5]                                     # rho*q as the Fortran forms it
     tend = rq / dt * rng.uniform(-0.5, 0.5, shp + (5,))
@@ -291,16 +296,18 @@ def phytend_inputs(name):
     acc = {k: rng.uniform(0.0, 50.0, ncol) for k in ("rain_con", "snow_con", "prec_con", "prec_con_d")}
     iqbin = np.zeros(NBIN, dtype=np.int32)
     if st["gscp"] == 8:
-        iqbin[:] = 7 + np.arange(1, NBIN + 1)
+        iqbin[:] = 7 + np.arange(1, NBIN + 1)                               # mo_advection_utils.f90:506-507
     istart, iend = (1, ncol)
-    if st["partial"]:                        # 3..ncol-2; with 8 columns 2..7 so that no column group is lost
-        istart, iend = (3, ncol - 2) if ncol >= 16 else (2, ncol - 1)
+    if st["partial"] == 1:                   # asymmetric, so that neither bound follows from the other
+        istart, iend = (3, ncol - 4) if ncol >= 16 else (2, ncol - 2)
+    elif st["partial"] == 2:                 # a last, partly filled block
+        istart, iend = 1, ncol - 5
     settings = dict(inwp_gscp=st["gscp"], inwp_convection=st["conv"], ldetrain_conv_prec=st["ldetrain"],
                     l2moment=st["l2moment"], lcalc_acc_avg=st["lacc_avg"], lart=st["lart"], lart_conv=st["lart_conv"],
                     nconv_tracer=st["nconv_tracer"], kstart_moist=st["kstart"], iqv=1, iqc=2, iqi=3, iqr=4, iqs=5,
                     iqni=lay["iqni"], ininact=lay["ininact"], iqm_max=mmax, iqnc=lay["iqnc"], iqnr=lay["iqnr"],
-                    iqns=lay["iqns"], nqtendphy=lay["nqtendphy"], iqbin=iqbin, pdtime=dt, dt_loc=dt,
-                    zxiconv=st["zxiconv"], i_startidx=istart, i_endidx=iend, kend=nlev, iextra=nt)
+                    iqns=lay["iqns"], nqtendphy=lay["nqtendphy"], iqbin=iqbin, pdtime=dt, dt_loc=0.25 * dt,
+                    zxiconv=st["zxiconv"], i_startidx=istart, i_endidx=iend, kend=nlev, nextra=st["extra"])
     if st["l2moment"]:                       # W3 (GLM): no unset (0) number index may be dereferenced
         assert min(lay["iqni"], lay["iqnr"], lay["iqns"], lay["iqnc"], lay["ininact"]) > 0
     inputs = dict(rho=rho, ddqz_z_full=ddqz, tracer=tr, ddt_tracer_pconv=tend, rain_con_rate=rain,
@@ -411,15 +418,19 @@ def inversion_exact_inputs():
     return dict(z=z, zsurf=zsurf, qc=np.zeros_like(z), te=te, exner=np.ones_like(z))
 
 
-F32EDGE_LEVELS = ((26, ZS), (24, ZS), (20, ZS - 1.0), (15, ZS + 1.0))
+_MID = 0.5 * (INV_LIM32 + INV_LIM64)
+# (ICON index of the strong layer's upper level, zsurf, gradient): four columns at the midpoint of the two
+# thresholds and one EXACTLY on the float32 one (the comparison is a strict >; review round 4)
+F32EDGE_COLUMNS = ((26, ZS, _MID), (24, ZS, _MID), (20, ZS - 1.0, _MID), (15, ZS + 1.0, _MID), (26, ZS, INV_LIM32))
 
 
 def inversion_f32edge_inputs():
-    """4 columns whose only strong gradient lies strictly between float32(2g/cpd) and the double (V7)."""
-    mid = 0.5 * (INV_LIM32 + INV_LIM64) * 128.0
-    out = [_exact_column({lev: mid}, zs) for lev, zs in F32EDGE_LEVELS]
+    """Columns whose only strong gradient lies in (float64 limit, float32 limit] (V7): the unpromoted
+    build finds no inversion, the promoted one does."""
+    out = [_exact_column({lev: grad * 128.0}, zs) for lev, zs, grad in F32EDGE_COLUMNS]
     z, te, zsurf = (np.array([o[i] for o in out]) for i in range(3))
     lo, hi = sorted((INV_LIM32, INV_LIM64))
-    for c, (lev, _) in enumerate(F32EDGE_LEVELS):
-        assert lo < _grad(z, te, c, lev) < hi, (lev, _grad(z, te, c, lev), lo, hi)
+    for c, (lev, _, grad) in enumerate(F32EDGE_COLUMNS):
+        assert lo < _grad(z, te, c, lev) <= hi, (lev, _grad(z, te, c, lev), lo, hi)
+    assert _grad(z, te, 4, 26) == INV_LIM32 == hi          # exactly representable: 128 m layer, float32 value
     return dict(z=z, zsurf=zsurf, qc=np.zeros_like(z), te=te, exner=np.ones_like(z))
