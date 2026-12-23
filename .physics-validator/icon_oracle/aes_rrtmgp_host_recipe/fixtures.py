@@ -7,6 +7,7 @@ Arrays follow ICON's layout: (column, level[, tracer or band]), level 1 = model 
 import numpy as np
 
 EPS = np.finfo(np.float64).eps
+SENTINEL = -7777.0               # pre-fill of every output: a cell that still holds it was not written by ICON
 SCALE_HEIGHT_M = 7000.0          # nominal heights z = H ln(p_sfc / p) of the synthetic columns
 CASE_SEED = 20261223
 
@@ -38,6 +39,7 @@ CHAIN = {
     "chain_ozone6_coupled": (dict(irad_o3=6, coupled_to_o3=1), {}),
     "chain_frad_h2o_0": (dict(frad_h2o=0.0), {}),
     "chain_noblend_land": (dict(cinhoml_sf=0.4, cinhoml_cfo=0.4, cinhoml_cfl=0.6, cinhomi=0.7, jks_cloudy=6), {}),
+    "chain_cinhomi_0": (dict(cinhomi=0.0), {}),
     "chain_synthetic_bands": (dict(irad_ch4=12, irad_n2o=13, ghg_n2ovmr=3.1e-7, frad_h2o=0.5),
                               dict(spectral="synthetic")),
 }
@@ -86,6 +88,7 @@ def columns(ncol, klev, seed, grav, ntracer=8):
     xq[10 % ncol, k, 1:3] = [-1.0e-9, 5.0e-5]                  # negative liquid in a cloudy cell
     xq[11 % ncol, k, 1:3] = [3.0e-5, -2.0e-9]                  # negative ice in a cloudy cell
     xq[0, 1, 1:3] = [2.0e-5, 1.0e-5]                           # cloud above jks_cloudy: masked out
+    xq[5 % ncol, 7, 0] = -1.0e-7                               # negative vapour: MAX(.., 0) in gas_profiles
 
     cdnc = 1.0e6 * (20.0 + 160.0 * rng.random((ncol, klev)))
     reff_ice = 8.0e-6 + 1.4e-4 * rng.random((ncol, klev))
@@ -94,6 +97,10 @@ def columns(ncol, klev, seed, grav, ntracer=8):
     reff_ice[0, 8] = 1.0e-5
     reff_ice[1 % ncol, 8] = 1.8e-4
     mu0 = np.array([0.9, 0.5, 0.2, 1.0, 1.0e-3, 1.0e-12, 0.0, -0.0, -0.3, 1.3, 1.0e-300, 0.75])
+    # Half-level pressures outside 0 .. 1e6 Pa, set after everything derived from pressure: the clamp of
+    # plev (mo_rte_rrtmgp_interface.f90:853-855) then binds at its call site in the whole-driver cases.
+    pp_hl[9 % ncol, 0] = -1.0e-3
+    pp_hl[10 % ncol, -1] = 1.05e6
     land = np.array([0.0, 1.0, 1.0, 0.0])
     glac = np.array([0.0, 0.0, 1.0, 1.0])
     return dict(
@@ -102,7 +109,7 @@ def columns(ncol, klev, seed, grav, ntracer=8):
         alb_vis_dif=0.04 + 0.8 * rng.random(ncol), alb_nir_dif=0.04 + 0.8 * rng.random(ncol),
         emissivity=0.95 + 0.05 * rng.random(ncol), tk_sfc=tk_sfc, zf=zf, zh=zh, dz=dz, pp_hl=pp_hl,
         pp_fl=pp_fl, tk_fl=tk_fl, xm_air=xm_air, xq_trc=xq, cdnc=cdnc, reff_ice=reff_ice,
-        lts=10.0 + c, cinhoml=np.full(ncol, 0.123))
+        lts=np.full(ncol, SENTINEL), cinhoml=np.full(ncol, SENTINEL))
 
 
 def replays(ncol, klev, nbndsw, ngptsw, nbndlw, seed):

@@ -102,10 +102,14 @@ build cov "$FLAGS_ORACLE" --coverage
   echo "cpu $(lscpu | grep 'Model name' | sed 's/.*: *//') node $(hostname) job ${SLURM_JOB_ID:-manual}"
   "$PY" -c 'import numpy, netCDF4, sys; print("python", sys.version.split()[0], "numpy", numpy.__version__, "netCDF4", netCDF4.__version__)'
   for n in oracle r8 cov; do echo "lib_$n $(sha256sum "$OUT/build_$n/liboracle.so" | cut -d' ' -f1)"; done
-  (cd "$ICON/src" && sha256sum $SCHEME configure_model/mo_aes_rad_config.f90 configure_model/mo_aes_cop_config.f90 \
-     configure_model/mo_aes_cov_config.f90 configure_model/mo_coupling_config.f90 shared/mo_physical_constants.f90 \
-     physics_granules/common/mo_granules_phys.f90)
-  sha256sum "$IM/src/support/mo_math_constants.f90"
+  for s in $SRCS; do   # every compiled source file
+    case $s in
+      @stubs|@wrapper) ;;
+      @fs:*) sha256sum "$FS/src/${s#@fs:}" ;;
+      @im:*) sha256sum "$IM/src/support/${s#@im:}" ;;
+      *) (cd "$ICON/src" && sha256sum "${s#@pub:}") ;;
+    esac
+  done
   (cd "$ICON/data" && sha256sum rrtmgp-gas-lw-g128.nc rrtmgp-gas-sw-g112.nc rrtmgp-cloud-optics-coeffs-lw.nc \
      rrtmgp-cloud-optics-coeffs-sw.nc)
   (cd "$PV" && sha256sum stubs.f90 oracle_wrapper.f90 fixtures.py run_oracle.py)

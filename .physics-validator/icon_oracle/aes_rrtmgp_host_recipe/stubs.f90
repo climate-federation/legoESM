@@ -835,7 +835,10 @@ CONTAINS
     CALL keep(bkey('sw_play'), play)
     CALL keep(bkey('sw_plev'), plev)
     CALL keep(bkey('sw_tlay'), tlay)
-    DO i = 1, SIZE(toa_src, 1)   ! as the library: the table's default source in every column
+    ! The library returns its default solar source, the same in every column.  The values here are
+    ! the fixture's (one positive number per g-point); the library's own default spectrum is NOT
+    ! reproduced, and the host only rescales whatever it gets band by band.
+    DO i = 1, SIZE(toa_src, 1)
       toa_src(i, :) = this%solar_source(:)
     END DO
   END FUNCTION gas_optics_ext
