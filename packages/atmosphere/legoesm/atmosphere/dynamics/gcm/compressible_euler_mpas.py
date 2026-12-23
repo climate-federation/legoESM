@@ -680,20 +680,18 @@ def mpas_acoustic_substeps(
         grad_theta = gradient_edge_3d(theta_p_eval, mesh)
 
     # MPAS-A adds the large-step tendencies in every acoustic substep
-    # (``config.slow_in_acoustic``, the ws_rk3 split); otherwise the caller
+    # (``config.slow_in_acoustic``, the ws_rk3 split), each in its own
+    # update: wind with the pressure force (forward), density and
+    # rho*theta with the flux divergences (backward); otherwise the caller
     # has added them once before the substeps.
     slow_in_loop = getattr(config, "slow_in_acoustic", False)
     if slow_in_loop:
-        slow_fields = tuple(f.astype(dtype) for f in (
+        s_u, s_w, s_theta, s_rho = (f.astype(dtype) for f in (
             slow_tend.u.data, slow_tend.w.data,
             slow_tend.theta_prime.data, slow_tend.rho_prime.data))
 
     def substep_body(i, carry):
         u_c, w_c, theta_p_c, rho_p_c, flux_c = carry
-        if slow_in_loop:
-            u_c, w_c, theta_p_c, rho_p_c = (
-                f + dt_s * df for f, df in zip(
-                    (u_c, w_c, theta_p_c, rho_p_c), slow_fields))
 
         theta_total, rho_total = sanitize_theta_rho(
             theta_0 + theta_p_c, rho_0 + rho_p_c,
@@ -728,6 +726,8 @@ def mpas_acoustic_substeps(
         if terrain:
             buoy = buoyancy_coefficient(theta_0, gravity=g) * theta_b
             du_dt = du_dt + slope_e * 0.5 * (buoy[c1] + buoy[c2])
+        if slow_in_loop:
+            du_dt = du_dt + s_u
         u_new = u_c + dt_s * du_dt
 
         # Exner gradient at half levels
@@ -745,8 +745,9 @@ def mpas_acoustic_substeps(
             + buoyancy
         )
 
-        w_new = w_c.at[:, 1:-1].set(
-            w_c[:, 1:-1] + dt_s * dw_dt_inner
+        w_base = w_c + dt_s * s_w if slow_in_loop else w_c
+        w_new = w_base.at[:, 1:-1].set(
+            w_base[:, 1:-1] + dt_s * dw_dt_inner
         )
 
         # --- Backward: update rho' ---
@@ -774,6 +775,8 @@ def mpas_acoustic_substeps(
         div_h, div_h_theta = div[:, :nlev], div[:, nlev:]
 
         rho_p_new = rho_p_c - dt_s * (vert_div + div_h) / J[:, None]
+        if slow_in_loop:
+            rho_p_new = rho_p_new + dt_s * s_rho
 
         # --- Backward: update theta' ---
         # (J rho theta)_new - (J rho theta) = -dt_s (div_h_theta + vert_theta),
@@ -784,6 +787,11 @@ def mpas_acoustic_substeps(
         vert_theta = (rho_w_theta[:, :-1] - rho_w_theta[:, 1:]) / dz
         theta_p_new = theta_p_c - dt_s / (J[:, None] * (rho_0 + rho_p_new)) * (
             div_h_theta + vert_theta - theta_raw * (div_h + vert_div))
+        if slow_in_loop:
+            # rho*theta gains rho s_theta + theta s_rho: the theta' source
+            # at the substep's starting density (s_rho is already in rho_new)
+            theta_p_new = theta_p_new + dt_s * (
+                (rho_0 + rho_p_c) / (rho_0 + rho_p_new)) * s_theta
 
         return (u_new, w_new, theta_p_new, rho_p_new,
                 flux_c + dt_s * mass_flux)

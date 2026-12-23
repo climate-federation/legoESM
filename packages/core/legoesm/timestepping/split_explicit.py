@@ -349,8 +349,11 @@ def _split_explicit_ws_rk3(
     are third order only if each stage is a forward-Euler step; a stage
     that integrates fast terms is not, and the blend leaves a first-order
     (in dt, independent of the substep count) error that dissipates the
-    fast-mode energy.  These stages have no blend, so the fast terms are
-    integrated to the accuracy of the substeps.
+    fast-mode energy.  These stages have no blend; with the slow tendency
+    applied in every substep (``slow_in_acoustic``) that first-order term
+    is gone.  What is left is the scheme's own slow-fast splitting error
+    (higher order in dt) and the substep error; on the dry TC1 gate deck
+    the energy error then falls with the substep length.
 
     The substep is ``dt / n_substeps`` in every stage (stage k takes
     ``n_substeps * beta_k`` substeps), so ``n_substeps`` must be a multiple
@@ -359,9 +362,9 @@ def _split_explicit_ws_rk3(
     loops are explicit, so stage 1 keeps the dt / n_substeps substep.
     """
     n = config.n_substeps
-    if n % 6:
+    if type(n) is not int or n <= 0 or n % 6:
         raise ValueError(
-            f"ws_rk3 needs n_substeps divisible by 6 (one substep length in "
+            f"ws_rk3 needs a positive n_substeps divisible by 6 (one substep length in "
             f"the dt/3, dt/2, dt stages), got {n}")
     stage_in = state
     for beta, k in ((1.0 / 3.0, n // 3), (0.5, n // 2), (1.0, n)):
