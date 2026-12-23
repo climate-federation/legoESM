@@ -1,0 +1,46 @@
+{
+ "scheme": "aes_phy_diag_helpers",
+ "icon_commit": "7de853356c97db40d9f57105c58e72c3bf822cb0",
+ "routines": [
+  {
+   "file": "src/atm_phy_aes/mo_aes_phy_diag.f90",
+   "line": 34,
+   "name": "surface_fractions",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "not applicable - surface comes from repo code (user decision): land / open-water / ice tile fractions and the reset of a reappearing tile's temperature are surface-model bookkeeping (vote R1 a/a/a); compiled with the file, never called by the oracle; the repo's own tile rule is coupler.tile_fractions.compute_tile_fractions (a different rule, not compared)"
+  },
+  {
+   "file": "src/atm_phy_aes/mo_aes_phy_diag.f90",
+   "line": 134,
+   "name": "droplet_number",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "to port: prescribed cloud droplet number (land / sea numbers below 800 hPa, exp(1 - min(8, 80000/p)^2) decay above); compiled oracle and 3 fixture cases banked (stage A), JAX port pending"
+  },
+  {
+   "file": "src/atm_phy_aes/mo_aes_phy_diag.f90",
+   "line": 209,
+   "name": "get_cvair",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "not ported - replaced by repo icon_nh_column.cv_moist x mair (vote R2 b/b/b, reuse rule of 2026-12-15); not equivalent (repo constants); compiled oracle output banked in 2 fixture cases, difference to be measured in stage B"
+  },
+  {
+   "file": "src/atm_phy_aes/mo_aes_phy_diag.f90",
+   "line": 250,
+   "name": "initialize",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "not applicable - framework: zeroes ICON's per-step heating accumulators q_phy, q_phy_vi; a pure kernel has no shared memory (vote R3 a/a/a)"
+  }
+ ]
+}
