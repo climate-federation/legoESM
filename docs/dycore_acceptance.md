@@ -325,9 +325,10 @@ tier 1.
     rounds the differently shaped q = 0 and dry step graphs differently
     (<= 3e-15 in w), while eager and `--xla_backend_optimization_level=0`
     steps are bit-identical.  The COMPILED steps stay bounded too: per
-    field, max|diff| <= `DRY_PARITY_COMPILED_REL` (1e-6) x the dry field's
-    max|.| (observed worst: w at step 1, 1.8e-8).  The eager scope is
-    frozen (`FROZEN_EAGER_DRY_PARITY`).
+    field, max|diff| <= `DRY_PARITY_COMPILED_REL[probe][field]` x the dry
+    field's max|.| (about 100x the measured worst: w 3e-6, rho' 3e-8,
+    theta' 1e-10, u 1e-14; an unlisted field must be bitwise).  The eager
+    scope is frozen (`FROZEN_EAGER_DRY_PARITY`).
   - A run resets a core's run-anchored state at its first step, as a
     production run starts: a first-step mass-fixer target snapshot (MPAS
     `anchor_mass_to_initial`) and a leapfrog core's previous level

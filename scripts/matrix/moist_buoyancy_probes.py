@@ -315,29 +315,33 @@ def _ratio_cos(rm, rd):
     return ratio, cos
 
 
-#: ``dry_parity_eager`` probes: the bound on the COMPILED zero-moisture vs
-#: dry step, per field, relative to the dry field's max|.|.  Observed
-#: (MPAS NH, main #3040, fp64 CPU): the largest is w at step 1,
-#: 2.3e-15 / 1.3e-7 = 1.8e-8 (w is a small perturbation near rest, so its
-#: round-off is large RELATIVE to it); rho' 1.8e-10, theta' 1.5e-13,
-#: u 5e-19.  1e-6 keeps ~50x headroom over that; a compiled-only
-#: scheme divergence is O(1) relative.
-DRY_PARITY_COMPILED_REL = 1e-6
+#: ``dry_parity_eager`` probes: per probe, per field, the bound on the
+#: COMPILED zero-moisture vs dry step's max|diff| relative to the dry
+#: field's max|.| (a field not listed must be bitwise).  Measured (MPAS NH
+#: after main #3040, fp64 CPU, standalone AND under pytest, steps 1 and 2;
+#: worst of the four): w 2.7e-8 (a near-rest perturbation: its round-off
+#: is large relative to it), rho' 2.6e-10, theta' 5.3e-13, u 2.2e-17
+#: (u ~ 20 m/s: 4.4e-16 m/s).  Each bound is ~100x its worst (u ~450x,
+#: i.e. 2e-13 m/s); a compiled-only scheme divergence is O(1) relative.
+DRY_PARITY_COMPILED_REL: dict[str, dict[str, float]] = {
+    "moist_nh_mpas": {"w": 3e-6, "rho_prime": 3e-8, "theta_prime": 1e-10,
+                      "u": 1e-14},
+}
 
 
 def _compiled_excess(fa: dict, fb: dict, tag: str,
-                     rel: float | None = None) -> dict:
-    """``{"<field><tag> (compiled)": [max|diff|, max|dry|]}`` of the fields
-    of ``fa`` (zero moisture) and ``fb`` (dry) whose difference exceeds
-    ``rel`` (default :data:`DRY_PARITY_COMPILED_REL`) x the dry field's
-    max|.|; a missing, reshaped or non-finite field always counts."""
-    rel = DRY_PARITY_COMPILED_REL if rel is None else rel
+                     rel: dict[str, float]) -> dict:
+    """``{"<field><tag> (compiled)": [max|diff|, bound]}`` of the fields of
+    ``fa`` (zero moisture) and ``fb`` (dry) whose max|diff| exceeds
+    ``rel[field]`` x the dry field's max|.| (an unlisted field: any
+    difference); a missing, reshaped or non-finite field always counts."""
     out = {}
     for k, (dmax, _) in _mismatch(fa, fb).items():
         ref = float(np.max(np.abs(np.asarray(
             getattr(fb[k], "data", fb[k]))))) if k in fb else 0.0
-        if not (math.isfinite(dmax) and dmax <= rel * ref):
-            out[f"{k}{tag} (compiled)"] = [dmax, ref]
+        bound = rel.get(k, 0.0) * ref
+        if not (math.isfinite(dmax) and dmax <= bound):
+            out[f"{k}{tag} (compiled)"] = [dmax, bound]
     return out
 
 
@@ -542,16 +546,17 @@ def measure(name: str, *, model, dry_model, base, dry_base, dt: float,
     # differently shaped step graphs (whose fusion rounds differently)
     compiled_excess: dict = {}
     if dry_parity_eager:
-        # the COMPILED steps are still checked: per field, max|diff| at most
-        # DRY_PARITY_COMPILED_REL of the dry field's max|.| (fusion round-off
-        # of two differently shaped graphs), so a compiled-only divergence
-        # that eager execution does not reproduce still fails
+        # the COMPILED steps are still checked: per field, max|diff| at
+        # most DRY_PARITY_COMPILED_REL[name][field] x the dry field's
+        # max|.| (fusion round-off of two differently shaped graphs), so a
+        # compiled-only divergence eager execution does not show still fails
         dry1 = _step(dry_model, dry_base, fresh=True)
         fd = _finite(name, "the dry step", dynamics(dry1))
         fd2 = _finite(name, "the second dry step",
                       dynamics(_step(dry_model, dry1)))
-        compiled_excess = {**_compiled_excess(fz, fd, ""),
-                           **_compiled_excess(fz2, fd2, "@2")}
+        rel = DRY_PARITY_COMPILED_REL[name]
+        compiled_excess = {**_compiled_excess(fz, fd, "", rel),
+                           **_compiled_excess(fz2, fd2, "@2", rel)}
         with jax.disable_jit():
             z1 = _step(model, base, fresh=True)
             fz = _finite(name, "the eager zero-moisture step", dynamics(z1))
@@ -579,8 +584,8 @@ def measure(name: str, *, model, dry_model, base, dry_base, dt: float,
                            for k, v in mismatch.items())
         + tuple(f"{k} (second step): max|diff|={v[0]:.3e} rms={v[1]:.3e}"
                 for k, v in mismatch2.items())
-        + tuple(f"{k}: max|diff|={v[0]:.3e} > {DRY_PARITY_COMPILED_REL:g} x "
-                f"max|dry|={v[1]:.3e}" for k, v in compiled_excess.items()),
+        + tuple(f"{k}: max|diff|={v[0]:.3e} > bound {v[1]:.3e}"
+                for k, v in compiled_excess.items()),
         # both steps' signatures: a step-two mismatch is keyed "<field>@2"
         dry_maxdiff={**mismatch,
                      **{f"{k}@2": v for k, v in mismatch2.items()}},
