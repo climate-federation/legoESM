@@ -124,7 +124,7 @@ every REAL exponent is a glibc `pow` call at -O0; gfortran 10.2 picks the operan
 |---|---|---|---|
 | H1 | half-level temperature, radiation:363-365, :376-377 | real(8), -O0, no contraction | products left to right, sum, then ONE true division; top level `t1 - p1*(t1 - th2)/(p1 - ph2)`; surface level = `tk_sfc`. Not `* (1/x)` |
 | H2 | `tgt_min(j) = low + (j-1)*epsilon`, `tgt_max(j) = high - (n-j)*epsilon`, `min(tgt_max(j), max(tgt_min(j), src))`, interface:535-544 | j is the 1-based LEVEL index, n the number of levels of that array (klev+1 for `plev`, klev for `play`); epsilon = 2^-52 | level index rebased to 0; bounds built per level; the offsets vanish in double precision when the bound is large (1e6, 109663 Pa) and are one ulp per level near 1 Pa |
-| H3 | `min(high, max(low, src))`, `MAX(1e-10, MIN(1, pcos_mu0))`, `MAX(x, 0)`, `MAX(lo, MIN(hi, r))` | signed zero and operand order matter only at a zero or a tie | `icon_switches.fmax_gf10` / `fmin_gf10`, operand order per site. What the bank holds: `leaf_edge` gives `clamp_pressure` and `clamp_temperature` a `-0.0` input against a `+0` bound, and each returns one zero of the other sign (`selfcheck.txt`: `zero_sign_changed=1`), which fixes the operand order of these two sites only. `pcos_mu0 = -0.0` is in the driver columns (its result 1e-10 carries no sign information). `MAX(x, 0)` meets a signed-zero tie only in `chain_frad_h2o_0` (negative tracer times `frad = 0`); the self-check compares those cells as numbers and the port comparison decides the order. The radius sites never see a zero (`zlwp > 0` guard, positive radii) |
+| H3 | `min(high, max(low, src))`, `MAX(1e-10, MIN(1, pcos_mu0))`, `MAX(x, 0)`, `MAX(lo, MIN(hi, r))` | signed zero and operand order matter only at a zero or a tie | `icon_switches.fmax_gf10` / `fmin_gf10`, operand order per site. What the bank holds: `leaf_edge` gives `clamp_pressure` and `clamp_temperature` a `-0.0` input against a `+0` bound, and each returns one zero of the other sign (`selfcheck.txt`: `zero_sign_changed=1`), which fixes the operand order of these two sites only. `pcos_mu0 = -0.0` is in the driver columns (its result 1e-10 carries no sign information). `MAX(x, 0)` meets a signed-zero tie only in `chain_frad_h2o_0` (negative tracer times `frad = 0`); the self-check compares those cells as numbers and the port comparison decides the order. The radius clamps never encounter a signed-zero tie (`zlwp > 0` guard, positive computed radii) |
 | H4 | `MERGE(a, b, mask)`; `IF (zlwp > 0)`; `xm > ccwmin`; `qc + qi >= cqx`; `pcos_mu0 > 0` | strict `>` everywhere except the cloud mask (`>=`); `-0.0 > 0` is false | `jnp.where(mask, a, b)` for the HARD form; both values are evaluated |
 | H5 | `effective_radius = 1.0e6*droplet_scale*(3.0e-9/(4*pi*rhoh2o))**(1.0/3.0)`, interface:1842 | every operand is a PARAMETER or a literal: gfortran folds the whole expression at COMPILE time (correctly rounded), it is not a run-time `pow` | a module constant; check it with `leaf_edge` case `particle_size_unit`, whose output is prefactor x breadth parameter: 6681.174786986542 (maritime, 1.077) and 7090.606110980147 (continental, 1.143) |
 | H6 | `(zlwc/cdnc)**(1.0_wp/3.0_wp)`, `(1e5_wp/p)**rd_o_cpd` | run-time real exponent | glibc `pow` hook; `effective_radius*zkap*pow(..)` multiplied left to right |
@@ -323,6 +323,16 @@ Round 3 on commit d372044652 (codex job 11922854, `review3_codex_answer.txt`): i
 overstated the signed-zero evidence (it holds for the two clamp routines only) -> H3 rewritten. Verdict FIX for
 that sentence. Oracle job 11922853 on the same commit: `RESULT compare fix_oracle vs banked_npz: BITWISE (3199 arrays in 20 files)`,
 `RESULT selfcheck identities: 1252 bitwise, 32 within 1e-12, 0 FAILED; ...`, `ORACLE_JOB_DONE`.
+GLM round 3 (`review3_glm_answer.txt`, same harness and bank): its five round-2 points RESOLVED, "Remaining
+problems making a banked value wrong, undefined or unverifiable: none identified", verdict SHIP.
+
+Round 4 on commit ebe8d8c2c8 (codex job 11922869, `review4_codex_answer.txt`): only RULES.md had changed; two LOW
+wording findings (a sentence of H3 about the radius clamps; the HANDOFF sentence on operand order), "No oracle
+rebanking is indicated", verdict FIX for the two sentences -> both rewritten in the commit that adds this
+paragraph. Oracle job 11922868 on ebe8d8c2c8 (node g064): `RESULT compare fix_oracle vs banked_npz: BITWISE (3199
+arrays in 20 files)`, `ORACLE_JOB_DONE`. A closing codex round was requested on the commit that adds this paragraph
+(`review5_codex_answer.txt`; verdict in the coordinator report). Since review round 2 no harness file and no banked
+fixture has changed: commits after c6af55f701 touch RULES.md and, once, the bank (the output of job 11922848).
 
 ## Votes (author / GLM / codex; majority wins; all 2026-12-23)
 
@@ -421,8 +431,9 @@ Not verified: the within-band weights of the library's default solar source (an 
   solar band scaling; `set_fractions`; the flux post-processing (`reduce_icon` + heating); the two
   aerosol index helpers; and two composing functions in ICON's order (inputs for the library; outputs
   from its fluxes). Compare bitwise on every leaf and on `cap_*` / `out_*` of every driver case
-  (`load_case`); cells equal to -7777.0 are unwritten (H16). Start from rules H1-H18; H3 (operand
-  order from the signed-zero edge cases), H5 (folded prefactor), H7 (`tanh`, `atan2`, `log` hooks) and
+  (`load_case`); cells equal to -7777.0 are unwritten (H16). Start from rules H1-H18; H3 (the signed-zero edge cases fix the operand order of the two clamp routines
+  only; for the gas and cloud floors and the other MIN / MAX sites the bitwise comparison with the bank
+  decides), H5 (folded prefactor), H7 (`tanh`, `atan2`, `log` hooks) and
   H8 (sum order) are the places where a first mismatch is most likely. Measure the two repo helpers
   named under V11 on the banked fixtures and record the difference. Constants: compare
   `legoesm.constants` / the ICON constant block against `tables.npz` before use (`amd`, `amw`, ...,
