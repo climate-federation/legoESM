@@ -99,6 +99,7 @@ for n in oracle r8 guard; do
 done
 # coverage: first without the cases ICON aborts in, then all cases (counts accumulate)
 gcov_report() {  # gcov_report <out.txt>
+  cp -f "$OUT"/extract/*.inc "$OUT/build/cov/obj/"       # gcov looks for the INCLUDEd spans next to the objects
   (cd "$OUT/build/cov/obj" && $GCC/bin/gcov -b -c -o . mo_o3_util.o oracle_wrapper.o > "$OUT/gcov.log" 2>&1) || fail "gcov"
   run coverage "$OUT/build/cov/obj/mo_o3_util.f90.gcov" "$OUT/build/cov/obj/tune_ozone.inc.gcov" "$1" || fail "coverage report"
 }

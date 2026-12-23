@@ -42,7 +42,9 @@ KINDS = {
     "high": [(0.0, -6.5), (14.0, 0.0)],
     "inversion": [(0.0, -6.5), (5.0, 4.0), (5.5, -6.5), (11.5, 0.0)],
     "very_sharp": [(0.0, -6.5), (12.0, 5.0), (13.5, 0.0)],
+    "high15": [(0.0, -6.5), (15.0, 0.0)],       # only in the "near top" family
 }
+COLUMN_KINDS = ("standard", "sharp", "weak", "weak2", "double", "none", "low", "high", "inversion", "very_sharp")
 LAT_DEG = [-90.0, -75.0, -60.0, -52.5, -45.0, -40.0, -30.0, -27.5, -25.0, -24.9, -20.0, -10.0, 0.0, 12.0,
            20.0, 24.0, 25.0, 25.1, 26.0, 27.5, 29.9, 30.0, 30.1, 35.0, 45.0, 52.5, 60.0, 75.0, 89.9, 90.0,
            40.0, -50.0, 55.0, 65.0, 70.0, -35.0, 33.0, -65.0, 80.0, -80.0, 28.0, -28.0, 47.0, -47.0, 58.0,
@@ -102,7 +104,7 @@ def columns(lat_deg, psfc, kinds, nlev=NLEV, ztop=ZTOP):
 
 def gems_columns():
     n = len(LAT_DEG)
-    names = list(KINDS)
+    names = COLUMN_KINDS
     # the last two columns are very high mountains: the level 1457 m above ground (k850) is already
     # above 375 hPa, so k375 keeps its initial value k850 (mo_o3_util.f90:1683)
     fx = columns(LAT_DEG + [28.5, -33.0], [PS[c % len(PS)] for c in range(n)] + [42000.0, 42000.0],
@@ -126,6 +128,17 @@ def gems_low_top():
     kinds = ["standard", "standard", "low", "standard", "low", "standard", "low", "weak"]
     fx = columns(lat_deg, [P_SEA, 100000.0, 85000.0, 102000.0, 98000.0, 70000.0, 100000.0, 60000.0], kinds,
                  nlev=NLEV_LOW, ztop=ZTOP_LOW)
+    cases = [("d05_79_2_0", 5, 79, 2, 0, 0), ("d05_79_2_1", 5, 79, 2, 1, 0), ("d05_79_2_2", 5, 79, 2, 2, 0)]
+    return dict(fx, cases=cases, lat_scm=0.0, lon_scm=0.0)
+
+
+def gems_near_top():
+    """Model top near 14 km above ground over 3 km high ground: the 100 hPa level exists (no abort),
+    but the model top is less than 2 km above the tropopause of columns 0, 2 and 3, so the 2 km
+    WMO check runs out of levels (mo_o3_util.f90:1692). Column 4 has no tropopause and a top below
+    100 hPa: the tropopause search runs to level 3 without a hit (:1685)."""
+    fx = columns([40.0, -55.0, 32.0, 70.0, 50.0, 10.0], [70000.0, 70000.0, 66000.0, 68000.0, P_SEA, P_SEA],
+                 ["high15", "high15", "high15", "high", "none", "standard"], nlev=NLEV_LOW, ztop=ZTOP_LOW)
     cases = [("d05_79_2_0", 5, 79, 2, 0, 0), ("d05_79_2_1", 5, 79, 2, 1, 0), ("d05_79_2_2", 5, 79, 2, 2, 0)]
     return dict(fx, cases=cases, lat_scm=0.0, lon_scm=0.0)
 

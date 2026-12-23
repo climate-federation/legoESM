@@ -105,6 +105,7 @@ def fixtures_mode(lib_path, tables_path, outdir):
 
     for fam, fx, tuned in (("gems_columns", fixtures.gems_columns(), True),
                            ("gems_low_top", fixtures.gems_low_top(), True),
+                           ("gems_near_top", fixtures.gems_near_top(), True),
                            ("gems_table_grid", fixtures.gems_table_grid(zrefp), False)):
         if os.environ.get("O3_SKIP_ABORT"):       # coverage pass without the cases ICON aborts in
             fx["cases"] = [c for c in fx["cases"] if fam != "gems_low_top" or c[4] == 0]
@@ -113,13 +114,14 @@ def fixtures_mode(lib_path, tables_path, outdir):
         o3, nfin, name = arrs["out_o3"], arrs["out_nfinish"], list(arrs["case_name"])
         print(f"family {fam}: {len(name)} cases x {o3.shape[1]} columns x {o3.shape[2]} levels, "
               f"finish counts {sorted(set(nfin.tolist()))}, itune_o3 after set-up {sorted(set(arrs['out_itune_eff'].tolist()))}")
-        if fam == "gems_columns":     # how many columns each coupling variant changes
-            base = o3[name.index("d00_79_2_0")]
-            for c in ("d00_79_2_1", "d00_79_2_2"):
-                ch = np.any(o3[name.index(c)] != base, axis=1)
-                print(f"  {c}: tropopause coupling changes {int(ch.sum())} of {ch.size} columns, "
-                      f"kinds {sorted(set(arrs['kind'][ch].tolist()))}; unchanged kinds "
-                      f"{sorted(set(arrs['kind'][~ch & (np.abs(arrs['lat']) > np.deg2rad(25.1))].tolist()))}")
+        for d in ("d00", "d05"):      # how many columns each coupling variant changes
+            if f"{d}_79_2_0" in name and not nfin.any():
+                base = o3[name.index(f"{d}_79_2_0")]
+                for c in (f"{d}_79_2_1", f"{d}_79_2_2"):
+                    ch = np.any(o3[name.index(c)] != base, axis=1)
+                    print(f"  {c}: tropopause coupling changes columns {np.flatnonzero(ch).tolist()} "
+                          f"({int(ch.sum())} of {ch.size}), kinds {sorted(set(arrs['kind'][ch].tolist()))}; unchanged "
+                          f"kinds poleward of 25.1 deg {sorted(set(arrs['kind'][~ch & (np.abs(arrs['lat']) > np.deg2rad(25.1))].tolist()))}")
 
     ts = fixtures.tune_setup()
     res = [tune(lib, int(irad), int(itune), ts["vct_a"], ts["lat"]) for irad, itune in ts["cases"]]
@@ -171,7 +173,7 @@ def fixtures_mode(lib_path, tables_path, outdir):
     lib.oracle_set_calendar(I(1))
     np.savez_compressed(outdir / "timeint.npz", **arrs)
     print(f"family timeint: {sum(len(d) for d in ti['dates'].values())} dates over {len(ti['dates'])} calendars")
-    print(f"RESULT fixtures 6 families written to {outdir}")
+    print(f"RESULT fixtures 7 families written to {outdir}")
 
 
 def tables_mode(lib_path, extracted, committed):
@@ -193,7 +195,10 @@ def tables_mode(lib_path, extracted, committed):
     bad = [k for k in TABLES if k not in com.files or com[k].dtype != np.float64 or com[k].shape != ext[k].shape
            or np.ascontiguousarray(com[k]).tobytes() != np.ascontiguousarray(ext[k]).tobytes()]
     bad += [k for k in com.files if k not in TABLES]
-    print(f"RESULT tables committed vs extracted: {'BITWISE' if not bad else f'DIFFER {bad}'}")
+    side = [pathlib.Path(p).with_suffix(".json") for p in (extracted, committed)]
+    if not side[1].exists() or side[0].read_bytes() != side[1].read_bytes():
+        bad.append("json sidecar")
+    print(f"RESULT tables committed vs extracted: {'BITWISE' if not bad else f'DIFFER {bad}'} (5 arrays + sidecar)")
     return ok and not bad
 
 
