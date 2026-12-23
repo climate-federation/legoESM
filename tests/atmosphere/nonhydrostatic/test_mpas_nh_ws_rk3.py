@@ -50,27 +50,20 @@ def test_ws_rk3_energy_error_falls_with_the_substep():
     assert e[0] < 0.2 * _drift("ssp_rk3", 12), e
 
 
-def test_ws_rk3_refuses_a_substep_count_that_is_not_a_multiple_of_6():
-    model, state = _tc2a(2, 6, cfg={"outer_integrator": "ws_rk3",
-                                    "n_acoustic_substeps": 10})
-    with pytest.raises(ValueError, match="divisible by 6"):
-        model.step(state, 6.0)
-
-
 @pytest.mark.parametrize("n", [0, -6, 10])
-def test_ws_rk3_refuses_non_positive_counts(n):
+def test_ws_rk3_needs_a_positive_multiple_of_6_substeps(n):
     model, state = _tc2a(2, 6, cfg={"outer_integrator": "ws_rk3",
                                     "n_acoustic_substeps": n})
     with pytest.raises(ValueError, match="divisible by 6"):
         model.step(state, 6.0)
 
 
-def _one_substep(model, state, slow, in_loop):
+def _one_substep(model, state, slow, in_loop, n=1, **kw):
     cfg = nh.SplitExplicitConfig(slow_in_acoustic=in_loop)
-    s = state if in_loop else jax.tree.map(lambda x, d: x + 0.5 * d, state, slow)
+    s = state if in_loop else jax.tree.map(lambda x, d: x + 0.5 * n * d, state, slow)
     return nh.mpas_acoustic_substeps(
-        s, slow, 0.5, 1, cfg, model._hc_dyn, model.terrain_metric,
-        model.config, model.mesh, model._theta_coefs)
+        s, slow, 0.5, n, cfg, model._hc_dyn, model.terrain_metric,
+        model.config, model.mesh, model._theta_coefs, **kw)
 
 
 def test_slow_sources_enter_their_own_update():
@@ -98,3 +91,30 @@ def test_slow_sources_enter_their_own_update():
         0.5 * ((r0 + state.rho_prime.data) * heat
                + (t0 + state.theta_prime.data) * drho),
         rtol=1e-10, atol=1e-12)          # rho*theta ~ 400: a few ulps
+
+
+def test_heat_source_is_frozen_at_the_evaluation_state():
+    """MPAS-A forms tend_rt once per stage: over several substeps of a moving
+    flow the column-integrated rho*theta gains exactly dt * (rho s_theta +
+    theta s_rho) of the EVALUATION state, not of the evolving one."""
+    model, state = _tc2a(3, 12)
+    rng = np.random.default_rng(3)
+    shape = state.theta_prime.data.shape
+    heat = jnp.asarray(rng.standard_normal(shape))
+    drho = 1e-4 * jnp.asarray(rng.standard_normal(shape))
+    zero = jax.tree.map(jnp.zeros_like, state)
+    slow = zero._replace(theta_prime=zero.theta_prime.replace(data=heat),
+                         rho_prime=zero.rho_prime.replace(data=drho))
+    th_e = state.theta_prime.data + 0.3 * jnp.asarray(rng.standard_normal(shape))
+    rho_e = state.rho_prime.data * 1.05
+    hc, tm = model._hc_dyn, model.terrain_metric
+    vol = (np.asarray(model.mesh.areaCell)[:, None] * np.asarray(tm.jacobian)[:, None]
+           * np.asarray(hc.dz))
+    heat_tot = lambda s: float(np.sum(vol * np.asarray(  # noqa: E731
+        (hc.rho_ref + s.rho_prime.data) * (hc.theta_ref + s.theta_prime.data))))
+    n = 8
+    gain = [heat_tot(_one_substep(model, state, x, True, n=n, theta_eval=th_e,
+                                  rho_eval=rho_e)) for x in (slow, zero)]
+    expect = n * 0.5 * float(np.sum(vol * np.asarray(
+        (hc.rho_ref + rho_e) * heat + (hc.theta_ref + th_e) * drho)))
+    assert abs((gain[0] - gain[1]) / expect - 1.0) < 1e-9

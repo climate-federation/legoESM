@@ -622,6 +622,7 @@ def mpas_acoustic_substeps(
     terrain: bool | None = None,
     return_mass_flux: bool = False,
     theta_eval: jax.Array | None = None,
+    rho_eval: jax.Array | None = None,
 ) -> (MPASNonHydrostaticState
       | tuple[MPASNonHydrostaticState, jax.Array]):
     """Forward-backward acoustic substeps on MPAS.
@@ -636,7 +637,9 @@ def mpas_acoustic_substeps(
 
     ``theta_coefs`` is ``mpas_advection_coefficients(mesh)``; ``theta_eval``
     the theta' the horizontal edge values are reconstructed from (the RK
-    stage's evaluation state; default the input state).
+    stage's evaluation state; default the input state). ``rho_eval`` is the
+    evaluation state's rho' (default the input state's), at which the
+    rho*theta source of an in-loop slow tendency is formed once per stage.
 
     ``return_mass_flux=True`` also returns the time-integrated horizontal
     mass flux ``sum dt_s J_edge rho_edge u`` [kg/m^2] (nEdges, nlev), the
@@ -689,6 +692,10 @@ def mpas_acoustic_substeps(
         s_u, s_w, s_theta, s_rho = (f.astype(dtype) for f in (
             slow_tend.u.data, slow_tend.w.data,
             slow_tend.theta_prime.data, slow_tend.rho_prime.data))
+        # d(rho theta)/dt of the slow tendency, frozen at the evaluation
+        # state for the whole stage (MPAS-A tend_rt)
+        rho_e = rho_0 + (rho_p if rho_eval is None else rho_eval.astype(dtype))
+        s_rt = rho_e * s_theta + (theta_0 + theta_p_eval) * s_rho
 
     def substep_body(i, carry):
         u_c, w_c, theta_p_c, rho_p_c, flux_c = carry
@@ -788,10 +795,10 @@ def mpas_acoustic_substeps(
         theta_p_new = theta_p_c - dt_s / (J[:, None] * (rho_0 + rho_p_new)) * (
             div_h_theta + vert_theta - theta_raw * (div_h + vert_div))
         if slow_in_loop:
-            # rho*theta gains rho s_theta + theta s_rho: the theta' source
-            # at the substep's starting density (s_rho is already in rho_new)
+            # rho*theta gains dt_s * s_rt; theta_raw * s_rho of it is already
+            # in rho_new
             theta_p_new = theta_p_new + dt_s * (
-                (rho_0 + rho_p_c) / (rho_0 + rho_p_new)) * s_theta
+                s_rt - theta_raw * s_rho) / (rho_0 + rho_p_new)
 
         return (u_new, w_new, theta_p_new, rho_p_new,
                 flux_c + dt_s * mass_flux)
@@ -1052,6 +1059,7 @@ class MPASCompressibleEulerModel(IntegrationMixin):
                 self._hc_dyn, self.terrain_metric, config, self.mesh,
                 self._theta_coefs, terrain=self._terrain, return_mass_flux=True,
                 theta_eval=eval_state.theta_prime.data,
+                rho_eval=eval_state.rho_prime.data,
             )
 
         # RK blends act on rho*theta' and rho*tracer, theta' riding as the last
