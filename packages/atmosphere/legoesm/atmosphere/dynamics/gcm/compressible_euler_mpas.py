@@ -752,9 +752,10 @@ def mpas_acoustic_substeps(
             + buoyancy
         )
 
-        w_base = w_c + dt_s * s_w if slow_in_loop else w_c
-        w_new = w_base.at[:, 1:-1].set(
-            w_base[:, 1:-1] + dt_s * dw_dt_inner
+        if slow_in_loop:              # MPAS-A: tend_rw at inner interfaces only
+            dw_dt_inner = dw_dt_inner + s_w[:, 1:-1]
+        w_new = w_c.at[:, 1:-1].set(
+            w_c[:, 1:-1] + dt_s * dw_dt_inner
         )
 
         # --- Backward: update rho' ---

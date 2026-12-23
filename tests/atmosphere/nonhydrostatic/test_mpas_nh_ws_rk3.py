@@ -118,3 +118,36 @@ def test_heat_source_is_frozen_at_the_evaluation_state():
     expect = n * 0.5 * float(np.sum(vol * np.asarray(
         (hc.rho_ref + rho_e) * heat + (hc.theta_ref + th_e) * drho)))
     assert abs((gain[0] - gain[1]) / expect - 1.0) < 1e-9
+
+
+def test_lid_and_ground_w_take_no_slow_tendency():
+    model, state = _tc2a(3, 12, u0=0.0, chain_h0=0.0)
+    zero = jax.tree.map(jnp.zeros_like, state)
+    s_w = jnp.ones_like(state.w.data)
+    out = _one_substep(model, state, zero._replace(w=zero.w.replace(data=s_w)),
+                       True, n=4)
+    w0 = state.w.data
+    assert float(jnp.max(jnp.abs(out.w.data[:, [0, -1]] - w0[:, [0, -1]]))) == 0.0
+    assert float(jnp.min(out.w.data[:, 1:-1] - w0[:, 1:-1])) > 0.0
+
+
+def test_step_passes_each_stage_its_evaluation_density(monkeypatch):
+    """ws_rk3 stages start at time n; the rho*theta source must still come
+    from the previous stage's state (rho_eval), not the stage start."""
+    calls = []
+    real = nh.mpas_acoustic_substeps
+
+    def spy(s, *a, **kw):
+        calls.append((s.rho_prime.data, kw.get("rho_eval"), kw.get("theta_eval")))
+        return real(s, *a, **kw)
+
+    monkeypatch.setattr(nh, "mpas_acoustic_substeps", spy)
+    model, state = _tc2a(3, 12, cfg={"outer_integrator": "ws_rk3",
+                                     "n_acoustic_substeps": 12})
+    model._step_jit.__wrapped__(model, state, 6.0, None, None)
+    assert len(calls) == 3
+    for k, (start, rho_e, th_e) in enumerate(calls):
+        assert rho_e is not None and th_e is not None
+        assert float(jnp.max(jnp.abs(start - state.rho_prime.data))) == 0.0
+        moved = float(jnp.max(jnp.abs(rho_e - state.rho_prime.data)))
+        assert (moved == 0.0) if k == 0 else (moved > 0.0), (k, moved)
