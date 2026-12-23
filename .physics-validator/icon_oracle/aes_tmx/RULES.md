@@ -464,3 +464,18 @@ verified configuration.
 Round 5 (head e104d2ebd4): codex FIX: the relative kernel still gave 0/0 where the nearest edge is
 perpendicular to the wanted component. Voted 3/3 (codex, GLM, Claude): the relative kernel is removed,
 the weights are ICON's plain formula again, and a non-finite weight raises (test_rbf_underflow_raises).
+
+## Conserving form (2026-12-23), votes on the wiring
+
+| id | question | Claude | GLM | codex | result |
+|---|---|---|---|---|---|
+| W1 | TMX in the lane step: before the column physics (A), after its tendencies (B), inside the pipeline (C) | B | B | B | B |
+| W2 | surface fluxes: bulk scheme's fluxes handed to TMX as boundary condition, not applied twice (A), applied by the pipeline (B), port ICON's TMX surface first (C) | A | A | A | A |
+| W3 | evaporation mass: every layer's density follows its water (A), only the lowest layer gains the evaporated mass (B) | A, then B | A | B | B |
+| W4 | scalar flux over terrain: edge thickness weighting (A), global correction (B) | A | A | A | A |
+| W5 | same weighting for the wind tendencies (A), ICON's form (B) | B, then A | A | A | A |
+| W6 | one PR (A), kernels first, wiring second (B) | B | B | B | B |
+
+W3: Claude moved to B on codex's argument (turbulence swaps equal air masses) and because the user's
+decision names the lowest layer. W5 is applied to the vertical wind as well (Claude, GLM).
+codex note: the exact oracle form needs `icon_exact=True` AND `ICON_TMX_HARD_LIMIT`.

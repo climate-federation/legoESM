@@ -527,6 +527,20 @@ def vdiff_tracer(solver_type, dtime, mair, inv_dzh, kh_ic, sfc_flx, state, co2_s
     return tend, state + tend * dtime
 
 
+def add_evaporation_mass(dtime, mair, evapotrans, *specific):
+    """Air mass after evaporation, and specific contents on it (user decision 2026-12-22).
+
+    ICON keeps ``mair`` fixed, so evaporation displaces dry air. Here the lowest layer gains
+    ``-evapotrans * dtime`` (``evapotrans`` positive down, [kg m-2 s-1]); turbulence swaps equal
+    masses, so no other layer changes (vote W3). ``specific`` are contents per kg of the OLD air
+    mass, water with its surface source included (the new states of :func:`vdiff_tracer`): the
+    mass of each, and of dry air, is kept. Returns ``(new_mair, *new_specific)``.
+    """
+    bottom = mair[:, -1]
+    new = bottom - evapotrans * dtime
+    return (mair.at[:, -1].set(new), *(q.at[:, -1].multiply(bottom / new) for q in specific))
+
+
 def vdiff_temperature(cfg, dtime, mair, inv_dzh, kh_ic, ghf, shfl, ufts, ufvs, qr, qs, qg,
                       qv, qc, qi, qv_new, qc_new, qi_new, state_ta):
     """Vertical part of ``Compute_diffusion_temperature``: the energy variable of
