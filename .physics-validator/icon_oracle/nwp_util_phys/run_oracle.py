@@ -222,6 +222,10 @@ def run_inversion(lib):
     print("  inversion: columns with an inversion, by engineered type 0..7:",
           [int(found[k::8].sum()) for k in range(8)], "of", ncol // 8, "each")
     gate(found.any() and not found.all(), "columns with and without an inversion")
+    dry = _inversion(lib, dict(fx, qc=np.zeros_like(fx["qc"])), 1)[0]
+    print("  inversion: columns whose k_inversion changes when qc is set to zero:",
+          int((dry != out["k_inversion"]).sum()))
+    gate((dry != out["k_inversion"]).any(), "cloud water is read (the liquid-water term decides a column)")
     gate((out["partial_k_inversion"][[0, 1, -2, -1]] == ISENT).all(), "columns outside the range are not written")
     gate((out["partial_k_inversion"][2:-2] == out["k_inversion"][2:-2]).all(), "partial range == full range inside")
     return fx, st, out
@@ -233,6 +237,10 @@ def run_inversion_shallow(lib):
     out = {}
     for jktop in (1, 4):
         out[f"jktop{jktop}_k_inversion"], out[f"jktop{jktop}_k_ent_zone"] = _inversion(lib, fx, jktop)
+    print("  inversion_shallow: columns that differ between jktop 1 and 4: k_inversion",
+          int((out["jktop1_k_inversion"] != out["jktop4_k_inversion"]).sum()), "k_ent_zone",
+          int((out["jktop1_k_ent_zone"] != out["jktop4_k_ent_zone"]).sum()))
+    gate((out["jktop1_k_ent_zone"] != out["jktop4_k_ent_zone"]).any(), "jktop is read")
     return fx, dict(jktop=np.array([1, 4], dtype=np.int32), jkbot=nlev), out
 
 

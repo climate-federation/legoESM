@@ -335,9 +335,10 @@ def inversion_inputs(seed, ncol=64, ztop_agl=20000.0):
         elif kind == 4:
             g[c, pick(c, 150.0, 1000.0)] = rng.uniform(0.03, 0.08)
             g[c, pick(c, 1200.0, 2700.0)] = rng.uniform(0.03, 0.08)
-        elif kind == 5:
-            k = pick(c, 300.0, 2500.0)
-            qc[c, k + 1:k + 4] = rng.uniform(2.0e-4, 8.0e-4, qc[c, k + 1:k + 4].size)
+        elif kind == 5:                       # a sub-threshold layer that cloud water below it pushes over
+            k = pick(c, 150.0, 900.0)
+            g[c, k] = rng.uniform(0.012, 0.018)
+            qc[c, k + 1:k + 4] = rng.uniform(5.0e-4, 1.5e-3, qc[c, k + 1:k + 4].size)
         elif kind == 6:
             k = pick(c, 400.0, 2200.0)
             g[c, k - 1:k + 2] = np.roll([0.03, 0.06, 0.04], c // 8)
