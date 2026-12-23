@@ -188,41 +188,47 @@ def run_phytend(lib, name):
                        D(st["zxiconv"]), I(st["i_startidx"]), I(st["i_endidx"]), *map(ptr, ins),
                        *(ptr(out[k]) for k in ("tracer", "rain_con_rate_corr", "snow_con_rate_corr", "rain_con",
                                                "snow_con", "prec_con", "prec_con_d", "conv_tracer")))
-    # design controls on the oracle outputs: the column groups reach the branches they were built for
+    # ---- gates on the oracle outputs (X2): the cases reach the branches and bounds they were built for
+    cols = np.zeros(ncol, dtype=bool)
+    cols[st["i_startidx"] - 1:st["i_endidx"]] = True
+    k0 = st["kstart_moist"] - 1
+    act = cols[:, None] & (np.arange(nlev) >= k0)[None, :]            # columns and levels the routine writes
+    rr, sr = fx["rain_con_rate"][cols], fx["snow_con_rate"][cols]
+    rc, sc = out["rain_con_rate_corr"][cols], out["snow_con_rate_corr"][cols]
     if st["inwp_convection"]:
-        g = fx["group"][st["i_startidx"] - 1:st["i_endidx"]]
-        sl = slice(st["i_startidx"] - 1, st["i_endidx"])
-        rr, sr = fx["rain_con_rate"][sl], fx["snow_con_rate"][sl]
-        rc, sc = out["rain_con_rate_corr"][sl], out["snow_con_rate_corr"][sl]
+        g = fx["group"][cols]
         cat = dict(untouched=((rc == rr) & (sc == sr))[g <= 1].sum(),
                    rain_reduced=((rc > 0.0) & (rc < rr) & (sc == sr))[g == 2].sum(),
                    rain_gone_snow_reduced=((rc == 0.0) & (sc > 0.0) & (sc < sr))[g == 3].sum(),
                    both_gone=((rc == 0.0) & (sc == 0.0))[g == 4].sum())
         want = dict(untouched=(g <= 1).sum(), rain_reduced=(g == 2).sum(),
                     rain_gone_snow_reduced=(g == 3).sum(), both_gone=(g == 4).sum())
-        print(f"  {name}: precipitation correction columns {cat}")
+        print(f"  {name}: precipitation correction columns { {k: int(v) for k, v in cat.items()} }")
         if cat != want or min(want.values()) == 0:
             raise SystemExit(f"case {name}: column groups did not reach their branches: {cat} != {want}")
     else:
-        gate((out["rain_con_rate_corr"] == SENT).all() and (out["snow_con_rate_corr"] == SENT).all(),
-             "without convection the corrected rates are not written")
-        gate((fx["tracer"][:, :, 0] < 0.0).any() and (out["tracer"][:, :, 0] >= 0.0).all(),
+        gate((rc == SENT).all() and (sc == SENT).all(), "without convection the corrected rates are not written")
+        qv_in, qv_out = fx["tracer"][:, :, 0], out["tracer"][:, :, 0]
+        gate((qv_in[act] < 0.0).any() and (qv_out[act] >= 0.0).all(),
              "without convection the last clip starts at qv (negative vapour in, none out)")
         m = st["iqm_max"]                     # whatever ldetrain_conv_prec says, no tendency is applied
-        gate(np.array_equal(out["tracer"][:, :, :m], np.maximum(fx["tracer"][:, :, :m], 0.0)),
+        gate(np.array_equal(out["tracer"][act][:, :m], np.maximum(fx["tracer"][act][:, :m], 0.0)),
              "without convection the mass tracers are only clipped")
     # ICON keeps to its columns and levels; the ART loop alone starts at level 1 and needs lart AND lart_conv
-    cols = np.zeros(ncol, dtype=bool)
-    cols[st["i_startidx"] - 1:st["i_endidx"]] = True
-    k0 = st["kstart_moist"] - 1
-    gate(np.array_equal(out["tracer"][~cols], fx["tracer"][~cols])
-         and np.array_equal(out["tracer"][:, :k0], fx["tracer"][:, :k0])
-         and all(np.array_equal(out[k][~cols], fx[k][~cols]) for k in ("rain_con", "snow_con", "prec_con",
-                                                                       "prec_con_d", "conv_tracer")),
+    gate(out["tracer"][~act].tobytes() == fx["tracer"][~act].tobytes()
+         and all(out[k][~cols].tobytes() == fx[k][~cols].tobytes() for k in ("rain_con", "snow_con", "prec_con",
+                                                                             "prec_con_d", "conv_tracer"))
+         and (out["rain_con_rate_corr"][~cols] == SENT).all() and (out["snow_con_rate_corr"][~cols] == SENT).all(),
          "nothing is written outside the column range or above kstart_moist")
+    x = st["iextra"] - 1
+    gate((fx["tracer"][act][:, x] < 0.0).any() and out["tracer"][:, :, x].tobytes() == fx["tracer"][:, :, x].tobytes(),
+         "the tracer after the last moisture / number tracer is never touched")
     changed = out["conv_tracer"] != fx["conv_tracer"]
     if st["lart"] and st["lart_conv"]:
-        gate(changed[cols, :max(k0, 1)].any() and changed[cols, k0:].any(), "the ART loop starts at level 1")
+        n = st["nconv_tracer"]
+        gate(all(changed[cols, 0, j].any() and changed[cols, -1, j].any() for j in range(n)),
+             "the ART loop runs from level 1 to kend for each of its nconv_tracer tracers")
+        gate(not changed[:, :, n:].any(), "ART tracers after nconv_tracer are not touched")
     else:
         gate(not changed.any(), "ART tracers are touched only with lart and lart_conv")
     if st["lcalc_acc_avg"]:
@@ -378,7 +384,7 @@ def _r8_item(name, k, sl, za, zb):
         if not np.array_equal(dm, x != 0.0):
             bad.append("out_qni must differ exactly where the argument is not zero")
         for who, arr in (("unpromoted", xa), ("promoted", xb)):
-            if not np.array_equal(arr, x / QNI_LITERAL[who]):
+            if arr.tobytes() != (x / QNI_LITERAL[who]).tobytes():
                 bad.append(f"{who} out_qni is not x / {QNI_LITERAL[who]!r}")
     elif name == "inversion_f32edge":          # design (reading of mo_util_phys.f90:900-937, as EXACT_DESIGN):
         below = za["set_strong_layer_upper_level"] + 1          # promoted: inversion found at the strong layer
@@ -404,7 +410,7 @@ def _r8_item(name, k, sl, za, zb):
         pred = {who: np.maximum(0.0, za["in_tracer"][..., sl] + tend / lit / za["in_rho"])
                 for who, lit in QNI_LITERAL.items()}
         for who, arr in (("unpromoted", xa), ("promoted", xb)):
-            if not np.array_equal(arr[allowed], pred[who][allowed]):
+            if arr[allowed].tobytes() != pred[who][allowed].tobytes():
                 bad.append(f"{who} iqni slice is not MAX(0, qni + pdtime*tend_qi/{QNI_LITERAL[who]!r}/rho) "
                            "where the ice tendency is not zero")
         rest = [i for i in range(za[k].shape[-1]) if i != sl]
