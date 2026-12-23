@@ -541,6 +541,13 @@ def add_evaporation_mass(dtime, mair, evapotrans, *specific):
     return (mair.at[:, -1].set(new), *(q.at[:, -1].multiply(bottom / new) for q in specific))
 
 
+def cv_moist_icon(qv, qc, qi, qr, qs, qg):
+    """Isochoric heat capacity of moist air [J/(kg K)] of :func:`internal_energy_tmx`."""
+    c = icon_aes_graupel_constants()
+    liquid, ice = qc + qr, qi + qs + qg
+    return c["cvd"] * (1.0 - liquid - ice - qv) + c["cvv"] * qv + c["clw"] * liquid + c["ci"] * ice
+
+
 def evaporation_energy_flux(evapotrans, ta):
     """``compute_energy_fluxes`` ``ufvs`` (mo_tmx_surface.f90:916) [W/m^2, positive down], with
     ``ta`` the lowest-level temperature: ICON's air mass is fixed, so vapour displaces dry air."""
@@ -556,19 +563,17 @@ def evaporated_temperature(dtime, mair, evapotrans, ta, temp, qv, qc, qi, qr, qs
     ``ta`` with its heat capacity ``cvd`` (its ``g z`` share cancels: same level), so the added
     vapour has brought ``cvv ta + g z cvd/cpd`` per kg. Other layers are unchanged.
     """
-    c = icon_aes_graupel_constants()
-    liquid, ice, vapour = (x[:, -1] for x in (qc + qr, qi + qs + qg, qv))
-    old = mair[:, -1] * (c["cvd"] * (1.0 - liquid - ice - vapour) + c["cvv"] * vapour
-                         + c["clw"] * liquid + c["ci"] * ice)
-    back = -evapotrans * dtime * c["cvd"]
+    old = mair[:, -1] * cv_moist_icon(qv, qc, qi, qr, qs, qg)[:, -1]
+    back = -evapotrans * dtime * icon_aes_graupel_constants()["cvd"]
     return temp.at[:, -1].set((old * temp[:, -1] + back * ta) / (old + back))
 
 
 def vdiff_temperature(cfg, dtime, mair, inv_dzh, kh_ic, ghf, shfl, ufts, ufvs, qr, qs, qg,
-                      qv, qc, qi, qv_new, qc_new, qi_new, state_ta):
-    """Vertical part of ``Compute_diffusion_temperature``: the energy variable of
-    ``cfg.energy_type`` (old moisture) is diffused with the surface energy flux, then
-    converted back with the NEW moisture state; returns ``(tend_ta, new_ta)``."""
+                      qv, qc, qi, qv_new, qc_new, qi_new, state_ta, horizontal_tend=None):
+    """``Compute_diffusion_temperature``: the energy variable of ``cfg.energy_type`` (old
+    moisture) is diffused with the surface energy flux, ``horizontal_tend`` (of the same
+    variable, ``icon_tmx_horizontal.scalar_tendency``) is added, and the sum is converted
+    back with the NEW moisture state; returns ``(tend_ta, new_ta)``."""
     rdtime = 1.0 / dtime
     zfactor = cfg.scale_turb_energy_flux if cfg.use_scale_turb_energy_flux else 1.0
     energy = temp_to_energy(cfg.energy_type, state_ta, ghf, qr, qs, qg, qv, qc, qi)
@@ -577,6 +582,8 @@ def vdiff_temperature(cfg, dtime, mair, inv_dzh, kh_ic, ghf, shfl, ufts, ufvs, q
     a, b, c = diffusion_matrix(inv_mair, inv_dzh, kh_ic, zprefac=zfactor)
     rhs = _bc_rhs(energy, 0.0 * zfactor * inv_mair[:, 0], -(sfc_flx * zfactor * inv_mair[:, -1]))
     tend_e = _solve(cfg.solver_type, a, b, c, rhs, rdtime, energy, jnp.zeros_like(energy))
+    if horizontal_tend is not None:
+        tend_e = tend_e + horizontal_tend
     new_energy = energy + tend_e * dtime
     new_ta = energy_to_temp(cfg.energy_type, new_energy, ghf, qr, qs, qg, qv_new, qc_new, qi_new)
     return (new_ta - state_ta) * rdtime, new_ta
