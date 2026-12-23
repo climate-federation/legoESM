@@ -10,9 +10,10 @@ Each case is written to <outdir>/<case>.npz: fixture inputs ``in_*``, settings `
 oracle outputs ``out_*``, one row per column (level index 0 = model top).  Level indices
 (``kextrap*``, ``kpbl*``) are ICON's own 1-based values (vote Q12).
 
-Every case runs twice, in blocks of ``fixtures.NPROMA`` columns with a short last block and
-as one full block (votes Q3, Q11); the per-column outputs must be bitwise equal.  Padded
-input slots hold NaN (indices: the most negative int32), outputs are pre-filled the same way.
+Every case runs in three block layouts: blocks of ``fixtures.NPROMA`` columns with a short
+last block, one full block, and every column alone in its block (votes Q3, Q11, Q25); the
+per-column outputs must be bitwise equal.  Padded input slots hold NaN (indices: the most
+negative int32), outputs are pre-filled the same way.
 """
 import ctypes
 import pathlib
@@ -90,8 +91,7 @@ def run_case(lib, fx, nproma):
 
     def take(name, blocks, padding):
         cols, pad = from_blocks(blocks, ncol)
-        ok = np.all(np.isnan(pad)) if padding is None else same(pad, np.full_like(pad, padding))
-        if not ok:
+        if padding is not None and not same(pad, np.full_like(pad, padding)):
             raise SystemExit(f"{name}: padding of the last block is {pad}, expected {padding}")
         if cols.dtype == np.int32 and not np.all((cols >= 1) & (cols <= nlev - 1)):
             raise SystemExit(f"{name}: level index outside 1..nlev-1: {cols}")
@@ -107,7 +107,8 @@ def run_case(lib, fx, nproma):
         config(method)
         if hand:
             k, zx, w = b["kextrap"], b["zextrap"], b["wfac_extrap"]
-        else:       # padding: kextrap = nlev, wfac_extrap = 0.5, zextrap never set (mo_nh_vert_interp.f90:1205-1208)
+        else:       # padding: kextrap = nlev, wfac_extrap = 0.5 (mo_nh_vert_interp.f90:1205-1208); the zextrap
+            # padding is never set by ICON (INTENT(OUT), undefined): not checked, not banked (vote Q26)
             k, zx, w = new(np.int32), new(), new()
             lib.oracle_prepare_extrap_ifspp(*dims, ptr(b["z_ifc"]), ptr(b["z_mc"]), ptr(k), ptr(zx), ptr(w))
             take(f"kextrap_{tag}", k, nlev)
@@ -154,10 +155,11 @@ def nan_report(fx, out):
 def process(lib, name, fx, outdir):
     ncol = fx["temp"].shape[0]
     out = run_case(lib, fx, fixtures.NPROMA)
-    one = run_case(lib, fx, ncol)
-    diff = [k for k in out if not same(out[k], one[k])]
-    if diff or sorted(out) != sorted(one):
-        raise SystemExit(f"case {name}: blocked and single-block runs differ in {diff}; no fixture written")
+    for nproma in (ncol, 1):                 # one full block; every column alone in its block
+        other = run_case(lib, fx, nproma)
+        diff = [k for k in out if not same(out[k], other[k])]
+        if diff or sorted(out) != sorted(other):
+            raise SystemExit(f"case {name}: nproma {fixtures.NPROMA} and {nproma} differ in {diff}; no fixture written")
     bad = [k for k, v in out.items() if v.dtype == np.float64 and not np.all(np.isfinite(v))]
     if name == "nan_probe":
         nan_report(fx, out)
@@ -169,7 +171,7 @@ def process(lib, name, fx, outdir):
     np.savez_compressed(outdir / f"{name}.npz", **arrs)
     nblks = -(-ncol // fixtures.NPROMA)
     print(f"case {name}: {ncol} columns x {fx['temp'].shape[1]} levels, {nblks} blocks of {fixtures.NPROMA} "
-          f"(last {ncol - (nblks - 1) * fixtures.NPROMA}) == 1 block of {ncol}: BITWISE; "
+          f"(last {ncol - (nblks - 1) * fixtures.NPROMA}) == 1 block of {ncol} == {ncol} blocks of 1: BITWISE; "
           f"{len(out)} outputs, non-finite: {bad}")
 
 

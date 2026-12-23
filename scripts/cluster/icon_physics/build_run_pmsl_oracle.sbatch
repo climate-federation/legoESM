@@ -105,8 +105,13 @@ done
 if ls "$PV"/banked/*.npz > /dev/null 2>&1; then
   $PY "$PV/run_oracle.py" replay "$(lib oracle)" "$PV/banked" "$OUT/replay_banked" > "$OUT/replay_banked.log" 2>&1 || fail "replay banked"
   $PY "$PV/run_oracle.py" compare "$PV/banked" "$OUT/replay_banked" 2>&1 | tee "$OUT/compare_banked.log" || fail "banked outputs do not reproduce"
-  # information only: the generator's inputs use numpy exp, which may differ in the last bit between CPUs
-  $PY "$PV/run_oracle.py" compare "$PV/banked" "$OUT/fix_oracle" 2>&1 | tail -1 | sed 's/^RESULT/INFO regenerated-vs-banked/'
+  # information only, never a gate (vote Q22): the generator's inputs use numpy exp, which may differ in the
+  # last bit between CPUs
+  if $PY "$PV/run_oracle.py" compare "$PV/banked" "$OUT/fix_oracle" > "$OUT/compare_regenerated.log" 2>&1; then
+    echo "INFO regenerated fixtures equal the banked ones: BITWISE"
+  else
+    echo "INFO regenerated fixtures differ from the banked ones (not a gate): $(tail -1 "$OUT/compare_regenerated.log")"
+  fi
 else
   echo "INFO no banked fixtures in $PV/banked yet"
 fi
@@ -119,14 +124,14 @@ $PY "$PV/run_oracle.py" uncovered "$OUT/extract_manifest.txt" "$OUT"/{mo_nh_diag
   > "$OUT/uncovered.txt" || fail "uncovered listing"
 cat "$OUT/coverage.txt"; tail -1 "$OUT/uncovered.txt"
 
-# MAX/MIN operand order: every maxsd/minsd of the oracle objects with the 6 preceding instructions
-{ echo "# gfortran 10.2 -O0 oracle objects (job ${SLURM_JOB_ID:-manual}): every maxsd/minsd with the preceding 6 instructions."
+# MAX/MIN operand order: every maxsd/minsd of the oracle objects with the 9 preceding instructions
+{ echo "# gfortran 10.2 -O0 oracle objects (job ${SLURM_JOB_ID:-manual}): every maxsd/minsd with the preceding 9 instructions."
   echo "# AT&T 'maxsd src,dst' = (dst > src) ? dst : src; 'minsd src,dst' = (dst < src) ? dst : src."
   for f in mo_nh_diagnose_pmsl pmsl_vert_interp_x; do
     objdump -dr --no-show-raw-insn "$OUT/build/oracle/obj/$f.o" | awk -v f="$f.o" '
       /^[0-9a-f]+ <.*>:$/ {fn=$2}
       {buf[NR]=$0}
-      /maxsd|minsd/ {print "== " f " " fn; for (i=NR-6; i<=NR; i++) print buf[i]}'
+      /maxsd|minsd/ {print "== " f " " fn; for (i=NR-9; i<=NR; i++) print buf[i]}'
   done; } > "$OUT/minmax_sites.txt"
 echo "minmax sites: $(grep -c '^==' "$OUT/minmax_sites.txt")"
 
