@@ -10,6 +10,7 @@
 # CLAUDE.md RULE 6; .physics-validator/icon_oracle/aes_rrtmgp_host_recipe/RULES.md).
 #   sbatch -o <log> --export=ALL,WT=<job worktree>,EXPECT_SHA=$(git -C <job worktree> rev-parse HEAD) \
 #       build_run_rrtmgp_host_oracle.sbatch
+# REBANK=1 skips the comparison with the committed bank (only when the fixtures were changed on purpose).
 # Builds (gfortran 10.2, -O0 -ffp-contract=off):
 #   oracle : -O0 -ffp-contract=off       -> liboracle.so
 #   r8     : oracle + -fdefault-real-8   -> control, every banked array must be bitwise equal
@@ -124,7 +125,9 @@ done
 grep -q "RESULT compare .* BITWISE" "$OUT/compare_r8.log" || fail "oracle vs r8 not bitwise"
 "$PY" "$PV/run_oracle.py" compare "$OUT/fix_oracle" "$OUT/fix_cov" 2>&1 | tee "$OUT/compare_cov.log" | tail -20
 grep -q "RESULT compare .* BITWISE" "$OUT/compare_cov.log" || fail "oracle vs cov not bitwise"
-if [ -n "$(ls "$PV/banked"/*.npz 2>/dev/null)" ]; then   # the banked fixtures must not move
+if [ "${REBANK:-}" = 1 ]; then   # fixtures were changed on purpose: the bank is replaced from this job's output
+  echo "RESULT compare banked: skipped (REBANK=1)"
+elif [ -n "$(ls "$PV/banked"/*.npz 2>/dev/null)" ]; then   # the banked fixtures must not move
   mkdir -p "$OUT/banked_npz" && cp -f "$PV/banked"/*.npz "$OUT/banked_npz/"
   "$PY" "$PV/run_oracle.py" compare "$OUT/fix_oracle" "$OUT/banked_npz" 2>&1 | tee "$OUT/compare_banked.log" | tail -20
   grep -q "RESULT compare .* BITWISE" "$OUT/compare_banked.log" || fail "banked fixtures moved"
