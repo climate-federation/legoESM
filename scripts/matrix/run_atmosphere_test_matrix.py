@@ -7733,7 +7733,12 @@ def run_nonhydrostatic(tc: TestCase, output_dir: Path, days: float, *,
             nu_del4=_nu_del4,
             # iter-8: opt into anchored mass fixer (same on/off semantics
             # as the cubed-sphere NH config in iter-7).
-            fix_mass=True, anchor_mass_to_initial=True)
+            fix_mass=True, anchor_mass_to_initial=True,
+            # TC2 gates the scheme's dry TOTAL energy drift: the global
+            # energy fixer (default on since main #3040) is off there so it
+            # cannot close the budget it measures (fixers-off rule; codex
+            # vote 2026-12-23); TC1/TC3 keep the default
+            **({"energy_fixer": False} if test_case == "tc2a" else {}))
         model = MPASCompressibleEulerModel(
             mesh, hcoord, tmetric, nh_config, base_state=base_state)
         energy_fn = (_mpas_nh_dry_energy_fn(mesh, hcoord, tmetric, base_state)

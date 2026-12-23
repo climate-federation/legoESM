@@ -914,6 +914,30 @@ diagnostics; see "Known debt"):
   1.2041 -> 3.0643 (1.6 -> 3.9); the pre-#2756 tree reproduces the old
   values exactly, and the head tree with the core's water slots made
   passive gives 1.0362 / 1.2048.
+- nh_mpas inviscid exact energy: 1.35e-11 / 20 steps (default ssp_rk3) is
+  the O(dt) SSP-blend + front-loaded-slow splitting error from #3028, not
+  round-off and not #3040/#3053; ws_rk3 gives O(dt/n) ~ 5.6e-13 at 12
+  substeps (opt-in, PR #3062; the gate budgets the default).
+- Icosahedral DCMIP TC1 (`nonhydrostatic/dcmip_tc1/height`), re-frozen
+  2026-12-23 by the legacy rule after main #3040: the default-on energy
+  fixer returns the sponge and del-4 dissipation as uniform heating (mean
+  theta' rises) and the flux-form theta transport moves mean rho' (true
+  dry mass is constant to 8e-16).  Energy proxy (mean theta', abs)
+  3.35e-5 -> 6.777e-4 (limit 4.2e-5 -> 8.5e-4, floor 3.39e-4); mass proxy
+  (mean rho', abs) 2.77e-10 -> 6.284e-10 (3.5e-10 -> 7.9e-10, floor
+  3.14e-10).  Measured in the gate CI run on 33ca35548c.
+- Icosahedral DCMIP TC2: with #3040's default-on energy fixer the dry
+  total energy closed to ~4e-10, below the evolution floor (the fixer
+  closes the budget the row gates).  The row now runs the MPAS NH core
+  with `energy_fixer=False` (fixers-off rule; codex vote over a closure
+  bound) and its exact dry total energy is re-frozen on that run:
+  1.589e-6 -> 1.2479e-6 rel (max 1.25 x = 1.56e-6, floor 6.24e-7;
+  2026-12-23, fp64 CPU).  The mean-theta' detector and the mass proxy,
+  the snapshot checks and reference errors pass unchanged.
+- Icosahedral DCMIP TC3: PENDING.  Its mass proxy grew 1.07e-12 ->
+  2.14e-12 rel (limit 1.4e-12), probably the same flux-form theta effect;
+  the budget is NOT re-frozen until runs confirm the cause, so the row
+  fails until then.
 - Cube hydrostatic energy column: main #2748 made it H = te +
   p_top*Phi_top (te moved to `total_energy_fv3_te`).  The ten affected
   cases were re-frozen on H (initial te identical to the old baseline);
