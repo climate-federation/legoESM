@@ -449,6 +449,98 @@ class TestPerDegreeSFNO:
             assert bool(jnp.all(jnp.isfinite(leaf))) and bool(jnp.any(leaf != 0.0))
 
 
+class TestEastWest:
+    """A network of real per-degree filters and pointwise maps commutes with
+    mirroring longitude, so it cannot represent a zonal derivative."""
+
+    @staticmethod
+    def _model(grid, key, weights):
+        cfg = SFNOConfig(in_channels=2, out_channels=1, embed_dim=16, n_blocks=2,
+                         residual_prediction=False, spectral_weights=weights)
+        return SFNO(cfg, grid, key=key)
+
+    @staticmethod
+    def _pairs(grid, key, n):
+        """Random fields f (degrees <= 5) with df/dlon, each with its mirror."""
+        from legoesm.grids.gaussian import sh_synthesis_3d
+        k1, k2 = jax.random.split(key)
+        c = (jax.random.normal(k1, (grid.n_sh, n)) + 1j * jax.random.normal(k2, (grid.n_sh, n)))
+        c = jnp.where((grid.ls <= 5)[:, None], c, 0.0)
+        c = jnp.where((grid.ms == 0)[:, None], c.real, c)
+        f = jnp.moveaxis(sh_synthesis_3d(grid, c), -1, 0)
+        g = jnp.moveaxis(sh_synthesis_3d(grid, 1j * grid.ms[:, None] * c), -1, 0)
+        f, g = (jnp.concatenate([f, f[:, :, ::-1]]),
+                jnp.concatenate([g, -g[:, :, ::-1]]) / jnp.std(g))
+        lat = jnp.broadcast_to(jnp.sin(grid.lat)[:, None], f.shape)
+        return jnp.stack([f, lat], axis=-1).astype(jnp.float32), g[..., None]
+
+    @pytest.mark.parametrize("weights,mirror_blind", [
+        ("per_degree", True), ("per_degree_complex", False)])
+    def test_mirror(self, grid_t10, key, weights, mirror_blind):
+        model = self._model(grid_t10, key, weights)
+        x = jax.random.normal(key, (grid_t10.n_lat, grid_t10.n_lon, 2), dtype=jnp.float32)
+        a, b = model(x[:, ::-1], grid_t10), model(x, grid_t10)[:, ::-1]
+        diff = float(jnp.max(jnp.abs(a - b)) / jnp.max(jnp.abs(b)))
+        assert diff < 1e-5 if mirror_blind else diff > 1e-2
+        # neither prefers a longitude
+        a, b = model(jnp.roll(x, 5, axis=1), grid_t10), jnp.roll(model(x, grid_t10), 5, axis=1)
+        assert float(jnp.max(jnp.abs(a - b)) / jnp.max(jnp.abs(b))) < 1e-5
+
+    @pytest.mark.parametrize("weights,learns", [
+        ("per_degree", False), ("per_degree_complex", True)])
+    def test_learns_a_zonal_derivative(self, grid_t10, key, weights, learns):
+        """On mirrored pairs a mirror-blind prediction p of a target g scores
+        |p - g|^2 + |p + g|^2 >= 2 |g|^2: never better than predicting zero."""
+        import optax
+        x, y = self._pairs(grid_t10, key, 8)
+        w = grid_t10.weights[None, :, None, None]
+
+        def loss(m):
+            p = jax.vmap(lambda v: m(v, grid_t10))(x)
+            return jnp.sum(w * (p - y) ** 2) / jnp.sum(w * y ** 2)
+
+        model = self._model(grid_t10, key, weights)
+        opt = optax.adam(3e-3)
+        state = opt.init(eqx.filter(model, eqx.is_array))
+
+        @eqx.filter_jit
+        def step(m, s):
+            value, g = eqx.filter_value_and_grad(loss)(m)
+            up, s = opt.update(g, s)
+            return eqx.apply_updates(m, up), s, value
+
+        for _ in range(400):
+            model, state, _ = step(model, state)
+        final = float(loss(model))
+        assert final < 0.05 if learns else final > 1.0 - 1e-5, final
+
+    def test_complex_degrees_definition_gradient_and_zonal_mean(self, grid_t10, key):
+        from jax.test_util import check_grads
+        n_deg = int(grid_t10.ls.max()) + 1
+        conv = SpectralConv(grid_t10.n_sh, 3, 5, key=key, n_degrees=n_deg, complex_degrees=True)
+        k1, k2 = jax.random.split(key)
+        c = (jax.random.normal(k1, (grid_t10.n_sh, 3))
+             + 1j * jax.random.normal(k2, (grid_t10.n_sh, 3)))
+        c = jnp.where((grid_t10.ms == 0)[:, None], c.real, c)
+        out = conv(c, grid_t10.ls, grid_t10.ms)
+        assert conv.weight_imag.shape == (n_deg - 1, 5, 3)      # degree 0 has no m > 0
+        w = conv.weight_real + 1j * jnp.pad(conv.weight_imag, ((1, 0), (0, 0), (0, 0)))
+        ref = jnp.einsum("koi,ki->ko", w[grid_t10.ls], c)
+        zonal = np.asarray(grid_t10.ms) == 0
+        np.testing.assert_allclose(out[~zonal], ref[~zonal], rtol=1e-13, atol=1e-13)
+        np.testing.assert_allclose(out[zonal], ref[zonal].real, rtol=1e-13, atol=1e-13)
+
+        def loss(wr, wi):
+            m = eqx.tree_at(lambda q: (q.weight_real, q.weight_imag), conv, (wr, wi))
+            return jnp.sum(jnp.abs(m(c, grid_t10.ls, grid_t10.ms)) ** 2)
+
+        check_grads(loss, (conv.weight_real, conv.weight_imag), order=2, modes=("rev",))
+        for g in jax.grad(loss, (0, 1))(conv.weight_real, conv.weight_imag):
+            assert bool(jnp.all(jnp.any(g != 0.0, axis=(1, 2))))  # every degree is trained
+        with pytest.raises(ValueError, match="needs n_degrees"):
+            SpectralConv(grid_t10.n_sh, 2, 2, key=key, complex_degrees=True)
+
+
 # =============================================================================
 # Single-precision transforms (grid built with run_dtype=float32)
 # =============================================================================
@@ -471,7 +563,7 @@ class TestSinglePrecisionPath:
         assert e64 < 1e-12
         assert 1e-9 < e32 < 2e-5                                 # single-precision round-off
 
-    @pytest.mark.parametrize("weights", ["per_degree", "per_coefficient"])
+    @pytest.mark.parametrize("weights", ["per_degree", "per_degree_complex", "per_coefficient"])
     def test_model_follows_the_grid_precision(self, grid_t10, grid32, key, weights):
         cfg = SFNOConfig(in_channels=5, out_channels=3, embed_dim=8, n_blocks=2,
                          spectral_weights=weights)

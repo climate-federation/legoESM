@@ -17,6 +17,14 @@ total wavenumber (degree) n, shared by every zonal wavenumber m:
 This is the FourCastNet-style spherical convolution: it commutes with every
 rotation of the sphere (a real weight acts alike on the stored m >= 0 and the
 implied m < 0 coefficients), and its size grows with n_max, not n_max**2.
+It also commutes with mirroring longitude, so a network of such layers and
+pointwise maps cannot obtain a scalar's zonal derivative from that scalar.
+``complex_degrees=True`` gives each degree n >= 1 a complex matrix, as the
+published SFNO does.  The imaginary part acts on m > 0 (a 90 degree zonal phase
+shift) and not on m = 0, whose coefficients are real; degree 0 has only m = 0
+and hence no imaginary matrix.  That layer commutes with rotations about the
+polar axis only.  It lifts the mirror restriction; the m-proportional gain of an
+exact derivative still takes several layers.
 """
 
 from __future__ import annotations
@@ -50,9 +58,12 @@ class SpectralConv(eqx.Module):
         (n_max + 1): one real weight matrix per degree, shape
         (n_degrees, out_channels, in_channels), scale 1/sqrt(in_channels);
         ``weight_imag`` is then None and the call needs ``ls`` and ``ms``.
+    complex_degrees : bool
+        With ``n_degrees``: a complex weight matrix per degree >= 1, both parts
+        at scale 1/sqrt(2 in_channels); ``weight_imag`` has n_degrees - 1.
     """
     weight_real: jnp.ndarray  # (n_sh | n_degrees, out_channels, in_channels)
-    weight_imag: jnp.ndarray | None  # (n_sh, out_channels, in_channels)
+    weight_imag: jnp.ndarray | None  # (n_sh | n_degrees - 1, ...); None: real weights
     n_sh: int = eqx.field(static=True)
     in_channels: int = eqx.field(static=True)
     out_channels: int = eqx.field(static=True)
@@ -66,7 +77,10 @@ class SpectralConv(eqx.Module):
         *,
         key: jax.Array,
         n_degrees: int | None = None,
+        complex_degrees: bool = False,
     ):
+        if complex_degrees and n_degrees is None:
+            raise ValueError("complex_degrees needs n_degrees")
         self.n_sh = n_sh
         self.in_channels = in_channels
         self.out_channels = out_channels
@@ -91,10 +105,12 @@ class SpectralConv(eqx.Module):
         if n_degrees is not None:
             # One weight acts on a whole degree, and the degree projections of
             # a field are orthogonal, so 1/sqrt(in) keeps the field's variance.
-            self.weight_real = jax.random.normal(
-                key_r, (n_degrees, out_channels, in_channels), dtype=jnp.float64
-            ) / math.sqrt(in_channels)
-            self.weight_imag = None
+            shape = (n_degrees, out_channels, in_channels)
+            norm = math.sqrt((2 if complex_degrees else 1) * in_channels)
+            self.weight_real = jax.random.normal(key_r, shape, dtype=jnp.float64) / norm
+            self.weight_imag = (jax.random.normal(
+                key_i, (n_degrees - 1, *shape[1:]), dtype=jnp.float64) / norm
+                                if complex_degrees else None)
             return
         self.weight_real = scale * jax.random.normal(
             key_r, (n_sh, out_channels, in_channels), dtype=jnp.float64
@@ -127,9 +143,12 @@ class SpectralConv(eqx.Module):
             dense = jnp.zeros(
                 (self.n_degrees, self.n_degrees, self.in_channels), coeffs.dtype
             ).at[ls, ms].set(coeffs)
-            return jnp.einsum(
-                "loi,lmi->lmo", self.weight_real.astype(coeffs.real.dtype), dense
-            )[ls, ms]
+            apply = lambda w, c: jnp.einsum(  # noqa: E731
+                "loi,lmi->lmo", w.astype(coeffs.real.dtype), c)
+            out = apply(self.weight_real, dense)
+            if self.weight_imag is not None:
+                out = out.at[1:, 1:].add(1j * apply(self.weight_imag, dense[1:, 1:]))
+            return out[ls, ms]
         # (cast: a no-op for complex128 input, single precision for complex64)
         W = (self.weight_real + 1j * self.weight_imag).astype(coeffs.dtype)
         # Einstein summation: for each SH coefficient k,

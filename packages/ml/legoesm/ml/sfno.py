@@ -62,7 +62,10 @@ class SFNOConfig(NamedTuple):
         ``"per_coefficient"`` (default): one complex weight matrix per
         spherical-harmonic coefficient.  ``"per_degree"``: one real matrix
         per total wavenumber (rotation-equivariant; size grows with n_max
-        rather than n_max**2).  Anything else raises.
+        rather than n_max**2); the network then treats a state and its
+        east-west mirror image alike (see ``spectral_conv``).
+        ``"per_degree_complex"``: one complex matrix per total wavenumber,
+        without that restriction.  Anything else raises.
     """
     in_channels: int = 4
     out_channels: int = 4

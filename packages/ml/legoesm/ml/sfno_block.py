@@ -28,7 +28,7 @@ from legoesm.grids.gaussian import (
 from legoesm.ml.spectral_conv import SpectralConv
 
 
-SPECTRAL_WEIGHTS = ("per_coefficient", "per_degree")
+SPECTRAL_WEIGHTS = ("per_coefficient", "per_degree", "per_degree_complex")
 
 class SFNOBlock(eqx.Module):
     """Single SFNO processor block.
@@ -83,8 +83,9 @@ class SFNOBlock(eqx.Module):
             out_channels=embed_dim,
             key=k1,
             n_degrees=(
-                int(grid.ls.max()) + 1 if spectral_weights == "per_degree" else None
+                None if spectral_weights == "per_coefficient" else int(grid.ls.max()) + 1
             ),
+            complex_degrees=spectral_weights == "per_degree_complex",
         )
 
         self.ln = eqx.nn.LayerNorm(embed_dim)
