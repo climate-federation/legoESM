@@ -51,7 +51,7 @@ extend; nothing existing is changed by this branch.
 | `oracle_wrapper.f90` | BIND(C) entries; each forwards to one ICON routine with the arguments of ICON's caller (`mo_pp_tasks.f90:1143-1195`); `oracle_constants` hands ICON's `grav`, `rd`, `dtdz_standardatm` to the fixture generator |
 | `fixtures.py` | the five fixture cases (numpy only) |
 | `run_oracle.py` | `fixtures`, `replay`, `compare`, `aborts`, `uncovered` |
-| `scripts/cluster/icon_physics/build_run_pmsl_oracle.sbatch` | builds and runs everything; `ORACLE_JOB_DONE` only if no gate failed |
+| `scripts/cluster/icon_physics/build_run_pmsl_oracle.sbatch` | builds and runs everything; needs `EXPECT_SHA`, a worktree at that commit without local changes, a harness directory with committed files only, and the five banked fixtures; `ORACLE_JOB_DONE` only if no gate failed |
 | `banked/` | `<case>.npz` (inputs `in_*`, settings `set_*`, ICON outputs `out_*`), `manifest.txt`, `extract_manifest.txt`, `coverage.txt`, `uncovered.txt`, `minmax_sites.txt` |
 
 Four builds of the same sources: `oracle` (`-O0 -ffp-contract=off`), `r8` (+ `-fdefault-real-8`),
@@ -192,6 +192,7 @@ Gold 6226R nodes, glibc 2.28, python 3.11.15, numpy 2.4.3 (the `cpu`, `glibc` an
 | 11922754 | 3c3b80a044 | verification of the committed files after the rewrite (node g207) | `RESULT compare <job tree>/.physics-validator/icon_oracle/nwp_pmsl/banked vs .../replay_banked: BITWISE`; `INFO regenerated fixtures equal the banked ones: BITWISE`; the three control compares `BITWISE`; `RESULT uncovered: 36 entries in 6 routines`; `ORACLE_JOB_DONE` |
 | 11922785 | a2d69b33ab | rerun after review round 2 (tighter gates; node g006) | same lines as job 11922754; `RESULT [oracle] abort ifs_method_2 (mo_nh_diagnose_pmsl.f90:247-250): rc=1, ICON message found -> DIED AS EXPECTED`; `ORACLE_JOB_DONE` |
 | 11922802 | ad4b9d6705 | rerun after review round 3 (job file without the bootstrap exemption; node g006) | `RESULT compare <job tree>/.physics-validator/icon_oracle/nwp_pmsl/banked vs .../replay_banked: BITWISE`; `INFO regenerated fixtures equal the banked ones: BITWISE`; the three control compares `BITWISE`; `RESULT uncovered: 36 entries in 6 routines`; `ORACLE_JOB_DONE` |
+| 11922846 | c5c17deda2 | rerun after review round 5 (job file without `DEV` and `BUILD_ONLY`; node g006) | `RESULT compare <job tree>/.physics-validator/icon_oracle/nwp_pmsl/banked vs .../replay_banked: BITWISE`; `INFO regenerated fixtures equal the banked ones: BITWISE`; the three control compares `BITWISE`; `RESULT uncovered: 36 entries in 6 routines`; `ORACLE_JOB_DONE` |
 
 - Fixtures written: `RESULT fixtures 5 cases written to .../pmsl_11922742/fix_oracle`, `fixture bytes 218815 total`
   (the banked files: `thresholds.npz` from job 11922742; the other four have the same sha256 in jobs
@@ -205,7 +206,7 @@ Gold 6226R nodes, glibc 2.28, python 3.11.15, numpy 2.4.3 (the `cpu`, `glibc` an
 - Coverage (`cov` build, all five cases in three layouts plus the abort runs): kernels
   `Lines executed:100.00% of 114`, `Taken at least once:80.77% of 104`; helpers
   `Lines executed:100.00% of 65`, `Taken at least once:83.16% of 95`; `RESULT uncovered: 36 entries`.
-  The numbers are the same in jobs 11922687, 11922708, 11922742, 11922754, 11922785 and 11922802. gcov counts of job 11922708: GME :162 6 times (2 probe columns x 3 layouts); the two arms of the four
+  The numbers are the same in every later job of the table. gcov counts of job 11922708: GME :162 6 times (2 probe columns x 3 layouts); the two arms of the four
   formula switches: IFS 3895 / 1146 (:304 / :307), SAI step 1 1653 / 27, step 2 1641 / 39, step 3 1632 / 48.
 - Abort paths, each in its own process, in the `oracle`, `cov` and `chk` builds:
   `RESULT [oracle] abort ifs_method_2 (mo_nh_diagnose_pmsl.f90:247-250): rc=1, ICON message found -> DIED AS EXPECTED`,
@@ -384,8 +385,19 @@ clean-tree checks of the job file while the manifest still recorded `EXPECT_SHA`
 left: it needs `EXPECT_SHA`, a clean worktree at that commit, and five banked files.
 GLM: not reached.
 
-Round 6 (the last one the brief allows) runs on the commit that carries this fix; its verdict is added
-by the commit after it and reported to the coordinator.
+Round 6, commit `c5c17deda2`. codex (job 11922847, `reviewA6_codex.out`): **FIX**. The round-5 item is
+confirmed fixed. One item remains: the clean-tree check ignored untracked files, so an untracked
+`fixtures/__init__.py` in the harness directory would be imported in place of the committed
+`fixtures.py` while the job still named `EXPECT_SHA` -> the job now stops if the harness directory holds
+any file that is not committed, untracked or ignored. Checked by hand in the edit tree: the status
+command of the job file prints nothing for the clean tree, `?? .../fixtures/__init__.py` for a planted
+package and `!! .../_probe_x.py` for a planted ignored file.
+GLM: not reached.
+
+Result of the review: **not converged**. Six rounds are the limit of the brief. codex answered FIX six
+times with 9, 6, 4, 1, 1 and 1 findings; every finding is fixed; none of them changed a banked number
+except the two columns of round 1, finding 6. The fix of the last finding has been run (last row of the
+Evidence table) but not reviewed. GLM reviewed nothing.
 
 ## OPEN FOR COORDINATOR
 
@@ -400,9 +412,11 @@ by the commit after it and reported to the coordinator.
 3. Wiring is not part of this work. The repo's `psl` diagnostic
    (`packages/coupler/legoesm/driver/diagnostics.py:1406-1411`) is untouched; replacing its method would
    change the comparability of scored `psl`.
-4. GLM did not review stage A: its tool refused every review request with "429 Rate limit reached for
-   requests" (it answered all votes). codex reviewed every round. A GLM pass over the harness is
-   outstanding.
+4. The stage-A review did not converge. codex reviewed six rounds and found something each time (the
+   last three rounds one item each, about gates of the job file, none about a banked number); all are
+   fixed, the last fix is unreviewed. GLM did not review stage A: its tool refused every review request
+   with "429 Rate limit reached for requests" (it answered all votes). One more codex round and a GLM
+   pass over the harness are outstanding; the next stage can start from the banked fixtures meanwhile.
 
 ## HANDOFF
 
@@ -448,8 +462,9 @@ Next (stage B, hard port)
 Later stages: the switch list under "Translation rules" is the starting point for the smooth default
 (stage C); the `dwd == ifs_corr` identity and the NaN table are ready-made tests.
 
-Open votes: none. Reviews: codex, rounds in "Review record". GLM voted on every item but could not be
-reached for a review (tool rate limit); that review is outstanding.
+Open votes: none. Reviews: NOT converged. codex said FIX in each of six rounds (9, 6, 4, 1, 1, 1
+findings, all fixed; the last fix is unreviewed). GLM voted on every item but could not be reached for a
+review (tool rate limit). See "Review record".
 
 OPEN FOR COORDINATOR: the four items of the section above (helper routines; horizontal `cell_avg` of
-ICON's output; wiring; the missing GLM review).
+ICON's output; wiring; the review that did not converge and the missing GLM review).

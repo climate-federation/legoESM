@@ -50,6 +50,10 @@ clean() {  # clean <tree> [<path>]: the tree is at a commit with no local change
 [ -n "${EXPECT_SHA:-}" ] || { echo "EXPECT_SHA not set"; exit 2; }
 [ "$(git -C "$WT" rev-parse HEAD)" = "$EXPECT_SHA" ] || { echo "worktree HEAD != EXPECT_SHA"; exit 2; }
 clean "$WT"
+# the harness directory holds nothing but committed files: an untracked or ignored file there could
+# shadow a module that run_oracle.py imports
+extra=$(git -C "$WT" status --porcelain --untracked-files=all --ignored -- "$PV") || { echo "git status failed in $WT"; exit 2; }
+[ -z "$extra" ] || { echo "files in $PV that are not committed: $extra"; exit 2; }
 [ "$(git -C "$ICON" rev-parse HEAD)" = "$ICON_SHA" ] || { echo "ICON clone not at $ICON_SHA"; exit 2; }
 clean "$ICON" src
 [ "$(git -C "$FS" rev-parse HEAD)" = "$FS_SHA" ] || { echo "fortran-support not at $FS_SHA"; exit 2; }
