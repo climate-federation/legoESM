@@ -115,7 +115,8 @@ ladders: GME terrain +-0, +-1e-5, +-1e-4, +-1.5e-4, +-1.6e-4, +-2e-4, +-1 m at 2
 two temperatures equal, :149-151, and the difference is zero); IFS terrain +-5e-5 .. +-1e-3 m around
 `MAX(1e-4, |z|)`. `|vtgrad_pbl_in| = 1e-4` cannot be hit with temperatures above 128 K and
 `zpbl1 = 500` (the temperature difference would have to be within 3.4e-18 K of 0.05 K, the spacing of
-doubles there is 2.8e-14 K or more); its two nearest neighbours are used.
+doubles there is 2.8e-14 K or more); the columns use the two differences next to it that 280 K allows
+(spacing 5.7e-14 K).
 `fixtures.py` builds each tie by repeating ONLY the compared operand (+ - * / in ICON's order, never
 exp/log) and asserts that the repetition hits the tie with a neighbour on either side (vote Q19).
 That says how the column was built; which arm ICON took is claimed only from the gcov counts below.
@@ -190,6 +191,7 @@ Gold 6226R nodes, glibc 2.28, python 3.11.15, numpy 2.4.3 (the `cpu`, `glibc` an
 | 11922742 | 4285ec8141 | after review round 1: rewrote `thresholds` (two columns of the 298.15 K cap), other four cases unchanged (node g064) | `case thresholds: 268 columns x 6 levels, 17 blocks of 16 (last 12) == 1 block of 268 == 268 blocks of 1: BITWISE; 5 outputs, non-finite: []`; `RESULT compare .../fix_oracle vs .../fix_r8: BITWISE`, likewise `fix_cov`, `fix_chk`; `INFO regenerated fixtures differ from the banked ones (not a gate): 2 arrays, thresholds`; `RESULT uncovered: 36 entries in 6 routines`; `ORACLE_JOB_DONE` |
 | 11922754 | 3c3b80a044 | verification of the committed files after the rewrite (node g207) | `RESULT compare <job tree>/.physics-validator/icon_oracle/nwp_pmsl/banked vs .../replay_banked: BITWISE`; `INFO regenerated fixtures equal the banked ones: BITWISE`; the three control compares `BITWISE`; `RESULT uncovered: 36 entries in 6 routines`; `ORACLE_JOB_DONE` |
 | 11922785 | a2d69b33ab | rerun after review round 2 (tighter gates; node g006) | same lines as job 11922754; `RESULT [oracle] abort ifs_method_2 (mo_nh_diagnose_pmsl.f90:247-250): rc=1, ICON message found -> DIED AS EXPECTED`; `ORACLE_JOB_DONE` |
+| 11922802 | ad4b9d6705 | rerun after review round 3 (job file without the bootstrap exemption; node g006) | `RESULT compare <job tree>/.physics-validator/icon_oracle/nwp_pmsl/banked vs .../replay_banked: BITWISE`; `INFO regenerated fixtures equal the banked ones: BITWISE`; the three control compares `BITWISE`; `RESULT uncovered: 36 entries in 6 routines`; `ORACLE_JOB_DONE` |
 
 - Fixtures written: `RESULT fixtures 5 cases written to .../pmsl_11922742/fix_oracle`, `fixture bytes 218815 total`
   (the banked files: `thresholds.npz` from job 11922742; the other four have the same sha256 in jobs
@@ -203,7 +205,7 @@ Gold 6226R nodes, glibc 2.28, python 3.11.15, numpy 2.4.3 (the `cpu`, `glibc` an
 - Coverage (`cov` build, all five cases in three layouts plus the abort runs): kernels
   `Lines executed:100.00% of 114`, `Taken at least once:80.77% of 104`; helpers
   `Lines executed:100.00% of 65`, `Taken at least once:83.16% of 95`; `RESULT uncovered: 36 entries`.
-  The numbers are the same in jobs 11922687, 11922708, 11922742 and 11922754. gcov counts of job 11922708: GME :162 6 times (2 probe columns x 3 layouts); the two arms of the four
+  The numbers are the same in jobs 11922687, 11922708, 11922742, 11922754, 11922785 and 11922802. gcov counts of job 11922708: GME :162 6 times (2 probe columns x 3 layouts); the two arms of the four
   formula switches: IFS 3895 / 1146 (:304 / :307), SAI step 1 1653 / 27, step 2 1641 / 39, step 3 1632 / 48.
 - Abort paths, each in its own process, in the `oracle`, `cov` and `chk` builds:
   `RESULT [oracle] abort ifs_method_2 (mo_nh_diagnose_pmsl.f90:247-250): rc=1, ICON message found -> DIED AS EXPECTED`,
@@ -240,7 +242,7 @@ What the fixtures reach only in a special way, or not at all:
 - OpenACC and OpenMP paths (`lzacc`, the `!$ACC` / `!$OMP` lines): not compiled; the oracle is the
   CPU build without OpenMP.
 - Ties not built: SAI `|vtgrad_pbl_in| = 1e-4` (not reachable for temperatures above 128 K, see
-  "Fixture design"; neighbours only); GME `|ztmsl - ztstar| = 1e-6` (for temperatures above 128 K the
+  "Fixture design"; the two adjacent differences at 280 K only); GME `|ztmsl - ztstar| = 1e-6` (for temperatures above 128 K the
   difference is a multiple of 2^-45 K, which the double 1e-6 is not; terrain 1.5e-4 m and 1.6e-4 m lie
   on either side). SAI `|vtgrad_pbl_out| = 1e-4` has no column built for it; both of its arms run.
 - Not every combination of arms: each arm of each switch runs, the 2^3 combinations of the three SAI
@@ -261,7 +263,8 @@ at 23 km and the `chk` build confirms no out-of-bounds read), and the OpenACC va
 ## Votes (Claude / GLM / codex; majority wins)
 
 Prompts and answers: `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/nwp_pmsl/voteA*`
-(codex jobs 11922603, 11922619, 11922659, 11922681, and 11922719 for Q27-Q29; GLM through its tool).
+(codex jobs 11922603, 11922619, 11922659, 11922681, and 11922719 for Q27-Q29; GLM through its tool, which
+refused requests for about an hour, so its answers to Q26-Q29 came after the two other votes).
 
 | id | question | Claude | GLM | codex | result |
 |---|---|---|---|---|---|
@@ -290,10 +293,10 @@ Prompts and answers: `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/nwp_
 | Q23 | ICON's constants for the tie construction come from the compiled library (A) / literals (B) | A | A | A | A |
 | Q24 | control builds replay the oracle build's inputs (A) / regenerate (B) | A | A | A | A |
 | Q25 | third block layout, every column alone in its block (A) / a sixth case of thick-layer columns (B) / neither (C) | A | A | A | A |
-| Q26 | no check on the `zextrap` padding, which ICON never sets (A) / keep "still NaN" (B) | A | no answer (tool rate limit) | A | A |
-| Q27 | `free_random`: weight of the IFS interpolation drawn from [-0.5, 1] because ICON returns negative weights (A) / [0, 1] as Q4 was worded (B) | A | no answer (tool rate limit) | A | A |
-| Q28 | job fails if an index from ICON is outside `1..nlev-1`, if the padding ICON sets is not exactly (0, nlev, 0.5), or if the coefficients for methods 3 and 4 differ (A) / no such checks (B) | A | no answer (tool rate limit) | A | A |
-| Q29 | keep the two finite twin columns in `nan_probe` (A) / remove (B) | A | no answer (tool rate limit) | A | A |
+| Q26 | no check on the `zextrap` padding, which ICON never sets (A) / keep "still NaN" (B) | A | A | A | A |
+| Q27 | `free_random`: weight of the IFS interpolation drawn from [-0.5, 1] because ICON returns negative weights (A) / [0, 1] as Q4 was worded (B) | A | A | A | A |
+| Q28 | job fails if an index from ICON is outside `1..nlev-1`, if the padding ICON sets is not exactly (0, nlev, 0.5), or if the coefficients for methods 3 and 4 differ (A) / no such checks (B) | A | A | A | A |
+| Q29 | keep the two finite twin columns in `nan_probe` (A) / remove (B) | A | A | A | A |
 
 Notes on the votes.
 - Q17: GLM answered B only to require that the terrain bands (<= 1500, 1500-2000, >= 2000 m) and the
@@ -367,7 +370,14 @@ confirmed fixed, except:
 - the 1e-6 crossing of the GME terrain ladder does not apply at 300 K -> said.
 GLM: still not reached.
 
-Round 4 runs on the commit that carries these fixes; its record is added by the next commit.
+Round 4, commit `ad4b9d6705`. codex (job 11922803, `reviewA4_codex.out`): **FIX**, one item: all round-3
+fixes confirmed; "its two nearest neighbours are used" (the `|vtgrad_pbl_in|` columns) is true at 280 K
+but not over the whole range above 128 K -> the text now says "at 280 K". No code and no banked file
+is affected.
+GLM: not reached for a review in any round ("429 Rate limit reached for requests" on every review request;
+its tool answered only the vote on Q26-Q29 in between).
+
+Round 5 (codex, on the commit with that wording): its verdict is added by the commit after it and reported to the coordinator.
 
 ## OPEN FOR COORDINATOR
 
@@ -382,9 +392,9 @@ Round 4 runs on the commit that carries these fixes; its record is added by the 
 3. Wiring is not part of this work. The repo's `psl` diagnostic
    (`packages/coupler/legoesm/driver/diagnostics.py:1406-1411`) is untouched; replacing its method would
    change the comparability of scored `psl`.
-4. GLM did not review stage A and did not vote on Q26-Q29: its tool refused every request after the
-   third vote with "429 Rate limit reached for requests". codex reviewed every round. A GLM pass over the
-   harness is outstanding.
+4. GLM did not review stage A: its tool refused every review request with "429 Rate limit reached for
+   requests" (it answered all votes). codex reviewed every round. A GLM pass over the harness is
+   outstanding.
 
 ## HANDOFF
 
@@ -430,8 +440,8 @@ Next (stage B, hard port)
 Later stages: the switch list under "Translation rules" is the starting point for the smooth default
 (stage C); the `dwd == ifs_corr` identity and the NaN table are ready-made tests.
 
-Open votes: none blocking. GLM could not be reached for Q26-Q29 (tool rate limit); they are decided 2 of 3.
-Reviews: codex only (rounds in "Review record"); GLM has not reviewed stage A, for the same reason.
+Open votes: none. Reviews: codex, rounds in "Review record". GLM voted on every item but could not be
+reached for a review (tool rate limit); that review is outstanding.
 
 OPEN FOR COORDINATOR: the four items of the section above (helper routines; horizontal `cell_avg` of
 ICON's output; wiring; the missing GLM review).
