@@ -313,7 +313,7 @@ def run_leaves(orc, spectra, tables, edge):
         variants = (("noblend", dict(cinhoml_sf=0.4), jk), ("noblend_land", dict(cinhoml_sf=0.4, cinhoml_cfl=0.6), jk),
                     ("land", dict(cinhoml_cfl=0.6), jk), ("jk_beyond", {}, k + 5), ("jk_top", {}, 1),
                     ("del2_at_lts", dict(cinhoml_del2=float(first["lts"][0])), jk),
-                    ("del1_zero", dict(cinhoml_del1=0.0, cinhoml_del2=float(first["lts"][1])), jk),
+                    ("del1_zero", dict(cinhoml_del1=0.0), jk),     # never with lts - del2 = 0: ATAN2(0, 0) is undefined
                     ("del1_negative", dict(cinhoml_del1=-2.0), jk), ("factors_zero", dict(cinhomi=0.0, cinhoml_cfo=0.0), jk))
         for tag, change, jkv in variants:
             out[f"inhomogeneity_{tag}__dim_cinhoml_jk"] = np.array(jkv)
@@ -392,13 +392,58 @@ def fixtures_mode(lib_path, outdir, data):
     print(f"RESULT fixtures {len(fx.CHAIN) + 4} files written to {outdir}, {size} bytes")
 
 
-# every category of switch-side counts the self-check must produce (a missing one fails the job)
-REQUIRED_SIDES = ("clamp_pressure", "clamp_temperature", "mu0 =", "day / night", "cloud mask", "cloud mass MAX",
-                  "water path threshold", "droplet radius (", "ice radius (", "breadth parameter", "from a tracer or the ozone input",
-                  "visible fraction", "stability blend of the liquid factor", "leaf inhomogeneity: stability blend",
-                  "atan2 argument", "level index MIN", "land factor used", "surface partition", "top_at_1",
-                  "play limited", "plev limited", "tlay limited", "tlev at the surface limited", "droplet radius from the SCALED",
-                  "ice radius from the SCALED", "first cloudy level", "tracer index MIN", "gas source (irad)")
+# Every category of switch-side counts the self-check must produce, with every side: a missing category, a
+# missing side, a side with no fixture point, or a category not listed here fails the job.
+GASES = ("h2o", "co2", "ch4", "n2o", "o3", "o2", "cfc11", "cfc12")
+REQUIRED = {
+    "clamp_pressure": ("raised", "lowered", "unchanged", "zero_sign_changed"),
+    "clamp_temperature": ("raised", "lowered", "unchanged", "zero_sign_changed"),
+    "mu0 = MAX(1e-10, MIN(1, pcos_mu0))": ("floored", "capped", "unchanged"),
+    "day / night factor (pcos_mu0 > 0)": ("day", "night", "zero_or_negative_zero"),
+    "cloud mask (qc + qi >= cqx, level >= jks_cloudy, frad_h2o /= 0)":
+        ("cloudy", "below_cqx", "exactly_cqx", "above_jks_cloudy", "switched_off"),
+    "cloud mass MAX(q m frad, 0)": ("negative_clipped", "kept"),
+    "water path threshold (xm > 1e-7 kg/m2)": ("above", "not_above", "exactly_at"),
+    "droplet radius (zlwp > 0; MAX(relmin, MIN(relmax, r)))": ("no_liquid", "at_min", "at_max", "inside"),
+    "ice radius (ziwp > 0; MAX(reimin, MIN(reimax, 1e6 reff)))": ("no_ice", "at_min", "at_max", "inside"),
+    "breadth parameter (land and not glacier)": ("continental", "maritime"),
+    "gas MAX(vmr frad, 0), vap from a tracer": ("clipped", "kept"),
+    "gas MAX(vmr frad, 0), co2 from a tracer": ("clipped", "kept"),
+    "gas MAX(vmr frad, 0), o3 from a tracer": ("clipped", "kept"),
+    "gas MAX(vmr frad, 0), o3 from the ozone input": ("clipped", "kept"),
+    "visible fraction of a band MAX(0, MIN(1, x))": ("zero", "one", "between"),
+    "stability blend of the liquid factor (cinhoml_sf /= cinhoml_cfo)": ("on", "off"),
+    "leaf inhomogeneity: stability blend": ("on", "off"),
+    "leaf inhomogeneity: atan2 argument lts - del2": ("negative", "zero", "positive"),
+    "leaf inhomogeneity: level index MIN(cinhoml_jk, nlay)": ("limited", "not_limited"),
+    "leaf inhomogeneity: land factor used (land and not glacier)": ("land", "other"),
+    "reduce_icon: surface partition (SW and all-sky only)": ("computed", "skipped"),
+    "reduce_icon: top_at_1": ("true", "false"),
+    "driver: play limited at the call site": ("raised", "lowered", "unchanged"),
+    "driver: plev limited at the call site": ("raised", "lowered", "unchanged"),
+    "driver: tlay limited at the call site": ("raised", "lowered", "unchanged"),
+    "driver: tlev limited at the call site": ("raised", "lowered", "unchanged"),
+    "driver: cells where a droplet radius from the SCALED path would differ": ("cells",),
+    "driver: cells where an ice radius from the SCALED path would differ (cinhomi = 0)": ("cells",),
+    "driver: radius for SW = for LW": ("checked", "table_limits_differ"),
+    "driver: bands with a fractional visible share in the albedo": ("fractional", "zero_or_one"),
+    "driver: gas source options": tuple(f"{g}={v}" for g, vs in zip(GASES, (
+        (0, 1), (0, 1, 2, 3), (0, 2, 3, 12, 13), (0, 2, 3, 12, 13), (0, 1, 4, 5, 6), (0, 2), (0, 2, 3), (0, 2, 3))) for v in vs),
+    "driver: aerosol option": ("0", "12", "13", "18", "19"),
+    "driver: clear-sky fluxes (lw, sw)": ("off_off", "on_on", "on_off", "off_on"),
+    "driver: column range": ("whole_block", "sub_range", "chunks"),
+    "leaf cloud_profiles: first cloudy level": ("at_the_top", "at_the_bottom", "below_the_column"),
+    "leaf gas table variant": ("index_capped", "o3_5_coupled", "o3_6", "o3_4_coupled"),
+}
+
+
+def cloud_expected(q, m_air, other, cqx, jks, irad_h2o, frad):
+    """mo_cloud_gas_profiles.f90:353-404 for one phase, in ICON's order of operations (a wiring check)."""
+    if irad_h2o == 0:
+        return np.zeros_like(q)
+    xc = (0.0 if frad == 0.0 else 1.0) * np.where(q + other >= cqx, 1.0, 0.0)
+    low = (np.arange(q.shape[1]) >= jks - 1)[None, :]
+    return np.where(low, xc * np.maximum(q * m_air * frad, 0.0), 0.0)
 
 
 def load_case(d, case):
@@ -409,21 +454,24 @@ def load_case(d, case):
 
 
 def selfcheck_mode(d):
-    """Checks of the INSTRUMENT, none of which needs scheme arithmetic: (1) bitwise identities between
-    banked arrays that hold if keys, shapes, column blocks and library replies are wired correctly;
-    (2) how many fixture points fall on each side of every MIN / MAX / MERGE / IF of the host (gcov
-    sees no branch in a MIN, MAX or MERGE)."""
+    """Checks of the INSTRUMENT; no banked value ever comes from here.  (1) Identities between banked arrays
+    that hold if keys, shapes, column blocks and library replies are wired correctly.  (2) Cross-checks:
+    simple host expressions re-evaluated in NumPy in ICON's order (vote V17), bitwise, or within 1e-12
+    where a sum of several terms is involved.  (3) How many fixture points fall on each side of every
+    MIN / MAX / MERGE / IF of the host (gcov sees no branch in a MIN, MAX or MERGE); every side listed
+    in REQUIRED must be reached."""
     d, ok, bad, near, sides = pathlib.Path(d), 0, 0, 0, {}
 
-    def same(case, what, a, b, rtol=None):
-        """Bitwise equality (or relative closeness for sums of several terms); empty comparisons do not count."""
+    def same(case, what, a, b, rtol=None, zero_sign=True):
+        """Bitwise equality; ``zero_sign=False`` lets +0 equal -0 (the sign of a MAX(-0, +0) is rule H3, left to
+        the port comparison); ``rtol`` for sums of several terms.  Empty comparisons do not count."""
         nonlocal ok, bad, near
         a, b = np.asarray(a), np.asarray(b)
         if a.shape == b.shape and a.size == 0:
             return
         if rtol is not None and a.shape == b.shape and np.all(np.abs(a - b) <= rtol * np.abs(b)):
             near += 1
-        elif rtol is None and a.shape == b.shape and a.tobytes() == b.tobytes():
+        elif rtol is None and a.shape == b.shape and (a.tobytes() == b.tobytes() or (not zero_sign and np.array_equal(a, b))):
             ok += 1
         else:
             bad += 1
@@ -474,12 +522,22 @@ def selfcheck_mode(d):
         # compared bitwise with their NumPy counterpart.  They check the instrument; no banked value comes from them.
         pf, ph, tf, ts = z["in_pp_fl"][c], z["in_pp_hl"][c], z["in_tk_fl"][c], z["in_tk_sfc"][c]
         pmin, pmax, tmin, tmax = (z["spec_lw_" + x] for x in ("press_min", "press_max", "temp_min", "temp_max"))
-        for name, got, src, inside in (("play", z["cap_lw_play"], pf, (pf > pmin + 1.0) & (pf < pmax - 1.0)),
-                                       ("plev", z["cap_lw_plev"], ph, (ph > 1.0e-6) & (ph < 9.9e5)),
-                                       ("tlay", z["cap_lw_tlay"], tf, (tf > tmin) & (tf < tmax)),
-                                       ("tlev at the surface", z["cap_lw_tlev"][:, -1], ts, (ts > tmin) & (ts < tmax))):
-            same(case, f"{name} is the model value inside the limits", got[inside], src[inside])
-            add(f"driver: {name} limited at the call site", limited=got != src, passed=got == src)
+        eps, nl = fx.EPS, pf.shape[1]
+        j = np.arange(nl + 1.0)
+        thl = (tf[:, :-1] * pf[:, :-1] * (pf[:, 1:] - ph[:, 1:-1]) + tf[:, 1:] * pf[:, 1:] * (ph[:, 1:-1] - pf[:, :-1])) \
+            / (ph[:, 1:-1] * (pf[:, 1:] - pf[:, :-1]))
+        top = tf[:, 0] - pf[:, 0] * (tf[:, 0] - thl[:, 0]) / (pf[:, 0] - ph[:, 1])
+        thl = np.concatenate([top[:, None], thl, ts[:, None]], axis=1)
+        for name, got, src, lo, hi, rtol in (
+                ("play", z["cap_lw_play"], pf, pmin + j[:nl] * eps, pmax - (nl - 1 - j[:nl]) * eps, None),
+                ("plev", z["cap_lw_plev"], ph, 0.0 + j * eps, 1000000.0 - (nl - j) * eps, None),
+                ("tlay", z["cap_lw_tlay"], tf, tmin, tmax, None),
+                ("tlev", z["cap_lw_tlev"], thl, tmin, tmax, 1.0e-12)):
+            same(case, f"{name} = model value limited to the bounds of its call site", got, np.minimum(hi, np.maximum(lo, src)), rtol)
+            near_src = np.isclose(got, src, rtol=1.0e-9, atol=0.0)
+            add(f"driver: {name} limited at the call site", raised=(got > src) & ~near_src, lowered=(got < src) & ~near_src,
+                unchanged=near_src)
+        same(case, "tlev at the surface = limited tk_sfc", z["cap_lw_tlev"][:, -1], np.minimum(tmax, np.maximum(tmin, ts)))
         for band in ("lw", "sw"):
             net = z[f"out_{band}_dnw"][c] - z[f"out_{band}_upw"][c]
             same(case, f"q_r{band} = net flux difference across each layer", z[f"out_q_r{band}"][c], net[:, :-1] - net[:, 1:])
@@ -491,15 +549,19 @@ def selfcheck_mode(d):
         same(case, "SW liquid path = LW liquid path x cinhoml", z["cap_sw_cld_lwp"], z["cap_lw_cld_lwp"] * fac)
         same(case, "SW ice path = LW ice path x cinhomi", z["cap_sw_cld_iwp"], z["cap_lw_cld_iwp"] * z["set_cinhomi"])
         rl, rmin, rmax = z["cap_sw_cld_reliq"], z["spec_cld_sw_radliq_lwr"], z["spec_cld_sw_radliq_upr"]
-        if all(z[f"spec_cld_sw_{x}"] == z[f"spec_cld_lw_{x}"] for x in ("radliq_lwr", "radliq_upr", "radice_lwr", "radice_upr")):
+        equal = all(z[f"spec_cld_sw_{x}"] == z[f"spec_cld_lw_{x}"] for x in ("radliq_lwr", "radliq_upr", "radice_lwr", "radice_upr"))
+        add("driver: radius for SW = for LW", checked=equal, table_limits_differ=not equal)
+        if equal:
             same(case, "droplet radius for SW = for LW (both from the unscaled path)", rl, z["cap_lw_cld_reliq"])
             same(case, "ice radius for SW = for LW", z["cap_sw_cld_reice"], z["cap_lw_cld_reice"])
-        add("driver: cells where a droplet radius from the SCALED path would differ (liquid, inside the clamps, factor /= 1)",
+        add("driver: cells where a droplet radius from the SCALED path would differ",
             cells=(z["cap_lw_cld_lwp"] > 0.0) & (rl > rmin) & (rl < rmax) & (fac != 1.0))
-        add("driver: cells where an ice radius from the SCALED path would differ (ice present, cinhomi = 0)",
+        add("driver: cells where an ice radius from the SCALED path would differ (cinhomi = 0)",
             cells=(z["cap_lw_cld_iwp"] > 0.0) & (z["set_cinhomi"] == 0.0) & (z["cap_sw_cld_reice"] > z["spec_cld_sw_radice_lwr"]))
         lims = z["spec_sw_band_lims_wvn"]
         frc = np.clip((lims[1] - 14500.0) / (lims[1] - lims[0]), 0.0, 1.0)[:, None]
+        add("driver: bands with a fractional visible share in the albedo", fractional=(frc > 0.0) & (frc < 1.0),
+            zero_or_one=(frc == 0.0) | (frc == 1.0))
         for kind in ("dif", "dir"):
             same(case, f"band albedo ({kind}) = vis x frc + nir x (1 - frc)", z[f"cap_sw_all_sfc_alb_{kind}"],
                  z[f"in_alb_vis_{kind}"][c][None, :] * frc + z[f"in_alb_nir_{kind}"][c][None, :] * (1.0 - frc))
@@ -532,26 +594,34 @@ def selfcheck_mode(d):
         on = (z["set_irad_h2o"] == 1) & (z["set_frad_h2o"] != 0.0)
         liq, ice = z["leaf_cloud_profiles_out_xm_liq"], z["leaf_cloud_profiles_out_xm_ice"]
         cloudy = (qc + qi >= z["set_cqx"]) & low & on
-        same(case, "cloud water only where the 0/1 mask allows", (liq != 0.0) | (ice != 0.0), cloudy & ((qc > 0.0) | (qi > 0.0)))
+        args = (z["in_xm_air"], z["set_cqx"], int(z["set_jks_cloudy"]), int(z["set_irad_h2o"]), float(z["set_frad_h2o"]))
+        same(case, "cloud liquid mass = mask x MAX(qc m_air frad, 0)", liq, cloud_expected(qc, args[0], qi, *args[1:]), zero_sign=False)
+        same(case, "cloud ice mass = mask x MAX(qi m_air frad, 0)", ice, cloud_expected(qi, args[0], qc, *args[1:]), zero_sign=False)
         add("cloud mask (qc + qi >= cqx, level >= jks_cloudy, frad_h2o /= 0)", cloudy=cloudy,
             below_cqx=(qc + qi < z["set_cqx"]) & low & on & ((qc > 0.0) | (qi > 0.0)), exactly_cqx=(qc + qi == z["set_cqx"]) & low & on,
             above_jks_cloudy=~low & (qc + qi >= z["set_cqx"]), switched_off=~np.broadcast_to(on, qc.shape))
         add("cloud mass MAX(q m frad, 0)", negative_clipped=cloudy & ((qc < 0.0) | (qi < 0.0)), kept=cloudy & (qc > 0.0))
-        for gas in ("vap", "co2", "o3", "ch4", "n2o", "o2", "cfc"):
-            v = z[g + gas]
-            add("gas MAX(vmr frad, 0)", zero=v == 0.0, positive=v > 0.0)
-        src = {"o3": z["in_o3_model_levels"] if z["set_irad_o3"] in (4, 5, 6) else None}
-        for gas, idx in (("o3", "io3"), ("co2", "ico2"), ("vap", "iqv")):
-            if z["set_irad_" + {"vap": "h2o"}.get(gas, gas)] == 1:
-                src[gas] = z["in_xq_trc"][..., int(z["set_" + idx]) - 1]
-        for gas, v in src.items():
-            if v is not None and z["set_frad_" + {"vap": "h2o"}.get(gas, gas)] > 0.0:
-                same(case, f"{gas}: zero exactly where its source is not positive", z[g + gas] == 0.0, ~(v > 0.0))
-                add(f"gas MAX(vmr frad, 0), {gas} from a tracer or the ozone input", clipped=v < 0.0, kept=v > 0.0)
+        table = z["leaf_gas_table_out_mmr2vmr"]
+        for gas, lib, idx, pos in (("vap", "h2o", "iqv", 0), ("co2", "co2", "ico2", 1), ("o3", "o3", "io3", 4)):
+            irad, frad = int(z["set_irad_" + lib]), z["set_frad_" + lib]
+            if irad == 1:          # tracer mass fraction x (amd / am_x) x frad, floored at zero
+                v, how = z["in_xq_trc"][..., int(z["set_" + idx]) - 1], "a tracer"
+                same(case, f"{gas} = MAX(tracer x mmr2vmr x frad, 0)", z[g + gas], np.maximum(v * table[pos] * frad, 0.0),
+                     zero_sign=False)
+            elif gas == "o3" and irad in (4, 5, 6):
+                v, how = z["in_o3_model_levels"], "the ozone input"
+                same(case, "o3 = MAX(ozone input x frad, 0)", z[g + gas], np.maximum(v * frad, 0.0), zero_sign=False)
+            else:
+                continue
+            if frad > 0.0:
+                add(f"gas MAX(vmr frad, 0), {gas} from {how}", clipped=v < 0.0, kept=v > 0.0)
+        add("driver: gas source options", **{f"{x}={int(z['set_irad_' + x])}": 1 for x in GASES})
+        add("driver: aerosol option", **{str(int(z["set_irad_aero"])): 1})
+        add("driver: clear-sky fluxes (lw, sw)", **{"_".join("on" if z[f"set_lclrsky_{b}"] else "off" for b in ("lw", "sw")): 1})
+        add("driver: column range", **{"whole_block" if len(z["blocks"]) == 1 and not outside.any() else
+                                       "sub_range" if len(z["blocks"]) == 1 else "chunks": 1})
         if case in ("chain_default", "chain_clrsky_kinne"):
             print(f"FACT call order {case}: " + " ".join(str(x) for x in z["log"]))
-        add("gas source (irad): " + ", ".join(f"{x}={int(z['set_irad_' + x])}" for x in
-                                               ("h2o", "co2", "ch4", "n2o", "o3", "o2", "cfc11", "cfc12")), cases=1)
         lw_l, sw_l = z["cap_lw_cld_lwp"], z["cap_sw_cld_lwp"]
         same(case, "LW cloud optics gets zero liquid path exactly where SW does", lw_l == 0.0, sw_l == 0.0)
 
@@ -586,6 +656,8 @@ def selfcheck_mode(d):
                     not_limited=z[f"{tag}__dim_cinhoml_jk"] <= z[f"{tag}__in_tk_fl"].shape[1])
                 if blend:
                     x = z[f"{tag}__out_lts"] - z[f"{tag}__in_cinhoml_del2"]
+                    same(f, f"{tag}: ATAN2 never gets two zero arguments (undefined in Fortran)",
+                         np.any((x == 0.0) & (z[f"{tag}__in_cinhoml_del1"] == 0.0)), np.array(False))
                     add("leaf inhomogeneity: atan2 argument lts - del2", negative=x < 0.0, zero=x == 0.0, positive=x > 0.0)
                 else:
                     same(f, f"{tag}: lts unwritten without the blend", z[f"{tag}__out_lts"], z[f"{tag}__in_lts"])
@@ -607,17 +679,21 @@ def selfcheck_mode(d):
                 same(f, f"{tag}: TOA / surface picks", np.stack([z[f"{tag}__out_flux_up_toa"], z[f"{tag}__out_flux_dn_sfc"]]),
                      np.stack([z[f"{tag}__in_flux_up"][:, itoa], z[f"{tag}__in_flux_dn"][:, isfc]]))
             elif tag.startswith("cloud_profiles_jks"):
-                jks, liq = int(z[f"{tag}__dim_jks_cloudy"]), z[f"{tag}__out_xm_liq"]
-                same(f, f"{tag}: no cloud above the first cloudy level", liq[:, :jks - 1], np.zeros_like(liq[:, :jks - 1]))
-                add("leaf cloud_profiles: first cloudy level", at_the_top=jks == 1, inside=1 < jks <= liq.shape[1],
-                    below_the_column=jks > liq.shape[1], cloud_found=np.any(liq != 0.0))
+                jks, q, m_air = int(z[f"{tag}__dim_jks_cloudy"]), z[f"{tag}__in_xq_trc"], z[f"{tag}__in_xm_air"]
+                nlev = q.shape[1]
+                for ph, a, b in (("liq", 1, 2), ("ice", 2, 1)):    # iqc = 2, iqi = 3 (fixtures.RUN); defaults cqx 1e-8, frad 1
+                    same(f, f"{tag}: cloud {ph} mass = mask x MAX(q m_air frad, 0)", z[f"{tag}__out_xm_{ph}"],
+                         cloud_expected(q[..., a], m_air, q[..., b], 1.0e-8, jks, 1, 1.0), zero_sign=False)
+                add("leaf cloud_profiles: first cloudy level", **{"at_the_top" if jks == 1 else "at_the_bottom" if jks == nlev
+                                                                  else "below_the_column": 1})
+                same(f, f"{tag}: cloud present unless the first cloudy level is below the column",
+                     np.any(z[f"{tag}__out_xm_liq"] != 0.0), np.array(jks <= nlev))
             elif tag.startswith("gas_table_"):
                 irad, itrac = z[f"{tag}__out_irad"], z[f"{tag}__out_itrac"]
                 expect = {"gas_table_index_capped": (itrac[[1, 4]], [8.0, 8.0]), "gas_table_o3_5_coupled": (irad[4], 4.0),
                           "gas_table_o3_6": (irad[4], 6.0), "gas_table_o3_4_coupled": (irad[4], 4.0)}[tag]
                 same(f, f"{tag}: table entry read from the source", np.asarray(expect[0]), np.asarray(expect[1]))
-                add("leaf gas table: tracer index MIN(index, ntracer)", capped=tag == "gas_table_index_capped",
-                    not_capped=tag != "gas_table_index_capped")
+                add("leaf gas table variant", **{tag[len("gas_table_"):]: 1})
             elif tag.startswith(("reorient_", "rearrange_")):
                 x, y = z[f"{tag}__in_field"], z[f"{tag}__out_field"]
                 same(f, f"{tag}: index permutation", y, x[:, ::-1, :] if tag.startswith("reorient_") else np.roll(x, 1, axis=2))
@@ -647,9 +723,10 @@ def selfcheck_mode(d):
         zero = [k for k, v in sides[name].items() if v == 0]
         empty += len(zero)
         print(f"RESULT sides {name}: {txt}" + (f"   NOT REACHED: {zero}" if zero else ""))
-    missing = [x for x in REQUIRED_SIDES if not any(x in name for name in sides)]
+    missing = [f"{name}: {k}" for name, keys in REQUIRED.items() for k in keys if sides.get(name, {}).get(k, 0) == 0]
+    missing += [f"not registered: {name}" for name in sides if name not in REQUIRED]
     print(f"RESULT selfcheck identities: {ok} bitwise, {near} within 1e-12, {bad} FAILED; switch sides never reached: "
-          f"{empty}; side categories missing: {missing}")
+          f"{empty}; required sides missing: {missing}")
     return bad == 0 and empty == 0 and not missing
 
 
