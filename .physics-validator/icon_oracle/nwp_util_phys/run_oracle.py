@@ -158,8 +158,8 @@ def run_virtual_temp(lib):
     # harness controls: absent arguments are absent (qv = 0 and no condensate passed gives temp back bit for
     # bit); the last block is written up to npromz_c only
     gate(out["temp_v_qv"][0, 0, 0] == fx["temp"][0, 0, 0], "qv = 0 and no condensate passed returns temp")
-    gate((out["temp_v_twomom"][dims[3]:, :, -1] == SENT).all() and (out["temp_v_twomom"][:, :, 0] != SENT).all(),
-         "the last block is written up to npromz_c only")
+    gate(all(np.array_equal(o != SENT, written) for o in out.values()),
+         "every argument set writes block 1 and the last block up to npromz_c, nothing else")
     gate(len({o.tobytes() for o in out.values()}) == len(out), "the five argument sets give five results")
     return fx, st, out
 
@@ -340,31 +340,50 @@ def _diffmask(xa, xb):
     return (xa.view(np.uint8).reshape(-1, w) != xb.view(np.uint8).reshape(-1, w)).any(axis=1).reshape(xa.shape)
 
 
+QNI_LITERAL = {"unpromoted": float(np.float32(1e-10)), "promoted": 1e-10}   # set_qni = qi / 1e-10 (default REAL)
+
+
 def _r8_item(name, k, sl, za, zb):
-    """One expected-different item: where the difference MUST be and where it MAY be.  Returns a list of
-    problems (empty = as expected) and the number of differing elements."""
+    """One expected-different item of the promoted-real control.  The two default-REAL sites predict
+    exactly WHERE the two builds differ and WHAT each build gives there; anything else is a problem.
+    Returns the list of problems (empty = as predicted), the number of differing elements, the size."""
     xa, xb = (za[k], zb[k]) if sl is None else (za[k][..., sl], zb[k][..., sl])
     dm = _diffmask(xa, xb)
     bad = []
-    if name == "set_qn":                       # qi / 1e-10: every non-zero argument changes, zero does not
-        if not np.array_equal(dm, za["in_x"] != 0.0):
+    if name == "set_qn":                       # one IEEE division by the literal in each build
+        x = za["in_x"]
+        if not np.array_equal(dm, x != 0.0):
             bad.append("out_qni must differ exactly where the argument is not zero")
-    elif name == "inversion_f32edge":          # every column sits between the two thresholds
+        for who, arr in (("unpromoted", xa), ("promoted", xb)):
+            if not np.array_equal(arr, x / QNI_LITERAL[who]):
+                bad.append(f"{who} out_qni is not x / {QNI_LITERAL[who]!r}")
+    elif name == "inversion_f32edge":          # design (reading of mo_util_phys.f90:900-937, as EXACT_DESIGN):
+        below = za["set_strong_layer_upper_level"] + 1          # promoted: inversion found at the strong layer
+        if k == "out_k_inversion":                              # unpromoted: none found
+            want = {"unpromoted": np.full_like(below, int(za["set_jkbot"])), "promoted": below}
+        else:                                                   # unpromoted: last level index above zmax
+            stop = [int(np.flatnonzero(z > 3000.0 + zs).max()) + 1 for z, zs in zip(za["in_z"], za["in_zsurf"])]
+            want = {"unpromoted": np.array(stop, dtype=below.dtype), "promoted": below}
+        for who, arr in (("unpromoted", xa), ("promoted", xb)):
+            if not np.array_equal(arr, want[who]):
+                bad.append(f"{who} {k} is {arr.tolist()}, design {want[who].tolist()}")
         if not dm.all():
             bad.append(f"{k} must differ in every column")
-        if k == "out_k_inversion":             # design: unpromoted = no inversion, promoted = level below the layer
-            if not (za[k] == int(za["set_jkbot"])).all():
-                bad.append("unpromoted k_inversion must be jkbot (no inversion)")
-            if not np.array_equal(zb[k], za["set_strong_layer_upper_level"] + 1):
-                bad.append("promoted k_inversion must be the level below the strong layer")
-    else:                                      # qni: only where the convective ice tendency is not zero,
+    else:                                      # qni = MAX(0, qni + set_qni(pdtime*tend_qi)/rho) (:691-697, :771-779)
         act = np.zeros(dm.shape, dtype=bool)   # inside the columns and levels the routine writes
         act[int(za["set_i_startidx"]) - 1:int(za["set_i_endidx"]), int(za["set_kstart_moist"]) - 1:] = True
-        allowed = act & (za["in_ddt_tracer_pconv"][..., int(za["set_iqi"]) - 1] != 0.0)
+        tend = float(za["set_pdtime"]) * za["in_ddt_tracer_pconv"][..., int(za["set_iqi"]) - 1]
+        allowed = act & (tend != 0.0)
         if not dm.any():
             bad.append("the iqni slice must differ somewhere")
         if (dm & ~allowed).any():
             bad.append("the iqni slice differs where the ice tendency is zero or outside the written region")
+        pred = {who: np.maximum(0.0, za["in_tracer"][..., sl] + tend / lit / za["in_rho"])
+                for who, lit in QNI_LITERAL.items()}
+        for who, arr in (("unpromoted", xa), ("promoted", xb)):
+            if not np.array_equal(arr[allowed], pred[who][allowed]):
+                bad.append(f"{who} iqni slice is not MAX(0, qni + pdtime*tend_qi/{QNI_LITERAL[who]!r}/rho) "
+                           "where the ice tendency is not zero")
         rest = [i for i in range(za[k].shape[-1]) if i != sl]
         if za[k][..., rest].tobytes() != zb[k][..., rest].tobytes():
             bad.append(f"a tracer other than index {sl} differs")
@@ -373,16 +392,28 @@ def _r8_item(name, k, sl, za, zb):
 
 def _plant(plant, stem, za, zb):
     """Deliberate corruption of the second run, for the self-test of the gates."""
+    def writable(key):
+        zb[key] = zb[key].copy()
+        return zb[key]
     if plant == "one_bit" and stem == "gusts":
-        zb["out_ustar"] = zb["out_ustar"].copy()
-        zb["out_ustar"][7] = np.nextafter(zb["out_ustar"][7], np.inf)
-    if plant == "wrong_value" and stem == "inversion_f32edge":
-        zb["out_k_inversion"] = np.array([29, 30, 30, 30], dtype=zb["out_k_inversion"].dtype)
-    if plant == "wrong_place" and stem == "phytend_twomom":       # a qni change where the ice tendency is zero
-        qni = int(za["set_iqni"]) - 1
-        i = np.argwhere(za["in_ddt_tracer_pconv"][..., int(za["set_iqi"]) - 1] == 0.0)[0]
-        zb["out_tracer"] = zb["out_tracer"].copy()
-        zb["out_tracer"][i[0], i[1], qni] = np.nextafter(zb["out_tracer"][i[0], i[1], qni], np.inf)
+        u = writable("out_ustar")
+        u[7] = np.nextafter(u[7], np.inf)
+    if plant == "wrong_inversion" and stem == "inversion_f32edge":
+        writable("out_k_inversion")[:] = 29
+    if plant == "wrong_ent_zone" and stem == "inversion_f32edge":
+        writable("out_k_ent_zone")[:] = 1
+    if plant == "wrong_qni_value" and stem == "set_qn":           # differs where it should, by the wrong amount
+        q = writable("out_qni")
+        q[za["in_x"] != 0.0] = -1.0 - np.abs(q[za["in_x"] != 0.0])
+    if stem == "phytend_twomom" and plant in ("qni_at_zero_tendency", "qni_restored"):
+        qni, t = int(za["set_iqni"]) - 1, za["in_ddt_tracer_pconv"][..., int(za["set_iqi"]) - 1]
+        o = writable("out_tracer")
+        if plant == "qni_at_zero_tendency":                       # a change where the ice tendency is zero
+            i = np.argwhere(t == 0.0)[0]
+            o[i[0], i[1], qni] = np.nextafter(o[i[0], i[1], qni], np.inf)
+        else:                                                     # all but one differing element put back
+            d = np.argwhere(_diffmask(za["out_tracer"][..., qni], o[..., qni]))[1:]
+            o[d[:, 0], d[:, 1], qni] = za["out_tracer"][d[:, 0], d[:, 1], qni]
     return zb
 
 
@@ -434,15 +465,11 @@ def compare(a, b, r8=False, plant=None, quiet=False):
 
 
 def selftest(d_oracle, d_r8):
-    """Planted controls (W7, review round 1): each gate must reject what it is there to reject."""
-    res = dict(
-        plain_one_bit=compare(d_oracle, d_oracle, plant="one_bit", quiet=True),
-        plain_missing_file=compare(d_oracle, d_oracle, plant="missing_file", quiet=True),
-        r8_one_bit_in_unlisted_array=compare(d_oracle, d_r8, r8=True, plant="one_bit", quiet=True),
-        r8_listed_arrays_identical=compare(d_oracle, d_r8, r8=True, plant="identical", quiet=True),
-        r8_wrong_promoted_inversion=compare(d_oracle, d_r8, r8=True, plant="wrong_value", quiet=True),
-        r8_qni_change_at_zero_tendency=compare(d_oracle, d_r8, r8=True, plant="wrong_place", quiet=True),
-        r8_missing_file=compare(d_oracle, d_r8, r8=True, plant="missing_file", quiet=True))
+    """Planted controls (W7, review rounds 1 and 2): each gate must reject what it is there to reject."""
+    res = {f"plain_{p}": compare(d_oracle, d_oracle, plant=p, quiet=True) for p in ("one_bit", "missing_file")}
+    res.update({f"r8_{p}": compare(d_oracle, d_r8, r8=True, plant=p, quiet=True)
+                for p in ("one_bit", "missing_file", "identical", "wrong_inversion", "wrong_ent_zone",
+                          "wrong_qni_value", "qni_at_zero_tendency", "qni_restored")})
     for k, passed in res.items():
         print(f"selftest {k}: {'NOT REJECTED' if passed else 'rejected'}")
     ok = not any(res.values()) and compare(d_oracle, d_oracle, quiet=True) and compare(d_oracle, d_r8, r8=True,
