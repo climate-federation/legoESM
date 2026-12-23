@@ -1,0 +1,26 @@
+{
+ "scheme": "nwp_cloud_diag_fsd",
+ "icon_commit": "7de853356c97db40d9f57105c58e72c3bf822cb0",
+ "routines": [
+  {
+   "file": "src/atm_phy_schemes/mo_cloud_diag.f90",
+   "line": 47,
+   "name": "cloud_diag",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "decision: port, both itype_wcld branches (ICON calls it only for inwp_cldcover=4 with itype_wcld=2, mo_nwp_cldcov_interface.f90:392-418; the RH branch itype_wcld=1 is unreachable from ICON's callers). Stage A done: compiled oracle and banked fixtures in .physics-validator/icon_oracle/nwp_cloud_diag_fsd (RULES.md there). Port not written yet."
+  },
+  {
+   "file": "src/atm_phy_schemes/mo_fsd.f90",
+   "line": 39,
+   "name": "calculate_fsd_mod",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "decision: port (called at mo_nwp_cldcov_interface.f90:477-499 when lcalculate_fsd, default .FALSE.). Stage A done: compiled oracle and banked fixtures in .physics-validator/icon_oracle/nwp_cloud_diag_fsd (RULES.md there). Port not written yet."
+  }
+ ]
+}
