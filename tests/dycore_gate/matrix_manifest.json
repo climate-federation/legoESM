@@ -33295,14 +33295,16 @@
        "measured": 6.284354897326e-10,
        "max": 7.9e-10,
        "min": 3.142177448663e-10,
-       "x0": 0.0
+       "x0": 0.0,
+       "quantity": "mean_rho_prime"
       },
       "energy": {
        "mode": "abs",
        "measured": 0.0006776546955188,
        "max": 0.00085,
        "min": 0.0003388273477594,
-       "x0": 0.0
+       "x0": 0.0,
+       "quantity": "mean_theta_prime"
       }
      },
      "identity": {
@@ -34272,17 +34274,19 @@
       ],
       "mass": {
        "mode": "rel",
-       "measured": 1.0692024273589494e-12,
-       "max": 1.4e-12,
+       "measured": 2.1384048547178988e-12,
+       "max": 2.7e-12,
        "min": 0.0,
-       "x0": 8.41770749303e-05
+       "x0": 8.41770749303e-05,
+       "quantity": "mean_rho_prime"
       },
       "energy": {
        "mode": "rel",
-       "measured": 3.06522160554781,
-       "max": 3.9,
-       "min": 1.532610802773905,
-       "x0": -0.1023462655409
+       "measured": 2.7943295818918954,
+       "max": 3.5,
+       "min": 1.3971647909459477,
+       "x0": -0.1023462655409,
+       "quantity": "mean_theta_prime"
       }
      },
      "identity": {

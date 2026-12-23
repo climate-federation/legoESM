@@ -656,10 +656,6 @@ def test_tc2_total_energy_and_theta_detector_contract():
     assert energy["measured"] == measured
     assert energy["max"] == maximum == 1.25 * measured
     assert energy["x0"] == initial
-    # the row gates the SCHEME's drift: the matrix runs TC2 fixers-off
-    src = (Path(__file__).parents[2] / "scripts/matrix/"
-           "run_atmosphere_test_matrix.py").read_text()
-    assert '**({"energy_fixer": False} if test_case == "tc2a" else {})' in src
     theta = case["conservation"]["energy"]
     assert theta["quantity"] == "mean_theta_prime"
     assert theta["units"] == "K" and theta["role"] == "change_detector"
@@ -703,3 +699,82 @@ def test_energy_upgrades_match_the_budgets_and_the_freeze():
         assert all(x <= y for x, y in zip(b["energy_component_rel_max"],
                                           rev["energy_component_rel_max"]))
         assert list(frz[4]) == rev["energy_component_rel_max"], name
+
+
+def test_tc2_row_runs_energy_fixer_off_mass_fixer_on():
+    """The configuration the matrix hands the MPAS NH core: TC2 (which
+    gates the dry total energy) runs with the ENERGY fixer off and the
+    anchored MASS fixer on; TC1 / TC3 keep the default (energy fixer on).
+    A model built from it carries the same flags."""
+    from legoesm.atmosphere.dynamics.gcm.compressible_euler_mpas import (
+        MPASCompressibleEulerConfig)
+    from scripts.matrix.run_atmosphere_test_matrix import (
+        mpas_nh_matrix_config)
+    default = MPASCompressibleEulerConfig().energy_fixer
+    assert default is True          # main #3040: default-on
+    dx = 240e3
+    tc2 = mpas_nh_matrix_config("tc2a", dx)
+    assert tc2.energy_fixer is False
+    assert tc2.fix_mass is True and tc2.anchor_mass_to_initial is True
+    for case in ("tc1", "tc3"):
+        c = mpas_nh_matrix_config(case, dx)
+        assert c.energy_fixer is default and c.fix_mass is True, case
+
+
+def test_tc2_total_energy_budget_rejects_planted_violations():
+    """The frozen TC2 dry-total-energy budget, through the gate's own
+    scalar check: the frozen measurement passes; a fixer-closed drift
+    (4.5e-10, what the energy fixer gave), a drift above 1.25 x, and a
+    changed initial integral each fail."""
+    import json
+    from pathlib import Path
+
+    from scripts.matrix.dycore_gate import scalar_budget_failures
+    case = json.loads(Path(__file__).with_name("matrix_manifest.json")
+                      .read_text())["grids"]["icosahedral"]["cases"][
+        "nonhydrostatic/dcmip_tc2/height"]
+    frozen = case["nh_total_energy"]
+
+    def got(mx, x0=frozen["x0"]):
+        return {"max": mx, "mode": "rel", "x0": x0,
+                "times": list(frozen["times_days"])}
+
+    def check(g):
+        return scalar_budget_failures(frozen, g, label="dry total energy",
+                                      column="total_energy")
+    assert check(got(frozen["measured"])) == []
+    assert any("below the evolution floor" in e for e in check(got(4.5e-10)))
+    assert any("exceeds its budget" in e
+               for e in check(got(1.01 * frozen["max"])))
+    assert any("initial integral" in e
+               for e in check(got(frozen["measured"], 2 * frozen["x0"])))
+
+
+def test_tc2_runner_hands_the_model_the_energy_fixer_off_config(
+        monkeypatch, tmp_path):
+    """WIRING: the matrix's own TC2 runner (run_nonhydrostatic, icosahedral)
+    builds the MPAS NH model from that config -- the model class is spied,
+    the run stops at construction (ico3 to keep it cheap)."""
+    import legoesm.atmosphere.dynamics.gcm.compressible_euler_mpas as cem
+    import scripts.matrix.run_atmosphere_test_matrix as ratm
+    seen = []
+
+    class Stop(Exception):
+        pass
+
+    def spy(mesh, hcoord, tmetric, config, *a, **k):
+        seen.append(config)
+        raise Stop
+    monkeypatch.setattr(cem, "MPASCompressibleEulerModel", spy)
+    tc = ratm.TestCase("nonhydrostatic", "dcmip_tc2", "icosahedral", "ico3",
+                       "height", 300 / 86400, 300 / 86400,
+                       {"test_case": "tc2a"})
+    try:
+        ratm.run_nonhydrostatic(tc, tmp_path, 300 / 86400)
+    except Stop:
+        pass
+    assert len(seen) == 1, seen
+    c = seen[0]
+    assert c.energy_fixer is False
+    assert c.fix_mass is True and c.anchor_mass_to_initial is True
+    assert c.n_acoustic_substeps == 20 and c.sponge_width == 15000.0
