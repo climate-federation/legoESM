@@ -53,7 +53,8 @@ def edge_heights(delta_z):
 
 def profiles(rs, ncol, delta_z, flat=()):
     """Extinction profile on the 40 climatology levels, 12 months: decaying with height, zero above a
-    column-dependent level; columns in ``flat`` get a profile without decay or cut (every bin distinct)."""
+    column-dependent level; columns in ``flat`` get a profile without decay or cut (every bin non-zero, so
+    that a lookup clamped at the table top or a wrong table height cannot hide behind zeros; vote 4 Y1)."""
     z = (np.arange(NLEVC) + 0.5) * delta_z
     scale = rs.uniform(1500.0, 4000.0, size=(ncol, 1, 1))
     p = np.exp(-z[None, :, None] / scale) * rs.uniform(0.6, 1.4, size=(ncol, NLEVC, 12)) * 1.0e-3
@@ -82,7 +83,7 @@ def files(rs, ncol, nb_sw=NSW, nb_lw=NLW, delta_z=500.0, fine_years=(), flat=())
     return fs + [kinne_file(rs, n, ncol, nb_sw, delta_z, flat=flat) for n in fine]
 
 
-def base(rs, zf, dz, dates, year=2020, **over):
+def base(rs, zf, dz, dates, year=2020, flat=(), **over):
     ncol = zf.shape[0]
     case = dict(calendar=GREGORIAN, dates=dates, zf=zf, dz=dz, nblks=1, nb_sw=NSW, nb_lw=NLW,
                 run_start=(year, 1, 1, 0, 0, 0, 0), run_stop=(year + 1, 1, 1, 0, 0, 0, 0),
@@ -90,7 +91,7 @@ def base(rs, zf, dz, dates, year=2020, **over):
                 jcs=1, jce=ncol, prefill=-999.0)
     case.update(over)
     if "files" not in case and "coupler" not in case:
-        case["files"] = files(rs, ncol, case["nb_sw"], case["nb_lw"])
+        case["files"] = files(rs, ncol, case["nb_sw"], case["nb_lw"], flat=flat)
     return case
 
 
@@ -129,20 +130,21 @@ def transient():
     opt_from_coupler absent, non-leap year."""
     rs = np.random.RandomState(20261224)
     zf, dz = small_columns(4)
-    fs = files(rs, 4, delta_z=400.0, fine_years=(2020, 2021, 2022))
+    fs = files(rs, 4, delta_z=400.0, fine_years=(2020, 2021, 2022), flat=(1,))
     dates = [(2021, 1, 5, 3, 0, 0, 0), (2021, 2, 20, 0, 0, 0, 0), (2021, 12, 25, 6, 0, 0, 0)]
     return base(rs, zf, dz, dates, year=2021, files=fs, filename_year=1, from_coupler=-1)
 
 
 def coupler():
-    """Fields delivered by a coupler: month slot 1 only, no time weights, 500 m spacing hard-wired."""
+    """Fields delivered by a coupler: month slot 1 only, 500 m spacing hard-wired.  ICON computes the
+    month weights and ignores them, so the two dates must give identical results (vote 4 Y3)."""
     rs = np.random.RandomState(20261225)
     zf, dz = small_columns(4)
-    sw_coa, lw_coa, sw_fin = files(rs, 4)
+    sw_coa, lw_coa, sw_fin = files(rs, 4, flat=(2,))
     fields = dict(aod_f_s=sw_fin["aod"], ssa_f_s=sw_fin["ssa"], asy_f_s=sw_fin["asy"], aod_c_s=sw_coa["aod"],
                   ssa_c_s=sw_coa["ssa"], asy_c_s=sw_coa["asy"], aod_c_f=lw_coa["aod"], ssa_c_f=lw_coa["ssa"],
                   z_km_aer_f_mo=sw_fin["profile"], z_km_aer_c_mo=lw_coa["profile"])
-    return base(rs, zf, dz, [(2020, 8, 17, 9, 0, 0, 0)], from_coupler=1,
+    return base(rs, zf, dz, [(2020, 8, 17, 9, 0, 0, 0), (2020, 2, 29, 23, 0, 0, 0)], from_coupler=1,
                 coupler={k: np.ascontiguousarray(v[:, :, 7]) for k, v in fields.items()})
 
 
@@ -150,21 +152,21 @@ def subrange():
     """Kernel called on columns 3..4 of 6; the other columns keep the pre-fill value."""
     rs = np.random.RandomState(20261226)
     zf, dz = small_columns(6)
-    return base(rs, zf, dz, [(2020, 5, 5, 5, 5, 5, 5)], jcs=3, jce=4)
+    return base(rs, zf, dz, [(2020, 5, 5, 5, 5, 5, 5)], flat=(2,), jcs=3, jce=4)
 
 
 def bands53():
     """Five shortwave and three longwave bands."""
     rs = np.random.RandomState(20261227)
     zf, dz = small_columns(3)
-    return base(rs, zf, dz, [(2020, 3, 3, 0, 0, 0, 0), (2020, 10, 28, 21, 0, 0, 0)], nb_sw=5, nb_lw=3)
+    return base(rs, zf, dz, [(2020, 3, 3, 0, 0, 0, 0), (2020, 10, 28, 21, 0, 0, 0)], flat=(0,), nb_sw=5, nb_lw=3)
 
 
 def blocks():
     """Two blocks of three columns with different data; the kernel is called for jb = 1 and jb = 2."""
     rs = np.random.RandomState(20261228)
     zf, dz = small_columns(6)
-    return base(rs, zf, dz, [(2020, 9, 9, 9, 9, 9, 9)], nblks=2, jce=3)
+    return base(rs, zf, dz, [(2020, 9, 9, 9, 9, 9, 9)], flat=(1, 4), nblks=2, jce=3)
 
 
 def short():
@@ -172,7 +174,7 @@ def short():
     rs = np.random.RandomState(20261229)
     zf, dz = small_columns(3)
     dates = [(2020, 3, 25, 0, 0, 0, 0), (2020, 4, 30, 12, 0, 0, 0), (2020, 6, 5, 0, 0, 0, 0)]
-    return base(rs, zf, dz, dates, run_start=(2020, 3, 20, 0, 0, 0, 0), run_stop=(2020, 6, 10, 0, 0, 0, 0),
+    return base(rs, zf, dz, dates, flat=(0,), run_start=(2020, 3, 20, 0, 0, 0, 0), run_stop=(2020, 6, 10, 0, 0, 0, 0),
                 read_date=(2020, 3, 20, 0, 0, 0, 0))
 
 
@@ -181,7 +183,7 @@ def nan_piz0():
     Column 0: every band; column 1: bands 3 and 10 only.  Hard-limit only."""
     rs = np.random.RandomState(20261230)
     zf, dz = small_columns(2)
-    fs = files(rs, 2)
+    fs = files(rs, 2, flat=(1,))
     for f in (fs[0], fs[2]):
         f["ssa"][0] = 0.0
         f["ssa"][1, [2, 9]] = 0.0

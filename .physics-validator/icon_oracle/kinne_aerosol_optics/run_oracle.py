@@ -157,6 +157,8 @@ def run_case(lib, name, case):
                 raise SystemExit(f"case {name}: the oracle modified its inputs")
             for k, v in zip(res, o):
                 res[k][i, cols] = v
+    if ic == 1 and any(v[i].tobytes() != v[0].tobytes() for v in res.values() for i in range(len(dates))):
+        raise SystemExit(f"case {name}: coupler-path results depend on the date")
     active = slice(case["jcs"] - 1, case["jce"])
     assert np.isfinite(case["prefill"])
     for k, v in res.items():

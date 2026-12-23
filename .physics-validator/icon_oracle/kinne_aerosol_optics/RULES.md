@@ -30,8 +30,9 @@ Oracle: ICON release-2026.10, commit `7de853356c97db40d9f57105c58e72c3bf822cb0`,
 | `calculate_time_interpolation_weights` (`src/shared/mo_bcs_time_interpolation.f90`:44) | NOT in the scheme's file list, but the kernel calls it (:434). Compiled unchanged and banked. Whether it is ported on this branch is OPEN FOR COORDINATOR. |
 
 The coordinator's note is binding: no file reader and no download of the climatology; the port works on
-arrays and the fixtures are synthetic. The five "not applicable" routines still RUN in the oracle (ICON's
-own reader fills the tables from in-memory records), they are just not ported.
+arrays and the fixtures are synthetic. Four of the five "not applicable" routines still RUN in the oracle
+(ICON's own `read_`, `su_`, `read_months_` and `read_single_month_` fill the tables from in-memory
+records); they are just not ported. `shift_months_` never runs: no fixture crosses a change of year.
 
 Search before building (CLAUDE.md RULE 4), run in the edit tree at `origin/main` 5aee8e3658:
 - `grep -rn "time_interpolation_weights\|month1_index\|bcs_time_interpolation" packages src --include=*.py`: no hit.
@@ -82,7 +83,7 @@ Builds and what each is for:
 | `oracle` | `-O0 -ffp-contract=off` | the banked fixtures |
 | `r8` | oracle + `-fdefault-real-8` | control: no un-suffixed literal changes a result (the library is byte-identical to `oracle`: same sha256) |
 | `cov` | oracle + `--coverage` | which lines and branches the fixtures reach |
-| `chk` | oracle + `-fcheck=bounds -finit-real=snan -finit-integer=-99999` | control: no out-of-bounds access, no read of an uninitialised local (vote 2 W1, W2) |
+| `chk` | oracle + `-fcheck=bounds -finit-real=snan -finit-integer=-99999` | control (vote 2 W1, W2): an out-of-bounds access aborts, and an uninitialised local that reaches a result changes it. It cannot show that no uninitialised value is read at all. |
 
 How a case runs (one python process per case, because ICON keeps the tables, the year read and the
 calendar as SAVEd module state): set the mtime calendar; set the run's start and stop date
@@ -93,8 +94,10 @@ out; then call `set_bc_aeropt_kinne` once per date (and per block).
 
 `run_oracle.py` refuses to write a case if: ICON's tables are not the supplied records in the slots the
 reader is understood to use (a check of the stubs; the bank keeps ICON's tables, not the expectation);
-the kernel left a pre-filled value inside `jcs:jce` or wrote outside it; the kernel changed `zf` or `dz`;
-any result is non-finite in a case not named `nan_*`.
+the kernel left the pre-fill value (-999 in every case) inside `jcs:jce` or wrote outside it; the kernel
+changed `zf` or `dz`; any floating-point result, weight or copied state is non-finite. The one exception
+is `cg_sw` of the `nan_*` case, which must be NaN exactly where ICON's `tau_sw` is not 0 and its `piz_sw`
+is 0, and finite elsewhere (review round 1).
 
 Rerun: `git -C <job tree> checkout --detach <sha>` then
 `sbatch --export=ALL,WT=<job tree>,EXPECT_SHA=<sha> <job tree>/scripts/cluster/icon_physics/build_run_kinne_oracle.sbatch`.
@@ -104,7 +107,7 @@ With a bank committed the job also regenerates every case and fails unless it eq
 
 - `set_*`: `calendar` (mtime id), `nblks`, `nb_sw`, `nb_lw`, `run_start`, `run_stop`, `read_date`,
   `filename_year` (ICON's `l_filename_year`), `from_coupler` (-1 argument absent, 0 `.FALSE.`, 1 `.TRUE.`),
-  `jcs`, `jce` (1-based, per block), `prefill` (value of the outputs before the call).
+  `jcs`, `jce` (1-based, per block), `prefill` (value of the outputs before the call, -999).
 - `in_dates` `(ndate, 7)`: year, month, day, hour, minute, second, millisecond.
 - `in_zf`, `in_dz` `(ncol, klev)`: full-level height and layer thickness [m], ICON order (index 0 = model top).
 - `in_file_<file>__{aod,ssa,asy,profile}` `(ncol, band or 40, 12)` and `__delta_z`: the records handed to
@@ -124,22 +127,26 @@ the weights function is ported too); its results are compared with `out_tau_sw`,
 `out_cg_sw`, `out_tau_lw` on columns `jcs..jce`. The weights-only cases hold `set_calendar`, `in_dates`
 and `out_tiw_*`.
 
-## Fixture design (vote 1 Q4-Q7, Q11; vote 2 W3-W5, W8, W9; vote 3)
+## Fixture design (vote 1 Q4-Q7, Q11; vote 2 W3-W5, W8, W9; votes 3 and 4)
 
-All columns have 26 levels; layer thickness grows geometrically from 15-50 m at the ground (several model
-levels per climatology bin) to several km aloft (bins skipped), uppermost full level at 29-35 km, so the upper levels lie
-above the climatology (40 bins: 20 km at 500 m spacing). Thickness and height are therefore asymmetric in
-the vertical, which detects a missing vertical reversal. Table values are uniform random numbers from
+All columns have 26 levels. Except for column 9 of `clim` (hand-set heights from -1000 m to 100 km,
+random thicknesses of 10-900 m), layer thickness grows geometrically from 15-50 m at the ground (several
+model levels per climatology bin) to several km aloft (bins skipped), with the uppermost full level at
+29-35 km (46 km in the column that starts at 20300 m), so the upper levels lie above the climatology
+(40 bins: 20 km at 500 m spacing, 16 km at 400 m). Thickness and height are therefore asymmetric in the
+vertical, which detects a missing vertical reversal. Table values are uniform random numbers from
 `numpy.random.RandomState` (shortwave optical depth 0.005-0.4, single-scattering albedo 0.75-0.99,
 asymmetry 0.55-0.85; longwave optical depth 0.001-0.1, albedo 0.2-0.7; profiles decay with a 1.5-4 km
-scale height and are exactly zero above a random bin between 22 and 40). They are plausible magnitudes,
+scale height and are exactly zero above a random bin between 22 and 40). Every case has at least one
+column whose profiles are non-zero in all 40 bins (vote 4 Y1), so that a lookup clamped at the table top,
+or a table height that ignores `dz_clim`, cannot hide behind zeros. The values are plausible magnitudes,
 NOT Kinne's data.
 
 | case | columns x levels x dates | bands SW/LW | what it reaches |
 |---|---|---|---|
 | `clim` | 12 x 26 x 7 | 14/16 | climatological files, months 0..13, `opt_from_coupler=.FALSE.` passed; see the column list below |
 | `transient` | 4 x 26 x 3 | 14/16 | `l_filename_year=.TRUE.`: fine-mode files `_2020`, `_2021`, `_2022` with different data, so slots 0 and 13 differ from 12 and 1; `delta_z = 400` m; non-leap year; `opt_from_coupler` absent |
-| `coupler` | 4 x 26 x 1 | 14/16 | `opt_from_coupler=.TRUE.`: one month slot, no time weights, `dz_clim = 500` hard-wired (:133) |
+| `coupler` | 4 x 26 x 2 | 14/16 | `opt_from_coupler=.TRUE.`: one month slot, `dz_clim = 500` hard-wired (:133); ICON computes the month weights and ignores them, so the two dates (Aug 17, Feb 29) must give, and give, bitwise identical results (checked by the runner, vote 4 Y3) |
 | `subrange` | 6 x 26 x 1 | 14/16 | kernel called with `jcs=3, jce=4`; outputs pre-filled with -999 |
 | `bands53` | 3 x 26 x 2 | 5/3 | nothing is tied to 14 and 16 bands |
 | `blocks` | (2 blocks x 3) x 26 x 1 | 14/16 | `nblks_c = 2`, kernel called with `jb = 1` and `jb = 2`, different data per block |
