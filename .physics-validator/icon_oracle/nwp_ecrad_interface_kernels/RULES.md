@@ -56,7 +56,7 @@ is ported yet).
 | `reff_droplet` (:1222, PRIVATE) | port | through `ecrad_set_clouds` |
 | `gas_profile` (:1254, PRIVATE) | port | through `ecrad_set_gas` |
 | `get_indices_rad_subblock` (:1348) | not applicable - framework (sub-block loop indices) | no |
-| `nwp_ecrad_prep_aerosol_constant` (prep_aerosol:52) | not applicable - framework: fills ecRad storage with a constant (zero in ICON's only call) | no |
+| `nwp_ecrad_prep_aerosol_constant` (prep_aerosol:52) | not applicable - framework: fills ecRad storage with a constant (zero in both of ICON's calls, `mo_nwp_ecrad_interface.f90:423`, `:1288`) | no |
 | `nwp_ecrad_prep_aerosol_tegen` (:137) | port | `oracle_aerosol_tegen` |
 | `nwp_ecrad_prep_aerosol_td` (:255) | not applicable - framework copies; its debug-only clamp `ssa_sw = MIN(ssa_sw, 1)` (:311-320) is not ported | no |
 | `nwp_ecrad_prep_aerosol_CAMS` (:328) | not applicable - framework: copies 11 tracers | no |
@@ -135,7 +135,9 @@ What the fixtures show about ICON's behaviour (each line checked on the banked f
 - Dark columns (mask false): all transmissivities 0 and all three diffuse fractions exactly 1
   (`default`: 4 dark columns, `fr_nir` there `[1. 1. 1. 1.]`).
 - `q_liq`, `q_ice` are the grid-mean inputs unchanged; only the effective radius uses the in-cloud factor.
-- Where `clc <= clc_min` the liquid radius is the lower clamp 2 um and the ice radius 4 um (water content 0).
+- With ICON's own formulas (`icpl_reff = 0`) and a positive droplet number, `clc <= clc_min` gives the lower
+  clamps: liquid radius 2 um, ice radius 4 um (water content 0; `thresholds` column 0). With droplet number 0
+  the liquid radius there is NaN (`edge_acdnc_zero`); with external radii the cloud cover plays no role.
 - With external radii (`icpl_reff > 0`) the ice clamp is 5-99 um, with ICON's own formula 4-99 um.
 - General optics: a large hydrometeor above `qcrit_rad = 5e-5` sets the cloud fraction to 1 regardless of
   cloud cover; below it its mixing ratio is set to 0.
@@ -234,7 +236,7 @@ In the routines to be ported:
 The other "untaken branch" lines of `coverage.txt` are compiler-generated, not source branches: the
 entry lines of routines with assumed-shape or OPTIONAL arguments (:135-136, :212, :302-304, :611,
 :800-805, :990, :1040-1041, :1254; prep_aerosol:138) and ALLOCATE / DEALLOCATE / automatic deallocation
-(:171, :200, :375, :747, :753, :769, :775, :789).
+(:171, :200, :203, :375, :747, :753, :769, :775, :789).
 
 Not observable in the fixtures (no NaN or signed-zero tie reaches them): the operand order of every MIN /
 MAX site except `reff_droplet` (rule E5). Not exercised: index sub-ranges (rule O7), single-precision ecRad

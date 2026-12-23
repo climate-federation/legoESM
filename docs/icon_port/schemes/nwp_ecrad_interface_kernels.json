@@ -90,7 +90,7 @@
    "oracle_match": false,
    "differentiable": false,
    "tested": false,
-   "note": "port pending (stage B); compiled-oracle fixtures banked in stage A (.physics-validator/icon_oracle/nwp_ecrad_interface_kernels): PRIVATE, reached through ecrad_set_single_level (4 dates)"
+   "note": "port pending (stage B); compiled-oracle fixtures banked in stage A (.physics-validator/icon_oracle/nwp_ecrad_interface_kernels): PRIVATE, reached through ecrad_set_single_level (3 dates)"
   },
   {
    "file": "src/atm_phy_nwp/mo_nwp_ecrad_utilities.f90",
@@ -150,7 +150,7 @@
    "oracle_match": false,
    "differentiable": false,
    "tested": false,
-   "note": "not applicable - framework: writes the optional scalars od / ssa / g (absent, hence zero, in ICON's only call mo_nwp_ecrad_interface.f90:423) to every band, level and column of the ecRad aerosol storage; no arithmetic (vote A1-R3 a/a/a)"
+   "note": "not applicable - framework: writes the optional scalars od / ssa / g (absent, hence zero, in both of ICON's calls, mo_nwp_ecrad_interface.f90:423 and :1288) to every band, level and column of the ecRad aerosol storage; no arithmetic (vote A1-R3 a/a/a)"
   },
   {
    "file": "src/atm_phy_nwp/mo_nwp_ecrad_prep_aerosol.f90",

@@ -231,7 +231,7 @@ def coverage_mode(d):
                 src = (int(m.group(2)), m.group(3).strip())
                 if m.group(1).strip() == "#####":
                     never.append(src)
-                elif re.fullmatch(r"\d+\*?", m.group(1).strip()):
+                elif re.fullmatch(r"[1-9]\d*\*?", m.group(1).strip()):
                     executed += 1
             elif src and re.match(r"branch\s+\d+ (never executed|taken 0(%| |$))", ln):
                 untaken.append(src)
