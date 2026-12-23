@@ -145,6 +145,23 @@ has no clamp (ICON clamps later, see HANDOFF).
 - `RESULT coverage mo_aes_graupel lines 451-533: 20/20 executable lines executed, 0 never executed, 0 lines with an untaken branch`
 - `ORACLE_JOB_DONE /burg-archive/glab/users/pg2328/_icon2_build/aes_snow_ice_reff/out/11922631`
 
+The files in `banked/` are that job's output (node g064). Job 11922637 (job tree at 62493c1f6e, node g006,
+log `oracle_11922637.log`) rebuilt everything, compared the rebuilt oracle run with the committed bank and
+ran three controls showing that the gates can fail:
+
+- `RESULT compare fix_oracle vs fixtures: BITWISE; 68/68 input and output arrays equal, 92146 values`
+  (rebuilt run vs the committed `banked/fixtures`; the oracle library has the same sha256 14830a05... in
+  both jobs)
+- `CONTROL compare can fail: RESULT compare fix_oracle vs fix_r8: NOT BITWISE (21 arrays differ); 47/68 input and output arrays equal, 92146 values`
+- `CONTROL r8diff can fail: RESULT r8diff fix_oracle vs fix_r8pin: plain -fdefault-real-8 NOT bitwise, 0 of 92146 values differ; PREDICTION FAILED`
+- `control mo_aes_graupel: 276 never-executed lines outside lines 451-533 (code this oracle does not call)`
+  (the gcov summary does see unexecuted code)
+- `ORACLE_JOB_DONE /burg-archive/glab/users/pg2328/_icon2_build/aes_snow_ice_reff/out/11922637`
+
+Not shown to fire: the fixture writer's two refusals (a non-finite value; a subnormal value outside the
+two subnormal cases). No case violated them. The subnormal counter itself does see subnormals
+(`meta.json`: 60 / 56 / 48 / 37 / 36 in the `subnormal` case).
+
 Plain `-fdefault-real-8` control, cells that differ from the oracle (`banked/r8_control.txt`):
 
 | case | `ice_x` | `snow_x` | `ice_reff_moss` (= else-cells) | `ice_reff_funeedles` | `snow_reff_funeedles` | direct Fu ice / snow |
@@ -247,12 +264,15 @@ visibility copy (done). Choices made without a vote: none.
 
 ## HANDOFF
 
-- Branch `feat/icon2-aes_snow_ice_reff`, pushed. Stage A is complete at the commit that adds this file
-  and `banked/`; the oracle harness itself is commit 947f15790c.
-- Done, with proof (job 11922631 on the job tree at 947f15790c; lines quoted under Evidence): routine
-  table (`docs/icon_port/schemes/aes_snow_ice_reff.json`, all flags false); compiled oracle of all eight
-  routines; 7 fixture cases, 8434 points, banked (428 kB); coverage build and kind-pinned r8 build
-  BITWISE; plain r8 differs only where predicted; coverage 51/51 lines, no untaken branch in the module.
+- Branch `feat/icon2-aes_snow_ice_reff`, pushed. Commits: 947f15790c harness and routine table;
+  a555b5b4ea banked fixtures and this file; 62493c1f6e controls in the job; later commits change this
+  file only (see `git log`). Job ids: `icon_port_jobs/scope2/aes_snow_ice_reff/jobids.txt`.
+- Done, with proof (lines quoted under Evidence): routine table
+  (`docs/icon_port/schemes/aes_snow_ice_reff.json`, all flags false); compiled oracle of all eight
+  routines; 7 fixture cases, 8434 points, banked (428 kB) by job 11922631 at 947f15790c; coverage build
+  and kind-pinned r8 build BITWISE; plain r8 differs only where predicted; coverage 51/51 lines, no
+  untaken branch in the module; job 11922637 at 62493c1f6e rebuilt the oracle on another node,
+  reproduced the committed bank BITWISE and showed the three gates can fail.
 - Next (stage B, hard port): read the rule table S1-S13. Suggested home, to be voted: add the kernels to
   `packages/atmosphere/legoesm/atmosphere/physics/microphysics/icon_effective_radius.py` beside the NWP
   kernels (the scout's recommendation) and reuse `icon_aes_graupel._ice_number` (and `_snow_number`,
