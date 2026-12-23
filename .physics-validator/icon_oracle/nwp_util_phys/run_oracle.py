@@ -120,6 +120,10 @@ def run_humidity(lib):
         gate(o["rh_ifs_clip"].tobytes() == np.where(o["rh_ifs"] > 100.0, 100.0, o["rh_ifs"]).tobytes(),
              "clip == 100 exactly where rh_ifs > 100, untouched elsewhere")
         warm, cold = fx["temp"] > fxm.T3, (fx["temp"] < fxm.T3 - 23.0) & (fx["qv"] > 0.0)
+        at_t3, at_low = fx["temp"] == fxm.T3, fx["temp"] == fxm.T3 - 23.0     # the two branch limits themselves
+        if itype == 1:
+            print("  humidity: points exactly at t3:", int(at_t3.sum()), "of which rh_ifs == rh_wmo bitwise:",
+                  int((o["rh_ifs"][at_t3] == o["rh_wmo"][at_t3]).sum()), "| points exactly at t3-23:", int(at_low.sum()))
         gate(warm.sum() > 100 and (o["rh_ifs"][warm] == o["rh_wmo"][warm]).all(),
              "above t3 rel_hum_ifs is rel_hum (both over water) at every point")
         gate(cold.sum() > 100 and (o["rh_ifs"][cold] != o["rh_wmo"][cold]).all(),
@@ -286,9 +290,9 @@ def run_inversion_shallow(lib):
     return fx, dict(jktop=np.array([1, 4], dtype=np.int32), jkbot=nlev), out
 
 
-# what the reading of mo_util_phys.f90:848-942 gives for the 16 exact columns (0 = no inversion found, i.e.
+# what the reading of mo_util_phys.f90:848-942 gives for the 17 exact columns (0 = no inversion found, i.e.
 # k_inversion = jkbot).  A mismatch means the fixture is not on the edge it was built for.
-EXACT_DESIGN = [0, 28, 0, 0, 26, 27, 6, 0, 6, 27, 0, 0, 21, 21, 0, 0]
+EXACT_DESIGN = [0, 28, 0, 0, 26, 27, 6, 0, 6, 27, 0, 0, 21, 21, 0, 0, 0]
 
 
 def run_inversion_exact(lib):

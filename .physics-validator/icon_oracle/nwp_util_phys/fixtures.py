@@ -164,13 +164,14 @@ PHYTEND_CASES = {
     "gscp2_detrain": dict(gscp=2, ldetrain=1),
     "gscp2_detrain_partial": dict(gscp=2, ldetrain=1, partial=1),
     "gscp3": dict(gscp=3, extra=2),
-    "gscp3_detrain_zxiconv2_kstart5_partial": dict(gscp=3, ldetrain=1, zxiconv=2.0 * ZXICONV, kstart=5, partial=2),
+    "gscp3_twomom_layout_detrain_zxiconv2_kstart5_partial": dict(gscp=3, layout=4, ldetrain=1,
+                                                                  zxiconv=2.0 * ZXICONV, kstart=5, partial=2),
     "twomom": dict(gscp=4, l2moment=1, extra=0),
-    "twomom_detrain_kstart5": dict(gscp=4, l2moment=1, ldetrain=1, kstart=5, extra=2),
+    "twomom_lwf_detrain_kstart5": dict(gscp=7, l2moment=1, ldetrain=1, kstart=5, extra=2),
     "twomom_detrain_dt1": dict(gscp=4, l2moment=1, ldetrain=1, pdtime=1.0),
     "twomom_gscp4_lwf_layout_detrain_partial": dict(gscp=4, layout=7, l2moment=1, ldetrain=1, partial=1),
-    "sbm_noconv": dict(gscp=8, ncol=8, conv=0),
-    "sbm_l2moment_kstart5_partial": dict(gscp=8, ncol=8, l2moment=1, kstart=5, partial=1),
+    "sbm_detrain_kstart5_partial": dict(gscp=8, ncol=8, ldetrain=1, kstart=5, partial=1),
+    "sbm_l2moment_noconv": dict(gscp=8, ncol=8, conv=0, l2moment=1),
     "noconv_gscp3_kstart5_partial": dict(gscp=3, conv=0, kstart=5, partial=2),
     "noconv_twomom_detrain_art": dict(gscp=4, conv=0, l2moment=1, ldetrain=1, lart=1, lart_conv=1, nconv_tracer=2),
     "art1_kstart5_partial": dict(gscp=1, lart=1, lart_conv=1, nconv_tracer=1, kstart=5, partial=1),
@@ -408,6 +409,7 @@ def inversion_exact_inputs():
         ({26: hi}, ZS), ({26: lo}, ZS),                                     # 9, 10: just outside the f32/f64 gap
         ({}, ZS), ({20: s4}, ZS), ({20: s4, 12: 8.0}, ZS),                 # 11-13: none; one; two (lowest wins)
         ({28: s4}, ZS), ({29: s4}, ZS),                                     # 14, 15: layers the search never tests
+        ({27: s4, 28: 2.0}, ZS - 1.0),          # 16: first candidate, but the layer BELOW it is stronger (2 K / 52 m)
     ]
     out = [_exact_column(s, zs) for s, zs in cols]
     z, te, zsurf = (np.array([o[i] for o in out]) for i in range(3))
@@ -415,6 +417,7 @@ def inversion_exact_inputs():
     assert _grad(z, te, 3, 26) == _grad(z, te, 3, 25) == 0.03125                       # exact tie
     assert _grad(z, te, 4, 26) < _grad(z, te, 4, 25) and _grad(z, te, 5, 26) > _grad(z, te, 5, 25)
     assert z[0, 27] == 100.0 + zsurf[0] and z[6, 5] == 3000.0 + zsurf[6]
+    assert _grad(z, te, 16, 28) > _grad(z, te, 16, 27) > max(INV_LIM32, INV_LIM64)
     return dict(z=z, zsurf=zsurf, qc=np.zeros_like(z), te=te, exner=np.ones_like(z))
 
 
