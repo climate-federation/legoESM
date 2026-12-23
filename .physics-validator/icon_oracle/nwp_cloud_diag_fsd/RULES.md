@@ -135,9 +135,13 @@ at least one column whose sums differ between accumulation orders and at least o
 that differs between `fsd_base` and `fsd_flipped` (B3, C1); no negative `qx_conv/qsum_col`
 (C2); no reachable MIN/MAX arm without a cell (E1). Gates of the job: the output directory must
 be new; a gcov error or a gcov file without an executed line fails; `compare` requires exactly
-the arrays of each call kind, none empty, and the file set of `meta.json`; a new run must
-reproduce the banked `.npz` bitwise and the banked `coverage.txt` and `minmax_sites.txt` byte
-for byte; the worktree must be unchanged when the job ends.
+the arrays of each call kind, none empty, and the file set of `meta.json`; as soon as
+`banked/` holds anything, a new run must reproduce every banked `.npz` bitwise and the banked
+`coverage.txt`, `census.txt` and `minmax_sites.txt` byte for byte, and the banked
+`manifest.txt` must name the same compiler, flags, glibc, source hashes and oracle-library
+hashes (a missing file fails); the worktree must be unchanged when the job ends. A harness
+change that moves a text file therefore ends in `ORACLE_JOB_FAILED` on that gate; the file is
+then re-banked from that run on purpose and the run at the re-banking commit must be `DONE`.
 
 ## Evidence (stage A)
 
@@ -153,9 +157,14 @@ Logs in `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/nwp_cloud_diag_fs
 * Job 11922767 (commit 2db65015f7, node g207, after review round 1) rebuilt everything and
   reproduced them: `RESULT compare fix_oracle vs banked: 253/253 arrays of 23 calls equal,
   BITWISE`, again `BITWISE` against `r8` and `cov`, `RESULT banked minmax_sites.txt: identical`,
-  `ORACLE_JOB_DONE`. The banked text files (`manifest.txt`, `census.txt`, `coverage.txt`) are
-  this job's; the `.npz` have not changed since job 11922702 (also reproduced by jobs 11922718
-  and 11922734).
+  `ORACLE_JOB_DONE`. The `.npz` have not changed since job 11922702 (reproduced bitwise by
+  every later job: 11922718, 11922734, 11922767, 11922790, 11922815, 11922825).
+* Job 11922825 (commit 7846d11432, node g006, after review round 3) is the source of the
+  banked text files (`manifest.txt`, `census.txt`, `coverage.txt`). It ended `ORACLE_JOB_FAILED`
+  on purpose, on exactly two gates, `banked coverage.txt moved or missing` and `banked
+  census.txt moved or missing` (a census row had been relabelled); all other lines as before:
+  `253/253 ... BITWISE` against `r8`, `cov` and the banked `.npz`, `RESULT banked manifest.txt:
+  same compiler, flags, sources and oracle library`.
 * Coverage (`banked/coverage.txt`): `mo_cloud_diag.f90 (cloud_diag :47-235): 37 lines
   executed, 0 lines never executed, 1 lines with a never-taken branch`; `mo_fsd.f90
   (calculate_fsd_mod :39-263): 57 lines executed, 0 lines never executed, 0 lines with a
@@ -181,7 +190,7 @@ Logs in `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/nwp_cloud_diag_fs
   harness's untouched sentinel -5 as `qx_conv` in 367 cells; `(negative)**0.4` is NaN and
   gfortran's `MAX(0, MIN(1, NaN))` returned a finite 1, so nothing looked wrong in the outputs.
   The census caught it; fixed by vote C2 and gated since.
-* `banked/`: 28 files, 571997 bytes (23 `.npz`, `meta.json`, `census.txt`, `coverage.txt`,
+* `banked/`: 28 files, 572019 bytes (23 `.npz`, `meta.json`, `census.txt`, `coverage.txt`,
   `minmax_sites.txt`, `manifest.txt`).
 * The gates can fail: see the control jobs in the review record.
 
@@ -194,8 +203,12 @@ Things the banked OUTPUTS show that a port must reproduce and must not "repair":
   the formula: `(q + q_crit)*(q + zq_max)` is negative for `-q_crit < q < -zq_max`, an interval
   that is empty only if `zq_max >= q_crit`, i.e. `clc_diag <= 0.5`; the six Gaussian fixtures with
   `clc_diag = 0.5` have no negative value.
-* An ice-only cell with the ice FSD switched off gets `fsd = 0*bg + 0*bg = 0`, clipped to 0.1
-  (`fsd_no_ice`).
+* Three separate tests decide the FSD of a cell (`mo_fsd.f90:185`, `:215`, `:241`). If
+  `qc_tot + qi_tot > zcldlim` but neither branch is entered (liquid not above `zcldlim`, and
+  ice not above it or the ice FSD switched off), the cell gets `0*zifsd + 0*zlfsd = 0`, clipped
+  to 0.1; if `qc_tot + qi_tot <= zcldlim` it keeps the background. `fsd_no_ice` holds both side
+  by side (column 2, 0-based): level 1 with `qi_tot = zcldlim` exactly returns 1.0, level 4 with
+  `qi_tot` one ulp above returns 0.1 (1.351 in `fsd_base`, where the ice branch is on).
 
 ## Translation rules found so far
 
@@ -220,7 +233,7 @@ The tables of the earlier ICON ports apply (`../graupel_1mom/port/RULES.md` R1-R
 | F2 | `qsum_col = qsum_col + qc_tot + qi_tot` over `jk = kstart, klev` | sequential, top down, `(s + qc) + qi` | explicit loop over levels from `kstart`; not `jnp.sum` (21 output cells show the order) |
 | F3 | `.2 + .01*zqtot + .0027*zqtot**2 - .00008*zqtot**3` | left to right | same order, N1 and N2 for the powers |
 | F4 | `zqtot` is assigned twice | :178 from the DIAGNOSED `qv_tot + qc_tot + qi_tot` (liquid branch), :220 from the PROGNOSTIC `qv + qi` (ice branch) | two variables |
-| F5 | `zliqf = qc_tot/(qi_tot + qc_tot)`, `zicef = qi_tot/(qi_tot + qc_tot)` | only inside their `> zcldlim` tests; 0 otherwise | `where` on the same tests with a safe denominator in the inactive arm |
+| F5 | `zliqf = qc_tot/(qi_tot + qc_tot)`, `zicef = qi_tot/(qi_tot + qc_tot)`, `fsd = zicef*zifsd + zliqf*zlfsd` | three separate tests: `zliqf` only if `qc_tot > zcldlim` (:185), `zicef` only if `lcalculate_ice_fsd .AND. qi_tot > zcldlim` (:215), both 0 otherwise; the combination is assigned only if `qi_tot + qc_tot > zcldlim` (:241), else the background stays | three `where`s on exactly these tests (the ice one includes the static flag), safe denominator in the inactive arms |
 | F6 | `IF (stratocumulus(jl) .OR. cc_tot > 0.95) zfracsdc = 0.17*zphic` | logical column input | state-independent selection for the flag; the `cc_tot` test is a traced switch (stage C) |
 | F7 | `zdelz / .24_wp`, `zqtot / 10._wp`, `1.0/clc_diag`, `q/q_crit` | XLA folds a division by a literal into a multiplication | divisors read from a traced constants pytree (cloud-cover rule C4 / W2) |
 | F8 | `fsd_background` is `REAL(rp)` | `rp = dp` in this build (`oracle_kinds_ok`); `rp = sp` under `__SINGLE_PRECISION` or `__SINGLE_PRECISION_ECRAD` (`mo_kind.f90:53-73`) | double; the single-precision build is not covered |
@@ -254,9 +267,11 @@ still compare bitwise: stage B must take it from this table.
 
 1. `mo_cloud_diag.f90:201`: the fall-through for `itype_wcld` outside {1, 2} (the only
    never-taken branch gcov reports; vote A3, the port raises instead).
-2. NaN, infinite or negative-condensate inputs (vote A12). In particular the arm of
-   `MAX(0, MIN(1, zratfsd))` (`mo_fsd.f90:154`) that only a NaN can reach, and therefore the
-   MIN/MAX operand order at every site (table above).
+2. NaN, infinite or negative-condensate inputs (vote A12), and therefore the MIN/MAX operand
+   order at every site (table above). A negative `qx_conv/qsum_col` is NaN under `**0.4`; with
+   the operand order of `mo_fsd.f90:154` the inner MIN then returns 1.0 (seen in job 11922641).
+   The arm of the outer `MAX(0, .)` that would pick 0 over a negative value cannot be selected
+   by any input: the power is non-negative or NaN.
 3. Parameters ICON divides by: `q_crit = 0` and `clc_diag = 0` in the Gaussian branch,
    `clc_diag = 1` in the RH branch (`1 - zclc1 = 0`).
 4. `zcldlim` other than `1e-8` (a PARAMETER in ICON); `je > 1`; `ike < ke`; `lacc = .TRUE.`
@@ -363,6 +378,15 @@ the conda python the other oracle jobs use.
   transitional commit): the gate now fails on any missing or moved banked file as soon as
   `banked/` holds anything; (4) rule F8 named only one of the two macros that give `rp = sp`:
   corrected.
+* Round 3, commit 3164abe7e0. codex (job 11922816): FIX, three findings; the other round-2
+  findings closed, "no new regression in the comparison changes". Accepted and fixed in
+  7846d11432 and the commit after it: (1) the banked-file gate ignored `census.txt` and
+  `manifest.txt`: both gated (job 11922825 shows the census and coverage gates failing on a
+  real change); (2) rule F5 and the ice-only example left out the total-condensate test and
+  the ice switch: rewritten with the three tests and the two neighbouring banked cells
+  (1.0 and 0.1); (3) UNCOVERED 2 said a NaN reaches the lower arm of the detrainment MAX: with
+  the listed operand order the inner MIN returns 1.0 for NaN, the arm is unreachable; text and
+  the census label corrected.
 
 ## OPEN FOR COORDINATOR
 
@@ -398,12 +422,11 @@ Done (stage A):
   and, after the fixes of review round 1, 11922767 at 2db65015f7 (`RESULT compare fix_oracle vs
   banked: 253/253 arrays of 23 calls equal, BITWISE`, `ORACLE_JOB_DONE`); the banked text files
   are that job's.
-* Run at 89d65193fb, the commit that re-banked the text files: job 11922790, `RESULT compare
-  fix_oracle vs banked: 253/253 arrays of 23 calls equal, BITWISE`, `RESULT banked coverage.txt:
-  identical`, `RESULT banked minmax_sites.txt: identical`, `ORACLE_JOB_DONE`. Commits after
-  2db65015f7 changed gates and documentation only (`git diff 2db65015f7 HEAD` is empty for
-  `fixtures.py` and `oracle_wrapper.f90`); the run at the branch head is the newest
-  `oracle_<job>.log` in the log directory and is quoted in the stage-A report.
+* The banked text files were re-banked twice after review fixes that changed the census rows
+  (jobs 11922767 and 11922825); the fixture values never moved. The wrapper is unchanged since
+  the first banking commit and `fixtures.py` changed only in `_qs_ref` (a coefficient-set
+  argument; same bits for the default set), `cd_census` / `fsd_census` and comments (`git diff 71974b2997 HEAD -- <harness>/fixtures.py`). The run at the branch head is
+  the newest `oracle_<job>.log` in the log directory and is quoted in the stage-A report.
 * Coverage: every line of both routines executed; UNCOVERED list above.
 
 Next (stage B, hard port):

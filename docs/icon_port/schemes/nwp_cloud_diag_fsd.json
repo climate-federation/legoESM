@@ -10,7 +10,7 @@
    "oracle_match": false,
    "differentiable": false,
    "tested": false,
-   "note": "decision: port, both itype_wcld branches (ICON's interface calls it only for inwp_cldcover=4 with itype_wcld=2, mo_nwp_cldcov_interface.f90:392-418; the RH branch itype_wcld=1 is unreachable from ICON's callers). Stage A done: compiled oracle (gfortran 10.2, whole unmodified files) and 12 banked calls in .physics-validator/icon_oracle/nwp_cloud_diag_fsd (jobs 11922702, 11922767: bitwise equal to the -fdefault-real-8 control and reproduced from the banked files; every line executed, the fall-through for an invalid itype_wcld never taken). Port not written yet."
+   "note": "decision: port, both itype_wcld branches (ICON's interface calls it only for inwp_cldcover=4 with itype_wcld=2, mo_nwp_cldcov_interface.f90:392-418; the RH branch itype_wcld=1 is unreachable from ICON's callers). Stage A done: compiled oracle (gfortran 10.2, whole unmodified files) and 12 banked calls in .physics-validator/icon_oracle/nwp_cloud_diag_fsd (jobs 11922702, 11922825: bitwise equal to the -fdefault-real-8 control and reproduced from the banked files; every line executed, the fall-through for an invalid itype_wcld never taken). Port not written yet."
   },
   {
    "file": "src/atm_phy_schemes/mo_fsd.f90",
@@ -20,7 +20,7 @@
    "oracle_match": false,
    "differentiable": false,
    "tested": false,
-   "note": "decision: port (called at mo_nwp_cldcov_interface.f90:477-499 when lcalculate_fsd, default .FALSE.). Stage A done: compiled oracle (gfortran 10.2, whole unmodified files) and 11 banked calls in .physics-validator/icon_oracle/nwp_cloud_diag_fsd (jobs 11922702, 11922767: bitwise equal to the -fdefault-real-8 control and reproduced from the banked files; every line executed and every IF arm taken). Port not written yet."
+   "note": "decision: port (called at mo_nwp_cldcov_interface.f90:477-499 when lcalculate_fsd, default .FALSE.). Stage A done: compiled oracle (gfortran 10.2, whole unmodified files) and 11 banked calls in .physics-validator/icon_oracle/nwp_cloud_diag_fsd (jobs 11922702, 11922825: bitwise equal to the -fdefault-real-8 control and reproduced from the banked files; every line executed and every IF arm taken). Port not written yet."
   }
  ]
 }

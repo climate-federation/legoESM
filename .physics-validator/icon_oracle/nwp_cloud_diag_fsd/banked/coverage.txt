@@ -13,7 +13,7 @@ census calculate_fsd_mod | 194 MAX(cc_tot,0.1), liquid cells | below=681 tie=7 a
 census calculate_fsd_mod | 256 MIN(MAX(0.1,fsd),3.575), from fsd | at_lo=131 inside=4300 at_hi=217
 census calculate_fsd_mod | 256 strict clip, from inputs | below=98 above=177
 census calculate_fsd_mod | 154 MIN(1,ratio), ratio = (qx_conv/qsum_col)**0.4 | below=3160 tie=0 above=108
-census calculate_fsd_mod | 154 MAX(0,ratio), from qx_conv/qsum_col (below: NaN under **0.4) | below=0 tie=1694 above=1574 | UNCOVERED arm: below
+census calculate_fsd_mod | 152 sign of qx_conv/qsum_col (below: negative base of **0.4, NaN, excluded) | below=0 tie=1694 above=1574 | UNCOVERED arm: below
 census calculate_fsd_mod | 220 min((qv+qi) g/kg,30), ice cells | below=2216 tie=0 above=38
 census calculate_fsd_mod | 220 max(.,1e-5), ice cells | below=24 tie=0 above=2230
 census calculate_fsd_mod | 222 min(dz km,0.5), ice cells | below=1432 tie=0 above=822
