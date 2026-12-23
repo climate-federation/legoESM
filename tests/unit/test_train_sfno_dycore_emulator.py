@@ -438,7 +438,7 @@ def test_native_model_output_has_the_input_totals(native_data, precision):
     run_grid = trainer.make_grid(static, precision)
     want = native_totals(trainer.unpack_native(start), *geometry)
     error = {}
-    for project in (None, trainer.make_projection(static, stats, grid, 1e-8)):
+    for project in (None, trainer.make_projection(static, stats, 1e-8)):
         model, _ = trainer.build(run, n_state, 0, const, run_grid, project)
         out = np.asarray(model(jax.numpy.asarray(inp), run_grid, start), np.float64) * std + mean
         got = native_totals(trainer.unpack_native(out), *geometry)

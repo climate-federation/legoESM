@@ -118,10 +118,10 @@ def main(argv=None):
     if native:
         from legoesm.grids.fv3_native_gridstruct import FV3_GRAV
         from legoesm.ml.conservation import native_totals
-        exact = tr.make_grid(static, "double")          # areas, whatever the inference precision
         geometry = (FV3_GRAV * np.asarray(static["surface_height_m"], dtype=np.float64),
-                    static["ak_pa"], static["bk"], np.asarray(exact.grid_area))
-        project = tr.make_projection(static, stats, exact, run["conserve_q_width"])
+                    static["ak_pa"], static["bk"],
+                    np.asarray(tr.make_grid(static, "double").grid_area))
+        project = tr.make_projection(static, stats, run["conserve_q_width"])
         budget = {"air_rel": [], "vapour_rel": [], "energy_w_m2": []}
     model, optimizer = tr.build(run, n_state, n_plev, const,
                                 tr.make_grid(static, run["precision"]), project)

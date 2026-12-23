@@ -182,7 +182,7 @@ def unpack_native(state):
     return {"ps": state[..., 0], **dict(zip(("u", "v", "t", "delz", "w", "q"), parts))}
 
 
-def make_projection(static, stats, grid, q_width):
+def make_projection(static, stats, q_width):
     """``(x, y, start) -> y`` in normalised units and fp64 (casting it down
     breaks the closure), with the global air mass, vapour mass and closed
     energy of ``start``, the input state in physical units.  Without ``start``
@@ -195,7 +195,8 @@ def make_projection(static, stats, grid, q_width):
     # an input channel without spread reaches the network as zeros
     x_mean, x_std = np.where(const, stats["mean"], mean), np.where(const, 0.0, std)
     geometry = (FV3_GRAV * np.asarray(static["surface_height_m"], dtype=np.float64),
-                static["ak_pa"], static["bk"], np.asarray(grid.grid_area, dtype=np.float64))
+                static["ak_pa"], static["bk"],
+                np.asarray(make_grid(static, "double").grid_area))   # whatever the run's precision
 
     def project(x, y, start=None):
         if start is None:
@@ -437,7 +438,7 @@ def main(argv=None):
         cols = zip(*(features(*load_pair(p)) for p in paths))
         return tuple(jnp.asarray(np.stack(c)) for c in cols)
 
-    project = (make_projection(static, stats, grid, args.conserve_q_width)
+    project = (make_projection(static, stats, args.conserve_q_width)
                if args.conserve_q_width is not None else None)
     model, optimizer = build(run, n_state, n_plev, const, grid, project)
     opt_state = optimizer.init(eqx.filter(model, eqx.is_array))
