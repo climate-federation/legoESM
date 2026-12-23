@@ -48,7 +48,7 @@ ICON's own code, compiled unchanged from the pinned clone
   `jce = nproma = ncol`). `oracle_constants` returns `cvd, cvv, clw, ci` as `mo_aes_phy_diag`
   imports them; `oracle_cop_defaults` calls ICON's `init_aes_cop_config` and returns the default
   droplet numbers. No arithmetic is retyped.
-- `fixtures.py` (inputs), `run_oracle.py` (`fixtures`, `compare`, `coverage` modes),
+- `fixtures.py` (inputs), `run_oracle.py` (`fixtures`, `compare`, `mutate`, `coverage` modes),
   `scripts/cluster/icon_physics/build_run_aes_phy_diag_oracle.sbatch`.
 - Three builds with gfortran 10.2.0: oracle `-O0 -ffp-contract=off`; control `+ -fdefault-real-8`;
   coverage `+ --coverage`. Common flags `-fPIC -cpp -ffree-line-length-none` (the last one because
@@ -66,7 +66,7 @@ Build output: `/burg-archive/glab/users/pg2328/_icon2_build/aes_phy_diag_helpers
 ## Rules
 
 Pattern, guard (where the rule is claimed), emission. Evidence for T1-T3, T7, T8 is the
-disassembly of the oracle object, `banked/arithmetic_sites.txt` (job 11922625).
+disassembly of the oracle object, `banked/arithmetic_sites.txt` (job 11922760; identical in every run).
 
 | id | Fortran pattern | guard | JAX emission |
 |---|---|---|---|
@@ -78,7 +78,7 @@ disassembly of the oracle object, `banked/arithmetic_sites.txt` (job 11922625).
 | T6 | `lland = sftlf > 0`, `lglac = sftgif > 0`, `IF (lland .AND. .NOT. lglac)` (:170-182) | static surface masks, state-independent (RULE 5 out of scope); NaN, `-0.0`, negative -> false; smallest positive double -> true | exact boolean selection of `(cn1lnd, cn2lnd)` or `(cn1sea, cn2sea)`. A glacier cell with land takes the SEA numbers |
 | T7 | `1.e6_wp*(zn1+(zn2-zn1)*(EXP(...)))` and `zn2*1.e6_wp` | disassembly order: `subsd` (`zn2 - zn1`), `call exp`, `mulsd`, `addsd zn1`, `mulsd 1e6` (grouping only, as in T8) | same grouping; do not factor `1e6` out or merge the two branches |
 | T8 | `get_cvair` (:232-237) | GROUPING of the sums as written, left to right: `qliq = qc + qr`; `qice = (qi + qs) + qg`; `qtot = (qvap + qice) + qliq`; `cv = ((cvd*(1 - qtot) + cvv*qvap) + clw*qliq) + ci*qice`; `cvair = cv*mair`. Which operand of a single `addsd` / `mulsd` is the destination is the compiler's choice per instruction (it decides only which payload survives when BOTH operands are NaN; not claimed, no fixture has that) | not ported (vote R2); recorded in case a bitwise form is ever asked for |
-| T9 | physical constants are taken by MODULE OF IMPORT, never by name | `mo_aes_phy_diag.f90:17` imports `cvd, cvv, clw, ci` from `mo_physical_constants`. Compiled values (job 11922625): `cvd = 717.5999999999999` (0x1.66cccccccccccp+9), `cvv = 1407.95`, `clw = 4192.6641119999995`, `ci = 2106.0`. This `ci` is the sea-ice block value (`mo_physical_constants.f90:198`), NOT the 2108.0 of `mo_aes_thermo.f90:48` / `mo_aes_graupel.f90:72` | compare any repo constant with the banked `set_cvd / set_cvv / set_clw / set_ci` before use. `icon_aes_graupel_constants()["ci"]` (2108) is not this `ci`. Repo values for the measurement of stage B: `c_vd = 717.59`, `c_pv - R_v = 1384.49`, `c_pw = 4218`, `c_pi = 2106` |
+| T9 | physical constants are taken by MODULE OF IMPORT, never by name | `mo_aes_phy_diag.f90:17` imports `cvd, cvv, clw, ci` from `mo_physical_constants`. Compiled values (job 11922760): `cvd = 717.5999999999999` (0x1.66cccccccccccp+9), `cvv = 1407.95`, `clw = 4192.6641119999995`, `ci = 2106.0`. This `ci` is the sea-ice block value (`mo_physical_constants.f90:198`), NOT the 2108.0 of `mo_aes_thermo.f90:48` / `mo_aes_graupel.f90:72` | compare any repo constant with the banked `set_cvd / set_cvv / set_clw / set_ci` before use. `icon_aes_graupel_constants()["ci"]` (2108) is not this `ci`. Repo values for the measurement of stage B: `c_vd = 717.59`, `c_pv - R_v = 1384.49`, `c_pw = 4218`, `c_pi = 2106` |
 | T10 | tracer slots `iqv, iqc, iqi, iqr, iqs, iqg` are run-time indices (`mo_run_config`) | static index picks | species are passed by name; `cv_permuted` banks a 9-slot permuted layout |
 | T11 | default droplet numbers | `init_aes_cop_config` (`mo_aes_cop_config.f90:84-87`), compiled and returned: `cn1lnd, cn2lnd, cn1sea, cn2sea = 20, 180, 20, 80` [1e6 m-3] | config fields with these defaults (banked as `set_default_cn`) |
 | O1 | module-global field memory `prm_field(jg)%x(jc,jk,jb)` | storage only | `stubs.f90` type; the wrapper pointer-associates the caller's arrays |
@@ -115,9 +115,24 @@ in every case) and `out_*` (oracle outputs). Arrays are `(ncol, nlev)`, tracers 
 Size of the banked data: 249,076 bytes in total (five `.npz` files 244,665 bytes, plus `manifest.txt`,
 `coverage.txt`, `arithmetic_sites.txt`).
 
-## Evidence (job 11922625, commit f8ded048d8, node g006; log `icon_port_jobs/scope2/aes_phy_diag_helpers/oracle1_11922625.log`)
+## Evidence
 
-- Fixtures written: `RESULT fixtures 5 cases written to .../out/11922625/fix_oracle`.
+Logs: `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/aes_phy_diag_helpers/oracle<n>_<job>.log`. All runs on
+Intel Xeon Gold 6226R nodes with GNU Fortran 10.2.0, glibc 2.28, python 3.11.15, numpy 2.4.3.
+
+| job | commit | node | what it shows |
+|---|---|---|---|
+| 11922625 | f8ded048d8 | g006 | first banking run: `RESULT fixtures 5 cases written`, both control comparisons `RESULT compare 5 cases BITWISE` |
+| 11922628 | 2ac0255afa | g006 | rebuild against the bank: `banked: RESULT compare 5 cases BITWISE` |
+| 11922688 | cdb7ad1253 | g064 | same on another node, plus `selftest: mutated copy rejected` |
+| 11922747 | b5d779b200 | g006 | same after review round 2 |
+| 11922760 | 135ccec9bb | g207 | final harness, third node. `banked/manifest.txt`, `coverage.txt` and `arithmetic_sites.txt` are this job's files |
+
+The five `.npz` files written by job 11922760 are byte-identical to those of the first banking run
+(same sha256 in both manifests), so the bank did not change when the harness gates were fixed.
+Decisive lines of job 11922760:
+
+- Fixtures written: `RESULT fixtures 5 cases written to .../out/11922760/fix_oracle`.
 - Control `-fdefault-real-8` against oracle: `RESULT compare 5 cases BITWISE`. The two libraries are
   byte-identical (`lib_oracle` and `lib_r8` both have sha256 `873e5533...4870003c`): under the tested
   flags the option changes nothing in the object code, so this control cannot differ. That the option
@@ -126,6 +141,9 @@ Size of the banked data: 249,076 bytes in total (five `.npz` files 244,665 bytes
   is not a statement that the sources hold no default-kind real: `mo_kind.f90:111-112` has two,
   `= 1.0`, exact in either kind.)
 - Coverage build against oracle: `RESULT compare 5 cases BITWISE`.
+- The comparison can fail: `selftest: mutated copy rejected (exit status non-zero): DIFF
+  cv_default/out_cvair  RESULT compare 5 cases 1 arrays differ` (one bit of one value flipped).
+- Rebuilt outputs against the bank: `banked: RESULT compare 5 cases BITWISE`.
 - Both branches are populated: `case dn_default: cells p<80000: 1801 of 1920, land-and-not-glacier
   columns: 15 of 48`; gcov counts over the three droplet cases: land branch 1600, sea branch 4160,
   `p < 80000` 5326, else 434.
@@ -137,7 +155,6 @@ Size of the banked data: 249,076 bytes in total (five `.npz` files 244,665 bytes
 - Compiled constants: `ICON compiled constants cvd cvv clw ci: 0x1.66cccccccccccp+9
   0x1.5ffcccccccccdp+10 0x1.060aa033e78e1p+12 0x1.0740000000000p+11`;
   `ICON compiled default cn1lnd cn2lnd cn1sea cn2sea: 20.0 180.0 20.0 80.0`.
-- Environment: GNU Fortran 10.2.0, glibc 2.28, Intel Xeon Gold 6226R, python 3.11.15, numpy 2.4.3.
 
 ## UNCOVERED
 
@@ -185,6 +202,43 @@ threshold pressures and the 24 threshold columns hold the four combinations); co
 qtot > 1" (column 39, sum 1.5); GLM, "verify that land > 0 with glacier > 0 occurs" (threshold
 columns 26, 28, 29, 32, 34, 35).
 
+Vote 3 of 2026-12-23, details of the fixtures and the harness that vote 2 did not spell out
+(`vote3_items.txt`; codex answered inside its review job 11922629). GLM did not answer: its API
+returned HTTP 429 "rate limit reached" on seven attempts between about 07:35 and 08:05; the prompt
+is kept as `review1_glm_prompt_c_UNSENT.txt`. Author and codex agree on every item, which is a
+majority of the three voters.
+
+| id | question | author | GLM | codex | result |
+|---|---|---|---|---|---|
+| D1 | numbers of `dn_nonfinite`: A the four distinct `dn_alt` numbers / B ICON's defaults | A | no answer | A | A |
+| D2 | pressure design: A log-spaced columns from 1 Pa to 520-1050 hPa, threshold columns with 28 extra log-uniform pressures in 1..110000 Pa, shuffled, seeds 11/12/13 / B other | A | no answer | A | A |
+| D3 | odd values of `dn_nonfinite`: A nine random levels per column and the mask set listed under Fixtures / B other | A | no answer | A | A |
+| D4 | `get_cvair` columns, ranges, slots 7,3,9,1,4,6 of 9, seeds 21/22: A as coded / B other | A | no answer | A | A |
+| D5 | A real `mo_aes_sfc_indices.f90` and `-ffree-line-length-none` / B stub the module, no flag | A | no answer | A | A |
+| D6 | `arithmetic_sites.txt`: A bank it / B keep it in the build output only | A | no answer | A | A |
+| D7 | python of the job: A the conda environment of the existing ICON oracle jobs / B another | A | no answer | A | A |
+| D8 | drift gate: A every run compares with the bank bitwise and fails otherwise / B none | A | no answer | A | A |
+| D9 | key names `set_cn`, `set_default_cn`, `set_iq`, `set_ntracer`, `set_cvd/cvv/clw/ci`: A / B other | A | no answer | A | A |
+| D10 | tests in this stage: A none (the job's gates are the check, pytest comes with the port) / B a numpy-only pytest of the manifest now | A | no answer | A | A |
+| D11 | job resources 2 CPUs, 8 GB, 20 minutes: A / B other | A | no answer | A | A |
+
+## Review record (stage A)
+
+A finding is treated as a hypothesis and checked before any edit.
+
+| round | reviewer, commit | findings | outcome |
+|---|---|---|---|
+| 1 | codex, 2ac0255afa (job 11922629): FIX | (c1) RULES.md inferred "no default-kind real" from identical library hashes; (c2) the drift gate skipped when no bank was present; (c3) `\|\| true` hid an empty disassembly extract | c1 confirmed (`mo_kind.f90:111-112`), reworded; c2 confirmed by reading, bank now required unless `BOOTSTRAP=1`; c3 confirmed, each routine must yield instructions |
+| 1 | GLM, 2ac0255afa, part A (stubs, wrapper, rules): FIX | (g1) rule T8 claimed the operand order of single `addsd` instructions, which the disassembly does not show | accepted as a wording fix: T7/T8 claim the grouping only, NaN payloads listed under UNCOVERED; not measured (no claim about payloads remains). Wrapper layouts, `iq` order, module variables: found clean |
+| 1 | GLM, 2ac0255afa, part B (run_oracle.py, gates): FIX | (g2) the r8 comparison cannot differ when the libraries are identical, "the flag never reached the compiler"; (g3) `cn` and `iq` were outside the input-unchanged check; (g4) "no fixture written" untrue for earlier cases; (g5) a mismatch against the bank aborted through `pipefail` before the failure was recorded; (g6) an `assert` guarded the kind check | g2: the second half is REFUTED by the log (gfortran prints its `-fdefault-real-8` warning in the r8 build only), the first half is true and now stated in Evidence; no gate on differing hashes was added (identical is the expected result), instead the comparison got a self-test. g3-g6 confirmed by reading and fixed |
+| 2 | codex, cdb7ad1253 (job 11922690): FIX | `BOOTSTRAP` accepted any non-empty value; the self-test ignored the exit status; the condensate description overstated "half of the cells" | all three confirmed and fixed (b5d779b200) |
+| 3 | codex, b5d779b200 (job 11922752): FIX | the clean-tree gates ignored a failing `git status`; a reused output directory could keep stale fixture files | both fixed (135ccec9bb): exit status checked, an existing output directory is refused |
+| 4 | codex, 135ccec9bb (job 11922766): **SHIP** | none | "No remaining concrete defect identified that would produce or accept an incorrect banked number" |
+| 2-4 | GLM | not obtained: HTTP 429 on seven attempts | the fixture-design review (`review1_glm_prompt_c_UNSENT.txt`) and a re-review of the fixed harness are still owed |
+
+Commits after 135ccec9bb change only `RULES.md` and `banked/manifest.txt` (the manifest of the
+final run).
+
 ## OPEN FOR COORDINATOR
 
 1. `surface_fractions` is marked "not applicable - surface comes from repo code (user decision)".
@@ -200,7 +254,47 @@ columns 26, 28, 29, 32, 34, 35).
 3. Wiring (not part of this work): the only ICON reader of the droplet number is the cloud optics of
    the AES radiation (`mo_interface_aes_rad.f90:162`); ICON calls `droplet_number` only when the
    radiation time step is positive (`mo_aes_phy_main.f90:196-206`).
+4. GLM could not be reached after review round 1 (HTTP 429, seven attempts). Its vote on the eleven
+   detail items of vote 3 and its review of the fixture design and of the fixed harness are missing;
+   codex alone answered SHIP. The prompt to send is ready (see "Review record").
 
 ## HANDOFF
 
-(filled at the end of the stage)
+State at the end of stage A (2026-12-23).
+
+- Branch `feat/icon2-aes_phy_diag_helpers`, pushed. Harness as reviewed: commit 135ccec9bb. The
+  commits after it touch only this file and `banked/manifest.txt`.
+- Trees: edit `/burg-archive/glab/users/pg2328/_icon2_aes_phy_diag_helpers_edit`, job
+  `/burg-archive/glab/users/pg2328/_icon2_aes_phy_diag_helpers_job` (detached at the branch head),
+  build output `/burg-archive/glab/users/pg2328/_icon2_build/aes_phy_diag_helpers/out/<job>/`, logs,
+  prompts, votes and `jobids.txt` in
+  `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/aes_phy_diag_helpers/`.
+- Done, with proof:
+  - routine table: `docs/icon_port/schemes/aes_phy_diag_helpers.json` (4 rows, all flags false);
+  - compiled oracle and fixtures: job 11922760 on 135ccec9bb, `RESULT fixtures 5 cases written`,
+    r8 control `RESULT compare 5 cases BITWISE`, coverage build `RESULT compare 5 cases BITWISE`,
+    `banked: RESULT compare 5 cases BITWISE`, `RESULT coverage: 0 UNCOVERED lines / branch outcomes
+    in the called routines`, `ORACLE_JOB_DONE`;
+  - banked data: 249,076 bytes under `banked/`;
+  - review: codex SHIP on 135ccec9bb (job 11922766) after three FIX rounds; GLM reviewed the
+    wrapper, the stubs, the rules and the gates in round 1 (FIX, all findings handled) and could not
+    be reached afterwards (rate limit).
+- How to rerun the oracle: commit, push, `git -C <job tree> checkout --detach <sha>`, then
+  `sbatch --export=ALL,EXPECT_SHA=<sha> -o <log> <job tree>/scripts/cluster/icon_physics/build_run_aes_phy_diag_oracle.sbatch`
+  (about 10 s). It fails unless the rebuilt outputs equal the bank bitwise.
+- Next, stage B (hard port):
+  1. Port `droplet_number` only. Inputs `pfull (ncol, nlev)`, `sftlf`, `sftgif (ncol,)` and the four
+     numbers; output `acdnc`. Rules T1-T7, T11; bitwise on `dn_default`, `dn_alt`, `dn_nonfinite`
+     with the glibc `exp` hook and the strict XLA flags. Module location and config name are a vote
+     of stage B (the only ICON reader is the cloud optics of the AES radiation).
+  2. `get_cvair` is NOT ported (vote R2). Measure `icon_nh_column.cv_moist(tracers, names) * mair`
+     against `out_cvair` of `cv_default` and `cv_permuted` (slots in `set_iq`, order qv, qc, qi, qr,
+     qs, qg, 1-based) and record the difference per case as a KNOWN DIFFERENCE. The banked
+     `set_cvd / set_cvv / set_clw / set_ci` say where it comes from (rule T9).
+  3. A one-site mutant must make the comparison fail (for example the land / sea numbers swapped:
+     `dn_alt` must notice, `dn_default` alone cannot tell `cn1lnd` from `cn1sea`).
+- For stage C: two switches on traced pressure (section "Switches"); the land / glacier selection
+  is static and stays exact.
+- Open votes: none. Owed: GLM's answer to vote 3 and its review of the fixture design and of the
+  fixed harness (prompt ready, see "Review record").
+- OPEN FOR COORDINATOR: the four items of the section above.

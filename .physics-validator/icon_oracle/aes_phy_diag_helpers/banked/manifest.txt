@@ -1,17 +1,17 @@
-worktree_sha f8ded048d82daae369c54051ff294619390af362
+worktree_sha 135ccec9bb160ffbf5f2910581a27c68cb2972eb
 icon_sha 7de853356c97db40d9f57105c58e72c3bf822cb0
-job 11922625
+job 11922760
 GNU Fortran (GCC) 10.2.0
 flags_oracle -O0 -ffp-contract=off
 flags_r8 -O0 -ffp-contract=off -fdefault-real-8
 flags_cov -O0 -ffp-contract=off --coverage
 flags_common -fPIC -cpp -ffree-line-length-none
 glibc ldd (GNU libc) 2.28
-cpu Intel(R) Xeon(R) Gold 6226R CPU @ 2.90GHz node g006
+cpu Intel(R) Xeon(R) Gold 6226R CPU @ 2.90GHz node g207
 python 3.11.15 numpy 2.4.3
 lib_oracle 873e553352070866689e4da3422f1129143e0b8213373a9ed2f0e07a4870003c
 lib_r8 873e553352070866689e4da3422f1129143e0b8213373a9ed2f0e07a4870003c
-lib_cov ed1e9f1b4ed2a1be6a5c565402c2600679da4908139ae01973deac6c58feae89
+lib_cov c685187a9293361b888ba2a38068f4fad4f8f19955411452876ea3363a5d8e11
 icon_src da4c4ea4a01569d543a7e586b4a48e117d73d51e1143f1b3ced64badc004a768  shared/mo_kind.f90
 icon_src 164e4a37e104d083f082817d2277afbcfe7905df3ec8ed04bbb891f2e6d04998  physics_granules/common/mo_granules_kind.f90
 icon_src 6b890d75903a6857fb621c40bc6726b3e5cca3f5eb4ccbd64bff4cfdd4ff3fbc  physics_granules/common/mo_granules_phys.f90
@@ -24,8 +24,8 @@ icon_src 1fadf73fa8c568b8e298be9d6786334533539c6e27c62eaae5278d3eaee41c55  confi
 icon_src 9f4efe5473d660658207dfcb58396a44ad0cd10a9773497b867bb5619e19d4c8  atm_phy_aes/mo_aes_phy_diag.f90
 harness ffd38e7bc18020f4848f722a7a0544225c06b3332ee5df2a81bd5f66af6b6c1b  stubs.f90
 harness bad2b14ba4397641fc19c97b1d72dc5df584bada63c944ac3ceac9d75bfc6366  oracle_wrapper.f90
-harness ffa4133dfaade562abb265ccdc9410090f8a27d2da2a26f1ef74fff4457f5002  fixtures.py
-harness ada45e9c5792351b2be6ff116c1fe1963f6ef536fb664b9abbeced2d0bc66a81  run_oracle.py
+harness ef487352f277e7d4210f77b71b92c403a5d8590926b72426edd3c04c4eb6d50e  fixtures.py
+harness 46b646ba05a9a471e21cf30bfdab84cfc0f67d5a81d782a541f8d6302bc4fe07  run_oracle.py
 fixture d58c7392d032cb2a6aff282555bc85f6009e769ca5f97583308d5336ce8ea8b9  ./cv_default.npz
 fixture bc04de227d626e2391b395a2bc94c3cb4ccfda66549de01339e2aa91b822d9cd  ./cv_permuted.npz
 fixture bf4cad3304fbfb70fa7d3a47ad146610d20b973d22e45e6a5fa9a4d96337386a  ./dn_alt.npz
