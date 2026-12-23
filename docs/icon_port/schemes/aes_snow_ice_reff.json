@@ -80,7 +80,7 @@
    "oracle_match": false,
    "differentiable": false,
    "tested": false,
-   "note": "to port (stage B): Moss et al. 1996 ice effective radius, called at mo_interface_aes_rad.f90:132 on every AES radiation call (reff_ice for the RRTMGP cloud optics); vote D1"
+   "note": "to port (stage B): Moss et al. 1996 ice effective radius, called at mo_interface_aes_rad.f90:132 whenever the AES radiation interface is active (:93-95); reff_ice feeds the RRTMGP cloud optics; vote D1"
   }
  ]
 }

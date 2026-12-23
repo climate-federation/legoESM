@@ -1,4 +1,4 @@
-worktree_sha 947f15790c490744e1e72db78dbaf419c4ea477e
+worktree_sha 6b8715f6188acae6ef695d4cc6ea5545b0a208a6
 icon_sha 7de853356c97db40d9f57105c58e72c3bf822cb0
 GNU Fortran (GCC) 10.2.0
 flags_oracle -O0 -ffp-contract=off
@@ -6,12 +6,12 @@ flags_cov -O0 -ffp-contract=off --coverage
 flags_r8pin -O0 -ffp-contract=off -fdefault-real-8 (module copy with 1.0e-8_4)
 flags_r8 -O0 -ffp-contract=off -fdefault-real-8
 glibc ldd (GNU libc) 2.28
-cpu Intel(R) Xeon(R) Gold 6226R CPU @ 2.90GHz node g064 job 11922631
+cpu Intel(R) Xeon(R) Gold 6226R CPU @ 2.90GHz node g064 job 11922668
 python 3.11.15 numpy 2.4.3
-lib_oracle 14830a05a8331c2939db5ce4e1adfec0a8f304375db92dca3e0e1803e32f0c42
-lib_cov a9b4a4ddc625a36b29a4fc90fd0e57452eceecb6899850199aa570384b20c4ea
-lib_r8pin 14830a05a8331c2939db5ce4e1adfec0a8f304375db92dca3e0e1803e32f0c42
-lib_r8 f1beb8fdad92e2abdc6d8204c90d6c7fb894379377795669fbc210885d1cc297
+lib_oracle 0eccdf669e31040723f6d44f960214e7539e68334596eb8f86052e30f7d472ab
+lib_cov 14984caf1fbd1179b5fed6b10b781fedb65b5734bee37478c18d853a5069672a
+lib_r8pin 3fd35a5fd47f252a61b730d5cabc27d0db8350516d12ec7deebcac4252676b08
+lib_r8 2ee7138debd2cf914523c0a7d9ee194281f94eabb750a57a5ac4887e01f6f2cc
 icon_module_sha256 64ba19aa29bedd1d78f3d7b5d67d60a6f7544d4c915e27ae4e48574189558780  src/atm_phy_aes/mo_cloud_mig/mo_snow_ice_reff.f90
 visibility_copy_sha256 1d18ad10350e8695ea31cfb90a45442def51fa45db128ee596f7e3d958539dc4
 literal_kind_copy_sha256 0b3ae78ae8d0df963a9eeba4b4b73dc80147c12e24492af869d663d807b60d3a
@@ -25,9 +25,9 @@ icon_source_sha256 f9ff1cde7e40609dacc0cd489fc42acdd027684eb2fb5a280d6b9fcbe3ab7
 icon_source_sha256 f7a4cc2dbb287ae295b6a84b0dac7fa610cae135a17a9cdd76866c6637f9bbb1  src/atm_phy_aes/mo_cloud_mig/mo_cloud_mig_config.f90
 icon_source_sha256 41baed8fbafaab7ca9e8d6e0a6d9ac1d5c5a5ea32140283f628299e48a290ca5  src/atm_phy_aes/mo_aes_thermo.f90
 icon_source_sha256 96c182f6474babf9c5c344ba52cd22592846dde96946fc1ccecfa67f342fe240  src/atm_phy_aes/mo_cloud_mig/mo_aes_graupel.f90
-harness_sha256 921c63c6d31f2bd784118e725b92d4cba2c1b45ca2d92b67060d519e3d156693  oracle_wrapper.f90
+harness_sha256 77d949fc35809c053ce02cf33b3357c1c0a2ee38568858954b63c1e597e60ffc  oracle_wrapper.f90
 harness_sha256 9280066a06c691ffc0e6b48235f327ef07df3e70381a24c90ea996b189641273  stubs.f90
-harness_sha256 931288250fb090d71d05ee6d5e0ac6d7e0a8c6674dea36133790a2d1c5500f53  run_oracle.py
+harness_sha256 a40791ba20de403c3813dade116be2b33b887472a6b1ca218e8744c1798b0dfa  run_oracle.py
 fixture_sha256 562f0ea01c5742c7c24413bb0ec7effb6605f018828505786445d80595fd82e2  ./coeff.npz
 fixture_sha256 1305bcac21b8a6154a7dbeb2604bc8040d489dee908daab8fb189be1a302e483  ./eps_observable.npz
 fixture_sha256 246398f1e6214e37ae061efc0e557457fd2323dc7b2906b50dcc5757d74520e9  ./fu_x.npz

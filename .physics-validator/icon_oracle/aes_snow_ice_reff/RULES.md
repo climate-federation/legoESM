@@ -22,7 +22,7 @@ Machine-readable copy: `docs/icon_port/schemes/aes_snow_ice_reff.json` (all flag
 | 100 | `ice_x` | port | called at `mo_interface_aes_rad.f90:131`; fills the output diagnostic `x_ice` (written to the output list only, `mo_aes_phy_memory.f90:916-917`) |
 | 114 | `reff_funeedles_snow` | not applicable | dead code: PRIVATE, only caller is `snow_reff_funeedles` |
 | 130 | `reff_funeedles_ice` | not applicable | dead code: PRIVATE, only caller is `ice_reff_funeedles` |
-| 147 | `ice_reff_moss` | port | called at `mo_interface_aes_rad.f90:132` on every AES radiation call; `reff_ice` feeds the RRTMGP cloud optics |
+| 147 | `ice_reff_moss` | port | called at `mo_interface_aes_rad.f90:132` whenever the AES radiation interface is active (inside its start / end interval and at a radiation step, :93-95); `reff_ice` feeds the RRTMGP cloud optics |
 
 Not rows of this scheme (they live in `mo_aes_graupel.f90`, already ported and oracle-tested):
 `ice_number`, `snow_number`, `snow_lambda`. RULE 4 search: `grep -rn -i -E
@@ -57,24 +57,34 @@ Fu-needle functions needs no new oracle.
   hit), so the oracle build does not either (same as vote F1 of the NWP effective-radius port).
 - Four builds, one job:
 
-| build | flags | role | result (job 11922631) |
+| build | flags | role | result (job 11922668) |
 |---|---|---|---|
 | oracle | `-O0 -ffp-contract=off` | the oracle | fixtures banked |
 | cov | oracle + `--coverage` | must be bitwise equal; gcov | BITWISE, 68/68 arrays, 92146 values |
-| r8pin | `-fdefault-real-8`, module copy with the five `1.0e-8` written `1.0e-8_4` | must be bitwise equal | BITWISE, 68/68 arrays; the library file itself has the oracle's sha256 |
-| r8 | plain `-fdefault-real-8` | cannot be bitwise (see below); must differ only where predicted | 6532 of 92146 values differ, all where predicted |
+| r8pin | `-fdefault-real-8`, module copy with the five `1.0e-8` written `1.0e-8_4` | must be bitwise equal | BITWISE, 68/68 arrays; 12 of its 13 object files are byte-identical to the oracle's (only the wrapper differs: it reports `KIND(1.0)`, 8 here) |
+| r8 | plain `-fdefault-real-8` | cannot be bitwise (see below); negative control | 6532 of 92146 values differ; every gated prediction holds |
 
 Why a plain `-fdefault-real-8` control cannot be bitwise here: the module holds five unsuffixed literals
 `1.0e-8` (lines 81, 106, 127, 143, 164). They are default REAL, i.e. single precision in ICON's build
 (9.99999993922529e-09 once converted to `wp`), and become the double 1e-8 under `-fdefault-real-8`.
-The r8pin build proves these five literals are the ONLY dependence on the default real kind: with them
-written `1.0e-8_4` (job-checked: exactly those five lines change, each only by the suffix,
-`banked/literal_kind.diff`) the `-fdefault-real-8` library is byte-identical to the oracle library
-(`lib_oracle` = `lib_r8pin` = 14830a05... in the manifest). The plain r8 build is the negative control
-(`run_oracle.py r8diff`, gated, `banked/r8_control.txt`): the coefficient arrays and the three helper
-traces are bitwise; `ice_reff_moss` and the two direct Fu radius functions differ in exactly the
-else-branch cells (oracle float32(1e-8), control 1e-8) and in no other cell; `ice_x` and `snow_x` differ
-where `ncn + eps` rounds differently.
+
+What each control proves:
+- r8pin proves that these five literals are the ONLY dependence on the default real kind. With them
+  written `1.0e-8_4` (job-checked: exactly those five lines change, each only by the suffix,
+  `banked/literal_kind.diff`) the `-fdefault-real-8` build gives the same bits on every banked array,
+  and every compiled object of ICON's code (11 ICON modules and the stub) is byte-identical to the
+  oracle build's, so this holds for code the fixtures never reach as well. That the r8pin build really
+  ran with the option is checked through the wrapper's `oracle_default_real_kind` (`KIND(1.0)`: 4 for
+  oracle and cov, 8 for r8pin and r8; gate in the job).
+- The plain r8 build is the negative control (`run_oracle.py r8diff`, `banked/r8_control.txt`): it shows
+  that the comparison sees the literal kind. Gated without redoing ICON's arithmetic: the coefficient
+  arrays and the three helper traces are bitwise; `ice_reff_moss` and the two direct Fu radius functions
+  differ in exactly the else-branch cells (oracle float32(1e-8), control 1e-8) and in no other cell;
+  `ice_x` differs only at `temp < tmelt` (where `eps` is read); a public Fu radius differs only where its
+  mean mass differs, or is `<= 0` in both builds (then it is exactly the two literal values); `ice_x`
+  (case `eps_observable`) and `snow_x` each differ in at least one cell. NOT gated, only counted: the
+  size of the differences in `ice_x`, `snow_x` and in the public Fu radii where their mean mass differs
+  (a cell-by-cell prediction would need ICON's arithmetic retyped in the checker).
 
 ## Translation rules found so far (pattern, guard, emission)
 
@@ -125,41 +135,45 @@ temp, rho, q, then `fu_x`. Files: `banked/fixtures/<case>.npz` with `in_*` (capt
 | `fu_x` | 1004 | x in {0.0, -0.0, -1e-12, 1e-300} + 400 log-spaced + 600 random log-uniform values in 1e-18..1e-2 kg | the two private radius functions directly, 3 else-cells |
 | `fu_x_subnormal` | 4 | x in {5e-324, 1e-320, 1e-315, 1e-310} | subnormal mean mass |
 
-Total 8434 points, 68 arrays, 92146 banked values; `banked/` is 428 kB in 15 files (`du --apparent-size`).
+Total 8434 points, 68 arrays, 92146 banked values; `banked/` is 429 kB in 15 files (`du --apparent-size`).
 
 Sanity check of the oracle against hand arithmetic (`grid`, T = tmelt-20, rho = 1, q = 1e-5): Moss radius
 3.09916014655863e-05 m (83.8e-6 x 0.01^0.216 = 3.0992e-05), `ice_number` 2185.1459735919575 (= 5 e^6.08),
 `ice_x` 4.576353305823e-09 kg. Over `random` the Moss radius spans 0.13 to 144 micrometres: the routine
 has no clamp (ICON clamps later, see HANDOFF).
 
-## Evidence (job 11922631, job tree at 947f15790c, log `icon_port_jobs/scope2/aes_snow_ice_reff/oracle_11922631.log`)
+## Evidence
+
+Logs are in `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/aes_snow_ice_reff/oracle_<job>.log`.
+The files in `banked/` are the output of job 11922668 (job tree at 6b8715f618, node g064), whose lines are:
 
 - `RESULT visibility copy: differs from ICON's file in line 15 only (blank -> one PUBLIC statement)`
 - `RESULT literal-kind copy: differs in lines 81 106 127 143 164  only, each by the suffix _4`
-- `RESULT fixtures fix_oracle: 7 cases, 8434 points and the coefficient arrays written; refused: none`
+- `RESULT objects oracle vs r8pin: 12 of 13 object files byte-identical; only oracle_wrapper.o differs (default real kind probe)`
+- `RESULT tree dump: 3 lines call pow/tgamma/sqrt in the whole module, 0 of them in init_reff_funeedles`
+- `RESULT fixtures fix_oracle: 7 cases, 8434 points and the coefficient arrays written; refused: none; default real kind 4`
+  (cov: kind 4; r8pin and r8: kind 8)
 - `RESULT compare fix_oracle vs fix_cov: BITWISE; 68/68 input and output arrays equal, 92146 values`
 - `RESULT compare fix_oracle vs fix_r8pin: BITWISE; 68/68 input and output arrays equal, 92146 values`
-- `RESULT r8diff fix_oracle vs fix_r8: plain -fdefault-real-8 NOT bitwise, 6532 of 92146 values differ; differences only where the 1.0e-8 literals are read, as predicted`
-- `RESULT tree dump: 3 lines call pow/tgamma/sqrt in the whole module, 0 of them in init_reff_funeedles`
-- `RESULT coverage mo_snow_ice_reff lines 1-99999: 51/51 executable lines executed, 0 never executed, 0 lines with an untaken branch`
-- `RESULT coverage mo_aes_graupel lines 451-533: 20/20 executable lines executed, 0 never executed, 0 lines with an untaken branch`
-- `ORACLE_JOB_DONE /burg-archive/glab/users/pg2328/_icon2_build/aes_snow_ice_reff/out/11922631`
-
-The files in `banked/` are that job's output (node g064). Job 11922637 (job tree at 62493c1f6e, node g006,
-log `oracle_11922637.log`) rebuilt everything, compared the rebuilt oracle run with the committed bank and
-ran three controls showing that the gates can fail:
-
-- `RESULT compare fix_oracle vs fixtures: BITWISE; 68/68 input and output arrays equal, 92146 values`
-  (rebuilt run vs the committed `banked/fixtures`; the oracle library has the same sha256 14830a05... in
-  both jobs)
+- `RESULT r8diff fix_oracle vs fix_r8: plain -fdefault-real-8 NOT bitwise, 6532 of 92146 values differ; every gated prediction holds`
 - `CONTROL compare can fail: RESULT compare fix_oracle vs fix_r8: NOT BITWISE (21 arrays differ); 47/68 input and output arrays equal, 92146 values`
 - `CONTROL r8diff can fail: RESULT r8diff fix_oracle vs fix_r8pin: plain -fdefault-real-8 NOT bitwise, 0 of 92146 values differ; PREDICTION FAILED`
+- `RESULT compare fix_oracle vs fixtures: BITWISE; 68/68 input and output arrays equal, 92146 values`
+  (this run vs the bank committed before it, which job 11922631 had produced with the first version of
+  the harness at 947f15790c; the `.npz` files of the two jobs are byte-identical)
+- `RESULT coverage mo_snow_ice_reff lines 1-99999: 51/51 executable lines executed, 0 never executed, 0 lines with an untaken branch`
+- `RESULT coverage mo_aes_graupel lines 451-533: 20/20 executable lines executed, 0 never executed, 0 lines with an untaken branch`
 - `control mo_aes_graupel: 276 never-executed lines outside lines 451-533 (code this oracle does not call)`
   (the gcov summary does see unexecuted code)
-- `ORACLE_JOB_DONE /burg-archive/glab/users/pg2328/_icon2_build/aes_snow_ice_reff/out/11922637`
+- `ORACLE_JOB_DONE /burg-archive/glab/users/pg2328/_icon2_build/aes_snow_ice_reff/out/11922668`
 
-Not shown to fire: the fixture writer's two refusals (a non-finite value; a subnormal value outside the
-two subnormal cases). No case violated them. The subnormal counter itself does see subnormals
+Earlier runs: 11922631 (947f15790c, node g064) first produced the bank; 11922637 (62493c1f6e, node g006)
+rebuilt it on another node and reproduced it BITWISE (`RESULT compare fix_oracle vs fixtures: BITWISE;
+68/68 input and output arrays equal, 92146 values`). In those two runs, before the wrapper got its kind
+probe, the oracle and r8pin libraries had the same sha256 (14830a05...).
+
+Not shown to fire: the fixture writer's refusals (a non-finite value; a subnormal value outside the two
+subnormal cases). No case violated them. The subnormal counter itself does see subnormals
 (`meta.json`: 60 / 56 / 48 / 37 / 36 in the `subnormal` case).
 
 Plain `-fdefault-real-8` control, cells that differ from the oracle (`banked/r8_control.txt`):
@@ -174,14 +188,15 @@ Plain `-fdefault-real-8` control, cells that differ from the oracle (`banked/r8_
 | `fu_x` (1004) | | | | | | 3 / 3 |
 | `fu_x_subnormal` (4) | | | | | | 0 / 0 |
 
-Largest relative difference: 6.08e-9 where the literal is the result, 7.6e-13 in `snow_x`, 2.9e-16
-(one ulp) in `ice_x` of the physical cases.
+Largest relative difference: 6.08e-9 where the literal is the result, 7.6e-13 in `snow_x`, 2.9e-16 in
+`ice_x` of the physical cases (one or two units in the last place: `grid` 30 cells by one and 6 by two,
+`random` 7 and 1; counted on the bit patterns of the run of job 11922668).
 
 ## Findings checked by measurement
 
-- Batch-1 "fact" REFUTED (found by GLM, measured in job 11922631): it said that with physical densities
+- Batch-1 "fact" REFUTED (found by GLM, measured by the plain r8 control): it said that with physical densities
   no fixture can tell a single-precision from a double `eps` in `ice_x`. The plain r8 control shows
-  `ice_x` differing by one ulp in 36 of 2880 `grid` cells and 8 of 4096 `random` cells. A port with a
+  `ice_x` differing by one or two ulp in 36 of 2880 `grid` cells and 8 of 4096 `random` cells. A port with a
   double 1e-8 therefore fails on the physical cases too, only rarely; `eps_observable` makes it fail in
   210 of 288 cells. The case is kept.
 - codex, batch 1: the planned underflow cell `q = 1e-320, rho = 1e-5` gives `iwc` about 1e-322, not 0.
@@ -247,6 +262,28 @@ Voters' remarks that changed the harness: codex's underflow correction and subno
 451-533 (both gates are in the job); codex's request that the five `_4` edits be compared against the
 visibility copy (done). Choices made without a vote: none.
 
+## Review record
+
+Round 1 (commit 17c42b227c; codex job 11922642, answer `review_A1_codex.out`; GLM by pasted code): both
+VERDICT FIX. Each finding was checked before anything changed; fixes are in 6b8715f618.
+
+| # | reviewer | finding | check | outcome |
+|---|---|---|---|---|
+| 1 | codex HIGH, GLM | the plain r8 gate counts but does not localise differences in `ice_x`, `snow_x` and the public Fu radii; the line "only where the literals are read" claimed more than was gated | read the gate: true | gate extended by the three localisation checks listed under "Oracle"; verdict line reworded; what stays only counted is stated |
+| 2 | GLM | identical library sha256 of oracle and r8pin is also what a mislabelled rebuild would give | no gate showed that the option reached the compiler | wrapper reports `KIND(1.0)`, job checks 4 / 8 per build and object-file identity instead of the library hash |
+| 3 | codex HIGH | the coverage summary cannot fail (an empty gcov file gives 0/0 and success) | true | fails when nothing is parsed; a rebuild must reproduce the committed `coverage.txt` and `r8_control.txt` byte for byte |
+| 4 | codex MEDIUM | gcov / copy failures swallowed; stale files in a reused output directory | true | failures are gates; a non-empty output directory is refused |
+| 5 | codex MEDIUM | coefficient arrays bypass the finite check | true | checked (finite, not subnormal) |
+| 6 | codex MEDIUM | `python -O` would disable the `wp` and INTENT(IN) asserts | true | explicit raises |
+| 7 | codex LOW | "one ulp" contradicts the 2.9e-16 in `r8_control.txt` | counted on the bit patterns: one or two ulp | text corrected |
+| 8 | codex LOW | "every AES radiation call" ignores the guards at `mo_interface_aes_rad.f90:93-95` | read the file: true | text corrected here and in the routine table |
+| 9 | codex LOW | five, not six, public elemental functions; `qmin` is at :66, the Cooper constants at :526-528 | grep: true | comments corrected |
+| 10 | GLM | `snow_x` eps observability not gated | vote D5 had asked for it | gated (at least one cell) |
+| 11 | GLM | `oracle_wp_ok` might be vacuous | it compares `wp` with `c_double`, which is its purpose | no change (REFUTED) |
+| 12 | GLM | no coverage of `mo_aes_graupel` | the three helpers are reported (20/20 lines); the rest is the graupel scheme, not this one (vote E4) | no change |
+
+Round 2: see HANDOFF.
+
 ## OPEN FOR COORDINATOR
 
 1. Scope (vote D1, A/A/A as a recommendation): port only `ice_reff_moss` and `ice_x`; mark the six
@@ -255,8 +292,9 @@ visibility copy (done). Choices made without a vote: none.
    covered by the banked oracle.
 2. The stage brief asks for "the -fdefault-real-8 control build bitwise equal". ICON's own source makes
    that impossible for this module (five default-kind literals). Delivered instead: `-fdefault-real-8`
-   with those literals kind-pinned is bitwise (byte-identical library), and the plain build differs in
-   6532 of 92146 values, every one where predicted. Say if another control is wanted.
+   with those literals kind-pinned is bitwise on all 68 arrays (and every ICON object file is
+   byte-identical), and the plain build differs in 6532 of 92146 values, with every gated prediction
+   holding. Say if another control is wanted.
 3. For the wiring decision later (nothing wired here): ICON clamps `reff_ice` to the cloud-optics table
    range only afterwards, in `mo_rte_rrtmgp_interface.f90:1838` (group `rte_rrtmgp`); the routine itself
    returns 1e-8 m for no ice and has no upper bound. The comment at `mo_rte_rrtmgp_radiation.f90:66`
@@ -265,24 +303,30 @@ visibility copy (done). Choices made without a vote: none.
 ## HANDOFF
 
 - Branch `feat/icon2-aes_snow_ice_reff`, pushed. Commits: 947f15790c harness and routine table;
-  a555b5b4ea banked fixtures and this file; 62493c1f6e controls in the job; later commits change this
-  file only (see `git log`). Job ids: `icon_port_jobs/scope2/aes_snow_ice_reff/jobids.txt`.
+  a555b5b4ea first bank and this file; 62493c1f6e controls; 6b8715f618 review round 1 fixes; then the
+  bank of job 11922668 and this file (see `git log`). Job ids:
+  `icon_port_jobs/scope2/aes_snow_ice_reff/jobids.txt`.
 - Done, with proof (lines quoted under Evidence): routine table
   (`docs/icon_port/schemes/aes_snow_ice_reff.json`, all flags false); compiled oracle of all eight
-  routines; 7 fixture cases, 8434 points, banked (428 kB) by job 11922631 at 947f15790c; coverage build
-  and kind-pinned r8 build BITWISE; plain r8 differs only where predicted; coverage 51/51 lines, no
-  untaken branch in the module; job 11922637 at 62493c1f6e rebuilt the oracle on another node,
-  reproduced the committed bank BITWISE and showed the three gates can fail.
+  routines; 7 fixture cases, 8434 points, 92146 values, banked (429 kB in 15 files) by job 11922668 at
+  6b8715f618; coverage build and kind-pinned `-fdefault-real-8` build BITWISE; plain `-fdefault-real-8`
+  differs in 6532 values with every gated prediction holding; coverage 51/51 lines and both arms of all
+  four IFs of the module; three controls show the gates can fail; the bank was reproduced bitwise on a
+  second node (job 11922637) and by the final harness (job 11922668).
+- Review: round 1 by codex and GLM, both FIX, twelve findings handled (table above). Round 2 and the
+  rebuild at the commit holding this text are reported in the stage report and in the log directory
+  (`review_A2_*`, last `oracle_*.log`); a finished scheme needs both reviewers' SHIP on its final commit
+  anyway (stage E).
 - Next (stage B, hard port): read the rule table S1-S13. Suggested home, to be voted: add the kernels to
   `packages/atmosphere/legoesm/atmosphere/physics/microphysics/icon_effective_radius.py` beside the NWP
   kernels (the scout's recommendation) and reuse `icon_aes_graupel._ice_number` (and `_snow_number`,
   `_snow_lambda` if the snow functions are ported). Compare bitwise on every banked case with x64, the
   XLA flags of the brief and the glibc `pow` / `exp` hooks (`../aes_tmx/port/compare_port.py`); expect
   the two subnormal cases to need their own treatment (S12). Mutant controls that must fail: `eps` as a
-  double 1e-8 (fails in `eps_observable`: 210 cells), `83.8e-6` pre-multiplied (S6), `pow` replaced by
-  `exp(c log x)`. To rebuild the oracle: `sbatch -o <log> --export=ALL,WT=<job tree>,EXPECT_SHA=<sha>
-  scripts/cluster/icon_physics/build_run_snow_ice_reff_oracle.sbatch` (8 s); it also checks that the
-  rebuilt outputs equal the committed bank.
+  double 1e-8 (210 of 288 `ice_x` cells of `eps_observable` change, 36 of `grid`), `83.8e-6`
+  pre-multiplied (S6), `pow` replaced by `exp(c log x)`. To rebuild the oracle: `sbatch -o <log>
+  --export=ALL,WT=<job tree>,EXPECT_SHA=<sha> scripts/cluster/icon_physics/build_run_snow_ice_reff_oracle.sbatch`
+  (9 s); it checks that the rebuilt outputs and reports equal the committed bank.
 - Stage C will need smooth forms for three traced-state switches: `iwc > 0` (the derivative of
   `iwc**0.216` is unbounded as `iwc -> 0`: use a guarded power), `x > 0`, `temp < tmelt`; the helpers'
   switches already have smooth forms in `icon_aes_graupel`.
