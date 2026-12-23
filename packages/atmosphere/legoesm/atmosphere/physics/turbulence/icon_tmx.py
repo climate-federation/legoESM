@@ -532,8 +532,8 @@ def add_evaporation_mass(dtime, mair, evapotrans, *specific):
 
     ICON keeps ``mair`` fixed, so evaporation displaces dry air. Here the lowest layer gains
     ``-evapotrans * dtime`` (``evapotrans`` positive down, [kg m-2 s-1]); turbulence swaps equal
-    masses, so no other layer changes (vote W3). ``specific`` are contents per kg of the OLD air
-    mass, water with its surface source included (the new states of :func:`vdiff_tracer`): the
+    masses, so no other layer changes (vote W3). ``specific`` are contents per kg of the OLD total
+    (moist) air mass, water with its surface source included (the new states of :func:`vdiff_tracer`): the
     mass of each, and of dry air, is kept. Returns ``(new_mair, *new_specific)``.
     """
     bottom = mair[:, -1]

@@ -22,7 +22,8 @@ ICON's horizontal terms have no layer thickness, so ``scalar_tendency`` conserve
 ``sum(area * rho * q)`` per level but not the mass ``sum(area * dz * rho * q)`` where the
 thickness varies along a level (terrain). The default multiplies each flux or stress by the
 thickness where it acts (edge for scalars, cell and vertex for the winds) and divides by the
-thickness of the control volume. On layers of uniform thickness both forms agree to round-off.
+thickness of the control volume. On layers of uniform thickness the weighting drops out (to
+round-off), which leaves only the ``w`` distance below.
 The scalar form conserves mass exactly; the wind form is consistent with it but is not an
 exact momentum budget.
 
@@ -222,7 +223,7 @@ def vertical_wind_tendency(cfg: IconTmxConfig, u, v, vt_e, u_vert, v_vert, w_ver
     up_v = kv[:, 1] * (dvt[:, 1] * zv[:, 1] + tan * (wv[:, 1] - we) / dist[:, 1])
     dn_v = kv[:, 0] * (dvt[:, 0] * zv[:, 0] + tan * (we - wv[:, 0]) / dist[:, 0])
     if not cfg.icon_exact:      # thickness of the half-level control volumes
-        dz_e = op.cell_to_edge(1.0 / inv_dz_ic, grid)[:, 1:-1]
+        dz_e = op.cell_to_edge(1.0 / inv_dz_ic[:, 1:-1], grid)
         up_c, dn_c = up_c / (zc[:, 1] * dz_e), dn_c / (zc[:, 0] * dz_e)
         up_v, dn_v = up_v / (zv[:, 1] * dz_e), dn_v / (zv[:, 0] * dz_e)
     tend = ((up_c - dn_c) * grid.inv_dual_edge_length[:, None]

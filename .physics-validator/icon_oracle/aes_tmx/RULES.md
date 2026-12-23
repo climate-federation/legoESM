@@ -479,3 +479,10 @@ the weights are ICON's plain formula again, and a non-finite weight raises (test
 W3: Claude moved to B on codex's argument (turbulence swaps equal air masses) and because the user's
 decision names the lowest layer. W5 is applied to the vertical wind as well (Claude, GLM).
 codex note: the exact oracle form needs `icon_exact=True` AND `ICON_TMX_HARD_LIMIT`.
+
+Round 1 (head 727c1cc125): codex SHIP (thickness for `w` too: A; two LOW), GLM FIX. Fixed: no test tied each
+stress to its own side's thickness (`test_each_stress_carries_its_own_thickness`, which also separates the `w`
+thickness from the `w` distance); half-level thickness is inverted on interior levels only; the flat-layer
+claim names the `w` distance. Refuted: "interpolated thickness can be <= 0": `c_lin_e` is a distance ratio
+and `c_intp` a sum of products of lengths, all positive (asserted in the same test). Not done: a convergence
+study of the wind form on terrain; it is documented as not an exact momentum budget.

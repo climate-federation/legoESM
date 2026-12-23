@@ -181,6 +181,45 @@ def test_uniform_layers_give_icons_form(bank):
         np.testing.assert_allclose(new[k], ref[k], rtol=0, atol=1e-12 * float(jnp.abs(ref[k]).max()), err_msg=k)
 
 
+def test_each_stress_carries_its_own_thickness(bank):
+    """One cell's or one vertex's viscosity at a time: at every edge the conserving form is ICON's
+    times the thickness of THAT cell or vertex over the edge's (a swap of the two sides fails)."""
+    grid, cases = bank
+    fx, st, _ = cases["smooth"]
+    # interpolation weights are positive, so no interpolated thickness can change sign
+    assert float(grid.c_lin_e.min()) > 0 and float(grid.c_intp[grid.v2c >= 0].min()) > 0
+    d = h.horizontal_diagnostics(fx["u"], fx["v"], fx["w"], inv_dz_e=fx["inv_dz_e"], wgtfac_e=fx["wgtfac_e"],
+                                 wgtfacq_e=fx["wgtfacq_e"], wgtfacq1_e=fx["wgtfacq1_e"], grid=grid)
+    vt_e = op.tangential_wind(d["vn"], grid)
+    dz, rho_e = 1.0 / fx["inv_dz_ic"][:, 1:], op.cell_to_edge(fx["rho"], grid)
+    dz_ic, dz_iv = 1.0 / fx["inv_dz_ic"], 1.0 / fx["inv_dz_iv"]
+    grid = grid._replace(edge_cell_length=grid.edge_vert_length)      # thickness is the only difference left
+    nc, nv, nlev = grid.c2e.shape[0], grid.v2c.shape[0], dz.shape[1]
+
+    def vn_tend(exact, km_c, km_iv):
+        return h.normal_wind_tendency(ch.config(st, icon_exact=exact), d["vn"], d["u_vert"], d["v_vert"],
+                                      km_c, km_iv, d["div_c"], rho_e, dz, grid)
+
+    def w_tend(exact, km_ic, km_iv):          # each cell's three edges, unaveraged: [3, nc, nlev - 1]
+        slot = lambda j: grid._replace(e_bln_c_s=jnp.zeros_like(grid.e_bln_c_s).at[:, j].set(1.0))   # noqa: E731
+        return jnp.stack([h.vertical_wind_tendency(
+            ch.config(st, icon_exact=exact), fx["u"], fx["v"], vt_e, d["u_vert"], d["v_vert"], d["w_vert"],
+            d["w_ie"], km_ic, km_iv, fx["inv_dz_ic"], fx["inv_dz_iv"], slot(j))[:, 1:-1] for j in range(3)])
+
+    def check(f, n, viscosities, dz_n, dz_e):
+        new, ref = (jax.vmap(lambda i: f(x, *viscosities(i)))(jnp.arange(n)) for x in (False, True))
+        assert bool((jnp.abs(ref).reshape(n, -1).max(axis=1) > 0).all())
+        want = ref * dz_n.reshape((n,) + (1,) * (ref.ndim - 2) + (-1,))
+        np.testing.assert_allclose(new * dz_e, want, rtol=0, atol=1e-12 * float(jnp.abs(want).max()))
+    one = lambda n, k, i: jnp.zeros((n, k)).at[i].set(1.0)            # noqa: E731
+    dz_e, dz_ie = op.cell_to_edge(dz, grid), op.cell_to_edge(dz_ic[:, 1:-1], grid)[grid.c2e].swapaxes(0, 1)
+    no_cell, no_vertex = jnp.zeros((nc, nlev + 1)), jnp.zeros((nv, nlev + 1))
+    check(vn_tend, nc, lambda i: (one(nc, nlev, i), no_vertex), dz, dz_e)
+    check(vn_tend, nv, lambda i: (no_cell[:, 1:], one(nv, nlev + 1, i)), h.thickness_at_vertex(dz, grid), dz_e)
+    check(w_tend, nc, lambda i: (one(nc, nlev + 1, i), no_vertex), dz_ic[:, 1:-1], dz_ie)
+    check(w_tend, nv, lambda i: (no_cell, one(nv, nlev + 1, i)), dz_iv[:, 1:-1], dz_ie)
+
+
 def test_evaporation_adds_mass_to_the_lowest_layer():
     rng = np.random.default_rng(0)
     mair = jnp.asarray(rng.uniform(100.0, 900.0, (5, 6)))
