@@ -27,29 +27,27 @@ RESULT sides clamp_temperature: raised=9, lowered=6, unchanged=792, zero_sign_ch
 RESULT sides cloud mask (qc + qi >= cqx, level >= jks_cloudy, frad_h2o /= 0): cloudy=1372, below_cqx=14, exactly_cqx=28, above_jks_cloudy=16, switched_off=480
 RESULT sides cloud mass MAX(q m frad, 0): negative_clipped=28, kept=588
 RESULT sides day / night factor (pcos_mu0 > 0): day=140, night=48, zero_or_negative_zero=32
-RESULT sides driver: cells where a droplet radius from the SCALED path would differ (liquid, inside the clamps, factor /= 1): cells=545
-RESULT sides driver: cells where an ice radius from the SCALED path would differ (ice present, cinhomi = 0): cells=68
-RESULT sides driver: play limited at the call site: limited=31, passed=3729
-RESULT sides driver: plev limited at the call site: limited=31, passed=3917
-RESULT sides driver: tlay limited at the call site: limited=48, passed=3712
-RESULT sides driver: tlev at the surface limited at the call site: limited=16, passed=172
+RESULT sides driver: aerosol option: 0=12, 12=1, 18=1, 19=1, 13=1
+RESULT sides driver: bands with a fractional visible share in the albedo: fractional=16, zero_or_one=206
+RESULT sides driver: cells where a droplet radius from the SCALED path would differ: cells=545
+RESULT sides driver: cells where an ice radius from the SCALED path would differ (cinhomi = 0): cells=68
+RESULT sides driver: clear-sky fluxes (lw, sw): off_off=12, on_on=2, on_off=1, off_on=1
+RESULT sides driver: column range: whole_block=14, sub_range=1, chunks=1
+RESULT sides driver: gas source options: h2o=1=15, co2=2=13, ch4=2=12, n2o=2=12, o3=0=12, o2=2=15, cfc11=2=14, cfc12=2=14, co2=1=1, ch4=3=1, n2o=3=1, o3=1=1, co2=3=1, ch4=13=1, n2o=12=1, cfc11=3=1, cfc12=3=1, h2o=0=1, co2=0=1, ch4=0=1, n2o=0=1, o2=0=1, cfc11=0=1, cfc12=0=1, o3=4=1, o3=5=1, o3=6=1, ch4=12=1, n2o=13=1
+RESULT sides driver: play limited at the call site: raised=16, lowered=15, unchanged=3729
+RESULT sides driver: plev limited at the call site: raised=16, lowered=15, unchanged=3917
+RESULT sides driver: radius for SW = for LW: checked=15, table_limits_differ=1
+RESULT sides driver: tlay limited at the call site: raised=32, lowered=16, unchanged=3712
+RESULT sides driver: tlev limited at the call site: raised=17, lowered=16, unchanged=3915
 RESULT sides droplet radius (zlwp > 0; MAX(relmin, MIN(relmax, r))): no_liquid=334, at_min=14, at_max=4, inside=64
-RESULT sides gas MAX(vmr frad, 0): zero=4819, positive=25901
-RESULT sides gas MAX(vmr frad, 0), co2 from a tracer or the ozone input: clipped=1, kept=239
-RESULT sides gas MAX(vmr frad, 0), o3 from a tracer or the ozone input: clipped=4, kept=956
-RESULT sides gas MAX(vmr frad, 0), vap from a tracer or the ozone input: clipped=14, kept=3346
-RESULT sides gas source (irad): h2o=0, co2=0, ch4=0, n2o=0, o3=0, o2=0, cfc11=0, cfc12=0: cases=1
-RESULT sides gas source (irad): h2o=1, co2=1, ch4=3, n2o=3, o3=1, o2=2, cfc11=2, cfc12=2: cases=1
-RESULT sides gas source (irad): h2o=1, co2=2, ch4=12, n2o=13, o3=0, o2=2, cfc11=2, cfc12=2: cases=1
-RESULT sides gas source (irad): h2o=1, co2=2, ch4=2, n2o=2, o3=0, o2=2, cfc11=2, cfc12=2: cases=9
-RESULT sides gas source (irad): h2o=1, co2=2, ch4=2, n2o=2, o3=4, o2=2, cfc11=2, cfc12=2: cases=1
-RESULT sides gas source (irad): h2o=1, co2=2, ch4=2, n2o=2, o3=5, o2=2, cfc11=2, cfc12=2: cases=1
-RESULT sides gas source (irad): h2o=1, co2=2, ch4=2, n2o=2, o3=6, o2=2, cfc11=2, cfc12=2: cases=1
-RESULT sides gas source (irad): h2o=1, co2=3, ch4=13, n2o=12, o3=0, o2=2, cfc11=3, cfc12=3: cases=1
+RESULT sides gas MAX(vmr frad, 0), co2 from a tracer: clipped=1, kept=239
+RESULT sides gas MAX(vmr frad, 0), o3 from a tracer: clipped=1, kept=239
+RESULT sides gas MAX(vmr frad, 0), o3 from the ozone input: clipped=3, kept=717
+RESULT sides gas MAX(vmr frad, 0), vap from a tracer: clipped=14, kept=3346
 RESULT sides ice radius (ziwp > 0; MAX(reimin, MIN(reimax, 1e6 reff))): no_ice=293, at_min=13, at_max=4, inside=106
-RESULT sides leaf cloud_profiles: first cloudy level: at_the_top=1, inside=1, below_the_column=1, cloud_found=2
-RESULT sides leaf gas table: tracer index MIN(index, ntracer): capped=1, not_capped=3
-RESULT sides leaf inhomogeneity: atan2 argument lts - del2: negative=62, zero=2, positive=16
+RESULT sides leaf cloud_profiles: first cloudy level: at_the_top=1, at_the_bottom=1, below_the_column=1
+RESULT sides leaf gas table variant: index_capped=1, o3_4_coupled=1, o3_5_coupled=1, o3_6=1
+RESULT sides leaf inhomogeneity: atan2 argument lts - del2: negative=64, zero=1, positive=15
 RESULT sides leaf inhomogeneity: land factor used (land and not glacier): land=24, other=72
 RESULT sides leaf inhomogeneity: level index MIN(cinhoml_jk, nlay): limited=1, not_limited=10
 RESULT sides leaf inhomogeneity: stability blend: on=9, off=2
@@ -59,4 +57,4 @@ RESULT sides reduce_icon: top_at_1: true=5, false=2
 RESULT sides stability blend of the liquid factor (cinhoml_sf /= cinhoml_cfo): on=15, off=1
 RESULT sides visible fraction of a band MAX(0, MIN(1, x)): zero=12, one=8, between=8
 RESULT sides water path threshold (xm > 1e-7 kg/m2): above=181, not_above=627, exactly_at=4
-RESULT selfcheck identities: 1219 bitwise, 16 within 1e-12, 0 FAILED; switch sides never reached: 0; side categories missing: []
+RESULT selfcheck identities: 1252 bitwise, 32 within 1e-12, 0 FAILED; switch sides never reached: 0; required sides missing: []
