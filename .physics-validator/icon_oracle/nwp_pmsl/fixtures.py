@@ -249,12 +249,17 @@ def _thresholds(grav, dtdz):
     def x_std(tv1):
         return tv1 + ed * VG_MAX + ((0.0 - (-ed)) - ed) * dtdz
 
-    for lim, nm in ((SAI_LOW, "255.65"), (SAI_HIGH, "290.65"), (2.0 * SAI_CAP - SAI_HIGH, "cap298.15")):
+    def capped(tv1):                                   # operand of MIN(298.15, .) (:445-446)
+        return 0.5 * (x_std(tv1) + SAI_HIGH)
+
+    # the cap neighbours are two ulp away: one ulp is lost in the averaging before the MIN
+    for lim, nm, n in ((SAI_LOW, "255.65", 1), (SAI_HIGH, "290.65", 1), (2.0 * SAI_CAP - SAI_HIGH, "cap298.15", 2)):
         tv1 = _search(lim - ed * VG_MAX - 64 * 2.0 ** -44, lambda t: x_std(t) == lim)
-        assert x_std(dn(tv1)) < lim < x_std(up(tv1))
-        cols += [_sai(f"limit {nm}:{w}", t, t, t - 2.0, -ed)
-                 for w, t in (("below", dn(tv1)), ("tie", tv1), ("above", up(tv1)))]
-    assert 0.5 * ((2.0 * SAI_CAP - SAI_HIGH) + SAI_HIGH) == SAI_CAP
+        lo, hi = (dn(tv1), up(tv1)) if n == 1 else (dn(dn(tv1)), up(up(tv1)))
+        assert x_std(lo) < lim < x_std(hi)
+        if n == 2:
+            assert capped(lo) < capped(tv1) == SAI_CAP < capped(hi)
+        cols += [_sai(f"limit {nm}:{w}", t, t, t - 2.0, -ed) for w, t in (("below", lo), ("tie", tv1), ("above", hi))]
     cols += [_sai(f"limit tv1={t}", t, t, t - 2.0, -ed) for t in (240.0, 275.0, 296.0, 320.0)]
     # step 1: vtgrad_pbl_in = (tempv1 - tempv(nlev))/zpbl1 around the threshold (tie not representable)
     a_hi = _search(_grid(0.05) - 64 * _ULP, lambda a: a / zpbl1 > THRESH, step=_next)

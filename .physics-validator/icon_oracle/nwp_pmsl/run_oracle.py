@@ -152,35 +152,38 @@ def nan_report(fx, out):
               f"bitwise equal to {match if match else 'no twin'}")
 
 
-def process(lib, name, fx, outdir):
+def process(lib, name, fx):
+    """Run one case in the three layouts; returns the arrays of its .npz (the caller writes them)."""
     ncol = fx["temp"].shape[0]
     out = run_case(lib, fx, fixtures.NPROMA)
     for nproma in (ncol, 1):                 # one full block; every column alone in its block
         other = run_case(lib, fx, nproma)
         diff = [k for k in out if not same(out[k], other[k])]
         if diff or sorted(out) != sorted(other):
-            raise SystemExit(f"case {name}: nproma {fixtures.NPROMA} and {nproma} differ in {diff}; no fixture written")
+            raise SystemExit(f"case {name}: nproma {fixtures.NPROMA} and {nproma} differ in {diff}; nothing written")
     bad = [k for k, v in out.items() if v.dtype == np.float64 and not np.all(np.isfinite(v))]
     if name == "nan_probe":
         nan_report(fx, out)
     elif bad:
-        raise SystemExit(f"case {name}: non-finite oracle outputs {bad}; no fixture written")
+        raise SystemExit(f"case {name}: non-finite oracle outputs {bad}; nothing written")
     arrs = {f"in_{k}": np.asarray(fx[k]) for k in fx if k not in SETTINGS}
     arrs.update({f"set_{k}": np.float64(fx[k]) for k in SETTINGS}, set_nproma=np.int32(fixtures.NPROMA))
     arrs.update({f"out_{k}": v for k, v in out.items()})
-    np.savez_compressed(outdir / f"{name}.npz", **arrs)
     nblks = -(-ncol // fixtures.NPROMA)
     print(f"case {name}: {ncol} columns x {fx['temp'].shape[1]} levels, {nblks} blocks of {fixtures.NPROMA} "
           f"(last {ncol - (nblks - 1) * fixtures.NPROMA}) == 1 block of {ncol} == {ncol} blocks of 1: BITWISE; "
           f"{len(out)} outputs, non-finite: {bad}")
+    return arrs
 
 
 def fixtures_mode(lib_path, outdir, indir=None):
     lib = load(lib_path)
     outdir = pathlib.Path(outdir)
-    outdir.mkdir(parents=True, exist_ok=True)
+    if list(outdir.glob("*.npz")):
+        raise SystemExit(f"{outdir} already holds fixture files")
     grav, rd, dtdz = constants(lib)
     print(f"ICON constants grav={grav!r} rd={rd!r} dtdz_standardatm={dtdz!r}")
+    done = {}
     for name in fixtures.CASES:
         if indir is None:
             fx = fixtures.make(name, grav, dtdz)
@@ -188,8 +191,11 @@ def fixtures_mode(lib_path, outdir, indir=None):
             with np.load(pathlib.Path(indir) / f"{name}.npz") as z:
                 fx = {k[3:]: z[k] for k in z.files if k.startswith("in_")}
                 fx.update({k: float(z[f"set_{k}"]) for k in SETTINGS})
-        process(lib, name, fx, outdir)
-    print(f"RESULT {'replay' if indir else 'fixtures'} {len(fixtures.CASES)} cases written to {outdir}")
+        done[name] = process(lib, name, fx)
+    outdir.mkdir(parents=True, exist_ok=True)       # no file is written unless every case passed
+    for name, arrs in done.items():
+        np.savez_compressed(outdir / f"{name}.npz", **arrs)
+    print(f"RESULT {'replay' if indir else 'fixtures'} {len(done)} cases written to {outdir}")
 
 
 def compare_mode(a, b):
@@ -275,7 +281,7 @@ def uncovered_mode(manifest, gcov_files):
     """Every unexecuted line and never-taken branch inside the six routines, from gcov -b -c output."""
     icon_start = {m[2]: (m[0], int(m[1])) for m in re.findall(r"span (\S+):(\d+)-\d+ (\w+) sha256",
                                                              pathlib.Path(manifest).read_text())}
-    total = 0
+    total, found = 0, set()
     for path in gcov_files:
         rows, source = [], "?"                                       # [count, lineno, text, [branch outcomes]]
         for line in pathlib.Path(path).read_text().splitlines():
@@ -291,11 +297,14 @@ def uncovered_mode(manifest, gcov_files):
             end = [i for i, r in enumerate(rows) if re.match(rf"\s*END\s+(SUBROUTINE|FUNCTION)\s+{name}\b", r[2], re.I)]
             if not beg:
                 continue
+            found.add(name)
             rel, first = icon_start.get(name, (pathlib.Path(source).name, rows[beg[0]][1]))
             shift = first - rows[beg[0]][1]                          # generated extract -> ICON line numbers
             body = rows[beg[0]:end[0] + 1]
             lines = [r for r in body if r[0].startswith(("#", "="))]
             executable = [r for r in body if r[0] != "-"]
+            if len(end) != 1 or not executable or not any(r[3] for r in body):
+                raise SystemExit(f"{path}: no gcov line or branch data for {name}")
             branches = [(r, i, o) for r in body for i, o in enumerate(r[3])]
             dead = [(r, i, o) for r, i, o in branches if o.startswith(("never executed", "taken 0"))]
             total += len(lines) + len(dead)
@@ -305,7 +314,9 @@ def uncovered_mode(manifest, gcov_files):
                 print(f"  LINE   {r[1] + shift}: not executed |{r[2].rstrip()}")
             for r, i, o in dead:
                 print(f"  BRANCH {r[1] + shift}#{i}: {o} |{r[2].rstrip()}")
-    print(f"RESULT uncovered: {total} entries")
+    if found != set(ROUTINES):
+        raise SystemExit(f"gcov files lack the routines {sorted(set(ROUTINES) - found)}")
+    print(f"RESULT uncovered: {total} entries in {len(found)} routines")
 
 
 if __name__ == "__main__":

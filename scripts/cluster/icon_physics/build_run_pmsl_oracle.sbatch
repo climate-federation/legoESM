@@ -41,15 +41,20 @@ FLAGS_COV="$FLAGS_ORACLE --coverage"
 FLAGS_CHK="$FLAGS_ORACLE -fcheck=all"
 OUT=${OUT:-$B/out/pmsl_${SLURM_JOB_ID:-manual}}
 
+clean() {  # clean <tree> [<path>]: the tree is at a commit with no local change (a failing git is a failure)
+  local st
+  st=$(git -C "$1" status --porcelain --untracked-files=no -- ${2:-.}) || { echo "git status failed in $1"; exit 2; }
+  [ -z "$st" ] || { echo "$1 has local changes"; exit 2; }
+}
 if [ -z "${DEV:-}" ]; then   # DEV=1: development build of a working tree, never banked
   [ -n "${EXPECT_SHA:-}" ] || { echo "EXPECT_SHA not set"; exit 2; }
   [ "$(git -C "$WT" rev-parse HEAD)" = "$EXPECT_SHA" ] || { echo "worktree HEAD != EXPECT_SHA"; exit 2; }
-  [ -z "$(git -C "$WT" status --porcelain --untracked-files=no)" ] || { echo "worktree dirty"; exit 2; }
+  clean "$WT"
 fi
 [ "$(git -C "$ICON" rev-parse HEAD)" = "$ICON_SHA" ] || { echo "ICON clone not at $ICON_SHA"; exit 2; }
-[ -z "$(git -C "$ICON" status --porcelain --untracked-files=no -- src)" ] || { echo "ICON src dirty"; exit 2; }
+clean "$ICON" src
 [ "$(git -C "$FS" rev-parse HEAD)" = "$FS_SHA" ] || { echo "fortran-support not at $FS_SHA"; exit 2; }
-[ -z "$(git -C "$FS" status --porcelain --untracked-files=no)" ] || { echo "fortran-support dirty"; exit 2; }
+clean "$FS"
 mkdir -p "$OUT"
 : > "$OUT/failures.txt"
 fail() { echo "GATE FAILED: $*" | tee -a "$OUT/failures.txt"; }
@@ -101,8 +106,12 @@ done
 for n in oracle cov chk; do
   $PY "$PV/run_oracle.py" aborts "$(lib $n)" 2>&1 | sed "s/^RESULT/RESULT [$n]/" | tee "$OUT/aborts_$n.log" || fail "aborts $n"
 done
-# the banked fixtures must reproduce from their own banked inputs
-if ls "$PV"/banked/*.npz > /dev/null 2>&1; then
+# the banked fixtures must reproduce from their own banked inputs (BOOTSTRAP=1: nothing is banked yet)
+if [ -n "${BOOTSTRAP:-}" ]; then
+  echo "INFO BOOTSTRAP: the banked fixtures are not checked"
+elif [ "$(ls "$PV"/banked/*.npz 2> /dev/null | wc -l)" != 5 ]; then
+  fail "banked fixtures missing in $PV/banked"
+else
   $PY "$PV/run_oracle.py" replay "$(lib oracle)" "$PV/banked" "$OUT/replay_banked" > "$OUT/replay_banked.log" 2>&1 || fail "replay banked"
   $PY "$PV/run_oracle.py" compare "$PV/banked" "$OUT/replay_banked" 2>&1 | tee "$OUT/compare_banked.log" || fail "banked outputs do not reproduce"
   # information only, never a gate (vote Q22): the generator's inputs use numpy exp, which may differ in the
@@ -110,16 +119,15 @@ if ls "$PV"/banked/*.npz > /dev/null 2>&1; then
   if $PY "$PV/run_oracle.py" compare "$PV/banked" "$OUT/fix_oracle" > "$OUT/compare_regenerated.log" 2>&1; then
     echo "INFO regenerated fixtures equal the banked ones: BITWISE"
   else
-    echo "INFO regenerated fixtures differ from the banked ones (not a gate): $(tail -1 "$OUT/compare_regenerated.log")"
+    echo "INFO regenerated fixtures differ from the banked ones (not a gate): $(grep -c '^DIFF' "$OUT/compare_regenerated.log") arrays, $(grep '^DIFF' "$OUT/compare_regenerated.log" | cut -d' ' -f2 | cut -d/ -f1 | sort -u | tr '\n' ' ')"
   fi
-else
-  echo "INFO no banked fixtures in $PV/banked yet"
 fi
 
 # coverage of the fixtures (cov build): gcov summary + every unexecuted line / never-taken branch
 (cd "$OUT/build/cov/obj" && for f in mo_nh_diagnose_pmsl pmsl_vert_interp_x; do
    $GCC/bin/gcov -b -c -o . "$f.o" 2>&1 | grep -A4 "^File.*\(mo_nh_diagnose_pmsl\|pmsl_vert_interp_x\)\.f90" || true; done) > "$OUT/coverage.txt"
-cp -f "$OUT"/build/cov/obj/{mo_nh_diagnose_pmsl,pmsl_vert_interp_x}.f90.gcov "$OUT/" || fail "gcov files missing"
+[ "$(grep -c '^Lines executed' "$OUT/coverage.txt")" = 2 ] || fail "gcov summary incomplete"
+/bin/cp -f "$OUT"/build/cov/obj/{mo_nh_diagnose_pmsl,pmsl_vert_interp_x}.f90.gcov "$OUT/" || fail "gcov files missing"
 $PY "$PV/run_oracle.py" uncovered "$OUT/extract_manifest.txt" "$OUT"/{mo_nh_diagnose_pmsl,pmsl_vert_interp_x}.f90.gcov \
   > "$OUT/uncovered.txt" || fail "uncovered listing"
 cat "$OUT/coverage.txt"; tail -1 "$OUT/uncovered.txt"
