@@ -541,6 +541,29 @@ def add_evaporation_mass(dtime, mair, evapotrans, *specific):
     return (mair.at[:, -1].set(new), *(q.at[:, -1].multiply(bottom / new) for q in specific))
 
 
+def evaporation_energy_flux(evapotrans, ta):
+    """``compute_energy_fluxes`` ``ufvs`` (mo_tmx_surface.f90:916) [W/m^2, positive down], with
+    ``ta`` the lowest-level temperature: ICON's air mass is fixed, so vapour displaces dry air."""
+    c = icon_aes_graupel_constants()
+    return ta * evapotrans * (c["cvv"] - c["cvd"])
+
+
+def evaporated_temperature(dtime, mair, evapotrans, ta, temp, qv, qc, qi, qr, qs, qg):
+    """Lowest-layer temperature once the evaporated mass is really added (vote E2).
+
+    ``temp`` and the contents are the new state of ICON's fixed-mass solve, whose surface flux
+    held :func:`evaporation_energy_flux`. The dry-air mass that solve displaced comes back at
+    ``ta`` with its heat capacity ``cvd`` (its ``g z`` share cancels: same level), so the added
+    vapour has brought ``cvv ta + g z cvd/cpd`` per kg. Other layers are unchanged.
+    """
+    c = icon_aes_graupel_constants()
+    liquid, ice, vapour = (x[:, -1] for x in (qc + qr, qi + qs + qg, qv))
+    old = mair[:, -1] * (c["cvd"] * (1.0 - liquid - ice - vapour) + c["cvv"] * vapour
+                         + c["clw"] * liquid + c["ci"] * ice)
+    back = -evapotrans * dtime * c["cvd"]
+    return temp.at[:, -1].set((old * temp[:, -1] + back * ta) / (old + back))
+
+
 def vdiff_temperature(cfg, dtime, mair, inv_dzh, kh_ic, ghf, shfl, ufts, ufvs, qr, qs, qg,
                       qv, qc, qi, qv_new, qc_new, qi_new, state_ta):
     """Vertical part of ``Compute_diffusion_temperature``: the energy variable of
@@ -650,6 +673,16 @@ def compute_shear(vel_grad):
     off_diagonal = _pow(d12, _SQUARE_EXP) + _pow(d13, _SQUARE_EXP) + _pow(d23, _SQUARE_EXP)
     shear = _SHEAR_DIAGONAL * diagonal + _SHEAR_OFF_DIAGONAL * off_diagonal
     return shear, d11 + d22 + d33
+
+
+def shear_from_kinematics(hdef2, hdiv, d13, d23, d33):
+    """:func:`compute_shear` from the shared horizontal kinematics (user decision 2026-12-17).
+
+    ``hdef2``, ``hdiv`` are ``grids.horizontal_kinematics.horizontal_deformation_divergence``;
+    ``d13 = du/dz + dw/dx``, ``d23 = dv/dz + dw/dy`` and ``d33 = dw/dz`` on the same points.
+    ``4 (d11^2 + d22^2) + 2 d12^2 = 2 (hdef2 + hdiv^2)`` exactly. Returns ``(shear, div)``.
+    """
+    return (2.0 * (hdef2 + hdiv**2 + d13**2 + d23**2) + _SHEAR_DIAGONAL * d33**2, hdiv + d33)
 
 
 def update_viscosity_diagnostics(cfg, km_ic, kh_ic, km_sfc, kh_sfc):

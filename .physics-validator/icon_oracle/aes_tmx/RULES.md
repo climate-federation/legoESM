@@ -486,3 +486,19 @@ thickness from the `w` distance); half-level thickness is inverted on interior l
 claim names the `w` distance. Refuted: "interpolated thickness can be <= 0": `c_lin_e` is a distance ratio
 and `c_intp` a sum of products of lengths, all positive (asserted in the same test). Not done: a convergence
 study of the wind form on terrain; it is documented as not an exact momentum budget.
+
+Round 2 (head 66f87e76ec): codex SHIP, GLM SHIP; the four side-swap mutants fail (job 11921261).
+
+### Wiring details (2026-12-23)
+
+| id | question | Claude | GLM | codex | result |
+|---|---|---|---|---|---|
+| X1 | surface fluxes from the shared surface layer of all turbulence schemes (A), constant bulk plus a stress of the same coefficient (B) | A | A | A | A |
+| X2 | `icon_tmx` is a pipeline kernel that owns the surface, has zero tendencies and publishes the fluxes (A), the lane computes them (B) | A | A | A | A |
+| X3 | evaporated mass arrives at rest (A), with the bottom wind (B) | A | A | A | A |
+| E1 | energy variable: ICON's moist internal energy, lane residual measured (A), the lane's simplified energy (B) | A | A | A | A |
+| E2 | evaporated mass brings `cvv ta` (A), ICON's `(cvv - cvd) ta` only (B) | A | A | A | A |
+
+E2: both reviewers corrected the wording: the mass also brings its `g z cvd/cpd`. `evaporated_temperature`
+does so after ICON's unchanged solve, by returning the displaced dry air at `ta`. `evaporation_energy_flux`
+is transcribed; its compiled-oracle comparison comes with the lane.
