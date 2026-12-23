@@ -141,7 +141,7 @@ def check_finite(case, arrays):
 
 
 def save(outdir, case, arrays):
-    arrays = {k: np.ascontiguousarray(v) for k, v in arrays.items()}
+    arrays = {k: v if np.ndim(v) == 0 else np.ascontiguousarray(v) for k, v in arrays.items()}
     check_finite(case, arrays)
     np.savez_compressed(outdir / f"{case}.npz", **arrays)
     n_out = sum(k.startswith(("out_", "cap_")) or "_out_" in k for k in arrays)
@@ -294,6 +294,12 @@ def run_leaves(orc, spectra, tables, edge):
         leaf("cloud_mass", "prepare_cloud_mass_for_optics", cm_in["xm_liq"].shape, cm_in)
         ps = fx.edge_particle_size(lim)
         leaf("particle_size", "prepare_cloud_particle_size_for_optics", ps["zlwp"].shape, ps)
+        # water content / droplet number = 1 and no clamp: the droplet radius is then the prefactor of
+        # mo_rte_rrtmgp_interface.f90:1842 (a constant expression the compiler folds) times the breadth parameter
+        unit = dict(zlwp=np.full((4, 3), 250.0), ziwp=np.zeros((4, 3)), cdnc=np.ones((4, 3)), reff_ice=np.full((4, 3), 2.0e-5),
+                    dz=np.full((4, 3), 250.0), laland=ps["laland"], laglac=ps["laglac"], relmin=0.0, relmax=1.0e30,
+                    reimin=lim[2], reimax=lim[3])
+        leaf("particle_size_unit", "prepare_cloud_particle_size_for_optics", (4, 3), unit)
         # inhomogeneity: no blend (lts left unwritten), land /= ocean, level index beyond the column,
         # and the blend argument lts - del2 at exactly zero and of both signs
         m = 8
