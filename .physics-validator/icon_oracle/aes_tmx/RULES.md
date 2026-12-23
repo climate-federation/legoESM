@@ -534,7 +534,7 @@ Z1: "exact" covers the formulas and limiters. The surface fluxes stay the repo's
   single kernels it calls are bitwise.
 - E1 residual, `port/probe_lane.py energy`: synthetic moist windy state over terrain (320 cells, 12 levels, 600 s),
   global mean sensible heat 127 W/m2 and `L_v E` 102 W/m2. In the energy the lane's sedimentation test uses
-  (`c_vd T + L_v q_v + g z + K`) the default misses -1.2 W/m2: -0.4 without any surface flux, most of the rest
+  (`c_vd T + L_v q_v + g z + K`) the default misses -1.2 W/m2: -0.4 without any surface flux, most of the rest (estimate, 0.8 % of 127 W/m2)
   because ICON heats air of heat capacity `c_v,moist`, 0.8 % above `c_vd` there. ICON's form misses -9.7 W/m2.
   In ICON's own internal energy the default closes to 1e-12 (`test_default_closes_energy`).
 - The surface exchange is explicit, as in ICON. `port/probe_lane.py cold`: 230 K air at 10 m/s over 273-303 K
