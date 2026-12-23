@@ -279,6 +279,13 @@ not four; the job id of the bank verification is filled in. codex keeps its obje
 explicitly accepted undefined-arithmetic risk": agreement across builds shows reproducibility, not defined
 Fortran behaviour); the vote stands 2:1 and the longwave outputs of those two cases stay out of the bank.
 
+### Round 3 — commit 2e2996e999: codex FIX (job 11922749, one sentence), GLM SHIP (`review_A2_glm.out`)
+
+codex: the HANDOFF sentence on what to compare for the zenith cases did not cover `out_zsct`, which has no
+`wrt_*` mask (corrected: compare it where `set_with_zsct` is true). GLM, on the code of b338db1eab with the
+documentation of 2e2996e999: "All five round-1 points are satisfactorily closed ... Nothing remains wrong or
+misleading for a bitwise port comparison on this bank." VERDICT: SHIP.
+
 ## Choices made in stage A
 
 Every decision above is VOTED (table). UNASKED: none.
@@ -328,8 +335,9 @@ submodule pins, file locations following the existing oracles.
   `sin`/`cos`/`asin`/`atan2` to the compare script or measure XLA against them (T14). What to compare: radheat —
   only the columns `set_jcs-1 .. set_jce-1` (they differ from the whole block in `rh_subrange`; outside them
   the four net-flux fields and the tile fields hold their zero prefill, everything else NaN); inside them skip
-  NaN (outputs not written in that configuration) and use `wrt_tiles` for the two tile fields. Zenith — where
-  `wrt_*` is true.
+  NaN (outputs not written in that configuration) and use `wrt_tiles` for the two tile fields. Zenith —
+  `out_zsmu0`, `out_cosmu0_slp`, `out_shading_mask` where their `wrt_*` mask is true; `out_zsct` for the calls
+  with `set_with_zsct` true (it is NaN, not passed, for the others).
   `rh_no_nh_corr_*` bank no longwave output (H1). Intermediate quantities of radheat (`trsolclr`,
   `dflxsw_o_dalb`, `dlwflxall_o_dtg`) are locals and are not banked: localise a mismatch with the simple outputs
   first (`swflxall`, the `swflx_*`, `lwflx_up_sfc`, then heating, then tiles). A one-site mutant must make the
