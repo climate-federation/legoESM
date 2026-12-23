@@ -1,6 +1,7 @@
 # ICON NWP radheat + solar zenith angle (mo_radiation.f90) — ForTress rules (CLAUDE.md RULE 6)
 
-State: STAGE A DONE (compiled oracle, banked fixtures, controls, coverage). No JAX code exists yet.
+State: STAGE A DONE (compiled oracle, banked fixtures, controls, coverage; codex and GLM both SHIP on
+1b38c11a8b). No JAX code exists yet.
 
 Oracle: ICON release-2026.10-public 7de853356c, `src/atm_phy_schemes/mo_radiation.f90` (sha256 7c5818df...,
 pinned in `extract.py`). The file USEs about 25 modules that this tree cannot build (lrtm, srtm, ART, Kinne
@@ -208,7 +209,9 @@ Line coverage of the three routines (gcov 10.2, `banked/coverage.txt`): 440 of 4
 
 Prompts and answers: `icon_port_jobs/scope2/nwp_radheat_zenith/vote_A_body.md`, `vote_A_glm.out`,
 `vote_A_codex.out` (job 11922617), `vote_A2_body.md`, `vote_A2_glm.out`, `vote_A2_codex.out` (job 11922621),
-`vote_A3_glm.out`, `vote_A3_codex.out` (job 11922694; G2-G6: codex's vote is its own review finding).
+`vote_A3_glm.out`, `vote_A3_codex.out` (job 11922694; G2-G6: codex's vote is its own review finding),
+`vote_A4_body.md`, `vote_A4_glm.out`, `vote_A4_codex.out` (job 11922781; details chosen while building, voted
+at the end).
 
 | id | decision | Claude | GLM | codex | result |
 |---|---|---|---|---|---|
@@ -236,6 +239,11 @@ Prompts and answers: `icon_port_jobs/scope2/nwp_radheat_zenith/vote_A_body.md`, 
 | G4 | `wrt_tiles` only when the tile outputs are passed (a) / leave (b) | a | a | a | a |
 | G5 | the r8 gate fails if an allow-listed array was never seen (a) / leave (b) | a | a | a | a |
 | G6 | a missing bank fails the job unless `NO_BANK=1` (a) / leave (b) | a | a | a | a |
+| U1 | synthetic input ranges, surface layout, dates, seeds as in `fixtures.py`: keep (a) / change (b) | a | a | a | a |
+| U2 | npz layout (`in_/set_/out_/wrt_/dgn_/const_`, call axis, decoding for up to 6 sub-steps): keep (a) / change (b) | a | a | a | a |
+| U3 | the numpy census of switch sides, banked and labelled as not oracle output: keep (a) / change (b) | a | a | a | a |
+| U4 | libmtime C sources with `-std=gnu99 -O0 -fPIC`, its Fortran bindings with ICON's flags: keep (a) / change (b) | a | a | a | a |
+| U5 | libiconmath and fortran-support read from the clones of the earlier oracles, pin- and clean-checked: keep (a) / change (b) | a | a | a | a |
 
 Voters' remarks acted on. codex D10: the decode spans are :326-339 and :608-621 (my first numbers were off by
 one line and cut the hour expression; checked with sha256: the izenith 3 copy :245-258 is identical to
@@ -286,9 +294,18 @@ codex: the HANDOFF sentence on what to compare for the zenith cases did not cove
 documentation of 2e2996e999: "All five round-1 points are satisfactorily closed ... Nothing remains wrong or
 misleading for a bitwise port comparison on this bank." VERDICT: SHIP.
 
+### Round 4 — commit 1b38c11a8b: codex SHIP (job 11922763, `review_A4_codex.out`), GLM SHIP (`review_A4_glm.out`)
+
+Both reviewers answer SHIP on 1b38c11a8b (GLM was given the full context again; it keeps no memory between
+calls). GLM's one remark, not blocking: the generator takes "finite" as the sign that ICON wrote `zsct`; a
+legitimately non-finite solar constant would stop the generator instead of being banked (fail-closed).
+The commits after 1b38c11a8b only add this record and the closing votes U1-U5 to this file.
+
 ## Choices made in stage A
 
-Every decision above is VOTED (table). UNASKED: none.
+Every decision above is VOTED (table); the details chosen while building the harness (input ranges, file
+layout, census, library build flags and locations) were put to the vote at the end (U1-U5, all 3:0 for keeping
+them). UNASKED: none.
 Not decisions (dictated by ICON or by the brief): compiler and flags, ICON pin, library pins = ICON's own
 submodule pins, file locations following the existing oracles.
 
@@ -317,6 +334,7 @@ submodule pins, file locations following the existing oracles.
 - Branch `feat/icon2-nwp_radheat_zenith`. Stage A commits: daf74c3e37 (harness), 6f2756bbf0 (routine table),
   b400a21576 (first bank, RULES.md), a12655336b (review round 1 fixes), b338db1eab (re-bank), then commits
   that only edit this file (job ids, review record): `git diff --stat b338db1eab HEAD` shows RULES.md alone.
+  Reviews: codex and GLM SHIP on 1b38c11a8b (round 4).
 - Done, with proof (logs in `icon_port_jobs/scope2/nwp_radheat_zenith/`):
   - fixtures written and controls: job 11922698 at a12655336b — `RESULT fixtures 32 cases written` (four builds),
     `RESULT compare BITWISE: 1792 arrays of 32 cases equal, 0 unexpected` (coverage build), `RESULT compare-r8
