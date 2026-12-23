@@ -286,7 +286,12 @@ FROZEN_FACTORY_CONFIGS: dict[tuple[str, str, str], str] = {
     # are unchanged to all digits
     # re-bound 2026-12-19 (d1d933d654 -> dcc2f320fa): #2900 removed the
     # unused, off-by-default fields nu_div4 and sponge_del2_top_layers/_factor
-    ('nonhydrostatic', 'mpas', 'mpas'): "dcc2f320fa",
+    # re-bound 2026-12-23 (dcc2f320fa -> 009fb82861): main #3040 added
+    # MPASCompressibleEulerConfig.energy_fixer (the factory forwards
+    # DycoreConfig.energy_fixer; False on this deck), theta_coef_3rd_order
+    # = 0.25 and theta_upwind_width_ms = 1e-3; the canonical config without
+    # those three fields hashes to dcc2f320fa exactly
+    ('nonhydrostatic', 'mpas', 'mpas'): "009fb82861",
     ('nonhydrostatic', 'plane', 'plane'): "585afa5de7",
     ('nonhydrostatic', 'spectral', 'gaussian'): "3a3fe21b61",
     ('shallow_water', 'centered', 'latlon'): "69b4c595ec",

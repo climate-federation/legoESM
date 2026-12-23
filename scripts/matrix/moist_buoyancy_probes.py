@@ -320,7 +320,7 @@ def measure(name: str, *, model, dry_model, base, dry_base, dt: float,
             dynamics: Callable, response_fields: dict, condensate: tuple,
             convention: str, variant: str, moisture: Callable,
             water_mass: Callable, linearity_tol: dict | None = None,
-            notes: str = "") -> MoistProbeResult:
+            notes: str = "", dry_parity_eager: bool = False) -> MoistProbeResult:
     """Run the protocol above.
 
     ``add_moisture(state, leg) -> state`` puts the leg's anomaly (amplitude
@@ -511,10 +511,26 @@ def measure(name: str, *, model, dry_model, base, dry_base, dt: float,
                       "transition_resolvable": ok_t}
         out_legs[leg] = per
     # (c) zero moisture == the dry configuration, byte for byte
-    dry1 = _step(dry_model, dry_base, fresh=True)
-    mismatch = _mismatch(fz, _finite(name, "the dry step", dynamics(dry1)))
-    mismatch2 = _mismatch(fz2, _finite(name, "the second dry step",
-                                       dynamics(_step(dry_model, dry1))))
+    # ``dry_parity_eager``: both sides re-stepped op by op (jax.disable_jit):
+    # the SCHEME's arithmetic, without the backend compiling two
+    # differently shaped step graphs (whose fusion rounds differently)
+    if dry_parity_eager:
+        with jax.disable_jit():
+            z1 = _step(model, base, fresh=True)
+            fz = _finite(name, "the eager zero-moisture step", dynamics(z1))
+            fz2 = _finite(name, "the second eager zero-moisture step",
+                          dynamics(_step(model, z1)), sch0)
+            dry1 = _step(dry_model, dry_base, fresh=True)
+            fd = _finite(name, "the eager dry step", dynamics(dry1))
+            fd2 = _finite(name, "the second eager dry step",
+                          dynamics(_step(dry_model, dry1)))
+    else:
+        dry1 = _step(dry_model, dry_base, fresh=True)
+        fd = _finite(name, "the dry step", dynamics(dry1))
+        fd2 = _finite(name, "the second dry step",
+                      dynamics(_step(dry_model, dry1)))
+    mismatch = _mismatch(fz, fd)
+    mismatch2 = _mismatch(fz2, fd2)
     cfg = getattr(model, "config", None)
     variant = f"{variant} cfg={config_digest(cfg)}" if cfg is not None \
         else variant
@@ -1108,6 +1124,11 @@ def probe_moist_nh_mpas(level=4, nlev=20, *, cfg=None, dry_cfg=None):
 
     return measure(
         "moist_nh_mpas", model=model, base=base,
+        # main #3040 (theta' in the RK tracer-mass blend): jitted, the
+        # q = 0 and dry step graphs differ in shape and XLA rounds them
+        # differently (<= 3e-15 in w); eager and at
+        # --xla_backend_optimization_level=0 they are bit-identical
+        dry_parity_eager=True,
         dry_model=(model if dry_cfg is None else
                    MPASCompressibleEulerModel(mesh, hc, tm, dry_cfg,
                                               base_state=base_state)),

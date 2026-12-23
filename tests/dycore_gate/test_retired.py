@@ -114,7 +114,11 @@ FROZEN_PUBLIC_FACTORY_SOURCE = {
 # terrain and ERA5 starts. Solver selection is unchanged.
 # Round 3: #3012 option-only physics helpers/hail/omega/liquid width and
 # #2968 ICON sedimentation-flux refusal; existing dry dispatch unchanged.
-FROZEN_DRIVER_FACTORY_SOURCE = "dc76807602bca1f2"
+# Main #3040 (2026-12-22): the NH MPAS branch forwards energy_fixer and
+# _ENERGY_FIXER_SOLVERS / refuse_unwired_energy_fixer admit
+# "mpas_compressible_euler"; the freeze commit's component_factory.py
+# hashes to dc76807602bca1f2 and that diff is the only change.
+FROZEN_DRIVER_FACTORY_SOURCE = "624ef6928a642f81"
 
 
 def driver_factory_source_hash() -> str:
