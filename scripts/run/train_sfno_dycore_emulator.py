@@ -96,14 +96,22 @@ def load_pair(store):
 def compute_stats(stores, lat_weights):
     """Per channel, over the valid cells of ``stores`` (area weighted): mean and
     std of the input state, of the 3 h change, and of the target state."""
-    w = np.asarray(lat_weights, dtype=np.float64)[:, None, None]
-    acc = np.zeros((3, 3) + (load_pair(stores[0])[0].shape[-1],))
-    for store in stores:
-        x, y = (a.astype(np.float64) for a in load_pair(store))
-        for i, a in enumerate((x, y - x, y)):
-            ok = np.isfinite(a)
-            a = np.where(ok, a, 0.0)
-            acc[i] += [(ok * w).sum((0, 1)), (a * w).sum((0, 1)), (a * a * w).sum((0, 1))]
+    import jax
+    import jax.numpy as jnp
+    w = jnp.asarray(np.asarray(lat_weights, dtype=np.float64))[:, None, None]
+
+    @jax.jit
+    def moments(x, y):
+        x, y = x.astype(jnp.float64), y.astype(jnp.float64)
+        out = []
+        for a in (x, y - x, y):
+            ok = jnp.isfinite(a)
+            a = jnp.where(ok, a, 0.0)
+            out.append(jnp.stack([(ok * w).sum((0, 1)), (a * w).sum((0, 1)),
+                                  (a * a * w).sum((0, 1))]))
+        return jnp.stack(out)
+
+    acc = sum(np.asarray(moments(*pair)) for pair in prefetch(load_pair, stores))
     out = {}
     for name, (n, s1, s2) in zip(("", "change_", "target_"), acc):
         out[name + "mean"] = s1 / n
@@ -126,9 +134,12 @@ def normalisation(stats):
 
 
 def make_features(stats, static, n_plev):
-    """``(x, y) -> (network input, target, loss weights)``, all fp32 numpy.
+    """``(x, y) -> (network input, target, loss weights)``, all fp32, computed
+    on the device (in numpy it took ten times the training step).
     The input keeps every state channel (zeros for the constant ones, see
     :class:`Emulator`), then the level flags and the fixed fields."""
+    import jax
+    import jax.numpy as jnp
     const = constant_inputs(stats)
     mean, std = normalisation(stats)
     for key, v in (("std", std), ("change_std", stats["change_std"])):
@@ -144,17 +155,22 @@ def make_features(stats, static, n_plev):
     fixed = np.stack(np.broadcast_arrays(oro / oro.std(), np.sin(lat), np.cos(lat)),
                      axis=-1).astype(np.float32)
 
-    def features(x, y):
-        held = np.isfinite(x) & const       # not shown to the network: must really be constant
-        if not np.array_equal(x[held], np.broadcast_to(stats["mean"].astype(x.dtype), x.shape)[held]):
-            raise ValueError("an input channel constant over the training statistics varies here")
-        valid_y = np.isfinite(y)
-        xn = np.where(np.isfinite(x) & ~const, (x - mean) / std, 0.0).astype(np.float32)
-        yn = np.where(valid_y, (y - mean) / std, 0.0).astype(np.float32)
+    @jax.jit
+    def normalise(x, y):
+        valid_y = jnp.isfinite(y)
+        xn = jnp.where(jnp.isfinite(x) & ~const, (x.astype(jnp.float64) - mean) / std,
+                       0.0).astype(jnp.float32)
+        yn = jnp.where(valid_y, (y.astype(jnp.float64) - mean) / std, 0.0).astype(jnp.float32)
         # level validity: the temperature channels (u, v, w, q have the same
         # pattern; z is valid wherever they are, and slightly further down)
-        flags = np.isfinite(x[..., 1 + n_plev:1 + 2 * n_plev]).astype(np.float32)
-        return np.concatenate([xn, flags, fixed], axis=-1), yn, valid_y * cw
+        flags = jnp.isfinite(x[..., 1 + n_plev:1 + 2 * n_plev]).astype(jnp.float32)
+        return jnp.concatenate([xn, flags, fixed], axis=-1), yn, valid_y * cw
+
+    def features(x, y):
+        held = x[..., const]                # not shown to the network: must really be constant
+        if np.any(np.isfinite(held) & (held != stats["mean"][const].astype(x.dtype))):
+            raise ValueError("an input channel constant over the training statistics varies here")
+        return normalise(x, y)
 
     return features
 
@@ -211,10 +227,10 @@ def make_projection(static, stats, q_width):
     return project
 
 
-def prefetch(make, items, depth=2):
-    """``make(item)`` in order, the next ``depth`` made in a background thread
+def prefetch(make, items, depth=4):
+    """``make(item)`` in order, the next ``depth`` made in background threads
     (an error surfaces at its own item)."""
-    with ThreadPoolExecutor(1) as pool:
+    with ThreadPoolExecutor(depth) as pool:
         ahead = deque()
         for item in items:
             ahead.append(pool.submit(make, item))
@@ -434,9 +450,9 @@ def main(argv=None):
     print(f"[INPUT] constant in every training input, not fed to the network: "
           f"{[str(static['channels'][i]) for i in const]}", flush=True)
 
-    def batch(paths):
-        cols = zip(*(features(*load_pair(p)) for p in paths))
-        return tuple(jnp.asarray(np.stack(c)) for c in cols)
+    def batch(pairs):
+        cols = zip(*(features(*p) for p in pairs))
+        return tuple(jnp.stack(c) for c in cols)
 
     project = (make_projection(static, stats, args.conserve_q_width)
                if args.conserve_q_width is not None else None)
@@ -467,7 +483,8 @@ def main(argv=None):
     if first == 0 and progress is None:
         order = np.random.default_rng([args.seed, 0]).permutation(len(train))
         # compiled: op by op it holds far more memory than a training step
-        grads = eqx.filter_jit(eqx.filter_grad(loss_of))(model, *batch([train[i] for i in order[:args.batch_size]]))
+        grads = eqx.filter_jit(eqx.filter_grad(loss_of))(model, *batch(
+            [load_pair(train[i]) for i in order[:args.batch_size]]))
         assert_no_inert(named_leaves(grads))
         require_finite(grads, "gradient at step one")
         print(f"[GRADCHECK] {len(named_leaves(grads))} trainable leaves, "
@@ -482,9 +499,9 @@ def main(argv=None):
         losses = (list(np.asarray(progress["losses"])[: -(-start // args.batch_size)])
                   if progress is not None else [])
         firsts = range(start, len(train), args.batch_size)
-        for s, b in zip(firsts, prefetch(
-                lambda s: batch([train[i] for i in order[s:s + args.batch_size]]), firsts)):
-            model, opt_state, loss = step(model, opt_state, *b)
+        for s, pairs in zip(firsts, prefetch(
+                lambda s: [load_pair(train[i]) for i in order[s:s + args.batch_size]], firsts)):
+            model, opt_state, loss = step(model, opt_state, *batch(pairs))
             losses.append(float(loss))
             if not np.isfinite(losses[-1]):
                 raise SystemExit(f"non-finite loss at epoch {epoch} step {len(losses) - 1}")
@@ -497,7 +514,8 @@ def main(argv=None):
                          global_step=np.asarray(global_step), order=order, rng_state=rng_state)
                 p["losses"][:len(losses)] = losses
                 save_checkpoint((model, opt_state, p), partial)
-        by_dir = {str(d): [float(validate(model, *batch([p]))) for p in split[d]["validation"]]
+        by_dir = {str(d): [float(validate(model, *batch([p])))
+                           for p in prefetch(load_pair, split[d]["validation"])]
                   for d in dirs}
         row = {"epoch": epoch, "train_loss": float(np.mean(losses)),
                "validation_loss": (float(np.mean(sum(by_dir.values(), []))) if val else None),
