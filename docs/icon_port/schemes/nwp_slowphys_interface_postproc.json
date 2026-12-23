@@ -30,7 +30,7 @@
    "oracle_match": false,
    "differentiable": false,
    "tested": false,
-   "note": "not applicable - configuration only, no arithmetic: CASE (1) calls the Koehler-scheme initialiser (converted with scheme nwp_cloud_cover, rows cldcov_koe_init / cldcov_koe_public_init); the other schemes copy icldscheme, clc_diag and q_crit into cloud_cover_config; OpenACC guards."
+   "note": "not applicable - configuration only, no arithmetic in this routine: CASE (1) calls nwp_cldcov_koe_driver_init (mo_nwp_cldcov_koe_driver.f90, not a file of this scheme); the other schemes copy icldscheme, clc_diag and q_crit into cloud_cover_config; OpenACC guards."
   },
   {
    "file": "src/atm_phy_nwp/mo_nwp_cldcov_interface.f90",

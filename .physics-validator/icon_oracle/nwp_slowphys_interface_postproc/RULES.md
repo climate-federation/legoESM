@@ -118,9 +118,12 @@ sources in `meta.json`; 0.9 MB in total. Arrays [column, level], level 0 = model
   `z_ddspeed` 0 / 0.7 / 2.0, equal 850 and 950 hPa winds (`k850 = k950 = 2`), |tendency| = cap and its two
   neighbours, top-level 0.4 (x 0.125 = 0.05), +0.0 and -0.0 columns, a full-level height of exactly 20000 m,
   `nshift_total = 3`, `qc_tot + qi_tot = zcldlim`, `qv_tot = 0.1 qv` (found by search), zeros of opposite sign
-  at the three running maxima and a `qc_tot = -0.0` column in the limiter (vote R10), one arm per static
-  switch (`inwp_turb` 0 / 1, `inwp_gscp` 1 / 8, `ldetrain_conv_prec`, the lightning flags, `kstart_moist` 1 / 3 / 4 / 5 / 6 / 44).
-  Synthetic stress, not climate.
+  at the three running maxima and a `qc_tot = -0.0` column in the limiter (vote R10). Synthetic stress, not
+  climate.
+- Static switches, over all fixtures (`meta.json`): `inwp_turb` 0 (realistic, `conv_pre_tb_l137_turb0`) and 1;
+  `inwp_gscp` 1 and 8, `ldetrain_conv_prec` on (both only in the synthetic SBM fixtures); the lightning flags
+  off and on (on in `conv_post_tb_stress` and two synthetic fixtures); `kstart_moist` 1 and 4 (synthetic), 3, 5,
+  6 and 44 (realistic); `nshift_total` 0 and 3 (synthetic).
 - No NaN or Inf inputs: ICON defines no handling for them here. The only NaN the oracle receives sits in array
   slots ICON must not read (rain / snow flux above the surface level); every output cell ICON writes is
   asserted finite, and the unwritten cells of O6 are asserted to be exactly the NaN cells.
@@ -227,7 +230,7 @@ Round 2, decisions that came up while the harness was written and reviewed (prom
 | R7 | default double precision only, mixed precision UNCOVERED (A) or a mixed-precision arm now (B) | A | A | A | A |
 | R8 | zero resets conv :349-362: add to the oracle (A) or record "already in the repo seam" (B) | B | B | B | B |
 | R9 | `tfac = foealfcu(T)`: compile again here (A) or "replaced by repo `_ifs_thermo.foealfcu`" (B) | B | B | B | B |
-| R10 | signed-zero pairs at the MIN / MAX sites that can receive them: add cells and rebank (A) or state "unobservable on the bank" (B) | A | no answer (HTTP 429, repeated attempts) | A | A |
+| R10 | signed-zero pairs at the MIN / MAX sites that can receive them: add cells and rebank (A) or state "unobservable on the bank" (B) | A | A (answered after the cells were banked; HTTP 429 before) | A | A |
 
 Decisions named by the voters and taken over without a separate vote because they were forced by the method
 (all three agreed in substance): constants only from the compiled `mo_physical_constants`; conv :188-192
@@ -242,7 +245,17 @@ extracted verbatim; the index guards O9; `nwp_cldcov_init` classified as configu
 | 3 | 60f9cc96f1 | FIX: 3 of the round-2 items incomplete + 2 statements in this file (job 11922751) | no answer (HTTP 429); the Gemini stand-in failed too (job 11922753, 403 permission denied) | all acted on, see below |
 | 4 | 8bd474e6dd | FIX: round 3 resolved, 2 new (job 11922770) | no answer (HTTP 429) | both acted on, see below |
 | 5 | d3d17e305d | FIX: round 4 resolved, 2 statements of this file wrong (job 11922779) | no answer (HTTP 429) | both corrected, see below |
-| 6 | the commit that adds this row | see HANDOFF | no answer (HTTP 429) | |
+| 6 | fbda3b1c13 | FIX: round 5 resolved, 2 wordings wrong (job 11922791) | SHIP on the one entry it saw (cloud cover), see below | both wordings corrected in the commit that adds this row; NOT re-reviewed |
+
+Review status at the end of stage A: NOT CONVERGED within the six rounds the brief allows. Codex said FIX in
+every round; the item count went 6, 10, 5, 2, 2, 2, and since round 4 every item is a statement of this file or
+of the routine-table notes, not the oracle, the fixtures or a gate ("The reviewed span boundaries, wrapper
+argument order, kinds, ranks, initialization and execution order otherwise agree with ICON", round 1; "The
+banked job's comparison, coverage and census summaries agree with its log", round 3). GLM reviewed only the
+cloud-cover entry of the wrapper (SHIP); its three remarks concerned lines the excerpt did not show
+(`IMPLICIT NONE` is at `oracle_wrapper.f90:20`; `nproma` and the tracer indices come from `stubs.f90`; ICON
+declares `qv`, `qc`, `qi` INTENT(IN) at cldcov :524-527). It confirmed that "reset, then check, with the
+scheme output passed in" equals ICON's "reset, scheme, check" (disjoint level sets).
 
 Codex round 1, each finding measured before acting:
 
@@ -305,6 +318,13 @@ Codex round 5 (on d3d17e305d; "Both round-4 findings are resolved"), each checke
 2. OPEN FOR COORDINATOR 7 said the 273.15 / 273.16 K difference of the liquid fraction is recorded in
    `icon_cloud_cover.py`. It is not; the item now states it as an unmeasured finding.
 
+Codex round 6 (on fbda3b1c13; "Both round-5 findings are resolved"):
+
+1. The Fixtures section listed the arms of the static switches under the synthetic columns although several
+   are realistic fixtures. Now a separate bullet that says which is which (read from `meta.json`).
+2. The routine note of `nwp_cldcov_init` said CASE (1) calls the converted Koehler initialisers. It calls
+   `nwp_cldcov_koe_driver_init` (mo_nwp_cldcov_koe_driver.f90, not one of this scheme's files). Note corrected.
+
 ## OPEN FOR COORDINATOR
 
 1. Constant-pressure against constant-volume heating. ICON's interface returns `ddt_temp_pconv` multiplied by
@@ -330,11 +350,11 @@ Codex round 5 (on d3d17e305d; "Both round-4 findings are resolved"), each checke
    repo's lane seam `icon_cloud_cover.koe_liquid_fraction` ramps between `T_freeze - 38` = 235.15 K and
    273.15 K. I found no measurement of that 0.01 K shift against ICON (the numbers in `icon_cloud_cover.py`
    :740-742 compare the smooth and the hard form of the repo's own function; codex round 5).
-8. GLM answered both vote rounds Q1-Q12 and R1-R9 but was rate-limited (HTTP 429) for vote R10 and for the
-   harness review (about ten attempts in all over roughly an hour, thirteen agents sharing the quota). R10 is decided
-   2 of 3 (Claude and codex agree). The harness therefore has codex's review only: the stage-B agent should
-   ask GLM to review `oracle_wrapper.f90` and `run_oracle.py` once the quota allows, or the coordinator may
-   prefer the Gemini reviewer (`review.sbatch agy`).
+8. Review of the harness is not converged (see "Review status" above): codex FIX in all six rounds, the last
+   three on wording only; GLM was rate-limited (HTTP 429, about ten attempts over roughly an hour, thirteen
+   agents sharing the quota) and reviewed only the cloud-cover entry (SHIP); the Gemini reviewer failed with a
+   permission error (job 11922753). Stage B should have GLM read `oracle_wrapper.f90` (convection and SSO
+   entries) and `run_oracle.py` once the quota allows, and may ask codex for a verdict on the final text.
 
 ## HANDOFF
 
@@ -362,10 +382,9 @@ Done, with the proof:
   `RESULT compare fix_oracle vs fix_r8: 364/364 items (arrays of 36 files + meta.json) BITWISE equal`,
   `RESULT compare fix_oracle vs fixtures: 364/364 items (arrays of 36 files + meta.json) BITWISE equal`,
   `SLOWPHYS_ORACLE_JOB_DONE`. Later commits change RULES.md and the routine-table notes only.
-- Review: codex five rounds on the harness (FIX each time, with fewer and smaller items; every item acted on,
-  Review record above); round 6 on the documentation: see the last line of this section. GLM voted in both
-  vote rounds but could not be reached for R10 and for the harness review (HTTP 429 throughout); the Gemini
-  stand-in failed with a permission error (job 11922753).
+- Review: NOT CONVERGED in the six rounds allowed. Codex: FIX in each (6, 10, 5, 2, 2, 2 items; every item
+  acted on; rounds 4 to 6 found wording of this file only, the last two items are corrected but not
+  re-reviewed). GLM: all three vote rounds, and SHIP on the one wrapper entry it could be shown (rate limit).
 
 Next (stage B, hard port; nothing of it exists yet):
 
@@ -382,11 +401,8 @@ Next (stage B, hard port; nothing of it exists yet):
    `banked/minmax_sites.txt` and shows on the bank at four sites (signed zeros).
 4. A one-site mutant must make the comparison fail.
 
-Open votes: none. Decided 2 of 3 with GLM silent: R10. Harness review by GLM is missing (rate limit); codex
-did the review rounds listed above.
+Open votes: none (22 decisions, all three voters on each; tables above).
 
 OPEN FOR COORDINATOR: the eight items of the section above (cp against cv heating; SBM branch; `nwp_con_gust`
 shared with `nwp_util_phys`; the SSO record D7; gw :219-231 not ported; `vct_a` as an input; the 0.01 K shift of
-the lane's liquid fraction; GLM's missing harness review).
-
-Codex round 6: ROUND6_VERDICT
+the lane's liquid fraction; the review that did not converge).
