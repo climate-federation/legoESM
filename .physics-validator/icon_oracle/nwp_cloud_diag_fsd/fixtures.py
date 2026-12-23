@@ -128,6 +128,14 @@ def cd_tie_inputs_ok(a):
     return rows
 
 
+def _seq_sum(qc, qi):
+    """(s + qc) + qi level after level, as mo_fsd.f90:136 accumulates qsum_col."""
+    s = 0.0
+    for a, b in zip(qc, qi):
+        s = s + a + b
+    return s
+
+
 def fsd_arrays(seed=21):
     """calculate_fsd_mod inputs with cells on both sides of every threshold and exact
     ties on the direct-input thresholds (vote A13)."""
@@ -167,12 +175,20 @@ def fsd_arrays(seed=21):
     qc_tot[3, 5], qi_tot[3, 9] = 2.0e-8, 3.0e-8
     qx_conv[3, :] = 1.0e-6
     cc[3, 5], cc[3, 9] = 0.4, 0.97
-    # columns 5-7: every level ice-cloudy, condensate growing by 4.5 decades downward, so the
-    # top-down column sum (mo_fsd.f90:136) and the bottom-up one differ by several ulp (vote C1)
+    # columns 5-7 (vote C1): every level ice-cloudy, condensate growing by 4.5 decades downward,
+    # redrawn until the top-down column sum (mo_fsd.f90:136) and the bottom-up one differ by at
+    # least 2 ulp; qx_conv is 5-90 % of the column sum, so the detrainment ratio is of order one
+    # in every cell and the order of the sum can reach fsd
     for c in (5, 6, 7):
-        qi_tot[c] = 10.0 ** np.linspace(-7.5, -3.0, L) * rng.uniform(0.5, 1.5, L)
-        qc_tot[c] = qi_tot[c] * rng.uniform(0.2, 3.0, L)
-        qx_conv[c] = (qc_tot[c] + qi_tot[c]) * rng.uniform(0.05, 0.5, L)
+        for _ in range(200):
+            qi_tot[c] = 10.0 ** np.linspace(-7.5, -3.0, L) * rng.uniform(0.5, 1.5, L)
+            qc_tot[c] = qi_tot[c] * rng.uniform(0.2, 3.0, L)
+            down = _seq_sum(qc_tot[c], qi_tot[c])
+            if abs(down - _seq_sum(qc_tot[c, ::-1], qi_tot[c, ::-1])) >= 2.0 * np.spacing(down):
+                break
+        else:
+            raise RuntimeError("no order-sensitive column found")
+        qx_conv[c] = down * rng.uniform(0.05, 0.9, L)
         cc[c] = rng.uniform(0.01, 0.9, L)
         strato[c] = 0
     return dict(deltaz=deltaz, qv=qv, qi=qi, cc_tot=cc, qv_tot=qv_tot, qc_tot=qc_tot, qi_tot=qi_tot,

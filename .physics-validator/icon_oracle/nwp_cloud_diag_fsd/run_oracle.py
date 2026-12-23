@@ -178,7 +178,8 @@ def cmd_fixtures(lib, out_dir):
     if any(order[k]["below"] > 0 for k in order if k.startswith("154 MAX")):
         bad.append("negative qx_conv / qsum_col: NaN under **0.4, outside the domain ICON defines (vote A12)")
     base, flipped = np.load(out_dir / "fsd_base.npz"), np.load(out_dir / "fsd_flipped.npz")
-    assert same(base["in_qc_tot"], flipped["in_qc_tot"][:, ::-1])
+    for k in (k for k in base.files if k.startswith("in_")):       # same cells, levels reversed, nothing else
+        assert same(base[k], flipped[k][:, ::-1] if base[k].ndim == 2 else flipped[k]), k
     moved = int((base["out_fsd"] != flipped["out_fsd"][:, ::-1]).sum())
     print(f"RESULT order: {moved} of {base['out_fsd'].size} fsd cells differ between fsd_base and fsd_flipped "
           "(levels reversed back): the qsum_col accumulation order reaches the output")
