@@ -59,7 +59,7 @@ Block by block, with what the oracle compiles (`extract.py` copies these line ra
 |---|---|---|
 | O1 | ICON lines that sit in modules which cannot be compiled (they USE the patch, the NWP state types, ART, mtime) | `extract.py`: the sha256 of each ICON file is pinned; the line ranges of the table above are written byte for byte to `*.inc`; `nwp_cldcov_sanity_check`, `nwp_con_gust` and the PARAMETER line `zcldlim` (mo_atm_phy_nwp_config.f90:256) go verbatim into module `slowphys_icon_x`; the sha256 of every span is in `banked/extract_manifest.txt` (vote Q5) |
 | O2 | framework objects the lines refer to (`p_prog%w`, `prm_diag%tot_cld`, `atm_phy_nwp_config(jg)%inwp_gscp`, `kstart_moist(jg)`, `vct_a`, `p_patch%nshift_total`, tracer indices) | `stubs.f90`: derived types with ICON's component names and declared kinds, ALLOCATABLE storage only, no arithmetic. One block (`jb = 1`), one domain (`jg = 1`), `i_startidx = 1`, `i_endidx = nproma = ncol`. Arrays are (column, level, block[, tracer]); tracer slots qv, qc, qi, qr, qs = 1..5 (vote R3) |
-| O3 | `oracle_wrapper.f90` | five BIND(C) entries. It declares locals with ICON's names and kinds, copies the C arrays into the stubs and back, sets the loop bounds, and `#include`s the spans in ICON's execution order. It types no arithmetic |
+| O3 | `oracle_wrapper.f90` | five BIND(C) entries plus `oracle_constants`. It declares locals with ICON's names and kinds, copies the C arrays into the stubs and back, sets the loop bounds, and `#include`s the spans in ICON's execution order. It types no arithmetic |
 | O4 | real ICON modules compiled whole | `mo_kind`, `mo_granules_kind`, `mo_granules_phys`, `mo_physical_constants` (constants `grav`, `alf`, `alv`, `als`, `cvd`, `cpd`, `tmelt`, `rd`) |
 | O5 | `set_acc_host_or_device` (called by the sanity check) | the shim of the sso_cosmo oracle, `../sso_cosmo/shims/mo_fortran_tools.f90`, reused, not copied (vote Q6) |
 | O6 | cells ICON's lines never write | the Python driver prefills every pure output with NaN and asserts the exact set of NaN cells afterwards (vote Q7). Unwritten by ICON: `z_dtdt_sv` above `kstart_moist` (never read: the post-processing loops start at `kstart_moist`), `z_qhfl` / `z_shfl` at levels 1..nlev (only level nlev+1 is set). INOUT state gets seeded "before" values banked as inputs, and the driver asserts what must stay untouched (vote R2): everything above `kstart_moist` in `ddt_temp_pconv` and the tracer tendencies; the qv, qr, qs tendency slots outside the SBM branch; the running maxima when their flag is off |
@@ -75,7 +75,7 @@ revises it on the first counterexample. The graupel table (`../graupel_1mom/port
 
 | id | Fortran pattern | guard | JAX emission |
 |---|---|---|---|
-| S1 | `MAX(0._wp, x)`, `MIN(1._wp, x)`, `MIN(0._wp, x)`, `MAX(zcldlim, s)`, `MIN(ssolim(jk), ABS(x))`, `MAX(a_max, a)`: 18 sites | gfortran 10.2 -O0 emits one `minsd` / `maxsd` per site; which Fortran operand is the destination differs per site and decides the result on a tie (+0 against -0) and for NaN. `banked/minmax_sites.txt` is the disassembly of all 18 sites of the banked library | `icon_switches.fmin_gf10 / fmax_gf10(p, q)` with `p` read per site from that listing. The fixtures contain exact ties at every site (census below), so a wrong order shows |
+| S1 | `MAX(0._wp, x)`, `MIN(1._wp, x)`, `MIN(0._wp, x)`, `MAX(zcldlim, s)`, `MIN(ssolim(jk), ABS(x))`, `MAX(a_max, a)`: 18 sites | gfortran 10.2 -O0 emits one `minsd` / `maxsd` per site; which Fortran operand is the destination differs per site. The order changes the result ONLY on a (+0, -0) pair or a NaN; a tie of equal non-zero values gives the same bits either way (codex round 2). `banked/minmax_sites.txt` is the disassembly of all 18 sites of the banked library | `icon_switches.fmin_gf10 / fmax_gf10(p, q)` with `p` read per site from that listing. Observable on the bank at four sites only, where finite inputs can produce a signed-zero pair (vote R10): the liquid clip :555 returns +0.0 for an argument of -0.0 (`cldcov_synth` column 13, cloud kept, 17 cells), i.e. `p = x`, and the running maxima return the NEW value on a zero tie (`conv_post_synth`: `MAX(-0.0, +0.0) = +0.0` for lpi and lfd, `MAX(+0.0, -0.0) = -0.0` for mlpi), i.e. `p` = the stored maximum. At the other 14 sites no finite input gives such a pair (differences of finite numbers and `ABS` never return -0.0; codex found no further site), so there the order is read from the disassembly and has no effect on finite data |
 | S2 | `SIGN(MIN(lim, ABS(x)), x)` | real(8); SIGN copies the sign bit, also of -0.0 | `jnp.copysign(fmin(...), x)`. Banked evidence: `sso_synth_low` column 1 (all inputs -0.0) returns -0.0 in every cell, column 0 (+0.0) returns +0.0 |
 | S3 | `0.05_vp*EXP(-1.e-4_vp*(zf-20000._vp))` | real(8) at -O0 calls glibc `exp`; `zf` depends on the static vertical grid only | glibc `exp` hook for the bitwise comparison; no smoothing (static geometry, RULE 5 out of scope) |
 | S4 | `- 4.79846_wp*1.e-5_wp` | product of two literals, folded as one IEEE product | emit `-(4.79846 * 1.0e-5)`, not the literal -4.79846e-5: the banked value is -4.798460000000001e-05 (`conv_pre_tb_l137_turb0`, `out_z_qhfl`) |
@@ -108,7 +108,7 @@ sources in `meta.json`; 0.9 MB in total. Arrays [column, level], level 0 = model
   factors 1 and 8), all 13 fixtures of `gwd_wms/banked/fixtures`, and `cloud_cover/banked/fixtures`
   (koe_base at `kstart_moist` 1 and 5, cosmo_base, simple_gridscale, 32 x 14).
 - What those banks lack is built by `run_oracle.py` and banked as input: `rho = p / (rd T)`, `k850` by the rule of
-  mo_nwp_phy_init.f90:1366-1386, `t_2m = T(lowest level) + seeded offset in [-3, 3] K`, seeded `w` and
+  mo_nwp_phy_init.f90:1368-1387, `t_2m = T(lowest level) + seeded offset in [-3, 3] K`, seeded `w` and
   radiation / turbulence tendencies, `vct_a` = the SSO fixture's own half-level heights
   (`top ((ke - i) / ke)**expo`, 75 km and 1.8 for 90 levels, 30 km and 1.5 for 60; checked against the bank's
   full-level geopotential), seeded "before" values of INOUT state.
@@ -117,7 +117,8 @@ sources in `meta.json`; 0.9 MB in total. Arrays [column, level], level 0 = model
   `wfac` sum exactly 0, ice tendency 0 and -0.0, `convfac` factors 0 / inside (0, 1) / product exactly 1,
   `z_ddspeed` 0 / 0.7 / 2.0, equal 850 and 950 hPa winds (`k850 = k950 = 2`), |tendency| = cap and its two
   neighbours, top-level 0.4 (x 0.125 = 0.05), +0.0 and -0.0 columns, a full-level height of exactly 20000 m,
-  `nshift_total = 3`, `qc_tot + qi_tot = zcldlim`, `qv_tot = 0.1 qv` (found by search), one arm per static
+  `nshift_total = 3`, `qc_tot + qi_tot = zcldlim`, `qv_tot = 0.1 qv` (found by search), zeros of opposite sign
+  at the three running maxima and a `qc_tot = -0.0` column in the limiter (vote R10), one arm per static
   switch (`inwp_turb` 0 / 1, `inwp_gscp` 1 / 8, `ldetrain_conv_prec`, the lightning flags, `kstart_moist` 1 / 3 / 4 / 5 / 6 / 44).
   Synthetic stress, not climate.
 - No NaN or Inf inputs: ICON defines no handling for them here. The only NaN the oracle receives sits in array
@@ -136,26 +137,29 @@ All jobs: gfortran 10.2.0, glibc 2.28, Xeon Gold 6226R; logs in
 | job | commit | what it shows |
 |---|---|---|
 | 11922633 | 70eb8b6210 | first build; 363/363 arrays bitwise between the builds |
-| 11922680 | d50990cede | the run that was banked (node g207), after review round 1 |
-| 11922685 | a797bd1270 | the banking commit, rebuilt and rerun on another node (g064) |
+| 11922680 | d50990cede | after review round 1; first bank |
+| 11922685 | a797bd1270 | that bank rebuilt on another node (g064 against g207): 364/364 items bitwise against the committed files |
+| 11922733 | b6c874499f | after review round 2 and vote R10 (signed-zero cells): THE BANKED RUN (node g207) |
+| see HANDOFF | the commit that banks it | rebuild against the committed bank |
 
-Decisive lines of job 11922685:
+Decisive lines of job 11922733 (the banked run):
 
 - `RESULT fixtures .../fix_oracle: 36 calls banked, 0.91 MB; problems: none`
 - `RESULT compare fix_oracle vs fix_r8: 364/364 items (arrays of 36 files + meta.json) BITWISE equal`.
   The `-fdefault-real-8` library is byte-identical to the oracle library (`banked/manifest.txt`: `lib_oracle`
-  and `lib_r8` have the same sha256 d08dd5cd1b40...), i.e. no literal in the compiled code lacks a kind suffix.
+  and `lib_r8` have the same sha256 d08dd5cd1b40...): the flag changes no generated code. (The compiled
+  `mo_kind.f90:111-112` does hold two unsuffixed `1.0` PARAMETERs, in an inquiry function nothing calls.)
 - `RESULT compare fix_oracle vs fix_cov: 364/364 items ... BITWISE equal`
-- `RESULT compare fix_oracle vs fixtures: 364/364 items ... BITWISE equal` (fresh run against the committed bank)
-- `RESULT negative control: compare fails on one flipped bit: conv_post_synth.npz out_con_gust: NOT bitwise`
+- `RESULT negative control: compare fails on exactly the flipped array: RESULT compare fix_oracle vs fix_flip:
+  363/364 items (arrays of 36 files + meta.json) NOT bitwise`
 - `RESULT gwd span vs gwd_wms bank (out_tenu_post / out_tenv_post): 26/26 arrays bitwise equal`: lines gw :255-277,
   extracted here by script, applied to the raw tendencies of the 13 fixtures of the earlier gwd_wms bank, give
   that bank's post-processed tendencies. `ifs_wms.wms_drag` was matched bitwise against those (inventory row
   `gwdrag_wms`), so the non-orographic factor and cap are already ported and are not converted again.
-- `RESULT census fix_oracle: 34 sites; sites with an arm never taken: none` (`banked/census.txt`)
+- `RESULT census fix_oracle: 38 sites (expected 38); sites with an arm never taken: none` (`banked/census.txt`)
 - `RESULT coverage total: 0 uncovered lines / source branches in the extracted ICON code` (`banked/coverage.txt`)
 
-Size of the effects on the realistic fixtures (job 11922680 bank, read with numpy): the ice-to-liquid
+Size of the effects on the realistic fixtures (numpy on the bank; these fixtures are identical in jobs 11922680 and 11922733): the ice-to-liquid
 re-partition changes 12 of 512 cells (convection bank L32), 3 of 685 (L137), 10 of 96 (STRESS); the SSO cap
 changes 8 (l90_default) and 21 (l90_strong) of 1260 u-tendency cells at factor 1, none on 60 levels (top at
 30 km); the sanity check changes `qc_tot` in 22 of 448 cells after the Koehler scheme and 106 of 384 after the
@@ -165,14 +169,16 @@ COSMO scheme and removes the cover in 18 and 98 cells.
 
 Not reached by any fixture, therefore neither "passing" nor banked:
 
-- Every line and source branch of the extracted ICON code is executed (gcov, job 11922685). gcov reports
+- Every line and source branch of the extracted ICON code is executed (gcov, job 11922733). gcov reports
   untaken branches only on two header lines of `nwp_cldcov_sanity_check` (`slowphys_icon_x.f90:27-28`); these
   are gfortran's own branches for the assumed-shape dummies, not branches of the source.
 - `__MIXED_PRECISION` builds (`vp` = single for `ddt_temp_pconv`, the SSO / GWD tendencies, `ssolim`,
   `ddt_temp_dyn`): the oracle is ICON's default double-precision build (vote R7).
 - Partial blocks (`i_startidx > 1` or `i_endidx < nproma`), more than one block or domain, OpenACC. In ICON the
-  zeroing above `kstart_moist` at conv :311-318 runs over `1..nproma`, every other loop over
-  `i_startidx..i_endidx`; a JAX kernel has no padding columns (vote R1).
+  zeroing above `kstart_moist` at conv :311-318 runs over `1..nproma` (so does the reset :353-361, which is
+  not in the oracle and stops at level nlev, leaving the surface slot of the two flux profiles to cumastrn),
+  every other loop over `i_startidx..i_endidx`; a JAX kernel has no padding columns (vote R1).
+- The operand order of 14 of the 18 MIN / MAX sites: no finite input distinguishes it (rule S1).
 - `inwp_turb` values other than 0 and 1 (all of them take the same `CASE DEFAULT`).
 - Tracer index layouts other than qv, qc, qi, qr, qs = 1..5.
 - NaN and Inf inputs; `mtop_con` outside 1..nlev in a re-partitioning column and `k850`, `k950` outside
@@ -211,8 +217,9 @@ Round 2, decisions that came up while the harness was written and reviewed (prom
 | R5 | negative control of the comparison in the build job (A) or none (B) | A | A | A | A |
 | R6 | lightning switches as two flags (A) or emulated `SIZE()` test (B) | A | A | A | A |
 | R7 | default double precision only, mixed precision UNCOVERED (A) or a mixed-precision arm now (B) | A | A | A | A |
-| R8 | zero resets conv :349-362: add to the oracle (A) or record "already in the repo seam" (B) | B | B | pending | B (2 of 3 so far) |
-| R9 | `tfac = foealfcu(T)`: compile again here (A) or "replaced by repo `_ifs_thermo.foealfcu`" (B) | B | B | pending | B (2 of 3 so far) |
+| R8 | zero resets conv :349-362: add to the oracle (A) or record "already in the repo seam" (B) | B | B | B | B |
+| R9 | `tfac = foealfcu(T)`: compile again here (A) or "replaced by repo `_ifs_thermo.foealfcu`" (B) | B | B | B | B |
+| R10 | signed-zero pairs at the MIN / MAX sites that can receive them: add cells and rebank (A) or state "unobservable on the bank" (B) | A | no answer (HTTP 429, 4 attempts) | A | A |
 
 Decisions named by the voters and taken over without a separate vote because they were forced by the method
 (all three agreed in substance): constants only from the compiled `mo_physical_constants`; conv :188-192
@@ -222,8 +229,9 @@ extracted verbatim; the index guards O9; `nwp_cldcov_init` classified as configu
 
 | round | commit | codex | GLM | outcome |
 |---|---|---|---|---|
-| 1 | 70eb8b6210 | FIX, 6 findings (job 11922635) | rate-limited (HTTP 429), no answer | see below |
-| 2 | (the commit that adds this file) | pending | pending | |
+| 1 | 70eb8b6210 | FIX, 6 findings (job 11922635) | no answer (HTTP 429) | all six acted on, see below |
+| 2 | b0ffb55543 | FIX, 2 of the 6 half done + 8 new (job 11922714) | no answer (HTTP 429) | all acted on, see below |
+| 3 | see HANDOFF | see HANDOFF | see HANDOFF | |
 
 Codex round 1, each finding measured before acting:
 
@@ -241,6 +249,22 @@ Codex round 1, each finding measured before acting:
 5. "`compare` ignores meta.json." Adopted.
 6. "gcov failures are swallowed and an empty coverage report passes." Adopted: gcov errors, a span without an
    executed line, a never-executed line or an untaken source branch fail the job.
+
+Codex round 2 (on b0ffb55543), each measured:
+
+1. meta.json was compared after decoding, so `True` equals `1`. Adopted: bytes.
+2. gcov's `=====` lines were not counted as uncovered. Adopted.
+3. Rule S1 claimed that ties expose the operand order. Wrong for equal non-zero values: only a (+0, -0) pair or
+   a NaN does. Rule rewritten; vote R10 added signed-zero cells; the banked outputs now show the order at the
+   four sites that can receive such a pair.
+4. "five BIND(C) entries": six with `oracle_constants`. Corrected.
+5. The 850 hPa index rule was cited as mo_nwp_phy_init.f90:1366-1386; the loop and its floor are :1368-1387. Corrected.
+6. "identical libraries, so no literal lacks a kind suffix" overclaimed (`mo_kind.f90:111-112`). Statement narrowed.
+7. The partial-block note missed the second full-width loop conv :353-361. Added.
+8. The routine note of `nwp_cldcov_init` attributed `icldscheme`, `clc_diag`, `q_crit` to the repo's
+   `IconCloudCoverConfig`; grep finds none of them there. Note corrected.
+9. The negative control accepted any failure of the comparison, also a crash. Adopted: exactly the planted line.
+10. An empty census passed. Adopted: the site count is fixed (38).
 
 ## OPEN FOR COORDINATOR
 
@@ -265,8 +289,11 @@ Codex round 1, each finding measured before acting:
 7. `nwp_cldcov` :273: the lane seam `icon_cloud_cover.koe_liquid_fraction` (smooth, 273.15-based) and the
    converted `_ifs_thermo.foealfcu` (bitwise ICON, 273.16-based) are two forms of the same input; the
    difference is recorded in `icon_cloud_cover.py`. Nothing changed here.
-8. GLM was rate-limited (HTTP 429) during part of this stage; see the vote and review tables for what it
-   answered.
+8. GLM answered both vote rounds Q1-Q12 and R1-R9 but was rate-limited (HTTP 429) for vote R10 and for the
+   harness review (4 and 5 attempts over about 40 minutes, thirteen agents sharing the quota). R10 is decided
+   2 of 3 (Claude and codex agree). The harness therefore has codex's review only: the stage-B agent should
+   ask GLM to review `oracle_wrapper.f90` and `run_oracle.py` once the quota allows, or the coordinator may
+   prefer the Gemini reviewer (`review.sbatch agy`).
 
 ## HANDOFF
 

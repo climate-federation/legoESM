@@ -1,0 +1,12 @@
+worktree_sha b6c874499f544a6cdfb9507e41e353fb7c308d9d
+icon_sha 7de853356c97db40d9f57105c58e72c3bf822cb0
+GNU Fortran (GCC) 10.2.0
+flags_oracle -O0 -ffp-contract=off
+flags_r8 -O0 -ffp-contract=off -fdefault-real-8
+flags_cov -O0 -ffp-contract=off --coverage
+glibc ldd (GNU libc) 2.28
+cpu Intel(R) Xeon(R) Gold 6226R CPU @ 2.90GHz node g207
+python 3.11.15 numpy 2.4.3
+lib_oracle d08dd5cd1b404b5fb46455bfc8b1feeea505281ffdf8b6a85fedfbc7aa4c8d30
+lib_r8 d08dd5cd1b404b5fb46455bfc8b1feeea505281ffdf8b6a85fedfbc7aa4c8d30
+lib_cov 6db7ce81845970a234e63897cf4e5c2902bdcbc45308608e1edb1458bd788cb7
