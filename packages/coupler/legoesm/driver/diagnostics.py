@@ -1538,11 +1538,9 @@ class DiagnosticCollector:
             # pipeline exposes separate downwelling surface fluxes.
 
             # Cloud-ice path (clivi), condensed-water path (clwvi) and total
-            # cloud cover (clt).  CMIP convention: clivi = column-integrated
-            # frozen condensate that is RADIATIVELY ACTIVE (here cloud ice
-            # only — see the q_frozen block below); clwvi = that plus the
-            # liquid path.  Earlier code hardcoded clivi=0 (a warm-rain-era
-            # placeholder) which threw away all model ice; the fix then
+            # cloud cover (clt).  clivi = column-integrated cloud ice (see the
+            # q_frozen block below); clwvi = that plus the liquid path.
+            # Earlier code hardcoded clivi=0 (a warm-rain-era placeholder) which threw away all model ice; the fix then
             # over-corrected by summing q_i+q_s+q_g.
             # clt is a random-overlap approximation of a soft layer cloud
             # fraction (sigmoid on total condensate) — useful for spatial
@@ -1554,30 +1552,23 @@ class DiagnosticCollector:
                 )
                 # Frozen condensate path: CLOUD ICE ONLY.
                 #
-                # CMIP6 defines ``clivi`` as the column ice mass, "including
-                # precipitating frozen hydrometeors ONLY IF the precipitating
-                # hydrometeor affects the calculation of radiative transfer in
-                # model".  Radiation here takes cloud ice alone --
-                # ``radiation/integration.py`` reads ``tracers["q_i"]`` (:411)
-                # / tracer slot 3 (:1436) and never receives snow (slot 4) or
-                # graupel (slot 5) -- so snow and graupel are radiatively INERT
-                # and must NOT be reported.
+                # The published path is the cloud-ice tracer alone in EVERY
+                # configuration (user decision 2026-12-23): snow and graupel
+                # tracers are never added.  KNOWN DIFFERENCE: CMIP6
+                # defines ``clivi`` "including precipitating frozen
+                # hydrometeors ONLY IF the precipitating hydrometeor affects
+                # the calculation of radiative transfer in model".  Runs whose
+                # radiation reads snow (``CloudConfig.cam6_snow_in_rad``,
+                # ``radiation='ecrad_ifs'``) therefore publish less than that
+                # definition asks for.  Indicative size, from the PR #1443
+                # checkpoints: snow+graupel were roughly half of
+                # clivi+snow+graupel on lat-lon and ~70% on MPAS.
+                # Observational ice paths differ in whether they include
+                # precipitating ice, so this sets no model bias by itself.
                 #
-                # They previously were, and it is not a small correction:
-                # snow+graupel were roughly half the published clivi on
-                # lat-lon and ~70% on MPAS in this campaign's checkpoints.
-                # (Sizes are indicative only -- observational IWP products
-                # differ in whether they include precipitating ice, so this
-                # does NOT by itself establish the sign of a model bias.)
-                #
-                # If precipitating ice is ever made radiatively active, CMIP6
-                # requires it here -- but NOT by re-summing ``q_s``/``q_g``.
-                # That sum is not even dimensionally valid across schemes: P3
-                # aliases the slot-4/5 tracers to rime MASS and rime VOLUME
-                # (``microphysics/p3.py``), so adding them to a mass mixing
-                # ratio is wrong.  Any future treatment must be SCHEME-AWARE
-                # and carry its own PSD/effective radius, exactly as the
-                # optics would need.
+                # P3 has one ice category, so its ``q_i`` already holds all
+                # ice; its slot-4/5 tracers are rime MASS (part of ``q_i``)
+                # and rime VOLUME (``microphysics/p3.py``), never to be added.
                 q_frozen = q_i
                 if q_frozen is not None:
                     iwp_field = np.asarray(
@@ -2044,7 +2035,7 @@ class DiagnosticCollector:
 
               This is the condensate-floor-inclusive path the albedo/CRE
               investigation needs — the prognostic-only path (the cube-lane
-              :meth:`collect` clwvi/clivi, which integrate q_c+q_i+q_s+q_g)
+              :meth:`collect` clwvi/clivi, which integrate q_c+q_i)
               reads ~0 wherever the coarse grid-mean never saturates.  It is
               NOT a faithful record of what radiation solved with, in exactly
               two respects: this config is stratiform-only
@@ -3133,8 +3124,12 @@ class DiagnosticCollector:
             # change. Keyed on ``_cloud_paths_radiative``, which the native
             # feed sets when it derives the paths from cloud diagnosis.
             # The cube-lane collect() clwvi/clivi integrate the PROGNOSTIC
-            # condensate q_c+q_i+q_s+q_g, never set the flag, and keep the
-            # bare table attrs.
+            # condensate q_c+q_i, never set the flag, and carry
+            # only the ice-only note.
+            _ice_only_note = (
+                "Snow and graupel tracers are excluded even when the run's "
+                "radiation reads snow, where the CMIP6 definition would "
+                "include it.")
             _cloud_notes = {
                 "clwvi": ("DIAGNOSTIC condensed-water path: column integral "
                           "of the grid-mean liquid+ice condensate from the "
@@ -3157,7 +3152,7 @@ class DiagnosticCollector:
                           "thinning factors are excluded."),
                 "clivi": ("DIAGNOSTIC ice water path: the cloud-ice share of "
                           "the clwvi column integral above, with the same "
-                          "inclusions and exclusions."),
+                          "inclusions and exclusions.  " + _ice_only_note),
                 "clt": _CLT_NOTE,
             }
             _notes_on = getattr(self, "_cloud_paths_radiative", False)
@@ -3165,6 +3160,8 @@ class DiagnosticCollector:
             def _attrs_for(var_name):
                 if _notes_on and var_name in _cloud_notes:
                     return {"comment": _cloud_notes[var_name]}
+                if var_name in ("clivi", "clwvi"):
+                    return {"comment": _ice_only_note}
                 return None
 
             for key, arr in data.items():

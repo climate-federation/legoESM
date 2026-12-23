@@ -1403,7 +1403,7 @@ class TestCloudCmorFeed:
         """The "WHICH water path" note is a SEMANTICS statement, not a
         sampling one: a sub-daily MPAS cadence sets no ``cmip_snapshot_vars``
         and must still carry it.  The cube lane (prognostic clwvi, flag never
-        set) must not."""
+        set) carries only the ice-only note."""
         dc, sigma_full = _cloud_collector(mesh)
         f = _base_fields(mesh, sigma_full)
         n = f["p_s"].shape[0]
@@ -1425,7 +1425,11 @@ class TestCloudCmorFeed:
         dc._write_cmip_data(
             {"months": [(0, 1)],
              "field_2d_clwvi": [np.zeros((dc._cmip_nlat, dc._cmip_nlon))],
+             "field_2d_clivi": [np.zeros((dc._cmip_nlat, dc._cmip_nlon))],
              "field_2d_rsut": [np.zeros((dc._cmip_nlat, dc._cmip_nlon))]})
+        ice_only = ("Snow and graupel tracers are excluded even when the "
+                    "run's radiation reads snow")
+        assert ice_only in captured["clivi"]["comment"]
         _c = captured["clwvi"]["comment"]
         assert "DIAGNOSTIC condensed-water path" in _c
         # It must disclose all three ways a reader would misread it: it is
@@ -1436,6 +1440,15 @@ class TestCloudCmorFeed:
         assert "not an optical path" in _c
         assert "NOT necessarily what the radiation solved with" in _c
         assert captured["rsut"] is None      # untouched fields keep table attrs
+
+        captured.clear()
+        dc._cloud_paths_radiative = False    # the collect() lanes
+        dc._write_cmip_data(
+            {"months": [(0, 1)],
+             "field_2d_clwvi": [np.zeros((dc._cmip_nlat, dc._cmip_nlon))],
+             "field_2d_clivi": [np.zeros((dc._cmip_nlat, dc._cmip_nlon))]})
+        for name in ("clivi", "clwvi"):
+            assert captured[name]["comment"].startswith(ice_only)
 
     def test_radiative_floor_visible_with_zero_prognostic_condensate(
             self, mesh):

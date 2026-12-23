@@ -1,23 +1,10 @@
-"""CMOR ``clivi`` must report only the frozen condensate radiation SEES.
+"""CMOR ``clivi`` reports the cloud-ice tracer only, never snow or graupel.
 
-CMIP6 defines ``clivi`` as the column ice mass, "including precipitating frozen
-hydrometeors ONLY IF the precipitating hydrometeor affects the calculation of
-radiative transfer in model". This model's radiation reads cloud ice alone --
-``radiation/integration.py`` takes ``tracers["q_i"]`` / tracer slot 3 and never
-receives snow (slot 4) or graupel (slot 5) -- so snow and graupel are
-radiatively inert here and must not be reported.
-
-They previously were, and it is not a small correction: snow+graupel were
-roughly half the published clivi on lat-lon and ~70% on MPAS in this campaign's
-checkpoints. (Indicative only -- observational IWP products differ in whether
-they include precipitating ice, so the size of any model bias is NOT settled by
-this change; what is settled is that the model was reporting a quantity its own
-radiation never used.)
-
-If snow is ever wired INTO the radiation it becomes radiatively active and
-CMIP6 then requires it here; ``test_snow_is_excluded_only_while_radiation_
-ignores_it`` documents that coupling so the exclusion is revisited rather than
-silently kept.
+User decision 2026-12-23: ice only in every configuration.  CMIP6 asks for
+precipitating ice "ONLY IF the precipitating hydrometeor affects the
+calculation of radiative transfer in model"; runs whose radiation reads snow
+(``CloudConfig.cam6_snow_in_rad``, ``radiation='ecrad_ifs'``) differ from that
+definition, and the NetCDF comment says so.
 """
 from __future__ import annotations
 
@@ -36,32 +23,54 @@ def test_snow_and_graupel_are_not_summed_into_the_ice_path():
     src = inspect.getsource(DiagnosticCollector.collect)
     # The old code looped over (q_i, q_s, q_g) accumulating into q_frozen.
     assert "for q_frz in (q_i, q_s, q_g)" not in src, (
-        "snow and graupel are being summed into clivi again; radiation does "
-        "not see them (integration.py reads tracers['q_i'] only)")
-    assert "q_frozen = q_i" in src, (
+        "snow and graupel are being summed into clivi again")
+    assert "q_frozen = q_i\n" in src, (
         "clivi's frozen path is no longer plain cloud ice")
 
 
-def test_snow_is_excluded_only_while_radiation_ignores_it():
-    """Couple the exclusion to the radiation it is justified by.
+def test_mpas_driver_feed_ignores_snow_and_graupel():
+    """MPAS lane, driver state to published plane: snow and graupel tracers
+    leave clivi/clwvi unchanged, cloud ice does not."""
+    from types import SimpleNamespace as NS
 
-    If radiation ever starts consuming snow, CMIP6 requires snow in clivi and
-    this test goes red, forcing the diagnostic to be revisited instead of
-    silently staying wrong.
-    """
-    import inspect
+    import jax.numpy as jnp
+    import numpy as np
 
-    from legoesm.atmosphere.physics.radiation import integration
+    from legoesm.atmosphere.physics.clouds.config import build_cloud_config
+    from legoesm.driver.model_driver import ModelDriver
+    from legoesm.grids.factory import create_grid
+    from tests.unit.test_mpas_cmip_accumulator_feed import (
+        _as_driver,
+        _make_collector,
+        _synthetic_cell_fields,
+    )
 
-    src = inspect.getsource(integration)
-    # The radiation builds its ice column from q_i / tracer slot 3 only.
-    assert 'tracers["q_i"]' in src or "tracers['q_i']" in src, (
-        "radiation no longer reads q_i by name — re-derive which frozen "
-        "species are radiatively active before trusting clivi")
-    for frozen in ('tracers["q_s"]', 'tracers["q_g"]'):
-        assert frozen not in src, (
-            f"radiation now consumes {frozen}; it is radiatively ACTIVE, so "
-            "CMIP6 requires it in clivi — re-add it there")
+    mesh = create_grid("mpas", 1, lloyd_iterations=1)
+    n = int(mesh.nCells)
+
+    def _run(q_i, q_s, q_g):
+        dc, sigma_full, _ = _make_collector(mesh)
+        dc._cloud_config = build_cloud_config("sundqvist", convective_cloud=False)
+        f = _synthetic_cell_fields(mesh, sigma_full)
+        shape = np.shape(f["T"])
+        tracers = {k: NS(data=jnp.full(shape, v)) for k, v in dict(
+            q_v=1.0e-10, q_c=2.0e-4, q_i=q_i, q_s=q_s, q_g=q_g).items()}
+        driver = _as_driver(NS(
+            state=NS(T=NS(data=f["T"]), p_s=NS(data=f["p_s"]),
+                     u=NS(data=f["u_edge"]), phis=NS(data=f["phis"]),
+                     tracers=tracers),
+            grid=mesh, model=NS(_sfc_diag=None),
+            config=NS(T_ice=260.0, output=NS(clear_sky_diag=True)),
+            get_sst_sic=lambda day: (jnp.full(n, 280.0), jnp.zeros(n))))
+        kw = ModelDriver._mpas_cmip_native_kwargs(driver, 0.5, dc)
+        dc.feed_cmip_accumulators_native(0.5, **kw)
+        return dc._spatial_monthly.finalize(min_sample_fraction=0)
+
+    dry, wet = _run(1.0e-4, 0.0, 0.0), _run(1.0e-4, 5.0e-4, 2.0e-4)
+    icy = _run(3.0e-4, 0.0, 0.0)
+    for k in ("field_2d_clivi", "field_2d_clwvi"):
+        np.testing.assert_array_equal(dry[k], wet[k])
+        assert np.nanmin(icy[k] - dry[k]) > 0.0
 
 
 def test_snow_and_graupel_do_not_change_the_EMITTED_clivi():
@@ -137,5 +146,5 @@ def test_snow_and_graupel_do_not_change_the_EMITTED_clivi():
     for k in ("clivi", "clwvi"):
         np.testing.assert_array_equal(
             dry[k], wet[k],
-            err_msg=f"{k} changed when radiatively-inert snow/graupel were "
+            err_msg=f"{k} changed when snow/graupel were "
                     "added; they are being summed into the ice path again")
