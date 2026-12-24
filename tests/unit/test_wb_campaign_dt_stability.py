@@ -1,4 +1,4 @@
-"""Every WB campaign deck's spectral timestep must satisfy the advective CFL.
+"""Runnable WB decks satisfy the CFL; the compile-only unstable control refuses.
 
 The semi-implicit step treats ONLY the linear gravity-wave subsystem
 implicitly; the RK3 advection stays explicit with a spectral stability bound
@@ -57,6 +57,20 @@ def test_campaign_deck_within_advective_cfl(deck):
     if spec is None or "dt" not in spec or "n_max" not in spec:
         pytest.skip(f"{deck.name}: no spectral dt/n_max block")
     cfl = _advective_cfl(spec)
+    if deck.stem == "_mem_substeps_1":
+        # f9567372db introduced this single-variable, CPU compile-only memory
+        # ablation. It must remain unusable as an integration deck.
+        from legoesm.atmosphere.dynamics.gcm.spectral_pe import (
+            SpectralPEConfig, check_advective_cfl,
+        )
+        assert cfl > _RK3_BOUND
+        with pytest.raises(ValueError, match="advective Courant"):
+            check_advective_cfl(
+                int(spec["n_max"]), float(spec["dt"]),
+                SpectralPEConfig(semi_implicit=spec["semi_implicit"],
+                                 si_substeps=spec["si_substeps"],
+                                 time_integrator=spec["time_integrator"]))
+        return
     assert cfl <= _RK3_BOUND, (
         f"{deck.name}: advective CFL {cfl:.2f} > {_RK3_BOUND:.2f} at "
         f"u_ref={_U_REF} m/s (n_max={spec['n_max']}, dt={spec['dt']}, "

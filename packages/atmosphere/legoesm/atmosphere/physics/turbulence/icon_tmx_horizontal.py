@@ -17,10 +17,15 @@ starts from ``+0.0`` (ICON does not: a sum of ``-0.0`` terms differs in the sign
 The only traced-state switch is ``MAX(km_min, .)``: smooth at the default
 ``IconTmxConfig.limiter_rel_width``, ICON's hard form at 0 (CLAUDE.md RULE 5).
 
-Conservation: ``scalar_tendency`` conserves ``sum(area * rho * q)`` per level, because
-each edge flux leaves one cell and enters the other. It has no layer thickness, as in
-ICON, so where the thickness varies along a level (terrain) the mass
-``sum(area * dz * rho * q)`` is not conserved.
+KNOWN DIFFERENCE (``IconTmxConfig.icon_exact``; user decision 2026-12-22, votes W4, W5):
+ICON's horizontal terms have no layer thickness, so ``scalar_tendency`` conserves
+``sum(area * rho * q)`` per level but not the mass ``sum(area * dz * rho * q)`` where the
+thickness varies along a level (terrain). The default multiplies each flux or stress by the
+thickness where it acts (edge for scalars, cell and vertex for the winds) and divides by the
+thickness of the control volume. On layers of uniform thickness the weighting drops out (to
+round-off), which leaves only the ``w`` distance below.
+The scalar form conserves mass exactly; the wind form is consistent with it but is not an
+exact momentum budget.
 
 KNOWN DIFFERENCE (``IconTmxConfig.icon_exact``; vote Q1): the edge-tangential gradient of
 ``w`` in ``Compute_diffusion_vert_wind`` (mo_vdf.f90:1846,1863) is ``w`` at an edge's end
@@ -63,7 +68,7 @@ __physics_contract__ = {
         "Level 0 = model top; w positive up; edge normal points from cell e2c[:, 0] to e2c[:, 1]. "
         "Tendencies are flux(up-normal side) - flux(down-normal side), i.e. down-gradient."
     ),
-    "conserves": ["tracer"],     # sum(area * rho * q) per level only, not area * dz * rho * q
+    "conserves": ["tracer"],     # sum(area * dz * rho * q) per level; under icon_exact without dz
     "differentiable": True,
     "reference": "ICON release-2026.10-public 7de853356c src/atm_phy_aes/tmx/mo_vdf.f90, mo_vdf_atmo.f90",
     "idealized_test": (
@@ -144,19 +149,27 @@ def viscosity_at_vertex_and_edge(cfg: IconTmxConfig, km_ic, grid):
             eddy_viscosity_floor(cfg, op.cell_to_edge(km_ic, grid)))
 
 
-def scalar_tendency(cfg: IconTmxConfig, psi, km_ie, rho, grid, factor=1.0):
+def thickness_at_vertex(dz, grid):
+    """Layer thickness at vertices: a true mean (``c_intp`` need not sum to one)."""
+    return op.cell_to_vertex(dz, grid) / op.cell_to_vertex(jnp.ones_like(dz), grid)
+
+
+def scalar_tendency(cfg: IconTmxConfig, psi, km_ie, rho, dz, grid, factor=1.0):
     """Horizontal diffusion of a cell scalar (mo_vdf.f90:838-875 tracers, :1124-1157 energy).
 
-    ``factor`` is ICON's ``zfactor`` (``scale_turb_energy_flux``), energy only.
+    ``factor`` is ICON's ``zfactor`` (``scale_turb_energy_flux``), energy only. ``dz`` is the
+    cell layer thickness [m]; ``icon_exact`` ignores it.
     """
     flux = (0.5 * factor * rturb_prandtl(cfg) * (km_ie[:, :-1] + km_ie[:, 1:])
             * grid.inv_dual_edge_length[:, None] * (psi[grid.e2c[:, 1]] - psi[grid.e2c[:, 0]]))
-    return op.divergence(flux, grid) / rho
+    if cfg.icon_exact:
+        return op.divergence(flux, grid) / rho
+    return op.divergence(flux * op.cell_to_edge(dz, grid), grid) / (rho * dz)
 
 
-def normal_wind_tendency(vn, u_vert, v_vert, km_c, km_iv, div_c, rho_e, grid):
+def normal_wind_tendency(cfg: IconTmxConfig, vn, u_vert, v_vert, km_c, km_iv, div_c, rho_e, dz, grid):
     """Horizontal part of ``Compute_diffusion_hor_wind``: the edge ``tot_tend`` that
-    :func:`icon_tmx.vdiff_hor_wind` completes."""
+    :func:`icon_tmx.vdiff_hor_wind` completes. ``dz`` as in :func:`scalar_tendency`."""
     vn_v = _at_vertices(u_vert, v_vert, grid, True)
     ut, vt = u_vert[grid.e2c2v], v_vert[grid.e2c2v]
     dx, dy = grid.dual_normal_vert_x[..., None], grid.dual_normal_vert_y[..., None]
@@ -170,6 +183,11 @@ def normal_wind_tendency(vn, u_vert, v_vert, km_c, km_iv, div_c, rho_e, grid):
     kv = km_iv[grid.e2v][..., :-1] + km_iv[grid.e2v][..., 1:]
     up_v = kv[:, 1] * (tan * (vn_v[:, 1] - vn) * inv_pr + 0.5 * dvt * inv_vv)
     dn_v = kv[:, 0] * (tan * (vn - vn_v[:, 0]) * inv_pr + 0.5 * dvt * inv_vv)
+    if not cfg.icon_exact:
+        dz_c, dz_v = dz[grid.e2c], thickness_at_vertex(dz, grid)[grid.e2v]
+        up_c, dn_c = up_c * dz_c[:, 1], dn_c * dz_c[:, 0]
+        up_v, dn_v = up_v * dz_v[:, 1], dn_v * dz_v[:, 0]
+        rho_e = rho_e * op.cell_to_edge(dz, grid)
     return ((up_c - dn_c) * grid.inv_dual_edge_length[:, None]
             + 2.0 * tan * (up_v - dn_v) * inv_pr) * (1.0 / rho_e)
 
@@ -204,6 +222,10 @@ def vertical_wind_tendency(cfg: IconTmxConfig, u, v, vt_e, u_vert, v_vert, w_ver
     dn_c = kc[:, 0] * (dvn[:, 0] * zc[:, 0] + (we - wv[:, 2]) * 2.0 * inv_vv)
     up_v = kv[:, 1] * (dvt[:, 1] * zv[:, 1] + tan * (wv[:, 1] - we) / dist[:, 1])
     dn_v = kv[:, 0] * (dvt[:, 0] * zv[:, 0] + tan * (we - wv[:, 0]) / dist[:, 0])
+    if not cfg.icon_exact:      # thickness of the half-level control volumes
+        dz_e = op.cell_to_edge(1.0 / inv_dz_ic[:, 1:-1], grid)
+        up_c, dn_c = up_c / (zc[:, 1] * dz_e), dn_c / (zc[:, 0] * dz_e)
+        up_v, dn_v = up_v / (zv[:, 1] * dz_e), dn_v / (zv[:, 0] * dz_e)
     tend = ((up_c - dn_c) * grid.inv_dual_edge_length[:, None]
             + (up_v - dn_v) * tan * 2.0 * grid.inv_primal_edge_length[:, None])
     return jnp.pad(op.edge_to_cell(tend, grid), ((0, 0), (1, 1)))

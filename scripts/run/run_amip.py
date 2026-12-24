@@ -356,7 +356,9 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--discretization", type=str, default=None,
                         choices=["centered", "finite_volume", "cgrid",
                                   "latlon_cgrid", "cdgrid", "mpas", "spectral",
-                                  "speedy", "fv3_duo"])
+                                  "speedy", "fv3_duo", "icon"],
+                        help="icon = the ICON-grid nonhydrostatic model (--grid-type mpas, its default "
+                             "grid; needs --column-lane)")
     parser.add_argument("--truncation", type=int, default=None,
                         help="Spectral truncation (T21, T42, etc.). Sets grid_type=gaussian.")
 
@@ -1174,6 +1176,10 @@ def build_arg_parser() -> argparse.ArgumentParser:
     # "what can I run?").
     parser.add_argument("--turbulence", type=str, default="louis",
                         choices=list(VALID_TURBULENCE))
+    parser.add_argument("--icon-tmx-exact", action=argparse.BooleanOptionalAction, default=False,
+                        help="--turbulence icon_tmx with ICON's own formulas and unsmoothed limiters: "
+                             "loses the dry air that evaporation replaces and the thickness terms "
+                             "of sideways mixing (default: the conserving, smooth form)")
     parser.add_argument("--cloudtop-entrainment-efficiency",
                         dest="louis_cloudtop_entrainment_efficiency", type=float,
                         default=0.0,
@@ -3612,6 +3618,7 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
 
     dycore_config = DycoreConfig(
         discretization=args.discretization,
+        model_type=("nonhydrostatic" if args.discretization == "icon" else _DYCORE_DEFAULTS.model_type),
         dt=args.dt,
         fv3_duo_windows=args.fv3_duo_windows,
         fv3_duo_window_pad=args.fv3_duo_window_pad,
@@ -3848,6 +3855,7 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         autoconv_pe_max=args.autoconv_pe_max,
         convection=args.convection,
         turbulence=args.turbulence,
+        icon_tmx_exact=args.icon_tmx_exact,
         gravity_wave_drag=args.gravity_wave_drag,
         # Tuned air-sea + cloud calibration (mirror run_coupled).
         surface_bulk_scheme=args.surface_bulk_scheme,
@@ -4548,6 +4556,11 @@ def _postprocess_args(args: argparse.Namespace, parser: argparse.ArgumentParser,
             args.resolution = args.truncation
     # Resolve the sentinels to the production defaults AFTER the conflict
     # checks above.
+    if args.discretization == "icon":
+        args.grid_type = args.grid_type or "mpas"
+        if args.grid_type not in ("voronoi", "mpas", "mpas_voronoi", "icosahedral") or not args.column_lane:
+            parser.error("--discretization icon runs on --grid-type mpas with --column-lane, got "
+                         f"--grid-type {args.grid_type}, column_lane={args.column_lane}")
     if args.grid_type is None:
         args.grid_type = "cubed_sphere"
     if args.discretization is None:
