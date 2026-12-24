@@ -30,38 +30,38 @@ Three properties of ICON a user should know:
 KNOWN DIFFERENCES from ICON at the default widths (RULE 5).  ``config._replace(**ICON_CAPE_PARCEL_HARD_LIMIT)`` is
 ICON: bit for bit with glibc's ``exp``, ``log``, ``log10`` and ``pow`` and the XLA flags of the comparison.  With XLA's own
 functions and default flags (CPU, double precision) the hard form is within 4e-11 J/kg, 1e-13 K and 2e-11 m of ICON on the
-banked columns but for FIVE_COLUMNS, where ICON's own choice rests on round-off; the default form
-moves by less than 1e-9 between the two sets of flags.  Each switch is a C1 ramp on one side of ICON's
-threshold; outside its band the default is ICON too, except for the iteration (next item).  Largest gaps on
-the banked columns (tests/atmosphere/icon_cape_parcel_smooth_gaps.json), at 0.3 of the band where a column was built for it:
+385 banked columns but for four of them, where ICON's own choice rests on round-off (CAPE up to 20 J/kg, CIN 78 J/kg, indices
+0.05 K, LFC 425 m); the default form moves by less than 1e-9 between the two sets of flags.  Each switch is a C1 ramp
+on one side of ICON's threshold; outside its band the default is ICON too, except for the iteration (next item).  Largest gaps
+on the banked columns (tests/atmosphere/icon_cape_parcel_smooth_gaps.json), at 0.3 of the band where a column was built for it:
 
 * ``newton_rel_width`` = 10: ICON stops the moist-adiabat iteration once the residual before the last update was below
   0.03 K; the default runs all 21 updates to round-off.  CAPE 0.034 J/kg, CIN 0.0066 J/kg, indices 1.6e-4 K in
   every column with a moist ascent.
-* ``comparison_rel_width`` = 0.01.  Saturation of the lifted parcel: between 98 and 100 % relative humidity dry and moist ascent are
-  mixed; 94 J/kg where the parcel starts there, 295 J/kg in the random columns.  Capping inversion (twice the CIN above CAPE):
-  part of the CAPE below it is kept; 85 J/kg, CIN 43 J/kg, LFC 1.4 km.  Largest CAPE over the start levels: 6 J/kg.  Level nearest to 600
-  or 650 hPa: 0.02 K, 9.3 K between a dry and a moist level.  Cloud cover 0.500 to 0.510: the height is a mean with
-  the next cloudy level below, 7 km.
-* ``pressure_rel_width`` = 0.01.  A level within 50 Pa of the limit of the 50 hPa layer counts in part (CAPE 229 J/kg),
-  within 25 Pa of the 25 hPa limit (CIN 1.4 J/kg), within 300 Pa of the 300 hPa limit (all of its CAPE, 7.2 kJ/kg, at the
-  limit itself), within 850 Pa above 850 hPa (Showalter index 1.1 K, 22 K in a random column), within 500 Pa below the 500 hPa
-  level (indices 1.8 K).
-* ``temperature_width_K`` = 0.1.  Buoyancy in CAPE and CIN 0.3 J/kg; a level that is buoyant by less than 0.1 K is an LFC in
-  part (CIN 610 J/kg and LFC 5.7 km in one random column).  theta_e increase by less than 0.1 K: the start level is a mean, 240 J/kg,
-  4.5 kJ/kg where theta_e is constant with height and ICON's choice rests on round-off.  Wet bulb up to 0.1 K below ``wbl_C``:
-  765 m under a warm nose, 5 m elsewhere.  SWISS dew-point spread below 0.1 K: 4.4e-3 K.
-* ``limiter_rel_width`` = 0.01: e <= p in :func:`icon_fqvs` 4.0e-3, humidity floor of the wet-bulb formula 0.009 m.
-* ``presence_width`` = 1e-9 kg/kg: dew point up to 116 K lower than ICON's just above 1e-16 kg/kg; CAPE and CIN do not see it.
+* ``comparison_rel_width`` = 0.01.  Saturation of the lifted parcel: between 98 and 100 % relative humidity dry and moist
+  ascent are mixed; 94 J/kg where the parcel starts there, 295 J/kg in the random columns.  Capping inversion (twice the
+  CIN above it exceeds the CAPE below): part of that CAPE is kept; 85 J/kg, CIN 43 J/kg, LFC 1.4 km, in one random column CIN
+  633 J/kg and LFC 5.9 km.  Largest CAPE over the start levels: 6 J/kg.  Level nearest to 600 or 650 hPa: 0.02 K, 9.3 K
+  between a dry and a moist level.  Cloud cover 0.500 to 0.510: the height is a mean with the next cloudy level below, 7 km.
+* ``pressure_rel_width`` = 0.01.  A level counts in part within 50 Pa of the limit of the 50 hPa layer (CAPE 229 J/kg), 25 Pa of
+  the 25 hPa limit (CIN 1.4 J/kg), 300 Pa of the 300 hPa limit (5.6 kJ/kg, its whole CAPE of 7.2 kJ/kg at the limit
+  itself), 850 Pa above 850 hPa (Showalter index 1.1 K, 22 K in a random column) and 500 Pa below 500 hPa (indices 1.8 K).
+* ``temperature_width_K`` = 0.1.  Buoyancy in CAPE and CIN 0.3 J/kg; a level that is buoyant by less than 0.1 K is an
+  LFC in part (CIN 610 J/kg and LFC 5.7 km in one random column).  theta_e increase by less than 0.1 K: the start level is a
+  mean, 240 J/kg, and 4.5 kJ/kg where theta_e is constant with height and ICON's choice rests on round-off.  Wet bulb up to
+  0.1 K below ``wbl_C``: 765 m under a warm nose, 5 m elsewhere.  SWISS dew-point spread below 0.1 K: 4.4e-3 K.
+* ``limiter_rel_width`` = 0.01: e <= p in :func:`icon_fqvs` 4.0e-3 kg/kg, humidity floor of the wet-bulb formula 0.009 m.
+* ``presence_width`` = 1e-9 kg/kg: dew point up to 116 K lower than ICON's just above 1e-16 kg/kg; CAPE and CIN do not
+  see it.
 
-At a partly chosen start level one parcel with the mean temperature, humidity and pressure is lifted (vote C6).  ``k_lcl`` and
-``k_lfc`` are labels without a derivative; ``z_lcl`` and ``z_lfc`` carry it.
+At a partly chosen start level one parcel with the mean temperature, humidity and pressure is lifted.  ``k_lcl`` and ``k_lfc``
+are labels without a derivative; ``z_lcl`` and ``z_lfc`` carry it.
 
-NOT SMOOTH (vote C8): whether an output is missing.  -999.9 is a flag and is never mixed with a value, so an output jumps where
-no level of saturation, of free convection, near 500, 600 or 650 hPa, of enough warmth or cloud remains, where CAPE falls below
-1e-8 J/kg, the surface pressure below 850 hPa or the humidity at 600 or 650 hPa to 0; on both sides of the jump the derivative is
-that of the value or 0.  Tests on heights are exact: heights are fixed fields in ICON.  Where the parcel temperature overflows (levels tens of times
-apart in pressure) ICON ignores the NaN and so does the default; no derivative is defined there.
+NOT SMOOTH: whether an output is missing.  -999.9 is a flag and is never mixed with a value, so an output jumps where the last
+level of saturation, of free convection, near 500, 600 or 650 hPa, warm or cloudy enough disappears, where CAPE falls below 1e-8
+J/kg, the surface pressure below 850 hPa, or the humidity at 600 or 650 hPa to 0.  On the missing side the derivative is 0.
+Tests on heights are exact: heights are fixed fields in ICON.  Where the parcel temperature overflows (levels tens of times
+apart in pressure) ICON ignores the NaN, and so does the default; it has no derivative there.
 
 Oracle, translation rules and evidence: ``.physics-validator/icon_oracle/nwp_cape_parcel/RULES.md``.
 """
@@ -325,7 +325,7 @@ def _first(test, default):
     found, none = _search(test)
     if default < 0:
         return _share(found, jnp.sum(found, axis=-1, keepdims=True))
-    return found.at[..., default].add(none)
+    return found + jnp.where(jnp.arange(test.shape[-1]) == default, none[..., None], 0.0)
 
 
 def _level_sum(x, reverse=False):
@@ -458,7 +458,7 @@ def _ascent(te, qve, prs, hhl, kstart, qvp_start, te_start, kmoist, config, acti
     at_500 = (prs <= _P_SI_STOP) & (_below(prs) > _P_SI_STOP)
     if config.pressure_rel_width > 0:
         reached = sw.le("pressure_rel_width", prs <= _P_SI_STOP, prs - _P_SI_STOP, _P_SI_STOP)
-        at_500 = _search(reached[..., ::-1])[0][..., ::-1].at[..., -1].set(0.0)
+        at_500 = jnp.where(jnp.arange(nlev) < nlev - 1, _search(reached[..., ::-1])[0][..., ::-1], 0.0)
     at_500 = and_(visited, at_500)
     at_500 = _share(at_500, at_500 if is_bool(at_500) else _sum_below(at_500))
 
