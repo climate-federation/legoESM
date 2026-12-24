@@ -364,12 +364,14 @@ def test_selections_that_no_fixture_pins(monkeypatch):
     cos_zenith, one = jnp.array([1e-6, 0.99e-5, 1.01e-5]), jnp.ones(3)
     factor = rh.slope_factors(0.5 * one, 0.0 * one, 0.0 * one, cos_zenith, 5e-5 * one, one, sg.cp.HARD)[1]
     np.testing.assert_array_equal(factor, 5e-5 / np.array([1e-5, 1e-5, 1.01e-5]))
-    # last horizon sector (:709): 7 sectors of 51 degrees, sun at 359 degrees: sectors 6 and 0, not a seventh
-    horizon, azimuth = jnp.array([20.0, 60.0, 60.0, 60.0, 60.0, 60.0, 20.0]), np.deg2rad(359.0) * one
-    mask = iz.horizon_shading_mask(jnp.sin(jnp.deg2rad(jnp.array([10.0, 21.0, 30.0]))), jnp.sin(azimuth),
-                                   jnp.cos(azimuth), jnp.tile(horizon, (3, 1)))
-    np.testing.assert_array_equal(mask, [0.0, 1.0, 1.0])
-    # slope cosine below 1e-3 set to 0 (:694): every slope angle from 0 to 180 degrees in steps of 7.9e-6
+    # last horizon sector (:709): 7 sectors of 51 degrees end at 357; sun at 356 and at 359 degrees: sectors 6 and 0 on
+    # both sides, not a seventh sector (which puts the horizon at 21.6 degrees instead of 20 for 359)
+    horizon = jnp.array([20.0, 60.0, 60.0, 60.0, 60.0, 60.0, 20.0])
+    azimuth = jnp.deg2rad(jnp.repeat(jnp.array([356.0, 359.0]), 3))
+    mask = iz.horizon_shading_mask(jnp.sin(jnp.deg2rad(jnp.tile(jnp.array([10.0, 21.0, 30.0]), 2))), jnp.sin(azimuth),
+                                   jnp.cos(azimuth), jnp.tile(horizon, (6, 1)))
+    np.testing.assert_array_equal(mask, [0.0, 1.0, 1.0] * 2)
+    # slope cosine below 1e-3 set to 0 (:694): slope angles from 0 to pi in 400000 steps of 7.9e-6 rad
     angle = jnp.linspace(0.0, np.pi, 400_001)
     flat = jnp.zeros_like(angle)
 
@@ -380,3 +382,29 @@ def test_selections_that_no_fixture_pins(monkeypatch):
     raw = slope_cosine()
     assert np.any((raw > 0.99e-3) & (raw < 1e-3)) and np.any((raw > 1e-3) & (raw < 1.01e-3))
     np.testing.assert_array_equal(cut, np.where(raw < 1e-3, 0.0, raw))
+
+
+def test_solar_constant_is_computed_once_per_day():
+    """ICON's SAVE variables (:341-361, :655-662, hazard H6): a second call on the same day returns the solar
+    constant of the first although ``tsi_radt`` changed, the next day a new one.  No fixture has this sequence
+    (vote G1): read off the source.  With one sub-step the interval mean is the instantaneous cosine."""
+    lat = jnp.array([0.0, 0.5, 1.0])
+    static = dict(izenith=4, with_zsct=True, tsi_recalculated=False)
+
+    def steps(carry, day, tsi):
+        return iz.icon_cos_zenith_interval(
+            lat, lat, cosmu0_dark=-1e-9, tsi_radt=tsi, carry=carry, year=jnp.full(1, 2021),
+            day_of_year=jnp.full(1, day), hour=jnp.full(1, 12.0), **static)
+
+    def heat(carry, day, tsi):
+        out = iz.icon_cos_zenith_heat(lat, lat, islope_rad=0, tsi_radt=tsi, carry=carry, year=2021, day_of_year=day,
+                                      hour=12.0, **static)
+        return out.cos_zenith, out.zsct, out.carry
+    cosines = []
+    for call, carry in ((steps, iz.icon_zenith_steps_carry()), (heat, iz.icon_zenith_heat_carry())):
+        cos_zenith, first, carry = call(carry, 172, 1361.0)
+        _, same_day, carry = call(carry, 172, 1000.0)
+        _, next_day, _ = call(carry, 173, 1000.0)
+        assert same_day == first and 0.7 * first < next_day < 0.8 * first
+        cosines.append(cos_zenith)
+    np.testing.assert_allclose(*cosines, rtol=1e-14)
