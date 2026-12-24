@@ -369,7 +369,7 @@ def aborts_mode(lib_path):
         else:
             good = r.returncode != 0 and message in text and FINISH in text and "RETURNED" not in text
         verdict = ("RETURNED" if message is None else "DIED WITH ICON'S MESSAGE") if good else "FAILED"
-        print(f"RESULT abort {which} (mo_aerosol_sources_types.f90:99-100): rc={r.returncode} -> {verdict}")
+        print(f"RESULT abort {which} (mo_aerosol_sources_types.f90:100-101): rc={r.returncode} -> {verdict}")
         if not good:
             print(text)
         ok &= good
