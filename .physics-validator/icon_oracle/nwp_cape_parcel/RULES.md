@@ -99,8 +99,8 @@ does not visit hold 0 (reals) and -1 (integers); `icount` = 0 on a dry level.
 | `eps_literal` | 2 x 3 | first Newton residual between the single- and double-precision value of 0.03 (rule C5) |
 | `functions` | 216 points | the four elemental functions, `esat_water` and `dewpoint_water` with both coefficient sets, exact thresholds of both guards |
 
-The synthetic soundings span the branches, not a climatology: some have more CAPE than nature
-(up to about 10^4 J/kg in `soundings`, more in `free_random`).
+The synthetic soundings span the branches, not a climatology: some have more CAPE than nature (up to 11,600 J/kg
+in `soundings`, 30,400 J/kg in `free_random`; table in `look_11932443.log`).
 
 **Layouts** (vote Q10). Each column case runs as one block with NaN guard columns outside `i_startidx..i_endidx` and
 again with every column alone: bitwise equal, or nothing is written. The guard slots of the outputs keep the
@@ -272,7 +272,7 @@ no false statement found in the sections Evidence, Review record and HANDOFF. On
 failure "two arrays missing" of job 11932865 also lacked the traces, so it did not isolate the missing arrays -> repeated
 with a replay that has no traces (job 11932898, refused as well).
 
-GLM: pending (its tool answered "429 Rate limit reached for requests" to every review request so far).
+GLM: pending (request in the shared queue).
 
 ## OPEN FOR COORDINATOR
 
