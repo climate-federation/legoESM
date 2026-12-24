@@ -9,7 +9,7 @@ Three column kernels that reduce the surface pressure to sea level, one per ICON
 * :func:`icon_pmsl_sai` -- ``diagnose_pmsl`` (:332), ``itype_pres_msl = 2``: three analytical
   hydrostatic integrations through ``zpbl1`` and ``zpbl2`` above the lowest full level.
 
-The last two take a level index and a weight per column, which depend on heights only
+The last two also take level indices (one, two) and their weights per column, which depend on heights only
 (``src/atm_dyn_iconam/mo_nh_vert_interp.f90``):
 
 * :func:`icon_pmsl_ifs_levels` -- ``prepare_extrap_ifspp`` (:1151);
@@ -45,10 +45,10 @@ default is ICON too, but for the third and the last item.  Largest gaps on the b
 
 Not smoothed, because they depend on heights only: the GME terrain test, the IFS smallest height
 difference and terrain sign, every SAI test on the extrapolation distance, and the three level functions,
-which are ICON bit for bit at every width.  Heights are fixed fields in ICON.  Where a caller's heights are
-state (a pressure coordinate), the index and the weight jump when a level passes the height searched for;
-the interpolated temperature does not, as long as the heights decrease downward.  It has a kink there, as
-every linear interpolation, and its derivative at the kink is the one for the level moving up.  The pressure of
+which are ICON bit for bit (same XLA flags) at every width.  Heights are fixed fields in ICON.  Where a
+caller's heights are state (a pressure coordinate), the index and the weight jump when a level passes the
+height searched for; the interpolated temperature does not, as long as the heights decrease downward.  It
+has a kink there, as every linear interpolation, and its derivative at the kink is the one for the level moving up.  The pressure of
 :func:`icon_pmsl_sai` jumps where the lowest level passes ``-extrapol_dist_m`` above the target: ICON's temperature
 limits act beyond it only.
 

@@ -45,6 +45,7 @@ def test_icon_pmsl_hard_form_bitwise():
 MUTANT_WITNESS = {
     "gme_order": {"pmsl_gme"},
     "ifs_order": {"pmsl_ifs"},
+    "ifs_sign": {"pmsl_ifs"},
     "sai_reach_tie": {"pmsl_sai"},
     "gradient_tie": {"pmsl_ifs", "pmsl_ifs_corr", "pmsl_dwd", "pmsl_sai"},
     "sai_clamp_operands": {"pmsl_sai"},

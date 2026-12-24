@@ -169,7 +169,8 @@ extrapolates from the lowest one); all level indices 1..7 for each of the four s
 ## Translation rules
 
 Each rule was found in stage A from the Fortran and confirmed in stage B (P13-P18: both in stage B): the port built on them is bitwise
-equal to the compiled ICON on all six cases (613 columns, five pressures, eager and jit; job 11932341,
+equal to the compiled ICON on all six cases (613 columns, five pressures, eager and jit, with glibc's `exp` and `log` and the strict XLA
+flags named under "Evidence"; as shipped, with XLA's own functions and default flags, within 7.9e-10 Pa, job 11937143; job 11932341,
 `RESULT port-vs-oracle (hard, libm=True, mutant=None): 6 cases, 60 arrays, 60 BITWISE, 0 differ`). Source lines
 are of `mo_nh_diagnose_pmsl.f90`, in P13-P18 of `mo_nh_vert_interp.f90`, unless a file is named.
 
@@ -180,7 +181,7 @@ are of `mo_nh_diagnose_pmsl.f90`, in P13-P18 of `mo_nh_vert_interp.f90`, unless 
 | P3 | `w*T(jc,k) + (1-w)*T(jc,k+1)` with an integer `k` per column | `k` 1-based in `1..nlev-1`; `w` may be 0, 1 or negative | `_interpolate`: 0-based `k` (vote B3), gather `k` and `k+1`, two products, one sum | an index past the last level gives NaN (`take_along_axis` fills); a negative one counts from the bottom, as in numpy |
 | P4 | `EXP`, `LOG` | real(8), `-O0`: calls of glibc `exp`, `log` | module hooks `_exp`, `_log`; the comparison swaps in glibc | with XLA's own `exp` and `log` 40 of 50 arrays differ, by at most 5.8e-11 Pa (job 11932056) |
 | P5 | `MAX`/`MIN`, five sites | gfortran 10.2 `-O0`: one `maxsd`/`minsd` per site, operand order chosen by the compiler (`banked/minmax_sites.txt`): `:300 MAX(1e-4, ABS(z))` = `(ABS(z) > 1e-4) ? ABS(z) : 1e-4`; `:410 MAX(v, -8e-3)` = `(-8e-3 > v) ? -8e-3 : v`; `:411 MIN(v, -5e-3)` = `(-5e-3 < v) ? -5e-3 : v`; `:446 MIN(298.15, x)` = `(298.15 < x) ? 298.15 : x`; `:447 MAX(248.15, x)` = `(248.15 > x) ? 248.15 : x` | `icon_switches.fmax_gf10(p, q)` / `fmin_gf10(p, q)` with `p` = the operand before `?` | control `sai_clamp_operands` (`:410` swapped) breaks only `nan_probe/pmsl_sai`. The order of the other four sites is copied from the listing; no fixture column tells it apart |
-| P6 | `SIGN(MAX(1e-4, ABS(z)), z)` | `z = -0.0` gives the negative sign (columns with terrain `-0.0` are banked) | `jnp.copysign` | - |
+| P6 | `SIGN(MAX(1e-4, ABS(z)), z)` | `z = -0.0` gives the negative sign: method 3 at 240 K gives -1.33e-3 Pa at terrain -0.0 and +1.33e-3 Pa at +0.0 in the compiled ICON (job 11937525) | `jnp.copysign` | control `ifs_sign` (`z < 0` instead of the sign bit) breaks two banked columns, both with terrain -0.0 |
 | P7 | `IF / ELSE IF / ELSE` on real comparisons | operators as written: strict, except `tsfc_mod >= t_high` (:291); with NaN every comparison is false and the last ELSE runs | nested selections in ICON's order. The three-way cap :289-297 is written as `warm ? (t_msl > t_sfc ? t_sfc : u) : (t_msl > t_high ? t_high : u)`: its first two conditions exclude each other through `tsfc_mod < t_high` / `>= t_high` | controls `gradient_tie` (`>` to `>=` in `ABS(vtgrad) > 1e-4`) and `sai_reach_tie` (`zdiff > extrapol_dist`) break the comparison. In the nested form `>=` against `>` at :291 gives the same value on either side (surface exactly 290.5 K), so no test can tell them apart; stage A expected otherwise |
 | P8 | `zrg = 1/grav`, `zthird = 1/3`, `zlapse*rd*zrg*(...)`, `zlapse*zrg*geop_sfc`, `-grav/(rd*vtgrad)*LOG(...)` | evaluated left to right as written; `zrg` is a run-time division | same association order; the four `EXP(-grav/(rd*g)*LOG(t2/t1))` / mean-temperature pairs share `_integrate(p, t_from, t_to, gradient, dz)`, where `dz` = `-z` (IFS), `zpbl1`, `zdiff`, `-zpbl1` (SAI steps 1-3) | controls `gme_order`, `ifs_order` (another evaluation order of one expression) break the comparison. Negating numerator or result does not change a bit |
 | P9 | `IF (method < 3) CALL finish(...)` | static integer | `ValueError` unless the method is 3, 4 or 5 (vote B4) | ICON treats a method above 5 as 4; its caller never passes one. The port refuses it |
@@ -197,7 +198,7 @@ are of `mo_nh_diagnose_pmsl.f90`, in P13-P18 of `mo_nh_vert_interp.f90`, unless 
 | O2 | configuration modules | variables only, no arithmetic | `stubs.f90` | - |
 
 One-operation controls (`compare_port.py --mutant`, run by `test_icon_pmsl_one_site_mutant_fails`), each with
-exactly the pressures that stop being bitwise: `gme_order` {gme}; `ifs_order` {ifs}; `sai_reach_tie` {sai};
+exactly the pressures that stop being bitwise: `gme_order` {gme}; `ifs_order` {ifs}; `ifs_sign` {ifs}; `sai_reach_tie` {sai};
 `gradient_tie` {ifs, ifs_corr, dwd, sai}; `sai_clamp_operands` {sai}. A first control for SAI
 (`tempv1-vtgrad_up*zpbl1 - tempv` in another order) changed no pressure at all: 1e-14 K is far below the
 round-off of the exponent. It was replaced by `sai_reach_tie` (job 11932057 shows the failure).
@@ -261,7 +262,7 @@ above 290.65 K, so it cannot act where its arm has any weight.
 
 **The level functions** (`icon_pmsl_ifs_levels`, `icon_pmsl_sai_levels`, `icon_pmsl_scan_start`) have no width and no
 gap: index, weight, start height and scan start read heights only, and heights are fixed fields in ICON, so RULE 5 leaves
-them exact (vote H1, 3 of 3). They are ICON bit for bit at the default widths too (`port/compare_port.py --levels` runs them
+them exact (vote H1, 3 of 3). They are ICON bit for bit (strict XLA flags) at the default widths too (`port/compare_port.py --levels` runs them
 with the default configuration), and the gap table did not change. What that means for a derivative with respect to heights:
 
 | where | what happens | measured (job 11934398, commit fcd3edd6c4, before the tests were written) |
@@ -399,6 +400,8 @@ Stage D (`testD_`, `testDo_`, `compareD_`, `rulesD_`, `oracleD_`, `extraD_`, `pr
 | 11937143 | fb75f290a1 | the comparison with XLA's own `exp` and `log`, once with XLA's default flags and once with the strict ones | `6 cases, 60 arrays, 12 BITWISE, 48 differ` both times; at most 7.9e-10 Pa with the default flags (`free_random/pmsl_sai jit`), 5.821e-11 Pa with the strict ones |
 | 11937177, 11937178, 11937179, 11937180, 11937181 | 0fbdb485ce | both test files; comparison and gap table; rule checks; other repository checks, after the change of vote D6 | `58 passed`; `21 passed`; `122 arrays, 122 BITWISE, 0 differ`, `60 arrays, 60 BITWISE, 0 differ`, `GAPS_SAME_BYTES`; `1 failed, 15526 passed, 4 skipped`, the same failure as in job 11932058; `3 failed, 3714 passed, 3207 skipped`, the three of job 11932419 |
 | 11937182 | 0fbdb485ce (mutant tree) | two planted changes (`mutantsD2.sh`) | no change `17 passed`; ICON's comparison of the two temperatures at the default `1 failed`; step 1 of SAI alone hard `3 failed` (gap table twice, gradient test); `MUTANTS_DONE` |
+| 11937362, 11937363, 11937364, 11937365, 11937366, 11937367 | d44548b603 | both test files; comparison and gap table; rule checks; oracle; other repository checks | `58 passed`; `21 passed`; `122 arrays, 122 BITWISE, 0 differ`, `60 arrays, 60 BITWISE, 0 differ`, `GAPS_SAME_BYTES`; `1 failed, 15526 passed, 4 skipped`, the same failure as in job 11932058; `ORACLE_JOB_DONE`; `3 failed, 3714 passed, 3207 skipped`, the three of job 11932419 |
+| 11937525 | d44548b603 | sign of ICON's `SIGN` at terrain -0.0 (`probeD_sign.py`) | `RESULT copysign: 0 columns differ`; `RESULT where(z<0): 2 columns differ` |
 
 The jobs of the reviewed head are named in the pull request.
 
@@ -564,8 +567,8 @@ the shared queue; the prompts called them D1-D10). The measurements they refer t
 | H9 | artificial temperature of the kink test, 280 K + 6 K sin(1.7 k) at level k (A) | A | A | A | A |
 | H10 | one helper `kernels_from_heights` in `port/compare_port.py` for the bitwise comparison and the gradient test (A) | A | A | A | A |
 
-Stage D (2026-12-24; `voteD1_*`, `voteD4_*`, `voteD6_*`; codex jobs 11935881, 11936200, 11937144; GLM through the shared queue, answers
-`voteD1_glm.answer`, `voteD4_glm.answer`, `voteD6_glm.answer`).
+Stage D (2026-12-24; `voteD1_*`, `voteD4_*`, `voteD6_*`, `voteD7_*` (D7-D13); codex jobs 11935881, 11936200, 11937144, 11937560; GLM through
+the shared queue, answers `voteD1_glm.answer`, `voteD4_glm.answer`, `voteD6_glm.answer`, `voteD7_glm.answer`).
 
 | id | question | Claude | GLM | codex | result |
 |---|---|---|---|---|---|
@@ -575,8 +578,16 @@ Stage D (2026-12-24; `voteD1_*`, `voteD4_*`, `voteD6_*`; codex jobs 11935881, 11
 | D4 | `smooth_bands`, four columns for step 1 of SAI: lowest level at 1600 m instead of 100 m, computed again by ICON (A) / leave them (B) | A | A | A | A |
 | D5 | sea-level test: also the value at every sample, 1e-11 relative, and samples at 0.1 and 0.2 K beyond a limit (A) / the samples only (B) | A | A | A | A |
 | D6 | cap of the sea-level temperature, "terrain above sea level": at the default the height itself, `z_sfc > 0`, at the hard limit ICON's `tmsl_mod > tsfc_mod` (A) / the literal comparison at every width (B) | A | A | A | A |
+| D7 | control `ifs_sign`: ICON's `SIGN` replaced by a test `z < 0`, must break the pressure of method 3 and no other (A) / record the measurement only (B) | A | A | A | A |
+| D8 | overshoot test: 30001 points from -w to 2w; largest excess 0.2600 w within 1e-3 and 4/27 w within 1e-6 relative; unchanged below the limit, zero within 1e-16 K from w on (A) | A | A | A | A |
+| D9 | sea-level test: `dp/dz` hydrostatic within 1e-3 relative at every sampled temperature; samples 20001 from 1e-9 to 0.3 K beyond 255 and 290.5 K and 5001 from 1e-9 to 1e-2 K below 0.1 and 0.2 K beyond; the eight temperatures of vote D6 give one `dp/dz` within 1e-12 (A) | A | A | A | A |
+| D10 | kink test: the weights on the two sides differ by 1 within 1e-9 relative; jit against eager 1e-12 (A) | A | A | A | A |
+| D11 | slope of the start height, and one column against a batch of one: 1e-14 relative (A) / an absolute 1e-14 where the slope is 0 (B) | A | B | A | A |
+| D12 | fixed random seeds 0 and 1 (`icon_default`, `icon_alt`; 1000 and 1001 for their column list), 7 (`free_random`), 11, 12, 13 (level cases) (A) | A | A | A | A |
+| D13 | made-up inputs of the small tests: 280 K, 500 m, 950 hPa (analytic column); 240, 280, 300 K at 1000 hPa (terrain 0); 268 / 275 / 280 K, 500 m (SAI 520 m), 950 (940) hPa, weight 0.4 (one column); heights 800 / 300 / 0 m and 9000 / 800 / NaN / 300 / 0 m (no level pair) (A) | A | A | A | A |
 
 Notes on the votes.
+- D11: with an expected slope of 0 a relative tolerance demands exactly 0, which is stricter than GLM's 1e-14; the slopes are exactly 0.
 - H2: codex first preferred 1e-3 m because the prompt said that this step agrees to 2.5e-7 in every column. That was wrong for
   method 5: four columns with terrain 1 mm from an end of the ramp (1499.999, 1500.001, 1999.999, 2000.001 m) are then
   crossed by the difference (up to 7.5e-4 relative, same log). With 1e-4 m they stay in the test. Told so, codex withdrew
@@ -765,8 +776,8 @@ The agent of this stage did not write the code. The verification set was run fir
 - That is the finding of vote D1; fixed as voted. The hard form did not change (job 11936007: 122 and 60 arrays `BITWISE`), and in
   the gap table no entry changed; 68 were added to `comparison_rel_width` and the same 68 to `all`.
 
-The reviews by codex and GLM after that are recorded in the text of the pull request and in `verdicts.txt` in the log
-directory, so that the reviewed commit stays the last one. The findings that led to a change:
+Every review round by codex and GLM follows, but for the last one: its verdicts are on the commit that holds this text, so they are in
+`verdicts.txt` in the log directory and in the pull request.
 
 Round 1, commit 15b6178754. codex (job 11936182, `reviewD1_codex.out`): **FIX**, no BUG.
 1. The text promised a continuous pressure for heights that are state; SAI jumps where the lowest level passes 500 m above sea level, as in
@@ -797,6 +808,18 @@ Round 2, commit fb75f290a1. codex (job 11937105, `reviewD2_codex.out`): **FIX**,
 Round 3, commit 0fbdb485ce. codex (job 11937208, `reviewD3_codex.out`): **SHIP**. Three NITs "no change needed", numbers rounded the wrong way for
 a bound (1.12e-8, 5.88e-9, 5.821e-11) -> corrected here and in the test comment.
 
+Round 4, commit d44548b603. codex (job 11937368, `reviewD4_codex.out`): **SHIP**, two NITs "no change needed".
+GLM (shared queue, request `nwp_pmsl_reviewD2_1`; code of commit d44548b603, answer `reviewD2_glm.answer`): **FIX**, for one RISK:
+1. "Fortran `SIGN(A,B)` gives +|A| for B = -0.0", so method 3 at terrain -0.0 would differ from ICON by 2.6e-3 Pa -> refuted by the banked
+   output of the compiled ICON (job 11937525): 240 K gives -1.331654e-3 Pa at -0.0 and +1.331654e-3 Pa at +0.0, 300 K -/+1.090540e-3 Pa, and the
+   port returns the same bits. The replacement GLM proposed, `where(z < 0, -m, m)`, breaks exactly these two columns. It is now the control
+   `ifs_sign` (vote D7).
+2. NITs, no change needed: the swapped operands of the two SAI limits (rule P5, `banked/minmax_sites.txt`, control `sai_clamp_operands`); the
+   sea-level test guards vote D1 (that is its purpose); "a level index and a weight" for SAI, which takes two pairs -> docstring corrected.
+All other points of its list came back clean, the claim on the scan start and the MINVAL rule among them.
+
+Before the last round the tolerances, probe settings and seeds of the tests that no vote had named were listed and voted (D8-D13).
+
 ## OPEN FOR COORDINATOR
 
 1. Answered: the three level routines are ported with this scheme (vote of the coordinator, 3 of 3).
@@ -824,11 +847,12 @@ Stages A, B and C are done for all six routines; stage D is under way (this file
 
 What proves it (Evidence table)
 - Oracle: six banked cases (613 columns) and three level cases, replayed bitwise (job 11933150).
-- Port against ICON: 60 of 60 pressure arrays and 122 of 122 level arrays bitwise (job 11936007).
+- Port against ICON: 60 of 60 pressure arrays and 122 of 122 level arrays bitwise (job 11937364; glibc `exp`/`log`, strict XLA flags).
 - Tests: `test_icon_pmsl_smooth.py` and `test_icon_pmsl_oracle.py`, jobs of the reviewed head in the pull request.
 - Each test of the heights fails when what it guards is broken: five planted changes (job 11934883).
 - Rule checks of the brief: green except `test_no_canonical_formula_reimpl[exner_potential_temperature]`, which
-  also fails on the branch point (jobs 11935559, 11932419).
+  also fails on the branch point (jobs 11937365, 11932419). Three tests of `test_param_collector.py` fail from the branch's old base; they
+  are fixed on newer main (fce314a316).
 
 Next: stage D ends with SHIP of codex and GLM on one head and the pull request with the section "Known limits"; then the
 independent audit (stage E) and the coordinator's merge.
@@ -840,4 +864,4 @@ default width needs `smooth_gaps.py --write` into `tests/atmosphere/icon_pmsl_sm
 module docstring and the switch table above, and new `smooth_bands` columns if the width changes (`BAND_K`,
 `BAND_REL` in `fixtures.py`).
 
-Open votes: none. UNASKED decisions: none.
+Open votes: none. UNASKED decisions: none. Declined by vote and not reopened: sign and payload of NaN results (B8).
