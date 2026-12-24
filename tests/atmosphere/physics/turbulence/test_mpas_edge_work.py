@@ -22,7 +22,22 @@ from legoesm.core.precision import PrecisionPolicy, get_policy, set_policy
 from legoesm.grids.factory import create_grid
 from legoesm.grids.vertical import make_cam6_l32_levels
 from legoesm.grids.voronoi import reconstruct_cell_velocity, cell_vector_to_edge_normal
-from scripts.validate.mpas_turbulence_edge_work import SCHEMES, budget, captured_call, test_known_answer
+from scripts.validate.mpas_turbulence_edge_work import (
+    SCHEMES, budget, captured_call, known_answer_control, census_source_files,
+)
+
+
+def test_probe_known_answers():
+    # Reuse the numerical control without imposing the standalone census's
+    # SLURM launcher requirement on ordinary CI test runners.
+    known_answer_control()
+
+
+def test_probe_rejects_foreign_source(monkeypatch):
+    assert census_source_files()
+    monkeypatch.setattr(bridge,'__file__','/foreign/checkout/integration.py')
+    with pytest.raises(AssertionError,match='foreign/checkout'):
+        census_source_files()
 
 
 @pytest.fixture(scope='module')

@@ -128,11 +128,10 @@ def captured_call(config, state, mesh, coord, dt, phys_state=None, forcing=None,
     return out, (captured[0] if captured else None), carry
 
 
-def test_known_answer():
+def known_answer_control():
     from legoesm.atmosphere.forcing.idealized.held_suarez import held_suarez_init_mpas
     from legoesm.core.state import HydrostaticTendencies
     from legoesm.grids.vertical import standard_hybrid_levels
-    assert os.environ.get('SLURM_JOB_ID'), 'Use sbatch; never import/run on login'
     set_policy(PrecisionPolicy.fp64())
     mesh=create_grid('mpas',1)
     coord=standard_hybrid_levels(5)
@@ -204,13 +203,8 @@ def test_known_answer():
         moist=moist,ice_missing=ice_missing,expected_ice_Wm2=expected_ice),indent=2))
 
 
-@pytest.mark.parametrize('scheme',SCHEMES)
-def test_checkpoint_probe(scheme):
-    assert os.environ.get('SLURM_JOB_ID'), 'Use sbatch'
-    assert jax.config.x64_enabled, 'This census requires fp64'
-    set_policy(PrecisionPolicy.fp64())
-    # Mechanical gate: each census process validates all budget channels first.
-    test_known_answer()
+def census_source_files():
+    """Actual imported code must belong to this census's resolved worktree."""
     source_files={
         'bridge':bridge.__file__,
         'cell_work':ke_dissipation_heating.__code__.co_filename,
@@ -220,6 +214,22 @@ def test_checkpoint_probe(scheme):
     repo=Path(__file__).resolve().parents[2]
     source_files={key:str(Path(value).resolve()) for key,value in source_files.items()}
     assert all(Path(value).is_relative_to(repo) for value in source_files.values()), source_files
+    return source_files
+
+
+def test_known_answer():
+    assert os.environ.get('SLURM_JOB_ID'), 'Use sbatch; never run on login'
+    known_answer_control()
+
+
+@pytest.mark.parametrize('scheme',SCHEMES)
+def test_checkpoint_probe(scheme):
+    assert os.environ.get('SLURM_JOB_ID'), 'Use sbatch'
+    assert jax.config.x64_enabled, 'This census requires fp64'
+    set_policy(PrecisionPolicy.fp64())
+    source_files=census_source_files()
+    # Mechanical gate: each census process validates all budget channels first.
+    known_answer_control()
     from legoesm.driver.config import experiment_config_from_dict
     from legoesm.driver.physics_pipeline import turbulence_config_for
     from legoesm.atmosphere.physics._shared import diagnose_grid_w_from_omega
