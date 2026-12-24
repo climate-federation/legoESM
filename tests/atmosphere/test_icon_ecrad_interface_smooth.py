@@ -6,7 +6,8 @@
   icon_ecrad_interface_smooth_gaps.json (port/smooth_gaps.py), measured under fixed XLA flags (``icon_gaps``).
 * GRADIENT: per switch site, on the column that sits inside its band: check_grads at the default, a non-zero
   derivative that differs from the one with that switch hard.
-Plus jit vs eager, finite gradients in every fixture column, single precision, and the bounds the smooth forms keep.
+Plus jit vs eager, finite gradients in every column of the cases without NaN (all but ``edge_*``), single precision, and
+the bounds the smooth forms keep.
 """
 import importlib.util
 import json
@@ -208,8 +209,8 @@ def test_zero_and_negative_water():
     assert np.asarray(jax.vmap(jax.grad(lambda x: iei.reff_crystal(cfg, x)))(w))[:2].tolist() == [0.0, 0.0]
     assert float(jax.grad(lambda x: droplet(cfg, x))(0.0)) == 0.0
     for dt in (jnp.float32, jnp.float64):       # water without droplets: water, number, land, glacier, factor
-        x = [dt(v) for v in (0.1, 0.0, 0.3, 0.0, iei.ICON_FACT_REFFC)]
-        for x[1] in (dt(0.0), dt(1e-30)):       # ... and with 1e-30 droplets per m^3: 1 / number**2 overflows float32
+        x = [dt(v) for v in (10.0, 0.0, 0.3, 0.0, iei.ICON_FACT_REFFC)]
+        for x[1] in (dt(0.0), dt(2e-32), dt(1e-30)):        # ... or hardly any: float32 water / number, 1 / number**2 = Inf
             no_drops = jax.grad(lambda *x: iei.reff_droplet(cfg, *x), tuple(range(5)))(*x)
             assert [float(v) for v in no_drops] == [0.0] * 5
     assert np.isnan(iei.reff_droplet(hard, 0.1, jnp.zeros(()), 0.0, 0.0, 0.0))           # hard form: ICON's 0 * Inf

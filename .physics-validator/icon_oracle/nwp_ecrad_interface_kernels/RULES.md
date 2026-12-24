@@ -8,8 +8,8 @@ effective radii, gas inputs with tanh profiles for CH4 and N2O, the McICA seed, 
 ecRad's fluxes to transmissivities and diffuse fractions, a 3-D diffuse correction under low cloud,
 and the Tegen aerosol band mixing.
 
-**Status: stages A (compiled oracle), B (hard-form JAX port, bitwise), C (smooth default, tests, records) and D (review by codex
-and GLM, pull request; the final verdicts are quoted in the pull request) are done.** Read `## HANDOFF` at the end first.
+**Status: stages A (compiled oracle), B (hard-form JAX port, bitwise) and C (smooth default, tests, records) are done; stage D
+(review by codex and GLM, pull request) ends when the pull request is open.** Read `## HANDOFF` at the end first.
 
 The port is `packages/atmosphere/legoesm/atmosphere/physics/radiation/icon_ecrad_interface.py`, the comparison
 `port/compare_port.py`, the smoothing gaps `port/smooth_gaps.py`, the tests
@@ -498,6 +498,7 @@ the last round are in `verdicts.txt` there and in the pull request.
 |---|---|---|---|---|
 | before | 1511bc0f5f | author's probe, job 11933338 | - | derivatives of the droplet radius to land, glacier and `fact_reffc` at droplet number 0 with water were NaN: fixed in ef68639e82; the extended test fails on the old code (job 11933441: `[0.0, 0.0, nan, nan, nan]`) |
 | 1 | ef68639e82 | codex, job 11933436, `review_D1_codex.out` | FIX | "All six original B1 examples are addressed. The bank gate fails closed on missing fixtures. ... All 21 named switch columns have nonzero recorded gaps consistent with the switch table." (1) single precision, droplet number 1e-30: NaN derivative: CONFIRMED by the probe, `stable_div`, test; (2) ef68639e82 made the hard form return 32 um for `zfact = 0` where ICON computes 0 x Inf = NaN: CONFIRMED by reading, hard mode is the literal formula again, test; (3) the cap at the total keeps ICON's kink at total = 0: true of every relative band, recorded in the switch table; (4) an extra output of `ecrad_set_clouds` would not be compared: fixed; (5) census counts older than the `bands_*` cases, "every fixture column" without the `edge_*` exception, the bound of the cloud fraction: corrected; (6) status line ahead of the handoff: corrected |
+| 2 | 9b44551197 | codex, job 11933494, `review_D2_codex.out` | FIX | (1) single precision, 10 g/m^3 of water and 2e-32 droplets per m^3: the quotient itself is Inf, derivatives NaN: true by arithmetic; the no-droplets branch now acts wherever the quotient is Inf, test; (2) the docstring let one expect a species-last array for `zaeq`, the function takes five arrays: docstring corrected; (3) status line, (4) "every fixture column" in the test docstring: corrected |
 
 ## Choices made in stages B, C and D
 

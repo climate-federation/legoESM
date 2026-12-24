@@ -48,7 +48,7 @@ water gives the largest radius, with derivative 0); negative cloud water gives a
 the minimum radius.
 
 Conventions: arrays ``(ncol, nlev)``, level 0 = model top, half levels ``(ncol, nlev + 1)``; bands
-and aerosol species last (``(ncol, nband)``, ``(ncol, nlev, nband)``); band indices 0-based; the
+last (``(ncol, nband)``, ``(ncol, nlev, nband)``); band indices 0-based; the
 whole array is computed (ICON's sub-block index range is framework).  Storage ICON leaves
 unwritten is not returned: ``None`` for an output, no key for a gas.
 
@@ -333,8 +333,8 @@ def reff_droplet(cfg: IconEcradInterfaceConfig, zlwc, zcdnc, zland, zglac, zfact
     sw = _switches(cfg)
     zkap = _ZKAP_CONT * (zland - zglac) + _ZKAP_MRTM * (1.0 - zland + zglac)
     number = zcdnc * _PER_M3_TO_PER_CM3
-    # water without droplets, differentiable mode: ICON's x / 0 = Inf (upper clamp) with derivative 0 instead of NaN
-    no_drops = sw.diff & (number == 0.0) & (zlwc > 0.0)
+    # (almost) no droplets, differentiable mode: where ICON's ratio is Inf (upper clamp) the derivative is 0 instead of NaN
+    no_drops = sw.diff & (zlwc / number == jnp.inf)
     ratio = stable_div(zlwc, jnp.where(no_drops, 1.0, number))
     x = jnp.where(no_drops, jnp.inf, zfact * zkap * _root(sw, ratio, _ONE_THIRD, ratio != 0.0))
     return _clamp(sw, fmax_gf10(_REFF_LIQ_MIN, fmin_gf10(_REFF_LIQ_MAX, x)), x, _REFF_LIQ_MIN, _REFF_LIQ_MAX)
@@ -571,8 +571,9 @@ def _species_sum(terms):
 def nwp_ecrad_prep_aerosol_tegen(zaeq, scal_abs, scal_sct, scal_asy, *, n_bands_lw: int, n_bands_sw: int,
                                  do_lw: bool = True, do_sw: bool = True) -> dict:
     """Band optical depth, single-scattering albedo and asymmetry factor (ncol, nlev, nband) of the five
-    Tegen species: ``zaeq`` = their 550 nm optical depths per layer (continental, maritime, desert, urban,
-    stratospheric background), ``scal_*`` (n_bands_lw + n_bands_sw, 5) the band factors, LW bands first.
+    Tegen species: ``zaeq`` = ICON's zaeq1 .. zaeq5, a sequence of five (ncol, nlev) arrays, the 550 nm optical
+    depth per layer of the continental, maritime, desert, urban and stratospheric background aerosol; ``scal_*``
+    (n_bands_lw + n_bands_sw, 5) the band factors, LW bands first.
     LW: absorption only.  All levels are computed (ICON calls it with ``slev = 1``)."""
     zaeq = [z[..., None] for z in zaeq]
 
