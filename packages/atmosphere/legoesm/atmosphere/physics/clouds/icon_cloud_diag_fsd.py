@@ -22,10 +22,13 @@ HARD FORM = the Fortran arithmetic in its order (rules N1-N11, F1-F9 of
 through the ``_exp`` / ``_pow`` hooks the oracle test swaps for glibc's, every constant
 that divides read from the traced ``consts``.
 
-DEFAULT = DIFFERENTIABLE (CLAUDE.md RULE 5).  Every branch on traced state is a C1 form of
-:mod:`legoesm.atmosphere.physics.microphysics.icon_switches` whose width is a config field;
+DEFAULT = DIFFERENTIABLE (CLAUDE.md RULE 5).  A branch on traced state is a C1 form whose width
+is a config field (:mod:`legoesm.atmosphere.physics.microphysics.icon_switches`), with two
+exceptions listed below: ``MAX(0, ratio)`` and a bool ``stratocumulus`` flag.  The ``where`` around
+the two condensate divisors only replaces quotients that are then multiplied by 0.
 :data:`ICON_CLOUD_DIAG_HARD_LIMIT` / :data:`ICON_FSD_HARD_LIMIT` (all widths 0) recover
-ICON bitwise on the banked calls, with the oracle compare's libm hooks and XLA flags.
+ICON bitwise on the banked calls, with the oracle compare's libm hooks and XLA flags; with
+JAX's own ``exp`` / ``power`` within 5e-14 of each array's largest value (measured on CPU).
 
 KNOWN DIFFERENCES (default vs ICON).  Sizes are the largest relative gap per column on the
 synthetic banked calls, stored with the tests (``icon_cloud_diag_fsd_smooth_gaps.json``;
@@ -45,11 +48,14 @@ gap = max |soft - hard| / max |hard| of the array); not measured on real ICON in
 * Detrainment ratio ``(qx_conv/qsum)**0.4``: ICON's slope is infinite at zero detrainment; below
   a ratio of 0.01 the default is a parabola with a finite slope at 0.  Gap up to 0.041.
 * MIN / MAX limits are C1 over 1 % bands.  Gap up to 2.5e-3.
-* ``MAX(0, ratio)`` stays exact: no non-negative input selects its 0.
+* Exact at the default: ``MAX(0, ratio)`` of the detrainment ratio, because no non-negative input
+  selects its 0; and a bool ``stratocumulus`` flag, an input (a weight in [0, 1] blends linearly).
 * A floor of 1e-31 kg/kg (float32; 1e-292 in double) keeps the divisors of ``cloud_diag`` from
   underflowing.  It moves the cover by more than 0.01 below about 90 K in float32 (42 K in double) and
-  by more than 0.1 below about 89 K (42 K), highest of 1000 and 1 hPa; colder values are finite but
-  mean nothing.
+  by more than 0.1 below about 89 K (42 K), highest of 1000 and 1 hPa; colder values mean nothing.
+  They and their derivatives stay finite down to the pole of ICON's saturation formula, 35.86 K
+  (32.19 K for ``itype_satpres = 2``) in ``t - (L/c_p) qc``.  Below the pole the vapour pressure
+  overflows (everywhere in float32, within about 6 K in double) and neither form is finite there.
 
 ICON itself returns negative liquid water in the RH branch just above saturation (cover below
 ``zclc1``) and, for ``clc_diag > 0.5``, in the Gaussian branch; the port does the same.  At
@@ -333,7 +339,8 @@ def icon_fsd(deltaz, qv, qi, cc_tot, qv_tot, qc_tot, qi_tot, qx_conv, stratocumu
 
     ``deltaz`` [m]; prognostic ``qv`` / ``qi``, diagnosed ``qv_tot`` / ``qc_tot`` / ``qi_tot``
     and convective condensate ``qx_conv`` [kg/kg]; ``cc_tot`` [1]; ``stratocumulus`` [ncol] bool, or
-    a weight in [0, 1] (what ``icon_cldcov_koe`` returns at its smooth default).
+    a weight in [0, 1] (what ``icon_cldcov_koe`` returns at its smooth default); like any other
+    argument, a float64 weight makes a float32 result float64.
     Levels above ``k_start`` (0-based) return the unclipped background; that is every level if
     ``k_start`` is not below ``nlev``, as the Fortran's empty loops do."""
     if k_start < 0:

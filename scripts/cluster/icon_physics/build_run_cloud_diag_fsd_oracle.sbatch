@@ -47,7 +47,7 @@ OUT=$B/out/${SLURM_JOB_ID:-manual}
 
 [ -n "${EXPECT_SHA:-}" ] || { echo "EXPECT_SHA not set"; exit 2; }
 [ "$(git -C "$WT" rev-parse HEAD)" = "$EXPECT_SHA" ] || { echo "worktree HEAD != EXPECT_SHA"; exit 2; }
-[ -z "$(git -C "$WT" status --porcelain --untracked-files=no)" ] || { echo "worktree dirty"; exit 2; }
+[ -z "$(git -C "$WT" status --porcelain)" ] || { echo "worktree dirty"; exit 2; }
 [ ! -e "$OUT" ] || { echo "$OUT exists (requeued job?): refusing to reuse old outputs"; exit 2; }
 mkdir -p "$OUT/src" "$OUT/gcov" "$OUT/bank"
 : > "$OUT/failures.txt"
@@ -85,7 +85,7 @@ build r8 "$FLAGS_R8"
 build cov "$FLAGS_ORACLE --coverage"
 build dbg "$FLAGS_ORACLE -g"
 rc=0; cmp -s "$OUT/build_oracle/liboracle.so" "$OUT/build_r8/liboracle.so" || rc=$?
-[ "$rc" = 1 ] || fail "the r8 control library is missing or is the oracle library (cmp status $rc)"
+[ "$rc" = 1 ] || fail "the oracle or the r8 control library is missing, or they are the same (cmp status $rc)"
 
 { echo "worktree_sha $EXPECT_SHA"; echo "job ${SLURM_JOB_ID:-manual}"; echo "icon_sha $ICON_SHA"
   echo "iconmath_sha $IM_SHA"; echo "fortran-support_sha $FS_SHA"; $FC --version | head -1
@@ -139,7 +139,7 @@ if [ -n "$(ls -A "$PV/banked" 2> /dev/null)" ]; then   # anything banked: all of
 else
   echo "RESULT banked: none in the worktree yet (first run)"
 fi
-[ "$(git -C "$WT" rev-parse HEAD)" = "$EXPECT_SHA" ] && [ -z "$(git -C "$WT" status --porcelain --untracked-files=no)" ] \
+[ "$(git -C "$WT" rev-parse HEAD)" = "$EXPECT_SHA" ] && [ -z "$(git -C "$WT" status --porcelain)" ] \
   || fail "worktree changed while the job ran"
 if [ -s "$OUT/failures.txt" ]; then echo "ORACLE_JOB_FAILED $OUT"; exit 1; fi
 echo "ORACLE_JOB_DONE $OUT"
