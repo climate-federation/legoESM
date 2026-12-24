@@ -7,6 +7,7 @@ scripts/cluster/icon_physics/build_run_tkesv_oracle.sbatch).
                                 also trace_<case>.npz and census.txt
   compare A B [--r8]            bitwise comparison of two runs; --r8: the promotion control
                                 (R8_MUST_DIFFER files must differ, all others be bitwise equal)
+  controls GOOD R8 TMP          planted failures the gates must reject
   guards LIB                    ICON's four consistency checks stop the run
   coverage GCOV_DIR             unreached lines / branches of the reached routines
   sites OBJ                     operand order of every maxsd / minsd and the libm calls, by source line
@@ -18,6 +19,7 @@ import argparse
 import ctypes as C
 import json
 import re
+import shutil
 import subprocess
 import sys
 from collections import deque
@@ -27,7 +29,7 @@ import numpy as np
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-from prepare import SPANS  # noqa: E402
+from prepare import DEAD, SPANS  # noqa: E402
 
 _D, _I = C.c_double, C.c_int
 _P = np.ctypeslib.ndpointer(dtype=np.float64, flags="F_CONTIGUOUS")
@@ -320,6 +322,50 @@ def cmd_compare(a, b, r8):
     return 0 if ok else 1
 
 
+def cmd_controls(good, r8, tmp):
+    """planted failures: every gate of this file must reject a broken bank"""
+    def broken(name, edit):
+        d = tmp / name
+        shutil.copytree(good, d)
+        edit(d)
+        return d
+
+    def change(d, name, key, fn):
+        z = dict(np.load(d / name))
+        z[key] = fn(z[key].copy())
+        np.savez_compressed(d / name, **z)
+
+    def ulp(x):
+        x[3, 7] = np.nextafter(x[3, 7], np.inf)
+        return x
+
+    def negzero(x):
+        x.flat[np.flatnonzero(x.view(np.uint64) == 0)[0]] = -0.0
+        return x
+
+    z = np.load(good / "sweep.npz")
+    out = {k: z["out_" + k].copy() for k in STEP_OUT}
+    nan, unset = dict(out, t_tens=out["t_tens"].copy()), dict(out, tke_new=out["tke_new"].copy())
+    nan["t_tens"][2, 5] = np.nan
+    unset["tke_new"].view(np.uint64)[0, 0] = SENTINEL_BITS
+    checks = {
+        "r8 without its allow-list": cmd_compare(good, r8, False),
+        "r8 control on two equal runs": cmd_compare(good, good, True),
+        "one ULP in sweep out_t_tens": cmd_compare(
+            good, broken("ulp", lambda d: change(d, "sweep.npz", "out_t_tens", ulp)), False),
+        "+0 -> -0 in edge out_qc_tens": cmd_compare(
+            good, broken("zero", lambda d: change(d, "edge.npz", "out_qc_tens", negzero)), False),
+        "missing file": cmd_compare(good, broken("file", lambda d: (d / "edge.npz").unlink()), False),
+        "NaN in an output": len(check_outputs("step", 0, nan)),
+        "output left unwritten": len(check_outputs("step", 0, unset)),
+    }
+    clean = cmd_compare(good, good, False) == 0 and not check_outputs("step", 0, out)
+    for k, v in checks.items():
+        print(f"RESULT planted failure ({k}): {'rejected' if v else 'NOT REJECTED'}")
+    print(f"RESULT unbroken bank: {'accepted' if clean else 'REJECTED'}")
+    return 0 if clean and all(checks.values()) else 1
+
+
 def cmd_guards(lib):
     """turb_tkesv without one group of required optional inputs must call finish (:831-869)"""
     code = ("import sys; sys.path.insert(0, {!r}); import run_oracle as r, fixtures as fx; "
@@ -343,7 +389,7 @@ def cmd_coverage(gcov_dir):
     never, untaken, nexec, src = {}, {}, {}, None
 
     def span(n):
-        return next((nm for lo, hi, nm in SPANS if lo <= n <= hi), None)
+        return next((nm for lo, hi, nm in SPANS + DEAD if lo <= n <= hi), None)
 
     for ln in f.read_text(errors="replace").splitlines():
         m = re.match(r"\s*([^:]+):\s*(\d+):(.*)", ln)
@@ -364,7 +410,10 @@ def cmd_coverage(gcov_dir):
             print(f"  UNCOVERED never-executed :{n}: {t[:110]}")
         for n, t in sorted(untaken.get(nm, set()) - set(nv)):
             print(f"  UNCOVERED never-taken-branch :{n}: {t[:110]}")
-    return 0 if all(nexec.get(nm) for *_, nm in SPANS) else 1
+    alive = [nm for *_, nm in DEAD if nexec.get(nm) or not never.get(nm)]
+    print(f"RESULT coverage of the {len(DEAD)} routines called dead: " + (f"ENTERED {alive}" if alive else
+          f"none entered, {sum(len(never[nm]) for *_, nm in DEAD)} executable lines never executed"))
+    return 0 if all(nexec.get(nm) for *_, nm in SPANS) and not alive else 1
 
 
 def cmd_sites(obj):
@@ -402,11 +451,14 @@ def main():
     s.add_argument("lib", type=Path), s.add_argument("out_dir", type=Path), s.add_argument("sites", type=Path, nargs="?")
     s = sp.add_parser("compare")
     s.add_argument("a", type=Path), s.add_argument("b", type=Path), s.add_argument("--r8", action="store_true")
+    s = sp.add_parser("controls")
+    s.add_argument("a", type=Path), s.add_argument("b", type=Path), s.add_argument("tmp", type=Path)
     sp.add_parser("guards").add_argument("lib", type=Path)
     sp.add_parser("coverage").add_argument("gcov_dir", type=Path)
     sp.add_parser("sites").add_argument("obj", type=Path)
     a = ap.parse_args()
     return {"fixtures": lambda: cmd_fixtures(a.lib, a.out_dir, a.sites), "compare": lambda: cmd_compare(a.a, a.b, a.r8),
+            "controls": lambda: cmd_controls(a.a, a.b, a.tmp),
             "guards": lambda: cmd_guards(a.lib), "coverage": lambda: cmd_coverage(a.gcov_dir),
             "sites": lambda: cmd_sites(a.obj)}[a.cmd]()
 

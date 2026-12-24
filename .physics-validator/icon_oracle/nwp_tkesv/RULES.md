@@ -1,0 +1,159 @@
+# ICON TKESV turbulence scheme: ForTress rules (CLAUDE.md RULE 6)
+
+Scheme key `nwp_tkesv`, ICON release-2026.10-public 7de853356c, `inwp_turb = 7`:
+`src/atm_phy_schemes/mo_turb_tkesv.f90` (5888 lines, 19 routines) and `mo_data_tkesv.f90` (compile-time switches and
+constants, no routine). A column turbulence closure with prognostic turbulence kinetic energy (TKE), liquid-water
+potential temperature variance `tt`, total-water variance `qq` and their covariance `qt` on half levels, algebraic
+fluxes, a statistical cloud scheme for the buoyancy terms, and implicit vertical diffusion of u, v, T, qv, qc.
+
+**State: stage A done (compiled oracle, banked fixtures, coverage). No JAX port exists yet.** Nothing existing in the
+repository was changed; nothing is wired. TKE and the three (co)variances are plain inputs and outputs of the kernel;
+surface fluxes, the tile-aggregated lower boundary values `lbc_*`, `tvm`, deformation and divergence are plain inputs
+(coordinator note of the scope vote; atmosphere only, user decision 2026-12-23).
+
+## Routine table
+
+Every SUBROUTINE / FUNCTION of the scheme's files (`docs/icon_port/schemes/nwp_tkesv.json` is the same table for
+machines). "Dead" = not reachable with ICON's compile-time PARAMETER values (`mo_data_tkesv.f90:90-159`:
+`l_tkesv`, `l_sflight`, `l_tkmintro`, `l_tkminstr`, `l_tkeshshr`, `l_tkessso`, `l_timesmth_var` true; `l_inilight`,
+`l_qtprog`, `l_tclsflx`, `l_tvm_sfcflx` false; `i_lengthtype = iBlackadarN`, `i_sgscld = iBechtold`; all implicitness
+factors 1; `k_st = 2`). The values are banked as compiled in `banked/consts.json`.
+
+| line | routine | decision |
+|---|---|---|
+| 343 | `turb_tkesv` | port |
+| 2716 | `init_turb_tkesv` | port |
+| 3459 | `init_light_turb_tkesv` | not applicable, dead: called only if `l_inilight` (`mo_nwp_phy_init.f90:1749`) |
+| 4489 | `stabfun_tkesv_light` | port |
+| 4662 | `cubic_equation` | not applicable, dead: no call site in ICON |
+| 4786 | `tridiag` | port |
+| 4886 | `coef_tridiag` | port the boundary arms the reached callers pass: upper `'Dirichlet'`; lower `'Dirichlet'` (half and full levels) and `'Neumann'` |
+| 5150 | `sgscld_b95` | port |
+| 5272, 5404, 5510 | `sgscld_dblgauss`, `sgscld_gauss`, `sgscld_cnb95` | not applicable, dead: `i_sgscld = iBechtold` |
+| 5604-5787 | `Rstab3`, `Pstab3a`, `Pstab3b`, `Qstab3`, `QQ3`, `Rstab2_5` | not applicable, dead: called only under `.NOT. l_sflight` (:1528-1855) or from `init_light_turb_tkesv` |
+| 5820, 5853 | `Pstab2_5`, `Qstab2_5` | port (called at :3192 in the initialisation) |
+
+Proof that they are dead: the dispatch above, and the coverage build, in which every line of the dead arms inside
+`turb_tkesv` is removed by the compiler (no executable line) and no dead routine is entered. Called but not rows of this
+scheme: `sat_pres_water`, `spec_humi`, `dqsatdT` (`mo_thdyn_functions.f90:94, 130, 203`): to come from repo helpers if
+measured bitwise equal on `kernels.npz` (`thermo_*`, both coefficient sets).
+
+Search before building (RULE 4), edit tree at origin/main 3c03e98cc0: `grep -rln -i -E
+'tkesv|ttvar|qqvar|qtvar|mironov|machulskaya|sgscld|cuijpers' packages src/legoesm tests docs/icon_port` finds nothing.
+Leads for stage B, read but not measured: `icon_turb_utilities.zpsat_w` (form of `sat_pres_water`),
+`icon_aes_graupel.icon_aes_dqsatdT` (form of `dqsatdT`, but it squares with `pow(d, 2.0)`; ICON multiplies here),
+`icon_turb_diffusion.tkv_minimum` (same logic as :1871-1905, other operation order and an extra molecular floor),
+`timestepping.tridiagonal.thomas_solve(operation_order="icon_tdma")` (see T8).
+
+## Oracle
+
+* `prepare.py` writes the compiled variants of `mo_turb_tkesv.f90` from the pinned file; each edit replaces one asserted
+  line, so line numbers stay ICON's. `oracle`: only the line `PRIVATE` (:305) also makes the six private routines and two
+  constants PUBLIC. All other ICON files are compiled as they are (`git show 7de853356c:<path>`; sha256 in the manifest).
+  `stubs.f90` replaces `mo_exception` (`finish` stops the program with an error); it holds no ICON arithmetic.
+* `oracle_wrapper.f90`: BIND(C) entries that set ICON's run-time variables (saturation coefficients through
+  `init_satpres_coeffs`, the four minimum diffusivities of `mo_turbdiff_config`) and forward the arguments as ICON's
+  interfaces pass them (`mo_nwp_turbdiff_interface.f90:888-955`, `mo_nwp_phy_init.f90:1774-1794`).
+* `run_oracle.py`: calls on fresh copies, inputs checked unchanged, INTENT(OUT) arrays pre-filled with a payload NaN.
+* Job: `scripts/cluster/icon_physics/build_run_tkesv_oracle.sbatch`, gfortran 10.2.0, five builds:
+
+| build | difference | required result |
+|---|---|---|
+| `oracle` | `-O0 -g -ffp-contract=off` | the banked outputs |
+| `r8` | `+ -fdefault-real-8` | control: bitwise equal, except the 13 `turb_tkesv` files with `hdiv /= 0` (see T1) |
+| `lit` | literal :794 written in working precision, no flag | bitwise equal to `r8` everywhere, so :794 is the only default-REAL effect |
+| `cov` | `+ --coverage` | bitwise equal; line and branch coverage |
+| `instr` | MAX / MIN / MERGE of the reached routines counted, local arrays copied out | bitwise equal; `census.txt`, `trace_*.npz` |
+
+Elements ICON does not write (they keep the sentinel, checked exactly): `tkvm`, `tkvh`, `edr`, `tet_flux`, `vap_flux`,
+`liq_flux` at the surface level `ke+1`; `tket_hshr` at levels 1 and `ke+1`; `tkvh` at level 1 in the initialisation if
+`tkvm` is absent (:3262).
+
+## Fixtures (24 columns x 40 levels unless noted; votes A4-A6)
+
+The atmosphere is the ten regime columns of `../turbdiff/fixtures.py` plus fourteen variations (free convection without
+shear, neutral layer, strong shear, 12 K and 25 K inversions, tropics-mask edges, strong deformation, accelerating SSO
+tendency, deep cloud, very cold and dry, upper jet, `gz0 = 0.01` and `gz0 = 0`, jagged profile). Files in `banked/`:
+
+| file | content |
+|---|---|
+| `init`, `init_omit1`, `init_omit2`, `init_satpres2` | `init_turb_tkesv`: all, no, one optional output; second saturation coefficient set |
+| `init_ri` | dry columns with one Richardson number each, -10^4 to 100; three reach the upper clips |
+| `init_aligned` | one jump per column along the saturation curve, so the variance of the saturation deficit cancels to round-off of either sign (clips :3333, :3334) |
+| `step_01`, `step_02`, `step_30` | `turb_tkesv` in a feedback run of 30 steps of 60 s started from `init` (surface fluxes, density and Exner pressure held fixed) |
+| `sweep` | random TKE and (co)variances, including unrealisable covariances, variances above the upper limits, zero variances |
+| `sweep_*` | one option changed each: `kstart_moist` 1, no dissipation heating, optional outputs absent (all / the flux group incomplete), no stratospheric minimum, ICON's global minimum diffusivities, second saturation set, dt 360 s, `hdiv = 0`. They store only the inputs they change; `meta.json` names the file with the others |
+| `edge` | 12 columns with exact special values: no turbulence at all, dry, calm, Ri = 0, TKE = 1e60, cloud water = 1e-25, covariance without variances, ... |
+| `kernels` | direct calls of the saturation functions, `stabfun_tkesv_light`, `sgscld_b95` (exact ties, the 0/1 scheme), `coef_tridiag` + `tridiag` in the five used forms, `Pstab2_5` / `Qstab2_5` |
+| `trace_step_02`, `trace_sweep`, `trace_edge` | 82 local arrays of `turb_tkesv` (key `<name>@<first level, 1-based>`), to localise a first divergence |
+| `consts.json` | every constant the reached routines read, as compiled (hex) |
+| `census.txt`, `coverage.txt`, `minmax_sites.txt`, `manifest.txt` | arm counts per MAX / MIN / MERGE site; gcov; operand order and libm calls; provenance |
+
+Size: 3.4 MB in 30 files.
+
+## Translation rules found so far (spans read; the port must confirm each)
+
+| id | Fortran pattern | guard | emission |
+|---|---|---|---|
+| T1 | `d_m**(1./3.)` (:794), exponent without kind | default REAL is 4 bytes in ICON's build | exponent `float(np.float32(1/3))`; `c_tke`, `c_m`, `b_m` as in `consts.json`. Reaches the TKE source of horizontal shear through `hdiv` only |
+| T2 | `EXP(cpd_o_rd*LOG(x))`, `cpd_o_rd = 1/rd_o_cpd` | :915, :972, :1119, :2568, :3054 | glibc `exp`, `log`; factor 3.4999999999999996, not `cpd/rd`; surface: `EXP(rd_o_cpd*LOG(ps/p0ref))` (:1007, :2199) |
+| T3 | `x**2`, `x**3`, `c**(-cn2o3)` | -O0 object code (`minmax_sites.txt`) | `x*x`; `x*(x*x)` (`__powidf2`, :2089, :2094); libm `pow` (:2109), whose base takes only two values |
+| T4 | `MAX(a, b)`, `MIN(a, b)` | no NaN in the domain | operand order matters only for +0 / -0 ties; listing in `minmax_sites.txt`, counts in `census.txt` |
+| T5 | `MERGE(a, b, mask)` | both sides are evaluated | the unselected side may be Inf or NaN (`tke2` is unset in the first iteration, :4579): harmless forward, needs a safe argument for reverse-mode gradients |
+| T6 | `+ omimpl*(...)` with `omimpl = 1 - impl = 0` | all callers pass `impl = 1` | adds a zero: only the sign of a zero result can change |
+| T7 | coefficients of `coef_tridiag` | half-level fields use `m_coef = m`, full-level fields `m + 1`; density ratios multiply first | keep `dr*p*coef` and `fnonsta + impl*(pp + qq - lin*dt)` left to right; the wind equation has its own order (:5107) |
+| T8 | `tridiag` | first level divides twice, interior multiplies by a reciprocal, last level divides directly | repo mode `icon_tdma` has the same first level and interior (with the off-diagonal signs changed) but multiplies by the reciprocal at the last level: expect a last-bit difference there; measure |
+| T9 | arrays reused under the same name | `tau_e`, `tkvm`, `diff_sclr` are recomputed with the new TKE (:2364-2369); `t_tens` first holds the dissipation heating (:2526-2541); `q_t`, `th_l` are overwritten at the end | separate names in the port |
+| T10 | `SIGN(1, svar)` in the 0/1 cloud scheme | `svar = -0.0` gives cloud cover 0, `+0.0` gives 1 | reached only by a direct call (`kernels.npz`) |
+| T11 | saturation coefficients | run-time variables, `c5les = c3les*(tmelt - c4les)` evaluated at run time | same expression from the same constants |
+
+Order of operations worth noting: the stability functions are doubled (scalars, Ri < 0, :1915) and multiplied by 0.4
+(momentum, Ri > 0, :1999) before the minimum diffusivities; the TKE equation uses diffusivities of the old TKE, the mean
+fields those of the new one; the time filter (factor 0.9, :2677-2688) comes last and rewrites `tke_tens`.
+
+## UNCOVERED (never "passing")
+
+All 890 executable lines of the reached routines run, except:
+
+* :1174, the 0/1 cloud branch inside `turb_tkesv`: unreachable, because `ss >= 1e-25` makes `sig = SQRT(ss) >= 3.2e-13 > 1e-25`.
+  The same branch of `sgscld_b95` is covered by the direct calls.
+* :2407-2409, an error exit behind a comparison of two literals.
+* :5030-5041, upper boundary `'Neumann'` of `coef_tridiag`: no caller passes it. Not ported.
+
+MAX / MIN operands never returned (`census.txt`; dead arms not repeated here):
+
+* `MAX(Exner, 1e-25)` at :915, :972, :1119, :2568, :3054: would need an Exner pressure below 1e-25.
+* :3149 `MAX(Gm2 c^2, 1e-25)`: never, over Richardson numbers from -10^4 to 100 and the shear-free columns.
+* :4588 `MAX(discr, 0)`: the negative side needs a negative quadratic form, but with the compiled constants
+  `2AB = 0.04668 > cl4S2N2 = 0.04587` and `Pt > 0`, so it is positive definite; only the tie at 0 occurs.
+* :3078, :3180, :3182, :3217, :2634, :5221, :5227: excluded by an earlier clip or by the sign of the argument (:3182 would
+  need TKE above 1e52).
+
+Not exercised: mixed or single precision, OpenACC (the scheme has none), more than one block, ICON's own trajectory (the
+feedback run is not coupled to `turbtran` or to the surface scheme), NaN inputs (ICON defines no behaviour for them), optimised compiler flags,
+and `kstart_moist >= ke`: `tridiag` would then start at the last level and read `beta(ke-1)`, which it never set (:4854-4859).
+
+## Votes (author Claude / GLM / codex; majority of three)
+
+Prompt `vote_a.md`, answers `vote_a_glm.out` and `vote_a_codex.out` (job 11932121) in
+`/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/nwp_tkesv/`. (a) is the author's pick.
+
+| id | decision | votes | result |
+|---|---|---|---|
+| A1 | whole ICON files, one visibility edit, stub `mo_exception` (a) / sha-checked spans (b) | a/a/a | a |
+| A2 | `-fdefault-real-8` control with an exact list of files that must differ, plus the literal control (a) / record differences only (b) | a/a/a | a |
+| A3 | extra instrumented build: MAX / MIN / MERGE census and local arrays (a) / none (b) | a/a/a | a |
+| A4 | regime columns, 30-step feedback run at 60 s, random sweep, edges, direct calls (a) / random states only (b) | a/a/a | a |
+| A5 | nine option variants on the sweep (a) / defaults only (b) | a/a/a | a |
+| A6 | exact edge values including TKE = 1e60, no NaN inputs (a) / leave the `tau` clip UNCOVERED (b) | a/a/a | a |
+| A7 | payload-NaN prefill of INTENT(OUT) arrays (a) / zero fill (b) | a/a/a | a |
+| A8 | 8 routines ported, 11 dead ones not; only the used boundary arms of `coef_tridiag`; repo saturation helpers if bitwise (a) / all arms (b) | a/a/a | a |
+| A9 | variants store what they change, bank below 6 MB (a) / self-contained files (b) | a/a/a | a |
+| A10 | file names (a) / other (b) | a/a/a | a |
+
+Gaps the voters named. Done: the surface TKE is seeded; one incomplete optional group (`sweep_omit2`, `init_omit2`); the
+sub-range `i_start = 4, i_end = ncol - 3` (checked in every run: inside bitwise equal to the full call, outside untouched);
+the four consistency checks (:831-869) each stop a subprocess; accelerating SSO work (column 16). Refuted: "`hdiv = 0` does
+not isolate the literal" (GLM): `c_tke` enters only through `wert = fakt*hdiv` (:2092) and `sweep_hdiv0` is bitwise equal
+in the r8 build. Recorded above as not exercised: optimised flags, `kstart_moist >= ke`.
+

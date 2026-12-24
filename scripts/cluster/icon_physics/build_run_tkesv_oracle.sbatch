@@ -90,6 +90,8 @@ echo "== control: oracle vs -fdefault-real-8";          $R compare --r8 "$OUT/fi
 echo "== control: literal :794 in wp vs -fdefault-real-8"; $R compare "$OUT/fix_lit" "$OUT/fix_r8" || fail "literal control"
 echo "== control: oracle vs --coverage build";         $R compare "$OUT/fix_oracle" "$OUT/fix_cov" || fail "cov"
 echo "== control: oracle vs instrumented build";       $R compare "$OUT/fix_oracle" "$OUT/fix_instr" || fail "instr"
+$R controls "$OUT/fix_oracle" "$OUT/fix_r8" "$OUT/planted" > "$OUT/controls.log" 2>&1 || fail "planted failures"
+grep -E "RESULT (planted|unbroken)" "$OUT/controls.log" || true
 $R guards "$OUT/build_cov/liboracle.so" || fail "guards"
 
 (cd "$OUT/build_cov/obj" && $GCC/bin/gcov -b -c -o . mo_turb_tkesv.o > "$OUT/gcov/summary.txt" 2>&1 && cp -f ./*.gcov "$OUT/gcov/") || fail "gcov"

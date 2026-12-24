@@ -29,6 +29,10 @@ RULER = "!" + "-" * 99
 SPANS = [(343, 2694, "turb_tkesv"), (2716, 3406, "init_turb_tkesv"), (4489, 4646, "stabfun_tkesv_light"),
          (4786, 4873, "tridiag"), (4886, 5133, "coef_tridiag"), (5150, 5256, "sgscld_b95"),
          (5820, 5844, "Pstab2_5"), (5853, 5882, "Qstab2_5")]
+# not reached: only called under switches ICON's PARAMETERs turn off, or never called
+DEAD = [(3459, 4471, "init_light_turb_tkesv"), (4662, 4778, "cubic_equation"), (5272, 5393, "sgscld_dblgauss"),
+        (5404, 5494, "sgscld_gauss"), (5510, 5595, "sgscld_cnb95"), (5604, 5632, "Rstab3"), (5641, 5672, "Pstab3a"),
+        (5681, 5709, "Pstab3b"), (5719, 5747, "Qstab3"), (5756, 5778, "QQ3"), (5787, 5811, "Rstab2_5")]
 # local arrays copied out just before the prognostic part ...
 FULL = "q_t th_l t_l th temp_sgs th_sgs th_v svar cld q_l_sgs beta r_tau".split()                      # 1..ke
 HALF = ("grad_th_l grad_q_t grad_u grad_v S2 bvf dry_part wet_part th_l_th_v q_t_th_v c_eps_var length tau "
@@ -81,7 +85,7 @@ def number_calls(lines):
 def main():
     src = Path(sys.argv[1]).read_text().splitlines()
     out = Path(sys.argv[2])
-    for lo, hi, name in SPANS:
+    for lo, hi, name in SPANS + DEAD:
         if not re.search(rf"(SUBROUTINE|FUNCTION) {name}\b", src[lo - 1]) or f"END {name}" not in src[hi - 1].replace(
                 "SUBROUTINE ", "").replace("FUNCTION ", ""):
             raise SystemExit(f"span {name} {lo}-{hi} does not match the source")

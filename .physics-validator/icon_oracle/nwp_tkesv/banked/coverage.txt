@@ -1,0 +1,62 @@
+RESULT coverage turb_tkesv: 528 lines executed, 4 never executed, 28 lines with a never-taken branch
+  UNCOVERED never-executed :1174: str_03 = MERGE(1._wp, 0._wp, (dq > 0._wp))
+  UNCOVERED never-executed :2407: WRITE(nameerr,*) "TKESV, turb_tkesv"
+  UNCOVERED never-executed :2408: WRITE(texterr,*) "Neumann surface boundary conditions must be used for mean scalar quantities"
+  UNCOVERED never-executed :2409: CALL finish(TRIM(nameerr), TRIM(texterr))
+  UNCOVERED never-taken-branch :347: &  hhl, rdz_half, rdz_full,                               & !< In
+  UNCOVERED never-taken-branch :350: &  t_g, qv_s,                                             & !< In
+  UNCOVERED never-taken-branch :351: &  shfl_s, qvfl_s, umfl_s, vmfl_s,                        & !< In
+  UNCOVERED never-taken-branch :352: &  lbc_tt, lbc_tq, lbc_qt, lbc_qq,                        & !< In
+  UNCOVERED never-taken-branch :353: &  u, v,                                                  & !< In
+  UNCOVERED never-taken-branch :354: &  t, qv, qc,                                             & !< In
+  UNCOVERED never-taken-branch :355: &  tke, tt, qq, qt,                                       & !< In
+  UNCOVERED never-taken-branch :358: &  tkvm, tkvh, rcld,                                      & !< Out
+  UNCOVERED never-taken-branch :359: &  u_tens, v_tens, t_tens, qv_tens, qc_tens, tke_tens,    & !< Out
+  UNCOVERED never-taken-branch :360: &  tke_new, tt_new, qq_new, qt_new,                       & !< Out
+  UNCOVERED never-taken-branch :362: &  tvm,                                                   & !< InOut
+  UNCOVERED never-taken-branch :364: &  hdef2, hdiv,                                           & !< In, optional
+  UNCOVERED never-taken-branch :365: &  l_hori, dp0,                                           & !< In, optional
+  UNCOVERED never-taken-branch :366: &  trop_mask, innertrop_mask, l_pat,                      & !< In, optional
+  UNCOVERED never-taken-branch :367: &  tkred_sfc, tkred_sfc_h,                                & !< In, optional
+  UNCOVERED never-taken-branch :368: &  ut_sso, vt_sso,                                        & !< In, optional
+  UNCOVERED never-taken-branch :370: &  edr,                                                   & !< Out, optional
+  UNCOVERED never-taken-branch :371: &  tket_hshr,                                             & !< Out, optional
+  UNCOVERED never-taken-branch :372: &  tet_flux, vap_flux, liq_flux                           & !< Out, optional
+  UNCOVERED never-taken-branch :836: CALL finish(TRIM(nameerr), TRIM(texterr))
+  UNCOVERED never-taken-branch :846: CALL finish(TRIM(nameerr), TRIM(texterr))
+  UNCOVERED never-taken-branch :856: CALL finish(TRIM(nameerr), TRIM(texterr))
+  UNCOVERED never-taken-branch :867: CALL finish(TRIM(nameerr), TRIM(texterr))
+  UNCOVERED never-taken-branch :1147: Sig_Large_Small: IF(sig > small) THEN
+  UNCOVERED never-taken-branch :2406: IF(low_bc_type_meanscl == 'Dirichlet') THEN
+  UNCOVERED never-taken-branch :2422: &                a=a(:,:), b=b(:,:), c=c(:,:), f=f(:,:))
+RESULT coverage init_turb_tkesv: 188 lines executed, 0 never executed, 3 lines with a never-taken branch
+  UNCOVERED never-taken-branch :2716: SUBROUTINE init_turb_tkesv(ie, ke, i_start, i_end, gz0, hhl, rdz_half, epr, u, v, t, qv, qc,  &
+  UNCOVERED never-taken-branch :2717: &                         tke, tt, qt, qq, rcld, tkvm, tkvh)
+  UNCOVERED never-taken-branch :3182: tau(i,kz) = MERGE(tau_ri_ref, tau(i,kz), (tau(i,kz) < small))
+RESULT coverage stabfun_tkesv_light: 38 lines executed, 0 never executed, 2 lines with a never-taken branch
+  UNCOVERED never-taken-branch :4490: &                             c_eps_var, tke, length, S2, bvf, Pt,  &
+  UNCOVERED never-taken-branch :4491: &                             tke2, stab_mom, stab_sclr, stab_sclr_ng)
+RESULT coverage tridiag: 21 lines executed, 0 never executed, 1 lines with a never-taken branch
+  UNCOVERED never-taken-branch :4786: SUBROUTINE tridiag(ie, ke, k_st, i_start, i_end, a, b, c, f, y)
+RESULT coverage coef_tridiag: 83 lines executed, 9 never executed, 10 lines with a never-taken branch
+  UNCOVERED never-executed :5030: DO i = i_start, i_end
+  UNCOVERED never-executed :5031: dz_2 = MERGE((hhl(i,m-1)-hhl(i,m+1))*0.5_wp, hhl(i,m)-hhl(i,m+1), (grid == 1))
+  UNCOVERED never-executed :5033: dr_pp = MERGE(rho_fl(i,m_coef-1)/rho_hl(i,m), rho_hl(i,m_coef-1)/rho_fl(i,m), (grid == 1))
+  UNCOVERED never-executed :5034: dr_qq = MERGE(rho_fl(i,m_coef)/rho_hl(i,m), rho_hl(i,m_coef)/rho_fl(i,m), (grid == 1))
+  UNCOVERED never-executed :5035: qq = dr_qq*q(i,m)*coef(i,m_coef)
+  UNCOVERED never-executed :5036: a(i,m) = 0._wp
+  UNCOVERED never-executed :5037: b(i,m) = qq*impl
+  UNCOVERED never-executed :5038: c(i,m) = fnonsta + impl*(qq-lin_term(i,m)*dt)
+  UNCOVERED never-executed :5041: &     + omimpl*(field(i,m+1)*qq+field(i,m)*(lin_term(i,m)*dt-qq))
+  UNCOVERED never-taken-branch :4887: &                      hhl, coef, field, source, lin_term,         &
+  UNCOVERED never-taken-branch :4888: &                      rho_fl, rho_hl,                             &
+  UNCOVERED never-taken-branch :4889: &                      low_bc_type, upp_bc_type, low_bc, upp_bc,   &
+  UNCOVERED never-taken-branch :4890: &                      grid, impl, a, b, c, f, tvm)
+  UNCOVERED never-taken-branch :5029: IF(upp_bc_type == 'Neumann') THEN
+  UNCOVERED never-taken-branch :5133: END SUBROUTINE coef_tridiag
+RESULT coverage sgscld_b95: 26 lines executed, 0 never executed, 2 lines with a never-taken branch
+  UNCOVERED never-taken-branch :5151: &                    svar, rcld, q_t,               & !< In
+  UNCOVERED never-taken-branch :5152: &                    cld, q_l_sgs)                    !< Out
+RESULT coverage Pstab2_5: 3 lines executed, 0 never executed, 0 lines with a never-taken branch
+RESULT coverage Qstab2_5: 3 lines executed, 0 never executed, 0 lines with a never-taken branch
+RESULT coverage of the 11 routines called dead: none entered, 434 executable lines never executed
