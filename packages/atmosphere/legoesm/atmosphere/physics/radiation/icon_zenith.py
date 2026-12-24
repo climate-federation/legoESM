@@ -39,8 +39,8 @@ would change the prescribed insolation.  Every derivative is finite.  At the pol
 the derivative of the root is set to 0 (``safe_sqrt``, same value).
 
 NOT PORTED.  The date arithmetic (experiment start + ``INT(1000 t)`` ms through libmtime):
-the caller's calendar supplies ``(year, day_of_year, hour)`` at the times given by
-:func:`icon_zenith_substep_times`.  More than one block and OpenACC lines do not apply.
+the caller's calendar supplies ``(year, day_of_year, hour)``, the first two integers, at the times
+given by :func:`icon_zenith_substep_times`.  More than one block and OpenACC lines do not apply.
 """
 from __future__ import annotations
 

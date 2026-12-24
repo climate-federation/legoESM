@@ -1,7 +1,7 @@
 # ICON NWP radheat + solar zenith angle (mo_radiation.f90) — ForTress rules (CLAUDE.md RULE 6)
 
 State: STAGE A DONE (compiled oracle, banked fixtures, controls, coverage), STAGE B DONE (hard-form JAX port,
-bitwise), STAGE C DONE (smooth default, tests, records), STAGE D: see "Review record" and HANDOFF. The port: `packages/atmosphere/legoesm/atmosphere/physics/radiation/icon_radheat.py`
+bitwise), STAGE C DONE (smooth default, tests, records), STAGE D (final review): see "Review record" and HANDOFF. The port: `packages/atmosphere/legoesm/atmosphere/physics/radiation/icon_radheat.py`
 (`icon_radheat`) and `icon_zenith.py` (`icon_cos_zenith_interval`, `icon_cos_zenith_heat`). Wired nowhere.
 
 Oracle: ICON release-2026.10-public 7de853356c, `src/atm_phy_schemes/mo_radiation.f90` (sha256 7c5818df...,
@@ -365,15 +365,16 @@ Details chosen while building stage C (`vote_C2_body.md`, `vote_C2_glm.out`, `vo
 | T7 | energy closure 1e-12 of the largest flux; eager vs jit rtol 1e-9 (a) / change (b); codex asked for a scale per column: done | a | a | a | a |
 | T8 | registered in `SPEC_MODULES` with both widths `excluded` (a) / not registered (b) | a | a | a | a |
 
-Final review, round 1 (2026-12-24; Claude = author of the fixes; GLM and codex vote in round 2, prompts `review_D2_*`):
+Final review (2026-12-24; Claude = author of the fixes; GLM's votes in `review_D2_glm.out`, codex's in `review_D2_codex.out`, S15 in
+`review_D3_codex.out`):
 
 | id | decision | Claude | GLM | codex | result |
 |---|---|---|---|---|---|
-| S11 | `MAX(floored q, diffuse)` at the default: diffuse + one-sided positive part (a) / two-sided C1 MAX, consequence documented (b) | a | asked | a | a |
-| S12 | probe column of that switch at angle ratio 9, the 0.1-floor probe on the side with a beam, plus the 1.3 % bound as a test (a) / probes unchanged (b) | a | asked | a | a |
-| S13 | layers without thickness: required positive mass, documented (a) / `safe_sqrt` over the column (b) | a | asked | a | a |
-| S14 | the day of year is cast to the dtype of the carry (a) / another dtype raises (b) | a | asked | a | a |
-| S15 | the floor `MAX(q, 0.1)` of the same expression one-sided too, so that q = diffuse near 0.1 has no beam either (a) / two-sided, slope factor 1.0098 there, documented (b) | a | asked | a | a |
+| S11 | `MAX(floored q, diffuse)` at the default: diffuse + one-sided positive part (a) / two-sided C1 MAX, consequence documented (b) | a | a | a | a |
+| S12 | probe column of that switch at angle ratio 9, the 0.1-floor probe on the side with a beam, plus the 1.3 % bound as a test (a) / probes unchanged (b) | a | a | a | a |
+| S13 | layers without thickness: required positive mass, documented (a) / `safe_sqrt` over the column (b) | a | a | a | a |
+| S14 | the day of year is cast to the dtype of the carry (a) / another dtype raises (b) | a | a | a | a |
+| S15 | the floor `MAX(q, 0.1)` of the same expression one-sided too, so that q = diffuse near 0.1 has no beam either (a) / two-sided, slope factor 1.0098 there, documented (b) | a | a | a | a |
 
 S2: the vote text said the two regimes differ by 1e-4 relative at 15 kg/m2; computed exactly it is 2.3e-4 (0.238642
 against 0.238587). The 23 % of option b is confirmed. codex on S3 (dissent): both operands are prescribed solar geometry, which RULE 5 excludes. The majority: the kernel
@@ -491,6 +492,21 @@ closed. The composite is C1 ... No further blocking implementation issue found";
 | NIT: the total can fall slightly below ICON's floor 0.1 | recorded in the switch table |
 | NIT: the tolerance of the weak-beam test let a value past the stated bound pass | the test now asserts the four bounds themselves |
 
+Round 4 — commit 3cb1957ce1: codex SHIP (job 11933447, `review_D4_codex.out`: "All three round 3 findings are closed ... No blocking
+BUG or RISK"; one NIT, a line of more than 100 characters, as in the other ICON ports; CI's lint selection passes). GLM FIX
+(`review_D2_glm.out`, whole code, Fortran and tests), for one finding that the measurement refutes; it votes a on S11-S15.
+Verification set at that commit: 11933442 (426 of 426 bitwise), 11933443 (`124 passed`), 11933444 (`15381 passed, 4 skipped`),
+11933445 (`1 failed, 149 passed`, the failure of main), 11933446 (CI lint selection `All checks passed!`); 11933406 at
+32bb2718fe, same arithmetic: `RESULT mutants: 14 of 14 caught`.
+
+| finding (GLM) | disposition |
+|---|---|
+| BUG: the gap test passes `--write`, so it may overwrite its own record and a second run cannot fail (0.4388 -> 0.4389 would survive) | refuted: `icon_gaps` (tests/atmosphere/conftest.py) appends a path in pytest's temporary directory, the stored table is only read. Measured with exactly that mutant, two runs in a row (job 11935056): `19 failed, 26 passed`, then `19 failed, 26 passed`; the only changed tracked file is the mutated source |
+| NIT: `orbit_angle` accepts a non-integral year | the docstring says that year and day of year are integers; the caller's calendar supplies them |
+| NIT: the gap is normalised by the maximum over the case, not per column | known and voted (S6); the table header says so |
+
+The last round (these records, and the votes above filled in) is in `verdicts.txt` of the log directory and in the pull request.
+
 ## Choices made in stage A
 
 Every decision above is VOTED (table); the details chosen while building the harness (input ranges, file
@@ -529,8 +545,8 @@ submodule pins, file locations following the existing oracles.
   both modules, `__param_spec__` of `icon_radheat.py` (registered in `SPEC_MODULES`),
   `docs/icon_port/schemes/nwp_radheat_zenith.json`.
 - Evidence: the verification set (compare, both test files, rule checks, lint, 14 planted mutants) is rerun on every head of
-  stage D; job ids in `jobids.txt`, the decisive lines of the final head in the pull request. In this file: the set of
-  908889688d under "Stage D, round 1"; 11932335 at c9a08e9a22 `RESULT mutants: 10 of 10 caught`.
+  stage D; job ids in `jobids.txt`, the decisive lines of the final head in the pull request. In this file: the sets
+  of the review rounds, under "Stage D".
 - Red here and on `origin/main` alike (job 11932421 at 82d235ac1b, `4 failed, 33 passed`):
   `test_no_formula_reimpl[exner_potential_temperature]` and three tests of `tests/unit/test_param_collector.py`
   (`SPEC_MODULES` misses other modules such as `clouds.icon_cloud_cover`, not this one; two CLUBB parameters).
@@ -539,6 +555,6 @@ submodule pins, file locations following the existing oracles.
 - Rerun the oracle: `sbatch -o <log> --export=ALL,EXPECT_SHA=$(git -C <job tree> rev-parse HEAD)
   <job tree>/scripts/cluster/icon_physics/build_run_radheat_zenith_oracle.sbatch` (about 2 minutes; it compares
   the fresh oracle output with `banked/` and fails if any array moved or the bank is missing).
-- Next: stage D rounds until codex and GLM answer SHIP on one head (`verdicts.txt` in the log directory), then the pull request;
-  then stage E (independent audit).
+- Stage D (final review and pull request) done when `verdicts.txt` in the log directory names the head of this branch with both
+  SHIP answers; the pull request to main is opened then and stays open for the coordinator. Next: stage E (independent audit).
 - OPEN FOR COORDINATOR: nothing; the answers are above.
