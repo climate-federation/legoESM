@@ -24,6 +24,7 @@ those banks lack is built here and banked as input: rho = p / (rd T), k850 by th
 mo_nwp_phy_init.f90:1368-1387, t_2m = T(lowest level) + seeded offset in [-3, 3] K, seeded w
 and radiation / turbulence tendencies.  "Synthetic" columns are seeded draws with designed
 cells on both sides of every switch and on exact ties.  Synthetic stress, not climate.
+"Band" fixtures (vote C13): columns inside the smoothing bands of the JAX port's default.
 Pure outputs are prefilled with NaN: a NaN left in a banked output marks a cell ICON's lines do
 not write (vote Q7); the expected set of such cells is asserted.  No NaN inputs except in
 array slots ICON must not read (rain/snow flux above the surface level).
@@ -333,6 +334,72 @@ def synth_cldcov(c, seed, n=24, L=20):
     return tracer, cc, np.stack([rng.uniform(0.0, 1e-2, (n, L)), qct, qit], axis=2)
 
 
+BAND = (0.25, 0.5, 0.75)              # position inside a one-sided smoothing band
+TIE = (-0.005, 0.0, 0.005)           # relative offset around a MIN / MAX tie (band +-0.01)
+
+
+def band_conv_post(c, L=8):
+    """Columns INSIDE the smoothing bands of the JAX port's default (votes C2-C4, C8, C11, C13), one switch
+    site per group of three columns, every other switch far from its threshold.  Groups: 0 tendency gate
+    (band 1e-12 kg m-3 s-1), 1 MIN(1, .) and 2 MAX(0, .) of wfac, 3 T(mtop_con), 4 T(k950), 5 t_2m, 6 MIN(1, .)
+    of convfac, 7 wind-speed difference, 8 MIN(1, 0.5 z_ddspeed), 9 running maxima; column 30 calm, 31 neutral."""
+    n, tice, tmelt = 32, c["ticeini"], c["tmelt"]
+    T, u = np.full((n, L), 250.0), np.full((n, L), 5.0)
+    T[:, 1], T[:, L - 1] = 270.0, 270.0                  # mtop_con = 2 warm, k950 = nlev below freezing
+    t2, dd, ti, new = np.full(n, 270.0), np.full(n, 30.0), np.zeros((n, L)), np.full(n, 1.0)
+    for i, (f, d) in enumerate(zip(BAND, TIE)):
+        g = lambda k: 3 * k + i
+        ti[g(0), 3], T[g(0), 3] = f * 1e-12, tice + 1.0
+        ti[[g(1), g(2), g(3)], 3] = 1e-7
+        T[g(1), 3], T[g(2), 3], T[g(3), 3] = tice + 4.0 * (1.0 + d), tice + 0.04 * f, tice + 2.0
+        T[g(3), 1] = tice - 0.1 * f
+        T[g(4), L - 1], t2[g(4)] = tmelt + 0.1 * f, tmelt + 3.5
+        T[g(5), L - 1], t2[g(5)] = tmelt + 2.0, (tmelt + 1.5) + 0.1 * f
+        T[g(6), L - 1], t2[g(6)] = tmelt + 1.0, (tmelt + 1.5) + (1.0 + d)
+        u[g(7), :6], u[g(7), 6:] = 10.0 + 0.2 * f, 10.0
+        u[g(8), :6], u[g(8), 6:], dd[g(8)] = 15.0, 5.0, 2.0 * (1.0 + d)
+        new[g(9)] = 5.0 * (1.0 + 0.02 * f)
+    u[30] = 0.0
+    sfc = lambda x: np.concatenate([np.full((n, L), np.nan), np.full((n, 1), x)], axis=1)
+    lev = lambda k: np.full(n, k, np.int32)
+    stored = np.full(n, 5.0)
+    return dict(
+        z_dtdt=np.full((n, L), 1e-4), z_dtdt_sv=np.full((n, L), 1e-5), temp=T, rho=np.full((n, L), 0.7), u=u,
+        v=np.zeros((n, L)), mtop_con=lev(2), k850=lev(L - 2), k950=lev(L), ktype=lev(1), t_2m=t2,
+        rain_con_rate_3d=sfc(1e-4), snow_con_rate_3d=sfc(5e-5), z_ddspeed=dd, lpi_con=new, mlpi_con=new, lfd_con=new,
+        ddt_temp_pconv=np.zeros((n, L)), ddt_tracer_pconv=np.stack(
+            [np.full((n, L), 1e-9), np.full((n, L), 1e-8), ti, np.full((n, L), 1e-9), np.full((n, L), 1e-9)], axis=2),
+        lpi_con_max=stored, mlpi_con_max=stored, lfd_con_max=stored)
+
+
+def _band_cld(qv, qc, qi, s, fi):
+    """Diagnosed condensate ``s`` with ice fraction ``fi``; cover 0.5."""
+    tracer = np.zeros(s.shape + (5,))
+    tracer[..., QV], tracer[..., QC], tracer[..., QI] = qv, qc, qi
+    return tracer, np.full(s.shape, 0.5), np.stack([np.zeros(s.shape), s * (1.0 - fi), s * fi], axis=2)
+
+
+def band_cldcov():
+    """Vapour limiter (columns 0-2: qv_tot = 0.1 qv (1 + TIE)) and the clips (columns 3-5: only 0.5, 1, 1.5 % of the
+    diagnosed condensate is available); ice fraction 0.4, 0, 1 (votes C5, C6, C13).  Levels = positions in the band."""
+    fi = np.array([0.4, 0.0, 1.0] * 2)[:, None]
+    lim = np.arange(6)[:, None] < 3
+    qv, qc, qi = np.where(lim, 1e-3, 1e-6), np.where(lim, 1e-4, 0.0), np.where(lim, 5e-5, 0.0)
+    s = np.where(lim, qv + qc + qi - 0.1 * qv * (1.0 + np.array(TIE)), 0.9e-6 / np.array([0.005, 0.01, 0.015]))
+    return _band_cld(qv, qc, qi, s, fi)
+
+
+def band_cldcov_eps(c):
+    """Removal of thin clouds (columns 0-2: condensate zcldlim - BAND x 1e-9) and MAX(zcldlim, .) in the limiter with
+    the cloud kept (column 3) (votes C7, C13).  Small values, so that their gaps are not hidden by large ones."""
+    zl, fi = c["zcldlim"], np.array([0.4, 0.0, 1.0, 0.4])[:, None]
+    eps = np.arange(4)[:, None] < 3
+    s = np.where(eps, zl - 1e-9 * np.array(BAND), zl * (1.0 + 0.01 * np.array(BAND)))
+    qv = np.where(eps, 1e-6, zl)
+    qc = np.where(eps, s * (1.0 - fi), s - 0.9 * zl - 0.002 * zl)
+    return _band_cld(qv, qc, np.where(eps, s * fi, 0.0), s, fi)
+
+
 def bank_cldcov(name):
     file, (kc, kv, kl, ki, kstart) = name.replace("_k5", ""), CLD_SETS[name]
     z = np.load(CLD / f"{file}.npz")
@@ -383,7 +450,8 @@ def cmd_fixtures(lib, out_dir):
              for i, s in enumerate(TB_SETS)]
     cases += [("conv_post_synth", (synth_conv_post(c, 30, 4), 4), dict(gscp=1, det=0, lpi=1, lfd=1)),
               ("conv_post_synth_sbm", (synth_conv_post(c, 31, 1), 1), dict(gscp=8, det=0, lpi=0, lfd=0)),
-              ("conv_post_synth_sbm_detrain", (synth_conv_post(c, 32, 1), 1), dict(gscp=8, det=1, lpi=1, lfd=0))]
+              ("conv_post_synth_sbm_detrain", (synth_conv_post(c, 32, 1), 1), dict(gscp=8, det=1, lpi=1, lfd=0)),
+              ("conv_post_band", (band_conv_post(c), 1), dict(gscp=1, det=0, lpi=1, lfd=1))]
     for name, (a, kstart), s in cases:
         hit = ((a["ddt_tracer_pconv"][:, kstart - 1:, QI] > 0.0) & (a["temp"][:, kstart - 1:] > c["ticeini"])).any(axis=1)
         L = a["temp"].shape[1]
@@ -446,6 +514,8 @@ def cmd_fixtures(lib, out_dir):
              source=f"cloud_cover/banked/fixtures/{name.replace('_k5', '')}.npz")
     tracer, cc, tot = synth_cldcov(c, 50)
     bank("cldcov_synth", "cldcov", o.cldcov(tracer, cc, tot, 4), kstart_moist=4)
+    bank("cldcov_band", "cldcov", o.cldcov(*band_cldcov(), 1), kstart_moist=1)
+    bank("cldcov_band_eps", "cldcov", o.cldcov(*band_cldcov_eps(c), 1), kstart_moist=1)
     for name, m in meta.items():
         if m.get("entry") in ("sso", "gwd", "cldcov"):
             expect_nan(name, {k[4:]: v for k, v in np.load(out_dir / f"{name}.npz").items() if k.startswith("out_")}, {})

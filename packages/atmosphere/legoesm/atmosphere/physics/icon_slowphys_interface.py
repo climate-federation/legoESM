@@ -59,7 +59,9 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 from legoesm.atmosphere.physics.clouds.icon_cloud_cover import IconCloudCoverConfig
-from legoesm.atmosphere.physics.microphysics.icon_switches import fmax_gf10, fmin_gf10
+from legoesm.atmosphere.physics.microphysics.icon_switches import (
+    Switches, and_, fmax_gf10, fmin_gf10, if_)
+from legoesm.core.smooth import max_rel, min_rel, positive_part_rel, step_rel, validate_smoothing_width
 
 from legoesm import constants
 
@@ -98,7 +100,7 @@ __physics_contract__ = {
         "turbulence convention); tendencies are d/dt of the named quantity."
     ),
     "conserves": ["none"],
-    "differentiable": False,
+    "differentiable": True,
     "reference": (
         "ICON release-2026.10-public 7de853356c: src/atm_phy_nwp/mo_nwp_conv_interface.f90, "
         "mo_nwp_gw_interface.f90, mo_nwp_cldcov_interface.f90, mo_util_phys.f90 (nwp_con_gust); "
@@ -109,6 +111,20 @@ __physics_contract__ = {
         "the compiled ICON oracle on the banked fixtures (columns on both sides of every switch "
         "and on exact ties)."
     ),
+}
+
+__param_spec__ = {
+    "IconSlowphysConfig": {
+        "scheme_key": "atm.icon_slowphys_interface.IconSlowphysConfig",
+        "params": {},
+        "excluded": {
+            "detrainment_width": "RULE 5 smoothing width (numerics), not trainable (vote C2)",
+            "presence_width": "RULE 5 smoothing width (numerics), not trainable (vote C7)",
+            "temperature_width_K": "RULE 5 smoothing width (numerics), not trainable (vote C3)",
+            "limiter_rel_width": "RULE 5 smoothing width (numerics), not trainable (vote C1)",
+            "positive_part_rel_width": "RULE 5 smoothing width (numerics), not trainable (vote C1)",
+        },
+    },
 }
 
 # --- ICON constants (mo_granules_phys.f90:15-22, mo_physical_constants.f90:130), folded as ICON ---
@@ -145,6 +161,52 @@ _SSO_TOP_LAYER_FACTOR = 0.125               # :186-187
 # --- nwp_cldcov_sanity_check (mo_nwp_cldcov_interface.f90, mo_atm_phy_nwp_config.f90:256) ---
 _ZCLDLIM = IconCloudCoverConfig().zcldlim   # [kg/kg] one definition in the repository (vote B7)
 _QV_TOT_MIN_FRAC = 0.1                      # :553
+
+
+class IconSlowphysConfig(NamedTuple):
+    """RULE 5 smoothing widths (votes C1 to C9); 0 = ICON's hard switch, all of them 0 =
+    :data:`ICON_SLOWPHYS_HARD_LIMIT`.  Static (a Python value, not a traced one)."""
+    detrainment_width: float = 1.0e-12      # ddt_qi > 0: C1 step over 0 .. this [kg m-3 s-1]
+    presence_width: float = 1.0e-9          # cloud removal: C1 step over this much below zcldlim [kg/kg]
+    temperature_width_K: float = 0.1        # MAX(0, T - T0) and MIN(0, T - T0): C1 band [K]
+    limiter_rel_width: float = 0.01         # MIN/MAX of two quantities: C1 band width*(|a|+|b|)
+    positive_part_rel_width: float = 0.01   # MAX(0, x): C1 band width*(stated scale)
+
+
+ICON_SLOWPHYS_HARD_LIMIT = dict.fromkeys(IconSlowphysConfig._fields, 0.0)
+_DEFAULT = IconSlowphysConfig()
+
+
+def _switches(cfg: IconSlowphysConfig) -> Switches:
+    for k, v in cfg._asdict().items():
+        validate_smoothing_width(f"IconSlowphysConfig.{k}", v)
+    return Switches(cfg._asdict())
+
+
+def _min(sw, p, q):
+    """``MIN`` in gfortran 10.2's operand order, or its C1 form (never above the hard one)."""
+    w = sw.w["limiter_rel_width"]
+    return fmin_gf10(p, q) if w == 0 else min_rel(p, q, w)
+
+
+def _max(sw, p, q):
+    w = sw.w["limiter_rel_width"]
+    return fmax_gf10(p, q) if w == 0 else max_rel(p, q, w)
+
+
+def _pos_kelvin(sw, hard, x):
+    """``MAX(0, x)`` of a temperature difference; ``hard`` is ICON's form."""
+    w = sw.w["temperature_width_K"]
+    return hard if w == 0 else positive_part_rel(x, 1.0, w)
+
+
+def _running_max(sw, stored, new):
+    """``MAX(stored, new)`` applied call after call (vote C8): the C1 form never decreases and
+    never passes the true maximum."""
+    w = sw.w["limiter_rel_width"]
+    if w == 0:
+        return fmax_gf10(stored, new)
+    return if_(step_rel(new - stored, jnp.abs(new) + jnp.abs(stored), w), new, stored)
 
 
 class IconConvInputs(NamedTuple):
@@ -218,18 +280,23 @@ def icon_conv_temperature_tendency(z_dtdt, z_dtdt_sv):
     return (z_dtdt - z_dtdt_sv) * _CPDOCVD
 
 
-def icon_conv_detrained_ice_to_liquid(ddt_temp_pconv, ddt_qc, ddt_qi, temp, rho, mtop_con):
+def icon_conv_detrained_ice_to_liquid(ddt_temp_pconv, ddt_qc, ddt_qi, temp, rho, mtop_con, *,
+                                      cfg: IconSlowphysConfig = _DEFAULT):
     """conv :676-699: where ice is detrained (tendency > 0) at ``temp > 256.15 K``, the
     fraction ``wfac`` becomes liquid; the melting cools by ``alf/cvd`` per unit mass.
     Returns ``(ddt_temp_pconv, ddt_qc, ddt_qi)``; ``ddt_qc + ddt_qi`` is unchanged up to
-    rounding."""
-    t_top = _at_level(temp, mtop_con)[:, None]
-    gate = (ddt_qi > 0.0) & (temp > _TICEINI)
-    wfac = fmax_gf10(0.0, fmin_gf10(0.25 * (temp - _TICEINI), 1.0)
-                     + 0.25 * fmin_gf10(t_top - _TICEINI, 0.0))
-    return (jnp.where(gate, ddt_temp_pconv - _LFOCVD * wfac * ddt_qi / rho, ddt_temp_pconv),
-            jnp.where(gate, ddt_qc + wfac * ddt_qi, ddt_qc),
-            jnp.where(gate, (1.0 - wfac) * ddt_qi, ddt_qi))
+    rounding.  The test ``temp > 256.15 K`` stays exact in the smooth form too: ``wfac``
+    is 0 with zero slope there, so it separates two equal values (vote C3)."""
+    sw = _switches(cfg)
+    dt_top = _at_level(temp, mtop_con)[:, None] - _TICEINI
+    # MIN(0, dt_top) as -MAX(0, -dt_top): the smooth form never exceeds 0
+    cold_top = -_pos_kelvin(sw, -fmin_gf10(dt_top, 0.0), -dt_top)
+    frac = _min(sw, 0.25 * (temp - _TICEINI), 1.0) + 0.25 * cold_top
+    wfac = sw.pos(fmax_gf10(0.0, frac), frac, 1.0)
+    gate = and_(sw.gt("detrainment_width", ddt_qi > 0.0, ddt_qi, 1.0), temp > _TICEINI)
+    return (if_(gate, ddt_temp_pconv - _LFOCVD * wfac * ddt_qi / rho, ddt_temp_pconv),
+            if_(gate, ddt_qc + wfac * ddt_qi, ddt_qc),
+            if_(gate, (1.0 - wfac) * ddt_qi, ddt_qi))
 
 
 def icon_conv_sbm_to_vapour(ddt_temp_pconv, ddt_qv, ddt_qc, ddt_qi, ddt_qr, ddt_qs, rho, *,
@@ -247,31 +314,38 @@ def icon_conv_sbm_to_vapour(ddt_temp_pconv, ddt_qv, ddt_qc, ddt_qi, ddt_qr, ddt_
     return ddt_temp, ddt_qv + ddt_qc + ddt_qi, zero, zero, ddt_qr, ddt_qs
 
 
-def icon_conv_rain_snow_split(rain_sfc, snow_sfc, temp, k950, t_2m):
+def icon_conv_rain_snow_split(rain_sfc, snow_sfc, temp, k950, t_2m, *,
+                              cfg: IconSlowphysConfig = _DEFAULT):
     """conv :761-769: surface convective snow becomes rain by the factor ``convfac`` (no
     snow showers at temperatures where they do not occur).  ``rain_sfc`` / ``snow_sfc``
     are the surface slot of ``cumastrn``'s flux profiles; rain + snow is unchanged up to
     rounding.  Returns ``(rain_con_rate, snow_con_rate)``."""
-    convfac = fmin_gf10(1.0, fmax_gf10(_at_level(temp, k950) - _TMELT, 0.0)
-                        * fmax_gf10(0.0, t_2m - _T2M_SNOW))
+    sw = _switches(cfg)
+    dt_950 = _at_level(temp, k950) - _TMELT
+    dt_2m = t_2m - _T2M_SNOW
+    convfac = _min(sw, 1.0, _pos_kelvin(sw, fmax_gf10(dt_950, 0.0), dt_950)
+                   * _pos_kelvin(sw, fmax_gf10(0.0, dt_2m), dt_2m))
     return rain_sfc + convfac * snow_sfc, (1.0 - convfac) * snow_sfc
 
 
-def icon_nwp_con_gust(u_850, u_950, v_850, v_950):
+def icon_nwp_con_gust(u_850, u_950, v_850, v_950, *, cfg: IconSlowphysConfig = _DEFAULT):
     """``mo_util_phys::nwp_con_gust``: 0.6 x the positive part of the 850 hPa minus
     950 hPa wind speed (Bechtold and Bidlot 2009)."""
-    return _CON_GUST_ALPHA * fmax_gf10(0.0, jnp.sqrt(u_850 * u_850 + v_850 * v_850)
-                                       - jnp.sqrt(u_950 * u_950 + v_950 * v_950))
+    sw = _switches(cfg)
+    speed_850 = sw.sqrt(u_850 * u_850 + v_850 * v_850)
+    speed_950 = sw.sqrt(u_950 * u_950 + v_950 * v_950)
+    shear = speed_850 - speed_950
+    return _CON_GUST_ALPHA * sw.pos(fmax_gf10(0.0, shear), shear, speed_850 + speed_950)
 
 
-def icon_conv_gust(u, v, k850, k950, ktype, z_ddspeed):
+def icon_conv_gust(u, v, k850, k950, ktype, z_ddspeed, *, cfg: IconSlowphysConfig = _DEFAULT):
     """conv :775-791: convective gust where convection is penetrative (``ktype == 1``),
     winds as the mean of level ``k`` and ``k - 1``, scaled by the downdraft speed."""
     def mean(a, k):
         return 0.5 * (_at_level(a, k) + _at_level(a, k - 1))
 
-    gust = (icon_nwp_con_gust(mean(u, k850), mean(u, k950), mean(v, k850), mean(v, k950))
-            * fmin_gf10(0.5 * z_ddspeed, 1.0))
+    gust = (icon_nwp_con_gust(mean(u, k850), mean(u, k950), mean(v, k850), mean(v, k950), cfg=cfg)
+            * _min(_switches(cfg), 0.5 * z_ddspeed, 1.0))
     return jnp.where(ktype == _KTYPE_PENETRATIVE, gust, 0.0)
 
 
@@ -279,27 +353,29 @@ def icon_conv_interface_post(z_dtdt, z_dtdt_sv, ddt_temp_pconv, ddt_qv, ddt_qc, 
                              ddt_qs, temp, rho, u, v, mtop_con, k850, k950, ktype, t_2m, rain_sfc,
                              snow_sfc, z_ddspeed, lpi_con, mlpi_con, lfd_con, lpi_con_max,
                              mlpi_con_max, lfd_con_max, *, kstart_moist: int, inwp_gscp: int,
-                             ldetrain_conv_prec: bool, lcompute_lpi: bool,
-                             lcompute_lfd: bool) -> IconConvOutput:
+                             ldetrain_conv_prec: bool, lcompute_lpi: bool, lcompute_lfd: bool,
+                             cfg: IconSlowphysConfig = _DEFAULT) -> IconConvOutput:
     """conv :654-814 in ICON's order.  ``ddt_temp_pconv`` and the five tracer tendencies
     are ICON's INOUT fields: above ``kstart_moist`` they are returned as passed in
     (``ddt_qc`` ... hold ``cumastrn``'s output on entry).  ``inwp_gscp == 8`` selects the
     SBM branch (any other value: none); the running maxima are updated when their flag
     is set."""
+    sw = _switches(cfg)
     moist = _moist_levels(temp.shape[1], kstart_moist)
     dtemp = icon_conv_temperature_tendency(z_dtdt, z_dtdt_sv)
-    dtemp, dqc, dqi = icon_conv_detrained_ice_to_liquid(dtemp, ddt_qc, ddt_qi, temp, rho, mtop_con)
+    dtemp, dqc, dqi = icon_conv_detrained_ice_to_liquid(dtemp, ddt_qc, ddt_qi, temp, rho, mtop_con,
+                                                         cfg=cfg)
     dqv, dqr, dqs = ddt_qv, ddt_qr, ddt_qs
     if inwp_gscp == _INWP_GSCP_SBM:
         dtemp, dqv, dqc, dqi, dqr, dqs = icon_conv_sbm_to_vapour(
             dtemp, dqv, dqc, dqi, dqr, dqs, rho, ldetrain_conv_prec=ldetrain_conv_prec)
-    rain, snow = icon_conv_rain_snow_split(rain_sfc, snow_sfc, temp, k950, t_2m)
-    gust = icon_conv_gust(u, v, k850, k950, ktype, z_ddspeed)
+    rain, snow = icon_conv_rain_snow_split(rain_sfc, snow_sfc, temp, k950, t_2m, cfg=cfg)
+    gust = icon_conv_gust(u, v, k850, k950, ktype, z_ddspeed, cfg=cfg)
     if lcompute_lpi:    # :794-802 MAX(stored, new)
-        lpi_con_max = fmax_gf10(lpi_con_max, lpi_con)
-        mlpi_con_max = fmax_gf10(mlpi_con_max, mlpi_con)
+        lpi_con_max = _running_max(sw, lpi_con_max, lpi_con)
+        mlpi_con_max = _running_max(sw, mlpi_con_max, mlpi_con)
     if lcompute_lfd:    # :804-812
-        lfd_con_max = fmax_gf10(lfd_con_max, lfd_con)
+        lfd_con_max = _running_max(sw, lfd_con_max, lfd_con)
     new = (dtemp, dqv, dqc, dqi, dqr, dqs)
     old = (ddt_temp_pconv, ddt_qv, ddt_qc, ddt_qi, ddt_qr, ddt_qs)
     return IconConvOutput(*(jnp.where(moist, a, b) for a, b in zip(new, old)), rain, snow, gust,
@@ -318,46 +394,60 @@ def icon_sso_tendency_limit(vct_a, nlev: int, nshift_total: int = 0) -> np.ndarr
                      for z in zf.tolist()], dtype=np.float64)
 
 
-def icon_sso_interface_post(ddt_u_sso, ddt_v_sso, ssolim):
+def icon_sso_interface_post(ddt_u_sso, ddt_v_sso, ssolim, *, cfg: IconSlowphysConfig = _DEFAULT):
     """gw :180-205: the top-layer tendencies of ``sso`` x 0.125, then every level limited
     to ``|tendency| <= ssolim`` (:func:`icon_sso_tendency_limit`) keeping the sign.
     Returns ``(ddt_u_sso, ddt_v_sso)``."""
+    sw = _switches(cfg)
+
     def post(x):
         x = x.at[:, 0].set(_SSO_TOP_LAYER_FACTOR * x[:, 0])
-        return jnp.copysign(fmin_gf10(jnp.abs(x), jnp.asarray(ssolim, x.dtype)), x)
+        lim = jnp.asarray(ssolim, x.dtype)
+        if sw.w["limiter_rel_width"] == 0:
+            return jnp.copysign(fmin_gf10(jnp.abs(x), lim), x)
+        return _max(sw, _min(sw, x, lim), -lim)     # derivative 1 at x = 0 (vote C9)
 
     return post(ddt_u_sso), post(ddt_v_sso)
 
 
-def icon_cldcov_sanity_check(qv, qc, qi, clc, qc_tot, qi_tot) -> IconCldcovOutput:
+def icon_cldcov_sanity_check(qv, qc, qi, clc, qc_tot, qi_tot, *,
+                             cfg: IconSlowphysConfig = _DEFAULT) -> IconCldcovOutput:
     """``nwp_cldcov_sanity_check`` (cldcov :512-571) on every level passed in: vapour of
     the diagnosed cloud state from total water, ``qv_tot >= 0.1 qv`` restored from the
     diagnosed condensate in proportion to its phases, clouds below ``zcldlim`` removed
     (their water to vapour, cover 0).  ``qv_tot + qc_tot + qi_tot = qv + qc + qi`` up to
     rounding unless a clip at zero binds."""
+    sw = _switches(cfg)
     qv_tot = qv + qc + qi - qc_tot - qi_tot
     qv_min = _QV_TOT_MIN_FRAC * qv
-    limit = qv_tot < qv_min
-    zf_ice = qi_tot / fmax_gf10(qc_tot + qi_tot, _ZCLDLIM)
-    qc_lim = fmax_gf10(qc_tot + (qv_tot - qv_min) * (1.0 - zf_ice), 0.0)
-    qi_lim = fmax_gf10(qi_tot + (qv_tot - qv_min) * zf_ice, 0.0)
+    if sw.w["limiter_rel_width"] == 0:
+        qv_new = jnp.where(qv_tot < qv_min, qv_min, qv_tot)
+    else:
+        qv_new = max_rel(qv_tot, qv_min, sw.w["limiter_rel_width"])
+    limit = qv_tot < qv_new                 # exact: at its edge the shares below are 0
+    zf_ice = qi_tot / _max(sw, qc_tot + qi_tot, _ZCLDLIM)
+    dqc = (qv_tot - qv_new) * (1.0 - zf_ice)
+    dqi = (qv_tot - qv_new) * zf_ice
+    qc_lim = sw.pos(fmax_gf10(qc_tot + dqc, 0.0), qc_tot + dqc, jnp.abs(qc_tot) + jnp.abs(dqc))
+    qi_lim = sw.pos(fmax_gf10(qi_tot + dqi, 0.0), qi_tot + dqi, jnp.abs(qi_tot) + jnp.abs(dqi))
     qc_tot = jnp.where(limit, qc_lim, qc_tot)
     qi_tot = jnp.where(limit, qi_lim, qi_tot)
-    qv_tot = jnp.where(limit, qv_min, qv_tot)
-    remove = qc_tot + qi_tot < _ZCLDLIM
-    return IconCldcovOutput(clc=jnp.where(remove, 0.0, clc),
-                            qv_tot=jnp.where(remove, qv_tot + qc_tot + qi_tot, qv_tot),
-                            qc_tot=jnp.where(remove, 0.0, qc_tot),
-                            qi_tot=jnp.where(remove, 0.0, qi_tot))
+    q_cld = qc_tot + qi_tot
+    remove = sw.gt("presence_width", q_cld < _ZCLDLIM, _ZCLDLIM - q_cld, 1.0)
+    return IconCldcovOutput(clc=if_(remove, 0.0, clc),
+                            qv_tot=if_(remove, qv_new + qc_tot + qi_tot, qv_new),
+                            qc_tot=if_(remove, 0.0, qc_tot),
+                            qi_tot=if_(remove, 0.0, qi_tot))
 
 
 def icon_cldcov_interface_post(qv, qc, qi, clc, qc_tot, qi_tot, *,
-                               kstart_moist: int) -> IconCldcovOutput:
+                               kstart_moist: int,
+                               cfg: IconSlowphysConfig = _DEFAULT) -> IconCldcovOutput:
     """cldcov :229-240 and :434-447: above ``kstart_moist`` the diagnostic cloud is reset
     (``qv_tot = qv``, no condensate, no cover); from ``kstart_moist`` down the sanity
     check runs on the cloud scheme's output ``clc``, ``qc_tot``, ``qi_tot``."""
     moist = _moist_levels(qv.shape[1], kstart_moist)
-    out = icon_cldcov_sanity_check(qv, qc, qi, clc, qc_tot, qi_tot)
+    out = icon_cldcov_sanity_check(qv, qc, qi, clc, qc_tot, qi_tot, cfg=cfg)
     return IconCldcovOutput(clc=jnp.where(moist, out.clc, 0.0),
                             qv_tot=jnp.where(moist, out.qv_tot, qv),
                             qc_tot=jnp.where(moist, out.qc_tot, 0.0),

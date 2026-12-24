@@ -1,5 +1,6 @@
 """ICON slow-physics interface port (physics/icon_slowphys_interface.py) against the banked
-compiled-oracle fixtures (../run_oracle.py), fp64, hard form.
+compiled-oracle fixtures (../run_oracle.py), fp64, hard form (ICON_SLOWPHYS_HARD_LIMIT: every
+RULE 5 width 0).  The gaps of the smooth default are measured by smooth_gaps.py.
 
   compare_port.py FIX_DIR                  every fixture, every output array, bitwise
   compare_port.py FIX_DIR --entry NAME     only the fixtures of one oracle entry
@@ -45,6 +46,7 @@ BANKS = HERE.parents[1]
 MISMATCH_EXIT = 4
 ENTRIES = ("conv_pre", "conv_post", "sso", "gwd", "cldcov")
 QV, QC, QI, QR, QS = range(5)     # tracer slots of the bank (../stubs.f90: iqv..iqs = 1..5)
+HARD = sp.IconSlowphysConfig(**sp.ICON_SLOWPHYS_HARD_LIMIT)
 NO_CAST = dict(dtype=np.float64, casting="no")   # stacking must not hide a float32 species
 
 # The oracle's constants (meta.json "constants") and where the port holds them.
@@ -61,14 +63,12 @@ MUTANTS = {
                 "ddt_temp_radsw + (ddt_temp_radlw + ddt_temp_turb) + ddt_temp_dyn"),
     "post_latent": ("conv_post", "icon_conv_detrained_ice_to_liquid",
                     "_LFOCVD * wfac * ddt_qi / rho", "_LFOCVD * (wfac * ddt_qi) / rho"),
-    "post_max_order": ("conv_post", "icon_conv_interface_post",
-                       "fmax_gf10(lpi_con_max, lpi_con)", "fmax_gf10(lpi_con, lpi_con_max)"),
+    "post_max_order": ("conv_post", "_running_max", "fmax_gf10(stored, new)", "fmax_gf10(new, stored)"),
     "sso_top": ("sso", "icon_sso_interface_post", "_SSO_TOP_LAYER_FACTOR * x[:, 0]", "x[:, 0]"),
     "cld_sum": ("cldcov", "icon_cldcov_sanity_check",
                 "qv + qc + qi - qc_tot - qi_tot", "qv + qc + qi - (qc_tot + qi_tot)"),
     "cld_max_order": ("cldcov", "icon_cldcov_sanity_check",
-                      "fmax_gf10(qc_tot + (qv_tot - qv_min) * (1.0 - zf_ice), 0.0)",
-                      "fmax_gf10(0.0, qc_tot + (qv_tot - qv_min) * (1.0 - zf_ice))"),
+                      "fmax_gf10(qc_tot + dqc, 0.0)", "fmax_gf10(0.0, qc_tot + dqc)"),
     # no function of this scheme: the existing port is run with another top-layer factor
     "gwd_factor": ("gwd", None, "top_layer_factor = 0.125", "top_layer_factor = 0.25"),
 }
@@ -137,17 +137,21 @@ def run_conv_pre(z, m, mutant):
     return port, ref, {"NaN cells of the bank = the cells ICON never writes": nan_ok}
 
 
-def run_conv_post(z, m, mutant):
-    f = jax.jit(partial(sp.icon_conv_interface_post, kstart_moist=m["kstart_moist"],
-                        inwp_gscp=m["inwp_gscp"], ldetrain_conv_prec=m["ldetrain_conv_prec"],
-                        lcompute_lpi=m["lcompute_lpi"], lcompute_lfd=m["lcompute_lfd"]))
+def port_conv_post(z, m, cfg, wrap=jax.jit):
+    f = wrap(partial(sp.icon_conv_interface_post, kstart_moist=m["kstart_moist"],
+                     inwp_gscp=m["inwp_gscp"], ldetrain_conv_prec=m["ldetrain_conv_prec"],
+                     lcompute_lpi=m["lcompute_lpi"], lcompute_lfd=m["lcompute_lfd"], cfg=cfg))
     t = z["in_ddt_tracer_pconv"]
-    out = f(z["in_z_dtdt"], z["in_z_dtdt_sv"], z["in_ddt_temp_pconv"],
+    return f(z["in_z_dtdt"], z["in_z_dtdt_sv"], z["in_ddt_temp_pconv"],
             *(t[:, :, q] for q in (QV, QC, QI, QR, QS)), z["in_temp"], z["in_rho"], z["in_u"],
             z["in_v"], z["in_mtop_con"], z["in_k850"], z["in_k950"], z["in_ktype"], z["in_t_2m"],
             z["in_rain_con_rate_3d"][:, -1], z["in_snow_con_rate_3d"][:, -1], z["in_z_ddspeed"],
             z["in_lpi_con"], z["in_mlpi_con"], z["in_lfd_con"], z["in_lpi_con_max"],
             z["in_mlpi_con_max"], z["in_lfd_con_max"])
+
+
+def run_conv_post(z, m, mutant):
+    out = port_conv_post(z, m, HARD)
     names = ("ddt_temp_pconv", "ddt_tracer_pconv", "lpi_con_max", "mlpi_con_max", "lfd_con_max",
              "rain_con_rate", "snow_con_rate", "con_gust")
     port = dict(out._asdict(), ddt_tracer_pconv=np.stack(
@@ -155,10 +159,15 @@ def run_conv_post(z, m, mutant):
     return {q: port[q] for q in names}, {q: z[f"out_{q}"] for q in names}, {}
 
 
-def run_sso(z, m, mutant):
+def port_sso(z, m, cfg, wrap=jax.jit):
     nlev = z["in_ddt_u_sso"].shape[1]
     ssolim = sp.icon_sso_tendency_limit(z["in_vct_a"], nlev, m["nshift_total"])
-    du, dv = jax.jit(sp.icon_sso_interface_post)(z["in_ddt_u_sso"], z["in_ddt_v_sso"], ssolim)
+    f = wrap(partial(sp.icon_sso_interface_post, cfg=cfg))
+    return ssolim, *f(z["in_ddt_u_sso"], z["in_ddt_v_sso"], ssolim)
+
+
+def run_sso(z, m, mutant):
+    ssolim, du, dv = port_sso(z, m, HARD)
     names = ("ssolim", "ddt_u_sso", "ddt_v_sso")
     return dict(zip(names, (ssolim, du, dv))), {q: z[f"out_{q}"] for q in names}, {}
 
@@ -186,10 +195,14 @@ def run_gwd(z, m, mutant):
     return {"ddt_u_gwd": post(z["in_ddt_u_gwd"]), "ddt_v_gwd": post(z["in_ddt_v_gwd"])}, ref, {}
 
 
-def run_cldcov(z, m, mutant):
+def port_cldcov(z, m, cfg, wrap=jax.jit):
     tr, tot = z["in_tracer"], z["in_tot_cld"]
-    f = jax.jit(partial(sp.icon_cldcov_interface_post, kstart_moist=m["kstart_moist"]))
-    out = f(tr[:, :, QV], tr[:, :, QC], tr[:, :, QI], z["in_clc"], tot[:, :, 1], tot[:, :, 2])
+    f = wrap(partial(sp.icon_cldcov_interface_post, kstart_moist=m["kstart_moist"], cfg=cfg))
+    return f(tr[:, :, QV], tr[:, :, QC], tr[:, :, QI], z["in_clc"], tot[:, :, 1], tot[:, :, 2])
+
+
+def run_cldcov(z, m, mutant):
+    out = port_cldcov(z, m, HARD)
     port = {"clc": out.clc, "tot_cld": np.stack([out.qv_tot, out.qc_tot, out.qi_tot], axis=2, **NO_CAST)}
     return port, {"clc": z["out_clc"], "tot_cld": z["out_tot_cld"]}, {}
 
