@@ -29,10 +29,11 @@ DEFAULT = DIFFERENTIABLE (CLAUDE.md RULE 5): 22 branches on the model state are 
 exactly 0 have no width, because both sides give the table minimum there (votes V35, V52).  The one point where the
 default is not C1 is a droplet number of exactly 0 where the liquid path goes to 0 (vote V50), see
 :func:`prepare_cloud_particle_size_for_optics`.  ``ICON_AES_RAD_HOST_HARD_LIMIT`` (all widths 0) is ICON: bitwise on
-the banked fixtures in fp64 with glibc's ``pow`` / ``log`` / ``tanh`` / ``atan2``, except one subnormal input that XLA
-flushes to 0; with XLA's own functions the tanh gas profiles differ by up to 2.1e-14 relative.  Exact in both (no model
-state involved): the band shares of the spectral ranges, the land / glacier masks, the floor of constant and scenario
-gases, level limits, every option of the configuration.
+the banked fixtures in fp64 with glibc's ``pow`` / ``log`` / ``tanh`` / ``atan2`` and the fixed XLA flags of the test,
+except one subnormal input that XLA flushes to 0.  With XLA's own functions and default flags 315 of the 1379 arrays
+differ from ICON, by at most 1.5e-13 relative.  Exact in both (no model state involved): the band shares of the spectral
+ranges, the land / glacier masks, the floor of constant and scenario gases, level limits, every option of the
+configuration.
 
 KNOWN DIFFERENCES of the smooth default, nonzero only inside the band.  Gap = largest difference relative to
 the largest ICON value of the column; per fixture case and column in
@@ -53,7 +54,8 @@ the largest ICON value of the column; per fixture case and column in
   radius leaves the table minimum over ice paths of 0 to 1e-6 g/m^2 (gap up to 0.94 of the radius).
 
 What still holds: pressures, temperatures and radii inside the table limits, cloud paths >= 0, zero flux at
-night, heating = flux convergence.  A NaN pressure or temperature stays NaN (ICON's compiled MIN / MAX return a limit).
+night, heating = flux convergence.  A NaN pressure, temperature, cos(zenith) or ice radius stays NaN (ICON's compiled
+MIN / MAX return a limit).
 """
 from __future__ import annotations
 

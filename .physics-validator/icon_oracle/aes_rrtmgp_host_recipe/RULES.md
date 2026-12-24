@@ -1,7 +1,8 @@
 # ICON-AES radiation host layer around RTE+RRTMGP — ForTress rules (CLAUDE.md RULE 6)
 
 Scheme key `aes_rrtmgp_host_recipe`. Status: stages A (compiled oracle), B (hard-form port, bitwise), C (smooth
-default, tests, records) and D (review by codex and GLM) done, pull request open (see HANDOFF at the end).
+default, tests, records) and D (review by codex and GLM) done, pull request open; the independent audit E found no defect
+in the port and seven gaps in the records, settled in stage R (Review record; HANDOFF at the end).
 Port: `packages/atmosphere/legoesm/atmosphere/physics/radiation/icon_aes_rad_host.py`. Nothing calls it.
 
 What this scheme is. ICON-AES computes radiation with the external RTE+RRTMGP library. Six ICON
@@ -155,7 +156,7 @@ one-operation mutant of `compare_port.py MUTANTS` that the bank catches, job 119
 | H3 | confirmed. All operand orders are now read from the compiled library (`port/minmax_sites.txt`, vote V24): one `maxsd` / `minsd` per site. Controls `clamp_p_operands`, `clamp_t_operands`, `gas_floor_operands`, `cloud_floor_operands` (the last two caught by `chain_frad_h2o_0`: negative tracer times 0 gives -0.0, ICON returns -0.0), `mu0_uncapped` | at the other sites no fixture can tell the orders apart (no NaN fixtures, V6; positive bounds) |
 | H4 | confirmed; controls `cloud_mask_strict`, `threshold_not_strict`, `night_not_strict` | - |
 | H5 | confirmed: the module constant equals the double in the library's `.rodata`, 0x40b83b8141b740b4 | - |
-| H6, H7 | confirmed with glibc `pow`, `log`, `tanh`, `atan2` as hooks; controls `tanh_order`, `droplet_order`, `lts_surface_pressure`, `blend_order`. With XLA's own functions 12 of 1354 arrays differ, all of the tanh gas profile, by at most 2.1e-14 relative (job 11932155) | (p_sfc/1e5)**(-kappa) instead of (1e5/p_sfc)**kappa is not visible in the bank |
+| H6, H7 | confirmed with glibc `pow`, `log`, `tanh`, `atan2` as hooks; controls `tanh_order`, `droplet_order`, `lts_surface_pressure`, `blend_order`. With XLA's own functions, under the fixed flags, 12 of 1354 arrays differ, all of the tanh gas profile, by at most 2.1e-14 relative (job 11932155); default flags: Evidence, `shipped_11937602` | (p_sfc/1e5)**(-kappa) instead of (1e5/p_sfc)**kappa is not visible in the bank |
 | H8 | confirmed: `lax.scan` over the g-points in ICON's order; controls `diffuse_is_total`, `solar_scale_order` | g-points of the bands must be contiguous (the port raises) |
 | H9 | confirmed; control `solar_scale_order` | the irradiance must have the table's number of bands (vote V41) |
 | H10 | confirmed; control `albedo_exchanged`; set-up in NumPy, not traced | - |
@@ -198,7 +199,8 @@ Switches` and `core.smooth` reused; molar masses from `constants.M_air_ecrad`, `
 Gap = max|default - hard| / max|hard| over a column (plain difference where the hard column is 0), vote V37; from
 `port/smooth_gaps.py`, job 11932358, per case, output, column and width field in
 `tests/atmosphere/icon_aes_rad_host_smooth_gaps.json` (each width alone, and all together). "Fixtures": the banked
-oracle cases, where the hard form is bitwise ICON. "Band probes": four points inside the band of every switch
+oracle cases; the hard form is bitwise ICON there with glibc's functions (`compare_port.py`), the gap script runs with XLA's
+own under the same fixed flags, with which the tanh gas profiles differ from ICON by up to 2.1e-14 relative (`nolibm_11932155`). "Band probes": four points inside the band of every switch
 (`SWITCHES` in the script), because the fixtures have no point in the bands of the gas floors and the liquid floor, and
 only points at the very edge of the bands of the pressure floor (1e-17 Pa) and of `mu0`; the reference there is the hard
 form of the port.
@@ -206,25 +208,36 @@ form of the port.
 Three tests per switch: hard limit bitwise (`test_icon_aes_rad_host.py`); recorded gap
 (`test_default_gap_per_case_and_column_is_the_recorded_one`, through `icon_gaps`); derivative at the default inside the
 band against finite differences, not zero, and different from the hard form's (`test_gradient_through_every_switch`).
-Also: value and slope continuous across both ends of every band, exact outside; the table limits hold to the last bit
+Also: every output of the whole input preparation has a non-zero derivative with respect to exactly the inputs that move it
+(vote V64); value and slope continuous across both ends of every band, equal to the hard form outside it; the table limits hold to the last bit
 in fp64 and fp32 (samples across every limiter band, crowded at its ends). Control of these tests:
-`port/smooth_mutants.py`, 28 one-place changes of the smooth default, each must fail the test file (jobs under Evidence).
-Two smooth limits act one after the other: limits closer than their bands raise at a non-zero width (vote V51).
+`port/smooth_mutants.py`, 33 one-place changes of the smooth default, each must fail the test file (jobs under Evidence).
+Two smooth limits act one after the other: limits closer than their bands raise at a non-zero width (vote V51), measured on the interval of a
+level, which ICON's offsets make (n - 1) epsilon shorter than the table's (vote V59); the same holds for the two ends of `mu0` (vote V63).
 
 Invariants kept by the default: pressures, temperatures and radii inside the table limits, cloud paths and gases
 >= 0, night flux exactly 0, cloud ties at `cqx` as in ICON, heating = flux convergence. Changed: a phase below 1 % of the
 cell's cloud water loses up to 0.15 % of that cloud water in radiation; the incident flux below cos(zenith) = 1e-3
 (3e-7 of the global mean insolation).
 
-Not smoothed, with reason: `zlwp > 0` for the droplet radius (vote V35): at a fixed droplet number above 0 both arms return
-the table minimum as the path goes to 0; only the argument of the 1/3 power is masked so that the derivative stays finite.
-A droplet number of exactly 0 in a cell with liquid gives the upper limit in both forms (ICON: MIN of an infinite radius)
-with zero derivative (vote V50); as path and droplet number go to 0 TOGETHER the radius has no limit, in ICON as well
-(ICON's own droplet number is 2e7 or more by default, `mo_aes_cop_config.f90:84-87`). `ratio != 0.0`: a quotient path / dz /
-number that underflows to 0 gives the lower limit, as ICON's 0**(1/3) does; only with a droplet number of 0 and path / dz
-below 2.2e-308 would ICON give the upper one (rule R16, subnormals). NaN: at the hard limit a NaN
-pressure or temperature becomes a table limit, as in ICON's binary (operand order); the default returns NaN. A NaN cloud
-mass gives path 0 in both.
+Kept without a width, each by a vote; all three concern the droplet radius:
+
+- `zlwp > 0` (vote V35): at a fixed droplet number above 0 both arms return the table minimum as the path goes to 0.
+- `ratio != 0.0`, the quotient path / dz / number underflowing to 0 (vote V52): both sides give the table minimum. The test
+  only keeps the 1/3 power away from 0: without it the radius is the same and both derivatives are NaN
+  (`measure_11937148.log`, lines `RATIO`, fp64 and fp32, default and hard form).
+- `cdnc == 0` in a cell with liquid (vote V50): the upper limit in both forms (ICON: MIN of an infinite radius), with zero
+  derivative, also where path / dz underflows (V52; before stage R that corner gave the lower limit). As path and droplet
+  number go to 0 TOGETHER the radius has no limit, in ICON as well; ICON's own droplet number is 2e7 or more by default,
+  `mo_aes_cop_config.f90:84-87`.
+
+NaN: at the hard limit a NaN pressure, temperature, cos(zenith) or ice radius becomes a table limit, as in ICON's binary
+(operand order); the default returns NaN (votes V58, V62). A NaN cloud mass gives path 0 in both (vote V47).
+
+Inputs the port does not check, because ICON has no guard there either (vote V63): layers of equal or non-positive pressure; layer
+thickness 0 (droplet radius with liquid: upper limit in the hard form, NaN at the default) or below (NaN in both;
+`measuredz_11937473.log`); array shapes that do not match; a negative first cloudy level `k_cloudy` (clouds allowed everywhere); a negative
+prescribed gas concentration (floored at 0 as in ICON); a negative width of the stability blend.
 
 Branches on the model state as listed in stage A:
 `clamp_pressure` (`plev`, `play`), `clamp_temperature` (`tlev`, `tlay`), `mu0` floor and cap, the
@@ -367,29 +380,36 @@ Logs, vote and review files: `/burg-archive/glab/users/pg2328/icon_port_jobs/sco
   scheme files are instrumented), 11922673 (first complete run, 4.78 MB of fixtures), 11922695,
   11922699 (self-check: upper droplet-radius clamp not reached -> edge value added), 11922707.
 
-Stages B, C and D, all on commit 143c16c09b (job tree, x64; same log directory, `<name>_<job>.log`); later commits
-change this file only:
+Stages B, C, D and R, on commit 926fe36ba7 unless a line names another one (job tree, x64; same log directory,
+`<name>_<job>.log`); later commits change this file and two docstrings (module, `smooth_gaps.py`) only:
 
-- `cmp_11935446`: `RESULT hard port vs oracle: 1378/1379 arrays BITWISE, 1 bitwise except subnormal cells, 0 DIFFER; 156
-  arrays ICON leaves unwritten; 315 not output of a ported routine`; `cmpeager_11935447` (without jit): the same line.
+- `cmp_11937588`: `RESULT hard port vs oracle: 1378/1379 arrays BITWISE, 1 bitwise except subnormal cells, 0 DIFFER; 156
+  arrays ICON leaves unwritten; 315 not output of a ported routine`; `cmpeager_11937589` (without jit): the same line.
   The 1379 are 1354 banked arrays and 25 fluxes ICON keeps local, compared with the library's own values. The 315
   are listed by reason in `compare_port.py NOT_PORTED`.
-- `mutants_11935448` (hard form): `RESULT mutants: 24/24 caught; missed: none`.
-- `smoothmut_11933822` (smooth default, throwaway tree, commit 2e439944fd): `RESULT smooth mutants: 27/27 caught; missed: none`.
-  The later commits change the samples of the limits test, the check of close pressure limits and add one mutant; the six
-  mutants of these places were run again on 143c16c09b: `smoothmut_11935455`, `RESULT smooth mutants: 6/6 caught; missed: none`.
-- `gaps_11935449`: `GAPS_IDENTICAL`, the gap table is the stored one byte for byte.
-- `test_11935450` (`tests/atmosphere/test_icon_aes_rad_host.py`): `7 passed`; `smooth_11935451`
-  (`tests/atmosphere/test_icon_aes_rad_host_smooth.py`): `95 passed`.
-- Rule checks of the brief: `rulesA_11935452` (contracts, parameter spec, inline coefficients, constants, saturation):
-  `15371 passed, 4 skipped`; `rulesB_11935453`: `1 failed, 148 passed`, the failure is
-  `test_no_formula_reimpl[exner_potential_temperature]`; `rulesC_11935454` (reachability audit, parameter collector,
+- The module as shipped, XLA's own functions and default flags (`shipped_11937602`): 1063 of the 1379 arrays bitwise, 1 except subnormal
+  cells, 315 differ (by chance the same number as the arrays left out), by at most 1.5e-13 relative (the stability difference `lts` in one edge
+  case), 3.61e-14 (diffuse near-infrared surface flux) and below 1.7e-14 elsewhere. Found in stage R: until then the module docstring and the pull
+  request named only the tanh profiles (2.1e-14), which holds with the fixed flags (`nolibm_11932155`: 12 arrays), not with the default ones.
+- `mutants_11937590` (hard form): `RESULT mutants: 25/25 caught; missed: none`.
+- Smooth default, 33 mutants on commit 267da23185 (since then the module changed in its docstring only, the smooth tests not at all; 926fe36ba7
+  changes the compare script only), in five jobs, each on its own copy of the commit in node-local scratch: `smoothmut_11937422`,
+  `11937423`, `11937427`: `RESULT smooth mutants: 7/7 caught; missed: none`; `11937431`, `11937434`: `RESULT smooth mutants:
+  6/6 caught; missed: none`.
+- `gaps_11937591`: `GAPS_IDENTICAL`, the gap table is the stored one byte for byte.
+- `test_11937592` (`tests/atmosphere/test_icon_aes_rad_host.py`): `7 passed`; `smooth_11937593`
+  (`tests/atmosphere/test_icon_aes_rad_host_smooth.py`): `97 passed`.
+- Rule checks of the brief: `rulesA_11937594` (contracts, parameter spec, inline coefficients, constants, saturation):
+  `15371 passed, 4 skipped`; `rulesB_11937595`: `1 failed, 148 passed`, the failure is
+  `test_no_canonical_formula_reimpl[exner_potential_temperature]`; `rulesC_11937596` (reachability audit, parameter collector,
   bounds, federation plan): `3 failed, 57 passed`, the failures are `test_param_collector.py`
   `test_spec_modules_matches_gate_annotated_set`, `test_seeded_values_recover_defaults`,
   `test_as_dict_respects_declared_finite_bounds`. The same four tests fail on the branch's starting point on main,
   5aee8e3658 (`basecontrol_11932832`: `4 failed, 37 passed`). The seven
-  modules the first of them lists as unregistered do not include this one.
-- `lint_11933203` (commit 53fe91f015): ruff with the rules of CI plus unused names, on the files of this scheme:
+  modules the first of them lists as unregistered do not include this one. On newer main, fce314a316, the three
+  `test_param_collector.py` tests pass and `exner_potential_temperature` still fails (`maincontrol_11937526`: `1 failed, 73 passed`):
+  the three failures come from the branch's old base.
+- `lint_11937599`: ruff with the rules of CI plus unused names, on the files of this scheme:
   `All checks passed!`. The import contracts (`lint-imports`) are not installed on the cluster: checked by GitHub only.
 - The head of stage C (b9e715c759) was verified again before the review: jobs 11932937 to 11932945, same results.
 
@@ -509,11 +529,35 @@ numerical decision identified".
 
 | codex finding | check | outcome |
 |---|---|---|
-| BUG: with limits `(1e-6, 2e-6)` Pa, 20 levels and fp32 the level offsets make the first upper limit negative, the check does not see it | 2e-6 - 19 x 1.2e-7 = -2.7e-7; ICON's own limits (0 to 1e6 Pa, 1 to 109663 Pa) are far from it | accepted: the check uses the narrowest interval of a level; test and mutant `level_offsets_not_in_the_check` |
+| BUG: with limits `(1e-6, 2e-6)` Pa, 20 levels and fp32 the level offsets make the first upper limit negative, the check does not see it | 2e-6 - 19 x 1.192e-7 = -2.65e-7; ICON's own limits (0 to 1e6 Pa, 1 to 109663 Pa) are far from it | accepted: the check takes the level offsets into account; test and mutant `level_offsets_not_in_the_check` (length of the interval corrected in stage R, V59) |
 | NIT: "no fixture point lies in the band of the pressure floor" is false | `fixtures.py edge_clamp` holds 1e-17 Pa, gap 7.5e-3 of a column whose values are 1e-16 Pa | sentence corrected |
 | NIT: the module docstring says "every branch is C1" without the droplet number of exactly 0 | vote V50 | exception named |
 
-## Votes (author / GLM / codex; majority wins; all 2026-12-23)
+Round 4 on commit 565f2351f4, codex job 11935824 (`reviewD4_codex_answer.txt`): SHIP, "No additional unsupported JSON claim or
+merge-blocking defect found for ICON-reachable inputs", with two NITs, both settled in stage R: the interval in the check of close
+limits (V59) and the sentence that the hard form behind the gaps is bitwise ICON (Switches, `smooth_gaps.py`). GLM on the same head
+(`reviewD3_glm_answer.txt`): SHIP, "None in the code"; its one rounding remark (-2.65e-7) is corrected above.
+
+Stage E, independent audit of 565f2351f4 (jobs in `auditE/jobids.txt`; it ran the whole verification set again and seven mutants of its own,
+`auditE/auditmut_11936262.log`, all caught): "no defect found in the port, the oracle or the tests"; not passed because of the records. Stage R:
+
+| audit finding | check | outcome |
+|---|---|---|
+| test tolerances 1e-13, 1e-14, 1e-11, 1e-14 and 1e-2, 1e-9 are in no vote, against the sentence "UNASKED: none" | true; measured deviations: 0, 0, 0, 2.0e-16; smallest slope 0.386, smallest slope difference 0.120, largest difference outside a band 0 (`measure_11937148.log`) | voted, V53 to V57. The vote found one real weakness: the column budget test had NumPy's silent relative 1e-7 (3e-5 W/m^2) on top of its 1e-11 W/m^2, now 0; outside a band the test now asks for equality |
+| `ratio != 0.0` is a hard test on the state without a vote | true; without it the radius is the same and both derivatives are NaN (same log, `RATIO`) | voted, V52; the mask no longer decides which limit a cell gets, so a droplet number of 0 gives the upper limit also where path / dz underflows |
+| pull request: "every branch on the model state has a smooth form with its own width field" against its own Known limits | true: 22 switches share 8 fields, three tests on the droplet radius have no width | sentence corrected in the pull request and in the module docstring |
+| pull request: "20 fixture files, 1.96 MB, a leaf file per routine group" | true: two leaf files, tables, shared inputs and 16 driver files = 20 files of 1 919 428 bytes; 1 960 911 bytes is the whole bank of 23 files | corrected in the pull request |
+| pull request: "the linter is not installed on the cluster" | true: ruff runs there, only `lint-imports` is missing | corrected in the pull request |
+| GLM's votes on V39 to V41 are in no file | true | copied from the session record to `vote4_glm_answer.txt` |
+| codex's V41 was read out of a review finding | true | asked explicitly: A (Votes, stages B and C) |
+
+The same votes listed further choices nobody had voted on (`vote5_codex_answer.txt`), settled as V62 to V66. Three changes came out of them:
+the compare script refuses a gas ICON does not hand to the library (V65, mutant `gas_icon_does_not_have`),
+a `cos_zenith_width` whose bands at 0 and 1 overlap is refused, and a test compares, input by input, the derivative of every output with its
+actual change (before it, a detached half-level temperature inside `icon_aes_radiation_inputs` would have passed; now mutant
+`half_level_derivative_in_the_chain`).
+
+## Votes (author / GLM / codex; majority wins; V1 to V20 on 2026-12-23, the others on 2026-12-24)
 
 | id | decision | author | GLM | codex |
 |---|---|---|---|---|
@@ -538,7 +582,13 @@ numerical decision identified".
 | V19 | extra cases: `chain_cinhomi_0`; `cloud_profiles` with `jks_cloudy` = 1, nlev, nlev+1; gas-table variants; one negative vapour cell (A = all) | A | C | A |
 | V20 | `ATAN2(0, 0)` (del1 = 0 together with lts - del2 = 0) is kept OUT of the fixtures: undefined in Fortran (A) / banked (B) | A | B | A |
 
-Stages B and C (2026-12-24; `vote3_*`, `vote4_*`, `reviewB_codex_answer.txt` in the log directory):
+Stages B and C (2026-12-24; files in the log directory). V21 to V38: `vote3_body.md`, `vote3_{glm,codex}_answer.txt`. V39 to V41:
+GLM's answer, received 2026-12-24 14:42 UTC, reads in full `V39: B`, `V40: A`, `V41: A`; it had stayed in the record of the
+stage-B session and was copied to `vote4_glm_answer.txt` with its question in stage R. Codex: V39 `vote4_codex_answer.txt`; V40
+`reviewB_codex_answer.txt`; V41 was first read out of its review finding there ("Move the slice into `solar_source`", entered as
+B); asked explicitly in stage R it answered A (`vote5_codex_answer.txt`: "Raise `ValueError`. Silent truncation can discard
+irradiance from an incompatible spectral table"). V42: proposed in GLM's review (`reviewB_glm_answer.txt`, last finding), codex
+`reviewD1_codex_answer.txt`.
 
 | id | decision | author | GLM | codex |
 |---|---|---|---|---|
@@ -549,20 +599,20 @@ Stages B and C (2026-12-24; `vote3_*`, `vote4_*`, `reviewB_codex_answer.txt` in 
 | V25 | outputs ICON leaves unwritten are absent / `None` | A | A | A |
 | V26 | `ValueError` for rejected `irad_*`, missing arrays, table minimum above maximum, fewer than 11 SW bands | A | A | A |
 | V27 | ICON's `(band, column)` layout for emissivity and albedo, 0-based level arguments | A | A | A |
-| V28 | `limiter_rel_width` for `play` and the radii, `temperature_width_K` for `tlay`, `tlev` | A | A | A |
+| V28 | `limiter_rel_width` 0.01 for `play` and the radii, `temperature_width_K` 0.1 for `tlay`, `tlev` | A | A | A |
 | V29 | absolute one-sided `pressure_width_Pa` = 0.01 at the 0 Pa floor, `limiter_rel_width` at the cap | A | A | A |
 | V30 | `cos_zenith_width` = 1e-3 for `mu0` and the day / night factor (A) / 0.01 (B) / keep hard, astronomy (C) | A | C | A |
-| V31 | cloud mask ramp below `cqx`, ties stay cloudy | A | A | A |
-| V32 | liquid / ice floor relative to the cell's total cloud water | A | A | A |
+| V31 | cloud mask ramp of `presence_width` 1e-9 kg/kg below `cqx`, ties stay cloudy | A | A | A |
+| V32 | liquid / ice floor, `positive_part_rel_width` 0.01 relative to the cell's total cloud water | A | A | A |
 | V33 | `vmr_width` = 1e-9 mol/mol (A) / 1e-10 (B) / hard (C) | A | A | B |
-| V34 | `comparison_rel_width` for the path threshold and the ice radius gate | A | A | A |
+| V34 | `comparison_rel_width` 0.01 for the path threshold and the ice radius gate | A | A | A |
 | V35 | no width for `zlwp > 0` (A) / a width (B) | A | A | B |
 | V36 | `cinhoml_del1 = 0` (a step) refused unless all widths are 0 | A | A | A |
 | V37 | gaps per case, field, column, relative to the column maximum; band probes with the hard port as reference | A | A | A |
 | V38 | ICON namelist values excluded from tuning, tiers and bounds pending | A | A | A |
 | V39 | of the solar tables carry only `ssi_cmip6_picontrol`, the one ICON reads | B | B | B |
 | V40 | the subnormal cell is named, counted and pinned (rule R16) | A | A | A |
-| V41 | a band-count mismatch of the irradiance raises (A) / cut silently (B) | A | A | B |
+| V41 | a band-count mismatch of the irradiance raises (A) / cut silently (B) | A | A | A |
 | V42 | a negative `k_lts` with the blend on raises (proposed by GLM) | A | A | A |
 
 Stage D (2026-12-24; `reviewD1_votes.md`, `reviewD1_codex_answer.txt`, `reviewD1_glm_answer.txt`, `reviewD2_codex_answer.txt`):
@@ -579,6 +629,31 @@ Stage D (2026-12-24; `reviewD1_votes.md`, `reviewD1_codex_answer.txt`, `reviewD1
 | V50 | droplet number 0 with liquid gives the upper limit, zero derivative (A) / NaN (B) | A | A | A |
 | V51 | limits closer than their smoothing bands raise at a non-zero width (A) / hard limits there (B) | A | A | A |
 
+Stage R (2026-12-24; V52 to V61 `vote5_{body.md,author.txt,glm_answer.txt,codex_answer.txt}`, V62 to V64 `vote6_*`, V65 and V66 `vote7_*`):
+
+| id | decision | author | GLM | codex |
+|---|---|---|---|---|
+| V52 | `ratio != 0.0` keeps no width (A) / a width (B) / no width, and the mask no longer decides which limit a cell with droplet number 0 gets (C) | C | A | C |
+| V53 | tolerances of `test_icon_aes_rad_host.py`: isothermal column rtol 1e-13, one-layer top temperature 1e-14, column budget atol 1e-11 W/m^2, band sum of the incident flux 1e-14: keep (A) / keep, and set rtol = 0 in the budget test (B) | B | A | B |
+| V54 | bounds of `test_icon_aes_rad_host_smooth.py`: slope and slope minus hard slope above 1e-2 at every probe point; outside the band (at -0.001 and 1.001 of it) within 1e-9 (A) / equal (B) | B | A | B |
+| V55 | self-check of the oracle harness: two sums within 1e-12 relative, "not limited" within 1e-9 for the counts: keep (A) / count from input and bounds (B) | A | A | B |
+| V56 | samples of the limits test (20001 even, 4 x 3001 crowded at the joins, fp64 and fp32), the extreme value must equal the limit | A | A | A |
+| V57 | fixed numbers of the probes, seeds, 1e-30 divisor, lists of mutants: keep (A) / keep, and add the mutant without the ratio test and an fp32 underflow probe (B) | B | A | B |
+| V58 | NaN pressure, temperature, cos(zenith) or tracer: the smooth default returns NaN (A) / ICON's limit (B) | A | A | A |
+| V59 | check of close pressure limits: keep the interval common to all levels, correct its comment (A) / use the exact length of a level's interval (B) | B | A | B |
+| V60 | `reduce_icon` keeps ICON's argument `top_at_1`, default true | A | A | A |
+| V61 | the stage-A and module details named in the end-of-stage list below | A | A | A |
+| V62 | NaN ice radius in a cell with ice: NaN at the default, the table maximum at the hard limit as ICON's compiled MIN; other NaN inputs pass through products and sums | A | A | A |
+| V63 | inputs without a check: record them (A) / also refuse a `cos_zenith_width` whose bands at 0 and 1 overlap (B) | B | B | B |
+| V64 | numbers that belong to one test and state no tolerance: accept (A) / accept, and check the derivatives of the whole input preparation output by output (B) | B | A | B |
+| V65 | mechanics of the compare and mutant scripts: masks read with > 0.5; "bitwise except subnormal" = both sides below 2.2e-308, number and cell pinned by the test; 1e-300 as divisor of a printed ratio; the first 12 of 14 irradiances in the 12-band fixture; the constants 100 and 1 written in the script; a mutant is one unique text replacement, caught = an array differs / pytest names a failed test; `--no-libm` asserts nothing: accept (A) / accept, and refuse a port gas without a banked counterpart (B) | B | A | B |
+| V66 | bands of two limits may touch; width 0 has no check of close limits; widths are 0 or in the range of the repository's `validate_widths`; the probe of the `mu0` floor names its band 1e-10 to 1e-3, exact end 1e-3 + 1e-10 | A | A | A |
+
+codex in V63 also wanted a negative width of the stability blend refused; the author and GLM did not: ICON computes with it and the
+blend stays smooth. The author's V63, V64 and V65 were A before codex's answer and are recorded with the reason for the change in
+`vote6_author.txt` and `vote7_author.txt`. GLM remarked on V57 that a divisor of 1e-30 overflows in fp32: the divisor is under `stop_gradient` and the
+test passes in fp32 (`smooth_11937593`).
+
 Voter remarks kept: GLM on V4, a stand-in that only logs must leave every array the host reads
 later defined (they are INOUT arrays already filled; the diagnostics stay at the sentinel). codex
 on V7, unwritten `INTENT(OUT)` elements are formally undefined and must be masked from numerical
@@ -589,12 +664,11 @@ and the vapour floor is the same statement as for every other gas (:300). V20: G
 round 1 for the case with both arguments zero (counted as B); codex showed in round 2 that the
 Fortran standard leaves it undefined (its finding, counted as A).
 
-End-of-stage list of choices: every item above is VOTED. Made without a vote and NOT changing what
-any ICON routine computes: `ltimer = .FALSE.` in the timer stand-in; the stand-ins initialise the
-library containers with zeros; the store key names; values and seeds of the synthetic inputs
-within the voted fixture design; the 16 driver configurations (V14 voted the list in outline, V19 the last one);
-the shared-inputs layout of the driver cases (adopted to meet the voted size target, 4.78 MB ->
-1.96 MB). UNASKED and affecting oracle results: none.
+End-of-stage list of choices: every item above is VOTED. V61 covers the details the earlier stages had listed as the author's own, none of
+which enters ICON's arithmetic: `ltimer = .FALSE.` in the timer stand-in; the stand-ins initialise the library containers with zeros; the
+store key names; values and seeds of the synthetic inputs within the voted fixture design; the exact 16 driver configurations; the
+shared-inputs layout of the driver cases (adopted to meet the voted size target, 4.78 MB -> 1.96 MB); names inside the module; the arrays
+the compare script leaves out, with their reasons (`NOT_PORTED`). UNASKED: none.
 
 ## UNCOVERED (gcov -b -c of the six scheme files, `banked/coverage.txt`, job 11922848)
 
@@ -642,15 +716,15 @@ disassembly; any use with the repo's own RTE+RRTMGP kernel.
   logs, vote and review files, `jobids.txt`, `submit.sh` (moves the job tree to the pushed head and submits `<tag>
   "<command>"` pairs), `verify.sh` (the full verification set), `st.sh` (its decisive log lines) and `submit_oracle.sh` in
   `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/aes_rrtmgp_host_recipe/`.
-- Stages A to D are done. Verdicts of the last review round and the head they are for: `verdicts.txt` in that directory.
+- Stages A to D are done, the findings of the audit E are settled (stage R). Verdicts of the last review round and the head they are
+  for: `verdicts.txt` in that directory.
   Files: the module `radiation/icon_aes_rad_host.py`; two constants in `legoesm/constants.py`; one line in
   `param_collector.SPEC_MODULES`; `port/compare_port.py`, `port/smooth_gaps.py`, `port/smooth_mutants.py`,
   `port/minmax_sites.txt`; the two tests `tests/atmosphere/test_icon_aes_rad_host{,_smooth}.py` with
   `icon_aes_rad_host_smooth_gaps.json`; `docs/icon_port/schemes/aes_rrtmgp_host_recipe.json` (16 ported rows, 5 not
   applicable). Nothing calls the module.
-- Next: stage E, independent audit; the coordinator merges.
+- Next: a second audit if the coordinator wants one; the coordinator merges.
 - To re-measure the gaps after a change of a smooth form: `smooth_gaps.py banked OUT.json` under the XLA flags of
   `tests/atmosphere/conftest.py`, copy OUT.json over the stored table, give the reason in the commit. The mutants of the
-  smooth default need a throwaway tree (`MUTANT=1`), about 60 minutes.
-- Choices: all VOTED (tables above); UNASKED: none that changes a value, a tolerance or
-  what is accepted (names inside the module and the number of samples of the limits test are the author's). Open votes: none. Open for the coordinator: the three items above.
+  smooth default need a throwaway tree (`MUTANT=1`): `mutjobs.sh 5` runs them in five jobs on copies in node-local scratch.
+- Choices: all VOTED (tables above); UNASKED: none. Open votes: none. Open for the coordinator: the three items above.
