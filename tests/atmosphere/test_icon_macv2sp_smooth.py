@@ -225,6 +225,20 @@ def test_default_keeps_the_column_optical_depth_and_the_limits(table, bank):
         assert ssa.min() >= 0.0 and ssa.max() <= 1.0
 
 
+@pytest.mark.parametrize("config", [DEFAULT, HARD], ids=["default", "hard"])
+def test_nan_height_is_not_hidden(config, table, bank):
+    """One NaN height makes the optical depth and droplet ratio of its column NaN, as in ICON (the sum of the
+    profile is NaN); the other columns are untouched."""
+    z, dz, oro, lon, lat = _columns(bank["switch"])
+    z, date = z.at[2, 3].set(jnp.nan), cp.date(bank["switch"]["in_full_date"])
+    _, nwp = sp.nwp_sp_plume_profile_550(table, *sp.nwp_set_time_weight(table, date), z, dz, oro, lon, lat, config)
+    aes, aod, *_ = sp.aes_sp_aop_profile(
+        table, 550.0, oro, *sp.aes_set_time_weight(table, sp.aes_year_fraction(date)),
+        *sp.aes_precalc_sp_aop_profile(table, lon, lat), z, dz, config)
+    for a in (nwp, aes, aod[:, 0]):
+        np.testing.assert_array_equal(jnp.isnan(a), jnp.arange(16) == 2)
+
+
 @pytest.mark.parametrize("field", FIELDS)
 @pytest.mark.parametrize("bad", [-0.01, float("nan"), float("inf"), True, 1e-30])
 def test_illegal_width_raises(field, bad):

@@ -294,11 +294,12 @@ def _feature_gaussians(table: MACv2SPTable, lon, lat):
 def _clipped_power(x, exponent, rel_width: float):
     """``x**exponent`` (T1) of a height already clipped to [0, 1].  ``rel_width > 0``: times a
     C1 ramp over ``0 < x < rel_width``, which removes the kink of the clip at ``x = 0`` and
-    the infinite slope of the power there for an exponent below 1; exactly 0 at ``x = 0``."""
+    the infinite slope of the power there for an exponent below 1; exactly 0 at ``x = 0``.
+    A NaN stays NaN, as in ICON."""
     if rel_width == 0:
         return _pow(x, exponent)
-    inside = x > 0.0
-    return jnp.where(inside, _pow(jnp.where(inside, x, 1.0), exponent) * step_rel(x, 1.0, rel_width), 0.0)
+    clipped = x <= 0.0
+    return jnp.where(clipped, 0.0, _pow(jnp.where(clipped, 1.0, x), exponent) * step_rel(x, 1.0, rel_width))
 
 
 def _beta_profile(table: MACv2SPTable, eta, dz, config: MACv2SPConfig):

@@ -312,7 +312,7 @@ Why the ramps exist: at `q = 0` the derivative of `q**(beta_a-1)` is infinite fo
 `test_hard_height_clip_has_an_infinite_slope` shows it for both.
 
 Hard operations that remain in the smooth form and why they do no harm: the clip of `q` to [0, 1] is still evaluated,
-but the ramp and its slope are 0 where the clip acts; the masks `x > 0` and `x > TINY` only protect the power and the
+but the ramp and its slope are 0 where the clip acts; the masks `x <= 0` and `x > TINY` only protect the power and the
 division, and the blend weight and its slope are 0 on their other side.
 
 State independent, exact in both forms: longitude wrap and east/west widths (T9, T10), year and week index (T6, T7),
