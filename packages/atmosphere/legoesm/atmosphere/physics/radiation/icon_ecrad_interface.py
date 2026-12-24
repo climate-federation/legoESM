@@ -18,6 +18,33 @@ at that call site (read from the oracle's disassembly); EXP / LOG / TANH / COS /
 through the ``_exp`` ... ``_pow`` hooks the oracle compare swaps for glibc's; every constant that
 divides is read from the traced ``consts`` pytree (XLA folds ``x / literal`` into ``x * (1 / literal)``).
 
+DEFAULT = DIFFERENTIABLE (CLAUDE.md RULE 5, votes C1).  Three widths, 0.01 each; ``cfg._replace(
+**ICON_ECRAD_INTERFACE_HARD_LIMIT)`` (all 0) is ICON bit for bit on the 23 banked cases (glibc hooks, fixed XLA flags):
+
+* ``comparison_rel_width``, a one-sided ramp above the threshold: cloud cover > ``clc_min`` (cloud fraction and
+  in-cloud water), large hydrometeor > 5e-5 kg/kg (cloud fraction 1), pressure > 0.75 of the lowest level;
+* ``limiter_rel_width``, a two-sided band around the tie: radius clamps, the floors EPSILON (diffuse fraction) and
+  1e-20 (cloud cover in the overlap ratio), the smaller of the two overlap factors;
+* ``positive_part_rel_width``, one-sided and never beyond the hard value's bound: caps at 1 and at the total
+  transmissivity, direct / total < 1, the larger of cloud cover and low-cloud cover.
+
+KNOWN DIFFERENCES of the default from ICON, largest per switch on the fixture columns placed inside each band
+(tests/atmosphere/icon_ecrad_interface_smooth_gaps.json, relative to ICON's value unless noted; not measured on real
+ICON input); outside its band every switch returns ICON's branch:
+
+* cloud cover 1e-6 .. 1.02e-6: cloud fraction up to 1e-6 too small (100 %), radii up to 80 % (liquid) and 72 % (ice);
+* large hydrometeor 5e-5 .. 5.1e-5 kg/kg: cloud fraction 0.50 too small, its mixing ratio up to 5e-5 kg/kg too small;
+* pressure 0.75 .. 0.765 of the lowest level: that level counts partly; the 3-D correction (at most 0.074 at ICON's
+  tuning) was 2.1 times ICON's in the test column;
+* radii within 1 % of a clamp: 0.23 % (0.25 % at the exact tie); overlap factor: 0.10 % of the 3-D correction;
+* direct / total 0.99 .. 1: diffuse fraction up to 1.3e-3 too small; caps: 0.13 % too large, never above the cap;
+  larger of the two covers: 0.46 % of the 3-D correction.
+
+Kept invariants: cloud and diffuse fractions in [0, 1], diffuse <= total transmissivity, radii inside the clamps.
+Ported exactly (independent of model state): sun masks ``cosmu0 > 0`` and ``cosmu0 > 0.05``, option dispatch, the integer
+seed.  Domain, as in ICON: droplet number > 0 and non-zero aerosol optical depth (0 / 0 gives NaN); negative cloud water
+gives a NaN liquid radius, negative cloud ice the minimum radius.
+
 Conventions: arrays ``(ncol, nlev)``, level 0 = model top, half levels ``(ncol, nlev + 1)``; bands
 and aerosol species last (``(ncol, nband)``, ``(ncol, nlev, nband)``); band indices 0-based; the
 whole array is computed (ICON's sub-block index range is framework).  Storage ICON leaves

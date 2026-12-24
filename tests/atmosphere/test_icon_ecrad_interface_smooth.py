@@ -1,0 +1,225 @@
+"""RULE 5 tests of the smoothed ICON ecRad-interface port (method of test_icon_effective_radius_smooth.py).
+
+* HARD LIMIT: every width 0 is ICON's own form, bitwise with the compiled oracle next to every threshold too
+  (cases ``bands_*``; test_icon_ecrad_interface_oracle.py).
+* GAP: per case, kernel and column, and per switch site, soft vs hard, as stored in
+  icon_ecrad_interface_smooth_gaps.json (port/smooth_gaps.py), measured under fixed XLA flags (``icon_gaps``).
+* GRADIENT: per switch site, on the column that sits inside its band: check_grads at the default, a non-zero
+  derivative that differs from the one with that switch hard.
+Plus jit vs eager, finite gradients in every fixture column, single precision, and the bounds the smooth forms keep.
+"""
+import importlib.util
+import json
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+import jax
+
+jax.config.update("jax_enable_x64", True)
+import jax.numpy as jnp  # noqa: E402
+from jax.test_util import check_grads  # noqa: E402
+
+from legoesm.atmosphere.physics.radiation import icon_ecrad_interface as iei  # noqa: E402
+
+ROOT = Path(__file__).resolve().parents[2]
+PV = ROOT / ".physics-validator" / "icon_oracle" / "nwp_ecrad_interface_kernels"
+_spec = importlib.util.spec_from_file_location("ecrad_smooth_gaps", PV / "port" / "smooth_gaps.py")
+sg = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(sg)
+cp = sg.cp
+
+TABLE = json.loads(Path(__file__).with_name("icon_ecrad_interface_smooth_gaps.json").read_text())
+CONSTS = iei.icon_ecrad_interface_constants()
+CASES = {(c, k): z for c, k, z in sg.cases()}
+# state inputs perturbed in the gradient tests
+STATE = {"clouds": ("qc", "qi", "qr", "qs", "qg", "clc", "temp", "pres", "acdnc", "reff_liq", "reff_frz"),
+         "store_fluxes": ("sw_dn_surf_band", "sw_dn_direct_surf_band"),
+         "add_3d": ("clc", "pres", "temp", *cp.DIFF3D)}
+
+
+def _inputs(z, kernel):
+    if kernel == "clouds":
+        return cp.cloud_inputs(z)
+    if kernel == "store_fluxes":
+        flux, wts = cp.flux_inputs(z)
+        return dict(flux, cosmu0=jnp.asarray(z["in_cosmu0"]), cosmu0mask=jnp.asarray(z["in_mask"] != 0)), wts
+    return cp.diffuse_inputs(z), {}
+
+
+def _call(kernel, cfg, a, static):
+    """The kernel's floating outputs as a flat dict."""
+    if kernel == "clouds":
+        out = iei.ecrad_set_clouds(cfg, CONSTS, **a, **static)
+        for k in ("mixing_ratio", "effective_radius"):
+            out.update({f"{k}[{i}]": v for i, v in enumerate(out.pop(k))})
+    elif kernel == "store_fluxes":
+        flux = {k: v for k, v in a.items() if k not in ("cosmu0", "cosmu0mask")}
+        out = iei.ecrad_store_fluxes(cfg, flux, cosmu0=a["cosmu0"], cosmu0mask=a["cosmu0mask"], zsct=1.0, **static)
+    else:
+        out = iei.add_3d_diffuse_rad(cfg, CONSTS, **a)
+    return {k: v for k, v in out.items() if v is not None}
+
+
+def _relative(case, kernel, cols, widths, outputs=None):
+    """``f(u)``: outputs on the columns ``cols``, scaled by their hard maximum, as a function of a relative
+    perturbation ``x (1 + u)`` of every state input."""
+    z = CASES[case, kernel]
+    a, static = _inputs(z, kernel)
+    sel = np.asarray(cols)
+    a = {k: v[sel] if v.ndim else v for k, v in a.items()}
+    names = [k for k in STATE[kernel] if k in a]
+    hard = _call(kernel, cp.config(z, **sg.HARD), a, static)
+    outputs = outputs or tuple(hard)
+    scale = {k: 1.0 / max(float(jnp.abs(hard[k]).max()), 1e-300) for k in outputs}
+    cfg = cp.config(z, **widths)
+
+    def f(u):
+        out = _call(kernel, cfg, dict(a, **{k: a[k] * (1.0 + u[k]) for k in names}), static)
+        return jnp.concatenate([(out[k] * scale[k]).ravel() for k in outputs])
+    return f, {k: jnp.zeros_like(a[k]) for k in names}
+
+
+def test_defaults_and_hard_limit():
+    assert sg.DEFAULTS == dict.fromkeys(("limiter_rel_width", "positive_part_rel_width", "comparison_rel_width"), 0.01)
+    assert iei.ICON_ECRAD_INTERFACE_HARD_LIMIT == dict.fromkeys(sg.DEFAULTS, 0.0)
+    assert set(TABLE["gaps"]) == {*sg.DEFAULTS, "all_default"} and set(TABLE["sites"]) == set(sg.SITES)
+    p = jnp.full((1, 2), 5.0e4)
+    with pytest.raises(ValueError, match="limiter_rel_width"):
+        iei.reff_crystal(iei.IconEcradInterfaceConfig(limiter_rel_width=-0.1), p)
+
+
+@pytest.fixture(scope="module")
+def measured(icon_gaps):
+    return icon_gaps.measure(PV / "port" / "smooth_gaps.py")
+
+
+@pytest.mark.parametrize("field", sorted(TABLE["gaps"]))
+def test_gap_per_column_is_the_recorded_one(field, measured, icon_gaps):
+    got, rec = measured["gaps"][field], TABLE["gaps"][field]
+    assert set(got) == set(rec) == {f"{c}/{k}" for c, k in CASES}
+    for name in rec:
+        icon_gaps.check(got[name], rec[name])
+
+
+@pytest.mark.parametrize("site", sorted(sg.SITES))
+def test_gap_per_switch_site_is_the_recorded_one(site, measured, icon_gaps):
+    rec = TABLE["sites"][site]
+    assert set(rec) == set(sg.SITES[site][4]) and min(rec.values()) > 0.0, "the site's column misses its band"
+    icon_gaps.check(measured["sites"][site], rec)
+
+
+@pytest.mark.parametrize("site", sorted(sg.SITES))
+def test_gradient_through_each_switch(site):
+    case, kernel, col, field, outputs = sg.SITES[site]
+    f, u = _relative(case, kernel, [col], sg.DEFAULTS, outputs)
+    check_grads(jax.jit(f), (u,), order=1, modes=["fwd", "rev"], eps=1e-6, atol=1e-6, rtol=1e-4)
+    ct = jnp.asarray(np.random.default_rng(0).uniform(0.5, 1.5, jax.eval_shape(f, u).shape))
+    g = jax.vjp(f, u)[1](ct)[0]
+    h = jax.vjp(_relative(case, kernel, [col], dict(sg.DEFAULTS, **{field: 0.0}), outputs)[0], u)[1](ct)[0]
+    size = max(float(jnp.abs(v).max()) for v in g.values())
+    assert np.isfinite(size) and size > 1e-6
+    assert max(float(jnp.abs(g[k] - h[k]).max()) for k in g) > 1e-3 * size, f"{field} carries no derivative at {site}"
+
+
+@pytest.mark.parametrize("case, kernel", sorted(CASES))
+def test_gradients_are_finite_in_every_column(case, kernel):
+    n = CASES[case, kernel]["in_ncol"]
+    f, u = _relative(case, kernel, np.arange(int(n)), sg.DEFAULTS)
+    g = jax.jit(jax.grad(lambda u: jnp.sum(f(u))))(u)
+    assert all(np.isfinite(v).all() for v in g.values()) and any(np.any(v != 0.0) for v in g.values())
+
+
+@pytest.mark.parametrize("case, kernel", [("bands_own", "clouds"), ("bands_general", "clouds"),
+                                          ("bands_own", "store_fluxes"), ("bands_own", "add_3d")])
+def test_jit_equals_eager_at_the_default(case, kernel):
+    f, u = _relative(case, kernel, np.arange(int(CASES[case, kernel]["in_ncol"])), sg.DEFAULTS)
+    with jax.disable_jit():
+        eager = np.asarray(f(u))
+    np.testing.assert_allclose(np.asarray(jax.jit(f)(u)), eager, rtol=1e-12, atol=1e-14)
+
+
+def test_other_kernels_have_the_derivatives_of_their_formulas():
+    """No branch on traced state here: check_grads on the half-level temperature, a tanh gas, the aerosol optics."""
+    z = np.load(sg.BANK / "default.npz")
+    x = [jnp.asarray(z[f"in_{k}"][:2]) for k in ("temp", "pres", "pres_ifc")]
+
+    def thermo(ut, up):
+        out = iei.ecrad_set_thermodynamics(x[0] * (1.0 + ut), x[1] * (1.0 + up), x[2])
+        return out["temperature_hl"] / 300.0
+    zero = jnp.zeros_like(x[0])
+    check_grads(thermo, (zero, zero), order=1, modes=["fwd", "rev"], eps=1e-7, atol=1e-5, rtol=1e-5)
+    cfg = iei.IconEcradInterfaceConfig()
+    check_grads(lambda u: iei.ecrad_set_gas(cfg, CONSTS, pres=x[1] * (1.0 + u), qv=x[1])["ch4"] * 1e6, (zero,), order=2,
+                modes=["fwd", "rev"], eps=1e-4, atol=1e-5, rtol=1e-5)
+    zaeq, scal, bands = cp.tegen_inputs(z)
+
+    def tegen(u):
+        out = iei.nwp_ecrad_prep_aerosol_tegen([q[:2] * (1.0 + u) for q in zaeq], *scal, **bands)
+        return jnp.concatenate([out[k] for k in ("od_lw", "od_sw", "ssa_sw", "g_sw")], axis=-1)
+    check_grads(tegen, (jnp.zeros((2, 16)),), order=1, modes=["fwd", "rev"], eps=1e-5, atol=1e-6, rtol=1e-6)
+
+
+def test_smooth_forms_keep_the_bounds():
+    """At the default: fractions and diffuse fractions in [0, 1], radii inside the clamps, diffuse <= total."""
+    for (case, kernel), z in CASES.items():
+        a, static = _inputs(z, kernel)
+        out = {k: np.asarray(v) for k, v in _call(kernel, cp.config(z, **sg.DEFAULTS), a, static).items()}
+        for k, v in out.items():
+            if k.startswith("fr_"):
+                assert v.min() >= 0.0 and v.max() <= 1.0, (case, k)
+        if kernel == "add_3d":
+            lit = np.asarray(a["cosmu0"]) > 0.05
+            total = np.asarray(a["sw_dn"])[lit, -1] / np.asarray(a["cosmu0"])[lit]
+            assert np.all(out["trsol_dn_sfc_diff"][lit] <= total * (1.0 + 1e-15)), case
+        if kernel == "clouds":
+            for i, lo, hi in ((0, 2.0e-6, 32.0e-6), (1, 4.0e-6, 99.0e-6)):
+                r = out[f"effective_radius[{i}]"]
+                assert lo * (1.0 - 1e-15) <= r.min() and r.max() <= hi * (1.0 + 1e-15), (case, i)
+            if bool(z["set_ecrad_check_input"]):
+                assert out["fraction"].max() == 1.0, case
+
+
+def test_zero_and_negative_water():
+    """Clear and dry cells: finite gradients; negative water keeps ICON's answer (ice: 4 um, liquid: NaN)."""
+    cfg = iei.IconEcradInterfaceConfig()
+    hard = cfg._replace(**iei.ICON_ECRAD_INTERFACE_HARD_LIMIT)
+    w = jnp.array([0.0, -1e-8, 0.1])
+
+    def droplet(c, w):
+        return iei.reff_droplet(c, w, 1.0e8, 0.0, 0.0, iei.ICON_FACT_REFFC)
+    for c in (cfg, hard):
+        assert np.asarray(iei.reff_crystal(c, w))[:2].tolist() == [4.0e-6, 4.0e-6]
+        r = np.asarray(droplet(c, w))
+        assert r[0] == 2.0e-6 and np.isnan(r[1]) and np.isfinite(r[2])
+    assert float(iei.reff_droplet(cfg, 0.1, 0.0, 0.0, 0.0, iei.ICON_FACT_REFFC)) == 32.0e-6        # x / 0, as ICON
+    assert np.asarray(jax.vmap(jax.grad(lambda x: iei.reff_crystal(cfg, x)))(w))[:2].tolist() == [0.0, 0.0]
+    assert float(jax.grad(lambda x: droplet(cfg, x))(0.0)) == 0.0
+
+
+@pytest.mark.parametrize("case, kernel", [("bands_own", "clouds"), ("bands_own", "store_fluxes"),
+                                          ("thresholds", "add_3d"), ("bands_general", "clouds"),
+                                          ("reff_coupled", "clouds")])
+def test_single_precision_state_stays_single_with_finite_gradients(case, kernel):
+    z = CASES[case, kernel]
+    a, static = _inputs(z, kernel)
+    a = {k: v.astype(jnp.float32) if v.dtype == jnp.float64 and v.ndim else v for k, v in a.items()}
+    a.update({k: float(v) for k, v in a.items() if k in ("fact_reffc", "clc_min")})
+    cfg = cp.config(z, **sg.DEFAULTS)
+    out = _call(kernel, cfg, a, static)
+    assert {k: v.dtype for k, v in out.items()} == dict.fromkeys(out, jnp.float32)
+    names = [k for k in STATE[kernel] if k in a]
+    g = jax.grad(lambda s: sum(jnp.sum(v) for v in _call(kernel, cfg, dict(a, **s), static).values()))(
+        {k: a[k] for k in names})
+    assert all(np.isfinite(v).all() for v in g.values())
+
+
+def test_tegen_and_gas_keep_single_precision():
+    q = [jnp.full((1, 2), 1e-3, jnp.float32)] * 5
+    tables = [np.full((3, 5), v, np.float32) for v in (0.2, 0.5, 0.7)]
+    out = iei.nwp_ecrad_prep_aerosol_tegen(q, *tables, n_bands_lw=1, n_bands_sw=2)
+    assert all(v.dtype == jnp.float32 for v in out.values())
+    p = jnp.full((1, 2), 5e4, jnp.float32)
+    gas = iei.ecrad_set_gas(iei.IconEcradInterfaceConfig(), CONSTS, pres=p, qv=p)
+    assert all(v.dtype == jnp.float32 for v in gas.values())
