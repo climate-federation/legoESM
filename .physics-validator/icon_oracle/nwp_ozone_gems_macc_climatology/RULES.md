@@ -659,9 +659,10 @@ The verdicts on the final commit are in `verdicts.txt` in the log directory.
 
 ## HANDOFF
 
-- Branch `feat/icon2-nwp_ozone_gems_macc_climatology`. Stages A, B and C are complete; stage D (final review by
-  codex and GLM, pull request) is running: see "Stage D" in the review record. The verdicts and the reviewed
-  commit are in `verdicts.txt` in the log directory.
+- Branch `feat/icon2-nwp_ozone_gems_macc_climatology`. Stages A, B and C are complete. Stage D (final review by codex
+  and GLM, pull request): rounds 1 to 4 are in the review record; the reviewed commit, both final verdicts, the job
+  ids of its tests and the pull request are in `verdicts.txt` in the log directory. No pull request named there
+  means that stage D stopped before opening it. Next is stage E (independent audit).
 - Files: port `packages/atmosphere/legoesm/atmosphere/physics/radiation/ozone_icon_nwp.py`; scripts
   `port/compare_port.py`, `port/smooth_gaps.py`, `port/random_columns.py` in this directory; tests
   `tests/atmosphere/test_icon_nwp_ozone_oracle.py` with `tests/atmosphere/icon_nwp_ozone_smooth_gaps.json`; one
@@ -676,7 +677,7 @@ The verdicts on the final commit are in `verdicts.txt` in the log directory.
   - the tests can fail: one planted fault per test in a throwaway tree, jobs 11932994 (14 faults) and 11933795
     (8 faults, among them jit against eager and the range check
     `test_coupled_ozone_stays_within_the_uncoupled_column`), `RESULT mutants surviving: none` in both;
-  - tests and rule checks on the reviewed commit: listed in the pull request.
+  - tests and rule checks on the reviewed commit: `verdicts.txt` and the pull request.
 - The 4 failures of the rule checks are on the branch's base `5aee8e3658` as well (job 11932636,
   `4 failed, 61 passed`): `test_no_formula_reimpl[exner_potential_temperature]` and three tests of
   `test_param_collector.py` about other modules.
