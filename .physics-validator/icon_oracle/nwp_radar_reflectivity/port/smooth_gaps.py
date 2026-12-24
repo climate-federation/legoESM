@@ -22,8 +22,8 @@ limit decides nothing, and at the threshold 1e-13 used there the default presenc
 The table holds sizes; the RESULT lines give the difference with its sign, (Z_default - Z_hard) / Z_hard.
 
 --sweep writes nothing: it scans the switches at ICON's default constants, at the sizes and temperatures the fixtures do
-not hold, and prints the range of Z_default / Z_hard (votes E3, E4).  Left out: the own threshold of each mass, where the
-default goes from 0 to ICON's value whatever the other inputs are, and the snow limit 100 hlp (vote C9)."""
+not hold, and prints the range of Z_default / Z_hard (votes E3, E4).  Left out: the own threshold of each mass, whose
+weight between 0 and 1 multiplies the ratios printed here, and the snow limit 100 hlp (vote C9)."""
 import argparse
 import importlib.util
 import json
@@ -201,6 +201,8 @@ def sweep():
                       for k in (DEFAULT, HARD))
         ratio = 1.0 + signed(soft, hard)
         at = {k: np.broadcast_to(v, shape) for k, v in (label or a).items() if np.ndim(v)}
+        if "t" in at:                   # as an offset: T_melt - 1e-9 K would be printed as T_melt
+            at["t - T_melt"] = at.pop("t") - TM
         low, high = (f"{ratio.flat[i]:.5f} ({10.0 * math.log10(ratio.flat[i]):+.3f} dB) at "
                      + ", ".join(f"{k} {v.flat[i]:.7g}" for k, v in at.items()) for i in (ratio.argmin(), ratio.argmax()))
         print(f"RESULT sweep {what}: default / ICON from {low} to {high}")
