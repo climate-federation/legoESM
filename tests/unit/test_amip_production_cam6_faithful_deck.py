@@ -1,0 +1,50 @@
+"""The CAM-faithful AMIP deck: resolves, adds no validation error to its control, and
+selects the CAM6 choices it names; production selects none of them."""
+import pathlib
+
+import pytest
+
+from tests.unit.test_amip_production_prognostic_nc_deck import _cfg
+
+_AMIP = pathlib.Path(__file__).resolve().parents[2] / "config" / "amip"
+_CAM6 = {
+    "physics_height_form": "cam_fv", "cam_saturation_curves": "goff_gratch",
+    "zm_parcel_heat_capacities": "cam6", "clubb_mixing_length_thvm": "clubb",
+    "clubb_host_thetal_form": "cam22", "morrison_mg2_snow_accretes_rain": True,
+    "morrison_melt_sharpness": 40.0, "rrtmgp_ice_optics": "cam6_mitchell",
+    "rrtmgp_liquid_optics": "cam6_gammadist", "sfc_emissivity": 1.0,
+    "cloud_rad_incloud_cf_floor": 1.0e-4, "rad_held_heating_mass_rescale": True,
+    "rrtmgp_ghg_profile": "cam_trcmix", "gravity_wave_drag": "cam6_ridge",
+    "morrison_prognostic_droplet_number": True, "cloud_cam6_rad_prognostic_nc": True,
+    "morrison_cirrus_nucleation": "cam6_liu_penner", "morrison_cirrus_number_cap": "mg2_nimax",
+    "morrison_cirrus_mixed_phase_standin": "cam6_hetfrz", "morrison_ice_nuc_radius": 1.0e-6,
+    "cam_dry_adjustment": True, "cam_dew_limiter": True,
+}
+
+
+def _errors(cfg):
+    try:
+        cfg.validate_strict()
+    except ValueError as e:
+        return str(e).splitlines()
+    return []
+
+
+def test_faithful_deck_selects_cam6_and_production_does_not():
+    prod, f = (_cfg(_AMIP / f"amip_production{s}.yaml") for s in ("", "_cam6_faithful"))
+    assert {k: getattr(f, k) for k in _CAM6} == _CAM6
+    assert not [k for k, v in _CAM6.items() if getattr(prod, k) == v]
+    assert f.morrison_droplet_activation == "cam6_modal"
+    assert f.tofd_beljaars and not f.morrison_do_graupel
+    assert (prod.tofd_beljaars, prod.morrison_do_graupel) == (False, True)
+    for k in ("cam6_h2o_ch4ox_file", "hetfrz_aerosol_file", "oro_ridge_path",
+              "cam6_radiation_aerosol_bulk_file", "cirrus_aerosol_file"):
+        assert getattr(f, k) and not getattr(prod, k), k
+
+
+@pytest.mark.parametrize("deck", ["_cam6_control", "_cam6_faithful"])
+def test_cam6_decks_add_no_validation_error_to_production(deck):
+    # a bare deck lacks the launch-time paths, so compare the complaints
+    prod = _errors(_cfg(_AMIP / "amip_production.yaml"))
+    new = [e for e in _errors(_cfg(_AMIP / f"amip_production{deck}.yaml")) if e not in prod]
+    assert not new, new

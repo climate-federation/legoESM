@@ -1,5 +1,5 @@
 """RULE 5 record for the CAM-faithful deck's melting/freezing ramp (0.1 K;
-``morrison_melt_sharpness: 40`` in config/amip/amip_production_cam6_faithful_micro.yaml,
+``morrison_melt_sharpness: 40`` in config/amip/amip_production_cam6_faithful.yaml,
 user ruling 2026-12-03; production stays at 2 K).
 
 Every process that reads the ramp is covered at once: per MG2 fixture column, the
@@ -18,6 +18,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
+import yaml
 
 jax.config.update("jax_enable_x64", True)
 
@@ -26,13 +27,13 @@ from legoesm.atmosphere.physics.microphysics import _warm_rain as W  # noqa: E40
 from tests.atmosphere.microphysics.unit.test_mg2_ice_snow_oracle import _cfg, _fx, _run_columns  # noqa: E402
 
 GAPS = Path(__file__).resolve().parents[1] / "oracle_fixtures" / "cam6_faithful_melt_ramp_gaps.json"
-DECK_MELT_SHARPNESS = 40.0  # morrison_melt_sharpness of the CAM-faithful deck
+DECK = Path(__file__).resolve().parents[4] / "config" / "amip" / "amip_production_cam6_faithful.yaml"
 FIELDS = ("dT_dt", "dq_v_dt", "dq_c_dt", "dq_r_dt", "dq_i_dt", "dq_s_dt", "dN_r_dt", "dN_i_dt", "dN_s_dt")
 HARD_SHARPNESS = 1.0e6
 
 
 def _deck_sharpness():
-    return DECK_MELT_SHARPNESS
+    return float(yaml.safe_load(DECK.read_text())["morrison_melt_sharpness"])
 
 
 def _run(sharpness, dT=0.0):
