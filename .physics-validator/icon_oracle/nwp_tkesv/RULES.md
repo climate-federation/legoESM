@@ -10,6 +10,8 @@ fluxes, a statistical cloud scheme for the buoyancy terms, and implicit vertical
 repository was changed; nothing is wired. TKE and the three (co)variances are plain inputs and outputs of the kernel;
 surface fluxes, the tile-aggregated lower boundary values `lbc_*`, `tvm`, deformation and divergence are plain inputs
 (coordinator note of the scope vote; atmosphere only, user decision 2026-12-23).
+The argument `tke` is TKE itself [m2 s-2], not the turbulent velocity scale `sqrt(2 TKE)` that ICON's `turbdiff` / `turbtran` carry
+(the interfaces convert, `mo_nwp_phy_init.f90:1741, 1799`).
 
 ## Routine table
 
@@ -131,7 +133,7 @@ MAX / MIN operands never returned (`census.txt`; dead arms not repeated here):
 
 Not exercised: mixed or single precision, OpenACC (the scheme has none), more than one block, ICON's own trajectory (the
 feedback run is not coupled to `turbtran` or to the surface scheme), NaN inputs (ICON defines no behaviour for them), optimised compiler flags,
-and `kstart_moist >= ke`: `tridiag` would then start at the last level and read `beta(ke-1)`, which it never set (:4854-4859).
+and `kstart_moist >= ke`: `tridiag` would then start at the last level and read `beta(ke-1)`, which it never set (:4836-4859).
 
 ## Votes (author Claude / GLM / codex; majority of three)
 
@@ -157,3 +159,39 @@ the four consistency checks (:831-869) each stop a subprocess; accelerating SSO 
 not isolate the literal" (GLM): `c_tke` enters only through `wert = fakt*hdiv` (:2092) and `sweep_hdiv0` is bitwise equal
 in the r8 build. Recorded above as not exercised: optimised flags, `kstart_moist >= ke`.
 
+
+## Evidence (stage A)
+
+Logs in `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/nwp_tkesv/`, build output in
+`/burg-archive/glab/users/pg2328/_icon2_build/nwp_tkesv/out/<job>/` (libraries `build_*/liboracle.so`, planted failures `controls.log`).
+
+| job | commit | decisive lines |
+|---|---|---|
+| 11932336 | 515c07ef93 | source of the banked files: `RESULT fixtures fix_oracle: 20 calls + kernels, 2248362 bytes; problems: none`, `ORACLE_JOB_DONE` |
+| 11932634 | d44e726a47 | last run, with the bank in the tree: `RESULT compare-r8 fix_oracle vs fix_r8: 388/564 arrays of 21 files equal, BITWISE except exactly the expected files`; `RESULT compare fix_lit vs fix_r8: 564/564 arrays of 21 files equal, BITWISE`; the same line for `fix_cov` and `fix_instr` against `fix_oracle`; seven `RESULT planted failure (...): rejected`; four `RESULT guard ...: stops the run`; `RESULT coverage of the 11 routines called dead: none entered, 434 executable lines never executed`; `RESULT compare bank vs banked: 810/810 arrays of 24 files equal, BITWISE`; `ORACLE_JOB_DONE` |
+
+The first run (11932241) ended in `ORACLE_JOB_FAILED` on one gate of the harness itself: the wrapper of the `lit` build reported the
+constants of the unedited source. Each variant now carries its own copy; the arrays were bitwise equal in both runs.
+
+## HANDOFF
+
+* Branch `feat/icon2-nwp_tkesv`. Last commit that changed the harness or the bank: d44e726a47 (job 11932634). Later commits are records only,
+  unless this line says otherwise.
+* Done: stage A. Routine table (19 rows), harness, 3.4 MB of banked fixtures, controls, coverage, votes A1-A10.
+* Next: stage B, the hard-form port of the 8 routines, bitwise on every file of `banked/`.
+  1. Start with `consts.json` (compare every derived constant, T1 first), then `kernels.npz` (small routines, both saturation sets), then
+     `init*`, then `edge`, `sweep*`, `step_*`.
+  2. On a mismatch in `turb_tkesv` compare the local arrays of `trace_sweep`, `trace_step_02`, `trace_edge` in program order to find the first
+     diverging one. More traces: `run_oracle.py fixtures <instr library> <dir> <sites.json>` with another `TRACED` tuple; the instrumented library is kept
+     in the build directory named above.
+  3. Inputs of `sweep_*` and `init_omit*`, `init_satpres2`: take `sweep.npz` / `init.npz` and override with the `in_*` arrays of the variant;
+     options are in `meta.json` (`tk` = tkhmin, tkmmin, tkhmin_strat, tkmmin_strat; `satpres` = coefficient set).
+  4. Leave out of the comparison only the elements listed under "Elements ICON does not write".
+* For stage C: `census.txt` is the list of all 152 MAX / MIN / MERGE sites with the operand counts; the plain IFs on traced state are :1147 (always
+  true, see UNCOVERED), :1153, :1442, :1447, :1874 (roughness; `l_pat` is static) in `turb_tkesv`, and :5209, :5219, :5224, :5244 in `sgscld_b95`.
+* Open votes: none.
+
+### OPEN FOR COORDINATOR
+
+* Wiring (not started, not needed for the port): the scheme needs three new prognostic half-level fields (`tt`, `qq`, `qt`) and the tile-aggregated
+  boundary values `lbc_*`; a model-state change needs the user's agreement.
