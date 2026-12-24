@@ -190,7 +190,7 @@ are of `mo_nh_diagnose_pmsl.f90`, in P13-P18 of `mo_nh_vert_interp.f90`, unless 
 | P12 | a quotient in the arm that is not taken (`rd*dt/geop_sfc`, `grav/(rd*vtgrad)`, `(t - tempv1)/zdiff`) | the divisor is 0 only where the arm is not taken | the divisor is replaced by 1 there, also in the hard form (vote B9) | the selected value is unchanged (bitwise comparison); derivatives stay finite in every banked column |
 | P13 | `DO jk; IF (z(jk) >= t .AND. z(jk+1) < t) k = jk; w = (t - z(jk+1)) / (z(jk) - z(jk+1))` in an ascending loop without EXIT (mo_nh_vert_interp.f90:1102-1120, :1231-1245), `t = z_ref + h` | any heights; `t` is formed first, `>=` above and `<` below, the last match wins | `_bracket`: both comparisons on all pairs, `argmax` from the bottom, one weight for the pair found | controls `bracket_upper_tie`, `bracket_lower_tie`, `bracket_first`. The lower comparison with `<=` instead of `<` gives another result only where the next level lies above the target again (one banked column) |
 | P14 | `jk_start = start_idx_diff_threshold(H, z, z_ref, nlen, n)`: the loops start at the level above the first one where any column of the BLOCK is at most `H` above its reference | `h <= H` (`zpbl1 < zpbl2`; the start height is at most 150 m), heights finite or NaN, not monotone allowed | the search runs over all pairs; the scan start is a function of its own, `icon_pmsl_scan_start` (vote L3) | it can never cut off a bracket: a pair that brackets `fl(z_ref+h)` has `z(jk+1) < fl(z_ref+h) <= fl(z_ref+H)`; if `fl(z(jk+1) - z_ref) > H` held, then `z(jk+1) > z_ref+H` exactly and so `z(jk+1) >= fl(z_ref+H)`, a contradiction. The loop therefore starts at that pair or above it. Checked: three block layouts give the same indices bitwise. Fails if `zpbl1 > zpbl2` (the port refuses it, P10) |
-| P15 | `MINVAL(a(1:nlen)) <= H` (:105) | gfortran's `MINVAL` skips NaN and gives NaN if every element is NaN; the comparison is then false | `any(a <= H)` over the columns | `scan_start` rows with NaN; controls `scan_tie`, `scan_never` |
+| P15 | `MINVAL(a(1:nlen)) <= H` (:105) | gfortran's `MINVAL` skips NaN and gives NaN if every element is NaN; the comparison is then false | `any(a <= H)` over the columns | `scan_start` rows with NaN; the test program of job 11935130 (a section of NaN only gives NaN); controls `scan_tie`, `scan_never` |
 | P16 | `.OR. kextrap == -1 .AND. jk == n-1` (:1237): without a bracket the lowest pair is taken and the weight extrapolates | also with NaN heights | `argmax` of an all-false mask from the bottom is the lowest pair | control `bracket_fallback` |
 | P17 | `zagl + (150 - zagl)*(z - 1500)/500` between the terrain limits (:1216-1223) | left to right: product, then quotient, then sum | same order, `where` on the two limits; methods 3 and 4 have `zagl = 150`, method 5 `zagl = 10` | control `ramp_order`. At exactly 1500 and 2000 m the ramp gives 10 and 150 m bit for bit, so `<=` against `<` cannot be told apart there |
 | P18 | `IF (kpbl1_min < 0 .OR. kpbl2_min < 0) CALL finish(...)` (:1127-1136): the run stops | a column that does not reach a target, or a NaN height | the weight of the height that is missing is NaN, so the pressure is NaN; the index stays valid (vote L2) | `test_column_without_a_level_pair_is_nan` |
@@ -220,7 +220,7 @@ Measured facts the port can rely on (banked fixtures, job in HANDOFF):
   routines finite (17 probe columns). In particular a NaN `tempv(kpbl2)` is NOT replaced by a clamp
   value at :410-411 (`RESULT nan_probe sai:tempv(kpbl2)=nan: pmsl_sai NaN, bitwise equal to no twin`).
 
-## Smooth default (RULE 5, votes C1-C8; level functions: votes H1-H8)
+## Smooth default (RULE 5, votes C1-C8; level functions: votes H1-H10)
 
 Three width fields of `IconPmslConfig`; 0 is ICON's hard switch, `ICON_PMSL_HARD_LIMIT` sets all three to 0.
 All bands lie on one side of ICON's threshold except the two clamps (both sides), and outside its band every
@@ -354,6 +354,17 @@ Level routines, stage B (`oracle_`, `compareL_`, `testL_`, `testS_`, `rulesL_<jo
 | 11933278 | b76f0176dd | both test files | `62 passed` |
 | 11933396, 11933397, 11933398 | 6f9ba04659 | comparison, both test files, rule checks after the text fixes; the commits after it change docstrings and this file only (checked again on 987dc917aa: jobs 11933502 with the same two lines, 11933503 `357 passed`, both test files plus the contract and parameter checks) | `122 arrays, 122 BITWISE, 0 differ` and `60 arrays, 60 BITWISE, 0 differ`; `62 passed`; `1 failed, 15526 passed, 4 skipped`, the same failure as in job 11932058 |
 
+Level routines, stage C (`probeCL_`, `testCL_`, `testCLo_`, `compareCL_`, `rulesCL_`, `mutantsCL_<job>.log`):
+
+| job | commit | what it did | decisive log lines |
+|---|---|---|---|
+| 11934398 | fcd3edd6c4 | measurements before the vote (`probeCL_measure.py` in the log directory) | the table on the level functions under "Smooth default"; `PROBE_DONE` |
+| 11934711 | d5e66355eb | first run of the new tests | `3 failed, 52 passed`: the isothermal column (vote H4) |
+| 11934712, 11934713, 11934714 | d5e66355eb | hard-form tests; comparison and gap table; rule checks | `21 passed`; `122 arrays, 122 BITWISE, 0 differ`, `60 arrays, 60 BITWISE, 0 differ`, `GAPS_SAME_BYTES`; `1 failed, 15526 passed, 4 skipped`, the same failure as in job 11932058 |
+| 11934879, 11934880, 11934881, 11934882 | 908ecbd557 | the same four after the change of vote H4 | `55 passed`; `21 passed`; the same three lines; `1 failed, 15526 passed, 4 skipped`, the same failure |
+| 11934883 | 908ecbd557 (mutant tree) | the 14 new tests with one planted change at a time | no change `14 passed`; weight frozen `13 failed, 1 passed`; `>=` to `>` in the level search `6 failed`; the weight of the other level `5 failed`; `<=` to `<` at 1500 m of terrain, which changes no value, `1 failed` (the slope test); kink columns left in the gradient test `7 failed`; `MUTANTS_DONE` |
+| 11935128, 11935129, 11935130, 11935131 | 9c9d57e463 | the same four after a docstring change from GLM's review | `55 passed`; `21 passed`; `122 arrays, 122 BITWISE, 0 differ`, `60 arrays, 60 BITWISE, 0 differ`, `GAPS_SAME_BYTES`; `1 failed, 15526 passed, 4 skipped`, the same failure |
+
 "BITWISE" for a real array means equal bits (NaN by position, vote B8); level indices are equal as integers after the
 shift from ICON's 1-based to the port's 0-based numbers.
 122 arrays: 13 arrays of indices, weights and start heights (methods 3, 4, 5 and SAI) in `icon_default`, `icon_alt`, `levels_columns` and
@@ -414,6 +425,9 @@ outcome (result 0). Also not compiled: the OpenACC variant of `start_idx_diff_th
   in the oracle. The port's pressures are ICON's column results before that averaging.
 - Standalone functions: nothing calls them, and the repo's `psl` diagnostic is not changed.
 - A column that does not reach `zpbl1` or `zpbl2` above its lowest level gives NaN (P18), where ICON stops the run.
+- The level index and weight are exact, not smoothed: they read heights only, which ICON keeps fixed. A caller whose
+  heights are model state gets a pressure that is continuous but has kinks in the heights, as long as the heights decrease
+  downward; the step of methods 3, 4 and 5 at terrain exactly 0 is ICON's (section "Smooth default").
 - The UNCOVERED list above, and the gaps of the smooth default (switch table).
 
 ## Votes (Claude / GLM / codex; majority wins)
@@ -499,25 +513,32 @@ Stages B and C (2026-12-24; prompt and answers `voteB_*`, `voteC2_*`, `voteC3_*`
 | C15 | heights of the `smooth_bands` columns (A) | A | A | A | A |
 | C16 | every config field excluded from training in `__param_spec__` (A) | A | A | A | A |
 
-Level functions, stage C (2026-12-24; `voteCL_*`; codex job 11934559; GLM answer `voteCL_glm.answer`; the prompt called them
-D1-D8). The measurements they refer to are those of job 11934398.
+Level functions, stage C (2026-12-24; `voteCL_*`, `voteCL3_*`, `voteCL4_*`; codex jobs 11934559, 11934860, 11935241; GLM through
+the shared queue; the prompts called them D1-D10). The measurements they refer to are those of job 11934398.
 
 | id | question | Claude | GLM | codex | result |
 |---|---|---|---|---|---|
 | H1 | index, weight and terrain ramp stay exactly ICON's, no width, documented (A) / smooth interpolation with a width, a gap and three tests (B) | A | A | A | A |
-| H2 | `check_grads` in metres: step 1e-4 m, atol 1e-5 Pa/m, rtol 1e-5 (A) / step 1e-3 m (B) | A | A | B | A |
+| H2 | `check_grads` in metres: step 1e-4 m, atol 1e-5 Pa/m, rtol 1e-5 (A) / step 1e-3 m (B) | A | A | B, then A | A |
 | H3 | the columns on a kink are named in the test, not computed (A) | A | A | A | A |
-| H4 | largest derivative with respect to a level above the lowest one more than 1e-6 Pa/m in every column (A) | A | A | A | A |
+| H4 | largest derivative with respect to a level above the lowest one more than 1e-6 Pa/m in every column but `special_05` of `icon_default`, which the test names (A) / exception computed from equal temperatures (B) | A | B | A | A |
 | H5 | kink: value within 1e-14 relative, weight differs by 1, derivative = upward one-sided difference (1e-4 m) within 1e-3, the other side differs by more than 1 %; slope of the start height above ground 0, 0, 0.28, 0, 0 (A) | A | A | A | A |
 | H6 | jit against eager: values within 1e-12, equal indices not demanded (A) / demanded (B) | A | A | A | A |
 | H7 | records: `differentiable` true for the two level routines, false for `start_idx_diff_threshold`, which returns an integer (A) / true for it too (B) | A | A | A | A |
 | H8 | a measurement that would speak against H1-A | none | none | none for fixed heights; heights that are state would reopen it | none |
+| H9 | artificial temperature of the kink test, 280 K + 6 K sin(1.7 k) at level k (A) | A | A | A | A |
+| H10 | one helper `kernels_from_heights` in `port/compare_port.py` for the bitwise comparison and the gradient test (A) | A | A | A | A |
 
 Notes on the votes.
-- H2: codex preferred 1e-3 m because the prompt said that this step agrees to 2.5e-7 in every column. That was wrong for
+- H2: codex first preferred 1e-3 m because the prompt said that this step agrees to 2.5e-7 in every column. That was wrong for
   method 5: four columns with terrain 1 mm from an end of the ramp (1499.999, 1500.001, 1999.999, 2000.001 m) are then
-  crossed by the difference (up to 7.5e-4 relative, same log). With 1e-4 m they stay in the test.
-- H4: codex asked for the frozen weight as a planted violation; it is part of the test.
+  crossed by the difference (up to 7.5e-4 relative, same log). With 1e-4 m they stay in the test. Told so, codex withdrew
+  its objection (job 11934860).
+- H4: first voted 3 of 3 for every column without exception. The first run (job 11934711) refuted that: in `special_05` of
+  `icon_default` the temperature is the same bit for bit at both levels of the pair (219.37620447666927 K), so the weight has no effect and the
+  derivative is exactly 0. The expectation was wrong, not the code; the question was asked again (`voteCL3_*`). GLM's
+  reason for B is that a named column breaks if the banked inputs change; it should, because then the set has to be looked at.
+  codex asked for the frozen weight as a planted violation; it is part of the test.
 - L2: codex wanted both weights NaN if either height is missing, because the lapse-rate clamps could hide a missing
   `zpbl2`. They do not: with only the `zpbl2` weight NaN the pressure is NaN at the default widths and at the hard limit
   (`test_column_without_a_level_pair_is_nan`; the compiled ICON does the same, `nan_probe sai:wfacpbl2=nan`).
@@ -675,7 +696,17 @@ Round 3, commit `6f9ba04659`. codex (job 11933395, `reviewL3_codex.out`): **SHIP
 wording points taken (a lowest level "at or above" the start height; the coefficients jump only where a level between the
 top and the lowest one passes the target).
 
-GLM: the review request waits in the shared queue as `nwp_pmsl_reviewL_1` (text: `scope2/nwp_pmsl/glm_reviewL_1.md`).
+GLM (shared queue, request `nwp_pmsl_reviewL_1`, code of commit 997320333a; answer `glm_reviewL_1.answer`): **SHIP**.
+"Expressions match", "Scan-start claim holds ... Monotonicity never used", "No un-failable test found". Two RISK and two NIT:
+1. `_validate` refuses equal `zpbl1` and `zpbl2` and a zero `extrapol_dist`, which the level search itself could take -> not
+   changed: the configuration is the one of `icon_pmsl_sai`, which divides by `zpbl2 - zpbl1` and by the distance (vote B7).
+2. a level that is NaN in every column: GLM expected gfortran's `MINVAL` to give the largest number, so that a threshold
+   of infinity would start there, and the port not -> refuted by a test program with the oracle's compiler and flags (job 11935130):
+   `all NaN: NaN <= inf: F isnan: T`, the same for an array section as at :105, and `NaN before a number: 5.0`. This is rule P15.
+3. the docstring of `icon_pmsl_ifs_levels` left out a column whose top lies below the start height (lowest pair, weight above 1; ICON
+   would read level 0 there, UNCOVERED) -> condition added, commit 9c9d57e463.
+4. "and so the pressure, is NaN" speaks of another function -> kept: it is in the same module and tested
+   (`test_column_without_a_level_pair_is_nan`).
 
 ## OPEN FOR COORDINATOR
 
@@ -693,53 +724,28 @@ existing default, deck, tolerance or test is changed. Existing files the branch 
 `packages/core/legoesm/constants.py` (one new constant after `Omega_icon`) and
 `packages/ml/legoesm/training/param_collector.py` (one line after `microphysics.config`).
 
-| | oracle | hard port, bitwise | smooth default and records |
+Stages A, B and C are done for all six routines.
+
+| | oracle | hard port, bitwise | differentiable default and records |
 |---|---|---|---|
-| `icon_pmsl_gme`, `icon_pmsl_ifs`, `icon_pmsl_sai` | done | done | done |
-| `icon_pmsl_ifs_levels`, `icon_pmsl_sai_levels`, `icon_pmsl_scan_start` | done | done | **stage C, next** |
+| `icon_pmsl_gme`, `icon_pmsl_ifs`, `icon_pmsl_sai` | done | done | done: three widths, recorded gaps |
+| `icon_pmsl_ifs_levels`, `icon_pmsl_sai_levels` | done | done | done: exact at every width, derivative in the heights tested |
+| `icon_pmsl_scan_start` | done | done | returns an integer, no derivative |
 
-What proves it (Evidence table)
-- Oracle: six banked cases (613 columns) and three level cases, replayed bitwise (job 11933150); the six older files are
-  unchanged and regenerate with their banked sha256.
-- Hard limit of the pressures: 60 of 60 arrays bitwise; gap table the same bytes as before (job 11933151).
-- Level routines: 122 of 122 arrays bitwise, eager and jit, including ICON's pressures computed from the port's own
-  levels (`port/compare_port.py --levels`, job 11933277); seven one-operation controls fail it (job 11933278).
+What proves it (Evidence table; the last code commit is 9c9d57e463, the commits after it change this file only)
+- Oracle: six banked cases (613 columns) and three level cases, replayed bitwise (job 11933150).
+- Port against ICON: 60 of 60 pressure arrays and 122 of 122 level arrays bitwise, gap table the same bytes (job 11935130).
+- Tests: `test_icon_pmsl_smooth.py` `55 passed` (job 11935128), `test_icon_pmsl_oracle.py` `21 passed` (job 11935129).
+- Each new test fails when what it guards is broken: five planted changes (job 11934883).
 - Rule checks of the brief: green except `test_no_canonical_formula_reimpl[exner_potential_temperature]`, which
-  also fails on the branch point (jobs 11933154, 11932419).
+  also fails on the branch point (jobs 11935131, 11932419).
 
-Next, stage C for the three level functions. What is missing is a decision on record, the gradient tests and the records:
-1. Vote, then write the result in the module docstring and under "Smooth default". Two situations have to be kept apart:
-   - Heights fixed, as in ICON (`z_mc`, `z_ifc` are grid fields): the index, the weight, the start height of method 5 and
-     the scan start do not depend on state. RULE 5 puts such index picks out of its scope: they stay exact, like the
-     height-only tests of vote C5. No width field, no gap.
-   - Heights that are state (a model with a pressure coordinate): the index and the weight jump where a level between
-     the top and the lowest one passes the target (weight 0 in the upper pair, 1 in the lower one), so they are not differentiable there. The interpolated value
-     `w f(k) + (1-w) f(k+1)` does not jump (for heights that decrease downward): both sides give `f` at that level, and the
-     fallback uses the same pair and formula as the bracket it replaces. It is continuous with a kink where the slope of the
-     profile changes, as any linear interpolation; between the levels its derivative with respect to the heights comes from
-     the weight, a quotient of heights. The voters decide whether that is enough (author's proposal: exact index,
-     documented as piecewise differentiable in the heights, because ICON's heights are fixed and no lane calls these
-     functions) or whether the interpolation gets a smooth form with a width, a recorded gap and the three tests.
-2. With an exact index the level functions are ICON at every width, and the gap table (`icon_pmsl_smooth_gaps.json`) must
-   not change; say so, and do not add empty rows.
-3. Tests to add to `tests/atmosphere/test_icon_pmsl_smooth.py`: `check_grads` (order 1, forward and reverse) of
-   `icon_pmsl_ifs(..., *icon_pmsl_ifs_levels(z, z_sfc, m), m)` and `icon_pmsl_sai(..., *icon_pmsl_sai_levels(z))` with respect
-   to the heights `z` and `z_sfc`, finite and non-zero, on columns away from every tie: `icon_default` without
-   `special_02:height ties` (levels on the targets) and without `special_09` and `special_13` (terrain exactly 1500 and
-   2000 m, the ends of the ramp of method 5), the random columns of `levels_columns` for the weights alone. On the tie
-   columns and at the two ends of the ramp: a finite one-sided derivative, and continuity of the interpolated value
-   (columns `ties below / tie / above` of `levels_columns`). jit against eager with the default compiler flags (vote C10:
-   1e-12). Step sizes and tolerances of the height perturbation need a vote (C12 used 1e-8 relative for temperature and
-   pressure).
-4. `__physics_contract__`: inputs `z` and `z_sfc` as full-level and surface heights, outputs of the level functions, the
-   sentence on the summary line; `__param_spec__` needs nothing new (no new config field).
-5. `docs/icon_port/schemes/nwp_pmsl.json`: `differentiable` of the rows `prepare_extrap` and `prepare_extrap_ifspp` once item
-   3 is green. `start_idx_diff_threshold` returns only an integer that the port does not use: decide by the same vote
-   whether its flag is true or the note says why the question does not arise.
-6. Still in the shared GLM queue: its review of the level routines (`nwp_pmsl_reviewL_1`). Do not submit it again. Read the answer in
-   `/burg-archive/glab/users/pg2328/icon_port_jobs/glm/q/`, copy it to the log directory, act on it, complete the review record.
-
-Then stage D: final review by codex and GLM on one head, pull request with the section "Known limits".
+Next, stage D: review by codex and GLM on one head, then the pull request with the section "Known limits".
+- What neither reviewer has seen: the code of stage C of the level functions (tests `test_gradient_with_respect_to_heights`,
+  `test_interpolated_value_where_a_level_passes_the_target`, `test_slope_of_the_start_height_with_terrain`,
+  `kernels_from_heights` in `port/compare_port.py`, the paragraph "Not smoothed" of the module docstring, the contract entries).
+- Both reviewers have answered SHIP on the hard form of the level routines (codex at 6f9ba04659, GLM on the text of 997320333a).
+- The mutant tree `_icon2_nwp_pmsl_mut` is removed; `mutantsCL.sh` in the log directory plants the five changes again.
 
 How to rerun: `sbatch -o <log> .../scope2/run.sbatch <job tree> <sha> "<command>"` with the commands at the top of
 `port/compare_port.py` and `port/smooth_gaps.py`; the tests set the flags themselves. A change of a smooth form or a
@@ -747,4 +753,4 @@ default width needs `smooth_gaps.py --write` into `tests/atmosphere/icon_pmsl_sm
 module docstring and the switch table above, and new `smooth_bands` columns if the width changes (`BAND_K`,
 `BAND_REL` in `fixtures.py`).
 
-Open votes: none undecided. UNASKED decisions: none.
+Open votes: none. UNASKED decisions: none.
