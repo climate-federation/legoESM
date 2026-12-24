@@ -51,6 +51,7 @@ KNOWN DIFFERENCES (smooth default against ICON), measured per column on the bank
 * ``rel_hum_ifs`` 9e-6 % at ``t3``, 0.20 % at the cap;
 * tracers, only within 0.5 % of exhaustion: 2.7e-5 kg/kg, corrected rain and snow 1.6e-5 kg/m^2/s (3.8e-4 for a
   time step of 1 s); numbers 9e2 per kg (``set_qnr`` below 1e-9 kg/m^3);
+* water created beyond ICON's own: 1.8e-7 kg/m^2/s (9.8e-3 for a time step of 1 s, ICON itself up to 7.2e-2 there);
 * inversion weights: up to 1 where a gradient sits on ICON's limit or ties with its neighbour.
 
 Water budget.  ICON's clip creates water once vapour, rain and snow are exhausted, and its last clip creates what it

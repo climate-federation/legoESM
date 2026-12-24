@@ -495,6 +495,33 @@ codex's extra points: the relative band vanishes where all terms are zero (B1): 
 with derivative 1, as in the other ICON ports; snow exhaustion is not paid for (B1): as in ICON, tested; "none
 found" and the entrainment base need separate weights (B5): done.
 
+## Stage D: final review
+
+### Round 1 (codex, commit 6262706b4a, job 11933239): FIX
+
+1. The water bound written in stage C (and the author's first correction of it) is too small: cloud water consumed
+   exactly, with no vapour, rain or snow, creates 0.125 % of cloud water's own norm. HELD. The bound now counts every
+   clip on the way; new test over all columns of all files and 400 random columns near exhaustion.
+2. Water created by the clip, and removed by the smooth last clip, was recorded in prose but not accounted for (RULE 0).
+   HELD. The kernel returns `water_residual`; the budget closes with it in every column at both widths (vote D1).
+3. In float32 the squares in the norm underflow for terms below 1e-19 kg/m3, and the smooth clip turns into the hard one.
+   HELD. The largest term is taken out of the norm. (`jnp.hypot` was tried first and gives NaN gradients in float32
+   below 1e-19: job 11933332.) New test: slope at exact cancellation for terms from 1e-30 to 1e-1, float32 and float64.
+4. The booked part can round to a positive number one rounding error inside the upper join. HELD, clipped at 0, test.
+5. "NaN is silently excluded from the booked deficit." True, and it is ICON's own rule: `MIN(0, NaN)` compiled by
+   gfortran 10.2 returns 0 and `MAX(0, NaN)` returns NaN; the default does the same. NOT changed, said in `_split`.
+6. No gradient test had ice, snow or a spectral bin inside its band. HELD: `check_grads` with all five species, rain
+   and snow near exhaustion at once; the last clip of a mass tracer, a number and two bins against the formula.
+7. "Four comparisons" of the inversion search are five. HELD, corrected.
+codex confirmed: no C1 form is non-negative and conserving at the exhaustion of the last payer; only one line of an
+existing file changes; units; the logs of stage C.
+The author's own finding: the import-boundary check had been listed as passed; it is SKIPPED in this environment
+(`import-linter not installed`, job 11933238).
+
+| id | decision | Claude | GLM | codex | result |
+|---|---|---|---|---|---|
+| D1 | water the clips create where nobody can pay: (a) two-sided form, bound recorded / (b) one-sided, loses instead / (c) other | c: two-sided form plus `water_residual` as an output | queued | c, the same | c |
+
 ## Stage C: smooth default
 
 The five width fields of the ICON ports (`IconNwpUtilPhysConfig`), all 0 = `ICON_NWP_UTIL_PHYS_HARD_LIMIT`
@@ -514,7 +541,7 @@ columns of that switch, "all" the largest on the 28 stage A files.
 | `nwp_con_gust` :152 | `MAX(0, V_850 - V_950)` | C1 positive part, band 1 % of the sum | positive_part_rel_width | 1.8e-2 m/s | 6.9e-2 m/s |
 | `rel_hum_ifs` :324 | `IF (temp > t3)` | weight of the blend uses a C1 `MIN(T, t3)`, band +-0.05 K | temperature_width_K 0.1 | 9.0e-6 % RH | 1.6e-6 % RH |
 | `rel_hum_ifs` clip :499 | `MIN(100, rh)` | C1 minimum, band +-1 % | limiter_rel_width | 0.20 % RH | 0.15 % RH |
-| tracer clip :625, :628 | `MAX(0, rho q + dt tend)`, `MIN(0, .)` booked | booked part = C1 minimum with 0 over +-0.5 % of the norm of the two terms, kept part = the rest (`_split`) | positive_part_rel_width | 2.9e-7 kg/kg (qc 2e-4); vapour 1.2e-5 kg/kg (of 8e-3) | 2.7e-5 kg/kg (`twomom`), all five booked clips together |
+| tracer clip :625, :628 | `MAX(0, rho q + dt tend)`, `MIN(0, .)` booked | booked part = C1 minimum with 0 over +-0.5 % of the norm of the two terms, kept part = the rest (`_split`; the norm has its largest term taken out, so nothing underflows in float32) | positive_part_rel_width | 2.9e-7 kg/kg (qc 2e-4); vapour 1.2e-5 kg/kg (of 8e-3) | 2.7e-5 kg/kg (`twomom`), all five booked clips together |
 | vapour deficit :655-656 | `MIN(0, rho q_v)`, `MAX(0, .)` | same, norm of vapour's two original terms and the clipped mass | positive_part_rel_width | 1.2e-5 kg/kg vapour, 3.8e-6 kg/m2/s rain | as above |
 | rain :663-664 | `MAX(0, rain + clip)`, `MIN(0, .)` | same, norm of rate and clip | positive_part_rel_width | 3.6e-7 kg/m2/s, taken from snow | 1.5e-5 kg/m2/s; 2.9e-4 for a time step of 1 s |
 | snow :665 | `MAX(0, snow + rest)` | same | positive_part_rel_width | 1.8e-7 kg/m2/s, created | 1.6e-5 kg/m2/s; 3.8e-4 for a time step of 1 s |
@@ -536,18 +563,39 @@ slope, so it is C1 already (vote B4). The `SQRT` of a wind speed has a cone at z
 is taken as 0 (value unchanged, vote A10).
 
 What the smoothing does to invariants:
-- Water in `tracer_add_phytend`: `pos + neg = x` in every split, with `neg <= MIN(0, x)` and `pos >= MAX(0, x)`. What
-  a nearly exhausted tracer keeps is paid by vapour, then rain, then snow, so the budget closes to round-off
-  wherever it closes in ICON (`test_water_closes_wherever_it_closes_in_icon`), and rain and snow never gain
-  (`test_smooth_clip_signs`). Two consequences: a tracer consumed exactly keeps 0.125 % of the norm of its terms,
-  and where no rain or snow is left to pay, that amount of water is CREATED (at most 0.125 % of the norm of
-  vapour's terms, only within 0.5 % of exhaustion, `test_water_created_when_nobody_can_pay_is_bounded`). ICON
-  creates water there too, once the deficit exceeds vapour.
+- Water in `tracer_add_phytend`. RULE 0 of this repository asks for a closed budget with every clip routed to an
+  explicit sink or source. ICON's routine does not do that: what vapour, rain and snow cannot pay is created silently
+  (up to 1.6e-3 kg/m2/s on the fixtures with a 600 s step, job 11933393), and so is what
+  the last clip adds to negative transport noise. The port keeps ICON's numbers and RETURNS that amount as a fourth
+  result, `water_residual` [ncol, kg/m2/s, positive = created]: water after = water before + tendencies + residual, to
+  1e-13 of the terms, in every column of the 19 tracer-update files and of 400 random columns near exhaustion, at both
+  widths (`test_water_budget_closes_with_the_residual`; vote D1).
+- What the smooth default changes in that residual. In every split `pos + neg = x`, `neg <= MIN(0, x)`,
+  `pos >= MAX(0, x)`: what a nearly exhausted tracer keeps is paid by vapour, then rain, then snow, so the default
+  closes wherever ICON closes and somebody can pay (`test_water_closes_wherever_it_closes_in_icon`); rain and snow
+  never gain (`test_smooth_clip_signs`). Where nobody can pay, water is created beyond ICON's own amount: at least 0, at
+  most 0.125 % of the norms of the terms of EVERY clip on the way, i.e. `dz/dt` times the norms of each convective
+  tracer's two terms and of vapour's as payer, summed over the levels, plus the norms of rain's and of snow's terms
+  (`test_water_created_beyond_icon_is_bounded`, all columns; the first text of stage C named vapour's terms only, codex
+  showed with cloud water alone that this is too small). It happens only within 0.5 % of exhaustion. Largest on the
+  fixtures: 1.8e-7 kg/m2/s (`band_phytend`, 600 s) and 9.8e-3 kg/m2/s (`twomom_detrain_dt1`, 1 s step, a column that
+  consumes several tracers exactly; ICON creates up to 7.2e-2 in that file).
+- Why no C1 form avoids it. Follow one column along a path that exhausts the last payer; `W` = water left for it, `T(W)` =
+  water after the clip. Non-negative output gives `T >= 0`; closing where ICON closes gives `T = W` for `W >= 0`, so
+  `T(0) = 0` with slope 1 on the right, and `T >= 0` for `W < 0` makes the slope on the left <= 0: a kink. A C1 form must
+  therefore create near `W = 0` (this one, 1/8 of the band), lose (a one-sided positive part, 4/27 of the band), or go
+  negative; booking the excess elsewhere in the column moves the kink there or replaces ICON's own creation. Confirmed
+  by codex (review D1).
 - First version (until commit ddd95e2c99, vote B1 one-sided): with only vapour's own tendency at work the first split
   recombined exactly and the second one, whose band had shrunk to the result, was a hard clip. Found by codex.
 - The later clips of transport noise (mass tracers without convective tendency, numbers, bins) remove at most
-  1.5e-10 kg/kg (or 1.5e-10 per kg) from values between 0 and 1e-9; that water is not booked, like the negative
-  values ICON sets to zero.
+  1.5e-10 kg/kg (or 1.5e-10 per kg) from values between 0 and 1e-9; for the mass tracers `water_residual` contains it
+  (negative, up to 1.1e-10 kg/m2/s per column on the fixtures). Numbers are not water; the spectral bins describe the
+  same water a second time (ICON clips them separately) and are left out of the residual.
+- Energy: moving clipped cloud water, rain or snow into vapour changes no temperature, in ICON and here. ICON hands this
+  routine no temperature; the latent heat of the clipped mass is therefore not booked anywhere (OPEN 6).
+- ICON accumulates the UNcorrected convective rates (:800-812): accumulated precipitation is larger than what the
+  corrected rates deliver by the water taken from rain and snow (OPEN 6).
 - No tracer, rate or gust becomes negative.
 - `inversion_level_weights`: a tie or a gradient just above the limit gives a small weight where ICON's strict
   comparison decides fully, so the weight gap reaches 1 at such columns (`inversion_exact`, `inversion_f32edge`);
@@ -568,12 +616,16 @@ What the smoothing does to invariants:
    form (weights per level, one-hot at ICON's index for width 0). Whether `icon_cloud_cover` should one day
    take weights instead of `kcinv` is a wiring decision. The JSON row says differentiable false for the
    integers and names the weights (vote S6).
-4. `tracer_add_phytend` is the routine whose clip the coordinator note keeps out of every host fixer. Its
-   smooth default conserves convective water wherever ICON does, except within 0.5 % of exhausting the last
-   payer (see "Stage C").
+4. `tracer_add_phytend` is the routine whose clip the coordinator note keeps out of every host fixer. ICON's clip
+   creates water when vapour, rain and snow cannot pay; the port returns the amount (`water_residual`). A lane that ever
+   uses the routine has to book it (see "Stage C").
 5. V8.2 / V8.3: GLM accepted replacing `virtual_temp` and `vap_pres` by the repo helpers only if the measured
    difference is exactly zero. Measured: 2.9e-4 K and 3.5e-5 relative, from `R_d` 287.05 against ICON's 287.04.
    The brief's rule and the 2:1 vote stand: replaced.
+6. Two more properties of ICON's routine that a coupled budget would have to handle: no latent heat for the water the
+   clip moves between species, and accumulated convective precipitation from the uncorrected rates.
+7. `nwp_con_gust` also exists on branch `feat/icon2-nwp_slowphys_interface_postproc`; the coordinator decided that the
+   copy in this branch stays.
 
 ## HANDOFF
 
