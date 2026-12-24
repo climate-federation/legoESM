@@ -191,39 +191,144 @@ def test_jit_equals_eager_at_the_default(name):
 
 
 # --------------------------------------------------------------------------- water bookkeeping
-def _unpaid(name, cfg):
-    """Column water that appears from nothing [kg/m^2/s], relative to the turnover: what the convective tracers,
-    rain and snow hold after the update minus (before + dt * tendency)."""
-    fx, st, _ = bank(name)
+def _water(case, cfg, every=False):
+    """Column water [kg/m^2/s] that appears from nothing, the magnitude of all terms, and the residual the kernel
+    returns.  ``case`` = (inputs, settings); gain = the convective tracers (``every``: all mass tracers), rain and snow
+    after the update minus (before + dt * tendency)."""
+    fx, st = case
     fx = {k: v[int(st["i_startidx"]) - 1:int(st["i_endidx"])] for k, v in fx.items()}
     _, out = cp.run_phytend(cfg, fx, dict(st, i_startidx=1, i_endidx=len(fx["rho"])))
-    n = 5 if st["ldetrain_conv_prec"] else 3
-    dt, k0 = float(st["pdtime"]), int(st["kstart_moist"]) - 1
-    m = (fx["rho"] * fx["ddqz_z_full"] / dt)[:, k0:, None]
-    before = (m * fx["tracer"][:, k0:, :n] + (fx["ddqz_z_full"][:, :, None] * fx["ddt_tracer_pconv"])[:, k0:, :n])
-    after = m * np.asarray(out["tracer"])[:, k0:, :n]
-    rate = lambda a, b: np.asarray(a) + np.asarray(b)  # noqa: E731
-    gain = (after.sum(axis=(1, 2)) + rate(out["rain_con_rate_corr"], out["snow_con_rate_corr"])
-            - before.sum(axis=(1, 2)) - rate(fx["rain_con_rate"], fx["snow_con_rate"]))
-    return gain, np.abs(before).sum(axis=(1, 2)) + rate(fx["rain_con_rate"], fx["snow_con_rate"])
+    conv = 0 if st["inwp_convection"] == 0 else 5 if st["ldetrain_conv_prec"] else 3
+    n, dt, k0 = int(st["iqm_max"]) if every else conv, float(st["pdtime"]), int(st["kstart_moist"]) - 1
+    w = (fx["ddqz_z_full"] / dt)[:, k0:, None]
+    m = w * fx["rho"][:, k0:, None] * fx["tracer"][:, k0:, :n]
+    after = w * fx["rho"][:, k0:, None] * np.asarray(out["tracer"])[:, k0:, :n]
+    tend = np.zeros_like(m)
+    tend[..., :conv] = w * dt * fx["ddt_tracer_pconv"][:, k0:, :conv]
+    rate = fx["rain_con_rate"] + fx["snow_con_rate"]
+    paid = (np.asarray(out["rain_con_rate_corr"]) + np.asarray(out["snow_con_rate_corr"]) - rate) if conv else 0.0
+    total = lambda x: x.sum(axis=(1, 2))  # noqa: E731
+    return (total(after) + paid - total(m) - total(tend), total(np.abs(m)) + total(np.abs(tend)) + rate,
+            np.asarray(out["water_residual"]))
+
+
+def _near_exhaustion(n=400, seed=7):
+    """Columns in which every convective tracer, rain and snow are within about 1 % of exhaustion, several at once."""
+    fx, st, _ = bank("phytend_gscp1_detrain")
+    rng, dt = np.random.default_rng(seed), float(st["pdtime"])
+    c = rng.integers(int(st["i_startidx"]) - 1, int(st["i_endidx"]), n)
+    fx = {k: v[c].copy() for k, v in fx.items()}
+    near = lambda *s: 1.0 + rng.uniform(-0.01, 0.01, s)  # noqa: E731
+    fx["tracer"][..., :5] = 10.0 ** rng.uniform(-6.0, -3.0, fx["tracer"][..., :5].shape)
+    m = fx["rho"][..., None] * fx["tracer"][..., :5]
+    fx["ddt_tracer_pconv"][..., :5] = -m / dt * near(*m.shape)
+    x = m + dt * fx["ddt_tracer_pconv"][..., :5]
+    vapour = np.maximum(0.0, x[..., 0]) + np.minimum(0.0, x).sum(-1)
+    deficit = -(fx["ddqz_z_full"] / dt * np.minimum(0.0, vapour)).sum(1)
+    share = rng.choice([0.0, 0.5, 1.0], n)                   # who pays: snow, both, rain
+    fx["rain_con_rate"], fx["snow_con_rate"] = (deficit * s * near(n) for s in (share, 1.0 - share))
+    return fx, dict(st, i_startidx=1, i_endidx=n)
+
+
+PHYTEND = ["near exhaustion", *sorted(k for k in GAPS if "phytend" in k)]
+
+
+def _case(name):
+    return _near_exhaustion() if name == "near exhaustion" else bank(name)[:2]
+
+
+@pytest.mark.parametrize("cfg", [HARD, DEFAULT], ids=["hard", "default"])
+@pytest.mark.parametrize("name", PHYTEND)
+def test_water_budget_closes_with_the_residual(name, cfg):
+    """RULE 0, every column of every file: water after = water before + tendencies + the returned residual, to
+    round-off, over all mass tracers, rain and snow; also where ICON's own clip creates water."""
+    gain, size, residual = _water(_case(name), cfg, every=True)
+    assert (np.abs(gain - residual) <= 1e-13 * size).all()
+    assert (np.abs(residual) > 1e-10 * size).any()           # there is something to report in every file
+
+
+@pytest.mark.parametrize("name", [k for k in PHYTEND if "noconv" not in k])
+def test_water_created_beyond_icon_is_bounded(name):
+    """Every column: against ICON the default loses no water and creates at most 1/8 of the band of each clip, i.e.
+    0.125 % of the norms of the terms of each tracer, of vapour as payer, of rain and of snow (from the inputs)."""
+    fx, st = case = _case(name)
+    (soft, size, _), (hard, *_) = _water(case, DEFAULT), _water(case, HARD)
+    c, k0 = slice(int(st["i_startidx"]) - 1, int(st["i_endidx"])), int(st["kstart_moist"]) - 1
+    n, dt, e = 5 if st["ldetrain_conv_prec"] else 3, float(st["pdtime"]), 0.01 / 8.0
+    m = (fx["rho"][..., None] * fx["tracer"][..., :n])[c, k0:]
+    d = dt * fx["ddt_tracer_pconv"][c, k0:, :n]
+    own = np.hypot(m, d).sum(-1)
+    clipped = e * own - np.minimum(0.0, m + d).sum(-1)                       # upper bound of the booked mass
+    vapour = np.sqrt(m[..., 0] ** 2 + d[..., 0] ** 2 + clipped ** 2)
+    w = fx["ddqz_z_full"][c, k0:] / dt
+    due = (w * (e * vapour - np.minimum(0.0, np.maximum(0.0, m + d)[..., 0] - clipped))).sum(1)
+    most = e * ((w * (own + vapour)).sum(1) + sum(np.hypot(fx[k][c], due) for k in ("rain_con_rate", "snow_con_rate")))
+    extra = soft - hard
+    assert (extra >= -1e-13 * size).all() and (extra <= most + 1e-13 * size).all()
+    assert name != "near exhaustion" or (extra > 0.1 * most).sum() > 20
 
 
 @pytest.mark.parametrize("name", ["phytend_gscp1_detrain", "phytend_gscp2_kstart5_noacc", "band_phytend"])
 def test_water_closes_wherever_it_closes_in_icon(name):
-    """Votes B1, T1: the smooth clip books what it adds, so the default closes the water budget to round-off in
-    every column in which ICON does (rain and snow can pay), and no payer gains."""
-    hard, turnover = _unpaid(name, HARD)
-    soft, _ = _unpaid(name, DEFAULT)
-    closed = np.abs(hard) < 1e-13 * turnover
+    """Votes B1, T1: the smooth clip books what it adds, so the default closes the water of the convective tracers to
+    round-off in every column in which ICON does, while somebody can pay."""
+    (hard, size, _), (soft, *_) = _water(bank(name)[:2], HARD), _water(bank(name)[:2], DEFAULT)
+    closed = np.abs(hard) < 1e-13 * size
     if name == "band_phytend":                               # the last payer within 0.5 % of exhaustion
-        last = bank(name)[1]["switch"] == "snow_max0"
-        closed &= ~last
-        # like ICON's own clip it creates water there: at most 1/8 % of the norm of snow and deficit more
-        extra = (soft - hard)[last]
-        assert (extra > 0.0).all() and extra.max() < 0.01 / 8.0 * 1.25e-4 * np.sqrt(2.0) * 1.01
+        closed &= bank(name)[1]["switch"] != "snow_max0"
     assert closed.sum() >= 8
-    assert (np.abs(soft[closed]) < 1e-13 * turnover[closed]).all()
+    assert (np.abs(soft[closed]) < 1e-13 * size[closed]).all()
     assert name == "band_phytend" or (hard[~closed] > 0.0).all()      # what nobody can pay is created, as in ICON
+
+
+@pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
+def test_booked_clip_parts(dtype):
+    """``_split`` alone: the booked part is never above MIN(0, x) and the kept part never below MAX(0, x), also one
+    rounding error inside the joins of the band; at exact cancellation the derivative is 1/2 (less the change of the
+    band) at every magnitude of the terms, far below the square root of the smallest number too."""
+    sw, eps = nup._switches(DEFAULT), float(jnp.finfo(dtype).eps)
+    scale = jnp.asarray(10.0 ** np.random.default_rng(3).uniform(-6.0, 0.0, 20000), dtype)
+    edge = jnp.asarray(np.random.default_rng(4).choice([-1.0, 1.0], 20000), dtype)
+    x = edge * scale * jnp.asarray(0.005 * (1.0 - eps * np.random.default_rng(5).integers(-4, 9, 20000)), dtype)
+    pos, neg = nup._split(sw, None, None, x, scale)
+    assert pos.dtype == neg.dtype == dtype
+    assert (neg <= jnp.minimum(0.0, x)).all() and (pos >= jnp.maximum(0.0, x)).all()
+    a = jnp.asarray(10.0 ** np.arange(-30.0, 0.0), dtype)
+    slope = jax.jvp(lambda t: nup._split(sw, None, None, a + t, a, t)[0], (-a,), (jnp.ones_like(a),))[1]
+    np.testing.assert_allclose(slope, 0.5 - 0.01 / 8.0 / np.sqrt(2.0), rtol=1e-5)
+
+
+def test_gradient_with_every_payer_near_exhaustion():
+    """All five clips, the vapour deficit, rain and snow inside their bands at once: ``check_grads`` in the tendency of
+    each species, the incoming rates and the tracers, on outputs normalised by the column's size."""
+    fx, st = _near_exhaustion(6, seed=11)
+    size = (np.abs(fx["rho"][..., None] * fx["tracer"][..., :5]) * fx["ddqz_z_full"][..., None]).sum((1, 2)) / 600.0
+    w = (fx["rho"] * fx["ddqz_z_full"])[..., None] / 600.0
+
+    def f(tend, tracer, rain, snow):                         # inputs as factors around 1
+        a = dict(fx, ddt_tracer_pconv=fx["ddt_tracer_pconv"] * tend, tracer=fx["tracer"] * tracer,
+                 rain_con_rate=fx["rain_con_rate"] * rain, snow_con_rate=fx["snow_con_rate"] * snow)
+        out = cp.run_phytend(DEFAULT, {k: jnp.asarray(v) for k, v in a.items()}, st)[1]
+        col = [jnp.sum(w * out["tracer"], axis=1)[:, i] for i in range(5)]
+        return jnp.stack([*col, out["rain_con_rate_corr"], out["snow_con_rate_corr"], out["water_residual"]]) / size
+    one = (jnp.ones((6, 1, 5)), jnp.ones((6, 1, fx["tracer"].shape[2])), jnp.ones(6), jnp.ones(6))
+    g = jax.jacfwd(f)(*one)
+    for i in range(5):                                       # each species moves with its own tendency
+        assert (np.abs(np.asarray(g[i, np.arange(6), np.arange(6), 0, i])) > 1e-6).all()
+    check_grads(f, one, order=1, modes=["fwd", "rev"], eps=1e-6, atol=1e-5, rtol=1e-5)
+
+
+def test_last_clip_is_the_same_for_every_kind_of_tracer():
+    """The smooth last clip of a mass tracer, a number and a spectral bin at 0.3 of its band: value and slope of the C1
+    positive part ``x t (2 - t)`` with ``t = x / 1e-9``."""
+    fx, st, _ = bank("phytend_sbm_l2moment_noconv")
+    where, x = [int(st["iqm_max"]) - 1, int(st["iqbin"][0]) - 1, int(st["iqbin"][-1]) - 1, int(st["iqni"]) - 1], 3e-10
+    f = lambda v: cp.run_phytend(  # noqa: E731
+        DEFAULT, dict(fx, tracer=jnp.asarray(fx["tracer"]).at[:, 10, jnp.array(where)].set(v)), st)[1]["tracer"][
+            :, 10, jnp.array(where)]
+    y, dy = jax.jvp(f, (x,), (1.0,))
+    np.testing.assert_allclose(y, x * 0.3 * 1.7, rtol=1e-12)
+    np.testing.assert_allclose(dy, 4 * 0.3 - 3 * 0.3 ** 2, rtol=1e-12)
 
 
 @pytest.mark.parametrize("name", ["phytend_gscp1_detrain", "phytend_twomom_detrain_dt1", "band_phytend"])

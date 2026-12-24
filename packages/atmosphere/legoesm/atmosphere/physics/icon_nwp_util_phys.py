@@ -8,7 +8,8 @@ Port of ICON release-2026.10-public (7de853356c).  One function per ICON routine
 * relative humidity in percent: :func:`rel_hum` (WMO, over water), :func:`rel_hum_ifs`
   (mixed phase between ``t3 - 23`` and ``t3``);
 * :func:`tracer_add_phytend`: convective tracer tendencies added to ``rho q``, negative
-  masses clipped, the clipped water taken from vapour, then from convective rain, then snow;
+  masses clipped, the clipped water taken from vapour, then from convective rain, then snow,
+  and what nobody could pay returned as an explicit water residual;
 * :func:`inversion_height_index`: level of the lowest inversion and of the entrainment-zone
   base (Van Weverberg et al. 2021), and its differentiable form
   :func:`inversion_level_weights`.
@@ -41,7 +42,7 @@ DEFAULT = DIFFERENTIABLE (CLAUDE.md RULE 5), the five widths of the ICON ports:
 * ``limiter_rel_width`` (0.01): ``MIN(2, .)``, ``MIN(1, .)`` and ``MAX(tcm, 5e-4)`` of the gusts, the 100 % cap;
 * ``temperature_width_K`` (0.1 K): the slope kink of the IFS saturation pressure at ``t3``;
 * ``presence_width`` (1e-9 in the tracer's unit): the last clip of transport noise, ``q >= 1e-20`` in ``set_qnr/s``;
-* ``comparison_rel_width`` (0.01): the four comparisons of the inversion search (weights only).
+* ``comparison_rel_width`` (0.01): the five comparisons of the inversion search (weights only).
 
 KNOWN DIFFERENCES (smooth default against ICON), measured per column on the banked fixtures and stored in
 ``tests/atmosphere/icon_nwp_util_phys_smooth_gaps.json`` (switch by switch in RULES.md).  Largest values:
@@ -52,12 +53,17 @@ KNOWN DIFFERENCES (smooth default against ICON), measured per column on the bank
   time step of 1 s); numbers 9e2 per kg (``set_qnr`` below 1e-9 kg/m^3);
 * inversion weights: up to 1 where a gradient sits on ICON's limit or ties with its neighbour.
 
-Invariants.  Convective water closes to round-off wherever it closes in ICON, except within 0.5 % of exhausting
-the LAST payer: with no rain and snow left, up to 0.125 % of the norm of vapour's terms is created.  The last clip
-removes up to 1.5e-10 kg/kg, unbooked, from values below 1e-9.  Nothing becomes negative.
+Water budget.  ICON's clip creates water once vapour, rain and snow are exhausted, and its last clip creates what it
+raises to zero.  Both are kept and RETURNED (``water_residual``): water after = water before + tendencies + residual,
+to round-off, in every column at every width.  The default adds to ICON's residual only where nobody is left to pay:
+at most 0.125 % of the norms of the terms of every clip on the way (each tracer, vapour, rain, snow), never less than
+ICON; its last clip removes up to 1.5e-10 kg/kg from values below 1e-9.  No C1 form avoids this: with ``W`` the water
+left along a path that exhausts the last payer, "non-negative" and "closed for ``W >= 0``" force slope 1 above and
+slope <= 0 below ``W = 0``.  Nothing becomes negative.  The clip moves water between species without latent heat (ICON).
 """
 from __future__ import annotations
 
+import functools
 from typing import NamedTuple
 
 import jax
@@ -88,14 +94,16 @@ __physics_contract__ = {
     "outputs": {
         "gust/ustar": "m/s", "rel_hum": "percent", "swdir_s": "W/m^2", "tracer": "kg/kg or 1/kg",
         "rain_con_rate_corr/snow_con_rate_corr": "kg/m^2/s", "rain_con/snow_con/prec_con/prec_con_d": "kg/m^2",
-        "k_inversion/k_ent_zone": "1-based level index", "w_inversion/w_ent_zone": "1 (weights)",
+        "water_residual": "kg/m^2/s", "k_inversion/k_ent_zone": "1-based level index",
+        "w_inversion/w_ent_zone": "1 (weights)",
     },
     "sign_convention": (
         "Level 0 = model top. Tracer tendencies positive = source of the tracer. Convective rain and "
         "snow rates and both shortwave fluxes positive downward. Clipped mass is negative: it is added "
-        "to vapour, then to the rain rate, then to the snow rate, so each of them can only decrease."
+        "to vapour, then to the rain rate, then to the snow rate, so each of them can only decrease. "
+        "water_residual positive = water created by the clips."
     ),
-    # tracer_add_phytend closes water only while rain and snow can pay for the clipped vapour (as ICON)
+    # tracer_add_phytend creates water when rain and snow cannot pay (as ICON); it returns the amount
     "conserves": ["none"],
     "differentiable": True,
     "reference": "ICON release-2026.10-public 7de853356c src/atm_phy_nwp/mo_util_phys.f90",
@@ -180,12 +188,13 @@ def _split(sw, hard_pos, hard_neg, x, *terms):
     is clipped reaches its payer.  Smooth: the C1 minimum over ``|x| < width/2 * scale`` and the remainder,
     ``neg <= MIN(0, x)`` and ``pos >= MAX(0, x)``: nothing turns negative and rain and snow never gain
     (votes B1, T1).  ``scale`` is the Euclidean norm of the terms, differentiable where a single term is 0
-    (a sum of magnitudes is not).  All terms 0: ``pos = x`` with derivative 1, as :func:`clip_q`."""
+    (a sum of magnitudes is not).  All terms 0: ``pos = x`` with derivative 1, as :func:`clip_q`.  A NaN in
+    ``x`` stays in ``pos`` and is not booked, ICON's MAX / MIN rule."""
     w = sw.w["positive_part_rel_width"]
     if w == 0:
         return hard_pos, hard_neg
-    scale = safe_sqrt_nan(sum(t * t for t in terms))
-    neg = jnp.where(scale > 0.0, smooth_min_c1(x, 0.0, w * scale), jnp.where(x < 0.0, x, 0.0))
+    scale = functools.reduce(jnp.hypot, terms)
+    neg = jnp.where(scale > 0.0, jnp.minimum(smooth_min_c1(x, 0.0, w * scale), 0.0), jnp.where(x < 0.0, x, 0.0))
     return x - neg, neg
 
 
@@ -352,7 +361,7 @@ def tracer_add_phytend(cfg: IconNwpUtilPhysConfig, setup: IconPhytendSetup, trac
                        ddqz_z_full, pdtime, rain_con_rate, snow_con_rate, precip: IconConvPrecip, *, k_start: int = 0,
                        zxiconv=None, conv_tracer=None, conv_tracer_tend=None):
     """Add the convective tracer tendencies and clip negative tracers; returns
-    ``(tracer, precip, conv_tracer)``.
+    ``(tracer, precip, conv_tracer, water_residual)``.
 
     ``tracer`` [ncol, nlev, ntracer] mass fractions (kg/kg) and numbers (1/kg);
     ``ddt_tracer_pconv`` [ncol, nlev, >=5] tendencies of the partial densities [kg/m^3/s] at the
@@ -361,9 +370,11 @@ def tracer_add_phytend(cfg: IconNwpUtilPhysConfig, setup: IconPhytendSetup, trac
     [kg] mean crystal mass (``inwp_gscp`` 3).  ART tracers ``conv_tracer`` [ncol, nlev, n].
     Levels above ``k_start`` (0-based ``kstart_moist``) keep their input, except for ART tracers.
 
-    Water closure: ``rho q`` summed over the convective tracers plus the corrected rain and snow
-    changes only by ``dt * tend`` as long as rain and snow can pay for the clipped vapour; what
-    they cannot pay is created, as in ICON (and the later clips of transport noise are unpaid)."""
+    Water budget: ``dz/dt rho q`` summed over levels and mass tracers (``0 .. iqm_max``) plus the
+    corrected rain and snow = the same before + ``dz tend`` + ``water_residual`` [ncol, kg/m^2/s],
+    the water created (> 0) where rain and snow could not pay and by the last clip of the other
+    mass tracers (< 0 where its smooth form removes water).  ICON does not report it (vote D1).
+    The number clips and the spectral bins, a second description of the same water, are not in it."""
     s, sw = setup, _switches(cfg)
     _validate_setup(s)
     hard = sw.w["positive_part_rel_width"] == 0
@@ -374,7 +385,7 @@ def tracer_add_phytend(cfg: IconNwpUtilPhysConfig, setup: IconPhytendSetup, trac
     r, dz = rho[:, k_start:], ddqz_z_full[:, k_start:]
     dm = {i: pdtime * ddt_tracer_pconv[:, k_start:, i] for i in conv}
 
-    new, clipped = {}, 0.0
+    new, clipped, residual = {}, 0.0, jnp.zeros_like(rain_con_rate)
     for i in conv:                                            # ICON's order: qv, qc, qi, qr, qs
         m = r * q(i)
         x = m + dm[i]
@@ -392,7 +403,8 @@ def tracer_add_phytend(cfg: IconNwpUtilPhysConfig, setup: IconPhytendSetup, trac
         x = rain_con_rate + rate
         rain, rate = _split(sw, fmax_gf10(0.0, x), fmin_gf10(0.0, x), x, rain_con_rate, rate)
         x = snow_con_rate + rate
-        snow, _ = _split(sw, fmax_gf10(0.0, x), None, x, snow_con_rate, rate)
+        snow, rest = _split(sw, fmax_gf10(0.0, x), fmin_gf10(0.0, x), x, snow_con_rate, rate)
+        residual = -rest
         precip = precip._replace(rain_con_rate_corr=rain, snow_con_rate_corr=snow)
 
     if s.l2moment:
@@ -421,14 +433,16 @@ def tracer_add_phytend(cfg: IconNwpUtilPhysConfig, setup: IconPhytendSetup, trac
         idx = np.array(sorted(idx))
         x = tracer[:, k_start:, idx]
         w = sw.w["presence_width"]                            # absolute band in the tracer's own unit (vote B2)
-        tracer = tracer.at[:, k_start:, idx].set(fmax_gf10(0.0, x) if w == 0 else positive_part_rel(x, 1.0, w))
+        y = fmax_gf10(0.0, x) if w == 0 else positive_part_rel(x, 1.0, w)
+        tracer = tracer.at[:, k_start:, idx].set(y)
+        residual = residual + jnp.sum(dz / pdtime * r * jnp.sum((y - x)[:, :, idx <= s.iqm_max], axis=2), axis=1)
 
     if s.lcalc_acc_avg:                                       # ICON accumulates the UNcorrected rates
         rain_con = precip.rain_con + pdtime * rain_con_rate
         snow_con = precip.snow_con + pdtime * snow_con_rate
         precip = precip._replace(rain_con=rain_con, snow_con=snow_con, prec_con=rain_con + snow_con,
                                  prec_con_d=precip.prec_con_d + pdtime * (rain_con_rate + snow_con_rate))
-    return tracer, precip, conv_tracer
+    return tracer, precip, conv_tracer, residual
 
 
 # ---------------------------------------------------------------- inversion height

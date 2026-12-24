@@ -67,8 +67,8 @@ def phytend_args(fx, st):
 def run_phytend(cfg, fx, st, wrap=lambda f: f):
     c, a = phytend_args(fx, st)
     setup, k0 = setup_of(st), int(st["kstart_moist"]) - 1
-    tracer, precip, conv = wrap(lambda a: nup.tracer_add_phytend(cfg, setup, k_start=k0, **a))(a)
-    return c, dict(precip._asdict(), tracer=tracer, conv_tracer=conv)
+    tracer, precip, conv, residual = wrap(lambda a: nup.tracer_add_phytend(cfg, setup, k_start=k0, **a))(a)
+    return c, dict(precip._asdict(), tracer=tracer, conv_tracer=conv, water_residual=residual)
 
 
 def port_outputs(name, fx, st, cfg=HARD, wrap=lambda f: f):
@@ -170,6 +170,7 @@ def compare(bank, wrap=lambda f: f, only=None):
         if name == "virtual_temp" or (only and name not in only):
             continue
         res = port_outputs(name, fx, st, wrap=wrap)
+        res.pop("water_residual", None)        # no ICON counterpart; its test is the closed budget
         want = set(ref) - ({"vap_pres"} if name == "humidity" else set())
         if set(res) != want:
             raise SystemExit(f"{name}: port gives {sorted(res)}, oracle banked {sorted(want)}")
