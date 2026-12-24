@@ -355,7 +355,24 @@ Logs, vote and review files: `/burg-archive/glab/users/pg2328/icon_port_jobs/sco
   error `in coverage_begin_function` when `stubs.f90` is compiled with `--coverage`, so only the six
   scheme files are instrumented), 11922673 (first complete run, 4.78 MB of fixtures), 11922695,
   11922699 (self-check: upper droplet-radius clamp not reached -> edge value added), 11922707.
-- NOT done in stage A: no JAX code, no port comparison.
+
+Stages B and C, all on commit 6b2b9a3848 (job tree, x64; same log directory, `<name>_<job>.log`):
+
+- `cmp_11932884`: `RESULT hard port vs oracle: 1378/1379 arrays BITWISE, 1 bitwise except subnormal cells, 0 DIFFER; 156
+  arrays ICON leaves unwritten; 315 not output of a ported routine`; `cmpeager_11932885` (without jit): the same line.
+  The 1379 are 1354 banked arrays and 25 fluxes ICON keeps local, compared with the library's own values. The 315
+  are listed by reason in `compare_port.py NOT_PORTED`.
+- `mutants_11932886`: `RESULT mutants: 24/24 caught; missed: none`.
+- `gaps_11932887`: gap table identical to the stored one (measured by job 11932358 on commit 47a10dcce4).
+- `test_11932888` (`tests/atmosphere/test_icon_aes_rad_host.py`): `7 passed`; `smooth_11932889`
+  (`tests/atmosphere/test_icon_aes_rad_host_smooth.py`): `91 passed`.
+- Rule checks of the brief: `rulesA_11932890` (contracts, parameter spec, inline coefficients, constants, saturation):
+  `15371 passed, 4 skipped`; `rulesB_11932891`: `1 failed, 148 passed`, the failure is
+  `test_no_formula_reimpl[exner_potential_temperature]`; `rulesC_11932892` (reachability audit, parameter collector,
+  bounds, federation plan): `3 failed, 57 passed`, the failures are `test_param_collector.py`
+  `test_spec_modules_matches_gate_annotated_set`, `test_seeded_values_recover_defaults`,
+  `test_as_dict_respects_declared_finite_bounds`. The same four tests fail on the branch's starting point on main,
+  5aee8e3658 (`basecontrol_11932832`: `4 failed, 37 passed`); this module is not named in any of them as missing.
 
 ## Review record
 
@@ -521,6 +538,9 @@ headers and array statements (listed in full in `coverage.txt`).
 Not exercised by design: NaN / Inf inputs; `cdnc = 0` (V16), `dz = 0`, non-positive FULL-level
 pressures (ICON has no guard there and its own inputs never take these values); `ATAN2(0, 0)` (V20).
 Not verified: the within-band weights of the library's default solar source (an input here).
+For the port, beyond the list above: a column of one layer (analytic test only); the order of `q*m*frad` and
+`q*mmr2vmr*frad` for factors other than 0 and powers of two; the behaviour of the hard form for NaN inputs, taken from the
+disassembly; any use with the repo's own RTE+RRTMGP kernel.
 
 ## OPEN FOR COORDINATOR
 
@@ -538,27 +558,20 @@ Not verified: the within-band weights of the library's default solar source (an 
 ## HANDOFF
 
 - Branch `feat/icon2-aes_rrtmgp_host_recipe`; trees `/burg-archive/glab/users/pg2328/_icon2_aes_rrtmgp_host_recipe_{edit,job}`;
-  logs, vote files, job ids and `submit_oracle.sh` in
-  `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/aes_rrtmgp_host_recipe/`; build output in
-  `/burg-archive/glab/users/pg2328/_icon2_build/aes_rrtmgp_host_recipe/out_<job>/`.
-- Stage A is done: harness, 20 banked fixture files (1.96 MB with manifest, coverage and self-check),
-  routine table (JSON, all flags false), this file. Proof: job 11922848 lines quoted under Evidence;
-  jobs and reviews after that are listed in `jobids.txt` and in the coordinator report.
-- To rerun the oracle: `submit_oracle.sh` (moves the job tree to the pushed head, submits
-  `build_run_rrtmgp_host_oracle.sbatch`; about 3 minutes). It fails if any banked array moves.
-- Stage B, hard port. One module, suggested home `packages/atmosphere/legoesm/atmosphere/physics/radiation/`
-  (vote the name), pure functions for: half-level temperature; gas table and gas profiles; cloud
-  profiles; cloud mass threshold; particle sizes; inhomogeneity; the two clamps; mu0; band albedo;
-  solar band scaling; `set_fractions`; the flux post-processing (`reduce_icon` + heating); the two
-  aerosol index helpers; and two composing functions in ICON's order (inputs for the library; outputs
-  from its fluxes). Compare bitwise on every leaf and on `cap_*` / `out_*` of every driver case
-  (`load_case`); cells equal to -7777.0 are unwritten (H16). Start from rules H1-H18; H3 (the signed-zero edge cases fix the operand order of the two clamp routines
-  only; for the gas and cloud floors and the other MIN / MAX sites the bitwise comparison with the bank
-  decides), H5 (folded prefactor), H7 (`tanh`, `atan2`, `log` hooks) and
-  H8 (sum order) are the places where a first mismatch is most likely. Measure the two repo helpers
-  named under V11 on the banked fixtures and record the difference. Constants: compare
-  `legoesm.constants` / the ICON constant block against `tables.npz` before use (`amd`, `amw`, ...,
-  `rd_o_cpd`, `rhoh2o`, `pi`, `grav`); add a constant only if truly missing (coordinator note).
-- Stage C: smooth every traced switch listed under "Switches for RULE 5", three tests each.
+  logs, vote and review files, `jobids.txt`, `submit.sh` (moves the job tree to the pushed head and submits `<tag>
+  "<command>"` pairs) and `submit_oracle.sh` in
+  `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/aes_rrtmgp_host_recipe/`.
+- Stages A, B and C are done. Code state verified: 6b2b9a3848 (jobs under Evidence); later commits change only this file.
+  Files: the module `radiation/icon_aes_rad_host.py`; two constants in `legoesm/constants.py`; one line in
+  `param_collector.SPEC_MODULES`; `port/compare_port.py`, `port/smooth_gaps.py`, `port/minmax_sites.txt`; the two tests
+  `tests/atmosphere/test_icon_aes_rad_host{,_smooth}.py` with `icon_aes_rad_host_smooth_gaps.json`;
+  `docs/icon_port/schemes/aes_rrtmgp_host_recipe.json` (16 ported rows, 5 not applicable). Nothing calls the module.
+- Next: stage D, final review by codex and GLM on one head, then the pull request. The smooth forms have been voted
+  (V28-V37) and tested but not yet reviewed as code by anybody; the hard form was (codex and GLM, findings handled above).
+- To re-measure the gaps after a change of a smooth form: `smooth_gaps.py banked OUT.json` under the XLA flags of
+  `tests/atmosphere/conftest.py`, copy OUT.json over the stored table, give the reason in the commit.
+- GLM: its closing answer on the hard form is PENDING in the shared queue
+  (`/burg-archive/glab/users/pg2328/icon_port_jobs/glm/q/aes_rrtmgp_host_recipe_reviewB_1.answer` when it arrives; request:
+  `reviewB2_glm_prompt.txt`). Its last verdict on record is FIX, with three findings (one refuted, two fixed, see
+  "Review record"); there is no GLM SHIP on the hard form yet. Stage D reads that answer first.
 - Open votes: none. Open for the coordinator: the three items above.
-- Review state of the harness: see "Review record".
