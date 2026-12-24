@@ -43,7 +43,16 @@ from legoesm.atmosphere.physics.turbulence import icon_turb_utilities as itu  # 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 from fixtures import DT, SOLVES  # noqa: E402
-from run_oracle import ABSENT, INIT_IN, INIT_OUT, KERNELS, SENTINEL_BITS, STEP_IN, STEP_OUT, UNWRITTEN  # noqa: E402
+from run_oracle import (  # noqa: E402
+    ABSENT,
+    INIT_IN,
+    INIT_OUT,
+    KERNELS,
+    SENTINEL_BITS,
+    STEP_IN,
+    STEP_OUT,
+    UNWRITTEN,
+)
 
 _spec = importlib.util.spec_from_file_location(
     "aes_compare_port", HERE.parents[1] / "aes_muphys" / "port" / "compare_port.py")

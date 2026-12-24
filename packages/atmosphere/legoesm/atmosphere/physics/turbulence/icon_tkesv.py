@@ -71,7 +71,10 @@ from typing import NamedTuple
 import jax.numpy as jnp
 import numpy as np
 from legoesm.atmosphere.physics.microphysics.icon_aes_graupel import icon_aes_specific_humidity
-from legoesm.atmosphere.physics.microphysics.icon_graupel import IconGraupelConfig, icon_graupel_coefficients
+from legoesm.atmosphere.physics.microphysics.icon_graupel import (
+    IconGraupelConfig,
+    icon_graupel_coefficients,
+)
 from legoesm.atmosphere.physics.microphysics.icon_switches import (
     Switches,
     and_,

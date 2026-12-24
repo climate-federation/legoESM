@@ -79,7 +79,7 @@ Forms, all from `core.smooth` / `icon_switches`; outside its band every one retu
 One row per switch, i.e. per call of a switch helper in the module (68). The gap is the largest `|smooth - hard|` over the levels of a column, relative
 to the column's largest `|hard|`, with only this switch smooth; columns are those of the calls `init`, `init_ri`, `init_aligned`, `step_01`,
 `step_02`, `step_30`, `sweep`, `edge` and 2304 planted ones (`planted` in `port/smooth_gaps.py`: banked columns with one input varied, for the
-switches the bank does not reach inside their band; ICON itself was not run on them). Source: job JOBREC, `tests/atmosphere/icon_tkesv_smooth_gaps.json`.
+switches the bank does not reach inside their band; ICON itself was not run on them). Source: job 11937160, `tests/atmosphere/icon_tkesv_smooth_gaps.json`.
 
 | lines | ICON form | smooth form | width field | largest gap with this switch alone (column, output) |
 |---|---|---|---|---|
@@ -181,7 +181,7 @@ where its weight is not 0, because it has a pole at Ri = 0.955. Reset of Pt: all
 
 Invariants: diffusivities stay above their minima (`max_rel >= max`), cover in [0, 1], qv and qc >= 0 (tested on all columns), `Pt = dry*thlthv +
 wet*qtthv`, and condensation conserves qv + qc. Weakened: inside its band the positive part of qv or qc removes up to 4/27 of the band. Column water after one step minus
-what the surface flux leaves (job JOBREC, `RESULT water`): ICON's hard form up to -9.4e-3 kg/m2 of 48 (`step_02`, column 18); the default differs from it by at most
+what the surface flux leaves (job 11937160, `RESULT water`): ICON's hard form up to -9.4e-3 kg/m2 of 48 (`step_02`, column 18); the default differs from it by at most
 5.0e-5 kg/m2 in the three time steps, 6.0e-4 in `sweep`, and 0.89 in `edge` column 5 (qc = 1e-25 everywhere, where ICON's `MAX(qc, 0)` creates 1.5 kg/m2).
 
 Tests (`tests/atmosphere/test_icon_tkesv_smooth.py`; the hard limit is `test_icon_tkesv_oracle.py`): the recorded gaps are measured again under fixed XLA flags, per
@@ -476,29 +476,43 @@ constants of the unedited source. Each variant now carries its own copy; the arr
 
 ## Evidence (stage C)
 
-EVIDENCE_C
+Logs in the same directory. Between 1091466932 and 4dfbed0775 only tests and `smooth_gaps.py` changed; the commit after 4dfbed0775 re-wraps two import lines and
+writes this section, and the same set of jobs was submitted on it (see the final report of the stage).
+
+| job | commit | decisive lines |
+|---|---|---|
+| 11937185 | 4dfbed0775 | hard limit of the module with the switches in it: `RESULT port-vs-oracle (hard, libm=True, mutant=None): 439/439 arrays, ALL BITWISE` |
+| 11937186 | 4dfbed0775 | `tests/atmosphere/test_icon_tkesv_smooth.py`: `139 passed` (10 minutes, below 8 GB) |
+| 11937187 | 4dfbed0775 | `tests/atmosphere/test_icon_tkesv_oracle.py`: `40 passed` |
+| 11937188 | 4dfbed0775 | rule checks of the brief: `1 failed, 15528 passed, 4 skipped`; the failure is `test_no_formula_reimpl[exner_potential_temperature]`, two `dcmip` files, red on main |
+| 11937160 | 4dfbed0775 | source of `icon_tkesv_smooth_gaps.json`; byte-identical to the tables of jobs 11936212 (1091466932) and 11936089 (72b4182ee6) |
+| 11936216-18 | 1091466932 | the 25 planted changes and two repo helpers of stage B, whole bank: 27 of 27 `NOT BITWISE`, exit status 4 |
+| 11936236, 11936240, 11937138, 11937373 | 1091466932, 95e1fe8a2d, 4dfbed0775 | planted defects in a throwaway tree, each with the test that must fail: another width, a smooth form changed by 1e-3, a switch left hard, the size S with its kink, a lost derivative (of floor F, of a step), a bare SQRT at TKE = 0, a dissipation constant that jumps, an operation that differs under jit, wrong sign of the vapour flux, of the drag and of the buoyancy production, no clip of qv, shear production at rest: all 14 fail their test. The sign of the buoyancy production passed the first version of its test, which now also compares TKE |
+| 11935382, 11935780 | b0982a4a95, b081f9cb62 | finite differences against the derivative per input: on the join of a C1 step the error falls linearly with the step size; a kink (slopes 1 % apart at any step size) led to vote H1 |
+
+Not done: ICON's own answer on the planted columns, single precision at the default.
 
 ## HANDOFF
 
-* Branch `feat/icon2-nwp_tkesv`. Last commit that changed code, harness or bank: a7ff597d49 (compare 11934144, tests 11934145, oracle 11934151). Later commits are records only, unless this line says otherwise.
-* Done: stage A (oracle, bank, coverage) and stage B: the port `turbulence/icon_tkesv.py`, `thomas_solve(operation_order="icon_tkesv")`,
-  `port/compare_port.py`, `tests/atmosphere/test_icon_tkesv_oracle.py`, two more oracle variants, votes P1-P12, D1-D5, E1-E3, F1. Evidence above.
-* Next: stage C, the smooth differentiable default.
-  1. Switch sites: `census.txt` lists all 152 MAX / MIN / MERGE sites with the operand counts; the plain IFs on traced state are :1153, :1442, :1447, :1874
-     (roughness; `l_pat` is static) in `turb_tkesv` and :5209, :5219, :5224, :5244 in `sgscld_b95` (:1147 is not ported, vote P7). In the port they are the
-     calls of `fmax`, `fmin` and `jnp.where`; selections by level (`moist`) and the height ramps of `minimum_diffusivities` depend on the grid only.
-  2. The hard form already keeps unselected branches finite (`sigma`, `th_l_safe`, `exp` of a non-positive argument), except `sqrt` of 0
-     (`-bvf` in the length scale, `discr`, the initialisation's Richardson-number root for Ri > 0.95, NaN in the unselected side) and
-     `tke / tke2`: check them under reverse mode.
-  3. The closure constants are plain Python floats of `IconTkesvConfig`; `closure(cfg)` is written so that they can be traced (read, not run) except `itype_satpres`
-     and the static test `tkhmin_strat > 0 or tkmmin_strat > 0`.
-  4. Not there yet, on purpose: `__physics_contract__`, `__param_spec__`, the widths, the flags in `docs/icon_port/schemes/nwp_tkesv.json`. Until then the rule checks of
-     the brief are red for this module in exactly two places, `test_physics_contracts.py` (no contract) and `test_param_specs.py` (no spec), and in
-     `test_no_formula_reimpl[exner_potential_temperature]`, known red on main (job 11933803, c19f22ace4: `3 failed, 15524 passed, 4 skipped`).
-  5. After any change of the port or the bank run `compare_port.py` and the test file; `--mutant`, `--only`, `--sweep` are described in its docstring.
-* Open votes: none.
+* Branch `feat/icon2-nwp_tkesv`. Last commit that changed the module or its tests: the one that added this text (imports re-wrapped, nothing else); before it 4dfbed0775.
+* Done: stages A, B and C. Module `turbulence/icon_tkesv.py` (smooth default, `ICON_TKESV_HARD_LIMIT`, contract, spec), `SPEC_MODULES` line after `clubb`, `port/compare_port.py`,
+  `port/smooth_gaps.py`, `tests/atmosphere/test_icon_tkesv_oracle.py`, `tests/atmosphere/test_icon_tkesv_smooth.py` with `icon_tkesv_smooth_gaps.json`, routine flags in
+  `docs/icon_port/schemes/nwp_tkesv.json`. Votes A to H. Evidence above.
+* Next: stage D, review by codex and GLM, then the pull request. Points a reviewer should look at first:
+  1. the switches kept exact at the default (list under "Switches", vote G9);
+  2. the size S of the stratification and the large gaps it causes in near-neutral layers;
+  3. `_theta_v_variance`: at the default the reset of Pt is another formula than ICON's, for the reason given there;
+  4. gaps on planted columns are smooth minus hard port, not minus ICON.
+* After any change of a switch: `python smooth_gaps.py --record tests/atmosphere/icon_tkesv_smooth_gaps.json` under the fixed XLA flags (3 minutes), then the tables here and
+  in the module docstring. The numbers of `compare_port.py --sweep` under UNCOVERED belong to stage B (a7ff597d49); run now it also lists the terms that only the smooth form uses
+  as "not seen", because it compares the hard limit.
+* Open votes: none. No throwaway tree is left.
 
 ### OPEN FOR COORDINATOR
 
 * Wiring (not started, not needed for the port): the scheme needs three new prognostic half-level fields (`tt`, `qq`, `qt`) and the tile-aggregated
   boundary values `lbc_*`; a model-state change needs the user's agreement.
+* Three properties of ICON's scheme itself, reproduced by the hard limit and not changed: (1) the divergence of the non-gradient flux (:1982) is not weighted with density while
+  the implicit diffusion is, so the column water budget does not close (up to 9.4e-3 kg/m2 per 60 s step in the banked steps, job 11937160); (2) the free-convection TKE of the
+  cold start (Ri < -100, :3151) is 5.0 times what the equilibrium formula gives at Ri = -100 (arithmetic with the compiled constants, 185 against 37 in units of l^2 S2/c^2), a
+  factor equal to `cptrio`; possibly a slip in ICON; (3) the upper boundary value of qv is total water (:2227), which matters only with cloud water in the top layer.
