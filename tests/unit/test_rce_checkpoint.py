@@ -266,6 +266,21 @@ def test_mass_without_its_number_is_refused(tmp_path, n_ckpt, present, lost):
     _assert_closes(src, out, hc)
 
 
+@pytest.mark.parametrize("kept,lost", [(4, "snow"), (5, "graupel")])
+def test_stamped_nuclei_file_with_mass_but_no_number_is_refused(tmp_path, kept, lost):
+    """Slot 9 of a stamped file holds ice nuclei: it is cut off, and the mass it
+    leaves without a number is refused on the same path as an unstamped file."""
+    import rce_checkpoint
+    src, hc = _state(11)
+    src = _cloudy(src)
+    tr = src.tracers.data.at[..., 9 - kept].set(0)     # the other one of q_s, q_g
+    src = src._replace(tracers=src.tracers.replace(data=tr))
+    path = rce_checkpoint.save(tmp_path, 7, 42.0, src, has_n_inact=True)
+    tmpl, _ = _state(11)
+    with pytest.raises(ValueError, match=f"{lost} mass with no {lost} number"):
+        rce_checkpoint.load(path, tmpl, hc=hc, has_snow_number=True)
+
+
 def test_stamped_checkpoint_without_snow_loads_into_snow_number_layout(tmp_path):
     import rce_checkpoint
     src, _ = _state(11)
