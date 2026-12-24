@@ -135,6 +135,11 @@ _RESOLVERS = {
          dict(_MG, morrison_prognostic_droplet_number=True),
          dict(_MG, morrison_warm_rain_incloud=True, homogeneous_ice_nucleation=True,
               morrison_cirrus_nucleation="cam6_liu_penner", cirrus_aerosol_file="cirrus.nc"),
+         # The CNT freezing widths are legal only where they are read.
+         dict(_MG, morrison_prognostic_droplet_number=True, morrison_warm_rain_incloud=True,
+              homogeneous_ice_nucleation=True,
+              morrison_cirrus_nucleation="cam6_liu_penner", cirrus_aerosol_file="cirrus.nc",
+              morrison_cirrus_mixed_phase_standin="cam6_hetfrz", hetfrz_aerosol_file="cnt.npz"),
          # Same gate shape for the hom-nucleation number: validate_strict
          # refuses morrison_hom_ice_nuc_N without the hom flag (silently-
          # inert guard), so the flag-on host makes it legally probeable.
@@ -203,6 +208,8 @@ _STRING_ALTS = {
     "morrison_relvar_scheme": "boutle2014",
     "morrison_warm_rain_scheme": "kk2000",
     "morrison_cirrus_nucleation": "fixed",
+    "morrison_cirrus_mixed_phase_standin": "none",
+    "morrison_cirrus_number_cap": "mg2_nimax",
     "sea_ice_tile_law": "ice_most",
     "seifert_beheng_variant": "icon_2mom",
     "zm_land_fraction": "none",

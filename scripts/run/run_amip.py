@@ -2983,6 +2983,82 @@ def build_arg_parser() -> argparse.ArgumentParser:
                              "mode (in-cloud warm rain + prognostic snow "
                              "number). Default on; --no-morrison-mg2-snow-accretes-ice "
                              "disables this transfer.")
+    parser.add_argument("--morrison-droplet-activation", choices=["cam6_modal", "cam6_bulk"],
+                        default=ExperimentConfig._field_defaults["morrison_droplet_activation"],
+                        dest="morrison_droplet_activation",
+                        help="Droplet activation of --morrison-prognostic-droplet-number: "
+                             "'cam6_modal' (dropmixnuc on --cam6-aerosol-dir) or 'cam6_bulk' "
+                             "(ndrop_bam on the CAM radiation bulk aerosol file).")
+    parser.add_argument("--morrison-bulk-activation-qc-log-width", type=float,
+                        default=ExperimentConfig._field_defaults[
+                            "morrison_bulk_activation_qc_log_width"],
+                        dest="morrison_bulk_activation_qc_log_width",
+                        help="Log width of the bulk activation's cloud-water gate; "
+                             "0 = CAM's hard switch.")
+    parser.add_argument("--morrison-bulk-activation-cf-log-width", type=float,
+                        default=ExperimentConfig._field_defaults[
+                            "morrison_bulk_activation_cf_log_width"],
+                        dest="morrison_bulk_activation_cf_log_width",
+                        help="Log width of the bulk activation's cloud-fraction floor; "
+                             "0 = CAM's hard switch.")
+    parser.add_argument("--morrison-mg2-snow-accretes-rain",
+                        action=argparse.BooleanOptionalAction,
+                        default=ExperimentConfig._field_defaults[
+                            "morrison_mg2_snow_accretes_rain"],
+                        dest="morrison_mg2_snow_accretes_rain",
+                        help="CAM6 MG2 accrete_rain_snow: snow collects rain "
+                             "below freezing (pracs/npracs). Read only in the CAM6 "
+                             "MG2 mode. Default off = no such sink.")
+    parser.add_argument("--morrison-cirrus-number-cap",
+                        choices=["none", "mg2_nimax"],
+                        default=ExperimentConfig._field_defaults[
+                            "morrison_cirrus_number_cap"],
+                        dest="morrison_cirrus_number_cap",
+                        help="Under --morrison-cirrus-nucleation cam6_liu_penner: "
+                             "'mg2_nimax' caps the ice-number process tendency at "
+                             "the nuclei limit as CAM6 MG2 does; 'none' = no cap.")
+    parser.add_argument("--morrison-cirrus-mixed-phase-standin",
+                        choices=["cooper", "none", "cam6_bulk", "cam6_hetfrz"],
+                        default=ExperimentConfig._field_defaults[
+                            "morrison_cirrus_mixed_phase_standin"],
+                        dest="morrison_cirrus_mixed_phase_standin",
+                        help="Under --morrison-cirrus-nucleation cam6_liu_penner: "
+                             "'cooper' keeps the Cooper source above 235.15 K as "
+                             "the mixed-phase stand-in; 'none' turns it off; "
+                             "'cam6_bulk' is CAM's bulk-aerosol droplet freezing "
+                             "(Meyers + MG2 immersion and contact; needs bulk "
+                             "droplet activation); 'cam6_hetfrz' is CAM6's CMIP6 "
+                             "classical-nucleation freezing on BC and dust (Meyers "
+                             "off; needs --hetfrz-aerosol-file).")
+    parser.add_argument("--hetfrz-aerosol-file", type=str,
+                        default=ExperimentConfig._field_defaults["hetfrz_aerosol_file"],
+                        dest="hetfrz_aerosol_file",
+                        help="npz of the CNT freezing aerosol mapped onto the run's "
+                             "cells (scripts/data/build_cam6_hetfrz_aerosol.py), read "
+                             "by --morrison-cirrus-mixed-phase-standin cam6_hetfrz.")
+    parser.add_argument("--morrison-melt-sharpness", type=float,
+                        default=ExperimentConfig._field_defaults["morrison_melt_sharpness"],
+                        dest="morrison_melt_sharpness",
+                        help="RULE 5 sharpness [1/K] of the Morrison switches at the "
+                             "melting point (ramp width = 4/sharpness K; default 2.0 "
+                             "= 2 K). Larger = closer to CAM's hard switches.")
+    parser.add_argument("--morrison-hetfrz-T-width-K", type=float,
+                        default=ExperimentConfig._field_defaults["morrison_hetfrz_T_width_K"],
+                        dest="morrison_hetfrz_T_width_K",
+                        help="RULE 5 width [K] of the CAM6 CMIP6 classical-nucleation "
+                             "freezing temperature switches (cam6_hetfrz only); 0 = "
+                             "CAM6's hard switches.")
+    parser.add_argument("--morrison-hetfrz-rel-width", type=float,
+                        default=ExperimentConfig._field_defaults["morrison_hetfrz_rel_width"],
+                        dest="morrison_hetfrz_rel_width",
+                        help="RULE 5 relative width of the CAM6 CMIP6 classical-nucleation "
+                             "freezing value switches, mins and maxes (cam6_hetfrz only); "
+                             "0 = CAM6's hard switches.")
+    parser.add_argument("--morrison-ice-nuc-radius", type=float,
+                        default=ExperimentConfig._field_defaults["morrison_ice_nuc_radius"],
+                        dest="morrison_ice_nuc_radius",
+                        help="Radius [m] of a newly nucleated ice crystal (its mass mi0) "
+                             "in Morrison/MG2 (microphysics='morrison' only); CAM6 uses 1e-6.")
     parser.add_argument("--morrison-specified-nc-droplet-sedimentation",
                         action=argparse.BooleanOptionalAction,
                         default=ExperimentConfig._field_defaults[
@@ -3091,7 +3167,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
                         help="Morrison prognostic graupel category (riming "
                              "onto graupel, frozen rain -> graupel). CAM6's "
                              "MG2 has no graupel; --no-morrison-do-graupel "
-                             "routes frozen rain to snow and removes the "
+                             "routes frozen rain and any graupel already in the "
+                             "state to snow and removes the "
                              "graupel riming sink of cloud water.")
     parser.add_argument("--tropopause-refine", type=float, default=None,
                         dest="tropopause_refine",
@@ -4026,6 +4103,17 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         morrison_specified_nc_droplet_sedimentation=(
             args.morrison_specified_nc_droplet_sedimentation),
         morrison_mg2_snow_accretes_ice=args.morrison_mg2_snow_accretes_ice,
+        morrison_droplet_activation=args.morrison_droplet_activation,
+        morrison_bulk_activation_qc_log_width=args.morrison_bulk_activation_qc_log_width,
+        morrison_bulk_activation_cf_log_width=args.morrison_bulk_activation_cf_log_width,
+        morrison_mg2_snow_accretes_rain=args.morrison_mg2_snow_accretes_rain,
+        morrison_cirrus_mixed_phase_standin=args.morrison_cirrus_mixed_phase_standin,
+        hetfrz_aerosol_file=args.hetfrz_aerosol_file,
+        morrison_cirrus_number_cap=args.morrison_cirrus_number_cap,
+        morrison_hetfrz_T_width_K=args.morrison_hetfrz_T_width_K,
+        morrison_hetfrz_rel_width=args.morrison_hetfrz_rel_width,
+        morrison_melt_sharpness=args.morrison_melt_sharpness,
+        morrison_ice_nuc_radius=args.morrison_ice_nuc_radius,
         morrison_relvar_scheme=args.morrison_relvar_scheme,
         morrison_boutle_fsd_factor=args.morrison_boutle_fsd_factor,
         morrison_boutle_overcast_ramp_width=args.morrison_boutle_overcast_ramp_width,

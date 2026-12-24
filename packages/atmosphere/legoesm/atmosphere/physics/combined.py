@@ -231,6 +231,7 @@ def make_physics(
     five_host_coord=None,
     tofd_halo_exchange=None,
     icon_mtnmask=None,
+    hetfrz_aerosol=None,
 ) -> Callable:
     """Create a combined physics function for a dynamical core.
 
@@ -491,6 +492,8 @@ def make_physics(
     if config.cariolle.enabled and model_type != "mpas":
         raise ValueError("ifs_ozone_chem runs only on the MPAS column lane; "
                          f"got model_type={model_type!r}")
+    if hetfrz_aerosol is not None and model_type != "mpas":
+        raise ValueError(f"hetfrz_aerosol is wired on the mpas lane only (got model_type={model_type!r}).")
     if five is not None and five.enabled:
         if cam6_radiation_aerosol is not None:
             raise ValueError("FIVE is not built with CAM's prescribed radiation aerosol")
@@ -549,6 +552,7 @@ def make_physics(
             tofd_halo_exchange=tofd_halo_exchange,
             cam6_radiation_aerosol=cam6_radiation_aerosol,
             cirrus_aerosol=cirrus_aerosol,
+            hetfrz_aerosol=hetfrz_aerosol,
             momentum_rows=momentum_rows, icon_mtnmask=icon_mtnmask)
     else:
         raise ValueError(
@@ -989,7 +993,8 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
                                cirrus_aerosol=None,
                                momentum_rows: bool = False,
                                tofd_halo_exchange=None,
-                               icon_mtnmask=None) -> Callable:
+                               icon_mtnmask=None,
+                               hetfrz_aerosol=None) -> Callable:
     """Combined physics for any hydrostatic model (cubed-sphere, lat-lon, MPAS).
 
     ``convection_override``: a module used in place of the configured
@@ -1248,6 +1253,7 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
                     config.microphysics.morrison) == "kk2000_cam6"),
             cam6_activation=cam6_activation,
             cirrus_aerosol=cirrus_aerosol,
+            hetfrz_aerosol=hetfrz_aerosol,
             gradient=gradient_slice(_grad, "microphysics"))
         _micro_fn = apply_freeze("microphysics", _micro_fn, _grad)
         # CAM6 droplet activation writes the CLDO carry (cloud_fraction_old),
