@@ -177,10 +177,18 @@ def _step(x, width, strict=False):
 
 
 def _min_nonneg(a, b, width):
-    """min(a, b) of two NON-NEGATIVE arguments, C1, band relative to ``a + b``:
-    exactly 0 when both are 0 (keeps a constant field's zero slope -- the
-    free-stream property), at most ``width/8 (a + b)`` below the min inside the
-    band, exact outside; width 0 is ``jnp.minimum``."""
+    """min(a, b) of NON-NEGATIVE arguments, band relative to ``a + b``.
+
+    C1 for ``a + b > 0`` at positive width; NOT differentiable at the origin,
+    where the computational derivative is zero. Along the positive axes the
+    value is zero, but along ``a = b = t > 0`` it is ``t * (1 - width/4)``.
+    Roundoff near that origin can therefore change the propagated derivative
+    on a constant tracer between compilations (issue 2982).
+
+    Exactly 0 when both are 0 (the free-stream property), at most
+    ``width/8 (a + b)`` below the min inside the band, exact outside;
+    width 0 is ``jnp.minimum``. No near-origin surrogate derivative is used.
+    """
     if width == 0:
         return jnp.minimum(a, b)
     s = a + b

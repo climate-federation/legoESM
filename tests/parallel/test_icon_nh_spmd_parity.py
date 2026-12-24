@@ -259,6 +259,14 @@ CASE = textwrap.dedent('''
             out[name] = list(records)
         tr._min_nonneg = original
         out["observed_gradient_gap"] = float(np.max(np.abs(grads[0]-grads[1]))/np.max(np.abs(grads[0])))
+        width = model.tracer_config.limiter_width
+        zero = jnp.asarray(0.0, st.rho.dtype)
+        out["origin_partials"] = [float(x) for x in jax.grad(
+            lambda a,b: original(a,b,width), argnums=(0,1))(zero,zero)]
+        h = jnp.asarray(1e-14, st.rho.dtype)
+        out["origin_one_sided"] = [float(original(a*h,b*h,width)/h)
+                                   for a,b in ((1,0),(0,1),(1,1))]
+        out["diagonal_expected"] = 1-width/4
         return out
 
     def run_fill(level, n_dev, depth):
@@ -389,3 +397,6 @@ def test_compilation_gradient_finite_differences():
     branches = _run(3, 3, HALO_DEPTH, kind="branches")
     print("ICON_BRANCH_DIAG", json.dumps(branches, sort_keys=True))
     assert branches["single"] and branches["replicated"], branches
+    np.testing.assert_array_equal(branches["origin_partials"], [0.0, 0.0])
+    np.testing.assert_allclose(branches["origin_one_sided"],
+                               [0.0, 0.0, branches["diagonal_expected"]], rtol=1e-12, atol=0)
