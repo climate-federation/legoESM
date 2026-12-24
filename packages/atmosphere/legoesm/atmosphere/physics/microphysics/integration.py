@@ -1351,8 +1351,9 @@ def cam6_hetfrz_frz(T_col, p_full_col, q_c, N_c_per_kg, ast, forcing, setup, dtm
         raise ValueError('cirrus_mixed_phase_standin="cam6_hetfrz" but no '
                          "forcing['hetfrz_aerosol'] reached the microphysics.")
     a = cirrus_aerosol_at_model_levels(aer, setup.aerosol, p_full_col, log=False)
-    return cam6_hetfrz_rates(T_col, p_full_col, q_c, N_c_per_kg, ast, a, setup.cloudborne_ratio,
-                             setup.props, dtmicro, setup.aerosol.top_lev, T_width_K, rel_width)
+    rates = with_precision_override(MICROPHYSICS_PRECISION_MODULE)(cam6_hetfrz_rates)
+    return rates(T_col, p_full_col, q_c, N_c_per_kg, ast, a, setup.cloudborne_ratio, setup.props,
+                 dtmicro, setup.aerosol.top_lev, T_width_K, rel_width)
 
 
 # ===========================================================================

@@ -410,7 +410,10 @@ def cam6_hetfrz_rates(T, pmid, q_c, n_c, ast, aer, cloudborne_ratio, props: Hetf
     top), 0 above ``top_lev`` and outside ``235.15 K < T < 269.15 K``.  ``q_c`` [kg/kg] and ``n_c`` [1/kg] the
     grid-mean droplet mass and number before the microphysics, ``ast`` the stratiform cloud fraction, ``aer``
     ``{field: (ncol, nlev)}`` interstitial mixing ratios of :data:`HETFRZ_FIELDS`, ``dt`` [s] the microphysics
-    step."""
+    step.  Double precision only: the germ-formation energies times k T are near 1e-40 and underflow in float32."""
+    if T.dtype != jnp.float64:
+        raise ValueError('cirrus_mixed_phase_standin="cam6_hetfrz" needs double-precision microphysics (its rates '
+                         f"underflow in {T.dtype}): set precision='fp64' or microphysics_compute_precision='fp64'.")
     nlev = T.shape[-1]
     window = ge_ramp(T, _T_MIN_K, T_width, strict=True) * le_ramp(T, _T_MAX_K, T_width, strict=True)
     window = jnp.where(jnp.arange(nlev) >= top_lev, window, 0.0)

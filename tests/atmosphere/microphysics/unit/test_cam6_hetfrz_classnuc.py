@@ -97,6 +97,31 @@ def test_get_aer_num_matches_cesm_jax():
             assert not nan.any(), k
 
 
+def test_single_precision_is_refused_and_the_compute_override_restores_the_rates():
+    """The rates underflow in float32 (k T times the germ energy ~ 1e-40): refused there, and run in
+    float64 under the microphysics compute-precision override."""
+    from legoesm.atmosphere.physics.microphysics.config import MICROPHYSICS_PRECISION_MODULE
+    from legoesm.core import precision as P
+    i = np.nonzero((F["group"] == -1) & ~ZERO_CORE & (F["frzimm"] > 0))[0][:20]
+    single = lambda x: jnp.asarray(x[i], jnp.float32)[:, None]  # noqa: E731
+    a = [single(F[k]) for k in ("T", "p", "q_c", "n_c", "ast")]
+    aer = {k: single(F[f"aer_{k}"]) for k in H.HETFRZ_FIELDS}
+    call = P.with_precision_override(MICROPHYSICS_PRECISION_MODULE)(H.cam6_hetfrz_rates)
+    args = (*a, aer, META["ratio"], PROPS, META["dt"], 0, DECK_T_W, DECK_REL_W)
+    with pytest.raises(ValueError, match="double-precision"):
+        call(*args)
+    P.set_module_override(MICROPHYSICS_PRECISION_MODULE, compute="fp64")
+    try:
+        got = call(*args)
+    finally:
+        P.set_module_override(MICROPHYSICS_PRECISION_MODULE, compute=None)
+    want = H.cam6_hetfrz_rates(*(x.astype(jnp.float64) for x in a), {k: v.astype(jnp.float64) for k, v in aer.items()},
+                               *args[6:])
+    assert (np.asarray(want[0]) > 0).all()
+    for k, g, w in zip(RATES, got, want):
+        np.testing.assert_allclose(np.asarray(g), np.asarray(w), rtol=1e-6, atol=1e-37, err_msg=k)
+
+
 # ---------------------------------------------------------------- RULE 5 recorded gaps
 def test_deck_widths_reproduce_the_recorded_gap_per_case():
     """Each point's rate at the deck widths equals the one recorded when the gaps were measured (fixture

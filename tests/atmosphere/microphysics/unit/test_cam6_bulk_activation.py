@@ -113,6 +113,15 @@ def test_each_width_smooths_only_its_own_switch():
     assert conly[1, -1] != hard[1, -1]                           # floor moved by cf width
 
 
+def test_single_precision_stays_single_and_matches():
+    """A float32 column is not promoted by the property tables, and agrees with float64."""
+    case = _case()
+    want = np.asarray(B.cam6_bulk_npccn(*case, PROPS, 1, DT, 0.01, 0.01))
+    got = B.cam6_bulk_npccn(*(x.astype(jnp.float32) for x in case), PROPS, 1, DT, 0.01, 0.01)
+    assert got.dtype == jnp.float32
+    np.testing.assert_allclose(np.asarray(got), want, rtol=1e-3, atol=1e-6 * np.abs(want).max())
+
+
 def test_builder_refuses_an_unknown_activation_setup():
     from legoesm.atmosphere.physics.clouds.config import CloudConfig
     from legoesm.atmosphere.physics.microphysics import MicrophysicsConfig

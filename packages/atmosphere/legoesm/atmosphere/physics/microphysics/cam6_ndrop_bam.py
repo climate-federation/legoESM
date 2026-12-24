@@ -68,8 +68,8 @@ def bulk_number_and_mass(mmr, rho, props: BulkAerosolProps, sulfate_scale):
     ``microp_aero_bulk_scale``)."""
     shape = (len(props.names),) + (1,) * (mmr.ndim - 1)
     maer = mmr * rho
-    scale = jnp.asarray([sulfate_scale if n == "SULFATE" else 1.0 for n in props.names]).reshape(shape)
-    return maer * jnp.asarray(props.num_to_mass).reshape(shape) * scale, maer
+    scale = jnp.asarray([sulfate_scale if n == "SULFATE" else 1.0 for n in props.names], maer.dtype).reshape(shape)
+    return maer * jnp.asarray(props.num_to_mass, maer.dtype).reshape(shape) * scale, maer
 
 
 def ndrop_bam_run(wbar, tair, rhoair, na, ma, props: BulkAerosolProps, qs=None):
@@ -81,13 +81,13 @@ def ndrop_bam_run(wbar, tair, rhoair, na, ma, props: BulkAerosolProps, qs=None):
     value to reproduce the reference exactly).
     """
     shape = (len(props.names),) + (1,) * jnp.ndim(tair)
-    volume = ma / jnp.asarray(props.density).reshape(shape)
-    hygro = jnp.broadcast_to(jnp.asarray(props.hygro).reshape(shape), jnp.shape(na))
+    volume = ma / jnp.asarray(props.density, tair.dtype).reshape(shape)
+    hygro = jnp.broadcast_to(jnp.asarray(props.hygro, tair.dtype).reshape(shape), jnp.shape(na))
     if qs is None:
         qs = saturation_specific_humidity_cam_table(tair, constants.R_d * rhoair * tair)
     up = wbar > 0.0
     fn = cam6_activate_single_updraft(
-        wbar, tair, rhoair, na, volume, hygro, jnp.asarray(props.dispersion),
+        wbar, tair, rhoair, na, volume, hygro, jnp.asarray(props.dispersion, tair.dtype),
         jnp.where(up, wbar, 1.0) * _EMPTY_SPECIES_UPDRAFT_FACTOR, t_ref=constants.T_freeze, qs=qs)[0]
     return jnp.sum(fn * na, axis=0) / rhoair
 

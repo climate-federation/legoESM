@@ -41,13 +41,14 @@ from tests.atmosphere.microphysics.unit.test_morrison_prognostic_nc import _cfg 
 J = jnp.asarray
 F = np.load(Path(__file__).resolve().parents[1] / "oracle_fixtures" / "cam6_droplet_freezing.npz")
 META = json.loads(str(F["meta"]))
-HARD = MorrisonConfig()._replace(melt_sharpness=math.inf)
+HARD = MorrisonConfig()._replace(melt_sharpness=math.inf, mg2_presence_ramp_top=W.MG2_QSMALL)
 DECK_MELT_SHARPNESS = 40.0       # amip_production_cam6_faithful_micro.yaml (0.1 K)
 DECK_T_W, DECK_REL_W = 0.1, 0.01  # morrison_cirrus_T_width_K / _rel_width in the faithful deck
 TOP = 5                          # top_lev used below
 
 # RULE 5 recorded gaps (share of the hard value kept at the deck widths), measured 2026-12-09
 GAP_COLD_STEP = [1.0, 1.0, 0.5, 0.00856, 0.0]              # T = 269.15 - (2, 1, 0.5, 0.1, 0) widths
+GAP_PRESENCE = [0.103515625, 0.5, 0.896484375]             # in-cloud water 1/4, 1/2, 3/4 up the presence step
 GAP_RUNAWAY = [1.0, 1.0, 0.99306853, 0.90908978, 0.5]   # nnuccd / (nnuccc lcldm) = 4, 2, 1, 1.1^-1, 0.5 (hard: min(1, x))
 GAP_MEYERS_T = [1.0, 0.5, 0.0]                             # tc = -0.0, +0.05, +0.1 (warm side of tc < 0)
 GAP_MEYERS_QC = [1.0, 0.5, 0.0]                            # qc = 1e-12 (1 + 0.01 x (0+, 0.5, 1)) below
@@ -141,6 +142,29 @@ def test_smooth_default_gaps_per_case():
     T5 = (C.T_freeze - 10.0) * o3
     got = np.asarray(_nucleati(T5, p, qc, rho, True, DECK_T_W, DECK_REL_W)) / _meyers(T5, rho)
     np.testing.assert_allclose(got, GAP_MEYERS_QC, rtol=1e-6, atol=1e-9)
+
+
+def test_cloud_water_presence_step_gap_and_gradient():
+    """qcic >= 1e-18 kg/kg: recorded share at the default step, MG2's hard test at its floor, and a
+    non-zero finite derivative through the step."""
+    i = int(np.argmax(F["nnucct"] * F["nnuccc"]))
+    pick = {k: J(np.full(3, F[k][i])) for k in ("t", "p", "ncic", "pgam", "lamc", "relvar")}
+    nac = J(np.repeat(F["nacon"][i][:, None], 3, 1))
+    top = MorrisonConfig().mg2_presence_ramp_top
+    assert top > W.MG2_QSMALL
+    soft_cfg = HARD._replace(mg2_presence_ramp_top=top)
+
+    def frz(u, cfg):          # u: position in the step
+        q = W.MG2_QSMALL + u * (top - W.MG2_QSMALL)
+        return W.mg2_droplet_freezing(pick["t"], pick["p"], q, *(pick[k] for k in ("ncic", "pgam", "lamc", "relvar")),
+                                      nac, cfg)
+    u = J([0.25, 0.5, 0.75])
+    for s, h in zip(frz(u, soft_cfg), frz(u, HARD)):
+        assert (np.asarray(h) > 0).all()
+        np.testing.assert_allclose(np.asarray(s / h), GAP_PRESENCE, rtol=1e-6, atol=1e-12)
+    f = lambda x: 1e-3 * frz(x, soft_cfg)[3]  # noqa: E731
+    check_grads(f, (u,), order=1, modes=("rev",), rtol=1e-4, eps=1e-4)
+    assert (np.asarray(jax.grad(lambda x: f(x).sum())(u)) > 0).all()
 
 
 def test_gradients_through_the_smooth_switches():

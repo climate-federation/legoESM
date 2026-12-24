@@ -3034,11 +3034,12 @@ def mg2_droplet_freezing(T, p, q_cic, N_cic, pgam, lamc, relvar, nacon, config):
     the rain-freezing step and width; hard at ``melt_sharpness = inf``).  ``N_cic``
     [1/kg] in-cloud, ``pgam``/``lamc`` from :func:`mg2_size_dist_liq`, ``nacon``
     (4, ...) [1/m^3] dust number per bin with radii :data:`MG2_DUST_CONTACT_RADII_M`.
-    The ``qcic >= qsmall`` gate stays hard, as in the other MG2 droplet kernels
-    (vote 2026-12-09 V5: author A, codex A).  The runaway limit on nnuccc
+    RULE 5: ``qcic >= qsmall`` is :func:`mg2_presence` (hard at
+    ``mg2_presence_ramp_top <= qsmall``), as in the cam6_hetfrz branch; KNOWN
+    DIFFERENCE: reduced for in-cloud water in 1e-18..1e-17 kg/kg.  The runaway limit on nnuccc
     (micro_mg2_0.F90:1549-1557) is the caller's: it needs MG2's nnuccd."""
     active = (q_cic >= MG2_QSMALL) & (lamc > 0.0)
-    cold = bigg_cold_step(T, config)
+    cold = bigg_cold_step(T, config) * mg2_presence(q_cic, config.mg2_presence_ramp_top)
     lc = jnp.where(active, lamc, 1.0)
     lam3 = lc ** 3
     dt_ = T.dtype
