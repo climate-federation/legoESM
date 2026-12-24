@@ -270,8 +270,8 @@ def run_sites(bank):
 
 
 def shipped(bank, wrap):
-    """Largest difference per output array over all files: absolute, and relative to the largest magnitude ICON gives
-    in that array (per tracer in the tracer arrays); differing level indices are counted by the first number."""
+    """Per output array over all files: elements that differ, the largest difference relative to the element and
+    to the array's largest value (per tracer in the tracer arrays); level indices only count as differing elements."""
     worst, total, same = {}, 0, 0
     for name, (fx, st, ref) in bank.items():
         if name == "virtual_temp":
@@ -283,15 +283,17 @@ def shipped(bank, wrap):
             total, same = total + 1, same + (a.tobytes() == b.tobytes())
             d = np.abs(a.astype(np.float64) - b)
             top = np.abs(b).max(axis=(0, 1) if b.ndim == 3 else None, keepdims=True)
-            rel = float((d / np.where(top == 0.0, 1.0, top)).max(initial=0.0))
-            n, dabs, drel, where_ = worst.get(k, (0, 0.0, 0.0, "-"))
-            worst[k] = (n + int((d != 0.0).sum()), max(dabs, float(d.max(initial=0.0))), max(drel, rel),
-                        name if rel > drel else where_)
-    for k, (n, dabs, drel, name) in worst.items():
+            rel = [float((d / np.where(x == 0.0, np.inf, x)).max(initial=0.0)) for x in (np.abs(b), top)]
+            zero = int(((d != 0.0) & (b == 0.0)).sum())
+            w = worst.setdefault(k, [0, 0.0, 0.0, 0])
+            w[:] = w[0] + int((d != 0.0).sum()), max(w[1], rel[0]), max(w[2], rel[1]), w[3] + zero
+    for k, (n, elem, top, zero) in worst.items():
         if n:
-            print(f"{k}: {n} elements differ, max abs {dabs:.3e}, relative to the array's largest {drel:.3e} ({name})")
-    print(f"RESULT as shipped: {same} of {total} arrays BITWISE, largest relative difference "
-          f"{max(w[2] for w in worst.values()):.3e}")
+            print(f"{k}: {n} elements differ, largest difference {elem:.3e} (of the element), {top:.3e} (of the "
+                  f"array's largest); {zero} non-zero where ICON has 0")
+    m = list(zip(*worst.values()))
+    print(f"RESULT as shipped: {same} of {total} arrays BITWISE, largest relative difference {max(m[1]):.3e} of the "
+          f"element, {max(m[2]):.3e} of the array's largest; {sum(m[3])} non-zero where ICON has 0")
 
 
 def main():
