@@ -46,7 +46,8 @@ def test_fixtures_reach_every_option():
 
 @pytest.mark.parametrize("bad", [dict(itype_wcld=0), dict(itype_wcld=3), dict(itype_satpres=3), dict(clc_diag=0.0),
                                  dict(clc_diag=1.1),
-                                 dict(q_crit=0.0), dict(itype_wcld=1, clc_diag=1.0), dict(q_crit=float("nan"))])
+                                 dict(q_crit=0.0), dict(itype_wcld=1, clc_diag=1.0),
+                                 dict(itype_wcld=1, clc_diag=0.99999999), dict(q_crit=float("nan"))])
 def test_cloud_diag_config_raises(bad):
     with pytest.raises(ValueError, match=list(bad)[-1]):
         port.icon_cloud_diag_constants(port.IconCloudDiagConfig(**bad))

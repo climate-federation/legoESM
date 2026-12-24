@@ -37,7 +37,7 @@ gap = max |soft - hard| / max |hard| of the array); not measured on real ICON in
   0.75 (a cell one ulp below saturation); it also widens cells whose ``rcld`` is positive but
   smaller than that.
 * The other comparisons are one-sided steps over 1 % bands: RH-branch liquid water at
-  ``dq = 0`` (ICON jumps by a factor 1.5; gap 0.016), the ends of the partial liquid-water
+  ``dq = 0`` (ICON jumps by a factor ``1 + clc_diag``; gap 0.016), the ends of the partial liquid-water
   formula, ``cc_tot > 0.95`` and ``> 0.001`` in the FSD (gap 0.15).
 * Condensate thresholds of the FSD (``> zcldlim``): a step over ``presence_width`` =
   1e-9 kg/kg above 1e-8.  Gap up to 0.85, only in cells inside that band.
@@ -61,12 +61,13 @@ from typing import NamedTuple
 
 import jax
 import jax.numpy as jnp
+import numpy as np
 
 from legoesm import constants
 from legoesm.atmosphere.physics.clouds.icon_cloud_cover import IconCloudCoverConfig, icon_cloud_cover_constants
 from legoesm.atmosphere.physics.microphysics.icon_aes_graupel import icon_aes_specific_humidity
 from legoesm.atmosphere.physics.microphysics.icon_switches import (
-    SWITCH_WIDTH_FIELDS, Switches, fmax_gf10, fmin_gf10, if_, or_, tetens_vapor_pressure)
+    SWITCH_WIDTH_FIELDS, Switches, fmax_gf10, fmin_gf10, if_, is_bool, tetens_vapor_pressure)
 from legoesm.core.smooth import stable_div, validate_smoothing_width
 
 __physics_contract__ = {
@@ -126,6 +127,7 @@ __param_spec__ = {
 _ZSIG_MAX = 1.0e-3                   # max. standard deviation of the saturation deficit [kg/kg]
 _ZCLWFAK = 0.005                     # in-cloud water as a fraction of saturation humidity
 _ZUC = 0.95                          # critical relative humidity constant
+_SPREAD_FLOOR = 1.0e-30              # [kg/kg] default form only: keeps dq / sig defined where qs underflows
 
 # --- calculate_fsd_mod PARAMETERs and literals (mo_fsd.f90) ---
 _ZR12 = 1.3                          # 1D-to-2D variability enhancement (Hill et al. 2015)
@@ -212,9 +214,9 @@ def _pos(sw, x):
 def _validate_cloud_diag(cfg: IconCloudDiagConfig) -> None:
     if cfg.itype_wcld not in (1, 2):
         raise ValueError(f"IconCloudDiagConfig.itype_wcld must be 1 or 2, got {cfg.itype_wcld!r}")
-    # ICON divides by clc_diag and q_crit (Gaussian branch) and by 1 - clc_diag (RH branch); above 1
-    # the Gaussian branch returns negative liquid water below saturation
-    if not 0.0 < cfg.clc_diag <= 1.0 or (cfg.itype_wcld == 1 and cfg.clc_diag == 1.0):
+    # ICON divides by clc_diag and q_crit (Gaussian branch) and by 1 - clc_diag (RH branch, where it must
+    # not be 1 in float32 either); above 1 the Gaussian branch returns negative liquid water below saturation
+    if not 0.0 < cfg.clc_diag <= 1.0 or (cfg.itype_wcld == 1 and np.float32(cfg.clc_diag) == 1.0):
         raise ValueError(f"IconCloudDiagConfig.clc_diag must be in (0, 1] (below 1 for itype_wcld 1), "
                          f"got {cfg.clc_diag!r}")
     if not cfg.q_crit > 0.0:
@@ -282,7 +284,7 @@ def icon_cloud_diag(t, qv, qc, pp, p0, rcld, ps, consts, cfg: IconCloudDiagConfi
     if cfg.comparison_rel_width > 0:
         # minimum spread instead of ICON's grid-scale arm, the limit of this arm for sig -> 0; abs: qs is
         # negative where the vapour pressure exceeds p / o_m_rdv (270 K at 80 Pa; ICON does not call it there)
-        sig = _max(sw, sig, cfg.comparison_rel_width * jnp.abs(qs))
+        sig = _max(sw, sig, cfg.comparison_rel_width * jnp.abs(qs) + _SPREAD_FLOOR)
     else:
         sig = jnp.where(grid_scale, 1.0, sig)      # these cells take the grid-scale arm below
     q = stable_div(dq, sig)                        # x / y; its derivative never forms sig**-2
@@ -341,8 +343,12 @@ def icon_fsd(deltaz, qv, qi, cc_tot, qv_tot, qc_tot, qi_tot, qx_conv, stratocumu
     zanew = _max(sw, _CC_LIQ_MIN, cc_tot)
     zphic = _pow(gridlen * zanew, _THIRD) * _pow(
         _pow(zphip3 * gridlen * zanew, _AUTO_POW) + 3.0 * zphip3, _AUTO_POW2)
-    zfracsdc = if_(or_(stratocumulus[:, None], overcast), _FRAC_OVERCAST * zphic,
-                   (zphip1 - zphip2 * zanew) * zphic)
+    zedgefree = _FRAC_OVERCAST * zphic
+    zfracsdc = if_(overcast, zedgefree, (zphip1 - zphip2 * zanew) * zphic)
+    strato = stratocumulus[:, None]
+    # a weight enters linearly, so its derivative holds at 0 and 1 too
+    zfracsdc = (jnp.where(strato, zedgefree, zfracsdc) if is_bool(strato)
+                else (1.0 - strato) * zfracsdc + strato * zedgefree)
     fsd = zliqf * (_ZR12 * zfracsdc)               # zliqf = 0 where ICON leaves zlfsd at the background
 
     # ice (Ahlgrimm and Forbes 2017)

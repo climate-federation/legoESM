@@ -59,7 +59,7 @@ MUTANTS = {
     "liquid_tie": ("F5", "sw.pres(qc_tot > zcldlim", "sw.pres(qc_tot >= zcldlim"),
     "ice_tie": ("F5", "sw.pres(qi_tot > zcldlim", "sw.pres(qi_tot >= zcldlim"),
     "cloudy_tie": ("F5", "sw.pres(qcond > zcldlim", "sw.pres(qcond >= zcldlim"),
-    "strato_ignored": ("F6", "or_(stratocumulus[:, None], overcast)", "overcast"),
+    "strato_ignored": ("F6", "jnp.where(strato, zedgefree, zfracsdc)", "zfracsdc"),
     "overcast_tie": ("F6", "sw.cgt(cc_tot > _CC_OVERCAST", "sw.cgt(cc_tot >= _CC_OVERCAST"),
     "clear_tie": ("F6", "sw.cgt(cc_tot > _CC_CLEAR", "sw.cgt(cc_tot >= _CC_CLEAR"),
 }
