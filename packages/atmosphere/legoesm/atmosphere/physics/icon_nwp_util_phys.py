@@ -360,8 +360,8 @@ def _validate_setup(s: IconPhytendSetup):
     if s.inwp_gscp not in range(-1, 10):                      # ICON's range, mo_nwp_phy_nml.f90:478
         raise ValueError(f"IconPhytendSetup.inwp_gscp must be -1..9, got {s.inwp_gscp!r}")
     need = [k for k in ("iqni", "ininact") if s.l2moment or s.inwp_gscp == 3]
-    need += [k for k in ("iqnc", "iqnr", "iqns") if s.l2moment]
-    missing = [k for k in need if getattr(s, k) is None]
+    need += [k for k in ("iqnc", "iqnr", "iqns") if s.l2moment] + ["iqbin"] * (s.inwp_gscp == 8)
+    missing = [k for k in need if getattr(s, k) in (None, ())]
     if missing:
         raise ValueError(f"IconPhytendSetup: inwp_gscp {s.inwp_gscp}, l2moment {s.l2moment} needs {missing}")
 
@@ -422,6 +422,8 @@ def tracer_add_phytend(cfg: IconNwpUtilPhysConfig, setup: IconPhytendSetup, trac
             if i in conv:
                 new[n] = q(n) + set_qn(cfg, sp, dm[i]) / r
     elif s.inwp_gscp == 3 and conv:
+        if zxiconv is None:
+            raise ValueError("tracer_add_phytend: inwp_gscp 3 with convection needs zxiconv")
         new[s.iqni] = q(s.iqni) + dm[s.iqi] / (zxiconv * r)
 
     n = s.nconv_tracer if s.lart and s.lart_conv else 0

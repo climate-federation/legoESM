@@ -443,10 +443,7 @@ findings of stage A round 6 confirmed.
    test.
 3. The mutant control accepted any subset of the `phytend_*` files. HELD: exact file names now.
 4. An empty comparison would have counted as bitwise. HELD: it is an error now.
-GLM: no verdict yet. It voted (batch 4); its eleven direct calls after that were all refused on 2026-12-24 (HTTP
-429, rate limit). One request with the Fortran, the whole module, the questions of stages B and C and votes 5 and
-6 waits in the shared queue: `icon_port_jobs/glm/q/nwp_util_phys_reviewBC_4` (numbers 1 to 3 were withdrawn
-unsent when the module changed; copy of the request: `reviewBC_glm_prompt.md`).
+GLM: its answer came through the shared queue during stage D, see "Stage D", GLM round 1.
 
 ### codex on the smooth forms (stage C, with votes 5 and 6)
 
@@ -482,13 +479,13 @@ codex has not seen commit c306cd3c77 and later.
 | B5 | inversion: hard integers only (a) / additionally smooth level weights (b) | b | b | b | b |
 | B6 | one config with the five shared widths, tunables excluded pending tiers (a) / one per kernel (b) | a | a | a | a |
 | B7 | band columns: new fixtures through the compiled oracle (a) / built in the test (b) | a | a | a | a |
-| T1 | booked clips: two-sided C1 minimum, vapour's band from its original terms (a) / one-sided as in B1 (b) | a | queued | a, with a differentiable band scale (done) | a |
-| S1 | band of the inversion's height tests: relative to height above ground + limit (a) / to absolute heights (b) | a | queued | a | a |
+| T1 | booked clips: two-sided C1 minimum, vapour's band from its original terms (a) / one-sided as in B1 (b) | a | a | a, with a differentiable band scale (done) | a |
+| S1 | band of the inversion's height tests: relative to height above ground + limit (a) / to absolute heights (b) | a | a | a | a |
 | S2 | relative bands where all terms are 0: collapse, derivative 1, as `clip_q` does (a) / a positive floor (b) | a | queued | b, then a (stage D, round 3) | a: a floor would put 1/8 of it into every empty cell, taken from vapour |
-| S3 | `jktop > jkbot-3` or `jkbot > nlev`: ValueError (a) / no check (b) | a | queued | a | a |
-| S4 | missing number positions, unknown species: ValueError (a) / no check (b) | a | queued | a | a |
-| S5 | test tolerances: 1e-13 of the turnover, 1e-12 jit, 1e-5 check_grads, 1e-9 weights (a) / change (b) | a, then b | queued | b: `rtol=0` for the weights | b |
-| S6 | JSON flag `differentiable` of `inversion_height_index`: true (a) / false (b), its note naming the weights | a, then b: the integers cannot carry a gradient | queued | b | b |
+| S3 | `jktop > jkbot-3` or `jkbot > nlev`: ValueError (a) / no check (b) | a | a | a | a |
+| S4 | missing number positions, unknown species: ValueError (a) / no check (b) | a | a, also for `zxiconv` and `iqbin` (done) | a | a |
+| S5 | test tolerances: 1e-13 of the turnover, 1e-12 jit, 1e-5 check_grads, 1e-9 weights (a) / change (b) | a, then b | a, if the independent simulation is deterministic (it is) | b: `rtol=0` for the weights | b |
+| S6 | JSON flag `differentiable` of `inversion_height_index`: true (a) / false (b), its note naming the weights | a, then b: the integers cannot carry a gradient | b | b | b |
 
 codex's extra points: the relative band vanishes where all terms are zero (B1): there `clip_q` keeps value 0
 with derivative 1, as in the other ICON ports; snow exhaustion is not paid for (B1): as in ICON, tested; "none
@@ -543,8 +540,25 @@ amount is now compared with its closed value to 1e-9, which contains that clip),
 were tested (now all 132 and all numbers), "no square underflows" (only the largest cannot). codex changed its vote S2
 to (a): a floor of the band would put 1/8 of it into every empty cell, taken from vapour.
 
+### GLM round 1 (request `reviewBC_4`: the Fortran and the whole module of commit ca9a2b39a9): FIX
+
+1. "BUG: the operand order of MAX / MIN is inconsistent from site to site, so some site cannot match; `u_env = NaN` gives
+   a NaN gust in ICON and a finite one here." Did NOT hold. The order is what gfortran 10.2 compiled, and it does change
+   from site to site: for `uadd_sso` the disassembly has `maxsd 0, difference` (address 7463 in `minmax_sites.txt`), which
+   returns 0 for a NaN difference, as the port does; `MIN(0, zrhox)` is `minsd 0, zrhox` (152d), the last vapour MAX has
+   the quotient first (1959), ART the sum (2fae). -0.0 rows are in the fixtures (rule U5).
+2. "RISK: `exp(log(x) / 4)` may differ from ICON's power." Did NOT hold: ICON writes `EXP(LOG(x) * 0.25)`
+   (mo_2mom_mcrph_util.f90:2235, :2253), and `set_qn.npz` is bitwise at 4096 points.
+3. `zxiconv` missing for `inwp_gscp` 3 gave a TypeError, and `inwp_gscp` 8 without bins skipped ICON's bin clip
+   silently. HELD: both raise ValueError now, tested.
+4. The band of the ART clip uses the sum of the magnitudes of its two terms, `_split` the Euclidean norm; "harmless
+   (neither term can be 0 inside the band) but inconsistent". True; vote E1.
+GLM found the payment chain, the level and tracer ranges, the number update, ties, `jktop` > 1, `jkbot` < nlev, the
+random-search property of the inversion weights and the cold end of `rel_hum_ifs` right.
+
 | id | decision | Claude | GLM | codex | result |
 |---|---|---|---|---|---|
+| E1 | band of the ART clip: sum of the two magnitudes, as `clip_q` is called in the other ICON ports (a) / Euclidean norm as in `_split` (b) | a | b | @E1@ | @E1R@ |
 | D1 | water the clips create where nobody can pay: (a) two-sided form, bound recorded / (b) one-sided, loses instead / (c) other | c: two-sided form plus `water_residual` as an output | queued | c, the same | c |
 
 ## Stage C: smooth default
