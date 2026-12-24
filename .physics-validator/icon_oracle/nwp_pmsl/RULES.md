@@ -223,7 +223,7 @@ Measured facts the port can rely on (banked fixtures, job in HANDOFF):
 
 Three width fields of `IconPmslConfig`; 0 is ICON's hard switch, `ICON_PMSL_HARD_LIMIT` sets all three to 0.
 All bands lie on one side of ICON's threshold except the two clamps (both sides), and outside its band every
-switch is ICON exactly, but for the last row of the table. Gap = |smooth - hard port| in Pa with only that width at its default; "band columns" =
+switch is ICON exactly, but for the last row of the table and the dropped GME test (at most 1.5e-11 Pa outside the bands). Gap = |smooth - hard port| in Pa with only that width at its default; "band columns" =
 case `smooth_bands` (surface or lowest-level pressure 950 hPa), 0.3 / 0.7 of the way into the band
 (job 11932341).
 
@@ -255,7 +255,7 @@ there is round-off in a window as narrow (at most 0.2 Pa/K at 1e-3 m, 0.05 Pa/K,
 State-independent, ported exactly (vote C5): GME `ABS(zrg*geop_sfc) > 1e-4`; IFS `SIGN(MAX(1e-4,|z|), z)` and
 `tmsl_mod > tsfc_mod`, which is "terrain above sea level" because `tmsl_mod = tsfc_mod + 6.5e-3 z` (the literal
 comparison is kept at the hard limit: for |z| below about 4e-12 m rounding makes the two equal, and there the choice changes
-method 3 by 1e-8 of the pressure at most; the default asks for `z > 0` itself, vote D6); SAI `|zdiff|` against `zpbl1` and `3 zpbl1`, `zdiff > extrapol_dist`; the method
+method 3 by 1.2e-8 of the pressure at most; the default asks for `z > 0` itself, vote D6); SAI `|zdiff|` against `zpbl1` and `3 zpbl1`, `zdiff > extrapol_dist`; the method
 number. SAI `MAX(248.15, T)` (:447) stays a hard MAX: it stands inside the arm `T > 290.65`, where its operand is
 above 290.65 K, so it cannot act where its arm has any weight.
 
@@ -396,7 +396,9 @@ Stage D (`testD_`, `testDo_`, `compareD_`, `rulesD_`, `oracleD_`, `extraD_`, `pr
 | 11936237 | 35c34fed27 (mutant tree, no change planted) | oracle with the four `smooth_bands` columns of vote D4 | all control and replay compares `BITWISE`; `regenerated fixtures differ from the banked ones (not a gate): 7 arrays, smooth_bands` (heights and five pressures); `RESULT uncovered: 36 entries in 6 routines`; `ORACLE_JOB_DONE` |
 | 11936261 | the same with that file banked | comparison and gap table | `60 arrays, 60 BITWISE, 0 differ`; of 181 gaps (all widths) the four of these columns changed |
 | 11937091, 11937092, 11937093, 11937094, 11937095, 11937096 | fb75f290a1 | both test files; comparison and gap table; rule checks; oracle with the new file banked; other repository checks | `58 passed`; `21 passed`; `122 arrays, 122 BITWISE, 0 differ`, `60 arrays, 60 BITWISE, 0 differ`, `GAPS_SAME_BYTES`; `1 failed, 15526 passed, 4 skipped`, the same failure as in job 11932058; `regenerated fixtures equal the banked ones: BITWISE`, `ORACLE_JOB_DONE`; `3 failed, 3714 passed, 3207 skipped`, the three of job 11932419 |
-| 11937143 | fb75f290a1 | the comparison with XLA's own `exp` and `log`, once with XLA's default flags and once with the strict ones | `6 cases, 60 arrays, 12 BITWISE, 48 differ` both times; at most 7.9e-10 Pa with the default flags (`free_random/pmsl_sai jit`), 5.8e-11 Pa with the strict ones |
+| 11937143 | fb75f290a1 | the comparison with XLA's own `exp` and `log`, once with XLA's default flags and once with the strict ones | `6 cases, 60 arrays, 12 BITWISE, 48 differ` both times; at most 7.9e-10 Pa with the default flags (`free_random/pmsl_sai jit`), 5.821e-11 Pa with the strict ones |
+| 11937177, 11937178, 11937179, 11937180, 11937181 | 0fbdb485ce | both test files; comparison and gap table; rule checks; other repository checks, after the change of vote D6 | `58 passed`; `21 passed`; `122 arrays, 122 BITWISE, 0 differ`, `60 arrays, 60 BITWISE, 0 differ`, `GAPS_SAME_BYTES`; `1 failed, 15526 passed, 4 skipped`, the same failure as in job 11932058; `3 failed, 3714 passed, 3207 skipped`, the three of job 11932419 |
+| 11937182 | 0fbdb485ce (mutant tree) | two planted changes (`mutantsD2.sh`) | no change `17 passed`; ICON's comparison of the two temperatures at the default `1 failed`; step 1 of SAI alone hard `3 failed` (gap table twice, gradient test); `MUTANTS_DONE` |
 
 The jobs of the reviewed head are named in the pull request.
 
@@ -774,6 +776,16 @@ Round 1, commit 15b6178754. codex (job 11936182, `reviewD1_codex.out`): **FIX**,
 4. "No effect of the temperature" at 1e-5 m of terrain: it is small, not zero -> said with its size.
 5. "Bit for bit" at zero widths needs glibc's `exp` and `log` -> said in the docstring.
 
+GLM (shared queue, request `nwp_pmsl_reviewD1_1`, code of commit 15b6178754; answer `reviewD1_glm.answer`): **SHIP**. It checked signs, units,
+operand order, level search and scan start term by term and found them clean. One RISK, refuted, and NITs:
+1. RISK: "the gap test rewrites the stored table, so a red run turns the next one green" -> it does not: the fixture `icon_gaps` of
+   `tests/atmosphere/conftest.py` (which GLM had not been shown) appends a temporary file name to the command, and `--write` takes that.
+2. The dropped GME test also acts outside the bands, for terrain between 1e-4 and 1.5e-4 m, estimated at 3e-6 Pa -> it does act there;
+   measured in the banked columns with 1e-4 m and 1.5e-4 m: 1.5e-11 Pa in one of them, 0 in the others. Said in the docstring.
+3. `T_msl > T_sfc` at the default: the RISK of codex below, vote D6.
+4. Who reads which setting; "equal heights" in `_validate` means the two settings; the negative-width error was tested through one of the
+   three functions -> two docstrings, the test runs all three.
+
 Round 2, commit fb75f290a1. codex (job 11937105, `reviewD2_codex.out`): **FIX**, no BUG; the three RISKs of round 1 resolved.
 1. RISK: "terrain above sea level" was asked as `T_msl > T_sfc` at the default widths too. For a terrain height of about 4e-12 m the answer
    depends on the last bit of the temperature -> vote D6, with a test at that height.
@@ -781,6 +793,9 @@ Round 2, commit fb75f290a1. codex (job 11937105, `reviewD2_codex.out`): **FIX**,
    number -> corrected.
 3. The size of the difference with XLA's own functions was quoted without its conditions -> measured again on the six cases with both sets
    of flags (job 11937143): it is 7.9e-10 Pa with XLA's default flags, larger than the number quoted before.
+
+Round 3, commit 0fbdb485ce. codex (job 11937208, `reviewD3_codex.out`): **SHIP**. Three NITs "no change needed", numbers rounded the wrong way for
+a bound (1.12e-8, 5.88e-9, 5.821e-11) -> corrected here and in the test comment.
 
 ## OPEN FOR COORDINATOR
 

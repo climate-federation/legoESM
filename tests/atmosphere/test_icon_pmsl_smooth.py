@@ -84,10 +84,13 @@ def _kernel(case, key, cols=None, **widths):
 def test_defaults_and_hard_limit():
     assert sg.DEFAULT == {"temperature_width_K": 0.1, "limiter_rel_width": 0.01, "comparison_rel_width": 0.01}
     assert pm.ICON_PMSL_HARD_LIMIT == dict.fromkeys(sg.DEFAULT, 0.0)
-    a = jnp.ones(1)
+    a, t, k = jnp.ones(1), jnp.ones((1, 2)), jnp.zeros(1, dtype=int)
     for name in sg.DEFAULT:
-        with pytest.raises(ValueError, match=name):
-            pm.icon_pmsl_gme(a, a, a, a, pm.IconPmslConfig(**{name: -0.1}))
+        cfg = pm.IconPmslConfig(**{name: -0.1})
+        for call in (lambda c: pm.icon_pmsl_gme(a, a, a, a, c), lambda c: pm.icon_pmsl_ifs(a, t, a, k, a, a, 3, c),
+                     lambda c: pm.icon_pmsl_sai(a, t, a, k, a, k, a, c)):
+            with pytest.raises(ValueError, match=name):
+                call(cfg)
 
 
 @pytest.mark.parametrize("arm", sorted(sg.ARMS))
@@ -160,7 +163,7 @@ def test_sea_level_terrain_has_no_spike(method):
     """Within 1e-4 m of sea level ICON's two formulas integrate over different heights, and a temperature difference
     of 1e-8 K selects between them.  Blended, that is a slope of 7e2 to 3e5 Pa/K in windows of 1e-6 K (vote D1),
     measured near 1e-3, 0.1 and 0.2 K beyond a limit.  A window may fall between two samples, a value that is the
-    mean-temperature formula's on both sides of it may not: the other one is 5.9e-9 or more off at 5e-5 m (vote D5)."""
+    mean-temperature formula's on both sides of it may not: the other one is 5.8e-9 or more off at 5e-5 m (vote D5)."""
     d = jnp.geomspace(1e-9, 1e-2, 5001)
     d = jnp.concatenate([jnp.geomspace(1e-9, 0.3, 20001), 0.1 - d, 0.2 - d])
     t = jnp.concatenate([jnp.array([270.0]), 255.0 - d, 290.5 + d])

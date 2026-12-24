@@ -23,7 +23,7 @@ Heights are positive upward.  Level index 0 is the model top and level indices a
 KNOWN DIFFERENCES from ICON at the default widths (RULE 5).  ``config._replace(**ICON_PMSL_HARD_LIMIT)`` is
 ICON: bit for bit with glibc's ``exp`` and ``log`` and the XLA flags of the comparison, within 8e-10 Pa on the
 banked columns with XLA's own functions and default flags (CPU, double precision).  Outside the bands the
-default is ICON too, but for the last item.  Largest gaps on the banked columns
+default is ICON too, but for the third and the last item.  Largest gaps on the banked columns
 (tests/atmosphere/icon_pmsl_smooth_gaps.json; surface pressure near 950 hPa):
 
 * ``temperature_width_K`` = 0.1: each temperature limit (255, 290.5, 255.65, 290.65, 298.15 K) is a C1
@@ -34,7 +34,7 @@ default is ICON too, but for the last item.  Largest gaps on the banked columns
   sea-level temperature JUMPS when the cap starts to act.  The ramp replaces the jump (2.2 kPa under
   6500 m of terrain), so inside the band the gap is a large part of it: 1.7 kPa at 0.3 of the width.
 * The GME test |T_msl - T_sfc| < 1e-6 K, which makes the column isothermal, is dropped when
-  ``temperature_width_K`` > 0 (the quotient it guards is smooth): 8.5e-6 Pa.
+  ``temperature_width_K`` > 0 (the quotient it guards is smooth): 8.5e-6 Pa, outside the bands 1.5e-11 Pa.
 * ``limiter_rel_width`` = 0.01: the SAI lapse-rate clamps -8 and -5 K/km are C1 MAX / MIN: 0.12 Pa.
 * ``comparison_rel_width`` = 0.01: the choice between the constant-gradient and the mean-temperature
   formula at 1e-4 K/m blends the two exponents: 1.0e-3 Pa.
@@ -140,7 +140,8 @@ _log = jnp.log
 
 
 class IconPmslConfig(NamedTuple):
-    """Static settings: the heights are read by :func:`icon_pmsl_sai` only, the widths by all."""
+    """Static settings.  The heights belong to the stepwise method (:func:`icon_pmsl_sai`; the first two also to
+    :func:`icon_pmsl_sai_levels`), the widths to the three pressure functions."""
     # --- stepwise integration (mo_initicon_nml.f90:276-277, mo_pp_tasks.f90:1088-1089) ---
     zpbl1_m: float = 500.0
     zpbl2_m: float = 1000.0
@@ -173,7 +174,7 @@ __param_spec__ = {
 
 
 def _validate(cfg: IconPmslConfig) -> None:
-    """ICON has no check: with equal heights or a zero reach it can divide by zero (vote B7)."""
+    """ICON has no check: with ``zpbl1_m == zpbl2_m`` or a zero reach it can divide by zero (vote B7)."""
     if not (cfg.zpbl1_m > 0.0 and cfg.zpbl2_m > cfg.zpbl1_m and cfg.extrapol_dist_m < 0.0):
         raise ValueError(f"need 0 < zpbl1_m < zpbl2_m and extrapol_dist_m < 0, got {cfg}")
 
