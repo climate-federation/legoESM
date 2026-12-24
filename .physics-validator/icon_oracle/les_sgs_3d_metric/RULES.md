@@ -97,7 +97,7 @@ see them and `run_oracle.py` counts them on the banked arrays; job 11942260). `r
 
 ## Controls
 
-Banking job 11942260 (commit 1e02c17249) made the bank; the enforcing job on the commit that adds the bank runs the committed files against it. Logs:
+Banking job 11942260 (commit 1e02c17249) made the bank; enforcing job 11942301 (commit f252f604a2) ran the committed files against it and ended with `ORACLE_JOB_DONE`. Logs:
 `/burg-archive/glab/users/pg2328/_icon2_build/les_sgs_3d_metric/logs/oracle-<job>.out`.
 
 - `r8` (`-fdefault-real-8`): `379/379 output arrays bitwise equal -> BITWISE`. Stronger: ICON's object file has the same sha256 with and without the
@@ -227,6 +227,8 @@ Q13 to Q19 were built first and voted afterwards, in the harness review.
 | Q21 | the gate asks for at least 1 point per switch side over all cases (A) or more (B) | A | A | A | A |
 | Q22 | flux profiles start at random non-zero values, banked with sampling on and off (A) or other (B) | A | A | A | A |
 | Q23 | `mech_prod`, `bruvais` start at -999, the moisture tendencies at 1 (A) or other (B) | A | A | A | A |
+| Q24 | the synthetic fields as in `fixtures.py`: seeds 1 to 10 with separate streams, 40 m hill amplitude, layer stretching, wind, theta, moisture, surface flux and TKE amplitudes (A) or other (B) | A | A | A | A |
+| Q25 | five builds, none optimised (A) or other (B) | A | A | A | A |
 
 Q20: 40 had failed the new gate. 52.5 was then picked by scanning floors from 40 to 80 in steps of 0.5 over the banked arrays; only 52.5, 53 and 57 give all five
 Deardorff floors at least one point within 1 % above. So the choice was made after seeing the counts, and the margin is thin (one point for km at vertices).
@@ -261,9 +263,11 @@ Round 2 on commit 22916bb42b (bank of job 11942218, enforcing job 11942223: `379
 | GLM | the starting values -999 and 1 were set by the script but not banked as inputs | fixed: `in_mech_prod`, `in_bruvais`, `in_ddt_qv`, `in_ddt_qc` |
 | GLM | no enforcing run against the new bank shown | job 11942223 (it ran while GLM was reading) |
 
-Round 3 (codex and GLM, on these fixes only, and votes Q24, Q25) is running.
+Round 3 on commit f252f604a2 (bank of job 11942260, enforcing job 11942301), on these fixes only: codex SHIP, GLM SHIP. The 713 arrays of the bank
+of round 2 are byte for byte unchanged in the final one; only the four new input arrays were added. GLM's one remaining point, that no enforcing run was shown for
+the new bank, is answered by job 11942301: `379/379 output arrays bitwise equal -> BITWISE`, manifest agrees, `0 of 5 banked listings differ`.
 
-UNASKED decisions: Q24 and Q25 (synthetic fields, set of builds) until round 3 is in.
+UNASKED decisions: none known. Q13 to Q25 were built first and voted afterwards; all three votes agreed with what was built.
 
 ## OPEN FOR COORDINATOR
 
