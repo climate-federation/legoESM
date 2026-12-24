@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import logging
 import os
+from dataclasses import dataclass
 from typing import Callable, NamedTuple
 
 import numpy as np
@@ -822,6 +823,36 @@ def initialize_voronoi_mpi(
 _active_voronoi_layout: "VoronoiPartitionLayout | None" = None
 
 
+# Unlike the shared active layout, this projection-only binding participates
+# in JAX's trace/JIT cache keys (same pattern as core.numerics_mode).
+_PROJECTION_LAYOUT = jax.make_user_context(None)
+
+
+@dataclass(frozen=True, eq=False)
+class _ProjectionLayout:
+    """Identity-hashable cache key; array-valued layouts cannot be hashed."""
+
+    layout: VoronoiPartitionLayout
+
+    def scope(self):
+        return _PROJECTION_LAYOUT(self)
+
+
+def get_voronoi_projection_layout(mesh) -> VoronoiPartitionLayout | None:
+    """Step-bound layout for cell-vector projections, else the legacy lookup.
+
+    A different mesh inside a bound step is an error, never a silent missing
+    exchange. Other active/matching-layout consumers retain their behaviour.
+    """
+    bound = _PROJECTION_LAYOUT.value
+    if bound is None:
+        return get_matching_voronoi_layout(mesh)
+    layout = bound.layout
+    if mesh is not layout.local_mesh:
+        raise ValueError("projection mesh is not this MPI step's local mesh")
+    return layout
+
+
 def get_active_voronoi_layout() -> "VoronoiPartitionLayout | None":
     """Active :class:`VoronoiPartitionLayout`, or ``None`` pre-init."""
     return _active_voronoi_layout
@@ -877,6 +908,11 @@ def make_voronoi_mpi_step(
     parity with the serial ``_step_jit`` (tracer advection + halo exchange,
     traced per-step ``forcing`` such as prescribed ``T_sfc``, and the
     prognostic ``phys_state`` carry threaded through ``physics_fn``).
+
+    Cell-vector projections bind to this step's layout for the duration of
+    each call, including tracing nested JITs. No shared active layout is
+    changed. Physics must project on the supplied local mesh; a different
+    mesh is refused rather than silently omitting its owner exchange.
 
     .. note::
        **Differentiable halo path.**  The Voronoi halo exchange
@@ -965,6 +1001,7 @@ def make_voronoi_mpi_step(
 
     local_mesh = layout.local_mesh
     owned_mask = layout.owned_mask_cells
+    projection_layout = _ProjectionLayout(layout)
 
     # Re-instantiate the dynamics model on the rank-LOCAL mesh using the same
     # class as the passed-in instance (``type(model)``) — so this substrate
@@ -1422,8 +1459,9 @@ def make_voronoi_mpi_step(
             refuse_unthreaded_stateful_physics(
                 physics_fn, phys_state,
                 where="make_voronoi_mpi_step(return_phys_state=True)")
-            _state_out, _phys_out, _sfc, _led = _step(
-                state, dt, forcing, phys_state)
+            with projection_layout.scope():
+                _state_out, _phys_out, _sfc, _led = _step(
+                    state, dt, forcing, phys_state)
             # Same eager-only side channel as the serial model (gh-417).
             if _led is None or not isinstance(_led, jax.core.Tracer):
                 model._step_ledger = _led
@@ -1459,6 +1497,7 @@ def make_voronoi_mpi_step(
     # carry is dropped.  ``_step`` is already jit; this thin wrapper only
     # selects the first element.
     def _step_state_only(state, dt, forcing=None, phys_state=None):
-        return _step(state, dt, forcing, phys_state)[0]
+        with projection_layout.scope():
+            return _step(state, dt, forcing, phys_state)[0]
 
     return _step_state_only
