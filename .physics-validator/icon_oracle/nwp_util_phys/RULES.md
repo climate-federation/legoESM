@@ -643,12 +643,20 @@ the section "Choices" now says which votes ratified numbers that were already in
 
 ### GLM round 5 (request `reviewD_6`, commit e91784b173): SHIP
 
-1. RISK: ART arrays with fewer tracers than `nconv_tracer` are sliced silently. True, as for every other array size, and in
-   ICON; documented at rule U11 instead of checked (vote F11).
+1. RISK: ART arrays with fewer tracers than `nconv_tracer` are sliced silently: fewer tracers are updated than asked, without
+   an error. True. ICON has the same precondition and does not check it either (it would read outside the array). Documented
+   at rule U11, for every array size, instead of checked (vote F11).
 2. NIT: the bound for the 853 tracer elements that are 0 in ICON is not shown. Did NOT hold: the second measure of `shipped()`
    divides by that tracer's largest value, so it includes them (3.028e-16 over all tracer elements).
 3. NIT: a sign of zero alone makes an array "not bitwise" without a printed line. True; `--shipped` is a measurement, its
    count of bitwise arrays is the strict one.
+
+### Round 10 (codex, commit 030fe252c0, job 11938112): FIX for one sentence of the pull request; GLM round 6 (`reviewD_7`): SHIP
+
+codex: the draft said "the port keeps ICON's numbers and returns that amount", which holds at the hard limit only; the residual
+is the net water of the port's own clips, with what the smoothing adds. HELD, corrected there. Its RISK, that ICON does not
+slice an array that is too small but reads outside it, is taken over above. GLM's NIT: the pull request now says that the
+as-shipped numbers belong to the hard widths.
 
 | id | decision | Claude | GLM | codex | result |
 |---|---|---|---|---|---|
