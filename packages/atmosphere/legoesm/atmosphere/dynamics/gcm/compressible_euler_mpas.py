@@ -121,8 +121,15 @@ from legoesm.timestepping.split_explicit import (
 from legoesm import constants
 
 
-# Three-stage third-order RK damps dx/dt = -r x only for r dt < 2.5127.
+# RK damps dx/dt = -r x only for r dt < 2.5127 (three stages) or 5.1494
+# (the four-stage SSP-RK(4,3)); every other accepted integrator has three.
 _SPONGE_RATE_DT_MAX = 2.5
+_SPONGE_RATE_DT_MAX_4STAGE = 5.1
+
+
+def _sponge_rate_dt_max(outer_integrator: str) -> float:
+    four_stage = outer_integrator.lower() in ("ssp_rk34", "ssp34", "rk34")
+    return _SPONGE_RATE_DT_MAX_4STAGE if four_stage else _SPONGE_RATE_DT_MAX
 
 
 class MPASCompressibleEulerConfig(NamedTuple):
@@ -133,7 +140,7 @@ class MPASCompressibleEulerConfig(NamedTuple):
     K_h: float = 0.0               # scalar diffusion [m²/s]
     pv_scheme: str = "energy"      # "energy" or "enstrophy"
     sponge_width: float = 10000.0  # sponge layer width from top [m]
-    sponge_coeff: float = 0.05     # max Rayleigh damping rate [1/s]; step() refuses rate * dt > 2.5
+    sponge_coeff: float = 0.05     # max Rayleigh damping rate [1/s]; step() refuses rate * dt > 2.5 (four-stage: 5.1)
     n_acoustic_substeps: int = 6
     use_coriolis: bool = True
     outer_integrator: str = "ssp_rk3"
@@ -958,20 +965,22 @@ class MPASCompressibleEulerModel(IntegrationMixin):
     ) -> MPASNonHydrostaticState:
         """Outer wrapper: snapshots dry mass on first call when
         ``anchor_mass_to_initial`` is on (fp64, outside JIT).  Refuses a
-        sponge rate * dt above 2.5 when ``dt`` is concrete; a traced ``dt``
-        cannot be checked."""
+        sponge rate * dt above the integrator's limit when ``dt`` is concrete;
+        a traced ``dt`` cannot be checked."""
         # NH MPAS does not thread a PhysicsState carry — refuse a stateful
         # make_physics(model_type="nonhydrostatic") fn rather than silently
         # reseed its prognostic fields every step (#405/#413).
         refuse_unthreaded_stateful_physics(
             physics_fn, None, where="NH MPAS step()")
+        limit = _sponge_rate_dt_max(self.config.outer_integrator)
         if not isinstance(dt, jax.core.Tracer) and (
-                self._sponge_rate_max * float(dt) > _SPONGE_RATE_DT_MAX):
+                self._sponge_rate_max * float(dt) > limit):
             raise ValueError(
                 f"NH MPAS sponge: rate * dt = {self._sponge_rate_max:.4g} 1/s "
                 f"* {float(dt):g} s = {self._sponge_rate_max * float(dt):.3g} "
-                f"exceeds {_SPONGE_RATE_DT_MAX}, where an explicit RK3 step "
-                "starts to amplify the wind. Lower sponge_coeff or dt.")
+                f"exceeds {limit}, where an explicit "
+                f"{self.config.outer_integrator} step starts to amplify the "
+                "wind. Lower sponge_coeff or dt.")
         target_mass = self._target_mass
         if (self.config.fix_mass
                 and self.config.anchor_mass_to_initial

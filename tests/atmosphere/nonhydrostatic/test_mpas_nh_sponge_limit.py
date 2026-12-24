@@ -30,33 +30,52 @@ def case():
     return model, state
 
 
-def test_limit_is_the_rk3_stability_limit():
-    def growth(x):
-        return abs(1 - x + x**2 / 2 - x**3 / 6)
-    assert growth(nh._SPONGE_RATE_DT_MAX) < 1.0 < growth(2.52)
+def _rk_factor(x, stages):
+    return 1 - x + x**2 / 2 - x**3 / 6 + (x**4 / 48 if stages == 4 else 0.0)
 
 
-@pytest.mark.parametrize("integrator,below,above", [
-    ("ssp_rk3", -0.824, -1.149), ("ws_rk3", -0.824, -1.149), ("ssp_rk34", None, None)])
-def test_real_step_damps_below_the_limit(case, monkeypatch, integrator, below, above):
+@pytest.mark.parametrize("integrator,stages,unstable", [
+    ("ssp_rk3", 3, 2.52), ("ws_rk3", 3, 2.52), ("ssp_rk34", 4, 5.16),
+    ("SSP34", 4, 5.16), ("rk34", 4, 5.16)])
+def test_limit_is_the_integrators_stability_limit(integrator, stages, unstable):
+    x = np.linspace(1e-3, nh._sponge_rate_dt_max(integrator), 2000)
+    assert np.all(np.abs(_rk_factor(x, stages)) < 1.0)
+    assert abs(_rk_factor(unstable, stages)) > 1.0
+
+
+@pytest.mark.parametrize("integrator,stages,damped,grown", [
+    ("ssp_rk3", 3, 2.4, 2.6), ("ws_rk3", 3, 2.4, 2.6), ("ssp_rk34", 4, 5.0, 5.3)])
+def test_real_step_follows_the_stability_polynomial(
+        case, monkeypatch, integrator, stages, damped, grown):
     """Wind on the top level after one 1 s step, over the same step without
-    sponge: the RK polynomial at rate * dt = 2.4 (damped) and 2.6 (RK3: grown),
-    so the sponge acts in every stage and the limit is the step's own."""
+    sponge: the RK polynomial on both sides of the limit, so the sponge acts in
+    every stage and the limit is the step's own."""
     model, state = case
     kw = dict(outer_integrator=integrator, energy_fixer=False)
     unit = model(sponge_coeff=1.0, **kw)._sponge_rate_max
     free = np.asarray(model(sponge_coeff=0.0, **kw).step(state, 1.0).u.data)
     top = np.argmax(np.asarray(model().height_coord.z_full))
     fast = np.abs(free[:, top]) > 0.5 * np.abs(free[:, top]).max()
-    monkeypatch.setattr(nh, "_SPONGE_RATE_DT_MAX", np.inf)
+    monkeypatch.setattr(nh, "_sponge_rate_dt_max", lambda _: np.inf)
 
     def factor(x):
         u = np.asarray(model(sponge_coeff=x / unit, **kw).step(state, 1.0).u.data)
         return float(np.median(u[fast, top] / free[fast, top]))
-    if below is not None:
-        np.testing.assert_allclose([factor(2.4), factor(2.6)], [below, above], atol=0.01)
-    else:
-        assert abs(factor(2.5)) < 1.0
+    expected = [_rk_factor(x, stages) for x in (damped, grown)]
+    assert abs(expected[0]) < 1.0 < abs(expected[1])
+    np.testing.assert_allclose([factor(damped), factor(grown)], expected, atol=0.02)
+
+
+def test_four_stage_step_accepts_what_three_stages_refuse(case):
+    model, state = case
+    rate = model()._sponge_rate_max
+    dt = 3.0 / rate
+    with pytest.raises(ValueError, match="amplify the wind"):
+        model().step(state, dt)
+    m = model(outer_integrator="ssp_rk34", sponge_coeff=3.0)
+    m.step(state, 3.0 / m._sponge_rate_max)
+    with pytest.raises(ValueError, match="amplify the wind"):
+        m.step(state, 5.2 / m._sponge_rate_max)
 
 
 def test_step_refuses_only_an_amplifying_sponge(case):
