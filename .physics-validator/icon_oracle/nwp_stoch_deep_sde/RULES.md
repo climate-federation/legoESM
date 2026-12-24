@@ -71,7 +71,7 @@ cloud, death mean), which ICON writes for `luse3d = .TRUE.`; every call is repea
 
 ## Controls
 
-Job @JOB@ (log `/burg-archive/glab/users/pg2328/_icon2_build/nwp_stoch_deep_sde/logs/oracle-@JOB@.out`), run against the committed bank. Decisive lines:
+Job 11942194 (log `/burg-archive/glab/users/pg2328/_icon2_build/nwp_stoch_deep_sde/logs/oracle-11942194.out`, commit 31b9a6d1b8, node g009), run against the committed bank, which job 11942174 made on another run of the same files. Decisive lines:
 
 | control | result |
 |---|---|
@@ -201,7 +201,7 @@ GLM, two requests on the same commit: RULES.md and the ICON source, SHIP (`revie
 Branch `feat/icon2-nwp_stoch_deep_sde`, from origin/main 73fadbb1b3. Edit tree `/burg-archive/glab/users/pg2328/_icon2_nwp_stoch_deep_sde_edit`, job tree `..._job`; logs, prompts and small scripts
 (`push.sh` commits, pushes and moves the job tree; `oracle.sh` submits the oracle job) in `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/nwp_stoch_deep_sde/`.
 
-Stage A is done; @FINALJOB@
+Stage A is done; oracle job 11942194 on 31b9a6d1b8 ends with `ORACLE_JOB_DONE` (`fixtures: 123/123 output arrays bitwise equal -> BITWISE` against the committed bank). Later commits change this file only.
 
 Next, stage B (hard port). To settle by vote first:
 1. Place: a new module under `packages/atmosphere/legoesm/atmosphere/physics/convection/`; the MINSTD generator and the Poisson draw in the same file or apart.
