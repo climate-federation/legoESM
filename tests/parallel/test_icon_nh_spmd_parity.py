@@ -216,7 +216,6 @@ CASE = textwrap.dedent('''
         The callback can change optimization; the observed gradient gap is
         reported so its effect is visible rather than assumed absent.
         """
-        import functools
         from legoesm.atmosphere.dynamics.gcm import icon_nh_tracers as tr
         g, m, st = initial_case(level)
         mesh = Mesh(np.array(jax.devices()[:n_dev]), ("device",))
@@ -224,30 +223,25 @@ CASE = textwrap.dedent('''
         records = []
         def record(a, b, da, db):
             a, b, da, db = map(np.asarray, (a, b, da, db))
-            # Select the constant tracer, not the other vertically perturbed
-            # tracer. Every observation carries its actual maximum operands.
-            if np.max(a+b) < 1e-10:
-                records.append({"max_a": float(np.max(a)), "max_b": float(np.max(b)),
-                    "zero_sum": int(np.sum(a+b == 0)), "size": a.size,
-                    "partials_at_3_18": [float(x[3,18]) for x in (a,b,da,db)],
-                    "partial_counts": {"da_zero": int(np.sum(da == 0)),
-                        "da_one": int(np.sum(da == 1)), "db_zero": int(np.sum(db == 0)),
-                        "db_one": int(np.sum(db == 1))},
-                    "samples": [[int(i),int(k),float(a[i,k]),float(b[i,k]),
-                                 float(da[i,k]),float(db[i,k])]
-                                for i,k in np.argwhere(a+b > 0)[:12]]})
-        @functools.partial(jax.custom_jvp, nondiff_argnums=(2,))
+            # Retain both tracers; record maxima and near-origin counts.
+            records.append({"near_origin": int(np.sum(a+b <= 1e-12)),
+                "max_a": float(np.max(a)), "max_b": float(np.max(b)),
+                "zero_sum": int(np.sum(a+b == 0)), "size": a.size,
+                "partials_at_3_18": [float(x[3,18]) for x in (a,b,da,db)],
+                "partial_counts": {"da_zero": int(np.sum(da == 0)),
+                    "da_one": int(np.sum(da == 1)), "db_zero": int(np.sum(db == 0)),
+                    "db_one": int(np.sum(db == 1))},
+                "samples": [[int(i),int(k),float(a[i,k]),float(b[i,k]),
+                             float(da[i,k]),float(db[i,k])]
+                            for i,k in np.argwhere(a+b > 0)[:12]]})
         def observed(a,b,width):
-            return original(a,b,width)
-        @observed.defjvp
-        def observed_jvp(width, primals, tangents):
-            a,b = primals
             fn = lambda aa,bb: original(aa,bb,width)
-            value,tangent = jax.jvp(fn, primals, tangents)
+            primals = (a,b)
+            value = fn(a,b)
             da = jax.jvp(fn, primals, (jnp.ones_like(a),jnp.zeros_like(b)))[1]
             db = jax.jvp(fn, primals, (jnp.zeros_like(a),jnp.ones_like(b)))[1]
             jax.debug.callback(record,a,b,da,db)
-            return value,tangent
+            return value
         tr._min_nonneg = observed
         model = nh.ICONNonhydrostaticModel(g,m)
         ref,arrs = global_reference(g,m,model,st,mesh)

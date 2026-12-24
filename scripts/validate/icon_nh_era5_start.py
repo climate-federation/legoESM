@@ -7,6 +7,7 @@ No time integration, remap or production config change.
 import json
 import logging
 import subprocess
+import tempfile
 from pathlib import Path
 
 
@@ -18,6 +19,8 @@ def test_cached_era5_start():
     set_policy(PrecisionPolicy.fp64())
     source = Path('/scratch/b/b381103/sfno_era5_pool/legacy_1979-01-01.zarr')
     assert source.is_dir(), source
+    output_dir = Path(tempfile.mkdtemp(prefix='start-',
+        dir='/scratch/b/b381103/issue_logs/campaign_2026-12-24/i2982'))
     cfg = ExperimentConfig(
         grid=GridConfig(grid_type='mpas', resolution=3),
         dycore=DycoreConfig(model_type='nonhydrostatic', discretization='icon',
@@ -25,7 +28,7 @@ def test_cached_era5_start():
         ic='era5', ic_path=str(source), start_year=1979, precision='fp64',
         microphysics='kessler', turbulence='icon_tmx', convection='none',
         gravity_wave_drag='none', radiation='gray', topography='flat',
-        output=OutputConfig(output_dir='/scratch/b/b381103/issue_logs/campaign_2026-12-24/i2982/start'))
+        output=OutputConfig(output_dir=str(output_dir)))
     logging.basicConfig(level=logging.INFO, force=True)
     drv = ModelDriver(cfg, output_dir=Path(cfg.output.output_dir))
     drv.setup()
