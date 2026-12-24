@@ -83,7 +83,7 @@ The cell winds u, v are the RBF reconstruction of vn, as in ICON. Surface fluxes
 | `tke_band` | terrain | stability length within 3 % of the grid length, km_min 52.5 |
 
 Arms reached (counts over 80 columns x 7 interior half levels, 640 cells, 1080 edge or 378 vertex points; MIN and MAX have no branch at `-O0`, so gcov cannot
-see them and `run_oracle.py` counts them on the banked arrays; job 11942218). `run_oracle.py fixtures` fails if one of the 42 sides is never reached over the cases together:
+see them and `run_oracle.py` counts them on the banked arrays; job 11942260). `run_oracle.py fixtures` fails if one of the 42 sides is never reached over the cases together:
 
 | switch | taken / not taken, points within 1 % |
 |---|---|
@@ -97,7 +97,7 @@ see them and `run_oracle.py` counts them on the banked arrays; job 11942218). `r
 
 ## Controls
 
-Banking job 11942218 (commit 74ebc2d640) made the bank; the enforcing job on the commit that adds the bank runs the committed files against it. Logs:
+Banking job 11942260 (commit 1e02c17249) made the bank; the enforcing job on the commit that adds the bank runs the committed files against it. Logs:
 `/burg-archive/glab/users/pg2328/_icon2_build/les_sgs_3d_metric/logs/oracle-<job>.out`.
 
 - `r8` (`-fdefault-real-8`): `379/379 output arrays bitwise equal -> BITWISE`. Stronger: ICON's object file has the same sha256 with and without the
@@ -223,7 +223,13 @@ Question texts in short; the answers of 2026-12-24 (Claude / GLM / codex).
 | Q19 | the manifest pins the hash of ICON's object file (A) or other (B) | A | A | A | A |
 
 Q13 to Q19 were built first and voted afterwards, in the harness review.
-Q20 to Q23 (choices made while fixing round 1) are asked in round 2.
+| Q20 | km_min of `tke_band` 52.5 instead of 40 (A) or other (B) | A | A | A | A |
+| Q21 | the gate asks for at least 1 point per switch side over all cases (A) or more (B) | A | A | A | A |
+| Q22 | flux profiles start at random non-zero values, banked with sampling on and off (A) or other (B) | A | A | A | A |
+| Q23 | `mech_prod`, `bruvais` start at -999, the moisture tendencies at 1 (A) or other (B) | A | A | A | A |
+
+Q20: 40 had failed the new gate. 52.5 was then picked by scanning floors from 40 to 80 in steps of 0.5 over the banked arrays; only 52.5, 53 and 57 give all five
+Deardorff floors at least one point within 1 % above. So the choice was made after seeing the counts, and the margin is thin (one point for km at vertices).
 
 ## Review of the harness
 
@@ -244,10 +250,38 @@ Round 1 on commit 15e5b95e13 (bank of job 11942107, enforcing job 11942114): cod
 | GLM | `tkvm`, `tkvh` and, for TKE, `mech_prod`, `bruvais` are not banked | does not hold: they are banked as `km_ic`, `kh_ic`, and `prognostic_tke` does not use the other two |
 | GLM | no run is compared with the bank | does not hold: GLM saw only a shortened job file; job 11942114 printed `RESULT compare fix_oracle vs fixtures: 369/369 output arrays bitwise equal` |
 
-Round 2 (codex and GLM, on the changes only) is running.
+Round 2 on commit 22916bb42b (bank of job 11942218, enforcing job 11942223: `379/379 output arrays bitwise equal`): GLM SHIP, codex FIX.
 
-UNASKED decisions: Q20 to Q23 until round 2 is in.
+| from | finding | outcome |
+|---|---|---|
+| codex | T11 said that u and v profiles accumulate at every level; ICON sets half level 1 to 0 | fixed after reading :1936-1947 |
+| codex | the gate on the P3 pair compared the input column nlev+1 of the TKE tracer too, which always differs | fixed: only the levels ICON writes; they do differ |
+| codex | a deleted counter would shrink the gate silently | fixed: exactly 42 sides are required |
+| codex, GLM | a TKE of 0 that stays 0 is counted as a reset | cannot be told apart in the result; gcov settles it: line :1093 ran 60 times in the two runs of `tke_edges`, that is 30 resets, as counted |
+| GLM | the starting values -999 and 1 were set by the script but not banked as inputs | fixed: `in_mech_prod`, `in_bruvais`, `in_ddt_qv`, `in_ddt_qc` |
+| GLM | no enforcing run against the new bank shown | job 11942223 (it ran while GLM was reading) |
+
+Round 3 (codex and GLM, on these fixes only, and votes Q24, Q25) is running.
+
+UNASKED decisions: Q24 and Q25 (synthetic fields, set of builds) until round 3 is in.
+
+## OPEN FOR COORDINATOR
+
+1. Water on terrain: ICON's horizontal scalar diffusion does not conserve qv and qc over slopes (1e-3 of the gross change here; round-off on flat layers). Should the
+   port conserve by default with a setting for exact ICON, as decided for TMX? The TMX exemption covers TMX only.
+2. The Deardorff path cannot run in ICON at this commit (P1) and reads unset memory once `kh_ie` is allocated (P2, P4). The bank pins the unset values to 0. Should
+   the port's default use the edge winds that ICON computes and then loses (P2), or the zeros?
+3. The slopes at cells and vertices (`init_vertical_grid_for_les`) do not exist in the repository. The port takes them as plain inputs, so nothing can
+   drive the scheme on a model grid until somebody adds them.
+4. The list "Places that look wrong or unfinished" is ported as it is. Whether any item should be reported to the ICON developers is not decided here.
 
 ## HANDOFF
 
-Branch `feat/icon2-les_sgs_3d_metric`. New bank from job 11942218 committed; the enforcing job and review round 2 are running.
+Stage A is complete on branch `feat/icon2-les_sgs_3d_metric`. Nothing in `packages/` changed.
+
+- Rerun: `sbatch scripts/cluster/icon_physics/build_run_les_sgs_oracle.sbatch` from a clean tree with `WT` set (see its header). It must end with `ORACLE_JOB_DONE`.
+  `FIRST_BANK=1` makes a new bank instead; it is needed after any edit of a harness file, because the manifest pins their hashes. RULES.md is not pinned.
+- Stage B: new module next to `turbulence/icon_tmx.py`, which stays unchanged, as does `icon_tmx_horizontal.py`. Smagorinsky first (strain rate, viscosities, then the
+  diffusion of vn, w and scalars), Deardorff second. Register it in `SPEC_MODULES` directly after `legoesm.atmosphere.physics.turbulence.icon_vdiff`.
+- Compare after each routine in the order of `run_oracle.py` (`BEGIN`, `SMAG` or `TKE`, `WIND_DIFFUSION`, `THETA`, `MOIST` or `DRY`): the bank holds the arrays after every step.
+- Traps: T2 (`pow`), T5 (a third Thomas order), T8 (weights the other way round, nlev >= 6), T9 (levels left alone), T11 (accumulated profiles), P2 to P4 (pinned zeros and the required argument).
