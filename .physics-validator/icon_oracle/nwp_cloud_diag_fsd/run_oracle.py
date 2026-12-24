@@ -179,13 +179,15 @@ def cmd_fixtures(lib, out_dir):
     (out_dir / "census.txt").write_text("\n".join(lines) + "\n")
     print("\n".join(lines))
     order = census["calculate_fsd_mod"]
-    if not all(order[k]["cells"] > 0 for k in order if k.startswith("136 ")):
+    cols = [v["cells"] for k, v in order.items() if k.startswith("136 ")]
+    if len(cols) != 2 or min(cols) == 0:
         bad.append("no column tells the qsum_col accumulation orders apart")
-    if any(order[k]["below"] > 0 for k in order if k.startswith("152 sign")):
+    if [v["below"] for k, v in order.items() if k.startswith("152 sign")] != [0]:
         bad.append("negative qx_conv / qsum_col: NaN under **0.4, outside the domain ICON defines (vote A12)")
     base, flipped = np.load(out_dir / "fsd_base.npz"), np.load(out_dir / "fsd_flipped.npz")
     for k in (k for k in base.files if k.startswith("in_")):       # same cells, levels reversed, nothing else
-        assert same(base[k], flipped[k][:, ::-1] if base[k].ndim == 2 else flipped[k]), k
+        if not same(base[k], flipped[k][:, ::-1] if base[k].ndim == 2 else flipped[k]):
+            bad.append(f"fsd_flipped: {k} is not the reversed fsd_base input")
     moved = int((base["out_fsd"] != flipped["out_fsd"][:, ::-1]).sum())
     print(f"RESULT order: {moved} of {base['out_fsd'].size} fsd cells differ between fsd_base and fsd_flipped "
           "(levels reversed back): the qsum_col accumulation order reaches the output")

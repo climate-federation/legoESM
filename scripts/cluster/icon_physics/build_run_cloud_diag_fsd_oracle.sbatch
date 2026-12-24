@@ -84,6 +84,7 @@ build oracle "$FLAGS_ORACLE"
 build r8 "$FLAGS_R8"
 build cov "$FLAGS_ORACLE --coverage"
 build dbg "$FLAGS_ORACLE -g"
+! cmp -s "$OUT/build_oracle/liboracle.so" "$OUT/build_r8/liboracle.so" || fail "the r8 control library is the oracle library"
 
 { echo "worktree_sha $EXPECT_SHA"; echo "job ${SLURM_JOB_ID:-manual}"; echo "icon_sha $ICON_SHA"
   echo "iconmath_sha $IM_SHA"; echo "fortran-support_sha $FS_SHA"; $FC --version | head -1

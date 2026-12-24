@@ -492,9 +492,9 @@ turned a decision. G8 is 2 to 1: GLM wanted the layer-depth clamps left hard bec
 | H7 | Gaussian `clc_diag > 1` raises | A | - | A | A |
 | H8 | band scales of the two liquid-water arms: A `abs(q) + q_crit`; B constants `2 q_crit` and `q_crit + zq_max` | B (A before codex's counter-example) | - | B | B |
 | J1 | negative `qs` (UNCOVERED 7): A minimum spread from `abs(qs)`; B leave it and document; C raise or clip | A | - | A | A |
-| K1 | stratocumulus weight: A linear blend; B smooth OR through `if_`, slope 0 at exactly 0 and 1 | A | - | - | - |
-| K2 | RH branch: A reject a `clc_diag` that rounds to 1 in float32; B only exactly 1 | A | - | - | - |
-| K3 | spread underflow in float32 at 76 K: A add a floor, the smallest normal number of the dtype; B document a lower temperature limit | A | - | - | - |
+| K1 | stratocumulus weight: A linear blend; B smooth OR through `if_`, slope 0 at exactly 0 and 1 | A | - | A | A |
+| K2 | RH branch: A reject a `clc_diag` that rounds to 1 in float32; B only exactly 1 | A | - | A | A |
+| K3 | spread underflow in float32 at 76 K: A add a floor, the smallest normal number of the dtype; B document a lower temperature limit | A | - | A | A |
 
 Reviewer remarks not turned into items, with the reason: GLM (B, round 2) asked for a policy for
 the unassigned `fsd` cells: `fsd` is INTENT(INOUT), so those cells are defined to keep the
@@ -615,9 +615,16 @@ all its votes (rounds A-E above).
   (1) a stratocumulus weight of exactly 0 or 1 had derivative 0 where the FSD is linear in it (slope
   -0.219): linear blend (vote K1); (2) `clc_diag = 0.99999999` rounds to 1 in float32 and the
   relative-humidity branch gave NaN: rejected (vote K2); (3) at 76 K in float32 the minimum spread underflows
-  and `dq/sig` is 0/0: floor of 1e-30 kg/kg (vote K3); (4) the jump of the liquid water at saturation in the
+  and `dq/sig` is 0/0: floor of 1e-30 kg/kg (vote K3, changed in round 2); (4) the jump of the liquid water at saturation in the
   relative-humidity branch is a factor `1 + clc_diag`, not always 1.5: text corrected here and in the
   docstring. The hard form and the stored gap table did not change (jobs 11933046, 11933047).
+* Round 2, commit fa52c08b96, codex (job 11933213): FIX; the four findings of round 1 closed, votes K1, K2, K3
+  all A. Fixed in 26e9f380bc: (1) in float32 at 40 K the saturation humidity itself is 0 and the
+  relative-humidity branch formed 0/0: the default divides by the smallest normal number there, the
+  hard form is ICON's; both branches are tested at 100, 76 and 40 K; (2) the 1e-30 floor changed double
+  results at 76 K with no water at all (cover 0 to 0.5): the floor is now the smallest normal number of the
+  dtype; (3) a sentence of this file that still said GLM had not voted: removed. The hard form and the
+  gap table are unchanged (jobs 11933244, 11933245).
 
 ## OPEN FOR COORDINATOR
 
