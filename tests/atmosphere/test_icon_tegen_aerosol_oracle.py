@@ -73,6 +73,15 @@ def test_options_default_to_icons_namelist():
     assert float(ita.tune_dust(*sahara, config=Config(tune_dust_abs=1.0))[0, 0]) > 5.0
 
 
+def test_nan_latitude_and_longitude_of_the_dust_factor():
+    """gfortran gives the two MINs opposite operand orders: a NaN latitude counts as outside the region, a NaN longitude
+    stays NaN.  Measured with the compiled routine (RULES.md, stage D; not in the bank)."""
+    lat, lon = jnp.asarray([jnp.nan, 0.3]), jnp.asarray([0.2, jnp.nan])
+    for strength in (0.0, 1.0):
+        factor = ita.tune_dust(lat, lon, config=Config(tune_dust_abs=strength))
+        np.testing.assert_array_equal(factor, np.repeat([[1.0], [np.nan]], 16, axis=1))
+
+
 def test_climatology_needs_neither_options_nor_inout_arrays():
     column = dict(_column(), aer_mo2=jnp.full((2, 5), 0.3))
     given = {k: jnp.full((2, 5), v) for k, v in (("aerosol", 0.6), ("aercl", 0.7))}

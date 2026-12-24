@@ -25,7 +25,8 @@ WIDER = "test_gap_grows_with_the_width"
 INOUT = "test_each_inout_array_keeps_its_own_values"
 OPTIONS = "test_options_default_to_icons_namelist"
 PLAIN = "test_climatology_needs_neither_options_nor_inout_arrays"
-IN_ORACLE_FILE = (INOUT, OPTIONS, PLAIN)                    # all others are in the smooth test file
+DUST_NAN = "test_nan_latitude_and_longitude_of_the_dust_factor"
+IN_ORACLE_FILE = (INOUT, OPTIONS, PLAIN, DUST_NAN)          # all others are in the smooth test file
 
 
 def hard(switch, *points):
@@ -84,6 +85,10 @@ MUTANTS = {
         [f"{WIDER}[{p}]" for p in ("reference_pressure", "tropopause", "cams_level:inner")]),
     "switch on another width": ('"tropopause": "positive_part_rel_width"', '"tropopause": "limiter_rel_width"',
                                 ["test_default_widths"]),
+    "dust latitude, MIN order": ("fmin_gf10(fourth_power((_RAD2DEG * lat - _DUST_LAT0) / _DUST_DLAT), 1.0)",
+                                 "fmin_gf10(1.0, fourth_power((_RAD2DEG * lat - _DUST_LAT0) / _DUST_DLAT))", [DUST_NAN]),
+    "dust longitude, MIN order": ("fmin_gf10(1.0, fourth_power((_RAD2DEG * lon - _DUST_LON0) / _DUST_DLON))",
+                                  "fmin_gf10(fourth_power((_RAD2DEG * lon - _DUST_LON0) / _DUST_DLON), 1.0)", [DUST_NAN]),
     "dust factor on by default": ("tune_dust_abs: float = 0.0", "tune_dust_abs: float = 1.0", [OPTIONS]),
 }
 

@@ -211,7 +211,7 @@ Audit records. "Seen by" names the change of one operation in `compare_port.py` 
 | G10 saturation | mo_thdyn_functions `sat_pres_water` | cases with switch anthro = 1, set 1 and `tegen_satpres2` | T = c4les (35.86 K) |
 | G11 CAMS levels | :893-927 | `vinterp_21`, `_60`, `_137`, probe; "vinterp, order", "vinterp, tie" | CAMS pressures not increasing downward are not banked; the last matching interval is taken, as in ICON's loop |
 | G12 column sum | :629-636 | `aod550` bitwise; "aod550, order"; -0.0 terms: direct test (vote W4) | none |
-| MIN/MAX order | table below | `tegen_nan_probe` bitwise; six operand swaps seen: "MAX(pref)", "MAX(stability)", "MIN(rh)", "MAX(stratosphere)", "MIN(stratosphere)", "MAX(organics)" | read off the disassembly only, no output can show it: latitude factor (a NaN latitude makes every `zaeq` NaN), caps 1.5 and 2; not probed: latitude ramp, `tune_dust` |
+| MIN/MAX order | table below | `tegen_nan_probe` bitwise; six operand swaps seen: "MAX(pref)", "MAX(stability)", "MIN(rh)", "MAX(stratosphere)", "MIN(stratosphere)", "MAX(organics)" | read off the disassembly only, no output can show it: latitude factor (a NaN latitude makes every `zaeq` NaN), caps 1.5 and 2, latitude ramp; the two of `tune_dust` were probed outside the bank (stage D, job 11937371) |
 
 Without the glibc hooks the same bank gives (largest absolute difference in `zaeq`, optical depths up to a few units):
 5.3e-15 with the fixed XLA flags (job 11933826), 8.4e-15 with XLA's default flags (job 11933827), where the
@@ -262,7 +262,7 @@ hard derivative differs by more than 10 % (`test_gradient_inside_the_band_at_the
 give the bits of the jitted one. Besides: finite derivatives with respect to every state input on every banked `tegen`
 column that has no NaN on input and on `vinterp_21`, `_60` and `_137`, in float64 and float32; the derivative with respect to each state input against finite differences (one
 case per kernel); a dry layer at 95 K in float32; a gap that grows with the width; the slope across a CAMS level; NaN in, NaN out; refused widths. `port/smooth_mutants.py` makes every
-switch hard in turn and changes twenty other details; the tests named there must fail.
+switch hard in turn and changes twenty-two other details; the tests named there must fail.
 
 ## UNCOVERED
 
@@ -351,13 +351,13 @@ Stage C. Prompts: `voteC_questions.md` (C1-C12, before the code), `voteC2_questi
 | C17 NaN probes not in the gap table, tested directly | A | A | A | A |
 | C18 the common width 0.01 also for the steep humidity cap (3.0 %, 4.8 % at saturation), recorded | A | A | A | A |
 
-Stage D. Questions in `reviewD2_codex_prompt.md` and `reviewD2_glm_q.md`, asked with the changes of the first review; codex job 11937098.
+Stage D. Questions in `reviewD2_codex_prompt.md` (codex job 11937098) and `reviewD3_glm_q.md` (`glm_reviewD3.answer.txt`), asked with the code they concern.
 
 | item | Claude | GLM | codex | result |
 |---|---|---|---|---|
-| D1 humidity quotient through `core/smooth.py` `stable_div` (A) or a documented lower temperature limit (B) | A | open | A | A |
-| D2 derivative of every state input against finite differences: random relative changes of 1e-6, tolerance 1e-5, case `tegen_101` and `vinterp_21` | A | open | A | A |
-| D3 test of the two INOUT arrays: to 1e-6 relative (A) or exact in the input's dtype (B) | B (changed) | open | B: a kept slot must come back unchanged | B |
+| D1 humidity quotient through `core/smooth.py` `stable_div` (A) or a documented lower temperature limit (B) | A | A | A | A |
+| D2 derivative of every state input against finite differences: random relative changes of 1e-6, tolerance 1e-5, case `tegen_101` and `vinterp_21` | A | A, "acceptable but thin" | A | A |
+| D3 test of the two INOUT arrays: to 1e-6 relative (A) or exact in the input's dtype (B) | B (changed) | B (asked after the change) | B: a kept slot must come back unchanged | B |
 
 ## Evidence
 
@@ -524,6 +524,15 @@ the port that all tests would pass, it named four; each now has a test and a con
 | 2, 3 (RISK) another default configuration in the signature of one function | `test_options_default_to_icons_namelist` compares the default argument of all three functions with `IconTegenAerosolConfig()` |
 | 4 (RISK) a positive width replaced by 0.01 | `test_gap_grows_with_the_width`, every switch at 0.01 and 0.02; the switch-to-field table is pinned in `test_default_widths` |
 | 5 (NIT) the header of the test file repeated "the whole bank" | reworded |
+
+GLM, round 1 (`reviewD3_glm_prompt.txt`, `glm_reviewD3.answer.txt`), on the port and the smooth tests of `cf040d663f`: **FIX**. It found the hard form, the
+species orders, the arc (algebra of value and slope at both ends), the bounds and the derivatives right:
+
+| finding | answer |
+|---|---|
+| 1 (RISK) the two MINs of `tune_dust` have the same form in ICON, so gfortran must give them the same operand order, the port has opposite ones | does not hold: the object code has `minsd 1.0, lat**4` and `minsd lon**4, 1.0` (`banked/minmax_sites.txt`, first two sites), and the compiled routine returns 1 for a NaN latitude and NaN for a NaN longitude, as the port does (job 11937371, library of the bank). Its measured values are now a test |
+| 2 (RISK) no banked case may have `tune_dust_abs` above 0 | three cases, 0, 1 and 0.3, 132 points each, bitwise |
+| 3 (NIT) the 10 % check of the gradient test is empty for the first and last CAMS level, where the hard slope is 0 | no change: there the requirement is a slope that is not 0, which the hard form fails |
 
 ## OPEN FOR COORDINATOR
 

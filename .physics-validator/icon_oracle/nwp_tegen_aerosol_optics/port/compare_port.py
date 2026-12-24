@@ -115,7 +115,7 @@ MUTANTS = {
     "tegen, order": ("tegen", "zstrfac * _ZSTBGA * dpres_mc", "zstrfac * (_ZSTBGA * dpres_mc)"),
     # operand order of MIN / MAX, visible to a NaN only.  No control where no output can show it: latitude factor (a NaN
     # latitude makes every zaeq NaN), caps 1.5 and 2 (their argument is never NaN); nor for the purely geographic terms
-    # (latitude ramp, tune_dust), which have no NaN probe
+    # (latitude ramp, tune_dust), which have no banked NaN probe
     "MAX(pref)": ("tegen", "_max(_PREF_MIN_FRAC * pres_ifc[:, -1], pref_aerdis,",
                   "_max(pref_aerdis, _PREF_MIN_FRAC * pres_ifc[:, -1],"),
     "MAX(stability)": ("tegen", "fmax_gf10(stability, 0.0)", "fmax_gf10(0.0, stability)"),
