@@ -213,7 +213,8 @@ Second round, both on c177b344d9. GLM (`reviewA2_glm.answer.txt`): SHIP. codex (
 | NIT: sign of the two diagnostics in T12 | codex | added |
 | RISK: `run planted ... \| grep -v ... \|\| fail` would hide a failure without `pipefail` | GLM | refuted: the script starts with `set -euo pipefail` (line 23) |
 
-@ROUND3@
+Third round, both on 9f3838c048: codex SHIP (job 11942258, `reviewA3_codex.out`), GLM SHIP (`reviewA3_glm.answer.txt`). One NIT from both, corrected afterwards: point 6 of the handoff said that the
+single-precision table "never ends"; its stopping test (:269-275) is never met and ICON runs past the end of the table.
 
 ## HANDOFF
 
@@ -229,7 +230,7 @@ Next, stage B (hard port). To settle by vote first:
 3. G4: with a complete `u` the port gives the result ICON gives behind a cell with the same seed. `deep_few_deaths` is bitwise only with that reading, for every cell.
 4. What `mfp` and `clnum` are where the cell is not deep (undefined in ICON; its caller presets the perturbed flux with 0, `mo_cumaster.f90:1270-1273`).
 5. The two sums over clouds must run in the order of k (T12): a scan over 5020 draws, not a masked `sum`, for the bitwise form.
-6. float32: the generator needs x64 (G3), and so does the Poisson draw as ICON writes it: in single precision `exp(-mean)` is 0 from a mean of about 104 on, the recurrence then stays at 0 and never ends.
+6. float32: the generator needs x64 (G3), and so does the Poisson draw as ICON writes it: in single precision `exp(-mean)` is 0 from a mean of about 104 on, every later term is 0 too, the stopping test (:269-275) is never met and ICON would run past the end of the table.
    What the port does in float32 is a choice to vote.
 Stage C (decided in the scope vote: draws are constants for the gradient; the counts need a differentiable form with fixed uniforms, designed by vote, with its effect on mean and variance of
 the ensemble stated). The switches are listed after the translation rules.
