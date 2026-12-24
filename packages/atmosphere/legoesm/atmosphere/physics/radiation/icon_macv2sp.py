@@ -45,7 +45,8 @@ HARD LIMIT = ICON.  Every expression keeps ICON's operation order.  With all wid
 ``cos`` in the hooks below, x64 and ``XLA_FLAGS='--xla_cpu_max_isa=SSE4_2
 --xla_disable_hlo_passes=algsimp'`` the port returns the bytes of the compiled ICON routines on
 the banked fixtures (``port/compare_port.py``, ``tests/atmosphere/test_icon_macv2sp_oracle.py``),
-subnormal values excepted (below).
+subnormal values excepted (below).  With XLA's own functions and no flags, as shipped, the hard form
+meets the same fixtures to 2.8e-13 relative.
 
 DEFAULT = DIFFERENTIABLE (CLAUDE.md RULE 5).  Each switch on model state is C1 at the default
 widths (``tests/atmosphere/test_icon_macv2sp_smooth.py``):
@@ -139,7 +140,8 @@ __physics_contract__ = {
     ),
     "idealized_test": (
         "tests/atmosphere/test_icon_macv2sp_oracle.py: bitwise vs the compiled ICON routines at the hard "
-        "limit; column optical depth at a plume centre = weights times the plume maximum. "
+        "limit with glibc's math functions and fixed XLA flags, 1e-11 relative without them; column optical "
+        "depth at a plume centre = weights times the plume maximum. "
         "tests/atmosphere/test_icon_macv2sp_smooth.py: RULE 5 gaps, check_grads per switch."
     ),
 }

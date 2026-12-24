@@ -51,7 +51,8 @@ def _compare(*args):
 
 
 def test_hard_form_is_bitwise_icon():
-    """Every banked oracle array of the four tables; the 24 subnormal values count as zero."""
+    """Every banked oracle array of the four tables, with glibc's exp, log, pow, sin, cos and the two XLA flags
+    above; the 24 subnormal values count as zero."""
     r = _compare()
     want = ("RESULT port-vs-oracle (hard, mutant=none): 92/92 arrays, "
             "24 subnormal oracle values as zero, ALL BITWISE")

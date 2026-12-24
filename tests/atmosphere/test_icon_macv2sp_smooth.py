@@ -1,8 +1,8 @@
 """RULE 5 of the MACv2-SP port: the smooth default of every switch on model state.
 
-Per switch: the hard limit is ICON bitwise (``test_icon_macv2sp_oracle.py``, whose table "switch"
-has inputs inside every smoothing band), the gap at the default is recorded per column, and the
-derivative through the switch at the default passes ``check_grads``.
+Per switch: the hard limit is ICON bitwise under glibc's math functions and fixed XLA flags
+(``test_icon_macv2sp_oracle.py``, whose table "switch" has inputs inside every smoothing band), the gap at
+the default is recorded per column, and the derivative through the switch at the default passes ``check_grads``.
 """
 import functools
 import importlib.util

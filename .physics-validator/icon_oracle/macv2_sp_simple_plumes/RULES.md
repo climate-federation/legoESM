@@ -2,8 +2,9 @@
 
 Status: **stages A to D done** (D: adversarial review by codex and GLM, pull request): compiled oracle and banked fixtures; the JAX port
 `packages/atmosphere/legoesm/atmosphere/physics/radiation/icon_macv2sp.py`, byte-identical to compiled ICON at the
-hard limit (with glibc's math functions called back, two XLA flags, and subnormal numbers counted as zero; with XLA's own
-functions equal to about 1e-11 relative); its smooth default with recorded gaps and gradient tests. Not wired into any model.
+hard limit (with glibc's math functions called back, two XLA flags, and subnormal numbers counted as zero; as shipped, with
+XLA's own functions and no flags, the largest relative difference over the whole bank is 2.8e-13, job 11937550, and
+6.4e-16 with the two flags, job 11937551; the test allows 1e-11); its smooth default with recorded gaps and gradient tests. Not wired into any model.
 Read the section HANDOFF at the end first.
 
 The scheme is ICON's analytic anthropogenic aerosol, "MACv2-SP" (Stevens et al. 2017, GMD 10, 433-452): nine
@@ -382,6 +383,10 @@ Stage D (jobs in the throwaway tree):
 | | orography weight written as `1 - step(oro - z)` | NaN orography, default: 1 |
 | | geometry factors returned without their gradient | gradient to the plume table; cached factors: 2 |
 | 11937339 (commit 18b3ec1f29) | 251 years whatever the table | the table sets the number of years: 1 |
+| 11937466 (commit 274712fb35) | returned f3, f4 without their gradient | gradient to the plume table: 1 |
+| | `depth >= TINY` for `depth > TINY` | optical-depth threshold, both variants: 2 |
+| | droplet ratio of the AES kernel without its gradient | gradient to the state, `aes`; gradient to the plume table: 2 |
+| | unchanged | none, 101 passed |
 
 ## Known failure conditions of ICON (not banked, votes D5 and F1)
 
@@ -418,8 +423,8 @@ fixture run; K6: stop case `aes_add_2100_12_31`).
   2005-07-01 12:00, where the variants select different weeks. (`dNovrN` is banked for 1851-01-01, where both
   select week 1 of 1851.)
 - The port on a GPU, and its bitwise equality in single precision (gradients are tested in both precisions).
-- The port's hard form with XLA's own `exp`, `log`, `pow`, `sin`, `cos` is compared on the table `switch` to 1e-11
-  relative only (test `test_hard_form_with_the_shipped_math_functions`).
+- The port's hard form with XLA's own `exp`, `log`, `pow`, `sin`, `cos` is TESTED on the table `switch` only, to 1e-11
+  relative (`test_hard_form_with_the_shipped_math_functions`); on all four tables it was measured once (jobs 11937550, 11937551).
 - Rules without a mutant (table above, "none") are shown by the bitwise run alone.
 
 ## Votes (author Claude, GLM, codex; majority)
@@ -452,7 +457,7 @@ Prompts and answers: `icon_port_jobs/scope2/macv2_sp_simple_plumes/voteA_prompt.
 H: `voteH_prompt.md`, `voteH_codex.out` (job 11922865). S and W: `voteW_prompt.md`, `voteW_codex.out` (job 11932141).
 X (test tolerances, after the tests were written): `voteX_prompt.md`, `voteX_codex.out` (job 11932897),
 `voteX_glm_prompt.md`. Y and Z (stage D): in the review prompts `reviewD1_*`, `reviewD2_*` (codex) and `glm_D1_T.md`; Y7 and
-Y8: `voteY_prompt.md`, `voteY_codex.out` (job 11935371), `voteY_glm.answer`; Y9: `voteY9_*` (job 11936224). All in `icon_port_jobs/scope2/macv2_sp_simple_plumes/`.
+Y8: `voteY_prompt.md`, `voteY_codex.out` (job 11935371), `voteY_glm.answer`; Y9: `voteY9_*` (job 11936224); Y10 to Y20: `voteY10_*` (job 11937549). All in `icon_port_jobs/scope2/macv2_sp_simple_plumes/`.
 GLM through the `ask_glm` tool on 2026-12-24, vote X through the shared queue (answer: `voteX_glm.answer`).
 
 | id | question | Claude | GLM | codex | result |
@@ -503,6 +508,17 @@ GLM through the `ask_glm` tool on 2026-12-24, vote X through the shared queue (a
 | Y7 | float32 against float64, all outputs of the interfaces at the default: 1e-5 absolute | a | a | a | a |
 | Y8 | ceilings of the recorded gaps: 0.027, 0.023, 0.19, 1.0, 0.00251 for the five fields: (a) as listed, (b) also pin the ramp of the fourth inside its band | a | a | b | a, with codex's addition adopted: the ceiling 1.0 cannot show a changed ramp, so the continuity test compares it with the cubic at one inner point, to the 1e-12 of X3. Extended after codex D5 (author agreed): ceilings over all arrays 0.045, 0.023, 0.98, 1.0, 0.00251 and 3e-10 for the scattering moments under the ramp of 1e-9, all numbers of the switch table rounded up |
 | Y9 | NaN orography at the default: (a) no plumes, as ICON, (b) NaN | a | a | a | a |
+| Y10 | interfaces on nine edge dates against the kernels with ICON's weights: 1e-11 relative, 1e-15 absolute for the optical depth of a level: (a) keep | a | a | a | a |
+| Y11 | background-factor test: closed formula to 1e-12 relative, plume column above 0.1: (a) keep | a | a | a | a |
+| Y12 | gradient of the whole interfaces: output weights uniform in [1, 2] from seed 1, heights in units of 100 m, each input's gradient above 1e-6 somewhere: (a) keep | a | b (1e-5) | a | a: the bound only says that the input is connected; the derivative itself is compared with finite differences |
+| Y13 | gradient through reused AES factors equals the direct one to 1e-12 relative; columns 24-35 only: (a) keep | a | a | a | a |
+| Y14 | optical-depth threshold: exact equality at the smallest normal number and one unit above it: (a) keep | a | a | a | a |
+| Y15 | float32 gradient of a high column (levels from 11.9 km up): finite and non-zero, no value compared: (a) keep | a | a | a | a |
+| Y16 | rejected widths -0.01, NaN, infinity, True, 1e-30 at the four functions that take them: (a) keep | a | a | a | a |
+| Y17 | the test file runs two of the nine mutants of `compare_port.py`, the comparison job all nine; time limit 1800 s: (a) keep | a | a | a | a |
+| Y18 | years without plumes tried: 1850, 1849, 1700; a table of 50 years must stop at 1900: (a) keep | a | a | a | a |
+| Y19 | oracle fixtures: random columns from seed 20261223, background optics from seed 1850 with the ranges stated under Fixture design: (a) keep | a | a | a | a |
+| Y20 | ceilings over all arrays of a switch: 0.045, 0.023, 0.98, 1.0, 0.00251, and 3e-10 for the scattering moments: (a) keep | a | b (1.01 for the threshold) | a | a: the gap in the albedo cannot exceed 1, so this ceiling says nothing (as under Y8); the ramp is pinned by the continuity test |
 
 ## Review findings and what was measured
 
@@ -613,6 +629,8 @@ Prompts and answers: `reviewD<round>_*` and `glm_D<round>_*` in the log director
 | codex D7 3 | the asymmetry is ramped on the scattering depth, the docstring said optical depth | confirmed; reworded |
 | codex D7 4 | the rule checks of that commit were still running when the log was read | finished since: job 11937337, `1 failed, 15526 passed, 4 skipped`, the failure of `origin/main` |
 | GLM D3 (`reviewD3G_glm.answer`, commit 18b3ec1f29: SHIP) 1, 2 | an infinite height at an infinite orography; the background weight not compared in the test of the short table | neither state nor defect plausible, as GLM says; no change |
+| GLM D4 (`reviewD4G_glm.answer`, commit 274712fb35: SHIP) | no findings | - |
+| author of stage D, before the final round | settings of the tests added since round 1 (tolerances, bounds, seeds, probe points) had no vote of all three; "bitwise" stood without its conditions in three docstrings; `tests/unit/test_param_collector.py` had not been run | votes Y10 to Y20; docstrings completed and the difference as shipped measured (2.8e-13); the collector test is under HANDOFF |
 | author of stage D | illegal widths were tested at one of the four functions that check them; the output type in float32 was not tested; nor a table with fewer years, where JAX would clamp the index | all added |
 
 ## OPEN FOR COORDINATOR
@@ -636,7 +654,7 @@ Prompts and answers: `reviewD<round>_*` and `glm_D<round>_*` in the log director
 
 ## Choices
 
-Stages B, C and D: every choice is in the vote tables H, S, W, X, Y and Z; UNASKED: none. Stage A:
+Stages B, C and D: every choice is in the vote tables H, S, W, X, Y (Y1 to Y20) and Z; UNASKED: none. Stage A:
 
 Every choice below was made while implementing the voted design and then put to the vote
 (`voteG_prompt.md`, `voteG_codex.out`, job 11922697). VOTED: D1-D11, F1-F6, G1-G7.
@@ -665,7 +683,11 @@ hardening of the oracle job, the file name `prepare.py`) were put to the vote in
 - Stage D: review rounds in the table "Stage D". `verdicts.txt` in the log directory names the reviewed head, the codex
   job, the answers of both reviewers and the proof jobs of that head (port against the oracle with nine mutants, oracle
   rebuild, both test files, rule checks). GLM only through the shared queue (brief section 10).
-- `test_no_formula_reimpl[exner_potential_temperature]` is the one red rule check. It fails on `origin/main` alike: job
+- `tests/test_no_formula_reimpl.py::test_no_canonical_formula_reimpl[exner_potential_temperature]` is the one red rule check. It fails on `origin/main` alike: job
   11933070 on main at 8860508de7, `1 failed, 28 passed`, naming `dcmip2008/inertio_gravity_3_2.py` and
   `dcmip2012/gravity_wave_3_1.py`, which this branch does not touch.
+- Three tests of `tests/unit/test_param_collector.py` (`test_spec_modules_matches_gate_annotated_set`, `test_seeded_values_recover_defaults`,
+  `test_as_dict_respects_declared_finite_bounds`) fail on this branch (job 11937552, `3 failed, 33 passed`). They come from the branch's old base
+  5aee8e3658 and are green once the branch is merged with main fce314a316 (throwaway merge of 274712fb35, job 11937601, `45 passed`).
+- The last review round is on the last commit, so its result cannot stand in this file: `verdicts.txt` and the pull request have it.
 - Next: stage E, an independent audit; then the coordinator merges. OPEN FOR COORDINATOR: items 1-6 above.
