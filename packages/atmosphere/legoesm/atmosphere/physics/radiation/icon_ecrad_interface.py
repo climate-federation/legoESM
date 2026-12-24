@@ -481,7 +481,7 @@ def transmissivity_in_band(weights, tr_band, cosmu0, mask):
     mu = jnp.where(mask, cosmu0, 1.0)
     tr_wgt = jnp.zeros_like(cosmu0)
     for band, weight in zip(*weights, strict=True):
-        tr_wgt = tr_wgt + weight * tr_band[:, band] / mu
+        tr_wgt = tr_wgt + stable_div(weight * tr_band[:, band], mu)
     return jnp.where(mask, tr_wgt, 0.0)
 
 
@@ -496,13 +496,13 @@ def ecrad_store_fluxes(cfg: IconEcradInterfaceConfig, flux, *, cosmu0, cosmu0mas
     mu = jnp.where(cosmu0mask, cosmu0, 1.0)
 
     def lit(x):
-        return jnp.where(cosmu0mask, x / mu, 0.0)
+        return jnp.where(cosmu0mask, stable_div(x, mu), 0.0)
 
     sw_dn, sw_up, lw_dn, lw_up = (flux[k] for k in ("sw_dn", "sw_up", "lw_dn", "lw_up"))
     sw_dn_clear, sw_up_clear, lw_dn_clear, lw_up_clear = (
         flux[k] for k in ("sw_dn_clear", "sw_up_clear", "lw_dn_clear", "lw_up_clear"))
     out = dict(
-        trsolall=jnp.where(cosmu0mask[:, None], (sw_dn - sw_up) / mu[:, None], 0.0),
+        trsolall=jnp.where(cosmu0mask[:, None], stable_div(sw_dn - sw_up, mu[:, None]), 0.0),
         lwflxall=lw_dn - lw_up,
         lwflx_up_sfc_rs=lw_up[:, -1],
         lwflxclr_sfc=lw_dn_clear[:, -1] - lw_up_clear[:, -1],

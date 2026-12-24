@@ -250,6 +250,22 @@ def test_single_precision_state_stays_single_with_finite_gradients(case, kernel)
     assert all(np.isfinite(v).all() for v in g.values())
 
 
+def test_grazing_sun_has_finite_derivatives_in_single_precision():
+    """cosmu0 = 2**-70: every transmissivity is 1, its derivative -2**70 is a float32 number, 1 / cosmu0**2 is not."""
+    mu, two = jnp.array([2.0**-70], jnp.float32), jnp.ones((1, 2), jnp.float32)
+    flux = {k: two * (0.0 if "up" in k or k == "sw_dn_direct" else 2.0**-70) for k in cp.FLUX}
+    flux.update(sw_up=two * 2.0**-70 * jnp.array([1.0, 0.0], jnp.float32), sw_dn_surf_band=two[:, :1] * 2.0**-70,
+                sw_dn_direct_surf_band=two[:, :1] * 0.0)
+
+    def f(mu):
+        out = iei.ecrad_store_fluxes(iei.IconEcradInterfaceConfig(), flux, cosmu0=mu, cosmu0mask=mu > 0.0, zsct=1.0,
+                                     **dict.fromkeys(("nir_weights", "vis_weights", "par_weights"), ((0,), (1.0,))))
+        return jnp.stack([out["trsolall"][0, 1], out["trsol_up_toa"][0], out["trsol_dn_sfc_diff"][0], out["trsol_nir_sfc"][0]])
+    np.testing.assert_array_equal(f(mu), np.ones(4))
+    for jac in (jax.jacrev, jax.jacfwd):
+        np.testing.assert_array_equal(jac(f)(mu)[:, 0], np.full(4, -(2.0**70)))
+
+
 def test_tegen_and_gas_keep_single_precision():
     q = [jnp.full((1, 2), 1e-3, jnp.float32)] * 5
     tables = [np.full((3, 5), v, np.float32) for v in (0.2, 0.5, 0.7)]

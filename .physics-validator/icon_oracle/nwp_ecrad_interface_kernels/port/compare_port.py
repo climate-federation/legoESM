@@ -62,8 +62,8 @@ MUTANTS = {
     "clouds": ("_G_PER_KG / clc_in * pres / temp / consts", "_G_PER_KG * pres / clc_in / temp / consts"),
     "gas": ("(1.0 - (zx_d / zx_m) * _tanh(_log(pres / xp[1]) / xp[2])) * zx_m",
             "zx_m - zx_d * _tanh(_log(pres / xp[1]) / xp[2])"),
-    "store_fluxes": ("tr_wgt = tr_wgt + weight * tr_band[:, band] / mu",
-                     "tr_wgt = tr_wgt + weight * (tr_band[:, band] / mu)"),
+    "store_fluxes": ("tr_wgt = tr_wgt + stable_div(weight * tr_band[:, band], mu)",
+                     "tr_wgt = tr_wgt + weight * stable_div(tr_band[:, band], mu)"),
     "add_3d": ("ccran = c + zcloud - c * zcloud", "ccran = c + (zcloud - c * zcloud)"),
     "tegen": ("ssa_sw=stable_div(tau_sca, tau_abs + tau_sca)", "ssa_sw=1.0 / (1.0 + tau_abs / tau_sca)"),
 }
