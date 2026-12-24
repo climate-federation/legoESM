@@ -51,7 +51,7 @@ SSO_GRIDS = {"l90_default": (90, 75000.0, 1.8), "l90_strong": (90, 75000.0, 1.8)
              "l60_enhanced": (60, 30000.0, 1.5)}   # sso_cosmo/run_oracle.py fixture grids (ke, top [m], exponent)
 SSO_FACTORS = (1.0, 8.0)             # raw banked tendency x factor (8: the 0.05 cap binds below 20 km)
 TB_SETS = ("N40_L32", "N40_L137", "N40_STRESS")
-N_SITES = 38                         # census sites; any other count fails the job (an empty census cannot pass)
+N_SITES = 43                         # census sites; any other count fails the job (an empty census cannot pass)
 CLD_SETS = {"koe_base": ("cc_tot", "qv_tot", "qc_tot", "qi_tot", 1), "koe_base_k5": ("cc_tot", "qv_tot", "qc_tot", "qi_tot", 5),
             "cosmo_base": ("zclc", "zwv", "zclwc", "zciwc", 3), "simple_gridscale": ("cc_tot", "qv_tot", "qc_tot", "qi_tot", 1)}
 
@@ -340,9 +340,11 @@ TIE = (-0.005, 0.0, 0.005)           # relative offset around a MIN / MAX tie (b
 
 def band_conv_post(c, L=8):
     """Columns INSIDE the smoothing bands of the JAX port's default (votes C2-C4, C8, C11, C13), one switch
-    site per group of three columns, every other switch far from its threshold.  Groups: 0 tendency gate
+    site per group of three columns, no other switch inside its band.  Groups: 0 tendency gate
     (band 1e-12 kg m-3 s-1), 1 MIN(1, .) and 2 MAX(0, .) of wfac, 3 T(mtop_con), 4 T(k950), 5 t_2m, 6 MIN(1, .)
-    of convfac, 7 wind-speed difference, 8 MIN(1, 0.5 z_ddspeed), 9 running maxima; column 30 calm, 31 neutral."""
+    of convfac, 7 wind-speed difference, 8 MIN(1, 0.5 z_ddspeed), 9 the three running maxima together (separate
+    inputs and outputs).  Column 30 (calm) and 31 (neutral) are in no band.  Outside groups 7 and 8 the winds at
+    850 and 950 hPa are equal, so the gust's MAX(0, .) sits on its threshold, where both forms give 0."""
     n, tice, tmelt = 32, c["ticeini"], c["tmelt"]
     T, u = np.full((n, L), 250.0), np.full((n, L), 5.0)
     T[:, 1], T[:, L - 1] = 270.0, 270.0                  # mtop_con = 2 warm, k950 = nlev below freezing
@@ -381,7 +383,8 @@ def _band_cld(qv, qc, qi, s, fi):
 
 def band_cldcov():
     """Vapour limiter (columns 0-2: qv_tot = 0.1 qv (1 + TIE)) and the clips (columns 3-5: only 0.5, 1, 1.5 % of the
-    diagnosed condensate is available); ice fraction 0.4, 0, 1 (votes C5, C6, C13).  Levels = positions in the band."""
+    diagnosed condensate is available); ice fraction 0.4, 0, 1 (votes C5, C6, C13), so column 3 has both clips in their
+    band, 4 only the liquid one, 5 only the ice one.  Levels = positions in the band."""
     fi = np.array([0.4, 0.0, 1.0] * 2)[:, None]
     lim = np.arange(6)[:, None] < 3
     qv, qc, qi = np.where(lim, 1e-3, 1e-6), np.where(lim, 1e-4, 0.0), np.where(lim, 5e-5, 0.0)
@@ -614,18 +617,18 @@ def cmd_census(d):
             add("sso nshift_total [0, > 0]", [ns == 0, ns > 0])
             for k in ("ddt_u_sso", "ddt_v_sso"):
                 x = g(k).copy()
-                add("sso :186 top-level 0.125 |x| against ssolim(1) [below, tie, above]", _arms(np.abs(0.125 * x[:, 0]), lim[0]))
+                add(f"sso :186 {k} top-level 0.125 |x| against ssolim(1) [below, tie, above]", _arms(np.abs(0.125 * x[:, 0]), lim[0]))
                 x[:, 0] *= 0.125
-                add("sso :200 MIN(ssolim, ABS(x)) [|x| < lim, tie, |x| > lim]", _arms(np.abs(x), lim[None, :]))
-                add("sso :200 SIGN argument [x < 0, -0, +0, x > 0]", [int(np.sum(x < 0)), int(np.sum((x == 0) & np.signbit(x))),
-                                                                      int(np.sum((x == 0) & ~np.signbit(x))), int(np.sum(x > 0))])
+                add(f"sso :200 {k} MIN(ssolim, ABS(x)) [|x| < lim, tie, |x| > lim]", _arms(np.abs(x), lim[None, :]))
+                add(f"sso :200 {k} SIGN argument [x < 0, -0, +0, x > 0]",
+                    [int(np.sum(x < 0)), int(np.sum((x == 0) & np.signbit(x))), int(np.sum((x == 0) & ~np.signbit(x))), int(np.sum(x > 0))])
         elif m["entry"] == "gwd":
             for k in ("ddt_u_gwd", "ddt_v_gwd"):
                 x = g(k).copy()
                 x[:, 0] *= 0.125
-                add("gwd :272 MIN(0.05, ABS(x)) [|x| < 0.05, tie, |x| > 0.05]", _arms(np.abs(x), 0.05))
-                add("gwd :272 SIGN argument [x < 0, -0, +0, x > 0]", [int(np.sum(x < 0)), int(np.sum((x == 0) & np.signbit(x))),
-                                                                      int(np.sum((x == 0) & ~np.signbit(x))), int(np.sum(x > 0))])
+                add(f"gwd :272 {k} MIN(0.05, ABS(x)) [|x| < 0.05, tie, |x| > 0.05]", _arms(np.abs(x), 0.05))
+                add(f"gwd :272 {k} SIGN argument [x < 0, -0, +0, x > 0]",
+                    [int(np.sum(x < 0)), int(np.sum((x == 0) & np.signbit(x))), int(np.sum((x == 0) & ~np.signbit(x))), int(np.sum(x > 0))])
         elif m["entry"] == "cldcov":
             add("cldcov :231 levels above kstart_moist [none, some]", [ks == 0, ks > 0])
             qv, qc, qi = (g("tracer")[:, ks:, q] for q in (QV, QC, QI))

@@ -58,8 +58,9 @@ MUTANT_HITS = {
 }
 
 # Every switch on traced state: width field, fixture, (input, cell, unit), (output, cell, unit).
-# The cell lies inside the switch's band and outside every other band of the same column; the units
-# make the derivative of order 1.  Tracer slots: 0 qv, 1 qc, 2 qi.
+# The cell lies inside the switch's band and outside every other band of the same column (column 28: also
+# the other two running maxima, separate inputs and outputs); the units make the derivative of order 1.
+# Tracer slots: 0 qv, 1 qc, 2 qi.
 _LIM, _POS, _TK = "limiter_rel_width", "positive_part_rel_width", "temperature_width_K"
 # Gradients are taken this far (in units) from the banked cell: still inside every band, and off the
 # exact ties, where the derivative 1/2 of a hard jnp.minimum equals a central difference.
@@ -115,10 +116,10 @@ SITES = {
         ("tot_cld", (3, 1, 2), 1e-10), ("qi_tot", (3, 1), 1e-10)),
     "cldcov :555 MAX(0, qc)": (
         _POS, "cldcov_band",
-        ("tracer", (3, 1, 0), 1e-6), ("qc_tot", (3, 1), 1e-6)),
+        ("tracer", (4, 1, 0), 1e-6), ("qc_tot", (4, 1), 1e-6)),
     "cldcov :556 MAX(0, qi)": (
         _POS, "cldcov_band",
-        ("tracer", (3, 1, 0), 1e-6), ("qi_tot", (3, 1), 1e-6)),
+        ("tracer", (5, 1, 0), 1e-6), ("qi_tot", (5, 1), 1e-6)),
     "cldcov :561 qc + qi < zcldlim": (
         "presence_width", "cldcov_band_eps",
         ("tot_cld", (0, 1, 1), 1e-9), ("clc", (0, 1), 1.0)),
