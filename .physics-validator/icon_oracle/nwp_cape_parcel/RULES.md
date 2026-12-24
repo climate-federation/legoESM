@@ -382,7 +382,7 @@ stage D changed code, bank, table and tests, and repeated all of it: next sectio
 ## Evidence (stage D)
 
 Same directory and settings. All rows are on `2a4e7cd615` unless another commit is given: the code, tests, bank and table as they are now; later commits change
-the module's docstring and this file only.
+the module's docstring and this file only, since `37e99f265b` this file only.
 
 | job | what it did | decisive log lines |
 |---|---|---|
@@ -403,6 +403,7 @@ the module's docstring and this file only.
 | 11940221 | both test files with numpy's AVX-512 loops off | `INDICATOR ... = 0.350248`; `117 passed` |
 | 11940222 | the same with XLA's code for processors without AVX-512 (`--xla_cpu_max_isa=AVX2`) | `INDICATOR ... = 0.350248`; `117 passed` |
 | 11940223 | oracle built again, committed bank replayed | `RESULT compare ... banked vs ... replay_banked: BITWISE (524 arrays, all)`; `RESULT uncovered: 74 entries in 12 routines`; `ORACLE_JOB_DONE` |
+| 11940873, 11940875, 11940877 to 11940884 (`37e99f265b`) | comparison, fresh columns, both test files, broken operations, rule checks and lint again on the final docstring | the same counts as above: `752 BITWISE`, `364 BITWISE`, `52 passed`, `9`, `25`, `31 passed`, `2 of 2`, `40 of 40`, `1 failed, 15528 passed`, `RUFF_EXIT=0` |
 | 11939956 (`fd1f5680a1`) | oracle with the four new columns; wrote `smooth_bands.npz` | `case smooth_bands: 43 columns x 18 levels, one block with guards == single columns == traced build: BITWISE`; the other eight files byte for byte |
 | 11940453 (`7162910e2e`) | sizes quoted in the texts, measured again (first in 11939905, 11940099, 11940242): start levels of `alt` random_20 and the 500 hPa crossing; the ten LFC heights; a second inversion above a partial restart | `319.597` and `317.294 J/kg`; `RESULT 10 heights`; `default, CAPE CIN LFC [175.0, 137.9, 3000]` |
 
@@ -574,7 +575,7 @@ Votes of round D2: H with the review requests (`voteH_questions.md`; codex job 1
 | I1 | a second inversion above a partial restart acts on the mean of the two searches: document (A) / carry four more numbers (B) | A | A | B | A |
 | I2 | start humidity 1.05 times saturation, 80 bisection steps, an infinite derivative fails the derivative tests (A) / other (B) | A | A | A | A |
 
-I1, codex: the bias stays when the second inversion is far outside its band, and four numbers are justified. Majority: it needs a first inversion inside the band, up to 2 % above ICON's threshold; the size in codex's column is
+I1, codex: the bias stays when the second inversion is far outside its band, and four numbers are justified. Majority: it needs a first inversion inside the band, up to about 2 % above ICON's threshold; the size in codex's column is
 175 against 150 J/kg, where ICON gives 200 or 100 on the two sides of that threshold (job 11940242).
 
 G4, codex: infinities and undefined derivatives do not belong in the smooth default. They appear only where the wet bulb at 8 km is above 1.3 C and equal on two levels, and the height there is
@@ -691,12 +692,16 @@ Round D2, commit `4538744a60`. GLM (requests `nwp_cape_parcel_reviewD2a_1`, `...
 6. GLM, risk: the idle iteration rests on `thp` = 0. Comment added. GLM, nits: -999 is a flag too (added); a layer of thickness 0 (rule C8 has it); `mean` and `rescale` together (the bank has all eight flag combinations).
 
 Round D3, commit `7162910e2e`; only texts and test assertions had changed since round D2, and the text of the pull request was reviewed with them. codex (job 11940431, `reviewD3_codex.out`): **FIX**. GLM (request
-`nwp_cape_parcel_reviewD3_1`, `reviewD3_glm.txt`): **FIX**, "checks (1) and (2): clean", findings on the pull request only.
-1. codex: four jobs were listed under commits they did not run on. Those measurements were repeated on `7162910e2e` (jobs 11940452, 11940453; same numbers).
+`nwp_cape_parcel_reviewD3_1`, `reviewD3_glm.txt`): **FIX**, "checks (1) and (2): clean", findings on the pull request and one on the docstring.
+1. codex: four jobs were listed under commits they did not run on. Those measurements were repeated on `7162910e2e`: the quoted sizes with the same numbers (job 11940453), the
+   continuity of the hard form with the setup of the default's run, two lines and 381 columns, so with other examples and the same conclusion (job 11940452).
 2. codex: "a flag is never mixed with a value" is false for SWISS12, to which ICON adds a missing lifted index. Texts corrected here, in the docstring and in the pull request.
-3. codex: the band of the inversion reaches 2 % above ICON's threshold, not 1 %; the test in saturated air is not a test of the mean. Corrected.
+3. codex: the band of the inversion reaches about 2 % above ICON's threshold (0.01 of the sum of both sides), not 1 %; the test in saturated air is not a test of the mean. Corrected.
 4. GLM: the docstring did not name the heights 3000 and 6000 m among the exact tests. Added.
 5. Both, pull request: the largest size of each switch instead of the band column's, the ten LFC heights, what the 944 columns were, wording. Corrected.
+
+Round D4, commit `37e99f265b`, texts only. codex (job 11940872, `reviewD4_codex.out`): **FIX**; GLM (request `nwp_cape_parcel_reviewD4b_1`, `reviewD4_glm.txt`): **FIX**. Both: "same numbers" was wrong for the repeated continuity run;
+SWISS12 was not excepted in the pull request's test plan. codex: "about 2 %". GLM, pull request: 1 % of a comparison means 1 % of the sum of both sides; name the test file next to its count; twelve routines. All corrected.
 
 ## OPEN FOR COORDINATOR
 
