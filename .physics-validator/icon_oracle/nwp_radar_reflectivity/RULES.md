@@ -95,9 +95,9 @@ The cells are independent random numbers, not atmospheric columns: the routines 
 the call. Cells outside ICON's loop range keep it here, but the argument is INTENT(OUT), so their content is not defined
 by the language: the port is compared on the computed cells only.
 
-## Controls (job 11933273)
+## Controls (job 11933320)
 
-Log `/burg-archive/glab/users/pg2328/_icon2_build/nwp_radar_reflectivity/logs/oracle-11933273.out`, commit aff323c199:
+Log `/burg-archive/glab/users/pg2328/_icon2_build/nwp_radar_reflectivity/logs/oracle-11933320.out`, commit e1ca279b5f:
 - coverage build: `compare fix_oracle vs fix_cov: 81/81 output arrays bitwise equal -> BITWISE`;
 - init (local numbers and logicals preset: `-finit-real=snan -finit-integer=-99999 -finit-logical=true -finit-derived`):
   `81/81 output arrays bitwise equal -> BITWISE`, so these presets show no result that depends on an unset local variable (pointers and
@@ -113,7 +113,7 @@ Log `/burg-archive/glab/users/pg2328/_icon2_build/nwp_radar_reflectivity/logs/or
 - every normal run is compared with the committed bank: fixtures, five listings, and the manifest (fixture, harness, ICON file and oracle
   library hashes). A banking run (`FIRST_BANK=1`) only lists differences and ends with `ORACLE_BANKING_RUN_DONE`, not `ORACLE_JOB_DONE`. Any
   edit of the harness files therefore needs a new bank. The oracle library had the same sha256 (`dce423ef...`) in jobs 11932214,
-  11932337, 11932360, 11932444, 11932524 and 11933273 (nodes g057, g060, g210, g055, g205, g060; line `built oracle` of each log);
+  11932337, 11932360, 11932444, 11932524, 11933273 and 11933320 (nodes g057, g060, g210, g055, g205, g060, g002; line `built oracle` of each log);
 - abort arms: `no_graupel: exit 7`, `igscp_4: exit 7`, both with ICON's message `-> STOPS AS EXPECTED`.
 The fortran-support library is built with the oracle flags in every build: with default reals promoted its generic
 `real2string` is ambiguous (log `oracle-11932197.out`). It supplies message, finish and `set_acc_host_or_device` only.
@@ -125,7 +125,7 @@ T_melt. inwp_gscp 1 and 3 give the same bytes.
 
 ## Translation facts for stage B (gfortran's own expression trees, `-fdump-tree-original` of the scheme file)
 
-The dump of the oracle job is in `/burg-archive/glab/users/pg2328/_icon2_build/nwp_radar_reflectivity/out/oracle_11933273/tree/`.
+The dump of the oracle job is in `/burg-archive/glab/users/pg2328/_icon2_build/nwp_radar_reflectivity/out/oracle_11933320/tree/`.
 `banked/minmax_sites.txt` and `banked/libm_calls.txt` come from the oracle object.
 
 | id | Fortran pattern | guard | what the compiler evaluates |
@@ -246,7 +246,7 @@ Branch `feat/icon2-nwp_radar_reflectivity`; job tree `/burg-archive/glab/users/p
 `submit.sh` (pins the job tree at the pushed head and submits the oracle job; `FIRST_BANK=1` only to make a new bank) in
 `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/nwp_radar_reflectivity/`.
 
-Done: stage A. The bank comes from job 11933273. A later normal run compares itself with the committed bank:
+Done: stage A. The bank comes from job 11933320. A later normal run compares itself with the committed bank:
 @VERIFY@
 
 Next: stage B, the hard-form port.
