@@ -396,9 +396,11 @@ def _smooth_bands(icon):
             q[k] = icon.c["rdv"] * e / (P18[k] - icon.c["o_m_rdv"] * e)
             add(f"dew-point spread {what} hPa:{part}", qve=q)
 
-        # humidity floor of the wet-bulb formula: the band is centred on 1e-10
-        t = np.where(lev < 13, 255.0 + 0.8 * lev, 292.0 + 0.5 * (lev - 13))
-        add(f"humidity floor:{part}", te=t, qve=np.full(18, 1.0e-10 * (1.0 + BAND_REL * (part - 0.5))))
+        # humidity floor of the wet-bulb formula: the band is centred on 1e-10.  Air that dry has a wet-bulb temperature far
+        # below wbl, so the floor reaches the limit only through the level above it
+        t = np.where(lev < 13, 255.0 + 0.8 * lev, 288.0 + 0.5 * (lev - 13))
+        add(f"humidity floor:{part}", te=t,
+            qve=np.where(lev == 12, 1.0e-10 * (1.0 + BAND_REL * (part - 0.5)), 0.7 * icon.qsat(t, P18)))
     add("calm wind")
     fx = _p18_case(cols, labels, 32, wbl)
     fx["u"][-1], fx["v"][-1] = 0.0, 0.0
