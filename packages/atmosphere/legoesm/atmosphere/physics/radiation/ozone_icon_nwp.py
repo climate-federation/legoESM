@@ -23,15 +23,17 @@ XLA flags, glibc set-up functions) on every banked fixture.
 
 * RULE 5.  By default the thresholds of the tropopause coupling, its two level choices and the
   two MIN and one MAX are C1 switches 1 % of the threshold wide (:class:`IconOzoneConfig`); outside
-  the bands nothing changes.  Largest change in a column, relative to its ozone maximum:
+  the bands nothing changes.  Largest change in a banked column, relative to its ozone maximum:
   4.3e-2 for a fixture built to sit in the middle of the 2 km band (comparison_rel_width), 3.3e-4
-  (limiter_rel_width), 4.2e-5 (positive_part_rel_width).  Per column:
-  ``tests/atmosphere/icon_nwp_ozone_smooth_gaps.json``.  The smooth coupling is a convex combination
-  of the column's own ozone values, so it cannot make ozone negative.
+  (limiter_rel_width), 4.2e-5 (positive_part_rel_width); per column in
+  ``tests/atmosphere/icon_nwp_ozone_smooth_gaps.json``.  Among 2000 random columns with levels and
+  lapse rates crowded into the bands the largest is 2.1e-1 (``port/random_columns.py`` of the records).
+  The smooth coupling is a convex combination of the column's own ozone, so it cannot make ozone negative.
 * Level picks inside continuous piecewise interpolation stay exact: value continuous, slope jumps.
-* Where ICON has no defined result the port returns NaN: layers that touch an interface at or
-  below 1100 hPa (ICON reads an unassigned variable), and columns with a tropopause but a model top
-  below 100 hPa (ICON aborts the run).
+* Where ICON has no defined result the port returns NaN: layers that touch an interface whose pressure
+  is 1100 hPa or more (ICON reads an unassigned variable), and, with the coupling on, columns poleward
+  of 25 deg whose second level is not above the 100 hPa surface and in which ICON's (hard) search finds
+  a tropopause (ICON aborts the run).  In such a column without a tropopause ozone is left alone, as in ICON.
 * An unknown ``irad_o3``, ``itune_o3`` or ``icpl_o3_tp`` raises ValueError (ICON runs on).
 * Not ported: the dispatch ``o3_interface``, the uncalled ``o3_zl2ml`` and the deprecated GME
   climatology (``calc_o3_clim``, ``o3_par_t5``, ``legtri_vec``).
@@ -119,7 +121,7 @@ _YEAR_MINUTES = 525960.0                # 365.25 days
 _NEXT_MID_JANUARY_MINUTES = 548280.0    # (365.25 + 15.5) days
 
 # --- climatology grid (mo_o3_util.f90:1273-1295) ---
-_P_CLIM_BOTTOM_PA = 110000.0            # last half level; ozone is not defined at or below it
+_P_CLIM_BOTTOM_PA = 110000.0            # last half level; ozone is not defined from this pressure on
 _LAT_SPACING_DEG = 180.0 / 64
 _CLIM_LAT_RAD = (-90.0 + 0.5 * _LAT_SPACING_DEG + np.arange(-1, 65) * _LAT_SPACING_DEG) * _DEG2RAD
 
@@ -410,8 +412,8 @@ def _tropopause_coupling(o3, temp, pres, k850, latw, icpl_o3_tp, cfg):
     level = jnp.arange(n)
     in_search = (level >= 2) & (level < k850)
 
-    def gt(a, b, threshold):
-        return step_rel(a - b, threshold, cfg.comparison_rel_width)
+    def gt(a, b, threshold, width=cfg.comparison_rel_width):
+        return step_rel(a - b, threshold, width)
 
     dz = -_RD_OVER_GRAV * (temp[:-1] + temp[1:]) * (pres[:-1] - pres[1:]) / (pres[:-1] + pres[1:])
     dtdz = (temp[:-1] - temp[1:]) / dz
@@ -427,14 +429,18 @@ def _tropopause_coupling(o3, temp, pres, k850, latw, icpl_o3_tp, cfg):
     checked = (level >= 1) & (level[:, None] - level >= 2)
     depth = jnp.where(checked, depth, 1.0)
     gamma_scale = -_LAPSE_K_M
-    colder_above = ((1.0 - gt(depth, _WMO_DEPTH_M, _WMO_DEPTH_M))
-                    * gt(_LAPSE_K_M, (temp - temp[:, None]) / depth, gamma_scale))
-    wmo = jnp.prod(1.0 - jnp.where(checked, colder_above, 0.0), axis=1)
+
+    def candidates(width):
+        """Weight of each level as a tropopause by ICON's conditions; 0 or 1 at width 0."""
+        colder_above = ((1.0 - gt(depth, _WMO_DEPTH_M, _WMO_DEPTH_M, width))
+                        * gt(_LAPSE_K_M, (temp - temp[:, None]) / depth, gamma_scale, width))
+        wmo = jnp.prod(1.0 - jnp.where(checked, colder_above, 0.0), axis=1)
+        weight = (gt(_P_LOW_PA, pres, _P_LOW_PA, width) * gt(pres, _P_100HPA_PA, _P_100HPA_PA, width)
+                  * gt(_LAPSE_K_M, dtdz, gamma_scale, width) * gt(_above(dtdz), _LAPSE_K_M, gamma_scale, width) * wmo)
+        return jnp.where(in_search, weight, 0.0)
 
     above_100, below_375 = gt(pres, _P_100HPA_PA, _P_100HPA_PA), gt(pres, _P_LOW_PA, _P_LOW_PA)
-    candidate = (gt(_P_LOW_PA, pres, _P_LOW_PA) * above_100 * gt(_LAPSE_K_M, dtdz, gamma_scale)
-                 * gt(_above(dtdz), _LAPSE_K_M, gamma_scale) * wmo)
-    candidate = jnp.where(in_search, candidate, 0.0)
+    candidate = candidates(cfg.comparison_rel_width)
     # weight of level k as THE tropopause: the first candidate met on the way up from k850
     none_below = jax.lax.cumprod(1.0 - candidate, reverse=True)
     tropopause = candidate * jnp.concatenate((none_below[1:], jnp.ones_like(o3[:1])))
@@ -485,9 +491,10 @@ def _tropopause_coupling(o3, temp, pres, k850, latw, icpl_o3_tp, cfg):
         up = above_100 * jnp.sum(w * o3_source[:, None], axis=0)
     w_down = in_range * jnp.sum(jnp.where(ktp_below.T, wfac[:, None], 0.0), axis=0)
     out = (1.0 - (w_up + w_down)) * o3 + (up + w_down * o3_375)
-    # ICON stops the run here: tropopause found, no 100 hPa level (vote V19)
-    found = (latw > 0.0) & (jnp.sum(tropopause) > 0.0)
-    return jnp.where(found & (first < 2), jnp.nan, out)
+    # No 100 hPa level: ICON stops the run if its own search finds a tropopause (NaN here, votes V19, V38)
+    # and leaves ozone alone if not.
+    stops = (latw > 0.0) & (candidates(0.0) > 0.0).any()
+    return jnp.where(first < 2, jnp.where(stops, jnp.nan, o3), out)
 
 
 def calc_o3_gems(zo3, tuning, pres_ifc, dpres_mc, pres, temp, k850, lat, *, icpl_o3_tp,
@@ -500,8 +507,8 @@ def calc_o3_gems(zo3, tuning, pres_ifc, dpres_mc, pres, temp, k850, lat, *, icpl
     highest level less than 1457.235199 m above ground, at least 2;
     ``lat`` (ncol,) [rad].  ``icpl_o3_tp``: 0 off, 1 or 2 ICON's two coupling variants.
 
-    NaN where ICON's own result is not defined: layers touching an interface at or below
-    1100 hPa (vote V18), columns with a tropopause but no 100 hPa level (vote V19)."""
+    NaN where ICON's own result is not defined: layers touching an interface whose pressure is
+    1100 hPa or more (vote V18), columns with a tropopause but no 100 hPa level (votes V19, V38)."""
     if icpl_o3_tp not in _ICPL_O3_TP:
         raise ValueError(f"icpl_o3_tp must be one of {_ICPL_O3_TP}, got {icpl_o3_tp!r}")
     for name, width in cfg._asdict().items():

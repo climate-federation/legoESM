@@ -5,8 +5,10 @@ the tropopause coupling, many lapse rates next to -2 K/km.  Not banked; the gene
         python random_columns.py LIBORACLE.SO
 
 compares the port at the hard limit with the compiled ICON routine on 2000 of them, bitwise
-(LIBORACLE.SO: build/oracle of the oracle job).  tests/atmosphere/test_icon_nwp_ozone_oracle.py uses
-``columns`` for the sign of ozone and the weights of the smooth coupling.
+(LIBORACLE.SO: build/oracle of the oracle job); then 400 columns without a 100 hPa level, handed to
+ICON one at a time: the port must be NaN where ICON calls finish and bitwise equal elsewhere, at the
+hard limit and at the default widths.  tests/atmosphere/test_icon_nwp_ozone_oracle.py uses ``columns``
+for the weights of the smooth coupling.
 """
 import importlib.util
 import sys
@@ -21,10 +23,11 @@ KEYS = ("pres_ifc", "dpres_mc", "pres", "temp", "k850")
 CASES = ((79, 2, 1, 5), (79, 2, 2, 5), (7, 1, 1, 0), (97, 3, 2, 7), (9, 0, 2, 3))
 
 
-def columns(n, seed, nlev=50):
+def columns(n, seed, nlev=50, low_top=False):
     """``n`` columns of ``nlev`` levels, top first, surface pressure 500 to 1085 hPa.  The top two and
     the lowest four levels are fixed, so a 100 hPa level always exists and ``dtdz(nlev)``, which ICON
-    leaves unassigned, is never read."""
+    leaves unassigned, is never read.  ``low_top``: pressures squeezed below the 100 hPa level, in
+    every second column but for the top one, so that ICON's search for it fails."""
     rng = np.random.default_rng(seed)
     ps = rng.uniform(50000.0, 108500.0, (n, 1))
     near = [t * (1.0 + rng.uniform(-0.005, 0.015, (n, 2))) for t in (10000.0, 22500.0, 37500.0)]
@@ -33,6 +36,9 @@ def columns(n, seed, nlev=50):
     fixed = [np.full((n, 1), 20.0), np.full((n, 1), 60.0), ps * np.array([0.9, 0.93, 0.96, 0.99])]
     rest = np.exp(rng.uniform(np.log(100.0), np.log(0.9 * ps), (n, nlev - 20)))
     pres = np.sort(np.concatenate([*near, start, pairs, *fixed, rest], axis=1), axis=1)
+    if low_top:
+        pres = 10050.0 + pres * (1.0 - 10050.0 / ps)
+        pres[::2, 0] = 9000.0
     pres_ifc = np.concatenate((np.zeros((n, 1)), np.sqrt(pres[:, :-1] * pres[:, 1:]), ps), axis=1)
     # dT/dz: about -6 K/km below a random pressure, about +1 K/km above, one in six next to -2 K/km
     rate = np.where(pres[:, 1:] > rng.uniform(9000.0, 40000.0, (n, 1)), rng.normal(-6e-3, 2e-3, (n, nlev - 1)),
@@ -47,8 +53,8 @@ def columns(n, seed, nlev=50):
         temp[:, k] = np.maximum(temp[:, k + 1] * growth[:, k], 150.0)
     return dict(pres_ifc=pres_ifc, dpres_mc=np.diff(pres_ifc), pres=pres, temp=temp,
                 k850=(np.argmax(pres > 0.84 * ps, axis=1) + 1).astype(np.int32),
-                lat=np.arcsin(rng.uniform(-1.0, 1.0, n)), lon=np.zeros(n), vct_a=75000.0 * np.linspace(1.0, 0.0, nlev + 1) ** 2,
-                lat_scm=0.0, lon_scm=0.0)
+                lat=np.arcsin(rng.uniform(-1.0, 1.0, n)), lon=np.zeros(n), lat_scm=0.0, lon_scm=0.0,
+                vct_a=75000.0 * np.linspace(1.0, 0.0, nlev + 1) ** 2)
 
 
 def _load(name, path):
@@ -80,10 +86,27 @@ def main():
         gap = np.abs(soft - hard).max(axis=1) / hard.max(axis=1)
         ok = nfinish == 0 and same.all() and cp.bitwise(hard, np.ascontiguousarray(ref))
         bad += not ok
-        print(f"RESULT irad_o3 {irad} itune_o3 {itune} icpl_o3_tp {icpl}: {int(same.sum())}/{same.size} columns bitwise, "
-              f"finish count {nfinish}, coupling acts in {int((ref != free).any(axis=1).sum())} columns, "
+        print(f"RESULT irad_o3 {irad} itune_o3 {itune} icpl_o3_tp {icpl}: {int(same.sum())}/{same.size} columns "
+              f"bitwise, finish count {nfinish}, coupling acts in {int((ref != free).any(axis=1).sum())} columns, "
               f"least ozone ICON {ref.min():.3e} default {soft.min():.3e}, "
               f"default differs in {int((gap > 0).sum())} columns, at most {gap.max():.2e} of the column maximum")
+    # no 100 hPa level; irad_o3 = 9: no increment, so the default widths do not touch uncoupled ozone
+    fx, date = columns(400, 9, low_top=True), ro.fixtures.DATES[5]
+    it, fac, shape, maxinc = ro.tune(lib, 9, 0, fx["vct_a"], fx["lat"])
+    tuning = port.ozone_tuning_setup(9, 0, fx["vct_a"], fx["lat"])
+    zo3 = port.climatology_ozone_columns(port.climatology_ozone_table(9, 0, *(int(x) for x in date[1:5])), fx["lat"])
+    for icpl in (1, 2):
+        ref = np.empty_like(fx["pres"])
+        for c in range(len(ref)):
+            one = {k: v[c:c + 1] if k in KEYS or k in ("lat", "lon") else v for k, v in fx.items()}
+            o3, nfinish = ro.gems(lib, one, date, 9, it, icpl, 0, fac, shape[c:c + 1], maxinc)
+            ref[c] = np.nan if nfinish else o3[0]
+        for label, cfg in (("hard limit", cp.hard(port)), ("default widths", port.IconOzoneConfig())):
+            o3 = np.asarray(kernel(zo3, tuning, *(fx[k] for k in KEYS), fx["lat"], icpl_o3_tp=icpl, cfg=cfg))
+            same = ((o3 == ref) | (np.isnan(o3) & np.isnan(ref))).all(axis=1)
+            bad += not same.all()
+            print(f"RESULT no 100 hPa level, icpl_o3_tp {icpl}, {label}: ICON aborts in "
+                  f"{int(np.isnan(ref[:, 0]).sum())} of {same.size} columns, port the same (NaN there, bitwise elsewhere) in {int(same.sum())}")
     print(f"RESULT random columns: {'BITWISE' if bad == 0 else f'{bad} cases differ'}")
     return 1 if bad else 0
 

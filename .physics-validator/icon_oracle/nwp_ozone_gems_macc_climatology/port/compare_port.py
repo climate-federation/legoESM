@@ -8,11 +8,12 @@ set-up's sin/cos/pow are glibc's (``math``), as in the compiled code; ``--numpy-
 The two set-up cases with an irad_o3 that has no table climatology must be refused by the port
 (counted apart from the arrays).  Of ICON's time weights the month labels 1..12 and the years are not
 compared: the port does not compute them, o3_timeint does not read them.
-In the cases ICON aborts in there is no ICON ozone.  ICON's search, its loops written out in
-``icon_search``, says what the port must return: NaN in exactly the columns with a tropopause but no
-100 hPa level, the banked ozone without coupling in the columns without a tropopause, and any finite
-ozone (no reference) in columns with both.  ``--mutants`` plants one-site faults (MUTANTS) in the port's source, one at a time,
-and requires every one of them to break a comparison that is bitwise without it.
+In the cases ICON aborts in there is no ICON ozone; they are counted apart (ABORTED).  ICON's search,
+its loops written out in ``icon_search``, says what the port must return: NaN in exactly the columns
+with a tropopause but no 100 hPa level, the banked ozone without coupling in the columns without a
+tropopause.  Columns with both have no reference; they are not compared (random_columns.py compares
+such cases with ICON column by column).  ``--mutants`` plants one-site faults (MUTANTS) in the port's
+source, one at a time, and requires every one of them to break a comparison that is bitwise without it.
 """
 import argparse
 import math
@@ -26,6 +27,7 @@ from legoesm.atmosphere.physics.radiation import ozone_icon_nwp as PORT
 
 from legoesm import constants
 
+ABORTED = "o3 (ICON aborts)"
 # name -> (text of the port, replacement); each site occurs exactly once
 MUTANTS = {
     "month_29_february": ("idy = 27 if idy == 28 else idy", "idy = idy"),
@@ -123,12 +125,10 @@ def gems_family(port, z, cfg):
         if z["out_nfinish"][c]:
             free = (z["case_icpl_o3_tp"] == 0) & (z["case_date"] == z["case_date"][c]).all(axis=1)
             tropopause, level_100 = icon_search(z)
-            stop, coupled = tropopause & ~level_100, tropopause & level_100
-            if not stop.any() or free.sum() != 1 or not np.isfinite(o3[coupled]).all():
-                raise SystemExit(f"{name}: no reference, or non-finite ozone in a coupled column")
-            ref = np.where(stop[:, None], np.nan, z["out_o3"][free][0])
-            ref[coupled] = o3[coupled]
-            out[f"{name}/o3 (ICON aborts)"] = (o3, ref)
+            stop, known = tropopause & ~level_100, ~(tropopause & level_100)
+            if not stop.any() or free.sum() != 1:
+                raise SystemExit(f"{name}: no reference")
+            out[f"{name}/{ABORTED}"] = (o3[known], np.where(stop[:, None], np.nan, z["out_o3"][free][0])[known])
         else:
             out[f"{name}/o3"] = (o3, z["out_o3"][c])
         out.update(tuning_pairs(name, tuning, z, c))
@@ -185,12 +185,16 @@ def bitwise(got, ref):
 
 
 def compare(port, directory, report=True):
-    """(number of bitwise arrays, number of arrays)."""
-    cfg, good, total = hard(port), 0, 0
+    """[bitwise arrays, arrays, aborted cases as expected, aborted cases]."""
+    cfg, count = hard(port), np.zeros(4, int)
     for name, family in FAMILIES.items():
         pairs = family(port, load(directory, name), cfg)
         bad = {k: v for k, v in pairs.items() if not bitwise(*v)}
-        good, total = good + len(pairs) - len(bad), total + len(pairs)
+        aborted = [k for k in pairs if k.endswith(ABORTED)]
+        wrong = len(set(aborted) & bad.keys())
+        arrays = len(pairs) - len(aborted)
+        same = arrays - len(bad) + wrong
+        count += (same, arrays, len(aborted) - wrong, len(aborted))
         if report:
             for k, (got, ref) in bad.items():
                 got, ref = np.asarray(got, np.float64), np.asarray(ref, np.float64)
@@ -198,8 +202,9 @@ def compare(port, directory, report=True):
                 gap = np.abs(got - ref).max() if got.shape == ref.shape else np.nan
                 print(f"DIFF {name}/{k}: {len(where)} elements, max abs {gap:.3e} (max|ICON| {np.abs(ref).max():.3e}), "
                       f"first at {tuple(where[0]) if len(where) else 'dtype'}")
-            print(f"RESULT {name}: {len(pairs) - len(bad)}/{len(pairs)} arrays bitwise")
-    return good, total
+            print(f"RESULT {name}: {same}/{arrays} arrays bitwise"
+                  + (f", {len(aborted) - wrong}/{len(aborted)} aborted cases as expected" if aborted else ""))
+    return count.tolist()
 
 
 def main():
@@ -209,17 +214,18 @@ def main():
     ap.add_argument("--mutants", action="store_true")
     a = ap.parse_args()
     libm = (lambda port: port) if a.numpy_libm else glibc_libm
-    good, total = compare(libm(PORT), a.banked)
-    print(f"RESULT hard port: {good}/{total} arrays bitwise")
-    if a.mutants and good == total:
+    good, total, right, aborted = compare(libm(PORT), a.banked)
+    print(f"RESULT hard port: {good}/{total} arrays bitwise, {right}/{aborted} aborted cases as expected")
+    ok = good == total and right == aborted
+    if a.mutants and ok:
         alive = []
         for name in MUTANTS:
-            good, total = compare(libm(mutant(name)), a.banked, report=False)
+            good, total, _, _ = compare(libm(mutant(name)), a.banked, report=False)
             print(f"RESULT mutant {name}: {total - good} of {total} arrays differ")
             alive += [name] if good == total else []
         print(f"RESULT mutants: {len(MUTANTS) - len(alive)}/{len(MUTANTS)} rejected; not rejected: {alive or 'none'}")
         return 1 if alive else 0
-    return 0 if good == total else 1
+    return 0 if ok else 1
 
 
 if __name__ == "__main__":

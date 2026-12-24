@@ -46,7 +46,7 @@ def test_hard_limit_is_bitwise_icon_and_planted_faults_are_rejected():
     r = subprocess.run([sys.executable, str(PV / "port" / "compare_port.py"), str(BANK), "--mutants"],
                        env=env, capture_output=True, text=True)
     assert r.returncode == 0, r.stdout[-3000:] + r.stderr[-3000:]
-    assert "RESULT hard port: 345/345 arrays bitwise" in r.stdout
+    assert "RESULT hard port: 343/343 arrays bitwise, 2/2 aborted cases as expected" in r.stdout
     assert f"RESULT mutants: {len(cp.MUTANTS)}/{len(cp.MUTANTS)} rejected" in r.stdout
 
 
@@ -104,8 +104,8 @@ def test_default_gap_per_column_is_the_recorded_one(icon_gaps, field):
 @pytest.mark.parametrize("band", BANDS)
 def test_every_switch_has_a_recorded_gap_and_a_gradient(band):
     """Each ``gems_bands`` column holds one switch in the middle of its band."""
-    field = {"sharpness_start": "positive_part_rel_width", "sharpness_full": "limiter_rel_width"}.get(
-        band, "comparison_rel_width")
+    field = {"sharpness_start": "positive_part_rel_width", "sharpness_full": "limiter_rel_width",
+             "weight_100": "limiter_rel_width"}.get(band, "comparison_rel_width")
     col = BANDS.index(band)
     live = [c for c in VARIANTS.values() if str(col) in GAPS[field].get(f"gems_bands/{c}", {})]
     assert live                                 # some switches belong to one coupling variant only
@@ -178,11 +178,13 @@ def test_smooth_coupling_of_random_columns():
 
 
 def test_ozone_is_positive_for_every_table():
-    """20 thin layers in each climatology layer, every option pair, the 12 months, all table latitudes."""
+    """20 thin layers in each climatology layer, all table latitudes, the 12 months, every table the
+    options give (``itune_o3`` acts on the tables of 79 and 97 only)."""
     half = oz.load_icon_ozone_tables()["zpresh"]
-    p = (half[:-1, None] + np.diff(half)[:, None] * np.arange(20) / 20.0).ravel()[None]
+    p = (half[:-1, None] + np.diff(half)[:, None] * np.arange(20) / 20.0).ravel()
+    p = np.append(p, np.nextafter(half[-1], 0.0))[None]
     kernel = jax.jit(oz.ozone_above_interfaces)
-    for irad, itune in [(7, 0), (9, 0), *((i, t) for i in (79, 97) for t in range(5))]:
+    for irad, itune in [(7, 0), (9, 0), (10, 0), *((i, t) for i in (79, 97) for t in range(5))]:
         for month in range(1, 13):
             table = oz.climatology_ozone_table(irad, itune, month, 15, 0, 0)
             layers = np.diff(np.asarray(kernel(table, np.repeat(p, len(table), axis=0))), axis=1)
@@ -273,15 +275,25 @@ def test_nan_exactly_where_icon_has_no_result(cfg):
         o3 = np.asarray(oz.calc_o3_gems(zo3, tuning, *cp.gems_state(z), z["lat"], icpl_o3_tp=icpl, cfg=cfg))
         np.testing.assert_array_equal(np.isnan(o3), z["pres_ifc"][:, 1:] >= 110000.0)
         assert np.isnan(o3).any()
-    # a tropopause but no 100 hPa level (vote V19): NaN columns only there, and only with the coupling on
+    # a tropopause in ICON's search but no 100 hPa level (votes V19, V38): whole columns, with the coupling on
     z = cp.load(BANK, "gems_low_top")
     zo3, tuning, lat = cp.gems_inputs(oz, z, 0)
-    nan = [np.isnan(np.asarray(oz.calc_o3_gems(zo3, tuning, *cp.gems_state(z), lat, icpl_o3_tp=i, cfg=cfg)))
-           for i in (0, 1, 2)]
-    assert not nan[0].any()
-    for n in nan[1:]:
-        assert n.any() and (n.all(axis=1) == n.any(axis=1)).all()
-        assert not n[np.abs(np.rad2deg(lat)) <= 25.0].any()
+    tropopause, level_100 = cp.icon_search(z)
+    stops = tropopause & ~level_100
+    assert stops.any() and not stops.all()
+    for icpl in (0, 1, 2):
+        o3 = np.asarray(oz.calc_o3_gems(zo3, tuning, *cp.gems_state(z), lat, icpl_o3_tp=icpl, cfg=cfg))
+        np.testing.assert_array_equal(np.isnan(o3), np.repeat((stops & (icpl > 0))[:, None], o3.shape[1], axis=1))
+
+
+@pytest.mark.parametrize("icpl", [1, 2])
+def test_rejected_tropopause_without_a_100_hpa_level_leaves_ozone_alone(icpl):
+    """ICON's 2 km check rejects the only candidate by less than the smoothing band (codex review of 46ddb3b114)."""
+    pres = jnp.arange(11000.0, 18000.0, 1000.0)
+    temp, o3 = jnp.array([218.0, 218.01, 220.0, 220.0, 230.0, 240.0, 250.0]), jnp.geomspace(1e-5, 1e-8, 7)
+    for t, out in ((temp, o3), (temp.at[1].set(219.0), jnp.full(7, jnp.nan))):      # rejected; accepted, ICON aborts
+        for cfg in (DEFAULT, HARD):
+            np.testing.assert_array_equal(oz._tropopause_coupling(o3, t, pres, 5, 1.0, icpl, cfg), out)
 
 
 def test_unknown_options_raise():

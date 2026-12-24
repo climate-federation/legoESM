@@ -257,6 +257,15 @@ def gems_bands():
         if not 22500.0 * 1.01 < c["pres"][k] < 37500.0 * 0.99:
             raise SystemExit(f"gems_bands: {name} left the pressure range of the shift")
         add(name, c, side * (c["pres"][k] - c["pres"][j] - 12500.0), 12500.0)
+    # variant 2, source below 100 hPa: the 100 hPa weight at its bound 1 (the level above 100 hPa is
+    # 0.05 % of the layer away from it)
+    c = base("low")
+    k = tropopause(c)
+    j = nearest(c, lambda p: p / 10000.0 - 1.0, range(2, k))
+    scale(c, 10000.0 / (c["pres"][j] + 5e-4 * (c["pres"][j + 1] - c["pres"][j])))
+    if not 22500.0 * 1.01 < c["pres"][k] < 37500.0 * 0.99:
+        raise SystemExit("gems_bands: weight_100 left the pressure range of the shift")
+    add("weight_100", c, (c["pres"][j + 1] - 10000.0) / (c["pres"][j + 1] - c["pres"][j]) - 1.0 + half, 1.0)
     fx = {k: np.stack([c[k] for c in cols]) for k in cols[0]}
     cases = [("d05_79_2_1", 5, 79, 2, 1, 0), ("d05_79_2_2", 5, 79, 2, 2, 0)]
     return dict(fx, vct_a=half_heights(NLEV, ZTOP), band=np.array(names), cases=cases, lat_scm=0.0, lon_scm=0.0)
