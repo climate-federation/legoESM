@@ -22,7 +22,7 @@ test (test_cells_icon_does_not_write_keep_the_callers_values).
 Index arguments of the fixtures are ICON's 1-based inclusive ones; they are converted here to the
 port's 0-based, end-exclusive ones (kc_inv: minus 1).
 The three routines of the same Fortran file that icon_effective_radius.py already holds
-(cooper, demott, dust) are compared through its private functions at the hard limit (vote B12).
+(cooper, demott, dust) are compared through its public functions at the hard limit (votes B12, D2).
 aerosol_prepare_inas_dust is not ported (ICON-ART only, RULES.md): its fixtures are listed, not compared.
 The glibc hook and the difference statistics are the AES graupel harness's, reused.
 Verdict lines start with RESULT; bitwise = identical bytes except cells where both sides are
@@ -44,6 +44,7 @@ import jax.numpy as jnp  # noqa: E402
 
 from legoesm.atmosphere.physics.microphysics import icon_aerosol_cloud_number as acn  # noqa: E402
 from legoesm.atmosphere.physics.microphysics import icon_effective_radius as ire  # noqa: E402
+from legoesm.atmosphere.physics.microphysics.icon_switches import Switches  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 _spec = importlib.util.spec_from_file_location(
@@ -152,22 +153,23 @@ def _reff_consts(widths):
     """Constants (ICON's ice call: d1_qi) and switches of the three routines icon_effective_radius.py
     holds; its widths of the same name take this port's values, its other two are not used there."""
     calc = ire.icon_init_reff_calc(1, 0, 1, has_qtot=True, reff_param=1, ncn_param=1)
-    return ire.icon_reff_constants(calc), ire._sw(dict(ire.ICON_REFF_HARD_LIMIT, **widths))
+    return ire.icon_reff_constants(calc), Switches(dict(ire.ICON_REFF_HARD_LIMIT, **widths))
 
 
 def run_cooper(n, a, s, c, tabs, widths=HARD):
     cr, _ = _reff_consts(widths)
-    return dict(znin=jax.jit(lambda t, cr: ire._cooper(cr, t))(a["t"], cr))
+    return dict(znin=jax.jit(lambda t, cr: ire.icon_ice_nucleation_cooper(cr, t))(a["t"], cr))
 
 
 def run_demott(n, a, s, c, tabs, widths=HARD):
     cr, sw = _reff_consts(widths)
-    return dict(znin=jax.jit(lambda a, cr: ire._demott(sw, cr, a["t"], a["aerncn"]))(a, cr))
+    return dict(znin=jax.jit(lambda a, cr: ire.icon_ice_nucleation_demott(sw, cr, a["t"], a["aerncn"]))(a, cr))
 
 
 def run_dust(n, a, s, c, tabs, widths=HARD):
     cr, sw = _reff_consts(widths)
-    return dict(ncn_dust=jax.jit(lambda a, cr: ire._dust(sw, cr, a["hhl"], a["hhl1"], a["aer_dust"]))(a, cr))
+    return dict(ncn_dust=jax.jit(lambda a, cr: ire.icon_ncn_from_tau_aerosol_speccnconst_dust(
+        sw, cr, a["hhl"], a["hhl1"], a["aer_dust"]))(a, cr))
 
 
 RUNNERS = {"lookupcreate": run_lookupcreate, "create2d": run_create2d, "interp4d": run_interp4d,

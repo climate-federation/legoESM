@@ -477,17 +477,19 @@ def icon_reff_mapping(calc: IconReffCalc, q, qtot=None, *, gscp3: bool = False,
     return _in_region(w, _region(q.shape, iv_start, ncol if iv_end is None else iv_end, k_start))
 
 
-def _cooper(c, t):
+def icon_ice_nucleation_cooper(c, t):
+    """``ice_nucleation_cooper`` [1/m^3] at temperature ``t`` [K], without the caller's cap."""
     return c["cooper_a"] * _exp(c["cooper_b"] * (c["t0"] - t))
 
 
-def _demott(sw, c, t, aerncn):
+def icon_ice_nucleation_demott(sw, c, t, aerncn):
+    """``ice_nucleation_demott`` [1/m^3] at ``t`` [K] and dust number ``aerncn`` [1/m^3]."""
     znin = (_DEMOTT_L_TO_M3 * _pow(_DEMOTT_M3_TO_CM3 * aerncn, _DEMOTT_BETA)
             * _exp(_DEMOTT_GAMA * (c["t0"] - t) + _DEMOTT_DELTA))
     return sw.max(sw.min(znin, _DEMOTT_MAX), _DEMOTT_MIN)
 
 
-def _dust(sw, c, hhl, hhl1, aer_dust):
+def icon_ncn_from_tau_aerosol_speccnconst_dust(sw, c, hhl, hhl1, aer_dust):
     """``ncn_from_tau_aerosol_speccnconst_dust`` (per cell; ``aer_dust`` per column)."""
     nscale = c["dust_c"] * (aer_dust / c["dust_den"])
     z0 = sw.max(jnp.full_like(hhl, _DUST_ZTRANS), hhl)
@@ -544,12 +546,13 @@ def icon_calculate_ncn(calc: IconReffCalc, consts, weight, *, q, qtot=None, ncn3
                 if irad_aero in (7, 8):
                     aerncn = rho * (cams5 * _CAMS5_NUM + cams6 * _CAMS6_NUM)
                 elif irad_aero == 6:
-                    aerncn = _dust(sw, c, z_ifc[:, :-1], z_ifc[:, 1:], aer_dust[:, None])
+                    aerncn = icon_ncn_from_tau_aerosol_speccnconst_dust(sw, c, z_ifc[:, :-1], z_ifc[:, 1:],
+                                                                        aer_dust[:, None])
                 else:
                     raise ValueError("ICON reff: icpl_aero_ice = 1 only for irad_aero = 6, 7, 8")
-                val = _demott(sw, c, t, aerncn)
+                val = icon_ice_nucleation_demott(sw, c, t, aerncn)
             else:
-                val = sw.min(_cooper(c, t), c["znimax"])
+                val = sw.min(icon_ice_nucleation_cooper(c, t), c["znimax"])
         elif h in (2, 4):
             val = c["ncn_c1"] * _exp(c["ncn_c2"] * _log(sw.safe(rho * qq, weight)))
         else:

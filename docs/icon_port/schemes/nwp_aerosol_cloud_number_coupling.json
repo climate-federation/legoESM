@@ -160,7 +160,7 @@
    "oracle_match": true,
    "differentiable": true,
    "tested": true,
-   "note": "ported earlier with nwp_effective_radius as icon_effective_radius._dust; not ported again (vote A1iii); the existing function is bitwise equal, at the hard limit, to direct gfortran 10.2 calls (fixtures dust, dust_inverted, port/compare_port.py, vote B12)"
+   "note": "ported earlier with nwp_effective_radius as icon_effective_radius.icon_ncn_from_tau_aerosol_speccnconst_dust; not ported again (vote A1iii); the existing function is bitwise equal, at the hard limit, to direct gfortran 10.2 calls (fixtures dust, dust_inverted, port/compare_port.py, votes B12, D2) and, through icon_calculate_ncn, to ICON's mo_reff_main (tests/atmosphere/microphysics/unit/test_icon_effective_radius.py)"
   },
   {
    "file": "src/atm_phy_schemes/mo_cpl_aerosol_microphys.f90",
@@ -170,7 +170,7 @@
    "oracle_match": true,
    "differentiable": true,
    "tested": true,
-   "note": "ported earlier with nwp_effective_radius as icon_effective_radius._cooper; not ported again (vote A1iii); the existing function is bitwise equal, at the hard limit, to direct gfortran 10.2 calls (fixtures cooper, port/compare_port.py, vote B12)"
+   "note": "ported earlier with nwp_effective_radius as icon_effective_radius.icon_ice_nucleation_cooper; not ported again (vote A1iii); the existing function is bitwise equal, at the hard limit, to direct gfortran 10.2 calls (fixtures cooper, port/compare_port.py, votes B12, D2) and, through icon_calculate_ncn, to ICON's mo_reff_main (tests/atmosphere/microphysics/unit/test_icon_effective_radius.py)"
   },
   {
    "file": "src/atm_phy_schemes/mo_cpl_aerosol_microphys.f90",
@@ -180,7 +180,7 @@
    "oracle_match": true,
    "differentiable": true,
    "tested": true,
-   "note": "ported earlier with nwp_effective_radius as icon_effective_radius._demott; not ported again (vote A1iii); the existing function is bitwise equal, at the hard limit, to direct gfortran 10.2 calls (fixtures demott, port/compare_port.py, vote B12)"
+   "note": "ported earlier with nwp_effective_radius as icon_effective_radius.icon_ice_nucleation_demott; not ported again (vote A1iii); the existing function is bitwise equal, at the hard limit, to direct gfortran 10.2 calls (fixtures demott, port/compare_port.py, votes B12, D2) and, through icon_calculate_ncn, to ICON's mo_reff_main (tests/atmosphere/microphysics/unit/test_icon_effective_radius.py)"
   },
   {
    "file": "src/atm_phy_schemes/mo_cpl_aerosol_microphys.f90",

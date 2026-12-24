@@ -22,8 +22,8 @@ One function per ICON routine, named ``icon_<routine>`` (vote B2):
   ``icpl_aero_conv``.
 
 Not here: ``ice_nucleation_cooper`` / ``_demott`` and
-``ncn_from_tau_aerosol_speccnconst_dust`` of the same Fortran file are already ported in
-``icon_effective_radius.py``; ``specccn_segalkhain`` (with its two contained functions) and
+``ncn_from_tau_aerosol_speccnconst_dust`` of the same Fortran file are the ``icon_<routine>``
+functions of ``icon_effective_radius.py``; ``specccn_segalkhain`` (with its two contained functions) and
 ``ncn_from_tau_aerosol`` have no caller in ICON; ``aerosol_prepare_inas_dust`` is ICON-ART
 only.  The land / lake floor ``MAX(175e6, cloud_num)`` and the month interpolation of the
 optical depths are in ICON's callers, not in this file.

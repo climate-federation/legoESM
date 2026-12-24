@@ -9,10 +9,11 @@ comes from a Segal & Khain (2006) table (log-linear in aerosol number, linear in
 width); a 2-D `cloud_num` and a 3-D profile with a stratocumulus factor follow. The file also holds the ice
 nuclei number after Cooper and DeMott and a dust preparation for ICON-ART.
 
-Status: STAGES A, B AND C DONE. Compiled oracle and fixtures (A); JAX port, bitwise at the hard limit (B);
-smooth differentiable default with recorded gaps and gradient tests (C). Next is stage D (final review and
-pull request). The only existing file changed is `packages/ml/legoesm/training/param_collector.py` (one line,
-the registration of the new module). Nothing calls the port: standalone kernels, no wiring.
+Status: stages A to C done, stage D (review by codex and GLM, then the pull request): see HANDOFF. Compiled
+oracle and fixtures (A); JAX port, bitwise at the hard limit (B); smooth differentiable default with recorded gaps
+and gradient tests (C). Two existing files change: `packages/ml/legoesm/training/param_collector.py` (one line, the
+registration of the new module) and `icon_effective_radius.py` (six private names made public, no value and no
+expression changed, votes D1, D2). Nothing calls the port: standalone kernels, no wiring.
 
 ## Scope: the routine table
 
@@ -22,7 +23,7 @@ tests of this branch prove.
 | decision | routines |
 |---|---|
 | ported here, 12 | `nccn_lookupcreate_segalkhain_4D` (:217), `nccn_lookupcreate_segalkhain_2D` (:653), `interpol_nccn_segalkhain_4D` (:711), `interpol_nccn_segalkhain_2D` (:769), `specccn_segalkhain_cams` (:1059), `specccn_segalkhain_simple` (:1191), `ncn_from_tau_aerosol_speccnconst` (:1333), `calc_cdnc_from_cloud_num` (:1682), and the four thin dispatchers `init_cloud_num_cdnc` (:90), `update_cloud_num` (:144), `calc_cloud_num_cdnc` (:178), `lookupcreate_segalkhain` (:701) (vote A1i) |
-| already ported, not ported again, 3 | `ice_nucleation_cooper` (:1553), `ice_nucleation_demott` (:1583), `ncn_from_tau_aerosol_speccnconst_dust` (:1455): they are `_cooper`, `_demott`, `_dust` of `packages/atmosphere/legoesm/atmosphere/physics/microphysics/icon_effective_radius.py`, bitwise there against this module built with gfortran 8.5 (`../effective_radius/port/RULES.md`); that oracle exercises them only through `mo_reff_main`. In ICON they are also called from `mo_nwp_gscp_interface.f90:350-410`. This oracle adds direct gfortran 10.2 calls of the three (vote A1iii), and `port/compare_port.py` finds the existing functions bitwise equal to them at the hard limit (vote B12) |
+| already ported, not ported again, 3 | `ice_nucleation_cooper` (:1553), `ice_nucleation_demott` (:1583), `ncn_from_tau_aerosol_speccnconst_dust` (:1455): they are the `icon_<routine>` functions of `packages/atmosphere/legoesm/atmosphere/physics/microphysics/icon_effective_radius.py` (private there until vote D2), bitwise there against this module built with gfortran 8.5 (`../effective_radius/port/RULES.md`); that oracle exercises them only through `mo_reff_main`. In ICON they are also called from `mo_nwp_gscp_interface.f90:350-410`. This oracle adds direct gfortran 10.2 calls of the three (vote A1iii), and `port/compare_port.py` finds the existing functions bitwise equal to them at the hard limit (votes B12, D2) |
 | not applicable, dead code, 4 | `specccn_segalkhain` (:816) with its CONTAINed `height_profile_simple` (:1028) and `height_profile` (:1038), and `ncn_from_tau_aerosol` (:1224). `specccn_segalkhain` and `ncn_from_tau_aerosol` have no caller anywhere in `src/` at the pinned commit (grep of the names over `src/` and of every `CALL` inside the module); `height_profile_simple` is called only from inside the dead `specccn_segalkhain` (:928-1005), `height_profile` from nowhere. Same convention as the inventory rows "N/A dead code (RV2)". No fixtures (vote A1iv) |
 | not applicable, ICON-ART only, 1 | `aerosol_prepare_inas_dust` (:1620): called only inside `#ifndef _OPENACC / #ifdef __ICON_ART` for `icpl_aero_ice == 3` with ICON-ART dust tracers (`mo_nwp_gscp_interface.f90:367-383`); the repository's cloudice2mom port has no external-dust arm. The coordinator confirmed "not applicable" on 2026-12-24; the oracle banks fixtures for it so a later port needs no new oracle (vote A1v) |
 
@@ -158,7 +159,7 @@ CAMS routine), and all three dust modes zero with the optical depth above `aod_c
 
 Stage A stated these from the source, the controls and the disassembly; stage B's bitwise comparison confirmed
 them (no rule had to be revised; the evidence per rule is in the second table). The rule tables of
-`../effective_radius/port/RULES.md` (E-R1 unsuffixed literals, the `_cube_folded` constant), of
+`../effective_radius/port/RULES.md` (E-R1 unsuffixed literals, the `cube_folded` constant), of
 `../graupel_1mom/port/RULES.md` and aes_tmx T2 (`MAX`/`MIN` operand order) apply.
 
 | id | Fortran pattern | guard | JAX emission |
@@ -166,7 +167,7 @@ them (no rule had to be revised; the evidence per rule is in the second table). 
 | L1 | unsuffixed real literal assigned to or combined with `REAL(wp)`: `pi = 3.141592653589793` (:1360, :1479), `z12 / 0.693147180559945286` (:1399, :1503), `sulfrac(j) = 0.1 / 0.59`, `aermpm(j) = 8.46885913E-17 ...`, `r2(j) = 0.1992 ...` (:1097-1136) | ICON's build has no `-fdefault-real-8`; evidence: controls r8 (differs) and r8k (bitwise) | the single-precision value widened to double, `float(np.float32(lit))`. The 48 lines are listed in `banked/literals_r8k.txt`. Trap: the decimal must be rounded to single ONCE (as gfortran does); going through a double first can differ in rare cases, so check each constant through `specccn_cams_single` |
 | L2 | `lsigs(j) = LOG10(1.9)` ... (:1138-1148) | single-precision argument, folded at compile time: `banked/libm_calls.txt` has no `log10` call in `specccn_segalkhain_cams` | the correctly rounded single-precision log10 of the single-precision argument, widened to double; a constant, not a run-time call |
 | L3 | unsuffixed literals that are exact in single precision: `3.0 / (4.0*pi)`, `0.5 * (hhl + ..)`, `2.0*eps`, `nccn = 0.0`, `sulfrac = 1.0` | value identical in both kinds; evidence: r8 control bitwise on all interpolation fixtures | plain double constants |
-| L4 | PARAMETER expressions (`z1oe_eff`, `beta_ext*rho*r**3`, `sdust_art` with `EXP`, `LOG`) | folded at compile time (no call in `libm_calls.txt`); an integer power of a PARAMETER is rounded once | reuse `icon_effective_radius._cube_folded` and its dust constants (same values); `x**3` at run time would be two multiplications |
+| L4 | PARAMETER expressions (`z1oe_eff`, `beta_ext*rho*r**3`, `sdust_art` with `EXP`, `LOG`) | folded at compile time (no call in `libm_calls.txt`); an integer power of a PARAMETER is rounded once | `icon_effective_radius.cube_folded`, imported (vote D1); `x**3` at run time would be two multiplications |
 | T1 | `LOG`, `EXP` of run-time values: 3 `log` + 1 `exp` call sites in each interpolation routine, `x3 = LOG((/5e7, .../))` in the table creation (a RUN-TIME call, `libm_calls.txt`: `nccn_lookupcreate_segalkhain_4d: log 1`), `EXP(ltab2D%x1(i))` in the 2-D creation, 5 `exp` in the Tegen profile, `exp` + `pow` in DeMott, `exp` in `calc_cdnc_from_cloud_num` | glibc 2.28 at -O0 | the glibc hooks of the existing compare scripts; the table axes can also be checked against `tables.npz` |
 | T2 | `MAX(a, b)`, `MIN(a, b)` on reals | gfortran 10.2 -O0: one `maxsd` / `minsd` per site, operand order chosen per site (`banked/minmax_sites.txt`, 36 sites) | `icon_switches.fmax_gf10 / fmin_gf10` with the operands in the order of the disassembly; matters only for NaN and signed zeros |
 | T3 | `FLOOR(x) + 1` then integer `MIN` / `MAX` | disassembly: truncation plus one adjustment for negative non-integers; integer MIN / MAX are conditional moves | `jnp.floor(x)` as integer, then clamp; 1-based table index -> 0-based |
@@ -264,27 +265,30 @@ change of the recorded gap table when that one site is put back to its hard form
 | profile :1724 | `MIN(cloud_num, 50e6)` | C1 minimum | limiter_rel_width | 2.9e-4 | background <= cloud_num |
 
 No invariant of ICON is broken: the activated number stays <= the aerosol number, `cloud_num` and `qnc` stay
->= 10e6, no number becomes negative (`test_bounds_the_smooth_default_keeps`). What does change: fully activated
-aerosol (nccn = ncn, common at strong updraft and low aerosol) comes out 0.25 % low, and a column whose levels all sit on
+>= 10e6, no number becomes negative (`test_bounds_the_smooth_default_keeps`). What does change: where the
+table value IS the aerosol number (low number, strong updraft) the result comes out 0.25 % low (where the lookup exceeds
+the aerosol number by more than 1 % the cap is exact), and a column whose levels all sit on
 the floor reports up to 1.0 % more than 10e6.
 
 The smoothed `MIN(8, ..)` has no recorded gap and its site mutant is NOT caught: it enters as EXP(1 - 64) =
 4e-28, below the rounding of the background number (lowering the 8 to 7.5 changes no bit of any profile,
-`test_upper_limit_of_the_pressure_factor`). Its derivative exists and is tested there.
+`test_upper_limit_of_the_pressure_factor`). The same test therefore lowers the limit to 2, where the profile shows this
+line, and checks value and derivative at the tie; it fails when this MIN is put back to its hard form (job 11933169).
 
 Hard at every width, with the reason and the test: tables (constant data, C4); cell index and the r2 / lsigs clamps
 (continuous interpolation, constants in every live call, C5; the derivative jumps at table nodes, so the
 gradient tests evaluate 0.1-0.4 % off the nodes); `MAX(ncn_j, 1e-18)` (cannot reach the output, C9,
 `test_the_log_guard_cannot_reach_the_output`); the second and third floor of the CAMS routine (bind only by rounding, C10,
 `test_the_floors_after_the_first_bind_only_by_rounding`); `pres >= pres(kc_inv)`, `pres >= pres_sfc` (index
-test, C13, `test_the_inversion_level_comparison_is_an_index_test`; assumes pressure increasing downward and every
-layer above the surface pressure); the grid-height tests of the Tegen profile (C15); `kc_inv < nlev` and the option dispatch
+test, C13, `test_the_inversion_level_comparison_is_an_index_test`; precondition: full-level pressures
+strictly increasing downward and below the surface pressure, as in every ICON column; a level AT the surface pressure is
+scaled even with the gate closed, in ICON and in the port, and there the profile jumps); the grid-height tests of the Tegen profile (C15); `kc_inv < nlev` and the option dispatch
 (integers).
 
 Tests per switch: hard limit bitwise (`test_icon_aerosol_cloud_number_oracle.py`); recorded gap per fixture column
 (`test_icon_aerosol_cloud_number_smooth.py`, table `icon_aerosol_cloud_number_smooth_gaps.json`, 1e-6 relative, 1e-12
 absolute, same non-zero columns); gradient at the default on the columns built for the site (central differences,
-`check_grads`, VJP different from the one with that field hard). DeMott's and the dust routine's switches are
+`check_grads`, VJP different from that of the port in which only this site is hard). DeMott's and the dust routine's switches are
 `icon_effective_radius.py`'s; they are included in the table at the same widths, and DeMott's cap, which no banked
 point approaches, has its own test.
 
@@ -304,7 +308,7 @@ at :1162).
 | :1682 | compiler-generated descriptor checks of the assumed-shape arguments | no source-level condition |
 | :215 | presence test of the OPTIONAL argument `ncn` of `calc_cloud_num_cdnc` | the wrapper always passes `ncn`, as ICON's only call site does |
 | :1735 | `END MODULE`, reported by gcov as a line | not code |
-| :1620-1621 `aerosol_prepare_inas_dust` (proposed not applicable) | compiler-generated descriptor checks only; all its lines and both outcomes of `aod > aod_crit` were executed | no source-level condition |
+| :1620-1621 `aerosol_prepare_inas_dust` (not applicable) | compiler-generated descriptor checks only; all its lines and both outcomes of `aod > aod_crit` were executed | no source-level condition |
 
 Value-level outcomes of `MAX` / `MIN` (one instruction, invisible to gcov) are in the fixture table above.
 Not distinguishable there: at :1182 and :1186 the second operand (`qnc_min`, `cloud_num_min`) can only win on
@@ -386,6 +390,15 @@ Stage C. Prompts and answers `votes/vote_C*.{md,out}` (codex jobs 11931964, 1193
 | C16 | tests: A separate file, gap table, check_grads, site mutants / B other | A | A | A | A |
 | V17 | proposal to make `MIN(8, ..)` hard again: withdrawn by the author after codex pointed out that its derivative is visible to autodiff; C14 stands | A, then B | pending (queue) | B | B (C14 unchanged) |
 
+Stage D. Prompts and answers `review/D1_*` (codex job 11933085).
+
+| id | question | author | GLM | codex | result |
+|---|---|---|---|---|---|
+| D1 | single-precision pi and ln 2, exact-cube helper: A declared in both modules / B public names in `icon_effective_radius.py`, imported here / C moved to `icon_switches.py` | B | pending (queue) | B | B (replaces B5) |
+| D2 | the three routines ported earlier: A private names stay, both proofs named in the rows / B public `icon_<routine>` names, the comparison calls those / C new wrappers with `widths=` | A, then B | pending (queue) | B | B |
+| D3 | `kc_inv` outside the column: A left, documented / B clipped / C raise when concrete | A | pending (queue) | C | open until GLM answers (code as A) |
+| D4 | gradient test of the profile's limiters: A one site per limiter / B joint | A | pending (queue) | A | A |
+
 ## Review record
 
 Stage A put the harness before both reviewers in four rounds (the SHIP round on the final commit of the
@@ -452,31 +465,42 @@ GLM has NOT answered for stage B yet: its direct calls on 2026-12-24 were refuse
 (the hard port of 1621bcb8df with the Fortran, and vote V17) waits in the shared queue, see HANDOFF. No answer is
 not a review.
 
+Stage D. The verification set was run first, on commit 65e8915658 (jobs 11932985-88): all fixtures bitwise, 9 and 215
+tests passed, rule checks `1 failed, 15526 passed` (the failure is `test_no_formula_reimpl[exner_potential_temperature]`,
+red on the merge base too, job 11932351).
+
+Stage D, round 1, commit 21c4e3a0fc. Codex (job 11933085): no operand, sign or unit error found; FIX for:
+
+| finding | checked | outcome |
+|---|---|---|
+| the test of `MIN(8, ..)` also holds for the hard form (`0 < g[1] < g[2]`) | true: at the tie gfortran's MIN picks the second operand, whose derivative is positive and smaller than the one 2 % away | the test lowers the limit to 2 and compares value and derivative at the tie; it now fails for the hard form (job 11933169) |
+| the gradient test of a site hardens every site of its width field, so another site can satisfy it | true (CAMS floor, updraft, cap and column maximum share one field) | the reference is the port with only that site hard, from `mutant_sweep.SITES`; all 16 sites of this module differ (job 11933155) |
+| the exactness of `pres >= pres_sfc` needs pressures strictly below the surface pressure; a fixture holds a tie | true; the port equals ICON there (bitwise), but the profile jumps | the precondition is stated in the docstring and above |
+| "fully activated aerosol is 0.25 % low" holds only where the lookup equals the aerosol number, not where it exceeds it | true | reworded in the docstring and above |
+| "the inversion gate never opens" contradicts the fixture with a planted 1500 K; HANDOFF named one changed file, three had changed | true | reworded |
+
+Own findings of this stage: this file claimed that the port clamps a `kc_inv` outside the column; measured (job
+11933045), it does not (rule T9 corrected, vote D3). Single precision (job 11933003): all outputs and gradients of the
+smooth default are finite on four fixtures; values agree with double precision to 1e-5 of the largest value.
+
 ## OPEN FOR COORDINATOR
 
 1. The plain `-fdefault-real-8` control is not bitwise equal and cannot be for this file (single-precision
    literals); the stage's wording asked for "bitwise equal". Delivered instead (vote A4, 3 of 3): the plain
    control differs in exactly the 22 predicted arrays, and a second `-fdefault-real-8` build with the 48
    literals pinned to single precision is bitwise equal on all 94 arrays. Accept or ask for something else.
-2. `aerosol_prepare_inas_dust` (ICON-ART only): proposed "not applicable". Fixtures `inas_dust_full`, `_sub`
-   are banked; say "port" and stage B includes it.
-3. Dead code (`specccn_segalkhain` with its two contained functions, `ncn_from_tau_aerosol`) is marked not
-   applicable under the inventory's existing convention. Say so if it should be ported anyway.
-4. The Tegen profile needs the single-precision pi and ln 2 and the exact-cube helper that
-   `icon_effective_radius.py` holds as private names (`_DUST_PI`, `_DUST_LN2`, `_cube_folded`). Existing code
-   may not be changed and private names may not be imported across modules, so the new module declares them
-   again (vote B5; ICON declares them twice too). Candidate for a later clean-up: make them public in one place.
-5. The rows of the three routines already ported take `oracle_match` from `port/compare_port.py`, a validator
-   script that calls the existing private functions (vote B12). Say so if that is not acceptable.
-6. Not in this file, so not in these kernels: the land / lake floor `MAX(175.e6, cloud_num)` and the month
+2. Settled by the coordinator on 2026-12-24: `aerosol_prepare_inas_dust` (ICON-ART only) and the four dead routines stay
+   not applicable. Fixtures `inas_dust_full`, `_sub` are banked for a later port.
+3. Settled by vote (D1, D2): the constants declared twice, and the rows proven only through private functions.
+4. Not in this file, so not in these kernels: the land / lake floor `MAX(175.e6, cloud_num)` and the month
    interpolation of the Tegen optical depths (both in ICON's callers). They are wiring inputs.
-
-7. For the wiring decision: with ICON's default `tune_sc_eis` = 1000 K the inversion gate never opens, and on ICON's
+5. For the wiring decision: with ICON's default `tune_sc_eis` = 1000 K the inversion gate needs an inversion stronger than
+   1000 K, which no atmosphere has (the fixture opens it with a planted 1500 K), and on ICON's
    Tegen path the lookup's input is climatology, not state. Pressure must increase downward (C13).
 
 ## Choices made
 
-VOTED (tables above): A1i-A9, B1-B18, C1-C16; V17 withdrawn, so vote C14 stands.
+VOTED (tables above): A1i-A9, B1-B18, C1-C16, D1-D4; V17 withdrawn, so vote C14 stands.
 UNASKED: none known. Dictated by the brief or the repository, not choices: gfortran 10.2, `-O0 -ffp-contract=off`, the
 build directory, the scheme-table format, standalone kernels, the 0.01 width, the gap tolerance (1e-6 relative,
 1e-12 absolute), the anchor of the `SPEC_MODULES` line. Sizes, seeds and sample values of the synthetic inputs are
@@ -496,32 +520,21 @@ inside A6 and C1; the sample points of the gradient tests (0.1-0.4 % off the fix
   appears there as `..._reviewB_1.answer`. Stage D: copy it to `review/review_B3_glm.out`, measure its findings, record
   them under "Review record". It also carries vote V17 (two of three votes are in, both B; C14 stands either way
   unless GLM's reason changes the picture).
-- Stage C (smooth default): done. Decisive lines on commit 88d82267df (the branch head differs from it in this file only):
-  - job 11932414: `50 fixtures compared, 102 output arrays, 2 fixtures not ported [...]: ALL BITWISE`; literal sweep
-    `37 change a banked output, 9 do not`
-  - job 11932415: `9 passed` (`test_icon_aerosol_cloud_number_oracle.py`)
-  - job 11932416: `215 passed` (`test_icon_aerosol_cloud_number_smooth.py`: 176 gap checks, 17 site gradients, 6
-    further routines, 6 jit = eager cases, 10 others)
-  - job 11932417: `29 one-site mutants: 27 caught, 2 not caught, 0 crashed` (not caught: `floor_trunc`, equivalent;
-    `wfac_min`, no visible effect)
-  - job 11932418: `4 failed, 15571 passed, 4 skipped` over the ten rule-check files of the brief plus
-    `test_param_collector.py` and `test_param_bounds_agree.py`.
-
-  The four failures are not from this branch, the merge base shows the same four: `test_no_formula_reimpl[exner_potential_temperature]`, and
-  in `tests/unit/test_param_collector.py` three tests that name other modules; reproduced on the merge
-  base 5aee8e3658 by job 11932351 (`rulechecks_base_11932351.log`).
+- Stage C (smooth default): done on 88d82267df (jobs 11932414-18).
+- Stage D (review, pull request): running. Round 1 codex on 21c4e3a0fc: FIX, all findings closed (see "Review record").
+  GLM round 1 (smooth form, votes D1-D4) waits in the shared queue as
+  `nwp_aerosol_cloud_number_coupling_reviewD_1`. Verification jobs of the latest code commit: see the end of `jobids.txt`
+  and the logs `D<round>_<what>_<job>.log`; the final list goes into `verdicts.txt` there.
 - To re-run (from the job tree at a pushed commit, `icon_port_jobs/scope2/run.sbatch <job tree> <sha> "<command>"`), with
   `X="XLA_FLAGS='--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp'"` and `K` = this directory:
   - `$X python $K/port/compare_port.py $K/banked/fixtures --libm --literal-sweep` (under 2 minutes)
-  - `$X python $K/port/mutant_sweep.py $K/banked/fixtures` (about 5 minutes; 27 of 29 caught is the expected result)
+  - `$X python $K/port/mutant_sweep.py $K/banked/fixtures` (about 5 minutes; 27 of 29 caught is the expected result: `floor_trunc` is
+    equivalent, `wfac_min` has no visible effect at ICON's limit)
   - `python -m pytest -q tests/atmosphere/test_icon_aerosol_cloud_number_oracle.py` (2 minutes) and
     `..._smooth.py` (4 minutes)
   - a change of a smooth form or width: re-measure with `$X python $K/port/smooth_gaps.py $K/banked/fixtures <out.json>`
     and copy the result to `tests/atmosphere/icon_aerosol_cloud_number_smooth_gaps.json`
   - the oracle: `sbatch --export=ALL,WT=<job tree>,EXPECT_SHA=<sha> -o <log>
     <job tree>/scripts/cluster/icon_physics/build_run_aerosol_cloud_number_oracle.sbatch` (2 minutes)
-- Next: stage D (codex AND GLM review of the whole diff on one head, then the pull request). The smooth form itself
-  (commit a33b73e3e7 and later) has been voted item by item but not yet reviewed as code. Points worth a
-  reviewer's time: the level-order dependence of the smooth column maximum, the hard sites listed in "The smooth
-  default", the gradient at table nodes.
-- Open votes: GLM's on V17 (see stage B above). OPEN FOR COORDINATOR: the seven items above.
+- Next: both reviewers SHIP on one head, `verdicts.txt`, the pull request; then stage E (independent audit).
+- Open votes: GLM's on V17 and D1-D4. OPEN FOR COORDINATOR: items 1, 4 and 5 above (2 and 3 are settled).
