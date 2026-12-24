@@ -375,8 +375,9 @@ def _smooth_bands(icon):
             lambda x, part=part, col=with_17: cape_above_lid(col(x), 17) - larger(cape_above_lid(col(x), 16), part), 0.0, 0.4)))
 
         # temperatures
-        for sign, what in ((1.0, "buoyancy > 0"), (-1.0, "buoyancy < 0")):         # one level nearly neutral in a stable layer
-            theta = np.where(lev >= 13, 302.0, np.where(lev < 10, 296.0, 303.0))
+        # level 13 is nearly neutral: the LFC of the buoyant layer above it, or inside a stable layer
+        for sign, what, top in ((1.0, "buoyancy > 0", 12), (-1.0, "buoyancy < 0", 10)):
+            theta = np.where(lev >= 13, 302.0, np.where(lev < top, 296.0, 303.0))
             theta[12] = 300.0 - sign * BAND_K * part / exner[12]
             theta[17] = 300.0
             dry(f"{what}:{part}", theta)

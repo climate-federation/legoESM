@@ -54,7 +54,7 @@ SWITCHES = {
     "cloud cover": ("comparison_rel_width", "cloudtop", "cloudtop"),
     "inversion": ("comparison_rel_width", "free", "asc_cape asc_cape3km asc_cin asc_zlfc"),
     "larger CAPE": ("comparison_rel_width", "cape_mu_cosmo", "cape_mu_cosmo cin_mu_cosmo"),
-    "buoyancy > 0": ("temperature_width_K", "free", "asc_cape asc_cape3km"),
+    "buoyancy > 0": ("temperature_width_K", "free", "asc_cape asc_cape3km asc_zlfc"),
     "buoyancy < 0": ("temperature_width_K", "free", "asc_cin"),
     "theta_e increase": ("temperature_width_K", "mu", "cape_mu cin_mu"),
     "wet bulb not quite warm": ("temperature_width_K", "snowlmt", "snowlmt"),
