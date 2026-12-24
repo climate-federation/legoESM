@@ -115,7 +115,7 @@ def test_the_table_sets_the_number_of_years(table):
 def test_no_plumes_up_to_1850(date, table, bank):
     """Both interfaces return the background itself, also before the first year of the table (NWP :545, AES
     :586) and on 31 December 1850, whose AES year fraction is 1851; ICON leaves ``x_cdnc`` undefined (None).
-    Geometry factors handed in come back."""
+    Geometry factors handed in come back, and the background keeps its gradient."""
     host, optics = _host_inputs(bank["synthetic"]), _optics(bank["synthetic"])
     nwp = sp.nwp_add_bc_aeropt_splumes(table, date, *host, *optics)
     *aes, x_cdnc, f = sp.aes_add_bc_aeropt_splumes_opt(table, date, *host, *optics)
@@ -124,6 +124,10 @@ def test_no_plumes_up_to_1850(date, table, bank):
     assert x_cdnc is None and f is None
     kept = object()
     assert sp.aes_add_bc_aeropt_splumes_opt(table, date, *host, *optics, f=kept)[-2:] == (None, kept)
+    for fn in (sp.nwp_add_bc_aeropt_splumes, sp.aes_add_bc_aeropt_splumes_opt):
+        def total(background, fn=fn):
+            return sum(jnp.sum(a) for a in fn(table, date, *host, *optics[:2], *background)[:3])
+        assert all(bool((g == 1.0).all()) for g in jax.grad(total)(optics[2:]))
 
 
 def test_cached_geometry_factors_are_used_as_given(table, bank):

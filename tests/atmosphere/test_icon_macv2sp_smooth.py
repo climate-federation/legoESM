@@ -306,10 +306,10 @@ def test_single_precision_gradient_of_a_high_column(bank):
 
 
 def test_default_gradient_to_the_plume_table(bank):
-    """Time weights, geometry factors and profile carry a gradient to every array of the table, to the
-    columns' longitude and latitude and to the band limits.  Columns 24-35: away from the longitude thresholds, where
-    the (exact) wrap is discontinuous; the 14 bands of the host: none has its centre at 700 nm, the kink of
-    MIN(1, 700/lambda)."""
+    """Time weights, geometry factors and profile carry a gradient to every array of the table, to
+    longitude, latitude, heights and to the band limits; this table has a background plume depth, the table "switch"
+    of the test above has none.  Columns 24-35: away from the longitude thresholds, where the (exact) wrap is
+    discontinuous; the 14 bands of the host: none has its centre at 700 nm, the kink of MIN(1, 700/lambda)."""
     z = bank["synthetic"]
     date = cp.date(z["in_full_date"])
     host = [jnp.asarray(z[f"in_{k}"])[24:] for k in ("lon_rad", "lat_rad", "zf", "dz_td", "oro")]
@@ -317,9 +317,8 @@ def test_default_gradient_to_the_plume_table(bank):
     optics += [jnp.asarray(z[f"in_{k}"])[24:, :, :14] for k in ("bg_aod", "bg_ssa", "bg_asy")]
 
     @jax.jit
-    def total(table, grid):                      # grid: relative changes of longitude, latitude, band limits
-        lon, lat, wv1, wv2 = (a * (1.0 + v) for a, v in zip((*host[:2], *optics[:2]), grid))
-        place = (lon, lat, *host[2:])
+    def total(table, grid):              # grid: relative changes of longitude, latitude, heights, band limits
+        *place, wv1, wv2 = (a * (1.0 + v) for a, v in zip((*host, *optics[:2]), grid))
         nwp = sp.nwp_add_bc_aeropt_splumes(table, date, *place, wv1, wv2, *optics[2:])
         aes = sp.aes_add_bc_aeropt_splumes_opt(table, date, *place, wv1, wv2, *optics[2:])[:4]
         fac = sp.nwp_cloud_num_scaling_factor(table, (1900, 182, 365, 0), date, *place)
@@ -334,9 +333,10 @@ def test_default_gradient_to_the_plume_table(bank):
     table = cp.parameter_table(sp, z)
     for a, b in zip(jax.grad(later)(table, True), jax.grad(later)(table, False), strict=True):
         np.testing.assert_allclose(a, b, rtol=1e-12)
-    grid = [jnp.zeros_like(a) for a in (*host[:2], *optics[:2])]
+    grid = [jnp.zeros_like(a) for a in (*host, *optics[:2])]
     in_table, in_grid = jax.grad(total, argnums=(0, 1))(table, grid)
-    for name, g in (*in_table._asdict().items(), *zip(("lon", "lat", "wv1", "wv2"), in_grid)):
+    del in_grid[4]                                # the surface height: no level lies below the orography here
+    for name, g in (*in_table._asdict().items(), *zip(("lon", "lat", "zf", "dz", "wv1", "wv2"), in_grid, strict=True)):
         assert bool(jnp.all(jnp.isfinite(g))) and float(jnp.max(jnp.abs(g))) > 0.0, name
     check_grads(total, (table, grid), order=1, modes=("rev",), eps=1e-6, rtol=1e-6, atol=1e-8)
 
@@ -362,6 +362,10 @@ def test_default_keeps_the_column_optical_depth_and_the_limits(table, bank):
     column = {c: sp.nwp_sp_plume_profile_550(table, *weights, *_columns(z), c)[0].sum(axis=1) for c in (DEFAULT, HARD)}
     above = np.asarray(z["in_z"][:, 0] >= z["in_oro"])
     assert above.sum() == 12
+    np.testing.assert_allclose(column[DEFAULT][above], column[HARD][above], rtol=1e-13, atol=1e-18)
+    heights, dz, oro, weights, f = _aes_inputs(table, bank)
+    column = {c: sp.aes_sp_aop_profile(table, 550.0, oro, *weights, *f, heights, dz, c)[1].sum(axis=1)
+              for c in (DEFAULT, HARD)}
     np.testing.assert_allclose(column[DEFAULT][above], column[HARD][above], rtol=1e-13, atol=1e-18)
     out = cp.evaluate(sp, z, DEFAULT._asdict())
     fac = np.asarray(out["cloud_num_fac"])

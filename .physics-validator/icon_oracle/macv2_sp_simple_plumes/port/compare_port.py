@@ -7,8 +7,9 @@ Every ``out_*`` array of every banked table is recomputed from the banked inputs
 byte for byte (dtype, shape, bytes: the sign of zero counts; vote H14).  XLA on CPU flushes
 subnormal numbers to zero, so an oracle value below TINY is replaced by a zero of its sign
 before the comparison and counted (vote S1); nothing else is adjusted and there is no
-tolerance.  glibc's exp, log, pow, sin and cos replace the port's hooks.  ``--mutant NAME``
-changes ONE operation in the port's source text first (MUTANTS): the run must then end
+tolerance.  89 of the 92 arrays are ICON's; the other three are the year fractions of the AES dates,
+which ICON does not return: they are compared with the harness's (``in_aes_year_fr``).  glibc's exp,
+log, pow, sin and cos replace the port's hooks.  ``--mutant NAME`` changes ONE operation in the port's source text first (MUTANTS): the run must then end
 "NOT ALL BITWISE" with exit status 4.
 Exit status: 0 all bitwise, 4 a completed comparison with a difference, 1 a crash.
 """
@@ -98,7 +99,8 @@ def date(row):
 
 def evaluate(m, z, widths):
     """{array name: port output} for every ``out_<name>`` of one table at the smoothing widths
-    ``widths`` (a dict, all 0 = ICON's hard switches); each routine is jitted."""
+    ``widths`` (a dict, all 0 = ICON's hard switches).  The routines on columns are jitted; the time
+    weights take static dates and run eagerly."""
     table, out = parameter_table(m, z), {}
 
     def jitted(fn, **kw):
