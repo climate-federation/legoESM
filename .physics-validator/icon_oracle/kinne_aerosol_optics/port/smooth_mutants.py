@@ -17,6 +17,7 @@ MODULE = pathlib.Path("packages/atmosphere/legoesm/atmosphere/physics/radiation/
 TESTS = "tests/atmosphere/test_icon_kinne_aerosol_smooth.py"
 RAMP = "test_gradient_inside_each_ramp_at_the_default"
 FINITE = "test_gradients_are_finite_on_every_banked_case"
+ENDS = "test_float32_keeps_a_small_share_at_the_ends_of_a_lookup_ramp"
 TINY = "test_derivatives_at_a_tiny_float32_divisor"
 
 # name: (text that occurs once, its replacement, tests that must fail)
@@ -24,6 +25,10 @@ MUTANTS = {
     "hard_lookup": ("if level_width != 0:", "if False:", [f"{RAMP}[level]", f"{RAMP}[table_top]"]),
     "table_not_padded": ("padded = jnp.concatenate([profile, jnp.zeros_like(profile[:, :1])], axis=1)",
                          "padded = jnp.concatenate([profile, profile[:, -1:]], axis=1)", [f"{RAMP}[table_top]"]),
+    "share_added_to_the_level": ("+ smoothstep_quintic(t) *", "+ ((lower + smoothstep_quintic(t)) - lower) *",
+                                 [f"{ENDS}[start]"]),
+    "lower_share_by_difference": ("return (smoothstep_quintic(1.0 - t) *", "return ((1.0 - smoothstep_quintic(t)) *",
+                                  [f"{ENDS}[end]"]),
     "hard_integral": ("if ramp is not None:", "if False:", [f"{RAMP}[overlap]"]),
     "ramp_in_profile_units": ("positive[:, None], ramp[:, None]", "positive[:, None], jnp.ones_like(ramp)[:, None]",
                               ["test_the_unit_of_the_profiles_cancels"]),

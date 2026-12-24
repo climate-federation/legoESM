@@ -191,10 +191,10 @@ def test_asymmetry_is_zero_where_icon_divides_zero_by_zero():
     assert np.all(np.asarray(_run(zf, dz, tables, date, DEFAULT).cg_sw_vr)[icon_nan] == 0.0)
 
 
-def _two_layers(dz, coarse, fine, dtype, aod_c=1.0, ssa_c=0.5, ssa_f=1.0):
-    """One column, one band, one month: layers at 800 m and 200 m (climatology levels 2 and 1) with
+def _two_layers(dz, coarse, fine, dtype, aod_c=1.0, ssa_c=0.5, ssa_f=1.0, zf=(800.0, 200.0), dz_clim=500.0):
+    """One column, one band, one month: two layers, by default in climatology levels 2 and 1, with
     thicknesses ``dz``; the profiles as ``{level: value}``, 0 elsewhere.  Returns the kernel at the
-    default as a function of the tables, and the tables."""
+    default as a function of the tables (and a shift of the heights), and the tables."""
     def band(value):
         return jnp.full((1, 1, 1), value, dtype)
 
@@ -208,8 +208,8 @@ def _two_layers(dz, coarse, fine, dtype, aod_c=1.0, ssa_c=0.5, ssa_f=1.0):
         aod_c_s=band(aod_c), ssa_c_s=band(ssa_c), asy_c_s=band(0.7), aod_f_s=band(1.0), ssa_f_s=band(ssa_f),
         asy_f_s=band(0.6), aod_c_f=band(0.1), ssa_c_f=band(0.4), z_km_aer_c_mo=profile(coarse),
         z_km_aer_f_mo=profile(fine))
-    zf, dz = jnp.asarray([[800.0, 200.0]], dtype), jnp.asarray([dz], dtype)
-    return lambda t: _run(zf, dz, t, (500.0, 0, 0, 1.0, 0.0), DEFAULT), tables
+    zf, dz = jnp.asarray([zf], dtype), jnp.asarray([dz], dtype)
+    return lambda t, shift=0.0: _run(zf + shift, dz, t, (dz_clim, 0, 0, 1.0, 0.0), DEFAULT), tables
 
 
 @pytest.mark.parametrize("dz, moved, entry, column", [
@@ -257,6 +257,25 @@ def test_nan_in_a_profile_entry_no_layer_sees_gives_nan():
     """It makes the scale of the profile-integral ramp unknown."""
     kernel, tables = _two_layers([100.0, 100.0], coarse={1: 1.0, 30: np.nan}, fine={1: 1.0}, dtype=jnp.float64)
     assert np.isnan(np.asarray(kernel(tables).tau_lw_vr)).all()
+
+
+@pytest.mark.parametrize("zf, coarse, layer", [
+    ((20733.466796875, 20221.466796875), {40: 1.0}, 0),
+    ((20226.5546875, 19714.5546875), {38: 1.0, 39: 1.0}, 1),
+], ids=["start", "end"])
+def test_float32_keeps_a_small_share_at_the_ends_of_a_lookup_ramp(zf, coarse, layer):
+    """``layer`` (0 = lower) holds 1.4e-6 or 1.1e-8 of a level's profile (heights / 512 m are exact in
+    float32): the optical properties and the slope of its optical depth in height are float64's."""
+    results = []
+    for dtype in (jnp.float32, jnp.float64):
+        kernel, tables = _two_layers([512.0, 512.0], coarse=coarse, fine={}, dtype=dtype, ssa_c=0.9, zf=zf,
+                                     dz_clim=512.0)
+        results.append(jax.jvp(lambda u: kernel(tables, u), (jnp.zeros((), dtype),), (jnp.ones((), dtype),)))
+    (value32, slope32), (value64, slope64) = results
+    assert 0.0 < float(value64.tau_sw_vr[0, layer, 0]) < 2e-6
+    for x, y in zip(value32, value64, strict=True):
+        np.testing.assert_allclose(x, y, rtol=1e-3)
+    np.testing.assert_allclose(slope32.tau_sw_vr[:, layer], slope64.tau_sw_vr[:, layer], rtol=1e-3)
 
 
 def test_no_kink_where_a_profile_entry_is_zero():

@@ -72,8 +72,7 @@ from typing import NamedTuple
 import jax
 import jax.numpy as jnp
 from legoesm.core.smooth import (
-    blend_integer_index,
-    smooth_round,
+    smoothstep_quintic,
     stable_div,
     step_rel,
     validate_smoothing_width,
@@ -186,18 +185,20 @@ def _profile_at_levels(profile, height, level_width):
     """``profile(kindex)`` with ``kindex = MAX(INT(height + 0.5), 1)``, ``height`` in
     climatology levels, and 0 where ``kindex > 40`` (:476-477, :490-491).
 
-    Smooth form: the staircase ``kindex(height)`` rises over ``level_width`` around each
-    edge, and the two neighbouring levels are blended; level 41 is 0.  Clipping the
-    staircase to 1..41 adds no kink: it is flat wherever the clip starts to act.
+    Smooth form: over ``level_width`` around the edge between two levels they are blended with a
+    C2 step; level 41 is 0.  The two shares are formed apart from each other and from the
+    level number, so that a small one keeps its digits in float32.  Clipping the lower level
+    to 1..40 adds no kink: the step is flat wherever the clip starts to act.
 
     Hard form: the comparisons are made on the float, and only an index that is inside the
     table is converted to an integer."""
     if level_width != 0:
-        above = _LEV_CLIM + 1
         padded = jnp.concatenate([profile, jnp.zeros_like(profile[:, :1])], axis=1)
-        kindex = jnp.clip(smooth_round(height, level_width), 1.0, above)
-        return blend_integer_index(
-            kindex, lambda k: jnp.take_along_axis(padded, jnp.minimum(k, above) - 1, axis=1))
+        lower = jnp.clip(jnp.floor(height), 1.0, _LEV_CLIM)
+        t = (height - lower - 0.5) / level_width + 0.5
+        index = lower.astype(jnp.int32) - 1  # 1-based to 0-based
+        return (smoothstep_quintic(1.0 - t) * jnp.take_along_axis(padded, index, axis=1)
+                + smoothstep_quintic(t) * jnp.take_along_axis(padded, index + 1, axis=1))
     nearest = jnp.trunc(height + 0.5)
     kindex = jnp.where(nearest > 1.0, nearest, 1.0)
     inside = kindex <= _LEV_CLIM
