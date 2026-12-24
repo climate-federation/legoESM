@@ -92,3 +92,51 @@ def test_switch_reaches_the_solver_config_and_is_refused_where_unread():
         ["--dataset", "analytical", "--rad-held-heating-mass-rescale"]), p))
     off = build_config_from_args(_postprocess_args(p.parse_args(["--dataset", "analytical"]), p))
     assert (on.rad_held_heating_mass_rescale, off.rad_held_heating_mass_rescale) == (True, False)
+
+
+def test_modules_of_a_held_step_read_the_rescaled_heating(monkeypatch):
+    """ifs_vdf takes phys_state.rad_heating: it must see the heating the held
+    step applies, while the returned carry keeps the radiation step's values."""
+    from legoesm.atmosphere.physics.convection.config import ConvectionConfig
+    from legoesm.atmosphere.physics.gravity_wave_drag.config import GravityWaveDragConfig
+    from legoesm.atmosphere.physics.microphysics.config import MicrophysicsConfig
+    from legoesm.atmosphere.physics.turbulence.config import TurbulenceConfig
+    from legoesm.grids.cubed_sphere import create_cubed_sphere
+    from tests.unit.test_diff_atmosphere_physics import make_hydrostatic_state
+    seen = []
+
+    def f_turb(cfg, model_type, dt, *a, **k):
+        def fn(state, grid, sigma, phys_state=None):
+            seen.append(np.asarray(phys_state.rad_heating))
+            z = lambda f: f.replace(data=jnp.zeros_like(f.data))                 # noqa: E731
+            from legoesm.core.state import HydrostaticTendencies
+            return HydrostaticTendencies(
+                du_dt=z(state.u), dv_dt=z(state.v), dT_dt=z(state.T), dp_s_dt=z(state.p_s),
+                dphis_dt=z(state.phis), tracer_tendencies={}), None
+        return fn
+
+    monkeypatch.setattr(cmb, "make_turbulence_physics", f_turb)
+    cfg = PhysicsConfig(
+        module_checkpoint=False,
+        radiation=RadiationConfig(scheme="gray", rrtmgp=RRTMGPConfig(held_heating_mass_rescale=True)),
+        convection=ConvectionConfig(scheme="none"), turbulence=TurbulenceConfig(scheme="louis"),
+        microphysics=MicrophysicsConfig(scheme="none"),
+        gravity_wave_drag=GravityWaveDragConfig(scheme="none"))
+    held = make_physics(cfg, model_type="hydrostatic", dt=300.0, need_rad=False)
+    state, grid, sigma = make_hydrostatic_state(4, 5), create_cubed_sphere(4), create_sigma_coordinate(5)
+    p_s = state.p_s.data.reshape(-1)
+    ps = init_physics_state(p_s.size, 5, cfg, dtype=p_s.dtype)
+    q = jnp.full_like(ps.rad_heating, 1.0e-5)
+    ps = ps._replace(rad_heating=q, rad_heating_p_s=p_s / 1.01)
+    out, ps_out = held(state, grid, sigma, ps)
+    np.testing.assert_allclose(seen[0], np.asarray(q) / 1.01, rtol=1e-12)
+    np.testing.assert_allclose(out.dT_dt.data.reshape(q.shape), seen[0], rtol=1e-12)
+    np.testing.assert_array_equal(np.asarray(ps_out.rad_heating), np.asarray(q))
+
+
+def test_physics_builder_refuses_the_switch_where_no_code_reads_it():
+    for scheme, lane in (("ecrad_ifs", "mpas"), ("gray", "nonhydrostatic"), ("gray", "spectral_pe")):
+        cfg = PhysicsConfig(radiation=RadiationConfig(
+            scheme=scheme, rrtmgp=RRTMGPConfig(held_heating_mass_rescale=True)))
+        with pytest.raises(ValueError, match="held_heating_mass_rescale"):
+            make_physics(cfg, model_type=lane, dt=300.0)

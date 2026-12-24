@@ -230,6 +230,17 @@ def test_validate_strict_refuses_source_off_column_lane():
         ExperimentConfig(cam6_h2o_ch4ox_file="/x.nc").validate_strict()
 
 
+def test_two_methane_water_sources_are_refused():
+    from legoesm.atmosphere.physics.combined import PhysicsConfig, make_physics
+    from legoesm.atmosphere.physics.methane_oxidation import MethoxConfig
+    from legoesm.driver.config import ExperimentConfig
+    with pytest.raises(ValueError, match="both methane water sources"):
+        make_physics(PhysicsConfig(cam6_h2o_ch4ox=True, methox=MethoxConfig(enabled=True)),
+                     model_type="mpas", dt=300.0)
+    with pytest.raises(ValueError, match="both methane water sources"):
+        ExperimentConfig(cam6_h2o_ch4ox_file="/x.nc", ifs_methox=True).validate_strict()
+
+
 def test_column_loop_refreshes_the_source_when_it_is_the_only_forcing():
     """Every ``if`` enclosing the per-step refresh in the MPAS column loop
     admits a run whose only external forcing is the source (else physics

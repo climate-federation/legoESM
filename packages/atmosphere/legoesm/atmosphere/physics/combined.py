@@ -494,6 +494,16 @@ def make_physics(
     if config.cam6_h2o_ch4ox and model_type != "mpas":
         raise ValueError("cam6_h2o_ch4ox runs only on the MPAS column lane; "
                          f"got model_type={model_type!r}")
+    if config.cam6_h2o_ch4ox and config.methox.enabled:
+        raise ValueError("ifs_methox and cam6_h2o_ch4ox are both methane water "
+                         "sources; select one")
+    if config.radiation.rrtmgp.held_heating_mass_rescale and (
+            config.radiation.scheme == "ecrad_ifs"
+            or model_type not in ("hydrostatic", "mpas")):
+        raise ValueError(
+            "held_heating_mass_rescale acts on the held heating of the "
+            f"hydrostatic/mpas lanes, not under ecrad_ifs; got scheme="
+            f"{config.radiation.scheme!r}, model_type={model_type!r}")
     if config.cariolle.enabled and model_type != "mpas":
         raise ValueError("ifs_ozone_chem runs only on the MPAS column lane; "
                          f"got model_type={model_type!r}")
@@ -2011,11 +2021,15 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
         if (not need_rad) and _has_rad and not _ecrad_rad:
             cached_rad = (phys_state.rad_heating
                           if phys_state is not None else None)
+            phys_in = phys_state
             if (cached_rad is not None and _held_rad_rescale
                     and phys_state.rad_heating_p_s is not None):
                 cached_rad = rescale_held_heating(
                     cached_rad, phys_state.rad_heating_p_s,
                     state.p_s.data.reshape(-1), sigma_coord)
+                # modules that read rad_heating (ifs_vdf) see what is applied;
+                # the returned carry keeps the radiation step's values
+                phys_in = phys_state._replace(rad_heating=cached_rad)
             if not _non_rad_fns:
                 # Radiation was the only active module: held heating only.
                 zt = _zero_mom_rows(_zero_tendencies(state, has_v))
@@ -2029,7 +2043,7 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
              combined_tracer_tends, phys_updates, first,
              precip_accum, sfc_diag_extras, _led) = _accumulate_step(
                 _non_rad_fns, _non_rad_groups, state, grid, sigma_coord,
-                phys_state, forcing,
+                phys_in, forcing,
                 ledger_rows=(_non_rad_rows if (_budget_ledger or _mom_rows)
                              else None),
                 held_rad=cached_rad)

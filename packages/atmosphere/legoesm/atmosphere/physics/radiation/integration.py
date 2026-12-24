@@ -50,6 +50,7 @@ from legoesm.atmosphere.physics.physics_state import (
     SFC_T_OVERRIDE_VALID_MIN,
 )
 from legoesm.atmosphere.physics.radiation import gray as _gray
+from legoesm.atmosphere.physics.radiation.cam_ghg_profile import apply_cam_trcmix
 from legoesm.atmosphere.physics.radiation.config import (
     OzoneProfileConfig,
     RadiationConfig,
@@ -1256,8 +1257,6 @@ def _call_radiation_backend(
 
     if (ghg_vmr_override is not None
             and radiation_config.rrtmgp.ghg_profile == "cam_trcmix"):
-        from legoesm.atmosphere.physics.radiation.cam_ghg_profile import (
-            apply_cam_trcmix)
         ghg_vmr_override = apply_cam_trcmix(
             ghg_vmr_override, lat, p_full, radiation_config.rrtmgp.ghg_trcmix_width)
     _rad_kwargs = dict(
