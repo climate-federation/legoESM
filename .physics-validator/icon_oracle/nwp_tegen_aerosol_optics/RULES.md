@@ -261,8 +261,8 @@ table `tests/atmosphere/icon_tegen_aerosol_smooth_gaps.json`, written by `port/s
 hard derivative differs by more than 10 % (`test_gradient_inside_the_band_at_the_default`). `port/smooth_gaps.py` also requires the un-jitted port to
 give the bits of the jitted one. Besides: finite derivatives with respect to every state input on every banked `tegen`
 column that has no NaN on input and on `vinterp_21`, `_60` and `_137`, in float64 and float32; the derivative with respect to each state input against finite differences (one
-case per kernel); a dry layer at 95 K in float32; the slope across a CAMS level; NaN in, NaN out; refused widths. `port/smooth_mutants.py` makes every
-switch hard in turn and changes sixteen other details; the tests named there must fail.
+case per kernel); a dry layer at 95 K in float32; a gap that grows with the width; the slope across a CAMS level; NaN in, NaN out; refused widths. `port/smooth_mutants.py` makes every
+switch hard in turn and changes twenty other details; the tests named there must fail.
 
 ## UNCOVERED
 
@@ -514,6 +514,16 @@ Round 3, `cf040d663f`. codex (job 11937133, `reviewD3_codex_answer.txt`): **FIX*
 | 2 (RISK) no test sees another default of `tune_dust_abs`, the comparison always sets it | true: `test_options_default_to_icons_namelist`, all five options and the factor without a config |
 | 3 (NIT) the clean column of `vinterp_nan_probe` is not in the derivative test | statement narrowed |
 | 4 (NIT) `verdicts.txt` did not exist yet | reworded |
+
+Round 4, `bdf9b91e5a`. codex (job 11937298, `reviewD4_codex_answer.txt`): **FIX**, the four answers hold, no discrepancy in the equations. Asked to name every edit of
+the port that all tests would pass, it named four; each now has a test and a control:
+
+| finding | answer |
+|---|---|
+| 1 (RISK) `scattering` and `asymmetry` swapped in the result type: the comparison took the values by position | it takes them by name; 16th control of `compare_port.py` |
+| 2, 3 (RISK) another default configuration in the signature of one function | `test_options_default_to_icons_namelist` compares the default argument of all three functions with `IconTegenAerosolConfig()` |
+| 4 (RISK) a positive width replaced by 0.01 | `test_gap_grows_with_the_width`, every switch at 0.01 and 0.02; the switch-to-field table is pinned in `test_default_widths` |
+| 5 (NIT) the header of the test file repeated "the whole bank" | reworded |
 
 ## OPEN FOR COORDINATOR
 

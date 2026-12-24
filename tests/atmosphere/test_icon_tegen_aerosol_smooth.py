@@ -10,7 +10,7 @@ Switches: ``icon_tegen_aerosol._SWITCHES`` (eight MIN / MAX on model state, and 
   form has another derivative.
 
 Beside them: the derivative with respect to every input that is model state, against finite differences and finite on
-the whole bank.
+the banked columns without a NaN.
 """
 import importlib.util
 import json
@@ -46,6 +46,9 @@ CAMS_STATE = ("pres", "pres_sfc", "cams_pres", "cams")
 def test_default_widths():
     assert {f: getattr(Config(), f) for f in HARD} == dict.fromkeys(HARD, WIDTH)
     assert set(HARD) == set(ita._SWITCHES.values()) and not any(HARD.values())
+    assert {s: f for s, f in ita._SWITCHES.items() if f != "limiter_rel_width"} == {
+        "stability_floor": "positive_part_rel_width", "tropopause": "positive_part_rel_width",
+        "cams_level": "level_rel_width"}
 
 
 @pytest.mark.parametrize("arm", [*ita._SWITCHES, "all_default"])
@@ -160,6 +163,13 @@ def test_gradient_inside_the_band_at_the_default(name):
     assert math.isfinite(slope) and slope != 0.0
     assert abs(slope - hard_slope) > 0.1 * abs(slope)
     check_grads(lambda u: f(u, default) / slope, (zero,), order=1, modes=("fwd", "rev"), eps=1e-4, rtol=1e-6, atol=1e-6)
+
+
+@pytest.mark.parametrize("name", POINTS)
+def test_gap_grows_with_the_width(name):
+    f, field = POINTS[name], ita._SWITCHES[name.split(":")[0]]
+    hard, narrow, wide = (float(f(jnp.asarray(0.0), {**HARD, field: w})) for w in (0.0, WIDTH, 2.0 * WIDTH))
+    assert abs(wide - hard) > 1.05 * abs(narrow - hard) > 0.0
 
 
 def test_every_switch_has_a_gradient_point():

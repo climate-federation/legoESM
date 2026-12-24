@@ -21,6 +21,7 @@ SLOPE = "test_gradient_inside_the_band_at_the_default"
 FINITE = "test_optical_depths_and_all_derivatives_are_finite"
 ILLEGAL = "test_illegal_widths_are_refused"
 EVERY = "test_derivative_with_respect_to_every_state_input"
+WIDER = "test_gap_grows_with_the_width"
 INOUT = "test_each_inout_array_keeps_its_own_values"
 OPTIONS = "test_options_default_to_icons_namelist"
 PLAIN = "test_climatology_needs_neither_options_nor_inout_arrays"
@@ -72,6 +73,17 @@ MUTANTS = {
                                     [f"{INOUT}[None-species0]"]),
     "INOUT arrays always required": ("    if not prognostic.any():", "    if not prognostic.any() and aerosol is not None:",
                                      [PLAIN]),
+    "hard by default": ("= IconTegenAerosolConfig()) -> IconTegenAerosol:",
+                        "= IconTegenAerosolConfig(**ICON_TEGEN_AEROSOL_HARD_LIMIT)) -> IconTegenAerosol:", [OPTIONS]),
+    "CAMS width of its own": (
+        "def vinterp_cams(pres, sfcpres, cams_pres_in, cams, *, config: IconTegenAerosolConfig = IconTegenAerosolConfig()",
+        "def vinterp_cams(pres, sfcpres, cams_pres_in, cams, *, config=IconTegenAerosolConfig(level_rel_width=0.02)",
+        [OPTIONS]),
+    "width of the config ignored": (
+        "return {switch: getattr(config, field) for", "return {switch: 0.01 * bool(getattr(config, field)) for",
+        [f"{WIDER}[{p}]" for p in ("reference_pressure", "tropopause", "cams_level:inner")]),
+    "switch on another width": ('"tropopause": "positive_part_rel_width"', '"tropopause": "limiter_rel_width"',
+                                ["test_default_widths"]),
     "dust factor on by default": ("tune_dust_abs: float = 0.0", "tune_dust_abs: float = 1.0", [OPTIONS]),
 }
 

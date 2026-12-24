@@ -4,6 +4,7 @@ Fixtures: ``.physics-validator/icon_oracle/nwp_tegen_aerosol_optics/banked`` (IC
 they do not reach is listed as UNCOVERED in RULES.md there).  The bitwise run is a subprocess with fixed XLA flags and
 glibc exp / log / sin hooks, as for the other ICON ports.
 """
+import inspect
 import os
 import subprocess
 import sys
@@ -35,7 +36,7 @@ def test_every_banked_output_is_bitwise():
 def test_one_changed_operation_is_seen():
     r = _compare("--mutants")
     assert r.returncode == 0, r.stdout[-4000:] + r.stderr[-4000:]
-    assert "RESULT mutants: ALL 15 SEEN" in r.stdout
+    assert "RESULT mutants: ALL 16 SEEN" in r.stdout
 
 
 def _column(ncol=2, nlev=6):
@@ -63,6 +64,8 @@ def test_prognostic_species_needs_both_arrays(given):
 def test_options_default_to_icons_namelist():
     """mo_nwp_phy_nml.f90:252, :319-321, mo_nwp_tuning_nml.f90:569; the oracle comparison sets every option itself."""
     config = Config()
+    for kernel in (ita.nwp_aerosol_tegen, ita.vinterp_cams, ita.tune_dust):
+        assert inspect.signature(kernel).parameters["config"].default == config
     assert (config.i2daero_dust, config.i2daero_seas, config.i2daero_anthro) == (0, 0, 0)
     assert config.itype_satpres == 1 and config.tune_dust_abs == 0.0
     sahara = jnp.asarray([0.3]), jnp.asarray([0.2])

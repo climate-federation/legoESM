@@ -47,7 +47,7 @@ MISMATCH_EXIT = 4
 
 
 def run_tables(_):
-    out = dict(zip(OPTICS, ita.init_aerosol_props_tegen_rrtm()))
+    out = ita.init_aerosol_props_tegen_rrtm()._asdict()
     for spectrum in ("lw", "sw"):
         for i, limit in enumerate(("LOWER", "UPPER"), start=1):
             out[f"wn{i}_{spectrum}"] = getattr(ita, f"ICON_RRTM_WAVENUMBER_{limit}_{spectrum.upper()}")
@@ -62,11 +62,11 @@ def run_tables(_):
 
 def run_bands(fx):
     if fx["l_rrtm"]:
-        return dict(zip(OPTICS, ita.init_aerosol_props_tegen_ecrad(
-            l_rrtm_gas_model=True, n_bands_lw=int(fx["n_bands_lw"]), n_bands_sw=int(fx["n_bands_sw"]))))
+        return ita.init_aerosol_props_tegen_ecrad(
+            l_rrtm_gas_model=True, n_bands_lw=int(fx["n_bands_lw"]), n_bands_sw=int(fx["n_bands_sw"]))._asdict()
     maps = [jnp.asarray(fx[f"map_{w}"]) if fx[f"do_{w}"] else None for w in ("lw", "sw")]
     out = jax.jit(lambda lw, sw: ita.init_aerosol_props_tegen_ecrad(lw, sw, l_rrtm_gas_model=False))(*maps)
-    return {f"{k}_inline": v for k, v in zip(OPTICS, out)}
+    return {f"{k}_inline": v for k, v in out._asdict().items()}
 
 
 def run_tune(fx):
@@ -100,6 +100,8 @@ RUNNERS = dict(tables=run_tables, bands=run_bands, tune=run_tune, aod550=run_aod
 # name: (cases that must notice it, source fragment, replacement)
 MUTANTS = {
     "table digit": ("tables", "0.0304, 0.0367", "0.0304, 0.0368"),
+    "band factors, names": ("bands", "    scattering: jax.Array\n    asymmetry: jax.Array\n",
+                            "    asymmetry: jax.Array\n    scattering: jax.Array\n"),
     "band product, order": ("bands", "_sum_from_zero(m[:, :, None] * table[rows][:, None, :])",
                             "_sum_from_zero((m[:, :, None] * table[rows][:, None, :])[::-1])"),
     "tune_dust, order": ("tune", "* (1.0 - lat_term)[:, None] * (1.0 - lon_term)[:, None]",
