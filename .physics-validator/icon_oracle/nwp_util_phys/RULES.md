@@ -481,7 +481,7 @@ codex has not seen commit c306cd3c77 and later.
 | B7 | band columns: new fixtures through the compiled oracle (a) / built in the test (b) | a | a | a | a |
 | T1 | booked clips: two-sided C1 minimum, vapour's band from its original terms (a) / one-sided as in B1 (b) | a | a | a, with a differentiable band scale (done) | a |
 | S1 | band of the inversion's height tests: relative to height above ground + limit (a) / to absolute heights (b) | a | a | a | a |
-| S2 | relative bands where all terms are 0: collapse, derivative 1, as `clip_q` does (a) / a positive floor (b) | a | queued | b, then a (stage D, round 3) | a: a floor would put 1/8 of it into every empty cell, taken from vapour |
+| S2 | relative bands where all terms are 0: collapse, derivative 1, as `clip_q` does (a) / a positive floor (b) | a | a | b, then a (stage D, round 3) | a: a floor would put 1/8 of it into every empty cell, taken from vapour |
 | S3 | `jktop > jkbot-3` or `jkbot > nlev`: ValueError (a) / no check (b) | a | a | a | a |
 | S4 | missing number positions, unknown species: ValueError (a) / no check (b) | a | a, also for `zxiconv` and `iqbin` (done) | a | a |
 | S5 | test tolerances: 1e-13 of the turnover, 1e-12 jit, 1e-5 check_grads, 1e-9 weights (a) / change (b) | a, then b | a, if the independent simulation is deterministic (it is) | b: `rtol=0` for the weights | b |
@@ -561,10 +561,25 @@ one correction of this file (done).
 GLM found the payment chain, the level and tracer ranges, the number update, ties, `jktop` > 1, `jkbot` < nlev, the
 random-search property of the inversion weights and the cold end of `rel_hum_ifs` right.
 
+### GLM round 2 (request `reviewD_2`: the Fortran and the whole module of commit d5fca5738b): FIX
+
+It found the hard form, the residual, the slopes of the clip and the inversion weights right. Its findings:
+1. "BUG: with two equal gradients of 0 the band of the peak test is empty, 0/0 gives NaN weights." Did NOT hold: the
+   shared step (`core.smooth.step_rel`) divides only inside a non-empty band and returns 0 for `x <= 0`; the request had
+   described it without that guard. New test with an exactly neutral column (`test_neutral_column_has_no_inversion`).
+2. "BUG: `tune_gust_factor` = -300 makes the band of the `mtn_lim` clip negative and `mtn_lim` 0 instead of 1." Did NOT
+   hold: a negative band gives the hard form (@NEG@).
+3. "RISK: the band of `set_qnr/set_qns` is 1e-9 kg/m3, far above ICON's threshold 1e-20." True, chosen in vote B3 as in
+   the repository's two-moment port, and recorded: switch table and gap table (up to 9e2 per kg).
+4. "RISK: that 99 bins hold the same water is not provable from the file." Evidence added above (ICON recomputes qc and
+   qr from the bins).
+5. The argument on C1 forms excludes "neither creates nor destroys", not "creates nothing". HELD, wording corrected here
+   and in the module.
+
 | id | decision | Claude | GLM | codex | result |
 |---|---|---|---|---|---|
-| E1 | band of the ART clip: sum of the two magnitudes, as `clip_q` is called in the other ICON ports (a) / Euclidean norm as in `_split` (b) | a | b | a | a |
-| D1 | water the clips create where nobody can pay: (a) two-sided form, bound recorded / (b) one-sided, loses instead / (c) other | c: two-sided form plus `water_residual` as an output | queued | c, the same | c |
+| E1 | band of the ART clip: sum of the two magnitudes, as `clip_q` is called in the other ICON ports (a) / Euclidean norm as in `_split` (b) | a | b, then a | a | a |
+| D1 | water the clips create where nobody can pay: (a) two-sided form, bound recorded / (b) one-sided, loses instead / (c) other | c: two-sided form plus `water_residual` as an output | c | c, the same | c |
 
 ## Stage C: smooth default
 
@@ -624,19 +639,22 @@ What the smoothing does to invariants:
   showed with cloud water alone that this is too small). It happens only within 0.5 % of exhaustion. Largest on the
   fixtures: 1.8e-7 kg/m2/s (`band_phytend`, 600 s) and 9.8e-3 kg/m2/s (`twomom_detrain_dt1`, 1 s step, a column that
   consumes several tracers exactly; ICON creates up to 7.2e-2 in that file).
-- Why no C1 form avoids it. Follow one column along a path that exhausts the last payer; `W` = water left for it, `T(W)` =
+- Why no C1 form is free of both creation and loss there. Follow one column along a path that exhausts the last payer; `W` = water left for it, `T(W)` =
   water after the clip. Non-negative output gives `T >= 0`; closing where ICON closes gives `T = W` for `W >= 0`, so
   `T(0) = 0` with slope 1 on the right, and `T >= 0` for `W < 0` makes the slope on the left <= 0: a kink. A C1 form must
   therefore create near `W = 0` (this one, 1/8 of the band), lose (a one-sided positive part, 4/27 of the band), or go
   negative; booking the excess elsewhere in the column moves the kink there or replaces ICON's own creation. Confirmed
-  by codex (review D1).
+  by codex (stage D, round 1) and GLM (round 2: a one-sided form exists that creates nothing, but it destroys up to
+  4/27 of the band). Creating and losing break the same rule; all three votes keep the two-sided form, whose clips never
+  let rain or snow gain, and return the amount (D1).
 - First version (until commit ddd95e2c99, vote B1 one-sided): with only vapour's own tendency at work the first split
   recombined exactly and the second one, whose band had shrunk to the result, was a hard clip. Found by codex.
 - The later clips of transport noise (mass tracers without convective tendency, numbers, bins) remove at most
   1.5e-10 kg/kg (or 1.5e-10 per kg) from values between 0 and 1e-9; for the mass tracers `water_residual` contains it
-  (negative, up to 1.1e-10 kg/m2/s per column on the fixtures). Numbers are not water. Of the 132 spectral
-  bins 99 describe the same water a second time and 33 are condensation nuclei; ICON clips them separately, and what
-  that creates in the bins is not in the residual.
+  (negative, up to 1.1e-10 kg/m2/s per column on the fixtures). Numbers and ART tracers are not water. Of the
+  132 spectral bins 99 (water, snow, graupel) are size distributions of the same water, ICON recomputes qc and qr from them
+  (mo_sbm_main.f90:831-867), and 33 are condensation nuclei; ICON clips them separately, and what that creates in the
+  bins is not in the residual.
 - Energy: moving clipped cloud water, rain or snow into vapour changes no temperature, in ICON and here. ICON hands this
   routine no temperature; the latent heat of the clipped mass is therefore not booked anywhere (OPEN 6).
 - ICON accumulates the UNcorrected convective rates (:800-812): accumulated precipitation is larger than what the

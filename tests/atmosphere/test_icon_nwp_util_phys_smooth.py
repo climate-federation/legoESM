@@ -489,6 +489,16 @@ def test_inversion_weights_follow_the_search(cfg):
         assert (w_ent[np.arange(n), np.asarray(k_ent) - 1] == 1.0).all()
 
 
+def test_neutral_column_has_no_inversion():
+    """All gradients exactly 0, so every relative band of the search is empty: weight 1 on "none found", finite
+    gradients (GLM, final review)."""
+    z = jnp.linspace(4000.0, 20.0, 12)[None]
+    w, back = jax.vjp(lambda te: jnp.stack(nup.inversion_level_weights(
+        DEFAULT, z, jnp.zeros(1), 0.0 * z, te, 1.0 + 0.0 * z)), 300.0 + 0.0 * z)
+    assert (np.asarray(w[0, 0]) == np.eye(12)[-1]).all() and np.asarray(w).sum() == 2.0
+    assert np.isfinite(np.asarray(back(jnp.broadcast_to(z, w.shape))[0])).all()
+
+
 # --------------------------------------------------------------------------- float32
 @pytest.mark.parametrize("name", ["gusts", "humidity", "phytend_twomom_detrain_dt1", "inversion"])
 def test_float32_stays_float32_with_finite_gradients(name):

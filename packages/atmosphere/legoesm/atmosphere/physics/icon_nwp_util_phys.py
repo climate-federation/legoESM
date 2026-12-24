@@ -58,9 +58,10 @@ Water budget.  ICON's clip creates water once vapour, rain and snow are exhauste
 raises to zero.  Both are kept and RETURNED (``water_residual``): water after = water before + tendencies + residual,
 to round-off, in every column at every width.  The default adds to ICON's residual only where nobody is left to pay:
 at most 0.125 % of the norms of the terms of every clip on the way (each tracer, vapour, rain, snow), never less than
-ICON; its last clip removes up to 1.5e-10 kg/kg from values below 1e-9.  No C1 form avoids this: with ``W`` the water
-left along a path that exhausts the last payer, "non-negative" and "closed for ``W >= 0``" force slope 1 above and
-slope <= 0 below ``W = 0``.  Nothing becomes negative.  The clip moves water between species without latent heat (ICON).
+ICON; its last clip removes up to 1.5e-10 kg/kg from values below 1e-9.  No C1 form neither
+creates nor loses water there: with ``W`` the water left along a path that exhausts the last payer, "non-negative" and
+"closed for ``W >= 0``" force slope 1 above and slope <= 0 below ``W = 0``; a one-sided form would lose water instead
+(vote D1).  Nothing becomes negative.  The clip moves water between species without latent heat (ICON).
 """
 from __future__ import annotations
 
@@ -387,7 +388,7 @@ def tracer_add_phytend(cfg: IconNwpUtilPhysConfig, setup: IconPhytendSetup, trac
     corrected rain and snow = the same before + ``dz tend`` + ``water_residual`` [ncol, kg/m^2/s],
     the water created (> 0) where rain and snow could not pay and by the last clip of the other
     mass tracers (< 0 where its smooth form removes water).  ICON does not report it (vote D1).
-    Not in it: numbers, and the spectral bins (99 describe the same water a second time, 33 are CCN)."""
+    Not in it: numbers, ART tracers, and the spectral bins (99 are size distributions of the same water, 33 CCN)."""
     s, sw = setup, _switches(cfg)
     _validate_setup(s)
     hard = sw.w["positive_part_rel_width"] == 0
