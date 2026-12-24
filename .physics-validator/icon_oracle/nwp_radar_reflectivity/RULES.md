@@ -8,8 +8,8 @@ for ice-air mixtures and instantaneous melting at T_melt (below it the factor (r
 from T_melt upwards 1). It is a diagnostic: nothing feeds back on the model state.
 
 Status: stages A, B and C done: compiled oracle with fixtures, controls and coverage; JAX port of both routines whose hard form (all smoothing
-widths 0) is bitwise equal to the compiled Fortran on every banked number; smooth differentiable default with recorded gaps, gradient tests,
-contract and parameter spec. Stage D (review of the whole branch by codex and GLM, pull request): record below; the verdicts on the final
+widths 0) is bitwise equal to the compiled Fortran on every banked number with glibc's exp, log and tanh and fixed XLA flags (with XLA's own functions, as the
+module is shipped, within 1.46e-14 relative); smooth differentiable default with recorded gaps, gradient tests, contract and parameter spec. Stage D (review of the whole branch by codex and GLM, pull request): record below; the verdicts on the final
 head are in `verdicts.txt` of the log directory named under HANDOFF. Nothing calls the port.
 
 ## Scope: the routine table
@@ -226,7 +226,8 @@ Traced switches that stay as ICON wrote them:
 - `MAX(N0, 8e5)` (:379) goes through the smooth maximum but can never bind (see UNCOVERED), so it has no gradient test; `test_defaults_and_hard_limit` asserts the condition.
 - Not in ICON, smooth mode only (vote D1): the denominator of the mean mass is at least q / (4 x_max), so the quotient stops at 4 x_max. This hard maximum never
   reaches Z: from 3 x_max on (the end of the band at the largest legal width) both limits give exactly `x_max` with derivative 0. Without it the forward derivative by the
-  number is NaN in float32 for more than about 0.05 kg/m3 with fewer than about 4e-21 particles per m3 (job 11937324: 69 of 3465 cells per species; none with it, job 11937408).
+  number, q / (n + 1e-20)^2, can overflow in float32 (job 11937324: NaN in 69 of 3465 sampled cells per species, all with q of 0.056 kg/m3 or more and n of
+  3.2e-21 per m3 or less; none with it, job 11937408).
 State-independent and therefore exact: igscp, igscpaer, `luse_mu_dm_rain`, the presence of optional arrays.
 
 Refused widths: negative, not finite, `limiter_rel_width` above 1, `temperature_width_K` above 40 (vote C15).
@@ -249,6 +250,11 @@ float32 (vote C12): at the band cells, value and every derivative of the default
 to 1e-3 relative; in empty cells (no water, mass without number, number without mass, negative masses) they are finite.
 In one-moment cloud ice the reverse derivative by temperature overflows in float32 where ice is present above 385 K (at 5e-2 kg/kg; 397 K at 1e-3; job 11935555,
 `probe_warm_ice.py`); with a plain division it would do so from 357 K. In float64 it is finite up to 599 K, the end of the scan.
+At the limits of the mean mass the ramp has the slope 1 / (2 w q) in the mass q (w = `limiter_rel_width`), so in float32 the forward derivative by the mass overflows for
+q below 1.47e-39 / w (vote D2). Job 11937622 puts the mean mass of 684 cells per width exactly on a limit: the largest mass with a non-finite derivative is 1.16e-20 kg/m3 at the
+smallest legal width (1.09e-19), 1.17e-31 at 1e-8, and there is none from 1e-4 up. It needs `q_crit` below 1.4e-20 kg/m3 as well; with ICON's 1e-8 no legal width overflows,
+because below the threshold the blend selects 0. Job 11937535, masses from 1e-38 to 0.1 kg/m3: no non-finite Z, reverse or forward derivative at `q_crit` 1e-8 or 1e-30 for seven
+widths from 1e-2 to 1e-8 (261954 two-moment cells each), nor for the five one-moment species from 195 to 330 K at the default widths (40392 cells each).
 Probe (job 11935655 at cb74eae5ab, `probe_grad.py` in the log directory, not in the repository): on the 18834 cells of the reflectivity fixtures (all files but the
 repeated `verbose` and `subrange` cases) Z and its derivatives with respect to every input array are finite in both precisions, in forward and reverse
 mode: `{'float64': [18834, 0, 0, 0], 'float32': [18834, 0, 0, 0]}` (cells, then the counts of non-finite values).
@@ -380,15 +386,25 @@ Stage C (prompts `voteC.md`, `voteC_glm.md`; codex answer `voteC_codex.out`, job
 | C16 a rain shape mu = -1, infinite in ICON itself, is a documented limit of the default, not a refused namelist | A | C: mask the factor in the whole cloud band | A | A |
 | C17 float32 derivative of cloud ice above 385 K: documented limit, no second (logarithmic) formula in the smooth mode | A | C: A, plus a test of the limit | A | A |
 
-Stage D (codex in its review `review_D1_codex.out`, job 11937301; GLM in `review_D2_glm.out`):
+Stage D (D1: codex in its review `review_D1_codex.out`, job 11937301, GLM in `review_D2_glm.out`; D2 to D7: `voteD_body.md`, codex `voteD_codex.out`, job 11937650, GLM
+`voteD_glm.answer.txt`):
 
 | item | Claude | GLM | codex | result |
 |---|---|---|---|---|
-| D1 bound the denominator of the mean mass in the smooth mode (A), or only document the float32 overflow (B) | A | see `verdicts.txt` | A | A |
+| D1 bound the denominator of the mean mass in the smooth mode (A), or only document the float32 overflow (B) | A | A | A | A |
+| D2 float32 overflow of the forward derivative by the mass at the limits of the mean mass: state the condition (A), refuse such widths (B), or a derivative rule for the shared limiter (C) | A | A | A | A |
+| D3 unit tests against closed formulas: 1e-12 relative (Marshall-Palmer rain, ice factor), 43.0 to 43.2 dBZ, 1e-14 relative (droplet number); each scalar default changed by 1 % must change the constants | A | A | A | A |
+| D4 gradient test: inside the band larger than 1e-4 and different from the hard switch by more than 1e-4; outside equal to 1e-12 relative or 1e-15 absolute | A | A | A | A |
+| D5 position of the band cells: -0.6, 0, 0.6, 1.5 for the limiters; 0.1, 0.2, 0.4, 0.6 and -0.3, 0, 0.3, 0.7 for the snow clamps; base state of `port/smooth_gaps.py` | A | A | A | A |
+| D6 special cells of the tests (kinks at zero, empty cells, vanishing number, liquid), exact equality there; refused widths tried at 1.001 times the limit; factor 4 between 0.5 N0 and the unreachable floor | A | A | A | A |
+| D7 harness: seeds 20261224, 20261225, 1, 2; shares of zero and negative inputs; at least 50 executed lines per routine; time limits 600 s and 1800 s | A | A | A | A |
 
 C15 and C16 came out of codex's look at the code below (prompt `reviewC2.md`, answer `reviewC2_codex.out`, job 11935554; GLM: `reviewC_glm.md`, answer
 `reviewC_glm.answer.txt`). C17: `voteC17.md`, codex job 11937085, GLM `voteC17_glm.answer.txt`; the test asked for by GLM exists in
 part: `test_derivatives_are_finite_in_empty_cells` has a cell with ice at 370 K. GLM's variant of C16 would put a wrong mu-D factor (denominator 1) into the blend for every namelist, also ICON's own.
+
+UNASKED: none known. `grep -nE "rtol|atol|eps=|[<>]=? "` over the two test files and `port/` gives, besides these rows: 1e-6 step and tolerance (C8), 1e-3 (C12), 1e-12 jit (C14) and
+XLA functions (B12), 57 files / 81 arrays / 20646 cells (B10), and the 1e-6 / 1e-12 of the gap table, which CLAUDE.md RULE 5 sets.
 
 codex (and GLM, for the first three) also asked for explicit coverage of the droplet floor, the crystal cap, all mean-mass limits and the snow clamps and limits: every one is a row of the
 switch table with its own gradient test, except `MAX(N0, 8e5)`, which is documented as unreachable.
@@ -455,7 +471,7 @@ Done by an agent that did not write the code. Verification set on db23fcb6cb (co
 | 11937108 | `test_icon_radar_reflectivity_oracle.py` | `11 passed` |
 | 11937109 | comparison, mutant sweep, XLA's functions | `81/81 arrays bitwise, 20646 reflectivity cells -> ALL BITWISE`; `mutants: 30/30 caught; not caught: none`; `WITHIN 1e-12` |
 | 11937110 | gap table measured again | `SAME_TABLE` |
-| 11937111 | rule checks | `1 failed, 15528 passed, 4 skipped`: `exner_potential_temperature`, also red without this branch (HANDOFF) |
+| 11937111 | rule checks | `1 failed, 15528 passed, 4 skipped`: `test_no_canonical_formula_reimpl[exner_potential_temperature]`, also red without this branch (HANDOFF) |
 | 11937141 | `probeD.py` (log directory): Z and every reverse derivative on 18834 fixture cells, for all on/off combinations of the three widths | 0 non-finite values in the seven combinations with at least one width on; with all widths 0 the hard form has non-finite derivatives, as expected (logarithm of 0) |
 | 11937200 | `probeD2.py`: derivative of the default along a random direction in all inputs at once, against a central difference with step 1e-7 | `15800 cells, median 1.8e-09 ... max 3.8e-04; above 1e-5: 1275, of them outside the edges files 0`. The edges files sit on the joints, where the second derivative jumps; there the difference quotient itself is off by up to 1.5 (273.15 x 0.01 / 0.1)^2 x 1e-7 x 3.44 = 3.8e-4 |
 | 11937159 | lint, the selection of the repository's CI | `All checks passed!` |
@@ -479,10 +495,20 @@ Verification set on ca32720e6a, the code after round 1:
 | 11937402 | `test_icon_radar_reflectivity_oracle.py` | `11 passed` |
 | 11937403 | comparison, mutant sweep, XLA's functions | `81/81 arrays bitwise, 20646 reflectivity cells -> ALL BITWISE`; `mutants: 30/30 caught; not caught: none`; `WITHIN 1e-12` |
 | 11937404 | gap table measured again | `SAME_TABLE` |
-| 11937405 | rule checks | `1 failed, 15528 passed, 4 skipped`, the same `exner_potential_temperature` |
+| 11937405 | rule checks | `1 failed, 15528 passed, 4 skipped`, the same `test_no_canonical_formula_reimpl[exner_potential_temperature]` |
 | 11937408 | `probeD3.py`: 3465 pairs of mass (1e-9 to 0.1) and number (1e-40 to 1e12) per species, float32 and float64 | no non-finite Z, reverse or forward derivative |
 | 11937409 | lint, the CI selection | `All checks passed!` |
 | 11937303 (a818969fc2) | the oracle compiled again from the pinned ICON source | `compare fix_oracle vs fixtures: 81/81 output arrays bitwise equal -> BITWISE`; `banked manifest: ... agree with this run`; `ORACLE_JOB_DONE` |
+
+Round 2, head 36a28f06d4 (the code of ca32720e6a), codex (job 11937472) and GLM (`review_D2_glm.out`): FIX from both. Neither found a wrong sign, unit, constant or order.
+
+| finding | what was done |
+|---|---|
+| codex BUG: float32, `limiter_rel_width` 2^-62, `presence_width` 0, `q_crit` 1e-21: the forward derivative by the mass of hail overflows | right (job 11937474: `[0, 1, 0]`); range measured, 1e13 below ICON's threshold; condition stated in the module docstring (vote D2) |
+| codex NIT: the overflow region of round 1 is described too broadly | reworded: "can overflow", with the sampled bounds |
+| GLM RISK: `MIN(cooper, znimax)` is ported with the operands swapped, so a NaN temperature gives NaN where ICON gives 250e3 | not so: gfortran emits `minsd` with 250e3 as the destination (`banked/minmax_sites.txt`, offset 58eb), that is `250e3 < cooper ? 250e3 : cooper`, NaN for a NaN temperature. The port follows the compiled code (rule P5). NaN input is not compared |
+| GLM RISK: the gap test overwrites the stored table | not so: `icon_gaps` appends the name of a file in its own temporary directory after `--write` (`tests/atmosphere/conftest.py:26-31`); same answer as in stage C |
+| GLM NIT: the bound of vote D1 is a third hard maximum, which the docstring does not list | listed |
 
 The verdicts of the last round are not written here, because that would change the reviewed head: they are in `verdicts.txt` and in the pull request.
 
@@ -544,7 +570,8 @@ Done, stage C, on d2598033ec (later commits touch only this file):
 - job 11936208, the gap table measured again: `SAME_TABLE` (byte for byte the committed one);
 - job 11936209, the rule checks of the brief: `1 failed, 15528 passed, 4 skipped`. The failure is `test_no_canonical_formula_reimpl[exner_potential_temperature]`,
   in two files of `atmosphere/idealized` that this branch does not touch. Job 11934878 ran that test file and `tests/unit/test_param_collector.py` on this branch
-  (ec4fa85f25) and on its merge base 3c03e98cc0: `4 failed, 61 passed` with the same four names on both.
+  (ec4fa85f25) and on its merge base 3c03e98cc0: `4 failed, 61 passed` with the same four names on both. The three `test_param_collector.py` failures come from the branch's old
+  base; main has the repair since fce314a316.
 
 Done, stage D: verification sets before the review and after its fixes, findings and answers: section "Review of the whole branch". Next: the coordinator's merge. `origin/main` has a rule check this branch does not contain
 (`tests/test_no_bare_latent_heat.py`); the coordinator's `premerge.sh` runs it.

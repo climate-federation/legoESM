@@ -26,7 +26,7 @@ glibc's exp / log / tanh it is bitwise the compiled ICON on every banked number
 (``port/compare_port.py``, 20646 cells); with XLA's own functions the largest relative difference is
 1.5e-14.
 
-DEFAULT = DIFFERENTIABLE (CLAUDE.md RULE 5, votes C1 to C14), three widths:
+DEFAULT = DIFFERENTIABLE (CLAUDE.md RULE 5, votes C1 to C17), three widths:
 
 * ``presence_width`` (1e-9 kg/m^3): each term is multiplied by a C1 step of its mass ``q rho``, 0 at
   ``q_crit`` and 1 from ``q_crit + presence_width`` on; the same step of the cloud water blends the
@@ -57,9 +57,14 @@ Two kinks stay hard because they do not reach Z (vote C4): ``MAX(q, 0)`` lies be
 and near ``n = 0`` the mean mass is at its upper limit whatever ``n`` is, for every ``q_crit`` above
 3e-20 times that limit (1.5e-22 kg/m^3 for hail).  The mu-D relation of the rain is C1 as ICON wrote
 it (vote C5).  The last limit of the snow N0, ``MAX(N0, 8e5)``, can never bind with ICON's constants.
+Not in ICON: at the default the quotient of the mean mass also stops at 4 times its upper limit, a
+hard maximum that does not reach Z either (vote D1; needed in float32).
 
 float32: the reverse derivative of one-moment cloud ice by temperature overflows where ice is
 present above 385 K (5e-2 kg/kg; 397 K at 1e-3), measured in job 11935555; float64 is finite to 599 K.
+The forward derivative by a mass overflows at the limits of the mean mass for masses below
+1.5e-39 / ``limiter_rel_width`` kg/m^3 (job 11937622): at no legal width while ``q_crit`` is above
+1.4e-20 kg/m^3 (ICON: 1e-8; vote D2).
 
 As in ICON:
 
@@ -344,7 +349,7 @@ def icon_compute_field_dbz_2mom(c, *, t, rho, q_cloud, q_rain, q_ice, q_snow, q_
         den, x_max = fmax_gf10(number, 0.0) * rho + _EPS2, c[f"{sp}_x_max"]
         if sw.diff:
             # Quotient at most 4 x_max, where the limits give exactly x_max at every legal width; else its forward
-            # derivative by a number below 1e-20 overflows in float32 (vote D1).  This maximum never reaches Z.
+            # derivative by the number, q / (n + 1e-20)^2, can overflow in float32 (vote D1).  This maximum never reaches Z.
             den = jnp.maximum(den, q[sp] / (4.0 * x_max))
         x[sp] = _min(sw, _max(sw, stable_div(q[sp], den), c[f"{sp}_x_min"]), x_max)
         on[sp] = sw.pres(q[sp] >= q_crit, q[sp], q_crit)
