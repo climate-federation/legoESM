@@ -103,10 +103,6 @@ def same(a, b):
 
 def load(o, metric, st, unpinned, state=None, **kw):
     o.setup(st, unpinned, **kw)
-    for name in ("mech_prod", "bruvais"):
-        o.put(name, np.full((o.n[C], H), fx.SENTINEL), C, H)
-    for name in ("ddt_qv", "ddt_qc"):                     # not zero before the call: the dry branch must reset them
-        o.put(name, np.ones((o.n[C], K)), C, K)
     for name, shape in {**fx.METRIC_IN, **fx.METRIC_OUT}.items():
         if name in metric:
             o.put(name, metric[name], *shape)
@@ -224,9 +220,10 @@ def cmd_fixtures(lib, outdir, inputs, unpinned):
         print(f"RESULT reach: {len(total)} sides of switches, counts over all cases from {min(total.values())} to {max(total.values())}"
               + (f"; NEVER REACHED {empty}" if empty else " -> ALL REACHED"))
         a, b = runs["tke_explicit"], runs["tke_explicit_below"]
-        below = sorted(k for k in a if not same(a[k], b[k]))
+        # [:, :K]: column K+1 of the TKE tracer is the input that differs, the test is whether it reaches the levels above
+        below = sorted(k for k in a if not (same(a[k][:, :K], b[k][:, :K]) if k == "tke_tracer_new" else same(a[k], b[k])))
         print(f"RESULT level below the TKE array: changes {below}")
-        bad += bool(empty) + (below != ["diff_tke", "tke_new", "tke_tracer_new"])
+        bad += bool(empty) + (len(total) != 42) + (below != ["diff_tke", "tke_new", "tke_tracer_new"])
     size = sum(f.stat().st_size for f in outdir.glob("*.npz"))
     print(f"RESULT fixtures {outdir}: {len(fx.CASES)} cases, {n_out} output arrays, {size} bytes -> {'OK' if not bad else 'FAILED'}")
     return 1 if bad else 0

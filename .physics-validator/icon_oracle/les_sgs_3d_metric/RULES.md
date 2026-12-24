@@ -93,7 +93,7 @@ see them and `run_oracle.py` counts them on the banked arrays; job 11942218). `r
 | dthvdz > 0 | 308 to 348 stable, 112 to 235 unstable, 140 exactly neutral in `tke_edges` |
 | MIN(l_grid, l_stable) | stability length smaller 170 to 341; grid length smaller in stable air 5 to 155; 105 stable points within 1 % in `tke_band` |
 | lowest level, 1.8 dz | below both lengths 14 to 18, below the grid length only 1 to 5, above the grid length 61 (terrain) or 80 (flat) |
-| negative TKE reset | 30 points in `tke_edges` (11 from a positive TKE, 19 from TKE exactly 0, which is reset to 0), none elsewhere; 48 points there start with TKE exactly 0 |
+| negative TKE reset | 30 points in `tke_edges` (11 from a positive TKE, 19 from TKE exactly 0, which is reset to 0; the count is read off the result, and gcov confirms it: line :1093 ran 60 times in the two runs of the case), none elsewhere; 48 points there start with TKE exactly 0 |
 
 ## Controls
 
@@ -107,7 +107,7 @@ Banking job 11942218 (commit 74ebc2d640) made the bank; the enforcing job on the
 - `undef`: signalling NaN in every local, `p_test_run = .FALSE.`, NaN in the work arrays that the driver allocates without setting them:
   `45 arrays of the Deardorff cases depend on unset memory, none of the Smagorinsky cases -> AS DECLARED`. The list with levels is `banked/undefined.txt`.
   A constant fill of the heap (`MALLOC_PERTURB_`) was tried first and missed the dependence of w, because it cancels in differences.
-- `tke_explicit` and `tke_explicit_below` must differ in exactly `diff_tke`, `tke_new`, `tke_tracer_new`: `RESULT level below the TKE array: changes [...]`.
+- `tke_explicit` and `tke_explicit_below` must differ in exactly `diff_tke`, `tke_new` and the levels 1..nlev of `tke_tracer_new`: `RESULT level below the TKE array: changes [...]`.
 - planted failure: one output changed in its last bit is rejected (`RESULT control: one changed last bit is rejected`).
 - ICON's driver against the step-by-step run: `BITWISE` in all 11 cases (12 arrays each; the arrays banked under `km_ic` and `kh_ic` are ICON's `tkvm` and `tkvh`).
 - a normal run reads the banked inputs and must reproduce the bank, its manifest (fixtures, harness files, ICON's object file) and the five listings.
@@ -178,9 +178,9 @@ The rules T1-T18 of `../aes_tmx/RULES.md` apply to the shared kernels.
 | T6 | sums and products as written | everywhere | left to right; note the factor order of every flux, for example `- 2/3 * (...) * inv_dz * slope` |
 | T7 | loop index after the loop (:1642-1652, `jk` = nlev) | explicit scheme, lowest level | level nlev |
 | T8 | strain at half levels accumulated in three loops (:430-520) | nlev >= 6 (below that the top and bottom loops overlap and count levels twice) | half level k = `wgtfac_e(k)*D(k-1)` first (the level above), then `+ (1-wgtfac_e(k))*D(k)`. These weights are the other way round than in `vn_ie` and in the repository's `full_to_half`, which cannot be used here; the top and lowest half level start from 0 and add three terms in loop order |
-| T9 | levels ICON does not set | `mech_prod`, `bruvais` at the first and last half level (the fixtures start them at -999, so the bank shows -999 there); `ddt_w` at the first and last half level, except that `p_test_run` clears the whole array (:2025-2028); `diff_tke` there | keep the previous value; `diff_tke` and `hor_tend_w` are banked only at the levels ICON sets |
+| T9 | levels ICON does not set | `mech_prod`, `bruvais` at the first and last half level (the fixtures start them at -999, banked as `in_mech_prod` and `in_bruvais`, so the output shows -999 there); `ddt_w` at the first and last half level, except that `p_test_run` clears the whole array (:2025-2028); `diff_tke` there | keep the previous value; `diff_tke` and `hor_tend_w` are banked only at the levels ICON sets |
 | T10 | pentagon vertices | ICON repeats a valid index with coefficient 0 | the repository pads with -1 and masks; `run_oracle.py: _index` substitutes the last valid index |
-| T11 | flux profiles are added to what is already there (:1936-1947, :3151-3168) | `sampling` on; off leaves them untouched | the fixtures start the profiles at random non-zero values (`in_profiles`) and bank them in both states |
+| T11 | flux profiles are added to what is already there: theta, qv, qc at all half levels (:3151-3168); u and v at half levels 2..nlev+1 only, half level 1 is set to 0 (:1936-1947) | `sampling` on; off leaves them untouched | the fixtures start the profiles at random non-zero values (`in_profiles`) and bank them in both states |
 
 Switches on traced state (RULE 5, stage C): MAX(0, .) under the root; the floors km_min at six places (Smagorinsky: cell, vertex, edge, half-level
 cell; Deardorff: also kh at edges and twice inside `diffuse_tke`); stable or not (dthvdz > 0); MIN of grid and stability length and of 1.8 dz; the reset

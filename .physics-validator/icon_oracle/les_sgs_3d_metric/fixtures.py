@@ -41,8 +41,8 @@ METRIC_OUT = dict(   # made by ICON's init_vertical_grid_for_les
     ddxn_z_full_v=(_V, _K), ddxt_z_full_v=(_V, _K), ddxt_z_half_v=(_V, _H), inv_ddqz_z_full_v=(_V, _K))
 STATE = dict(w=(_C, _H), vn=(_E, _K), rho=(_C, _K), exner=(_C, _K), u=(_C, _K), v=(_C, _K), temp=(_C, _K), tempv=(_C, _K),
              qv=(_C, _K), qc=(_C, _K), umfl_s=(_C, 1), vmfl_s=(_C, 1), shfl_s=(_C, 1), lhfl_s=(_C, 1),
-             profiles=(_H, 5))        # the accumulated flux profiles before the call (u, v, theta, qv, qc)
-SENTINEL = -999.0     # mech_prod and bruvais before the call: ICON sets half levels 2..nlev only
+             # arrays ICON adds to, clears or sets in part: their values before the call
+             profiles=(_H, 5), mech_prod=(_C, _H), bruvais=(_C, _H), ddt_qv=(_C, _K), ddt_qc=(_C, _K))
 # tke_tracer: ICON's full-level TKE tracer, plus the level nlev+1 that diffuse_tke reads out of bounds (vote Q4)
 STATE_TKE = dict(tke_now=(_C, _H), tke_tracer=(_C, _K + 1), ddt_tke_adv=(_C, _K), km_ic=(_C, _H), kh_ic=(_C, _H))
 
@@ -174,7 +174,9 @@ def state(g, zagl, seed, tke, rest=False, edges=False, below_seed=None, band=Fal
     u, v = (np.einsum("ck,ckl->cl", g[f"rbf_vec_coeff_c{i}"], vn[g["c2e2c2e"]]) for i in (1, 2))
     st = dict(w=w, vn=vn, rho=rho, exner=exner, u=u, v=v, temp=temp, tempv=tempv, qv=qv, qc=qc,
               umfl_s=field(0.1, 1), vmfl_s=field(0.1, 1), shfl_s=60.0 + field(40.0, 1), lhfl_s=100.0 + field(60.0, 1),   # positive upward: added to the lowest level (:3092)
-              profiles=np.random.default_rng(seed + 2000).normal(0.0, 1.0, (NLEV + 1, 5)) * np.array([0.1, 0.1, 50.0, 100.0, 1.0]))
+              profiles=np.random.default_rng(seed + 2000).normal(0.0, 1.0, (NLEV + 1, 5)) * np.array([0.1, 0.1, 50.0, 100.0, 1.0]),
+              mech_prod=np.full((nc, NLEV + 1), -999.0), bruvais=np.full((nc, NLEV + 1), -999.0),
+              ddt_qv=np.ones((nc, NLEV)), ddt_qc=np.ones((nc, NLEV)))
     if rest:
         for k in ("u", "v", "w", "vn", "umfl_s", "vmfl_s"):
             st[k] = np.zeros_like(st[k])
