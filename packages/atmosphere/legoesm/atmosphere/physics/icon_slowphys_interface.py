@@ -430,6 +430,7 @@ def icon_sso_interface_post(ddt_u_sso, ddt_v_sso, ssolim, *, cfg: IconSlowphysCo
     sw = _switches(cfg)
 
     def post(x):
+        x = jnp.asarray(x)
         x = x.at[:, 0].set(_SSO_TOP_LAYER_FACTOR * x[:, 0])
         lim = jnp.asarray(ssolim, x.dtype)
         if sw.w["limiter_rel_width"] == 0:

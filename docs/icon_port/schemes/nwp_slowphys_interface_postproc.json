@@ -6,21 +6,21 @@
    "file": "src/atm_phy_nwp/mo_nwp_conv_interface.f90",
    "line": 69,
    "name": "nwp_convection",
-   "ported": false,
-   "oracle_match": false,
-   "differentiable": false,
-   "tested": false,
-   "note": "to port (stage A: compiled oracle banked, .physics-validator/icon_oracle/nwp_slowphys_interface_postproc): the interface arithmetic only - inputs of cumastrn :284-347 (surface-flux seam, zero above kstart_moist, omega from w and rho, moisture convergence, temperature-tendency sum, qc+qi) and post-processing :654-814 (cp-to-cv factor, detrained ice to liquid above 256.15 K with latent heat, SBM branch inwp_gscp=8, rain/snow split, convective gust, running maxima of lpi/mlpi/lfd). Not here: cumastrn itself (ported, nwp_tiedtke_bechtold); the zero resets of the accumulated outputs :349-362 and ldshcv = .TRUE. :388-390 (already in convection/_icon_faithful.py); block loop, pointer and tracer-list set-up, ART/ComIn (framework); stochastic convection :394-495 and SPPT :541-546 (scope votes V2e, V2f); __MSGWAM blocks (not compiled). nwp_con_gust (mo_util_phys.f90:140) is compiled verbatim in the oracle and belongs to scheme nwp_util_phys."
+   "ported": true,
+   "oracle_match": true,
+   "differentiable": true,
+   "tested": true,
+   "note": "the interface arithmetic is ported, not the driver (legoesm.atmosphere.physics.icon_slowphys_interface): inputs of cumastrn :284-347 (icon_conv_interface_inputs: surface-flux seam, zero above kstart_moist, omega from w and rho, moisture convergence, temperature-tendency sum, qc+qi) and post-processing :654-814 (icon_conv_interface_post: cp-to-cv factor, detrained ice to liquid above 256.15 K with latent heat, SBM branch inwp_gscp=8, rain/snow split, convective gust, running maxima of lpi/mlpi/lfd). Hard limit bitwise on every banked call, recorded gaps and check_grads per switch at the smooth default: tests/atmosphere/test_icon_slowphys_interface_oracle.py. Not here: cumastrn itself (ported, nwp_tiedtke_bechtold); the zero resets of the accumulated outputs :349-362 and ldshcv = .TRUE. :388-390 (already in convection/_icon_faithful.py); block loop, pointer and tracer-list set-up, ART/ComIn (framework); stochastic convection :394-495 and SPPT :541-546 (scope votes V2e, V2f); __MSGWAM blocks (not compiled). nwp_con_gust (mo_util_phys.f90:140) is implemented here as icon_nwp_con_gust and belongs to scheme nwp_util_phys: one copy is to stay after the merges. Not smoothed: ktype == 1 (integer input), so the gust still jumps with the convection type."
   },
   {
    "file": "src/atm_phy_nwp/mo_nwp_gw_interface.f90",
    "line": 52,
    "name": "nwp_gwdrag",
-   "ported": false,
-   "oracle_match": false,
-   "differentiable": false,
-   "tested": false,
-   "note": "to port (stage A: compiled oracle banked): the SSO limit profile :117-129 and the SSO post-processing :180-205 (top layer x0.125, |tendency| <= ssolim). The same two operations for the non-orographic scheme (:255-277) are already ported in gravity_wave_drag/ifs_wms.py (wms_drag: top_layer_factor, tendency_cap_m_s2); the oracle runs these lines on the gwd_wms bank's raw tendencies and reproduces that bank's post-processed tendencies bitwise. Not ported: :219-231 total precipitation rate and latitude - their only consumer is the lozpr branch of gwdrag_wms, which is not ported (vote Q3); SPPT :281-304 (scope vote V2f). The calls of sso and gwdrag_wms are ported elsewhere (nwp_sso_lott_miller, nwp_gwd_orr_ern_bechtold)."
+   "ported": true,
+   "oracle_match": true,
+   "differentiable": true,
+   "tested": true,
+   "note": "the SSO part is ported (legoesm.atmosphere.physics.icon_slowphys_interface): limit profile :117-129 (icon_sso_tendency_limit, host function of the static heights) and post-processing :180-205 (icon_sso_interface_post: top layer x0.125, |tendency| <= ssolim). Hard limit bitwise on every banked call, recorded gaps and check_grads per switch at the smooth default: tests/atmosphere/test_icon_slowphys_interface_oracle.py. The same two operations for the non-orographic scheme (:255-277) are already ported in gravity_wave_drag/ifs_wms.py (wms_drag: top_layer_factor, tendency_cap_m_s2): on 13 banked calls wms_drag gives ICON's raw and post-processed tendencies bitwise. Not ported: :219-231 total precipitation rate and latitude - their only consumer is the lozpr branch of gwdrag_wms, which is not ported (vote Q3); SPPT :281-304 (scope vote V2f). The calls of sso and gwdrag_wms are ported elsewhere (nwp_sso_lott_miller, nwp_gwd_orr_ern_bechtold)."
   },
   {
    "file": "src/atm_phy_nwp/mo_nwp_cldcov_interface.f90",
@@ -36,21 +36,21 @@
    "file": "src/atm_phy_nwp/mo_nwp_cldcov_interface.f90",
    "line": 130,
    "name": "nwp_cldcov",
-   "ported": false,
-   "oracle_match": false,
-   "differentiable": false,
-   "tested": false,
-   "note": "to port (stage A: compiled oracle banked): the reset of the diagnostic cloud fields above kstart_moist :229-240 followed by the sanity-check call :434-447, as one kernel entry that defines all levels (vote Q4). Not here: the SELECT CASE over inwp_cldcover :243-432 - a static selection, left to wiring; the schemes of cases 0, 1, 3, 5 are converted as separate functions in clouds/icon_cloud_cover.py, the repo has no dispatcher over inwp_cldcover; tfac = foealfcu(T) :269-275 - not ported, replaced by repo legoesm.atmosphere.physics._ifs_thermo.foealfcu (the converted function, compared with compiled ICON by the tiedtke_bechtold oracle when given ICON's native constants); inversion_height_index (scheme nwp_util_phys); cloud_diag with its tot_cld(qi) = 0 :420 and the FSD call (scheme nwp_cloud_diag_fsd); ART dusty cirrus (not compiled)."
+   "ported": true,
+   "oracle_match": true,
+   "differentiable": true,
+   "tested": true,
+   "note": "ported (legoesm.atmosphere.physics.icon_slowphys_interface.icon_cldcov_interface_post): the reset of the diagnostic cloud fields above kstart_moist :229-240 followed by the sanity-check call :434-447, as one kernel entry that defines all levels (vote Q4). Hard limit bitwise on every banked call, recorded gaps and check_grads per switch at the smooth default: tests/atmosphere/test_icon_slowphys_interface_oracle.py. Not here: the SELECT CASE over inwp_cldcover :243-432 - a static selection, left to wiring; the schemes of cases 0, 1, 3, 5 are converted as separate functions in clouds/icon_cloud_cover.py, the repo has no dispatcher over inwp_cldcover; tfac = foealfcu(T) :269-275 - not ported, replaced by repo legoesm.atmosphere.physics._ifs_thermo.foealfcu (the converted function, compared with compiled ICON by the tiedtke_bechtold oracle when given ICON's native constants); inversion_height_index (scheme nwp_util_phys); cloud_diag with its tot_cld(qi) = 0 :420 and the FSD call (scheme nwp_cloud_diag_fsd); ART dusty cirrus (not compiled)."
   },
   {
    "file": "src/atm_phy_nwp/mo_nwp_cldcov_interface.f90",
    "line": 512,
    "name": "nwp_cldcov_sanity_check",
-   "ported": false,
-   "oracle_match": false,
-   "differentiable": false,
-   "tested": false,
-   "note": "to port (stage A: compiled oracle banked, whole routine extracted verbatim): total-water consistency of the diagnosed cloud (qv_tot from conservation, qv_tot >= 0.1 qv limiter with phase-proportional removal, removal of clouds below zcldlim = 1e-8 kg/kg)."
+   "ported": true,
+   "oracle_match": true,
+   "differentiable": true,
+   "tested": true,
+   "note": "ported, whole routine (legoesm.atmosphere.physics.icon_slowphys_interface.icon_cldcov_sanity_check): total-water consistency of the diagnosed cloud (qv_tot from conservation, qv_tot >= 0.1 qv limiter with phase-proportional removal, removal of clouds below zcldlim = 1e-8 kg/kg). Hard limit bitwise on every banked call, recorded gaps and check_grads per switch at the smooth default: tests/atmosphere/test_icon_slowphys_interface_oracle.py. Smooth default: inside the band of the two clips the diagnosed total water is short by up to 0.3 % of that phase's condensate; between 0.9e-8 and 1e-8 kg/kg part of the cover survives."
   }
  ]
 }

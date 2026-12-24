@@ -8,7 +8,8 @@ are not touched; their outputs are plain inputs here. Standalone kernel, nothing
 Oracle: ICON release-2026.10-public, commit 7de853356c, files
 `src/atm_phy_nwp/mo_nwp_conv_interface.f90`, `mo_nwp_gw_interface.f90`, `mo_nwp_cldcov_interface.f90`.
 Status (2026-12-24): compiled oracle and fixtures (stage A) finished; hard-form JAX port
-`packages/atmosphere/legoesm/atmosphere/physics/icon_slowphys_interface.py` bitwise on every fixture (stage B).
+`packages/atmosphere/legoesm/atmosphere/physics/icon_slowphys_interface.py` bitwise on every fixture (stage B);
+smooth differentiable default, gap table, gradient tests (stage C).
 
 ## Scope
 
@@ -88,13 +89,40 @@ revises it on the first counterexample. The graupel table (`../graupel_1mom/port
 | S11 | `t_2m - (tmelt + 1.5_wp)`, `radsw + radlw + turb + dyn`, `-0.5_wp*(w(k)+w(k+1))*rho*grav` | parentheses and left-to-right association as written | keep the grouping (the 24 x 20 synthetic input fixture mixes magnitudes from 1e-12 to 1e-3 so a re-association shows) |
 | S12 | constants | ICON's `mo_physical_constants` as the compiled oracle returns them: `banked/fixtures/meta.json` "constants" (grav 9.80665, alv 2.5008e6, als 2.8345e6, alf 333700, cpd 1004.64, cvd 717.5999999999999, rd 287.04, tmelt 273.15; `lfocvd` 465.0222965440357, `cpdocvd` 1.4000000000000001, `ticeini` 256.15, `zcldlim` 1e-8) | ICON constant set already in the repo (`R_d_icon`, `g_icon`, ...); derived values folded with the same IEEE operations; a constant that divides is read from a traced value (XLA turns `x / literal` into `x * (1 / literal)`, cloud_cover vote W2) |
 
-Switches on traced model state that stage C must smooth (RULE 5), found in the spans: the gate
-`ice tendency > 0 .AND. T > 256.15`, the three MIN / MAX of `wfac`, the three of `convfac`, the gust
-`MAX(0, |V850| - |V950|)` and `MIN(1, 0.5 z_ddspeed)`, the running maxima, the SSO cap, the limiter
-`qv_tot < 0.1 qv` with its `MAX(zcldlim, .)` and two `MAX(0, .)`, and the removal `qc_tot + qi_tot < zcldlim`
-(which also sets the cover to 0). `ktype == 1` and the index `mtop_con` are integer outputs of the convection
-scheme: how RULE 5 treats them is a stage C vote. State-independent, ported exactly: `inwp_turb`, `inwp_gscp`,
-`ldetrain_conv_prec`, the two lightning flags, `kstart_moist`, `k850`, `k950`, `zf <= 20000` (grid).
+## Switches and their smooth default (RULE 5, stage C)
+
+Width fields of `IconSlowphysConfig` (0 = ICON's hard form, `ICON_SLOWPHYS_HARD_LIMIT` = all 0): `detrainment_width` 1e-12 kg m-3 s-1,
+`presence_width` 1e-9 kg/kg, `temperature_width_K` 0.1 K, `limiter_rel_width` 0.01, `positive_part_rel_width` 0.01. The hard limit is
+bitwise with the oracle on all 39 calls (jobs below). "Largest gap" is |smooth - ICON| over the fixture's largest value of
+the named output, from `tests/atmosphere/icon_slowphys_interface_smooth_gaps.json`, on the in-band oracle fixtures
+(`conv_post_band`, `cldcov_band`, `cldcov_band_eps`) unless another fixture is named. Every row has the three tests
+(hard limit, recorded gap, `check_grads` at the default) in `tests/atmosphere/test_icon_slowphys_interface_oracle.py`
+(`SITES`; the SSO cap and the three running maxima are separate entries there, 19 in all).
+
+| site | ICON form | smooth form | width field | largest gap | invariant broken |
+|---|---|---|---|---|---|
+| conv :679 | `ti > 0` gate of the re-partition | weight `step_rel(ti)`, blended with `if_` | `detrainment_width` | 6.3e-7 of `ddt_qi` | none (qc + qi kept) |
+| conv :679 | `T > 256.15` | kept exact: `wfac` and its slope are 0 there (vote C3) | - | 0 | none |
+| conv :680 | `MIN(1, 0.25 (T - 256.15))` | `min_rel` | `limiter_rel_width` | 2.5e-3 of `ddt_qi` | none (<= 1) |
+| conv :680 | `MAX(0, sum)` = `wfac` | `positive_part_rel`, scale 1 | `positive_part_rel_width` | 1.4e-3 of `ddt_qi` | none |
+| conv :681 | `MIN(0, T(mtop_con) - 256.15)` | minus the positive part of the opposite | `temperature_width_K` | 3.5e-3 of `ddt_qi` | none (<= 0) |
+| conv :764 | `MAX(0, T(k950) - tmelt)` | `positive_part_rel`, absolute band | `temperature_width_K` | 2.8e-2 of snow, 9.4e-3 of rain | none (rain + snow kept) |
+| conv :765 | `MAX(0, t_2m - (tmelt + 1.5))` | same | `temperature_width_K` | 2.8e-2 of snow, 9.4e-3 of rain | none |
+| conv :764 | `MIN(1, product)` = `convfac` | `min_rel` | `limiter_rel_width` | 2.5e-3 of snow | none (<= 1, snow >= 0) |
+| mo_util_phys :152 | `MAX(0, V850 - V950)` | `positive_part_rel`, scale V850 + V950 | `positive_part_rel_width` | 1.7e-2 of the gust (`conv_post_tb_l32`, column 13) | none |
+| conv :787 | `MIN(1, 0.5 z_ddspeed)` | `min_rel` | `limiter_rel_width` | 2.5e-3 of the gust | none |
+| conv :798, :800, :809 | `MAX(stored, new)` | stored + `step_rel` x (new - stored) | `limiter_rel_width` | 5.0e-3 | none (never decreases, never above the true maximum) |
+| gw :200, :202 | `SIGN(MIN(ssolim, ABS(x)), x)` | `max_rel(min_rel(x, lim), -lim)` | `limiter_rel_width` | 2.5e-3 (`sso_synth_low`, `sso_synth_nest`); 7.1e-4 on the SSO bank | none (<= the limit) |
+| cldcov :553 | `qv_tot < 0.1 qv` | `max_rel(qv_tot, 0.1 qv)`; the condensate gives the difference | `limiter_rel_width` | 2.5e-3 of `qv_tot` | none (floor and total water kept) |
+| cldcov :554 | `MAX(zcldlim, qc_tot + qi_tot)` | `max_rel` | `limiter_rel_width` | 2.8e-6 of `qi_tot` | none |
+| cldcov :555, :556 | `MAX(0, qc_tot + ...)`, `MAX(0, qi_tot + ...)` | `positive_part_rel`, scale = sum of the terms | `positive_part_rel_width` | 4.8e-4 | total water short by up to 0.3 % of that phase inside the band (vote C6; ICON's clip adds water when it binds) |
+| cldcov :561 | `qc_tot + qi_tot < zcldlim` | weight `step_rel(zcldlim - sum)`, blended with `if_` | `presence_width` | 0.97 of the cover (`cldcov_synth` column 8, one float below the threshold); at most 1e-8 kg/kg of condensate | none (water kept) |
+
+Not smoothed: `ktype == 1` and the indices `mtop_con`, `k850`, `k950` (integers without gradient, vote C10): the gust
+still jumps when the convection scheme changes type. The wind speed `SQRT(u**2 + v**2)` keeps its cone at zero wind; the
+smooth mode returns value 0 with derivative 0 there (`safe_sqrt`) instead of NaN. If a cloud scheme ever returned negative
+condensate, the smooth limiter would still jump by that amount at its edge, as ICON's does. State-independent, ported
+exactly: `inwp_turb`, `inwp_gscp`, `ldetrain_conv_prec`, the two lightning flags, `kstart_moist`, `zf <= 20000` (grid).
 
 ### Audit record of the rules (stage B)
 
@@ -126,9 +154,9 @@ code and the downdraft speed of the convection port (this kernel's input `z_ddsp
 (`icon_switches.py`), `IconCloudCoverConfig.zcldlim`, the ICON constants of `legoesm.constants`, and
 `ifs_wms.wms_drag` for the non-orographic lines.
 
-## Fixtures (votes Q8, Q10, Q11, R2)
+## Fixtures (votes Q8, Q10, Q11, R2, C13)
 
-36 oracle calls, inputs (`in_*`) and outputs (`out_*`) in `banked/fixtures/<name>.npz`, switches and
+39 oracle calls (36 of stage A, three "band" calls added in stage C), inputs (`in_*`) and outputs (`out_*`) in `banked/fixtures/<name>.npz`, switches and
 sources in `meta.json`; 0.9 MB in total. Arrays [column, level], level 0 = model top.
 
 - Realistic inputs are outputs of the compiled ICON schemes already banked in this repository: the convection
@@ -150,6 +178,9 @@ sources in `meta.json`; 0.9 MB in total. Arrays [column, level], level 0 = model
   `nshift_total = 3`, `qc_tot + qi_tot = zcldlim`, `qv_tot = 0.1 qv` (found by search), zeros of opposite sign
   at the three running maxima and a `qc_tot = -0.0` column in the limiter (vote R10). Synthetic stress, not
   climate.
+- Band columns (vote C13, job 11932215): `conv_post_band` (32 x 8, three columns per switch site), `cldcov_band` (6 x 3)
+  and `cldcov_band_eps` (4 x 3) sit inside the smoothing bands of the port's default, each column in the band of one
+  switch only. The 36 older files are byte-identical in that run and the oracle library has the same sha256.
 - Static switches, over all fixtures (`meta.json`): `inwp_turb` 0 (realistic, `conv_pre_tb_l137_turb0`) and 1;
   `inwp_gscp` 1 and 8, `ldetrain_conv_prec` on (both only in the synthetic SBM fixtures); the lightning flags
   off and on (on in `conv_post_tb_stress` and two synthetic fixtures); `kstart_moist` 1 and 4 (synthetic), 3, 5,
@@ -203,6 +234,14 @@ changes 8 (l90_default) and 21 (l90_strong) of 1260 u-tendency cells at factor 1
 30 km); the sanity check changes `qc_tot` in 22 of 448 cells after the Koehler scheme and 106 of 384 after the
 COSMO scheme and removes the cover in 18 and 98 cells.
 
+Stage C runs (`compare_port.py` and `smooth_gaps.py` under the flags of `../GAP_TABLES.md`):
+
+| job | commit | what it shows |
+|---|---|---|
+| 11932215 | a36f071be5 | the oracle with the three band calls: `RESULT fixtures ...: 39 calls banked, 0.92 MB; problems: none`, `RESULT compare fix_oracle vs fix_r8: 404/404 items ... BITWISE equal`; its only failed gate is "fresh run vs banked", because the new files were not banked yet |
+| 11932320 | dea4fa5168 | after banking: `RESULT compare fix_oracle vs fixtures: 404/404 items (arrays of 39 files + meta.json) BITWISE equal`, `SLOWPHYS_ORACLE_JOB_DONE` |
+| 11932321 | dea4fa5168 | the smooth code at the hard limit: `RESULT hard port: 173/173 items bitwise (39 fixtures, ...)`; the gap table |
+
 ## UNCOVERED
 
 Not reached by any fixture, therefore neither "passing" nor banked:
@@ -217,6 +256,7 @@ Not reached by any fixture, therefore neither "passing" nor banked:
   oracle (:353-361, which stops at level nlev and leaves the surface slot of the two flux profiles to
   cumastrn, and the ART / ComIn tracer resets :368-371, :516-519). The computing loops of the extracted spans
   run over `i_startidx..i_endidx`; a JAX kernel has no padding columns (vote R1).
+- Smooth default: the gaps and gradients are measured in fp64; in fp32 only dtype and finiteness are tested.
 - The operand order of 14 of the 18 MIN / MAX sites: only a NaN distinguishes it, and no fixture feeds or
   produces one (rule S1).
 - `inwp_turb` values other than 0 and 1 (all of them take the same `CASE DEFAULT`).
@@ -283,6 +323,28 @@ three voters chose the same letter on every item.
 | B13 | constants as module-level floats (A) or a traced dict (B) | A | A | A | A |
 | B14 | `kstart_moist` 1-based (A) or a 0-based start (B) | A | A | A | A |
 | B15 | ICON's integer selectors, default arm for other values (A), booleans (B), validated integers (C) | A | A | A | A |
+
+Round 4, the smooth default (`voteE_*`, 2026-12-24; codex job 11932080), voted before the code was written:
+
+| id | question | Claude | GLM | codex | result |
+|---|---|---|---|---|---|
+| C1 | config holds only widths, the ICON family's names and defaults (A), one width per site (B), ICON's coefficients too (C) | A | A | A | A |
+| C2 | gate `ddt_qi > 0`: own width 1e-12 kg m-3 s-1 (A), `presence_width` 1e-9 (B), relative band (C), hard (D) | A | A | A | A |
+| C3 | `wfac`: outer MAX with scale 1, `T > 256.15` kept exact (A), an extra 0.1 K step (B), scale = sum of terms (C) | A | A | A | A |
+| C4 | rain / snow factor: 0.1 K bands (A) or 0.01 K (B) | A | A | A | A |
+| C5 | vapour limiter: `max_rel`, floor kept (A), or positive part of the deficit (B) | A | A | A | A |
+| C6 | clips: positive part, shortfall recorded (A), or shortfall returned to vapour (B) | A | A | B | A |
+| C7 | removal: band below the threshold (A) or above it (B) | A | A | A | A |
+| C8 | running maxima: step-weighted update (A) or `max_rel` (B) | A | A | A | A |
+| C9 | SSO cap: nested `min_rel` / `max_rel` (A) or literal SIGN (B) | A | A | A | A |
+| C10 | `ktype` and level indices exact (A) or a real-valued weight (B) | A | A | A | A |
+| C11 | gust: scale V850 + V950, `safe_sqrt` (A) or scale 1 m/s (B) | A | A | A | A |
+| C12 | gap table per field, fixture, output and column (A) or one number per column (B) | A | A | A | A |
+| C13 | switches without a column in their band: new oracle fixtures (A), port only (B), "no gap" (C) | A | A | A | A |
+| C14 | gradient test per switch site (A) or per width field (B) | A | A | A | A |
+
+Codex on C8: repeated calls still converge upward to the true maximum (true; they never pass it). Codex on C11: a zero
+derivative at calm wind alone does not make the speed C1 (true; stated above).
 
 Decisions named by the voters and taken over without a separate vote because they were forced by the method
 (all three agreed in substance): constants only from the compiled `mo_physical_constants`; conv :188-192
@@ -381,7 +443,7 @@ Codex round 6 (on fbda3b1c13; "Both round-5 findings are resolved"):
 
 | round | commit | codex | GLM | outcome |
 |---|---|---|---|---|
-| B1 | b78aa626e8 | SHIP, 2 RISK + 4 NIT (job 11931973) | SHIP for the SSO limit and the cloud check (pasted code, `reviewB_glm_answer.txt`); the convection part met the rate limit (HTTP 429), see HANDOFF | all codex items acted on, below |
+| B1 | b78aa626e8 | SHIP, 2 RISK + 4 NIT (job 11931973) | SHIP for the SSO limit and the cloud check, SHIP for the convection post-processing (pasted code, `reviewB_glm_answer.txt`); the 12 lines of the convection inputs met the rate limit (HTTP 429) | all codex items acted on, below |
 
 Codex B1, each checked first: (1) `np.stack` would promote a float32 species to float64 before the bitwise comparison:
 true, the stacks now refuse any cast (`NO_CAST`). (2) `gwd_synth` repeats the two smooth calls of `wms_drag` instead of
@@ -392,85 +454,59 @@ test accepted a subset of the expected arrays: it now asks for exactly them.
 
 GLM B1: (1) a signed zero at the liquid clip that survives to the output must be in a fixture: it is (`cldcov_synth`
 column 13, mutant `cld_max_order` fails on it). (2) NaN inputs are not compared: UNCOVERED, as listed. (3)
-`nshift_total > 0` needs coverage: `sso_synth_nest` has 3.
+`nshift_total > 0` needs coverage: `sso_synth_nest` has 3. (4) "ICON's `MAX(0, T(k950) - tmelt)` returns NaN for a NaN
+temperature, the port 0": refuted by the disassembly (`banked/minmax_sites.txt`, `maxsd` with the difference as destination: a
+NaN gives the source, 0), which is what `fmax_gf10(x, 0)` does. (5) "Are both `inwp_gscp` and `ldetrain_conv_prec` arms and the
+active gust branch in the fixtures?" Yes: `conv_post_synth_sbm`, `conv_post_synth_sbm_detrain`, census line `conv_post :787`.
 
 ## OPEN FOR COORDINATOR
 
 1. Constant-pressure against constant-volume heating. ICON's interface returns `ddt_temp_pconv` multiplied by
    `cpd/cvd` (conv :664) and the re-partition latent heat with `alf/cvd` (:686), because its dynamical core
    integrates at constant volume. The repo's ICON convection seam keeps constant-pressure tendencies
-   (`_icon_faithful.py:9-10`). The oracle banks ICON's values; the hard form of the kernel will equal them.
-   Whether a lane wants the constant-pressure form is a wiring question.
-2. The SBM branch (`inwp_gscp == 8`, conv :721-757) is in the oracle (two static arms). The repo has no ICON
-   SBM microphysics that would consume it. Convert it with the rest (default plan of stage B: yes, it is a
-   static branch of ten lines) or leave it out?
-3. `nwp_con_gust` (mo_util_phys.f90:140) is needed by this kernel's gust and is in the scope of the parallel
-   branch `feat/icon2-nwp_util_phys`. Stage B needs the function before that branch merges; one symbol should
-   serve both after the merges.
+   (`_icon_faithful.py:9-10`). The kernel gives ICON's values; `icon_conv_temperature_tendency` is a separate function, so a
+   lane can leave the factor out, but the latent heat of the re-partition would then need `alf/cpd`. A wiring question.
+2. The SBM branch (`inwp_gscp == 8`, conv :721-757) is converted with the rest (a static branch of ten lines). The repo
+   has no ICON SBM microphysics that would consume it.
+3. `nwp_con_gust` (mo_util_phys.f90:140) is implemented here as `icon_nwp_con_gust` (vote B6) and belongs to the scope of the
+   parallel branch `feat/icon2-nwp_util_phys`. After both merges one copy should stay.
 4. The SSO port's record D7 (`icon_sso.py:71-72`, `sso_cosmo/port/RULES.md:104, :118`: "interface x0.125 +
-   ssolim not ported") is to point at the new kernel once it exists. That edits an existing file's docstring:
-   not done here.
+   ssolim not ported") is to point at `icon_sso_interface_post`. That edits an existing file's docstring: not done here.
 5. gw :219-231 (total precipitation rate, latitude) is not ported (vote Q3, codex dissenting): it only feeds a
    branch of `gwdrag_wms` the repo does not have.
 6. The SSO cap profile needs the nominal half-level heights `vct_a`. No ICON production table is in the repo;
-   the kernel will take the heights as an input, the fixtures use the SSO oracle's own grids.
+   the kernel takes the heights as an input, the fixtures use the SSO oracle's own grids.
 7. Finding, existing code, nothing changed here: `nwp_cldcov` :273 feeds the Koehler scheme `foealfcu(T)`, a
    quadratic ramp between 235.16 K and 273.16 K (ICON `rtt` = 273.16, mo_cuparameters.f90:956, :1552-1558). The
    repo's lane seam `icon_cloud_cover.koe_liquid_fraction` ramps between `T_freeze - 38` = 235.15 K and
    273.15 K. I found no measurement of that 0.01 K shift against ICON (the numbers in `icon_cloud_cover.py`
    :740-742 compare the smooth and the hard form of the repo's own function; codex round 5).
-8. Review of the harness is not converged (see "Review status" above): codex FIX in all six rounds, the last
-   three on wording only; GLM was rate-limited (HTTP 429, about ten attempts over roughly an hour, thirteen
-   agents sharing the quota) and reviewed only the cloud-cover entry (SHIP). Stage B should have GLM read `oracle_wrapper.f90` (convection and SSO
-   entries) and `run_oracle.py` once the quota allows, and may ask codex for a verdict on the final text.
+8. The review of the stage A harness did not converge in its six rounds (codex FIX on wording each time; the last items were
+   corrected without a further round). GLM has since read the ICON lines and the port of every entry except the convection
+   inputs (rate limit, HTTP 429). The final review of stage D covers the whole diff.
 
 ## HANDOFF
 
-Stage A (compiled oracle and fixtures) is finished. Branch `feat/icon2-nwp_slowphys_interface_postproc`,
-pushed. Trees: edit `/burg-archive/glab/users/pg2328/_icon2_nwp_slowphys_interface_postproc_edit`, job
-`/burg-archive/glab/users/pg2328/_icon2_nwp_slowphys_interface_postproc_job`. Logs, vote prompts and answers,
-job ids: `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/nwp_slowphys_interface_postproc/`.
+Stages A, B and C are finished. Branch `feat/icon2-nwp_slowphys_interface_postproc`, pushed. Trees: edit
+`/burg-archive/glab/users/pg2328/_icon2_nwp_slowphys_interface_postproc_edit`, job
+`/burg-archive/glab/users/pg2328/_icon2_nwp_slowphys_interface_postproc_job`. Logs, vote prompts and answers, job ids:
+`/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/nwp_slowphys_interface_postproc/` (`voteD_*` = votes B1-B15, `voteE_*` =
+votes C1-C14, `reviewB_*` = review of the hard port, `run_compare.sh`, `run_gaps.sh`, `mutants_smooth.py`).
 
-Done, with the proof:
+What exists:
 
-- Routine table: `docs/icon_port/schemes/nwp_slowphys_interface_postproc.json` (5 rows, all flags false) and the
-  Scope section above.
-- Oracle harness: `extract.py`, `stubs.f90`, `oracle_wrapper.f90`, `run_oracle.py`,
-  `scripts/cluster/icon_physics/build_run_slowphys_oracle.sbatch`. Run it with
-  `sbatch --export=ALL,WT=<job tree>,EXPECT_SHA=<sha> -o <log> <job tree>/scripts/cluster/icon_physics/build_run_slowphys_oracle.sbatch`
-  (7 seconds). Build output: `/burg-archive/glab/users/pg2328/_icon2_build/nwp_slowphys_interface_postproc/out/<job>/`
-  (libraries, gcov files, the full disassembly `*.objdump.txt`).
-- Bank: `banked/fixtures` (36 files + meta.json), `manifest.txt`, `extract_manifest.txt`, `coverage.txt`,
-  `census.txt`, `minmax_sites.txt`; 0.9 MB. Banked from job 11922733; job 11922750 on the banking commit
-  60f9cc96f1: `RESULT compare fix_oracle vs fix_r8: 364/364 items ... BITWISE equal`,
-  `RESULT compare fix_oracle vs fixtures: 364/364 items ... BITWISE equal`,
-  `RESULT census fix_oracle: 38 sites (expected 38); sites with an arm never taken: none`,
-  `RESULT coverage total: 0 uncovered lines / source branches in the extracted ICON code`.
-- Last code commit of stage A: d3d17e305d. Job 11922778 on it (log `oracle-11922778.log`):
-  `RESULT compare fix_oracle vs fix_r8: 364/364 items (arrays of 36 files + meta.json) BITWISE equal`,
-  `RESULT compare fix_oracle vs fixtures: 364/364 items (arrays of 36 files + meta.json) BITWISE equal`,
-  `SLOWPHYS_ORACLE_JOB_DONE`. Later commits change RULES.md and the routine-table notes only.
-- Review: NOT CONVERGED in the six rounds allowed. Codex: FIX in each (6, 10, 5, 2, 2, 2 items; every item
-  acted on; rounds 4 to 6 found wording of this file only, the last two items are corrected but not
-  re-reviewed). GLM: all three vote rounds, and SHIP on the one wrapper entry it could be shown (rate limit).
+- Kernel `packages/atmosphere/legoesm/atmosphere/physics/icon_slowphys_interface.py`: `icon_conv_interface_inputs`,
+  `icon_conv_interface_post` (and its pieces), `icon_sso_tendency_limit`, `icon_sso_interface_post`, `icon_cldcov_sanity_check`,
+  `icon_cldcov_interface_post`, `IconSlowphysConfig`, `ICON_SLOWPHYS_HARD_LIMIT`. Nothing calls it.
+- Pre-existing files changed on this branch: `packages/ml/legoesm/training/param_collector.py`, one line (module registered
+  after `icon_turb_utilities`). Everything else is new.
+- Oracle bank of 39 calls; `port/compare_port.py` (hard form and mutants), `port/smooth_gaps.py` (gap table);
+  `tests/atmosphere/test_icon_slowphys_interface_oracle.py`, `tests/atmosphere/icon_slowphys_interface_smooth_gaps.json`;
+  `docs/icon_port/schemes/nwp_slowphys_interface_postproc.json` (4 routines ported, 1 not applicable).
 
-Next (stage B, hard port; nothing of it exists yet):
+STAGE_C_PROOF
 
-1. One JAX module. Search first (RULE 4); candidates for its home: `physics/convection/` for the convection
-   part, `physics/gravity_wave_drag/` for the SSO limit, `physics/clouds/` for the sanity check, or one module
-   for the three (a vote). Repo symbols to reuse, already located: `icon_switches.fmin_gf10 / fmax_gf10`,
-   the ICON constant set in `legoesm.constants`, `gravity_wave_drag/ifs_wms.py` for the cap form
-   (`smooth_min_c1` / `smooth_max_c1`, the hard clip at width 0).
-2. Entry by entry against the bank, bitwise: `conv_pre` (7 outputs, NaN cells = unwritten), `conv_post`
-   (8 outputs), `sso` (limit profile + 2 tendencies), `cldcov` (cover + 3 water fields). The `gwd` fixtures
-   are for the equality proof only: run `ifs_wms.wms_drag`'s factor and cap on `in_ddt_u_gwd` and compare with
-   `out_ddt_u_gwd`; do not write a second implementation.
-3. Rules S1 to S12 are hypotheses until the comparison passes; S1's operand order per site is in
-   `banked/minmax_sites.txt` and shows on the bank at four sites (signed zeros).
-4. A one-site mutant must make the comparison fail.
+Next (stage D): final review by codex and GLM on one head, then the pull request (brief sections 6 and 7). To refresh the gap
+table after a change of a smooth form: `run_gaps.sh` in a job, copy the JSON next to the test, state the reason.
 
-Open votes: none (22 decisions, all three voters on each; tables above).
-
-OPEN FOR COORDINATOR: the eight items of the section above (cp against cv heating; SBM branch; `nwp_con_gust`
-shared with `nwp_util_phys`; the SSO record D7; gw :219-231 not ported; `vct_a` as an input; the 0.01 K shift of
-the lane's liquid fraction; the review that did not converge).
+Open votes: none (51 decisions, all three voters on each; tables above). OPEN FOR COORDINATOR: the eight items above.
