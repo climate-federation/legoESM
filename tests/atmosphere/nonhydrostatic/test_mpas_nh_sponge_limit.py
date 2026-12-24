@@ -37,7 +37,6 @@ def test_limit_is_the_rk3_stability_limit():
 
 
 @pytest.mark.parametrize("integrator,below,above", [
-    
     ("ssp_rk3", -0.824, -1.149), ("ws_rk3", -0.824, -1.149), ("ssp_rk34", None, None)])
 def test_real_step_damps_below_the_limit(case, monkeypatch, integrator, below, above):
     """Wind on the top level after one 1 s step, over the same step without
