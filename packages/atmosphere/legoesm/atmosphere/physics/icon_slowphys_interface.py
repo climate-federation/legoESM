@@ -140,7 +140,7 @@ _SSO_LIMIT_DECAY_PER_M = 1.0e-4             # :126 [1/m]
 _SSO_TOP_LAYER_FACTOR = 0.125               # :186-187
 
 # --- nwp_cldcov_sanity_check (mo_nwp_cldcov_interface.f90, mo_atm_phy_nwp_config.f90:256) ---
-_ZCLDLIM = IconCloudCoverConfig().zcldlim   # [kg/kg] one definition in the repository (vote S7)
+_ZCLDLIM = IconCloudCoverConfig().zcldlim   # [kg/kg] one definition in the repository (vote B7)
 _QV_TOT_MIN_FRAC = 0.1                      # :553
 
 

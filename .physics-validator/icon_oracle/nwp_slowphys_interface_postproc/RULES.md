@@ -7,8 +7,8 @@ are not touched; their outputs are plain inputs here. Standalone kernel, nothing
 
 Oracle: ICON release-2026.10-public, commit 7de853356c, files
 `src/atm_phy_nwp/mo_nwp_conv_interface.f90`, `mo_nwp_gw_interface.f90`, `mo_nwp_cldcov_interface.f90`.
-Status after stage A (2026-12-23): compiled oracle built, fixtures banked, routine table written. No JAX
-code yet (stages B to E).
+Status (2026-12-24): compiled oracle and fixtures (stage A) finished; hard-form JAX port
+`packages/atmosphere/legoesm/atmosphere/physics/icon_slowphys_interface.py` bitwise on every fixture (stage B).
 
 ## Scope
 
@@ -95,6 +95,36 @@ Switches on traced model state that stage C must smooth (RULE 5), found in the s
 (which also sets the cover to 0). `ktype == 1` and the index `mtop_con` are integer outputs of the convection
 scheme: how RULE 5 treats them is a stage C vote. State-independent, ported exactly: `inwp_turb`, `inwp_gscp`,
 `ldetrain_conv_prec`, the two lightning flags, `kstart_moist`, `k850`, `k950`, `zf <= 20000` (grid).
+
+### Audit record of the rules (stage B)
+
+The comparison `port/compare_port.py` (job 11931945 on commit 7be6249160, fp64, `XLA_FLAGS="--xla_cpu_max_isa=SSE4_2
+--xla_disable_hlo_passes=algsimp"`, node g058) gave `RESULT constants: 14/14 of the oracle's values bitwise in the
+port` and `RESULT hard port: 161/161 items bitwise (36 fixtures, entries conv_pre, conv_post, sso, gwd, cldcov)` on the
+first run, so no rule had to be revised. "Evidence" names the banked arrays that exercise the rule; "caught by" the
+one-site mutant that breaks it (`--mutant`, exit 4).
+
+| rule | source span | assumptions | evidence (bitwise) | caught by | known failure conditions |
+|---|---|---|---|---|---|
+| S1 | conv :680-681, :764-765, :787, :798-809; gw :197-200; cldcov :554-556; mo_util_phys :151 | gfortran 10.2 -O0 operand order as in `banked/minmax_sites.txt` | all arrays; signed zeros at :555 (`cldcov_synth`) and at the running maxima (`conv_post_synth`) | `post_max_order`, `cld_max_order` | 14 sites: order only read from the disassembly; another compiler or a NaN may differ |
+| S2 | gw :197-200 | real(8) | `sso_*`: `ddt_u_sso`, `ddt_v_sso` (signed zeros in `sso_synth_low`) | `sso_top` (the factor before it) | none known |
+| S3 | gw :119-127 | static heights, host evaluation | `sso_*`: `ssolim` | direct test of the values | `vct_a` cannot be a traced array |
+| S4 | conv :290 | product of two literals | `conv_pre_tb_l137_turb0`: `z_qhfl` | - | none known |
+| S5 | mo_util_phys :151 | finite squares | `conv_post_*`: `con_gust` | - | winds above about 1e154 m/s overflow, as in ICON |
+| S6 | conv :310-346, :660-757; cldcov :229-240 | `kstart_moist` static, 1-based | fixtures with `kstart_moist` 1, 3, 4, 5, 6, 44 | - | none known |
+| S7 | conv :681, :764, :781-784 | 1-based index arrays | `conv_post_*` | direct test of the clipping | an index outside 1..nlev where ICON reads: ICON undefined, port returns the edge level |
+| S8 | conv :679-697 | all three updates use the old ice tendency | `conv_post_*`: tendencies | `post_latent` | none known |
+| S9 | conv :721-757 | static branch | `conv_post_synth_sbm`, `conv_post_synth_sbm_detrain` | - | none known |
+| S10 | cldcov :550-566 | sequential updates | `cldcov_*` | `cld_sum`, `cld_max_order` | none known |
+| S11 | conv :321-346, :765 | grouping as written | `conv_pre_*` | `pre_sum` | XLA with `algsimp` on may re-associate: production differs from ICON by round-off |
+| S12 | mo_physical_constants, conv :188-192 | folded as IEEE operations | the 14 constants | - | none known |
+
+RULE 4 search (`grep -rniE` over the `*.py` files of `packages/` and `src/`, repeated 2026-12-24): `ticeini|256\.15|wfac`
+hits only ocean code named `wface`; `sanity_check|qv_tot` one docstring of `icon_cloud_cover.py`; `ssolim|20000\.` the SSO
+port's note that this limit is not ported, and unrelated heights; `con_gust|gust` only the COARE surface-layer
+gustiness, another quantity; `convfac|snow_con` nothing of this kind. Reused: `fmax_gf10` / `fmin_gf10`
+(`icon_switches.py`), `IconCloudCoverConfig.zcldlim`, the ICON constants of `legoesm.constants`, and
+`ifs_wms.wms_drag` for the non-orographic lines.
 
 ## Fixtures (votes Q8, Q10, Q11, R2)
 
@@ -231,6 +261,28 @@ Round 2, decisions that came up while the harness was written and reviewed (prom
 | R8 | zero resets conv :349-362: add to the oracle (A) or record "already in the repo seam" (B) | B | B | B | B |
 | R9 | `tfac = foealfcu(T)`: compile again here (A) or "replaced by repo `_ifs_thermo.foealfcu`" (B) | B | B | B | B |
 | R10 | signed-zero pairs at the MIN / MAX sites that can receive them: add cells and rebank (A) or state "unobservable on the bank" (B) | A | A (answered after the cells were banked; HTTP 429 before) | A | A |
+
+Round 3, the design of the hard-form port, voted before any code was run (`voteD_*`; codex job 11922866; the prompt
+calls these items S1 to S15, here B1 to B15 so that they are not taken for the translation rules S1 to S12). All
+three voters chose the same letter on every item.
+
+| id | question | Claude | GLM | codex | result |
+|---|---|---|---|---|---|
+| B1 | home: one module `physics/icon_slowphys_interface.py` (A), three modules (B), inside `convection/` (C) | A | A | A | A |
+| B2 | one function per oracle entry (A) or one per piece plus thin composers (B) | B | B | B | B |
+| B3 | INOUT fields above `kstart_moist` passed through (A) or zeros (B) | A | A | A | A |
+| B4 | unwritten cells: compared as "exactly the expected NaN set", not returned (A), NaN (B), zeros (C) | A | A | A | A |
+| B5 | SSO limit profile on the host with the C library's `exp` (A) or as a JAX function (B) | A | A | A | A |
+| B6 | `nwp_con_gust` implemented here now, one copy kept at the merge (A), or left out (B) | A | A | A | A |
+| B7 | `zcldlim` from `IconCloudCoverConfig` (A), own constant (B), argument (C) | A | A | A | A |
+| B8 | level index clipped into range (A), JAX default (B), one-hot (C) | A | A | A | A |
+| B9 | non-orographic lines: 13 fixtures through `wms_drag`, the synthetic one through the same two smooth calls (A), 13 only (B), a second function (C) | A | A | A | A |
+| B10 | mutants by source replacement inside `compare_port.py` (A), worktree only (B), a kernel argument (C) | A | A | A | A |
+| B11 | contract with `differentiable: False` in stage B (A), `True` (B), none (C) | A | A | A | A |
+| B12 | one array per species (A) or one tracer array (B) | A | A | A | A |
+| B13 | constants as module-level floats (A) or a traced dict (B) | A | A | A | A |
+| B14 | `kstart_moist` 1-based (A) or a 0-based start (B) | A | A | A | A |
+| B15 | ICON's integer selectors, default arm for other values (A), booleans (B), validated integers (C) | A | A | A | A |
 
 Decisions named by the voters and taken over without a separate vote because they were forced by the method
 (all three agreed in substance): constants only from the compiled `mo_physical_constants`; conv :188-192

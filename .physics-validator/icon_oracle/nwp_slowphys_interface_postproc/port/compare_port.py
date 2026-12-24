@@ -12,9 +12,9 @@ No libm hook: the only transcendental (EXP in the SSO limit profile) runs on the
 math.exp, the C library's exp that gfortran calls.
 
 Bitwise = same shape, dtype and bytes.  Cells ICON never writes hold NaN in the bank (vote
-S4): the NaN set is first required to be exactly the expected one, then the written cells are
+B4): the NaN set is first required to be exactly the expected one, then the written cells are
 compared.  The `gwd` fixtures (non-orographic drag, gw :255-277) are NOT a port of this
-scheme: they prove that the existing `ifs_wms.wms_drag` already holds these lines (vote S9).
+scheme: they prove that the existing `ifs_wms.wms_drag` already holds these lines (vote B9).
 Verdict lines start with RESULT.  Exit 0 = all bitwise, 4 = a difference was found; any
 other status is a crash."""
 import argparse
@@ -163,7 +163,7 @@ def run_sso(z, m, mutant):
 
 
 def run_gwd(z, m, mutant):
-    """gw :255-277 is `top_layer_factor` and `tendency_cap_m_s2` of ifs_wms.wms_drag (vote S9)."""
+    """gw :255-277 is `top_layer_factor` and `tendency_cap_m_s2` of ifs_wms.wms_drag (vote B9)."""
     over = {"top_layer_factor": 0.25} if mutant == "gwd_factor" else {}
     ref = {"ddt_u_gwd": z["out_ddt_u_gwd"], "ddt_v_gwd": z["out_ddt_v_gwd"]}
     if "source" in m:     # gwd_wms bank fixture: the existing port, end to end, on its inputs
