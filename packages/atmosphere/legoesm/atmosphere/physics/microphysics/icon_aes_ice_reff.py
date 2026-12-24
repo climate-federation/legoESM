@@ -1,4 +1,4 @@
-"""ICON AES ice effective radius and mean ice-crystal mass (mo_snow_ice_reff) -- hard form.
+"""ICON AES ice effective radius and mean ice-crystal mass (mo_snow_ice_reff).
 
 ORACLE.  ICON release-2026.10-public (7de853356c)
 ``src/atm_phy_aes/mo_cloud_mig/mo_snow_ice_reff.f90``, compiled with gfortran 10.2
@@ -20,23 +20,32 @@ Not ported (vote D1): ``init_reff_funeedles``, ``snow_reff_funeedles``, ``snow_x
 ``ice_reff_funeedles``, ``reff_funeedles_snow``, ``reff_funeedles_ice`` -- the Fu-needle
 radii, which no code of ICON 2026.10 calls; their compiled outputs are banked.
 
-THIS IS ICON'S HARD FORM (stage B of the port).  Every IF is a ``where`` on the same
-condition, the Fortran evaluation order is kept, ``**`` goes through the ``_pow`` hook
-(gfortran calls glibc ``pow``; the oracle comparison swaps it in), and the unsuffixed
+HARD FORM.  With ``ICON_AES_SNOW_ICE_REFF_HARD_LIMIT`` (all widths 0) every IF is a ``where``
+on ICON's condition, the Fortran evaluation order is kept, ``**`` goes through the ``_pow``
+hook (gfortran calls glibc ``pow``; the oracle comparison swaps it in), and the unsuffixed
 literals ``1.0e-8`` are single precision, as in ICON's build (rule S1).  The constants are
 read from the traced ``consts`` pytree, so XLA does not see them as literals it could fold
 together (vote B5).  With x64, ``XLA_FLAGS='--xla_cpu_max_isa=SSE4_2
---xla_disable_hlo_passes=algsimp'`` and glibc ``pow`` / ``exp`` the two functions equal the
-compiled oracle bitwise on the banked fixtures (``port/compare_port.py``; 7426 points in
-five cases), except in the subnormal cells described under KNOWN DIFFERENCE.
+--xla_disable_hlo_passes=algsimp'`` and glibc ``pow`` / ``exp`` the two functions then equal
+the compiled oracle bitwise on the banked fixtures (``port/compare_port.py``; 7426 points in
+five cases), except in the subnormal cells described below.
 
-NOT YET DIFFERENTIABLE BY DEFAULT (CLAUDE.md RULE 5 is the next stage): the three
-traced-state switches -- ``iwc > 0``, ``temp < tmelt`` and the cap ``MIN(nimax, ...)``
-inside ``ice_number`` -- are hard.  The radius jumps to ``1e-8`` m at ``iwc = 0``, its
-derivative is unbounded as ``iwc -> 0+``, the unselected ``pow`` of ``iwc <= 0`` is not
-guarded against a NaN derivative (vote B6), and ``ice_x`` jumps at ``tmelt``.
+DEFAULT = DIFFERENTIABLE (CLAUDE.md RULE 5, votes P1-P6), one width per traced-state switch
+of :class:`IconAesSnowIceReffConfig`:
 
-KNOWN DIFFERENCE (measured on the banked case ``subnormal``, job 11922794, RULES.md):
+* ``presence_width`` (1e-9 kg/m3): ``iwc > 0`` is a one-sided C1 step of ``rho qi`` over
+  ``0 .. presence_width``, and the radius the blend from ``1e-8`` m to Moss.  The step falls
+  as ``qi**2``, which bounds the derivative of ``qi**0.216`` at zero ice; the ``pow`` of a
+  cell without ice is not evaluated on its ``iwc``.
+* ``temperature_width_K`` (0.1 K): ``temp < tmelt`` is a one-sided C1 step over the 0.1 K
+  below ``tmelt``; at and above ``tmelt`` the mass is 0 as in ICON.
+* ``limiter_rel_width`` (0.01): the cap ``MIN(nimax, ...)`` of ``ice_number``.
+
+KNOWN DIFFERENCE, smooth default against ICON: recorded per fixture point with the tests
+(``tests/atmosphere/microphysics/unit/icon_aes_ice_reff_smooth_gaps.json``).
+
+KNOWN DIFFERENCE, subnormal numbers (both forms; measured on the banked case
+``subnormal``, job 11922794, RULES.md):
 XLA's CPU backend treats subnormal numbers (below 2.2e-308) as zero.  Where ``qi`` or
 ``iwc`` is subnormal and ICON's ``iwc`` is not zero (60 banked cells, in 48 of them ``iwc``
 itself is subnormal) ICON returns a Moss radius of 1.2e-74 to 4.5e-71 m and this port the
@@ -52,36 +61,50 @@ on Clouds and Precipitation, 1255-1258; Cooper (1986) for the ice number.
 """
 from __future__ import annotations
 
+from typing import NamedTuple
+
 import jax.numpy as jnp
 import numpy as np
 
 from legoesm.atmosphere.physics.microphysics.icon_aes_graupel import (
-    ICON_AES_GRAUPEL_HARD_LIMIT,
     ice_number,
     icon_aes_graupel_constants,
 )
-from legoesm.atmosphere.physics.microphysics.icon_switches import Switches
+from legoesm.atmosphere.physics.microphysics.icon_switches import Switches, if_
+from legoesm.core.smooth import validate_smoothing_width
 
 __physics_contract__ = {
     "summary": (
         "ICON AES (release-2026.10 mo_snow_ice_reff) effective radius of cloud ice after Moss "
-        "et al. (1996), r = 83.8 IWC**0.216 um, and mean ice-crystal mass qi / ice_number; "
-        "ICON's hard form."
+        "et al. (1996), r = 83.8 IWC**0.216 um, and mean ice-crystal mass qi / ice_number."
     ),
     "inputs": {"temp": "K", "rho": "kg/m^3", "qi": "kg/kg"},
     "outputs": {"ice_reff_moss": "m", "ice_x": "kg"},
     "sign_convention": "Diagnostic, elementwise: no flux, no tendency, no prognostic state is changed.",
     "conserves": ["none"],
-    "differentiable": False,
+    "differentiable": True,
     "reference": (
         "ICON release-2026.10-public 7de853356c mo_snow_ice_reff.f90; Moss, Francis and Johnson "
         "(1996), Proc. 12th Int. Conf. on Clouds and Precipitation, 1255-1258"
     ),
     "idealized_test": (
         "tests/atmosphere/microphysics/unit/test_icon_aes_ice_reff.py: bitwise vs the compiled "
-        "oracle (gfortran 10.2 -O0, ICON's literal kinds) on the banked fixtures (glibc pow/exp "
-        "hooks, XLA ISA SSE4_2, algsimp off); no ice -> 1e-8 m; temp >= tmelt -> ice_x = 0."
+        "oracle (gfortran 10.2 -O0, ICON's literal kinds) on the banked fixtures at the hard limit "
+        "(glibc pow/exp hooks, XLA ISA SSE4_2, algsimp off); no ice -> 1e-8 m; temp >= tmelt -> "
+        "ice_x = 0.  test_icon_aes_ice_reff_smooth.py: RULE 5 stored gaps; check_grads."
     ),
+}
+
+__param_spec__ = {
+    "IconAesSnowIceReffConfig": {
+        "scheme_key": "atm.microphysics.IconAesSnowIceReffConfig",
+        "params": {},
+        "excluded": {
+            "presence_width": "RULE 5 smoothing width (numerics), not trainable (vote P10)",
+            "temperature_width_K": "RULE 5 smoothing width (numerics), not trainable (vote P10)",
+            "limiter_rel_width": "RULE 5 smoothing width (numerics), not trainable (vote P10)",
+        },
+    },
 }
 
 # --- mo_snow_ice_reff.f90 literals ---
@@ -91,8 +114,26 @@ _MOSS_A_UM = 83.8                      # Moss et al. (1996) prefactor [um at 1 g
 _MOSS_B = 0.216                        # Moss et al. (1996) exponent [1] (:162)
 _MOSS_UM_TO_M = 1.0e-6                 # [m/um] (:162)
 
-_HARD = Switches(ICON_AES_GRAUPEL_HARD_LIMIT)
 _pow = jnp.power   # hook: the oracle comparison swaps in glibc pow
+
+
+class IconAesSnowIceReffConfig(NamedTuple):
+    """RULE 5 widths; 0 = ICON's hard switch (:data:`ICON_AES_SNOW_ICE_REFF_HARD_LIMIT`)."""
+    presence_width: float = 1.0e-9      # iwc > 0: C1 step over 0 < rho qi < this [kg/m^3]
+    temperature_width_K: float = 0.1    # temp < tmelt: C1 step over this many K below tmelt [K]
+    limiter_rel_width: float = 0.01     # MIN(nimax, ...) of ice_number: C1 band width*(|a|+|b|)
+
+
+ICON_AES_SNOW_ICE_REFF_HARD_LIMIT = dict.fromkeys(IconAesSnowIceReffConfig._fields, 0.0)
+
+
+def icon_aes_snow_ice_reff_widths(
+        config: IconAesSnowIceReffConfig = IconAesSnowIceReffConfig()) -> dict[str, float]:
+    """The widths of ``config`` (static), validated."""
+    widths = config._asdict()
+    for k, v in widths.items():
+        validate_smoothing_width(f"IconAesSnowIceReffConfig.{k}", v)
+    return widths
 
 
 def icon_aes_ice_reff_constants() -> dict[str, float]:
@@ -102,15 +143,18 @@ def icon_aes_ice_reff_constants() -> dict[str, float]:
                 moss_a_um=_MOSS_A_UM, moss_b=_MOSS_B, moss_um_to_m=_MOSS_UM_TO_M)
 
 
-def icon_aes_ice_reff_moss(consts, rho, qi):
+def icon_aes_ice_reff_moss(consts, rho, qi, config: IconAesSnowIceReffConfig = IconAesSnowIceReffConfig()):
     """``ice_reff_moss``: effective radius of cloud ice [m].  ICON's argument ``temp`` is
     unused there and dropped here (vote B4)."""
-    c = consts
+    c, sw = consts, Switches(icon_aes_snow_ice_reff_widths(config))
     iwc = c["moss_g_per_kg"] * qi * rho
-    return jnp.where(iwc > 0.0, c["moss_a_um"] * _pow(iwc, c["moss_b"]) * c["moss_um_to_m"], c["reff_eps"])
+    ice = sw.gt("presence_width", iwc > 0.0, iwc, c["moss_g_per_kg"])   # the width in g/m3, as iwc
+    r = c["moss_a_um"] * _pow(sw.safe(iwc, ice), c["moss_b"]) * c["moss_um_to_m"]
+    return if_(ice, r, c["reff_eps"])
 
 
-def icon_aes_ice_x(consts, temp, rho, qi):
+def icon_aes_ice_x(consts, temp, rho, qi, config: IconAesSnowIceReffConfig = IconAesSnowIceReffConfig()):
     """``ice_x``: mean mass of an ice crystal [kg]; ``+0.0`` at and above ``tmelt``."""
-    c = consts
-    return jnp.where(temp < c["tmelt"], qi / (ice_number(_HARD, c, temp, rho) + c["reff_eps"]), 0.0)
+    c, sw = consts, Switches(icon_aes_snow_ice_reff_widths(config))
+    cold = sw.tgt(temp < c["tmelt"], c["tmelt"] - temp)
+    return if_(cold, qi / (ice_number(sw, c, temp, rho) + c["reff_eps"]), 0.0)

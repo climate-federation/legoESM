@@ -76,10 +76,13 @@ def exempt_masks(z, consts, counts):
                 ice_number=np.zeros(q.shape, bool))
 
 
+HARD = air.IconAesSnowIceReffConfig(**air.ICON_AES_SNOW_ICE_REFF_HARD_LIMIT)
+
+
 def kernel(c, temp, rho, q):
-    return dict(ice_reff_moss=air.icon_aes_ice_reff_moss(c, rho, q),
-                ice_x=air.icon_aes_ice_x(c, temp, rho, q),
-                ice_number=ag.ice_number(Switches(ag.ICON_AES_GRAUPEL_HARD_LIMIT), c, temp, rho))
+    return dict(ice_reff_moss=air.icon_aes_ice_reff_moss(c, rho, q, HARD),
+                ice_x=air.icon_aes_ice_x(c, temp, rho, q, HARD),
+                ice_number=ag.ice_number(Switches(air.ICON_AES_SNOW_ICE_REFF_HARD_LIMIT), c, temp, rho))
 
 
 def apply_mutant(name, consts):

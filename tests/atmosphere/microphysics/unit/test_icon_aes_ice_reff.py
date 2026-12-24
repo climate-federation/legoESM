@@ -1,4 +1,5 @@
-"""ICON AES ice effective radius port (mo_snow_ice_reff) vs the compiled oracle, hard form.
+"""ICON AES ice effective radius port (mo_snow_ice_reff) vs the compiled oracle, at the hard
+limit (all RULE 5 widths 0; the differentiable default: test_icon_aes_ice_reff_smooth.py).
 
 Fixtures: ``.physics-validator/icon_oracle/aes_snow_ice_reff/banked/fixtures`` (inputs
 before / outputs after the call of the compiled ICON routines; gcov coverage and the
@@ -12,6 +13,7 @@ import json
 import os
 import subprocess
 import sys
+from functools import partial
 from pathlib import Path
 
 import numpy as np
@@ -30,6 +32,7 @@ FIX = PV / "banked" / "fixtures"
 META = json.loads((FIX / "meta.json").read_text())
 ENV = dict(os.environ, XLA_FLAGS="--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp",
            JAX_ENABLE_X64="1", JAX_PLATFORMS="cpu")
+HARD = air.IconAesSnowIceReffConfig(**air.ICON_AES_SNOW_ICE_REFF_HARD_LIMIT)
 EPS32 = float(np.float32(1.0e-8))   # ICON's unsuffixed literal 1.0e-8 (rule S1)
 # 3 arrays x 7426 points = 22278 values: 22136 compared, 142 exempt (Moss 64, ice_x 78; job 11922794)
 VERDICT = ("RESULT port-vs-oracle (hard, libm=True, mutant=''): 5 cases, 15 arrays of ported routines, "
@@ -61,8 +64,8 @@ def test_production_hooks_match_the_oracle(case):
     measured under the fixed flags).  The case ``subnormal`` is left to the bitwise run."""
     z = np.load(FIX / f"{case}.npz")
     c, temp, rho, q = air.icon_aes_ice_reff_constants(), *(jnp.asarray(z[f"in_{k}"]) for k in ("temp", "rho", "q"))
-    got = dict(ice_reff_moss=jax.jit(air.icon_aes_ice_reff_moss)(c, rho, q),
-               ice_x=jax.jit(air.icon_aes_ice_x)(c, temp, rho, q))
+    got = dict(ice_reff_moss=jax.jit(partial(air.icon_aes_ice_reff_moss, config=HARD))(c, rho, q),
+               ice_x=jax.jit(partial(air.icon_aes_ice_x, config=HARD))(c, temp, rho, q))
     for k, v in got.items():
         np.testing.assert_allclose(np.asarray(v), z[f"out_{k}"], rtol=1e-12, atol=0.0, err_msg=k)
 
@@ -85,12 +88,13 @@ def test_fixtures_take_both_arms_of_both_branches():
     assert np.signbit(z["in_q"][z["in_q"] == 0.0]).any()   # -0.0 is banked
 
 
+@pytest.mark.parametrize("config", [HARD, air.IconAesSnowIceReffConfig()], ids=["hard", "default"])
 @pytest.mark.parametrize("jit", [False, True])
-def test_no_ice_gives_icons_floor_and_warm_cells_zero_mass(jit):
-    """The else branches return ICON's constants exactly: 1.0e-8 (single precision) where
-    iwc <= 0, and +0.0 at and above tmelt whatever the sign of qi."""
+def test_no_ice_gives_icons_floor_and_warm_cells_zero_mass(jit, config):
+    """The else branches return ICON's constants exactly, in both forms: 1.0e-8 (single
+    precision) where iwc <= 0, and +0.0 at and above tmelt whatever the sign of qi."""
     c = air.icon_aes_ice_reff_constants()
-    moss, ice_x = air.icon_aes_ice_reff_moss, air.icon_aes_ice_x
+    moss, ice_x = (partial(f, config=config) for f in (air.icon_aes_ice_reff_moss, air.icon_aes_ice_x))
     if jit:
         moss, ice_x = jax.jit(moss), jax.jit(ice_x)
     rho = jnp.array([1.0, 0.5, 1.2])
