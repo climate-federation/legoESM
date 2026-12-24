@@ -75,7 +75,7 @@ __physics_contract__ = {
 # --- temperature limits of the GME and IFS methods [K] (mo_nh_diagnose_pmsl.f90:29-30) ---
 _T_LOW = 255.0
 _T_HIGH = 290.5
-# --- GME (:90, :158-159) ---
+# --- GME (:90, :157-159) ---
 _GME_LAPSE = 6.5e-3          # zlapse [K/m]
 _GME_DT_MIN = 1.0e-6         # below this |T_msl - T_sfc| [K] the column is isothermal
 _GME_Z_MIN = 1.0e-4          # [m]

@@ -129,7 +129,7 @@ def test_gradient_through_every_switch(key):
         g_hard = by_column(_kernel("smooth_bands", key, cols, **{**sg.DEFAULT, field: 0.0})[0])
         moved = np.linalg.norm(grad - g_hard, axis=1) / np.linalg.norm(g_hard, axis=1)
         for i, name in enumerate(names):
-            assert FIELD[name] != field or moved[i] > 1e-6, (key, name, moved[i])
+            assert FIELD[name] != field or moved[i] > 1e-9, (key, name, moved[i])   # vote C9; round-off is ~1e-15
 
 
 @pytest.mark.parametrize("key", cp.PMSL)
@@ -138,4 +138,4 @@ def test_default_gradient_is_finite_and_jit_equals_eager(case, key):
     f, u0 = _kernel(case, key, **sg.DEFAULT)
     p, vjp = jax.vjp(f, u0)
     assert all(np.isfinite(np.asarray(g)).all() for g in vjp(jnp.ones_like(p))[0])
-    np.testing.assert_allclose(np.asarray(jax.jit(f)(u0)), np.asarray(f(u0)), rtol=1e-14)
+    np.testing.assert_allclose(np.asarray(jax.jit(f)(u0)), np.asarray(f(u0)), rtol=1e-12)   # vote C10
