@@ -243,30 +243,34 @@ comparison would not let pass.
 | K13 | arguments `month1`, `month2`, `weight1`, `weight2` | none: ICON's banked numbers are the inputs | the weights function is not ported |
 | K14 | none | the comparison is bitwise without libm hooks | none known |
 
-## Switches on traced state and their smooth form (stage C; votes 8 and 9)
+## Switches on traced state and their smooth form (stages C and D; votes 8, 9 and 12)
 
 Search for switches: `grep -n "where\|clip\|minimum\|maximum\|trunc\|floor\|abs(" icon_kinne_aerosol.py`.
 Every hit is in the table or in the list below it.
 
 `IconKinneConfig` holds the three widths; `ICON_KINNE_HARD_LIMIT` sets all to 0 and gives the literal hard
 form. The gap columns are the largest differences from compiled ICON with that width alone at its default
-(`tests/atmosphere/icon_kinne_smooth_gaps.json`, job 11932308).
+(`tests/atmosphere/icon_kinne_smooth_gaps.json`, job 11933097).
 
 | switch (ICON line) | ICON | smooth default | width | largest gap | invariant broken |
 |---|---|---|---|---|---|
 | nearest climatology level (:476, :490) | `MAX(INT(z*rdz_clim + 0.5), 1)` | `core.smooth.smooth_round(z*rdz_clim)` (C2 staircase centred on the edge) clipped to 1..41, `blend_integer_index` between the two neighbouring levels | `level_width` 0.01 climatology level (5 m at 500 m) | 0.024 in layer optical depth (`clim` column 9, heights exactly on edges) | none (weights still sum to 1) |
 | table top (:477, :491) | 0 where `kindex > 40` | the same staircase, level 41 = 0 | the same field (vote 8 E5) | at 20250 m, `clim` column 9: ICON's layer is empty (piz 1, cg 0), the default's holds half of level 40: 0.82 in cg; 0.21 in piz (`ramps` column 0) | none |
-| profile integral (:520, :547) | `IF (zq_int <= 0) zq_int = 1`, `dz*q/zq_int` | `s*(dz*q/zq_int)`, `s = smoothstep_quintic(zq_int/(w*Q_table))`, `Q_table = dz_clim * sum of abs(profile) over the 40 levels` | `overlap_rel_width` 0.01 | 0.20 in layer optical depth, 0.18 in `tau*piz` (`ramps` column 2, surface at 20150 m). Negative integral (`clim` column 7, unphysical): no aerosol of that mode, ICON un-normalised negative optical depths; 0.076 in optical depth, 45 in piz | the layer optical depths of a mode sum to `s` times its column optical depth while the column sees less than 1 % of the profile |
+| profile integral (:520, :547) | `IF (zq_int <= 0) zq_int = 1`, `dz*q/zq_int` | `s*(dz*q/zq_int)`, `s = smoothstep_quintic(zq_int/(w*Q_table))`, `Q_table = dz_clim * sum of the profile over the 40 levels` | `overlap_rel_width` 0.01 | 0.20 in layer optical depth, 0.18 in `tau*piz` (`ramps` column 2, surface at 20150 m). Negative integral (`clim` column 7, unphysical): no aerosol of that mode, ICON un-normalised negative optical depths; 0.076 in optical depth, 45 in piz | the layer optical depths of a mode sum to `s` times its column optical depth while the column sees less than 1 % of the profile |
 | `tau /= 0`, albedo (:652) | `piz = num/tau`, else 1 | `(1 - s) + s*num/tau`, `s` = C1 step of `abs(tau)` | `tau_width` 1e-6 optical depth | 0.21 (`ramps` column 3); 5.4e-8 in `tau*piz` | none |
 | `tau /= 0`, asymmetry (:662) | `cg = x/piz/tau`, else 0 | `s*x/(num/tau)/tau`, `s` = C1 step of the scattering optical depth `abs(num)` | the same field | 0.82 (`ramps` columns 3, 4); 1.9e-7 in `tau*piz*cg` | none; finite (0) where ICON is NaN (`nan_piz0`, 368 places) |
 
 What is not smoothed, and why:
 - `MAX(., 1)`: below the first edge the level is 1 with or without it, so there is no jump; the clip of the
   staircase to 1..41 acts only where the staircase is flat.
-- `where(zq_int <= 0, 1, .)`, `where(tau != 0, tau, 1)`, `where(ratio != 0, ratio, 1)` in the smooth branches
-  only keep a division finite where its result is multiplied by a step that is exactly 0.
-- `abs(profile)` in `Q_table`: a kink in the table at 0, not in the model state; non-negative tables never
-  cross it. It only sets the ramp's scale.
+- the comparisons in `_faded_quotient` and `in_ramp`: they choose between two forms that agree in value and slope at
+  the end of the ramp, or keep an unused division finite. Inside a ramp the quotient `x/y` times its step is formed
+  as `(step(t)/t) * (x/w)`, `t = abs(y)/w`: the derivative of `x/y` itself overflows float32 at a tiny `y` before the
+  step of 0 can cancel it (vote 12 J2).
+- `abs(tau)` and `abs(scattering)`: their steps are flat at 0. `zq_int <= 0` sets the integral to 0, where the
+  C2 step is flat.
+- a table with negative entries whose `Q_table` is <= 0 while the column's integral is > 0 (unphysical) has no ramp and
+  gets the full weight (vote 12 J1). In the bank only `clim` column 7 has negative entries; its integral is < 0.
 - the amplitude of the profile: ICON's weights do not depend on it and are 0 for a zero profile, so scaling a
   whole profile to exactly 0 is still a jump. A ramp would need a width in the file's unknown unit (vote 9 F2).
 - K5 (month positions), K11 (`from_coupler`), K13 (weights): independent of the model state, ported exactly.
@@ -356,7 +360,8 @@ Instrument checks on the bank (numpy on the committed `.npz`, not part of the bu
 
 ## Evidence (stages B and C)
 
-Code commit `406334c356`; later commits change this file only. XLA flags of every comparison:
+Commit `406334c356`. Stage D changed the smooth default afterwards, see "Evidence (stage D)". XLA flags of every
+comparison:
 `--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp`, float64. Logs:
 `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/kinne_aerosol_optics/`.
 
@@ -375,6 +380,20 @@ Code commit `406334c356`; later commits change this file only. XLA flags of ever
 The one failure of the rule checks, `test_no_canonical_formula_reimpl[exner_potential_temperature]`, names
 `idealized/dcmip2008/inertio_gravity_3_2.py` and `idealized/dcmip2012/gravity_wave_3_1.py`, which this branch does
 not touch (the brief, section 4, lists it as red on main).
+
+## Evidence (stage D)
+
+Commit `ec3702f956`, the last one that changes the port (review round 1 of stage D); the gap table followed in the next
+commit. Same flags and log directory as above.
+
+| claim | job, log | decisive line |
+|---|---|---|
+| the hard limit is ICON, bitwise | 11933097, `d2_compare_11933097.log` | `RESULT hard port: 9/9 kernel cases BITWISE (36/36 arrays, 195832 elements, ...)`, `RESULT mutants: 15 one-site mutants, 14 recorded as detected, 1 as not detected, 0 unexpected outcomes` |
+| jitted equals un-jitted; the gaps are the old ones | 11933097 | `RESULT un-jitted equals jitted: BITWISE (4 arms, 9 cases, first date)`; of 144 stored gaps 12 changed, by at most 4.2e-15 relative |
+| the scheme's tests pass | 11933098, `d2_pytest_11933098.log` | `88 passed in 236.23s` |
+| the tests of the default can fail | 11933086, `d2_smooth_mutants_11933086.log` | `RESULT smooth mutants: 11 of 11 seen as recorded` |
+| the default is what this file says it is | 11933099, `d2_probe_11933099.log` (script `d1_probe.py`, not in the repository) | numpy loops written from the Fortran and the switch table, without looking at the port: `RESULT independent default: worst 8.947e-14 over 36 case-quantity pairs` (relative to the field's maximum) |
+| the default has no jump, the hard form has | 11933099 | largest step of a scan with 4001 points halves with the spacing at the default (layer optical depth across the 3250 m edge 2.1e-4 to 1.0e-4, table top 5.2e-4 to 2.6e-4, column lifted through the table top 0.42 to 0.22 of 5.6) and does not in the hard form (0.11, 0.28, 5.6); so do the steps of the slope at the default |
 
 ## UNCOVERED
 
@@ -546,10 +565,21 @@ Vote 10 (leftovers of stage C; codex job 11932635; GLM: `vote10_glm_answer.txt`)
 | G3 | exact numbers of the fixture `ramps` (A) | A | A | A | A |
 | G4 | the eight mutants of `smooth_mutants.py`, outside the test suite (A) | A | A | A | A |
 
+Votes 11 and 12 (stage D; codex job 11932991 for vote 11, the job of review round 2 for vote 12; questions in `d1_votes.md`, `d2_votes.md`):
+
+| id | question | Claude | GLM | codex | result |
+|---|---|---|---|---|---|
+| H1 | keep the fixture seeds 20261223 to 20261230, one per case (A) | A | pending | A | A |
+| H2 | keep the columns that carry a profile without zeros: `clim` 9, `transient` 1, `coupler` 2, `subrange` 2, `bands53` 0, `blocks` 1 and 4, `short` 0, `nan_piz0` 1, `ramps` 0, 1, 2 (A) | A | pending | A | A |
+| J1 | `Q_table` as a plain sum (A) or the sum of absolute values of vote 8 E6 (B) | A | pending | pending | A |
+| J2 | the quotient formed after the step has cancelled the divisor (A) or step times quotient, float32 failure listed (B) | A | pending | pending | A |
+| J3 | the three new tests and their numbers: integral and optical depth 2e-38 in float32, both derivative modes; slopes on both sides of a zero entry to 1e-3; asymmetry factor 0 at the 368 places (A) | A | pending | pending | A |
+| J4 | eleven mutants of the smooth default instead of eight (A) | A | pending | pending | A |
+
 ## Review rounds
 
 Reviewers: codex (Slurm, read-only on the pushed commit) and GLM (pasted code). The author does not
-review his own work. A finding is a hypothesis: each one below was checked before anything changed.
+review his own work; stage D was done by another agent than stages A to C. A finding is a hypothesis: each one below was checked before anything changed.
 
 Round 1, commit `f07e55eb61` (codex job 11922665, GLM): codex FIX, GLM FIX.
 
@@ -610,45 +640,55 @@ requests`; the items had been decided by the two equal votes of Claude and codex
 Found by the author while writing up stage C: the voted form of the profile-integral ramp carried the unit of
 the profile table (vote 9 F1).
 
+Stage D, round 1 at `f272441bd1` (codex job 11932991, answer `d1_codex_answer.txt`): "no hard-limit arithmetic mismatch";
+FIX for the smooth default, its first review as code. Measured before anything changed, through the whole kernel
+(`d1_findings.py`, job 11933065; the same script after the fix, job 11933099):
+
+| # | finding | check | outcome |
+|---|---|---|---|
+| D-c1 | `abs(profile)` in the ramp's scale is a kink where a profile entry crosses 0 | true (slopes -1.4e-3 and +1.4e-3); the derivative at 0 was the one of the physical side, so only negative entries were affected | plain sum (vote 12 J1), test `test_no_kink_where_a_profile_entry_is_zero` |
+| D-c2 | float32, forward mode: NaN at a profile integral of 2e-38 (0 times an overflowed quotient derivative) | true; reverse mode and float64 were finite | `_faded_quotient` (J2), test at that point |
+| D-c3 | the same for an optical depth of 2e-38 in the albedo and the asymmetry factor | true | the same helper, tests with albedo 0 and 0.9 |
+| D-c4 | the 368 places where ICON is NaN are counted, but a wrong finite value there would pass | true | `test_asymmetry_is_zero_where_icon_divides_zero_by_zero`, mutant `asymmetry_of_a_black_aerosol` |
+| D-c5 | no float32 forward test at tiny divisors | true | the tests of D-c2 and D-c3 |
+| D-c6 | "later commits change this file only" had become false | true | corrected |
+
 ## HANDOFF
 
-Stages A, B and C are finished (2026-12-24). Stage D (review by codex and GLM, then the pull request) is running, by an
-agent that did not write this code; its rounds are in "Review rounds", its files are `d*_*` in the log directory.
+Stages A, B and C were finished on 2026-12-24. Stage D (review by codex and GLM, then the pull request) was done by an
+agent that did not write the code. Next: stage E, the independent audit.
 
-- Branch `feat/icon2-kinne_aerosol_optics`, pushed. Last commit that changes code, tests or data: `406334c356`;
-  after it only this file changed. Main commits: `07635986a6` harness, `a91d516e44` bank, `e1317bad81` hard
-  port, `b5cdf58ee1` and `6ee19c92d0` stage-B review fixes and the case `ramps`, `246313ef04` smooth default,
-  `c11dd90e2f` unit-free integral ramp and its tests, `406334c356` gap table, smooth mutants, audit records.
-- Edit tree `/burg-archive/glab/users/pg2328/_icon2_kinne_aerosol_optics_edit` (clean), job tree
-  `/burg-archive/glab/users/pg2328/_icon2_kinne_aerosol_optics_job` (detached, clean), build directory
+- Branch `feat/icon2-kinne_aerosol_optics`, pushed. Main commits: `07635986a6` harness, `a91d516e44` bank,
+  `e1317bad81` hard port, `b5cdf58ee1` and `6ee19c92d0` stage-B review fixes and the case `ramps`, `246313ef04` smooth
+  default, `c11dd90e2f` unit-free integral ramp, `406334c356` gap table and smooth mutants, `ec3702f956` stage-D
+  review fixes (last change of the port).
+- The verdicts of codex and GLM on the final head are in `verdicts.txt` in the log directory and in the pull request, not here:
+  writing them into this file would change the head they are about.
+- Edit tree `/burg-archive/glab/users/pg2328/_icon2_kinne_aerosol_optics_edit`, job tree
+  `/burg-archive/glab/users/pg2328/_icon2_kinne_aerosol_optics_job` (detached), build directory
   `/burg-archive/glab/users/pg2328/_icon2_build/kinne_aerosol_optics` (`ext/mtime`, `logs/`, `out/`), prompts,
-  answers, logs and job ids in `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/kinne_aerosol_optics/`.
-  The throwaway mutant tree is removed.
+  answers, logs and job ids in `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/kinne_aerosol_optics/`
+  (stage D: `d*`). The throwaway mutant tree is removed.
 - Files outside the harness: `packages/atmosphere/legoesm/atmosphere/physics/radiation/icon_kinne_aerosol.py`,
   `tests/atmosphere/test_icon_kinne_aerosol_oracle.py`, `tests/atmosphere/test_icon_kinne_aerosol_smooth.py`,
   `tests/atmosphere/icon_kinne_smooth_gaps.json`, `docs/icon_port/schemes/kinne_aerosol_optics.json`,
   `scripts/cluster/icon_physics/build_run_kinne_oracle.sbatch`, and ONE line in the only existing file that
   changes: `packages/ml/legoesm/training/param_collector.py`, directly after
   `"legoesm.ocean.physics.tidal_forcing"`.
-- Evidence with job ids and decisive lines: "Evidence (stage A)" and "Evidence (stages B and C)". Repeated at
-  `ea2f44c271` (same code): job 11932848 (`final_scheme_11932848.log`) 9/9 cases BITWISE and `83 passed`; job
-  11932849 (`final_rules_11932849.log`) `1 failed, 15526 passed, 4 skipped`, the known exner check.
-- Reviews so far: stage A codex SHIP and GLM SHIP (round 3); hard port codex (all points fixed) and GLM SHIP. The
-  smooth default has had votes but NO review yet. That is stage D's first job.
 
-Points a reviewer should look at first (known, decided, or worth attacking):
-- the profile-integral ramp (vote 9 F1): a mode whose column sees less than 1 % of its profile loses optical depth
-  against ICON. This needs a surface near the top of the aerosol layer. It could happen over high terrain for
-  a profile confined to the lowest kilometres; the synthetic bank cannot say how often in Kinne's data.
-- at the default the lookup has zero gradient in height over 99 % of each level: ICON's function is a
-  staircase, the ramp is 1 % wide (vote 8 E4). `level_width = 1` interpolates between level centres.
+Known limits of the default (all recorded, decided by vote):
+- a mode whose column sees less than 1 % of its profile loses optical depth against ICON (half of it at 0.5 %). This needs a
+  surface near the top of the aerosol layer. It could happen over high terrain for a profile confined to the lowest
+  kilometres; the synthetic bank cannot say how often in Kinne's data.
+- the lookup has zero gradient in height over 99 % of each level: ICON's function is a staircase, the ramp is 1 % wide
+  (vote 8 E4). `level_width = 1` interpolates between level centres.
 - `tau_width` is an absolute optical depth, not 1 % of something (vote 8 E8 gives the reason).
-- the rule check `test_no_canonical_formula_reimpl[exner_potential_temperature]` is red for two files under
-  `atmosphere/idealized/`, not for this branch; it is red on main as well (brief section 4).
+- where the single-scattering albedo is 0 and the optical depth is not, ICON's asymmetry factor is NaN and the default's 0.
+The rule check `test_no_canonical_formula_reimpl[exner_potential_temperature]` is red for two files under
+`atmosphere/idealized/`, not for this branch; it is red on main as well (brief section 4).
 
-Open votes: none. UNASKED: none; every choice of stages B and C is in votes 6 to 10. Of stage A two remain on
-record as seen by both reviewers but not voted: which column of a case carries the profile without zeros, and the
-random seeds 20261223 to 20261230.
+Open votes: none. UNASKED: none; the two choices of stage A that had only been seen by the reviewers were voted on in
+vote 11.
 
 OPEN FOR COORDINATOR:
 1. DECIDED (coordinator, 2026-12-24): `calculate_time_interpolation_weights`
@@ -663,5 +703,3 @@ OPEN FOR COORDINATOR:
 4. Kinne's real files are not on this machine and no reader is ported (coordinator's note). Band order
    and wavelength mapping, the reader, the choice between this per-band path and the repo's gray Kinne
    path (double counting), and any consumer are wiring questions outside this branch.
-5. GLM: no question of stages A to C is open. Direct calls were mostly refused (429); stage D must use the shared
-   file queue described at the end of PORT_BRIEF.md section 10, not the tool, and submit each round as one file.
