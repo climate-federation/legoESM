@@ -13,6 +13,7 @@ changes ONE operation in the port's source text first (MUTANTS): the run must th
 Exit status: 0 all bitwise, 4 a completed comparison with a difference, 1 a crash.
 """
 import argparse
+import functools
 import importlib.util
 import os
 import platform
@@ -40,7 +41,7 @@ MUTANTS = {
     "sum_reverse": ("return prof, _seqsum_from(0.0, prof, 1)", "return prof, _seqsum_from(0.0, prof[:, ::-1], 1)",
                     "T15: beta_sum from the top level down"),
     "caod_bg": ("_CAOD_BG_0 = 0.02 ", "_CAOD_BG_0 = 0.0 ", "T16: start value of caod_bg"),
-    "pow": ("_pow(eta, table.beta_a - 1.0)", "_exp((table.beta_a - 1.0) * _log(eta))", "T1: pow as exp(y log x)"),
+    "pow": ("return _pow(x, exponent)", "return _exp(exponent * _log(x))", "T1: pow as exp(y log x)"),
     "aes_doy_minus_one": ("((float(day_of_year) + ", "((float(day_of_year - 1) + ", "T7: AES day of year from 0"),
     "eta_zero_tie": ("fmax_gf10(0.0, z / _PLUME_TOP_M)", "fmax_gf10(z / _PLUME_TOP_M, 0.0)",
                      "T5: operand order of MAX in the NWP eta"),
@@ -85,13 +86,18 @@ def date(row):
     return tuple(int(v) for v in row)
 
 
-def evaluate(m, z):
-    """{array name: port output} for every ``out_<name>`` of one table; each routine is jitted."""
+def evaluate(m, z, widths):
+    """{array name: port output} for every ``out_<name>`` of one table at the smoothing widths
+    ``widths`` (a dict, all 0 = ICON's hard switches); each routine is jitted."""
     table, out = parameter_table(m, z), {}
+
+    def jitted(fn, **kw):
+        return jax.jit(functools.partial(fn, config=m.MACv2SPConfig(**widths)), **kw)
+
     k = {n: jnp.asarray(z[f"in_{n}"]) for n in ("z", "dz", "oro", "lon", "lat", "lon_rad", "lat_rad", "zf", "dz_td")}
     host = (k["lon_rad"], k["lat_rad"], k["zf"], k["dz_td"], k["oro"])
-    nwp_plume = jax.jit(m.nwp_sp_plume_profile_550)
-    cloud_num = jax.jit(m.nwp_cloud_num_scaling_factor, static_argnums=(1, 2))
+    nwp_plume = jitted(m.nwp_sp_plume_profile_550)
+    cloud_num = jitted(m.nwp_cloud_num_scaling_factor, static_argnums=(1, 2))
 
     def plume(row):
         return nwp_plume(table, *m.nwp_set_time_weight(table, date(row)), k["z"], k["dz"], k["oro"], k["lon"], k["lat"])
@@ -109,20 +115,20 @@ def evaluate(m, z):
     out["nwp_time_weight"], out["nwp_time_weight_bg"] = stacked(
         m.nwp_set_time_weight(table, date(d)) for d in z["in_dates_nwp"])
     lambdas = [float(v) for v in z["in_lambdas"]]
-    nwp_wl = jax.jit(m.nwp_sp_aop_profile_wavelength)
+    nwp_wl = jitted(m.nwp_sp_aop_profile_wavelength)
     out["nwp_wl_aod"], out["nwp_wl_ssa"], out["nwp_wl_asy"] = stacked(
         nwp_wl(table, lam, plumes[0][0]) for lam in lambdas)
 
     full = date(z["in_full_date"])
     optics = [jnp.asarray(z[f"in_{n}"]) for n in ("wv1", "wv2", "bg_aod", "bg_ssa", "bg_asy")]
-    out["nwp_add_aod"], out["nwp_add_ssa"], out["nwp_add_asy"] = jax.jit(
+    out["nwp_add_aod"], out["nwp_add_ssa"], out["nwp_add_asy"] = jitted(
         m.nwp_add_bc_aeropt_splumes, static_argnums=1)(table, full, *host, *optics)
 
     out["aes_time_weight"], out["aes_time_weight_bg"] = stacked(
         m.aes_set_time_weight(table, y) for y in z["in_aes_year_fr"])
     f = jax.jit(m.aes_precalc_sp_aop_profile)(table, k["lon"], k["lat"])
     out.update(zip(("aes_f1", "aes_f2", "aes_f3", "aes_f4"), f))
-    aes_profile = jax.jit(m.aes_sp_aop_profile)
+    aes_profile = jitted(m.aes_sp_aop_profile)
 
     def profile(lam, row):
         weights = m.aes_set_time_weight(table, m.aes_year_fraction(date(row)))
@@ -130,7 +136,7 @@ def evaluate(m, z):
 
     out["aes_wl_aod"], out["aes_wl_ssa"], out["aes_wl_asy"] = stacked(profile(lam, full)[1:] for lam in lambdas)
     out["aes_dnovrn"] = np.stack([np.asarray(profile(550.0, d)[0]) for d in z["in_kernel_dates"]])
-    aod, ssa, asy, x_cdnc, f_rad = jax.jit(
+    aod, ssa, asy, x_cdnc, f_rad = jitted(
         m.aes_add_bc_aeropt_splumes_opt, static_argnums=1)(table, full, *host, *optics)
     out.update(aes_add_aod=aod, aes_add_ssa=ssa, aes_add_asy=asy, aes_add_x_cdnc=x_cdnc)
     out.update(zip(("aes_add_f1", "aes_add_f2", "aes_add_f3", "aes_add_f4"), f_rad))
@@ -171,7 +177,7 @@ def main():
         print(f"MUTANT {a.mutant}: {MUTANTS[a.mutant][2]}")
     n = same = nsub = 0
     for name, z in cases(a.banked):
-        out = evaluate(m, z)
+        out = evaluate(m, z, m.ICON_MACV2SP_HARD_LIMIT)
         want = {k[4:] for k in z if k.startswith("out_")}
         if set(out) != want:
             raise RuntimeError(f"{name}: compared arrays {sorted(set(out) ^ want)} are not those of the bank")

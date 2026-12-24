@@ -51,7 +51,7 @@ def _compare(*args):
 def test_hard_form_is_bitwise_icon():
     """Every banked oracle array of the three tables; the 20 subnormal values count as zero."""
     r = _compare()
-    want = ("RESULT port-vs-oracle (hard, mutant=none): 64/64 arrays, "
+    want = ("RESULT port-vs-oracle (hard, mutant=none): 62/62 arrays, "
             "20 subnormal oracle values as zero, ALL BITWISE")
     assert r.returncode == 0 and want in r.stdout, r.stdout[-4000:] + r.stderr[-4000:]
 
@@ -111,3 +111,17 @@ def test_cached_geometry_factors_are_used_as_given(table, bank):
     np.testing.assert_array_equal(none[0], optics[2])
     np.testing.assert_array_equal(none[3], 1.0)
     assert float(jnp.max(first[0] - optics[2])) > 1e-3 and float(jnp.max(first[3])) > 1.01
+
+
+def test_zero_longitude_offset_takes_the_western_widths(table):
+    """MERGE(sig_E, sig_W, dlon > 0) at dlon = 0 exactly.  The bank does not see this side (its only
+    zero offsets are plume centres, where the widths drop out), so it is checked against the
+    Fortran expression evaluated by hand; T10 "width_ge" is the undetected mutant of RULES.md."""
+    p, dlat = 3, 4.0
+    f = sp.aes_precalc_sp_aop_profile(table, table.plume_lon[p:p + 1], table.plume_lat[p:p + 1] + dlat)
+    for feature in (0, 1):
+        t = {k: float(getattr(table, k)[feature, p]) for k in ("sig_lon_w", "sig_lat_w", "sig_lat_e", "theta", "ftr_weight")}
+        assert t["sig_lat_w"] != t["sig_lat_e"]
+        lon1, lat1 = np.sin(t["theta"]) * dlat, np.cos(t["theta"]) * dlat
+        want = t["ftr_weight"] * np.exp(-0.5 * ((lon1 / t["sig_lon_w"]) ** 2 + (lat1 / t["sig_lat_w"]) ** 2))
+        np.testing.assert_allclose(float(f[feature][0, p]), want, rtol=1e-13)

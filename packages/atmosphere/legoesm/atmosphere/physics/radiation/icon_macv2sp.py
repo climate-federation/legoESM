@@ -68,8 +68,9 @@ from typing import NamedTuple
 import jax.numpy as jnp
 
 from legoesm import constants
-from legoesm.atmosphere.physics.microphysics.icon_switches import fmax_gf10, fmin_gf10
+from legoesm.atmosphere.physics.microphysics.icon_switches import as_weight, fmax_gf10, fmin_gf10, if_
 from legoesm.atmosphere.physics.radiation.ecrad_ifs.mcica_solvers import seqsum
+from legoesm.core.smooth import max_rel, min_rel, stable_div, step_rel, validate_smoothing_width
 
 # --- time axis of the table (NWP :33-36, :209-212; AES :218-219, :582-586) ---
 NTIMES = 52                    # steps of the annual cycle
@@ -95,6 +96,28 @@ _CDNC_FAC_MAX = 3.0
 
 # Hooks: the oracle comparison swaps in glibc's functions (XLA's differ by 1 ulp).
 _exp, _log, _pow, _sin, _cos = jnp.exp, jnp.log, jnp.power, jnp.sin, jnp.cos
+
+
+class MACv2SPConfig(NamedTuple):
+    """Smoothing widths of the switches on model state (RULE 5).  0 is ICON's hard switch."""
+
+    # --- height switches, in units of the 15 km that normalise the height ---
+    sea_level_rel_width: float = 0.01     # MAX(0, z / 15 km): ramp above z = 0
+    plume_top_rel_width: float = 0.01     # MIN(z / 15 km, 1): ramp below 15 km
+    orography_rel_width: float = 0.01     # z >= oro: ramp below the orography
+    # --- optical depth ---
+    presence_width: float = 1.0e-9        # x > TINY before a division by x: ramp above TINY
+    # --- droplet-number factor ---
+    limiter_rel_width: float = 0.01       # floor 1e-6 and limits 0.1 and 3, relative
+
+
+ICON_MACV2SP_HARD_LIMIT = dict.fromkeys(MACv2SPConfig._fields, 0.0)     # ICON's hard switches
+
+
+def _validated(config: MACv2SPConfig) -> MACv2SPConfig:
+    for name, width in config._asdict().items():
+        validate_smoothing_width(f"MACv2SPConfig.{name}", width)
+    return config
 
 
 class MACv2SPTable(NamedTuple):
@@ -192,12 +215,39 @@ def _feature_gaussians(table: MACv2SPTable, lon, lat):
     return _exp(-(a_plume * (lon1 * lon1) + (b_plume * (lat1 * lat1))))
 
 
-def _beta_profile(table: MACv2SPTable, eta, dz):
+def _clipped_power(x, exponent, rel_width: float):
+    """``x**exponent`` (T1) of a height already clipped to [0, 1].  ``rel_width > 0``: times a
+    C1 ramp over ``0 < x < rel_width``, which removes the kink of the clip at ``x = 0`` and
+    the infinite slope of the power there for an exponent below 1; exactly 0 at ``x = 0``."""
+    if rel_width == 0:
+        return _pow(x, exponent)
+    inside = x > 0.0
+    return jnp.where(inside, _pow(jnp.where(inside, x, 1.0), exponent) * step_rel(x, 1.0, rel_width), 0.0)
+
+
+def _beta_profile(table: MACv2SPTable, eta, dz, config: MACv2SPConfig):
     """The unnormalised beta profile (ncol, nlev, nplumes) and its sum from the lowest
     level up, levels below the orography included (T1, T15; NWP :314-315, AES :343-344)."""
     eta = eta[..., None]
-    prof = (_pow(eta, table.beta_a - 1.0) * _pow(1.0 - eta, table.beta_b - 1.0)) * dz[..., None]
+    prof = (_clipped_power(eta, table.beta_a - 1.0, config.sea_level_rel_width)
+            * _clipped_power(1.0 - eta, table.beta_b - 1.0, config.plume_top_rel_width)) * dz[..., None]
     return prof, _seqsum_from(0.0, prof, 1)
+
+
+def _above_orography(z, oro, rel_width: float):
+    """``z >= oro`` (bool), or its weight: exactly 1 for ``z >= oro``, a C1 ramp to 0 below."""
+    if rel_width == 0:
+        return z >= oro[:, None]
+    return 1.0 - step_rel(oro[:, None] - z, _PLUME_TOP_M, rel_width)
+
+
+def _ratio_if_present(num, den, absent, width: float):
+    """``num / den`` where ``den > TINY``, else ``absent`` (T19, T21); ``width > 0``: a C1
+    blend over ``TINY < den < TINY + width``."""
+    tiny = jnp.finfo(den.dtype).tiny
+    present = den > tiny
+    ratio = stable_div(num, jnp.where(present, den, 1.0))
+    return if_(present if width == 0 else step_rel(den - tiny, 1.0, width), ratio, absent)
 
 
 def _dnovrn(aod_550, aod_bg):
@@ -216,7 +266,7 @@ def _pow4(x):
     return x2 * x2
 
 
-def _wavelength_profile(table: MACv2SPTable, lam, aod_550):
+def _wavelength_profile(table: MACv2SPTable, lam, aod_550, config: MACv2SPConfig):
     """Optical depth, single-scattering albedo and asymmetry at ``lam`` [nm] from the
     550 nm optical depth per plume (T18, T19; NWP :432-465, AES :376-420).  ``lam`` is a
     scalar (ICON's argument) or an array of bands, which becomes a trailing axis (vote H12)."""
@@ -235,9 +285,8 @@ def _wavelength_profile(table: MACv2SPTable, lam, aod_550):
     asy_prof = _seqsum_from(0.0, aod_lmd * ssa * asy, 0)
     ssa_prof = _seqsum_from(0.0, aod_lmd * ssa, 0)
     aod_prof = _seqsum_from(0.0, aod_lmd, 0)
-    tiny = jnp.finfo(aod_550.dtype).tiny
-    asy_prof = jnp.where(ssa_prof > tiny, asy_prof / ssa_prof, 0.0)
-    ssa_prof = jnp.where(aod_prof > tiny, ssa_prof / aod_prof, 1.0)
+    asy_prof = _ratio_if_present(asy_prof, ssa_prof, 0.0, config.presence_width)
+    ssa_prof = _ratio_if_present(ssa_prof, aod_prof, 1.0, config.presence_width)
     return aod_prof, ssa_prof, asy_prof
 
 
@@ -246,14 +295,13 @@ def _interface_geometry(lon_rad, lat_rad, zf, dz):
     return lon_rad * constants.RAD_TO_DEG, lat_rad * constants.RAD_TO_DEG, zf[:, ::-1], dz[:, ::-1]
 
 
-def _mix(aod, ssa, asy, sp_aod, sp_ssa, sp_asy):
+def _mix(aod, ssa, asy, sp_aod, sp_ssa, sp_asy, config: MACv2SPConfig):
     """Add the plume optics to the background (T21; NWP :617-633, AES :632-647)."""
-    tiny = jnp.finfo(aod.dtype).tiny
     asy = asy * ssa * aod + sp_asy * sp_ssa * sp_aod
     ssa = ssa * aod + sp_ssa * sp_aod
     aod = aod + sp_aod
-    asy = jnp.where(ssa > tiny, asy / ssa, asy)
-    ssa = jnp.where(aod > tiny, ssa / aod, ssa)
+    asy = _ratio_if_present(asy, ssa, asy, config.presence_width)
+    ssa = _ratio_if_present(ssa, aod, ssa, config.presence_width)
     return aod, ssa, asy
 
 
@@ -266,13 +314,16 @@ def _band_wavelength(sw_wv1, sw_wv2):
 # NWP variant (mo_bc_aeropt_splumes.f90)
 # ---------------------------------------------------------------------------------------
 
-def nwp_sp_plume_profile_550(table: MACv2SPTable, time_weight, time_weight_bg, z, dz, oro, lon, lat):
+def nwp_sp_plume_profile_550(table: MACv2SPTable, time_weight, time_weight_bg, z, dz, oro, lon, lat,
+                             config: MACv2SPConfig = MACv2SPConfig()):
     """550 nm optical depth per level and plume (ncol, nlev, nplumes) and ``dNovrN`` (ncol,).
     ``z`` [m above sea level], ``dz`` [m]: (ncol, nlev), index 0 = lowest level;
     ``oro`` [m], ``lon``, ``lat`` [deg]: (ncol,)."""
     eta = fmin_gf10(1.0, fmax_gf10(0.0, z / _PLUME_TOP_M))
-    prof, beta_sum = _beta_profile(table, eta, dz)
-    prof = jnp.where((z >= oro[:, None])[..., None], prof / beta_sum[:, None, :], 0.0)
+    config = _validated(config)
+    prof, beta_sum = _beta_profile(table, eta, dz, config)
+    above = _above_orography(z, oro, config.orography_rel_width)
+    prof = if_(above[..., None], prof / beta_sum[:, None, :], 0.0)
     gauss = _feature_gaussians(table, lon, lat)
     f_an = (time_weight * table.ftr_weight) * gauss
     f_bg = (time_weight_bg * table.ftr_weight) * gauss
@@ -282,14 +333,15 @@ def nwp_sp_plume_profile_550(table: MACv2SPTable, time_weight, time_weight_bg, z
     return aod_550, _dnovrn(aod_550, prof * cw_bg[:, None, :])
 
 
-def nwp_sp_aop_profile_wavelength(table: MACv2SPTable, lam, aod_550):
+def nwp_sp_aop_profile_wavelength(table: MACv2SPTable, lam, aod_550, config: MACv2SPConfig = MACv2SPConfig()):
     """``(aod_prof, ssa_prof, asy_prof)`` at wavelength ``lam`` [nm], each (ncol, nlev)
     (plus a trailing band axis if ``lam`` is an array)."""
-    return _wavelength_profile(table, lam, aod_550)
+    return _wavelength_profile(table, lam, aod_550, _validated(config))
 
 
 def nwp_add_bc_aeropt_splumes(table: MACv2SPTable, date, lon_rad, lat_rad, zf, dz, z_sfc,
-                              sw_wv1, sw_wv2, aod_sw_vr, ssa_sw_vr, asy_sw_vr):
+                              sw_wv1, sw_wv2, aod_sw_vr, ssa_sw_vr, asy_sw_vr,
+                              config: MACv2SPConfig = MACv2SPConfig()):
     """Add the plumes to the shortwave aerosol optics ``(ncol, nlev, nbands)`` (index 0 =
     lowest level); returns ``(aod, ssa, asy)``, unchanged for ``year <= 1850``.
     ``zf``, ``dz`` (ncol, nlev) top-down; ``lon_rad``, ``lat_rad`` [rad]; band limits [cm-1]."""
@@ -297,25 +349,34 @@ def nwp_add_bc_aeropt_splumes(table: MACv2SPTable, date, lon_rad, lat_rad, zf, d
         return aod_sw_vr, ssa_sw_vr, asy_sw_vr
     time_weight, time_weight_bg = nwp_set_time_weight(table, date)
     lon, lat, z_vr, dz_vr = _interface_geometry(lon_rad, lat_rad, zf, dz)
-    aod_550, _ = nwp_sp_plume_profile_550(table, time_weight, time_weight_bg, z_vr, dz_vr, z_sfc, lon, lat)
-    sp = nwp_sp_aop_profile_wavelength(table, _band_wavelength(sw_wv1, sw_wv2), aod_550)
-    return _mix(aod_sw_vr, ssa_sw_vr, asy_sw_vr, *sp)
+    aod_550, _ = nwp_sp_plume_profile_550(table, time_weight, time_weight_bg, z_vr, dz_vr, z_sfc, lon, lat,
+                                          config)
+    sp = nwp_sp_aop_profile_wavelength(table, _band_wavelength(sw_wv1, sw_wv2), aod_550, config)
+    return _mix(aod_sw_vr, ssa_sw_vr, asy_sw_vr, *sp, config)
+
+
+def nwp_cloud_num_limits(x_cdnc, x_cdnc_ref, config: MACv2SPConfig = MACv2SPConfig()):
+    """``x_cdnc / x_cdnc_ref`` with the floor 1e-6 on the reference and the limits 0.1 and 3
+    (T22; NWP :773-774)."""
+    width = _validated(config).limiter_rel_width
+    if width == 0:
+        cloud_num_fac = x_cdnc / fmax_gf10(x_cdnc_ref, _CDNC_REF_FLOOR)
+        return fmin_gf10(_CDNC_FAC_MAX, fmax_gf10(cloud_num_fac, _CDNC_FAC_MIN))
+    cloud_num_fac = stable_div(x_cdnc, max_rel(x_cdnc_ref, _CDNC_REF_FLOOR, width))
+    return min_rel(max_rel(cloud_num_fac, _CDNC_FAC_MIN, width), _CDNC_FAC_MAX, width)
 
 
 def nwp_cloud_num_scaling_factor(table: MACv2SPTable, date_ref, date_local, lon_rad, lat_rad,
-                                 zf, dz, z_sfc):
+                                 zf, dz, z_sfc, config: MACv2SPConfig = MACv2SPConfig()):
     """Scaling factor (ncol,) of the droplet number: ``dNovrN`` of ``date_local`` over that
-    of ``date_ref``, floor 1e-6 on the reference, limits 0.1 and 3 (T22).  No year test."""
+    of ``date_ref``, limited by :func:`nwp_cloud_num_limits`.  No year test."""
     lon, lat, z_vr, dz_vr = _interface_geometry(lon_rad, lat_rad, zf, dz)
 
     def dnovrn(date):
         weights = nwp_set_time_weight(table, date)
-        return nwp_sp_plume_profile_550(table, *weights, z_vr, dz_vr, z_sfc, lon, lat)[1]
+        return nwp_sp_plume_profile_550(table, *weights, z_vr, dz_vr, z_sfc, lon, lat, config)[1]
 
-    x_cdnc_ref = dnovrn(date_ref)
-    x_cdnc = dnovrn(date_local)
-    cloud_num_fac = x_cdnc / fmax_gf10(x_cdnc_ref, _CDNC_REF_FLOOR)
-    return fmin_gf10(_CDNC_FAC_MAX, fmax_gf10(cloud_num_fac, _CDNC_FAC_MIN))
+    return nwp_cloud_num_limits(dnovrn(date_local), dnovrn(date_ref), config)
 
 
 # ---------------------------------------------------------------------------------------
@@ -330,22 +391,24 @@ def aes_precalc_sp_aop_profile(table: MACv2SPTable, lon, lat):
 
 
 def aes_sp_aop_profile(table: MACv2SPTable, lam, oro, time_weight, time_weight_bg,
-                       f1, f2, f3, f4, z, dz):
+                       f1, f2, f3, f4, z, dz, config: MACv2SPConfig = MACv2SPConfig()):
     """``(dNovrN, aod_prof, ssa_prof, asy_prof)`` at wavelength ``lam`` [nm]; arguments as
     in :func:`nwp_sp_plume_profile_550`, the time weights from :func:`aes_set_time_weight`
     (ICON's routine takes the fractional year and looks them up itself, vote H5)."""
-    z_beta = (z >= oro[:, None]).astype(z.dtype)
+    config = _validated(config)
+    z_beta = as_weight(_above_orography(z, oro, config.orography_rel_width), z.dtype)
     eta = fmax_gf10(0.0, fmin_gf10(1.0, z / _PLUME_TOP_M))
-    prof, beta_sum = _beta_profile(table, eta, dz)
+    prof, beta_sum = _beta_profile(table, eta, dz, config)
     prof = prof / beta_sum[:, None, :] * z_beta[..., None]
     cw_an = (time_weight[0] * f1) * table.aod_spmx + (time_weight[1] * f2) * table.aod_spmx
     cw_bg = (time_weight_bg[0] * f3) * table.aod_fmbg + (time_weight_bg[1] * f4) * table.aod_fmbg
     aod_550 = prof * cw_an[:, None, :]
-    return (_dnovrn(aod_550, prof * cw_bg[:, None, :]), *_wavelength_profile(table, lam, aod_550))
+    return (_dnovrn(aod_550, prof * cw_bg[:, None, :]), *_wavelength_profile(table, lam, aod_550, config))
 
 
 def aes_add_bc_aeropt_splumes_opt(table: MACv2SPTable, date, lon_rad, lat_rad, zf, dz, z_sfc,
-                                  sw_wv1, sw_wv2, aod_sw_vr, ssa_sw_vr, asy_sw_vr, f=None):
+                                  sw_wv1, sw_wv2, aod_sw_vr, ssa_sw_vr, asy_sw_vr, f=None,
+                                  config: MACv2SPConfig = MACv2SPConfig()):
     """AES interface: returns ``(aod, ssa, asy, x_cdnc, f)``.  ``f`` are the geometry
     factors of :func:`aes_precalc_sp_aop_profile`: computed when ``None``, otherwise used
     as given (ICON keeps them in model memory).  For ``year <= 1850`` the optics are
@@ -357,5 +420,5 @@ def aes_add_bc_aeropt_splumes_opt(table: MACv2SPTable, date, lon_rad, lat_rad, z
     if f is None:
         f = aes_precalc_sp_aop_profile(table, lon, lat)
     x_cdnc, *sp = aes_sp_aop_profile(table, _band_wavelength(sw_wv1, sw_wv2), z_sfc, time_weight,
-                                     time_weight_bg, *f, z_vr, dz_vr)
-    return (*_mix(aod_sw_vr, ssa_sw_vr, asy_sw_vr, *sp), x_cdnc, f)
+                                     time_weight_bg, *f, z_vr, dz_vr, config)
+    return (*_mix(aod_sw_vr, ssa_sw_vr, asy_sw_vr, *sp, config), x_cdnc, f)
