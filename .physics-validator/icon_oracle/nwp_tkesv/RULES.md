@@ -501,7 +501,7 @@ constants of the unedited source. Each variant now carries its own copy; the arr
 ## Evidence (stage C)
 
 Logs in the same directory. The code of the module was last changed in 4601e76fc3 (two import lines re-wrapped; its arithmetic in 72b4182ee6). af6f63f78d changes two bounds in
-`test_icon_tkesv_smooth.py` (votes I1, I5), notes in `nwp_tkesv.json` and this file. The commit after it changes one sentence of the module docstring and this file; the first four
+`test_icon_tkesv_smooth.py` (votes I1, I5), notes in `nwp_tkesv.json` and this file. The commits after it change one sentence of the module docstring and this file; the first four
 jobs of the table ran again on it (`compare`, `tests`, `testo`, `checks` logs with the highest numbers, and the final report of the stage).
 
 | job | commit | decisive lines |
