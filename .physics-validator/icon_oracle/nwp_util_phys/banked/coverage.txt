@@ -1,0 +1,14 @@
+RESULT coverage mo_util_phys.f90.gcov: 2 lines never executed, 10 executed lines with a never-taken branch
+  never-executed mo_util_phys:675: CALL finish("mo_util_phys", "Not valid update from convective parameterization for two-moment scheme
+  never-executed mo_util_phys:831: & lacc                 = lacc )                             !IN, optional
+  never-taken-branch mo_util_phys:166: SUBROUTINE virtual_temp(p_patch, temp, qv, qc, qi, qr, qs, qg, qh, temp_v)
+  never-taken-branch mo_util_phys:346: SUBROUTINE compute_field_rel_hum_wmo(ptr_patch, p_prog, p_diag, out_var, &
+  never-taken-branch mo_util_phys:373: elev     = UBOUND(out_var,2)
+  never-taken-branch mo_util_phys:425: SUBROUTINE compute_field_rel_hum_ifs(ptr_patch, p_prog, p_diag, out_var, &
+  never-taken-branch mo_util_phys:463: elev     = UBOUND(out_var,2)
+  never-taken-branch mo_util_phys:674: IF ( idx > 0 .AND. idx /= iqv .AND. idx /= iqc .AND. idx /= iqi .AND. idx /= iqr .AND. idx /= iqs ) 
+  never-taken-branch mo_util_phys:709: ELSEIF ( idx == iqs ) THEN
+  never-taken-branch mo_util_phys:818: IF(is_ls_forcing)THEN
+  never-taken-branch mo_util_phys:848: SUBROUTINE inversion_height_index(z,zsurf,qc,te,exner,i_startidx,i_endidx,jktop,jkbot,nlev, &
+  never-taken-branch mo_util_phys:849: &             k_inversion,k_ent_zone,lacc)
+RESULT coverage mo_2mom_mcrph_util.f90.gcov: 0 lines never executed, 0 executed lines with a never-taken branch
