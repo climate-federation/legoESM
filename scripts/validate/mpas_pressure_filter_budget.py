@@ -164,8 +164,8 @@ def main():
         # the fixer trades it against c_p*T when vapour refills condensate.
         # Same constant reference L as core.conservation's positivity stage.
         latent = sum(coef * jnp.sum(weights[:, None] * s.tracers[k].data * layer) / constants.g
-                     for k, coef in (('q_v', constants.L_v), ('q_i', -constants.L_f),  # latent-ok: deferred #2973
-                                     ('q_s', -constants.L_f), ('q_g', -constants.L_f))  # latent-ok: deferred #2973
+                     for k, coef in (('q_v', constants.L_v), ('q_i', -constants.L_f),  # latent-ok: diagnostic conversion
+                                     ('q_s', -constants.L_f), ('q_g', -constants.L_f))  # latent-ok: diagnostic conversion
                      if k in s.tracers)
         return np.asarray([air - water, water, energy, latent])
 

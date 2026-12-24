@@ -11527,7 +11527,7 @@ class ModelDriver:
                 return _slot(i)
             _atop = _closure_slot(_sfc_diag_slot("rad_absorbed_above_top"))
             _pfz = _closure_slot(_sfc_diag_slot("precip_frozen"))
-            _lfs = None if _pfz is None else constants.L_f * _pfz  # latent-ok: deferred #2973
+            _lfs = None if _pfz is None else constants.L_f * _pfz  # latent-ok: reference energy definition
             _rad = (_sw_dn, _sw_up, _lw_up, _sw_ns, _lw_ns)
         except Exception as exc:  # noqa: BLE001
             if not _partitioned:

@@ -11,6 +11,10 @@ CAM6 convection, Morrison/Thompson/P3, ...) keep their oracle's constant by
 decision (user 2026-09-28, choice 5a): each such site carries
 ``# latent-ok: <scheme> oracle constant``.  Numerical changes deferred to #2973
 require exactly ``# latent-ok: deferred #2973`` and count against DEFERRED_BUDGET.
+Two more reviewed reasons share the oracle budget's exact per-file counts:
+``reference energy definition`` (the budgeted energy is defined with constant L,
+so L(T) would open the budget) and ``diagnostic conversion`` (a stored or observed
+flux changes units).
 Unrecognized tags fail even within a bare budget. Untagged reads count
 against LATENT_BUDGET. Oracle reads count against ORACLE_BUDGET. Caps may only
 shrink, except source-verified deferred-to-oracle transfers of existing reads

@@ -84,37 +84,37 @@ LATENT_BUDGET: dict[str, int] = {
 
 # Count deferred reads, including multiple reads on one line. Shrink these caps as #2973 is resolved.
 DEFERRED_BUDGET: dict[str, int] = {
-    'packages/atmosphere/legoesm/atmosphere/dynamics/gcm/icon_nh_column.py': 1,
-    'packages/atmosphere/legoesm/atmosphere/physics/convection/tiedtke.py': 2,
+    'packages/atmosphere/legoesm/atmosphere/dynamics/gcm/icon_nh_column.py': 0,
+    'packages/atmosphere/legoesm/atmosphere/physics/convection/tiedtke.py': 0,
     'packages/atmosphere/legoesm/atmosphere/physics/five.py': 0,
-    'packages/atmosphere/legoesm/atmosphere/physics/turbulence/integration.py': 1,
+    'packages/atmosphere/legoesm/atmosphere/physics/turbulence/integration.py': 0,
     'packages/atmosphere/legoesm/atmosphere/physics/turbulence/routec.py': 0,
-    'packages/atmosphere/legoesm/atmosphere/physics/turbulence/surface_layer.py': 1,
-    'packages/core/legoesm/core/conservation.py': 6,
-    'packages/coupler/legoesm/driver/functional_rollout.py': 3,
-    'packages/coupler/legoesm/driver/model_driver.py': 2,
-    'packages/land/legoesm/land/carbon/climate_features.py': 1,
-    'packages/land/legoesm/land/multilayer_land.py': 4,
+    'packages/atmosphere/legoesm/atmosphere/physics/turbulence/surface_layer.py': 0,
+    'packages/core/legoesm/core/conservation.py': 0,
+    'packages/coupler/legoesm/driver/functional_rollout.py': 0,
+    'packages/coupler/legoesm/driver/model_driver.py': 1,
+    'packages/land/legoesm/land/carbon/climate_features.py': 0,
+    'packages/land/legoesm/land/multilayer_land.py': 1,
     'packages/land/legoesm/land/slab_land.py': 2,
     'packages/land/legoesm/land/snow_budget.py': 1,
-    'packages/land/legoesm/land/snow_column.py': 1,
+    'packages/land/legoesm/land/snow_column.py': 0,
     'packages/tools/legoesm/forcing/jra55_do.py': 1,
-    'scripts/plot/plot_les_positivity_water_budget.py': 2,
-    'scripts/run/rce_checkpoint.py': 2,
-    'scripts/plot/plot_rf02_inversion_flux_probe.py': 1,
-    'scripts/run/run_dycoms_les.py': 3,
-    'scripts/run/run_ec_twin.py': 1,
-    'scripts/run/run_rce.py': 1,
-    'scripts/run/run_rce_convection_sweep.py': 1,
-    'scripts/run/run_scm_rce_campaign.py': 2,
-    'scripts/validate/enso_rain_west.py': 1,
-    'scripts/validate/enso_zm_offline.py': 1,
-    'scripts/validate/most_revisit/flux_gradient_sites.py': 1,
-    'scripts/validate/most_revisit/groups.py': 1,
-    'scripts/validate/most_revisit/load_towers_d.py': 2,
-    'scripts/validate/most_revisit/r7.py': 2,
-    'scripts/validate/mpas_pressure_filter_budget.py': 4,
-    'scripts/validate/tiedtke_water_budget.py': 4,
+    'scripts/plot/plot_les_positivity_water_budget.py': 0,
+    'scripts/run/rce_checkpoint.py': 0,
+    'scripts/plot/plot_rf02_inversion_flux_probe.py': 0,
+    'scripts/run/run_dycoms_les.py': 0,
+    'scripts/run/run_ec_twin.py': 0,
+    'scripts/run/run_rce.py': 0,
+    'scripts/run/run_rce_convection_sweep.py': 0,
+    'scripts/run/run_scm_rce_campaign.py': 0,
+    'scripts/validate/enso_rain_west.py': 0,
+    'scripts/validate/enso_zm_offline.py': 0,
+    'scripts/validate/most_revisit/flux_gradient_sites.py': 0,
+    'scripts/validate/most_revisit/groups.py': 0,
+    'scripts/validate/most_revisit/load_towers_d.py': 0,
+    'scripts/validate/most_revisit/r7.py': 0,
+    'scripts/validate/mpas_pressure_filter_budget.py': 0,
+    'scripts/validate/tiedtke_water_budget.py': 0,
 }
 
 # Only reviewed scheme and fixture references qualify in their own file.
@@ -130,6 +130,7 @@ ORACLE_REASONS: dict[str, set[str]] = {
         'KF-Eta XLV0 argument (constant L_v, XLV1 = 0)',
     },
     'packages/atmosphere/legoesm/atmosphere/physics/convection/tiedtke.py': {
+        'reference energy definition',
         'WRF Tiedtke oracle constant',
     },
     'packages/atmosphere/legoesm/atmosphere/physics/convection/zhang_mcfarlane.py': {
@@ -265,6 +266,82 @@ ORACLE_REASONS: dict[str, set[str]] = {
     'scripts/validate/oracle/zm_detrain/make_fixture.py': {
         'CAM6 ZM oracle constant',
     },
+    # --- constant L defines the budgeted energy, or converts an observed/diagnosed flux (#2973 audit) ---
+    'packages/atmosphere/legoesm/atmosphere/dynamics/gcm/icon_nh_column.py': {
+        'reference energy definition',
+    },
+    'packages/atmosphere/legoesm/atmosphere/physics/turbulence/integration.py': {
+        'reference energy definition',
+    },
+    'packages/atmosphere/legoesm/atmosphere/physics/turbulence/surface_layer.py': {
+        'reference energy definition',
+    },
+    'packages/core/legoesm/core/conservation.py': {
+        'reference energy definition',
+    },
+    'packages/coupler/legoesm/driver/functional_rollout.py': {
+        'reference energy definition',
+    },
+    'packages/coupler/legoesm/driver/model_driver.py': {
+        'reference energy definition',
+    },
+    'packages/land/legoesm/land/carbon/climate_features.py': {
+        'diagnostic conversion',
+    },
+    'packages/land/legoesm/land/multilayer_land.py': {
+        'reference energy definition',
+    },
+    'packages/land/legoesm/land/snow_column.py': {
+        'reference energy definition',
+    },
+    'scripts/plot/plot_les_positivity_water_budget.py': {
+        'diagnostic conversion',
+    },
+    'scripts/plot/plot_rf02_inversion_flux_probe.py': {
+        'diagnostic conversion',
+    },
+    'scripts/run/rce_checkpoint.py': {
+        'reference energy definition',
+    },
+    'scripts/run/run_dycoms_les.py': {
+        'reference energy definition',
+    },
+    'scripts/run/run_ec_twin.py': {
+        'diagnostic conversion',
+    },
+    'scripts/run/run_rce.py': {
+        'reference energy definition',
+    },
+    'scripts/run/run_rce_convection_sweep.py': {
+        'reference energy definition',
+    },
+    'scripts/run/run_scm_rce_campaign.py': {
+        'diagnostic conversion',
+    },
+    'scripts/validate/enso_rain_west.py': {
+        'diagnostic conversion',
+    },
+    'scripts/validate/enso_zm_offline.py': {
+        'diagnostic conversion',
+    },
+    'scripts/validate/most_revisit/flux_gradient_sites.py': {
+        'diagnostic conversion',
+    },
+    'scripts/validate/most_revisit/groups.py': {
+        'diagnostic conversion',
+    },
+    'scripts/validate/most_revisit/load_towers_d.py': {
+        'diagnostic conversion',
+    },
+    'scripts/validate/most_revisit/r7.py': {
+        'diagnostic conversion',
+    },
+    'scripts/validate/mpas_pressure_filter_budget.py': {
+        'diagnostic conversion',
+    },
+    'scripts/validate/tiedtke_water_budget.py': {
+        'diagnostic conversion',
+    },
 }
 
 # Reviewed reads, including every read on a shared tag line. Shrink only.
@@ -272,7 +349,7 @@ ORACLE_BUDGET: dict[str, int] = {
     'packages/atmosphere/legoesm/atmosphere/physics/_ifs_thermo.py': 2,
     'packages/atmosphere/legoesm/atmosphere/physics/convection/bechtold.py': 1,
     'packages/atmosphere/legoesm/atmosphere/physics/convection/kain_fritsch_wrf.py': 1,
-    'packages/atmosphere/legoesm/atmosphere/physics/convection/tiedtke.py': 3,
+    'packages/atmosphere/legoesm/atmosphere/physics/convection/tiedtke.py': 5,
     'packages/atmosphere/legoesm/atmosphere/physics/convection/zhang_mcfarlane.py': 1,
     'packages/atmosphere/legoesm/atmosphere/physics/five.py': 1,
     'packages/atmosphere/legoesm/atmosphere/physics/microphysics/_warm_rain.py': 29,
@@ -311,4 +388,30 @@ ORACLE_BUDGET: dict[str, int] = {
     'scripts/validate/oracle/sundqvist_zhao_carr_gscond/make_fixture.py': 2,
     'scripts/validate/oracle/ysu/make_fixture.py': 1,
     'scripts/validate/oracle/zm_detrain/make_fixture.py': 2,
+    # --- constant L defines the budgeted energy, or converts an observed/diagnosed flux (#2973 audit) ---
+    'packages/atmosphere/legoesm/atmosphere/dynamics/gcm/icon_nh_column.py': 1,
+    'packages/atmosphere/legoesm/atmosphere/physics/turbulence/integration.py': 1,
+    'packages/atmosphere/legoesm/atmosphere/physics/turbulence/surface_layer.py': 1,
+    'packages/core/legoesm/core/conservation.py': 6,
+    'packages/coupler/legoesm/driver/functional_rollout.py': 3,
+    'packages/coupler/legoesm/driver/model_driver.py': 1,
+    'packages/land/legoesm/land/carbon/climate_features.py': 1,
+    'packages/land/legoesm/land/multilayer_land.py': 3,
+    'packages/land/legoesm/land/snow_column.py': 1,
+    'scripts/plot/plot_les_positivity_water_budget.py': 2,
+    'scripts/plot/plot_rf02_inversion_flux_probe.py': 1,
+    'scripts/run/rce_checkpoint.py': 2,
+    'scripts/run/run_dycoms_les.py': 3,
+    'scripts/run/run_ec_twin.py': 1,
+    'scripts/run/run_rce.py': 1,
+    'scripts/run/run_rce_convection_sweep.py': 1,
+    'scripts/run/run_scm_rce_campaign.py': 2,
+    'scripts/validate/enso_rain_west.py': 1,
+    'scripts/validate/enso_zm_offline.py': 1,
+    'scripts/validate/most_revisit/flux_gradient_sites.py': 1,
+    'scripts/validate/most_revisit/groups.py': 1,
+    'scripts/validate/most_revisit/load_towers_d.py': 2,
+    'scripts/validate/most_revisit/r7.py': 2,
+    'scripts/validate/mpas_pressure_filter_budget.py': 4,
+    'scripts/validate/tiedtke_water_budget.py': 4,
 }

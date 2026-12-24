@@ -76,8 +76,8 @@ def run_arm(case, arm, argv, inject_negative=0.0):
         # the vapour/condensate transfer and the returned theta correction.
         worst_pair = jnp.max(jnp.abs(jnp.sum(col_added, axis=-1)))
         def energy(q, th):
-            return jnp.sum((constants.c_pd * th * exner + constants.L_v * q[..., 0]  # latent-ok: deferred #2973
-                            - constants.L_f * jnp.sum(q[..., 3:6], axis=-1))  # latent-ok: deferred #2973
+            return jnp.sum((constants.c_pd * th * exner + constants.L_v * q[..., 0]  # latent-ok: diagnostic conversion
+                            - constants.L_f * jnp.sum(q[..., 3:6], axis=-1))  # latent-ok: diagnostic conversion
                            * (rho_c * dz), axis=-1)
         e0 = energy(tracers, theta_before)
         e1 = energy(out, theta)
