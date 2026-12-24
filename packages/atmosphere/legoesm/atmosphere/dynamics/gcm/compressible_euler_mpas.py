@@ -71,6 +71,7 @@ from typing import NamedTuple
 
 import jax
 import jax.numpy as jnp
+import numpy as np
 
 from legoesm.core.field import Field
 from legoesm.core.state import MPASNonHydrostaticState, MPASNonHydrostaticTendencies
