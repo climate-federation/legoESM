@@ -156,6 +156,39 @@ def test_coupled_ozone_stays_within_the_uncoupled_column():
         assert (o3 >= lo * (1.0 - 1e-12)).all() and (o3 <= hi * (1.0 + 1e-12)).all()
 
 
+def test_smooth_coupling_of_random_columns():
+    """Weights on the column's own ozone: none negative, sum 1, so ozone keeps its sign; finite gradients."""
+    z = _load_script("port/random_columns.py").columns(120, seed=11)
+    temp, pres, k850 = (jnp.asarray(z[k]) for k in ("temp", "pres", "k850"))
+    unit, weight = jnp.eye(temp.shape[1]), np.random.default_rng(0).normal(size=temp.shape[1])
+    for icpl in VARIANTS:
+        def out(o3, t, p, k):
+            return oz._tropopause_coupling(o3, t, p, k, 1.0, icpl, DEFAULT)
+
+        weights = np.asarray(jax.jit(jax.vmap(jax.vmap(out, (0, None, None, None)), (None, 0, 0, 0)))(
+            unit, temp, pres, k850))                    # column, level the ozone comes from, level it goes to
+        soft = ((weights > 1e-6) & (weights < 1.0 - 1e-6)).any(axis=(1, 2))
+        assert soft.mean() > 0.5
+        assert weights.min() >= -1e-15
+        np.testing.assert_allclose(weights.sum(axis=1), 1.0, rtol=1e-13)
+        profile = jnp.geomspace(1e-5, 1e-8, temp.shape[1])
+        grads = jax.jit(jax.vmap(jax.grad(lambda t, p, k: jnp.sum(weight * out(profile, t, p, k)) / 1e-5, (0, 1))))(
+            temp, pres, k850)
+        assert all(np.isfinite(g).all() and jnp.abs(g).max() > 0.0 for g in grads)
+
+
+def test_ozone_is_positive_for_every_table():
+    """20 thin layers in each climatology layer, every option pair, the 12 months, all table latitudes."""
+    half = oz.load_icon_ozone_tables()["zpresh"]
+    p = (half[:-1, None] + np.diff(half)[:, None] * np.arange(20) / 20.0).ravel()[None]
+    kernel = jax.jit(oz.ozone_above_interfaces)
+    for irad, itune in [(7, 0), (9, 0), *((i, t) for i in (79, 97) for t in range(5))]:
+        for month in range(1, 13):
+            table = oz.climatology_ozone_table(irad, itune, month, 15, 0, 0)
+            layers = np.diff(np.asarray(kernel(table, np.repeat(p, len(table), axis=0))), axis=1)
+            assert layers.min() > 0.0, (irad, itune, month)
+
+
 def test_float32_stays_float32():
     x, icpl = _column("gems_bands", VARIANTS[2], BANDS.index("sharpness_full"))
     y = {k: v.astype(jnp.float32) if k in ("pres_ifc", "dpres_mc", "pres", "temp") else v for k, v in x.items()}
