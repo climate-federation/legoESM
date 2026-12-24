@@ -243,26 +243,26 @@ comparison would not let pass.
 | K13 | arguments `month1`, `month2`, `weight1`, `weight2` | none: ICON's banked numbers are the inputs | the weights function is not ported |
 | K14 | none | the comparison is bitwise without libm hooks | none known |
 
-## Switches on traced state and their smooth form (stages C and D; votes 8, 9 and 12 to 14)
+## Switches on traced state and their smooth form (stages C and D; votes 8, 9 and 12 to 16)
 
 Search for switches: `grep -n "where\|clip\|minimum\|maximum\|trunc\|floor\|abs(" icon_kinne_aerosol.py`.
 Every hit is in the table or in the list below it.
 
 `IconKinneConfig` holds the three widths; `ICON_KINNE_HARD_LIMIT` sets all to 0 and gives the literal hard
 form. The gap columns are the largest differences from compiled ICON with that width alone at its default
-(`tests/atmosphere/icon_kinne_smooth_gaps.json`, job 11933925).
+(`tests/atmosphere/icon_kinne_smooth_gaps.json`, job 11934886).
 
 | switch (ICON line) | ICON | smooth default | width | largest gap | invariant broken |
 |---|---|---|---|---|---|
-| nearest climatology level (:476, :490) | `MAX(INT(z*rdz_clim + 0.5), 1)` | `core.smooth.smooth_round(z*rdz_clim)` (C2 staircase centred on the edge) clipped to 1..41, `blend_integer_index` between the two neighbouring levels | `level_width` 0.01 climatology level (5 m at 500 m) | 0.024 in layer optical depth (`clim` column 9, heights exactly on edges) | none (weights still sum to 1) |
-| table top (:477, :491) | 0 where `kindex > 40` | the same staircase, level 41 = 0 | the same field (vote 8 E5) | at 20250 m, `clim` column 9: ICON's layer is empty (piz 1, cg 0), the default's holds half of level 40: 0.82 in cg; 0.21 in piz (`ramps` column 0) | none |
+| nearest climatology level (:476, :490) | `MAX(INT(z*rdz_clim + 0.5), 1)` | `S(1-t)*P(k) + S(t)*P(k+1)`, `t = (z*rdz_clim - k - 1/2)/w + 1/2`, `k = floor(z*rdz_clim)` clipped to 1..40, `S = core.smooth.smoothstep_quintic` (C2, centred on the edge) | `level_width` 0.01 climatology level (5 m at 500 m) | 0.024 in layer optical depth (`clim` column 9, heights exactly on edges) | none (weights still sum to 1) |
+| table top (:477, :491) | 0 where `kindex > 40` | the same step, level 41 = 0 | the same field (vote 8 E5) | at 20250 m, `clim` column 9: ICON's layer is empty (piz 1, cg 0), the default's holds half of level 40: 0.82 in cg; 0.21 in piz (`ramps` column 0) | none |
 | profile integral (:520, :547) | `IF (zq_int <= 0) zq_int = 1`, `dz*q/zq_int` | `s*(dz*q/zq_int)`, `s = smoothstep_quintic(zq_int/(w*Q_table))`, `Q_table = dz_clim * sum of the profile over the 40 levels` | `overlap_rel_width` 0.01 | 0.20 in layer optical depth, 0.18 in `tau*piz` (`ramps` column 2, surface at 20150 m). Negative integral (`clim` column 7, unphysical): no aerosol of that mode, ICON un-normalised negative optical depths; 0.076 in optical depth, 45 in piz | the layer optical depths of a mode sum to `s` times its column optical depth while the column sees less than 1 % of the profile |
 | `tau /= 0`, albedo (:652) | `piz = num/tau`, else 1 | `(1 - s) + s*num/tau`, `s` = C1 step of `abs(tau)` | `tau_width` 1e-6 optical depth | 0.21 (`ramps` column 3); 5.4e-8 in `tau*piz` | none |
-| `tau /= 0`, asymmetry (:662) | `cg = x/piz/tau`, else 0 | `s*x/(num/tau)/tau`, `s` = C1 step of the scattering optical depth `abs(num)` | the same field | 0.82 (`ramps` columns 3, 4); 1.9e-7 in `tau*piz*cg` | none; finite (0) where ICON is NaN (`nan_piz0`, 368 places) |
+| `tau /= 0`, asymmetry (:662) | `cg = x/piz/tau`, else 0 | `s*x/(num/tau)/tau`, `s` = C1 step of the scattering optical depth `abs(num)` | the same field | 0.82 (`ramps` columns 3, 4); 1.9e-7 in `tau*piz*cg` | none; finite (0) where ICON is NaN (`nan_piz0`, 368 places); where optical depths of opposite sign cancel (no such climatology, not in the bank) ICON's factor is 0 at `tau == 0` only, the default's keeps its ratio |
 
 What is not smoothed, and why:
-- `MAX(., 1)`: below the first edge the level is 1 with or without it, so there is no jump; the clip of the
-  staircase to 1..41 acts only where the staircase is flat.
+- `MAX(., 1)`: below the first edge the level is 1 with or without it, so there is no jump. The `floor` that
+  picks the lower level and its clip to 1..40 act only where the step is flat.
 - the comparisons in `_faded_quotient` and `in_ramp`: they choose between two forms that agree in value and slope at
   the end of the ramp, or keep an unused division finite. Inside a ramp the quotient `x/y` times its step is formed
   as `(step(t)/t) * (x/w)`, `t = abs(y)/w`, with the division of the step by `t` carried out in the polynomial: in
@@ -385,17 +385,18 @@ not touch (the brief, section 4, lists it as red on main).
 
 ## Evidence (stage D)
 
-Commit `4e69b3ff57`, the last one that changes the port (review rounds 1 to 3 of stage D); the gap table followed in the next
+Commit `7dec291474`, the last one that changes the port (review rounds 1 to 4 of stage D); the gap table followed in the next
 commit. Same flags and log directory as above.
 
 | claim | job, log | decisive line |
 |---|---|---|
-| the hard limit is ICON, bitwise | 11933925, `d6_compare_11933925.log` | `RESULT hard port: 9/9 kernel cases BITWISE (36/36 arrays, 195832 elements, ...)`, `RESULT mutants: 15 one-site mutants, 14 recorded as detected, 1 as not detected, 0 unexpected outcomes` |
-| jitted equals un-jitted; the gaps are those of stage C | 11933925 | `RESULT un-jitted equals jitted: BITWISE (4 arms, 9 cases, first date)`; of 144 stored gaps 14 changed, by at most 1.1e-15 relative |
-| the scheme's tests pass | 11933926, `d6_pytest_11933926.log` | `91 passed in 207.49s` |
-| the tests of the default can fail | 11933904, `d6_smooth_mutants_11933904.log` | `RESULT smooth mutants: 14 of 14 seen as recorded` |
-| the default is what this file says it is | 11933927, `d6_probe_11933927.log` (script `d3_probe.py`, not in the repository) | numpy loops written from the Fortran and the switch table, without looking at the port: `RESULT independent default: worst 8.947e-14 over 36 case-quantity pairs` (relative to the field's maximum) |
-| the default has no jump, the hard form has | 11933927 | largest step of a scan with 4001 points halves with the spacing at the default (layer optical depth across the 3250 m edge 2.1e-4 to 1.0e-4, table top 5.2e-4 to 2.6e-4, column lifted through the table top 0.42 to 0.22 of 5.6) and does not in the hard form (0.11, 0.28, 5.6); so do the steps of the slope at the default |
+| the hard limit is ICON, bitwise | 11934886, `d9_compare_11934886.log` | `RESULT hard port: 9/9 kernel cases BITWISE (36/36 arrays, 195832 elements, ...)`, `RESULT mutants: 15 one-site mutants, 14 recorded as detected, 1 as not detected, 0 unexpected outcomes` |
+| jitted equals un-jitted; the gaps are those of stage C | 11934886 | `RESULT un-jitted equals jitted: BITWISE (4 arms, 9 cases, first date)`; of 144 stored gaps 72 changed, by at most 2.9e-11 relative (rounding: the lookup's shares are no longer added to the level number) |
+| the scheme's tests pass | 11934887, `d9_pytest_11934887.log` | `94 passed in 193.92s` |
+| the tests of the default can fail | 11934885, `d9_smooth_mutants_11934885.log` | `RESULT smooth mutants: 17 of 17 seen as recorded` |
+| the default is what this file says it is | 11934888, `d9_probe_11934888.log` (script `d3_probe.py`, not in the repository) | numpy loops written from the Fortran and the switch table, without looking at the port: `RESULT independent default: worst 8.947e-14 over 36 case-quantity pairs` (relative to the field's maximum) |
+| the default has no jump, the hard form has | 11934888 | largest step of a scan with 4001 points halves with the spacing at the default (layer optical depth across the 3250 m edge 2.1e-4 to 1.0e-4, table top 5.2e-4 to 2.6e-4, column lifted through the table top 0.42 to 0.22 of 5.6) and does not in the hard form (0.11, 0.28, 5.6); so do the steps of the slope at the default |
+| float32 follows float64 in the lookup ramp | 11934888 | `A: 3073 heights, spacing 0.001953 m, peak slope 0.1988 per m; largest float32 slope error 1.45e-05 per m = 7.3e-05 of the peak` |
 
 ## UNCOVERED
 
@@ -408,7 +409,6 @@ Ported routine `set_bc_aeropt_kinne`, from `banked/coverage.txt` and by construc
 - `calculate_time_interpolation_weights` has no port: its three banked weight tables are compared with nothing.
 - The hard limit in float32 is not compared with ICON (vote 7 C4). For the default in float32 there are tests of the
   dtype, of finite gradients, of the derivative at tiny divisors (against float64) and of a profile near the largest number.
-- In float32 the slope of the level lookup is lost in the last 0.7 % of a lookup ramp (vote 14 M2, at most 0.12 % of the peak slope).
 - Heights with `|z*rdz_clim + 0.5| >= 2^31` and NaN heights (`INT` is processor-dependent there).
 - `MAX(INT(..),1)` cannot tell truncation from floor in any output: both give 1 for negative arguments.
 - OpenACC (`lacc=.TRUE.`): CPU build, `set_acc_host_or_device` returns `.FALSE.`.
@@ -568,23 +568,31 @@ Vote 10 (leftovers of stage C; codex job 11932635; GLM: `vote10_glm_answer.txt`)
 | G3 | exact numbers of the fixture `ramps` (A) | A | A | A | A |
 | G4 | the eight mutants of `smooth_mutants.py`, outside the test suite (A) | A | A | A | A |
 
-Votes 11 to 14 (stage D; codex jobs 11932991, 11933284, 11933768 and that of review round 4; questions in `d1_votes.md`,
-`d2_votes.md`, `d4_votes.md`, `d6_votes.md`):
+Votes 11 to 16 (stage D; codex jobs 11932991, 11933284, 11933768, 11934152, 11934889; GLM `d2_glm_answer.txt`; questions in
+`d1_votes.md`, `d2_votes.md`, `d4_votes.md`, `d6_votes.md`, `d8_votes.md`, `d9_votes.md`). GLM answered votes 11 and 12
+with its first review and gives the others ("PR" in its column) together with its verdict on the final head; like the
+verdict they are in the pull request and in `verdicts.txt`, because writing them here would change that head. On every
+row the two other votes agree and decide it.
 
 | id | question | Claude | GLM | codex | result |
 |---|---|---|---|---|---|
-| H1 | keep the fixture seeds 20261223 to 20261230, one per case (A) | A | pending | A | A |
-| H2 | keep the columns that carry a profile without zeros: `clim` 9, `transient` 1, `coupler` 2, `subrange` 2, `bands53` 0, `blocks` 1 and 4, `short` 0, `nan_piz0` 1, `ramps` 0, 1, 2 (A) | A | pending | A | A |
-| J1 | `Q_table` as a plain sum (A) or the sum of absolute values of vote 8 E6 (B) | A | pending | A | A |
-| J2 | in the ramps, the quotient formed after the step has cancelled the divisor (A) or step times quotient, float32 failure listed (B) | A | pending | A | A |
-| J3 | the three new tests and their numbers: integral and optical depth 2e-38 in float32, both derivative modes; slopes on both sides of a zero entry to 1e-3; asymmetry factor 0 at the 368 places (A) | A | pending | A | A |
-| J4 | eleven mutants of the smooth default instead of eight (A) | A | pending | A | A |
-| K1 | `step(t)/t` as a polynomial in the module (A) or the shared step divided by `t`, wrong at `t` = 1e-24 in float32 (B) | A | pending | A | A |
-| K2 | a NaN in a profile entry no layer sees gives NaN at the default (A) or ICON's full weight (B) | A | pending | A | A |
-| K3 | at the tiny divisors float32 must give float64's forward derivative to 1e-4 relative, 1e-30 absolute; a fourth point, scattering optical depth 1e-30; a NaN test (A) | A | pending | A | A |
-| K4 | two more mutants, thirteen in all (A) | A | pending | A | A |
-| M1 | scale of the integral ramp as `(width * dz_clim) * sum`, with a test and a fourteenth mutant (A) or profiles above about 1e34 documented as float64 only (B) | A | pending | pending | A |
-| M2 | the float32 slope lost in the last 0.7 % of a lookup ramp: keep the repository helpers (A) or a separate lookup (B) | A | pending | pending | A |
+| H1 | keep the fixture seeds 20261223 to 20261230, one per case (A) | A | A | A | A |
+| H2 | keep the columns that carry a profile without zeros: `clim` 9, `transient` 1, `coupler` 2, `subrange` 2, `bands53` 0, `blocks` 1 and 4, `short` 0, `nan_piz0` 1, `ramps` 0, 1, 2 (A) | A | A | A | A |
+| J1 | `Q_table` as a plain sum (A) or the sum of absolute values of vote 8 E6 (B) | A | A | A | A |
+| J2 | in the ramps, the quotient formed after the step has cancelled the divisor (A) or step times quotient, float32 failure listed (B) | A | A | A | A |
+| J3 | the three new tests and their numbers: integral and optical depth 2e-38 in float32, both derivative modes; slopes on both sides of a zero entry to 1e-3; asymmetry factor 0 at the 368 places (A) | A | A | A | A |
+| J4 | eleven mutants of the smooth default instead of eight (A) | A | A | A | A |
+| K1 | `step(t)/t` as a polynomial in the module (A) or the shared step divided by `t`, wrong at `t` = 1e-24 in float32 (B) | A | PR | A | A |
+| K2 | a NaN in a profile entry no layer sees gives NaN at the default (A) or ICON's full weight (B) | A | PR | A | A |
+| K3 | at the tiny divisors float32 must give float64's forward derivative to 1e-4 relative, 1e-30 absolute; a fourth point, scattering optical depth 1e-30; a NaN test (A) | A | PR | A | A |
+| K4 | two more mutants, thirteen in all (A) | A | PR | A | A |
+| M1 | scale of the integral ramp as `(width * dz_clim) * sum`, with a test and a fourteenth mutant (A) or profiles above about 1e34 documented as float64 only (B) | A | PR | A | A |
+| M2 | float32 loses the smallest shares at both ends of a lookup ramp: keep the repository helpers (A) or a separate lookup (B) | A, then B | PR | B | B, see N1 |
+| N1 | the lookup ramp written with the two shares apart from the level number, same C2 step (A) or `smooth_round` + `blend_integer_index` of vote 8 E3 (B) | A | PR | A | A |
+| N2 | the float32 test at both ends of a ramp and two more mutants, sixteen in all (A) | A | PR | A | A |
+| P1 | the slope of a ramp at a divisor of exactly 0: the ramp's own (A) or 0, documented (B) | A | PR | A | A |
+| P2 | asymmetry factor where optical depths of opposite sign cancel: keep the ratio, documented (A) or ICON's 0, a jump (B) | A | PR | A | A |
+| P3 | one test for both and a seventeenth mutant (A) | A | PR | A | A |
 
 ## Review rounds
 
@@ -676,9 +684,25 @@ two new, both in float32; FIX. Measured by `d5_findings.py` (job 11933800; after
 
 | # | finding | check | outcome |
 |---|---|---|---|
-| D-c10 | float32: near the upper end of a lookup ramp the level index 39 + share rounds to 40 and the slope is 0 instead of -6.3e-6 per m | true, but REFUTED as a defect: over all 3073 float32 heights of that ramp the largest slope error is 2.4e-4 per m, 0.12 % of the peak slope; moving the height by half a float32 spacing (1 mm) changes the exact slope by up to 1.7e-4 per m. At the named height it moves the exact slope between -4.2e-6 and -8.8e-6 | none (vote 14 M2), listed under UNCOVERED |
+| D-c10 | float32: near the upper end of a lookup ramp the level index 39 + share rounds to 40 and the slope is 0 instead of -6.3e-6 per m | true, but REFUTED as a defect: over all 3073 float32 heights of that ramp the largest slope error is 2.4e-4 per m, 0.12 % of the peak slope; moving the height by half a float32 spacing (1 mm) changes the exact slope by up to 1.7e-4 per m. At the named height it moves the exact slope between -4.2e-6 and -8.8e-6 | none at first (vote 14 M2); gone with D-c13: now 1.45e-5 per m, and -6.3e-6 at the named height |
 | D-c11 | float32: a profile of 1e36 seen by one 100 m layer gives no aerosol, because the integral over the table overflows | true. In a column of 20 km ICON's own integral overflows as well, from 2e34 on, in the hard form too | product reordered (M1), test, mutant `ramp_overflows_first` |
 | D-c12 | the UNCOVERED list understated the float32 tests | true | corrected |
+
+Stage D, round 4 at `c0121b14da` (codex job 11934152, answer `d6_codex_answer.txt`): the refutation of D-c10 accepted for the slope,
+D-c11 and D-c12 FIXED, one new; FIX.
+
+| # | finding | check | outcome |
+|---|---|---|---|
+| D-c13 | float32: at the start of a lookup ramp a share of 1.4e-6 added to the level number 39 is rounded away; the layer has optical depth 0, albedo 1 and asymmetry 0 instead of 1.4e-6, 0.9 and 0.7 | true: the mutant `share_added_to_the_level` fails the test at that point | the shares are formed apart from the level number (votes M2, N1); test at both ends of a ramp |
+
+GLM's first review of stage D, on the code of `ec3702f956` (request `d2_glm_request.md`, answer `d2_glm_answer.txt`): "Port
+arithmetic: I found no discrepancy"; FIX.
+
+| # | finding | check | outcome |
+|---|---|---|---|
+| D-g1 | the gap test runs `smooth_gaps.py --write` on the committed table and so overwrites it | REFUTED: `icon_gaps.measure` appends the path of a temporary file to the arguments (`tests/atmosphere/conftest.py`, `_measure`); the committed table is only read. A changed ramp did fail four gap tests against the old table (job 11932309), and the job tree, which refuses to run when dirty, stayed clean | none |
+| D-g2 | at a divisor of exactly 0 the derivative is 0, the ramp's slope is `3x/w**2` | true for optical depths of opposite sign that cancel; with non-negative tables `x` is 0 there | the ramp's own slope (vote 16 P1), test, mutant `no_slope_at_zero` |
+| D-g3 | there the asymmetry factor differs from ICON's 0 and no text says so | true | docstring, table above, test (P2, P3) |
 
 ## HANDOFF
 
@@ -688,7 +712,7 @@ agent that did not write the code. Next: stage E, the independent audit.
 - Branch `feat/icon2-kinne_aerosol_optics`, pushed. Main commits: `07635986a6` harness, `a91d516e44` bank,
   `e1317bad81` hard port, `b5cdf58ee1` and `6ee19c92d0` stage-B review fixes and the case `ramps`, `246313ef04` smooth
   default, `c11dd90e2f` unit-free integral ramp, `406334c356` gap table and smooth mutants, `ec3702f956`,
-  `5f18a35cfc` and `4e69b3ff57` stage-D review fixes (the last one is the last change of the port).
+  `5f18a35cfc`, `4e69b3ff57`, `ca48bd0d67` and `7dec291474` stage-D review fixes (the last one is the last change of the port).
 - The verdicts of codex and GLM on the final head are in `verdicts.txt` in the log directory and in the pull request, not here:
   writing them into this file would change the head they are about.
 - Edit tree `/burg-archive/glab/users/pg2328/_icon2_kinne_aerosol_optics_edit`, job tree
