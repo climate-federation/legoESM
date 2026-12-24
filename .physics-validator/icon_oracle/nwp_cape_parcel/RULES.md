@@ -279,7 +279,7 @@ below, which is the same rule in exact arithmetic and bitwise ICON on all fixtur
 by more than 1e-9 in four of the 385 columns: `alt` "fog, saturated start" (start humidity = saturation; CAPE of the most unstable parcel 10 J/kg, indices 0.045 K),
 `free_random` 018 (CAPE 19.8, CIN 30.7 J/kg) and 061 (LFC 425 m), `soundings` 28 (CAPE 3.4, CIN 78 J/kg of the COSMO variant); elsewhere by at most 3.8e-11 J/kg, 8.5e-14 K,
 1.1e-11 m. The default form changes between the two sets of flags by less than 1e-9 in every output of every case, apart from ten LFC heights that are missing in
-one of the two (buoyancy 1e-14 K at the start level, CAPE at most 3e-25 J/kg).
+one of the two (buoyancy 1e-14 K at the start level, CAPE below 1e-24 J/kg).
 With bands a million times narrower than the default the smooth form differs from the hard one by less than 1e-9 on all random columns of `soundings` and `free_random`
 (job @NARROW@); in `alt` two columns differ because ICON's choice rests on round-off (2.3 J/kg and CIN 43 J/kg in `random_20`; 0.045 K in the
 saturated fog column), in `thresholds` and `smooth_bands` because columns sit on a tie by design.

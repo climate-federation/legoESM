@@ -31,13 +31,14 @@ KNOWN DIFFERENCES from ICON at the default widths (RULE 5).  ``config._replace(*
 ICON: bit for bit with glibc's ``exp``, ``log``, ``log10`` and ``pow`` and the XLA flags of the comparison.  With XLA's own
 functions and default flags (CPU, double precision) the hard form is within 4e-11 J/kg, 1e-13 K and 2e-11 m of ICON on the
 385 banked columns but for four of them, where ICON's own choice rests on round-off (CAPE up to 20 J/kg, CIN 78 J/kg, indices
-0.05 K, LFC 425 m).  The values of the default form move by less than 1e-9 between the two sets of flags; in ten columns with a
-CAPE of 1e-25 J/kg an LFC is found with one set only.  Each switch is a C1 ramp on one side of ICON's threshold; outside its
-band the default is ICON too, except for the iteration (next item).  Largest gaps on the banked columns (tests/atmosphere/icon_cape_parcel_smooth_gaps.json), at 0.3 of the band where a column was built for it:
+0.05 K, LFC 425 m).  The values of the default form move by less than 1e-9 between the two sets of flags; in ten columns
+whose CAPE is below 1e-24 J/kg an LFC is found with one set only.  Each switch is a C1 ramp on one side of ICON's threshold;
+outside its band the default is ICON too, except for the iteration (next item).  Largest gaps on the banked columns
+(tests/atmosphere/icon_cape_parcel_smooth_gaps.json), at 0.3 of the band where a column was built for it:
 
 * ``newton_rel_width`` = 10: ICON stops the moist-adiabat iteration once the residual before the last update was below
-  0.03 K; the default runs all 21 updates to round-off.  CAPE 0.034 J/kg, CIN 0.0066 J/kg, indices 1.6e-4 K in
-  every column with a moist ascent.
+  0.03 K; the default runs all 21 updates to round-off.  In every column with a moist ascent, at most CAPE 0.034 J/kg (0.18
+  where levels are several times apart in pressure), CIN 0.0066 J/kg, indices 1.6e-4 K.
 * ``comparison_rel_width`` = 0.01.  Saturation of the lifted parcel: between 98 and 100 % relative humidity dry and moist
   ascent are mixed; 94 J/kg where the parcel starts there, 295 J/kg in the random columns.  Capping inversion (twice the
   CIN above it exceeds the CAPE below): part of that CAPE is kept; 85 J/kg, CIN 43 J/kg, LFC 1.4 km, in one random column CIN
@@ -47,9 +48,9 @@ band the default is ICON too, except for the iteration (next item).  Largest gap
   the 25 hPa limit (CIN 1.4 J/kg), 300 Pa of the 300 hPa limit (5.6 kJ/kg, its whole CAPE of 7.2 kJ/kg at the limit
   itself), 850 Pa above 850 hPa (Showalter index 1.1 K, 22 K in a random column) and 500 Pa below 500 hPa (indices 1.8 K).
 * ``temperature_width_K`` = 0.1.  Buoyancy in CAPE and CIN 0.3 J/kg; a level that is buoyant by less than 0.1 K is an
-  LFC in part (LFC 860 m; CIN 610 J/kg and LFC 5.7 km in one random column).  theta_e increase by less than 0.1 K: the start level is a
-  mean, 240 J/kg, and 4.5 kJ/kg where theta_e is constant with height and ICON's choice rests on round-off.  Wet bulb up to
-  0.1 K below ``wbl_C``: 765 m under a warm nose, 5 m elsewhere.  SWISS dew-point spread below 0.1 K: 4.4e-3 K.
+  LFC in part (LFC 860 m; CIN 610 J/kg and LFC 5.7 km in one random column).  theta_e increase by less than 0.1 K: the
+  start level is a mean, 240 J/kg, and 4.5 kJ/kg where theta_e is constant with height and ICON's choice rests on round-off.
+  Wet bulb up to 0.1 K below ``wbl_C``: 765 m under a warm nose, 5 m elsewhere.  SWISS dew-point spread below 0.1 K: 4.4e-3 K.
 * ``limiter_rel_width`` = 0.01: e <= p in :func:`icon_fqvs` 4.0e-3 kg/kg, humidity floor of the wet-bulb formula 0.009 m.
 * ``presence_width`` = 1e-9 kg/kg: dew point up to 116 K lower than ICON's just above 1e-16 kg/kg; CAPE and CIN do not
   see it.
