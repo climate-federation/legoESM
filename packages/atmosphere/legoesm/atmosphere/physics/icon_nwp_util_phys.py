@@ -50,10 +50,10 @@ KNOWN DIFFERENCES (smooth default against ICON), measured per column on the bank
 * gusts 0.24 m/s (dynamic), 0.07 m/s (convective), friction velocity 3.6e-4 m/s;
 * ``rel_hum_ifs`` 9e-6 % at ``t3``, 0.20 % at the cap;
 * water tracers 2.7e-5 kg/kg, corrected rain and snow 1.6e-5 kg/m^2/s (3.8e-4 for a time step of 1 s), where a clipped
-  balance is within 0.5 % of zero, by the norm of its terms; numbers 9e2 per kg (``set_qnr`` below 1e-9 kg/m^3);
+  balance is within 0.5 % of zero, by the norm of its terms; numbers up to 9.1e2 per kg (``set_qnr`` below 1e-9 kg/m^3);
 * water created beyond ICON's own: 1.8e-7 kg/m^2/s (9.8e-3 for a time step of 1 s, ICON itself up to 7.2e-2 there);
-* inversion weights: up to 1 where a gradient exceeds ICON's limit or its neighbour by next to nothing (at equality
-  both forms say no).
+* inversion weights: up to 1 where a gradient exceeds ICON's limit or its neighbour, or a height its limit, by next to
+  nothing (at equality both forms say no).
 
 Water budget.  ICON's clip creates water once vapour, rain and snow are exhausted, and its last clip creates what it
 raises to zero.  Both are kept and RETURNED (``water_residual``): water after = water before + tendencies + residual,
@@ -112,7 +112,8 @@ __physics_contract__ = {
     "reference": "ICON release-2026.10-public 7de853356c src/atm_phy_nwp/mo_util_phys.f90",
     "idealized_test": (
         "tests/atmosphere/test_icon_nwp_util_phys.py: bitwise vs the compiled oracle (gfortran 10.2 -O0) "
-        "on the banked fixtures at the hard limit; RULE 5 stored gaps; check_grads; water closure."
+        "on the banked fixtures at the hard limit; tests/atmosphere/test_icon_nwp_util_phys_smooth.py: "
+        "RULE 5 stored gaps; check_grads; water closure."
     ),
 }
 

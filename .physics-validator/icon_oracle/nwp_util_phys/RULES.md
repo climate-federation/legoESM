@@ -717,6 +717,26 @@ and the module's docstring for rounding in the wrong direction. Five more had be
 (removed by the last clip), 9.1e2 (numbers). "Within 0.5 % of exhaustion" did not say of what; it is the norm of the terms of the
 balance (here, in the pull request and in the module's docstring; no statement of the module changed).
 
+### Round 16 (commit 607a46b6ac): codex, job 11939679, SHIP; GLM round 11 (`reviewD_13`): SHIP
+
+One NIT of GLM: the module's docstring gave the largest gap of the numbers as "9e2 per kg", this file "up to 9.1e2" (measured:
+901.187). Settled after the second audit: the docstring and the pull request say "up to 9.1e2" too.
+
+### Second independent audit (stage E, commit 607a46b6ac): not passed, for one job number in this file
+
+It re-ran the verification set (jobs 11939895 to 11939904) and tried changes at five further sites of the port (11939907,
+11939932), each caught by at least one test. Its points:
+1. "Stage C" named job 11933025 for the committed gap table; the file is the output of job 11933418 (the log of 11933025 has no
+   line with `water_residual`, that of 11933418 has 20). HELD, corrected. Compared again: the 4368 values both tables have agree to
+   7e-15 relative, the new one has 254 more, all of `water_residual`.
+2. `__physics_contract__["idealized_test"]` credited `test_icon_nwp_util_phys.py` with the recorded gaps, `check_grads` and the
+   water closure, which are in `test_icon_nwp_util_phys_smooth.py`. HELD, both files are named now.
+3. Remark: column 9 of `inversion_exact` reaches a weight gap of 1 too. HELD, corrected with the heights in "Stage C".
+4. Remark: `test_water_created_beyond_icon_is_bounded` passes with a booked band 1.5 times too wide. True, said in "Stage C"; the
+   test stays as it is (vote F16).
+5. Remark: the NIT of round 16. Settled.
+The repair changes this file and strings of the module (docstring, contract), no statement of the module, no test, no banked file.
+
 | id | decision | Claude | GLM | codex | result |
 |---|---|---|---|---|---|
 | E1 | band of the ART clip: sum of the two magnitudes, as `clip_q` is called in the other ICON ports (a) / Euclidean norm as in `_split` (b) | a | b, then a | a | a |
@@ -742,6 +762,7 @@ In F2 to F9: keep every number of the row (a) / change (b); measured margins in 
 | F13 | operand-order probe: NaN in 50 points of each input of `gusts`, `con_gust`, `humidity` (not `pres`) and, one per column on level index 10, in `gscp1_detrain`, `gscp3`, `art1_kstart5_partial`, `twomom_detrain_dt1` (five tendencies, qv, qc, qs, the last mass tracer, the last number tracer or, in the two cases without numbers, qv once more, both rates, one ART tracer and its tendency) (a) / change (b) | a | b: plant the last array element instead (did not hold, below) | a | a |
 | F14 | stage A fixtures as banked where they went beyond V10, W12, W13: seeds 11 to 16, 21, 22, 1000 + case number, and what review rounds 1 to 6 asked for (18 tracer-update cases instead of 14, nested layouts, 0 to 2 extra tracers, asymmetric ranges, `dt_loc` = `pdtime`/4, distinct incoming corrected rates, clearly negative numbers, a 17th exact inversion column, a 5th on the float32 limit) (a) / change (b) | a | a | a | a |
 | F15 | names and results: `IconNwpUtilPhysConfig`, `ICON_NWP_UTIL_PHYS_HARD_LIMIT`, `IconPhytendSetup`, `IconConvPrecip`, one `set_qn(cfg, species, q)`, `rel_hum_ifs(..., clip=False)`, `inversion_level_weights`; `tracer_add_phytend` returns `(tracer, precip, conv_tracer, water_residual)`, the last in kg/m2/s, positive = created; contract "conserves: none" (a) / change (b) | a | a | a | a |
+| F16 | `test_water_created_beyond_icon_is_bounded`: leave the bound as it is, the sum over all clips, because three other tests catch the wrong band it misses, and say here how loose it is (a) / tighten it (b) | a | a | a | a |
 
 GLM's two dissents in this batch, measured (the votes stand as cast, 2:1):
 - F12: "the deficit of `rain_max0` and `snow_max0` is `rho` times smaller than the rate it is held against, so the columns sit 25 %
@@ -757,8 +778,9 @@ GLM's two dissents in this batch, measured (the votes stand as cast, 2:1):
 
 The five width fields of the ICON ports (`IconNwpUtilPhysConfig`), all 0 = `ICON_NWP_UTIL_PHYS_HARD_LIMIT`
 = ICON. Gaps: `|default - hard|` per column, `tests/atmosphere/icon_nwp_util_phys_smooth_gaps.json` (written by
-`port/smooth_gaps.py`, job 11933025; the gaps of the tracer update were measured again after vote T1). "Band" is the largest gap on the four or more band
-columns of that switch, "all" the largest on the 28 stage A files.
+`port/smooth_gaps.py`, job 11933418 on commit fe03bf1a33; it adds the entries of `water_residual` to the table of job 11933025,
+whose values it repeats to 7e-15 relative). "Band" is the largest gap on the four or more band columns of that switch, "all" the
+largest on the 26 stage A files that have a switch (28 without `virtual_temp`, which is not ported, and `swdir`).
 
 | site (mo_util_phys.f90) | ICON | smooth form | width | band | all |
 |---|---|---|---|---|---|
@@ -809,8 +831,11 @@ What the smoothing does to invariants:
   most 0.125 % of the norms of the terms of EVERY clip on the way, i.e. `dz/dt` times the norms of each convective
   tracer's two terms and of vapour's as payer, summed over the levels, plus the norms of rain's and of snow's terms
   (`test_water_created_beyond_icon_is_bounded`, all columns; the first text of stage C named vapour's terms only, codex
-  showed with cloud water alone that this is too small). It happens only where such a balance is within 0.5 % of zero, measured by the norm of its terms. Largest on the
-  fixtures: 1.8e-7 kg/m2/s (`band_phytend`, 600 s) and 9.8e-3 kg/m2/s (`twomom_detrain_dt1`, 1 s step, a column that
+  showed with cloud water alone that this is too small). The bound adds up every clip and is loose for a single one: a booked band
+  1.5 times too wide passes that test, bands 3 and 10 times too wide fail it. What catches the factor 1.5 is the exact amount
+  in `test_water_created_when_nobody_can_pay_is_bounded`, `test_slope_of_every_clip_inside_its_band` and the recorded gaps of
+  `band_phytend` (second audit, jobs 11939907 and 11939932; vote F16). The creation happens only where such a balance is within
+  0.5 % of zero, measured by the norm of its terms. Largest on the fixtures: 1.8e-7 kg/m2/s (`band_phytend`, 600 s) and 9.8e-3 kg/m2/s (`twomom_detrain_dt1`, 1 s step, a column that
   consumes several tracers exactly; ICON creates up to 7.2e-2 in that file).
 - Why no C1 form is free of both creation and loss there. Follow one column along a path that exhausts the last payer; `W` = water left for it, `T(W)` =
   water after the clip. Non-negative output gives `T >= 0`; closing where ICON closes gives `T = W` for `W >= 0`, so
@@ -835,13 +860,14 @@ What the smoothing does to invariants:
   corrected rates deliver by the water taken from rain and snow (OPEN 6).
 - No tracer or rate becomes negative, and no gust with ICON's (positive) tuning values.
 - `inversion_level_weights`: a gradient that exceeds the limit or its neighbour by next to nothing gets a weight near 0
-  where ICON's strict comparison decides fully, so the weight gap reaches 1 in such columns (`inversion_exact`, columns 4
-  and 5); at exact equality both forms say no and there is no gap. This is the nature of an index and has no smaller
-  smooth form.
+  where ICON's strict comparison decides fully, so the weight gap reaches 1, to within 7e-9, in such columns: `inversion_exact`,
+  0-based columns 4 and 5 (the temperature step of the neighbouring layer 2^-30 K smaller) and 9 (the limit exceeded by 2^-20
+  of itself). A height just above its limit does the same: 0.9992 for a level 1 m above the 3000 m limit (`inversion_exact`
+  columns 7 and 16, `inversion_f32edge` column 2). At exact equality both forms say no and there is no gap. This is the nature of an index and has no smaller smooth form.
 
 ## Choices
 
-VOTED: every row of the vote tables above (V1-V11, W1-W14, X1-X3, A1-A10, B1-B7, T1, S1-S6, D1, E1, E2, F1-F15). Most numbers of
+VOTED: every row of the vote tables above (V1-V11, W1-W14, X1-X3, A1-A10, B1-B7, T1, S1-S6, D1, E1, E2, F1-F16). Most numbers of
 F2 to F9 were in the tests, and the choices of E2 and F12 to F15 in the module, the fixtures and the probe, before they were
 voted on; the votes ratified them unchanged. Prescribed by the house rules
 (CLAUDE.md RULE 5, port brief): the gap tolerances, the relative width 0.01, `check_grads` at the default. UNASKED: none
@@ -876,9 +902,9 @@ known.
 
 ## HANDOFF
 
-Stages A to D are complete. The independent audit (stage E) of fc53c00440 found gaps in the records only; they are closed ("Stage D",
-last section). Next: the audit's second look, then the coordinator merges. The final verdicts, with the
-commit they were given on, are in `icon_port_jobs/scope2/nwp_util_phys/verdicts.txt`; a commit cannot name its own review.
+Stages A to D are complete. Two independent audits (stage E, commits fc53c00440 and 607a46b6ac) found errors in the records only; they
+are closed ("Stage D", the two audit sections). Next: the audit's look at this repair, then the coordinator merges. The final
+verdicts, with the commit they were given on, are in `icon_port_jobs/scope2/nwp_util_phys/verdicts.txt`; a commit cannot name its own review.
 
 - Branch `feat/icon2-nwp_util_phys`, pushed. Edit tree `/burg-archive/glab/users/pg2328/_icon2_nwp_util_phys_edit`,
   job tree `..._job`, oracle build output `/burg-archive/glab/users/pg2328/_icon2_build/nwp_util_phys/out/<job id>/`,
