@@ -186,7 +186,8 @@ def test_ozone_is_positive_for_every_table(monkeypatch):
     """Least ozone density inside every climatology layer, from the cubic that gives the ozone above a level there: all
     table latitudes, every table the options give (``itune_o3`` acts on the tables of 79 and 97 only), the 12
     months unblended - a date's table is a mean of two of them with weights in [0, 1] (vote V54)."""
-    assert all(0.0 <= oz.gems_month_interpolation(m, d, 0, 0)[2] <= 1.0 for m in range(1, 13) for d in range(1, 32))
+    assert all(0.0 <= oz.gems_month_interpolation(m, d, *time)[2] <= 1.0
+               for m in range(1, 13) for d in range(1, 32) for time in ((0, 0), (12, 0), (23, 59)))
     monkeypatch.setattr(oz, "gems_month_interpolation", lambda month, *_: (month, month, 0.0))
     half = oz.load_icon_ozone_tables()["zpresh"]
     p = np.append((half[:-1, None] + np.diff(half)[:, None] * np.arange(3) / 3.0).ravel(), half[-1])[None]

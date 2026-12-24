@@ -166,8 +166,8 @@ one-site fault of `compare_port.py --mutants` that breaks the rule and is reject
 | T13 | mo_bcs_time_interpolation.f90:44-122 | `time_interpolation_weights` | `timeint`, three calendars; mutant `month_middle` | the caller names the calendar (V41), an unknown name raises (V43); dates checked as in T1, seconds and milliseconds not. Measured with ICON's mtime, Gregorian and 360-day calendar (job 11937675): it refuses the dates the port refuses (and a second 60 and a millisecond 1000), and accepts 31 April and 30 February, for which the port returns ICON's weights. ICON's month labels 1..12 and years are not returned (`o3_timeint` does not read them) and not compared |
 | T14 | mo_atm_phy_nwp_config.f90:588-699 | `ozone_tuning_setup` | `tune_setup` and the set-up outputs of every `gems_*` case; mutant `setup_top_edge` | bitwise with glibc's `sin`, `cos`, `pow`; NumPy's differ by at most 1.1e-16 in `shapefunc_ozone` (job 11932097) |
 
-- Without the exact XLA flags the port differs from ICON by round-off only: at most 2.1e-19 kg/kg on
-  fields of 1.8e-5 kg/kg (job 11932097, third part).
+- Without the exact XLA flags and without glibc's functions, still in float64, the port differs from ICON by round-off only: ozone by at most
+  2.1e-19 kg/kg, on fields whose maxima lie between 3.2e-6 and 3.4e-5 kg/kg (second part of job 11937747).
 - In the two cases ICON aborts in there is no ICON ozone; they are counted apart from the 343 arrays. ICON's
   search, written out loop by loop in `compare_port.py::icon_search`, says what is expected: the port
   returns NaN in exactly the columns with a tropopause and no 100 hPa level (4 of 8) and the banked
@@ -450,10 +450,10 @@ Prompts and answers: codex voted on V36 and V37 in `review_D1_codex.out` (job 11
 The audit of `d79cf7c092` found choices that no vote covered: the default calendar, the date check, the tolerances of
 the tests. The repair searched the module, the tests and the three scripts of `port/` for more of them and put all it
 found to four votes (V41-V50, V51-V57, V53 and V54 again with V58-V63, V64). In the first three the voters were asked
-which other choices they saw; what they named went into the next vote. Answers: codex in `vote_R_codex.out` (job
-11937189), `vote_R2_codex.out` (11937370), `vote_R3_codex.out` (11937577), `vote_R4_codex.out` (11937664); GLM in
-`vote_R_glm.answer` to `vote_R4_glm.answer`. The options that lost are in brackets. The letters are those of the prompts: in
-V51 and V52 A was the old state, in V63 A was "not checked".
+which other choices they saw; what they named went into the next vote. V65 came from the review of the repair. Answers: codex
+in `vote_R_codex.out` (job 11937189), `vote_R2_codex.out` (11937370), `vote_R3_codex.out` (11937577), `vote_R4_codex.out`
+(11937664), `vote_R5_codex.out` (11937896); GLM in `vote_R_glm.answer` to `vote_R5_glm.answer`. The options that lost are in brackets. The letters are those of the prompts: in
+V51 and V52 A was the old state, in V63 A was "not checked", in V65 A was "00:00 only".
 
 | Vote | Decision taken | Claude | GLM | codex |
 |---|---|---|---|---|
@@ -481,6 +481,7 @@ V51 and V52 A was the old state, in V63 A was "not checked".
 | V62 | Generator settings: `gems_bands` at 50 deg N, argument between 0.4 and 0.6 of the band; `weight_100` with a level 0.05 % of its layer above 100 hPa, `top_level_100` with a 16 km top; `random_columns.py` with seeds 0 to 4 and 9, its list `CASES`, pressures squeezed below 100.5 hPa for the columns without a 100 hPa level; projections from seeds 0 to 2; ozone profile 1e-5 to 1e-8 kg/kg; steps of 1e-9 and 1e-3 Pa at the climatology knot | A | A | A |
 | V63 | Both date functions also refuse an hour outside 0..23 and a minute outside 0..59 [A: document only] | A | B | B |
 | V64 | `random_columns.py` starts the tropopause search (`k850`) at the first level with more than 0.84 of the surface pressure, about 1.3 to 1.5 km above ground, not at ICON's 1457 m; ICON and the port get the same index [B: compute heights] | A | A | A |
+| V65 | The month weights in the test of V54 are checked at 00:00, 12:00 and 23:59 of days 1..31 [A: at 00:00 only] | B | B | B |
 
 Tolerances of the tests (V47, V53, V55), with the largest difference measured in job 11937163 (V53: 11937475). "Noticed": the
 smallest relative error planted in the derivative that fails the check (steps of 10).
@@ -499,14 +500,14 @@ smallest relative error planted in the derivative that fails the check (steps of
 | time blend | 1e-7 (NumPy's default) | 1.5e-15 | - |
 | layer sum against the climatological column | 1e-12 | 1.3e-16 | - |
 | ozone 0.001 Pa on either side of 100 hPa; change at 99 hPa | 1e-6; above 1e-3 | 3.9e-10 | - |
-| total ozone, all tables, months, latitudes | 100 to 550 DU | 154.6 to 485.4 DU | - |
+| total ozone, five `irad_o3` with `itune_o3 = 2`, day 15 of the 12 months, table latitudes | 100 to 550 DU | 154.6 to 485.4 DU | - |
 | least ozone density inside a climatology layer | above 0 | 0.616 of the layer's mean | - |
 | recorded gap per column (V33) | 1e-6 relative, 1e-12 absolute | - | - |
 
 Named by a voter and not a choice of this port: a negative width raises (`core/smooth.py::validate_smoothing_width`, the repository's
 rule); 29 February counts as the 28th (ICON, T1).
 
-Choices of stage A: V1-V14 VOTED. Stages B and C: V15-V35 VOTED. Stage D: V36-V40 VOTED. Stage R: V41-V64 VOTED. UNASKED: none.
+Choices of stage A: V1-V14 VOTED. Stages B and C: V15-V35 VOTED. Stage D: V36-V40 VOTED. Stage R: V41-V65 VOTED. UNASKED: none.
 
 ## Review record
 
@@ -713,12 +714,17 @@ findings are about the text of the pull request (how many ordinary columns the d
 climatology the NaN rules belong to; what the round-off bound was measured for), all corrected there, and one about
 remark 1 above, corrected.
 
+### Stage D, round 5 (commit `d79cf7c092`): codex SHIP, GLM SHIP
+
+codex (job 11936000, `review_D5_codex.out`): no BUG, no RISK; two NITs, on the largest field maximum quoted next to the round-off bound (corrected in
+the pull request, and now above) and on the name of the failing rule check (corrected in stage R). GLM (`review_D3_glm.answer`): no findings.
+
 ### Stage R, repair after the independent audit of `d79cf7c092`
 
 The audit (`audit_E1_issues.md`) re-ran everything green and failed the records. Its points and what was done:
 
 1. "UNASKED: none" was not true: a default calendar, the date check and the test tolerances had no vote. Voted, together with
-   everything else a search found: V41-V64. Changed by the votes: no default calendar (V41); both date functions refuse impossible months,
+   everything else a search found: V41-V64, and V65 from the review. Changed by the votes: no default calendar (V41); both date functions refuse impossible months,
    days below 1, hours, minutes and fractions (V42, V52, V63); read-only table cache (V51); `atol=0` in two gradient checks (V47),
    without which the one of the interface interpolation noticed only a derivative error of 10 %; three directions and a floor in the gradient
    test of a switch (V53); positivity at the analytic minimum of the unblended months (V54).
@@ -732,6 +738,14 @@ the result is the same (2/2 aborted cases as expected).
 On commit `9210e8e998`: `57 passed` (job 11937669); `343/343 arrays bitwise, 2/2 aborted cases as expected`, `mutants: 11/11
 rejected` (11937670); random columns `BITWISE` (11937671); rule checks `15369 passed`, `120 passed`, `4 failed, 80 passed` with the four known failures
 (11937672, 11937673, 11937674). The changed tests can fail: 15 planted faults, `RESULT mutants surviving: none` (job 11937677).
+
+Review of this repair, round 1 (commit `280c2ce1be`): codex SHIP (job 11937779, `review_R1_codex.out`); GLM's request was withdrawn from the
+queue before it was sent and went out for the next commit instead. codex found no difference in the port's arithmetic and confirmed the positivity test ("Four samples determine the cubic, its derivative
+is quadratic, and the endpoints plus the clipped vertex cover its minimum"). Its three NITs:
+
+1. The month weights were checked at midnight only. Now also at 12:00 and 23:59 (V65).
+2. "All tables" was too much for the total-ozone test, which uses `itune_o3 = 2`. Corrected in the table of tolerances.
+3. The pull request named the verdicts before they existed. Its last line is written after both answers.
 
 The verdicts on the final commit are in `verdicts.txt` in the log directory.
 
