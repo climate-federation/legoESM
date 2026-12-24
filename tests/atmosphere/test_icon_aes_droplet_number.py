@@ -100,6 +100,15 @@ def test_positive_is_ieee_for_every_class_of_number():
             np.testing.assert_array_equal(np.asarray(f(x)), x > 0)
 
 
+@pytest.mark.parametrize("dtype", [np.int32, np.uint8, np.bool_])
+def test_integer_and_boolean_inputs_are_promoted(dtype):
+    """A 0/1 or 0/255 mask selects the land numbers, an integer pressure keeps the fractions of cn*."""
+    p, zero = np.array([[80000]], np.int32), np.zeros(1, dtype)
+    top = np.array([1 if dtype == np.bool_ else np.iinfo(np.uint8).max], dtype)
+    np.testing.assert_allclose(adn.icon_aes_droplet_number(p, top, zero, EDGES), [[220.25e6]], rtol=1e-6)
+    np.testing.assert_allclose(adn.icon_aes_droplet_number(p, zero, zero, EDGES), [[60.07e6]], rtol=1e-6)
+
+
 @pytest.mark.parametrize("case", ["dn_default", "dn_alt", "dn_edges"])
 @pytest.mark.parametrize("field", (*FIELDS, "all_default"))
 def test_default_gap_per_column_is_the_recorded_one(icon_gaps, field, case):
@@ -156,4 +165,4 @@ def test_eager_vs_jit_parity_at_the_default():
     with jax.disable_jit():
         eager = adn.icon_aes_droplet_number(*a, EDGES)
     np.testing.assert_allclose(eager, jax.jit(lambda *x: adn.icon_aes_droplet_number(*x, EDGES))(*a),
-                               rtol=1e-9, atol=1e-18)
+                               rtol=1e-9, atol=0.0)          # the capped land output is 9.6e-20
