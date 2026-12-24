@@ -8,8 +8,9 @@ with the banked compiled-oracle fixtures.
 --mutant   deliberately broken port (control; the comparison must exit 4):
            'pi64'    the Tegen profile's single-precision pi taken as the double pi;
            'reset0'  the reset "IF (nccn < 2*eps) nccn = 0" of the lookup removed;
-           'log10f'  the CAMS widths LOG10(2.24) ... through numpy's float32 log10 (1 float32
-                     ulp off the correctly rounded value gfortran folds, for 2.24).
+           'log10f'  the CAMS width LOG10(2.24) one float32 ulp above the correctly rounded value
+                     gfortran folds.  numpy's float32 log10 gives this value with AVX-512 only, so
+                     the step is set here and does not depend on the processor.
 --literal-sweep  after the comparison: move each of ICON's single-precision literals by one float32
            ulp, one at a time, and report which moves change a banked output (the others are
            NOT discriminated by the fixtures; RULES.md lists them).  Informational, no exit code.
@@ -185,7 +186,8 @@ def apply_mutant(name):
     elif name == "reset0":
         acn._SK_RESET_FACTOR = 0.0
     elif name == "log10f":
-        acn._CAMS_LSIGS = tuple(float(np.log10(np.float32(v))) for v in acn._CAMS_SIGMA)
+        acn._CAMS_LSIGS = tuple(float(np.nextafter(np.float32(x), np.float32(1))) if v == "2.24" else x
+                                for v, x in zip(acn._CAMS_SIGMA, acn._CAMS_LSIGS, strict=True))
     elif name:
         raise ValueError(f"unknown mutant {name!r}")
 

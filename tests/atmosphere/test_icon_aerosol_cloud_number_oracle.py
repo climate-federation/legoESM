@@ -74,7 +74,7 @@ def test_icon_aerosol_cloud_number_oracle_bitwise():
      {"tables", "interp4d_random", "specccn_cams_full", "cdnc_default", "dust"}),
     # no reset: results on the 1e-8 floor of the table come back as 9.99e-9, not 0
     ("reset0", {"tables", "interp4d_nodes", "interp2d_grid"}, {"ncn_tegen_full", "cdnc_default", "cooper"}),
-    # numpy's float32 log10 of 2.24 is 1 float32 ulp off: organic matter (CAMS species 7) moves
+    # LOG10(2.24) 1 float32 ulp too large: organic matter (CAMS species 7) moves
     ("log10f", {"specccn_cams_single", "specccn_cams_full"}, {"tables", "ncn_tegen_full", "interp4d_random"}),
 ])
 def test_mutant_is_caught(mutant, differ, same):

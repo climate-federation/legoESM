@@ -360,7 +360,7 @@ _CAMS_R2 = ("0.1992", "0.1992", "0.1992", "0.29", "0.29", "0.29", "0.0212", "0.4
             "0.0355")
 _CAMS_SIGMA = ("1.9", "1.9", "1.9", "2.0", "2.0", "2.0", "2.24", "2.51", "2.0", "2.0", "2.0")
 # lsigs = LOG10(1.9) ...: single-precision argument, folded by gfortran at compile time = the
-# correctly rounded float32 logarithm (numpy's float32 log10 is 1 ulp off for 2.24; the double
+# correctly rounded float32 logarithm (numpy's float32 log10 is 1 ulp off for 2.24 with AVX-512; the double
 # log10 rounded to float32 is exact for these four values, checked with 60 decimal digits)
 _CAMS_LSIGS = tuple(_f32(math.log10(_f32(v))) for v in _CAMS_SIGMA)
 # --- ncn_from_tau_aerosol_speccnconst (:1360-1401; Tegen et al. 1997, Table 1) ---

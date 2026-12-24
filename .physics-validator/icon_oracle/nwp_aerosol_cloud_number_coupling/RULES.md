@@ -191,7 +191,7 @@ or `compare_port.py --mutant` that breaks the rule and is caught (`mutant_sweep_
 | rule | source span | assumption | evidence that it is right, and that a violation would show | known failure condition |
 |---|---|---|---|---|
 | L1 | :1097-1136, :1360, :1399 | ICON's build does not promote default reals | compare; mutant `pi64`; literal sweep: each of the 46 literals of the ported routines moved by one float32 step, 37 change a banked output | the other 9 are the mode radii r2 of species 1-6, 8, 9, 10: they lie outside the table range and are clipped, so no input can show their last digit |
-| L2 | :1138-1148 | gfortran folds LOG10 with correct rounding | compare; mutant `log10f` (numpy's float32 log10 is one step off for 2.24) | none known |
+| L2 | :1138-1148 | gfortran folds LOG10 with correct rounding | compare; mutant `log10f` (LOG10(2.24) one float32 step too large) | none known |
 | L3 | :763, :1415, :1440 | value exact in both kinds | r8 control bitwise on every lookup fixture | none |
 | L4 | :1364-1403 | an integer power of a PARAMETER is rounded once | compare on the four `ncn_tegen_*` calls | a run-time cube would need two multiplications |
 | T1 | all EXP / LOG sites | glibc 2.28 `exp`, `log` | compare with the glibc hooks; without them the results differ in the last digits | another libm |
@@ -512,6 +512,11 @@ without a finding (bands, sides, bounds, column fold, hard sites), votes D1-D5, 
 Own findings of this stage: this file claimed that the port clamps a `kc_inv` outside the column; measured (job
 11933045), it did not (rule T9 corrected; it raises now, vote D3). Single precision (job 11933003): all outputs and gradients of the
 smooth default are finite on four fixtures; values agree with double precision to 1e-5 of the largest value.
+
+**After stage E: a control that depended on the processor.** On GitHub's AMD machine (no AVX-512) the port was bitwise on all
+102 arrays, but `test_mutant_is_caught[log10f]` failed: the mutant took numpy's float32 log10, which is one step off for 2.24
+with AVX-512 only, so without it the "broken" port was the right one and nothing could be caught. The mutant now sets that one
+step itself (the same value as before on AVX-512 machines). The port, the bank and the gaps are unchanged.
 
 ## OPEN FOR COORDINATOR
 
