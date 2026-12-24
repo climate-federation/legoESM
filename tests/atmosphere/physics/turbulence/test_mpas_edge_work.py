@@ -27,10 +27,14 @@ from scripts.validate.mpas_turbulence_edge_work import (
 )
 
 
-def test_probe_known_answers():
-    # Reuse the numerical control without imposing the standalone census's
-    # SLURM launcher requirement on ordinary CI test runners.
-    known_answer_control()
+def test_probe_known_answers(tmp_path,monkeypatch):
+    # Ordinary CI needs neither the campaign scratch path nor a scheduler ID.
+    previous=get_policy()
+    monkeypatch.setattr('scripts.validate.mpas_turbulence_edge_work.EVIDENCE',tmp_path)
+    try:
+        known_answer_control()
+    finally:
+        set_policy(previous)
 
 
 def test_probe_rejects_foreign_source(monkeypatch):
