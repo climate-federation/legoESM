@@ -533,6 +533,8 @@ The author's own finding: the import-boundary check had been listed as passed; i
    closed formula), rain and snow are built inside their bands, the bins get different values.
 4. Of the 132 spectral bins 33 are condensation nuclei, not water. HELD, corrected.
 codex found units, signs, level ranges, the bound and all other kernels right.
+Note on `check_grads`: JAX multiplies the tolerances it is given by the number of output elements (`_assert_numpy_close`),
+so 1e-5 means at most 1e-5 times that number on outputs normalised to 1; the slope test above is the sharp one.
 
 | id | decision | Claude | GLM | codex | result |
 |---|---|---|---|---|---|

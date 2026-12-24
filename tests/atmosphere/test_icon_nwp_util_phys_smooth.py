@@ -344,7 +344,8 @@ def test_slope_of_every_clip_inside_its_band():
 
 
 def test_gradient_with_every_clip_inside_its_band():
-    """``check_grads`` in the tendencies, tracers and incoming rates of such columns, outputs over the column's size."""
+    """``check_grads`` in the tendencies, tracers and incoming rates of such columns, outputs over the column's size.
+    The step is far below snow's band, 6e-8 of that size."""
     fx, st = _every_payer_in_its_band(6)
     size = (np.abs(fx["rho"][..., None] * fx["tracer"][..., :5]) * fx["ddqz_z_full"][..., None]).sum((1, 2)) / 600.0
     w = (fx["rho"] * fx["ddqz_z_full"])[..., None] / 600.0
@@ -356,7 +357,7 @@ def test_gradient_with_every_clip_inside_its_band():
         col = jnp.sum(w * out["tracer"], axis=1)[:, :5].T
         return jnp.stack([*col, out["rain_con_rate_corr"], out["snow_con_rate_corr"], out["water_residual"]]) / size
     one = (jnp.ones((6, 1, 5)), jnp.ones((6, 1, fx["tracer"].shape[2])), jnp.ones(6), jnp.ones(6))
-    check_grads(f, one, order=1, modes=["fwd", "rev"], eps=1e-6, atol=1e-5, rtol=1e-5)
+    check_grads(f, one, order=1, modes=["fwd", "rev"], eps=3e-10, atol=1e-5, rtol=1e-5)
 
 
 def test_last_clip_is_the_same_for_every_kind_of_tracer():
