@@ -1,0 +1,76 @@
+{
+ "scheme": "les_sgs_3d_metric",
+ "icon_commit": "7de853356c97db40d9f57105c58e72c3bf822cb0",
+ "routines": [
+  {
+   "file": "src/atm_phy_les/mo_sgs_turbmetric.f90",
+   "line": 80,
+   "name": "drive_subgrid_diffusion_m",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "to be ported (stage B) as one step of the scheme: Smagorinsky or Deardorff viscosity, then diffusion of wind, w, theta, qv, qc. Not ported: allocation, halo exchange, index ranges, and the call of surface_conditions (surface fluxes are plain inputs)"
+  },
+  {
+   "file": "src/atm_phy_les/mo_sgs_turbmetric.f90",
+   "line": 269,
+   "name": "smagorinsky_model",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "to be ported (stage B), with the code include src/atm_phy_les/smagorinsky_strain_rate.inc (strain rate with terrain metric terms). Halo exchange not applicable"
+  },
+  {
+   "file": "src/atm_phy_les/mo_sgs_turbmetric.f90",
+   "line": 733,
+   "name": "prognostic_tke",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "to be ported (stage B), Deardorff TKE closure. In ICON 7de853356c this path cannot run: kh_ie is never allocated (RULES.md); the oracle allocates it"
+  },
+  {
+   "file": "src/atm_phy_les/mo_sgs_turbmetric.f90",
+   "line": 1159,
+   "name": "diffuse_hori_velocity",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "to be ported (stage B), explicit and implicit vertical scheme, subgrid momentum flux profiles. Halo exchange not applicable"
+  },
+  {
+   "file": "src/atm_phy_les/mo_sgs_turbmetric.f90",
+   "line": 1968,
+   "name": "diffuse_vert_velocity",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "to be ported (stage B), explicit and implicit vertical scheme. Halo exchange not applicable"
+  },
+  {
+   "file": "src/atm_phy_les/mo_sgs_turbmetric.f90",
+   "line": 2459,
+   "name": "diffuse_scalar",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "to be ported (stage B) for theta, qv and qc, explicit and implicit vertical scheme, subgrid flux profiles. Halo exchange not applicable"
+  },
+  {
+   "file": "src/atm_phy_les/mo_sgs_turbmetric.f90",
+   "line": 3189,
+   "name": "diffuse_tke",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "to be ported (stage B), explicit and implicit vertical scheme. ICON reads the TKE one level below the last one, outside the array (RULES.md)"
+  }
+ ]
+}
