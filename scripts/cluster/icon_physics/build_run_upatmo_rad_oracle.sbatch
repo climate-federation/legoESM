@@ -120,7 +120,9 @@ build() {  # build <name> <flags> <directory of the two euv sources>
   rm -rf "$O"; mkdir -p "$O/mod" "$O/obj"
   local cf="$flags -ffree-line-length-none -fPIC -cpp -J$O/mod -I$O/mod -I$L/mod -I$L/fs/src/mod -I$ICON/src/include"
   for s in $SRCS "$gen/mo_upatmo_phy_euv.f90" "$gen/mo_upatmo_phy_euv_x.f90" "$PV/oracle_wrapper.f90"; do
-    (cd "$O/obj" && $FC $cf -c "$s" -o "$O/obj/$(basename "$s" .f90).o")
+    # compiled by file name from its own directory: run-time messages hold that name, so the library hash does not
+    # depend on the job's output path
+    (cd "$(dirname "$s")" && $FC $cf -c "$(basename "$s")" -o "$O/obj/$(basename "$s" .f90).o")
   done
   $FC -shared -Wl,-Bsymbolic $flags -o "$O/liboracle.so" "$O"/obj/*.o "$L"/obj/*.o "$L/fs/src/libfortran-support.a" -lm
   echo "built $name: $(sha "$O/liboracle.so" | cut -c1-16)  flags='$flags'"

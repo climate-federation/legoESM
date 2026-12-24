@@ -43,7 +43,7 @@ ENTRIES = {
     "euv": "kbdim:i klev:i jcs:i jce:i " + _OPT + "orbit_type:i solvar_type:i solcyc_type:i lyr_perp:i yr_perp:i " + _ORBIT
            + "idate:ini:7 prmu0:in:kbdim " + _fields("zo2 zn2 zo tto2 ttn2 ttox amu cp") + f" idx:ini:nidx heat:io:{_CELL} ierr:ioi:1",
     "euv_flux": "solvar_type:i solcyc_type:i idate:ini:7 flux:io:37",
-    "euv_flux_sq": "solvar_type:i flux:io:23 ierr:ioi:1",
+    "euv_flux_sq": "solvar_type:i has_err:i flux:io:23 ierr:ioi:1",
     "no": "kbdim:i klev:i jcs:i jce:i has_start:i istart:i has_end:i iend:i " + _fields("zo zno cp tm1 apm1 amu") + f" heat:io:{_CELL}",
 }
 # undefined outputs (ICON goes on with unset variables): run, never banked
@@ -128,7 +128,7 @@ def cmd_fixtures(lib, out_dir):
     np.savez_compressed(out_dir / "tables.npz", **{f"out_{k}": v for k, v in o.call("tables")[1].items()})
     meta["tables"] = dict(entry="tables", sp=list(ENTRIES["tables"].replace(":io:37", "").split()), calls=None)
     for name, entry, kw, sp, calls in fx.cases(o.info):
-        ins, outs, port = o.call(entry, **kw)[0], {}, {}
+        ins, outs, port = {k: np.asarray(v) for k, v in kw.items()}, {}, {}
         for label, over in (calls or {None: {}}).items():
             full = {**kw, **over}
             outs[label] = o.call(entry, **full)[1]

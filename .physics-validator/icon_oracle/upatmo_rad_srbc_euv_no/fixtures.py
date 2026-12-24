@@ -155,11 +155,11 @@ def srbc_cases(info):
     yield "srbc_column_above", "srbc", _srbc(info, a, a["above_o2"]), (), calls
     yield "srbc_edges", "srbc", srbc_edges(info), (), calls
     b = small(info)
-    bad = {"error_transient": dict(solvar_type=info["transient"]),
-           "error_data_low": dict(solvar_type=info["low"], solvar_data=3),
-           "error_data_high": dict(solvar_type=info["high"], solvar_data=0),
-           "norm_ignores_data": dict(solvar_type=info["norm"], solvar_data=3),
-           "invalid_without_error_code": dict(solvar_type=info["transient"], has_err=0)}
+    bad = {"error_transient": dict(solvar_type=info["transient"], has_err=1),
+           "error_data_low": dict(solvar_type=info["low"], solvar_data=3, has_err=1),
+           "error_data_high": dict(solvar_type=info["high"], solvar_data=0, has_err=1),
+           "norm_ignores_data": dict(solvar_type=info["norm"], solvar_data=3, has_err=1),
+           "invalid_without_error_code": dict(solvar_type=info["transient"])}
     yield ("srbc_options", "srbc", _srbc(info, b, b["layer_o2"], has_err=0), (),
            {"all_absent": {}, **LEVELS, **sunlit_calls(), **bad})
     z = dict(p=np.array([[1.0e-5, 1.0e-1, 10.0]] * 2), mu0=np.array([1.0, 0.3]), am=np.full((2, 3), 29.0),
@@ -228,13 +228,14 @@ def euv_cases(info):
     yield "euv_errors", "euv_error", _euv(info, b), (), {
         "solvar": dict(solvar_type=info["transient"]), "orbit": dict(orbit_type=3),
         "both": dict(solvar_type=info["transient"], orbit_type=0), "none": {},
-        "solvar_without_code": dict(solvar_type=info["transient"], has_err=0)}
+        "solvar_without_code": dict(solvar_type=info["transient"], has_err=0), "orbit_without_code": dict(orbit_type=3, has_err=0)}
     yield ("euv_flux", "euv_flux", dict(solvar_type=no, solcyc_type=d27, idate=date(*DATE)), ("flux",),
            {f"solvar{s}_cycle{c}_date{k}": dict(solvar_type=s, solcyc_type=c, idate=date(*d))
             for s in (no, lo, hi) for c in (std, d27) for k, d in enumerate(DATES) if c == d27 or k == 0})
-    yield ("euv_flux_sq", "euv_flux_sq", dict(solvar_type=no), (), {"norm": {}, "low": dict(solvar_type=lo),
-                                                                     "high": dict(solvar_type=hi)})
-    yield ("euv_flux_sq_error", "euv_flux_sq_error", dict(solvar_type=info["transient"]), (), None)
+    yield ("euv_flux_sq", "euv_flux_sq", dict(solvar_type=no, has_err=1), (),
+           {"norm": {}, "low": dict(solvar_type=lo), "high": dict(solvar_type=hi)})
+    yield ("euv_flux_sq_error", "euv_flux_sq_error", dict(solvar_type=info["transient"], has_err=1), (),
+           {"with_code": {}, "without_code": dict(has_err=0)})
     yield ("sun", "sun", dict(idate=date(*DATE), orbit_type=info["vsop87"], lyr_perp=0, yr_perp=-99999, **KEPLER), (),
            {f"{o}_date{k}": dict(orbit_type=info[o], idate=date(*d)) for o in ("vsop87", "kepler") for k, d in enumerate(DATES)})
 

@@ -141,11 +141,14 @@ CONTAINS
   END SUBROUTINE oracle_euv_flux
 
   ! With an invalid solvar_type ICON returns an unset function result: the caller must then use ierr only
-  SUBROUTINE oracle_euv_flux_sq(solvar_type, flux, ierr) BIND(C, name='oracle_euv_flux_sq')
-    INTEGER(c_int), VALUE :: solvar_type
+  SUBROUTINE oracle_euv_flux_sq(solvar_type, has_err, flux, ierr) BIND(C, name='oracle_euv_flux_sq')
+    INTEGER(c_int), VALUE :: solvar_type, has_err
     REAL(c_double), INTENT(INOUT) :: flux(nsqeuv)
-    INTEGER(c_int), INTENT(INOUT) :: ierr(1)
-    flux = euv_flux_sq(solvar_type, ierr(1))
+    INTEGER(c_int), INTENT(INOUT), TARGET :: ierr(1)
+    INTEGER(c_int), POINTER :: p_err
+    NULLIFY(p_err)
+    IF (has_err /= 0) p_err => ierr(1)
+    flux = euv_flux_sq(solvar_type, p_err)
   END SUBROUTINE oracle_euv_flux_sq
 
   SUBROUTINE oracle_no(kbdim, klev, jcs, jce, has_start, istart, has_end, iend, zo, zno, cp, tm1, apm1, amu, heat) &
