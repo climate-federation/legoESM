@@ -7,7 +7,7 @@ is not covered, and the handoff to the next stage. Stage A built the compiled or
 banked fixtures, stage B the JAX port in its hard form, stage C the smooth default and the tests.
 
 JAX code: `packages/atmosphere/legoesm/atmosphere/physics/clouds/icon_aes_droplet_number.py`
-(standalone kernel, called by nothing in the repo). Tests:
+(standalone kernel: no driver, scheme or radiation path of the repo calls it). Tests:
 `tests/atmosphere/test_icon_aes_droplet_number.py`. Comparison and gap scripts: `port/`.
 
 ## Scope: one row per Fortran routine
@@ -154,7 +154,9 @@ for piecewise-linear versions of the two smooth forms (job 11933449), and the te
 - When the 100 hPa smoothing can show at all: with ICON's numbers (2e7 m-3 aloft) no bit changes. With a smaller number aloft,
   measured with the fixed XLA flags for 1501 numbers from 1e-4 to 0.1 m-3 at 20001 pressures from 9900.6 to 10100.4 Pa (job
   11937694, `scripts/audit2_probe2.py` in the log folder), a bit changes up to 3.7e-3 m-3 with ICON's land number (180) at
-  800 hPa and more, and up to 1.9e-3 m-3 with its sea number (80); at these limits the change is 1.2e-16 relative.
+  800 hPa and more, and up to 1.9e-3 m-3 with its sea number (80); at these limits the change is 1.2e-16 relative. These limits hold for those
+  two numbers only: doubling both the number aloft and the one at 800 hPa doubles every term exactly, so a larger number at
+  800 hPa moves the limit up (arithmetic, not run).
 - Non-finite pressure at the smooth default (job 11932966): NaN and +inf give `cn2`, as in ICON (a NaN pressure is therefore
   not visible in the output, in ICON as here); -inf gives NaN, where ICON gives `1e6 (cn1 + (cn2 - cn1) e)`.
 - float32, 3 Pa grid 0 to 110000 Pa, land and sea: |float32 - float64| / |float64| per cell at most 2.9e-7 with ICON's
@@ -411,6 +413,7 @@ comparison with the counts of "Rules"; job 11932953 `SAME_AS_STORED`; job 119329
 | 4 | codex, b7e469bdff (job 11937317, `review9_codex_answer.txt`): **SHIP** | four remarks on wording: who sets the XLA flags; what the JSON note holds; "up to 37.5 %" is 37.55 % (stored table); the 3 Pa probe ran on another commit than the pull request said | all correct, reworded here, in the docstring and in the pull request; GLM was asked only after that, on the reworded commit |
 | 5 | codex (job 11937411, `review10_codex_answer.txt`) and GLM (`review10_glm_answer.txt`), b518092f0b: **SHIP**, both | six remarks on wording. codex: the pull request rounded the 100 hPa band inward and said the smoothing there matters only if the number aloft is 0; this file named two jobs (11932966, 11937348) as cited in the pull request that were not. GLM: the commit of job 11932966 was missing in the pull request; the switch table blamed the NaN at -inf on the 800 hPa switch | all correct. The five that a change of the pull request settles were settled there; the switch table is corrected in the commit after b518092f0b (measured, job 11937559) |
 | audit 2 | second independent audit, of b518092f0b: not passed, on two sentences of the pull request; its re-runs agree with the numbers above (jobs 11937610 to 11937616, 11937647), and six more one-site changes of the port are each caught by at least one test (job 11937646) | (a4) "the 100 hPa smoothing can show only if the number aloft is set below about 1e-3 m-3" had no log behind it and is too low: 3.7e-3 with ICON's land number (job 11937694); (a5) the difference of `cv_moist` left out the 1.7e-2 of the three columns whose species sum to 1 or more, and 8.1e-4 of columns 40 and 41 is above the "at most 8.04e-4" given for moist air | both confirmed from the log; corrected in the pull request, here and in the JSON note. No code change |
+| 6 | codex, bc4aa6c109 (job 11937785, `review11_codex_answer.txt`): FIX, on the pull request text; the numbers of `cv_moist`, the switch table, the job results and the fixture counts check out | (d10) "can show only if the number aloft is set below about 4e-3 m-3" holds for ICON's numbers at 800 hPa only; (d11) the 9.6e-20 m-3 quoted there belong to `dn_edges` (220.25 on land), not to ICON's 180; (d12) "nothing in the repo calls it" leaves out the tests and `port/compare_port.py` | all three correct; the pull request, "Known differences" and the head of this file reworded. GLM was asked only after that, on the reworded commit |
 
 Each test can fail. One source change of the port at a time, in a throwaway tree, and the tests that then fail
 (job 11933450 on df4f59c26c; the control without a change: `31 passed`):
@@ -476,8 +479,8 @@ head of the branch, stage R is finished.
   `/burg-archive/glab/users/pg2328/_icon2_aes_phy_diag_helpers_job` (detached at a pushed commit of the branch), oracle build
   output `/burg-archive/glab/users/pg2328/_icon2_build/aes_phy_diag_helpers/out/<job>/`; logs, prompts, answers and
   `jobids.txt` in `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/aes_phy_diag_helpers/`. The mutant tree is removed.
-- Proof, on b518092f0b (the commit after it changes this file and one JSON note only; the same set on the head of the branch is in
-  the `r4_*` logs and in the pull request). Since df4f59c26c only docstrings, one test name and two JSON notes changed, so
+- Proof, on b518092f0b (the commits after it change this file and one JSON note only; the same set on the head of the branch is in
+  the `r5_*` logs and in the pull request). Since df4f59c26c only docstrings, one test name and two JSON notes changed, so
   the mutant table of job 11933450 still holds:
   - tests: job 11937346, `130 passed` (the scheme's 31 and `test_param_specs.py`);
   - hard port: job 11937347, `RESULT port-vs-oracle (hard): 4 fixtures, ALL BITWISE`, the seven mutants each noticed;
