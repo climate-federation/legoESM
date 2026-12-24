@@ -133,6 +133,9 @@ def _relative_fn(kind, call, widths):
     """One number per output (a random projection of the output over its largest hard value) as a function of relative
     changes ``x (1 + UNIT u)`` of the state inputs"""
     a = {k: jnp.asarray(v) for k, v in cp.inputs(sg.BANK, sg.META, call).items()}
+    # columns 10 and 11 hold exactly neutral layers, the lower end of a C1 step, where central differences converge only
+    # linearly (measured, job 11935382): 1e-4 K of noise puts every level inside or outside the band
+    a["t"] = a["t"] + 1.0e-4 * jax.random.normal(jax.random.PRNGKey(1), a["t"].shape)
     if kind == "init":
         a["tke_sfc"] = a.pop("tke")[:, -1]
     o = sg.META[call]["opts"]
@@ -144,7 +147,7 @@ def _relative_fn(kind, call, widths):
         return tk.turb_tkesv(cfg, kstart_moist=o["kstart_moist"], ltmpcor=bool(o["ltmpcor"]), dt=o["dt"], **a)
     hard = jax.jit(lambda a: run(a, sg.HARD))(a)
     keys = jax.random.split(jax.random.PRNGKey(0), len(hard))
-    weight = [jax.random.normal(k, h.shape) / jnp.abs(h).max() for k, h in zip(keys, hard, strict=True)]
+    weight = [jax.random.normal(k, h.shape) / (float(jnp.abs(h).max()) or 1.0) for k, h in zip(keys, hard, strict=True)]
 
     def f(*us):
         out = run(dict(a, **{k: a[k] * (1.0 + UNIT.get(k, 1.0) * u) for k, u in zip(STATE[kind], us, strict=True)}), widths)

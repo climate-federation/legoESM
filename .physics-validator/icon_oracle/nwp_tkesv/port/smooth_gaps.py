@@ -82,9 +82,15 @@ def water_change():
 def planted(kind):
     """[(label, inputs)] of columns that differ from a banked one only in what is named here"""
     def vary(label, name, cols, n, change):
-        """n copies of each column; ``change(a, u)`` with u(lo, hi) = n evenly spaced numbers, one per copy"""
-        a = {k: np.repeat(v[list(cols)], n, axis=0) for k, v in cp.inputs(BANK, META, name).items()}
-        change(a, lambda lo, hi: np.tile(lo + (hi - lo) * (np.arange(n) + 0.5) / n, len(cols))[:, None])
+        """n = 2**m copies of each column; ``change(a, u)`` with u(lo, hi) = n evenly spaced numbers, one per copy, in
+        another order at each call"""
+        a, order = {k: np.repeat(v[list(cols)], n, axis=0) for k, v in cp.inputs(BANK, META, name).items()}, [1]
+
+        def u(lo, hi):
+            i = np.arange(n) * order[0] % n
+            order[0] = order[0] * 5 % n or 1
+            return np.tile(lo + (hi - lo) * (i + 0.5) / n, len(cols))[:, None]
+        change(a, u)
         return label, a
 
     def shear(lo, hi):
@@ -106,7 +112,8 @@ def planted(kind):
                 vary("thin cloud", "init", [1], 32, thin_cloud), vary("jump", "init_ri", [2], 512, jump)]
 
     def cloud(a, u):
-        a["qv"], a["qq"], a["qt"] = a["qv"] * (1.0 + u(-0.2, 0.2)), a["qq"] * 10.0, a["qt"] * 10.0 ** 0.5
+        f = 10.0 ** u(-1.0, 1.0)
+        a["qv"], a["qq"], a["qt"] = a["qv"] * (1.0 + u(-0.2, 0.2)), a["qq"] * f, a["qt"] * np.sqrt(f)
 
     def saturation(a, u):
         qs = tk.saturation(tk.closure(tk.IconTkesvConfig()), jnp.asarray(a["t"]), tk._pressure(jnp.asarray(a["epr"])))[0]
@@ -123,18 +130,22 @@ def planted(kind):
                 a["gz0"], a["l_pat"] = u(*gz0)[:, 0], a["l_pat"] * 0.0 + 50.0
         return change
 
-    def caps(a, u):
-        a["tke"][:, :-1], a["tt"] = 10.0 ** u(3.3, 4.2), a["tt"] * 0.0 + 10.0 ** u(3.4, 4.2)
+    def tke_cap(a, u):
+        a["tke"][:, :-1], a["tt"], a["qt"] = 10.0 ** u(3.6, 5.2), a["tt"] * 0.0 + 1.0, a["qt"] * 0.0
+
+    def variance_cap(a, u):
+        a["tke"][:, :-1], a["tt"], a["qt"] = 0.1, a["tt"] * 0.0 + 10.0 ** u(3.4, 3.7), a["qt"] * 0.0
 
     def drag(a, u):                                              # the two parts of the SSO work cancel to within 2 %
         v = np.where(np.abs(a["v"]) < 0.1, 0.1, a["v"])
         a["ut_sso"], a["v"], a["vt_sso"] = 3.0e-5 * a["u"], v, -3.0e-5 * a["u"] ** 2 * (1.0 + u(0.0, 0.02)) / v
     return [vary("shear", "step_02", (0, 1, 3, 6, 20), 64, shear(-1.5, 0.5)),
-            vary("cloud", "sweep", [18], 64, cloud), vary("saturation", "sweep", [18], 64, saturation),
-            vary("dry", "sweep", [19], 32, dry), vary("reduction", "step_02", (1, 6), 32, reduction(None)),
+            vary("cloud", "sweep", [18], 128, cloud), vary("saturation", "sweep", [18], 64, saturation),
+            vary("dry", "sweep", [19], 32, dry), vary("reduction", "step_02", (1, 6), 128, reduction(None)),
             vary("reduction, smooth land", "step_02", (1, 6), 32, reduction((1.0e-3, 9.0e-3))),
             vary("gz0 near 0.01", "step_02", (1, 6), 16, reduction((9.8e-3, 1.0e-2))),
-            vary("caps", "sweep", [8], 128, caps), vary("drag", "step_02", [12], 32, drag)]
+            vary("TKE cap", "sweep", [8], 128, tke_cap), vary("variance cap", "sweep", [8], 64, variance_cap),
+            vary("drag", "step_02", [12], 32, drag)]
 
 
 def batch(kind):
