@@ -180,7 +180,7 @@ OBJ=$OUT/build_oracle/obj/$OBJN.o
 echo "RESULT sites: $(grep -c '^==' "$OUT/bank/minmax_sites.txt") maxsd/minsd sites, $(grep -vc '^#' "$OUT/bank/libm_calls.txt") routine/callee pairs"
 (mkdir -p "$OUT/tree" && cd "$OUT/tree" && $FC $FLAGS_ORACLE -ffree-line-length-none -fPIC -cpp -J"$OUT/tree" \
    -I"$OUT/build_oracle/mod" -I"$OUT/build_oracle/fs/src/mod" -I"$ICON/src/include" -fdump-tree-original \
-   -c "$LES" -o tree.o && ls "$OUT/tree") || fail "tree dump"
+   -c "$LES" -o tree.o && [ -s $OBJN.f90.004t.original ]) || fail "tree dump"
 
 # --- the bank ------------------------------------------------------------------------------------------
 mkdir -p "$OUT/bank/fixtures"
@@ -192,7 +192,8 @@ command cp -f "$OUT"/fix_oracle/*.npz "$OUT/bank/fixtures/"
   echo "glibc $(ldd --version | head -1)"
   echo "cpu $(lscpu | grep 'Model name' | sed 's/.*: *//') node $(hostname) job ${SLURM_JOB_ID:-manual}"
   $PY -c 'import sys, numpy; print("python", sys.version.split()[0], "numpy", numpy.__version__)'
-  for n in $BUILDS; do echo "lib_$n $(sha "$OUT/build_$n/liboracle.so")"; done
+  # ICON's object file, not the library: the library contains the path of this job's extract directory
+  for n in $BUILDS; do echo "object_$n $(sha "$OUT/build_$n/obj/$OBJN.o")"; done
   (cd "$WT" && sha256sum $HARNESS)
   (cd "$OUT/bank" && sha256sum fixtures/*)
 } > "$OUT/bank/manifest.txt"
@@ -207,9 +208,9 @@ M=$PV/banked/manifest.txt; X='^[0-9a-f]{64}  '
   && [ "$(grep -E "${X}fixtures/" "$M" | cut -c67- | sort)" = "$(cd "$PV/banked" && ls fixtures/* | sort)" ] \
   && (cd "$WT" && grep -E "${X}(\.physics-validator|scripts)/" "$M" | sha256sum -c --quiet) \
   && [ "$(grep -E "${X}(\.physics-validator|scripts)/" "$M" | cut -c67- | sort)" = "$(printf '%s\n' $HARNESS | sort)" ] \
-  && grep -qx "icon_sha $ICON_SHA" "$M" && grep -qx "lib_oracle $(sha "$OUT/build_oracle/liboracle.so")" "$M" \
-  && echo "RESULT banked manifest: fixture, harness and oracle library hashes agree with this run" \
-  || fail "banked manifest does not describe the banked files or this oracle library"
+  && grep -qx "icon_sha $ICON_SHA" "$M" && grep -qx "object_oracle $(sha "$OBJ")" "$M" \
+  && echo "RESULT banked manifest: fixture, harness and oracle object hashes agree with this run" \
+  || fail "banked manifest does not describe the banked files or this oracle object"
 nt=0
 for f in $LISTINGS; do
   [ -s "$OUT/bank/$f" ] && [ -s "$PV/banked/$f" ] && cmp -s "$OUT/bank/$f" "$PV/banked/$f" \
