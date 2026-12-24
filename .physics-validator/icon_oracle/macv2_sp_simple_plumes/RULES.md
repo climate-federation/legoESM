@@ -419,6 +419,10 @@ Stage D (jobs in the throwaway tree):
 | 11942110, 11942111 (commit a654a062cb) | seconds of the AES day cut to whole hours | the comparison with the bank, `89/92 arrays` (the year fractions) |
 | | plume optics divided at TINY itself, hard form | optical-depth threshold: 4 |
 | | unchanged | none, 138 passed |
+| 11942220 (commit 5a0168b593) | the AES interface, not the helper, cuts the seconds to whole hours | AES week at its boundary |
+| | both interfaces replace the NaN of the plumes by 0 | column without a level below 15 km, both widths |
+| | both interfaces leave out plumes of fill-value size | years without data |
+| | unchanged | none, 138 passed |
 
 Systematic run (jobs 11938093 to 11938102, commit d1a9a01208): 563 automatic edits of the port, one site each: comparison
 operators, `+ - * /`, signs, constants (times 1.0001, integers plus 1), neighbouring arguments or tuple elements swapped,
@@ -523,7 +527,7 @@ Prompts and answers: `icon_port_jobs/scope2/macv2_sp_simple_plumes/voteA_prompt.
 H: `voteH_prompt.md`, `voteH_codex.out` (job 11922865). S and W: `voteW_prompt.md`, `voteW_codex.out` (job 11932141).
 X (test tolerances, after the tests were written): `voteX_prompt.md`, `voteX_codex.out` (job 11932897),
 `voteX_glm_prompt.md`. Y and Z (stage D): in the review prompts `reviewD1_*`, `reviewD2_*` (codex) and `glm_D1_T.md`; Y7 and
-Y8: `voteY_prompt.md`, `voteY_codex.out` (job 11935371), `voteY_glm.answer`; Y9: `voteY9_*` (job 11936224); Y10 to Y20: `voteY10_*` (job 11937549); Y21, Y22: `voteY21_*` (job 11939066); Y23, Y24: `voteY23_*` (job 11940098); Y25 to Y27: `voteY25_*` (job 11941169); Y28: `voteY28_*` (job 11941958); Y29: `voteY29_*` (job 11941977); Y30: the end of `voteY29_codex.out` and `voteY30_glm.answer`. All in `icon_port_jobs/scope2/macv2_sp_simple_plumes/`.
+Y8: `voteY_prompt.md`, `voteY_codex.out` (job 11935371), `voteY_glm.answer`; Y9: `voteY9_*` (job 11936224); Y10 to Y20: `voteY10_*` (job 11937549); Y21, Y22: `voteY21_*` (job 11939066); Y23, Y24: `voteY23_*` (job 11940098); Y25 to Y27: `voteY25_*` (job 11941169); Y28: `voteY28_*` (job 11941958); Y29: `voteY29_*` (job 11941977); Y30: the end of `voteY29_codex.out` and `voteY30_glm.answer`; Y31: `voteY31_*` (job 11942221). All in `icon_port_jobs/scope2/macv2_sp_simple_plumes/`.
 GLM through the `ask_glm` tool on 2026-12-24, vote X through the shared queue (answer: `voteX_glm.answer`).
 
 | id | question | Claude | GLM | codex | result |
@@ -595,6 +599,7 @@ GLM through the `ask_glm` tool on 2026-12-24, vote X through the shared queue (a
 | Y28 | checks for the ten edits that codex listed: table of one year more (2101 = twice 2100, exact); AES week at 2005.25 and at the double before it; flat profile `beta_a = beta_b = 1` with levels at 0, 5, 10, 15 km, 1e-13 relative; a column above 15 km, NaN or 0 as NWP :323 and AES :352 read; threshold and output type in float32; NWP interfaces at 06:00 of day 92 = 00:00: (a) accept | a | a | a | a |
 | Y29 | each of the 15 switch probes changes by more than 1e-3 in the middle of its band when its width is doubled; the threshold test also for the asymmetry; the flat profile against the column depth of ICON's profile, 1e-13 relative: (a) accept | a | a | a | a |
 | Y30 | 7 January 2005 is week 1 at 1661 s and week 2 at 1662 s; plume optics alone at an optical depth of exactly TINY: albedo 1, asymmetry 0: (a) accept | a | a | a (named both edits and the right results) | a |
+| Y31 | through the interfaces too: AES on 7 January 2005 at 1661 s = 00:00 of that day, at 1662 s = 00:00 of 8 January, exactly; the fill value of 2050 reaches the mixed optical depth (above 1e30), both variants; a column above 15 km with a background optical depth of 0.5 gives NaN, below the orography 0.5 in NWP and NaN in AES, both widths: (a) accept | a | a | a | a |
 
 ## Review findings and what was measured
 
@@ -741,6 +746,7 @@ Prompts and answers: `reviewD<round>_*` and `glm_D<round>_*` in the log director
 | codex, list Y28 (`voteY25_codex.out`, job 11941169, commit 957ad710d3) | ten edits expected to pass (votes table) | nine confirmed; one (TINY of double precision in float32) was caught already by the float32 tests. All ten caught now |
 | GLM, answer to Y28 (`voteY25_glm.answer`) | the AES year fraction without the seconds would pass | refuted: the bank's main date is day 182 at 12:00, week 27 with and 26 without them; `65/92 arrays` (job 11941957) |
 | codex, lists Y29 and Y30 (`voteY28_codex.out`, job 11941958; `voteY29_codex.out`, job 11941977) | five more edits: ignored width fields, the asymmetry divided at TINY, a flat profile of twice the depth, AES seconds cut to hours, the plume optics divided at TINY | four confirmed; the hours are caught by the bank already (`89/92 arrays`, job 11942110): the year fractions of 05:59:59 and 23:59:59 are compared. Checks added for all five, with mutants |
+| codex D12 (job 11942151, commit fe32b915e4: FIX) 1 | the seconds cut to whole hours in the AES interface alone, not in the helper, would pass | confirmed; the interface is tested on both sides of the week boundary, with a mutant. The checks of the fill value and of the column above 15 km, so far on helpers and kernels, go through the interfaces too (author, vote Y31), with mutants |
 | author of stage D, before the final round | settings of the tests added since round 1 (tolerances, bounds, seeds, probe points) had no vote of all three; "bitwise" stood without its conditions in three docstrings; `tests/unit/test_param_collector.py` had not been run | votes Y10 to Y20; docstrings completed and the difference as shipped measured (2.8e-13); the collector test is under HANDOFF |
 | author of stage D | illegal widths were tested at one of the four functions that check them; the output type in float32 was not tested; nor a table with fewer years, where JAX would clamp the index | all added |
 
@@ -765,7 +771,7 @@ Prompts and answers: `reviewD<round>_*` and `glm_D<round>_*` in the log director
 
 ## Choices
 
-Stages B, C and D: every choice is in the vote tables H, S, W, X, Y (Y1 to Y30) and Z; UNASKED: none. Stage A:
+Stages B, C and D: every choice is in the vote tables H, S, W, X, Y (Y1 to Y31) and Z; UNASKED: none. Stage A:
 
 Every choice below was made while implementing the voted design and then put to the vote
 (`voteG_prompt.md`, `voteG_codex.out`, job 11922697). VOTED: D1-D11, F1-F6, G1-G7.
