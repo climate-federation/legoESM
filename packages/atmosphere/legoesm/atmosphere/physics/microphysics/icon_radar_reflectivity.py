@@ -45,8 +45,8 @@ switches at ICON's default constants, at the drop sizes and temperatures the fix
 * cloud water in that band: the shape factor of two-moment rain lies between ICON's two.  At ICON's
   default constants the scan found 0.44 times ICON's Z of rain (-3.6 dB, mean drop diameter 5.0 mm) to 2.97 times
   (+4.7 dB, 1.1 mm); the fixtures range from 56 % below ICON (-3.6 dB) to 40 % above (+1.5 dB);
-* the 0.1 K below ``t_melt``: the ice factor of ice, snow, graupel and hail is larger than ICON's, up to
-  4.44 times (+6.5 dB) just below ``t_melt``;
+* inside the 0.1 K band below ``t_melt``: the ice factor of ice, snow, graupel and hail is larger than
+  ICON's, up to 4.44 times (+6.5 dB) just below ``t_melt``; at the lower edge of the band it equals ICON's;
 * within the bands of the limits: up to 0.251 % of the term, above or below ICON, in the fixtures and in the
   scan; for snow at ``t_melt``, where the temperature clamp and a limit of N0 act together, the scan found
   0.30 % below.

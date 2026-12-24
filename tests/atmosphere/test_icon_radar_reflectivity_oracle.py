@@ -122,12 +122,15 @@ def _two(shape=(1, 2), **over):
     return {**{f"{v}_{s}": z for s in names for v in "qn"}, "t": z + 260.0, "rho": z + 1.0, **over}
 
 
-def test_dry_cell_stays_dry_when_the_mu_d_factor_is_infinite():
+@pytest.mark.parametrize("config", [HARD, irr.IconRadarReflectivityConfig()], ids=["hard", "default"])
+def test_dry_cell_stays_dry_when_the_mu_d_factor_is_infinite(config):
     """rain_cmu0 = rain_cmu1 = 0, rain_cmu4 = -1 (a legal namelist) gives mu = -1 and a division by
-    zero in the mu-D factor; ICON never evaluates it below the rain threshold."""
+    zero in the mu-D factor; ICON never evaluates it below the rain threshold.  No banked fixture has
+    this shape, so the bitwise comparison does not see the mask of the rain term that the hard form
+    needs here; the default is protected twice, by that mask and by the guard of the denominator."""
     tuned = dict(rain_coeffs_cmu0=0.0, rain_coeffs_cmu1=0.0, rain_coeffs_cmu4=-1.0)
     c = irr.icon_dbz_2mom_constants(tables.COEFFICIENTS | tuned)
-    z = irr.icon_compute_field_dbz_2mom(c, **_two(), luse_mu_dm_rain=True)
+    z = irr.icon_compute_field_dbz_2mom(c, **_two(), luse_mu_dm_rain=True, config=config)
     np.testing.assert_array_equal(z, 0.0)
 
 
