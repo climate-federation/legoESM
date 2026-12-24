@@ -33,8 +33,9 @@ def _compare(*args):
 
 
 def test_every_banked_output_is_bitwise():
+    """23 cases; the script refuses a bank that does not hold exactly the cases of fixtures.py."""
     r = _compare()
-    n = len(list(BANK.glob("*.npz")))
+    n = 23
     last = [ln for ln in r.stdout.splitlines() if ln.startswith("RESULT port-vs-oracle")]
     assert r.returncode == 0 and last and last[0].startswith(f"RESULT port-vs-oracle: {n} cases") \
         and last[0].endswith("ALL BITWISE"), r.stdout[-4000:] + r.stderr[-4000:]
@@ -95,11 +96,15 @@ def test_missing_or_unknown_cloud_inputs_raise(kw, match):
 
 
 def test_branches_the_oracle_cannot_reach():
-    """Static branches unreachable in ICON (UNCOVERED in RULES.md): a list without cloud water, LW or SW off."""
+    """Static branches unreachable in ICON (UNCOVERED in RULES.md): a list without cloud water (then the droplet
+    inputs are not read) or with a repeated type (ICON keeps the last index, :483-493), LW or SW off."""
     plain = _clouds(**OWN)
-    ice_only = _clouds(**OWN, use_general_cloud_optics=True, hyd_list=(iei.ECRAD_IQI,))
+    ice_only = _clouds(use_general_cloud_optics=True, hyd_list=(iei.ECRAD_IQI,))
     np.testing.assert_array_equal(ice_only["effective_radius"][0], plain["effective_radius"][1])
     assert len(ice_only["mixing_ratio"]) == 1
+    twice = _clouds(**OWN, use_general_cloud_optics=True, hyd_list=(iei.ECRAD_IQC, iei.ECRAD_IQI, iei.ECRAD_IQC))
+    assert twice["mixing_ratio"][0] is None and twice["effective_radius"][0] is None
+    np.testing.assert_array_equal(twice["effective_radius"][2], plain["effective_radius"][0])
     zaeq = [jnp.full((1, 2), 0.1)] * 5
     tables = [jnp.full((3, 5), v) for v in (0.2, 0.5, 0.7)]
     both = iei.nwp_ecrad_prep_aerosol_tegen(zaeq, *tables, n_bands_lw=1, n_bands_sw=2)

@@ -9,8 +9,9 @@
 --all-mutants  every mutant in turn; exit 0 only if each one is caught in the kernel it breaks and nowhere else.
 
 The port runs jitted, at its hard limit, with its dividing constants traced.  Bitwise = identical bytes, except
-(a) cells where both sides are subnormal (rule R16: XLA CPU flushes subnormals) and (b) NaN payloads: a NaN must
-sit where ICON has one.  Storage ICON leaves unwritten (the sentinel) must be ``None`` / absent in the port.
+(a) cells where both sides are below the smallest normal number and not both zero (rule R16: XLA CPU flushes
+subnormals; the RESULT lines count them) and (b) NaN payloads: a NaN must sit where ICON has one.
+Storage ICON leaves unwritten (the sentinel) must be ``None`` / absent in the port.
 Glibc hook and difference statistics are the AES graupel harness's, reused.  Verdict lines start with RESULT.
 """
 import argparse
@@ -41,6 +42,8 @@ def _load(name, path):
 
 
 aes = _load("aes_compare_port", HERE.parents[1] / "aes_muphys" / "port" / "compare_port.py")
+fixtures = _load("ecrad_fixtures", HERE.parent / "fixtures.py")
+CASES = {c[0]: list(c[1]) for c in fixtures.CASES}                             # the bank must hold exactly these
 MISMATCH_EXIT = 4
 HOOKS = (("_exp", "exp", 1), ("_log", "log", 1), ("_tanh", "tanh", 1), ("_cos", "cos", 1), ("_pow", "pow", 2))
 # order of the banked arrays (oracle_wrapper.f90, run_oracle.py)
@@ -62,7 +65,7 @@ MUTANTS = {
     "store_fluxes": ("tr_wgt = tr_wgt + weight * tr_band[:, band] / mu",
                      "tr_wgt = tr_wgt + weight * (tr_band[:, band] / mu)"),
     "add_3d": ("ccran = c + zcloud - c * zcloud", "ccran = c + (zcloud - c * zcloud)"),
-    "tegen": ("ssa_sw=tau_sca / (tau_abs + tau_sca)", "ssa_sw=1.0 / (1.0 + tau_abs / tau_sca)"),
+    "tegen": ("ssa_sw=stable_div(tau_sca, tau_abs + tau_sca)", "ssa_sw=1.0 / (1.0 + tau_abs / tau_sca)"),
 }
 HOOK_MUTANTS = {"pow": "clouds", "nint": "single_level"}                       # hook replaced -> kernel it breaks
 
@@ -89,10 +92,12 @@ def apply_mutant(name):
         raise SystemExit(f"unknown mutant {name!r}")
 
 
-def config(z):
+def config(z, **widths):
+    """The case's ICON settings; at the hard limit unless ``widths`` are given."""
     d = iei.IconEcradInterfaceConfig._field_defaults
     return iei.IconEcradInterfaceConfig()._replace(
-        **{f: type(v)(z[f"set_{f}"]) for f, v in d.items() if f"set_{f}" in z.files})
+        **{f: type(v)(z[f"set_{f}"]) for f, v in d.items() if f"set_{f}" in z.files},
+        **(widths or iei.ICON_ECRAD_INTERFACE_HARD_LIMIT))
 
 
 def arrays(z, *names):
@@ -105,6 +110,11 @@ def run_single_level(z, cfg, _):
     names = ("cosmu0", "tsfc", "albvisdif", "albnirdif", "albvisdir", "albnirdir", "emis_rad")
     out = jax.jit(lambda a, s: iei.ecrad_set_single_level(
         cfg, day=day, hour=hour, minute=minute, **a, **{k: s[:, i] for i, k in enumerate(names)}))(a, s)
+    n = s.shape[0]
+    shapes = dict(cos_sza=(n,), skin_temperature=(n,), sw_albedo=(n, 2), sw_albedo_direct=(n, 2), lw_emissivity=(n, 1),
+                  iseed=(n,))
+    if {k: v.shape for k, v in out.items()} != shapes:
+        raise AssertionError(f"single level outputs {({k: v.shape for k, v in out.items()})}")
     res = {k: out[k] for k in ("cos_sza", "skin_temperature", "iseed")}
     res["lw_emissivity"] = out["lw_emissivity"][:, 0]
     for b in (0, 1):
@@ -157,7 +167,7 @@ def gas_inputs(z):
 def run_gas(z, cfg, consts):
     out = jax.jit(lambda a, c: iei.ecrad_set_gas(cfg, c, **a))(gas_inputs(z), consts)
     units = iei.ecrad_gas_units(cfg)
-    if set(units) != set(out):
+    if set(units) != set(out) or not set(out) <= set(GAS_NAMES):
         raise AssertionError(f"units of {sorted(units)} but gases {sorted(out)}")
     res = {}
     for i, g in enumerate(GAS_NAMES):
@@ -275,12 +285,15 @@ def compare(z, kern, res):
 def run_all(bank, quiet=False):
     """The set of kernels with a mismatch."""
     files = sorted(Path(bank).glob("*.npz"))
-    if not files:
-        raise SystemExit(f"no fixtures in {bank}")
+    if {f.stem for f in files} != set(CASES):
+        diff = sorted({f.stem for f in files} ^ set(CASES))
+        raise SystemExit(f"{bank} does not hold the cases of fixtures.py: {diff}")
     failed, pairs, cells = set(), 0, 0
     consts = iei.icon_ecrad_interface_constants()
     for f in files:
         z = np.load(f)
+        if z["set_kernels"].tolist() != CASES[f.stem]:
+            raise SystemExit(f"{f.stem} holds kernels {z['set_kernels'].tolist()}, not {CASES[f.stem]}")
         verdicts = []
         for kern in z["set_kernels"].tolist():
             pairs += 1

@@ -35,8 +35,65 @@ import jax
 import jax.numpy as jnp
 
 from legoesm import constants
-from legoesm.atmosphere.physics.microphysics.icon_switches import fmax_gf10, fmin_gf10
+from legoesm.core.smooth import max_c1, max_rel, min_rel, positive_part_rel, stable_div, validate_smoothing_width
+from legoesm.atmosphere.physics.microphysics.icon_switches import Switches, fmax_gf10, fmin_gf10, if_, nonzero
 from legoesm.atmosphere.physics.turbulence.icon_turb_transfer import nint
+
+__physics_contract__ = {
+    "summary": (
+        "ICON NWP interface to the ecRad radiation solver (release-2026.10): half-level temperature, cloud "
+        "fraction threshold and effective radii, gas inputs with tanh profiles, McICA seed, conversion of ecRad's "
+        "fluxes to transmissivities and diffuse fractions, 3-D diffuse correction under low cloud, Tegen aerosol "
+        "band optics.  ecRad itself is not part of it."
+    ),
+    "inputs": {
+        "temp/tsfc": "K", "pres/pres_ifc": "Pa", "qc/qi/qr/qs/qg/qv/o3/ext/ghg_mmr": "kg/kg",
+        "clc/fr_land/fr_glac": "1",
+        "acdnc": "1/m^3 (> 0)", "reff_*": "m", "lon/lat": "rad", "cosmu0": "1 (cosine of the solar zenith angle)",
+        "flux": "W/m^2 (LW); SW per unit solar irradiance", "zsct": "W/m^2",
+        "zaeq": "1 (550 nm optical depth per layer)",
+    },
+    "outputs": {
+        "temperature_hl": "K", "fraction": "1", "mixing_ratio": "kg/kg (clouds); per ecrad_gas_units (gases)",
+        "effective_radius": "m", "decorrelation_length": "m", "iseed": "1", "trsol*": "1 (SW flux / cosmu0)",
+        "fr_*_sfc_diff": "1", "lwflx*/swflx*": "W/m^2", "od_*/ssa_*/g_*": "1",
+    },
+    "sign_convention": (
+        "Level 0 = model top.  Net fluxes and transmissivities (trsolall, lwflxall, trsolclr_sfc, lwflxclr_sfc) are "
+        "positive DOWNWARD (down minus up); up / down fluxes are both positive.  No tendency is computed here."
+    ),
+    "conserves": ["none"],
+    "differentiable": True,
+    "reference": "ICON release-2026.10-public 7de853356c mo_nwp_ecrad_utilities.f90, mo_nwp_ecrad_prep_aerosol.f90",
+    "idealized_test": (
+        "tests/atmosphere/test_icon_ecrad_interface_oracle.py: bitwise vs the compiled ICON routines on the banked "
+        "fixtures at the hard limit (glibc hooks, XLA ISA SSE4_2, algsimp off); "
+        "test_icon_ecrad_interface_smooth.py: recorded RULE 5 gaps per switch site, check_grads at the default."
+    ),
+}
+
+__param_spec__ = {
+    "IconEcradInterfaceConfig": {
+        "scheme_key": "atm.radiation.IconEcradInterfaceConfig",
+        "params": {},
+        "excluded": {
+            "vmr_co2": "greenhouse-gas concentration (forcing), not a closure parameter",
+            "vmr_ch4": "greenhouse-gas concentration (forcing), not a closure parameter",
+            "vmr_n2o": "greenhouse-gas concentration (forcing), not a closure parameter",
+            "vmr_o2": "atmospheric composition, not a closure parameter",
+            "vmr_cfc11": "greenhouse-gas concentration (forcing), not a closure parameter",
+            "vmr_cfc12": "greenhouse-gas concentration (forcing), not a closure parameter",
+            "decorr_pole": "ICON namelist tuning (mo_radiation_nml); tiers/bounds pending, as the other ICON ports' tune_* fields",
+            "decorr_equator": "ICON namelist tuning (mo_radiation_nml); tiers/bounds pending, as the other ICON ports' tune_* fields",
+            "tune_difrad_3dcont": "ICON namelist tuning (mo_nwp_tuning_nml); tiers/bounds pending, as the other ICON ports' tune_* fields",
+            "lon_scm": "single-column site coordinate, not a parameter",
+            "lat_scm": "single-column site coordinate, not a parameter",
+            "limiter_rel_width": "RULE 5 smoothing width (numerics), not trainable (vote C1)",
+            "positive_part_rel_width": "RULE 5 smoothing width (numerics), not trainable (vote C1)",
+            "comparison_rel_width": "RULE 5 smoothing width (numerics), not trainable (vote C1)",
+        },
+    },
+}
 
 # libm hooks: the oracle compare swaps in glibc's
 _exp, _log, _tanh, _cos, _pow = jnp.exp, jnp.log, jnp.tanh, jnp.cos, jnp.power
@@ -118,6 +175,13 @@ class IconEcradInterfaceConfig(NamedTuple):
     l_scm_mode: bool = False
     lon_scm: float = 0.0
     lat_scm: float = 0.0
+    # --- RULE 5 widths (0 = ICON's hard form) ---
+    limiter_rel_width: float = 0.01
+    positive_part_rel_width: float = 0.01
+    comparison_rel_width: float = 0.01
+
+
+ICON_ECRAD_INTERFACE_HARD_LIMIT = dict(limiter_rel_width=0.0, positive_part_rel_width=0.0, comparison_rel_width=0.0)
 
 
 def icon_ecrad_interface_constants() -> dict:
@@ -138,6 +202,44 @@ def _scm_angle(cfg, name, angle):
     if cfg.l_scm_mode:
         return jnp.full_like(angle, getattr(cfg, name) * math.pi / _DEG_PER_HALF_TURN)
     return angle
+
+
+# --- RULE 5 switch forms; ``hard`` is ICON's own MIN / MAX in the operand order of its call site ---
+
+def _switches(cfg) -> Switches:
+    widths = {k: getattr(cfg, k) for k in ICON_ECRAD_INTERFACE_HARD_LIMIT}
+    for k, v in widths.items():
+        validate_smoothing_width(f"IconEcradInterfaceConfig.{k}", v)
+    return Switches(widths)
+
+
+def _limit(sw, hard, soft, *operands):
+    """A MIN / MAX of two non-zero quantities: ``soft`` = min_rel / max_rel (band relative to the operands)."""
+    w = sw.w["limiter_rel_width"]
+    return hard if w == 0 else soft(*operands, w)
+
+
+def _clamp(sw, hard, x, lo, hi):
+    """x limited to [lo, hi]; the inner cap at 2 hi keeps an infinite x out of the band arithmetic
+    (beyond 2 hi the result is constant for every width below 2/3)."""
+    return _limit(sw, hard, lambda x, lo, hi, w: max_rel(min_rel(jnp.minimum(x, 2.0 * hi), hi, w), lo, w), x, lo, hi)
+
+
+def _cap(sw, hard, x, cap):
+    """MIN(cap, x), one-sided: exactly ``cap`` from x = cap on, exactly ``x`` below cap (1 - width), never above."""
+    w = sw.w["positive_part_rel_width"]
+    if w == 0:
+        return hard
+    room = cap - x
+    return jnp.where(room >= w * cap, x, cap - positive_part_rel(room, cap, w))
+
+
+def _root(sw, x, exponent, positive):
+    """x**exponent whose differentiable mode returns the value 0 with derivative 0 where not ``positive``
+    (the slope is infinite at 0 and would meet the zero slope of the clamp as inf * 0)."""
+    if not sw.diff:
+        return _pow(x, exponent)
+    return jnp.where(positive, _pow(jnp.where(positive, x, 1.0), exponent), 0.0)
 
 
 # ---------------------------------------------------------------------------
@@ -187,18 +289,22 @@ def ecrad_set_thermodynamics(temp, pres, pres_ifc) -> dict:
 # clouds
 # ---------------------------------------------------------------------------
 
-def reff_crystal(ziwc):
-    """Effective radius [m] of ice crystals from the in-cloud ice water content [g/m^3]."""
-    x = _REFF_ICE_COEF_UM * _pow(ziwc, _REFF_ICE_EXP)
-    return fmax_gf10(fmin_gf10(_REFF_ICE_MAX_UM, x), _REFF_ICE_MIN_UM) * _UM_TO_M
+def reff_crystal(cfg: IconEcradInterfaceConfig, ziwc):
+    """Effective radius [m] of ice crystals from the in-cloud ice water content [g/m^3] (<= 0: the minimum)."""
+    sw = _switches(cfg)
+    x = _REFF_ICE_COEF_UM * _root(sw, ziwc, _REFF_ICE_EXP, ziwc > 0.0)
+    hard = fmax_gf10(fmin_gf10(_REFF_ICE_MAX_UM, x), _REFF_ICE_MIN_UM)
+    return _clamp(sw, hard, x, _REFF_ICE_MIN_UM, _REFF_ICE_MAX_UM) * _UM_TO_M
 
 
-def reff_droplet(zlwc, zcdnc, zland, zglac, zfact):
+def reff_droplet(cfg: IconEcradInterfaceConfig, zlwc, zcdnc, zland, zglac, zfact):
     """Effective radius [m] of cloud droplets from the in-cloud liquid water content [g/m^3], the
     droplet number [1/m^3] (ICON does not check it for 0) and the land / glacier fractions."""
+    sw = _switches(cfg)
     zkap = _ZKAP_CONT * (zland - zglac) + _ZKAP_MRTM * (1.0 - zland + zglac)
-    x = zfact * zkap * _pow(zlwc / (zcdnc * _PER_M3_TO_PER_CM3), _ONE_THIRD)
-    return fmax_gf10(_REFF_LIQ_MIN, fmin_gf10(_REFF_LIQ_MAX, x))
+    ratio = zlwc / (zcdnc * _PER_M3_TO_PER_CM3)
+    x = zfact * zkap * _root(sw, ratio, _ONE_THIRD, ratio != 0.0)
+    return _clamp(sw, fmax_gf10(_REFF_LIQ_MIN, fmin_gf10(_REFF_LIQ_MAX, x)), x, _REFF_LIQ_MIN, _REFF_LIQ_MAX)
 
 
 def ecrad_set_clouds(cfg: IconEcradInterfaceConfig, consts, *, qc, qi, clc, temp, pres, lat, icpl_reff: int = 0,
@@ -219,28 +325,30 @@ def ecrad_set_clouds(cfg: IconEcradInterfaceConfig, consts, *, qc, qi, clc, temp
     if unknown := set(hyd_list) - {ECRAD_IQC, ECRAD_IQI, ECRAD_IQR, ECRAD_IQS, ECRAD_IQG}:
         raise ValueError(f"{name}: unknown hydrometeor index {sorted(unknown)} in hyd_list")
 
+    sw = _switches(cfg)
     # Shonk et al. (2010), cos**2 instead of |lat| (smooth over the equator)
     zcos_lat = _cos(_scm_angle(cfg, "lat_scm", lat))
     zdecorr = cfg.decorr_pole + (cfg.decorr_equator - cfg.decorr_pole) * zcos_lat * zcos_lat
 
-    cloudy = clc > clc_min
-    fraction = jnp.where(cloudy, clc, 0.0)
+    cloudy = sw.cgt(clc > clc_min, clc, clc_min)
+    fraction = if_(cloudy, clc, 0.0)
     if icpl_reff == 0:
-        _need(name, acdnc=acdnc, fr_glac=fr_glac, fr_land=fr_land)
-        clc_in = jnp.where(cloudy, clc, 1.0)
-        liwcfac = jnp.where(cloudy, _G_PER_KG / clc_in * pres / temp / consts["rd"], 0.0)
-        own = {ECRAD_IQC: lambda: (qc, reff_droplet(qc * liwcfac, acdnc, fr_land[:, None], fr_glac[:, None],
+        if ECRAD_IQC in hyd_list:
+            _need(name, acdnc=acdnc, fr_glac=fr_glac, fr_land=fr_land)
+        clc_in = jnp.where(nonzero(cloudy), clc, 1.0)
+        liwcfac = if_(cloudy, _G_PER_KG / clc_in * pres / temp / consts["rd"], 0.0)
+        own = {ECRAD_IQC: lambda: (qc, reff_droplet(cfg, qc * liwcfac, acdnc, fr_land[:, None], fr_glac[:, None],
                                                     fact_reffc)),
-               ECRAD_IQI: lambda: (qi, reff_crystal(qi * liwcfac))}
-        types = [own[i]() if i in own else (None, None) for i in hyd_list]
+               ECRAD_IQI: lambda: (qi, reff_crystal(cfg, qi * liwcfac))}
+        # ICON keeps one index per type, the last one in the list (:483-493)
+        types = [own[i]() if i in own and i not in hyd_list[n + 1:] else (None, None) for n, i in enumerate(hyd_list)]
     else:
         # gfortran's operand order differs between the general (:474) and the plain (:552-553) branch
-        if use_general_cloud_optics:
-            def clamp(x, lo, hi):
-                return fmax_gf10(fmin_gf10(x, hi), lo)
-        else:
-            def clamp(x, lo, hi):
-                return fmax_gf10(lo, fmin_gf10(x, hi))
+        def clamp(x, lo, hi):
+            capped = fmin_gf10(x, hi)
+            hard = fmax_gf10(capped, lo) if use_general_cloud_optics else fmax_gf10(lo, capped)
+            return _clamp(sw, hard, x, lo, hi)
+
         small = {ECRAD_IQC: ("reff_liq", qc, reff_liq, _REFF_LIQ_MIN, _REFF_LIQ_MAX),
                  ECRAD_IQI: ("reff_frz", qi, reff_frz, _REFF_FRZ_MIN, _REFF_FRZ_MAX)}
         large = {ECRAD_IQR: (("qr", qr), ("reff_rain", reff_rain)),
@@ -255,14 +363,14 @@ def ecrad_set_clouds(cfg: IconEcradInterfaceConfig, consts, *, qc, qi, clc, temp
             else:
                 _need(name, **dict(large[i]))
                 (_, q), (_, reff) = large[i]
-                seen = q > _QCRIT_RAD
-                fraction = jnp.where(seen, 1.0, fraction)   # large hydrometeors fill the grid box
-                types.append((jnp.where(seen, q, 0.0), reff))
+                seen = sw.cgt(q > _QCRIT_RAD, q, _QCRIT_RAD)
+                fraction = if_(seen, 1.0, fraction)         # large hydrometeors fill the grid box
+                types.append((if_(seen, q, 0.0), reff))
 
     if cfg.lcalculate_fsd:
         _need(name, fsd=fsd)
     if cfg.ecrad_check_input:                               # truncation errors above 1 (:575-583)
-        fraction = fmin_gf10(1.0, fraction)
+        fraction = _cap(sw, fmin_gf10(1.0, fraction), fraction, 1.0)
     return dict(decorrelation_length=zdecorr, fraction=fraction, mixing_ratio=tuple(q for q, _ in types),
                 effective_radius=tuple(r for _, r in types), fractional_std=fsd if cfg.lcalculate_fsd else None)
 
@@ -345,6 +453,7 @@ def ecrad_store_fluxes(cfg: IconEcradInterfaceConfig, flux, *, cosmu0, cosmu0mas
 
     ``cosmu0mask`` = sun above the horizon; ``zsct`` the solar constant [W/m^2] of the 3-D SW fluxes.
     """
+    sw = _switches(cfg)
     mu = jnp.where(cosmu0mask, cosmu0, 1.0)
 
     def lit(x):
@@ -371,7 +480,8 @@ def ecrad_store_fluxes(cfg: IconEcradInterfaceConfig, flux, *, cosmu0, cosmu0mas
         total = transmissivity_in_band(w, flux["sw_dn_surf_band"], cosmu0, cosmu0mask)
         direct = transmissivity_in_band(w, flux["sw_dn_direct_surf_band"], cosmu0, cosmu0mask)
         out[f"trsol_{k}_sfc"] = total
-        out[f"fr_{k}_sfc_diff"] = 1.0 - fmin_gf10(1.0, direct / fmax_gf10(total, eps))
+        ratio = direct / _limit(sw, fmax_gf10(total, eps), max_rel, total, eps)
+        out[f"fr_{k}_sfc_diff"] = sw.pos(1.0 - fmin_gf10(1.0, ratio), 1.0 - ratio, 1.0)
     return out
 
 
@@ -379,18 +489,24 @@ def add_3d_diffuse_rad(cfg: IconEcradInterfaceConfig, consts, *, sw_dn, clc, pre
                        fr_vis_sfc_diff, fr_par_sfc_diff, trsol_dn_sfc_diff) -> dict:
     """Extra diffuse surface radiation from sunlight reflected by scattered low clouds: the three diffuse
     fractions and the diffuse transmissivity after the correction (``sw_dn``: ecRad's half-level flux)."""
+    sw = _switches(cfg)
     # low-level cloud cover, exponential-random overlap from level 2 down (level index 1)
     clc_up, clc_k = clc[:, :-1], clc[:, 1:]
-    low = pres[:, 1:] / pres[:, -1:] > _DIFF3D_PRES_FRAC
+    pres_frac = pres[:, 1:] / pres[:, -1:]
+    low = sw.cgt(pres_frac > _DIFF3D_PRES_FRAC, pres_frac, _DIFF3D_PRES_FRAC)
     deltaz = ((pres[:, 1:] - pres[:, :-1]) / (pres[:, :-1] + pres[:, 1:])
               * (temp[:, :-1] + temp[:, 1:]) * consts["rd"] / consts["grav"])
-    alpha = fmin_gf10(_exp(-deltaz / consts["zdecorr"]), clc_up / fmax_gf10(clc_k, _DIFF3D_EPSI))
+    overlap = _exp(-deltaz / consts["zdecorr"])
+    clc_ratio = stable_div(clc_up, _limit(sw, fmax_gf10(clc_k, _DIFF3D_EPSI), max_rel, clc_k, _DIFF3D_EPSI))
+    alpha = _limit(sw, fmin_gf10(overlap, clc_ratio), min_rel, overlap, clc_ratio)
+    w_max = sw.w["positive_part_rel_width"]
 
     def level(zcloud, x):
         low_k, c, a = x
-        ccmax = fmax_gf10(c, zcloud)
+        # one-sided: never above the hard maximum, so zcloud stays <= 1
+        ccmax = fmax_gf10(c, zcloud) if w_max == 0 else max_c1(zcloud, c, 1.0 / w_max)
         ccran = c + zcloud - c * zcloud
-        return jnp.where(low_k, a * ccmax + (1.0 - a) * ccran, zcloud), None
+        return if_(low_k, a * ccmax + (1.0 - a) * ccran, zcloud), None
 
     zcloud, _ = jax.lax.scan(level, jnp.zeros_like(cosmu0), (low.T, clc_k.T, alpha.T))
 
@@ -398,12 +514,13 @@ def add_3d_diffuse_rad(cfg: IconEcradInterfaceConfig, consts, *, sw_dn, clc, pre
     mu = jnp.where(lit, cosmu0, 1.0)
     clear = 1.0 - zcloud
     corr = cfg.tune_difrad_3dcont * zcloud * (clear * clear)
-    out = {k: jnp.where(lit, fmin_gf10(fr + corr, 1.0), fr) for k, fr in (
+    out = {k: jnp.where(lit, _cap(sw, fmin_gf10(fr + corr, 1.0), fr + corr, 1.0), fr) for k, fr in (
         ("fr_nir_sfc_diff", fr_nir_sfc_diff), ("fr_vis_sfc_diff", fr_vis_sfc_diff),
         ("fr_par_sfc_diff", fr_par_sfc_diff))}
-    sfc = sw_dn[:, -1]
+    total = sw_dn[:, -1] / mu
+    diffuse = trsol_dn_sfc_diff + corr * sw_dn[:, -1] / mu
     out["trsol_dn_sfc_diff"] = jnp.where(
-        lit, fmin_gf10(trsol_dn_sfc_diff + corr * sfc / mu, sfc / mu), trsol_dn_sfc_diff)
+        lit, _cap(sw, fmin_gf10(diffuse, total), diffuse, total), trsol_dn_sfc_diff)
     return out
 
 
@@ -434,10 +551,11 @@ def nwp_ecrad_prep_aerosol_tegen(zaeq, scal_abs, scal_sct, scal_asy, *, n_bands_
         od = _species_sum(tau(scal_abs, slice(0, n_bands_lw)))
         out.update(od_lw=od, ssa_lw=jnp.zeros_like(od), g_lw=jnp.zeros_like(od))
     if do_sw:
-        sw = slice(n_bands_lw, n_bands_lw + n_bands_sw)
-        tau_abs = _species_sum(tau(scal_abs, sw))
-        scattering = tau(scal_sct, sw)
+        bands = slice(n_bands_lw, n_bands_lw + n_bands_sw)
+        tau_abs = _species_sum(tau(scal_abs, bands))
+        scattering = tau(scal_sct, bands)
         tau_sca = _species_sum(scattering)
-        out.update(od_sw=tau_abs + tau_sca, ssa_sw=tau_sca / (tau_abs + tau_sca),
-                   g_sw=_species_sum([t * scal_asy[sw, i] for i, t in enumerate(scattering)]) / tau_sca)
+        asymmetry = _species_sum([t * scal_asy[bands, i] for i, t in enumerate(scattering)])
+        out.update(od_sw=tau_abs + tau_sca, ssa_sw=stable_div(tau_sca, tau_abs + tau_sca),
+                   g_sw=stable_div(asymmetry, tau_sca))
     return out
