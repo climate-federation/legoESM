@@ -17,6 +17,7 @@ MODULE = pathlib.Path("packages/atmosphere/legoesm/atmosphere/physics/radiation/
 TESTS = "tests/atmosphere/test_icon_kinne_aerosol_smooth.py"
 RAMP = "test_gradient_inside_each_ramp_at_the_default"
 FINITE = "test_gradients_are_finite_on_every_banked_case"
+TINY = "test_derivatives_are_finite_at_a_tiny_float32_divisor"
 
 # name: (text that occurs once, its replacement, tests that must fail)
 MUTANTS = {
@@ -24,14 +25,22 @@ MUTANTS = {
     "table_not_padded": ("padded = jnp.concatenate([profile, jnp.zeros_like(profile[:, :1])], axis=1)",
                          "padded = jnp.concatenate([profile, profile[:, -1:]], axis=1)", [f"{RAMP}[table_top]"]),
     "hard_integral": ("if overlap_rel_width != 0:", "if False:", [f"{RAMP}[overlap]"]),
-    "icon_arm_kept_in_ramp": ("return step[:, None] * stable_div(amount, divisor)",
-                              "return step[:, None] * stable_div(amount, divisor) + (1.0 - step[:, None]) * amount",
+    "ramp_in_profile_units": ("overlap_rel_width * table_integral[:, None]", "jnp.ones_like(table_integral)[:, None]",
                               ["test_the_unit_of_the_profiles_cancels"]),
+    "kink_at_a_zero_entry": ("jnp.sum(profile, axis=1)", "jnp.sum(jnp.abs(profile), axis=1)",
+                             ["test_no_kink_where_a_profile_entry_is_zero"]),
+    "step_times_quotient": ("return fade * stable_div(x, divisor)",
+                            "return step(t) * stable_div(x, jnp.where(y == 0.0, 1.0, y))",
+                            [f"{TINY}[integral]", f"{TINY}[depth-black]", f"{TINY}[depth-bright]"]),
     "hard_ratios": ("if tau_width != 0:", "if False:",
                     [f"{RAMP}[tau_albedo]", f"{RAMP}[tau_asymmetry]", f"{FINITE}[nan_piz0-float64]"]),
-    "asymmetry_step_in_tau": ("cg_step = step_rel(jnp.abs(scattering), 1.0, tau_width)",
-                              "cg_step = piz_step", [f"{RAMP}[tau_asymmetry]"]),
-    "albedo_divisor_unguarded": ("jnp.where(ratio != 0.0, ratio, 1.0)", "ratio", [f"{FINITE}[nan_piz0-float64]"]),
+    "hard_asymmetry": ("in_ramp = jnp.abs(scattering) < tau_width", "in_ramp = scattering == 0.0",
+                       [f"{RAMP}[tau_asymmetry]"]),
+    "albedo_divisor_unguarded": ("albedo = jnp.where(in_ramp, 1.0, stable_div(scattering, den))",
+                                 "albedo = stable_div(scattering, den)", [f"{FINITE}[nan_piz0-float64]"]),
+    "asymmetry_of_a_black_aerosol": ("return piz, jnp.where(\n            in_ramp,",
+                                     "return piz, jnp.where((scattering == 0.0) & nonzero, 0.75, 0.0) + jnp.where(\n"
+                                     "            in_ramp,", ["test_asymmetry_is_zero_where_icon_divides_zero_by_zero"]),
     "widths_not_checked": ("    _validate_config(config)\n", "", ["test_illegal_widths_are_refused"]),
 }
 

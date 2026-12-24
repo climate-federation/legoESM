@@ -182,6 +182,71 @@ def test_gradients_are_finite_on_every_banked_case(case, dtype):
         assert np.isfinite(np.asarray(g)).all()
 
 
+def test_asymmetry_is_zero_where_icon_divides_zero_by_zero():
+    """The gap table counts these places but has no ICON value to compare with."""
+    z = BANK["nan_piz0"]
+    zf, dz, tables, date = _arguments(z)
+    icon_nan = np.isnan(z["out_cg_sw"][0])
+    assert icon_nan.sum() == 368
+    assert np.all(np.asarray(_run(zf, dz, tables, date, DEFAULT).cg_sw_vr)[icon_nan] == 0.0)
+
+
+def _two_layers(dz, coarse, fine, dtype, aod_c=1.0, ssa_c=0.5):
+    """One column, one band, one month: layers at 800 m and 200 m (climatology levels 2 and 1) with
+    thicknesses ``dz``; the profiles as ``{level: value}``, 0 elsewhere.  Returns the kernel at the
+    default as a function of the tables, and the tables."""
+    def band(value):
+        return jnp.full((1, 1, 1), value, dtype)
+
+    def profile(levels):
+        p = np.zeros((1, 40, 1))
+        for level, value in levels.items():
+            p[0, level - 1, 0] = value
+        return jnp.asarray(p, dtype)
+
+    tables = kinne.IconKinneTables(
+        aod_c_s=band(aod_c), ssa_c_s=band(ssa_c), asy_c_s=band(0.7), aod_f_s=band(1.0), ssa_f_s=band(1.0),
+        asy_f_s=band(0.6), aod_c_f=band(0.1), ssa_c_f=band(0.4), z_km_aer_c_mo=profile(coarse),
+        z_km_aer_f_mo=profile(fine))
+    zf, dz = jnp.asarray([[800.0, 200.0]], dtype), jnp.asarray([dz], dtype)
+    return lambda t: _run(zf, dz, t, (500.0, 0, 0, 1.0, 0.0), DEFAULT), tables
+
+
+@pytest.mark.parametrize("dz, moved, column", [
+    ([1000.0, 1.0], "z_km_aer_c_mo", dict(coarse={1: 2e-38, 40: 1.0}, fine={1: 1.0})),
+    ([100.0, 100.0], "z_km_aer_f_mo", dict(coarse={1: 1.0, 2: 1.0}, fine={1: 1e-4}, aod_c=4e-38, ssa_c=0.0)),
+    ([100.0, 100.0], "z_km_aer_f_mo", dict(coarse={1: 1.0, 2: 1.0}, fine={1: 1e-4}, aod_c=4e-38, ssa_c=0.9)),
+], ids=["integral", "depth-black", "depth-bright"])
+def test_derivatives_are_finite_at_a_tiny_float32_divisor(dz, moved, column):
+    """Profile integral 2e-38 (its ramp ends at 5) or optical depth 2e-38 in the upper layer, and a
+    derivative with respect to the empty level 2 of a profile: the plain quotient's overflows."""
+    kernel, tables = _two_layers(dz, dtype=jnp.float32, **column)
+    table = getattr(tables, moved)
+
+    def f(u):
+        return kernel(tables._replace(**{moved: table.at[0, 1, 0].add(u)}))
+
+    zero, one = jnp.float32(0.0), jnp.float32(1.0)
+    out, forward = jax.jvp(f, (zero,), (one,))
+    reverse = jax.vjp(f, zero)[1](jax.tree.map(jnp.ones_like, out))
+    for x in (*out, *forward, *reverse):
+        assert x.dtype == jnp.float32
+        assert np.isfinite(np.asarray(x)).all()
+
+
+def test_no_kink_where_a_profile_entry_is_zero():
+    """In the middle of the profile-integral ramp: the longwave optical depth against an entry of the
+    coarse profile that is 0 and that no layer sees has the same slope on both sides."""
+    kernel, tables = _two_layers([100.0, 100.0], coarse={1: 1.0, 39: 39.0}, fine={1: 1.0}, dtype=jnp.float64)
+
+    def f(x):
+        return jnp.sum(kernel(tables._replace(z_km_aer_c_mo=tables.z_km_aer_c_mo.at[0, 20, 0].set(x))).tau_lw_vr)
+
+    slope, h = float(jax.grad(f)(0.0)), 1e-3
+    assert slope < -1e-3
+    np.testing.assert_allclose([(f(h) - f(0.0)) / h, (f(0.0) - f(-h)) / h], slope, rtol=1e-3)
+
+
 @pytest.mark.parametrize("widths, message", [
     ({"level_width": 1.5}, "at most 1 level"),
     ({"level_width": -0.01}, "level_width must be 0"),

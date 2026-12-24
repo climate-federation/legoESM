@@ -74,6 +74,7 @@ import jax.numpy as jnp
 from legoesm.core.smooth import (
     blend_integer_index,
     smooth_round,
+    smoothstep_cubic,
     smoothstep_quintic,
     stable_div,
     step_rel,
@@ -207,6 +208,19 @@ def _profile_at_levels(profile, height, level_width):
     return jnp.where(inside, value, 0.0)
 
 
+def _faded_quotient(x, y, width, step):
+    """``x / y`` times ``step(|y| / width)``: 0 at ``y = 0``, the plain quotient from ``|y| = width`` on.
+
+    Inside the ramp it is formed as ``step(t)/t * x/width``, ``t = |y|/width``, never as
+    ``step * (x/y)``: at a tiny ``y`` the derivative of ``x/y`` overflows float32, and the step
+    of 0 then gives 0*inf = NaN in forward mode."""
+    inside = jnp.abs(y) < width
+    t = jnp.where(inside, stable_div(jnp.abs(y), jnp.where(inside, width, 1.0)), 1.0)
+    fade = jnp.where(y == 0.0, 0.0, stable_div(step(t), jnp.where(t > 0.0, t, 1.0)))
+    divisor = jnp.where(inside, jnp.where(y < 0.0, -width, width), jnp.where(y == 0.0, 1.0, y))
+    return fade * stable_div(x, divisor)
+
+
 def _normalised_weight(profile, dz_vr, table_integral, overlap_rel_width):
     """``dz*profile/zq_int`` with ``zq_int`` the sum of ``profile*dz`` accumulated from
     the lowest level upward, and ``zq_int <= 0 -> 1`` (:504-530, :532-556).
@@ -221,12 +235,12 @@ def _normalised_weight(profile, dz_vr, table_integral, overlap_rel_width):
 
     start = jnp.zeros(profile.shape[0], jnp.result_type(profile, dz_vr))
     zq_int, _ = jax.lax.scan(add_level, start, (profile.T, dz_vr.T))
-    divisor = jnp.where(zq_int <= 0.0, 1.0, zq_int)[:, None]
     amount = dz_vr * profile
     if overlap_rel_width != 0:
-        ramp = overlap_rel_width * table_integral
-        step = smoothstep_quintic(stable_div(zq_int, jnp.where(ramp > 0.0, ramp, 1.0)))
-        return step[:, None] * stable_div(amount, divisor)
+        positive = jnp.where(zq_int <= 0.0, 0.0, zq_int)
+        return _faded_quotient(amount, positive[:, None], overlap_rel_width * table_integral[:, None],
+                               smoothstep_quintic)
+    divisor = jnp.where(zq_int <= 0.0, 1.0, zq_int)[:, None]
     return amount / divisor
 
 
@@ -240,11 +254,14 @@ def _solar_ratios(tau, scattering, scattering_asy, tau_width):
     nonzero = tau != 0.0
     den = jnp.where(nonzero, tau, 1.0)  # same quotient where it is used, finite gradient elsewhere
     if tau_width != 0:
-        ratio = stable_div(scattering, den)
-        asy = stable_div(stable_div(scattering_asy, jnp.where(ratio != 0.0, ratio, 1.0)), den)
-        piz_step = step_rel(jnp.abs(tau), 1.0, tau_width)
-        cg_step = step_rel(jnp.abs(scattering), 1.0, tau_width)
-        return (1.0 - piz_step) + piz_step * ratio, cg_step * asy
+        piz = (1.0 - step_rel(jnp.abs(tau), 1.0, tau_width)) + _faded_quotient(
+            scattering, tau, tau_width, smoothstep_cubic)
+        in_ramp = jnp.abs(scattering) < tau_width
+        den = jnp.where(in_ramp, 1.0, den)  # the plain quotients are not used in the ramp
+        albedo = jnp.where(in_ramp, 1.0, stable_div(scattering, den))
+        return piz, jnp.where(
+            in_ramp, _faded_quotient(scattering_asy, scattering, tau_width, smoothstep_cubic),
+            stable_div(stable_div(scattering_asy, albedo), den))
     piz = jnp.where(nonzero, scattering / den, 1.0)
     return piz, jnp.where(nonzero, scattering_asy / piz / den, 0.0)
 
@@ -289,7 +306,7 @@ def set_bc_aeropt_kinne(zf, dz, tables: IconKinneTables, dz_clim, month1, month2
 
     def layer_weight(table):
         profile = at_date(table)
-        table_integral = dz_clim * jnp.sum(jnp.abs(profile), axis=1)
+        table_integral = dz_clim * jnp.sum(profile, axis=1)
         return _normalised_weight(_profile_at_levels(profile, height, config.level_width),
                                   zdeltag_vr, table_integral, config.overlap_rel_width)
 
