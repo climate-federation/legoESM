@@ -897,8 +897,7 @@ known.
    The brief's rule and the 2:1 vote stand: replaced.
 6. Two more properties of ICON's routine that a coupled budget would have to handle: no latent heat for the water the
    clip moves between species, and accumulated convective precipitation from the uncorrected rates.
-7. `nwp_con_gust` also exists on branch `feat/icon2-nwp_slowphys_interface_postproc`; the coordinator decided that the
-   copy in this branch stays.
+7. Closed 2026-12-24: the second copy of `nwp_con_gust`, in `icon_slowphys_interface.py`, is removed; `icon_conv_gust` calls the one here.
 
 ## HANDOFF
 
