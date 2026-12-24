@@ -87,7 +87,8 @@ Stage B repeated the search for the saturation functions: `grep -rn
   `in_*` / `out_*` in one `.npz` per call, the call options in `meta.json`.
 * Job: `scripts/cluster/icon_physics/build_run_cloud_diag_fsd_oracle.sbatch`
   (`sbatch -o <log> --export=ALL,WT=<job tree>,EXPECT_SHA=<sha>`); it refuses another
-  commit or a tree with modified or untracked files (vote R2), and compares a new run against the banked fixtures when they exist.
+  commit or a tree with modified or untracked files (vote R2), and compares
+  a new run against the banked fixtures when they exist.
 
 ## Fixture design (votes A2-A16, B1-B4, C1-C2, D1-D8)
 
@@ -417,11 +418,11 @@ not measured.
 Cold air (`cloud_diag`, default form). Below about 90 K in float32 and 42 K in double the floor on the divisors changes the
 result and the numbers mean nothing (sizes: "Stage E" below). They stay finite, and so do their derivatives, wherever the
 liquid-water temperature `t - (L/cp) qc` is above the pole of ICON's saturation formula, `c4les` = 35.86 K (32.19 K for
-`itype_satpres = 2`): 0 of 62160 cells above the pole non-finite (62880 for set 2) in each of 8 cases, lowest 35.87 K, pressures 1, 100
-and 1e5 Pa (job 11937693, `probe_cold3.py` in the log directory). Below the pole the vapour pressure overflows, everywhere in float32 and between 30.00 and
-35.75 K in double (26.25 to 32.00 K for set 2), and the cells with a
-non-finite value or derivative are those (for set 1 compared cell by cell), in the hard form too. The port has no
-guard there (vote R4); the test cells go down to 36 K (vote R5).
+`itype_satpres = 2`): 0 of 62160 cells above the pole non-finite (62880 for set 2) in each of 8 cases (two
+precisions, sets and branches; lowest 35.87 K, set 2: 32.25 K; 1, 100 and 1e5 Pa; job 11937693, `probe_cold3.py` in the log
+directory). Below the pole the vapour pressure overflows, everywhere in float32 and between 30.00 and 35.75 K in double (26.25 to
+32.00 K for set 2), and the cells with a non-finite value or derivative are those (for set 1 compared cell by cell), in the hard
+form too. The port has no guard there (vote R4); the test cells go down to 36 K (vote R5).
 
 Invariants at the default, tested on every banked call: cover in [0, 1]; FSD in [0.1, 3.575] from
 `k_start` down (the range of ecRad's table); Gaussian liquid water not negative for
@@ -550,7 +551,7 @@ Reviewer remarks that the second independent audit found unsettled (`voteR_items
 | id | question (option A) | author | GLM | codex | result |
 |---|---|---|---|---|---|
 | R1 | `test_oracle` demands `0 subnormal-only cells`, `compare()` only counts them: A keep the demand; B accept any count | A | A | A | A |
-| R2 | the oracle job does not notice untracked files: A keep, as in the other ICON job files; B drop `--untracked-files=no` in this job | B (A before codex's counter-example) | B | B | B |
+| R2 | the oracle job does not notice untracked files: A keep, as in the other ICON job files; B drop `--untracked-files=no` in this job | B (A before codex's counter-example) | A | B | B |
 | R3 | a float64 stratocumulus weight with float32 state gives a float64 result: A keep JAX's promotion and document it; B cast the weight | A | A | A | A |
 | R4 | below the pole of the saturation formula nothing is finite: A document, no guard; B guard or raise | A | A | A | A |
 | R5 | test cells at 36 K, 100 Pa, float32 and double: A add; B the job is the record | A | A | A | A |
