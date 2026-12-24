@@ -4,7 +4,8 @@ LES runners: old plain clip vs the column-conserving borrow (#2786).
 
 Runs a runner's own ``main`` with its ``conserving_positive`` wrapped so every
 call records the domain-mean water it ADDS (``sum(rho*dz*(q_out - q_in))`` over
-the six water slots, divided by the number of columns) [kg/m2]. Arm ``clip``
+vapour and declared condensate mass (including optional hail), divided by
+the number of columns) [kg/m2]. Arm ``clip``
 substitutes the removed plain clip; arm ``borrow`` is the runner as shipped.
 
     python scripts/plot/plot_les_positivity_water_budget.py \
@@ -38,6 +39,8 @@ def run_arm(case, arm, argv, inject_negative=0.0):
     vapour-positive), and its entire cloud-liquid column is made negative,
     so both the borrow and the vapour/latent-heat payment are exercised."""
     from legoesm import constants
+    from legoesm.atmosphere.physics.microphysics.config import condensate_mass_slots
+    from legoesm.core.tracers import option_tracer_slots
     import jax
     import jax.numpy as jnp
 
@@ -47,26 +50,33 @@ def run_arm(case, arm, argv, inject_negative=0.0):
     shipped = mod.conserving_positive
     rec = []
 
-    def wrapped(tracers, rho_c, dz, n_water=6, *, theta, exner, microphysics_config=None):
+    def wrapped(tracers, rho_c, dz, n_water=6, *, theta, exner,
+                microphysics_config=None, mass_slots=None):
         if inject_negative:
             tracers = tracers.at[0, 0, 0, 0].set(-inject_negative)
             tracers = tracers.at[0, 0, :, 1].set(-inject_negative)
         theta_before = theta
-        q = tracers[..., :n_water]
+        if mass_slots is None and microphysics_config is not None:
+            mass_slots = condensate_mass_slots(microphysics_config.scheme)
+        water_slots = (list(range(n_water)) if mass_slots is None else
+                       [k for k in (0,) + tuple(mass_slots) if k < n_water])
+        options = {} if microphysics_config is None else option_tracer_slots(microphysics_config)
+        if "q_h" in options:
+            water_slots.append(options["q_h"])
+        frozen_slots = [k for k in water_slots if k >= 3]
+        q = tracers[..., water_slots]
         w = (rho_c * dz)[None, None, :, None]
         if arm == "clip":
-            out = jnp.concatenate([jnp.clip(q, 0.0, None),
-                                   jnp.clip(tracers[..., n_water:], 0.0, None)],
-                                  axis=-1)
+            out = jnp.clip(tracers, 0.0, None)
             created = jnp.sum(jnp.clip(-q, 0.0, None) * w)
         elif arm == "borrow":
             out, created, theta = shipped(
                 tracers, rho_c, dz, n_water, theta=theta, exner=exner,
-                microphysics_config=microphysics_config)
+                microphysics_config=microphysics_config, mass_slots=mass_slots)
         else:
             raise ValueError(f"unknown arm {arm!r}")
         ncol = tracers.shape[0] * tracers.shape[1]
-        col_added = jnp.sum((out[..., :n_water] - q) * w, axis=2)  # (ny,nx,n_water)
+        col_added = jnp.sum((out[..., water_slots] - q) * w, axis=2)
         added = jnp.sum(col_added) / ncol
         # Count species totals requiring payment, and retain the largest
         # residual summed across all water species in a single column.
@@ -77,7 +87,7 @@ def run_arm(case, arm, argv, inject_negative=0.0):
         worst_pair = jnp.max(jnp.abs(jnp.sum(col_added, axis=-1)))
         def energy(q, th):
             return jnp.sum((constants.c_pd * th * exner + constants.L_v * q[..., 0]  # latent-ok: deferred #2973
-                            - constants.L_f * jnp.sum(q[..., 3:6], axis=-1))  # latent-ok: deferred #2973
+                            - constants.L_f * jnp.sum(q[..., frozen_slots], axis=-1))  # latent-ok: deferred #2973
                            * (rho_c * dz), axis=-1)
         e0 = energy(tracers, theta_before)
         e1 = energy(out, theta)
@@ -85,7 +95,7 @@ def run_arm(case, arm, argv, inject_negative=0.0):
         jax.debug.callback(
             lambda *v: rec.append(tuple(float(x) for x in v)),
             added, created / ncol, n_neg, jnp.max(jnp.sum(col_added, axis=-1)),
-            jnp.sum(q * w) / ncol, worst_pair, jnp.min(out[..., :n_water]),
+            jnp.sum(q * w) / ncol, worst_pair, jnp.min(out[..., water_slots]),
             energy_error, jnp.max(jnp.abs(theta - theta_before)))
         return out, created, theta
 

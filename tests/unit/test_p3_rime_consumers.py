@@ -259,10 +259,10 @@ def test_p3_profiles_and_snapshots_keep_optional_hail(tmp_path):
     from legoesm.grids.plane import create_plane_grid
     from legoesm.grids.vertical import create_height_coordinate
     import scripts.run.rce_snapshot as snap
-    grid = create_plane_grid(nx=2, ny=2, nlev=6, dx=1000.0, dy=1000.0)
+    grid = create_plane_grid(nx=4, ny=4, nlev=6, dx=1000.0, dy=1000.0)
     hc = create_height_coordinate(6, H=6000.0)
     state = make_rest_state(grid, hc)
-    tr = jnp.pad(_rimed(_tracers((2, 2, 6))),
+    tr = jnp.pad(_rimed(_tracers((4, 4, 6))),
                  ((0, 0), (0, 0), (0, 0), (0, 3))).at[..., 11].set(4e-4)
     state = state._replace(tracers=state.tracers.replace(data=tr))
     fields = snap._fields(state, grid, hc, hail_slot=11, mass_slots=P3_SLOTS)

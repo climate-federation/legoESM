@@ -90,6 +90,53 @@ def test_runner_positivity_routes_through_borrow(plot_mod, tmp_path, case, nz):
     assert np.all(r[:, 8] > 0.0)
 
 
+@pytest.mark.parametrize("scheme", ["p3", "seifert_beheng"])
+@pytest.mark.parametrize("arm", ["clip", "borrow"])
+def test_runner_budget_uses_declared_mass_and_optional_hail(
+        plot_mod, tmp_path, monkeypatch, scheme, arm):
+    """The instrument counts water and frozen energy, not P3 passengers."""
+    runner = tmp_path / "runner.py"
+    runner.write_text('''
+import jax.numpy as jnp
+from legoesm.atmosphere.dynamics.les.spectral_les_moist import conserving_positive
+from legoesm.atmosphere.physics.microphysics.config import (
+    MicrophysicsConfig, SeifertBehengConfig, condensate_mass_slots)
+from legoesm.core.tracers import option_tracer_slots
+
+def main():
+    cfg = MicrophysicsConfig(scheme=SCHEME, seifert_beheng=
+                             SeifertBehengConfig(variant="icon_2mom"))
+    options = option_tracer_slots(cfg)
+    n = max((8,) + tuple(options.values())) + 1
+    tr = jnp.zeros((2, 2, 6, n)).at[..., 0].set(0.01)
+    tr = tr.at[..., 1].set(-1e-6).at[..., 3].set(1e-4)
+    if SCHEME == "p3":
+        tr = tr.at[..., 4].set(-2e-4).at[..., 5].set(-1e-7)
+    else:
+        tr = tr.at[..., options["q_h"]].set(-3e-6)
+    conserving_positive(tr, jnp.ones(6), 40.0,
+                        theta=jnp.full(tr.shape[:-1], 290.0), exner=jnp.ones(6),
+                        microphysics_config=cfg, mass_slots=condensate_mass_slots(SCHEME))
+    return 0
+'''.replace("SCHEME", repr(scheme)))
+    monkeypatch.setitem(plot_mod._RUNNERS, "bomex", runner)
+    r = plot_mod.run_arm("bomex", arm, [])
+    assert r.shape == (1, 9)
+    deficit = 1e-6 + (3e-6 if scheme == "seifert_beheng" else 0.0)
+    inventory = (0.01 + 1e-4 - deficit) * 6 * 40.0
+    clip_added = deficit * 6 * 40.0
+    np.testing.assert_allclose(r[0, 1], clip_added, rtol=1e-13, atol=0)
+    np.testing.assert_allclose(r[0, 4], inventory, rtol=1e-13, atol=0)
+    assert r[0, 2] == 4 * (2 if scheme == "seifert_beheng" else 1)
+    if arm == "borrow":
+        assert abs(r[0, 0]) <= 1e-13 * inventory
+        assert r[0, 5] <= 1e-13 * inventory
+        assert r[0, 6] >= 0.0
+        assert r[0, 7] <= 1e-15
+    else:
+        np.testing.assert_allclose(r[0, 0], clip_added, rtol=1e-13, atol=0)
+
+
 @pytest.mark.parametrize("species", [1, 2, 3, 4, 5])
 def test_negative_totals_close_water_and_energy(species):
     """Synthetic signed species; net deficits must be paid, including ice heat."""
