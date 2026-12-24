@@ -72,8 +72,10 @@ def tables(lib):
     return out
 
 
-def constants(lib):
-    return {k[6:]: float(v) for k, v in tables(lib).items() if k.startswith("const_")}
+def constants(lib, indir=None):
+    """ICON's constants; the library with ICON's unchanged file cannot show them, they come from the stored tables then."""
+    t = tables(lib) if hasattr(lib, "oracle_table") else {k[4:]: v for k, v in arrays(indir, "tables").items()}
+    return {k[6:]: float(v) for k, v in t.items() if k.startswith("const_")}
 
 
 # ---------------------------------------------------------------- the routines
@@ -267,7 +269,7 @@ def fixtures_mode(lib_path, outdir, indir=None, heat=False):
         raise SystemExit(f"{outdir} already holds fixture files")
     if indir and sorted(p.stem for p in pathlib.Path(indir).glob("*.npz")) != sorted(fixtures.CASES):
         raise SystemExit(f"{indir}: not the {len(fixtures.CASES)} cases of fixtures.py")
-    K = constants(lib)
+    K = constants(lib, indir)
     done = {}
     for name in fixtures.HEAT if heat else fixtures.CASES:
         if indir:
