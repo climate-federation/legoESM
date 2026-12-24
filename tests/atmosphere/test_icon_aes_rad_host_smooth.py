@@ -102,6 +102,9 @@ def test_droplet_radius_without_cloud_is_the_table_minimum_from_both_sides():
     for cfg in (DEFAULT, HARD):
         np.testing.assert_array_equal(sg._radii(cfg, zlwp=x)[0], sg.RADII[0])
         np.testing.assert_array_equal(jax.grad(lambda x, c=cfg: sg._radii(c, zlwp=x)[0].sum())(x), 0.0)
+        # clear cells with an unset droplet number: no 0/0 in either derivative
+        for g in jax.grad(lambda x, n, c=cfg: sg._radii(c, zlwp=x, cdnc=n)[0].sum(), argnums=(0, 1))(0.0 * x, 0.0 * x):
+            np.testing.assert_array_equal(g, 0.0)
 
 
 @pytest.mark.parametrize("dtype", [jnp.float64, jnp.float32])
