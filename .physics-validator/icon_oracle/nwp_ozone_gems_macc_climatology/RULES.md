@@ -44,6 +44,16 @@ For the fixture generator: `tiedtke_bechtold/fixtures.py::level_indices` compute
 ICON rule but does not return it and belongs to another oracle, so the six-line rule is written again
 in `fixtures.py::k850`.
 
+Second search, for the port (2026-12-24): `grep -rn -E 'def .*tropopause|WMO'` and
+`grep -rn -i -E 'def .*(seq_sum|sequential|running_sum|cumsum)'` in `packages`. Used from the repository:
+`step_rel`, `min_rel`, `positive_part_rel`, `validate_smoothing_width` (`core/smooth.py`), `fmin_gf10`,
+`fmax_gf10` (`microphysics/icon_switches.py`), and ICON's constants `R_d_icon`, `g_icon`, `M_air_ecrad`,
+`M_gas_ecrad["o3"]` (28.970 and 47.9982 g/mol, the values of `amd` and `amo3`); no constant was added.
+Looked at and not used: `forcing/surface_utils.py::wmo_tropopause_pressure` (another tropopause rule: `<=`,
+logarithmic layer depths, search to 50 hPa, no sharpness; it cannot return ICON's level) and the private
+copies of a sequential sum in `mynnedmf_wrf.py`, `sbm.py` and `fv3_nh_core.py` (private symbols are not
+imported across modules; the port has its own, `_running_sum`).
+
 ## Oracle
 
 - **O1 whole files.** `mo_o3_util.f90`, `mo_o3_gems_data.f90`, `mo_o3_macc_data.f90` are compiled
@@ -245,6 +255,10 @@ All job logs are in `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/nwp_o
 
 - Tables: `RESULT tables compiled vs extracted: BITWISE (139891 values)` and
   `RESULT tables committed vs extracted: BITWISE (5 arrays + sidecar)`.
+- The family `gems_bands` was added on 2026-12-24 and the whole job rerun: job 11932216 on commit
+  `4d7b37f852` ends with `O3_ORACLE_JOB_DONE`, the same coverage reports and
+  `RESULT compare BITWISE (8 files)` four times; `banked/manifest.txt` is from that job. The guard build
+  had rejected a first version of the family (job 11932184): one column had a surface above 1100 hPa.
 - Fixtures written by the oracle build: `RESULT fixtures 7 families written to .../fix_oracle`;
   `gems_columns` finish counts `[0]`, `gems_near_top` `[0]`, `gems_low_top` `[0, 1]`.
 - Controls: `RESULT compare BITWISE (7 files)` four times (oracle against r8, guard, cov, and
@@ -475,7 +489,7 @@ GLM, fixtures and gates (described in a prompt, it cannot read files): FIX, 5 po
 5. The coverage gate could hardly fail. Accepted: the job now compares both coverage reports with
    the banked ones line for line.
 
-### Hard port, one check at the end of stage B: codex FIX (all points closed), GLM @GLMVERDICT@
+### Hard port, one check at the end of stage B: codex FIX (all points closed), GLM not answered yet
 
 codex (job 11932322, commit `ba47c326c1`) named no difference between port and ICON for a valid
 column; 5 points:
@@ -500,7 +514,10 @@ the time-weight labels closed, no remaining jump in finite ozone at the default 
    with respect to the ozone profile has no negative entry and rows that sum to 1, for the 15 band
    columns and codex's column, in both variants.
 
-@GLMTEXT@
+GLM: seven direct requests were refused (rate limit, no text returned). The question, with the Fortran and
+the port pasted (`glm_B_hard2.txt` in the log directory), waits in the shared queue as
+`icon_port_jobs/glm/q/nwp_ozone_gems_macc_climatology_reviewB_1`; its answer appears there with the ending
+`.answer`. Until it is read, GLM has NOT reviewed the port.
 
 ## OPEN FOR COORDINATOR
 
@@ -531,14 +548,25 @@ the time-weight labels closed, no remaining jump in finite ozone at the default 
 ## HANDOFF
 
 - Branch `feat/icon2-nwp_ozone_gems_macc_climatology`. Stages A, B and C are complete; stage D (final
-  review by codex and GLM, pull request) is next. The code of the evidence below is commit `7400a39ecc`;
+  review by codex and GLM, pull request) is next. The code of the evidence below is commit `2a14ea94f2`;
   later commits change records only.
 - Files: port `packages/atmosphere/legoesm/atmosphere/physics/radiation/ozone_icon_nwp.py`; scripts
   `port/compare_port.py`, `port/smooth_gaps.py` in this directory; tests
   `tests/atmosphere/test_icon_nwp_ozone_oracle.py` with `tests/atmosphere/icon_nwp_ozone_smooth_gaps.json`; one
   line in `param_collector.SPEC_MODULES`; `docs/icon_port/schemes/nwp_ozone_gems_macc_climatology.json`.
 - Proof (logs in the log directory):
-@PROOF@
+  - compiled ICON: job 11932216, `RESULT compare BITWISE (8 files)` four times (r8, guard, cov, banked),
+    `RESULT probe guard build VALIDATED`, `O3_ORACLE_JOB_DONE`;
+  - port: job 11932947, `RESULT hard port: 345/345 arrays bitwise`, `RESULT mutants: 11/11 rejected`;
+  - gap table: job 11932948;
+  - tests on `2a14ea94f2`: job 11932995, `48 passed`;
+  - the tests can fail: job 11932994, one planted fault per test in a throwaway tree, all 14 tests fail as
+    they must (`test_mutants.py` in the log directory). Not shown this way: jit equal to eager, and the
+    range check `test_coupled_ozone_stays_within_the_uncoupled_column`;
+  - rule checks on `2a14ea94f2`: jobs 11932996 (`872 passed`), 11932997 (`7314 passed, 2 skipped`), 11932998
+    (`4 failed, 7371 passed`). The 4 failures are on the branch's base `5aee8e3658` as well (job 11932636,
+    `4 failed, 61 passed`): `test_no_formula_reimpl[exner_potential_temperature]` and three tests of
+    `test_param_collector.py` about other modules.
 - To rerun: `sub.sh <tag> "<command>"` in the log directory runs a command on the job tree's commit;
   `push.sh "<message>" <paths>` commits, pushes and moves the job tree. The oracle:
   `sbatch --export=ALL,WT=<job tree>,EXPECT_SHA=<sha> -o <log> scripts/cluster/icon_physics/build_run_o3_gems_oracle.sbatch`.
