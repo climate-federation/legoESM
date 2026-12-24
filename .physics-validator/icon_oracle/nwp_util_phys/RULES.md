@@ -70,7 +70,7 @@ The NWP graupel table (`../graupel_1mom/port/RULES.md`) and the AES TMX rules T1
 | U2 | `set_qni = qi / 1e-10` (mo_2mom_mcrph_util.f90:2221) | default-REAL literal | already in the repo as `_icon_2mom._QNI_DIV` (float32 value); evidence: `set_qn.npz out_qni` differs in the r8 build at 4094 of 4096 points |
 | U3 | `sat_pres_water/ice` read `c1es, c3les, c3ies, c4les, c4ies` | module variables set by `init_satpres_coeffs(itype)` | coefficient set is a config input (`itype_satpres`, as in the repo's ICON microphysics configs); public helper `icon_switches.tetens_vapor_pressure(exp, c1es, c3, c4, tmelt, t)` |
 | U4 | `IF (temp > t3) ... ELSE IF (temp < (t3-23._wp)) ... ELSE` blend with `t_i = 250.16_wp` (:319-333) | `t3-23._wp` = 250.16000000000003, one ulp above the PARAMETER `t_i` = 250.16 | branch limit is the computed `t3 - 23`, the blend uses `t_i`; fixture rows at both values and their neighbours (`humidity.npz`, columns 0-3, levels 31-42); NEITHER strict comparison is observable: at `temp == t3-23` the blend weight is ~1e-30 and the result equals the ice branch bit for bit; at `temp == t3` the weight is exactly 1 and `e_ice + (e_water - e_ice)` returns the water value bit for bit (the subtraction is exact; measured: `rh_ifs == rh_wmo` at all 4 points with T = t3, job 11922849) |
-| U5 | `MAX(a,b)`, `MIN(a,b)` on reals: 20 sites (11 `tracer_add_phytend`, 6 `nwp_dyn_gust`, 1 each `calc_ustar`, `nwp_con_gust`, `compute_field_rel_hum_ifs`) | gfortran 10.2 -O0, one `maxsd`/`minsd` per site, operand order chosen per site (aes_tmx T2) | `icon_switches.fmax_gf10/fmin_gf10(p, q)` with `p` read per site from `banked/minmax_sites.txt` (objdump of the oracle object); where an input can show the order: two sites of `tracer_add_phytend` only, the clip of the convective tracers (column group 6 gives `rho*q + dt*tend` = -0.0) and the last clip (measured in stage B by swapping one site at a time, job 11932127; the rain and snow rates 0.0 and -0.0 do NOT show it, corrected). In the gust formulas the -0.0 rows do NOT show it: the winds are squared, so every MAX/MIN operand there is +0.0 or positive (codex, round 6); the order at those six sites, at `calc_ustar` and `nwp_con_gust` comes from the disassembly; NaN inputs confirm it (stage B audit record, U5) |
+| U5 | `MAX(a,b)`, `MIN(a,b)` on reals: 20 sites (11 `tracer_add_phytend`, 6 `nwp_dyn_gust`, 1 each `calc_ustar`, `nwp_con_gust`, `compute_field_rel_hum_ifs`) | gfortran 10.2 -O0, one `maxsd`/`minsd` per site, operand order chosen per site (aes_tmx T2) | `icon_switches.fmax_gf10/fmin_gf10(p, q)` with `p` read per site from `banked/minmax_sites.txt` (objdump of the oracle object); where an input can show the order: two sites of `tracer_add_phytend` only, the clip of the convective tracers (column group 6 gives `rho*q + dt*tend` = -0.0) and the last clip (measured in stage B by swapping one site at a time, job 11932127; the rain and snow rates 0.0 and -0.0 do NOT show it, corrected). In the gust formulas the -0.0 rows do NOT show it: the winds are squared, so every MAX/MIN operand there is +0.0 or positive (codex, round 6); the order at those six sites, at `calc_ustar` and `nwp_con_gust` comes from the disassembly; NaN inputs confirm it at every site where the order can matter (stage B audit record, U5) |
 | U6 | `pres = p0ref * EXP((cpd/rd)*LOG(p_ex))` | `cpd/rd` folded by the compiler | glibc `exp`/`log` hooks; fold `cpd/rd` in Python as one IEEE division |
 | U7 | `u**2`, `((temp - t_i)/(t3 - t_i))**2` | integer exponent 2 | `x*x` (gfortran expands; RULE 6 trap) |
 | U8 | `zrhox_clip(jc,jk) = zrhox_clip + MIN(0, zrhox(jc,jk,jt))` over `jt = 1..5`; `zwtr_clip_rate(jc)` summed over `jk = kstart_moist..kend` | sequential sums, fixed order (qv, qc, qi, qr, qs; top to bottom) | ordered Python loop over the five tracers / levels (aes_tmx T4), never `jnp.sum` |
@@ -99,13 +99,14 @@ of the routine (clipped mass moves to vapour, then rain, then snow): that gap ha
 per case. `inversion_height_index` returns integer indices chosen by comparisons on traced state
 (OPEN 3).
 
-## Fixture design (votes V10, W1-W14, X1-X3)
+## Fixture design (votes V10, W1-W14, X1-X3, B7, F12, F14)
 
 Synthetic, seeded (numpy `default_rng`), no NaN or Inf anywhere (ICON defines no NaN handling
 here; the job refuses to write a file with a non-finite output). Keys: `in_*` inputs, `set_*`
 settings, `out_*` oracle outputs. Level index 0 = ICON `jk = 1` (model top); all indices stored in
 a fixture are ICON's 1-based values. 28 files of stage A, 4,522,635 bytes (job 11922867), and
-five band files of stage C (job 11932244, 4,545,815 bytes in total); the 28 keep their content hashes.
+five band files of stage C: the 33 committed files have 4,545,802 bytes in total (4,545,815 in job 11932244, before
+`band_phytend.npz` was replaced by the one of job 11933002); the 28 keep their content hashes.
 
 | file | routine(s) | content |
 |---|---|---|
@@ -121,7 +122,7 @@ five band files of stage C (job 11932244, 4,545,815 bytes in total); the 28 keep
 | `inversion_exact.npz` | same | 17 columns with exact arithmetic (Exner 1, qc 0, levels at exactly 100 m and 3000 m above the base, 128 m spacing, dyadic temperature steps): `z(jk+1) == 100 + zsurf` and +-1 m, plateau ties and 2^-30 K asymmetries, `z(jk) == 3000 + zsurf` and +-1 m, the two controls just outside the float32/float64 gap, none / one / two inversions, strong layers the search never tests, and a first candidate that fails only because the layer below it (the initial `dthetadz(1)`) is stronger |
 | `inversion_f32edge.npz` | same | 5 columns whose only strong gradient lies in (double, float32] of 2g/cpd (U1): four at the midpoint, one exactly ON the float32 value, where the strict `>` decides |
 
-| `band_gusts`, `band_con_gust`, `band_humidity`, `band_phytend`, `band_inversion` (stage C, vote B7; 23 kB) | the same entries | one group of four columns per smoothing switch, placed at 10, 33, 60 and 90 % of the one-sided 1 % bands (or at -80, -30, 10 and 60 % of the half width of the two-sided ones, which since vote T1 include the booked clips of `band_phytend`: job 11933002, `band_phytend.npz` alone changed), quiet otherwise; `set_switch` names the switch of each column. `rh_cap` is a sweep of 24 vapour values across 100 %. ICON has no bands: these are ordinary hard outputs |
+| `band_gusts`, `band_con_gust`, `band_humidity`, `band_phytend`, `band_inversion` (stage C, votes B7 and F12; 23 kB) | the same entries | one group of four columns per smoothing switch, placed at 10, 33, 60 and 90 % of the one-sided 1 % bands (or at -80, -30, 10 and 60 % of the half width of the two-sided ones, which since vote T1 include the booked clips of `band_phytend`: job 11933002, `band_phytend.npz` alone changed), quiet otherwise; `set_switch` names the switch of each column. `rh_cap` is a sweep of 24 vapour values across 100 %. ICON has no bands: these are ordinary hard outputs |
 
 Layouts not banked: gscp 5 and 6 (same code lines, other index values).
 The `sbm_l2moment_noconv` case is an explicit fixture setting, not an ICON production state: ICON leaves
@@ -371,7 +372,7 @@ GLM found the loop bounds pinned.
 Wrapper, stubs and state, the promotion control (7 predicted differences, 10 rejected plants), the
 round-5 fixes and the routine table: OK.
 
-### Where the reviews stood at the end of stage A
+### Outcome of the stage A reviews, with what later stages settled
 
 Codex: six rounds, each ending in FIX; this was the limit, so the stage is formally NOT CONVERGED.
 What the rounds found: no error in a banked oracle output, in the wrapper, the stubs or the
@@ -383,6 +384,7 @@ GLM: two rounds on the `tracer_add_phytend` fixtures, both FIX, all points that 
 third request was refused five times by the service (HTTP 429, rate limit), so the last fixture
 set has no GLM verdict. GLM did not review the wrapper code (it cannot read files and the
 service was rate-limited for most of the stage).
+
 ## Stage B: hard-form port
 
 Module `packages/atmosphere/legoesm/atmosphere/physics/icon_nwp_util_phys.py`; comparison
@@ -420,7 +422,7 @@ Audit record per rule:
 | U2 | mo_2mom_mcrph_util.f90:2221 | as U1 | mutant "set_qni divides by the double 1e-10" changes exactly `set_qn` and the four cases with `l2moment` and convection | as U1 |
 | U3 | :293, :325-330 | `ipsat` = 1 (Tetens) | `humidity.npz` for both coefficient sets, bitwise | `ipsat` 2 (Murphy and Koop) is not ported |
 | U4 | :319, :324-333 | `t_i` and `t3-23` one ulp apart | mutant "t_i = t3-23" changes exactly `humidity` | none known |
-| U5 | 20 sites | gfortran 10.2 `-O0` | order read from `minmax_sites.txt`, `p` = destination register; checked by codex (all 20); by data at 2 of the port's 16 call sites with ordinary numbers (job 11932127), at 13 with NaN inputs run through ICON's library (`port/probe_operand_order.py`, job 11937381: 59 of 59 arrays equal to ICON); at the other 3 (`offset`, `gust_nonlin`, `mtn_lim`) either order gives the same result | another compiler or `-O2` may choose another order; visible only for signed zeros and NaN |
+| U5 | 20 sites | gfortran 10.2 `-O0` | order read from `minmax_sites.txt`, `p` = destination register; checked by codex (all 20); by data at 2 of the 16 call sites that mirror an ICON site with ordinary numbers (job 11932127), at 13 of them with NaN inputs run through ICON's library (`port/probe_operand_order.py`, jobs 11937381 and 11938873: 59 of 59 arrays equal to ICON); at the other 3 (`offset`, `gust_nonlin`, `mtn_lim`) either order gives the same result. The port's 17th call site, the MIN of the snow remainder, feeds only `water_residual`, has no ICON counterpart and is not compared | another compiler or `-O2` may choose another order; visible only for signed zeros and NaN |
 | U6 | :291, :322 | glibc `exp`, `log` | bitwise with the hooks; XLA's own functions differ by round-off | without the hooks |
 | U7 | all `**2` | expands to `x*x` | bitwise | none |
 | U8 | :619-667 | sequential sums | bitwise; order qv, qc, qi, qr, qs and top to bottom (`lax.scan`) | none |
@@ -489,7 +491,8 @@ Commit c306cd3c77 and later ones were reviewed in stage D.
 | B7 | band columns: new fixtures through the compiled oracle (a) / built in the test (b) | a | a | a | a |
 | T1 | booked clips: two-sided C1 minimum, vapour's band from its original terms (a) / one-sided as in B1 (b) | a | a | a, with a differentiable band scale (done) | a |
 | S1 | band of the inversion's height tests: relative to height above ground + limit (a) / to absolute heights (b) | a | a | a | a |
-| S2 | relative bands where all terms are 0: collapse, derivative 1, as `clip_q` does (a) / a positive floor (b) | a | a | b, then a (stage D, round 3) | a: a floor would put 1/8 of it into every empty cell, taken from vapour |
+| S2, as first asked (vote 5) | band scale of every `MAX(0, x)`: the sum of the magnitudes of the terms of `x` (a) / other (b) | a | b: Euclidean norm of the terms, as `_split` | b: sum of the magnitudes plus a positive floor | the sum and not the norm, 2:1; the floor was asked again, next row. What each kind of clip uses was then settled one by one: booked water clips the norm (vote T1 with codex's correction: the sum has a kink where one term passes 0), ART the sum (E1), gusts the sum (E2) |
+| S2, as asked again (stage D) | relative bands where all terms are 0: collapse, derivative 1, as `clip_q` does (a) / a positive floor (b) | a | a | b, then a (stage D, round 3) | a: a floor would put 1/8 of it into every empty cell, taken from vapour |
 | S3 | `jktop > jkbot-3` or `jkbot > nlev`: ValueError (a) / no check (b) | a | a | a | a |
 | S4 | missing number positions, unknown species: ValueError (a) / no check (b) | a | a, also for `zxiconv` and `iqbin` (done) | a | a |
 | S5 | test tolerances: 1e-13 of the turnover, 1e-12 jit, 1e-5 check_grads, 1e-9 weights (a) / change (b) | a, then b | a, if the independent simulation is deterministic (it is) | b: `rtol=0` for the weights | b |
@@ -666,10 +669,32 @@ The author then read this file for sentences that later stages had overtaken: th
 measured" in the scope table (measured in stage B), OPEN 2 was in the future tense, two notes named reviews as open that later
 rounds have done.
 
+### Round 12 (codex, commit fc53c00440, job 11938368): SHIP; GLM round 7 (`reviewD_9`, the same commit): SHIP
+
+Two remarks on this file, open then and settled after the audit: OPEN 1 said "compiled out of reach" (codex: the conditional
+call is compiled, the switch stays .FALSE.), and a heading named the end of stage A over a text that later stages had
+updated (GLM). GLM's third, on the pull request ("adds" -> "adds or removes"), was taken over at once.
+
+### Independent audit (stage E, commit fc53c00440): not passed, for this file and one sentence of the pull request
+
+It re-ran the verification set and the oracle build, tried seven tree mutants of its own (11938875: all caught) and found no
+defect in the port, the tests, the bank, the docstrings or the JSON; both test files also pass with numpy's AVX-512 loops off (11938863: 203
+passed). Three points, all HELD, all in the record:
+1. Rule U5 counted 16 call sites; the cited log lists 17, four of them not observable. The 17th, the MIN of the snow remainder,
+   came with `water_residual` after the first count (job 11932127). Corrected at U5, in the probe's docstring and in the pull
+   request.
+2. "UNASKED: none known" was not true: the design of the band fixtures had never been put to a vote (B7 asked only whether to
+   make them). Vote F12. The author then searched the fixtures, the probe and the module for more choices of this kind:
+   votes F13, F14 and F15. All were ratified unchanged.
+3. The vote table did not show the question first asked as S2, nor GLM's dissent. Added; the scale of the gust clips, which no
+   vote had covered, is vote E2.
+Two remarks: the size of the bank (4,545,802 bytes, not the 4,545,815 of an earlier job), and the two open remarks of round 12.
+
 | id | decision | Claude | GLM | codex | result |
 |---|---|---|---|---|---|
 | E1 | band of the ART clip: sum of the two magnitudes, as `clip_q` is called in the other ICON ports (a) / Euclidean norm as in `_split` (b) | a | b, then a | a | a |
 | D1 | water the clips create where nobody can pay: (a) two-sided form, bound recorded / (b) one-sided, loses instead / (c) other | c: two-sided form plus `water_residual` as an output | c | c, the same | c |
+| E2 | band scale of the five gust clips `MAX(0, x)`: the plain sum of the two terms, none of which is negative for ICON's tuning values, so that the sum has no kink (a) / Euclidean norm (b) | a | a | a | a |
 | F1 | under the coordinator's rule above: keep the two-sided form with `water_residual`, bound under Known limits (a) / a one-sided form that creates nothing and destroys water (b) / other (c) | a | a | a | a |
 
 In F2 to F9: keep every number of the row (a) / change (b); measured margins in brackets.
@@ -686,6 +711,20 @@ In F2 to F9: keep every number of the row (a) / change (b); measured margins in 
 | F9 | named by codex as missing from F2 to F8: 205 of 205 arrays and 7 of 7 mutants exact, 1800 s time limit of the subprocess; the lists of settings that must raise and of schemes that take the plain path (-1, 0, 9, ART without tracers); finite gradients on 9 files, float32 on 4, `jktop` 4 in the jit test | a | a | a | a |
 | F10 | ART convection on without `conv_tracer`, `conv_tracer_tend`: ValueError as in S4 (a) / leave the TypeError (b) | a | a | a | a |
 | F11 | sizes of the caller's arrays: document the precondition at rule U11 (a) / check the ART arrays only (b) / check all (c) | a | a | a | a |
+| F12 | band fixtures as in `fixtures.py` (`band_*`): four columns per switch at 0.1, 0.33, 0.6, 0.9 of a one-sided band and at -0.8, -0.3, 0.1, 0.6 of the half width of a two-sided one, all else quiet; gusts: winds 4, 5, 9 m/s, `tcm` 2e-3; humidity: `t3` +- 0.05 K at qv 3e-3, 24 vapour values 0.0128 to 0.0140 at 290 K, Exner 0.97; tracer update: 44 columns, 6 levels, 600 s, two-moment layout with detrainment and ART, `rho` 0.8, `dz` 250 m, the switch on level index 3; inversion: the exact 128 m grid (a) / change (b) | a | b: `rain_max0`, `snow_max0` miss their bands (did not hold, below) | a | a |
+| F13 | operand-order probe: NaN in 50 points of each input of `gusts`, `con_gust`, `humidity` (not `pres`) and, one per column on level index 10, in `gscp1_detrain`, `gscp3`, `art1_kstart5_partial`, `twomom_detrain_dt1` (five tendencies, qv, qc, qs, the last mass tracer, the last number tracer or, in the two cases without numbers, qv once more, both rates, one ART tracer and its tendency) (a) / change (b) | a | b: plant the last array element instead (did not hold, below) | a | a |
+| F14 | stage A fixtures as banked where they went beyond V10, W12, W13: seeds 11 to 16, 21, 22, 1000 + case number, and what review rounds 1 to 6 asked for (18 tracer-update cases instead of 14, nested layouts, 0 to 2 extra tracers, asymmetric ranges, `dt_loc` = `pdtime`/4, distinct incoming corrected rates, clearly negative numbers, a 17th exact inversion column, a 5th on the float32 limit) (a) / change (b) | a | a | a | a |
+| F15 | names and results: `IconNwpUtilPhysConfig`, `ICON_NWP_UTIL_PHYS_HARD_LIMIT`, `IconPhytendSetup`, `IconConvPrecip`, one `set_qn(cfg, species, q)`, `rel_hum_ifs(..., clip=False)`, `inversion_level_weights`; `tracer_add_phytend` returns `(tracer, precip, conv_tracer, water_residual)`, the last in kg/m2/s, positive = created; contract "conserves: none" (a) / change (b) | a | a | a | a |
+
+GLM's two dissents in this batch, measured before they were counted:
+- F12: "the deficit of `rain_max0` and `snow_max0` is `rho` times smaller than the rate it is held against, so the columns sit 25 %
+  off, outside the band". Did NOT hold: `ddt_tracer_pconv` is a tendency of the partial density (kg/m3/s, :621), no `rho` enters.
+  The recorded gaps of these eight columns are those of columns at -0.79, -0.30, 0.10 and 0.59 of the half width: rain 1.87e-8,
+  2.18e-7, 3.59e-7, 7.35e-8 kg/m2/s, snow half of that, equal to `(W/2 - |x|)^2 / (2 W)` in all seven digits compared.
+- F13: "`ininact` is never the last number tracer; a swapped MAX of the last clip escapes the probe". Did NOT hold: ICON's numbers
+  are `iqni .. ininact` (:770), what follows is never touched by the routine, and the swapped MAX of the last clip is
+  noticed by 3 of the 4 tracer-update files (job 11938873, line 455). True: in the two cases without numbers the plant falls on qv
+  a second time; the row says so now.
 
 ## Stage C: smooth default
 
@@ -775,8 +814,9 @@ What the smoothing does to invariants:
 
 ## Choices
 
-VOTED: every row of the vote tables above (V1-V11, W1-W14, X1-X3, A1-A10, B1-B7, T1, S1-S6, D1, E1, F1-F11). Most numbers of
-F2 to F9 were in the tests before they were voted on; the votes ratified them unchanged. Prescribed by the house rules
+VOTED: every row of the vote tables above (V1-V11, W1-W14, X1-X3, A1-A10, B1-B7, T1, S1-S6, D1, E1, E2, F1-F15). Most numbers of
+F2 to F9 were in the tests, and the choices of E2 and F12 to F15 in the module, the fixtures and the probe, before they were
+voted on; the votes ratified them unchanged. Prescribed by the house rules
 (CLAUDE.md RULE 5, port brief): the gap tolerances, the relative width 0.01, `check_grads` at the default. UNASKED: none
 known.
 
@@ -784,8 +824,9 @@ known.
 
 1. `apply_ls_forc_nudge_qv` (src/atm_phy_les/mo_ls_forcing.f90:1373-1432): `tracer_add_phytend`
    calls it when `is_ls_forcing` (single-column / LES large-scale forcing with humidity nudging,
-   default .FALSE.). It is in another file, outside this scheme, and is compiled out of reach in
-   the oracle. Leaving it out is a scope decision.
+   default .FALSE.). It is in another file, outside this scheme. The oracle compiles the conditional call, but
+   `is_ls_forcing` stays .FALSE. and the called routine is a stub that aborts, so it never runs. Leaving it out is
+   a scope decision.
 2. The `-fdefault-real-8` control is bitwise everywhere EXCEPT at two default-REAL sites of the
    Fortran (U1 `lapse_lim`, U2 the `1e-10` of `set_qni`), where it must and does differ. The port
    matches ICON as built (float32 values at those two sites). If the promoted behaviour were
@@ -808,7 +849,8 @@ known.
 
 ## HANDOFF
 
-Stages A to D are complete; next is stage E (independent audit), then the coordinator merges. The final verdicts, with the
+Stages A to D are complete. The independent audit (stage E) of fc53c00440 found gaps in the records only; they are closed ("Stage D",
+last section). Next: the audit's second look, then the coordinator merges. The final verdicts, with the
 commit they were given on, are in `icon_port_jobs/scope2/nwp_util_phys/verdicts.txt`; a commit cannot name its own review.
 
 - Branch `feat/icon2-nwp_util_phys`, pushed. Edit tree `/burg-archive/glab/users/pg2328/_icon2_nwp_util_phys_edit`,
@@ -828,7 +870,7 @@ commit they were given on, are in `icon_port_jobs/scope2/nwp_util_phys/verdicts.
   change of a smooth form: `smooth_gaps.py <banked> <out.json>`.
 - Proof (`verify.sh` in the log directory submits the whole set, `verdicts.txt` lists the jobs of the final commit):
   - port against ICON: 205 of 205 arrays bitwise, eager and jit; 7 of 7 mutants of the comparison;
-  - both test files pass; tree mutants, one edited site each, all caught by the test named for them: 19 of the booked
+  - both test files pass, also with numpy's AVX-512 loops off (`../nocpu.sbatch`); tree mutants, one edited site each, all caught by the test named for them: 19 of the booked
     clip, the last clip and the residual (11933986, script `mutants4.py`); stage C: 14 other sites (11932633) and the
     gradient path of `rel_hum` (11932863);
   - contracts, param specs, inline coefficients, private imports, dispatch, strict validation 865 passed; constants 7315

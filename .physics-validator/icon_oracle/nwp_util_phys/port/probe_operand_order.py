@@ -2,11 +2,13 @@
 
     python probe_operand_order.py <liboracle.so>        (XLA flags and x64 as for compare_port.py)
 
-On ordinary numbers the order of MAX(a, b) hardly shows (compare_port.py --sites: 2 of 16 call sites).  With a NaN
+On ordinary numbers the order of MAX(a, b) hardly shows (compare_port.py --sites: 2 call sites).  With a NaN
 it does: maxsd / minsd then return their source operand, so ``MAX(0, x)`` gives 0 or NaN depending on how gfortran
 placed the operands at that site.  One input at a time is set to NaN (a few points or one column each); the hard port
-must equal ICON's library in every output (NaN = NaN, all other numbers bit for bit), and swapping the operands of any
-call site of the port must be noticed.  NaN is used in this probe only: ICON defines no handling of it.
+must equal ICON's library in every output (NaN = NaN, all other numbers bit for bit).  Then the operands of one call
+site of the port at a time are swapped, to list where the probe shows the order: 13 of 17.  At three gust sites either
+order gives the same result; the last one, the MIN of the snow remainder, feeds only ``water_residual``, which ICON
+does not have (RULES.md U5).  NaN is used in this probe only: ICON defines no handling of it.
 """
 import ctypes
 import importlib.util
