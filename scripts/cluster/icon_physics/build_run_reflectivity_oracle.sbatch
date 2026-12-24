@@ -13,6 +13,8 @@
 # Every ICON file is compiled unmodified.  Builds (gfortran 10.2):
 #   oracle : -O0 -ffp-contract=off
 #   cov    : oracle flags + --coverage                                   -> must be bitwise equal to oracle
+#   init   : oracle flags + every local variable preset (signalling NaN, -99999, .TRUE.) -> must be bitwise equal to
+#            oracle: no result depends on uninitialised memory
 #   r8     : oracle flags + -fdefault-real-8 -fdefault-double-8          -> must differ exactly in the arrays tagged sp
 #   r8k    : r8 flags; in a copy of mo_2mom_mcrph_main.f90 the literal 0.333333 on 7 lines of the particle table
 #            carries an explicit kind 4 -> must be bitwise equal to oracle: the literal list is complete for what
@@ -49,6 +51,7 @@ export LD_LIBRARY_PATH=$GCC/lib64:${LD_LIBRARY_PATH:-}
 export PYTHONDONTWRITEBYTECODE=1
 CMAKE=/burg/opt/anaconda3-2020.11/anaconda3/bin/cmake
 FLAGS_ORACLE="-O0 -ffp-contract=off"
+FLAGS_INIT="-O0 -ffp-contract=off -finit-real=snan -finit-integer=-99999 -finit-logical=true -finit-derived"
 FLAGS_R8="-O0 -ffp-contract=off -fdefault-real-8 -fdefault-double-8"
 OUT=$B/out/oracle_${SLURM_JOB_ID:-manual}
 
@@ -120,38 +123,56 @@ build() {  # build <name> <flags> <two-moment main source>
 pids=()
 build oracle "$FLAGS_ORACLE" "$ICON/$MAINF" > "$OUT/build_oracle.log" 2>&1 & pids+=($!)
 build cov "$FLAGS_ORACLE --coverage" "$ICON/$MAINF" > "$OUT/build_cov.log" 2>&1 & pids+=($!)
+build init "$FLAGS_INIT" "$ICON/$MAINF" > "$OUT/build_init.log" 2>&1 & pids+=($!)
 build r8 "$FLAGS_R8" "$ICON/$MAINF" > "$OUT/build_r8.log" 2>&1 & pids+=($!)
 build r8k "$FLAGS_R8" "$SRC_K" > "$OUT/build_r8k.log" 2>&1 & pids+=($!)
 bad=0; for p in "${pids[@]}"; do wait "$p" || bad=1; done
-tail -n 1 "$OUT"/build_{oracle,cov,r8,r8k}.log
+tail -n 1 "$OUT"/build_{oracle,cov,init,r8,r8k}.log
 [ "$bad" = 0 ] || { grep -hE -A4 "Error" "$OUT"/build_*.log | head -40; echo "ORACLE_JOB_FAILED build $OUT"; exit 1; }
 
 # --- fixtures and controls ---------------------------------------------------------------------------
 run() { $PY "$PV/run_oracle.py" "$@"; }
-for n in oracle cov r8 r8k; do
+for n in oracle cov init r8 r8k; do
   if run fixtures "$OUT/build_$n/liboracle.so" "$OUT/fix_$n" > "$OUT/fix_$n.log" 2>&1; then :; else fail "fixtures $n"; tail -20 "$OUT/fix_$n.log"; fi
 done
 grep -E '^RESULT|^  reach' "$OUT/fix_oracle.log" || true
 run compare "$OUT/fix_oracle" "$OUT/fix_cov" 2>&1 | tee "$OUT/compare_cov.log" || fail "oracle vs cov"
+run compare "$OUT/fix_oracle" "$OUT/fix_init" 2>&1 | tee "$OUT/compare_init.log" || fail "oracle vs init"
 run compare "$OUT/fix_oracle" "$OUT/fix_r8k" 2>&1 | tee "$OUT/compare_r8k.log" || fail "oracle vs r8k"
 run compare --sp "$OUT/fix_oracle" "$OUT/fix_r8" 2>&1 | tee "$OUT/compare_r8.log" || fail "oracle vs r8 (sp set)"
 rc=0; run compare "$OUT/fix_oracle" "$OUT/fix_r8" > "$OUT/control_plain.log" 2>&1 || rc=$?
 if [ "$rc" = 1 ] && tail -1 "$OUT/control_plain.log" | grep -q -- '-> NOT BITWISE$'; then
   echo "RESULT control: the bitwise comparison rejects oracle vs r8 ($(tail -1 "$OUT/control_plain.log" | sed 's/.*: //'))"
 else fail "control: the bitwise comparison did not reject the r8 build with a verdict (rc=$rc)"; fi
+command cp -r "$OUT/fix_r8" "$OUT/fix_planted"     # planted failure: one array of the r8 run stored in single precision
+$PY - "$OUT/fix_planted/t4_mix.npz" <<'PYEOF'
+import sys
+import numpy as np
+z = dict(np.load(sys.argv[1]))
+z["out_z"] = z["out_z"].astype(np.float32)
+np.savez_compressed(sys.argv[1], **z)
+PYEOF
+rc=0; run compare --sp "$OUT/fix_oracle" "$OUT/fix_planted" > "$OUT/control_sp.log" 2>&1 || rc=$?
+if [ "$rc" = 1 ] && tail -1 "$OUT/control_sp.log" | grep -q 'STRUCTURE OR INPUT MISMATCH.*-> SP SET MISMATCH'; then
+  echo "RESULT control: the sp gate rejects a changed dtype"
+else fail "control: the sp gate did not reject a changed dtype (rc=$rc)"; fi
 run abort "$OUT/build_oracle/liboracle.so" "$OUT/bank/abort_cases.txt" || fail "abort arms"
 run abort "$OUT/build_cov/liboracle.so" "$OUT/abort_cov.txt" > "$OUT/abort_cov.log" 2>&1 || fail "abort arms, cov build"
 if [ "${FIRST_BANK:-}" = 1 ]; then
-  echo "RESULT banked: FIRST_BANK=1, this run makes a new bank and is not compared with the committed one"
+  echo "RESULT banked: FIRST_BANK=1, this run makes a new bank; any difference from the committed one is only listed:"
+  [ ! -d "$PV/banked/fixtures" ] || run compare "$OUT/fix_oracle" "$PV/banked/fixtures" 2>&1 | tail -5 || true
 elif [ -d "$PV/banked/fixtures" ]; then   # the banked outputs must not move
   run compare "$OUT/fix_oracle" "$PV/banked/fixtures" 2>&1 | tee "$OUT/compare_banked.log" || fail "banked fixtures moved"
   M=$PV/banked/manifest.txt               # and its manifest must describe them and this oracle
-  (cd "$PV/banked" && grep -E '^[0-9a-f]{64}  fixtures/' manifest.txt | sha256sum -c --quiet) \
-    && [ "$(grep -cE '^[0-9a-f]{64}  fixtures/' "$M")" = "$(ls "$PV/banked/fixtures" | wc -l)" ] \
+  H='^[0-9a-f]{64}  '
+  (cd "$PV/banked" && grep -E "${H}fixtures/" manifest.txt | sha256sum -c --quiet) \
+    && [ "$(grep -E "${H}fixtures/" "$M" | cut -c67- | sort)" = "$(cd "$PV/banked" && ls fixtures/* | sort)" ] \
+    && (cd "$WT" && grep -E "${H}(\.physics-validator|scripts)/" "$M" | sha256sum -c --quiet) \
+    && [ "$(grep -cE "${H}(\.physics-validator|scripts)/" "$M")" = 5 ] \
     && grep -qx "icon_sha $ICON_SHA" "$M" && grep -qx "scheme_file_sha256 $MODF_SHA256" "$M" \
     && grep -qx "particle_table_file_sha256 $MAINF_SHA256" "$M" \
     && grep -qx "lib_oracle $(sha "$OUT/build_oracle/liboracle.so")" "$M" \
-    && echo "RESULT banked manifest: fixture hashes, ICON files and oracle library sha256 agree with this run" \
+    && echo "RESULT banked manifest: fixture, harness, ICON file and oracle library hashes agree with this run" \
     || fail "banked manifest does not describe the banked files or this oracle library"
 else
   fail "no banked fixtures in this commit (use FIRST_BANK=1 for a banking run)"
@@ -163,6 +184,9 @@ OBJN=mo_opt_nwp_reflectivity
    && command cp -f $OBJN.f90.gcov "$OUT/") || fail "gcov"
 run coverage "$OUT/$OBJN.f90.gcov" "$SCHEME" > "$OUT/bank/coverage.txt" || fail "coverage"
 grep '^RESULT' "$OUT/bank/coverage.txt"
+: > "$OUT/empty.gcov"; rc=0; run coverage "$OUT/empty.gcov" "$SCHEME" > "$OUT/control_coverage.log" 2>&1 || rc=$?
+if [ "$rc" = 1 ] && grep -q -- '-> NO COVERAGE DATA$' "$OUT/control_coverage.log"; then echo "RESULT control: an empty gcov file is rejected"
+else fail "control: an empty gcov file was not rejected (rc=$rc)"; fi
 OBJ=$OUT/build_oracle/obj/$OBJN.o
 { echo "# gfortran 10.2 -O0 oracle object: every maxsd/minsd with the 6 preceding lines."
   echo "# AT&T 'maxsd src,dst' = (dst > src) ? dst : src; 'minsd src,dst' = (dst < src) ? dst : src."
@@ -196,16 +220,17 @@ command cp -f "$OUT"/fix_oracle/*.npz "$OUT/fix_oracle/meta.json" "$OUT/bank/fix
   echo "scheme_file_sha256 $MODF_SHA256"; echo "particle_table_file_sha256 $MAINF_SHA256"
   $FC --version | head -1
   echo "fortran-support $FS_SHA"; echo "iconmath $IM_SHA"
-  echo "flags_oracle $FLAGS_ORACLE"; echo "flags_cov $FLAGS_ORACLE --coverage"; echo "flags_r8 $FLAGS_R8"
+  echo "flags_oracle $FLAGS_ORACLE"; echo "flags_cov $FLAGS_ORACLE --coverage"; echo "flags_init $FLAGS_INIT"; echo "flags_r8 $FLAGS_R8"
   echo "glibc $(ldd --version | head -1)"
   echo "libgfortran $(ldd "$OUT/build_oracle/liboracle.so" | awk '/libgfortran/ {print $3}')"
   echo "cpu $(lscpu | grep 'Model name' | sed 's/.*: *//') node $(hostname) job ${SLURM_JOB_ID:-manual}"
   $PY -c 'import sys, numpy; print("python", sys.version.split()[0], "numpy", numpy.__version__)'
-  for n in oracle cov r8 r8k; do echo "lib_$n $(sha "$OUT/build_$n/liboracle.so")"; done
+  for n in oracle cov init r8 r8k; do echo "lib_$n $(sha "$OUT/build_$n/liboracle.so")"; done
   (cd "$WT" && sha256sum .physics-validator/icon_oracle/$KEY/{oracle_wrapper.f90,fixtures.py,run_oracle.py} \
      .physics-validator/icon_oracle/sb2m/stubs.f90 scripts/cluster/icon_physics/build_run_reflectivity_oracle.sbatch)
   (cd "$OUT/bank" && sha256sum fixtures/*)
 } > "$OUT/bank/manifest.txt"
 echo "RESULT bank: $(du -sb "$OUT/bank" | cut -f1) bytes in $OUT/bank ($(ls "$OUT/bank/fixtures" | wc -l) fixture files)"
 if [ -s "$OUT/failures.txt" ]; then echo "ORACLE_JOB_FAILED $OUT"; exit 1; fi
+if [ "${FIRST_BANK:-}" = 1 ]; then echo "ORACLE_BANKING_RUN_DONE (committed bank not enforced) $OUT"; exit 0; fi
 echo "ORACLE_JOB_DONE $OUT"

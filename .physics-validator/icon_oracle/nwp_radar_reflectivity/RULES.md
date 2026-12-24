@@ -231,7 +231,9 @@ Next: stage B, the hard-form port.
    break RULE 4: share one helper, but changing the two existing modules needs the coordinator's agreement.
 3. Compare first the coefficients (`*_params`), then `*_single` (one species per cell), then `mix` and `edges`. Compare computed cells only
    (index ranges are in the npz: `in_jk_start`, `in_startidx1`, `in_endidx2`).
-4. Coefficients depend on igscp, mu_rain, rho_w and the two-moment configuration only: compute them on the host, not traced.
+4. The coefficients ICON caches at the first call (`mom_fac`, `z_fac_c` ... `z_fac_h`, `z_*`, `p_*`) depend on igscp, mu_rain, rho_w and the
+   two-moment configuration only: compute them on the host, not traced. The dry-ice factor `z_fac_ice_dry` is not one of them: it is
+   recomputed at every call from rho_w, rho_ice, K_ice and K_w.
 5. `rho_ice`, `K_w`, `K_ice`, `T_melt`, the threshold and rho_w are arguments of the ICON routines; the caller's values are listed under Scope.
 
 Open votes: none. OPEN FOR COORDINATOR:
