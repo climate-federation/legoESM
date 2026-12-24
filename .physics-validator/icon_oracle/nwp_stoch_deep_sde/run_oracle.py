@@ -3,6 +3,7 @@ scripts/cluster/icon_physics/build_run_stoch_deep_oracle.sbatch).
 
   fixtures LIB OUT_DIR            run every case of fixtures.py; bank inputs as passed (in_*) and results (out_*)
   replay LIB FIX_DIR OUT_DIR      rerun the deep_* cases of FIX_DIR with the banked uniforms in place of the generator
+  planted LIB FIX_DIR             control of the replay: one changed uniform must change the flux of its own cell only
   compare DIR_A DIR_B [--sp] [--only PREFIX]
                                   bitwise comparison of every array; file sets, keys and inputs must agree.  With --sp
                                   the outputs that differ must be exactly those tagged sp in fixtures.py
@@ -65,11 +66,13 @@ class Oracle:
                              inp["lseed"], inp["cell_area"], u, *(out[k] for k in DEEP_OUT), x3d)
         if not all(same(v, before[k]) for k, v in (inp | {"u": u}).items()) or not (x3d[..., :2] == fx.SENT).all():
             raise AssertionError("an INTENT(IN) argument or the unused part of extra_3d changed")
-        if lx3d:
-            return out | {"x3d": x3d[..., 2].copy()}
-        if not (x3d == fx.SENT).all():
+        if not lx3d and not (x3d == fx.SENT).all():
             raise AssertionError("diagnostics written although luse3d is .FALSE.")
-        return out
+        undefined = kw["ktype"] != 1                 # INTENT(OUT) and never set there or outside the range: filler
+        undefined[:kw["kidia"] - 1] = undefined[kw["kfdia"]:] = True
+        for k in ("mfp", "clnum"):
+            out[k][undefined] = fx.SENT
+        return out | ({"x3d": x3d[..., 2].copy()} if lx3d else {})
 
     def rng(self, kw):
         s0, s1, u = (np.full(m, fx.SENT, order="F") for m in (5120, 5120, (kw["n1"], kw["n2"])))
@@ -133,9 +136,6 @@ def cmd_fixtures(lib, out_dir):
         plain = o.deep(kw, lx3d=0)
         skip = np.ones(len(kt), bool)
         skip[s] = False
-        for r in (out, plain):                       # INTENT(OUT) and never set there: undefined, stored as the filler
-            for k in ("mfp", "clnum"):
-                r[k][skip | (kt != 1)] = fx.SENT
         ok = all(same(plain[k], out[k]) for k in DEEP_OUT)
         ok &= all(same(out[k][skip], np.asarray(kw[k])[skip]) for k in ("pclnum", "pclmf")) and bool((out["x3d"][skip] == fx.SENT).all())
         # RULES.md G4: with deaths < 0 after the cap ICON reads births + 100 uniforms but has generated fewer; the rest is left
@@ -238,6 +238,26 @@ def cmd_replay(lib, fix_dir, out_dir):
     return 0
 
 
+def cmd_planted(lib, fix_dir):
+    o, good = Oracle(lib, replay=True), True
+    # the first flux draw of a cell: k = 101 for births, k = 101 + births (births < 0 after the cap) for deaths
+    for name, pick in (("deep_mixed", lambda b, d: int(np.argmax(b))), ("deep_large", lambda b, d: int(np.flatnonzero((b < 0) & (d > 0))[0]))):
+        z = np.load(fix_dir / f"{name}.npz")
+        kw = {k[3:]: z[k] if z[k].ndim else z[k].item() for k in z.files if k.startswith("in_")}
+        births, deaths = z["out_x3d"][:, 2:4].T
+        i = pick(births, deaths)
+        first, changed = int(100 + min(births[i], 0)), []
+        for k in (first, first - 1):                 # 0-based index of that draw, and the element before it
+            u = kw["u"].copy()
+            u[i, k] = u[i, k] * 0.5
+            changed.append(np.flatnonzero(o.deep(kw, u=u)["pclmf"] != z["out_pclmf"]).tolist())
+        ok = changed == [[i], []]
+        good &= ok
+        print(f"RESULT control {name}: births {births[i]:.0f}, deaths {deaths[i]:.0f} in cell {i}: uniform {first + 1} halved changes the flux of"
+              f" cells {changed[0]}, uniform {first} halved of cells {changed[1]}: {'AS EXPECTED' if ok else 'WRONG'}")
+    return 0 if good else 1
+
+
 def cmd_compare(a, b, sp, only):
     na, nb = (sorted(f.name for f in d.glob(f"{only}*.npz")) for d in (a, b))
     text, text_b = ((d / "meta.json").read_text() for d in (a, b))
@@ -303,7 +323,7 @@ def cmd_coverage(gcov_dir, scheme):
 def main():
     ap = argparse.ArgumentParser()
     sp = ap.add_subparsers(dest="cmd", required=True)
-    for cmd, names in (("fixtures", "lib out"), ("replay", "lib fix out"), ("compare", "a b"), ("coverage", "gcov scheme")):
+    for cmd, names in (("fixtures", "lib out"), ("replay", "lib fix out"), ("planted", "lib fix"), ("compare", "a b"), ("coverage", "gcov scheme")):
         s = sp.add_parser(cmd)
         for n in names.split():
             s.add_argument(n, type=Path)
@@ -315,6 +335,8 @@ def main():
         return cmd_fixtures(a.lib, a.out)
     if a.cmd == "replay":
         return cmd_replay(a.lib, a.fix, a.out)
+    if a.cmd == "planted":
+        return cmd_planted(a.lib, a.fix)
     if a.cmd == "compare":
         return cmd_compare(a.a, a.b, a.sp, a.only)
     return cmd_coverage(a.gcov, a.scheme)

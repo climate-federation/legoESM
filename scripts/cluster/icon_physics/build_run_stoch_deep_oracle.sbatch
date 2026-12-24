@@ -112,20 +112,7 @@ rc=0; run compare "$OUT/fix_oracle" "$OUT/fix_r8" > "$OUT/control_plain.log" 2>&
 if [ "$rc" = 1 ] && tail -1 "$OUT/control_plain.log" | grep -q -- '-> NOT BITWISE$'; then
   echo "RESULT control: the bitwise comparison rejects oracle vs r8 ($(tail -1 "$OUT/control_plain.log" | sed 's/.*: //'))"
 else fail "control: the bitwise comparison did not reject the r8 build with a verdict (rc=$rc)"; fi
-command cp -r "$OUT/fix_oracle" "$OUT/fix_planted"        # planted failure: one uniform of the bank moved by one double
-$PY - "$OUT/fix_planted/deep_mixed.npz" <<'PYEOF'
-import sys
-import numpy as np
-z = dict(np.load(sys.argv[1]))
-i = int(np.argmax(z["out_x3d"][:, 2]))                     # the column with most births; its first flux draw
-z["in_u"][i, 100] = np.nextafter(z["in_u"][i, 100], 1.0) + 1e-12
-np.savez_compressed(sys.argv[1], **z)
-PYEOF
-rc=0; { run replay "$OUT/build_replay/liboracle.so" "$OUT/fix_planted" "$OUT/fix_planted_out" \
-        && run compare --only deep_ "$OUT/fix_planted" "$OUT/fix_planted_out"; } > "$OUT/control_replay.log" 2>&1 || rc=$?
-if [ "$rc" = 1 ] && grep -q 'deep_mixed out_pclmf: NOT bitwise (1 of' "$OUT/control_replay.log"; then
-  echo "RESULT control: one changed uniform changes the replayed flux of that one column"
-else fail "control: a changed uniform went unnoticed (rc=$rc)"; fi
+run planted "$OUT/build_replay/liboracle.so" "$OUT/fix_oracle" 2>&1 | grep -v 'Warning! The limit' || fail "control: planted uniforms"
 
 # --- coverage, MIN/MAX operand order, run-time libm calls, expression trees ------------------------------
 (cd "$OUT/build_cov/obj" && for f in mo_stoch_deep cloud_random_numbers mo_random_util; do $GCC/bin/gcov -b -c -o . $f.o; done \

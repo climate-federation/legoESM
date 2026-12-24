@@ -7,7 +7,7 @@ Scheme key `nwp_stoch_deep_sde`. Source: ICON release-2026.10-public, commit 7de
 What it does. The Tiedtke-Bechtold scheme computes one bulk cloud-base mass flux per cell for deep convection. This closure replaces it with
 the flux of a random ensemble of clouds. Two numbers per cell are carried from step to step: the cloud number per m2 and the
 ensemble mass flux. In a step, new clouds are drawn from a Poisson distribution with mean (bulk flux x area) / (2e7 kg/s x 2700 s) x dt, dying clouds from one with
-mean (cloud number) / 2700 s x dt, and each cloud's mass flux from an exponential distribution. ICON has it off by default (`lstoch_deep = .FALSE.`) and
+mean (number x area) / 2700 s x dt, and each cloud's mass flux from an exponential distribution. ICON has it off by default (`lstoch_deep = .FALSE.`) and
 refuses it on GPUs.
 
 Status: stage A done (compiled oracle, fixtures, controls, coverage). No JAX code yet. Nothing in the repository calls or uses these files.
@@ -42,7 +42,8 @@ gfortran 10.2.0, `-O0 -ffp-contract=off`, glibc 2.28. The three files are compil
 `deep_mean_mf` = 2e7 kg/s and `deep_mean_tau` = 2700 s are set by ICON's own `sucumf(..., lstoch_deep=.TRUE., ...)`.
 
 **Random numbers.** Element k of the generator's stream depends only on the seed and on k (checked for lengths 1, 100, 137, 5119, 5120), so the scheme's random input is one array
-u(cell, k), k = 1 ... 5120: u(1) decides the births, u(50) the deaths, u(101), u(102), ... are the mass fluxes of the born, then of the dying clouds. The oracle
+u(cell, k), k = 1 ... 5120: u(1) decides the births, u(50) the deaths, u(101) ... u(100 + births) are the mass fluxes of the born clouds and u(101 + births) ... u(100 + births + deaths)
+those of the dying ones. This holds with a negative number of births too (after the cap): the deaths then start before u(101). The oracle
 records this array from the Fortran generator and banks it with every case, as far as the case reads it.
 
 ## Fixtures
@@ -50,7 +51,8 @@ records this array from the Fortran generator and banks it with every case, as f
 `banked/fixtures/*.npz` (`in_*` as passed, `out_*` as returned) and `meta.json` (constants, scheme parameters per case, outputs that depend on the single-precision literal). 35 cases, 123 output
 arrays, 2.07 MB banked in total. `out_x3d` holds ICON's nine extra diagnostics (birth mean, number of clouds, births, deaths, ensemble flux, born flux, dying flux, mean flux per
 cloud, death mean), which ICON writes for `luse3d = .TRUE.`; every call is repeated without them, as ICON makes it, and must give the same results.
--999 marks output that ICON leaves undefined: `mfp` and `clnum` where the cell is not deep, uniforms beyond the generated ones.
+-999 marks output that ICON leaves undefined: `mfp` and `clnum` where the cell is not deep or outside the range, uniforms beyond the generated ones. The nine diagnostics are defined for every cell in the range (:271-279 deep,
+:342-350 not deep).
 
 | case | content |
 |---|---|
@@ -63,7 +65,7 @@ cloud, death mean), which ICON writes for `luse3d = .TRUE.`; every call is repea
 | deep_few_deaths (6) | capped births with almost no deaths, see G4 |
 | deep_seeds (12), deep_dt0 (8), deep_subrange (24), deep_other_params (32) | special seeds (0, +-1, +-(2^31-1), 2^24+1, ...); dt = 0; only cells 5 to 19 computed; 1.3e7 kg/s, 3600 s and dt 900 s |
 | rng_* (20) | generator state after `initialize` and after the last call, and the uniforms: ten seeds with three calls, three seeds at full length, no optional arguments, fewer and more streams than array elements for the 1-D, 2-D and masked routine |
-| poisson_grid | 24 means (0, 5e-324, ..., 300 and both neighbours, ..., 12000, -0.1) x 64 uniforms including 0 and 1 - 2^-53 |
+| poisson_grid | 25 means (0, 5e-324, ..., 300 and both neighbours, ..., 12000, -0.1, -0.95) x 64 uniforms including 0 and 1 - 2^-53 |
 | poisson_ties | 35 uniforms at which the count changes, found by bisection over the doubles with the compiled routine, with both neighbours |
 | poisson_sweep | 2000 log-uniform means from 1e-6 to 12000 through the scalar version |
 
@@ -78,7 +80,7 @@ Job @JOB@ (log `/burg-archive/glab/users/pg2328/_icon2_build/nwp_stoch_deep_sde/
 | r8 build: `-fdefault-real-8` | `120/123 output arrays bitwise equal; 3 differ, exactly the declared single-precision set -> SP SET MATCHES`: flux, `mfp` and diagnostics of `deep_literal` |
 | r8k build: the same flags, `.9_4` on lines 113 and 191 of a copy (`banked/literal_r8k.txt`) | `123/123 ... -> BITWISE`: that literal explains every difference the fixtures can show |
 | replay build: the generator module replaced by `replay_rng.f90`, which hands out the banked uniforms | `60/60 output arrays bitwise equal -> BITWISE` over the 12 deep cases: the scheme sees the generator only through u |
-| planted failures | `the bitwise comparison rejects oracle vs r8`; `one changed uniform changes the replayed flux of that one column` |
+| planted failures | `the bitwise comparison rejects oracle vs r8`; in the replay build a halved u(101) of one cell of `deep_mixed`, and a halved u(98) of a cell of `deep_large` with -3 births, change the flux of that cell only, and a halved u(100) or u(97) changes nothing |
 | time sequence | `30 steps one after another vs all columns in one call: BITWISE` |
 | cap | drawn counts (2511, 2510), (4971, 50), (50, 4971), (5070, 5070) leave (2510, 2509), (4970, 49), (49, 4970), (-50, -50), `AS THE FORMULA OF :213-219` (recomputed in Python) |
 | Poisson draws | for the 677 means above 5 of `poisson_sweep`, (count - mean) / sqrt(mean) has mean +0.028 and standard deviation 1.003 (expected 0 +- 0.038 and 1) |
@@ -90,9 +92,9 @@ A normal run also requires the committed bank: fixtures bitwise, the four listin
 
 | id | condition | outside it |
 |---|---|---|
-| G1 | the mean of a Poisson draw is a number above -0.95 | NaN: endless loop (:258-277). At or below -0.95 `INT(20*(mu+1))` is 0 and element 1 of the table is written out of bounds. The closure gives means >= 0; a negative cloud number is clipped at the end of every call |
+| G1 | the mean of a Poisson draw is finite and the table size `INT(20*(mean + 1))` is at least 1 and fits a 4-byte integer: -0.95 <= mean < 1.07e8 | below -0.95 element 1 of the table is written out of bounds (:219, :266); from 1.07e8 on, for infinity and for NaN the size itself is undefined (:219). ICON's bulk flux and stored state are not negative (the state is clipped at the end of every call), so its means are >= 0; `deep_edges` holds -0.5 clouds (mean -1.9e-4), `poisson_grid` the means -0.1 and -0.95 |
 | G2 | the seed is not -2^31 | `ABS` overflows |
-| G3 | double precision | the MINSTD state needs integers up to 1e14; single precision cannot hold them |
+| G3 | double precision, at most 5120 streams | the MINSTD state needs integers up to 1e14, which single precision cannot hold; `initialize` with more than 5120 streams writes beyond its state array (:142-146), whatever the size of the output |
 | G4 | capped births with few deaths: births + 100 uniforms are read | **ICON defect.** After the cap (:213-219) the count of deaths can be negative (0 deaths always become -1 or less). ICON then generates births + deaths + 100 uniforms, fewer than the births + 100 it reads (:223-236); the last ones are left over from the cell before, or are uninitialised memory. The same cell behind three different cells gives three results (0.0098518, 0.0098642, 0.0098562 kg/m2/s). Banked only behind a cell with the same seed, where the left-over numbers are the cell's own stream; a port with the complete array u gives that result for every order of cells. It needs more than 5020 births and deaths in one cell and step |
 
 Source facts that are easy to misread:
@@ -119,8 +121,8 @@ The trees are in `/burg-archive/glab/users/pg2328/_icon2_build/nwp_stoch_deep_sd
 | T8 | rates (:119-123, :141-145, :172, :177) | | births: `((mfb*area) / (mean_mf*tau)) * dt`; deaths: `((number*area) / tau) * dt`; `mean_m = (flux*area) / max(number*area, 1e-10)` |
 | T9 | `eps = .9*rdxy` (:113, :191) | | `rdxy * 0.8999999761581421`: the literal is single precision. The only literal that matters (control r8k) |
 | T10 | no clouds yet (:124-137) | | `number < eps .and. flux == 0`: number = mfb/mean_mf, flux = mfb, for the death rate and mean_m only |
-| T11 | cap at 5120 uniforms (:207-219) | counts below 2^24 | `e = total/5120 - 1`; `n = n - ceil((n + 50)*e)`, `n + 50` in single precision (exact); counts can become negative and are used as such |
-| T12 | flux of each cloud (:226-245) | G4 | one by one in the order of k, births first: `flux = flux - (log(1 - u(k))*mean_mf)*rdxy`, then `flux = flux + (log(1 - u(k))*mean_m)*rdxy`; the two diagnostics are summed separately from 0 |
+| T11 | cap at 5120 uniforms (:207-219) | counts below 2^24 | if `total = births + deaths + 100 > 5120`: `e = total/5120 - 1`; `n = n - ceil((n + 50)*e)` for each of the two, `n + 50` in single precision (exact); counts can become negative and are used as such |
+| T12 | flux of each cloud (:226-245) | G4 | births k = 101 ... 100 + births, deaths k = 101 + births ... 100 + births + deaths, also when births < 0; one by one in this order: `flux = flux - (log(1 - u(k))*mean_mf)*rdxy`, then `flux = flux + (log(1 - u(k))*mean_m)*rdxy`; the two diagnostics are summed separately from 0 |
 | T13 | cloud number (:249) | counts below 2^24 | `number + (n_births - n_deaths)*rdxy`, the difference passes through single precision (exact) |
 | T14 | clips (:250-260, :314-321) | no NaN | flux and number `max(x, 0)`; flux = 0 where `number <= eps`. All six `MAX` sites: `banked/minmax_sites.txt`; `max(x, 0)` is `0 > x ? 0 : x`, so -0.0 stays -0.0 |
 | T15 | diagnostics (:263-267) | deep cells | `mfp = flux`; `clnum = number*area`, 0 below 0.1 |
@@ -155,7 +157,14 @@ Stage A design (prompts `voteA_codex.md`, `voteA_glm.md` and answers in `/burg-a
 | A12 `mfp`, `clnum` of cells that are not deep: preset to -999, checked, banked | A | A | the preset is no ICON requirement: store a filler | A; the harness writes the filler itself after the call and claims nothing about the compiler |
 | A13 file names, at most about 3 MB | A | A | A | A |
 
-Amendments after these answers were put to both again with the harness check (review record, questions B1 to B4).
+Settled together with the check of the harness (prompts `reviewA_codex.md`, `reviewA_glm1.md`; codex job 11942089, answer `reviewA_codex.out`; GLM `reviewA_glm1.answer.txt`):
+
+| item | Claude | GLM | codex | result |
+|---|---|---|---|---|
+| B1 capped births with few deaths only behind a cell with the same seed that generated enough uniforms; the harness refuses any other | A | A | A | A |
+| B2 undefined output is overwritten with -999 after the call | A | A | A, in every path of the harness | A, done inside the call itself |
+| B3 settings: numpy seeds 101 to 110; dt 600 s, 1 s, 900 s, 0; numbers of cells as in the table; ties at the quantiles 1e-4, 0.1, 0.5, 0.9, 0.9999 of seven means; `deep_cap` takes the middle one of the means on a grid of 2401 points within 6 sqrt(n) that give the wanted count; planted change of a uniform (then 1e-12) | A | A | A, plus the exact bound of G1 and a check of the first index read with negative births | A plus both; the planted change is now a factor 0.5, so that it cannot be lost in rounding |
+| B4 `-fcheck=bounds` together with the preset locals; r8 is `-fdefault-real-8` alone | A | A | A | A |
 
 ## Review record
 
