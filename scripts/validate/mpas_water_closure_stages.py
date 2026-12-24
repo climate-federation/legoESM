@@ -73,7 +73,7 @@ area = jnp.asarray(model.mesh.areaCell).reshape(-1)
 area_np = np.asarray(area)
 print(f"INSTR area_sum/4piR2-1 = {area_np.sum() / (4 * np.pi * constants.R_earth ** 2) - 1:.3e}"
       f"  nCells {area_np.size}")
-WATER = C.WATER_MASS_SPECIES
+WATER = atm._water_mass_names()   # q_v + the scheme's condensate mass
 
 
 def _water(tracers, dp):
@@ -89,7 +89,8 @@ def W_of(state):
 
 
 def Md_of(state):
-    ps_dry = C.dry_surface_pressure(state.p_s.data, state.tracers, sig)
+    ps_dry = C.dry_surface_pressure(state.p_s.data, state.tracers, sig,
+                                    water_names=WATER)
     return float(jnp.sum(ps_dry * area) / constants.g)
 
 

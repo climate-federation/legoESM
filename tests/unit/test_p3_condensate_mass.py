@@ -128,8 +128,7 @@ def test_standard_species_count_rime_as_mass(fix):
 
 
 def test_plane_and_les_refuse_p3():
-    """The plane/LES cores still count slots 1-5 as condensate mass (vote
-    2026-12-03: refuse until threaded)."""
+    """A P3 adapter still refuses a core left at the standard mass slots."""
     from legoesm.atmosphere.dynamics.les.spectral_les_moist import (
         make_les_microphysics_fn)
     from legoesm.atmosphere.physics.microphysics.config import MicrophysicsConfig

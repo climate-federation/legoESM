@@ -228,6 +228,8 @@ def energy_consistent_water_floor(tracers, T, *, condensate=None, width_rel=None
 
 
 CONDENSATE_TRACERS = ("q_c", "q_r", "q_i", "q_s", "q_g", "q_h")
+#: Standard packed indices; optional hail is located by option_tracers.
+CONDENSATE_SLOTS = (1, 2, 3, 4, 5)
 
 
 def pay_condensate_deficit_from_vapour(tracers, T, dp, *, condensate=None):

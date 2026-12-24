@@ -685,6 +685,7 @@ def plane_compressible_euler_slow_tendencies_halo(
         dw_dt = dw_dt + moisture_buoyancy_w_half(
             state.tracers.data, theta_p, height_coord,
             lambda f: _global_hmean_plane(f, layout),
+            condensate_slots=config.condensate_slots,
             hail_slot=getattr(config, "hail_slot", None),
         )
 
@@ -795,6 +796,7 @@ def plane_compressible_euler_slow_tendencies_halo(
             # moist switch and serial/MPI parity hold bit-for-bit at n_ranks==1.
             n2_sgs_h = sgs_brunt_vaisala_sq(
                 theta_total, state.tracers.data, height_coord,
+                condensate_slots=config.condensate_slots,
                 hail_slot=getattr(config, "hail_slot", None),
             )
             K_m_int = _compute_smagorinsky_K_m_plane_halo(
@@ -1314,6 +1316,7 @@ def slow_tendency_jit_split(
         b_half = moisture_buoyancy_w_half(
             state.tracers.data, state.theta_prime.data, height_coord,
             lambda f: _global_hmean_plane(f, layout),
+            condensate_slots=config.condensate_slots,
         )
         tend = tend._replace(
             dw_dt=tend.dw_dt.replace(data=tend.dw_dt.data + b_half),

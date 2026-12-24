@@ -6753,8 +6753,11 @@ class ModelDriver:
                 cam6_rhminis=getattr(self.config, "cloud_cam6_rhminis", None),
                 cam6_rhmaxis=getattr(self.config, "cloud_cam6_rhmaxis", None),
             )
+        from legoesm.atmosphere.physics.microphysics.config import (
+            condensate_mass_species)
         self.diagnostics = DiagnosticCollector(
             nlev=self.config.grid.nlev,
+            condensate_mass=condensate_mass_species(self.config.microphysics),
             sigma_full=self.sigma.sigma_full,
             vcoord=self.sigma,
             dsigma=self.sigma.dsigma,
@@ -11515,7 +11518,9 @@ class ModelDriver:
             _qfrz_e = None
             if self.state.tracers is not None:
                 for _fk in ("q_i", "q_s", "q_g", "q_h"):
-                    if _fk in self.state.tracers:
+                    # Declared condensate mass only (not P3's rime slots).
+                    if (_fk in self.state.tracers
+                            and _fk in self._water_mass_names()):
                         _fd = self.state.tracers[_fk].data
                         _qfrz_e = _fd if _qfrz_e is None else _qfrz_e + _fd
 
