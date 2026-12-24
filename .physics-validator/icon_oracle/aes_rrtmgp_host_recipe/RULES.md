@@ -199,15 +199,16 @@ Gap = max|default - hard| / max|hard| over a column (plain difference where the 
 `port/smooth_gaps.py`, job 11932358, per case, output, column and width field in
 `tests/atmosphere/icon_aes_rad_host_smooth_gaps.json` (each width alone, and all together). "Fixtures": the banked
 oracle cases, where the hard form is bitwise ICON. "Band probes": four points inside the band of every switch
-(`SWITCHES` in the script), because no fixture point lies in the band of the pressure floor, the middle of the
-`mu0` bands, the gas floors and the liquid floor; the reference there is the hard form of the port.
+(`SWITCHES` in the script), because the fixtures have no point in the bands of the gas floors and the liquid floor, and
+only points at the very edge of the bands of the pressure floor (1e-17 Pa) and of `mu0`; the reference there is the hard
+form of the port.
 
 Three tests per switch: hard limit bitwise (`test_icon_aes_rad_host.py`); recorded gap
 (`test_default_gap_per_case_and_column_is_the_recorded_one`, through `icon_gaps`); derivative at the default inside the
 band against finite differences, not zero, and different from the hard form's (`test_gradient_through_every_switch`).
 Also: value and slope continuous across both ends of every band, exact outside; the table limits hold to the last bit
 in fp64 and fp32 (samples across every limiter band, crowded at its ends). Control of these tests:
-`port/smooth_mutants.py`, 27 one-place changes of the smooth default, each must fail the test file (jobs under Evidence).
+`port/smooth_mutants.py`, 28 one-place changes of the smooth default, each must fail the test file (jobs under Evidence).
 Two smooth limits act one after the other: limits closer than their bands raise at a non-zero width (vote V51).
 
 Invariants kept by the default: pressures, temperatures and radii inside the table limits, cloud paths and gases
@@ -366,23 +367,23 @@ Logs, vote and review files: `/burg-archive/glab/users/pg2328/icon_port_jobs/sco
   scheme files are instrumented), 11922673 (first complete run, 4.78 MB of fixtures), 11922695,
   11922699 (self-check: upper droplet-radius clamp not reached -> edge value added), 11922707.
 
-Stages B, C and D, all on commit 96f815b1ab (job tree, x64; same log directory, `<name>_<job>.log`); later commits
+Stages B, C and D, all on commit 143c16c09b (job tree, x64; same log directory, `<name>_<job>.log`); later commits
 change this file only:
 
-- `cmp_11934832`: `RESULT hard port vs oracle: 1378/1379 arrays BITWISE, 1 bitwise except subnormal cells, 0 DIFFER; 156
-  arrays ICON leaves unwritten; 315 not output of a ported routine`; `cmpeager_11934833` (without jit): the same line.
+- `cmp_11935446`: `RESULT hard port vs oracle: 1378/1379 arrays BITWISE, 1 bitwise except subnormal cells, 0 DIFFER; 156
+  arrays ICON leaves unwritten; 315 not output of a ported routine`; `cmpeager_11935447` (without jit): the same line.
   The 1379 are 1354 banked arrays and 25 fluxes ICON keeps local, compared with the library's own values. The 315
   are listed by reason in `compare_port.py NOT_PORTED`.
-- `mutants_11934834` (hard form): `RESULT mutants: 24/24 caught; missed: none`.
+- `mutants_11935448` (hard form): `RESULT mutants: 24/24 caught; missed: none`.
 - `smoothmut_11933822` (smooth default, throwaway tree, commit 2e439944fd): `RESULT smooth mutants: 27/27 caught; missed: none`.
-  96f815b1ab changes one test only, the one of the table limits; `smoothmut_11935245` repeats on it the three mutants of the limits:
-  `RESULT smooth mutants: 3/3 caught; missed: none`.
-- `gaps_11934835`: `GAPS_IDENTICAL`, the gap table is the stored one byte for byte.
-- `test_11934836` (`tests/atmosphere/test_icon_aes_rad_host.py`): `7 passed`; `smooth_11934837`
+  The later commits change the samples of the limits test, the check of close pressure limits and add one mutant; the six
+  mutants of these places were run again on 143c16c09b: `smoothmut_11935455`, `RESULT smooth mutants: 6/6 caught; missed: none`.
+- `gaps_11935449`: `GAPS_IDENTICAL`, the gap table is the stored one byte for byte.
+- `test_11935450` (`tests/atmosphere/test_icon_aes_rad_host.py`): `7 passed`; `smooth_11935451`
   (`tests/atmosphere/test_icon_aes_rad_host_smooth.py`): `95 passed`.
-- Rule checks of the brief: `rulesA_11934838` (contracts, parameter spec, inline coefficients, constants, saturation):
-  `15371 passed, 4 skipped`; `rulesB_11934839`: `1 failed, 148 passed`, the failure is
-  `test_no_formula_reimpl[exner_potential_temperature]`; `rulesC_11934840` (reachability audit, parameter collector,
+- Rule checks of the brief: `rulesA_11935452` (contracts, parameter spec, inline coefficients, constants, saturation):
+  `15371 passed, 4 skipped`; `rulesB_11935453`: `1 failed, 148 passed`, the failure is
+  `test_no_formula_reimpl[exner_potential_temperature]`; `rulesC_11935454` (reachability audit, parameter collector,
   bounds, federation plan): `3 failed, 57 passed`, the failures are `test_param_collector.py`
   `test_spec_modules_matches_gate_annotated_set`, `test_seeded_values_recover_defaults`,
   `test_as_dict_respects_declared_finite_bounds`. The same four tests fail on the branch's starting point on main,
@@ -498,6 +499,19 @@ outside its band", "Limits provably stay inside", "Units/signs consistent".
 | BUG: the ice radius gate is `sw.cgt(ziwp > 0.0, ...)`, its band is not the documented one; proposed fix `sw.gt("comparison_rel_width", ziwp > 0.0, ziwp, _CCWMIN * _G_PER_KG)` | `grep -n "ziwp > 0.0"` in the module and in the text GLM was given: the code IS the proposed line; `cgt` occurs only in the path threshold | refuted, a misreading; the tests GLM expects to fail pass (`smooth_11934837`) |
 | NIT: `ratio != 0.0` is a hard branch not on the list of exceptions; with `cdnc` = 0 and a quotient path / dz below 2.2e-308 it gives the lower limit, ICON the upper | true for such numbers only | recorded above under "Not smoothed" |
 | NIT: the test that ozone modes 5 and 6 equal mode 4 cannot fail | mutant `gas_floor_hard_in_ozone_modes_5_6` fails exactly that test | refuted |
+
+GLM withdrew the BUG in its next answer (`reviewD2_glm_answer.txt`, code of 96f815b1ab: "literally my proposed fix ... No wrong
+result exists"), found "None in the code", verdict SHIP; it asked for the job numbers then missing in Evidence, filled in 637ad9d2de.
+
+Round 3 on commit 637ad9d2de, codex job 11935383 (`reviewD3_codex_answer.txt`: FIX): "Logs substantiate the comparison counts,
+identical gap table, 7 hard and 95 smooth passes, and mutant results", "No missing three-test coverage or unrecorded
+numerical decision identified".
+
+| codex finding | check | outcome |
+|---|---|---|
+| BUG: with limits `(1e-6, 2e-6)` Pa, 20 levels and fp32 the level offsets make the first upper limit negative, the check does not see it | 2e-6 - 19 x 1.2e-7 = -2.7e-7; ICON's own limits (0 to 1e6 Pa, 1 to 109663 Pa) are far from it | accepted: the check uses the narrowest interval of a level; test and mutant `level_offsets_not_in_the_check` |
+| NIT: "no fixture point lies in the band of the pressure floor" is false | `fixtures.py edge_clamp` holds 1e-17 Pa, gap 7.5e-3 of a column whose values are 1e-16 Pa | sentence corrected |
+| NIT: the module docstring says "every branch is C1" without the droplet number of exactly 0 | vote V50 | exception named |
 
 ## Votes (author / GLM / codex; majority wins; all 2026-12-23)
 
