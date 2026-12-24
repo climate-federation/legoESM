@@ -226,7 +226,7 @@ Tests (`tests/atmosphere/test_icon_pmsl_smooth.py`): the gap table per column, p
 its own width field, except the two GME columns with a warm surface below sea level, where ICON does not enter the
 outer IF and the gap must be exactly 0; `check_grads` (forward and reverse) on all band columns, a finite VJP, and a
 derivative that differs from the one with that switch hard in every band column; finite VJP and jit equal to eager
-(1e-14) on every banked column; the two overshoots.
+(1e-12, vote C10) on every banked column; the two overshoots.
 
 ## Evidence
 
@@ -288,6 +288,7 @@ directory; jax 0.9.1; "strict flags" = `--xla_cpu_max_isa=SSE4_2 --xla_disable_h
 | 11932841 | 610a8b51f7 | both test files | `52 passed` |
 | 11932842 | 610a8b51f7 | hard limit; gap table written again | `6 cases, 60 arrays, 60 BITWISE, 0 differ`; `GAPS_SAME_BYTES` (equal to the stored `icon_pmsl_smooth_gaps.json`) |
 | 11932843 | 610a8b51f7 | rule checks | `1 failed, 15526 passed, 4 skipped`; the same failure as in job 11932058 |
+| 11932932 | 98406f7661 | both test files after the last test change (vote C13); the commits after it change this file only | `52 passed` |
 
 ## UNCOVERED
 
@@ -549,7 +550,7 @@ What proves it (Evidence table, stages B and C)
 - Oracle: six banked cases, 613 columns, replayed bitwise (job 11932340).
 - Hard limit: 60 of 60 arrays bitwise, eager and jit (`port/compare_port.py`, job 11932842); five one-operation
   controls make the comparison fail.
-- Smooth default: gap table, gradients through every switch, jit against eager, overshoots (job 11932841).
+- Smooth default: gap table, gradients through every switch, jit against eager, overshoots (job 11932932).
 - Rule checks of the brief: green except `test_no_canonical_formula_reimpl[exner_potential_temperature]`, which
   also fails on the branch point (jobs 11932843, 11932419).
 
