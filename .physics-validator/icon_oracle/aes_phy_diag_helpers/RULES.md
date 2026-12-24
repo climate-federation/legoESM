@@ -100,7 +100,7 @@ Units, read from the code: `acdnc` is in m-3 (the configured numbers are in 1e6 
 not what the code computes.
 
 Audit record of the port. Each rule T1-T7 and T11 is exercised by the bitwise comparison of the
-whole routine (job 11932050 on fa57cfcbca, `RESULT port-vs-oracle (hard): 4 fixtures, ALL BITWISE`,
+whole routine (job 11932332 on fa1efe9a7c, `RESULT port-vs-oracle (hard): 4 fixtures, ALL BITWISE`,
 7680 cells). What shows that the comparison would notice a wrong rule: seven copies of the port with ONE
 source site changed (same job; the pytest `test_one_site_mutants_are_noticed` asserts which
 fixtures notice each mutant, not the cell counts):
@@ -143,7 +143,7 @@ derivative that differs from the hard one (`test_gradient_through_each_switch`).
 
 - Smooth default against ICON: the table above; also in the module docstring.
 - `get_cvair` is not ported. `icon_nh_column.cv_moist * mair` against ICON's banked `cvair` (job
-  11932050): relative difference at most 8.04e-4 in the moist-air columns (qv up to 2.5e-2), 1.4e-5 in
+  11932332): relative difference at most 8.04e-4 in the moist-air columns (qv up to 2.5e-2), 1.4e-5 in
   dry air, 1.7e-2 in the deliberately unphysical columns (pure vapour, species summing to 1 or more).
   Cause: the constants (rule T9). `port/compare_port.py` prints these lines on every run (vote M9).
 
@@ -309,7 +309,7 @@ Remarks of the voters on vote 6, checked: codex, "at exactly 80000 Pa both branc
 (true for the numbers of `dn_default` and `dn_alt`; with those of `dn_edges` and `dn_nonfinite` 18 and 14 cells
 notice the mutant); GLM, "the hard limit does
 not keep ICON's result for p < 0" (refuted: `dn_nonfinite` holds -1, -10000, -80000 and -110000 Pa and is
-bitwise, job 11932050; only the smooth default differs there); GLM, "gap tables carry no pass/fail bound"
+bitwise, job 11932332; only the smooth default differs there); GLM, "gap tables carry no pass/fail bound"
 (refuted: `icon_gaps.check` compares every column at 1e-6 relative, 1e-12 absolute).
 
 ## Review record (stage A)
@@ -326,6 +326,12 @@ A finding is treated as a hypothesis and checked before any edit.
 | 4 | codex, 135ccec9bb (job 11922766): **SHIP** | none | "No remaining concrete defect identified that would produce or accept an incorrect banked number" |
 | 2-4 | GLM, 135ccec9bb, fixture design (`review1_glm_answer_c.txt`): FIX | the claim "every threshold column holds all twelve threshold pressures" is wrong for `dn_nonfinite`; the cap on the square cannot be told apart | both confirmed; led to votes 4 and 5 |
 
+## Review record (stages B and C, port and tests; one check, the full review is stage D)
+
+| reviewer, commit | findings | outcome |
+|---|---|---|
+| codex, b214d695d5 (job 11932243, `review5_codex_answer.txt`): FIX | (b1) `_positive` read `uint8(255)` as negative; (b2) an int32 pressure truncated the droplet numbers; (b3) two statements in this file contradicted the logs (negative outputs of `dn_nonfinite`; which fixtures see `<=`); (b4) the gap script would drop a column with a NaN hard output; (b5) this file claimed the test asserts the cell counts; the eager/jit test's absolute tolerance hid the 9.6e-20 output; (b6) three rounded numbers | b1, b2 confirmed: new test red on the old code (job 11932316, 3 failed: 2.2e8 and 6e7 instead of 2.2025e8, and a TypeError for boolean masks), green after inputs are promoted to floating point (job 11932331). b3-b6 confirmed by reading the logs, text and scripts corrected; the new gap table equals the stored one byte for byte (job 11932333, `SAME_AS_STORED`) |
+| GLM, fa1efe9a7c | not obtained yet: HTTP 429 (rate limit) on every attempt with the code since the vote | prompt kept as `review5_glm_prompt.txt`; owed |
 
 ## OPEN FOR COORDINATOR
 
@@ -345,11 +351,34 @@ A finding is treated as a hypothesis and checked before any edit.
 
 ## HANDOFF
 
-State on 2026-12-24: stage B (hard port) done, stage C written, final runs and the end-of-B check in progress.
+State on 2026-12-24: stages B and C are done, except GLM's answer to the end-of-B check (see below).
+Stage D (review by both, then the pull request) is next.
 
-- Branch `feat/icon2-aes_phy_diag_helpers`, pushed.
+- Branch `feat/icon2-aes_phy_diag_helpers`, pushed. Last commit that changes code, tests or data: fa1efe9a7c;
+  the commits after it touch only this file. All runs below are on fa1efe9a7c unless noted.
 - Trees: edit `/burg-archive/glab/users/pg2328/_icon2_aes_phy_diag_helpers_edit`, job
   `/burg-archive/glab/users/pg2328/_icon2_aes_phy_diag_helpers_job` (detached at the commit last tested),
   oracle build output `/burg-archive/glab/users/pg2328/_icon2_build/aes_phy_diag_helpers/out/<job>/`; logs,
   prompts, votes and `jobids.txt` in `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/aes_phy_diag_helpers/`.
-- Next: codex + GLM check of the port, records, rule checks on the head.
+- Done, with proof:
+  - oracle re-banked after votes E1 and E3: job 11931961 on 908fcdf4fc, `banked: RESULT compare 6 cases
+    BITWISE`, `RESULT coverage: 0 UNCOVERED lines / branch outcomes in the called routines`;
+  - hard port: job 11932332, `RESULT port-vs-oracle (hard): 4 fixtures, ALL BITWISE`; the seven one-site
+    mutants each noticed (same log);
+  - smooth default: job 11932333, gap table `SAME_AS_STORED`; largest gaps in "Switches on traced state";
+  - tests: job 11932331, `26 passed`;
+  - rule checks: job 11932514 `15375 passed, 4 skipped` (contracts, parameter specs, inline coefficients,
+    constants, saturation, private imports); job 11932515 `1 failed, 142 passed` (dispatch, strict
+    validation, formulas; the failure is `exner_potential_temperature`); job 11932516 `3 failed, 45 passed`
+    (parameter reachability all passed; `test_param_collector.py`: `test_spec_modules_matches_gate_annotated_set`,
+    `test_seeded_values_recover_defaults`, `test_as_dict_respects_declared_finite_bounds`). These four fail on the
+    branch base 5aee8e3658 too: job 11932207, `4 failed, 37 passed`, the same names.
+- How to rerun: commit, push, `git -C <job tree> checkout --detach <sha>` when no job of this scheme is running, then
+  `sbatch -o <log> .../scope2/run.sbatch <job tree> <sha> "python -m pytest -q
+  tests/atmosphere/test_icon_aes_droplet_number.py"` (about a minute); the comparison and gap commands are in the
+  docstrings of `port/*.py`; the oracle with `sbatch --export=ALL,EXPECT_SHA=<sha> -o <log>
+  <job tree>/scripts/cluster/icon_physics/build_run_aes_phy_diag_oracle.sbatch`.
+- Existing files changed by the branch: one line in `packages/ml/legoesm/training/param_collector.py`
+  (`SPEC_MODULES`, directly after `legoesm.land.soil_albedo`, as the coordinator asked).
+- Open votes: none.
+- OPEN FOR COORDINATOR: the three items of the section above.
