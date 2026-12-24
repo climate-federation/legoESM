@@ -5958,6 +5958,14 @@ def turbulence_config_for(config):
             tc = materialize_sub_config(tc)
             tc = tc._replace(clubb=tc.clubb._replace(
                 params=tc.clubb.params._replace(**_cp)))
+        if getattr(config, "icon_tmx_exact", False):
+            from legoesm.atmosphere.physics.turbulence.icon_tmx import (
+                ICON_TMX_HARD_LIMIT, IconTmxConfig, IconTmxLaneConfig,
+            )
+            if tc.scheme != "icon_tmx":
+                raise ValueError(f"icon_tmx_exact requires turbulence='icon_tmx', got {tc.scheme!r}.")
+            tc = tc._replace(icon_tmx=IconTmxLaneConfig(
+                kernel=IconTmxConfig(icon_exact=True, **ICON_TMX_HARD_LIMIT)))
         if tc.scheme == "louis" and tc.louis is not None:
             _louis_updates = {}
             for exp_name, leaf_name in (

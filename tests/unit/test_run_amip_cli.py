@@ -7708,6 +7708,32 @@ def test_icon_vdiff_turbulence_cli_roundtrip():
     assert _resolved_deck_fields(deck)["turbulence"] == "icon_vdiff"
 
 
+def test_icon_tmx_cli_and_deck():
+    from legoesm.atmosphere.physics.turbulence.icon_tmx import ICON_TMX_HARD_LIMIT, IconTmxConfig
+    from legoesm.driver.physics_pipeline import turbulence_config_for
+    from legoesm.driver.run_config_yaml import load_yaml_config
+
+    deck = _repo_root() / "config/icon_port/icon_nh_tmx.yaml"
+    for extra, kernel in (([], IconTmxConfig()),
+                          (["--icon-tmx-exact"], IconTmxConfig(icon_exact=True, **ICON_TMX_HARD_LIMIT))):
+        parser = build_arg_parser()
+        parser.set_defaults(**load_yaml_config(str(deck), parser))
+        config = build_config_from_args(_postprocess_args(
+            parser.parse_args(["--dataset", "analytical", *extra]), parser))
+        config.validate_strict()
+        d = config.dycore
+        assert (d.model_type, d.discretization, d.column_lane) == ("nonhydrostatic", "icon", True)
+        assert config.turbulence == "icon_tmx" and config.icon_tmx_exact is bool(extra)
+        tc = turbulence_config_for(config)
+        assert (tc.icon_tmx.kernel if tc.icon_tmx else IconTmxConfig()) == kernel
+    parser = build_arg_parser()
+    for bad in ([], ["--column-lane", "--grid-type", "latlon"]):
+        with pytest.raises(SystemExit):
+            _postprocess_args(parser.parse_args(["--discretization", "icon", *bad]), parser)
+    with pytest.raises(ValueError, match="icon_tmx_exact"):
+        config._replace(turbulence="none").validate_strict()
+
+
 def test_ozone_chem_variant_round_trips():
     from legoesm.driver.config import ExperimentConfig
     parser = build_arg_parser()
