@@ -174,6 +174,7 @@ Logs: `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/nwp_cape_parcel/ora
 | 11932819 | d2c982afc4 | planted failures (`gates_11932819.log`): a bank without one trace, a replay without traces, one ulp in `out_cape_ml`, an extra difference in the r8 control, an r8 control without a difference; and the theta_e profile of the C13 column | `ACCEPTED BY MISTAKE: []`; `theta_e maximum below 3000 m at level 15` (900 hPa; ICON starts at level 18) |
 | 11932860 | a943777c54 | the same after review round 2 (the harness as it is now) | `RESULT fixtures 7 cases written to .../cape_11932860/fix_oracle`; `RESULT compare <job tree>/.../banked vs .../replay_banked: BITWISE (442 arrays, all)`; `fix_cov: BITWISE`, `fix_chk: BITWISE`; the r8 line as above; `libm calls: ascent powx2;cal_cape_cin_mu logx1;...`; `ORACLE_JOB_DONE` |
 | 11932865 | a943777c54 | planted failures again, with two more for the r8 control: the two arrays missing, and of another shape | `ACCEPTED BY MISTAKE: []` |
+| 11932898 | dd0839887e | the same planted failures, the missing-array one isolated | `MISSING OR OF ANOTHER SHAPE eps_literal/out_asc_cape`, `.../out_asc_si`, `RESULT r8 control: differs in [] -> FAILED`; `ACCEPTED BY MISTAKE: []` |
 
 - `-fdefault-real-8`: `RESULT r8 control: differs in ['eps_literal/out_asc_cape', 'eps_literal/out_asc_si'] -> AS
   DESIGNED, BITWISE elsewhere`. The control can therefore fail, and the default-kind literal of rule C5 is the only
@@ -260,15 +261,18 @@ The fixed gates were tried on planted failures (job 11932819, Evidence table).
 Round 2, commit `9775837ef9`. codex (job 11932833, `reviewA2_codex.out`): **FIX**. Eight of the nine fixes confirmed, no
 regression; five points left, all accepted, none changes a banked number:
 1. The r8 control counted a MISSING array as the designed difference -> missing arrays and arrays of another shape or
-   dtype always fail (planted failures of job 11932865).
+   dtype always fail (planted failures of jobs 11932865 and 11932898).
 2. "Each case" runs in two layouts: true for the column cases, not for `functions` -> reworded.
 3. Rule C2 left out `lcomp` -> added.
 4. The list of libm calls (rule C10) was in no log -> the job prints it.
 5. The counts of the two arms of the capping-inversion test were in no log -> the job prints them.
 
-Round 3: pending.
+Round 3, commit `dd0839887e`. codex (job 11932882, `reviewA3_codex.out`): **SHIP**. All five points fixed, no regression,
+no false statement found in the sections Evidence, Review record and HANDOFF. One non-blocking remark: the planted
+failure "two arrays missing" of job 11932865 also lacked the traces, so it did not isolate the missing arrays -> repeated
+with a replay that has no traces (job 11932898, refused as well).
 
-GLM: pending (its tool answered "429 Rate limit reached for requests" so far).
+GLM: pending (its tool answered "429 Rate limit reached for requests" to every review request so far).
 
 ## OPEN FOR COORDINATOR
 
