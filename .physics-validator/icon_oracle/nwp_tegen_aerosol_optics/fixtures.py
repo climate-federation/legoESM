@@ -37,7 +37,7 @@ PROBE_NANS = {
 
 
 def k850(hag):
-    """mo_nwp_phy_init.f90:1367-1387, 1-based: the highest level below 1457 m reached from the ground."""
+    """mo_nwp_phy_init.f90:1367-1387, 1-based: the highest level below H850 reached from the ground."""
     n, nlev = hag.shape
     k = np.full(n, nlev, dtype=np.int32)
     for i in range(n):

@@ -42,12 +42,13 @@ recovers ICON:
   side, 0.12 % (``level_rel_width``).
 
 No bound of ICON is crossed: the reference pressure stays at or above 0.95 of the surface pressure, the organics at or
-above the background, humidity, stability and growth factors and the stratosphere factor within their limits, CAMS
-values within the range of the file's column (both divided by the rescaling).  A NaN gives NaN in every layer that
-uses it; ICON hides some (a NaN humidity counts as saturated air, a NaN pressure gives a CAMS value of 0), and so does
-the hard limit.  Selections and limits that depend only on latitude, longitude, ``k850`` or options, not on model
-state, are ICON's exactly.  At ``k850 = nlev - 1`` ICON divides 0 by 0 and its MAX returns 0, neutral air: both forms
-return that, without the division, so that the derivative is finite.
+above the background, humidity, stability and growth factors and the stratosphere factor within their limits; CAMS
+values stay within the range of the file's column (both divided by the rescaling) up to rounding, about one machine
+epsilon of the column's largest value on the bank.  A NaN gives NaN in every layer that uses it; ICON hides some (a
+NaN humidity counts as saturated air, a NaN pressure gives a CAMS value of 0), and so does the hard limit.  Selections
+and limits that depend only on latitude, longitude, ``k850`` or options, not on model state, are ICON's exactly.  At
+``k850 = nlev - 1`` ICON divides 0 by 0 and its MAX returns 0, neutral air: both forms return that, without the
+division, so that the derivative is finite.
 
 Conventions: arrays ``(ncol, nlev)``, level 0 = model top, interfaces ``(ncol, nlev + 1)``; species last, in ICON's
 order sea salt, organics, black carbon, sulphate, dust; ``k850`` is ICON's 1-based level index.  The five optical depths
@@ -81,7 +82,8 @@ __physics_contract__ = {
         "temp": "K", "pres": "Pa", "pres_ifc": "Pa (interfaces)", "dpres_mc": "Pa (layer thickness, positive)",
         "qv": "kg/kg (specific humidity)", "aer_mo1, aer_mo2, aerosol, aercl": "1 (column optical depth at 550 nm)",
         "pref_aerdis": "Pa (reference pressure of the vertical profile)", "latitude, lat, lon": "rad",
-        "time_weight": "1", "k850": "1-based index of the highest level less than 1457 m above ground",
+        "time_weight": "1",
+        "k850": "1-based index of the highest level less than 1457.235199 m above ground, at least 2",
         "sfcpres, cams_pres_in": "Pa", "cams": "kg/kg",
         "od_sw_band10": "1 (layer optical depth)", "mapping_lw, mapping_sw": "1 (weights, RRTM band x ecRad band)",
     },
@@ -364,7 +366,7 @@ def _round_level_corners(out, pres, scaled, cams, rescale, layer, width):
     """The interpolation ``out`` with the corner at each CAMS level replaced by a parabola tangent to both lines.
 
     It spans ``h = width/2`` times the thinner adjacent ``layer`` on either side of the level.  Such an arc lies in the
-    triangle of the corner and its two ends, so the result stays within the range of the CAMS values."""
+    triangle of the corner and its two ends, so the result stays within the range of the CAMS values, up to rounding."""
     def at(x, index):
         return jnp.take_along_axis(x, index, axis=1)
 
@@ -419,7 +421,7 @@ def nwp_aerosol_tegen(temp, pres, pres_ifc, qv, aer_mo1, aer_mo2, pref_aerdis, l
     ``aer_mo1``, ``aer_mo2`` ``(ncol, 5)``: column optical depths of the two months around the date, ``time_weight`` the
     weight of the second (ICON cuts the date to the full hour before it computes the weight); ``pref_aerdis`` [Pa]:
     reference pressure of the profile; ``latitude`` [rad]; ``k850``: 1-based index of the highest level less than
-    1457.235 m above GROUND (850 hPa in the standard atmosphere, not the level at 850 hPa), at least 2, as
+    1457.235199 m above GROUND (850 hPa in the standard atmosphere, not the level at 850 hPa), at least 2, as
     mo_nwp_phy_init.f90:1367-1387 sets it.  At nlev-1 the stratification is neutral, as ICON's 0/0 gives; values
     outside 2..nlev are not checked and pick a wrong level.
 

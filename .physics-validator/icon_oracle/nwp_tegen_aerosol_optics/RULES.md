@@ -1,7 +1,7 @@
 # ICON aerosol for radiation: Tegen climatology, CAMS interpolation, dust factor - ForTress rules (CLAUDE.md RULE 6)
 
 Status: **stages A to D done** (compiled oracle and banked fixtures; hard-form JAX port; smooth differentiable default; review of the
-whole branch by codex and GLM). Not wired to any model.
+whole branch by codex and GLM), records corrected after the first audit. Not wired to any model.
 
 "Bitwise" said of the port always means: all smoothing widths 0, float64, glibc's `exp`, `log`, `sin` in the port's hooks, and
 `XLA_FLAGS='--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp'`; a NaN must sit where ICON has one, its sign and payload are not
@@ -217,7 +217,7 @@ Audit records. "Seen by" names the change of one operation in `compare_port.py` 
 | G10 saturation | mo_thdyn_functions `sat_pres_water` | cases with switch anthro = 1, set 1 and `tegen_satpres2` | T = c4les (35.86 K) |
 | G11 CAMS levels | :893-927 | `vinterp_21`, `_60`, `_137`, probe; "vinterp, order", "vinterp, tie" | CAMS pressures not increasing downward are not banked; the last matching interval is taken, as in ICON's loop |
 | G12 column sum | :629-636 | `aod550` bitwise; "aod550, order"; -0.0 terms: direct test (vote W4) | none |
-| MIN/MAX order | table below | `tegen_nan_probe` bitwise; six operand swaps seen: "MAX(pref)", "MAX(stability)", "MIN(rh)", "MAX(stratosphere)", "MIN(stratosphere)", "MAX(organics)" | read off the disassembly only, no output can show it: latitude factor (a NaN latitude makes every `zaeq` NaN), caps 1.5 and 2, latitude ramp; the two of `tune_dust` were probed outside the bank (stage D, job 11937371) |
+| MIN/MAX order | table "MIN/MAX of the oracle objects" above | `tegen_nan_probe` bitwise; six operand swaps seen: "MAX(pref)", "MAX(stability)", "MIN(rh)", "MAX(stratosphere)", "MIN(stratosphere)", "MAX(organics)" | read off the disassembly only, no output can show it: latitude factor (a NaN latitude makes every `zaeq` NaN), caps 1.5 and 2, latitude ramp; the two of `tune_dust` were probed outside the bank (stage D, job 11937371) |
 
 Without the glibc hooks the same bank gives (largest absolute difference in `zaeq`, optical depths up to a few units):
 5.3e-15 with the fixed XLA flags (job 11933826), 8.4e-15 with XLA's default flags (job 11933827), where the
@@ -246,14 +246,14 @@ bank of stage A, so no fixture was added (vote C9).
 | `background` | `MAX(organics, background)` :1106 | `max_rel` | `limiter_rel_width` | 4.4e-4 (`tegen_011` 15) | 5 | at or above the background |
 | `tropopause` | `MAX(0, x)`, `x = 10 (p_trop - p)/p_trop` :1095 | `positive_part_rel`, band 0 to 0.01 | `positive_part_rel_width` | 3.7e-4 (dust, `tegen_000` 52) | 4 | not negative |
 | `stratosphere` | `MIN(1, .)` of it :1095 | `min_rel` | `limiter_rel_width` | 3.1e-4 (sulphate, `tegen_edges_111` 32, at the tie) | 5 | at most 1, so no layer turns negative |
-| `cams_level` | level pick of the linear interpolation in `vinterp_cams` :908-925; value continuous, slope jumps at every CAMS level | within `h` = 0.5 % of the thinner adjacent layer: parabola tangent to both lines | `level_rel_width` | 1.2e-3 (`vinterp_60` 10) | 36 | within the range of the column's CAMS values (rescaled like them) |
+| `cams_level` | level pick of the linear interpolation in `vinterp_cams` :908-925; value continuous, slope jumps at every CAMS level | within `h` = 0.5 % of the thinner adjacent layer: parabola tangent to both lines | `level_rel_width` | 1.2e-3 (`vinterp_60` 10) | 36 | within the range of the column's CAMS values (rescaled like them), up to rounding (T5) |
 
 All switches together: at most 3.0e-2 (`tegen_111` 31), 2.1e-2 for sea salt, 7.0e-3 for dust.
 
 - **S1 arc.** With `d` = distance to the CAMS level (downward positive), `s1`, `s2` = slopes above and below it, `c` = its value: `c + s1 d + (s2 - s1)
   (d + h)^2/(4 h)` for `|d| < h`. At `d = -h` value and slope are those of the upper line, at `d = h` of the lower one. It is a
-  quadratic Bezier curve with the level as its middle control point, so it stays between the lines and their ends. Beyond the first and last level
-  the slope is 0. `level_rel_width <= 1` keeps neighbouring arcs apart. The thinner layer is picked on the pressures of the file, not on state.
+  quadratic Bezier curve with the level as its middle control point, so it stays between the lines and their ends. Above the arc of the first level and
+  below the arc of the last one the slope is 0. `level_rel_width <= 1` keeps neighbouring arcs apart. The thinner layer is picked on the pressures of the file, not on state.
 - **S2 `k850 = nlev-1`.** ICON computes 0/0 and `MAX(0, NaN)` gives 0. The port tests the level index, which is not state, in both forms: result 0, division
   with a harmless divisor. The hard limit is still bitwise on the probe column, and the derivative, NaN before (job 11933767), is finite.
 - **S3 NaN.** At the default a NaN gives NaN in every layer that uses it: the helpers pass it on, and `vinterp_cams` returns NaN where the hard limit has ICON's 0.
@@ -268,7 +268,7 @@ hard derivative differs by more than 10 % (`test_gradient_inside_the_band_at_the
 give the bits of the jitted one. Besides: finite derivatives with respect to every state input on every banked `tegen`
 column that has no NaN on input and on `vinterp_21`, `_60` and `_137`, in float64 and float32; the derivative with respect to each state input against finite differences (one
 case per kernel); a dry layer at 95 K in float32; a gap that grows with the width; the slope across the first, an inner and the last CAMS level; NaN in, NaN out; refused widths. `port/smooth_mutants.py` makes every
-switch hard in turn and changes twenty-three other details; the tests named there must fail.
+switch hard in turn and changes twenty-six other details; the tests named there must fail.
 
 ## UNCOVERED
 
@@ -357,8 +357,8 @@ Stage C. Prompts: `voteC_questions.md` (C1-C12, before the code), `voteC2_questi
 | C18 the common width 0.01 also for the steep humidity cap (3.0 %, 4.8 % at saturation), recorded | A | A | A | A |
 
 Stage D. D1 to D3 were asked in the second codex and first GLM review (codex job 11937098, `glm_reviewD3.answer.txt`), D4 in the fifth and second
-(codex job 11937379, `glm_reviewD4.answer.txt`), T1 to T12 in a vote of their own (codex job 11937598, `glm_voteT.answer.txt`), T13 to T16 in a second one (codex job 11938042, `glm_voteT2.answer.txt`): the numbers in the tests and
-in the fixtures that no earlier vote had covered. "Measured" = distance from the bound at `34c935a03c`, jobs 11937528 and 11937558.
+(codex job 11937379, `glm_reviewD4.answer.txt`), T1 to T12 in a vote of their own (codex job 11937598, `glm_voteT.answer.txt`), T13 to T16 in a second one (codex job 11938042, `glm_voteT2.answer.txt`),
+T17 in a third after the audit (codex jobs 11938800 and, with item g, 11938828, `glm_voteT3.answer.txt`): the numbers in the tests and in the fixtures that no earlier vote had covered. "Measured" = distance from the bound at `34c935a03c`, jobs 11937528 and 11937558.
 
 | item | Claude | GLM | codex | result |
 |---|---|---|---|---|
@@ -381,12 +381,31 @@ in the fixtures that no earlier vote had covered. "Measured" = distance from the
 | T13 example inputs: 6-level column (interfaces 100 to 1000 hPa, 280 K, 45 N, optical depths 0.1, `k850` = 4); CAMS profile of 21 even levels from 20 to 990 hPa, mixing ratios uniform in 1e-8..5e-8 with seed 1, surface pressure 900 hPa; option tests with 2 such columns at the equator and distinct numbers in distinct slots; dust factor at 0.3 rad N, 0.2 rad E | A | B: with equal optical depths and one northern dust point, swapped species names or `abs(lat)` in the dust factor pass (measured: they do not, see below) | A | A |
 | T14 tolerance of the slope test since T7: 1e-4 of the steeper of the two adjacent slopes, absolute, because the slope is 0 outside the end levels (measured 8.6e-7, job 11938031) | A | A | A | A |
 | T15 checks without a margin: exact equality of untouched or equal arrays, finite derivatives, optical depths not negative, positions (not payload) of NaN | A | A | A | A |
-| T16 controls: the 16 one-place edits of `compare_port.py` and the 32 of `smooth_mutants.py` | A | B: add the swapped species names as a control | A | A |
+| T16 controls: the 16 one-place edits of `compare_port.py` and the 32 of `smooth_mutants.py` (35 since T17) | A | B: add the swapped species names as a control | A | A |
+| T17 the remaining input numbers, a to g below: as they were (A) or other (B) | B (changed) | B, item d only: the sizes are tried on one side only, so `<` instead of `!=` would pass | A | B |
 
-GLM's two examples under T13 and T16 were measured (job 11938090, `f4d86d7645`): the comparison with the bank, which has five different optical depths per column and
+GLM's two examples under T13 and T16 were measured (job 11938090, `f4d86d7645`): the comparison with the bank, which contains columns with five different optical depths and
 dust points from 90 S to 90 N, notices both (swapped names of black carbon and sulphate or of sea salt and dust: all 12 `tegen` cases; `abs(lat)`: `tune_dust_1`, `_03`).
 So the example inputs stay. GLM's example under T7 is noticed by the recorded gaps too, at the banked columns that lie on an end level (control "arc at the end levels not tangent"); the
 added levels cost nothing.
+
+T17 (list of the audit, completed by codex's search of both test files and `port/`), as put to the vote except for item d, where GLM's four sizes are added:
+
+- a. Weight of the second month: 0.5 in the 2-column option tests, 0 in the 6-level column of the gradient points (its two months are equal).
+- b. Climatology-only call with and without the optional arrays: INOUT arrays that must have no effect 0.6 and 0.7, months 0.1 and 0.3.
+- c. Dust factor: strength 1 where it must exceed 5, 0.5 where the derivative is taken (the factor is linear in it), 0 and 1 for the NaN latitude and longitude (the
+  other coordinate 0.3 rad N, 0.2 rad E).
+- d. Refused: 3 for each `i2daero_*` and for `itype_satpres`; 61 CAMS levels; 15 + 14, 16 + 13 and no band counts in RRTM mode, a shortwave mapping matrix with 16 rows, 4 species;
+  added: 17 + 14 and 16 + 15 bands, 12 rows, 6 species, with three controls in `smooth_mutants.py`.
+- e. Small arrays: 2 x 5 (column sum), 16 x 3 and 14 x 2 (derivative) or 14 x 3 (negative zeros) for the band matrices, uniform in 0..1.
+- f. Gradient points: column sum of sea salt (reference pressure) and of black carbon (both stability switches); third layer, 475 hPa, of black carbon (humidity, growth
+  cap) and of organics (background); sea salt in the top layer, whose pressure is moved (both tropopause switches); CAMS levels 1, 10 and 21 of 21.
+- g. Zero humidity in both example columns; INOUT arrays 0.2 + 0.01 i and 0.7 + 0.01 i, i = 0..9 over 2 columns x 5 species, in the test that tells them apart; arrays of
+  ones (1 column, 3 levels or bands) in refused calls; the root of the growth polynomial between 0 and 1; the background point placed with the layer values at organics
+  optical depths 0 and 1; weights and tangents of 1 in derivatives of a sum; optical depths of the climatology-only call above 0; dust, organics, black carbon and sulphate
+  prognostic, sea salt not, in the test of all state inputs.
+
+The INOUT arrays of the gradient column hold 0.1 like its climatology (T13: every optical depth 0.1).
 
 Choices: every one is in the tables of this section (VOTED). UNASKED: none. The tolerance of the gap comparison (1e-6 relative, floor 1e-12) is that of the shared
 `icon_gaps` helper and CLAUDE.md RULE 5.
@@ -426,7 +445,8 @@ Stage C (logs `compare_`, `mutants_`, `gaps_`, `tests_`, `smooth_mutants_`, `gat
 | repository rule checks (list of the brief) | 11934831, `35b386c7b7` | `1 failed, 15528 passed`: only `test_no_canonical_formula_reimpl[exner_potential_temperature]`, which fails on main `5aee8e3658` too (job 11932207) |
 | parameter collector (`tests/unit/test_param_collector.py`) | 11934830, `35b386c7b7` | `3 failed, 33 passed`: the three come from the branch's old base (they fail on main `5aee8e3658`, job 11932207) and are green on newer main (fixed before `fce314a316`); merged with main `fce314a316` this branch passes them (stage D) |
 
-Stage D, all on `422d09f5f3` unless another commit is named; later commits change only this file and wording in the module's docstring:
+Stage D, all on `422d09f5f3` unless another commit is named; later commits change only this file, wording in the module's docstring and contract,
+one docstring of `fixtures.py` and, by vote T17, four refused sizes in the first test file with three controls; the jobs on the last commit are named in the pull request:
 
 | claim | job | decisive line |
 |---|---|---|
@@ -441,6 +461,9 @@ Stage D, all on `422d09f5f3` unless another commit is named; later commits chang
 | branch merged with main `fce314a316`: parameter collector, `tests/test_no_bare_latent_heat.py`, parameter specs, contracts, both test files | 11937625, `30020a2ef0` merged | `3851 passed, 3209 skipped` |
 | NaN latitude and longitude in the compiled `tune_dust` | 11937371, `1969e404eb` | `RESULT NaN at the same places: True  largest difference elsewhere: 0.0` (strength 0 and 1) |
 | distance of the tests from their bounds | 11937528, 11937558, `34c935a03c`; 11938031, `f4d86d7645` | numbers in the vote table T1 to T14 |
+| the same set on `af4b00a75f` | 11938114 to 11938120; by the audit 11938336 to 11938339 | the same lines (`27 cases, 82 arrays, ALL BITWISE`; `ALL 16 SEEN`; `TABLE_IDENTICAL`; `121 passed`; `1 failed, 15528 passed`) |
+| the tests do not depend on numpy's AVX-512 loops | 11938340, `af4b00a75f` | `INDICATOR np.log10(float32 2.24) = 0.350248`; `121 passed` |
+| "bound kept" in the switch table: the smooth MIN and MAX do not cross ICON's limits even by rounding, no layer turns negative above the tropopause | 11938744, `af4b00a75f` | each of the six MIN / MAX with a band around a tie `crossed at 0 of 6000003 points` in and around it, the positive part (the two `MAX(0, x)`) nowhere below 0, in float64 and in float32; top layer of all five types `negative at 0 of 400001` pressures |
 
 Logs: `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/nwp_tegen_aerosol_optics/oracle_<job>.log`. 24 of the banked files were
 written on node g205 (job 11932311), the three replaced ones on g209 (11932640); jobs 11932765 (g020) and 11932866 (g055)
@@ -597,12 +620,28 @@ Round 6, `f4d86d7645`. codex (job 11937991, `reviewD6_codex_answer.txt`): **FIX*
 
 | finding | answer |
 |---|---|
-| 1 (RISK) seed 1 of the CAMS profile of the gradient points is in no vote | true: vote T13, which now covers every example input |
+| 1 (RISK) seed 1 of the CAMS profile of the gradient points is in no vote | true: vote T13 (example inputs); the audit found a few more, vote T17 |
 | 2 (RISK) the end levels of T7 brought another tolerance, absolute instead of relative, without a vote | true: vote T14, measured anew |
 | 3 (NIT) "bitwise" ignores sign and payload of a NaN | said in the docstring, above and in the pull request; T15 |
 | 4 (NIT) the pull request text says "un-jitted equals jitted" without its scope | 14 `tegen` and `vinterp` cases without the NaN probes, layer optical depths and CAMS values, at the default widths; said there |
 
-Round 7 is on the commit that holds this sentence; its two verdicts are named in the pull request and in `verdicts.txt`, because a record here would be a new commit.
+Round 7, `af4b00a75f`. codex (job 11938121, `reviewD7_codex_answer.txt`): **SHIP**, the four answers hold, no unvoted tolerance, bound or seed; GLM (`reviewG4_prompt.txt`,
+`glm_reviewD7.answer.txt`): **SHIP**. Remarks on wording only, first left open so that the reviewed commit stayed the head, corrected after the audit:
+
+| finding | answer |
+|---|---|
+| codex 1 (NIT) "five different optical depths per column" (votes T13, T16): one column is all 0, two species are equal in one edge case | true, reworded; the measurement (job 11938090) stands |
+| codex 2 (NIT) the contract shortens the height in `k850` to 1457 m; a level at 1457.1 m counts for ICON | true: 1457.235199 m in contract and docstring; `fixtures.py` names its constant instead |
+| codex 3 (NIT) S1: the slope is 0 beyond the first and last level only outside the arc there | true, reworded |
+| codex 4 (NIT) CAMS values stay within the range of the file's column up to rounding only | true: docstrings and switch table. The other bounds hold exactly (job 11938744) |
+| codex 5 (NIT) jobs on the head not finished when it looked | they gave the same lines (table above) |
+| GLM 1, 2 (NIT) pull request text: the difference in ordinary use was measured on one CPU type; SHIP named before it was given | the first said there; the second was true when the pull request was opened |
+
+Audit of `af4b00a75f` (independent, stage E): no defect in the port, the oracle, the smooth default, the tests or the bank. It asked for the corrections of round 7, for a vote on
+the test inputs that no vote named (T17), and for this record; and that the row "MIN/MAX order" point to the table above it. The pull request said that
+the difference from ICON is stored; stored is the difference from the port's own exact form, which in that run is within 1.6e-14 of ICON (job 11938337).
+
+Round 8 covers these corrections and is on the commit that holds this sentence; its two verdicts are named in the pull request and in `verdicts.txt`, because a record here would be a new commit.
 
 Open remarks: none. Remarks that led to no change, with the reason, are marked "no change", "no fix", "does not hold" or "true and kept" in the tables above.
 
@@ -619,13 +658,13 @@ Open remarks: none. Remarks that led to no change, with the reason, are marked "
 
 ## HANDOFF
 
-Branch `feat/icon2-nwp_tegen_aerosol_optics`; stages A to D done. The pull request against main is opened when both reviewers have
-answered SHIP on this head; next is the independent audit (stage E). Harness last changed at `41bba79c4c`, bank at `6beae44a73`, smooth default and gap table at `727ea32e75`; stage D changed the derivative of the humidity quotient, tests and wording.
+Branch `feat/icon2-nwp_tegen_aerosol_optics`, pull request 3087 against main; stages A to D done, records corrected after the first audit (no arithmetic changed; vote T17 added four refused sizes to a test).
+Next is the second audit of that difference, on the head named in `verdicts.txt`. Harness last changed at `41bba79c4c` (one docstring of `fixtures.py` after that), bank at `6beae44a73`, smooth default and gap table at `727ea32e75`; stage D changed the derivative of the humidity quotient, tests and wording.
 Open votes: none.
 
 In `scope2/nwp_tegen_aerosol_optics/`: `oracle.sh` reruns the oracle (about two minutes); `verify.sh rules` checks the pushed head out in the job tree and
 submits the comparison, its controls, the gap table, both test files and the repository rule checks; `port/smooth_mutants.py` runs in a throwaway tree
 (about 15 minutes). `port/smooth_gaps.py` rewrites the gap table; needed again after any change of a smooth form or width.
-`verdicts.txt`, written there when both reviewers answer SHIP on one head, names that head and both answers.
+`verdicts.txt` there names the head on which both reviewers answered SHIP, and both answers.
 
 The branch does not have the rule check `tests/test_no_bare_latent_heat.py`, new on main since 2026-12-24; merged with main it is green (evidence of stage D, job 11937625).

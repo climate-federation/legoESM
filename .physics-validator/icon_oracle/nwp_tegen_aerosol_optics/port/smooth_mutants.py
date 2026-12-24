@@ -3,7 +3,7 @@
     MUTANT=1 JAX_ENABLE_X64=1 python smooth_mutants.py      # from the root of the throwaway tree
 
 Each mutant replaces one text of radiation/icon_tegen_aerosol.py (every switch made hard in turn, then single changes of
-the smooth forms and of the derivatives) and must fail in every test of
+the smooth forms, the derivatives and the input checks) and must fail in every test of
 tests/atmosphere/test_icon_tegen_aerosol_{smooth,oracle}.py named with it (only those are run; "[-0.01" stands for every
 test whose name starts so).
 The file is restored.  Exit status 0 only if every mutant is seen as recorded.
@@ -26,7 +26,9 @@ INOUT = "test_each_inout_array_keeps_its_own_values"
 OPTIONS = "test_options_default_to_icons_namelist"
 PLAIN = "test_climatology_needs_neither_options_nor_inout_arrays"
 DUST_NAN = "test_nan_latitude_and_longitude_of_the_dust_factor"
-IN_ORACLE_FILE = (INOUT, OPTIONS, PLAIN, DUST_NAN)          # all others are in the smooth test file
+SPECIES = "test_wrong_number_of_species_raises"
+SIZES = "test_unsupported_sizes_raise"
+IN_ORACLE_FILE = (INOUT, OPTIONS, PLAIN, DUST_NAN, SPECIES, SIZES)   # all others are in the smooth test file
 
 
 def hard(switch, *points):
@@ -94,6 +96,12 @@ MUTANTS = {
     "dust longitude, MIN order": ("fmin_gf10(1.0, fourth_power((_RAD2DEG * lon - _DUST_LON0) / _DUST_DLON))",
                                   "fmin_gf10(fourth_power((_RAD2DEG * lon - _DUST_LON0) / _DUST_DLON), 1.0)", [DUST_NAN]),
     "dust factor on by default": ("tune_dust_abs: float = 0.0", "tune_dust_abs: float = 1.0", [OPTIONS]),
+    "six species accepted": ("x.shape[-1] != _NSPECIES", "x.shape[-1] < _NSPECIES",
+                             [f"{SPECIES}[{k}]" for k in ("aer_mo1", "aer_mo2", "aerosol", "aercl")]),
+    "more bands accepted": ("(n_bands_lw, n_bands_sw) != (_JPBAND, _JPSW)",
+                            "(n_bands_lw or 0) < _JPBAND or (n_bands_sw or 0) < _JPSW", [SIZES]),
+    "fewer mapping rows accepted": ("mapping.shape[0] != rows.stop - rows.start",
+                                    "mapping.shape[0] > rows.stop - rows.start", [SIZES]),
 }
 
 

@@ -116,9 +116,9 @@ def test_sum_of_negative_zeros_is_positive_zero():
 
 @pytest.mark.parametrize("name", ["aer_mo1", "aer_mo2", "aerosol", "aercl"])
 def test_wrong_number_of_species_raises(name):
-    column = _column()
-    with pytest.raises(ValueError, match=f"{name} must have 5 species"):
-        ita.nwp_aerosol_tegen(**dict(column, **{name: column["aer_mo1"][:, :4]}))
+    for n in (4, 6):
+        with pytest.raises(ValueError, match=f"{name} must have 5 species"):
+            ita.nwp_aerosol_tegen(**dict(_column(), **{name: jnp.full((2, n), 0.1)}))
 
 
 def test_no_spectrum_gives_no_bands():
@@ -131,8 +131,9 @@ def test_unsupported_sizes_raise():
     levels = jnp.ones((1, 61))
     with pytest.raises(ValueError, match="61 levels"):
         ita.vinterp_cams(jnp.ones((1, 3)), jnp.ones(1), levels, levels)
-    for n_lw, n_sw in ((15, 14), (16, 13), (None, None)):
+    for n_lw, n_sw in ((15, 14), (17, 14), (16, 13), (16, 15), (None, None)):
         with pytest.raises(ValueError, match="16 \\+ 14 bands"):
             ita.init_aerosol_props_tegen_ecrad(l_rrtm_gas_model=True, n_bands_lw=n_lw, n_bands_sw=n_sw)
-    with pytest.raises(ValueError, match="mapping_sw must have 14 rows"):
-        ita.init_aerosol_props_tegen_ecrad(None, np.ones((16, 3)), l_rrtm_gas_model=False)
+    for rows in (12, 16):
+        with pytest.raises(ValueError, match="mapping_sw must have 14 rows"):
+            ita.init_aerosol_props_tegen_ecrad(None, np.ones((rows, 3)), l_rrtm_gas_model=False)
