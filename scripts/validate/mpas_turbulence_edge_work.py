@@ -37,7 +37,7 @@ from legoesm.atmosphere.physics.physics_state import init_physics_state
 from legoesm.atmosphere.physics.turbulence import integration as bridge
 from legoesm.atmosphere.physics.turbulence.config import TurbulenceConfig
 from legoesm.core.field import Field
-from legoesm.core.operators_voronoi import kinetic_energy_cell_3d
+from legoesm.core.operators_voronoi import kinetic_energy_cell_3d, cell_to_edge_avg_3d
 from legoesm.core.precision import PrecisionPolicy, set_policy
 from legoesm.core.state import HydrostaticState
 from legoesm.grids.factory import create_grid
@@ -54,6 +54,18 @@ DAYS = (30, 180, 365)
 
 def area_mean(column, mesh):
     return jnp.sum(mesh.areaCell * column) / jnp.sum(mesh.areaCell)
+
+
+def native_edge_work(u_edge, du_edge, mass_cell, mesh, dt):
+    """Independent global native finite-increment work, without KE subtraction.
+
+    This is the bilinear expansion of native KE storage, using the existing
+    edge mass average. It uses neither cell wind reconstruction nor the heat
+    helper. Units W/m2; positive is kinetic energy gained by the atmosphere.
+    """
+    mass_edge=cell_to_edge_avg_3d(mass_cell,mesh)
+    edge_area=(mesh.dcEdge*mesh.dvEdge)[:,None]
+    return jnp.sum(edge_area*mass_edge*du_edge*(u_edge+.5*dt*du_edge))/jnp.sum(mesh.areaCell)
 
 
 def budget(state, tendency, mesh, coord, dt, column_output=None):

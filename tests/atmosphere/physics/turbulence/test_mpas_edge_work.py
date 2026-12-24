@@ -7,6 +7,7 @@ heat-flux answer and planted violation are exercised here too.
 import jax
 import jax.numpy as jnp
 import numpy as np
+import json
 import pytest
 from unittest.mock import patch
 
@@ -24,6 +25,7 @@ from legoesm.grids.vertical import make_cam6_l32_levels
 from legoesm.grids.voronoi import reconstruct_cell_velocity, cell_vector_to_edge_normal
 from scripts.validate.mpas_turbulence_edge_work import (
     SCHEMES, budget, captured_call, known_answer_control, census_source_files,
+    native_edge_work, area_mean,
 )
 
 
@@ -86,6 +88,34 @@ def test_native_bridge_preserves_backend_budget(native,scheme):
     if scheme=='none':
         assert values['dry_residual_Wm2']==0.
         return
+    if scheme=='mynn25':
+        mass=coord.layer_thickness_dp(s.p_s.data)/constants.g
+        direct=native_edge_work(s.u.data,out.du_dt.data,mass,mesh,dt)
+        ld=np.longdouble
+        old=np.asarray(s.u.data,dtype=ld)
+        delta=np.asarray(out.du_dt.data,dtype=ld)
+        m=np.asarray(mass,dtype=ld)
+        edge_mass=(m[np.asarray(mesh.cellsOnEdge[0])]+m[np.asarray(mesh.cellsOnEdge[1])])/2
+        weights=(np.asarray(mesh.dcEdge,dtype=ld)*np.asarray(mesh.dvEdge,dtype=ld))[:,None]*edge_mass
+        total_area=np.sum(np.asarray(mesh.areaCell,dtype=ld))
+        formal=np.sum(weights*((old+ld(dt)*delta)**2-old**2)/2)/ld(dt)/total_area
+        rounded=np.asarray(s.u.data+dt*out.du_dt.data,dtype=ld)
+        stored=np.sum(weights*(rounded**2-old**2)/2)/ld(dt)/total_area
+        uc,vc=reconstruct_cell_velocity(s.u.data,mesh)
+        cell_work=-constants.c_pd*ke_dissipation_heating(uc,vc,column.du_dt,column.dv_dt,dt)
+        non_native=area_mean(jnp.sum(mass*(constants.c_pd*(out.dT_dt.data-column.dT_dt)-cell_work),axis=-1),mesh)
+        stable_residual=non_native+direct
+        old_de=cell_vector_to_edge_normal(column.du_dt,column.dv_dt,mesh)
+        old_residual=native_edge_work(s.u.data,old_de,mass,mesh,dt)-area_mean(jnp.sum(mass*cell_work,axis=-1),mesh)
+        evidence=dict(stored_difference_Wm2=values['native_ke_Wm2'],edge_product_Wm2=float(direct),
+            formal_longdouble_Wm2=float(formal),rounded_longdouble_Wm2=float(stored),
+            storage_minus_edge_Wm2=float(values['native_ke_Wm2']-direct),
+            stable_bridge_Wm2=float(stable_residual),old_bridge_stable_Wm2=float(old_residual),
+            roundoff_bar_Wm2=values['bridge_roundoff_Wm2'])
+        print('MYNN_STORAGE_RESOLUTION',json.dumps(evidence))
+        assert abs(float(direct)-float(formal))<=values['bridge_roundoff_Wm2']
+        assert abs(float(stable_residual))<=values['bridge_roundoff_Wm2']
+        assert abs(float(old_residual))>values['bridge_roundoff_Wm2']
     assert abs(values['bridge_residual_Wm2']) <= values['bridge_roundoff_Wm2'], values
     mass=coord.layer_thickness_dp(s.p_s.data)/constants.g
     u,v=reconstruct_cell_velocity(s.u.data,mesh)
