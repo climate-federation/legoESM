@@ -332,7 +332,7 @@ Level routines, stage B (`oracle_`, `compareL_`, `testL_`, `testS_`, `rulesL_<jo
 | 11933154 | 997320333a | rule checks of the brief | `1 failed, 15526 passed, 4 skipped`; the same failure as in job 11932058 |
 | 11933277 | b76f0176dd | port after the review fixes, strict flags | `5 cases, 122 arrays, 122 BITWISE, 0 differ`; `6 cases, 60 arrays, 60 BITWISE, 0 differ`; `GAPS_SAME_BYTES` |
 | 11933278 | b76f0176dd | both test files | `62 passed` |
-| 11933396, 11933397, 11933398 | 6f9ba04659 | comparison, both test files, rule checks after the text fixes; the commits after it change docstrings and this file only | `122 arrays, 122 BITWISE, 0 differ` and `60 arrays, 60 BITWISE, 0 differ`; `62 passed`; `1 failed, 15526 passed, 4 skipped`, the same failure as in job 11932058 |
+| 11933396, 11933397, 11933398 | 6f9ba04659 | comparison, both test files, rule checks after the text fixes; the commits after it change docstrings and this file only (checked again on 987dc917aa: jobs 11933502 with the same two lines, 11933503 `357 passed`, both test files plus the contract and parameter checks) | `122 arrays, 122 BITWISE, 0 differ` and `60 arrays, 60 BITWISE, 0 differ`; `62 passed`; `1 failed, 15526 passed, 4 skipped`, the same failure as in job 11932058 |
 
 "BITWISE" for a real array means equal bits (NaN by position, vote B8); level indices are equal as integers after the
 shift from ICON's 1-based to the port's 0-based numbers.
@@ -434,19 +434,20 @@ refused requests for about an hour, so its answers to Q26-Q29 came after the two
 | Q28 | job fails if an index from ICON is outside `1..nlev-1`, if the padding ICON sets is not exactly (0, nlev, 0.5), or if the coefficients for methods 3 and 4 differ (A) / no such checks (B) | A | A | A | A |
 | Q29 | keep the two finite twin columns in `nan_probe` (A) / remove (B) | A | A | A | A |
 
-Level routines (2026-12-24; `voteL_*`; codex job 11933074; GLM through the shared queue, request `nwp_pmsl_voteL_1`).
-Claude first voted A on L6 and L8 and took codex's additions.
+Level routines (2026-12-24; `voteL_*`; codex job 11933074; GLM through the shared queue, answer `voteL_glm.answer`).
+The questions proposed A everywhere. After reading codex's answer Claude changed its vote to B on L6, L7 and L8, whose
+additions are in the code; GLM, which did not see them, found A sufficient.
 
 | id | question | Claude | GLM | codex | result |
 |---|---|---|---|---|---|
-| L1 | names `icon_pmsl_sai_levels`, `icon_pmsl_ifs_levels`, `icon_pmsl_scan_start`, in the kernels' module (A) / ICON's names (B) | A | pending | A | A |
-| L2 | no bracket for `zpbl1` or `zpbl2` (ICON stops the run): weight NaN, index valid (A) / index -1, finite weight (B) / raise if the arrays are concrete, else NaN (C) | A | pending | A | A |
-| L3 | the block scan start is ported and compared on its own and not used by the two level functions (A) / used as a mask (B) | A | pending | A | A |
-| L4 | it returns ICON's value minus 1, -1 = top level (A) / the 1-based value (B) | A | pending | A | A |
-| L5 | new fixtures in `banked/levels/` with their own records (A) / further files in `banked/` (B) | A | pending | A | A |
-| L6 | content of the new fixtures as proposed (A) / plus scans with NaN beside and after the deciding entry, and a port test for each missing height alone (B) | B | pending | B | B |
-| L7 | top level within the scan threshold: not run, UNCOVERED; the port takes its fallback (A) / the same, said more precisely: a bracket if there is one, the fallback otherwise (B) | B | pending | B | B |
-| L8 | controls: both ties, last to first, ramp order, scan tie (A) / plus the fallback pair and the "never reached" value (B) | B | pending | B | B |
+| L1 | names `icon_pmsl_sai_levels`, `icon_pmsl_ifs_levels`, `icon_pmsl_scan_start`, in the kernels' module (A) / ICON's names (B) | A | A | A | A |
+| L2 | no bracket for `zpbl1` or `zpbl2` (ICON stops the run): weight NaN, index valid (A) / index -1, finite weight (B) / raise if the arrays are concrete, else NaN (C) | A | A | A | A |
+| L3 | the block scan start is ported and compared on its own and not used by the two level functions (A) / used as a mask (B) | A | A | A | A |
+| L4 | it returns ICON's value minus 1, -1 = top level (A) / the 1-based value (B) | A | A | A | A |
+| L5 | new fixtures in `banked/levels/` with their own records (A) / further files in `banked/` (B) | A | A | A | A |
+| L6 | content of the new fixtures as proposed (A) / plus scans with NaN beside and after the deciding entry, and a port test for each missing height alone (B) | B | A | B | B |
+| L7 | top level within the scan threshold: not run, UNCOVERED; the port takes its fallback (A) / the same, said more precisely: a bracket if there is one, the fallback otherwise (B) | B | A | B | B |
+| L8 | controls: both ties, last to first, ramp order, scan tie (A) / plus the fallback pair and the "never reached" value (B) | B | A | B | B |
 
 Stages B and C (2026-12-24; prompt and answers `voteB_*`, `voteC2_*`, `voteC3_*`; codex jobs 11931971, 11932523, 11932864).
 
@@ -482,6 +483,10 @@ Notes on the votes.
 - L2: codex wanted both weights NaN if either height is missing, because the lapse-rate clamps could hide a missing
   `zpbl2`. They do not: with only the `zpbl2` weight NaN the pressure is NaN at the default widths and at the hard limit
   (`test_column_without_a_level_pair_is_nan`; the compiled ICON does the same, `nan_probe sai:wfacpbl2=nan`).
+- L3: GLM, like codex, checked the claim and found it right for finite heights; its caveat, that a NaN can couple the
+  columns of a block through a `MINVAL` that treats NaN differently, is why P15 names gfortran and `scan_start` holds NaN rows.
+- L6: GLM asked to list the missing `zpbl2` as not banked. No column of `banked/levels/` can hold it, because ICON stops the
+  run; it is covered by the abort subprocess `prepare_extrap_no_kpbl` on ICON's side and by a port test.
 - C11-C16: GLM's votes came with its review of 2026-12-24 (`glm_portreview_1.answer`). It was asked about C13 in the form
   already extended to the three IFS methods and answered "keep as written", which is B here.
 - C4: GLM added that `MAX(248.15, .)` acts in cold columns and must be smoothed. It does not: in ICON the `MIN` and the
@@ -693,9 +698,8 @@ Next, stage C for the three level functions. What is missing is a decision on re
 5. `docs/icon_port/schemes/nwp_pmsl.json`: `differentiable` of the rows `prepare_extrap` and `prepare_extrap_ifspp` once item
    3 is green. `start_idx_diff_threshold` returns only an integer that the port does not use: decide by the same vote
    whether its flag is true or the note says why the question does not arise.
-6. Still in the shared GLM queue: its votes L1-L8 (`nwp_pmsl_voteL_1`; each question is already decided by two equal votes)
-   and its review of the level routines (`nwp_pmsl_reviewL_1`). Do not submit them again. Read the answers in
-   `/burg-archive/glab/users/pg2328/icon_port_jobs/glm/q/`, copy them to the log directory, act on them, complete the tables.
+6. Still in the shared GLM queue: its review of the level routines (`nwp_pmsl_reviewL_1`). Do not submit it again. Read the answer in
+   `/burg-archive/glab/users/pg2328/icon_port_jobs/glm/q/`, copy it to the log directory, act on it, complete the review record.
 
 Then stage D: final review by codex and GLM on one head, pull request with the section "Known limits".
 
