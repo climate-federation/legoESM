@@ -55,11 +55,23 @@ from legoesm.atmosphere.physics.microphysics.arg_activation import (  # noqa: E5
     ActivationConfig,
     activated_nc_field,
 )
-from legoesm.atmosphere.physics.microphysics.cam6_aerosol_climatology import aerosol_at_model_levels
+from legoesm.atmosphere.physics.microphysics.cam6_aerosol_climatology import (
+    Cam6AerosolActivation,
+    aerosol_at_model_levels,
+)
 from legoesm.atmosphere.physics.microphysics.cam6_cirrus_aerosol import (
     cirrus_aerosol_at_model_levels,
 )
-from legoesm.atmosphere.physics.microphysics.cam6_dropmixnuc import cam6_microp_aero_npccn
+from legoesm.atmosphere.physics.microphysics.cam6_dropmixnuc import (
+    cam6_microp_aero_inputs,
+    cam6_microp_aero_npccn,
+)
+from legoesm.atmosphere.physics.microphysics.cam6_hetfrz_classnuc import cam6_hetfrz_rates
+from legoesm.atmosphere.physics.microphysics.cam6_ndrop_bam import (
+    Cam6BulkActivation,
+    cam6_bulk_contact_nacon,
+    cam6_bulk_npccn,
+)
 from legoesm.atmosphere.physics.microphysics.cam6_nucleate_ice import cam6_naai, wsubi_from_wp2
 from legoesm.atmosphere.physics.microphysics.config import (
     MICROPHYSICS_PRECISION_MODULE,
@@ -94,6 +106,9 @@ from legoesm.atmosphere.physics.microphysics.sdm import sdm_microphysics
 from legoesm.atmosphere.physics.microphysics.seifert_beheng import seifert_beheng_microphysics
 from legoesm.atmosphere.physics.microphysics.sundqvist import sundqvist_microphysics
 from legoesm.atmosphere.physics.microphysics.thompson import thompson_microphysics
+from legoesm.atmosphere.physics.radiation.rrtmgp.optics.cam6_bulk_aerosol_optics import (
+    cam6_radiation_aerosol_mmr,
+)
 from legoesm.atmosphere.physics.thermodynamics import (
     pressure_from_eos,
     reconstruct_half_level_pressure_hydrostatic,
@@ -820,9 +835,6 @@ def _make_hydrostatic_microphysics(
     if cam6_activation is not None and not _prog_nc:
         raise ValueError("cam6_activation is read only under "
                          "prognostic_droplet_number=True.")
-    from legoesm.atmosphere.physics.microphysics.cam6_aerosol_climatology import (
-        Cam6AerosolActivation)
-    from legoesm.atmosphere.physics.microphysics.cam6_ndrop_bam import Cam6BulkActivation
     if cam6_activation is not None and not isinstance(
             cam6_activation, (Cam6AerosolActivation, Cam6BulkActivation)):
         raise TypeError("cam6_activation must be a Cam6AerosolActivation (modal) or a "
@@ -1079,8 +1091,6 @@ def _make_hydrostatic_microphysics(
                         hydrometeors.q_i, _ast, phys_state, forcing, cam6_activation, dt,
                         jnp.asarray(grid.latCell).reshape(ncol))
                     if _bulk_frz:
-                        from legoesm.atmosphere.physics.microphysics.cam6_ndrop_bam import (
-                            cam6_bulk_contact_nacon)
                         _kw["nacon"] = cam6_bulk_contact_nacon(
                             _bulk_mmr, T_col, p_full_col, cam6_activation.props,
                             cam6_activation.top_lev)
@@ -1311,11 +1321,6 @@ def cam6_bulk_activation_npccn(T_col, p_full_col, p_half_col, N_c_per_kg, q_c, q
     """CAM6 ``microp_aero_run`` bulk-aerosol ``(npccn [1/kg/s], mmr)`` from the CAM
     radiation aerosol in ``forcing`` (the same species and mixing ratios radiation reads,
     returned as ``mmr`` for the contact nuclei) and CLUBB's wp2 carry."""
-    from legoesm.atmosphere.physics.microphysics.cam6_dropmixnuc import (
-        cam6_microp_aero_inputs)
-    from legoesm.atmosphere.physics.microphysics.cam6_ndrop_bam import cam6_bulk_npccn
-    from legoesm.atmosphere.physics.radiation.rrtmgp.optics.cam6_bulk_aerosol_optics import (
-        cam6_radiation_aerosol_mmr)
     ncol, nlev = T_col.shape
     mmr, _ = cam6_radiation_aerosol_mmr(setup.aerosol, forcing, T_col, p_full_col, p_half_col,
                                         lat_rad)
@@ -1352,9 +1357,6 @@ def cam6_hetfrz_frz(T_col, p_full_col, q_c, N_c_per_kg, ast, forcing, setup, dtm
                     rel_width):
     """CAM6 CMIP6 ``(frzimm, frzcnt, frzdep)`` [1/cm^3/s] (hetfrz_classnuc_cam_calc) from
     ``forcing["hetfrz_aerosol"]`` (linear in time and pressure) and ``ast``."""
-    from legoesm.atmosphere.physics.microphysics.cam6_cirrus_aerosol import (
-        cirrus_aerosol_at_model_levels)
-    from legoesm.atmosphere.physics.microphysics.cam6_hetfrz_classnuc import cam6_hetfrz_rates
     aer = None if forcing is None else forcing.get("hetfrz_aerosol")
     if aer is None:
         raise ValueError('cirrus_mixed_phase_standin="cam6_hetfrz" but no '
