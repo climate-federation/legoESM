@@ -6,8 +6,8 @@ constants, no routine). A column turbulence closure with prognostic turbulence k
 potential temperature variance `tt`, total-water variance `qq` and their covariance `qt` on half levels, algebraic
 fluxes, a statistical cloud scheme for the buoyancy terms, and implicit vertical diffusion of u, v, T, qv, qc.
 
-**State: stages A (compiled oracle, banked fixtures, coverage), B (hard-form JAX port, bitwise on the whole bank) and C (smooth
-differentiable default, its tests, contract and parameter spec) done.** The port is
+**State: stages A (compiled oracle, banked fixtures, coverage), B (hard-form JAX port, bitwise on the whole bank), C (smooth
+differentiable default, its tests, contract and parameter spec) and D (review by codex and GLM) done.** The port is
 `packages/atmosphere/legoesm/atmosphere/physics/turbulence/icon_tkesv.py`; existing files changed:
 `packages/core/legoesm/timestepping/tridiagonal.py` (one new `operation_order`, T8) and one line in
 `packages/ml/legoesm/training/param_collector.py` (`SPEC_MODULES`). Nothing is wired. TKE and the three (co)variances are plain inputs and outputs of the kernel;
@@ -453,7 +453,8 @@ Third round, the fixed numbers of the tests that no earlier vote named (`vote_i.
 | I7 | ranges of the planted columns (`planted` in `port/smooth_gaps.py`) | a/a/a | kept; codex: several vary a group of inputs, text corrected |
 | I8 | 12 planted changes in the committed test, the 14 planted defects of the smooth form run once in a throwaway tree | a/a/a | kept |
 
-Stage D (`vote_j.md`; `vote_j_glm.out` = `nwp_tkesv_voteJ_1`; codex J1-J6 in `review_D2_codex.out`, job 11938506, J7-J9 in `review_D3_codex.out`; GLM on J9 in `review_D3_glm.out`):
+Stage D (`vote_j.md`; `vote_j_glm.out` = `nwp_tkesv_voteJ_1`; codex J1-J6 in `review_D2_codex.out`, job 11938506, J7-J9 in `review_D3_codex.out`; GLM on J9 in `review_D3_glm.out`; J10-J13 in
+`review_D4_codex.out` and `review_D4_glm.out`; J14 in the answers of round 5):
 
 | id | decision | votes | result |
 |---|---|---|---|
@@ -462,21 +463,21 @@ Stage D (`vote_j.md`; `vote_j_glm.out` = `nwp_tkesv_voteJ_1`; codex J1-J6 in `re
 | J3 | Richardson number of the cold start through the repository's `stable_div`; a float32 test of type and finiteness on `init`, `init_ri`, `step_01`, `step_30`, later `init_aligned` too (a) / no statement on float32 (b) | a/a/a | done |
 | J4 | the harness files are loaded by path under names of their own, `run_oracle.py` imports `prepare` only where it uses it (a) / generic names (b) | a/a/a | done |
 | J5 | a list in the test of the choices written without a switch helper (a) / a weaker sentence here (b) | a/a/a | done; GLM: a longer list needs a review |
-| J6 | settings of the new tests: slopes where a term vanishes with the bounds of I3 (0.02, 0.2, 1e-6 at steps 1e-8, 1e-9; measured 2.0e-3 and a ratio of 0.1); 4000 random states, seed 3, `Pt` identity to rtol 1e-9, atol 1e-12 (measured (open)), rtol 1e-9 alone where Pt is at its floor | a/a/a | kept; codex: add the crossing of one term, done |
+| J6 | settings of the new tests: slopes where a term vanishes with the bounds of I3 (0.02, 0.2, 1e-6 at steps 1e-8, 1e-9; measured 2.0e-3 and a ratio of 0.1); 4000 random states, seed 3, `Pt` identity to rtol 1e-9, atol 1e-12 (measured 1.4e-17), rtol 1e-9 alone where Pt is at its floor | a/a/a | kept; codex: add the crossing of one term, done |
 | J7 | sizes with a term of either sign: root of the sum of squares (a) / sum of magnitudes (b); replaces the form voted in G4 | a/a/a | done; codex: Pt too, done; GLM: scale it for float32, done (J12) |
 | J8 | cusp of the stress vector's length at zero stress and zero surface TKE: recorded (a) / replaced (b) | a/a/a | recorded |
 | J9 | the further quantity in the size of `tet_flux`: 1e-6 s-2 times `tkvm`, the production by the smallest shear the scheme distinguishes (a) / the dissipation `tke/tau`, as first built (b). Measured: with (b) the gap of `tet_flux` is 1.3e5 in `sweep 9` (TKE 1e3 to 1e7 m2 s-2; job 11938830), with (a) 8.2e-4 (`step_02 20`) | a/a/a | (a) |
 
-| J10 | the size of the drag counts 1e-6 s-2 times `tkvm` too, because the dissipation is 0 at a level without TKE (a) / it does not (b) | a/(open)/(open) | done |
-| J11 | smooth MIN of two zeros: the first operand, as the ICON microphysics ports do (a) / the second, as the compiled MIN (b); same value | a/(open)/(open) | done |
-| J12 | `_size` scaled by its largest term, length scale through `stable_div` (a) / plain (b); same values to the last bits, bitwise at the hard limit | a/(open)/(open) | done |
-| J13 | settings of the tests of round 3: slopes at steps 1e-11 and 1e-12 m s-2 for the level without TKE, Pt with variances of 5.025e-26 at steps 1e-6 and 1e-7 of 1e-25, bounds of J6; dry float32 column with a surface flux of 1e-24 kg m-2 s-1; cloud slope exactly 0 | a/(open)/(open) | |
+| J10 | the size of the drag counts 1e-6 s-2 times `tkvm` too, because the dissipation is 0 at a level without TKE (a) / it does not (b) | a/a/a | done |
+| J11 | smooth MIN of two zeros: the first operand, as the ICON microphysics ports do (a) / the second, as the compiled MIN (b); same value | a/a/a | done |
+| J12 | `_size` scaled by its largest term, length scale through `stable_div` (a) / plain (b); same values to the last bits, bitwise at the hard limit | a/a/a | done |
+| J13 | settings of the tests of round 3: slopes at steps 1e-11 and 1e-12 m s-2 for the level without TKE, Pt with variances of 5.025e-26 at steps 1e-6 and 1e-7 of 1e-25, bounds of J6; dry float32 column with a surface flux of 1e-24 kg m-2 s-1; cloud slope exactly 0 (measured: slope errors at most 8.1e-4 of the full slope) | a/a/a | kept |
 
-| J14 | the root for Gm2 of the cold start in the default form without cancellation, `2 k2/(num + r)` where `num > 0`; ICON's form at the hard limit (a) / ICON's form everywhere (b). Test: 50 columns with Ri 0.0090 to 0.0095, float32 against float64 to rtol 1e-3 (measured (open4)) | a/(open)/(open) | |
+| J14 | the root for Gm2 of the cold start in the default form without cancellation, `2 k2/(num + r)` where `num > 0`; ICON's form at the hard limit (a) / ICON's form everywhere (b). Test: 50 columns with Ri 0.0090 to 0.0095, float32 against float64 to rtol 1e-5 (measured 5.9e-7, with ICON's form 2.2e-3) | a/(open)/(open) | done |
 
 ### Choices of this branch
 
-ASKED: none. VOTED: A1-A10, B1-B9, P1-P12, D1-D5, E1-E3, F1, G1-G14, H1-H7, I1-I8, all above with their three votes. UNASKED: none known.
+ASKED: none. VOTED: A1-A10, B1-B9, P1-P12, D1-D5, E1-E3, F1, G1-G14, H1-H7, I1-I8, J1-J14, all above with their three votes. UNASKED: none known.
 
 Gaps the voters named. Done: the surface TKE is seeded; one incomplete optional group (`sweep_omit2`, `init_omit2`); the
 sub-range `i_start = 4, i_end = ncol - 3` (checked in every run: inside bitwise equal to the full call, outside untouched);
@@ -535,7 +536,7 @@ Round 2 at 974cf27988. Codex (job 11938506): **FIX**, findings 2 to 6 of round 1
 
 | finding | measurement | action |
 |---|---|---|
-| codex BUG: the size of the drag was a sum of magnitudes, with a kink where one of the products goes through 0 inside the band | right, the class of H1; with sums the new test fails (`drag_size_of_magnitudes`, job (open)) | all sizes with a term of either sign are roots of a sum of squares now (J7) |
+| codex BUG: the size of the drag was a sum of magnitudes, with a kink where one of the products goes through 0 inside the band | right, the class of H1; with sums the new test fails (`drag_size_of_magnitudes`, job 11938922) | all sizes with a term of either sign are roots of a sum of squares now (J7) |
 | codex BUG: zero surface TKE and zero surface stress: slope of the stress vector's length | right, but this is the length of a vector, not a switch, and its derivative at 0 was voted (G12); ICON's surface TKE is at least 5e-5 | recorded (J8) |
 | codex RISK: the list of choices without a helper misses the module's own helpers and functions of other names | right | helpers included, more names, the sentence here says what the test finds |
 | codex NIT: Richardson interval of :3149 | right | corrected |
@@ -546,14 +547,21 @@ findings settled; vote J9.
 
 | finding | measurement | action |
 |---|---|---|
-| codex BUG: the size of the Pt test was still a sum of magnitudes; with variances of 5e-26 the covariance changes sign inside the band | right; with the sum the new test fails (`pt_size_of_magnitudes`, job (open3)) | root of squares there too |
-| codex BUG: MIN(cloud, total water) at 0, 0 hands the derivative to the total water, so vapour added to dry air would become cloud | right for a dry column without TKE (with TKE a non-gradient flux of order 1e-27 keeps the total water off 0); the new test fails without the rule (`min_of_two_zeros`, job (open3)) | `min_tie_first` (J11) |
-| codex BUG: the squares in `_size` underflow in float32; a solved vapour of -1e-25 then stays negative | right; the new test fails with plain squares (`plain_squares`, job (open3)) | scaled by the largest term (J12) |
-| codex RISK: at zero interior TKE the dissipation is 0 and the drag keeps its kink; the denominator of the length scale is 1e-23 there | right; `drag_without_shear_floor`, `plain_length_quotient`, job (open3) | J10, J12 |
+| codex BUG: the size of the Pt test was still a sum of magnitudes; with variances of 5e-26 the covariance changes sign inside the band | right; with the sum the new test fails (`pt_size_of_magnitudes`, job 11939007) | root of squares there too |
+| codex BUG: MIN(cloud, total water) at 0, 0 hands the derivative to the total water, so vapour added to dry air would become cloud | right for a dry column without TKE (with TKE a non-gradient flux of order 1e-27 keeps the total water off 0); the new test fails without the rule (`min_of_two_zeros`, job 11939007) | `min_tie_first` (J11) |
+| codex BUG: the squares in `_size` underflow in float32; a solved vapour of -1e-25 then stays negative | right; the new test fails with plain squares (`plain_squares`, job 11939007) | scaled by the largest term (J12) |
+| codex RISK: at zero interior TKE the dissipation is 0 and the drag keeps its kink; the denominator of the length scale is 1e-23 there | right; `drag_without_shear_floor`, `plain_length_quotient`, job 11939007 | J10, J12 |
 | codex NIT: docstring sizes, half width of the `tet_flux` band | right | corrected |
 | GLM RISK: the test of `tet_flux` cannot fail, because T = 300 K at all heights is stable, not neutral | refuted: the made-up column has Exner function 1 everywhere, so the potential temperature is T; the test fails without the third quantity (`tet_flux_band_closes`, job 11938922) | none |
 | GLM NIT: `init_aligned` is missing in the float32 test | right | added |
 | GLM NIT: a new size written with `abs` would escape | right | `abs` is in the name list now |
+
+Round 4 at 246116a5bc. Codex (job 11939011): **FIX**, findings of round 3 settled; votes J10 to J13. GLM (`nwp_tkesv_reviewD4_1`): **SHIP**, no finding; the same votes.
+
+| finding | measurement | action |
+|---|---|---|
+| codex BUG: the root for Gm2 of the cold start reads 0/0 at Ri = 0.00925, inside the equilibrium branch; float32 can lose all digits near it | right; 50 columns across the point, float32 against float64: ICON's form differs by up to 2.2e-3 there, no NaN (job 11939056); the new test fails with it (`icons_root_at_the_default`, job 11939057) | other form of the same root at the default (J14): 5.9e-7 |
+| codex NIT: 3.4e-5 kg/m2 is the difference of the whole budgets, not what the two clips remove | right | docstring corrected |
 
 ## Evidence (stage A)
 
@@ -589,7 +597,7 @@ constants of the unedited source. Each variant now carries its own copy; the arr
 
 ## Evidence (stage C)
 
-Logs in the same directory. The code of the module was last changed in 4601e76fc3 (two import lines re-wrapped; its arithmetic in 72b4182ee6). af6f63f78d changes two bounds in
+Logs in the same directory. In stage C the code of the module was last changed in 4601e76fc3 (two import lines re-wrapped; its arithmetic in 72b4182ee6). af6f63f78d changes two bounds in
 `test_icon_tkesv_smooth.py` (votes I1, I5), notes in `nwp_tkesv.json` and this file. The commits after it change one sentence of the module docstring and this file; the first four
 jobs of the table ran again on it (`compare`, `tests`, `testo`, `checks` logs with the highest numbers, and the final report of the stage).
 
@@ -616,25 +624,31 @@ jobs of the table ran again on it (`compare`, `tests`, `testo`, `checks` logs wi
 | 11936236, 11936240, 11937138, 11937373 | 1091466932, 95e1fe8a2d, 4dfbed0775 | planted defects in a throwaway tree, each with the test that must fail: another width, a smooth form changed by 1e-3, a switch left hard, the size S with its kink, a lost derivative (of floor F, of a step), a bare SQRT at TKE = 0, a dissipation constant that jumps, an operation that differs under jit, wrong sign of the vapour flux, of the drag and of the buoyancy production, no clip of qv, shear production at rest: all 14 fail their test. The sign of the buoyancy production passed the first version of its test, which now also compares TKE |
 | 11935382, 11935780 | b0982a4a95, b081f9cb62 | finite differences against the derivative per input: on the join of a C1 step the error falls linearly with the step size; a kink (slopes 1 % apart at any step size) led to vote H1 |
 
-Not done: ICON's own answer on the planted columns, single precision at the default.
+Not done: ICON's own answer on the planted columns; the accuracy of single precision (stage D tests type and finiteness, and one narrow accuracy case, J14).
 
 ## Evidence (stage D)
 
-(rows follow when the jobs on the reviewed head have run)
+| job | commit | decisive lines |
+|---|---|---|
+| 11937856-59 | 6167fcfb88 | the head stage D started from: `439/439 arrays, ALL BITWISE`; `139 passed`; `40 passed`; rule checks `1 failed, 15528 passed, 4 skipped` |
+| 11938246 | 6167fcfb88 | float32 probe over the calls of the gap table: the default has non-finite derivatives in `init_ri` 2, 10, 12 and `init_aligned` (wind), non-finite values in `sweep` 8 (temperature variance 1e3 to 1e6 K2) and `edge` 4 (TKE = 1e60) only. Repeated at 1b247e8fa4 (11938924, `init*`, `step_*`, `sweep`): `sweep` 8 only |
+| 11938247, 11938498 | 6167fcfb88, 974cf27988 | another scheme's test after this one's in the same session: `1 failed, 1 passed`, then with five other files `95 passed` |
+| 11938316 | 1a1df55d76 | oracle job with the edited `run_oracle.py`, source of the current `manifest.txt`: `RESULT compare bank vs banked: 854/854 arrays of 26 files equal, BITWISE`; the controls as before; `ORACLE_JOB_DONE` |
+| 11938966 | 59b0a51ab9 | source of `icon_tkesv_smooth_gaps.json`; the table measured again at 4926e33e36 (11939031) is the same |
+| 11938497, 11938922, 11938970, 11939007, 11939057 | 974cf27988 to 4926e33e36 | planted changes for the tests of stage D, 19 in all, each fails its test in its last run (`inconsistent_triple` and `min_of_two_zeros` passed the first version of their tests, which were changed) |
+| 11938925 | 1b247e8fa4 | the module with XLA's functions and default flags, hard limit: `95/439 arrays`, as before |
+(final set)
 
 ## HANDOFF
 
-* Branch `feat/icon2-nwp_tkesv`. Last commit that changed the code of the module: 4601e76fc3 (imports re-wrapped; the commit of this text changed
-  one docstring sentence); last commit that changed a test or a record outside this file: af6f63f78d (two bounds
-  tightened, votes I1, I5). All jobs of the evidence table's first rows ran on it.
-* Done: stages A, B and C. Module `turbulence/icon_tkesv.py` (smooth default, `ICON_TKESV_HARD_LIMIT`, contract, spec), `SPEC_MODULES` line after `clubb`, `port/compare_port.py`,
-  `port/smooth_gaps.py`, `tests/atmosphere/test_icon_tkesv_oracle.py`, `tests/atmosphere/test_icon_tkesv_smooth.py` with `icon_tkesv_smooth_gaps.json`, routine flags in
-  `docs/icon_port/schemes/nwp_tkesv.json`. Votes A to I. Evidence above.
-* Next: stage D, review by codex and GLM, then the pull request. Points a reviewer should look at first:
-  1. the switches kept exact at the default (list under "Switches", vote G9);
-  2. the size S of the stratification and the large gaps it causes in near-neutral layers;
-  3. `_theta_v_variance`: at the default the reset of Pt is another formula than ICON's, for the reason given there;
-  4. gaps on planted columns are smooth minus hard port, not minus ICON.
+* Branch `feat/icon2-nwp_tkesv`. Stages A to D done: module `turbulence/icon_tkesv.py` (smooth default, `ICON_TKESV_HARD_LIMIT`, contract, spec), `SPEC_MODULES` line after
+  `clubb`, `"icon_tkesv"` in `thomas_solve`, `port/compare_port.py`, `port/smooth_gaps.py`, `tests/atmosphere/test_icon_tkesv_oracle.py`, `tests/atmosphere/test_icon_tkesv_smooth.py`
+  with `icon_tkesv_smooth_gaps.json`, routine flags in `docs/icon_port/schemes/nwp_tkesv.json`. Votes A to J.
+* Review: rounds and answers under "Review record of the pull request"; head, answers and jobs of the last round in `verdicts.txt` of the log directory. The pull request is open and
+  waits for the audit (stage E) and the coordinator.
+* The commit 9684d91446 carries only the message "x" by mistake: it holds the loading of the harness files under own names (J4).
+* Points to look at first: the switches kept exact at the default (list under "Switches", vote G9); the size S of the stratification and the large gaps it causes in near-neutral
+  layers; `_theta_v_variance`, whose reset of Pt at the default is another formula than ICON's; gaps on planted columns are smooth minus hard port, not minus ICON.
 * After any change of a switch: `python smooth_gaps.py --record tests/atmosphere/icon_tkesv_smooth_gaps.json` under the fixed XLA flags (3 minutes), then the tables here and
   in the module docstring. The numbers of `compare_port.py --sweep` under UNCOVERED belong to stage B (a7ff597d49); run now it also lists the terms that only the smooth form uses
   as "not seen", because it compares the hard limit.

@@ -160,7 +160,8 @@ WITHOUT_HELPER = {
                               "fmin(1.0, _STRAT_FAC * fmax(0.0, z - _STRAT_BASE))",
                               "fmin(1.0, _STRAT_FAC * fmax(0.0, _STRAT_TROP - z))",
                               "fmin(1.0, _STRAT_FAC * fmax(0.0, _STRAT_INNERTROP - z))", "fmin(x4, x4i)"],
-    "turb_tkesv": ["max(kstart_moist, _K_ST)", "k_cld >= ke", "jnp.arange(_K_ST, ke + 2) >= k_cld", "jnp.where(moist, jnp.sqrt(ss) * q_th, 0.0)",
+    "turb_tkesv": ["max(kstart_moist, _K_ST)", "k_cld >= ke", "jnp.arange(_K_ST, ke + 2) >= k_cld",
+                   "jnp.where(moist, jnp.sqrt(ss) * q_th, 0.0)",
                    "jnp.where(moist[:-1], x, 0.0)", "jnp.abs(q1)", "fmax(_SMALL, sqrt_tke)",
                    "jnp.where(tau < _SMALL, _TAU_RI_REF, tau)",
                    "fmax(s2, _SMALL)", "fmin(1.0, _HSHR_HGT_FAC * dz)"],
@@ -173,7 +174,7 @@ WITHOUT_HELPER = {
 
 
 def test_no_other_choice_without_a_helper():
-    """a comparison, or a call named as below, that is added next to the helpers would have no row in the table and no gradient test"""
+    """a comparison, or a call named as below, added next to the helpers would have no row in the table and no gradient test"""
     hard_form = {"gt": 1, "pres": 0, "cgt": 0, "pos": 0, "sqrt_pos": 0, "clip_q": 1}     # argument that holds ICON's own form
     found = {}
 
@@ -418,7 +419,7 @@ def test_covariance_through_zero_leaves_one_derivative_of_pt():
 
 
 def test_vapour_added_to_dry_air_stays_vapour():
-    """MIN(cloud, total water) where both are 0; without TKE, because a non-gradient flux of 1e-27 would make the water not quite 0"""
+    """MIN(cloud, total water) where both are 0; without TKE, because a non-gradient flux of 1e-27 would keep the water off 0"""
     a = _column()
     a["tke"] = 0.0 * a["tke"]
     change = jnp.zeros_like(a["qv"]).at[:, 10].set(1.0)
@@ -438,7 +439,7 @@ def test_cold_start_in_single_precision_at_the_removable_pole():
     double = {k: jnp.asarray(v, jnp.float64) for k, v in single.items()}
     x, y = (tk.init_turb_tkesv(tk.IconTkesvConfig(), **b) for b in (single, double))
     for k in ("tke", "tkvm", "tkvh"):
-        np.testing.assert_allclose(getattr(x, k), getattr(y, k), rtol=1e-3, err_msg=k)
+        np.testing.assert_allclose(getattr(x, k), getattr(y, k), rtol=1e-5, err_msg=k)
 
 
 def test_single_precision_without_turbulence_or_water():
