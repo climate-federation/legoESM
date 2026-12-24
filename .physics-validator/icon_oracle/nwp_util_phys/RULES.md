@@ -5,7 +5,7 @@ Scheme key `nwp_util_phys`. Source: ICON release-2026.10-public, commit 7de85335
 the convective tracer-tendency update with clipping (`tracer_add_phytend`), and the inversion-height
 index. This file is the record of the port. Stage A built the compiled oracle and banked its
 fixtures, stage B the hard-form JAX port (`packages/atmosphere/legoesm/atmosphere/physics/
-icon_nwp_util_phys.py`), stage C its smooth default; see "Stage B" and "Stage C" below. Standalone
+icon_nwp_util_phys.py`), stage C its smooth default, stage D the final review; see the sections below. Standalone
 kernels only: nothing is wired into a model, and ICON's water clip must not replace or be inserted
 into any host fixer (coordinator note).
 
@@ -447,7 +447,6 @@ GLM: no verdict yet. It voted (batch 4); its eleven direct calls after that were
 429, rate limit). One request with the Fortran, the whole module, the questions of stages B and C and votes 5 and
 6 waits in the shared queue: `icon_port_jobs/glm/q/nwp_util_phys_reviewBC_4` (numbers 1 to 3 were withdrawn
 unsent when the module changed; copy of the request: `reviewBC_glm_prompt.md`).
-agy (Gemini): not available on 2026-12-24.
 
 ### codex on the smooth forms (stage C, with votes 5 and 6)
 
@@ -459,7 +458,7 @@ Job 11932984, commit b5ec79fdc3: FIX, three points.
 2. Water is created where vapour is exhausted and no rain or snow can pay. HELD, a property of the form voted (T1): bounded
    by test and recorded in "Stage C".
 3. The tests missed both. HELD: tests added. Vapour can exceed its first kept part: true, vapour is a payer, not bounded.
-Not changed: bands collapse where ALL terms are zero (S2, open), the cone at zero wind (vote A10).
+Not changed: bands collapse where ALL terms are zero (S2), the cone at zero wind (vote A10).
 codex has not seen commit c306cd3c77 and later.
 
 ### Votes of stages B and C (author Claude / GLM / codex; prompts and answers `vote4_*`, `vote5_*`, `vote6_*`)
@@ -485,7 +484,7 @@ codex has not seen commit c306cd3c77 and later.
 | B7 | band columns: new fixtures through the compiled oracle (a) / built in the test (b) | a | a | a | a |
 | T1 | booked clips: two-sided C1 minimum, vapour's band from its original terms (a) / one-sided as in B1 (b) | a | queued | a, with a differentiable band scale (done) | a |
 | S1 | band of the inversion's height tests: relative to height above ground + limit (a) / to absolute heights (b) | a | queued | a | a |
-| S2 | relative bands where all terms are 0: collapse, derivative 1, as `clip_q` does (a) / a positive floor (b) | a | queued | b | open 1:1; the repo helper `clip_q` is used unchanged |
+| S2 | relative bands where all terms are 0: collapse, derivative 1, as `clip_q` does (a) / a positive floor (b) | a | queued | b, then a (stage D, round 3) | a: a floor would put 1/8 of it into every empty cell, taken from vapour |
 | S3 | `jktop > jkbot-3` or `jkbot > nlev`: ValueError (a) / no check (b) | a | queued | a | a |
 | S4 | missing number positions, unknown species: ValueError (a) / no check (b) | a | queued | a | a |
 | S5 | test tolerances: 1e-13 of the turnover, 1e-12 jit, 1e-5 check_grads, 1e-9 weights (a) / change (b) | a, then b | queued | b: `rtol=0` for the weights | b |
@@ -533,8 +532,16 @@ The author's own finding: the import-boundary check had been listed as passed; i
    closed formula), rain and snow are built inside their bands, the bins get different values.
 4. Of the 132 spectral bins 33 are condensation nuclei, not water. HELD, corrected.
 codex found units, signs, level ranges, the bound and all other kernels right.
+
 Note on `check_grads`: JAX multiplies the tolerances it is given by the number of output elements (`_assert_numpy_close`),
 so 1e-5 means at most 1e-5 times that number on outputs normalised to 1; the slope test above is the sharp one.
+
+### Round 3 (codex, commit e955af38d6, job 11933933): SHIP
+
+Two risks and a wording were taken up all the same: a hard first clip of vapour alone would have passed (the created
+amount is now compared with its closed value to 1e-9, which contains that clip), only the first and last spectral bin
+were tested (now all 132 and all numbers), "no square underflows" (only the largest cannot). codex changed its vote S2
+to (a): a floor of the band would put 1/8 of it into every empty cell, taken from vapour.
 
 | id | decision | Claude | GLM | codex | result |
 |---|---|---|---|---|---|
@@ -559,7 +566,7 @@ columns of that switch, "all" the largest on the 28 stage A files.
 | `nwp_con_gust` :152 | `MAX(0, V_850 - V_950)` | C1 positive part, band 1 % of the sum | positive_part_rel_width | 1.8e-2 m/s | 6.9e-2 m/s |
 | `rel_hum_ifs` :324 | `IF (temp > t3)` | weight of the blend uses a C1 `MIN(T, t3)`, band +-0.05 K | temperature_width_K 0.1 | 9.0e-6 % RH | 1.6e-6 % RH |
 | `rel_hum_ifs` clip :499 | `MIN(100, rh)` | C1 minimum, band +-1 % | limiter_rel_width | 0.20 % RH | 0.15 % RH |
-| tracer clip :625, :628 | `MAX(0, rho q + dt tend)`, `MIN(0, .)` booked | booked part = C1 minimum with 0 over +-0.5 % of the norm of the two terms, kept part = the rest (`_split`: `neg = MIN(0, x) - (W/2 - |x|)^2 / (2 W)`; the norm has its largest term taken out, so nothing underflows in float32) | positive_part_rel_width | 2.9e-7 kg/kg (qc 2e-4); vapour 1.2e-5 kg/kg (of 8e-3) | 2.7e-5 kg/kg (`twomom`), all five booked clips together |
+| tracer clip :625, :628 | `MAX(0, rho q + dt tend)`, `MIN(0, .)` booked | booked part = C1 minimum with 0 over +-0.5 % of the norm of the two terms, kept part = the rest (`_split`: `neg = MIN(0, x) - (W/2 - |x|)^2 / (2 W)`; the norm has its largest term taken out, whose square then cannot underflow in float32) | positive_part_rel_width | 2.9e-7 kg/kg (qc 2e-4); vapour 1.2e-5 kg/kg (of 8e-3) | 2.7e-5 kg/kg (`twomom`), all five booked clips together |
 | vapour deficit :655-656 | `MIN(0, rho q_v)`, `MAX(0, .)` | same, norm of vapour's two original terms and the clipped mass | positive_part_rel_width | 1.2e-5 kg/kg vapour, 3.8e-6 kg/m2/s rain | as above |
 | rain :663-664 | `MAX(0, rain + clip)`, `MIN(0, .)` | same, norm of rate and clip | positive_part_rel_width | 3.6e-7 kg/m2/s, taken from snow | 1.5e-5 kg/m2/s; 2.9e-4 for a time step of 1 s |
 | snow :665 | `MAX(0, snow + rest)` | same | positive_part_rel_width | 1.8e-7 kg/m2/s, created | 1.6e-5 kg/m2/s; 3.8e-4 for a time step of 1 s |
@@ -648,7 +655,8 @@ What the smoothing does to invariants:
 
 ## HANDOFF
 
-Stages A, B and C are complete; stage D (final review by codex and GLM, pull request) has not started.
+Stages A to D are complete; next is stage E (independent audit), then the coordinator merges. The final verdicts, with the
+commit they were given on, are in `icon_port_jobs/scope2/nwp_util_phys/verdicts.txt`; a commit cannot name its own review.
 
 - Branch `feat/icon2-nwp_util_phys`, pushed. Edit tree `/burg-archive/glab/users/pg2328/_icon2_nwp_util_phys_edit`,
   job tree `..._job`, oracle build output `/burg-archive/glab/users/pg2328/_icon2_build/nwp_util_phys/out/<job id>/`,
@@ -660,24 +668,20 @@ Stages A, B and C are complete; stage D (final review by codex and GLM, pull req
   oracle harness and `banked/`, `docs/icon_port/schemes/nwp_util_phys.json`.
 - Run the oracle: `sbatch -o <log> --export=ALL,WT=<job tree>,EXPECT_SHA=<full sha>
   scripts/cluster/icon_physics/build_run_nwp_util_phys_oracle.sbatch` (about 15 s); look for the last `RESULT
-  compare BITWISE on every array of 33 files` and `ORACLE_JOB_DONE` (job 11932307 on commit c5cc5b74c0; since then only
-  `band_phytend.npz` has new inputs, banked from job 11933002).
+  compare BITWISE on every array of 33 files` and `ORACLE_JOB_DONE` (job 11933934 on commit e955af38d6: a fresh
+  build gives the 33 banked files bit for bit).
 - Port against oracle: `compare_port.py <banked>` with the flags in its docstring, `--jit`, `--mutants`,
   `--sites`. New gap table after any change of a smooth form: `smooth_gaps.py <banked> <out.json>`.
-- Proof on commit ca9a2b39a9 (later commits change only this file):
-  - port against ICON: 205 of 205 arrays bitwise, eager (11933116) and jit (11933117); 7 of 7 mutants (11933118);
-  - both test files: 137 passed (11933119);
-  - tree mutants, one edited site each, all caught by the test named for them: 6 of the booked clips (11933133); before
-    that change 14 other sites (11932633) and the two gradient paths of `swdir_s` / `rel_hum` (11932863);
-  - contracts, param specs, inline coefficients, private imports, dispatch, strict validation 865 passed (11933120);
-    constants 7315 passed (11933121); saturation and formula re-implementation 7339 passed, 1 failed (11933122);
-    reachability, collector, undefined names, import boundaries 42 passed, 3 failed (11933123).
+- Proof (`verify.sh` in the log directory submits the whole set, `verdicts.txt` lists the jobs of the final commit):
+  - port against ICON: 205 of 205 arrays bitwise, eager and jit; 7 of 7 mutants of the comparison;
+  - both test files pass; tree mutants, one edited site each, all caught by the test named for them: 17 of the booked clip, the last clip and the
+    residual (11933906, script `mutants4.py`); stage C: 14
+    other sites (11932633) and the two gradient paths of `swdir_s` / `rel_hum` (11932863);
+  - contracts, param specs, inline coefficients, private imports, dispatch, strict validation 865 passed; constants 7315
+    passed; saturation and formula re-implementation 7339 passed, 1 failed; reachability, collector, undefined names 42
+    passed, 3 failed, 1 skipped (import boundaries: import-linter is not installed here).
   The 4 failures (`test_no_canonical_formula_reimpl[exner_potential_temperature]` and
   `test_spec_modules_matches_gate_annotated_set`, `test_seeded_values_recover_defaults`,
   `test_as_dict_respects_declared_finite_bounds` of `test_param_collector.py`) are the same 4 on the branch's base
   commit 5aee8e3658 (11932840); this module is annotated and registered, so it adds nothing to the drift.
-- Still owed to the review: the GLM verdict on port and smooth default. If
-  `icon_port_jobs/glm/q/nwp_util_phys_reviewBC_4.answer` is there when stage D starts, measure its findings first. codex
-  saw the hard form (FIX, four findings, fixed) and twice the smooth forms (fixed), not the last fix.
-- Open votes: S2 is 1:1 (relative bands where all terms are zero); GLM's answer decides. All others have a majority.
-- OPEN FOR COORDINATOR: items 1-5 above.
+- OPEN FOR COORDINATOR: items 1-7 above.

@@ -190,11 +190,12 @@ def _split(sw, hard_pos, hard_neg, x, *terms):
     ``|x| < W/2``, the C1 minimum :func:`smooth_min_c1` written so that rounding keeps ``neg <= MIN(0, x)`` and
     ``pos >= MAX(0, x)``: nothing turns negative and rain and snow never gain (votes B1, T1).  ``W`` = width * the
     Euclidean norm of the terms, differentiable where a single term is 0 (a sum of magnitudes is not).  All
-    terms 0: ``pos = x`` with derivative 1, as :func:`clip_q`.  A NaN in ``x`` stays in ``pos``, unbooked."""
+    terms 0: no band, ``pos = x`` with ICON's derivative 1, as :func:`clip_q`: an isolated kink, kept so that an
+    absent species stays exactly absent (vote S2).  A NaN in ``x`` stays in ``pos``, unbooked."""
     w = sw.w["positive_part_rel_width"]
     if w == 0:
         return hard_pos, hard_neg
-    # largest term taken out: no square underflows in float32; a constant for AD, the norm does not depend on it
+    # largest term taken out: its square cannot underflow in float32; a constant for AD, the norm does not depend on it
     big = jax.lax.stop_gradient(functools.reduce(jnp.maximum, map(jnp.abs, terms)))
     unit = [t / jnp.where(big > 0.0, big, 1.0) for t in terms]
     band = w * big * safe_sqrt_nan(sum(u * u for u in unit))

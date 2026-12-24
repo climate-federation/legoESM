@@ -361,14 +361,14 @@ def test_gradient_with_every_clip_inside_its_band():
 
 
 def test_last_clip_is_the_same_for_every_kind_of_tracer():
-    """The smooth last clip of a mass tracer, two spectral bins and a number at 0.2 to 0.5 of its band: value and slope
-    of the C1 positive part ``x t (2 - t)`` with ``t = x / 1e-9``."""
+    """The smooth last clip of a mass tracer, all 132 spectral bins and the numbers, each at its own place in the band:
+    value and slope of the C1 positive part ``x t (2 - t)`` with ``t = x / 1e-9``."""
     fx, st, _ = bank("phytend_sbm_l2moment_noconv")
-    where = jnp.array([int(st["iqm_max"]), int(st["iqbin"][0]), int(st["iqbin"][-1]), int(st["iqni"])]) - 1
-    t = jnp.array([0.2, 0.3, 0.4, 0.5])
+    where = jnp.array([int(st["iqm_max"]), *st["iqbin"], *range(int(st["iqni"]), int(st["ininact"]) + 1)]) - 1
+    t = jnp.linspace(0.1, 0.6, where.size)
     f = lambda v: cp.run_phytend(  # noqa: E731
         DEFAULT, dict(fx, tracer=jnp.asarray(fx["tracer"]).at[:, 10, where].set(v)), st)[1]["tracer"][:, 10, where]
-    y, dy = jax.jvp(f, (1e-9 * t,), (jnp.ones(4),))
+    y, dy = jax.jvp(f, (1e-9 * t,), (jnp.ones_like(t),))
     np.testing.assert_allclose(y, np.broadcast_to(1e-9 * t * t * (2.0 - t), y.shape), rtol=1e-12)
     np.testing.assert_allclose(dy, np.broadcast_to(4.0 * t - 3.0 * t ** 2, y.shape), rtol=1e-12)
 
@@ -427,8 +427,9 @@ def test_water_created_when_nobody_can_pay_is_bounded():
     f = _vapour_column("no rain")
     gain = lambda s, cfg: float(np.asarray(f(s, cfg)).sum() - s)  # noqa: E731
     assert abs(gain(0.0, HARD)) < 1e-14
-    peak = 0.01 / 8.0 * np.sqrt(2.0)
-    np.testing.assert_allclose(gain(0.0, DEFAULT), peak, rtol=1e-3)
+    first = 0.01 / 8.0 * np.sqrt(2.0)                        # kept by vapour's own clip, then a term of its second one
+    peak = 0.01 / 8.0 * np.sqrt(2.0 + first ** 2)
+    np.testing.assert_allclose(gain(0.0, DEFAULT), peak, rtol=1e-9)
     s = np.linspace(-0.03, 0.03, 25)
     extra = np.array([gain(x, DEFAULT) - gain(x, HARD) for x in s])
     assert (extra > -1e-14).all() and extra.max() < 1.01 * peak and np.abs(extra[np.abs(s) > 0.0075]).max() < 1e-14
