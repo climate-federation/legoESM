@@ -98,7 +98,7 @@ build() {  # build <name>
     -DBUILD_SHARED_LIBS=OFF -DCMAKE_POSITION_INDEPENDENT_CODE=ON -DBUILD_TESTING=OFF \
     -DFS_ENABLE_BACKTRACE_TEST=OFF > "$O/fs_cmake.log"
   $CMAKE --build "$O/fs" -j 2 > "$O/fs_build.log"
-  local cf="$flags -fPIC -cpp -J$O/mod -I$O/mod -I$O/fs/src/mod -I$OUT/mtime -I$S/include"
+  local cf="$flags -fPIC -cpp -ffree-line-length-none -J$O/mod -I$O/mod -I$O/fs/src/mod -I$OUT/mtime -I$S/include"
   for s in $SRCS; do
     (cd "$O/obj" && $FC $cf -c "$s" -o "$O/obj/$(basename "${s%.*}").o")
   done

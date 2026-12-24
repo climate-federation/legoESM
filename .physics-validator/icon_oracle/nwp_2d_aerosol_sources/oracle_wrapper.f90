@@ -172,7 +172,7 @@ CONTAINS
     END DO
   END SUBROUTINE oracle_dust_point
 
-  ! aerosol_ssa_aod_source (:362) and its two functions; sst_degc is supplied by the caller for calc_ssa_sst_weighting.
+  ! aerosol_ssa_aod_source (:359) and its two functions; sst_degc is supplied by the caller for calc_ssa_sst_weighting.
   SUBROUTINE oracle_ssa_point(n, sst, sst_degc, sp_10m, aod_flux, temp_wgt, ssa_aod) BIND(C, name='oracle_ssa_point')
     INTEGER(c_int), VALUE :: n
     REAL(c_double), INTENT(IN) :: sst(n), sst_degc(n), sp_10m(n)
@@ -185,7 +185,7 @@ CONTAINS
     END DO
   END SUBROUTINE oracle_ssa_point
 
-  ! calc_so4_nucleation (:639) for one block, and calc_ccrit for every level.
+  ! calc_so4_nucleation (:636) for one block, and calc_ccrit for every level.
   SUBROUTINE oracle_so4(np, nlev, istart, iend, kstart, kend, temp, relhum, cosmu0, aod_so4, ccrit) BIND(C, name='oracle_so4')
     INTEGER(c_int), VALUE :: np, nlev, istart, iend, kstart, kend
     REAL(c_double), INTENT(IN) :: temp(np, nlev), relhum(np, nlev), cosmu0(np)
@@ -227,7 +227,7 @@ CONTAINS
     IF (.NOT. ASSOCIATED(dt)) ERROR STOP 'icon_2d_aerosol_oracle: mtime refuses the date'
   END FUNCTION new_date
 
-  ! get_time_weights (:529); idx = previous, current, next season
+  ! get_time_weights (:524); idx = previous, current, next season
   SUBROUTINE oracle_time_weights(n, calendar, date, idx, time_weight) BIND(C, name='oracle_time_weights')
     INTEGER(c_int), VALUE :: n
     INTEGER(c_int), INTENT(IN) :: calendar(n), date(7, n)
