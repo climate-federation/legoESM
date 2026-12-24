@@ -12,6 +12,8 @@ default     every banked oracle array against the port at its hard limit, functi
 
 Every ``out_*`` / ``cap_*`` / ``leaf_*`` array of the bank is compared, or is listed in NOT_PORTED with the
 reason, or holds only the oracle's "not written by ICON" sentinel; anything else fails the run.
+XLA on x86 flushes subnormal numbers to zero (rule R16 of the ICON ports): cells where port and oracle are both
+below the smallest normal double and not both zero are counted and named, never silently accepted.
 Exit status 4 = the comparison completed and is not bitwise (or a mutant was not caught).
 """
 import argparse
@@ -231,6 +233,7 @@ def table_constants():
 class Tally:
     def __init__(self, verbose=True):
         self.same = self.unwritten = self.skipped = 0
+        self.subnormal = []
         self.bad, self.verbose = [], verbose
 
     def check(self, where, port, ref):
@@ -256,10 +259,20 @@ class Tally:
                 self.fail(name, "non-finite oracle value")
             elif np.ascontiguousarray(p).tobytes() == np.ascontiguousarray(r).tobytes():
                 self.same += 1
+            elif self.only_subnormal(p, r):
+                self.subnormal.append(name)
+                if self.verbose:
+                    print(f"SUBNORMAL {name}: {int(np.sum(p != r))} cell(s), oracle {r[p != r]}, port {p[p != r]}")
             else:
                 d = np.abs(p - r)
                 self.fail(name, f"max abs {np.nanmax(d):.3e} rel {np.nanmax(d / np.maximum(np.abs(r), 1e-300)):.3e} "
                                 f"cells {int(np.sum(p != r))}/{r.size} zero signs {int(np.sum((p == r) & (np.signbit(p) != np.signbit(r))))}")
+
+    @staticmethod
+    def only_subnormal(p, r):
+        differ = (p != r) | (np.signbit(p) != np.signbit(r))
+        tiny = np.finfo(np.float64).tiny
+        return bool(np.all((np.abs(p) < tiny) & (np.abs(r) < tiny) & ((p != 0.0) | (r != 0.0)) | ~differ))
 
     def fail(self, name, why):
         self.bad.append(name)
@@ -393,8 +406,9 @@ def main():
     if a.mutants:
         return MISMATCH_EXIT if run_mutants(a.fixdir, jit) else 0
     t = compare(a.fixdir, jit)
-    print(f"RESULT hard port vs oracle: {t.same}/{t.same + len(t.bad)} arrays BITWISE; {t.unwritten} arrays ICON leaves "
-          f"unwritten; {t.skipped} not output of a ported routine")
+    total = t.same + len(t.subnormal) + len(t.bad)
+    print(f"RESULT hard port vs oracle: {t.same}/{total} arrays BITWISE, {len(t.subnormal)} bitwise except subnormal cells, "
+          f"{len(t.bad)} DIFFER; {t.unwritten} arrays ICON leaves unwritten; {t.skipped} not output of a ported routine")
     return 0 if a.no_libm or (t.same and not t.bad) else MISMATCH_EXIT
 
 
