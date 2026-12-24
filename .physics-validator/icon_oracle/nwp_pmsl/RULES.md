@@ -224,8 +224,10 @@ Measured facts the port can rely on (banked fixtures, job in HANDOFF):
 
 Three width fields of `IconPmslConfig`; 0 is ICON's hard switch, `ICON_PMSL_HARD_LIMIT` sets all three to 0.
 All bands lie on one side of ICON's threshold except the two clamps (both sides), and outside its band every
-switch is ICON exactly, but for the last row of the table and the dropped GME test (fourth row; it also acts where the terrain is 1e-4 to
-1.5e-4 m, by round-off: 1.5e-11 Pa in the banked columns, 2.9e-11 Pa at most in 4e5 random ones, job 11938328). Gap = |smooth - hard port| in Pa with only that width at its default; "band columns" =
+switch is ICON exactly, but for the last row of the table and the dropped GME test (fourth row; it also acts where the terrain is within
+1.54e-4 m of sea level, by round-off: 1.5e-11 Pa in the banked columns, at most two units in the last place of the pressure, 2.9e-11 Pa, in 1e7 random
+ones). Checked with random columns outside the bands: no difference in 4e5 columns each of GME and methods 3, 4 and 5 (job 11938328) and in 1.9e6 of SAI
+(job 11939025). Gap = |smooth - hard port| in Pa with only that width at its default; "band columns" =
 case `smooth_bands` (surface or lowest-level pressure 950 hPa), 0.3 / 0.7 of the way into the band
 (job 11932341).
 
@@ -416,6 +418,8 @@ Stage E, the independent audit, and the repair after it (`auditE_*`, `probeR_<jo
 | 11938123 | 4217e4c1f0 | the comparison with XLA's own `exp` and `log` | `60 arrays, 12 BITWISE, 48 differ`, at most 7.858e-10 Pa |
 | 11938197 | 4217e4c1f0 | both test files with numpy's AVX-512 loops off, as on GitHub's machines | `INDICATOR np.log10(float32 2.24) = 0.350248`; `80 passed` |
 | 11938328 | 4217e4c1f0 | size of the dropped GME test, and random columns outside every band (`probeR_bounds.py`) | `GME below 290.5 K, z=8500.0: n=400 max 4.4372e-04 Pa`; `GME terrain 1e-4..1.6e-4 m: n=399449 max 2.9104e-11 Pa`; `GME outside the bands: n=399131 max 0.0000e+00 Pa`, the same for methods 3, 4 and 5. A first run, job 11938311, took the band of method 3, 4, 5 above 290.5 K half as wide as it is in the input temperature and reported 9.1 Pa from inside it |
+| 11939001, 11939025 | 05185b8a90 | the dropped GME test at terrain below 1e-4 m, and random columns of SAI outside every band (`probeR2_tiny.py`; the first job had GME only) | `TINY |z| 5.0e-05..1.0e-04 m: n=1997089, 106333 differ, max 2.9104e-11 Pa`; `TINY |z| 1.6e-04..3.0e-04 m: n=1997050, 0 differ`; `SAI outside the bands: n=1913069 of 2000000, finite True, 0 differ`; `SAI control, columns inside a band: 30586 of 86931 differ` |
+| 11938937, 11938938, 11938939, 11938940, 11938941, 11938942 | 05185b8a90 | both test files; comparison and gap table; rule checks; other repository checks; both test files with numpy's AVX-512 loops off | the lines of 4217e4c1f0 and of job 11938197 again |
 
 The jobs of the reviewed head are named in the pull request.
 
@@ -616,7 +620,8 @@ After the audit (2026-12-24; `voteR1_*`; codex job 11938396; GLM through the sha
 
 Notes on the votes.
 - R1: GLM estimated 1.6e-4 Pa at 8500 m instead of 4.4e-4 Pa. Its estimate takes the surface pressure; the difference is relative to the reduced
-  pressure, 2.6e5 Pa there, which gives 4.4e-4 Pa.
+  pressure, 2.6e5 Pa there, which gives 4.4e-4 Pa. It accepted this in review round 7. The prompt put the round-off case at terrain of 1e-4 to
+  1.6e-4 m; it reaches down to sea level (job 11939001), with the same 2.9e-11 Pa.
 - D11: with an expected slope of 0 a relative tolerance demands exactly 0, which is stricter than GLM's 1e-14; the slopes are exactly 0.
 - H2: codex first preferred 1e-3 m because the prompt said that this step agrees to 2.5e-7 in every column. That was wrong for
   method 5: four columns with terrain 1 mm from an end of the ramp (1499.999, 1500.001, 1999.999, 2000.001 m) are then
@@ -868,7 +873,7 @@ confirm the record; the generated listing `banked/minmax_sites.txt` has trailing
 
 The independent audit of 4217e4c1f0 ran everything again (jobs 11938053-11938058, 11938086, 11938123, 11938197) and found no fault in the code, the
 tests or the fixtures. It failed the head for one sentence in two places of this file: "up to 1.3e-3 Pa" for terrain within 1e-4 m of sea level is not a
-bound (job 11938087). Settled in one commit:
+bound (job 11938087). Settled in two commits, all texts:
 1. Both sentences name the banked columns and give the size outside them. The jump of method 3 is given at 8000 m of terrain too.
 2. The same kind of sentence was looked for in this file and in the docstring. One more was wrong: the dropped GME test was said to act with
    "at most 1.5e-11 Pa outside the bands", but the banked column with 8.5e-6 Pa is outside every band. Measured (job 11938328), the table row and
@@ -883,8 +888,15 @@ bound (job 11938087). Settled in one commit:
      placements and the job file are clean: "No DONE-with-failed-gate path", "Banked numbers can't be wrong". The RISK: "GME's
      |gradient|>1e-4 switch ... has no band columns" -> refuted, GME has no such switch. In `mo_nh_diagnose_pmsl.f90` the gradient threshold stands at
      :242, :302 (IFS) and :375, :464, :473, :483 (SAI) only; the 1e-4 of GME (:159) is a terrain height in m, state-independent (vote C5), and
-     GME's only other test, |T_msl - T_sfc| < 1e-6 K, has its banked column. The request had listed the limits without saying that this one belongs to IFS
+     the other test of that IF chain, |T_msl - T_sfc| < 1e-6 K, has its banked column. The request had listed the limits without saying that this one belongs to IFS
      and SAI. Six NITs, one of them that `NPROMA` is unused in `fixtures.py`: `run_oracle.py` reads it from there.
+
+Round 7, commit 05185b8a90, the repair. GLM (request `nwp_pmsl_reviewR1_1`, `reviewR1_glm.answer`): **SHIP**. "Withdrawn. No line of
+diagnose_pmsl_gme holds a gradient switch". Three NITs "no change"; the first, that the dropped GME test acts below 1e-4 m of terrain too, was
+measured (job 11939001) and is now said here and in the docstring. codex (job 11938946, `reviewR1_codex.out`): **FIX**, one RISK on a sentence of the
+pull request ("up to 2e-8 of the pressure" is not a bound either) -> replaced by the values at 300 K and 180 K. NITs without a change: 1.33e-3 Pa is
+1.3317e-3 Pa rounded, 2.9e-11 Pa is 2.9104e-11 Pa rounded.
+Round 8, the same commit with the new sentence. codex (job 11938974, `reviewR2_codex.out`): **SHIP**.
 
 ## OPEN FOR COORDINATOR
 

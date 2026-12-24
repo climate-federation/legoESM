@@ -35,7 +35,7 @@ default is ICON too, but for the third and the last item.  Largest gaps on the b
   6500 m of terrain), so inside the band the gap is a large part of it: 1.7 kPa at 0.3 of the width.
 * The GME test |T_msl - T_sfc| < 1e-6 K, which makes the column isothermal, is dropped when
   ``temperature_width_K`` > 0 (the quotient it guards is smooth): 8.5e-6 Pa where the surface is 5e-7 K below
-  290.5 K under 800 m of terrain, 1.5e-11 Pa (round-off) where the terrain is 1e-4 to 1.5e-4 m.
+  290.5 K under 800 m of terrain, 1.5e-11 Pa (round-off) where the terrain is within 1.5e-4 m of sea level.
 * ``limiter_rel_width`` = 0.01: the SAI lapse-rate clamps -8 and -5 K/km are C1 MAX / MIN: 0.12 Pa.
 * ``comparison_rel_width`` = 0.01: the choice between the constant-gradient and the mean-temperature
   formula at 1e-4 K/m blends the two exponents: 1.0e-3 Pa.
