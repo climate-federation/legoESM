@@ -48,7 +48,7 @@ Invariants.  Kept: diffusivities of :func:`turb_tkesv` above their minima (the i
 [0, 1], qv and qc >= 0, condensation conserves qv + qc.  Weakened: ``MAX(qv, 0)`` and ``MAX(qc, 0)`` remove up to 4/27
 of the band (1 % of the root of the sum of squares of old value, source and result) from a value inside it.  In the
 banked time steps the column water of the default differs from ICON's by at most 3.4e-5 kg/m2 per step; ICON's own
-column budget is off by up to 9e-3 kg/m2 there (its non-gradient flux divergence is not weighted with density, :1982).
+column budget is off by up to 9.4e-3 kg/m2 there (its non-gradient flux divergence is not weighted with density, :1982).
 
 Kept exact, because they cannot act on states the scheme produces, or at TKE = 0 only (vote G9): ``MAX(Exner, 1e-25)``,
 ``MAX(SQRT(tke), 1e-25)`` (TKE = 0), ``tau < 1e-25`` (needs TKE above 1e46), ``MAX(Gm2 c**2, 1e-25)``, the second
@@ -924,10 +924,11 @@ def init_turb_tkesv(cfg, *, gz0, hhl, rdz_half, epr, u, v, t, qv, qc, tke_sfc):
           - c2 * ctt * (2.0 * c1 + d) * (3.0 * ft * ctt * ri - 3.0 * ct1 * ct2 * ctt + 4.0 * fu * ri))
     den = m2 + l1 * ri - b1 - b4
     num, root = a1 - l2 - k1 * ri, jnp.sqrt((l2 + k1 * ri - a1) * (l2 + k1 * ri - a1) - 4.0 * k2 * den)
-    gm2 = (num - root) / (2.0 * den)
-    if sw.diff:      # the same root without the 0/0 at Ri = 0.00925, near which float32 loses all digits
+    if sw.diff:      # ICON's root without its 0/0 at Ri = 0.00925, near which float32 loses digits
         above = num > 0.0
         gm2 = jnp.where(above, 2.0 * k2 / jnp.where(above, num + root, 1.0), (num - root) / jnp.where(above, 1.0, 2.0 * den))
+    else:
+        gm2 = (num - root) / (2.0 * den)
     tke, tke_large = (length * length * s2 / fmax(x * c_eps_var * c_eps_var, _SMALL) for x in (gm2, _GM2LRG_INI))
     tke = if_(free, length * length * (-bvf) / (gh2 * c_eps_var * c_eps_var), if_(equil, tke, tke_large))
     tke = _max(sw, _TKEMIN, tke)

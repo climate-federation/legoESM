@@ -454,7 +454,8 @@ Third round, the fixed numbers of the tests that no earlier vote named (`vote_i.
 | I8 | 12 planted changes in the committed test, the 14 planted defects of the smooth form run once in a throwaway tree | a/a/a | kept |
 
 Stage D (`vote_j.md`; `vote_j_glm.out` = `nwp_tkesv_voteJ_1`; codex J1-J6 in `review_D2_codex.out`, job 11938506, J7-J9 in `review_D3_codex.out`; GLM on J9 in `review_D3_glm.out`; J10-J13 in
-`review_D4_codex.out` and `review_D4_glm.out`; J14 in the answers of round 5):
+`review_D4_codex.out` and `review_D4_glm.out`; J14 in
+`review_D5_codex.out` and `review_D5_glm.out`):
 
 | id | decision | votes | result |
 |---|---|---|---|
@@ -473,7 +474,7 @@ Stage D (`vote_j.md`; `vote_j_glm.out` = `nwp_tkesv_voteJ_1`; codex J1-J6 in `re
 | J12 | `_size` scaled by its largest term, length scale through `stable_div` (a) / plain (b); same values to the last bits, bitwise at the hard limit | a/a/a | done |
 | J13 | settings of the tests of round 3: slopes at steps 1e-11 and 1e-12 m s-2 for the level without TKE, Pt with variances of 5.025e-26 at steps 1e-6 and 1e-7 of 1e-25, bounds of J6; dry float32 column with a surface flux of 1e-24 kg m-2 s-1; cloud slope exactly 0 (measured: slope errors at most 8.1e-4 of the full slope) | a/a/a | kept |
 
-| J14 | the root for Gm2 of the cold start in the default form without cancellation, `2 k2/(num + r)` where `num > 0`; ICON's form at the hard limit (a) / ICON's form everywhere (b). Test: 50 columns with Ri 0.0090 to 0.0095, float32 against float64 to rtol 1e-5 (measured 5.9e-7, with ICON's form 2.2e-3) | a/(open)/(open) | done |
+| J14 | the root for Gm2 of the cold start in the default form without cancellation, `2 k2/(num + r)` where `num > 0`; ICON's form at the hard limit (a) / ICON's form everywhere (b). Test: 50 columns with Ri 0.0090 to 0.0095, float32 against float64 to rtol 1e-5 (measured 5.9e-7, with ICON's form 2.2e-3) | a/a/a | done |
 
 ### Choices of this branch
 
@@ -563,6 +564,11 @@ Round 4 at 246116a5bc. Codex (job 11939011): **FIX**, findings of round 3 settle
 | codex BUG: the root for Gm2 of the cold start reads 0/0 at Ri = 0.00925, inside the equilibrium branch; float32 can lose all digits near it | right; 50 columns across the point, float32 against float64: ICON's form differs by up to 2.2e-3 there, no NaN (job 11939056); the new test fails with it (`icons_root_at_the_default`, job 11939057) | other form of the same root at the default (J14): 5.9e-7 |
 | codex NIT: 3.4e-5 kg/m2 is the difference of the whole budgets, not what the two clips remove | right | docstring corrected |
 
+Round 5 at 7730f888ed. Codex (job 11939084): **SHIP**, two NIT lines: ICON's quotient was still evaluated at the default before it was replaced (now in the `else` arm), and
+9e-3 kg/m2 in the docstring rounds 9.37e-3 down (now 9.4e-3). GLM (`nwp_tkesv_reviewD5_1`): **SHIP**, one NIT line: the comment in the code said "loses all
+digits" where that is only possible (reworded). Both voted J14 a. The commit of this text makes these three changes and fills the cells that were open; its review is in
+`verdicts.txt`.
+
 ## Evidence (stage A)
 
 Logs in `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/nwp_tkesv/`, build output in
@@ -637,7 +643,7 @@ Not done: ICON's own answer on the planted columns; the accuracy of single preci
 | 11938966 | 59b0a51ab9 | source of `icon_tkesv_smooth_gaps.json`; the table measured again at 4926e33e36 (11939031) is the same |
 | 11938497, 11938922, 11938970, 11939007, 11939057 | 974cf27988 to 4926e33e36 | planted changes for the tests of stage D, 19 in all, each fails its test in its last run (`inconsistent_triple` and `min_of_two_zeros` passed the first version of their tests, which were changed) |
 | 11938925 | 1b247e8fa4 | the module with XLA's functions and default flags, hard limit: `95/439 arrays`, as before |
-(final set)
+| (head) | last commit | the comparison, both test files, the rule checks and the tests of the users of the two shared files ran again on the last commit: job numbers and lines in `verdicts.txt` of the log directory and in the pull request |
 
 ## HANDOFF
 
