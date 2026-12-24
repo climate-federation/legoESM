@@ -116,7 +116,7 @@ class Bank:
         """(label, arguments as passed to ICON, distance and seconds, outputs) of each call of a case"""
         z, calls = np.load(self.path / f"{name}.npz"), self.meta[name]["calls"]
         kw = {k[3:]: z[k] for k in z.files if k.startswith("in_")}
-        kw = {k: v.item() if v.ndim == 0 else v for k, v in kw.items()}
+        kw = {k: v.item() if v.shape == (1,) else v for k, v in kw.items()}             # scalars are banked with one element
         for i, (label, over) in enumerate((calls or {"": {}}).items()):
             part = {p: {k[len(p) + 1:]: z[k][i] if calls else z[k] for k in z.files if k.startswith(p + "_")}
                     for p in ("port", "out")}
