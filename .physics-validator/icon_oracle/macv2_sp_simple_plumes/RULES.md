@@ -400,6 +400,25 @@ Stage D (jobs in the throwaway tree):
 | | unchanged | none, 109 passed |
 | 11940896 (commit e971fec2fc) | the NWP week counts the seconds of the day, as the AES week does | NWP week at the end of the day |
 | | unchanged | none, 110 passed |
+| 11941167 (commit 957ad710d3; oracle test file only) | a Gregorian year length instead of the caller's: NWP week, AES year fraction, NWP interface, droplet factor, AES interface | length of the year, `nwp` or `aes`: 1 each |
+| | `.squeeze()` on the droplet ratio, the droplet factor (default, then hard), albedo and asymmetry, the geometry factors, the mixed optical depth | one column, one level, one band |
+| | the fill value of the years without data set to 0 | years without data: 1 |
+| | unchanged | none, 27 passed |
+| 11941955, 11941956, 11941957 (commit 2f7e25f623; the edits codex and GLM listed, Y28) | at most 251 years | the table sets the number of years |
+| | AES week plus 1e-10 | AES week at its boundary |
+| | hard power with an exponent of at least 1e-6 | flat profile, `hard` |
+| | a profile sum of 0 replaced by 1; NWP profile times the mask; AES profile selected by the mask | column without a level below 15 km, both widths |
+| | TINY of double precision in float32 | optical-depth threshold in float32, float32 values and gradients: 9 |
+| | the wavelength keeps its own type | type of the wavelength |
+| | the NWP interface, then the droplet factor, counts the seconds of the day | NWP week at the end of the day |
+| | the AES year fraction without the seconds | the comparison with the bank, `65/92 arrays` |
+| | unchanged | none, 123 passed |
+| 11941976 (commit e0544553cf) | every positive width replaced by its default | the field sets the width: 13 of the 15 probes (the two of the mixing read the width past the edited function) |
+| | asymmetry divided at TINY itself | optical-depth threshold: 4 |
+| | flat profile doubled | flat profile, both widths |
+| 11942110, 11942111 (commit a654a062cb) | seconds of the AES day cut to whole hours | the comparison with the bank, `89/92 arrays` (and AES week at its boundary) |
+| | plume optics divided at TINY itself, hard form | optical-depth threshold: 4 |
+| | unchanged | none, 138 passed |
 
 Systematic run (jobs 11938093 to 11938102, commit d1a9a01208): 563 automatic edits of the port, one site each: comparison
 operators, `+ - * /`, signs, constants (times 1.0001, integers plus 1), neighbouring arguments or tuple elements swapped,
@@ -444,6 +463,8 @@ fixture run; K6: stop case `aes_add_2100_12_31`).
 - K3 `beta_a < 1` with a level at or below sea level (`eta = 0`), or `beta_b < 1` with a level at or above 15 km
   (`eta = 1`): `0**negative` (NWP :314, AES :343). The real table has `beta_a` 1.2 to 7 and `beta_b` 8 to 35.
 - K4 a zero width `sig_*`: division by zero.
+  The tests `test_column_without_a_level_below_15_km` (K2), `test_flat_profile_at_the_clips` (`0**0 = 1`, the edge of K3) and
+  `test_years_without_data_hand_on_the_fill_value` (K1) compare the port with what these ICON lines say, not with a compiled run.
 - K5 AES: `x_cdnc` is `INTENT(OUT)` and not written for `year <= 1850`.
 - K6 AES: on 31 December 2100 the year index leaves the table and the model stops.
 
@@ -502,7 +523,7 @@ Prompts and answers: `icon_port_jobs/scope2/macv2_sp_simple_plumes/voteA_prompt.
 H: `voteH_prompt.md`, `voteH_codex.out` (job 11922865). S and W: `voteW_prompt.md`, `voteW_codex.out` (job 11932141).
 X (test tolerances, after the tests were written): `voteX_prompt.md`, `voteX_codex.out` (job 11932897),
 `voteX_glm_prompt.md`. Y and Z (stage D): in the review prompts `reviewD1_*`, `reviewD2_*` (codex) and `glm_D1_T.md`; Y7 and
-Y8: `voteY_prompt.md`, `voteY_codex.out` (job 11935371), `voteY_glm.answer`; Y9: `voteY9_*` (job 11936224); Y10 to Y20: `voteY10_*` (job 11937549); Y21, Y22: `voteY21_*` (job 11939066); Y23, Y24: `voteY23_*` (job 11940098). All in `icon_port_jobs/scope2/macv2_sp_simple_plumes/`.
+Y8: `voteY_prompt.md`, `voteY_codex.out` (job 11935371), `voteY_glm.answer`; Y9: `voteY9_*` (job 11936224); Y10 to Y20: `voteY10_*` (job 11937549); Y21, Y22: `voteY21_*` (job 11939066); Y23, Y24: `voteY23_*` (job 11940098); Y25 to Y27: `voteY25_*` (job 11941169); Y28: `voteY28_*` (job 11941958); Y29: `voteY29_*` (job 11941977); Y30: the end of `voteY29_codex.out` and `voteY30_glm.answer`. All in `icon_port_jobs/scope2/macv2_sp_simple_plumes/`.
 GLM through the `ask_glm` tool on 2026-12-24, vote X through the shared queue (answer: `voteX_glm.answer`).
 
 | id | question | Claude | GLM | codex | result |
@@ -568,6 +589,12 @@ GLM through the `ask_glm` tool on 2026-12-24, vote X through the shared queue (a
 | Y22 | the 0.001-degree edit: (a) leave it, listed, (b) a fixture column that shows it | a | b (move the two columns one step beside plume 4 to 4 degrees north) | b (a column 0.0005 degrees east, 4 degrees north) | b, in GLM's form: no column is added and any shift of the threshold beyond one step shows |
 | Y23 | checks added after the second run: gradient to the heights and layer thicknesses also in the test on the synthetic table, tolerances of X2; gradient exactly 1 to the background of a year without plumes; derivative of the asymmetry at zero aerosol exactly 0.5; column sum of the default for the AES kernel (as Y4): (a) accept | a | a | a | a. The first of them did not catch its two edits; the test of the gradient to the state now has a background plume depth and does (same tolerances) |
 | Y24 | derivative of the hard form: (a) not tested, stated above, (b) pin it outside the bands | a | a | a | a |
+| Y25 | year of 360 days: NWP day 181 and AES day 180 (first days of week 27) have exactly the banked weights of days 184 and 183 of 2005, not those of the day before, and every interface gives the same arrays on both dates: (a) accept | a | a | a | a |
+| Y26 | shapes of every public function for one column, one level, one band, wavelength as scalar and as array, default and hard widths, through `jax.eval_shape`: (a) accept | a | a | a | a |
+| Y27 | weights of 2050 on ICON's own table = the netCDF fill value times the annual cycle, exactly, both variants: (a) accept | a | a | a | a |
+| Y28 | checks for the ten edits that codex listed: table of one year more (2101 = twice 2100, exact); AES week at 2005.25 and at the double before it; flat profile `beta_a = beta_b = 1` with levels at 0, 5, 10, 15 km, 1e-13 relative; a column above 15 km, NaN or 0 as NWP :323 and AES :352 read; threshold and output type in float32; NWP interfaces at 06:00 of day 92 = 00:00: (a) accept | a | a | a | a |
+| Y29 | each of the 15 switch probes changes by more than 1e-3 in the middle of its band when its width is doubled; the threshold test also for the asymmetry; the flat profile against the column depth of ICON's profile, 1e-13 relative: (a) accept | a | a | a | a |
+| Y30 | 7 January 2005 is week 1 at 1661 s and week 2 at 1662 s; plume optics alone at an optical depth of exactly TINY: albedo 1, asymmetry 0: (a) accept | a | a | a (named both edits and the right results) | a |
 
 ## Review findings and what was measured
 
@@ -707,6 +734,13 @@ Prompts and answers: `reviewD<round>_*` and `glm_D<round>_*` in the log director
 | GLM D7 (`reviewD7*_glm.answer`, five parts, commit 77f14ee546: SHIP five times) | harness: `oracle_setup` and `shim_put_var` accept numbers the driver never passes; `same()` compares bytes, not shapes; the generator's checks are assertions | no change: a wrong value would move the bank comparison; the shapes compared are equal; the job unsets PYTHONOPTIMIZE |
 | GLM D7, port 1, 2, 3 | with no level between 0 and 15 km and all levels 7.5 m or more below the orography the gradient to `dz` is NaN while the values are right; the hard-limit dict needs `MACv2SPConfig(**...)`; the argument order of `aes_sp_aop_profile` is not that of the NWP kernel | true; such a column is outside the scheme (K2, vote W8); the name is the one of all ICON ports; the order is ICON's |
 | GLM D7, tests 1 (T1), 1 (T2) | an edit of a ramp below the tolerance of the recorded gaps (5e-8), or an error of XLA's `log` of 1e-9 only at arguments of the table `real`, would pass | below the stated tolerances (gaps 1e-6 relative; as shipped 1e-11 on `switch`, measured 2.8e-13 on all tables); no change |
+| GLM D8, oracle tests and compare_port.py (`reviewD8T2_glm.answer`, commit a549e92c0f: SHIP) 1, 2 | the shipped math functions are compared on the table `switch` only, to 1e-11; the known limits of compare_port.py | as under UNCOVERED; no change |
+| codex D11 (job 11941102, commit a549e92c0f: FIX) 1 | a Gregorian year length instead of the caller's would pass: every banked date is Gregorian | confirmed; a year of 360 days is tested in both variants and all interfaces, with mutants |
+| codex D11 2 | a `.squeeze()` that drops the axis of a single column would pass | confirmed; the shapes of every public function for one column, level and band are tested, with mutants |
+| author of stage D, after D11 | rounds 8 to 11 had each named one or two edits more; the claim that the port hands on the fill value had no test | test added (Y27); codex asked for ALL remaining edits at once, three times |
+| codex, list Y28 (`voteY25_codex.out`, job 11941169, commit 957ad710d3) | ten edits expected to pass (votes table) | nine confirmed; one (TINY of double precision in float32) was caught already by the float32 tests. All ten caught now |
+| GLM, answer to Y28 (`voteY25_glm.answer`) | the AES year fraction without the seconds would pass | refuted: the bank's main date is day 182 at 12:00, week 27 with and 26 without them; `65/92 arrays` (job 11941957) |
+| codex, lists Y29 and Y30 (`voteY28_codex.out`, job 11941958; `voteY29_codex.out`, job 11941977) | five more edits: ignored width fields, the asymmetry divided at TINY, a flat profile of twice the depth, AES seconds cut to hours, the plume optics divided at TINY | four confirmed; the hours are caught by the bank already (`89/92 arrays`, job 11942110), whole minutes would not be. Checks added for all five, with mutants |
 | author of stage D, before the final round | settings of the tests added since round 1 (tolerances, bounds, seeds, probe points) had no vote of all three; "bitwise" stood without its conditions in three docstrings; `tests/unit/test_param_collector.py` had not been run | votes Y10 to Y20; docstrings completed and the difference as shipped measured (2.8e-13); the collector test is under HANDOFF |
 | author of stage D | illegal widths were tested at one of the four functions that check them; the output type in float32 was not tested; nor a table with fewer years, where JAX would clamp the index | all added |
 
@@ -731,7 +765,7 @@ Prompts and answers: `reviewD<round>_*` and `glm_D<round>_*` in the log director
 
 ## Choices
 
-Stages B, C and D: every choice is in the vote tables H, S, W, X, Y (Y1 to Y24) and Z; UNASKED: none. Stage A:
+Stages B, C and D: every choice is in the vote tables H, S, W, X, Y (Y1 to Y30) and Z; UNASKED: none. Stage A:
 
 Every choice below was made while implementing the voted design and then put to the vote
 (`voteG_prompt.md`, `voteG_codex.out`, job 11922697). VOTED: D1-D11, F1-F6, G1-G7.
