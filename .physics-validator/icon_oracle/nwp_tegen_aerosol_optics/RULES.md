@@ -466,6 +466,8 @@ one docstring of `fixtures.py` and, by vote T17, four refused sizes in two tests
 | the tests do not depend on numpy's AVX-512 loops | 11938340, `af4b00a75f` | `INDICATOR np.log10(float32 2.24) = 0.350248`; `121 passed` |
 | the whole set on `9c935449ae`; later commits change only this file | 11938902 to 11938908; oracle, controls and bank 11938910; without AVX-512 loops 11938909; controls of the tests 11938913 | `27 cases, 82 arrays, ALL BITWISE`; `ALL 16 SEEN`; `TABLE_IDENTICAL`; `121 passed` (twice); `1 failed, 15528 passed`; `zaeq` `max abs 8.44e-15`; `3 failed, 33 passed`; `BITWISE (447 arrays)`, `ORACLE_JOB_DONE`; `35 of 35 seen as recorded` |
 | "bound kept" in the switch table: at the default width and for finite operands the smooth MIN and MAX do not cross ICON's limits even by rounding, because the band adds at most about 1 % of the limit and the rounding error of that term is far below half a unit in the last place of the limit | 11938953, `9c935449ae` | for each of the six with a band around a tie, 4,000,000 random points in each of three distances from the join where rounding could matter: `crossed at 0 of 4000000`, in float64 and in float32; the positive part of the two `MAX(0, x)` is a product of factors that are not negative |
+| "no layer turns negative" in the switch table: follows from a stratosphere factor of at most 1 | 11938744, `af4b00a75f` | top layer of each of the five types at 400,001 pressures around the upper end of the tropopause transition: `negative at 0 of 400001`, in float64 and in float32 |
+| branch merged with main `edd1b29aca`: the same tests as for `fce314a316` above | 11939119, `eada6fc3a3` merged | `3859 passed, 3211 skipped` |
 
 Logs: `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/nwp_tegen_aerosol_optics/oracle_<job>.log`. 24 of the banked files were
 written on node g205 (job 11932311), the three replaced ones on g209 (11932640); jobs 11932765 (g020) and 11932866 (g055)
@@ -651,11 +653,20 @@ found the points of the audit settled and nothing changed that a program compute
 | codex 1 (NIT) T17 a: the two months differ at the background point | true, reworded |
 | codex 2 (NIT) T17 g: it is not the root of the growth polynomial itself | true, reworded |
 | codex 3 (NIT) "the other bounds hold exactly": the scan of job 11938744 shows no crossing at its points, not a guarantee | true, and that scan was coarse at the join, the only place where rounding could matter: measured there (job 11938953), with the reason, and said for the default width only |
-| codex 4, 5 (NIT) pull request text: "without NaN inputs" (the INOUT slots hold NaN), "one test extension earlier" (two) | corrected there |
+| codex 4, 5 (NIT) pull request text: "without NaN inputs" (the INOUT slots hold NaN), "one test extension earlier" (two) | the first corrected there, the second replaced by a new run (round 9) |
 | GLM 1 (NIT) pull request text: the three controls and the second test are not named | corrected there |
 | GLM 2 (NIT) the 0.1 in the refused arrays with 4 or 6 species is in no vote | true: T17 h |
 
-Round 9 covers these wordings, in this file only, and is on the commit that holds this sentence; its two verdicts are named in the pull request and in `verdicts.txt`, because a record here would be a new commit.
+Round 9, `eada6fc3a3`, this file only. codex (job 11939118, `reviewD9_codex_answer.txt`): **SHIP**; GLM (`reviewG6_prompt.txt`, `glm_reviewD9.answer.txt`): **FIX**, the remarks of
+round 8 settled except for one sentence of the pull request:
+
+| finding | answer |
+|---|---|
+| codex 1 (NIT), GLM 1 (BUG) the pull request text still said "one test extension earlier" of the run merged with main | replaced by a run of the branch as it is now, merged with the main of the day (job 11939119) |
+| GLM 2 (RISK) with the first scan its evidence for "no layer turns negative" had gone too | true: row of its own in the evidence of stage D |
+| GLM 3 (NIT) the pull request text gives one commit for the jobs and for the verdicts | they are the same: the whole set runs on the last commit as well, and the pull request names those jobs |
+
+Round 10 covers these answers, in this file only, and is on the commit that holds this sentence; its two verdicts are named in the pull request and in `verdicts.txt`, because a record here would be a new commit.
 
 Open remarks: none. Remarks that led to no change, with the reason, are marked "no change", "no fix", "does not hold" or "true and kept" in the tables above.
 
@@ -681,4 +692,4 @@ submits the comparison, its controls, the gap table, both test files and the rep
 (about 15 minutes). `port/smooth_gaps.py` rewrites the gap table; needed again after any change of a smooth form or width.
 `verdicts.txt` there names the head on which both reviewers answered SHIP, and both answers.
 
-The branch does not have the rule check `tests/test_no_bare_latent_heat.py`, new on main since 2026-12-24; merged with main it is green (evidence of stage D, job 11937625).
+The branch does not have the rule check `tests/test_no_bare_latent_heat.py`, new on main since 2026-12-24; merged with main it is green (evidence of stage D, job 11939119).
