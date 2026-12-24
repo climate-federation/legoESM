@@ -716,13 +716,13 @@ In F2 to F9: keep every number of the row (a) / change (b); measured margins in 
 | F14 | stage A fixtures as banked where they went beyond V10, W12, W13: seeds 11 to 16, 21, 22, 1000 + case number, and what review rounds 1 to 6 asked for (18 tracer-update cases instead of 14, nested layouts, 0 to 2 extra tracers, asymmetric ranges, `dt_loc` = `pdtime`/4, distinct incoming corrected rates, clearly negative numbers, a 17th exact inversion column, a 5th on the float32 limit) (a) / change (b) | a | a | a | a |
 | F15 | names and results: `IconNwpUtilPhysConfig`, `ICON_NWP_UTIL_PHYS_HARD_LIMIT`, `IconPhytendSetup`, `IconConvPrecip`, one `set_qn(cfg, species, q)`, `rel_hum_ifs(..., clip=False)`, `inversion_level_weights`; `tracer_add_phytend` returns `(tracer, precip, conv_tracer, water_residual)`, the last in kg/m2/s, positive = created; contract "conserves: none" (a) / change (b) | a | a | a | a |
 
-GLM's two dissents in this batch, measured before they were counted:
+GLM's two dissents in this batch, measured (the votes stand as cast, 2:1):
 - F12: "the deficit of `rain_max0` and `snow_max0` is `rho` times smaller than the rate it is held against, so the columns sit 25 %
-  off, outside the band". Did NOT hold: `ddt_tracer_pconv` is a tendency of the partial density (kg/m3/s, :621), no `rho` enters.
+  off, outside the band". Did NOT hold: `ddt_tracer_pconv` is a tendency of the partial density (kg/m3/s, :622), no `rho` enters.
   The recorded gaps of these eight columns are those of columns at -0.79, -0.30, 0.10 and 0.59 of the half width: rain 1.87e-8,
   2.18e-7, 3.59e-7, 7.35e-8 kg/m2/s, snow half of that, equal to `(W/2 - |x|)^2 / (2 W)` in all seven digits compared.
 - F13: "`ininact` is never the last number tracer; a swapped MAX of the last clip escapes the probe". Did NOT hold: ICON's numbers
-  are `iqni .. ininact` (:770), what follows is never touched by the routine, and the swapped MAX of the last clip is
+  are `iqni .. ininact` (:771), what follows is never touched by the routine, and the swapped MAX of the last clip is
   noticed by 3 of the 4 tracer-update files (job 11938873, line 455). True: in the two cases without numbers the plant falls on qv
   a second time; the row says so now.
 
