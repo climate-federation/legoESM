@@ -35,7 +35,7 @@ CONSTS = iei.icon_ecrad_interface_constants()
 CASES = {(c, k): z for c, k, z in sg.cases()}
 # state inputs perturbed in the gradient tests
 STATE = {"clouds": ("qc", "qi", "qr", "qs", "qg", "clc", "temp", "pres", "acdnc", "reff_liq", "reff_frz"),
-         "store_fluxes": ("sw_dn_surf_band", "sw_dn_direct_surf_band"),
+         "store_fluxes": (*cp.FLUX, "sw_dn_surf_band", "sw_dn_direct_surf_band"),
          "add_3d": ("clc", "pres", "temp", *cp.DIFF3D)}
 
 
@@ -140,9 +140,20 @@ def test_jit_equals_eager_at_the_default(case, kernel):
     np.testing.assert_allclose(np.asarray(jax.jit(f)(u)), eager, rtol=1e-12, atol=1e-14)
 
 
-def test_other_kernels_have_the_derivatives_of_their_formulas():
-    """No branch on traced state here: check_grads on the half-level temperature, a tanh gas, the aerosol optics."""
+def test_derivatives_away_from_the_switches():
+    """check_grads where no switch acts: surface fields, half-level temperature, a tanh gas, all flux outputs on dark
+    and lit columns, aerosol optics."""
     z = np.load(sg.BANK / "default.npz")
+    f, u = _relative("default", "store_fluxes", np.arange(12), sg.DEFAULTS)
+    assert 0 < int(z["in_mask"].sum()) < 12
+    check_grads(jax.jit(f), (u,), order=1, modes=["fwd", "rev"], eps=1e-6, atol=1e-6, rtol=1e-6)
+    names = ("cosmu0", "tsfc", "albvisdif", "albnirdif", "albvisdir", "albnirdir", "emis_rad")
+
+    def surface(s):
+        out = iei.ecrad_set_single_level(iei.IconEcradInterfaceConfig(), day=1, hour=0, minute=0, lon=s[:, 0],
+                                         lat=s[:, 0], **{k: s[:, i] for i, k in enumerate(names)})
+        return jnp.concatenate([v.reshape(s.shape[0], -1) for k, v in out.items() if k != "iseed"], axis=1)
+    np.testing.assert_array_equal(jax.jacrev(lambda s: surface(s[None])[0])(jnp.asarray(z["in_sfc"][0])), np.eye(7))
     x = [jnp.asarray(z[f"in_{k}"][:2]) for k in ("temp", "pres", "pres_ifc")]
 
     def thermo(ut, up):
