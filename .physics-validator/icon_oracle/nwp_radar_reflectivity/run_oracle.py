@@ -110,7 +110,7 @@ def cmd_set(lib, out_dir, name):
     def bank(case, entry, before, out, sp):
         np.savez_compressed(out_dir / f"{name}_{case}.npz", **{f"in_{k}": v for k, v in before.items()},
                             **{f"out_{k}": v for k, v in out.items()})
-        meta[f"{name}_{case}"] = dict(set=name, entry=entry, sp=list(sp))
+        meta[f"{name}_{case}"] = dict(set=name, init=fx.SETS[name], entry=entry, sp=list(sp))
         for k, v in out.items():
             if not np.isfinite(v).all():
                 raise AssertionError(f"{name}_{case}: non-finite {k}")
@@ -118,8 +118,10 @@ def cmd_set(lib, out_dir, name):
     if "part" in o.params:
         d = fx.mue_diameters(o.params["cmu"][3])
         bank("mue", "mue", *o.call("mue", n=d.size, d=d, mue=np.full(d.size, fx.SENT)), ())
+    first = None
     for case, entry, kw, sp in fx.cases(name, o.info):
         before, out = o.call(entry, **kw)
+        first = first or (case, entry, kw)
         z[case] = out["z"]
         bank(case, entry, before, out, sp)
         mask = np.zeros(out["z"].shape, bool)     # the cells of ICON's loop range
@@ -133,6 +135,10 @@ def cmd_set(lib, out_dir, name):
             return 1
         for line in fx.reach(case, entry, kw, o.info):
             print(f"  reach {name}_{case} (below/at/above): {line}")
+    ok = same(o.call(first[1], **first[2])[1]["z"], z[first[0]])
+    print(f"RESULT {name}: {first[0]} as the first call vs repeated as the last call: {'BITWISE' if ok else 'DIFFERENT'}")
+    if not ok:
+        return 1
     if "verbose" in z:
         ok = same(z["verbose"], z["mix"])
         print(f"RESULT {name}: printing on (first call) vs off (later call): {'BITWISE' if ok else 'DIFFERENT'}")

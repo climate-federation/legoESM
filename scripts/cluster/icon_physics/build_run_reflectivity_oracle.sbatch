@@ -140,6 +140,7 @@ if [ "$rc" = 1 ] && tail -1 "$OUT/control_plain.log" | grep -q -- '-> NOT BITWIS
   echo "RESULT control: the bitwise comparison rejects oracle vs r8 ($(tail -1 "$OUT/control_plain.log" | sed 's/.*: //'))"
 else fail "control: the bitwise comparison did not reject the r8 build with a verdict (rc=$rc)"; fi
 run abort "$OUT/build_oracle/liboracle.so" "$OUT/bank/abort_cases.txt" || fail "abort arms"
+run abort "$OUT/build_cov/liboracle.so" "$OUT/abort_cov.txt" > "$OUT/abort_cov.log" 2>&1 || fail "abort arms, cov build"
 if [ -d "$PV/banked/fixtures" ]; then   # the banked outputs must not move
   run compare "$OUT/fix_oracle" "$PV/banked/fixtures" 2>&1 | tee "$OUT/compare_banked.log" || fail "banked fixtures moved"
 elif [ "${FIRST_BANK:-}" = 1 ]; then
@@ -162,9 +163,10 @@ OBJ=$OUT/build_oracle/obj/$OBJN.o
     /\t(max|min)sd / {print "== " fn; for (i = (n > 7 ? n - 7 : 0); i < n; i++) print buf[i % 7]}'
 } > "$OUT/bank/minmax_sites.txt"
 { echo "# gfortran 10.2 -O0 oracle object: external call SITES per routine (sites, not executed calls), without the"
-  echo "# gfortran run-time and module procedures. A power or GAMMA that is not listed is folded or expanded inline."
+  echo "# gfortran run-time and module procedures. __powidf2(x, 3) is libgcc's x * (x * x)."
+  echo "# A power or GAMMA that is not listed is folded or expanded inline."
   objdump -dr "$OBJ" | awk '/^[0-9a-f]+ <.*>:$/ {fn = $2} /R_X86_64_PLT32/ {split($NF, a, "-"); c[fn " " a[1]]++}
-    END {for (k in c) print k, c[k]}' | grep -v -E ' (_gfortran_|__)' | sort
+    END {for (k in c) print k, c[k]}' | grep -v -E ' (_gfortran_|__m)' | sort
 } > "$OUT/bank/libm_calls.txt"
 echo "RESULT sites: $(grep -c '^==' "$OUT/bank/minmax_sites.txt") maxsd/minsd sites, $(grep -vc '^#' "$OUT/bank/libm_calls.txt") routine/callee pairs"
 (mkdir -p "$OUT/tree" && cd "$OUT/tree" && $FC $FLAGS_ORACLE -ffree-line-length-none -fPIC -cpp -J"$OUT/tree" \
