@@ -40,7 +40,8 @@ ICON input); outside its band every switch returns ICON's branch:
 * direct / total 0.99 .. 1: diffuse fraction up to 1.3e-3 too small; caps: 0.13 % too large, never above the cap, for
   every diffuse fraction 0.99 .. 1 even without low cloud; larger of the two covers: 0.46 % of the 3-D correction.
 
-Kept invariants: cloud and diffuse fractions in [0, 1], diffuse <= total transmissivity, radii inside the clamps.
+Kept invariants: diffuse fractions in [0, 1], diffuse <= total transmissivity, radii inside the clamps; the cloud fraction
+is never above the larger of cloud cover and 1 (as ICON, which clamps cloud cover above 1 only with ``ecrad_check_input``).
 Ported exactly (independent of model state): sun masks ``cosmu0 > 0`` and ``cosmu0 > 0.05``, option dispatch, the integer
 seed.  Domain, as in ICON: droplet number > 0 and non-zero aerosol optical depth (0 / 0 gives NaN; droplet number 0 with
 water gives the largest radius, with derivative 0); negative cloud water gives a NaN liquid radius, negative cloud ice
@@ -332,8 +333,9 @@ def reff_droplet(cfg: IconEcradInterfaceConfig, zlwc, zcdnc, zland, zglac, zfact
     sw = _switches(cfg)
     zkap = _ZKAP_CONT * (zland - zglac) + _ZKAP_MRTM * (1.0 - zland + zglac)
     number = zcdnc * _PER_M3_TO_PER_CM3
-    no_drops = (number == 0.0) & (zlwc > 0.0)       # ICON: x / 0 = Inf, the upper clamp; here its derivatives are 0, not NaN
-    ratio = zlwc / jnp.where(no_drops, 1.0, number)
+    # water without droplets, differentiable mode: ICON's x / 0 = Inf (upper clamp) with derivative 0 instead of NaN
+    no_drops = sw.diff & (number == 0.0) & (zlwc > 0.0)
+    ratio = stable_div(zlwc, jnp.where(no_drops, 1.0, number))
     x = jnp.where(no_drops, jnp.inf, zfact * zkap * _root(sw, ratio, _ONE_THIRD, ratio != 0.0))
     return _clamp(sw, fmax_gf10(_REFF_LIQ_MIN, fmin_gf10(_REFF_LIQ_MAX, x)), x, _REFF_LIQ_MIN, _REFF_LIQ_MAX)
 

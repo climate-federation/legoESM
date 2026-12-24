@@ -253,8 +253,8 @@ All jobs ran `build_run_ecrad_interface_oracle.sbatch` on the pinned job tree; l
 | 11932180 | 574e61c4e3 | all 23 files banked: three times `RESULT compare 23 cases 1396 arrays: BITWISE` (r8, coverage build, banked files), `ORACLE_JOB_DONE`; coverage unchanged (334 lines executed, 31 never) |
 
 Census (`banked/census.txt`, MIN and MAX are branch-free in the binary so gcov cannot show which side a
-clamp took): liquid radius at the 2 um clamp in 7 of the 8 clouds cases (not in `edge_acdnc_zero`) and at
-32 um in 7 of 8 (not in `default`); ice at 4 um (own formula), 5 um (external radii) and 99 um (6 of 8); `reff_coupled` has 2 cloud-cover inputs above 1 and no
+clamp took): liquid radius at the 2 um clamp in 9 of the 11 clouds cases (not in `edge_acdnc_zero`, `bands_general`) and at
+32 um in 9 of 11 (not in `default`, `bands_general`); ice at 4 um (own formula), 5 um (external radii) and 99 um (8 of 11); `reff_coupled` has 2 cloud-cover inputs above 1 and no
 fraction above 1 (`'clc_in_gt1': 2, 'frac_gt1': 0`), `general_reff2` passes them through
 (`'frac_gt1': 2`); diffuse fractions exactly 0 and exactly 1 both occur; in `thresholds` the cap at 1 acts
 in each band (`'add3d_nir_at_cap1': 1, 'add3d_vis_at_cap1': 2, 'add3d_par_at_cap1': 3`) and the cap at the
@@ -296,7 +296,7 @@ Forms: `ramp` = `step_rel(x - threshold, |x| + |threshold|, w)`, 0 at and below 
 |a - b| < w (|a| + |b|) / 2; `pos` = `positive_part_rel(x, s, w)`, never above `max(x, 0)`.
 "Gap" = largest cell-wise |soft - hard| / |hard| on the column built for that site, only that width on (job 11932339, commit
 af5aa10cd0, stored in `tests/atmosphere/icon_ecrad_interface_smooth_gaps.json` under `sites`; the same file holds the gap of
-every fixture column per width and with all defaults on).
+every fixture column per width and with all defaults on, without the `edge_*` cases).
 
 | site (ICON line) | ICON form | smooth form | width | gap | invariant |
 |---|---|---|---|---|---|
@@ -312,7 +312,7 @@ every fixture column per width and with all defaults on).
 | `own/clc_floor` (:1099) | `MAX(epsi, clc)` | `max_rel` | limiter | 2.05e-4 of a correction of order 1e-20 | - |
 | `own/alpha` (:1099) | `MIN(EXP(.), ratio)` | `min_rel` | limiter | 1.03e-3 of the 3-D correction | alpha in [0, 1] |
 | `own/cap_one` (:1113-1115) | `MIN(1, fr + corr)` | `1 - pos(1 - x)`, s = 1 | positive part | 1.26e-3, also with correction 0 (fraction 0.995 gives 0.99625, job 11933338) | never above 1 |
-| `own/cap_total` (:1117) | `MIN(total, x)` | `total - pos(total - x)`, s = total | positive part | 1.26e-3 | diffuse <= total |
+| `own/cap_total` (:1117) | `MIN(total, x)` | `total - pos(total - x)`, s = total | positive part | 1.26e-3 | diffuse <= total. The band has no width at total = 0: exactly there (no surface sunlight in a sunlit column) ICON's kink stays, the derivative is that of the uncapped branch |
 
 Largest gap over all fixture columns, relative to the array maximum: comparison 1.0 (`general_reff2` column 1: rain, snow,
 graupel one ulp above `qcrit_rad`), limiter 2.5e-3 (`reff_coupled` column 0: radii exactly at a clamp), positive part 1.5e-3.
@@ -434,8 +434,13 @@ Vote C2 (details met while writing the smooth default). Questions: `vote_C2_ques
 | E3 the one-operation mutants: a) in memory inside `compare_port.py`, part of the test suite, b) in a throwaway worktree (as Q17 said) | a | a | a | a |
 | E4 gap per site: a) relative to ICON's value cell by cell, b) relative to the array maximum | a | a | a | a |
 
-Taken from ICON or the repo, not voted: `icpl_reff` other than 0, 1, 2 raises (ICON's namelist check, `mo_nwp_phy_nml.f90:486`);
-band weights are (0-based indices, weights) pairs as in `ifs_interface.py`.
+Vote D (two choices of stage B that had been taken from ICON and the repo without a vote; codex in `review_D1_codex.out`, job
+11933436).
+
+| item | Claude | GLM | codex | result |
+|---|---|---|---|---|
+| D1 `icpl_reff` other than 0, 1, 2: a) `ValueError`, as ICON's namelist check stops (`mo_nwp_phy_nml.f90:486`), b) accepted | a | pending | a | a |
+| D2 band weights: a) static (0-based indices, weights) pairs as in `ifs_interface.py`, b) dense vector over all bands | a | pending | a | a |
 
 Vote C3 (from the GLM review; codex `vote_C3_codex.out`, job 11933234).
 
@@ -463,8 +468,8 @@ acted on; all 28 held, none was refuted. Only round 1 changed fixtures, and that
 | 6 | 52235a42e5 | 11922814 | FIX | "All five round-5 corrections are accurate ... No incorrect banked number found"; one gate finding: the job asked the file system whether banked fixtures exist, so a checkout without the files (a sparse one) would skip the comparison. Now asked of git (`git ls-tree` of the pinned commit). Fixed in 410095a999 |
 
 Six rounds are the limit set by the brief. The fix of round 6 (one condition in the job file, commit
-410095a999) therefore has no codex verdict: formally the review has NOT converged to SHIP. Rounds 4, 5 and 6
-each state that no banked number is wrong.
+410095a999) had no codex verdict in stage A. Rounds 4, 5 and 6 each state that no banked number is wrong. Codex checked
+that fix in stage D, round 1: "The bank gate fails closed on missing fixtures."
 
 GLM cannot read files; it was given the code as text. It answered both votes (A1, A2). Review of
 2026-12-23, three answered calls: (i) argument order and output slots of the `ecrad_store_fluxes` and
@@ -484,9 +489,19 @@ files have the codex rounds only.
 | codex, job 11932183, `review_B1_codex.out` | 574e61c4e3 | FIX | (1) BUG: with ICON's own radii a repeated type in the hydrometeor list was returned at every occurrence, ICON writes only the last: fixed, rule E16, unit test; (2) droplet inputs were demanded for a list without cloud water: fixed; (3) the comparison looked at outputs after projection, an extra band or gas would pass: raw names and shapes are checked now; (4) the comparison took the number of cases from the directory it tested: it now requires exactly the cases of `fixtures.py`; (5) the log cited in the prompt (11932066) had missed two mutants: job 11932181 catches all nine; (6) wording of the subnormal exception: corrected. All in commit af5aa10cd0. "All 24 MIN/MAX operand orders agree with the disassembly. Gas selectors, units, well-mixed flags, wrapper argument mappings, level and band indexing, arithmetic ordering, SCM latitude, and cloud-fraction clamp agree." |
 | GLM, `review_BC_glm_answer.txt` (request `review_BC_glm.txt`) | 835f259713 | hard port SHIP; smooth default FIX | "No hard-form error found". Eight findings, each checked: (1) "smooth radius clamps leave [lo, hi]": REFUTED, 200,001 points through each band give maximum exactly hi and minimum exactly lo (job 11933214), now a test; (2) droplet number 0 with water: value 32 um but NaN derivative: CONFIRMED (same job), fixed in 0c35e5fa73 (vote C3), test added; (3) `cosmu0 > 0.05` is hard: voted (C1-D16, sun position, not model state); (4) single-precision NaN at zero cloud cover: REFUTED, finite in the same job, `stable_div` is there for this case; (5) radius of large hydrometeors unwritten above `qcrit_rad`: REFUTED, ICON writes it outside the IF (:467); (6) `icpl_reff = -1` accepted by ICON: REFUTED, ICON's namelist check stops (`mo_nwp_phy_nml.f90:486`); (7) the Tegen routine starts at `slev`: ICON's only call passes 1, said in the docstring; (8) wording of the seed docstring: corrected |
 
-## Choices made in stages B and C
+### Final review (stage D)
 
-Every choice is in the vote tables B1, C1, C2 and C3 (VOTED) or in the paragraph after them. UNASKED: none.
+Both reviewers see the same commit in every round; prompts and answers are `review_D<n>_*` in the log folder. The verdicts of
+the last round are in `verdicts.txt` there and in the pull request.
+
+| round | commit | reviewer | verdict | findings and what was done |
+|---|---|---|---|---|
+| before | 1511bc0f5f | author's probe, job 11933338 | - | derivatives of the droplet radius to land, glacier and `fact_reffc` at droplet number 0 with water were NaN: fixed in ef68639e82; the extended test fails on the old code (job 11933441: `[0.0, 0.0, nan, nan, nan]`) |
+| 1 | ef68639e82 | codex, job 11933436, `review_D1_codex.out` | FIX | "All six original B1 examples are addressed. The bank gate fails closed on missing fixtures. ... All 21 named switch columns have nonzero recorded gaps consistent with the switch table." (1) single precision, droplet number 1e-30: NaN derivative: CONFIRMED by the probe, `stable_div`, test; (2) ef68639e82 made the hard form return 32 um for `zfact = 0` where ICON computes 0 x Inf = NaN: CONFIRMED by reading, hard mode is the literal formula again, test; (3) the cap at the total keeps ICON's kink at total = 0: true of every relative band, recorded in the switch table; (4) an extra output of `ecrad_set_clouds` would not be compared: fixed; (5) census counts older than the `bands_*` cases, "every fixture column" without the `edge_*` exception, the bound of the cloud fraction: corrected; (6) status line ahead of the handoff: corrected |
+
+## Choices made in stages B, C and D
+
+Every choice is in the vote tables B1, C1, C2, C3 and D (VOTED). UNASKED: none.
 
 ## Choices made in stage A
 
@@ -506,8 +521,8 @@ UNASKED: none.
    decision on what stands in for them.
 2. **Band weights.** The NIR / VIS / PAR weights are ecRad's (`get_sw_weights(0.7-5.0, 0.3-0.7, 0.4-0.7 um)`,
    `mo_nwp_ecrad_init.f90:394-401`); the fixtures use invented numbers. The kernel takes them as inputs.
-3. **Tegen tables.** The port of `mo_aerosol_util`'s tables was deferred by the scope vote (V2h). The
-   kernel here takes the table as an input; ICON's RRTM-gas-model table is banked as a fixture input only.
+3. **Tegen tables** are ported by the separate scheme `nwp_tegen_aerosol_optics`. The kernel here takes the table as a
+   plain input; ICON's RRTM-gas-model table is banked as a fixture input only.
 4. **`fact_reffc`** is computed in `mo_nwp_ecrad_interface.f90:202` (not one of this scheme's files) and is
    an input of `ecrad_set_clouds`; its ICON value is banked (`set_fact_reffc`).
 5. **Not-applicable arithmetic left out** (vote R4, 2:1): the debug-only clamp `ssa_sw = MIN(ssa_sw, 1)` of
@@ -516,24 +531,21 @@ UNASKED: none.
 
 ## HANDOFF
 
-**Branch** `feat/icon2-nwp_ecrad_interface_kernels` (off `origin/main` 5aee8e3658). Stages A, B and C are complete. This section
-was written with the last commit of stage C (`git log -1`).
+**Branch** `feat/icon2-nwp_ecrad_interface_kernels` (off `origin/main` 5aee8e3658). Stages A to D are complete when the pull request
+is open; the final commit, its verdicts and the last job ids are in `verdicts.txt` in the log folder and in the pull request.
 
-**Done, with the evidence** (logs in `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/nwp_ecrad_interface_kernels/`)
+**Evidence** (logs in `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/nwp_ecrad_interface_kernels/`)
 
-- Oracle: job 11932180 on 574e61c4e3 (`oracle_11932180.log`): three times `RESULT compare 23 cases 1396 arrays: BITWISE`
-  (r8 build, coverage build, banked files), `ORACLE_JOB_DONE`. Oracle sources and banked files have not changed since.
-- Port against the oracle: job 11933236 on 0c35e5fa73 (`F_compare_11933236.log`):
+- Oracle: job 11933435 on ef68639e82 (`oracle_11933435.log`): three times `RESULT compare 23 cases 1396 arrays: BITWISE` (r8 build,
+  coverage build, banked files), `ORACLE_JOB_DONE`. Oracle sources and banked files have not changed since 574e61c4e3.
+- Port against the oracle: job 11933433 on ef68639e82 (`D1_compare_11933433.log`):
   `RESULT port-vs-oracle: 23 cases, 40 kernel runs, 0 subnormal-only cells, ALL BITWISE`, `RESULT mutants: ALL CAUGHT`
   (nine mutants, one per kernel plus `pow` and `NINT`).
-- Both test files: job 11933235 on 0c35e5fa73 (`F_tests_11933235.log`): `99 passed`.
 - The tests can fail: job 11932837 on 835f259713 (`C_mutants_11932837.log`, script `smooth_mutants.py` in the same folder, throwaway tree):
-  nine changes to the port, each caught, `RESULT smooth mutants: ALL CAUGHT`.
-- Rule checks (the ten files of PORT_BRIEF section 4 plus `tests/unit/test_param_collector.py`): job 11933237 on 0c35e5fa73:
-  `4 failed, 15559 passed, 4 skipped`. The four failures are `test_no_formula_reimpl[exner_potential_temperature]` and three of
-  `test_param_collector` (`spec_modules_matches_gate_annotated_set`, `seeded_values_recover_defaults`,
-  `as_dict_respects_declared_finite_bounds`); the same four fail on `origin/main` 5aee8e3658 (job 11932637,
-  `C_base_11932637.log`: `4 failed, 61 passed`).
+  nine changes to the port, each caught, `RESULT smooth mutants: ALL CAUGHT`; job 11933441 for the test added in stage D.
+- Rule checks (the ten files of PORT_BRIEF section 4): job 11933323 on 1511bc0f5f: `1 failed, 15526 passed, 4 skipped`; the failure,
+  `test_no_formula_reimpl[exner_potential_temperature]`, is also on `origin/main` 5aee8e3658 (job 11932637), as are three of
+  `tests/unit/test_param_collector.py` (`C_base_11932637.log`: `4 failed, 61 passed`).
 - Import rules: job 11932847: `5 passed, 1 skipped` (`test_import_boundaries.py`, `test_federation_plan.py`).
 - Changed files that existed before: `packages/ml/legoesm/training/param_collector.py` (one line, after `icon_graupel`).
 
@@ -554,17 +566,10 @@ directory, and fails if the committed `banked/` files are not reproduced):
 **How to read a fixture**: `np.load("banked/<case>.npz")`; `set_kernels` lists the kernels of the case, `in_*` their inputs,
 `set_*` every setting, `out_<kernel>_<name>` the outputs. `compare_port.py` holds the mapping to the port's arguments.
 
-**Next: stage D**: full verification set on the head, review by codex and GLM until both say SHIP on the same head, then the
-pull request. What a reviewer should look at first: the switch table above, `_cap` / `_clamp` / `_root` in the module, and the
-excused cells of `compare_port.py` (0 occur).
-
-**Review so far**: hard port: codex FIX (all findings fixed, not shown to codex again), GLM SHIP. Smooth default: GLM FIX (one
-finding confirmed and fixed, the others refuted or voted, see the review table; not shown to GLM again), codex has not seen it.
-Both reviewers on the same head are stage D's work. No GLM request is open.
+**Next**: independent audit (stage E), then the coordinator merges.
 
 **Open votes**: none.
 
 **OPEN FOR COORDINATOR**: the six items of the section above (ecRad-side pieces and ICON's missing ecRad
 fork; synthetic band weights; Tegen tables as inputs; `fact_reffc` from the caller; the unported debug
-clamp of `prep_aerosol_td`; no consumer until `radheat` is ported), plus the state of the stage A harness review: codex
-not converged within six rounds (last fix unreviewed), GLM partial (rate limit); see the review record.
+clamp of `prep_aerosol_td`; no consumer until `radheat` is ported).

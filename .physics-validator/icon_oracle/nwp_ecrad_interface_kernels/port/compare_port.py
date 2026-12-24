@@ -151,10 +151,8 @@ def cloud_inputs(z):
 def run_clouds(z, cfg, consts):
     a, static = cloud_inputs(z)
     out = jax.jit(lambda a, c: iei.ecrad_set_clouds(cfg, c, **static, **a))(a, consts)
-    res = {k: out[k] for k in ("decorrelation_length", "fraction", "fractional_std")}
-    for k in ("mixing_ratio", "effective_radius"):
-        res.update({f"{k}[{i}]": v for i, v in enumerate(out[k])})
-    return res
+    per_type = {f"{k}[{i}]": v for k in PER_TYPE for i, v in enumerate(out.pop(k))}
+    return {**out, **per_type}                                                # every output, so that an extra one fails
 
 
 def gas_inputs(z):
