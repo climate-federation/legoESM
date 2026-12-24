@@ -141,6 +141,21 @@ def test_derivatives_are_finite_in_empty_cells(routine, dtype):
         assert np.isnan(np.asarray(jax.grad(total)(a, HARD)["q_rain"])[0]).all()
 
 
+@pytest.mark.parametrize("sp", sg.cp.SPECIES)
+def test_vanishing_number_has_zero_derivative_in_float32(sp):
+    """5e-2 kg/kg with 1e-30 to 1e-10 particles per kg: the mean mass is at its upper limit, so Z does not depend on the
+    number; the derivative of the quotient alone overflows in forward mode."""
+    n = jnp.array([1e-30, 1e-22, 1e-20, 1e-10], jnp.float32)[:, None]
+    a = {k: jnp.zeros_like(n) for k in sg.ARRAYS["2mom"]} | {"t": n * 0 + 260.0, "rho": n * 0 + 1.0, f"q_{sp}": n * 0 + 5e-2}
+
+    def f(n):
+        return irr.icon_compute_field_dbz_2mom(sg.C2, **{**a, f"n_{sp}": n}, luse_mu_dm_rain=False)
+    z, forward = jax.jvp(f, (n,), (jnp.ones_like(n),))
+    assert z.dtype == jnp.float32 and float(z[0, 0]) > 0.0 and (z == z[0]).all()
+    np.testing.assert_array_equal(forward, 0.0)
+    np.testing.assert_array_equal(jax.grad(lambda n: f(n).sum())(n), 0.0)
+
+
 def test_dry_and_cloudy_cells_have_a_gradient_when_the_mu_d_factor_is_infinite():
     """The tuned shape mu = -1 of the oracle test: ICON evaluates the factor only in rain outside
     cloud, so only there it may reach a derivative."""
@@ -154,19 +169,20 @@ def test_dry_and_cloudy_cells_have_a_gradient_when_the_mu_d_factor_is_infinite()
     assert g["q_rain"][0, 1] > 0.0
 
 
-def test_liquid_on_graupel_and_hail_counts_as_their_mass():
+@pytest.mark.parametrize("sp", ["graupel", "hail"])
+def test_liquid_on_graupel_and_hail_counts_as_their_mass(sp):
     """inwp_gscp 7: Z and its derivative see q + ql, also where that sum changes sign or crosses the threshold."""
     ql = jnp.array([[0.0, 5e-4, 1e-6, 1e-6 + 1.05e-8 / sg.RHO]])
     a = {k: jnp.zeros_like(ql) for k in sg.ARRAYS["2mom"]}
-    a.update(t=a["t"] + 260.0, rho=a["rho"] + sg.RHO, q_graupel=jnp.array([[5e-4, 5e-4, -1e-6, -1e-6]]),
-             n_graupel=a["t"] + 1e3, q_hail=jnp.zeros_like(ql), n_hail=a["t"] + 1.0)
+    q = jnp.array([[5e-4, 5e-4, -1e-6, -1e-6]])
+    a.update(t=a["t"] + 260.0, rho=a["rho"] + sg.RHO, n_graupel=a["t"] + 1e3, n_hail=a["t"] + 1.0)
 
     def f(q, ql):
-        return irr.icon_compute_field_dbz_2mom(sg.C2, **{**a, "q_graupel": q}, luse_mu_dm_rain=False,
-                                               ql_graupel=ql, ql_hail=jnp.zeros_like(ql))
-    z = np.asarray(f(a["q_graupel"], ql))
-    np.testing.assert_array_equal(z, f(a["q_graupel"] + ql, jnp.zeros_like(ql)))
-    dq, dql = jax.grad(lambda q, ql: f(q, ql).sum(), argnums=(0, 1))(a["q_graupel"], ql)
+        liquid = {"ql_graupel": jnp.zeros_like(ql), "ql_hail": jnp.zeros_like(ql), f"ql_{sp}": ql}
+        return irr.icon_compute_field_dbz_2mom(sg.C2, **{**a, f"q_{sp}": q}, luse_mu_dm_rain=False, **liquid)
+    z = np.asarray(f(q, ql))
+    np.testing.assert_array_equal(z, f(q + ql, jnp.zeros_like(ql)))
+    dq, dql = jax.grad(lambda q, ql: f(q, ql).sum(), argnums=(0, 1))(q, ql)
     np.testing.assert_array_equal(dq, dql)
     assert (z[0, [0, 1, 3]] > 0.0).all() and z[0, 2] == 0.0 == dq[0, 2] and (np.asarray(dq)[0, [0, 1, 3]] > 0.0).all()
 

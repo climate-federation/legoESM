@@ -14,7 +14,9 @@ default must be 0 too, or the script stops.  Only non-zero gaps are written, one
 
 The case ``bands`` is synthetic and has no compiled reference: the fixtures hold each threshold and the doubles next
 to it, not the inside of a band, so SWITCHES places three cells inside the band of every switch and one outside it
-(cell "switch:position", position in units of the band).  The gradient tests use the same cells."""
+(cell "switch:position", position in units of the band).  The gradient tests use the same cells.  The cells of
+``snow_n0_high`` have presence_width 0 in every column, also in ``all_default`` (vote C9): with ICON's threshold that
+limit decides nothing, and at the threshold 1e-13 used there the default presence band would hide it."""
 import argparse
 import importlib.util
 import json
