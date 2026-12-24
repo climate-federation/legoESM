@@ -169,6 +169,9 @@ Logs: `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/nwp_cape_parcel/ora
 | 11932235 | d553ec43e2 | first build; stopped by the wet-bulb tie check: the runner had passed humidity and pressure to `calsnowlmt` in the wrong order | `RESULT ties: wet bulb = wbl gives np.float64(-999.0) ... -> FAILED`; `ORACLE_JOB_FAILED` |
 | 11932313 | d285350a32 | order fixed, all cases | `RESULT ties: ... -> PROVEN`; the three control compares `BITWISE` |
 | 11932350 | 324fa42e0c | final fixtures; wrote the seven banked files | `RESULT ties: all 14 designed ties visible in ICON's output`; `RESULT fixtures 7 cases written to .../cape_11932350/fix_oracle`; `RESULT compare .../fix_oracle vs .../fix_r8: BITWISE outside eps_literal`, `fix_cov: BITWISE`, `fix_chk: BITWISE`; its only failed gate is the missing bank |
+| 11932442 | cf95e645b5 | verification of the committed files | `RESULT compare <job tree>/.../banked vs .../replay_banked: BITWISE (442 arrays)`; `INFO regenerated fixtures equal the banked ones: BITWISE`; `RESULT uncovered: 74 entries in 12 routines`; `ORACLE_JOB_DONE` |
+| 11932757 | d2c982afc4 | the same after the fixes of review round 1 | the same lines, and `RESULT r8 control: differs in ['eps_literal/out_asc_cape', 'eps_literal/out_asc_si'] -> AS DESIGNED, BITWISE elsewhere (262 arrays)`; `RESULT cal_cape_cin_mu, column [theta_e maximum at 900 hPa, last increase at the surface]: start level 18 of 18, cape_mu 174.43, cape_mu_cosmo 3918.18 J/kg`; `ORACLE_JOB_DONE` |
+| 11932819 | d2c982afc4 | planted failures (`gates_11932819.log`): a bank without one trace, a replay without traces, one ulp in `out_cape_ml`, an extra difference in the r8 control, an r8 control without a difference; and the theta_e profile of the C13 column | `ACCEPTED BY MISTAKE: []`; `theta_e maximum below 3000 m at level 15` (900 hPa; ICON starts at level 18) |
 
 - `-fdefault-real-8`: `RESULT r8 control: differs in ['eps_literal/out_asc_cape', 'eps_literal/out_asc_si'] -> AS
   DESIGNED, BITWISE elsewhere`. The control can therefore fail, and the default-kind literal of rule C5 is the only
@@ -224,12 +227,35 @@ Prompt `voteA_questions.md`, answers `voteA_codex.out` (job 11932099) and `voteA
 | Q10 | one block with NaN guard columns and every column alone (A) / plain block (B) | A | A | A | A |
 | Q11 | ties only where ICON's output shows the arm (A) / none (B) | A | A | A | A |
 | Q12 | `esat_water`: port with the repo helper `tetens_vapor_pressure` plus ICON's guard (A) / replaced by `legoesm.thermo` (B) | A | A | A | A |
+| Q13 | the tie check needs a relative difference above 1e-6 in the named outputs (A) / any bitwise difference (B) | A | pending | A | A |
+| Q14 | traces for three ascents: mixed layer, most unstable, direct call (A) / for all (B) | A | pending | A | A |
+| Q15 | one wind profile for all `thresholds` columns, the `hhlr` = 8000 m tie in `eps_literal` (A) / other (B) | A | pending | A | A |
+| Q16 | extra gates: `nonconverged` must reach 21 iterations, `fqvs` and `fthetae` must not depend on the coefficient set (A) / none (B) | A | pending | A | A |
+| Q17 | stage B compares `nonconverged` by NaN positions and bitwise elsewhere (A) / NaN bytes too (B) | A | pending | A | A |
+
+Q13-Q17 were asked with the review of the harness (codex job 11932517).
 
 Findings taken from the voters: codex — `asi` is written only on a 500 hPa crossing, so its preset must be stated
 (done above); iteration counts only on moist levels; `INTENT(OUT)` guards are compiler behaviour (stated above).
 GLM — the `r8` rule needs an explicit exemption for `eps_literal` (it has one, and it is asserted).
 
-Review record: not reviewed yet.
+## Review record (stage A)
+
+Round 1, commit `cf95e645b5`. codex (job 11932517, `reviewA1_codex.out`): **FIX**, nine findings, all checked and all
+accepted; none changes a banked number:
+1. The bank comparison took the trace keys from the bank only, so a bank without traces passed -> both files must
+   hold the same arrays.
+2. The non-finite whitelist let every trace of `nonconverged` through -> it now names the traces (`tp`, `buo`).
+3. The r8 control accepted any difference inside `eps_literal` -> exactly the two arrays that must differ.
+4. A failing `gcov` was masked and missing branch data went unnoticed -> both fail the job.
+5. Wrong line cited for the preset of the Showalter index -> `:3166`, `:3219`.
+6. The text listed a wet-bulb tie above the lowest level among the fixtures; there is none -> listed as not built.
+7. Rule C11 said the operand order matters only for NaN; it also decides the sign of a zero -> corrected.
+8. The numbers of rule C13 were in no log -> the oracle job prints them.
+9. Rule C14: 3000 m not found gives CAPE up to 3 km = 0, not a missing value -> corrected.
+The fixed gates were tried on planted failures (job 11932819, Evidence table).
+
+GLM: pending (its tool answered "429 Rate limit reached for requests" so far).
 
 ## OPEN FOR COORDINATOR
 
