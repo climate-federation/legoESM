@@ -241,6 +241,12 @@ Stage C runs (`compare_port.py` and `smooth_gaps.py` under the flags of `../GAP_
 | 11932215 | a36f071be5 | the oracle with the three band calls: `RESULT fixtures ...: 39 calls banked, 0.92 MB; problems: none`, `RESULT compare fix_oracle vs fix_r8: 404/404 items ... BITWISE equal`; its only failed gate is "fresh run vs banked", because the new files were not banked yet |
 | 11932320 | dea4fa5168 | after banking: `RESULT compare fix_oracle vs fixtures: 404/404 items (arrays of 39 files + meta.json) BITWISE equal`, `SLOWPHYS_ORACLE_JOB_DONE` |
 | 11932321 | dea4fa5168 | the smooth code at the hard limit: `RESULT hard port: 173/173 items bitwise (39 fixtures, ...)`; the gap table |
+| 11932511 | 5dc52f92dd | the same comparison again, 173/173; the seven one-site mutants of the hard form each exit 4 |
+| 11932759 | 57f714b66b | the scheme's test file: `81 passed` |
+| 11932760 | 57f714b66b | 13 mutants of the SMOOTH form in a throwaway tree (`mutants_smooth.py` in the log directory: hard MIN / MAX / temperature band / clip / limiter at the default, another band, scale or maximum, water not returned, plain square root): `RESULT smooth mutants: 13/13 caught` |
+
+An earlier version of the gradient tests stood on exact MIN / MAX ties and missed the mutant "hard MIN at the default" (job
+11932519): there the derivative 1/2 of `jnp.minimum` equals the central difference. The tests now stand beside the tie.
 
 ## UNCOVERED
 
@@ -443,7 +449,7 @@ Codex round 6 (on fbda3b1c13; "Both round-5 findings are resolved"):
 
 | round | commit | codex | GLM | outcome |
 |---|---|---|---|---|
-| B1 | b78aa626e8 | SHIP, 2 RISK + 4 NIT (job 11931973) | SHIP for the SSO limit and the cloud check, SHIP for the convection post-processing (pasted code, `reviewB_glm_answer.txt`); the 12 lines of the convection inputs met the rate limit (HTTP 429) | all codex items acted on, below |
+| B1 | b78aa626e8 | SHIP, 2 RISK + 4 NIT (job 11931973) | SHIP on each of its three parts: SSO limit and cloud check, convection post-processing, convection inputs (pasted code, `reviewB_glm_answer.txt`) | all codex items acted on, below |
 
 Codex B1, each checked first: (1) `np.stack` would promote a float32 species to float64 before the bitwise comparison:
 true, the stacks now refuse any cast (`NO_CAST`). (2) `gwd_synth` repeats the two smooth calls of `wms_drag` instead of
@@ -458,6 +464,9 @@ column 13, mutant `cld_max_order` fails on it). (2) NaN inputs are not compared:
 temperature, the port 0": refuted by the disassembly (`banked/minmax_sites.txt`, `maxsd` with the difference as destination: a
 NaN gives the source, 0), which is what `fmax_gf10(x, 0)` does. (5) "Are both `inwp_gscp` and `ldetrain_conv_prec` arms and the
 active gust branch in the fixtures?" Yes: `conv_post_synth_sbm`, `conv_post_synth_sbm_detrain`, census line `conv_post :787`.
+(6) "`full_like(qhfl_s, ...)` floods every half level if the flux arrives as [ncol, nlev+1]": the inputs are the surface values,
+[ncol], as documented; no check added. (7) "`z_dtdt_sv` is not returned": it equals the returned `z_dtdt` on every level ICON
+writes (vote B4), stated in the docstring of `IconConvInputs`.
 
 ## OPEN FOR COORDINATOR
 
@@ -482,8 +491,8 @@ active gust branch in the fixtures?" Yes: `conv_post_synth_sbm`, `conv_post_synt
    273.15 K. I found no measurement of that 0.01 K shift against ICON (the numbers in `icon_cloud_cover.py`
    :740-742 compare the smooth and the hard form of the repo's own function; codex round 5).
 8. The review of the stage A harness did not converge in its six rounds (codex FIX on wording each time; the last items were
-   corrected without a further round). GLM has since read the ICON lines and the port of every entry except the convection
-   inputs (rate limit, HTTP 429). The final review of stage D covers the whole diff.
+   corrected without a further round). GLM has since read the ICON lines and the hard port of every entry. The final review of
+   stage D covers the whole diff.
 
 ## HANDOFF
 
@@ -504,9 +513,20 @@ What exists:
   `tests/atmosphere/test_icon_slowphys_interface_oracle.py`, `tests/atmosphere/icon_slowphys_interface_smooth_gaps.json`;
   `docs/icon_port/schemes/nwp_slowphys_interface_postproc.json` (4 routines ported, 1 not applicable).
 
-STAGE_C_PROOF
+Proof on the last code commit 57f714b66b (later commits change this file only):
 
-Next (stage D): final review by codex and GLM on one head, then the pull request (brief sections 6 and 7). To refresh the gap
+- job 11932759: `81 passed` (`tests/atmosphere/test_icon_slowphys_interface_oracle.py`: hard limit 173/173 bitwise, 7 mutants, gap
+  table, 19 gradient tests, jit against eager, invariants, float32);
+- job 11932761, the ten rule-check files of brief section 4: `1 failed, 15524 passed, 4 skipped`; the failure is
+  `test_no_formula_reimpl[exner_potential_temperature]`;
+- job 11932762, ten more repository-wide scans: `4 failed, 674 passed, 1 skipped` (three in `tests/unit/test_param_collector.py`, one
+  in `tests/unit/test_installed_package_imports.py`); none names this scheme;
+- job 11932861 on `origin/main` 82d235ac1b: the same five tests fail there.
+
+Not run: the full test suite.
+
+Next (stage D): final review by codex and GLM (through the shared queue, end of the brief) on one head, then the pull
+request (brief sections 6 and 7). The smooth form has been voted on but not yet reviewed as code by codex or GLM. To refresh the gap
 table after a change of a smooth form: `run_gaps.sh` in a job, copy the JSON next to the test, state the reason.
 
 Open votes: none (51 decisions, all three voters on each; tables above). OPEN FOR COORDINATOR: the eight items above.
