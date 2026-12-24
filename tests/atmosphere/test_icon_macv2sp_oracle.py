@@ -214,12 +214,16 @@ def test_nwp_week_ignores_the_time_of_day(table, bank):
         _assert_same_result(call, (2005, 92, 365, 21600), (2005, 92, 365, 0))
 
 
-def test_aes_week_starts_exactly_at_its_boundary(table):
+def test_aes_week_starts_exactly_at_its_boundary(table, bank):
     """2005.25 starts week 14 (0.25 * 52 = 13); the number just before it lies in week 13.  Week 2 of 2005 starts
-    365 / 52 = 7 days and 1661.5 seconds into ICON's count, on 7 January between 00:27:41 and 00:27:42."""
+    365 / 52 = 7 days and 1661.5 seconds into ICON's count, on 7 January between 00:27:41 and 00:27:42: there the
+    interface goes over from the result of 00:00 to that of 8 January."""
     january = [sp.aes_year_fraction((2005, 7, 365, seconds)) for seconds in (1661, 1662)]
     for year_fr, week in ((np.nextafter(2005.25, 0.0), 13), (2005.25, 14), (january[0], 1), (january[1], 2)):
         np.testing.assert_array_equal(sp.aes_set_time_weight(table, year_fr)[1], table.ann_cycle[:, week - 1])
+    interface, = _interfaces("aes", table, bank["synthetic"])
+    _assert_same_result(interface, (2005, 7, 365, 1661), (2005, 7, 365, 0))
+    _assert_same_result(interface, (2005, 7, 365, 1662), (2005, 8, 365, 0))
 
 
 @pytest.mark.parametrize("variant, day, ordinary_day", [("nwp", 181, 184), ("aes", 180, 183)])
@@ -243,13 +247,17 @@ def test_the_length_of_the_year_is_the_callers(variant, day, ordinary_day, table
 
 
 def test_years_without_data_hand_on_the_fill_value(bank):
-    """ICON's file holds the netCDF fill value for 2017-2100 and ICON multiplies with it; the port does too."""
-    table = cp.parameter_table(sp, bank["real"])
+    """ICON's file holds the netCDF fill value for 2017-2100 and ICON multiplies with it; the port does too, also
+    in the optics of both interfaces."""
+    z, date = bank["real"], (2050, 182, 365, 0)
+    table = cp.parameter_table(sp, z)
     row = table.year_weight[2050 - 1850]
     assert float(row.min()) > fx.FILL_LIMIT
-    for weight, cycle in (sp.nwp_set_time_weight(table, (2050, 182, 365, 0)), sp.aes_set_time_weight(table, 2050.5)):
+    for weight, cycle in (sp.nwp_set_time_weight(table, date), sp.aes_set_time_weight(table, 2050.5)):
         np.testing.assert_array_equal(weight, row * cycle)
         assert float(weight.max()) > fx.FILL_LIMIT
+    for variant in ("nwp", "aes"):
+        assert float(_interfaces(variant, table, z)[0](date)[0].max()) > fx.FILL_LIMIT
 
 
 def test_the_wavelength_takes_the_type_of_the_optical_depth(table):
@@ -287,11 +295,18 @@ def test_flat_profile_at_the_clips(widths, table):
 @WIDTHS
 def test_column_without_a_level_below_15_km(widths, table):
     """Outside the scheme (K2 of RULES.md): ICON divides 0 by 0.  The NaN stays in both variants; below the
-    orography NWP writes 0 (:323) and AES multiplies the NaN by its mask (:352)."""
+    orography NWP writes 0 (:323) and AES multiplies the NaN by its mask (:352).  So do the interfaces: there the
+    background stays as it is or becomes NaN."""
     z = jnp.array([[16000.0, 20000.0]] * 2)
     nwp, aes = _plume_depths(table, widths, z, jnp.full((2, 2), 1000.0), jnp.array([0.0, 30000.0]))
     np.testing.assert_array_equal(nwp, [[np.nan] * 2, [0.0] * 2])
     np.testing.assert_array_equal(aes, np.full((2, 2), np.nan))
+    lon, lat = (jnp.full(2, a[0]) * constants.DEG_TO_RAD for a in (table.plume_lon, table.plume_lat))
+    host = (lon, lat, z[:, ::-1], jnp.full((2, 2), 1000.0), jnp.array([0.0, 30000.0]))
+    band, one = jnp.array([1.0e7 / 550.0]), jnp.ones((2, 2, 1))
+    for add, plumes in ((sp.nwp_add_bc_aeropt_splumes, nwp), (sp.aes_add_bc_aeropt_splumes_opt, aes)):
+        aod = add(table, fx.FULL_DATE, *host, band, band, 0.5 * one, one, one, config=sp.MACv2SPConfig(**widths))[0]
+        np.testing.assert_array_equal(aod[..., 0], 0.5 + plumes)
 
 
 @WIDTHS
