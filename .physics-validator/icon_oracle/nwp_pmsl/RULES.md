@@ -188,7 +188,7 @@ are of `mo_nh_diagnose_pmsl.f90`, in P13-P18 of `mo_nh_vert_interp.f90`, unless 
 | P10 | module variables `zpbl1`, `zpbl2`; arguments `z_target`, `extrapol_dist`; literals | namelist defaults 500, 1000 (`mo_initicon_nml.f90:276-277`); caller constants 0, -500 (`mo_pp_tasks.f90:1088-1089`) | fields of `IconPmslConfig` (vote B5); literals are module-level constants | `zpbl1 <= 0`, `zpbl2 <= zpbl1`, `extrapol_dist >= 0` raise (vote B7); ICON has no check |
 | P11 | `rd`, `grav`, `dtdz_standardatm` | `mo_granules_phys.f90:15-16`, `mo_physical_constants.f90:163`; the oracle prints `grav=9.80665 rd=287.04 dtdz_standardatm=-0.0065` | `constants.g_icon`, `constants.R_d_icon`, new `constants.dtdz_standardatm_icon` | - |
 | P12 | a quotient in the arm that is not taken (`rd*dt/geop_sfc`, `grav/(rd*vtgrad)`, `(t - tempv1)/zdiff`) | the divisor is 0 only where the arm is not taken | the divisor is replaced by 1 there, also in the hard form (vote B9) | the selected value is unchanged (bitwise comparison); derivatives stay finite in every banked column |
-| P13 | `DO jk; IF (z(jk) >= t .AND. z(jk+1) < t) k = jk; w = (t - z(jk+1)) / (z(jk) - z(jk+1))` in an ascending loop without EXIT (mo_nh_vert_interp.f90:1102-1120, :1231-1245), `t = z_ref + h` | any heights; `t` is formed first, `>=` above and `<` below, the last match wins | `_bracket`: both comparisons on all pairs, `argmax` from the bottom, one weight for the pair found | controls `bracket_upper_tie`, `bracket_lower_tie`, `bracket_first`. `>=` below instead of `<` matters only where the next level lies above the target again (one banked column) |
+| P13 | `DO jk; IF (z(jk) >= t .AND. z(jk+1) < t) k = jk; w = (t - z(jk+1)) / (z(jk) - z(jk+1))` in an ascending loop without EXIT (mo_nh_vert_interp.f90:1102-1120, :1231-1245), `t = z_ref + h` | any heights; `t` is formed first, `>=` above and `<` below, the last match wins | `_bracket`: both comparisons on all pairs, `argmax` from the bottom, one weight for the pair found | controls `bracket_upper_tie`, `bracket_lower_tie`, `bracket_first`. The lower comparison with `<=` instead of `<` gives another result only where the next level lies above the target again (one banked column) |
 | P14 | `jk_start = start_idx_diff_threshold(H, z, z_ref, nlen, n)`: the loops start at the level above the first one where any column of the BLOCK is at most `H` above its reference | `h <= H` (`zpbl1 < zpbl2`; the start height is at most 150 m), heights finite or NaN, not monotone allowed | the search runs over all pairs; the scan start is a function of its own, `icon_pmsl_scan_start` (vote L3) | it can never cut off a bracket: a pair that brackets `fl(z_ref+h)` has `z(jk+1) < fl(z_ref+h) <= fl(z_ref+H)`; if `fl(z(jk+1) - z_ref) > H` held, then `z(jk+1) > z_ref+H` exactly and so `z(jk+1) >= fl(z_ref+H)`, a contradiction. The loop therefore starts at that pair or above it. Checked: three block layouts give the same indices bitwise. Fails if `zpbl1 > zpbl2` (the port refuses it, P10) |
 | P15 | `MINVAL(a(1:nlen)) <= H` (:105) | gfortran's `MINVAL` skips NaN and gives NaN if every element is NaN; the comparison is then false | `any(a <= H)` over the columns | `scan_start` rows with NaN; controls `scan_tie`, `scan_never` |
 | P16 | `.OR. kextrap == -1 .AND. jk == n-1` (:1237): without a bracket the lowest pair is taken and the weight extrapolates | also with NaN heights | `argmax` of an all-false mask from the bottom is the lowest pair | control `bracket_fallback` |
@@ -333,7 +333,9 @@ Level routines, stage B (`oracle_`, `compareL_`, `testL_`, `testS_`, `rulesL_<jo
 | 11933277 | b76f0176dd | port after the review fixes, strict flags | `5 cases, 122 arrays, 122 BITWISE, 0 differ`; `6 cases, 60 arrays, 60 BITWISE, 0 differ`; `GAPS_SAME_BYTES` |
 | 11933278 | b76f0176dd | both test files | `62 passed` |
 
-122 arrays: 13 index and weight arrays (methods 3, 4, 5 and SAI) in `icon_default`, `icon_alt`, `levels_columns` and
+"BITWISE" for a real array means equal bits (NaN by position, vote B8); level indices are equal as integers after the
+shift from ICON's 1-based to the port's 0-based numbers.
+122 arrays: 13 arrays of indices, weights and start heights (methods 3, 4, 5 and SAI) in `icon_default`, `icon_alt`, `levels_columns` and
 `levels_two`, the scan start, and the pressures of methods 3, 4, 5 and SAI in the two `icon_*` cases computed from the
 port's own levels; each eager and under jit.
 
@@ -611,6 +613,13 @@ including `zpbl1 < zpbl2`, independently of monotonicity." Findings, all fixed i
 4. "a lowest level above that height gives a weight <= 0" holds only for heights that decrease downward -> said;
 5. the docstring cited a rule that was not yet written -> P14.
 
+Round 2, commit `b2e52cba5f`. codex (job 11933359, `reviewL2_codex.out`): **FIX**, "P14's floating-point proof is sound.
+The supplied logs support the comparison totals, unchanged gap table, 62 passes and reported rule failure." Four of the
+five findings of round 1 confirmed fixed. Findings, all in texts, all fixed: P13 named the wrong operator for the
+lower-tie control; HANDOFF justified an exact index for heights that are state with the continuity of the interpolated
+value alone; two more columns had to be left out of the gradient test (terrain at the ends of the ramp); "bitwise" for
+indices means equal integers; the docstring sentence on the lowest pair needed the same condition on the heights.
+
 GLM: the review request waits in the shared queue as `nwp_pmsl_reviewL_1` (text: `scope2/nwp_pmsl/glm_reviewL_1.md`).
 
 ## OPEN FOR COORDINATOR
@@ -643,33 +652,38 @@ What proves it (Evidence table)
 - Rule checks of the brief: green except `test_no_canonical_formula_reimpl[exner_potential_temperature]`, which
   also fails on the branch point (jobs 11933154, 11932419).
 
-Next, stage C for the three level functions. They have no smooth form to add; what is missing is the decision on
-record, the gradient tests and the records:
-1. Vote to confirm, then write in the module docstring and under "Smooth default": the level index stays exact.
-   Reason: RULE 5 names index picks as out of its scope, and here nothing jumps (for heights that decrease downward): the
-   index only says which straight piece of the profile is used. At a change of the index the target lies
-   exactly on a level, the weight is 0 in the upper pair and 1 in the lower one, and `w f(k) + (1-w) f(k+1)` has the same
-   value on both sides, so nothing jumps; only the slope changes, as in any linear interpolation. The fallback to the
-   lowest pair joins the bracket search the same way (same pair, same weight formula). The start height of method 5 is
-   continuous in the terrain height (10 m at 1500 m, 150 m at 2000 m) and the terrain is not state. In ICON all heights
-   are fixed grid fields; in a model with a pressure coordinate the heights of the levels are state, so the gradient
-   through the WEIGHT must exist: it does, the weight is a quotient of heights.
-2. No width field, no gap: with every width at its default the level functions are ICON bit for bit. The gap table
-   (`icon_pmsl_smooth_gaps.json`) must not change; say so, and do not add empty rows.
+Next, stage C for the three level functions. What is missing is a decision on record, the gradient tests and the records:
+1. Vote, then write the result in the module docstring and under "Smooth default". Two situations have to be kept apart:
+   - Heights fixed, as in ICON (`z_mc`, `z_ifc` are grid fields): the index, the weight, the start height of method 5 and
+     the scan start do not depend on state. RULE 5 puts such index picks out of its scope: they stay exact, like the
+     height-only tests of vote C5. No width field, no gap.
+   - Heights that are state (a model with a pressure coordinate): the index and the weight jump where a level passes the
+     target (weight 0 in the upper pair, 1 in the lower one), so they are not differentiable there. The interpolated value
+     `w f(k) + (1-w) f(k+1)` does not jump (for heights that decrease downward): both sides give `f` at that level, and the
+     fallback uses the same pair and formula as the bracket it replaces. It is continuous with a kink where the slope of the
+     profile changes, as any linear interpolation; between the levels its derivative with respect to the heights comes from
+     the weight, a quotient of heights. The voters decide whether that is enough (author's proposal: exact index,
+     documented as piecewise differentiable in the heights, because ICON's heights are fixed and no lane calls these
+     functions) or whether the interpolation gets a smooth form with a width, a recorded gap and the three tests.
+2. With an exact index the level functions are ICON at every width, and the gap table (`icon_pmsl_smooth_gaps.json`) must
+   not change; say so, and do not add empty rows.
 3. Tests to add to `tests/atmosphere/test_icon_pmsl_smooth.py`: `check_grads` (order 1, forward and reverse) of
    `icon_pmsl_ifs(..., *icon_pmsl_ifs_levels(z, z_sfc, m), m)` and `icon_pmsl_sai(..., *icon_pmsl_sai_levels(z))` with respect
-   to the heights `z` and `z_sfc` on columns away from ties (`icon_default` without `special_02:height ties`, the random
-   columns of `levels_columns` for the weights alone), finite and non-zero; a finite one-sided derivative on the tie
-   columns; continuity of the interpolated value across a level (the target one ulp below, on and above a level: columns
-   `ties below/tie/above` of `levels_columns`); jit against eager with the default compiler flags (vote C10: 1e-12).
-   Step sizes and tolerances of the height perturbation need a vote (C12 used 1e-8 relative for temperature and pressure).
+   to the heights `z` and `z_sfc`, finite and non-zero, on columns away from every tie: `icon_default` without
+   `special_02:height ties` (levels on the targets) and without `special_09` and `special_13` (terrain exactly 1500 and
+   2000 m, the ends of the ramp of method 5), the random columns of `levels_columns` for the weights alone. On the tie
+   columns and at the two ends of the ramp: a finite one-sided derivative, and continuity of the interpolated value
+   (columns `ties below / tie / above` of `levels_columns`). jit against eager with the default compiler flags (vote C10:
+   1e-12). Step sizes and tolerances of the height perturbation need a vote (C12 used 1e-8 relative for temperature and
+   pressure).
 4. `__physics_contract__`: inputs `z` and `z_sfc` as full-level and surface heights, outputs of the level functions, the
    sentence on the summary line; `__param_spec__` needs nothing new (no new config field).
 5. `docs/icon_port/schemes/nwp_pmsl.json`: `differentiable` of the rows `prepare_extrap` and `prepare_extrap_ifspp` once item
    3 is green. `start_idx_diff_threshold` returns only an integer that the port does not use: decide by the same vote
    whether its flag is true or the note says why the question does not arise.
 6. Votes and reviews still open from stages B and C: GLM's review of the hard pressure kernels (`nwp_pmsl_portreview_1`,
-   waits in the shared queue; text `scope2/nwp_pmsl/glm_portreview_1.md`), GLM's votes C11-C16 GLM's votes L1-L8 (`nwp_pmsl_voteL_1`) and its review of the level routines (`nwp_pmsl_reviewL_1`).
+   waits in the shared queue; text `scope2/nwp_pmsl/glm_portreview_1.md`), GLM's votes C11-C16,
+   GLM's votes L1-L8 (`nwp_pmsl_voteL_1`) and its review of the level routines (`nwp_pmsl_reviewL_1`).
    Every one of these is already decided by two equal votes. Read the answers in
    `/burg-archive/glab/users/pg2328/icon_port_jobs/glm/q/`, copy them to the log directory, act on them, complete the tables.
 
