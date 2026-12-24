@@ -535,5 +535,107 @@
    "kend": 12,
    "aod_crit": 0.2
   }
+ },
+ "interp4d_tiny": {
+  "entry": "interp4d",
+  "sp": [],
+  "note": "ties and band of the reset nccn < 2e-8 and of MAX(LOG(ncn), 0)",
+  "scalars": {
+   "n": 30
+  }
+ },
+ "interp2d_tiny": {
+  "entry": "interp2d",
+  "sp": [],
+  "note": "ties and band of the reset nccn < 2e-8 and of MAX(LOG(ncn), 0)",
+  "scalars": {
+   "n": 30,
+   "mode": 0,
+   "lsigs": 0.0,
+   "r2": 0.0
+  }
+ },
+ "interp4d_bands": {
+  "entry": "interp4d",
+  "sp": [],
+  "note": "updraft 0..6 mm/s; nccn within 1 % of ncn",
+  "scalars": {
+   "n": 55
+  }
+ },
+ "interp2d_bands": {
+  "entry": "interp2d",
+  "sp": [],
+  "note": "updraft 0..6 mm/s; nccn within 1 % of ncn",
+  "scalars": {
+   "n": 55,
+   "mode": 0,
+   "lsigs": 0.0,
+   "r2": 0.0
+  }
+ },
+ "specccn_simple_bands": {
+  "entry": "specccn_simple",
+  "sp": [],
+  "note": "activated number within 2 % of the 10e6 floor",
+  "scalars": {
+   "ie": 64,
+   "istart": 1,
+   "iend": 64
+  }
+ },
+ "specccn_cams_bands": {
+  "entry": "specccn_cams",
+  "sp": [
+   "qnc",
+   "cloud_num"
+  ],
+  "note": "number at the floor, updraft at 0.05 m/s, levels of nearly equal number",
+  "scalars": {
+   "ie": 16,
+   "ke": 12,
+   "istart": 1,
+   "iend": 16,
+   "kend": 12
+  }
+ },
+ "specccn_cams_floor": {
+  "entry": "specccn_cams",
+  "sp": [],
+  "note": "no aerosol, kend = 2: every cell on the floor",
+  "scalars": {
+   "ie": 16,
+   "ke": 12,
+   "istart": 1,
+   "iend": 16,
+   "kend": 2
+  }
+ },
+ "cdnc_bands": {
+  "entry": "cdnc",
+  "sp": [],
+  "note": "inversion gate at and just above 0.925 and tune_sc_eis, kc_inv = nlev under a strong inversion, both wfac limits, cloud_num at 50e6",
+  "scalars": {
+   "ie": 20,
+   "nlev": 12,
+   "istart": 1,
+   "iend": 20,
+   "tune_sc_eis": 7.0
+  }
+ },
+ "ncn_tegen_tie": {
+  "entry": "ncn_tegen",
+  "sp": [
+   "ncn"
+  ],
+  "note": "lowest layer mid-height exactly z0 = 3000 m",
+  "scalars": {
+   "ie": 16,
+   "ke": 12,
+   "istart": 1,
+   "iend": 16,
+   "kstart": 1,
+   "kend": 12
+  }
  }
 }

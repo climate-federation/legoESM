@@ -54,7 +54,7 @@ def test_icon_aerosol_cloud_number_oracle_bitwise():
     tail = r.stdout[-4000:] + r.stderr[-4000:]
     assert NOT_PORTED == ["inas_dust_full", "inas_dust_sub"]
     assert r.returncode == 0, tail
-    assert (f"{len(META) - 2} fixtures compared, 90 output arrays, 2 fixtures not ported {NOT_PORTED}: "
+    assert (f"{len(META) - 2} fixtures compared, 102 output arrays, 2 fixtures not ported {NOT_PORTED}: "
             "ALL BITWISE") in r.stdout, tail
     v = _verdicts(r.stdout)
     assert set(v) == set(META) | {"literal-sweep", "literal-sweep not discriminated by the fixtures"}
