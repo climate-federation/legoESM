@@ -36,11 +36,11 @@
    "file": "src/atm_phy_bcs/mo_bc_aeropt_kinne.f90",
    "line": 372,
    "name": "set_bc_aeropt_kinne",
-   "ported": false,
-   "oracle_match": false,
-   "differentiable": false,
-   "tested": false,
-   "note": "to be ported (stage B). Compiled oracle and fixtures banked (stage A): 21 kernel calls in 8 cases; builds oracle / default-real-8 / coverage / bounds-check bitwise equal; UNCOVERED: the stale-data abort :436-440"
+   "ported": true,
+   "oracle_match": true,
+   "differentiable": true,
+   "tested": true,
+   "note": "ported in atmosphere/physics/radiation/icon_kinne_aerosol.py (standalone kernel, not wired). Hard limit bitwise on 9 compiled cases (22 kernel calls); smooth default with three widths, recorded gaps and gradient tests. The month positions and weights are arguments (see calculate_time_interpolation_weights). UNCOVERED: the stale-data abort :436-440 (an error exit, not ported)"
   },
   {
    "file": "src/atm_phy_bcs/mo_bc_aeropt_kinne.f90",
@@ -70,7 +70,7 @@
    "oracle_match": false,
    "differentiable": false,
    "tested": false,
-   "note": "dependency outside the scheme's file list, called by set_bc_aeropt_kinne (:434); compiled unchanged with ICON's pinned mtime. Banked: 215 weight records (195 dates in three calendar tables, 20 dates of the kernel cases); the function ran 252 times in the oracle (also 21 calls inside the kernel and 16 in su_bc_aeropt_kinne). Whether it is ported on this branch is OPEN FOR COORDINATOR (other boundary-condition schemes call it too) (vote 1 Q8)"
+   "note": "dependency outside the scheme's file list, called by set_bc_aeropt_kinne (:434); compiled unchanged with ICON's pinned mtime. Banked: 216 weight records (195 dates in three calendar tables, 21 dates of the kernel cases); the function ran 256 times in the oracle (also 22 calls inside the kernel and 18 in su_bc_aeropt_kinne). Whether it is ported on this branch is OPEN FOR COORDINATOR (other boundary-condition schemes call it too) (vote 1 Q8)"
   }
  ]
 }

@@ -1,7 +1,10 @@
 # ICON 2026.10 Kinne aerosol optics (`mo_bc_aeropt_kinne`) — ForTress rules (CLAUDE.md RULE 6)
 
-Scheme key `kinne_aerosol_optics`, branch `feat/icon2-kinne_aerosol_optics`. This file is written stage by
-stage; it currently covers STAGE A (compiled oracle and fixtures). There is no JAX port yet.
+Scheme key `kinne_aerosol_optics`, branch `feat/icon2-kinne_aerosol_optics`. It covers the compiled
+reference and its fixtures (stage A), the hard-form JAX port that is bitwise equal to it (stage B) and the
+smooth differentiable default (stage C). Port:
+`packages/atmosphere/legoesm/atmosphere/physics/radiation/icon_kinne_aerosol.py`. It is a standalone kernel:
+no model, driver or default uses it.
 
 ## What the scheme does
 
@@ -21,7 +24,7 @@ Oracle: ICON release-2026.10, commit `7de853356c97db40d9f57105c58e72c3bf822cb0`,
 
 | routine (line) | decision |
 |---|---|
-| `set_bc_aeropt_kinne` (372) | PORT (stage B). The only routine with physics. |
+| `set_bc_aeropt_kinne` (372) | PORTED: `icon_kinne_aerosol.set_bc_aeropt_kinne`. The only routine with physics. |
 | `su_bc_aeropt_kinne` (75) | not applicable: allocation and month-range bookkeeping. Its one arithmetic statement `rdz_clim = 1._wp/dz_clim` (:134) moves into the port (rule K3). |
 | `shift_months_bc_aeropt_kinne` (181) | not applicable: copies months 12:13 to 0:1 at a change of year. |
 | `read_bc_aeropt_kinne` (223) | not applicable: file reading and coupler receive. `rdz_clim = 1._wp/dz_clim` (:351) moves into the port (K3). |
@@ -58,7 +61,10 @@ Search before building (CLAUDE.md RULE 4), run in the edit tree at `origin/main`
 | `stubs.f90` | framework modules ICON's file USEs: storage and in-memory "files" only (O2) |
 | `fixtures.py` | the cases (numpy only; nothing of the scheme is computed) |
 | `run_oracle.py` | `fixtures` (one process per case), `case`, `compare` (bitwise), `coverage` (gcov spans) |
-| `banked/` | 11 `.npz` cases, `manifest.txt`, `coverage.txt` |
+| `banked/` | 12 `.npz` cases, `manifest.txt`, `coverage.txt` |
+| `port/compare_port.py` | the port's hard limit against the bank, bitwise; one-site mutants of the port |
+| `port/smooth_gaps.py` | the smooth default against the bank, per case and column; jitted against un-jitted |
+| `port/smooth_mutants.py` | one-site changes of the port that the tests of the smooth default must catch (throwaway tree only) |
 
 What is compiled (gfortran 10.2.0):
 - ICON's own files, byte-identical to the pinned commit: `shared/mo_kind.f90`,
@@ -130,7 +136,7 @@ and `out_tiw_*`.
 
 ## Fixture design (vote 1 Q4-Q7, Q11; vote 2 W3-W5, W8, W9; votes 3 and 4)
 
-All columns have 26 levels. Except for column 9 of `clim` (hand-set heights from -1000 m to 100 km,
+All columns have 26 levels. Except for column 9 of `clim` and column 0 of `ramps` (hand-set heights from -1000 m to 100 km,
 random thicknesses of 10-900 m), layer thickness grows geometrically from 15-50 m at the ground (several
 model levels per climatology bin) to several km aloft (bins skipped), with the uppermost full level at
 29-35 km (46 km in the column that starts at 20300 m), so the upper levels lie above the climatology
@@ -153,6 +159,7 @@ NOT Kinne's data.
 | `blocks` | (2 blocks x 3) x 26 x 1 | 14/16 | `nblks_c = 2`, kernel called with `jb = 1` and `jb = 2`, different data per block |
 | `short` | 3 x 26 x 3 | 14/16 | run 2020-03-20..2020-06-10: ICON allocates and reads month slots 3..6 only (lower bound not 0) |
 | `nan_piz0` | 2 x 26 x 1 | 14/16 | single-scattering albedo 0 in both modes with optical depth not 0: ICON divides 0 by 0 (:663-665). HARD-LIMIT ONLY |
+| `ramps` | 5 x 26 x 1 | 14/16 | added in stage B (vote 8 E1, E2): inputs inside the ramps of the port's smooth default; for ICON an ordinary case. Column 0: heights at both ends of, inside and just outside the lookup ramps at the edges of levels 1, 2, 7, 20, 33 and at the table top (20250 m), and 16249.999999999998 m, the one height that tells `z*rdz_clim` from `z/dz_clim`. Columns 1, 2: surface at 20100 and 20150 m, profile integral about 1 % and 0.5 % of the table's. Column 3: shortwave optical depths 1e-8 to 1e-4. Column 4: single-scattering albedos 1e-7 to 1e-3 |
 | `tiw_gregorian` | 75 dates | - | month weights only: every month of 2020 plus February 2021, 1900, 2000 |
 | `tiw_365`, `tiw_360` | 60 dates each | - | the same for mtime's 365-day and 360-day calendars |
 
@@ -188,24 +195,24 @@ optical depth. On the bank it does, in the regular columns of `clim` (0, 1, 2, 9
 to 5.76e-16 relative (see Evidence). Columns 3, 4, 5, 7 and 8 deviate as designed (a missing or
 negative profile); in column 6 both sides are exactly 0.
 
-## Translation rules found so far
+## Translation rules
 
-Columns: Fortran pattern, guard (where the rule is claimed correct), proposed JAX emission. The emissions
-are PROPOSALS for stage B; none is verified against the bank yet. Arithmetic is real(8), gfortran 10.2
-`-O0 -ffp-contract=off` (no fused multiply-add).
+Columns: Fortran pattern, guard (where the rule is claimed correct), JAX emission in the hard limit. All
+kernel rules are verified by the bitwise comparison (stage B); the audit records follow the table.
+Arithmetic is real(8), gfortran 10.2 `-O0 -ffp-contract=off` (no fused multiply-add).
 
-| id | Fortran pattern (line) | guard | proposed JAX emission |
+| id | Fortran pattern (line) | guard | JAX emission |
 |---|---|---|---|
 | K1 | `zdeltag_vr(jl,jk)=dz(jl,klev-jk+1)`, `zh_vr(jl,jk)=zf(jl,klev-jk+1)` (:453-459); every later array is indexed with the reversed `jk` | inputs: level 1 = model top; results: level 1 = lowest level | flip the level axis of `zf`, `dz` once; results stay in the reversed order of `out_*` |
-| K2 | `kindex = MAX(INT(zh_vr*rdz_clim+0.5_wp),1)`; `IF (kindex > 0 .and. kindex <= lev_clim)` else profile 0 (:476-477, :490-491) | `INT` truncates toward zero; product then sum; \|z rdz_clim + 0.5\| < 2^31; `kindex > 0` is always true after the `MAX` (gfortran folds the test into one range check); `lev_clim = 40` | `k = maximum(trunc(z*rdz + 0.5) as int32, 1)`; multiply by the reciprocal, do not divide by `dz_clim`; gather table row `k-1` (1-based to 0-based) where `k <= 40`, else exactly 0 (not a clamped gather) |
+| K2 | `kindex = MAX(INT(zh_vr*rdz_clim+0.5_wp),1)`; `IF (kindex > 0 .and. kindex <= lev_clim)` else profile 0 (:476-477, :490-491) | `INT` truncates toward zero; product then sum; \|z rdz_clim + 0.5\| < 2^31; `kindex > 0` is always true after the `MAX` (gfortran folds the test into one range check); `lev_clim = 40` | `t = trunc(z*rdz + 0.5)`, `k = where(t > 1, t, 1)` on the float (vote 6 B6), cast to int32 only inside the table; multiply by the reciprocal, do not divide by `dz_clim`; gather table row `k-1` (1-based to 0-based) where `k <= 40`, else exactly 0 (not a clamped gather) |
 | K3 | `rdz_clim = 1._wp/dz_clim` (:134 with `dz_clim = 500.0`, :351 with the file's `delta_z`) | computed outside the kernel | port computes `1.0/dz_clim`; check bitwise against `out_rdz_clim` (0.002 and 0.0025 in the bank) |
-| K4 | two-month blend: profiles `X(m1)*w1 + X(m2)*w2` (:493-497); band quantities `w1*X(m1) + w2*X(m2)` (:572-573, :591-592, :620-633) | two products, then one addition with the month-1 term first; no FMA | `w1*x1 + w2*x2` under the bitwise XLA flags |
-| K5 | tables are indexed by month SLOT `tiw%month1_index`, `tiw%month2_index`, array bounds `imonth_beg:imonth_end` (0..13 for a full year, 3..6 in `short`, 1..1 in `coupler`) | Fortran lower bound is not 1 | array index = slot - `out_state_month_beg` |
-| K6 | `zq_int = zq_int + zq_aod*zdeltag_vr` over `jk = 1..klev` (:510-516, :538-543) | sequential sum starting at 0 from the LOWEST level upward; product, then addition | an explicit ordered loop over the reversed levels (not `jnp.sum`) |
-| K7 | `IF (zq_int <= 0._wp) zq_int = 1._wp` (:520, :547), coarse and fine separately | switch on traced state (data times thickness) | hard: `where(zq_int <= 0, 1, zq_int)`; smooth form in stage C |
+| K4 | two-month blend: profiles `X(m1)*w1 + X(m2)*w2` (:493-497); band quantities `w1*X(m1) + w2*X(m2)` (:572-573, :591-592, :620-633) | two products, then one addition with the month-1 term first; no FMA | `w1*x1 + w2*x2` under the bitwise XLA flags; the profile is blended on its 40 levels and then looked up (same bits, vote 6 B15) |
+| K5 | tables are indexed by month SLOT `tiw%month1_index`, `tiw%month2_index`, array bounds `imonth_beg:imonth_end` (0..13 for a full year, 3..6 in `short`, 1..1 in `coupler`) | Fortran lower bound is not 1 | array index = slot - `out_state_month_beg`, formed by the caller; a position outside the table gives NaN (votes 6 B7, 7 C1) |
+| K6 | `zq_int = zq_int + zq_aod*zdeltag_vr` over `jk = 1..klev` (:510-516, :538-543) | sequential sum starting at 0 from the LOWEST level upward; product, then addition | `lax.scan` over the reversed levels (not `jnp.sum`) |
+| K7 | `IF (zq_int <= 0._wp) zq_int = 1._wp` (:520, :547), coarse and fine separately | switch on traced state (data times thickness) | `where(zq_int <= 0, 1, zq_int)` |
 | K8 | `zq_aod = zdeltag_vr*zq_aod / zq_int` (:527, :554) | left to right: `(dz*q)/zq_int` | same order |
 | K9 | LW: `zs_i = 1._wp - (w1*ssa1 + w2*ssa2)`; `tau_lw = zq_aod_c * zs_i * (w1*aod1 + w2*aod2)` (:572-573, :589-592) | left to right: `(q*zs_i)*aod` | same order |
-| K10 | SW (:647-668): `ztaua_c = zt_c*zq_c`, `ztaua_f = zt_f*zq_f`, `tau = ztaua_c + ztaua_f`, `piz = ztaua_c*zs_c + ztaua_f*zs_f`, `IF (tau /= 0) piz = piz/tau ELSE piz = 1`; `cg = ztaua_c*zs_c*zg_c + ztaua_f*zs_f*zg_f`, `IF (tau /= 0) cg = cg/piz/tau ELSE cg = 0` | left to right; `(cg/piz)/tau`; -0 counts as 0; NO guard for `piz = 0` with `tau /= 0` (NaN, case `nan_piz0`) | `where(tau != 0, ...)`, hard form reproduces the NaN; stage C needs a finite gradient at `tau = 0` and decides what to do about `piz = 0` |
+| K10 | SW (:647-668): `ztaua_c = zt_c*zq_c`, `ztaua_f = zt_f*zq_f`, `tau = ztaua_c + ztaua_f`, `piz = ztaua_c*zs_c + ztaua_f*zs_f`, `IF (tau /= 0) piz = piz/tau ELSE piz = 1`; `cg = ztaua_c*zs_c*zg_c + ztaua_f*zs_f*zg_f`, `IF (tau /= 0) cg = cg/piz/tau ELSE cg = 0` | left to right; `(cg/piz)/tau`; -0 counts as 0; NO guard for `piz = 0` with `tau /= 0` (NaN, case `nan_piz0`) | `den = where(tau != 0, tau, 1)`, `where(tau != 0, x/den, default)`: ICON's values and NaN, finite gradient at `tau = 0` |
 | K11 | `from_coupler`: month slot 1, no weights (:478-481, :564, :585-587, :605-612) | static flag, independent of model state | a Python `if` on a static argument; ported exactly, never smoothed |
 | K12 | loops run over `jcs:jce`; `INTENT(OUT)` arrays are not touched outside | block-loop bookkeeping | port computes every column; comparisons use `jcs..jce`. That the -999 pre-fill survives outside `jcs:jce` is gfortran behaviour for `INTENT(OUT)` explicit-shape arrays (formally undefined), recorded as such (vote 2 W5) |
 | K13 | `tiw = calculate_time_interpolation_weights(current_date)` (:434), also computed and ignored in the coupler path | depends on the date and the calendar only, never on model state | the four numbers `out_tiw_{month1_index,month2_index,weight1,weight2}` are inputs of the kernel port; porting the function is OPEN FOR COORDINATOR |
@@ -214,14 +221,62 @@ are PROPOSALS for stage B; none is verified against the bank yet. Arithmetic is 
 | O2 | framework modules (`t_patch`, `time_config`, `nproma`, `n_dom`, timers, messages, reads, coupler) | storage, in-memory records, no arithmetic | `stubs.f90` |
 | O3 | PRIVATE tables filled by ICON's own reader | copied out after the read | `out_tab_*`, `out_dz_clim`, `out_rdz_clim`, `out_state_*` |
 
-Switches on traced state that stage C must smooth (RULE 5): the nearest-bin lookup and the table top of
-K2 (piecewise constant in height; height is traced on pressure-coordinate lanes and static on a height
-grid), K7, and the `tau /= 0` test of K10. K11 and K13 are state-independent.
+### Audit records of the kernel rules
+
+Evidence for every row: `compare_port.py`, 9 of 9 kernel cases bitwise (job 11932202, see "Evidence (stages B
+and C)"). "Sensitivity": the one-site change of the port that the bank detects (job 11932203), i.e. what the
+comparison would not let pass.
+
+| rule | function of the port | sensitivity (mutant: arrays of 36 that stay bitwise) | known failure conditions |
+|---|---|---|---|
+| K1 | `set_bc_aeropt_kinne` | `no_flip` | inputs with index 0 at the ground (the port cannot tell) |
+| K2 | `_profile_at_levels` | `no_half`, `no_max`, `no_zero_above_table`, `divide_by_dz_clim` (seen by `ramps` only) | heights with `abs(z*rdz + 0.5) >= 2^31` or NaN: ICON's `INT` is processor-dependent; the port gives 0 above the table and level 1 for NaN. `floor` instead of `trunc` is the same function here because of `MAX(.,1)` (mutant `floor_for_trunc`, not detectable) |
+| K3 | `set_bc_aeropt_kinne` | `compare_port.check_case` refuses a bank where `1/dz_clim` is not ICON's `rdz_clim` | none known |
+| K4, K5 | `_month_blend` | `month1_twice`, `months_swapped` | a wrong `imonth_beg` that stays inside the table reads another month without a sign |
+| K6 | `_normalised_weight` | `sum_from_top` | another precision or a reordering XLA pass changes last bits |
+| K7 | `_normalised_weight` | `lt_zero` (seen by `clim` only: columns without a profile) | none known |
+| K8 | `_normalised_weight` | `divide_first`, `fine_profile_from_coarse` | none known |
+| K9 | `set_bc_aeropt_kinne` | `lw_product_order` | none known |
+| K10 | `_solar_ratios` | `piz_zero_tau`, `cg_one_division` | tables of mixed sign can give `piz = 0` with a numerator that is not 0: infinity, as in ICON |
+| K11 | `_month_blend` | direct test: coupler path equals the file path at weights (1, 0) and ignores months and weights | none known |
+| K12 | none (every column is computed) | `compare_port.active_columns` | none known |
+| K13 | arguments `month1`, `month2`, `weight1`, `weight2` | none: ICON's banked numbers are the inputs | the weights function is not ported |
+| K14 | none | the comparison is bitwise without libm hooks | none known |
+
+## Switches on traced state and their smooth form (stage C; votes 8 and 9)
+
+Search for switches: `grep -n "where\|clip\|minimum\|maximum\|trunc\|floor\|abs(" icon_kinne_aerosol.py`.
+Every hit is in the table or in the list below it.
+
+`IconKinneConfig` holds the three widths; `ICON_KINNE_HARD_LIMIT` sets all to 0 and gives the literal hard
+form. The gap columns are the largest differences from compiled ICON with that width alone at its default
+(`tests/atmosphere/icon_kinne_smooth_gaps.json`, job 11932308).
+
+| switch (ICON line) | ICON | smooth default | width | largest gap | invariant broken |
+|---|---|---|---|---|---|
+| nearest climatology level (:476, :490) | `MAX(INT(z*rdz_clim + 0.5), 1)` | `core.smooth.smooth_round(z*rdz_clim)` (C2 staircase centred on the edge) clipped to 1..41, `blend_integer_index` between the two neighbouring levels | `level_width` 0.01 climatology level (5 m at 500 m) | 0.024 in layer optical depth (`clim` column 9, heights exactly on edges) | none (weights still sum to 1) |
+| table top (:477, :491) | 0 where `kindex > 40` | the same staircase, level 41 = 0 | the same field (vote 8 E5) | at 20250 m, `clim` column 9: ICON's layer is empty (piz 1, cg 0), the default's holds half of level 40: 0.21 in piz, 0.82 in cg | none |
+| profile integral (:520, :547) | `IF (zq_int <= 0) zq_int = 1`, `dz*q/zq_int` | `s*(dz*q/zq_int)`, `s = smoothstep_quintic(zq_int/(w*Q_table))`, `Q_table = dz_clim * sum of abs(profile) over the 40 levels` | `overlap_rel_width` 0.01 | 0.20 in layer optical depth, 0.18 in `tau*piz` (`ramps` column 2, surface at 20150 m). Negative integral (`clim` column 7, unphysical): no aerosol of that mode, ICON un-normalised negative optical depths; 0.076 in optical depth, 45 in piz | the layer optical depths of a mode sum to `s` times its column optical depth while the column sees less than 1 % of the profile |
+| `tau /= 0`, albedo (:652) | `piz = num/tau`, else 1 | `(1 - s) + s*num/tau`, `s` = C1 step of `abs(tau)` | `tau_width` 1e-6 optical depth | 0.21 (`ramps` column 3); 5.5e-8 in `tau*piz` | none |
+| `tau /= 0`, asymmetry (:662) | `cg = x/piz/tau`, else 0 | `s*x/(num/tau)/tau`, `s` = C1 step of the scattering optical depth `abs(num)` | the same field | 0.82 (`ramps` columns 3, 4); 1.9e-7 in `tau*piz*cg` | none; finite (0) where ICON is NaN (`nan_piz0`, 368 places) |
+
+What is not smoothed, and why:
+- `MAX(., 1)`: below the first edge the level is 1 with or without it, so there is no jump; the clip of the
+  staircase to 1..41 acts only where the staircase is flat.
+- `where(zq_int <= 0, 1, .)`, `where(tau != 0, tau, 1)`, `where(ratio != 0, ratio, 1)` in the smooth branches
+  only keep a division finite where its result is multiplied by a step that is exactly 0.
+- `abs(profile)` in `Q_table`: a kink in the table at 0, not in the model state; non-negative tables never
+  cross it. It only sets the ramp's scale.
+- the amplitude of the profile: ICON's weights do not depend on it and are 0 for a zero profile, so scaling a
+  whole profile to exactly 0 is still a jump. A ramp would need a width in the file's unknown unit (vote 9 F2).
+- K5 (month positions), K11 (`from_coupler`), K13 (weights): independent of the model state, ported exactly.
 
 ## Evidence (stage A)
 
-The bank was written by job 11922736 (node g064, job tree at `122279ac559d09d07ccb6bf4a00f2a30bb378da5`,
-gfortran 10.2.0, glibc 2.28, Xeon Gold 6226R, numpy 2.4.3), log
+Eleven of the twelve files were written by job 11922736 (node g064, job tree at
+`122279ac559d09d07ccb6bf4a00f2a30bb378da5`, gfortran 10.2.0, glibc 2.28, Xeon Gold 6226R, numpy 2.4.3); the
+twelfth, `ramps.npz`, by job 11932100 (node g057, tree at `b5cdf58ee1`), which reproduced the other eleven
+byte for byte. `manifest.txt` is that of job 11932100. Log of the first job
 `/burg-archive/glab/users/pg2328/_icon2_build/kinne_aerosol_optics/logs/kinne-oracle-11922736.out`:
 
 ```text
@@ -256,14 +311,14 @@ from this build`), which also shows that the comparison can fail. The bank in th
 job's `fix_oracle`, `manifest.txt` and `coverage.txt`; the confirming rerun at the commit that holds the
 bank is quoted in HANDOFF.
 
-Size of the bank: 2,233,811 bytes in total (`du -sb banked`), 2,217,789 of them the 11 `.npz`
-(`clim` 888 kB, `transient` 327 kB, `blocks` 306 kB, `subrange` 264 kB, `short` 168 kB, `nan_piz0` 106 kB,
-`bands53` 91 kB, `coupler` 59 kB, the three weight tables 8 kB).
+Size of the bank: 2,478,168 bytes in total (`du -sb banked`), 2,462,068 of them the 12 `.npz`
+(`clim` 888 kB, `transient` 327 kB, `blocks` 306 kB, `subrange` 264 kB, `ramps` 244 kB, `short` 168 kB,
+`nan_piz0` 106 kB, `bands53` 91 kB, `coupler` 59 kB, the three weight tables 8 kB).
 
-Counts (gcov call counts of the coverage build): the kernel ran 21 times (7 + 3 + 2 + 1 + 2 + 2 + 3 + 1,
-`blocks` being one date in two blocks); the weights function ran 252 times, of which 215 are banked
-records (195 dates in the three weight tables, 20 dates of the kernel cases), 21 are the kernel's own
-calls and 16 are `su_`'s.
+Counts (gcov call counts of the coverage build, job 11932137): the kernel ran 22 times (7 + 3 + 2 + 1 + 2 +
+2 + 3 + 1 + 1, `blocks` being one date in two blocks); the weights function ran 256 times, of which 216 are
+banked records (195 dates in the three weight tables, 21 dates of the kernel cases), 22 are the kernel's own
+calls and 18 are `su_`'s.
 
 The library hash of a rebuild differs from the manifest's although the source is the same: the patched
 ICON file is compiled from a path that contains the job id, and gfortran stores that path in the library.
@@ -273,19 +328,19 @@ ICON's reader was really exercised: the log shows, per case, `Allocating Kinne a
 (`3 to  6` in `short`, `1 to  1` in `coupler`) and the file names it asked for, e.g.
 `bc_aeropt_kinne_sw_b14_fin_2020.nc`, `_2021.nc`, `_2022.nc` in `transient`.
 
-Branch counts of the kernel in the coverage build, all cases together (gcov, ICON line numbers):
+Branch counts of the kernel in the coverage build of job 11932100, all cases together (gcov, ICON line numbers):
 
 | line | test | true | false |
 |---|---|---|---|
-| 432 | `PRESENT(opt_from_coupler)` | 18 | 3 |
-| 471 / 559 / 600 | `from_coupler` | 2 | 19 |
+| 432 | `PRESENT(opt_from_coupler)` | 19 | 3 |
+| 471 / 559 / 600 | `from_coupler` | 2 | 20 |
 | 477 | `kindex <= lev_clim`, coupler path | 186 | 22 |
-| 491 | `kindex <= lev_clim`, file path | 2629 | 517 |
-| 520 | `zq_int <= 0` (coarse) | 28 | 101 |
-| 547 | `zq_int <= 0` (fine) | 21 | 108 |
-| 652, 662 | `tau /= 0` | 32623 | 12929 |
-| 436 | stale-data abort | 0 | 21 |
-| time interpolation :64 | first half of the month | 151 | 101 |
+| 491 | `kindex <= lev_clim`, file path | 2703 | 573 |
+| 520 | `zq_int <= 0` (coarse) | 28 | 106 |
+| 547 | `zq_int <= 0` (fine) | 21 | 113 |
+| 652, 662 | `tau /= 0` | 33631 | 13741 |
+| 436 | stale-data abort | 0 | 22 |
+| time interpolation :64 | first half of the month | 155 | 101 |
 
 Instrument checks on the bank (numpy on the committed `.npz`, not part of the build job):
 - `clim`, regular columns 0, 1, 2, 9, 10, 11, all 7 dates: the largest relative difference between the sum
@@ -293,7 +348,7 @@ Instrument checks on the bank (numpy on the committed `.npz`, not part of the bu
 - `coupler`: the four results are bitwise identical on the two dates, whose weights differ
   (weight1 0.971 with slots 8, 9 and 0.518 with slots 2, 3).
 - `nan_piz0`: 368 NaN in `out_cg_sw`, exactly the 368 places where `out_tau_sw /= 0` and `out_piz_sw = 0`.
-- `out_rdz_clim == 1.0 / out_dz_clim` exactly in all 8 kernel cases (0.002 and 0.0025).
+- `out_rdz_clim == 1.0 / out_dz_clim` exactly in all 9 kernel cases (0.002 and 0.0025; checked by `compare_port.py`).
 - A lookup clamped at the table top instead of returning 0 would change at least one column in every
   kernel case (columns with a level above the table and a non-zero top bin: `bands53` 0; `blocks` 1, 2, 4;
   `clim` 2, 9; `coupler` 2; `nan_piz0` 0, 1; `short` 0; `subrange` 1, 2, 4; `transient` 1).
@@ -316,7 +371,7 @@ Ported routine `set_bc_aeropt_kinne`, from `banked/coverage.txt` and by construc
   profile shapes are synthetic; the physical band order (which wavelength each of the 14 / 16 bands is)
   plays no role in the kernel and is a wiring matter.
 
-`calculate_time_interpolation_weights`: all 38 executable lines and both arms executed (252 calls, three
+`calculate_time_interpolation_weights`: all 38 executable lines and both arms executed (256 calls, three
 calendars). Not exercised: dates mtime rejects, calendars other than mtime's three.
 
 Routines that are not ported, for the record (`banked/coverage.txt`): `shift_months_bc_aeropt_kinne` never
