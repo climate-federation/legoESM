@@ -48,9 +48,9 @@ difference and terrain sign, every SAI test on the extrapolation distance, and t
 which are ICON bit for bit (same XLA flags) at every width.  Heights are fixed fields in ICON.  Where a
 caller's heights are state (a pressure coordinate), the index and the weight jump when a level passes the
 height searched for; the interpolated temperature does not, as long as the heights decrease downward.  It
-has a kink there, as every linear interpolation, and its derivative at the kink is the one for the level moving up.  The pressure of
-:func:`icon_pmsl_sai` jumps where the lowest level passes ``-extrapol_dist_m`` above the target: ICON's temperature
-limits act beyond it only.
+has a kink there, as every linear interpolation, and its derivative at the kink is the one for the level
+moving up.  The pressure of :func:`icon_pmsl_sai` jumps where the lowest level passes ``-extrapol_dist_m``
+above the target: ICON's temperature limits act beyond it only.
 
 Oracle, translation rules and evidence: ``.physics-validator/icon_oracle/nwp_pmsl/RULES.md``.
 """
@@ -96,8 +96,8 @@ __physics_contract__ = {
         "Vertical Interpolation and Truncation of Model-coordinate Data"
     ),
     "idealized_test": (
-        "terrain at sea level returns the surface pressure (at the hard limit method 3 within 2e-8 of it, as ICON); "
-        "a constant-lapse column is the analytic reduction"
+        "terrain at sea level returns the surface pressure (at the hard limit method 3 within 2e-8 relative, "
+        "as ICON); a constant-lapse column is the analytic reduction (GME: up to the truncation of its series)"
     ),
 }
 

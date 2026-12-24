@@ -1,8 +1,8 @@
 # ICON mean sea level pressure (nwp_pmsl) — ForTress rules (CLAUDE.md RULE 6)
 
-Status: **stages A, B and C done** (compiled oracle, bitwise hard port, differentiable default with its tests) for the
-three pressure kernels and for the three routines that make their level indices and weights (the latter added by the
-coordinator's vote of 2026-12-24). Stage D (final review, pull request): the verdicts are in `verdicts.txt` in the log
+Status: **stages A, B and C done** (compiled oracle; hard port, bitwise with glibc's `exp` and `log` and fixed XLA flags;
+differentiable default with its tests) for the three pressure kernels and for the three routines that make their level
+indices and weights (the latter added by the coordinator's vote of 2026-12-24). Stage D (final review, pull request): the verdicts are in `verdicts.txt` in the log
 directory and in the pull request. The section `## HANDOFF` at the end is what the next stage reads first.
 
 Oracle: ICON release-2026.10-public `7de853356c`, `src/atm_phy_nwp/mo_nh_diagnose_pmsl.f90`
@@ -402,6 +402,7 @@ Stage D (`testD_`, `testDo_`, `compareD_`, `rulesD_`, `oracleD_`, `extraD_`, `pr
 | 11937182 | 0fbdb485ce (mutant tree) | two planted changes (`mutantsD2.sh`) | no change `17 passed`; ICON's comparison of the two temperatures at the default `1 failed`; step 1 of SAI alone hard `3 failed` (gap table twice, gradient test); `MUTANTS_DONE` |
 | 11937362, 11937363, 11937364, 11937365, 11937366, 11937367 | d44548b603 | both test files; comparison and gap table; rule checks; oracle; other repository checks | `58 passed`; `21 passed`; `122 arrays, 122 BITWISE, 0 differ`, `60 arrays, 60 BITWISE, 0 differ`, `GAPS_SAME_BYTES`; `1 failed, 15526 passed, 4 skipped`, the same failure as in job 11932058; `ORACLE_JOB_DONE`; `3 failed, 3714 passed, 3207 skipped`, the three of job 11932419 |
 | 11937525 | d44548b603 | sign of ICON's `SIGN` at terrain -0.0 (`probeD_sign.py`) | `RESULT copysign: 0 columns differ`; `RESULT where(z<0): 2 columns differ` |
+| 11937604, 11937605, 11937606, 11937607, 11937608, 11937609 | 272232dc7b | both test files (the second with control `ifs_sign`); comparison and gap table; rule checks; other repository checks; oracle | `58 passed`; `22 passed`; `122 arrays, 122 BITWISE, 0 differ`, `60 arrays, 60 BITWISE, 0 differ`, `GAPS_SAME_BYTES`; `1 failed, 15526 passed, 4 skipped`, the same failure as in job 11932058; `3 failed, 3714 passed, 3207 skipped`, the three of job 11932419; `ORACLE_JOB_DONE` |
 
 The jobs of the reviewed head are named in the pull request.
 
@@ -567,8 +568,9 @@ the shared queue; the prompts called them D1-D10). The measurements they refer t
 | H9 | artificial temperature of the kink test, 280 K + 6 K sin(1.7 k) at level k (A) | A | A | A | A |
 | H10 | one helper `kernels_from_heights` in `port/compare_port.py` for the bitwise comparison and the gradient test (A) | A | A | A | A |
 
-Stage D (2026-12-24; `voteD1_*`, `voteD4_*`, `voteD6_*`, `voteD7_*` (D7-D13); codex jobs 11935881, 11936200, 11937144, 11937560; GLM through
-the shared queue, answers `voteD1_glm.answer`, `voteD4_glm.answer`, `voteD6_glm.answer`, `voteD7_glm.answer`).
+Stage D (2026-12-24; `voteD1_*`, `voteD4_*`, `voteD6_*`, `voteD7_*` (D7-D13), `voteD14_*` (D14-D16); codex jobs 11935881, 11936200, 11937144,
+11937560, 11937651; GLM through the shared queue, answers `voteD1_glm.answer`, `voteD4_glm.answer`, `voteD6_glm.answer`, `voteD7_glm.answer`,
+`voteD14_glm.answer`).
 
 | id | question | Claude | GLM | codex | result |
 |---|---|---|---|---|---|
@@ -585,6 +587,9 @@ the shared queue, answers `voteD1_glm.answer`, `voteD4_glm.answer`, `voteD6_glm.
 | D11 | slope of the start height, and one column against a batch of one: 1e-14 relative (A) / an absolute 1e-14 where the slope is 0 (B) | A | B | A | A |
 | D12 | fixed random seeds 0 and 1 (`icon_default`, `icon_alt`; 1000 and 1001 for their column list), 7 (`free_random`), 11, 12, 13 (level cases) (A) | A | A | A | A |
 | D13 | made-up inputs of the small tests: 280 K, 500 m, 950 hPa (analytic column); 240, 280, 300 K at 1000 hPa (terrain 0); 268 / 275 / 280 K, 500 m (SAI 520 m), 950 (940) hPa, weight 0.4 (one column); heights 800 / 300 / 0 m and 9000 / 800 / NaN / 300 / 0 m (no level pair) (A) | A | A | A | A |
+| D14 | unit of the gradient tests with respect to pressure and temperature: pressure over 1e5 Pa against relative perturbations of the inputs, so the absolute tolerance of vote C12 is 0.1 Pa per relative unit (A) | A | A | A | A |
+| D15 | remaining made-up inputs of the two test files, listed in `voteD14_body.md`: lowest level at 0.99 of the surface pressure (terrain 0), level indices 0 and 1, start height 150 m, 280 K and 950 hPa in the no-level-pair test, the refused methods 1, 2, 6 and settings, width -0.1, full levels 900 / 200 / 100 / 5 m above ground (slope test) (A) | A | A | A | A |
+| D16 | every other literal of the two test files at commit 272232dc7b is an array shape, a file name or a count that follows from the fixtures, and stays (A) | A | A | A | A |
 
 Notes on the votes.
 - D11: with an expected slope of 0 a relative tolerance demands exactly 0, which is stricter than GLM's 1e-14; the slopes are exactly 0.
@@ -818,7 +823,17 @@ GLM (shared queue, request `nwp_pmsl_reviewD2_1`; code of commit d44548b603, ans
    sea-level test guards vote D1 (that is its purpose); "a level index and a weight" for SAI, which takes two pairs -> docstring corrected.
 All other points of its list came back clean, the claim on the scan start and the MINVAL rule among them.
 
-Before the last round the tolerances, probe settings and seeds of the tests that no vote had named were listed and voted (D8-D13).
+Between the rounds the tolerances, probe settings and seeds of the tests that no vote had named were listed and voted (D8-D13).
+
+Round 5, commit 272232dc7b. codex (job 11937618, `reviewD5_codex.out`): **FIX**, "No executable kernel changes since d44548b603", the refutation
+of the `SIGN` point and the new control confirmed. Its points, all on records:
+1. RISK: vote C12 named the tolerances of the gradient test but not the unit 1e5 Pa that turns the absolute one into Pa -> vote D14.
+2. NITs: two made-up inputs of tests in no vote -> D15, and D16 for all that is left; "bitwise" without its condition in the first lines of this
+   file -> added.
+GLM (shared queue, request `nwp_pmsl_reviewD3_1`, answer `reviewD3_glm.answer`): **SHIP**. "Refutation: accepted"; term order, comparisons,
+operand order, level search clean; "3. None" (no branch on temperature that is hard and acts). NITs: the contract said that a constant-lapse
+column is the analytic reduction, for GME it is so up to the truncation of its series (about 2.9 Pa at 3000 m by GLM's estimate, not measured) -> said; "within 2e-8" is relative ->
+said; the half-ulp assertion of the sea-level test can fail for method 3 only -> no change needed, methods 4 and 5 are controls there.
 
 ## OPEN FOR COORDINATOR
 
@@ -847,11 +862,11 @@ Stages A, B and C are done for all six routines; stage D is under way (this file
 
 What proves it (Evidence table)
 - Oracle: six banked cases (613 columns) and three level cases, replayed bitwise (job 11933150).
-- Port against ICON: 60 of 60 pressure arrays and 122 of 122 level arrays bitwise (job 11937364; glibc `exp`/`log`, strict XLA flags).
+- Port against ICON: 60 of 60 pressure arrays and 122 of 122 level arrays bitwise (job 11937606; glibc `exp`/`log`, strict XLA flags).
 - Tests: `test_icon_pmsl_smooth.py` and `test_icon_pmsl_oracle.py`, jobs of the reviewed head in the pull request.
 - Each test of the heights fails when what it guards is broken: five planted changes (job 11934883).
 - Rule checks of the brief: green except `test_no_canonical_formula_reimpl[exner_potential_temperature]`, which
-  also fails on the branch point (jobs 11937365, 11932419). Three tests of `test_param_collector.py` fail from the branch's old base; they
+  also fails on the branch point (jobs 11937607, 11932419). Three tests of `test_param_collector.py` fail from the branch's old base; they
   are fixed on newer main (fce314a316).
 
 Next: stage D ends with SHIP of codex and GLM on one head and the pull request with the section "Known limits"; then the
