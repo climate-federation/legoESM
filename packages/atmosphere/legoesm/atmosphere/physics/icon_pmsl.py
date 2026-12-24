@@ -39,8 +39,7 @@ banked columns (tests/atmosphere/icon_pmsl_smooth_gaps.json; surface pressure ne
 * Methods 3, 4 and 5 where the terrain is within 1e-4 m of sea level: there ICON's constant-gradient formula
   integrates over 1e-4 m, the other one over the terrain height, and a temperature difference of 1e-8 K selects
   between them.  With ``comparison_rel_width`` > 0 the second one is always taken, so terrain at sea level returns
-  the surface pressure and the derivative with respect to the terrain height is the hydrostatic one: 2e-8 of the
-  pressure.
+  the surface pressure and the derivative with respect to the terrain height is the hydrostatic one: 1.3e-3 Pa.
 
 Not smoothed, because they depend on heights only: the GME terrain test, the IFS smallest height
 difference and terrain sign, every SAI test on the extrapolation distance, and the three level functions,
