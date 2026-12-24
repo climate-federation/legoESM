@@ -724,7 +724,7 @@
    "n_test": 1
   }
  },
- "test_space_has_le_2018_2023": {
+ "test_space_has_le_in_test_years": {
   "AT-Neu": true,
   "AU-ASM": false,
   "AU-Cum": false,
@@ -733,7 +733,7 @@
   "CA-Man": false,
   "CA-NS5": false,
   "CA-SF1": false,
-  "CH-Fru": false,
+  "CH-Fru": true,
   "CN-Din": false,
   "CN-Du2": false,
   "CN-Qia": false,
@@ -759,7 +759,7 @@
   "IT-Tor": true,
   "RU-Che": false,
   "SE-Nor": true,
-  "US-A74": false,
+  "US-A74": true,
   "US-ARb": false,
   "US-Blo": false,
   "US-CF3": true,
@@ -791,17 +791,28 @@
   "US-xSR": true
  },
  "test_years": [
+  2015,
+  2016,
+  2017,
   2018,
   2019,
-  2020,
+  2020
+ ],
+ "late_test_years": [
   2021,
   2022,
   2023
  ],
+ "late_test_networks": [
+  "nwis_camels",
+  "snotel",
+  "scan",
+  "uscrn"
+ ],
  "seed": 20261211,
  "frac": 0.2,
  "min_stratum": 5,
- "git_sha": "a46043aa87e8a113a859d48fa9986511ef545d37",
+ "git_sha": "4822821afe3127d0793a312777ad69f9da2b318b",
  "source_store": "/burg/glab/projects/LandBench/towers_daily.zarr",
- "utc_time": "2026-12-12T01:03:42+00:00"
+ "utc_time": "2026-12-17T14:33:01+00:00"
 }

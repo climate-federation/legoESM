@@ -43,8 +43,8 @@ def test_defaults_and_hard_limit():
     tmx.validate_config(DEFAULT)
 
 
-def test_stored_gaps_per_case():
-    got = sg.gaps(PV / "banked")
+def test_stored_gaps_per_case(icon_gaps):
+    got = icon_gaps.measure(PV / "port" / "smooth_gaps.py", PV / "banked", "--write")
     assert got.keys() == GAPS.keys()
     for case, arms in GAPS.items():
         assert got[case].keys() == arms.keys(), case            # codex round 11: no arm / output

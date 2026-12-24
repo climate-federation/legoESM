@@ -32,6 +32,7 @@ METHODS = {
     "semi_implicit": {"semi_implicit_acoustic": True},
     "si_horizontal": {"semi_implicit_acoustic": True,
                       "substep_horizontal_acoustic": True},
+    "explicit_horizontal": {"substep_horizontal_acoustic": True},
 }
 
 

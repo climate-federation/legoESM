@@ -1,0 +1,80 @@
+name: ICON port
+
+# Oracle tests of the ICON physics ports.  They live under tests/atmosphere/,
+# which ci.yml does not run.  Inputs and ICON outputs are banked in
+# .physics-validator/icon_oracle; one test also rebuilds a small setup oracle
+# with the job's gfortran.
+#
+# The environment is pinned because many comparisons are bitwise.  The fixtures
+# and recorded smoothing gaps were banked with glibc 2.28 (as in AlmaLinux 8) and
+# the jax 0.9.1 / numpy 2.4.3 stack.  With glibc 2.43 exact tests fail, and with
+# jax 0.10.2 / numpy 2.4.6 some recorded gaps move.  After changing a pin, rerun
+# every file here and re-bank what moved.
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "**/*icon*"
+      - ".physics-validator/icon_oracle/**"
+      - "packages/core/legoesm/core/smooth.py"
+      - "packages/core/legoesm/constants.py"
+  schedule:
+    # Catches breakage through shared code outside the paths above.
+    - cron: "43 4 * * *"
+  workflow_dispatch: {}
+
+concurrency:
+  group: icon-port-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  icon-port-tests:
+    name: ICON port tests shard ${{ matrix.shard }}
+    runs-on: ubuntu-latest
+    container: almalinux:8
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5, 6, 7]
+    steps:
+      - name: System packages
+        run: dnf install -y -q git gcc gcc-c++ gcc-gfortran util-linux python3.11 python3.11-devel
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0  # test_icon_tb_amip_output.py checks out an older commit
+      - name: Python environment
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          python3.11 -m venv /venv
+          echo "/venv/bin" >> "$GITHUB_PATH"
+      - run: python scripts/experiment/install_federation.py --all --extras dev
+      - run: python -m pip install -q jax==0.9.1 jaxlib==0.9.1 numpy==2.4.3 scipy==1.17.1
+      - name: Versions and CPU
+        run: |
+          python -c "import jax, jaxlib, numpy, scipy; print(jax.__version__, jaxlib.__version__, numpy.__version__, scipy.__version__)"
+          ldd --version | head -1
+          lscpu | grep "Model name"
+      # One process per file: compiled programs pile up in a long-lived one.
+      # The 3900 s limit lets tests with their own limits (up to 3600 s) report first.
+      - name: Run ICON port tests
+        env:
+          JAX_ENABLE_X64: "1"
+          JAX_PLATFORMS: cpu
+        run: |
+          list=$(find tests/atmosphere -name 'test_icon_*.py' -not -path '*/nonhydrostatic/*' | sort \
+            | awk -v n="${{ strategy.job-total }}" -v i="${{ strategy.job-index }}" 'NR % n == i')
+          [ -n "$list" ] || { echo "ERROR: no ICON test files selected"; exit 1; }
+          rc=0
+          for f in $list; do
+            echo "== $f"
+            flags=
+            # With XLA's fusion pass this file's second-order gradient tests peak at
+            # ~49 GB, without it below 3 GB.
+            [[ $f == */test_icon_turb_transfer_smooth.py ]] && flags=--xla_disable_hlo_passes=fusion
+            XLA_FLAGS=$flags python -m pytest "$f" --timeout=3900 --tb=short -q --durations=3 \
+              || { echo "FAILED (exit $?): $f"; rc=1; }
+          done
+          exit $rc
+        shell: bash
+        timeout-minutes: 240
