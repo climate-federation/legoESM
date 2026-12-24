@@ -14,6 +14,26 @@ Heights are positive upward.  Level index 0 is the model top and level indices a
 (``mo_pp_tasks.f90:1210``); that grid operator is not part of these kernels.  The level indices
 and weights are inputs (ICON: ``prepare_extrap``, ``prepare_extrap_ifspp``).
 
+KNOWN DIFFERENCES from ICON at the default widths (RULE 5; ``config._replace(**ICON_PMSL_HARD_LIMIT)``
+is ICON bit for bit).  Outside the bands the default is ICON too.  Largest gaps on the banked columns
+(tests/atmosphere/icon_pmsl_smooth_gaps.json; surface pressure near 950 hPa):
+
+* ``temperature_width_K`` = 0.1: each temperature limit (255, 290.5, 255.65, 290.65, 298.15 K) is a C1
+  ramp over the 0.1 K beyond it.  GME 0.51 Pa under 800 m of terrain and 4.3 Pa under 4627 m; IFS
+  methods 4 and 5 0.51 Pa at 800 m and 7.4 Pa at 6500 m; SAI 1.2 Pa at 2000 m.  Inside a band the
+  sea-level temperature can exceed 290.5 K by up to 0.026 K and the 298.15 K cap by up to 0.015 K.
+* Method 3 only: where the surface is colder than 255 K and the terrain is above about 5500 m, ICON's
+  sea-level temperature JUMPS when the cap starts to act.  The ramp replaces the jump (2.2 kPa under
+  6500 m of terrain), so inside the band the gap is a large part of it: 1.7 kPa at 0.3 of the width.
+* The GME test |T_msl - T_sfc| < 1e-6 K, which makes the column isothermal, is dropped when
+  ``temperature_width_K`` > 0 (the quotient it guards is smooth): 8.5e-6 Pa.
+* ``limiter_rel_width`` = 0.01: the SAI lapse-rate clamps -8 and -5 K/km are C1 MAX / MIN: 0.12 Pa.
+* ``comparison_rel_width`` = 0.01: the choice between the constant-gradient and the mean-temperature
+  formula at 1e-4 K/m blends the two exponents: 1.0e-3 Pa.
+
+Not smoothed, because they depend on heights only: the GME terrain test, the IFS smallest height
+difference and terrain sign, every SAI test on the extrapolation distance.
+
 Oracle, translation rules and evidence: ``.physics-validator/icon_oracle/nwp_pmsl/RULES.md``.
 """
 from __future__ import annotations
