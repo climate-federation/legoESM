@@ -61,7 +61,7 @@ def column(rng, x, K, exact=(), co2=None):
     vn2, vo2, vo, vco2, vo3 = (v / total for v in (vn2, vo2, vo, vco2, vo3))
     am = 28.0134 * vn2 + 31.9988 * vo2 + 15.9994 * vo + K["amco2"] * vco2 + 47.9982 * vo3
     cp = 1000.0 * K["argas"] / am * (3.5 * (vn2 + vo2 + vco2 + vo3) + 2.5 * vo)
-    # CO2 column [molecules/cm2] above and in each layer, summed from the top as in mo_upatmo_phy_diag.f90:479-499
+    # CO2 column [molecules/cm2] above and in each layer, summed from the top as in mo_upatmo_phy_diag.f90:542-561
     half = np.sqrt(p[1:] * p[:-1])
     dp = np.concatenate([[p[0] * 1.01], half]) - np.concatenate([half, [p[-1] * (p[-1] / p[-2]) ** 0.5]])
     layer = vco2 * dp / (K["grav"] * am) * K["avo"] * 0.1

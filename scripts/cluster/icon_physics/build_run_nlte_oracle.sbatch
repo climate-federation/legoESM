@@ -120,7 +120,8 @@ else
 fi
 
 # coverage of the fixtures: gcov summary + every unexecuted line / never-taken branch
-(cd "$OUT/build/cov/obj" && $GCC/bin/gcov -b -c -o . mo_upatmo_phy_nlte.o 2>&1 | grep -A5 "^File.*open/mo_upatmo_phy_nlte") > "$OUT/coverage.txt" \
+(cd "$OUT/build/cov/obj" && $GCC/bin/gcov -b -c -o . mo_upatmo_phy_nlte.o 2>&1 | grep -A4 "^File.*open/mo_upatmo_phy_nlte" \
+  | sed "s#$OUT/##") > "$OUT/coverage.txt" \
   || fail "gcov summary"
 $RUN uncovered "$OUT/build/cov/obj/mo_upatmo_phy_nlte.f90.gcov" > "$OUT/uncovered.txt" || fail "uncovered listing"
 cat "$OUT/coverage.txt" "$OUT/uncovered.txt"
@@ -135,7 +136,7 @@ cat "$OUT/coverage.txt" "$OUT/uncovered.txt"
 } > "$OUT/minmax_sites.txt"
 echo "minmax sites: $(grep -c '^==' "$OUT/minmax_sites.txt")"
 if [ -f "$PV/banked/uncovered.txt" ]; then
-  for f in uncovered.txt minmax_sites.txt undefined.txt; do
+  for f in coverage.txt uncovered.txt minmax_sites.txt undefined.txt; do
     cmp -s "$OUT/$f" "$PV/banked/$f" && echo "RESULT banked $f: identical" || fail "banked $f moved or missing"
   done
 fi

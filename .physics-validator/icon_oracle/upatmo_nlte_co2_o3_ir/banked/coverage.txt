@@ -1,0 +1,5 @@
+File 'open/mo_upatmo_phy_nlte.f90'
+Lines executed:99.52% of 421
+Branches executed:95.00% of 480
+Taken at least once:80.62% of 480
+Calls executed:23.08% of 26

@@ -94,7 +94,7 @@ def run_heating(lib, fx, lo, hi):
                        ptr(lay(fx["prmu0"])), I(int(fx["have_idx"])), I(idx.size), ptr(idx), I(int(fx["nsun"])),
                        I(int(fx["offline"])), *map(ptr, out.values()))
     pad = {k: np.concatenate([v[:lo], v[lo + n:]]) for k, v in out.items()}
-    if np.any(pad["phnlte"] != 0.0) or np.any(pad["sclrlw"] != 1.0):      # ICON initialises the whole block, :1799-1800
+    if np.any(pad["phnlte"] != 0.0) or np.any(pad["sclrlw"] != 1.0):      # ICON initialises the whole block, :1795-1796
         raise SystemExit("nlte_heating changed a column outside jcs..jce")
     return {k: np.array(v[lo:lo + n], order="C") for k, v in out.items()}
 
@@ -366,7 +366,7 @@ def literals_mode(src, a, b):
 # ---------------------------------------------------------------- inputs ICON does not handle
 UNDEFINED = {    # name: the line of mo_upatmo_phy_nlte.f90 at which the bounds check stops, or None if ICON returns
     "control": None,
-    "no level in the matrix range": 1950,                 # jexm is set only at :1916, jsxrf = jexm + 1
+    "no level in the matrix range": 1950,                 # jexm is set only at :1915, jsxrf = jexm + 1
     "no level in the recurrence range": 1971,             # jexrf is set only at :1952, jsxes = jexrf + 1
     "no CO2": 2262,                                       # log(0): NaN argument, MAXLOC finds nothing, yn(0) is read
 }
