@@ -281,7 +281,9 @@ def _sat_adjust(thl, rt, p, exner, w: RouteCWidths):
     CLUBB's Flatau saturation curve; r_c = C1 positive part of r_t - r_s of
     width ``w.ql`` (0 = max(., 0))."""
     from legoesm.atmosphere.physics.turbulence.clubb import sat_mixrat_liq
-    lv_cp = constants.L_v / constants.c_pd  # latent-ok: deferred #2973
+    # CLUBB r8099_n03 saturation.F90:779-781 inverts theta_l with constant Lv/Cp
+    # (constants_clubb.F90:179-180 under CLUBB_CAM).
+    lv_cp = constants.L_v / constants.c_pd  # latent-ok: CLUBB oracle constant (theta_l definition)
     T_l = thl * exner
     sh = _sharp(w.ql)
 

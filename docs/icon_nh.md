@@ -155,6 +155,15 @@ column lanes:
   `surface_layer.implicit_bulk_surface_fluxes`; measured, the explicit law
   crossed the skin there too above 15-19 m/s at an 1800 s physics step on
   L32/L40 (44 m/s at 600 s);
+* `turbulence="icon_tmx"` (off by default, this lane only): ICON's 3D Smagorinsky
+  turbulence (AES TMX) mixes the native state after the column physics
+  (`icon_nh_tmx.tmx_step`). The column physics computes the surface fluxes with
+  the shared surface layer and hands them over; it changes nothing itself. The
+  default conserves air, water and energy (user decision 2026-12-22);
+  `icon_tmx_exact` selects ICON's formulas and unsmoothed limiters. It is the
+  one scheme exempt from reporting the water it moves (same decision).
+  Start from `config/icon_port/icon_nh_tmx.yaml` with `run_amip.py`; votes and
+  evidence in `.physics-validator/icon_oracle/aes_tmx/RULES.md`;
 * view: `T = theta_v exner`, cell `u, v` from `(vn, vt)`, `p_s` = bottom
   half level of the exact layer masses;
 * view winds: the edge vectors `vn n + vt t` averaged in 3-D (`e_bln_c_s`)
@@ -180,7 +189,7 @@ column lanes:
   (test `test_icon_nh_driver_lane.py::test_restart_is_bitwise`);
 * moist: SUPPORTED SET (owner decision 2026-12-03) microphysics whose
   config reports half-level sedimentation fluxes (`conserving_sedimentation`;
-  Kessler today), `convection="none"`, `turbulence="none"`,
+  Kessler today), `convection="none"`, `turbulence="none"` or `"icon_tmx"`,
   `physics_update_steps=1`; everything else moist is refused at build time
   (`component_factory._icon_moist_refusals`), and water tendencies arriving
   without `sed_flux_half` raise at trace time; a moist

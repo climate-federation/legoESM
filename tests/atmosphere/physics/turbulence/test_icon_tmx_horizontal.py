@@ -3,8 +3,8 @@
 * HARD LIMIT (widths 0, ``icon_exact=True``): bitwise with the banked compiled ICON on
   the 80-cell grid, in a subprocess with the flags of aes_tmx/RULES.md.
 * GAPS (RULE 5): ``MAX(km_min, km)`` at vertices and edges at its default width against
-  the hard limit, per row, and the edge-to-vertex distance against ICON's
-  edge-to-cell one (KNOWN DIFFERENCE), stored in icon_tmx_horizontal_gaps.json by
+  the hard limit, per row, and the conserving form (layer thickness, edge-to-vertex
+  distance) against ICON's (KNOWN DIFFERENCES), stored in icon_tmx_horizontal_gaps.json by
   ``python test_icon_tmx_horizontal.py --write``. They run in the same flagged
   subprocess: the zero / non-zero pattern depends on the CPU's code generation.
 """
@@ -59,7 +59,9 @@ def test_bitwise_vs_oracle():
     assert "rest/vt_e: EQUAL, sign of zero differs" in r.stdout
 
 
-@pytest.mark.parametrize("flag,array", [("--mutant", "vn_tend"), ("--transpose", "grad"), ("--default-distance", "w_tend")])
+@pytest.mark.parametrize("flag,array", [("--mutant", "vn_tend"), ("--transpose", "grad"), ("--default-form", "w_tend"),
+                                        ("--default-form", "vn_tend"), ("--default-form", "tracer_tend"),
+                                        ("--default-form", "energy_tend")])
 def test_controls_fail(flag, array):
     r = _subprocess(ORACLE / "port" / "compare_horizontal.py", BANK, flag)
     assert r.returncode == 1, r.stdout[-2000:] + r.stderr[-2000:]
@@ -73,7 +75,7 @@ def measure_gaps():
     for name, (fx, st, _) in cases.items():
         ref = ch.run(ch.config(st), grid, fx, st["zfactor"])
         arms = {"limiter_rel_width": ({"limiter_rel_width": WIDTH}, FLOORED),
-                "distance": ({"exact": False}, ("w_tend",))}
+                "conserving": ({"exact": False}, FLOORED[2:])}
         out[name] = {}
         for arm, (over, names) in arms.items():
             new = ch.run(ch.config(st, **over), grid, fx, st["zfactor"])
@@ -100,7 +102,7 @@ def test_recorded_gaps():
     rec = json.loads(GAPS.read_text())
     for k in ("km_iv", "km_ie"):       # both floors are reached inside their band
         assert max(rec["band"]["limiter_rel_width"][k]) > 0.0
-    assert max(rec["smooth"]["distance"]["w_tend"]) > 0.0
+    assert all(max(rec["smooth"]["conserving"][k]) > 0.0 for k in FLOORED[2:])
 
 
 def _tendencies(cfg, grid, fx, st):
@@ -152,11 +154,93 @@ def test_scalar_tendency_conserves_and_is_down_gradient(bank):
     cfg = tmx.IconTmxConfig()
     km_ie = h.viscosity_at_vertex_and_edge(cfg, fx["km_ic"], grid)[1]
     psi, rho = fx["psi"], fx["rho"]
-    d = grid.cell_area[:, None] * rho * h.scalar_tendency(cfg, psi, km_ie, rho, grid)
-    assert float(jnp.abs(d.sum(axis=0) / jnp.abs(d).sum(axis=0)).max()) < 1e-13
+    dz = 1.0 / fx["inv_dz_ic"][:, 1:]
+    assert float((dz.max(axis=0) / dz.min(axis=0)).max()) > 1.05    # terrain: thickness varies along a level
+
+    def mass_change(cfg):
+        return grid.cell_area[:, None] * rho * dz * h.scalar_tendency(cfg, psi, km_ie, rho, dz, grid)
+    d = mass_change(cfg)
+    residual = lambda d: jnp.abs(d.sum(axis=0) / jnp.abs(d).sum(axis=0))      # noqa: E731
+    assert float(residual(d).max()) < 1e-13
+    assert float(residual(mass_change(cfg._replace(icon_exact=True))).min()) > 1e-6    # ICON's form does not
     assert bool(((d * psi).sum(axis=0) < 0).all())                # variance only decreases
     # exact up to the round-off of a constant's difference, which is 0
-    np.testing.assert_array_equal(h.scalar_tendency(cfg, jnp.ones_like(psi), km_ie, rho, grid), 0.0)
+    np.testing.assert_array_equal(h.scalar_tendency(cfg, jnp.ones_like(psi), km_ie, rho, dz, grid), 0.0)
+
+
+def test_uniform_layers_give_icons_form(bank):
+    """Thickness weighting drops out on flat layers (vote W4); the ``w`` term keeps its distance fix."""
+    grid, cases = bank
+    fx, st, _ = cases["smooth"]
+    row = fx["inv_dz_ic"][:1]
+    fx = dict(fx, inv_dz_ic=jnp.broadcast_to(row, fx["inv_dz_ic"].shape),
+              inv_dz_iv=jnp.broadcast_to(row, fx["inv_dz_iv"].shape))
+    grid = grid._replace(edge_cell_length=grid.edge_vert_length)
+    new, ref = (ch.run(ch.config(st, icon_exact=x), grid, fx, st["zfactor"]) for x in (False, True))
+    for k in FLOORED[2:]:
+        np.testing.assert_allclose(new[k], ref[k], rtol=0, atol=1e-12 * float(jnp.abs(ref[k]).max()), err_msg=k)
+
+
+def test_each_stress_carries_its_own_thickness(bank):
+    """One cell's or one vertex's viscosity at a time: at every edge the conserving form is ICON's
+    times the thickness of THAT cell or vertex over the edge's (a swap of the two sides fails)."""
+    grid, cases = bank
+    fx, st, _ = cases["smooth"]
+    # interpolation weights are positive, so no interpolated thickness can change sign
+    assert float(grid.c_lin_e.min()) > 0 and float(grid.c_intp[grid.v2c >= 0].min()) > 0
+    d = h.horizontal_diagnostics(fx["u"], fx["v"], fx["w"], inv_dz_e=fx["inv_dz_e"], wgtfac_e=fx["wgtfac_e"],
+                                 wgtfacq_e=fx["wgtfacq_e"], wgtfacq1_e=fx["wgtfacq1_e"], grid=grid)
+    vt_e = op.tangential_wind(d["vn"], grid)
+    dz, rho_e = 1.0 / fx["inv_dz_ic"][:, 1:], op.cell_to_edge(fx["rho"], grid)
+    dz_ic, dz_iv = 1.0 / fx["inv_dz_ic"], 1.0 / fx["inv_dz_iv"]
+    grid = grid._replace(edge_cell_length=grid.edge_vert_length)      # thickness is the only difference left
+    nc, nv, nlev = grid.c2e.shape[0], grid.v2c.shape[0], dz.shape[1]
+
+    def vn_tend(exact, km_c, km_iv):
+        return h.normal_wind_tendency(ch.config(st, icon_exact=exact), d["vn"], d["u_vert"], d["v_vert"],
+                                      km_c, km_iv, d["div_c"], rho_e, dz, grid)
+
+    def w_tend(exact, km_ic, km_iv):          # each cell's three edges, unaveraged: [3, nc, nlev - 1]
+        slot = lambda j: grid._replace(e_bln_c_s=jnp.zeros_like(grid.e_bln_c_s).at[:, j].set(1.0))   # noqa: E731
+        return jnp.stack([h.vertical_wind_tendency(
+            ch.config(st, icon_exact=exact), fx["u"], fx["v"], vt_e, d["u_vert"], d["v_vert"], d["w_vert"],
+            d["w_ie"], km_ic, km_iv, fx["inv_dz_ic"], fx["inv_dz_iv"], slot(j))[:, 1:-1] for j in range(3)])
+
+    def check(f, n, viscosities, dz_n, dz_e):
+        new, ref = (jax.vmap(lambda i: f(x, *viscosities(i)))(jnp.arange(n)) for x in (False, True))
+        assert bool((jnp.abs(ref).reshape(n, -1).max(axis=1) > 0).all())
+        want = ref * dz_n.reshape((n,) + (1,) * (ref.ndim - 2) + (-1,))
+        np.testing.assert_allclose(new * dz_e, want, rtol=0, atol=1e-12 * float(jnp.abs(want).max()))
+    one = lambda n, k, i: jnp.zeros((n, k)).at[i].set(1.0)            # noqa: E731
+    dz_e, dz_ie = op.cell_to_edge(dz, grid), op.cell_to_edge(dz_ic[:, 1:-1], grid)[grid.c2e].swapaxes(0, 1)
+    no_cell, no_vertex = jnp.zeros((nc, nlev + 1)), jnp.zeros((nv, nlev + 1))
+    check(vn_tend, nc, lambda i: (one(nc, nlev, i), no_vertex), dz, dz_e)
+    check(vn_tend, nv, lambda i: (no_cell[:, 1:], one(nv, nlev + 1, i)), h.thickness_at_vertex(dz, grid), dz_e)
+    check(w_tend, nc, lambda i: (one(nc, nlev + 1, i), no_vertex), dz_ic[:, 1:-1], dz_ie)
+    check(w_tend, nv, lambda i: (no_cell, one(nv, nlev + 1, i)), dz_iv[:, 1:-1], dz_ie)
+
+
+def test_evaporation_adds_mass_to_the_lowest_layer():
+    rng = np.random.default_rng(0)
+    mair = jnp.asarray(rng.uniform(100.0, 900.0, (5, 6)))
+    qv, qc, trace = (jnp.asarray(rng.uniform(0.0, x, (5, 6))) for x in (0.02, 1e-3, 1e-6))
+    inv_dzh, kh = jnp.full((5, 7), 1e-2), jnp.asarray(rng.uniform(0.1, 30.0, (5, 7)))
+    evap, dt = jnp.asarray([-1e-4, -5e-5, 0.0, 2e-5, -3e-4]), 600.0       # positive down
+    qv1 = tmx.vdiff_tracer(2, dt, mair, inv_dzh, kh, evap, qv)[1]
+    qc1 = tmx.vdiff_tracer(2, dt, mair, inv_dzh, kh, 0.0 * evap, qc)[1]
+    m, *q = tmx.add_evaporation_mass(dt, mair, evap, qv1, qc1, trace)
+
+    def dry(m, qv, qc):
+        return (m * (1.0 - qv - qc)).sum(axis=1)
+    np.testing.assert_allclose(m.sum(axis=1) - mair.sum(axis=1), -evap * dt, atol=1e-12)
+    np.testing.assert_array_equal(m[:, :-1], mair[:, :-1])
+    np.testing.assert_allclose((m * q[0]).sum(axis=1) - (mair * qv).sum(axis=1), -evap * dt, atol=1e-12)
+    np.testing.assert_allclose((m * q[2]).sum(axis=1), (mair * trace).sum(axis=1), rtol=1e-14)
+    np.testing.assert_allclose(dry(m, q[0], q[1]), dry(mair, qv, qc), rtol=1e-14)
+    # ICON's fixed air mass loses exactly the evaporated mass of dry air
+    np.testing.assert_allclose(dry(mair, qv1, qc1) - dry(mair, qv, qc), evap * dt, atol=1e-11)
+    check_grads(lambda e, q: tmx.add_evaporation_mass(dt, mair, 1e-4 * e, jnp.asarray(1e-2 * q)), (evap * 1e4, qv * 1e2),
+                order=2, modes=("fwd", "rev"))
 
 
 def test_cell_rbf_coefficients_solve_icon_system():

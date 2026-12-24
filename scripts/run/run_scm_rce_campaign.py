@@ -819,7 +819,7 @@ def reference_evap_from_hfls(reference_dir: Path) -> tuple[float, str] | None:
     tail = finite[-max(1, finite.size // 4):]
     hfls = float(np.mean(tail))
     # mm/day readout of a reported hfls, no surface temperature in scope
-    return (hfls / constants.L_v * SECONDS_PER_DAY,  # latent-ok: deferred #2973
+    return (hfls / constants.L_v * SECONDS_PER_DAY,  # latent-ok: diagnostic conversion
             f"measured hfls_avg={hfls:.2f} W/m^2 "
             f"(last {tail.size}/{finite.size} samples)")
 
@@ -2188,7 +2188,7 @@ def applied_evap_mm_day(applied_tend, like) -> jax.Array:
             f"applied_evap_mm_day expects a single-column state, got "
             f"{flat.shape[0]} columns.")
     # mm/day readout of a reported hfls, no surface temperature in scope
-    return flat[0] / constants.L_v * SECONDS_PER_DAY  # latent-ok: deferred #2973
+    return flat[0] / constants.L_v * SECONDS_PER_DAY  # latent-ok: diagnostic conversion
 
 
 def physical_profile_rmse(

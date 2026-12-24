@@ -75,6 +75,7 @@ from legoesm.atmosphere.physics.turbulence.icon_turb import (
     icon_turb_turbulence,
     require_icon_turb_carry,
 )
+from legoesm.atmosphere.physics.turbulence.icon_tmx import IconTmxLaneConfig, icon_tmx_turbulence
 from legoesm.atmosphere.physics.turbulence.icon_vdiff import (
     IconVdiffLaneConfig,
     icon_vdiff_tiles,
@@ -271,6 +272,8 @@ def materialize_sub_config(config: TurbulenceConfig) -> TurbulenceConfig:
         return config._replace(ifs_vdf=IFSVDFLaneConfig())
     if config.scheme == "icon_vdiff" and config.icon_vdiff is None:
         return config._replace(icon_vdiff=IconVdiffLaneConfig())
+    if config.scheme == "icon_tmx" and config.icon_tmx is None:
+        return config._replace(icon_tmx=IconTmxLaneConfig())
     return config
 
 
@@ -340,6 +343,8 @@ def get_turbulence_fn(config: TurbulenceConfig):
         return "icon_turb", icon_turb_turbulence, materialize_sub_config(config).icon_turb
     elif config.scheme == "icon_vdiff":
         return "icon_vdiff", icon_vdiff_turbulence, materialize_sub_config(config).icon_vdiff
+    elif config.scheme == "icon_tmx":
+        return "icon_tmx", icon_tmx_turbulence, materialize_sub_config(config).icon_tmx
     elif config.scheme == "none":
         return "none", None, None
     else:
@@ -367,7 +372,8 @@ def schemes_accepting_surface_flux() -> tuple[str, ...]:
     """
     names = []
     for name in ("smagorinsky", "louis", "tke", "mynn25", "clubb_lite",
-                 "clubb", "holtslag_boville", "ysu", "edmf", "ifs_vdf", "icon_turb", "icon_vdiff"):
+                 "clubb", "holtslag_boville", "ysu", "edmf", "ifs_vdf", "icon_turb", "icon_vdiff",
+                 "icon_tmx"):
         _n, fn, _cfg = get_turbulence_fn(TurbulenceConfig(scheme=name))
         if kernel_accepts_surface_flux(fn):
             names.append(name)
@@ -769,7 +775,7 @@ def _resolve_prescribed_surface_fluxes(scheme_config, phys_state, rho):
         # path; the training lane prescribes ERA5 kinematic fluxes).
         evp = rho_sfc * wqv
         # kinematic training override, no surface phase in scope
-        lhf = rho_sfc * constants.L_v * wqv  # latent-ok: deferred #2973
+        lhf = rho_sfc * constants.L_v * wqv  # latent-ok: reference energy definition
     # Energetic fluxes / stresses pass through unchanged (no rho conversion)
     # into the shared fold.
     return fold_prescribed_surface_fluxes(
@@ -875,6 +881,9 @@ def make_turbulence_physics(
     if turbulence_config.scheme == "icon_vdiff" and model_type == "nonhydrostatic":
         raise ValueError("icon_vdiff: the nonhydrostatic CD-grid drops PhysicsState "
                          "between stages and steps")
+    if turbulence_config.scheme == "icon_tmx" and model_type != "mpas":
+        raise ValueError("icon_tmx mixes the native ICON-NH state; only that dycore's column "
+                         f"lane (model_type='mpas') runs it, not {model_type!r}")
     # The lever lives on TurbulenceConfig, so any scheme can carry it; only
     # CLUBB's closure implements the exchange. Refuse rather than build a
     # model that silently runs without the liquid exchange that was selected.
@@ -1488,8 +1497,16 @@ def _make_mpas_turbulence(
             _qc_col = (_qc_raw.data if hasattr(_qc_raw, "data")
                        else _qc_raw).reshape(nCells, nlev)
 
-        z_full, z_half = _compute_heights_from_sigma(T_col, p_half_col, q_v=q_v_col)
-        rho = _compute_rho(T_col, p_full_col, q_v=q_v_col)
+        if scheme_name == "icon_tmx":
+            # the native column, for every route the surface exchange can take below
+            if not hasattr(sigma_coord, "column_z_half") or isinstance(mesh, VoronoiMesh):
+                raise ValueError("icon_tmx: only the ICON-NH column lane mixes the native state; here "
+                                 "the surface fluxes would be dropped")
+            z_full, z_half = sigma_coord.column_z_full, sigma_coord.column_z_half
+            rho = sigma_coord.column_rho_dz[0]
+        else:
+            z_full, z_half = _compute_heights_from_sigma(T_col, p_half_col, q_v=q_v_col)
+            rho = _compute_rho(T_col, p_full_col, q_v=q_v_col)
 
         # Surface temperature for the bulk fluxes: the prescribed SST from the
         # per-step traced ``forcing["T_sfc"]`` (AMIP path) when supplied, so
@@ -2111,6 +2128,14 @@ def _make_mpas_turbulence(
                 tiles=tiles, q_c=getattr(qc, "data", qc), q_i=getattr(qi, "data", qi),
                 phis=state.phis.data, coriolis=mesh.grid_coriolis, lat=mesh.grid_lat,
                 cloud_config=cloud_config, conv_precip=getattr(phys_state, "conv_precip", None))
+        elif scheme_name == "icon_tmx":
+            if _surface_flux is None:
+                _surface_flux = surface_fluxes_at_lowest_level(
+                    u_col[:, -1], v_col[:, -1], T_col[:, -1], q_v_col[:, -1], T_sfc, q_sfc,
+                    rho[:, -1], step_config.surface, z_full[:, -1] - z_half[:, -1])
+            turb_out = turb_fn(
+                u_col, v_col, T_col, q_v_col, p_full_col, p_half_col, z_full, z_half,
+                T_sfc, q_sfc, rho, dt, step_config, surface_flux=_surface_flux)
         elif needs_tke:
             tke_in = _read_turb_carry(
                 phys_state, carry_field, nCells, nlev, scheme_config, _state_dtype)
@@ -2226,7 +2251,8 @@ def _make_mpas_turbulence(
 
         # Moisture tendency stays at cells (tracer pytree).
         tracer_tends = {}
-        if state.tracers is not None and "q_v" in state.tracers:
+        # icon_tmx moves its water on the native state, none here
+        if scheme_name != "icon_tmx" and state.tracers is not None and "q_v" in state.tracers:
             _qv_raw = state.tracers["q_v"]
             _name = "dq_v_dt_turb"
             if hasattr(_qv_raw, "replace"):
@@ -2289,6 +2315,8 @@ def _make_mpas_turbulence(
         _dp_col = p_half_col[:, 1:] - p_half_col[:, :-1]          # top-first, Pa
         _taux = -jnp.sum(du_cell * _dp_col, axis=-1) / constants.g
         _tauy = -jnp.sum(dv_cell * _dp_col, axis=-1) / constants.g
+        if scheme_name == "icon_tmx":       # applied later, on the native state
+            _taux, _tauy = -_surface_flux[0], -_surface_flux[1]
         tendencies = HydrostaticTendencies(
             du_dt=state.u.replace(data=du_edge_normal, name="du_dt_turb"),
             dv_dt=(None if _dv_leaf is None
