@@ -179,15 +179,84 @@ everything that depends only on latitude or longitude, the 2-D switches, `k850`,
 
 ## UNCOVERED
 
-- Every executable line of the ten extracted routines runs except the statement gcov reports in
-  `banked/coverage.txt`, see "Evidence"; every source-level IF arm of the six ported routines is taken. The
-  branch outcomes never taken (`banked/uncovered.txt`) are argument-descriptor checks on the SUBROUTINE statements,
+- Every executable line of the ten extracted routines runs (`banked/uncovered.txt`: 0 lines not executed in
+  each; the one line gcov counts as not executed in the module is `END MODULE`, compiler-made copy
+  code), and every source-level IF arm of the six ported routines is taken. The 113 branch outcomes never taken (`banked/uncovered.txt`) are argument-descriptor checks on the SUBROUTINE statements,
   allocation failures, and the false side of `IF (ALLOCATED(..)) DEALLOCATE`.
 - Not run: OpenACC code, single precision (`wp` or `rp` = 4 bytes), the Cray branch, the `#ifdef __ICON_ART` use of the tables.
 - Not banked: 2-D switch values other than 0 and 1 (vote Q5), CAMS pressures that do not increase downward (vote Q7).
 - ecRad's `calc_mapping_from_wavenumber_bands` is not part of the oracle: the matrices are synthetic
   (non-negative, weights of a band sum to 1).
 
-@@VOTES@@
+## Votes
 
-@@EVIDENCE@@
+Prompt: `scope2/nwp_tegen_aerosol_optics/vote1_questions.md`; codex job 11932103, `vote1_codex_answer.txt`. Q12 was
+added after the first build (H1). "changed" = Claude's first pick was A and moved to codex's argument.
+
+| item | Claude | GLM | codex | result |
+|---|---|---|---|---|
+| Q1 oracle = verbatim spans + real constant modules + stubs of variables + stand-in ecRad type that hands back the matrix | A | pending | A with the span corrected to end at line 88 | A |
+| Q2 `get_nbands_*`: not applicable, run in the oracle | A | pending | A | A |
+| Q3 matmul: bank library and inline result, inline is the port's target | C | pending | C | C |
+| Q4 builds oracle, r8, cov, chk, inl | A | pending | A | A |
+| Q5 2-D switches: 0/1 only (A) or also anthro = 2 (B) | A | pending | B | pending |
+| Q6 fixtures of `nwp_aerosol_tegen`, with transition ends, polynomial cap, background, fractional weights | B (changed) | pending | B | B |
+| Q7 fixtures of `vinterp_cams` | A | pending | A | A |
+| Q8 NaN and 0/0 columns as separate probes, hard limit only | A | pending | A | A |
+| Q9 NaN prefill, tight and padded layouts, prognostic inputs kept, `tune_dust` without istart | A | pending | A with those two clarifications (its "B") | A |
+| Q10 numpy mirror as arm census and gate | A | pending | A | A |
+| Q11 tables from the compiled routine and compared with the Fortran literals | B (changed) | pending | B | B |
+| Q12 saturation set 1 everywhere, one case with set 2 | A | pending | pending | pending |
+
+
+## Evidence
+
+| claim | job, commit | decisive line |
+|---|---|---|
+| fixtures written | 11932311, `f67f63b1dc` | `RESULT fixtures 27 cases written to .../fix_oracle` |
+| the harness and the bank as committed reproduce | 11932420, `5dbdfd1bcf` | `RESULT compare .../banked vs .../replay_banked: BITWISE (446 arrays)`; `ORACLE_JOB_DONE` |
+| `-fdefault-real-8`, coverage, bounds-check builds | 11932420 | three times `RESULT compare .../fix_oracle vs .../fix_r8` (`fix_cov`, `fix_chk`)`: BITWISE (446 arrays)` |
+| inlined-matmul build | 11932420 | `BITWISE (446 arrays; allowed to differ and differing: ['out_absorption', 'out_asymmetry', 'out_scattering'])` |
+| tables are the Fortran literals | 11932420 | `RESULT tables compiled vs Fortran literals: BITWISE (510 values)` |
+| both sides of every limit reached | 11932420 | `RESULT arm census: both sides of all 16 sites reached` |
+| ICON's three aborts die with ICON's message, valid twins return | 11932420 | `RESULT [oracle] abort vinterp_61 ...: rc=1 -> DIED WITH ICON'S MESSAGE` and the four others |
+
+Logs: `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/nwp_tegen_aerosol_optics/oracle_<job>.log`. The two jobs ran on
+different nodes (g205, g064; both Xeon Gold 6226R, see `manifest.txt`). Banked data: 27 files, 799,639 bytes.
+
+## Review record
+
+pendingREVIEW@@
+
+## OPEN FOR COORDINATOR
+
+1. Which optical-depth switches the port must accept when it is wired: with the prognostic 2-D aerosol
+   not ported (vote W7), only the combination 000 is reachable in this repo. The kernel's other
+   seven combinations are banked and can be ported as they are.
+2. ICON's two scheme inputs `pref_aerdis` and `k850` are computed in `mo_nwp_phy_init.f90:804-822` and
+   `:1367-1387` (reference pressure from orography, level below 1457 m), `time_weight` in the calendar module. They are
+   plain inputs of the kernel. Whoever wires it needs them; other branches port or bank parts of both.
+
+## HANDOFF
+
+Branch `feat/icon2-nwp_tegen_aerosol_optics`, stage A. The last commit that changed the harness or a banked
+`.npz` is `5dbdfd1bcf`, verified by job 11932420 (`ORACLE_JOB_DONE`).
+
+To rerun: push, check out the commit in the job tree, then
+`sbatch -o <log> --export=ALL,WT=<job tree>,EXPECT_SHA=<full sha> scripts/cluster/icon_physics/build_run_tegen_oracle.sbatch`
+(about two minutes). `scope2/nwp_tegen_aerosol_optics/oracle.sh` does this.
+
+Next (stage B)
+1. Vote module name and place (proposal: `physics/radiation/icon_tegen_aerosol.py`, tables as an
+   `_UPPER_SNAKE` block generated from `banked/tables.npz`), which private ICON saturation helper to promote
+   (Scope), and what the port does for switch values other than 0/1 and for a CAMS level count other than 21, 60, 137
+   (ICON aborts on the latter).
+2. Port the six routines by G1-G12; compare every `out_*` array of the 27 files bitwise under the strict
+   XLA flags with the glibc hooks for `exp`, `log`, `sin`. For the band cases compare with `*_inline`.
+   The two `nan_probe` cases hold for the hard form only and need the operand order of the MIN/MAX table.
+3. Constants (`tables.npz`, `const_*`): rd 287.04, grav 9.80665, cpd 1004.64, tmelt 273.15; `rad2deg` = 180/pi;
+   `rdv = rd/rv`, `o_m_rdv = 1 - rd/rv`. `legoesm.constants` has `R_d_icon`, `g_icon`; `c_pd` (1004.64) and `R_v` (461.51) equal ICON's values.
+4. A one-site mutant must make the comparison fail.
+
+Open votes: pendingOPEN@@
+

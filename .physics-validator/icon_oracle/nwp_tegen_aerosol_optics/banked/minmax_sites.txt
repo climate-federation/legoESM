@@ -1,0 +1,340 @@
+# gfortran 10.2 -O0 oracle objects (job 11932420): every maxsd/minsd with the preceding 24 instructions.
+# AT&T 'maxsd src,dst' = (dst > src) ? dst : src; 'minsd src,dst' = (dst < src) ? dst : src.
+== tegen_aerosol_util_x.o <__tegen_aerosol_util_x_MOD_tune_dust>:
+     89a:	cltq   
+     89c:	imul   %rbx,%rax
+     8a0:	mov    -0xb0(%rbp),%rsi
+     8a7:	lea    (%rsi,%rax,1),%rdx
+     8ab:	mov    -0x58(%rbp),%rax
+     8af:	movsd  (%rax,%rdx,8),%xmm1
+     8b4:	movsd  0x0(%rip),%xmm0        # 8bc <__tegen_aerosol_util_x_MOD_tune_dust+0x246>
+			8b8: R_X86_64_PC32	.rodata+0x1c5c
+     8bc:	mulsd  %xmm1,%xmm0
+     8c0:	movsd  0x0(%rip),%xmm1        # 8c8 <__tegen_aerosol_util_x_MOD_tune_dust+0x252>
+			8c4: R_X86_64_PC32	.rodata+0x1c64
+     8c8:	subsd  %xmm1,%xmm0
+     8cc:	movapd %xmm0,%xmm1
+     8d0:	movsd  0x0(%rip),%xmm0        # 8d8 <__tegen_aerosol_util_x_MOD_tune_dust+0x262>
+			8d4: R_X86_64_PC32	.rodata+0x1c6c
+     8d8:	divsd  %xmm0,%xmm1
+     8dc:	movq   %xmm1,%rax
+     8e1:	movsd  0x0(%rip),%xmm5        # 8e9 <__tegen_aerosol_util_x_MOD_tune_dust+0x273>
+			8e5: R_X86_64_PC32	.rodata+0x1c74
+     8e9:	movsd  %xmm5,-0xc8(%rbp)
+     8f1:	mov    $0x4,%edi
+     8f6:	movq   %rax,%xmm0
+     8fb:	callq  900 <__tegen_aerosol_util_x_MOD_tune_dust+0x28a>
+			8fc: R_X86_64_PLT32	__powidf2-0x4
+     900:	minsd  -0xc8(%rbp),%xmm0
+== tegen_aerosol_util_x.o <__tegen_aerosol_util_x_MOD_tune_dust>:
+     915:	imul   %r12,%rax
+     919:	mov    -0xc0(%rbp),%rsi
+     920:	lea    (%rsi,%rax,1),%rdx
+     924:	mov    -0x68(%rbp),%rax
+     928:	movsd  (%rax,%rdx,8),%xmm1
+     92d:	movsd  0x0(%rip),%xmm0        # 935 <__tegen_aerosol_util_x_MOD_tune_dust+0x2bf>
+			931: R_X86_64_PC32	.rodata+0x1c5c
+     935:	mulsd  %xmm1,%xmm0
+     939:	movsd  0x0(%rip),%xmm1        # 941 <__tegen_aerosol_util_x_MOD_tune_dust+0x2cb>
+			93d: R_X86_64_PC32	.rodata+0x1c6c
+     941:	subsd  %xmm1,%xmm0
+     945:	movapd %xmm0,%xmm1
+     949:	movsd  0x0(%rip),%xmm0        # 951 <__tegen_aerosol_util_x_MOD_tune_dust+0x2db>
+			94d: R_X86_64_PC32	.rodata+0x1c7c
+     951:	divsd  %xmm0,%xmm1
+     955:	movq   %xmm1,%rax
+     95a:	movsd  0x0(%rip),%xmm4        # 962 <__tegen_aerosol_util_x_MOD_tune_dust+0x2ec>
+			95e: R_X86_64_PC32	.rodata+0x1c74
+     962:	movsd  %xmm4,-0xd0(%rbp)
+     96a:	mov    $0x4,%edi
+     96f:	movq   %rax,%xmm0
+     974:	callq  979 <__tegen_aerosol_util_x_MOD_tune_dust+0x303>
+			975: R_X86_64_PLT32	__powidf2-0x4
+     979:	movsd  -0xd0(%rbp),%xmm2
+     981:	minsd  %xmm0,%xmm2
+== tegen_nwp_aerosol_x.o <__tegen_nwp_aerosol_x_MOD_nwp_aerosol_tegen>:
+    1e93:	mov    -0x34(%rbp),%eax
+    1e96:	cltq   
+    1e98:	imul   -0x600(%rbp),%rax
+    1ea0:	mov    -0x820(%rbp),%rbx
+    1ea7:	lea    (%rbx,%rax,1),%rdx
+    1eab:	mov    -0x160(%rbp),%rax
+    1eb2:	movsd  (%rax,%rdx,8),%xmm0
+    1eb7:	mov    -0x4f0(%rbp),%rax
+    1ebe:	mov    (%rax),%eax
+    1ec0:	cltq   
+    1ec2:	mov    -0x810(%rbp),%rbx
+    1ec9:	imul   %rbx,%rax
+    1ecd:	mov    -0x818(%rbp),%rdi
+    1ed4:	lea    (%rdi,%rax,1),%rdx
+    1ed8:	mov    -0x34(%rbp),%eax
+    1edb:	cltq   
+    1edd:	mov    -0x5f0(%rbp),%rcx
+    1ee4:	imul   %rcx,%rax
+    1ee8:	add    %rax,%rdx
+    1eeb:	mov    -0x148(%rbp),%rax
+    1ef2:	movsd  (%rax,%rdx,8),%xmm2
+    1ef7:	movsd  0x0(%rip),%xmm1        # 1eff <__tegen_nwp_aerosol_x_MOD_nwp_aerosol_tegen+0x1eff>
+			1efb: R_X86_64_PC32	.rodata+0xf4
+    1eff:	mulsd  %xmm2,%xmm1
+    1f03:	maxsd  %xmm0,%xmm1
+== tegen_nwp_aerosol_x.o <__tegen_nwp_aerosol_x_MOD_nwp_aerosol_tegen>:
+    230b:	mov    -0x330(%rbp),%rcx
+    2312:	movsd  0x0(%rip),%xmm5        # 231a <__tegen_nwp_aerosol_x_MOD_nwp_aerosol_tegen+0x231a>
+			2316: R_X86_64_PC32	.rodata+0x13c
+    231a:	movsd  %xmm5,-0x538(%rbp)
+    2322:	mov    -0x34(%rbp),%eax
+    2325:	cltq   
+    2327:	imul   %r13,%rax
+    232b:	lea    (%r12,%rax,1),%rdx
+    232f:	mov    -0x180(%rbp),%rax
+    2336:	movsd  (%rax,%rdx,8),%xmm0
+    233b:	pxor   %xmm1,%xmm1
+    233f:	comisd %xmm1,%xmm0
+    2343:	jbe    235b <__tegen_nwp_aerosol_x_MOD_nwp_aerosol_tegen+0x235b>
+    2345:	mov    $0x3,%edi
+    234a:	movq   %rcx,%xmm0
+    234f:	callq  2354 <__tegen_nwp_aerosol_x_MOD_nwp_aerosol_tegen+0x2354>
+			2350: R_X86_64_PLT32	__powidf2-0x4
+    2354:	movq   %xmm0,%rax
+    2359:	jmp    2362 <__tegen_nwp_aerosol_x_MOD_nwp_aerosol_tegen+0x2362>
+    235b:	mov    -0x330(%rbp),%rax
+    2362:	movsd  0x0(%rip),%xmm0        # 236a <__tegen_nwp_aerosol_x_MOD_nwp_aerosol_tegen+0x236a>
+			2366: R_X86_64_PC32	.rodata+0x144
+    236a:	movq   %rax,%xmm6
+    236f:	subsd  %xmm6,%xmm0
+    2373:	maxsd  -0x538(%rbp),%xmm0
+== tegen_nwp_aerosol_x.o <__tegen_nwp_aerosol_x_MOD_nwp_aerosol_tegen>:
+    238b:	movsd  %xmm0,(%rax,%rdx,8)
+    2390:	mov    -0x34(%rbp),%eax
+    2393:	cltq   
+    2395:	imul   -0x510(%rbp),%rax
+    239d:	mov    -0x560(%rbp),%rdi
+    23a4:	lea    (%rdi,%rax,1),%rdx
+    23a8:	mov    -0x180(%rbp),%rax
+    23af:	movsd  (%rax,%rdx,8),%xmm1
+    23b4:	movsd  0x0(%rip),%xmm0        # 23bc <__tegen_nwp_aerosol_x_MOD_nwp_aerosol_tegen+0x23bc>
+			23b8: R_X86_64_PC32	.rodata+0x14c
+    23bc:	mulsd  %xmm1,%xmm0
+    23c0:	movq   0x0(%rip),%xmm1        # 23c8 <__tegen_nwp_aerosol_x_MOD_nwp_aerosol_tegen+0x23c8>
+			23c4: R_X86_64_PC32	.rodata+0x15c
+    23c8:	andpd  %xmm1,%xmm0
+    23cc:	movsd  %xmm0,-0x338(%rbp)
+    23d4:	movsd  0x0(%rip),%xmm1        # 23dc <__tegen_nwp_aerosol_x_MOD_nwp_aerosol_tegen+0x23dc>
+			23d8: R_X86_64_PC32	.rodata+0x144
+    23dc:	movsd  -0x338(%rbp),%xmm0
+    23e4:	movsd  0x0(%rip),%xmm2        # 23ec <__tegen_nwp_aerosol_x_MOD_nwp_aerosol_tegen+0x23ec>
+			23e8: R_X86_64_PC32	.rodata+0x16c
+    23ec:	subsd  %xmm2,%xmm0
+    23f0:	movsd  0x0(%rip),%xmm2        # 23f8 <__tegen_nwp_aerosol_x_MOD_nwp_aerosol_tegen+0x23f8>
+			23f4: R_X86_64_PC32	.rodata+0x16c
+    23f8:	divsd  %xmm2,%xmm0
+    23fc:	minsd  %xmm0,%xmm1
+== tegen_nwp_aerosol_x.o <__tegen_nwp_aerosol_x_MOD_nwp_aerosol_tegen>:
+    2393:	cltq   
+    2395:	imul   -0x510(%rbp),%rax
+    239d:	mov    -0x560(%rbp),%rdi
+    23a4:	lea    (%rdi,%rax,1),%rdx
+    23a8:	mov    -0x180(%rbp),%rax
+    23af:	movsd  (%rax,%rdx,8),%xmm1
+    23b4:	movsd  0x0(%rip),%xmm0        # 23bc <__tegen_nwp_aerosol_x_MOD_nwp_aerosol_tegen+0x23bc>
+			23b8: R_X86_64_PC32	.rodata+0x14c
+    23bc:	mulsd  %xmm1,%xmm0
+    23c0:	movq   0x0(%rip),%xmm1        # 23c8 <__tegen_nwp_aerosol_x_MOD_nwp_aerosol_tegen+0x23c8>
+			23c4: R_X86_64_PC32	.rodata+0x15c
+    23c8:	andpd  %xmm1,%xmm0
+    23cc:	movsd  %xmm0,-0x338(%rbp)
+    23d4:	movsd  0x0(%rip),%xmm1        # 23dc <__tegen_nwp_aerosol_x_MOD_nwp_aerosol_tegen+0x23dc>
+			23d8: R_X86_64_PC32	.rodata+0x144
+    23dc:	movsd  -0x338(%rbp),%xmm0
+    23e4:	movsd  0x0(%rip),%xmm2        # 23ec <__tegen_nwp_aerosol_x_MOD_nwp_aerosol_tegen+0x23ec>
+			23e8: R_X86_64_PC32	.rodata+0x16c
+    23ec:	subsd  %xmm2,%xmm0
+    23f0:	movsd  0x0(%rip),%xmm2        # 23f8 <__tegen_nwp_aerosol_x_MOD_nwp_aerosol_tegen+0x23f8>
+			23f4: R_X86_64_PC32	.rodata+0x16c
+    23f8:	divsd  %xmm2,%xmm0
+    23fc:	minsd  %xmm0,%xmm1
+    2400:	pxor   %xmm0,%xmm0
+    2404:	maxsd  %xmm0,%xmm1
+== tegen_nwp_aerosol_x.o <__tegen_nwp_aerosol_x_MOD_nwp_aerosol_tegen>:
+    2666:	mov    -0x38(%rbp),%eax
+    2669:	cltq   
+    266b:	mov    -0x698(%rbp),%rdi
+    2672:	imul   %rdi,%rax
+    2676:	mov    -0x6a0(%rbp),%rsi
+    267d:	lea    (%rsi,%rax,1),%rdx
+    2681:	mov    -0x34(%rbp),%eax
+    2684:	cltq   
+    2686:	mov    -0x530(%rbp),%rcx
+    268d:	imul   %rcx,%rax
+    2691:	add    %rax,%rdx
+    2694:	mov    -0x1a8(%rbp),%rax
+    269b:	movsd  (%rax,%rdx,8),%xmm2
+    26a0:	subsd  %xmm2,%xmm0
+    26a4:	movapd %xmm0,%xmm2
+    26a8:	movsd  0x0(%rip),%xmm0        # 26b0 <__tegen_nwp_aerosol_x_MOD_nwp_aerosol_tegen+0x26b0>
+			26ac: R_X86_64_PC32	.rodata+0x184
+    26b0:	mulsd  %xmm2,%xmm0
+    26b4:	mov    -0x34(%rbp),%eax
+    26b7:	cltq   
+    26b9:	lea    -0x1(%rax),%rdx
+    26bd:	mov    -0x2f0(%rbp),%rax
+    26c4:	movsd  (%rax,%rdx,8),%xmm2
+    26c9:	divsd  %xmm2,%xmm0
+    26cd:	maxsd  %xmm0,%xmm1
+== tegen_nwp_aerosol_x.o <__tegen_nwp_aerosol_x_MOD_nwp_aerosol_tegen>:
+    2672:	imul   %rdi,%rax
+    2676:	mov    -0x6a0(%rbp),%rsi
+    267d:	lea    (%rsi,%rax,1),%rdx
+    2681:	mov    -0x34(%rbp),%eax
+    2684:	cltq   
+    2686:	mov    -0x530(%rbp),%rcx
+    268d:	imul   %rcx,%rax
+    2691:	add    %rax,%rdx
+    2694:	mov    -0x1a8(%rbp),%rax
+    269b:	movsd  (%rax,%rdx,8),%xmm2
+    26a0:	subsd  %xmm2,%xmm0
+    26a4:	movapd %xmm0,%xmm2
+    26a8:	movsd  0x0(%rip),%xmm0        # 26b0 <__tegen_nwp_aerosol_x_MOD_nwp_aerosol_tegen+0x26b0>
+			26ac: R_X86_64_PC32	.rodata+0x184
+    26b0:	mulsd  %xmm2,%xmm0
+    26b4:	mov    -0x34(%rbp),%eax
+    26b7:	cltq   
+    26b9:	lea    -0x1(%rax),%rdx
+    26bd:	mov    -0x2f0(%rbp),%rax
+    26c4:	movsd  (%rax,%rdx,8),%xmm2
+    26c9:	divsd  %xmm2,%xmm0
+    26cd:	maxsd  %xmm0,%xmm1
+    26d1:	movsd  0x0(%rip),%xmm0        # 26d9 <__tegen_nwp_aerosol_x_MOD_nwp_aerosol_tegen+0x26d9>
+			26d5: R_X86_64_PC32	.rodata+0x144
+    26d9:	minsd  %xmm1,%xmm0
+== tegen_nwp_aerosol_x.o <__tegen_nwp_aerosol_x_MOD_nwp_aerosol_tegen>:
+    278d:	mulsd  %xmm0,%xmm1
+    2791:	movsd  0x0(%rip),%xmm0        # 2799 <__tegen_nwp_aerosol_x_MOD_nwp_aerosol_tegen+0x2799>
+			2795: R_X86_64_PC32	.rodata+0x194
+    2799:	addsd  %xmm1,%xmm0
+    279d:	movsd  %xmm0,-0x538(%rbp)
+    27a5:	mov    -0x38(%rbp),%eax
+    27a8:	cltq   
+    27aa:	imul   -0x688(%rbp),%rax
+    27b2:	mov    -0x690(%rbp),%rdi
+    27b9:	lea    (%rdi,%rax,1),%rdx
+    27bd:	mov    -0x34(%rbp),%eax
+    27c0:	cltq   
+    27c2:	imul   -0x520(%rbp),%rax
+    27ca:	add    %rdx,%rax
+    27cd:	lea    0x0(,%rax,8),%rdx
+    27d5:	mov    -0x190(%rbp),%rax
+    27dc:	add    %rdx,%rax
+    27df:	mov    %rax,%rdi
+    27e2:	callq  27e7 <__tegen_nwp_aerosol_x_MOD_nwp_aerosol_tegen+0x27e7>
+			27e3: R_X86_64_PLT32	__mo_thdyn_functions_MOD_sat_pres_water-0x4
+    27e7:	mulsd  -0x538(%rbp),%xmm0
+    27ef:	movapd %xmm0,%xmm1
+    27f3:	movsd  -0x510(%rbp),%xmm0
+    27fb:	divsd  %xmm1,%xmm0
+    27ff:	minsd  -0x548(%rbp),%xmm0
+== tegen_nwp_aerosol_x.o <__tegen_nwp_aerosol_x_MOD_nwp_aerosol_tegen>:
+    282e:	movsd  %xmm4,-0x538(%rbp)
+    2836:	movsd  0x0(%rip),%xmm0        # 283e <__tegen_nwp_aerosol_x_MOD_nwp_aerosol_tegen+0x283e>
+			283a: R_X86_64_PC32	.rodata+0x1a4
+    283e:	mulsd  %xmm0,%xmm1
+    2842:	movsd  %xmm1,-0x510(%rbp)
+    284a:	mov    $0x3,%edi
+    284f:	movq   %rax,%xmm0
+    2854:	callq  2859 <__tegen_nwp_aerosol_x_MOD_nwp_aerosol_tegen+0x2859>
+			2855: R_X86_64_PLT32	__powidf2-0x4
+    2859:	movsd  0x0(%rip),%xmm1        # 2861 <__tegen_nwp_aerosol_x_MOD_nwp_aerosol_tegen+0x2861>
+			285d: R_X86_64_PC32	.rodata+0x1ac
+    2861:	mulsd  %xmm0,%xmm1
+    2865:	movsd  -0x510(%rbp),%xmm0
+    286d:	subsd  %xmm1,%xmm0
+    2871:	movsd  -0x370(%rbp),%xmm2
+    2879:	movsd  0x0(%rip),%xmm1        # 2881 <__tegen_nwp_aerosol_x_MOD_nwp_aerosol_tegen+0x2881>
+			287d: R_X86_64_PC32	.rodata+0x1b4
+    2881:	mulsd  %xmm1,%xmm2
+    2885:	subsd  %xmm2,%xmm0
+    2889:	movapd %xmm0,%xmm1
+    288d:	movsd  0x0(%rip),%xmm0        # 2895 <__tegen_nwp_aerosol_x_MOD_nwp_aerosol_tegen+0x2895>
+			2891: R_X86_64_PC32	.rodata+0x1bc
+    2895:	addsd  %xmm1,%xmm0
+    2899:	movsd  -0x538(%rbp),%xmm1
+    28a1:	minsd  %xmm0,%xmm1
+== tegen_nwp_aerosol_x.o <__tegen_nwp_aerosol_x_MOD_nwp_aerosol_tegen>:
+    2899:	movsd  -0x538(%rbp),%xmm1
+    28a1:	minsd  %xmm0,%xmm1
+    28a5:	mov    0x0(%rip),%rax        # 28ac <__tegen_nwp_aerosol_x_MOD_nwp_aerosol_tegen+0x28ac>
+			28a8: R_X86_64_REX_GOTPCRELX	__mo_atm_phy_nwp_config_MOD_i2daero_anthro-0x4
+    28ac:	mov    (%rax),%eax
+    28ae:	test   %eax,%eax
+    28b0:	je     28c0 <__tegen_nwp_aerosol_x_MOD_nwp_aerosol_tegen+0x28c0>
+    28b2:	movsd  0x0(%rip),%xmm0        # 28ba <__tegen_nwp_aerosol_x_MOD_nwp_aerosol_tegen+0x28ba>
+			28b6: R_X86_64_PC32	.rodata+0x144
+    28ba:	divsd  %xmm1,%xmm0
+    28be:	jmp    28c8 <__tegen_nwp_aerosol_x_MOD_nwp_aerosol_tegen+0x28c8>
+    28c0:	movsd  0x0(%rip),%xmm0        # 28c8 <__tegen_nwp_aerosol_x_MOD_nwp_aerosol_tegen+0x28c8>
+			28c4: R_X86_64_PC32	.rodata+0x144
+    28c8:	movsd  %xmm0,-0x378(%rbp)
+    28d0:	pxor   %xmm0,%xmm0
+    28d4:	mov    -0x34(%rbp),%eax
+    28d7:	cltq   
+    28d9:	lea    -0x1(%rax),%rdx
+    28dd:	mov    -0x2d0(%rbp),%rax
+    28e4:	movsd  (%rax,%rdx,8),%xmm2
+    28e9:	movsd  0x0(%rip),%xmm1        # 28f1 <__tegen_nwp_aerosol_x_MOD_nwp_aerosol_tegen+0x28f1>
+			28ed: R_X86_64_PC32	.rodata+0x1c4
+    28f1:	addsd  %xmm2,%xmm1
+    28f5:	movapd %xmm1,%xmm2
+    28f9:	maxsd  %xmm0,%xmm2
+== tegen_nwp_aerosol_x.o <__tegen_nwp_aerosol_x_MOD_nwp_aerosol_tegen>:
+    28b0:	je     28c0 <__tegen_nwp_aerosol_x_MOD_nwp_aerosol_tegen+0x28c0>
+    28b2:	movsd  0x0(%rip),%xmm0        # 28ba <__tegen_nwp_aerosol_x_MOD_nwp_aerosol_tegen+0x28ba>
+			28b6: R_X86_64_PC32	.rodata+0x144
+    28ba:	divsd  %xmm1,%xmm0
+    28be:	jmp    28c8 <__tegen_nwp_aerosol_x_MOD_nwp_aerosol_tegen+0x28c8>
+    28c0:	movsd  0x0(%rip),%xmm0        # 28c8 <__tegen_nwp_aerosol_x_MOD_nwp_aerosol_tegen+0x28c8>
+			28c4: R_X86_64_PC32	.rodata+0x144
+    28c8:	movsd  %xmm0,-0x378(%rbp)
+    28d0:	pxor   %xmm0,%xmm0
+    28d4:	mov    -0x34(%rbp),%eax
+    28d7:	cltq   
+    28d9:	lea    -0x1(%rax),%rdx
+    28dd:	mov    -0x2d0(%rbp),%rax
+    28e4:	movsd  (%rax,%rdx,8),%xmm2
+    28e9:	movsd  0x0(%rip),%xmm1        # 28f1 <__tegen_nwp_aerosol_x_MOD_nwp_aerosol_tegen+0x28f1>
+			28ed: R_X86_64_PC32	.rodata+0x1c4
+    28f1:	addsd  %xmm2,%xmm1
+    28f5:	movapd %xmm1,%xmm2
+    28f9:	maxsd  %xmm0,%xmm2
+    28fd:	movsd  0x0(%rip),%xmm0        # 2905 <__tegen_nwp_aerosol_x_MOD_nwp_aerosol_tegen+0x2905>
+			2901: R_X86_64_PC32	.rodata+0x174
+    2905:	movsd  0x0(%rip),%xmm1        # 290d <__tegen_nwp_aerosol_x_MOD_nwp_aerosol_tegen+0x290d>
+			2909: R_X86_64_PC32	.rodata+0x1cc
+    290d:	mulsd  %xmm2,%xmm1
+    2911:	minsd  %xmm0,%xmm1
+== tegen_nwp_aerosol_x.o <__tegen_nwp_aerosol_x_MOD_nwp_aerosol_tegen>:
+    296f:	subsd  %xmm1,%xmm0
+    2973:	mulsd  -0x380(%rbp),%xmm0
+    297b:	mov    -0x34(%rbp),%eax
+    297e:	cltq   
+    2980:	lea    -0x1(%rax),%rdx
+    2984:	mov    -0x2e0(%rbp),%rax
+    298b:	movsd  (%rax,%rdx,8),%xmm2
+    2990:	movsd  0x0(%rip),%xmm1        # 2998 <__tegen_nwp_aerosol_x_MOD_nwp_aerosol_tegen+0x2998>
+			2994: R_X86_64_PC32	.rodata+0x1d4
+    2998:	mulsd  %xmm1,%xmm2
+    299c:	mov    -0x38(%rbp),%eax
+    299f:	cltq   
+    29a1:	mov    -0x850(%rbp),%rdi
+    29a8:	imul   %rdi,%rax
+    29ac:	mov    -0x858(%rbp),%rsi
+    29b3:	lea    (%rsi,%rax,1),%rdx
+    29b7:	mov    -0x34(%rbp),%eax
+    29ba:	cltq   
+    29bc:	mov    -0x640(%rbp),%rcx
+    29c3:	imul   %rcx,%rax
+    29c7:	add    %rax,%rdx
+    29ca:	mov    -0x1f0(%rbp),%rax
+    29d1:	movsd  (%rax,%rdx,8),%xmm1
+    29d6:	mulsd  %xmm2,%xmm1
+    29da:	maxsd  %xmm0,%xmm1
