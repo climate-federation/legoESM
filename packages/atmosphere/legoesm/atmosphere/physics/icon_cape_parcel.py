@@ -31,9 +31,9 @@ KNOWN DIFFERENCES from ICON at the default widths (RULE 5).  ``config._replace(*
 ICON: bit for bit with glibc's ``exp``, ``log``, ``log10`` and ``pow`` and the XLA flags of the comparison.  With XLA's own
 functions and default flags (CPU, double precision) the hard form is within 4e-11 J/kg, 1e-13 K and 2e-11 m of ICON on the
 385 banked columns but for four of them, where ICON's own choice rests on round-off (CAPE up to 20 J/kg, CIN 78 J/kg, indices
-0.05 K, LFC 425 m); the default form moves by less than 1e-9 between the two sets of flags.  Each switch is a C1 ramp
-on one side of ICON's threshold; outside its band the default is ICON too, except for the iteration (next item).  Largest gaps
-on the banked columns (tests/atmosphere/icon_cape_parcel_smooth_gaps.json), at 0.3 of the band where a column was built for it:
+0.05 K, LFC 425 m).  The values of the default form move by less than 1e-9 between the two sets of flags; in ten columns with a
+CAPE of 1e-25 J/kg an LFC is found with one set only.  Each switch is a C1 ramp on one side of ICON's threshold; outside its
+band the default is ICON too, except for the iteration (next item).  Largest gaps on the banked columns (tests/atmosphere/icon_cape_parcel_smooth_gaps.json), at 0.3 of the band where a column was built for it:
 
 * ``newton_rel_width`` = 10: ICON stops the moist-adiabat iteration once the residual before the last update was below
   0.03 K; the default runs all 21 updates to round-off.  CAPE 0.034 J/kg, CIN 0.0066 J/kg, indices 1.6e-4 K in

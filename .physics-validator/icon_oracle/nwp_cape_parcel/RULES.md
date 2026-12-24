@@ -131,8 +131,8 @@ Ties that exist in the fixtures but cannot change an output: a level at exactly 
 arms give the same level), and a layer of zero thickness in `vert_integral_vec_1d`. Ties not built are under
 UNCOVERED.
 
-Banked size: BANKBYTES bytes for the nine `.npz` files. The two of stage C come from job 11938037's sources (first written by job
-11937898, which wrote the seven older files again byte for byte); `manifest.txt` is that job's.
+Banked size: @BYTES@ bytes for the nine `.npz` files. `smooth_bands.npz` and `manifest.txt` come from job 11938950, `function_bands.npz` from job
+11937898; both jobs wrote the seven older files again byte for byte.
 
 ## Translation rules
 
@@ -193,7 +193,7 @@ around `_ascent`), so a mismatch would show the first diverging level. `--mutant
 
 "Mutant" = a site of `compare_port.py --mutants`; every one is noticed by the case named there and by no output it should not reach
 (`tests/atmosphere/test_icon_cape_parcel_oracle.py`). "Read" = checked against the Fortran text only: no fixture can tell the alternative
-apart. Every rule also rests on the bitwise comparison of all seven cases.
+apart. Every rule also rests on the bitwise comparison of all cases.
 
 | rule | ICON source | assumption | evidence beyond the comparison | known failure condition |
 |---|---|---|---|---|
@@ -233,7 +233,7 @@ weighted mean. Outside the bands the weights are one-hot, so the default gives I
 |---|---|---|---|---|---|
 | stop of the Newton loop (:3865) | stop after the update whose residual before it was < 0.03 K | stop weight at most 0.028 per update: 21 updates, converged to round-off | `newton_rel_width` 10 x 0.03 K | CAPE 0.034 J/kg, CIN 0.0066 J/kg, indices 1.5e-4 K, in every moist column (0.18 J/kg in `nonconverged`) | nothing: the default is the more accurate solution |
 | parcel saturated, LCL (:3752) | `qvp >= qsat` | weight 1 at and above saturation, falling to 0 at 98 % relative humidity; temperature and humidity blend dry and moist ascent; theta_e held above = mean of the values at the partly saturated levels | `comparison_rel_width` 0.01 (|a|+|b|) | CAPE 295 J/kg, LCL 1.4 km (`free_random`); 94 J/kg, 157 m in the band column | the blended parcel is not on one adiabat |
-| capping inversion (:3917) | restart if 2 CIN > CAPE so far | CAPE below is kept with the weight 1 - s | same | CAPE 85 J/kg, CIN 43 J/kg (633 in a random column), LFC 1.4 km (5.9 km) | CAPE and CIN are means of two searches |
+| capping inversion (:3917) | restart if 2 CIN > CAPE so far | of the part of the parcel that has an LFC (it owns all CAPE so far) the share s restarts: CAPE below is kept with the weight 1 - s | same | CAPE 85 J/kg, CIN 43 J/kg (633 in a random column), LFC 1.4 km (5.9 km) | CAPE and CIN are means of two searches |
 | most unstable of the COSMO variant (:3076) | largest CAPE, its CIN | from the top down, a larger CAPE replaces the best so far with a weight | same | 6.2 J/kg, CIN 0.7 J/kg | the result lies below the maximum, by at most 0.5 % |
 | level nearest to 600, 650 hPa (:3258, :3278) | the nearer one of the pair | the pair weighted near the middle of the layer | same, of the layer thickness | 0.021 K in the band columns, 9.3 K between a dry and a moist level | - |
 | cloud cover (:3447) | > 0.5 | weight from 0.5 to 0.510 | same | 7.0 km | the height lies between two clouds |
@@ -243,7 +243,7 @@ weighted mean. Outside the bands the weights are one-hot, so the default gives I
 | Showalter start (:3181) | highest with p >= 850 hPa | one parcel with the mean temperature, humidity and pressure of the partly chosen levels | 0.01 x 850 hPa, above it | 22 K (random column), 1.1 K at 0.3 | a mixed parcel that exists on no level |
 | 500 hPa crossing (:3960) | first level with p <= 500 hPa | mean over the partly chosen levels | 0.01 x 500 hPa, below it | 2.2 K at the limit, 1.8 at 0.3 | - |
 | buoyancy in CAPE and CIN (:3939) | b > 0, b < 0 | C1 positive and negative part | `temperature_width_K` 0.1 K | 0.31 J/kg in the band columns | CAPE and CIN lack at most 0.015 K of buoyancy per level |
-| LFC (:3905) | b > 0 and not above | weight of b > 0; what a partly buoyant level leaves over is found above it | same | CIN 610 J/kg, LFC 5.7 km (random column) | LFC height is a mean |
+| LFC (:3905) | b > 0 and not above | weight of b > 0; what a partly buoyant level leaves over is found above it | same | LFC 860 m in the band column; CIN 610 J/kg, LFC 5.7 km (random column) | LFC height is a mean |
 | most unstable start (:2940) | lowest level where theta_e increases downward | as "first level", mean parcel as for the Showalter start; the highest level under `z_limit` counts fully, as in ICON | same | 240 J/kg; 4.5 kJ/kg where theta_e is constant with height | a mixed parcel |
 | wet bulb >= `wbl` (:269) | first such level, interpolated upward | as "first level"; a level up to 0.1 K below `wbl` gives its own height | same | 765 m under a warm nose, 5.2 m in the random columns | - |
 | SWISS spread >= 0 (:3327, :3375) | MAX(t - t_dew, 0) | C1 over the first 0.1 K | same | 4.4e-3 K | - |
@@ -256,7 +256,7 @@ weighted mean. Outside the bands the weights are one-hot, so the default gives I
 Left hard, and why
 - Missing values (vote C8): no LCL, no LFC, CAPE < 1e-8, 500 hPa not crossed, surface pressure below 850 hPa, no bracket for 600/650 hPa,
   no humidity there, `si < -900`, no level warm or cloudy enough. An output jumps between -999.9 and a value; a level with any positive weight counts
-  as found and its weight is normalised away. Recorded per column under `flag` in the gap table: six columns (`alt` dry column; `free_random` 006, 101, 191;
+  as found and its weight is normalised away. Recorded per column under `flag` in the gap table: eight columns (`alt` dry column; `free_random` 006, 101, 191;
   `soundings` 29, 40; `thresholds` two), all with a level within 0.1 K of neutral or of `wbl`, or within a pressure band.
 - Heights (`hhl`, `h`, `hhlr`, `z_limit`, 3000 and 6000 m), `kmoist`, `kstart` as an integer, the flags of the vertical integral: fixed fields.
   `icon_vertical_integral` is linear in `f` and has no width.
@@ -275,13 +275,13 @@ A parcel has zero buoyancy at its own start level, up to round-off, so the sign 
 flags (fused multiply-add) the hard form of stage B could then lose the LFC altogether: XLA evaluated the buoyancy twice, stored a value of
 +2.6e-14 K and no LFC, and the next level saw no change of sign (`soundings`, "weak cap, hot surface": CAPE 6e-14 instead of
 4074 J/kg; jobs 11938215, 11938245). Found by this stage's logic test. The port now asks whether an LFC was found instead of asking for the sign
-below, which is the same rule in exact arithmetic and bitwise ICON on all fixtures. What is left (job FLAGSJOB, `shipped.py`): with XLA's own functions and default flags the hard form differs from ICON
+below, which is the same rule in exact arithmetic and bitwise ICON on all fixtures. What is left (job @FLAGS@, `shipped.py`): with XLA's own functions and default flags the hard form differs from ICON
 by more than 1e-9 in four of the 385 columns: `alt` "fog, saturated start" (start humidity = saturation; CAPE of the most unstable parcel 10 J/kg, indices 0.045 K),
 `free_random` 018 (CAPE 19.8, CIN 30.7 J/kg) and 061 (LFC 425 m), `soundings` 28 (CAPE 3.4, CIN 78 J/kg of the COSMO variant); elsewhere by at most 3.8e-11 J/kg, 8.5e-14 K,
 1.1e-11 m. The default form changes between the two sets of flags by less than 1e-9 in every output of every case, apart from ten LFC heights that are missing in
-one of the two (buoyancy 1e-14 K at the start level, CAPE below 1e-8).
+one of the two (buoyancy 1e-14 K at the start level, CAPE at most 3e-25 J/kg).
 With bands a million times narrower than the default the smooth form differs from the hard one by less than 1e-9 on all random columns of `soundings` and `free_random`
-(job NARROWJOB); in `alt` two columns differ because ICON's choice rests on round-off (2.3 J/kg and CIN 43 J/kg in `random_20`; 0.045 K in the
+(job @NARROW@); in `alt` two columns differ because ICON's choice rests on round-off (2.3 J/kg and CIN 43 J/kg in `random_20`; 0.045 K in the
 saturated fog column), in `thresholds` and `smooth_bands` because columns sit on a tie by design.
 
 ### Tests of the smooth form
@@ -289,7 +289,7 @@ saturated fog column), in `thresholds` and `smooth_bands` because columns sit on
 hard limit = the bitwise test, which includes the band columns; recorded gaps per column, each width alone and all together, 1e-6 relative and 1e-12 absolute;
 `check_grads` (first order, forward and reverse) per switch on its band columns, and the derivative must differ from the one with that width 0;
 finite gradients and jit = eager (1e-12) for every routine on the six column cases other than `nonconverged`; the logic control above; closed forms of the
-partial restart, the level weights, the limits of temperatures; the converged adiabat against the implicit function theorem.
+partial restart, a partly chosen start level (mean of the two ascents), the level weights, the limits of temperatures; the converged adiabat against the implicit function theorem.
 
 ## Evidence (stage A)
 
@@ -336,6 +336,22 @@ Logs: same directory, `<name>_<job>.log`. x64, `--xla_cpu_max_isa=SSE4_2 --xla_d
 - XLA's own functions instead of glibc's (cases `soundings`, `free_random`, `functions`, the fixed XLA flags): no level number, no missing
   value and no iteration count changes; CAPE and CIN differ by at most 2.5e-11 J/kg, the indices by 5.7e-14 K, the snowfall limit by 3.7e-12 m.
   Stage B did not try XLA's default flags, and its sentence "to the last bits otherwise" was wrong for them; see "Round-off" below.
+
+## Evidence (stage C)
+
+Same directory; x64; "fixed flags" = `--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp`; glibc hooks only where said. All rows from "final" on ran on the commit named there.
+
+| job | commit | what it did | decisive log lines |
+|---|---|---|---|
+| 11937668 | 36047c4a35 | how far ICON's stop of the iteration is from the solution | at most 2.3e-4 K; converged form: CAPE +-0.033 J/kg |
+| 11937783, 11937898, 11938037 | 39ba665066, b5248a4d6e, f0e204c6f6 | oracle with the two new cases, r8/cov/chk controls | `compare banked vs replay_banked: BITWISE`; the seven older files byte for byte |
+| 11938215, 11938245 | 306c117ce8 | hard form under default XLA flags, `soundings` column 5 | start level: port buoyancy 2.6e-14, no LFC, CAPE 6.2e-14; with `--xla_cpu_max_isa=SSE4_2` alone 0.0 and ICON's CAPE |
+| 11938286 | 17bb2d0cba | bands a million times narrower | `soundings`, `free_random`: at most 2.3e-12; `alt` random_20: CAPE 2.3, CIN 43 J/kg |
+| 11938289 | 17bb2d0cba | error of the finite difference against its step | 25 hPa layer: 1.8e-2, 1.8e-3, 1.8e-4, 1.8e-5, 2.2e-6 for 1e-6 to 1e-10 |
+@FINALROWS@
+
+- 752 arrays: the 636 of stage B, 104 of `smooth_bands` (52 outputs and traces, eager and under jit), 12 of `function_bands`.
+- NOT MEASURED: float32, GPU. Memory of the derivative of the COSMO variant grows with the square of the number of levels (one ascent per start level); the level step is checkpointed (vote C15).
 
 ## UNCOVERED
 
@@ -445,11 +461,33 @@ Stage C: prompt `voteC_questions.md`, answers `voteC_codex.out` (job 11937701) a
 | C20 | tolerances: gap table 1e-6 relative, 1e-12 absolute; jit = eager 1e-12; `check_grads` first order, 1e-6, 1e-4 where the output is a sum over levels, step per switch inside its band (A) / other (B) | A | A | A | A |
 
 C5: codex found that a restart in its band can recur on the next buoyant levels. It does: without the weight the closed form of the partial restart
-fails (`test_partial_restart_above_an_inversion`, planted failure in job UMJOB). The weight is in; the first LFC does not need it, a partly buoyant level
+fails (`test_partial_restart_above_an_inversion`, planted failure in job @UM@). The weight is in; the first LFC does not need it, a partly buoyant level
 below must leave the rest to the next one. C6: codex's objection (a mixed parcel exists on no level) is in the switch table. C7: GLM asked to scale the
 replacement weight instead of the CAPE by the 300 hPa weight; the levels inside that band are the first ones searched, where the best so far is 0 and both
 are the same. C11: codex's B is what the code does; the question had the sign of the step reversed, and no upper neighbour is warm where a level has weight, except on the
 first level searched, where ICON extrapolates and the port does too.
+
+Stage C, second vote after the first runs: prompt `voteD_questions.md`, answers `voteD_codex.out` (job 11938870), `voteD_glm.txt` (queue request `nwp_cape_parcel_voteD_1`);
+supplement `voteE_questions.md`, `voteE_codex.out` (job 11938951), `voteE_glm.txt` (`nwp_cape_parcel_voteE_1`).
+
+| id | question | Claude | GLM | codex | result |
+|---|---|---|---|---|---|
+| D1 | first LFC: ask "none found yet" in both forms (A) / keep ICON's literal sign test, which XLA's default flags break (B) | A | A | A | A |
+| D2 | hard form under default flags, four columns where ICON's choice rests on round-off: record (A) / add an epsilon (B) | A | A | A | A |
+| D3 | the share that restarts refers to the part that has an LFC (A) / other (B) | A | A | A | A |
+| D4 | `check_grads` per switch: eps 1e-9, atol 1e-6, rtol 1e-4 (A) / eps 1e-10 (B). Measured before the vote, job 11938289: the error falls with eps, 1.8e-2 at 1e-6 to 1.8e-5 at 1e-9. Replaces the 1e-6 of C20 | A | A | A | A |
+| D5 | `check_grads` of the elemental functions: eps 1e-6, atol = rtol = 1e-6; eps 1e-5, atol 1e-6, rtol 1e-6 (log of `esat_water`, vertical integral) and 1e-5 (theta_e) (A) / other (B) | A | A | A | A |
+| D6 | a band must matter: recorded gap > 1e-6, derivative different from that with the width 0 by > 1e-6 relative for the level switches and > 1e-3 for the elemental ones (A) / other (B) | A | A | A | A |
+| D7 | logic control: bands a million times narrower, random columns of `soundings` and `free_random`, 1e-9 (A) / other (B) | A | A | A | A |
+| D8 | closed forms: residual of the adiabat 1e-10 K, its derivative 1e-8, partial restart and start level 1e-9, dry CAPE and CIN 1e-11 to 1e-12, theta_e of the hard ascent 0.03 K, jit = eager 1e-12 relative and 1e-14 of the scaled output (A) / other (B) | A | A | A | A |
+| D9 | `_T_IDLE` = 150 K (A) / other (B) | A | A | A | A |
+| D10 | missing in one form only: separate key `flag` of the gap table; `k_lcl`, `k_lfc` = highest level with a positive weight; seed 32 of `smooth_bands` (A) / other (B) | A | A | A | A |
+| E1 | band columns of "buoyancy > 0" with buoyant air directly above the level (A) / other (B) | A | A | A | A |
+| E2 | tolerances of the closed forms not named in D8: 1e-14 vertical integral and humidity of the hard ascent; 1e-12 elemental functions, one level, batch shapes; 100 m snowfall limit against a constant lapse rate; limits of temperatures 1e-12 K, slope 1e-9, `check_grads` eps 1e-5 with JAX's tolerances; weights 0.4 and 0.6 (A) / other (B) | A | A | A | A |
+| E3 | tests once with numpy's AVX-512 loops off, a failure is repaired (A) / other (B) | A | A | A | A |
+
+D6, codex: the exception for the derivative that is NaN in the hard form (snowfall limit, 0 / 0 on the top level searched) is written in the test. E2, codex: the absolute
+tolerances of the limits of temperatures now stand alone (`rtol=0`).
 
 ## Review record (stage A)
 
@@ -535,46 +573,32 @@ Result: codex SHIP and GLM SHIP on the same port, comparison and tests (`b0ba150
 
 ## OPEN FOR COORDINATOR
 
-1. `cal_cape_cin_mu` does not start from the maximum theta_e, although its comment says so (rule C13). The hard form
-   will keep ICON's behaviour. Whether the smooth default should follow the code or the comment changes what the
-   diagnostic means; it is a question for stage C at the latest.
+1. `cal_cape_cin_mu` does not start from the maximum theta_e, although its comment says so (rule C13). Both forms follow ICON's code. Following
+   the comment would change what the diagnostic means; the COSMO variant searches the maximum of CAPE.
 2. Wiring is not part of this work. The repo's own CAPE functions (`thermodynamics.py`) are untouched.
 3. Where the hard form is not ICON's CPU build, both outside any physical input (rules C18, C20): a level above the 50 hPa mixed layer with a
    higher pressure again (the port follows ICON's OpenACC build, vote B9), and NaN heights in the COSMO variant.
+4. ICON's own answer rests on round-off in some columns (four of 385 here): the hard form changes there with the compiler's flags, the default does not ("Round-off").
+
+UNASKED: none.
 
 ## HANDOFF
 
-Branch `feat/icon2-nwp_cape_parcel` (pushed). Stages A and B are done. The port, the comparison and the tests as they are now were run at
-commit `b0ba150dd7`; later commits change this file only.
+Branch `feat/icon2-nwp_cape_parcel` (pushed). Stages A, B and C are done; nothing is wired and no pull request is open. Code, tests, bank and tables as they are
+now were run at commit `@FINAL@` ("Evidence (stage C)", rows "final"); later commits change this file only.
 
-Stage A's harness and fixtures were last run at `a943777c54` (job 11932860) and have not changed.
+Done in stage C
+- Smooth default behind six widths, `ICON_CAPE_PARCEL_HARD_LIMIT`, contract, parameter spec (every field excluded, vote C19) and its line in `param_collector.SPEC_MODULES`.
+- Fixtures `smooth_bands` and `function_bands` from the compiled ICON; `port/smooth_gaps.py`; `tests/atmosphere/icon_cape_parcel_smooth_gaps.json`.
+- `tests/atmosphere/test_icon_cape_parcel_smooth.py` (52 tests) and `test_icon_cape_parcel_oracle.py` (52 tests).
+- `docs/icon_port/schemes/nwp_cape_parcel.json`: the twelve rows.
+- Rule checks: red only for `test_no_canonical_formula_reimpl[exner_potential_temperature]`, red on the branch's base too (job 11937318).
 
-Done in stage B (proof: "Evidence (stage B)")
-- `packages/atmosphere/legoesm/atmosphere/physics/icon_cape_parcel.py`: the twelve routines, hard form, 636 of 636 arrays bitwise.
-- `port/compare_port.py` (outputs and per-level traces, 31 mutants) and `port/probe_fresh_columns.py` (against the compiled library).
-- `tests/atmosphere/test_icon_cape_parcel_oracle.py`: 44 tests; the bitwise one takes 2 minutes, the mutants 3.
-- Rule checks: red only for the contract and the parameter spec, which stage C adds, and for `exner_potential_temperature`, which is red at the branch's base commit too (job 11937318).
+Next (stage D): review of the whole branch by codex and GLM, then the draft pull request. Points a reviewer will ask about: the round-off section, the
+missing values that stay hard, the blended parcels (votes C3, C6). After any change of the module's arithmetic write the gap table again
+(`smooth_gaps.py <banked> --write <json>` with the fixed flags) and compare it with `cmp_tables.py`.
 
-Next (stage C, smooth default). Vote the forms and widths first.
-1. Switches on model state, by site: the parcel is saturated (LCL); the first guess and the stop of the Newton loop; the sign of the buoyancy (LFC,
-   CAPE, CIN); the restart above a capping inversion; the 500 hPa crossing; the 50, 25 and 300 hPa depths and 850 hPa (levels chosen by
-   pressure); the nearest levels by pressure (600, 650 hPa); the start level from theta_e; the maximum over start levels; wet bulb >= `wbl`;
-   cloud cover > 0.5; the missing values (no LCL, no LFC, CAPE < 1e-8, e <= 0, si < -900); MAX/MIN of rule C11 and the MIN in `fqvs`; the
-   guards of `esat_water` and `dewpoint_water`. Heights, `kmoist`, `hhlr` and the flags of the vertical integral are state-independent.
-2. Gradient traps found by the reviewers: division before the missing value is selected in `icon_snowfall_limit`; `_moist_adiabat` at saturation
-   humidity 1 (theta_e infinite) and on columns that are already done; the square root of the wind speed at calm wind
-   (`legoesm.core.profile_metrics` has `safe_sqrt`). `icon_cape_cin_mu_cosmo` differentiates one ascent per start level with 21 updates per
-   level: memory grows with the square of the number of levels, so checkpoint it; an implicit derivative of the converged temperature may be
-   better than one through 21 updates. The -inf above `z_limit` must not enter a soft maximum. At a tie `fmax_gf10`/`fmin_gf10` give the
-   derivative of the second operand only (`te = t_dew` in `icon_cape_cin_mu`). No gradient passes through a chosen level. `jnp.where` does not
-   protect the derivative of the branch it discards: mask the denominator before dividing.
-   One nit is open for the vote of stage C: `icon_snowfall_limit` does not check that `hhl_ref` has `nlev + 1` entries (ICON does not either).
-3. The missing values are numbers in the output, -999.9 (`ICON_MISSING`) and, for the snowfall limit, -999 (`ICON_MISSING_SNOWLMT`): a smooth
-   blend must not mix them into a real value.
-4. Then the contract, the parameter spec (`SPEC_MODULES`, directly after `"legoesm.atmosphere.physics.clouds.config"`), the gap table, the flags in
-   `docs/icon_port/schemes/nwp_cape_parcel.json`.
+Useful scripts in `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/nwp_cape_parcel/`: `sub.sh <name> "<command>"` (one job on the job tree's commit), `finish_c.sh rules`
+(the verification set of stage C), `unit_mutants.py`, `flags.sh`, `shipped.py`, `largest.py`, `cmp_tables.py`.
 
-Useful scripts in `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/nwp_cape_parcel/`: `run_b.sh` (moves the job tree, submits commands),
-`finish_b.sh` (the verification set of stage B), `unit_mutants.py`.
-
-Reviews: stage A codex SHIP, GLM SHIP; stage B codex SHIP (round 4), GLM SHIP (round 2). Open votes: none. OPEN FOR COORDINATOR: the items of the section above.
+Reviews: stage A codex SHIP, GLM SHIP; stage B codex SHIP (round 4), GLM SHIP (round 2); stage C not reviewed yet (stage D does it). Open votes: none.
