@@ -56,6 +56,7 @@ SPEC_MODULES: tuple[str, ...] = (
     "legoesm.land.canopy.config",
     "legoesm.land.canopy.interception",
     "legoesm.land.canopy.sif",
+    "legoesm.atmosphere.physics.radiation.ozone_icon_nwp",
     "legoesm.land.carbon.config",
     "legoesm.land.stomata",
     "legoesm.land.config",
