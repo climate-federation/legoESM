@@ -23,9 +23,9 @@ through the ``_exp`` / ``_pow`` hooks the oracle test swaps for glibc's, every c
 that divides read from the traced ``consts``.
 
 DEFAULT = DIFFERENTIABLE (CLAUDE.md RULE 5).  A branch on traced state is a C1 form whose width
-is a config field (:mod:`legoesm.atmosphere.physics.microphysics.icon_switches`), with two
-exceptions listed below: ``MAX(0, ratio)`` and a bool ``stratocumulus`` flag.  The ``where`` around
-the two condensate divisors only replaces quotients that are then multiplied by 0.
+is a config field (:mod:`legoesm.atmosphere.physics.microphysics.icon_switches`).  Three kinds stay
+exact: ``MAX(0, ratio)`` and a bool ``stratocumulus`` flag (reasons below), and the ``where`` around
+the two condensate divisors, which only replaces quotients that are then multiplied by 0.
 :data:`ICON_CLOUD_DIAG_HARD_LIMIT` / :data:`ICON_FSD_HARD_LIMIT` (all widths 0) recover
 ICON bitwise on the banked calls, with the oracle compare's libm hooks and XLA flags; with
 JAX's own ``exp`` / ``power`` within 5e-14 of each array's largest value (measured on CPU).
@@ -48,7 +48,7 @@ gap = max |soft - hard| / max |hard| of the array); not measured on real ICON in
 * Detrainment ratio ``(qx_conv/qsum)**0.4``: ICON's slope is infinite at zero detrainment; below
   a ratio of 0.01 the default is a parabola with a finite slope at 0.  Gap up to 0.041.
 * MIN / MAX limits are C1 over 1 % bands.  Gap up to 2.5e-3.
-* Exact at the default: ``MAX(0, ratio)`` of the detrainment ratio, because no non-negative input
+* Also exact at the default: ``MAX(0, ratio)`` of the detrainment ratio, because no non-negative input
   selects its 0; and a bool ``stratocumulus`` flag, an input (a weight in [0, 1] blends linearly).
 * A floor of 1e-31 kg/kg (float32; 1e-292 in double) keeps the divisors of ``cloud_diag`` from
   underflowing.  It moves the cover by more than 0.01 below about 90 K in float32 (42 K in double) and

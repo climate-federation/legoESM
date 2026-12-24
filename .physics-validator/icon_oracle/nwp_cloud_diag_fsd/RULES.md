@@ -21,8 +21,8 @@ review record.** Port:
 (`param_collector.SPEC_MODULES`, one line).
 
 Wherever this file calls the PORT bitwise, it means: hard form, x64, on CPU, with glibc's `exp` and `pow` in place of
-JAX's and with the XLA flags given under "Evidence (stage B)". The module as shipped uses JAX's own `exp` and `pow`: then no array
-is bitwise, and none is off by more than 5e-14 of its largest value (job 11933998; on the assigned cells only, 11937566).
+JAX's and with the XLA flags given under "Evidence (stage B)". The module as shipped uses JAX's own `exp` and `pow`: then none of the
+35 banked output arrays is bitwise, and none is off by more than 5e-14 of its largest value (job 11933998; on the assigned cells only, 11937566).
 
 ## Routine table
 
@@ -416,13 +416,15 @@ with `rcld <= 0` were drawn within 4e-6 kg/kg of saturation (fixture design); 0.
 not measured.
 
 Cold air (`cloud_diag`, default form). Below about 90 K in float32 and 42 K in double the floor on the divisors changes the
-result and the numbers mean nothing (sizes: "Stage E" below). They stay finite, and so do their derivatives, wherever the
+result and the numbers mean nothing (sizes: "Stage E" below). In the default form values and derivatives stay finite wherever the
 liquid-water temperature `t - (L/cp) qc` is above the pole of ICON's saturation formula, `c4les` = 35.86 K (32.19 K for
-`itype_satpres = 2`): 0 of 62160 cells above the pole non-finite (62880 for set 2) in each of 8 cases (two
-precisions, sets and branches; lowest 35.87 K, set 2: 32.25 K; 1, 100 and 1e5 Pa; job 11937693, `probe_cold3.py` in the log
-directory). Below the pole the vapour pressure overflows, everywhere in float32 and between 30.00 and 35.75 K in double (26.25 to
-32.00 K for set 2), and the cells with a non-finite value or derivative are those (for set 1 compared cell by cell), in the hard
-form too. The port has no guard there (vote R4); the test cells go down to 36 K (vote R5).
+`itype_satpres = 2`): 0 of 62160 cells above the pole are non-finite (62880 for set 2) in each of its 8 cases (two
+precisions, sets and branches; lowest cell 35.87 K, set 2: 32.25 K; 1, 100 and 1e5 Pa; job 11937693, `probe_cold3.py` in the log
+directory). Below the pole every cell is non-finite in float32; in double those between 30.00 and 35.75 K are (set 2: 26.25 to
+32.00 K) and colder ones are finite again. For set 1 the probe also shows that these are exactly the cells in which the vapour
+pressure overflows. The hard form is non-finite in the same cells below the pole; its relative-humidity branch is non-finite above the
+pole as well, up to 75.00 K in float32 and 41.50 K in double (set 2: 72.40 and 37.95 K), where the saturation humidity underflows.
+The port has no guard below the pole (vote R4); the test cells go down to 36 K (vote R5).
 
 Invariants at the default, tested on every banked call: cover in [0, 1]; FSD in [0.1, 3.575] from
 `k_start` down (the range of ecRad's table); Gaussian liquid water not negative for
@@ -779,6 +781,12 @@ all its votes (rounds A-E above).
   implementation finding was reopened", four NITs on the scope of statements, all corrected: "nothing is finite" below the pole (double precision is
   finite again more than about 6 K below it); the count of probe cells above the pole holds for coefficient set 1 only; the six cold-cell mutants
   are four of the twenty-seven, two of them run twice; the comparison shows the outputs of `cloud_diag` bitwise, not the saturation functions one by one.
+* Round 8, commit 47138633fc, codex (job 11938049): SHIP, one NIT on the pull request (the stored gaps are differences from the exact form of
+  the port, not from ICON's output): reworded. Round 4, same commit, GLM (`reviewE3_glm.out`): FIX. "Code changes are docstrings only";
+  one finding on this file, right: the paragraph on cold air could be read as if the hard form were finite above the pole, but its
+  relative-humidity branch is not (up to 75 K in float32); rewritten. Its count of the cases was wrong (the prompt held 12 of the 16 lines of the log,
+  without the hard form of set 2). Three NITs, done: "no array is bitwise" says which arrays; the divisor `where`s are counted among
+  the exact branches in docstring and pull request; the pull request no longer says "only down to 35.9 K".
 * Last answers of both reviewers and the head they name: `scope2/nwp_cloud_diag_fsd/verdicts.txt`.
 
 ## OPEN FOR COORDINATOR
