@@ -229,13 +229,12 @@ def _faded_quotient(x, y, width, step_over_t):
     return fade * stable_div(x, divisor)
 
 
-def _normalised_weight(profile, dz_vr, table_integral, overlap_rel_width):
+def _normalised_weight(profile, dz_vr, ramp):
     """``dz*profile/zq_int`` with ``zq_int`` the sum of ``profile*dz`` accumulated from
     the lowest level upward, and ``zq_int <= 0 -> 1`` (:504-530, :532-556).
 
     Smooth form: the quotient times a C2 step of ``zq_int``, 0 for ``zq_int <= 0`` and 1
-    from ``overlap_rel_width * table_integral`` on (``table_integral``: the profile over its
-    own 40 levels, so the profile's unit cancels)."""
+    from ``ramp`` on (``None``: ICON's hard form)."""
 
     def add_level(zq_int, level):
         q, dz = level
@@ -244,10 +243,9 @@ def _normalised_weight(profile, dz_vr, table_integral, overlap_rel_width):
     start = jnp.zeros(profile.shape[0], jnp.result_type(profile, dz_vr))
     zq_int, _ = jax.lax.scan(add_level, start, (profile.T, dz_vr.T))
     amount = dz_vr * profile
-    if overlap_rel_width != 0:
+    if ramp is not None:
         positive = jnp.where(zq_int <= 0.0, 0.0, zq_int)
-        return _faded_quotient(amount, positive[:, None], overlap_rel_width * table_integral[:, None],
-                               _quintic_over_t)
+        return _faded_quotient(amount, positive[:, None], ramp[:, None], _quintic_over_t)
     divisor = jnp.where(zq_int <= 0.0, 1.0, zq_int)[:, None]
     return amount / divisor
 
@@ -314,9 +312,13 @@ def set_bc_aeropt_kinne(zf, dz, tables: IconKinneTables, dz_clim, month1, month2
 
     def layer_weight(table):
         profile = at_date(table)
-        table_integral = dz_clim * jnp.sum(profile, axis=1)
+        ramp = None
+        if config.overlap_rel_width != 0:
+            # A share of the profile's integral over its own 40 levels, so that its unit cancels.
+            # Small factors first: in float32 this product must not overflow before ``zq_int`` does.
+            ramp = config.overlap_rel_width * dz_clim * jnp.sum(profile, axis=1)
         return _normalised_weight(_profile_at_levels(profile, height, config.level_width),
-                                  zdeltag_vr, table_integral, config.overlap_rel_width)
+                                  zdeltag_vr, ramp)
 
     zq_aod_c = layer_weight(tables.z_km_aer_c_mo)
     zq_aod_f = layer_weight(tables.z_km_aer_f_mo)

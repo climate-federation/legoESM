@@ -241,6 +241,18 @@ def test_derivatives_at_a_tiny_float32_divisor(dz, moved, entry, column):
         np.testing.assert_allclose(x[:, 1], y[:, 1], rtol=1e-4, atol=1e-30)
 
 
+def test_a_profile_near_the_float32_limit_changes_nothing():
+    """2**120 = 1.3e36: the integral over the column (100 m) is a float32 number, that over a level of the
+    climatology (500 m) is not."""
+    results = []
+    for amplitude in (1.0, 2.0**120):
+        kernel, tables = _two_layers([100.0, 100.0], coarse={1: amplitude}, fine={1: 1.0}, dtype=jnp.float32)
+        results.append(kernel(tables))
+    assert float(jnp.sum(results[0].tau_lw_vr)) > 0.05
+    for x, y in zip(*results, strict=True):
+        np.testing.assert_array_equal(np.asarray(x), np.asarray(y))
+
+
 def test_nan_in_a_profile_entry_no_layer_sees_gives_nan():
     """It makes the scale of the profile-integral ramp unknown."""
     kernel, tables = _two_layers([100.0, 100.0], coarse={1: 1.0, 30: np.nan}, fine={1: 1.0}, dtype=jnp.float64)
