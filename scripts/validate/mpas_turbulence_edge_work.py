@@ -148,8 +148,35 @@ def test_known_answer():
     bad=budget(state,t._replace(dT_dt=t.dT_dt.replace(data=heat*2)),mesh,coord,120.)
     assert abs(good['dry_residual_Wm2']) < 64*np.finfo(float).eps*float(area_mean(flux,mesh))
     np.testing.assert_allclose(bad['dry_residual_Wm2'],float(area_mean(flux,mesh)),rtol=1e-14)
+    # Single native edge, independent geometry-based KE and momentum answers.
+    dt, acceleration, edge = 120., .01, 0
+    de=jnp.zeros_like(state.u.data).at[edge,:].set(acceleration)
+    cells=np.asarray(mesh.cellsOnEdge[:,edge])
+    geometry=float(mesh.dcEdge[edge]*mesh.dvEdge[edge])
+    total_area=float(jnp.sum(mesh.areaCell))
+    adjacent_mass=float(jnp.sum(mass[cells]))
+    expected_ke=.25*geometry*adjacent_mass*dt*acceleration**2/total_area
+    moving=budget(state,t._replace(du_dt=t.du_dt.replace(data=de)),mesh,coord,dt)
+    np.testing.assert_allclose(moving['dry_residual_Wm2'],expected_ke,rtol=1e-14)
+    stress={}
+    for label, direction in (('u',jnp.cos(mesh.angleEdge[edge])),
+                             ('v',jnp.sin(mesh.angleEdge[edge]))):
+        expected_momentum=.5*geometry*adjacent_mass*acceleration*float(direction)/total_area
+        np.testing.assert_allclose(moving[f'momentum_{label}_Pa'],expected_momentum,rtol=1e-14,atol=1e-15)
+        tau=jnp.zeros_like(state.p_s.data).at[cells].set(
+            -.5*geometry/mesh.areaCell[cells]*jnp.sum(mass[cells],axis=-1)*acceleration*direction)
+        stress['taux_sfc' if label=='u' else 'tauy_sfc']=state.p_s.replace(data=tau)
+    impulse=t._replace(du_dt=t.du_dt.replace(data=de),**stress)
+    balanced=budget(state,impulse,mesh,coord,dt)
+    flipped=budget(state,impulse._replace(taux_sfc=stress['taux_sfc'].replace(
+        data=-stress['taux_sfc'].data)),mesh,coord,dt)
+    for label in ('u','v'):
+        assert abs(balanced[f'momentum_{label}_Pa']) < 64*np.finfo(float).eps
+    np.testing.assert_allclose(flipped['momentum_u_Pa'],2*moving['momentum_u_Pa'],rtol=1e-14)
+    assert abs(flipped['momentum_u_Pa'])>64*np.finfo(float).eps
     EVIDENCE.mkdir(exist_ok=True)
-    (EVIDENCE/'known_answer.json').write_text(json.dumps(dict(good=good,planted=bad),indent=2))
+    (EVIDENCE/'known_answer.json').write_text(json.dumps(dict(good=good,planted=bad,
+        impulse=moving,expected_ke_Wm2=expected_ke,balanced=balanced,stress_sign_flip=flipped),indent=2))
 
 
 @pytest.mark.parametrize('scheme',SCHEMES)
@@ -181,6 +208,8 @@ def test_checkpoint_probe(scheme):
                 tracers={str(n):f(f'trc_{n}',('nCells','nlev')) for n in data['tracer_names']})
             np.testing.assert_allclose(data['meta_vgrid'],np.stack([coord.A_half,coord.B_half]),atol=5e-7,rtol=0.)
             forcing={'T_sfc':state.T.data[:,-1]}
+            if scheme=='icon_turb':
+                forcing['sea_ice_frac']=jnp.zeros(mesh.nCells)
             initial=(bridge.icon_hydrostatic_initial_inputs(tc,state,mesh,coord,dt,
                 T_sfc=forcing['T_sfc'],land_frac=land,forcing=forcing) if scheme=='icon_turb' else None)
             ps=init_physics_state(mesh.nCells,coord.n_levels,PhysicsConfig(turbulence=tc),
@@ -200,8 +229,8 @@ def test_checkpoint_probe(scheme):
         assert all(np.isfinite(v) for v in row.values()), row
         output=EVIDENCE/f'{os.environ.get("EDGEKE_PHASE","before")}_{scheme}_{day:04d}.npz'
         np.savez(output,du_dt=np.asarray(out.du_dt.data),dT_dt=np.asarray(out.dT_dt.data),
-            taux=np.asarray(out.taux_sfc.data) if out.taux_sfc else np.zeros(mesh.nCells),
-            tauy=np.asarray(out.tauy_sfc.data) if out.tauy_sfc else np.zeros(mesh.nCells))
+            taux=np.asarray(out.taux_sfc.data) if out.taux_sfc is not None else np.zeros(mesh.nCells),
+            tauy=np.asarray(out.tauy_sfc.data) if out.tauy_sfc is not None else np.zeros(mesh.nCells))
         rows.append(dict(day=day,checkpoint=str(checkpoint),
             checkpoint_sha256=hashlib.sha256(checkpoint.read_bytes()).hexdigest(),
             tendency_file=str(output),**row))
