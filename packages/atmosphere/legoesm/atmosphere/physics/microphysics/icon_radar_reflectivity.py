@@ -50,8 +50,8 @@ In all other cells of the fixtures the difference is exactly 0, and the default 
 0.  Nothing is conserved by a diagnostic, so no budget changes.
 
 NOT SMOOTH, outside ICON's values: a namelist with a rain shape mu = -1 (``rain_cmu4``) makes ICON's
-mu-D factor infinite in rain outside cloud; the default is then infinite also where the cloud water
-lies in the 1e-9 kg/m^3 band, where ICON uses its other shape (vote C16).
+mu-D factor infinite in rain outside cloud; the default is then NaN where the cloud water lies in
+the 1e-9 kg/m^3 band, where ICON uses its other shape (vote C16).
 
 Two kinks stay hard because they do not reach Z (vote C4): ``MAX(q, 0)`` lies below the threshold,
 and near ``n = 0`` the mean mass is at its upper limit whatever ``n`` is, for every ``q_crit`` above
@@ -356,7 +356,7 @@ def icon_compute_field_dbz_2mom(c, *, t, rho, q_cloud, q_rain, q_ice, q_snow, q_
         # M6 M0 / M3^2 of a gamma distribution of the diameter with shape mu
         num = c["mom_fac"] * (mu + 6.0) * (mu + 5.0) * (mu + 4.0)  # coeff-ok: moment ratio
         in_cloud = sw.pres(q["cloud"] > q_crit, q["cloud"], q_crit)
-        # infinite for a tuned shape mu = -1: masked where ICON does not evaluate it
+        # infinite for a tuned shape mu = -1: masked where its weight is 0
         den = sw.safe((mu + 3.0) * (mu + 2.0) * (mu + 1.0), and_(on["rain"], not_(in_cloud)))
         z_fac_r = if_(in_cloud, z_fac_r, num / den)
     z = if_(on["rain"], z + z_fac_r * q["rain"] * x["rain"], z)

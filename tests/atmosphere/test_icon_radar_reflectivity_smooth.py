@@ -46,6 +46,9 @@ def test_defaults_and_hard_limit():
         assert irr.icon_radar_reflectivity_widths(DEFAULT._replace(**{field: limit}))[field] == limit
         with pytest.raises(ValueError, match=f"{field} must be <= {limit}"):
             sg.band_z("droplet_floor", x, DEFAULT._replace(**{field: 1.001 * limit}))
+    # MAX(N0, 8e5), the one limit without a gradient test, cannot bind: N0 >= n0s_lo * hlp, smallest at T >= t_melt
+    s = sg.C1["snow"]
+    assert s["n0s_lo"] * s["zn0s1"] > 4.0 * s["n0s_min"] and s["zn0s2"] < 0.0
     # the kernels called without config are the smooth default
     one, two = (sg.band_inputs(k, x) for k in ("ice_melting_1mom", "melting_2mom"))
     np.testing.assert_array_equal(irr.icon_compute_field_dbz_1mom(sg.C1, **one),
@@ -86,6 +89,7 @@ def test_gradient_through_each_switch_at_the_default(label):
 @pytest.mark.parametrize("sp", sg.cp.SPECIES)
 def test_the_clips_at_zero_leave_no_kink(sp):
     """MAX(q, 0) and MAX(n, 0) stay hard: Z and its derivatives are the same on both sides of 0."""
+    assert sg.C2["q_crit"] > 3e-20 * sg.C2[f"{sp}_x_max"]      # the condition of the module docstring
     v = jnp.array([-1e-6, -1e-30, 0.0, 1e-30, 1e-9])[:, None]
     base = {k: jnp.broadcast_to(a[:1], v.shape) for k, a in
             sg.band_inputs(f"{sp}_threshold_2mom", jnp.array([1.5])).items()}
