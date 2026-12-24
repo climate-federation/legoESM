@@ -218,8 +218,8 @@ def lw_flux_sensitivity(tqv, clw, cli, p_half, emissivity, T_sfc, config=IconRad
     logtqv = _log(_max(tqv, _TQV_LOG_FLOOR, w))
     dlwem_o_dtg = emissivity * 4.0 * constants.sigma_sb_icon * (T_sfc * (T_sfc * T_sfc))
     lwfac2 = _LWFAC2_COEF * _exp(-(_LWFAC2_EXPONENT * logtqv))
-    # MERGE(c1, c2, tqv > 15) * EXP(MERGE(e1, e2, tqv > 15) * logtqv): the two regimes differ by 2e-4
-    # relative at 15, their coefficients and exponents do not, so the results are blended
+    # MERGE(c1, c2, tqv > 15) * EXP(MERGE(e1, e2, tqv > 15) * logtqv): at 15 the two products agree to
+    # 2e-4 relative, the coefficients and exponents are far apart, so the products are blended
     moist = (tqv > _TQV_MOIST if config.comparison_rel_width == 0 else
              step_rel(tqv - _TQV_MOIST, tqv + _TQV_MOIST, config.comparison_rel_width))
     lwfac1 = if_(moist, _LWFAC1_MOIST_COEF * _exp(_LWFAC1_MOIST_EXPONENT * logtqv),
