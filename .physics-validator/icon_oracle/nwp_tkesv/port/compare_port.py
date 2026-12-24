@@ -146,7 +146,7 @@ SWEEP = {
     "closure": ["consts"], "_pressure": ["init"], "saturation": ["kernel"], "_half": ["init"],
     "_column": ["init", "init_aligned"], "_deficit_variance": ["init"], "_buoyancy_weights": ["init", "sweep_kstart1"],
     "sgscld_b95": ["kernel"], "stabfun_tkesv_light": ["kernel"], "coef_tridiag": ["kernel"], "pstab2_5": ["kernel"],
-    "qstab2_5": ["kernel"], "minimum_diffusivities": ["sweep_tkred", "sweep"],
+    "qstab2_5": ["kernel"], "minimum_diffusivities": ["sweep_tkred", "sweep_smooth", "sweep"],
     "turb_tkesv": ["sweep", "step_30", "edge", "sweep_kstart1"],
     "init_turb_tkesv": ["init", "init_ri", "init_aligned"]}
 
@@ -173,21 +173,23 @@ def sweep_changes():
 
 def sweep(bank, meta, const, part):
     k, n = map(int, part.split("/"))
-    seen, blind = 0, []
+    total, stopped, blind = 0, 0, []
     for i, (fn, text, tree) in enumerate(sweep_changes()):
         if i % n != k % n:
             continue
-        seen, old = seen + 1, getattr(tk, fn)
+        total, old = total + 1, getattr(tk, fn)
         exec(compile(tree, f"<sweep {fn}>", "exec"), vars(tk))
         try:
             if not any(changed(bank, meta, const, group) for group in SWEEP[fn]):
                 blind.append((fn, text))
-        except (ValueError, TypeError) as e:                     # shapes no longer fit: seen
-            print(f"  {fn}: {text[:150]}: {type(e).__name__}")
+        except (ValueError, TypeError) as e:                     # a changed array size
+            stopped += 1
+            print(f"  STOPS {fn}: {text}: {type(e).__name__}")
         setattr(tk, fn, old)
     for fn, text in blind:
         print(f"  NOT SEEN {fn}: {text}")
-    print(f"RESULT sweep {part}: {seen} changes, {seen - len(blind)} seen by the bank, {len(blind)} not seen")
+    print(f"RESULT sweep {part}: {total} changes, {total - stopped - len(blind)} seen by the bank, {stopped} stop with an "
+          f"error, {len(blind)} not seen")
 
 
 def changed(bank, meta, const, group):

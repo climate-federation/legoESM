@@ -22,7 +22,7 @@ jax.config.update("jax_enable_x64", True)
 
 PV = Path(__file__).resolve().parents[2] / ".physics-validator" / "icon_oracle" / "nwp_tkesv"
 CALLS = json.loads((PV / "banked" / "meta.json").read_text())
-N_ARRAYS = 421          # constants, arrays of the small routines, outputs of the 21 calls
+N_ARRAYS = 439          # constants, arrays of the small routines, outputs of the 22 calls
 
 
 def _compare(*args):
@@ -53,7 +53,7 @@ def test_hard_form_covers_the_whole_bank(full):
 # (planted change, group of the bank it is compared on): one site of every ported routine
 MUTANTS = [("t1_exponent", "consts"), ("dqsat_two_divisions", "kernel"), ("cloud_tail", "kernel"),
            ("stabfun_order", "kernel"), ("matrix_order", "kernel"), ("neumann_order", "kernel"),
-           ("t8_last_row", "kernel"), ("qstab_term", "kernel"), ("minimum_order", "sweep_tkred"),
+           ("t8_last_row", "kernel"), ("qstab_term", "kernel"), ("minimum_order", "sweep_smooth"),
            ("minimum_order_ramp", "sweep_tkred"), ("step_filter", "step_02"), ("init_filter", "init")]
 
 

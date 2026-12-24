@@ -194,6 +194,34 @@ Choices made while building, voted afterwards (`vote_b.md`, `vote_b_glm.out`, `v
 | B8 | the PARAMETERs local to `init_turb_tkesv` are in rule T12, not in `consts.json` | a/a/a | kept |
 | B9 | `kstart_moist >= ke`, a single level and optimised flags stay not exercised | a/a/a | kept |
 
+Stage B, first round (`vote_c.md`, `vote_c_glm.out` = queue file `nwp_tkesv_voteC_1`, `vote_c_codex.out`, job 11933280):
+
+| id | decision | votes | result |
+|---|---|---|---|
+| P1 | one module `turbulence/icon_tkesv.py`, ICON's routine names | a/a/a | kept |
+| P2 | new `operation_order` `"icon_tkesv"` of `thomas_solve` instead of a private solver | a/a/a | kept |
+| P3 | reuse `tetens_vapor_pressure` and `icon_aes_specific_humidity`, write only the derivative | a/a/a | kept |
+| P4 | port TKESV's own order of the minimum diffusivities, measure `tkv_minimum` | a/a/a | kept |
+| P5 | return only the levels ICON writes (T14) | a/a/a | kept |
+| P6 | leave out the implicitness factors (all 1) and the terms they make zero | a/a/a | kept |
+| P7 | leave out the unreachable branch :1174 | a/a/a | kept |
+| P8 | `IconTkesvConfig` for the closure constants and namelist variables, module constants for numerical limits | a/a/a | kept |
+| P9 | ICON's optional inputs are required, its diagnostics always returned | a/a/a | kept |
+| P10 | ValueError for an unknown saturation set and for `kstart_moist >= ke` | a/a/a | kept |
+| P11 | comparison without tolerance or exemption, glibc hooks, fixed XLA flags | a/a/a | kept |
+| P12 | `tests/atmosphere/test_icon_tkesv_oracle.py` with subprocess comparison, planted changes, constants | a/a/a | kept |
+
+Second round (`vote_d.md`, `vote_d_glm.out` = `nwp_tkesv_voteD_1`, `vote_d_codex.out`, job 11933440):
+
+| id | decision | votes | result |
+|---|---|---|---|
+| D1 | bank one more variant of the sweep, `sweep_tkred` | a/a/a | done |
+| D2 | keep TKESV's own order if `tkv_minimum` is not bitwise there (a) / in any case (b) | a/a/b | not bitwise: own order |
+| D3 | `init_turb_tkesv(tke_sfc=...)` instead of ICON's INOUT array, of which only that level is read | a/a/a | kept |
+| D4 | literals of `turb_tkesv` without a namelist entry are module constants, not config fields | a/a/a | kept |
+| D5 | the test file runs the comparison once and 12 planted changes on the group that shows them | a/a/a | kept |
+
+VOTE_E
 Gaps the voters named. Done: the surface TKE is seeded; one incomplete optional group (`sweep_omit2`, `init_omit2`); the
 sub-range `i_start = 4, i_end = ncol - 3` (checked in every run: inside bitwise equal to the full call, outside untouched);
 the four consistency checks (:831-869) each stop a subprocess; accelerating SSO work (column 16). Refuted: "`hdiv = 0` does
