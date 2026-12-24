@@ -172,8 +172,8 @@ sha256, harness sha256, the `prepare:` lines, sha256 of the banked `.npz`), `cov
 byte-identical to the bank (`cmp`). Proof that a fresh build reproduces all four: job 11932200 (commit f473eabe7a, log
 `oracle_11932200.log`): `banked: RESULT compare BITWISE (239 arrays, 4 files)`, the same line for the control build and
 the coverage build, `RESULT aborts ALL STOPPED: 9 cases` three times, `ORACLE_JOB_DONE`; coverage, stop cases and libm
-call sites unchanged. `banked/manifest.txt` is the
-manifest of job 11934866, which repeated that proof after the harness checks added in stage D. The rest of this section is stage A's record of
+call sites unchanged. `banked/manifest.txt` is the manifest of job 11934866, which repeated that proof after
+the harness checks added in stage D. The rest of this section is stage A's record of
 the first three tables.
 
 The bank was written by job 11922773 (commit 27ea2803a0, log
@@ -373,6 +373,8 @@ Stage D (jobs in the throwaway tree):
 | | a year of 365 days in the AES, then in the NWP interface | week of the interfaces, `aes`, then `nwp`: 1 each |
 | | width check of the NWP plume kernel removed | illegal widths: 25 |
 | | Gaussian computed in float64 | output type in float32, three tables: 3 |
+| 11935366 (commit 75fc313510) | profile not normalised in float32 | float32 values: 3 |
+| | a recorded gap in the table raised from 0.026 to 0.036 | ceiling of the gaps: 1 |
 
 ## Known failure conditions of ICON (not banked, votes D5 and F1)
 
@@ -442,7 +444,8 @@ Prompts and answers: `icon_port_jobs/scope2/macv2_sp_simple_plumes/voteA_prompt.
 
 H: `voteH_prompt.md`, `voteH_codex.out` (job 11922865). S and W: `voteW_prompt.md`, `voteW_codex.out` (job 11932141).
 X (test tolerances, after the tests were written): `voteX_prompt.md`, `voteX_codex.out` (job 11932897),
-`voteX_glm_prompt.md`. Y and Z (stage D): in the review prompts `reviewD1_*`, `reviewD2_*` (codex) and `glm_D1_T.md`. All in `icon_port_jobs/scope2/macv2_sp_simple_plumes/`.
+`voteX_glm_prompt.md`. Y and Z (stage D): in the review prompts `reviewD1_*`, `reviewD2_*` (codex) and `glm_D1_T.md`; Y7 and
+Y8: `voteY_prompt.md`, `voteY_codex.out` (job 11935371), `voteY_glm.answer`. All in `icon_port_jobs/scope2/macv2_sp_simple_plumes/`.
 GLM through the `ask_glm` tool on 2026-12-24, vote X through the shared queue (answer: `voteX_glm.answer`).
 
 | id | question | Claude | GLM | codex | result |
@@ -482,14 +485,16 @@ GLM through the `ask_glm` tool on 2026-12-24, vote X through the shared queue (a
 | X4 | jit equals eager to 1e-11 relative, 1e-13 absolute | a | a | a | a |
 | X5 | gap group `limits` keyed by date pair besides `number` | a | a | a | a |
 | X6 | numbers of the table `switch` | a | a | a | a |
-| Y1 | (was U1) offsets of the synthetic table, `+ 1e-5` per year in `year_weight`, `+ 1e-4` per week in `ann_cycle`: (a) keep | a | pending | a | a |
-| Y2 | (was U2) hardening of the oracle job and the exact check `cloud_num_fac == dNovrN(1851)/1e-6` on the clamp table: (a) keep | a | pending | a | a |
-| Y3 | (was U3) file name `prepare.py`: (a) keep | a | pending | a | a |
-| Y4 | tolerances of tests not in vote X: column optical depth at a plume centre 1e-13 relative; column sum smooth = hard 1e-13 relative, 1e-18 absolute; each band column has a gap above 1e-5; cached-factor test more than 1e-3 of depth and a ratio above 1.01: (a) keep | a | pending | a | a |
-| Y5 | the AES kernel gets the same switch probes as the NWP kernel, same tolerances: (a) | a | pending | a | a |
-| Y6 | a NaN height stays NaN in the default, as in ICON: (a) | a | pending | a | a |
-| Z1 | gaps recorded per output array, not per group (changes W7): (a) | a | pending | a | a |
-| Z2 | single precision, lowest level above 14 km: (a) recorded as NaN, (b) rescaled normalisation | a | pending | b in D1, a in D2 | a |
+| Y1 | (was U1) offsets of the synthetic table, `+ 1e-5` per year in `year_weight`, `+ 1e-4` per week in `ann_cycle`: (a) keep | a | a | a | a |
+| Y2 | (was U2) hardening of the oracle job and the exact check `cloud_num_fac == dNovrN(1851)/1e-6` on the clamp table: (a) keep | a | a | a | a |
+| Y3 | (was U3) file name `prepare.py`: (a) keep | a | a | a | a |
+| Y4 | tolerances of tests not in vote X: column optical depth at a plume centre 1e-13 relative; column sum smooth = hard 1e-13 relative, 1e-18 absolute; each band column has a gap above 1e-5; cached-factor test more than 1e-3 of depth and a ratio above 1.01: (a) keep | a | a | a | a |
+| Y5 | the AES kernel gets the same switch probes as the NWP kernel, same tolerances: (a) | a | a | a | a |
+| Y6 | a NaN height stays NaN in the default, as in ICON: (a) | a | a | a | a |
+| Z1 | gaps recorded per output array, not per group (changes W7): (a) | a | a | a | a |
+| Z2 | single precision, lowest level above 14 km: (a) recorded as NaN, (b) rescaled normalisation | a | a | b in D1, a in D2 | a |
+| Y7 | float32 against float64, all outputs of the interfaces at the default: 1e-5 absolute | a | a | a | a |
+| Y8 | ceilings of the recorded gaps: 0.027, 0.023, 0.19, 1.0, 0.00251 for the five fields: (a) as listed, (b) also pin the ramp of the fourth inside its band | a | a | b | a, with codex's addition adopted: the ceiling 1.0 cannot show a changed ramp, so the continuity test compares it with the cubic at one inner point, to the 1e-12 of X3 |
 
 ## Review findings and what was measured
 
@@ -583,6 +588,9 @@ Prompts and answers: `reviewD<round>_*` and `glm_D<round>_*` in the log director
 | GLM D1 2 | the docstring lists the gaps of the optical depth but not those of albedo and asymmetry | confirmed; added |
 | GLM D1 3 | the wrap and the east/west widths jump in longitude, so they are not "state independent" | the longitude is a coordinate of the grid, not model state (RULE 5, out of scope); the docstring now says that they are discontinuous in it |
 | GLM D1 4, 5 | the default returns NaN for a NaN or infinite droplet ratio, ICON a limit | true; `dNovrN` is finite for finite inputs, and a NaN is better seen than hidden; stated in the docstring and tested |
+| GLM D1, tests and scripts (`reviewD1T_glm.answer`, commit f0ad596117: SHIP) 1 | nothing bounds a recorded gap from above: a ramp with a bump and a regenerated table would pass | confirmed; the largest gap of each switch in the optical depth, the droplet ratio and, for the ramp of 1e-9, the albedo and asymmetry is bounded by the number in the docstring (vote Y8) |
+| GLM D1 2 | no test compares float32 values | confirmed; test added, 1e-5 absolute (vote Y7); largest difference measured 2.3e-6 (job 11935164) |
+| GLM D1 3, 4, 5 | a bank stripped of arrays, with a new manifest, would compare as all bitwise; port values below 1e-308 are not counted; gaps are relative to the largest value of the array, not of the column | known limits, no change: the test requires "92/92 arrays"; XLA flushes such values; the normalisation is stated with the table |
 | author of stage D | illegal widths were tested at one of the four functions that check them; the output type in float32 was not tested | both added |
 
 ## OPEN FOR COORDINATOR

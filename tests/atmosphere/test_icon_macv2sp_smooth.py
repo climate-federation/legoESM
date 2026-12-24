@@ -166,8 +166,12 @@ def test_switch_is_continuous_and_exact_outside_its_band(name, table, bank):
         np.testing.assert_allclose(smooth(x), hard(x), rtol=1e-12, atol=1e-15)
     slope, eps, ends = jax.jit(jax.jacfwd(_probe(name, table, bank, DEFAULT))), 1e-6, (0.0, 1.0)
     if name.startswith("presence"):      # the asymmetry is divided by the scattering depth, albedo * x
-        ends += (1.0 / float(hard(1.0)[0]),)
+        albedo = float(hard(1.0)[0])
+        ends += (1.0 / albedo,)
         assert 1.05 < ends[-1] < 1.3
+        if name.startswith("presence_plume"):                 # inside: ICON's asymmetry times the cubic ramp
+            t = 0.4 * albedo
+            np.testing.assert_allclose(smooth(0.4)[1], hard(0.4)[1] * t * t * (3.0 - 2.0 * t), rtol=1e-12)
     for x in ends:
         np.testing.assert_allclose(smooth(x + eps), smooth(x - eps), atol=1e-4)
         np.testing.assert_allclose(slope(x + eps), slope(x - eps), atol=1e-3)
