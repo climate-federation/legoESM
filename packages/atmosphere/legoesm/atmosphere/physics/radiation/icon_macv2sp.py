@@ -151,15 +151,15 @@ NTIMES = 52                    # steps of the annual cycle
 _FIRST_YEAR = 1850             # year_weight(1, :) is the year 1850
 _NO_PLUME_YEAR = 1850          # the interfaces add plumes only for year > 1850
 _SECONDS_PER_DAY = 86400.0
-# --- horizontal shape (NWP :336-337; AES :482-483) ---
+# --- horizontal shape (NWP :339-340; AES :485-486) ---
 _LON_WRAP_PLUME1_DEG = 260.0   # wrap threshold of plume 1
 _LON_WRAP_DEG = 180.0          # wrap threshold of the other plumes
 _FULL_CIRCLE_DEG = 360.0
-# --- vertical profile and Twomey ratio (NWP :291, :313, :376; AES :314, :322, :429) ---
+# --- vertical profile and Twomey ratio (NWP :291, :313, :381; AES :314, :323, :429) ---
 _PLUME_TOP_M = 15000.0         # height that normalises the beta profile [m]
 _CAOD_BG_0 = 0.02              # start value of the background column optical depth
 _CAOD_TO_NUMBER = 1000.0
-# --- wavelength (NWP :433-441, :602; AES :376-384, :622) ---
+# --- wavelength (NWP :433-441, :602; AES :376-385, :623) ---
 _LAMBDA_REF_NM = 550.0
 _LAMBDA_SSA_NM = 700.0
 _NM_PER_CM = 1.0e7             # wavelength [nm] = 1e7 / wavenumber [cm-1]
@@ -225,7 +225,7 @@ class MACv2SPTable(NamedTuple):
 
 def _time_weights(table: MACv2SPTable, iyear: int, iweek: int, stop_message: str):
     """``time_weight`` and ``time_weight_bg``, each (nfeatures, nplumes), for ICON's
-    1-based year and week index (NWP :218-223, AES :223-228)."""
+    1-based year and week index (NWP :220-223, AES :224-227)."""
     if iweek > NTIMES or iweek < 1 or iyear > table.year_weight.shape[0] or iyear < 1:
         raise ValueError(f"{stop_message} (year index {iyear}, week index {iweek})")
     cycle = table.ann_cycle[:, iweek - 1, :]
@@ -271,7 +271,7 @@ def _seqsum_from(init: float, x, axis: int):
 
 def _feature_gaussians(table: MACv2SPTable, lon, lat):
     """``EXP(-(a lon'**2 + b lat'**2))`` of every feature: (ncol, nfeatures, nplumes).
-    ``lon``, ``lat`` in degrees (T9-T11; NWP :334-351, AES :480-497)."""
+    ``lon``, ``lat`` in degrees (T9-T11; NWP :337-352, AES :483-498)."""
     delta_lat = lat[:, None] - table.plume_lat
     delta_lon = lon[:, None] - table.plume_lon
     wrap = jnp.where(jnp.arange(table.plume_lon.shape[0]) == 0, _LON_WRAP_PLUME1_DEG, _LON_WRAP_DEG)
@@ -370,7 +370,7 @@ def _interface_geometry(lon_rad, lat_rad, zf, dz):
 
 
 def _mix(aod, ssa, asy, sp_aod, sp_ssa, sp_asy, config: MACv2SPConfig):
-    """Add the plume optics to the background (T21; NWP :617-633, AES :632-647)."""
+    """Add the plume optics to the background (T21; NWP :620-635, AES :633-648)."""
     asy = asy * ssa * aod + sp_asy * sp_ssa * sp_aod
     ssa = ssa * aod + sp_ssa * sp_aod
     aod = aod + sp_aod

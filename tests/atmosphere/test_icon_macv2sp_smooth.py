@@ -165,6 +165,28 @@ def test_default_gradients_are_finite_on_every_column(name, dtype, bank):
     assert float(jnp.max(jnp.abs(grads[0]))) > 0.0 and float(jnp.max(jnp.abs(grads[1]))) > 0.0
 
 
+def test_default_gradient_to_the_plume_table(bank):
+    """Time weights, geometry factors and profile carry a gradient to every array of the table.  Columns
+    24-35: away from the longitude thresholds, where the (exact) wrap is discontinuous."""
+    z = bank["synthetic"]
+    date = cp.date(z["in_full_date"])
+    host = [jnp.asarray(z[f"in_{k}"])[24:] for k in ("lon_rad", "lat_rad", "zf", "dz_td", "oro")]
+    optics = [jnp.asarray(z[f"in_{k}"]) for k in ("wv1", "wv2")]
+    optics += [jnp.asarray(z[f"in_{k}"])[24:] for k in ("bg_aod", "bg_ssa", "bg_asy")]
+
+    @jax.jit
+    def total(table):
+        nwp = sp.nwp_add_bc_aeropt_splumes(table, date, *host, *optics)
+        aes = sp.aes_add_bc_aeropt_splumes_opt(table, date, *host, *optics)[:4]
+        fac = sp.nwp_cloud_num_scaling_factor(table, (1900, 182, 365, 0), date, *host)
+        return sum(jnp.mean(a) for a in (*nwp, *aes, fac))
+
+    table = cp.parameter_table(sp, z)
+    for name, g in jax.grad(total)(table)._asdict().items():
+        assert bool(jnp.all(jnp.isfinite(g))) and float(jnp.max(jnp.abs(g))) > 0.0, name
+    check_grads(total, (table,), order=1, modes=("rev",), eps=1e-6, rtol=1e-6, atol=1e-8)
+
+
 @pytest.mark.parametrize("name", ["real", "switch"])
 def test_default_jit_equals_eager(name, bank):
     z = bank[name]
