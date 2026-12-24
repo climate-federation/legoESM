@@ -4,7 +4,8 @@ Fixtures: ``.physics-validator/icon_oracle/nwp_aerosol_cloud_number_coupling/ban
 (inputs before / outputs after each oracle call; gfortran 10.2 -O0, ICON's literal kinds; coverage
 and the UNCOVERED lines in RULES.md there).  The bitwise run is a subprocess with
 ``XLA_FLAGS='--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp'`` and glibc exp / log
-hooks.  Hard form only: the port has no smooth default yet.
+hooks, at the hard limit (every RULE 5 width 0).  The smooth default is tested in
+test_icon_aerosol_cloud_number_smooth.py.
 """
 import importlib.util
 import json

@@ -66,12 +66,15 @@ import math
 from fractions import Fraction
 from typing import NamedTuple
 
+import jax
 import jax.numpy as jnp
 import numpy as np
 
 from legoesm.atmosphere.physics.microphysics.icon_graupel import (
     IconGraupelConfig, icon_graupel_coefficients)
-from legoesm.atmosphere.physics.microphysics.icon_switches import fmax_gf10, fmin_gf10
+from legoesm.atmosphere.physics.microphysics.icon_switches import (
+    Switches, and_, as_weight, fmax_gf10, fmin_gf10, if_)
+from legoesm.core.smooth import positive_part_rel, validate_smoothing_width
 
 __physics_contract__ = {
     "summary": (
@@ -328,6 +331,40 @@ _exp = jnp.exp   # hooks: the oracle comparison swaps in glibc exp / log
 _log = jnp.log
 
 
+class IconAerosolCloudNumberConfig(NamedTuple):
+    """RULE 5 widths (vote C2; 0 = ICON's hard form, :data:`ICON_AEROSOL_CLOUD_NUMBER_HARD_LIMIT`)."""
+    limiter_rel_width: float = 0.01         # MAX / MIN limiters: C1 band width*(|a|+|b|)/2 each side
+    positive_part_rel_width: float = 0.01   # MAX(LOG(ncn), 0), MAX(w, 0) of the lookup: width * table spacing
+    comparison_rel_width: float = 0.01      # nccn < 2e-8, p_inv/p_sfc > 0.925, eis > tune: width*(|a|+|b|)
+
+
+ICON_AEROSOL_CLOUD_NUMBER_HARD_LIMIT = dict.fromkeys(IconAerosolCloudNumberConfig._fields, 0.0)
+
+
+def icon_aerosol_cloud_number_widths(
+        config: IconAerosolCloudNumberConfig = IconAerosolCloudNumberConfig()) -> dict[str, float]:
+    """The widths of ``config`` (static ``widths=`` argument of the kernels), validated."""
+    out = config._asdict()
+    for k, v in out.items():
+        validate_smoothing_width(f"IconAerosolCloudNumberConfig.{k}", v)
+    return out
+
+
+class _Switches(Switches):
+    """:class:`Switches` with gfortran 10.2's MAX / MIN (this port's oracle) at width 0."""
+
+    def min(self, a, b):
+        return fmin_gf10(a, b) if self.w["limiter_rel_width"] == 0 else super().min(a, b)
+
+    def max(self, a, b):
+        return fmax_gf10(a, b) if self.w["limiter_rel_width"] == 0 else super().max(a, b)
+
+
+def _sw(widths) -> _Switches:
+    """``widths`` None = the smooth defaults (vote C3)."""
+    return _Switches(icon_aerosol_cloud_number_widths() if widths is None else widths)
+
+
 class IconLookup4D(NamedTuple):
     """ICON ``lookupt_4D`` (``n1..n4`` are the array shapes)."""
     x1: jnp.ndarray
@@ -403,19 +440,40 @@ def _corner(ndim, axis, batch_ndim):
     return jnp.arange(2).reshape((1,) * axis + (2,) + (1,) * (ndim - 1 - axis + batch_ndim))
 
 
-def icon_interpol_nccn_segalkhain_4d(c, tab: IconLookup4D, r2, lsigs, ncn, wcb):
+def _ln_ncn(sw, ncn, spacing):
+    """``MAX(LOG(ncn), 0)``; smooth: positive part over ``width`` table spacings, the LOG taken
+    of 1 where ``ncn <= 1`` (value 0 there, finite derivative at ``ncn = 0``; vote C6)."""
+    x = _log(sw.safe(ncn, ncn > 1.0))
+    return sw.pos(fmax_gf10(x, 0.0), x, spacing)
+
+
+def _above_table_start(sw, wcb, x0, spacing):
+    """``MAX(wcb, x4(1))``; smooth: positive part of ``wcb - x4(1)`` (vote C6)."""
+    w = sw.w["positive_part_rel_width"]
+    return fmax_gf10(wcb, x0) if w == 0 else x0 + positive_part_rel(wcb - x0, spacing, w)
+
+
+def _capped_or_zero(c, sw, nccn, ncn):
+    """``nccn = MIN(nccn, ncn); IF (nccn < 2*eps) nccn = 0`` (votes C7, C8)."""
+    nccn = sw.min(nccn, ncn)
+    return if_(sw.cgt(~(nccn < c["sk_reset"]), nccn, c["sk_reset"]), nccn, 0.0)
+
+
+def icon_interpol_nccn_segalkhain_4d(c, tab: IconLookup4D, r2, lsigs, ncn, wcb, *, widths=None):
     """``interpol_nccn_segalkhain_4D`` (elementwise over broadcast ``r2, lsigs, ncn, wcb``):
     activated number [1/m^3] for mode radius ``r2`` [um], ``lsigs`` = log10 of the width,
-    aerosol number ``ncn`` [1/m^3] and updraft ``wcb`` [m/s]."""
+    aerosol number ``ncn`` [1/m^3] and updraft ``wcb`` [m/s].  The cell indices and the range
+    clamps of ``r2`` / ``lsigs`` stay hard (continuous interpolation; vote C5)."""
+    sw = _sw(widths)
     r2, lsigs, ncn, wcb = jnp.broadcast_arrays(*(jnp.asarray(v) for v in (r2, lsigs, ncn, wcb)))
     n1, n2, n3, n4 = tab.ltable.shape
     r2_loc = fmin_gf10(fmax_gf10(r2, tab.x1[0]), tab.x1[n1 - 1])
     iu = jnp.minimum(_floor_index((r2_loc - tab.x1[0]) * tab.odx1) + 1, n1 - 1) - 1
     lsigs_loc = fmin_gf10(fmax_gf10(lsigs, tab.x2[0]), tab.x2[n2 - 1])
     ju = jnp.minimum(_floor_index((lsigs_loc - tab.x2[0]) * tab.odx2) + 1, n2 - 1) - 1
-    lncn_loc = fmax_gf10(_log(ncn), 0.0)
+    lncn_loc = _ln_ncn(sw, ncn, tab.dx3)
     ku = jnp.maximum(jnp.minimum(_floor_index((lncn_loc - tab.x3[0]) * tab.odx3) + 1, n3 - 1), 1) - 1
-    wcb_loc = fmax_gf10(wcb, tab.x4[0])
+    wcb_loc = _above_table_start(sw, wcb, tab.x4[0], tab.dx4)
     lu = jnp.minimum(_floor_index((wcb_loc - tab.x4[0]) * tab.odx4) + 1, n4 - 1) - 1
     nb = ncn.ndim
     hilf1 = fmax_gf10(c["sk_eps"], tab.ltable[iu + _corner(4, 0, nb), ju + _corner(4, 1, nb),
@@ -425,29 +483,30 @@ def icon_interpol_nccn_segalkhain_4d(c, tab: IconLookup4D, r2, lsigs, ncn, wcb):
     hilf3 = hilf2[0] + (hilf2[1] - hilf2[0]) * tab.odx1 * (r2_loc - tab.x1[iu])
     hilf4 = hilf3[0] + (hilf3[1] - hilf3[0]) * tab.odx2 * (lsigs_loc - tab.x2[ju])
     nccn = hilf4[0] + (hilf4[1] - hilf4[0]) * tab.odx4 * (wcb_loc - tab.x4[lu])
-    nccn = fmin_gf10(nccn, ncn)
-    return jnp.where(nccn < c["sk_reset"], 0.0, nccn)
+    return _capped_or_zero(c, sw, nccn, ncn)
 
 
-def icon_interpol_nccn_segalkhain_2d(c, tab: IconLookup2D, ncn, wcb):
+def icon_interpol_nccn_segalkhain_2d(c, tab: IconLookup2D, ncn, wcb, *, widths=None):
     """``interpol_nccn_segalkhain_2D`` (elementwise over broadcast ``ncn, wcb``)."""
+    sw = _sw(widths)
     ncn, wcb = jnp.broadcast_arrays(jnp.asarray(ncn), jnp.asarray(wcb))
     n1, n2 = tab.ltable.shape
-    lncn_loc = fmax_gf10(_log(ncn), 0.0)
+    lncn_loc = _ln_ncn(sw, ncn, tab.dx1)
     ku = jnp.maximum(jnp.minimum(_floor_index((lncn_loc - tab.x1[0]) * tab.odx1) + 1, n1 - 1), 1) - 1
-    wcb_loc = fmax_gf10(wcb, tab.x2[0])
+    wcb_loc = _above_table_start(sw, wcb, tab.x2[0], tab.dx2)
     lu = jnp.minimum(_floor_index((wcb_loc - tab.x2[0]) * tab.odx2) + 1, n2 - 1) - 1
     nb = ncn.ndim
     hilf1 = fmax_gf10(c["sk_eps"], tab.ltable[ku + _corner(2, 0, nb), lu + _corner(2, 1, nb)])
     hilf2 = _exp(_log(hilf1[0]) + _log(hilf1[1] / hilf1[0]) * tab.odx1 * (lncn_loc - tab.x1[ku]))
     nccn = hilf2[0] + (hilf2[1] - hilf2[0]) * tab.odx2 * (wcb_loc - tab.x2[lu])
-    nccn = fmin_gf10(nccn, ncn)
-    return jnp.where(nccn < c["sk_reset"], 0.0, nccn)
+    return _capped_or_zero(c, sw, nccn, ncn)
 
 
 def icon_nccn_lookupcreate_segalkhain_2d(c, tab4: IconLookup4D, lsigs, r2) -> IconLookup2D:
-    """``nccn_lookupcreate_segalkhain_2D``: the (N_CN, w) table at one ``(lsigs, r2)``."""
-    ltable = icon_interpol_nccn_segalkhain_4d(c, tab4, r2, lsigs, _exp(tab4.x3)[:, None], tab4.x4[None, :])
+    """``nccn_lookupcreate_segalkhain_2D``: the (N_CN, w) table at one ``(lsigs, r2)``.  Constant
+    data, not state: always ICON's hard lookup (vote C4)."""
+    ltable = icon_interpol_nccn_segalkhain_4d(c, tab4, r2, lsigs, _exp(tab4.x3)[:, None], tab4.x4[None, :],
+                                              widths=ICON_AEROSOL_CLOUD_NUMBER_HARD_LIMIT)
     return IconLookup2D(tab4.x3, tab4.x4, tab4.dx3, tab4.dx4, tab4.odx3, tab4.odx4, ltable)
 
 
@@ -462,7 +521,8 @@ def icon_ncn_from_tau_aerosol_speccnconst(c, hhl, aer_ss, aer_so4, aer_org, aer_
                                           iv_start: int = 0, iv_end: int | None = None,
                                           k_start: int = 0, k_end: int | None = None):
     """``ncn_from_tau_aerosol_speccnconst``: aerosol number [1/m^3] at layer mid-heights from
-    the Tegen optical depths; ``ncn`` is the pre-call buffer ``[ncol, nlev]``."""
+    the Tegen optical depths; ``ncn`` is the pre-call buffer ``[ncol, nlev]``.  Linear in the
+    optical depths; its MAX and IF compare grid heights only and are exact (vote C15)."""
     hsfc = hhl[:, -1]
     nscale = c["tegen_c"] * (aer_dust / c["tegen_den_dust"] * c["tegen_sol_dust"]
                              + aer_org / c["tegen_den_org"] * c["tegen_sol_org"]
@@ -482,52 +542,74 @@ def icon_ncn_from_tau_aerosol_speccnconst(c, hhl, aer_ss, aer_so4, aer_org, aer_
 
 
 def icon_specccn_segalkhain_simple(c, tab2: IconLookup2D, ncn, cloud_num, *,
-                                   iv_start: int = 0, iv_end: int | None = None):
+                                   iv_start: int = 0, iv_end: int | None = None, widths=None):
     """``specccn_segalkhain_simple``: activated number from the 2-D table at the fixed
     0.25 m/s updraft, floored; ``cloud_num`` is the pre-call buffer ``[ncol]``."""
     sl = slice(iv_start, iv_end)
-    val = icon_interpol_nccn_segalkhain_2d(c, tab2, ncn[sl], c["simple_wcb"])
-    return jnp.asarray(cloud_num).at[sl].set(fmax_gf10(c["cloud_num_min"], val))
+    sw = _sw(widths)
+    val = icon_interpol_nccn_segalkhain_2d(c, tab2, ncn[sl], c["simple_wcb"], widths=widths)
+    return jnp.asarray(cloud_num).at[sl].set(sw.max(c["cloud_num_min"], val))
+
+
+def _column_max(sw, q):
+    """``MAXVAL(q(i,:))``; smooth: the C1 maximum folded over the levels from the top (vote C11),
+    never below the maximum and at most ``(2 + w)/(2 - w)`` times it (1.01005 at w = 0.01)."""
+    if sw.w["limiter_rel_width"] == 0:
+        return jnp.max(q, axis=1)
+    return jax.lax.scan(lambda m, q_k: (sw.max(m, q_k), None), q[:, 0], jnp.moveaxis(q[:, 1:], 1, 0))[0]
 
 
 def icon_specccn_segalkhain_cams(c, tab4: IconLookup4D, ncn, w, rho, cloud_num, *,
-                                 iv_start: int = 0, iv_end: int | None = None, k_end: int | None = None):
+                                 iv_start: int = 0, iv_end: int | None = None, k_end: int | None = None,
+                                 widths=None):
     """``specccn_segalkhain_cams``: droplet number ``qnc`` [1/kg] (every cell is written:
     the floor outside the column / level range) and its column maximum ``cloud_num``
     (pre-call buffer ``[ncol]``) from the 11 CAMS mixing ratios ``ncn`` [kg/kg].  ``w`` is the
     interface array; ICON reads the UPPER interface of each layer."""
+    sw = _sw(widths)
     nlev = rho.shape[1]
     sl = (slice(iv_start, iv_end), slice(0, k_end))
     rho_s = rho[sl]
-    wcb = fmax_gf10(c["cams_wcb_min"], w[:, :nlev][sl])
+    wcb = sw.max(c["cams_wcb_min"], w[:, :nlev][sl])
     acc = jnp.zeros_like(rho_s)
     for j in range(_N_CAMS):
         ncn_j = ncn[:, :, j][sl] * c["cams_sulfrac"][j] * rho_s / c["cams_aermpm"][j]
-        ncn_j = fmax_gf10(c["cams_ncn_min"], ncn_j)
-        acc = acc + icon_interpol_nccn_segalkhain_4d(c, tab4, c["cams_r2"][j], c["cams_lsigs"][j], ncn_j, wcb)
+        ncn_j = fmax_gf10(c["cams_ncn_min"], ncn_j)     # hard: any ncn_j < 2e-8 activates to 0 (vote C9)
+        acc = acc + icon_interpol_nccn_segalkhain_4d(c, tab4, c["cams_r2"][j], c["cams_lsigs"][j], ncn_j, wcb,
+                                                     widths=widths)
     qnc = jnp.zeros_like(rho).at[sl].set(acc)
-    qnc = fmax_gf10(qnc, c["cams_qnc_min"] * rho)
+    qnc = sw.max(qnc, c["cams_qnc_min"] * rho)
+    # the next two floors bind only by rounding after the first one: hard (vote C10)
     qnc = fmax_gf10(c["cams_qnc_min"], qnc / rho)
-    col = fmax_gf10(jnp.max(qnc, axis=1), c["cloud_num_min"])
+    col = fmax_gf10(_column_max(sw, qnc), c["cloud_num_min"])
     return qnc, jnp.asarray(cloud_num).at[sl[0]].set(col[sl[0]])
 
 
 def icon_calc_cdnc_from_cloud_num(c, pres_sfc, pres, acdnc, cloud_num, kc_inv, eis, tune_sc_eis, *,
-                                  iv_start: int = 0, iv_end: int | None = None):
+                                  iv_start: int = 0, iv_end: int | None = None, widths=None):
     """``calc_cdnc_from_cloud_num``: the droplet number profile from ``cloud_num``; below an
     inversion (level ``kc_inv``, 0-based) with ``eis > tune_sc_eis`` it is scaled by
-    ``2 eis / tune_sc_eis``.  ``acdnc`` is the pre-call buffer ``[ncol, nlev]``."""
+    ``2 eis / tune_sc_eis``.  ``acdnc`` is the pre-call buffer ``[ncol, nlev]``.
+
+    ICON picks ``pinv = MERGE(p(kc_inv), pres_sfc, gate)`` and scales where ``pres >= pinv``; here
+    the gate (a 0/1 value, smooth: a weight) blends the two comparisons, the same thing at
+    width 0 (vote C12).  The comparisons stay exact: with pressure increasing downward they are
+    the index test ``k >= kc_inv`` (never true for ``pres_sfc``), whatever the state (vote C13)."""
+    sw = _sw(widths)
     sl = slice(iv_start, iv_end)
     pres_sfc, pres, cloud_num, kc_inv, eis = (v[sl] for v in (pres_sfc, pres, cloud_num, kc_inv, eis))
     nlev = pres.shape[1]
     p_inv = jnp.take_along_axis(pres, kc_inv[:, None], axis=1)[:, 0]
-    gate = (kc_inv < nlev - 1) & (p_inv / pres_sfc > c["cdnc_sigma_inv"]) & (eis > tune_sc_eis)
-    pinv = jnp.where(gate, p_inv, pres_sfc)[:, None]
-    wfac = fmax_gf10(1.0, fmin_gf10(c["cdnc_wfac_max"], c["cdnc_wfac_coef"] * pres_sfc[:, None] / pres))
+    ratio = p_inv / pres_sfc
+    gate = and_(kc_inv < nlev - 1, sw.cgt(ratio > c["cdnc_sigma_inv"], ratio, c["cdnc_sigma_inv"]),
+                sw.cgt(eis > tune_sc_eis, eis, tune_sc_eis))
+    below = if_(gate[:, None], as_weight(pres >= p_inv[:, None], pres.dtype),
+                as_weight(pres >= pres_sfc[:, None], pres.dtype))
+    wfac = sw.max(1.0, sw.min(c["cdnc_wfac_max"], c["cdnc_wfac_coef"] * pres_sfc[:, None] / pres))
     wfac = wfac * wfac
     cn = cloud_num[:, None]
-    ncn_bg = fmin_gf10(c["cdnc_ncn_bg"], cn)
-    wfac_stratus = jnp.where(pres >= pinv, 2.0 * eis[:, None] / tune_sc_eis, 1.0)
+    ncn_bg = sw.min(c["cdnc_ncn_bg"], cn)
+    wfac_stratus = if_(below, 2.0 * eis[:, None] / tune_sc_eis, 1.0)
     return jnp.asarray(acdnc).at[sl].set(ncn_bg + (cn - ncn_bg) * wfac_stratus * _exp(1.0 - wfac))
 
 
@@ -537,7 +619,7 @@ def _check_option(name, value, allowed):
 
 
 def icon_update_cloud_num(c, tab2: IconLookup2D, hhl, aer_ss, aer_so4, aer_org, aer_dust, cloud_num, *,
-                          iv_start: int = 0, iv_end: int | None = None):
+                          iv_start: int = 0, iv_end: int | None = None, widths=None):
     """``update_cloud_num``: ``cloud_num`` from the Tegen optical depths (aerosol number of
     the lowest layer, then the simple activation)."""
     nlev = hhl.shape[1] - 1
@@ -545,12 +627,12 @@ def icon_update_cloud_num(c, tab2: IconLookup2D, hhl, aer_ss, aer_so4, aer_org, 
                                                 jnp.zeros_like(hhl[:, 1:]), iv_start=iv_start,
                                                 iv_end=iv_end, k_start=nlev - 1)
     return icon_specccn_segalkhain_simple(c, tab2, ncn[:, nlev - 1], cloud_num, iv_start=iv_start,
-                                          iv_end=iv_end)
+                                          iv_end=iv_end, widths=widths)
 
 
 def icon_init_cloud_num_cdnc(c, tables, icpl_aero_gscp: int, icpl_aero_conv: int, w, rho, hhl, cdnc,
                              cloud_num, *, ncn=None, aer_ss=None, aer_so4=None, aer_org=None,
-                             aer_dust=None, iv_start: int = 0, iv_end: int | None = None):
+                             aer_dust=None, iv_start: int = 0, iv_end: int | None = None, widths=None):
     """``init_cloud_num_cdnc``: ``(cdnc, cloud_num)`` at model start.  ``tables`` =
     :func:`icon_lookupcreate_segalkhain`.  Static dispatch as in ICON: the Tegen arm writes
     ``cloud_num`` only, the CAMS arm both, the constant arm ``cloud_num`` in every column;
@@ -561,10 +643,10 @@ def icon_init_cloud_num_cdnc(c, tables, icpl_aero_gscp: int, icpl_aero_conv: int
     tab4, tab2 = tables
     if icpl_aero_gscp == 1 or (icpl_aero_gscp == 0 and icpl_aero_conv == 1):
         cloud_num = icon_update_cloud_num(c, tab2, hhl, aer_ss, aer_so4, aer_org, aer_dust, cloud_num,
-                                          iv_start=iv_start, iv_end=iv_end)
+                                          iv_start=iv_start, iv_end=iv_end, widths=widths)
     elif icpl_aero_gscp == 2:
         cdnc, cloud_num = icon_specccn_segalkhain_cams(c, tab4, ncn, w, rho, cloud_num,
-                                                       iv_start=iv_start, iv_end=iv_end)
+                                                       iv_start=iv_start, iv_end=iv_end, widths=widths)
     elif icpl_aero_gscp == 0 and icpl_aero_conv == 0:
         cloud_num = jnp.full_like(cloud_num, c["cloud_num_const"])
     return cdnc, cloud_num
@@ -572,14 +654,14 @@ def icon_init_cloud_num_cdnc(c, tables, icpl_aero_gscp: int, icpl_aero_conv: int
 
 def icon_calc_cloud_num_cdnc(c, tables, icpl_aero_gscp: int, pres_sfc, pres, w, rho, kc_inv, eis,
                              tune_sc_eis, cdnc, cloud_num, *, ncn=None, iv_start: int = 0,
-                             iv_end: int | None = None):
+                             iv_end: int | None = None, widths=None):
     """``calc_cloud_num_cdnc``: ``(cdnc, cloud_num)`` during the run; ``icpl_aero_gscp`` 1 =
     profile from ``cloud_num``, 2 = CAMS activation, 0 and 3 write nothing."""
     _check_option("icpl_aero_gscp", icpl_aero_gscp, _ICPL_AERO_GSCP)
     if icpl_aero_gscp == 1:
         cdnc = icon_calc_cdnc_from_cloud_num(c, pres_sfc, pres, cdnc, cloud_num, kc_inv, eis, tune_sc_eis,
-                                             iv_start=iv_start, iv_end=iv_end)
+                                             iv_start=iv_start, iv_end=iv_end, widths=widths)
     elif icpl_aero_gscp == 2:
         cdnc, cloud_num = icon_specccn_segalkhain_cams(c, tables[0], ncn, w, rho, cloud_num,
-                                                       iv_start=iv_start, iv_end=iv_end)
+                                                       iv_start=iv_start, iv_end=iv_end, widths=widths)
     return cdnc, cloud_num

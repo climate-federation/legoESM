@@ -1,4 +1,5 @@
-"""Compare the JAX ICON aerosol / cloud-droplet-number port with the banked compiled-oracle fixtures.
+"""Compare the JAX ICON aerosol / cloud-droplet-number port, at the hard limit (all RULE 5 widths 0),
+with the banked compiled-oracle fixtures.
 
     python compare_port.py FIXTURE_DIR [--libm] [--mutant NAME] [--literal-sweep]
 
@@ -53,11 +54,12 @@ glibc_hook, stats = aes.glibc_hook, aes.stats
 MISMATCH_EXIT = 4
 NOT_PORTED = {"inas_dust": "aerosol_prepare_inas_dust (ICON-ART only, proposed not applicable)"}
 AER = ("aer_ss", "aer_so4", "aer_org", "aer_dust")
-_JIT = {}   # fixture name -> compiled kernel (the constants and tables are traced arguments)
+HARD = acn.ICON_AEROSOL_CLOUD_NUMBER_HARD_LIMIT
+_JIT = {}   # (fixture name, widths) -> compiled kernel (the constants and tables are traced arguments)
 
 
-def _jit(name, fn):
-    return _JIT.setdefault(name, jax.jit(fn))
+def _jit(name, widths, fn):
+    return _JIT.setdefault((name, None if widths is None else tuple(sorted(widths.items()))), jax.jit(fn))
 
 
 def _cols(s):
@@ -75,92 +77,96 @@ def _tab2_out(t):
                 d2=jnp.stack([t.dx1, t.dx2, t.odx1, t.odx2]), tab2=t.ltable)
 
 
-def run_lookupcreate(n, a, s, c, tabs):
+def run_lookupcreate(n, a, s, c, tabs, widths=HARD):
     tab4, tab2 = acn.icon_lookupcreate_segalkhain(c)      # eager, as ICON's init call
     return dict(_tab4_out(tab4), **_tab2_out(tab2))
 
 
-def run_create2d(n, a, s, c, tabs):
+def run_create2d(n, a, s, c, tabs, widths=HARD):
     return _tab2_out(acn.icon_nccn_lookupcreate_segalkhain_2d(c, tabs[0], s["lsigs"], s["r2"]))
 
 
-def run_interp4d(n, a, s, c, tabs):
-    f = _jit(n, lambda a, c, t: acn.icon_interpol_nccn_segalkhain_4d(c, t, a["r2"], a["lsigs"], a["ncn"], a["wcb"]))
+def run_interp4d(n, a, s, c, tabs, widths=HARD):
+    f = _jit(n, widths, lambda a, c, t: acn.icon_interpol_nccn_segalkhain_4d(c, t, a["r2"], a["lsigs"], a["ncn"], a["wcb"],
+                                                                              widths=widths))
     return dict(nccn=f(a, c, tabs[0]))
 
 
-def run_interp2d(n, a, s, c, tabs):
+def run_interp2d(n, a, s, c, tabs, widths=HARD):
     tab2 = tabs[1] if s["mode"] == 0 else acn.icon_nccn_lookupcreate_segalkhain_2d(c, tabs[0], s["lsigs"], s["r2"])
-    f = _jit(n, lambda a, c, t: acn.icon_interpol_nccn_segalkhain_2d(c, t, a["ncn"], a["wcb"]))
+    f = _jit(n, widths, lambda a, c, t: acn.icon_interpol_nccn_segalkhain_2d(c, t, a["ncn"], a["wcb"], widths=widths))
     return dict(nccn=f(a, c, tab2))
 
 
-def run_specccn_simple(n, a, s, c, tabs):
-    f = _jit(n, lambda a, c, t: acn.icon_specccn_segalkhain_simple(c, t, a["ncn"], a["cloud_num"], **_cols(s)))
+def run_specccn_simple(n, a, s, c, tabs, widths=HARD):
+    f = _jit(n, widths, lambda a, c, t: acn.icon_specccn_segalkhain_simple(
+        c, t, a["ncn"], a["cloud_num"], widths=widths, **_cols(s)))
     return dict(cloud_num=f(a, c, tabs[1]))
 
 
-def run_specccn_cams(n, a, s, c, tabs):
-    f = _jit(n, lambda a, c, t: acn.icon_specccn_segalkhain_cams(
-        c, t, a["ncn"], a["w"], a["rho"], a["cloud_num"], k_end=s["kend"], **_cols(s)))
+def run_specccn_cams(n, a, s, c, tabs, widths=HARD):
+    f = _jit(n, widths, lambda a, c, t: acn.icon_specccn_segalkhain_cams(
+        c, t, a["ncn"], a["w"], a["rho"], a["cloud_num"], k_end=s["kend"], widths=widths, **_cols(s)))
     qnc, cloud_num = f(a, c, tabs[0])
     return dict(qnc=qnc, cloud_num=cloud_num)
 
 
-def run_ncn_tegen(n, a, s, c, tabs):
-    f = _jit(n, lambda a, c: acn.icon_ncn_from_tau_aerosol_speccnconst(
+def run_ncn_tegen(n, a, s, c, tabs, widths=HARD):
+    f = _jit(n, widths, lambda a, c: acn.icon_ncn_from_tau_aerosol_speccnconst(
         c, a["hhl"], *(a[k] for k in AER), a["ncn"], k_start=s["kstart"] - 1, k_end=s["kend"], **_cols(s)))
     return dict(ncn=f(a, c))
 
 
-def run_cdnc(n, a, s, c, tabs):
-    f = _jit(n, lambda a, c, tune: acn.icon_calc_cdnc_from_cloud_num(
-        c, a["pres_sfc"], a["pres"], a["acdnc"], a["cloud_num"], a["kc_inv"] - 1, a["eis"], tune, **_cols(s)))
+def run_cdnc(n, a, s, c, tabs, widths=HARD):
+    f = _jit(n, widths, lambda a, c, tune: acn.icon_calc_cdnc_from_cloud_num(
+        c, a["pres_sfc"], a["pres"], a["acdnc"], a["cloud_num"], a["kc_inv"] - 1, a["eis"], tune,
+        widths=widths, **_cols(s)))
     return dict(acdnc=f(a, c, s["tune_sc_eis"]), cloud_num=a["cloud_num"])    # ICON never writes cloud_num here
 
 
-def run_init(n, a, s, c, tabs):
+def run_init(n, a, s, c, tabs, widths=HARD):
     # form 1 / 2: ICON's two call forms (Tegen optical depths present / CAMS mixing ratios present)
     opt = dict(ncn=a["ncn"]) if s["form"] == 2 else {k: a[k] for k in AER}
-    f = _jit(n, lambda a, c, t, opt: acn.icon_init_cloud_num_cdnc(
+    f = _jit(n, widths, lambda a, c, t, opt: acn.icon_init_cloud_num_cdnc(
         c, t, s["icpl_aero_gscp"], s["icpl_aero_conv"], a["w"], a["rho"], a["hhl"], a["cdnc"],
-        a["cloud_num"], **opt, **_cols(s)))
+        a["cloud_num"], **opt, widths=widths, **_cols(s)))
     cdnc, cloud_num = f(a, c, tabs, opt)
     return dict(cdnc=cdnc, cloud_num=cloud_num)
 
 
-def run_update(n, a, s, c, tabs):
-    f = _jit(n, lambda a, c, t: acn.icon_update_cloud_num(
-        c, t, a["hhl"], *(a[k] for k in AER), a["cloud_num"], **_cols(s)))
+def run_update(n, a, s, c, tabs, widths=HARD):
+    f = _jit(n, widths, lambda a, c, t: acn.icon_update_cloud_num(
+        c, t, a["hhl"], *(a[k] for k in AER), a["cloud_num"], widths=widths, **_cols(s)))
     return dict(cloud_num=f(a, c, tabs[1]))
 
 
-def run_calc(n, a, s, c, tabs):
-    f = _jit(n, lambda a, c, t, tune: acn.icon_calc_cloud_num_cdnc(
+def run_calc(n, a, s, c, tabs, widths=HARD):
+    f = _jit(n, widths, lambda a, c, t, tune: acn.icon_calc_cloud_num_cdnc(
         c, t, s["icpl_aero_gscp"], a["pres_sfc"], a["pres"], a["w"], a["rho"], a["kc_inv"] - 1, a["eis"],
-        tune, a["cdnc"], a["cloud_num"], ncn=a["ncn"], **_cols(s)))
+        tune, a["cdnc"], a["cloud_num"], ncn=a["ncn"], widths=widths, **_cols(s)))
     cdnc, cloud_num = f(a, c, tabs, s["tune_sc_eis"])
     return dict(cdnc=cdnc, cloud_num=cloud_num)
 
 
-def _reff_consts():
-    """Constants of the three routines icon_effective_radius.py holds (ICON's ice call: d1_qi)."""
+def _reff_consts(widths):
+    """Constants (ICON's ice call: d1_qi) and switches of the three routines icon_effective_radius.py
+    holds; its widths of the same name take this port's values, its other two are not used there."""
     calc = ire.icon_init_reff_calc(1, 0, 1, has_qtot=True, reff_param=1, ncn_param=1)
-    return ire.icon_reff_constants(calc), ire._sw(ire.ICON_REFF_HARD_LIMIT)
+    return ire.icon_reff_constants(calc), ire._sw(dict(ire.ICON_REFF_HARD_LIMIT, **widths))
 
 
-def run_cooper(n, a, s, c, tabs):
-    cr, _ = _reff_consts()
+def run_cooper(n, a, s, c, tabs, widths=HARD):
+    cr, _ = _reff_consts(widths)
     return dict(znin=jax.jit(lambda t, cr: ire._cooper(cr, t))(a["t"], cr))
 
 
-def run_demott(n, a, s, c, tabs):
-    cr, sw = _reff_consts()
+def run_demott(n, a, s, c, tabs, widths=HARD):
+    cr, sw = _reff_consts(widths)
     return dict(znin=jax.jit(lambda a, cr: ire._demott(sw, cr, a["t"], a["aerncn"]))(a, cr))
 
 
-def run_dust(n, a, s, c, tabs):
-    cr, sw = _reff_consts()
+def run_dust(n, a, s, c, tabs, widths=HARD):
+    cr, sw = _reff_consts(widths)
     return dict(ncn_dust=jax.jit(lambda a, cr: ire._dust(sw, cr, a["hhl"], a["hhl1"], a["aer_dust"]))(a, cr))
 
 
