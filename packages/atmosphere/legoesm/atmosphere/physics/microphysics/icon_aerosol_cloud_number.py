@@ -39,7 +39,8 @@ fixtures with the oracle comparison's exp / log hooks and XLA flags:
   ``MAX(w, 0.05)``, ``MAX(qnc, 10e6*rho)``, ``MAXVAL`` over the column (the C1 maximum folded
   over the levels), ``MAX(1, MIN(8, ..))`` of the pressure factor, ``MIN(cloud_num, 50e6)``;
 * ``positive_part_rel_width``: ``MAX(LOG(ncn), 0)`` and ``MAX(w, 0)`` of the lookup (band = width
-  times the table spacing: ln 2 and 0.5 m/s);
+  times the table spacing: ln 2 and 0.5 m/s; the LOG is taken of 1 where ``ncn <= 1``, where the
+  value and the slope of the smooth form are 0);
 * ``comparison_rel_width``: the reset ``nccn < 2e-8``, ``pres(kc_inv)/pres_sfc > 0.925`` and
   ``eis > tune_sc_eis`` (one-sided: 0 up to the threshold, 1 from about 2 % above it).
 
@@ -95,7 +96,9 @@ arguments the other cells are undefined in Fortran; keeping the caller's values 
 what gfortran 10.2 -O0 did in the oracle, not an ICON result.  Never-read ICON arguments
 (``qc``, ``hhl`` of the CAMS routine, ``kend`` of the dispatchers, ``lacc``) are not in the
 signatures.  Inputs outside ICON's own domain are not handled: negative or NaN aerosol,
-``rho = 0`` in the CAMS routine, ``kc_inv`` outside the column, a surface at 12000 m or above.
+``rho = 0`` in the CAMS routine, a surface at 12000 m or above; ``kc_inv`` outside the column raises
+where its value is known, i.e. not under jit (vote D3).  As in ICON ``cloud_num`` is a number per m^3
+on the Tegen path and per kg on the CAMS path.
 
 References: ICON 2026.10 source above; Segal & Khain (2006, JGR 111, D15204); Tegen et al.
 (1997, JGR 102, 23895); Bozzo et al. (2020, GMD 13, 1007), Table A1.
@@ -635,6 +638,14 @@ def icon_specccn_segalkhain_cams(c, tab4: IconLookup4D, ncn, w, rho, cloud_num, 
     return qnc, jnp.asarray(cloud_num).at[sl[0]].set(col[sl[0]])
 
 
+def _check_level_index(kc_inv, nlev):
+    """``kc_inv`` must be a level of the column; checked only where the value is known (vote D3)."""
+    if not isinstance(kc_inv, jax.core.Tracer):
+        k = np.asarray(kc_inv)
+        if ((k < 0) | (k >= nlev)).any():
+            raise ValueError(f"ICON aerosol / cloud-number coupling: kc_inv outside 0..{nlev - 1} (0-based level)")
+
+
 def icon_calc_cdnc_from_cloud_num(c, pres_sfc, pres, acdnc, cloud_num, kc_inv, eis, tune_sc_eis, *,
                                   iv_start: int = 0, iv_end: int | None = None, widths=None):
     """``calc_cdnc_from_cloud_num``: the droplet number profile from ``cloud_num``; below an
@@ -651,6 +662,7 @@ def icon_calc_cdnc_from_cloud_num(c, pres_sfc, pres, acdnc, cloud_num, kc_inv, e
     sl = slice(iv_start, iv_end)
     pres_sfc, pres, cloud_num, kc_inv, eis = (v[sl] for v in (pres_sfc, pres, cloud_num, kc_inv, eis))
     nlev = pres.shape[1]
+    _check_level_index(kc_inv, nlev)
     p_inv = jnp.take_along_axis(pres, kc_inv[:, None], axis=1)[:, 0]
     ratio = p_inv / pres_sfc
     gate = and_(kc_inv < nlev - 1, sw.cgt(ratio > c["cdnc_sigma_inv"], ratio, c["cdnc_sigma_inv"]),

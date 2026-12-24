@@ -307,6 +307,19 @@ def test_upper_limit_of_the_pressure_factor():
                 atol=1e-6, rtol=1e-3)
 
 
+def test_an_inversion_level_outside_the_column_raises():
+    """Vote D3: only where the value is known (not under jit) and only for the columns computed."""
+    def cdnc(kc, **r):
+        one = jnp.ones(2)
+        return acn.icon_calc_cdnc_from_cloud_num(C, 1.0e5 * one, 9.0e4 * jnp.ones((2, 3)), jnp.zeros((2, 3)), 2.0e8 * one,
+                                                 kc, one, 7.0, **r)
+    for kc in (-1, 3):
+        with pytest.raises(ValueError, match="kc_inv outside 0..2"):
+            cdnc(jnp.array([kc, 1]))
+        assert np.isfinite(np.asarray(cdnc(jnp.array([kc, 1]), iv_start=1))).all()
+        jax.jit(cdnc)(jnp.array([kc, 1]))
+
+
 def test_the_inversion_level_comparison_is_an_index_test():
     """Vote C13: with pressure increasing downward ``pres >= pres(kc_inv)`` is ``k >= kc_inv`` and
     ``pres >= pres_sfc`` is false (column 15 of the older fixtures holds the planted exact tie)."""
