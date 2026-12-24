@@ -200,7 +200,7 @@ r8 control; `FIRST_BANK` must be exactly 1; T7, T10, T12, the positivity argumen
 completed from its lines; evidence and handoff brought up to date. GLM on the gates at 8eedaf3abc (`vote_b_glm.out`): **SHIP**, its round-1 findings resolved. GLM on the rules (`review_a3_glm.out`): FIX, three BUG lines. T6 now says "finite operands"; T8 now
 says that the port must divide; the third was the letter `dt` used twice in the prompt (time step and temperature contrast), not in the files.
 Its RISK lines were checked: `d_m` is `REAL(wp)` (:793), the source writes `EXP(cpd_o_rd*LOG(..))`, Python reproduces the folded `c_tke`, `c_m`
-and `b_m` bit for bit, and `c_eps_var`, `l2N2` do not change inside the iteration loop (:4574-4589).
+and `b_m` bit for bit, and `c_eps_var`, `l2N2` do not change inside the iteration loop (:4574-4589). Re-check with these answers: **SHIP**.
 
 ## Evidence (stage A)
 
