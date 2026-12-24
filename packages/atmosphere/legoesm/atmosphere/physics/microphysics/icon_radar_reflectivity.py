@@ -55,8 +55,11 @@ lies in the 1e-9 kg/m^3 band, where ICON uses its other shape (vote C16).
 
 Two kinks stay hard because they do not reach Z (vote C4): ``MAX(q, 0)`` lies below the threshold,
 and near ``n = 0`` the mean mass is at its upper limit whatever ``n`` is, for every ``q_crit`` above
-1e-20 times that limit (5e-23 kg/m^3 for hail).  The mu-D relation of the rain is C1 as ICON wrote
+3e-20 times that limit (1.5e-22 kg/m^3 for hail).  The mu-D relation of the rain is C1 as ICON wrote
 it (vote C5).  The last limit of the snow N0, ``MAX(N0, 8e5)``, can never bind with ICON's constants.
+
+float32: the reverse derivative of one-moment cloud ice by temperature overflows where ice is
+present above 385 K (5e-2 kg/kg; 397 K at 1e-3), measured in job 11935555; float64 is finite to 599 K.
 
 As in ICON:
 

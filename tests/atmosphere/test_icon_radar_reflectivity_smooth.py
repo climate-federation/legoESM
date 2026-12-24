@@ -104,10 +104,10 @@ def test_the_clips_at_zero_leave_no_kink(sp):
 
 def _empty_cells(routine, dtype):
     """Cells without water (the last one at 1500 K, where the crystal number underflows), with mass but no
-    number, with number but no mass, and with negative masses."""
+    number (one at 370 K, with 1e-12 ice crystals per m3), with number but no mass, and with negative masses."""
     n = 6
     a = {k: jnp.zeros((n, 1), dtype) for k in sg.ARRAYS[routine]}
-    a.update(t=jnp.array([200.0, 250.0, sg.TM, 280.0, 310.0, 1500.0], dtype)[:, None], rho=jnp.full((n, 1), 0.8, dtype))
+    a.update(t=jnp.array([200.0, 250.0, sg.TM, 280.0, 370.0, 1500.0], dtype)[:, None], rho=jnp.full((n, 1), 0.8, dtype))
     q = jnp.array([0.0, 1e-3, 0.0, -1e-6, 3e-2, 0.0], dtype)[:, None]
     for k in a:
         if k.startswith("q_"):
