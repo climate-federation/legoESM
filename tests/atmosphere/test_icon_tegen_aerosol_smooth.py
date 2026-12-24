@@ -315,7 +315,7 @@ def test_gradients_of_the_kernels_without_switches():
 
 
 @pytest.mark.parametrize("field", HARD)
-@pytest.mark.parametrize("width", [-0.01, 1.01, float("nan"), True])
+@pytest.mark.parametrize("width", [-0.01, 1.01, float("nan"), True, False])
 def test_illegal_widths_are_refused(field, width):
     levels = jnp.ones((1, 21))
     with pytest.raises(ValueError, match=field):

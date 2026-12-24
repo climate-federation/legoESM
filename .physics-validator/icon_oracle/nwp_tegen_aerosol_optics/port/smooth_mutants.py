@@ -49,7 +49,7 @@ MUTANTS = {
                              [f"{FINITE}[tegen_nan_probe-float64]", f"{FINITE}[tegen_nan_probe-float32]"]),
     "0 for a NaN pressure": ("0.0 if width == 0 else jnp.nan", "0.0", ["test_nan_inputs_give_nan_at_the_default"]),
     "widths not checked": ('        validate_smoothing_width(f"IconTegenAerosolConfig.{name}", width)\n', "",
-                           [f"{ILLEGAL}[-0.01", f"{ILLEGAL}[nan", f"{ILLEGAL}[True"]),
+                           [f"{ILLEGAL}[-0.01", f"{ILLEGAL}[nan", f"{ILLEGAL}[True", f"{ILLEGAL}[False"]),
     "wide arcs allowed": ("if width > 1.0:", "if False:", [f"{ILLEGAL}[1.01"]),
     "another default": ("level_rel_width: float = 0.01", "level_rel_width: float = 0.02",
                         ["test_default_widths", f"{GAP}[cams_level]"]),
