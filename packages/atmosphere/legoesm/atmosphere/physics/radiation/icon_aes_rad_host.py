@@ -364,7 +364,7 @@ def cloud_profiles(cfg: IconAesRadHostConfig, qc, qi, m_air, k_cloudy: int):
 
 # ------------------------------------------------------------------ mo_rte_rrtmgp_interface.f90
 def _check_limits(name, low, high, band):
-    """Two smooth limits act one after the other: with overlapping bands the second would undo the first (vote V51)."""
+    """Two smooth limits act one after the other: with overlapping bands the second would undo the first (votes V51, V63)."""
     if band and high - low < band:
         raise ValueError(f"{name} limits {low}, {high} are closer than their smoothing bands ({band}); set the width to 0")
 
@@ -405,6 +405,7 @@ def limit_cos_zenith(cfg: IconAesRadHostConfig, cos_zenith):
     w = _switches(cfg).w["cos_zenith_width"]
     if w == 0:
         return fmax_gf10(_MU0_MIN, fmin_gf10(cos_zenith, _MU0_MAX))
+    _check_limits("cos_zenith", _MU0_MIN, _MU0_MAX, 2.0 * w)
     return max_c1(min_c1(cos_zenith, _MU0_MAX, 1.0 / w), _MU0_MIN, 1.0 / w)
 
 

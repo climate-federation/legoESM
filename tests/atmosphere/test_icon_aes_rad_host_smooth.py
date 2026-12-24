@@ -175,6 +175,23 @@ def test_gradients_of_the_whole_input_preparation_are_finite(dtype):
         assert np.any(np.asarray(g) != 0.0), name
 
 
+def test_every_output_has_the_derivative_of_every_input_that_moves_it():
+    """Input by input (vote V64): an output of the input preparation has a non-zero derivative exactly if it changes when
+    the input is raised by 0.1 %."""
+    z = sg.cp.load_case(PV / "banked", "chain_ozone4")
+    a, static = sg.cp.chain_arguments(z)
+    cfg, spec = sg.cp.config(z, WIDTHS), sg.cp.spectral(z)
+    state = {k: a.pop(k) for k in list(a) if isinstance(a[k], jax.Array) and jnp.issubdtype(a[k].dtype, jnp.floating)}
+    run = jax.jit(lambda s: jax.tree.leaves(host.icon_aes_radiation_inputs(cfg, spec, **s, **a, **static)))
+    base, links = run(state), 0
+    for name, x in state.items():
+        slope = jax.jvp(run, (state,), ({k: x if k == name else jnp.zeros_like(v) for k, v in state.items()},))[1]
+        for i, (b, m, d) in enumerate(zip(base, run(state | {name: 1.001 * x}), slope, strict=True)):
+            assert np.any(np.asarray(d) != 0.0) == np.any(np.asarray(m) != np.asarray(b)), (name, i)
+            links += bool(np.any(np.asarray(d) != 0.0))
+    assert links >= len(state)
+
+
 def test_jit_equals_eager_at_the_default():
     z = sg.cp.load_case(PV / "banked", "chain_gas_tracer")
     a, static = sg.cp.chain_arguments(z)
@@ -204,6 +221,8 @@ def test_limits_closer_than_their_bands_are_refused_at_the_default():
         with pytest.raises(ValueError, match="closer than their smoothing bands"):
             fn(DEFAULT, x, *limits)
         assert limits[0] <= float(fn(HARD, x, *limits).max()) <= limits[1]
+    with pytest.raises(ValueError, match="closer than their smoothing bands"):
+        host.limit_cos_zenith(DEFAULT._replace(cos_zenith_width=0.6), x[:, 0])
     with pytest.raises(ValueError, match="closer than their smoothing bands"):       # 2e-6 Pa - 19 fp32 epsilons < 0
         host.clamp_pressure(DEFAULT, jnp.ones((1, 20), jnp.float32), 1.0e-6, 2.0e-6)
     host.clamp_pressure(DEFAULT, jnp.ones((1, 20), jnp.float32), 3.0e-6, 6.0e-6)           # wide enough at every level: accepted
@@ -223,14 +242,15 @@ def test_widths_are_validated_and_the_step_blend_is_refused():
 
 
 def test_nan_state_surfaces_at_the_default():
-    """ICON's compiled MAX / MIN replace a NaN pressure or temperature by a table limit (operand order of
-    port/minmax_sites.txt, kept at the hard limit); the smooth default returns NaN.  A NaN cloud mass gives path 0 in
-    both (ICON's MERGE)."""
+    """ICON's compiled MAX / MIN replace a NaN pressure, temperature or ice radius by a table limit (operand order of
+    port/minmax_sites.txt, kept at the hard limit); the smooth default returns NaN (votes V58, V62).  A NaN cloud mass
+    gives path 0 in both (ICON's MERGE)."""
     nan = jnp.full((1, 1), jnp.nan)
     for fn, limit in ((lambda c: host.clamp_pressure(c, nan, *sg.PLAY), sg.PLAY[0]),
                       (lambda c: host.clamp_pressure(c, nan, 0.0, 1.0e6), 0.0),
                       (lambda c: host.clamp_temperature(c, nan, *sg.TEMP), sg.TEMP[0]),
-                      (lambda c: host.limit_cos_zenith(c, nan), 1.0)):
+                      (lambda c: host.limit_cos_zenith(c, nan), 1.0),
+                      (lambda c: sg._radii(c, reff_ice=jnp.nan)[1], sg.RADII[3])):
         assert np.isnan(fn(DEFAULT)).all()
         assert float(fn(HARD)[0, 0]) == limit
     for cfg in (DEFAULT, HARD):
