@@ -283,19 +283,22 @@ def run(gnomonic):
     stem = 'issue2976' if gnomonic == 'equiangular' else 'issue2976_ed'
     (OUT / (stem+'_results.json')).write_text(json.dumps(record, indent=2, allow_nan=False)+'\n')
     np.savez(OUT / (stem+'_maps.npz'), **maps)
-    if gnomonic == 'equiangular':
-        plot(record, maps)
 
 
-def plot(record, maps):
+def plot(datasets):
     import matplotlib
     matplotlib.use('Agg')
     import matplotlib.pyplot as plt
-    # Okabe-Ito: black, orange, sky blue, bluish green, reddish purple.
+    # Seven Okabe-Ito colours; the same arm has the same colour on both grids.
     colors = dict(zip(ARMS, ('#000000', '#E69F00', '#56B4E9', '#0072B2',
                             '#D55E00', '#009E73', '#CC79A7')))
-    fig, axes = plt.subplots(2, 4, figsize=(18, 8), constrained_layout=True)
-    for r, name in enumerate(('solid_body', 'degree_two')):
+    fig, axes = plt.subplots(4, 4, figsize=(18, 16), constrained_layout=True)
+    panels = [(record, maps, name) for record, maps in datasets
+              for name in ('solid_body', 'degree_two')]
+    fig.suptitle('Standalone wind-lift diagnostics; no production fix\n'
+                 + 'Data '+datasets[0][0]['sha'][:12]+'; job '+datasets[0][0]['job']
+                 + '; PrecisionPolicy.fp64', fontsize=13)
+    for r, (record, maps, name) in enumerate(panels):
         rows = [row for row in record['rows'] if row['field'] == name]
         for arm in ARMS:
             selected = [row for row in rows if row['arm'] == arm]
@@ -303,16 +306,17 @@ def plot(record, maps):
                               'o-', color=colors[arm], label=arm)
             axes[r, 1].loglog(RESOLUTIONS, [row['scores']['area'] for row in selected],
                               'o-', color=colors[arm], label=arm)
-        axes[r, 0].set(title=name+' corner RMS', ylabel='curl error [s⁻¹]', xlabel='C resolution')
-        axes[r, 1].set(title=name+' global area RMS', xlabel='C resolution')
-        axes[r, 0].legend(fontsize=8)
+        label = record['grid']+' '+name
+        axes[r, 0].set(title=label+' corner RMS', ylabel='curl error [s⁻¹]', xlabel='C resolution')
+        axes[r, 1].set(title=label+' global area RMS', xlabel='C resolution')
+        axes[r, 0].legend(fontsize=7)
         # Polar face, southwest 8x8 cells: same signed scale before/after.
         before = maps[f'{name}_96_before'][4, :8, :8]
         after = maps[f'{name}_96_cartesian_three'][4, :8, :8]
         bound = max(float(np.max(np.abs(before))), float(np.max(np.abs(after))))
         from matplotlib.colors import LinearSegmentedColormap
         cmap = LinearSegmentedColormap.from_list('okabe_ito_diverging', ['#0072B2', '#FFFFFF', '#D55E00'])
-        for c, data, title in ((2, before, 'before'), (3, after, 'after diagnostic only')):
+        for c, data, title in ((2, before, 'before'), (3, after, 'physical-three (unshipped)')):
             im = axes[r, c].imshow(data.T, origin='lower', cmap=cmap, vmin=-bound, vmax=bound)
             axes[r, c].set(title='C96 face 4 corner: '+title, xlabel='i cell', ylabel='j cell')
             fig.colorbar(im, ax=axes[r, c], label='signed curl error [s⁻¹]')
@@ -326,5 +330,21 @@ def test_cube_wind_lift_audit():
         run(form)
 
 
+def test_plot_cube_wind_lift_artifact():
+    """Render existing committed-probe results without repeating numerics."""
+    datasets = []
+    for stem in ('issue2976', 'issue2976_ed'):
+        record = json.loads((OUT/(stem+'_results.json')).read_text())
+        assert record['instrument_validated']
+        with np.load(OUT/(stem+'_maps.npz')) as arrays:
+            maps = {key: arrays[key] for key in arrays.files}
+        datasets.append((record, maps))
+    assert datasets[0][0]['sha'] == datasets[1][0]['sha']
+    assert datasets[0][0]['job'] == datasets[1][0]['job']
+    plot(datasets)
+    assert (OUT/'issue2976_wind_lift.png').stat().st_size > 0
+
+
 if __name__ == '__main__':
     test_cube_wind_lift_audit()
+    test_plot_cube_wind_lift_artifact()
