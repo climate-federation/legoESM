@@ -3,8 +3,8 @@
 Status: **stages A to D done** (D: adversarial review by codex and GLM, pull request): compiled oracle and banked fixtures; the JAX port
 `packages/atmosphere/legoesm/atmosphere/physics/radiation/icon_macv2sp.py`, byte-identical to compiled ICON at the
 hard limit (with glibc's math functions called back, two XLA flags, and subnormal numbers counted as zero; as shipped, with
-XLA's own functions and no flags, the largest relative difference over the whole bank is 2.8e-13, job 11937550, and
-6.4e-16 with the two flags, job 11937551; the test allows 1e-11); its smooth default with recorded gaps and gradient tests. Not wired into any model.
+XLA's own functions and no flags, the largest relative difference over the whole bank is 2.8e-13, job 11939566, and
+6.4e-16 with the two flags, job 11939567; the test allows 1e-11); its smooth default with recorded gaps and gradient tests. Not wired into any model.
 Read the section HANDOFF at the end first.
 
 The scheme is ICON's analytic anthropogenic aerosol, "MACv2-SP" (Stevens et al. 2017, GMD 10, 433-452): nine
@@ -93,7 +93,8 @@ Geometry of the tables `real`, `synthetic`, `clamp`: 36 columns, 16 levels, half
 - columns 0-8: the nine plume centres (longitude offset exactly 0 for the own plume);
 - 9-12: offset from plume 1 exactly +260 and -260 degrees and the first longitude beyond each (plume 1 wraps at
   260 degrees, the others at 180);
-- 13-16: the same at 180 degrees for plume 3; 17-18: one representable step east and west of plume 4;
+- 13-16: the same at 180 degrees for plume 3; 17-18: one representable step east and west of plume 4, 4
+  degrees north of it (vote Y22; until stage D at its centre latitude, where the widths do not matter);
 - 19-20: the poles; 21-27 random in [-180, 180); 28-35 random in [0, 360).
 - column 21: the three lowest levels lie below the orography argument; column 22: a level exactly at the
   orography; column 23: a level exactly at 15000 m; column 24: lowest level at `z = -0.0`, next at `+0.0`;
@@ -101,8 +102,8 @@ Geometry of the tables `real`, `synthetic`, `clamp`: 36 columns, 16 levels, half
 Every intended longitude offset is asserted on the realised floating-point values.
 
 Geometry of the table `switch`: 16 columns, 16 levels, surface 0 m. Column 0: centre of plume 1. Column 1: on the
-longitude of plume 4 (offset exactly 0) and 4 degrees north of it: the only column that shows on which side a zero
-offset falls (T10). Columns 2-15 lie near plume 4. Columns 2-6: lowest level at 2, 5, 20, 60, 120 m. Columns 7-10: a
+longitude of plume 4 (offset exactly 0) and 4 degrees north of it: the only kernel column that shows on which side a
+zero offset falls (T10). Columns 2-15 lie near plume 4. Columns 2-6: lowest level at 2, 5, 20, 60, 120 m. Columns 7-10: a
 level 2, 6, 60, 140 m below 15 km. Columns 11-14: lowest level 2, 5, 50, 140 m below the orography argument. Column
 15: lowest level 1 mm above sea level.
 
@@ -164,20 +165,25 @@ first three tables; `switch` has the same arrays with 16 columns, 13 NWP and 12 
 
 Other banked files: `manifest.txt` (all source shas, compiler, flags, glibc, CPU, library sha256, input-file
 sha256, harness sha256, the `prepare:` lines, sha256 of the banked `.npz`), `coverage.txt`, `abort_cases.txt`,
-`libm_sites.txt`. Size: `real.npz` 842492, `synthetic.npz` 947982, `clamp.npz` 17072, `switch.npz` 390858 bytes;
+`libm_sites.txt`. Size: `real.npz` 845005, `synthetic.npz` 951155, `clamp.npz` 17122, `switch.npz` 390858 bytes;
 2.2 MB in all.
 
 ## Results of the oracle
+
+The bank in force: `real.npz`, `synthetic.npz` and `clamp.npz` were written by job 11939560 (commit 6f45502e74, `FIRST_BANK=1`)
+after columns 17 and 18 had moved (vote Y22); they differ from the files before in these two columns only (array by array, 27, 27
+and 4 arrays), and coverage, stop cases and libm call sites did not change. Proof: job 11939562 (commit 5722d6ecc2, log
+`oracle_11939562.log`): `banked: RESULT compare BITWISE (239 arrays, 4 files)`, `RESULT aborts ALL STOPPED: 9 cases` three times,
+`ORACLE_JOB_DONE`; `banked/manifest.txt` is the manifest of that job. The NOTE lines quoted below from older logs are the same in its log.
 
 `switch.npz` was written by job 11932157 (commit 5e4daed5bd, `FIRST_BANK=1`), in which the other three files came out
 byte-identical to the bank (`cmp`). Proof that a fresh build reproduces all four: job 11932200 (commit f473eabe7a, log
 `oracle_11932200.log`): `banked: RESULT compare BITWISE (239 arrays, 4 files)`, the same line for the control build and
 the coverage build, `RESULT aborts ALL STOPPED: 9 cases` three times, `ORACLE_JOB_DONE`; coverage, stop cases and libm
-call sites unchanged. `banked/manifest.txt` is the manifest of job 11934866, which repeated that proof after
-the harness checks added in stage D. The rest of this section is stage A's record of
+call sites unchanged. Job 11934866 repeated that proof after the harness checks added in stage D. The rest of this section is stage A's record of
 the first three tables.
 
-The bank was written by job 11922773 (commit 27ea2803a0, log
+The first bank was written by job 11922773 (commit 27ea2803a0, log
 `icon_port_jobs/scope2/macv2_sp_simple_plumes/oracle_11922773.log`); the lines below are quoted from that log.
 `real.npz` and `clamp.npz` are byte-identical to the ones first written by job 11922682; `synthetic.npz` was
 regenerated after the synthetic table changed (review 3). Every later job rebuilds everything and must reproduce
@@ -267,7 +273,7 @@ callbacks, no fused multiply-add, columns independent.
 | T7 | :218-219, :582-585 | `aes_time_weight*`, 1501 dates, `aes_add_*` | `aes_doy_minus_one`: 27 | 31 December 2100 (K6) |
 | T8 | :220-223; :224-227 | as T6, T7 | none | fill values after 2016 (K1) |
 | T9 | :337-340; :483-486 | `aes_f1..f4` | `wrap`: 51 | longitudes more than one turn away |
-| T10 | :342-345; :488-491 | `aes_f1..f4` of `switch` | `width_ge`: 24, all in the table `switch` | zero widths (K4) |
+| T10 | :342-345; :488-491 | `aes_f1..f4` of `switch` | `width_ge`: 49 (24 in the table `switch`, the others through the interfaces, where the radians of a column one step beside plume 4 come back as its longitude) | zero widths (K4) |
 | T11 | :349-352; :495-498 | `aes_f1..f4` | none | |
 | T12 | :357-360 | `nwp_aod_550` | `f_order`: 24 | |
 | T13 | :503-506; :365-368 | `aes_f1..f4`, `aes_wl_*` | none | the cache test is the caller's (vote H7) |
@@ -387,6 +393,25 @@ Stage D (jobs in the throwaway tree):
 | | `depth >= TINY` for `depth > TINY` | optical-depth threshold, both variants: 2 |
 | | droplet ratio of the AES kernel without its gradient | gradient to the state, `aes`; gradient to the plume table: 2 |
 | | unchanged | none, 101 passed |
+| 11939061 (commit 62df257a23) | AES year gate on the year fraction instead of the year | no plumes up to 1850 (31 December 1850) |
+| | the AES interface hands f1, f2 on for f3, f4 | background factors |
+| | factors handed in are lost for a year up to 1850 | no plumes up to 1850 |
+| | an infinite droplet ratio cut to the limit in the default | NaN inputs |
+| | unchanged | none, 109 passed |
+
+Systematic run (jobs 11938093 to 11938102, commit d1a9a01208): 563 automatic edits of the port, one site each: comparison
+operators, `+ - * /`, signs, constants (times 1.0001, integers plus 1), neighbouring arguments or tuple elements swapped,
+conditions negated or fixed, `config` dropped from a call, hard widths as a function's default, the gradient to one argument of
+one function stopped. Each went through `compare_port.py` (hard form, bitwise) and, if it passed, through both test files. 383 were
+caught by the comparison (or crashed in it), 138 by a test, 42 by neither:
+- 22 change nothing: arguments of a symmetric function (`max_rel`, `min_rel`, the sum of the two band limits, `scale` and `width` of
+  `step_rel`, whose product counts), values behind a mask, an index 2 that JAX clamps to 1, `den + tiny` for `den - tiny` (1e-299).
+- 18 stop the gradient to longitude, latitude or wavelength and 1 the gradient to the albedo of a level without aerosol. None of
+  these had a check; `test_default_gradient_to_the_plume_table` and `test_optical_depth_threshold_is_exclusive` have it now, and all
+  19 are caught (jobs 11939061 to 11939064, commit 62df257a23).
+- 1 starts the east width at an offset of 0.001 degrees instead of 0. The bank could not show it: the two columns one step beside
+  plume 4 lay at its centre latitude, where the widths do not matter. They now lie 4 degrees north (vote Y22), and the comparison
+  catches it, `65/92 arrays` (job 11939565, commit 5722d6ecc2).
 
 ## Known failure conditions of ICON (not banked, votes D5 and F1)
 
@@ -424,7 +449,7 @@ fixture run; K6: stop case `aes_add_2100_12_31`).
   select week 1 of 1851.)
 - The port on a GPU, and its bitwise equality in single precision (gradients are tested in both precisions).
 - The port's hard form with XLA's own `exp`, `log`, `pow`, `sin`, `cos` is TESTED on the table `switch` only, to 1e-11
-  relative (`test_hard_form_with_the_shipped_math_functions`); on all four tables it was measured once (jobs 11937550, 11937551).
+  relative (`test_hard_form_with_the_shipped_math_functions`); on all four tables it was measured (jobs 11939566, 11939567).
 - Rules without a mutant (table above, "none") are shown by the bitwise run alone.
 
 ## Votes (author Claude, GLM, codex; majority)
@@ -457,7 +482,7 @@ Prompts and answers: `icon_port_jobs/scope2/macv2_sp_simple_plumes/voteA_prompt.
 H: `voteH_prompt.md`, `voteH_codex.out` (job 11922865). S and W: `voteW_prompt.md`, `voteW_codex.out` (job 11932141).
 X (test tolerances, after the tests were written): `voteX_prompt.md`, `voteX_codex.out` (job 11932897),
 `voteX_glm_prompt.md`. Y and Z (stage D): in the review prompts `reviewD1_*`, `reviewD2_*` (codex) and `glm_D1_T.md`; Y7 and
-Y8: `voteY_prompt.md`, `voteY_codex.out` (job 11935371), `voteY_glm.answer`; Y9: `voteY9_*` (job 11936224); Y10 to Y20: `voteY10_*` (job 11937549). All in `icon_port_jobs/scope2/macv2_sp_simple_plumes/`.
+Y8: `voteY_prompt.md`, `voteY_codex.out` (job 11935371), `voteY_glm.answer`; Y9: `voteY9_*` (job 11936224); Y10 to Y20: `voteY10_*` (job 11937549); Y21, Y22: `voteY21_*` (job 11939066). All in `icon_port_jobs/scope2/macv2_sp_simple_plumes/`.
 GLM through the `ask_glm` tool on 2026-12-24, vote X through the shared queue (answer: `voteX_glm.answer`).
 
 | id | question | Claude | GLM | codex | result |
@@ -519,6 +544,8 @@ GLM through the `ask_glm` tool on 2026-12-24, vote X through the shared queue (a
 | Y18 | years without plumes tried: 1850, 1849, 1700; a table of 50 years must stop at 1900: (a) keep | a | a | a | a |
 | Y19 | oracle fixtures: random columns from seed 20261223, background optics from seed 1850 with the ranges stated under Fixture design: (a) keep | a | a | a | a |
 | Y20 | ceilings over all arrays of a switch: 0.045, 0.023, 0.98, 1.0, 0.00251, and 3e-10 for the scattering moments: (a) keep | a | b (1.01 for the threshold) | a | a: the gap in the albedo cannot exceed 1, so this ceiling says nothing (as under Y8); the ramp is pinned by the continuity test |
+| Y21 | checks added after the systematic run: gradient to longitude, latitude and band limits as relative changes, tolerances of X2, columns 24-35, the 14 bands of the host; derivative of the albedo at zero aerosol exactly 1; interface with f3 = f4 = 0 against the kernel to 1e-12 (as Y11); 31 December 1850; an infinite droplet ratio: (a) accept | a | a | a | a |
+| Y22 | the 0.001-degree edit: (a) leave it, listed, (b) a fixture column that shows it | a | b (move the two columns one step beside plume 4 to 4 degrees north) | b (a column 0.0005 degrees east, 4 degrees north) | b, in GLM's form: no column is added and any shift of the threshold beyond one step shows |
 
 ## Review findings and what was measured
 
@@ -630,6 +657,19 @@ Prompts and answers: `reviewD<round>_*` and `glm_D<round>_*` in the log director
 | codex D7 4 | the rule checks of that commit were still running when the log was read | finished since: job 11937337, `1 failed, 15526 passed, 4 skipped`, the failure of `origin/main` |
 | GLM D3 (`reviewD3G_glm.answer`, commit 18b3ec1f29: SHIP) 1, 2 | an infinite height at an infinite orography; the background weight not compared in the test of the short table | neither state nor defect plausible, as GLM says; no change |
 | GLM D4 (`reviewD4G_glm.answer`, commit 274712fb35: SHIP) | no findings | - |
+| codex D8 (job 11937765, commit dd8acd5636: FIX) 1 | hard widths as the default argument of one kernel alone would pass: the tests always hand the widths over | confirmed; test of the default of every public function, with mutants |
+| codex D8 2 | the AES year gate written with the year fraction would pass: 31 December 1850 has the fraction 1851 | confirmed; date added, with a mutant |
+| codex D8 3 | the AES interface handing f1, f2 on for f3, f4 would pass | confirmed; checked through the interface, with a mutant |
+| codex D8 4 | `smooth_gaps.py` calls its hard side bitwise ICON, but it runs with XLA's math functions | confirmed; reworded (6.4e-16 from ICON) |
+| author of stage D, after D8 | rounds 4 to 8 had each found an edit of the port that no test sees | the systematic run above: 20 more found and closed |
+| GLM D5, harness, Fortran side (`reviewD5H1_glm.answer`, commit dd8acd5636: SHIP) 1, 2 | `oracle_setup` ignores a number other than 1 and 2; the stand-in `netcdf_dimlen` does not check that the file is open | true; the driver calls only 1 and 2, and the number of years returned is the caller's own; no change |
+| GLM D5, fixtures and driver (`reviewD5H2_glm.answer`, same commit: SHIP) 1 | "a few metres above sea level" for columns 2-6, one of which is at 120 m | confirmed; reworded with the rebuild of the bank |
+| GLM D5 2, 3 | no interface column lies exactly on a longitude threshold; the unused `dNovrN` buffer is not checked in one control call | the wrap is one function for kernels and interfaces, and the kernels have such columns; the control claims the optical depth only |
+| GLM D5, port (`reviewD5P_glm.answer`, same commit: SHIP) 1 | an infinite droplet ratio also becomes NaN in the default | confirmed; stated in the docstring, tested, with a mutant |
+| GLM D5, tests of the smooth form (`reviewD5T1_glm.answer`, same commit: FIX) 1 | the droplet ratio of both interfaces is outside the finite-difference checks ("4th output" of the NWP interface, `out[4]` of the AES one) | refuted by the code: `nwp_add_bc_aeropt_splumes` returns three arrays and no ratio; the AES interface returns `(aod, ssa, asy, x_cdnc, f)`, so the ratio is `out[3]`, which the state test adds and `[:4]` keeps; `out[4]` holds the geometry factors. Mutant "droplet ratio of the AES kernel without its gradient" fails two tests (job 11937466) |
+| GLM D5 T1 2 | the `floor` probe is of order 1e-6, so its tolerances cannot fail | refuted: it is 1e-6 / MAX(1e-6, 1e-6 times the ratio), of order 1; a kink at one end of that band fails it (job 11933949) |
+| GLM D5 T1 3 | the finite-gradient test differentiates the band limits, not albedo and asymmetry | refuted: `wv1, wv2` are taken out before `*optics`, so the six arguments are zf, dz, z_sfc, aod, ssa, asy |
+| GLM D5, oracle tests and compare_port.py (`reviewD5T2_glm.answer`, same commit: SHIP) 1, 2, 3 | a fifth table named in the manifest is not opened; the test file runs two of nine mutants; the year fractions compared are the driver's | the oracle job refuses a bank that is not the four tables; vote Y17; the oracle job checks on 740 dates that ICON's own year fraction selects the same weights, and this file says whose numbers they are |
 | author of stage D, before the final round | settings of the tests added since round 1 (tolerances, bounds, seeds, probe points) had no vote of all three; "bitwise" stood without its conditions in three docstrings; `tests/unit/test_param_collector.py` had not been run | votes Y10 to Y20; docstrings completed and the difference as shipped measured (2.8e-13); the collector test is under HANDOFF |
 | author of stage D | illegal widths were tested at one of the four functions that check them; the output type in float32 was not tested; nor a table with fewer years, where JAX would clamp the index | all added |
 
@@ -654,7 +694,7 @@ Prompts and answers: `reviewD<round>_*` and `glm_D<round>_*` in the log director
 
 ## Choices
 
-Stages B, C and D: every choice is in the vote tables H, S, W, X, Y (Y1 to Y20) and Z; UNASKED: none. Stage A:
+Stages B, C and D: every choice is in the vote tables H, S, W, X, Y (Y1 to Y22) and Z; UNASKED: none. Stage A:
 
 Every choice below was made while implementing the voted design and then put to the vote
 (`voteG_prompt.md`, `voteG_codex.out`, job 11922697). VOTED: D1-D11, F1-F6, G1-G7.
