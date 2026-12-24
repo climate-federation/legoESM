@@ -2,7 +2,7 @@
  "scheme": "nwp_tkesv",
  "icon_commit": "7de853356c97db40d9f57105c58e72c3bf822cb0",
  "routines": [
-  {"file": "src/atm_phy_schemes/mo_turb_tkesv.f90", "line": 343, "name": "turb_tkesv", "ported": true, "oracle_match": true, "differentiable": true, "tested": true, "note": "one time step; the arms ICON's PARAMETER switches reach; hard limit bitwise on 16 banked calls, smooth default with recorded gaps"},
+  {"file": "src/atm_phy_schemes/mo_turb_tkesv.f90", "line": 343, "name": "turb_tkesv", "ported": true, "oracle_match": true, "differentiable": true, "tested": true, "note": "one time step; the arms ICON's PARAMETER switches reach; hard limit bitwise on 16 banked calls (with glibc's exp, log, pow and fixed XLA flags, as every 'bitwise' in this file), smooth default with recorded gaps"},
   {"file": "src/atm_phy_schemes/mo_turb_tkesv.f90", "line": 2716, "name": "init_turb_tkesv", "ported": true, "oracle_match": true, "differentiable": true, "tested": true, "note": "cold start from the production-dissipation balance; hard limit bitwise on 6 banked calls"},
   {"file": "src/atm_phy_schemes/mo_turb_tkesv.f90", "line": 3459, "name": "init_light_turb_tkesv", "ported": false, "oracle_match": false, "differentiable": false, "tested": false, "note": "not applicable - dead code with ICON's compile-time settings: called only if l_inilight (mo_nwp_phy_init.f90:1749), which is .FALSE. (mo_data_tkesv.f90:104)"},
   {"file": "src/atm_phy_schemes/mo_turb_tkesv.f90", "line": 4489, "name": "stabfun_tkesv_light", "ported": true, "oracle_match": true, "differentiable": true, "tested": true, "note": "equilibrium TKE and stability functions; bitwise in direct calls and inside turb_tkesv"},

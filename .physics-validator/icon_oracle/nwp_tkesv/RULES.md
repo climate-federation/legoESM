@@ -48,6 +48,12 @@ scheme: `sat_pres_water`, `spec_humi`, `dqsatdT` (`mo_thdyn_functions.f90:94, 13
 `(ncol, level)` arrays. Structure that differs from the Fortran, none of it arithmetic: the mean-state part both routines share is one
 function (`_column`), the matrix routine works on the solved levels only, levels ICON does not write are not returned (T14).
 
+**What "bitwise" means here.** Everywhere in this file, in the module and in the tests, "the port is bitwise equal to ICON" holds under one condition: float64,
+glibc's `exp`, `log`, `pow` put into the module's three hooks, and `XLA_FLAGS='--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp'`. The module as shipped uses
+XLA's own functions and default flags. Then 95 of the 439 arrays are still bitwise (job 11937648, 4601e76fc3); the largest relative difference of an element, over all calls,
+is 2.4e-14 for the new TKE, 1.9e-14 for the diffusivities and 2.4e-12 for the new (co)variances. The tendencies differ by at most 2.2e-14 K/s, 1.2e-16 m/s2 and 4.8e-19 1/s (absolute,
+because many are 0 to round-off; without the file `edge`, which holds a column with TKE = 1e60). `rcld` in `init_aligned`, where the variance cancels, differs by up to 7.9e-13 kg/kg.
+
 Search before building (RULE 4), at origin/main 3c03e98cc0: `grep -rln -i -E 'tkesv|ttvar|qqvar|qtvar|mironov|machulskaya|sgscld|cuijpers'
 packages src/legoesm tests docs/icon_port` finds nothing, so there was no TKESV code. Pieces of it, each measured on the bank
 (`compare_port.py`, options `--mutant repo_...`):
@@ -65,7 +71,7 @@ packages src/legoesm tests docs/icon_port` finds nothing, so there was no TKESV 
 ## Switches (stage C)
 
 Every test, MAX and MIN on the model state has a C1 smooth form, the default; with the four width fields of `IconTkesvConfig` at 0
-(`ICON_TKESV_HARD_LIMIT`) the port is ICON's hard form, bitwise. Defaults: `limiter_rel_width`, `positive_part_rel_width`,
+(`ICON_TKESV_HARD_LIMIT`) the port is ICON's hard form, bitwise under the condition named under "Port". Defaults: `limiter_rel_width`, `positive_part_rel_width`,
 `comparison_rel_width` 0.01 (relative, as in the ported ICON turbdiff), `presence_width` 1e-9 kg/kg (as in the ICON microphysics ports).
 Forms, all from `core.smooth` / `icon_switches`; outside its band every one returns ICON's value exactly:
 
@@ -78,7 +84,7 @@ Forms, all from `core.smooth` / `icon_switches`; outside its band every one retu
 
 One row per switch, i.e. per call of a switch helper in the module (68). The gap is the largest `|smooth - hard|` over the levels of a column, relative
 to the column's largest `|hard|`, with only this switch smooth; columns are those of the calls `init`, `init_ri`, `init_aligned`, `step_01`,
-`step_02`, `step_30`, `sweep`, `edge` and 2304 planted ones (`planted` in `port/smooth_gaps.py`: banked columns with one input varied, for the
+`step_02`, `step_30`, `sweep`, `edge` and 2304 planted ones (`planted` in `port/smooth_gaps.py`: banked columns with one input, or a small group of inputs, varied, for the
 switches the bank does not reach inside their band; ICON itself was not run on them). Source: job 11937160, `tests/atmosphere/icon_tkesv_smooth_gaps.json`.
 
 | lines | ICON form | smooth form | width field | largest gap with this switch alone (column, output) |
@@ -412,6 +418,24 @@ Second round (`vote_h.md`, `vote_h_codex.out`, job 11935831; `vote_h_glm.out` = 
 GLM on H5: relative changes do not move an input that is 0, so `check_grads` says nothing about TKE = 0. Right: there the derivative is 0 by convention (G12), and the test over all
 columns checks that the derivatives with respect to the inputs themselves are finite.
 
+Third round, the fixed numbers of the tests that no earlier vote named (`vote_i.md`, `vote_i_codex.out`, job 11937652; `vote_i_glm.md` with the test file, `vote_i_glm.out` =
+`nwp_tkesv_voteI_1`). "Measured" is from jobs 11937530 (`margins.py`), 11937531 and 11937532 (the derivative tests with 10 and 100 times smaller bounds) at 4601e76fc3.
+
+| id | decision | votes | result |
+|---|---|---|---|
+| I1 | `check_grads` of each switch alone (order 2, both modes, eps 1e-7, values of size 1): keep atol 1e-6, rtol 1e-3 (a) / 1e-7, 1e-4 (b). Measured: all 68 pass with 1e-8, 1e-5 too | b/b/b | tightened. The bounds of the whole routines (H5) pass 10 times smaller, 2 of 4 calls fail 100 times smaller: unchanged |
+| I2 | "inside the band": weight between 1e-4 and 1 - 1e-4, or a difference above 1e-9 of the value; up to 6 points per call | a/a/a | kept |
+| I3 | exactly neutral layer: error of one-sided quotients < 0.02 at step 1e-9 and < 0.2 of the error at 1e-8 (+ 1e-6). Measured with seeds 3, 4, 5: 1.7e-4 to 6.5e-3 | a/a/a | kept; GLM: measure again if the seed changes |
+| I4 | jit against eager: rtol 1e-9 and atol 1e-12 of the largest value (a) / atol only (b). Measured: 2.1e-13 of the largest value | a/a/b | kept; codex: the rtol admits differences 1000 times larger near the largest values than the atol alone |
+| I5 | direct tests on a made-up column; at rest abs(`t_tens`) < 5e-11 K/s (a) / 1e-14 K/s (b), measured 9.5e-16. The rest as it was: budgets to 1e-9 (5e-13, 2e-11, 2e-12), variance > 1e-6 K2 (8.6e-3), qv and qc >= -1e-15 of the largest value (-1.7e-19) | b/b/b | 1e-14 |
+| I6 | seeds: `PRNGKey(0)`, `PRNGKey(1)`, `default_rng(3)`; solver test `default_rng(0)`, 40 systems of 12 unknowns, 1e-12; subprocess limit 900 s | a/a/a | kept |
+| I7 | ranges of the planted columns (`planted` in `port/smooth_gaps.py`) | a/a/a | kept; codex: several vary a group of inputs, text corrected |
+| I8 | 12 planted changes in the committed test, the 14 planted defects of the smooth form run once in a throwaway tree | a/a/a | kept |
+
+### Choices of this branch
+
+ASKED: none. VOTED: A1-A10, B1-B9, P1-P12, D1-D5, E1-E3, F1, G1-G14, H1-H7, I1-I8, all above with their three votes. UNASKED: none known.
+
 Gaps the voters named. Done: the surface TKE is seeded; one incomplete optional group (`sweep_omit2`, `init_omit2`); the
 sub-range `i_start = 4, i_end = ncol - 3` (checked in every run: inside bitwise equal to the full call, outside untouched);
 the four consistency checks (:831-869) each stop a subprocess; accelerating SSO work (column 16). Refuted: "`hdiv = 0` does
@@ -476,15 +500,22 @@ constants of the unedited source. Each variant now carries its own copy; the arr
 
 ## Evidence (stage C)
 
-Logs in the same directory. Between 1091466932 and 4dfbed0775 only tests and `smooth_gaps.py` changed; the commit after 4dfbed0775 re-wraps two import lines and
-writes this section, and the same set of jobs was submitted on it (see the final report of the stage).
+Logs in the same directory. Between 1091466932 and 4dfbed0775 only tests and `smooth_gaps.py` changed; 4601e76fc3 re-wraps two import lines of the module. The commit after it
+(this text) changes two bounds in `test_icon_tkesv_smooth.py` (votes I1, I5), notes in `nwp_tkesv.json` and this file, not the module; the same four jobs run on it (`full_c.sh`; their
+ids are the last four lines of `jobs.txt` in the log directory and in the final report of the stage).
 
 | job | commit | decisive lines |
 |---|---|---|
+| 11937383 | 4601e76fc3 | hard limit: `RESULT port-vs-oracle (hard, libm=True, mutant=None): 439/439 arrays, ALL BITWISE`, `EXIT=0` |
+| 11937384 | 4601e76fc3 | `tests/atmosphere/test_icon_tkesv_smooth.py`: `139 passed` |
+| 11937385 | 4601e76fc3 | `tests/atmosphere/test_icon_tkesv_oracle.py`: `40 passed` |
+| 11937386 | 4601e76fc3 | rule checks of the brief: `1 failed, 15528 passed, 4 skipped` (the failure named below); ruff `All checks passed!` |
+| 11937648 | 4601e76fc3 | the module as shipped (XLA's functions, default flags), hard limit: `95/439 arrays, NOT BITWISE`; sizes under "Port" |
+| 11937530-32 | 4601e76fc3 | margins of the fixed bounds (votes I): `72 passed` with 10 times smaller, `2 failed, 70 passed` with 100 times smaller derivative bounds |
 | 11937185 | 4dfbed0775 | hard limit of the module with the switches in it: `RESULT port-vs-oracle (hard, libm=True, mutant=None): 439/439 arrays, ALL BITWISE` |
 | 11937186 | 4dfbed0775 | `tests/atmosphere/test_icon_tkesv_smooth.py`: `139 passed` (10 minutes, below 8 GB) |
 | 11937187 | 4dfbed0775 | `tests/atmosphere/test_icon_tkesv_oracle.py`: `40 passed` |
-| 11937188 | 4dfbed0775 | rule checks of the brief: `1 failed, 15528 passed, 4 skipped`; the failure is `test_no_formula_reimpl[exner_potential_temperature]`, two `dcmip` files, red on main |
+| 11937188 | 4dfbed0775 | rule checks of the brief: `1 failed, 15528 passed, 4 skipped`; the failure is `test_no_canonical_formula_reimpl[exner_potential_temperature]`: `dcmip2008/inertio_gravity_3_2.py` line 72 and `dcmip2012/gravity_wave_3_1.py` lines 119, 128, 133, 169, files this branch does not touch and whose named lines are the same on origin/main fce314a316 |
 | 11937160 | 4dfbed0775 | source of `icon_tkesv_smooth_gaps.json`; byte-identical to the tables of jobs 11936212 (1091466932) and 11936089 (72b4182ee6) |
 | 11936216-18 | 1091466932 | the 25 planted changes and two repo helpers of stage B, whole bank: 27 of 27 `NOT BITWISE`, exit status 4 |
 | 11936236, 11936240, 11937138, 11937373 | 1091466932, 95e1fe8a2d, 4dfbed0775 | planted defects in a throwaway tree, each with the test that must fail: another width, a smooth form changed by 1e-3, a switch left hard, the size S with its kink, a lost derivative (of floor F, of a step), a bare SQRT at TKE = 0, a dissipation constant that jumps, an operation that differs under jit, wrong sign of the vapour flux, of the drag and of the buoyancy production, no clip of qv, shear production at rest: all 14 fail their test. The sign of the buoyancy production passed the first version of its test, which now also compares TKE |
@@ -494,10 +525,11 @@ Not done: ICON's own answer on the planted columns, single precision at the defa
 
 ## HANDOFF
 
-* Branch `feat/icon2-nwp_tkesv`. Last commit that changed the module or its tests: the one that added this text (imports re-wrapped, nothing else); before it 4dfbed0775.
+* Branch `feat/icon2-nwp_tkesv`. Last commit that changed the module: 4601e76fc3 (imports re-wrapped); last commit that changed a test: the one that added this text (two bounds
+  tightened, votes I1, I5).
 * Done: stages A, B and C. Module `turbulence/icon_tkesv.py` (smooth default, `ICON_TKESV_HARD_LIMIT`, contract, spec), `SPEC_MODULES` line after `clubb`, `port/compare_port.py`,
   `port/smooth_gaps.py`, `tests/atmosphere/test_icon_tkesv_oracle.py`, `tests/atmosphere/test_icon_tkesv_smooth.py` with `icon_tkesv_smooth_gaps.json`, routine flags in
-  `docs/icon_port/schemes/nwp_tkesv.json`. Votes A to H. Evidence above.
+  `docs/icon_port/schemes/nwp_tkesv.json`. Votes A to I. Evidence above.
 * Next: stage D, review by codex and GLM, then the pull request. Points a reviewer should look at first:
   1. the switches kept exact at the default (list under "Switches", vote G9);
   2. the size S of the stratification and the large gaps it causes in near-neutral layers;

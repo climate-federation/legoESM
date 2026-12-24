@@ -32,7 +32,7 @@ cp = sg.cp
 
 GAPS = json.loads(Path(__file__).with_name("icon_tkesv_smooth_gaps.json").read_text())
 ARMS, SITES = GAPS["arms"], GAPS["sites"]
-CHECK = {"order": 2, "eps": 1e-7, "atol": 1e-6, "rtol": 1e-3}
+CHECK = {"order": 2, "eps": 1e-7, "atol": 1e-7, "rtol": 1e-4}     # of values of size 1; 10 times smaller bounds pass too
 
 
 # ---- widths and gaps
@@ -246,7 +246,7 @@ def test_rest_state_has_no_tendency_and_loses_tke():
     out = _step(_column())
     for k in ("u_tens", "v_tens", "qv_tens", "qc_tens"):
         assert float(jnp.abs(getattr(out, k)).max()) == 0.0, k
-    assert float(jnp.abs(out.t_tens).max()) < 1e-12 * 300.0 / 60.0 * 10.0
+    assert float(jnp.abs(out.t_tens).max()) < 1e-14              # K/s; one bit of 300 K over 60 s is 9.5e-16
     assert bool((out.tke_new[:, 1:-1] < 0.5).all()) and bool((out.tke_new >= tk._TKEMIN).all())
 
 
