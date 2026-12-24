@@ -59,13 +59,13 @@ where a column was built for it:
 * ``presence_width`` = 1e-9 kg/kg: dew point up to 116 K lower than ICON's just above 1e-16 kg/kg; CAPE and CIN do not
   see it.  The dew point of the SWISS indices has the same ramp from humidity 0 up: SWISS12 34 K, SWISS00 11 K at 1e-10 kg/kg.
 
-At a partly chosen start level one parcel with the mean temperature, humidity and pressure is lifted, and CAPE, CIN and heights
-are means over the levels it starts from; where these have different CAPE below an inversion, one test of the inversion decides
-for all.  ``k_lcl`` and ``k_lfc`` are labels without a derivative; ``z_lcl`` and ``z_lfc`` carry it.
+At a partly chosen start level one parcel with the mean temperature, humidity and pressure is lifted; CAPE, CIN and heights are
+the means of its ascents from these levels (exact if it stays dry; saturated air keeps their mean theta_e).  Where these have
+different CAPE below an inversion, or where a second inversion follows a partial restart, one test decides for all.  ``k_lcl`` and ``k_lfc`` are labels without a derivative; ``z_lcl`` and ``z_lfc`` carry it.
 
-NOT SMOOTH: whether an output is missing.  -999.9 is a flag and is never mixed with a value, so an output jumps where the last
+NOT SMOOTH: whether an output is missing.  -999.9 (snowfall limit -999) is a flag and is never mixed with a value, so an output jumps where the last
 level of saturation, of free convection, near 500, 600 or 650 hPa, warm or cloudy enough disappears, where CAPE falls below 1e-8
-J/kg, the surface pressure below 850 hPa, or the humidity at 600 or 650 hPa to 0.  On the missing side the derivative is 0.
+J/kg, the surface pressure below 850 hPa, or the humidity to 0 at every level that counts as 600 or 650 hPa.  On the missing side the derivative is 0.
 Tests on heights are exact: heights are fixed fields in ICON.  Where the parcel temperature overflows (levels tens of times
 apart in pressure) ICON ignores the NaN, and so does the default; it has no derivative there.
 
@@ -443,7 +443,8 @@ def _moist_adiabat(guess, thp, p, moist, config):
     the one BEFORE the update, and the updated value is kept."""
     sw, running = _switches(config), nonzero(moist)
     if sw.diff:
-        guess = jnp.where(running, guess, _T_IDLE)           # finite derivatives on the levels that do not use the result
+        # finite derivatives on the levels that do not use the result: there thp is 0 and the slope at _T_IDLE is not
+        guess = jnp.where(running, guess, _T_IDLE)
     if sw.w["newton_rel_width"] > 0:
         running = as_weight(running, guess.dtype)
 

@@ -164,6 +164,7 @@ def test_gradient_through_every_switch(switch):
         assert np.isfinite(size).all() and (size > 0.0).all()
         # the band itself carries derivative.  Without the temperature width the snowfall limit has none: 0 / 0 on the top level
         none = np.isnan(grad_hard).any(axis=1)
+        assert not np.isinf(grad_hard).any()
         assert not none.any() or switch.startswith("wet bulb")
         assert (none | (np.linalg.norm(grad - grad_hard, axis=1) > 1e-6 * size)).all(), name
 
@@ -180,7 +181,8 @@ def test_gradient_of_the_elemental_functions(name):
     u0 = tuple(jnp.zeros_like(a) for a in args)
     check_grads(relative(fn), (u0,), order=1, modes=("fwd", "rev"), eps=1e-6, atol=1e-6, rtol=1e-6)
     grad, grad_hard = (np.stack(jax.grad(lambda u, g=g: relative(g)(u).sum())(u0)) for g in (fn, hard))
-    assert np.isfinite(grad).all() and (np.abs(grad - grad_hard).max(axis=0) > 1e-3 * np.abs(grad).max(axis=0)).all()
+    assert np.isfinite(grad).all() and np.isfinite(grad_hard).all()
+    assert (np.abs(grad - grad_hard).max(axis=0) > 1e-3 * np.abs(grad).max(axis=0)).all()
 
 
 def test_gradient_of_the_functions_without_a_switch():
@@ -413,6 +415,7 @@ def test_limits_of_the_lcl_temperature(limit):
     np.testing.assert_allclose(jnp.abs(relative(default)(u0) - relative(hard)(u0)), LCL_GAP[limit], rtol=1e-6)
     check_grads(relative(default), (u0,), order=1, modes=("fwd", "rev"), eps=1e-7, atol=1e-6, rtol=1e-6)
     grad, grad_hard = (np.stack(jax.grad(lambda u, c=c: relative(c)(u).sum())(u0)) for c in (default, hard))
+    assert np.isfinite(grad).all() and np.isfinite(grad_hard).all()
     assert (np.linalg.norm(grad - grad_hard, axis=0) > 1e-3 * np.linalg.norm(grad, axis=0)).all()
 
 
