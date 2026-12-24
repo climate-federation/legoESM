@@ -16,7 +16,8 @@ export PATH=/burg-archive/home/pg2328/.venvs/legoesm-gpu-cudampi/bin:$PATH
 export PYTHONPATH=$W/src:$W$(printf ':%s' $W/packages/*) JAX_PLATFORMS=cpu JAX_ENABLE_X64=1 PYTHONDONTWRITEBYTECODE=1
 OUT=$ROOT/${ARM}_m$M; mkdir -p "$OUT"
 DONE=$LAST; CK=
-whole() { python -m zipfile -t "$1" > /dev/null 2>&1; }   # a job killed while writing leaves a file without its end
+# a job killed while writing leaves a file that cannot be read back
+whole() { python -c 'import sys, zipfile; sys.exit(zipfile.ZipFile(sys.argv[1]).testzip() is not None)' "$1" 2> /dev/null; }
 while [ "$DONE" -gt 0 ]; do                              # newest whole checkpoint that ends a link
   CK=$(printf '%s/checkpoint_day_%04d.npz' "$OUT" "$DONE"); whole "$CK" && break; DONE=$((DONE - DAYS)); CK=
 done

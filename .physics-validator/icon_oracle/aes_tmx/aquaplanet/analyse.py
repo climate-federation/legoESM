@@ -116,24 +116,26 @@ def largest_eigenvalue(apply, shape, n=300):
 
 
 def diffusivity(nat, cfg, g, m, names):
-    """TMX's own viscosities of a state, and where its limiters act (half levels inside the column):
-    ``louis`` the Louis tail holds the mixing above the classic Smagorinsky value, ``off`` that classic value is
-    zero (Ri above Pr), ``length`` the 300 m cap on the length scale, ``floor`` the smallest viscosity (cells)."""
+    """TMX's own viscosities of a state, and where its limiters act (half levels inside the column). A limiter
+    counts as acting where ICON's unsmoothed form takes the limit: ``louis`` the Louis tail holds the mixing above
+    the classic Smagorinsky value, ``off`` that classic value is zero (Ri above Pr), ``length`` the 300 m cap on the
+    length scale, ``floor`` the smallest viscosity (cells)."""
     Tv = nat.theta_v * nat.exner
     zero = jnp.zeros_like(nat.rho[:, 0])
 
     def viscosity(cfg):
         return lane._diagnostics(nat, Tv / lane.tv_factor(nat.tracers, names), Tv, g, m, cfg, 1.0 / m.ddqz_z_half,
                                  zero, zero)[2]
-    d, classic, no_floor = (viscosity(k) for k in (cfg, cfg._replace(use_louis=False), cfg._replace(km_min=0.0)))
+    hard = cfg._replace(**tmx.ICON_TMX_HARD_LIMIT)
+    d, sharp, classic = (viscosity(k) for k in (cfg, hard, hard._replace(use_louis=False)))
     uncapped = tmx.mixing_length_sq(m.ddqz_z_half, c.g_icon * (m.z_ifc - m.z_ifc[:, -1:]), g.cell_area,
                                     cfg.smag_constant, 1.0e30)
     capped = tmx.mixing_length_sq(m.ddqz_z_half, c.g_icon * (m.z_ifc - m.z_ifc[:, -1:]), g.cell_area,
                                   cfg.smag_constant, cfg.max_turb_scale)
     inside = np.s_[:, 1:-1]
     return dict(km=d["km_ic"] / d["rho_ic"], kh=d["kh_ic"] / d["rho_ic"], km_ic=d["km_ic"], rho_ic=d["rho_ic"],
-                louis=(d["km_ic"] > 1.01 * classic["km_ic"])[inside], off=(classic["km_ic"] <= 0.0)[inside],
-                length=(uncapped > capped)[inside], floor=d["km_c"] > 1.01 * no_floor["km_c"])
+                louis=(sharp["km_ic"] > (1.0 + 1.0e-9) * classic["km_ic"])[inside], off=(classic["km_ic"] <= 0.0)[inside],
+                length=(uncapped > capped)[inside], floor=0.5 * (sharp["km_ic"][:, :-1] + sharp["km_ic"][:, 1:]) < cfg.km_min)
 
 
 # ------------------------------------------------------------------ commands
@@ -197,6 +199,15 @@ def check():
     want = 25.0 - 6.5e-3 * float(m.z_mc[11, 20] - m.z_mc[11, 21])
     good.append(report("range, planted", abs(y["tmx_A_max"] - want) < 1e-9 and (y["tmx_A_cell"], y["tmx_A_level"]) == (11, 20)
                        and y["tmx_A_count"][0] == 1, f"{y['tmx_A_max']:.4f} K, by hand {want:.4f} K"))
+    # where TMX's limiters act: wind growing with height, warm air above in the south and below in the north
+    south, z = np.asarray(g.cell_lat)[:, None] < 0, np.asarray(m.z_mc)
+    sheared = nat._replace(vn=vn * z[0] / H, theta_v=nat.theta_v * jnp.where(south, 1.0 + 1.0e-5 * z, 1.0 - 1.0e-5 * z))
+    d = diffusivity(sheared, tmx.IconTmxConfig(), g, m, names)
+    low = np.abs(np.asarray(g.cell_lat)) < np.radians(60.0)
+    for k in ("louis", "off", "floor"):
+        hit = np.asarray(d[k])[low]
+        good.append(report(f"limiter {k}", (hit == south[low]).all(), f"acts at {hit[south[low, 0]].mean():.3f} of the stable points, "
+                           f"{hit[~south[low, 0]].mean():.3f} of the unstable ones, by hand 1 and 0"))
     print("CHECK", "PASS" if all(good) else "FAIL")
     return all(good)
 
