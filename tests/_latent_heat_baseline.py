@@ -295,7 +295,7 @@ ORACLE_REASONS: dict[str, set[str]] = {
         'reference energy definition',
     },
     'scripts/plot/plot_les_positivity_water_budget.py': {
-        'diagnostic conversion',
+        'reference energy definition',
     },
     'scripts/plot/plot_rf02_inversion_flux_probe.py': {
         'diagnostic conversion',
@@ -337,10 +337,10 @@ ORACLE_REASONS: dict[str, set[str]] = {
         'diagnostic conversion',
     },
     'scripts/validate/mpas_pressure_filter_budget.py': {
-        'diagnostic conversion',
+        'reference energy definition',
     },
     'scripts/validate/tiedtke_water_budget.py': {
-        'diagnostic conversion',
+        'reference energy definition',
     },
 }
 
