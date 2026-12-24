@@ -248,7 +248,10 @@ def _land_flux_inputs(scheme, state, mesh, coord):
     from types import SimpleNamespace
     zeros = jnp.zeros_like(state.T.data)
     state = state._replace(tracers=dict(state.tracers, q_c=zeros, q_i=zeros))
-    mesh = mesh._replace(subgrid_topo_filt_stddev=zeros[:, 0])
+    from legoesm.grids.topography import SSOFields
+    from legoesm.grids.voronoi import SSO_PAD_FILL
+    flat = SSOFields(*(jnp.full_like(zeros[:, 0], x) for x in SSO_PAD_FILL))
+    mesh = mesh._replace(subgrid_topo_filt_stddev=zeros[:, 0], sso=flat)
     return state, mesh, SimpleNamespace(rad_heating=zeros)
 
 
