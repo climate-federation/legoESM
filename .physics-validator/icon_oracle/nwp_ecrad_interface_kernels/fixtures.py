@@ -8,8 +8,10 @@ band tables (ICON's own DATA statements, read back from the compiled oracle, or 
 the greenhouse-gas file values, the droplet number, the effective radii of ``mo_reff_main``.
 
 ``CASES`` is a list of ``(name, kernels, make, settings)``; ``make(defaults)`` returns the
-input dict.  The same dict feeds the compiled oracle (run_oracle.py) and, later, the port.
+input dict.  The same dict feeds the compiled oracle (run_oracle.py) and the port (port/compare_port.py).
 """
+import math
+
 import numpy as np
 
 NCOL, NLEV, NLW, NSW = 12, 16, 16, 14          # vote F2; 16 LW + 14 SW bands = RRTMG (ICON's default gas model)
@@ -219,8 +221,101 @@ def design_edge_tegen(fx, rng, d):
     fx["scal"][NLW + 2, :, 1] = 0.0                           # SW band 3 scatters nothing
 
 
+# --- cases inside the RULE 5 smoothing bands (vote C1-D17): one column per switch site ---
+BAND_OWN_SITES = ("clc_min", "liq_max", "liq_min", "ice_max", "ice_min", "direct_total", "eps_floor", "pres_frac",
+                  "ccmax", "clc_floor", "alpha", "cap_one", "cap_total")
+BAND_EXT_SITES = ("liq_max", "liq_min", "ice_max", "ice_min", "check_input")
+BAND_GEN_SITES = ("snow_qcrit", "rain_qcrit", "graupel_qcrit")
+RD = 287.04                                    # mo_physical_constants rd (only to place the radii)
+
+
+def sweep(k):
+    """Offsets inside (0, 1), one per level."""
+    return (np.arange(k) + 0.5) / k
+
+
+def band_base(fx):
+    """A state with no cell inside a smoothing band: cloud cover 0.5 aloft, liquid 10 um, ice 50 um, low clouds
+    without ties, all sunlight direct (diffuse fraction 0, so the 3-D correction shows bit by bit)."""
+    n, k = fx["ncol"], fx["nlev"]
+    fx["pres"][:, -6:] = [60000.0, 70000.0, 80000.0, 85000.0, 92000.0, 100000.0]
+    fx["pres"][:, :-6] = np.linspace(100.0, 50000.0, k - 6)
+    fx["temp"][:] = np.linspace(210.0, 288.0, k)
+    fx["pres_ifc"][:] = ifc_from_full(fx["pres"])
+    fx["clc"][:] = 0.5
+    fx["clc"][:, -6:] = [0.1, 0.1, 0.6, 0.2, 0.45, 0.3]
+    fx["acdnc"][:] = 1.0e8
+    fx["land"][:] = 0.0
+    fx["q"][:] = 1e-6
+    fx["reff"][:] = [10e-6, 50e-6, 1e-3, 1e-3, 1e-3]
+    fx["flx"][:, :, 8] = fx["flx"][:, :, 0]
+    fx["band"][:, :, 1] = fx["band"][:, :, 0]
+
+
+def set_own_radii(fx, d, liq, ice_um):
+    """Cloud water and ice that give ICON's own formulas these radii ([m], [um]), at the cell's cloud cover."""
+    x = liq / (d["fact_reffc"] * 1.077)                       # maritime breadth parameter
+    per_wc = fx["clc"] * fx["temp"] * RD / (1000.0 * fx["pres"])
+    iwc = np.array([math.pow(float(v) / 83.8, 1.0 / 0.216) for v in ice_um.ravel()]).reshape(ice_um.shape)
+    fx["q"][:, :, 0] = x * x * x * fx["acdnc"] * 1e-6 * per_wc
+    fx["q"][:, :, 1] = iwc * per_wc
+
+
+def design_bands_own(fx, rng, d):
+    n, k = fx["ncol"], fx["nlev"]
+    band_base(fx)
+    col, s = {c: i for i, c in enumerate(BAND_OWN_SITES)}, sweep(k)
+    liq, ice_um = np.full((n, k), 10e-6), np.full((n, k), 50.0)
+    fx["clc"][:col["pres_frac"], -6:] = rng.uniform(0.15, 0.95, (col["pres_frac"], 6))   # columns of other kernels' sites
+    fx["clc"][col["clc_min"]] = d["clc_min"] * (1.0 + 0.02 * s)
+    liq[col["liq_max"]] = 32e-6 * (0.992 + 0.016 * s)
+    liq[col["liq_min"]] = 2e-6 * (0.992 + 0.016 * s)
+    ice_um[col["ice_max"]] = 99.0 * (0.992 + 0.016 * s)
+    ice_um[col["ice_min"]] = 4.0 * (0.992 + 0.016 * s)
+    # surface band fluxes: direct / total = 0.995; NIR transmissivity 1.002 EPSILON (band 14 alone, weight 0.8125)
+    fx["band"][:, col["direct_total"], 1] = 0.995 * fx["band"][:, col["direct_total"], 0]
+    i = col["eps_floor"]
+    fx["band"][:, i, :] = 0.0
+    fx["band"][13, i, 0] = 1.002 * np.finfo(float).eps * fx["cosmu0"][i] / 0.8125
+    fx["band"][13, i, 1] = 0.5 * fx["band"][13, i, 0]
+    # low clouds (levels of pres / pres(nlev) = 0.6, 0.7, 0.8, 0.85, 0.92, 1)
+    i = col["pres_frac"]
+    fx["pres"][i, -5] = 75600.0
+    fx["clc"][i, -6:] = [0.1, 0.6, 0.3, 0.2, 0.45, 0.3]
+    fx["clc"][col["ccmax"], -6:] = [0.1, 0.1, 0.605, 0.6, 0.45, 0.3]
+    fx["clc"][col["clc_floor"]] = 0.0
+    fx["clc"][col["clc_floor"], -2:] = [0.4e-20, 1.002e-20]
+    i, p, t = col["alpha"], fx["pres"][col["alpha"]], fx["temp"][col["alpha"]]
+    dz = (p[-3] - p[-4]) / (p[-4] + p[-3]) * (t[-4] + t[-3]) * RD / 9.80665
+    fx["clc"][i, -4:] = [0.6 * 1.002 * math.exp(-dz / 2000.0), 0.6, 0.2, 0.3]
+    for c in ("cap_one", "cap_total"):                         # overcast low cloud: the correction itself is 0
+        fx["clc"][col[c], -6:] = 1.0
+    fx["band"][:, col["cap_one"], 1] = 0.005 * fx["band"][:, col["cap_one"], 0]
+    fx["flx"][col["cap_total"], :, 8] = 0.005 * fx["flx"][col["cap_total"], :, 0]
+    set_own_radii(fx, d, liq, ice_um)
+
+
+def design_bands_external(fx, rng, d):
+    band_base(fx)
+    col, s = {c: i for i, c in enumerate(BAND_EXT_SITES)}, sweep(fx["nlev"])
+    r = fx["reff"]
+    r[col["liq_max"], :, 0] = 32e-6 * (0.992 + 0.016 * s)
+    r[col["liq_min"], :, 0] = 2e-6 * (0.992 + 0.016 * s)
+    r[col["ice_max"], :, 1] = 99e-6 * (0.992 + 0.016 * s)
+    r[col["ice_min"], :, 1] = 5e-6 * (0.992 + 0.016 * s)
+    fx["clc"][col["check_input"]] = 0.988 + 0.016 * s         # below, inside and above the band (0.99, 1)
+
+
+def design_bands_general(fx, rng, d):
+    band_base(fx)
+    s = sweep(fx["nlev"])
+    for i, tracer in enumerate((3, 2, 4)):                    # qs, qr, qg, each alone in its column
+        fx["q"][i, :, tracer] = QCRIT_RAD * (1.0 + 0.02 * s)
+
+
 DESIGNS = dict(reff_ties=design_reff_ties, thresholds=design_thresholds, edge_acdnc=design_edge_acdnc,
-               edge_tegen=design_edge_tegen)
+               edge_tegen=design_edge_tegen, bands_own=design_bands_own, bands_external=design_bands_external,
+               bands_general=design_bands_general)
 
 COSMU0_TIES = [-0.2, 0.0, 1e-12, 0.05, np.nextafter(0.05, 1.0), 0.1, 0.3, 0.5, 0.7, 0.9, 1.0, 0.8]
 _GAS = ("h2o", "co2", "ch4", "n2o", "o3", "o2", "cfc11", "cfc12")     # order of the irad vector
@@ -261,4 +356,11 @@ CASES = [
     ("gas_invalid", ("gas",), dict(seed=17, n=4), {f"irad_{g}": 99 for g in _GAS}),
     ("edge_acdnc_zero", ("clouds",), dict(seed=18, n=4, design="edge_acdnc"), dict()),
     ("edge_tegen_zero", ("tegen",), dict(seed=19, n=4, synthetic_tables=True, design="edge_tegen"), dict()),
+    # inside the smoothing bands of the port's default (vote C1-D17); column names BAND_*_SITES
+    ("bands_own", ("clouds", "store_fluxes", "add_3d"),
+     dict(seed=21, n=len(BAND_OWN_SITES), design="bands_own", cosmu0=[0.6] * len(BAND_OWN_SITES)), dict()),
+    ("bands_external", ("clouds",), dict(seed=22, n=len(BAND_EXT_SITES), design="bands_external"),
+     dict(icpl_reff=1, ecrad_check_input=1)),
+    ("bands_general", ("clouds",), dict(seed=23, n=len(BAND_GEN_SITES), design="bands_general"),
+     dict(use_general_cloud_optics=1, icpl_reff=2, hyd=(IQC, IQI, IQS, IQR, IQG), iqg_present=1)),
 ]
