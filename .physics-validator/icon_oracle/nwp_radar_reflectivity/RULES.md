@@ -217,7 +217,8 @@ Branch `feat/icon2-nwp_radar_reflectivity`; job tree `/burg-archive/glab/users/p
 `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/nwp_radar_reflectivity/`.
 
 Done: stage A. The bank comes from job 11932444; a later job that compares itself with the committed bank is quoted here:
-@VERIFY@
+job 11932524 on d2761b9178: `compare fix_oracle vs fixtures: 81/81 output arrays bitwise equal -> BITWISE`, `banked manifest: fixture hashes,
+ICON files and oracle library sha256 agree with this run`, `0 of 5 banked listings differ from this run`, `ORACLE_JOB_DONE`.
 
 Next: stage B, the hard-form port.
 1. Where: `packages/atmosphere/legoesm/atmosphere/physics/microphysics/` (both routines read the constants of the ICON schemes there).
