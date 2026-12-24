@@ -60,7 +60,7 @@ build() {  # build <name> <source variant> <flags>
   for s in $ORDER; do $FC $flags -fPIC -cpp -J"$O/mod" -c "$OUT/src/$s" -o "${s%.*}.o"; done
   $FC $flags -fPIC -cpp -J"$O/mod" -c "$PV/stubs.f90" -o stubs.o
   $FC $flags -fPIC -cpp -ffree-line-length-none -J"$O/mod" -c "$OUT/src/$V/mo_turb_tkesv.f90" -o mo_turb_tkesv.o
-  $FC $flags -fPIC -cpp -ffree-line-length-none -J"$O/mod" -I"$OUT/src" -c "$PV/oracle_wrapper.f90" -o oracle_wrapper.o
+  $FC $flags -fPIC -cpp -ffree-line-length-none -J"$O/mod" -I"$OUT/src/$V" -c "$PV/oracle_wrapper.f90" -o oracle_wrapper.o
   $FC -shared -Wl,-Bsymbolic $flags -o "$O/liboracle.so" ./*.o
   cd "$OUT"
   echo "built $1: $(sha256sum "$O/liboracle.so" | cut -c1-16)  source=$V flags='$flags'"

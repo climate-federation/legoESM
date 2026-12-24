@@ -10,7 +10,8 @@ Every edit replaces one exact, asserted line (line numbers stay ICON's):
   instr/   oracle/ with MAX / MIN / MERGE of the reached routines called through counting
            functions that return the same intrinsic, and two inserted calls that copy local
            arrays out.  sites.json lists every numbered call.
-  tkesv_local_const.inc  lines 791-799 (PARAMETERs local to turb_tkesv), byte for byte.
+Each directory also gets tkesv_local_const.inc: its lines 791-799 (PARAMETERs local to
+turb_tkesv), which the wrapper compiles only to report their values.
 """
 import json
 import re
@@ -96,11 +97,11 @@ def main():
     for d, lines in (("oracle", base), ("lit", lit), ("instr", ins)):
         (out / d).mkdir(parents=True, exist_ok=True)
         (out / d / "mo_turb_tkesv.f90").write_text("\n".join(lines) + "\n")
+        (out / d / "tkesv_local_const.inc").write_text("\n".join(lines[LOCAL_CONST[0] - 1:LOCAL_CONST[1]]) + "\n")
         moved = [i + 1 for i, (a, b) in enumerate(zip(src, lines)) if a != b]
         print(f"RESULT prepare {d}: {len(moved)} of {len(src)} lines differ from ICON" + (
             f" ({moved})" if len(moved) < 5 else ""))
     (out / "sites.json").write_text(json.dumps(sites, indent=0))
-    (out / "tkesv_local_const.inc").write_text("\n".join(src[LOCAL_CONST[0] - 1:LOCAL_CONST[1]]) + "\n")
     print(f"RESULT prepare sites: {len(sites)} MAX / MIN / MERGE calls numbered")
 
 
