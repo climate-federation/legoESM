@@ -14,10 +14,14 @@ from legoesm import constants
 from legoesm.atmosphere.physics.microphysics.config import SundqvistConfig
 from legoesm.atmosphere.physics.microphysics.output import HydrometeorState
 from legoesm.atmosphere.physics.microphysics.sundqvist import (
+    diagnose_sundqvist_process_rates,
     gfs_area_weight,
     liquid_fraction,
     split_condensate,
     sundqvist_microphysics,
+)
+from legoesm.atmosphere.physics.ml_parameterization import (
+    apply_predicted_sundqvist_rain_survival_fraction,
 )
 
 jax.config.update("jax_enable_x64", True)
@@ -165,6 +169,31 @@ def test_lanes_without_q_i_keep_all_condensate_in_q_c():
     assert float(jnp.max(jnp.abs(out.dq_i_dt))) == 0.0
 
 
+@pytest.mark.parametrize("dq_prev", [0.0, 2e-6])
+def test_lanes_without_q_i_close_moist_enthalpy(dq_prev):
+    """RULE 0: condensate stored as liquid keeps no fusion heat, so
+    c_pd T + L_v q_v changes only by the L_f of the snow that leaves."""
+    T, q_v, hyd, p_full, p_half, rho, dz = _cold_columns()
+    dt, dp = 300.0, p_half[:, 1:] - p_half[:, :-1]
+    prev = {"zc_T_prev": T, "zc_q_v_prev": q_v - dq_prev, "zc_p_s_prev": p_half[:, -1]}
+    args = (T, q_v, hyd, p_full, p_half, rho, dz, dt)
+    ice = diagnose_sundqvist_process_rates(
+        *args, cell_area=1.0e10, prev_state=prev).ice_condensation
+    out = sundqvist_microphysics(*args, cell_area=1.0e10, prev_state=prev)
+    H0 = _H(T, q_v, 0.0, dp)
+    H1 = _H(T + out.dT_dt * dt, q_v + out.dq_v_dt * dt, 0.0, dp)
+    resid = H1 - H0 - constants.L_f * out.precip_frozen * dt
+    assert float(jnp.max(jnp.abs(resid) / H0)) <= 1e-13
+    if dq_prev:
+        assert float(jnp.max(ice)) > 0.0        # ice deposition was exercised
+        ml = apply_predicted_sundqvist_rain_survival_fraction(
+            jnp.full((T.shape[0],), 0.5), T=T, q_v=q_v, hydrometeors=hyd, p_full=p_full,
+            p_half=p_half, rho=rho, dz=dz, dt=dt, config=SundqvistConfig(),
+            carries_q_i=False, cell_area=1.0e10, prev_state=prev)
+        H_ml = _H(T + ml.dT_dt * dt, q_v + ml.dq_v_dt * dt, 0.0, dp)
+        assert float(jnp.max(jnp.abs(H_ml - H0) / H0)) <= 1e-13
+
+
 def test_lane_kwargs_carry_the_grid_area_per_column():
     from legoesm.atmosphere.physics.microphysics.integration import sundqvist_lane_kwargs
 
@@ -201,10 +230,8 @@ def test_split_reads_the_end_of_step_temperature(monkeypatch):
     out = sq.sundqvist_microphysics(*args, cell_area=1.0e10, carries_q_i=True,
                                     prev_state=prev)
     assert float(jnp.max(jnp.abs(out.dq_i_dt))) > 0.0      # the split ran
-    # q_i = 0 in: the no-q_i call has the same gscond + precpd and no re-split
-    whole = sq.sundqvist_microphysics(*args, cell_area=1.0e10, carries_q_i=False,
-                                      prev_state=prev)
-    end_T = T + whole.dT_dt * dt
+    end_T = sq._sundqvist_step(T, q_v, hyd, p_full, p_half, dt, sq.SundqvistConfig(),
+                               1.0e10, True, prev)[1].T
     np.testing.assert_allclose(np.asarray(seen["T"]), np.asarray(end_T),
                                rtol=1e-13, atol=0.0)
 
