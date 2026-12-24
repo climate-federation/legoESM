@@ -1,0 +1,204 @@
+"""ICON's stochastic closure for deep convection (Plant-Craig cloud ensemble as a birth-death process).
+
+ORACLE.  ICON release-2026.10-public (7de853356c), compiled with gfortran 10.2 ``-O0 -ffp-contract=off``
+(``.physics-validator/icon_oracle/nwp_stoch_deep_sde``): ``src/atm_phy_schemes/mo_stoch_deep.f90``
+``deep_stoch_sde``, the MINSTD generator of ``src/atm_phy_schemes/cloud_random_numbers.f90`` and the two
+Poisson routines of ``src/shared/mo_random_util.f90``.  Line numbers below are in those files.  T1 to T15 and
+G1 to G5 are the translation rules and guards of ``RULES.md`` in that directory.
+
+WHAT IT DOES.  The bulk closure gives one deep cloud-base mass flux per cell.  This scheme replaces it by the flux
+of a random ensemble of clouds, of which two numbers per cell are carried from step to step: the cloud
+number per m2 and the ensemble mass flux.  In every step
+
+* the number of new clouds is a Poisson draw with mean (bulk flux * area) / (m0 * tau) * dt, the number of dying clouds
+  one with mean (clouds in the cell) / tau * dt; m0 = 2e7 kg/s, tau = 2700 s;
+* every new cloud adds an exponentially distributed mass flux with mean m0, every dying cloud removes one with
+  the mean flux per cloud of the ensemble.
+
+Cells that are not deep keep their ensemble unchanged (apart from the clips), although ICON's comment promises a decay.
+
+HARD FORM ONLY.  This is ICON's arithmetic and evaluation order, bitwise equal to the compiled routines on
+the banked fixtures when ``exp`` / ``log`` are glibc's and XLA runs with
+``--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp``.  The counts are constants for the gradient.
+
+RANDOM NUMBERS.  The scheme takes its uniform numbers ``u`` in [0, 1) as an input array, ``u[..., k - 1]`` = ICON's
+``rn_u(k)``: k = 1 decides the births, k = 50 the deaths, k = 101, 102, ... are the mass fluxes of the new clouds, then of the
+dying ones.  ICON's own stream for an integer seed per cell is
+``icon_minstd_uniform(icon_minstd_state(seed))[1]``; any other source of uniform numbers can be used.
+
+DOUBLE PRECISION.  The generator needs integers up to 1e14 and the Poisson table starts at exp(-300), so both, and
+the scheme, compute in float64 and refuse to run without ``jax_enable_x64``.
+"""
+from __future__ import annotations
+
+from typing import NamedTuple
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+from legoesm.atmosphere.physics.microphysics.icon_switches import fmax_gf10
+from legoesm.core.smooth import smooth_round
+
+_exp = jnp.exp   # hooks: the oracle comparison swaps in glibc exp / log (XLA's are not glibc's)
+_log = jnp.log
+
+# --- MINSTD generator (cloud_random_numbers.f90:67-74, :142) ---
+N_STREAMS = 5120                       # NMaxStreams0, the longest sequence of one seed
+_MINSTD_A0 = 16807.0
+_MINSTD_A = 48271.0
+_MINSTD_M = 2147483647.0               # 2**31 - 1
+_MINSTD_SCALE = 1.0 / _MINSTD_M        # ICON multiplies by this stored reciprocal
+_STREAM_POLY = (0.05, 0.005)           # spreads the streams: 1 - 0.05 j + 0.005 j**2
+# --- Poisson draw (mo_random_util.f90:219, :244, :272) ---
+_TABLE_FACTOR = 20.0                   # ICON's table has INT(20 (mean + 1)) elements, a 4-byte integer
+_TABLE_MAX = 2.0 ** 31
+_LOG_P_START = -300.0                  # the table starts at the first count with log(probability) >= -300
+_P_END = 1.0e-16                       # and ends behind the maximum where the probability is below this
+# --- ensemble (mo_stoch_deep.f90) ---
+_K_BIRTHS, _K_DEATHS, _K_FLUX = 1, 50, 100   # Fortran indices: rn_u(1), rn_u(50), fluxes from rn_u(101) (:170-178)
+_CAP_OFFSET = 50.0                     # [-] idx*.5 of the cap (:215-216)
+_ONE_CLOUD = float(np.float32(0.9))    # [-] "0.9 clouds"; ICON's .9 is a single-precision literal (:113, :191)
+_CLOUDS_MIN = 1.0e-10                  # [-] floor of the cloud number in the mean flux per cloud (:141)
+_CLOUDS_DIAG_MIN = 0.1                 # [-] smaller diagnosed cloud numbers are set to 0 (:267)
+_DEEP = 1                              # ktype of deep convection
+
+
+class IconStochDeepConfig(NamedTuple):
+    """The two constants of the closure (mo_cuparameters.f90:1499-1500)."""
+
+    mean_cloud_mass_flux: float = 2.0e7    # [kg/s] mean mass flux of a new cloud (deep_mean_mf)
+    mean_cloud_lifetime_s: float = 2700.0  # [s] mean cloud lifetime (deep_mean_tau)
+
+
+class IconStochDeepOutput(NamedTuple):
+    """New state, the two results, and ICON's extra diagnostics (extra_3d)."""
+
+    cloud_number: jax.Array       # [1/m2] new state (pclnum_d)
+    cloud_mass_flux: jax.Array    # [kg/m2/s] new state (pclmf_d)
+    mass_flux: jax.Array          # [kg/m2/s] perturbed cloud-base mass flux (mfp); 0 where not deep (undefined in ICON)
+    cell_clouds: jax.Array        # [-] clouds in the cell (clnum), 0 below 0.1; 0 where not deep (undefined in ICON)
+    birth_mean: jax.Array         # [-] expected births in the step
+    births: jax.Array             # [-] drawn births after the cap
+    deaths: jax.Array             # [-] drawn deaths after the cap
+    mass_flux_born: jax.Array     # [kg/m2/s] added by the new clouds
+    mass_flux_died: jax.Array     # [kg/m2/s] removed by the dying clouds, before the clips
+    mean_flux_per_cloud: jax.Array  # [kg/s] mean mass flux per cloud of the ensemble that is dying
+    death_mean: jax.Array         # [-] expected deaths in the step
+
+
+def _require_x64(name):
+    if not jax.config.read("jax_enable_x64"):
+        raise ValueError(f"{name} computes in float64 and needs jax_enable_x64")
+
+
+def icon_minstd_state(seed, n_streams: int = N_STREAMS):
+    """``initialize`` (:110) with ``IRngMinstdVector``: state ``[..., n_streams]`` for integer seeds ``[...]`` (T1, T3)."""
+    _require_x64("icon_minstd_state")
+    if not 1 <= n_streams <= N_STREAMS:
+        raise ValueError(f"n_streams must be in 1..{N_STREAMS}, got {n_streams}")
+    j = np.arange(1.0, n_streams + 1.0)
+    poly = 1.0 - j * _STREAM_POLY[0] + j * j * _STREAM_POLY[1]
+    r = jnp.abs(jnp.asarray(seed, jnp.float64))[..., None]
+    s0 = smooth_round(jnp.fmod(j * r * poly * _MINSTD_A0, _MINSTD_M), 0)      # NINT
+    return jnp.fmod(s0 * _MINSTD_A, _MINSTD_M)
+
+
+def icon_minstd_uniform(state, n: int | None = None, mask=True):
+    """``uniform_distribution_1d`` (:167): ``(state, u)`` with the next number of the first ``n`` streams (T2, T3).
+
+    ``mask`` False (one block of ``uniform_distribution_2d_masked``): the state is kept and ``u`` is NaN."""
+    head = state[..., :n]
+    new = jnp.where(mask, jnp.fmod(head * _MINSTD_A, _MINSTD_M), head)
+    return jnp.concatenate([new, state[..., head.shape[-1]:]], -1), jnp.where(mask, new * _MINSTD_SCALE, jnp.nan)
+
+
+def icon_minstd_uniform_2d(state, n: int, n_blocks: int, mask=None):
+    """``uniform_distribution_2d`` / ``_2d_masked`` (:197, :231): ``(state, u)``, ``u[..., n, n_blocks]`` filled block by block."""
+    mask = jnp.ones(n_blocks, bool) if mask is None else jnp.asarray(mask, bool)
+    state, u = jax.lax.scan(lambda s, m: icon_minstd_uniform(s, n, m), state, mask, length=n_blocks)
+    return state, jnp.moveaxis(u, 0, -1)
+
+
+def _poisson_one(mean, u):
+    """One draw.  ICON builds the table of the distribution function and bisects it; it never decreases, so walking up to
+    the first element above ``u`` gives the same count without a table."""
+    i, log_p = jax.lax.while_loop(                                            # T4, T5: 0 steps for mean <= 300
+        lambda c: c[1] < _LOG_P_START, lambda c: (c[0] + 1.0, _log(mean / (c[0] + 1.0)) + c[1]), (0.0, -mean))
+
+    def step(c):
+        i, p, limit, _ = c
+        p_next, limit = p * mean / (i + 1.0), limit + p                       # T6
+        stop = (u < limit) | ((p_next < p) & (p_next < _P_END))               # T7
+        return jnp.where(stop, i, i + 1.0), p_next, limit, stop
+
+    return jax.lax.while_loop(lambda c: ~c[3], step, (i, _exp(log_p), 0.0, False))[0]
+
+
+def icon_poisson(mean, u):
+    """``poisson_distr`` (:199, :310): Poisson-distributed counts (as float64) for uniform numbers ``u``.
+
+    NaN where ICON's table size is undefined: a mean that is not finite, below -0.95 or above 1.07e8 (G1).  Constant for the
+    gradient."""
+    _require_x64("icon_poisson")
+    mean, u = (jax.lax.stop_gradient(jnp.asarray(x, jnp.float64)) for x in (mean, u))
+    size = _TABLE_FACTOR * (mean + 1.0)
+    valid = (size >= 1.0) & (size < _TABLE_MAX)
+    return jnp.where(valid, jnp.vectorize(_poisson_one)(jnp.where(valid, mean, 0.0), u), jnp.nan)
+
+
+def icon_deep_stoch_sde(mass_flux_bulk, ktype, cell_area, cloud_number, cloud_mass_flux, u, dt,
+                        config: IconStochDeepConfig = IconStochDeepConfig()) -> IconStochDeepOutput:
+    """``deep_stoch_sde`` (:48): one step of the cloud ensemble.
+
+    ``mass_flux_bulk`` [kg/m2/s] cloud-base mass flux of the bulk closure, ``ktype`` convection type (1 = deep), ``cell_area``
+    [m2], ``cloud_number`` [1/m2] and ``cloud_mass_flux`` [kg/m2/s] the state, all ``[...]``; ``u[..., K]`` uniform numbers, K = 5120 in
+    ICON; births and deaths are reduced to K - 100 clouds in all (T11).  ``dt`` [s].  Fluxes are positive upward."""
+    _require_x64("icon_deep_stoch_sde")
+    n_u = u.shape[-1]
+    if n_u <= _K_FLUX:
+        raise ValueError(f"u needs more than {_K_FLUX} numbers per cell, got {n_u}")
+    dtype = jnp.result_type(cloud_number)
+    mfb, area, number, flux, u = (jnp.asarray(x, jnp.float64) for x in (mass_flux_bulk, cell_area, cloud_number, cloud_mass_flux, u))
+    mean_mf, tau = config.mean_cloud_mass_flux, config.mean_cloud_lifetime_s
+    deep = jnp.asarray(ktype) == _DEEP
+    rdxy = 1.0 / area
+    eps = rdxy * _ONE_CLOUD                                                                   # T9
+
+    # rates; without clouds the deaths are drawn from the ensemble the bulk flux would have (:109-146; T8, T10)
+    empty = (number < eps) & (flux == 0.0)
+    n_ens, f_ens = jnp.where(empty, mfb / mean_mf, number), jnp.where(empty, mfb, flux)
+    mean_m = jnp.where(deep, f_ens * area / fmax_gf10(n_ens * area, _CLOUDS_MIN), 0.0)
+    birth_mean = jnp.where(deep, mfb * area / (mean_mf * tau) * dt, 0.0)
+    death_mean = jnp.where(deep, n_ens * area / tau * dt, 0.0)
+
+    # counts (:171-178), reduced if they need more than n_u uniform numbers (:207-219; T11): can become negative
+    births, deaths = icon_poisson(birth_mean, u[..., _K_BIRTHS - 1]), icon_poisson(death_mean, u[..., _K_DEATHS - 1])
+    total = births + deaths + _K_FLUX
+    excess = total / n_u - 1.0
+    births, deaths = (jnp.where(total > n_u, n - jnp.ceil((n + _CAP_OFFSET) * excess), n) for n in (births, deaths))
+
+    # flux of each cloud, summed in ICON's order (:226-245; T12): log(1 - u) <= 0, so births add and deaths remove flux
+    k = jnp.arange(1.0, n_u + 1.0)
+    last_birth = _K_FLUX + births[..., None]
+    born = (k > _K_FLUX) & (k <= last_birth)
+    died = (k > last_birth) & (k <= last_birth + deaths[..., None])
+    log_u = _log(1.0 - u)
+    f_born, f_died = log_u * mean_mf * rdxy[..., None], log_u * mean_m[..., None] * rdxy[..., None]
+
+    def one_cloud(c, x):
+        total, new, die = c
+        b, d, fb, fd = x
+        return (jnp.where(b, total - fb, jnp.where(d, total + fd, total)), jnp.where(b, new - fb, new), jnp.where(d, die - fd, die)), None
+
+    zero = jnp.zeros_like(flux)
+    (flux, mf_new, mf_die), _ = jax.lax.scan(one_cloud, (flux, zero, zero), tuple(jnp.moveaxis(x, -1, 0) for x in (born, died, f_born, f_died)))
+
+    # new state (:249-260, :314-321; T13, T14); MAX(x, 0) of gfortran keeps -0.0
+    number = fmax_gf10(0.0, jnp.where(deep, number + (births - deaths) * rdxy, number))
+    flux = jnp.where(jnp.isnan(number), jnp.nan, jnp.where(number <= eps, 0.0, fmax_gf10(0.0, flux)))
+    clouds = number * area
+    out = IconStochDeepOutput(
+        cloud_number=number, cloud_mass_flux=flux, mass_flux=jnp.where(deep, flux, 0.0),
+        cell_clouds=jnp.where(deep & ~(clouds < _CLOUDS_DIAG_MIN), clouds, 0.0), birth_mean=birth_mean, births=births, deaths=deaths,
+        mass_flux_born=mf_new, mass_flux_died=mf_die, mean_flux_per_cloud=mean_m, death_mean=death_mean)      # T15
+    return jax.tree.map(lambda x: x.astype(dtype), out)
