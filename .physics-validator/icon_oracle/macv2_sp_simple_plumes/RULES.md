@@ -398,6 +398,8 @@ Stage D (jobs in the throwaway tree):
 | | factors handed in are lost for a year up to 1850 | no plumes up to 1850 |
 | | an infinite droplet ratio cut to the limit in the default | NaN inputs |
 | | unchanged | none, 109 passed |
+| 11940896 (commit e971fec2fc) | the NWP week counts the seconds of the day, as the AES week does | NWP week at the end of the day |
+| | unchanged | none, 110 passed |
 
 Systematic run (jobs 11938093 to 11938102, commit d1a9a01208): 563 automatic edits of the port, one site each: comparison
 operators, `+ - * /`, signs, constants (times 1.0001, integers plus 1), neighbouring arguments or tuple elements swapped,
@@ -427,6 +429,8 @@ neither:
   does not return.
 - 4 touch only the derivative of the hard form (`_clipped_power` and `nwp_cloud_num_limits` at width 0). It is not tested: ICON's
   switches have none at the switch, no default uses it, and the port claims differentiability for the default (vote Y24).
+The same 301 edits against the final tests (jobs 11940185 to 11940196 on commit 03db64fb3d; the last eight, whose job was stopped,
+11940470 and 11940471 on 77f14ee546): these 4 and 4 survive, the other 293 are caught.
 
 ## Known failure conditions of ICON (not banked, votes D5 and F1)
 
@@ -465,7 +469,8 @@ fixture run; K6: stop case `aes_add_2100_12_31`).
 - The port on a GPU, and its bitwise equality in single precision (gradients are tested in both precisions).
 - The port's hard form with XLA's own `exp`, `log`, `pow`, `sin`, `cos` is TESTED on the table `switch` only, to 1e-11
   relative (`test_hard_form_with_the_shipped_math_functions`); on all four tables it was measured (jobs 11939566, 11939567).
-- Rules without a mutant (table above, "none") are shown by the bitwise run alone.
+- Rules without a mutant of their own (table above, "none"): shown by the bitwise run and by the automatic edits of their lines in the
+  systematic runs.
 
 ## Votes (author Claude, GLM, codex; majority)
 
@@ -697,6 +702,11 @@ Prompts and answers: `reviewD<round>_*` and `glm_D<round>_*` in the log director
 | GLM D6 T1 2 | the column sum of the default is checked for the NWP kernel only | confirmed; added for the AES kernel |
 | GLM D6, oracle tests and compare_port.py (`reviewD6T2_glm.answer`, same commit: FIX) 1 | a year test copied into the droplet factor would pass unless the bank has a pair with a date up to 1850 ("if the bank contains such a pair, this finding is void") | void: `CLOUD_NUM_PAIRS` has 1850-07-01 as local and as reference date in `real`, `synthetic` and `clamp`, and `switch` has 1850-07-01 in ten pairs |
 | GLM D6 T2 2, 3 | compare_port.py does not say that three of the 92 arrays are the harness's year fractions, and says that each routine is jitted | confirmed; both reworded |
+| codex D10 (job 11940467, commit 77f14ee546: FIX) 1 | the NWP week written with the seconds of the day, as in the AES variant, would pass: both swept years are banked at midnight and no other date crosses an NWP week within a day | confirmed; each day of 2005, one second before its end, is compared with ICON's weights for its start, with a mutant |
+| codex D10 2 | compare_port.py prints the commit of a checkout whose files have uncommitted changes | confirmed; the commit is then marked `-dirty` (shown in job 11940897). The Slurm jobs refuse such a checkout |
+| GLM D7 (`reviewD7*_glm.answer`, five parts, commit 77f14ee546: SHIP five times) | harness: `oracle_setup` and `shim_put_var` accept numbers the driver never passes; `same()` compares bytes, not shapes; the generator's checks are assertions | no change: a wrong value would move the bank comparison; the shapes compared are equal; the job unsets PYTHONOPTIMIZE |
+| GLM D7, port 1, 2, 3 | with no level between 0 and 15 km and all levels 7.5 m or more below the orography the gradient to `dz` is NaN while the values are right; the hard-limit dict needs `MACv2SPConfig(**...)`; the argument order of `aes_sp_aop_profile` is not that of the NWP kernel | true; such a column is outside the scheme (K2, vote W8); the name is the one of all ICON ports; the order is ICON's |
+| GLM D7, tests 1 (T1), 1 (T2) | an edit of a ramp below the tolerance of the recorded gaps (5e-8), or an error of XLA's `log` of 1e-9 only at arguments of the table `real`, would pass | below the stated tolerances (gaps 1e-6 relative; as shipped 1e-11 on `switch`, measured 2.8e-13 on all tables); no change |
 | author of stage D, before the final round | settings of the tests added since round 1 (tolerances, bounds, seeds, probe points) had no vote of all three; "bitwise" stood without its conditions in three docstrings; `tests/unit/test_param_collector.py` had not been run | votes Y10 to Y20; docstrings completed and the difference as shipped measured (2.8e-13); the collector test is under HANDOFF |
 | author of stage D | illegal widths were tested at one of the four functions that check them; the output type in float32 was not tested; nor a table with fewer years, where JAX would clamp the index | all added |
 
@@ -755,6 +765,7 @@ hardening of the oracle job, the file name `prepare.py`) were put to the vote in
   `dcmip2012/gravity_wave_3_1.py`, which this branch does not touch.
 - Three tests of `tests/unit/test_param_collector.py` (`test_spec_modules_matches_gate_annotated_set`, `test_seeded_values_recover_defaults`,
   `test_as_dict_respects_declared_finite_bounds`) fail on this branch (job 11937552, `3 failed, 33 passed`). They come from the branch's old base
-  5aee8e3658 and are green once the branch is merged with main fce314a316 (throwaway merge of 274712fb35, job 11937601, `45 passed`).
+  5aee8e3658 and are green once the branch is merged with main (throwaway merge of 77f14ee546 with main 73fadbb1b3, job 11940469: these, both test files of the
+  scheme and four rule checks, `490 passed`).
 - The last review round is on the last commit, so its result cannot stand in this file: `verdicts.txt` and the pull request have it.
 - Next: stage E, an independent audit; then the coordinator merges. OPEN FOR COORDINATOR: items 1-6 above.
