@@ -190,7 +190,7 @@
    "oracle_match": false,
    "differentiable": false,
    "tested": false,
-   "note": "not applicable - ICON-ART only: called only under __ICON_ART for icpl_aero_ice = 3 with ART dust tracers (PROPOSED, open for the coordinator; oracle fixtures inas_dust_* are banked so a later port needs no new oracle, vote A1v)"
+   "note": "not applicable - ICON-ART only: called only under __ICON_ART for icpl_aero_ice = 3 with ART dust tracers (vote A1v, confirmed by the coordinator 2026-12-24; oracle fixtures inas_dust_* are banked so a later port needs no new oracle)"
   },
   {
    "file": "src/atm_phy_schemes/mo_cpl_aerosol_microphys.f90",

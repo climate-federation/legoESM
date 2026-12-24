@@ -23,7 +23,7 @@ Index arguments of the fixtures are ICON's 1-based inclusive ones; they are conv
 port's 0-based, end-exclusive ones (kc_inv: minus 1).
 The three routines of the same Fortran file that icon_effective_radius.py already holds
 (cooper, demott, dust) are compared through its private functions at the hard limit (vote B12).
-aerosol_prepare_inas_dust is not ported (RULES.md, OPEN): its fixtures are listed, not compared.
+aerosol_prepare_inas_dust is not ported (ICON-ART only, RULES.md): its fixtures are listed, not compared.
 The glibc hook and the difference statistics are the AES graupel harness's, reused.
 Verdict lines start with RESULT; bitwise = identical bytes except cells where both sides are
 subnormal (XLA FTZ), which are counted and named."""
@@ -52,7 +52,7 @@ aes = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(aes)
 glibc_hook, stats = aes.glibc_hook, aes.stats
 MISMATCH_EXIT = 4
-NOT_PORTED = {"inas_dust": "aerosol_prepare_inas_dust (ICON-ART only, proposed not applicable)"}
+NOT_PORTED = {"inas_dust": "aerosol_prepare_inas_dust (ICON-ART only, not applicable)"}
 AER = ("aer_ss", "aer_so4", "aer_org", "aer_dust")
 HARD = acn.ICON_AEROSOL_CLOUD_NUMBER_HARD_LIMIT
 _JIT = {}   # (fixture name, widths) -> compiled kernel (the constants and tables are traced arguments)
