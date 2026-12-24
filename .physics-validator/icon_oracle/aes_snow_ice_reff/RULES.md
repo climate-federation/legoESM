@@ -395,14 +395,15 @@ smooth form; `IconAesSnowIceReffConfig(**ICON_AES_SNOW_ICE_REFF_HARD_LIMIT)` (al
 still bitwise after the change (job 11932188 at 8c817107eb: `RESULT port-vs-oracle (hard, libm=True, mutant=''): 5
 cases, 15 arrays of ported routines, 22136 values compared, 142 exempt (subnormal chain): ALL BITWISE`).
 
-Every branch on model state, and there are three (`grep -n -E "IF|MIN|MAX"` of `ice_x`, `ice_reff_moss` and
-`ice_number` in the Fortran gives no other):
+Every branch on model state, and there are three: a search for `IF|MIN|MAX|WHERE|MERGE|ABS|SELECT` in the pinned
+Fortran gives, for the ported code, `mo_snow_ice_reff.f90:109` and `:161` and `mo_aes_graupel.f90:531` (`:123` and
+`:139` are in the two Fu-needle functions that are not ported):
 
 | switch (site) | ICON's form | smooth form | width field, default | largest recorded difference from ICON | what it breaks |
 |---|---|---|---|---|---|
 | ice present (`ice_reff_moss` :161) | `IF (iwc > 0)` Moss radius, else 1e-8 m | `w = step(rho qi)`, a C1 ramp from 0 at `rho qi <= 0` to 1 at the width; radius `1e-8 + w (Moss - 1e-8)`; the `pow` argument is 1 where `w = 0` | `presence_width`, 1e-9 kg/m3 | 2.67e-6 m, at `rho qi` = 2e-10 kg/m3, where ICON has 2.99e-6 m; none for `rho qi >= 1e-9` | nothing conserved; the radius stays between 1e-8 m and Moss, or within round-off of 1e-8 m where Moss is smaller than that (`iwc` below about 7e-19 g/m3) |
 | colder than melting (`ice_x` :109) | `IF (temp < tmelt)` mass, else 0 | mass times a C1 ramp of `tmelt - temp`, 0 at and above `tmelt`, 1 from the width on | `temperature_width_K`, 0.1 K | the whole mass one ulp below `tmelt` (relative gap 1); none at `tmelt - 0.1` K and colder | nothing; the sign of `qi` is kept |
-| cap of the ice number (`ice_number`, `mo_aes_graupel.f90:528-531`) | `MIN(nimax, 5 EXP(0.304 (tmelt - T)))` | `Switches.min`, the C1 minimum the graupel port already uses | `limiter_rel_width`, 0.01 | 2.506e-3 relative in `ice_x` at the crossing (237.5586 K) | nothing; the number stays at or below the cap |
+| cap of the ice number (`ice_number`, `mo_aes_graupel.f90:531`) | `MIN(nimax, 5 EXP(0.304 (tmelt - T)))` | `Switches.min`, the C1 minimum the graupel port already uses | `limiter_rel_width`, 0.01 | 2.506e-3 relative in `ice_x` at the crossing (237.5586 K) | nothing; the number stays at or below the cap |
 
 Why the ice switch needs the ramp: the Moss radius goes as `qi**0.216`, whose derivative is unbounded at 0, and
 ICON's radius jumps from 0+ to 1e-8 m at zero ice. The ramp falls as `qi**2`, so the product goes as `qi**2.216`.
@@ -526,6 +527,16 @@ Stage B implementation votes and stage C votes (2026-12-24). C1-C6 were asked wi
 | P9 | gradient tests with finite-difference step 1e-6 as proposed (A) / the step scaled to each band, other points as proposed (B) | A | B | B | B |
 | P10 | no trainable parameter; Moss prefactor and exponent stay constants (A) / trainable (B) | A | A | A | A |
 
+Test details, voted after they were written and before stage C closed (`vote_Q_body.md`, `vote_Q_claude.md`; codex job
+11932352, `vote_Q_codex.out`; `vote_Q_glm.out`):
+
+| id | question | Claude | GLM | codex | result |
+|---|---|---|---|---|---|
+| Q1 | sample points of the gradient tests, and derivative and its change against the hard switch both above 1e-3 inside each band: keep (A) / other values (B) | A | A | A | A |
+| Q2 | outside the band the derivative equals the hard one at 1e-12 relative: keep (A) / looser (B) | A | A | A | A |
+| Q3 | pin what the port returns in the exempt subnormal cells (A) / not (B) | A | A | A | A |
+| Q4 | widths validated on every kernel call (A) / only in the separate function (B) | A | A | A | A |
+
 Remarks: codex on B6, "guard the inactive power argument to prevent NaN gradients while preserving
 selected results bitwise" (outvoted for stage B; it is exactly what stage C must do); codex on B7,
 "finite temperature alone does not guarantee finite exponential output" (true: an overflowing `EXP`
@@ -641,7 +652,8 @@ test is changed.
   `icon_aes_ice_reff_smooth_gaps.json`; `docs/icon_port/schemes/aes_snow_ice_reff.json`;
   `scripts/cluster/icon_physics/build_run_snow_ice_reff_oracle.sbatch`.
 - Commits: 947f15790c .. 479cad2e22 stage A; d537ad036d, 058a7a3a83, 10a38c38f9 stage B; 27aa8ae86a its review fixes;
-  8c817107eb smooth default; 9b6441468d gap table and tests; after it only this file and the inventory JSON.
+  8c817107eb smooth default; 9b6441468d gap table and tests, the last commit that changes code or tests; 6aca766758 and
+  later: this file and the inventory JSON only.
 - Logs, prompts, answers and job ids: `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/aes_snow_ice_reff/`
   (`jobids.txt`; `C_*` are stage C, `mutants_C.sh` the mutant script).
 
@@ -651,9 +663,10 @@ test is changed.
 | hard form bitwise after stage C | 11932188, 8c817107eb | `22136 values compared, 142 exempt (subnormal chain): ALL BITWISE` |
 | gap table | 11932187, 8c817107eb | `RESULT gap table: 6730 non-zero gaps` |
 | both test files | 11932209, 9b6441468d | `25 passed in 60.14s` |
+| comparison, both test files and graupel test on the records commit | 11932410, 11932411, 11932412, 6aca766758 | `ALL BITWISE`; `25 passed in 47.78s`; `2 passed in 20.84s` (graupel port) |
 | the graupel port is unchanged by the rename | 11932213, 9b6441468d | `2 passed in 17.64s` |
 | each test fails when its subject is broken | 11932210, 11932326, 9b6441468d | table under Stage C |
-| rule checks | 11932211, 9b6441468d | `1 failed, 15519 passed, 4 skipped` (the failure is the one known on main) |
+| all ten rule-check files of the brief | 11932413, 6aca766758 | `1 failed, 15526 passed, 4 skipped`; the failure is `exner_potential_temperature`, known on main |
 | reachability audit, parameter bounds | 11932212, 9b6441468d | only the three `test_param_collector.py` failures of main, item 6 above |
 
 For stage D: rerun these on the final head; ask both reviewers about the whole branch (stage C has had a design vote
