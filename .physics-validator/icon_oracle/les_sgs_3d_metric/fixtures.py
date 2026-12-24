@@ -168,6 +168,8 @@ def state(g, zagl, seed, tke, rest=False, edges=False, below_seed=None, band=Fal
     n_x, n_y = g["primal_normal_cell_x"], g["primal_normal_cell_y"]
     vn_c = u[g["e2c"]] * n_x[..., None] + v[g["e2c"]] * n_y[..., None]
     vn = g["c_lin_e"][:, :1] * vn_c[:, 0] + g["c_lin_e"][:, 1:] * vn_c[:, 1] + rng.normal(0.0, 0.1, (len(n_x), NLEV))
+    # as in ICON, the cell winds are the RBF reconstruction of vn: ddt_u = (rbf(vn_new) - u) / dt then is the diffusion only
+    u, v = (np.einsum("ck,ckl->cl", g[f"rbf_vec_coeff_c{i}"], vn[g["c2e2c2e"]]) for i in (1, 2))
     st = dict(w=w, vn=vn, rho=rho, exner=exner, u=u, v=v, temp=temp, tempv=tempv, qv=qv, qc=qc,
               umfl_s=field(0.1, 1), vmfl_s=field(0.1, 1), shfl_s=60.0 + field(40.0, 1), lhfl_s=100.0 + field(60.0, 1))   # fluxes positive upward
     if rest:

@@ -277,8 +277,8 @@ def cmd_budget(d):
         line = []
         for q, src in (("qv", source), ("qc", 0.0)):
             t = mass * z[f"out_ddt_{q}"]
-            line.append(f"{q} {(t.sum() - src) / np.abs(t).sum():+.1e}")
-        print(f"RESULT budget {name} ({mset}): (change - surface source) / sum of |change|: " + ", ".join(line))
+            line.append(f"{q} {(t.sum() - src) / np.abs(t).sum():+.1e} ({(t.sum() - src) / g['cell_area'].sum() * 86400.0:+.1e} kg/m2/day)")
+        print(f"RESULT budget {name} ({mset}): change minus surface source, over the sum of |change|: " + ", ".join(line))
     return 0
 
 

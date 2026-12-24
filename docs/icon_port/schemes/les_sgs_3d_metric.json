@@ -30,7 +30,7 @@
    "oracle_match": false,
    "differentiable": false,
    "tested": false,
-   "note": "to be ported (stage B), Deardorff TKE closure. In ICON 7de853356c this path cannot run: kh_ie is never allocated (RULES.md); the oracle allocates it"
+   "note": "to be ported (stage B), Deardorff TKE closure. In ICON 7de853356c this path cannot run: this module never allocates kh_ie (RULES.md); the oracle allocates it"
   },
   {
    "file": "src/atm_phy_les/mo_sgs_turbmetric.f90",
