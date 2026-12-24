@@ -1,0 +1,26 @@
+{
+ "scheme": "nwp_radar_reflectivity",
+ "icon_commit": "7de853356c97db40d9f57105c58e72c3bf822cb0",
+ "routines": [
+  {
+   "file": "src/atm_phy_nwp/mo_opt_nwp_reflectivity.f90",
+   "line": 42,
+   "name": "compute_field_dbz_1mom",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "to port: Rayleigh reflectivity of cloud, rain, ice, snow (and graupel for inwp_gscp 2) from the one-moment schemes; compiled oracle and fixtures exist (stage A)"
+  },
+  {
+   "file": "src/atm_phy_nwp/mo_opt_nwp_reflectivity.f90",
+   "line": 433,
+   "name": "compute_field_dbz_2mom",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "to port: Rayleigh reflectivity of six hydrometeor classes from the two-moment scheme; compiled oracle and fixtures exist (stage A)"
+  }
+ ]
+}
