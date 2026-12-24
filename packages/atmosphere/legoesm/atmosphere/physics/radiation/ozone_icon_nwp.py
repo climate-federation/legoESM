@@ -33,7 +33,7 @@ XLA flags, glibc set-up functions) on every banked fixture.
 * Level picks inside continuous piecewise interpolation stay exact: value continuous, slope jumps.
 * Where ICON has no defined result the port returns NaN: layers that touch an interface whose pressure
   is 1100 hPa or more (ICON reads an unassigned variable), and, with the coupling on, columns poleward
-  of 25 deg whose second level is not above the 100 hPa surface and in which ICON's (hard) search finds
+  of 25 deg whose second level has a pressure above 100 hPa and in which ICON's (hard) search finds
   a tropopause (ICON aborts the run).  In such a column without a tropopause ozone is left alone, as in ICON;
   so that this is no jump, the smooth coupling fades out while the second level goes from 99 to 100 hPa.
 * An unknown ``irad_o3``, ``itune_o3`` or ``icpl_o3_tp`` raises ValueError (ICON runs on).

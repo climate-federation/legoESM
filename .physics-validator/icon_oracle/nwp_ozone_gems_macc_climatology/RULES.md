@@ -232,7 +232,7 @@ Kept exact, with the reason:
   levels), all of `o3_pl2ml`. The value is continuous there, only its slope jumps; the gradient is the
   exact one-sided slope (vote V28, two to one; codex wanted these kinks smoothed as well). Tested
   between knots against finite differences and at a knot against the one-sided difference.
-- The NaN rules U1 and U3. In a column whose second level is not above the 100 hPa surface the port does
+- The NaN rules U1 and U3. In a column whose second level has a pressure above 100 hPa the port does
   what ICON does, at any width: NaN if ICON's own (hard) search finds a tropopause, the uncoupled ozone if
   not (V38). The smooth coupling has faded out by then (V40), so finite ozone does not jump there.
 
@@ -429,18 +429,19 @@ GLM on V35: a NaN guard would be possible under `jit`; the vote stays with the d
 
 ### Stage D (2026-12-24)
 
-Prompts and answers: `review_D1_prompt.md`, `review_D1_codex.out` (job 11933241), `review_D2_*`, and GLM's
-request `reviewD_1`; codex votes on V38 and V39 in `review_D2_codex.out` (job 11933429), on V40 in `review_D3_codex.out`.
+Prompts and answers: codex voted on V36 and V37 in `review_D1_codex.out` (job 11933241), on V38 and V39 in
+`review_D2_codex.out` (job 11933429), on V40 in `review_D3_codex.out` (job 11933797); GLM on all five in
+`vote_D_glm.answer` (prompt `vote_D_glm.txt`).
 
 | Vote | Decision taken | Claude | GLM | codex |
 |---|---|---|---|---|
-| V36 | The deprecated GME climatology stays "not applicable - deprecated", named in the pull request's known limits (not: port it now) | A | pending | A |
-| V37 | The random columns are a seeded generator in `port/random_columns.py`, not a ninth banked family | A | pending | A |
-| V38 | Column without a 100 hPa level: NaN exactly where ICON's own search aborts, else ICON's uncoupled ozone, at any width (replaces V34, which gave NaN for any partial weight) | A | pending | A |
-| V39 | The bound of the 100 hPa weight gets its own compiled-oracle column (`weight_100`), gap and gradient check; aborted cases counted apart from the bitwise arrays | A | pending | A |
-| V40 | The smooth coupling fades out over the 1 % below 100 hPa of the second level's pressure, so that V38 makes no jump in finite ozone; own oracle column `top_level_100` (not: leave the jump as a documented one) | A | pending | pending |
+| V36 | The deprecated GME climatology stays "not applicable - deprecated", named in the pull request's known limits (not: port it now) | A | A | A |
+| V37 | The random columns are a seeded generator in `port/random_columns.py`, not a ninth banked family | A | B (bank them, so that the comparison with ICON runs in the tests) | A |
+| V38 | Column without a 100 hPa level: NaN exactly where ICON's own search aborts, else ICON's uncoupled ozone, at any width (replaces V34, which gave NaN for any partial weight) | A | A | A |
+| V39 | The bound of the 100 hPa weight gets its own compiled-oracle column (`weight_100`), gap and gradient check; aborted cases counted apart from the bitwise arrays | A | A | A |
+| V40 | The smooth coupling fades out over the 1 % below 100 hPa of the second level's pressure, so that V38 makes no jump in finite ozone; own oracle column `top_level_100` (not: leave the jump as a documented one) | A | A | A |
 
-Choices of stage A: V1-V14 VOTED. Choices of stages B and C: V15-V35 VOTED. Stage D: V36-V40, see the table. UNASKED: none.
+Choices of stage A: V1-V14 VOTED. Choices of stages B and C: V15-V35 VOTED. Stage D: V36-V40 VOTED. UNASKED: none.
 
 ## Review record
 
@@ -580,11 +581,19 @@ Three new points, all right:
    in `46d90e22b7`: the coupling fades out over the last 1 % (V40), with an oracle column and a test at the crossing.
 2. `random_columns.py` tested numerical equality and called it bitwise. Fixed: it compares the bits; job 11933477,
    same counts.
-3. The votes of stage D were called complete before all three voters had answered. Corrected.
+3. The votes of stage D were called complete before all three voters had answered. Corrected; they are now.
 
 Found while planting faults (job 11933424): the gradient test of a switch compared the default with the form
 that has all widths 0, so it did not notice a switch whose own smoothing was gone. It now sets the one width of
 the switch to 0.
+
+### Stage D, round 3 (commit `57c9662d72`): codex SHIP
+
+codex (job 11933797): "All four changes are correct"; "No other finite ozone jump found in either kernel for valid,
+strictly increasing pressure columns"; vote V40 A. One NIT: at exactly 10000 Pa ICON accepts the second level
+as the upper one of the 100 hPa pair, so the abort condition is "pressure above 100 hPa", not "not above the 100 hPa
+surface". Reworded in the module docstring and here.
+On this commit: job 11933796, `56 passed`; job 11933795, 8 planted faults, `RESULT mutants surviving: none`.
 
 ## OPEN FOR COORDINATOR
 
@@ -627,8 +636,8 @@ the switch to 0.
     `RESULT mutants: 11/11 rejected`;
   - random columns against the compiled library: job 11933477, `RESULT random columns: BITWISE`;
   - gap table: job 11933776;
-  - the tests can fail: one planted fault per test in a throwaway tree, jobs 11932994 (14 faults) and 11933217
-    (5 faults, among them jit against eager and the range check
+  - the tests can fail: one planted fault per test in a throwaway tree, jobs 11932994 (14 faults) and 11933795
+    (8 faults, among them jit against eager and the range check
     `test_coupled_ozone_stays_within_the_uncoupled_column`), `RESULT mutants surviving: none` in both;
   - tests and rule checks on the reviewed commit: listed in the pull request.
 - The 4 failures of the rule checks are on the branch's base `5aee8e3658` as well (job 11932636,
