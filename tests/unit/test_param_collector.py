@@ -59,14 +59,16 @@ def test_spec_modules_matches_gate_annotated_set() -> None:
     )
 
 
-def test_clubb_mf_alphturb_is_trained_only_from_a_named_start() -> None:
-    """Its default 0 means off and sits on the bound, so no tier selects it."""
-    name = "atm.turb.CLUBBConfig.mf_alphturb"
+@pytest.mark.parametrize("field,start", [("CLUBBConfig.mf_alphturb", 3.0), ("IFSTOFDConfig.tofd_alpha", 24.0)])
+def test_parameters_no_setup_gains_by_default(field, start) -> None:
+    """mf_alphturb: 0 means off and sits on its bound.  tofd_alpha: registering
+    its module must not add a parameter to every unfiltered training setup."""
+    [name] = [m.qualified_name for m in build_registry() if m.qualified_name.endswith(field)]
     assert name not in {c.name for c in build_trainable_params(tier="aggressive").constraints}
     with pytest.raises(ValueError, match="explicit_only"):
         build_trainable_params(tier="core", include=(name,))
-    p = build_trainable_params(tier="core", include=(name,), init_values={name: 3.0})
-    np.testing.assert_allclose(float(p.as_dict()[name]), 3.0, rtol=1e-5)
+    p = build_trainable_params(tier="core", include=(name,), init_values={name: start})
+    np.testing.assert_allclose(float(p.as_dict()[name]), start, rtol=1e-5)
 
 
 # --- tier continuum --------------------------------------------------------
