@@ -22,6 +22,34 @@ HARD FORM = the Fortran arithmetic in its order (rules N1-N11, F1-F9 of
 through the ``_exp`` / ``_pow`` hooks the oracle test swaps for glibc's, every constant
 that divides read from the traced ``consts``.
 
+DEFAULT = DIFFERENTIABLE (CLAUDE.md RULE 5).  Every branch on traced state is a C1 form of
+:mod:`legoesm.atmosphere.physics.microphysics.icon_switches` whose width is a config field;
+:data:`ICON_CLOUD_DIAG_HARD_LIMIT` / :data:`ICON_FSD_HARD_LIMIT` (all widths 0) recover
+ICON bitwise on the banked calls, with the oracle compare's libm hooks and XLA flags.
+
+KNOWN DIFFERENCES (default vs ICON).  Sizes are the largest relative gap per column on the
+synthetic banked calls, stored with the tests (``icon_cloud_diag_fsd_smooth_gaps.json``;
+gap = max |soft - hard| / max |hard| of the array); not measured on real ICON input.
+
+* ``cloud_diag`` without sub-grid spread: ICON switches cover from 0 to 1 at saturation where
+  ``rcld <= 0``; the default gives every cell a spread of at least ``comparison_rel_width``
+  (1 %) of the saturation humidity, so cover ramps over ``|qt - qs| < 0.016 qs``.  Gap up to
+  0.75 (a cell exactly at saturation); it also widens cells whose ``rcld`` is positive but
+  smaller than that.
+* The other comparisons are one-sided steps over 1 % bands: RH-branch liquid water at
+  ``dq = 0`` (ICON jumps by a factor 1.5; gap 0.016), the ends of the partial liquid-water
+  formula, ``cc_tot > 0.95`` and ``> 0.001`` in the FSD (gap 0.15).
+* Condensate thresholds of the FSD (``> zcldlim``): a step over ``presence_width`` =
+  1e-9 kg/kg above 1e-8.  Gap up to 0.85, only in cells inside that band.
+* Detrainment ratio ``(qx_conv/qsum)**0.4``: ICON's slope is infinite at zero detrainment; below
+  a ratio of 0.01 the default is a parabola with a finite slope at 0.  Gap up to 0.041.
+* MIN / MAX limits are C1 over 1 % bands.  Gap up to 2.5e-3.
+* ``MAX(0, ratio)`` stays exact: no non-negative input selects its 0.
+
+ICON itself returns negative liquid water in the RH branch just above saturation (cover below
+``zclc1``) and, for ``clc_diag > 0.5``, in the Gaussian branch; the port does the same.  At
+``clc_diag <= 0.5`` the smooth Gaussian form is non-negative like ICON's (tested).
+
 Conventions: arrays ``[ncol, nlev]``, level 0 = model top.  ICON's block index ranges are
 not arguments: every cell passed in is computed.  :func:`icon_fsd` keeps ``k_start``
 (0-based), which changes the column sum and the final clip.  Inputs must be finite and
