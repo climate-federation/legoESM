@@ -292,7 +292,7 @@ def test_zero_operands_have_a_finite_derivative():
     def liquid(qc_tot):         # ice cloud that must give up half its water; no liquid
         return sp.icon_cldcov_sanity_check(1.0e-4, 0.0, 0.0, 0.5, qc_tot, 1.8e-4).qc_tot
 
-    # the derivative of the clip's argument, 1 - deficit / condensate = the slope of a phase that appears here
+    # clip_q: the derivative of the clip's argument; in this case also the slope of a phase that appears
     np.testing.assert_allclose(jax.grad(liquid)(0.0), 0.5, rtol=1e-12)
     np.testing.assert_allclose(liquid(1.0e-9) / 1.0e-9, 0.5, rtol=1e-5)
 

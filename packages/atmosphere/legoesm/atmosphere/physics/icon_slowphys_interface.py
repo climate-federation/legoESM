@@ -63,8 +63,8 @@ KNOWN DIFFERENCES
      Kept in the smooth form: ``ddt_qc + ddt_qi``, rain + snow, ``|tendency| <= ssolim``,
      ``qv_tot >= 0.1 qv``, and a running maximum that never decreases nor passes the true one.
      Broken: inside the band of the two clips the diagnosed total water is short by up to
-     0.3 % of that phase's condensate (ICON's own clip adds water there instead).  Between 0.99
-     and 1.01 zcldlim of condensate the smooth floor lies up to 0.25 % above ICON's
+     0.3 % of that phase's condensate (a clip of a negative argument adds water, as in ICON).
+     Between 0.99 and 1.01 zcldlim of condensate the smooth floor lies up to 0.25 % above ICON's
      MAX(zcldlim, condensate), so a phase that is absent is charged a share of the vapour
      deficit, the clip refuses it, and up to 2.5e-11 kg/kg of water appear on top of what
      ICON's own floor creates in this way below zcldlim (2.8e-10 kg/kg in fixture cldcov_synth).
@@ -75,8 +75,7 @@ KNOWN DIFFERENCES
      Zero operands: a relative band closes where both operands are exactly 0 (a running maximum
      before any lightning, a phase absent from the cloud).  The value is ICON's; the function
      has a corner there and AD returns a finite convention: the derivative of the stored
-     maximum, and for the absent phase that of the clip's argument (``icon_switches.clip_q``),
-     which is the slope of a phase that appears unless less than 2 % of the condensate remains.
+     maximum, and for the absent phase that of the clip's argument (``icon_switches.clip_q``).
   2. Not smoothed (votes C3, C10): ``ktype == 1`` and the level indices ``mtop_con``, ``k850``,
      ``k950`` are integers from the convection scheme and carry no gradient, so the gust still
      jumps when the scheme changes type; ``temp > 256.15 K`` separates two equal values.

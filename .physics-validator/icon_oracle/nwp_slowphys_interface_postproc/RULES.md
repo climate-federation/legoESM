@@ -133,9 +133,9 @@ What the smooth form does not keep (codex, stage D round 1; each measured by a t
 - Both operands exactly 0. The relative bands of `max_rel`, `step_rel` and `positive_part_rel` close there; the value is ICON's, the
   function keeps a corner and AD returns a finite convention. Running maxima at stored = new = 0: derivative 1 for the stored
   value, 0 for the new one (ICON's MAX at the tie: the reverse). Clip of an absent phase while the vapour limiter acts: the derivative of
-  the clip's argument, `1 - deficit / condensate`, by `icon_switches.clip_q`, the helper the microphysics ports use for `MAX(0, q + dq)`
-  (vote U1; stage C had the plain positive part, derivative 0; the values are the same). That is the slope of a phase that appears unless
-  less than 2 % of the condensate remains, where the clip's own band changes it (codex D3: 0.0075 instead of 0.01).
+  the clip's argument, by `icon_switches.clip_q`, the helper the microphysics ports use for `MAX(0, q + dq)` (vote U1; stage C had the plain
+  positive part, derivative 0; the values are the same). It is a convention, not always the slope of a phase that appears: the clip's own
+  band can lower that slope (codex D3: 0.0075 instead of 0.01 where 1 % of the condensate remains).
   `test_zero_operands_have_a_finite_derivative`.
 
 Not smoothed: `ktype == 1` and the indices `mtop_con`, `k850`, `k950` (integers without gradient, vote C10): the gust
@@ -533,6 +533,7 @@ head are in `verdicts.txt` there and in the pull request (they cannot be in the 
 | D1, harness | 22181b7cd4 | FIX: 2 BUG, 2 RISK, 1 NIT, none of them a wrong banked number (job 11933392) | pending | below |
 | D2 | c8b83d0ee8 | FIX: 2 BUG, 1 RISK, 1 NIT (job 11933804) | in the queue | below |
 | D3 | 980e9f95d1 | FIX: 1 BUG (a statement on a derivative), 1 RISK, 1 NIT (job 11933932) | in the queue | below |
+| D4 | b4089886c2 | FIX: 1 BUG (the same statement), 1 NIT, no finding on code or tests (job 11934163) | in the queue | below |
 
 Codex D1, smooth form, each checked first:
 
@@ -569,9 +570,14 @@ Codex D2 (on c8b83d0ee8; it confirmed the five harness items, the unchanged kern
 
 Codex D3 (on 980e9f95d1; "all four previous findings are addressed", "both kernel changes are sound"):
 
-1. "The derivative of `clip_q` is not the right derivative where less than 2 % of the condensate remains": true, the statement is qualified.
+1. "The derivative of `clip_q` is not the right derivative where 1 % of the condensate remains": true, the statement is qualified.
 2. "The quoted 102 passes predate the new scan": the scan on that commit is job 11933930 (table above).
 3. "HANDOFF names an old commit": rewritten.
+
+Codex D4 (on b4089886c2; "I found no remaining scan or executable-kernel blocker", all 19 scans isolate their switch):
+
+1. "`1 - deficit / condensate` ignores the smooth floor (0.900249 instead of 0.9 near `zcldlim`)": true, the formula is no longer stated.
+2. "ICON's clip does not add water inside the positive band": true, the docstring now says where water is added (negative argument).
 
 Found by this stage itself: the recorded gap of `MIN(1, convfac)` is 2.8e-3 of the snow rate (`conv_post_synth`), not 2.5e-3. The surplus of
 `cldcov_synth` caused by ICON's floor is 2.8e-10 kg/kg (column 3); the 9.1e-10 seen there belong to a column with negative total water. The first
