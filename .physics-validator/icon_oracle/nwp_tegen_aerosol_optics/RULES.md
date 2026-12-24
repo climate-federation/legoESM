@@ -78,7 +78,7 @@ results (H2).
 - **H3 layouts.** Column cases run tight (istart = 1, iend = nproma) and padded (istart = 3, two slots
   after iend; `tune_dust` has no istart). Padding is NaN and must come back untouched; the
   columns must be bitwise equal.
-- **H4 prefill.** Every slot ICON must write starts as NaN. For `nwp_aerosol_tegen` a species with its 2-D
+- **H4 prefill.** Every slot ICON must write starts as NaN (the CAMS NaN probe instead uses 0, ICON's own prefill, and -1). For `nwp_aerosol_tegen` a species with its 2-D
   switch off has NaN in `in_aerosol` (ICON overwrites it) and NaN in `aercl` (ICON must not touch it); with the
   switch on `in_aerosol` holds the prognostic value and `aercl` receives the climatology.
 
@@ -100,7 +100,7 @@ black carbon, sulphate, dust (ICON's `iss, iorg, ibc, iso4, idu`). Order of `zae
 | `tegen_000` ... `tegen_011` | 64 x 40 (000, 111), 16 x 20 | the 8 combinations of the switches dust, seas, anthro (digits in that order) |
 | `tegen_satpres2` | 16 x 20 | switches 111 with saturation coefficient set 2 |
 | `tegen_edges_000`, `_111` | 38 x 20 | one property per column (`in_label`): latitudes 0, -0, 1e-9, +-25, +-50, +-90 and around the floor of the background factor; zero, tiny and large optical depth; vapour zero, negative, saturated, at the humidity cap; isothermal, inversion, unstable; stability 1e-9 K/m either side of both limits; k850 = 2 and nlev; reference pressure at, below, above 0.95 p_sfc; one level exactly at the ends and in the middle of the tropopause transition; time weight 0 and 1 |
-| `tegen_nan_probe`, `vinterp_nan_probe` | 11 x 20, 6 x 12 | one NaN input per column, and `k850 = nlev-1` (0/0 at mo_nwp_aerosol.f90:1070); for the hard limit only |
+| `tegen_nan_probe`, `vinterp_nan_probe` | 11 x 20, 6 x 12 | an unchanged control column, then one NaN input per column; for Tegen also a column with `k850 = nlev-1` (0/0 at mo_nwp_aerosol.f90:1070); for the hard limit only |
 
 Columns: half-level heights `35000 (1 - j/n)^2.2` m, `p = p_sfc exp(-z/7500)`, `p_sfc` 550-1040 hPa; temperature from
 a surface value, a lapse rate, a stratospheric floor and an exponential surface term (-30 to +12 K); vapour from a
@@ -183,11 +183,12 @@ everything that depends only on latitude or longitude, the 2-D switches, `k850`,
 ## UNCOVERED
 
 - Every executable line of the ten extracted routines runs (`banked/uncovered.txt`: 0 lines not executed in
-  each; the one line gcov counts as not executed in the module is `END MODULE`, compiler-made copy
-  code), and every IF arm of the six ported routines is taken except the false side of the four
-  `IF (ALLOCATED(mapping..)) DEALLOCATE` guards (mo_aerosol_util.f90:256-257, 278-279). The 113 branch outcomes never taken (`banked/uncovered.txt`) are compiler-made: argument-descriptor checks on the SUBROUTINE statements, size and
-  failure checks of ALLOCATE, reallocation in `mapping = transpose(..)`, clean-up at the END of the band routine, and
-  the false side of the ALLOCATED guards.
+  each; the one line gcov counts as not executed in the module is `END MODULE`, compiler-made copy code).
+- Every IF arm of the six ported routines is taken except the false side of the four
+  `IF (ALLOCATED(mapping..)) DEALLOCATE` guards (mo_aerosol_util.f90:256-257, 278-279).
+- The rest of the 113 branch outcomes never taken is compiler-made: argument-descriptor checks on the
+  SUBROUTINE statements, size and failure checks of ALLOCATE, reallocation in `mapping = transpose(..)`,
+  clean-up at the END of the band routine, and the ALLOCATED guards of `finalize_tegen_scal_factors`.
 - Not run: OpenACC code, single precision (`wp` or `rp` = 4 bytes), the Cray branch, the `#ifdef __ICON_ART` use of the tables.
 - Not banked: 2-D switch values other than 0 and 1 (vote Q5), CAMS pressures that do not increase downward (vote Q7).
 - ecRad's `calc_mapping_from_wavenumber_bands` is not part of the oracle: the matrices are synthetic
@@ -253,9 +254,10 @@ ICON's IF conditions slot by slot; infinite values stop the probes too, and thei
 are checked; the library matmul must agree with the loop to 1e-12; three wordings (ALLOCATED guards, provenance of the
 banked files, open votes) corrected.
 
-Round 3: running.
+Round 3, commit `168cef2b87`. codex (job 11932881, `reviewA3_codex_answer.txt`): **SHIP**, all round-2 findings closed, three
+wording NITs, corrected in the next commit (text only).
 
-GLM: not reached yet (429 on every full request).
+GLM: request queued (vote and review in one file).
 
 ## OPEN FOR COORDINATOR
 
