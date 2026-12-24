@@ -283,12 +283,12 @@ def sgscld_b95(cfg, cl, svar, rcld, q_t):
     q1 = svar / sigma
     cld_gauss = fmin(1.0, fmax(0.0, cfg.clc_diag * (1.0 + q1 / q_crit)))
     parabola = sigma * (q1 + q_crit) * (q1 + q_max) / (2.0 * (q_crit + q_max))
-    cld_exp = _exp(q1 - 1.0)
+    pos, tail = q1 > 0.0, ~(q1 > q_exp)
+    cld_exp = _exp(jnp.where(pos, 0.0, q1) - 1.0)                # not used where pos; keeps it finite there
     q_l_exp = cld_exp * sigma
     q_l_gauss = jnp.where(q1 <= -q_crit, 0.0, parabola)
     cld_mix = (-q1 * cld_exp + (q1 - q_exp) * cld_gauss) / (-q_exp)
     q_l_mix = (-q1 * q_l_exp + (q1 - q_exp) * q_l_gauss) / (-q_exp)
-    pos, tail = q1 > 0.0, ~(q1 > q_exp)
     cld = jnp.where(pos, cld_gauss, jnp.where(tail, cld_exp, cld_mix))
     q_l = jnp.where(pos, jnp.where(q1 >= q_max, svar, parabola), jnp.where(tail, q_l_exp, q_l_mix))
     cld = jnp.where(no_sigma, cld_01, cld)

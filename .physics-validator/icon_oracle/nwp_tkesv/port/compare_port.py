@@ -77,7 +77,7 @@ MUTANTS = {
     "column_gradient_sign": ("_column", "(x[:, :-1] - x[:, 1:]) * rdz", "(x[:, 1:] - x[:, :-1]) * rdz"),
     "deficit_covariance_sign": ("_deficit_variance", "- 2.0 * p_th", "+ 2.0 * p_th"),
     "buoyancy_order": ("_buoyancy_weights", "cover * a_th * col.p_th / col.q_th", "cover * (a_th * col.p_th) / col.q_th"),
-    "cloud_tail": ("sgscld_b95", "_exp(q1 - 1.0)", "_exp(q1)"),
+    "cloud_tail": ("sgscld_b95", "q1) - 1.0)", "q1))"),
     "cloud_tie": ("sgscld_b95", "q1 >= q_max", "q1 > q_max"),
     "stabfun_order": ("stabfun_tkesv_light", "cl.cl4s2n2_lt * l2s2 * l2n2", "cl.cl4s2n2_lt * (l2s2 * l2n2)"),
     "stabfun_iterations": ("stabfun_tkesv_light", "range(_NITER_TKE2)", "range(_NITER_TKE2 - 1)"),
