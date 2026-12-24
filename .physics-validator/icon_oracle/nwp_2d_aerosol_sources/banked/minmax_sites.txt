@@ -1,0 +1,756 @@
+# gfortran 10.2 -O0 oracle objects (job 11942125): every maxsd/minsd with the preceding 24 instructions.
+# AT&T 'maxsd src,dst' = (dst > src) ? dst : src; 'minsd src,dst' = (dst < src) ? dst : src.
+== mo_aerosol_sources.o <__mo_aerosol_sources_MOD_calc_so4_nucleation>:
+     492:	mov    -0x110(%rbp),%rcx
+     499:	lea    (%rcx,%rax,1),%rdx
+     49d:	mov    -0x34(%rbp),%eax
+     4a0:	cltq   
+     4a2:	imul   %r15,%rax
+     4a6:	add    %rdx,%rax
+     4a9:	lea    0x0(,%rax,8),%rdx
+     4b1:	mov    -0x58(%rbp),%rax
+     4b5:	lea    (%rdx,%rax,1),%rcx
+     4b9:	mov    -0x38(%rbp),%eax
+     4bc:	cltq   
+     4be:	imul   -0xf8(%rbp),%rax
+     4c6:	mov    -0x100(%rbp),%rdi
+     4cd:	lea    (%rdi,%rax,1),%rdx
+     4d1:	mov    -0x34(%rbp),%eax
+     4d4:	cltq   
+     4d6:	imul   %r14,%rax
+     4da:	add    %rdx,%rax
+     4dd:	lea    0x0(,%rax,8),%rdx
+     4e5:	mov    -0x40(%rbp),%rax
+     4e9:	add    %rdx,%rax
+     4ec:	mov    %rcx,%rsi
+     4ef:	mov    %rax,%rdi
+     4f2:	callq  0 <__mo_aerosol_sources_MOD_calc_ccrit>
+     4f7:	minsd  -0x150(%rbp),%xmm0
+== mo_aerosol_sources.o <__mo_aerosol_sources_MOD_calc_so4_nucleation>:
+     555:	cltq   
+     557:	imul   %r12,%rax
+     55b:	mov    -0x148(%rbp),%r14
+     562:	mov    %r14,%rdi
+     565:	lea    (%rdi,%rax,1),%rdx
+     569:	mov    -0x70(%rbp),%rax
+     56d:	movsd  (%rax,%rdx,8),%xmm2
+     572:	movsd  0x0(%rip),%xmm0        # 57a <__mo_aerosol_sources_MOD_calc_so4_nucleation+0x501>
+			576: R_X86_64_PC32	.rodata+0x184
+     57a:	mulsd  %xmm0,%xmm2
+     57e:	mov    -0x34(%rbp),%eax
+     581:	cltq   
+     583:	imul   %r12,%rax
+     587:	mov    %r14,%rdi
+     58a:	lea    (%rdi,%rax,1),%rdx
+     58e:	mov    -0x70(%rbp),%rax
+     592:	movsd  (%rax,%rdx,8),%xmm0
+     597:	movsd  0x0(%rip),%xmm3        # 59f <__mo_aerosol_sources_MOD_calc_so4_nucleation+0x526>
+			59b: R_X86_64_PC32	.rodata+0x18c
+     59f:	subsd  %xmm3,%xmm0
+     5a3:	mulsd  %xmm0,%xmm2
+     5a7:	movsd  0x0(%rip),%xmm0        # 5af <__mo_aerosol_sources_MOD_calc_so4_nucleation+0x536>
+			5ab: R_X86_64_PC32	.rodata+0x18c
+     5af:	addsd  %xmm2,%xmm0
+     5b3:	maxsd  %xmm0,%xmm1
+== mo_aerosol_sources.o <__mo_aerosol_sources_MOD_calc_so4_nucleation>:
+     562:	mov    %r14,%rdi
+     565:	lea    (%rdi,%rax,1),%rdx
+     569:	mov    -0x70(%rbp),%rax
+     56d:	movsd  (%rax,%rdx,8),%xmm2
+     572:	movsd  0x0(%rip),%xmm0        # 57a <__mo_aerosol_sources_MOD_calc_so4_nucleation+0x501>
+			576: R_X86_64_PC32	.rodata+0x184
+     57a:	mulsd  %xmm0,%xmm2
+     57e:	mov    -0x34(%rbp),%eax
+     581:	cltq   
+     583:	imul   %r12,%rax
+     587:	mov    %r14,%rdi
+     58a:	lea    (%rdi,%rax,1),%rdx
+     58e:	mov    -0x70(%rbp),%rax
+     592:	movsd  (%rax,%rdx,8),%xmm0
+     597:	movsd  0x0(%rip),%xmm3        # 59f <__mo_aerosol_sources_MOD_calc_so4_nucleation+0x526>
+			59b: R_X86_64_PC32	.rodata+0x18c
+     59f:	subsd  %xmm3,%xmm0
+     5a3:	mulsd  %xmm0,%xmm2
+     5a7:	movsd  0x0(%rip),%xmm0        # 5af <__mo_aerosol_sources_MOD_calc_so4_nucleation+0x536>
+			5ab: R_X86_64_PC32	.rodata+0x18c
+     5af:	addsd  %xmm2,%xmm0
+     5b3:	maxsd  %xmm0,%xmm1
+     5b7:	movsd  0x0(%rip),%xmm0        # 5bf <__mo_aerosol_sources_MOD_calc_so4_nucleation+0x546>
+			5bb: R_X86_64_PC32	.rodata+0x18c
+     5bf:	minsd  %xmm1,%xmm0
+== mo_aerosol_sources.o <__mo_aerosol_sources_MOD_calc_so4_nucleation>:
+     592:	movsd  (%rax,%rdx,8),%xmm0
+     597:	movsd  0x0(%rip),%xmm3        # 59f <__mo_aerosol_sources_MOD_calc_so4_nucleation+0x526>
+			59b: R_X86_64_PC32	.rodata+0x18c
+     59f:	subsd  %xmm3,%xmm0
+     5a3:	mulsd  %xmm0,%xmm2
+     5a7:	movsd  0x0(%rip),%xmm0        # 5af <__mo_aerosol_sources_MOD_calc_so4_nucleation+0x536>
+			5ab: R_X86_64_PC32	.rodata+0x18c
+     5af:	addsd  %xmm2,%xmm0
+     5b3:	maxsd  %xmm0,%xmm1
+     5b7:	movsd  0x0(%rip),%xmm0        # 5bf <__mo_aerosol_sources_MOD_calc_so4_nucleation+0x546>
+			5bb: R_X86_64_PC32	.rodata+0x18c
+     5bf:	minsd  %xmm1,%xmm0
+     5c3:	movsd  %xmm0,-0xb0(%rbp)
+     5cb:	pxor   %xmm2,%xmm2
+     5cf:	movsd  -0xa0(%rbp),%xmm0
+     5d7:	addsd  %xmm0,%xmm0
+     5db:	mov    -0x34(%rbp),%eax
+     5de:	cltq   
+     5e0:	lea    -0x1(%rax),%rdx
+     5e4:	mov    -0x98(%rbp),%rax
+     5eb:	movsd  (%rax,%rdx,8),%xmm1
+     5f0:	addsd  -0xa0(%rbp),%xmm1
+     5f8:	divsd  %xmm1,%xmm0
+     5fc:	movapd %xmm0,%xmm1
+     600:	maxsd  %xmm2,%xmm1
+== mo_aerosol_sources.o <__mo_aerosol_sources_MOD_calc_so4_nucleation>:
+     59f:	subsd  %xmm3,%xmm0
+     5a3:	mulsd  %xmm0,%xmm2
+     5a7:	movsd  0x0(%rip),%xmm0        # 5af <__mo_aerosol_sources_MOD_calc_so4_nucleation+0x536>
+			5ab: R_X86_64_PC32	.rodata+0x18c
+     5af:	addsd  %xmm2,%xmm0
+     5b3:	maxsd  %xmm0,%xmm1
+     5b7:	movsd  0x0(%rip),%xmm0        # 5bf <__mo_aerosol_sources_MOD_calc_so4_nucleation+0x546>
+			5bb: R_X86_64_PC32	.rodata+0x18c
+     5bf:	minsd  %xmm1,%xmm0
+     5c3:	movsd  %xmm0,-0xb0(%rbp)
+     5cb:	pxor   %xmm2,%xmm2
+     5cf:	movsd  -0xa0(%rbp),%xmm0
+     5d7:	addsd  %xmm0,%xmm0
+     5db:	mov    -0x34(%rbp),%eax
+     5de:	cltq   
+     5e0:	lea    -0x1(%rax),%rdx
+     5e4:	mov    -0x98(%rbp),%rax
+     5eb:	movsd  (%rax,%rdx,8),%xmm1
+     5f0:	addsd  -0xa0(%rbp),%xmm1
+     5f8:	divsd  %xmm1,%xmm0
+     5fc:	movapd %xmm0,%xmm1
+     600:	maxsd  %xmm2,%xmm1
+     604:	movsd  0x0(%rip),%xmm0        # 60c <__mo_aerosol_sources_MOD_calc_so4_nucleation+0x593>
+			608: R_X86_64_PC32	.rodata+0x18c
+     60c:	minsd  %xmm1,%xmm0
+== mo_aerosol_sources.o <__mo_aerosol_sources_MOD_calc_so4_nucleation>:
+     610:	movsd  %xmm0,-0xb8(%rbp)
+     618:	mov    -0x34(%rbp),%eax
+     61b:	cltq   
+     61d:	imul   %r13,%rax
+     621:	mov    -0x120(%rbp),%rcx
+     628:	lea    (%rcx,%rax,1),%rdx
+     62c:	mov    -0x80(%rbp),%rax
+     630:	mov    (%rax,%rdx,8),%rax
+     634:	mov    -0x34(%rbp),%edx
+     637:	movslq %edx,%rdx
+     63a:	imul   %r12,%rdx
+     63e:	lea    (%r14,%rdx,1),%rcx
+     642:	mov    -0x70(%rbp),%rdx
+     646:	movsd  (%rdx,%rcx,8),%xmm6
+     64b:	movsd  %xmm6,-0x100(%rbp)
+     653:	movsd  -0xa8(%rbp),%xmm0
+     65b:	mulsd  -0xb0(%rbp),%xmm0
+     663:	mulsd  -0xb8(%rbp),%xmm0
+     66b:	movsd  %xmm0,-0xf8(%rbp)
+     673:	mov    $0x4,%edi
+     678:	movq   %rax,%xmm0
+     67d:	callq  682 <__mo_aerosol_sources_MOD_calc_so4_nucleation+0x609>
+			67e: R_X86_64_PLT32	__powidf2-0x4
+     682:	mulsd  -0xf8(%rbp),%xmm0
+     68a:	maxsd  -0x100(%rbp),%xmm0
+== mo_aerosol_sources.o <__mo_aerosol_sources_MOD_calc_hsnow_fac>:
+    1a37:	mov    -0x20(%rbp),%rax
+    1a3b:	mov    %rax,%rdi
+    1a3e:	callq  18c3 <__mo_aerosol_sources_MOD_calc_ssa_aod>
+    1a43:	mulsd  -0x30(%rbp),%xmm0
+    1a48:	mov    -0x28(%rbp),%rax
+    1a4c:	movsd  %xmm0,(%rax)
+    1a50:	nop
+    1a51:	leaveq 
+    1a52:	retq   
+
+0000000000001a53 <__mo_aerosol_sources_MOD_calc_hsnow_fac>:
+    1a53:	push   %rbp
+    1a54:	mov    %rsp,%rbp
+    1a57:	mov    %rdi,-0x18(%rbp)
+    1a5b:	mov    -0x18(%rbp),%rax
+    1a5f:	movsd  (%rax),%xmm1
+    1a63:	movsd  0x0(%rip),%xmm0        # 1a6b <__mo_aerosol_sources_MOD_calc_hsnow_fac+0x18>
+			1a67: R_X86_64_PC32	.rodata+0x1dc
+    1a6b:	mulsd  %xmm0,%xmm1
+    1a6f:	movsd  0x0(%rip),%xmm0        # 1a77 <__mo_aerosol_sources_MOD_calc_hsnow_fac+0x24>
+			1a73: R_X86_64_PC32	.rodata+0x18c
+    1a77:	subsd  %xmm1,%xmm0
+    1a7b:	movsd  %xmm0,-0x8(%rbp)
+    1a80:	pxor   %xmm0,%xmm0
+    1a84:	maxsd  -0x8(%rbp),%xmm0
+== mo_aerosol_sources.o <__mo_aerosol_sources_MOD_calc_aerosol_dust_mflux_kok2014>:
+    1c1e:	movsd  (%rax),%xmm0
+    1c22:	movapd %xmm0,%xmm3
+    1c26:	mulsd  -0x18(%rbp),%xmm3
+    1c2b:	mov    -0x40(%rbp),%rax
+    1c2f:	movsd  (%rax),%xmm0
+    1c33:	mulsd  %xmm0,%xmm3
+    1c37:	mov    -0x48(%rbp),%rax
+    1c3b:	movsd  (%rax),%xmm0
+    1c3f:	mulsd  %xmm3,%xmm0
+    1c43:	subsd  %xmm2,%xmm1
+    1c47:	mulsd  %xmm1,%xmm0
+    1c4b:	divsd  -0x8(%rbp),%xmm0
+    1c50:	movsd  %xmm0,-0x50(%rbp)
+    1c55:	movsd  -0x10(%rbp),%xmm1
+    1c5a:	movsd  0x0(%rip),%xmm0        # 1c62 <__mo_aerosol_sources_MOD_calc_aerosol_dust_mflux_kok2014+0x125>
+			1c5e: R_X86_64_PC32	.rodata+0x224
+    1c62:	mulsd  %xmm1,%xmm0
+    1c66:	movapd %xmm0,%xmm1
+    1c6a:	movq   %rdx,%xmm0
+    1c6f:	callq  1c74 <__mo_aerosol_sources_MOD_calc_aerosol_dust_mflux_kok2014+0x137>
+			1c70: R_X86_64_PLT32	pow-0x4
+    1c74:	mulsd  -0x50(%rbp),%xmm0
+    1c79:	movsd  %xmm0,-0x20(%rbp)
+    1c7e:	pxor   %xmm0,%xmm0
+    1c82:	maxsd  -0x20(%rbp),%xmm0
+== mo_aerosol_sources.o <__mo_aerosol_sources_MOD_calc_aerosol_dust_correta_fecan1998>:
+			1daf: R_X86_64_PC32	.rodata+0x18c
+    1db3:	movsd  %xmm0,-0x8(%rbp)
+    1db8:	mov    -0x30(%rbp),%rax
+    1dbc:	movsd  (%rax),%xmm1
+    1dc0:	movsd  0x0(%rip),%xmm0        # 1dc8 <__mo_aerosol_sources_MOD_calc_aerosol_dust_correta_fecan1998+0x2d>
+			1dc4: R_X86_64_PC32	.rodata+0x24c
+    1dc8:	mulsd  %xmm0,%xmm1
+    1dcc:	mov    -0x30(%rbp),%rax
+    1dd0:	movsd  (%rax),%xmm0
+    1dd4:	mulsd  %xmm0,%xmm1
+    1dd8:	mov    -0x30(%rbp),%rax
+    1ddc:	movsd  (%rax),%xmm2
+    1de0:	movsd  0x0(%rip),%xmm0        # 1de8 <__mo_aerosol_sources_MOD_calc_aerosol_dust_correta_fecan1998+0x4d>
+			1de4: R_X86_64_PC32	.rodata+0x254
+    1de8:	mulsd  %xmm2,%xmm0
+    1dec:	addsd  %xmm1,%xmm0
+    1df0:	movapd %xmm0,%xmm1
+    1df4:	movsd  -0x8(%rbp),%xmm0
+    1df9:	mulsd  %xmm1,%xmm0
+    1dfd:	movsd  %xmm0,-0x10(%rbp)
+    1e02:	pxor   %xmm1,%xmm1
+    1e06:	mov    -0x28(%rbp),%rax
+    1e0a:	movsd  (%rax),%xmm0
+    1e0e:	subsd  -0x10(%rbp),%xmm0
+    1e13:	maxsd  %xmm1,%xmm0
+== mo_aerosol_util.o <__mo_aerosol_util_MOD_aerosol_2d_diffusion>:
+     b70:	lea    (%rdi,%rdx,1),%rsi
+     b74:	mov    -0x34(%rbp),%edx
+     b77:	movslq %edx,%rdx
+     b7a:	add    %rsi,%rdx
+     b7d:	movsd  (%rax,%rdx,8),%xmm3
+     b82:	movsd  0x0(%rip),%xmm1        # b8a <__mo_aerosol_util_MOD_aerosol_2d_diffusion+0x514>
+			b86: R_X86_64_PC32	.bss+0x11ac
+     b8a:	mulsd  %xmm1,%xmm3
+     b8e:	mov    -0x8c(%rbp),%eax
+     b94:	cltq   
+     b96:	imul   %r15,%rax
+     b9a:	mov    -0x1b0(%rbp),%r10
+     ba1:	lea    (%r10,%rax,1),%rdx
+     ba5:	mov    %r14,%rax
+     ba8:	shl    $0x2,%rax
+     bac:	add    %r14,%rax
+     baf:	add    %rax,%rdx
+     bb2:	mov    -0x34(%rbp),%eax
+     bb5:	cltq   
+     bb7:	add    %rax,%rdx
+     bba:	mov    -0x70(%rbp),%rax
+     bbe:	movsd  (%rax,%rdx,8),%xmm1
+     bc3:	mulsd  %xmm3,%xmm1
+     bc7:	addsd  %xmm2,%xmm1
+     bcb:	maxsd  %xmm1,%xmm0
+== mo_aerosol_util.o <__mo_aerosol_util_MOD_aerosol_2d_diffusion>:
+     c4f:	movslq %edx,%rsi
+     c52:	mov    -0x178(%rbp),%rdx
+     c59:	mov    0x4b0(%rdx),%rdx
+     c60:	imul   %rsi,%rdx
+     c64:	lea    (%rdi,%rdx,1),%rsi
+     c68:	mov    -0x34(%rbp),%edx
+     c6b:	movslq %edx,%rdx
+     c6e:	add    %rsi,%rdx
+     c71:	movsd  (%rax,%rdx,8),%xmm3
+     c76:	movsd  0x0(%rip),%xmm1        # c7e <__mo_aerosol_util_MOD_aerosol_2d_diffusion+0x608>
+			c7a: R_X86_64_PC32	.bss+0x118c
+     c7e:	mulsd  %xmm1,%xmm3
+     c82:	mov    -0x8c(%rbp),%eax
+     c88:	cltq   
+     c8a:	imul   %r15,%rax
+     c8e:	add    %r10,%rax
+     c91:	lea    (%r14,%rax,1),%rdx
+     c95:	mov    -0x34(%rbp),%eax
+     c98:	cltq   
+     c9a:	add    %rax,%rdx
+     c9d:	mov    -0x70(%rbp),%rax
+     ca1:	movsd  (%rax,%rdx,8),%xmm1
+     ca6:	mulsd  %xmm3,%xmm1
+     caa:	addsd  %xmm2,%xmm1
+     cae:	maxsd  %xmm1,%xmm0
+== mo_aerosol_util.o <__mo_aerosol_util_MOD_aerosol_2d_diffusion>:
+     d2f:	mov    -0x178(%rbp),%rdx
+     d36:	mov    0x4b0(%rdx),%rdx
+     d3d:	imul   %rsi,%rdx
+     d41:	lea    (%rdi,%rdx,1),%rsi
+     d45:	mov    -0x34(%rbp),%edx
+     d48:	movslq %edx,%rdx
+     d4b:	add    %rsi,%rdx
+     d4e:	movsd  (%rax,%rdx,8),%xmm3
+     d53:	movsd  0x0(%rip),%xmm1        # d5b <__mo_aerosol_util_MOD_aerosol_2d_diffusion+0x6e5>
+			d57: R_X86_64_PC32	.bss+0x1194
+     d5b:	mulsd  %xmm1,%xmm3
+     d5f:	mov    -0x8c(%rbp),%eax
+     d65:	cltq   
+     d67:	imul   %r15,%rax
+     d6b:	lea    (%r10,%rax,1),%rdx
+     d6f:	lea    (%r14,%r14,1),%rax
+     d73:	add    %rax,%rdx
+     d76:	mov    -0x34(%rbp),%eax
+     d79:	cltq   
+     d7b:	add    %rax,%rdx
+     d7e:	mov    -0x70(%rbp),%rax
+     d82:	movsd  (%rax,%rdx,8),%xmm1
+     d87:	mulsd  %xmm3,%xmm1
+     d8b:	addsd  %xmm2,%xmm1
+     d8f:	maxsd  %xmm1,%xmm0
+== mo_aerosol_util.o <__mo_aerosol_util_MOD_aerosol_2d_diffusion>:
+     e27:	imul   %rsi,%rdx
+     e2b:	lea    (%rdi,%rdx,1),%rsi
+     e2f:	mov    -0x34(%rbp),%edx
+     e32:	movslq %edx,%rdx
+     e35:	add    %rsi,%rdx
+     e38:	movsd  (%rax,%rdx,8),%xmm3
+     e3d:	movsd  0x0(%rip),%xmm1        # e45 <__mo_aerosol_util_MOD_aerosol_2d_diffusion+0x7cf>
+			e41: R_X86_64_PC32	.bss+0x119c
+     e45:	mulsd  %xmm1,%xmm3
+     e49:	mov    -0x8c(%rbp),%eax
+     e4f:	cltq   
+     e51:	imul   %r15,%rax
+     e55:	lea    (%r10,%rax,1),%rdx
+     e59:	mov    %r14,%rax
+     e5c:	add    %rax,%rax
+     e5f:	add    %r14,%rax
+     e62:	add    %rax,%rdx
+     e65:	mov    -0x34(%rbp),%eax
+     e68:	cltq   
+     e6a:	add    %rax,%rdx
+     e6d:	mov    -0x70(%rbp),%rax
+     e71:	movsd  (%rax,%rdx,8),%xmm1
+     e76:	mulsd  %xmm3,%xmm1
+     e7a:	addsd  %xmm2,%xmm1
+     e7e:	maxsd  %xmm1,%xmm0
+== mo_aerosol_util.o <__mo_aerosol_util_MOD_aerosol_2d_diffusion>:
+     f0c:	mov    -0x178(%rbp),%rdx
+     f13:	mov    0x4b0(%rdx),%rdx
+     f1a:	imul   %rsi,%rdx
+     f1e:	lea    (%rdi,%rdx,1),%rsi
+     f22:	mov    -0x34(%rbp),%edx
+     f25:	movslq %edx,%rdx
+     f28:	add    %rsi,%rdx
+     f2b:	movsd  (%rax,%rdx,8),%xmm3
+     f30:	movsd  0x0(%rip),%xmm1        # f38 <__mo_aerosol_util_MOD_aerosol_2d_diffusion+0x8c2>
+			f34: R_X86_64_PC32	.bss+0x11a4
+     f38:	mulsd  %xmm1,%xmm3
+     f3c:	mov    -0x8c(%rbp),%eax
+     f42:	cltq   
+     f44:	imul   %r15,%rax
+     f48:	lea    (%r10,%rax,1),%rdx
+     f4c:	lea    0x0(,%r14,4),%rax
+     f54:	add    %rax,%rdx
+     f57:	mov    -0x34(%rbp),%eax
+     f5a:	cltq   
+     f5c:	add    %rax,%rdx
+     f5f:	mov    -0x70(%rbp),%rax
+     f63:	movsd  (%rax,%rdx,8),%xmm1
+     f68:	mulsd  %xmm3,%xmm1
+     f6c:	addsd  %xmm2,%xmm1
+     f70:	maxsd  %xmm1,%xmm0
+== mo_aerosol_util.o <__mo_aerosol_util_MOD_tune_dust>:
+    1203:	cltq   
+    1205:	imul   %rbx,%rax
+    1209:	mov    -0xb0(%rbp),%rsi
+    1210:	lea    (%rsi,%rax,1),%rdx
+    1214:	mov    -0x58(%rbp),%rax
+    1218:	movsd  (%rax,%rdx,8),%xmm1
+    121d:	movsd  0x0(%rip),%xmm0        # 1225 <__mo_aerosol_util_MOD_tune_dust+0x246>
+			1221: R_X86_64_PC32	.rodata+0x160c
+    1225:	mulsd  %xmm1,%xmm0
+    1229:	movsd  0x0(%rip),%xmm1        # 1231 <__mo_aerosol_util_MOD_tune_dust+0x252>
+			122d: R_X86_64_PC32	.rodata+0x1614
+    1231:	subsd  %xmm1,%xmm0
+    1235:	movapd %xmm0,%xmm1
+    1239:	movsd  0x0(%rip),%xmm0        # 1241 <__mo_aerosol_util_MOD_tune_dust+0x262>
+			123d: R_X86_64_PC32	.rodata+0x161c
+    1241:	divsd  %xmm0,%xmm1
+    1245:	movq   %xmm1,%rax
+    124a:	movsd  0x0(%rip),%xmm5        # 1252 <__mo_aerosol_util_MOD_tune_dust+0x273>
+			124e: R_X86_64_PC32	.rodata+0x1624
+    1252:	movsd  %xmm5,-0xc8(%rbp)
+    125a:	mov    $0x4,%edi
+    125f:	movq   %rax,%xmm0
+    1264:	callq  1269 <__mo_aerosol_util_MOD_tune_dust+0x28a>
+			1265: R_X86_64_PLT32	__powidf2-0x4
+    1269:	minsd  -0xc8(%rbp),%xmm0
+== mo_aerosol_util.o <__mo_aerosol_util_MOD_tune_dust>:
+    127e:	imul   %r12,%rax
+    1282:	mov    -0xc0(%rbp),%rsi
+    1289:	lea    (%rsi,%rax,1),%rdx
+    128d:	mov    -0x68(%rbp),%rax
+    1291:	movsd  (%rax,%rdx,8),%xmm1
+    1296:	movsd  0x0(%rip),%xmm0        # 129e <__mo_aerosol_util_MOD_tune_dust+0x2bf>
+			129a: R_X86_64_PC32	.rodata+0x160c
+    129e:	mulsd  %xmm1,%xmm0
+    12a2:	movsd  0x0(%rip),%xmm1        # 12aa <__mo_aerosol_util_MOD_tune_dust+0x2cb>
+			12a6: R_X86_64_PC32	.rodata+0x161c
+    12aa:	subsd  %xmm1,%xmm0
+    12ae:	movapd %xmm0,%xmm1
+    12b2:	movsd  0x0(%rip),%xmm0        # 12ba <__mo_aerosol_util_MOD_tune_dust+0x2db>
+			12b6: R_X86_64_PC32	.rodata+0x162c
+    12ba:	divsd  %xmm0,%xmm1
+    12be:	movq   %xmm1,%rax
+    12c3:	movsd  0x0(%rip),%xmm4        # 12cb <__mo_aerosol_util_MOD_tune_dust+0x2ec>
+			12c7: R_X86_64_PC32	.rodata+0x1624
+    12cb:	movsd  %xmm4,-0xd0(%rbp)
+    12d3:	mov    $0x4,%edi
+    12d8:	movq   %rax,%xmm0
+    12dd:	callq  12e2 <__mo_aerosol_util_MOD_tune_dust+0x303>
+			12de: R_X86_64_PLT32	__powidf2-0x4
+    12e2:	movsd  -0xd0(%rbp),%xmm2
+    12ea:	minsd  %xmm0,%xmm2
+== mo_aerosol_util.o <__mo_aerosol_util_MOD_prog_aerosol_2d_seas>:
+    2367:	movsd  %xmm0,(%rax,%rdx,8)
+    236c:	mov    -0x1b4(%rbp),%eax
+    2372:	cltq   
+    2374:	imul   %r12,%rax
+    2378:	add    %rsi,%rax
+    237b:	lea    (%rdi,%rax,1),%rdx
+    237f:	mov    -0x34(%rbp),%eax
+    2382:	cltq   
+    2384:	imul   %rbx,%rax
+    2388:	add    %rax,%rdx
+    238b:	mov    -0x58(%rbp),%rax
+    238f:	movsd  (%rax,%rdx,8),%xmm1
+    2394:	mov    -0x1b4(%rbp),%eax
+    239a:	cltq   
+    239c:	imul   -0x240(%rbp),%rax
+    23a4:	mov    -0x298(%rbp),%rdx
+    23ab:	add    %rax,%rdx
+    23ae:	mov    -0x34(%rbp),%eax
+    23b1:	cltq   
+    23b3:	imul   -0x220(%rbp),%rax
+    23bb:	add    %rax,%rdx
+    23be:	mov    -0xa0(%rbp),%rax
+    23c5:	movsd  (%rax,%rdx,8),%xmm0
+    23ca:	mulsd  -0x190(%rbp),%xmm0
+    23d2:	maxsd  %xmm1,%xmm0
+== mo_aerosol_util.o <__mo_aerosol_util_MOD_prog_aerosol_2d_dust>:
+    3e65:	imul   %rsi,%rax
+    3e69:	lea    (%rdi,%rax,1),%rdx
+    3e6d:	mov    %rbx,%rax
+    3e70:	shl    $0x2,%rax
+    3e74:	add    %rbx,%rax
+    3e77:	add    %rax,%rdx
+    3e7a:	mov    -0x34(%rbp),%eax
+    3e7d:	cltq   
+    3e7f:	imul   %r14,%rax
+    3e83:	add    %rax,%rdx
+    3e86:	mov    -0x48(%rbp),%rax
+    3e8a:	movsd  (%rax,%rdx,8),%xmm1
+    3e8f:	mov    -0x2b4(%rbp),%eax
+    3e95:	cltq   
+    3e97:	imul   -0x5c0(%rbp),%rax
+    3e9f:	mov    -0x5c8(%rbp),%rdx
+    3ea6:	add    %rax,%rdx
+    3ea9:	mov    -0x34(%rbp),%eax
+    3eac:	cltq   
+    3eae:	imul   -0x420(%rbp),%rax
+    3eb6:	add    %rax,%rdx
+    3eb9:	mov    -0x268(%rbp),%rax
+    3ec0:	movsd  (%rax,%rdx,8),%xmm0
+    3ec5:	mulsd  -0x290(%rbp),%xmm0
+    3ecd:	maxsd  %xmm1,%xmm0
+== mo_aerosol_util.o <__mo_aerosol_util_MOD_prog_aerosol_2d_anthro>:
+    587d:	imul   %r12,%rax
+    5881:	lea    (%r15,%rax,1),%rdx
+    5885:	mov    %rbx,%rax
+    5888:	add    %rax,%rax
+    588b:	add    %rbx,%rax
+    588e:	add    %rax,%rdx
+    5891:	mov    -0x34(%rbp),%eax
+    5894:	cltq   
+    5896:	imul   %r13,%rax
+    589a:	add    %rax,%rdx
+    589d:	addsd  -0x6c0(%rbp),%xmm0
+    58a5:	mov    -0x58(%rbp),%rax
+    58a9:	movsd  %xmm0,(%rax,%rdx,8)
+    58ae:	mov    -0x338(%rbp),%eax
+    58b4:	cltq   
+    58b6:	imul   -0x710(%rbp),%rax
+    58be:	mov    -0x718(%rbp),%rcx
+    58c5:	lea    (%rcx,%rax,1),%rdx
+    58c9:	mov    -0x34(%rbp),%eax
+    58cc:	cltq   
+    58ce:	imul   -0x560(%rbp),%rax
+    58d6:	add    %rax,%rdx
+    58d9:	mov    -0xd8(%rbp),%rax
+    58e0:	movsd  (%rax,%rdx,8),%xmm0
+    58e5:	minsd  -0x300(%rbp),%xmm0
+== mo_aerosol_util.o <__mo_aerosol_util_MOD_prog_aerosol_2d_anthro>:
+    595a:	mov    -0x338(%rbp),%eax
+    5960:	cltq   
+    5962:	imul   %r12,%rax
+    5966:	lea    (%r15,%rax,1),%rdx
+    596a:	lea    (%rbx,%rbx,1),%rax
+    596e:	add    %rax,%rdx
+    5971:	mov    -0x34(%rbp),%eax
+    5974:	cltq   
+    5976:	imul   %r13,%rax
+    597a:	add    %rax,%rdx
+    597d:	addsd  -0x6c0(%rbp),%xmm0
+    5985:	mov    -0x58(%rbp),%rax
+    5989:	movsd  %xmm0,(%rax,%rdx,8)
+    598e:	mov    -0x338(%rbp),%eax
+    5994:	cltq   
+    5996:	imul   -0x720(%rbp),%rax
+    599e:	mov    -0x728(%rbp),%rcx
+    59a5:	lea    (%rcx,%rax,1),%rdx
+    59a9:	mov    -0x34(%rbp),%eax
+    59ac:	cltq   
+    59ae:	imul   -0x570(%rbp),%rax
+    59b6:	add    %rax,%rdx
+    59b9:	mov    -0xf0(%rbp),%rax
+    59c0:	movsd  (%rax,%rdx,8),%xmm0
+    59c5:	minsd  -0x2f8(%rbp),%xmm0
+== mo_aerosol_util.o <__mo_aerosol_util_MOD_prog_aerosol_2d_anthro>:
+    5a3e:	mov    -0x338(%rbp),%eax
+    5a44:	cltq   
+    5a46:	imul   %r12,%rax
+    5a4a:	lea    (%r15,%rax,1),%rdx
+    5a4e:	lea    0x0(,%rbx,4),%rax
+    5a56:	add    %rax,%rdx
+    5a59:	mov    -0x34(%rbp),%eax
+    5a5c:	cltq   
+    5a5e:	imul   %r13,%rax
+    5a62:	add    %rax,%rdx
+    5a65:	addsd  -0x6c0(%rbp),%xmm0
+    5a6d:	mov    -0x58(%rbp),%rax
+    5a71:	movsd  %xmm0,(%rax,%rdx,8)
+    5a76:	mov    -0x338(%rbp),%eax
+    5a7c:	cltq   
+    5a7e:	imul   -0x730(%rbp),%rax
+    5a86:	mov    -0x738(%rbp),%rdi
+    5a8d:	lea    (%rdi,%rax,1),%rdx
+    5a91:	mov    -0x34(%rbp),%eax
+    5a94:	cltq   
+    5a96:	imul   -0x580(%rbp),%rax
+    5a9e:	add    %rax,%rdx
+    5aa1:	mov    -0x108(%rbp),%rax
+    5aa8:	movsd  (%rax,%rdx,8),%xmm0
+    5aad:	minsd  -0x2f8(%rbp),%xmm0
+== mo_aerosol_util.o <__mo_aerosol_util_MOD_prog_aerosol_2d_anthro>:
+    5b26:	mov    -0x338(%rbp),%eax
+    5b2c:	cltq   
+    5b2e:	imul   %r12,%rax
+    5b32:	lea    (%r15,%rax,1),%rdx
+    5b36:	lea    0x0(,%rbx,4),%rax
+    5b3e:	add    %rax,%rdx
+    5b41:	mov    -0x34(%rbp),%eax
+    5b44:	cltq   
+    5b46:	imul   %r13,%rax
+    5b4a:	add    %rax,%rdx
+    5b4d:	addsd  -0x6c0(%rbp),%xmm0
+    5b55:	mov    -0x58(%rbp),%rax
+    5b59:	movsd  %xmm0,(%rax,%rdx,8)
+    5b5e:	mov    -0x338(%rbp),%eax
+    5b64:	cltq   
+    5b66:	imul   -0x740(%rbp),%rax
+    5b6e:	mov    -0x748(%rbp),%rcx
+    5b75:	lea    (%rcx,%rax,1),%rdx
+    5b79:	mov    -0x34(%rbp),%eax
+    5b7c:	cltq   
+    5b7e:	imul   -0x590(%rbp),%rax
+    5b86:	add    %rax,%rdx
+    5b89:	mov    -0x120(%rbp),%rax
+    5b90:	movsd  (%rax,%rdx,8),%xmm0
+    5b95:	minsd  -0x2f8(%rbp),%xmm0
+== mo_aerosol_util.o <__mo_aerosol_util_MOD_prog_aerosol_2d_anthro>:
+    6005:	add    %rdx,%rax
+    6008:	lea    0x0(,%rax,8),%rdx
+    6010:	mov    -0x180(%rbp),%rax
+    6017:	lea    (%rdx,%rax,1),%rsi
+    601b:	lea    -0x350(%rbp),%rax
+    6022:	mov    %rdi,%rdx
+    6025:	mov    %rax,%rdi
+    6028:	callq  602d <__mo_aerosol_util_MOD_prog_aerosol_2d_anthro+0x20fb>
+			6029: R_X86_64_PLT32	__mo_aerosol_sources_MOD_calc_regression-0x4
+    602d:	movq   %xmm0,%rax
+    6032:	mov    %rax,-0x320(%rbp)
+    6039:	pxor   %xmm5,%xmm5
+    603d:	movsd  %xmm5,-0x6e8(%rbp)
+    6045:	mov    0x10(%rbp),%rax
+    6049:	movsd  (%rax),%xmm6
+    604d:	movsd  %xmm6,-0x6c0(%rbp)
+    6055:	lea    -0x360(%rbp),%rdx
+    605c:	lea    -0x320(%rbp),%rax
+    6063:	mov    %rdx,%rsi
+    6066:	mov    %rax,%rdi
+    6069:	callq  606e <__mo_aerosol_util_MOD_prog_aerosol_2d_anthro+0x213c>
+			606a: R_X86_64_PLT32	__mo_aerosol_sources_MOD_calc_anthro_aod-0x4
+    606e:	mulsd  -0x6c0(%rbp),%xmm0
+    6076:	movsd  -0x6e8(%rbp),%xmm1
+    607e:	maxsd  %xmm0,%xmm1
+== mo_aerosol_util.o <__mo_aerosol_util_MOD_prog_aerosol_2d_anthro>:
+    61af:	add    %rdx,%rax
+    61b2:	lea    0x0(,%rax,8),%rdx
+    61ba:	mov    -0x1a0(%rbp),%rax
+    61c1:	lea    (%rdx,%rax,1),%rsi
+    61c5:	lea    -0x350(%rbp),%rax
+    61cc:	mov    %rdi,%rdx
+    61cf:	mov    %rax,%rdi
+    61d2:	callq  61d7 <__mo_aerosol_util_MOD_prog_aerosol_2d_anthro+0x22a5>
+			61d3: R_X86_64_PLT32	__mo_aerosol_sources_MOD_calc_regression-0x4
+    61d7:	movq   %xmm0,%rax
+    61dc:	mov    %rax,-0x320(%rbp)
+    61e3:	pxor   %xmm6,%xmm6
+    61e7:	movsd  %xmm6,-0x6e8(%rbp)
+    61ef:	mov    0x10(%rbp),%rax
+    61f3:	movsd  (%rax),%xmm5
+    61f7:	movsd  %xmm5,-0x6c0(%rbp)
+    61ff:	lea    -0x360(%rbp),%rdx
+    6206:	lea    -0x320(%rbp),%rax
+    620d:	mov    %rdx,%rsi
+    6210:	mov    %rax,%rdi
+    6213:	callq  6218 <__mo_aerosol_util_MOD_prog_aerosol_2d_anthro+0x22e6>
+			6214: R_X86_64_PLT32	__mo_aerosol_sources_MOD_calc_anthro_aod-0x4
+    6218:	mulsd  -0x6c0(%rbp),%xmm0
+    6220:	movsd  -0x6e8(%rbp),%xmm1
+    6228:	maxsd  %xmm0,%xmm1
+== mo_aerosol_util.o <__mo_aerosol_util_MOD_prog_aerosol_2d_anthro>:
+    6348:	add    %rdx,%rax
+    634b:	lea    0x0(,%rax,8),%rdx
+    6353:	mov    -0x1c0(%rbp),%rax
+    635a:	lea    (%rdx,%rax,1),%rsi
+    635e:	lea    -0x350(%rbp),%rax
+    6365:	mov    %rdi,%rdx
+    6368:	mov    %rax,%rdi
+    636b:	callq  6370 <__mo_aerosol_util_MOD_prog_aerosol_2d_anthro+0x243e>
+			636c: R_X86_64_PLT32	__mo_aerosol_sources_MOD_calc_regression-0x4
+    6370:	movq   %xmm0,%rax
+    6375:	mov    %rax,-0x320(%rbp)
+    637c:	pxor   %xmm7,%xmm7
+    6380:	movsd  %xmm7,-0x6e8(%rbp)
+    6388:	mov    0x10(%rbp),%rax
+    638c:	movsd  (%rax),%xmm4
+    6390:	movsd  %xmm4,-0x6c0(%rbp)
+    6398:	lea    -0x368(%rbp),%rdx
+    639f:	lea    -0x320(%rbp),%rax
+    63a6:	mov    %rdx,%rsi
+    63a9:	mov    %rax,%rdi
+    63ac:	callq  63b1 <__mo_aerosol_util_MOD_prog_aerosol_2d_anthro+0x247f>
+			63ad: R_X86_64_PLT32	__mo_aerosol_sources_MOD_calc_anthro_aod-0x4
+    63b1:	mulsd  -0x6c0(%rbp),%xmm0
+    63b9:	movsd  -0x6e8(%rbp),%xmm1
+    63c1:	maxsd  %xmm0,%xmm1
+== mo_aerosol_util.o <__mo_aerosol_util_MOD_prog_aerosol_2d_anthro>:
+    6e4a:	mov    -0x338(%rbp),%eax
+    6e50:	cltq   
+    6e52:	imul   %r12,%rax
+    6e56:	lea    (%rdi,%rax,1),%rdx
+    6e5a:	lea    (%rbx,%rbx,1),%rax
+    6e5e:	add    %rax,%rdx
+    6e61:	mov    -0x34(%rbp),%eax
+    6e64:	cltq   
+    6e66:	imul   %r13,%rax
+    6e6a:	add    %rax,%rdx
+    6e6d:	mov    -0x58(%rbp),%rax
+    6e71:	movsd  (%rax,%rdx,8),%xmm1
+    6e76:	mov    -0x338(%rbp),%eax
+    6e7c:	cltq   
+    6e7e:	imul   -0x678(%rbp),%rax
+    6e86:	mov    -0x680(%rbp),%rsi
+    6e8d:	lea    (%rsi,%rax,1),%rdx
+    6e91:	mov    -0x34(%rbp),%eax
+    6e94:	cltq   
+    6e96:	imul   -0x500(%rbp),%rax
+    6e9e:	add    %rax,%rdx
+    6ea1:	mov    -0x78(%rbp),%rax
+    6ea5:	movsd  (%rax,%rdx,8),%xmm0
+    6eaa:	mulsd  -0x2f0(%rbp),%xmm0
+    6eb2:	maxsd  %xmm1,%xmm0
+== mo_aerosol_util.o <__mo_aerosol_util_MOD_prog_aerosol_2d_anthro>:
+    6eea:	imul   %r12,%rax
+    6eee:	lea    (%rdi,%rax,1),%rdx
+    6ef2:	mov    %rbx,%rax
+    6ef5:	add    %rax,%rax
+    6ef8:	add    %rbx,%rax
+    6efb:	add    %rax,%rdx
+    6efe:	mov    -0x34(%rbp),%eax
+    6f01:	cltq   
+    6f03:	imul   %r13,%rax
+    6f07:	add    %rax,%rdx
+    6f0a:	mov    -0x58(%rbp),%rax
+    6f0e:	movsd  (%rax,%rdx,8),%xmm1
+    6f13:	mov    -0x338(%rbp),%eax
+    6f19:	cltq   
+    6f1b:	imul   -0x688(%rbp),%rax
+    6f23:	mov    -0x690(%rbp),%rsi
+    6f2a:	lea    (%rsi,%rax,1),%rdx
+    6f2e:	mov    -0x34(%rbp),%eax
+    6f31:	cltq   
+    6f33:	imul   -0x528(%rbp),%rax
+    6f3b:	add    %rax,%rdx
+    6f3e:	mov    -0x90(%rbp),%rax
+    6f45:	movsd  (%rax,%rdx,8),%xmm0
+    6f4a:	mulsd  -0x2f0(%rbp),%xmm0
+    6f52:	maxsd  %xmm1,%xmm0
+== mo_aerosol_util.o <__mo_aerosol_util_MOD_prog_aerosol_2d_anthro>:
+    6f87:	mov    -0x338(%rbp),%eax
+    6f8d:	cltq   
+    6f8f:	imul   %r12,%rax
+    6f93:	lea    (%rdi,%rax,1),%rdx
+    6f97:	lea    0x0(,%rbx,4),%rax
+    6f9f:	add    %rax,%rdx
+    6fa2:	mov    -0x34(%rbp),%eax
+    6fa5:	cltq   
+    6fa7:	imul   %r13,%rax
+    6fab:	add    %rax,%rdx
+    6fae:	mov    -0x58(%rbp),%rax
+    6fb2:	movsd  (%rax,%rdx,8),%xmm1
+    6fb7:	mov    -0x338(%rbp),%eax
+    6fbd:	cltq   
+    6fbf:	imul   -0x698(%rbp),%rax
+    6fc7:	mov    -0x6a0(%rbp),%rsi
+    6fce:	lea    (%rsi,%rax,1),%rdx
+    6fd2:	mov    -0x34(%rbp),%eax
+    6fd5:	cltq   
+    6fd7:	imul   -0x530(%rbp),%rax
+    6fdf:	add    %rax,%rdx
+    6fe2:	mov    -0xa8(%rbp),%rax
+    6fe9:	movsd  (%rax,%rdx,8),%xmm0
+    6fee:	mulsd  -0x2f0(%rbp),%xmm0
+    6ff6:	maxsd  %xmm1,%xmm0
+== mo_util_phys.o <__mo_util_phys_MOD_calc_ustar>:
+  93:	divsd  %xmm1,%xmm0
+  97:	movsd  %xmm0,-0x18(%rbp)
+  9c:	movsd  -0x18(%rbp),%xmm1
+  a1:	movsd  0x0(%rip),%xmm0        # a9 <__mo_util_phys_MOD_rel_hum+0xa9>
+			a5: R_X86_64_PC32	.rodata+0x1c
+  a9:	mulsd  %xmm1,%xmm0
+  ad:	divsd  -0x10(%rbp),%xmm0
+  b2:	movsd  %xmm0,-0x20(%rbp)
+  b7:	movsd  -0x20(%rbp),%xmm0
+  bc:	movq   %xmm0,%rax
+  c1:	movq   %rax,%xmm0
+  c6:	leaveq 
+  c7:	retq   
+
+00000000000000c8 <__mo_util_phys_MOD_calc_ustar>:
+  c8:	push   %rbp
+  c9:	mov    %rsp,%rbp
+  cc:	mov    %rdi,-0x18(%rbp)
+  d0:	mov    %rsi,-0x20(%rbp)
+  d4:	mov    %rdx,-0x28(%rbp)
+  d8:	mov    -0x18(%rbp),%rax
+  dc:	movsd  (%rax),%xmm1
+  e0:	movsd  0x0(%rip),%xmm0        # e8 <__mo_util_phys_MOD_calc_ustar+0x20>
+			e4: R_X86_64_PC32	.rodata+0x24
+  e8:	maxsd  %xmm0,%xmm1
