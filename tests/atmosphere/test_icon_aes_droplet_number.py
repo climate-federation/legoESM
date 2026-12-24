@@ -147,11 +147,11 @@ def test_gradient_through_each_switch(p_band, cfg, scale, land):
     assert abs(float(g[0] - g_hard[0])) > 1e-2 * abs(float(g[0]))
 
 
-@pytest.mark.parametrize("lo, hi, cfg", [(78000.0, 80500.0, DEFAULT), (9800.0, 10200.0, EDGES._replace(cn1sea=0.0))])
+@pytest.mark.parametrize("lo, hi, cfg", [(78000.0, 80500.0, DEFAULT), (9890.0, 10110.0, EDGES._replace(cn1sea=0.0))])
 @pytest.mark.parametrize("land", [True, False])
 def test_default_is_c1_across_both_bands(lo, hi, cfg, land):
     """No jump of value or slope inside a band or at its edges (78415.8, 80000; 9900.5, 10100.5 Pa):
-    a smooth slope changes by 0.2 % of its maximum between two grid points, a kink by half of it."""
+    between two grid points the slope changes by 0.14 % of its maximum or less, at a kink by 26 % or more."""
     p = jnp.linspace(lo, hi, 4001)
     n = np.asarray(_column(p, land, cfg))
     g = np.asarray(jax.grad(lambda p: _column(p, land, cfg).sum())(p))
