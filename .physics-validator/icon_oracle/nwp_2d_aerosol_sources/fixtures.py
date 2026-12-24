@@ -14,13 +14,19 @@ NAN = float("nan")
 GLC2000 = (11, 12, 13, 19, 14)       # evergreen shrub, shrub, grass, bare soil, sparse (mo_ext_data_init.f90:589-593)
 GLOBCOVER = (12, 13, 14, 20, 15)     # mo_ext_data_init.f90:620-624
 DZSOIL1 = 0.01                       # m, upper soil layer (mo_lnd_nwp_nml: zml_soil(1) = 0.005 m)
-DTIME = 360.0                        # s, a fast-physics step
+# time step [s] and convective area fraction of the driver cases: two pairs, so that neither can be hidden in a port
+STEP = {"anthro_fire1": (150.0, 0.2), "dust2d_edges": (900.0, 0.17), "seas_edges": (900.0, 0.17)}
 SEASONS = {"": (2023, 3, 1, 0, 0, 0, 0), "dec": (2024, 12, 20, 18, 30, 0, 0)}
 CASES = ("tables", "dust_random", "dust_edges", "ssa_random", "ssa_edges", "so4_random", "so4_onelevel", "so4_edges",
          "scalars", "rel_hum", "time_weights", "anthro_fire0", "anthro_fire1", "anthro_fire2", "anthro_fire2dec", "anthro_off",
          "anthro_edges", "anthro_nan_probe", "dust2d_random", "dust2d_edges", "dust2d_nan_probe", "seas_random", "seas_edges",
          "seas_nan_probe", "diffusion_111", "diffusion_100", "diffusion_010", "diffusion_001", "diffusion_000",
          "diffusion_nan_probe", "diffusion_memory")
+
+
+def step(name):
+    dtime, rcucov = STEP.get(name, (360.0, 0.05))
+    return dict(dtime=np.float64(dtime), rcucov=np.float64(rcucov))
 
 
 def seed(name):
@@ -182,9 +188,10 @@ def anthro(name, c):
     for k in ("bcfire", "ocfire", "so2fire"):
         fx[f"{k}_clim"] = scale[k] * rng.lognormal(0.0, 1.5, (n, 4))
     aerosol = np.array([0.05, 0.1, 0.02, 0.1, 0.2]) * rng.lognormal(0.0, 1.0, (n, 5))
-    fx.update(llsm=rng.random(n) < 0.6, aerosol=aerosol, dtime=np.float64(DTIME), rcucov=np.float64(0.05),
+    fx.update(llsm=rng.random(n) < 0.6, aerosol=aerosol, **step(name),
               i2daero_anthro=np.int32(name != "anthro_off"), i2daero_fire=np.int32(fire), calendar=np.int32(1),
-              date=np.array(SEASONS["dec" if name.endswith("dec") else ""], dtype=np.int32), kstart=np.int32(15), kend=np.int32(18))
+              date=np.array(SEASONS["dec" if name.endswith("dec") else ""], dtype=np.int32), kstart=np.int32(13 if name == "anthro_fire1" else 15),
+              kend=np.int32(17 if name == "anthro_fire1" else 18))
     if name == "anthro_edges":
         fx["label"] = np.array(["land mask off", "zero aerosol", "zero climatology", "emi at the caps", "emi zero", "fire climatology constant",
                                 "fire climatology negative", "aerosol negative", "so4 0.5", "so4 1.2", "floor: no aerosol, no source",
@@ -232,7 +239,7 @@ def dust2d(name, c):
     fx = {f"{k}_t": np.stack([t[k] for t in tiles], axis=1) for k in ("lc_class", "w_so", "w_so_ice", "h_snow", "plcov", "tcm")}
     fx.update(soiltype=tiles[0]["soiltyp"], rho=rng.uniform(0.8, 1.35, n), u=rng.normal(0.0, 12.0, n), v=rng.normal(0.0, 12.0, n),
               aercl_du=0.1 * rng.lognormal(0.0, 1.2, n), aerosol=np.array([0.05, 0.1, 0.02, 0.1, 0.2]) * rng.lognormal(0.0, 1.2, (n, 5)),
-              dtime=np.float64(DTIME), rcucov=np.float64(0.05), dzsoil=np.float64(DZSOIL1), i_lc=np.array(GLOBCOVER, dtype=np.int32), **rain(rng, n))
+              **step(name), dzsoil=np.float64(DZSOIL1), i_lc=np.array(GLOBCOVER, dtype=np.int32), **rain(rng, n))
     land = np.where(rng.random(n) < 0.3, 0.0, np.where(rng.random(n) < 0.5, 1.0, rng.random(n)))
     share = rng.dirichlet(np.ones(nt), n)
     has = rng.random((n, nt)) < 0.7
@@ -246,6 +253,8 @@ def dust2d(name, c):
         for k in ("rr_gsp", "sr_gsp", "rr_con", "sr_con"):
             fx[k] = np.full(n, 1e-4)
     if name == "dust2d_edges":
+        fx.update(i_lc=np.array(GLC2000, dtype=np.int32), dzsoil=np.float64(0.02))
+        fx["lc_class_t"][:, :2] = GLC2000[3]
         fx["label"] = np.array(["base", "no land tile", "one tile", "zero aerosol, calm", "aerosol negative", "all washed out", "plcov 0.9968 on tile 2",
                                 "aerosol on the floor"])
         fx["tile_mask"][1] = False
@@ -271,7 +280,7 @@ def seas(name):
     water = np.where(rng.random(n) < 0.3, 0.0, np.where(rng.random(n) < 0.6, 1.0, rng.random(n)))
     fx = dict(sp_10m=rng.weibull(2.0, n) * 9.0, t_seasfc=rng.uniform(271.0, 306.0, n), aercl_ss=0.05 * rng.lognormal(0.0, 1.0, n), frac_water=water,
               open_water=water > 0.0, llsm=water < 0.5, aerosol=np.array([0.05, 0.1, 0.02, 0.1, 0.2]) * rng.lognormal(0.0, 1.2, (n, 5)),
-              dtime=np.float64(DTIME), rcucov=np.float64(0.05), **rain(rng, n))
+              **step(name), **rain(rng, n))
     if name == "seas_random":
         return fx
     fx.update(sp_10m=np.full(n, 12.0), t_seasfc=np.full(n, 290.0), aercl_ss=np.full(n, 0.06), frac_water=np.ones(n), open_water=np.ones(n, dtype=bool),
@@ -454,7 +463,7 @@ def mirror(name, fx, c, census):
             out[f"f_bare_{key}"] = bare
         out["f_clay"] = np.array([0.0, 0.0, 0.0, 0.075, 0.10, 0.125, 0.275, 0.40, 0.0, 0.0])
         return out
-    bare, _, clay = mirror("tables", {f"i_lc_{k}": np.array(GLOBCOVER) for k in ("glc2000", "globcover")}, c, {}).values()
+    bare, _, clay = mirror("tables", {f"i_lc_{k}": fx.get("i_lc", np.array(GLOBCOVER)) for k in ("glc2000", "globcover")}, c, {}).values()
     if family == "dust":
         return m.dust(fx, bare[fx["lc_class"] - 1], clay[fx["soiltyp"]])
     if family == "ssa":
@@ -519,7 +528,7 @@ def mirror(name, fx, c, census):
         return dict(out, aerosol=aerosol)
     m.side("anthro land mask", fx["llsm"].astype(int), 0.5)
     for i, k in ((1, "aercl_or"), (2, "aercl_bc"), (3, "aercl_su")):
-        aerosol[:, i] += dt / (5 * 86400.0) * (np.where(fx["llsm"], fx[k], 0.0) - aerosol[:, i])
+        aerosol[:, i] += dt / (5 * 86400.0) * (fx["llsm"] * 1.0 * fx[k] - aerosol[:, i])
     aerosol[:, 2] += dt * 3e4 * fx["emi_bc"]
     for k, i, cap, scale in (("emi_oc", 1, 5e-11, 3e4), ("emi_so2", 3, 1e-10, 2e3), ("emi_nh3", 3, 1e-10, 2e3), ("emi_nox", 3, 1e-10, 2e3)):
         m.side(f"anthro {k} vs cap", fx[k], cap)
