@@ -423,8 +423,13 @@ vote B8 and the word "unreachable"; provenance of two statements; the missing in
 
 Round 3, commit `8bf97beb85`. codex (job 11937310, `reviewB3_codex.out`): **FIX**, "no forward arithmetic regression found", two points on
 HANDOFF: the second missing value (-999, snowfall limit) was not named; "red on main" had no log (now job 11937318). Both corrected.
+Round 4, commit `175f126275`. codex (job 11937345, `reviewB4_codex.out`): **SHIP**.
 
-GLM round 2 (request `reviewB2_glm_request.md`): answer pending.
+GLM round 2, port of commit `b0ba150dd7` (request `reviewB2_glm_request.md`, answer `reviewB2_glm.txt`): **SHIP**. It withdraws its bug, confirms the
+rewritten level searches for every number of levels and every `kmoist`, and leaves one risk and one nit for stage C, both in HANDOFF: mask before
+dividing, and no check of the length of `hhl_ref`.
+
+Result: codex SHIP and GLM SHIP on the same port, comparison and tests (`b0ba150dd7`); every commit after it changes this file only.
 
 ## OPEN FOR COORDINATOR
 
@@ -432,6 +437,8 @@ GLM round 2 (request `reviewB2_glm_request.md`): answer pending.
    will keep ICON's behaviour. Whether the smooth default should follow the code or the comment changes what the
    diagnostic means; it is a question for stage C at the latest.
 2. Wiring is not part of this work. The repo's own CAPE functions (`thermodynamics.py`) are untouched.
+3. Where the hard form is not ICON's CPU build, both outside any physical input (rules C18, C20): a level above the 50 hPa mixed layer with a
+   higher pressure again (the port follows ICON's OpenACC build, vote B9), and NaN heights in the COSMO variant.
 
 ## HANDOFF
 
@@ -457,7 +464,9 @@ Next (stage C, smooth default). Vote the forms and widths first.
    (`legoesm.core.profile_metrics` has `safe_sqrt`). `icon_cape_cin_mu_cosmo` differentiates one ascent per start level with 21 updates per
    level: memory grows with the square of the number of levels, so checkpoint it; an implicit derivative of the converged temperature may be
    better than one through 21 updates. The -inf above `z_limit` must not enter a soft maximum. At a tie `fmax_gf10`/`fmin_gf10` give the
-   derivative of the second operand only (`te = t_dew` in `icon_cape_cin_mu`). No gradient passes through a chosen level.
+   derivative of the second operand only (`te = t_dew` in `icon_cape_cin_mu`). No gradient passes through a chosen level. `jnp.where` does not
+   protect the derivative of the branch it discards: mask the denominator before dividing.
+   One nit is open for the vote of stage C: `icon_snowfall_limit` does not check that `hhl_ref` has `nlev + 1` entries (ICON does not either).
 3. The missing values are numbers in the output, -999.9 (`ICON_MISSING`) and, for the snowfall limit, -999 (`ICON_MISSING_SNOWLMT`): a smooth
    blend must not mix them into a real value.
 4. Then the contract, the parameter spec (`SPEC_MODULES`, directly after `"legoesm.atmosphere.physics.clouds.config"`), the gap table, the flags in
@@ -466,4 +475,4 @@ Next (stage C, smooth default). Vote the forms and widths first.
 Useful scripts in `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/nwp_cape_parcel/`: `run_b.sh` (moves the job tree, submits commands),
 `finish_b.sh` (the verification set of stage B), `unit_mutants.py`.
 
-Reviews: stage A codex SHIP, GLM SHIP; stage B: codex and GLM FIX in round 1, codex FIX in round 2, all findings settled, final round pending. Open votes: none. OPEN FOR COORDINATOR: the items of the section above.
+Reviews: stage A codex SHIP, GLM SHIP; stage B codex SHIP (round 4), GLM SHIP (round 2). Open votes: none. OPEN FOR COORDINATOR: the items of the section above.
