@@ -494,10 +494,12 @@ def _ascent(te, qve, prs, hhl, kstart, qvp_start, te_start, kmoist, config, acti
         if warm_width > 0:
             buo = jnp.where(jnp.isnan(buo), 0.0, buo)        # fails every test in ICON
         inversion = sw.cgt(_CC_COMP * jnp.abs(c.cin_help) > c.cape, _CC_COMP * jnp.abs(c.cin_help), c.cape)
-        positive = and_(here, sw.gt("temperature_width_K", buo > 0.0, buo, 1.0))
-        crossing = and_(positive, sw.le("temperature_width_K", c.buo <= 0.0, c.buo, 1.0))
-        restart = and_(crossing, c.free, not_(c.second_lfc), inversion)
-        first = and_(positive, not_(c.free))
+        buoyant = sw.gt("temperature_width_K", buo > 0.0, buo, 1.0)
+        first = and_(here, buoyant, not_(c.free))
+        # CAPE so far belongs to the part that has an LFC (``c.free``): ``again`` is the share of that part which restarts
+        again = and_(buoyant, sw.le("temperature_width_K", c.buo <= 0.0, c.buo, 1.0), inversion,
+                     not_(_share(c.second_lfc, c.free)))
+        restart = and_(c.free, again)
         free = _plus(c.free, first)
         found = _share(_plus(first, restart), free)          # weight of an LFC here among all found so far
         lfc = jnp.where(nonzero(found), k, c.lfc)
@@ -511,8 +513,8 @@ def _ascent(te, qve, prs, hhl, kstart, qvp_start, te_start, kmoist, config, acti
         gain, loss = if_(here, gain, 0.0), if_(is_higher, loss, 0.0)
         new = _Parcel(
             tp=tp, qvp=qvp, thp=thp, buo=buo,
-            cape=if_(restart, 0.0, c.cape) + gain,
-            cape_3km=if_(restart, 0.0, c.cape_3km) + jnp.where((k_3km >= 0) & (k >= k_3km), gain, 0.0),
+            cape=if_(again, 0.0, c.cape) + gain,
+            cape_3km=if_(again, 0.0, c.cape_3km) + jnp.where((k_3km >= 0) & (k >= k_3km), gain, 0.0),
             cin=c.cin + loss,
             cin_help=if_(found, 0.0, c.cin_help) + loss,
             lcl=jnp.where(nonzero(new_lcl), k, c.lcl), lfc=lfc,

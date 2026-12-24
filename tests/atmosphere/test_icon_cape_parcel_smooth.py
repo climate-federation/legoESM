@@ -176,6 +176,20 @@ def test_gradient_of_the_elemental_functions(name):
     assert np.isfinite(grad).all() and (np.abs(grad - grad_hard).max(axis=0) > 1e-3 * np.abs(grad).max(axis=0)).all()
 
 
+def test_gradient_of_the_functions_without_a_switch():
+    """esat_water has a guard at 35.86 K, where the formula and its derivative are 0; the vertical integral is linear in f."""
+    t = jnp.array([20.0, 35.8600005, 35.87, 100.0, 280.0, 320.0])
+    slope = np.asarray(jax.vmap(jax.grad(cp.icon_esat_water))(t))
+    np.testing.assert_array_equal(slope[:3], 0.0)
+    assert (slope[3:] > 0.0).all()
+    kwargs = dict(order=1, modes=("fwd", "rev"), eps=1e-5, atol=1e-6, rtol=1e-6)
+    check_grads(lambda t: jnp.log(cp.icon_esat_water(t)), (t[3:],), **kwargs)
+    check_grads(cp.icon_fthetae, (jnp.array([280.0]), jnp.array([9.0e4]), jnp.array([0.006])), **{**kwargs, "rtol": 1e-5})
+    hhl, f = jnp.array([9000.0, 5000.0, 2000.0, 500.0, 0.0]), jnp.array([1.0, -2.0, 3.0, 0.5])
+    for mean, rescale in ((False, False), (True, False), (False, True)):
+        check_grads(lambda f, m=mean, r=rescale: cp.icon_vertical_integral(hhl, f, 300.0, 6000.0, True, m, r), (f,), **kwargs)
+
+
 def test_moist_adiabat_is_converged_at_the_default():
     """ICON stops at a residual of 0.03 K of theta_e; at the default the residual is round-off, and the derivatives are those of
     the equation theta_e(T, p) = const, by the implicit function theorem."""
@@ -251,6 +265,29 @@ def test_partial_restart_above_an_inversion(widths, part):
     np.testing.assert_allclose(a.cape, (1.0 - s) * low + ((300.0 / theta - 1.0) * g_dz)[:5].sum(), rtol=1e-9)
     np.testing.assert_allclose(a.cin, s * cin, rtol=1e-9)
     np.testing.assert_allclose(a.z_lfc, (1.0 - s) * z[6] + s * z[4], rtol=1e-9)
+
+
+@pytest.mark.parametrize("widths", [sg.DEFAULT, {}], ids=["default", "hard"])
+@pytest.mark.parametrize("second", [298.0, 303.0], ids=["buoyant above", "inversion above"])
+def test_partly_chosen_start_level_gives_the_mean_of_two_ascents(widths, second):
+    """A dry parcel with theta = 300 K starts with the weight 0.4 on the second lowest level and 0.6 on the lowest: CAPE, CIN and
+    LFC height are the means of the two ascents, with an LFC on the lowest level that the inversion above it cancels or not."""
+    hhl = np.array([12000.0, 8000.0, 4000.0, 2000.0, 1000.0, 500.0, 0.0])
+    prs = np.array([2.5e4, 4.0e4, 7.0e4, 8.5e4, 9.2e4, 9.8e4])
+    exner = (prs / 1.0e5) ** cp._KAPPA
+    te = np.array([296.0, 296.0, 296.0, second, second, 299.0]) * exner
+    config = cp.IconCapeParcelConfig(**{**HARD, **widths})
+
+    def ascent(kstart, p):
+        return cp.icon_parcel_ascent(*map(jnp.asarray, (te, np.zeros(6), prs, hhl)), kstart, 0.0,
+                                     300.0 * (p / 1.0e5) ** cp._KAPPA, 0, config)
+
+    weights = jnp.array([0.0, 0.0, 0.0, 0.0, 0.4, 0.6])
+    both, high, low = ascent(weights, weights @ prs), ascent(4, prs[4]), ascent(5, prs[5])
+    assert low.cape > 1.0 and (low.cin > high.cin if second > 300.0 else low.cape > high.cape)
+    for name in ("cape", "cin", "z_lfc"):
+        mean = 0.4 * getattr(high, name) + 0.6 * getattr(low, name)
+        np.testing.assert_allclose(getattr(both, name), mean, rtol=1e-9, atol=1e-9, err_msg=name)
 
 
 def test_missing_values_are_never_blended():
