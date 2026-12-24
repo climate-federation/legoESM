@@ -113,7 +113,7 @@ def test_default_is_candidate():
 
 
 def test_column_still_selectable_and_unchanged():
-    col = KPPConfig(vt2_velocity_scale="column")
+    col = KPPConfig(bld_structure="legacy", vt2_velocity_scale="column")
     z, seen, _ = _capture_ws(col, 0.01, 2e-7)
     np.testing.assert_allclose(np.ravel(seen["h"]), [z[-1]], rtol=0, atol=1e-12)   # the full column depth
     z, seen, _ = _capture_ws(col, 0.01, 2e-7, h_bl_prev=jnp.asarray(35.0))
@@ -122,8 +122,8 @@ def test_column_still_selectable_and_unchanged():
 
 def test_candidate_shallows_a_convective_layer():
     """Under night-time cooling the capped scale gives a smaller V_t^2, so the layer is not deeper."""
-    _, _, h_col = _capture_ws(KPPConfig(vt2_velocity_scale="column"), 0.008, 3e-7)
-    _, _, h_cand = _capture_ws(KPPConfig(vt2_velocity_scale="candidate"), 0.008, 3e-7)
+    _, _, h_col = _capture_ws(KPPConfig(bld_structure="legacy", vt2_velocity_scale="column"), 0.008, 3e-7)
+    _, _, h_cand = _capture_ws(KPPConfig(bld_structure="legacy", vt2_velocity_scale="candidate"), 0.008, 3e-7)
     assert h_cand <= h_col + 1e-9
 
 

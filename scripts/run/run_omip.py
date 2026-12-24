@@ -213,7 +213,8 @@ def build_vertical_mixing_config_from_args(
     if args.kpp_bld_structure == "cvmix" and args.kpp_vt2_velocity_scale != "candidate":
         raise ValueError(
             "--kpp-bld-structure cvmix requires --kpp-vt2-velocity-scale candidate "
-            f"(got {args.kpp_vt2_velocity_scale!r})")
+            f"(got {args.kpp_vt2_velocity_scale!r}); the column scale needs "
+            "--kpp-bld-structure legacy")
     return VerticalMixingConfig(
         scheme=scheme,
         tke=tke_cfg,
