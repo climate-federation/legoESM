@@ -84,13 +84,14 @@ def _in_band(name, args, n=6):
     if not len(at):
         return None
     at = tuple(at[np.linspace(0, len(at) - 1, min(n, len(at))).astype(int)].T)
-    args = [None if x is None else jnp.asarray(np.broadcast_to(np.asarray(x), soft.shape[1:])[at]) for x in args]
+    args = [x if x is None or isinstance(x, str) else jnp.asarray(np.broadcast_to(np.asarray(x), soft.shape[1:])[at])
+            for x in args]
     return args, size[(slice(None), *at)]
 
 
 def _check_switch(name, args, size):
     """check_grads for relative changes of every operand; finite, and not zero"""
-    first = int(name in sg.METHODS)                              # the methods take the hard form as first argument
+    first = {"gt": 2}.get(name, int(name in sg.METHODS))         # width field (gt only) and hard form of a method
     assert len(args) > first
 
     def f(*us):

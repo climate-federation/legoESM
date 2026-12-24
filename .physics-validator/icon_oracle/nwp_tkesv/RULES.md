@@ -78,7 +78,7 @@ Forms, all from `core.smooth` / `icon_switches`; outside its band every one retu
 
 One row per switch, i.e. per call of a switch helper in the module (68). The gap is the largest `|smooth - hard|` over the levels of a column, relative
 to the column's largest `|hard|`, with only this switch smooth; columns are those of the calls `init`, `init_ri`, `init_aligned`, `step_01`,
-`step_02`, `step_30`, `sweep`, `edge` and 2272 planted ones (`planted` in `port/smooth_gaps.py`: banked columns with one input varied, for the
+`step_02`, `step_30`, `sweep`, `edge` and 2304 planted ones (`planted` in `port/smooth_gaps.py`: banked columns with one input varied, for the
 switches the bank does not reach inside their band; ICON itself was not run on them). Source: job JOBREC, `tests/atmosphere/icon_tkesv_smooth_gaps.json`.
 
 | lines | ICON form | smooth form | width field | largest gap with this switch alone (column, output) |

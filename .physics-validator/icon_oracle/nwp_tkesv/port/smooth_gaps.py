@@ -101,10 +101,10 @@ def planted(kind):
             a["u"], a["v"] = a["u"] * f, a["v"] * f
         return change
 
-    if kind == "init":
-        def thin_cloud(a, u):
-            a["qc"] = a["qc"] * 0.0 + 1.0e-9 * u(0.0, 1.0)
+    def thin_cloud(a, u):
+        a["qc"] = a["qc"] * 0.0 + 1.0e-9 * u(0.0, 1.0)
 
+    if kind == "init":
         def jump(a, u):                                          # the 90 K jump of init_ri column 2, times 0.2 .. 1.2
             a["t"] = (300.0 + (a["t"] / a["epr"] - 300.0) * u(0.2, 1.2)) * a["epr"]
         return [vary("shear", "init_ri", range(24), 8, shear(-1.5, 1.5)),
@@ -144,7 +144,8 @@ def planted(kind):
         a["ut_sso"], a["v"], a["vt_sso"] = 3.0e-5 * a["u"], v, -3.0e-5 * a["u"] ** 2 * (1.0 + u(0.0, 0.02)) / v
     return [vary("shear", "step_02", (0, 1, 3, 6, 20), 64, shear(-1.5, 0.5)),
             vary("cloud", "sweep", [18], 128, cloud), vary("saturation", "sweep", [18], 64, saturation),
-            vary("dry", "sweep", [19], 32, dry), vary("reduction", "step_02", (1, 6), 128, reduction(None)),
+            vary("thin cloud", "sweep", [1], 32, thin_cloud), vary("dry", "sweep", [19], 32, dry),
+            vary("reduction", "step_02", (1, 6), 128, reduction(None)),
             vary("reduction, smooth land", "step_02", (1, 6), 32, reduction((1.0e-3, 9.0e-3))),
             vary("gz0 near 0.01", "step_02", (1, 6), 16, reduction((9.8e-3, 1.0e-2))),
             vary("TKE cap", "sweep", [8], 128, tke_cap), vary("variance cap", "sweep", [8], 256, variance_cap),
