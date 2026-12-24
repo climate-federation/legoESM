@@ -60,8 +60,9 @@ purpose):
    above each threshold.  Up to 0.54 in the columns placed there, 0.10 in the other fixtures with
    ``tune_sc_eis`` = 7; 0 in the fixture with ICON's default ``tune_sc_eis`` = 1000 K.  The reset
    ``nccn < 2e-8`` is worth at most 3.2e-8.
-2. Limiters (``limiter_rel_width``): 0.25 % at an exact tie of two operands.  This includes fully
-   activated aerosol (``nccn = ncn``): the smooth number is then 0.25 % below ICON's.  At most
+2. Limiters (``limiter_rel_width``): 0.25 % at an exact tie of two operands.  This includes the
+   part of the table whose value IS the aerosol number (low number, strong updraft): the smooth
+   number is 0.25 % below ICON's there, and equal to it where the lookup exceeds ``ncn`` by over 1 %.  At most
    0.48 % in the fixtures not placed in a band; 0.76 % for the column maximum of 12 levels that all sit
    on the floor (1.0 % in the limit of many equal levels: ``cloud_num`` 10.1e6 for ICON's 10e6).
 3. ``MAX(LOG(ncn), 0)`` and ``MAX(w, 0)``: at most 0.16 %, for ``ncn`` within 0.7 % above 1 m^-3 and
@@ -102,13 +103,15 @@ References: ICON 2026.10 source above; Segal & Khain (2006, JGR 111, D15204); Te
 from __future__ import annotations
 
 import math
-from fractions import Fraction
 from typing import NamedTuple
 
 import jax
 import jax.numpy as jnp
 import numpy as np
 
+# _TEGEN_PI / _TEGEN_LN2: the unsuffixed literals pi and ln 2 (:1360, :1399), single precision in ICON
+from legoesm.atmosphere.physics.microphysics.icon_effective_radius import (
+    LN2_F32 as _TEGEN_LN2, PI_F32 as _TEGEN_PI, cube_folded)
 from legoesm.atmosphere.physics.microphysics.icon_graupel import (
     IconGraupelConfig, icon_graupel_coefficients)
 from legoesm.atmosphere.physics.microphysics.icon_switches import (
@@ -358,8 +361,6 @@ _CAMS_SIGMA = ("1.9", "1.9", "1.9", "2.0", "2.0", "2.0", "2.24", "2.51", "2.0", 
 # log10 rounded to float32 is exact for these four values, checked with 60 decimal digits)
 _CAMS_LSIGS = tuple(_f32(math.log10(_f32(v))) for v in _CAMS_SIGMA)
 # --- ncn_from_tau_aerosol_speccnconst (:1360-1401; Tegen et al. 1997, Table 1) ---
-_TEGEN_PI = _f32("3.141592653589793")             # local PARAMETER, unsuffixed literal
-_TEGEN_LN2 = _f32("0.693147180559945286")         # z12 / 0.693...: unsuffixed literal
 _TEGEN_THREE, _TEGEN_FOUR, _TEGEN_HALF = 3.0, 4.0, 0.5
 _TEGEN_BETA_EXT = dict(dust=1.5e3, org=8.0e3, so4=8.0e3, ss=0.2e3)          # [m^2/kg]
 _TEGEN_RHO = dict(dust=3000.0, org=2000.0, so4=2000.0, ss=3000.0)           # [kg/m^3]
@@ -374,11 +375,6 @@ _CDNC_NCN_BG = 50.0e6                             # background number [1/m^3]
 # --- option values ICON's namelist documents (mo_nwp_phy_nml.f90:299-316) ---
 _ICPL_AERO_GSCP, _ICPL_AERO_CONV = (0, 1, 2, 3), (0, 1)
 _N_CAMS = 11                                      # n_camsaermr
-
-
-def _cube_folded(x: float) -> float:
-    """``x**3`` of a PARAMETER, folded by gfortran at compile time: the exact cube rounded once."""
-    return float(Fraction(x) ** 3)
 
 
 _exp = jnp.exp   # hooks: the oracle comparison swaps in glibc exp / log
@@ -470,7 +466,7 @@ def icon_aerosol_cloud_number_constants() -> dict:
         cloud_num_const=icon_graupel_coefficients(IconGraupelConfig())["cloud_num"],
     )
     for k in _TEGEN_R:
-        c[f"tegen_den_{k}"] = _TEGEN_BETA_EXT[k] * _TEGEN_RHO[k] * _cube_folded(_TEGEN_R[k])
+        c[f"tegen_den_{k}"] = _TEGEN_BETA_EXT[k] * _TEGEN_RHO[k] * cube_folded(_TEGEN_R[k])
     return c
 
 
@@ -647,8 +643,10 @@ def icon_calc_cdnc_from_cloud_num(c, pres_sfc, pres, acdnc, cloud_num, kc_inv, e
 
     ICON picks ``pinv = MERGE(p(kc_inv), pres_sfc, gate)`` and scales where ``pres >= pinv``; here
     the gate (a 0/1 value, smooth: a weight) blends the two comparisons, the same thing at
-    width 0 (vote C12).  The comparisons stay exact: with pressure increasing downward they are
-    the index test ``k >= kc_inv`` (never true for ``pres_sfc``), whatever the state (vote C13)."""
+    width 0 (vote C12).  The comparisons stay exact (vote C13).  PRECONDITION of the derivative: the
+    full-level pressures increase strictly downward and stay below ``pres_sfc``, as in every ICON
+    column; then they are the index test ``k >= kc_inv`` and "never", whatever the state.  A level AT
+    ``pres_sfc`` is scaled even with the gate closed, in ICON and here."""
     sw = _sw(widths)
     sl = slice(iv_start, iv_end)
     pres_sfc, pres, cloud_num, kc_inv, eis = (v[sl] for v in (pres_sfc, pres, cloud_num, kc_inv, eis))

@@ -8,11 +8,12 @@
   time, and the table must change.
 * GRADIENT: at the default, per smoothed site, on the columns built for it with the largest gap of
   its field: forward derivative converges to central differences, ``check_grads``, and the VJP is
-  finite and differs from the one with that field hard.
+  finite and differs from that of the port with THAT ONE SITE put back to ICON's hard form.
 Plus jit = eager, and the facts behind the switches that stay hard (votes C9, C10, C13).
 """
 import importlib.util
 import json
+import types
 from pathlib import Path
 
 import numpy as np
@@ -39,6 +40,7 @@ def _load(name, path):
 
 
 sg = _load("aerosol_smooth_gaps", PV / "port" / "smooth_gaps.py")
+HARD_SITES = _load("aerosol_mutant_sweep", PV / "port" / "mutant_sweep.py").SITES
 fd_bad = _load("aes_smooth_tests", Path(__file__).parent / "microphysics" / "unit"
                / "test_icon_aes_graupel_smooth.py").fd_bad
 
@@ -55,18 +57,26 @@ STATE = {"interp4d": ("ncn", "wcb"), "interp2d": ("ncn", "wcb"), "specccn_simple
          "ncn_tegen": AER, "update_cloud_num": AER, "cooper": ("t",), "demott": ("t", "aerncn"), "dust": ("aer_dust",),
          "init_cloud_num_cdnc": ("ncn", "w", "rho"),                        # the CAMS arm
          "calc_cloud_num_cdnc": ("pres_sfc", "pres", "cloud_num", "eis")}   # the profile arm
-# smoothed site: (its width field, fixture, the fixture's columns built for it)
+# smoothed site: (its width field, fixture, the fixture's columns built for it, its label in
+# mutant_sweep.SITES; None: a site of icon_effective_radius.py, compared with the whole field hard)
 SITES = {
-    "lookup_4d_ln_ncn": (POS, "interp4d_tiny", range(12, 30)), "lookup_2d_ln_ncn": (POS, "interp2d_tiny", range(12, 30)),
-    "lookup_4d_w": (POS, "interp4d_bands", range(16)), "lookup_2d_w": (POS, "interp2d_bands", range(16)),
-    "lookup_4d_cap": (LIM, "interp4d_bands", range(16, 55)), "lookup_2d_cap": (LIM, "interp2d_bands", range(16, 55)),
-    "lookup_4d_reset": (CMP, "interp4d_tiny", range(12)), "lookup_2d_reset": (CMP, "interp2d_tiny", range(12)),
-    "simple_floor": (LIM, "specccn_simple_bands", range(64)),
-    "cams_qnc_floor": (LIM, "specccn_cams_bands", range(6)), "cams_w_floor": (LIM, "specccn_cams_bands", range(6, 11)),
-    "cams_maxval": (LIM, "specccn_cams_bands", range(11, 16)),
-    "gate_ratio": (CMP, "cdnc_bands", range(8)), "gate_eis": (CMP, "cdnc_bands", range(8, 14)),
-    "wfac_and_ncn_bg": (LIM, "cdnc_bands", range(15, 20)),
-    "dust_level_test": (CMP, "dust_inverted", range(192)), "dust_cap": (LIM, "dust_inverted", range(192)),
+    "lookup_4d_ln_ncn": (POS, "interp4d_tiny", range(12, 30), "ln_ncn"),
+    "lookup_2d_ln_ncn": (POS, "interp2d_tiny", range(12, 30), "ln_ncn"),
+    "lookup_4d_w": (POS, "interp4d_bands", range(16), "w_table_start"),
+    "lookup_2d_w": (POS, "interp2d_bands", range(16), "w_table_start"),
+    "lookup_4d_cap": (LIM, "interp4d_bands", range(16, 55), "cap"),
+    "lookup_2d_cap": (LIM, "interp2d_bands", range(16, 55), "cap"),
+    "lookup_4d_reset": (CMP, "interp4d_tiny", range(12), "reset"),
+    "lookup_2d_reset": (CMP, "interp2d_tiny", range(12), "reset"),
+    "simple_floor": (LIM, "specccn_simple_bands", range(64), "simple_floor"),
+    "cams_qnc_floor": (LIM, "specccn_cams_bands", range(6), "cams_qnc_floor"),
+    "cams_w_floor": (LIM, "specccn_cams_bands", range(6, 11), "cams_w_floor"),
+    "cams_maxval": (LIM, "specccn_cams_bands", range(11, 16), "cams_maxval"),
+    "gate_ratio": (CMP, "cdnc_bands", range(8), "gate_ratio"),
+    "gate_eis": (CMP, "cdnc_bands", range(8, 14), "gate_eis"),
+    "wfac_max": (LIM, "cdnc_bands", range(15), "wfac_max"),
+    "ncn_bg": (LIM, "cdnc_bands", range(15, 20), "ncn_bg"),
+    "dust_level_test": (CMP, "dust_inverted", range(192), None), "dust_cap": (LIM, "dust_inverted", range(192), None),
 }
 
 
@@ -86,7 +96,17 @@ def test_default_gap_per_column_is_the_recorded_one(icon_gaps, field, name):
     icon_gaps.check(gaps[field][name], GAPS[field][name])
 
 
-def _relative_fn(name, cols, widths):
+def _one_site_hard(label):
+    """The port with one smoothed site put back to ICON's hard form."""
+    _, old, new = HARD_SITES[label]
+    src = Path(acn.__file__).read_text()
+    assert src.count(old) == 1, label
+    mod = types.ModuleType(acn.__name__)
+    exec(compile(src.replace(old, new), acn.__file__, "exec"), mod.__dict__)  # noqa: S102 (own source)
+    return mod
+
+
+def _relative_fn(name, cols, widths, tag=""):
     """Outputs (flattened, normalised per array by the hard form's max) as a function of a relative
     perturbation ``u`` of the routine's state inputs, ``x (1 + u)``, on the selected columns.  Returns
     also the point ``u0`` the derivatives are taken at: every state array shifted by a different
@@ -97,7 +117,7 @@ def _relative_fn(name, cols, widths):
     st = STATE[m["entry"]]
     s = {k: (1 if k == "istart" else len(sel) if k in ("n", "ie", "iend") else v) for k, v in m["scalars"].items()}
     sizes = [a[k].size for k in st]
-    key = f"{name}{sel.tolist()}"
+    key = f"{tag}{name}{sel.tolist()}"          # the runners cache the compiled kernel under it
 
     def call(st_arrays, w):
         return sg.cp.RUNNERS[m["entry"]](key, dict(a, **st_arrays), s, C, TABS, w)
@@ -119,8 +139,8 @@ def _largest_gap(field, name, cols, n=4):
 
 
 @pytest.mark.parametrize("site", sorted(SITES))
-def test_gradients_at_the_default(site):
-    field, name, cols = SITES[site]
+def test_gradients_at_the_default(site, monkeypatch):
+    field, name, cols, label = SITES[site]
     cols = _largest_gap(field, name, cols)
     assert cols, f"{site}: no column of {name} has a {field} gap, the gradient test would be vacuous"
     f, u0, outs, sizes = _relative_fn(name, cols, DEFAULTS)
@@ -130,9 +150,13 @@ def test_gradients_at_the_default(site):
     check_grads(f, (u0,), order=1, modes=["rev"], eps=1e-7, atol=1e-6, rtol=1e-3)
     ct = jax.random.normal(jax.random.PRNGKey(0), jax.eval_shape(f, u0).shape)
     g = np.asarray(jax.vjp(f, u0)[1](ct)[0])
-    gh = np.asarray(jax.vjp(jax.jit(_relative_fn(name, cols, dict(DEFAULTS, **{field: 0.0}))[0]), u0)[1](ct)[0])
+    if label:
+        monkeypatch.setattr(sg.cp, "acn", _one_site_hard(label))
+    fh = _relative_fn(name, cols, DEFAULTS if label else dict(DEFAULTS, **{field: 0.0}), tag=f"hard {site} ")[0]
+    gh = np.asarray(jax.vjp(jax.jit(fh), u0)[1](ct)[0])
     assert np.isfinite(g).all() and np.abs(g).max() > 0.0
-    assert np.abs(g - gh).max() > 0.0, f"{site}: its smoothing carries no derivative on {name} {cols}"
+    # 1e-6: far above the rounding between the two compiled kernels
+    assert np.abs(g - gh).max() > 1e-6 * np.abs(g).max(), f"{site}: its smoothing carries no derivative on {name} {cols}"
 
 
 @pytest.mark.parametrize("name", ["ncn_tegen_full", "cooper", "demott", "update_cloud_num_full", "init_g2_c0", "calc_g1"])
@@ -248,22 +272,31 @@ def test_the_log_guard_cannot_reach_the_output():
 
 def test_upper_limit_of_the_pressure_factor():
     """MIN(8, 0.8 pres_sfc/pres) enters as EXP(1 - 64): lowering the 8 to 7.5 changes no bit of any
-    profile, so its smoothing has no recorded gap (mutant_sweep.py: "wfac_min" is not caught).  Its
-    derivative with respect to the pressure is there, and at the tie it lies between the hard ones."""
+    profile, so its smoothing has no recorded gap (mutant_sweep.py: "wfac_min" is not caught).  The same
+    line is therefore tested with the limit at 2, where the profile shows it: value and derivative at the
+    tie, hard form outside the band."""
     for wd in (HARD, DEFAULTS):
         for name in ("cdnc_bands", "cdnc_default", "cdnc_sc7"):
             arrays, m = CASES[name]
             low = sg.run(name, arrays, m, wd, dict(C, cdnc_wfac_max=7.5), TABS)["acdnc"]
             np.testing.assert_array_equal(low, _out(name, wd)["acdnc"], err_msg=name)
 
-    def cdnc(p, wd):
-        one = jnp.ones(1)
-        return acn.icon_calc_cdnc_from_cloud_num(C, 1.0e5 * one, p[None], jnp.zeros((1, 3)), 2.0e8 * one,
-                                                 jnp.array([2]), 0.0 * one, 1000.0, widths=wd).sum()
-    p = jnp.array([0.98e4, 1.0e4, 1.02e4])       # limit binds, tie, limit does not bind (band 0.99e4-1.01e4)
-    g, gh = (np.asarray(jax.grad(cdnc)(p, wd)) for wd in (DEFAULTS, HARD))
-    assert g[0] == gh[0] == 0.0 and g[2] == gh[2] > 0.0
-    assert 0.0 < g[1] < g[2]
+    def above_bg(r, wd):        # (profile - background) / (cloud_num - background) = EXP(1 - wfac**2) at pres = r * tie
+        n = r.shape[0]
+        out = acn.icon_calc_cdnc_from_cloud_num(dict(C, cdnc_wfac_max=2.0), jnp.full(n, 1.0e5), 4.0e4 * r[:, None],
+                                                jnp.zeros((n, 1)), jnp.full(n, 2.0e8), jnp.zeros(n, int), jnp.zeros(n),
+                                                1000.0, widths=wd)
+        return (out[:, 0] - 5.0e7) / 1.5e8
+    r = jnp.array([0.98, 1.0 - 1e-9, 1.0, 1.0 + 1e-9, 1.02])      # limit binds below 1; band 0.99 .. 1.01
+    v, vh = (np.asarray(above_bg(r, wd)) for wd in (DEFAULTS, HARD))
+    np.testing.assert_allclose(v[[0, 4]], vh[[0, 4]], rtol=1e-12)
+    np.testing.assert_allclose(vh[2], np.exp(-3.0), rtol=1e-12)
+    np.testing.assert_allclose(v[2], np.exp(1.0 - (2.0 * (1.0 - 0.01 / 4)) ** 2), rtol=1e-12)
+    g, gh = (np.asarray(jax.grad(lambda x: above_bg(x, wd).sum())(r)) for wd in (DEFAULTS, HARD))
+    np.testing.assert_allclose(g[[0, 4]], gh[[0, 4]], rtol=1e-9, atol=1e-12)
+    assert gh[1] == 0.0 < gh[3] and 0.45 < g[2] / gh[3] < 0.55     # the hard form gives 0 or 1 here
+    check_grads(lambda x: above_bg(x, DEFAULTS), (jnp.array([0.996, 1.0, 1.003]),), order=1, modes=["rev"], eps=1e-7,
+                atol=1e-6, rtol=1e-3)
 
 
 def test_the_inversion_level_comparison_is_an_index_test():
