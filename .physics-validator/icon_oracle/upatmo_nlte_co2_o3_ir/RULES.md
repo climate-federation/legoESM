@@ -93,7 +93,7 @@ a second one at 13.2; atomic oxygen growing towards the top; molar mass and heat
 | `tables` | 42 arrays, 10 constants | all module arrays after ICON's two initialisation calls |
 | `intp_lin`, `intp_coeffs` | 300 calls | argument at every node, one unit in the last place below and above it, between the nodes and beyond both ends; for `intp_lin` the two optional end values in all four combinations |
 | `intp_spl` | 510 calls | the same on four points, extrapolation included |
-| `set_co2` | 32 columns x 60 | uniform and falling CO2 of 100 to 3000 ppm, the four tabulated amounts to rounding (relative 3.3e-16, none exactly: `banked/census.txt`); tops at x = 6 to 21, at 16.5 and one unit beside it; CO2 columns times 0.001 to 30 |
+| `set_co2` | 32 columns x 60 | uniform and falling CO2 of 100 to 3000 ppm, the four tabulated amounts to rounding (relative 3.6e-16, none exactly: `banked/census.txt`); tops at x = 6 to 21, at 16.5 and one unit beside it; CO2 columns times 0.001 to 30 |
 | `matrix`, `recurrence` | 24 | profiles on the scheme's own grids, coefficients from ICON's `nlte_set_co2` |
 | `escape` | 24 x 12 | above x = 16.5 |
 | `nir` | 24 x 60 | cosine of the zenith angle 1 to 1e-12, 0, -0.3 (the routine itself does not test it); random incoming heating rate |
@@ -190,7 +190,7 @@ First check, `e7dba087bc`: codex (job 11942091) **FIX**, GLM (two requests, `rev
 | codex 3 (BUG) N15: every list agreed with the cosine, a port that ignores the list would pass | true, new case `heat_call_other` with a check |
 | codex 4 (BUG) inner nodes had neighbours at 1e-13, not one unit away | true, `np.nextafter` at every node |
 | codex 5 (BUG) N10 lost the offsets `is`, `js` | true, text corrected |
-| codex 6, GLM 4 (RISK) "exactly the four tabulated amounts" | true: off by up to 3.3e-16 (relative), never exact; text corrected, the job prints the number. Exact ties of `intp_lin` are in its own case |
+| codex 6, GLM 4 (RISK) "exactly the four tabulated amounts" | true: off by up to 3.6e-16 (relative), never exact; text corrected, the job prints the number. Exact ties of `intp_lin` are in its own case |
 | codex 7 (RISK) `nlte_set_co2` without optional arguments could return the arrays of the call before | the arrays are now NaN before every call |
 | codex 8 (RISK) the control "the comparison can fail" accepted a crash | true, it now needs the line that counts the differing arrays |
 | codex 9 (RISK) unset table entries were counted, not located; "proves" too strong | true, checked place by place; wording |
@@ -214,12 +214,19 @@ Second check, `d76e7d0cbe`: GLM (`reviewA3_glm.out`) **SHIP**, codex (job 119421
 |---|---|
 | codex 1 (BUG) H5 claimed ICON's x everywhere; `sclrlw` is constant outside 9.25 to 10.57 | true, H5 says where it holds and what the rest relies on |
 | codex 2 (BUG) N7 left out `k = 0`, `f = 0` at and beyond the ends | true, added |
-| codex 3 (RISK) "4e-16, never exact" had no record | the job prints it now (3.3e-16 relative, 0 of 120 values exact) |
+| codex 3 (RISK) "4e-16, never exact" had no record | the job prints it now (3.6e-16 relative, 0 of 120 values exact) |
 | codex 4 (RISK) the control accepted any non-zero exit after the expected line | exit status 1 is required |
 | codex 5 (NIT) H3, H4: the prefill does not cover the calls inside `nlte_heating`, nor INOUT and integer arguments | true, said there |
 | codex 6, GLM 3 (NIT) HANDOFF not up to date | brought up to date |
 | GLM 1, 2 (NIT) H5: `heat_offline` is an exception; "heated" for the near-infrared part | true, said there |
 | GLM 4 (NIT) the answers to GLM 1 and 11 cite lines it was not shown | `fixtures.py`: `"xonefir": float(np.float32(10.57))`, compared in `check` with the compiled constant; `run_case`: `np.full(m, -99, np.int32)`, refused if still there |
+
+Third check, of the difference, `8cd3f53a39`: codex (job 11942303) **FIX**: all other findings settled, no gate broken.
+
+| finding | answer |
+|---|---|
+| codex 1 (RISK) the printed distance to the basis amounts used amounts typed into the program, also for the `r8` build, and rounded the quotient first | true: `abs(co2x - b)/b` with the build's own `co2bas`; 3.6e-16, and 4.7e-8 in the `r8` build, whose table holds other numbers |
+| codex 2 (NIT) HANDOFF: `intp_coeffs` and `intp_with_coeffs` share a case | true, said there |
 
 ## Jobs of stage A
 
@@ -227,7 +234,8 @@ Second check, `d76e7d0cbe`: GLM (`reviewA3_glm.out`) **SHIP**, codex (job 119421
 |---|---|---|
 | 11942159 | `938f5d4816` | wrote the bank: `RESULT fixtures 20 cases written`; `compare fix_oracle vs fix_vrb: BITWISE (11 cases, 191 arrays)`; `fix_r8w`, `fix_cov`, `fix_chk`: `BITWISE (20 cases, 304 arrays)`; `RESULT r8: intp_lin, intp_spl, intp_coeffs, recurrence, escape BITWISE, all other cases move with their tables: yes`; `RESULT literals: 25 tables and 5 scalars, single and double: BITWISE (4733 table values)`; `RESULT control: ... 61 arrays differ (20 cases, 304 arrays)`; `ORACLE_JOB_DONE` |
 | 11942168 | `d76e7d0cbe` | the bank reproduces from its own inputs and from the generator: `compare .../banked vs .../replay_banked: BITWISE (20 cases, 304 arrays)`; `banked coverage.txt`, `uncovered.txt`, `minmax_sites.txt`, `undefined.txt`: `identical` |
-| 11942235 | `084430727d` | the same after the second check, all gates; `set_co2: the four uniform CO2 profiles are the basis amounts to 3.3e-16 (relative), 0 of 120 values exactly`; `ORACLE_JOB_DONE`. `census.txt` and `manifest.txt` are from this job, the `.npz` files are the same bytes |
+| 11942235 | `084430727d` | the same after the second check, all gates; `ORACLE_JOB_DONE` |
+| 11942314 | `dec96eaee2` | the same after the third check, all gates; `set_co2: the four uniform CO2 profiles are the basis amounts to 3.6e-16 (relative), 0 of 120 values exactly`; `ORACLE_JOB_DONE`. `census.txt` and `manifest.txt` are from this job, the `.npz` files are the same bytes |
 
 Earlier banks (jobs 11942060, 11942086) had 19 cases and are replaced. Job 11942146 stopped at a gate (constants asked from the `vrb` library, which cannot show them).
 
@@ -240,7 +248,7 @@ Earlier banks (jobs 11942060, 11942086) had 19 cases and are replaced. Job 11942
 
 ## HANDOFF
 
-Branch `feat/icon2-upatmo_nlte_co2_o3_ir` (from `73fadbb1b3`), no pull request yet. **Stage A is done**: program last changed at `084430727d` (job 11942235, all gates), 20 cases banked (1.0 MB),
+Branch `feat/icon2-upatmo_nlte_co2_o3_ir` (from `73fadbb1b3`), no pull request yet. **Stage A is done**: program last changed at `dec96eaee2` (job 11942314, all gates), 20 cases banked (1.0 MB),
 votes A1 to A9 recorded, checked by codex and GLM. Stage B is next: the hard-form JAX port.
 
 To rerun the oracle (about 2 minutes): `sbatch -o <log> --export=ALL,WT=<job tree>,EXPECT_SHA=<its commit> scripts/cluster/icon_physics/build_run_nlte_oracle.sbatch`; the harness directory of the job tree must hold
