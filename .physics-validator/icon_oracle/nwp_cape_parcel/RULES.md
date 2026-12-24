@@ -191,7 +191,8 @@ around `_ascent`), so a mismatch would show the first diverging level. `--mutant
 ### Audit record of the rules
 
 "Mutant" = a site of `compare_port.py --mutants`; every one is noticed by the case named there and by no output it should not reach
-(`tests/atmosphere/test_icon_cape_parcel_oracle.py`). Every rule also rests on the bitwise comparison of all seven cases.
+(`tests/atmosphere/test_icon_cape_parcel_oracle.py`). "Read" = checked against the Fortran text only: no fixture can tell the alternative
+apart. Every rule also rests on the bitwise comparison of all seven cases.
 
 | rule | ICON source | assumption | evidence beyond the comparison | known failure condition |
 |---|---|---|---|---|
@@ -205,17 +206,17 @@ around `_ascent`), so a mismatch would show the first diverging level. `--mutant
 | C8 LFC, restart above a capping inversion, CIN | :3883-3976 | - | `lfc_at_start`, `inversion_factor`, `cin_at_start`, `p500_tie`, closed-form CAPE and CIN tests | - |
 | C9 association | :3878, :3941, :4013, :4035 | no fused multiply-add (`--xla_cpu_max_isa=SSE4_2`), no `algsimp` | `work_order`, `fqvs_order`, `fthetae_order` | other XLA flags: last bits |
 | C10 glibc functions | every EXP, LOG, LOG10, `**` | glibc 2.28 | `--no-libm`: with XLA's own functions 92 of 220 arrays stay bitwise, see below | another libm: last bits |
-| C11 operand order of MAX/MIN | ten sites | object code of gfortran 10.2 -O0 | none: the fixtures hold no NaN and no signed-zero tie there | another compiler, NaN inputs |
-| C12 mixed layer: plain mean, summed from the surface up | :2776-2814 | - | `ml_depth_tie`, `ml_start_tie` | C18 |
+| C11 operand order of MAX/MIN | ten sites | object code of gfortran 10.2 -O0 | read: the fixtures hold no NaN and no signed-zero tie there | another compiler, NaN inputs |
+| C12 mixed layer: plain mean, summed from the surface up | :2776-2814 | - | depth and start level: `ml_depth_tie`, `ml_start_tie`; order of the sum: `ml_sum_order` | C18 |
 | C13 lowest increase of theta_e | :2936-2950 | - | `mu_maximum`, `mu_limit_tie` | - |
 | C14 nearest level | :3253-3294, :3715-3728 | heights: the same helper on `-z` (negation is exact) | `nearest_tie`, `nearest_lowest_pair` | - |
 | C15 dew point of the SWISS indices | :3320, :3366 | - | `swiss_order` | - |
-| C16 snowfall limit | :232-240, :275-287 | the highest reference half level below 8000 m decides, for all columns | `wet_bulb_tie`, `wet_bulb_order` | - |
+| C16 snowfall limit | :232-240, :275-287 | the highest reference half level below 8000 m decides, for all columns; ICON's default 2 (1-based) if there is none (:240) | start level: `snow_top_tie`, `snow_top_none`; search and formula: `wet_bulb_tie`, `wet_bulb_order` | - |
 | C17 constants | `mo_physical_constants` | - | every comparison | - |
 | C18 (new) `IF (ALL(lexit)) EXIT` in the mixed-layer loop is not emulated | :2780 | pressure decreases upward | - | a level above the 50 hPa layer with a higher pressure again: ICON's answer then depends on the other columns of the block (its OpenACC build tests every level, as the port does) |
 | C19 (new) `k_ml == nlev`, no level in the 50 hPa layer | :2812-2814 | - | fresh columns with a NaN pressure on the lowest level: 52 of 52 arrays bitwise; direct test | no fixture reaches it |
-| C20 (new) most unstable parcel of COSMO: one ascent per start level at once (`vmap`), then the first maximum | :3057-3092 | `acape > cape_mu` in a loop from the top = the first maximum | `cosmo_depth_tie` | NaN heights: ICON skips a NaN CAPE, the port returns it |
-| C21 (new) theta_e above `z_limit` | :2931 | only compared with `>` | `mu_limit_tie` | - |
+| C20 (new) most unstable parcel of COSMO: one ascent per start level at once (`vmap`), then the first maximum | :3057-3092 | `acape > cape_mu` in a loop from the top = the first maximum | depth: `cosmo_depth_tie`; which of two equal maxima wins: read (no such tie in the bank) | NaN heights: ICON skips a NaN CAPE, the port returns it |
+| C21 (new) theta_e above `z_limit` | :2931 | only compared with `>` | height limit: `mu_limit_tie`; the value above it: `mu_above_limit` | - |
 
 Not ported because ICON never reads them: `ellev` (:3936) and the local `si` (:3699) of `ascent`.
 
@@ -252,12 +253,11 @@ Logs: same directory, `<name>_<job>.log`. x64, `--xla_cpu_max_isa=SSE4_2 --xla_d
 |---|---|---|---|
 | 11935782, 11935783 | d1e59f93d5 | first comparison, all seven cases | `4 cases, 324 arrays, 324 BITWISE, 0 differ`; `3 cases, 312 arrays, 312 BITWISE, 0 differ` |
 | 11935830 | 41afbeca0c | the same with XLA's own exp, log, log10, pow | `3 cases, 220 arrays, 92 BITWISE, 128 differ` |
-| 11936368 | 5b1c0c49f0 | the port as it is now, after the review fixes | `RESULT port-vs-oracle (hard, libm=True): 7 cases, 636 arrays, 636 BITWISE, 0 differ` |
-| 11936370 | 5b1c0c49f0 | columns outside the bank against the compiled library (job 11932860's build) | `RESULT fresh columns: 364 arrays, 364 BITWISE, 0 differ` |
-| 11936371, 11936373 | 5b1c0c49f0 | tests: bitwise; 27 mutants | `1 passed`; `28 passed` |
-| 11937101 | 40b6a26dc5 | tests: closed forms, shapes, errors | `11 passed, 29 deselected` |
-| 11937102 | 40b6a26dc5 | one broken operation per closed-form test (`unit_mutants.py`) | `RESULT unit mutants: 15 of 15 make their test fail` |
-| 11935999 | 7d680e4d72 | the ten rule checks of the brief | `3 failed, 15524 passed, 4 skipped`: the missing `__physics_contract__` and `__param_spec__` (stage C) and `exner_potential_temperature` in two DCMIP files (red on main) |
+| 11937190 | b0ba150dd7 | the port as it is now | `RESULT port-vs-oracle (hard, libm=True): 7 cases, 636 arrays, 636 BITWISE, 0 differ` |
+| 11937191 | b0ba150dd7 | columns outside the bank against the compiled library (job 11932860's build) | `RESULT fresh columns: 364 arrays, 364 BITWISE, 0 differ` |
+| 11937192, 11937193, 11937194 | b0ba150dd7 | tests: bitwise; 31 mutants; closed forms, shapes, errors | `1 passed`; `32 passed`; `11 passed` |
+| 11937195 | b0ba150dd7 | one broken operation per closed-form test (`unit_mutants.py`) | `RESULT unit mutants: 15 of 15 make their test fail` |
+| 11935999 | 7d680e4d72 | the ten rule checks of the brief | `3 failed, 15524 passed, 4 skipped`: the missing `__physics_contract__` and `__param_spec__` (stage C) and `exner_potential_temperature` in two DCMIP files, which this branch does not touch (the brief lists it as red on main) |
 
 - The 636 arrays: 22 outputs and 30 traces of six column cases (346 columns), 6 arrays of the 216 elemental points, each eager and under jit.
 - The fresh columns: three other seeds of the two random recipes (744 columns), and 200 columns with a NaN pressure on the lowest level.
@@ -270,7 +270,7 @@ Logs: same directory, `<name>_<job>.log`. x64, `--xla_cpu_max_isa=SSE4_2 --xla_d
 
 Measured by gcov (`banked/uncovered.txt`). Three executable lines never ran:
 - `cal_cape_cin` :2813-2814, the ELSE of `IF (k_ml < nlev)`: the lowest level always satisfies
-  `prs(nlev) > prs(nlev) - 5000`, so it is unreachable for a finite pressure and `kmoist <= nlev`.
+  `prs(nlev) > prs(nlev) - 5000`, so it is unreachable for `kmoist <= nlev` and any pressure below about 7e19 Pa.
   The port has this branch; it equals the compiled library on 200 columns with a NaN pressure on the lowest level (job 11936370).
 - `cal_cloudtop` :3428, `lzacc = .FALSE.` when the optional argument `lacc` is absent (no arithmetic).
 
@@ -344,8 +344,8 @@ Stage B: prompt `voteB_questions.md`, answers `voteB_codex.out` (job 11935552) a
 | B13 | compare outputs and per-level traces, eager and jit (A) / outputs only (B) | A | A | A | A |
 | B14 | one mutant per routine or more, the test names what must move (A) / one mutant (B) | A | A | A | A |
 
-B8: the question said that both forms give the same result for a NaN pressure on the lowest level. codex found that false (ICON then finds
-an LCL, a port that divides 0 by 0 does not); Claude changed its vote, GLM had voted on the wrong premise. codex's B gave a
+B8: the question argued with equal CAPE and CIN for a NaN pressure on the lowest level and did not say that the LCL differs, which codex found
+(ICON then finds one, a port that divides 0 by 0 does not). Claude changed its vote; GLM had voted on the incomplete premise. codex's B gave a
 reason for the ELSE only, so the two unread variables are listed apart as B8a.
 
 ## Review record (stage A)
@@ -406,7 +406,21 @@ Round 1, commit `7d680e4d72`. codex (job 11936004, `reviewB1_codex.out`): **FIX*
 7. The LCL assertion compared a value with itself: accepted, it now compares with the dry adiabat.
 8. Wording (glibc and XLA flags, start level, 300 hPa, the direction of the inversion factor): accepted.
 
-GLM (request `reviewB1_glm_request.md`, same commit): answer pending.
+GLM, same commit (request `reviewB1_glm_request.md`, answer `reviewB1_glm.txt`): **FIX**, one bug, risks for stage C, two nits; "all match" for the
+other operations of the twelve routines.
+1. Bug: "the snowfall search starts on the wrong level if no reference half level is below 8000 m". Refuted: the text GLM was sent lacked line :240,
+   `if( ktopmin>nlev+1 ) ktopmin = 2`, which is the port's default. In `free_random` all reference half levels are at 9000 m, ICON finds a limit in
+   103 of 200 columns and the port equals it; the change GLM proposed is now the mutant `snow_top_none`, which fails.
+2. Gradients (calm wind, equal wet-bulb temperatures on two levels, memory of the ascents of all start levels, -inf in a softmax, ties of MAX, no
+   gradient through chosen levels): for stage C (HANDOFF).
+3. Nit: operand order of the MAX in the wet-bulb formula. Refuted, it is the order of the object code (C11); the docstring now says so.
+4. Nit: the lowest temperature of `icon_esat_water` depends on the coefficient set: accepted.
+
+Round 2, commit `ff971faf33`. codex (job 11937162, `reviewB2_codex.out`): **FIX**, no regression and no arithmetic finding, four points, all accepted:
+the audit table credited mutants with things they do not test (table corrected, four mutants added, job 11937183: `4 of 4 noticed`); the account of
+vote B8 and the word "unreachable"; provenance of two statements; the missing index of a one-level column is what ICON's callers preset.
+
+Round 3 (codex) and GLM round 2: pending.
 
 ## OPEN FOR COORDINATOR
 
@@ -417,15 +431,15 @@ GLM (request `reviewB1_glm_request.md`, same commit): answer pending.
 
 ## HANDOFF
 
-Branch `feat/icon2-nwp_cape_parcel` (pushed). Stages A and B are done. The port and the comparison as they are now were run at commit
-`5b1c0c49f0`, the tests at `40b6a26dc5`; later commits change this file only.
+Branch `feat/icon2-nwp_cape_parcel` (pushed). Stages A and B are done. The port, the comparison and the tests as they are now were run at
+commit `b0ba150dd7`; later commits change this file only.
 
 Stage A's harness and fixtures were last run at `a943777c54` (job 11932860) and have not changed.
 
 Done in stage B (proof: "Evidence (stage B)")
 - `packages/atmosphere/legoesm/atmosphere/physics/icon_cape_parcel.py`: the twelve routines, hard form, 636 of 636 arrays bitwise.
-- `port/compare_port.py` (outputs and per-level traces, 27 mutants) and `port/probe_fresh_columns.py` (against the compiled library).
-- `tests/atmosphere/test_icon_cape_parcel_oracle.py`: 40 tests; the bitwise one takes 2 minutes, the mutants 3.
+- `port/compare_port.py` (outputs and per-level traces, 31 mutants) and `port/probe_fresh_columns.py` (against the compiled library).
+- `tests/atmosphere/test_icon_cape_parcel_oracle.py`: 44 tests; the bitwise one takes 2 minutes, the mutants 3.
 - Rule checks: red only for the contract and the parameter spec, which stage C adds, and for one check that is red on main.
 
 Next (stage C, smooth default). Vote the forms and widths first.
@@ -436,8 +450,10 @@ Next (stage C, smooth default). Vote the forms and widths first.
    guards of `esat_water` and `dewpoint_water`. Heights, `kmoist`, `hhlr` and the flags of the vertical integral are state-independent.
 2. Gradient traps found by the reviewers: division before the missing value is selected in `icon_snowfall_limit`; `_moist_adiabat` at saturation
    humidity 1 (theta_e infinite) and on columns that are already done; the square root of the wind speed at calm wind
-   (`legoesm.core.profile_metrics` has `safe_sqrt`). An implicit derivative of the converged temperature may be better than one through
-   21 updates.
+   (`legoesm.core.profile_metrics` has `safe_sqrt`). `icon_cape_cin_mu_cosmo` differentiates one ascent per start level with 21 updates per
+   level: memory grows with the square of the number of levels, so checkpoint it; an implicit derivative of the converged temperature may be
+   better than one through 21 updates. The -inf above `z_limit` must not enter a soft maximum. At a tie `fmax_gf10`/`fmin_gf10` give the
+   derivative of the second operand only (`te = t_dew` in `icon_cape_cin_mu`). No gradient passes through a chosen level.
 3. The missing values are numbers in the output (-999.9): a smooth blend must not mix them into a real value.
 4. Then the contract, the parameter spec (`SPEC_MODULES`, directly after `"legoesm.atmosphere.physics.clouds.config"`), the gap table, the flags in
    `docs/icon_port/schemes/nwp_cape_parcel.json`.
@@ -445,4 +461,4 @@ Next (stage C, smooth default). Vote the forms and widths first.
 Useful scripts in `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/nwp_cape_parcel/`: `run_b.sh` (moves the job tree, submits commands),
 `finish_b.sh` (the verification set of stage B), `unit_mutants.py`.
 
-Reviews: stage A codex SHIP, GLM SHIP; stage B: codex round 1 FIX, fixed, round 2 and GLM pending. Open votes: none. OPEN FOR COORDINATOR: the items of the section above.
+Reviews: stage A codex SHIP, GLM SHIP; stage B: codex and GLM FIX in round 1, codex FIX in round 2, all findings settled, final round pending. Open votes: none. OPEN FOR COORDINATOR: the items of the section above.
