@@ -7,17 +7,17 @@ cell from hydrometeor mass (and number), with the Rayleigh approximation, no att
 for ice-air mixtures and instantaneous melting at T_melt (below it the factor (rho_w/rho_ice)^2 K_ice/K_w = 0.225,
 from T_melt upwards 1). It is a diagnostic: nothing feeds back on the model state.
 
-Status: STAGE A DONE (compiled oracle, fixtures, controls, coverage). No JAX code exists yet. Nothing existing in the
-repository was changed.
+Status: STAGES A AND B DONE: compiled oracle with fixtures, controls and coverage; JAX port of both routines in ICON's hard form,
+bitwise equal to the compiled Fortran on every banked number. The smooth differentiable default (stage C) does not exist yet. Nothing calls the port.
 
 ## Scope: the routine table
 
-`docs/icon_port/schemes/nwp_radar_reflectivity.json`, one row per routine, all flags false.
+`docs/icon_port/schemes/nwp_radar_reflectivity.json`, one row per routine, all flags false until stage C sets them.
 
 | routine | decision |
 |---|---|
-| `compute_field_dbz_1mom` (:42) | to port: cloud, rain, ice, snow for inwp_gscp 1 and 3, plus graupel for inwp_gscp 2 |
-| `compute_field_dbz_2mom` (:433) | to port: cloud, rain, ice, snow, graupel, hail for inwp_gscp 4, 5, 6, 7, 8 |
+| `compute_field_dbz_1mom` (:42) | ported (hard form), `icon_compute_field_dbz_1mom`: cloud, rain, ice, snow for inwp_gscp 1 and 3, plus graupel for inwp_gscp 2 |
+| `compute_field_dbz_2mom` (:433) | ported (hard form), `icon_compute_field_dbz_2mom`: cloud, rain, ice, snow, graupel, hail for inwp_gscp 4, 5, 6, 7, 8 |
 
 Callers and callees outside the file, for orientation (none of them is a row of this scheme):
 - The only caller is `compute_field_dbz3d_lin` (`mo_opt_nwp_diagnostics.f90:4088`): inwp_gscp 1 and 3 share a call
@@ -27,20 +27,21 @@ Callers and callees outside the file, for orientation (none of them is a row of 
 - That caller always passes `igscpaer`, `n_cloud_s` and `n_cloud`, so in ICON itself only two droplet-number arms run: the 3-D number for
   icpl_aero_gscp 2, the surface number otherwise. The constant-droplet-mass arm (D = 20 um) is reachable only through the optional
   arguments; it is exercised here and stays in the scope of the port.
-- Callees that the repository already has (verify each against the banked `*_params` and `*_mue` files, do not port again):
+- Callees that the repository already had. The port uses them; none was ported again. The comparison checks the getters, `moment_gamma` and
+  the mu-D relation against the banked `*_params` and `*_mue` files, the snow intercept through Z of snow:
 
 | ICON routine | repository symbol |
 |---|---|
-| `init_2mom_scheme` | `microphysics/_icon_2mom_tables.py: init_2mom_scheme(inwp_gscp, cfg)` |
-| `moment_gamma` | `microphysics/_icon_2mom_tables.py: _moment_gamma` (private: must be promoted before another module uses it) |
+| `init_2mom_scheme`, `rain_coeffs` | `microphysics/_icon_2mom_tables.py: init_2mom_scheme` and the flat coefficient dict `COEFFICIENTS` (or `two_moment_mcrph_init(...)["coefficients"]`) |
+| `moment_gamma` | `microphysics/_icon_2mom_tables.py: moment_gamma` (public name added, vote B3); in the dict as `<species>_coeffs_c_z` |
 | `rain_mue_dm_relation` | `microphysics/_icon_2mom_setup_ext.py: rain_mue_dm_relation(c, diameter, sw)` |
-| `get_params_for_dbz_calculation` | copies of `gscp_data` constants: `microphysics/icon_graupel.py` `_MMA`, `_ZN0S1`, `_ZNIMAX_THOM` ... and the getters of `icon_effective_radius.py` |
-| snow intercept (inline here, :359-379) | same formula in `icon_graupel.py: poly_n0s` + `icon_snow_sedimentation` and `icon_effective_radius.py: _snow_n0` |
+| `get_params_for_dbz_calculation` | `microphysics/icon_graupel.py: icon_1mom_coefficients(config, igscp=...)` |
+| snow intercept (inline here, :359-379) | `microphysics/icon_effective_radius.py: icon_snow_n0` (was `_snow_n0`, made public, vote B2), with this routine's limits |
 
   Search done for stage A: `grep -rniE "dbz|reflectivit|radar"` over `packages` and `src/legoesm` finds only the "not ported"
   notes of `p3.py` and `thompson_wrf.py` (and an unrelated digit string); there is no reflectivity code in the repository.
-  K_w and K_ice (0.93, 0.176) and rho_ice 916.7 are not in `legoesm/constants.py`; 916.7 is a private literal of
-  `_icon_2mom.py`.
+  Search for stage B: `grep -rnE "0\.176|916\.7|\b0\.93\b"` finds no dielectric factor and 916.7 only as a private literal of
+  `_icon_2mom.py`, so `rho_ice_icon`, `K_w_icon` and `K_ice_icon` were added to `legoesm/constants.py` after `rho_ice` (vote B6).
 
 ## The oracle
 
@@ -155,6 +156,43 @@ Facts worth knowing before anyone uses the numbers:
   and 4.9e11 (117 dBZ) in g1m0_other_constants, are synthetic warm ice of that kind. It is ICON's formula, not an artefact of the oracle.
 - The last clamp of the snow intercept, MAX(N0, 8e5) (:379), can never bind: N0 is at least 0.5 hlp >= 3.8e6 before it.
 
+## The port (stage B)
+
+`packages/atmosphere/legoesm/atmosphere/physics/microphysics/icon_radar_reflectivity.py`: `icon_dbz_1mom_constants` and `icon_dbz_2mom_constants`
+(host side, Python floats: ICON's first-call SAVE variables plus the scalar arguments; pass the dict as a traced jit argument) and
+the kernels `icon_compute_field_dbz_1mom`, `icon_compute_field_dbz_2mom` on arrays `[..., nlev]`. Test:
+`tests/atmosphere/test_icon_radar_reflectivity_oracle.py`. Comparison: `port/compare_port.py`.
+
+Existing files touched, none with a change of behaviour: `icon_effective_radius.py` (`_snow_n0` renamed to `icon_snow_n0` at its definition and its one
+call), `_icon_2mom_tables.py` (public names `fortran_gamma`, `moment_gamma`), `constants.py` (three new constants). The tests `test_icon_effective_radius.py`,
+`test_icon_effective_radius_smooth.py`, `test_icon_2mom_setup_ext.py` and `test_icon_2mom_dmin_wetgrowth.py` pass on 26c1502cb4 (job 11933493: `376 passed`); the two
+edited modules have not changed since.
+
+Audit record of the rules. Evidence for every row: the bitwise comparison and the mutant named in the last column (label in
+`compare_port.py: MUTANTS`), jobs under HANDOFF.
+
+| rule | source span | emission in JAX | assumed | fails if / not shown | mutants that are caught |
+|---|---|---|---|---|---|
+| P1 first-call SAVE state (T3) and scalar factors | :173-273, :571-593 | dict of host floats built once per configuration; `math.exp`, float `**`, `fortran_gamma` = glibc `exp`, `pow`, `tgamma`; `x**2` as `x*x`, `D**3` as `D*(D*D)` | the host's glibc gives the oracle's bits (checked on the cluster nodes) | another libm: last-bit differences of the constants | `mom_fac`, `ice_factor_2mom`, `x_c_fix`, `rain_n0`, `graupel_n0` |
+| P2 one-moment getters | :178-188 | `icon_1mom_coefficients(config, igscp=...)`; the literals of the routine itself are module constants | `config` is the run's one-moment configuration (it carries mu_rain) | the dict's snow factor for inwp_gscp 3 is 1.0, the routine's is 0.5: the port uses its own | `snow_n0_low`, params files |
+| P3 `IF (q*rho >= q_crit)` adding a term | :308-403, :653-674 | `where(cond, z + term, z)`; the two-moment cloud and ice terms add a zero product below the threshold, as ICON does | finite factors | the mu-D factor is infinite at a tuned mu = -1, so the rain term is masked as a whole (review finding 1) | `cloud_`, `rain_`, `ice_`, `snow_`, `graupel_threshold`, `threshold_2mom` |
+| P4 droplet number arms | :309-323 | static Python choice on `igscpaer` and on which argument is `None` | | | `surface_number`, `droplet_floor` |
+| P5 MIN / MAX (T10) | :311-319, :339, :363, :376-379, :627-650 | `fmax_gf10` / `fmin_gf10` in the operand order of `banked/minmax_sites.txt`; `icon_snow_n0` has its own `fmax` / `fmin`, equal except for NaN and signed zero | no NaN input | NaN input: not ICON input, not compared | `crystal_cap`, `x_min`, `x_max`, `clip_number`, `snow_n0_high`, `snow_n0_cap` |
+| P6 `MERGE(dry, wet, T < T_melt)` | :344, :386, :401, :676-694 | `where(t < t_melt, dry, 1)` multiplied where ICON multiplies it | | | `melt_1mom`, `melt_2mom` |
+| P7 `EXP(p*LOG(q))` (T4) | :332, :367, :372-373, :384, :386, :401, :663 | `_exp(p * _log(q))`; hooks swapped for glibc in the comparison | | with XLA's functions the result differs in the last bits (below) | `rain_pow`, `snow_exponent` |
+| P8 products, sums (T5) | everywhere | left to right as written | no FMA, no algebraic rewriting (the XLA flags of the comparison) | default XLA flags: last bits | `ice_order`, `mu_order` |
+| P9 snow intercept | :362-379 | `icon_snow_n0`, hard switches, this routine's limits 0.5, 100, 1e9, 8e5 and `T_melt` | `nn` = 3 as a double: every product of it is exact | | `snow_n0_*` |
+| P10 mu-D relation | :658-666 | `rain_mue_dm_relation` (existing), moment ratio in ICON's order | | | `rain_in_cloud`, `mu_order`, mue files |
+| P11 optional liquid | :562-566, :635-641 | added only when both arguments are given | | | `liquid` |
+| P12 `CALL finish` | :236-240, :265-271 | `ValueError`: scheme number in `icon_dbz_1mom_constants`, missing graupel in the kernel (ICON checks at the first call only) | | | test of the ValueErrors |
+| P13 loops over blocks, columns, levels | :280-299, :397-398, :603-622 | none: every cell is computed, the caller slices | cells are independent | cells outside ICON's range are not compared (INTENT(OUT)) | |
+
+Arithmetic the comparison cannot discriminate: `MAX(q, 0)` of the six two-moment masses. A negative mass gives a negative density, which is
+below every positive threshold, so the term is zero either way. The clamp is ported; no fixture can show it.
+
+With XLA's own exp / log / tanh and default XLA flags (`compare_port.py --native`, what a user of the module gets) the largest relative
+difference from ICON over the 20646 cells is 1.46e-14 (one-moment) and 1.22e-15 (two-moment); limit 1e-12 (vote B12).
+
 ## UNCOVERED (never "passing")
 
 From `banked/coverage.txt` (gcov, coverage build including the two abort runs) and the reach report of the job log.
@@ -201,6 +239,41 @@ Second vote, with the harness review (prompt `reviewA.md`):
 | R11 the r8 builds also carry `-fdefault-double-8` (as the two-moment oracle does), so that D-exponent literals and DOUBLE PRECISION stay double and only default REAL is promoted | yes | yes | yes | yes |
 | R12 pre-call content of z_radar is -999, as in the other oracles of this batch | yes | yes | yes, with the INTENT(OUT) caveat stated above | yes |
 
+Stage B (B1 to B10: prompts `voteB.md`, `voteB_glm.md`, answers `voteB_codex.out`, job 11933430, and `voteB_glm.answer.txt`; B11, B12: codex in its
+two port reviews below, GLM `voteB2_glm.answer.txt`):
+
+| item | Claude | GLM | codex | result |
+|---|---|---|---|---|
+| B1 module, function and test names; constants as a traced dict | A | A | A | A |
+| B2 promote `_snow_n0` to `icon_snow_n0` instead of a private access or a third copy | A | A | A | A |
+| B3 one line of public names for GAMMA and `moment_gamma` | A | A | A | A |
+| B4 two-moment constants from the existing flat coefficient dict | A | A | A | A |
+| B5 one-moment constants from `icon_1mom_coefficients`, the routine's own literals as module constants | A | A | A | A |
+| B6 three new constants in `constants.py`; scalar arguments default to what ICON's only caller passes | A | A | A | A |
+| B7 interface: `[..., nlev]`, no index ranges, `None` = absent, ICON's silent rules kept, two ValueErrors | A | A | A | A |
+| B8 `fmax_gf10` / `fmin_gf10` per site, the snow helper's own `fmax` / `fmin` | A | A | A | A |
+| B9 one-line formulas inline | A | A | A | A |
+| B10 comparison of all files plus mutants | A, then B | A | B: require 57 files and 81 arrays; a crash is not a caught mutant | B |
+| B11 the kernel has no igscp argument, the graupel arm follows from the constants dict | A | A | A | A |
+| B12 limit of the comparison with XLA's functions: 1e-12 relative | A | A | A | A |
+
+## Port review (stage B)
+
+codex, first look at 26c1502cb4 (job 11933758, answer `reviewB_codex.out`): FIX. All four findings were right:
+
+| finding | what was done |
+|---|---|
+| BUG: with the legal namelist values rain_cmu0 = rain_cmu1 = 0, rain_cmu4 = -1 the mu-D factor is infinite; the port multiplied it by zero in rain-free cells: NaN, ICON gives 0 | the rain term is masked as a whole. New test; job 11933782 (`nonvac.py`): it passes now and `FAILS: ... nan location mismatch` on 26c1502cb4 |
+| RISK: the bitwise run replaces exp, log and tanh, so a fault in the production functions would pass | `--native` mode and its test |
+| RISK: the comparison passes every scalar, so a wrong default argument would pass | test against the scalars the compiled library reported, with each scalar perturbed as a control |
+| RISK: empty masks would compare equal | exactly 20646 compared cells are required |
+
+codex, second look at efe2e1b5fc (job 11933798, answer `reviewB2_codex.out`): SHIP, one RISK: the `--native` mode skipped negative reference values
+(none exist in the bank): changed to all non-zero values in the next commit.
+
+GLM: the review request (`reviewB2_glm.md`, code of efe2e1b5fc) is in the shared queue as `nwp_radar_reflectivity_reviewB_1`; no answer yet, so there is
+no GLM review of the port. Whoever continues reads the answer file first.
+
 ## Harness review
 
 Reviewers: codex (jobs 11932361 on dea719123f and 11933211 on 9a5be81dde, answers `reviewA_codex.out`, `reviewA2_codex.out`) and GLM (on
@@ -242,32 +315,35 @@ GLM: SHIP on 9a5be81dde, no bug; the later harness edits were not sent to it aga
 
 ## HANDOFF
 
-Branch `feat/icon2-nwp_radar_reflectivity`; job tree `/burg-archive/glab/users/pg2328/_icon2_nwp_radar_reflectivity_job`; logs, prompts, answers and
-`submit.sh` (pins the job tree at the pushed head and submits the oracle job; `FIRST_BANK=1` only to make a new bank) in
-`/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/nwp_radar_reflectivity/`.
+Branch `feat/icon2-nwp_radar_reflectivity`; job tree `/burg-archive/glab/users/pg2328/_icon2_nwp_radar_reflectivity_job`; logs, prompts and answers in
+`/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/nwp_radar_reflectivity/` (`submit.sh`: oracle job at the pushed head; `subB.sh NAME "command"`: any
+command in the job tree; job ids in `jobs.txt`, `jobsB.txt`).
 
-Done: stage A. The bank comes from job 11933320. A later normal run compares itself with the committed bank:
-job 11933344 on d45e11036f: `compare fix_oracle vs fixtures: 81/81 output arrays bitwise equal -> BITWISE`, `banked manifest: fixture, harness, ICON
-file and oracle library hashes agree with this run`, `0 of 5 banked listings differ from this run`, `ORACLE_JOB_DONE`. Later commits touch only
-this file.
+Done, stage A: the bank comes from job 11933320, verified by job 11933344 on d45e11036f: `compare fix_oracle vs fixtures: 81/81 output arrays bitwise equal
+-> BITWISE`, `banked manifest: fixture, harness, ICON file and oracle library hashes agree with this run`, `ORACLE_JOB_DONE`.
 
-Next: stage B, the hard-form port.
-1. Where: `packages/atmosphere/legoesm/atmosphere/physics/microphysics/` (both routines read the constants of the ICON schemes there).
-   Search again before writing; stage A found no reflectivity code.
-2. Reuse, do not port again: `init_2mom_scheme`, `rain_mue_dm_relation`, `moment_gamma` (private today), `poly_n0s` and the snow
-   intercept, which already exists twice (`icon_graupel.icon_snow_sedimentation`, `icon_effective_radius._snow_n0`). A third copy would
-   break RULE 4: share one helper, but changing the two existing modules needs the coordinator's agreement.
-3. Compare first the coefficients (`*_params`), then `*_single` (one species per cell), then `mix` and `edges`. Compare computed cells only
-   (index ranges are in the npz: `in_jk_start`, `in_startidx1`, `in_endidx2`).
-4. The coefficients ICON caches at the first call (`mom_fac`, `z_fac_c` ... `z_fac_h`, `z_*`, `p_*`) depend on igscp, mu_rain, rho_w and the
-   two-moment configuration only: compute them on the host, not traced. The dry-ice factor `z_fac_ice_dry` is not one of them: it is
-   recomputed at every call from rho_w, rho_ice, K_ice and K_w.
-5. `rho_ice`, `K_w`, `K_ice`, `T_melt`, the threshold and rho_w are arguments of the ICON routines; the caller's values are listed under Scope.
+Done, stage B, on 601772a094 (later commits touch only this file):
+- job 11933914 `port-vs-oracle (hard form, mutant=''): 57 files, 81/81 arrays bitwise, 20646 reflectivity cells -> ALL BITWISE`;
+- job 11933915 `mutant control, unchanged source, not jit-compiled: BITWISE on 46 reflectivity files`, `mutants: 29/29 caught; not caught: none`;
+- job 11933916 `native exp / log / tanh vs oracle: 20646 cells, largest relative difference 1mom 1.46e-14 ..., 2mom 1.22e-15 ... -> WITHIN 1e-12`;
+- job 11933917, the new test file: `11 passed`;
+- job 11933918, three test files of the two edited modules and six rule checks (private imports, constants, inline coefficients, saturation, physics
+  contracts, parameter specs): `1 failed, 15449 passed, 4 skipped`. The failure is `test_physics_scheme_has_valid_contract[...icon_radar_reflectivity.py]`:
+  the module has no `__physics_contract__` yet, which is a stage C item.
+
+Next: stage C (smooth default, contract, parameter spec, gaps, gradients, records). Pointers:
+1. The kernels hold the hard forms as `where`, `fmax_gf10`, `fmin_gf10`; `_HARD` is the all-zero `Switches` passed to `icon_snow_n0`, which already has its
+   smooth form (temperature clamps and limiters). The list of traced-state switches is under "Translation facts" above.
+2. For gradients the masked terms need safe arguments: `_log` of a zero or negative mass sits in an unselected branch (NaN derivative through
+   `where`), and the mu-D factor can be infinite at a tuned mu = -1. `Switches.safe` is the existing tool.
+3. Every mass threshold is a jump: at q_crit the term goes from 0 to its value there. The cloud-water test inside the rain arm is `>`, all others `>=`.
+4. SPEC_MODULES: insert directly after "legoesm.atmosphere.physics.microphysics.fast_sbm.config" (coordinator note).
+5. The flags of `docs/icon_port/schemes/nwp_radar_reflectivity.json` and its notes ("to port") are still those of stage A.
+6. float32 inputs were not tried.
 
 Open votes: none. OPEN FOR COORDINATOR:
-- May stage B move the snow-intercept formula into one shared helper used by `icon_graupel.py` and `icon_effective_radius.py` (their
-  results must stay bitwise), or must those files stay untouched (then the port calls `_snow_n0` after making it public)?
-- ICON's rho_ice 916.7, K_w 0.93 and K_ice 0.176 are not in `legoesm/constants.py` (which has rho_ice = 917.0): stage B would add three
-  ICON-named constants next to `rho_ice`.
+- Stage A asked whether the snow intercept may be shared. Stage B did it in the smallest way (a rename in `icon_effective_radius.py`, no change of
+  behaviour). The branch `feat/icon2-nwp_aerosol_cloud_number_coupling` renames three other functions of the same file; the changed lines
+  do not overlap. `icon_graupel.icon_snow_sedimentation` still holds its own copy of the formula, as before.
 - One-moment cloud ice warmer than about 278 K gets fewer than one crystal per m3 and an unbounded reflectivity (ICON's formula, no floor).
-  The hard form must keep it; anyone who uses the diagnostic should know.
+  The hard form keeps it; anyone who uses the diagnostic should know.
