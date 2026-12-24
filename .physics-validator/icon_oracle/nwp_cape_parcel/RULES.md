@@ -257,7 +257,8 @@ Logs: same directory, `<name>_<job>.log`. x64, `--xla_cpu_max_isa=SSE4_2 --xla_d
 | 11937191 | b0ba150dd7 | columns outside the bank against the compiled library (job 11932860's build) | `RESULT fresh columns: 364 arrays, 364 BITWISE, 0 differ` |
 | 11937192, 11937193, 11937194 | b0ba150dd7 | tests: bitwise; 31 mutants; closed forms, shapes, errors | `1 passed`; `32 passed`; `11 passed` |
 | 11937195 | b0ba150dd7 | one broken operation per closed-form test (`unit_mutants.py`) | `RESULT unit mutants: 15 of 15 make their test fail` |
-| 11935999 | 7d680e4d72 | the ten rule checks of the brief | `3 failed, 15524 passed, 4 skipped`: the missing `__physics_contract__` and `__param_spec__` (stage C) and `exner_potential_temperature` in two DCMIP files, which this branch does not touch (the brief lists it as red on main) |
+| 11935999 | 7d680e4d72 | the ten rule checks of the brief | `3 failed, 15524 passed, 4 skipped`: the missing `__physics_contract__` and `__param_spec__` (stage C) and `exner_potential_temperature` in two DCMIP files, which this branch does not touch |
+| 11937318 | 3c03e98cc0 (base of the branch, origin/main of 2026-12-23) | `tests/test_no_formula_reimpl.py` | `1 failed, 28 passed`: `exner_potential_temperature`, the same five lines of the same two files |
 
 - The 636 arrays: 22 outputs and 30 traces of six column cases (346 columns), 6 arrays of the 216 elemental points, each eager and under jit.
 - The fresh columns: three other seeds of the two random recipes (744 columns), and 200 columns with a NaN pressure on the lowest level.
@@ -420,7 +421,10 @@ Round 2, commit `ff971faf33`. codex (job 11937162, `reviewB2_codex.out`): **FIX*
 the audit table credited mutants with things they do not test (table corrected, four mutants added, job 11937183: `4 of 4 noticed`); the account of
 vote B8 and the word "unreachable"; provenance of two statements; the missing index of a one-level column is what ICON's callers preset.
 
-Round 3 (codex) and GLM round 2: pending.
+Round 3, commit `8bf97beb85`. codex (job 11937310, `reviewB3_codex.out`): **FIX**, "no forward arithmetic regression found", two points on
+HANDOFF: the second missing value (-999, snowfall limit) was not named; "red on main" had no log (now job 11937318). Both corrected.
+
+GLM round 2 (request `reviewB2_glm_request.md`): answer pending.
 
 ## OPEN FOR COORDINATOR
 
@@ -440,7 +444,7 @@ Done in stage B (proof: "Evidence (stage B)")
 - `packages/atmosphere/legoesm/atmosphere/physics/icon_cape_parcel.py`: the twelve routines, hard form, 636 of 636 arrays bitwise.
 - `port/compare_port.py` (outputs and per-level traces, 31 mutants) and `port/probe_fresh_columns.py` (against the compiled library).
 - `tests/atmosphere/test_icon_cape_parcel_oracle.py`: 44 tests; the bitwise one takes 2 minutes, the mutants 3.
-- Rule checks: red only for the contract and the parameter spec, which stage C adds, and for one check that is red on main.
+- Rule checks: red only for the contract and the parameter spec, which stage C adds, and for `exner_potential_temperature`, which is red at the branch's base commit too (job 11937318).
 
 Next (stage C, smooth default). Vote the forms and widths first.
 1. Switches on model state, by site: the parcel is saturated (LCL); the first guess and the stop of the Newton loop; the sign of the buoyancy (LFC,
@@ -454,7 +458,8 @@ Next (stage C, smooth default). Vote the forms and widths first.
    level: memory grows with the square of the number of levels, so checkpoint it; an implicit derivative of the converged temperature may be
    better than one through 21 updates. The -inf above `z_limit` must not enter a soft maximum. At a tie `fmax_gf10`/`fmin_gf10` give the
    derivative of the second operand only (`te = t_dew` in `icon_cape_cin_mu`). No gradient passes through a chosen level.
-3. The missing values are numbers in the output (-999.9): a smooth blend must not mix them into a real value.
+3. The missing values are numbers in the output, -999.9 (`ICON_MISSING`) and, for the snowfall limit, -999 (`ICON_MISSING_SNOWLMT`): a smooth
+   blend must not mix them into a real value.
 4. Then the contract, the parameter spec (`SPEC_MODULES`, directly after `"legoesm.atmosphere.physics.clouds.config"`), the gap table, the flags in
    `docs/icon_port/schemes/nwp_cape_parcel.json`.
 
