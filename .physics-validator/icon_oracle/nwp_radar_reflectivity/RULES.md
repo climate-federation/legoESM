@@ -197,7 +197,7 @@ Arithmetic the comparison cannot discriminate:
   way. The clamp is ported; no fixture can show it.
 - the mask of the whole two-moment rain term (rule P3), `if_(rain, z + factor q x, z)`. With `z + factor q if_(rain, x, 0)` instead, the comparison still gives `81/81 arrays bitwise,
   20646 reflectivity cells -> ALL BITWISE` (job 11939070), because the two differ only where the mu-D factor is not finite, and no coefficient set of the bank has the shape mu = -1. There
-  the second form gives NaN in a dry cell. That ICON gives 0 is read from its IF (:654), not from a compiled run (vote F3). The unit test named in rule P3 checks it for the hard form and the default.
+  the second form gives NaN in a dry cell. That ICON gives 0 is read from its IF (:654), not from a compiled run (vote F3). The unit test named in rule P3 checks the mask in the hard form, and the same 0 in the default.
 
 With XLA's own exp / log / tanh and default XLA flags (`compare_port.py --native`, what a user of the module gets) the largest relative
 difference from ICON over the 20646 cells is 1.46e-14 (one-moment) and 1.22e-15 (two-moment); limit 1e-12 (vote B12).
@@ -623,7 +623,11 @@ The audit of 3bea11561d (jobs 11938994 to 11938999, 11939010, 11939070) found th
 Looking for the same defect elsewhere: the other tests of `test_icon_radar_reflectivity_oracle.py` that call a kernel without `config` (rain and graupel against closed formulas, the two ValueErrors) check the default; the hard form of
 the same arithmetic is in the bitwise comparison. The guards of the mu-D denominator and of the three logarithms were removed one at a time as well: each removal fails a test (last mutant table).
 
-The rounds on this repair are not written here, because that would change the reviewed head: they are in `verdicts.txt` and in the pull request.
+Round 8, head 27136bf4fa (this repair), codex (job 11939546, `review_F1_codex.out`) and GLM (`review_F1_glm.out`): SHIP from both, no bug, no risk. Asked for another protection of the hard form that neither the bitwise comparison
+nor the unit tests guard, both found none. codex NIT: `verdicts.txt` still named the old head (it is written after the answers). GLM NIT: the test checks the mask in the hard form only; in the default it checks the same 0, which stays
+without the mask (reworded under "Arithmetic the comparison cannot discriminate").
+
+The verdicts on the head that holds this paragraph are not written here, because that would change it: they are in `verdicts.txt` and in the pull request.
 
 ## Harness review
 
