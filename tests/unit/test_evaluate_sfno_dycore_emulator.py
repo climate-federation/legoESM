@@ -113,6 +113,13 @@ def test_scores_another_directory_on_the_same_grid_only(data, tmp_path):  # noqa
     common = ["--run", str(run), "--hours", "3", "--timing-calls", "1", "--precision", "double"]
     ev.main(common + ["--split", "all", "--data", str(other), "--out-dir", str(tmp_path / "e")])
     s = json.loads((tmp_path / "e" / "scores.json").read_text())
+    one = np.load(tmp_path / "e" / "per_sample.npz")          # the scores, sample by sample
+    assert len(one["start"]) == s["n_samples"] > 1
+    assert list(one["channel"]) == list(s["rmse"])
+    for k, name in (("sq_err", "rmse"), ("sq_err_persistence", "rmse_persistence")):
+        np.testing.assert_allclose(np.sqrt(one[k].sum(0) / one["weight"].sum(0)),
+                                   list(s[name].values()), rtol=1e-12)
+    assert not np.array_equal(one["sq_err"][0], one["sq_err"][1])
     assert s["data"] == str(other.resolve()) and s["n_samples"] == len(list(other.glob("*.zarr")))
     np.testing.assert_allclose(list(s["rmse_persistence"].values()), np.sqrt(num / den),
                                rtol=1e-10)

@@ -139,6 +139,7 @@ def main(argv=None):
 
     # weight, emulator, persistence, target, target squared
     sums = np.zeros((5, n_state))
+    per_store = []                       # the same five sums of each sample
     ps_err, energy_err, first = [], [], None
     for store in stores:
         x, y = (a.astype(np.float64) for a in tr.load_pair(store))
@@ -150,11 +151,12 @@ def main(argv=None):
         valid = np.isfinite(y) & np.isfinite(x)
         base = np.where(valid, x, 0.0)                  # persistence
         w = lat_w[:, None, None] * valid
-        sums += [w.sum((0, 1)),
-                 (np.where(valid, pred - y, 0.0) ** 2 * w).sum((0, 1)),
-                 (np.where(valid, base - y, 0.0) ** 2 * w).sum((0, 1)),
-                 (np.where(valid, y, 0.0) * w).sum((0, 1)),
-                 (np.where(valid, y, 0.0) ** 2 * w).sum((0, 1))]
+        per_store.append([w.sum((0, 1)),
+                          (np.where(valid, pred - y, 0.0) ** 2 * w).sum((0, 1)),
+                          (np.where(valid, base - y, 0.0) ** 2 * w).sum((0, 1)),
+                          (np.where(valid, y, 0.0) * w).sum((0, 1)),
+                          (np.where(valid, y, 0.0) ** 2 * w).sum((0, 1))])
+        sums += per_store[-1]
         ps_err.append(float(area_mean(pred[..., 0] - y[..., 0], lat_w)))
         if native:
             a, b = (native_totals(tr.unpack_native(jnp.asarray(s)), *geometry) for s in (x, pred))
@@ -199,6 +201,10 @@ def main(argv=None):
                                    "calls": args.timing_calls},
               "precision": args.precision, "trained_in": run["precision"]}
     (out / "scores.json").write_text(json.dumps(scores, indent=1))
+    np.savez(out / "per_sample.npz", start=np.array([Path(s).stem for s in stores]),
+             channel=np.array(names), **dict(zip(
+                 ("weight", "sq_err", "sq_err_persistence", "target", "target_sq"),
+                 np.asarray(per_store).transpose(1, 0, 2))))
     print(f"[SCORES] {json.dumps({k: scores[k] for k in ('epoch', 'precision', 'n_samples', 'ps_mean_error_pa', 'energy_proxy_error_w_m2', 'budget_max_abs', 'seconds_per_step') if k in scores})}")
 
     rows = [json.loads(line) for line in (run_dir / "metrics.jsonl").read_text().splitlines()]

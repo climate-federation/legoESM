@@ -180,6 +180,27 @@ def test_train_checkpoints_every_epoch_and_resumes_exactly(data, tmp_path, capsy
     assert any(not np.array_equal(np.asarray(x), np.asarray(y)) for x, y in zip(la, l0))
 
 
+def test_pruned_run_keeps_the_newest_checkpoint_and_the_same_result(data, tmp_path, monkeypatch):
+    for k in trainer.SH_ENV:
+        monkeypatch.delenv(k, raising=False)
+    root, _ = data
+    full, pruned = tmp_path / "full", tmp_path / "pruned"
+    trainer.main(_args(root, full, 3))
+    trainer.main(_args(root, pruned, 3, "--keep-checkpoints", "2"))
+    names = [f"epoch_{i:04d}.eqx" for i in range(3)]
+    assert sorted(p.name for p in full.glob("epoch_*.eqx")) == names
+    assert sorted(p.name for p in pruned.glob("epoch_*.eqx")) == names[1:]
+    assert (full / names[2]).read_bytes() == (pruned / names[2]).read_bytes()
+    assert len((pruned / "metrics.jsonl").read_text().splitlines()) == 3
+    # pruning is not part of the run's identity: a resume may change it
+    (pruned / names[2]).unlink()
+    trainer.main(_args(root, pruned, 3, "--resume", "--keep-checkpoints", "1"))
+    assert [p.name for p in pruned.glob("epoch_*.eqx")] == names[2:]
+    assert (full / names[2]).read_bytes() == (pruned / names[2]).read_bytes()
+    with pytest.raises(SystemExit):
+        trainer.main(_args(root, tmp_path / "neg", 1, "--keep-checkpoints", "-1"))
+
+
 def test_an_inert_leaf_stops_the_run_before_any_step(data, tmp_path, monkeypatch):
     root, _ = data
     import legoesm.training.inert_params as ip
@@ -235,6 +256,42 @@ def test_single_precision_run_is_single_throughout_and_close_to_double(data, tmp
     # a double run cannot be resumed as single
     with pytest.raises(SystemExit, match="differ"):
         trainer.main(_args(root, tmp_path / "d", 2, "--precision", "single", "--resume"))
+
+
+def test_stats_data_normalises_a_subset_with_the_full_set(data, tmp_path, monkeypatch):
+    import shutil
+    for k in trainer.SH_ENV:
+        monkeypatch.delenv(k, raising=False)
+    root, grid = data
+    subset = tmp_path / "subset"                     # links, as the sample-count runs use
+    subset.mkdir()
+    shutil.copy(root / "grid_static.npz", subset)
+    train = sorted(root / f"{t}.zarr" for t in TAGS if t[:4] in ("1957", "1960"))
+    for store in (train[0], root / "1958-01-01T00.zarr"):
+        (subset / store.name).symlink_to(store)
+    own, common = tmp_path / "own", tmp_path / "common"
+    flag = ("--stats-data", str(root))
+    trainer.main(_args(subset, own, 1))
+    trainer.main(_args(subset, common, 1, *flag))
+    run = json.loads((common / "run.json").read_text())
+    assert run["stats_data"] == str(root.resolve()) and len(run["train"]) == 1
+    assert "stats_data" not in json.loads((own / "run.json").read_text())
+    got, want = dict(np.load(common / "stats.npz")), trainer.compute_stats(train, grid.weights)
+    for k in want:
+        np.testing.assert_array_equal(got[k], want[k])
+    assert not np.array_equal(np.load(own / "stats.npz")["std"], got["std"])
+    with pytest.raises(SystemExit, match="differ"):
+        trainer.main(_args(subset, common, 1, "--resume"))
+    trainer.main(_args(subset, common, 1, *flag, "--resume"))
+    st = dict(np.load(subset / "grid_static.npz"))
+    moved = tmp_path / "moved"
+    moved.mkdir()
+    np.savez(moved / "grid_static.npz", **{**st, "lat_deg": st["lat_deg"] + 1})
+    with pytest.raises(SystemExit, match="not on the grid"):
+        trainer.main(_args(subset, tmp_path / "x", 1, "--stats-data", str(moved)))
+    np.savez(moved / "grid_static.npz", **st)
+    with pytest.raises(SystemExit, match="no training samples"):
+        trainer.main(_args(subset, tmp_path / "y", 1, "--stats-data", str(moved)))
 
 
 def test_extra_directories_train_and_validate_but_not_normalise(data, tmp_path, capsys,

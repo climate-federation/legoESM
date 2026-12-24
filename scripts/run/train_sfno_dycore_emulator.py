@@ -374,6 +374,11 @@ def main(argv=None):
                     help="continue from the latest epoch or atomic partial state")
     ap.add_argument("--checkpoint-every-steps", type=int, default=0,
                     help="atomic partial checkpoint cadence; 0 = epoch files only")
+    ap.add_argument("--stats-data", default=None,
+                    help="normalise with the training samples of this directory (same grid) "
+                    "instead of --data's; the statistics also weight the loss")
+    ap.add_argument("--keep-checkpoints", type=int, default=0,
+                    help="delete all but the newest N epoch files after each save; 0 = keep all")
     ap.add_argument("--conserve-q-width", type=float, default=None,
                     help="model-level data only, required there and recorded for the scorer: "
                     "width [kg/kg] of the positivity of vapour in the conservation step")
@@ -383,8 +388,9 @@ def main(argv=None):
     ap.add_argument("--gradient-checkpoint", action="store_true",
                     help="recompute each block in the backward pass (less memory, slower)")
     args = ap.parse_args(argv)
-    if args.checkpoint_every_steps < 0 or args.batch_size <= 0 or args.epochs <= 0:
-        ap.error("checkpoint cadence must be >=0; batch size and epochs must be >0")
+    if (min(args.checkpoint_every_steps, args.keep_checkpoints) < 0
+            or args.batch_size <= 0 or args.epochs <= 0):
+        ap.error("checkpoint cadence and count must be >=0; batch size and epochs must be >0")
 
     import jax
     import jax.numpy as jnp
@@ -408,6 +414,13 @@ def main(argv=None):
     for d in dirs[1:]:
         if not same_grid(d / "grid_static.npz", data / "grid_static.npz"):
             raise SystemExit(f"{d} is not on the grid of {data}")
+    if args.stats_data:
+        stats_data = Path(args.stats_data)
+        if not same_grid(stats_data / "grid_static.npz", data / "grid_static.npz"):
+            raise SystemExit(f"{stats_data} is not on the grid of {data}")
+        if not split_stores(stats_data)["train"]:
+            raise SystemExit(f"no training samples in {stats_data}")
+        args.stats_data = str(stats_data.resolve())
     split = {d: split_stores(d) for d in dirs}
     train = [p for d in dirs for p in split[d]["train"]]
     val = [p for d in dirs for p in split[d]["validation"]]
@@ -427,12 +440,15 @@ def main(argv=None):
     if not args.resume:
         if saved or partial.exists() or run_file.exists():
             raise SystemExit(f"{out} holds a run; pass --resume or use a new directory")
-        np.savez(stats_file, **compute_stats(split[data]["train"], grid.weights))
+        np.savez(stats_file, **compute_stats(
+            split_stores(stats_data)["train"] if args.stats_data else split[data]["train"],
+            grid.weights))
     elif not ((saved or partial.exists()) and run_file.exists() and stats_file.exists()):
         raise SystemExit(f"--resume: no complete run (checkpoint, run.json, stats.npz) in {out}")
     run = {**{k: v for k, v in vars(args).items()
-              if k != "resume" and (k not in ("checkpoint_every_steps", "conserve_q_width",
-                                              "gradient_checkpoint", "full_truncation") or v)},
+              if k not in ("resume", "keep_checkpoints") and (
+                  k not in ("checkpoint_every_steps", "conserve_q_width", "stats_data",
+                            "gradient_checkpoint", "full_truncation") or v)},
            # resolved, so a scorer elsewhere recognises the directories trained on
            "data": str(data.resolve()), "extra_data": [str(d.resolve()) for d in dirs[1:]],
            "train": [str(p.resolve()) for p in train], "validation": [str(p.resolve()) for p in val],
@@ -532,6 +548,9 @@ def main(argv=None):
         require_finite((model, opt_state), f"state after epoch {epoch} (not checkpointed)")
         record_epoch(out, row)
         save_checkpoint((model, opt_state, jnp.asarray(epoch)), out / f"epoch_{epoch:04d}.eqx")
+        if args.keep_checkpoints:
+            for old in sorted(out.glob("epoch_*.eqx"))[:-args.keep_checkpoints]:
+                old.unlink()
         progress = None
         print(f"[EPOCH] {json.dumps(row)}", flush=True)
 
