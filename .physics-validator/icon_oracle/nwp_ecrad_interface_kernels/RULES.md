@@ -470,6 +470,14 @@ Text `vote_T_body.txt`; codex `vote_T_codex.out`, job 11937600; GLM `vote_T_glm_
 | T10 seed always int32; level scan in the common type of `cosmu0` and the overlap factor; EPSILON of the type of the band sums | a | a | a | a |
 | T11 nine one-operation controls, each must break its own kernel and no other; time limit 1800 s | a | a | a | a |
 
+Vote U (from review round 10). Text `vote_U_body.txt`; codex `vote_U_codex.out`, job 11937778; GLM `vote_U_glm_answer.txt`.
+
+| item | Claude | GLM | codex | result |
+|---|---|---|---|---|
+| U1 single precision, reverse mode, surface band flux exactly 0 and 0 < `cosmu0` <= 2**-105: NaN derivative of the diffuse fraction to `cosmu0`: a) stated as a limit, b) code change | a | a | a | a |
+| U2 the gap per switch site had no floor under its divisor, vote T8 says 1e-300: a) correct the text, b) add the floor to `smooth_gaps.py` (no recorded gap changes) | b (first pick a; T8 was voted with the floor) | a | b | b |
+| U3 test inputs not listed in table T: fluxes 5 : 3 times 2**-73 at grazing sun; date day 31, 23:59, seed offset 5; band fluxes 1e-8 and 5e-9; integer pressures 50000, 90000 and half levels 1000, 60000, 100000 Pa; single-column site 14 E, 52 N, decorrelation 1000 m at the pole; error tests with water 5e-5, ice 5e-6, cover 0.5, 270 K, 80000 Pa; optical depths 0.1 and 1e-3 with band factors 0.2, 0.5, 0.7: a) keep, b) change | a | a | a | a |
+
 Vote C3 (from the GLM review; codex `vote_C3_codex.out`, job 11933234; GLM `vote_D_glm_answer.txt`).
 
 | item | Claude | GLM | codex | result |
@@ -521,7 +529,8 @@ columns, droplet-number overflow): confirmed, SHIP. NOT reviewed by GLM in stage
 
 Prompts and answers are `review_D<n>_*` in the log folder. GLM's answer to the request of round 1 arrived in round 5 (shared queue;
 the request was kept at the newest commit), so rounds 1 to 4 are codex only. The brief's limit of six rounds was raised to ten by
-the coordinator on 2026-12-24. A commit cannot contain its own verdicts: those on the final commit are in `verdicts.txt` in the log
+the coordinator on 2026-12-24; rounds that cover only texts, records and test settings after both reviewers said SHIP on the code (round 9) do not count
+against it. A commit cannot contain its own verdicts: those on the final commit are in `verdicts.txt` in the log
 folder and in the pull request.
 
 | round | commit | reviewer | verdict | findings and what was done |
@@ -544,15 +553,22 @@ folder and in the pull request.
 | 9 | ba9260b591 | GLM, `review_D9_glm_answer.txt` | SHIP | "Refutation is right. ... No realistic false pass." NIT: the new test wrote `2.0**-70` where it means the `cosmu0` it uses: changed |
 | 9 | ba9260b591 | codex, job 11937440, `review_D9_codex.out` | SHIP | "Round 8 refutation accepted. ... No remaining substantive defect, vacuous test or changed existing default found." NIT: the diffuse fraction is independent of `cosmu0` only while the band total is above the EPSILON floor (total eps / 4, direct eps / 8, `cosmu0` 0.5: derivative 0.5, as the formula says): said so in the test and here |
 | after 9 | ba9260b591 | author, jobs 11937533 and 11937534 | - | difference of the port without the glibc functions and fixed flags measured (above); margins of the test tolerances measured and put to vote T; no line of code changed, one line in the module docstring |
+| 10 | 2833d0948d | codex, job 11937698, `review_D10_codex.out` | FIX | "D16 confirms 103 passing tests and both mutant suites caught. No changed existing default found." (1) single precision, `cosmu0` = 2**-110, no surface light: derivative of the diffuse fraction to `cosmu0` NaN: CONFIRMED (job 11937757), only with a surface band flux of exactly 0 and `cosmu0` <= 2**-105; with fluxes of 1e-30, 1e-8 and 1 it is finite down to 2**-125. ICON's lit `cosmu0` is at least 0.05 by default (`mo_radiation.f90:404`, `mo_phys_nest_utilities.f90:526`), 1e-3 with `izenith` = 3 (:273), COS(lat) with 1 and 2 (6e-17 at the pole): stated as a limit (vote U1); (2) no floor under the divisor of the gap per site: vote U2; (3) test inputs missing from table T: vote U3 |
+| 10 | 2833d0948d | GLM | - | the request was still waiting in the shared queue when the head moved; withdrawn and replaced by one on the next commit |
 
-Remarks that stay open, without a change: single precision, forward mode, droplet number in (0, 1e-14) per m^3 can give a NaN tangent (vote D3, docstring); the cap
-at the total keeps ICON's kink where the total is exactly 0 (switch table); `clc` or `temp` = `None` stops with a `TypeError`, not a `ValueError` (round 8, GLM);
-a duplicated case name in `fixtures.py` would lose a case unseen (round 5, GLM; not the case, and the comparison requires the 23 names); a commit that banks only a
-manifest fails the oracle job (round 5, GLM); `pres_ifc` of the `pres_frac` fixture column is older than its pressure, no kernel of that case reads it (round 5, GLM).
+Remarks that stay open, without a change:
+
+- single precision, forward mode, droplet number in (0, 1e-14) per m^3: the tangent can be NaN (vote D3, docstring);
+- single precision, reverse mode, no surface light and `cosmu0` <= 2**-105: NaN derivative to `cosmu0` (vote U1, docstring);
+- the cap at the total keeps ICON's kink where the total is exactly 0 (switch table);
+- `clc` or `temp` = `None` stops with a `TypeError`, not a `ValueError` (round 8, GLM);
+- a duplicated case name in `fixtures.py` would lose a case unseen (round 5, GLM); not the case, and the comparison requires the 23 names;
+- a commit that banks only a manifest fails the oracle job (round 5, GLM);
+- `pres_ifc` of the `pres_frac` fixture column is older than its pressure; no kernel of that case reads it (round 5, GLM).
 
 ## Choices made in stages B, C and D
 
-Every choice is in the vote tables B1, C1, C2, C3, D and T (VOTED); the test settings of table T were voted after they had been written. UNASKED: none.
+Every choice is in the vote tables B1, C1, C2, C3, D, T and U (VOTED); the test settings of tables T and U were voted after they had been written. UNASKED: none.
 
 ## Choices made in stage A
 
@@ -589,8 +605,8 @@ complete when `verdicts.txt` in the log folder names the head of this branch wit
 
 - Oracle: job 11933435 on ef68639e82 (`oracle_11933435.log`): three times `RESULT compare 23 cases 1396 arrays: BITWISE` (r8 build,
   coverage build, banked files), `ORACLE_JOB_DONE`. Oracle sources and banked files have not changed since 574e61c4e3.
-- The runs on the final commit are listed in `verdicts.txt`. The runs below are on ba9260b591; what changed after it is text, one docstring line of the module and
-  one factor in one test.
+- The runs on the final commit are listed in `verdicts.txt`. The runs below are on ba9260b591; what changed after it is text (module docstring included),
+  one factor in one test and a floor of 1e-300 under a divisor in `smooth_gaps.py`.
 - Port against the oracle (all widths 0, glibc functions, fixed XLA flags): job 11937437 (`D14_compare_11937437.log`):
   `RESULT port-vs-oracle: 23 cases, 40 kernel runs, 0 subnormal-only cells, ALL BITWISE`, `RESULT mutants: ALL CAUGHT`
   (nine mutants, one per kernel plus `pow` and `NINT`). Without the glibc functions and flags: job 11937533 (`D15_asshipped_11937533.log`), at most 2.7e-15 relative.

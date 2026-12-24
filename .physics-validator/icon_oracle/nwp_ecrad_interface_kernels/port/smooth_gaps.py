@@ -110,9 +110,9 @@ def measure():
             gaps[f][f"{case}/{kernel}"] = {str(i): float(v) for i, v in enumerate(column_gap(s, hard)) if v > 0.0}
         for site, (c, k, col, f, outputs) in SITES.items():
             if (c, k) == (case, kernel):
-                sites[site] = {o: float(np.max(np.abs(soft[f][o][col] - hard[o][col]) / np.abs(hard[o][col])))
+                sites[site] = {o: float(np.max(np.abs(soft[f][o][col] - hard[o][col]) / np.maximum(np.abs(hard[o][col]), 1e-300)))
                                if np.all(hard[o][col] != 0.0) else
-                               float(np.max(np.abs(soft[f][o][col] - hard[o][col])) / np.max(np.abs(hard[o][col])))
+                               float(np.max(np.abs(soft[f][o][col] - hard[o][col])) / max(np.max(np.abs(hard[o][col])), 1e-300))
                                for o in outputs}
     return {"gaps": gaps, "sites": sites}
 

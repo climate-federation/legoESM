@@ -46,7 +46,8 @@ is never above the larger of cloud cover and 1 (as ICON, which clamps cloud cove
 Ported exactly (independent of model state): sun masks ``cosmu0 > 0`` and ``cosmu0 > 0.05``, option dispatch, the integer
 seed.  Domain, as in ICON: droplet number > 0 and non-zero aerosol optical depth (0 / 0 gives NaN; droplet number 0 with
 water gives the largest radius, with derivative 0); negative cloud water gives a NaN liquid radius, negative cloud ice
-the minimum radius.
+the minimum radius.  Single precision: with a surface band flux of exactly 0 the reverse-mode derivatives of that diffuse
+fraction overflow (NaN to ``cosmu0``) for 0 < cosmu0 <= 2**-105; ICON's lit ``cosmu0`` is at least 0.05 by default (vote U1).
 
 Conventions: arrays ``(ncol, nlev)``, level 0 = model top, half levels ``(ncol, nlev + 1)``; bands
 last (``(ncol, nband)``, ``(ncol, nlev, nband)``); band indices 0-based; the
