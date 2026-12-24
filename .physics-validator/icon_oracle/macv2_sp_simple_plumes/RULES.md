@@ -358,6 +358,9 @@ Stage D (jobs in the throwaway tree):
 | 11933353 (commit 48351f6e4c) | gradient through the AES optical depth at 550 nm stopped | 8, among them `presence_plume-aes` |
 | | gradient to the background optical depth stopped in the AES interface | gradient `presence_mixed-aes`: 1 |
 | | plain division in the NWP, then in the AES normalisation | single-precision gradient of a high column: 1 each |
+| 11933495 (commit afffa8d99c) | gradient to the orography stopped | gradient `surface-nwp`, `surface-aes`: 2 |
+| | asymmetry ramp with a kink at its upper end only | continuity `presence_plume` of both variants, finite gradients in single precision: 4 |
+| | f3, f4 taken for f1, f2 in the AES background | background factors: 1 |
 
 ## Known failure conditions of ICON (not banked, votes D5 and F1)
 
