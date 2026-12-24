@@ -81,6 +81,18 @@ def test_minimum_spread_replaces_the_grid_scale_arm():
         assert float(jax.grad(f)(0.0, out)) == 0.0
 
 
+@pytest.mark.parametrize("rcld", [0.0, -1e-6])
+def test_negative_saturation_humidity(rcld):
+    """270 K at 80 Pa: the vapour pressure exceeds ``p / o_m_rdv`` and ICON's ``qs`` is negative, so
+    ICON gives full cover.  The default gives the same values and finite derivatives."""
+    x = dict(t=270.0, qv=3e-6, qc=0.0, pp=80.0, p0=0.0, rcld=rcld, ps=1e5)
+    soft, hard = (sg.cell("cloud_diag", x, w) for w in ({}, port.ICON_CLOUD_DIAG_HARD_LIMIT))
+    assert float(soft["clc"]) == float(hard["clc"]) == 1.0
+    np.testing.assert_allclose(float(soft["clwc"]), float(hard["clwc"]), rtol=1e-12)
+    for out in ("clc", "clwc"):
+        assert all(np.isfinite(float(v)) for v in jax.grad(lambda s: sg.cell("cloud_diag", s, {})[out])(x).values())
+
+
 @pytest.mark.parametrize("clc_diag", [1.0, 1.0 / 1.005])
 def test_liquid_water_has_no_kink_at_saturation(clc_diag):
     """``clc_diag = 1`` puts ``zq_max`` at 0, where the two upper arms meet with slopes gam/2

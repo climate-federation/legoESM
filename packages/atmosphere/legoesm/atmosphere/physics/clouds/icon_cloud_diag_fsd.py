@@ -280,8 +280,9 @@ def icon_cloud_diag(t, qv, qc, pp, p0, rcld, ps, consts, cfg: IconCloudDiagConfi
     sig = _min(sw, _ZSIG_MAX, rcld[:, :t.shape[1]])
     grid_scale = sig <= 0.0
     if cfg.comparison_rel_width > 0:
-        # minimum spread instead of ICON's grid-scale arm, the limit of this arm for sig -> 0
-        sig = _max(sw, sig, cfg.comparison_rel_width * qs)
+        # minimum spread instead of ICON's grid-scale arm, the limit of this arm for sig -> 0; abs: qs is
+        # negative where the vapour pressure exceeds p / o_m_rdv (270 K at 80 Pa; ICON does not call it there)
+        sig = _max(sw, sig, cfg.comparison_rel_width * jnp.abs(qs))
     else:
         sig = jnp.where(grid_scale, 1.0, sig)      # these cells take the grid-scale arm below
     q = stable_div(dq, sig)                        # x / y; its derivative never forms sig**-2
