@@ -407,7 +407,10 @@ Prompts and answers: `icon_port_jobs/scope2/macv2_sp_simple_plumes/voteA_prompt.
 ### Votes of stages B and C
 
 H: `voteH_prompt.md`, `voteH_codex.out` (job 11922865). S and W: `voteW_prompt.md`, `voteW_codex.out` (job 11932141).
-GLM through the `ask_glm` tool on 2026-12-24.
+X (test tolerances, after the tests were written): `voteX_prompt.md`, `voteX_codex.out` (job 11932897),
+`voteX_glm_prompt.md`. All in `icon_port_jobs/scope2/macv2_sp_simple_plumes/`.
+GLM through the `ask_glm` tool on 2026-12-24, vote X through the shared queue (`icon_port_jobs/glm/q/macv2_sp_simple_plumes_voteX_1.prompt`):
+"pending" = no answer yet; two equal votes of three decide already.
 
 | id | question | Claude | GLM | codex | result |
 |---|---|---|---|---|---|
@@ -440,6 +443,12 @@ GLM through the `ask_glm` tool on 2026-12-24.
 | W8 | column without a level in 0-15 km: (a) NaN as ICON, (b) guard | a | a | a | a |
 | W9 | names | a | b (`_HARD_FORM` instead of `_HARD_LIMIT`) | a | a (`_HARD_LIMIT` is the name in all ICON ports) |
 | W10 | widths excluded from training, the plume table is input data | a | a | a | a |
+| X1 | hard form without the glibc callbacks: (a) 1e-11 relative on the table `switch` | a | pending | a | a |
+| X2 | gradient tests: `check_grads` eps 1e-6, rtol 1e-6, atol 1e-8; the derivative differs from the hard one by 1e-3 relative (a) in some output, (b) in every output | a, then b | pending | b | b |
+| X3 | outside the bands 1e-12 relative; at their ends value within 1e-4, slope within 1e-3 of the scaled variable | a | pending | a | a |
+| X4 | jit equals eager to 1e-11 relative, 1e-13 absolute | a | pending | a | a |
+| X5 | gap group `limits` keyed by date pair besides `number` | a | pending | a | a |
+| X6 | numbers of the table `switch` | a | pending | a | a |
 
 ## Review findings and what was measured
 
@@ -491,7 +500,6 @@ GLM through the `ask_glm` tool on 2026-12-24.
 | codex check | removing the 1850 skip or ignoring supplied cached factors could pass the comparison | true of the comparison, not of the test file: `test_no_plumes_up_to_1850` and `test_cached_geometry_factors_are_used_as_given` cover both (mutants above) |
 | codex check | the arrays counted include Python-generated year fractions | confirmed; stated in the audit record |
 | GLM check of the hard port (2026-12-24, formulas pasted from commit 0a308abb9b): SHIP for NaN-free inputs, otherwise FIX | it assumed that `MIN(1, q)` and `MAX(1e-6, ref)` compare their first argument first, so a NaN wavelength or reference would differ | refuted by the object code of job 11932200 (`objdump.txt`): `movsd ref,%xmm1; maxsd %xmm0,%xmm1` is `(ref > 1e-6) ? ref : 1e-6`, and `minsd %xmm1,%xmm0` with `xmm0 = 700/lambda` is `(q < 1) ? q : 1`, as rule T5 and the port have it. Shown the object code, GLM withdrew the point: `VERDICT: SHIP` (answer in `glm_hard_check.txt` of the log directory) |
-| Gemini | - | agy: not available on 2026-12-24 |
 
 ## OPEN FOR COORDINATOR
 
@@ -511,7 +519,7 @@ GLM through the `ask_glm` tool on 2026-12-24.
 
 ## Choices
 
-Stages B and C: every choice is in the vote tables H, S and W; UNASKED: none. Stage A:
+Stages B and C: every choice is in the vote tables H, S, W and X; UNASKED: none. Stage A:
 
 Every choice below was made while implementing the voted design and then put to the vote
 (`voteG_prompt.md`, `voteG_codex.out`, job 11922697). VOTED: D1-D11, F1-F6, G1-G7.
@@ -544,7 +552,8 @@ UNASKED (decided without a vote of all three; each can be reverted by the next s
   `_icon2_build/macv2_sp_simple_plumes/out_<job>`.
 - Stage A done: oracle, bank, coverage, stop cases, routine table. codex ended its sixth round with FIX on wording and
   job-hardening points, all acted on and not re-reviewed: stage A is not at "both SHIP on one commit".
-- Stages B and C done. Commit 0a308abb9b is the last one that changes code or tests; proofs on it:
+- Stages B and C done. Commit 0a308abb9b is the last one that changes the port, the bank or the scripts; afterwards one
+  assertion of the smooth tests was made stricter (vote X2). Proofs on 0a308abb9b:
   - hard form: job 11932512, `RESULT port-vs-oracle (hard, mutant=none): 92/92 arrays, 24 subnormal oracle values as
     zero, ALL BITWISE`, and each of the nine mutants ends `NOT ALL BITWISE` with exit status 4;
   - oracle tests: job 11932510, `16 passed`; smooth tests: job 11932509, `60 passed`;
@@ -555,5 +564,6 @@ UNASKED (decided without a vote of all three; each can be reverted by the next s
   Oracle rebuild with the four tables: job 11932200 (commit f473eabe7a; the harness is unchanged since),
   `banked: RESULT compare BITWISE (239 arrays, 4 files)`.
 - Next: stage D, a fresh agent: adversarial review of the whole diff by codex and GLM, then the pull request. The
-  smooth form has been voted on (W1-W10) but not reviewed as code. GLM answers HTTP 429 often; repeat the call.
-- Open votes: none. OPEN FOR COORDINATOR: items 1-5 above.
+  smooth form has been voted on (W1-W10) but not reviewed as code. GLM only through the shared queue (brief section 10).
+- Open: GLM's answer to vote X (test tolerances) in the shared queue, `icon_port_jobs/glm/q/macv2_sp_simple_plumes_voteX_1.answer`;
+  Claude and codex agree on every item, so it cannot change a result, only add an argument. OPEN FOR COORDINATOR: items 1-5 above.

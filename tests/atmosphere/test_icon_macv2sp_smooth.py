@@ -119,7 +119,7 @@ def test_gradient_through_the_switch(name, table, bank):
         d = np.atleast_1d(jax.jacfwd(smooth)(x))
         assert np.isfinite(d).all() and (np.abs(d) > 1e-3).all(), (x, d)
         check_grads(smooth, (x,), order=1, modes=("fwd", "rev"), eps=1e-6, rtol=1e-6, atol=1e-8)
-        assert not np.allclose(d, np.atleast_1d(jax.jacfwd(hard)(x)), rtol=1e-3), x
+        assert not np.isclose(d, np.atleast_1d(jax.jacfwd(hard)(x)), rtol=1e-3).any(), x
 
 
 @pytest.mark.parametrize("name", SWITCHES)
