@@ -46,13 +46,17 @@ difference is stored in ``tests/atmosphere/icon_radar_reflectivity_smooth_gaps.j
   value (+6.5 dB) just below ``t_melt``;
 * within the bands of the limits: at most 0.251 % of the term, 0.153 % for the snow temperature clamps.
 
-In all other cells of the fixtures the default equals the hard form bit for bit, and it is 0 where
-ICON is 0.  Nothing is conserved by a diagnostic, so no budget changes.
+In all other cells of the fixtures the difference is exactly 0, and the default is 0 where ICON is
+0.  Nothing is conserved by a diagnostic, so no budget changes.
+
+NOT SMOOTH, outside ICON's values: a namelist with a rain shape mu = -1 (``rain_cmu4``) makes ICON's
+mu-D factor infinite in rain outside cloud; the default is then infinite also where the cloud water
+lies in the 1e-9 kg/m^3 band, where ICON uses its other shape (vote C16).
 
 Two kinks stay hard because they do not reach Z (vote C4): ``MAX(q, 0)`` lies below the threshold,
-and near ``n = 0`` the mean mass is at its upper limit whatever ``n`` is.  The mu-D relation of the
-rain is C1 as ICON wrote it (vote C5).  The last limit of the snow N0, ``MAX(N0, 8e5)``, can never
-bind with ICON's constants.
+and near ``n = 0`` the mean mass is at its upper limit whatever ``n`` is, for every ``q_crit`` above
+1e-20 times that limit (5e-23 kg/m^3 for hail).  The mu-D relation of the rain is C1 as ICON wrote
+it (vote C5).  The last limit of the snow N0, ``MAX(N0, 8e5)``, can never bind with ICON's constants.
 
 As in ICON:
 
@@ -145,6 +149,7 @@ _RAIN_M6, _RAIN_M3 = 7.0, 4.0
 _AMG, _BMG, _NOG = 169.6, 3.1, 4.0e6
 # --- snow N0: this routine's limits; the rest of the formula is icon_snow_n0's ---
 _N0S_LO, _N0S_HI, _N0S_MAX, _N0S_MIN = 0.5, 1.0e2, 1.0e9, 8.0e5
+_N0S_T_RANGE_K = 40.0                   # distance of the clamps of T - t_melt, 0 and -40 [K]
 # --- compute_field_dbz_2mom ---
 _EPS2 = 1.0e-20                         # added to the number in the mean mass [1/m^3]
 _SPECIES = ("cloud", "rain", "ice", "snow", "graupel", "hail")
@@ -168,9 +173,11 @@ def icon_radar_reflectivity_widths(
     widths = config._asdict()
     for k, v in widths.items():
         validate_smoothing_width(f"IconRadarReflectivityConfig.{k}", v)
-    if widths["limiter_rel_width"] > 1.0:   # above 2 the C1 minimum of two positive numbers can be negative
-        raise ValueError("IconRadarReflectivityConfig.limiter_rel_width must be <= 1, "
-                         f"got {config.limiter_rel_width!r}")
+    # limiter: above 2 the C1 minimum of two positive numbers can be negative; temperature: above 40 K the
+    # bands of the two snow clamps (0 and -40 K) overlap and the clamped value leaves them (vote C15)
+    for k, limit in (("limiter_rel_width", 1.0), ("temperature_width_K", _N0S_T_RANGE_K)):
+        if widths[k] > limit:
+            raise ValueError(f"IconRadarReflectivityConfig.{k} must be <= {limit}, got {widths[k]!r}")
     return widths
 
 
@@ -273,8 +280,9 @@ def icon_compute_field_dbz_1mom(c, *, t, rho, q_cloud, q_rain, q_ice, q_snow, q_
     z = if_(on, z + z_rain * _CONVFAC, z)
     # cloud ice: all crystals have the same mass
     n_i = _min(sw, c["znimax"], c["cooper_a"] * _exp(c["cooper_b"] * (c["t_melt"] - t)))
-    z_ice = melt * c["mom_fac"] * rho_i * (rho_i / n_i)
-    z = if_(sw.pres(rho_i >= q_crit, rho_i, q_crit), z + z_ice * _CONVFAC, z)
+    on = sw.pres(rho_i >= q_crit, rho_i, q_crit)
+    z_ice = melt * c["mom_fac"] * rho_i * stable_div(rho_i, sw.safe(n_i, on))
+    z = if_(on, z + z_ice * _CONVFAC, z)
     # snow: exponential distribution, N0 of Field et al. (2005)
     on = sw.pres(rho_s >= q_crit, rho_s, q_crit)
     zn0s = icon_snow_n0(sw, c["snow"], t, rho, q_snow, on)

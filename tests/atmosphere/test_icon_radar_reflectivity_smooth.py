@@ -42,8 +42,10 @@ def test_defaults_and_hard_limit():
             with pytest.raises(ValueError, match=field):
                 irr.icon_radar_reflectivity_widths(DEFAULT._replace(**{field: width}))
     x = jnp.array(sg.SWITCHES["droplet_floor"].x)
-    with pytest.raises(ValueError, match="limiter_rel_width must be <= 1"):
-        sg.band_z("droplet_floor", x, DEFAULT._replace(limiter_rel_width=1.001))
+    for field, limit in (("limiter_rel_width", 1.0), ("temperature_width_K", 40.0)):
+        assert irr.icon_radar_reflectivity_widths(DEFAULT._replace(**{field: limit}))[field] == limit
+        with pytest.raises(ValueError, match=f"{field} must be <= {limit}"):
+            sg.band_z("droplet_floor", x, DEFAULT._replace(**{field: 1.001 * limit}))
     # the kernels called without config are the smooth default
     one, two = (sg.band_inputs(k, x) for k in ("ice_melting_1mom", "melting_2mom"))
     np.testing.assert_array_equal(irr.icon_compute_field_dbz_1mom(sg.C1, **one),
@@ -101,16 +103,17 @@ def test_the_clips_at_zero_leave_no_kink(sp):
 
 
 def _empty_cells(routine, dtype):
-    """Cells without water, with mass but no number, with number but no mass, and with negative masses."""
-    n = 5
+    """Cells without water (the last one at 1500 K, where the crystal number underflows), with mass but no
+    number, with number but no mass, and with negative masses."""
+    n = 6
     a = {k: jnp.zeros((n, 1), dtype) for k in sg.ARRAYS[routine]}
-    a.update(t=jnp.array([200.0, 250.0, sg.TM, 280.0, 310.0], dtype)[:, None], rho=jnp.full((n, 1), 0.8, dtype))
-    q = jnp.array([0.0, 1e-3, 0.0, -1e-6, 3e-2], dtype)[:, None]
+    a.update(t=jnp.array([200.0, 250.0, sg.TM, 280.0, 310.0, 1500.0], dtype)[:, None], rho=jnp.full((n, 1), 0.8, dtype))
+    q = jnp.array([0.0, 1e-3, 0.0, -1e-6, 3e-2, 0.0], dtype)[:, None]
     for k in a:
         if k.startswith("q_"):
             a[k] = q
         elif k.startswith("n_"):
-            a[k] = jnp.array([0.0, 0.0, 1e3, -1.0, 0.0], dtype)[:, None]
+            a[k] = jnp.array([0.0, 0.0, 1e3, -1.0, 0.0, 0.0], dtype)[:, None]
     if routine == "1mom":
         a["n_cloud_s"] = a["n_cloud_s"][:, 0]
     return a
@@ -124,7 +127,7 @@ def test_derivatives_are_finite_in_empty_cells(routine, dtype):
     c = {"1mom": sg.C1, "2mom": sg.C2}[routine]
     z = k(c, **a, **static, config=DEFAULT)
     assert z.dtype == dtype and np.isfinite(np.asarray(z)).all()
-    np.testing.assert_array_equal(np.asarray(z)[jnp.array([0, 2, 3])], 0.0)
+    np.testing.assert_array_equal(np.asarray(z)[jnp.array([0, 2, 3, 5])], 0.0)
 
     def total(a, config=DEFAULT):
         return k(c, **a, **static, config=config).sum()
@@ -145,6 +148,23 @@ def test_dry_and_cloudy_cells_have_a_gradient_when_the_mu_d_factor_is_infinite()
     g = jax.grad(lambda a: irr.icon_compute_field_dbz_2mom(c, **a, luse_mu_dm_rain=True).sum())(a)
     assert all(np.isfinite(np.asarray(v)).all() for v in g.values()), g
     assert g["q_rain"][0, 1] > 0.0
+
+
+def test_liquid_on_graupel_and_hail_counts_as_their_mass():
+    """inwp_gscp 7: Z and its derivative see q + ql, also where that sum changes sign or crosses the threshold."""
+    ql = jnp.array([[0.0, 5e-4, 1e-6, 1e-6 + 1.05e-8 / sg.RHO]])
+    a = {k: jnp.zeros_like(ql) for k in sg.ARRAYS["2mom"]}
+    a.update(t=a["t"] + 260.0, rho=a["rho"] + sg.RHO, q_graupel=jnp.array([[5e-4, 5e-4, -1e-6, -1e-6]]),
+             n_graupel=a["t"] + 1e3, q_hail=jnp.zeros_like(ql), n_hail=a["t"] + 1.0)
+
+    def f(q, ql):
+        return irr.icon_compute_field_dbz_2mom(sg.C2, **{**a, "q_graupel": q}, luse_mu_dm_rain=False,
+                                               ql_graupel=ql, ql_hail=jnp.zeros_like(ql))
+    z = np.asarray(f(a["q_graupel"], ql))
+    np.testing.assert_array_equal(z, f(a["q_graupel"] + ql, jnp.zeros_like(ql)))
+    dq, dql = jax.grad(lambda q, ql: f(q, ql).sum(), argnums=(0, 1))(a["q_graupel"], ql)
+    np.testing.assert_array_equal(dq, dql)
+    assert (z[0, [0, 1, 3]] > 0.0).all() and z[0, 2] == 0.0 == dq[0, 2] and (np.asarray(dq)[0, [0, 1, 3]] > 0.0).all()
 
 
 @pytest.mark.parametrize("label", sorted(sg.SWITCHES))
@@ -170,11 +190,11 @@ def test_float32_agrees_with_float64(label):
 
 @pytest.mark.parametrize("config", [HARD, DEFAULT], ids=["hard", "default"])
 def test_jit_equals_eager(config):
-    for label in sg.SWITCHES:
-        a = sg.band_inputs(label, jnp.array(sg.SWITCHES[label].x))
-        one = sg.SWITCHES[label].routine == "1mom"
-        f = (partial(irr.icon_compute_field_dbz_1mom, sg.C1) if one else
+    for label, s in sg.SWITCHES.items():
+        a = sg.band_inputs(label, jnp.array(s.x))
+        f = (partial(irr.icon_compute_field_dbz_1mom, s.c or sg.C1) if s.routine == "1mom" else
              partial(irr.icon_compute_field_dbz_2mom, sg.C2, luse_mu_dm_rain=True))
-        eager = np.asarray(f(**a, config=config))
-        jitted = np.asarray(jax.jit(partial(f, config=config))(**a))
+        f = partial(f, config=sg.band_config(label, config))
+        eager, jitted = np.asarray(f(**a)), np.asarray(jax.jit(f)(**a))
+        assert (eager > 0.0).all(), label
         np.testing.assert_allclose(jitted, eager, rtol=1e-12, atol=0.0, err_msg=label)

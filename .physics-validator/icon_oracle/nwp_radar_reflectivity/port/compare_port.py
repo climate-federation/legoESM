@@ -79,7 +79,7 @@ MUTANTS = {
     "melt_1mom": ("1mom", "T < T_melt -> <=", "sw.tgt(t < c[\"t_melt\"]", "sw.tgt(t <= c[\"t_melt\"]"),
     "crystal_cap": ("1mom", "no cap on the crystal number", "_min(sw, c[\"znimax\"], c[\"cooper_a\"]",
                     "(c[\"cooper_a\"]"),
-    "ice_order": ("1mom", "(melt mom_fac rho_i)(rho_i/n) -> ((melt mom_fac rho_i) rho_i)/n", "rho_i * (rho_i / n_i)",
+    "ice_order": ("1mom", "(melt mom_fac rho_i)(rho_i/n) -> ((melt mom_fac rho_i) rho_i)/n", "rho_i * stable_div(rho_i, sw.safe(n_i, on))",
                   "rho_i * rho_i / n_i"),
     "rain_pow": ("1mom", "exp(p log q) -> q**p", "_exp(c[\"p_r\"] * _log(sw.safe(rho_r, on)))", "rho_r ** c[\"p_r\"]"),
     "rain_n0": ("1mom", "rain N0: base 0.01 -> 0.02 (mu = 0.5 only)", "_RAIN_N0_BASE = 8.0e6, 3.2, 0.01",
