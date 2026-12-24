@@ -58,6 +58,8 @@ def test_cloud_diag_config_raises(bad):
 def test_fsd_config_raises():
     with pytest.raises(ValueError, match="fsd_gridlen"):
         port.icon_fsd_constants(port.IconFsdConfig(fsd_gridlen=0.0))
+    with pytest.raises(ValueError, match="zcldlim"):
+        port.icon_fsd_constants(port.IconFsdConfig(zcldlim=-1e-8))
     with pytest.raises(ValueError, match="k_start"):
         _fsd(HARD, k_start=-1)
 
@@ -75,6 +77,7 @@ HARD = port.IconFsdConfig(**port.ICON_FSD_HARD_LIMIT)
 def test_fsd_levels_above_k_start_keep_the_unclipped_background():
     out = _fsd(HARD._replace(fsd_background=4.0), k_start=1)
     assert out[0] == 4.0 and np.all((out[1:] >= 0.1) & (out[1:] <= 3.575))
+    assert np.all(_fsd(HARD._replace(fsd_background=4.0), k_start=3) == 4.0)     # below the last level: ICON's empty loops
 
 
 def test_fsd_condensate_thresholds_are_strict():

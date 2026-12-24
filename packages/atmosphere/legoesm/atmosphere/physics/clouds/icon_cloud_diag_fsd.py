@@ -34,9 +34,9 @@ gap = max |soft - hard| / max |hard| of the array); not measured on real ICON in
 * ``cloud_diag`` without sub-grid spread: ICON switches cover from 0 to 1 at saturation where
   ``rcld <= 0``; the default gives every cell a spread of at least ``comparison_rel_width``
   (1 %) of the saturation humidity, so cover ramps over ``|qt - qs| < 0.016 |qs|`` at the default
-  tuning (``-0.01 q_crit`` to ``0.01 q_crit (1/clc_diag - 1)`` in units of ``|qs|``).  Gap up to
-  0.75 (a cell one ulp below saturation); it also widens cells whose ``rcld`` is positive but
-  smaller than that.
+  tuning (``-0.01 q_crit`` to ``0.01 q_crit (1/clc_diag - 1)`` in units of ``|qs|``; the 1 % limiter
+  bands below round both ends, for instance cover 0.9975 at the upper one).  Gap up to 0.75 (a cell
+  one ulp below saturation); it also widens cells whose ``rcld`` is positive but smaller than that.
 * The other comparisons are one-sided steps over 1 % bands: RH-branch liquid water at
   ``dq = 0`` (ICON jumps by a factor ``1 + clc_diag``; gap 0.016), the ends of the partial liquid-water
   formula, ``cc_tot > 0.95`` and ``> 0.001`` in the FSD (gap 0.15).
@@ -46,8 +46,10 @@ gap = max |soft - hard| / max |hard| of the array); not measured on real ICON in
   a ratio of 0.01 the default is a parabola with a finite slope at 0.  Gap up to 0.041.
 * MIN / MAX limits are C1 over 1 % bands.  Gap up to 2.5e-3.
 * ``MAX(0, ratio)`` stays exact: no non-negative input selects its 0.
-* Where the saturation humidity is below about 1e-29 (float32, under 90 K) or 1e-290 (double, under
-  42 K) a floor on the divisors dominates and ``cloud_diag`` loses its meaning; values stay finite.
+* A floor of 1e-31 kg/kg (float32; 1e-292 in double) keeps the divisors of ``cloud_diag`` from
+  underflowing.  It moves the cover by more than 0.01 below about 90 K in float32 (42 K in double) and
+  by more than 0.1 below about 89 K (42 K), highest of 1000 and 1 hPa; colder values are finite but
+  mean nothing.
 
 ICON itself returns negative liquid water in the RH branch just above saturation (cover below
 ``zclc1``) and, for ``clc_diag > 0.5``, in the Gaussian branch; the port does the same.  At
@@ -240,6 +242,8 @@ def icon_fsd_constants(cfg: IconFsdConfig) -> dict:
     """The constants :func:`icon_fsd` reads; traced, as :func:`icon_cloud_diag_constants`."""
     if not cfg.fsd_gridlen > 0.0:
         raise ValueError(f"IconFsdConfig.fsd_gridlen must be positive, got {cfg.fsd_gridlen!r}")
+    if not cfg.zcldlim >= 0.0:                      # below 0 a cell without condensate gives 0/0
+        raise ValueError(f"IconFsdConfig.zcldlim must not be negative, got {cfg.zcldlim!r}")
     return dict(fsd_background=float(cfg.fsd_background), fsd_gridlen=float(cfg.fsd_gridlen),
                 zcldlim=float(cfg.zcldlim), dz_ref=_DZ_REF_KM, qtot_ref=_QTOT_REF_GKG)
 
@@ -308,7 +312,7 @@ def icon_cloud_diag(t, qv, qc, pp, p0, rcld, ps, consts, cfg: IconCloudDiagConfi
 
 def _column_sum(qc, qi):
     """``qsum_col``: top down, ``(s + qc) + qi`` per level (mo_fsd.f90:136)."""
-    return jax.lax.scan(lambda s, x: (s + x[0] + x[1], None), jnp.zeros_like(qc[:, 0]), (qc.T, qi.T))[0]
+    return jax.lax.scan(lambda s, x: (s + x[0] + x[1], None), jnp.zeros(qc.shape[0], qc.dtype), (qc.T, qi.T))[0]
 
 
 def _detrainment_power(sw, r):
@@ -330,7 +334,8 @@ def icon_fsd(deltaz, qv, qi, cc_tot, qv_tot, qc_tot, qi_tot, qx_conv, stratocumu
     ``deltaz`` [m]; prognostic ``qv`` / ``qi``, diagnosed ``qv_tot`` / ``qc_tot`` / ``qi_tot``
     and convective condensate ``qx_conv`` [kg/kg]; ``cc_tot`` [1]; ``stratocumulus`` [ncol] bool, or
     a weight in [0, 1] (what ``icon_cldcov_koe`` returns at its smooth default).
-    Levels above ``k_start`` (0-based) return the unclipped background."""
+    Levels above ``k_start`` (0-based) return the unclipped background; that is every level if
+    ``k_start`` is not below ``nlev``, as the Fortran's empty loops do."""
     if k_start < 0:
         raise ValueError(f"icon_fsd: k_start is a 0-based level index, got {k_start!r}")
     sw = _switches(cfg)
