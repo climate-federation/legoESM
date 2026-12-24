@@ -193,7 +193,8 @@ def _bracket(z, target):
 def icon_pmsl_ifs_levels(z, z_sfc, method: int):
     """``kextrap, wfac_extrap, zextrap`` of :func:`icon_pmsl_ifs` from the full-level heights ``z``
     ``(..., nlev)`` and the surface height: 150 m above ground, method 5 10 m, blended to 150 m over
-    terrain between 1500 and 2000 m.  A lowest level above that height gives a weight <= 0."""
+    terrain between 1500 and 2000 m.  In a column whose lowest level is above that height the lowest
+    pair is extrapolated downward (weight <= 0 where the heights decrease downward)."""
     _check_method(method)
     z, z_sfc = jnp.asarray(z), jnp.asarray(z_sfc)
     start = _START_DWD if method == ICON_PMSL_DWD else _START_IFS

@@ -145,13 +145,12 @@ def compare_levels(banked):
         for keys, (fn, args) in calls.items():
             for how, f in (("eager", fn), ("jit", jax.jit(fn))):
                 got = [f(*a) for a in args]
-                got = [np.asarray(got, dtype=np.int32)] if name == "scan_start" else [np.asarray(x) for x in got[0]]
+                got = [np.asarray(got)] if name == "scan_start" else [np.asarray(x) for x in got[0]]
                 keys_ = [k for k in keys if isinstance(k, str)]
                 tag = "".join(f" method {k}" for k in keys if not isinstance(k, str))
                 for key, g in zip(keys_, got, strict=True):
                     r = ref[key]
-                    g = g.astype(np.int32) if g.dtype.kind == "i" else g
-                    same = np.array_equal(g, r) if r.dtype.kind == "i" else bitwise(g, r)
+                    same = (g.dtype.kind == "i" and np.array_equal(g, r)) if r.dtype.kind == "i" else bitwise(g, r)
                     n_tot, n_bad = n_tot + 1, n_bad + (not same)
                     cols = [] if same else np.flatnonzero(~((g == r) | ((g != g) & (r != r))))
                     print(f"{name}/{key}{tag} {how}: " + (f"BITWISE ({r.size} values)" if same else

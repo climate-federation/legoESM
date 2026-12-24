@@ -70,14 +70,15 @@ def test_icon_pmsl_levels_bitwise():
 IFS, DWD = {"kextrap_ifs", "wfac_extrap_ifs"}, {"kextrap_dwd", "wfac_extrap_dwd"}
 SAI = {"kpbl1", "wfacpbl1", "kpbl2", "wfacpbl2"}
 # as MUTANT_WITNESS.  bracket_lower_tie: where a lower pair follows, the last one wins under either sign, so only the
-# column whose level lies on the target with the next one above it tells them apart.  The terrain limits 1500 and
-# 2000 m have no control: the ramp gives the same height there, bit for bit
+# column whose level lies on the target with the next one above it tells them apart.  ramp_order: the last bit of
+# the start height (150 m at most) is lost in the sum with a surface height above 1500 m.  The terrain limits 1500
+# and 2000 m have no control: the ramp gives the same height there, bit for bit
 LEVEL_MUTANT_WITNESS = {
     "bracket_upper_tie": IFS | DWD | SAI,
     "bracket_lower_tie": IFS,
     "bracket_first": IFS | SAI,
     "bracket_fallback": IFS | DWD,
-    "ramp_order": DWD | {"zextrap_dwd"},
+    "ramp_order": {"zextrap_dwd"},
     "scan_tie": {"start"},
     "scan_never": {"start"},
 }
@@ -91,12 +92,14 @@ def test_icon_pmsl_levels_one_site_mutant_fails(site):
     assert {k for k in moved if not k.startswith("pmsl")} == LEVEL_MUTANT_WITNESS[site], r.stdout[-4000:]
 
 
-@pytest.mark.parametrize("z, missing", [([800.0, 300.0, 0.0], 3), ([9000.0, 800.0, np.nan, 0.0], 1)])
-def test_column_without_a_level_pair_is_nan(z, missing):
+@pytest.mark.parametrize("z, weights", [([800.0, 300.0, 0.0], (0.4, np.nan)),
+                                        ([9000.0, 800.0, np.nan, 300.0, 0.0], (np.nan, 200.0 / 8200.0))])
+def test_column_without_a_level_pair_is_nan(z, weights):
     """ICON stops the run (finish, mo_nh_vert_interp.f90:1133-1136); the port marks the weight and the pressure,
-    whichever of the two heights is missing, and leaves the other weight alone."""
+    whichever of the two heights is missing, and leaves the other weight alone.  The lowest pair, which the index
+    falls back to, is finite in both columns: the NaN is the mark, not the data."""
     levels = pm.icon_pmsl_sai_levels(jnp.array(z))
-    assert [bool(np.isnan(levels[i])) for i in (1, 3)] == [missing == 1, missing == 3]
+    np.testing.assert_array_equal([levels[1], levels[3]], weights)
     t = jnp.full(len(z), 280.0)
     for cfg in (pm.IconPmslConfig(), pm.IconPmslConfig(**pm.ICON_PMSL_HARD_LIMIT)):
         assert np.isnan(pm.icon_pmsl_sai(9.5e4, t, 0.0, *levels, cfg))
