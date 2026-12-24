@@ -286,7 +286,8 @@ def census(sites, cnt):
 
 
 R8_MUST_DIFFER = ("step_01", "step_02", "step_30", "sweep", "sweep_kstart1", "sweep_noltmpcor", "sweep_omit1",
-                  "sweep_omit2", "sweep_nostrat", "sweep_global_tk", "sweep_satpres2", "sweep_dt360", "edge")
+                  "sweep_omit2", "sweep_nostrat", "sweep_global_tk", "sweep_satpres2", "sweep_dt360", "sweep_tkred",
+                  "edge")
 R8_CONSTS = ("c_tke", "c_m", "b_m")
 
 

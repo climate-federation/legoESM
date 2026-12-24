@@ -1,7 +1,7 @@
 """JAX port (turbulence/icon_tkesv.py) vs the banked compiled-oracle outputs, hard form.
 
     JAX_ENABLE_X64=1 XLA_FLAGS='--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp' \
-        python compare_port.py BANK [--no-libm] [--mutant NAME]
+        python compare_port.py BANK [--no-libm] [--mutant NAME] [--only GROUP]
 
 Compares every compile-time constant (consts.json), the direct calls of the small routines
 (kernels.npz) and every call of init_turb_tkesv / turb_tkesv (meta.json), the port jitted.
@@ -9,6 +9,7 @@ BITWISE = same shape, dtype and bytes on every element ICON writes; no tolerance
 --no-libm  XLA's own exp / log / pow instead of glibc's (sizes the difference, no bitwise claim)
 --mutant   control: change ONE site of the port (MUTANTS), or put a repo helper of the same process in
            its place (REUSE); the comparison must then fail, or show that the helper is bitwise.
+--only     consts, kernel or one call of meta.json (the short form for the mutant tests; the verdict says SUBSET)
 Lines starting with RESULT carry the verdict.  Exit status 0 = bitwise, 4 = a completed comparison that
 is not, 1 = a crash or a bank that does not have the expected content.
 """
@@ -71,7 +72,7 @@ def port_constants():
 # one site each: (function, text, replacement)
 MUTANTS = {
     "t1_exponent": ("closure", "cfg.d_mom ** _THIRD_SP", "cfg.d_mom ** _ONE_THIRD"),
-    "t2_exner_exponent": ("_pressure", "_CPD_O_RD", "(_CPD / _RD)"),
+    "t2_exner_exponent": ("_pressure", "_CPD_O_RD", "3.5"),
     "dqsat_two_divisions": ("saturation", "q_s / (d * d)", "q_s / d / d"),
     "half_level_weight": ("_half", "(x[:, :-1] - x[:, 1:]) * w", "w * x[:, :-1] - w * x[:, 1:]"),
     "column_gradient_sign": ("_column", "(x[:, :-1] - x[:, 1:]) * rdz", "(x[:, 1:] - x[:, :-1]) * rdz"),
@@ -90,10 +91,12 @@ MUTANTS = {
     "step_flux_sign": ("turb_tkesv", "buo_factor * th_l_th_v\n    w_q_t", "-buo_factor * th_l_th_v\n    w_q_t"),
     "step_filter": ("turb_tkesv", "(1.0 - cfg.ftimesmth_var) * old", "old - cfg.ftimesmth_var * old"),
     "step_old_tau_e": ("turb_tkesv", "tau_e = length * jnp.sqrt(tke_new) / c_eps_var", "tau_e = tau_e"),
-    "step_t3_cube": ("turb_tkesv", "shv * (shv * shv) / hor_scale", "shv * shv * shv / hor_scale"),
-    "step_qv_zero_sign": ("turb_tkesv", "fmax(0.0, qv_new)", "fmax(qv_new, 0.0)"),
-    "init_filter": ("init_turb_tkesv", "0.25 * x[:, :-2] + 0.5 * x[:, 1:-1]", "0.5 * x[:, 1:-1] + 0.25 * x[:, :-2]"),
-    "init_discriminant": ("init_turb_tkesv", "- 4.0 * k2 * den", "- 4.0 * (k2 * den)"),
+    "step_t3_cube": ("turb_tkesv", "shv * shv * shv / hor_scale", "_pow(shv, 3.0) / hor_scale"),
+    "step_qv_limit": ("turb_tkesv", "fmax(0.0, qv_new)", "qv_new"),
+    "init_filter": ("init_turb_tkesv", "0.25 * x[:, :-2] + 0.5 * x[:, 1:-1] + 0.25 * x[:, 2:]",
+                    "0.25 * (x[:, :-2] + x[:, 2:]) + 0.5 * x[:, 1:-1]"),
+    "init_discriminant": ("init_turb_tkesv", "(l2 + k1 * ri - a1) * (l2 + k1 * ri - a1)",
+                          "(l2 - a1 + k1 * ri) * (l2 - a1 + k1 * ri)"),
 }
 
 
@@ -146,10 +149,11 @@ class Tally:
             print(f"  {case}/{name}: {s['n_not_bitwise']} of {s['n']} differ, max_abs {s['max_abs']:.3e} max_rel "
                   f"{s['max_rel']:.3e} max_ulp {s['max_ulp']} subnormal_only {s['n_subnormal_only']}")
 
-    def verdict(self, label):
-        n = sum(k.startswith(label) for k in self.bad)
-        total = [k for k in self.files if k.startswith(label)]
-        print(f"RESULT {label}: " + ("BITWISE" if not n else f"{n} arrays differ") + f" ({len(total)} cases)")
+    def verdict(self, group):
+        """one line per constant table, kernel set or call (exact group name, or "kernel" for all of them)"""
+        mine = lambda case: case == group or (group == "kernel" and case.startswith("kernel "))  # noqa: E731
+        n = sum(v for k, v in self.files.items() if mine(k))
+        print(f"RESULT {group}: " + ("BITWISE" if not n else f"{n} arrays differ"))
 
 
 def config(o):
@@ -240,6 +244,7 @@ def main():
     ap.add_argument("bank", type=Path)
     ap.add_argument("--no-libm", action="store_true")
     ap.add_argument("--mutant", choices=sorted([*MUTANTS, *REUSE]))
+    ap.add_argument("--only")
     a = ap.parse_args()
     if not a.no_libm:
         tk._exp, tk._log, tk._pow = (aes.glibc_hook(n, k) for n, k in (("exp", 1), ("log", 1), ("pow", 2)))
@@ -256,23 +261,23 @@ def main():
     const, port = json.loads((a.bank / "consts.json").read_text()), port_constants()
     if set(const) != set(port):
         raise SystemExit(f"consts.json: {sorted(set(const) ^ set(port))} missing or unexpected")
+    if a.only not in (None, "consts", "kernel", *meta):
+        raise SystemExit(f"--only {a.only}: no such group")
     t = Tally()
-    for k, v in const.items():
-        t.check("consts", k, np.float64(float.fromhex(v))[None], np.float64(port[k])[None])
-    t.verdict("consts")
-    for (tag, k), (o, p) in run_kernels(a.bank).items():
-        t.check(f"kernel {tag}", k, o, p)
-    t.verdict("kernel")
-    for name in meta:
+    if a.only in (None, "consts"):
+        for k, v in const.items():
+            t.check("consts", k, np.float64(float.fromhex(v))[None], np.float64(port[k])[None])
+        t.verdict("consts")
+    if a.only in (None, "kernel"):
+        for (tag, k), (o, p) in run_kernels(a.bank).items():
+            t.check(f"kernel {tag}", k, o, p)
+        t.verdict("kernel")
+    for name in meta if a.only is None else {a.only} & set(meta):
         for k, (o, p) in run_case(a.bank, meta, name).items():
             t.check(f"case {name}", k, o, p)
-        print(f"  case {name}: {t.files[f'case {name}']} arrays differ")
-    t.verdict("case init")
-    t.verdict("case step")
-    t.verdict("case sweep")
-    t.verdict("case edge")
-    print(f"RESULT port-vs-oracle (hard, libm={not a.no_libm}, mutant={a.mutant}): {t.n - len(t.bad)}/{t.n} arrays, "
-          + ("ALL BITWISE" if not t.bad else f"NOT BITWISE, first {next(iter(t.bad))}"))
+        t.verdict(f"case {name}")
+    print(f"RESULT port-vs-oracle (hard, libm={not a.no_libm}, mutant={a.mutant}{', SUBSET ' + a.only if a.only else ''}): "
+          f"{t.n - len(t.bad)}/{t.n} arrays, " + ("ALL BITWISE" if not t.bad else f"NOT BITWISE, first {next(iter(t.bad))}"))
     return MISMATCH_EXIT if t.bad else 0
 
 

@@ -227,6 +227,7 @@ SWEEP_VARIANTS = {
     "sweep_satpres2": dict(satpres=2),
     "sweep_dt360": dict(dt=360.0),
     "sweep_hdiv0": dict(over={"hdiv": 0.0}),
+    "sweep_tkred": dict(over={"tkred_sfc": 0.37, "tkred_sfc_h": 0.71}),     # order of the products :1876-1881
 }
 INIT_VARIANTS = {"init_omit1": dict(omit=1), "init_omit2": dict(omit=2), "init_satpres2": dict(satpres=2)}
 

@@ -546,12 +546,12 @@ def turb_tkesv(cfg, *, kstart_moist, ltmpcor, dt, hhl, rdz_half, rdz_full, ps, r
     fakt = 1.0 / ((2.0 * sm_0) * (2.0 * sm_0))
     lay = cfg.a_hshr * akt * 0.5 * l_hori[:, None]
     x4i = fmin(1.0, _HSHR_HGT_FAC * dz)
-    x4 = 3.0 * (x4i * x4i) - 2.0 * (x4i * (x4i * x4i))
+    x4 = 3.0 * (x4i * x4i) - 2.0 * (x4i * x4i * x4i)
     hor_scale = (lay * fmin(_HSHR_XRI_MAX, fmax(_HSHR_XRI_MIN, x4 * xri))
                  / fmax(1.0, _HSHR_TKE_FAC * tke_h))
     wert = fakt * hdiv[:, 1:-1]
     shv = hor_scale * (jnp.sqrt(wert * wert + hdef2[:, 1:-1]) - wert)
-    tket_hshr = shv * (shv * shv) / hor_scale
+    tket_hshr = shv * shv * shv / hor_scale
     source = source + tket_hshr + hdef2[:, 1:-1] * tkvm
 
     # --- TKE and (co)variance equations (:2105-2387) ---
