@@ -46,6 +46,8 @@ gap = max |soft - hard| / max |hard| of the array); not measured on real ICON in
   a ratio of 0.01 the default is a parabola with a finite slope at 0.  Gap up to 0.041.
 * MIN / MAX limits are C1 over 1 % bands.  Gap up to 2.5e-3.
 * ``MAX(0, ratio)`` stays exact: no non-negative input selects its 0.
+* Where the saturation humidity is below about 1e-29 (float32, under 90 K) or 1e-290 (double, under
+  42 K) a floor on the divisors dominates and ``cloud_diag`` loses its meaning; values stay finite.
 
 ICON itself returns negative liquid water in the RH branch just above saturation (cover below
 ``zclc1``) and, for ``clc_diag > 0.5``, in the Gaussian branch; the port does the same.  At
@@ -265,7 +267,7 @@ def icon_cloud_diag(t, qv, qc, pp, p0, rcld, ps, consts, cfg: IconCloudDiagConfi
     qs = icon_aes_specific_humidity(
         tetens_vapor_pressure(_exp, c["c1es"], c["c3les"], c["c4les"], c["tmelt"], tl), pres)
     dq = qt - qs
-    # default form only: smallest divisor; qs underflows in float32 below 80 K, and XLA turns (a / b) / qs
+    # default form only: added to divisors; qs underflows in float32 below 80 K, and XLA turns (a / b) / qs
     # into a / (b * qs), hence the margin 1 / eps above the smallest normal number
     floor = jnp.finfo(qs.dtype).tiny / jnp.finfo(qs.dtype).eps
     gam = 1.0 / (1.0 + c["alvdcp"] * _dqsatdT(c, qs, tl))
@@ -273,8 +275,8 @@ def icon_cloud_diag(t, qv, qc, pp, p0, rcld, ps, consts, cfg: IconCloudDiagConfi
     if cfg.itype_wcld == 1:
         zsigma = pres / ps[:, None]
         uc = _ZUC - c["uc1"] * zsigma * (1.0 - zsigma) * (1.0 + c["uc2"] * (zsigma - 0.5))
-        qs_div = jnp.where(jnp.abs(qs) < floor, floor, qs) if sw.diff else qs
-        x = _pos(sw, _min(sw, 1.0, clc_diag * ((stable_div(qt, qs_div) - uc) / (c["ucl"] - uc))))
+        rh = stable_div(qt, qs + floor if sw.diff else qs)
+        x = _pos(sw, _min(sw, 1.0, clc_diag * ((rh - uc) / (c["ucl"] - uc))))
         clc = x * x
         ql = qs * _ZCLWFAK
         r = (1.0 - uc) / (c["ucl"] - uc)

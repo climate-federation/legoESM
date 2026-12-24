@@ -6,7 +6,7 @@
            XLA_FLAGS='--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp'.
 --mutants  control: run every one-site mutant of MUTANTS (the module's source with one
            expression replaced) instead of the port; all but UNSEEN must be NOT bitwise.
---tol T    an array passes if no cell is off by more than T times the array's largest value
+--tol T    an array passes if no cell is off by more than T times its largest assigned value
            (for JAX's own exp / pow, which are not glibc's); 0 = bitwise.
 
 The port computes every cell it is given (vote F3), so it is called on the sub-block the
@@ -115,7 +115,7 @@ def cases(fdir=FIXTURES):
 
 
 def run(m, z, meta, **cfg_over):
-    """Port outputs pasted into the caller's buffers, and the oracle's buffers."""
+    """Port outputs pasted into the caller's buffers, the oracle's buffers, the assigned region."""
     f, a, c, reg = CALLS[meta["kind"]](m, z, meta["opts"], **cfg_over)
     out = jax.jit(f)(a, c)
     res = {}
@@ -126,19 +126,19 @@ def run(m, z, meta, **cfg_over):
             raise AssertionError(f"{k}: port {v.shape} {v.dtype} vs oracle {buf[reg].shape} {buf.dtype}")
         buf[reg] = v
         res[k] = buf
-    return res, {k: z[f"out_{k}"] for k in res}
+    return res, {k: z[f"out_{k}"] for k in res}, reg
 
 
 def compare(m, verbose, tol=0.0):
     n_bad = n_arrays = n_sub = 0
     first = ""
     for name, (z, meta) in cases().items():
-        res, ref = run(m, z, meta, **HARD[meta["kind"]])
+        res, ref, reg = run(m, z, meta, **HARD[meta["kind"]])
         for k in ref:
             r = aes.stats(res[k], ref[k])
             n_arrays += 1
             n_sub += r["n_subnormal_only"]
-            bad = r["n_not_bitwise"] != r["n_subnormal_only"] and not (tol and r["max_abs"] <= tol * np.abs(ref[k]).max())
+            bad = r["n_not_bitwise"] != r["n_subnormal_only"] and not (tol and r["max_abs"] <= tol * np.abs(ref[k][reg]).max())
             n_bad += bad
             if bad and not first:
                 first = f"{name} {k}: {r['n_not_bitwise']} of {r['n']} cells, max ulp {r['max_ulp']}, max abs {r['max_abs']:.3g}"
