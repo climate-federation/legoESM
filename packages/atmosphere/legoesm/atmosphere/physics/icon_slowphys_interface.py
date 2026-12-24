@@ -12,10 +12,14 @@ apply around three schemes that are converted elsewhere in this package:
 * ``mo_util_phys.f90`` ``nwp_con_gust`` (:140-154), called at conv :787.
 
 Every function is ICON's arithmetic in ICON's evaluation order.  With
-``IconSlowphysConfig(**ICON_SLOWPHYS_HARD_LIMIT)`` (all widths 0) it matches the compiled
-oracle bitwise in fp64 on the 39 banked calls (173 of 173 items;
-``.physics-validator/icon_oracle/nwp_slowphys_interface_postproc``, RULES.md there).  The
-DEFAULT config is the smooth differentiable form (CLAUDE.md RULE 5).
+``IconSlowphysConfig(**ICON_SLOWPHYS_HARD_LIMIT)`` (all widths 0), in fp64 on the CPU and with
+``XLA_FLAGS="--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp"``, it matches the
+compiled oracle bitwise on the 39 banked calls (173 of 173 items;
+``.physics-validator/icon_oracle/nwp_slowphys_interface_postproc``, RULES.md there).  Without
+these flags XLA fuses and rewrites operations: 146 of 173 items stay bitwise (14 of the other
+27 belong to the existing ``wms_drag``) and the rest differ by round-off, in the outputs of
+this module by at most 2.7e-16 of the array's largest value and 6e-14 of the cell itself
+(Xeon Gold 6226R).  The DEFAULT config is the smooth differentiable form (CLAUDE.md RULE 5).
 Standalone kernels: nothing is wired, no scheme selector reads this module.  The
 schemes themselves (``cumastrn``, ``sso``, the cloud-cover schemes) are plain inputs.
 
@@ -57,8 +61,9 @@ KNOWN DIFFERENCES
        ``MAX(0, V850 - V950)`` [1.7e-2 of the gust, on a realistic convection column]; the clips
        ``MAX(0, qc_tot + ...)``, ``MAX(0, qi_tot + ...)`` [4.8e-4].
      * ``presence_width`` (1e-9 kg/kg): removal of clouds with ``qc_tot + qi_tot < 1e-8``: between
-       0.9e-8 and 1e-8 kg/kg part of the cover survives where ICON sets it to 0 [0.97 of the
-       cover, 1e-8 kg/kg of condensate at most].
+       0.9e-8 and 1e-8 kg/kg part of the cloud survives where ICON sets it to 0 [0.97 of the
+       cover; at most 1e-8 kg/kg of condensate, which in a fixture of clouds near 1e-8 kg/kg is
+       8.1e-3 of qv_tot, 1.4 of qc_tot and 2.0 of qi_tot].
 
      Kept in the smooth form: ``ddt_qc + ddt_qi``, rain + snow, ``|tendency| <= ssolim``,
      ``qv_tot >= 0.1 qv``, and a running maximum that never decreases nor passes the true one.
@@ -67,7 +72,8 @@ KNOWN DIFFERENCES
      to 3e-11 kg/kg appear on top of ICON's own surplus: where the floor of the ice share exceeds
      the condensate, a phase that is (nearly) absent is charged a part of the vapour deficit and
      the clip refuses it (ICON: 2.8e-10 kg/kg in fixture cldcov_synth); the smooth floor and the smooth
-     vapour limiter each make that part a little larger.
+     vapour limiter each make that part a little larger.  The bound holds in fp64; in fp32 rounding
+     moves total water by up to 1.5e-9 kg/kg at qv up to 1e-2, in ICON's hard form too.
      Slopes: a one-sided band starts with slope 0 and must reach ICON's value at its end, so
      inside it the slope exceeds ICON's, up to about 4/3 times (positive parts) and 27/16 times
      (the ice-tendency gate, the running maxima); for 0 < ddt_qi < 1e-12 and wfac > 16/27 the
@@ -80,7 +86,8 @@ KNOWN DIFFERENCES
      ``k950`` are integers from the convection scheme and carry no gradient, so the gust still
      jumps when the scheme changes type.  Two tests on real values stay exact because they
      separate two equal values: ``temp > 256.15 K``, and ``qv_tot < qv_new`` (the vapour limiter
-     acts) as long as the scheme's condensate is not negative.
+     acts, vote W10) as long as the scheme's condensate is not negative; a negative one would jump
+     to 0 there, as in ICON.
      The wind speeds keep their cone at zero wind (value 0, derivative set to 0 there).
   3. Level indices outside 1..nlev are clipped into range in the gather.  ICON reads
      ``temp(mtop_con)`` only where ice is re-partitioned and the wind levels only where
@@ -153,10 +160,10 @@ __physics_contract__ = {
         "Bechtold and Bidlot 2009, ECMWF Newsletter 119 (convective gusts)."
     ),
     "idealized_test": (
-        "tests/atmosphere/test_icon_slowphys_interface_oracle.py: with all widths 0 every function "
-        "bitwise against the compiled ICON oracle on the banked fixtures (columns on both sides of "
-        "every switch, on exact ties and inside every smoothing band); recorded gaps and "
-        "check_grads per switch at the default."
+        "tests/atmosphere/test_icon_slowphys_interface_oracle.py: with all widths 0, in fp64 and "
+        "under fixed XLA flags, every function bitwise against the compiled ICON oracle on the banked "
+        "fixtures (columns on both sides of every switch, on exact ties and inside every smoothing "
+        "band); recorded gaps and check_grads per switch at the default."
     ),
 }
 
@@ -474,7 +481,7 @@ def icon_cldcov_sanity_check(qv, qc, qi, clc, qc_tot, qi_tot, *,
         qv_new = jnp.where(qv_tot < qv_min, qv_min, qv_tot)
     else:
         qv_new = max_rel(qv_tot, qv_min, sw.w["limiter_rel_width"])
-    # exact test: the shares below are 0 at its edge (condensate >= 0, as the schemes return it)
+    # exact test (vote W10): the shares below are 0 at its edge (condensate >= 0, as the schemes return it)
     limit = qv_tot < qv_new
     zf_ice = qi_tot / _max(sw, qc_tot + qi_tot, _ZCLDLIM)
     dqc = (qv_tot - qv_new) * (1.0 - zf_ice)

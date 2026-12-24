@@ -9,7 +9,28 @@ Oracle: ICON release-2026.10-public, commit 7de853356c, files
 `src/atm_phy_nwp/mo_nwp_conv_interface.f90`, `mo_nwp_gw_interface.f90`, `mo_nwp_cldcov_interface.f90`.
 Status (2026-12-24): compiled oracle and fixtures (stage A) finished; hard-form JAX port
 `packages/atmosphere/legoesm/atmosphere/physics/icon_slowphys_interface.py` bitwise on every fixture (stage B);
-smooth differentiable default, gap table, gradient tests (stage C); final review of the whole diff (stage D).
+smooth differentiable default, gap table, gradient tests (stage C); final review of the whole diff (stage D);
+independent audit and its corrections (stages E and R).
+
+## What "bitwise" means here
+
+"Bitwise" for the port means in this whole file: the hard form (all widths 0), fp64, on a CPU, under
+`XLA_FLAGS="--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp"` (no fused multiply-add, no algebraic rewrites); the only
+transcendental, `EXP` in the SSO limit profile, runs on the host through the C library's `exp`, which gfortran calls too. Without the
+condition it is not true. With XLA's default flags, i.e. the module as a user gets it, the same comparison gives `RESULT hard port:
+146/173 items bitwise` (job 11937538, node g055): conv_pre 24/24, sso 24/24, conv_post 47/56, cldcov 10/14, gwd 40/54 (that entry is the
+existing `wms_drag`, not this module). The differences are round-off (job 11937699, node g064, Xeon Gold 6226R, `probe_R1.py` in the log
+directory; under the fixed flags the same script finds none):
+
+| output | cells that differ | largest absolute difference | over the array's largest value | of the cell itself |
+|---|---|---|---|---|
+| `ddt_temp_pconv` | 266 of 2989 | 3.5e-18 K/s | 2.7e-16 | 5.8e-14 |
+| convective tendencies of qv, qc | 11 and 6 of 2989 | 2.1e-22 kg m-3 s-1 | 1.6e-16 | 7.3e-16 |
+| `con_gust` | 3 of 128 | 1.8e-15 m/s | 1.8e-16 | 3.1e-16 |
+| `qv_tot`, `qc_tot`, `qi_tot` | 17, 12, 12 of 2302 | 4.3e-19 kg/kg | 9.2e-17 | 9.3e-15 |
+| `ddt_u_gwd` (`wms_drag`) | 67 of 5405 | 3.1e-33 m/s2 | 6.2e-32 | 1.3e-13 |
+
+Every other output of this module stays bitwise there. Another CPU or a GPU can differ in other cells: not measured.
 
 ## Scope
 
@@ -76,7 +97,7 @@ revises it on the first counterexample. The graupel table (`../graupel_1mom/port
 
 | id | Fortran pattern | guard | JAX emission |
 |---|---|---|---|
-| S1 | `MAX(0._wp, x)`, `MIN(1._wp, x)`, `MIN(0._wp, x)`, `MAX(zcldlim, s)`, `MIN(ssolim(jk), ABS(x))`, `MAX(a_max, a)`: 18 sites | gfortran 10.2 -O0 emits one `minsd` / `maxsd` per site; which Fortran operand is the destination differs per site. The order changes the result ONLY on a (+0, -0) pair or a NaN; a tie of equal non-zero values gives the same bits either way (codex round 2). `banked/minmax_sites.txt` is the disassembly of all 18 sites of the banked library | `icon_switches.fmin_gf10 / fmax_gf10(p, q)` with `p` read per site from that listing. Observable on the bank at four sites only, where finite inputs can produce a signed-zero pair (vote R10): the liquid clip :555 returns +0.0 for an argument of -0.0 (`cldcov_synth` column 13, cloud kept, 17 cells), i.e. `p = x`, and the running maxima return the NEW value on a zero tie (`conv_post_synth`: `MAX(-0.0, +0.0) = +0.0` for lpi and lfd, `MAX(+0.0, -0.0) = -0.0` for mlpi), i.e. `p` = the stored maximum. At the other 14 sites no input whose intermediate values stay finite gives such a pair (differences of finite numbers and `ABS` never return -0.0), so there the order is read from the disassembly. Finite inputs that overflow on the way do reach it: winds of 1e200 m/s make `nwp_con_gust` form Inf - Inf = NaN, and `MAX(0, NaN)` then depends on the order (codex round 3); no fixture does that |
+| S1 | `MAX(0._wp, x)`, `MIN(1._wp, x)`, `MIN(0._wp, x)`, `MAX(zcldlim, s)`, `MIN(ssolim(jk), ABS(x))`, `MAX(a_max, a)`: 18 sites | gfortran 10.2 -O0 emits one `minsd` / `maxsd` per site; which Fortran operand is the destination differs per site. The order changes the result ONLY on a (+0, -0) pair or a NaN; a tie of equal non-zero values gives the same bits either way (codex round 2). `banked/minmax_sites.txt` is the disassembly of all 18 sites of the banked library | `icon_switches.fmin_gf10 / fmax_gf10(p, q)` with `p` read per site from that listing. Observable on the bank at four sites only, where finite inputs can produce a signed-zero pair (vote R10): the liquid clip :555 returns +0.0 for an argument of -0.0 (`cldcov_synth` column 13, cloud kept, 17 cells), i.e. `p = x`, and the running maxima return the NEW value on a zero tie (`conv_post_synth`: `MAX(-0.0, +0.0) = +0.0` for lpi and lfd, `MAX(+0.0, -0.0) = -0.0` for mlpi), i.e. `p` = the stored maximum. At the other 14 sites no input whose intermediate values stay finite gives such a pair, so there the order is read from the disassembly: eight have a positive constant or limit as one operand (`MIN(1, .)` at :680, :764, :787, `zcldlim` at :554, the limits of the four drag sites); at the other six the operand compared with 0.0 is never -0.0: a temperature minus a non-zero reference (:681, :764, :765), a difference of two roots, which are never -0.0 (the gust), a sum of a positive and a non-positive term (:680), and `qi_tot` plus its share, where `qi_tot = -0.0` makes the share +0.0 (:556). (Until round D7 this rule gave the reason "differences of finite numbers never return -0.0". That is false in general, `(-0.0) - (+0.0) = -0.0`, codex D7; none of the six sites forms it.) Finite inputs that overflow on the way do reach it: winds of 1e200 m/s make `nwp_con_gust` form Inf - Inf = NaN, and `MAX(0, NaN)` then depends on the order (codex round 3); no fixture does that |
 | S2 | `SIGN(MIN(lim, ABS(x)), x)` | real(8); SIGN copies the sign bit, also of -0.0 | `jnp.copysign(fmin(...), x)`. Banked evidence: `sso_synth_low` column 1 (all inputs -0.0) returns -0.0 in every cell, column 0 (+0.0) returns +0.0 |
 | S3 | `0.05_vp*EXP(-1.e-4_vp*(zf-20000._vp))` | real(8) at -O0 calls glibc `exp`; `zf` depends on the static vertical grid only | glibc `exp` hook for the bitwise comparison; no smoothing (static geometry, RULE 5 out of scope) |
 | S4 | `- 4.79846_wp*1.e-5_wp` | product of two literals, folded as one IEEE product | emit `-(4.79846 * 1.0e-5)`, not the literal -4.79846e-5: the banked value is -4.798460000000001e-05 (`conv_pre_tb_l137_turb0`, `out_z_qhfl`) |
@@ -94,8 +115,8 @@ revises it on the first counterexample. The graupel table (`../graupel_1mom/port
 Width fields of `IconSlowphysConfig` (0 = ICON's hard form, `ICON_SLOWPHYS_HARD_LIMIT` = all 0): `detrainment_width` 1e-12 kg m-3 s-1,
 `presence_width` 1e-9 kg/kg, `temperature_width_K` 0.1 K, `limiter_rel_width` 0.01, `positive_part_rel_width` 0.01. The hard limit is
 bitwise with the oracle on all 39 calls (jobs below). "Largest gap" is |smooth - ICON| over the fixture's largest value of
-the named output, from `tests/atmosphere/icon_slowphys_interface_smooth_gaps.json`, on the in-band oracle fixtures
-(`conv_post_band`, `cldcov_band`, `cldcov_band_eps`) unless another fixture is named. Every row with a width field has the three tests
+the named output, from `tests/atmosphere/icon_slowphys_interface_smooth_gaps.json` (measured under the fixed XLA flags above), on the in-band
+oracle fixtures (`conv_post_band`, `cldcov_band`, `cldcov_band_eps`) unless another fixture is named. Every row with a width field has the three tests
 (hard limit, recorded gap, `check_grads` at the default) in `tests/atmosphere/test_icon_slowphys_interface_oracle.py`
 (`SITES`; the two signs of the SSO cap, the three running maxima and the two clips are separate entries there: 19 for the 15 rows with a width). A fourth test scans the whole band of
 each site, both edges included, and finds no jump of value or slope at the default and the jump of the hard form.
@@ -115,9 +136,10 @@ each site, both edges included, and finds no jump of value or slope at the defau
 | conv :798, :800, :809 | `MAX(stored, new)` | stored + `step_rel` x (new - stored) | `limiter_rel_width` | 5.0e-3 of each maximum | none (never decreases, never above the true maximum) |
 | gw :200, :202 | `SIGN(MIN(ssolim, ABS(x)), x)` | `max_rel(min_rel(x, lim), -lim)` | `limiter_rel_width` | 2.5e-3 (`sso_synth_low`, `sso_synth_nest`); 7.1e-4 on the SSO bank | none (<= the limit) |
 | cldcov :553 | `qv_tot < 0.1 qv` | `max_rel(qv_tot, 0.1 qv)`; the condensate gives the difference | `limiter_rel_width` | 2.5e-3 of `qv_tot` | floor kept; total water: below, "Water" |
+| cldcov :553 | which cells the limiter acts on, `qv_tot < qv_new` in the port | kept exact: the shares are 0 with continuous slope at its edge while the condensate is >= 0 (vote W10; job 11937699: value jump 0, slope jump below 1e-7) | - | 0 | none; a negative condensate would jump to 0 there, as in ICON's IF |
 | cldcov :554 | `MAX(zcldlim, qc_tot + qi_tot)` | `max_rel` | `limiter_rel_width` | 2.8e-6 of `qi_tot` | total water: below, "Water" |
 | cldcov :555, :556 | `MAX(0, qc_tot + ...)`, `MAX(0, qi_tot + ...)` | `clip_q` = `positive_part_rel`, scale = sum of the terms | `positive_part_rel_width` | 4.8e-4 of `qc_tot`, `qi_tot` | total water short by up to 0.3 % of that phase inside the band (vote C6; ICON's clip adds water when it binds) |
-| cldcov :561 | `qc_tot + qi_tot < zcldlim` | weight `step_rel(zcldlim - sum)`, blended with `if_` | `presence_width` | 0.97 of the cover (`cldcov_synth` column 8, one float below the threshold); at most 1e-8 kg/kg of condensate | none (water kept) |
+| cldcov :561 | `qc_tot + qi_tot < zcldlim` | weight `step_rel(zcldlim - sum)`, blended with `if_` | `presence_width` | 0.97 of the cover (`cldcov_synth` column 8, one float below the threshold); at most 1e-8 kg/kg of condensate, which in `cldcov_band_eps` (clouds near 1e-8 kg/kg) is 8.1e-3 of `qv_tot`, 1.36 of `qc_tot` and 2.05 of `qi_tot` | none (water kept) |
 
 What the smooth form does not keep (codex, stage D round 1; each measured by a test):
 
@@ -127,7 +149,9 @@ What the smooth form does not keep (codex, stage D round 1; each measured by a t
   `cldcov_synth`, column 3). The smooth floor, up to 0.25 % above ICON's between 0.99 and 1.01 `zcldlim`, adds at most 2.5e-11; the smooth vapour
   limiter, up to 2.5e-4 qv above ICON's, adds at most 2.8e-12 (at its tie qv <= condensate / 0.9). Examples with ICON at 0: qv = `qi_tot` = 1e-8:
   2.494e-12; qv = 5e-9, `qi_tot` = 4.5e-9: 6.875e-13. `test_smooth_cloud_check_creates_a_little_water_near_zcldlim` has both and 400000 random
-  cells; `test_invariants_of_the_default` has the fixtures.
+  cells (largest surplus 2.15e-11; 2.17e-11 to 2.33e-11 with three other seeds, job 11937699); `test_invariants_of_the_default` has the fixtures.
+  The bound is a statement for fp64 (vote W12). In fp32 the rounding of total water is larger: up to 1.5e-9 kg/kg for vapour between 1e-6 and
+  1e-2 kg/kg (400000 random cells, job 11937699), and the same for ICON's hard form in fp32.
 - Slopes inside a one-sided band. The form starts with slope 0 and meets ICON's value at the end of the band, so its slope must exceed
   ICON's in between: up to 4/3 times for `positive_part_rel` (t(2 - t) x; 1.336 for the clips, whose scale moves with x), 27/16 = 1.69 times for `step_rel(x) x` (the ice-tendency gate, the
   running maxima). For 0 < `ddt_qi` < 1e-12 kg m-3 s-1 and `wfac` > 16/27 the returned ice tendency can fall while the input rises
@@ -142,9 +166,10 @@ What the smooth form does not keep (codex, stage D round 1; each measured by a t
 
 Not smoothed: `ktype == 1` and the indices `mtop_con`, `k850`, `k950` (integers without gradient, vote C10): the gust
 still jumps when the convection scheme changes type. The wind speed `SQRT(u**2 + v**2)` keeps its cone at zero wind: value 0 with
-derivative 0 there (`safe_sqrt_nan`, which leaves a NaN wind NaN, vote U5) instead of a NaN derivative. If a cloud scheme ever returned
-negative condensate, the smooth limiter would still jump by that amount at its edge, as ICON's does. State-independent, ported
-exactly: `inwp_turb`, `inwp_gscp`, `ldetrain_conv_prec`, the two lightning flags, `kstart_moist`, `zf <= 20000` (grid).
+derivative 0 there (`safe_sqrt_nan`, which leaves a NaN wind NaN, vote U5) instead of a NaN derivative. Two comparisons of real values stay
+exact in the default, `T > 256.15 K` (vote C3) and `qv_tot < qv_new` (vote W10): both separate two equal values. The second one does so only while
+the scheme's condensate is not negative; with -1e-7 kg/kg of liquid the value jumps by 1e-7 at the edge (job 11937699), as in ICON. The seven
+cloud fixtures (four of them outputs of ICON's cloud schemes) hold no negative condensate. State-independent, ported exactly: `inwp_turb`, `inwp_gscp`, `ldetrain_conv_prec`, the two lightning flags, `kstart_moist`, `zf <= 20000` (grid).
 
 ### Audit record of the rules (stage B)
 
@@ -166,7 +191,7 @@ one-site mutant that breaks it (`--mutant`, exit 4).
 | S8 | conv :679-697 | all three updates use the old ice tendency | `conv_post_*`: tendencies | `post_latent` | none known |
 | S9 | conv :721-757 | static branch | `conv_post_synth_sbm`, `conv_post_synth_sbm_detrain` | - | none known |
 | S10 | cldcov :550-566 | sequential updates | `cldcov_*` | `cld_sum`, `cld_max_order` | none known |
-| S11 | conv :321-346, :765 | grouping as written | `conv_pre_*` (sums), `conv_post_*` (:765, `rain_con_rate`, `snow_con_rate`) | `pre_sum` | XLA with `algsimp` on may re-associate: production differs from ICON by round-off |
+| S11 | conv :321-346, :765 | grouping as written | `conv_pre_*` (sums), `conv_post_*` (:765, `rain_con_rate`, `snow_con_rate`) | `pre_sum` | XLA's default passes re-associate and fuse: as shipped the module differs from ICON by round-off, at most 2.7e-16 of the array's largest value (section "What "bitwise" means here") |
 | S12 | mo_physical_constants, conv :188-192 | folded as IEEE operations | the 14 constants | - | none known |
 
 RULE 4 search (`grep -rniE` over the `*.py` files of `packages/` and `src/`, repeated 2026-12-24): `ticeini|256\.15|wfac`
@@ -283,6 +308,10 @@ Stage D runs:
 | 11934013 | b4089886c2 | five slope-kink mutants of the floor and the clips: `RESULT stage D mutants: 5/5 caught by the test meant for them`; the band scan per site: one-step over two-step change at most 0.502 at the default, 1.00 for the hard form |
 | 11935304, 11935305 | de531aa926 | the last commit that changes the kernel or the harness: oracle rebuilt, 404/404 items bitwise against the bank, 43 census sites, coverage total 0; 173/173 hard limit, seven hard mutants exit 4, `102 passed` |
 | 11935310 | de531aa926 | four mutants for the last tests (vapour limiter hard, floor hard or twice as wide, short height array accepted): `RESULT stage D mutants: 4/4 caught by the test meant for them` |
+| 11937165, 11937166 | 6f26dcbba9 | the head the audit read: oracle rebuilt, 404/404 items bitwise against the bank, 43 census sites, coverage total 0; 173/173 hard limit, seven hard mutants exit 4, `102 passed` |
+| 11937435, 11937537 | 6f26dcbba9 | the audit's own one-site breaks of the port (hard and smooth form): 4/4 and 2/2 caught |
+| 11937538 | 6f26dcbba9 | the audit's comparison with `XLA_FLAGS` unset: `RESULT hard port: 146/173 items bitwise` |
+| 11937699 | 6f26dcbba9 | stage R, `probe_R1.py`: size of that round-off per output, the sizes behind votes W1 to W12, the water bound in fp32 |
 
 An earlier version of the gradient tests stood on exact MIN / MAX ties and missed the mutant "hard MIN at the default" (job
 11932519): there the derivative 1/2 of `jnp.minimum` equals the central difference. The tests now stand beside the tie.
@@ -301,7 +330,9 @@ Not reached by any fixture, therefore neither "passing" nor banked:
   oracle (:353-361, which stops at level nlev and leaves the surface slot of the two flux profiles to
   cumastrn, and the ART / ComIn tracer resets :368-371, :516-519). The computing loops of the extracted spans
   run over `i_startidx..i_endidx`; a JAX kernel has no padding columns (vote R1).
-- Smooth default: the gaps and gradients are measured in fp64; in fp32 only dtype and finiteness (of values and gradients) are tested.
+- Smooth default: the gaps and gradients are measured in fp64; in fp32 only dtype and finiteness (of values and gradients) are tested. The
+  water bound of the cloud check does not hold in fp32 (codex D6 and D7; size in section "Switches", vote W12).
+- XLA's default flags: compared with the oracle twice (jobs 11937538, 11937699), not in a test; other CPUs and GPUs not at all.
 - The operand order of 14 of the 18 MIN / MAX sites: only a NaN distinguishes it, and no fixture feeds or
   produces one (rule S1).
 - `inwp_turb` values other than 0 and 1 (all of them take the same `CASE DEFAULT`).
@@ -400,20 +431,44 @@ Round 5, choices of stage C that had not been voted (T) and choices of stage D (
 | T2 | gradients taken 0.15 unit beside the banked cell (A) or elsewhere (B) | A | A | A | A |
 | T3 | the derivative must exceed 1e-3 (A) or 0.1 (B) in the site's unit | B | B | B | B |
 | T4 | smooth and hard derivative differ by more than 1e-6 (A) or 1e-4 (B) relative | A | B | A | A |
-| T5 | invariants: qc + qi 1e-20 kg m-3 s-1, rain + snow 1e-14 relative, cloud water shortfall 3.0e-3 of the condensate (A) or tighter (B) | A | A | A | A |
+| T5 | invariants: qc + qi 1e-20 kg m-3 s-1, rain + snow 1e-14 relative, cloud water shortfall 3.0e-3 of the condensate, with a floor of 1e-18 kg/kg that only codex's copy of the question named (voted again, W5) (A) or tighter (B) | A | A | A | A |
 | T6 | jit against eager 1e-12 relative plus 1e-13 of the array maximum (A) or other (B) | A | A | A | A |
 | T7 | band fixtures at 0.25 / 0.5 / 0.75 of the one-sided bands and at -0.5 %, 0, +0.5 % around the ties (A) or other (B) | A | A | A | A |
 | U1 | clips of the diagnosed phases where the phase is absent: `clip_q` of the microphysics ports (A) or the plain positive part, derivative 0 (B) | A | A | A | A |
-| U2 | water created near `zcldlim`: record, test and bound it (A) or change the form (B) | A | A | A | A |
+| U2 | water created near `zcldlim`: record, test and bound it, the bound then being 2.5e-11 (A) or change the form (B); the raised bound is W1 | A | A | A | A |
 | U3 | ice-tendency gate with slope up to 1.69: record it (A) or `positive_part_rel`, slope up to 1.33 (B) | A | A | A | A |
 | U4 | band scan: +-2 units, 4001 points, one-step over two-step change below 0.6 at the default and above 0.9 for the hard form (A); the same with the :554 switch isolated and non-finite samples refused (B) | B | B | B | B |
 | U5 | wind speed: `safe_sqrt_nan`, a NaN wind stays NaN, as on `feat/icon2-nwp_util_phys` (A), or `Switches.sqrt`, which turns it into 0 in the smooth mode (B) | A | A | A | A |
 | U6 | running maxima at stored = new = 0: record and test the derivative of the stored value (A) or special-case it here (B) | A | A | A | A |
-| U7 | `vct_a` shorter than the levels need: `ValueError` in the kernel's host function (A) or NumPy's silent broadcast (B) | A | A | A | A |
+| U7 | `vct_a` shorter than the levels need: `ValueError` in the kernel's host function (A) or NumPy's silent broadcast (B); codex was asked only in round 6 (W11), after having raised the point in D5 | A | A | A (W11) | A |
 
 Claude's picks T1 and T3 were made after reading codex's reasons (the measured margins); the others before. GLM was asked U4 as "keep or
 change" on the revised form and kept it. No file held GLM's answers to round 4 (C1 to C14), so it was asked again in stage D with the code in
 view: A on all fourteen (`reviewD1_glm_smooth_answer.txt`).
+
+Round 6, settings the independent audit found without a vote (stage R; `voteR_*`; codex job 11937742; sizes measured before the vote, job 11937699,
+`probe_R1.py`). None of them had been put to a vote; W1 replaces the bound of U2, which round D5 had raised on its own:
+
+| id | question | Claude | GLM | codex | result |
+|---|---|---|---|---|---|
+| W1 | upper bound of the water created beyond ICON: 3.0e-11 kg/kg (A; analytic worst case 2.81e-11, largest seen 2.33e-11 in 4 x 400000 cells) or 2.85e-11 (B) | A | A | A | A |
+| W2 | its random cells: seed 0, 400000 cells, five species log-uniform in 1e-12 to 1e-7 kg/kg, each absent in one third (A) or other (B) | A | A | A | A |
+| W3 | the largest surplus must also exceed 2.0e-11, so that a changed form is noticed (A) or no lower bound (B) | A | A | A | A |
+| W4 | surplus at most 1e-21 above 1.0101e-8 kg/kg of condensate (A; band edge 1.01005e-8, measured 1.3e-23) or other (B) | A | A | A | A |
+| W5 | floor under the shortfall of 3.0e-3 of the condensate: 1e-18 kg/kg on the fixtures, 1e-21 on the random cells (A; measured need 0) or none (B) | A | A | A | A |
+| W6 | two worked examples: ICON's own surplus below 1e-23 and the formula to 1e-6 relative (A) or to 1e-12 (B; measured 7e-14) | A | A | B | A |
+| W7 | zero operands: derivative 0.5 to 1e-12 (measured 0), value over amount at 1e-9 kg/kg to 1e-5 (measured 5.6e-6, a real curvature) (A) or other (B) | A | A | A | A |
+| W8 | SSO limit profile against its formula: 1e-15 relative (A) or exact equality (B; measured 0) | A | A | B | A |
+| W9 | band scan: grid offset 3.3e-4; at cldcov :554 the available water lowered by 2.3e-10 kg/kg; total water read at the two clips (A) or other (B) | A | A | A | A |
+| W10 | `qv_tot < qv_new` in the default form: exact and recorded (A), dropped, so that a negative condensate is always set to 0 (B), a smooth weight (C) | A | A | A | A |
+| W11 | U7 asked again, for codex: short height array raises `ValueError` (A) or broadcasts (B) | A | A | A | A |
+| W12 | the water bound in fp32: stated for fp64 only, with the measured fp32 rounding (A) or the redistribution rewritten for fp32 (B) | A | A | A | A |
+| W13 | other probe settings of the test file: cells and units of `SITES`; a recorded gap exceeds 1e-12; sums normalised with 1e-300 (vjp) and 1e-30 (fp32); fp32 on `conv_post_band`, `sso_synth_low`, `cldcov_band`; rejected width -1.0; level index probes -1 and 99 (A) or other (B) | A | A | A | A |
+| W14 | oracle driver: seeds 1, 2, 3, 20 to 22, 30 to 32, 40 to 42, 50, 11 and the draw ranges of its generators; SSO height table to 1e-12 relative + 1e-6 m2/s2; `ssolim` in (0, 0.05] and non-decreasing downward; exactly 43 census sites (A) or other (B) | A | A | A | A |
+
+Every setting stays as it was: W6 and W8 were 2 to 1 (codex preferred the tighter value; GLM: exact equality would pin the C library's `exp`). Asked for
+anything missing (W15), codex and GLM named only requirements without a tolerance (exact bounds on the vapour floor, the running maxima and the SSO limit, exact
+derivatives at zero operands and calm wind, a non-zero VJP, equal clipped level indices, exact counts), the gap tolerances of CLAUDE.md RULE 5 and the index guards O9.
 
 Decisions named by the voters and taken over without a separate vote because they were forced by the method
 (all three agreed in substance): constants only from the compiled `mo_physical_constants`; conv :188-192
@@ -533,8 +588,8 @@ writes (vote B4), stated in the docstring of `IconConvInputs`.
 
 ### Final review (stage D)
 
-The agent who wrote this section did not write the code. Prompts and answers: `reviewD*` in the log directory; the verdicts on the final
-head (round D7) are in `verdicts.txt` there and in the pull request: they cannot be in the commit they judge.
+The agents who wrote this section did not write the code. Prompts and answers: `reviewD*`, `reviewR*` in the log directory. The verdicts on
+the final head and any remark in them cannot be in the commit they judge: they are quoted in the pull request and in `verdicts.txt`.
 
 | round | commit | codex | GLM | outcome |
 |---|---|---|---|---|
@@ -545,6 +600,8 @@ head (round D7) are in `verdicts.txt` there and in the pull request: they cannot
 | D4 | b4089886c2 | FIX: 1 BUG (the same statement), 1 NIT, no finding on code or tests (job 11934163) | - (one answer per file, see D1) | below |
 | D5 | 57265f31cf | FIX: 1 BUG (a statement on 7e-13 kg/kg of water), 1 RISK, 1 NIT; "no wrong banked number, unsupported refutation or new executable smoothing blocker" (job 11935145) | SHIP on the code of de531aa926, smooth form and harness: no BUG, no RISK, no NIT | below |
 | D6 | f551c74914 | SHIP: no BUG, 1 RISK (fp32 rounding, covered by UNCOVERED), 2 NIT (job 11935762) | FIX on RULES.md (six of its parts; code, tests and harness unchanged since its SHIP): 1 BUG, 3 NIT | below |
+| D7 | 6f26dcbba9 | SHIP: no BUG, 1 RISK (the fp32 rounding of D6), 1 NIT (rule S1) (job 11937169) | SHIP on the head: no BUG, no RISK, 1 NIT (no job cited for the last change of a test) | below |
+| E, independent audit | 6f26dcbba9 | - | - | code, oracle, bank and tests passed; seven issues, all in records and claims, below |
 
 Codex D1, smooth form, each checked first:
 
@@ -627,7 +684,28 @@ NITs (two gaps without the name of the output, the count of 19 entries for 15 ro
 Codex: the comment "NumPy would broadcast" did not fit the array of that test: the test now uses the array of its round 5 example, which NumPy
 broadcasts silently.
 
-Found by this stage itself: the recorded gap of `MIN(1, convfac)` is 2.8e-3 of the snow rate (`conv_post_synth`), not 2.5e-3. The surplus of
+Round D7, open remarks and how each was settled in stage R:
+
+1. Codex RISK "separate rounding of redistributed vapour and ice can exceed the water bound by one ULP in fp32": true, and larger than one ULP of
+   the bound: up to 1.5e-9 kg/kg for realistic vapour, in ICON's hard form as well (job 11937699). The bound is now stated for fp64 only, in the
+   docstring, here and under UNCOVERED (vote W12). No change of code.
+2. Codex NIT "differences of finite numbers never return -0.0 is false in general": true, the reason in rule S1 is replaced by one per site.
+3. GLM NIT "no job is cited on 6f26dcbba9 for the two-line test change": job 11937166 ran the test file on that commit, `102 passed`.
+
+Independent audit (stage E) of 6f26dcbba9, jobs 11937388 to 11937391, 11937435, 11937537 to 11937539, 11937623. It built the oracle again, reran tests, comparison
+and rule checks and broke the port at six sites (each caught). Its issues and what stage R did:
+
+1. "Bitwise is claimed without its condition; with `XLA_FLAGS` unset it is 146 of 173": true. Section "What "bitwise" means here", the module
+   docstring, the routine table and the pull request now name the condition and the measured round-off.
+2. "Test settings are neither voted nor listed; the water bound was raised from 2.5e-11 to 3e-11 without a vote": true. Votes W1 to W9, W13, W14; all settings confirmed.
+3. "Codex was never asked U7": true. Asked as W11: A.
+4. "The pull request gives 0.25 % for the diagnosed vapour, the table 0.8 %, and hides 1.36 and 2.05 for liquid and ice": true. The switch table, the
+   docstring and the pull request now carry these numbers of `presence_width`.
+5. "The red tests are out of date and one name is wrong": true. Corrected under HANDOFF.
+6. "Round D7 and its remarks are not recorded": they are now, above.
+7. "`qv_tot < qv_new` is a hard comparison at the default without a vote": true. Vote W10; it has its own row in the switch table.
+
+Found by stage D itself: the recorded gap of `MIN(1, convfac)` is 2.8e-3 of the snow rate (`conv_post_synth`), not 2.5e-3. The surplus of
 `cldcov_synth` caused by ICON's floor is 2.8e-10 kg/kg (column 3); the 9.1e-10 seen there belong to a column with negative total water. The first
 form of the band scan had two holes, found with its mutants (job 11933929: one of three missed) and by printing its numbers per site (job
 11933989): a kink exactly on a grid point is halved by AD's mean slope at a tie, so the grid now avoids round numbers; and the scans of the two
@@ -660,11 +738,11 @@ clips also crossed the removal of thin cloud, so they now read total water, whic
 
 ## HANDOFF
 
-Stages A to D are done except the merge. Branch `feat/icon2-nwp_slowphys_interface_postproc`, pushed; pull request to `main`, not merged
+Stages A to E and R (corrections after the audit) are done except the merge. Branch `feat/icon2-nwp_slowphys_interface_postproc`, pushed; pull request to `main`, not merged
 (the coordinator merges). Trees: edit `/burg-archive/glab/users/pg2328/_icon2_nwp_slowphys_interface_postproc_edit`, job
 `/burg-archive/glab/users/pg2328/_icon2_nwp_slowphys_interface_postproc_job`. Log directory:
 `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/nwp_slowphys_interface_postproc/` (`voteA`-`voteE`, `reviewA*`, `reviewB*`,
-`reviewD*`, `verdicts.txt`, `run_compare.sh`, `run_gaps.sh`, `mutants_smooth.py`, `mutants_D2.py` to `mutants_D6.py`, `probe_grad.py`, `probe_scan.py`, `mk_glm.py`).
+`voteR*`, `reviewD*`, `reviewR*`, `auditE*`, `verdicts.txt`, `run_compare.sh`, `run_gaps.sh`, `probe_R1.py`, `mutants_smooth.py`, `mutants_D2.py` to `mutants_D6.py`, `probe_grad.py`, `probe_scan.py`, `mk_glm.py`).
 
 What exists:
 
@@ -683,14 +761,19 @@ height array).
 - job 11935305 on de531aa926: `RESULT hard port: 173/173 items bitwise`, seven one-site mutants exit 4, `102 passed` (the scheme's test file);
 - job 11935304 on de531aa926: the oracle rebuilt, 404/404 items bitwise against the bank, 43 census sites, coverage total 0;
 - job 11935306 on de531aa926, the ten rule-check files of brief section 4: `1 failed, 15524 passed, 4 skipped`; the failure is
-  `test_no_formula_reimpl[exner_potential_temperature]`;
+  `tests/test_no_formula_reimpl.py::test_no_canonical_formula_reimpl[exner_potential_temperature]`;
 - job 11932762 on 57f714b66b, ten more repository-wide scans: `4 failed, 674 passed, 1 skipped` (three in
   `tests/unit/test_param_collector.py`, one in `tests/unit/test_installed_package_imports.py`); none names this scheme;
-- job 11932861 on `origin/main` 82d235ac1b: the same five tests fail there.
+- job 11932861 on 82d235ac1b, a commit of `main` newer than this branch's base 5aee8e3658: the same five tests fail there;
+- job 11937623 on the newer `origin/main` fce314a316: `2 failed, 88 passed`. The three failures of `test_param_collector.py` come from the branch's old base
+  (seven modules of other schemes were not registered; #3052 repaired it) and are green on that main. Still red on it: `test_no_canonical_formula_reimpl[exner_potential_temperature]` and
+  `test_installed_package_imports.py::test_no_new_tests_imports_in_production[scripts]`.
 
-The same runs on the final head are listed in `verdicts.txt` and in the pull request. Not run: the full test suite.
+Stage R changed no operation of the kernel, no test setting, no fixture and no gap, only text: the docstrings of the module and of its test file, one contract
+string, one comment, the routine table and this file. The runs on the final head are listed in `verdicts.txt` and in the pull request. Not run: the full test suite.
 
-Next: the independent audit (stage E), then the merge by the coordinator. To refresh the gap table after a change of a smooth form:
+Next: a second independent audit or the merge, by the coordinator. To refresh the gap table after a change of a smooth form:
 `run_gaps.sh` in a job, copy the JSON next to the test, state the reason.
 
-Open votes: none (65 decisions; tables above). OPEN FOR COORDINATOR: the eight items above.
+Open votes: none (78 decisions, Q1 to W14, each with three votes, U7 and W11 being one; tables above). UNASKED: none. Set by rule, not by vote: the gap table's 1e-6 relative and
+1e-12 absolute (CLAUDE.md RULE 5) and the requirement of exact equality wherever a test has no tolerance. OPEN FOR COORDINATOR: the eight items above.

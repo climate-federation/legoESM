@@ -4,13 +4,15 @@ Oracle: ICON's own lines of mo_nwp_{conv,gw,cldcov}_interface.f90, compiled; ban
 .physics-validator/icon_oracle/nwp_slowphys_interface_postproc/banked/fixtures (RULES.md there).
 
 RULE 5, per switch site (:data:`SITES`):
-* HARD LIMIT: every width 0 is bitwise with the oracle on all 39 banked calls (subprocess, XLA flags
-  as banked), and one changed operation per oracle entry makes that comparison fail.
+* HARD LIMIT: every width 0 is bitwise with the oracle on all 39 banked calls (subprocess, fp64, the
+  XLA flags of ``_XLA``), and one changed operation per oracle entry makes that comparison fail.
 * GAP: each width at its default (others 0) and all at default, per fixture, output array and column,
   against icon_slowphys_interface_smooth_gaps.json (rtol 1e-6, atol 1e-12, same non-zero columns).
 * GRADIENT: at the default, check_grads through the switch from a point inside its band; the
   derivative is finite, non-zero and not the hard form's.  A scan across the whole band shows value
   and slope without a jump, and the same scan finds the jump of the hard form.
+Tolerances, bounds, seeds and probe points: votes T1-T7, U1-U7, W1-W14 (tables in RULES.md); the gap
+table's rtol / atol are CLAUDE.md RULE 5's.
 """
 from __future__ import annotations
 
