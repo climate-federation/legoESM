@@ -64,9 +64,9 @@ def _columns(z):
     return [jnp.asarray(z[f"in_{k}"]) for k in ("z", "dz", "oro", "lon", "lat")]
 
 
-def _plume_aod(table, bank, config, variant, col, lev, height):
+def _plume_aod(table, bank, variant, col, lev, config, height):
     """550 nm optical depth at one level of table "switch" as a function of that level's height: of plume 4
-    from the NWP kernel, of all plumes (plume 4 dominates there) from the AES kernel."""
+    from the NWP kernel, of all plumes from the AES kernel."""
     z, dz, oro, lon, lat = _columns(bank["switch"])
     z, date = z.at[col, lev].set(height), cp.date(bank["switch"]["in_full_date"])
     if variant == "nwp":
@@ -96,16 +96,18 @@ def _present_mixed(table, bank, config, x):
 
 def _probe(name, table, bank, config):
     """x in (0, 1) across the smoothing band of one switch -> the outputs behind it, of order one."""
-    band = 5.0e-4 * 15000.0
-    oro = float(bank["switch"]["in_oro"][11])
-    lev = int(np.argmin(np.abs(bank["switch"]["in_z"][0] - 15000.0)))
-    name, _, variant = name.partition("-")              # the height switches: "-nwp" or "-aes"
-    aod = functools.partial(_plume_aod, table, bank, config, variant)
-    scale = {"sea_level": 1e-5, "plume_top": 1e-4, "orography": 1e-2}.get(name)
+    if "-" in name:                                     # a height switch of one kernel, "-nwp" or "-aes"
+        name, variant = name.split("-")
+        band, oro = 5.0e-4 * 15000.0, float(bank["switch"]["in_oro"][11])
+        top = int(np.argmin(np.abs(bank["switch"]["in_z"][0] - 15000.0)))
+        # column, level, height at x, the end of the band where the smooth form is ICON's (the unit of the result)
+        col, lev, height, end = {"sea_level": (2, 0, lambda x: band * x, 1.0),
+                                 "plume_top": (7, top, lambda x: 15000.0 - band * x, 1.0),
+                                 "orography": (11, 0, lambda x: oro - band * x, 0.0)}[name]
+        aod = functools.partial(_plume_aod, table, bank, variant, col, lev)
+        unit = float(aod(HARD, height(end)))
+        return lambda x: aod(config, height(x)) / unit
     return {
-        "sea_level": lambda x: aod(2, 0, band * x) / scale,
-        "plume_top": lambda x: aod(7, lev, 15000.0 - band * x) / scale,
-        "orography": lambda x: aod(11, 0, oro - band * x) / scale,
         "presence_plume": lambda x: _present(table, config, x),
         "presence_mixed": lambda x: _present_mixed(table, bank, config, x),
         "floor": lambda x: sp.nwp_cloud_num_limits(1.0e-6, 1.0e-6 * (1.0 + 0.02 * (x - 0.5)), config),
