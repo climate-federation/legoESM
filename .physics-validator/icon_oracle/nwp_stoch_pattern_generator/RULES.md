@@ -199,12 +199,12 @@ constants come from the real `mo_math_constants` and `mo_physical_constants`, no
 
 Round 3 at aea74fdd56, texts only: GLM SHIP; codex (job 11942257) FIX: the Fourier part of Q8 holds over the full periodic domain, not over the box, and the factor given for the corner held for one mode only. Corrected.
 
-Round 4 at b63d6ee493: codex (job 11942292) SHIP, GLM SHIP. Only this line was added after it.
+Round 4 at b63d6ee493: codex (job 11942292) SHIP, GLM SHIP. After it only records changed (this line and the HANDOFF).
 
 ## HANDOFF
 
 - Branch `feat/icon2-nwp_stoch_pattern_generator`, from origin/main 73fadbb1b3; trees `_icon2_nwp_stoch_pattern_generator_edit` and `_job`. No mutant tree.
-- Stage A done: harness, bank, controls, coverage (jobs above), two review rounds (above). Harness and bank unchanged since 39bc4c2f9f, the commit of the last oracle job 11942137.
+- Stage A done: harness, bank, controls, coverage (jobs above), four review rounds (above). Harness and bank unchanged since 39bc4c2f9f, the commit of the last oracle job 11942137.
 - Rerun the oracle: `sbatch -o <log> --export=ALL,EXPECT_SHA=$(git -C <job tree> rev-parse HEAD) <job tree>/scripts/cluster/icon_physics/build_run_stoch_pattern_oracle.sbatch` (about 1.5 minutes; it fails if a banked array moves).
 - Next, stage B: the hard port. Inputs: namelist values, box, latitudes and longitudes (static), uniforms (array). Carry: `rcoeff`, `ntime`. Watch T2 (two kinds of `phi`), T3 (complex products), T5 (order of
   sums), T8 (subnormal numbers: measure whether XLA flushes them), Q4 (length of the draw). glibc's single-precision `expf`, `cosf`, `sinf`, `logf` and double `exp` have to be swapped in for a bitwise comparison.
