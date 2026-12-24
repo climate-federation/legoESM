@@ -41,11 +41,11 @@ recovers ICON:
 
 No bound of ICON is crossed: the reference pressure stays at or above 0.95 of the surface pressure, the organics at or
 above the background, humidity, stability and growth factors and the stratosphere factor within their limits, CAMS
-values within the range of the file's column (both divided by the rescaling).  A NaN gives NaN in every layer that uses
-it; ICON hides some (a NaN humidity counts as saturated air, a NaN pressure gives a CAMS value of 0), and so does the
-hard limit.  Selections by latitude, longitude, ``k850`` and options do not depend on model state and are ICON's
-exactly.  At ``k850 = nlev - 1`` ICON divides 0 by 0 and its MAX returns 0, neutral air: both forms return that,
-without the division, so that the derivative is finite.
+values within the range of the file's column (both divided by the rescaling).  A NaN gives NaN in every layer that
+uses it; ICON hides some (a NaN humidity counts as saturated air, a NaN pressure gives a CAMS value of 0), and so does
+the hard limit.  Selections and limits that depend only on latitude, longitude, ``k850`` or options, not on model
+state, are ICON's exactly.  At ``k850 = nlev - 1`` ICON divides 0 by 0 and its MAX returns 0, neutral air: both forms
+return that, without the division, so that the derivative is finite.
 
 Conventions: arrays ``(ncol, nlev)``, level 0 = model top, interfaces ``(ncol, nlev + 1)``; species last, in ICON's
 order sea salt, organics, black carbon, sulphate, dust; ``k850`` is ICON's 1-based level index.  The five optical depths
@@ -336,7 +336,8 @@ def init_aerosol_props_tegen_ecrad(mapping_lw=None, mapping_sw=None, *, l_rrtm_g
 
 def tune_dust(lat, lon, *, config: IconTegenAerosolConfig = IconTegenAerosolConfig()):
     """Factor ``(ncol, 16)`` on the longwave absorption of dust in the RRTM bands: up to ``1 + 5 tune_dust_abs`` around
-    the Sahara (5 S - 35 N, 30 W - 70 E), 1 elsewhere and in band 16.  ``lat``, ``lon`` [rad]."""
+    the Sahara (5 S - 35 N, 30 W - 70 E), 1 elsewhere and in band 16.  ``lat``, ``lon`` [rad]; longitudes run from -pi
+    to pi (on 0 to 2 pi ICON's formula misses the part west of Greenwich)."""
     band = np.arange(1, _JPBAND + 1)
     maxfac = config.tune_dust_abs * _DUST_FAC * (_JPBAND - np.maximum(_DUST_FULL_BANDS, band)) \
         / (_JPBAND - _DUST_FULL_BANDS)
@@ -412,7 +413,8 @@ def nwp_aerosol_tegen(temp, pres, pres_ifc, qv, aer_mo1, aer_mo2, pref_aerdis, l
     ``temp`` [K], ``pres``, ``dpres_mc`` [Pa], ``qv`` [kg/kg] ``(ncol, nlev)``; ``pres_ifc`` [Pa] ``(ncol, nlev + 1)``;
     ``aer_mo1``, ``aer_mo2`` ``(ncol, 5)``: column optical depths of the two months around the date, ``time_weight`` the
     weight of the second; ``pref_aerdis`` [Pa]: reference pressure of the profile; ``latitude`` [rad]; ``k850``: ICON's
-    1-based index of the 850-hPa level, 2..nlev (nlev-1: neutral stratification, as ICON's 0/0 gives).
+    1-based index of the 850-hPa level, 2..nlev (nlev-1: neutral stratification, as ICON's 0/0 gives);
+    other values are not checked and pick a wrong level.
 
     ``aerosol``, ``aercl`` ``(ncol, 5)`` are ICON's INOUT arrays, needed only if an ``i2daero_*`` is 1.  The
     time-interpolated climatology of a species goes into ``aercl`` if its switch is 1 (``aerosol`` then keeps the

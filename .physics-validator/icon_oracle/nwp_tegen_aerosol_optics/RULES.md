@@ -342,12 +342,12 @@ Stage C. Prompts: `voteC_questions.md` (C1-C12, before the code), `voteC2_questi
 | C10 gap table per width field (A) or per switch (B): switches share a field, so one can hide another | B (changed) | A | B | B |
 | C11 `tune_dust_abs` and the widths `excluded` in `__param_spec__`: no driver reads the module | A | A | A | A |
 | C12 one gradient point per switch, three for the CAMS levels; finite derivatives on the whole bank | A | A | A | A |
-| C13 every width at most 1, else ValueError | A | pending | A | A |
-| C14 gap relative to the column's largest layer value (the shared check has an absolute floor of 1e-12, larger than CAMS gaps in kg/kg), against the all-hard port in the same run, which must be within 1e-12 of ICON | A | pending | A | A |
-| C15 the gap script isolates a switch by replacing the private `_switch_widths`; "all" runs the unmodified function | A | pending | A | A |
-| C16 gradient test: derivative finite, not 0, more than 10 % from the hard one; `check_grads` step 1e-4 of a band, tolerances 1e-6 | A | pending | A | A |
-| C17 NaN probes not in the gap table, tested directly | A | pending | A | A |
-| C18 the common width 0.01 also for the steep humidity cap (3.0 %, 4.8 % at saturation), recorded | A | pending | A | A |
+| C13 every width at most 1, else ValueError | A | A | A | A |
+| C14 gap relative to the column's largest layer value (the shared check has an absolute floor of 1e-12, larger than CAMS gaps in kg/kg), against the all-hard port in the same run, which must be within 1e-12 of ICON | A | A | A | A |
+| C15 the gap script isolates a switch by replacing the private `_switch_widths`; "all" runs the unmodified function | A | A | A | A |
+| C16 gradient test: derivative finite, not 0, more than 10 % from the hard one; `check_grads` step 1e-4 of a band, tolerances 1e-6 | A | A | A | A |
+| C17 NaN probes not in the gap table, tested directly | A | A | A | A |
+| C18 the common width 0.01 also for the steep humidity cap (3.0 %, 4.8 % at saturation), recorded | A | A | A | A |
 
 ## Evidence
 
@@ -444,8 +444,16 @@ Round 2, commit `c721fb3ccb` (both INOUT arrays, sums from zero, species check).
 six points closed; one NIT (the docstring did not say that the band product matches ICON's inlined matmul), corrected in `670bd29cfc`, which
 changes only that docstring.
 
-GLM voted (V1-W6 above). Its review of the port, `glm_reviewB_3.prompt.md`, waits in the shared queue as
-`icon_port_jobs/glm/q/nwp_tegen_aerosol_optics_voteB_1`; no answer yet.
+GLM voted (V1-W6 above). Its review of the hard form as of `670bd29cfc` (`glm_reviewB_3.prompt.md`, `glm_reviewB_3.answer.txt`, answered during
+stage C): **FIX**, "one eager check or an explicit note suffices" for finding 1; it found the species orders, operand order, INOUT
+arrays, branch precedence, tables and controls consistent.
+
+| finding | answer |
+|---|---|
+| 1 (RISK) a `k850` outside 2..nlev is not refused and picks another level | the documented domain without a check is vote W5 (3 of 3); the docstring now says that other values are not checked and pick a wrong level |
+| 2 (NIT) case `tables` compares `rdv`, `1 - rdv` and the melting point only as read with coefficient set 2 | no change: the banked cases with humidity use set 1 (`tegen_001`, `_011`, `_101`, `_111`, `_edges_111`) and set 2 (`tegen_satpres2`) and are bitwise |
+| 3 (NIT) the dust box holds only for longitudes from -pi to pi | adopted: said in the docstring; ICON's formula |
+| 4 (NIT) the comment on the humidity polynomial is inverted | does not hold: the polynomial is 5 in dry and 0.19 in saturated air, the optical depth is multiplied by 1/MIN(2, polynomial), so it is the inverse of the growth factor, as the comment says |
 
 Stage C, check of the smooth code together with votes C13-C18, commit `727ea32e75`. codex (job 11934554, `voteC2_codex_answer.txt`): **FIX**, no sign or
 join error and no vacuous gradient test; five findings, none changes a number:
@@ -458,7 +466,14 @@ join error and no vacuous gradient test; five findings, none changes a number:
 | 4 (NIT) the end value holds only beyond the arc at the first and last level | reworded |
 | 5 (NIT) a NaN humidity has no effect when humidity is not used | reworded: a NaN gives NaN where it is used |
 
-GLM (`glm_voteC_2.prompt.md`): in the shared queue as `nwp_tegen_aerosol_optics_voteC_2`, no answer yet.
+GLM (`glm_voteC_2.prompt.md`, `glm_voteC_2.answer.txt`): **OK**, joins, sides, bounds and the arc checked; four remarks:
+
+| finding | answer |
+|---|---|
+| 1 (RISK) two equal pressures in the CAMS file: finite value, NaN derivative | outside the documented domain (strictly increasing), as codex finding 2 |
+| 2 (NIT) `smooth_gaps.py` leaves the port's `_switch_widths` replaced | no change: it is a script, the process ends there |
+| 3 (NIT) the latitude terms are limits, not only selections | reworded |
+| 4 (NIT) the gradient points repeat constants of the port | no change: a point outside its band fails the 10 % check, as GLM says |
 
 ## OPEN FOR COORDINATOR
 
@@ -472,7 +487,8 @@ GLM (`glm_voteC_2.prompt.md`): in the shared queue as `nwp_tegen_aerosol_optics_
 ## HANDOFF
 
 Branch `feat/icon2-nwp_tegen_aerosol_optics`; stages A, B and C done. Harness last changed at `41bba79c4c`, bank at `6beae44a73`. The smooth
-default, its tests and the gap table came with `9e8fd4e0f6` and `727ea32e75`; the port has not changed since `d1c9adab48` (wording only), the mutant script since `35b386c7b7`, where all stage C jobs ran.
+default, its tests and the gap table came with `9e8fd4e0f6` and `727ea32e75`; later commits change wording
+only, and the mutant script (`35b386c7b7`, where all stage C jobs ran).
 
 To rerun the oracle: `scope2/nwp_tegen_aerosol_optics/oracle.sh` (about two minutes). Everything else:
 `scope2/nwp_tegen_aerosol_optics/submit.sh <label> "<command>" ...` checks the pushed head out in the job tree and submits one job per
@@ -481,8 +497,6 @@ smooth form or width) and `port/smooth_mutants.py` (throwaway tree, about 12 min
 
 Next (stage D)
 1. Adversarial review by codex and GLM of the whole diff on one head, then the pull request.
-2. Two GLM answers are still to come (`icon_port_jobs/glm/q/`: `nwp_tegen_aerosol_optics_voteB_1.answer`, its review of the hard form, and
-   `..._voteC_2.answer`, votes C13-C18 with a check of the smooth code): read them and answer each finding in the review record above.
-3. The branch does not have the rule check `tests/test_no_bare_latent_heat.py`, new on main since 2026-12-24 (coordinator list). The port uses no latent heat.
+2. The branch does not have the rule check `tests/test_no_bare_latent_heat.py`, new on main since 2026-12-24 (coordinator list). The port uses no latent heat.
 
-Open votes: GLM's vote on C13-C18 (Claude and codex agree on all six, so the majority stands).
+Open votes: none.
