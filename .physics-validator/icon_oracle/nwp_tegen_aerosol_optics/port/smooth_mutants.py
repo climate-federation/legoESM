@@ -3,7 +3,8 @@
     MUTANT=1 JAX_ENABLE_X64=1 python smooth_mutants.py      # from the root of the throwaway tree
 
 Each mutant replaces one text of radiation/icon_tegen_aerosol.py (every switch made hard in turn, then single changes of
-the smooth forms), runs tests/atmosphere/test_icon_tegen_aerosol_smooth.py and must fail in every test named with it.
+the smooth forms) and must fail in every test of tests/atmosphere/test_icon_tegen_aerosol_smooth.py named with it (only
+those are run; "[-0.01" stands for every test whose name starts so).
 The file is restored.  Exit status 0 only if every mutant is seen as recorded.
 """
 import os
@@ -59,7 +60,8 @@ def main():
             if source.count(old) != 1:
                 raise SystemExit(f"mutant {name}: {old!r} occurs {source.count(old)} times")
             MODULE.write_text(source.replace(old, new))
-            r = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", TESTS],
+            ids = sorted({f"{TESTS}::{t if t.endswith(']') else t.split('[')[0]}" for t in expected})
+            r = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", *ids],
                                capture_output=True, text=True)
             failed = re.findall(r"^FAILED \S+?::(\S+)", r.stdout, re.M)
             missed = [t for t in expected if not any(f.startswith(t) for f in failed)]
