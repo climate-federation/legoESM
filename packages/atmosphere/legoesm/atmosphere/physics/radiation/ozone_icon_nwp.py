@@ -15,8 +15,8 @@ Two ways to ozone [kg/kg] on model levels (top to bottom):
   stratospheric increment and moves ozone with the thermal tropopause (``icpl_o3_tp``).
 * a climatology file on pressure levels: :func:`o3_timeint`, then :func:`o3_pl2ml`.
 
-Pressure must increase strictly downward: ICON's level loops with EXIT are written as masks,
-which is the same thing for such columns only.
+Pressure must increase strictly downward and there must be at least 3 levels: ICON's level loops
+with EXIT are written as masks, which is the same thing for such columns only.
 """
 
 from __future__ import annotations
@@ -471,7 +471,8 @@ def calc_o3_gems(zo3, tuning, pres_ifc, dpres_mc, pres, temp, k850, lat, *, icpl
 
     ``zo3``: :func:`climatology_ozone_columns`; ``tuning``: :class:`OzoneTuning` built with the same
     options; ``pres_ifc`` (ncol, nlev+1), ``pres``, ``dpres_mc`` [Pa], ``temp`` [K] (ncol, nlev);
-    ``k850`` (ncol,): ICON's 1-based index of the highest level less than 1457 m above ground;
+    ``k850`` (ncol,): ICON's ``prm_diag%k850`` (mo_nwp_phy_init.f90:1367-1387), the 1-based index of the
+    highest level less than 1457.235199 m above ground, at least 2;
     ``lat`` (ncol,) [rad].  ``icpl_o3_tp``: 0 off, 1 or 2 ICON's two coupling variants.
 
     NaN where ICON's own result is not defined: layers touching an interface at or below

@@ -46,45 +46,49 @@ def test_hard_limit_is_bitwise_icon_and_planted_faults_are_rejected():
     r = subprocess.run([sys.executable, str(PV / "port" / "compare_port.py"), str(BANK), "--mutants"],
                        env=env, capture_output=True, text=True)
     assert r.returncode == 0, r.stdout[-3000:] + r.stderr[-3000:]
-    assert "RESULT hard port: 347/347 arrays bitwise" in r.stdout
+    assert "RESULT hard port: 345/345 arrays bitwise" in r.stdout
     assert f"RESULT mutants: {len(cp.MUTANTS)}/{len(cp.MUTANTS)} rejected" in r.stdout
 
 
 # --- one column of a calc_o3_gems case as a function of its state ---
 
 def _column(family, case, col):
+    """(inputs of calc_o3_gems for one fixture column, coupling variant)."""
     z = cp.load(BANK, family)
     c = list(z["case_name"]).index(case)
     zo3, tuning, lat = cp.gems_inputs(oz, z, c)
     one = slice(col, col + 1)
-    tuning = tuning._replace(shapefunc_ozone=tuning.shapefunc_ozone[one])
     x = {k: jnp.asarray(z[k][one]) for k in ("pres_ifc", "dpres_mc", "pres", "temp", "k850")}
-    return dict(x, zo3=jnp.asarray(zo3[one]), tuning=tuning, lat=lat[one], icpl=int(z["case_icpl_o3_tp"][c]))
+    return dict(x, zo3=jnp.asarray(zo3[one]), lat=jnp.asarray(lat[one]),
+                tuning=tuning._replace(shapefunc_ozone=tuning.shapefunc_ozone[one])), int(z["case_icpl_o3_tp"][c])
 
 
-def _ozone(x, cfg):
+def _ozone(x, icpl, cfg):
     return oz.calc_o3_gems(x["zo3"], x["tuning"], x["pres_ifc"], x["dpres_mc"], x["pres"], x["temp"], x["k850"],
-                           x["lat"], icpl_o3_tp=x["icpl"], cfg=cfg)
+                           x["lat"], icpl_o3_tp=icpl, cfg=cfg)
 
 
-def _projection(x, cfg):
-    """Fixed random projection of the column's ozone (scaled to 1) as a function of relative
-    pressure and absolute temperature changes at the full levels."""
+def _projection(change, x, weights, icpl, cfg):
+    """Weighted sum of the column's ozone [10 ppm] after relative changes of the full-level pressure
+    and the climatological ozone and a temperature change [K]."""
+    dlnp, dzo3, dtemp = change
+    y = dict(x, pres=x["pres"] * (1.0 + dlnp), zo3=x["zo3"] * (1.0 + dzo3), temp=x["temp"] + dtemp)
+    return jnp.sum(weights * _ozone(y, icpl, cfg)) / 1.0e-5
+
+
+_projection_jit = jax.jit(_projection, static_argnums=(3, 4))
+_projection_grad = jax.jit(jax.grad(_projection), static_argnums=(3, 4))
+
+
+def _check_switch_gradient(x, icpl):
+    """AD against finite differences at the default, and a derivative the hard form does not have."""
     weights = np.random.default_rng(0).normal(size=x["pres"].shape)
-    peak = float(jnp.max(_ozone(x, HARD)))
-
-    def f(dlnp, dtemp):
-        y = dict(x, pres=x["pres"] * (1.0 + dlnp), temp=x["temp"] + dtemp)
-        return jnp.sum(weights * _ozone(y, cfg)) / peak
-
-    return jax.jit(f), (jnp.zeros_like(x["pres"]), jnp.zeros_like(x["temp"]))
-
-
-def _gradient_change(x):
-    """Largest difference between the default and the hard-limit gradient, in either input."""
-    soft, hard = (jax.grad(f, argnums=(0, 1))(*at) for f, at in (_projection(x, DEFAULT), _projection(x, HARD)))
+    at = tuple(jnp.zeros_like(x[k]) for k in ("pres", "zo3", "temp"))
+    check_grads(lambda a: _projection_jit(a, x, weights, icpl, DEFAULT), (at,), order=1, modes=("fwd", "rev"),
+                eps=1e-7, rtol=1e-4, atol=1e-6)
+    soft, hard = (_projection_grad(at, x, weights, icpl, cfg) for cfg in (DEFAULT, HARD))
     assert all(np.isfinite(g).all() for g in soft)
-    return max(float(jnp.abs(a - b).max()) for a, b in zip(soft, hard))
+    assert max(float(jnp.abs(a - b).max()) for a, b in zip(soft, hard)) > 0.0
 
 
 # --- smooth default ---
@@ -100,42 +104,26 @@ def test_default_gap_per_column_is_the_recorded_one(icon_gaps, field):
 @pytest.mark.parametrize("band", BANDS)
 def test_every_switch_has_a_recorded_gap_and_a_gradient(band):
     """Each ``gems_bands`` column holds one switch in the middle of its band."""
-    col, live = BANDS.index(band), 0
-    for case in VARIANTS.values():
-        if str(col) not in GAPS["all_default"].get(f"gems_bands/{case}", {}):
-            continue                            # this switch belongs to the other coupling variant
-        live += 1
-        x = _column("gems_bands", case, col)
-        f, at = _projection(x, DEFAULT)
-        check_grads(f, at, order=1, modes=("fwd", "rev"), eps=1e-7, rtol=1e-4, atol=1e-6)
-        assert _gradient_change(x) > 0.0
-    assert live
+    field = {"sharpness_start": "positive_part_rel_width", "sharpness_full": "limiter_rel_width"}.get(
+        band, "comparison_rel_width")
+    col = BANDS.index(band)
+    live = [c for c in VARIANTS.values() if str(col) in GAPS[field].get(f"gems_bands/{c}", {})]
+    assert live                                 # some switches belong to one coupling variant only
+    for case in live:
+        _check_switch_gradient(*_column("gems_bands", case, col))
 
 
 def test_increment_cap_has_a_recorded_gap_and_a_gradient():
     """MIN(ozone_maxinc, .) alone: tuning on, coupling off."""
-    case = "d05_79_2_0"
-    gaps = GAPS["limiter_rel_width"][f"gems_columns/{case}"]
-    col = int(max(gaps, key=gaps.get))
-    x = _column("gems_columns", case, col)
-    peak = float(jnp.max(_ozone(x, HARD)))
-
-    def f(scale, cfg):
-        return jnp.sum(_ozone(dict(x, zo3=x["zo3"] * scale), cfg)) / peak
-
-    soft = jax.jit(lambda s: f(s, DEFAULT))
-    check_grads(soft, (jnp.ones((1, 91)),), order=1, modes=("fwd", "rev"), eps=1e-6, rtol=1e-6, atol=1e-8)
-    change = jax.grad(soft)(jnp.ones((1, 91))) - jax.grad(lambda s: f(s, HARD))(jnp.ones((1, 91)))
-    assert float(jnp.abs(change).max()) > 0.0
+    gaps = GAPS["limiter_rel_width"]["gems_columns/d05_79_2_0"]
+    _check_switch_gradient(*_column("gems_columns", "d05_79_2_0", int(max(gaps, key=gaps.get))))
 
 
 def test_jit_equals_eager_at_the_default():
-    for icpl, case in VARIANTS.items():
-        x = _column("gems_bands", case, BANDS.index("wmo_depth"))
-        kernel = cp.gems_kernel(oz)
-        jitted = kernel(x["zo3"], x["tuning"], x["pres_ifc"], x["dpres_mc"], x["pres"], x["temp"], x["k850"],
-                        x["lat"], icpl_o3_tp=icpl, cfg=DEFAULT)
-        np.testing.assert_allclose(jitted, _ozone(x, DEFAULT), rtol=1e-12)
+    for case in VARIANTS.values():
+        x, icpl = _column("gems_bands", case, BANDS.index("wmo_depth"))
+        jitted = jax.jit(_ozone, static_argnums=(1, 2))(x, icpl, DEFAULT)
+        np.testing.assert_allclose(jitted, _ozone(x, icpl, DEFAULT), rtol=1e-12)
 
 
 def test_coupled_ozone_stays_within_the_uncoupled_column():
@@ -153,11 +141,11 @@ def test_coupled_ozone_stays_within_the_uncoupled_column():
 
 
 def test_float32_stays_float32():
-    x = _column("gems_bands", VARIANTS[2], BANDS.index("sharpness_full"))
+    x, icpl = _column("gems_bands", VARIANTS[2], BANDS.index("sharpness_full"))
     y = {k: v.astype(jnp.float32) if k in ("pres_ifc", "dpres_mc", "pres", "temp") else v for k, v in x.items()}
-    o3 = _ozone(y, DEFAULT)
+    o3 = _ozone(y, icpl, DEFAULT)
     assert o3.dtype == jnp.float32
-    grad = jax.grad(lambda t: jnp.sum(_ozone(dict(y, temp=t), DEFAULT)))(y["temp"])
+    grad = jax.grad(lambda t: jnp.sum(_ozone(dict(y, temp=t), icpl, DEFAULT)))(y["temp"])
     assert grad.dtype == jnp.float32 and np.isfinite(grad).all()
 
 
@@ -254,11 +242,11 @@ def test_unknown_options_raise():
             oz.climatology_ozone_table(irad, itune, 1, 1, 0, 0)
         with pytest.raises(ValueError, match="irad_o3|itune_o3"):
             oz.ozone_tuning_setup(irad, itune, vct_a, lat)
-    x = _column("gems_bands", VARIANTS[1], 0)
+    x, _ = _column("gems_bands", VARIANTS[1], 0)
     with pytest.raises(ValueError, match="icpl_o3_tp"):
-        _ozone(dict(x, icpl=3), DEFAULT)
+        _ozone(x, 3, DEFAULT)
     with pytest.raises(ValueError, match="comparison_rel_width"):
-        _ozone(x, DEFAULT._replace(comparison_rel_width=-0.1))
+        _ozone(x, 1, DEFAULT._replace(comparison_rel_width=-0.1))
     with pytest.raises(ValueError, match="calendar"):
         oz.time_interpolation_weights((2021, 1, 1, 0, 0, 0, 0), "julian")
     with pytest.raises(ValueError, match="not a date"):

@@ -5,8 +5,12 @@
 
 Every ``out_*`` array of the eight files is computed by the port at the hard limit.  The static
 set-up's sin/cos/pow are glibc's (``math``), as in the compiled code; ``--numpy-libm`` keeps NumPy's.
-In the cases ICON aborts in there is no ICON ozone: the port must return NaN columns there and
-only there.  ``--mutants`` plants one-site faults (MUTANTS) in the port's source, one at a time,
+The two set-up cases with an irad_o3 that has no table climatology must be refused by the port
+(counted apart from the arrays).  Of ICON's time weights the month labels 1..12 and the years are not
+compared: the port does not compute them, o3_timeint does not read them.
+In the cases ICON aborts in there is no ICON ozone: the port must return NaN in exactly the
+columns where ICON's search (``aborting_columns``, its loops written out) finds a tropopause but no
+100 hPa level, and the banked ozone without coupling in the others.  ``--mutants`` plants one-site faults (MUTANTS) in the port's source, one at a time,
 and requires every one of them to break a comparison that is bitwise without it.
 """
 import argparse
@@ -18,6 +22,8 @@ import types
 import jax
 import numpy as np
 from legoesm.atmosphere.physics.radiation import ozone_icon_nwp as PORT
+
+from legoesm import constants
 
 # name -> (text of the port, replacement); each site occurs exactly once
 MUTANTS = {
@@ -83,14 +89,41 @@ def tuning_pairs(name, tuning, z, c):
             f"{name}/ozone_maxinc": (np.float64(tuning.ozone_maxinc), z["out_ozone_maxinc"][c])}
 
 
+def aborting_columns(z):
+    """Columns in which calc_o3_gems reaches k100 < 0 (mo_o3_util.f90:1681-1730), loop by loop."""
+    out = np.zeros(len(z["lat"]), bool)
+    for c, (t, p, k850) in enumerate(zip(z["temp"], z["pres"], z["k850"].tolist())):
+        if not abs(z["lat"][c]) * (180.0 / np.pi) > 25.0:
+            continue
+        dz = -constants.R_d_icon / constants.g_icon * (t[:-1] + t[1:]) * (p[:-1] - p[1:]) / (p[:-1] + p[1:])
+        dtdz = (t[:-1] - t[1:]) / dz
+        ktp = None
+        for k in range(k850 - 1, 1, -1):
+            if 10000.0 < p[k] < 37500.0 and dtdz[k] < -2.0e-3 < dtdz[k - 1]:
+                depth, ok = 0.0, True
+                for a in range(k - 1, 0, -1):
+                    depth += dz[a]
+                    if depth > 2000.0:
+                        break
+                    ok = ok and (a == k - 1 or (t[a] - t[k]) / depth >= -2.0e-3)
+                if ok:
+                    ktp = k
+                    break
+        out[c] = ktp is not None and not any(p[k] > 10000.0 >= p[k - 1] for k in range(ktp, 1, -1))
+    return out
+
+
 def gems_family(port, z, cfg):
     kernel, out = gems_kernel(port), {}
     for c, name in enumerate(z["case_name"]):
         zo3, tuning, lat = gems_inputs(port, z, c)
         o3 = np.asarray(kernel(zo3, tuning, *gems_state(z), lat, icpl_o3_tp=int(z["case_icpl_o3_tp"][c]), cfg=cfg))
         if z["out_nfinish"][c]:
-            nan = np.isnan(o3)
-            out[f"{name}/o3 (ICON aborts)"] = (nan.any() and (nan.all(axis=1) == nan.any(axis=1)).all(), True)
+            free = (z["case_icpl_o3_tp"] == 0) & (z["case_date"] == z["case_date"][c]).all(axis=1)
+            stop = aborting_columns(z)
+            if not stop.any() or free.sum() != 1:
+                raise SystemExit(f"{name}: no reference for the case ICON aborts in")
+            out[f"{name}/o3 (ICON aborts)"] = (o3, np.where(stop[:, None], np.nan, z["out_o3"][free][0]))
         else:
             out[f"{name}/o3"] = (o3, z["out_o3"][c])
         out.update(tuning_pairs(name, tuning, z, c))
@@ -103,11 +136,10 @@ def tune_setup(port, z, cfg):
         if irad not in (7, 9, 79, 97, 10):              # no table climatology: the port refuses the option
             try:
                 port.ozone_tuning_setup(irad, itune, z["vct_a"], z["lat"])
-                refused = False
-            except ValueError:
-                refused = True
-            out[f"{irad}_{itune}/refused"] = (refused, True)
-            continue
+            except ValueError as err:
+                print(f"RESULT tune_setup {irad}_{itune}: refused ({err})")
+                continue
+            raise SystemExit(f"tune_setup: the port accepts irad_o3 = {irad}")
         tuning = port.ozone_tuning_setup(irad, itune, z["vct_a"], z["lat"])
         out.update(tuning_pairs(f"{irad}_{itune}", tuning, z, c))
     return out
