@@ -434,11 +434,11 @@ that switch hard, finite VJP on every banked call (float64), in float32 down to 
 dry columns and zero detrainment, a negative saturation humidity, equal slopes on both sides of `q = 0` for
 `clc_diag` 1 and 1/1.005, the same slope in a stratocumulus weight at 0, 1/2 and 1, `jit` equal to eager. Controls: `port/smooth_gaps.py --mutants` makes one switch of the port's source
 hard at a time; job 11936220: `RESULT smooth mutants: 27 of 27 detected, missed: none`. Twenty-seven
-one-site breaks of the port, each run against the tests that guard it (job 11936239 in a throwaway
-tree at 770889a837, script `test_mutants.py` in the log directory): `RESULT test mutants: 27 of 27
-detected, missed: none`. Four of them (the floor and the divisors) again with
-the 36 K cells added, and two of these four on the 36 K cells alone, at d6f46f3422: job 11937805, `RESULT test mutants: 6 of 6 detected,
-missed: none`.
+runs with a one-site break of the port, each against the tests that guard it (26 different breaks, the missing 1 / eps margin
+once more on the double-precision cells alone; job 11936239 in a throwaway tree at 770889a837, script `test_mutants.py` in the
+log directory): `RESULT test mutants: 27 of 27 detected, missed: none`. The four of these runs that remove or shrink the
+floor, again with the 36 K cells added, and two of the breaks on the 36 K cells alone (at d6f46f3422, job 11937805):
+`RESULT test mutants: 6 of 6 detected, missed: none`.
 
 ## Votes (author / GLM glm-5.4 / codex; majority wins)
 
@@ -778,7 +778,7 @@ all its votes (rounds A-E above).
 * Round 7, commit 1569a50865 (the difference since 1cf552f24d and the new text of the pull request), codex (job 11937897): SHIP, "no earlier
   implementation finding was reopened", four NITs on the scope of statements, all corrected: "nothing is finite" below the pole (double precision is
   finite again more than about 6 K below it); the count of probe cells above the pole holds for coefficient set 1 only; the six cold-cell mutants
-  are four, two of them run twice; the comparison shows the outputs of `cloud_diag` bitwise, not the saturation functions one by one.
+  are four of the twenty-seven, two of them run twice; the comparison shows the outputs of `cloud_diag` bitwise, not the saturation functions one by one.
 * Last answers of both reviewers and the head they name: `scope2/nwp_cloud_diag_fsd/verdicts.txt`.
 
 ## OPEN FOR COORDINATOR
@@ -817,20 +817,20 @@ output in `/burg-archive/glab/users/pg2328/_icon2_build/nwp_cloud_diag_fsd/` (ca
 
 Done:
 
-* Stage A: compiled oracle and 23 banked calls (last oracle run: job 11937791 at d6f46f3422,
+* Stage A: compiled oracle and 23 banked calls (last oracle run: job 11938020 at 143a56aeda,
   `RESULT compare fix_oracle vs banked: 253/253 arrays of 23 calls equal, BITWISE`,
   `ORACLE_JOB_DONE`).
 * Stage B: the port, bitwise on all 35 output arrays; mutant controls.
 * Stage C: smooth default, gap table, tests, contract, parameter spec, records.
-* Stage D and the repairs after the two audits of stage E: see the review record. Verification at d6f46f3422 (a later
+* Stage D and the repairs after the two audits of stage E: see the review record. Verification at 143a56aeda (a later
   commit that changes only this file does not need it again; `scope2/nwp_cloud_diag_fsd/verdicts.txt` names the head
-  both reviewers answered SHIP on): compare and mutants job 11937786 (`35 arrays, 0 subnormal-only cells, ALL BITWISE`;
-  `17 of 20 detected`, the three recorded survivors); gap table and smooth mutants job 11937787 (`gap table identical
-  to the stored one`, `27 of 27 detected`); scheme tests job 11937788 (`304 passed`); rule checks job 11937789
+  both reviewers answered SHIP on): compare and mutants job 11938015 (`35 arrays, 0 subnormal-only cells, ALL BITWISE`;
+  `17 of 20 detected`, the three recorded survivors); gap table and smooth mutants job 11938016 (`gap table identical
+  to the stored one`, `27 of 27 detected`); scheme tests job 11938017 (`304 passed`); rule checks job 11938018
   (`15377 passed, 4 skipped`: contracts, parameter specs, inline coefficients, constants, saturation,
-  private imports) and job 11937790 (`4 failed, 194 passed`: dispatch, strict validation, formulas,
+  private imports) and job 11938019 (`4 failed, 194 passed`: dispatch, strict validation, formulas,
   reachability, parameter list, parameter bounds; the four failures are those of OPEN item 6); test mutants jobs 11936239
-  (`27 of 27 detected`, at 770889a837, same arithmetic) and 11937805 (`6 of 6 detected`, the cold cells). Derivatives in cold air: job 11937693.
+  (`27 of 27 detected`, at 770889a837) and 11937805 (`6 of 6 detected`, the cold cells, at d6f46f3422), both with the same arithmetic. Derivatives in cold air: job 11937693.
   `verify.sh` in the log directory submits the first five, `oracle.sh` the oracle job.
 
 Next: the coordinator's merge decision on pull request 3076 (or a third audit of the new head).
