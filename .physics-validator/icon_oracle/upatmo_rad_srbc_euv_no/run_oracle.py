@@ -256,12 +256,15 @@ def cmd_facts(bank, source):
     ref = x[low & (e["in_tto2"][0] == 1.0e8)][0]
     print("  F2 src + srb relative to its value at 1e8 per cm2: "
           + ", ".join(f"n2 = {v:g}: {x[low & (e['in_tto2'][0] == v)][0] / ref:.4f}" for v in (0.1, 1.0e3, 1.0e12)))
-    lev = np.exp(np.log(p).mean(axis=0))                                                         # level means: euv has no pressure
-    q = {"srbc (column above)": top["out_heat"][0], "euv (default)": z["euv_columns"]["out_heat"][0], "no": z["no_columns"]["out_heat"]}
-    for j in range(-6, 2):
-        k = (lev >= 10.0**j) & (lev < 10.0 ** (j + 1))
-        print(f"  1e{j} to 1e{j + 1} Pa, median over cells with a tendency [K/day]: "
-              + ", ".join(f"{name} {86400.0 * np.median(h[:, k][h[:, k] != 0.0]):.3g}" for name, h in q.items()))
+    # sunlit columns (all columns for NO), zeros included; the euv file holds no pressure: nominal level pressure of fixtures.atmosphere
+    x, y = z["euv_columns"], z["no_columns"]
+    half = np.linspace(-6.0, 2.0, x["in_zo2"].shape[1] + 1)
+    nominal = np.broadcast_to(10.0 ** (0.5 * (half[1:] + half[:-1])), x["in_zo2"].shape)
+    q = {"srbc with the column above": (top["in_ppf"], top["out_heat"][0], top["in_prmu0"] > 0.0),
+         "euv default": (nominal, x["out_heat"][0], x["in_prmu0"] > 0.0), "no": (y["in_apm1"], y["out_heat"], np.ones(len(y["in_apm1"]), bool))}
+    for m in range(-6, 2):
+        print(f"  1e{m} to 1e{m + 1} Pa, median [K/day]: " + ", ".join(
+            f"{name} {86400.0 * np.median(h[sun][(pr[sun] >= 10.0**m) & (pr[sun] < 10.0 ** (m + 1))]):.3g}" for name, (pr, h, sun) in q.items()))
     return 0 if all(good) and n == len(calls) else 1
 
 
