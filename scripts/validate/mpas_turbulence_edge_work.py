@@ -119,7 +119,8 @@ def captured_call(config, state, mesh, coord, dt, phys_state=None, forcing=None,
         return name, (None if fn is None else record(fn)), sub
     with patch.object(bridge,'get_turbulence_fn',select), patch.object(
             bridge,'_run_icon_turbulence',record(bridge._run_icon_turbulence)):
-        fn=bridge.make_turbulence_physics(config,'mpas',dt=dt,f_land=land)
+        fn=bridge.make_turbulence_physics(config,'mpas',dt=dt,f_land=land,
+            mynn_initflag=True if config.scheme=='mynn25' else None)
         out,carry=fn(state,mesh,coord,phys_state,forcing)
     assert len(captured)==(0 if config.scheme=='none' else 1)
     return out, (captured[0] if captured else None), carry
