@@ -24,7 +24,8 @@ def test_declaration():
     assert condensate_mass_species("p3") == ("q_c", "q_r", "q_i")
     assert condensate_mass_slots("p3") == (1, 2, 3)
     for s in ("kessler", "morrison", "thompson", "none"):
-        assert condensate_mass_species(s) == CONDENSATE_TRACERS
+        # Hail is an option tracer, not a slot in the standard layout.
+        assert condensate_mass_species(s) == ("q_c", "q_r", "q_i", "q_s", "q_g")
     for bad in ("p4", "scheme"):          # "scheme" is the selector field, not a scheme
         with pytest.raises(ValueError):
             condensate_mass_species(bad)
@@ -34,7 +35,8 @@ def test_density_temperature_ignores_rime_slots():
     from legoesm.atmosphere.dynamics.gcm.primitive_eq_generic import (
         moist_density_temperature)
     T = jnp.full((2, 3), 280.0)
-    q = {k: jnp.full((2, 3), 1e-3) for k in ("q_v",) + CONDENSATE_TRACERS}
+    q = {k: jnp.full((2, 3), 1e-3)
+         for k in ("q_v",) + condensate_mass_species("none")}
     p3 = moist_density_temperature(T, q, condensate_mass_species("p3"))
     rime_free = moist_density_temperature(
         T, {**q, "q_s": jnp.zeros((2, 3)), "q_g": jnp.zeros((2, 3))})
@@ -84,7 +86,7 @@ def _p3_step_budget(species, fix):
         **st.tracers, "q_c": qc.replace(data=jnp.full_like(qc.data, 1e-3)),
         **{k: qc.replace(data=jnp.zeros_like(qc.data), name=k)
            for k in ("q_i", "q_s", "q_g")}})
-    assert all(k in st.tracers for k in ("q_v",) + CONDENSATE_TRACERS)
+    assert all(k in st.tracers for k in ("q_v",) + condensate_mass_species("none"))
     model = MPASPrimitiveEquationModel(mesh, sigma, MPASPrimitiveEquationConfig(
         fix_mass=fix, anchor_mass_to_initial=False, condensate_species=species))
     area = np.asarray(mesh.areaCell, dtype=np.float64)
@@ -103,6 +105,7 @@ def _p3_step_budget(species, fix):
 
 
 @pytest.mark.parametrize("fix", [False, True])
+@pytest.mark.usefixtures("float64")
 def test_p3_riming_moves_no_mass(fix):
     """in - out - d(storage) = 0 with in = out = 0 (riming is a phase
     change): total air mass unchanged to round-off, with and without the
@@ -115,6 +118,7 @@ def test_p3_riming_moves_no_mass(fix):
 
 
 @pytest.mark.parametrize("fix", [False, True])
+@pytest.mark.usefixtures("float64")
 def test_standard_species_count_rime_as_mass(fix):
     """Control: the pre-fix declaration (rime slots as condensate) moves
     p_s by the rime tendencies, far above round-off -- the instrument above

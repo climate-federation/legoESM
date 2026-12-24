@@ -65,9 +65,9 @@ NONLINEAR = tuple(s for s in SCHEMES if s != "dyer1974")
 # Verbatim copy of the ORIGINAL psi_m/psi_h stable=-5*zeta form so the default
 # scheme is proven identical to today, independent of the new dispatch.
 # ---------------------------------------------------------------------------
-def _old_psi_m(zeta):
+def _old_psi_m(zeta, *, neutral_unstable=False):
     zeta_c = jnp.clip(zeta, -10.0, 10.0)
-    zeta_neg = jnp.minimum(zeta_c, -1e-10)
+    zeta_neg = jnp.minimum(zeta_c, 0.0 if neutral_unstable else -1e-10)
     zeta_pos = jnp.maximum(zeta_c, 1e-10)
     x = jnp.power(1.0 - 16.0 * zeta_neg, 0.25)
     unstable = (
@@ -77,7 +77,8 @@ def _old_psi_m(zeta):
         + jnp.pi / 2.0
     )
     stable = -5.0 * zeta_pos
-    return jnp.where(zeta_c < 0.0, unstable, stable)
+    use_unstable = zeta_c <= 0.0 if neutral_unstable else zeta_c < 0.0
+    return jnp.where(use_unstable, unstable, stable)
 
 
 def _old_psi_h(zeta):
@@ -126,11 +127,15 @@ def test_dyer1974_is_byte_identical_default():
     )
     # Default == the ORIGINAL implementation, bit-for-bit, on BOTH branches,
     # except at zeta = 0: the original returned -5e-10 (stable branch on a
-    # 1e-10 floor); SurfaceFluxes.jl and this port return exactly 0.
+    # 1e-10 floor); this port evaluates the unstable branch's neutral limit.
     nz = np.asarray(zetas) != 0.0
     np.testing.assert_array_equal(np.asarray(psi_m(zetas, zeta_cap_width=0.0))[nz], np.asarray(_old_psi_m(zetas))[nz])
     np.testing.assert_array_equal(np.asarray(psi_h(zetas, zeta_cap_width=0.0))[nz], np.asarray(_old_psi_h(zetas))[nz])
-    np.testing.assert_array_equal(np.asarray(psi_m(zetas))[~nz], 0.0)
+    # Mathematically zero, but atan(1) and pi/4 need not round identically.
+    # Keep the full input vector: scalar/vector transcendental kernels can
+    # round differently. Reuse the independent formula with no neutral floor.
+    neutral_m = _old_psi_m(zetas, neutral_unstable=True)
+    np.testing.assert_array_equal(np.asarray(psi_m(zetas))[~nz], np.asarray(neutral_m)[~nz])
     np.testing.assert_array_equal(np.asarray(psi_h(zetas))[~nz], 0.0)
 
 

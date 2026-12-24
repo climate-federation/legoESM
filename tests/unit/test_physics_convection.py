@@ -165,24 +165,34 @@ def test_moisture_conservation(scheme):
     out = _call_scheme(scheme, T, q_v, p_full, p_half)
 
     dp = p_half[:, 1:] - p_half[:, :-1]
-    col_dqv = jnp.sum(out.dq_v_dt * dp / constants.g, axis=1)
-    col_dqc = jnp.sum(out.dq_c_conv_dt * dp / constants.g, axis=1)
 
-    # With column-scaling, conservation is exact in floating point.
-    # 1e-6 leaves margin for x64-vs-x32 mode switches without admitting
-    # any of the bug patterns this test is meant to catch.
-    bound = 1e-6
-    for i in range(col_dqv.shape[0]):
-        condensation = float(col_dqc[i])
-        vapor_loss = float(col_dqv[i])
-        residual = abs(vapor_loss + condensation)
-        scale = max(abs(condensation), abs(vapor_loss), 1e-12)
-        if scale > 1e-10:
-            rel_err = residual / scale
-            assert rel_err < bound, (
-                f"{scheme} col {i}: moisture conservation rel_err = "
-                f"{rel_err:.6e} (bound {bound:.0e})"
-            )
+    def assert_budget(candidate):
+        vapor = candidate.dq_v_dt * dp / constants.g
+        cloud = candidate.dq_c_conv_dt * dp / constants.g
+        col_dqv, col_dqc = jnp.sum(vapor, axis=1), jnp.sum(cloud, axis=1)
+        # A shallow branch redistributes vapor with zero net condensation.
+        # Normalize cancellation round-off by gross transport, not its near-zero
+        # net. max retains the original scale for one-way condensation.
+        gross = jnp.maximum(jnp.sum(jnp.abs(vapor), axis=1),
+                            jnp.sum(jnp.abs(cloud), axis=1))
+        bound = 1e-6
+        for i in range(col_dqv.shape[0]):
+            residual = abs(float(col_dqv[i]) + float(col_dqc[i]))
+            scale = float(gross[i])
+            if scale == 0.0:
+                assert residual == 0.0
+            else:
+                rel_err = residual / scale
+                assert rel_err < bound, (
+                    f"{scheme} col {i}: moisture conservation rel_err = "
+                    f"{rel_err:.6e} (bound {bound:.0e})"
+                )
+
+    assert_budget(out)
+    # The same assertion must reject a real source, even for a null column.
+    leaking = out._replace(dq_v_dt=out.dq_v_dt + jnp.ones_like(out.dq_v_dt))
+    with pytest.raises(AssertionError):
+        assert_budget(leaking)
 
 
 def test_sbm_column_water_conserved_in_shallow_moistening_regime():

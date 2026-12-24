@@ -97,7 +97,9 @@ _RESOLVERS = {
          dict(**_MPAS, turbulence="louis", use_multilayer_land=True,
               land_beta_soil=True, topography="elevation.nc", radiation="gray"),
          {"turbulence": "louis"}, {"turbulence": "tke"},
-         {"turbulence": "holtslag_boville"}],
+         {"turbulence": "holtslag_boville"},
+         dict(turbulence="icon_tmx", grid=GridConfig(grid_type="mpas"),
+              dycore=DycoreConfig(model_type="nonhydrostatic", discretization="icon", column_lane=True))],
     ),
     "convection_config_for": (
         lambda c: pp.convection_config_for(c),

@@ -70,7 +70,7 @@ def reduce_climatology_to_features(
         * _PT_GAMMA_OVER_S
         * np.maximum(monthly_netrad_w.mean(axis=1), 0.0)
         # Priestley-Taylor PET proxy, annual net radiation, no surface temperature
-        / constants.L_v   # latent-ok: deferred #2973
+        / constants.L_v   # latent-ok: diagnostic conversion
         * _SECONDS_PER_YEAR
     )
     aridity = map_yr / np.maximum(pet, _PET_MIN)
