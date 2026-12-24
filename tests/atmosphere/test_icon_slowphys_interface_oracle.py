@@ -309,8 +309,8 @@ def test_zero_operands_have_a_finite_derivative():
 
 
 def test_calm_wind_has_a_finite_gradient_and_a_nan_wind_stays_nan():
-    def gust(u, cfg=DEFAULT):       # one column, 850 hPa at level 2, 950 hPa at level 4, penetrative convection
-        wind = jnp.array([[2.0, 2.0, 0.5, 0.5]]) * u
+    def gust(u, cfg=DEFAULT):       # one column, penetrative convection: wind u at 850 hPa (level 2), calm at 950 hPa (level 4)
+        wind = jnp.array([[u, u, 0.0, 0.0]])
         return sp.icon_conv_gust(wind, jnp.zeros((1, 4)), np.array([2]), np.array([4]), np.array([1]), jnp.array([4.0]), cfg=cfg)[0]
 
     assert gust(3.0) > 0.0 and jax.grad(gust)(0.0) == 0.0

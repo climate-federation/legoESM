@@ -741,7 +741,8 @@ clips also crossed the removal of thin cloud, so they now read total water, whic
 2. The SBM branch (`inwp_gscp == 8`, conv :721-757) is converted with the rest (a static branch of ten lines). The repo
    has no ICON SBM microphysics that would consume it.
 3. Closed 2026-12-24 after both merges (vote B6): `nwp_con_gust` (mo_util_phys.f90:140) had a copy here, `icon_nwp_con_gust`. It is removed;
-   `icon_conv_gust` calls `icon_nwp_util_phys.nwp_con_gust` (same formula, smooth form, scale and width) with this config's `positive_part_rel_width`.
+   `icon_conv_gust` calls `icon_nwp_util_phys.nwp_con_gust` (same formula, scale and width) with this config's `positive_part_rel_width`.
+   One difference: at zero wind on both levels `clip_q` returns the argument itself; value and derivative are 0 there in both, because the derivative of the wind speed is 0.
 4. The SSO port's record D7 (`icon_sso.py:71-72`, `sso_cosmo/port/RULES.md:104, :118`: "interface x0.125 +
    ssolim not ported") is to point at `icon_sso_interface_post`. That edits an existing file's docstring: not done here.
 5. gw :219-231 (total precipitation rate, latitude) is not ported (vote Q3, codex dissenting): it only feeds a
