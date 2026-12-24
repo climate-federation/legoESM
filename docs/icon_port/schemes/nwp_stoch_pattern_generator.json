@@ -1,0 +1,126 @@
+{
+ "scheme": "nwp_stoch_pattern_generator",
+ "icon_commit": "7de853356c97db40d9f57105c58e72c3bf822cb0",
+ "routines": [
+  {
+   "file": "src/atm_phy_schemes/mo_stoch_pattern_generator.f90",
+   "line": 103,
+   "name": "stochastic_pattern_init",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "to be ported (stage B) - number of scales, band of modes, step interval, variance spectrum and first coefficients, spherical harmonics and Fourier; the uniform random numbers are an input (stage A vote D1 a/a/a)"
+  },
+  {
+   "file": "src/atm_phy_schemes/mo_stoch_pattern_generator.f90",
+   "line": 366,
+   "name": "stochastic_pattern_step",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "to be ported (stage B) - first-order autoregressive step of the complex single-precision coefficients (stage A vote D1 a/a/a)"
+  },
+  {
+   "file": "src/atm_phy_schemes/mo_stoch_pattern_generator.f90",
+   "line": 418,
+   "name": "stochastic_pattern_generator",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "to be ported (stage B) - synthesis at cell centres, spherical harmonics (PlmON) and Fourier; the NEC winplg branch is compiled out (stage A vote D1 a/a/a)"
+  },
+  {
+   "file": "src/atm_phy_schemes/mo_stoch_pattern_generator.f90",
+   "line": 536,
+   "name": "get_complex_random_normals",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "to be ported (stage B) - packing of 2n normals into n real, then n imaginary parts (stage A vote D1 a/a/a)"
+  },
+  {
+   "file": "src/atm_phy_schemes/mo_stoch_pattern_generator.f90",
+   "line": 548,
+   "name": "get_random_normals",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "not applicable - only calls the compiler's RANDOM_NUMBER and random_normal_bm; the uniforms are an input of the port (coordinator's rule; stage A vote D1 a/a/a)"
+  },
+  {
+   "file": "src/atm_phy_schemes/mo_stoch_pattern_generator.f90",
+   "line": 569,
+   "name": "random_normal_bm",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "to be ported (stage B) - Box-Muller in single precision (stage A vote D1 a/a/a)"
+  },
+  {
+   "file": "src/atm_phy_schemes/mo_stoch_pattern_generator.f90",
+   "line": 585,
+   "name": "random_initialize",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "not applicable - seeds the compiler's random generator, or the NEC library (stage A vote D1 a/a/a)"
+  },
+  {
+   "file": "src/atm_phy_schemes/mo_stoch_pattern_generator.f90",
+   "line": 628,
+   "name": "myseed",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "not applicable - hash used only by random_initialize (stage A vote D1 a/a/a)"
+  },
+  {
+   "file": "src/atm_phy_schemes/mo_stoch_pattern_generator.f90",
+   "line": 645,
+   "name": "stochastic_pattern_boundaries",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "not applicable - minimum and maximum of the cell coordinates over a patch and all processes; the box is an input of the port (coordinator's rule; stage A vote D1 a/a/a)"
+  },
+  {
+   "file": "src/atm_phy_schemes/mo_stoch_pattern_generator.f90",
+   "line": 708,
+   "name": "stochastic_pattern_destruct",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "not applicable - deallocates module arrays; the port has an explicit carry (stage A vote D1 a/a/a)"
+  },
+  {
+   "file": "src/shr_horizontal/mo_math_legendre.f90",
+   "line": 48,
+   "name": "plmon",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "to be ported (stage B) - orthonormal associated Legendre functions (SHTOOLS); repository grids/gaussian.py _compute_legendre is not bitwise equal (stage A votes D1, D11 a/a/a)"
+  },
+  {
+   "file": "src/shr_horizontal/mo_math_legendre.f90",
+   "line": 279,
+   "name": "plmindex",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "to be ported (stage B) - index l*(l+1)/2 + m + 1 into the packed array (stage A vote D1 a/a/a)"
+  }
+ ]
+}
