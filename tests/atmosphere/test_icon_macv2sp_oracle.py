@@ -152,6 +152,8 @@ def test_interfaces_select_the_week_icon_selects(variant, table, bank):
             if variant == "nwp":
                 got = sp.nwp_add_bc_aeropt_splumes(table, date, *host, wavenumber, wavenumber, *none)
                 got_ratio = sp.nwp_cloud_num_scaling_factor(table, dates[0], date, *host) * kernel(0)[1]
+                got_reference = kernel(0)[1] / sp.nwp_cloud_num_scaling_factor(table, date, dates[0], *host)
+                np.testing.assert_allclose(got_reference, ratio, rtol=1e-11, err_msg=str(date))
             else:
                 *got, got_ratio, _ = sp.aes_add_bc_aeropt_splumes_opt(table, date, *host, wavenumber, wavenumber, *none)
             np.testing.assert_allclose(got[0][..., 0], aod, rtol=1e-11, atol=1e-15, err_msg=str(date))

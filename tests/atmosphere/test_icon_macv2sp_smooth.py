@@ -28,14 +28,15 @@ HARD = sp.MACv2SPConfig(**sp.ICON_MACV2SP_HARD_LIMIT)
 DEFAULT = sp.MACv2SPConfig()
 FIELDS = sp.MACv2SPConfig._fields
 # field: (table, output arrays of both variants that the switch acts on, columns whose input lies inside the band
-# (for the limits the date pairs), the largest gap in these arrays: the numbers of the port's docstring)
-_AOD = ("nwp_aod_550", "aes_wl_aod", "nwp_add_aod", "aes_add_aod")
-BANDS = {"sea_level_rel_width": ("switch", _AOD, "2 3", 0.027),
-         "plume_top_rel_width": ("switch", _AOD, "7 8", 0.023),
-         "orography_rel_width": ("switch", _AOD + ("nwp_dnovrn", "aes_dnovrn"), "11 12", 0.19),
+# (for the limits the date pairs), the largest gap in these arrays, the largest in any array of any table);
+# the largest gaps are the numbers of the port's docstring and of RULES.md
+_AOD = ("nwp_aod_550", "nwp_wl_aod", "aes_wl_aod", "nwp_add_aod", "aes_add_aod")
+BANDS = {"sea_level_rel_width": ("switch", _AOD, "2 3", 0.027, 0.045),
+         "plume_top_rel_width": ("switch", _AOD, "7 8", 0.023, 0.023),
+         "orography_rel_width": ("switch", _AOD + ("nwp_dnovrn", "aes_dnovrn"), "11 12", 0.19, 0.98),
          "presence_width": ("real", tuple(f"{v}_{k}_{o}" for v in ("nwp", "aes") for k in ("wl", "add")
-                                          for o in ("ssa", "asy")), "0 1", 1.0),
-         "limiter_rel_width": ("switch", ("cloud_num_fac_per_date",), "1 2 3 6 7 8 11 12 13", 0.00251)}
+                                          for o in ("ssa", "asy")), "0 1", 1.0, 1.0),
+         "limiter_rel_width": ("switch", ("cloud_num_fac_per_date",), "1 2 3 6 7 8 11 12 13", 0.00251, 0.00251)}
 
 
 @pytest.fixture(scope="module")
@@ -58,11 +59,15 @@ def test_recorded_gap_per_column(field, icon_gaps):
 
 def test_every_switch_has_a_recorded_gap_in_its_band():
     assert set(BANDS) == set(FIELDS)
-    for field, (name, arrays, columns, largest) in BANDS.items():
+    for field, (name, arrays, columns, largest, largest_of_all) in BANDS.items():
+        assert max(max(recorded.values()) for recorded in GAPS[field].values()) <= largest_of_all, field
         for array in arrays:
             recorded = GAPS[field][f"{name}/{array}"]
             assert min(recorded.get(c, 0.0) for c in columns.split()) > 1e-5, (field, array)
             assert max(recorded.values()) <= largest, (field, array)
+    # the ramp of 1e-9 changes albedo and asymmetry only where they carry no scattering
+    moments = [recorded for case, recorded in GAPS["presence_width"].items() if case.endswith("_tau")]
+    assert len(moments) == 8 and max(max(recorded.values()) for recorded in moments) <= 3e-10
 
 
 def _columns(z):

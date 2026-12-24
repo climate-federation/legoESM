@@ -180,7 +180,7 @@ The bank was written by job 11922773 (commit 27ea2803a0, log
 `icon_port_jobs/scope2/macv2_sp_simple_plumes/oracle_11922773.log`); the lines below are quoted from that log.
 `real.npz` and `clamp.npz` are byte-identical to the ones first written by job 11922682; `synthetic.npz` was
 regenerated after the synthetic table changed (review 3). Every later job rebuilds everything and must reproduce
-the bank; the last one is job 11934866 (commit 63d847e4e7), which also compared coverage and call sites with the bank.
+the bank; since stage D (job 11934866, commit 63d847e4e7) it also compares coverage and call sites with the bank.
 
 - `RESULT compare BITWISE (170 arrays, 3 files)` for oracle against the `-fdefault-real-8` control. The two
   libraries are byte-identical (`built oracle: 2ebedc505bdc986e`, `built r8: 2ebedc505bdc986e`): the flag does not
@@ -375,6 +375,7 @@ Stage D (jobs in the throwaway tree):
 | | Gaussian computed in float64 | output type in float32, three tables: 3 |
 | 11935366 (commit 75fc313510) | profile not normalised in float32 | float32 values: 3 |
 | | a recorded gap in the table raised from 0.026 to 0.036 | ceiling of the gaps: 1 |
+| 11935535 (commit 201974a92c) | quintic instead of cubic ramp in the optical-depth switch | `presence_plume` inside the band, both variants: 2 |
 
 ## Known failure conditions of ICON (not banked, votes D5 and F1)
 
@@ -494,7 +495,7 @@ GLM through the `ask_glm` tool on 2026-12-24, vote X through the shared queue (a
 | Z1 | gaps recorded per output array, not per group (changes W7): (a) | a | a | a | a |
 | Z2 | single precision, lowest level above 14 km: (a) recorded as NaN, (b) rescaled normalisation | a | a | b in D1, a in D2 | a |
 | Y7 | float32 against float64, all outputs of the interfaces at the default: 1e-5 absolute | a | a | a | a |
-| Y8 | ceilings of the recorded gaps: 0.027, 0.023, 0.19, 1.0, 0.00251 for the five fields: (a) as listed, (b) also pin the ramp of the fourth inside its band | a | a | b | a, with codex's addition adopted: the ceiling 1.0 cannot show a changed ramp, so the continuity test compares it with the cubic at one inner point, to the 1e-12 of X3 |
+| Y8 | ceilings of the recorded gaps: 0.027, 0.023, 0.19, 1.0, 0.00251 for the five fields: (a) as listed, (b) also pin the ramp of the fourth inside its band | a | a | b | a, with codex's addition adopted: the ceiling 1.0 cannot show a changed ramp, so the continuity test compares it with the cubic at one inner point, to the 1e-12 of X3. Extended after codex D5 (author agreed): ceilings over all arrays 0.045, 0.023, 0.98, 1.0, 0.00251 and 3e-10 for the scattering moments under the ramp of 1e-9, all numbers of the switch table rounded up |
 
 ## Review findings and what was measured
 
@@ -577,7 +578,7 @@ Prompts and answers: `reviewD<round>_*` and `glm_D<round>_*` in the log director
 | codex D4 2 | the interfaces are compared with ICON on one date of an ordinary year, so a wrong year length in the interface alone would pass | confirmed; `test_interfaces_select_the_week_icon_selects` runs the nine edge dates after 1850, with mutants |
 | codex D4 3 | the manifest check counted lines, so one file named twice would pass | confirmed as possible; each file must have its own line |
 | codex D4 4, 5 | "byte-identical" in the summary and the routine table without its conditions; the centimetre case of the float32 underflow holds for the default only | confirmed; reworded |
-| GLM D1, Fortran side of the oracle (`reviewD1H1_glm.answer`, commit e67881da8f: FIX) 1 | nothing ties the order of the wrapper's arguments to ICON's dummies; a swap would compile | refuted by the comparison: ICON's own interfaces call the kernels themselves, and one port matches the bytes of the interfaces AND of the kernels called through the wrapper, so no argument is swapped |
+| GLM D1, Fortran side of the oracle (`reviewD1H1_glm.answer`, commit e67881da8f: FIX) 1 | nothing ties the order of the wrapper's arguments to ICON's dummies; a swap would compile | refuted by the comparison: ICON's own interfaces call the kernels themselves, and one port matches the bytes of the interfaces AND of the kernels called through the wrapper, so no argument is swapped, except possibly f1 with f3 and f2 with f4, whose values ICON makes equal; those were read by eye |
 | GLM D1 2, 3 | the in-memory file accepts dimensions that do not match the values, and a name longer than its buffer | cannot happen with the driver (one array gives both), but cheap to refuse; two checks added |
 | GLM D1 4, 5, 6 | the bank comparison was gated on its text, not its exit status; the stop cases of the coverage build were not compared; a FIRST_BANK=1 job checks less | the first two changed; the third is the purpose of FIRST_BANK, and a bank counts only after a job without it |
 | GLM D1, fixtures and driver (`reviewD1H2_glm.answer`, commit e67881da8f: FIX) 1 | the optical depth and the factors f1..f4 are reused between calls without a check that they are unchanged | refuted: they are `INTENT(IN)` in ICON's kernels and in the wrapper, and the port, which recomputes them, matches every wavelength bit for bit |
@@ -591,6 +592,9 @@ Prompts and answers: `reviewD<round>_*` and `glm_D<round>_*` in the log director
 | GLM D1, tests and scripts (`reviewD1T_glm.answer`, commit f0ad596117: SHIP) 1 | nothing bounds a recorded gap from above: a ramp with a bump and a regenerated table would pass | confirmed; the largest gap of each switch in the optical depth, the droplet ratio and, for the ramp of 1e-9, the albedo and asymmetry is bounded by the number in the docstring (vote Y8) |
 | GLM D1 2 | no test compares float32 values | confirmed; test added, 1e-5 absolute (vote Y7); largest difference measured 2.3e-6 (job 11935164) |
 | GLM D1 3, 4, 5 | a bank stripped of arrays, with a new manifest, would compare as all bitwise; port values below 1e-308 are not counted; gaps are relative to the largest value of the array, not of the column | known limits, no change: the test requires "92/92 arrays"; XLA flushes such values; the normalisation is stated with the table |
+| codex D5 (job 11935818, commit 201974a92c: FIX) 1 | the edge dates were tried as the local date of the droplet factor, not as its reference date | confirmed; both roles tested, with a mutant |
+| codex D5 2 | the ceilings left out `nwp_wl_aod`, the array with the largest gaps | confirmed; added, with a ceiling over all arrays of a switch and one for the scattering moments |
+| codex D5 3, 4 | the answer on the wrapper's argument order claimed too much for the equal factors; the number of the last rebuild was old | confirmed; reworded |
 | author of stage D | illegal widths were tested at one of the four functions that check them; the output type in float32 was not tested | both added |
 
 ## OPEN FOR COORDINATOR
