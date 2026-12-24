@@ -372,7 +372,8 @@ def _smooth_bands(dtdz):
         for nm, t_far in (("cold", SAI_LOW - x), ("warm", SAI_HIGH + x), ("cap", 2.0 * (SAI_CAP + x) - SAI_HIGH)):
             cols.append(_sai(f"{nm}:{f}", t_far - lift, t_far - lift, t_far - lift - 2.0, 2000.0))
         for sign in (1.0, -1.0):
-            cols.append(_sai(f"gradient step 1:{sign * f}", 280.0, 276.75, 280.0 - sign * g * zpbl1, 100.0))
+            # 1600 m: no inversion is restored, so step 3 does not repeat the gradient of step 1 (vote D4)
+            cols.append(_sai(f"gradient step 1:{sign * f}", 280.0, 276.75, 280.0 - sign * g * zpbl1, 1600.0))
             d = sign * g * 2000.0
             cols.append(_sai(f"gradient step 2:{sign * f}", SAI_CAP - d, SAI_CAP - d, SAI_CAP - d - 2.0, 2000.0))
             # 1000 m: half of the inversion restored, grad_out = dtdz

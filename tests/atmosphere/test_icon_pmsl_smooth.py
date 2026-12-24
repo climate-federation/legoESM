@@ -52,8 +52,8 @@ LEVELS = {name: rest for name, *rest in cp.cases(PV / "banked" / "levels", cp.LE
 # terrain 1500 and 2000 m (ends of the ramp of method 5)
 _TIES = {"special_02:height ties"}
 KINKS = {"pmsl_ifs": _TIES, "pmsl_ifs_corr": _TIES, "pmsl_dwd": _TIES | {"special_09", "special_13"}, "pmsl_sai": _TIES}
-# columns in which the weight has no effect on methods 3, 4 and 5: terrain 0 and 1e-5 m, and in icon_default the one
-# with the same temperature, bit for bit, at both levels of the pair
+# columns in which the weight has no effect on methods 3, 4 and 5 (below 1e-6 Pa/m): terrain 0 and 1e-5 m, and in
+# icon_default the one with the same temperature, bit for bit, at both levels of the pair
 NO_WEIGHT = {"icon_alt": {"special_02", "special_03"}, "icon_default": {"special_03", "special_05"}}
 
 
@@ -158,8 +158,11 @@ def test_default_gradient_is_finite_and_jit_equals_eager(case, key):
 @pytest.mark.parametrize("method", cp.METHODS.values(), ids=cp.METHODS)
 def test_sea_level_terrain_has_no_spike(method):
     """Within 1e-4 m of sea level ICON's two formulas integrate over different heights, and a temperature difference
-    of 1e-8 K selects between them.  Blended, that is a slope of 7e2 to 3e5 Pa/K in windows of 1e-6 K (vote D1)."""
-    d = jnp.geomspace(1e-9, 0.3, 20001)
+    of 1e-8 K selects between them.  Blended, that is a slope of 7e2 to 3e5 Pa/K in windows of 1e-6 K (vote D1),
+    measured near 1e-3, 0.1 and 0.2 K beyond a limit.  A window may fall between two samples, a value that is the
+    mean-temperature formula's on both sides of it may not: the other one is 6.7e-9 off at 5e-5 m (vote D5)."""
+    d = jnp.geomspace(1e-9, 1e-2, 5001)
+    d = jnp.concatenate([jnp.geomspace(1e-9, 0.3, 20001), 0.1 - d, 0.2 - d])
     t = jnp.concatenate([jnp.array([270.0]), 255.0 - d, 290.5 + d])
     k, p = jnp.zeros((), dtype=int), 9.5e4
 
@@ -172,6 +175,7 @@ def test_sea_level_terrain_has_no_spike(method):
             np.testing.assert_array_equal(got, p)
         assert np.abs(dt).max() < 1e-4                                       # Pa/K
         rho_g = p * constants.g_icon / (constants.R_d_icon * np.asarray(t))
+        np.testing.assert_allclose(got, p * np.exp(rho_g * z / p), rtol=1e-11)
         np.testing.assert_allclose(dz[0], rho_g[0], rtol=1e-6)
         np.testing.assert_allclose(dz, rho_g, rtol=1e-3)                     # the limits move T by up to 0.15 K
 

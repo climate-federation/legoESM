@@ -21,7 +21,7 @@ Heights are positive upward.  Level index 0 is the model top and level indices a
 (``mo_pp_tasks.f90:1210``); that grid operator is not part of these kernels.
 
 KNOWN DIFFERENCES from ICON at the default widths (RULE 5; ``config._replace(**ICON_PMSL_HARD_LIMIT)``
-is ICON bit for bit).  Outside the bands the default is ICON too, but for the last item.  Largest gaps on the
+is ICON bit for bit with glibc's ``exp`` and ``log``, within 6e-11 Pa with XLA's own).  Outside the bands the default is ICON too, but for the last item.  Largest gaps on the
 banked columns (tests/atmosphere/icon_pmsl_smooth_gaps.json; surface pressure near 950 hPa):
 
 * ``temperature_width_K`` = 0.1: each temperature limit (255, 290.5, 255.65, 290.65, 298.15 K) is a C1
@@ -46,7 +46,9 @@ difference and terrain sign, every SAI test on the extrapolation distance, and t
 which are ICON bit for bit at every width.  Heights are fixed fields in ICON.  Where a caller's heights are
 state (a pressure coordinate), the index and the weight jump when a level passes the height searched for;
 the interpolated temperature does not, as long as the heights decrease downward.  It has a kink there, as
-every linear interpolation, and its derivative at the kink is the one for the level moving up.
+every linear interpolation, and its derivative at the kink is the one for the level moving up.  The pressure of
+:func:`icon_pmsl_sai` jumps where the lowest level passes ``-extrapol_dist_m`` above the target: ICON's temperature
+limits act beyond it only.
 
 Oracle, translation rules and evidence: ``.physics-validator/icon_oracle/nwp_pmsl/RULES.md``.
 """
@@ -149,7 +151,7 @@ class IconPmslConfig(NamedTuple):
 
 
 PMSL_WIDTH_FIELDS = ("temperature_width_K", "limiter_rel_width", "comparison_rel_width")
-ICON_PMSL_HARD_LIMIT = dict.fromkeys(PMSL_WIDTH_FIELDS, 0.0)   # cfg._replace(**this): ICON, bitwise
+ICON_PMSL_HARD_LIMIT = dict.fromkeys(PMSL_WIDTH_FIELDS, 0.0)   # cfg._replace(**this): ICON
 
 __param_spec__ = {
     "IconPmslConfig": {
