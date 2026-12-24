@@ -2,7 +2,7 @@
 
 ## Result
 
-Nineteen ignored edges removed: **52 → 33 ignore entries**, **49 → 30 distinct pairs**. Every matching ignore is deleted with its contract's fix. No formula, default, production configuration, smoothing, precision policy, or dtype is changed. Old pure leaves are deleted, never copied. Package facades that only re-exported the moved names are removed; retained imports in the former mixed modules are used by those modules themselves.
+Nineteen ignored edges removed: **52 → 33 ignore entries**, **48 → 29 distinct pairs**. Every matching ignore is deleted with its contract's fix. No formula, default, production configuration, smoothing, precision policy, or dtype is changed. Old pure leaves are deleted, never copied. Package facades that only re-exported the moved names are removed; retained imports in the former mixed modules are used by those modules themselves.
 
 | Contract | Before | After | Removed |
 |---|---:|---:|---:|
