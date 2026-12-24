@@ -71,6 +71,18 @@ def test_gradient_at_the_site(name):
     assert not np.isclose(g, g_hard, rtol=1e-3, atol=0.0), (g, g_hard)
 
 
+def test_minimum_spread_replaces_the_grid_scale_arm():
+    """The default has no ``sig <= 0`` arm: cover and liquid water do not depend on ``rcld``
+    below the minimum spread, and the join at 1 % of ``qs`` is smooth (mo_cloud_diag.f90:211)."""
+    def f(rcld, out="clc"):
+        return sg.cell("cloud_diag", dict(qv=sg.QS + 0.5 * sg.FLOOR, rcld=rcld), {})[out]
+    for out in ("clc", "clwc"):
+        assert float(f(-1e-5, out)) == float(f(0.0, out)) == float(f(1e-7, out)) > 0.0
+    check_grads(lambda u: f(1.002 * sg.FLOOR * (1.0 + u)), (0.0,), order=1, modes=["fwd", "rev"], eps=1e-6,
+                atol=1e-6, rtol=1e-4)
+    assert float(jax.grad(f)(1.002 * sg.FLOOR)) < 0.0 == float(jax.grad(f)(0.0))
+
+
 def _call(name, **over):
     z, m = CASES[name]
     f, a, _, _ = sg.cp.CALLS[m["kind"]](port, z, m["opts"], **over)
