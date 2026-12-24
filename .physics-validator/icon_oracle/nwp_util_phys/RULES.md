@@ -433,10 +433,10 @@ Audit record per rule:
 | U13 | :674-675, :709 | dead code | not emitted | - |
 
 Replaced routines, measured on the fixtures (job 11932303): `thermo.density_temperature` differs from ICON's
-`virtual_temp` by at most 2.9e-4 K (1.1e-6 relative, all five argument sets), `thermo.
+`virtual_temp` by at most 2.9e-4 K (1.101e-6 relative, all five argument sets), `thermo.
 vapor_pressure_from_specific_humidity` from `vap_pres` by at most 0.17 Pa (3.5e-5 relative). Both come from
 `R_d` 287.05 against ICON's `rd` 287.04. For information only: the repo's `thermo.relative_humidity` (another
-saturation curve) differs from `rel_hum` by up to 19 % relative over 180-320 K.
+saturation curve) differs from `rel_hum` by up to 19.3 % relative over 180-320 K.
 
 Different from ICON on purpose (votes A5, A6): `itune_gust_diag` outside 1..4 raises `ValueError` (ICON runs
 on: 0 acts as 1, 5 as 1 with the ocean shift; the arithmetic of both is still compared bitwise through the
@@ -597,7 +597,7 @@ It found the hard form, the residual, the slopes of the clip and the inversion w
    hold: a negative band gives the hard form (measured with factors -300 and -30: gust -415.779 and -33.941 m/s at the
    default and at the hard limit, job 11936159).
 3. "RISK: the band of `set_qnr/set_qns` is 1e-9 kg/m3, far above ICON's threshold 1e-20." True, chosen in vote B3 as in
-   the repository's two-moment port, and recorded: switch table and gap table (up to 9e2 per kg).
+   the repository's two-moment port, and recorded: switch table and gap table (up to 9.1e2 per kg).
 4. "RISK: that 99 bins hold the same water is not provable from the file." Evidence added above (ICON recomputes qc and
    qr from the bins).
 5. The argument on C1 forms excludes "neither creates nor destroys", not "creates nothing". HELD, wording corrected here
@@ -700,7 +700,7 @@ fixtures, scripts, tests and module for further choices without a vote and found
 GLM withdrew both dissents of vote 10 after recomputing the eight gaps. Its new points:
 1. "BUG: the largest water created by the smoothing with a 600 s step is at least 3.6e-7, not 1.8e-7: the rain columns of
    `band_phytend` have no vapour, so nobody pays." Did NOT hold: snow pays. In columns 16 to 19 the recorded gaps of rain and
-   snow are equal to round-off and that of `water_residual` is 0; the smoothing creates water in columns 20 to 23 only, at most 1.7946e-7 kg/m2/s (gap table;
+   snow are equal to round-off and that of `water_residual` is 0; the smoothing creates water in columns 20 to 23 only, at most 1.795e-7 kg/m2/s (gap table;
    job 11938872 on fc53c00440: "band_phytend dt 600: ... default minus hard ... max 1.795e-07").
 2. NIT: U5 claimed the 17th call site as confirmed. HELD, corrected with codex's first point.
 
@@ -708,6 +708,14 @@ GLM withdrew both dissents of vote 10 after recomputing the eight gaps. Its new 
 
 Both noted that the gaps of rain and snow compared in round 13 are equal to round-off, not exactly; codex also that the -2 belongs
 to itune 1. HELD, corrected above. GLM accepts the refutation of its point on created water.
+
+### Round 15 (commit 252b7e4a03): codex, job 11939602, FIX for one number; GLM round 10 (`reviewD_12`): SHIP
+
+codex: "at most 1.7946e-7" is false, the value is 1.79463e-7. HELD. The author then checked every bound of this file, the pull request
+and the module's docstring for rounding in the wrong direction. Five more had been rounded down and are corrected here: 1.101e-6
+(relative difference of the virtual temperature), 19.3 % (relative humidity), 1.63e-3 (ICON's own created water), 1.14e-10
+(removed by the last clip), 9.1e2 (numbers). "Within 0.5 % of exhaustion" did not say of what; it is the norm of the terms of the
+balance (here, in the pull request and in the module's docstring; no statement of the module changed).
 
 | id | decision | Claude | GLM | codex | result |
 |---|---|---|---|---|---|
@@ -788,7 +796,7 @@ is taken as 0 (value unchanged, vote A10).
 What the smoothing does to invariants:
 - Water in `tracer_add_phytend`. RULE 0 of this repository asks for a closed budget with every clip routed to an
   explicit sink or source. ICON's routine does not do that: what vapour, rain and snow cannot pay is created silently
-  (up to 1.6e-3 kg/m2/s on the fixtures with a 600 s step, job 11933393), and so is what
+  (up to 1.63e-3 kg/m2/s on the fixtures with a 600 s step, job 11933393), and so is what
   the last clip adds to negative transport noise. The port RETURNS the net water its own clips create or remove as a fourth
   result, `water_residual` [ncol, kg/m2/s, positive = created]: at the hard limit, where its numbers are ICON's, that is
   ICON's silent amount; at the default it also contains what the smoothing adds or removes (next points). Water after = water before + tendencies + residual, to
@@ -801,7 +809,7 @@ What the smoothing does to invariants:
   most 0.125 % of the norms of the terms of EVERY clip on the way, i.e. `dz/dt` times the norms of each convective
   tracer's two terms and of vapour's as payer, summed over the levels, plus the norms of rain's and of snow's terms
   (`test_water_created_beyond_icon_is_bounded`, all columns; the first text of stage C named vapour's terms only, codex
-  showed with cloud water alone that this is too small). It happens only within 0.5 % of exhaustion. Largest on the
+  showed with cloud water alone that this is too small). It happens only where such a balance is within 0.5 % of zero, measured by the norm of its terms. Largest on the
   fixtures: 1.8e-7 kg/m2/s (`band_phytend`, 600 s) and 9.8e-3 kg/m2/s (`twomom_detrain_dt1`, 1 s step, a column that
   consumes several tracers exactly; ICON creates up to 7.2e-2 in that file).
 - Why no C1 form is free of both creation and loss there. Follow one column along a path that exhausts the last payer; `W` = water left for it, `T(W)` =
@@ -816,7 +824,7 @@ What the smoothing does to invariants:
   recombined exactly and the second one, whose band had shrunk to the result, was a hard clip. Found by codex.
 - The later clips of transport noise (mass tracers without convective tendency, numbers, bins) remove at most
   1.5e-10 kg/kg (or 1.5e-10 per kg) from values between 0 and 1e-9; for the mass tracers `water_residual` contains it
-  (negative, per column up to 1.1e-10 kg/m2/s on the fixtures with a 600 s step and 3.6e-8 with the 1 s step, job
+  (negative, per column up to 1.14e-10 kg/m2/s on the fixtures with a 600 s step and 3.6e-8 with the 1 s step, job
   11933393). Numbers and ART tracers are not water. Of the
   132 spectral bins 99 (water, snow, graupel) are size distributions of the same water, ICON recomputes qc and qr from them
   (mo_sbm_main.f90:831-867), and 33 are condensation nuclei; ICON clips them separately, and what that creates in the
