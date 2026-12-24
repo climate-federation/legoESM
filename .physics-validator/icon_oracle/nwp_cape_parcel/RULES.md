@@ -84,7 +84,7 @@ l_agl, l_calc_mean, l_rescale; all eight flag combinations for every height inte
 Outputs: `snowlmt`; `cape_ml, cin_ml, cape_3km, lcl_ml, lfc_ml`; `cape_mu, cin_mu`; `cape_mu_cosmo,
 cin_mu_cosmo`; `si, sli, swiss12, swiss00`; `cloudtop`; the direct ascent `asc_cape, asc_cape3km, asc_cin,
 asc_klcl, asc_klfc, asc_si`; `vert_integral` (one column per `set_vi` row). ICON writes `asi` only where the
-ascent crosses 500 hPa; the caller presets -999.9 (`:3179`), and the harness does the same for `asc_si`.
+ascent crosses 500 hPa; its caller presets -999.9 (`:3166`, `:3219`), and the harness does the same for `asc_si`.
 Traces `tr_ml_*`, `tr_mu_*`, `tr_free_*` (the ascents inside `cal_cape_cin`, `cal_cape_cin_mu`, and the direct
 one): `tp, qvp, buo, cape, cin, cin_help, lcllev, lfclev, lfcfound, icount` after every level; levels the ascent
 does not visit hold 0 (reals) and -1 (integers); `icount` = 0 on a dry level.
@@ -95,7 +95,7 @@ does not visit hold 0 (reals) and -1 (integers); `icount` = 0 on a dry level.
 | `alt` | 24 x 30 | other seed, IFS coefficients, `kmoist` from 120 hPa, `z_limit` 1500 m, `wbl` 0.5, all `hhlr` below 8000 m |
 | `thresholds` | 66 x 18 | every pressure, height and cloud-cover threshold exactly, one ulp beside it, and halfway between two levels; zero and negative humidity; the ties of the next table |
 | `free_random` | 200 x 16 | wide ranges: surface 500-1050 hPa and 230-320 K, noisy temperature, relative humidity 0-115 %, free start level, temperature and humidity; all `hhlr` above 8000 m |
-| `nonconverged` | 6 x 6 | pressure drops so far between two levels that the first guess has e_sat > p and theta_e overflows; the Newton loop stops after 21 iterations. The only case where non-finite outputs are allowed (`si, sli, swiss12, swiss00, asc_si`, vote Q7) |
+| `nonconverged` | 6 x 6 | pressure drops so far between two levels that the first guess has e_sat > p and theta_e overflows; the Newton loop stops after 21 iterations. The only case where non-finite values are allowed (outputs `si, sli, swiss12, swiss00, asc_si`, traces `tp, buo`; vote Q7) |
 | `eps_literal` | 2 x 3 | first Newton residual between the single- and double-precision value of 0.03 (rule C5) |
 | `functions` | 216 points | the four elemental functions, `esat_water` and `dewpoint_water` with both coefficient sets, exact thresholds of both guards |
 
@@ -124,8 +124,8 @@ than 1e-6 relative:
 
 `hhlr` = 8000 m (`<`, :234) is in `eps_literal` (snowfall limit -999 although the lowest level is warm enough).
 Ties that exist in the fixtures but cannot change an output: a level at exactly 600/650 hPa or 3000/6000 m (both
-arms give the same level), the wet-bulb tie above the lowest level (the interpolation is continuous there),
-a layer of zero thickness in `vert_integral_vec_1d`. Ties not built are under UNCOVERED.
+arms give the same level), and a layer of zero thickness in `vert_integral_vec_1d`. Ties not built are under
+UNCOVERED.
 
 Banked size: 1,029,268 bytes for the seven `.npz` files.
 
@@ -145,10 +145,10 @@ What the Fortran requires; stage B confirms each against the banked outputs.
 | C8 | LFC logic, `:3905-3933` | order inside a level: LFC test, then CAPE/CIN accumulation with the updated `lfclev`, `cape`, `cin_help`; `lfcfound = 1` ends the search; CIN is `ABS(cin - cin_help)` at the end | same order; `buo_belo` starts at 0, so a buoyant start level is an LFC |
 | C9 | `(buo/tve)*grav*(hhl(k)-hhl(k+1))`, `rdv*e/(p - o_m_rdv*e)`, `(p0/p)**rd_o_cpd*t*EXP(alvdcp*q/(t*(1-q)))`, `vtmpc1*q/(1-q)` | left to right as written | same association |
 | C10 | `x**rd_o_cpd`, `x**(1/rd_o_cpd)`, `EXP`, `LOG`, `LOG10`; `u**2` | `-O0` calls glibc `pow`, `exp`, `log`, `log10` (relocations of the oracle object); `u**2` and `sqrt` are inline | the glibc hooks of the existing compare scripts, plus `log10`; `u*u` |
-| C11 | `MAX`/`MIN`, ten sites | operand order chosen by the compiler (`banked/minmax_sites.txt`), it matters only for NaN: `(p > q) ? p : q` with (p, q) = :255 (1e-10, qv); :256 (qv, 1e-10); :257 (1e-10, ep); :2924 (57, t_dew); :2925 (te/t_dew, 1); :3327 and :3375 (te-td, 0); :5970 MAX (hhl-h, zlow). `(p < q) ? p : q` with :4011 (zex, zpx); :5970 MIN (hhl-h, zup) | `icon_switches.fmax_gf10(p, q)`, `fmin_gf10(p, q)` |
+| C11 | `MAX`/`MIN`, ten sites | operand order chosen by the compiler (`banked/minmax_sites.txt`), it matters only for NaN and for the sign of a zero (`+0.0` against `-0.0`): `(p > q) ? p : q` with (p, q) = :255 (1e-10, qv); :256 (qv, 1e-10); :257 (1e-10, ep); :2924 (57, t_dew); :2925 (te/t_dew, 1); :3327 and :3375 (te-td, 0); :5970 MAX (hhl-h, zlow). `(p < q) ? p : q` with :4011 (zex, zpx); :5970 MIN (hhl-h, zup) | `icon_switches.fmax_gf10(p, q)`, `fmin_gf10(p, q)` |
 | C12 | `cal_cape_cin` mixed layer: arithmetic mean over levels with `prs > prs(nlev) - 5000`, start level = highest one with `prs > prs(nlev) - 2500` | the mean is over levels, not mass-weighted; the sum starts at the lowest level and goes up (rounding) | cumulative sum in that order |
-| C13 | `cal_cape_cin_mu`: `IF (tequiv(jk) > tequiv(jk-1)) kstart = jk`, jk from the top down | this is the LOWEST level at which theta_e increases downwards, not the level of maximum theta_e that ICON's comment describes; levels above `z_limit` hold -HUGE | keep it in the hard form. Column "theta_e maximum at 900 hPa, last increase at the surface": ICON starts at the lowest level (`tr_mu_*`), `cape_mu` 174 J/kg, against 3918 J/kg from the COSMO variant |
-| C14 | `cal_si_sli_swiss`: levels `k600, k650, k3000m, k6000m` nearest to a pressure or height ABOVE SEA LEVEL; `ascent` uses 3000 m ABOVE GROUND | both searches run `k = nlev-1 .. kmoist+1`; -1 = not found gives the missing value | separate helpers or one with the reference height as argument |
+| C13 | `cal_cape_cin_mu`: `IF (tequiv(jk) > tequiv(jk-1)) kstart = jk`, jk from the top down | this is the LOWEST level at which theta_e increases downwards, not the level of maximum theta_e that ICON's comment describes; levels above `z_limit` hold -HUGE | keep it in the hard form. Column "theta_e maximum at 900 hPa, last increase at the surface": the job prints start level 18 of 18, `cape_mu` 174.43 J/kg, against 3918.18 J/kg from the COSMO variant |
+| C14 | `cal_si_sli_swiss`: levels `k600, k650, k3000m, k6000m` nearest to a pressure or height ABOVE SEA LEVEL; `ascent` uses 3000 m ABOVE GROUND | both searches run `k = nlev-1 .. kmoist+1`; not found (-1) gives the missing value in the SWISS indices, but CAPE up to 3 km = 0 in `ascent` (:3697, :3943) | separate helpers or one with the reference height as argument |
 | C15 | dew point in the SWISS indices: `(273.16*17.2693882 - LOG(e/610.78)*35.86)/(17.2693882 - LOG(e/610.78))` | literals of its own, independent of `itype_satpres_coeffs` and different from `dewpoint_water` | module constants, not the shared coefficients |
 | C16 | `calsnowlmt`: `ktopmin` from `hhlr`; no level below 8000 m found -> 2; the interpolation reads level `k-1` | `hhlr` is ICON's vertical coordinate table, the same for all columns; the search for the limit starts at `ktopmin+1` | static start level |
 | C17 | constants | printed by the job: `grav=9.80665, rd_o_cpd=287.04/1004.64, rdv, o_m_rdv, vtmpc1, alvdcp=2.5008e6/1004.64, tmelt=273.15, c1es=610.78, (c3les, c4les) = (17.269, 35.86)` or `(17.502, 32.19)` | `constants.*_icon` exist for grav, rd, alv; the coefficient pairs exist as `_SATPRES` in the ICON microphysics and cloud-cover modules |
@@ -170,9 +170,9 @@ Logs: `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/nwp_cape_parcel/ora
 | 11932313 | d285350a32 | order fixed, all cases | `RESULT ties: ... -> PROVEN`; the three control compares `BITWISE` |
 | 11932350 | 324fa42e0c | final fixtures; wrote the seven banked files | `RESULT ties: all 14 designed ties visible in ICON's output`; `RESULT fixtures 7 cases written to .../cape_11932350/fix_oracle`; `RESULT compare .../fix_oracle vs .../fix_r8: BITWISE outside eps_literal`, `fix_cov: BITWISE`, `fix_chk: BITWISE`; its only failed gate is the missing bank |
 
-- `-fdefault-real-8`: `RESULT r8 control: eps_literal differs in ['out_asc_cape', 'out_asc_si'] -> AS DESIGNED` and
-  `BITWISE outside eps_literal`. The control can therefore fail, and the default-kind literal of rule C5 is the
-  only one the fixtures can feel.
+- `-fdefault-real-8`: `RESULT r8 control: differs in ['eps_literal/out_asc_cape', 'eps_literal/out_asc_si'] -> AS
+  DESIGNED, BITWISE elsewhere`. The control can therefore fail, and the default-kind literal of rule C5 is the only
+  one the fixtures can feel.
 - Coverage (`cov` build): `Lines executed:99.30% of 430`, `Taken at least once:82.77% of 412`,
   `RESULT uncovered: 74 entries in 12 routines` (list: `banked/uncovered.txt`).
 - Both arms of the capping-inversion test (:3917) ran, 1420 and 660 times (gcov, both layouts); the 21-iteration stop ran on
@@ -197,7 +197,8 @@ Reached by no fixture, and not visible in the list above:
 - `#ifdef __SX__` (:3763-3824), the NEC vector form of the moist ascent: not compiled (vote Q9).
 - `cal_cape_cin` with only one or two of `cape_3km, lcl_ml, lfc_ml`: ICON never calls it so. With exactly one of
   `lcl_ml, lfc_ml` present the routine would write to the absent one (:2830-2849).
-- Ties not built: buoyancy exactly 0 between two buoyant levels (adds 0 to CAPE, no effect), `cc_comp*|cin_help| = cape`,
+- Ties not built: wet-bulb temperature = wbl above the lowest level (the interpolation is continuous there, both arms
+  give the same height), buoyancy exactly 0 between two buoyant levels (adds 0 to CAPE, no effect), `cc_comp*|cin_help| = cape`,
   `|cape| = 1e-8`, equal theta_e on two levels, equal CAPE from two start levels, `|thetae1-thp|` exactly `eps`,
   `dz_layer = 1e-20`. Both arms of each of these tests run.
 - NaN and infinite inputs: ICON defines no handling, none are banked (vote Q6). The NaN of rule C7 arises inside

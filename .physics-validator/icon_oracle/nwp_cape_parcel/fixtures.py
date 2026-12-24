@@ -20,8 +20,9 @@ import math
 import numpy as np
 
 COLUMN_CASES = ("soundings", "alt", "thresholds", "free_random", "nonconverged", "eps_literal")
-# outputs that may be non-finite, per case; anywhere else a non-finite output fails the job (vote Q7)
-NONFINITE_OK = {"nonconverged": ("si", "sli", "swiss12", "swiss00", "asc_si")}
+# arrays that may be non-finite, per case; any other non-finite output or trace fails the job (vote Q7)
+NONFINITE_OK = {"nonconverged": ("si", "sli", "swiss12", "swiss00", "asc_si",
+                                 "ml_tp", "ml_buo", "mu_tp", "mu_buo", "free_tp", "free_buo")}
 FLAGS = [(agl, mean, res) for agl in (1, 0) for mean in (0, 1) for res in (0, 1)]
 EPS_SP = float(np.float32(0.03))      # :3578 REAL(wp), PARAMETER :: eps=0.03 (default-kind literal)
 

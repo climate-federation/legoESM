@@ -93,7 +93,7 @@ $PY "$PV/run_oracle.py" fixtures "$(lib oracle)" "$(lib trace)" "$OUT/fix_oracle
 for n in r8 cov chk; do
   $PY "$PV/run_oracle.py" replay "$(lib $n)" "$OUT/fix_oracle" "$OUT/fix_$n" > "$OUT/fix_$n.log" 2>&1 || fail "replay $n"
   tail -1 "$OUT/fix_$n.log"
-  mode=; [ $n = r8 ] && mode=r8
+  mode=controls; [ $n = r8 ] && mode=r8
   $PY "$PV/run_oracle.py" compare "$OUT/fix_oracle" "$OUT/fix_$n" $mode 2>&1 | tee "$OUT/compare_$n.log" || fail "compare oracle vs $n"
 done
 # the banked fixtures must reproduce from their own banked inputs, traces included
@@ -112,8 +112,8 @@ else
 fi
 
 # coverage of the fixtures (cov build): gcov summary + every unexecuted line / never-taken branch
-(cd "$OUT/build/cov/obj" && $GCC/bin/gcov -b -c -o . cape_parcel_x.o 2>&1 | grep -A4 "^File.*cape_parcel_x\.f90" || true) > "$OUT/coverage.txt"
-grep -q '^Lines executed' "$OUT/coverage.txt" || fail "gcov summary missing"
+(cd "$OUT/build/cov/obj" && $GCC/bin/gcov -b -c -o . cape_parcel_x.o) > "$OUT/gcov.log" 2>&1 || fail "gcov"
+grep -A4 "^File.*cape_parcel_x\.f90" "$OUT/gcov.log" > "$OUT/coverage.txt" || fail "gcov summary missing"
 /bin/cp -f "$OUT/build/cov/obj/cape_parcel_x.f90.gcov" "$OUT/" || fail "gcov file missing"
 $PY "$PV/run_oracle.py" uncovered "$OUT/extract_manifest.txt" "$OUT/cape_parcel_x.f90.gcov" > "$OUT/uncovered.txt" || fail "uncovered listing"
 cat "$OUT/coverage.txt"; tail -1 "$OUT/uncovered.txt"

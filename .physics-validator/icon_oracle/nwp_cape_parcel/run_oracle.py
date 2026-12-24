@@ -3,7 +3,7 @@
     python run_oracle.py fixtures <liboracle.so> <libtrace.so> <outdir>   # build inputs (fixtures.py), run, write
     python run_oracle.py replay <liboracle.so> <indir> <outdir>           # rerun the inputs stored in <indir>
     python run_oracle.py replay <liboracle.so> <indir> <outdir> <libtrace.so>      # ... including the traces
-    python run_oracle.py compare <dirA> <dirB> [r8]                       # bitwise, every output of every case
+    python run_oracle.py compare <dirA> <dirB> [controls|r8]              # bitwise, every array of every case
     python run_oracle.py uncovered <extract_manifest> <x.gcov>            # unexecuted lines, never-taken branches
 
 Each case is one <case>.npz: inputs ``in_*`` (one row per column, level index 0 = model top), settings ``set_*``,
@@ -27,7 +27,7 @@ import fixtures  # noqa: E402
 I, D, P = ctypes.c_int, ctypes.c_double, ctypes.c_void_p
 NAN = float("nan")
 POISON = np.iinfo(np.int32).min
-MISSING = -999.9                      # ICON's missing_value; the caller of ascent presets asi with it (:3141)
+MISSING = -999.9                      # ICON's missing_value; ICON presets asi with it (:3166, :3219)
 LEVEL_IN = ("te", "qve", "prs", "u", "v", "clc", "h", "hhl")
 COLUMN_IN = LEVEL_IN + ("kstart", "te_start", "qvp_start")
 INT_SET = ("itype", "kmoist", "kmoist_mu", "vi_kstart")
@@ -157,6 +157,9 @@ TIES = (   # (column on the threshold, its neighbours, outputs that must tell th
 )
 
 
+MU_COLUMN = "theta_e maximum at 900 hPa, last increase at the surface"
+
+
 def check_ties(fx, out):
     """Designed ties of ``thresholds``: ICON's outputs on the threshold and one ulp beside it must differ visibly (vote Q11)."""
     at = {str(label): i for i, label in enumerate(fx["label"])}
@@ -171,6 +174,16 @@ def check_ties(fx, out):
     if failed:
         raise SystemExit(f"{failed} designed ties are not visible in ICON's output")
     print(f"RESULT ties: all {len(TIES)} designed ties visible in ICON's output")
+
+
+def check_mu_start(fx, out, tr):
+    """cal_cape_cin_mu starts at the lowest level where theta_e increases downwards, not at its maximum (RULES.md C13)."""
+    i = [str(x) for x in fx["label"]].index(MU_COLUMN)
+    start = int(np.nonzero(tr["mu_icount"][i] >= 0)[0].max()) + 1
+    print(f"RESULT cal_cape_cin_mu, column [{MU_COLUMN}]: start level {start} of {fx['te'].shape[1]}, cape_mu "
+          f"{out['cape_mu'][i]:.2f}, cape_mu_cosmo {out['cape_mu_cosmo'][i]:.2f} J/kg")
+    if start != fx["te"].shape[1]:
+        raise SystemExit("the theta_e column does not start at the lowest level")
 
 
 def census(tr, out):
@@ -193,9 +206,9 @@ def process(name, fx, lib_path, trace_path):
         if diff:
             raise SystemExit(f"case {name}: the traced build differs in {diff}")
     bad = [k for k, v in {**out, **tr}.items() if v.dtype == np.float64 and not np.all(np.isfinite(v))]
-    allowed = fixtures.NONFINITE_OK.get(name, ())
-    if [k for k in bad if k in out and k not in allowed] or (bad and not allowed):
-        raise SystemExit(f"case {name}: non-finite {bad}; nothing written")
+    unexpected = [k for k in bad if k not in fixtures.NONFINITE_OK.get(name, ())]
+    if unexpected:
+        raise SystemExit(f"case {name}: non-finite {unexpected}; nothing written")
     ncol, nlev = fx["te"].shape
     print(f"case {name}: {ncol} columns x {nlev} levels, one block with guards == single columns"
           f"{' == traced build' if tr else ''}: BITWISE; {len(out)} outputs, non-finite: {bad}")
@@ -205,6 +218,8 @@ def process(name, fx, lib_path, trace_path):
         raise SystemExit("nonconverged: no Newton loop reached 21 iterations")
     if name == "thresholds":
         check_ties(fx, out)
+        if tr:
+            check_mu_start(fx, out, tr)
     arrs = {f"in_{k}": np.asarray(fx[k]) for k in COLUMN_IN + ("label",)}
     arrs.update({f"set_{k}": np.asarray(fx[k], dtype=np.int32 if k in INT_SET else np.float64) for k in SETTINGS})
     arrs.update({f"out_{k}": v for k, v in out.items()})
@@ -256,40 +271,34 @@ def write_mode(lib_path, outdir, trace_path=None, indir=None):
     print(f"RESULT {'replay' if indir else 'fixtures'} {len(done)} cases written to {outdir}")
 
 
-def compare_mode(a, b, r8=False):
-    """Bitwise.  A replay without traces is compared without them.  r8: the -fdefault-real-8 build reads eps = 0.03 in
-    double precision and must therefore DIFFER in the direct ascent of eps_literal, and nowhere outside that case."""
+R8_DIFFERS = ["eps_literal/out_asc_cape", "eps_literal/out_asc_si"]
+
+
+def compare_mode(a, b, mode="all"):
+    """Bitwise, identical sets of arrays.  controls: <dirB> comes from a build without the trace, tr_* are left out.
+    r8: as controls, and the -fdefault-real-8 build reads eps = 0.03 in double precision, so exactly the arrays
+    R8_DIFFERS (CAPE and lifted index of the direct ascent in eps_literal) must differ, and nothing else."""
     a, b = pathlib.Path(a), pathlib.Path(b)
     files = sorted(a.glob("*.npz"))
     if sorted(f.name for f in files) != sorted(f.name for f in b.glob("*.npz")) or \
             {f.stem for f in files} != set(fixtures.COLUMN_CASES) | {"functions"}:
         print(f"RESULT compare FAILED: case files {[f.name for f in files]} vs {[f.name for f in b.glob('*.npz')]}")
         return False
-    bad, literal, count = 0, [], 0
+    diff, count = [], 0
     for fa in files:
         with np.load(fa) as za, np.load(b / fa.name) as zb:
-            keys_a, keys_b = ({k for k in z.files if not k.startswith("tr_")} for z in (za, zb))
-            if keys_a != keys_b:
-                bad += 1
-                print(f"DIFF {fa.stem}: keys {sorted(keys_a ^ keys_b)}")
-            traces = {k for k in za.files if k.startswith("tr_")}
-            if any(k.startswith("tr_") for k in zb.files):
-                keys_a |= traces
-            for k in sorted(keys_a):
-                count += 1
-                if k not in zb.files or not same(za[k], zb[k]):
-                    if r8 and fa.stem == "eps_literal":
-                        literal.append(k)
-                        continue
-                    bad += 1
-                    print(f"DIFF {fa.stem}/{k}")
-    if r8:
-        ok = "out_asc_cape" in literal
-        bad += not ok
-        print(f"RESULT r8 control: eps_literal differs in {literal} -> {'AS DESIGNED' if ok else 'FAILED'}")
-    print(f"RESULT compare {a} vs {b}: {'BITWISE' if bad == 0 else f'{bad} arrays differ'}"
-          f"{' outside eps_literal' if r8 and bad == 0 else ''} ({count} arrays)")
-    return bad == 0
+            keys_a = {k for k in za.files if mode == "all" or not k.startswith("tr_")}
+            count += len(keys_a)
+            diff += [f"{fa.stem}/{k}" for k in sorted(keys_a | set(zb.files))
+                     if k not in keys_a or k not in zb.files or not same(za[k], zb[k])]
+    if mode == "r8":
+        ok = diff == R8_DIFFERS
+        print(f"RESULT r8 control: differs in {diff} -> {'AS DESIGNED, BITWISE elsewhere' if ok else 'FAILED'} ({count} arrays)")
+        return ok
+    for k in diff:
+        print(f"DIFF {k}")
+    print(f"RESULT compare {a} vs {b}: {'BITWISE' if not diff else f'{len(diff)} arrays differ'} ({count} arrays, {mode})")
+    return not diff
 
 
 def uncovered_mode(manifest, gcov):
@@ -316,8 +325,8 @@ def uncovered_mode(manifest, gcov):
         dead_lines = [x for x in body if x[0].startswith(("#", "="))]
         branches = [(x, n, o) for x in body for n, o in enumerate(x[3])]
         dead = [(x, n, o) for x, n, o in branches if o.startswith(("never executed", "taken 0"))]
-        if not any(x[0][0].isdigit() for x in executable):
-            raise SystemExit(f"{name}: no executed line (missing .gcda?)")
+        if not any(x[0][0].isdigit() for x in executable) or (not branches and name not in ("fqvs", "fthetae")):
+            raise SystemExit(f"{name}: no executed line or no branch data (missing .gcda?)")
         total += len(dead_lines) + len(dead)
         print(f"== {name} (mo_opt_nwp_diagnostics.f90:{icon_line[name]}-{body[-1][1] + shift}): {len(dead_lines)} of "
               f"{len(executable)} executable lines not executed; {len(dead)} of {len(branches)} branch outcomes never taken")
@@ -337,7 +346,9 @@ if __name__ == "__main__":
     elif mode == "replay":
         write_mode(args[0], args[2], trace_path=args[3] if len(args) > 3 else None, indir=args[1])
     elif mode == "compare":
-        sys.exit(0 if compare_mode(args[0], args[1], r8=args[2:] == ["r8"]) else 1)
+        if args[2:] not in ([], ["controls"], ["r8"]):
+            raise SystemExit(f"unknown compare mode {args[2:]}")
+        sys.exit(0 if compare_mode(*args) else 1)
     elif mode == "uncovered":
         uncovered_mode(args[0], args[1])
     else:
