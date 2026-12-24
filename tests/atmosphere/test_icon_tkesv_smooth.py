@@ -121,6 +121,9 @@ def test_every_switch_is_in_the_table(operands):
 
 
 # ---- derivatives of the whole routines at the default
+# Relative changes, but of T, Exner and ps in units of 1/300: the test on the stratification has a band of 1e-8 s-2, which
+# 1e-7 of T itself, 3e-5 K between two levels, would leave.
+UNIT = dict.fromkeys(("t", "t_g", "epr", "ps"), 1.0 / 300.0)
 STATE = {"init": ("epr", "u", "v", "t", "qv", "qc", "gz0", "tke_sfc"),
          "step": ("epr", "rho", "u", "v", "t", "qv", "qc", "tke", "tt", "qq", "qt", "hdef2", "hdiv", "ut_sso", "vt_sso",
                   "shfl_s", "qvfl_s", "umfl_s", "vmfl_s", "lbc_tt", "lbc_qq", "t_g", "qv_s", "ps", "gz0", "tvm")}
@@ -128,7 +131,7 @@ STATE = {"init": ("epr", "u", "v", "t", "qv", "qc", "gz0", "tke_sfc"),
 
 def _relative_fn(kind, call, widths):
     """One number per output (a random projection of the output over its largest hard value) as a function of relative
-    changes ``x (1 + u)`` of the state inputs"""
+    changes ``x (1 + UNIT u)`` of the state inputs"""
     a = {k: jnp.asarray(v) for k, v in cp.inputs(sg.BANK, sg.META, call).items()}
     if kind == "init":
         a["tke_sfc"] = a.pop("tke")[:, -1]
@@ -144,7 +147,7 @@ def _relative_fn(kind, call, widths):
     weight = [jax.random.normal(k, h.shape) / jnp.abs(h).max() for k, h in zip(keys, hard, strict=True)]
 
     def f(*us):
-        out = run(dict(a, **{k: a[k] * (1.0 + u) for k, u in zip(STATE[kind], us, strict=True)}), widths)
+        out = run(dict(a, **{k: a[k] * (1.0 + UNIT.get(k, 1.0) * u) for k, u in zip(STATE[kind], us, strict=True)}), widths)
         return jnp.stack([jnp.sum(x * w) for x, w in zip(out, weight, strict=True)])
     return f, tuple(jnp.zeros_like(a[k]) for k in STATE[kind])
 

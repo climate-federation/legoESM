@@ -54,6 +54,84 @@ from legoesm.timestepping.tridiagonal import thomas_solve
 
 from legoesm import constants
 
+__physics_contract__ = {
+    "summary": (
+        "ICON TKESV turbulence closure (inwp_turb = 7, Mironov and Machulskaya): prognostic TKE and scalar "
+        "(co)variances, algebraic fluxes with a non-gradient buoyancy part, statistical subgrid clouds, implicit "
+        "vertical diffusion of u, v, T, qv, qc.  RULE 5 smooth default; ICON's hard form at ICON_TKESV_HARD_LIMIT."
+    ),
+    "inputs": {
+        "hhl": "m", "rdz_half/rdz_full": "1/m", "ps": "Pa", "rho": "kg/m^3", "epr": "1 (Exner)", "dp0": "Pa",
+        "u/v": "m/s", "t/t_g": "K", "qv/qc/qv_s": "kg/kg", "tke": "m^2/s^2 (TKE itself, not sqrt(2 TKE))",
+        "tt": "K^2", "qq": "(kg/kg)^2", "qt": "K kg/kg", "shfl_s": "W/m^2", "qvfl_s": "kg/m^2/s",
+        "umfl_s/vmfl_s": "N/m^2",
+        "lbc_tt/lbc_tq/lbc_qt/lbc_qq": "K W/m^2, K kg/m^2/s, kg/m^3 W/m^2, kg/m^3 kg/m^2/s", "tvm": "m/s",
+        "gz0": "m^2/s^2", "hdef2/hdiv": "1/s^2, 1/s", "l_hori/l_pat": "m", "ut_sso/vt_sso": "m/s^2", "dt": "s",
+        "trop_mask/innertrop_mask/tkred_sfc/tkred_sfc_h": "1",
+    },
+    "outputs": {
+        "tkvm/tkvh": "m^2/s", "rcld": "kg/kg", "u_tens/v_tens": "m/s^2", "t_tens": "K/s", "qv_tens/qc_tens": "1/s",
+        "tke_tens": "m^2/s^3", "tke_new": "m^2/s^2", "tt_new": "K^2", "qq_new": "(kg/kg)^2", "qt_new": "K kg/kg",
+        "edr/tket_hshr/tet_flux/vap_flux/liq_flux": "m^2/s^3",
+    },
+    "sign_convention": (
+        "Levels top-down, heights and gradients positive upward, turbulent fluxes positive upward inside the scheme; "
+        "surface fluxes and lbc_* positive downward as ICON passes them, so a positive shfl_s cools the column."
+    ),
+    "conserves": ["none"],
+    "differentiable": True,
+    "reference": (
+        "Mironov and Machulskaya (2017), COSMO Tech. Rep. 30, doi 10.5676/DWD_pub/nwv/cosmo-tr_30; "
+        "ICON release-2026.10-public 7de853356c mo_turb_tkesv.f90, mo_data_tkesv.f90"
+    ),
+    "idealized_test": (
+        "tests/atmosphere/test_icon_tkesv_oracle.py: bitwise with the compiled ICON at the hard limit; "
+        "tests/atmosphere/test_icon_tkesv_smooth.py: resting neutral air keeps its mean state and loses TKE; without "
+        "scalar variances the column budgets of water, heat and momentum equal the surface fluxes."
+    ),
+}
+
+__param_spec__ = {
+    "IconTkesvConfig": {
+        "scheme_key": "atm.turb.IconTkesvConfig",
+        "excluded": {
+            "ctkelog": "ICON default; tiers and bounds are decided at wiring (vote G14)",
+            "ctkessl": "ICON default; tiers and bounds are decided at wiring (vote G14)",
+            "ctkedif": "ICON default; tiers and bounds are decided at wiring (vote G14)",
+            "cttdif": "ICON default; tiers and bounds are decided at wiring (vote G14)",
+            "crtau": "ICON default; tiers and bounds are decided at wiring (vote G14)",
+            "ftimesmth_var": "ICON default; tiers and bounds are decided at wiring (vote G14)",
+            "cpurio": "ICON default; tiers and bounds are decided at wiring (vote G14)",
+            "cpus1": "ICON default; tiers and bounds are decided at wiring (vote G14)",
+            "cpubu": "ICON default; tiers and bounds are decided at wiring (vote G14)",
+            "calpha5": "ICON default; tiers and bounds are decided at wiring (vote G14)",
+            "cptrio": "ICON default; tiers and bounds are decided at wiring (vote G14)",
+            "cpts1": "ICON default; tiers and bounds are decided at wiring (vote G14)",
+            "cpts2": "ICON default; tiers and bounds are decided at wiring (vote G14)",
+            "cptbu": "ICON default; tiers and bounds are decided at wiring (vote G14)",
+            "ckappa": "ICON default; tiers and bounds are decided at wiring (vote G14)",
+            "clbuo": "ICON default; tiers and bounds are decided at wiring (vote G14)",
+            "linfty": "ICON default; tiers and bounds are decided at wiring (vote G14)",
+            "clc_diag": "ICON default; tiers and bounds are decided at wiring (vote G14)",
+            "q_crit": "ICON default; tiers and bounds are decided at wiring (vote G14)",
+            "q_crit_exp": "ICON default; tiers and bounds are decided at wiring (vote G14)",
+            "a_hshr": "ICON default; tiers and bounds are decided at wiring (vote G14)",
+            "a_mom": "ICON default; tiers and bounds are decided at wiring (vote G14)",
+            "d_heat": "ICON default; tiers and bounds are decided at wiring (vote G14)",
+            "d_mom": "ICON default; tiers and bounds are decided at wiring (vote G14)",
+            "tkhmin": "ICON default; tiers and bounds are decided at wiring (vote G14)",
+            "tkmmin": "ICON default; tiers and bounds are decided at wiring (vote G14)",
+            "tkhmin_strat": "ICON default; tiers and bounds are decided at wiring (vote G14)",
+            "tkmmin_strat": "ICON default; tiers and bounds are decided at wiring (vote G14)",
+            "limiter_rel_width": "RULE 5 smoothing width (numerics), not trainable",
+            "positive_part_rel_width": "RULE 5 smoothing width (numerics), not trainable",
+            "comparison_rel_width": "RULE 5 smoothing width (numerics), not trainable",
+            "presence_width": "RULE 5 smoothing width (numerics), not trainable",
+        },
+        "params": {},
+    },
+}
+
 # --- ICON physical constants (mo_physical_constants.f90) ---
 _GRAV = constants.g_icon
 _RD = constants.R_d_icon
