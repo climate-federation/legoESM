@@ -193,7 +193,10 @@ def _split(sw, hard_pos, hard_neg, x, *terms):
     w = sw.w["positive_part_rel_width"]
     if w == 0:
         return hard_pos, hard_neg
-    scale = functools.reduce(jnp.hypot, terms)
+    # largest term taken out: no square underflows in float32; a constant for AD, the norm does not depend on it
+    big = jax.lax.stop_gradient(functools.reduce(jnp.maximum, map(jnp.abs, terms)))
+    unit = [t / jnp.where(big > 0.0, big, 1.0) for t in terms]
+    scale = big * safe_sqrt_nan(sum(u * u for u in unit))
     neg = jnp.where(scale > 0.0, jnp.minimum(smooth_min_c1(x, 0.0, w * scale), 0.0), jnp.where(x < 0.0, x, 0.0))
     return x - neg, neg
 

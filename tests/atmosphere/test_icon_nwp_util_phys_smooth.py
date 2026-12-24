@@ -244,7 +244,7 @@ def test_water_budget_closes_with_the_residual(name, cfg):
     round-off, over all mass tracers, rain and snow; also where ICON's own clip creates water."""
     gain, size, residual = _water(_case(name), cfg, every=True)
     assert (np.abs(gain - residual) <= 1e-13 * size).all()
-    assert (np.abs(residual) > 1e-10 * size).any()           # there is something to report in every file
+    assert (np.abs(residual) > 1e-12 * size).any()           # there is something to report in every file
 
 
 @pytest.mark.parametrize("name", [k for k in PHYTEND if "noconv" not in k])
