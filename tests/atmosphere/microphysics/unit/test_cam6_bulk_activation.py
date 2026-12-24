@@ -155,7 +155,6 @@ def test_bulk_setup_runs_ndrop_bam_before_microphysics(monkeypatch):
     """The MPAS lane with a Cam6BulkActivation calls the bulk branch (never dropmixnuc)
     once per macmic sub-step and hands its npccn to the microphysics."""
     from legoesm.atmosphere.physics.combined import make_physics
-    from legoesm.atmosphere.physics.microphysics import cam6_dropmixnuc as D
     from legoesm.atmosphere.physics.microphysics import integration as mi
     from legoesm.atmosphere.physics.physics_state import init_physics_state
     from tests.atmosphere.microphysics.unit.test_cam6_activation_wiring import _lane, _moist_mg2_state
@@ -178,10 +177,10 @@ def test_bulk_setup_runs_ndrop_bam_before_microphysics(monkeypatch):
 
     def modal(*a, **k):
         raise AssertionError("modal activation called under the bulk setup")
-    monkeypatch.setattr(B, "cam6_bulk_npccn", bulk)
+    monkeypatch.setattr(mi, "cam6_bulk_npccn", bulk)
     monkeypatch.setattr(mi, "morrison_microphysics", micro)
     monkeypatch.setattr(mi, "number_per_mass_to_per_volume", conv)
-    monkeypatch.setattr(D, "cam6_microp_aero_npccn", modal)
+    monkeypatch.setattr(mi, "cam6_microp_aero_npccn", modal)
     _, cfg, _ = _lane(module_checkpoint=False)     # the spies read concrete values
     mesh, sigma, state = _moist_mg2_state()
     tr = dict(state.tracers)
