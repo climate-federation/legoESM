@@ -16,6 +16,9 @@
 #   sfc_emissivity replaces rrtmgp_ocean_emissivity (same open-ocean value).
 #   dynamics_virtual_temperature is gone: main's dynamics are always moist (see
 #   the control deck for the condensate-loading difference).
+#   cirrus_aerosol_file and hetfrz_aerosol_file: the same files at their new
+#   location (the campaign directory moved to bb1596/b381103; the December path
+#   is a link to it).
 #   Production rows main changed since then apply here too: sea-ice and land
 #   emissivity, smooth MG2 slope floor, balanced surface-pressure filter,
 #   aerosol delta scaling.

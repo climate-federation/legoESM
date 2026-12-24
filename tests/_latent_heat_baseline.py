@@ -208,6 +208,9 @@ ORACLE_REASONS: dict[str, set[str]] = {
     'scripts/validate/oracle/cam6_ndrop_bam/make_fixture.py': {
         'ndrop_bam oracle constant',
     },
+    'scripts/validate/oracle/cam_qneg4/make_fixture.py': {
+        'CAM6 qneg4 oracle constant',
+    },
     'scripts/validate/oracle/clubb_mf/make_fixture.py': {
         'clubb_mf oracle fixture constants',
     },
@@ -287,6 +290,7 @@ ORACLE_BUDGET: dict[str, int] = {
     'packages/tools/legoesm/diagnostics/process_ledger.py': 4,
     'scripts/validate/oracle/bechtold_ifs/make_fixture.py': 3,
     'scripts/validate/oracle/cam6_ndrop_bam/make_fixture.py': 1,
+    'scripts/validate/oracle/cam_qneg4/make_fixture.py': 2,
     'scripts/validate/oracle/cam6_sequencing/make_fixture.py': 3,
     'scripts/validate/oracle/clubb_glue/build_inputs.py': 1,
     'scripts/validate/oracle/clubb_mf/make_fixture.py': 2,

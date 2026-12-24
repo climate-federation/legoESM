@@ -3163,16 +3163,16 @@ class ExperimentConfig(NamedTuple):
             if self.cam6_h2o_ch4ox_file:
                 errors.append(
                     "cam6_h2o_ch4ox_file runs only on the MPAS column lane")
-        if self.cam6_h2o_ch4ox_file and self.ifs_methox:
-            errors.append(
-                "ifs_methox and cam6_h2o_ch4ox_file are both methane water "
-                "sources; select one")
             if self.cam_dry_adjustment:
                 errors.append(
                     "cam_dry_adjustment runs only on the MPAS column lane")
             if self.cam_dew_limiter:
                 errors.append(
                     "cam_dew_limiter runs only on the MPAS column lane")
+        if self.cam6_h2o_ch4ox_file and self.ifs_methox:
+            errors.append(
+                "ifs_methox and cam6_h2o_ch4ox_file are both methane water "
+                "sources; select one")
         if self.ozone_chem_variant not in ("ifs", "icon"):
             errors.append(f"Unknown ozone_chem_variant {self.ozone_chem_variant!r}")
         if self.ozone_chem_variant == "icon" and not self.ifs_ozone_chem:

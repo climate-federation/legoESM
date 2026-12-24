@@ -4,6 +4,8 @@ import pathlib
 
 import pytest
 
+from legoesm.driver.config import ExperimentConfig
+from legoesm.driver.run_config_yaml import load_yaml_config
 from tests.unit.test_amip_production_prognostic_nc_deck import _cfg
 
 _AMIP = pathlib.Path(__file__).resolve().parents[2] / "config" / "amip"
@@ -20,6 +22,15 @@ _CAM6 = {
     "morrison_cirrus_mixed_phase_standin": "cam6_hetfrz", "morrison_ice_nuc_radius": 1.0e-6,
     "cam_dry_adjustment": True, "cam_dew_limiter": True,
 }
+
+
+def _launched(deck):
+    """The deck resolved as run_amip resolves it (grid lane settled); no launch paths."""
+    from scripts.run.run_amip import (
+        _postprocess_args, build_arg_parser, build_config_from_args)
+    p = build_arg_parser()
+    p.set_defaults(**load_yaml_config(str(deck), p))
+    return build_config_from_args(_postprocess_args(p.parse_args([]), p))
 
 
 def _errors(cfg):
@@ -45,6 +56,17 @@ def test_faithful_deck_selects_cam6_and_production_does_not():
 @pytest.mark.parametrize("deck", ["_cam6_control", "_cam6_faithful"])
 def test_cam6_decks_add_no_validation_error_to_production(deck):
     # a bare deck lacks the launch-time paths, so compare the complaints
-    prod = _errors(_cfg(_AMIP / "amip_production.yaml"))
-    new = [e for e in _errors(_cfg(_AMIP / f"amip_production{deck}.yaml")) if e not in prod]
+    prod = _errors(_launched(_AMIP / "amip_production.yaml"))
+    new = [e for e in _errors(_launched(_AMIP / f"amip_production{deck}.yaml")) if e not in prod]
     assert not new, new
+
+
+@pytest.mark.parametrize("row", [
+    {"cam_dry_adjustment": True}, {"cam_dew_limiter": True}, {"cam6_h2o_ch4ox_file": "/dummy.nc"}])
+def test_column_lane_options_are_refused_elsewhere(row):
+    cfg = ExperimentConfig()
+    assert not cfg.column_loop_lane
+    (name, _), = row.items()
+    want = f"{name} runs only on the MPAS column lane"
+    assert not any(want in e for e in _errors(cfg))
+    assert any(want in e for e in _errors(cfg._replace(**row)))

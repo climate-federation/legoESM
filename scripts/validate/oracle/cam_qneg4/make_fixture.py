@@ -26,10 +26,10 @@ def columns():
     r = np.array([np.nan, 0.1, 2.0, 10.0, 0.0, 0.0, 0.995, 1.003, 0.98, 3.0])
     qflx = np.where(np.isnan(r), 4e-5, r * limit)
     qflx[[4, 5]] = 0.0
-    lhflx = qflx * constants.L_v
+    lhflx = qflx * constants.L_v  # latent-ok: CAM6 qneg4 oracle constant
     shflx = np.linspace(-20.0, 60.0, q_bot.size)
     return dict(q_bot=q_bot, dp_bot=dp, qflx=qflx, lhflx=lhflx, shflx=shflx,
-                dt=DT, qmin=QMIN, g=constants.g, L_v=constants.L_v)
+                dt=DT, qmin=QMIN, g=constants.g, L_v=constants.L_v)  # latent-ok: CAM6 qneg4 oracle constant
 
 
 if __name__ == "__main__":
