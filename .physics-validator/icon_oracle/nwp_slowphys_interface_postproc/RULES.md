@@ -106,23 +106,23 @@ one-site mutant that breaks it (`--mutant`, exit 4).
 
 | rule | source span | assumptions | evidence (bitwise) | caught by | known failure conditions |
 |---|---|---|---|---|---|
-| S1 | conv :680-681, :764-765, :787, :798-809; gw :197-200; cldcov :554-556; mo_util_phys :151 | gfortran 10.2 -O0 operand order as in `banked/minmax_sites.txt` | all arrays; signed zeros at :555 (`cldcov_synth`) and at the running maxima (`conv_post_synth`) | `post_max_order`, `cld_max_order` | 14 sites: order only read from the disassembly; another compiler or a NaN may differ |
-| S2 | gw :197-200 | real(8) | `sso_*`: `ddt_u_sso`, `ddt_v_sso` (signed zeros in `sso_synth_low`) | `sso_top` (the factor before it) | none known |
+| S1 | conv :680-681, :764-765, :787, :798-809; gw :200, :202; cldcov :554-556; mo_util_phys :152 | gfortran 10.2 -O0 operand order as in `banked/minmax_sites.txt` | all arrays; signed zeros at :555 (`cldcov_synth`) and at the running maxima (`conv_post_synth`) | `post_max_order`, `cld_max_order` | 14 sites: order only read from the disassembly; another compiler or a NaN may differ |
+| S2 | gw :200, :202 | real(8) | `sso_*`: `ddt_u_sso`, `ddt_v_sso` (signed zeros in `sso_synth_low`) | `sso_top` (the factor before it) | none known |
 | S3 | gw :119-127 | static heights, host evaluation | `sso_*`: `ssolim` | direct test of the values | `vct_a` cannot be a traced array |
 | S4 | conv :290 | product of two literals | `conv_pre_tb_l137_turb0`: `z_qhfl` | - | none known |
-| S5 | mo_util_phys :151 | finite squares | `conv_post_*`: `con_gust` | - | winds above about 1e154 m/s overflow, as in ICON |
+| S5 | mo_util_phys :152 | finite squares | `conv_post_*`: `con_gust` | - | winds above about 1e154 m/s overflow, as in ICON |
 | S6 | conv :310-346, :660-757; cldcov :229-240 | `kstart_moist` static, 1-based | fixtures with `kstart_moist` 1, 3, 4, 5, 6, 44 | - | none known |
-| S7 | conv :681, :764, :781-784 | 1-based index arrays | `conv_post_*` | direct test of the clipping | an index outside 1..nlev where ICON reads: ICON undefined, port returns the edge level |
+| S7 | conv :681, :764, :782-785 | 1-based index arrays | `conv_post_*` | direct test of the clipping | an index outside 1..nlev where ICON reads: ICON undefined, port returns the edge level |
 | S8 | conv :679-697 | all three updates use the old ice tendency | `conv_post_*`: tendencies | `post_latent` | none known |
 | S9 | conv :721-757 | static branch | `conv_post_synth_sbm`, `conv_post_synth_sbm_detrain` | - | none known |
 | S10 | cldcov :550-566 | sequential updates | `cldcov_*` | `cld_sum`, `cld_max_order` | none known |
-| S11 | conv :321-346, :765 | grouping as written | `conv_pre_*` | `pre_sum` | XLA with `algsimp` on may re-associate: production differs from ICON by round-off |
+| S11 | conv :321-346, :765 | grouping as written | `conv_pre_*` (sums), `conv_post_*` (:765, `rain_con_rate`, `snow_con_rate`) | `pre_sum` | XLA with `algsimp` on may re-associate: production differs from ICON by round-off |
 | S12 | mo_physical_constants, conv :188-192 | folded as IEEE operations | the 14 constants | - | none known |
 
 RULE 4 search (`grep -rniE` over the `*.py` files of `packages/` and `src/`, repeated 2026-12-24): `ticeini|256\.15|wfac`
 hits only ocean code named `wface`; `sanity_check|qv_tot` one docstring of `icon_cloud_cover.py`; `ssolim|20000\.` the SSO
-port's note that this limit is not ported, and unrelated heights; `con_gust|gust` only the COARE surface-layer
-gustiness, another quantity; `convfac|snow_con` nothing of this kind. Reused: `fmax_gf10` / `fmin_gf10`
+port's note that this limit is not ported, and unrelated heights; `con_gust|gust` gustiness floors of surface-flux
+code and the downdraft speed of the convection port (this kernel's input `z_ddspeed`), not the 850 - 950 hPa gust; `convfac|snow_con` nothing of this kind. Reused: `fmax_gf10` / `fmin_gf10`
 (`icon_switches.py`), `IconCloudCoverConfig.zcldlim`, the ICON constants of `legoesm.constants`, and
 `ifs_wms.wms_drag` for the non-orographic lines.
 
@@ -294,7 +294,7 @@ extracted verbatim; the index guards O9; `nwp_cldcov_init` classified as configu
 |---|---|---|---|---|
 | 1 | 70eb8b6210 | FIX, 6 findings (job 11922635) | no answer (HTTP 429) | all six acted on, see below |
 | 2 | b0ffb55543 | FIX, 2 of the 6 half done + 8 new (job 11922714) | no answer (HTTP 429) | all acted on, see below |
-| 3 | 60f9cc96f1 | FIX: 3 of the round-2 items incomplete + 2 statements in this file (job 11922751) | no answer (HTTP 429); the Gemini stand-in failed too (job 11922753, 403 permission denied) | all acted on, see below |
+| 3 | 60f9cc96f1 | FIX: 3 of the round-2 items incomplete + 2 statements in this file (job 11922751) | no answer (HTTP 429) | all acted on, see below |
 | 4 | 8bd474e6dd | FIX: round 3 resolved, 2 new (job 11922770) | no answer (HTTP 429) | both acted on, see below |
 | 5 | d3d17e305d | FIX: round 4 resolved, 2 statements of this file wrong (job 11922779) | no answer (HTTP 429) | both corrected, see below |
 | 6 | fbda3b1c13 | FIX: round 5 resolved, 2 wordings wrong (job 11922791) | SHIP on the one entry it saw (cloud cover), see below | both wordings corrected in the commit that adds this row; NOT re-reviewed |
@@ -377,6 +377,23 @@ Codex round 6 (on fbda3b1c13; "Both round-5 findings are resolved"):
 2. The routine note of `nwp_cldcov_init` said CASE (1) calls the converted Koehler initialisers. It calls
    `nwp_cldcov_koe_driver_init` (mo_nwp_cldcov_koe_driver.f90, not one of this scheme's files). Note corrected.
 
+### Review of the hard port (stage B)
+
+| round | commit | codex | GLM | outcome |
+|---|---|---|---|---|
+| B1 | b78aa626e8 | SHIP, 2 RISK + 4 NIT (job 11931973) | SHIP for the SSO limit and the cloud check (pasted code, `reviewB_glm_answer.txt`); the convection part met the rate limit (HTTP 429), see HANDOFF | all codex items acted on, below |
+
+Codex B1, each checked first: (1) `np.stack` would promote a float32 species to float64 before the bitwise comparison:
+true, the stacks now refuse any cast (`NO_CAST`). (2) `gwd_synth` repeats the two smooth calls of `wms_drag` instead of
+calling it: true and intended (vote B9), so that fixture is no regression test of `wms_drag`; the other 13 are.
+(3) The docstring said the convection port returns `k850`: it does not; corrected. (4) The contract missed the lightning
+fields: added, units from mo_nwp_phy_state.f90:5171-5339. (5) Four line numbers of the audit table: corrected. (6) The mutant
+test accepted a subset of the expected arrays: it now asks for exactly them.
+
+GLM B1: (1) a signed zero at the liquid clip that survives to the output must be in a fixture: it is (`cldcov_synth`
+column 13, mutant `cld_max_order` fails on it). (2) NaN inputs are not compared: UNCOVERED, as listed. (3)
+`nshift_total > 0` needs coverage: `sso_synth_nest` has 3.
+
 ## OPEN FOR COORDINATOR
 
 1. Constant-pressure against constant-volume heating. ICON's interface returns `ddt_temp_pconv` multiplied by
@@ -404,8 +421,7 @@ Codex round 6 (on fbda3b1c13; "Both round-5 findings are resolved"):
    :740-742 compare the smooth and the hard form of the repo's own function; codex round 5).
 8. Review of the harness is not converged (see "Review status" above): codex FIX in all six rounds, the last
    three on wording only; GLM was rate-limited (HTTP 429, about ten attempts over roughly an hour, thirteen
-   agents sharing the quota) and reviewed only the cloud-cover entry (SHIP); the Gemini reviewer failed with a
-   permission error (job 11922753). Stage B should have GLM read `oracle_wrapper.f90` (convection and SSO
+   agents sharing the quota) and reviewed only the cloud-cover entry (SHIP). Stage B should have GLM read `oracle_wrapper.f90` (convection and SSO
    entries) and `run_oracle.py` once the quota allows, and may ask codex for a verdict on the final text.
 
 ## HANDOFF

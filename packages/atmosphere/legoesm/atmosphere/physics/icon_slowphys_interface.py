@@ -19,7 +19,8 @@ schemes themselves (``cumastrn``, ``sso``, the cloud-cover schemes) are plain in
 
 Arrays are ``[ncol, nlev]`` with level 0 at the model top; ``w`` has ``nlev + 1`` half
 levels.  ``kstart_moist`` and the level-index arrays ``mtop_con``, ``k850``, ``k950``
-are 1-based, as in ICON and as the repository's ICON convection port returns them.
+are 1-based, as in ICON (the repository's ICON convection port also counts from 1; it
+does not return ``k850``, which ICON sets in mo_nwp_phy_init.f90:1368-1387).
 Tracer tendencies of convection (``ddt_q*``) are density-weighted [kg m-3 s-1], as
 ``cumastrn`` returns them (``ptenrhoq`` ...).  Temperature tendencies leave
 :func:`icon_conv_temperature_tendency` at CONSTANT VOLUME (factor cpd/cvd), ICON's
@@ -78,6 +79,7 @@ __physics_contract__ = {
         "ddt_qs": "kg/m3/s", "mtop_con": "1-based level", "k850": "1-based level",
         "k950": "1-based level", "ktype": "1 (ICON convection type)", "t_2m": "K",
         "rain_sfc": "kg/m2/s", "snow_sfc": "kg/m2/s", "z_ddspeed": "m/s",
+        "lpi_con": "J/kg", "mlpi_con": "J/kg", "lfd_con": "1/km2/day (all three with their running maxima)",
         "ddt_u_sso": "m/s2", "ddt_v_sso": "m/s2", "vct_a": "m (nominal half-level heights)",
         "clc": "1", "qc_tot": "kg/kg", "qi_tot": "kg/kg",
     },
@@ -86,7 +88,8 @@ __physics_contract__ = {
         "z_qhfl": "kg/m2/s", "z_shfl": "W/m2", "ddt_temp_pconv": "K/s (constant volume)",
         "ddt_qv": "kg/m3/s", "ddt_qc": "kg/m3/s", "ddt_qi": "kg/m3/s", "ddt_qr": "kg/m3/s",
         "ddt_qs": "kg/m3/s", "rain_con_rate": "kg/m2/s", "snow_con_rate": "kg/m2/s",
-        "con_gust": "m/s", "ssolim": "m/s2", "ddt_u_sso": "m/s2", "ddt_v_sso": "m/s2",
+        "con_gust": "m/s", "lpi_con_max": "J/kg", "mlpi_con_max": "J/kg", "lfd_con_max": "1/km2/day",
+        "ssolim": "m/s2", "ddt_u_sso": "m/s2", "ddt_v_sso": "m/s2",
         "clc": "1", "qv_tot": "kg/kg", "qc_tot": "kg/kg", "qi_tot": "kg/kg",
     },
     "sign_convention": (

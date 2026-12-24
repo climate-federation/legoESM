@@ -45,6 +45,7 @@ BANKS = HERE.parents[1]
 MISMATCH_EXIT = 4
 ENTRIES = ("conv_pre", "conv_post", "sso", "gwd", "cldcov")
 QV, QC, QI, QR, QS = range(5)     # tracer slots of the bank (../stubs.f90: iqv..iqs = 1..5)
+NO_CAST = dict(dtype=np.float64, casting="no")   # stacking must not hide a float32 species
 
 # The oracle's constants (meta.json "constants") and where the port holds them.
 CONSTANTS = {"grav": sp._GRAV, "alf": sp._ALF, "alv": sp._ALV, "als": sp._ALS, "cvd": sp._CVD,
@@ -150,7 +151,7 @@ def run_conv_post(z, m, mutant):
     names = ("ddt_temp_pconv", "ddt_tracer_pconv", "lpi_con_max", "mlpi_con_max", "lfd_con_max",
              "rain_con_rate", "snow_con_rate", "con_gust")
     port = dict(out._asdict(), ddt_tracer_pconv=np.stack(
-        [out.ddt_qv, out.ddt_qc, out.ddt_qi, out.ddt_qr, out.ddt_qs], axis=2))
+        [out.ddt_qv, out.ddt_qc, out.ddt_qi, out.ddt_qr, out.ddt_qs], axis=2, **NO_CAST))
     return {q: port[q] for q in names}, {q: z[f"out_{q}"] for q in names}, {}
 
 
@@ -189,7 +190,7 @@ def run_cldcov(z, m, mutant):
     tr, tot = z["in_tracer"], z["in_tot_cld"]
     f = jax.jit(partial(sp.icon_cldcov_interface_post, kstart_moist=m["kstart_moist"]))
     out = f(tr[:, :, QV], tr[:, :, QC], tr[:, :, QI], z["in_clc"], tot[:, :, 1], tot[:, :, 2])
-    port = {"clc": out.clc, "tot_cld": np.stack([out.qv_tot, out.qc_tot, out.qi_tot], axis=2)}
+    port = {"clc": out.clc, "tot_cld": np.stack([out.qv_tot, out.qc_tot, out.qi_tot], axis=2, **NO_CAST)}
     return port, {"clc": z["out_clc"], "tot_cld": z["out_tot_cld"]}, {}
 
 

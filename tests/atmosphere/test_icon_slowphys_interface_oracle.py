@@ -32,13 +32,13 @@ _spec = importlib.util.spec_from_file_location("slowphys_compare_port", PV / "po
 cp = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(cp)
 
-# mutant: the banked arrays that must differ (the control is caught by the arrays it touches, no other)
+# mutant: exactly the banked arrays that differ (job 11931945)
 MUTANT_HITS = {
     "pre_sum": {"z_dtdt", "z_dtdt_sv"},
     "post_latent": {"ddt_temp_pconv"},
     "post_max_order": {"lpi_con_max"},
     "sso_top": {"ddt_u_sso", "ddt_v_sso"},
-    "cld_sum": {"tot_cld", "clc"},
+    "cld_sum": {"tot_cld"},
     "cld_max_order": {"tot_cld"},
     "gwd_factor": {"ddt_u_gwd", "ddt_v_gwd"},
 }
@@ -59,11 +59,11 @@ def test_hard_form_is_bitwise_with_the_oracle():
 
 @pytest.mark.parametrize("mutant", sorted(cp.MUTANTS))
 def test_mutant_controls_fail(mutant):
-    """Exit 4 (difference found; a crash exits otherwise) on exactly the arrays the change can reach."""
+    """Exit 4 (difference found; a crash exits otherwise) and exactly the expected arrays differ."""
     r = _port("--mutant", mutant)
     assert r.returncode == cp.MISMATCH_EXIT, r.stdout[-2000:] + r.stderr[-2000:]
     hit = {ln.split()[1].rstrip(":") for ln in r.stdout.splitlines() if "NOT bitwise" in ln}
-    assert hit and hit <= MUTANT_HITS[mutant], hit
+    assert hit == MUTANT_HITS[mutant]
 
 
 def test_every_oracle_entry_has_a_mutant():
