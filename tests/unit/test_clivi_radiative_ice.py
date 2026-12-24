@@ -22,6 +22,11 @@ def _cfg(**kw):
           cloud_cam6_snow_in_rad=True), True),
     (dict(radiation="rrtmg", cloud_scheme="cam6_clubb",
           cloud_cam6_snow_in_rad=True), True),
+    # P3's q_s is rime mass, already inside q_i
+    (dict(radiation="ecrad_ifs", microphysics="p3"), False),
+    (dict(radiation="rrtmgp", cloud_scheme="cam6_clubb",
+          cloud_cam6_snow_in_rad=True, microphysics="p3"), False),
+    (dict(radiation="ecrad_ifs", microphysics="ifs_cloudsc"), True),
     (dict(radiation="rrtmgp", cloud_scheme="cam6_clubb"), False),
     (dict(radiation="rrtmgp", cloud_scheme="sundqvist",
           cloud_cam6_snow_in_rad=True), False),
@@ -137,11 +142,14 @@ def test_mpas_snow_counts_when_radiation_reads_it(cfg_kw):
         np.testing.assert_array_equal(a, b)
 
 
-def test_mpas_snow_is_left_out_when_radiation_ignores_it():
+@pytest.mark.parametrize("cfg_kw", [
+    dict(radiation="rrtmgp", cloud_scheme="cam6_clubb",
+         cloud_cam6_snow_in_rad=False),
+    dict(radiation="ecrad_ifs", microphysics="p3"),    # q_s = rime, inside q_i
+])
+def test_mpas_snow_is_left_out_when_ignored_or_already_in_q_i(cfg_kw):
     import numpy as np
 
-    cfg_kw = dict(radiation="rrtmgp", cloud_scheme="cam6_clubb",
-                  cloud_cam6_snow_in_rad=False)
     for a, b in zip(_mpas_paths(cfg_kw), _mpas_paths(cfg_kw, q_s=5.0e-4, q_g=2.0e-4)):
         np.testing.assert_array_equal(a, b)
 

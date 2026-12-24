@@ -610,7 +610,12 @@ def trace_windows(spec: str | None, rank: str, n_windows: str | None = None,
 
 def snow_in_radiation(cfg) -> bool:
     """True when the run's radiation reads the snow tracer: ecRad (snow joins
-    the ice) or CAM6 snow in RRTMGP.  CMIP6 then counts snow in clivi/clwvi."""
+    the ice) or CAM6 snow in RRTMGP.  CMIP6 then counts snow in clivi/clwvi.
+    False where the scheme's q_s is not condensate mass: P3's is rime, already
+    in q_i."""
+    from legoesm.atmosphere.physics.microphysics.config import condensate_mass_species
+    if "q_s" not in condensate_mass_species(getattr(cfg, "microphysics", "none")):
+        return False
     radiation = getattr(cfg, "radiation", "none")
     return radiation == "ecrad_ifs" or (
         radiation in ("rrtmg", "rrtmgp")
