@@ -2,10 +2,10 @@
 
 Reference: ICON release-2026.10 at `7de853356c97db40d9f57105c58e72c3bf822cb0`, files
 `src/atm_phy_schemes/mo_o3_util.f90` (1809 lines), `mo_o3_gems_data.f90`, `mo_o3_macc_data.f90`.
-State of this file: **stages A to C are done** (compiled oracle and fixtures; JAX port
+State of this file: stages A to C are done (compiled oracle and fixtures; JAX port
 `packages/atmosphere/legoesm/atmosphere/physics/radiation/ozone_icon_nwp.py`, hard form bitwise equal to ICON;
-smooth differentiable default with recorded gaps and gradient tests). Stage D (final review, pull
-request) follows. Read `## HANDOFF` at the end first.
+smooth differentiable default with recorded gaps and gradient tests), stage D (final review, pull
+request) is recorded at the end of the review record. Read `## HANDOFF` at the end first.
 
 What the scheme does: it gives radiation the ozone mass mixing ratio [kg/kg] on model levels.
 `calc_o3_gems` takes monthly zonal-mean ozone tables (GEMS and MACC, 64 latitudes x 91 pressure
@@ -23,7 +23,7 @@ to the climatology's column integral; the two integrals do not end at the same l
 | `o3_timeint` | 258 | ported: `o3_timeint` |
 | `o3_pl2ml` | 294 | ported: `o3_pl2ml` |
 | `o3_zl2ml` | 523 | not applicable - no caller in ICON 2026.10 (`mo_nwp_phy_init.f90:63,1205`, USE and CALL commented out) |
-| `calc_o3_clim` | 576 | not applicable - deprecated GME T5 climatology. PROVISIONAL, see OPEN FOR COORDINATOR O1 |
+| `calc_o3_clim` | 576 | not applicable - deprecated GME T5 climatology (vote V36, O1) |
 | `o3_par_t5` | 756 | same (called only by `calc_o3_clim`) |
 | `legtri_vec` | 974 | same (called only by `calc_o3_clim`) |
 | `calc_o3_gems` | 1097 | ported: `calc_o3_gems` with the host-side `climatology_ozone_table`, `climatology_ozone_columns` |
@@ -117,8 +117,8 @@ their bitwise comparison needs IEEE add, multiply and divide only.
 Traps recorded for stage B (RULE 6 list):
 
 Repeated here so that the decision stands next to the trap: U1 -> NaN in the layers that touch such an
-interface (V18); U2 -> `dtdz(nlev) = dtdz(nlev-1)` (V20); U3 -> NaN in the column (V19); U4 ->
-`ValueError` (V24).
+interface (V18); U2 -> `dtdz(nlev) = dtdz(nlev-1)` (V20); U3 -> NaN in exactly the columns ICON aborts in
+(V19, V38); U4 -> `ValueError` (V24).
 
 - **U1, measured.** An interface pressure above 110000 Pa sets `l_found` but leaves `zviozo`
   unassigned (:1613-1615); a pressure of exactly 110000 Pa matches neither branch (:1597-1598,
@@ -145,9 +145,10 @@ interface (V18); U2 -> `dtdz(nlev) = dtdz(nlev-1)` (V20); U3 -> NaN in the colum
 
 ## Audit records of the port (stage B)
 
-Decisive run: job 11932947 (`port/compare_port.py`, x64, `--xla_cpu_max_isa=SSE4_2
+Decisive run: job 11933383 (`port/compare_port.py`, x64, `--xla_cpu_max_isa=SSE4_2
 --xla_disable_hlo_passes=algsimp`, glibc sin/cos/pow in the static set-up): every compared array of
-the eight fixture files is equal to the compiled ICON output bit for bit. "Mutant" names the planted
+the eight fixture files (343) is equal to the compiled ICON output bit for bit, and the ozone of the two
+cases ICON aborts in is what ICON's search says (below). "Mutant" names the planted
 one-site fault of `compare_port.py --mutants` that breaks the rule and is rejected in the same job.
 
 | Rule | Source span | Port | Evidence | Assumptions and known failure conditions |
@@ -166,10 +167,17 @@ one-site fault of `compare_port.py --mutants` that breaks the rule and is reject
 
 - Without the exact XLA flags the port differs from ICON by round-off only: at most 2.1e-19 kg/kg on
   fields of 1.8e-5 kg/kg (job 11932097, third part).
-- In the two cases ICON aborts in there is no ICON ozone. ICON's search, written out loop by loop in
-  `compare_port.py::icon_search`, says what is expected: the port returns NaN in exactly the columns
-  with a tropopause and no 100 hPa level (4 of 8) and the banked uncoupled ozone in the columns without
-  a tropopause; two columns have both and are only required to be finite.
+- In the two cases ICON aborts in there is no ICON ozone; they are counted apart from the 343 arrays. ICON's
+  search, written out loop by loop in `compare_port.py::icon_search`, says what is expected: the port
+  returns NaN in exactly the columns with a tropopause and no 100 hPa level (4 of 8) and the banked
+  uncoupled ozone in the columns without a tropopause; two columns have both, have no reference and are
+  not compared there.
+- Beyond the bank, `port/random_columns.py` (job 11933318, same flags) compares the port with the compiled
+  library of the oracle job on seeded random columns of 50 levels, with levels crowded within 1.5 % of 100, 225
+  and 375 hPa, pairs of levels 125 hPa apart and one lapse rate in six within 2 % of -2 K/km: 5 option sets x 400
+  columns, `400/400 columns bitwise` each (the coupling acts in 187 to 204 of the 400). Then 400 columns whose
+  second level lies below the 100 hPa surface, handed to ICON one at a time: ICON aborts in 231; the port is
+  NaN in those and bitwise equal in the others, for both variants, at the hard limit and at the default widths.
 - The two set-up cases with `irad_o3` 0 and 5 have no table climatology; the port refuses them (V24).
 
 ## Smooth default (stage C, CLAUDE.md RULE 5)
@@ -181,10 +189,12 @@ step (`core/smooth.py::step_rel`): 0 on the hard form's false side and at the ti
 `w(k) = c(k) * prod over the levels below of (1 - c(j))`, with `c` the product of its steps, and the
 column is the `w`-weighted mean of the coupled profiles and the unchanged one. So the smooth coupling
 is a convex combination of the column's own ozone values: it creates no new extremum and no negative
-ozone (`test_smooth_coupling_is_a_convex_combination`). It does not conserve the ozone column, and neither does ICON's.
+ozone (`test_smooth_coupling_is_a_convex_combination`, `test_smooth_coupling_of_random_columns`; the
+uncoupled ozone itself is positive for every table, `test_ozone_is_positive_for_every_table`). It does not
+conserve the ozone column, and neither does ICON's.
 
 Gap = max over levels |smooth - hard| / max over levels |hard| of the column, every switch of the field
-at its default, job 11932948; `gems_bands` has one column per switch with its argument at mid-band.
+at its default, job 11933382; `gems_bands` has one column per switch with its argument at mid-band.
 
 | Switch | ICON | smooth form | width field | gap in its band column (variant 1, 2) |
 |---|---|---|---|---|
@@ -198,15 +208,18 @@ at its default, job 11932948; `gems_bands` has one column per switch with its ar
 | sharpness start | :1708 `MAX(0, tpshp-2.5e-3)` | `positive_part_rel` | positive part | 4.2e-5, 3.0e-5 |
 | sharpness end | :1708 `MIN(1, 200*(..))` | `min_rel` | limiter | 1.5e-4, 1.5e-4 |
 | level of 375 hPa and end of the changed range | :1686 | difference of steps | comparison | 1.8e-4, 1.8e-4 |
-| level of 100 hPa: start of the range, weight `wfac2` of variant 2 (V32) | :1718 | difference of steps; each bracket weight bounded by 1 with `min_rel` | comparison, limiter | 5.2e-4, 7.9e-3 |
+| level of 100 hPa: start of the range, weight `wfac2` of variant 2 (V32) | :1718 | difference of steps | comparison | 5.2e-4, 7.9e-3 |
+| bound of that weight, needed by the smooth form only (V39) | none: the weight is at most 1 at :1719-1720 | `min_rel(1, .)` | limiter | 0, 1.3e-5 |
 | 100 hPa value or shifted level | :1742, :1766 `pres < 22500` | step | comparison | 4.9e-3, 1.3e-3; 0, 9.0e-3 when it is the tropopause |
 | source level 125 hPa higher up | :1749-1750, :1772-1773 | difference of steps | comparison | 2.5e-3, 0; 3.4e-4, 2.6e-3 from the tropopause |
 | depth of the changed layer, variant 2 | :1782 `<= o3_shift` | 1 - step | comparison | -, 9.3e-4 |
 
 Largest recorded gap per field over all fixtures: comparison 4.3e-2 (band column `wmo_depth`), limiter
-3.3e-4 (`gems_columns/d10_79_2_1` column 37), positive part 4.2e-5 (band column `sharpness_start`). In the
-50 + 6 ordinary columns, 14 columns fall into a comparison band by chance, with a gap of at most 7.8e-3,
-and none into the positive-part band. Invariants: none of the scheme's own is broken (ICON conserves no
+3.3e-4 (`gems_columns/d10_79_2_1` column 37), positive part 4.2e-5 (band column `sharpness_start`). Of the
+50 + 6 ordinary columns, 15 fall into a comparison band by chance in some case, with a gap of at most 7.8e-3,
+and none into the positive-part band. In the 2000 random columns above, which have many levels and lapse
+rates inside the bands at once, the largest change is 2.1e-1 of the column maximum (variant 1; 1.3e-1 in
+variant 2, job 11933318). Invariants: none of the scheme's own is broken (ICON conserves no
 column here; positivity holds).
 
 Kept exact, with the reason:
@@ -217,10 +230,11 @@ Kept exact, with the reason:
   levels), all of `o3_pl2ml`. The value is continuous there, only its slope jumps; the gradient is the
   exact one-sided slope (vote V28, two to one; codex wanted these kinks smoothed as well). Tested
   between knots against finite differences and at a knot against the one-sided difference.
-- The NaN rules U1 and U3. With smoothing the column is NaN as soon as the summed tropopause weight is
-  above 0 (V34).
+- The NaN rules U1 and U3. In a column whose second level is not above the 100 hPa surface the port does
+  what ICON does, at any width: NaN if ICON's own (hard) search finds a tropopause, the uncoupled ozone if
+  not (V38). So ozone jumps when a model top crosses 100 hPa, where ICON's run ends.
 
-## Fixtures (votes V8-V11, V31; `fixtures.py`, all synthetic and deterministic, no random numbers)
+## Fixtures (votes V8-V11, V31, V39; `fixtures.py`, all synthetic and deterministic, no random numbers)
 
 Banked under `banked/`, written by jobs 11922663, 11922787 (table grid) and 11922871 (near top) and
 reproduced bitwise by job 11922872. Oracle
@@ -231,13 +245,13 @@ outputs are the arrays `out_*` with the case as leading axis; inputs carry their
 | `gems_table_grid.npz` | `calc_o3_gems` on the climatology's own grid (64 table latitudes + both poles, interfaces on the climatology half levels 0..90), reference heights above every tuning band so that ICON's set-up returns `fac_ozone = 0`, tropopause coupling off: isolates month selection, table preparation, latitude interpolation | 17 x 66 x 90 | 745,822 |
 | `gems_columns.npz` | `calc_o3_gems` on 50 hydrostatic columns (top 75 km, heights `75000*(k/90)**2`, 10 tropopause shapes, surface pressure 420..1085 hPa, latitudes on and next to 0, 20, 25, 30, 45, 60, 90 deg): 11 dates, `irad_o3` 7/9/79/97/10, `itune_o3` 0..4, `icpl_o3_tp` 0/1/2, one `l_scm_mode` case | 31 x 50 x 90 | 1,137,586 |
 | `gems_near_top.npz` | model top 14 km above 3 km high ground: the 2 km WMO check runs out of levels (level 2, where it stops, is less than 2 km above the tropopause level); a column without tropopause; one case on 30 February of mtime's 360-day calendar (`case_calendar` = 3) | 4 x 6 x 40 | 16,192 |
-| `gems_bands.npz` | one column per switch of the coupling at 50 deg N, its argument in the middle of the port's default smoothing band (pressures scaled as a whole, or one temperature / one full-level pressure set); both coupling variants | 2 x 15 x 90 | 39,100 |
+| `gems_bands.npz` | one column per switch of the coupling at 50 deg N, its argument in the middle of the port's default smoothing band (pressures scaled as a whole, or one temperature / one full-level pressure set); both coupling variants | 2 x 16 x 90 | 41,928 |
 | `gems_low_top.npz` | model top below 100 hPa: `finish` count 0 without coupling, 1 with `icpl_o3_tp` 1 and 2 | 3 x 8 x 40 | 16,532 |
 | `tune_setup.npz` | the tuning set-up alone, mid-level heights on every multiple of 500 m, latitudes on and one ulp beside 30 and 45 deg | 14 x 49 latitudes x 72 levels | 3,022 |
 | `pl2ml.npz` | `o3_pl2ml`: the 50 columns against a 40-level and a short 25-level climatology grid, model levels exactly on climatology levels, one case with `opt_o3_initval` and `jcs = 2, jce = ncol-1` | 3 x 50 x 90 | 185,568 |
 | `timeint.npz` | `o3_timeint` and ICON's time weights for 34 dates over the proleptic Gregorian, 365-day and 360-day calendars | 34 dates x 5 columns x 40 levels | 73,217 |
 
-Total banked: 2,217,039 bytes of fixtures plus the 1,046,494-byte table file. The 11 Gregorian
+Total banked: 2,219,867 bytes of fixtures plus the 1,046,494-byte table file. The 11 Gregorian
 dates reach every branch of the month selection (before mid-January, exactly on the January and
 July knots, 29 February, the months that switch each `MERGE` term, after mid-December,
 31 December 23:59). `calc_o3_gems` reads only day, month, hour and minute, so the calendar enters
@@ -257,8 +271,12 @@ All job logs are in `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/nwp_o
   `RESULT tables committed vs extracted: BITWISE (5 arrays + sidecar)`.
 - The family `gems_bands` was added on 2026-12-24 and the whole job rerun: job 11932216 on commit
   `4d7b37f852` ends with `O3_ORACLE_JOB_DONE`, the same coverage reports and
-  `RESULT compare BITWISE (8 files)` four times; `banked/manifest.txt` is from that job. The guard build
+  `RESULT compare BITWISE (8 files)` four times. The guard build
   had rejected a first version of the family (job 11932184): one column had a surface above 1100 hPa.
+- In stage D the family got a 16th column (`weight_100`); the other 15 are unchanged bit for bit. Job 11933317
+  wrote it (and failed the bank gate, as it must when the bank is older); job 11933381 on commit `1ead94fa70`
+  ends with `O3_ORACLE_JOB_DONE`, `RESULT compare BITWISE (8 files)` four times and the same coverage reports.
+  `banked/manifest.txt` is from job 11933317. Execution counts quoted below are those of job 11922872.
 - Fixtures written by the oracle build: `RESULT fixtures 7 families written to .../fix_oracle`;
   `gems_columns` finish counts `[0]`, `gems_near_top` `[0]`, `gems_low_top` `[0, 1]`.
 - Controls: `RESULT compare BITWISE (7 files)` four times (oracle against r8, guard, cov, and
@@ -406,7 +424,19 @@ uncoupled profile with the remaining weight): that is how it is written. codex n
 and that the formula put to the vote could exceed 1; bounded as described in the review record.
 GLM on V35: a NaN guard would be possible under `jit`; the vote stays with the documented precondition.
 
-Choices of stage A: V1-V14 VOTED. Choices of stages B and C: V15-V35 VOTED. UNASKED: none.
+### Stage D (2026-12-24)
+
+Prompts and answers: `review_D1_prompt.md`, `review_D1_codex.out` (job 11933241), `review_D2_*`, and GLM's
+request `reviewD_1`.
+
+| Vote | Decision taken | Claude | GLM | codex |
+|---|---|---|---|---|
+| V36 | The deprecated GME climatology stays "not applicable - deprecated", named in the pull request's known limits (not: port it now) | A | pending | A |
+| V37 | The random columns are a seeded generator in `port/random_columns.py`, not a ninth banked family | A | pending | A |
+| V38 | Column without a 100 hPa level: NaN exactly where ICON's own search aborts, else ICON's uncoupled ozone, at any width (replaces V34, which gave NaN for any partial weight) | A | pending | pending |
+| V39 | The bound of the 100 hPa weight gets its own compiled-oracle column (`weight_100`), gap and gradient check; aborted cases counted apart from the bitwise arrays | A | pending | pending |
+
+Choices of stage A: V1-V14 VOTED. Choices of stages B and C: V15-V35 VOTED. Stage D: V36-V39 VOTED. UNASKED: none.
 
 ## Review record
 
@@ -519,13 +549,29 @@ the port pasted (`glm_B_hard2.txt` in the log directory), waits in the shared qu
 `icon_port_jobs/glm/q/nwp_ozone_gems_macc_climatology_reviewB_1`; its answer appears there with the ending
 `.answer`. Until it is read, GLM has NOT reviewed the port.
 
+### Stage D, round 1 (commit `46ddb3b114`): codex FIX
+
+codex (job 11933241) starts with the fix of finding 6: "For finite, defined physical columns, the fix holds in
+exact arithmetic"; no sign, unit, index, MIN/MAX or summation defect; votes V36 A, V37 A. Five points, all
+right, all closed in `0e00517624` and the commits after it:
+
+1. The smooth default returned NaN where ICON returns finite ozone: a column without a 100 hPa level whose only
+   candidate ICON's 2 km check rejects by less than the smoothing band. Fixed (V38); its column is the test
+   `test_rejected_tropopause_without_a_100_hpa_level_leaves_ozone_alone`, and 400 random columns of this
+   kind agree with ICON one by one (job 11933318).
+2. The bound of the 100 hPa weight had no gap and gradient check of its own. Fixed: band column `weight_100`.
+3. The bitwise count included the two aborted cases, in which two columns were compared with themselves. Fixed:
+   343 arrays, and the aborted cases apart, without those columns.
+4. The largest smooth change was quoted from the bank only. The random columns' 2.1e-1 now stands next to it.
+5. Two tests claimed more than they checked (`irad_o3 = 10` and the last thin layer missing; NaN columns not
+   compared with an exact set). Fixed.
+
 ## OPEN FOR COORDINATOR
 
 - **O1 GME arm.** `calc_o3_clim`, `o3_par_t5`, `legtri_vec` and the CASE(6) arithmetic of
-  `o3_interface` (about 550 lines) are marked "not applicable - deprecated" on the scout's
-  recommendation: `irad_o3 = 6` aborts in `mo_nml_crosscheck.f90:496-502` unless ICON is built
-  with `-D__DEPRECATED`. Leaving out part of a scheme is your decision. If it is to be converted:
-  the routines are already inside `liboracle.so` (whole-file build with the real mtime); it needs
+  `o3_interface` (about 550 lines) are "not applicable - deprecated" (vote V36): `irad_o3 = 6` aborts in
+  `mo_nml_crosscheck.f90:496-502` unless ICON is built with `-D__DEPRECATED`, and ecRad refuses it. If it is ever
+  wanted: the routines are already inside `liboracle.so` (whole-file build with the real mtime); it needs
   wrapper entry points and fixtures, and `calc_o3_clim` keeps a SAVEd day counter per domain.
 - **O2 tuning set-up.** Done in stage B (V16). Background: `fac_ozone`, `shapefunc_ozone`, `ozone_maxinc` and the `itune_o3` reset
   are computed in `mo_atm_phy_nwp_config.f90:588-699`, a file of no scope-2 group. Without them
@@ -538,7 +584,7 @@ the port pasted (`glm_B_hard2.txt` in the log directory), waits in the shared qu
   repository helper implements ICON's rule. The oracle banks the weights for 34 dates.
 - **O4 abort and undefined inputs.** ICON aborts when the model top is below 100 hPa and a
   tropopause is found (U3) and returns undefined ozone for interface pressures at or above
-  1100 hPa (U1). The port returns NaN there (V18, V19). A case with a surface pressure of 1100 hPa or more would
+  1100 hPa (U1). The port returns NaN there (V18, V19, V38). A case with a surface pressure of 1100 hPa or more would
   therefore get NaN ozone in its lowest layers: to be decided when the scheme is wired.
 - **O5 for information.** The oracle build needs clones of three ICON submodules that the ICON
   tree does not check out (mtime, iconmath, fortran-support) under `_icon2_build/<key>/ext/`; the
@@ -547,36 +593,31 @@ the port pasted (`glm_B_hard2.txt` in the log directory), waits in the shared qu
 
 ## HANDOFF
 
-- Branch `feat/icon2-nwp_ozone_gems_macc_climatology`. Stages A, B and C are complete; stage D (final
-  review by codex and GLM, pull request) is next. The code of the evidence below is commit `2a14ea94f2`;
-  later commits change records only.
+- Branch `feat/icon2-nwp_ozone_gems_macc_climatology`. Stages A, B and C are complete; stage D (final review by
+  codex and GLM, pull request) is running: see "Stage D" in the review record. The verdicts and the reviewed
+  commit are in `verdicts.txt` in the log directory.
 - Files: port `packages/atmosphere/legoesm/atmosphere/physics/radiation/ozone_icon_nwp.py`; scripts
-  `port/compare_port.py`, `port/smooth_gaps.py` in this directory; tests
+  `port/compare_port.py`, `port/smooth_gaps.py`, `port/random_columns.py` in this directory; tests
   `tests/atmosphere/test_icon_nwp_ozone_oracle.py` with `tests/atmosphere/icon_nwp_ozone_smooth_gaps.json`; one
   line in `param_collector.SPEC_MODULES`; `docs/icon_port/schemes/nwp_ozone_gems_macc_climatology.json`.
 - Proof (logs in the log directory):
-  - compiled ICON: job 11932216, `RESULT compare BITWISE (8 files)` four times (r8, guard, cov, banked),
+  - compiled ICON: job 11933381, `RESULT compare BITWISE (8 files)` four times (r8, guard, cov, banked),
     `RESULT probe guard build VALIDATED`, `O3_ORACLE_JOB_DONE`;
-  - port: job 11932947, `RESULT hard port: 345/345 arrays bitwise`, `RESULT mutants: 11/11 rejected`;
-  - gap table: job 11932948;
-  - tests on `2a14ea94f2`: job 11932995, `48 passed`;
-  - the tests can fail: job 11932994, one planted fault per test in a throwaway tree, all 14 tests fail as
-    they must (`test_mutants.py` in the log directory). Not shown this way: jit equal to eager, and the
-    range check `test_coupled_ozone_stays_within_the_uncoupled_column`;
-  - rule checks on `2a14ea94f2`: jobs 11932996 (`872 passed`), 11932997 (`7314 passed, 2 skipped`), 11932998
-    (`4 failed, 7371 passed`). The 4 failures are on the branch's base `5aee8e3658` as well (job 11932636,
-    `4 failed, 61 passed`): `test_no_formula_reimpl[exner_potential_temperature]` and three tests of
-    `test_param_collector.py` about other modules.
+  - port: job 11933383, `RESULT hard port: 343/343 arrays bitwise, 2/2 aborted cases as expected`,
+    `RESULT mutants: 11/11 rejected`;
+  - random columns against the compiled library: job 11933318, `RESULT random columns: BITWISE`;
+  - gap table: job 11933382;
+  - the tests can fail: one planted fault per test in a throwaway tree, jobs 11932994 (14 faults) and 11933217
+    (5 faults, among them jit against eager and the range check
+    `test_coupled_ozone_stays_within_the_uncoupled_column`), `RESULT mutants surviving: none` in both;
+  - tests and rule checks on the reviewed commit: listed in the pull request.
+- The 4 failures of the rule checks are on the branch's base `5aee8e3658` as well (job 11932636,
+  `4 failed, 61 passed`): `test_no_formula_reimpl[exner_potential_temperature]` and three tests of
+  `test_param_collector.py` about other modules.
 - To rerun: `sub.sh <tag> "<command>"` in the log directory runs a command on the job tree's commit;
   `push.sh "<message>" <paths>` commits, pushes and moves the job tree. The oracle:
   `sbatch --export=ALL,WT=<job tree>,EXPECT_SHA=<sha> -o <log> scripts/cluster/icon_physics/build_run_o3_gems_oracle.sbatch`.
   A change of the smooth form or a width needs a new gap table:
   `python port/smooth_gaps.py banked OUT.json` under the exact XLA flags, copied over the JSON file.
-- MISSING: GLM's check of the hard port. The request holds the module as of `a84366d72e`, which is the
-  module at the head; stage D reads the answer in
-  `icon_port_jobs/glm/q/nwp_ozone_gems_macc_climatology_reviewB_1.answer`, copies it into the log directory and
-  records it in the review record. codex has checked the hard port (its findings are closed) and named
-  finding 6 on the smooth form; it has not seen the fix of finding 6.
 - Nothing is wired: no lane, driver, flag or default selects this module.
-- OPEN FOR COORDINATOR: O1 (GME arm, provisional "not applicable"), O4 (NaN at 1100 hPa and above), O5; O2 and
-  O3 are done.
+- OPEN FOR COORDINATOR: O4 (NaN at 1100 hPa and above), O5; O1 is decided by vote V36, O2 and O3 are done.

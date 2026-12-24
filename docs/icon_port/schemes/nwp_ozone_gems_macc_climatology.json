@@ -50,7 +50,7 @@
    "oracle_match": false,
    "differentiable": false,
    "tested": false,
-   "note": "not applicable - deprecated GME T5 ozone climatology: irad_o3=6 aborts in mo_nml_crosscheck.f90:496-502 unless ICON is built with -D__DEPRECATED. PROVISIONAL (scout recommendation): leaving out part of the scheme is the coordinator's decision, see RULES.md OPEN FOR COORDINATOR O1. No oracle fixtures"
+   "note": "not applicable - deprecated GME T5 ozone climatology: irad_o3=6 aborts in mo_nml_crosscheck.f90:496-502 unless ICON is built with -D__DEPRECATED (vote V36, RULES.md O1). No oracle fixtures"
   },
   {
    "file": "src/atm_phy_schemes/mo_o3_util.f90",
@@ -60,7 +60,7 @@
    "oracle_match": false,
    "differentiable": false,
    "tested": false,
-   "note": "not applicable - deprecated GME T5 ozone climatology (called only by calc_o3_clim). PROVISIONAL, see calc_o3_clim"
+   "note": "not applicable - deprecated GME T5 ozone climatology (called only by calc_o3_clim). See calc_o3_clim"
   },
   {
    "file": "src/atm_phy_schemes/mo_o3_util.f90",
@@ -70,7 +70,7 @@
    "oracle_match": false,
    "differentiable": false,
    "tested": false,
-   "note": "not applicable - deprecated GME T5 ozone climatology (called only by calc_o3_clim). PROVISIONAL, see calc_o3_clim"
+   "note": "not applicable - deprecated GME T5 ozone climatology (called only by calc_o3_clim). See calc_o3_clim"
   },
   {
    "file": "src/atm_phy_schemes/mo_o3_util.f90",
@@ -80,7 +80,7 @@
    "oracle_match": true,
    "differentiable": true,
    "tested": true,
-   "note": "ported as ozone_icon_nwp.calc_o3_gems with the host-side climatology_ozone_table and climatology_ozone_columns, bitwise on gems_table_grid, gems_columns, gems_near_top, gems_low_top and gems_bands at the hard limit. Smooth C1 switches 0.01 wide by default, recorded gaps up to 4.3e-2 of the column maximum in columns built to sit in a band. NaN where ICON's result is undefined (interface at or below 1100 hPa) or ICON aborts (no 100 hPa level). The ozone tuning set-up (src/configure_model/mo_atm_phy_nwp_config.f90:588-699, outside this scheme's files) is ported as ozone_tuning_setup and bitwise on tune_setup.npz. The tables rghg7 and rghg7_macc are packaged as radiation/data/icon_o3_gems_macc.npz"
+   "note": "ported as ozone_icon_nwp.calc_o3_gems with the host-side climatology_ozone_table and climatology_ozone_columns, bitwise on gems_table_grid, gems_columns, gems_near_top, gems_low_top and gems_bands at the hard limit. Smooth C1 switches 0.01 wide by default, recorded gaps up to 4.3e-2 of the column maximum in banked columns built to sit in a band. Hard limit also bitwise on 2000 seeded random columns (port/random_columns.py). NaN where ICON's result is undefined (interface pressure 1100 hPa or more) or ICON aborts (tropopause but no 100 hPa level). The ozone tuning set-up (src/configure_model/mo_atm_phy_nwp_config.f90:588-699, outside this scheme's files) is ported as ozone_tuning_setup and bitwise on tune_setup.npz. The tables rghg7 and rghg7_macc are packaged as radiation/data/icon_o3_gems_macc.npz"
   }
  ]
 }
