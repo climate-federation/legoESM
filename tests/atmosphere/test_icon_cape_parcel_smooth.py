@@ -157,8 +157,8 @@ def test_gradient_through_every_switch(switch):
         grad, grad_hard = (_by_column(g, u0, [name]) for g in (f, without))
         assert np.isfinite(grad).all()
         moved = np.linalg.norm(grad - grad_hard, axis=1) / np.linalg.norm(grad, axis=1)
-        # the band itself carries derivative; NaN: the hard snowfall limit divides 0 by 0 on the top level
-        assert not (moved <= 1e-6).any(), (name, moved)
+        # the band itself carries derivative.  Without the temperature width the snowfall limit has none: 0 / 0 on the top level
+        assert ((moved > 1e-6) | (np.isnan(moved) & (switch.startswith("wet bulb")))).all(), (name, moved)
 
 
 @pytest.mark.parametrize("name", sorted(POINTS))

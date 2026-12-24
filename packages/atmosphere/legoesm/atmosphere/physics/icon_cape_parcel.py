@@ -40,13 +40,15 @@ outside its band the default is ICON too, except for the iteration (next item). 
   0.03 K; the default runs all 21 updates to round-off.  In every column with a moist ascent, at most CAPE 0.034 J/kg (0.18
   where levels are several times apart in pressure), CIN 0.0066 J/kg, indices 1.6e-4 K.
 * ``comparison_rel_width`` = 0.01.  Saturation of the lifted parcel: between 98 and 100 % relative humidity dry and moist
-  ascent are mixed; 94 J/kg where the parcel starts there, 295 J/kg in the random columns.  Capping inversion (twice the
-  CIN above it exceeds the CAPE below): part of that CAPE is kept; 85 J/kg, CIN 43 J/kg, LFC 1.4 km, in one random column CIN
-  633 J/kg and LFC 5.9 km.  Largest CAPE over the start levels: 6 J/kg.  Level nearest to 600 or 650 hPa: 0.02 K, 9.3 K
-  between a dry and a moist level.  Cloud cover 0.500 to 0.510: the height is a mean with the next cloudy level below, 7 km.
+  ascent are mixed; 94 J/kg where the parcel starts there, 295 J/kg in the random columns (385 where levels are several times
+  apart in pressure).  Capping inversion (twice the CIN above it exceeds the CAPE below): part of that CAPE is kept; 85 J/kg, CIN
+  43 J/kg, LFC 1.4 km, in one random column CIN 633 J/kg and LFC 5.9 km.  Largest CAPE over the start levels: 6 J/kg, and the CIN
+  is a mean where two start levels have nearly the same CAPE, 30 J/kg.  Level nearest to 600 or 650 hPa: 0.02 K, 9.3 K between a
+  dry and a moist level.  Cloud cover 0.500 to 0.510: the height is a mean with the next cloudy level below, 7 km, 8.9 km at 0.5.
 * ``pressure_rel_width`` = 0.01.  A level counts in part within 50 Pa of the limit of the 50 hPa layer (CAPE 229 J/kg), 25 Pa of
   the 25 hPa limit (CIN 1.4 J/kg), 300 Pa of the 300 hPa limit (5.6 kJ/kg, its whole CAPE of 7.2 kJ/kg at the limit
-  itself), 850 Pa above 850 hPa (Showalter index 1.1 K, 22 K in a random column) and 500 Pa below 500 hPa (indices 1.8 K).
+  itself), 850 Pa above 850 hPa (Showalter index 1.1 K, 22 K in a random column) and 500 Pa below 500 hPa (indices 1.8 K, 7.9 K
+  in a random column).
 * ``temperature_width_K`` = 0.1.  Buoyancy in CAPE and CIN 0.3 J/kg; a level that is buoyant by less than 0.1 K is an
   LFC in part (LFC 860 m; CIN 610 J/kg and LFC 5.7 km in one random column).  theta_e increase by less than 0.1 K: the
   start level is a mean, 240 J/kg, and 4.5 kJ/kg where theta_e is constant with height and ICON's choice rests on round-off.
