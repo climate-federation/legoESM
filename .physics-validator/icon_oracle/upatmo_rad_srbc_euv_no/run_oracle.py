@@ -5,14 +5,17 @@ scripts/cluster/icon_physics/build_run_upatmo_rad_oracle.sbatch).
                               extreme-UV cases, the Sun-Earth distance [AU] and the seconds since 1990-01-01 that ICON's
                               own mo_orbit and mtime computed for the call (port_*: the plain inputs of the port)
   sensitivity LIB             every real input, the date, the options and the column lists must change the result
+  facts DIR EUV_SOURCE        the numbers RULES.md quotes from the bank; the band tables and euv_flux redone in Python must
+                              be bitwise equal to the compiled ones
   compare DIR_A DIR_B [--sp]  bitwise comparison of every banked output; file sets, key sets and inputs must agree.
                               With --sp the arrays that differ must be exactly those tagged sp in fixtures.py
-  coverage GCOV_DIR SCHEME_JSON   never-executed lines and untaken branches per routine
+  coverage GCOV_DIR SCHEME_JSON ICON_DIR   never-executed lines (must be none) and untaken branches per routine
 
 Verdict lines start with RESULT.  Bitwise = identical bytes, shape and dtype (so a NaN must be the same NaN)."""
 import argparse
 import ctypes as C
 import json
+import math
 import re
 import sys
 from pathlib import Path
@@ -114,7 +117,7 @@ def same(a, b):
 def check_calls(name, entry, kw, calls, out):
     """The option walk: every label of LEVELS and sunlit_calls() must be the full result times ICON's loop ranges."""
     base = out["all_absent" if entry == "no" else "idx_all_columns"]["heat"]
-    labels = [c for c in calls if c in fx.LEVELS or c in fx.sunlit_calls() or c == "all_absent"]
+    labels = ["all_absent", *fx.LEVELS, *(() if entry == "no" else fx.sunlit_calls())]      # a missing one is a KeyError
     for c in labels:
         want = np.where(fx.expected_mask(entry, {**kw, **calls[c]}), base, 0.0)
         if not same(out[c]["heat"], np.asfortranarray(want)):
@@ -132,6 +135,8 @@ def cmd_fixtures(lib, out_dir):
         for label, over in (calls or {None: {}}).items():
             full = {**kw, **over}
             outs[label] = o.call(entry, **full)[1]
+            if "ierr" in outs[label] and outs[label]["ierr"][0] != fx.expected_error(entry, full):
+                raise AssertionError(f"{name} {label}: error code {outs[label]['ierr'][0]}, expected {fx.expected_error(entry, full)}")
             port[label] = o.port_inputs(entry, full)
             first = first or (name, entry, full, outs[label])
         if name.endswith("_options"):
@@ -146,7 +151,8 @@ def cmd_fixtures(lib, out_dir):
         if "out_heat" in bank:
             h = bank["out_heat"]
             wrong = (h > 0.0) if entry == "no" else (h < 0.0)
-            if (h == fx.FILL).any() or (name not in fx.ILL_CONDITIONED and (wrong.any() or not np.isfinite(h).all())):
+            bad = (~np.isfinite(h)).any() if name not in fx.NOT_FINITE else np.isfinite(h).any()
+            if bad or (h == fx.FILL).any() or (name not in fx.MAY_BE_NEGATIVE and wrong.any()):
                 raise AssertionError(f"{name}: unwritten, non-finite or wrong-signed values")
             if wrong.any():                                   # srbc_heating only: cancellation in the continuum term
                 n2 = np.broadcast_to(kw["tto2"] / np.maximum(fx.MU0_MIN, kw["prmu0"][:, None]), h.shape)
@@ -179,7 +185,7 @@ def cmd_sensitivity(lib):
         _, entry, kw, _, _ = by_name[name]
         kw = {**kw, **dict(base)}
         ref, new = (o.call(entry, **k)[1]["heat"] for k in (kw, {**kw, **over}))
-        n = int((ref != new).sum())
+        n = int((np.isfinite(ref) & np.isfinite(new) & (ref != new)).sum())
         if n == 0:
             bad.append(label)
         print(f"  {label}: {n} of {ref.size} cells change")
@@ -217,6 +223,46 @@ def cmd_sensitivity(lib):
     total = count + len(swaps) + len(extra) + 2
     print(f"RESULT sensitivity: {total - len(bad)} of {total} changes are visible in the result -> {'ALL SEEN' if not bad else 'NOT SEEN: ' + str(bad)}")
     return 1 if bad else 0
+
+
+def cmd_facts(bank, source):
+    z = {n: np.load(bank / f"{n}.npz") for n in ("tables", "euv_flux", "srbc_layer_column", "srbc_column_above", "srbc_edges",
+                                                 "euv_columns", "no_columns")}
+    calls = json.loads((bank / "meta.json").read_text())["euv_flux"]["calls"]
+    # rules T1, T3, T10 of RULES.md, in plain Python floats and the C library's sin
+    text, t, good = source.read_text(), z["tables"], []
+    for name in ("al", "so2", "sn2", "so", "f74113", "ai"):
+        head, body = re.search(rf"PARAMETER :: {name}\(neuv\)=(.*?)\(/(.*?)/\)", text, re.S).groups()
+        v = [float(np.float32(x)) for x in re.findall(r"\d+\.\d*(?:e-\d+)?", body)]
+        good.append(same(np.array([1.0e-18 * x if "1.e-18_wp" in head else x for x in v]), t["out_" + name]))
+    index, fact, n = {1: 150.0, 2: 68.7, 3: 235.1}, 1.0 / 86400.0 / 27.0 * (math.pi * 2.0), 0
+    for k, c in enumerate(calls.values()):
+        now = mean = index[c["solvar_type"]]
+        if c["solcyc_type"] == 2:
+            now = now * (1.0 + math.sin(fact * z["euv_flux"]["port_seconds"][k, 0]) * 0.1116)
+        p = 1.98648 * (0.5 * (now + mean) - 80.0)
+        n += same(t["out_f74113"] * (1.98648 + p * t["out_ai"]) / t["out_al"], z["euv_flux"]["out_flux"][k])
+    print(f"RESULT facts: band tables from the single-precision literals {sum(good)}/6 bitwise, euv_flux in Python {n}/{len(calls)} bitwise")
+    one, top = z["srbc_layer_column"], z["srbc_column_above"]
+    p, lit = one["in_ppf"], top["out_heat"][0] > 0.0
+    for lo, hi in ((1e-7, 1e-4), (1e-4, 1e-2), (1e-2, 1.0), (1.0, 200.0)):
+        k = lit & (p >= lo) & (p < hi)
+        r = one["out_heat"][0][k] / top["out_heat"][0][k]
+        print(f"  F1 heating with the layer column / with the column above, {lo:g} to {hi:g} Pa: median {np.median(r):.3f}, {r.min():.3f} to {r.max():.3f}")
+    print(f"  smallest O2 column in the srbc column cases: {one['in_tto2'].min():.2e} per cm2")
+    e = z["srbc_edges"]
+    x = e["out_heat"][0][0] * 1.0e4 * e["in_am"][0] * e["in_cp"][0] / e["in_zo2"][0]              # src + srb at mu0 = 1
+    low = e["in_ppf"][0] == 1.0e-6                                                               # one efficiency
+    ref = x[low & (e["in_tto2"][0] == 1.0e8)][0]
+    print("  F2 src + srb relative to its value at 1e8 per cm2: "
+          + ", ".join(f"n2 = {v:g}: {x[low & (e['in_tto2'][0] == v)][0] / ref:.4f}" for v in (0.1, 1.0e3, 1.0e12)))
+    lev = np.exp(np.log(p).mean(axis=0))                                                         # level means: euv has no pressure
+    q = {"srbc (column above)": top["out_heat"][0], "euv (default)": z["euv_columns"]["out_heat"][0], "no": z["no_columns"]["out_heat"]}
+    for j in range(-6, 2):
+        k = (lev >= 10.0**j) & (lev < 10.0 ** (j + 1))
+        print(f"  1e{j} to 1e{j + 1} Pa, median over cells with a tendency [K/day]: "
+              + ", ".join(f"{name} {86400.0 * np.median(h[:, k][h[:, k] != 0.0]):.3g}" for name, h in q.items()))
+    return 0 if all(good) and n == len(calls) else 1
 
 
 def cmd_compare(a, b, sp):
@@ -257,10 +303,10 @@ def cmd_compare(a, b, sp):
     return 0 if ok else 1
 
 
-def cmd_coverage(gcov_dir, scheme):
-    rows = json.loads(scheme.read_text())["routines"]
+def cmd_coverage(gcov_dir, scheme, icon):
+    rows, missed = json.loads(scheme.read_text())["routines"], 0
     for path in dict.fromkeys(r["file"] for r in rows):
-        never, untaken, ran, src = {}, {}, set(), None
+        never, untaken, ran, src = {}, {}, set(), (0, "")
         for ln in (gcov_dir / (Path(path).name + ".gcov")).read_text().splitlines():
             m = re.match(r"\s*([^:]+):\s*(\d+):(.*)", ln)
             if m:
@@ -271,12 +317,17 @@ def cmd_coverage(gcov_dir, scheme):
                     ran.add(src[0])
             elif src and re.match(r"branch\s+\d+ (never executed|taken 0(%| |$))", ln):
                 untaken[src[0]] = src[1]
+        lines = (icon / path).read_text().splitlines()       # the listing must be the whole file, not a piece of it
+        if src != (len(lines), lines[-1].strip()):
+            print(f"RESULT coverage {path}: the listing ends at line {src[0]} of {len(lines)} -> NO COVERAGE DATA")
+            return 1
         mine = sorted((r for r in rows if r["file"] == path), key=lambda r: r["line"])
         for r, end in zip(mine, [x["line"] for x in mine[1:]] + [10**9]):
             nv = {k: v for k, v in never.items() if r["line"] <= k < end}
             ut = {k: v for k, v in untaken.items() if r["line"] <= k < end and k not in nv}
             done = sum(r["line"] <= k < end for k in ran)
-            if not done:                                      # an empty or foreign gcov file must not look like full coverage
+            missed += len(nv)
+            if not done:
                 print(f"RESULT coverage {r['name']}: no executed line found -> NO COVERAGE DATA")
                 return 1
             print(f"RESULT coverage {r['name']} (:{r['line']}): {done} lines executed, {len(nv)} never executed,"
@@ -284,13 +335,14 @@ def cmd_coverage(gcov_dir, scheme):
             for lab, d in (("never-executed", nv), ("untaken-branch", ut)):
                 for k, v in sorted(d.items()):
                     print(f"  UNCOVERED {lab} :{k}: {v[:120]}")
-    return 0
+    return 1 if missed else 0
 
 
 def main():
     ap = argparse.ArgumentParser()
     sp = ap.add_subparsers(dest="cmd", required=True)
-    for cmd, names in (("fixtures", "lib out"), ("sensitivity", "lib"), ("compare", "a b"), ("coverage", "gcov_dir scheme")):
+    for cmd, names in (("fixtures", "lib out"), ("sensitivity", "lib"), ("facts", "bank source"), ("compare", "a b"),
+                       ("coverage", "gcov_dir scheme icon")):
         s = sp.add_parser(cmd)
         for n in names.split():
             s.add_argument(n, type=Path)
@@ -301,9 +353,11 @@ def main():
         return cmd_fixtures(a.lib, a.out)
     if a.cmd == "sensitivity":
         return cmd_sensitivity(a.lib)
+    if a.cmd == "facts":
+        return cmd_facts(a.bank, a.source)
     if a.cmd == "compare":
         return cmd_compare(a.a, a.b, a.sp)
-    return cmd_coverage(a.gcov_dir, a.scheme)
+    return cmd_coverage(a.gcov_dir, a.scheme, a.icon)
 
 
 if __name__ == "__main__":

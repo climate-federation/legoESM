@@ -102,14 +102,18 @@ echo "RESULT source: ICON files unmodified; the renamed copy differs in 3 lines;
 
 # --- builds ----------------------------------------------------------------------------------------------
 L=$OUT/lib; mkdir -p "$L/mod" "$L/obj"                 # libraries, once, with the oracle flags
-{ $CMAKE -S "$FS" -B "$L/fs" -DCMAKE_Fortran_COMPILER=$FC -DCMAKE_C_COMPILER=$CC \
+build_libs() {
+  $CMAKE -S "$FS" -B "$L/fs" -DCMAKE_Fortran_COMPILER=$FC -DCMAKE_C_COMPILER=$CC \
     -DCMAKE_BUILD_TYPE= -DCMAKE_Fortran_FLAGS="$FLAGS_ORACLE" -DCMAKE_C_FLAGS="-O0" \
     -DBUILD_SHARED_LIBS=OFF -DCMAKE_POSITION_INDEPENDENT_CODE=ON -DBUILD_TESTING=OFF -DFS_ENABLE_BACKTRACE_TEST=OFF
   $CMAKE --build "$L/fs" -j 4
   for c in "$MT"/src/*.c; do $CC -std=gnu99 -O0 -fPIC -I"$MT/include" -c "$c" -o "$L/obj/c_$(basename "${c%.c}").o"; done
   for f in mtime_constants mtime_error_handling mtime_c_bindings libmtime; do
     $FC $FLAGS_ORACLE -fPIC -cpp -J"$L/mod" -I"$L/mod" -c "$MT/src/f90/$f.f90" -o "$L/obj/$f.o"
-  done; } > "$OUT/build_lib.log" 2>&1 || { tail -30 "$OUT/build_lib.log"; echo "ORACLE_JOB_FAILED libraries $OUT"; exit 1; }
+  done
+}
+build_libs > "$OUT/build_lib.log" 2>&1 &              # in the background: `set -e` stays active inside the function
+wait $! || { tail -30 "$OUT/build_lib.log"; echo "ORACLE_JOB_FAILED libraries $OUT"; exit 1; }
 
 SRCS="$IM/src/support/mo_math_constants.f90 $(printf "$ICON/src/%s " shared/mo_kind.f90 \
   physics_granules/common/mo_granules_kind.f90 physics_granules/common/mo_granules_phys.f90 shared/mo_physical_constants.f90 \
@@ -146,6 +150,8 @@ cat "$OUT/fix_oracle.log"
 run compare "$OUT/fix_oracle" "$OUT/fix_cov" 2>&1 | tee "$OUT/compare_cov.log" || fail "oracle vs cov"
 run compare "$OUT/fix_oracle" "$OUT/fix_init" 2>&1 | tee "$OUT/compare_init.log" || fail "oracle vs init"
 run compare "$OUT/fix_oracle" "$OUT/fix_r8k" 2>&1 | tee "$OUT/compare_r8k.log" || fail "oracle vs r8k"
+cmp "$OUT/build_oracle/liboracle.so" "$OUT/build_r8k/liboracle.so" \
+  && echo "RESULT libraries: oracle and r8k are the same file, byte for byte" || fail "oracle and r8k libraries differ"
 run compare --sp "$OUT/fix_oracle" "$OUT/fix_r8" 2>&1 | tee "$OUT/compare_r8.log" || fail "oracle vs r8 (sp set)"
 rc=0; run compare "$OUT/fix_oracle" "$OUT/fix_r8" > "$OUT/control_plain.log" 2>&1 || rc=$?
 if [ "$rc" = 1 ] && tail -1 "$OUT/control_plain.log" | grep -q -- '-> NOT BITWISE$'; then
@@ -165,6 +171,7 @@ if [ "$rc" = 1 ] && grep -q 'no_columns out_heat: NOT bitwise (1 of ' "$OUT/cont
 else fail "control: one changed bit was not seen (rc=$rc)"; fi
 run sensitivity "$OUT/build_oracle/liboracle.so" > "$OUT/sensitivity.log" 2>&1 || fail "sensitivity"
 cat "$OUT/sensitivity.log"
+run facts "$OUT/fix_oracle" "$ICON/$UP/mo_upatmo_phy_euv.f90" 2>&1 | tee "$OUT/facts.log" || fail "facts"
 
 if [ "${FIRST_BANK:-}" = 1 ]; then
   echo "RESULT banked: FIRST_BANK=1, this run makes a new bank; any difference from the committed one is only listed:"
@@ -191,12 +198,12 @@ for o in $OBJS; do
   ln -sf "$ICON/$UP/$o.f90" "$OUT/build_cov/obj/"     # gcov looks for the source under its compiled (relative) name
   (cd "$OUT/build_cov/obj" && $GCC/bin/gcov -b -c -o . $o.o > "$OUT/gcov_$o.txt" 2>&1 && command cp -f $o.f90.gcov "$OUT/") || fail "gcov $o"
 done
-run coverage "$OUT" "$SCHEME" > "$OUT/bank/coverage.txt" || fail "coverage"
+run coverage "$OUT" "$SCHEME" "$ICON" > "$OUT/bank/coverage.txt" || fail "coverage"
 cat "$OUT/bank/coverage.txt"
-mkdir -p "$OUT/empty"; for o in $OBJS; do : > "$OUT/empty/$o.f90.gcov"; done
-rc=0; run coverage "$OUT/empty" "$SCHEME" > "$OUT/control_coverage.log" 2>&1 || rc=$?
-if [ "$rc" = 1 ] && grep -q -- '-> NO COVERAGE DATA$' "$OUT/control_coverage.log"; then echo "RESULT control: an empty gcov file is rejected"
-else fail "control: an empty gcov file was not rejected (rc=$rc)"; fi
+mkdir -p "$OUT/cut"; for o in $OBJS; do head -300 "$OUT/$o.f90.gcov" > "$OUT/cut/$o.f90.gcov"; done
+rc=0; run coverage "$OUT/cut" "$SCHEME" "$ICON" > "$OUT/control_coverage.log" 2>&1 || rc=$?
+if [ "$rc" = 1 ] && grep -q -- '-> NO COVERAGE DATA$' "$OUT/control_coverage.log"; then echo "RESULT control: a truncated gcov file is rejected"
+else fail "control: a truncated gcov file was not rejected (rc=$rc)"; fi
 { echo "# gfortran 10.2 -O0 oracle objects: every maxsd/minsd with the 6 preceding lines."
   echo "# AT&T 'maxsd src,dst' = (dst > src) ? dst : src; 'minsd src,dst' = (dst < src) ? dst : src."
   for o in $OBJS; do objdump -d "$OUT/build_oracle/obj/$o.o"; done | awk '/^[0-9a-f]+ <.*>:$/ {fn = $2; n = 0; next}

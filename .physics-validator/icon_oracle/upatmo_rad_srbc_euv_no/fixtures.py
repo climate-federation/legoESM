@@ -13,8 +13,9 @@ import numpy as np
 
 FILL = -999.0                      # pre-call content of every output: ICON must overwrite all of it
 NO_ERR = -999                      # pre-call content of the error code
-# (exp + exp - exp) / n2 of srbc_heating: 0/0 at n2 = 0, rounding error of either sign at a few molecules per cm2
-ILL_CONDITIONED = ("srbc_zero_column", "srbc_edges")
+# (exp + exp - exp) / n2 of srbc_heating: rounding error of either sign at less than some ten molecules per cm2; 0/0 at n2 = 0
+MAY_BE_NEGATIVE = ("srbc_zero_column", "srbc_edges")
+NOT_FINITE = ("srbc_zero_column",)
 GASES = ("o2", "n2", "o")
 MOL_MASS = dict(o2=32.0, n2=28.0, o=16.0)       # [g/mol], rounded: synthetic air only
 DATE = (2016, 6, 21, 12, 0, 0, 0)
@@ -72,7 +73,8 @@ LEVELS = {
     "levels_above_klev": dict(has_start=1, istart=99, has_end=1, iend=99),
     "levels_below_1": dict(has_start=1, istart=-4, has_end=1, iend=-4),
     "levels_empty": dict(has_start=1, istart=7, has_end=1, iend=3),
-    "columns_3_6": dict(jcs=3, jce=6),
+    "columns_3_6": dict(jcs=3, jce=6),                      # both end columns are dark
+    "columns_2_7": dict(jcs=2, jce=7),                      # both end columns are sunlit
 }
 OPT_MU0 = np.array([0.9, 0.25, -0.1, 1.0, 0.05, 0.0, 0.6, 0.001])        # columns 3 and 6 are dark
 
@@ -129,6 +131,7 @@ def _grid(mu0, *axes):
     return [np.broadcast_to(x, (len(mu0), x.size)).copy() for x in g]
 
 
+OWN_SEARCH = dict(has_idx=0, nidx=0, idx=np.zeros(0, dtype=np.int32))        # ICON picks the columns with prmu0 > 0
 ALL_MU0 = np.array([1.0, 0.5, 0.0123, 1.0e-3, *near(MU0_MIN), 1.0e-300, 0.0, -0.0, -0.25])
 
 
@@ -153,7 +156,7 @@ def srbc_cases(info):
     calls = {k: dict(solvar_type=t, solvar_data=d) for k, (t, d) in acts.items()}
     yield "srbc_layer_column", "srbc", _srbc(info, a, a["layer_o2"]), (), calls        # what ICON's caller passes
     yield "srbc_column_above", "srbc", _srbc(info, a, a["above_o2"]), (), calls
-    yield "srbc_edges", "srbc", srbc_edges(info), (), calls
+    yield "srbc_edges", "srbc", srbc_edges(info), (), {**calls, "norm_own_search": OWN_SEARCH}
     b = small(info)
     bad = {"error_transient": dict(solvar_type=info["transient"], has_err=1),
            "error_data_low": dict(solvar_type=info["low"], solvar_data=3, has_err=1),
@@ -219,7 +222,7 @@ def euv_cases(info):
     sp = ("heat",)
     yield "euv_columns", "euv", _euv(info, a), sp, runs
     yield "euv_single_gas", "euv", euv_single(info), sp, None
-    yield "euv_edges", "euv", euv_edges(info), sp, None
+    yield "euv_edges", "euv", euv_edges(info), sp, {"list": {}, "own_search": OWN_SEARCH}
     b = small(info)
     yield ("euv_options", "euv", _euv(info, b, has_err=0), sp,
            {"all_absent": {}, **LEVELS, **sunlit_calls(), "other_cycle_number_is_std": dict(solcyc_type=0),
@@ -276,6 +279,20 @@ def expected_mask(entry, kw):
         else:
             col[kw["jcs"] - 1:kw["jce"]] = kw["prmu0"][kw["jcs"] - 1:kw["jce"]] > 0.0
     return col[:, None] & lev[None, :]
+
+
+def expected_error(entry, kw):
+    """The error code ICON leaves behind, written down from the Fortran text (srbc:69, :147-169; euv:262-277, :358, :435)."""
+    if not kw["has_err"]:
+        return NO_ERR
+    ok = kw["solvar_type"] in (1, 2, 3)
+    if entry.startswith("euv_flux_sq"):
+        return NO_ERR if ok else 2                           # INTENT(INOUT), set only on failure
+    if not expected_mask(entry, kw).any():
+        return 0                                             # returns before it looks at the options
+    if entry == "srbc":
+        return 0 if ok and (kw["solvar_type"] == 1 or kw["solvar_data"] in (1, 2)) else 1
+    return 1 if kw["orbit_type"] not in (1, 2) else 0 if ok else 2
 
 
 def reach(entry, kw):
