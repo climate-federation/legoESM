@@ -62,7 +62,7 @@ Real code besides the three files: ICON `mo_kind`, `mo_granules_kind/phys`, `mo_
 `externals/mtime` is empty in the ICON checkout; the library is a clone in `/burg-archive/glab/users/pg2328/_icon2_build/nwp_2d_aerosol_sources/ext/mtime`.
 
 Builds: `oracle` (writes the fixtures), `r8` (+ `-fdefault-real-8`), `cov` (+ `--coverage`), `chk` (+ `-fcheck=all -finit-real=snan`).
-All four agree bitwise on all 531 arrays (job 11942125). mtime is built once with the plain flags and linked into all four.
+All four agree bitwise on all 540 arrays (job 11942226). mtime is built once with the plain flags and linked into all four.
 
 - **H1 private functions (Q2).** Ten functions of mo_aerosol_sources are PRIVATE. `objcopy --globalize-symbol` makes their symbols
   callable in the very object ICON's routines use, so the intermediate values of the dust, sea-salt and nucleation sources are banked
@@ -84,7 +84,7 @@ All four agree bitwise on all 531 arrays (job 11942125). mtime is built once wit
 
 One row per column, point or mesh cell; level 0 = model top. Species order of `aerosol`: sea salt, organics, black carbon, sulphate, dust.
 `soiltyp` (0-9), `lc_class` (1-23), `kstart`, `kend`, `idx` are ICON's own numbers. Land tiles and open water are boolean masks (Q5);
-tiles are added in the order 1, 2, 3. 691 kB in all.
+tiles are added in the order 1, 2, 3. 708 kB in all.
 
 | case | size | purpose |
 |---|---|---|
@@ -122,21 +122,21 @@ included, to 1e-12 of the largest value of each output (largest seen 1.1e-15). I
 | transfer coefficient against 5e-4 | 49 | 1 | 686 |
 | dust flux against 0 (emitting soil and cover) | 335 | 5 | 227 |
 | critical concentration against the minimum of the levels above | 475 | 2 | 1430 |
-| `4a(a-1)+1` against 1; against 0 | 565; 0 | 3; 3 | 33; 598 |
+| `4a(a-1)+1` against 1; against 0 | 565; 0 | 3; 3 | 34; 599 |
 | critical-concentration factor against 1; against 0 | 347; 0 | 1; 0 | 253; 601 |
-| nucleation target against the present optical depth | 500 | 1 | 98 |
+| nucleation target against the present optical depth | 500 | 1 | 99 |
 | emission against its cap: OC; SO2; NH3; NOx | 313; 333; 325; 329 | 1; 1; 1; 1 | 107; 87; 95; 91 |
 | fire climatology against 0: BC; OC; SO2 | 26; 23; 14 | 10; 10; 10 | 193; 196; 205 |
 | floor, organics; BC; SO4; dust; sea salt | 30; 29; 28; 9; 10 | 0 | 385; 385; 387; 97; 96 |
-| land mask, anthropogenic; sea salt | 173; 67 | - | 249; 45 |
+| land mask, anthropogenic; sea salt | 174; 67 | - | 248; 45 |
 | dust tile present; open water present | 170; 28 | - | 169; 84 |
-| diffusion against 0: sea salt; organics; BC; SO4; dust | 14; 14; 11; 11; 14 | 3 | 649; 653; 656; 656; 649 |
+| diffusion against 0: sea salt; organics; BC; SO4; dust | 18; 15; 12; 12; 15 | 3; 4; 4; 4; 4 | 735; 745; 748; 748; 737 |
 
 Two lower sides cannot be reached by ICON's formulas: `4a(a-1)+1 = (2a-1)^2` and `2r/(r+c)` with r, c > 0 are not negative (Q8).
 
 ## Translation rules (pattern, guard, emission)
 
-Read off the Fortran and the -O0 objects of job 11942125; to be applied and verified in stage B. "Static" = does not depend on traced model state.
+Read off the Fortran and the -O0 objects of job 11942226; to be applied and verified in stage B. "Static" = does not depend on traced model state.
 
 | id | ICON pattern | guard | JAX emission |
 |---|---|---|---|
@@ -214,6 +214,22 @@ GLM also expected `MAX(0, NaN) = 0` for the dust flux; the object and the fixtur
 
 UNASKED: none.
 
+## Review of the harness, stage A
+
+Round 1 on `093aa7c225` (codex job 11942145, GLM in two halves): both FIX. No error in the bank was found.
+
+| finding | by | settled |
+|---|---|---|
+| RULES.md put the NaN limit of the plant cover at 0.9967; it is 0.99670, and the column 0.9967 is finite | codex, GLM | text corrected |
+| an unwritten output slot passes where the mirror expects NaN | codex | every call runs twice, filled with NaN and with -7e77 |
+| the operand order of `MAX(0, q)` in the critical-concentration factor shows in no column, because the final MAX hides it | codex, GLM | column with `aod_so4` = -0.01 and a NaN temperature |
+| a port that skips the diffusion of a switched-off species passes, though ICON multiplies a NaN by zero | codex | case `diffusion_nan_probe_010` |
+| the same for the climatology times the land mask: tested by the seed's luck only | GLM | the three columns are sea points on purpose |
+| newly uncovered lines would not stop the job; a crash of the comparison counts as a found error | codex | the list must equal the banked one; the planted error must be named |
+| the mirror groups products differently from ICON | codex | no change: it checks the fixtures to 1e-12, it is not the oracle; the census note says so |
+| comment on the season weight of 1 March | codex, GLM | corrected |
+| `t_patch` partly undefined; diffusion memory shaped by the first layout; only one table set told apart; "wgrav = wgravt" not exactly equal | GLM | refuted: every component has a default; the saved coefficients are scalars; the mirror checks each set with its own indices; the census counts one equal value |
+
 ## HANDOFF
 
 Branch `feat/icon2-nwp_2d_aerosol_sources` (from origin/main `73fadbb1b3`), edit tree `/burg-archive/glab/users/pg2328/_icon2_nwp_2d_aerosol_sources_edit`,
@@ -221,9 +237,11 @@ job tree `..._job`. Prompts, answers, logs, job ids: `/burg-archive/glab/users/p
 (`oracle.sh` checks the job tree out at the pushed head and submits the oracle job; `try.sh` runs the harness scripts against an existing library).
 
 Stage A done:
-- fixtures written and banked from job 11942125 (`oracle_11942125.log`): "RESULT fixtures 31 cases written", "RESULT arm census: both sides of all 29 sites reached",
-  three times "BITWISE (531 arrays)" (r8, cov, chk), "ORACLE_JOB_DONE".
-- the bank reproduces from its own inputs in job 11942135: "banked vs replay_banked: BITWISE (531 arrays)"; one bit changed on purpose is reported ("1 arrays differ").
+- fixtures written and banked from job 11942226 (`oracle_11942226.log`): "RESULT fixtures 32 cases written", "RESULT arm census: both sides of all 29 sites reached",
+  three times "BITWISE (540 arrays)" (r8, cov, chk), "RESULT uncovered list equals the banked one", "ORACLE_JOB_DONE".
+- the bank reproduces from its own inputs in job @REPRO@: "banked vs replay_banked: BITWISE (540 arrays)"; one bit changed on purpose is reported
+  ("DIFF dust2d_random.npz/out_aerosol", "1 arrays differ").
+- harness review by codex and GLM, below.
 
 Next, stage B (hard port):
 1. Reuse `calc_ustar` and `rel_hum` of `atmosphere/physics/.../icon_nwp_util_phys.py` (branch `feat/icon2-nwp_util_phys`; not in this branch's base). If main lacks it when stage B

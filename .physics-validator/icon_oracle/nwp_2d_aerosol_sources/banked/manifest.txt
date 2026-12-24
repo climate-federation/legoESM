@@ -1,4 +1,4 @@
-worktree_sha 92333a45753fbb4172b1b24cc715d9d8f3b7bf0d
+worktree_sha 9b886854aa90b705225accddf7ce971f58318077
 icon_sha 7de853356c97db40d9f57105c58e72c3bf822cb0
 iconmath a66ba16b446d4e816613532b14694368d2fc57b7
 fortran-support f15d8eb5e67487363e60f614d5b89b3748c694b2
@@ -10,13 +10,13 @@ flags_cov -O0 -ffp-contract=off --coverage
 flags_chk -O0 -ffp-contract=off -fcheck=all -finit-real=snan
 flags_mtime -O0 -std=gnu99 (C), -O0 -ffp-contract=off (Fortran)
 glibc ldd (GNU libc) 2.28 libm 9cde728a1acd58cdf4e9c534387ddb5d7012be39edb17d230c77190db9fb7be2
-cpu Intel(R) Xeon(R) Gold 6226R CPU @ 2.90GHz node g080 job 11942125
+cpu Intel(R) Xeon(R) Gold 6226R CPU @ 2.90GHz node g064 job 11942226
 libgfortran 98ce48b8ab3c4923f3a356ae3b1fbc816623fc7103d184306efc7c46c19bb7a8
 python 3.11.15 numpy 2.4.3
 lib_oracle 6806db9234997cfa711423248d3eab7337b098277962b5dab7a4d205ed191698
 lib_r8 0c73b32e42c0fe5253ac69a29280f8e2a50e1fe293a6e25bf58a55631a612aa1
-lib_cov a740f0bceb2c5a2de81d3c01103fabfea5eaa08a5aec408de332f3de01211b7d
-lib_chk 06e5e416e3ba12038a79594d1f2dae5ee7ceb832b2b521f15c841c92b7a88fbd
+lib_cov 7512e0e6c9baa964d3869a163c191bf842c9d8b73f17b11843e0cd3f702d81c5
+lib_chk 7d89da0a002f1c743058b08fc1c6218bcb3a9f6bc0173928a73a77cb53337ea5
 source icon-model-2026.10/src/shared/mo_kind.f90 da4c4ea4a01569d543a7e586b4a48e117d73d51e1143f1b3ced64badc004a768
 source icon-model-2026.10/src/physics_granules/common/mo_granules_kind.f90 164e4a37e104d083f082817d2277afbcfe7905df3ec8ed04bbb891f2e6d04998
 source icon-model-2026.10/src/physics_granules/common/mo_granules_phys.f90 6b890d75903a6857fb621c40bc6726b3e5cca3f5eb4ccbd64bff4cfdd4ff3fbc
@@ -38,14 +38,14 @@ source icon-model-2026.10/src/atm_phy_schemes/mo_aerosol_util.f90 c308012a4fb44b
 harness 516ad5d8cd1bf0ae9de0ad66b45adfa313b5038915ea1ca0a7e70bf3fe244581  extract.py
 harness 7c555bc28fc94f6d3a2751d429e5894067cab613cc6d0ffe8bd51b6f3100014f  stubs.f90
 harness 734c8b6b91849858e4f254ff03149fd923b155b132ccf4da1f9dde1fab682f4f  oracle_wrapper.f90
-harness 312eb139024e0efda2d0e79a14a4dac65a68cc9f885a110e9e13cc533af1bb6d  fixtures.py
-harness 9fb3d75228c931d9d93551a39b2c2bc327b320a87f4570f9fb9bdc46b7348de0  run_oracle.py
+harness 127a9a80ec71ed9d0cb65a518ad9de751a1ab64bef53612de7c626dbd55371f1  fixtures.py
+harness da379a8856316c28b2d190e725cd9e9c46d59f22a03609682962fea9b839ed70  run_oracle.py
 fixture 34f4fdb7f3c3189b1d2cf0a6682e500ae27b7f4a6f05edc5623d29fe21374b01  ./anthro_edges.npz
 fixture 45caad55793aab8d2bb6546f57b88f1f6e294529e9f339f0b90c3837133e0f47  ./anthro_fire0.npz
 fixture 6b3ad517c91dd4a2d4e28ffedf7bc93016b03672cef88d52109cee7c72420d28  ./anthro_fire1.npz
 fixture f3c4ab1ee6e4f9b8782c2c89bc90913adac33ab1473203c73341921a44c6ed24  ./anthro_fire2dec.npz
 fixture 68ff61db61e8e92a28580cbf3add153ef1f99a3eb504ce9e23f4360ff1fac39f  ./anthro_fire2.npz
-fixture cfb5aab0c890ff0742e49be3f010f4632fe3ef327b39a2204ef5b5b444f1fe5a  ./anthro_nan_probe.npz
+fixture ea7431056088acc82caddc764fbcf0b4935222917ce687ef7588b6a4119217a6  ./anthro_nan_probe.npz
 fixture 2fe7329eb7298a78955322353c7186374947393d8e59e9356f3a80f46c113397  ./anthro_off.npz
 fixture b41d6edf04245634a6be77baacd937ab7186fcf8f0bfbff770262b973163a799  ./diffusion_000.npz
 fixture 96f3ad094f592975ca19df6292b44499b9db50c23a759f7e97875fe13d6f1079  ./diffusion_001.npz
@@ -53,6 +53,7 @@ fixture 8ea4e08f14de60b76e9280659551c00048c0db4ab6eb3032f0ca69bfe2f86530  ./diff
 fixture 4efb1b46b3333d9684d96ac636bdf125d7784ebae154b8253a8707fed1f2cff0  ./diffusion_100.npz
 fixture 7482b8ef5bca38cc4fe9cd1ef44c3dad92ad0e2c4036cb91fab16a20912f2999  ./diffusion_111.npz
 fixture c1cef342bde2debf7f774bd66818dc4eefa0fa0e299d82ea78d4540f78377041  ./diffusion_memory.npz
+fixture 262d328298ead8ab5aa671289f43823d09f086a72fa6dd972c8bb48660e539cf  ./diffusion_nan_probe_010.npz
 fixture c33556657708bf1748d8b36b6de0329cddfeacdc326e2e43e4755b47d85713e2  ./diffusion_nan_probe.npz
 fixture 8f0bcca239139f7384b146f30dbf0fa4551b96c29f0f6af5458181050b5cc37f  ./dust2d_edges.npz
 fixture fc137abec5d80235f433b7a3746c9ecf88e1cef58d444b9dcc66dbb0cffa0f07  ./dust2d_nan_probe.npz
@@ -64,7 +65,7 @@ fixture cf8f015f695446b020813047c0c8d4719d4116c10a3391173231bab0563d31aa  ./scal
 fixture 0680105ea043079a2321fd99e1e024f8ee25822453d9de276ba639c4a6e55d5f  ./seas_edges.npz
 fixture de6a9b1eaaf69df6bad1818bcc82cf2d4193ebe2b2af30a010b114517ec94be3  ./seas_nan_probe.npz
 fixture 949bb837a6c7bcf9f8772959eabbdb059e4921f5ac2aa167a72038293767057e  ./seas_random.npz
-fixture b91c0af5dc92550fe01900de51c24224ecfa60a302b64d68cbf21d9e6cd85911  ./so4_edges.npz
+fixture 0e1ce4d84272f4a18892ec3e34bb8b9590e65c29115da69dad2cd5444b0d8721  ./so4_edges.npz
 fixture 691ef006fdbd8b1188c95e5f52feed79abf6d1d6c22591bdaef380a1a301ca3d  ./so4_onelevel.npz
 fixture a5c02ff54b4f00d16e1b74b8b46c722f444e03f892c18676e744a0dea61cfe16  ./so4_random.npz
 fixture 082293e0fe18dd119e30b23bcd440a4df34eb83113371bcf4a26b386d7f220a4  ./ssa_edges.npz
