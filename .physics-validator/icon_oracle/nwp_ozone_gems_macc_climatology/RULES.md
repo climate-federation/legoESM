@@ -418,7 +418,7 @@ V31-V35: GLM first, codex in `vote_B2_codex.out` (job 11932904).
 | V32 | The 100 hPa weight that variant 2 reuses for a shifted pair of levels is smoothed (it jumps when a level crosses 100 hPa) | A | A | A |
 | V33 | Gap per fixture column relative to the column's own ozone maximum, non-zero gaps stored, 1e-6 relative / 1e-12 absolute | A | A | A |
 | V34 | NaN of V19 as soon as the summed tropopause weight is above 0 | A | A | A |
-| V35 | Monotone pressure and valid latitude documented, not turned into NaN | A | A | A |
+| V35 | Monotone pressure and valid latitude documented, not turned into NaN (positive temperature added in stage D) | A | A | A |
 
 Remarks, each checked: GLM on V26 ("k850 is a traced selection too"): not so, ICON computes it once from
 reference heights above ground (`mo_nwp_phy_init.f90:1367-1387`), no model state. GLM on V26 (0 times NaN):
@@ -524,7 +524,7 @@ GLM, fixtures and gates (described in a prompt, it cannot read files): FIX, 5 po
 5. The coverage gate could hardly fail. Accepted: the job now compares both coverage reports with
    the banked ones line for line.
 
-### Hard port, one check at the end of stage B: codex FIX (all points closed), GLM not answered yet
+### Hard port, one check at the end of stage B: codex FIX (all points closed), GLM FIX (refuted, one NIT closed)
 
 codex (job 11932322, commit `ba47c326c1`) named no difference between port and ICON for a valid
 column; 5 points:
@@ -549,10 +549,20 @@ the time-weight labels closed, no remaining jump in finite ozone at the default 
    with respect to the ozone profile has no negative entry and rows that sum to 1, for the 15 band
    columns and codex's column, in both variants.
 
-GLM: seven direct requests were refused (rate limit, no text returned). The question, with the Fortran and
-the port pasted (`glm_B_hard2.txt` in the log directory), waits in the shared queue as
-`icon_port_jobs/glm/q/nwp_ozone_gems_macc_climatology_reviewB_1`; its answer appears there with the ending
-`.answer`. Until it is read, GLM has NOT reviewed the port.
+GLM (prompt `glm_B_hard2.txt` with the Fortran and the port as of `a84366d72e` pasted; answer
+`review_B_glm.answer`, 2026-12-24 11:43): VERDICT FIX with two RISKs and one NIT; everything else on its list (ties at
+every threshold, k850 at its ends, the EXIT loops as masks, month selection, blending masks, tuning set-up, month
+lengths, lower end of `o3_pl2ml`, signs, units, index bases) "checked, no defect found". Both RISKs come from
+statements the pasted Fortran had left out, as in round 1 of stage A:
+
+1. "The pad rows 0 and 65 are unassigned in ICON." Refuted: :1507-1510 assigns them, `zozn(0,JK) = zozn(1,jk)` and
+   `zozn(ilat+1,jk) = zozn(ilat,jk)`. Both poles are columns of `gems_table_grid` and 89.9 deg one of
+   `gems_columns`, bitwise.
+2. "`o3_pl2ml` above the first climatology level reads out of bounds in ICON." Refuted: :378-392 sets those levels to
+   the first climatology value, and the interpolation loop starts below them (`jk >= jk1`). `pl2ml.npz` has 42 such levels in
+   one grid and 418 in the other, bitwise; the guard build (`-fcheck=bounds`) runs them.
+3. NIT, right: the docstring of `_tropopause_coupling` called every comparison on traced state a weight. It now names
+   the two that stay hard.
 
 ### Stage D, round 1 (commit `46ddb3b114`): codex FIX
 
@@ -594,6 +604,23 @@ strictly increasing pressure columns"; vote V40 A. One NIT: at exactly 10000 Pa 
 as the upper one of the 100 hPa pair, so the abort condition is "pressure above 100 hPa", not "not above the 100 hPa
 surface". Reworded in the module docstring and here.
 On this commit: job 11933796, `56 passed`; job 11933795, 8 planted faults, `RESULT mutants surviving: none`.
+
+### Stage D, GLM on the smooth default and the tests (commit `42295349b4`): SHIP
+
+Prompt `glm_D1.txt`, answer `review_D1_glm.answer`. GLM proves the convex combination step by step ("no weight
+counter-example exists for any input with finite dtdz"), finds no sign, unit or index error and no jump beyond the
+documented ones. Its remarks:
+
+1. A temperature of 0 K gives NaN (0/0 in dT/dz). Right: positive temperature is now a stated precondition.
+2. The test of the planted faults compared their number with itself. Right: it now asks for 11 of 11.
+3. "The total-ozone test looks at one latitude index." Refuted: the 15 it read as an index is the day of the month; all
+   66 latitudes, 5 tables and 12 months are checked (with `itune_o3 = 2` only).
+4. "The jit test runs one variant." Refuted: it loops over both; one column, which is so.
+5. Gaps are recorded per width field, not per switch. So it is; that each band column sits in the band of its switch is
+   checked where the column is built (`fixtures.py::gems_bands`, `add`). The limiter gap of `weight_100` is not the
+   increment cap's: it is 0 in variant 1 of the same column.
+
+The last round (both reviewers on the final commit) is in `verdicts.txt` in the log directory.
 
 ## OPEN FOR COORDINATOR
 

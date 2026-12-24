@@ -47,7 +47,7 @@ def test_hard_limit_is_bitwise_icon_and_planted_faults_are_rejected():
                        env=env, capture_output=True, text=True)
     assert r.returncode == 0, r.stdout[-3000:] + r.stderr[-3000:]
     assert "RESULT hard port: 343/343 arrays bitwise, 2/2 aborted cases as expected" in r.stdout
-    assert f"RESULT mutants: {len(cp.MUTANTS)}/{len(cp.MUTANTS)} rejected" in r.stdout
+    assert "RESULT mutants: 11/11 rejected" in r.stdout
 
 
 # --- one column of a calc_o3_gems case as a function of its state ---

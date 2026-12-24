@@ -15,8 +15,8 @@ Two ways to ozone [kg/kg] on model levels (top to bottom):
   stratospheric increment and moves ozone with the thermal tropopause (``icpl_o3_tp``).
 * a climatology file on pressure levels: :func:`o3_timeint`, then :func:`o3_pl2ml`.
 
-Pressure must increase strictly downward and there must be at least 3 levels: ICON's level loops
-with EXIT are written as masks, which is the same thing for such columns only.
+Pressure must increase strictly downward, temperature be positive, and there must be at least 3
+levels: ICON's level loops with EXIT are written as masks, which is the same thing for such columns only.
 
 KNOWN DIFFERENCES.  With ``ICON_NWP_OZONE_HARD_LIMIT`` the ozone is ICON's bit for bit (fp64, exact
 XLA flags, glibc set-up functions) on every banked fixture.
@@ -407,8 +407,10 @@ def ozone_above_interfaces(zo3, pres_ifc):
 def _tropopause_coupling(o3, temp, pres, k850, latw, icpl_o3_tp, cfg):
     """One column of the ozone-tropopause coupling (mo_o3_util.f90:1662-1796), 0-based levels.
 
-    Every comparison on traced state is a weight in [0, 1] (0 or 1 at width 0), so the hard form
-    is ICON's and the smooth one a convex combination of the column's ozone values.
+    The comparisons on traced state are weights in [0, 1] (0 or 1 at width 0), so the hard form
+    is ICON's and the smooth one a convex combination of the column's ozone values.  Two stay hard at
+    any width without a jump in finite ozone: the pick of the level pair around 100 hPa (continuous
+    interpolation, vote V28) and the test for its existence (the coupling has faded out, vote V40).
     ponytail: O(nlev^2) work arrays per column (90 levels: 65 kB each in float64)."""
     n = o3.shape[0]
     level = jnp.arange(n)
