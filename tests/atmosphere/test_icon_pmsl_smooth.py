@@ -5,6 +5,9 @@
   hard limit, stored in icon_pmsl_smooth_gaps.json (port/smooth_gaps.py --write).
 * GRADIENT: at the default, on the ``smooth_bands`` columns, which sit 0.3 and 0.7 of the way
   into the smoothing band of the switch their label names.
+* HEIGHTS: the level index and weight are ICON's at every width, because they read heights only (votes
+  H1-H7).  The pressures are differentiated with respect to the heights through them, and the
+  interpolated value is checked where a level passes the height searched for.
 """
 import importlib.util
 import json
@@ -41,6 +44,13 @@ FIELD = {"cold": "temperature_width_K", "warm": "temperature_width_K", "over": "
 # surface above 290.5 K but sea level (above it) below: ICON tests the surface only inside
 # IF (ztmsl > t_high) (:148-149), so these two columns are controls that must not move
 NOT_A_SWITCH = ("gme:warm:0.3,z=-300.0", "gme:warm:0.7,z=-300.0")
+
+LEVELS = {name: rest for name, *rest in cp.cases(PV / "banked" / "levels", cp.LEVEL_CASES)}
+# columns on a kink of ICON's height tests: terrain 0 and 1e-5 m (SIGN(MAX(1e-4, |z|), z), :300), terrain 1500 and
+# 2000 m (ends of the ramp of method 5), and in icon_default full levels exactly on every height searched for
+_SEA_LEVEL = {"special_02", "special_02:height ties", "special_03"}
+KINKS = {"pmsl_ifs": _SEA_LEVEL, "pmsl_ifs_corr": _SEA_LEVEL, "pmsl_dwd": _SEA_LEVEL | {"special_09", "special_13"},
+         "pmsl_sai": {"special_02:height ties"}}
 
 
 def _bands(key):
@@ -139,3 +149,82 @@ def test_default_gradient_is_finite_and_jit_equals_eager(case, key):
     p, vjp = jax.vjp(f, u0)
     assert all(np.isfinite(np.asarray(g)).all() for g in vjp(jnp.ones_like(p))[0])
     np.testing.assert_allclose(np.asarray(jax.jit(f)(u0)), np.asarray(f(u0)), rtol=1e-12)   # vote C10
+
+
+def _from_heights(case, key, leave_out=frozenset()):
+    """The pressure [Pa] as a function of changes [m] of the level heights and, for the IFS family, the surface
+    height: through the level functions and the kernel."""
+    fx, st, out = CASES[case]
+    keep = np.array([str(x) not in leave_out for x in fx["label"]])
+    p, t, z_sfc = (a[keep] for a in cp.port_inputs(fx, out)[key][:3])
+    z = jnp.asarray(fx["z_mc"][keep])
+    call = cp.kernels_from_heights(cp.settings(st, **sg.DEFAULT))[key]
+    if key == "pmsl_sai":
+        return lambda dz: call(p, t, (z + dz)[:, -1], z + dz), (jnp.zeros_like(z),)
+    return lambda dz, dz_sfc: call(p, t, z_sfc + dz_sfc, z + dz), (jnp.zeros_like(z), jnp.zeros_like(z_sfc))
+
+
+@pytest.mark.parametrize("key", cp.PMSL[1:])
+@pytest.mark.parametrize("case", ["icon_alt", "icon_default"])
+def test_gradient_with_respect_to_heights(monkeypatch, case, key):
+    f, u0 = _from_heights(case, key, KINKS[key])
+    check_grads(f, u0, order=1, modes=("fwd", "rev"), eps=1e-4, atol=1e-5, rtol=1e-5)      # metres, Pa/m
+
+    def upper_levels():                              # largest |dp/dz| of a column above its lowest level [Pa/m]
+        p, vjp = jax.vjp(f, *u0)
+        return np.abs(np.asarray(vjp(jnp.ones_like(p))[0])[:, :-1]).max(axis=1)
+
+    assert (upper_levels() > 1e-6).all()
+
+    every, v0 = _from_heights(case, key)             # on the kinks too: finite, and jit equal to eager
+    p, vjp = jax.vjp(every, *v0)
+    assert all(np.isfinite(np.asarray(g)).all() for g in vjp(jnp.ones_like(p)))
+    np.testing.assert_allclose(np.asarray(jax.jit(every)(*v0)), np.asarray(p), rtol=1e-12)
+
+    bracket = pm._bracket                            # control: those levels act through the weight only
+    monkeypatch.setattr(pm, "_bracket", lambda *a: jax.lax.stop_gradient(bracket(*a)))
+    assert (upper_levels() == 0.0).all()
+
+
+@pytest.mark.parametrize("search", [*cp.METHODS, "zpbl1", "zpbl2"])
+def test_interpolated_value_where_a_level_passes_the_target(search):
+    """Index and weight jump there, the interpolated value does not; it has a kink, and the derivative is
+    the one for the level moving up."""
+    fx = LEVELS["levels_columns"][0]
+    labels = [str(x).split(":")[0] for x in fx["label"]]
+    rows = np.array([[i for i, x in enumerate(labels) if x == f"ties {side}"] for side in ("below", "tie", "above")])
+    z, z_sfc = jnp.asarray(fx["z_mc"][rows]), jnp.asarray(fx["z_ifc"][rows, -1])      # (side, terrain, level)
+    t = jnp.broadcast_to(280.0 + 6.0 * jnp.sin(1.7 * jnp.arange(z.shape[-1])), z.shape)
+
+    def levels(z):
+        if search in cp.METHODS:
+            return pm.icon_pmsl_ifs_levels(z, z_sfc, cp.METHODS[search])[:2]
+        out = pm.icon_pmsl_sai_levels(z)
+        return out[:2] if search == "zpbl1" else out[2:]
+
+    def value(z):
+        return pm._interpolate(t, *levels(z))
+
+    k, w = map(np.asarray, levels(z))
+    v, on = np.asarray(value(z)), w[1] == 1.0        # a level exactly on the target
+    assert on.sum() == (9 if search == "dwd" else 11)    # method 5: none at 1999 m and one ulp below 2000 m
+    np.testing.assert_allclose(np.ptp(w[:, on], axis=0), 1.0, rtol=1e-9)
+    np.testing.assert_allclose(v[:, on], np.broadcast_to(v[1, on], (3, on.sum())), rtol=1e-14)
+    np.testing.assert_allclose(np.asarray(jax.jit(value)(z)), v, rtol=1e-12)
+
+    at = (1, np.flatnonzero(on), k[1, on])
+    grad = np.asarray(jax.grad(lambda z: value(z).sum())(z))
+    assert np.isfinite(grad).all()
+    up, down = ((np.asarray(value(z.at[at].add(d))) - v)[1, on] / d for d in (1e-4, -1e-4))
+    np.testing.assert_allclose(grad[at], up, rtol=1e-3)
+    assert (np.abs(down / up - 1.0) > 0.01).all()
+
+
+def test_slope_of_the_start_height_with_terrain():
+    """zextrap, height above ground, of method 5: 10 m up to 1500 m of terrain, 150 m from 2000 m on; at both
+    ends the derivative is the one of the flat side."""
+    z_sfc = jnp.array([1499.0, 1500.0, 1750.0, 2000.0, 2001.0])
+    z = z_sfc[:, None] + jnp.array([900.0, 200.0, 100.0, 5.0])
+    for method, slope in ((3, np.zeros(5)), (4, np.zeros(5)), (5, [0.0, 0.0, 0.28, 0.0, 0.0])):
+        got = jax.grad(lambda s, m=method: pm.icon_pmsl_ifs_levels(z, s, m)[2].sum())(z_sfc)
+        np.testing.assert_allclose(got, slope, rtol=1e-14)

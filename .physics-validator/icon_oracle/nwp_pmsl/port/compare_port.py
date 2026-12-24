@@ -101,6 +101,15 @@ def kernels(cfg):
     return dict(calls, pmsl_gme=lambda *a: pm.icon_pmsl_gme(*a, cfg), pmsl_sai=lambda *a: pm.icon_pmsl_sai(*a, cfg))
 
 
+def kernels_from_heights(cfg):
+    """The kernels that need a level search, with the port's own: functions of pressure, temperature, surface
+    height (SAI: height of the lowest full level) and all full-level heights."""
+    calls = {f"pmsl_{name}": (lambda p, t, z_sfc, z, m=m: pm.icon_pmsl_ifs(
+        p, t, z_sfc, *pm.icon_pmsl_ifs_levels(z, z_sfc, m), m, cfg)) for name, m in METHODS.items()}
+    return dict(calls, pmsl_sai=lambda p, t, z_low, z: pm.icon_pmsl_sai(
+        p, t, z_low, *pm.icon_pmsl_sai_levels(z, cfg), cfg))
+
+
 def bitwise(got, ref):
     nan = np.isnan(ref)
     return (got.shape == ref.shape and got.dtype == ref.dtype and np.array_equal(nan, np.isnan(got))
@@ -126,14 +135,9 @@ def level_runs(banked):
                     keys = tuple(f"{k}_{tag}" for k in ("kextrap", "wfac_extrap", "zextrap"))
                     calls[(*keys, m)] = (lambda z, s, m=m: pm.icon_pmsl_ifs_levels(z, s, m), [(z, z_sfc)])
             if "temp" in fx:
-                hard, state = settings(st), port_inputs(fx, out)
-                for method, m in METHODS.items():
-                    calls[(f"pmsl_{method}",)] = (
-                        lambda p, t, zs, z, m=m: [pm.icon_pmsl_ifs(p, t, zs, *pm.icon_pmsl_ifs_levels(z, zs, m), m, hard)],
-                        [(*state[f"pmsl_{method}"][:3], z)])
-                calls[("pmsl_sai",)] = (
-                    lambda p, t, z_n, z: [pm.icon_pmsl_sai(p, t, z_n, *pm.icon_pmsl_sai_levels(z, hard), hard)],
-                    [(*state["pmsl_sai"][:3], z)])
+                state = port_inputs(fx, out)
+                for key, f in kernels_from_heights(settings(st)).items():
+                    calls[(key,)] = (lambda *a, f=f: [f(*a)], [(*state[key][:3], z)])
             yield name, calls, fx, {k: v - 1 if k.startswith("k") else v for k, v in out.items()}
 
 

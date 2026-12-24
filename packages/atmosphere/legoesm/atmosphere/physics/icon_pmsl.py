@@ -38,7 +38,11 @@ is ICON bit for bit).  Outside the bands the default is ICON too.  Largest gaps 
   formula at 1e-4 K/m blends the two exponents: 1.0e-3 Pa.
 
 Not smoothed, because they depend on heights only: the GME terrain test, the IFS smallest height
-difference and terrain sign, every SAI test on the extrapolation distance.
+difference and terrain sign, every SAI test on the extrapolation distance, and the three level functions,
+which are ICON bit for bit at every width.  Heights are fixed fields in ICON.  Where a caller's heights are
+state (a pressure coordinate), the index and the weight jump when a level passes the height searched for;
+the interpolated temperature does not, as long as the heights decrease downward.  It has a kink there, as
+every linear interpolation, and its derivative at the kink is the one for the level moving up.
 
 Oracle, translation rules and evidence: ``.physics-validator/icon_oracle/nwp_pmsl/RULES.md``.
 """
@@ -53,15 +57,26 @@ from legoesm.core.smooth import max_rel, min_rel, positive_part_rel, validate_sm
 from legoesm import constants
 
 __physics_contract__ = {
-    "summary": "ICON mean sea level pressure: GME, IFS (3, 4, 5) and stepwise analytical reductions",
+    "summary": (
+        "ICON mean sea level pressure: GME, IFS (3, 4, 5) and stepwise analytical reductions, "
+        "and the level search of the last two"
+    ),
     "inputs": {
         "pres": "Pa (lowest full level)", "pres_sfc": "Pa", "temp": "K", "tempv": "K (virtual)",
-        "z_sfc": "m (surface height above sea level)", "z": "m (lowest full level above sea level)",
+        "z_sfc": "m (surface height above sea level)",
+        "z": "m (full levels above sea level; icon_pmsl_sai: the lowest one)",
         "kextrap": "1 (0-based level index)", "wfac_extrap": "1", "zextrap": "m above ground",
         "kpbl1": "1 (0-based level index)", "wfacpbl1": "1",
         "kpbl2": "1 (0-based level index)", "wfacpbl2": "1",
+        "z_ref": "m (icon_pmsl_scan_start)", "threshold": "m (icon_pmsl_scan_start)",
     },
-    "outputs": {"pmsl": "Pa"},
+    "outputs": {
+        "pmsl": "Pa",
+        "kextrap": "1 (0-based level index)", "wfac_extrap": "1", "zextrap": "m above ground",
+        "kpbl1": "1 (0-based level index)", "wfacpbl1": "1",
+        "kpbl2": "1 (0-based level index)", "wfacpbl2": "1",
+        "scan_start": "1 (0-based level index)",
+    },
     "sign_convention": (
         "heights positive upward; pmsl > pres_sfc for terrain above sea level; "
         "dtdz_standardatm = -6.5e-3 K/m is dT/dz, the GME lapse rate +6.5e-3 K/m is -dT/dz"
