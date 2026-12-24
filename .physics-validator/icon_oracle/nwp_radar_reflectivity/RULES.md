@@ -20,10 +20,13 @@ repository was changed.
 | `compute_field_dbz_2mom` (:433) | to port: cloud, rain, ice, snow, graupel, hail for inwp_gscp 4, 5, 6, 7, 8 |
 
 Callers and callees outside the file, for orientation (none of them is a row of this scheme):
-- The only caller is `compute_field_dbz3d_lin` (`mo_opt_nwp_diagnostics.f90:4087`): inwp_gscp 1 and 3 share a call
-  (:4152), 2 passes graupel, 4, 5, 6, 8 the two-moment routine, 7 the same with the liquid on graupel and hail. It passes
+- The only caller is `compute_field_dbz3d_lin` (`mo_opt_nwp_diagnostics.f90:4088`): inwp_gscp 1 and 3 share a call
+  (:4155), 2 passes graupel, 4, 5, 6, 8 the two-moment routine, 7 the same with the liquid on graupel and hail. It passes
   rho_w 1000, rho_ice 916.7, K_w 0.93, K_ice 0.176, T_melt 273.15 and the threshold 1e-8 kg/m3. Its `HAVE_RADARFWO` arm
   (Mie, Rayleigh-Oguchi, T-matrix from EMVORADO) needs an external library and is not applicable (coordinator note).
+- That caller always passes `igscpaer`, `n_cloud_s` and `n_cloud`, so in ICON itself only two droplet-number arms run: the 3-D number for
+  icpl_aero_gscp 2, the surface number otherwise. The constant-droplet-mass arm (D = 20 um) is reachable only through the optional
+  arguments; it is exercised here and stays in the scope of the port.
 - Callees that the repository already has (verify each against the banked `*_params` and `*_mue` files, do not port again):
 
 | ICON routine | repository symbol |
