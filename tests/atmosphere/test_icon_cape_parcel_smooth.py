@@ -319,10 +319,10 @@ def test_limits_of_temperatures():
     checked here: exact outside the first 0.1 K above the limit, C1 inside."""
     x = jnp.array([-1.0, 0.0, 0.05, 0.1, 3.0])
     got = cp._at_least(285.0 + x, 285.0, None, 0.1)
-    np.testing.assert_allclose(got - 285.0, [0.0, 0.0, 0.05 * 0.5 * 1.5, 0.1, 3.0], atol=1e-12)
+    np.testing.assert_allclose(got - 285.0, [0.0, 0.0, 0.05 * 0.5 * 1.5, 0.1, 3.0], rtol=0.0, atol=1e-12)
     ratio = cp._at_least((285.0 + x) / 285.0, 1.0, None, 0.1, unit=jnp.full(5, 285.0))
-    np.testing.assert_allclose((ratio - 1.0) * 285.0, got - 285.0, atol=1e-12)
+    np.testing.assert_allclose((ratio - 1.0) * 285.0, got - 285.0, rtol=0.0, atol=1e-12)
     slope = jax.vmap(jax.grad(lambda t: cp._at_least(t, 285.0, None, 0.1)))(285.0 + x)
-    np.testing.assert_allclose(slope, [0.0, 0.0, 1.25, 1.0, 1.0], atol=1e-9)
+    np.testing.assert_allclose(slope, [0.0, 0.0, 1.25, 1.0, 1.0], rtol=0.0, atol=1e-9)
     check_grads(lambda t: cp._at_least(t, 285.0, None, 0.1), (285.0 + x[2:3],), order=1, eps=1e-5)
     np.testing.assert_array_equal(cp._at_least(285.0 + x, 285.0, jnp.maximum(285.0 + x, 285.0), 0.0), jnp.maximum(285.0 + x, 285.0))
