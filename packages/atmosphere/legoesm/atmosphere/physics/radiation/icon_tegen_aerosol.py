@@ -17,11 +17,12 @@ absorption, scattering and asymmetry per band.
 HARD LIMIT.  ``IconTegenAerosolConfig(**ICON_TEGEN_AEROSOL_HARD_LIMIT)`` (all widths 0) is a bitwise translation
 (``.physics-validator/icon_oracle/nwp_tegen_aerosol_optics/RULES.md``): Fortran evaluation order is kept; every MIN /
 MAX has the operand order gfortran 10.2 -O0 chose at its call site (it decides what a NaN does); EXP / LOG / SIN go
-through the ``_exp``, ``_log``, ``_sin`` hooks that the oracle compare swaps for glibc's.  In float64 it is bitwise
-equal to the compiled routines on every banked case under the fixed XLA flags (the band product to ICON's matmul as
-gfortran inlines it; the library matmul of an unoptimised build differs by up to 2 units in the last place).  With
-XLA's own functions and default flags the layer optical depths differ by at most 8.5e-15.  Other precisions follow the
-inputs and are not compared.
+through the ``_exp``, ``_log``, ``_sin`` hooks that the oracle compare swaps for glibc's.  In float64, with glibc's
+functions and the fixed XLA flags of that comparison, it is bitwise equal to the compiled routines on every banked case
+(the band product to ICON's matmul as gfortran inlines it; the library matmul of an unoptimised build differs by up to 2
+units in the last place).  The same hard limit in ordinary use, with XLA's own functions and default flags, differs from
+ICON on the bank by at most 8.5e-15 in the layer optical depths and 20 units in the last place in the dust factor
+(measured on one CPU type).  Other precisions follow the inputs and are not compared.
 
 KNOWN DIFFERENCES of the default (CLAUDE.md RULE 5).  Every MIN and MAX on model state is C1 in a band of 1 % around
 its switch point and ICON's outside it.  The largest change of a layer in the banked columns, relative to the largest
@@ -79,7 +80,8 @@ __physics_contract__ = {
         "temp": "K", "pres": "Pa", "pres_ifc": "Pa (interfaces)", "dpres_mc": "Pa (layer thickness, positive)",
         "qv": "kg/kg (specific humidity)", "aer_mo1, aer_mo2, aerosol, aercl": "1 (column optical depth at 550 nm)",
         "pref_aerdis": "Pa (reference pressure of the vertical profile)", "latitude, lat, lon": "rad",
-        "time_weight": "1", "k850": "1-based level index", "sfcpres, cams_pres_in": "Pa", "cams": "kg/kg",
+        "time_weight": "1", "k850": "1-based index of the highest level less than 1457 m above ground",
+        "sfcpres, cams_pres_in": "Pa", "cams": "kg/kg",
         "od_sw_band10": "1 (layer optical depth)", "mapping_lw, mapping_sw": "1 (weights, RRTM band x ecRad band)",
     },
     "outputs": {
@@ -99,7 +101,8 @@ __physics_contract__ = {
     ),
     "idealized_test": (
         "tests/atmosphere/test_icon_tegen_aerosol_oracle.py: bitwise equal to the compiled ICON routines at the hard "
-        "limit; test_icon_tegen_aerosol_smooth.py: stored gap and gradient of every switch at the default."
+        "limit (float64, glibc's exp / log / sin, fixed XLA flags); test_icon_tegen_aerosol_smooth.py: stored gap and "
+        "gradient of every switch at the default."
     ),
 }
 
@@ -413,9 +416,11 @@ def nwp_aerosol_tegen(temp, pres, pres_ifc, qv, aer_mo1, aer_mo2, pref_aerdis, l
 
     ``temp`` [K], ``pres``, ``dpres_mc`` [Pa], ``qv`` [kg/kg] ``(ncol, nlev)``; ``pres_ifc`` [Pa] ``(ncol, nlev + 1)``;
     ``aer_mo1``, ``aer_mo2`` ``(ncol, 5)``: column optical depths of the two months around the date, ``time_weight`` the
-    weight of the second; ``pref_aerdis`` [Pa]: reference pressure of the profile; ``latitude`` [rad]; ``k850``: ICON's
-    1-based index of the 850-hPa level, 2..nlev (nlev-1: neutral stratification, as ICON's 0/0 gives);
-    other values are not checked and pick a wrong level.
+    weight of the second (ICON cuts the date to the full hour before it computes the weight); ``pref_aerdis`` [Pa]:
+    reference pressure of the profile; ``latitude`` [rad]; ``k850``: 1-based index of the highest level less than
+    1457.235 m above GROUND (850 hPa in the standard atmosphere, not the level at 850 hPa), at least 2, as
+    mo_nwp_phy_init.f90:1367-1387 sets it.  At nlev-1 the stratification is neutral, as ICON's 0/0 gives; values
+    outside 2..nlev are not checked and pick a wrong level.
 
     ``aerosol``, ``aercl`` ``(ncol, 5)`` are ICON's INOUT arrays, needed only if an ``i2daero_*`` is 1.  The
     time-interpolated climatology of a species goes into ``aercl`` if its switch is 1 (``aerosol`` then keeps the
