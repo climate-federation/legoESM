@@ -70,7 +70,7 @@ The NWP graupel table (`../graupel_1mom/port/RULES.md`) and the AES TMX rules T1
 | U2 | `set_qni = qi / 1e-10` (mo_2mom_mcrph_util.f90:2221) | default-REAL literal | already in the repo as `_icon_2mom._QNI_DIV` (float32 value); evidence: `set_qn.npz out_qni` differs in the r8 build at 4094 of 4096 points |
 | U3 | `sat_pres_water/ice` read `c1es, c3les, c3ies, c4les, c4ies` | module variables set by `init_satpres_coeffs(itype)` | coefficient set is a config input (`itype_satpres`, as in the repo's ICON microphysics configs); public helper `icon_switches.tetens_vapor_pressure(exp, c1es, c3, c4, tmelt, t)` |
 | U4 | `IF (temp > t3) ... ELSE IF (temp < (t3-23._wp)) ... ELSE` blend with `t_i = 250.16_wp` (:319-333) | `t3-23._wp` = 250.16000000000003, one ulp above the PARAMETER `t_i` = 250.16 | branch limit is the computed `t3 - 23`, the blend uses `t_i`; fixture rows at both values and their neighbours (`humidity.npz`, columns 0-3, levels 31-42); NEITHER strict comparison is observable: at `temp == t3-23` the blend weight is ~1e-30 and the result equals the ice branch bit for bit; at `temp == t3` the weight is exactly 1 and `e_ice + (e_water - e_ice)` returns the water value bit for bit (the subtraction is exact; measured: `rh_ifs == rh_wmo` at all 4 points with T = t3, job 11922849) |
-| U5 | `MAX(a,b)`, `MIN(a,b)` on reals: 20 sites (11 `tracer_add_phytend`, 6 `nwp_dyn_gust`, 1 each `calc_ustar`, `nwp_con_gust`, `compute_field_rel_hum_ifs`) | gfortran 10.2 -O0, one `maxsd`/`minsd` per site, operand order chosen per site (aes_tmx T2) | `icon_switches.fmax_gf10/fmin_gf10(p, q)` with `p` read per site from `banked/minmax_sites.txt` (objdump of the oracle object); where an input can show the order: two sites of `tracer_add_phytend` only, the clip of the convective tracers (column group 6 gives `rho*q + dt*tend` = -0.0) and the last clip (measured in stage B by swapping one site at a time, job 11932127; the rain and snow rates 0.0 and -0.0 do NOT show it, corrected). In the gust formulas the -0.0 rows do NOT show it: the winds are squared, so every MAX/MIN operand there is +0.0 or positive (codex, round 6); the order at those six sites, at `calc_ustar` and `nwp_con_gust` has to come from the disassembly alone |
+| U5 | `MAX(a,b)`, `MIN(a,b)` on reals: 20 sites (11 `tracer_add_phytend`, 6 `nwp_dyn_gust`, 1 each `calc_ustar`, `nwp_con_gust`, `compute_field_rel_hum_ifs`) | gfortran 10.2 -O0, one `maxsd`/`minsd` per site, operand order chosen per site (aes_tmx T2) | `icon_switches.fmax_gf10/fmin_gf10(p, q)` with `p` read per site from `banked/minmax_sites.txt` (objdump of the oracle object); where an input can show the order: two sites of `tracer_add_phytend` only, the clip of the convective tracers (column group 6 gives `rho*q + dt*tend` = -0.0) and the last clip (measured in stage B by swapping one site at a time, job 11932127; the rain and snow rates 0.0 and -0.0 do NOT show it, corrected). In the gust formulas the -0.0 rows do NOT show it: the winds are squared, so every MAX/MIN operand there is +0.0 or positive (codex, round 6); the order at those six sites, at `calc_ustar` and `nwp_con_gust` comes from the disassembly; NaN inputs confirm it (stage B audit record, U5) |
 | U6 | `pres = p0ref * EXP((cpd/rd)*LOG(p_ex))` | `cpd/rd` folded by the compiler | glibc `exp`/`log` hooks; fold `cpd/rd` in Python as one IEEE division |
 | U7 | `u**2`, `((temp - t_i)/(t3 - t_i))**2` | integer exponent 2 | `x*x` (gfortran expands; RULE 6 trap) |
 | U8 | `zrhox_clip(jc,jk) = zrhox_clip + MIN(0, zrhox(jc,jk,jt))` over `jt = 1..5`; `zwtr_clip_rate(jc)` summed over `jk = kstart_moist..kend` | sequential sums, fixed order (qv, qc, qi, qr, qs; top to bottom) | ordered Python loop over the five tracers / levels (aes_tmx T4), never `jnp.sum` |
@@ -198,7 +198,7 @@ Not exercised although not visible to gcov: more than one block in `tracer_add_p
 never bind; tracer layouts of gscp 5 and 6; `inwp_convection` values other than 0 and 1 (the routine only
 tests `== 0`; mo_nwp_phy_nml.f90 documents no other value); `opt_rlstart`/`opt_rlend` of the field routines
 (refinement-control bounds, framework); albedo exactly 1 in `swdir_s` (division by zero in ICON);
-any NaN or Inf input.
+any Inf input, and NaN outside the probe of the operand order (`port/probe_operand_order.py`).
 
 ## Votes (author Claude / GLM / codex; majority wins)
 
@@ -412,7 +412,7 @@ Audit record per rule:
 | U2 | mo_2mom_mcrph_util.f90:2221 | as U1 | mutant "set_qni divides by the double 1e-10" changes exactly `set_qn` and the four cases with `l2moment` and convection | as U1 |
 | U3 | :293, :325-330 | `ipsat` = 1 (Tetens) | `humidity.npz` for both coefficient sets, bitwise | `ipsat` 2 (Murphy and Koop) is not ported |
 | U4 | :319, :324-333 | `t_i` and `t3-23` one ulp apart | mutant "t_i = t3-23" changes exactly `humidity` | none known |
-| U5 | 20 sites | gfortran 10.2 `-O0` | order read from `minmax_sites.txt`, `p` = destination register; checked by codex (all 20); by data at 2 of the port's 16 call sites (job 11932127) | another compiler or `-O2` may choose another order; visible only for signed zeros and NaN |
+| U5 | 20 sites | gfortran 10.2 `-O0` | order read from `minmax_sites.txt`, `p` = destination register; checked by codex (all 20); by data at 2 of the port's 16 call sites with ordinary numbers (job 11932127), at 13 with NaN inputs run through ICON's library (`port/probe_operand_order.py`, job 11937381: 59 of 59 arrays equal to ICON); at the other 3 (`offset`, `gust_nonlin`, `mtn_lim`) either order gives the same result | another compiler or `-O2` may choose another order; visible only for signed zeros and NaN |
 | U6 | :291, :322 | glibc `exp`, `log` | bitwise with the hooks; XLA's own functions differ by round-off | without the hooks |
 | U7 | all `**2` | expands to `x*x` | bitwise | none |
 | U8 | :619-667 | sequential sums | bitwise; order qv, qc, qi, qr, qs and top to bottom (`lax.scan`) | none |
@@ -557,6 +557,8 @@ Asked to compare every number of the record with the logs and the gap table, it 
 at NEAR ties, not at ties; four rounded values of the switch table (1.2e-3 m/s, 0.14 %, twice 1.1e-5 kg/kg); 15, not 16,
 different tree mutants in stage C; gusts can be negative for negative tuning factors. All HELD, corrected.
 
+### Round 7 (codex, commit 102501c1a0, job 11937184): SHIP
+
 ### GLM round 1 (request `reviewBC_4`: the Fortran and the whole module of commit ca9a2b39a9): FIX
 
 1. "BUG: the operand order of MAX / MIN is inconsistent from site to site, so some site cannot match; `u_env = NaN` gives
@@ -589,6 +591,18 @@ It found the hard form, the residual, the slopes of the clip and the inversion w
    qr from the bins).
 5. The argument on C1 forms excludes "neither creates nor destroys", not "creates nothing". HELD, wording corrected here
    and in the module.
+
+### GLM round 3 (request `reviewD_4`, commit 102501c1a0): FIX; accepts how rounds 1 and 2 were settled
+
+1. "BUG: four sites (`uadd_sso`, `offset` of itune 2, vapour's last MAX, ART) have the data as first operand; a Fortran
+   `MAX(0., y)` must compile like the others, so for NaN ICON returns NaN there and the port 0." Did NOT hold, now
+   MEASURED on ICON's compiled library with NaN inputs (`port/probe_operand_order.py`, job 11937381): all 59 output arrays
+   of the port equal ICON's (5060 NaN among them), and swapping the operands at `uadd_sso`, at vapour's MAX or at the ART
+   MAX makes them differ. gfortran 10.2 at `-O0` does place the operands differently from site to site. At `offset` the
+   order cannot matter: its argument is never NaN, because `uadd_sso` returns 0 for a NaN.
+2. "RISK: at d1 = d3 = 0, d2 = 1e-12 the band of the peak test collapses and the weight flips." Did NOT hold: the peak
+   test counts only where the gradient exceeds the lapse limit of 0.0195 K/m, so its corner at 0 is never live. Measured:
+   wiggles from 1e-12 to 1 K on a neutral column change no weight (job 11937382).
 
 | id | decision | Claude | GLM | codex | result |
 |---|---|---|---|---|---|
@@ -724,7 +738,8 @@ commit they were given on, are in `icon_port_jobs/scope2/nwp_util_phys/verdicts.
   compare BITWISE on every array of 33 files` and `ORACLE_JOB_DONE` (job 11933934 on commit e955af38d6: a fresh
   build gives the 33 banked files bit for bit).
 - Port against oracle: `compare_port.py <banked>` with the flags in its docstring, `--jit`, `--mutants`,
-  `--sites`. New gap table after any change of a smooth form: `smooth_gaps.py <banked> <out.json>`.
+  `--sites`; `probe_operand_order.py <liboracle.so>` for the operand order with NaN inputs. New gap table after any
+  change of a smooth form: `smooth_gaps.py <banked> <out.json>`.
 - Proof (`verify.sh` in the log directory submits the whole set, `verdicts.txt` lists the jobs of the final commit):
   - port against ICON: 205 of 205 arrays bitwise, eager and jit; 7 of 7 mutants of the comparison;
   - both test files pass; tree mutants, one edited site each, all caught by the test named for them: 19 of the booked
