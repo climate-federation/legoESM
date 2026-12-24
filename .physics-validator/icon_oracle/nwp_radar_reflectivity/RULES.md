@@ -512,8 +512,8 @@ Round 2, head 36a28f06d4 (the code of ca32720e6a), codex (job 11937472) and GLM 
 | GLM RISK: the gap test overwrites the stored table | not so: `icon_gaps` appends the name of a file in its own temporary directory after `--write` (`tests/atmosphere/conftest.py:26-31`); same answer as in stage C |
 | GLM NIT: the bound of vote D1 is a third hard maximum, which the docstring does not list | listed |
 
-Round 3, head dfba7f390c (docstring, one comment and records changed), codex (job 11937665): FIX. GLM (`review_D3_glm.out`): SHIP, no bug and no risk; it withdrew its two
-risks of round 2.
+Round 3, head dfba7f390c (docstring, one comment and records changed), codex (job 11937665): FIX. GLM (`review_D3_glm.out`): SHIP, no bug and no risk; it
+confirmed the operand order of `MIN(cooper, znimax)` and did not raise the other risk of round 2 again.
 
 | finding | what was done |
 |---|---|
