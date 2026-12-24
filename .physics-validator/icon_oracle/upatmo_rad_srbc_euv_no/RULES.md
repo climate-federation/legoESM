@@ -95,7 +95,23 @@ gives 13 K/day at 1e-3 to 1e-2 Pa and about 3000 K/day above 1e-4 Pa; NO cooling
 
 ## Controls
 
-Banked by job 11942075; the check against the committed bank is pending.
+Job 11942087, commit fb4031e39d, node g009; log `/burg-archive/glab/users/pg2328/_icon2_build/upatmo_rad_srbc_euv_no/logs/oracle-11942087.out`,
+last line `ORACLE_JOB_DONE`. "Bitwise" here means equal bytes, without any condition.
+
+| control | decisive log line |
+|---|---|
+| coverage build | `compare fix_oracle vs fix_cov: 43/43 output arrays bitwise equal -> BITWISE` |
+| `init` build: local variables preset (signalling NaN, -99999, .TRUE.), array bounds checked | `compare fix_oracle vs fix_init: 43/43 ... -> BITWISE`: these presets show no banked result that depends on an unset variable |
+| `r8`: `-fdefault-real-8 -fdefault-double-8` | `compare fix_oracle vs fix_r8: 32/43 output arrays bitwise equal; 11 arrays differ, all of them the declared single-precision set -> SP SET MATCHES`. The 11 are the six band tables, `euv_flux` and the four extreme-UV heating arrays; largest relative change 3.1e-5. All Schumann-Runge and NO results, the distance and `euv_flux_sq` are bitwise equal |
+| `r8k`: the same flags, the 222 table literals written with kind 4 | `compare fix_oracle vs fix_r8k: 43/43 ... -> BITWISE`; moreover the two libraries are the same file, byte for byte (`built oracle: 2740a5126de7b4ba`, `built r8k: 2740a5126de7b4ba`), so those 222 literals are all there are in the compiled ICON code |
+| one changed bit in one cell; oracle against r8; an empty coverage file | `control: the comparison sees one changed bit in one cell`, `the bitwise comparison rejects oracle vs r8`, `an empty gcov file is rejected` |
+| each real input times 1 + 1e-6, gas arrays swapped, date, orbit, column kind, level and column ranges, solar activity | `sensitivity: 37 of 37 changes are visible in the result -> ALL SEEN`. Swapping molar mass and specific heat is not in the list: they enter as a product |
+| optional arguments | `srbc_options: 21 option calls equal the masked full result, zero elsewhere`, the same for `euv_options` (21) and `no_options` (9) |
+| repeated call | `srbc_layer_column: first call vs repeated as the last call: BITWISE` |
+| committed bank | `compare fix_oracle vs fixtures: 43/43 ... -> BITWISE`; `banked manifest: fixture, harness and oracle library hashes agree with this run`; `banked text: 0 of 3 banked listings differ` |
+
+The bank was made by job 11942075 (`FIRST_BANK=1`, commit cb92585f95, node g064). An edit of a harness file needs a new bank, because the manifest holds their
+hashes. The oracle library had the same hash in jobs 11942063, 11942075 and 11942087 (nodes g064, g064, g009).
 
 ## Findings about ICON (facts, no change made)
 
@@ -105,12 +121,12 @@ Banked by job 11942075; the check against the committed bank is pending.
   column gives 1.35 times the heating at 1e-4 to 1e-2 Pa and 2.3 to 2.5 times below that (medians of the `norm` call, `srbc_layer_column`
   over `srbc_column_above`, layers of 0.2 decades). That the call is a slip is PLAUSIBLE, not confirmed. The kernel takes the column as an
   input, so the port is not affected; whoever wires it has to choose.
-- **F2 cancellation.** The continuum term is `(exp + exp - exp) / n2` (srbc:219-222). Its rounding error is about 14 / n2 of the result: 1.5 %
+- **F2 cancellation.** The continuum term is `(exp + exp - exp) / n2` (srbc:216-219). Its rounding error is about 14 / n2 of the result: 1.5 %
   at 1000 molecules per cm2, a negative heating of 57 times the size of the true one at 0.1, NaN or infinity at 0. The smallest slant column in the realistic
   cases is above 1e12, where this is irrelevant.
-- **F3 invalid options.** `euv_heating` sets the error code and goes on with an unset flux index or distance (euv:276, :353); its caller
+- **F3 invalid options.** `euv_heating` sets the error code and goes on with an unset flux index or distance (euv:276, :358); its caller
   aborts afterwards. `srbc_heating` returns zeros.
-- **F4 Kepler orbit.** ICON's Kepler option divides the days since 1900 by 365 or 366 (`mo_orbit.f90:861`), so the phase jumps in leap years:
+- **F4 Kepler orbit.** ICON's Kepler option divides the days since 1900 by 365 or 366 (`mo_orbit.f90:862-863`), so the phase jumps in leap years:
   0.9976 AU on 2016-06-21 against 1.0163 AU from VSOP87 (`sun.npz`). Outside this scheme (distance is an input); worth knowing before using that option.
 - **F5 mu0 = 0.** `euv_heating` uses the air mass 35 / sqrt(1224 mu0^2 + 1), which is 35 at the horizon, and computes no column with
   mu0 <= 0: the heating drops from a finite value to 0 there.
@@ -124,14 +140,14 @@ Read from gfortran's own expression trees (`-fdump-tree-original`, directory `tr
 | T1 | default-real literal in a table: `1.e-18_wp * (/ 1.316, ... /)`, `(/ 7.5, ... /)` | the 6 tables of 37, euv:86-136 | each literal rounded to single precision, widened, then multiplied by the double 1e-18 (so2, sn2, so) |
 | T2 | `1.463e5 * f_svar(4)` | srbc:226 | exact in single precision: no literal effect |
 | T3 | products of constants: `euveff * ana`, `hv * k10 * a10`, `-hv / ak`, `1 / argas`, `1/86400/27 * pi2` | PARAMETERs | folded left to right with one rounding per operation, the same as Python floats |
-| T4 | `x**2` (mu0, distance) | euv:281, :287 | `x * x` |
+| T4 | `x**2` (mu0, distance) | euv:285, :280 | `x * x` |
 | T5 | `a * b * c`, `a + b - c` | everywhere | left to right as written; only the two operands of a product or a sum are swapped |
-| T6 | `-s * 35 / SQRT(1224 mu2 + 1)` | euv:301 | `-((s * 35) / sqrt(mu2 * 1224 + 1))` |
-| T7 | `cumtte = cumtte + s1 * EXP(e)` | 37 bands in order | a running sum from 0 in band order; not `sum()` |
+| T6 | `-s * 35 / SQRT(1224 mu2 + 1)` | euv:298 | `-((s * 35) / sqrt(mu2 * 1224 + 1))` |
+| T7 | `cumtte = cumtte + s1 * EXP(e)` | euv:300, 37 bands in order | a running sum from 0 in band order; not `sum()` |
 | T8 | `x * (c2 + x * (c3 + c4 * x)) + c1` with `x = LOG10(p) + 1` | srbc:184-185 | Horner as written; `LOG10` is glibc's `log10`, not `log(x) / log(10)` |
 | T9 | `MAX(prmu0_min, prmu0)` | srbc:174 | `maxsd` with mu0 as destination: mu0 if mu0 > 1e-10, else 1e-10 (also for a NaN) |
-| T10 | `f107 * (1 + sin_27d * fact_27d)`, `SIN(fact_aux * REAL(seconds))` | euv:361-363 | glibc `sin`; only the instantaneous index f107 gets the cycle, the mean f107a does not |
-| T11 | `-en_rate / (cp * rho_air)` | no:104-111 | `-(((((nd_no * C) * nd_o) * exp(B * inv_t)) / (nd_o * k10 + a10)) / (cp * rho_air))` |
+| T10 | `f107 * (1 + sin_27d * fact_27d)`, `SIN(fact_aux * REAL(seconds))` | euv:365-367 | glibc `sin`; only the instantaneous index f107 gets the cycle, the mean f107a does not |
+| T11 | `-en_rate / (cp * rho_air)` | no:105-109 | `-(((((nd_no * C) * nd_o) * exp(B * inv_t)) / (nd_o * k10 + a10)) / (cp * rho_air))` |
 | T12 | index list, level range, column range | static or a mask | the tendency is 0 outside; the list wins over mu0 <= 0 and over the column range; `nsun` without a list is ignored unless it is < 1; the level range is clamped to the grid and empty if start > end after clamping |
 
 Run-time library calls: `exp` (srbc 4 sites, euv 1, no 1), `log10` (srbc), `sin` (euv_flux). `sqrt` is an instruction.
