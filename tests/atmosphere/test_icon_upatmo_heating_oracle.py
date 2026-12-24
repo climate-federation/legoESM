@@ -1,0 +1,111 @@
+"""ICON's upper-atmosphere heating (radiation/icon_upatmo_heating.py) against the compiled ICON routines, hard form.
+
+Every call banked in .physics-validator/icon_oracle/upatmo_rad_srbc_euv_no/banked must be reproduced byte for byte.  The
+comparison needs glibc's exp / log10 / sin and fixed XLA flags, so it runs in a subprocess (port/compare_port.py): once
+jitted, where XLA sets 20 extreme-UV values below 1e-295 K/s to 0, and once with numpy in place of XLA, without exception.
+"""
+import importlib.util
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+import pytest
+from legoesm.atmosphere.physics.radiation import icon_upatmo_heating as iu
+
+jax.config.update("jax_enable_x64", True)
+
+PV = Path(__file__).resolve().parents[2] / ".physics-validator" / "icon_oracle" / "upatmo_rad_srbc_euv_no"
+BANK = PV / "banked" / "fixtures"
+# arrays compared, calls refused, and cells whose band sum is subnormal in ICON and 0 in XLA
+CASES = dict(tables=(6, 0, 0), srbc_layer_column=(5, 0, 0), srbc_column_above=(5, 0, 0), srbc_edges=(6, 0, 0),
+             srbc_options=(23, 4, 0), srbc_zero_column=(5, 0, 0), euv_columns=(9, 0, 18), euv_single_gas=(1, 0, 0),
+             euv_edges=(2, 0, 2), euv_options=(24, 0, 0), euv_errors=(0, 3, 0), euv_flux=(39, 0, 0), euv_flux_sq=(3, 0, 0),
+             euv_flux_sq_error=(0, 2, 0), no_columns=(1, 0, 0), no_edges=(1, 0, 0), no_options=(10, 0, 0))
+HOW = ("jitted", "without XLA")
+
+
+def _verdict(how, counts):
+    n, refused, flushed = counts
+    flushed = flushed if how == "jitted" else 0
+    return f"{n} arrays compared, {refused} calls refused as in ICON, {flushed} subnormal cells set to 0"
+
+
+@pytest.fixture(scope="module")
+def lines():
+    env = dict(os.environ, JAX_ENABLE_X64="1", JAX_PLATFORMS="cpu",
+               XLA_FLAGS="--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp")
+    r = subprocess.run([sys.executable, str(PV / "port" / "compare_port.py"), str(BANK), "--mutants"],
+                       env=env, capture_output=True, text=True, timeout=1500)
+    assert r.returncode == 0, r.stdout[-4000:] + r.stderr[-4000:]
+    return [x for x in r.stdout.splitlines() if x.startswith("RESULT")]
+
+
+@pytest.mark.parametrize("how", HOW)
+@pytest.mark.parametrize("case", CASES)
+def test_hard_form_is_bitwise(lines, case, how):
+    assert f"RESULT {how} {case}: {_verdict(how, CASES[case])} -> BITWISE" in lines
+
+
+@pytest.mark.parametrize("how", HOW)
+def test_every_case_of_the_bank_is_compared(lines, how):
+    assert {f.stem for f in BANK.glob("*.npz")} == {*CASES, "sun"}               # sun: inputs of the port
+    total = [sum(x) for x in zip(*CASES.values(), strict=True)]
+    assert f"RESULT {how} port-vs-oracle: {_verdict(how, total)}, 0 differences -> ALL BITWISE" in lines
+
+
+def test_every_planted_change_is_seen(lines):
+    assert lines[-1].startswith("RESULT mutants: ") and lines[-1].endswith("ALL SEEN")
+
+
+@pytest.fixture(scope="module")
+def cp():
+    spec = importlib.util.spec_from_file_location("upatmo_rad_compare_port", PV / "port" / "compare_port.py")
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    return m
+
+
+def test_the_comparison_sees_single_bits(cp):
+    x = np.array([[1.0, 0.0, np.nan, 2.0]])
+    assert cp.difference(x.copy(), x) is None
+    assert cp.difference(np.where(np.isnan(x), -np.nan, x), x) is None           # the payload of a NaN is not compared
+    for other in ([[1.0, -0.0, np.nan, 2.0]], [[1.0, 5e-324, np.nan, 2.0]], [[1.0, 0.0, np.nan, np.nextafter(2.0, 3.0)]],
+                  [[1.0, 0.0, 0.0, 2.0]], [[np.nan, 0.0, np.nan, 2.0]]):
+        assert cp.difference(np.array(other), x)
+    assert cp.difference(x[:, :3], x) and cp.difference(x.astype(np.float32), x)
+
+
+def test_unknown_options_raise():
+    a = jnp.ones((2, 3))
+    euv = (a[:, 0], a, a, a, a, a, a, a, a)
+    for cfg in (dict(solar_activity="transient"), dict(solar_data="Lean"), dict(solar_cycle="27day")):
+        cfg = iu.IconUpatmoHeatingConfig(**cfg)
+        for call in (lambda: iu.icon_srbc_heating(a, a[:, 0], a, a, a, a, config=cfg),
+                     lambda: iu.icon_euv_heating(*euv, dist_sun=1.0, seconds=0.0, config=cfg),
+                     lambda: iu.icon_euv_flux(0.0, cfg), lambda: iu.icon_euv_flux_sq(cfg)):
+            with pytest.raises(ValueError, match="IconUpatmoHeatingConfig"):
+                call()
+
+
+def test_leading_dimensions_and_dtype():
+    """Any number of leading dimensions; float32 inputs give a float32 tendency, also with x64 on."""
+    rng = np.random.default_rng(0)
+    shape = (2, 3, 4)
+    p, t = 10.0 ** rng.uniform(-5.0, 1.0, shape), rng.uniform(180.0, 900.0, shape)
+    v, col = rng.uniform(0.1, 0.4, shape), 10.0 ** rng.uniform(15.0, 19.0, shape)
+    mu0, one = rng.uniform(-0.5, 1.0, shape[:2]), np.ones(shape)
+
+    def run(cut, dtype=np.float64):
+        x = {k: jnp.asarray(cut(np.asarray(a)), dtype) for k, a in dict(p=p, t=t, v=v, c=col, mu=mu0, am=28.0 * one, cp=1000.0 * one).items()}
+        return (iu.icon_srbc_heating(x["p"], x["mu"], x["am"], x["cp"], x["v"], x["c"]),
+                iu.icon_euv_heating(x["mu"], x["v"], x["v"], x["v"], x["c"], x["c"], x["c"], x["am"], x["cp"], dist_sun=1.0, seconds=1.0e9),
+                iu.icon_no_heating(x["v"], 1.0e-4 * x["v"], x["cp"], x["t"], x["p"], x["am"]))
+    whole = run(lambda a: a)
+    for w, flat in zip(whole, run(lambda a: a.reshape(6, *a.shape[2:])), strict=True):
+        assert w.shape == shape and w.dtype == np.float64
+        np.testing.assert_array_equal(w.reshape(6, 4), flat)
+    assert all(h.dtype == np.float32 for h in run(lambda a: a, np.float32))
