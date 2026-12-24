@@ -80,7 +80,7 @@ Smooth default against the hard limit, on the banked fixtures (per column in
   SCATTERING depth below 1e-9 change by up to their full value; the optical depth, its
   scattered part and its first moment by 3e-10 or less;
 * the droplet-number factor differs by at most 0.25 % within 1 % of the floor or a limit and
-  stays inside [0.1, 3]; a NaN stays NaN, where ICON's MAX and MIN return a limit.
+  stays inside [0.1, 3]; a NaN or infinite ratio becomes NaN, where ICON's MAX and MIN return a limit.
 
 In both forms:
 * Subnormal numbers: XLA on CPU flushes them to zero.  Where ICON's Gaussian factor is

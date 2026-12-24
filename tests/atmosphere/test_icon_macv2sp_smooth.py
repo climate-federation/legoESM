@@ -122,16 +122,20 @@ def _present_mixed(table, bank, variant, config, x):
 @pytest.mark.parametrize("variant", ["nwp", "aes"])
 def test_optical_depth_threshold_is_exclusive(variant, table, bank):
     """ICON divides only by a depth ABOVE the smallest normal number: at it, the albedo stays the scattering
-    depth itself (hard form and default); one unit in the last place above it, the hard form divides."""
+    depth itself (hard form and default); one unit in the last place above it, the hard form divides.  Without
+    any aerosol the albedo's derivative to the optical depth is that of the scattering depth, 1."""
     tiny = np.finfo(np.float64).tiny
     z = bank["switch"]
     host = [jnp.asarray(z[f"in_{k}"])[:1] for k in ("lon_rad", "lat_rad", "zf", "dz_td", "oro")]
     add = {"nwp": sp.nwp_add_bc_aeropt_splumes, "aes": sp.aes_add_bc_aeropt_splumes_opt}[variant]
     one = jnp.ones((1, 16, 1))
+
+    def albedo(depth, config):                                     # of the top level, above 15 km: no plume
+        return add(table, (2005, 182, 365, 0), *host, jnp.array([14000.0]), jnp.array([15000.0]), depth * one, one,
+                   0.5 * one, config=config)[1][0, -1, 0]
     for depth, config, want in ((tiny, HARD, tiny), (tiny, DEFAULT, tiny), (np.nextafter(tiny, 1.0), HARD, 1.0)):
-        out = add(table, (2005, 182, 365, 0), *host, jnp.array([14000.0]), jnp.array([15000.0]), depth * one, one,
-                  0.5 * one, config=config)
-        assert float(out[1][0, -1, 0]) == want                     # top level, above 15 km: no plume
+        assert float(albedo(depth, config)) == want
+    assert float(jax.grad(albedo)(0.0, DEFAULT)) == float(jax.grad(albedo)(0.0, HARD)) == 1.0
 
 
 def _probe(name, table, bank, config):
@@ -299,19 +303,23 @@ def test_single_precision_gradient_of_a_high_column(bank):
 
 
 def test_default_gradient_to_the_plume_table(bank):
-    """Time weights, geometry factors and profile carry a gradient to every array of the table.  Columns
-    24-35: away from the longitude thresholds, where the (exact) wrap is discontinuous."""
+    """Time weights, geometry factors and profile carry a gradient to every array of the table, to the
+    columns' longitude and latitude and to the band limits.  Columns 24-35: away from the longitude thresholds, where
+    the (exact) wrap is discontinuous; the 14 bands of the host: none has its centre at 700 nm, the kink of
+    MIN(1, 700/lambda)."""
     z = bank["synthetic"]
     date = cp.date(z["in_full_date"])
     host = [jnp.asarray(z[f"in_{k}"])[24:] for k in ("lon_rad", "lat_rad", "zf", "dz_td", "oro")]
-    optics = [jnp.asarray(z[f"in_{k}"]) for k in ("wv1", "wv2")]
-    optics += [jnp.asarray(z[f"in_{k}"])[24:] for k in ("bg_aod", "bg_ssa", "bg_asy")]
+    optics = [jnp.asarray(z[f"in_{k}"])[:14] for k in ("wv1", "wv2")]
+    optics += [jnp.asarray(z[f"in_{k}"])[24:, :, :14] for k in ("bg_aod", "bg_ssa", "bg_asy")]
 
     @jax.jit
-    def total(table):
-        nwp = sp.nwp_add_bc_aeropt_splumes(table, date, *host, *optics)
-        aes = sp.aes_add_bc_aeropt_splumes_opt(table, date, *host, *optics)[:4]
-        fac = sp.nwp_cloud_num_scaling_factor(table, (1900, 182, 365, 0), date, *host)
+    def total(table, grid):                      # grid: relative changes of longitude, latitude, band limits
+        lon, lat, wv1, wv2 = (a * (1.0 + v) for a, v in zip((*host[:2], *optics[:2]), grid))
+        place = (lon, lat, *host[2:])
+        nwp = sp.nwp_add_bc_aeropt_splumes(table, date, *place, wv1, wv2, *optics[2:])
+        aes = sp.aes_add_bc_aeropt_splumes_opt(table, date, *place, wv1, wv2, *optics[2:])[:4]
+        fac = sp.nwp_cloud_num_scaling_factor(table, (1900, 182, 365, 0), date, *place)
         return sum(jnp.mean(a) for a in (*nwp, *aes, fac))
 
     @functools.partial(jax.jit, static_argnums=1)
@@ -323,9 +331,11 @@ def test_default_gradient_to_the_plume_table(bank):
     table = cp.parameter_table(sp, z)
     for a, b in zip(jax.grad(later)(table, True), jax.grad(later)(table, False)):
         np.testing.assert_allclose(a, b, rtol=1e-12)
-    for name, g in jax.grad(total)(table)._asdict().items():
+    grid = [jnp.zeros_like(a) for a in (*host[:2], *optics[:2])]
+    in_table, in_grid = jax.grad(total, argnums=(0, 1))(table, grid)
+    for name, g in (*in_table._asdict().items(), *zip(("lon", "lat", "wv1", "wv2"), in_grid)):
         assert bool(jnp.all(jnp.isfinite(g))) and float(jnp.max(jnp.abs(g))) > 0.0, name
-    check_grads(total, (table,), order=1, modes=("rev",), eps=1e-6, rtol=1e-6, atol=1e-8)
+    check_grads(total, (table, grid), order=1, modes=("rev",), eps=1e-6, rtol=1e-6, atol=1e-8)
 
 
 @pytest.mark.parametrize("name", ["real", "switch"])
@@ -378,8 +388,8 @@ def test_nan_inputs(config, table, bank):
     aes, aod, *_ = sp.aes_sp_aop_profile(table, 550.0, oro, *weights, *f, z, dz, config)
     for a in (nwp, aes, aod[:, 0]):
         np.testing.assert_array_equal(jnp.isnan(a), jnp.arange(16) == 2)
-    factor = sp.nwp_cloud_num_limits(jnp.array([jnp.nan, 1.0]), jnp.array([1.0, jnp.nan]), config)
-    np.testing.assert_array_equal(factor, [0.1, 3.0] if config == HARD else [jnp.nan] * 2)      # hard: ICON's MAX, MIN
+    factor = sp.nwp_cloud_num_limits(jnp.array([jnp.nan, 1.0, jnp.inf]), jnp.array([1.0, jnp.nan, 1.0]), config)
+    np.testing.assert_array_equal(factor, [0.1, 3.0, 3.0] if config == HARD else [jnp.nan] * 3)    # hard: ICON's MAX, MIN
 
 
 def test_omitted_widths_are_the_smooth_default():
