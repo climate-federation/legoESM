@@ -88,7 +88,7 @@ def planted(kind):
 
         def u(lo, hi):
             i = np.arange(n) * order[0] % n
-            order[0] = order[0] * 5 % n or 1
+            order[0] = order[0] * 5 % n                          # odd, so i is a permutation
             return np.tile(lo + (hi - lo) * (i + 0.5) / n, len(cols))[:, None]
         change(a, u)
         return label, a
@@ -133,8 +133,9 @@ def planted(kind):
     def tke_cap(a, u):
         a["tke"][:, :-1], a["tt"], a["qt"] = 10.0 ** u(3.6, 5.2), a["tt"] * 0.0 + 1.0, a["qt"] * 0.0
 
-    def variance_cap(a, u):
-        a["tke"][:, :-1], a["tt"], a["qt"] = 0.1, a["tt"] * 0.0 + 10.0 ** u(3.4, 3.7), a["qt"] * 0.0
+    def variance_cap(a, u):                                      # one level only: its buoyancy flux cools the layer below
+        a["tke"][:, :-1], a["tt"], a["qt"] = 0.1, a["tt"] * 0.0 + 1.0, a["qt"] * 0.0
+        a["tt"][:, 1:2] = 10.0 ** u(3.45, 3.75)
 
     def drag(a, u):                                              # the two parts of the SSO work cancel to within 2 %
         v = np.where(np.abs(a["v"]) < 0.1, 0.1, a["v"])
@@ -144,7 +145,7 @@ def planted(kind):
             vary("dry", "sweep", [19], 32, dry), vary("reduction", "step_02", (1, 6), 128, reduction(None)),
             vary("reduction, smooth land", "step_02", (1, 6), 32, reduction((1.0e-3, 9.0e-3))),
             vary("gz0 near 0.01", "step_02", (1, 6), 16, reduction((9.8e-3, 1.0e-2))),
-            vary("TKE cap", "sweep", [8], 128, tke_cap), vary("variance cap", "sweep", [8], 64, variance_cap),
+            vary("TKE cap", "sweep", [8], 128, tke_cap), vary("variance cap", "sweep", [8], 128, variance_cap),
             vary("drag", "step_02", [12], 32, drag)]
 
 

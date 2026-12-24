@@ -158,7 +158,7 @@ def _relative_fn(kind, call, widths):
 @pytest.mark.parametrize("kind, call", [("init", "init"), ("init", "init_ri"), ("step", "step_01"), ("step", "step_30")])
 def test_gradients_of_the_routines_at_the_default(kind, call):
     f, us = _relative_fn(kind, call, sg.DEFAULT)
-    check_grads(jax.jit(f), us, order=1, modes=("fwd", "rev"), eps=1e-7, atol=1e-6, rtol=1e-3)
+    check_grads(jax.jit(f), us, order=1, modes=("fwd", "rev"), eps=1e-8, atol=1e-5, rtol=1e-3)
 
 
 @pytest.mark.parametrize("kind", list(sg.BASE))

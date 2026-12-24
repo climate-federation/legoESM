@@ -145,6 +145,7 @@ def plant(name):
 SWEEP = {
     "closure": ["consts"], "_pressure": ["init"], "saturation": ["kernel"], "_half": ["init"],
     "_column": ["init", "init_aligned"], "_deficit_variance": ["init"], "_buoyancy_weights": ["init", "sweep_kstart1"],
+    "_stratification": ["init", "sweep"], "_theta_v_variance": ["sweep", "edge"],
     "sgscld_b95": ["kernel"], "stabfun_tkesv_light": ["kernel"], "coef_tridiag": ["kernel"], "pstab2_5": ["kernel"],
     "qstab2_5": ["kernel"], "minimum_diffusivities": ["sweep_tkred", "sweep_smooth", "sweep"],
     "turb_tkesv": ["sweep", "step_30", "edge", "sweep_kstart1"],
