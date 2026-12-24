@@ -68,12 +68,12 @@ all of the tendency.
 |---|---|---|
 | `tables` | - | the six band tables of 37 values as compiled |
 | `srbc_layer_column`, `srbc_column_above` | 5 each | 24 columns x 40 levels, 1e-6 to 100 Pa (about 420 to 48 km); the 5 solar activities; O2 column of the layer alone (what ICON's caller passes, see finding F1) and accumulated from the top |
-| `srbc_edges` | 5 | 11 values of mu0 x 12 pressures x 18 columns: pressure 1 and 0.01 Pa and slant column 1e18 with both neighbouring doubles, columns 0.1 to 1e30 per cm2, mu0 1e-10 with neighbours, 1e-300, 0, -0, negative (reached through the index list) |
-| `srbc_options`, `euv_options`, `no_options` | 26, 23, 9 | 8 columns x 10 levels: level range given, half given, outside the grid, empty; column sub-range; index list with and without length, unordered, truncated, naming dark columns, of length zero; no sunlit column; with and without error code |
+| `srbc_edges` | 6 | 11 values of mu0 x 12 pressures x 18 columns: pressure 1 and 0.01 Pa and slant column 1e18 with both neighbouring doubles, columns 0.1 to 1e30 per cm2, mu0 1e-10 with neighbours, 1e-300, 0, -0, negative. The 5 activities with an index list of all columns, and normal activity with ICON's own search (mu0 > 0) |
+| `srbc_options`, `euv_options`, `no_options` | 27, 24, 10 | 8 columns x 10 levels: level range given, half given, outside the grid, empty; column sub-range with dark and with sunlit end columns; index list with and without length, unordered, truncated, naming dark columns, of length zero; no sunlit column; with and without error code |
 | `srbc_zero_column` | 5 | O2 column exactly 0: ICON's 0/0. **Hard form only** (vote A7) |
 | `euv_columns` | 9 | 24 x 40; the 3 solar activities x 2 cycle options, VSOP87 and Kepler orbit, eccentricity 0.3, perpetual year, phases of the 27-day cycle of both signs |
 | `euv_single_gas` | 1 | one gas heats, one gas absorbs, all 9 pairs: a mismatch names its own term |
-| `euv_edges` | 1 | columns 0 to 1e30 per cm2 in three mixtures, through the range where `EXP` leaves the normal numbers; zero mixing ratios; the 11 values of mu0 |
+| `euv_edges` | 2 | columns 0 to 1e30 per cm2 in three mixtures, through the range where `EXP` leaves the normal numbers; zero mixing ratios; the 11 values of mu0, with an index list of all columns and with ICON's own search |
 | `euv_errors`, `euv_flux_sq_error` | 6, 2 | invalid options: error code only (vote A5) |
 | `euv_flux` | 39 | 12 dates (phase 0, quarter, half, three quarters, one full cycle; before 1990; milliseconds; leap day) x 3 activities with the cycle, and without it |
 | `euv_flux_sq` | 3 | minimum, maximum, mean |
@@ -84,14 +84,15 @@ all of the tendency.
 The profiles are smooth functions of log pressure with random offsets (fixed seeds) and are synthetic air, not a climatology. Random
 inputs are rounded to 7 digits, so the bank does not depend on the processor's version of numpy's functions; edge values are exact.
 
-Size: 19 files, 0.55 MB banked in total.
+Size: 19 files in `fixtures/`, 0.56 MB banked in total.
 
-Census of the switches on state (cells below / at / above; the job log has it for every case): `srbc_edges`: pressure against 1 Pa
+Census of the switches on state (cells below / at / above, first call of the case; the job log has it for every case): `srbc_edges`: pressure against 1 Pa
 1584 / 198 / 594, against 0.01 Pa 594 / 198 / 1584, slant column against 1e18 456 / 108 / 1812, mu0 against 1e-10 1080 / 216 / 1080;
 `srbc_layer_column`: 542 / 0 / 178, 362 / 0 / 358, 388 / 0 / 332, all above.
 
-Plausibility (sunlit medians of the synthetic columns, banking job): Schumann-Runge heating peaks at 126 K/day between 1e-4 and 1e-3 Pa; extreme UV
-gives 13 K/day at 1e-3 to 1e-2 Pa and about 3000 K/day above 1e-4 Pa; NO cooling peaks at -25 K/day between 1e-4 and 1e-3 Pa.
+Plausibility (medians over the sunlit synthetic columns, normal activity, printed by `run_oracle.py facts`): Schumann-Runge heating peaks at 123 K/day
+between 1e-4 and 1e-3 Pa; extreme UV gives 13 K/day at 1e-3 to 1e-2 Pa and about 3000 K/day at pressures below 1e-4 Pa; NO cooling peaks at -29 K/day
+between 1e-4 and 1e-3 Pa.
 
 ## Controls
 
@@ -118,18 +119,19 @@ hashes. The oracle library had the same hash in jobs 11942063, 11942075 and 1194
 - **F1 Schumann-Runge gets the O2 column of one layer.** `mo_nwp_upatmo_interface.f90:634` passes `gas_col` (the amount inside the layer,
   `mo_upatmo_phy_diag.f90:542`) as `tto2`, while the extreme-UV and non-LTE calls (:660-662, :701) pass `gas_cumcol` (accumulated from the
   model top). The routine uses it as the absorber above ("downward looking paths", srbc:190). On the synthetic columns the layer
-  column gives 1.35 times the heating at 1e-4 to 1e-2 Pa and 2.3 to 2.5 times below that (medians of the `norm` call, `srbc_layer_column`
-  over `srbc_column_above`, layers of 0.2 decades). That the call is a slip is PLAUSIBLE, not confirmed. The kernel takes the column as an
+  column gives 1.35 times the heating at 1e-4 to 1e-2 Pa and 2.3 to 2.5 times at higher pressures (medians of the `norm` call, `srbc_layer_column`
+  over `srbc_column_above`, layers of 0.2 decades; `run_oracle.py facts`). That the call is a slip is PLAUSIBLE, not confirmed. The kernel takes the column as an
   input, so the port is not affected; whoever wires it has to choose.
-- **F2 cancellation.** The continuum term is `(exp + exp - exp) / n2` (srbc:216-219). Its rounding error is about 14 / n2 of the result: 1.5 %
-  at 1000 molecules per cm2, a negative heating of 57 times the size of the true one at 0.1, NaN or infinity at 0. The smallest slant column in the realistic
-  cases is above 1e12, where this is irrelevant.
+- **F2 cancellation.** The continuum term is `(exp + exp - exp) / n2` (srbc:216-219). Against its value at 1e8 molecules per cm2 the sum of both
+  terms is off by 1.5 % at 1000 per cm2, is -52 times that value at 0.1, and NaN or infinite at 0 (`run_oracle.py facts`). The smallest O2 column in the realistic
+  cases is 1.6e12 per cm2; there the value agrees with the one at 1e8 to the four digits printed.
 - **F3 invalid options.** `euv_heating` sets the error code and goes on with an unset flux index or distance (euv:276, :358); its caller
   aborts afterwards. `srbc_heating` returns zeros.
 - **F4 Kepler orbit.** ICON's Kepler option divides the days since 1900 by 365 or 366 (`mo_orbit.f90:862-863`), so the phase jumps in leap years:
   0.9976 AU on 2016-06-21 against 1.0163 AU from VSOP87 (`sun.npz`). Outside this scheme (distance is an input); worth knowing before using that option.
-- **F5 mu0 = 0.** `euv_heating` uses the air mass 35 / sqrt(1224 mu0^2 + 1), which is 35 at the horizon, and computes no column with
-  mu0 <= 0: the heating drops from a finite value to 0 there.
+- **F5 mu0 = 0.** `euv_heating` uses the air mass 35 / sqrt(1224 mu0^2 + 1), which is 35 at the horizon, while ICON's own search and its caller's
+  list (`mo_nwp_upatmo_interface.f90:600`) take only columns with mu0 > 0: the heating drops from a finite value to 0 at the horizon. The routine itself
+  does not forbid other columns: a list that names a dark column gets heating there (`euv_edges`, `idx_with_dark_columns`).
 
 ## Translation facts for stage B
 
@@ -152,8 +154,7 @@ Read from gfortran's own expression trees (`-fdump-tree-original`, directory `tr
 
 Run-time library calls: `exp` (srbc 4 sites, euv 1, no 1), `log10` (srbc), `sin` (euv_flux). `sqrt` is an instruction.
 
-T1, T3 and T10 were tried in Python on the bank during stage A: the 6 tables, the five folded constants and all 39 rows of `euv_flux` came out
-bitwise. Stage B's comparison is the record that counts.
+T1, T3 (cycle constant) and T10 are redone in plain Python by `run_oracle.py facts`: the 6 tables and all 39 rows of `euv_flux` come out bitwise.
 
 Switches on traced state, for stage C:
 
@@ -161,8 +162,8 @@ Switches on traced state, for stage C:
 |---|---|---|
 | continuum efficiency at 1 Pa and 0.01 Pa | srbc:181-188 | the three pieces do not meet: jumps of 3.7e-5 (0.793763 to 0.7938) and 1.5e-4 (0.832153 to 0.8320) |
 | band heating at n2 = 1e18 | srbc:223 | jump of 0.15 % (146520 to 146300) |
-| `MAX(1e-10, mu0)` | srbc:174 | only for columns given by the list |
-| sunlit, mu0 > 0 | srbc:139, euv:253 | finding F5 for the extreme UV |
+| `MAX(1e-10, mu0)` | srbc:174 | acts on every computed column; it binds for 0 < mu0 < 1e-10 and, when a list names dark columns, for mu0 <= 0 |
+| sunlit, mu0 > 0 | srbc:139, euv:253 (own search), interface:600 (ICON's caller) | finding F5 for the extreme UV; a given list replaces this test |
 
 `euv_flux`, `euv_flux_sq` and `no_heating` have no branch on state (their IFs test options and level bounds).
 

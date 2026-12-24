@@ -86,6 +86,11 @@
    "high_lean": {
     "solvar_type": 3,
     "solvar_data": 2
+   },
+   "norm_own_search": {
+    "has_idx": 0,
+    "nidx": 0,
+    "idx": []
    }
   }
  },
@@ -135,6 +140,10 @@
    "columns_3_6": {
     "jcs": 3,
     "jce": 6
+   },
+   "columns_2_7": {
+    "jcs": 2,
+    "jce": 7
    },
    "idx_all_columns": {
     "has_idx": 1,
@@ -393,7 +402,14 @@
   "sp": [
    "heat"
   ],
-  "calls": null
+  "calls": {
+   "list": {},
+   "own_search": {
+    "has_idx": 0,
+    "nidx": 0,
+    "idx": []
+   }
+  }
  },
  "euv_options": {
   "entry": "euv",
@@ -443,6 +459,10 @@
    "columns_3_6": {
     "jcs": 3,
     "jce": 6
+   },
+   "columns_2_7": {
+    "jcs": 2,
+    "jce": 7
    },
    "idx_all_columns": {
     "has_idx": 1,
@@ -1474,6 +1494,10 @@
    "columns_3_6": {
     "jcs": 3,
     "jce": 6
+   },
+   "columns_2_7": {
+    "jcs": 2,
+    "jce": 7
    }
   }
  }
