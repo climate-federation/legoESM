@@ -6,8 +6,9 @@
 Default: the hard form (ICON_NWP_UTIL_PHYS_HARD_LIMIT) with glibc ``exp`` / ``log`` (host callbacks);
 one line per fixture file, exit status 4 unless every compared element has identical bytes.
 --jit      the same through ``jax.jit``
---mutants  controls: seven one-site changes of the port, each of which must change exactly the files
-           listed for it (else the comparison could not fail); exit status 4 if one is not caught.
+--mutants  controls: seven single changes of the port (a constant, a formula, the operand order of all MAX),
+           each of which must change exactly the files listed for it (else the comparison could not fail);
+           exit status 4 if one is not caught.
 --sites    swaps the two operands of one MAX / MIN call site of the port at a time and lists which files
            notice; a site no file notices has its operand order from the disassembly alone (RULES.md U5)
 --shipped  the module as it is imported: JAX's own ``exp`` / ``log`` (run it without XLA_FLAGS); prints how far it is

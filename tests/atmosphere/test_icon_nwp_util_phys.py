@@ -50,7 +50,7 @@ def test_hard_limit_is_icon_bitwise(jit):
 
 
 def test_mutants_are_caught():
-    """The comparison can fail: seven one-site changes, each noticed by exactly the files that see it."""
+    """The comparison can fail: seven single changes of the port, each noticed by exactly the files that see it."""
     out = _compare("--mutants")
     assert "RESULT mutants 7 of 7 caught in exactly the expected files" in out, out[-4000:]
 
