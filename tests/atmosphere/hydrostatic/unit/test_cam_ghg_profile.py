@@ -156,6 +156,26 @@ def test_solver_profile_of_ones_equals_scalar_and_decay_raises_olr(overhead):
     np.testing.assert_allclose(chunked.lw_flux_up, cam.lw_flux_up, rtol=1e-12)
 
 
+def test_solver_keeps_the_profile_upright():
+    """Profiles are top-first: extra CH4 in the LAST (near-surface) layer raises
+    the surface's downward longwave, extra CH4 in the first layer hardly does."""
+    from legoesm.atmosphere.physics.radiation.config import RRTMGPConfig
+    from legoesm.atmosphere.physics.radiation.rrtmgp.rrtmgp import RRTMGP
+    solver = RRTMGP.from_legoesm_config(RRTMGPConfig(include_clouds=False))
+    kw = _rad_cols()
+
+    def sfc_down(layer):
+        ch4 = jnp.full(kw["T"].shape, GAS["ch4"])
+        if layer is not None:
+            ch4 = ch4.at[:, layer].multiply(100.0)
+        out = solver.solve_columns(**kw, ghg_vmr_override={**GAS, "ch4": ch4})
+        return np.asarray(out.lw_flux_down[:, -1])
+    base = sfc_down(None)
+    d_sfc_layer, d_top_layer = sfc_down(-1) - base, sfc_down(0) - base
+    print("surface LW down change [W/m2]: last layer", d_sfc_layer, "first layer", d_top_layer)
+    assert (d_sfc_layer > 0.01).all() and (d_sfc_layer > 10.0 * np.abs(d_top_layer)).all()
+
+
 def test_radiation_wrapper_applies_the_profile_only_when_selected():
     from legoesm.atmosphere.physics.radiation import integration
     from legoesm.atmosphere.physics.radiation.config import RadiationConfig, RRTMGPConfig
