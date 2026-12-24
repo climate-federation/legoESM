@@ -314,8 +314,9 @@ def cmd_compare(a, b, r8=False, traces=False):
         names += sorted(set(ta) & set(tb))
     for name in names:
         za, zb = np.load(a / name), np.load(b / name)
-        if za.files != zb.files or not za.files:
-            moved[name] = ["key set"]
+        if not za.files or za.files != zb.files or any(
+                (za[k].shape, za[k].dtype) != (zb[k].shape, zb[k].dtype) for k in za.files):
+            moved[name] = ["key set, shape or dtype"]
             continue
         n += len(za.files)
         d = [k for k in za.files if not same(za[k], zb[k])]

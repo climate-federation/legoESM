@@ -114,7 +114,7 @@ if [ -n "$(ls -A "$PV/banked" 2> /dev/null)" ]; then
     && diff <(prov "$OUT/manifest.txt") <(prov "$PV/banked/manifest.txt") > /dev/null \
     && echo "RESULT banked manifest.txt: same compiler, flags and sources" || fail "banked manifest.txt of another build"
 else
-  [ -n "${FIRST_BANK:-}" ] && echo "RESULT banked: none in the worktree yet (FIRST_BANK set)" || fail "banked/ is empty or missing"
+  [ "${FIRST_BANK:-}" = 1 ] && echo "RESULT banked: none in the worktree yet (FIRST_BANK=1)" || fail "banked/ is empty or missing"
 fi
 [ "$(git -C "$WT" rev-parse HEAD)" = "$EXPECT_SHA" ] && [ -z "$(git -C "$WT" status --porcelain --untracked-files=no)" ] \
   || fail "worktree changed while the job ran"

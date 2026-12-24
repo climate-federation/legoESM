@@ -69,7 +69,8 @@ Leads for stage B, read but not measured: `icon_turb_utilities.zpsat_w` (form of
 
 Elements ICON does not write (they keep the sentinel, checked exactly): `tkvm`, `tkvh`, `edr`, `tet_flux`, `vap_flux`,
 `liq_flux` at the surface level `ke+1`; `tket_hshr` at levels 1 and `ke+1`; `tkvh` at level 1 in the initialisation if
-`tkvm` is absent (:3262).
+`tkvm` is absent (:3262). In `kernels.npz`: the solver results above the first solved level (`k <= kst`, second entry of
+`SOLVES` in `fixtures.py`) and levels 1 and `ke+1` of the stability functions.
 
 ## Fixtures (24 columns x 40 levels unless noted; votes A4-A6)
 
@@ -103,10 +104,11 @@ Size: 3.4 MB in 30 files.
 | T4 | `MAX(a, b)`, `MIN(a, b)` | no NaN in the domain | operand order matters only for +0 / -0 ties; listing in `minmax_sites.txt`, counts in `census.txt` |
 | T5 | `MERGE(a, b, mask)` with scalar arguments | gfortran 10.2 -O0 branches and evaluates only the selected side (object code of :4579, :5084) | `jnp.where` evaluates both, so the unselected side needs a safe argument: `tke2` is unset in the first iteration (:4579, :4580), `hwght(:,1)` is never set (:930, :3002), `rho_fl(:,ke+1)` does not exist (:5047, :5083, :5084 with full-level fields) |
 | T6 | `+ omimpl*(...)` with `omimpl = 1 - impl = 0` | all callers pass `impl = 1` | adds a zero: only the sign of a zero result can change |
-| T7 | coefficients of `coef_tridiag` | half-level fields use `m_coef = m`, full-level fields `m + 1`; density ratios multiply first | keep `dr*p*coef` and `fnonsta + impl*(pp + qq - lin*dt)` left to right; the wind equation has its own order (:5107) |
+| T7 | coefficients of `coef_tridiag` | half-level fields use `m_coef = m`, full-level fields `m + 1`; density ratios multiply first | keep `dr*p*coef` and `fnonsta + impl*(pp + qq - lin*dt)` left to right; the wind equation has its own order (:5107). Its lower arm computes `qq` from `coef(:,ke+1)` = `tkvm(:,ke+1)`, which ICON leaves unset, and never uses it (:5104): do not carry that element into a shared expression |
 | T8 | `tridiag` | first level divides twice, interior multiplies by a reciprocal, last level divides directly | repo mode `icon_tdma` has the same first level and interior (with the off-diagonal signs changed) but multiplies by the reciprocal at the last level: expect a last-bit difference there; measure |
 | T9 | arrays reused under the same name | `tau_e`, `tkvm`, `diff_sclr` are recomputed with the new TKE (:2364-2369); `t_tens` first holds the dissipation heating (:2526-2541); `q_t`, `th_l` are overwritten at the end | separate names in the port |
-| T10 | `ABS((SIGN(1, svar) + 1)*0.5)` in the 0/1 cloud scheme (:5212) | reached only by a direct call (`kernels.npz`) | cloud cover 1 for `svar >= 1e-25`, else 0. The sign of a zero `svar` cannot be seen: the final clip (:5244) sets cover and water to 0 when the water is below 1e-25 |
+| T10 | `ABS((SIGN(1, svar) + 1)*0.5)` in the 0/1 cloud scheme (:5212) | reached only by a direct call (`kernels.npz`) | cloud water `min(svar, q_t)` (:5243); cover 1 if that is `>= 1e-25`, else 0. The sign of a zero `svar` cannot be seen: the final clip (:5244) sets cover and water to 0 when the water is below 1e-25 |
+| T12 | PARAMETERs local to `init_turb_tkesv` (:2793-2803) | not in `consts.json` (not visible outside the routine); decimal literals exact in working precision or rounded once | `tkemax_ini = 1e2`, `ttvarmax_ini = 1e2`, `taumax_ini = 1e3`, `Rimax_ini = 0.95`, `Rimin_ini = -1e2`, `Gm2lrg_ini = 1e10`, `l_smooth_ini = .TRUE.` |
 | T11 | saturation coefficients | run-time variables, `c5les = c3les*(tmelt - c4les)` evaluated at run time | same expression from the same constants |
 
 Order of operations worth noting: the stability functions are doubled (scalars, Ri < 0, :1915) and multiplied by 0.4
@@ -128,7 +130,9 @@ MAX / MIN operands never returned (`census.txt`; dead arms not repeated here):
 * `MAX(Exner, 1e-25)` at :915, :972, :1119, :2568, :3054: would need an Exner pressure below 1e-25.
 * :3149 `MAX(Gm2 c^2, 1e-25)`: never, over Richardson numbers from -10^4 to 100 and the shear-free columns.
 * :4588 `MAX(discr, 0)`: the negative side needs a negative quadratic form, but with the compiled constants
-  `2AB = 0.04668 > cl4S2N2 = 0.04587` and `Pt > 0`, so it is positive definite; only the tie at 0 occurs.
+  `2AB = 0.04668 > cl4S2N2 = 0.04587` it is positive definite. The last term is `Pt >= 0` times
+  `1 + c1 N2tau2 + c1 Ctt cs1 S2tau2` (:4585), which stays above 0.50: the equilibrium TKE of the previous iteration bounds
+  `N2tau2 >= -2/((7/3) c1 + c2) = -6.35` (:4587-4589), and `c1 = 0.0778`. Only the tie at 0 occurs (arithmetic, not a run).
 * :3078, :3180, :3182, :3217, :2634, :5221, :5227: excluded by an earlier clip or by the sign of the argument (:3182 would
   need TKE above 1e52).
 
@@ -178,6 +182,10 @@ Round 1 (codex at bd11c582c7, job 11932763, `review_a1_codex.out`: FIX; GLM at 1
 | GLM: two empty provenance streams would compare equal | cannot happen with a written manifest | number of source hashes checked anyway |
 | GLM: a dropped case, a dropped gcov file, a lost constant would pass; `lit` could be built with the r8 flag; key order | refuted: the bank fixes the file set, a missing gcov file returns 1, constants are compared as the union of keys, the log prints `source=lit flags='-O0 -g -ffp-contract=off'` with a library hash different from r8, the list is sorted | none |
 
+Round 2 at 10ece98542 (codex job 11932950, `review_a2_codex.out`: **SHIP**, four RISK and four NIT lines). Shape and dtype changes now fail the
+r8 control; `FIRST_BANK` must be exactly 1; T7, T10, T12, the positivity argument of :4588 and the list of unwritten kernel levels were
+completed from its lines; evidence and handoff brought up to date.
+
 ## Evidence (stage A)
 
 Logs in `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/nwp_tkesv/`, build output in
@@ -186,14 +194,15 @@ Logs in `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/nwp_tkesv/`, buil
 | job | commit | decisive lines |
 |---|---|---|
 | 11932336 | 515c07ef93 | source of the banked files: `RESULT fixtures fix_oracle: 20 calls + kernels, 2248362 bytes; problems: none`, `ORACLE_JOB_DONE` |
-| 11932634 | d44e726a47 | last run, with the bank in the tree: `RESULT compare-r8 fix_oracle vs fix_r8: 388/564 arrays of 21 files equal, BITWISE except exactly the expected files`; `RESULT compare fix_lit vs fix_r8: 564/564 arrays of 21 files equal, BITWISE`; the same line for `fix_cov` and `fix_instr` against `fix_oracle`; seven `RESULT planted failure (...): rejected`; four `RESULT guard ...: stops the run`; `RESULT coverage of the 11 routines called dead: none entered, 434 executable lines never executed`; `RESULT compare bank vs banked: 810/810 arrays of 24 files equal, BITWISE`; `ORACLE_JOB_DONE` |
+| 11932858 | 13f4c0a000 | after review round 1; source of the current `edge.npz`, `trace_edge.npz`, `census.txt`, `coverage.txt`, `manifest.txt`. Ended in `ORACLE_JOB_FAILED` because these five differed from the older bank, as intended by the fixture change: `edge.npz: 2 differ: in_qc out_qv_tens`; all other gates passed |
+| JOBFINAL | SHAFINAL | last run, with the current bank in the tree: `RESULT compare-r8 fix_oracle vs fix_r8: 388/564 arrays of 21 files equal, BITWISE except exactly the expected files`; `RESULT compare fix_lit vs fix_r8: 564/564 arrays of 21 files equal, BITWISE`; the same line for `fix_cov` and `fix_instr` against `fix_oracle`; nine `RESULT planted failure (...): rejected`; four `RESULT guard ...: stops the run`; `RESULT coverage of the 11 routines called dead: none entered, 434 executable lines never executed`; `RESULT coverage: never-executed lines outside the known unreachable ones: none`; `RESULT compare bank vs banked: 810/810 arrays of 24 files equal, BITWISE`; `ORACLE_JOB_DONE` |
 
 The first run (11932241) ended in `ORACLE_JOB_FAILED` on one gate of the harness itself: the wrapper of the `lit` build reported the
 constants of the unedited source. Each variant now carries its own copy; the arrays were bitwise equal in both runs.
 
 ## HANDOFF
 
-* Branch `feat/icon2-nwp_tkesv`. Last commit that changed the harness or the bank: d44e726a47 (job 11932634). Later commits are records only,
+* Branch `feat/icon2-nwp_tkesv`. Last commit that changed the harness or the bank: SHAFINAL (job JOBFINAL). Later commits are records only,
   unless this line says otherwise.
 * Done: stage A. Routine table (19 rows), harness, 3.4 MB of banked fixtures, controls, coverage, votes A1-A10.
 * Next: stage B, the hard-form port of the 8 routines, bitwise on every file of `banked/`.
