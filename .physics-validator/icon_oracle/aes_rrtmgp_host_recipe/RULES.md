@@ -156,7 +156,7 @@ one-operation mutant of `compare_port.py MUTANTS` that the bank catches, job 119
 | H3 | confirmed. All operand orders are now read from the compiled library (`port/minmax_sites.txt`, vote V24): one `maxsd` / `minsd` per site. Controls `clamp_p_operands`, `clamp_t_operands`, `gas_floor_operands`, `cloud_floor_operands` (the last two caught by `chain_frad_h2o_0`: negative tracer times 0 gives -0.0, ICON returns -0.0), `mu0_uncapped` | at the other sites no fixture can tell the orders apart (no NaN fixtures, V6; positive bounds) |
 | H4 | confirmed; controls `cloud_mask_strict`, `threshold_not_strict`, `night_not_strict` | - |
 | H5 | confirmed: the module constant equals the double in the library's `.rodata`, 0x40b83b8141b740b4 | - |
-| H6, H7 | confirmed with glibc `pow`, `log`, `tanh`, `atan2` as hooks; controls `tanh_order`, `droplet_order`, `lts_surface_pressure`, `blend_order`. With XLA's own functions, under the fixed flags, 12 of 1354 arrays differ, all of the tanh gas profile, by at most 2.1e-14 relative (job 11932155); default flags: Evidence, `shipped_11937602` | (p_sfc/1e5)**(-kappa) instead of (1e5/p_sfc)**kappa is not visible in the bank |
+| H6, H7 | confirmed with glibc `pow`, `log`, `tanh`, `atan2` as hooks; controls `tanh_order`, `droplet_order`, `lts_surface_pressure`, `blend_order`. With XLA's own functions, under the fixed flags, 12 of 1354 arrays differ, all of the tanh gas profile, by at most 2.1e-14 relative (job 11932155); default flags: Evidence, `shipped_11937720` | (p_sfc/1e5)**(-kappa) instead of (1e5/p_sfc)**kappa is not visible in the bank |
 | H8 | confirmed: `lax.scan` over the g-points in ICON's order; controls `diffuse_is_total`, `solar_scale_order` | g-points of the bands must be contiguous (the port raises) |
 | H9 | confirmed; control `solar_scale_order` | the irradiance must have the table's number of bands (vote V41) |
 | H10 | confirmed; control `albedo_exchanged`; set-up in NumPy, not traced | - |
@@ -199,7 +199,7 @@ Switches` and `core.smooth` reused; molar masses from `constants.M_air_ecrad`, `
 Gap = max|default - hard| / max|hard| over a column (plain difference where the hard column is 0), vote V37; from
 `port/smooth_gaps.py`, job 11932358, per case, output, column and width field in
 `tests/atmosphere/icon_aes_rad_host_smooth_gaps.json` (each width alone, and all together). "Fixtures": the banked
-oracle cases; the hard form is bitwise ICON there with glibc's functions (`compare_port.py`), the gap script runs with XLA's
+oracle cases; the hard form is bitwise ICON there with glibc's functions, except one subnormal cell (`compare_port.py`), the gap script runs with XLA's
 own under the same fixed flags, with which the tanh gas profiles differ from ICON by up to 2.1e-14 relative (`nolibm_11932155`). "Band probes": four points inside the band of every switch
 (`SWITCHES` in the script), because the fixtures have no point in the bands of the gas floors and the liquid floor, and
 only points at the very edge of the bands of the pressure floor (1e-17 Pa) and of `mu0`; the reference there is the hard
@@ -208,10 +208,10 @@ form of the port.
 Three tests per switch: hard limit bitwise (`test_icon_aes_rad_host.py`); recorded gap
 (`test_default_gap_per_case_and_column_is_the_recorded_one`, through `icon_gaps`); derivative at the default inside the
 band against finite differences, not zero, and different from the hard form's (`test_gradient_through_every_switch`).
-Also: every output of the whole input preparation has a non-zero derivative with respect to exactly the inputs that move it
-(vote V64); value and slope continuous across both ends of every band, equal to the hard form outside it; the table limits hold to the last bit
+Also: in one driver case every output of the whole input preparation has a non-zero derivative along exactly the input arrays
+that move it (vote V64; an array is raised as a whole, single columns are not told apart); value and slope continuous across both ends of every band, equal to the hard form outside it; the table limits hold to the last bit
 in fp64 and fp32 (samples across every limiter band, crowded at its ends). Control of these tests:
-`port/smooth_mutants.py`, 33 one-place changes of the smooth default, each must fail the test file (jobs under Evidence).
+`port/smooth_mutants.py`, 34 one-place changes of the smooth default, each must fail the test file (jobs under Evidence).
 Two smooth limits act one after the other: limits closer than their bands raise at a non-zero width (vote V51), measured on the interval of a
 level, which ICON's offsets make (n - 1) epsilon shorter than the table's (vote V59); the same holds for the two ends of `mu0` (vote V63).
 
@@ -231,12 +231,13 @@ Kept without a width, each by a vote; all three concern the droplet radius:
   number go to 0 TOGETHER the radius has no limit, in ICON as well; ICON's own droplet number is 2e7 or more by default,
   `mo_aes_cop_config.f90:84-87`.
 
-NaN: at the hard limit a NaN pressure, temperature, cos(zenith) or ice radius becomes a table limit, as in ICON's binary
-(operand order); the default returns NaN (votes V58, V62). A NaN cloud mass gives path 0 in both (vote V47).
+NaN: at the hard limit a NaN pressure, temperature, cos(zenith), or ice radius in a cell with ice, becomes a table limit, as in ICON's
+binary (operand order); the default returns NaN (votes V58, V62). A cell without ice does not read the ice radius. A NaN cloud mass gives path 0 in both (vote V47).
 
 Inputs the port does not check, because ICON has no guard there either (vote V63): layers of equal or non-positive pressure; layer
 thickness 0 (droplet radius with liquid: upper limit in the hard form, NaN at the default) or below (NaN in both;
-`measuredz_11937473.log`); array shapes that do not match; a negative first cloudy level `k_cloudy` (clouds allowed everywhere); a negative
+`measuredz_11937473.log`); array shapes that do not match (only the number of irradiance bands is
+checked, V41); a negative first cloudy level `k_cloudy` (clouds allowed everywhere); a negative
 prescribed gas concentration (floored at 0 as in ICON); a negative width of the stability blend.
 
 Branches on the model state as listed in stage A:
@@ -380,28 +381,27 @@ Logs, vote and review files: `/burg-archive/glab/users/pg2328/icon_port_jobs/sco
   scheme files are instrumented), 11922673 (first complete run, 4.78 MB of fixtures), 11922695,
   11922699 (self-check: upper droplet-radius clamp not reached -> edge value added), 11922707.
 
-Stages B, C, D and R, on commit 926fe36ba7 unless a line names another one (job tree, x64; same log directory,
-`<name>_<job>.log`); later commits change this file and two docstrings (module, `smooth_gaps.py`) only:
+Stages B, C, D and R, all on commit 14dd3f633e (job tree, x64; same log directory, `<name>_<job>.log`); later commits change
+this file only:
 
-- `cmp_11937588`: `RESULT hard port vs oracle: 1378/1379 arrays BITWISE, 1 bitwise except subnormal cells, 0 DIFFER; 156
-  arrays ICON leaves unwritten; 315 not output of a ported routine`; `cmpeager_11937589` (without jit): the same line.
+- `cmp_11937705`: `RESULT hard port vs oracle: 1378/1379 arrays BITWISE, 1 bitwise except subnormal cells, 0 DIFFER; 156
+  arrays ICON leaves unwritten; 315 not output of a ported routine`; `cmpeager_11937706` (without jit): the same line.
   The 1379 are 1354 banked arrays and 25 fluxes ICON keeps local, compared with the library's own values. The 315
   are listed by reason in `compare_port.py NOT_PORTED`.
-- The module as shipped, XLA's own functions and default flags (`shipped_11937602`): 1063 of the 1379 arrays bitwise, 1 except subnormal
+- The module as shipped, XLA's own functions and default flags (`shipped_11937720`): 1063 of the 1379 arrays bitwise, 1 except subnormal
   cells, 315 differ (by chance the same number as the arrays left out), by at most 1.5e-13 relative (the stability difference `lts` in one edge
   case), 3.61e-14 (diffuse near-infrared surface flux) and below 1.7e-14 elsewhere. Found in stage R: until then the module docstring and the pull
   request named only the tanh profiles (2.1e-14), which holds with the fixed flags (`nolibm_11932155`: 12 arrays), not with the default ones.
-- `mutants_11937590` (hard form): `RESULT mutants: 25/25 caught; missed: none`.
-- Smooth default, 33 mutants on commit 267da23185 (since then the module changed in its docstring only, the smooth tests not at all; 926fe36ba7
-  changes the compare script only), in five jobs, each on its own copy of the commit in node-local scratch: `smoothmut_11937422`,
-  `11937423`, `11937427`: `RESULT smooth mutants: 7/7 caught; missed: none`; `11937431`, `11937434`: `RESULT smooth mutants:
+- `mutants_11937707` (hard form): `RESULT mutants: 25/25 caught; missed: none`.
+- Smooth default, 34 mutants in five jobs, each on its own copy of the commit in node-local scratch: `smoothmut_11937714`,
+  `11937715`, `11937716`, `11937717`: `RESULT smooth mutants: 7/7 caught; missed: none`; `11937718`: `RESULT smooth mutants:
   6/6 caught; missed: none`.
-- `gaps_11937591`: `GAPS_IDENTICAL`, the gap table is the stored one byte for byte.
-- `test_11937592` (`tests/atmosphere/test_icon_aes_rad_host.py`): `7 passed`; `smooth_11937593`
+- `gaps_11937708`: `GAPS_IDENTICAL`, the gap table is the stored one byte for byte.
+- `test_11937709` (`tests/atmosphere/test_icon_aes_rad_host.py`): `7 passed`; `smooth_11937710`
   (`tests/atmosphere/test_icon_aes_rad_host_smooth.py`): `97 passed`.
-- Rule checks of the brief: `rulesA_11937594` (contracts, parameter spec, inline coefficients, constants, saturation):
-  `15371 passed, 4 skipped`; `rulesB_11937595`: `1 failed, 148 passed`, the failure is
-  `test_no_canonical_formula_reimpl[exner_potential_temperature]`; `rulesC_11937596` (reachability audit, parameter collector,
+- Rule checks of the brief: `rulesA_11937711` (contracts, parameter spec, inline coefficients, constants, saturation):
+  `15371 passed, 4 skipped`; `rulesB_11937712`: `1 failed, 148 passed`, the failure is
+  `test_no_canonical_formula_reimpl[exner_potential_temperature]`; `rulesC_11937713` (reachability audit, parameter collector,
   bounds, federation plan): `3 failed, 57 passed`, the failures are `test_param_collector.py`
   `test_spec_modules_matches_gate_annotated_set`, `test_seeded_values_recover_defaults`,
   `test_as_dict_respects_declared_finite_bounds`. The same four tests fail on the branch's starting point on main,
@@ -409,7 +409,7 @@ Stages B, C, D and R, on commit 926fe36ba7 unless a line names another one (job 
   modules the first of them lists as unregistered do not include this one. On newer main, fce314a316, the three
   `test_param_collector.py` tests pass and `exner_potential_temperature` still fails (`maincontrol_11937526`: `1 failed, 73 passed`):
   the three failures come from the branch's old base.
-- `lint_11937599`: ruff with the rules of CI plus unused names, on the files of this scheme:
+- `lint_11937719`: ruff with the rules of CI plus unused names, on the files of this scheme:
   `All checks passed!`. The import contracts (`lint-imports`) are not installed on the cluster: checked by GitHub only.
 - The head of stage C (b9e715c759) was verified again before the review: jobs 11932937 to 11932945, same results.
 
@@ -557,6 +557,18 @@ a `cos_zenith_width` whose bands at 0 and 1 overlap is refused, and a test compa
 actual change (before it, a detached half-level temperature inside `icon_aes_radiation_inputs` would have passed; now mutant
 `half_level_derivative_in_the_chain`).
 
+Stage R, review round 1. codex on commit 1fd1d309df, job 11937679 (`reviewR1_codex_answer.txt`: FIX): "The zenith and droplet changes look correct. I
+found no changed hard-form behavior for ICON-reachable inputs, vacuous new test, or remaining unvoted tolerance or state guard." GLM's
+request for that commit was withdrawn unsent; it judged the corrected commit.
+
+| codex finding | check | outcome |
+|---|---|---|
+| BUG: the check of close pressure limits (V59) carries the level offsets in the interval, not in the relative band of the lower limit: 1e-6 and 3.32e-6 Pa with 20 fp32 levels are accepted, the bands overlap | lowest level: limits 3.265e-6 and 3.32e-6 Pa, 5.5e-8 apart, bands 6.6e-8 | accepted: band of the lowest level; test case and mutant `level_offsets_not_in_the_band`. ICON's limits are far from it |
+| BUG (records): a NaN ice radius gives NaN only in a cell with ice | V62 says so, the pull request, the docstring and "Switches" did not | corrected in all three |
+| NIT: "array shapes are not checked", but the number of irradiance bands is | V41 | corrected here and in the pull request |
+| NIT: "bitwise with glibc" without the subnormal cell, twice | - | corrected |
+| NIT: the test of every output against every input moves whole arrays in one case; one detached column would pass | true | the claim is narrowed, here and in the test's docstring |
+
 ## Votes (author / GLM / codex; majority wins; V1 to V20 on 2026-12-23, the others on 2026-12-24)
 
 | id | decision | author | GLM | codex |
@@ -652,7 +664,7 @@ Stage R (2026-12-24; V52 to V61 `vote5_{body.md,author.txt,glm_answer.txt,codex_
 codex in V63 also wanted a negative width of the stability blend refused; the author and GLM did not: ICON computes with it and the
 blend stays smooth. The author's V63, V64 and V65 were A before codex's answer and are recorded with the reason for the change in
 `vote6_author.txt` and `vote7_author.txt`. GLM remarked on V57 that a divisor of 1e-30 overflows in fp32: the divisor is under `stop_gradient` and the
-test passes in fp32 (`smooth_11937593`).
+test passes in fp32 (`smooth_11937710`).
 
 Voter remarks kept: GLM on V4, a stand-in that only logs must leave every array the host reads
 later defined (they are INOUT arrays already filled; the diagnostics stay at the sentinel). codex
