@@ -80,7 +80,8 @@ Job @JOB@ (log `/burg-archive/glab/users/pg2328/_icon2_build/nwp_stoch_deep_sde/
 | r8 build: `-fdefault-real-8` | `120/123 output arrays bitwise equal; 3 differ, exactly the declared single-precision set -> SP SET MATCHES`: flux, `mfp` and diagnostics of `deep_literal` |
 | r8k build: the same flags, `.9_4` on lines 113 and 191 of a copy (`banked/literal_r8k.txt`) | `123/123 ... -> BITWISE`: that literal explains every difference the fixtures can show |
 | replay build: the generator module replaced by `replay_rng.f90`, which hands out the banked uniforms | `60/60 output arrays bitwise equal -> BITWISE` over the 12 deep cases: the scheme sees the generator only through u |
-| planted failures | `the bitwise comparison rejects oracle vs r8`; in the replay build a halved u(101) of one cell of `deep_mixed`, and a halved u(98) of a cell of `deep_large` with -3 births, change the flux of that cell only, and a halved u(100) or u(97) changes nothing |
+| buffers | the harness stops unless `NMaxStreams0` is 5120, unless the generator leaves its state and the output beyond the generated numbers untouched, and if an INTENT(IN) argument changes |
+| planted failures | `the bitwise comparison rejects oracle vs r8`; in the replay build a halved u(101) of one cell of `deep_mixed`, and a halved u(96) of a cell of `deep_large` with -5 births, change the flux of that cell only, and a halved u(100) or u(95) changes nothing |
 | time sequence | `30 steps one after another vs all columns in one call: BITWISE` |
 | cap | drawn counts (2511, 2510), (4971, 50), (50, 4971), (5070, 5070) leave (2510, 2509), (4970, 49), (49, 4970), (-50, -50), `AS THE FORMULA OF :213-219` (recomputed in Python) |
 | Poisson draws | for the 677 means above 5 of `poisson_sweep`, (count - mean) / sqrt(mean) has mean +0.028 and standard deviation 1.003 (expected 0 +- 0.038 and 1) |
@@ -168,8 +169,53 @@ Settled together with the check of the harness (prompts `reviewA_codex.md`, `rev
 
 ## Review record
 
-@REVIEW@
+Check of the harness at the end of stage A (prompts and answers in the log directory named above).
+
+codex on eeaa353a59 (job 11942089, `reviewA_codex.out`): FIX. All findings held:
+
+| finding | what was done |
+|---|---|
+| BUG: G1 was wrong at its bound: at mean -0.95 the table size is 1, not 0; and means above 1.07e8 overflow it | G1 rewritten; mean -0.95 added to `poisson_grid` |
+| BUG: with a negative number of births the first death reads the uniform before u(101); RULES.md said the flux draws start at u(101) | text on the random numbers and T12 corrected; the harness did it right (it runs ICON); new control on the index, see planted failures |
+| RISK: the filler for undefined output was written while banking, not in the replay and time-sequence comparisons | moved into the call, so every path has it |
+| RISK: no guard against more than 5120 streams in `initialize` | G3 |
+| RISK: the planted change of a uniform did not check which cell changed | the new control names the cell |
+| NIT: G1 said that the closure gives no negative mean, `deep_edges` has one | wording |
+
+GLM, two requests on the same commit: RULES.md and the ICON source, SHIP (`reviewA_glm1.answer.txt`); harness code, FIX (`reviewA_glm2.answer.txt`):
+
+| finding | what was done |
+|---|---|
+| RISK: `extra_3d` of cells that are not deep is unset memory | refuted: ICON writes it there too, `mo_stoch_deep.f90:342-350`; the extract given to GLM ended at line 335. The check build (locals preset) is bitwise |
+| NIT: G1 at the bound; the area is missing in the death mean of the first paragraph | corrected |
+| RISK: uniforms beyond `nmaxstreams` were overwritten without checking that ICON left them alone | now checked, not overwritten |
+| RISK: buffers assume 5120 streams | now checked |
+| RISK: seed -2^31 is missing | not added: `ABS(-2^31)` is an integer overflow, undefined in Fortran (guard G2, vote A10, 3 of 3) |
+| NIT: about 19 %, not 25 %, of the cells of `mixed` are not deep | no share is claimed; the log line `reach` gives the numbers |
+| NIT: `cap` ends in an IndexError when no mean on the grid gives the count | kept: the job then fails, as it should |
+
+@ROUND2@
 
 ## HANDOFF
 
-@HANDOFF@
+Branch `feat/icon2-nwp_stoch_deep_sde`, from origin/main 73fadbb1b3. Edit tree `/burg-archive/glab/users/pg2328/_icon2_nwp_stoch_deep_sde_edit`, job tree `..._job`; logs, prompts and small scripts
+(`push.sh` commits, pushes and moves the job tree; `oracle.sh` submits the oracle job) in `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/nwp_stoch_deep_sde/`.
+
+Stage A is done; @FINALJOB@
+
+Next, stage B (hard port). To settle by vote first:
+1. Place: a new module under `packages/atmosphere/legoesm/atmosphere/physics/convection/`; the MINSTD generator and the Poisson draw in the same file or apart.
+2. Interface: the scheme takes `u` with shape `[..., 5120]` (or fewer, with a stated largest count); the seed enters only through the ported generator. The bank holds u as far as each case reads it; pad with
+   any number.
+3. G4: with a complete `u` the port gives the result ICON gives behind a cell with the same seed. `deep_few_deaths` is bitwise only with that reading, for every cell.
+4. What `mfp` and `clnum` are where the cell is not deep (undefined in ICON; its caller presets the perturbed flux with 0, `mo_cumaster.f90:1270-1273`).
+5. The two sums over clouds must run in the order of k (T12): a scan over 5020 draws, not a masked `sum`, for the bitwise form.
+6. float32: G3. The generator needs x64; the scheme itself does not.
+Stage C (decided in the scope vote: draws are constants for the gradient; the counts need a differentiable form with fixed uniforms, designed by vote, with its effect on mean and variance of
+the ensemble stated). The switches are listed after the translation rules.
+
+OPEN FOR COORDINATOR
+- ICON defect G4 (left-over uniforms). It needs more than 5020 births and deaths per cell and step, about 1e4 clouds per cell, so it matters only for cells far larger than any ICON grid.
+- ICON's comments promise a decaying ensemble in cells that are not deep; the code freezes it. The port follows the code.
+- If the scheme is ever wired: the host's seed (`mo_nwp_conv_interface.f90:398-401`) uses hour, minute and day of the month but neither month nor year, so every month repeats the same random numbers in a cell
+  (read from the code, not run). ICON multiplies the longitude in radians by 1.08e8.

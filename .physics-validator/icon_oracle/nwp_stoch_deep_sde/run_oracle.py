@@ -80,8 +80,8 @@ class Oracle:
         w = max(kw["n1"], 0 if kw["defaults"] else kw["nmaxstreams"])      # the states beyond stay at the preset
         if not (s0[w:] == fx.SENT).all() or not (s1[w:] == fx.SENT).all():
             raise AssertionError("generator state written beyond nmaxstreams")
-        if kw["mode"] != 3:                          # INTENT(OUT): undefined beyond nmaxstreams; masked is INTENT(INOUT)
-            u[5120 if kw["defaults"] else kw["nmaxstreams"]:] = fx.SENT
+        if not (u[5120 if kw["defaults"] else kw["nmaxstreams"]:] == fx.SENT).all():
+            raise AssertionError("uniforms written beyond nmaxstreams")        # so the preset there is the filler of the bank
         return dict(state0=s0[:w], state1=s1[:w], u=u)
 
     def stream(self, seeds, nu):
@@ -120,6 +120,8 @@ def cmd_fixtures(lib, out_dir):
     o, meta = Oracle(lib), {}
     n, c = np.zeros(3, np.int32), np.zeros(2)
     o.lib.oracle_rng_constants(n, c)
+    if n[0] != 5120:
+        raise AssertionError(f"NMaxStreams0 is {n[0]}, the buffers of this harness hold 5120")
     const = dict(deep_mean_mf=o.par[0], deep_mean_tau=o.par[1], nmaxstreams0=int(n[0]), a0=int(n[1]), a=int(n[2]), m=c[0], scale=c[1])
     print("RESULT constants set by ICON:", {k: float(v) for k, v in const.items()})
 
