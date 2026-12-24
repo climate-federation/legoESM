@@ -7,7 +7,7 @@ potential temperature variance `tt`, total-water variance `qq` and their covaria
 fluxes, a statistical cloud scheme for the buoyancy terms, and implicit vertical diffusion of u, v, T, qv, qc.
 
 **State: stages A (compiled oracle, banked fixtures, coverage), B (hard-form JAX port, bitwise on the whole bank), C (smooth
-differentiable default, its tests, contract and parameter spec) and D (review by codex and GLM) done.** The port is
+differentiable default, its tests, contract and parameter spec) and D (review by codex and GLM) done; the findings of the first independent audit (stage E, at 7c1b0872ab) are settled.** The port is
 `packages/atmosphere/legoesm/atmosphere/physics/turbulence/icon_tkesv.py`; existing files changed:
 `packages/core/legoesm/timestepping/tridiagonal.py` (one new `operation_order`, T8) and one line in
 `packages/ml/legoesm/training/param_collector.py` (`SPEC_MODULES`). Nothing is wired. TKE and the three (co)variances are plain inputs and outputs of the kernel;
@@ -165,7 +165,7 @@ switches the bank does not reach inside their band; ICON itself was not run on t
 | 3334 | `MAX(rcld, 1e-25)` | max | limiter | 0: band 1e-27 wide, no column enters it |
 
 How to read the large numbers. `tke_tens`, `u_tens` of `step_30 5` are tendencies of a nearly steady column, so a changed diffusivity in one near-neutral
-layer is many times the largest tendency; `tkvm` itself changes there by 0.71 of the column's largest value. `sweep 9` has TKE of 1e3 to 1e7 m2 s-2 and
+layer is many times the largest tendency; `tkvm` itself changes there by 0.705 of the column's largest value. `sweep 9` has TKE of 1e3 to 1e7 m2 s-2 and
 `edge 4` TKE = 1e60, both above the cap of the scheme. `init_aligned` is built so that the variance cancels to round-off. All switches together,
 median over the 24 columns: `tkvm` 0 to 2.7e-5, `tkvh` 0 to 3.8e-5, `tke_new` 0 to 4.3e-5 in the time steps and the random sweep. The largest gap of all is `tke_tens` 79
 in `step_30 5`.
@@ -213,6 +213,8 @@ of these columns inside its band; `check_grads` of both routines on two calls ea
 `init_ri`, `init_aligned`, `step_*`, `sweep`, `edge` and the planted ones (default options; the option variants have no derivative test); one-sided slopes of an exactly
 neutral layer, of the orographic drag where all its terms or one of them vanish (with and without TKE at the level), of `tet_flux` in calm neutral air and of Pt where the
 covariance changes sign; vapour added to dry air; float32 state on five calls and in a dry column without TKE (type kept, values and derivatives finite); jit against eager; budgets, signs, rest state.
+The input columns of `planted` use numpy's `10**u` and `sqrt`, whose last bit may depend on the processor (vote K11). The gaps are compared to 1e-6 relative; all 155 tests pass with
+numpy's AVX-512 loops on (job 11939936) and off (job 11939939), which stands in for GitHub's machines.
 The set of switches is found by running the port with instrumented helpers, and compared with a count of the helper calls in the source. Every comparison in the module, and every
 call named `fmax`, `max`, `maximum`, `where`, `clip`, `sign`, `cond` or the like (names in the test) outside a helper's hard form, is compared with a list in the test. A new switch
 therefore fails a test unless it is written with a function of another name.
@@ -298,7 +300,7 @@ fields those of the new one; the time filter (factor 0.9, :2677-2688) comes last
 
 ## UNCOVERED (never "passing")
 
-All 890 executable lines of the reached routines run, except:
+Of the 903 executable lines of the reached routines 890 run (`banked/coverage.txt`: 528 + 188 + 38 + 21 + 83 + 26 + 3 + 3); the 13 others are:
 
 * :1174, the 0/1 cloud branch inside `turb_tkesv`: unreachable, because `ss >= 1e-25` makes `sig = SQRT(ss) >= 3.2e-13 > 1e-25`.
   The same branch of `sgscld_b95` is covered by the direct calls.
@@ -476,9 +478,31 @@ Stage D (`vote_j.md`; `vote_j_glm.out` = `nwp_tkesv_voteJ_1`; codex J1-J6 in `re
 
 | J14 | the root for Gm2 of the cold start in the default form without cancellation, `2 k2/(num + r)` where `num > 0`; ICON's form at the hard limit (a) / ICON's form everywhere (b). Test: 50 columns with Ri 0.0090 to 0.0095, float32 against float64 to rtol 1e-5 (measured 5.9e-7, with ICON's form 2.2e-3) | a/a/a | done |
 
+The audit (stage E) found that numbers of the fixture generator and of some test inputs were in no vote. Two votes followed, over `fixtures.py`, `run_oracle.py`, `port/smooth_gaps.py` and the two test
+files as committed: K (`vote_k_body.md`; `vote_k_codex.out`, job 11940091; `vote_k_glm.out` = `nwp_tkesv_voteK_1`) and L, which corrects and completes the text of K (`vote_l_body.md`; `vote_l_codex.out`, job 11940148;
+`vote_l_glm.out` = `nwp_tkesv_voteL_1`). a = keep as committed, b = change. The text below is the corrected one. Columns and full levels are 0-based, level 0 = top; U(a..b) = uniform, 10^(a..b) = log-uniform,
+z = height above ground.
+
+| id | numbers | votes | result |
+|---|---|---|---|
+| K1 | `special`, `surface`, `grid`: 24 columns x 40 levels, random streams [20261224, 0], [.., 1], [.., 2] for `special`, `sweep`, `kernels`. Columns 10 to 23 start from regime columns 1, 0, 5, 2, 1, 3, 5, 8, 3, 6, 1, 0, 9, 3. 10: no wind, below 1 km T = lowest T + 3 K - 12 K/km z. 11: below 2 km T = 290 K x Exner, qv 5e-3. 12: u = 40 sin(z/1500 m), v = 25 cos(z/900 m) m/s. 13: above 1 km T + 12 K, qv x 0.1. 14: `trop_mask` 0.5, `innertrop_mask` 0.3, `tkred_sfc` 0.3, `tkred_sfc_h` 0.5. 15: `l_hori` 2500 m, `hdef2` = (1e-3 U(0.2..1.2))^2, `hdiv` = 4e-4 N(0,1). 16: SSO tendency 3e-5 s-1 x wind. 17: T - 25 K exp(-z/100 m). 18: 0.8 to 6 km saturated, qc 1e-3 (0 elsewhere), then T - 1 K/km z below 6 km. 19: T at most 225 K, qv 1e-8. 20: u + 60 exp(-((z - 14 km)/2.5 km)^2), `innertrop_mask` 0. 21: `gz0` 0.01, `l_pat` 50 m. 22: `gz0` 0. 23: T + N(0,1) K, u, v + 2 N(0,1) m/s, qv x U(0.5..1.3). Surface: wind at least 0.1 m/s; drag coefficient (0.4/ln(z1/max(gz0/g, 1e-5 m)))^2 at z1 = half the lowest layer; transfer velocity of heat and vapour + 1e-3 m/s; 9.8e-3 K/m; tile contrasts 0.05 + 0.6 land K and 1e-5 + 3e-4 land kg/kg; factor 0.5 in `lbc_tq`, `lbc_qt`; TKE at the surface max(3.3 cd wind^2, 1e-4). Density from the ideal gas law; `rdz` as ICON computes them, the two half levels it does not read from the first and last layer | a/a/a | kept |
+| K2 | `sweep`: TKE 10^(-4.6..1.5) m2/s2, `tt` 10^(-6..1) K2, `qq` 10^(-14..-6), covariance U(-1.2..1.2) sqrt(tt qq), surface TKE max(own, 1e-4) x U(0.2..5). Columns 5, 17, 18, 20: qq = tt/180^2 x 10^(-0.2..0.2), covariance factor U(-1.2..-0.9). 7: tt = qq = 0. 8: tt 10^(3..6). 9: TKE 10^(3..7). 12: qq 10^(-8..-4). 19: qq 10^(-16..-6) | a/a/a | kept |
+| K3 | `edge`: 12 columns from sweep columns 0, 3, 1, 5, 0, 18, 5, 4, 2, 19, 3, 0. 0: tke = tt = qq = qt = 0. 1: qv, qc, qq, qt, `qv_s`, vapour flux and its `lbc_*` 0. 2: wind, `hdef2`, `hdiv`, stresses, `tvm`, SSO 0. 3: Exner 1, T 300 K, qv 5e-3, qc 0, rho 1.15, dp0 1000 Pa at all levels. 4: TKE 1e60. 5: qc = 1e-25 from `kstart_moist` down, 0 above. 6: tt = qq = 0, qt = -1e-6. 7: TKE 5e-5. 8: scalar surface fluxes and all `lbc_*` 0. 9: `hdef2` 0, `hdiv` = abs(hdiv) + 1e-6. 10: `gz0` 0.01, `l_pat` 50 m. 11: tt = qq = 1e-25, qt 0 | a/a/a | kept |
+| K4 | `ri_profiles`: Ri = -1e4, -101, -99, -30, -10, -3, -1, -0.3, -0.1, -0.03, 0, 0.03, 0.1, 0.15, 0.2, 0.25, 0.3, 0.5, 0.7, 0.9, 0.94, 0.96, 3, 100; heights, Exner, `gz0` of column 1; N2 = 5e-5 s-2 with the sign of Ri (0 at Ri = 0, shear 0.01 s-1 there), shear sqrt(N2/Ri) below 3 km, theta = 300 exp(N2/g z), rate at most 1e-5 m-1 in magnitude; dry, v = 0. Columns 1 and 12: shear 0.5 s-1, nominal N2/S2 -101 and 0.1 (column 1's rate is clipped at -1e-5 m-1; column 12: theta = 300 + 0.7 K/m min(z, 100 m)). Column 2: theta 390 K above full level 30, 300 K from there down, wind 60 m/s above, 0 below | a/a/a | kept |
+| K5 | `aligned`: heights and `gz0` of column 1, Exner 1, jump above full level 30; T below 255 to 303 K, jump 0.4 to 6 K, both evenly spaced over the 24 columns; qv 1e-3 below, u 8 m/s above and 0 below, v = qc = 0 | a/a/a | kept |
+| K6 | `kernels`. Saturation: T 180 to 330 K at 301 points x p 1e3, 2e4, 6e4, 1.013e5 Pa. Stability functions, 48 x 26: `bvf` 10^(-9..-2) of either sign (probability 0.5), row 0: 0; S2 10^(-9..-1), row 1: 0; length 10^(-1..2.3) m; Pt 10^(-12..1); TKE 10^(-5..2), row 2: 0; dissipation constant 2.75^-1.5 for bvf < 0, else 3.33^-1.5. Cloud scheme, 640 states as 32 x 20: `rcld` 2^-10 with `svar` = q1 x 2^-10, q1 = 0, -0, -2, -1.6, 1.6, and the next double to either side of `svar`; `rcld` 0, 1e-25 and the next double with `svar` 0, -0, 1e-4, -1e-4, 1e-26; then `rcld` 10^(-9..-2), q1 U(-6..4), the last 20 U(-80..-50); `q_t` 1e-2 in the first 30, else 10^(-9..-5) (probability 0.2) or 10^(-3..-1.7). Solver, 16 x 24: layers U(10..900) m, thickest on top, rho = 1.2 exp(-z/8 km), diffusivity 10^(-5..3), field N(0,10), source N(0,0.01), linear term -10^(-5..0), lower value N(0,1), upper N(0,10), `tvm` 10^(-4..-1), dt 60 s, first solved level 5 for qc and 1 for the four others. `Pstab2_5`, `Qstab2_5`, 400 pairs: x = U(-3..3) 10^(-4..3), y 10^(-5..4), first two (0, 0), (0, 1) | a/a/a | kept |
+| K7 | options and `run_oracle.py`: dt 60 s, saturation set 1, minimum diffusivities 0.75, 0.75, 0.75, 4.0, `kstart_moist` at 22.5 km (ICON's defaults); variants: `kstart_moist` 1; omitted outputs 1, 2; stratospheric minima 0, 0; 0.6, 0.75, 1.0, 1.5; set 2; dt 360 s; `hdiv` 0. Sub-range check `i_start` 4, `i_end` ncol - 3. Mark of unwritten elements: quiet NaN 7FF8DEADBEEF0001. Planted failures of the gates: one unit in the last place at column 3, level 7 (`out_t_tens` and, for the r8 gate, `in_t` of `sweep`); first +0 of `edge` `out_qc_tens` made -0; `edge.npz` deleted; NaN at column 2, level 5 of `t_tens`; `tke_new` at 0, 0 left unwritten; no trace files; two equal runs given to the r8 gate | a/a/a | kept |
+| K8 | `planted` in `port/smooth_gaps.py` (I7 named the ranges), copies x banked columns. Initialisation: shear 8 x all 24 of `init_ri`; weak shear 128 and time scale 32 x `init_ri` 10; Ri near -100 64 x `init_ri` 0; jump 512 x `init_ri` 2; thin cloud 32 x `init` 1. Step: shear 64 x `step_02` 0, 1, 3, 6, 20; cloud 128 and saturation 64 x `sweep` 18; thin cloud 32 x `sweep` 1; dry 32 x `sweep` 19 (qq 1e-7, qt 0); reduction 128, over smooth land 32, gz0 near 0.01 16 x `step_02` 1, 6 (`l_pat` 50 m in the last two); TKE cap 128 x `sweep` 8 (tt 1, qt 0); variance cap 256 x `sweep` 8 (TKE 0.1, tt 1 elsewhere, level 1 varied, qt 0); drag 32 x `step_02` 12 (u-tendency 3e-5 s-1 x u, abs(v) at least 0.1 m/s). Values evenly spaced at midpoints, order permuted by powers of 5. Gaps stored with 9 digits | a/a/a | kept |
+| K9 | `test_icon_tkesv_smooth.py`: 4000 random states: q1 U(-6..6), sigma 10^(-7..-3), total water 10^(-9..-2); tt U(0..1), moisture part / heat part of Pt U(0.8..1.2), covariance factor U(-1.05..-0.95), weights 1.01 and U(100..400); Pt between 1e-25 and 0.01 of its size must occur. One-sided slopes: wind 1 m/s, tendency crossing 0 or, for one term alone, starting at -1e-6 m/s2 with the other varied; T = 300 K + e z; "full slope" = the larger change of the output for e = +-1e-3, divided by 1e-3; level 10 without TKE; Pt with weights 1 and 200. Vapour added at level 10. Cold start: 40 layers of 100 m, shear 0.01 s-1, gz0 0.1, surface TKE 1. Made-up column (I5): also dp0 1000 Pa, `l_hori` 10 km, ps 1e5 Pa, `t_g` 300 K, `kstart_moist` 2, no dissipation heating; flux test qv 1e-3, u 5 m/s, heat flux 20 and -50 W/m2, vapour flux 1e-5 and -4e-5 kg/m2/s, `tvm` 0.01 and 0.02 m/s; signs checked without the two outer levels at either end. jit against eager on `init`, `step_02`. Refused widths: -0.1, NaN, True | a/a/a | kept |
+| K10 | `test_icon_tkesv_oracle.py`: 439 arrays expected; single-bit test on 1, 0, 2 with -0, 5e-324, the number after 2, a missing column, float32, an unwritten element; refused: saturation set 3, `kstart_moist` = number of levels, no `hdiv` (`kstart_moist` 6), and in a direct call of `coef_tridiag` grid 3 and boundary type "neumann" (2 columns, half-level heights 5 to 0 m, source and linear term 0, the other arrays 1); right-hand side of the solver test N(0,1) | a/a/a | kept |
+| K11 | the input columns of `planted` use numpy's float64 `10**u` and `sqrt`, whose last bit may depend on the processor; the gaps are checked to 1e-6 relative. Keep and write it down (a) / build the inputs without numpy's functions and record the table again (b) | a/a/a | written under "Switches", Tests |
+| K12 | largest change of `tkvm` in the time steps, 0.704876657 (`step_30` 5): written as 0.705 here, in the docstring and in the pull request (a) / 0.70 (b) / 0.71 left in the docstring (c) | a/a/a | done |
+| L1 | codex's corrections of the ballot K, which described five places wrongly: nominal N2/S2 in K4; drawn signs and neighbours of `svar` in K6; moisture over heat part in K9; the arrays in K10. The ballot L itself said of the last one that the boundary values are 0 (a); right is: source and linear term 0, boundary values 1 (b, codex; the author changed to it) | b/a/b | codex's form, text above |
+| L2 | numbers the ballot K left out: 32 x 20 cloud states (K6); solver calls as (grid 1 half / 2 full levels, lower boundary 1 Dirichlet / 2 Neumann): TKE (1, 1), variance (1, 2), scalar (2, 2), qc (2, 2), wind (2, 1); `sweep_noltmpcor` `ltmpcor` 0; `sweep_smooth` `gz0` 5e-3 m2/s2 and `l_pat` 50 m (E1) with the reduction factors 0.43, 0.71 and masks 0.45, 0.85 of F1; direct calls start at level 2 (stability functions) and 1 (cloud scheme); ICON's four consistency checks are reached with omit = 11 to 14 on the initial atmosphere with tt = qq = qt = TKE; the listing of MAX / MIN sites prints the 8 instructions before each; exit status 4 of `compare_port.py` for a completed comparison that is not bitwise | a/b/a | kept; GLM (b): name the first solved levels too, which K6 does |
+
 ### Choices of this branch
 
-ASKED: none. VOTED: A1-A10, B1-B9, P1-P12, D1-D5, E1-E3, F1, G1-G14, H1-H7, I1-I8, J1-J14, all above with their three votes. UNASKED: none known.
+ASKED: none. VOTED: A1-A10, B1-B9, P1-P12, D1-D5, E1-E3, F1, G1-G14, H1-H7, I1-I8, J1-J14, K1-K12, L1, L2, all above with their three votes. UNASKED: none.
 
 Gaps the voters named. Done: the surface TKE is seeded; one incomplete optional group (`sweep_omit2`, `init_omit2`); the
 sub-range `i_start = 4, i_end = ncol - 3` (checked in every run: inside bitwise equal to the full call, outside untouched);
@@ -566,8 +590,24 @@ Round 4 at 246116a5bc. Codex (job 11939011): **FIX**, findings of round 3 settle
 
 Round 5 at 7730f888ed. Codex (job 11939084): **SHIP**, two NIT lines: ICON's quotient was still evaluated at the default before it was replaced (now in the `else` arm), and
 9e-3 kg/m2 in the docstring rounds 9.37e-3 down (now 9.4e-3). GLM (`nwp_tkesv_reviewD5_1`): **SHIP**, one NIT line: the comment in the code said "loses all
-digits" where that is only possible (reworded). Both voted J14 a. The commit of this text makes these three changes and fills the cells that were open; its review is in
-`verdicts.txt`.
+digits" where that is only possible (reworded). Both voted J14 a. Commit 8241c70cc0 makes these three changes and fills the cells that were open.
+
+Round 6 at 8241c70cc0, on that difference only. Codex (job 11939142): **SHIP**, no finding. GLM (`nwp_tkesv_reviewD6_1`): **SHIP**, one NIT line: the evidence table named no job for the head. The
+jobs of 8241c70cc0 and 7c1b0872ab are in the table now.
+
+Round 7 at 7c1b0872ab, on one line (an import `compare_port.py` did not use, removed). Codex (job 11939609): **SHIP**. GLM (`nwp_tkesv_reviewD7_1`): **SHIP**. No finding.
+
+Independent audit (stage E) of 7c1b0872ab: no defect in the port, the oracle bank, the smooth default, the tests or the JSON; not passed because of three points in this file.
+
+| finding | measurement | action |
+|---|---|---|
+| numbers of the fixture generator and of some test inputs are in no vote, although this file said "UNASKED: none known" | right | votes K and L over the five files; nothing had to change |
+| "All 890 executable lines .. run, except" | right: 890 lines run and 13 do not (job 11938316, `banked/coverage.txt`) | corrected under UNCOVERED |
+| `tkvm` "0.71" | right: 0.704876657 in the committed table, measured again in job 11939936 | 0.705 here, in the docstring and in the pull request (K12) |
+| note: `planted` builds its columns with numpy's `10**u` | right; 155 tests pass with numpy's AVX-512 loops off (job 11939939) | kept, written under "Switches" (K11) |
+| note: rounds 6 and 7 were only in `verdicts.txt`; no own run without AVX-512 loops | right | above; jobs under Evidence |
+
+Round 8 covers the commit of this text only. Its verdicts are in `verdicts.txt` and in the pull request, because they are given on that commit.
 
 ## Evidence (stage A)
 
@@ -643,15 +683,22 @@ Not done: ICON's own answer on the planted columns; the accuracy of single preci
 | 11938966 | 59b0a51ab9 | source of `icon_tkesv_smooth_gaps.json`; the table measured again at 4926e33e36 (11939031) is the same |
 | 11938497, 11938922, 11938970, 11939007, 11939057 | 974cf27988 to 4926e33e36 | planted changes for the tests of stage D, 19 in all, each fails its test in its last run (`inconsistent_triple` and `min_of_two_zeros` passed the first version of their tests, which were changed) |
 | 11938925 | 1b247e8fa4 | the module with XLA's functions and default flags, hard limit: `95/439 arrays`, as before |
-| (head) | last commit | the comparison, both test files, the rule checks and the tests of the users of the two shared files ran again on the last commit: job numbers and lines in `verdicts.txt` of the log directory and in the pull request |
+| 11939134-37 | 8241c70cc0 | `439/439 arrays, ALL BITWISE`; `155 passed`; `40 passed`; rule checks `1 failed, 15528 passed, 4 skipped` (the failure named under stage C) |
+| 11939140-41 | 8241c70cc0 | the 25 planted changes of the hard form and two repo helpers, whole bank: 27 of 27 `NOT BITWISE` |
+| 11939138-39 | 8241c70cc0 | users of the two shared files: parameter collector, bounds, installed-package tests `4 failed, 60 passed`; solver tests and ICON TMX `113 passed`. The same four fail on main at 82d235ac1b (job 11932861), which differs from this branch's base 3c03e98cc0 in three files, none of them related |
+| 11939604-07 | 7c1b0872ab | `439/439 arrays, ALL BITWISE`; `155 passed`; `40 passed`; rule checks `1 failed, 15528 passed, 4 skipped` |
+| 11939934-37 (audit) | 7c1b0872ab | the same four again: `439/439 arrays, ALL BITWISE`; `40 passed`; `155 passed`; `1 failed, 15528 passed, 4 skipped` |
+| 11939938, 11939939 (audit) | 7c1b0872ab | numpy's AVX-512 loops off (`INDICATOR .. 0.350248`): `40 passed`, `155 passed` |
+| 11939952 (audit) | 7c1b0872ab | the module with XLA's functions and default flags, hard limit: `95/439 arrays`; the largest differences are those under "Port" |
+| (repair) | the commit of this text | changes this file and one number of the module docstring; the runs on it are in `verdicts.txt` of the log directory and in the pull request |
 
 ## HANDOFF
 
 * Branch `feat/icon2-nwp_tkesv`. Stages A to D done: module `turbulence/icon_tkesv.py` (smooth default, `ICON_TKESV_HARD_LIMIT`, contract, spec), `SPEC_MODULES` line after
   `clubb`, `"icon_tkesv"` in `thomas_solve`, `port/compare_port.py`, `port/smooth_gaps.py`, `tests/atmosphere/test_icon_tkesv_oracle.py`, `tests/atmosphere/test_icon_tkesv_smooth.py`
-  with `icon_tkesv_smooth_gaps.json`, routine flags in `docs/icon_port/schemes/nwp_tkesv.json`. Votes A to J.
-* Review: rounds and answers under "Review record of the pull request"; head, answers and jobs of the last round in `verdicts.txt` of the log directory. The pull request is open and
-  waits for the audit (stage E) and the coordinator.
+  with `icon_tkesv_smooth_gaps.json`, routine flags in `docs/icon_port/schemes/nwp_tkesv.json`. Votes A to L.
+* Review: rounds and answers under "Review record of the pull request"; head, answers and jobs of the last round in `verdicts.txt` of the log directory. The first audit (stage E) found
+  three wrong or missing statements in this file; they are settled (votes K, L). The pull request (3090) is open and waits for the second look of the auditor and the coordinator.
 * The commit 9684d91446 carries only the message "x" by mistake: it holds the loading of the harness files under own names (J4).
 * Points to look at first: the switches kept exact at the default (list under "Switches", vote G9); the size S of the stratification and the large gaps it causes in near-neutral
   layers; `_theta_v_variance`, whose reset of Pt at the default is another formula than ICON's; gaps on planted columns are smooth minus hard port, not minus ICON.

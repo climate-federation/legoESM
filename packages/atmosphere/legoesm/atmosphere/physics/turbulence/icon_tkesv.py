@@ -28,7 +28,7 @@ banked time steps (24 columns each) at least 11 columns have diffusivities withi
 more than 1 %; the large ones are layers whose stratification is inside the band:
 
 * Sign of the stratification.  ICON jumps there by 2 (diffusivity of scalars), 0.4 (of momentum) and 1.33
-  (dissipation).  In a near-neutral layer ``tkvm`` differs by up to 0.71, ``tkvh`` by 0.50; in a nearly steady column
+  (dissipation).  In a near-neutral layer ``tkvm`` differs by up to 0.705, ``tkvh`` by 0.50; in a nearly steady column
   ``u_tens`` by 5.8 times and ``tke_tens`` by 79 times the column's largest value; ``comparison_rel_width``.
 * Variance of virtual potential temperature near 0: ICON switches the non-gradient flux off at a threshold, here it
   fades (``tt_new`` 0.042); ``comparison_rel_width``.
