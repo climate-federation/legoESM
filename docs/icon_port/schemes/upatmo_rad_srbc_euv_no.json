@@ -1,0 +1,56 @@
+{
+ "scheme": "upatmo_rad_srbc_euv_no",
+ "icon_commit": "7de853356c97db40d9f57105c58e72c3bf822cb0",
+ "routines": [
+  {
+   "file": "src/upatmo/physics/mo_upatmo_phy_srbc.f90",
+   "line": 48,
+   "name": "srbc_heating",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "to be ported: heating by O2 absorption in the Schumann-Runge continuum and bands (oracle and fixtures done)"
+  },
+  {
+   "file": "src/upatmo/physics/mo_upatmo_phy_euv.f90",
+   "line": 153,
+   "name": "euv_heating",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "to be ported: extreme-UV heating of O2, N2, O in 37 bands (oracle and fixtures done). The Sun-Earth distance is a plain input: mo_orbit and mtime are not converted"
+  },
+  {
+   "file": "src/upatmo/physics/mo_upatmo_phy_euv.f90",
+   "line": 321,
+   "name": "euv_flux",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "to be ported: 37-band solar flux from F10.7 and the 27-day cycle (oracle and fixtures done). The seconds since 1990-01-01 are a plain input"
+  },
+  {
+   "file": "src/upatmo/physics/mo_upatmo_phy_euv.f90",
+   "line": 399,
+   "name": "euv_flux_sq",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "to be ported: 23-band solar flux table for solar minimum, maximum and their mean (oracle and fixtures done). Nothing in the ICON source calls it"
+  },
+  {
+   "file": "src/upatmo/physics/mo_upatmo_phy_no.f90",
+   "line": 28,
+   "name": "no_heating",
+   "ported": false,
+   "oracle_match": false,
+   "differentiable": false,
+   "tested": false,
+   "note": "to be ported: 5.3 um cooling by nitric oxide (oracle and fixtures done)"
+  }
+ ]
+}
