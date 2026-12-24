@@ -352,3 +352,31 @@ def test_zenith_equinox_noon_and_solstice_pole():
     pole, zsct, _ = _steps(jnp.array([np.pi / 2]), jnp.zeros(1), 1361.0, (0.0, 12.0))
     assert abs(np.rad2deg(np.arcsin(float(pole[0]))) - 23.44) < 0.1
     assert 0.965 < float(zsct) / 1361.0 < 0.970          # Earth near aphelion
+
+
+def test_selections_that_no_fixture_pins(monkeypatch):
+    """Four ICON thresholds whose value changes no banked array (RULES.md UNCOVERED 13): read off the source, checked
+    1 % on either side with ICON's literals."""
+    # a sub-step counts when cos(zenith) > -1e-5 (:272 = :382): izenith 3, equator, 06 UTC, cos(zenith) = sin(lon)
+    zsmu0, *_ = _steps(jnp.zeros(2), jnp.array([-1.01e-5, -0.99e-5]), 1361.0, (6.0,), izenith=3)
+    np.testing.assert_array_equal(zsmu0, [-1e-9, 1e-3])
+    # floor 1e-5 of cos(zenith) in the slope ratio (:2000)
+    cos_zenith, one = jnp.array([1e-6, 0.99e-5, 1.01e-5]), jnp.ones(3)
+    factor = rh.slope_factors(0.5 * one, 0.0 * one, 0.0 * one, cos_zenith, 5e-5 * one, one, sg.cp.HARD)[1]
+    np.testing.assert_array_equal(factor, 5e-5 / np.array([1e-5, 1e-5, 1.01e-5]))
+    # last horizon sector (:709): 7 sectors of 51 degrees, sun at 359 degrees: sectors 6 and 0, not a seventh
+    horizon, azimuth = jnp.array([20.0, 60.0, 60.0, 60.0, 60.0, 60.0, 20.0]), np.deg2rad(359.0) * one
+    mask = iz.horizon_shading_mask(jnp.sin(jnp.deg2rad(jnp.array([10.0, 21.0, 30.0]))), jnp.sin(azimuth),
+                                   jnp.cos(azimuth), jnp.tile(horizon, (3, 1)))
+    np.testing.assert_array_equal(mask, [0.0, 1.0, 1.0])
+    # slope cosine below 1e-3 set to 0 (:694): every slope angle from 0 to 180 degrees in steps of 7.9e-6
+    angle = jnp.linspace(0.0, np.pi, 400_001)
+    flat = jnp.zeros_like(angle)
+
+    def slope_cosine():
+        return np.asarray(_heat(flat + 0.5, flat, 1361.0, angle, flat, None, islope_rad=1).cos_zenith_slope)
+    cut = slope_cosine()
+    monkeypatch.setattr(iz, "_COS_SLOPE_MIN", -np.inf)
+    raw = slope_cosine()
+    assert np.any((raw > 0.99e-3) & (raw < 1e-3)) and np.any((raw > 1e-3) & (raw < 1.01e-3))
+    np.testing.assert_array_equal(cut, np.where(raw < 1e-3, 0.0, raw))

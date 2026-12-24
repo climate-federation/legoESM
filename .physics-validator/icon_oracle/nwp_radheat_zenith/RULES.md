@@ -236,13 +236,28 @@ Line coverage of the three routines (gcov 10.2, `banked/coverage.txt`): 440 of 4
 8. Sides of `MAX`/`MIN` that no fixture is known to reach: the 1e-3 side of `MAX(1.e-3_wp, trsolclr)` (:2117)
    when trsolclr is computed (needs an albedo near 1); the 1e-3 side of `MAX(1.e-3_wp, z_cosmu0)` at :383
    (izenith 4; the identical expression at :273, izenith 3, reaches it at both poles: output exactly 1e-3).
-9. `MERGE` ties other than tqv = 15: a horizon angle exactly equal to the solar elevation (:715).
+9. Ties other than tqv = 15: a horizon angle exactly equal to the solar elevation (:715), cos(zenith) exactly -1e-5
+   (:272, :382), a slope cosine exactly 1e-3 (:694).
 10. gcov reports further never-taken branches that are compiler-generated (allocation failure, array
     descriptors of optional arguments, routine exit); they are listed in `banked/coverage.txt`.
 11. Port side: the operand order of `MAX` / `MIN` (T6) for NaN operands (vote C9), and slope outputs without the
     non-hydrostatic correction (`opt_nh_corr` false with `islope_rad >= 1`; ICON's two call sites pass `.TRUE.`): no
     fixture has them; the second is a unit test read off the source (:1959-1960, :2255-2256; vote S9).
 12. Years before 1949 (T13), and calendars of the caller that are not proleptic Gregorian.
+13. Thresholds whose VALUE no banked array pins, although both sides of each branch are executed. Every constant and every
+    selection of the two kernels was changed, one at a time, and the hard port compared with the 426 banked arrays (jobs
+    11937134, 11937135, 11937175 at 45783c15f5; `pin_sweep.py`, `pin_branches.py` in the log directory). The fit coefficients
+    are pinned to 1e-9 relative and the other thresholds to 1e-6. These four are not:
+    - the cut of the slope cosine at 1e-3 (:694): any cut between -0.020 and 0.0039 gives the same bits;
+    - the sun-up test cos(zenith) > -1e-5 (:272, :382): any value between -2.9e-4 and -6.2e-17 does;
+    - the floor 1e-5 of cos(zenith) in the slope ratio (:2000): 1e-6 to 1e-4, and no floor at all, do. With ICON's own slope
+      cosine (0 or at least 1e-3, :694) this floor cannot be seen: the ratio is then 0 or above the cap of 10;
+    - the cap `MIN(nhori-1, .)` of the horizon sector (:709): one banked column reaches it (7 sectors of 51 degrees leave 3
+      degrees over), and its mask is 1 with and without the cap.
+    The port's values agree with the Fortran by reading. `test_selections_that_no_fixture_pins` checks them 1 % on either side with
+    ICON's literals (votes R8, R9): a reading of the source, not oracle evidence; 10 of 10 planted changes at these
+    sites make it fail (job 11937315). In the same sweep, the solar constant of
+    izenith 1 has the same bits as `tsi * rpi` (:214) and as `tsi / pi` (:577) at the only banked irradiance, 1361.371 W/m2.
 
 ## Hazards of the source (recorded, not repaired)
 
@@ -376,6 +391,22 @@ Final review (2026-12-24; Claude = author of the fixes; GLM's votes in `review_D
 | S14 | the day of year is cast to the dtype of the carry (a) / another dtype raises (b) | a | a | a | a |
 | S15 | the floor `MAX(q, 0.1)` of the same expression one-sided too, so that q = diffuse near 0.1 has no beam either (a) / two-sided, slope factor 1.0098 there, documented (b) | a | a | a | a |
 
+After the independent audit (stage E, 2026-12-24; `vote_R_body.md`, `vote_R_glm.out`, `vote_R_codex.out` job 11937201; measured values:
+job 11937136, `margins.py`). R1-R7 are acceptance numbers and synthetic inputs of `test_icon_radheat_zenith_smooth.py` that had been in the
+file since 25997fc7d1, e18830c458 and later WITHOUT a vote; the audit found three of them, the rest is from reading the whole file again:
+
+| id | decision | Claude | GLM | codex | result |
+|---|---|---|---|---|---|
+| R1 | cos(zenith) = cos(latitude) at equinox noon, rtol 1e-14 (measured 0): keep (a) / change (b) | a | a | a | a |
+| R2 | pole on 21 June: 23.44 degrees within 0.1 (measured 23.4521), solar constant / TSI in 0.965-0.970 (0.96744): keep (a) / change (b) | a | a | a | a |
+| R3 | unshaded factor 1 with rtol 1e-15 (measured 0): keep (a) / change (b) | a | a | a | a |
+| R4 | `lax.scan` vs call by call, rtol 1e-12, atol 1e-15 (measured 1.2e-14 relative): keep (a) / change (b) | a | a | a | a |
+| R5 | weak beam: loss >= -1e-15 (measured >= 0), largest loss 0.95-1 of the stated bound (0.979-0.993), equal to the hard form from total = 1.0101 max(diffuse, 0.1) (1.01005): keep (a) / change (b) | a | a | a | a |
+| R6 | columns of the zenith `check_grads` (cos(zenith) > 0.3, slope cosine > 0.1, latitude below 1.4 rad, at least 5; measured 12), longwave flux difference > 1 W/m2 in the closure test (174-199), at least 3 solar constants in the scan test, guard 1e-300 in the normalisation: keep (a) / change (b) | a | a | a | a |
+| R7 | synthetic latitudes, days, hours, overcast columns and weak-beam grid of the direct unit tests: keep (a) / change (b) | a | a | a | a |
+| R8 | the four unpinned thresholds: UNCOVERED only (a) / new oracle columns and a new bank (b) / UNCOVERED plus a unit test read off the source, as S9 (c) | c | c | c | c |
+| R9 | numbers of that test, 1 % on either side, exact equality: keep (a) / change (b); codex: add a solar elevation of 21 degrees next to 10 and 30 against the horizon of 20; Claude changed from a to b, done | b | a | b | b |
+
 S2: the vote text said the two regimes differ by 1e-4 relative at 15 kg/m2; computed exactly it is 2.3e-4 (0.238642
 against 0.238587). The 23 % of option b is confirmed. codex on S3 (dissent): both operands are prescribed solar geometry, which RULE 5 excludes. The majority: the kernel
 cannot know where its array arguments come from, and the hard limit is reachable.
@@ -506,15 +537,33 @@ Verification set at that commit: 11933442 (426 of 426 bitwise), 11933443 (`124 p
 | NIT: the gap is normalised by the maximum over the case, not per column | known and voted (S6); the table header says so |
 
 Round 5 — commit d5aa4ca4b1 (records only): codex SHIP (job 11935092, `review_D5_codex.out`: "All recorded votes, verdicts and quoted job
-results check out"); its two NITs, both on statements of this file, are corrected in the next commit. The answers on that commit, the
-head of the branch, are recorded outside it: in `verdicts.txt` of the log directory and in the pull request.
+results check out"); its two NITs, both on statements of this file, are corrected in the next commit.
+
+Round 6 — commit 45783c15f5 (records only): codex SHIP (job 11935152, `review_D6_codex.out`), GLM SHIP (`review_D3_glm.out`). Verification
+set at that commit: 11935147 (426 of 426 bitwise), 11935148 (`124 passed`), 11935149 (`15381 passed, 4 skipped`), 11935150 (`1 failed,
+149 passed`), 11935151 (CI lint selection `All checks passed!`). codex's two NITs were not recorded then (found by the audit):
+
+| finding | disposition |
+|---|---|
+| NIT: this file said that the answers "are recorded" in `verdicts.txt`, which did not exist yet | the sentence is removed; this round is recorded here |
+| NIT: the red formula test was named `test_no_formula_reimpl[...]` | the name is `test_no_canonical_formula_reimpl[exner_potential_temperature]`, corrected under HANDOFF |
+
+### Stage E (independent audit) — commit 45783c15f5: no defect in the port, the oracle, the smooth default or the tests; records failed
+
+| finding | disposition |
+|---|---|
+| the pull request said that three tests of `test_param_collector.py` are red on `main` too; they were (82d235ac1b), but no longer since 778ac88244 (#3052) | corrected here and in the pull request: they are red on this branch only because its base is older. Audit jobs: 11935994 (`5aee8e3658: 4 failed, 61 passed`, the base; `fce314a316: 1 failed, 73 passed`, main at that time), 11936366 (this branch merged with fce314a316, not pushed: `1 failed, 3583 passed, 3210 skipped`, the formula test) |
+| round 6 and its two NITs were not recorded | recorded above |
+| acceptance tolerances of three tests never voted, "UNASKED: none" was wrong | votes R1-R7, for those and for the other numbers of the file that no vote had covered; no value changed |
+| the values of the slope cut and of the sun-up test are not pinned by any fixture and not listed | true, and two more like them: a sweep over all constants and selections, UNCOVERED item 13, unit test (votes R8, R9) |
 
 ## Choices made in stage A
 
 Every decision above is VOTED (table); the details chosen while building the harness (input ranges, file
 layout, census, library build flags and locations) were put to the vote at the end (U1-U5, all 3:0 for keeping
 them). UNASKED: none.
-Stage B: B1-B16, C1-C9. Stage C: S1-S10, T1-T8. Stage D: S11-S15. All VOTED; UNASKED: none.
+Stage B: B1-B16, C1-C9. Stage C: S1-S10, T1-T8. Stage D: S11-S15. After the audit: R1-R9; R1-R7 stood in the test file without a
+vote until then. All VOTED now; UNASKED: none.
 Not decisions (dictated by ICON or by the brief): compiler and flags, ICON pin, library pins = ICON's own
 submodule pins, file locations following the existing oracles.
 
@@ -550,14 +599,16 @@ submodule pins, file locations following the existing oracles.
   `jobids.txt`, the decisive lines in this file under "Stage D" and, for the final head, in the pull request. Planted mutants of the
   smooth default, all caught: 10 at c9a08e9a22 (11932335), 13 at e34a34239b (11933271), 14 at 32bb2718fe (11933406) and at
   d5aa4ca4b1 (11935091), whose code is that of the final head.
-- Red here (jobs 11935088, 11935090 at d5aa4ca4b1) and on `origin/main` alike (job 11932421 at 82d235ac1b, `4 failed, 33 passed`):
-  `test_no_formula_reimpl[exner_potential_temperature]` and three tests of `tests/unit/test_param_collector.py`
-  (`SPEC_MODULES` misses other modules such as `clouds.icon_cloud_cover`, not this one; two CLUBB parameters).
+- Red on this branch: `tests/test_no_formula_reimpl.py::test_no_canonical_formula_reimpl[exner_potential_temperature]`, also red on
+  `origin/main` (fce314a316), and three tests of `tests/unit/test_param_collector.py`, red because the branch starts from 5aee8e3658:
+  `main` fixed them in 778ac88244 (#3052) and they pass in a merge of this branch with `main` (audit jobs 11935994, 11936366).
 - Regenerate the gap table: job with `XLA_FLAGS='--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp' python
   port/smooth_gaps.py banked --write <file>`, then copy it to `tests/atmosphere/icon_radheat_smooth_gaps.json`.
 - Rerun the oracle: `sbatch -o <log> --export=ALL,EXPECT_SHA=$(git -C <job tree> rev-parse HEAD)
   <job tree>/scripts/cluster/icon_physics/build_run_radheat_zenith_oracle.sbatch` (about 2 minutes; it compares
   the fresh oracle output with `banked/` and fails if any array moved or the bank is missing).
 - Stage D (final review and pull request) done when `verdicts.txt` in the log directory names the head of this branch with both
-  SHIP answers; the pull request to main is opened then and stays open for the coordinator. Next: stage E (independent audit).
+  SHIP answers. The pull request to main is #3075; it stays open for the coordinator.
+- Stage E (independent audit of 45783c15f5) found errors in the records only; stage R answered them (see "Stage E" in the review record)
+  and added one unit test. The port and the bank are unchanged since 3cb1957ce1 (one docstring sentence since then).
 - OPEN FOR COORDINATOR: nothing; the answers are above.
