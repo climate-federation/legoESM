@@ -1,20 +1,22 @@
-worktree_sha 324fa42e0c1658723aaf67c7087811ff8663d91f
+worktree_sha b5248a4d6e279f8cccae752e94037f505ce7120a
 icon_sha 7de853356c97db40d9f57105c58e72c3bf822cb0
 fortran-support f15d8eb5e67487363e60f614d5b89b3748c694b2
 GNU Fortran (GCC) 10.2.0
 flags -O0 -ffp-contract=off  (trace: + -DTRACE; r8: + -fdefault-real-8; cov: + --coverage; chk: + -fcheck=all)
 glibc ldd (GNU libc) 2.28
-cpu Intel(R) Xeon(R) Gold 6226R CPU @ 2.90GHz node g055 job 11932350
+cpu Intel(R) Xeon(R) Gold 6226R CPU @ 2.90GHz node g006 job 11937898
 python 3.11.15 numpy 2.4.3
 lib_oracle fbfad12b2f8ba1ec58ea68d2b96bb4cfd4718519391cef4367c39e801f9c5f7d
 lib_trace b111fb2b76d1e65da81bfbb26dbbc97d88c08caf1ad266ec4bc92602f1127f45
 lib_r8 92bbac306c561e9d2c217483f1756ff97d7ae2c2f2dca91ec8f7e90480b5d868
-lib_cov 08187fcd19c1cd4827a07cdd857270fba58a1c00fd7b0b09b90286ed6f7bd235
-lib_chk 59b02fc0074d9e45213b8528eb40b11a36ae1eef473332729b0597bb0b1485f8
+lib_cov afa2b24173db0e7f0f13a30ad06f7cd1f43a53ee512dcd7021b6e642a6b1d20a
+lib_chk fca8e1e91f7226934308496c856cf3f25a68dd826c4522a66fd61fa82ddeb5f4
 fixture 55bbd90d67da462cfea1df036a9d34ca7b57e6928cc39c6f71cdb86709e59806  ./alt.npz
 fixture 666a736d3e190a8876a5c8ab0a6441410ec5d07c1097fc4038bf771d328763c9  ./eps_literal.npz
 fixture 8d0f145aaccfd4e1ca35e5c873059411788ac18f5f31d297975144e6a6ff0886  ./free_random.npz
+fixture 6eba7f50733c97b84d1fdf79f2a5ac8f3e65e8dd3f70b3c30ddd6c49cdeb246a  ./function_bands.npz
 fixture 0f9d310d2cb895bd6e65f90a7f817a7249ccc9c2b5c5022678778ca4563380b1  ./functions.npz
 fixture 3e7ef654ff12338b63767efb98834fbf5629cb3c72fcd4896fe4ad2e31730894  ./nonconverged.npz
+fixture e7ee418e62251782630be6122a5a1344c7afc7e2dd06c0e2bba048e97b2d5587  ./smooth_bands.npz
 fixture 909feb8cc4930a9ebd4e80fce225381e4e4160aafe7a4b87a116484d66a4a482  ./soundings.npz
 fixture 3644b0c2442af987bf39697e5008b7308e1459c490666f3756d9242156deefd2  ./thresholds.npz

@@ -22,8 +22,8 @@ jax.config.update("jax_enable_x64", True)
 
 PV = Path(__file__).resolve().parents[2] / ".physics-validator" / "icon_oracle" / "nwp_cape_parcel"
 XLA = "--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp"
-# six column cases with 22 outputs and 30 traces, six arrays of the elemental functions; each eager and under jit
-N_CASES, N_ARRAYS = 7, 2 * (6 * 52 + 6)
+# seven column cases with 22 outputs and 30 traces, two with six arrays of the elemental functions; each eager and under jit
+N_CASES, N_ARRAYS = 9, 2 * (7 * 52 + 2 * 6)
 
 _spec = importlib.util.spec_from_file_location("cape_compare_port", PV / "port" / "compare_port.py")
 port = importlib.util.module_from_spec(_spec)
@@ -107,38 +107,47 @@ Z_HALF = jnp.array([12000.0, 9000.0, 6500.0, 4500.0, 2500.0, 1000.0, 300.0, 0.0]
 P = jnp.array([2.6e4, 3.6e4, 4.8e4, 6.3e4, 7.9e4, 9.2e4, 9.9e4])
 
 
+HARD = cp.IconCapeParcelConfig(**cp.ICON_CAPE_PARCEL_HARD_LIMIT)
+# the closed forms hold for ICON's hard form and for the smooth default: these columns are outside the smoothing bands
+both_forms = pytest.mark.parametrize("config", [HARD, cp.IconCapeParcelConfig()], ids=["hard", "default"])
+
+
 def dry_column(factor):
     """Dry, at potential temperature 300 K times ``factor`` (one number per level)."""
     te = 300.0 * jnp.asarray(factor) * (P / constants.p0ref_icon) ** KAPPA
     return te, jnp.zeros(7), P, Z_HALF
 
 
-def parcel(column):
+def parcel(column, config):
     """A dry parcel of potential temperature 300 K from the lowest level."""
-    return cp.icon_parcel_ascent(*column, 6, 0.0, 300.0 * (P[-1] / constants.p0ref_icon) ** KAPPA, kmoist=0)
+    return cp.icon_parcel_ascent(*column, 6, 0.0, 300.0 * (P[-1] / constants.p0ref_icon) ** KAPPA, kmoist=0, config=config)
 
 
-def test_warm_dry_parcel_has_the_analytic_cape():
+@both_forms
+def test_warm_dry_parcel_has_the_analytic_cape(config):
     """A parcel 1/0.98 times as warm as its environment has buoyancy g (1/0.98 - 1) over the whole column, no CIN,
     and is warmer than its environment at 500 hPa: a negative lifted index."""
-    a = parcel(dry_column(jnp.full(7, 0.98)))
+    a = parcel(dry_column(jnp.full(7, 0.98)), config)
     excess = constants.g_icon * (1.0 / 0.98 - 1.0)
     np.testing.assert_allclose(a.cape, excess * 12000.0, rtol=1e-12)
     np.testing.assert_allclose(a.cape_3km, excess * 4500.0, rtol=1e-12)      # nearest to 3000 m: the layer 2500-4500 m
-    assert a.cin == 0.0 and a.k_lfc == 6 and a.k_lcl == -1
+    assert a.cin == 0.0 and a.k_lfc == 6 and a.k_lcl == -1 and a.z_lfc == 150.0 and a.z_lcl == cp.ICON_MISSING
     np.testing.assert_allclose(a.lifted_index, -0.02 * 300.0 * (P[2] / constants.p0ref_icon) ** KAPPA, rtol=1e-12)
 
 
-def test_cin_is_the_work_through_the_warm_layer():
+@both_forms
+def test_cin_is_the_work_through_the_warm_layer(config):
     """Environment warmer than the parcel between 300 and 2500 m, colder above: CIN is positive, the LFC the layer above."""
-    a = parcel(dry_column([0.98, 0.98, 0.98, 0.98, 1.01, 1.01, 1.0]))
+    a = parcel(dry_column([0.98, 0.98, 0.98, 0.98, 1.01, 1.01, 1.0]), config)
     np.testing.assert_allclose(a.cin, constants.g_icon * (1.0 - 1.0 / 1.01) * 2200.0, rtol=1e-11)
     np.testing.assert_allclose(a.cape, constants.g_icon * (1.0 / 0.98 - 1.0) * 9500.0, rtol=1e-11)
     assert a.k_lfc == 3
+    np.testing.assert_allclose(a.z_lfc, 3500.0, rtol=1e-12)
 
 
-def test_stable_column_has_no_cape():
-    a = parcel(dry_column(jnp.full(7, 1.01)))
+@both_forms
+def test_stable_column_has_no_cape(config):
+    a = parcel(dry_column(jnp.full(7, 1.01)), config)
     assert a.cape == 0.0 and a.cin == cp.ICON_MISSING and a.k_lfc == -1 and a.lifted_index > 0.0
 
 
@@ -149,33 +158,34 @@ def moist_column():
         return {k: jnp.asarray(z[f"in_{k}"][i]) for k in ("te", "qve", "prs", "hhl", "u", "v")}
 
 
-def test_moist_ascent_keeps_theta_e():
+@both_forms
+def test_moist_ascent_keeps_theta_e(config):
     """Above its LCL the parcel is saturated and keeps the equivalent potential temperature it had there: within 0.03 K,
-    where ICON stops iterating (one more update follows, so in fact much closer)."""
+    where ICON stops iterating (one more update follows, so in fact much closer); to round-off at the default."""
     c = moist_column()
     te, qve, prs, hhl = (c[k] for k in ("te", "qve", "prs", "hhl"))
-    config = cp.IconCapeParcelConfig()
     a, (state, visited, count) = cp._ascent(te, qve, prs, hhl, 39, qve[:, -1], te[:, -1], 5, config)
     p = prs[:, 5:].T
     moist = np.asarray(visited & (state.lcl >= 0))
     assert moist.sum() > 40 and np.all((np.asarray(count) > 0) == moist)
-    np.testing.assert_allclose(state.qvp[moist], cp.icon_fqvs(cp.icon_esat_water(state.tp), p)[moist], rtol=1e-14)
+    np.testing.assert_allclose(state.qvp[moist], cp.icon_fqvs(cp.icon_esat_water(state.tp), p, config)[moist], rtol=1e-14)
     theta_e = cp.icon_fthetae(state.tp, p, state.qvp)
-    np.testing.assert_allclose(theta_e[moist], state.thp[moist], rtol=0.0, atol=0.03)
+    np.testing.assert_allclose(theta_e[moist], state.thp[moist], rtol=0.0, atol=0.03 if config == HARD else 1e-10)
     # the LCL: the lowest level where the start humidity saturates air on the dry adiabat of the start temperature
     t_dry = te[:, -1:] * (prs / prs[:, -1:]) ** KAPPA
     saturated = qve[:, -1:] >= cp.icon_fqvs(cp.icon_esat_water(t_dry), prs)
     np.testing.assert_array_equal(a.k_lcl, [np.flatnonzero(column).max() for column in np.asarray(saturated)])
 
 
-def test_dew_point_inverts_the_saturation_pressure():
+@both_forms
+def test_dew_point_inverts_the_saturation_pressure(config):
     q, p = jnp.array([1.0e-6, 1.0e-3, 2.0e-2]), jnp.array([3.0e4, 8.0e4, 1.0e5])
     ratio = constants.R_d_icon / constants.R_v
     for itype in (1, 2):
-        config = cp.IconCapeParcelConfig(itype_satpres=itype)
+        config = config._replace(itype_satpres=itype)
         e = cp.icon_esat_water(cp.icon_dewpoint_water(q, p, config), config)
         np.testing.assert_allclose(e, p * q / (ratio + (1.0 - ratio) * q), rtol=1e-12)
-        np.testing.assert_allclose(cp.icon_fqvs(e, p), q, rtol=1e-12)
+        np.testing.assert_allclose(cp.icon_fqvs(e, p, config), q, rtol=1e-12)
 
 
 def test_vertical_integral_of_a_constant():
@@ -190,15 +200,16 @@ def test_vertical_integral_of_a_constant():
     assert cp.icon_vertical_integral(Z_HALF, f, 20000.0, 30000.0, True, mean=True) == 0.0
 
 
-def test_cloud_top_and_snowfall_limit():
+@both_forms
+def test_cloud_top_and_snowfall_limit(config):
     z = 0.5 * (Z_HALF[:-1] + Z_HALF[1:])
     clc = jnp.array([0.9, 0.2, 0.7, 0.1, 0.8, 0.0, 0.0])
-    assert cp.icon_cloud_top(clc, z, kmoist=0) == z[0] and cp.icon_cloud_top(clc, z, kmoist=1) == z[2]
-    assert cp.icon_cloud_top(0.5 * clc, z, kmoist=0) == cp.ICON_MISSING
+    assert cp.icon_cloud_top(clc, z, 0, config) == z[0] and cp.icon_cloud_top(clc, z, 1, config) == z[2]
+    assert cp.icon_cloud_top(0.5 * clc, z, 0, config) == cp.ICON_MISSING
     # saturated air: the wet-bulb temperature is close to the temperature, here 10 C at the surface with 6.5 K/km
     def limit(t_surface):
         t = t_surface - 6.5e-3 * z
-        return cp.icon_snowfall_limit(t, P, cp.icon_fqvs(cp.icon_esat_water(t), P), Z_HALF, Z_HALF)
+        return cp.icon_snowfall_limit(t, P, cp.icon_fqvs(cp.icon_esat_water(t), P), Z_HALF, Z_HALF, config)
 
     np.testing.assert_allclose(limit(constants.T_freeze + 10.0), (10.0 - 1.3) / 6.5e-3, atol=100.0)
     assert limit(constants.T_freeze - 10.0) == cp.ICON_MISSING_SNOWLMT
@@ -209,7 +220,7 @@ def test_nan_pressure_on_the_lowest_level_takes_icons_other_branch():
     the pressure; ICON's saturation pressure of a NaN is 0, so it counts as saturated on the level above."""
     c = moist_column()
     prs = c["prs"].at[:, -1].set(jnp.nan)
-    out, (state, _, _) = port.with_profile(cp.icon_cape_cin_ml)(c["te"], c["qve"], prs, c["hhl"], 5)
+    out, (state, _, _) = port.with_profile(cp.icon_cape_cin_ml)(c["te"], c["qve"], prs, c["hhl"], 5, HARD)
     np.testing.assert_array_equal(state.qvp[-1], c["qve"][:, -1])
     cape, cin, cape_3km, lcl, lfc = out
     np.testing.assert_array_equal(lcl, 0.5 * (c["hhl"][:, 38] + c["hhl"][:, 39]) - c["hhl"][:, 40])
@@ -217,7 +228,8 @@ def test_nan_pressure_on_the_lowest_level_takes_icons_other_branch():
         np.testing.assert_array_equal(x, missing)
 
 
-def test_any_batch_shape():
+@both_forms
+def test_any_batch_shape(config):
     """One column without a batch axis, and (1, 2) columns, give the answer of two columns."""
     c = moist_column()
     env = tuple(c[k] for k in ("te", "qve", "prs", "hhl"))
@@ -226,25 +238,27 @@ def test_any_batch_shape():
         "swiss": (cp.icon_si_sli_swiss, (*env, c["u"], c["v"])),
     }
     for name, (fn, args) in routines.items():
-        two = fn(*args, kmoist=20)
-        one = fn(*(x[1] for x in args), kmoist=20)
-        nested = fn(*(x[None] for x in args), kmoist=20)
+        two = fn(*args, 20, config)
+        one = fn(*(x[1] for x in args), 20, config)
+        nested = fn(*(x[None] for x in args), 20, config)
         for a, b, d in zip(two, one, nested, strict=True):
             assert b.shape == () and d.shape == (1, 2), name
             np.testing.assert_allclose(b, a[1], rtol=1e-12, err_msg=name)
             np.testing.assert_allclose(d[0], a, rtol=1e-12, err_msg=name)
 
 
-def test_single_level_column():
+@both_forms
+def test_single_level_column(config):
     """ICON's loops over neighbours do not run: no level is found, and the parcel works on its own level only.  The lifted
     indices keep the missing value ICON's callers preset (:3166, :3219)."""
     one = jnp.array([300.0]), jnp.array([0.0]), jnp.array([1.0e5]), jnp.array([100.0, 0.0])
-    a = cp.icon_parcel_ascent(*one, 0, 0.0, 303.0, kmoist=0)
+    a = cp.icon_parcel_ascent(*one, 0, 0.0, 303.0, 0, config)
     np.testing.assert_allclose(a.cape, constants.g_icon * 0.01 * 100.0, rtol=1e-12)
     assert a.cape_3km == 0.0 and a.cin == 0.0 and a.lifted_index == cp.ICON_MISSING
-    for cape, cin in (cp.icon_cape_cin_ml(*one, 0)[:2], cp.icon_cape_cin_mu(*one, 0), cp.icon_cape_cin_mu_cosmo(*one, 0)):
+    for cape, cin in (cp.icon_cape_cin_ml(*one, 0, config)[:2], cp.icon_cape_cin_mu(*one, 0, config),
+                      cp.icon_cape_cin_mu_cosmo(*one, 0, config)):
         assert cape == 0.0 and cin == cp.ICON_MISSING
-    assert all(x == cp.ICON_MISSING for x in cp.icon_si_sli_swiss(*one, one[0], one[0], 0))
+    assert all(x == cp.ICON_MISSING for x in cp.icon_si_sli_swiss(*one, one[0], one[0], 0, config))
 
 
 def test_unusable_settings_raise():
@@ -257,5 +271,7 @@ def test_unusable_settings_raise():
                      lambda k: cp.icon_vertical_integral(Z_HALF, wind, 0.0, 1.0, True, kstart=k)):
             with pytest.raises(ValueError, match="level index"):
                 call(kmoist)
+    with pytest.raises(ValueError, match="hhl_ref"):
+        cp.icon_snowfall_limit(*column[:1], P, column[1], Z_HALF, Z_HALF[1:])
     with pytest.raises(ValueError, match="itype_satpres"):
         cp.icon_esat_water(300.0, cp.IconCapeParcelConfig(itype_satpres=3))

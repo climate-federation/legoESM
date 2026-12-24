@@ -59,6 +59,45 @@ from legoesm.core.smooth import (
 
 from legoesm import constants
 
+__physics_contract__ = {
+    "summary": (
+        "ICON parcel-ascent output diagnostics: CAPE, CIN, LCL and LFC heights of the mixed-layer and most unstable "
+        "parcels, Showalter, lifted and SWISS indices, cloud top, snowfall limit, vertical integral"
+    ),
+    "inputs": {
+        "te": "K", "qve": "kg/kg (specific humidity)", "prs": "Pa", "hhl": "m above sea level (half levels)",
+        "u": "m/s", "v": "m/s", "clc": "1 (cloud cover 0..1)", "h": "m (full levels)",
+        "temp": "K", "pres": "Pa", "qv": "kg/kg", "hhl_ref": "m above sea level (reference half levels)",
+        "kstart": "1 (0-based level index, or weights over the levels)", "kmoist": "1 (0-based level index)",
+        "te_start": "K", "qvp_start": "kg/kg", "f": "any (vertical integral)", "zlow": "m", "zup": "m",
+        "t": "K", "p": "Pa", "q": "kg/kg", "e": "Pa",
+    },
+    "outputs": {
+        "cape": "J/kg", "cape_3km": "J/kg", "cin": "J/kg", "k_lcl": "1 (0-based level index)",
+        "k_lfc": "1 (0-based level index)", "z_lcl": "m above ground", "z_lfc": "m above ground",
+        "lifted_index": "K", "si": "K", "sli": "K", "swiss12": "K", "swiss00": "K",
+        "cloud_top": "m (as h)", "snowfall_limit": "m above sea level", "vertical_integral": "units of f times m",
+        "esat_water": "Pa", "fqvs": "kg/kg", "fthetae": "K", "dewpoint_water": "K",
+    },
+    "sign_convention": (
+        "heights positive upward, index 0 is the model top; buoyancy = parcel minus environment, positive upward; "
+        "CAPE and CIN are both positive; indices are environment minus parcel (negative = unstable); "
+        "-999.9 (snowfall limit -999) = not defined"
+    ),
+    "conserves": ["none"],
+    "differentiable": True,
+    "reference": (
+        "ICON release-2026.10-public mo_opt_nwp_diagnostics.f90; Doswell and Rasmussen (1994), The Effect of Neglecting "
+        "the Virtual Temperature Correction on CAPE Calculations; Bolton (1980), The Computation of Equivalent Potential "
+        "Temperature; Huntrieser et al. (1997), Comparison of Traditional and Newly Developed Thunderstorm Indices for "
+        "Switzerland"
+    ),
+    "idealized_test": (
+        "a dry parcel in a dry column of constant potential temperature excess has the analytic CAPE, CIN and lifted index; "
+        "a saturated parcel keeps its equivalent potential temperature"
+    ),
+}
+
 ICON_MISSING = -999.9
 ICON_MISSING_SNOWLMT = -999.0
 
@@ -132,6 +171,23 @@ class IconCapeParcelConfig(NamedTuple):
 CAPE_PARCEL_WIDTH_FIELDS = ("temperature_width_K", "comparison_rel_width", "pressure_rel_width", "limiter_rel_width",
                             "presence_width", "newton_rel_width")
 ICON_CAPE_PARCEL_HARD_LIMIT = dict.fromkeys(CAPE_PARCEL_WIDTH_FIELDS, 0.0)   # config._replace(**this): ICON
+
+__param_spec__ = {
+    "IconCapeParcelConfig": {
+        "scheme_key": "atm.diag.IconCapeParcelConfig",
+        "excluded": {
+            "z_limit_m": "diagnostic convention: search height set by ICON's caller, not a closure",
+            "wbl_C": "diagnostic convention: definition of the snowfall limit in ICON's caller, not a closure",
+            "temperature_width_K": "numerics: RULE 5 smoothing width, 0 = ICON's hard switch",
+            "comparison_rel_width": "numerics: RULE 5 smoothing width, 0 = ICON's hard switch",
+            "pressure_rel_width": "numerics: RULE 5 smoothing width, 0 = ICON's hard switch",
+            "limiter_rel_width": "numerics: RULE 5 smoothing width, 0 = ICON's hard switch",
+            "presence_width": "numerics: RULE 5 smoothing width, 0 = ICON's hard switch",
+            "newton_rel_width": "numerics: RULE 5 smoothing width, 0 = ICON's hard switch",
+        },
+        "params": {},
+    },
+}
 
 
 class ParcelAscent(NamedTuple):
