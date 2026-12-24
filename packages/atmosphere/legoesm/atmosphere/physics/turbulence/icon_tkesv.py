@@ -729,9 +729,9 @@ def turb_tkesv(cfg, *, kstart_moist, ltmpcor, dt, hhl, rdz_half, rdz_full, ps, r
     y = tridiag(*coef_tridiag(1, dt, hhl, diff_tke, tke_h, source, -1.0 / tau, rho, rho_hl, low_tke, _TKEMIN,
                               grid=1, low_bc_type="Dirichlet"))
     tke_new = _floored(sw, y, tke_h + dt * jnp.abs(source))
-    tau_e = length * jnp.sqrt(tke_new) / c_eps_var
-    tkvm = _with_top(_max(sw, val1, tau_e * stab_mom))
-    tkvh = _with_top(_max(sw, val2, tau_e * stab_sclr))
+    tau_e_new = length * jnp.sqrt(tke_new) / c_eps_var
+    tkvm = _with_top(_max(sw, val1, tau_e_new * stab_mom))
+    tkvh = _with_top(_max(sw, val2, tau_e_new * stab_sclr))
 
     def variance(field, src, low_bc, upp_bc):
         return tridiag(*coef_tridiag(1, dt, hhl, diff_sv, field[:, 1:-1], src, -1.0 / (cfg.crtau * tau), rho, rho_hl,

@@ -65,17 +65,19 @@ def measure():
     return table
 
 
-def water_change():
-    """what the smooth default does to the column's water in one step, against the hard form (the positive parts of qv
-    and qc remove some of a value inside their band)"""
+def water_budget():
+    """column water after one step minus what the surface flux leaves, for both forms.  Not 0 in ICON either: the
+    divergence of the non-gradient flux is not weighted with density, MAX(qv, 0) and MAX(qc, 0) add water, and the
+    smooth positive parts take some of a value inside their band."""
     for name in BASE["step"]:
         a = cp.inputs(BANK, META, name)
         mass = a["rho"] * (a["hhl"][:, :-1] - a["hhl"][:, 1:])
-        soft, hard = (np.asarray(x.qv_tens + x.qc_tens) for x in (cp.call(META, name, a, w) for w in (DEFAULT, HARD)))
-        change = META[name]["opts"]["dt"] * (mass * (soft - hard)).sum(axis=1)
+        soft, hard = (META[name]["opts"]["dt"] * ((mass * np.asarray(x.qv_tens + x.qc_tens)).sum(axis=1) + a["qvfl_s"])
+                      for x in (cp.call(META, name, a, w) for w in (DEFAULT, HARD)))
+        i, j = int(np.abs(hard).argmax()), int(np.abs(soft - hard).argmax())
         path = (mass * (a["qv"] + a["qc"])).sum(axis=1)
-        i = int(np.abs(change).argmax())
-        print(f"RESULT water {name}: largest change of the column water {change[i]:.2e} kg/m2 of {path[i]:.2e} (column {i})")
+        print(f"RESULT water {name}: largest residual of the hard form {hard[i]:.2e} kg/m2 of {path[i]:.1f} (column {i}); "
+              f"largest difference default - hard {soft[j] - hard[j]:.2e} of {path[j]:.1f} (column {j}, hard {hard[j]:.2e})")
 
 
 # ---- columns for the site table
@@ -135,7 +137,7 @@ def planted(kind):
 
     def variance_cap(a, u):                                      # one level only: its buoyancy flux cools the layer below
         a["tke"][:, :-1], a["tt"], a["qt"] = 0.1, a["tt"] * 0.0 + 1.0, a["qt"] * 0.0
-        a["tt"][:, 1:2] = 10.0 ** u(3.8, 3.9)
+        a["tt"][:, 1:2] = 10.0 ** u(3.7, 4.2)
 
     def drag(a, u):                                              # the two parts of the SSO work cancel to within 2 %
         v = np.where(np.abs(a["v"]) < 0.1, 0.1, a["v"])
@@ -145,7 +147,7 @@ def planted(kind):
             vary("dry", "sweep", [19], 32, dry), vary("reduction", "step_02", (1, 6), 128, reduction(None)),
             vary("reduction, smooth land", "step_02", (1, 6), 32, reduction((1.0e-3, 9.0e-3))),
             vary("gz0 near 0.01", "step_02", (1, 6), 16, reduction((9.8e-3, 1.0e-2))),
-            vary("TKE cap", "sweep", [8], 128, tke_cap), vary("variance cap", "sweep", [8], 128, variance_cap),
+            vary("TKE cap", "sweep", [8], 128, tke_cap), vary("variance cap", "sweep", [8], 256, variance_cap),
             vary("drag", "step_02", [12], 32, drag)]
 
 
@@ -180,7 +182,7 @@ def call_site():
 
 
 class SiteWidths(dict):
-    """Width 0 everywhere except at one site; ``seen`` collects the sites that ask and their field."""
+    """Width 0 everywhere except at one site; ``seen`` collects the sites that ask and their fields."""
 
     def __init__(self, site=None):
         super().__init__(HARD)
@@ -188,7 +190,8 @@ class SiteWidths(dict):
 
     def __getitem__(self, field):
         here = call_site()
-        self.seen.setdefault(here, field)
+        if field not in self.seen.setdefault(here, []):
+            self.seen[here].append(field)
         return DEFAULT[field] if here == self.site else 0.0
 
 
@@ -255,9 +258,12 @@ def sites():
             a, label = batch(kind)
             none = SiteWidths()
             hard = run_with(none, kind, a)
-            for site, field in none.seen.items():
-                best = table.setdefault(site, {"field": field, "gap": 0.0, "at": None})
-                for out, g in column_gaps(run_with(SiteWidths(site), kind, a), hard).items():
+            for site in none.seen:
+                best = table.setdefault(site, {"field": "", "gap": 0.0, "at": None})
+                one = SiteWidths(site)
+                gaps = column_gaps(run_with(one, kind, a), hard)
+                best["field"] = " and ".join(one.seen[site])
+                for out, g in gaps.items():
                     if g.max() > max(best["gap"], FLOOR):
                         best.update(gap=float(f"{g.max():.9g}"), at=[label[int(g.argmax())], out])
                 print("SITE {gap:.3e} {at} [{field}]".format(**best), site, flush=True)
@@ -283,7 +289,7 @@ def main():
                         if v > worst.get(k, (0.0,))[0]:
                             worst[k] = v, name, i
             print(f"RESULT {arm}: " + ", ".join(f"{k} {v:.2e} ({n} {i})" for k, (v, n, i) in sorted(worst.items())))
-        water_change()
+        water_budget()
     print(f"RESULT table written: {len(table)} rows, {a.out.stat().st_size} bytes")
     return 0
 

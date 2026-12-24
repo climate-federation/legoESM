@@ -9,7 +9,9 @@ Every switch on the model state has three tests:
 * GRADIENT: ``check_grads`` of the switch itself at the points of the banked and planted columns that lie inside its band,
   and of both whole routines at the default.
 """
+import ast
 import importlib.util
+import inspect
 import json
 from pathlib import Path
 
@@ -117,7 +119,12 @@ def test_gradient_through_the_switch(operands, site):
 
 
 def test_every_switch_is_in_the_table(operands):
+    """also: no two switches of a function have the same source text, which would merge them into one row"""
     assert operands.keys() == SITES.keys()
+    helpers = {*sg.FUNCTIONS, *sg.METHODS}
+    calls = [n for f in ast.parse(inspect.getsource(tk)).body if isinstance(f, ast.FunctionDef) and f.name not in sg.ATOMS
+             for n in ast.walk(f) if isinstance(n, ast.Call)]
+    assert sum(getattr(c.func, "id", getattr(c.func, "attr", None)) in helpers for c in calls) == len(SITES)
 
 
 # ---- derivatives of the whole routines at the default
@@ -159,6 +166,25 @@ def _relative_fn(kind, call, widths):
 def test_gradients_of_the_routines_at_the_default(kind, call):
     f, us = _relative_fn(kind, call, sg.DEFAULT)
     check_grads(jax.jit(f), us, order=1, modes=("fwd", "rev"), eps=1e-8, atol=1e-5, rtol=1e-3)
+
+
+@pytest.mark.parametrize("kind, call", [("init", "init"), ("step", "step_01")])
+def test_exactly_neutral_layer_has_one_derivative(kind, call):
+    """Column 11: potential temperature and humidity do not change with height, so the test on the stratification sits on
+    its threshold.  Slopes to either side approach the derivative linearly in the size of the step."""
+    a = {k: jnp.asarray(v[11:12]) for k, v in cp.inputs(sg.BANK, sg.META, call).items()}
+    r = np.random.default_rng(3)
+    change = {k: jnp.asarray(r.standard_normal(a[k].shape)) * a[k] * UNIT.get(k, 1.0) for k in ("t", "qv")}
+
+    def f(e):
+        out = cp.call(sg.META, call, dict(a, **{k: a[k] + e * c for k, c in change.items()}), sg.DEFAULT)
+        return jnp.concatenate([out.tkvm[0], out.tkvh[0]])
+    base, slope = jax.jvp(f, (0.0,), (1.0,))
+    error = {(e, s): float(jnp.abs((f(s * e) - base) / (s * e) - slope).max() / jnp.abs(slope).max())
+             for e in (1.0e-8, 1.0e-9) for s in (1, -1)}
+    assert float(jnp.abs(slope).max()) > 0.0
+    for s in (1, -1):
+        assert error[1.0e-9, s] < 0.02 and error[1.0e-9, s] < 0.2 * error[1.0e-8, s] + 1e-6, error
 
 
 @pytest.mark.parametrize("kind", list(sg.BASE))

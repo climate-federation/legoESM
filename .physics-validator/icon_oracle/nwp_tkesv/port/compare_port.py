@@ -102,7 +102,7 @@ MUTANTS = {
                            "_min(sw, 1.0, tkred_sfc_h[:, None] * (red_m * ramp))"),
     "step_flux_sign": ("turb_tkesv", "buo_factor * th_l_th_v\n    w_q_t", "-buo_factor * th_l_th_v\n    w_q_t"),
     "step_filter": ("turb_tkesv", "(1.0 - cfg.ftimesmth_var) * old", "old - cfg.ftimesmth_var * old"),
-    "step_old_tau_e": ("turb_tkesv", "tau_e = length * jnp.sqrt(tke_new) / c_eps_var", "tau_e = tau_e"),
+    "step_old_tau_e": ("turb_tkesv", "tau_e_new = length * jnp.sqrt(tke_new) / c_eps_var", "tau_e_new = tau_e"),
     "step_t3_cube": ("turb_tkesv", "shv * shv * shv / hor_scale", "_pow(shv, 3.0) / hor_scale"),
     "step_qv_limit": ("turb_tkesv", "fmax(0.0, qv_new)", "qv_new"),
     "init_filter": ("init_turb_tkesv", "0.25 * x[:, :-2] + 0.5 * x[:, 1:-1] + 0.25 * x[:, 2:]",
