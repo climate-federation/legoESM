@@ -259,10 +259,10 @@ All switches together: at most 3.0e-2 (`tegen_111` 31), 2.1e-2 for sea salt, 7.0
 Tests per switch: hard limit bitwise (`test_icon_tegen_aerosol_oracle.py`); recorded gap per column (`test_gap_to_icon_per_column_is_the_recorded_one`,
 table `tests/atmosphere/icon_tegen_aerosol_smooth_gaps.json`, written by `port/smooth_gaps.py`); `check_grads` at a point inside the band where the
 hard derivative differs by more than 10 % (`test_gradient_inside_the_band_at_the_default`). `port/smooth_gaps.py` also requires the un-jitted port to
-give the bits of the jitted one. Besides: finite derivatives with respect to every state input on every banked `tegen` and
-`vinterp` column that has no NaN on input, in float64 and float32; the derivative with respect to each state input against finite differences (one
+give the bits of the jitted one. Besides: finite derivatives with respect to every state input on every banked `tegen`
+column that has no NaN on input and on `vinterp_21`, `_60` and `_137`, in float64 and float32; the derivative with respect to each state input against finite differences (one
 case per kernel); a dry layer at 95 K in float32; the slope across a CAMS level; NaN in, NaN out; refused widths. `port/smooth_mutants.py` makes every
-switch hard in turn and changes fourteen other details; the tests named there must fail.
+switch hard in turn and changes sixteen other details; the tests named there must fail.
 
 ## UNCOVERED
 
@@ -506,6 +506,15 @@ Round 2, `74b6ec550c`. codex (job 11937098, `reviewD2_codex_answer.txt`): **FIX*
 | 3 (NIT) `tegen_edges_111` column 37 lies just above the tie of the stability cap | reworded |
 | 4 (NIT) this file described the tests and later commits of stage C | brought up to date |
 
+Round 3, `cf040d663f`. codex (job 11937133, `reviewD3_codex_answer.txt`): **FIX**, the four answers hold; no discrepancy in the equations or joins:
+
+| finding | answer |
+|---|---|
+| 1 (RISK) no test calls `nwp_aerosol_tegen` without the INOUT arrays, the documented climatology-only call | true: `test_climatology_needs_neither_options_nor_inout_arrays` |
+| 2 (RISK) no test sees another default of `tune_dust_abs`, the comparison always sets it | true: `test_options_default_to_icons_namelist`, all five options and the factor without a config |
+| 3 (NIT) the clean column of `vinterp_nan_probe` is not in the derivative test | statement narrowed |
+| 4 (NIT) `verdicts.txt` did not exist yet | reworded |
+
 ## OPEN FOR COORDINATOR
 
 1. Which optical-depth switches the port must accept when it is wired: with the prognostic 2-D aerosol
@@ -523,6 +532,6 @@ Branch `feat/icon2-nwp_tegen_aerosol_optics`; stages A, B and C done, stage D (r
 In `scope2/nwp_tegen_aerosol_optics/`: `oracle.sh` reruns the oracle (about two minutes); `verify.sh rules` checks the pushed head out in the job tree and
 submits the comparison, its controls, the gap table, both test files and the repository rule checks; `port/smooth_mutants.py` runs in a throwaway tree
 (about 15 minutes). `port/smooth_gaps.py` rewrites the gap table; needed again after any change of a smooth form or width.
-`verdicts.txt` there names the reviewed head and both answers.
+`verdicts.txt`, written there when both reviewers answer SHIP on one head, names that head and both answers.
 
 The branch does not have the rule check `tests/test_no_bare_latent_heat.py`, new on main since 2026-12-24. The port uses no latent heat.

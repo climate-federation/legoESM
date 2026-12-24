@@ -21,7 +21,10 @@ SLOPE = "test_gradient_inside_the_band_at_the_default"
 FINITE = "test_optical_depths_and_all_derivatives_are_finite"
 ILLEGAL = "test_illegal_widths_are_refused"
 EVERY = "test_derivative_with_respect_to_every_state_input"
-INOUT = "test_each_inout_array_keeps_its_own_values"        # in the oracle test file, all others in the smooth one
+INOUT = "test_each_inout_array_keeps_its_own_values"
+OPTIONS = "test_options_default_to_icons_namelist"
+PLAIN = "test_climatology_needs_neither_options_nor_inout_arrays"
+IN_ORACLE_FILE = (INOUT, OPTIONS, PLAIN)                    # all others are in the smooth test file
 
 
 def hard(switch, *points):
@@ -67,6 +70,9 @@ MUTANTS = {
                               [f"{INOUT}[i2daero_{s}-species{i}]" for i, s in enumerate(("dust", "seas", "anthro"), 1)]),
     "aercl lost without a switch": ("        aerosol = climatology\n", "        aerosol, aercl = climatology, aerosol\n",
                                     [f"{INOUT}[None-species0]"]),
+    "INOUT arrays always required": ("    if not prognostic.any():", "    if not prognostic.any() and aerosol is not None:",
+                                     [PLAIN]),
+    "dust factor on by default": ("tune_dust_abs: float = 0.0", "tune_dust_abs: float = 1.0", [OPTIONS]),
 }
 
 
@@ -79,7 +85,7 @@ def main():
             if source.count(old) != 1:
                 raise SystemExit(f"mutant {name}: {old!r} occurs {source.count(old)} times")
             MODULE.write_text(source.replace(old, new))
-            ids = sorted({f"{TESTS.format('oracle' if t.startswith(INOUT) else 'smooth')}::"
+            ids = sorted({f"{TESTS.format('oracle' if t.startswith(IN_ORACLE_FILE) else 'smooth')}::"
                           f"{t if t.endswith(']') else t.split('[')[0]}" for t in expected})
             r = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", *ids],
                                capture_output=True, text=True)

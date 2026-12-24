@@ -60,6 +60,28 @@ def test_prognostic_species_needs_both_arrays(given):
         ita.nwp_aerosol_tegen(**column, **{k: column["aer_mo1"] for k in given}, config=Config(i2daero_dust=1))
 
 
+def test_options_default_to_icons_namelist():
+    """mo_nwp_phy_nml.f90:252, :319-321, mo_nwp_tuning_nml.f90:569; the oracle comparison sets every option itself."""
+    config = Config()
+    assert (config.i2daero_dust, config.i2daero_seas, config.i2daero_anthro) == (0, 0, 0)
+    assert config.itype_satpres == 1 and config.tune_dust_abs == 0.0
+    sahara = jnp.asarray([0.3]), jnp.asarray([0.2])
+    np.testing.assert_array_equal(ita.tune_dust(*sahara), 1.0)
+    assert float(ita.tune_dust(*sahara, config=Config(tune_dust_abs=1.0))[0, 0]) > 5.0
+
+
+def test_climatology_needs_neither_options_nor_inout_arrays():
+    column = dict(_column(), aer_mo2=jnp.full((2, 5), 0.3))
+    given = {k: jnp.full((2, 5), v) for k, v in (("aerosol", 0.6), ("aercl", 0.7))}
+    plain = ita.nwp_aerosol_tegen(**column)
+    full = ita.nwp_aerosol_tegen(**column, **given, config=Config(i2daero_dust=0, i2daero_seas=0, i2daero_anthro=0))
+    assert plain.aercl is None
+    np.testing.assert_allclose(plain.aerosol, 0.2, rtol=1e-6)
+    for a, b in zip((plain.aerosol, *plain.zaeq), (full.aerosol, *full.zaeq), strict=True):
+        assert float(jnp.max(a)) > 0.0
+        np.testing.assert_array_equal(a, b)
+
+
 @pytest.mark.parametrize(("switch", "species"), [(None, []), ("i2daero_dust", [4]), ("i2daero_seas", [0]),
                                                  ("i2daero_anthro", [1, 2, 3])])
 def test_each_inout_array_keeps_its_own_values(switch, species):
