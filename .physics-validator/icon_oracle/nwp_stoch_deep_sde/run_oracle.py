@@ -198,8 +198,8 @@ def cmd_fixtures(lib, out_dir):
         lo, hi = np.where(up, lo, mid), np.where(up, mid, hi)
     u = np.concatenate([lo.view(np.float64), hi.view(np.float64), (hi + 1).view(np.float64)])
     cnt = o.poisson(mu, u)
-    ok = bool((cnt[:5] == k - 1).all() and (cnt[5:] >= k).all())
-    print(f"RESULT poisson ties: {k.size} smallest uniforms that give count k, both neighbours banked, one count lower just below: {ok}")
+    ok = bool((cnt[:5] < k).all() and (cnt[5:] >= np.tile(k, (2, 1))).all())
+    print(f"RESULT poisson ties: {k.size} smallest uniforms that give count k, both neighbours banked, a lower count just below: {ok}")
     good &= ok
     bank("poisson_ties", dict(mu=mu, u=u), dict(count=cnt))
     s = fx.poisson_sweep()

@@ -86,7 +86,7 @@ def dt0():
 LARGE = [(299.0, 1.0), (300.5, 301.0), (2000.0, 2000.0), (2600.0, 2600.0), (5500.0, 400.0), (3.0, 5500.0), (0.0, 5300.0),
          (7000.0, 7000.0), (12000.0, 100.0), (100.0, 12000.0), (900.0, 40.0)]
 CAP = [(2510, 2510), (2511, 2510), (4971, 50), (50, 4971), (5070, 5070)]      # drawn counts: 5120, 5121 (3 x), 10240 numbers
-STALE = (5500.0, 3.0)                # the left-out case; run_oracle.py shows that ICON's result then depends on the column before
+STALE = (5500.0, 0.0)                # the left-out case; run_oracle.py shows that ICON's result then depends on the column before
 
 
 def ensemble(births, deaths, lseed, area=1.0e13):

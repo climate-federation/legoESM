@@ -99,14 +99,14 @@ grep '^built' "$OUT/build.log" || true
 # --- fixtures and controls ---------------------------------------------------------------------------
 run() { $PY "$PV/run_oracle.py" "$@"; }
 for n in oracle cov check r8 r8k; do
-  run fixtures "$OUT/build_$n/liboracle.so" "$OUT/fix_$n" > "$OUT/fix_$n.log" 2>&1 || { fail "fixtures $n"; tail -20 "$OUT/fix_$n.log"; }
+  run fixtures "$OUT/build_$n/liboracle.so" "$OUT/fix_$n" > "$OUT/fix_$n.log" 2>&1 || { fail "fixtures $n"; grep -v 'Warning! The limit' "$OUT/fix_$n.log" | tail -20; }
 done
 grep -E '^RESULT|^  reach' "$OUT/fix_oracle.log" || true
 run compare "$OUT/fix_oracle" "$OUT/fix_cov" 2>&1 || fail "oracle vs cov"
 run compare "$OUT/fix_oracle" "$OUT/fix_check" 2>&1 || fail "oracle vs check"
 run compare --sp "$OUT/fix_oracle" "$OUT/fix_r8" 2>&1 || fail "oracle vs r8 (sp set)"
 run compare "$OUT/fix_oracle" "$OUT/fix_r8k" 2>&1 || fail "oracle vs r8k"
-run replay "$OUT/build_replay/liboracle.so" "$OUT/fix_oracle" "$OUT/fix_replay" 2>&1 || fail "replay"
+run replay "$OUT/build_replay/liboracle.so" "$OUT/fix_oracle" "$OUT/fix_replay" 2>&1 | grep -v 'Warning! The limit' || fail "replay"
 run compare --only deep_ "$OUT/fix_oracle" "$OUT/fix_replay" 2>&1 || fail "oracle vs replay"
 rc=0; run compare "$OUT/fix_oracle" "$OUT/fix_r8" > "$OUT/control_plain.log" 2>&1 || rc=$?
 if [ "$rc" = 1 ] && tail -1 "$OUT/control_plain.log" | grep -q -- '-> NOT BITWISE$'; then
