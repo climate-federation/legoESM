@@ -7,9 +7,10 @@ cell from hydrometeor mass (and number), with the Rayleigh approximation, no att
 for ice-air mixtures and instantaneous melting at T_melt (below it the factor (rho_w/rho_ice)^2 K_ice/K_w = 0.225,
 from T_melt upwards 1). It is a diagnostic: nothing feeds back on the model state.
 
-Status: STAGES A, B AND C DONE: compiled oracle with fixtures, controls and coverage; JAX port of both routines whose hard form (all smoothing
+Status: stages A, B and C done: compiled oracle with fixtures, controls and coverage; JAX port of both routines whose hard form (all smoothing
 widths 0) is bitwise equal to the compiled Fortran on every banked number; smooth differentiable default with recorded gaps, gradient tests,
-contract and parameter spec. The review of stage D and the pull request are still to come. Nothing calls the port.
+contract and parameter spec. Stage D (review of the whole branch by codex and GLM, pull request): record below; the verdicts on the final
+head are in `verdicts.txt` of the log directory named under HANDOFF. Nothing calls the port.
 
 ## Scope: the routine table
 
@@ -425,6 +426,27 @@ GLM on a44ffc7580 (answer `reviewC_glm.answer.txt`): FIX. No other hard branch a
 | NIT: the gap test overwrites the stored table | not so: the `icon_gaps` fixture passes a file of its own temporary directory |
 | NIT: the conditions behind the two hard clips and the unreachable floor are not asserted | asserted in d2598033ec |
 
+## Review of the whole branch (stage D)
+
+Done by an agent that did not write the code. Verification set on db23fcb6cb (code as of d2598033ec), before any reviewer was asked:
+
+| job | what | decisive line |
+|---|---|---|
+| 11937107 | `test_icon_radar_reflectivity_smooth.py` | `89 passed` |
+| 11937108 | `test_icon_radar_reflectivity_oracle.py` | `11 passed` |
+| 11937109 | comparison, mutant sweep, XLA's functions | `81/81 arrays bitwise, 20646 reflectivity cells -> ALL BITWISE`; `mutants: 30/30 caught; not caught: none`; `WITHIN 1e-12` |
+| 11937110 | gap table measured again | `SAME_TABLE` |
+| 11937111 | rule checks | `1 failed, 15528 passed, 4 skipped`: `exner_potential_temperature`, also red without this branch (HANDOFF) |
+| 11937141 | `probeD.py` (log directory): Z and every reverse derivative on 18834 fixture cells, for all on/off combinations of the three widths | 0 non-finite values in the seven combinations with at least one width on; with all widths 0 the hard form has non-finite derivatives, as expected (logarithm of 0) |
+| 11937200 | `probeD2.py`: derivative of the default along a random direction in all inputs at once, against a central difference with step 1e-7 | `15800 cells, median 1.8e-09 ... max 3.8e-04; above 1e-5: 1275, of them outside the edges files 0`. The edges files sit on the joints, where the second derivative jumps; there the difference quotient itself is off by up to 1.5 (273.15 x 0.01 / 0.1)^2 x 1e-7 x 3.44 = 3.8e-4 |
+| 11937159 | lint, the selection of the repository's CI | `All checks passed!` |
+
+Review rounds (prompts `review_D<n>_*_prompt.md`, answers `review_D<n>_*.out` in the log directory):
+
+| round | head | codex | GLM |
+|---|---|---|---|
+| 1 | the commit that adds this table | see `verdicts.txt` | see `verdicts.txt` |
+
 ## Harness review
 
 Reviewers: codex (jobs 11932361 on dea719123f and 11933211 on 9a5be81dde, answers `reviewA_codex.out`, `reviewA2_codex.out`) and GLM (on
@@ -485,13 +507,9 @@ Done, stage C, on d2598033ec (later commits touch only this file):
   in two files of `atmosphere/idealized` that this branch does not touch. Job 11934878 ran that test file and `tests/unit/test_param_collector.py` on this branch
   (ec4fa85f25) and on its merge base 3c03e98cc0: `4 failed, 61 passed` with the same four names on both.
 
-Next: stage D (review by codex and GLM, then the pull request). Pointers:
-0. Neither reviewer has given SHIP on the smooth default yet: codex's last look was at 8fa35b1439, GLM's at a44ffc7580, both FIX, every finding settled above.
-1. The switch table and the mutant list above say what each test guards. The hard arms left at the default are the two clips at zero, the mu-D branch and
-   the static choices; votes C4 and C5.
-2. The stage B code change in `icon_effective_radius.py`, `_icon_2mom_tables.py` and `constants.py` is unchanged; stage C touched only the new module, its tests, the comparison script and
-   records, and one line of `param_collector.SPEC_MODULES`.
-3. `origin/main` has a rule check this branch does not contain (`tests/test_no_bare_latent_heat.py`); the coordinator's `premerge.sh` runs it.
+Done, stage D: the verification set was run again by another agent on db23fcb6cb before the review (first table of "Review of the whole branch");
+later heads are listed there. Next: the coordinator's merge. `origin/main` has a rule check this branch does not contain
+(`tests/test_no_bare_latent_heat.py`); the coordinator's `premerge.sh` runs it.
 
 Open votes: none. OPEN FOR COORDINATOR:
 - Stage A asked whether the snow intercept may be shared. Stage B did it in the smallest way (a rename in `icon_effective_radius.py`, no change of
