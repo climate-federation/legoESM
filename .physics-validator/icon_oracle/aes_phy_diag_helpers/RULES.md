@@ -142,6 +142,10 @@ derivative that differs from the hard one (`test_gradient_through_each_switch`).
 ## Known differences
 
 - Smooth default against ICON: the table above; also in the module docstring.
+- Non-finite pressure at the smooth default (job 11932966): NaN and +inf give `cn2`, as in ICON (a NaN pressure is therefore
+  not visible in the output, in ICON as here); -inf gives NaN, where ICON gives `1e6 (cn1 + (cn2 - cn1) e)`.
+- float32 (same job, 3 Pa grid 0 to 110000 Pa, land and sea, ICON's numbers and those of `dn_edges`): value within
+  2.9e-6 relative of float64, derivatives finite, non-negative and within 0.05 of float64 (largest 9.4e3 m-3 Pa-1).
 - `get_cvair` is not ported. `icon_nh_column.cv_moist * mair` against ICON's banked `cvair` (job
   11932332): relative difference at most 8.04e-4 in the moist-air columns (qv up to 2.5e-2), 1.4e-5 in
   dry air, 1.7e-2 in the deliberately unphysical columns (pure vapour, species summing to 1 or more).

@@ -83,7 +83,7 @@ def test_defaults_are_icon_s_and_unknown_width_raises():
 
 @pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
 def test_profile_and_masks(dtype):
-    """cn2 at 800 hPa and below, cn1 at 100 hPa and above; a glacier cell takes the sea numbers."""
+    """cn2 at p >= 800 hPa, cn1 at p <= 100 hPa; a glacier cell takes the sea numbers."""
     p = jnp.array([[1000.0, 5000.0, 80000.0, 101325.0]] * 4, dtype)
     land, glacier = jnp.array([1.0, 0.3, 0.0, 1.0], dtype), jnp.array([0.0, 0.0, 0.0, 0.2], dtype)
     n = adn.icon_aes_droplet_number(p, land, glacier)

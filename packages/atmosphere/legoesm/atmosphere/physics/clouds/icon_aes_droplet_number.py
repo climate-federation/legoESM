@@ -33,6 +33,8 @@ KNOWN DIFFERENCES of the default from ICON (relative, per cell; job 11932081, ta
   1e-27 of ``cn2``.  Where ``cn1 = 0`` that term is the whole output (1e-19 m-3) and it is up
   to 38 % larger within about 1 % of 100 hPa (``dn_edges``).
 * A negative pressure takes the cap here; ICON squares the negative ratio (kept at width 0).
+* Non-finite pressure: NaN and +inf give ``cn2``, as in ICON; -inf gives NaN, where ICON gives
+  ``1e6 (cn1 + (cn2 - cn1) e)`` (job 11932966).
 * The result still lies between ``cn1`` and ``cn2`` and still increases with pressure when
   ``cn2 > cn1``.
 """
@@ -48,7 +50,7 @@ from legoesm.core.smooth import max_rel, validate_smoothing_width
 
 __physics_contract__ = {
     "summary": (
-        "ICON AES prescribed cloud droplet number: a land or a sea number at 800 hPa and below, "
+        "ICON AES prescribed cloud droplet number: a land or a sea number at p >= 800 hPa, "
         "decaying aloft as exp(1 - min(8, 80000/p)^2)."
     ),
     "inputs": {
@@ -90,7 +92,7 @@ _RATIO_CAP = 8.0      # cap of 80000/p, reached at 100 hPa
 
 class IconAesDropletNumberConfig(NamedTuple):
     """ICON defaults (``mo_aes_cop_config.f90:84-87``) and RULE 5 widths."""
-    # --- droplet numbers [1e6 m-3 = cm-3]: 1 = aloft, 2 = at 800 hPa and below ---
+    # --- droplet numbers [1e6 m-3 = cm-3]: 1 = at p <= 100 hPa, 2 = at p >= 800 hPa ---
     cn1lnd: float = 20.0
     cn2lnd: float = 180.0
     cn1sea: float = 20.0
