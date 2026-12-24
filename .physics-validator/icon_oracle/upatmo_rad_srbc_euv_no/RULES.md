@@ -90,9 +90,10 @@ Census of the switches on state (cells below / at / above, first call of the cas
 1584 / 198 / 594, against 0.01 Pa 594 / 198 / 1584, slant column against 1e18 456 / 108 / 1812, mu0 against 1e-10 1080 / 216 / 1080;
 `srbc_layer_column`: 542 / 0 / 178, 362 / 0 / 358, 388 / 0 / 332, all above.
 
-Plausibility (medians over the sunlit synthetic columns, normal activity, printed by `run_oracle.py facts`): Schumann-Runge heating peaks at 123 K/day
-between 1e-4 and 1e-3 Pa; extreme UV gives 13 K/day at 1e-3 to 1e-2 Pa and about 3000 K/day at pressures below 1e-4 Pa; NO cooling peaks at -29 K/day
-between 1e-4 and 1e-3 Pa.
+Plausibility (medians per decade of pressure over the synthetic columns, sunlit ones for the two solar routines, all for NO; normal activity; printed by
+`run_oracle.py facts`): Schumann-Runge heating with the column above peaks at 126 K/day between 1e-4 and 1e-3 Pa; extreme UV gives 13 K/day at 1e-3 to
+1e-2 Pa and about 3000 K/day at pressures below 1e-4 Pa; the NO tendency peaks at -25 K/day between 1e-4 and 1e-3 Pa. The extreme-UV file holds no pressure, so its
+cells are sorted by the nominal pressure of the level (each column is shifted by at most 0.15 decades).
 
 ## Controls
 
@@ -114,7 +115,7 @@ last line `ORACLE_JOB_DONE`. "Bitwise" here means equal bytes, without any condi
 | repeated call | `srbc_layer_column: first call vs repeated as the last call: BITWISE` |
 | committed bank | `compare fix_oracle vs fixtures: 43/43 ... -> BITWISE`; `banked manifest: fixture, harness and oracle library hashes agree with this run`; `banked text: 0 of 3 banked listings differ` |
 
-The bank was made by job 11942161 (`FIRST_BANK=1`, commit 1443d567d2, node g085). An edit of a harness file needs a new bank, because the manifest holds their
+The bank was made by job 11942231 (`FIRST_BANK=1`, commit 5496b92a62). An edit of a harness file needs a new bank, because the manifest holds their
 hashes. The oracle library had the same hash in jobs 11942063, 11942075, 11942087, 11942161 and 11942204 (nodes g064, g064, g009, g085, g009).
 
 ## Findings about ICON (facts, no change made)
@@ -126,8 +127,8 @@ hashes. The oracle library had the same hash in jobs 11942063, 11942075, 1194208
   over `srbc_column_above`, layers of 0.2 decades; `run_oracle.py facts`). That the call is a slip is PLAUSIBLE, not confirmed. The kernel takes the column as an
   input, so the port is not affected; whoever wires it has to choose.
 - **F2 cancellation.** The continuum term is `(exp + exp - exp) / n2` (srbc:216-219). Against its value at 1e8 molecules per cm2 the sum of both
-  terms is off by 1.5 % at 1000 per cm2, is -52 times that value at 0.1, and NaN or infinite at 0 (`run_oracle.py facts`). The smallest O2 column in the realistic
-  cases is 1.6e12 per cm2; there the value agrees with the one at 1e8 to the four digits printed.
+  terms is off by 1.5 % at 1000 per cm2, is -52 times that value at 0.1, and NaN or infinite at 0 (`run_oracle.py facts`). At 1e12 per cm2 it equals the value at 1e8 to the four digits
+  printed; the smallest O2 column in the realistic cases is 1.6e12.
 - **F3 invalid options.** `euv_heating` sets the error code and goes on with an unset flux index or distance (euv:276, :358); its caller
   aborts afterwards. `srbc_heating` returns zeros.
 - **F4 Kepler orbit.** ICON's Kepler option divides the days since 1900 by 365 or 366 (`mo_orbit.f90:862-863`), so the phase jumps in leap years:
@@ -219,6 +220,43 @@ Round A1 on 638b4f95a4 (codex job 11942101: FIX; GLM: SHIP with three text corre
 | "those 222 literals are all there are" overclaims (`1.463e5`) | GLM | reworded |
 | `--sp` checks which arrays differ, not by how much | codex | not changed: the same 11 arrays are compared bitwise in the r8k control |
 
+Round A2 on 5159618c46 (codex job 11942213: FIX, two texts; GLM: SHIP). Both found every point of round A1 settled.
+
+| finding | by | settled |
+|---|---|---|
+| F2 quoted the agreement at 1.6e12 per cm2, the script evaluates 1e12 | codex | reworded |
+| the plausibility medians sorted extreme-UV and NO cells by the pressure of another case and mixed dark and sunlit cells | codex | each case uses its own cells and its own sunlit mask; numbers above replaced |
+| rounding to 7 digits cannot guarantee independence of the processor in principle | codex | true: a value next to a rounding tie could still flip. Observed: the inputs were bitwise the same on every node used |
+
+Votes of round A2 (Claude / GLM / codex): random inputs rounded to 7 digits A / A / A; sensitivity factor 1 + 1e-6 A / A / A; outputs filled with -999 before each call
+A / A / A; findings F1 to F5 recorded and reported, nothing works around them A / A / A.
+
 ## HANDOFF
 
-Stage A: harness, bank and controls done (job 11942204); second look of the reviewers at the changes pending.
+Branch `feat/icon2-upatmo_rad_srbc_euv_no` (from origin/main 73fadbb1b3). Edit tree `/burg-archive/glab/users/pg2328/_icon2_upatmo_rad_srbc_euv_no_edit`,
+job tree `..._job`; logs, prompts and answers in `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/upatmo_rad_srbc_euv_no/`
+(`jobs.txt` holds the job ids, `submit_oracle.sh` commits, pushes, moves the job tree and submits the oracle job).
+
+**Stage A is done.** Proof: job 11942204 on 9a0a28eb7c, log `_icon2_build/upatmo_rad_srbc_euv_no/logs/oracle-11942204.out`, last line `ORACLE_JOB_DONE`; the
+decisive lines are quoted under Controls. Commits after it change RULES.md only.
+
+Next, stage B (hard form, bitwise):
+1. Vote first: module name and place (proposal: one file next to `radiation/icon_radheat.py`), function names, whether the port takes a mask
+   for sunlit columns and levels, an exception or a code for invalid options, how to state "not finite where ICON is not finite" for
+   `srbc_zero_column`, and the name of the constant for ICON's `argas`.
+2. Inputs of the port: arrays as in ICON, `port_dist_sun` for `euv_heating`, `port_seconds` for `euv_flux`, options as Python values. The sunlit
+   list and the level range are the masks of `fixtures.expected_mask`. In `srbc_edges` and `euv_edges` the first calls name every column.
+3. Tables: take them mechanically from the literals (rule T1; `cmd_facts` in `run_oracle.py` shows how) and compare with `tables.npz`.
+4. The comparison needs glibc hooks for `exp`, `log10` and `sin` and the fixed XLA flags; watch the denormal range in `euv_edges`.
+5. Mutants the voters asked for: swapped gas columns, wrong power of the distance, bands summed in another order, list length ignored, an end
+   column of a restricted range dropped, the mu0 floor applied only with a list.
+6. Load helper scripts in tests under a unique module name (brief section 10, "Test helpers must not share module names").
+7. `param_collector.SPEC_MODULES`: insert only after `legoesm.atmosphere.physics.radiation.ozone_cariolle`.
+
+OPEN FOR COORDINATOR:
+- F1: ICON feeds the Schumann-Runge routine the O2 column of one layer, the other two schemes the column from the top. Which one a legoESM caller
+  passes is a wiring decision; on the synthetic columns the layer column gives 2.3 to 2.5 times the heating at pressures above 0.01 Pa. Possibly worth a question to the ICON developers.
+- A caller of the extreme-UV routine needs the Sun-Earth distance and the date. The repository's orbit code gives `(a/r)^2`; ICON's VSOP87 is not in it.
+- ICON's gas constant 8.314472 has to be added to `legoesm/constants.py` in stage B (it is missing).
+
+UNASKED: none.
