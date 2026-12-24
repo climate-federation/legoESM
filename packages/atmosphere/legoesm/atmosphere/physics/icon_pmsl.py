@@ -9,10 +9,16 @@ Three column kernels that reduce the surface pressure to sea level, one per ICON
 * :func:`icon_pmsl_sai` -- ``diagnose_pmsl`` (:332), ``itype_pres_msl = 2``: three analytical
   hydrostatic integrations through ``zpbl1`` and ``zpbl2`` above the lowest full level.
 
+The last two take a level index and a weight per column, which depend on heights only
+(``src/atm_dyn_iconam/mo_nh_vert_interp.f90``):
+
+* :func:`icon_pmsl_ifs_levels` -- ``prepare_extrap_ifspp`` (:1151);
+* :func:`icon_pmsl_sai_levels` -- ``prepare_extrap`` (:1040);
+* :func:`icon_pmsl_scan_start` -- ``start_idx_diff_threshold`` (:89), where ICON's level loops start.
+
 Heights are positive upward.  Level index 0 is the model top and level indices are 0-based
 (ICON: 1-based).  ICON's caller smooths the result horizontally afterwards
-(``mo_pp_tasks.f90:1210``); that grid operator is not part of these kernels.  The level indices
-and weights are inputs (ICON: ``prepare_extrap``, ``prepare_extrap_ifspp``).
+(``mo_pp_tasks.f90:1210``); that grid operator is not part of these kernels.
 
 KNOWN DIFFERENCES from ICON at the default widths (RULE 5; ``config._replace(**ICON_PMSL_HARD_LIMIT)``
 is ICON bit for bit).  Outside the bands the default is ICON too.  Largest gaps on the banked columns
@@ -91,6 +97,11 @@ _SAI_T_LOW = 255.65          # [K]
 _SAI_T_HIGH = 290.65         # [K]
 _SAI_T_CAP = 298.15          # [K]
 _SAI_T_FLOOR = 248.15        # [K]
+# --- height above ground the IFS family starts from (mo_nh_vert_interp.f90:65-68) [m] ---
+_START_DWD = 10.0            # method 5 up to the terrain height _TOPO_LOW
+_START_IFS = 150.0           # methods 3 and 4, and method 5 from _TOPO_LOW + _TOPO_DEPTH on
+_TOPO_LOW = 1500.0
+_TOPO_DEPTH = 500.0
 # --- itype_pres_msl of the IFS family (mo_impl_constants.f90:524-527) ---
 ICON_PMSL_IFS = 3
 ICON_PMSL_IFS_CORR = 4
@@ -151,11 +162,67 @@ def _switches(cfg: IconPmslConfig) -> Switches:
     return Switches(widths)
 
 
-def _interpolate(field, k, weight):
-    """``w f(k) + (1 - w) f(k+1)`` on the trailing level axis, ``k`` 0-based."""
+def _check_method(method):
+    if method not in (ICON_PMSL_IFS, ICON_PMSL_IFS_CORR, ICON_PMSL_DWD):
+        raise ValueError(f"icon_pmsl_ifs: method must be 3 (IFS), 4 (IFS_CORR) or 5 (DWD), got {method!r}")
+
+
+def _pair(field, k):
+    """``f(k)`` and ``f(k+1)`` on the trailing level axis, ``k`` 0-based."""
     k = jnp.asarray(k)[..., None]
-    upper, lower = (jnp.take_along_axis(field, k + i, axis=-1)[..., 0] for i in (0, 1))
+    return tuple(jnp.take_along_axis(field, k + i, axis=-1)[..., 0] for i in (0, 1))
+
+
+def _interpolate(field, k, weight):
+    """``w f(k) + (1 - w) f(k+1)``."""
+    upper, lower = _pair(field, k)
     return weight * upper + (1.0 - weight) * lower
+
+
+def _bracket(z, target):
+    """The last level pair with ``z(k) >= target > z(k+1)``: ``k``, the weight of level ``k`` in the
+    linear interpolation to ``target``, and whether there is such a pair.  Without one ``k`` is the
+    lowest pair and the weight extrapolates."""
+    goal = target[..., None]
+    hit = (z[..., :-1] >= goal) & (z[..., 1:] < goal)
+    k = hit.shape[-1] - 1 - jnp.argmax(hit[..., ::-1], axis=-1)
+    upper, lower = _pair(z, k)
+    return k, (target - lower) / (upper - lower), jnp.any(hit, axis=-1)
+
+
+def icon_pmsl_ifs_levels(z, z_sfc, method: int):
+    """``kextrap, wfac_extrap, zextrap`` of :func:`icon_pmsl_ifs` from the full-level heights ``z``
+    ``(..., nlev)`` and the surface height: 150 m above ground, method 5 10 m, blended to 150 m over
+    terrain between 1500 and 2000 m.  A lowest level above that height gives a weight <= 0."""
+    _check_method(method)
+    z, z_sfc = jnp.asarray(z), jnp.asarray(z_sfc)
+    start = _START_DWD if method == ICON_PMSL_DWD else _START_IFS
+    ramp = start + (_START_IFS - start) * (z_sfc - _TOPO_LOW) / _TOPO_DEPTH
+    zextrap = jnp.where(z_sfc <= _TOPO_LOW, start,
+                        jnp.where(z_sfc >= _TOPO_LOW + _TOPO_DEPTH, _START_IFS, ramp))
+    k, weight, _ = _bracket(z, z_sfc + zextrap)
+    return k, weight, zextrap
+
+
+def icon_pmsl_sai_levels(z, config: IconPmslConfig = IconPmslConfig()):
+    """``kpbl1, wfacpbl1, kpbl2, wfacpbl2`` of :func:`icon_pmsl_sai` from the full-level heights ``z``
+    ``(..., nlev)``: the heights ``zpbl1_m`` and ``zpbl2_m`` above the lowest full level.  Where the
+    column does not reach one of them ICON stops the run; here its weight, and so the pressure, is NaN."""
+    _validate(config)
+    z = jnp.asarray(z)
+    out = ()
+    for height in (config.zpbl1_m, config.zpbl2_m):
+        k, weight, found = _bracket(z, z[..., -1] + height)
+        out += (k, jnp.where(found, weight, jnp.nan))
+    return out
+
+
+def icon_pmsl_scan_start(z, z_ref, threshold):
+    """The level above the first one where any column of the block (leading axis) is at most ``threshold``
+    above ``z_ref``; -1 if that is the top level, the lowest pair if there is none.  ICON starts its level
+    loops there.  The two functions above do not use it: no bracket can lie above it (RULES.md P14)."""
+    near = jnp.any(jnp.asarray(z) - jnp.asarray(z_ref)[:, None] <= threshold, axis=0)
+    return jnp.where(jnp.any(near), jnp.argmax(near), near.size - 1) - 1
 
 
 def _integrate(sw, pres, t_from, t_to, dtdz, dz):
@@ -193,10 +260,10 @@ def icon_pmsl_gme(pres, pres_sfc, temp, z_sfc, config: IconPmslConfig = IconPmsl
 def icon_pmsl_ifs(pres_sfc, temp, z_sfc, kextrap, wfac_extrap, zextrap, method: int,
                   config: IconPmslConfig = IconPmslConfig()):
     """IFS family.  ``temp`` is ``(..., nlev)``; ``kextrap`` is the 0-based level just above the
-    height ``zextrap`` above ground, ``wfac_extrap`` its weight.  ``method`` is ICON's
-    ``itype_pres_msl``: 3, 4 or 5 (4 and 5 are the same kernel with other coefficients)."""
-    if method not in (ICON_PMSL_IFS, ICON_PMSL_IFS_CORR, ICON_PMSL_DWD):
-        raise ValueError(f"icon_pmsl_ifs: method must be 3 (IFS), 4 (IFS_CORR) or 5 (DWD), got {method!r}")
+    height ``zextrap`` above ground, ``wfac_extrap`` its weight (:func:`icon_pmsl_ifs_levels`).
+    ``method`` is ICON's ``itype_pres_msl``: 3, 4 or 5 (4 and 5 are the same kernel with other
+    coefficients)."""
+    _check_method(method)
     sw = _switches(config)
     t_raw = _interpolate(temp, kextrap, wfac_extrap) - _DTDZ_STD * zextrap
     t_sfc = if_(sw.tgt(t_raw < _T_LOW, _T_LOW - t_raw), 0.5 * (t_raw + _T_LOW),
@@ -213,7 +280,8 @@ def icon_pmsl_ifs(pres_sfc, temp, z_sfc, kextrap, wfac_extrap, zextrap, method: 
 
 def icon_pmsl_sai(pres, tempv, z, kpbl1, wfacpbl1, kpbl2, wfacpbl2, config: IconPmslConfig = IconPmslConfig()):
     """Stepwise analytical integration.  ``pres`` and ``z`` are the lowest full level, ``tempv``
-    is ``(..., nlev)``; ``kpbl1/2`` are the 0-based levels just above ``zpbl1/2`` over ``z``."""
+    is ``(..., nlev)``; ``kpbl1/2`` are the 0-based levels just above ``zpbl1/2`` over ``z``
+    (:func:`icon_pmsl_sai_levels`)."""
     _validate(config)
     sw, t_width, clamp_width = _switches(config), config.temperature_width_K, config.limiter_rel_width
     zpbl1, reach = config.zpbl1_m, config.extrapol_dist_m

@@ -1,12 +1,14 @@
 """JAX port (atmosphere/physics/icon_pmsl.py) vs the banked compiled-ICON pressures.
 
     JAX_ENABLE_X64=1 XLA_FLAGS='--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp' \
-        python compare_port.py BANKED_DIR [--mutant SITE] [--no-libm]
+        python compare_port.py BANKED_DIR [--levels] [--mutant SITE] [--no-libm]
 
 Every banked case and pressure, eager and under jit, with glibc ``exp`` / ``log`` swapped in
 (``--no-libm``: XLA's own).  BITWISE means NaN at the same columns and every other value
 equal bit for bit (vote B8).  ``--mutant`` changes ONE operation of the port (MUTANTS) and
-must then exit 4.  Exit 0 only if everything is bitwise.
+must then exit 4.  Exit 0 only if everything is bitwise.  ``--levels``: instead of the pressures, the
+level indices and weights (every column ICON made them for), the scan start, and the pressures of the
+``icon_*`` cases computed from the port's own indices and weights.
 """
 import argparse
 import importlib.util
@@ -36,6 +38,19 @@ MUTANTS = {
     "gradient_tie": ("_integrate", "jnp.abs(dtdz) > _DTDZ_THRESH", "jnp.abs(dtdz) >= _DTDZ_THRESH"),
     "sai_clamp_operands": ("icon_pmsl_sai", "fmax_gf10(_SAI_DTDZ_MIN, grad)", "fmax_gf10(grad, _SAI_DTDZ_MIN)"),
 }
+# the same for --levels (vote L8)
+LEVEL_MUTANTS = {
+    "bracket_upper_tie": ("_bracket", "z[..., :-1] >= goal", "z[..., :-1] > goal"),
+    "bracket_lower_tie": ("_bracket", "z[..., 1:] < goal", "z[..., 1:] <= goal"),
+    "bracket_first": ("_bracket", "hit.shape[-1] - 1 - jnp.argmax(hit[..., ::-1], axis=-1)",
+                      "jnp.where(jnp.any(hit, axis=-1), jnp.argmax(hit, axis=-1), hit.shape[-1] - 1)"),
+    "bracket_fallback": ("_bracket", "jnp.argmax(hit[..., ::-1], axis=-1)",
+                         "jnp.where(jnp.any(hit, axis=-1), jnp.argmax(hit[..., ::-1], axis=-1), 1)"),
+    "ramp_order": ("icon_pmsl_ifs_levels", "* (z_sfc - _TOPO_LOW) / _TOPO_DEPTH", "* ((z_sfc - _TOPO_LOW) / _TOPO_DEPTH)"),
+    "scan_tie": ("icon_pmsl_scan_start", "<= threshold", "< threshold"),
+    "scan_never": ("icon_pmsl_scan_start", "near.size - 1", "near.size"),
+}
+LEVEL_CASES = ("levels_columns", "levels_two", "scan_start")
 
 
 def glibc_hook(name):
@@ -47,11 +62,11 @@ def glibc_hook(name):
     return mod.glibc_hook(name, 1)
 
 
-def cases(directory):
+def cases(directory, names=CASES):
     """``name, inputs, settings, outputs`` of every banked case; a missing or extra file is an error."""
     paths = sorted(pathlib.Path(directory).glob("*.npz"))
-    if [p.stem for p in paths] != list(CASES):
-        raise SystemExit(f"{directory} must hold exactly {CASES}")
+    if [p.stem for p in paths] != list(names):
+        raise SystemExit(f"{directory} must hold exactly {names}")
     for path in paths:
         with np.load(path) as z:
             yield path.stem, *({k[len(p):]: z[k] for k in z.files if k.startswith(p)} for p in ("in_", "set_", "out_"))
@@ -92,8 +107,60 @@ def bitwise(got, ref):
             and got[~nan].tobytes() == ref[~nan].tobytes())
 
 
+def level_runs(banked):
+    """``case, {array: (function, arguments)}, inputs, ICON's arrays`` of the level search: the level cases and
+    the cases whose coefficients ICON made.  Port indices are 0-based, so ICON's are shifted by one."""
+    levels = pathlib.Path(banked) / "levels"
+    for name, fx, st, out in [*cases(banked), *cases(levels, LEVEL_CASES)]:
+        if name == "scan_start":
+            ref = {"start": out["start"] - 1}
+            # one call per block; the slots beyond nlen are not columns of the block
+            blocks = [(fx["z"][i][:n], fx["z_reference"][i][:n], fx["threshold"][i]) for i, n in enumerate(fx["nlen"])]
+            yield name, {("start",): (pm.icon_pmsl_scan_start, blocks)}, fx, ref
+        elif "kpbl1" in out:
+            cfg = pm.IconPmslConfig(zpbl1_m=float(st["zpbl1"]), zpbl2_m=float(st["zpbl2"]))
+            z, z_sfc = jnp.asarray(fx["z_mc"]), jnp.asarray(fx["z_ifc"][:, -1])
+            calls = {("kpbl1", "wfacpbl1", "kpbl2", "wfacpbl2"): (lambda z, c=cfg: pm.icon_pmsl_sai_levels(z, c), [(z,)])}
+            for tag, methods in (("ifs", (3, 4)), ("dwd", (5,))):          # ICON's 3 and 4 share one set
+                for m in methods:
+                    keys = tuple(f"{k}_{tag}" for k in ("kextrap", "wfac_extrap", "zextrap"))
+                    calls[(*keys, m)] = (lambda z, s, m=m: pm.icon_pmsl_ifs_levels(z, s, m), [(z, z_sfc)])
+            if "temp" in fx:
+                hard, state = settings(st), port_inputs(fx, out)
+                for method, m in METHODS.items():
+                    calls[(f"pmsl_{method}",)] = (
+                        lambda p, t, zs, z, m=m: [pm.icon_pmsl_ifs(p, t, zs, *pm.icon_pmsl_ifs_levels(z, zs, m), m, hard)],
+                        [(*state[f"pmsl_{method}"][:3], z)])
+                calls[("pmsl_sai",)] = (
+                    lambda p, t, z_n, z: [pm.icon_pmsl_sai(p, t, z_n, *pm.icon_pmsl_sai_levels(z, hard), hard)],
+                    [(*state["pmsl_sai"][:3], z)])
+            yield name, calls, fx, {k: v - 1 if k.startswith("k") else v for k, v in out.items()}
+
+
+def compare_levels(banked):
+    """Print one line per array; returns the numbers of cases, arrays and differing arrays."""
+    n_case = n_tot = n_bad = 0
+    for name, calls, fx, ref in level_runs(banked):
+        n_case += 1
+        for keys, (fn, args) in calls.items():
+            for how, f in (("eager", fn), ("jit", jax.jit(fn))):
+                got = [f(*a) for a in args]
+                got = [np.asarray(got, dtype=np.int32)] if name == "scan_start" else [np.asarray(x) for x in got[0]]
+                keys_ = [k for k in keys if isinstance(k, str)]
+                tag = "".join(f" method {k}" for k in keys if not isinstance(k, str))
+                for key, g in zip(keys_, got, strict=True):
+                    r = ref[key]
+                    g = g.astype(np.int32) if g.dtype.kind == "i" else g
+                    same = np.array_equal(g, r) if r.dtype.kind == "i" else bitwise(g, r)
+                    n_tot, n_bad = n_tot + 1, n_bad + (not same)
+                    cols = [] if same else np.flatnonzero(~((g == r) | ((g != g) & (r != r))))
+                    print(f"{name}/{key}{tag} {how}: " + (f"BITWISE ({r.size} values)" if same else
+                          f"DIFF in {len(cols)} of {r.size}; first {[str(fx['label'][i]) for i in cols[:3]]}"))
+    return n_case, n_tot, n_bad
+
+
 def plant(site):
-    fn, old, new = MUTANTS[site]
+    fn, old, new = {**MUTANTS, **LEVEL_MUTANTS}[site]
     src = inspect.getsource(getattr(pm, fn))
     assert src.count(old) == 1, (fn, old)
     exec(compile(src.replace(old, new), f"<mutant {site}>", "exec"), vars(pm))
@@ -102,7 +169,8 @@ def plant(site):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("banked")
-    ap.add_argument("--mutant", choices=sorted(MUTANTS))
+    ap.add_argument("--levels", action="store_true")
+    ap.add_argument("--mutant", choices=sorted({**MUTANTS, **LEVEL_MUTANTS}))
     ap.add_argument("--no-libm", action="store_true")
     a = ap.parse_args()
     assert jax.config.jax_enable_x64, "run with JAX_ENABLE_X64=1"
@@ -114,6 +182,11 @@ def main():
                          cwd=pathlib.Path(__file__).parent).stdout.strip()
     print(f"provenance: git {sha} jax {jax.__version__} XLA_FLAGS={os.environ.get('XLA_FLAGS', '')!r} "
           f"node {platform.node()}")
+    if a.levels:
+        n_case, n_tot, n_bad = compare_levels(a.banked)
+        print(f"RESULT levels port-vs-oracle (hard, mutant={a.mutant}): {n_case} cases, {n_tot} arrays, "
+              f"{n_tot - n_bad} BITWISE, {n_bad} differ")
+        raise SystemExit(0 if n_tot and not n_bad else MISMATCH_EXIT)
     n_case = n_tot = n_bad = 0
     for name, fx, st, out in cases(a.banked):
         n_case += 1

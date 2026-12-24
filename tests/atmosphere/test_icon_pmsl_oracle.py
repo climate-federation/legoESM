@@ -59,6 +59,49 @@ def test_icon_pmsl_one_site_mutant_fails(site):
     assert moved == MUTANT_WITNESS[site], r.stdout[-4000:]
 
 
+def test_icon_pmsl_levels_bitwise():
+    """prepare_extrap, prepare_extrap_ifspp, start_idx_diff_threshold, and the pressures of the icon_* cases
+    from the port's own levels."""
+    r = _compare("--levels")
+    assert r.returncode == 0, r.stdout[-4000:] + r.stderr[-4000:]
+    assert "5 cases, 122 arrays, 122 BITWISE, 0 differ" in r.stdout, r.stdout[-2000:]
+
+
+IFS, DWD = {"kextrap_ifs", "wfac_extrap_ifs"}, {"kextrap_dwd", "wfac_extrap_dwd"}
+SAI = {"kpbl1", "wfacpbl1", "kpbl2", "wfacpbl2"}
+# as MUTANT_WITNESS.  bracket_lower_tie: where a lower pair follows, the last one wins under either sign, so only the
+# column whose level lies on the target with the next one above it tells them apart.  The terrain limits 1500 and
+# 2000 m have no control: the ramp gives the same height there, bit for bit
+LEVEL_MUTANT_WITNESS = {
+    "bracket_upper_tie": IFS | DWD | SAI,
+    "bracket_lower_tie": IFS,
+    "bracket_first": IFS | SAI,
+    "bracket_fallback": IFS | DWD,
+    "ramp_order": DWD | {"zextrap_dwd"},
+    "scan_tie": {"start"},
+    "scan_never": {"start"},
+}
+
+
+@pytest.mark.parametrize("site", sorted(LEVEL_MUTANT_WITNESS))
+def test_icon_pmsl_levels_one_site_mutant_fails(site):
+    r = _compare("--levels", "--mutant", site)
+    assert r.returncode == cp.MISMATCH_EXIT, r.stdout[-4000:] + r.stderr[-4000:]
+    moved = {line.split("/")[1].split()[0] for line in r.stdout.splitlines() if ": DIFF" in line}
+    assert {k for k in moved if not k.startswith("pmsl")} == LEVEL_MUTANT_WITNESS[site], r.stdout[-4000:]
+
+
+@pytest.mark.parametrize("z, missing", [([800.0, 300.0, 0.0], 3), ([9000.0, 800.0, np.nan, 0.0], 1)])
+def test_column_without_a_level_pair_is_nan(z, missing):
+    """ICON stops the run (finish, mo_nh_vert_interp.f90:1133-1136); the port marks the weight and the pressure,
+    whichever of the two heights is missing, and leaves the other weight alone."""
+    levels = pm.icon_pmsl_sai_levels(jnp.array(z))
+    assert [bool(np.isnan(levels[i])) for i in (1, 3)] == [missing == 1, missing == 3]
+    t = jnp.full(len(z), 280.0)
+    for cfg in (pm.IconPmslConfig(), pm.IconPmslConfig(**pm.ICON_PMSL_HARD_LIMIT)):
+        assert np.isnan(pm.icon_pmsl_sai(9.5e4, t, 0.0, *levels, cfg))
+
+
 def test_sea_level_terrain_returns_the_surface_pressure():
     """Exactly, except method 3: ICON divides the unlimited minus the limited temperature by
     MAX(1e-4, |z|), which leaves 1.4e-8 of the pressure at 240 K and 1.2e-8 at 300 K."""
@@ -109,6 +152,10 @@ def test_unknown_method_and_unusable_settings_raise():
     for method in (1, 2, 6):
         with pytest.raises(ValueError, match="method must be"):
             pm.icon_pmsl_ifs(a, jnp.ones((1, 2)), a, k, a, a, method)
+        with pytest.raises(ValueError, match="method must be"):
+            pm.icon_pmsl_ifs_levels(jnp.ones((1, 2)), a, method)
     for bad in (dict(zpbl1_m=0.0), dict(zpbl2_m=500.0), dict(extrapol_dist_m=0.0)):
         with pytest.raises(ValueError, match="zpbl1_m"):
             pm.icon_pmsl_sai(a, jnp.ones((1, 2)), a, k, a, k, a, pm.IconPmslConfig(**bad))
+        with pytest.raises(ValueError, match="zpbl1_m"):
+            pm.icon_pmsl_sai_levels(jnp.ones((1, 2)), pm.IconPmslConfig(**bad))
