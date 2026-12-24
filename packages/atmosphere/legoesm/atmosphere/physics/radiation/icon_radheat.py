@@ -65,7 +65,7 @@ from typing import NamedTuple
 import jax
 import jax.numpy as jnp
 from legoesm.atmosphere.physics.microphysics.icon_switches import fmax_gf10, fmin_gf10, if_
-from legoesm.core.smooth import max_rel, min_rel, step_rel, validate_smoothing_width
+from legoesm.core.smooth import max_rel, min_rel, positive_part_rel, step_rel, validate_smoothing_width
 
 from legoesm import constants
 
@@ -239,7 +239,14 @@ def slope_factors(sw_trans_sfc, albedo, trsol_dn_sfc_diff, cos_zenith, cos_zenit
     """``(shading_corr, slopeshade_corr)`` [..]: factors on the surface shortwave fluxes
     for horizon shading alone and for slope plus shading (:1999-2003)."""
     w = config.limiter_rel_width
-    solrad = _max(_max(sw_trans_sfc / (1.0 - albedo), _SOLRAD_MIN, w), trsol_dn_sfc_diff, w)
+    floored = _max(sw_trans_sfc / (1.0 - albedo), _SOLRAD_MIN, w)
+    if w == 0:
+        solrad = fmax_gf10(floored, trsol_dn_sfc_diff)
+    else:
+        # MAX(floored, diffuse) = diffuse + direct beam.  One-sided: without a direct beam (overcast) it is
+        # exactly the diffuse part, where the C1 MAX would create a beam and angle_ratio amplify it up to 10 times
+        beam, scale = floored - trsol_dn_sfc_diff, 0.5 * (floored + trsol_dn_sfc_diff)
+        solrad = jnp.where(beam >= w * scale, floored, trsol_dn_sfc_diff + positive_part_rel(beam, scale, w))
     angle_ratio = _min(cos_zenith_slope / _max(cos_zenith, _COS_ZENITH_MIN, w), _ANGLE_RATIO_MAX, w)
     direct = solrad - trsol_dn_sfc_diff
     shading_corr = (trsol_dn_sfc_diff + direct * shading_mask) / solrad
@@ -268,6 +275,9 @@ def icon_radheat(air_mass, qv, toa_insolation, sw_transmissivity, lw_net_flux, *
     trsol_* of the last radiation call; trsol_clr_sfc only for ``sw_clr_sfc``.  Needed in
     addition with ``islope_rad >= 1``: albedo, cos_zenith [cosmu0], cos_zenith_slope
     [cosmu0_slp], shading_mask.
+
+    Every layer must have a positive mass and pressure thickness, as in ICON (:1950 divides by
+    the mass); in a layer without thickness the pressure derivative of the longwave flux is infinite.
     """
     validate_config(config)
     if islope_rad not in (0, 1, 2, 3):

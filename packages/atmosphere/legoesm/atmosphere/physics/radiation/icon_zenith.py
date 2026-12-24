@@ -247,8 +247,9 @@ def icon_cos_zenith_interval(lat, lon, *, izenith, cosmu0_dark, tsi_radt, with_z
             cosphi = safe_sqrt(1.0 - sinphi * sinphi)
             zsct_h, n_zsct = jnp.zeros((), dt), jnp.zeros((), jnp.int32)
             for j in range(len(hour)):
-                new_day = (day_of_year[j] != prev) | tsi_recalculated         # :341
-                prev = jnp.where(new_day, day_of_year[j], prev)
+                day = jnp.asarray(day_of_year[j], prev.dtype)                 # the carry keeps its dtype
+                new_day = (day != prev) | tsi_recalculated                    # :341
+                prev = jnp.where(new_day, day, prev)
                 ztho = orbit_angle(year[j], day_of_year[j], dt)
                 zdek = _series(_DECLINATION, ztho)
                 eq_time = jnp.where(new_day, _series(_EQUATION_OF_TIME, ztho), eq_time)
@@ -331,9 +332,10 @@ def icon_cos_zenith_heat(lat, lon, *, izenith, islope_rad, tsi_radt, with_zsct, 
         sin_dec, cos_dec = _sin(zdek), _cos(zdek)
         if with_zsct:                                                         # :653-662
             prev, zsct_save = carry
-            new_day = (day_of_year != prev) | tsi_recalculated
+            day = jnp.asarray(day_of_year, prev.dtype)                        # the carry keeps its dtype
+            new_day = (day != prev) | tsi_recalculated
             zsct = jnp.where(new_day, _series(_DISTANCE_FACTOR, ztho) * tsi_radt, zsct_save)
-            carry = IconZenithHeatCarry(jnp.where(new_day, day_of_year, prev), zsct)
+            carry = IconZenithHeatCarry(jnp.where(new_day, day, prev), zsct)
         sinphi = _sin(lat)
         cosphi = safe_sqrt(1.0 - sinphi * sinphi)
         zeitrad = zeit0 + lon

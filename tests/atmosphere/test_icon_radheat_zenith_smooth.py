@@ -176,6 +176,19 @@ def test_slope_factors_keep_their_bounds_at_the_default(name):
     assert bool(jnp.all((shaded >= 0.0) & (shaded <= 1.0)))
 
 
+def test_overcast_column_gets_no_direct_beam():
+    """All surface radiation diffuse: slope and shading leave it unchanged (both factors exactly 1), in ICON
+    and at the default.  A two-sided smooth MAX gives a beam of 0.25 %, times 10 on a slope towards a low sun."""
+    albedo = jnp.array([0.25, 0.0, 0.5, 0.0, 0.25, 0.0])
+    diffuse = jnp.array([0.5, 0.125, 0.75, 0.3, 0.5, 0.8])            # net / (1 - albedo) = diffuse exactly
+    slope, mask = jnp.array([0.6, 0.45, 0.0, 0.05, 0.6, 0.2]), jnp.array([1.0, 1.0, 1.0, 0.0, 0.0, 1.0])
+    net = diffuse * (1.0 - albedo)
+    np.testing.assert_array_equal(net / (1.0 - albedo), diffuse)
+    for config in (sg.cp.HARD, rh.IconRadheatConfig()):
+        for factor in rh.slope_factors(net, albedo, diffuse, jnp.full(6, 0.05), slope, mask, config):
+            np.testing.assert_array_equal(factor, 1.0)
+
+
 def test_float32_state_stays_float32():
     arrays, static, *_ = CASES["probe"]
     out = rh.icon_radheat(**{k: v.astype(jnp.float32) for k, v in arrays.items()}, **static)
@@ -278,6 +291,36 @@ def test_zenith_eager_equals_jit(geometry):
             eager = f(lat, lon)
         for a, b in zip(eager, jax.jit(f)(lat, lon), strict=True):
             np.testing.assert_allclose(a, b, rtol=1e-9, atol=1e-15)
+
+
+@pytest.mark.parametrize("day_dtype", [jnp.int32, jnp.int64])
+def test_zenith_carry_goes_through_scan(day_dtype, geometry):
+    """The carry keeps its dtypes whatever integer type the calendar has: ``lax.scan`` accepts it and gives the
+    values of the call-by-call sequence (a new day at the second and the fourth call)."""
+    lat, lon, ang, azi, hor = geometry
+    days, hours = jnp.array([[171, 171], [171, 172], [172, 172], [173, 174]], day_dtype), jnp.array([10.0, 14.0])
+
+    def steps(carry, day):
+        zsmu0, zsct, carry = iz.icon_cos_zenith_interval(
+            lat, lon, izenith=4, cosmu0_dark=-1e-9, tsi_radt=1361.0, with_zsct=True, tsi_recalculated=False,
+            carry=carry, year=jnp.full(2, 2021), day_of_year=day, hour=hours)
+        return carry, (zsmu0, zsct)
+
+    def heat(carry, day):
+        out = iz.icon_cos_zenith_heat(
+            lat, lon, izenith=4, islope_rad=3, tsi_radt=1361.0, with_zsct=True, tsi_recalculated=False, carry=carry,
+            year=2021, day_of_year=day[0], hour=13.3, slope_angle=ang, slope_azimuth=azi, horizon=hor)
+        return out.carry, out[:4]
+    for step, first in ((steps, iz.icon_zenith_steps_carry()), (heat, iz.icon_zenith_heat_carry())):
+        last, scanned = jax.lax.scan(step, first, days)
+        carry, calls = first, []
+        for day in days:
+            carry, out = step(carry, day)
+            calls.append(out)
+        assert [x.dtype for x in last] == [x.dtype for x in first]
+        assert len(np.unique(scanned[1])) >= 3                  # the solar constant changes with the day
+        for a, b in zip(scanned, zip(*calls, strict=True), strict=True):
+            np.testing.assert_allclose(a, jnp.stack(b), rtol=1e-12, atol=1e-15)
 
 
 def test_zenith_equinox_noon_and_solstice_pole():
