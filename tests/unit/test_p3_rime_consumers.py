@@ -270,7 +270,10 @@ def test_p3_profiles_and_snapshots_keep_optional_hail(tmp_path):
                                          condensate_slots=P3_SLOTS)
     expected = tr[..., 1] + tr[..., 3] + tr[..., 2] + tr[..., 11]
     np.testing.assert_array_equal(fields["cond"], expected)
-    np.testing.assert_array_equal(prof.q_total, expected.mean((0, 1)))
+    np.testing.assert_array_equal(
+        prof.q_cloud, (tr[..., 1] + tr[..., 3]).mean((0, 1)))
+    np.testing.assert_array_equal(
+        prof.q_precip, (tr[..., 2] + tr[..., 11]).mean((0, 1)))
     import scripts.run.run_rcemip_plane as runner
     runner._emit_profile_npz(tmp_path, 1, 60.0, state, hc,
                              condensate_slots=P3_SLOTS, hail_slot=11)
