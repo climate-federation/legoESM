@@ -1,22 +1,22 @@
-worktree_sha 4293d3319d1a7a7041d0402af9f99bda2b4ec7df
+worktree_sha fd1f5680a14fbe51bbb123b45cefc72d957dde4e
 icon_sha 7de853356c97db40d9f57105c58e72c3bf822cb0
 fortran-support f15d8eb5e67487363e60f614d5b89b3748c694b2
 GNU Fortran (GCC) 10.2.0
 flags -O0 -ffp-contract=off  (trace: + -DTRACE; r8: + -fdefault-real-8; cov: + --coverage; chk: + -fcheck=all)
 glibc ldd (GNU libc) 2.28
-cpu Intel(R) Xeon(R) Gold 6226R CPU @ 2.90GHz node g209 job 11938950
+cpu Intel(R) Xeon(R) Gold 6226R CPU @ 2.90GHz node g164 job 11939956
 python 3.11.15 numpy 2.4.3
 lib_oracle fbfad12b2f8ba1ec58ea68d2b96bb4cfd4718519391cef4367c39e801f9c5f7d
-lib_trace b111fb2b76d1e65da81bfbb26dbbc97d88c08caf1ad266ec4bc92602f1127f45
+lib_trace 7de6d8d03c47529426ba603a166869c42cd1eb26acc0a68d449837e70e88f77f
 lib_r8 92bbac306c561e9d2c217483f1756ff97d7ae2c2f2dca91ec8f7e90480b5d868
-lib_cov 64057a9d6f412740a22488fa3fef7c741b9f61a3408fd4d7a33b366364afcd35
-lib_chk 86c391594b9ad4c798862dd4a4b781559c1bf9741ebe8e5f780981fdadcdbeac
+lib_cov bf43e057ad03bab1b8f5a5cbb932c04d16aecb6c8b2077d1b72ef8d06c1b96bc
+lib_chk e327b3fe76aa85c53fb227c93de65842ba5e7f6301631983630eefbaecbe82d3
 fixture 55bbd90d67da462cfea1df036a9d34ca7b57e6928cc39c6f71cdb86709e59806  ./alt.npz
 fixture 666a736d3e190a8876a5c8ab0a6441410ec5d07c1097fc4038bf771d328763c9  ./eps_literal.npz
 fixture 8d0f145aaccfd4e1ca35e5c873059411788ac18f5f31d297975144e6a6ff0886  ./free_random.npz
 fixture 6eba7f50733c97b84d1fdf79f2a5ac8f3e65e8dd3f70b3c30ddd6c49cdeb246a  ./function_bands.npz
 fixture 0f9d310d2cb895bd6e65f90a7f817a7249ccc9c2b5c5022678778ca4563380b1  ./functions.npz
 fixture 3e7ef654ff12338b63767efb98834fbf5629cb3c72fcd4896fe4ad2e31730894  ./nonconverged.npz
-fixture fa11c822b3981379b905c114f789f4546f830d75fe0896732a23efa75abb906e  ./smooth_bands.npz
+fixture 458ab05a56932265e237085666dad2fd82bf5e1b829d223850f367e6aabc3754  ./smooth_bands.npz
 fixture 909feb8cc4930a9ebd4e80fce225381e4e4160aafe7a4b87a116484d66a4a482  ./soundings.npz
 fixture 3644b0c2442af987bf39697e5008b7308e1459c490666f3756d9242156deefd2  ./thresholds.npz
