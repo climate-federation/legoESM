@@ -178,7 +178,7 @@ The bank was written by job 11922773 (commit 27ea2803a0, log
 `icon_port_jobs/scope2/macv2_sp_simple_plumes/oracle_11922773.log`); the lines below are quoted from that log.
 `real.npz` and `clamp.npz` are byte-identical to the ones first written by job 11922682; `synthetic.npz` was
 regenerated after the synthetic table changed (review 3). Every later job rebuilds everything and must reproduce
-the bank; the last one is job 11933358 (commit 48351f6e4c), which also compared coverage and call sites with the bank.
+the bank; the last one is job 11933953 (commit 4a072e3ba0), which also compared coverage and call sites with the bank.
 
 - `RESULT compare BITWISE (170 arrays, 3 files)` for oracle against the `-fdefault-real-8` control. The two
   libraries are byte-identical (`built oracle: 2ebedc505bdc986e`, `built r8: 2ebedc505bdc986e`): the flag does not
@@ -365,6 +365,8 @@ Stage D (jobs in the throwaway tree):
 | 11933495 (commit afffa8d99c) | gradient to the orography stopped | gradient `surface-nwp`, `surface-aes`: 2 |
 | | asymmetry ramp with a kink at its upper end only | continuity `presence_plume` of both variants, finite gradients in single precision: 4 |
 | | f3, f4 taken for f1, f2 in the AES background | background factors: 1 |
+| 11933949 (commit 4a072e3ba0) | gradient to the layer thickness stopped in the AES interface | gradient to the state, `aes`: 1 |
+| | floor of the droplet factor with a kink at the upper end of its band only | continuity `floor`: 1 |
 
 ## Known failure conditions of ICON (not banked, votes D5 and F1)
 
