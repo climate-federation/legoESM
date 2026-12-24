@@ -82,6 +82,8 @@ MUTANTS = {
     "ice_order": ("1mom", "(melt mom_fac rho_i)(rho_i/n) -> ((melt mom_fac rho_i) rho_i)/n", "rho_i * stable_div(rho_i, sw.safe(n_i, on))",
                   "rho_i * rho_i / n_i"),
     "rain_pow": ("1mom", "exp(p log q) -> q**p", "_exp(c[\"p_r\"] * _log(sw.safe(rho_r, on)))", "rho_r ** c[\"p_r\"]"),
+    "sum_before_convfac": ("1mom", "1e18 applied to the sum of cloud and rain", "if_(on, z + z_rain * _CONVFAC, z)",
+                           "if_(on, (z / _CONVFAC + z_rain) * _CONVFAC, z)"),
     "rain_n0": ("1mom", "rain N0: base 0.01 -> 0.02 (mu = 0.5 only)", "_RAIN_N0_BASE = 8.0e6, 3.2, 0.01",
                 "_RAIN_N0_BASE = 8.0e6, 3.2, 0.02"),
     "snow_n0_low": ("1mom", "snow N0 lower factor 0.5 -> 1 (the cloud-ice scheme's)", "_N0S_MIN = 0.5,", "_N0S_MIN = 1.0,"),
@@ -217,7 +219,7 @@ def compare_all(fdir, meta, mod, mutant):
             mask = cells(z)
             n_cells += int(mask.sum())
             got = dict(z=run_dbz(z, m["init"], m["entry"], mod)[mask])
-            ref = dict(z=ref["z"][mask])
+            ref = {k: v[mask] for k, v in ref.items()}
         if set(got) != set(ref):
             raise SystemExit(f"{name}: port outputs {sorted(got)} vs banked {sorted(ref)}")
         lines = []
