@@ -219,7 +219,8 @@ Largest recorded gap per field over all fixtures: comparison 2.1e-1 (band column
 without that very low model top (band column `wmo_depth`), limiter
 3.3e-4 (`gems_columns/d10_79_2_1` column 37), positive part 4.2e-5 (band column `sharpness_start`). Of the
 50 + 6 ordinary columns, 15 fall into a comparison band by chance in some case, with a gap of at most 7.8e-3,
-and none into the positive-part band. In the 2000 random columns above, which have many levels and lapse
+31 into a limiter band and none into the positive-part band; with every field at its default 37 change, by at
+most 7.8e-3. In the 2000 random columns above, which have many levels and lapse
 rates inside the bands at once, the largest change is 2.1e-1 of the column maximum (variant 1; 1.3e-1 in
 variant 2, job 11933477). Invariants: none of the scheme's own is broken (ICON conserves no
 column here; positivity holds).
@@ -611,7 +612,8 @@ Prompt `glm_D1.txt`, answer `review_D1_glm.answer`. GLM proves the convex combin
 counter-example exists for any input with finite dtdz"), finds no sign, unit or index error and no jump beyond the
 documented ones. Its remarks:
 
-1. A temperature of 0 K gives NaN (0/0 in dT/dz). Right: positive temperature is now a stated precondition.
+1. Two neighbouring levels at 0 K give NaN (layer depth 0, so 0/0 in dT/dz). Right: positive temperature is now a
+   stated precondition of the coupling.
 2. The test of the planted faults compared their number with itself. Right: it now asks for 11 of 11.
 3. "The total-ozone test looks at one latitude index." Refuted: the 15 it read as an index is the day of the month; all
    66 latitudes, 5 tables and 12 months are checked (with `itune_o3 = 2` only).
@@ -620,7 +622,15 @@ documented ones. Its remarks:
    checked where the column is built (`fixtures.py::gems_bands`, `add`). The limiter gap of `weight_100` is not the
    increment cap's: it is 0 in variant 1 of the same column.
 
-The last round (both reviewers on the final commit) is in `verdicts.txt` in the log directory.
+### Stage D, round 4 (commit `926c452e26`): GLM SHIP, codex FIX
+
+GLM (`review_D2_glm.answer`) accepts both refutations and the rebuttals of its remarks; three NITs on the wording of
+two docstrings, taken over. codex (job 11935551): "No arithmetic changed. Both GLM refutations hold"; its
+findings are about the text of the pull request (how many ordinary columns the default changes: 37, not 15; which
+climatology the NaN rules belong to; what the round-off bound was measured for), all corrected there, and one about
+remark 1 above, corrected.
+
+The verdicts on the final commit are in `verdicts.txt` in the log directory.
 
 ## OPEN FOR COORDINATOR
 
