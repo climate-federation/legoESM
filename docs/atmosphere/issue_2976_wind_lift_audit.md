@@ -48,3 +48,12 @@ Report filename chosen here because no explicit filename was supplied.
 ## Results
 
 Pending.
+
+Precompute review amendments (still before numerical execution): a unit
+Cartesian cell with `v=x,u=0` must give exactly unit circulation/area, and
+the SAME assertion must reject half amplitude and reversed sign. Also
+record spherical exact-control amplitude ratios and orders. Averaged
+Cartesian winds can contain radial leakage: report that energy separately;
+`ke` denotes raw Cartesian reconstruction energy, not a closed horizontal
+energy budget. Require the nearest three centres to lie on three distinct
+faces. These strengthen the instrument without changing any production test.
