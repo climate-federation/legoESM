@@ -105,7 +105,8 @@ def fixtures_mode(lib_path, tables_path, outdir):
     zrefp = np.load(tables_path)["zrefp"]
 
     for fam, fx in (("gems_columns", fixtures.gems_columns()), ("gems_low_top", fixtures.gems_low_top()),
-                    ("gems_near_top", fixtures.gems_near_top()), ("gems_table_grid", fixtures.gems_table_grid(zrefp))):
+                    ("gems_near_top", fixtures.gems_near_top()), ("gems_table_grid", fixtures.gems_table_grid(zrefp)),
+                    ("gems_bands", fixtures.gems_bands())):
         if os.environ.get("O3_SKIP_ABORT"):       # coverage pass without the cases ICON aborts in
             fx["cases"] = [c for c in fx["cases"] if c[0] not in fx.get("abort", ())]
         arrs = gems_family(lib, fx)
@@ -174,7 +175,7 @@ def fixtures_mode(lib_path, tables_path, outdir):
     lib.oracle_set_calendar(I(1))
     np.savez_compressed(outdir / "timeint.npz", **arrs)
     print(f"family timeint: {sum(len(d) for d in ti['dates'].values())} dates over {len(ti['dates'])} calendars")
-    print(f"RESULT fixtures 7 families written to {outdir}")
+    print(f"RESULT fixtures 8 families written to {outdir}")
 
 
 def tables_mode(lib_path, extracted, committed):

@@ -3,7 +3,7 @@
     JAX_ENABLE_X64=1 XLA_FLAGS='--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp' \
         python compare_port.py BANKED_DIR [--numpy-libm] [--mutants]
 
-Every ``out_*`` array of the seven files is computed by the port at the hard limit.  The static
+Every ``out_*`` array of the eight files is computed by the port at the hard limit.  The static
 set-up's sin/cos/pow are glibc's (``math``), as in the compiled code; ``--numpy-libm`` keeps NumPy's.
 In the cases ICON aborts in there is no ICON ozone: the port must return NaN columns there and
 only there.  ``--mutants`` plants one-site faults (MUTANTS) in the port's source, one at a time,
@@ -133,7 +133,8 @@ def timeint(port, z, cfg):
 
 
 FAMILIES = {"gems_table_grid": gems_family, "gems_columns": gems_family, "gems_near_top": gems_family,
-            "gems_low_top": gems_family, "tune_setup": tune_setup, "pl2ml": pl2ml, "timeint": timeint}
+            "gems_low_top": gems_family, "gems_bands": gems_family, "tune_setup": tune_setup,
+            "pl2ml": pl2ml, "timeint": timeint}
 
 
 def load(directory, name):

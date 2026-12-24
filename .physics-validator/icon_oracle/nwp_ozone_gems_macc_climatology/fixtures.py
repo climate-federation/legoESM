@@ -147,6 +147,119 @@ def gems_near_top():
     return dict(fx, cases=cases, lat_scm=0.0, lon_scm=0.0)
 
 
+def gems_bands():
+    """One column per switch of the tropopause coupling, tuned so that the switch's argument sits in
+    the middle of the port's default smoothing band (width 0.01 relative; the steps rise over
+    0 < x < 0.01*scale): the oracle's hard form there is what the recorded gaps are measured from.
+    ``band`` names the switch.  Pressures are scaled as a whole (heights and lapse rates do not
+    change), or single temperatures / one full-level pressure are set."""
+    half, rdg = 0.005, constants.R_d_icon / constants.g_icon
+    cols, names = [], []
+
+    def base(kind):
+        fx = columns([50.0], [P_SEA], [kind])
+        return {k: np.asarray(v)[0].copy() for k, v in fx.items() if k != "vct_a"}
+
+    def dz(c, k):       # layer between full levels k and k+1 as in mo_o3_util.f90:1667
+        t, p = c["temp"], c["pres"]
+        return rdg * (t[k] + t[k + 1]) * (p[k + 1] - p[k]) / (p[k] + p[k + 1])
+
+    def rate(c, k):
+        return (c["temp"][k] - c["temp"][k + 1]) / dz(c, k)
+
+    def tropopause(c):
+        for k in range(int(c["k850"]) - 1, 1, -1):
+            if 10000.0 < c["pres"][k] < 37500.0 and rate(c, k) < -2.0e-3 < rate(c, k - 1):
+                return k
+        raise SystemExit("gems_bands: no tropopause")
+
+    def scale(c, f):
+        for k in ("pres", "pres_ifc", "dpres_mc", "psfc"):
+            c[k] = c[k] * f
+
+    def nearest(c, target, levels):
+        return min(levels, key=lambda k: abs(float(target(c["pres"][k]))))
+
+    def set_rate(c, k, value, upper):
+        """dT/dz of layer k by moving its upper (else its lower) temperature."""
+        for _ in range(60):
+            if upper:
+                c["temp"][k] = c["temp"][k + 1] + value * dz(c, k)
+            else:
+                c["temp"][k + 1] = c["temp"][k] - value * dz(c, k)
+
+    def add(name, c, x, scale_x):
+        if not 0.4 * 0.01 * scale_x < x < 0.6 * 0.01 * scale_x:
+            raise SystemExit(f"gems_bands: {name} is not in its band ({x} of {0.01 * scale_x})")
+        names.append(name)
+        cols.append(c)
+
+    c = base("low")                                                 # candidate test pres < 375 hPa
+    k = tropopause(c)
+    scale(c, 37500.0 * (1.0 - half) / c["pres"][k])
+    add("window_375", c, 37500.0 - c["pres"][k], 37500.0)
+    c = base("high")                                                # candidate test pres > 100 hPa
+    k = tropopause(c)
+    scale(c, 10000.0 * (1.0 + half) / c["pres"][k])
+    add("window_100", c, c["pres"][k] - 10000.0, 10000.0)
+    c = base("sharp")                                               # dtdz(jk) < -2 K/km
+    k = tropopause(c)
+    set_rate(c, k, -2.0e-3 * (1.0 + half), upper=False)
+    add("lapse_below", c, -2.0e-3 - rate(c, k), 2.0e-3)
+    c = base("sharp")                                               # dtdz(jk-1) > -2 K/km
+    k = tropopause(c)
+    set_rate(c, k - 1, -2.0e-3 * (1.0 - half), upper=True)
+    add("lapse_above", c, rate(c, k - 1) + 2.0e-3, 2.0e-3)
+    c = base("sharp")                                               # mean lapse to level jk-2 < -2 K/km
+    k = tropopause(c)
+    for _ in range(60):
+        depth = dz(c, k - 2) + dz(c, k - 1)
+        c["temp"][k - 2] = c["temp"][k] - 2.0e-3 * (1.0 + half) * depth
+    add("wmo_lapse", c, -2.0e-3 - (c["temp"][k - 2] - c["temp"][k]) / depth, 2.0e-3)
+    c = base("sharp")                                               # depth > 2 km, reached at a cold level
+    k = tropopause(c)
+    depths = {a: sum(dz(c, j) for j in range(a, k)) for a in range(k - 6, k - 1)}
+    a = min(depths, key=lambda j: abs(depths[j] - 2000.0))
+    c["temp"][a] = c["temp"][k] - 3.0e-3 * 2000.0 * (1.0 + half)
+    r = (2000.0 * (1.0 + half) - sum(dz(c, j) for j in range(a + 1, k))) / (rdg * (c["temp"][a] + c["temp"][a + 1]))
+    c["pres"][a] = c["pres"][a + 1] * (1.0 - r) / (1.0 + r)
+    if not c["pres_ifc"][a] < c["pres"][a] < c["pres_ifc"][a + 1]:
+        raise SystemExit("gems_bands: wmo_depth full level left its layer")
+    add("wmo_depth", c, sum(dz(c, j) for j in range(a, k)) - 2000.0, 2000.0)
+    # sharpness - 2.5 K/km just above 0, and 200*(sharpness - 2.5 K/km) at 1
+    for name, kind, sharp in (("sharpness_start", "weak", 2.5e-3 * (1.0 + half)), ("sharpness_full", "standard", 7.5e-3)):
+        c = base(kind)
+        k = tropopause(c)
+        set_rate(c, k + 1, rate(c, k - 1) + rate(c, k - 2) - rate(c, k) - 2.0 * sharp, upper=False)
+        excess = 0.5 * (rate(c, k - 1) + rate(c, k - 2)) - 0.5 * (rate(c, k) + rate(c, k + 1)) - 2.5e-3
+        if tropopause(c) != k:
+            raise SystemExit(f"gems_bands: {name} moved the tropopause")
+        add(name, c, excess if kind == "weak" else 200.0 * excess - 1.0 + half, 2.5e-3 if kind == "weak" else 1.0)
+    for name, kind, p0, side in (("level_375", "standard", 37500.0, 1.0), ("level_100", "standard", 10000.0, 1.0),
+                                 ("source_225", "low", 22500.0, -1.0)):
+        c = base(kind)                                              # a level next to 375, 100, 225 hPa
+        k = tropopause(c)
+        j = nearest(c, lambda p: p / p0 - 1.0, range(k + 1, NLEV) if p0 > 30000.0 else range(2, k))
+        scale(c, p0 * (1.0 + side * half) / c["pres"][j])
+        add(name, c, side * (c["pres"][j] - p0), p0)
+    c = base("standard")                                            # the tropopause itself next to 225 hPa
+    k = tropopause(c)
+    scale(c, 22500.0 * (1.0 - half) / c["pres"][k])
+    add("source_225_tropopause", c, 22500.0 - c["pres"][k], 22500.0)
+    # a level 125 hPa above a level over the tropopause / above the tropopause itself
+    for name, up, side in (("source_level", 1, -1.0), ("source_level_tropopause", 0, -1.0), ("shift_depth", 0, 1.0)):
+        c = base("low")
+        k = tropopause(c) - up
+        j = nearest(c, lambda p, k=k, c=c: c["pres"][k] - p - 12500.0, range(2, k))
+        scale(c, 12500.0 * (1.0 + side * half) / (c["pres"][k] - c["pres"][j]))
+        if not 22500.0 * 1.01 < c["pres"][k] < 37500.0 * 0.99:
+            raise SystemExit(f"gems_bands: {name} left the pressure range of the shift")
+        add(name, c, side * (c["pres"][k] - c["pres"][j] - 12500.0), 12500.0)
+    fx = {k: np.stack([c[k] for c in cols]) for k in cols[0]}
+    cases = [("d05_79_2_1", 5, 79, 2, 1, 0), ("d05_79_2_2", 5, 79, 2, 2, 0)]
+    return dict(fx, vct_a=half_heights(NLEV, ZTOP), band=np.array(names), cases=cases, lat_scm=0.0, lon_scm=0.0)
+
+
 def gems_table_grid(zrefp):
     """Columns on the climatology's own grid: 64 table latitudes + both poles, interfaces on the
     climatology half levels 0..90 (the 91st, 110000 Pa, is left out: ICON does not assign it).
