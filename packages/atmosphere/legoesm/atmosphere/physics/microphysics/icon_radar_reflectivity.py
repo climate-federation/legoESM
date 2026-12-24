@@ -19,9 +19,40 @@ on the model state, and nothing calls this module yet.
   call and keeps in SAVE variables, plus the scalar arguments, as Python floats.  Pass the dict
   TRACED (a jit argument), so that XLA cannot fold a division by a literal.
 
-STATUS.  This is ICON's HARD form: every IF on the state is a ``where``, and MIN / MAX keep the
-operand order gfortran emitted.  The smooth differentiable default (CLAUDE.md RULE 5) is not here
-yet: do not differentiate through this version.
+HARD FORM.  With ``config`` = ``IconRadarReflectivityConfig(**ICON_RADAR_REFLECTIVITY_HARD_LIMIT)``
+(all widths 0) every IF on the state is a ``where`` and MIN / MAX keep the operand order gfortran
+emitted.  With x64, ``XLA_FLAGS='--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp'`` and
+glibc's exp / log / tanh it is bitwise the compiled ICON on every banked number
+(``port/compare_port.py``, 20646 cells); with XLA's own functions the largest relative difference is
+1.5e-14.
+
+DEFAULT = DIFFERENTIABLE (CLAUDE.md RULE 5, votes C1 to C14), three widths:
+
+* ``presence_width`` (1e-9 kg/m^3): each term is multiplied by a C1 step of its mass ``q rho``, 0 at
+  ``q_crit`` and 1 from ``q_crit + presence_width`` on; the same step of the cloud water blends the
+  two rain shapes of the two-moment routine;
+* ``temperature_width_K`` (0.1 K): the ice factor goes from 0.225 to 1 over the 0.1 K below
+  ``t_melt``; the snow N0 clamps of ``T - t_melt`` at 0 and -40 K are C1 within 0.05 K of them;
+* ``limiter_rel_width`` (0.01): the droplet-number floor, the crystal-number cap, the limits of the
+  snow N0 and both limits of the six mean masses, C1 within about 1 %.
+
+KNOWN DIFFERENCE, default against ICON's hard form (job 11934720; every fixture cell with a
+difference is stored in ``tests/atmosphere/icon_radar_reflectivity_smooth_gaps.json``):
+
+* ``q_crit <= q rho < q_crit + 1e-9`` kg/m^3: the term is smaller, by all of it at ``q_crit``.  Where
+  only the cloud water is in that band, two-moment rain takes a value between ICON's two shapes: at
+  most 56 % below ICON's (-3.6 dB) in the fixtures;
+* the 0.1 K below ``t_melt``: ice, snow, graupel and hail count for more, up to 4.44 times ICON's
+  value (+6.5 dB) just below ``t_melt``;
+* within the bands of the limits: at most 0.251 % of the term, 0.153 % for the snow temperature clamps.
+
+In all other cells of the fixtures the default equals the hard form bit for bit, and it is 0 where
+ICON is 0.  Nothing is conserved by a diagnostic, so no budget changes.
+
+Two kinks stay hard because they do not reach Z (vote C4): ``MAX(q, 0)`` lies below the threshold,
+and near ``n = 0`` the mean mass is at its upper limit whatever ``n`` is.  The mu-D relation of the
+rain is C1 as ICON wrote it (vote C5).  The last limit of the snow N0, ``MAX(N0, 8e5)``, can never
+bind with ICON's constants.
 
 As in ICON:
 
@@ -72,7 +103,7 @@ __physics_contract__ = {
         "n_cloud_s/n_cloud/n_*": "1/kg",
     },
     "outputs": {"z_radar": "mm^6/m^3 (linear; dBZ = 10 log10 Z)"},
-    "sign_convention": "Diagnostic, cell by cell: no flux, no tendency, no prognostic state is changed; Z >= 0.",
+    "sign_convention": "Diagnostic, cell by cell: no flux, no tendency, no prognostic state is changed.",
     "conserves": ["none"],
     "differentiable": True,
     "reference": (

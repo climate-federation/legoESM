@@ -6,21 +6,21 @@
    "file": "src/atm_phy_nwp/mo_opt_nwp_reflectivity.f90",
    "line": 42,
    "name": "compute_field_dbz_1mom",
-   "ported": false,
-   "oracle_match": false,
-   "differentiable": false,
-   "tested": false,
-   "note": "to port: Rayleigh reflectivity of cloud, rain, ice, snow (and graupel for inwp_gscp 2) from the one-moment schemes; compiled oracle and fixtures exist (stage A)"
+   "ported": true,
+   "oracle_match": true,
+   "differentiable": true,
+   "tested": true,
+   "note": "microphysics/icon_radar_reflectivity.py icon_compute_field_dbz_1mom, inwp_gscp 1, 2, 3. Hard form bitwise vs the compiled oracle on the banked fixtures (port/compare_port.py); smooth default (RULE 5) with per-cell recorded gaps and check_grads per switch. Standalone kernel: nothing calls it. Not ported: arms switched off by a PARAMETER (isnow_n0temp 1, constant snow N0, lsuper_coolw .FALSE.), printing"
   },
   {
    "file": "src/atm_phy_nwp/mo_opt_nwp_reflectivity.f90",
    "line": 433,
    "name": "compute_field_dbz_2mom",
-   "ported": false,
-   "oracle_match": false,
-   "differentiable": false,
-   "tested": false,
-   "note": "to port: Rayleigh reflectivity of six hydrometeor classes from the two-moment scheme; compiled oracle and fixtures exist (stage A)"
+   "ported": true,
+   "oracle_match": true,
+   "differentiable": true,
+   "tested": true,
+   "note": "microphysics/icon_radar_reflectivity.py icon_compute_field_dbz_2mom, inwp_gscp 4 to 8 (fixtures: 4 and 7). Hard form bitwise vs the compiled oracle on the banked fixtures (port/compare_port.py); smooth default (RULE 5) with per-cell recorded gaps and check_grads per switch. Standalone kernel: nothing calls it. Not ported: printing"
   }
  ]
 }
