@@ -1,0 +1,135 @@
+"""JAX port (atmosphere/physics/icon_pmsl.py) vs the banked compiled-ICON pressures.
+
+    JAX_ENABLE_X64=1 XLA_FLAGS='--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp' \
+        python compare_port.py BANKED_DIR [--mutant SITE] [--no-libm]
+
+Every banked case and pressure, eager and under jit, with glibc ``exp`` / ``log`` swapped in
+(``--no-libm``: XLA's own).  BITWISE means NaN at the same columns and every other value
+equal bit for bit (vote B8).  ``--mutant`` changes ONE operation of the port (MUTANTS) and
+must then exit 4.  Exit 0 only if everything is bitwise.
+"""
+import argparse
+import importlib.util
+import inspect
+import os
+import pathlib
+import platform
+import subprocess
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+from legoesm.atmosphere.physics import icon_pmsl as pm
+
+PMSL = ("pmsl_gme", "pmsl_ifs", "pmsl_ifs_corr", "pmsl_dwd", "pmsl_sai")
+METHODS = {"ifs": pm.ICON_PMSL_IFS, "ifs_corr": pm.ICON_PMSL_IFS_CORR, "dwd": pm.ICON_PMSL_DWD}
+MISMATCH_EXIT = 4
+
+# site -> (port function, the operation, its replacement).  *_order: another evaluation order of
+# the same formula; gradient_tie: the other side of an exact tie; sai_clamp_operands: the MAX operands
+# swapped (only a NaN tells them apart)
+MUTANTS = {
+    "gme_order": ("icon_pmsl_gme", "x * (1.0 - y * (0.5 - _THIRD * y))", "(x - x * y * (0.5 - _THIRD * y))"),
+    "ifs_order": ("icon_pmsl_ifs", "t_raw - _DTDZ_STD * z_sfc", "t_raw + (-_DTDZ_STD / 3.0) * (3.0 * z_sfc)"),
+    "sai_order": ("icon_pmsl_sai", "t_1 - grad * zpbl1 - t_low", "t_1 - (grad * zpbl1 + t_low)"),
+    "gradient_tie": ("_integrate", "jnp.abs(dtdz) > _DTDZ_THRESH", "jnp.abs(dtdz) >= _DTDZ_THRESH"),
+    "sai_clamp_operands": ("icon_pmsl_sai", "fmax_gf10(_SAI_DTDZ_MIN, grad)", "fmax_gf10(grad, _SAI_DTDZ_MIN)"),
+}
+
+
+def glibc_hook(name):
+    """The glibc hook of the AES graupel comparison (host callback, one scalar call per element)."""
+    path = pathlib.Path(__file__).resolve().parents[2] / "aes_muphys" / "port" / "compare_port.py"
+    spec = importlib.util.spec_from_file_location("aes_compare_port", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod.glibc_hook(name, 1)
+
+
+def cases(directory):
+    """``name, inputs, settings, outputs`` of every banked case."""
+    for path in sorted(pathlib.Path(directory).glob("*.npz")):
+        with np.load(path) as z:
+            yield path.stem, *({k[len(p):]: z[k] for k in z.files if k.startswith(p)} for p in ("in_", "set_", "out_"))
+
+
+def settings(st):
+    return pm.IconPmslConfig(zpbl1_m=float(st["zpbl1"]), zpbl2_m=float(st["zpbl2"]),
+                             z_target_m=float(st["z_target"]), extrapol_dist_m=float(st["extrapol_dist"]))
+
+
+def port_inputs(fx, out):
+    """Positional inputs of the five calls, from a case's inputs and (icon_* cases) ICON's own
+    coefficients.  ICON's level indices are 1-based, the port's 0-based (vote B3)."""
+    def coef(name, tag):
+        return fx[name] if name in fx else out[f"{name}_{tag}" if tag else name]
+
+    args = {"pmsl_gme": (fx["pres"][:, -1], fx["pres_sfc"], fx["temp"][:, -1], fx["z_ifc"][:, -1])}
+    for method in METHODS:
+        tag = "dwd" if method == "dwd" else "ifs"          # methods 3 and 4 share one set
+        args[f"pmsl_{method}"] = (fx["pres_sfc"], fx["temp"], fx["z_ifc"][:, -1], coef("kextrap", tag) - 1,
+                                  coef("wfac_extrap", tag), coef("zextrap", tag))
+    args["pmsl_sai"] = (fx["pres"][:, -1], fx["tempv"], fx["z_mc"][:, -1], coef("kpbl1", "") - 1,
+                        coef("wfacpbl1", ""), coef("kpbl2", "") - 1, coef("wfacpbl2", ""))
+    return {k: tuple(jnp.asarray(x) for x in v) for k, v in args.items()}
+
+
+def kernels(cfg):
+    """The five kernels as functions of their arrays only."""
+    calls = {f"pmsl_{name}": (lambda *a, m=m: pm.icon_pmsl_ifs(*a, m)) for name, m in METHODS.items()}
+    return dict(calls, pmsl_gme=pm.icon_pmsl_gme, pmsl_sai=lambda *a: pm.icon_pmsl_sai(*a, cfg))
+
+
+def bitwise(got, ref):
+    nan = np.isnan(ref)
+    return (got.shape == ref.shape and got.dtype == ref.dtype and np.array_equal(nan, np.isnan(got))
+            and got[~nan].tobytes() == ref[~nan].tobytes())
+
+
+def plant(site):
+    fn, old, new = MUTANTS[site]
+    src = inspect.getsource(getattr(pm, fn))
+    assert src.count(old) == 1, (fn, old)
+    exec(compile(src.replace(old, new), f"<mutant {site}>", "exec"), vars(pm))
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("banked")
+    ap.add_argument("--mutant", choices=sorted(MUTANTS))
+    ap.add_argument("--no-libm", action="store_true")
+    a = ap.parse_args()
+    assert jax.config.jax_enable_x64, "run with JAX_ENABLE_X64=1"
+    if a.mutant:
+        plant(a.mutant)
+    if not a.no_libm:
+        pm._exp, pm._log = glibc_hook("exp"), glibc_hook("log")
+    sha = subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True,
+                         cwd=pathlib.Path(__file__).parent).stdout.strip()
+    print(f"provenance: git {sha} jax {jax.__version__} XLA_FLAGS={os.environ.get('XLA_FLAGS', '')!r} "
+          f"node {platform.node()}")
+    n_case = n_tot = n_bad = 0
+    for name, fx, st, out in cases(a.banked):
+        n_case += 1
+        calls, args = kernels(settings(st)), port_inputs(fx, out)
+        for key in PMSL:
+            ref = out[key]
+            for how, f in (("eager", calls[key]), ("jit", jax.jit(calls[key]))):
+                got = np.asarray(f(*args[key]))
+                n_tot += 1
+                if bitwise(got, ref):
+                    print(f"{name}/{key} {how}: BITWISE ({ref.size} columns, {int(np.isnan(ref).sum())} NaN)")
+                    continue
+                n_bad += 1
+                differ = ~((got == ref) | (np.isnan(got) & np.isnan(ref)))
+                cols = np.flatnonzero(differ)
+                print(f"{name}/{key} {how}: DIFF in {cols.size} of {ref.size} columns, max "
+                      f"{np.nanmax(np.abs(got - ref)):.3e} Pa, NaN mismatch "
+                      f"{int((np.isnan(got) != np.isnan(ref)).sum())}; first {[str(fx['label'][i]) for i in cols[:3]]}")
+    print(f"RESULT port-vs-oracle (hard, libm={not a.no_libm}, mutant={a.mutant}): {n_case} cases, {n_tot} arrays, "
+          f"{n_tot - n_bad} BITWISE, {n_bad} differ")
+    raise SystemExit(0 if n_tot and not n_bad else MISMATCH_EXIT)
+
+
+if __name__ == "__main__":
+    main()
