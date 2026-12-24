@@ -157,8 +157,9 @@ _CAMS5_NUM, _CAMS6_NUM = 2.54819635e+14, 1.16388010e+13
 _DEMOTT_L_TO_M3, _DEMOTT_M3_TO_CM3 = 1.0e3, 1.0e-6
 _DEMOTT_BETA, _DEMOTT_GAMA, _DEMOTT_DELTA = 1.25, 0.46, -11.6
 _DEMOTT_MAX, _DEMOTT_MIN = 1.0e7, 1.0e-7
-_DUST_PI = float(np.float32(3.141592653589793))  # local PARAMETER, unsuffixed literal (F1)
-_DUST_LN2 = float(np.float32(0.693147180559945286))
+# public: icon_aerosol_cloud_number.py uses the same two literals and cube_folded
+PI_F32 = float(np.float32(3.141592653589793))   # local PARAMETER, unsuffixed literal (F1)
+LN2_F32 = float(np.float32(0.693147180559945286))
 _DUST_BETA_EXT, _DUST_RHO, _DUST_R = 1.5e3, 2500.0, 1.0e-6
 _DUST_ZTRANS, _DUST_Z1OE, _DUST_ZMAX, _DUST_Z12 = 3000.0, 2000.0, 12000.0, 6000.0
 _DUST_RHO_MSL = 1.225
@@ -398,7 +399,7 @@ def icon_reff_constants(calc: IconReffCalc,
     """Every real the kernels read, as Python floats; pass it TRACED (a jit argument) so
     XLA cannot fold a division by a literal (cloud-cover vote W2)."""
     g = icon_graupel_coefficients(graupel_config)
-    z1oe_rho = _DUST_Z12 / _DUST_LN2
+    z1oe_rho = _DUST_Z12 / LN2_F32
     c = dict(
         reff_c1=calc.reff_coeff[0], reff_c2=calc.reff_coeff[1], reff_c3=calc.reff_coeff[2],
         reff_c4=calc.reff_coeff[3], ncn_c1=calc.ncn_coeff[0], ncn_c2=calc.ncn_coeff[1],
@@ -410,15 +411,15 @@ def icon_reff_constants(calc: IconReffCalc,
         n0s_fac=g["n0s_fac"], n0s_lo=g["n0s_lo_fac"], n0s_hi=g["n0s_hi_fac"], n0s_max=g["n0s_max"],
         n0s_min=g["n0s_min"],
         mma=[g[f"mma{i}"] for i in range(1, 11)], mmb=[g[f"mmb{i}"] for i in range(1, 11)],
-        dust_c=_DUST_THREE / (_DUST_FOUR * _DUST_PI),
-        dust_den=_DUST_BETA_EXT * _DUST_RHO * _cube_folded(_DUST_R),
+        dust_c=_DUST_THREE / (_DUST_FOUR * PI_F32),
+        dust_den=_DUST_BETA_EXT * _DUST_RHO * cube_folded(_DUST_R),
         z1oe=_DUST_Z1OE, z1oe_rho=z1oe_rho,
         z1oe_eff=(_DUST_Z1OE * z1oe_rho) / (_DUST_Z1OE + z1oe_rho),
     )
     return c
 
 
-def _cube_folded(x):
+def cube_folded(x):
     """``x**3`` of a PARAMETER, folded by gfortran at compile time (MPFR): the exact
     cube rounded once."""
     return float(Fraction(x) ** 3)
@@ -476,17 +477,19 @@ def icon_reff_mapping(calc: IconReffCalc, q, qtot=None, *, gscp3: bool = False,
     return _in_region(w, _region(q.shape, iv_start, ncol if iv_end is None else iv_end, k_start))
 
 
-def _cooper(c, t):
+def icon_ice_nucleation_cooper(c, t):
+    """``ice_nucleation_cooper`` [1/m^3] at temperature ``t`` [K], without the caller's cap."""
     return c["cooper_a"] * _exp(c["cooper_b"] * (c["t0"] - t))
 
 
-def _demott(sw, c, t, aerncn):
+def icon_ice_nucleation_demott(sw, c, t, aerncn):
+    """``ice_nucleation_demott`` [1/m^3] at ``t`` [K] and dust number ``aerncn`` [1/m^3]."""
     znin = (_DEMOTT_L_TO_M3 * _pow(_DEMOTT_M3_TO_CM3 * aerncn, _DEMOTT_BETA)
             * _exp(_DEMOTT_GAMA * (c["t0"] - t) + _DEMOTT_DELTA))
     return sw.max(sw.min(znin, _DEMOTT_MAX), _DEMOTT_MIN)
 
 
-def _dust(sw, c, hhl, hhl1, aer_dust):
+def icon_ncn_from_tau_aerosol_speccnconst_dust(sw, c, hhl, hhl1, aer_dust):
     """``ncn_from_tau_aerosol_speccnconst_dust`` (per cell; ``aer_dust`` per column)."""
     nscale = c["dust_c"] * (aer_dust / c["dust_den"])
     z0 = sw.max(jnp.full_like(hhl, _DUST_ZTRANS), hhl)
@@ -543,12 +546,13 @@ def icon_calculate_ncn(calc: IconReffCalc, consts, weight, *, q, qtot=None, ncn3
                 if irad_aero in (7, 8):
                     aerncn = rho * (cams5 * _CAMS5_NUM + cams6 * _CAMS6_NUM)
                 elif irad_aero == 6:
-                    aerncn = _dust(sw, c, z_ifc[:, :-1], z_ifc[:, 1:], aer_dust[:, None])
+                    aerncn = icon_ncn_from_tau_aerosol_speccnconst_dust(sw, c, z_ifc[:, :-1], z_ifc[:, 1:],
+                                                                        aer_dust[:, None])
                 else:
                     raise ValueError("ICON reff: icpl_aero_ice = 1 only for irad_aero = 6, 7, 8")
-                val = _demott(sw, c, t, aerncn)
+                val = icon_ice_nucleation_demott(sw, c, t, aerncn)
             else:
-                val = sw.min(_cooper(c, t), c["znimax"])
+                val = sw.min(icon_ice_nucleation_cooper(c, t), c["znimax"])
         elif h in (2, 4):
             val = c["ncn_c1"] * _exp(c["ncn_c2"] * _log(sw.safe(rho * qq, weight)))
         else:
