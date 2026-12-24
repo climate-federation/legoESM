@@ -98,8 +98,8 @@ for n in r8 cov chk; do
 done
 # the banked fixtures must reproduce from their own banked inputs, traces included
 NBANK=$( (ls "$PV"/banked/*.npz 2> /dev/null || true) | wc -l)
-if [ "$NBANK" != 7 ]; then
-  fail "expected 7 banked fixtures in $PV/banked, found $NBANK"
+if [ "$NBANK" != 9 ]; then
+  fail "expected 9 banked fixtures in $PV/banked, found $NBANK"
 else
   $PY "$PV/run_oracle.py" replay "$(lib oracle)" "$PV/banked" "$OUT/replay_banked" "$(lib trace)" > "$OUT/replay_banked.log" 2>&1 || fail "replay banked"
   $PY "$PV/run_oracle.py" compare "$PV/banked" "$OUT/replay_banked" 2>&1 | tee "$OUT/compare_banked.log" || fail "banked outputs do not reproduce"

@@ -227,18 +227,18 @@ def process(name, fx, lib_path, trace_path):
     return arrs
 
 
-def process_functions(fx, lib_path):
+def process_functions(name, fx, lib_path):
     arrs = {f"in_{k}": v for k, v in fx.items()}
     for itype, tag in ((1, "dwd"), (2, "ifs")):
         for k, v in Icon(lib_path, itype).functions(**fx).items():
             if not np.all(np.isfinite(v)):
-                raise SystemExit(f"functions/{k}: non-finite")
+                raise SystemExit(f"{name}/{k}: non-finite")
             arrs[f"out_{k}_{tag}"] = v
     for k in ("fqvs", "fthetae"):                       # do not read the coefficient set
         if not same(arrs[f"out_{k}_dwd"], arrs.pop(f"out_{k}_ifs")):
             raise SystemExit(f"{k} depends on the saturation coefficients")
         arrs[f"out_{k}"] = arrs.pop(f"out_{k}_dwd")
-    print(f"case functions: {fx['t'].size} points, {sum(k.startswith('out_') for k in arrs)} outputs, all finite")
+    print(f"case {name}: {fx['t'].size} points, {sum(k.startswith('out_') for k in arrs)} outputs, all finite")
     return arrs
 
 
@@ -263,8 +263,9 @@ def write_mode(lib_path, outdir, trace_path=None, indir=None):
         else:
             fx = load_case(pathlib.Path(indir) / f"{name}.npz")
         done[name] = process(name, fx, lib_path, trace_path)
-    fx = fixtures.functions() if indir is None else load_case(pathlib.Path(indir) / "functions.npz")
-    done["functions"] = process_functions(fx, lib_path)
+    for name in fixtures.FUNCTION_CASES:
+        fx = fixtures.functions(name) if indir is None else load_case(pathlib.Path(indir) / f"{name}.npz")
+        done[name] = process_functions(name, fx, lib_path)
     outdir.mkdir(parents=True, exist_ok=True)       # no file is written unless every case passed
     for name, arrs in done.items():
         np.savez_compressed(outdir / f"{name}.npz", **arrs)
@@ -281,7 +282,7 @@ def compare_mode(a, b, mode="all"):
     a, b = pathlib.Path(a), pathlib.Path(b)
     files = sorted(a.glob("*.npz"))
     if sorted(f.name for f in files) != sorted(f.name for f in b.glob("*.npz")) or \
-            {f.stem for f in files} != set(fixtures.COLUMN_CASES) | {"functions"}:
+            {f.stem for f in files} != set(fixtures.COLUMN_CASES + fixtures.FUNCTION_CASES):
         print(f"RESULT compare FAILED: case files {[f.name for f in files]} vs {[f.name for f in b.glob('*.npz')]}")
         return False
     diff, broken, count = [], [], 0          # value differences; arrays missing on one side or of another shape or dtype

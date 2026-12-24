@@ -27,45 +27,45 @@ import numpy as np
 from legoesm.atmosphere.physics import icon_cape_parcel as cp
 
 MISMATCH_EXIT, SURVIVED_EXIT = 4, 5
-CASES = ("alt", "eps_literal", "free_random", "functions", "nonconverged", "soundings", "thresholds")
+CASES = ("alt", "eps_literal", "free_random", "function_bands", "functions", "nonconverged", "smooth_bands", "soundings",
+         "thresholds")
 
 # site -> (port function, the operation, its replacement, the case that sees it).  *_tie: the other side of an exact
 # tie; *_order: the same formula evaluated in another order
 MUTANTS = {
     # ascent
-    "work_order": ("_ascent", "buo / tv_env * _GRAV * dz", "buo * _GRAV * dz / tv_env", "free_random"),
-    "saturation_tie": ("_ascent", "(qvp >= icon_fqvs(", "(qvp > icon_fqvs(", "thresholds"),
-    "first_guess": ("_ascent", "jnp.where(k == kstart, t_env, tp)", "tp", "soundings"),
-    "lfc_at_start": ("_ascent", "(c.buo <= 0.0)", "(c.buo < 0.0)", "thresholds"),
-    "inversion_factor": ("_ascent", "_CC_COMP * jnp.abs(c.cin_help)", "jnp.abs(c.cin_help)", "free_random"),
-    "cin_at_start": ("_ascent", "(k < kstart)", "(k <= kstart)", "free_random"),
-    "p500_tie": ("_ascent", "(p <= _P_SI_STOP)", "(p < _P_SI_STOP)", "thresholds"),
+    "work_order": ("_ascent", "excess / tv_env * _GRAV * dz", "excess * _GRAV * dz / tv_env", "free_random"),
+    "saturation_tie": ("_ascent", "qvp_start >= q_sat", "qvp_start > q_sat", "thresholds"),
+    "first_guess": ("_ascent", "if_(start, t_env, if_(c.moist, c.tp, t_dry))", "if_(c.moist, c.tp, t_dry)", "soundings"),
+    "lfc_at_start": ("_ascent", "c.buo <= 0.0", "c.buo < 0.0", "thresholds"),
+    "inversion_factor": ("_ascent", "_CC_COMP * jnp.abs(c.cin_help) > c.cape", "jnp.abs(c.cin_help) > c.cape", "free_random"),
+    "cin_at_start": ("_ascent", "jnp.less_equal, jnp.less)", "jnp.less_equal, jnp.less_equal)", "free_random"),
+    "p500_tie": ("_ascent", "(prs <= _P_SI_STOP) &", "(prs < _P_SI_STOP) &", "thresholds"),
     # Newton iteration
-    "newton_eps": ("_moist_adiabat", "< _NEWTON_EPS", "< 0.03", "eps_literal"),
+    "newton_eps": ("_moist_adiabat", "residual < _NEWTON_EPS", "residual < 0.03", "eps_literal"),
     "newton_count": ("_moist_adiabat", "_NEWTON_MAX, update", "_NEWTON_MAX - 1, update", "nonconverged"),
-    "newton_last_update": ("_moist_adiabat", "jnp.where(running, new, t)",
-                           "jnp.where(running & ~(jnp.abs(here - thp) < _NEWTON_EPS), new, t)", "eps_literal"),
+    "newton_last_update": ("_moist_adiabat", "if_(running, new, t)", "if_(and_(running, not_(stop)), new, t)", "eps_literal"),
     # nearest level
     "nearest_tie": ("_nearest_level", "<= jnp.abs(above - target)", "< jnp.abs(above - target)", "thresholds"),
     "nearest_lowest_pair": ("_nearest_level", "(k < x.shape[-1] - 1)", "(k < x.shape[-1])", "free_random"),
     # parcels
     "ml_depth_tie": ("icon_cape_cin_ml", "prs > p_low - _ML_DEPTH", "prs >= p_low - _ML_DEPTH", "thresholds"),
     "ml_start_tie": ("icon_cape_cin_ml", "prs > p_low - 0.5 * _ML_DEPTH", "prs >= p_low - 0.5 * _ML_DEPTH", "thresholds"),
-    "ml_sum_order": ("icon_cape_cin_ml", "jnp.where(layer, x, 0.0), reverse=True)", "jnp.where(layer, x, 0.0))", "soundings"),
-    "mu_maximum": ("icon_cape_cin_mu", "nlev - 1 - _first(increase[..., ::-1], nlev - 1 - kmoist)",
+    "ml_sum_order": ("icon_cape_cin_ml", "if_(layer, x, 0.0), reverse=True)", "if_(layer, x, 0.0))", "soundings"),
+    "mu_maximum": ("icon_cape_cin_mu", "nlev - 1 - from_below",
                    "kmoist + jnp.argmax(theta_e[..., kmoist:], axis=-1)", "thresholds"),
     "mu_limit_tie": ("icon_cape_cin_mu", "<= config.z_limit_m", "< config.z_limit_m", "thresholds"),
     "mu_above_limit": ("icon_cape_cin_mu", "-jnp.inf)", "jnp.inf)", "soundings"),
-    "cosmo_depth_tie": ("icon_cape_cin_mu_cosmo", "prs[..., k] > prs[..., -1]", "prs[..., k] >= prs[..., -1]", "thresholds"),
+    "cosmo_depth_tie": ("icon_cape_cin_mu_cosmo", "prs[..., k] > limit", "prs[..., k] >= limit", "thresholds"),
     # indices
     "p850_tie": ("icon_si_sli_swiss", "prs >= _P_SI_START", "prs > _P_SI_START", "thresholds"),
-    "swiss_order": ("icon_si_sli_swiss", "/ (_SW_A - x), 0.0)", "* (1.0 / (_SW_A - x)), 0.0)", "soundings"),
+    "swiss_order": ("icon_si_sli_swiss", "/ (_SW_A - x)", "* (1.0 / (_SW_A - x))", "soundings"),
     # the other columns
     "cloud_tie": ("icon_cloud_top", "clc > _CLC_TOP", "clc >= _CLC_TOP", "thresholds"),
-    "wet_bulb_tie": ("icon_snowfall_limit", "wet >= config.wbl_C", "wet > config.wbl_C", "thresholds"),
+    "wet_bulb_tie": ("icon_snowfall_limit", "wet >= wbl", "wet > wbl", "thresholds"),
     "wet_bulb_order": ("_wet_bulb_C", "(p_hpa * _DECI)", "(p / _DECI)", "soundings"),
     "snow_top_tie": ("icon_snowfall_limit", "< _Z_SNOW_TOP", "<= _Z_SNOW_TOP", "eps_literal"),
-    "snow_top_none": ("icon_snowfall_limit", "< _Z_SNOW_TOP, 1)", "< _Z_SNOW_TOP, wet.shape[-1])", "free_random"),
+    "snow_top_none": ("icon_snowfall_limit", "< _Z_SNOW_TOP, 1)", "< _Z_SNOW_TOP, nlev)", "free_random"),
     "integral_order": ("icon_vertical_integral", "average * (zup - zlow)",
                        "total * (zup - zlow) / jnp.where(thick, depth, 1.0)", "soundings"),
     # elemental functions
@@ -123,9 +123,14 @@ def with_profile(fn):
     return run
 
 
-def routines(fx):
+def configuration(widths, **settings):
+    """ICON's hard form except for the smoothing widths given."""
+    return cp.IconCapeParcelConfig(**{**cp.ICON_CAPE_PARCEL_HARD_LIMIT, **widths, **settings})
+
+
+def routines(fx, **widths):
     """``(output names or the tag of a traced ascent, port function of arrays only, arguments)`` for a column case."""
-    cfg = cp.IconCapeParcelConfig(itype_satpres=int(fx["itype"]), z_limit_m=float(fx["z_limit"]), wbl_C=float(fx["wbl"]))
+    cfg = configuration(widths, itype_satpres=int(fx["itype"]), z_limit_m=float(fx["z_limit"]), wbl_C=float(fx["wbl"]))
     top, top_mu, top_vi = (int(fx[k]) - 1 for k in ("kmoist", "kmoist_mu", "vi_kstart"))
     env = tuple(jnp.asarray(fx[k]) for k in ("te", "qve", "prs", "hhl"))
     te, qve, prs, hhl = env
@@ -142,11 +147,22 @@ def routines(fx):
         ("mu", with_profile(lambda *a: cp.icon_cape_cin_mu(*a, top_mu, cfg)), env),
         (("cape_mu_cosmo", "cin_mu_cosmo"), lambda *a: cp.icon_cape_cin_mu_cosmo(*a, top, cfg), env),
         (("si", "sli", "swiss12", "swiss00"), lambda *a: cp.icon_si_sli_swiss(*a, top, cfg), (*env, u, v)),
-        (("cloudtop",), lambda *a: (cp.icon_cloud_top(*a, top),), (clc, h)),
-        ("free", with_profile(lambda *a: cp.icon_parcel_ascent(*a, top, cfg)),
+        (("cloudtop",), lambda *a: (cp.icon_cloud_top(*a, top, cfg),), (clc, h)),
+        ("free", with_profile(lambda *a: cp.icon_parcel_ascent(*a, top, cfg)[:len(ASCENTS["free"])]),
          (*env, jnp.asarray(fx["kstart"] - 1), jnp.asarray(fx["qvp_start"]), jnp.asarray(fx["te_start"]))),
         (("vert_integral",), integrals, (hhl, u)),
     ]
+
+
+def elemental(fx, **widths):
+    """``(output name, port function of arrays only, arguments)`` for a case of points."""
+    t, e, p, q = (jnp.asarray(fx[k]) for k in ("t", "e", "p", "q"))
+    out = [("fqvs", lambda e, p: cp.icon_fqvs(e, p, configuration(widths)), (e, p)), ("fthetae", cp.icon_fthetae, (t, p, q))]
+    for tag, itype in (("dwd", 1), ("ifs", 2)):
+        cfg = configuration(widths, itype_satpres=itype)
+        out += [(f"esat_water_{tag}", lambda t, c=cfg: cp.icon_esat_water(t, c), (t,)),
+                (f"dewpoint_water_{tag}", lambda q, p, c=cfg: cp.icon_dewpoint_water(q, p, c), (q, p))]
+    return out
 
 
 def trace_arrays(tag, profile, nlev):
@@ -170,13 +186,7 @@ def port_arrays(fx, jit):
     """Every banked array of a case, computed by the port."""
     wrap = jax.jit if jit else (lambda f: f)
     if "te" not in fx:
-        t, e, p, q = (jnp.asarray(fx[k]) for k in ("t", "e", "p", "q"))
-        out = dict(fqvs=wrap(cp.icon_fqvs)(e, p), fthetae=wrap(cp.icon_fthetae)(t, p, q))
-        for tag, itype in (("dwd", 1), ("ifs", 2)):
-            cfg = cp.IconCapeParcelConfig(itype_satpres=itype)
-            out[f"esat_water_{tag}"] = wrap(lambda t, c=cfg: cp.icon_esat_water(t, c))(t)
-            out[f"dewpoint_water_{tag}"] = wrap(lambda q, p, c=cfg: cp.icon_dewpoint_water(q, p, c))(q, p)
-        return {k: np.asarray(x) for k, x in out.items()}
+        return {name: np.asarray(wrap(fn)(*args)) for name, fn, args in elemental(fx)}
     out = {}
     for names, fn, args in routines(fx):
         got = wrap(fn)(*args)

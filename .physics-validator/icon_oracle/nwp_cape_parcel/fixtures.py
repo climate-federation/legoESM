@@ -19,7 +19,8 @@ import math
 
 import numpy as np
 
-COLUMN_CASES = ("soundings", "alt", "thresholds", "free_random", "nonconverged", "eps_literal")
+COLUMN_CASES = ("soundings", "alt", "thresholds", "free_random", "nonconverged", "eps_literal", "smooth_bands")
+FUNCTION_CASES = ("functions", "function_bands")
 # arrays that may be non-finite, per case; any other non-finite output or trace fails the job (vote Q7)
 NONFINITE_OK = {"nonconverged": ("si", "sli", "swiss12", "swiss00", "asc_si",
                                  "ml_tp", "ml_buo", "mu_tp", "mu_buo", "free_tp", "free_buo")}
@@ -169,8 +170,8 @@ def wetbulb_tie(icon, wbl, p, q0):
     raise SystemExit("no exact wet-bulb tie found")
 
 
-def _thresholds(icon):
-    wbl = 1.3
+def _p18_columns(icon):
+    """``cols, labels, add``: ``add(label, ...)`` appends a column on the 18 levels P18 / HH18 with some fields replaced."""
     cols, labels = [], []
 
     def add(label, prs=P18, hhl=HH18, te=None, qve=None, clc=None, start=None):
@@ -185,6 +186,27 @@ def _thresholds(icon):
         labels.append(label)
         return cols[-1]
 
+    return cols, labels, add
+
+
+def _p18_case(cols, labels, seed, wbl):
+    """The columns of :func:`_p18_columns` with the same wind everywhere, so that they differ only by what was replaced."""
+    rng = np.random.default_rng(seed)
+    fx = {k: np.stack([np.asarray(c[k], dtype=np.float64) for c in cols]) for k in cols[0]}
+    own = {k: fx[k] for k in ("clc", "te_start", "qvp_start")}
+    kstart = fx["kstart"].astype(np.int32)
+    _other_fields(fx, rng, labels)
+    fx.update(own, kstart=kstart)
+    for k in ("u", "v"):
+        fx[k][:] = fx[k][0]
+    fx.update(itype=1, kmoist=2, kmoist_mu=1, vi_kstart=3, z_limit=3000.0, wbl=wbl, hhlr=HH18.copy(),
+              vi=vi_calls((0.0, 3000.0), (200.0, 6800.0), (400.0, 400.0), (-1.0, 0.0)))
+    return fx
+
+
+def _thresholds(icon):
+    wbl = 1.3
+    cols, labels, add = _p18_columns(icon)
     base = add("base")
     t0, q0 = base["te"], base["qve"]
     # pressure thresholds: every one of these levels exactly at, one ulp above and one ulp below its threshold
@@ -272,16 +294,114 @@ def _thresholds(icon):
     for tag, t_low in (("=", tt[17]), ("+ulp", up(tt[17])), ("-ulp", dn(tt[17]))):
         add(f"wet bulb wbl {tag}", te=np.append(tt[:17], t_low), qve=qq)
 
-    rng = np.random.default_rng(31)
-    fx = {k: np.stack([np.asarray(c[k], dtype=np.float64) for c in cols]) for k in cols[0]}
-    own = {k: fx[k] for k in ("clc", "te_start", "qvp_start")}
-    kstart = fx["kstart"].astype(np.int32)
-    _other_fields(fx, rng, labels)
-    fx.update(own, kstart=kstart)
-    for k in ("u", "v"):                                  # the same wind everywhere: columns differ only by their threshold
-        fx[k][:] = fx[k][0]
-    fx.update(itype=1, kmoist=2, kmoist_mu=1, vi_kstart=3, z_limit=3000.0, wbl=wbl, hhlr=HH18.copy(),
-              vi=vi_calls((0.0, 3000.0), (200.0, 6800.0), (400.0, 400.0), (-1.0, 0.0)))
+    return _p18_case(cols, labels, 31, wbl)
+
+
+# ------------------------------------------------------------------------------------------------ smoothing bands
+# default widths of the port (IconCapeParcelConfig); the columns sit at these parts of each band
+BAND_K, BAND_REL, BAND_Q = 0.1, 0.01, 1.0e-9
+PARTS = (0.3, 0.7)
+
+
+def larger(x, part):
+    """The number whose excess over x is ``part`` of the band BAND_REL * (sum of both)."""
+    return x * (1.0 + BAND_REL * part) / (1.0 - BAND_REL * part)
+
+
+def bisect(f, lo, hi):
+    """x between lo and hi with f(x) = 0 for a function that increases there."""
+    assert f(lo) < 0.0 < f(hi)
+    while up(lo) < hi:
+        mid = 0.5 * (lo + hi)
+        lo, hi = (mid, hi) if f(mid) < 0.0 else (lo, mid)
+    return hi
+
+
+def _smooth_bands(icon):
+    """Columns inside the smoothing bands of the port's default, two per switch (label ``switch:part of the band``); ICON itself
+    is on one side of its threshold in all of them.  Dry columns are given by their potential temperature."""
+    wbl, g, kappa = 1.3, icon.c["grav"], icon.c["rd_o_cpd"]
+    cols, labels, add = _p18_columns(icon)
+    exner, dz = (P18 / 1.0e5) ** kappa, -np.diff(HH18)
+    z = 0.5 * (HH18[:-1] + HH18[1:])
+    t0 = np.maximum(300.0 - 7.2e-3 * z, 208.0)
+    q0 = 0.75 * icon.qsat(t0, P18)
+    lev = np.arange(18)
+
+    def dry(label, theta):
+        """No humidity; the direct ascent lifts air of 300 K from the lowest level (1000 hPa)."""
+        add(label, te=np.asarray(theta) * exner, qve=np.zeros(18), start=(18, 300.0, 0.0))
+
+    def cape_above_lid(theta, k):
+        """CAPE of the dry parcel of level k above a lid on level 12 (ICON's numbers), up to kmoist = 2."""
+        return float(np.sum(((theta[k] / theta - 1.0) * g * dz)[1:11]))
+
+    for part in PARTS:
+        # pressures
+        for what, k, p_k in (("500 hPa", 7, 5.0e4 * (1.0 + BAND_REL * part)), ("850 hPa", 13, 8.5e4 * (1.0 - BAND_REL * part)),
+                             ("50 hPa layer", 15, 9.5e4 + 5.0e3 * BAND_REL * part),
+                             ("25 hPa layer", 16, 9.75e4 + 2.5e3 * BAND_REL * part)):
+            p = P18.copy()
+            p[k] = p_k
+            add(f"{what}:{part}", prs=p)
+        for mid, k in ((6.0e4, 9), (6.5e4, 10)):
+            p = P18.copy()
+            p[k - 1], p[k] = mid - 1.0e3, mid + larger(1.0e3, part)
+            if k == 9:
+                p[k + 1] = 6.6e4
+            add(f"nearest to {mid / 100:.0f} hPa:{part}", prs=p)
+        p = P18.copy()                                       # the only level with CAPE enters the 300 hPa layer
+        p[11] = 7.0e4 + 3.0e4 * BAND_REL * part
+        t = np.maximum(288.0 + 3.0e-3 * np.minimum(z, 3000.0) - 7.5e-3 * np.maximum(z - 3000.0, 0.0), 208.0)
+        add(f"300 hPa layer:{part}", te=t, qve=np.where(lev == 11, 0.9, np.where(lev < 11, 0.3, 0.05)) * icon.qsat(t, p), prs=p)
+
+        # comparisons
+        q = float(icon.qsat(t0[-1:], P18[-1:])[0]) * (1.0 - BAND_REL * part) / (1.0 + BAND_REL * part)
+        add(f"saturation:{part}", qve=np.append(q0[:17], q), start=(18, t0[-1], q))
+        cc = np.zeros(18)
+        cc[4], cc[12] = larger(0.5, part), 0.9
+        add(f"cloud cover:{part}", clc=cc)
+        theta = np.where(lev >= 14, 300.0 * 0.99, 300.0 * 0.98)      # CAPE, inversion on level 14 (ICON), CAPE
+        twice_cin = larger(float(np.sum(((300.0 / theta - 1.0) * g * dz)[14:])), part)
+        theta[13] = 300.0 / (1.0 - 0.5 * twice_cin / (g * dz[13]))
+        dry(f"inversion:{part}", theta)
+        # the parcel of level 18 has a little more CAPE than that of level 17; the lid is too high to be a start level
+        theta = np.where(lev == 11, 303.0, np.where(lev < 11, 296.0 + 0.2 * (10 - lev), 299.5))
+        theta[17] = 300.0
+
+        def with_17(x, theta=theta):
+            return np.where(lev == 16, 300.0 - x, theta)
+        dry(f"larger CAPE:{part}", with_17(bisect(
+            lambda x, part=part, col=with_17: cape_above_lid(col(x), 17) - larger(cape_above_lid(col(x), 16), part), 0.0, 0.4)))
+
+        # temperatures
+        for sign, what in ((1.0, "buoyancy > 0"), (-1.0, "buoyancy < 0")):         # one level nearly neutral in a stable layer
+            theta = np.where(lev >= 13, 302.0, np.where(lev < 10, 296.0, 303.0))
+            theta[12] = 300.0 - sign * BAND_K * part / exner[12]
+            theta[17] = 300.0
+            dry(f"{what}:{part}", theta)
+        # theta_e = theta increases downward weakly on level 18 and strongly on 16
+        theta = np.where(lev < 15, 299.0 + 0.8 * (14 - lev), 301.0)
+        theta[15], theta[17] = 304.0, 301.0 + BAND_K * part
+        dry(f"theta_e increase:{part}", theta)
+        for sign, what in ((-1.0, "not quite"), (1.0, "just")):         # level 14 reaches the limit under a warmer nose or not
+            t = np.where(lev < 13, 262.0 + 0.8 * lev, np.where(lev < 16, 268.0, 280.0))
+            q = 0.7 * icon.qsat(t, P18)
+            t[13] = bisect(lambda x, q=q: wetbulb(icon, x, P18[13], q[13]) - (wbl + sign * BAND_K * part), 270.0, 290.0)
+            add(f"wet bulb {what} warm:{part}", te=t, qve=q)
+        for k, what in ((9, "600"), (10, "650")):                       # temperature minus dew point of the SWISS indices
+            td = t0[k] - BAND_K * part
+            e = 610.78 * math.exp(17.2693882 * (td - 273.16) / (td - 35.86))
+            q = q0.copy()
+            q[k] = icon.c["rdv"] * e / (P18[k] - icon.c["o_m_rdv"] * e)
+            add(f"dew-point spread {what} hPa:{part}", qve=q)
+
+        # humidity floor of the wet-bulb formula: the band is centred on 1e-10
+        t = np.where(lev < 13, 255.0 + 0.8 * lev, 292.0 + 0.5 * (lev - 13))
+        add(f"humidity floor:{part}", te=t, qve=np.full(18, 1.0e-10 * (1.0 + BAND_REL * (part - 0.5))))
+    add("calm wind")
+    fx = _p18_case(cols, labels, 32, wbl)
+    fx["u"][-1], fx["v"][-1] = 0.0, 0.0
     return fx
 
 
@@ -364,8 +484,12 @@ def _eps_literal(icon):
     return fx
 
 
-def functions():
-    """1-D arguments of the four elemental functions: a random block and the exact thresholds."""
+def functions(name):
+    """1-D arguments of the four elemental functions: a random block and the exact thresholds, or points inside the bands of
+    the port's default (humidity just above 1e-16, vapour pressure around the pressure)."""
+    if name == "function_bands":
+        p, part = (x.ravel() for x in np.meshgrid([5.0e3, 1.0e5], PARTS))
+        return dict(t=np.full(4, 280.0), e=p * (1.0 + BAND_REL * (part - 0.5)), p=p, q=1.0e-16 + BAND_Q * part)
     rng = np.random.default_rng(11)
     t = np.concatenate([rng.uniform(20.0, 400.0, 200)] + [[c4, c4 + 1e-6, up(c4 + 1e-6), dn(c4 + 1e-6), c4 + 1.0, c4 - 5.0]
                                                           for c4 in (35.86, 32.19)] + [[273.15, 273.16, 300.0, 180.0]])
@@ -384,4 +508,4 @@ def make(name, icon):
     if name == "alt":
         return _sounding_case(icon, 7, 24, 30, 2, 120.0e2, 15000.0, 1500.0, 0.5, 0.3)
     return {"thresholds": _thresholds, "free_random": _free_random, "nonconverged": _nonconverged,
-            "eps_literal": _eps_literal}[name](icon)
+            "eps_literal": _eps_literal, "smooth_bands": _smooth_bands}[name](icon)

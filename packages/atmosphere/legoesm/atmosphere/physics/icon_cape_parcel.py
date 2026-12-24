@@ -36,7 +36,26 @@ from typing import NamedTuple
 import jax
 import jax.numpy as jnp
 import numpy as np
-from legoesm.atmosphere.physics.microphysics.icon_switches import fmax_gf10, fmin_gf10, tetens_vapor_pressure
+from legoesm.atmosphere.physics.microphysics.icon_switches import (
+    Switches,
+    and_,
+    as_weight,
+    fmax_gf10,
+    fmin_gf10,
+    if_,
+    is_bool,
+    nonzero,
+    not_,
+    tetens_vapor_pressure,
+)
+from legoesm.core.smooth import (
+    max_c1,
+    max_rel,
+    min_rel,
+    positive_part_c1,
+    stable_div,
+    validate_smoothing_width,
+)
 
 from legoesm import constants
 
@@ -61,6 +80,7 @@ _DEWPOINT_Q_MIN = 1.0e-16    # up to it the dew point is c4les (:4072)
 _NEWTON_EPS = float(np.float32(0.03))   # [K] ICON's literal has no kind: single precision
 _NEWTON_MAX = 21                        # updates; ICON stops at icount > 20
 _CC_COMP = 2.0                          # an LFC restarts the search if this times the CIN below it exceeds the CAPE so far
+_T_IDLE = 150.0                         # [K] smooth form: where the iteration runs on levels without a moist parcel
 _CAPE_MIN = 1.0e-8                      # [J/kg] below it CIN is missing
 _P_SI_STOP = 50000.0                    # [Pa] level of the lifted indices
 _Z_CAPE_3KM = 3000.0                    # [m above ground]
@@ -96,10 +116,22 @@ _pow = jnp.power
 
 
 class IconCapeParcelConfig(NamedTuple):
-    """What ICON's callers set (defaults: ``mo_nwp_diagnosis.f90:1719, 1895``)."""
+    """What ICON's callers set (defaults: ``mo_nwp_diagnosis.f90:1719, 1895``), and the widths of the smooth form."""
     itype_satpres: int = 1       # saturation coefficients: 1 = DWD, 2 = IFS
     z_limit_m: float = 3000.0    # highest start level of icon_cape_cin_mu, above ground
     wbl_C: float = 1.3           # wet-bulb temperature at the snowfall limit
+    # --- RULE 5 smoothing widths, 0 = ICON's hard switch ---
+    temperature_width_K: float = 0.1     # buoyancy > 0, theta_e increase, wet bulb >= wbl_C, limits of temperatures: C1 over this many K
+    comparison_rel_width: float = 0.01   # saturation, capping inversion, larger CAPE, nearer level, cloud cover: C1 step over width*(|a|+|b|)
+    pressure_rel_width: float = 0.01     # 50, 25, 300 hPa above the surface, 850 and 500 hPa: C1 step over width*(that pressure)
+    limiter_rel_width: float = 0.01      # e <= p and the humidity floors of the wet-bulb formula: C1 band width*(|a|+|b|)
+    presence_width: float = 1.0e-9       # humidity of the dew point: C1 step over this many kg/kg above 1e-16
+    newton_rel_width: float = 10.0       # stop of the moist-adiabat iteration at 0.03 K: C1 step over width*0.03 K below it
+
+
+CAPE_PARCEL_WIDTH_FIELDS = ("temperature_width_K", "comparison_rel_width", "pressure_rel_width", "limiter_rel_width",
+                            "presence_width", "newton_rel_width")
+ICON_CAPE_PARCEL_HARD_LIMIT = dict.fromkeys(CAPE_PARCEL_WIDTH_FIELDS, 0.0)   # config._replace(**this): ICON
 
 
 class ParcelAscent(NamedTuple):
@@ -107,13 +139,16 @@ class ParcelAscent(NamedTuple):
     cape: jax.Array          # [J/kg]
     cape_3km: jax.Array      # [J/kg] up to the level nearest to 3000 m above ground
     cin: jax.Array           # [J/kg] positive; ICON_MISSING without an LFC or CAPE
-    k_lcl: jax.Array         # level where the parcel is first saturated, -1 = none
-    k_lfc: jax.Array         # level of free convection, -1 = none
+    k_lcl: jax.Array         # level where the parcel is first saturated, -1 = none; no derivative
+    k_lfc: jax.Array         # level of free convection, -1 = none; no derivative
     lifted_index: jax.Array  # [K] environment minus parcel at 500 hPa; ICON_MISSING if 500 hPa is not crossed
+    z_lcl: jax.Array         # [m above ground] ICON_MISSING = none
+    z_lfc: jax.Array         # [m above ground] ICON_MISSING = none
 
 
 class _Parcel(NamedTuple):
-    """What the ascent carries from one level to the next."""
+    """What the ascent carries from one level to the next.  The three gates are bool in the hard form, weights 0..1 in the
+    smooth one."""
     tp: jax.Array            # parcel temperature
     qvp: jax.Array           # parcel specific humidity
     thp: jax.Array           # theta_e held constant above the LCL
@@ -122,26 +157,83 @@ class _Parcel(NamedTuple):
     cape_3km: jax.Array
     cin: jax.Array           # negative
     cin_help: jax.Array      # the part of cin above the LFC
-    lcl: jax.Array
+    lcl: jax.Array           # level index, -1 = none
     lfc: jax.Array
-    second_lfc: jax.Array    # an LFC above a capping inversion was found: the search is over
+    z_lcl: jax.Array         # height above ground
+    z_lfc: jax.Array
+    moist: jax.Array         # gate: the parcel is saturated
+    free: jax.Array          # gate: an LFC was found
+    second_lfc: jax.Array    # gate: an LFC above a capping inversion was found, the search is over
     lifted_index: jax.Array
 
 
-# ------------------------------------------------------------------------------------------ levels and columns
+# ------------------------------------------------------------------------------------------ gates, levels, columns
+def _switches(config) -> Switches:
+    widths = {k: getattr(config, k) for k in CAPE_PARCEL_WIDTH_FIELDS}
+    for k, v in widths.items():
+        validate_smoothing_width(f"IconCapeParcelConfig.{k}", v)
+    return Switches(widths)
+
+
+def _plus(gate, new):
+    """The gate after ``new``, which is 0 where the gate is already open."""
+    if is_bool(gate):
+        return gate | new
+    total = gate + as_weight(new, gate.dtype)
+    return jnp.where(total > 1.0, 1.0, total)
+
+
+def _share(new, total):
+    """``new / total``, 0 where the total is 0: the weight of the newest value in a mean over all found so far, 1 for the
+    first one (which therefore replaces a missing value instead of being mixed with it)."""
+    if is_bool(total):
+        return new
+    ok = total > 0.0
+    return jnp.where(ok, stable_div(as_weight(new, total.dtype), jnp.where(ok, total, 1.0)), 0.0)
+
+
+def _at_least(x, limit, hard, width, unit=1.0):
+    """MAX of a temperature ``x`` (over ``unit``) and a limit: ``hard`` (ICON's operand order) at width 0, else C1 over the
+    first ``width`` K above the limit and exact elsewhere."""
+    return hard if width == 0 else max_c1(x, limit, unit / width)
+
+
 def _check_level(name, k, nlev):
     if not 0 <= k < nlev:
         raise ValueError(f"{name} must be a level index 0..{nlev - 1}, got {k}")
 
 
+# A level is an integer (-1 = not found) in the hard form.  In the smooth form it is an array of weights over the levels
+# which sum to 1 (all 0 = not found): exactly one level outside the bands, so the two forms agree there.
+def _is_weights(k):
+    return jnp.issubdtype(jnp.asarray(k).dtype, jnp.floating)
+
+
 def _at(x, k):
-    """``x(k)`` on the trailing level axis."""
+    """``x(k)`` on the trailing level axis, the weighted mean for weights."""
+    if _is_weights(k):
+        return jnp.sum(jnp.where(k > 0.0, x, 0.0) * k, axis=-1)
     return jnp.take_along_axis(x, k[..., None], axis=-1)[..., 0]
 
 
-def _first(hit, default):
-    """The first level from the top where ``hit`` holds, ``default`` if there is none."""
-    return jnp.where(jnp.any(hit, axis=-1), jnp.argmax(hit, axis=-1), default)
+def _not_found(k):
+    return ~jnp.any(k > 0.0, axis=-1) if _is_weights(k) else k < 0
+
+
+def _search(test):
+    """For tests that are weights: the weight that each level is the first from the top to pass, and that none does."""
+    none = jnp.cumprod(1.0 - test, axis=-1)
+    return test * jnp.concatenate([jnp.ones_like(none[..., :1]), none[..., :-1]], axis=-1), none[..., -1]
+
+
+def _first(test, default):
+    """The first level from the top where ``test`` holds, ``default`` if there is none."""
+    if is_bool(test):
+        return jnp.where(jnp.any(test, axis=-1), jnp.argmax(test, axis=-1), default)
+    found, none = _search(test)
+    if default < 0:
+        return _share(found, jnp.sum(found, axis=-1, keepdims=True))
+    return found.at[..., default].add(none)
 
 
 def _level_sum(x, reverse=False):
@@ -150,23 +242,40 @@ def _level_sum(x, reverse=False):
     return jax.lax.scan(lambda total, layer: (total + layer, None), jnp.zeros_like(x[0]), x, reverse=reverse)[0]
 
 
+def _sum_below(x):
+    """``x`` summed over the level itself and all levels below it."""
+    return jnp.cumsum(x[..., ::-1], axis=-1)[..., ::-1]
+
+
 def _above(x):
     """``x(k-1)``; the top level, which has none above it, gets its own."""
     return jnp.concatenate([x[..., :1], x[..., :-1]], axis=-1)
+
+
+def _below(x):
+    """``x(k+1)``; 0 for the lowest level, which has none below it."""
+    return jnp.concatenate([x[..., 1:], jnp.zeros_like(x[..., :1])], axis=-1)
 
 
 def _full_heights(hhl):
     return 0.5 * (hhl[..., :-1] + hhl[..., 1:])
 
 
-def _nearest_level(x, target, kmoist):
+def _nearest_level(x, target, kmoist, sw=None):
     """The level where ``x``, which increases downward, is nearest to ``target``; the lower one of two at the same
     distance; -1 if ``target`` is not bracketed.  ICON looks at the pairs of neighbours from ``kmoist`` down except
-    the lowest pair, and the highest bracketing pair wins (:3253-3294, :3715-3728)."""
+    the lowest pair, and the highest bracketing pair wins (:3253-3294, :3715-3728).  ``sw``: for an ``x`` that is
+    model state; the smooth form blends the two levels of the pair near its middle."""
     k, above = jnp.arange(x.shape[-1]), _above(x)
     hit = (x >= target) & (above <= target) & (k > kmoist) & (k < x.shape[-1] - 1)
-    nearest = jnp.where(jnp.abs(x - target) <= jnp.abs(above - target), k, k - 1)
-    return jnp.where(jnp.any(hit, axis=-1), _at(nearest, _first(hit, 0)), -1)
+    lower_nearer = jnp.abs(x - target) <= jnp.abs(above - target)
+    if sw is None or sw.w["comparison_rel_width"] == 0:
+        nearest = jnp.where(lower_nearer, k, k - 1)
+        return jnp.where(jnp.any(hit, axis=-1), _at(nearest, _first(hit, 0)), -1)
+    lower = sw.le("comparison_rel_width", lower_nearer, jnp.abs(x - target) - jnp.abs(above - target),
+                  jnp.abs(x - target) + jnp.abs(above - target))
+    pair = k == _first(hit, -1)[..., None]
+    return jnp.where(pair, lower, 0.0) + _below(jnp.where(pair, 1.0 - lower, 0.0))
 
 
 # ------------------------------------------------------------------------------------------ thermodynamic functions
@@ -183,9 +292,10 @@ def icon_esat_water(t, config: IconCapeParcelConfig = IconCapeParcelConfig()):
     return jnp.where(warm, tetens_vapor_pressure(_exp, _C1ES, c3, c4, _TMELT, jnp.where(warm, t, _TMELT)), 0.0)
 
 
-def icon_fqvs(e, p):
+def icon_fqvs(e, p, config: IconCapeParcelConfig = IconCapeParcelConfig()):
     """Specific humidity at vapour pressure ``e``, which is limited to the pressure ``p``."""
-    e = fmin_gf10(e, p)
+    width = _switches(config).w["limiter_rel_width"]
+    e = fmin_gf10(e, p) if width == 0 else min_rel(e, p, width)
     return _RDV * e / (p - _O_M_RDV * e)
 
 
@@ -199,7 +309,8 @@ def icon_dewpoint_water(q, p, config: IconCapeParcelConfig = IconCapeParcelConfi
     c3, c4 = _satpres(config)
     moist = q > _DEWPOINT_Q_MIN
     z = _log(p / (_RDV / jnp.where(moist, q, 1.0) + _O_M_RDV) / _C1ES)
-    return jnp.where(moist, (z * c4 - c3 * _TMELT) / (z - c3), c4)
+    present = _switches(config).gt("presence_width", moist, q - _DEWPOINT_Q_MIN, 1.0)
+    return if_(present, (z * c4 - c3 * _TMELT) / (z - c3), c4)
 
 
 def _virtual_temperature(t, q):
@@ -212,16 +323,24 @@ def _moist_adiabat(guess, thp, p, moist, config):
     """Temperature at which saturated air at ``p`` has the equivalent potential temperature ``thp``, and the number
     of updates.  ICON's iteration (:3835-3869): the slope is the difference over 1 K, the residual tested is
     the one BEFORE the update, and the updated value is kept."""
+    sw, running = _switches(config), nonzero(moist)
+    if sw.diff:
+        guess = jnp.where(running, guess, _T_IDLE)           # finite derivatives on the levels that do not use the result
+    if sw.w["newton_rel_width"] > 0:
+        running = as_weight(running, guess.dtype)
+
     def theta_e(t):
-        return icon_fthetae(t, p, icon_fqvs(icon_esat_water(t, config), p))
+        return icon_fthetae(t, p, icon_fqvs(icon_esat_water(t, config), p, config))
 
     def update(_, state):
         t, running, count = state
         here = theta_e(t)
         new = t + (here - thp) / (theta_e(t - 1.0) - here)
-        return jnp.where(running, new, t), running & ~(jnp.abs(here - thp) < _NEWTON_EPS), count + running
+        residual = jnp.abs(here - thp)
+        stop = sw.gt("newton_rel_width", residual < _NEWTON_EPS, _NEWTON_EPS - residual, _NEWTON_EPS)
+        return if_(running, new, t), and_(running, not_(stop)), count + nonzero(running)
 
-    t, _, count = jax.lax.fori_loop(0, _NEWTON_MAX, update, (guess, moist, jnp.zeros(moist.shape, dtype=int)))
+    t, _, count = jax.lax.fori_loop(0, _NEWTON_MAX, update, (guess, running, jnp.zeros(moist.shape, dtype=int)))
     return t, count
 
 
@@ -230,73 +349,105 @@ def _ascent(te, qve, prs, hhl, kstart, qvp_start, te_start, kmoist, config, acti
     Newton updates (level axis first, starting with ``kmoist``)."""
     nlev = te.shape[-1]
     _check_level("kmoist", kmoist, nlev)
-    kstart = jnp.broadcast_to(jnp.asarray(kstart), te.shape[:-1])
+    sw, warm_width = _switches(config), config.temperature_width_K
+    if _is_weights(kstart):                                  # a level is visited if the start is there or below
+        at_start, visited = kstart, _sum_below(kstart)
+        higher = _below(visited)
+    else:
+        kstart = jnp.broadcast_to(jnp.asarray(kstart), te.shape[:-1])
+        at_start, visited, higher = (test(jnp.arange(nlev), kstart[..., None])
+                                     for test in (jnp.equal, jnp.less_equal, jnp.less))
+    visited = jnp.where(jnp.asarray(active)[..., None], visited, jnp.zeros_like(visited))
     tp_start = te_start * _pow(_P0 / _at(prs, kstart), _KAPPA)
-    k_3km = _nearest_level(-(_full_heights(hhl) - hhl[..., -1:]), -_Z_CAPE_3KM, kmoist)
+    height = _full_heights(hhl) - hhl[..., -1:]
+    k_3km = _nearest_level(-height, -_Z_CAPE_3KM, kmoist)
+
+    # the level where the parcel reaches 500 hPa; the lowest level never is (_below gives 0 there)
+    at_500 = (prs <= _P_SI_STOP) & (_below(prs) > _P_SI_STOP)
+    if config.pressure_rel_width > 0:
+        reached = sw.le("pressure_rel_width", prs <= _P_SI_STOP, prs - _P_SI_STOP, _P_SI_STOP)
+        at_500 = _search(reached[..., ::-1])[0][..., ::-1].at[..., -1].set(0.0)
+    at_500 = and_(visited, at_500)
+    at_500 = _share(at_500, at_500 if is_bool(at_500) else _sum_below(at_500))
 
     def step(c, level):
-        k, t_env, q_env, p, p_below, dz = level
-        visited = active & (k <= kstart)
+        k, here, start, is_higher, crossed, t_env, q_env, p, dz, z = level
 
         # dry ascent until the parcel is saturated
-        dry = c.lcl < 0
-        tp = jnp.where(dry, tp_start * _pow(p / _P0, _KAPPA), c.tp)
-        qvp = jnp.where(dry, qvp_start, c.qvp)
-        saturated = dry & (qvp >= icon_fqvs(icon_esat_water(tp, config), p))
-        lcl = jnp.where(saturated, k, c.lcl)
-        thp = jnp.where(saturated, icon_fthetae(tp, p, qvp), c.thp)
+        t_dry = tp_start * _pow(p / _P0, _KAPPA)
+        q_sat = icon_fqvs(icon_esat_water(t_dry, config), p, config)
+        saturated = sw.le("comparison_rel_width", qvp_start >= q_sat, q_sat - qvp_start,
+                          jnp.abs(q_sat) + jnp.abs(qvp_start))
+        new_lcl = and_(here, not_(c.moist), saturated)
+        moist = _plus(c.moist, new_lcl)
+        lcl_share = _share(new_lcl, moist)
+        thp = if_(lcl_share, icon_fthetae(t_dry, p, qvp_start), c.thp)
 
         # moist ascent, on the LCL level too; first guess: the temperature so far, on the start level the environment's
-        moist = visited & (lcl >= 0)
-        t_moist, count = _moist_adiabat(jnp.where(k == kstart, t_env, tp), thp, p, moist, config)
-        tp = jnp.where(moist, t_moist, tp)
-        qvp = jnp.where(moist, icon_fqvs(icon_esat_water(tp, config), p), qvp)
+        guess = if_(start, t_env, if_(c.moist, c.tp, t_dry))
+        t_moist, count = _moist_adiabat(guess, thp, p, moist, config)
+        tp = if_(moist, t_moist, t_dry)
+        qvp = if_(moist, icon_fqvs(icon_esat_water(t_moist, config), p, config), qvp_start)
 
         tv_env = _virtual_temperature(t_env, q_env)
         buo = _virtual_temperature(tp, qvp) - tv_env
 
+        def work(excess):
+            return excess / tv_env * _GRAV * dz
+
         # LFC: buoyancy turns positive.  With CAPE below it, only if _CC_COMP times the CIN in between exceeds that CAPE
         # (a capping inversion); then everything restarts here and the search ends
-        crossing = (buo > 0.0) & (c.buo <= 0.0) & ~c.second_lfc
-        restart = crossing & (c.cape > 0.0) & (_CC_COMP * jnp.abs(c.cin_help) > c.cape)
-        found = restart | (crossing & ~(c.cape > 0.0))
-        lfc = jnp.where(found, k, c.lfc)
-        cape = jnp.where(restart, 0.0, c.cape)
-        cape_3km = jnp.where(restart, 0.0, c.cape_3km)
-        cin_help = jnp.where(found, 0.0, c.cin_help)
+        if warm_width > 0:
+            buo = jnp.where(jnp.isnan(buo), 0.0, buo)        # fails every test in ICON
+        inversion = sw.cgt(_CC_COMP * jnp.abs(c.cin_help) > c.cape, _CC_COMP * jnp.abs(c.cin_help), c.cape)
+        positive = and_(here, sw.gt("temperature_width_K", buo > 0.0, buo, 1.0))
+        crossing = and_(positive, sw.le("temperature_width_K", c.buo <= 0.0, c.buo, 1.0), not_(c.second_lfc))
+        if warm_width == 0:
+            first, restart = and_(crossing, ~(c.cape > 0.0)), and_(crossing, c.cape > 0.0, inversion)
+        else:                                                # what a partly buoyant level below left over is found here
+            first, restart = and_(positive, not_(c.free)), and_(crossing, c.free, inversion)
+        free = _plus(c.free, first)
+        found = _share(_plus(first, restart), free)          # weight of an LFC here among all found so far
+        lfc = jnp.where(nonzero(found), k, c.lfc)
 
-        work = buo / tv_env * _GRAV * dz
-        up = (buo >= 0.0) & (k <= lfc)
-        down = (buo < 0.0) & (k < kstart)
-        at_500 = (p <= _P_SI_STOP) & (p_below > _P_SI_STOP)
+        if warm_width == 0:
+            gain = jnp.where((buo >= 0.0) & (k <= lfc), work(buo), 0.0)
+            loss = jnp.where(buo < 0.0, work(buo), 0.0)
+        else:
+            gain = work(positive_part_c1(buo, 1.0 / warm_width))
+            loss = -work(positive_part_c1(-buo, 1.0 / warm_width))
+        gain, loss = if_(here, gain, 0.0), if_(is_higher, loss, 0.0)
         new = _Parcel(
             tp=tp, qvp=qvp, thp=thp, buo=buo,
-            cape=jnp.where(up, cape + work, cape),
-            cape_3km=jnp.where(up & (k_3km >= 0) & (k >= k_3km), cape_3km + work, cape_3km),
-            cin=jnp.where(down, c.cin + work, c.cin),
-            cin_help=jnp.where(down, cin_help + work, cin_help),
-            lcl=lcl, lfc=lfc, second_lfc=c.second_lfc | restart,
-            lifted_index=jnp.where(at_500, t_env - tp, c.lifted_index))
-        new = jax.tree.map(lambda a, b: jnp.where(visited, a, b), new, c)
-        return new, (new, visited, count)
+            cape=if_(restart, 0.0, c.cape) + gain,
+            cape_3km=if_(restart, 0.0, c.cape_3km) + jnp.where((k_3km >= 0) & (k >= k_3km), gain, 0.0),
+            cin=c.cin + loss,
+            cin_help=if_(found, 0.0, c.cin_help) + loss,
+            lcl=jnp.where(nonzero(new_lcl), k, c.lcl), lfc=lfc,
+            z_lcl=if_(lcl_share, z, c.z_lcl), z_lfc=if_(found, z, c.z_lfc),
+            moist=moist, free=free, second_lfc=_plus(c.second_lfc, restart),
+            lifted_index=if_(crossed, t_env - tp, c.lifted_index))
+        new = jax.tree.map(lambda a, b: jnp.where(nonzero(here), a, b), new, c)
+        return new, (new, nonzero(here), count)
 
-    p_below = jnp.concatenate([prs[..., 1:], jnp.zeros_like(prs[..., :1])], axis=-1)   # 0: the lowest level has none
-    fields = (te, qve, prs, p_below, hhl[..., :-1] - hhl[..., 1:])
+    fields = (visited, at_start, higher, at_500, te, qve, prs, hhl[..., :-1] - hhl[..., 1:], height)
     levels = (jnp.arange(kmoist, nlev), *(jnp.moveaxis(x[..., kmoist:], -1, 0) for x in fields))
     zero = jnp.zeros_like(te[..., 0])
     none = jnp.full(zero.shape, -1)
+    closed = none >= 0 if is_bool(visited) and not sw.diff else zero
     start = _Parcel(tp=zero, qvp=zero, thp=zero, buo=zero, cape=zero, cape_3km=zero, cin=zero, cin_help=zero,
-                    lcl=none, lfc=none, second_lfc=none >= 0, lifted_index=zero + ICON_MISSING)
-    c, profile = jax.lax.scan(step, start, levels, reverse=True)
+                    lcl=none, lfc=none, z_lcl=zero + ICON_MISSING, z_lfc=zero + ICON_MISSING,
+                    moist=closed, free=closed, second_lfc=closed, lifted_index=zero + ICON_MISSING)
+    c, profile = jax.lax.scan(jax.checkpoint(step), start, levels, reverse=True)
     cin = jnp.where((c.lfc < 0) | (jnp.abs(c.cape) < _CAPE_MIN), ICON_MISSING, jnp.abs(c.cin - c.cin_help))
-    return ParcelAscent(c.cape, c.cape_3km, cin, c.lcl, c.lfc, c.lifted_index), profile
+    return ParcelAscent(c.cape, c.cape_3km, cin, c.lcl, c.lfc, c.lifted_index, c.z_lcl, c.z_lfc), profile
 
 
 def icon_parcel_ascent(te, qve, prs, hhl, kstart, qvp_start, te_start, kmoist: int,
                        config: IconCapeParcelConfig = IconCapeParcelConfig()) -> ParcelAscent:
     """Lift a parcel of temperature ``te_start`` and humidity ``qvp_start`` from level ``kstart``: dry adiabatic to
     the first level where it is saturated, then at constant equivalent potential temperature without condensate.
-    ``te, qve, prs`` are the environment [K, kg/kg, Pa]."""
+    ``te, qve, prs`` are the environment [K, kg/kg, Pa].  ``kstart`` is an integer, or weights over the levels that sum to 1."""
     return _ascent(te, qve, prs, hhl, kstart, qvp_start, te_start, kmoist, config)[0]
 
 
@@ -306,24 +457,24 @@ def icon_cape_cin_ml(te, qve, prs, hhl, kmoist: int, config: IconCapeParcelConfi
     the highest level in the lowest 25 hPa."""
     nlev = te.shape[-1]
     _check_level("kmoist", kmoist, nlev)
-    used = jnp.arange(nlev) >= kmoist
+    sw, used = _switches(config), jnp.arange(nlev) >= kmoist
     p_low = prs[..., -1:]
-    layer = (prs > p_low - _ML_DEPTH) & used
-    kstart = _first((prs > p_low - 0.5 * _ML_DEPTH) & used, nlev - 1)
-    count = nlev - _first(layer, nlev)
+
+    def closer(hard, depth):                                 # to the lowest level than depth
+        return and_(used, sw.gt("pressure_rel_width", hard, prs - (p_low - depth), depth))
+
+    layer = closer(prs > p_low - _ML_DEPTH, _ML_DEPTH)
+    kstart = _first(closer(prs > p_low - 0.5 * _ML_DEPTH, 0.5 * _ML_DEPTH), nlev - 1)
+    count = nlev - _first(layer, nlev) if is_bool(layer) else jnp.sum(layer, axis=-1)
 
     def mean(x):
-        return _level_sum(jnp.where(layer, x, 0.0), reverse=True) / jnp.maximum(count, 1)
+        return _level_sum(if_(layer, x, 0.0), reverse=True) / jnp.where(count > 0, count, 1)
 
     # no level in the layer (a NaN pressure): the lowest level (:2812-2814)
     t_mean = mean(te * _pow(_P0 / prs, _KAPPA)) * _pow(_at(prs, kstart) / _P0, _KAPPA)
     a = icon_parcel_ascent(te, qve, prs, hhl, kstart, jnp.where(count > 0, mean(qve), qve[..., -1]),
                            jnp.where(count > 0, t_mean, te[..., -1]), kmoist, config)
-
-    def height(k):
-        return jnp.where(k < 0, ICON_MISSING, _at(_full_heights(hhl), k) - hhl[..., -1])
-
-    return a.cape, a.cin, a.cape_3km, height(a.k_lcl), height(a.k_lfc)
+    return a.cape, a.cin, a.cape_3km, a.z_lcl, a.z_lfc
 
 
 def icon_cape_cin_mu(te, qve, prs, hhl, kmoist: int, config: IconCapeParcelConfig = IconCapeParcelConfig()):
@@ -331,13 +482,22 @@ def icon_cape_cin_mu(te, qve, prs, hhl, kmoist: int, config: IconCapeParcelConfi
     theta_e exceeds that of the level above it (``kmoist`` if there is none)."""
     nlev = te.shape[-1]
     _check_level("kmoist", kmoist, nlev)
-    t_dew = fmax_gf10(_LCL_T_DEW_MIN, icon_dewpoint_water(qve, prs, config))
-    t_lcl = _LCL_T_OFFSET + 1.0 / (1.0 / (t_dew - _LCL_T_OFFSET) + _log(fmax_gf10(te / t_dew, 1.0)) / _LCL_LOG_SCALE)
+    sw, width = _switches(config), config.temperature_width_K
+    t_dew = icon_dewpoint_water(qve, prs, config)
+    t_dew = _at_least(t_dew, _LCL_T_DEW_MIN, fmax_gf10(_LCL_T_DEW_MIN, t_dew), width)
+    ratio = te / t_dew
+    ratio = _at_least(ratio, 1.0, fmax_gf10(ratio, 1.0), width, unit=t_dew)
+    t_lcl = _LCL_T_OFFSET + 1.0 / (1.0 / (t_dew - _LCL_T_OFFSET) + _log(ratio) / _LCL_LOG_SCALE)
     p_lcl = prs * _pow(t_lcl / te, 1.0 / _KAPPA)
     low = _full_heights(hhl) - hhl[..., -1:] <= config.z_limit_m
     theta_e = jnp.where(low, icon_fthetae(t_lcl, p_lcl, qve), -jnp.inf)       # ICON: -HUGE
-    increase = (theta_e > _above(theta_e)) & (jnp.arange(nlev) > kmoist)
-    kstart = nlev - 1 - _first(increase[..., ::-1], nlev - 1 - kmoist)
+    increase = theta_e > _above(theta_e)
+    if width > 0:                                            # the highest level below the limit has nothing to be compared with
+        pair = low & _above(low)
+        excess = jnp.where(pair, theta_e - _above(theta_e), 0.0)
+        increase = jnp.where(pair, sw.gt("temperature_width_K", increase, excess, 1.0), as_weight(increase, te.dtype))
+    from_below = _first(and_(increase, jnp.arange(nlev) > kmoist)[..., ::-1], nlev - 1 - kmoist)
+    kstart = from_below[..., ::-1] if _is_weights(from_below) else nlev - 1 - from_below
     a = icon_parcel_ascent(te, qve, prs, hhl, kstart, _at(qve, kstart), _at(te, kstart), kmoist, config)
     return a.cape, a.cin
 
@@ -346,15 +506,27 @@ def icon_cape_cin_mu_cosmo(te, qve, prs, hhl, kmoist: int, config: IconCapeParce
     """``cape_mu, cin_mu`` [J/kg] of the parcel with the largest CAPE among one ascent from every level less than
     300 hPa above the lowest one; the highest start level wins a tie."""
     _check_level("kmoist", kmoist, te.shape[-1])
+    sw = _switches(config)
     te, qve, prs = map(jnp.asarray, (te, qve, prs))     # indexed by a traced level
 
     def lift(k):
-        near = prs[..., k] > prs[..., -1] - _MU_DEPTH
-        return _ascent(te, qve, prs, hhl, k, qve[..., k], te[..., k], kmoist, config, active=near)[0]
+        limit = prs[..., -1] - _MU_DEPTH
+        near = sw.gt("pressure_rel_width", prs[..., k] > limit, prs[..., k] - limit, _MU_DEPTH)
+        a = _ascent(te, qve, prs, hhl, k, qve[..., k], te[..., k], kmoist, config, active=nonzero(near))[0]
+        return if_(near, a.cape, 0.0), a.cin
 
-    a = jax.vmap(lift)(jnp.arange(kmoist, te.shape[-1]))
-    best = jnp.argmax(a.cape, axis=0)[None]
-    return tuple(jnp.take_along_axis(x, best, axis=0)[0] for x in (a.cape, a.cin))
+    cape, cin = jax.vmap(lift)(jnp.arange(kmoist, te.shape[-1]))
+    if config.comparison_rel_width == 0:
+        best = jnp.argmax(cape, axis=0)[None]
+        return tuple(jnp.take_along_axis(x, best, axis=0)[0] for x in (cape, cin))
+
+    def larger(best, new):
+        w = sw.cgt(None, new[0], best[0])
+        both = (best[1] != ICON_MISSING) & (new[1] != ICON_MISSING)
+        return (if_(w, new[0], best[0]),
+                jnp.where(both, if_(w, new[1], best[1]), jnp.where(w > 0.0, new[1], best[1]))), None
+
+    return jax.lax.scan(larger, (jnp.zeros_like(cape[0]), jnp.full_like(cin[0], ICON_MISSING)), (cape, cin))[0]
 
 
 def icon_si_sli_swiss(te, qve, prs, hhl, u, v, kmoist: int, config: IconCapeParcelConfig = IconCapeParcelConfig()):
@@ -362,52 +534,64 @@ def icon_si_sli_swiss(te, qve, prs, hhl, u, v, kmoist: int, config: IconCapeParc
     lifted index (from the lowest level), and the two SWISS thunderstorm indices (Huntrieser et al. 1997)."""
     nlev = te.shape[-1]
     _check_level("kmoist", kmoist, nlev)
+    sw = _switches(config)
 
     def lifted_index(k):
         return icon_parcel_ascent(te, qve, prs, hhl, k, _at(qve, k), _at(te, k), kmoist, config).lifted_index
 
     lowest = jnp.full(te.shape[:-1], nlev - 1)
-    k_850 = _first((prs >= _P_SI_START) & (jnp.arange(nlev) >= kmoist), nlev - 1)
+    below_850 = sw.le("pressure_rel_width", prs >= _P_SI_START, _P_SI_START - prs, _P_SI_START)
+    k_850 = _first(and_(below_850, jnp.arange(nlev) >= kmoist), nlev - 1)
     si = jnp.where(prs[..., -1] < _P_SI_START, ICON_MISSING, lifted_index(k_850))
     sli = lifted_index(lowest)
 
     z = _full_heights(hhl)
-    k_600, k_650 = (_nearest_level(prs, p, kmoist) for p in (_P_SWISS00, _P_SWISS12))
+    k_600, k_650 = (_nearest_level(prs, p, kmoist, sw) for p in (_P_SWISS00, _P_SWISS12))
     k_3km, k_6km = (_nearest_level(-z, -height, kmoist) for height in (_Z_SWISS_LOW, _Z_SWISS_HIGH))
 
     def speed(k):
-        return jnp.sqrt(_at(u, k) * _at(u, k) + _at(v, k) * _at(v, k))
+        return sw.sqrt(_at(u, k) * _at(u, k) + _at(v, k) * _at(v, k))
+
+    e = prs * qve / (qve + _RDV * (1.0 - qve))
+    dry = e <= 0.0                                           # no dew point
+    x = _log(jnp.where(dry, 1.0, e) / _SW_ES0)
+    spread = te - (_SW_T0 * _SW_A - x * _SW_B) / (_SW_A - x)
+    spread = _at_least(spread, 0.0, fmax_gf10(spread, 0.0), config.temperature_width_K)
 
     def dew_point_depression(k):
-        """And where it is undefined (no humidity)."""
-        q = _at(qve, k)
-        e = _at(prs, k) * q / (q + _RDV * (1.0 - q))
-        x = _log(jnp.where(e <= 0.0, 1.0, e) / _SW_ES0)
-        return fmax_gf10(_at(te, k) - (_SW_T0 * _SW_A - x * _SW_B) / (_SW_A - x), 0.0), e <= 0.0
+        """And where it is missing."""
+        if _is_weights(k):
+            k = jnp.where(dry, 0.0, k)
+            k = _share(k, jnp.sum(k, axis=-1, keepdims=True))
+            return _at(spread, k), _not_found(k)
+        return _at(spread, k), _not_found(k) | _at(dry, k)
 
-    spread, dry = dew_point_depression(k_600)
-    swiss00 = si + _SW00_SHEAR * (speed(k_6km) - speed(k_3km)) + _SW00_DEWP * spread
-    swiss00 = jnp.where((k_600 < 0) | (k_3km < 0) | (k_6km < 0) | (si < _SI_DEFINED) | dry, ICON_MISSING, swiss00)
-    spread, dry = dew_point_depression(k_650)
-    swiss12 = sli - _SW12_SHEAR * (speed(k_3km) - speed(lowest)) + _SW12_DEWP * spread
-    return si, sli, jnp.where((k_650 < 0) | (k_3km < 0) | dry, ICON_MISSING, swiss12), swiss00
+    depression, missing = dew_point_depression(k_600)
+    swiss00 = si + _SW00_SHEAR * (speed(k_6km) - speed(k_3km)) + _SW00_DEWP * depression
+    swiss00 = jnp.where(missing | (k_3km < 0) | (k_6km < 0) | (si < _SI_DEFINED), ICON_MISSING, swiss00)
+    depression, missing = dew_point_depression(k_650)
+    swiss12 = sli - _SW12_SHEAR * (speed(k_3km) - speed(lowest)) + _SW12_DEWP * depression
+    return si, sli, jnp.where(missing | (k_3km < 0), ICON_MISSING, swiss12), swiss00
 
 
 # ------------------------------------------------------------------------------------------ other column diagnostics
-def icon_cloud_top(clc, h, kmoist: int):
+def icon_cloud_top(clc, h, kmoist: int, config: IconCapeParcelConfig = IconCapeParcelConfig()):
     """Height ``h`` of the highest level, from ``kmoist`` down, with a cloud cover above 0.5; ICON_MISSING without one."""
     nlev = clc.shape[-1]
     _check_level("kmoist", kmoist, nlev)
-    k = _first((clc > _CLC_TOP) & (jnp.arange(nlev) >= kmoist), -1)
-    return jnp.where(k < 0, ICON_MISSING, _at(h, k))
+    cloudy = _switches(config).cgt(clc > _CLC_TOP, clc, _CLC_TOP)
+    k = _first(and_(cloudy, jnp.arange(nlev) >= kmoist), -1)
+    return jnp.where(_not_found(k), ICON_MISSING, _at(h, k))
 
 
-def _wet_bulb_C(t, p, q):
+def _wet_bulb_C(t, p, q, config):
     """Wet-bulb temperature after Egger and Joss [deg C] (:254-267).  The operands of the three MAX stand as gfortran
     compiled them, not as ICON writes them (RULES.md C11)."""
+    width = config.limiter_rel_width
+    fmax = fmax_gf10 if width == 0 else lambda a, b: max_rel(a, b, width)
     p_hpa = p / _HPA
-    e = fmax_gf10(_WB_FLOOR, q) * p_hpa / (_ZE + _ZF * fmax_gf10(q, _WB_FLOOR))
-    x = _log10(fmax_gf10(_WB_FLOOR, e)) - _ZA
+    e = fmax(_WB_FLOOR, q) * p_hpa / (_ZE + _ZF * fmax(q, _WB_FLOOR))
+    x = _log10(fmax(_WB_FLOOR, e)) - _ZA
     t_dew = (_ZD * x - _ZC) / (x - _ZB)
     tl, tp = (t - _TMELT) * _DECI, (t_dew - _TMELT) * _DECI      # tenths of a degree
     zt = tp + _ZG * (tl - tp) * (_ZH - tp / _ZI)
@@ -418,14 +602,20 @@ def icon_snowfall_limit(temp, pres, qv, hhl, hhl_ref, config: IconCapeParcelConf
     """Height above sea level [m] where the wet-bulb temperature reaches ``wbl_C``, interpolated upward from the first
     level that is as warm; ICON_MISSING_SNOWLMT without one.  ``hhl_ref`` ``(nlev + 1)`` are the half levels over sea
     level: the search starts one level below the first of them under 8000 m (on the third level if there is none)."""
-    wet = _wet_bulb_C(temp, pres, qv)
-    top = _first(jnp.asarray(hhl_ref) < _Z_SNOW_TOP, 1)
-    k = _first((wet >= config.wbl_C) & (jnp.arange(wet.shape[-1]) > top), -1)
-    above = jnp.maximum(k - 1, 0)
+    sw, wbl, nlev = _switches(config), config.wbl_C, temp.shape[-1]
+    hhl_ref = jnp.asarray(hhl_ref)
+    if hhl_ref.shape != (nlev + 1,):
+        raise ValueError(f"hhl_ref must have the shape ({nlev + 1},), got {hhl_ref.shape}")
+    wet = _wet_bulb_C(temp, pres, qv, config)
+    top = _first(hhl_ref < _Z_SNOW_TOP, 1)
+    warm = sw.le("temperature_width_K", wet >= wbl, wbl - wet, 1.0)
+    k = _first(and_(warm, jnp.arange(nlev) > top), -1)
     z = _full_heights(hhl)
-    z_low, wet_low = _at(z, k), _at(wet, k)
-    limit = z_low + (_at(z, above) - z_low) * ((config.wbl_C - wet_low) / (_at(wet, above) - wet_low))
-    return jnp.where(k < 0, ICON_MISSING_SNOWLMT, limit)
+    colder = _above(wet) - wet
+    if config.temperature_width_K > 0:       # a level that is not yet as warm gives its own height
+        wet, colder = max_c1(wet, wbl, 1.0 / config.temperature_width_K), jnp.where(colder == 0.0, 1.0, colder)
+    limit = z + (_above(z) - z) * ((wbl - wet) / colder)
+    return jnp.where(_not_found(k), ICON_MISSING_SNOWLMT, _at(limit, k))
 
 
 def icon_vertical_integral(hhl, f, zlow: float, zup: float, above_ground: bool, mean: bool = False,
