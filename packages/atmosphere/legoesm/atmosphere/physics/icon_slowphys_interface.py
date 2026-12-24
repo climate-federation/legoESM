@@ -38,8 +38,9 @@ non-orographic drag (gw :255-277) are ``top_layer_factor`` and ``tendency_cap_m_
 same fixtures.
 
 KNOWN DIFFERENCES
-  1. SMOOTH DEFAULT.  Each branch on model state is a C1 function that equals ICON's hard
-     form outside a narrow band; the width field that recovers ICON at 0 is named first.
+  1. SMOOTH DEFAULT.  Each branch on model state is a smooth function that equals ICON's hard
+     form outside a narrow band and has a continuous slope wherever that band has a width; the
+     width field that recovers ICON at 0 is named first.
      In brackets the largest recorded gap at the default width, |smooth - ICON| over the
      fixture's largest value of that output, on columns placed inside the band
      (tests/atmosphere/icon_slowphys_interface_smooth_gaps.json has every column):
@@ -62,7 +63,18 @@ KNOWN DIFFERENCES
      Kept in the smooth form: ``ddt_qc + ddt_qi``, rain + snow, ``|tendency| <= ssolim``,
      ``qv_tot >= 0.1 qv``, and a running maximum that never decreases nor passes the true one.
      Broken: inside the band of the two clips the diagnosed total water is short by up to
-     0.3 % of that phase's condensate (ICON's own clip adds water there instead).
+     0.3 % of that phase's condensate (ICON's own clip adds water there instead).  Between 0.99
+     and 1.01 zcldlim of condensate the smooth floor lies up to 0.25 % above the condensate, so
+     a phase that is absent is charged a share of the vapour deficit, the clip refuses it, and
+     up to 2.5e-11 kg/kg of water appear (ICON's floor does that only below zcldlim, by more).
+     Slopes: a one-sided band starts with slope 0 and must reach ICON's value at its end, so
+     inside it the slope exceeds ICON's, up to 4/3 times (positive parts) and 1.69 times (the
+     ice-tendency gate, the running maxima); for 0 < ddt_qi < 1e-12 and wfac > 0.59 the
+     returned ice tendency can fall while the input rises.
+     Zero operands: a relative band closes where both operands are exactly 0 (a running maximum
+     before any lightning, a phase absent from the cloud).  The value is ICON's; the function
+     has a corner there and the derivative is finite and one-sided: it follows the stored
+     maximum, and it is 0 for the absent phase while the vapour limiter acts (as in ICON's MAX).
   2. Not smoothed (votes C3, C10): ``ktype == 1`` and the level indices ``mtop_con``, ``k850``,
      ``k950`` are integers from the convection scheme and carry no gradient, so the gust still
      jumps when the scheme changes type; ``temp > 256.15 K`` separates two equal values.

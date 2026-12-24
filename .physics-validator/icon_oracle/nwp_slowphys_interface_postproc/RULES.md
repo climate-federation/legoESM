@@ -97,7 +97,8 @@ bitwise with the oracle on all 39 calls (jobs below). "Largest gap" is |smooth -
 the named output, from `tests/atmosphere/icon_slowphys_interface_smooth_gaps.json`, on the in-band oracle fixtures
 (`conv_post_band`, `cldcov_band`, `cldcov_band_eps`) unless another fixture is named. Every row has the three tests
 (hard limit, recorded gap, `check_grads` at the default) in `tests/atmosphere/test_icon_slowphys_interface_oracle.py`
-(`SITES`; the SSO cap and the three running maxima are separate entries there, 19 in all).
+(`SITES`; the SSO cap and the three running maxima are separate entries there, 19 in all). A fourth test scans the whole band of
+each site, both edges included, and finds no jump of value or slope at the default and the jump of the hard form.
 
 | site | ICON form | smooth form | width field | largest gap | invariant broken |
 |---|---|---|---|---|---|
@@ -114,9 +115,25 @@ the named output, from `tests/atmosphere/icon_slowphys_interface_smooth_gaps.jso
 | conv :798, :800, :809 | `MAX(stored, new)` | stored + `step_rel` x (new - stored) | `limiter_rel_width` | 5.0e-3 | none (never decreases, never above the true maximum) |
 | gw :200, :202 | `SIGN(MIN(ssolim, ABS(x)), x)` | `max_rel(min_rel(x, lim), -lim)` | `limiter_rel_width` | 2.5e-3 (`sso_synth_low`, `sso_synth_nest`); 7.1e-4 on the SSO bank | none (<= the limit) |
 | cldcov :553 | `qv_tot < 0.1 qv` | `max_rel(qv_tot, 0.1 qv)`; the condensate gives the difference | `limiter_rel_width` | 2.5e-3 of `qv_tot` | none (floor and total water kept) |
-| cldcov :554 | `MAX(zcldlim, qc_tot + qi_tot)` | `max_rel` | `limiter_rel_width` | 2.8e-6 of `qi_tot` | none |
+| cldcov :554 | `MAX(zcldlim, qc_tot + qi_tot)` | `max_rel` | `limiter_rel_width` | 2.8e-6 of `qi_tot` | total water: up to 2.5e-11 kg/kg created for condensate between 0.99 and 1.01 `zcldlim` (below) |
 | cldcov :555, :556 | `MAX(0, qc_tot + ...)`, `MAX(0, qi_tot + ...)` | `positive_part_rel`, scale = sum of the terms | `positive_part_rel_width` | 4.8e-4 | total water short by up to 0.3 % of that phase inside the band (vote C6; ICON's clip adds water when it binds) |
 | cldcov :561 | `qc_tot + qi_tot < zcldlim` | weight `step_rel(zcldlim - sum)`, blended with `if_` | `presence_width` | 0.97 of the cover (`cldcov_synth` column 8, one float below the threshold); at most 1e-8 kg/kg of condensate | none (water kept) |
+
+What the smooth form does not keep (codex, stage D round 1; each measured by a test):
+
+- Water. The smooth floor of cldcov :554 lies up to 0.25 % above the condensate for condensate between 0.99 and 1.01 `zcldlim`. A phase that
+  is absent is then charged a share of the vapour deficit, the clip at zero refuses it, and that water appears: at most
+  0.0025 x `zcldlim` = 2.5e-11 kg/kg. Example: qv = `qi_tot` = 1e-8, all else 0: 2.494e-12 kg/kg, ICON 0. ICON's own floor does the
+  same below `zcldlim`, by more (9.1e-10 kg/kg in `cldcov_synth`). `test_smooth_floor_of_the_ice_share_creates_a_little_water`, and an
+  upper bound in `test_invariants_of_the_default`.
+- Slopes inside a one-sided band. The form starts with slope 0 and meets ICON's value at the end of the band, so its slope must exceed
+  ICON's in between: up to 4/3 times for `positive_part_rel` (t(2 - t) x), 27/16 = 1.69 times for `step_rel(x) x` (the ice-tendency gate, the
+  running maxima). For 0 < `ddt_qi` < 1e-12 kg m-3 s-1 and `wfac` > 16/27 the returned ice tendency can fall while the input rises
+  (codex: slope 0 instead of ICON's 0.2 at `ddt_qi` = 5e-13, `wfac` = 0.8). No realistic fixture cell lies in that band (vote C2).
+- Both operands exactly 0. The relative bands of `max_rel`, `step_rel` and `positive_part_rel` close there; the value is ICON's, the
+  function keeps a corner and the derivative is finite and one-sided. Running maxima at stored = new = 0: derivative 1 for the stored
+  value, 0 for the new one (ICON's MAX at the tie: the reverse). Clip of an absent phase while the vapour limiter acts: 0, as ICON's
+  MAX. `test_zero_operands_have_a_finite_one_sided_derivative`. This is the behaviour of the shared helpers on main (vote U1).
 
 Not smoothed: `ktype == 1` and the indices `mtop_con`, `k850`, `k950` (integers without gradient, vote C10): the gust
 still jumps when the convection scheme changes type. The wind speed `SQRT(u**2 + v**2)` keeps its cone at zero wind; the
@@ -262,7 +279,7 @@ Not reached by any fixture, therefore neither "passing" nor banked:
   oracle (:353-361, which stops at level nlev and leaves the surface slot of the two flux profiles to
   cumastrn, and the ART / ComIn tracer resets :368-371, :516-519). The computing loops of the extracted spans
   run over `i_startidx..i_endidx`; a JAX kernel has no padding columns (vote R1).
-- Smooth default: the gaps and gradients are measured in fp64; in fp32 only dtype and finiteness are tested.
+- Smooth default: the gaps and gradients are measured in fp64; in fp32 only dtype and finiteness (of values and gradients) are tested.
 - The operand order of 14 of the 18 MIN / MAX sites: only a NaN distinguishes it, and no fixture feeds or
   produces one (rule S1).
 - `inwp_turb` values other than 0 and 1 (all of them take the same `CASE DEFAULT`).
@@ -349,7 +366,8 @@ Round 4, the smooth default (`voteE_*`, 2026-12-24; codex job 11932080), voted b
 | C13 | switches without a column in their band: new oracle fixtures (A), port only (B), "no gap" (C) | A | A | A | A |
 | C14 | gradient test per switch site (A) or per width field (B) | A | A | A | A |
 
-Codex on C8: repeated calls still converge upward to the true maximum (true; they never pass it). Codex on C11: a zero
+Codex on C8: repeated calls still converge upward to the true maximum (true up to rounding: an increment below one unit in the last
+place is lost, codex stage D round 1; they never pass it). Codex on C11: a zero
 derivative at calm wind alone does not make the speed C1 (true; stated above).
 
 Decisions named by the voters and taken over without a separate vote because they were forced by the method

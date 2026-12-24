@@ -9,7 +9,8 @@ RULE 5, per switch site (:data:`SITES`):
 * GAP: each width at its default (others 0) and all at default, per fixture, output array and column,
   against icon_slowphys_interface_smooth_gaps.json (rtol 1e-6, atol 1e-12, same non-zero columns).
 * GRADIENT: at the default, check_grads through the switch from a point inside its band; the
-  derivative is finite, non-zero and not the hard form's.
+  derivative is finite, non-zero and not the hard form's.  A scan across the whole band shows value
+  and slope without a jump, and the same scan finds the jump of the hard form.
 """
 from __future__ import annotations
 
@@ -114,10 +115,10 @@ SITES = {
         ("tot_cld", (3, 1, 2), 1e-10), ("qi_tot", (3, 1), 1e-10)),
     "cldcov :555 MAX(0, qc)": (
         _POS, "cldcov_band",
-        ("tracer", (3, 1, 0), 1e-7), ("qc_tot", (3, 1), 1e-7)),
+        ("tracer", (3, 1, 0), 1e-6), ("qc_tot", (3, 1), 1e-6)),
     "cldcov :556 MAX(0, qi)": (
         _POS, "cldcov_band",
-        ("tracer", (3, 1, 0), 1e-7), ("qi_tot", (3, 1), 1e-7)),
+        ("tracer", (3, 1, 0), 1e-6), ("qi_tot", (3, 1), 1e-6)),
     "cldcov :561 qc + qi < zcldlim": (
         "presence_width", "cldcov_band_eps",
         ("tot_cld", (0, 1, 1), 1e-9), ("clc", (0, 1), 1.0)),
@@ -178,11 +179,26 @@ def _through(site, cfg):
 def test_gradient_through_each_switch_at_the_default(site):
     field = SITES[site][0]
     f = jax.jit(_through(site, DEFAULT))
-    check_grads(f, (OFF_TIE,), order=1, modes=["fwd", "rev"], eps=1e-4, atol=1e-5, rtol=1e-5)
+    check_grads(f, (OFF_TIE,), order=1, modes=["fwd", "rev"], eps=1e-4, atol=1e-6, rtol=1e-6)
     g = float(jax.grad(f)(OFF_TIE))
     hard = float(jax.grad(_through(site, DEFAULT._replace(**{field: 0.0})))(OFF_TIE))
-    assert math.isfinite(g) and abs(g) > 1e-3, g
+    assert math.isfinite(g) and abs(g) > 0.1, g
     assert abs(g - hard) > 1e-6 * abs(g), (g, hard)      # the width carries this derivative
+
+
+@pytest.mark.parametrize("site", sorted(SITES))
+def test_value_and_slope_have_no_jump_across_the_band(site):
+    """Two units to each side of the cell cover the band with both edges.  Over one grid step a smooth
+    function changes half as much as over two; across a jump of the value or the slope it changes as much."""
+    x = jnp.linspace(-2.0, 2.0, 4001)
+
+    def worst(cfg):
+        out = jax.jit(jax.vmap(jax.value_and_grad(_through(site, cfg))))(x)
+        steps = [[float(jnp.abs(a[n:] - a[:-n]).max()) for n in (1, 2)] for a in out]
+        return max(one / two for one, two in steps if two > 0.0)
+
+    assert worst(DEFAULT) < 0.6
+    assert worst(DEFAULT._replace(**{SITES[site][0]: 0.0})) > 0.9      # the scan does cross the switch
 
 
 @pytest.mark.parametrize("site", sorted(SITES))
@@ -232,12 +248,35 @@ def test_invariants_of_the_default():
         assert np.all(np.abs(du) <= lim) and np.all(np.abs(dv) <= lim)
     for name in ("cldcov_band", "cldcov_synth"):
         z, m = CASES[name]
-        out, k = cp.port_cldcov(z, m, DEFAULT), m["kstart_moist"] - 1
+        (out, hard), k = (cp.port_cldcov(z, m, c) for c in (DEFAULT, cp.HARD)), m["kstart_moist"] - 1
         qv, qc, qi = (z["in_tracer"][:, k:, q] for q in range(3))
         assert np.all(out.qv_tot[:, k:] >= 0.1 * qv)                       # ICON's vapour floor
-        excess = np.asarray(out.qv_tot + out.qc_tot + out.qi_tot)[:, k:] - (qv + qc + qi)
+        excess, icon = (np.asarray(o.qv_tot + o.qc_tot + o.qi_tot)[:, k:] - (qv + qc + qi) for o in (out, hard))
         cond = z["in_tot_cld"][:, k:, 1] + z["in_tot_cld"][:, k:, 2]
         assert np.all(excess >= -3.0e-3 * cond - 1e-18)                    # the smooth clips: vote C6
+        assert np.all(excess <= icon + 3.0e-11)                            # the smooth floor of the ice share
+
+
+def test_smooth_floor_of_the_ice_share_creates_a_little_water():
+    """KNOWN DIFFERENCE: ice only, condensate = zcldlim, limiter active.  ICON conserves water here."""
+    def surplus(cfg):
+        a, zero = np.full((1, 1), 1.0e-8), np.zeros((1, 1))
+        out = sp.icon_cldcov_sanity_check(a, zero, zero, zero, zero, a, cfg=cfg)
+        return float((out.qv_tot + out.qc_tot + out.qi_tot)[0, 0]) - 1.0e-8
+
+    assert abs(surplus(cp.HARD)) < 1e-23
+    np.testing.assert_allclose(surplus(DEFAULT), 1.0e-9 * (1.0 - 1.0 / 1.0025), rtol=1e-6)
+
+
+def test_zero_operands_have_a_finite_one_sided_derivative():
+    """KNOWN DIFFERENCE: the relative bands close where both operands are 0."""
+    sw = sp._switches(DEFAULT)
+    assert jax.grad(lambda s, n: sp._running_max(sw, s, n), argnums=(0, 1))(0.0, 0.0) == (1.0, 0.0)
+
+    def liquid(qc_tot):         # ice cloud that must give up half its water; no liquid
+        return sp.icon_cldcov_sanity_check(1.0e-4, 0.0, 0.0, 0.5, qc_tot, 1.8e-4).qc_tot
+
+    assert jax.grad(liquid)(0.0) == 0.0
 
 
 def test_calm_wind_has_a_finite_gradient():
@@ -245,20 +284,31 @@ def test_calm_wind_has_a_finite_gradient():
     assert g == 0.0
 
 
-def test_float32_stays_float32():
+def test_float32_stays_float32_and_its_gradient_is_finite():
     for name in ("conv_post_band", "sso_synth_low", "cldcov_band"):
         z, m = CASES[name]
         z32 = {k: v.astype(np.float32) if v.dtype == np.float64 else v for k, v in z.items()}
         run = {"conv_post": cp.port_conv_post, "sso": cp.port_sso, "cldcov": cp.port_cldcov}[m["entry"]]
         skip = int(m["entry"] == "sso")            # ssolim itself is a host float64 profile
-        for a in tuple(run(z32, m, DEFAULT))[skip:]:
+        out = tuple(run(z32, m, DEFAULT))[skip:]
+        for a in out:
             assert a.dtype == jnp.float32 and np.isfinite(a).all()
+        x = {k: jnp.asarray(v) for k, v in z32.items() if k.startswith("in_") and v.dtype == np.float32}
+        x.pop("in_vct_a", None)                    # static heights
+
+        def total(x):
+            new = tuple(run(dict(z32, **x), m, DEFAULT, wrap=lambda g: g))[skip:]
+            return sum(jnp.sum(a) / (float(jnp.abs(b).max()) + 1e-30) for a, b in zip(new, out))
+
+        for k, g in jax.grad(total)(x).items():
+            assert g.dtype == jnp.float32 and np.isfinite(g).all(), (name, k)
 
 
 def test_configuration():
     assert set(sp.ICON_SLOWPHYS_HARD_LIMIT) == set(sp.IconSlowphysConfig._fields)
     assert not any(sp.ICON_SLOWPHYS_HARD_LIMIT.values()) and all(DEFAULT)
     assert {s[0] for s in SITES.values()} == set(sp.IconSlowphysConfig._fields)
+    assert len(SITES) == 19             # every row of the switch table of RULES.md; no entry may be dropped
     with pytest.raises(ValueError, match="temperature_width_K"):
         sp.icon_nwp_con_gust(1.0, 0.0, 0.0, 0.0, cfg=DEFAULT._replace(temperature_width_K=-1.0))
 
