@@ -390,7 +390,7 @@ Stage C. Prompts and answers `votes/vote_C*.{md,out}` (codex jobs 11931964, 1193
 | C14 | pressure factor limits, `MIN(cloud_num, 50e6)`, `MAX(cloud_num, 10e6)`, `MAX(w, 0.05)`: A C1 / B hard | A | A | A | A |
 | C15 | Tegen `MAX(3000, zs)`, `z <= z0`: A exact, grid heights / B smooth as the dust twin | A | A | A | A |
 | C16 | tests: A separate file, gap table, check_grads, site mutants / B other | A | A | A | A |
-| V17 | proposal to make `MIN(8, ..)` hard again: withdrawn by the author after codex pointed out that its derivative is visible to autodiff; C14 stands | A, then B | pending (queue) | B | B (C14 unchanged) |
+| V17 | proposal to make `MIN(8, ..)` hard again: withdrawn by the author after codex pointed out that its derivative is visible to autodiff; C14 stands | A, then B | B | B | B (C14 unchanged) |
 
 Stage D. Prompts and answers `review/D1_*` (codex job 11933085).
 
@@ -463,9 +463,13 @@ Round 2, commit 1621bcb8df. Codex (job 11932092): round-1 findings closed, equiv
 lookups, no translation error left; FIX for the mutant tool only: any failing pytest counted as "caught", and
 the port could have been picked up from another checkout. Both fixed in a33b73e3e7 (named assertion required;
 the module must lie in the script's own worktree); codex (job 11932185) on a33b73e3e7: both closed, SHIP.
-GLM has NOT answered for stage B yet: its direct calls on 2026-12-24 were refused (rate limit), and its request
-(the hard port of 1621bcb8df with the Fortran, and vote V17) waits in the shared queue, see HANDOFF. No answer is
-not a review.
+GLM (shared queue, `review/review_B3_glm.{md,out}`, hard port of 1621bcb8df against the Fortran): no translation error,
+the equivalent-mutant claim right for both lookups and all four FLOOR arguments, V17 = B, SHIP. Its two remarks do not hold:
+
+| remark | checked | outcome |
+|---|---|---|
+| the operands of six MAX / MIN are swapped, so a NaN input would pass where ICON returns the constant | `banked/minmax_sites.txt`: gfortran loads the constant into the destination (`maxsd %xmm1,%xmm0`, xmm0 = constant), which returns the SOURCE operand for a NaN; the port has the compiled order, not the source order (rule T2) | no change |
+| `ignore_hydrophobic = .TRUE.` is not modelled | the flag is a local variable, initialised `.FALSE.` and never assigned (:1161) | unreachable, listed under UNCOVERED |
 
 Stage D. The verification set was run first, on commit 65e8915658 (jobs 11932985-88): all fixtures bitwise, 9 and 215
 tests passed, rule checks `1 failed, 15526 passed` (the failure is `test_no_formula_reimpl[exner_potential_temperature]`,
@@ -530,11 +534,7 @@ inside A6 and C1; the sample points of the gradient tests (0.1-0.4 % off the fix
 - Stage A (oracle): done. Job 11932059 on 1621bcb8df, `ORACLE_JOB_DONE`, every gate passing on the 52-call bank.
 - Stage B (hard port): done. `50 fixtures compared, 102 output arrays, 2 fixtures not ported [...]: ALL BITWISE` in job
   11932060 (1621bcb8df) and, after the smooth form was added, in job 11932414 (88d82267df); codex SHIP (job 11932185).
-  MISSING: GLM's check of the hard port. Submitted once as
-  `icon_port_jobs/glm/q/nwp_aerosol_cloud_number_coupling_reviewB_1.prompt` (copy: `review/review_B3_glm.md`); the answer
-  appears there as `..._reviewB_1.answer`. Stage D: copy it to `review/review_B3_glm.out`, measure its findings, record
-  them under "Review record". It also carries vote V17 (two of three votes are in, both B; C14 stands either way
-  unless GLM's reason changes the picture).
+  GLM SHIP on the hard port (`review/review_B3_glm.out`).
 - Stage C (smooth default): done on 88d82267df (jobs 11932414-18).
 - Stage D (review, pull request): running. Round 1 codex on 21c4e3a0fc: FIX, all findings closed (see "Review record").
   GLM round 1 (smooth form, votes D1-D5) waits in the shared queue as
@@ -552,4 +552,4 @@ inside A6 and C1; the sample points of the gradient tests (0.1-0.4 % off the fix
   - the oracle: `sbatch --export=ALL,WT=<job tree>,EXPECT_SHA=<sha> -o <log>
     <job tree>/scripts/cluster/icon_physics/build_run_aerosol_cloud_number_oracle.sbatch` (2 minutes)
 - Next: both reviewers SHIP on one head, `verdicts.txt`, the pull request; then stage E (independent audit).
-- Open votes: GLM's on V17 and D1-D5. OPEN FOR COORDINATOR: items 1, 4 and 5 above (2 and 3 are settled).
+- Open votes: GLM's on D1-D5. OPEN FOR COORDINATOR: items 1, 4 and 5 above (2 and 3 are settled).
