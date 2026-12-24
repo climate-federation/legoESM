@@ -111,15 +111,18 @@ def test_the_table_sets_the_number_of_years(table):
             call(short, 1900)
 
 
-@pytest.mark.parametrize("date", [fx.NO_PLUME_DATE, fx.date(1849, 7, 1), fx.date(1700, 2, 28)])
+@pytest.mark.parametrize("date", [fx.NO_PLUME_DATE, fx.date(1850, 12, 31), fx.date(1849, 7, 1), fx.date(1700, 2, 28)])
 def test_no_plumes_up_to_1850(date, table, bank):
     """Both interfaces return the background itself, also before the first year of the table (NWP :545, AES
-    :586); ICON leaves ``x_cdnc`` undefined (None)."""
+    :586) and on 31 December 1850, whose AES year fraction is 1851; ICON leaves ``x_cdnc`` undefined (None).
+    Geometry factors handed in come back."""
     host, optics = _host_inputs(bank["synthetic"]), _optics(bank["synthetic"])
     nwp = sp.nwp_add_bc_aeropt_splumes(table, date, *host, *optics)
     *aes, x_cdnc, f = sp.aes_add_bc_aeropt_splumes_opt(table, date, *host, *optics)
     assert all(a is b for a, b in zip(nwp, optics[2:])) and all(a is b for a, b in zip(aes, optics[2:]))
     assert x_cdnc is None and f is None
+    kept = object()
+    assert sp.aes_add_bc_aeropt_splumes_opt(table, date, *host, *optics, f=kept)[-2:] == (None, kept)
 
 
 def test_cached_geometry_factors_are_used_as_given(table, bank):
@@ -175,7 +178,8 @@ def test_interfaces_select_the_week_icon_selects(variant, table, bank):
 
 def test_background_factors_enter_only_the_background(table, bank):
     """f3, f4 are ICON's copies of f1, f2, equal in every ICON call.  With f3 = f4 = 0 the background column is
-    0.02 and the ratio is LOG(1000 (plumes + 0.02) + 1) / LOG(21); with f1 = f2 = 0 there are no plumes."""
+    0.02 and the ratio is LOG(1000 (plumes + 0.02) + 1) / LOG(21); with f1 = f2 = 0 there are no plumes.  The
+    interface hands on the four factors it is given."""
     z, dz, oro, lon, lat = (jnp.asarray(bank["synthetic"][f"in_{k}"]) for k in ("z", "dz", "oro", "lon", "lat"))
     weights = sp.aes_set_time_weight(table, sp.aes_year_fraction(fx.FULL_DATE))
     f1, f2, f3, f4 = sp.aes_precalc_sp_aop_profile(table, lon, lat)
@@ -184,6 +188,9 @@ def test_background_factors_enter_only_the_background(table, bank):
     column = aod.sum(axis=1)
     np.testing.assert_allclose(ratio, jnp.log(1000.0 * (column + 0.02) + 1.0) / np.log(21.0), rtol=1e-12)
     assert float(column.max()) > 0.1
+    given = sp.aes_add_bc_aeropt_splumes_opt(table, fx.FULL_DATE, *_host_inputs(bank["synthetic"]),
+                                             *_optics(bank["synthetic"]), f=(f1, f2, none, none))
+    np.testing.assert_allclose(given[3], ratio, rtol=1e-12)
     ratio, aod, *_ = sp.aes_sp_aop_profile(table, 550.0, oro, *weights, none, none, f3, f4, z, dz)
     np.testing.assert_array_equal(aod, 0.0)
     np.testing.assert_array_equal(ratio, 1.0)

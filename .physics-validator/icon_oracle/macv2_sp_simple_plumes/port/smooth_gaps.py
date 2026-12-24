@@ -4,8 +4,9 @@
         python smooth_gaps.py BANKED_DIR GAPS_JSON
 
 The port with ONE width field at its default (the others 0), and with all at their default
-("all_default"), against the port with all widths 0 (bitwise ICON, compare_port.py), on the
-banked inputs of every table.  Gap of a column of an output array = max |smooth - hard| in the
+("all_default"), against the port with all widths 0, both with XLA's own math functions, on the banked
+inputs of every table.  (With glibc's functions the port with widths 0 is ICON bitwise, compare_port.py;
+with XLA's under the two flags above it differs from ICON by 6.4e-16 relative.)  Gap of a column of an output array = max |smooth - hard| in the
 column / max |hard| over the whole array (an array that is zero everywhere in the hard form is
 not normalised).  Arrays: those of the bank that a switch reaches; ``*_add_ssa_tau`` and
 ``*_add_g_ssa_tau``, the scattering moments ssa tau and g ssa tau of the mixed optics, which are what

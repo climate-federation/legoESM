@@ -6,6 +6,7 @@ the default is recorded per column, and the derivative through the switch at the
 """
 import functools
 import importlib.util
+import inspect
 import json
 from pathlib import Path
 
@@ -379,6 +380,16 @@ def test_nan_inputs(config, table, bank):
         np.testing.assert_array_equal(jnp.isnan(a), jnp.arange(16) == 2)
     factor = sp.nwp_cloud_num_limits(jnp.array([jnp.nan, 1.0]), jnp.array([1.0, jnp.nan]), config)
     np.testing.assert_array_equal(factor, [0.1, 3.0] if config == HARD else [jnp.nan] * 2)      # hard: ICON's MAX, MIN
+
+
+def test_omitted_widths_are_the_smooth_default():
+    """Every public function that takes the widths has the smooth ones as default (RULE 5)."""
+    defaults = {name: inspect.signature(fn).parameters["config"].default for name, fn in vars(sp).items()
+                if name.startswith(("nwp_", "aes_")) and "config" in inspect.signature(fn).parameters}
+    assert defaults == dict.fromkeys(("nwp_sp_plume_profile_550", "nwp_sp_aop_profile_wavelength",
+                                      "nwp_add_bc_aeropt_splumes", "nwp_cloud_num_limits", "nwp_cloud_num_scaling_factor",
+                                      "aes_sp_aop_profile", "aes_add_bc_aeropt_splumes_opt"), DEFAULT)
+    assert min(DEFAULT) > 0.0
 
 
 @pytest.mark.parametrize("field", FIELDS)
