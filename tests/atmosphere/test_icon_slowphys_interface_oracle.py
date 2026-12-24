@@ -277,12 +277,16 @@ def test_zero_operands_have_a_finite_one_sided_derivative():
     def liquid(qc_tot):         # ice cloud that must give up half its water; no liquid
         return sp.icon_cldcov_sanity_check(1.0e-4, 0.0, 0.0, 0.5, qc_tot, 1.8e-4).qc_tot
 
-    assert jax.grad(liquid)(0.0) == 0.0
+    # the derivative on the side of a phase that appears, 1 - deficit / condensate (icon_switches.clip_q)
+    np.testing.assert_allclose(jax.grad(liquid)(0.0), 0.5, rtol=1e-12)
+    np.testing.assert_allclose(liquid(1.0e-9) / 1.0e-9, 0.5, rtol=1e-5)
 
 
-def test_calm_wind_has_a_finite_gradient():
+def test_calm_wind_has_a_finite_gradient_and_a_nan_wind_stays_nan():
     g = jax.grad(lambda u: sp.icon_nwp_con_gust(u, 0.0, 0.0, 0.0))(0.0)
     assert g == 0.0
+    for cfg in (DEFAULT, cp.HARD):
+        assert np.isnan(sp.icon_nwp_con_gust(np.nan, 0.0, 0.0, 0.0, cfg=cfg))
 
 
 def test_float32_stays_float32_and_its_gradient_is_finite():

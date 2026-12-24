@@ -116,7 +116,7 @@ each site, both edges included, and finds no jump of value or slope at the defau
 | gw :200, :202 | `SIGN(MIN(ssolim, ABS(x)), x)` | `max_rel(min_rel(x, lim), -lim)` | `limiter_rel_width` | 2.5e-3 (`sso_synth_low`, `sso_synth_nest`); 7.1e-4 on the SSO bank | none (<= the limit) |
 | cldcov :553 | `qv_tot < 0.1 qv` | `max_rel(qv_tot, 0.1 qv)`; the condensate gives the difference | `limiter_rel_width` | 2.5e-3 of `qv_tot` | none (floor and total water kept) |
 | cldcov :554 | `MAX(zcldlim, qc_tot + qi_tot)` | `max_rel` | `limiter_rel_width` | 2.8e-6 of `qi_tot` | total water: up to 2.5e-11 kg/kg created for condensate between 0.99 and 1.01 `zcldlim` (below) |
-| cldcov :555, :556 | `MAX(0, qc_tot + ...)`, `MAX(0, qi_tot + ...)` | `positive_part_rel`, scale = sum of the terms | `positive_part_rel_width` | 4.8e-4 | total water short by up to 0.3 % of that phase inside the band (vote C6; ICON's clip adds water when it binds) |
+| cldcov :555, :556 | `MAX(0, qc_tot + ...)`, `MAX(0, qi_tot + ...)` | `clip_q` = `positive_part_rel`, scale = sum of the terms | `positive_part_rel_width` | 4.8e-4 | total water short by up to 0.3 % of that phase inside the band (vote C6; ICON's clip adds water when it binds) |
 | cldcov :561 | `qc_tot + qi_tot < zcldlim` | weight `step_rel(zcldlim - sum)`, blended with `if_` | `presence_width` | 0.97 of the cover (`cldcov_synth` column 8, one float below the threshold); at most 1e-8 kg/kg of condensate | none (water kept) |
 
 What the smooth form does not keep (codex, stage D round 1; each measured by a test):
@@ -132,13 +132,15 @@ What the smooth form does not keep (codex, stage D round 1; each measured by a t
   (codex: slope 0 instead of ICON's 0.2 at `ddt_qi` = 5e-13, `wfac` = 0.8). No realistic fixture cell lies in that band (vote C2).
 - Both operands exactly 0. The relative bands of `max_rel`, `step_rel` and `positive_part_rel` close there; the value is ICON's, the
   function keeps a corner and the derivative is finite and one-sided. Running maxima at stored = new = 0: derivative 1 for the stored
-  value, 0 for the new one (ICON's MAX at the tie: the reverse). Clip of an absent phase while the vapour limiter acts: 0, as ICON's
-  MAX. `test_zero_operands_have_a_finite_one_sided_derivative`. This is the behaviour of the shared helpers on main (vote U1).
+  value, 0 for the new one (ICON's MAX at the tie: the reverse). Clip of an absent phase while the vapour limiter acts: the derivative of a
+  phase that appears, `1 - deficit / condensate`, by `icon_switches.clip_q`, the helper the microphysics ports use for `MAX(0, q + dq)`
+  (vote U1; stage C had the plain positive part, derivative 0; the values are the same).
+  `test_zero_operands_have_a_finite_one_sided_derivative`.
 
 Not smoothed: `ktype == 1` and the indices `mtop_con`, `k850`, `k950` (integers without gradient, vote C10): the gust
-still jumps when the convection scheme changes type. The wind speed `SQRT(u**2 + v**2)` keeps its cone at zero wind; the
-smooth mode returns value 0 with derivative 0 there (`safe_sqrt`) instead of NaN. If a cloud scheme ever returned negative
-condensate, the smooth limiter would still jump by that amount at its edge, as ICON's does. State-independent, ported
+still jumps when the convection scheme changes type. The wind speed `SQRT(u**2 + v**2)` keeps its cone at zero wind: value 0 with
+derivative 0 there (`safe_sqrt_nan`, which leaves a NaN wind NaN, vote U5) instead of a NaN derivative. If a cloud scheme ever returned
+negative condensate, the smooth limiter would still jump by that amount at its edge, as ICON's does. State-independent, ported
 exactly: `inwp_turb`, `inwp_gscp`, `ldetrain_conv_prec`, the two lightning flags, `kstart_moist`, `zf <= 20000` (grid).
 
 ### Audit record of the rules (stage B)
@@ -393,10 +395,13 @@ Round 5, choices of stage C that had not been voted (T) and choices of stage D (
 | T5 | invariants: qc + qi 1e-20 kg m-3 s-1, rain + snow 1e-14 relative, cloud water shortfall 3.0e-3 of the condensate (A) or tighter (B) | A | pending | A | A |
 | T6 | jit against eager 1e-12 relative plus 1e-13 of the array maximum (A) or other (B) | A | pending | A | A |
 | T7 | band fixtures at 0.25 / 0.5 / 0.75 of the one-sided bands and at -0.5 %, 0, +0.5 % around the ties (A) or other (B) | A | pending | A | A |
-| U1 | zero operands: record and test the closed band (A) or special-case it here, away from the shared helpers (B) | A | pending | pending | A |
+| U1 | clips of the diagnosed phases where the phase is absent: `clip_q` of the microphysics ports (A) or the plain positive part, derivative 0 (B) | A | pending | pending | A |
 | U2 | water created near `zcldlim`: record, test and bound it (A) or change the form (B) | A | pending | pending | A |
 | U3 | ice-tendency gate with slope up to 1.69: record it (A) or `positive_part_rel`, slope up to 1.33 (B) | A | pending | pending | A |
 | U4 | band scan: +-2 units, 4001 points, one-step over two-step change below 0.6 at the default and above 0.9 for the hard form (A) or other (B) | A | pending | pending | A |
+
+| U5 | wind speed: `safe_sqrt_nan`, a NaN wind stays NaN, as on `feat/icon2-nwp_util_phys` (A), or `Switches.sqrt`, which turns it into 0 in the smooth mode (B) | A | pending | pending | A |
+| U6 | running maxima at stored = new = 0: record and test the derivative of the stored value (A) or special-case it here (B) | A | pending | pending | A |
 
 Claude's picks T1 and T3 were made after reading codex's reasons (the measured margins); the others before.
 
@@ -529,7 +534,9 @@ head are in `verdicts.txt` there and in the pull request (they cannot be in the 
 Codex D1, smooth form, each checked first:
 
 1. "Relative widths collapse at zero; the blanket C1 claim is false." True. Docstring and switch section now state it, a test pins the
-   derivatives. The behaviour is that of the shared helpers on main and is not changed here (vote U1).
+   derivatives. For the two clips this stage first answered "behaviour of the shared helpers"; that was wrong: the microphysics ports have
+   `icon_switches.clip_q` for exactly this case (derivative 1 of the argument where the band is empty). The clips now use it (vote U1), which
+   gives codex's 0.5. The running maxima are recorded (vote U6).
 2. "Smoothing can create water where ICON conserves it": reproduced, 2.494e-12 kg/kg in their example. Bounded by 2.5e-11 kg/kg, stated, tested (U2).
 3. "The gate's slope overshoots": true and unavoidable for a one-sided form that meets ICON's value at the band edge. Stated with its size (U3).
 4. "`rho` = 0 in an inactive cell poisons reverse gradients": refuted as a case. Air density is positive; ICON divides by it too.

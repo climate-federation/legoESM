@@ -73,8 +73,8 @@ KNOWN DIFFERENCES
      returned ice tendency can fall while the input rises.
      Zero operands: a relative band closes where both operands are exactly 0 (a running maximum
      before any lightning, a phase absent from the cloud).  The value is ICON's; the function
-     has a corner there and the derivative is finite and one-sided: it follows the stored
-     maximum, and it is 0 for the absent phase while the vapour limiter acts (as in ICON's MAX).
+     has a corner there and the derivative is finite and one-sided: that of the stored maximum,
+     and for the absent phase that of a phase that appears (``icon_switches.clip_q``).
   2. Not smoothed (votes C3, C10): ``ktype == 1`` and the level indices ``mtop_con``, ``k850``,
      ``k950`` are integers from the convection scheme and carry no gradient, so the gust still
      jumps when the scheme changes type; ``temp > 256.15 K`` separates two equal values.
@@ -100,7 +100,8 @@ import jax.numpy as jnp
 import numpy as np
 from legoesm.atmosphere.physics.clouds.icon_cloud_cover import IconCloudCoverConfig
 from legoesm.atmosphere.physics.microphysics.icon_switches import (
-    Switches, and_, fmax_gf10, fmin_gf10, if_)
+    Switches, and_, clip_q, fmax_gf10, fmin_gf10, if_)
+from legoesm.core.profile_metrics import safe_sqrt_nan
 from legoesm.core.smooth import (
     max_rel, min_rel, positive_part_rel, step_rel, validate_smoothing_width)
 
@@ -375,8 +376,8 @@ def icon_nwp_con_gust(u_850, u_950, v_850, v_950, *, cfg: IconSlowphysConfig = _
     """``mo_util_phys::nwp_con_gust``: 0.6 x the positive part of the 850 hPa minus
     950 hPa wind speed (Bechtold and Bidlot 2009)."""
     sw = _switches(cfg)
-    speed_850 = sw.sqrt(u_850 * u_850 + v_850 * v_850)
-    speed_950 = sw.sqrt(u_950 * u_950 + v_950 * v_950)
+    speed_850 = safe_sqrt_nan(u_850 * u_850 + v_850 * v_850)     # = SQRT; derivative 0 at zero wind
+    speed_950 = safe_sqrt_nan(u_950 * u_950 + v_950 * v_950)
     shear = speed_850 - speed_950
     return _CON_GUST_ALPHA * sw.pos(fmax_gf10(0.0, shear), shear, speed_850 + speed_950)
 
@@ -473,8 +474,8 @@ def icon_cldcov_sanity_check(qv, qc, qi, clc, qc_tot, qi_tot, *,
     zf_ice = qi_tot / _max(sw, qc_tot + qi_tot, _ZCLDLIM)
     dqc = (qv_tot - qv_new) * (1.0 - zf_ice)
     dqi = (qv_tot - qv_new) * zf_ice
-    qc_lim = sw.pos(fmax_gf10(qc_tot + dqc, 0.0), qc_tot + dqc, jnp.abs(qc_tot) + jnp.abs(dqc))
-    qi_lim = sw.pos(fmax_gf10(qi_tot + dqi, 0.0), qi_tot + dqi, jnp.abs(qi_tot) + jnp.abs(dqi))
+    qc_lim = clip_q(sw, fmax_gf10(qc_tot + dqc, 0.0), qc_tot + dqc, jnp.abs(qc_tot) + jnp.abs(dqc))
+    qi_lim = clip_q(sw, fmax_gf10(qi_tot + dqi, 0.0), qi_tot + dqi, jnp.abs(qi_tot) + jnp.abs(dqi))
     qc_tot = jnp.where(limit, qc_lim, qc_tot)
     qi_tot = jnp.where(limit, qi_lim, qi_tot)
     q_cld = qc_tot + qi_tot
