@@ -163,7 +163,7 @@ def cmd_fixtures(lib, out_dir):
     print(f"RESULT cap: drawn counts {fx.CAP} leave {x}: {'AS THE FORMULA OF :213-219' if x == want else 'NOT AS EXPECTED'}")
     good &= x == want
     kw = [fx.ensemble(*np.array([fx.PRIMER, fx.FEW_DEATHS]).T, [other, 12]) for other in (12, 11, 13)]
-    flux = [o.deep(k)["pclmf"][1] for k in kw]
+    flux = [float(o.deep(k)["pclmf"][1]) for k in kw]
     ok = len(set(flux)) == 3
     print(f"RESULT stale uniforms: the same cell (births, deaths {fx.FEW_DEATHS}) behind cells with seeds 12 (its own), 11, 13: {flux}: "
           f"{'DEPENDS ON THE CELL BEFORE (ICON defect; banked behind its own seed only)' if ok else 'NOT AS EXPECTED'}")
