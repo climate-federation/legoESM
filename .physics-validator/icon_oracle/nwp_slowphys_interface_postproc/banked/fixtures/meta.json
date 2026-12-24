@@ -78,6 +78,14 @@
   "lcompute_lpi": true,
   "lcompute_lfd": false
  },
+ "conv_post_band": {
+  "entry": "conv_post",
+  "kstart_moist": 1,
+  "inwp_gscp": 1,
+  "ldetrain_conv_prec": false,
+  "lcompute_lpi": true,
+  "lcompute_lfd": true
+ },
  "sso_l90_default_x1": {
   "entry": "sso",
   "nshift_total": 0,
@@ -200,5 +208,13 @@
  "cldcov_synth": {
   "entry": "cldcov",
   "kstart_moist": 4
+ },
+ "cldcov_band": {
+  "entry": "cldcov",
+  "kstart_moist": 1
+ },
+ "cldcov_band_eps": {
+  "entry": "cldcov",
+  "kstart_moist": 1
  }
 }
