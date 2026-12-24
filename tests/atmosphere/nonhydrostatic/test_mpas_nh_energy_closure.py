@@ -67,6 +67,7 @@ def _wet(state):
 @pytest.mark.parametrize("wet", [False, True])
 @pytest.mark.parametrize("extra", [
     {}, {"outer_integrator": "ssp_rk34"},
+    {"outer_integrator": "ws_rk3", "n_acoustic_substeps": 24},
     {"fix_mass": True, "anchor_mass_to_initial": True}])
 def test_energy_closes_over_mountain_with_damping(wet, extra):
     rel = {}
@@ -161,7 +162,7 @@ SOURCES = {"heat": ("theta_prime", 1.0e-3), "vapour": ("tracers", 1.0e-7),
            "air": ("rho_prime", 1.0e-7), "wind": ("u", 1.0e-3)}
 
 
-@pytest.mark.parametrize("integrator", ["ssp_rk3", "ssp_rk34"])
+@pytest.mark.parametrize("integrator", ["ssp_rk3", "ssp_rk34", "ws_rk3"])
 @pytest.mark.parametrize("name", SOURCES)
 def test_physics_work_is_kept(name, integrator):
     """The energy a physics source brings stays in; the fixer must not undo it.
@@ -170,7 +171,9 @@ def test_physics_work_is_kept(name, integrator):
     """
     field, rate = SOURCES[name]
     model, state = _tc2a(3, 12, cfg={**DAMPED, "outer_integrator": integrator,
-                                     "condensate_slots": (1,)})
+                                     "condensate_slots": (1,),
+                                     **({"n_acoustic_substeps": 24}
+                                        if integrator == "ws_rk3" else {})})
     state = _wet(state)
 
     def source(s):
@@ -198,6 +201,56 @@ def test_physics_work_is_kept(name, integrator):
     np.testing.assert_allclose(
         _change(model, state, _run(model, state, 1, physics_fn=physics)),
         expect, rtol=1e-2)
+
+
+@pytest.mark.parametrize("old_form", [False, True])
+def test_vertical_wind_transport_conserves_over_terrain(old_form, monkeypatch):
+    """Edge momentum and the core's own (TRiSK) kinetic energy, with d(J rho)
+    from the vertical part of the acoustic loop's continuity."""
+    model, state = _tc2a(3, 12)
+    if old_form:                      # planted violation: gradient times mean Omega
+        monkeypatch.setattr(nh, "_vertical_momentum_transport",
+                            lambda u, om, rho, dz, J, c1, c2:
+                            nh._vertical_advection_height_1d(
+                                u, 0.5 * (om[c1] + om[c2]), dz,
+                                model._hc_dyn.dz_half, 0.5 * (J[c1] + J[c2])))
+    noise = np.random.default_rng(4).standard_normal
+    mesh, dz = model.mesh, jnp.asarray(model._hc_dyn.dz, jnp.float64)
+    c1, c2 = mesh.cellsOnEdge
+    J = jnp.exp(0.2 * noise(mesh.nCells))                        # steep terrain
+    rho = jnp.exp(0.2 * noise(state.rho_prime.data.shape))
+    u = jnp.asarray(noise(state.u.data.shape))
+    omega = jnp.pad(noise((mesh.nCells, 11)), ((0, 0), (1, 1)))
+    du = nh._vertical_momentum_transport(u, omega, rho, dz, J, c1, c2)
+    F = jnp.pad(0.5 * (rho[:, 1:] + rho[:, :-1]) * omega[:, 1:-1], ((0, 0), (1, 1)))
+    m = J[:, None] * rho * dz                                    # cell mass [kg/m^2]
+    dm = -(F[:, :-1] - F[:, 1:])
+
+    edge = lambda x: 0.5 * (x[c1] + x[c2])  # noqa: E731
+    momentum = np.asarray(edge(m) * du + u * edge(dm))
+    area = jnp.asarray(mesh.areaCell, jnp.float64)[:, None]
+    ke = jax.jvp(lambda m_, u_: area * m_ * kinetic_energy_cell_3d(u_, mesh),
+                 (m, u), (dm, du))[1]
+    rel = (np.abs(momentum.sum(-1)).max() / np.abs(momentum).max(),
+           abs(float(ke.sum())) / float(jnp.abs(ke).sum()))
+    if old_form:
+        assert min(rel) > 1e-3, rel
+    else:
+        assert max(rel) < 1e-12, rel
+
+
+def test_the_core_uses_the_conserving_wind_transport(monkeypatch):
+    model, state = _tc2a(3, 12)
+    state = model.step(state, 6.0)
+    noise = np.random.default_rng(2).standard_normal(state.u.data.shape)
+    state = state._replace(u=state.u.replace(data=state.u.data + noise))
+    seen, real = [], nh._vertical_momentum_transport
+    full = model.tendencies(state).du_dt.data
+    monkeypatch.setattr(nh, "_vertical_momentum_transport",
+                        lambda *a: seen.append(real(*a)) or jnp.zeros_like(a[0]))
+    without = model.tendencies(state).du_dt.data
+    assert len(seen) == 1 and float(jnp.max(jnp.abs(seen[0]))) > 1e-6
+    np.testing.assert_allclose(full - without, seen[0], atol=1e-14)
 
 
 def test_gradient_through_the_fixer():

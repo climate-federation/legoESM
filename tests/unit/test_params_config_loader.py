@@ -165,7 +165,8 @@ def test_atm_scalar_map_is_pipeline_threaded():
         "BechtoldConfig": {"convection": "bechtold", "microphysics": "kessler"},
         # warm-rain hard-saturation-adjustment overrides: activate each scheme
         # so _resolve_microphysics threads the flat scalar into its sub-config.
-        "MorrisonConfig": {"microphysics": "morrison"},
+        "MicrophysicsMLEmulatorConfig": {"microphysics": "ml_emulator"},
+        "MorrisonConfig": {"microphysics": "morrison", "morrison_warm_rain_scheme": "kk2000"},
         "P3Config": {"microphysics": "p3"},
         "SeifertBehengConfig": {"microphysics": "seifert_beheng"},
         # GWD: gwd_config_for overlays the mcfarlane_*/hines_* scalars onto the
@@ -182,6 +183,7 @@ def test_atm_scalar_map_is_pipeline_threaded():
         "SBMConfig": "convection_config",
         "BechtoldConfig": "convection_config",
         "MorrisonConfig": "micro_config",
+        "MicrophysicsMLEmulatorConfig": "micro_config",
         "P3Config": "micro_config",
         "SeifertBehengConfig": "micro_config",
         "ThompsonConfig": "micro_config",
@@ -272,7 +274,9 @@ def test_atm_scalar_map_has_no_under_claim():
         # hard_sat_max_heating_K), so the convention prefix is empty — the
         # ec_lower lookup below simply skips micro fields with no same-named
         # ExperimentConfig scalar.
-        ("MorrisonConfig", "", {"microphysics": "morrison"},
+        ("MicrophysicsMLEmulatorConfig", "", {"microphysics": "ml_emulator"},
+         lambda pipe, field: getattr(pipe.micro_config, field, None)),
+        ("MorrisonConfig", "", {"microphysics": "morrison", "morrison_warm_rain_scheme": "kk2000"},
          lambda pipe, field: getattr(pipe.micro_config, field, None)),
         ("P3Config", "", {"microphysics": "p3"},
          lambda pipe, field: getattr(pipe.micro_config, field, None)),

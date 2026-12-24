@@ -225,10 +225,11 @@ def test_reference_is_written_top_down_like_the_plane_crm(tmp_path):
     assert np.all(np.diff(z) < 0), "z must be strictly decreasing (top-down)"
     assert z[0] == pytest.approx(z_asc[-1])      # model top first
     assert z[-1] == pytest.approx(z_asc[0])      # surface last
+    # The inclusive final day starts 24 hourly intervals before the last sample.
     # The PROFILE must be flipped with it -- a flipped z with an unflipped T is
     # the silent version of this bug.
     assert T[-1] > T[0], "surface must be warmer than the top after flipping"
-    np.testing.assert_allclose(T, profs["T"][0][::-1])
+    np.testing.assert_allclose(T, profs["T"][-25][::-1])
 
 
 def test_reference_already_top_down_is_left_alone(tmp_path):
@@ -240,4 +241,4 @@ def test_reference_already_top_down_is_left_alone(tmp_path):
     with np.load(sorted((tmp_path / "snapshots3d").glob("vol_*.npz"))[0]) as ds:
         np.testing.assert_allclose(np.asarray(ds["z"], float), z_desc)
         np.testing.assert_allclose(np.asarray(ds["T"], float)[0, 0],
-                                   profs_desc["T"][0])
+                                   profs_desc["T"][-25])

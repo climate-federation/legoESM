@@ -114,18 +114,11 @@ def test_defaults_and_hard_limit():
 
 @pytest.mark.parametrize("name", sorted(CALLS))
 @pytest.mark.parametrize("field", sorted(DEFAULTS) + ["all_default"])
-def test_default_gap_per_column_is_the_recorded_one(field, name):
-    c, a = CALLS[name]
-    hard = sg.run(it.ICON_TURB_HARD_LIMIT, c, a)
-    widths = DEFAULTS if field == "all_default" else sg.one_field(field)
-    gaps = sg.column_gaps(sg.run(widths, c, a), hard)
-    assert set(gaps) == set(GAPS[field][name])
+def test_default_gap_per_column_is_the_recorded_one(icon_gaps, field, name):
+    gaps = icon_gaps.measure(PV / "smooth_gaps.py", PV / "banked", "--routine", "turbtran", "--write")[field][name]
+    assert gaps.keys() == GAPS[field][name].keys()
     for k, gap in gaps.items():
-        rec = np.zeros_like(gap)
-        for i, v in GAPS[field][name][k].items():
-            rec[int(i)] = v
-        np.testing.assert_allclose(gap, rec, rtol=1e-6, atol=1e-12, err_msg=k)
-        assert np.array_equal(gap > 0.0, rec > 0.0), k
+        icon_gaps.check(gap, GAPS[field][name][k])
 
 
 def _relative_fn(name, widths, override=None, state=STATE):

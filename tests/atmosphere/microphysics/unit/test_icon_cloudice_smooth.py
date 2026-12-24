@@ -61,16 +61,9 @@ def test_hard_limit_is_literal():
 
 @pytest.mark.parametrize("name", sorted(CASES))
 @pytest.mark.parametrize("field", sorted(DEFAULTS) + ["all_default"])
-def test_default_gap_per_column_is_the_recorded_one(field, name):
-    arrays, init, opts = CASES[name]
-    hard = sg.run(arrays, init, opts, ig.ICON_CLOUDICE_HARD_LIMIT)
-    widths = DEFAULTS if field == "all_default" else sg.one_field(field)
-    gap = sg.column_gap(sg.run(arrays, init, opts, widths), hard)
-    rec = np.zeros_like(gap)
-    for i, v in GAPS[field][name].items():
-        rec[int(i)] = v
-    np.testing.assert_allclose(gap, rec, rtol=1e-6, atol=1e-12)
-    assert np.array_equal(gap > 0.0, rec > 0.0)
+def test_default_gap_per_column_is_the_recorded_one(icon_gaps, field, name):
+    gaps = icon_gaps.measure(PV / "port" / "smooth_gaps.py", FIX, "--write")
+    icon_gaps.check(gaps[field][name], GAPS[field][name])
 
 
 def _cols(field, n=4):
@@ -137,11 +130,10 @@ def test_gradients_at_the_default(field):
         if not (min(errs) <= 1e-5 or converging):
             bad[name] = errs
     assert not bad, bad
-    # The one-step VJP check crosses narrow bands for these two sets of
-    # columns. Use the converged array-wise sweep above and the adjoint
-    # identity below for their reverse-mode check.
-    if field not in ("limiter_rel_width", "presence_width"):
-        check_grads(f, (u,), order=1, modes=["rev"], eps=1e-7, atol=1e-6, rtol=1e-3)
+    # The one-step VJP check crosses narrow bands for the limiter's columns even at 1e-9:
+    # the converged sweep above and the adjoint identity below are its reverse-mode check.
+    if field != "limiter_rel_width":
+        check_grads(f, (u,), order=1, modes=["rev"], eps=1e-9, atol=1e-6, rtol=1e-3)
     ct = jax.random.normal(jax.random.PRNGKey(0), jax.eval_shape(f, u).shape)
     g = np.asarray(jax.jit(lambda v: jax.vjp(f, v)[1](ct)[0])(u))
     f_hard = jax.jit(_relative_state_fn(_sub(arrays, cols), init, opts, dict(DEFAULTS, **{field: 0.0})))
