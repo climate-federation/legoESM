@@ -20,6 +20,10 @@ review record.** Port:
 `icon_fsd`). Nothing is wired; the only existing file the branch changes is the parameter-module list
 (`param_collector.SPEC_MODULES`, one line).
 
+Wherever this file calls the PORT bitwise, it means: hard form, x64, on CPU, with glibc's `exp` and `pow` in place of
+JAX's and with the XLA flags given under "Evidence (stage B)". The module as shipped uses JAX's own `exp` and `pow`: then no array
+is bitwise, and none is off by more than 5e-14 of its largest value (job 11933998; on the assigned cells only, 11937566).
+
 ## Routine table
 
 Every SUBROUTINE / FUNCTION of the scheme's two files (checked with grep on the pinned files: one
@@ -82,8 +86,8 @@ Stage B repeated the search for the saturation functions: `grep -rn
   byte-identical after the call; inputs (as they were before the call) and outputs are banked as
   `in_*` / `out_*` in one `.npz` per call, the call options in `meta.json`.
 * Job: `scripts/cluster/icon_physics/build_run_cloud_diag_fsd_oracle.sbatch`
-  (`sbatch -o <log> --export=ALL,WT=<job tree>,EXPECT_SHA=<sha>`); it refuses a dirty tree or
-  another commit, and compares a new run against the banked fixtures when they exist.
+  (`sbatch -o <log> --export=ALL,WT=<job tree>,EXPECT_SHA=<sha>`); it refuses another
+  commit or a tree with modified or untracked files (vote R2), and compares a new run against the banked fixtures when they exist.
 
 ## Fixture design (votes A2-A16, B1-B4, C1-C2, D1-D8)
 
@@ -392,6 +396,8 @@ cell built inside the band. Both from job 11932348 (`port/smooth_gaps.py`), stor
 | :256 | `[0.1, 3.575]` clip | C1 max, C1 min | limiter | 1.4e-3; 2.0e-3 |
 
 State-independent and exact: `itype_wcld`, `itype_satpres`, `lcalculate_ice_fsd`, `k_start`.
+Exact although they look at model state: `MAX(0, ratio)` (vote H2), a bool stratocumulus flag (vote G7), and the two
+`where`s that replace a condensate divisor by 1 where the quotient is then multiplied by 0 (vote H3).
 
 | width on (others 0) | `cloud_diag`, Gaussian | `cloud_diag`, RH | `calculate_fsd_mod` |
 |---|---|---|---|
@@ -408,19 +414,29 @@ with `rcld <= 0` were drawn within 4e-6 kg/kg of saturation (fixture design); 0.
 1.013e-8 kg/kg of condensate in `fsd_bg4`, where the background is 4. The size on real ICON input is
 not measured.
 
+Cold air (`cloud_diag`, default form). Below about 90 K in float32 and 42 K in double the floor on the divisors changes the
+result and the numbers mean nothing (sizes: "Stage E" below). They stay finite, and so do their derivatives, wherever the
+liquid-water temperature `t - (L/cp) qc` is above the pole of ICON's saturation formula, `c4les` = 35.86 K (32.19 K for
+`itype_satpres = 2`): 0 of 62160 cells above the pole non-finite (62880 for set 2) in each of 8 cases, lowest 35.87 K, pressures 1, 100
+and 1e5 Pa (job 11937693, `probe_cold3.py` in the log directory). Below the pole the vapour pressure overflows, everywhere in float32 and between 30.00 and
+35.75 K in double (26.25 to 32.00 K for set 2), and the cells with a
+non-finite value or derivative are those (for set 1 compared cell by cell), in the hard form too. The port has no
+guard there (vote R4); the test cells go down to 36 K (vote R5).
+
 Invariants at the default, tested on every banked call: cover in [0, 1]; FSD in [0.1, 3.575] from
 `k_start` down (the range of ecRad's table); Gaussian liquid water not negative for
 `clc_diag <= 0.5`, as in ICON. No invariant of ICON is broken; no conservation is claimed (diagnostics).
 
 Tests (`tests/atmosphere/clouds/unit/test_icon_cloud_diag_fsd_smooth.py`): the per-column gaps, the
 27 site gaps, `check_grads` at the 27 sites with a non-zero derivative that differs from the one with
-that switch hard, finite VJP on every banked call (float64), in float32 down to 40 K and in double at 41 K,
+that switch hard, finite VJP on every banked call (float64), in float32 down to 36 K and in double at 41 and 36 K,
 dry columns and zero detrainment, a negative saturation humidity, equal slopes on both sides of `q = 0` for
 `clc_diag` 1 and 1/1.005, the same slope in a stratocumulus weight at 0, 1/2 and 1, `jit` equal to eager. Controls: `port/smooth_gaps.py --mutants` makes one switch of the port's source
 hard at a time; job 11936220: `RESULT smooth mutants: 27 of 27 detected, missed: none`. Twenty-seven
 one-site breaks of the port, each run against the tests that guard it (job 11936239 in a throwaway
 tree at 770889a837, script `test_mutants.py` in the log directory): `RESULT test mutants: 27 of 27
-detected, missed: none`.
+detected, missed: none`. The four of them that the cold cells guard, and two more that must fail on the 36 K cells alone,
+at d6f46f3422: job 11937805, `RESULT test mutants: 6 of 6 detected, missed: none`.
 
 ## Votes (author / GLM glm-5.4 / codex; majority wins)
 
@@ -518,7 +534,7 @@ Choices of stages B to D that had been made without a vote; the independent audi
 | M6 | latent-heat balance: rtol 1e-12 (measured 2.2e-16) | A | A | A | A |
 | M7 | strict condensate threshold: the FSD changes by more than 1e-3 one ulp above it (measured 0.071, 0.111) | A | A | A | A |
 | M8 | gaps relative to the array's largest hard value (columns) or to the larger of the two values (switch cells) | A | A | A | A |
-| M9 | the VJP tests ask for finite derivatives, on the banked calls in double also for one that is not 0; the float32 calls and cells | A | A | A | A |
+| M9 | the VJP tests ask for finite derivatives, on the banked calls in double also for one that is not 0; the float32 calls and the cold cells ask only for finite ones | A | A | A | A |
 | M10 | the floor is added to the divisor of the relative-humidity branch; B: a `where` | A | A | A | A |
 | M11 | the harness gates of stage D (8ebca34bcb, 6e1f0dd3a5) | A | A | A | A |
 | M12 | the harness changes of stage A made on codex's findings, on which GLM had not been asked | A | A | A | A |
@@ -527,6 +543,22 @@ Choices of stages B to D that had been made without a vote; the independent audi
 | Q2 | pin the cold-air failure in double with one test cell (41 K, 1 hPa) | A | A | A | A |
 | P1 | `icon_fsd` with `k_start` at or above the number of levels returns the background everywhere, as the Fortran's empty loops; B: `ValueError` | A | A | A | A |
 | P2 | a negative `zcldlim` raises (0/0 in a cell without condensate; vote F5) | A | A | A | A |
+
+Reviewer remarks that the second independent audit found unsettled (`voteR_items.md`; codex job 11937702, `voteR_codex.out`; GLM
+`voteR_glm.out`):
+
+| id | question (option A) | author | GLM | codex | result |
+|---|---|---|---|---|---|
+| R1 | `test_oracle` demands `0 subnormal-only cells`, `compare()` only counts them: A keep the demand; B accept any count | A | A | A | A |
+| R2 | the oracle job does not notice untracked files: A keep, as in the other ICON job files; B drop `--untracked-files=no` in this job | B (A before codex's counter-example) | B | B | B |
+| R3 | a float64 stratocumulus weight with float32 state gives a float64 result: A keep JAX's promotion and document it; B cast the weight | A | A | A | A |
+| R4 | below the pole of the saturation formula nothing is finite: A document, no guard; B guard or raise | A | A | A | A |
+| R5 | test cells at 36 K, 100 Pa, float32 and double: A add; B the job is the record | A | A | A | A |
+| R6 | census row `256 strict clip, from inputs` counts a sufficient condition: A keep the row, say so; B rename and re-bank | A | A | A | A |
+
+Codex's counter-example on R2: an `.npz` of `banked/` that was never committed would take part in the comparison. Two numbers of
+the question were wrong, as codex noted: six ICON job files (not fourteen) use the flag, and the probe has 68880 cells per case, of which 62160 lie above the pole.
+GLM asked whether R5 holds for `q_crit = 0.6`, which the probe did not vary: the 36 K cells include it and pass (job 11937788).
 
 GLM (M) also asked for a vote on the accepted deviation from the gap tables: that is 1e-6 relative with a floor of 1e-12,
 fixed by CLAUDE.md RULE 5 and built into the shared `icon_gaps` fixture, so it is not a choice of this scheme.
@@ -540,7 +572,7 @@ INTENT(IN) checks and the three-build comparison: all in the harness. codex (C) 
 level-flip check verify every reversed input array, not one: done.
 
 Choices of all stages, as CLAUDE.md asks: every item of the tables is VOTED (author, GLM, codex); the fixes made on a
-reviewer's finding are covered by J1, K1-K3, L1-L3, M10-M12, Q1, Q2, P1 and P2, or restore ICON's behaviour, a statement of
+reviewer's finding are covered by J1, K1-K3, L1-L3, M10-M12, Q1, Q2, P1, P2 and R1-R6, or restore ICON's behaviour, a statement of
 this file or a check that could pass vacuously. UNASKED: none.
 Taken from the brief or the templates without a vote (not choices): gfortran 10.2 with
 `-O0 -ffp-contract=off`, the `-fdefault-real-8` control and the `--coverage` build, bitwise
@@ -654,7 +686,8 @@ all its votes (rounds A-E above).
   hard form is ICON's; both branches are tested at 100, 76 and 40 K; (2) the 1e-30 floor changed double
   results at 76 K with no water at all (cover 0 to 0.5): the floor is now the smallest normal number of the
   dtype; (3) a sentence of this file that still said GLM had not voted: removed. The hard form and the
-  gap table are unchanged (jobs 11933244, 11933245).
+  gap table are unchanged (jobs 11933244, 11933245). A remark outside the findings, that a float64 stratocumulus weight promotes the
+  result, was settled later (vote R3, docstring of `icon_fsd`).
 * Round 1, GLM, port at 26e9f380bc (`reviewD1_port_glm.out`): FIX. Hard form: "No BUG. Checked term by term";
   default form: "no kink reaches the output". Fixed: (1) non-finite derivatives of the relative-humidity
   branch where the saturation humidity is subnormal: measured in 172 of 400 cells between 40.5 and 43 K (float64) and
@@ -669,7 +702,9 @@ all its votes (rounds A-E above).
   5e-14 of its largest value, and `test_oracle` now checks 1e-12 (vote L1). Not changed: the absolute floor of 1e-12
   in the gap check is the repository's rule for these tables (CLAUDE.md RULE 5); the gradient test hardens a whole
   width field, but `port/smooth_gaps.py --mutants` hardens one switch at a time and is re-run on every head;
-  the operator at `q = zq_max` stays UNCOVERED 5.
+  the operator at `q = zq_max` stays UNCOVERED 5; `test_oracle` keeps its demand of `0 subnormal-only cells`, which a machine that flushes
+  subnormal numbers could miss with a correct port (vote R1; 0 in all 19 comparisons so far, on 11 nodes); the mutant controls stay
+  Slurm jobs outside pytest and are re-run when the code or the tests they use change.
 * Round 1, GLM, harness (two requests: `reviewD1_harness1_glm.out` wrapper and fixtures,
   `reviewD1_harness2_glm.out` driver and job file; the files had not changed since stage A): FIX twice. "Wrapper -
   clean", "No other threshold lacks a side in the current seeds; no zero divisors or negative
@@ -687,7 +722,10 @@ all its votes (rounds A-E above).
   the same constants is bitwise; "a negative `qx_conv` in the chains is not excluded" - the census gate on the
   sign of the ratio does it (0 cells; minimum of the banked `qx_conv` is 0); "no cell at a rounding tie of
   `qc + qi > zcldlim`" - column 2 level 2 holds `0.5 + 0.5` of it exactly, and the sum of two terms has one
-  rounding in any order.
+  rounding in any order. Not changed: the census row `256 strict clip, from inputs` counts below 0.1 only cloudy cells that enter neither branch
+  (unclipped value exactly 0), not every cell below 0.1; it is used only as "not empty" (vote R6); the untouched cells of INTENT(OUT) arrays
+  are a gfortran behaviour (rule N10); `exp` and `pow` are compared at the sampled arguments only. Settled later: an untracked file did not
+  stop the job (vote R2, done in d6f46f3422; control job 11937799 with an untracked file in `banked/`: `worktree dirty`, exit status 2).
 * Round 3, commit 341c7ee6da, codex (job 11934718): FIX. "Hard arithmetic and dtype handling look sound"; votes L1,
   L2, L3 all A. Fixed in ee6501c64e: (1) the guard of the saturation humidity in the relative-humidity branch was a
   hard `where` on model state with a kink at the floor: the floor is now added to the divisor, no branch;
@@ -718,6 +756,22 @@ all its votes (rounds A-E above).
 * Round 5, commit e1af752a59, codex (job 11937139): SHIP. "All six changes are closed. No merge-blocking BUG or RISK found";
   "Every vote row contains three votes ... I found no hidden unvoted choice". One NIT on this file: row M9 read as if every
   VJP test asked for a non-zero derivative; reworded.
+* Round 6, commit 1cf552f24d, codex (job 11937145): SHIP, no finding. Round 3, same commit, GLM (`reviewR2_glm.out`): SHIP, "no break",
+  two NITs on wording, both done after the second audit: row M9 stopped in mid-sentence; the message of the `r8` gate blamed that library even if
+  the oracle's was the missing one.
+
+### Second independent audit (of 1cf552f24d) and what followed
+
+* The audit re-ran the oracle job, the compare script, the gap table, the scheme's tests and the rule checks, broke the port in five places and
+  searched the default form for kinks (jobs 11937518 to 11937523, 11937565 to 11937567): no defect in arithmetic, tests, fixtures or harness. It
+  failed on records and on sentences of the pull request; all are settled:
+  (1) "every branch on model state is a smooth switch" left out `MAX(0, ratio)` and the bool stratocumulus flag: pull request and docstring name them;
+  (2) "values and derivatives stay finite" in cold air had no temperature: measured (job 11937693) and written in the pull request, the
+  docstring and the section "Smooth default"; test cells at 36 K; the cause is the pole of the saturation formula, as the audit supposed;
+  (3) "bitwise the same" for the repo's saturation functions without its condition: added, here at the top of the file as well;
+  (4) four reviewer remarks were not in this file (R1, R2, R3 and R6 above): voted and recorded;
+  (5) the four red rule checks are named in OPEN item 6 and were run on main: three are green there.
+* The code of d6f46f3422 differs from 1cf552f24d in docstrings only; its tests have 24 more cold cells and the oracle job two changed gates.
 * Last answers of both reviewers and the head they name: `scope2/nwp_cloud_diag_fsd/verdicts.txt`.
 
 ## OPEN FOR COORDINATOR
@@ -731,17 +785,19 @@ all its votes (rounds A-E above).
    skip the sanity check and are labelled synthetic.
 3. Settled: the RH branch (`itype_wcld = 1`) stays ported although no ICON caller reaches it (vote A2,
    3 of 3; confirmed by the coordinator on 2026-12-24).
-4. Six votes were 2 to 1: B2 (GLM against the computed ties), B4 (codex wanted the unassigned
+4. Seven votes were 2 to 1: B2 (GLM against the computed ties), B4 (codex wanted the unassigned
    `clc` / `clwc` cells banked as NaN), G8 (GLM wanted the layer-depth clamps left hard), H1 (GLM
    wanted a new compiled fixture for the three comparison operators no banked cell can see), M1 (GLM wanted
-   1e-9 for eager against `jit`) and Q1 (the author was outvoted).
+   1e-9 for eager against `jit`), Q1 (the author was outvoted) and R2 (GLM wanted the
+   job's check left as in the other ICON job files).
 5. The default's minimum spread (1 % of the saturation humidity, vote G2) also widens cells with a
    small positive `rcld`. How often ICON's turbulence scheme returns less than that is not
    measured; it matters only if this cloud scheme is wired.
-6. `tests/unit/test_param_collector.py` has three failures and `test_no_formula_reimpl` one that
-   exist on the branch point 5aee8e3658 too (job 11932201): modules missing from the parameter list,
-   a CLUBB parameter outside its bounds, Exner powers in two idealized cases. None concerns this
-   scheme; not touched.
+6. Four rule checks are red on this branch and on its branch point 5aee8e3658 (job 11932201). None concerns this scheme; not touched.
+   Three are `test_seeded_values_recover_defaults`, `test_as_dict_respects_declared_finite_bounds` and
+   `test_spec_modules_matches_gate_annotated_set` of `tests/unit/test_param_collector.py`: from the branch's old base, green on main
+   (job 11937676 on main at fce314a316: `1 failed, 73 passed`). The fourth, `test_no_canonical_formula_reimpl[exner_potential_temperature]`
+   of `tests/test_no_formula_reimpl.py`, is the one that fails on main too.
 
 ## HANDOFF
 
@@ -754,24 +810,23 @@ output in `/burg-archive/glab/users/pg2328/_icon2_build/nwp_cloud_diag_fsd/` (ca
 
 Done:
 
-* Stage A: compiled oracle and 23 banked calls (last oracle run: job 11936225 at 770889a837,
+* Stage A: compiled oracle and 23 banked calls (last oracle run: job 11937791 at d6f46f3422,
   `RESULT compare fix_oracle vs banked: 253/253 arrays of 23 calls equal, BITWISE`,
   `ORACLE_JOB_DONE`).
 * Stage B: the port, bitwise on all 35 output arrays; mutant controls.
 * Stage C: smooth default, gap table, tests, contract, parameter spec, records.
-* Stage D and the repairs after the audit of stage E: see the review record. Verification of the code at 770889a837 (a later
+* Stage D and the repairs after the two audits of stage E: see the review record. Verification at d6f46f3422 (a later
   commit that changes only this file does not need it again; `scope2/nwp_cloud_diag_fsd/verdicts.txt` names the head
-  both reviewers answered SHIP on): compare and mutants job 11936219 (`35 arrays, 0 subnormal-only cells, ALL BITWISE`;
-  `17 of 20 detected`, the three recorded survivors); gap table and smooth mutants job 11936220 (`gap table identical
-  to the stored one`, `27 of 27 detected`); scheme tests job 11936221 (`280 passed`); rule checks job 11936222
+  both reviewers answered SHIP on): compare and mutants job 11937786 (`35 arrays, 0 subnormal-only cells, ALL BITWISE`;
+  `17 of 20 detected`, the three recorded survivors); gap table and smooth mutants job 11937787 (`gap table identical
+  to the stored one`, `27 of 27 detected`); scheme tests job 11937788 (`304 passed`); rule checks job 11937789
   (`15377 passed, 4 skipped`: contracts, parameter specs, inline coefficients, constants, saturation,
-  private imports) and job 11936223 (`4 failed, 194 passed`: dispatch, strict validation, formulas,
-  reachability, parameter list, parameter bounds; the four failures are those of the branch point, OPEN
-  item 6); test mutants job 11936239 (`27 of 27 detected`). Derivatives near the underflow of the saturation humidity were
-  mapped at ee6501c64e (job 11934816: 0 of 400 cells non-finite in each of 12 cases); that code did not change since.
+  private imports) and job 11937790 (`4 failed, 194 passed`: dispatch, strict validation, formulas,
+  reachability, parameter list, parameter bounds; the four failures are those of OPEN item 6); test mutants jobs 11936239
+  (`27 of 27 detected`, at 770889a837, same arithmetic) and 11937805 (`6 of 6 detected`, the cold cells). Derivatives in cold air: job 11937693.
   `verify.sh` in the log directory submits the first five, `oracle.sh` the oracle job.
 
-Next: the coordinator's merge decision on pull request 3076 (or a second audit of the new head).
+Next: the coordinator's merge decision on pull request 3076 (or a third audit of the new head).
 
 Commands (each through `sub.sh`, with `X="XLA_FLAGS='--xla_cpu_max_isa=SSE4_2
 --xla_disable_hlo_passes=algsimp'"` and `P=.physics-validator/icon_oracle/nwp_cloud_diag_fsd/port`):
