@@ -144,10 +144,11 @@ def test_jit_equals_eager_at_the_default(case, kernel):
 def test_derivatives_away_from_the_switches():
     """check_grads where no switch acts: surface fields, half-level temperature, a tanh gas, all flux outputs on dark
     and lit columns, aerosol optics."""
-    z = np.load(sg.BANK / "default.npz")
-    f, u = _relative("default", "store_fluxes", np.arange(12), sg.DEFAULTS)
-    assert 0 < int(z["in_mask"].sum()) < 12
-    check_grads(jax.jit(f), (u,), order=1, modes=["fwd", "rev"], eps=1e-6, atol=1e-6, rtol=1e-6)
+    for case in ("reff_coupled", "default"):                               # with and without the optional 3-D fluxes
+        z = np.load(sg.BANK / f"{case}.npz")
+        f, u = _relative(case, "store_fluxes", np.arange(12), sg.DEFAULTS)
+        assert 0 < int(z["in_mask"].sum()) < 12 and bool(z["set_l_3d_rad_fluxes"]) == (case == "reff_coupled")
+        check_grads(jax.jit(f), (u,), order=1, modes=["fwd", "rev"], eps=1e-6, atol=1e-6, rtol=1e-6)
     names = ("cosmu0", "tsfc", "albvisdif", "albnirdif", "albvisdir", "albnirdir", "emis_rad")
 
     def surface(s):
@@ -174,7 +175,8 @@ def test_derivatives_away_from_the_switches():
 
 
 def test_smooth_forms_keep_the_bounds():
-    """At the default: fractions and diffuse fractions in [0, 1], radii inside the clamps, diffuse <= total."""
+    """At the default: cloud fraction in [0, max(1, cloud cover)], diffuse fractions in [0, 1], radii inside the clamps,
+    diffuse <= total."""
     for (case, kernel), z in CASES.items():
         a, static = _inputs(z, kernel)
         out = {k: np.asarray(v) for k, v in _call(kernel, cp.config(z, **sg.DEFAULTS), a, static).items()}
@@ -189,6 +191,7 @@ def test_smooth_forms_keep_the_bounds():
             for i, lo, hi in ((0, 2.0e-6, 32.0e-6), (1, 4.0e-6, 99.0e-6)):
                 r = out[f"effective_radius[{i}]"]
                 assert lo * (1.0 - 1e-15) <= r.min() and r.max() <= hi * (1.0 + 1e-15), (case, i)
+            assert out["fraction"].min() >= 0.0 and np.all(out["fraction"] <= np.maximum(1.0, a["clc"])), case
             if bool(z["set_ecrad_check_input"]):
                 assert out["fraction"].max() == 1.0, case
 
@@ -213,7 +216,8 @@ def test_zero_and_negative_water():
         for x[1] in (dt(0.0), dt(2e-32), dt(1e-30)):        # ... or hardly any: float32 water / number, 1 / number**2 = Inf
             no_drops = jax.grad(lambda *x: iei.reff_droplet(cfg, *x), tuple(range(5)))(*x)
             assert [float(v) for v in no_drops] == [0.0] * 5
-    assert np.isnan(iei.reff_droplet(hard, 0.1, 0.0, 0.0, 0.0, 0.0))                     # hard form: ICON's 0 * Inf
+    for x in ((0.1, 0.0, 0.0, 0.0, 0.0), (0.0, 0.0, 0.0, 0.0, iei.ICON_FACT_REFFC)):     # hard form: ICON's 0 * Inf, 0 / 0
+        assert np.isnan(iei.reff_droplet(hard, *x))
     assert float(iei.reff_droplet(cfg, 0.1, 0.0, 0.0, 0.0, iei.ICON_FACT_REFFC)) == 32.0e-6         # Python floats
 
 
@@ -256,12 +260,24 @@ def test_tegen_and_gas_keep_single_precision():
     assert all(v.dtype == jnp.float32 for v in gas.values())
 
 
-def test_integer_coordinates_do_not_truncate():
-    """Integer pressure (gases) and latitude (single-column mode) give what the same float values give (vote D4)."""
+def test_integer_and_mixed_input_types():
+    """Integer pressure (gases, half-level temperature) and latitude (single-column mode) give what the same float values
+    give (vote D4); the seed is int32 whatever the integer type of the date; single-precision sun with double clouds."""
     cfg = iei.IconEcradInterfaceConfig(l_scm_mode=True, lon_scm=14.0, lat_scm=52.0, decorr_pole=1000.0)
     p, a, o = jnp.array([[50000, 90000]]), jnp.array([1]), jnp.ones((1, 2))
     for f in (lambda t: iei.ecrad_set_gas(cfg, CONSTS, pres=p.astype(t), qv=0.01 * o),
               lambda t: iei.ecrad_set_clouds(cfg, CONSTS, qc=o, qi=o, clc=o, temp=o, pres=o, lat=a.astype(t), icpl_reff=1,
-                                             reff_liq=o, reff_frz=o)["decorrelation_length"]):
+                                             reff_liq=o, reff_frz=o)["decorrelation_length"],
+              lambda t: iei.ecrad_set_thermodynamics(280.0 * o, p.astype(jnp.int32 if t is int else t),
+                                                     jnp.array([[1000, 60000, 100000]], jnp.int32 if t is int else t))):
         jax.tree.map(np.testing.assert_array_equal, f(int), f(float))
     assert float(iei.ecrad_set_gas(cfg, CONSTS, pres=p, qv=0.01 * o)["o2"][0, 0]) == cfg.vmr_o2
+    for t in (jnp.int8, jnp.int32, jnp.int64):
+        seed = iei.create_rdm_seed(0.0, 0.0, iei.create_rdm_seed_in_time(t(31), t(23), t(59)))
+        assert seed.dtype == jnp.int32 and int(seed) == 23 * 60 + 59 + 31
+        assert iei.create_rdm_seed(0.0, 0.0, t(5)).dtype == jnp.int32
+    z = CASES["bands_own", "add_3d"]
+    a = cp.diffuse_inputs(z)
+    for cfg in (cp.config(z), cp.config(z, **sg.DEFAULTS)):
+        mixed = iei.add_3d_diffuse_rad(cfg, CONSTS, **dict(a, cosmu0=a["cosmu0"].astype(jnp.float32)))
+        np.testing.assert_allclose(mixed["fr_nir_sfc_diff"], iei.add_3d_diffuse_rad(cfg, CONSTS, **a)["fr_nir_sfc_diff"], rtol=1e-12)

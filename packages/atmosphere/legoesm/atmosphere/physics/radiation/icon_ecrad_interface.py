@@ -276,7 +276,8 @@ def _root(sw, x, exponent, positive):
 # ---------------------------------------------------------------------------
 
 def create_rdm_seed_in_time(day, hour, minute):
-    """Temporal part of the McICA seed: minute of the day + day of the month."""
+    """Temporal part (int32) of the McICA seed: minute of the day + day of the month."""
+    day, hour, minute = (jnp.asarray(v, jnp.int32) for v in (day, hour, minute))        # ICON: INT(...)
     time = hour * _MINUTES_PER_HOUR + minute
     return time + day
 
@@ -284,7 +285,7 @@ def create_rdm_seed_in_time(day, hour, minute):
 def create_rdm_seed(lon, lat, seed_in_time):
     """McICA seed (int32) of a column at ``lon``, ``lat`` [rad]; ICON (IFS algorithm): distinct for roughly every
     1-km square and every minute."""
-    return seed_in_time + nint(lon * _SEED_LON_FACTOR + (lat * _RAD2DEG * _SEED_LAT_FACTOR)).astype(jnp.int32)
+    return jnp.asarray(seed_in_time, jnp.int32) + nint(lon * _SEED_LON_FACTOR + (lat * _RAD2DEG * _SEED_LAT_FACTOR)).astype(jnp.int32)
 
 
 def ecrad_set_single_level(cfg: IconEcradInterfaceConfig, *, day, hour, minute, lon, lat, cosmu0, tsfc,
@@ -306,6 +307,7 @@ def ecrad_set_single_level(cfg: IconEcradInterfaceConfig, *, day, hour, minute, 
 def ecrad_set_thermodynamics(temp, pres, pres_ifc) -> dict:
     """Half-level temperature [K]: pressure-weighted between full levels, extrapolated linearly
     in pressure to the surface and to the model top."""
+    temp, pres, pres_ifc = (jnp.asarray(x, jnp.result_type(x, float)) for x in (temp, pres, pres_ifc))      # vote D4
     t0, t1, p0, p1 = temp[:, :-1], temp[:, 1:], pres[:, :-1], pres[:, 1:]
     ph = pres_ifc[:, 1:-1]
     inner = (t0 * p0 * (p1 - ph) + t1 * p1 * (ph - p0)) / (ph * (p1 - p0))
@@ -330,7 +332,8 @@ def reff_crystal(cfg: IconEcradInterfaceConfig, ziwc):
 def reff_droplet(cfg: IconEcradInterfaceConfig, zlwc, zcdnc, zland, zglac, zfact):
     """Effective radius [m] of cloud droplets from the in-cloud liquid water content [g/m^3], the
     droplet number [1/m^3] (ICON does not check it for 0) and the land / glacier fractions.  Single precision:
-    the forward-mode tangent can be NaN (Inf * 0) for droplet numbers in (0, 1e-14); reverse mode stays finite (vote D3)."""
+    the forward-mode tangent can be NaN (Inf * 0) for droplet numbers in (0, 1e-14); reverse mode is finite wherever the
+    radius is (vote D3)."""
     sw = _switches(cfg)
     zkap = _ZKAP_CONT * (zland - zglac) + _ZKAP_MRTM * (1.0 - zland + zglac)
     number = zcdnc * _PER_M3_TO_PER_CM3
@@ -542,7 +545,7 @@ def add_3d_diffuse_rad(cfg: IconEcradInterfaceConfig, consts, *, sw_dn, clc, pre
         ccran = c + zcloud - c * zcloud
         return if_(low_k, a * ccmax + (1.0 - a) * ccran, zcloud), None
 
-    zcloud, _ = jax.lax.scan(level, jnp.zeros_like(cosmu0), (low.T, clc_k.T, alpha.T))
+    zcloud, _ = jax.lax.scan(level, jnp.zeros(cosmu0.shape, alpha.dtype), (low.T, clc_k.T, alpha.T))
 
     lit = cosmu0 > _DIFF3D_COSMU0_MIN
     mu = jnp.where(lit, cosmu0, 1.0)
