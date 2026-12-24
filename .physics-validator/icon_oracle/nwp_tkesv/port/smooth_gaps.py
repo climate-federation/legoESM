@@ -1,17 +1,18 @@
 """How far the smooth default of the TKESV port is from ICON's hard form, on the banked inputs (RULES.md, "Switches").
 
     JAX_ENABLE_X64=1 XLA_FLAGS='--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp' \
-        python smooth_gaps.py [--sites K/N] OUT.json
+        python smooth_gaps.py [--sites] OUT.json
 
 Default: {arm: {call: {output: {column: gap}}}}.  gap = largest |smooth - hard| over the levels of the column, relative
 to the column's largest |hard| (to the call's if the column is all 0, absolute if the call is); gaps up to 1e-12 are
 left out.  The arms are each width field alone at its default (the others 0) on ``BASE``, and all of them on every
-call.  Both sides are the port, in one process, with XLA's own exp / log / pow.
+call.  Both sides are the port, in one process, with XLA's own exp / log / pow; the hard form is bitwise with ICON on
+these inputs (compare_port.py).
 
---sites K/N: every switch site by itself (part K of N): {site: {"gap": the largest one with only this site smooth, "at":
-[call, output, column], "derivative": largest change of the directional derivative of the default form when this site is
-made hard, relative to the largest derivative of that output and column}}.  A site is one call of a switch helper in
-icon_tkesv.py, named by its function and source text.
+--sites: every switch site by itself, {site: {"field", "gap", "at": [column, output]}}: the largest gap, as above, with
+only this site smooth, and where.  A site is one call of a switch helper in icon_tkesv.py, named by its function and
+source text.  Inputs: the columns of ``BASE`` and those of ``planted``, variations of banked columns that put into
+their band the switches the bank does not reach.
 """
 import argparse
 import json
@@ -30,7 +31,7 @@ BANK = cp.HERE.parent / "banked"
 META = json.loads((BANK / "meta.json").read_text())
 HARD = tk.ICON_TKESV_HARD_LIMIT
 DEFAULT = {k: tk.IconTkesvConfig._field_defaults[k] for k in tk.WIDTH_FIELDS}
-BASE = ("init", "init_ri", "init_aligned", "step_01", "step_02", "step_30", "sweep", "edge")
+BASE = {"init": ("init", "init_ri", "init_aligned"), "step": ("step_01", "step_02", "step_30", "sweep", "edge")}
 FLOOR = 1.0e-12
 # helpers a switch passes through: the site is the line that calls them
 ATOMS = {"_max", "_min", "_floored", "_theta_v_variance", "_cleared", "switches"}
@@ -54,11 +55,87 @@ def measure():
     for name in META:
         a = cp.inputs(BANK, META, name)
         hard = cp.call(META, name, a)
-        for arm, widths in {**(arms if name in BASE else {}), "all": DEFAULT}.items():
+        single = arms if name in BASE[META[name]["kind"]] else {}
+        for arm, widths in {**single, "all": DEFAULT}.items():
             gaps = column_gaps(cp.call(META, name, a, widths), hard)
             table[arm][name] = {k: {str(i): float(f"{v:.9g}") for i, v in enumerate(g) if v > FLOOR}
                                 for k, g in gaps.items() if (g > FLOOR).any()}
     return table
+
+
+# ---- columns for the site table
+def planted(kind):
+    """[(label, inputs)] of columns that differ from a banked one only in what is named here"""
+    r = np.random.default_rng(20261225)
+
+    def vary(label, name, cols, n, change):
+        a = {k: np.repeat(v[list(cols)], n, axis=0) for k, v in cp.inputs(BANK, META, name).items()}
+        change(a, lambda lo, hi: r.uniform(lo, hi, len(cols) * n)[:, None])
+        return label, a
+
+    def shear(lo, hi):
+        def change(a, u):
+            f = 10.0 ** u(lo, hi)
+            a["u"], a["v"] = a["u"] * f, a["v"] * f
+        return change
+
+    if kind == "init":
+        def thin_cloud(a, u):
+            a["qc"] = a["qc"] * 0.0 + 1.0e-9 * u(0.0, 1.0)
+
+        def jump(a, u):                                          # the 90 K jump of init_ri column 2, times 0.2 .. 1.2
+            a["t"] = (300.0 + (a["t"] / a["epr"] - 300.0) * u(0.2, 1.2)) * a["epr"]
+        return [vary("shear", "init_ri", range(24), 20, shear(-1.5, 1.5)),
+                vary("Ri near -100", "init_ri", [1], 64, shear(-0.05, 0.05)),
+                vary("thin cloud", "init", [1], 32, thin_cloud), vary("jump", "init_ri", [2], 64, jump)]
+
+    def cloud(spread):
+        def change(a, u):
+            f = 10.0 ** u(-1.0, 1.0)
+            a["qv"], a["qq"], a["qt"] = a["qv"] * (1.0 + u(-spread, spread)), a["qq"] * f, a["qt"] * np.sqrt(f)
+        return change
+
+    def dry(a, u):
+        a["qv"], a["qc"] = a["qv"] * 0.0 + 1.0e-9 * u(0.0, 1.0), a["qc"] * 0.0
+        a["qq"], a["qt"] = a["qq"] * 0.0 + 1.0e-7, a["qt"] * 0.0
+
+    def reduction(gz0):
+        def change(a, u):
+            a["tkred_sfc"], a["tkred_sfc_h"] = u(0.4, 1.6)[:, 0], u(0.5, 1.5)[:, 0]
+            if gz0:
+                a["gz0"], a["l_pat"] = u(*gz0)[:, 0], a["l_pat"] * 0.0 + 50.0
+        return change
+
+    def caps(a, u):
+        a["tke"][:, :-1], a["tt"] = 10.0 ** u(3.3, 4.2), a["tt"] * 0.0 + 10.0 ** u(3.3, 4.2)
+
+    def drag(a, u):                                              # the two parts of the SSO work cancel to within 2 %
+        v = np.where(np.abs(a["v"]) < 0.1, 0.1, a["v"])
+        a["ut_sso"], a["v"], a["vt_sso"] = 3.0e-5 * a["u"], v, -3.0e-5 * a["u"] ** 2 * (1.0 + u(0.0, 0.02)) / v
+    return [vary("shear", "step_02", (0, 1, 3, 6, 20), 64, shear(-1.5, 0.5)),
+            vary("cloud", "sweep", [18], 64, cloud(0.2)), vary("saturation", "sweep", [18], 64, cloud(0.01)),
+            vary("dry", "sweep", [19], 32, dry), vary("reduction", "step_02", (1, 6), 32, reduction(None)),
+            vary("reduction, smooth land", "step_02", (1, 6), 32, reduction((1.0e-3, 9.0e-3))),
+            vary("gz0 near 0.01", "step_02", (1, 6), 16, reduction((9.8e-3, 1.0e-2))),
+            vary("caps", "sweep", [8], 64, caps), vary("drag", "step_02", [12], 32, drag)]
+
+
+def batch(kind):
+    """(inputs of all columns together, their labels); the calls of BASE differ in no option"""
+    parts = [(name, cp.inputs(BANK, META, name)) for name in BASE[kind]] + planted(kind)
+    a = {k: np.concatenate([p[k] for _, p in parts]) for k in parts[0][1]}
+    if kind == "init":
+        a["tke_sfc"] = a.pop("tke")[:, -1]
+    return ({k: jnp.asarray(v) for k, v in a.items()},
+            [f"{name} {i}" for name, p in parts for i in range(len(p["t"]))])
+
+
+def routine(kind, a):
+    """the port on a batch, with the widths ``tk.switches`` returns"""
+    o = META[BASE[kind][0]]["opts"]
+    if kind == "init":
+        return tk.init_turb_tkesv(cp.config(o), **a)
+    return tk.turb_tkesv(cp.config(o), kstart_moist=o["kstart_moist"], ltmpcor=bool(o["ltmpcor"]), dt=o["dt"], **a)
 
 
 # ---- one site at a time
@@ -74,90 +151,54 @@ def call_site():
 
 
 class SiteWidths(dict):
-    """The widths ``special`` at one site, ``base`` everywhere else; ``seen`` collects every site that asks."""
+    """Width 0 everywhere except at one site; ``seen`` collects the sites that ask and their field."""
 
-    def __init__(self, base, special=None, site=None, seen=None):
-        super().__init__(base)
-        self.special, self.site, self.seen = special, site, seen
+    def __init__(self, site=None):
+        super().__init__(HARD)
+        self.site, self.seen = site, {}
 
     def __getitem__(self, field):
         here = call_site()
-        if self.seen is not None:
-            self.seen.setdefault(here, field)
-        return self.special[field] if here == self.site else super().__getitem__(field)
+        self.seen.setdefault(here, field)
+        return DEFAULT[field] if here == self.site else 0.0
 
 
-def with_sites(name, *site_args, tangent=False):
-    """the port's result (or its directional derivative) with these SiteWidths"""
+def run_with(widths, kind, a):
+    old = tk.switches
+
     def switches(cfg):
-        sw = tk.Switches(DEFAULT)
-        sw.w = SiteWidths(*site_args)
+        sw = tk.Switches(HARD)
+        sw.w = widths
         return sw
-
-    a, o = cp.inputs(BANK, META, name), META[name]["opts"]
-    if name == "edge":                                           # 12 columns twice: one compilation for all calls
-        a = {k: np.tile(v, (2, *[1] * (v.ndim - 1))) for k, v in a.items()}
-    if META[name]["kind"] == "init":
-        a["tke_sfc"] = a.pop("tke")[:, -1]
-    a = {k: jnp.asarray(v) for k, v in a.items()}
-    key = (META[name]["kind"], str(site_args[:3]), tangent)
-    if key not in with_sites.cache:
-        if key[0] == "step":
-            def fn(a):
-                return tk.turb_tkesv(cp.config(o), kstart_moist=o["kstart_moist"], ltmpcor=bool(o["ltmpcor"]),
-                                     dt=o["dt"], **a)
-        else:
-            def fn(a):
-                return tk.init_turb_tkesv(cp.config(o), **a)
-        rng = np.random.default_rng(0)
-
-        def derivative(a, u):
-            return jax.jvp(fn, (a,), ({k: a[k] * u[k] for k in a},))[1]
-        us = {k: jnp.asarray(rng.standard_normal(v.shape)) for k, v in a.items()}
-        with_sites.cache[key] = jax.jit((lambda a: derivative(a, us)) if tangent else fn)
-    old, tk.switches = tk.switches, switches
+    tk.switches = switches
     try:
-        return with_sites.cache[key](a)
+        return routine(kind, a)
     finally:
         tk.switches = old
 
 
-with_sites.cache = {}
-
-
-def sites(part):
-    k, n = map(int, part.split("/"))
-    seen = {}
-    for name in ("init", "step_02"):
-        with_sites(name, HARD, None, f"list {name}", seen)
-    hard = {name: with_sites(name, HARD) for name in BASE}
-    slope = {name: with_sites(name, DEFAULT, tangent=True) for name in BASE}
+def sites():
     table = {}
-    for i, site in enumerate(seen):
-        if i % n != k % n:
-            continue
-        best, change = (0.0, None), 0.0
-        for name in BASE:
-            for out, g in column_gaps(with_sites(name, HARD, DEFAULT, site), hard[name]).items():
-                if g.max() > best[0]:
-                    best = float(f"{g.max():.9g}"), [name, out, int(g.argmax())]
-            t = with_sites(name, DEFAULT, HARD, site, tangent=True)
-            for out, x in slope[name]._asdict().items():
-                x, y = np.asarray(x), np.asarray(getattr(t, out))
-                d, size = np.abs(x - y).max(axis=1), np.abs(x).max(axis=1)
-                d = np.where(np.isfinite(d), d, np.inf)[size > 0.0]
-                change = max(change, float((d / size[size > 0.0]).max(initial=0.0)))
-        table[site] = {"field": seen[site], "gap": best[0], "at": best[1], "derivative": float(f"{change:.3g}")}
-        print(f"SITE gap {best[0]:.3e} at {best[1]} derivative {change:.2e} [{seen[site]}] {site}", flush=True)
+    with jax.disable_jit():                                      # one program per operation, reused by all sites
+        for kind in BASE:
+            a, label = batch(kind)
+            none = SiteWidths()
+            hard = run_with(none, kind, a)
+            for site, field in none.seen.items():
+                best = table.setdefault(site, {"field": field, "gap": 0.0, "at": None})
+                for out, g in column_gaps(run_with(SiteWidths(site), kind, a), hard).items():
+                    if g.max() > max(best["gap"], FLOOR):
+                        best.update(gap=float(f"{g.max():.9g}"), at=[label[int(g.argmax())], out])
+                print("SITE {gap:.3e} {at} [{field}]".format(**best), site, flush=True)
     return table
 
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--sites", metavar="K/N")
+    ap.add_argument("--sites", action="store_true")
     ap.add_argument("out", type=Path)
     a = ap.parse_args()
-    table = sites(a.sites) if a.sites else measure()
+    table = sites() if a.sites else measure()
     a.out.write_text(json.dumps(table, indent=0, sort_keys=True, allow_nan=False) + "\n")
     if not a.sites:
         for arm, calls in table.items():
