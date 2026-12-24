@@ -47,15 +47,14 @@ def bank_case(request):
 
 
 @pytest.mark.parametrize("family", (*FAMILIES, "default"))
-def test_per_column_rule5_gap(bank_case, family):
+def test_per_column_rule5_gap(bank_case, family, icon_gaps):
     name, meta, arrays = bank_case
-    with jax.enable_x64():
-        hard, _ = COMPARE["run_port"](arrays, meta, port.ICON_CLOUDICE2MOM_HARD_LIMIT)
-        soft, _ = COMPARE["run_port"](arrays, meta, GAPS["widths_for"](family))
-    gap = GAPS["column_gap"](soft, hard)
+    gap = icon_gaps.measure(PV / "port" / "smooth_gaps.py", FIXTURES)[name][family]
     expected = json.loads((PV / "banked" / "smooth_gaps.json").read_text())[name][family]
     np.testing.assert_allclose(gap, expected, rtol=1.0e-6, atol=1.0e-12)
     if family == "default":
+        with jax.enable_x64():
+            soft, _ = COMPARE["run_port"](arrays, meta, GAPS["widths_for"](family))
         residual, precip = GAPS["column_water_residual"](arrays, soft, meta["opts"])
         np.testing.assert_allclose(residual, 0.0, rtol=0, atol=1.0e-12)
         assert np.max(precip) > 1.0e-8  # omitting the surface term would fail the gate

@@ -63,9 +63,11 @@ SRCS="shared/mo_kind.f90 physics_granules/common/mo_granules_kind.f90
 physics_granules/common/mo_granules_phys.f90 shared/mo_physical_constants.f90
 shared/mo_impl_constants_grf.f90 shared/mo_impl_constants.f90 atm_phy_aes/mo_aes_thermo.f90
 @im:mo_math_constants.f90 @im:mo_gridman_constants.f90 @im:mo_math_types.f90 @im:mo_math_utilities.F90
+@im:mo_lib_loopindices.F90 @im:../interpolation/mo_lib_interpolation_scalar.F90 @im:../interpolation/mo_lib_intp_rbf.F90
 atm_phy_aes/tmx/mo_surrogate_class.f90 @stubs atm_phy_aes/tmx/mo_tmx_time_integration_class.f90
 atm_phy_aes/tmx/mo_tmx_numerics.f90 atm_phy_aes/tmx/mo_tmx_smagorinsky.f90
-@x:tmx_vdf_atmo_x.f90 @x:tmx_vert_interp_les_x.f90"
+@x:tmx_vdf_atmo_x.f90 @x:tmx_vert_interp_les_x.f90
+shr_horizontal/mo_icon_interpolation_scalar.f90 shr_horizontal/mo_intp_rbf.f90 @x:tmx_vdf_atmo_h_x.f90"
 
 build() {  # build <name> <flags>
   local name=$1 flags=$2 O=$OUT/build/tmx_$1
@@ -80,12 +82,13 @@ build() {  # build <name> <flags>
   for s in $SRCS; do
     case $s in
       @stubs) $FC $cf -c "$PV/stubs.f90" -o "$O/obj/stubs.o" ;;
-      @im:*) f=${s#@im:}; $FC $cf -c "$IM/src/support/$f" -o "$O/obj/${f%.*}.o" ;;
+      @im:*) f=${s#@im:}; $FC $cf -c "$IM/src/support/$f" -o "$O/obj/$(basename "${f%.*}").o" ;;
       @x:*) f=${s#@x:}; $FC $cf -c "$OUT/extract/$f" -o "$O/obj/${f%.*}.o" ;;
       *) (cd "$O/obj" && $FC $cf -c "$ICON/src/$s" -o "$O/obj/$(basename "$s" .f90).o") ;;
     esac
   done
   $FC $cf -c "$PV/oracle_wrapper.f90" -o "$O/obj/oracle_wrapper.o"
+  $FC $cf -I"$OUT/extract" -c "$PV/oracle_horizontal.f90" -o "$O/obj/oracle_horizontal.o"
   $FC -shared -Wl,-Bsymbolic $flags -o "$O/liboracle.so" "$O"/obj/*.o "$FSL"
   echo "built $name: $(sha256sum "$O/liboracle.so" | cut -c1-16)  flags='$flags'"
 }
@@ -109,10 +112,20 @@ for n in oracle r8 cov; do
 done
 $PY "$PV/run_oracle.py" compare "$OUT/fix_oracle" "$OUT/fix_r8" 2>&1 | tee "$OUT/compare_r8.log" || fail "compare oracle vs r8"
 $PY "$PV/run_oracle.py" compare "$OUT/fix_oracle" "$OUT/fix_cov" 2>&1 | tee "$OUT/compare_cov.log" || fail "compare oracle vs cov"
+export PYTHONPATH=$WT/src:$WT$(printf ':%s' "$WT"/packages/*) JAX_ENABLE_X64=1 JAX_PLATFORMS=cpu PYTHONDONTWRITEBYTECODE=1
+for n in oracle r8 cov; do
+  $PY "$PV/horizontal.py" "$OUT/build/tmx_$n/liboracle.so" "$OUT/horizontal_$n" 2>&1 | tee "$OUT/horizontal_$n.log" || fail "horizontal fixtures $n"
+done
+for n in r8 cov; do
+  $PY "$PV/run_oracle.py" compare "$OUT/horizontal_oracle" "$OUT/horizontal_$n" 2>&1 | tee "$OUT/compare_horizontal_$n.log" || fail "horizontal oracle vs $n"
+done
+for d in fix:. stage2:stage2; do   # the banked column outputs must not move
+  $PY "$PV/run_oracle.py" compare "$OUT/${d%%:*}_oracle" "$PV/banked/${d##*:}" 2>&1 | tail -1 | tee -a "$OUT/compare_banked.log" | grep BITWISE || fail "banked ${d%%:*} moved"
+done
 for n in r8 cov; do
   $PY "$PV/run_oracle.py" compare "$OUT/stage2_oracle" "$OUT/stage2_$n" 2>&1 | tee "$OUT/compare_stage2_$n.log" || fail "stage 2 oracle vs $n"
 done
-(cd "$OUT/build/tmx_cov/obj" && for f in mo_tmx_smagorinsky mo_tmx_numerics tmx_vdf_atmo_x tmx_vert_interp_les_x mo_math_utilities oracle_wrapper; do
+(cd "$OUT/build/tmx_cov/obj" && for f in mo_tmx_smagorinsky mo_tmx_numerics tmx_vdf_atmo_x tmx_vert_interp_les_x tmx_vdf_atmo_h_x mo_math_utilities oracle_wrapper oracle_horizontal; do
    $GCC/bin/gcov -b -c -o . "$f.o" > "$OUT/gcov_$f.txt" 2>&1 || true; done; cp -f ./*.gcov "$OUT/" 2>/dev/null || true)
 if [ -s "$OUT/failures.txt" ]; then echo "ORACLE_JOB_FAILED $OUT"; exit 1; fi
 echo "ORACLE_JOB_DONE $OUT"

@@ -43,7 +43,7 @@ def test_a_stale_checkpoint_names_the_file_and_the_remedy(tmp_path):
 
     msg = str(excinfo.value)
     assert str(path) in msg
-    assert "50" in msg                      # what the current skeleton wants
+    assert "50" in msg                      # what this fixture skeleton wants
     assert "the classical variant" in msg   # which load failed
     assert "retrain" in msg.lower()         # what to do about it
     # This case is the DANGEROUS one: equinox reads leaves positionally, so
@@ -93,15 +93,13 @@ def test_a_missing_file_is_not_reported_as_a_structure_mismatch(tmp_path):
         load_checkpoint_or_fail(tmp_path / "absent.eqx", _params(2))
 
 
-def test_the_real_classical_skeleton_has_fifty_knobs():
-    """Ties the message's numbers to the code. If the parameter set changes
-    again, this fails and the message gets updated with it."""
+def test_the_real_classical_skeleton_has_32_knobs():
     from legoesm.training.aimip_params import AIMIPClassicalParams
 
-    # 49 since 2026-10-19: the CAM6 gw_oro port removed McFarlane's launch
-    # clip, so the ``mcfarlane_tau_max`` knob is gone (checkpoints written
-    # before that date fail with the legible message above).
-    assert len(AIMIPClassicalParams.from_defaults().raw_values) == 49
+    # 81ffed8d0b retired the 17 legacy Tiedtke leaves from the 49-leaf tree.
+    raw = AIMIPClassicalParams.from_defaults().raw_values
+    assert len(raw) == 32
+    assert not any(name.startswith("tiedtke_") for name in raw)
 
 
 def test_a_truncated_file_is_also_actionable(tmp_path):

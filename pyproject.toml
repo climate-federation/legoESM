@@ -83,6 +83,8 @@ viz = ["matplotlib>=3.9", "cartopy>=0.23"]
 data = [
     "gcsfs>=2024.2",
     "fsspec>=2024.2",
+    "dask",
+    "requests",
 ]
 # Apple-Silicon local-GPU backend via MLX (PJRT plugin). Select with
 # ``JAX_PLATFORMS=mps``.
@@ -112,6 +114,9 @@ dev = [
     "mypy",
     "pre-commit",
     "import-linter>=2.0",
+    # Imported by the scripts/data/landbench code that tests/land/unit/landbench runs.
+    "dask",
+    "requests",
     # Federation packaging validation (scripts/validate_federation_packaging.py):
     # build the per-member wheels + root-absent install in CI.
     "build>=1.0",

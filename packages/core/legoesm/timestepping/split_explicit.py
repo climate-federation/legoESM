@@ -67,12 +67,18 @@ class TracerMassHooks(NamedTuple):
 class SplitExplicitConfig(NamedTuple):
     """Configuration for split-explicit time integration."""
     n_substeps: int = 6
-    outer_integrator: str = "ssp_rk3"  # "ssp_rk3" | "ssp_rk34"/"ssp34" | "ssp_rk54"/"ssp45"
+    outer_integrator: str = "ssp_rk3"  # "ssp_rk3" | "ssp_rk34"/"ssp34" | "ssp_rk54"/"ssp45" | "ws_rk3"
     # fp32-storage-safe SSP-RK3: stage combinations in increment form
     # x + b*(y - x) (tracers too, as rho*q under conservative transport), so
     # small increments are not rounded away against the stored value. Equal
     # in exact arithmetic.
     rounding_safe_combinations: bool = False
+    # The acoustic loop applies the slow tendency every substep (MPAS-A
+    # ``atm_advance_acoustic_step``, WRF): ``acoustic_update_fn`` receives
+    # the UNFORCED stage state and must add ``dt_substep * slow_tend`` in
+    # each substep.  False (default) adds ``dt_stage * slow_tend`` once
+    # before the substeps.  Opt-in, for an acoustic function that supports it.
+    slow_in_acoustic: bool = False
 
 
 _RK3_WEIGHTS = (1.0 / 6.0, 1.0 / 6.0, 2.0 / 3.0)
@@ -80,7 +86,9 @@ _RK34_WEIGHTS = (1.0 / 6.0, 1.0 / 6.0, 1.0 / 6.0, 0.5)
 #: Weight of each stage's slow tendency in the full step (the RK ``b_i``).
 STAGE_WEIGHTS = {"ssp_rk3": _RK3_WEIGHTS, "ssp3": _RK3_WEIGHTS, "rk3": _RK3_WEIGHTS,
                  "ssp_rk34": _RK34_WEIGHTS, "ssp34": _RK34_WEIGHTS,
-                 "rk34": _RK34_WEIGHTS}
+                 "rk34": _RK34_WEIGHTS,
+                 # Wicker-Skamarock RK3: only the last stage's tendency is kept
+                 "ws_rk3": (0.0, 0.0, 1.0)}
 
 
 def select_n_outer_split(
@@ -266,6 +274,11 @@ def split_explicit_step(
             state, slow_tendency_fn, acoustic_update_fn, dt, config,
             tracer_mass,
         )
+    if integrator == "ws_rk3":
+        return _split_explicit_ws_rk3(
+            state, slow_tendency_fn, acoustic_update_fn, dt, config,
+            tracer_mass,
+        )
     if integrator in ("ssp_rk34", "ssp34", "rk34"):
         return _split_explicit_ssp_rk34(
             state, slow_tendency_fn, acoustic_update_fn, dt, config,
@@ -317,6 +330,50 @@ def _split_explicit_ssp_rk3(
     )
     return _blend(state, k2_stepped, 1.0 / 3.0, 2.0 / 3.0, tracer_mass,
                   config.rounding_safe_combinations)
+
+
+def _split_explicit_ws_rk3(
+    state: State,
+    slow_tendency_fn: Callable[[State], State],
+    acoustic_update_fn: Callable,
+    dt: float,
+    config: SplitExplicitConfig,
+    tracer_mass: TracerMassHooks | None = None,
+) -> State:
+    """Wicker-Skamarock (2002) time-split RK3, the MPAS-A ``atm_srk3`` and
+    WRF scheme: every stage starts from ``state`` (time n) and integrates
+    the fast terms over dt/3, dt/2, dt with the slow tendency of the
+    previous stage; no stage blends.
+
+    With the acoustic substeps in each stage the SSP-RK3 Shu-Osher blends
+    are third order only if each stage is a forward-Euler step; a stage
+    that integrates fast terms is not, and the blend leaves a first-order
+    (in dt, independent of the substep count) error that dissipates the
+    fast-mode energy.  These stages have no blend; with the slow tendency
+    applied in every substep (``slow_in_acoustic``) that first-order term
+    is gone.  What is left is the scheme's own slow-fast splitting error
+    (higher order in dt) and the substep error; on the dry TC1 gate deck
+    the energy error then falls with the substep length.
+
+    The substep is ``dt / n_substeps`` in every stage (stage k takes
+    ``n_substeps * beta_k`` substeps), so ``n_substeps`` must be a multiple
+    of 6.  KNOWN DIFFERENCE to MPAS-A: MPAS-A takes ONE dt/3 substep in
+    stage 1, which needs its implicit vertical acoustics; these acoustic
+    loops are explicit, so stage 1 keeps the dt / n_substeps substep.
+    """
+    n = config.n_substeps
+    if type(n) is not int or n <= 0 or n % 6:
+        raise ValueError(
+            f"ws_rk3 needs a positive n_substeps divisible by 6 (one substep length in "
+            f"the dt/3, dt/2, dt stages), got {n}")
+    stage_in = state
+    for beta, k in ((1.0 / 3.0, n // 3), (0.5, n // 2), (1.0, n)):
+        tend = slow_tendency_fn(stage_in)
+        stage_in = _rk_stage_with_acoustics(
+            state, tend, dt, beta, acoustic_update_fn,
+            config._replace(n_substeps=k), stage_in, tracer_mass,
+        )
+    return stage_in
 
 
 def _increment_combination(x, y, b):
@@ -462,12 +519,16 @@ def _rk_stage_with_acoustics(
     # First, apply the slow tendency update to the full state
     state_slow = _pytree_axpy(state, slow_tend, dt * weight)
 
-    # Then run acoustic substeps to update w, theta', rho'
+    # Then run acoustic substeps to update w, theta', rho'; with
+    # ``slow_in_acoustic`` they add the slow tendency themselves, and
+    # ``state_slow`` (the same total increment) is only the tracer
+    # bookkeeping's pre-acoustic state.
     dt_substep = dt * weight / config.n_substeps
     extra = ({"eval_state": eval_state}
              if tracer_mass is not None and tracer_mass.acoustic_eval_state else {})
     state_out = acoustic_update_fn(
-        state_slow, slow_tend, dt_substep, config.n_substeps, config, **extra,
+        state if config.slow_in_acoustic else state_slow, slow_tend,
+        dt_substep, config.n_substeps, config, **extra,
     )
     if tracer_mass is None:
         return state_out

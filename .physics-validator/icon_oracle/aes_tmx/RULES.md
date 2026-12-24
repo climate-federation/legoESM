@@ -40,6 +40,9 @@ every REAL exponent is a glibc `pow` call at -O0) apply, plus:
 | O2 | framework types (`t_patch`, `t_domain`, `t_fld`, `t_vdf_atmo_config`) | no arithmetic | `stubs.f90` |
 | O3 | `Compute_diffusion_hydrometeors` / `_temperature` vertical glue | transcribed in `oracle_wrapper.f90`, each line cited to mo_vdf.f90 | port `vdiff_tracer` / `vdiff_temperature`; horizontal terms (:838-875, :1124-1157) belong to the dycore |
 | O4 | V41 column loops and call sequence | one block, cited `@icon FILE:START-END` spans, real compiled numerics | `check_transcription.py` compares the executable glue to the cited source after whitespace/comment normalization and explicit adapters for supplied horizontal contractions, array/pointer arguments, init and process calls |
+| O5 | horizontal loops of `mo_vdf.f90` (:835-875, :1116-1159, :1324-1430, :1482-1490, :1774-1893) and the call sequence `mo_vdf_atmo.f90:364-430` | the wrapper's locals carry ICON's names; one block, no halo | `extract.py` writes the line ranges byte for byte to `*.inc`, `oracle_horizontal.f90` `#include`s them; no hand transcription |
+| T17 | neighbour sums (`cells2edges/verts_scalar`, `rbf_vec_interpol_*`, `geofac_div`, `e_bln_c_s`) | real `mo_icon_interpolation_scalar.f90`, `mo_intp_rbf.f90` and libiconmath | `operators_icon.nsum` (`jnp.sum`; order verified only for eager x64 CPU under the strict flags); an all `-0.0` sum gives `+0.0` (vote Z) |
+| T18 | pentagon vertices | ICON repeats a valid neighbour index with coefficient 0 | repo pads with -1 and masks; `horizontal.py::setup` substitutes the last valid index for the oracle |
 
 ## Scope (vote V7)
 
@@ -83,6 +86,39 @@ closure is in `mo_tmx_smagorinsky` and is ported).
 
 NOT PORTED, framework: memory/field-container routines (`mo_vdf_atmo_memory`,
 `mo_vdf_sfc_memory`), OO constructors / `Init` / `Compute` dispatch that only move pointers.
+
+## Horizontal terms (stage 3)
+
+Port: `turbulence/icon_tmx_horizontal.py`; oracle: `oracle_horizontal.f90`; fixtures and run:
+`horizontal.py`; compare: `port/compare_horizontal.py`; bank: `banked/horizontal` (80-cell
+icosahedral `grid.npz`, 7 levels, terrain-dependent layer thickness; cases `smooth`,
+`scaled_floor`, `rest`, `band`).
+
+- Oracle, default-real-8 and coverage builds bitwise equal; the stage-1 and stage-2 banks are
+  reproduced bitwise by the extended build (gate in the build script).
+- Port at the hard limit with `icon_exact=True`, x64 eager, strict flags: 82 of 84 arrays bitwise;
+  `rest/vt_e` and `rest/grad` differ in the sign of zero only (T17). Controls: a flipped 2/3 divergence sign,
+  a transposed gradient tensor (seen only in `grad`; the shear and its trace are symmetric) and the
+  corrected edge-to-vertex distance both fail.
+- Executed lines: 100 % of the extracted `mo_vdf_atmo` routines and of `oracle_horizontal.f90`.
+- KNOWN DIFFERENCE `icon_exact` (module docstring): edge-to-vertex distance in the `w` diffusion.
+- UNCOVERED: more than one block, halo exchange, limited-area boundaries, mixed precision, OpenACC,
+  and ICON's own construction of the cell RBF coefficients (`mo_intp_rbf_coeffs.f90:805-1178`; the grid
+  builder uses its stencil, Gaussian kernel and scale, tested by convergence, not against compiled ICON).
+
+| id | question | Claude | GLM | codex |
+|---|---|---|---|---|
+| Q1 | edge-to-vertex distance by default, ICON's under the exact setting | A | A | A |
+| Q2 | 80-cell grid (A) vs 320 (B) | A | A | B |
+| Q3 | cell RBF coefficients in `ICONGrid` | A | A | A |
+| H1 | `icon_exact: bool = False` (A) vs another name (B) | A | B | A |
+| H2 | `ICON_TMX_HARD_LIMIT` stays widths-only | A | A | A |
+| H3 | bank the grid with the fixtures | A | A | A |
+| H4 | `c2e2c2e`, `rbf_vec_coeff_c1/c2` (icon4py names) | A | A | A |
+| H5 | verbatim line ranges (A) vs transcription (B) | A | A | A |
+| H6 | fourth case inside the smoothing band (B) | B | A | B |
+| H7 | per-row stored gaps, coverage asserted | A | A | A |
+| Z | sign of zero as its own asserted class (A) | A | A | A |
 
 ## Evidence
 
@@ -399,3 +435,32 @@ grid's own operators, as for ICON NWP turbulence, via ONE shared grid-generic he
 hdef2 + hdiv from existing operators) being built on feat/icon-physics-turbdiff; this port does not
 build its own. The dycore supplies the horizontal inputs to the V41 column kernels.
 TMX wiring and the driver-lane multi-step drift test start once that helper lands.
+
+## User decisions 2026-12-22 (ICON-grid model) and how they fit the one of 2026-12-17
+
+TMX goes into the ICON-grid model first, conserving by default; one setting (`icon_exact`) restores
+ICON's exact behaviour. The 2026-12-17 decision stands for the default: horizontal deformation comes
+from the shared helper (`grids/horizontal_kinematics.py`). ICON's own gradient-tensor shear
+(`icon_tmx_horizontal.horizontal_diagnostics`) is the `icon_exact=True` form. Nothing selects either
+yet; the wiring PR does. The diffusion tendencies were never covered by the helper.
+
+Review of the horizontal port, round 1 (head 01b2b83e3c), codex FIX: (1) the compare skipped `grad`,
+`shear`, `div_stress`; now compared, with the transpose control; (2) cell RBF coefficients had no
+independent check; the test now verifies ICON's defining equations on both branches of the scale
+formula; (3) partition test covers `c2e2c2e` and both coefficient arrays; (4) `icon_exact` moved to
+the end of the config; (5) docstring claims narrowed.
+
+Round 2 (head c2fe70ede1): GLM SHIP, codex FIX: (1) the distance control, its recorded gap and the
+gradient test now leave `icon_exact` at the config's own default; (2) the gradient-tensor inventory note
+names its sign-of-zero difference; (3) the tangential-wind call passes ICON's `opt_rlend` (outputs
+unchanged); (4) the RBF scale below 125 m is tested.
+Round 3 (head adcfa87143): GLM SHIP, codex FIX: the sub-125 m case of the RBF system test underflowed
+(coarse angles on a small sphere), so the scale formula is now tested directly; the inventory says the
+interface normal wind is checked only through its vertical differences.
+Round 4 (head 4f213e7331): GLM SHIP, codex FIX: Gaussian RBF rows that underflow (small sphere, few
+cells) gave 0/0, as in ICON; those rows now use the kernel relative to the nearest edge, all other rows
+are unchanged, and the system test has that case back. The evaluation-order claim is limited to the
+verified configuration.
+Round 5 (head e104d2ebd4): codex FIX: the relative kernel still gave 0/0 where the nearest edge is
+perpendicular to the wanted component. Voted 3/3 (codex, GLM, Claude): the relative kernel is removed,
+the weights are ICON's plain formula again, and a non-finite weight raises (test_rbf_underflow_raises).

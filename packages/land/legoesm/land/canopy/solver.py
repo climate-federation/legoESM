@@ -644,7 +644,8 @@ def solve_canopy_closure(
     x_final : shape (6,)  — the final Newton iterate
     n_iters : scalar int  — iteration count when the loop stopped
     converged : scalar bool — whether ``x_final`` is a certified root: the
-        residual fell 1e8x below the seed's, below an absolute ceiling, and the
+        squared residual fell 1e8x below the seed's (in float32: or to
+        what rounding ``x_final`` allows), is below an absolute ceiling, and the
         state lies in the physical box (:func:`canopy_state_admissible`).  A
         False here means ``x_final`` is NOT a usable root, so the fluxes derived
         from it are not physics; callers must not consume them as if they were.
@@ -769,4 +770,5 @@ def _make_implicit_newton_solver(
         n_sq_max=_ROOT_NSQ_MAX,
         admissible=canopy_state_admissible,
         adjoint_unconverged=adjoint_unconverged,
+        float32_rounding_floor=True,
     )

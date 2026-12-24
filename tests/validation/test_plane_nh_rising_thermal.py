@@ -7,16 +7,19 @@ resolution validation that pins maximum-w / bubble-altitude
 tolerances to published reference values lives in
 ``scripts/run/run_plane_rising_thermal.py`` (PR2e nightly).
 
-PR3b lifted the CI integration from 10 s (PR2d) to 30 s by wiring
-first-order upwind horizontal advection. Standalone runs survive
-past 75 s on the same grid before the current dry dycore
-configuration develops unphysical amplitudes (u ~ 260 m/s); full
-validation awaits the LES SGS closure and remaining numerics work
-(advection order, energy-consistent C-grid pairing, possible
-diffusion choices) that will land in subsequent PRs. The 30 s CI
-window has a ~2.5× safety margin within the currently observed
-stable interval. CI assertions cover bubble spin-up and
-finite-ness in that window, not Skamarock-reference tolerances.
+The deck runs the full Klemp-Wilhelmson split
+(``substep_horizontal_acoustic=True`` with explicit vertical acoustics).
+It previously used the vertical-only split (horizontal pressure gradient
+and mass divergence in the outer RK3 slow tendency, vertical acoustics
+substepped), which is linearly unstable at every dt tested (0.1-0.5 s) for modes with both
+horizontal and vertical structure: u, w grew ~2x per step from step ~10
+and NaN'd by step ~35 (the old "u ~ 260 m/s" / NaN xfails, misattributed
+to the missing LES closure).  With the full split the bubble rises
+smoothly (a standalone 400-step / 200 s run: sponge-off total energy
+drift ~1e-5, dry mass to round-off); the CI regression is
+``test_warm_bubble_total_energy_bounded_past_step_40`` (120 steps).
+CI assertions cover bubble spin-up and finite-ness, not
+Skamarock-reference tolerances.
 
 CI configuration
 ----------------
@@ -25,7 +28,7 @@ CI configuration
 - Horizontal grid ``nx = 20``, ``ny = 4`` (the plane grid requires
   ``ny >= 4``; the bubble is y-trivial so the y axis sees nothing).
 - Vertical grid ``nlev = 20`` (``dz = 200 m``).
-- Time step ``dt = 0.5 s``, integrated for ``400 steps = 200 s``.
+- Time step ``dt = 0.5 s``, integrated for ``60 steps = 30 s``.
 - Sponge ``coeff = 0.05`` in the top ``1 km`` to absorb upward-
   propagating gravity waves before reflecting off the rigid top.
 - Mass fixer ``fix_mass = True, anchor_mass_to_initial = True``.
@@ -84,12 +87,9 @@ jax.config.update("jax_enable_x64", True)
 
 
 # CI-sized constants — see module docstring for full spec.
-# Integration window extended from 10 s (PR2d) to 30 s after PR3b
-# wired first-order upwind horizontal advection. The bubble plume
-# still develops sharp gradients that grow to unphysical magnitudes
-# beyond ~75 s on this CI grid (without an LES SGS closure to drain
-# energy into a sub-grid model — that lands in PR3c), so the CI
-# integration stays well inside the stable window. The full
+# 30 s CI window (the old "unphysical beyond ~75 s / NaN" was the
+# vertical-only acoustic split, not a missing SGS drain; see the module
+# docstring). The full
 # Skamarock 2008 Sec 5b benchmark — with finer grid + LES + longer
 # integration — lives in ``scripts/run/run_plane_rising_thermal.py``.
 NX, NY, NLEV = 20, 4, 20
@@ -149,6 +149,10 @@ def _model_and_initial_state():
         hyperdiff_rho_coeff=0.0,
         hyperdiff_w_coeff=0.0,
         semi_implicit_acoustic=False,
+        # Full Klemp-Wilhelmson split (horizontal + vertical acoustics on
+        # the substep, explicit vertical): the vertical-only split (default
+        # False) is unstable at every dt tested (0.1-0.5 s) and NaNs this deck by ~20 s.
+        substep_horizontal_acoustic=True,
         use_coriolis=False,
         fix_mass=True,
         anchor_mass_to_initial=True,
@@ -164,18 +168,7 @@ def _final_state(model, state):
     return state
 
 
-_RISING_THERMAL_NAN_REASON = (
-    "Pre-existing NaN failure documented in scaling_crm_gpu.md iter-65: "
-    "this CI-grid warm-bubble config (nx=20, nlev=20, dx=200m, explicit "
-    "acoustic, no LES SGS) develops unphysical amplitudes within ~30s "
-    "wall integration — the test is a smoke for the dycore math, but "
-    "without an LES sub-grid drain it NaN's. Fix requires adding the LES "
-    "closure (planned for PR3c, out of scope here). Verified NaN reproduces "
-    "on main with the legacy fori_loop Thomas — NOT a PCR/cuSPARSE regression."
-)
 
-
-@pytest.mark.xfail(reason=_RISING_THERMAL_NAN_REASON, strict=False)
 def test_warm_bubble_state_is_finite_at_end(_model_and_initial_state):
     model, state, _, _, _ = _model_and_initial_state
     final = _final_state(model, state)
@@ -186,9 +179,8 @@ def test_warm_bubble_state_is_finite_at_end(_model_and_initial_state):
         )
 
 
-@pytest.mark.xfail(reason=_RISING_THERMAL_NAN_REASON, strict=False)
 def test_warm_bubble_generates_upward_motion(_model_and_initial_state):
-    """Bubble should spin up a non-trivial vertical velocity by 200 s."""
+    """Bubble should spin up a non-trivial vertical velocity by 30 s."""
     model, state, _, _, _ = _model_and_initial_state
     final = _final_state(model, state)
     max_w = float(jnp.max(final.w.data))
@@ -219,7 +211,6 @@ def test_warm_bubble_rises(_model_and_initial_state):
     )
 
 
-@pytest.mark.xfail(reason=_RISING_THERMAL_NAN_REASON, strict=False)
 def test_warm_bubble_dry_mass_conserved_with_fixer(_model_and_initial_state):
     model, state, grid, height_coord, terrain = _model_and_initial_state
     # The model's _target_mass is set on first step() call. To know the
@@ -236,3 +227,71 @@ def test_warm_bubble_dry_mass_conserved_with_fixer(_model_and_initial_state):
     ))
     rel = abs(mass_f - mass_0) / abs(mass_0)
     assert rel < 1.0e-10, f"Dry-mass drift = {rel:.3e} (expected < 1e-10)"
+
+
+def _exact_total_energy(state, hc):
+    """Dry total energy sum(rho (KE + c_v T + g z) dz) per unit area
+    (flat terrain, J = 1): T = theta (exner_ref + pi') with pi' the core's
+    own EOS; the C-grid face velocities enter the cell KE as the mean of
+    their two bounding faces' squares (x-face i sits between cells i-1 and
+    i, half-level k between full levels k-1 and k)."""
+    from legoesm import constants
+    from legoesm.atmosphere.dynamics.gcm.compressible_euler import (
+        compute_exner_perturbation,
+    )
+    rho = hc.rho_ref + state.rho_prime.data
+    pi = hc.exner_ref + compute_exner_perturbation(
+        state.rho_prime.data, state.theta_prime.data, hc)
+    w = state.w.data
+    u2, v2 = state.u.data ** 2, state.v.data ** 2
+    ke = 0.25 * (u2 + jnp.roll(u2, -1, axis=1) + v2 + jnp.roll(v2, -1, axis=0)
+                 + w[..., :-1] ** 2 + w[..., 1:] ** 2)
+    e = rho * (ke + constants.c_vd * (hc.theta_ref + state.theta_prime.data)
+               * pi + constants.g * hc.z_full)
+    return jnp.sum(e * hc.dz)
+
+
+@pytest.mark.parametrize("sponge_coeff", [0.0, 0.05])
+def test_warm_bubble_total_energy_bounded_past_step_40(sponge_coeff):
+    """nh_plane probe regression: the warm-bubble deck with fixers OFF must
+    stay finite with bounded exact total energy well past step 40.
+
+    The vertical-only acoustic split (``substep_horizontal_acoustic=False``)
+    blew this deck up: exact energy drift 6.8e-9 (step 10), 2.7e-4 (20),
+    0.52 (30), NaN by 40, sponge on or off.  With the full split the drift
+    is ~1e-6..1e-5 through step 120 (sponge-off: theta-transport
+    non-conservation of the advective-form theta'; sponge-on adds the
+    Rayleigh damping of rho'/theta')."""
+    grid = create_plane_grid(nx=NX, ny=NY, nlev=NLEV, dx=DX, dy=DY,
+                             dtype=jnp.float64)
+    hc = create_height_coordinate(grid.nlev, H=LZ)
+    terrain = make_flat_plane_terrain_metric(grid, hc)
+    model = PlaneCompressibleEulerModel(grid, hc, terrain, CompressibleEulerConfig(
+        sponge_coeff=sponge_coeff, sponge_width=1_000.0,
+        hyperdiff_coeff=0.0, hyperdiff_rho_coeff=0.0, hyperdiff_w_coeff=0.0,
+        semi_implicit_acoustic=False, substep_horizontal_acoustic=True,
+        use_coriolis=False, fix_mass=False, anchor_mass_to_initial=False))
+    state = _build_warm_bubble_initial_state(grid, hc)
+    e0 = _exact_total_energy(state, hc)
+    m0 = compute_dry_mass_plane(state, grid, hc, terrain)
+    def z_centroid(st):  # altitude of the warm anomaly's centroid
+        th = jnp.maximum(st.theta_prime.data, 0.0)
+        return float(jnp.sum(th * hc.z_full) / jnp.sum(th))
+
+    z0 = z_centroid(state)
+    for step in range(1, 121):
+        state = model.step(state, dt=DT)
+        max_u = float(jnp.max(jnp.abs(state.u.data)))
+        assert jnp.isfinite(max_u) and max_u < 2.0, (
+            f"step {step}: max|u| {max_u:.3e} m/s -- grid-scale acoustic "
+            "mode growing (vertical-only acoustic split?)")
+        if step % 20 == 0:
+            rel = float(jnp.abs(_exact_total_energy(state, hc) - e0) / e0)
+            assert rel < 5.0e-5, (
+                f"step {step}: total energy drift {rel:.3e} -- the warm "
+                "bubble is blowing up again (vertical-only acoustic split?)")
+    assert float(jnp.max(state.w.data)) > 0.5  # the bubble is rising
+    assert z_centroid(state) > z0 + 10.0  # the warm anomaly rose (~29 m)
+    if sponge_coeff == 0.0:  # fixers off: flux-form continuity is exact
+        m = compute_dry_mass_plane(state, grid, hc, terrain)
+        assert float(jnp.abs(m - m0) / m0) < 1.0e-12
