@@ -8,7 +8,7 @@ one-file-per-scheme convention, the remaining ``clubb_*.py`` helper modules are
 being absorbed here section by section (see the table of contents below); the
 CAM-default model-flag values are recorded as comments at the end of the file.
 
-Table of contents (sections, in order; flag reference table at line 7769)
+Table of contents (sections, in order; flag reference table at line 7770)
 -----------------------------------------------------------------------------
   1. [line  375] Diagnostic ADG1-PDF closure (``diagnose_cloud_and_buoyancy``)
   2. [line  497] Configuration (``CLUBBParams`` / ``CLUBBConfig`` + derived params;
@@ -6211,7 +6211,7 @@ def advance_clubb_core(state: CLUBBMomentState, forcing: CLUBBForcing, *,
     # The callable is a trace-time Python closure of clubb_step: it cannot
     # cross a jit boundary placed around this function alone.
         thvm = (state.thlm + _EP1 * thv_ds_zt * state.rtm
-                + (constants.L_v / (constants.c_pd * exner_zt)  # latent-ok: CAM6 CLUBB oracle constant
+                + (constants.L_v / (constants.c_pd * exner_zt)
                    - _EP2 * thv_ds_zt) * pdf["rcm"])
         Lscale = Lscale_from_thvm(thvm)
         diag = compute_clubb_diagnostics(
@@ -6960,14 +6960,15 @@ def clubb_step(
     # L_v/(c_pd exner) q_c, CLUBB's own definition): c_pd T - L_v q_c =
     # c_pd exner thl per level.  Selected by CLUBBConfig.host_thetal_form.
     thl_cam22 = host_thetal_form(config) == "cam22"
+    lv_over_cp = constants.L_v / constants.c_pd
     if thl_cam22 and not liquid_partition:
         refuse_prognostic_only_choices(config, "clubb_step without the liquid partition")
     if liquid_partition:
         q_t = q_v + q_c
         if thl_cam22:
-            T_l = T - (constants.L_v / constants.c_pd) * q_c  # latent-ok: CAM6 CLUBB oracle constant
+            T_l = T - lv_over_cp * q_c
         else:
-            T_l = T - exner * (constants.L_v / constants.c_pd) * q_c
+            T_l = T - exner * lv_over_cp * q_c
         thv = virtual_potential_temperature_with_liquid(T, q_v, q_c, exner)
     else:
         q_t = q_v
@@ -7202,10 +7203,10 @@ def clubb_step(
         if thl_cam22:
             # cam_cesm2_2_rel_09 clubb_intr.F90:2565: s = cp thlm exner + L_v rcm
             T_new = (flip_vertical(new_state.thlm) * exner
-                     + (constants.L_v / constants.c_pd) * rcm_new)  # latent-ok: CAM6 CLUBB oracle constant
+                     + lv_over_cp * rcm_new)
         else:
             T_new = (flip_vertical(new_state.thlm)
-                     + (constants.L_v / constants.c_pd) * rcm_new) * exner
+                     + lv_over_cp * rcm_new) * exner
         # REPLACES the host liquid, matching the reference; the seeding above is
         # what makes that reversible rather than a one-way ratchet.
         dq_c_dt = (rcm_new - q_c) / dt
