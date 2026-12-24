@@ -6,7 +6,7 @@
     python analyse.py same RUN RUN              # the last checkpoint both runs have, compared bit by bit
     python analyse.py verify RUN                # one run: two ways to the same number, signs, files complete
     python analyse.py stability RUN             # time-step limits on the run's grid, levels and last state
-    python analyse.py series RUN                # budgets of every step and the plan's gates
+    python analyse.py series RUN LAST           # budgets of every step and the plan's gates; the run must reach day LAST
     python analyse.py means RUN FIRST LAST      # means over days FIRST..LAST -> means_FIRST_LAST.npz and a summary
 
 A run is a directory <arm>_m<member>. From the repo root, x64. Units SI unless a name says otherwise.
@@ -70,6 +70,9 @@ def days_of(run, first=1, last=None):
     if not want or not set(want) <= set(have):
         raise RuntimeError(f"{run}: days {sorted(set(want) - set(have)) or 'none'} are missing")
     files = [np.load(run / f"daily_{d:04d}.npz") for d in want]
+    dt = json.loads((run / "runtime.json").read_text())["dt_in_use"]
+    if any(int(f["day"]) != d or float(f["dt"]) != dt or len(f["wall"]) * dt != 86400.0 for d, f in zip(want, files)):
+        raise RuntimeError(f"{run}: a daily file has another day, time step or number of steps")
     for a, b in zip(files, files[1:]):
         for k in b.files:
             # a new process recomputes the start with other operation order: equal to round-off, not bit by bit
@@ -188,7 +191,7 @@ def check():
     # range of the turbulence step: nothing for no change, 1 K for a planted 1 K, the right cell
     T0 = np.full((g.n_cells, 40), T) - 6.5e-3 * np.asarray(m.z_mc)
     T1 = T0.copy(); T1[11, 20] += 25.0
-    args = dict(ke_heat=0.0, T_sfc=np.full(g.n_cells, T), z=np.asarray(m.z_mc), c2e2c=np.asarray(g.c2e2c), dry_lapse=c.g / c.c_pd)
+    args = dict(ke_heat=0.0, T_sfc=np.full(g.n_cells, T), z=np.asarray(m.z_mc), c2e2c=np.asarray(g.c2e2c), dry_lapse=c.g_icon / c.c_pd)
     x, y = run_arm.tmx_excess(T0, T0, **args), run_arm.tmx_excess(T0, T1, **args)
     good.append(report("range, no change", all(x[f"tmx_{k}_max"] == 0 for k in "ABC"), "0 K"))
     want = 25.0 - 6.5e-3 * float(m.z_mc[11, 20] - m.z_mc[11, 21])
@@ -262,7 +265,10 @@ def same(runs):
 
 
 def closure(files):
-    """Series over all steps: water residual [kg m-2, since the start] and energy residual [W m-2, per step]."""
+    """Series over all steps: water residual [kg m-2, since the start] and energy residual [W m-2, per step].
+
+    The energy expectation is the same for every arm: what physically crosses the top and the surface. What a form
+    of TMX leaves out by design (ICON's fixed air mass, its latent heat constant) is part of the residual."""
     dt = float(files[0]["dt"])
     v = {k: np.concatenate([f[k] for f in files]) for k in files[0].files if files[0][k].ndim and not k.startswith("mean_")}
     first = {k[6:]: float(files[0][k]) for k in files[0].files if k.startswith("start_")}
@@ -276,8 +282,8 @@ def closure(files):
     return v, first, dict(dt=dt, water=water, energy=energy, gain=gain, top=top, surface=surface, into=into, residual=gain - into)
 
 
-def series(run):
-    files = days_of(run)
+def series(run, last):
+    files = days_of(run, 1, last)
     v, first, b = closure(files)
     n = len(files[0]["wall"])
     dry = v["m_dry"] / first["m_dry"] - 1.0
@@ -298,17 +304,22 @@ def series(run):
     lows = {k: float(v[k].min()) for k in MIN_WATER if k in v}
     good.append(report("GATE negative water", min(lows.values()) >= NEGATIVE_WATER, f"minima {lows} (gate {NEGATIVE_WATER:.0e})"))
     if "tmx_A_max" in v:
-        # the plan's wording is A; B and C take out the warming of air that is mixed downward (P6, voters split)
+        # B is the gate (vote P6). A is the plan's wording taken literally: it is left by right physics, because air
+        # that is mixed down warms by g/c_p. C is the exact bound of an implicit solve, which reaches the whole column.
         for kind, text in (("A", "temperature, neighbours"), ("B", "height-corrected, neighbours"), ("C", "height-corrected, columns")):
             x = v[f"tmx_{kind}_max"]
             i = int(x.argmax())
-            print(f"{'ok  ' if x[i] < TMX_RANGE else 'FAIL'} TMX step {kind}, {text}: largest excess {x[i]:.3e} K (gate {TMX_RANGE} K) at step {i + 1} cell {v[f'tmx_{kind}_cell'][i]} level {v[f'tmx_{kind}_level'][i]}; "
-                  f"steps with an excess above 1e-6 / 1e-2 K: {(v[f'tmx_{kind}_count'] > 0).sum(axis=0)}; cell-steps: {v[f'tmx_{kind}_count'].sum(axis=0)}")
+            told = (f"largest excess {x[i]:.3e} K at step {i + 1} cell {v[f'tmx_{kind}_cell'][i]} level {v[f'tmx_{kind}_level'][i]}; steps with an "
+                    f"excess above 1e-6 / 1e-2 K: {(v[f'tmx_{kind}_count'] > 0).sum(axis=0)}; cell-steps: {v[f'tmx_{kind}_count'].sum(axis=0)}")
+            if kind == "B":
+                good.append(report("GATE TMX makes no new temperature extreme", x[i] <= TMX_RANGE, f"{text}: {told} (gate {TMX_RANGE} K)"))
+            else:
+                print(f"     for information, {text}: {told}")
     else:
         print("     TMX step: not in this arm")
     print(f"     seconds per day {[round(float(f['wall'].sum()), 1) for f in files]}; median step {np.median(v['wall']):.3f} s")
     print("GATES", "PASS" if all(good) else "MISSED")
-    return True
+    return all(good)
 
 
 def verify(run):
@@ -404,10 +415,11 @@ def means(run, first, last):
             out[f"{b}_{k}"] = band_mean(f, g, *lim)
     j, k = np.unravel_index(np.argmax(out["zonal_u"]), out["zonal_u"].shape)
     cfg = json.loads((run / "runtime.json").read_text())["tmx"]
-    noise, lows = [], {}
+    noise, square, lows = [], [], {}
     for day in range(first, last + 1):
         nat = checkpoint(run, day)
         noise.append(side_noise(nat.w, g.c2e2c))
+        square.append(band_mean(nat.w ** 2, g, -90, 90))
         if cfg is not None:
             d = diffusivity(nat, tmx.IconTmxConfig(**cfg), g, m, names)
             for name in ("km", "kh", "louis", "off", "length", "floor"):
@@ -415,7 +427,7 @@ def means(run, first, last):
                     lows.setdefault(f"{b}_{name}", []).append(band_mean(d[name], g, *lim))
     out["w_noise"] = np.mean(noise, axis=0)
     out.update({f"tmx_{k}": np.mean(v, axis=0) for k, v in lows.items()})
-    out["w_rms"] = np.sqrt(np.average(mean["w"] ** 2, axis=0, weights=np.asarray(g.cell_area)))
+    out["w_rms"] = np.sqrt(np.mean(square, axis=0))
     np.savez(run / f"means_{first:04d}_{last:04d}.npz", **out)
     print(f"{run.name}, days {first}-{last}")
     print(f"strongest zonal-mean west wind {out['zonal_u'][j, k]:.2f} m/s at {out['lat'][j]:.0f} deg, {z[k]:.1f} km")
@@ -442,8 +454,7 @@ if __name__ == "__main__":
         ok = check()
     elif command in ("config", "start", "same"):
         ok = {"config": config, "start": start, "same": same}[command]([pathlib.Path(a) for a in args])
-    elif command == "means":
-        ok = means(pathlib.Path(args[0]), int(args[1]), int(args[2]))
     else:
-        ok = {"verify": verify, "stability": stability, "series": series}[command](pathlib.Path(args[0]))
+        ok = {"verify": verify, "stability": stability, "series": series, "means": means}[command](
+            pathlib.Path(args[0]), *map(int, args[1:]))
     sys.exit(0 if ok else 1)

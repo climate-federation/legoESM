@@ -16,8 +16,9 @@ export PATH=/burg-archive/home/pg2328/.venvs/legoesm-gpu-cudampi/bin:$PATH
 export PYTHONPATH=$W/src:$W$(printf ':%s' $W/packages/*) JAX_PLATFORMS=cpu JAX_ENABLE_X64=1 PYTHONDONTWRITEBYTECODE=1
 OUT=$ROOT/${ARM}_m$M; mkdir -p "$OUT"
 DONE=$LAST; CK=
-while [ "$DONE" -gt 0 ]; do                       # newest checkpoint that ends a link
-  CK=$(printf '%s/checkpoint_day_%04d.npz' "$OUT" "$DONE"); [ -f "$CK" ] && break; DONE=$((DONE - DAYS)); CK=
+whole() { python -m zipfile -t "$1" > /dev/null 2>&1; }   # a job killed while writing leaves a file without its end
+while [ "$DONE" -gt 0 ]; do                              # newest whole checkpoint that ends a link
+  CK=$(printf '%s/checkpoint_day_%04d.npz' "$OUT" "$DONE"); whole "$CK" && break; DONE=$((DONE - DAYS)); CK=
 done
 echo "node $(hostname) job $SLURM_JOB_ID cpus $SLURM_CPUS_PER_TASK sha $(git rev-parse HEAD) run $OUT"
 while [ "$DONE" -lt "$LAST" ]; do
@@ -25,6 +26,6 @@ while [ "$DONE" -lt "$LAST" ]; do
   python .physics-validator/icon_oracle/aes_tmx/aquaplanet/run_arm.py "$ARM" "$M" "$OUT" "$DAYS" ${CK:+--restart-from "$CK"}; E=$?
   [ "$E" -eq 0 ] || { echo "EXIT=$E"; exit "$E"; }
   DONE=$((DONE + DAYS)); CK=$(printf '%s/checkpoint_day_%04d.npz' "$OUT" "$DONE")
-  [ -f "$CK" ] || { echo "no checkpoint of day $DONE"; echo "EXIT=5"; exit 5; }
+  whole "$CK" || { echo "no whole checkpoint of day $DONE"; echo "EXIT=5"; exit 5; }
 done
 echo "run at day $DONE"; echo "EXIT=0"

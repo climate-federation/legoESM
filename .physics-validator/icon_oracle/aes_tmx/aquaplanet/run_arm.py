@@ -110,7 +110,9 @@ class Recorder:
     ``daily_NNNN.npz`` (NNNN = day at its end): one value per step of ``budgets`` after the step, of the
     area-mean fluxes, of ``h_evap`` / ``h_rain`` (heat, height and motion energy of the water crossing the
     surface, W m-2) and of the TMX range; ``start_*`` = ``budgets`` before the first step; ``mean_*`` = fields
-    averaged over the steps after each step (cells x levels, or cells); ``wall`` = seconds per step."""
+    averaged over the steps after each step (cells x levels, or cells); ``wall`` = seconds per step.
+    The heat of the water and the sunlight above the top use the state after the step, the model uses states inside
+    it: for 1 K between them and 5 mm of rain a day that is 0.04 W/m2."""
 
     def __init__(self, drv, out, day):
         import jax
@@ -118,14 +120,14 @@ class Recorder:
         from legoesm import constants as c
         from legoesm.atmosphere.dynamics.gcm.icon_nh import cell_kinetic_energy_h, cell_kinetic_energy_w
         from legoesm.atmosphere.dynamics.gcm import icon_nh_column as lane
-        from legoesm.atmosphere.physics.turbulence.icon_tmx import cv_moist_icon
+        from legoesm.atmosphere.physics.turbulence import icon_tmx as closure
         from legoesm.core.state import MPAS_SFC_DIAG_BASE_KEYS, MPAS_SFC_DIAG_EXTRA_KEYS
         self.out, self.day, self.col, self.jax = pathlib.Path(out), day, drv.model, jax
         self.dt = float(drv.config.dycore.dt)
         self.per_day = round(86400.0 / self.dt)
         self.keys = MPAS_SFC_DIAG_BASE_KEYS + MPAS_SFC_DIAG_EXTRA_KEYS
         col, g, m, names = self.col, self.col.grid, self.col.dyn.metrics, self.col.tracer_names
-        self.z, self.c2e2c, self.lapse = np.asarray(m.z_mc), np.asarray(g.c2e2c), c.g / c.c_pd
+        self.z, self.c2e2c, self.lapse = np.asarray(m.z_mc), np.asarray(g.c2e2c), c.g_icon / c.c_pd
         self.tmx, self.gray = [], None
 
         @jax.jit
@@ -149,14 +151,24 @@ class Recorder:
         self.reset()
 
         if col.tmx is not None:
-            inner, cfg = col._apply_tmx, col.tmx
+            inner, cfg, seen = col._apply_tmx, col.tmx, {}
+            icon_heat = closure.update_energy_tendencies       # ICON's form: called once per step, result unchanged
+
+            def with_heat(dt, factor, mair, cvair, *a):
+                out = icon_heat(dt, factor, mair, cvair, *a)
+                seen["heat"] = out[0] / cvair * dt
+                return out
+            closure.update_energy_tendencies = with_heat
 
             def apply_tmx(nat, tend, dt):
                 new = inner(nat, tend, dt)
-                kin = [cell_kinetic_energy_h(n.vn, g) + cell_kinetic_energy_w(n.w) for n in (nat, new)]
-                q = {k: new.tracers[:, :, i] for i, k in enumerate(names)}
-                cv = cv_moist_icon(*(q.get(k, 0.0) for k in ("q_v", "q_c", "q_i", "q_r", "q_s", "q_g")))
-                heat = cfg.dissipation_factor * (nat.rho / new.rho * kin[0] - kin[1]) / cv
+                if cfg.icon_exact:
+                    heat = seen.pop("heat")
+                else:                                          # as icon_nh_tmx.tmx_step books it
+                    kin = [cell_kinetic_energy_h(n.vn, g) + cell_kinetic_energy_w(n.w) for n in (nat, new)]
+                    q = {k: new.tracers[:, :, i] for i, k in enumerate(names)}
+                    cv = closure.cv_moist_icon(*(q.get(k, 0.0) for k in ("q_v", "q_c", "q_i", "q_r", "q_s", "q_g")))
+                    heat = cfg.dissipation_factor * (nat.rho / new.rho * kin[0] - kin[1]) / cv
                 jax.debug.callback(lambda *a: self.tmx.append([np.asarray(x) for x in a]),
                                    temperature(nat, names), temperature(new, names), heat, ordered=True)
                 return new
