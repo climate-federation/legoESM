@@ -216,8 +216,11 @@ def test_hard_height_clip_has_an_infinite_slope(name, table, bank):
 def test_default_gradient_to_the_state(variant, table, bank):
     """Each interface as a whole against finite differences in the heights, thicknesses, surface heights and
     background optics, one at a time: a gradient stopped anywhere on the way shows.  Columns 2-15 (levels inside
-    the height bands; columns 0 and 1 have no background aerosol)."""
+    the height bands; columns 0 and 1 have no background aerosol).  With the background plume depth of the table
+    "synthetic" ("switch" has none): the droplet ratio also sees the heights through it, where a level lies below
+    the orography and the profile no longer sums to 1."""
     z = bank["switch"]
+    table = table._replace(aod_fmbg=cp.parameter_table(sp, bank["synthetic"]).aod_fmbg)
     lon, lat, zf, dz, z_sfc, aod, ssa, asy = (jnp.asarray(z[f"in_{k}"])[2:] for k in (
         "lon_rad", "lat_rad", "zf", "dz_td", "oro", "bg_aod", "bg_ssa", "bg_asy"))
     wv1, wv2, date = jnp.asarray(z["in_wv1"]), jnp.asarray(z["in_wv2"]), cp.date(z["in_full_date"])
@@ -307,9 +310,9 @@ def test_single_precision_gradient_of_a_high_column(bank):
 
 def test_default_gradient_to_the_plume_table(bank):
     """Time weights, geometry factors and profile carry a gradient to every array of the table, to
-    longitude, latitude, heights and to the band limits; this table has a background plume depth, the table "switch"
-    of the test above has none.  Columns 24-35: away from the longitude thresholds, where the (exact) wrap is
-    discontinuous; the 14 bands of the host: none has its centre at 700 nm, the kink of MIN(1, 700/lambda)."""
+    longitude, latitude, heights and to the band limits.  Columns 24-35: away from the longitude thresholds, where
+    the (exact) wrap is discontinuous; the 14 bands of the host: none has its centre at 700 nm, the kink of
+    MIN(1, 700/lambda)."""
     z = bank["synthetic"]
     date = cp.date(z["in_full_date"])
     host = [jnp.asarray(z[f"in_{k}"])[24:] for k in ("lon_rad", "lat_rad", "zf", "dz_td", "oro")]
