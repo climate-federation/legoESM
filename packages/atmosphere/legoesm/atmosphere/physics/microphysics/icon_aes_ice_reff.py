@@ -41,8 +41,19 @@ of :class:`IconAesSnowIceReffConfig`:
   below ``tmelt``; at and above ``tmelt`` the mass is 0 as in ICON.
 * ``limiter_rel_width`` (0.01): the cap ``MIN(nimax, ...)`` of ``ice_number``.
 
-KNOWN DIFFERENCE, smooth default against ICON: recorded per fixture point with the tests
-(``tests/atmosphere/microphysics/unit/icon_aes_ice_reff_smooth_gaps.json``).
+KNOWN DIFFERENCE, smooth default against ICON's hard form (job 11932187; every fixture point is
+stored in ``tests/atmosphere/microphysics/unit/icon_aes_ice_reff_smooth_gaps.json``):
+
+* radius, only where ``0 < rho qi < 1e-9`` kg/m3: smaller than ICON's by up to 2.67e-6 m (at
+  ``rho qi = 2e-10``, where ICON has 2.99e-6 m); as ``rho qi -> 0`` it tends to ICON's no-ice
+  value ``1e-8`` m where ICON's own radius tends to 0;
+* crystal mass, only within 0.1 K below ``tmelt``: smaller than ICON's, by all of it just below
+  ``tmelt``; no change of sign;
+* crystal mass within about 0.03 K of the temperature where the ice number reaches its cap
+  (237.56 K): larger than ICON's by at most 0.25 %.
+
+Elsewhere the default is ICON's formula.  Both outputs are diagnostics, so no budget changes.
+``ICON_AES_SNOW_ICE_REFF_HARD_LIMIT`` recovers ICON.
 
 KNOWN DIFFERENCE, subnormal numbers (both forms; measured on the banked case
 ``subnormal``, job 11922794, RULES.md):
