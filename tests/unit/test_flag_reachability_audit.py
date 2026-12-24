@@ -65,6 +65,7 @@ from legoesm.atmosphere.physics.convection.config import BechtoldConfig
 from legoesm.atmosphere.physics.microphysics.morrison import MorrisonConfig
 from legoesm.driver import physics_pipeline as pp
 from legoesm.driver.config import (
+    CAM6_RIDGE_DECK_FIELDS,
     CLUBB_SCALAR_FIELDS,
     DycoreConfig,
     GridConfig,
@@ -91,6 +92,8 @@ _RESOLVERS = {
     "turbulence_config_for": (
         lambda c: pp.turbulence_config_for(c),
         [_CLUBB, dict(_CLUBB, clubb_mf=True),
+         # the dew-limit band is read only with the limiter on
+         dict(_CLUBB, cam_dew_limiter=True),
          dict(turbulence="clubb", clubb_q_flux_scale=1.5,
               clubb_q_flux_scale_sigma_band=(0.5, 0.9)),
          dict(turbulence="louis", surface_bulk_scheme="coare3", land_mask_path="land.nc"),
@@ -267,7 +270,10 @@ _CFG_NAMES = ("config", "cfg")
 _FIELD_TABLES = {"ZM_SCALAR_FIELDS": ZM_SCALAR_FIELDS,
                  "ZM_WIDTH_FIELDS": ZM_WIDTH_FIELDS,
                  "ZM_TRIGGER_FIELDS": ZM_TRIGGER_FIELDS,
-                 "CLUBB_SCALAR_FIELDS": CLUBB_SCALAR_FIELDS}
+                 "CLUBB_SCALAR_FIELDS": CLUBB_SCALAR_FIELDS,
+                 # gwd_config_for reads cam6_ridge_<f> for f in this table
+                 "CAM6_RIDGE_DECK_FIELDS": tuple(
+                     f"cam6_ridge_{f}" for f in CAM6_RIDGE_DECK_FIELDS)}
 
 
 def _spec_midpoint(field):

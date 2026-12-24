@@ -113,6 +113,10 @@ class VoronoiMesh(NamedTuple):
     # IFS VDF turbulent orographic form drag; loaded only for turbulence=ifs_vdf
     subgrid_topo_filt_stddev: jnp.ndarray | None = None   # (nCells,) [m]
     tofd_sgh30: jnp.ndarray | None = None  # separate checksummed CAM asset [m]
+    # CAM6 ridge table for gravity_wave_drag=cam6_ridge (per cell, per ridge:
+    # mxdis [m], angll [deg], anixy, hwdth [km], area fraction); loaded by the
+    # model driver from ``oro_ridge_path``
+    oro_ridges: jnp.ndarray | None = None            # (nCells, nrdg, 5)
 
     # ------------------------------------------------------------------
     # GridProtocol properties

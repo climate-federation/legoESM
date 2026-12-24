@@ -722,10 +722,17 @@ def icon_koe_pairing_errors(turbulence: str, radiation: str) -> list[str]:
 # ``gravity_wave_drag`` additionally accepts a ``+``-joined COMPOSITION of these
 # (e.g. "hines+mcfarlane"); validate_strict splits on "+" before membership.
 VALID_GWD = (
-    "rayleigh", "lindzen", "mcfarlane", "hines",
+    "rayleigh", "lindzen", "mcfarlane", "cam6_ridge", "hines",
     "prognostic_spectral", "e3sm_cam", "ml_emulator", "ifs_wms", "icon_wms",
     "none",
 )
+
+# ExperimentConfig rows ``cam6_ridge_<field>`` -> ``CAM6RidgeConfig.<field>``.
+CAM6_RIDGE_DECK_FIELDS = (
+    "n_rdg", "effgw_rdg", "effgw_rdg_max", "cd_llb", "c_gammamax", "frx0",
+    "frx1", "fr_c", "orohmin_m", "orostratmin", "orom2min", "prndl",
+)
+
 
 def parse_gwd_spec(value: str) -> str:
     """argparse ``type=`` for ``--gravity-wave-drag``.
@@ -764,6 +771,9 @@ def parse_gwd_spec(value: str) -> str:
         _parts = value.split("+")
         _probe = ({"e3sm_cam_source": "background", "e3sm_cam_pgwv": 1}
                   if "e3sm_cam" in _parts and len(_parts) > 1 else {})
+        if "cam6_ridge" in _parts:
+            # same: the ridge table path is its own flag, checked at build time
+            _probe["oro_ridge_path"] = "<probe>"
         ExperimentConfig(gravity_wave_drag=value, **_probe).validate_strict()
     except ValueError as exc:
         # Report ONLY a genuine gravity_wave_drag complaint. validate_strict
@@ -1648,6 +1658,9 @@ class ExperimentConfig(NamedTuple):
     tofd_sgh30_path: str = ""
     tofd_sgh30_sha256: str = ""
     tofd: TOFDParameters = TOFDParameters()
+    # CAM6 ridge table (scripts/data/build_cam6_ridges.py) for
+    # gravity_wave_drag="cam6_ridge"; required by that scheme, unused otherwise.
+    oro_ridge_path: str = ""
     # Slab-land surface-energy-balance knobs.  Only relevant when the
     # land tile is active (``land_mask_path`` set).
     #   C_land           : effective heat capacity [J/m^2/K]
@@ -1928,6 +1941,20 @@ class ExperimentConfig(NamedTuple):
     mcfarlane_k_wave: float = 2.0 * math.pi / 100e3  # McFarlaneConfig.k_wave [1/m]
     mcfarlane_directional_spread: float = 1.0   # McFarlaneConfig.directional_spread
     mcfarlane_effgw_oro: float = 0.125          # McFarlaneConfig.effgw_oro [1] (#1712)
+    # CAM6 ridge scheme (gravity_wave_drag="cam6_ridge"): the CAM6 f09
+    # namelist values, one row per CAM6RidgeConfig field of the same name.
+    cam6_ridge_n_rdg: int = 10                  # n_rdg_beta
+    cam6_ridge_effgw_rdg: float = 1.0           # effgw_rdg_beta
+    cam6_ridge_effgw_rdg_max: float = 1.0       # effgw_rdg_beta_max
+    cam6_ridge_cd_llb: float = 1.0              # rdg_beta_cd_llb
+    cam6_ridge_c_gammamax: float = 2.0          # gw_rdg_C_GammaMax
+    cam6_ridge_frx0: float = 2.0                # gw_rdg_Frx0
+    cam6_ridge_frx1: float = 3.0                # gw_rdg_Frx1
+    cam6_ridge_fr_c: float = 1.0                # gw_rdg_Fr_c (do_divstream)
+    cam6_ridge_orohmin_m: float = 0.01          # gw_rdg_orohmin [m]
+    cam6_ridge_orostratmin: float = 0.002       # gw_rdg_orostratmin [1/s]
+    cam6_ridge_orom2min: float = 0.1            # gw_rdg_orom2min
+    cam6_ridge_prndl: float = 0.5               # gw_prndl with use_gw_rdg_beta
     # Morrison ice-microphysics tunables (active when microphysics='morrison'
     # — silently filtered out by hasattr when Sundqvist/Kessler is active).
     morrison_bergeron_rate: float = 1e-3        # MorrisonConfig.bergeron_rate [1/s]
@@ -2033,6 +2060,16 @@ class ExperimentConfig(NamedTuple):
     # OpenIFS 49r1 METHOX stratospheric water source (methane oxidation +
     # photolysis, methane_oxidation.py); limit from the run's CH4 (vote M2a).
     ifs_methox: bool = False
+    # CAM6 dry adiabatic adjustment of the top 3 layers, first in the physics
+    # sequence (dry_adjustment.py, CAM dadadj); gate width [K] is the RULE 5
+    # width of its instability test (0 = CAM's hard test).
+    cam_dry_adjustment: bool = False
+    cam_dry_adjustment_gate_width_K: float = 0.1
+    # CAM6 qneg4 dew limiter on the land-coupled MPAS surface flux
+    # (turbulence/dew_limiter.py); rel width = RULE 5 band as a fraction of
+    # |limit| (0 = CAM's hard max).
+    cam_dew_limiter: bool = False
+    cam_dew_limiter_rel_width: float = 0.01
     # OpenIFS 49r1 Cariolle ozone chemistry on an advected o3_ifs tracer
     # (tracer only: radiation keeps its own ozone; user 2026-11-10).
     ifs_ozone_chem: bool = False
@@ -2970,6 +3007,12 @@ class ExperimentConfig(NamedTuple):
             if self.ifs_methox:
                 errors.append(
                     "ifs_methox runs only on the MPAS column lane")
+            if self.cam_dry_adjustment:
+                errors.append(
+                    "cam_dry_adjustment runs only on the MPAS column lane")
+            if self.cam_dew_limiter:
+                errors.append(
+                    "cam_dew_limiter runs only on the MPAS column lane")
         if self.ozone_chem_variant not in ("ifs", "icon"):
             errors.append(f"Unknown ozone_chem_variant {self.ozone_chem_variant!r}")
         if self.ozone_chem_variant == "icon" and not self.ifs_ozone_chem:
@@ -3659,6 +3702,24 @@ class ExperimentConfig(NamedTuple):
                 errors.append(
                     f"{_name} must be a bool, got {getattr(self, _name)!r} "
                     "(a quoted YAML string is truthy, not a switch)")
+        if not isinstance(self.cam_dry_adjustment, bool):
+            errors.append(
+                f"cam_dry_adjustment must be a bool, got "
+                f"{self.cam_dry_adjustment!r}"
+            )
+        try:
+            from legoesm.core.smooth import validate_smoothing_width
+            validate_smoothing_width("cam_dry_adjustment_gate_width_K",
+                                     self.cam_dry_adjustment_gate_width_K)
+        except ValueError as exc:
+            errors.append(str(exc))
+        if not isinstance(self.cam_dew_limiter, bool):
+            errors.append(
+                f"cam_dew_limiter must be a bool, got {self.cam_dew_limiter!r}")
+        _dw = self.cam_dew_limiter_rel_width
+        if not (isinstance(_dw, float) and 0.0 <= _dw < 1.0):
+            errors.append(
+                f"cam_dew_limiter_rel_width must be a float in [0, 1), got {_dw!r}")
         if not isinstance(self.positivity_after_zm, bool):
             errors.append(
                 f"positivity_after_zm must be a bool, got "
@@ -6293,6 +6354,26 @@ class ExperimentConfig(NamedTuple):
                 f"e3sm_cam_effgw must be a finite efficiency <= 1.0, "
                 f"got {self.e3sm_cam_effgw!r}"
             )
+        if self.gravity_wave_drag == "cam6_ridge" and not self.oro_ridge_path:
+            errors.append(
+                "gravity_wave_drag='cam6_ridge' needs oro_ridge_path (the "
+                "ridge table built by scripts/data/build_cam6_ridges.py)")
+        # Structural limits of the ridge scheme (CAM gw_rdg_readnl: Fr_c <= 1;
+        # the Fr2(Frx) ramp divides by frx1 - frx0, Frx by fr_c).
+        _rd = [getattr(self, f"cam6_ridge_{f}") for f in CAM6_RIDGE_DECK_FIELDS]
+        if not all(math.isfinite(x) for x in _rd):
+            errors.append(f"cam6_ridge_* rows must be finite, got {_rd!r}")
+        elif not (0.0 < self.cam6_ridge_fr_c <= 1.0
+                  and self.cam6_ridge_frx1 > self.cam6_ridge_frx0
+                  and self.cam6_ridge_n_rdg >= 1
+                  and self.cam6_ridge_prndl > 0.0
+                  and min(self.cam6_ridge_effgw_rdg, self.cam6_ridge_effgw_rdg_max,
+                          self.cam6_ridge_cd_llb, self.cam6_ridge_c_gammamax,
+                          self.cam6_ridge_orohmin_m, self.cam6_ridge_orostratmin) >= 0.0):
+            errors.append(
+                "cam6_ridge rows need 0 < fr_c <= 1, frx1 > frx0, n_rdg >= 1, "
+                "prndl > 0 and non-negative efficiencies, drag coefficient, "
+                f"c_gammamax and floors; got {_rd!r}")
         # Same [0, 1] as McFarlaneConfig.__param_spec__ (one range, #1712).
         if not (math.isfinite(self.mcfarlane_effgw_oro)
                 and 0.0 <= self.mcfarlane_effgw_oro <= 1.0):
@@ -6803,6 +6884,12 @@ class ExperimentConfig(NamedTuple):
             tofd=TOFDParameters(**(getattr(amip_cfg, 'tofd', None) or {})),
             bechtold_ifs_variant=getattr(amip_cfg, 'bechtold_ifs_variant', 'openifs'),
             ifs_methox=getattr(amip_cfg, 'ifs_methox', False),
+            cam_dry_adjustment=getattr(amip_cfg, 'cam_dry_adjustment', False),
+            cam_dry_adjustment_gate_width_K=getattr(
+                amip_cfg, 'cam_dry_adjustment_gate_width_K', 0.1),
+            cam_dew_limiter=getattr(amip_cfg, 'cam_dew_limiter', False),
+            cam_dew_limiter_rel_width=getattr(
+                amip_cfg, 'cam_dew_limiter_rel_width', 0.01),
             ifs_ozone_chem=getattr(amip_cfg, 'ifs_ozone_chem', False),
             ozone_chem_variant=getattr(amip_cfg, 'ozone_chem_variant', 'ifs'),
             bechtold_use_ifs_subcloud_evap=getattr(
@@ -7017,6 +7104,10 @@ class ExperimentConfig(NamedTuple):
             tofd=self.tofd._asdict(),
             bechtold_ifs_variant=self.bechtold_ifs_variant,
             ifs_methox=self.ifs_methox,
+            cam_dry_adjustment=self.cam_dry_adjustment,
+            cam_dry_adjustment_gate_width_K=self.cam_dry_adjustment_gate_width_K,
+            cam_dew_limiter=self.cam_dew_limiter,
+            cam_dew_limiter_rel_width=self.cam_dew_limiter_rel_width,
             ifs_ozone_chem=self.ifs_ozone_chem,
             ozone_chem_variant=self.ozone_chem_variant,
             bechtold_use_ifs_subcloud_evap=self.bechtold_use_ifs_subcloud_evap,
