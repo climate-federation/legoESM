@@ -547,9 +547,10 @@ inside A6 and C1; the sample points of the gradient tests (0.1-0.4 % off the fix
   11932060 (1621bcb8df) and, after the smooth form was added, in job 11932414 (88d82267df); codex SHIP (job 11932185).
   GLM SHIP on the hard port (`review/review_B3_glm.out`).
 - Stage C (smooth default): done on 88d82267df (jobs 11932414-18).
-- Stage D (review): rounds 1 to 3 (codex) and 1 (GLM) are closed, see "Review record". The final round on the head of this file,
-  its answers, the verification jobs of that head and both verdicts are in `verdicts.txt` of the log directory and in the
-  pull request; nothing is committed after it.
+- Stage D (review): rounds 1 to 3 (codex) and 1 (GLM) are closed, see "Review record". Codex answered SHIP in round 4
+  (06fd2ba270, job 11934884); its remark on an extra tolerance in the control of the gradient test is taken over (the control
+  uses the voted 1e-3). The final round runs on the commit that holds this sentence, so its result cannot stand here: head,
+  answers, verification jobs and both verdicts go to `verdicts.txt` in the log directory and into the pull request.
 - To re-run (from the job tree at a pushed commit, `icon_port_jobs/scope2/run.sbatch <job tree> <sha> "<command>"`), with
   `X="XLA_FLAGS='--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp'"` and `K` = this directory:
   - `$X python $K/port/compare_port.py $K/banked/fixtures --libm --literal-sweep` (under 2 minutes)

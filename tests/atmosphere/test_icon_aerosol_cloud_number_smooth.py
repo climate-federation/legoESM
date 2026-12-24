@@ -170,13 +170,13 @@ def test_gradients_at_the_default(site, monkeypatch):
 
 
 @pytest.mark.parametrize("name", ["cdnc_bands", "specccn_cams_bands"])
-def test_an_unchanged_copy_of_the_port_gives_the_same_vjp(name, monkeypatch):
-    """Control of the test above: compiling the port a second time does not move the derivative."""
+def test_an_unchanged_copy_of_the_port_does_not_count(name, monkeypatch):
+    """Control of the test above: its criterion must not fire when nothing but the compilation changes."""
     f, u0, *_ = _relative_fn(name, range(16), DEFAULTS)
     g = _vjp(f, u0)
     monkeypatch.setattr(sg.cp, "acn", _copy_of_the_port())
     gc = _vjp(_relative_fn(name, range(16), DEFAULTS, tag="copy ")[0], u0)
-    assert np.abs(g - gc).max() <= 1e-9 * np.abs(g).max()
+    assert np.abs(g - gc).max() <= SITE_VJP_CHANGE * np.abs(g).max()
 
 
 @pytest.mark.parametrize("name", ["ncn_tegen_full", "cooper", "demott", "update_cloud_num_full", "init_g2_c0", "calc_g1"])
