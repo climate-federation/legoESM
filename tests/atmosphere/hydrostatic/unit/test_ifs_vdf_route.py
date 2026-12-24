@@ -104,6 +104,13 @@ def test_config_refuses_ifs_vdf_with_orographic_gwd():
                              subgrid_orography_path="sso.nc").validate_strict()
 
 
+def test_config_refuses_ifs_vdf_with_a_second_form_drag():
+    from legoesm.driver.config import ExperimentConfig
+    with pytest.raises(ValueError, match="double-counted form drag"):
+        ExperimentConfig(turbulence="ifs_vdf", tofd_beljaars=True,
+                         subgrid_orography_path="sso.nc").validate_strict()
+
+
 @pytest.mark.parametrize("drop", ["sigflt", "sso", "q_i", "q_v", "rad_heating"])
 def test_mpas_lane_refuses_missing_inputs(drop):
     mesh, sigma, state, ps, f_land = _mpas(sigflt=drop != "sigflt", sso=drop != "sso")

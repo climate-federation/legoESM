@@ -3007,6 +3007,10 @@ class ExperimentConfig(NamedTuple):
                     "turbulence='ifs_vdf' carries the IFS subgrid-orography drag; "
                     f"gravity_wave_drag={self.gravity_wave_drag!r} has an orographic "
                     "part too (double-counted orographic drag)")
+            if self.tofd_beljaars:
+                errors.append(
+                    "turbulence='ifs_vdf' carries the Beljaars turbulent form drag; "
+                    "tofd_beljaars=True would apply it twice (double-counted form drag)")
         if getattr(g, "mpas_mesh_variable", False) and not _mesh_file:
             errors.append(
                 "mpas_mesh_variable is set but mpas_mesh_file is empty; a "
