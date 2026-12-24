@@ -100,11 +100,13 @@ def test_dates_outside_the_table_raise(name, table, bank):
         call()
 
 
-def test_no_plumes_up_to_1850(table, bank):
-    """Both interfaces return the background itself; ICON leaves ``x_cdnc`` undefined (None)."""
+@pytest.mark.parametrize("date", [fx.NO_PLUME_DATE, fx.date(1849, 7, 1), fx.date(1700, 2, 28)])
+def test_no_plumes_up_to_1850(date, table, bank):
+    """Both interfaces return the background itself, also before the first year of the table (NWP :545, AES
+    :586); ICON leaves ``x_cdnc`` undefined (None)."""
     host, optics = _host_inputs(bank["synthetic"]), _optics(bank["synthetic"])
-    nwp = sp.nwp_add_bc_aeropt_splumes(table, fx.NO_PLUME_DATE, *host, *optics)
-    *aes, x_cdnc, f = sp.aes_add_bc_aeropt_splumes_opt(table, fx.NO_PLUME_DATE, *host, *optics)
+    nwp = sp.nwp_add_bc_aeropt_splumes(table, date, *host, *optics)
+    *aes, x_cdnc, f = sp.aes_add_bc_aeropt_splumes_opt(table, date, *host, *optics)
     assert all(a is b for a, b in zip(nwp, optics[2:])) and all(a is b for a, b in zip(aes, optics[2:]))
     assert x_cdnc is None and f is None
 

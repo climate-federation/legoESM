@@ -297,7 +297,14 @@ def test_default_gradient_to_the_plume_table(bank):
         fac = sp.nwp_cloud_num_scaling_factor(table, (1900, 182, 365, 0), date, *host)
         return sum(jnp.mean(a) for a in (*nwp, *aes, fac))
 
+    @functools.partial(jax.jit, static_argnums=1)
+    def later(table, reuse):                    # the AES factors of a first call, handed to a second one
+        f = sp.aes_add_bc_aeropt_splumes_opt(table, date, *host, *optics)[4] if reuse else None
+        return jnp.mean(sp.aes_add_bc_aeropt_splumes_opt(table, (2006, 1, 365, 0), *host, *optics, f=f)[0])
+
     table = cp.parameter_table(sp, z)
+    for a, b in zip(jax.grad(later)(table, True), jax.grad(later)(table, False)):
+        np.testing.assert_allclose(a, b, rtol=1e-12)
     for name, g in jax.grad(total)(table)._asdict().items():
         assert bool(jnp.all(jnp.isfinite(g))) and float(jnp.max(jnp.abs(g))) > 0.0, name
     check_grads(total, (table,), order=1, modes=("rev",), eps=1e-6, rtol=1e-6, atol=1e-8)
@@ -334,10 +341,18 @@ def test_default_keeps_the_column_optical_depth_and_the_limits(table, bank):
 
 
 @pytest.mark.parametrize("config", [DEFAULT, HARD], ids=["default", "hard"])
-def test_nan_height_is_not_hidden(config, table, bank):
+def test_nan_inputs(config, table, bank):
     """One NaN height makes the optical depth and droplet ratio of its column NaN, as in ICON (the sum of the
-    profile is NaN); the other columns are untouched."""
+    profile is NaN); the other columns are untouched.  With a NaN orography ICON's comparison is false at every
+    level: no plumes."""
     z, *rest = _columns(bank["switch"])
+    weights = sp.nwp_set_time_weight(table, cp.date(bank["switch"]["in_full_date"]))
+    dz, _, lon, lat = rest
+    aod, _ = sp.nwp_sp_plume_profile_550(table, *weights, z, dz, jnp.full(16, jnp.nan), lon, lat, config)
+    np.testing.assert_array_equal(aod, 0.0)
+    _, _, _, weights, f = _aes_inputs(table, bank)
+    _, aod, *_ = sp.aes_sp_aop_profile(table, 550.0, jnp.full(16, jnp.nan), *weights, *f, z, dz, config)
+    np.testing.assert_array_equal(aod, 0.0)
     z = z.at[2, 3].set(jnp.nan)
     weights = sp.nwp_set_time_weight(table, cp.date(bank["switch"]["in_full_date"]))
     _, nwp = sp.nwp_sp_plume_profile_550(table, *weights, z, *rest, config)

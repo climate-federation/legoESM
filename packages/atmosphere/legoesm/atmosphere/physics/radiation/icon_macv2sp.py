@@ -320,10 +320,11 @@ def _beta_profile(table: MACv2SPTable, eta, dz, config: MACv2SPConfig):
 
 
 def _above_orography(z, oro, rel_width: float):
-    """``z >= oro`` (bool), or its weight: exactly 1 for ``z >= oro``, a C1 ramp to 0 below."""
+    """``z >= oro`` (bool), or its weight: exactly 1 for ``z >= oro``, a C1 ramp to 0 below;
+    0 for a NaN operand, as ICON's comparison."""
     if rel_width == 0:
         return z >= oro[:, None]
-    return 1.0 - step_rel(oro[:, None] - z, _PLUME_TOP_M, rel_width)
+    return step_rel(z - oro[:, None] + rel_width * _PLUME_TOP_M, _PLUME_TOP_M, rel_width)
 
 
 def _ratio_if_present(num, den, absent, width: float):
