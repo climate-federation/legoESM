@@ -36,7 +36,8 @@ MUTANTS = {
     # ascent
     "work_order": ("_ascent", "excess / tv_env * _GRAV * dz", "excess * _GRAV * dz / tv_env", "free_random"),
     "saturation_tie": ("_ascent", "qvp_start >= q_sat", "qvp_start > q_sat", "thresholds"),
-    "first_guess": ("_ascent", "if_(start, t_env, if_(c.moist, c.tp, t_dry))", "if_(c.moist, c.tp, t_dry)", "soundings"),
+    "first_guess": ("_ascent", "if_(_share(start, here), t_env, if_(_share(c.moist, moist), c.tp, t_dry))",
+                    "if_(_share(c.moist, moist), c.tp, t_dry)", "soundings"),
     "lfc_at_start": ("_ascent", "buo > 0.0, buo", "buo >= 0.0, buo", "thresholds"),
     "inversion_factor": ("_ascent", "_CC_COMP * jnp.abs(c.cin_above) > c.cape", "jnp.abs(c.cin_above) > c.cape", "free_random"),
     "cin_at_start": ("_ascent", "jnp.less_equal, jnp.less)", "jnp.less_equal, jnp.less_equal)", "free_random"),
