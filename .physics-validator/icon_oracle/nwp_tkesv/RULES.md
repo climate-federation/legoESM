@@ -6,10 +6,11 @@ constants, no routine). A column turbulence closure with prognostic turbulence k
 potential temperature variance `tt`, total-water variance `qq` and their covariance `qt` on half levels, algebraic
 fluxes, a statistical cloud scheme for the buoyancy terms, and implicit vertical diffusion of u, v, T, qv, qc.
 
-**State: stages A (compiled oracle, banked fixtures, coverage) and B (hard-form JAX port, bitwise on the whole bank) done.** The port is
-`packages/atmosphere/legoesm/atmosphere/physics/turbulence/icon_tkesv.py`; the only existing file changed is
-`packages/core/legoesm/timestepping/tridiagonal.py` (one new `operation_order`, T8). The smooth differentiable default (stage C) does not
-exist yet. Nothing is wired. TKE and the three (co)variances are plain inputs and outputs of the kernel;
+**State: stages A (compiled oracle, banked fixtures, coverage), B (hard-form JAX port, bitwise on the whole bank) and C (smooth
+differentiable default, its tests, contract and parameter spec) done.** The port is
+`packages/atmosphere/legoesm/atmosphere/physics/turbulence/icon_tkesv.py`; existing files changed:
+`packages/core/legoesm/timestepping/tridiagonal.py` (one new `operation_order`, T8) and one line in
+`packages/ml/legoesm/training/param_collector.py` (`SPEC_MODULES`). Nothing is wired. TKE and the three (co)variances are plain inputs and outputs of the kernel;
 surface fluxes, the tile-aggregated lower boundary values `lbc_*`, `tvm`, deformation and divergence are plain inputs
 (coordinator note of the scope vote; atmosphere only, user decision 2026-12-23).
 The argument `tke` is TKE itself [m2 s-2], not the turbulent velocity scale `sqrt(2 TKE)` that ICON's `turbdiff` / `turbtran` carry
@@ -60,6 +61,137 @@ packages src/legoesm tests docs/icon_port` finds nothing, so there was no TKESV 
 | `tridiag` | `thomas_solve(operation_order="icon_tdma")` | not bitwise: last-bit differences wherever it is used (T8, `t8_last_row`) | extended by the order `"icon_tkesv"` |
 | :1868-1911 | `icon_turb_diffusion.tkv_minimum` | last-bit differences on `sweep_tkred` (4 of 18 output arrays) and `sweep_smooth` (5), bitwise on the older files; it also has a molecular floor TKESV lacks | no (T13) |
 | MAX, MIN | `icon_switches.fmax_gf10`, `fmin_gf10` | bitwise | yes |
+
+## Switches (stage C)
+
+Every test, MAX and MIN on the model state has a C1 smooth form, the default; with the four width fields of `IconTkesvConfig` at 0
+(`ICON_TKESV_HARD_LIMIT`) the port is ICON's hard form, bitwise. Defaults: `limiter_rel_width`, `positive_part_rel_width`,
+`comparison_rel_width` 0.01 (relative, as in the ported ICON turbdiff), `presence_width` 1e-9 kg/kg (as in the ICON microphysics ports).
+Forms, all from `core.smooth` / `icon_switches`; outside its band every one returns ICON's value exactly:
+
+* **max, min**: `max_rel`, `min_rel`, band `|a-b| < 0.01*(|a|+|b|)/2`; at a tie MAX is 0.25 % high, MIN 0.25 % low.
+* **step**: weight 0 for `x <= 0`, 1 above `0.01*size`, cubic between; the two sides are blended with it. Without another entry in the table the size
+  is the sum of the magnitudes of both sides. **S** = `sqrt(bvf_T^2 + bvf_q^2 + (1e-6 s-2 + S2)^2)`, the two parts of `bvf` and the shear, in s-2.
+* **positive part**: 0 for `x <= 0`, `x` above `0.01*size`, `x*t*(2-t)` between, `t = x/(0.01*size)`.
+* **floor F** (`_floored`): for a quantity whose square root is taken too: `sqrt_rel(x)^2` inside the band, so `x` and `sqrt(x)` are both C1; then
+  max with 1e-25.
+
+One row per switch, i.e. per call of a switch helper in the module (68). The gap is the largest `|smooth - hard|` over the levels of a column, relative
+to the column's largest `|hard|`, with only this switch smooth; columns are those of the calls `init`, `init_ri`, `init_aligned`, `step_01`,
+`step_02`, `step_30`, `sweep`, `edge` and 2272 planted ones (`planted` in `port/smooth_gaps.py`: banked columns with one input varied, for the
+switches the bank does not reach inside their band; ICON itself was not run on them). Source: job JOBREC, `tests/atmosphere/icon_tkesv_smooth_gaps.json`.
+
+| lines | ICON form | smooth form | width field | largest gap with this switch alone (column, output) |
+|---|---|---|---|---|
+| 986, 1012 | `MAX(variance of the saturation deficit, 1e-25)` | floor F, size of its three terms | positive part and limiter | 6.0e-02 (step_30 23, `rcld`) |
+| 5219 | `q1 > 0` | step, size `\|q1\| + q_crit` | comparison | 7.3e-03 (saturation 32, `qc_tens`) |
+| 5221, 5227 | `MAX(0, clc_diag*(1+q1/q_crit))` | positive part | positive part | 6.4e-03 (cloud 35, `qv_tens`) |
+| 5221, 5227 | `MIN(1, ..)` of the cover | min | limiter | 5.3e-03 (cloud 56, `tke_tens`) |
+| 5222 | `q1 >= q_max` | step | comparison | 3.5e-08 (cloud 5, `tet_flux`) |
+| 5224 | `q1 > q_crit_exp` | step | comparison | 1.1e-02 (cloud 27, `qv_tens`) |
+| 5228 | `q1 <= -q_crit` | step | comparison | 3.7e-08 (cloud 35, `qv_tens`) |
+| 5243 | `MIN(q_l_sgs, q_t)` | min | limiter | 2.9e-06 (cloud 79, `tke_tens`) |
+| 5244 | cover or water `< 1e-25`: both 0 | step of total water, 1e-25 .. 1e-9 kg/kg | presence | 1.0e+00 (dry 2, `qv_tens`) |
+| 1153 | `q1 < 0` (buoyancy factor `f_ng`) | step, size `\|q1\| + q_crit` | comparison | 1.4e-02 (saturation 3, `qc_tens`) |
+| 1155 | `q1 > q_crit_exp` | step | comparison | 2.6e-04 (cloud 1, `qv_tens`) |
+| 1170 | `MIN(f_ng*cover, 1)` | min | limiter | 2.1e-02 (step_30 18, `tke_tens`) |
+| 1226, 3090 | `-bvf > 0`: dissipation constant 0.219 or 0.165 | step, size S | comparison | 8.4e+00 (step_30 5, `tke_tens`) |
+| 1283 | `SQRT(MAX(-bvf, 0))` | C1 root of the positive part, size S | positive part | 2.3e+00 (step_30 5, `tke_tens`) |
+| 1442, 1447 | `Pt < 1e-25`: Pt and both covariances reset | step, size of the three terms of Pt | comparison | 2.3e-01 (step_30 13, `tke_tens`) |
+| 4589 | `MAX(tkemin, tke2)` | max | limiter | 4.9e-08 (step_30 6, `tt_new`) |
+| 4610 | `MAX(tke, tke2)` | max | limiter | 1.0e-03 (sweep 20, `tkvh`) |
+| 4611 | `MIN(tke/tke2, 1)` | min | limiter | 8.4e-04 (sweep 20, `tkvh`) |
+| 1874 | `gz0 < 0.01` | step | comparison | 1.0e+01 (gz0 near 0.01 17, `tke_tens`) |
+| 1876 | `MIN(1, ..)` | min | limiter | 2.0e-04 (gz0 near 0.01 14, `tkvm`) |
+| 1878 | `MIN(1, ..)` | min | limiter | 6.5e-05 (gz0 near 0.01 29, `tkvh`) |
+| 1880 | `MIN(1, ..)` | min | limiter | 1.6e-03 (reduction 88, `tet_flux`) |
+| 1881 | `MIN(1, ..)` | min | limiter | 5.4e-04 (reduction 145, `qt_new`) |
+| 1883, 2090 | `MAX(S2, 1e-6)` | max | limiter | 1.9e-04 (shear 238, `tkvh`) |
+| 1883, 2090 | `MAX(-bvf, 1e-5)` | max | limiter | 9.3e-05 (cloud 113, `tket_hshr`) |
+| 1884 | `MAX(0.01, ..)` | max | limiter | 4.1e-06 (step_01 8, `vap_flux`) |
+| 1884 | `MIN(2.5, ..)` | min | limiter | 5.5e-03 (reduction 0, `tke_tens`) |
+| 1885 | `MAX(0.01, ..)` | max | limiter | 1.3e-05 (step_01 8, `qq_new`) |
+| 1885 | `MIN(2.5, ..)` | min | limiter | 6.7e-04 (shear 314, `tkvh`) |
+| 1894 | `MAX(0.25, SQRT(xri))` | max | limiter | 7.3e-07 (shear 275, `tkvm`) |
+| 1894 | `MIN(1.5*x4, ..)` | min | limiter | 9.3e-04 (shear 304, `tke_tens`) |
+| 1895 | `MAX(val1, ..)` | max | limiter | 1.2e-05 (shear 316, `tkvm`) |
+| 1895 | `MAX(val2, ..)` | max | limiter | 2.3e-04 (shear 314, `tt_new`) |
+| 1915 | `Ri < 0`: scalars times 2 | step, size S | comparison | 1.8e+00 (step_02 12, `qv_tens`) |
+| 1922 | `MAX(diff_sclr, val2)` | max | limiter | 5.6e-03 (shear 298, `tet_flux`) |
+| 1954 | interpolated cloud water `< 1e-25` | step, 1e-25 .. 1e-9 kg/kg | presence | 4.1e-01 (edge 5, `qv_tens`) |
+| 1999 | `Ri > 0`: momentum times 0.4 | step, size S | comparison | 6.6e+01 (step_30 5, `tke_tens`) |
+| 2003 | `MAX(val1, ..)` | max | limiter | 6.8e-04 (reduction 25, `tet_flux`) |
+| 2066 | `MAX(0, SSO work)` | positive part, size of its two products | positive part | 3.1e-04 (drag 10, `tke_tens`) |
+| 2091 | `MAX(0.01, ..)` | max | limiter | 3.9e-06 (shear 188, `tket_hshr`) |
+| 2091 | `MIN(5, ..)` | min | limiter | 7.0e-04 (step_01 12, `tket_hshr`) |
+| 2091 | `MAX(1, 0.2*tke)` | max | limiter | 1.9e-03 (step_02 12, `tket_hshr`) |
+| 2113 | `MAX(tke, stress**..)` at the surface | max | limiter | 2.6e-03 (step_30 5, `tke_tens`) |
+| 2364 | `MAX(tke, 1e-25)` | floor F, `tke + dt*\|source\|` | positive part and limiter | 2.6e+00 (sweep 9, `liq_flux`) |
+| 2367 | `MAX(val1, ..)` | max | limiter | 2.9e-03 (shear 294, `u_tens`) |
+| 2369 | `MAX(val2, ..)` | max | limiter | 1.3e-03 (shear 184, `tkvh`) |
+| 2480 | `MAX(tt, 1e-25)` | floor F, `tt + dt*\|source\|` | positive part and limiter | 1.0e+00 (edge 4, `tt_new`) |
+| 2480 | `MIN(tt, 3e3)` | min | limiter | 1.7e-03 (variance cap 104, `tt_new`) |
+| 2481 | `MAX(qq, 1e-25)` | floor F, `qq + dt*\|source\|` | positive part and limiter | 1.0e+00 (edge 4, `qq_new`) |
+| 2550 | `MAX(tke, 5e-5)` | max | limiter | 9.8e-04 (gz0 near 0.01 20, `tke_tens`) |
+| 2550 | `MIN(tke, 3e3)` | min | limiter | 2.0e-02 (TKE cap 97, `liq_flux`) |
+| 2554 | `MAX(qv, 0)` | positive part, `qv + dt*\|div\| + \|result\|` | positive part | 1.1e-02 (edge 4, `qc_tens`) |
+| 2566 | `MAX(qc, 0)` | positive part, `qc + dt*\|div\| + \|result\|` | positive part | 6.7e-04 (cloud 73, `t_tens`) |
+| 2580 | `MAX((qt-qs)/(1+..), 0)` | positive part, `(qt+qs)/(1+..)` | positive part | 2.5e-01 (step_01 13, `qc_tens`) |
+| 2580 | `MIN(.., qt)` | min | limiter | 2.2e-03 (sweep 8, `qv_tens`) |
+| 2632 | `MAX(tet_flux, ..)`, diagnostic | max | limiter | 1.3e-03 (step_02 20, `tet_flux`) |
+| 3038 | `qc > 1e-25`: cover 1 | step, 1e-25 .. 1e-9 kg/kg | presence | 1.0e+00 (thin cloud 0, `tke`) |
+| 3106 | `MAX(S2, 1e-25)` | max | limiter | 0: band 1e-27 wide, no column enters it |
+| 3147 | `Ri > 0.95`: no turbulence | step in `0.95*S2 + bvf` (below 0.95), blends TKE | comparison | 4.6e-01 (init_ri 20, `tke`) |
+| 3151 | `Ri < -100`: free convection | step in `bvf - 100*S2`, blends TKE | comparison | 9.6e-01 (Ri near -100 31, `tt`) |
+| 3154 | `MAX(tke, 5e-5)` | max | limiter | 1.7e-04 (weak shear 13, `tkvm`) |
+| 3183 | `MIN(tau, 1e3)` | min | limiter | 3.2e-04 (time scale near 1000 s 15, `tkvh`) |
+| 3217 | `MIN(tke, 100)` | min | limiter | 1.0e-03 (shear 85, `tke`) |
+| 3218 | `MAX(tt, 1e-25)` | max | limiter | 0: band 1e-27 wide, no column enters it |
+| 3218 | `MIN(tt, 100)` | min | limiter | 2.8e-04 (jump 21, `tt`) |
+| 3219 | `MAX(qq, 1e-25)` | max | limiter | 0: band 1e-27 wide, no column enters it |
+| 3333 | `SQRT(MAX(variance, 0))` | C1 root of the positive part | positive part | 1.0e+00 (init_aligned 0, `rcld`) |
+| 3334 | `MAX(rcld, 1e-25)` | max | limiter | 0: band 1e-27 wide, no column enters it |
+
+How to read the large numbers. `tke_tens`, `u_tens` of `step_30 5` are tendencies of a nearly steady column, so a changed diffusivity in one near-neutral
+layer is many times the largest tendency; `tkvm` itself changes there by 0.71 of the column's largest value. `sweep 9` has TKE of 1e3 to 1e7 m2 s-2 and
+`edge 4` TKE = 1e60, both above the cap of the scheme. `init_aligned` is built so that the variance cancels to round-off. All switches together,
+median over the 24 columns: `tkvm` 0 to 1.6e-6, `tkvh` 0 to 3.6e-6, `tke_new` 0 to 1.5e-6 in the time steps and the random sweep.
+
+Kept exact at the default (vote G9), because they cannot act on states the scheme produces:
+
+| lines | test | reason |
+|---|---|---|
+| 915, 972, 1119, 2568, 3054 | `MAX(Exner, 1e-25)` | an Exner pressure below 1e-25 does not exist |
+| 1284, 3180 | `MAX(SQRT(tke), 1e-25)` | acts at TKE = 0 only; the scheme keeps TKE >= 5e-5 |
+| 1288, 3182 | `tau < 1e-25` -> 300 s | needs TKE above 1e46; the scheme caps it at 3e3 |
+| 1436 | `MAX(S2, 1e-25)` | only the sign of Ri is used, and the smooth form tests `bvf` instead |
+| 3149 | `MAX(Gm2 c^2, 1e-25)` | never over Ri from -1e4 to 0.95, where the formula is used |
+| 3217 | second `MAX(tke, tkemin)` | already limited at :3154; `max_rel` twice would raise the floor |
+| 3078 | `MIN(cover, 1)` | an interpolation of numbers <= 1 |
+| 4588 | `MAX(discr, 0)` | positive definite (UNCOVERED, below); the root gets derivative 0 at 0 |
+| 5209-5213 | 0/1 cloud scheme for `rcld <= 1e-25` | `rcld >= 3e-13` when called from `turb_tkesv` |
+
+Independent of the state, therefore exact: level selections (`kstart_moist`, `k_st`, first and last level), height ramps (:1891-1893, :2088), tropics
+masks, `l_pat > 0`, the sign of `tkhmin_strat`, `tkmmin_strat`, `ltmpcor`, all `MERGE` of `coef_tridiag`.
+
+Differences in structure at the default, none of them at width 0: the two Richardson-number limits of the initialisation are tested without division
+(`0.95*S2 + bvf > 0` = "the closure applies", `bvf - 100*S2 > 0` = "free convection") and blend the TKE, not `Gm2` = 1e10; the closure's root is evaluated only
+where its weight is not 0, because it has a pole at Ri = 0.955. Reset of Pt: all three quantities go to a consistent triple
+(`1e-25*(dry, wet)/(dry^2+wet^2)`), ICON's own formula has a pole at Pt = 0. No clearing of the exponential cloud tail (cover below 4e-13).
+
+Invariants: diffusivities stay above their minima (`max_rel >= max`), cover in [0, 1], qv and qc >= 0 (tested on all columns), `Pt = dry*thlthv +
+wet*qtthv`, and condensation conserves qv + qc. Weakened: inside its band the positive part of qv or qc removes up to 4/27 of the band. Column water after one step minus
+what the surface flux leaves (job JOBREC, `RESULT water`): ICON's hard form up to -9.4e-3 kg/m2 of 48 (`step_02`, column 18); the default differs from it by at most
+5.0e-5 kg/m2 in the three time steps, 6.0e-4 in `sweep`, and 0.89 in `edge` column 5 (qc = 1e-25 everywhere, where ICON's `MAX(qc, 0)` creates 1.5 kg/m2).
+
+Tests (`tests/atmosphere/test_icon_tkesv_smooth.py`; the hard limit is `test_icon_tkesv_oracle.py`): the recorded gaps are measured again under fixed XLA flags, per
+call, output and column (each field alone on 8 calls, all fields on 22) and per switch; `check_grads` (order 2, both modes) of each switch at up to 6 points
+of these columns inside its band; `check_grads` of both routines; finite reverse-mode derivatives with respect to every input in every column; one-sided slopes of an exactly
+neutral layer; jit against eager; budgets, signs, rest state. The set of switches is found by running the port with instrumented helpers, and compared with a count of
+the helper calls in the source, so a new switch without a recorded gap fails.
+
+Two defects these tests found while the forms were built, both fixed: the size S as a sum of magnitudes has a kink where the humidity gradient is 0, inside the band in a
+well-mixed layer (one-sided slopes 1 % apart, job 11935780); two switches with the same source text shared one row.
 
 ## Oracle
 
@@ -241,6 +373,45 @@ Third round (`vote_e.md`, `vote_e_glm.out` = `nwp_tkesv_voteE_1`, `vote_e_codex.
 | E2 | list the product orders no fixture shows as "read, not measured" | a/a/a | under UNCOVERED |
 | F1 | (`vote_f.md`, `vote_f_glm.out` = `nwp_tkesv_voteF_1`, `vote_f_codex.out`, job 11934132) other numbers in the two variants: with `tkred_sfc` = 0.37 two product orders round alike at 138 of 140 heights, with 0.43 they differ at 43 of 118 | a/a/a | done |
 | E3 | keep `compare_port.py --sweep` as an instrument outside the test suite | a/a/a | kept; codex: count changes that stop with an error separately, done |
+
+Stage C, first round (`vote_g.md`, `vote_g_codex.out`, job 11934808; `vote_g_glm.md`, `vote_g_glm.out` = queue file `nwp_tkesv_voteG_2`). GLM was asked after codex, about the
+version with codex's changes to G2, G5, G9 and G10; the author changed to codex's side on these.
+
+| id | decision | votes | result |
+|---|---|---|---|
+| G1 | width fields and defaults, `ICON_TKESV_HARD_LIMIT` | a/a/a | done |
+| G2 | size for the sign of `bvf` includes `1e-6 + S2` | a/a/a | done, refined by H1 |
+| G3 | floor F for variances and TKE | a/a/a | done |
+| G4 | size of a result of a solve: old value + dt*abs(net source) | a/a/a | done |
+| G5 | Pt: blend to a consistent triple (codex) instead of covariances times the weight | b/b/b | codex's form |
+| G6 | cloud scheme and `f_ng`: blend neighbouring pieces, sizes in units of q1 | a/a/a | done |
+| G7 | initialisation: blend TKE, tests without division | a/a/a | done; codex: floored S2 in both tests |
+| G8 | condensation: positive part, size `(qt+qs)/(1+..)` | a/a/a | done |
+| G9 | guards that cannot act stay exact, but `MAX(S2, 1e-25)` of :3106 goes through max | b/b/b | codex's form |
+| G10 | cloud clearing (:5244): step of total water instead of ICON's test | b/b/b | codex's form |
+| G11 | everything else max / min with the limiter width; `gz0 < 0.01` with the comparison width | a/a/a | done |
+| G12 | SQRT of exactly 0: derivative 0 | a/a/a | done |
+| G13 | recorded gaps: arms, calls, normalisation, one table | a/a/a | done |
+| G14 | closure constants "excluded" in `__param_spec__` until wiring | a/a/a | done |
+
+(b in G5, G9, G10 is the form described in the row.) Checked and not adopted: GLM on G5, "0/0 when dry = wet = 0": `wet` is at least 0.6 theta > 0. GLM on G7, "the two tests imply
+opposite signs": they are different statements, `Ri < 0.95` and `Ri < -100`, both with `Ri = -bvf/S2`.
+
+Second round (`vote_h.md`, `vote_h_codex.out`, job 11935831; `vote_h_glm.out` = `nwp_tkesv_voteH_1`):
+
+| id | decision | votes | result |
+|---|---|---|---|
+| H1 | size S as a root of squares, no kink at zero humidity gradient | a/a/a | done |
+| H2 | gap and `check_grads` per switch, not only per width field | a/a/a | done; codex: show both fields of floor F, keep equal texts apart |
+| H3 | planted columns for switches the bank does not reach in their band | a/a/a | done |
+| H4 | four floors at 1e-25 tested on the helper only | a/a/a | done |
+| H5 | settings of `check_grads` for the routines | a/a/a | done; codex: exactly neutral layer tested separately |
+| H6 | gaps up to 1e-12 not stored, tolerance 1e-6 relative, 1e-12 absolute | a/a/a | done |
+| H7 | contract `conserves: ["none"]` | a/a/a | done; codex: residuals of ICON and of the smoothing given separately |
+
+GLM on H5: relative changes do not move an input that is 0, so `check_grads` says nothing about TKE = 0. Right: there the derivative is 0 by convention (G12), and the test over all
+columns checks that the derivatives with respect to the inputs themselves are finite.
+
 Gaps the voters named. Done: the surface TKE is seeded; one incomplete optional group (`sweep_omit2`, `init_omit2`); the
 sub-range `i_start = 4, i_end = ncol - 3` (checked in every run: inside bitwise equal to the full call, outside untouched);
 the four consistency checks (:831-869) each stop a subprocess; accelerating SSO work (column 16). Refuted: "`hdiv = 0` does
@@ -302,6 +473,10 @@ Logs in the same directory; the comparison runs with `XLA_FLAGS='--xla_cpu_max_i
 
 The first run (11932241) ended in `ORACLE_JOB_FAILED` on one gate of the harness itself: the wrapper of the `lit` build reported the
 constants of the unedited source. Each variant now carries its own copy; the arrays were bitwise equal in both runs.
+
+## Evidence (stage C)
+
+EVIDENCE_C
 
 ## HANDOFF
 

@@ -10,9 +10,44 @@ non-gradient buoyancy flux.  Fluxes are algebraic (:func:`stabfun_tkesv_light`),
 a statistical cloud scheme (:func:`sgscld_b95`).  :func:`init_turb_tkesv` gives the initial TKE,
 (co)variances and diffusivities from an equilibrium closure.
 
-THIS IS THE HARD FORM (stage B): ICON's arithmetic in ICON's order, bitwise with the compiled Fortran on
-the banked fixtures (``port/compare_port.py``: glibc exp / log / pow through the ``_exp``, ``_log``,
-``_pow`` hooks, XLA capped at SSE4_2 without algsimp).  Nothing in the model calls it.
+HARD LIMIT.  With all four width fields 0 (:data:`ICON_TKESV_HARD_LIMIT`) this is ICON's arithmetic in ICON's
+order, bitwise with the compiled Fortran on the banked fixtures (``port/compare_port.py``: glibc exp / log / pow
+through the ``_exp``, ``_log``, ``_pow`` hooks, XLA capped at SSE4_2 without algsimp).  Nothing in the model calls
+the module.
+
+SMOOTH DEFAULT (RULE 5).  Every test, MAX and MIN on the model state (68 switches, table in RULES.md) has a C1
+form that is exact outside a narrow band: 1 % of the size of the compared quantities (``limiter_rel_width``,
+``positive_part_rel_width``, ``comparison_rel_width``), 1e-9 kg/kg for "water is present" (``presence_width``).
+Square roots of exactly 0 (TKE, deformation, stress) get derivative 0.
+
+KNOWN DIFFERENCES from ICON at the default (largest |smooth - hard| in a column over the column's largest |hard|;
+all of them, per call, output and column, in ``tests/atmosphere/icon_tkesv_smooth_gaps.json``).  In the three
+banked time steps (24 columns each) at least 11 columns have diffusivities within 1e-12 and at most 7 differ by
+more than 1 %; the large ones are layers whose stratification is inside the band:
+
+* Sign of the stratification.  ICON jumps there by 2 (diffusivity of scalars), 0.4 (of momentum) and 1.33
+  (dissipation).  In a near-neutral layer ``tkvm`` differs by up to 0.71, ``tkvh`` by 0.50, ``u_tens`` by 5.8 times
+  the column's largest value (nearly steady column); ``comparison_rel_width``.
+* Variance of virtual potential temperature near 0: ICON switches the non-gradient flux off at a threshold, here it
+  fades (``tke_tens`` 0.23); ``comparison_rel_width``.
+* Grid-scale condensation starts smoothly within 1 % of saturation (``qc_tens`` 0.25); ``positive_part_rel_width``.
+* Standard deviation ``rcld`` where the terms of the variance cancel to within 1 %: 0.06 in the time steps, 1.0 where
+  they cancel to round-off; ``positive_part_rel_width``.
+* Initial TKE at Richardson numbers 0.93-0.95 (0.46) and -100 to -102 (the free-convection formula is 5 times the
+  closure's value there); ``comparison_rel_width``.
+* A trace of cloud water, below 1e-9 kg/kg, counts in part (up to 0.41 in ``qv_tens`` for qc = 1e-25 everywhere).
+* Overcast layers: cover 0.9975 instead of 1 (``MIN(1, .)`` at its tie); ``limiter_rel_width``.
+
+Invariants.  Kept: diffusivities above their minima, cover in [0, 1], qv and qc >= 0, condensation conserves
+qv + qc.  Weakened: ``MAX(qv, 0)`` and ``MAX(qc, 0)`` remove up to 4/27 of 1 % of a value inside the band, at most
+5e-5 kg/m2 per step in the banked time steps, where ICON's own column budget is off by up to 9e-3 kg/m2 (its
+non-gradient flux divergence is not weighted with density, :1982).
+
+Kept exact, because they cannot act on states the scheme produces (vote G9): ``MAX(Exner, 1e-25)``,
+``MAX(SQRT(tke), 1e-25)``, ``tau < 1e-25`` (needs TKE above 1e46), ``MAX(Gm2 c**2, 1e-25)``, the second
+``MAX(tke, tkemin)`` of the initialisation, ``MIN(cover, 1)`` of a mean of covers, ``MAX(discr, 0)`` of a positive
+definite form, the 0/1 cloud scheme for sigma <= 1e-25.  Height ramps, masks, ``l_pat`` and level selections do not
+depend on the state.
 
 Ported path: the compile-time switches ICON ships (``mo_data_tkesv.f90:90-159``): simplified stability
 functions, Blackadar length scale with stability limit, the Bechtold cloud scheme, qv and qc diffused
