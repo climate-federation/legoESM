@@ -33,7 +33,8 @@ XLA flags, glibc set-up functions) on every banked fixture.
 * Where ICON has no defined result the port returns NaN: layers that touch an interface whose pressure
   is 1100 hPa or more (ICON reads an unassigned variable), and, with the coupling on, columns poleward
   of 25 deg whose second level is not above the 100 hPa surface and in which ICON's (hard) search finds
-  a tropopause (ICON aborts the run).  In such a column without a tropopause ozone is left alone, as in ICON.
+  a tropopause (ICON aborts the run).  In such a column without a tropopause ozone is left alone, as in ICON;
+  so that this is no jump, the smooth coupling fades out while the second level goes from 99 to 100 hPa.
 * An unknown ``irad_o3``, ``itune_o3`` or ``icpl_o3_tp`` raises ValueError (ICON runs on).
 * Not ported: the dispatch ``o3_interface``, the uncalled ``o3_zl2ml`` and the deprecated GME
   climatology (``calc_o3_clim``, ``o3_par_t5``, ``legtri_vec``).
@@ -171,7 +172,7 @@ class IconOzoneConfig(NamedTuple):
     """RULE 5 widths, relative to each threshold; 0 = ICON's hard form."""
 
     comparison_rel_width: float = 0.01      # pressure, lapse-rate and depth thresholds
-    limiter_rel_width: float = 0.01         # MIN: increment cap, sharpness weight
+    limiter_rel_width: float = 0.01         # MIN: increment cap, sharpness weight, bound of the 100 hPa weight
     positive_part_rel_width: float = 0.01   # MAX(0, sharpness - 2.5 K/km)
 
 
@@ -452,6 +453,8 @@ def _tropopause_coupling(o3, temp, pres, k850, latw, icpl_o3_tp, cfg):
     ramp = _SHARPNESS_SLOPE_M_K * (fmax_gf10(0.0, excess) if wp == 0
                                    else positive_part_rel(excess, _SHARPNESS_MIN_K_M, wp))
     wfac = tropopause * (latw * _min(1.0, ramp, cfg.limiter_rel_width))
+    if cfg.comparison_rel_width > 0:    # fades out before the second level reaches 100 hPa (last line below)
+        wfac = wfac * gt(_P_100HPA_PA, pres[1], _P_100HPA_PA)
 
     # ozone just below 375 hPa (at level k850 when that is already above 375 hPa)
     lowest = level == k850 - 1

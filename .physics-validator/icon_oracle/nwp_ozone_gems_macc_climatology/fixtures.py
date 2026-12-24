@@ -156,8 +156,8 @@ def gems_bands():
     half, rdg = 0.005, constants.R_d_icon / constants.g_icon
     cols, names = [], []
 
-    def base(kind, ps=P_SEA):
-        fx = columns([50.0], [ps], [kind])
+    def base(kind, ps=P_SEA, ztop=ZTOP):
+        fx = columns([50.0], [ps], [kind], ztop=ztop)
         return {k: np.asarray(v)[0].copy() for k, v in fx.items() if k != "vct_a"}
 
     def dz(c, k):       # layer between full levels k and k+1 as in mo_o3_util.f90:1667
@@ -266,6 +266,9 @@ def gems_bands():
     if not 22500.0 * 1.01 < c["pres"][k] < 37500.0 * 0.99:
         raise SystemExit("gems_bands: weight_100 left the pressure range of the shift")
     add("weight_100", c, (c["pres"][j + 1] - 10000.0) / (c["pres"][j + 1] - c["pres"][j]) - 1.0 + half, 1.0)
+    c = base("standard", ztop=17000.0)                              # model top: the second level next to 100 hPa
+    scale(c, 10000.0 * (1.0 - half) / c["pres"][1])
+    add("top_level_100", c, 10000.0 - c["pres"][1], 10000.0)
     fx = {k: np.stack([c[k] for c in cols]) for k in cols[0]}
     cases = [("d05_79_2_1", 5, 79, 2, 1, 0), ("d05_79_2_2", 5, 79, 2, 2, 0)]
     return dict(fx, vct_a=half_heights(NLEV, ZTOP), band=np.array(names), cases=cases, lat_scm=0.0, lon_scm=0.0)

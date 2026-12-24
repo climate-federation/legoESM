@@ -64,6 +64,11 @@ def _load(name, path):
     return module
 
 
+def same_bits(a, b):
+    """Per column: the same float64 bits, or NaN in both."""
+    return ((a.view(np.int64) == b.view(np.int64)) | (np.isnan(a) & np.isnan(b))).all(axis=1)
+
+
 def main():
     here = Path(__file__).resolve().parent
     cp = _load("ozone_compare_port", here / "compare_port.py")
@@ -82,10 +87,10 @@ def main():
         args = (zo3, tuning, *(fx[k] for k in KEYS), fx["lat"])
         hard = np.asarray(kernel(*args, icpl_o3_tp=icpl, cfg=cp.hard(port)))
         soft = np.asarray(kernel(*args, icpl_o3_tp=icpl, cfg=port.IconOzoneConfig()))
-        same = (hard == ref).all(axis=1)
+        ref = np.ascontiguousarray(ref)
+        same = same_bits(hard, ref)
         gap = np.abs(soft - hard).max(axis=1) / hard.max(axis=1)
-        ok = nfinish == 0 and same.all() and cp.bitwise(hard, np.ascontiguousarray(ref))
-        bad += not ok
+        bad += not (nfinish == 0 and same.all())
         print(f"RESULT irad_o3 {irad} itune_o3 {itune} icpl_o3_tp {icpl}: {int(same.sum())}/{same.size} columns "
               f"bitwise, finish count {nfinish}, coupling acts in {int((ref != free).any(axis=1).sum())} columns, "
               f"least ozone ICON {ref.min():.3e} default {soft.min():.3e}, "
@@ -103,7 +108,7 @@ def main():
             ref[c] = np.nan if nfinish else o3[0]
         for label, cfg in (("hard limit", cp.hard(port)), ("default widths", port.IconOzoneConfig())):
             o3 = np.asarray(kernel(zo3, tuning, *(fx[k] for k in KEYS), fx["lat"], icpl_o3_tp=icpl, cfg=cfg))
-            same = ((o3 == ref) | (np.isnan(o3) & np.isnan(ref))).all(axis=1)
+            same = same_bits(o3, ref)
             bad += not same.all()
             print(f"RESULT no 100 hPa level, icpl_o3_tp {icpl}, {label}: ICON aborts in "
                   f"{int(np.isnan(ref[:, 0]).sum())} of {same.size} columns, port the same (NaN there, bitwise elsewhere) in {int(same.sum())}")

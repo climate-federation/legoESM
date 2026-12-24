@@ -80,13 +80,13 @@ _projection_jit = jax.jit(_projection, static_argnums=(3, 4))
 _projection_grad = jax.jit(jax.grad(_projection), static_argnums=(3, 4))
 
 
-def _check_switch_gradient(x, icpl):
-    """AD against finite differences at the default, and a derivative the hard form does not have."""
+def _check_switch_gradient(x, icpl, field):
+    """AD against finite differences at the default, and a derivative that is gone with ``field`` alone at 0."""
     weights = np.random.default_rng(0).normal(size=x["pres"].shape)
     at = tuple(jnp.zeros_like(x[k]) for k in ("pres", "zo3", "temp"))
     check_grads(lambda a: _projection_jit(a, x, weights, icpl, DEFAULT), (at,), order=1, modes=("fwd", "rev"),
                 eps=1e-7, rtol=1e-4, atol=1e-6)
-    soft, hard = (_projection_grad(at, x, weights, icpl, cfg) for cfg in (DEFAULT, HARD))
+    soft, hard = (_projection_grad(at, x, weights, icpl, cfg) for cfg in (DEFAULT, DEFAULT._replace(**{field: 0.0})))
     assert all(np.isfinite(g).all() for g in soft)
     assert max(float(jnp.abs(a - b).max()) for a, b in zip(soft, hard)) > 0.0
 
@@ -110,13 +110,13 @@ def test_every_switch_has_a_recorded_gap_and_a_gradient(band):
     live = [c for c in VARIANTS.values() if str(col) in GAPS[field].get(f"gems_bands/{c}", {})]
     assert live                                 # some switches belong to one coupling variant only
     for case in live:
-        _check_switch_gradient(*_column("gems_bands", case, col))
+        _check_switch_gradient(*_column("gems_bands", case, col), field)
 
 
 def test_increment_cap_has_a_recorded_gap_and_a_gradient():
     """MIN(ozone_maxinc, .) alone: tuning on, coupling off."""
     gaps = GAPS["limiter_rel_width"]["gems_columns/d05_79_2_0"]
-    _check_switch_gradient(*_column("gems_columns", "d05_79_2_0", int(max(gaps, key=gaps.get))))
+    _check_switch_gradient(*_column("gems_columns", "d05_79_2_0", int(max(gaps, key=gaps.get))), "limiter_rel_width")
 
 
 def test_jit_equals_eager_at_the_default():
@@ -294,6 +294,12 @@ def test_rejected_tropopause_without_a_100_hpa_level_leaves_ozone_alone(icpl):
     for t, out in ((temp, o3), (temp.at[1].set(219.0), jnp.full(7, jnp.nan))):      # rejected; accepted, ICON aborts
         for cfg in (DEFAULT, HARD):
             np.testing.assert_array_equal(oz._tropopause_coupling(o3, t, pres, 5, 1.0, icpl, cfg), out)
+    # the candidate has a partial weight here; no jump when the second level crosses 100 hPa (review of 4e4faa71f7)
+    temp, pres = temp.at[1].set(217.65), pres - 2000.0
+    above, below, inside = (oz._tropopause_coupling(o3, temp, pres.at[1].set(p), 5, 1.0, icpl, DEFAULT)
+                            for p in (9999.999, 10000.001, 9900.0))
+    np.testing.assert_allclose(above, below, rtol=1e-6)
+    assert (jnp.abs(inside / below - 1.0) > 1e-3).any()
 
 
 def test_unknown_options_raise():
