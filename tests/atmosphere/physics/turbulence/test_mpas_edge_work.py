@@ -128,13 +128,14 @@ def test_native_bridge_preserves_backend_budget(native,scheme):
         assert abs(float(old_residual))>values['bridge_roundoff_Wm2']
     assert abs(values['bridge_residual_Wm2']) <= values['bridge_roundoff_Wm2'], values
     mass=coord.layer_thickness_dp(s.p_s.data)/constants.g
-    u,v=reconstruct_cell_velocity(s.u.data,mesh)
-    un,vn=reconstruct_cell_velocity(s.u.data+dt*out.du_dt.data,mesh)
-    # Each column's reported surface gain balances actual native storage.
-    for old,new,tau in ((u,un,out.taux_sfc.data),(v,vn,out.tauy_sfc.data)):
-        storage=np.asarray(jnp.sum(mass*(new-old)/dt,axis=-1))
-        scale=np.maximum(1.,np.asarray(jnp.sum(mass*(jnp.abs(new)+jnp.abs(old))/dt,axis=-1)))
-        assert np.all(np.abs(storage+np.asarray(tau))<=64*np.finfo(float).eps*scale)
+    # Every edge's column force is the average of its two cells' reported stresses.
+    edge_mass=.5*(mass[mesh.cellsOnEdge[0]]+mass[mesh.cellsOnEdge[1]])
+    force=np.asarray(jnp.sum(edge_mass*out.du_dt.data,axis=-1))
+    target=-np.asarray(cell_vector_to_edge_normal(
+        out.taux_sfc.data[:,None],out.tauy_sfc.data[:,None],mesh)[:,0])
+    scale=max(1.,float(np.max(np.asarray(jnp.sum(edge_mass*jnp.abs(out.du_dt.data),axis=-1)))))
+    assert np.max(np.abs(target))>64*np.finfo(float).eps*scale
+    assert np.max(np.abs(force-target))<=64*np.finfo(float).eps*scale
 
 
 def test_mass_neutral_hybrid_and_jit_grad(native):

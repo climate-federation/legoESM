@@ -2292,13 +2292,12 @@ def _make_mpas_turbulence(
         _lhf = getattr(turb_out, "lhflx", None)
         _evp = getattr(turb_out, "evap_sfc", None)
         # Surface stress on the surface [Pa, +east/north]: minus the column
-        # integral of the APPLIED momentum tendency (flux form, no top flux),
-        # including the native projection. Surface gain balances atmospheric
-        # storage; the intended cell source is not an inverse reconstruction.
-        du_applied, dv_applied = ((du_cell, dv_cell) if _cell_winds else
-                                 reconstruct_cell_velocity(du_edge_normal, mesh))
-        _taux = -jnp.sum(du_applied * _dp_col, axis=-1) / constants.g
-        _tauy = -jnp.sum(dv_applied * _dp_col, axis=-1) / constants.g
+        # integral of the momentum tendency (flux form, no flux at the top),
+        # i.e. all the stress this scheme applied, form drag included (as
+        # CAM's TAUX includes its turbulent mountain stress).  Each edge's
+        # column force is exactly the average of its two cells' stresses.
+        _taux = -jnp.sum(du_cell * _dp_col, axis=-1) / constants.g
+        _tauy = -jnp.sum(dv_cell * _dp_col, axis=-1) / constants.g
         tendencies = HydrostaticTendencies(
             du_dt=state.u.replace(data=du_edge_normal, name="du_dt_turb"),
             dv_dt=(None if _dv_leaf is None

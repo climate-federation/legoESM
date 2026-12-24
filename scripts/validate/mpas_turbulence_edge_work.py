@@ -316,8 +316,9 @@ def test_checkpoint_probe(scheme):
             row['heat_delta_Wm2']=row['heat_Wm2']-before['heat_Wm2']
             if column is not None:
                 assert abs(row['bridge_residual_Wm2'])<=row['bridge_roundoff_Wm2'],row
-            for label in ('u','v'):
-                assert abs(row[f'momentum_{label}_Pa'])<=row[f'momentum_{label}_roundoff_Pa'],row
+            # momentum_[uv]_Pa is descriptive: cell winds rebuilt from edges are a
+            # local average. test_native_column_force_audit holds the edge force
+            # to the reported stress at round-off.
         rows.append(dict(day=day,checkpoint=str(checkpoint),
             checkpoint_sha256=hashlib.sha256(checkpoint.read_bytes()).hexdigest(),
             tendency_file=str(output),**row))
