@@ -1,0 +1,39 @@
+worktree_sha b5cdf58ee11a490fb233f537fe2f1a91e96f33b4
+icon_sha 7de853356c97db40d9f57105c58e72c3bf822cb0
+mtime_sha 9e4c2bf28a67b0c3b9639c08909d4cbf318af629
+GNU Fortran (GCC) 10.2.0
+flags_oracle -O0 -ffp-contract=off
+flags_r8 -O0 -ffp-contract=off -fdefault-real-8
+flags_cov -O0 -ffp-contract=off --coverage
+flags_chk -O0 -ffp-contract=off -fcheck=bounds -finit-real=snan -finit-integer=-99999
+mtime_flags C: -std=gnu99 -O0 -ffp-contract=off; Fortran: -O0 -ffp-contract=off -cpp -ffree-line-length-none
+glibc ldd (GNU libc) 2.28
+cpu Intel(R) Xeon(R) Gold 6226R CPU @ 2.90GHz node g057 job 11932100
+numpy 2.4.3
+public_line 33a34 >   PUBLIC :: t_ext_aeropt_kinne, ext_aeropt_kinne, pre_year, is_transient, lev_clim, dz_clim, rdz_clim, imonth_beg, imonth_end 
+96f0c6d332621fcb381d9b3dac4298635782a263ea5f3b95561b6af878f620a8  atm_phy_bcs/mo_bc_aeropt_kinne.f90
+49b94f31d888ee1e6413c906be85c9a8d849a967a52b32c9f3fcc6369852ff50  shared/mo_bcs_time_interpolation.f90
+da4c4ea4a01569d543a7e586b4a48e117d73d51e1143f1b3ced64badc004a768  shared/mo_kind.f90
+756a85ef10ec3d91e3adde91eb278dc6732eec9d3bdcc44df3aa293bce74eee6  shared/mo_impl_constants_grf.f90
+a0f9a86c1c562f46b0383f6ecef38c86e0c54e600847e3c662d7f6b3de73a9c1  shared/mo_impl_constants.f90
+c7f8ab4bf3e90d2800264ade0ac88a3d55c3c95f65285cbeea1c387caf278b1b  patched:mo_bc_aeropt_kinne.f90
+595c2596a3a5f24fd17d72ce35444c91036278267f6da3f6efc8adccec78c54c  stubs.f90
+d1b23d81c88837db297d0ab23b0616a7a88a9e9eafebbb68863a044497bc313b  oracle_wrapper.f90
+b266091f57597e56e9e02b96771ff1ff8003dd00581b1988c8a976557a33981d  fixtures.py
+5d886b9205ef9a919798c0b27a0dd20b73aa6a8416157bd035f1ca3f168af639  run_oracle.py
+lib_oracle 64bf1f476c27dab7fb9204dc163017e6bcaad64a3adebad9647151833bf280e3
+lib_r8 64bf1f476c27dab7fb9204dc163017e6bcaad64a3adebad9647151833bf280e3
+lib_cov 66bd9c05b0e241955d608246801594979de9b1beeb35454517aeef06459ecf03
+lib_chk 8183dfe76ef83bae126bf4276c524a06cc841a68c9421e05300e2d213aa0ef58
+51a5961491dcf146f65c73a676004a27a1290c233b5c52e068e6fafda9ac0599  ./bands53.npz
+4ad8c3fe1e54b8a3403915a22ffb2178656e9cab6627ee3b653391ce20b8ea95  ./blocks.npz
+55dc9947c0b6a9bc72ddb1f41fdf9298f63ee5cd711b419817f3eef9b1ddad26  ./clim.npz
+03352ef7b0e9b3de270be343cdd1c30a8c23df35882afe125cd226da3920de9f  ./coupler.npz
+836a7d52bc8b2f1a5b17dc72705676bbfb357431e563eab83ffc27caf8c648b0  ./nan_piz0.npz
+8ff692056722436e636c1e00f486e68865a0c24017305a17d0a7012fd3901bbd  ./ramps.npz
+e15d5cbf8f591330d6eb2c329b3a663cfc16eaf928edf6c8e58ac8eb510aa24e  ./short.npz
+e6ccef2b361628dd10e610f66d3d5a24c5cf21d650c125d28945403c0eece81f  ./subrange.npz
+74db2f9078ce430733d8afb91c5df59ea8a20cce47b2ba51efb24482d4a2dc33  ./tiw_360.npz
+9a2003fcbbee8edb2bc7cb3fc3c1292a8a840f72dd6931c5d08bda422d479309  ./tiw_365.npz
+77da4820fc4a011794a41d336f83f1d3f2d4e736921aa62190cac309fcfdabf2  ./tiw_gregorian.npz
+014111abaad1ffb595a001806a2d6b3288aea1f91dfff9789c2fb66f2d349047  ./transient.npz
