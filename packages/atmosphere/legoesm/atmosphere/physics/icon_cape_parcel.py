@@ -485,17 +485,17 @@ def _ascent(te, qve, prs, hhl, kstart, qvp_start, te_start, kmoist, config, acti
         def work(excess):
             return excess / tv_env * _GRAV * dz
 
-        # LFC: buoyancy turns positive.  With CAPE below it, only if _CC_COMP times the CIN in between exceeds that CAPE
-        # (a capping inversion); then everything restarts here and the search ends
+        # LFC: the first level with positive buoyancy.  Where buoyancy turns positive again above it, everything restarts once if
+        # _CC_COMP times the CIN in between exceeds the CAPE so far (a capping inversion).  ICON asks "c.buo <= 0" and "no CAPE
+        # so far" for the first level too, which is the same; the gate ``free`` cannot miss a level when buo is 0 up to round-off,
+        # as at every start level, and the compiler evaluates it twice
         if warm_width > 0:
             buo = jnp.where(jnp.isnan(buo), 0.0, buo)        # fails every test in ICON
         inversion = sw.cgt(_CC_COMP * jnp.abs(c.cin_help) > c.cape, _CC_COMP * jnp.abs(c.cin_help), c.cape)
         positive = and_(here, sw.gt("temperature_width_K", buo > 0.0, buo, 1.0))
-        crossing = and_(positive, sw.le("temperature_width_K", c.buo <= 0.0, c.buo, 1.0), not_(c.second_lfc))
-        if warm_width == 0:
-            first, restart = and_(crossing, ~(c.cape > 0.0)), and_(crossing, c.cape > 0.0, inversion)
-        else:                                                # what a partly buoyant level below left over is found here
-            first, restart = and_(positive, not_(c.free)), and_(crossing, c.free, inversion)
+        crossing = and_(positive, sw.le("temperature_width_K", c.buo <= 0.0, c.buo, 1.0))
+        restart = and_(crossing, c.free, not_(c.second_lfc), inversion)
+        first = and_(positive, not_(c.free))
         free = _plus(c.free, first)
         found = _share(_plus(first, restart), free)          # weight of an LFC here among all found so far
         lfc = jnp.where(nonzero(found), k, c.lfc)

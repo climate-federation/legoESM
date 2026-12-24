@@ -20,6 +20,9 @@ from legoesm.atmosphere.physics import icon_cape_parcel as cp
 
 DEFAULT = {k: getattr(cp.IconCapeParcelConfig(), k) for k in cp.CAPE_PARCEL_WIDTH_FIELDS}
 ARMS = {**{k: {k: v} for k, v in DEFAULT.items()}, "all": DEFAULT}
+# control, not in the table: bands a million times narrower, and ICON's stop of the iteration.  What still differs from the hard
+# form is an error of the smooth one or a choice that ICON leaves to round-off
+NARROW = {"narrow": {k: 1e-6 * v for k, v in DEFAULT.items() if k != "newton_rel_width"}}
 LABELS = ("asc_klcl", "asc_klfc")                       # level numbers: no derivative, no gap; their heights are compared
 MISSING = (cp.ICON_MISSING, cp.ICON_MISSING_SNOWLMT)
 
@@ -57,7 +60,7 @@ def gaps(directory, arms):
         hard = outputs(fx, {})
         labels[name] = fx.get("label", np.arange(len(next(iter(hard.values())))))
         for arm in arms:
-            soft = outputs(fx, ARMS[arm])
+            soft = outputs(fx, {**ARMS, **NARROW}[arm])
             both = {k: by_column(soft[k], hard[k]) for k in hard}
             table["gap"][arm][name] = {k: v[0] for k, v in both.items() if v[0]}
             table["flag"][arm][name] = {k: v[1] for k, v in both.items() if v[1]}
@@ -68,7 +71,7 @@ def gaps(directory, arms):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("banked")
-    ap.add_argument("--arms", nargs="+", choices=ARMS, default=list(ARMS))
+    ap.add_argument("--arms", nargs="+", choices=[*ARMS, *NARROW], default=list(ARMS))
     ap.add_argument("--write")
     a = ap.parse_args()
     assert jax.config.jax_enable_x64, "run with JAX_ENABLE_X64=1"
@@ -80,7 +83,7 @@ def main():
                 print(f"{arm} {name} {k}: {len(g)} columns, max {g[i]:.3e} in {labels[name][int(i)]}")
             for k, cols in table["flag"][arm][name].items():
                 print(f"{arm} {name} {k}: missing in one form only in {[str(labels[name][i]) for i in cols]}")
-        if arm != "all":                                # the switch table of RULES.md
+        if arm in DEFAULT:                                # the switch table of RULES.md
             for i, label in enumerate(labels["smooth_bands"]):
                 g = {k: v[str(i)] for k, v in cases["smooth_bands"].items() if str(i) in v}
                 g.update({k: "flag" for k, v in table["flag"][arm]["smooth_bands"].items() if i in v})
