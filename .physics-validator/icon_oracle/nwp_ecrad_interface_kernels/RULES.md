@@ -423,11 +423,20 @@ GLM `glm_C1_answers.txt`.
 | D18 gap table: a) per width, all-default and per site, b) all-default only | a | a | a | a |
 | D19 parameter spec: a) all excluded with reasons, b) two tier-2 parameters | a | a | a | a |
 
-How two items were carried out. Q17: the per-kernel source edits are applied to the source text in memory
-(`compare_port.py --all-mutants`), not in a separate worktree, so they stay in the test suite and no file is touched. D13: for
-ice ICON returns the minimum radius for negative water (its `MAX` drops the NaN), so there the mask is x <= 0, which keeps the
-value unchanged as voted; for liquid it is x = 0 (negative water gives NaN in ICON and here). Droplet number 0 with liquid
-water present gives 32 um as in ICON, with and without smoothing.
+Vote C2 (details met while writing the smooth default). Questions: `vote_C2_questions.md`; codex `vote_C2_codex.out` (job
+11932908), GLM: in the shared queue since 2026-12-24
+(`icon_port_jobs/glm/q/nwp_ecrad_interface_kernels_voteC2_1`), not yet answered; author and codex agree on every item, so the
+majority stands whatever GLM answers.
+
+| item | Claude | GLM | codex | result |
+|---|---|---|---|---|
+| E1 droplet number 0 with cloud water (radius argument +Inf): a) capped at twice the clamp before smoothing, so 32 um as ICON, b) NaN | a | pending | a | a |
+| E2 negative cloud ice: a) the derivative mask is x <= 0, value 4 um as ICON, b) NaN | a | pending | a | a |
+| E3 the one-operation mutants: a) in memory inside `compare_port.py`, part of the test suite, b) in a throwaway worktree (as Q17 said) | a | pending | a | a |
+| E4 gap per site: a) relative to ICON's value cell by cell, b) relative to the array maximum | a | pending | a | a |
+
+Taken from ICON or the repo, not voted: `icpl_reff` other than 0, 1, 2 raises (ICON's namelist check, `mo_nwp_phy_nml.f90:486`);
+band weights are (0-based indices, weights) pairs as in `ifs_interface.py`.
 
 Dictated, not voted: gfortran 10.2 and the flags (PORT_BRIEF section 3); `rp` = double (ICON's default
 configure); ecRad never built (coordinator note).
@@ -474,7 +483,7 @@ agy: not available on 2026-12-24.
 
 ## Choices made in stages B and C
 
-Every choice is in the vote tables B1 and C1 (VOTED, three votes shown) or in the paragraph after them. UNASKED: none.
+Every choice is in the vote tables B1, C1 and C2 (VOTED) or in the paragraph after them. UNASKED: none.
 
 ## Choices made in stage A
 
@@ -547,9 +556,15 @@ directory, and fails if the committed `banked/` files are not reproduced):
 pull request. What a reviewer should look at first: the switch table above, `_cap` / `_clamp` / `_root` in the module, and the
 excused cells of `compare_port.py` (0 occur).
 
-**Open votes**: none.
+**Missing: two GLM answers**, both waiting in the shared queue `/burg-archive/glab/users/pg2328/icon_port_jobs/glm/q/` (do not submit
+them again): `nwp_ecrad_interface_kernels_reviewBC_1` (review of the hard port and the smooth default, the module text of
+835f259713; its text is the current one) and `nwp_ecrad_interface_kernels_voteC2_1` (vote C2). Stage D: read the `.answer`
+files, copy them to the log directory, check each finding by measurement, fill in the GLM row of the review table and the GLM
+column of vote C2. Until then the hard port has a codex review only, and codex has not seen its own findings fixed.
+
+**Open votes**: only the GLM column of C2 (already decided 2 of 3).
 
 **OPEN FOR COORDINATOR**: the six items of the section above (ecRad-side pieces and ICON's missing ecRad
 fork; synthetic band weights; Tegen tables as inputs; `fact_reffc` from the caller; the unported debug
-clamp of `prep_aerosol_td`; no consumer until `radheat` is ported), plus the state of the review: codex
+clamp of `prep_aerosol_td`; no consumer until `radheat` is ported), plus the state of the stage A harness review: codex
 not converged within six rounds (last fix unreviewed), GLM partial (rate limit); see the review record.
