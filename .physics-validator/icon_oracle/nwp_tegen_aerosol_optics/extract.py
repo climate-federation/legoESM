@@ -19,7 +19,7 @@ MODULES = {
     "tegen_aerosol_util_x": (
         "atm_phy_schemes/mo_aerosol_util.f90",
         "c308012a4fb44b9a681078b86e0c950d019fda044efc6c86d3113d483568c5fe",
-        (40, 88, "tegen_scal_factors  !< Used scaling factors"),
+        (40, 88, "& tegen_scal_factors !< Used scaling factors"),
         ("init_aerosol_props_tegen_rrtm", "init_aerosol_props_tegen_ecrad", "init_tegen_scal_factors",
          "finalize_tegen_scal_factors", "get_nbands_lw_aerosol", "get_nbands_sw_aerosol", "tune_dust"),
         """\
