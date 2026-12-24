@@ -137,15 +137,19 @@ entries (5e-16) are the round-off between ICON's two formulas there.
 
 Tests per switch: hard limit bitwise (`test_hard_limit_is_bitwise_icon`), recorded gap
 (`test_default_gap_per_column_is_the_recorded_one`), `check_grads` inside each band with a non-zero
-derivative that differs from the hard one (`test_gradient_through_each_switch`).
+derivative that differs from the hard one (`test_gradient_through_each_switch`). In addition
+`test_default_is_c1_across_both_bands` samples each band and its edges at 4001 points: the slope changes between two
+points by at most 0.14 % (800 hPa) and 0.08 % (100 hPa) of its maximum; it is 98 % and 26 % for the hard form, 50 % and 44 %
+for piecewise-linear versions of the two smooth forms (job 11933449), and the test's limit is 2 %.
 
 ## Known differences
 
 - Smooth default against ICON: the table above; also in the module docstring.
 - Non-finite pressure at the smooth default (job 11932966): NaN and +inf give `cn2`, as in ICON (a NaN pressure is therefore
   not visible in the output, in ICON as here); -inf gives NaN, where ICON gives `1e6 (cn1 + (cn2 - cn1) e)`.
-- float32 (same job, 3 Pa grid 0 to 110000 Pa, land and sea, ICON's numbers and those of `dn_edges`): value within
-  2.9e-6 relative of float64, derivatives finite, non-negative and within 0.05 of float64 (largest 9.4e3 m-3 Pa-1).
+- float32, 3 Pa grid 0 to 110000 Pa, land and sea: |float32 - float64| / |float64| per cell at most 2.9e-7 with ICON's
+  numbers and 9.2e-6 with those of `dn_edges` (there the 1.4e-19 m-3 output at 10011 Pa) (job 11933449); derivatives finite,
+  non-negative and within 0.05 m-3 Pa-1 of float64, the largest being 9.4e3 m-3 Pa-1 (job 11932966).
 - `get_cvair` is not ported. `icon_nh_column.cv_moist * mair` against ICON's banked `cvair` (job
   11932332): relative difference at most 8.04e-4 in the moist-air columns (qv up to 2.5e-2), 1.4e-5 in
   dry air, 1.7e-2 in the deliberately unphysical columns (pure vapour, species summing to 1 or more).
@@ -335,6 +339,13 @@ Vote 8 of 2026-12-24, details settled in stage D (`vote8_items.txt`; codex job 1
 | P3 | x64 in the test file: A set by a per-test fixture / B at import, as four sibling oracle tests do | A | A | A | A |
 | P4 | non-finite pressure at the smooth default: A say what it gives, no guard / B guard it (which value?) | A | A | A | A |
 
+Vote 9 of 2026-12-24 (`vote9_items.txt`; codex job 11933458; GLM through the shared queue):
+
+| id | question | author | GLM | codex | result |
+|---|---|---|---|---|---|
+| Q1 | the no-kink test: A 4001 points over 78000-80500 and 9890-10110 Pa, limits 2 % of the largest slope and 1.1 x slope x step / B other | A | A | A | A |
+| Q2 | default argument: A the signature's default equals the config's defaults, instead of the call of P1 / B two calls | A | A | A | A |
+
 ## Review record (stage A)
 
 A finding is treated as a hypothesis and checked before any edit.
@@ -354,7 +365,7 @@ A finding is treated as a hypothesis and checked before any edit.
 | reviewer, commit | findings | outcome |
 |---|---|---|
 | codex, b214d695d5 (job 11932243, `review5_codex_answer.txt`): FIX | (b1) `_positive` read `uint8(255)` as negative; (b2) an int32 pressure truncated the droplet numbers; (b3) two statements in this file contradicted the logs (negative outputs of `dn_nonfinite`; which fixtures see `<=`); (b4) the gap script would drop a column with a NaN hard output; (b5) this file claimed the test asserts the cell counts; the eager/jit test's absolute tolerance hid the 9.6e-20 output; (b6) three rounded numbers | b1, b2 confirmed: new test red on the old code (job 11932316, 3 failed: 2.2e8 and 6e7 instead of 2.2025e8, and a TypeError for boolean masks), green after inputs are promoted to floating point (job 11932331). b3-b6 confirmed by reading the logs, text and scripts corrected; the new gap table equals the stored one byte for byte (job 11932333, `SAME_AS_STORED`) |
-| GLM, fa1efe9a7c | NOT OBTAINED: direct calls were refused (HTTP 429); the request is in the shared queue as `glm/q/aes_phy_diag_helpers_review5_1.prompt` (copy: `review5_glm_prompt.txt`) | owed; stage D reads the `.answer` file |
+| GLM, fa1efe9a7c (shared queue, answered during stage D, `review5_glm_answer.txt`): FIX | three RISK and five NIT findings; the comparison with the logs found clean | see round 1 of the stage D record |
 
 ## Review record (stage D)
 
@@ -368,19 +379,21 @@ comparison with the counts of "Rules"; job 11932953 `SAME_AS_STORED`; job 119329
 |---|---|---|---|
 | 0 | stage D author's own reading, deedceaee0 | the texts did not say what a non-finite pressure or float32 input gives at the default; "at 800 hPa and below" can be read as height | measured (job 11932966), see "Known differences"; texts give the pressure range (6cc1a3c1f8) |
 | 1 | codex, 6cc1a3c1f8 (job 11933006, `review6_codex_answer.txt`): FIX; hard form, smooth form and the unchanged existing code found clean | (d1) no test calls the kernel WITHOUT a config inside a band, so a default argument set to the hard form would pass; (d2) the finite-gradient test is float64 only; (d3) importing the test file switches x64 on for every file collected later; (d4) "zero outside 784.2-800 hPa" cuts off 0.4 Pa of the band; (d5) HANDOFF said the later commits touch only this file | d1-d5 confirmed. d1, d2: tests added (a4c68af48a), shown red by the mutants below; d3: the flag is set per test, `x64 before import False after import False` (job 11933057); d4, d5: texts corrected |
+| 1 | GLM, on fa1efe9a7c, whose code is the same as 6cc1a3c1f8's (`review5_glm_answer.txt`): FIX | (g1) a jump of value or slope at the edge of a band passes every test; (g2) the gap test may overwrite the stored table and then pass; (g3) a hard switch left somewhere inside a band would go unnoticed; (g4) "1e-27 of cn2" and "1.1 %" are rounded wrongly; (g5) at 9990 Pa "differs from the hard gradient" cannot fail, the hard one is 0; (g6) `test_every_switch_has_a_recorded_gap` reads only the stored table; (g7) `HARD` unused; (g8) the gap script prints the double below 80000 Pa as 80000.000 | g1, g3 confirmed: `test_default_is_c1_across_both_bands` added (fe34bfd470, df4f59c26c). GLM's edges of the lower band (9802 and 10202 Pa) are wrong: `max_rel`'s band is `width * (p + 10000) / 2`, 9900.5 to 10100.5 Pa. g2 refuted: `tests/atmosphere/conftest.py` `_IconGaps._measure` appends a file in pytest's temporary directory to the arguments. g4 confirmed (4e-28, 1.06 %), and 38 % is now 37.5 %. g5 true but harmless: a hard port fails the line before it (non-zero gradient; mutant "MIN left hard at the default"). g6 true, stated below. g7, g8 fixed |
+| 2 | codex, eee85f7296 (job 11933409, `review7_codex_answer.txt`): FIX; the mutants, vote results and totals agree with the logs | (d6) a default argument with only the limiter width at 0 would pass; (d7) the float32 error was divided by at least 1 m-3, which hides the 1e-19 outputs; (d8) the float32 case of the finite-gradient test did not use float32 neighbours; (d9) HANDOFF spoke of verdicts that did not exist yet | all confirmed. d6: the signature's default is compared with the config's defaults (vote Q2); d7: measured again per cell, 9.2e-6 instead of 2.9e-6; d8: neighbours and smallest normal number of the tested type; d9: reworded |
 
 Each test can fail. One source change of the port at a time, in a throwaway tree, and the tests that then fail
-(job 11933158 on a4c68af48a; the control without a change: `27 passed`):
+(job 11933450 on df4f59c26c; the control without a change: `31 passed`):
 
-| change of the port | failing tests (of 27) | which |
+| change of the port | failing tests (of 31) | which |
 |---|---|---|
-| default comparison width 0 | 9 | gap, defaults, gradient |
-| default limiter width 0 | 7 | gap, defaults, finite gradient, gradient |
-| IF left hard at the default | 10 | gap, defaults, gradient, oracle mutants |
-| MIN left hard at the default | 4 | gap, gradient |
+| default comparison width 0 | 11 | gap, no kink, defaults, gradient |
+| default limiter width 0 | 9 | gap, no kink, defaults, finite gradient, gradient |
+| IF left hard at the default | 11 | gap, no kink, gradient, oracle mutants |
+| MIN left hard at the default | 6 | gap, no kink, gradient |
 | comparison width used at half | 6 | gap, gradient |
-| blend centred above 800 hPa | 10 | gap, between, defaults, gradient |
-| derivative through the blend stopped | 2 | gradient |
+| blend centred above 800 hPa | 9 | gap, between, gradient |
+| derivative through the blend stopped | 4 | no kink, gradient |
 | ratio without cap at the default | 4 | gap, finite gradient |
 | cn2sea default 85 | 4 | between, defaults, profile |
 | glacier test dropped | 8 | gap, hard limit, oracle mutants, profile |
@@ -389,15 +402,19 @@ Each test can fail. One source change of the port at a time, in a throwaway tree
 | width check dropped | 1 | defaults |
 | jit differs from eager by 1e-6 | 11 | gap, jit, gradient, hard limit, oracle mutants |
 | default argument = hard form | 1 | defaults |
+| default argument: limiter width 0 | 1 | defaults |
+| linear ramp at 800 hPa (kinks) | 12 | gap, no kink, gradient, hard limit, oracle mutants |
+| piecewise linear maximum at 100 hPa (kinks) | 4 | gap, no kink |
 | float32 only: relative MIN of the ratio | 1 | finite gradient |
 | 1e6 dropped in the lower branch | 14 | gap, between, hard limit, integer, oracle mutants, profile |
 
 Short names: gap = `test_default_gap_per_column_is_the_recorded_one`; defaults =
-`test_defaults_are_icon_s_and_unknown_width_raises`; gradient = `test_gradient_through_each_switch`; finite gradient =
-`test_gradient_is_finite_at_every_pressure`; oracle mutants = `test_one_site_mutants_are_noticed`; hard limit =
-`test_hard_limit_is_bitwise_icon`; between = `test_default_stays_between_cn1_and_cn2`; profile =
-`test_profile_and_masks`; integer = `test_integer_and_boolean_inputs_are_promoted`; IEEE mask =
-`test_positive_is_ieee_for_every_class_of_number`; jit = `test_eager_vs_jit_parity_at_the_default`.
+`test_defaults_are_icon_s_and_unknown_width_raises`; gradient = `test_gradient_through_each_switch`; no kink =
+`test_default_is_c1_across_both_bands`; finite gradient = `test_gradient_is_finite_at_every_pressure`; oracle mutants
+= `test_one_site_mutants_are_noticed`; hard limit = `test_hard_limit_is_bitwise_icon`; between =
+`test_default_stays_between_cn1_and_cn2`; profile = `test_profile_and_masks`; integer =
+`test_integer_and_boolean_inputs_are_promoted`; IEEE mask = `test_positive_is_ieee_for_every_class_of_number`; jit =
+`test_eager_vs_jit_parity_at_the_default`.
 `test_every_switch_has_a_recorded_gap` checks the stored table, not the port, so no change of the port can fail it.
 
 ## OPEN FOR COORDINATOR
@@ -418,22 +435,21 @@ Short names: gap = `test_default_gap_per_column_is_the_recorded_one`; defaults =
 
 ## HANDOFF
 
-State: stages A to D done; the pull request is open; stage E (independent audit) is next. The reviewers' final verdicts, with the
-commit they refer to, are in `icon_port_jobs/scope2/aes_phy_diag_helpers/verdicts.txt` and in the pull request: a commit
-that recorded them here would change the reviewed head.
+State: stages A to C done; stage D (review by codex and GLM) runs until both say SHIP on one commit. That commit and the two
+answers are named in `icon_port_jobs/scope2/aes_phy_diag_helpers/verdicts.txt`, written after this file, and in the pull
+request; when that file exists, stage D is finished and stage E (independent audit) is next.
 
 - Branch `feat/icon2-aes_phy_diag_helpers`, pushed. Trees: edit
   `/burg-archive/glab/users/pg2328/_icon2_aes_phy_diag_helpers_edit`, job
-  `/burg-archive/glab/users/pg2328/_icon2_aes_phy_diag_helpers_job` (detached at the commit last tested), oracle build output
-  `/burg-archive/glab/users/pg2328/_icon2_build/aes_phy_diag_helpers/out/<job>/`; logs, prompts, answers and `jobids.txt` in
-  `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/aes_phy_diag_helpers/`. The mutant tree is removed.
-- Proof, on the last commit that changes code or tests (a4c68af48a):
-  - tests: job 11933162, `126 passed` (the scheme's 27 and `test_param_specs.py`); the 27 also started with
-    `JAX_ENABLE_X64=0`: job 11933057, `27 passed`;
-  - hard port: job 11933163, `RESULT port-vs-oracle (hard): 4 fixtures, ALL BITWISE`, the seven mutants each noticed;
-  - gap table: job 11933164, `SAME_AS_STORED`;
-  - oracle rebuilt: job 11933168, `banked: RESULT compare 6 cases BITWISE`, `ORACLE_JOB_DONE`;
-  - rule checks: job 11933165 `15375 passed, 4 skipped`; job 11933166 `1 failed, 142 passed`; job 11933167
+  `/burg-archive/glab/users/pg2328/_icon2_aes_phy_diag_helpers_job` (detached at a pushed commit of the branch), oracle build
+  output `/burg-archive/glab/users/pg2328/_icon2_build/aes_phy_diag_helpers/out/<job>/`; logs, prompts, answers and
+  `jobids.txt` in `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/aes_phy_diag_helpers/`. The mutant tree is removed.
+- Proof, on the last commit that changes code, tests or scripts (df4f59c26c; later commits touch only this file):
+  - tests: job 11933451, `130 passed` (the scheme's 31 and `test_param_specs.py`);
+  - hard port: job 11933452, `RESULT port-vs-oracle (hard): 4 fixtures, ALL BITWISE`, the seven mutants each noticed;
+  - gap table: job 11933453, `SAME_AS_STORED`;
+  - oracle rebuilt: job 11933457, `banked: RESULT compare 6 cases BITWISE`, `ORACLE_JOB_DONE`;
+  - rule checks: job 11933454 `15375 passed, 4 skipped`; job 11933455 `1 failed, 142 passed`; job 11933456
     `3 failed, 45 passed` (parameter reachability all passed).
 - Failing on the branch base 5aee8e3658 too (job 11932207, `4 failed, 37 passed`, the same names):
   `test_no_canonical_formula_reimpl[exner_potential_temperature]` and, in `tests/unit/test_param_collector.py`,
