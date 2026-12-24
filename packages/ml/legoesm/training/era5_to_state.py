@@ -2058,7 +2058,7 @@ def pressure_level_inventory(plev, q, p_s, area, *, p_top=0.0):
     held beyond their range; boundary q uses the ingestion's log-p sampler.
     Integrates trapezoids via column_mass_integral, excluding underground
     levels. This is a pressure-level reconstruction, not ERA5 model-level
-    truth; no condensate is supplied by ERA5Slice.
+    truth; only the supplied vapour field is integrated here.
     """
     from legoesm.diagnostics.column_integrals import column_mass_integral
     from legoesm.diagnostics.water_budget import area_integral

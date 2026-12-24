@@ -179,9 +179,9 @@ def _step(x, width, strict=False):
 def _min_nonneg(a, b, width):
     """min(a, b) of NON-NEGATIVE arguments, band relative to ``a + b``.
 
-    C1 for ``a + b > 0`` at positive width; NOT differentiable at the origin,
-    where the computational derivative is zero. Along the positive axes the
-    value is zero, but along ``a = b = t > 0`` it is ``t * (1 - width/4)``.
+    At positive width, C1 for ``a + b > 0`` but NOT differentiable at the
+    origin, where the computational derivative is zero. Along the positive
+    axes the value is zero, but along ``a = b = t > 0`` it is ``t * (1 - width/4)``.
     Roundoff near that origin can therefore change the propagated derivative
     on a constant tracer between compilations (issue 2982).
 
