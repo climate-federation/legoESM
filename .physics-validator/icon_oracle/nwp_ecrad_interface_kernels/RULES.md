@@ -136,7 +136,7 @@ other (same jobs, `RESULT mutants: ALL CAUGHT`).
 | E1 | `x**(1.0_wp / 3.0_wp)` (:1243), `ziwc**0.216_wp` (:1212) | `_pow` hook (`jnp.power`; glibc `pow` in the comparison), exponent `1.0 / 3.0` | without the hook XLA's `pow` differs from glibc in the last bits | `pow`: `exp(y log x)` |
 | E2 | `fact_reffc = (3.0e-9_wp / (4.0_wp * pi * rhoh2o))**(1.0_wp / 3.0_wp)` (`mo_nwp_ecrad_interface.f90:202`) | argument of `ecrad_set_clouds`, default `ICON_FACT_REFFC`, the same expression in Python floats: equal to gfortran's folded value, `0x1.0431a07375752p-14` | none | test against the banked value |
 | E3 | `(1._wp - zcloud(jc))**2` (:1111) | `clear * clear` | none | - |
-| E4 | `NINT(lon * 108000000._wp + (lat * rad2deg * 100._wp))` (:1187) | `icon_turb_transfer.nint(...)` cast to int32; `rad2deg = 180 / pi` | in single precision the sum (up to 3.4e8) is rounded to multiples of 32, i.e. 0.32 degrees of latitude | `nint`: `jnp.round` |
+| E4 | `NINT(lon * 108000000._wp + (lat * rad2deg * 100._wp))` (:1187) | `icon_turb_transfer.nint(...)` cast to int32; `rad2deg = 180 / pi` | in single precision the sum (up to 3.4e8 near lon = +-pi) is rounded to multiples of up to 32, i.e. 0.32 degrees of latitude | `nint`: `jnp.round` |
 | E5 | 24 `MIN` / `MAX` sites | `fmin_gf10(a, b)` = `a < b ? a : b`, `fmax_gf10` likewise, with the operand order of each site read from the disassembly of the oracle object (`port/minmax_sites.py`, job 11922877), table below | matters only for a NaN operand or signed zeros; observed by a fixture at `reff_droplet` only (UNCOVERED list) | - |
 | E6 | `TANH`, `LOG`, `EXP`, `COS` | hooks `_tanh`, `_log`, `_exp`, `_cos` | as E1 | - |
 | E7 | `liwcfac = 1000.0_wp / clc * pres / temp / rd` (:498, :528) | the same order; `rd` from the traced constants, `clc` replaced by 1 where ICON does not divide | a literal divisor would be folded to a reciprocal by XLA | `clouds`: `1000 * pres / clc` |
@@ -494,8 +494,9 @@ columns, droplet-number overflow): confirmed, SHIP. NOT reviewed by GLM in stage
 
 ### Final review (stage D)
 
-Both reviewers see the same commit in every round; prompts and answers are `review_D<n>_*` in the log folder. The verdicts of
-the last round are in `verdicts.txt` there and in the pull request.
+Prompts and answers are `review_D<n>_*` in the log folder. GLM's answer to the request of round 1 arrived in round 5 (shared queue;
+the request was kept at the newest commit), so rounds 1 to 4 are codex only. After the six rounds the brief allows there is no
+commit on which both said SHIP: GLM did on ff92c9c646, codex never did. The fixes of round 6 have not been reviewed.
 
 | round | commit | reviewer | verdict | findings and what was done |
 |---|---|---|---|---|
@@ -507,6 +508,8 @@ the last round are in `verdicts.txt` there and in the pull request.
 | 5 | ff92c9c646 | GLM, `review_D1_glm_answer.txt` (request `review_D1_glm.txt`) | SHIP | "No BUG found in the visible kernels. ... No switch site is missing its gap or gradient test". (1) the test of the bounds did not look at the cloud fraction outside `ecrad_check_input`: added; (2) no direct assertion that the hard form keeps 0 / 0 = NaN: added; (3) "reverse mode stays finite" now says: wherever the radius is |
 | 5 | ff92c9c646 | codex, job 11935166, `review_D5_codex.out` | FIX | "Round 4 findings are resolved. ... The recorded switch gaps, census and coverage counts agree with their sources." Three input types no caller uses, each fixed with a test: (1) integer pressures overflow in the half-level temperature: promoted as in vote D4; (2) single-precision `cosmu0` with double-precision clouds stops the level scan with a type error: the start value has the type of the overlap factors; (3) the seed followed the integer type of the date (int8 wraps, int64 widens the result): converted to int32 where ICON writes `INT(...)`; (4) the gradient test "all flux outputs" left out the optional 3-D fluxes: case `reff_coupled` added |
 | 5 | harness, unchanged since ef68639e82 | GLM, `review_D1h_glm_answer.txt` (job file, `extract.py`, `run_oracle.py`, `bands_*` fixtures) | SHIP | "Banked gate (last fix): sound, no false pass. ... bands_* columns: none misses its switch." Remarks without a change: a duplicated case name would lose a case unseen: not the case (`RESULT fixtures 23 cases written`, `in 23 files`, job 11933435; `compare_port.py` requires exactly the names of `fixtures.py`); a commit that banks only a manifest would fail the job: safe side; `pres_ifc` of the `pres_frac` column is older than its pressure: no kernel of that case reads it |
+| 6 | 475dc6aa5e | codex, job 11935546, `review_D6_codex.out` | FIX | "The round-5 examples are addressed. Defaults are unchanged. ... I found no additional ineffective test." Mixed precision only: (1) EPSILON of the diffuse fractions followed the type of the broadband flux, not of the band sums (float32 `sw_dn`, float64 bands, total 1e-8: fraction 0.958 instead of 0.5): fixed, test; (2) double-precision `cosmu0` with single-precision clouds: the level scan starts in the common type of both; (3) wording of the seed resolution: corrected |
+| 6 | 475dc6aa5e | GLM, `review_D6_glm_answer.txt` | FIX | one finding: "`jnp.result_type(x, float)` is strong float64", so single-precision state would come out double from `ecrad_set_thermodynamics`: REFUTED, JAX treats the class `float` as a weak type (`jax/_src/dtypes.py`, `_weak_types = [int, float, complex]`), and the test asserts float32 in, float32 out |
 
 ## Choices made in stages B, C and D
 
@@ -540,8 +543,8 @@ UNASKED: none.
 
 ## HANDOFF
 
-**Branch** `feat/icon2-nwp_ecrad_interface_kernels` (off `origin/main` 5aee8e3658). Stages A to D are complete when the pull request
-is open; the final commit, its verdicts and the last job ids are in `verdicts.txt` in the log folder and in the pull request.
+**Branch** `feat/icon2-nwp_ecrad_interface_kernels` (off `origin/main` 5aee8e3658). Stages A, B and C are complete. Stage D is NOT: the
+review did not converge within six rounds (see "Final review (stage D)"), and no pull request is open.
 
 **Evidence** (logs in `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/nwp_ecrad_interface_kernels/`)
 
@@ -576,7 +579,9 @@ directory, and fails if the committed `banked/` files are not reproduced):
 **How to read a fixture**: `np.load("banked/<case>.npz")`; `set_kernels` lists the kernels of the case, `in_*` their inputs,
 `set_*` every setting, `out_<kernel>_<name>` the outputs. `compare_port.py` holds the mapping to the port's arguments.
 
-**Next**: independent audit (stage E), then the coordinator merges.
+**Next**: the coordinator decides on one more review round by codex and GLM on the head (diff since 475dc6aa5e: three small fixes
+for mixed precision). If both say SHIP: write `verdicts.txt`, fill the `@...@` fields of `pr_body.md` (both in the log folder) and open
+the pull request; then the independent audit (stage E).
 
 **Open votes**: none.
 

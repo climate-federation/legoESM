@@ -284,7 +284,8 @@ def create_rdm_seed_in_time(day, hour, minute):
 
 def create_rdm_seed(lon, lat, seed_in_time):
     """McICA seed (int32) of a column at ``lon``, ``lat`` [rad]; ICON (IFS algorithm): distinct for roughly every
-    1-km square and every minute.  Single-precision angles keep the latitude part only to about 0.3 degrees."""
+    1-km square and every minute.  Single-precision angles keep the latitude part only to 0.32
+    degrees near lon = +-pi."""
     in_space = nint(lon * _SEED_LON_FACTOR + (lat * _RAD2DEG * _SEED_LAT_FACTOR)).astype(jnp.int32)
     return jnp.asarray(seed_in_time, jnp.int32) + in_space
 
@@ -513,11 +514,11 @@ def ecrad_store_fluxes(cfg: IconEcradInterfaceConfig, flux, *, cosmu0, cosmu0mas
                      swflx_up_clr=(sw_up_clear, zsct), swflx_dn_clr=(sw_dn_clear, zsct))
     for k, (f, scale) in fluxes_3d.items():
         out[k] = None if not cfg.l_3d_rad_fluxes else f if scale is None else f * scale
-    eps = jnp.finfo(sw_dn.dtype).eps
     for k, w in (("nir", nir_weights), ("vis", vis_weights), ("par", par_weights)):
         total = transmissivity_in_band(w, flux["sw_dn_surf_band"], cosmu0, cosmu0mask)
         direct = transmissivity_in_band(w, flux["sw_dn_direct_surf_band"], cosmu0, cosmu0mask)
         out[f"trsol_{k}_sfc"] = total
+        eps = jnp.finfo(total.dtype).eps
         ratio = direct / _limit(sw, fmax_gf10(total, eps), max_rel, total, eps)
         out[f"fr_{k}_sfc_diff"] = sw.pos(1.0 - fmin_gf10(1.0, ratio), 1.0 - ratio, 1.0)
     return out
@@ -546,7 +547,7 @@ def add_3d_diffuse_rad(cfg: IconEcradInterfaceConfig, consts, *, sw_dn, clc, pre
         ccran = c + zcloud - c * zcloud
         return if_(low_k, a * ccmax + (1.0 - a) * ccran, zcloud), None
 
-    zcloud, _ = jax.lax.scan(level, jnp.zeros(cosmu0.shape, alpha.dtype), (low.T, clc_k.T, alpha.T))
+    zcloud, _ = jax.lax.scan(level, jnp.zeros(cosmu0.shape, jnp.result_type(cosmu0, alpha)), (low.T, clc_k.T, alpha.T))
 
     lit = cosmu0 > _DIFF3D_COSMU0_MIN
     mu = jnp.where(lit, cosmu0, 1.0)

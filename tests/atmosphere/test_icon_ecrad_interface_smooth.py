@@ -276,6 +276,15 @@ def test_integer_and_mixed_input_types():
         seed = iei.create_rdm_seed(0.0, 0.0, iei.create_rdm_seed_in_time(t(31), t(23), t(59)))
         assert seed.dtype == jnp.int32 and int(seed) == 23 * 60 + 59 + 31
         assert iei.create_rdm_seed(0.0, 0.0, t(5)).dtype == jnp.int32
+    out = iei.ecrad_set_thermodynamics(*(x.astype(jnp.float32) for x in (280.0 * o, p, jnp.array([[1000, 60000, 100000]]))))
+    assert {v.dtype for v in out.values()} == {jnp.dtype(jnp.float32)}
+    # faint surface light in double precision next to single-precision broadband fluxes: EPSILON is that of the bands
+    flux = {k: jnp.ones((1, 2), jnp.float32) for k in cp.FLUX}
+    flux.update(sw_dn_surf_band=jnp.array([[1e-8]]), sw_dn_direct_surf_band=jnp.array([[5e-9]]))
+    for cfg in (iei.IconEcradInterfaceConfig(), iei.IconEcradInterfaceConfig(**sg.HARD)):
+        fr = iei.ecrad_store_fluxes(cfg, flux, cosmu0=jnp.ones(1), cosmu0mask=jnp.ones(1, bool), zsct=1.0,
+                                    **dict.fromkeys(("nir_weights", "vis_weights", "par_weights"), ((0,), (1.0,))))
+        np.testing.assert_allclose(fr["fr_nir_sfc_diff"], 0.5, rtol=1e-12)
     z = CASES["bands_own", "add_3d"]
     a = cp.diffuse_inputs(z)
     for cfg in (cp.config(z), cp.config(z, **sg.DEFAULTS)):
