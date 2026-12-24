@@ -1,0 +1,244 @@
+"""JAX port (atmosphere/physics/icon_nwp_util_phys.py) vs the banked compiled-ICON outputs, bitwise.
+
+    JAX_ENABLE_X64=1 XLA_FLAGS='--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp' \\
+        python compare_port.py FIXTURE_DIR [--jit] [--mutants]
+
+Default: the hard form (ICON_NWP_UTIL_PHYS_HARD_LIMIT) with glibc ``exp`` / ``log`` (host callbacks);
+one line per fixture file, exit status 4 unless every compared element has identical bytes.
+--jit      the same through ``jax.jit``
+--mutants  controls: seven one-site changes of the port, each of which must change exactly the files
+           listed for it (else the comparison could not fail); exit status 4 if one is not caught.
+Elements ICON leaves undefined or untouched by construction are not compared: columns outside the
+stored column range (the port has no column range, vote A4) and the unwritten part of temp_v.
+Also printed: the measured difference of the two ICON routines that are replaced by repo helpers.
+"""
+import argparse
+import importlib.util
+import os
+import pathlib
+import platform
+import subprocess
+
+import jax
+import numpy as np
+
+jax.config.update("jax_enable_x64", True)
+import jax.numpy as jnp  # noqa: E402
+
+from legoesm import thermo  # noqa: E402
+from legoesm.atmosphere.physics import icon_nwp_util_phys as nup  # noqa: E402
+
+HERE = pathlib.Path(__file__).resolve().parent
+_spec = importlib.util.spec_from_file_location(
+    "aes_compare_port", HERE.parents[1] / "aes_muphys" / "port" / "compare_port.py")
+_aes = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(_aes)
+glibc_hook, stats = _aes.glibc_hook, _aes.stats
+
+HARD = nup.IconNwpUtilPhysConfig(**nup.ICON_NWP_UTIL_PHYS_HARD_LIMIT)
+MISMATCH_EXIT = 4
+N_FILES = 28
+GUST_NAMES = ("u_10m", "v_10m", "tcm", "u1", "v1", "u_env", "v_env", "fr_oce", "mtnmask")
+ACC = nup.IconConvPrecip._fields
+
+
+def setup_of(st):
+    """The port's static setup from a fixture's ``set_*`` (ICON 1-based positions, 0 = absent)."""
+    pos = lambda k: None if int(st[k]) == 0 else int(st[k]) - 1  # noqa: E731
+    return nup.IconPhytendSetup(
+        inwp_gscp=int(st["inwp_gscp"]), inwp_convection=int(st["inwp_convection"]),
+        **{k: bool(st[k]) for k in ("ldetrain_conv_prec", "l2moment", "lcalc_acc_avg", "lart", "lart_conv")},
+        **{k: pos(k) for k in ("iqm_max", "iqv", "iqc", "iqi", "iqr", "iqs", "iqni", "ininact", "iqnc", "iqnr", "iqns")},
+        iqbin=tuple(int(i) - 1 for i in st["iqbin"] if i), nconv_tracer=int(st["nconv_tracer"]))
+
+
+def phytend_args(fx, st):
+    """Arguments of the port on the case's own columns ``i_startidx..i_endidx``."""
+    c = slice(int(st["i_startidx"]) - 1, int(st["i_endidx"]))
+    a = {k: jnp.asarray(v[c]) for k, v in fx.items() if k != "group"}
+    precip = nup.IconConvPrecip(*(a.pop(k) for k in ACC))
+    return c, dict(a, precip=precip, pdtime=float(st["pdtime"]), zxiconv=float(st["zxiconv"]))
+
+
+def run_phytend(cfg, fx, st, wrap=lambda f: f):
+    c, a = phytend_args(fx, st)
+    setup, k0 = setup_of(st), int(st["kstart_moist"]) - 1
+    tracer, precip, conv = wrap(lambda a: nup.tracer_add_phytend(cfg, setup, k_start=k0, **a))(a)
+    return c, dict(precip._asdict(), tracer=tracer, conv_tracer=conv)
+
+
+def port_outputs(name, fx, st, cfg=HARD, wrap=lambda f: f):
+    """``{oracle key: (port array, mask or column slice of the oracle array it corresponds to)}``."""
+    J = {k: jnp.asarray(v) for k, v in fx.items()}
+    full = slice(None)
+    if name == "gusts":
+        a = [J[k] for k in GUST_NAMES]
+        out = {"ustar": wrap(lambda *x: nup.calc_ustar(cfg, *x))(*a[2:5])}
+        for i, case in enumerate(st["case_names"]):
+            c = cfg._replace(itune_gust_diag=int(st["itune_gust_diag"][i]),
+                             tune_gust_factor=float(st["tune_gust_factor"][i]),
+                             tune_gustsso_lim=float(st["tune_gustsso_lim"][i]))
+            f = nup.nwp_dyn_gust if c.itune_gust_diag in (1, 2, 3, 4) else nup._dyn_gust      # 0 and 5 raise (A5)
+            out[f"vgust_{case}"] = wrap(lambda *x, f=f, c=c: f(c, *x))(*a)
+        return {k: (v, full) for k, v in out.items()}
+    if name == "con_gust":
+        return {"vgust_con": (wrap(lambda *x: nup.nwp_con_gust(cfg, *x))(*(J[k] for k in ("u_850", "u_950", "v_850",
+                                                                                           "v_950"))), full)}
+    if name == "swdir":
+        return {"swdir_s": (wrap(nup.swdir_s)(J["albedo"], J["swdifd_s"], J["sobs"]), full)}
+    if name == "humidity":
+        out, a = {}, (J["temp"], J["qv"], J["exner"])
+        sub = np.zeros(fx["temp"].shape, dtype=bool)
+        sub[int(st["sub_istart"]) - 1:int(st["sub_iend"]), int(st["sub_slev"]) - 1:int(st["sub_elev"])] = True
+        for i in (1, 2):
+            c = cfg._replace(itype_satpres=i)
+            wmo = wrap(lambda *x, c=c: nup.rel_hum(c, *x))(*a)
+            ifs, clip = (wrap(lambda *x, c=c, b=b: nup.rel_hum_ifs(c, *x, clip=b))(*a) for b in (False, True))
+            for k, v, m in (("rel_hum", wmo, full), ("rh_wmo", wmo, full), ("rh_ifs", ifs, full),
+                            ("rh_ifs_noclip", ifs, full), ("rh_ifs_clip", clip, full), ("rh_wmo_sub", wmo, sub),
+                            ("rh_ifs_clip_sub", clip, sub)):
+                out[f"{k}_satpres{i}"] = (np.asarray(v)[m], m)
+        return out
+    if name == "set_qn":
+        return {k: (wrap(lambda x, k=k: nup.set_qn(cfg, k, x))(J["x"]), full) for k in ("qnc", "qni", "qnr", "qns")}
+    if name.startswith("phytend_"):
+        c, out = run_phytend(cfg, fx, st, wrap)
+        return {k: (v, c) for k, v in out.items()}
+    if name.startswith("inversion"):
+        out = {}
+        for jktop in np.atleast_1d(st["jktop"]):
+            r = wrap(lambda a, t=int(jktop): nup.inversion_height_index(**a, jktop=t, jkbot=int(st["jkbot"])))(J)
+            pre = f"jktop{jktop}_" if np.ndim(st["jktop"]) else ""
+            out.update({pre + "k_inversion": (r[0], full), pre + "k_ent_zone": (r[1], full)})
+        if "partial_istart" in st:
+            c = slice(int(st["partial_istart"]) - 1, int(st["partial_iend"]))
+            out.update({"partial_" + k: (out[k][0][c], c) for k in ("k_inversion", "k_ent_zone")})
+        return out
+    raise ValueError(f"no port runner for fixture {name!r}")
+
+
+def load(path):
+    z = np.load(path)
+    part = lambda p: {k[len(p):]: z[k] for k in z.files if k.startswith(p)}  # noqa: E731
+    return part("in_"), part("set_"), part("out_")
+
+
+def files(fixdir):
+    out = {p.stem: load(p) for p in sorted(pathlib.Path(fixdir).glob("*.npz"))}
+    if len(out) != N_FILES:
+        raise SystemExit(f"{len(out)} fixture files in {fixdir}, expected {N_FILES}")
+    return out
+
+
+def replaced(name, fx, st, ref):
+    """Largest difference of the repo helpers that replace ``virtual_temp`` and ``vap_pres`` (V8.2, V8.3)
+    and of the repo's relative humidity, on the fixtures: {what: (max abs, max rel)}."""
+    def d(a, b):
+        e = np.abs(np.asarray(a) - b)
+        return float(e.max()), float((e / np.where(b == 0.0, 1.0, np.abs(b))).max())
+    if name == "virtual_temp":
+        out, w = {}, st["written"]
+        for case, present in zip(st["set_names"], st["present_qc_qi_qr_qs_qg_qh"]):
+            here = dict(zip(("qc", "qi", "qr", "qs", "qg", "qh"), present))
+            cond = 0.0
+            for k in ("qc", "qr", "qi", "qs", "qg", "qh"):                              # ICON's order (U9)
+                cond = cond + fx[k] if here[k] else cond
+            tv = np.asarray(thermo.density_temperature(jnp.asarray(fx["temp"]), jnp.asarray(fx["qv"]), cond))
+            out[f"virtual_temp({case}) [K]"] = d(tv[w], ref[f"temp_v_{case}"][w])
+        return out
+    if name == "humidity":
+        qv, p = jnp.asarray(fx["qv"]), jnp.asarray(fx["pres"])
+        pex = nup._P0REF * jnp.exp(nup._CPD_O_RD * jnp.log(jnp.asarray(fx["exner"])))
+        rh = 100.0 * thermo.relative_humidity(jnp.asarray(fx["temp"]), pex, qv / (1.0 - qv))
+        return {"vap_pres [Pa]": d(thermo.vapor_pressure_from_specific_humidity(qv, p), ref["vap_pres"]),
+                "rel_hum, repo composition [%], information only": d(rh, ref["rel_hum_satpres1"])}
+    return {}
+
+
+def compare(bank, wrap=lambda f: f, only=None):
+    """``{file: {array: stats}}`` of the arrays that are not bitwise, and the number compared."""
+    bad, n = {}, 0
+    for name, (fx, st, ref) in bank.items():
+        if name == "virtual_temp" or (only and name not in only):
+            continue
+        res = port_outputs(name, fx, st, wrap=wrap)
+        want = set(ref) - ({"vap_pres"} if name == "humidity" else set())
+        if set(res) != want:
+            raise SystemExit(f"{name}: port gives {sorted(res)}, oracle banked {sorted(want)}")
+        for k, (v, where) in res.items():
+            a, b = np.asarray(v), ref[k][where]
+            if a.shape != b.shape or a.dtype != b.dtype:
+                raise SystemExit(f"{name}/{k}: port {a.dtype}{a.shape}, oracle {b.dtype}{b.shape}")
+            n += 1
+            if a.tobytes() != b.tobytes():
+                bad.setdefault(name, {})[k] = stats(a, b)
+    return bad, n
+
+
+def _swapped_max(a, b, f=nup.fmax_gf10):
+    return f(b, a)
+
+
+def _double_qni(f=nup.icon_2mom_constants):
+    return dict(f(), qni_div=1.0e-10)
+
+
+PHYTEND = "phytend_"
+MUTANTS = {      # one operation or constant of the port -> the fixture files that must notice
+    "tcm floor one ulp up": ({"_TCM_MIN": float(np.nextafter(nup._TCM_MIN, 1.0))}, {"gusts"}),
+    "con_gust alpha one ulp up": ({"_CON_GUST_ALPHA": float(np.nextafter(nup._CON_GUST_ALPHA, 1.0))}, {"con_gust"}),
+    "swdir_s as sobs/(1-albedo)": ({"swdir_s": lambda al, d, s: s / (1.0 - al) - d}, {"swdir"}),
+    "t_i = t3-23 (one ulp)": ({"_T_I": nup._T_COLD}, {"humidity"}),
+    "set_qni divides by the double 1e-10": ({"icon_2mom_constants": _double_qni}, {"set_qn", PHYTEND}),
+    "MAX operands swapped": ({"fmax_gf10": _swapped_max}, {PHYTEND}),
+    "lapse limit in double": ({"_LAPSE_LIM": float(nup.constants.g_icon / nup.constants.c_pd * 2.0)},
+                              {"inversion_f32edge"}),
+}
+
+
+def run_mutants(bank):
+    caught = 0
+    for what, (patch, expect) in MUTANTS.items():
+        saved = {k: getattr(nup, k) for k in patch}
+        try:
+            for k, v in patch.items():
+                setattr(nup, k, v)
+            bad, _ = compare(bank)
+        finally:
+            for k, v in saved.items():
+                setattr(nup, k, v)
+        got = {PHYTEND if f.startswith(PHYTEND) else f for f in bad}
+        ok = got == expect
+        caught += ok
+        print(f"mutant '{what}': differs in {sorted(bad)} -> {'caught' if ok else 'NOT AS EXPECTED ' + str(expect)}")
+    print(f"RESULT mutants {caught} of {len(MUTANTS)} caught in exactly the expected files")
+    return caught == len(MUTANTS)
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("fixdir")
+    ap.add_argument("--jit", action="store_true")
+    ap.add_argument("--mutants", action="store_true")
+    a = ap.parse_args()
+    nup._exp, nup._log = glibc_hook("exp", 1), glibc_hook("log", 1)
+    sha = subprocess.run(["git", "-C", str(HERE), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+    print(f"provenance: git {sha} jax {jax.__version__} XLA_FLAGS={os.environ.get('XLA_FLAGS', '')!r} "
+          f"glibc {platform.libc_ver()[1]} node {platform.node()} jit={a.jit}")
+    bank = files(a.fixdir)
+    if a.mutants:
+        return 0 if run_mutants(bank) else MISMATCH_EXIT
+    for name, (fx, st, ref) in bank.items():
+        for what, (dabs, drel) in replaced(name, fx, st, ref).items():
+            print(f"replaced by the repo helper: {what}: max abs {dabs:.6e} max rel {drel:.6e}")
+    bad, n = compare(bank, jax.jit if a.jit else (lambda f: f))
+    for name in bank:
+        if name != "virtual_temp":
+            print(f"{name}: {'DIFF ' + str(bad[name]) if name in bad else 'BITWISE'}")
+    print(f"RESULT port-vs-oracle hard, jit={a.jit}: {n} arrays of {len(bank) - 1} files, "
+          f"{n - sum(map(len, bad.values()))} BITWISE, {sum(map(len, bad.values()))} differ")
+    return MISMATCH_EXIT if bad else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

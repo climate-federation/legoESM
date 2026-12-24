@@ -85,6 +85,7 @@ SPEC_MODULES: tuple[str, ...] = (
     "legoesm.atmosphere.physics.gravity_wave_drag.ifs_wms",
     "legoesm.atmosphere.physics.gravity_wave_drag.icon_sso",
     "legoesm.atmosphere.physics.methane_oxidation",
+    "legoesm.atmosphere.physics.icon_nwp_util_phys",
     "legoesm.atmosphere.physics.radiation.ozone_cariolle",
     "legoesm.atmosphere.physics.clouds.config",
     "legoesm.atmosphere.physics.convection.config",
