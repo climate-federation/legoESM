@@ -81,14 +81,19 @@ _projection_grad = jax.jit(jax.grad(_projection), static_argnums=(3, 4))
 
 
 def _check_switch_gradient(x, icpl, field):
-    """AD against finite differences at the default, and a derivative that is gone with ``field`` alone at 0."""
-    weights = np.random.default_rng(0).normal(size=x["pres"].shape)
+    """AD against finite differences at the default, for three seeded projections and directions; and a derivative
+    that changes by at least 1e-3 of its largest entry with ``field`` alone at 0 (vote V53)."""
     at = tuple(jnp.zeros_like(x[k]) for k in ("pres", "zo3", "temp"))
-    check_grads(lambda a: _projection_jit(a, x, weights, icpl, DEFAULT), (at,), order=1, modes=("fwd", "rev"),
-                eps=1e-7, rtol=1e-4, atol=1e-6)
-    soft, hard = (_projection_grad(at, x, weights, icpl, cfg) for cfg in (DEFAULT, DEFAULT._replace(**{field: 0.0})))
-    assert all(np.isfinite(g).all() for g in soft)
-    assert max(float(jnp.abs(a - b).max()) for a, b in zip(soft, hard)) > 0.0
+    for seed in range(3):
+        rng = np.random.default_rng(seed)
+        weights, *turn = (rng.normal(size=a.shape) for a in (x["pres"], *at))   # check_grads has one direction only
+        check_grads(lambda a: _projection_jit(tuple(t * b for t, b in zip(turn, a)), x, weights, icpl, DEFAULT),
+                    (at,), order=1, modes=("fwd", "rev"), eps=1e-7, rtol=1e-4, atol=1e-6)
+        soft, hard = (_projection_grad(at, x, weights, icpl, cfg)
+                      for cfg in (DEFAULT, DEFAULT._replace(**{field: 0.0})))
+        assert all(np.isfinite(g).all() for g in soft)
+        largest = max(float(jnp.abs(g).max()) for g in soft)
+        assert max(float(jnp.abs(a - b).max()) for a, b in zip(soft, hard)) >= 1e-3 * largest > 0.0
 
 
 # --- smooth default ---
@@ -177,18 +182,24 @@ def test_smooth_coupling_of_random_columns():
         assert all(np.isfinite(g).all() and jnp.abs(g).max() > 0.0 for g in grads)
 
 
-def test_ozone_is_positive_for_every_table():
-    """20 thin layers in each climatology layer, all table latitudes, the 12 months, every table the
-    options give (``itune_o3`` acts on the tables of 79 and 97 only)."""
+def test_ozone_is_positive_for_every_table(monkeypatch):
+    """Least ozone density inside every climatology layer, from the cubic that gives the ozone above a level there: all
+    table latitudes, every table the options give (``itune_o3`` acts on the tables of 79 and 97 only), the 12
+    months unblended - a date's table is a mean of two of them with weights in [0, 1] (vote V54)."""
+    assert all(0.0 <= oz.gems_month_interpolation(m, d, 0, 0)[2] <= 1.0 for m in range(1, 13) for d in range(1, 32))
+    monkeypatch.setattr(oz, "gems_month_interpolation", lambda month, *_: (month, month, 0.0))
     half = oz.load_icon_ozone_tables()["zpresh"]
-    p = (half[:-1, None] + np.diff(half)[:, None] * np.arange(20) / 20.0).ravel()
-    p = np.append(p, np.nextafter(half[-1], 0.0))[None]
+    p = np.append((half[:-1, None] + np.diff(half)[:, None] * np.arange(3) / 3.0).ravel(), half[-1])[None]
+    to_cubic = np.linalg.inv(np.vander(np.arange(4) / 3.0, increasing=True)).T      # from 4 values per layer
     kernel = jax.jit(oz.ozone_above_interfaces)
     for irad, itune in [(7, 0), (9, 0), (10, 0), *((i, t) for i in (79, 97) for t in range(5))]:
         for month in range(1, 13):
             table = oz.climatology_ozone_table(irad, itune, month, 15, 0, 0)
-            layers = np.diff(np.asarray(kernel(table, np.repeat(p, len(table), axis=0))), axis=1)
-            assert layers.min() > 0.0, (irad, itune, month)
+            above = np.asarray(kernel(table, np.repeat(p, len(table), axis=0)))
+            _, b, c, d = np.moveaxis(np.stack([above[:, i:i + 271:3] for i in range(4)], axis=-1) @ to_cubic, -1, 0)
+            vertex = np.clip(np.divide(-c, 3.0 * d, out=np.zeros_like(d), where=d != 0.0), 0.0, 1.0)
+            least = np.min([b + 2.0 * c * s + 3.0 * d * s * s for s in (0.0, 1.0, vertex)], axis=0)
+            assert least.min() > 0.0, (irad, itune, month)
 
 
 def test_float32_stays_float32():
@@ -211,7 +222,7 @@ def test_interface_interpolation_gradient():
         return oz.ozone_above_interfaces(zo3, p) / scale
 
     between = jnp.asarray(0.3 * half[1:91:7] + 0.7 * half[2:92:7])[None]
-    check_grads(column, (between,), order=1, modes=("fwd", "rev"), eps=1e-4, rtol=1e-5)
+    check_grads(column, (between,), order=1, modes=("fwd", "rev"), eps=1e-4, rtol=1e-5, atol=0.0)
     assert (jax.grad(lambda p: column(p).sum())(between) > 0.0).all()
     knot, eps = jnp.asarray(half[40:41])[None], 1e-3
     np.testing.assert_allclose(column(knot - 1e-9), column(knot), rtol=1e-9)
@@ -231,7 +242,7 @@ def test_pressure_level_remap_gradients():
         return oz.o3_pl2ml(*grid, ppf * (1.0 + a), pph * (1.0 + b), o3 * (1.0 + c)) / 1e-5
 
     at = (jnp.zeros_like(ppf), jnp.zeros_like(pph), jnp.zeros_like(o3))
-    check_grads(f, at, order=1, modes=("fwd", "rev"), eps=1e-6, rtol=1e-6)
+    check_grads(f, at, order=1, modes=("fwd", "rev"), eps=1e-6, rtol=1e-6, atol=0.0)
     assert all(jnp.abs(g).max() > 0.0 for g in jax.grad(lambda *a: jnp.sum(f(*a) ** 2), argnums=(0, 1, 2))(*at))
     for k, eager in enumerate(f(*at)):
         np.testing.assert_allclose(jax.jit(f)(*at)[k], eager, rtol=1e-12)
@@ -239,7 +250,7 @@ def test_pressure_level_remap_gradients():
 
 def test_time_blend_is_linear():
     ext = jnp.asarray(cp.load(BANK, "timeint")["ext_o3"])
-    w = oz.time_interpolation_weights((2021, 3, 5, 6, 0, 0, 0))
+    w = oz.time_interpolation_weights((2021, 3, 5, 6, 0, 0, 0), "proleptic_gregorian")
     g = jax.grad(lambda e: oz.o3_timeint(e, *w).sum())(ext)
     np.testing.assert_allclose(g.sum(axis=(0, 1)) / ext[..., 0].size, np.eye(14)[2] * w[0] + np.eye(14)[3] * w[1])
 
@@ -316,5 +327,13 @@ def test_unknown_options_raise():
         _ozone(x, 1, DEFAULT._replace(comparison_rel_width=-0.1))
     with pytest.raises(ValueError, match="calendar"):
         oz.time_interpolation_weights((2021, 1, 1, 0, 0, 0, 0), "julian")
-    with pytest.raises(ValueError, match="not a date"):
-        oz.gems_month_interpolation(13, 1, 0, 0)
+    with pytest.raises(TypeError, match="calendar"):
+        oz.time_interpolation_weights((2021, 1, 1, 0, 0, 0, 0))
+
+
+def test_impossible_dates_raise():
+    for month, day, error in ((0, 1, ValueError), (13, 1, ValueError), (1, 0, ValueError), (1, 1.5, TypeError)):
+        with pytest.raises(error, match="not a date|integer"):
+            oz.gems_month_interpolation(month, day, 0, 0)
+        with pytest.raises(error, match="not a date|integer"):
+            oz.time_interpolation_weights((2021, month, day, 0, 0, 0, 0), "noleap")

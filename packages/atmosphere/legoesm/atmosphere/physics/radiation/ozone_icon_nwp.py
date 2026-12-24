@@ -37,7 +37,12 @@ XLA flags, glibc set-up functions) on every banked fixture.
   of 25 deg whose second level has a pressure above 100 hPa and in which ICON's (hard) search finds
   a tropopause (ICON aborts the run).  In such a column without a tropopause ozone is left alone, as in ICON;
   so that this is no jump, the smooth coupling fades out while the second level goes from 99 to 100 hPa.
-* An unknown ``irad_o3``, ``itune_o3`` or ``icpl_o3_tp`` raises ValueError (ICON runs on).
+* An unknown ``irad_o3``, ``itune_o3`` or ``icpl_o3_tp`` raises ValueError (ICON runs on), and so does
+  an unknown calendar name.  The calendar has no default here; ICON takes the proleptic Gregorian one if
+  its namelists name none (``mo_master_nml.f90:218-220``).
+* Dates: a month outside 1..12 or a day below 1 raises ValueError, a fractional part TypeError.  Not checked:
+  days past the end of the month (ICON's mtime accepts a 31 April and gives the weights the port gives) and
+  the time of day (mtime refuses an hour 25).
 * Not ported: the dispatch ``o3_interface``, the uncalled ``o3_zl2ml`` and the deprecated GME
   climatology (``calc_o3_clim``, ``o3_par_t5``, ``legtri_vec``).
 """
@@ -47,7 +52,9 @@ from __future__ import annotations
 import calendar as _calendar
 import functools
 import math
+import operator
 import os
+from types import MappingProxyType
 from typing import NamedTuple
 
 import jax
@@ -205,7 +212,7 @@ def load_icon_ozone_tables():
     tab["zpresh"] = np.concatenate(([0.0], (p[:-1] + p[1:]) * 0.5, [_P_CLIM_BOTTOM_PA]))
     for a in tab.values():
         a.setflags(write=False)
-    return tab
+    return MappingProxyType(tab)        # one cached copy for every caller
 
 
 def _check_options(irad_o3, itune_o3):
@@ -216,10 +223,15 @@ def _check_options(irad_o3, itune_o3):
         raise ValueError(f"itune_o3 must be one of {_ITUNE_O3}, got {itune_o3!r}")
 
 
+def _check_date(month, day):
+    if not 1 <= month <= _DECEMBER or day < 1:      # month 0 would pick a wrong table entry silently
+        raise ValueError(f"not a date: month {month!r}, day {day!r}")
+
+
 def gems_month_interpolation(month, day, hour, minute):
     """``(im1, im2, ztimi)``: the table value is ``t(im2) + ztimi*(t(im1) - t(im2))``, months 1..12."""
-    if not 1 <= month <= _DECEMBER or day < 1:
-        raise ValueError(f"not a date: month {month!r}, day {day!r}")
+    month, day, hour, minute = map(operator.index, (month, day, hour, minute))
+    _check_date(month, day)
     tab = load_icon_ozone_tables()
     zytime = tab["zytime"]
     idy, minutes = day - 1, hour * _MINUTES_PER_HOUR + minute
@@ -340,13 +352,14 @@ def _month_days(year, month, calendar):
     return days + (calendar == "proleptic_gregorian" and month == 2 and _calendar.isleap(year))
 
 
-def time_interpolation_weights(date, calendar="proleptic_gregorian"):
+def time_interpolation_weights(date, calendar):
     """``(w1, w2, m1, m2)`` for :func:`o3_timeint`: monthly means sit in the middle of their month,
     months count 0 (December before) .. 13 (January after).  ``date`` = (year, month, day, hour,
-    minute, second, millisecond)."""
+    minute, second, millisecond); ``calendar``: "proleptic_gregorian", "noleap" or "360_day"."""
     if calendar not in _CALENDARS:
         raise ValueError(f"calendar must be one of {_CALENDARS}, got {calendar!r}")
-    year, month, day, hour, minute, second, ms = (int(x) for x in date)
+    year, month, day, hour, minute, second, ms = map(operator.index, date)
+    _check_date(month, day)
     middle = _HALF_DAY_S * _month_days(year, month, calendar)
     minutes = hour * _MINUTES_PER_HOUR + minute
     now = float((day - 1) * _SECONDS_PER_DAY + minutes * _SECONDS_PER_MINUTE + second) + ms / _MS_PER_S
