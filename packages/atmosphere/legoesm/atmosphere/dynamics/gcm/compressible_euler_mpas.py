@@ -96,7 +96,10 @@ from legoesm.core.operators_voronoi import (
     mpas_edge_reconstruction,
 )
 from legoesm.grids.voronoi import VoronoiMesh
-from legoesm.grids.vertical import BaseState3D, HeightCoordinate, TerrainMetric
+from legoesm.grids.vertical import (
+    BaseState3D, HeightCoordinate, TerrainMetric, has_terrain,
+    height_interface_interpolation, height_surface_extrapolation,
+)
 from legoesm.atmosphere.dynamics.gcm.compressible_euler import (
     NH_CONDENSATE_SLOTS,
     NH_VAPOUR_SLOT,
@@ -121,6 +124,17 @@ from legoesm.timestepping.split_explicit import (
 from legoesm import constants
 
 
+# RK damps dx/dt = -r x only for r dt < 2.5127 (three stages) or 5.1494
+# (the four-stage SSP-RK(4,3)); every other accepted integrator has three.
+_SPONGE_RATE_DT_MAX = 2.5
+_SPONGE_RATE_DT_MAX_4STAGE = 5.1
+
+
+def _sponge_rate_dt_max(outer_integrator: str) -> float:
+    four_stage = outer_integrator.lower() in ("ssp_rk34", "ssp34", "rk34")
+    return _SPONGE_RATE_DT_MAX_4STAGE if four_stage else _SPONGE_RATE_DT_MAX
+
+
 class MPASCompressibleEulerConfig(NamedTuple):
     """Configuration for the MPAS non-hydrostatic compressible Euler model."""
     g: float = constants.g
@@ -129,7 +143,7 @@ class MPASCompressibleEulerConfig(NamedTuple):
     K_h: float = 0.0               # scalar diffusion [m²/s]
     pv_scheme: str = "energy"      # "energy" or "enstrophy"
     sponge_width: float = 10000.0  # sponge layer width from top [m]
-    sponge_coeff: float = 0.05     # max Rayleigh damping rate [1/s]
+    sponge_coeff: float = 0.05     # max Rayleigh damping rate [1/s]; step() refuses rate * dt > 2.5 (four-stage: 5.1)
     n_acoustic_substeps: int = 6
     use_coriolis: bool = True
     outer_integrator: str = "ssp_rk3"
@@ -164,44 +178,6 @@ class _CEDissipation(NamedTuple):
 # Terrain metric (MPAS-A, MPAS-Model v8.4.2)
 # ============================================================================
 
-def has_terrain(terrain_metric: TerrainMetric) -> bool:
-    """Static terrain flag from the surface height.
-
-    A traced ``z_s`` (metric passed as a jit argument) takes the terrain
-    path: on flat terrain every terrain term is exactly zero there (level
-    slope 0, ``zb`` 0, so Omega = w), so the result equals the flat path.
-    """
-    if isinstance(terrain_metric.z_s, jax.core.Tracer):
-        return True
-    return bool(np.any(np.asarray(terrain_metric.z_s) != 0.0))
-
-
-def _surface_extrapolation_coeffs(dz):
-    """MPAS-A ``cf1, cf2, cf3`` (mpas_init_atm_cases.F, COF1/COF2 form).
-
-    Weights of the lowest three layers giving a value at the ground.
-    MPAS indexes bottom-up; ``dz`` here is top-to-bottom.
-    """
-    dzw1, dzw2, dzw3 = dz[-1], dz[-2], dz[-3]
-    dzu2 = 0.5 * (dzw2 + dzw1)
-    dzu3 = 0.5 * (dzw3 + dzw2)
-    fzp2 = 0.5 * dzw2 / dzu2
-    fzm2 = 0.5 * dzw1 / dzu2
-    cof1 = (2.0 * dzu2 + dzu3) / (dzu2 + dzu3) * dzw1 / dzu2
-    cof2 = dzu2 / (dzu2 + dzu3) * dzw1 / dzu3
-    return fzp2 + cof1, fzm2 - cof1 - cof2, cof2
-
-
-def _to_surface(f, dz):
-    cf1, cf2, cf3 = _surface_extrapolation_coeffs(dz)
-    return cf1 * f[:, -1] + cf2 * f[:, -2] + cf3 * f[:, -3]
-
-
-def _to_interfaces(f, dz):
-    """Linear interpolation to interior interfaces (MPAS-A fzm/fzp)."""
-    return (dz[1:] * f[:, :-1] + dz[:-1] * f[:, 1:]) / (dz[:-1] + dz[1:])
-
-
 def _terrain_projection(u_3d, rho_e_3d, z_half_3d, dz, mesh):
     """Mass-weighted ``u·∇z`` on interfaces, MPAS-A order-2 ``zb`` form.
 
@@ -213,8 +189,8 @@ def _terrain_projection(u_3d, rho_e_3d, z_half_3d, dz, mesh):
     """
     F = rho_e_3d * u_3d
     F_int = jnp.concatenate(
-        [jnp.zeros_like(F[:, :1]), _to_interfaces(F, dz),
-         _to_surface(F, dz)[:, None]],
+        [jnp.zeros_like(F[:, :1]), height_interface_interpolation(F, dz),
+         height_surface_extrapolation(F, dz)[:, None]],
         axis=-1,
     )
     c1 = mesh.cellsOnEdge[0]
@@ -245,7 +221,7 @@ def cross_surface_velocity(u_3d, w, rho_total, z_half_3d, dz, mesh):
     # MPAS-A uses its fzm/fzp weights; identical on uniform levels.
     rho_half = 0.5 * (rho_total[:, :-1] + rho_total[:, 1:])
     omega = jnp.pad(w[:, 1:-1] - P[:, 1:-1] / rho_half, ((0, 0), (1, 1)))
-    w_sfc = P[:, -1] / _to_surface(rho_total, dz)
+    w_sfc = P[:, -1] / height_surface_extrapolation(rho_total, dz)
     return omega, w_sfc, P
 
 
@@ -622,6 +598,7 @@ def mpas_acoustic_substeps(
     terrain: bool | None = None,
     return_mass_flux: bool = False,
     theta_eval: jax.Array | None = None,
+    rho_eval: jax.Array | None = None,
 ) -> (MPASNonHydrostaticState
       | tuple[MPASNonHydrostaticState, jax.Array]):
     """Forward-backward acoustic substeps on MPAS.
@@ -636,7 +613,9 @@ def mpas_acoustic_substeps(
 
     ``theta_coefs`` is ``mpas_advection_coefficients(mesh)``; ``theta_eval``
     the theta' the horizontal edge values are reconstructed from (the RK
-    stage's evaluation state; default the input state).
+    stage's evaluation state; default the input state). ``rho_eval`` is the
+    evaluation state's rho' (default the input state's), at which the
+    rho*theta source of an in-loop slow tendency is formed once per stage.
 
     ``return_mass_flux=True`` also returns the time-integrated horizontal
     mass flux ``sum dt_s J_edge rho_edge u`` [kg/m^2] (nEdges, nlev), the
@@ -679,6 +658,21 @@ def mpas_acoustic_substeps(
     if euler_config.K_h > 0:
         grad_theta = gradient_edge_3d(theta_p_eval, mesh)
 
+    # MPAS-A adds the large-step tendencies in every acoustic substep
+    # (``config.slow_in_acoustic``, the ws_rk3 split), each in its own
+    # update: wind with the pressure force (forward), density and
+    # rho*theta with the flux divergences (backward); otherwise the caller
+    # has added them once before the substeps.
+    slow_in_loop = getattr(config, "slow_in_acoustic", False)
+    if slow_in_loop:
+        s_u, s_w, s_theta, s_rho = (f.astype(dtype) for f in (
+            slow_tend.u.data, slow_tend.w.data,
+            slow_tend.theta_prime.data, slow_tend.rho_prime.data))
+        # d(rho theta)/dt of the slow tendency, frozen at the evaluation
+        # state for the whole stage (MPAS-A tend_rt)
+        rho_e = rho_0 + (rho_p if rho_eval is None else rho_eval.astype(dtype))
+        s_rt = rho_e * s_theta + (theta_0 + theta_p_eval) * s_rho
+
     def substep_body(i, carry):
         u_c, w_c, theta_p_c, rho_p_c, flux_c = carry
 
@@ -715,6 +709,8 @@ def mpas_acoustic_substeps(
         if terrain:
             buoy = buoyancy_coefficient(theta_0, gravity=g) * theta_b
             du_dt = du_dt + slope_e * 0.5 * (buoy[c1] + buoy[c2])
+        if slow_in_loop:
+            du_dt = du_dt + s_u
         u_new = u_c + dt_s * du_dt
 
         # Exner gradient at half levels
@@ -732,6 +728,8 @@ def mpas_acoustic_substeps(
             + buoyancy
         )
 
+        if slow_in_loop:              # MPAS-A: tend_rw at inner interfaces only
+            dw_dt_inner = dw_dt_inner + s_w[:, 1:-1]
         w_new = w_c.at[:, 1:-1].set(
             w_c[:, 1:-1] + dt_s * dw_dt_inner
         )
@@ -761,6 +759,8 @@ def mpas_acoustic_substeps(
         div_h, div_h_theta = div[:, :nlev], div[:, nlev:]
 
         rho_p_new = rho_p_c - dt_s * (vert_div + div_h) / J[:, None]
+        if slow_in_loop:
+            rho_p_new = rho_p_new + dt_s * s_rho
 
         # --- Backward: update theta' ---
         # (J rho theta)_new - (J rho theta) = -dt_s (div_h_theta + vert_theta),
@@ -771,6 +771,11 @@ def mpas_acoustic_substeps(
         vert_theta = (rho_w_theta[:, :-1] - rho_w_theta[:, 1:]) / dz
         theta_p_new = theta_p_c - dt_s / (J[:, None] * (rho_0 + rho_p_new)) * (
             div_h_theta + vert_theta - theta_raw * (div_h + vert_div))
+        if slow_in_loop:
+            # rho*theta gains dt_s * s_rt; theta_raw * s_rho of it is already
+            # in rho_new
+            theta_p_new = theta_p_new + dt_s * (
+                s_rt - theta_raw * s_rho) / (rho_0 + rho_p_new)
 
         return (u_new, w_new, theta_p_new, rho_p_new,
                 flux_c + dt_s * mass_flux)
@@ -790,7 +795,9 @@ def mpas_acoustic_substeps(
         theta_prime=state.theta_prime.replace(data=theta_p_final),
         rho_prime=state.rho_prime.replace(data=rho_p_final),
         phis=state.phis,
-        tracers=state.tracers,
+        tracers=(state.tracers.replace(data=state.tracers.data + (
+            n_substeps * dt_s) * slow_tend.tracers.data) if slow_in_loop
+                 else state.tracers),
     )
     return (out, flux_sum) if return_mass_flux else out
 
@@ -887,6 +894,12 @@ class MPASCompressibleEulerModel(IntegrationMixin):
                 rho_ref=base_state.rho, theta_ref=base_state.theta,
                 exner_ref=base_state.exner)
         self._theta_coefs = mpas_advection_coefficients(mesh)
+        # Largest rate the sponge applies (w is held at 0 on the lid).
+        z = np.concatenate([np.asarray(height_coord.z_full),
+                            np.asarray(height_coord.z_half)[1:-1]])
+        self._sponge_rate_max = float(jnp.max(sponge_profile(
+            z, height_coord.H, self.config.sponge_width,
+            self.config.sponge_coeff)))
         # iter-8: lazy fp64 dry-mass snapshot for anchor-to-initial.
         self._target_mass: jax.Array | None = None
 
@@ -916,12 +929,23 @@ class MPASCompressibleEulerModel(IntegrationMixin):
         physics_fn=None,
     ) -> MPASNonHydrostaticState:
         """Outer wrapper: snapshots dry mass on first call when
-        ``anchor_mass_to_initial`` is on (fp64, outside JIT)."""
+        ``anchor_mass_to_initial`` is on (fp64, outside JIT).  Refuses a
+        sponge rate * dt above the integrator's limit when ``dt`` is concrete;
+        a traced ``dt`` cannot be checked."""
         # NH MPAS does not thread a PhysicsState carry — refuse a stateful
         # make_physics(model_type="nonhydrostatic") fn rather than silently
         # reseed its prognostic fields every step (#405/#413).
         refuse_unthreaded_stateful_physics(
             physics_fn, None, where="NH MPAS step()")
+        limit = _sponge_rate_dt_max(self.config.outer_integrator)
+        if not isinstance(dt, jax.core.Tracer) and (
+                self._sponge_rate_max * float(dt) > limit):
+            raise ValueError(
+                f"NH MPAS sponge: rate * dt = {self._sponge_rate_max:.4g} 1/s "
+                f"* {float(dt):g} s = {self._sponge_rate_max * float(dt):.3g} "
+                f"exceeds {limit}, where an explicit "
+                f"{self.config.outer_integrator} step starts to amplify the "
+                "wind. Lower sponge_coeff or dt.")
         target_mass = self._target_mass
         if (self.config.fix_mass
                 and self.config.anchor_mass_to_initial
@@ -963,9 +987,12 @@ class MPASCompressibleEulerModel(IntegrationMixin):
         hail_slot = options.get("q_h")
         if hail_slot is not None and hail_slot not in config.condensate_slots:
             config = config._replace(condensate_slots=config.condensate_slots + (hail_slot,))
+        # ws_rk3 is the MPAS-A split: the slow tendency enters every
+        # acoustic substep, as in atm_advance_acoustic_step.
         se_config = SplitExplicitConfig(
             n_substeps=config.n_acoustic_substeps,
             outer_integrator=config.outer_integrator,
+            slow_in_acoustic=config.outer_integrator.lower() == "ws_rk3",
         )
         conservative = (state.tracers.data.ndim == 3
                         and state.tracers.data.shape[-1] > 0)
@@ -1026,6 +1053,7 @@ class MPASCompressibleEulerModel(IntegrationMixin):
                 self._hc_dyn, self.terrain_metric, config, self.mesh,
                 self._theta_coefs, terrain=self._terrain, return_mass_flux=True,
                 theta_eval=eval_state.theta_prime.data,
+                rho_eval=eval_state.rho_prime.data,
             )
 
         # RK blends act on rho*theta' and rho*tracer, theta' riding as the last

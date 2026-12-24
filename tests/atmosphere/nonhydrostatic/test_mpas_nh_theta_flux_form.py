@@ -43,7 +43,8 @@ def _drift(model, state, steps=20):
 
 @pytest.mark.parametrize("cfg", [
     {}, {"K_h": 1.0e5}, {"outer_integrator": "ssp_rk34"},
-    {"outer_integrator": "ssp_rk34", "K_h": 1.0e5}])
+    {"outer_integrator": "ssp_rk34", "K_h": 1.0e5},
+    {"outer_integrator": "ws_rk3", "n_acoustic_substeps": 24}])
 @pytest.mark.parametrize("n_tracers", [0, 1])
 def test_heat_closes_over_mountain(cfg, n_tracers):
     model, state = _tc2a(3, 12, cfg={**cfg, "water_vapour_slot": None,
@@ -99,7 +100,8 @@ def test_upwind_part_removes_theta_variance_for_both_wind_signs():
         assert float(jnp.sum(mass * noise * (th[0] - th[1]))) < 0.0
 
 
-@pytest.mark.parametrize("integrator, order", [("ssp_rk3", 3), ("ssp_rk34", 3)])
+@pytest.mark.parametrize("integrator, order", [("ssp_rk3", 3), ("ssp_rk34", 3),
+                                              ("ws_rk3", 3)])
 def test_edge_theta_comes_from_the_evaluation_state(integrator, order):
     """Linear transport with a frozen tendency operator keeps the RK order."""
     lam = -1.0

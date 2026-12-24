@@ -65,13 +65,14 @@ def _cloudy(state):
     return state._replace(tracers=state.tracers.replace(data=tr))
 
 
-def _budget(state, hc):
+def _budget(state, hc, mass_slots=None):
     m = _m()
     T, _, _, rho = m.live_thermo(state, hc)
     tr = state.tracers.data
     n = tr.shape[-1]
-    q_tot = sum(tr[..., k] for k in range(min(n, 6)))
-    q_ice = sum((tr[..., k] for k in range(3, min(n, 6))),
+    slots = tuple(range(min(n, 6))) if mass_slots is None else tuple(k for k in mass_slots if k < n)
+    q_tot = sum(tr[..., k] for k in slots)
+    q_ice = sum((tr[..., k] for k in slots if k >= 3),
                 jnp.zeros_like(tr[..., 0]))
     w = rho * hc.dz
     W = float(jnp.sum(w * q_tot))
@@ -245,11 +246,47 @@ def test_option_checkpoint_roundtrip_and_zero_fills_missing_names(tmp_path, sche
     np.testing.assert_array_equal(restored.theta_prime.data, state.theta_prime.data)
 
 
+@pytest.mark.parametrize("n_ckpt,present,lost", [
+    (9, (4, 5), "snow"), (9, (5,), "graupel"), (10, (4, 5), "graupel"),
+    (6, (5,), "graupel")])
+def test_mass_without_its_number_is_refused(tmp_path, n_ckpt, present, lost):
+    """#3007: a narrower checkpoint resumed under two-moment snow/graupel."""
+    import rce_checkpoint
+    src, hc = _state(n_ckpt)
+    src = _cloudy(src)
+    tr = src.tracers.data
+    for slot in {4, 5} - set(present):
+        tr = tr.at[..., slot].set(0)
+    src = src._replace(tracers=src.tracers.replace(data=tr))
+    path = rce_checkpoint.save(tmp_path, 7, 42.0, src)
+    tmpl, _ = _state(11)
+    with pytest.raises(ValueError, match=f"{lost} mass with no {lost} number"):
+        rce_checkpoint.load(path, tmpl, hc=hc, has_snow_number=True, seed_numbers=True)
+    out, _, _ = rce_checkpoint.load(
+        path, tmpl, hc=hc, has_snow_number=True, reset_condensate=True)
+    _assert_closes(src, out, hc)
+
+
+@pytest.mark.parametrize("kept,lost", [(4, "snow"), (5, "graupel")])
+def test_stamped_nuclei_file_with_mass_but_no_number_is_refused(tmp_path, kept, lost):
+    """Slot 9 of a stamped file holds ice nuclei: it is cut off, and the mass it
+    leaves without a number is refused on the same path as an unstamped file."""
+    import rce_checkpoint
+    src, hc = _state(11)
+    src = _cloudy(src)
+    tr = src.tracers.data.at[..., 9 - kept].set(0)     # the other one of q_s, q_g
+    src = src._replace(tracers=src.tracers.replace(data=tr))
+    path = rce_checkpoint.save(tmp_path, 7, 42.0, src, has_n_inact=True)
+    tmpl, _ = _state(11)
+    with pytest.raises(ValueError, match=f"{lost} mass with no {lost} number"):
+        rce_checkpoint.load(path, tmpl, hc=hc, has_snow_number=True)
+
+
 def test_stamped_checkpoint_without_snow_loads_into_snow_number_layout(tmp_path):
     import rce_checkpoint
     src, _ = _state(11)
     src = _cloudy(src)
-    tr = src.tracers.data.at[..., 4].set(0)  # q_s
+    tr = src.tracers.data.at[..., 4:6].set(0)  # q_s, q_g
     src = src._replace(tracers=src.tracers.replace(data=tr))
     path = rce_checkpoint.save(tmp_path, 7, 42.0, src, has_n_inact=True)
     tmpl, _ = _state(11)
@@ -366,3 +403,41 @@ def test_budget_plot_shows_same_scheme_preservation():
     assert (dW, dE, dC) == (0.0, 0.0, 0.0)
     # Planted old-policy path resets a nonzero condensate inventory.
     assert rows[0][4] < -1.0
+
+
+@pytest.mark.parametrize("reset,target", [(True, "p3"), (False, "kessler")])
+def test_p3_restart_resets_only_declared_water(tmp_path, reset, target):
+    import rce_checkpoint
+    from legoesm.atmosphere.physics.microphysics.config import condensate_mass_slots
+    src, hc = _state(9)
+    src = _cloudy(src)  # nonzero slots 4/5 must not become vapour or latent heat
+    path = rce_checkpoint.save(tmp_path, 7, 42.0, src, microphysics="p3")
+    out, _, _ = rce_checkpoint.load(
+        path, _state(9 if reset else 3)[0], hc=hc, has_snow_number=False,
+        reset_condensate=reset, auto_reset_condensate=True, microphysics=target)
+    slots = (0,) + condensate_mass_slots("p3")
+    for before, after in zip(_budget(src, hc, slots), _budget(out, hc, slots)):
+        np.testing.assert_allclose(after, before, rtol=RTOL)
+    np.testing.assert_array_equal(out.tracers.data[..., 1:], 0.0)
+
+
+@pytest.mark.parametrize("saved,target", [("p3", "morrison"), ("morrison", "p3")])
+def test_p3_restart_scheme_change_requires_reset(tmp_path, saved, target):
+    import rce_checkpoint
+    src, hc = _state(9)
+    path = rce_checkpoint.save(tmp_path, 7, 42.0, _cloudy(src), microphysics=saved)
+    with pytest.raises(ValueError, match="rime"):
+        rce_checkpoint.load(path, src, hc=hc, has_snow_number=False,
+                            microphysics=target)
+
+
+@pytest.mark.parametrize("reset,auto", [(False, False), (True, False), (False, True)])
+@pytest.mark.parametrize("stamp", [None, "", b"p3", np.asarray(["p3"]), "unknown", 7])
+def test_p3_restart_refuses_ambiguous_unstamped_slots(tmp_path, reset, auto, stamp):
+    import rce_checkpoint
+    src, hc = _state(9)
+    path = rce_checkpoint.save(tmp_path, 7, 42.0, _cloudy(src), microphysics=stamp)
+    with pytest.raises(ValueError, match="source microphysics identity"):
+        rce_checkpoint.load(path, src, hc=hc, has_snow_number=False,
+                            microphysics="p3", reset_condensate=reset,
+                            auto_reset_condensate=auto)

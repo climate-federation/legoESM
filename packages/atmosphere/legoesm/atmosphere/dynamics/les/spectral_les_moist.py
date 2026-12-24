@@ -3,7 +3,7 @@
 Connects the (Boussinesq) spectral LES core to the SWAPPABLE legoESM
 microphysics dispatch — the same per-scheme tendency interface the plane CRM
 uses (``microphysics/integration._get_microphysics_fn``), so Morrison (default),
-Kessler, Thompson, SDM, … all swap by ``MicrophysicsConfig.scheme`` with no
+Kessler, Thompson, P3, SDM, … all swap by ``MicrophysicsConfig.scheme`` with no
 core change. Two pieces:
 
 * :func:`make_anelastic_reference` — a FIXED hydrostatic reference column
@@ -52,7 +52,8 @@ from legoesm.core.conservation import (
 )
 from legoesm.core.tracers import N_INACT_TRACER, option_tracer_slots
 from legoesm.thermo import virtual_temperature
-from legoesm.atmosphere.physics.microphysics.config import MicrophysicsConfig
+from legoesm.atmosphere.physics.microphysics.config import (
+    MicrophysicsConfig, condensate_mass_slots, require_condensate_slots)
 from legoesm.atmosphere.physics.microphysics.integration import (
     get_microphysics_fn,
     half_level_w_to_full,
@@ -102,7 +103,7 @@ def moist_diagnostics(u, v, w_centre, theta, tracers, rho_c, dz, dx,
 
 
 def conserving_positive(tracers, rho_c, dz, n_water=6, *, theta, exner,
-                        microphysics_config=None):
+                        microphysics_config=None, mass_slots=None):
     """MASS-CONSERVING positivity fixer for water, including optional hail.
 
     The pseudo-spectral scalar transport is NON-MONOTONE: at the sharp trade /
@@ -125,7 +126,11 @@ def conserving_positive(tracers, rho_c, dz, n_water=6, *, theta, exner,
 
     Returns ``(tracers_fixed, created_water, theta_fixed)`` where ``created_water`` is the
     column-summed water the OLD clip WOULD have created — a near-zero
-    monotonicity diagnostic, kept for the run log.
+    monotonicity diagnostic, kept for the run log, over q_v and the
+    condensate-MASS slots ``mass_slots`` (``None`` = all water slots; P3's
+    rime slots 4/5 are fixed but neither counted nor paid from vapour).
+    When ``microphysics_config`` is provided, its declaration supplies
+    ``mass_slots`` unless explicitly passed; optional hail is always mass.
     """
     if not 1 <= n_water <= 6:
         raise ValueError("conserving_positive requires 1..6 water mass slots")
@@ -136,14 +141,22 @@ def conserving_positive(tracers, rho_c, dz, n_water=6, *, theta, exner,
     if "q_h" in options:
         q = jnp.concatenate([q, tracers[..., options["q_h"], None]], axis=-1)
         names += ("q_h",)
+    if mass_slots is None and microphysics_config is not None:
+        mass_slots = condensate_mass_slots(microphysics_config.scheme)
+    mass_indices = ([i for i in range(n_water)] if mass_slots is None else
+                    [k for k in (0,) + tuple(mass_slots) if k < n_water])
+    if "q_h" in options:
+        mass_indices.append(n_water)
+    mass_names = tuple(names[i] for i in mass_indices if i != 0)
     totals = jnp.sum(q * w[None, None, :, None], axis=2)
-    debt = jnp.sum(jnp.maximum(-totals[..., 1:], 0.0), axis=-1)
+    debt = jnp.sum(jnp.maximum(-totals[..., mass_indices[1:]], 0.0), axis=-1)
     infeasible = jnp.any(totals[..., 0] < debt)
     fields = {name: q[..., i] for i, name in enumerate(names)}
     fields, temperature = pay_condensate_deficit_from_vapour(
-        fields, theta * exner, w, condensate=names[1:])
+        fields, theta * exner, w, condensate=mass_names)
     theta_fixed = theta + (temperature - theta * exner) / exner
-    created = jnp.sum(jnp.maximum(-q, 0.0) * w[None, None, :, None])
+    created = jnp.sum(jnp.maximum(-q[..., jnp.asarray(mass_indices)], 0.0)
+                      * w[None, None, :, None])
     q = jnp.stack([fields[name] for name in names], axis=-1)  # (ny,nx,nz,n_water)
     q_clip = jnp.clip(q, 0.0, None)
     col_before = jnp.sum(q * w[None, None, :, None], axis=2, keepdims=True)
@@ -234,7 +247,7 @@ def make_anelastic_reference(z_c, z_f, p_sfc, theta_prof, qv_prof=None,
 
 def make_les_microphysics_fn(micro_config: MicrophysicsConfig,
                              ref: SpectralRefState, dz: float, dt: float, *,
-                             z_f=None, latitude_deg=None):
+                             z_f=None, latitude_deg=None, condensate_slots=None):
     """Build the swappable microphysics adapter for the spectral LES.
 
     Returns ``micro(theta, tracers, w=None, *, w_half=None) -> (dtheta_dt, dtracers_dt,
@@ -248,6 +261,8 @@ def make_les_microphysics_fn(micro_config: MicrophysicsConfig,
     the scheme's sedimentation positivity limiter).  ``w`` is Thompson's
     cell-centred input. Option schemes use the resolved ``w_half`` and
     grid interface heights ``z_f``, all in bottom-up LES order.
+    ``condensate_slots``: the LES core config's ``condensate_slots``; must
+    equal the scheme's declared condensate-mass slots (``None`` = 1-5).
     """
     scheme_name, micro_fn, scheme_config = get_microphysics_fn(micro_config)
     options = option_tracer_slots(micro_config)
@@ -273,16 +288,11 @@ def make_les_microphysics_fn(micro_config: MicrophysicsConfig,
             "near-100% cloud cover and inflated LWP (BOMEX/DYCOMS/RICO measured "
             "cloud_cover ~0.9-1.0, LWP 20-43 g/m^2 vs 0.03-0.24 / 0.4-5 g/m^2 for "
             "the resolved-cloud schemes). Use a resolved-cloud microphysics: "
-            "kessler, seifert_beheng, morrison, thompson, sdm, or fast_sbm.")
-    if scheme_name == "p3":
-        # Vote 2026-12-03 (author/GLM/codex: B, B, B): refuse until the LES
-        # cores read the scheme's condensate-mass slots.
-        raise ValueError(
-            "spectral-LES microphysics adapter: 'p3' stores the rime MASS in "
-            "slot 4 (already inside ice, slot 3) and the rime VOLUME in slot "
-            "5, but the LES cores' buoyancy and SGS stability count slots 1-5 "
-            "as condensate mass (microphysics.config.condensate_mass_slots is "
-            "not yet threaded into them).  Use another resolved-cloud scheme.")
+            "kessler, seifert_beheng, morrison, thompson, p3, sdm, or fast_sbm.")
+    # the LES core's condensate_slots must be the scheme's declaration
+    # (None = the standard slots 1-5; P3 leaves out its rime slots 4/5)
+    require_condensate_slots(scheme_name, condensate_slots,
+                             "spectral-LES microphysics adapter")
     if micro_fn is None:                                   # scheme "none"
         raise ValueError("microphysics scheme 'none' — build no adapter; run "
                          "the dry driver instead.")

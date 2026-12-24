@@ -608,6 +608,21 @@ def trace_windows(spec: str | None, rank: str, n_windows: str | None = None,
             for k in range(nw)]
 
 
+def snow_in_radiation(cfg) -> bool:
+    """True when the run's radiation reads the snow tracer: ecRad (snow joins
+    the ice) or CAM6 snow in RRTMGP.  CMIP6 then counts snow in clivi/clwvi.
+    False where the scheme's q_s is not condensate mass: P3's is rime, already
+    in q_i."""
+    from legoesm.atmosphere.physics.microphysics.config import condensate_mass_species
+    if "q_s" not in condensate_mass_species(getattr(cfg, "microphysics", "none")):
+        return False
+    radiation = getattr(cfg, "radiation", "none")
+    return radiation == "ecrad_ifs" or (
+        radiation in ("rrtmg", "rrtmgp")
+        and getattr(cfg, "cloud_scheme", "none") == "cam6_clubb"
+        and bool(getattr(cfg, "cloud_cam6_snow_in_rad", False)))
+
+
 def _standalone_cloud_config(cfg, cloud_scheme: str,
                              allow_convective_cloud: bool = False):
     """Tuned ``CloudConfig`` for the standalone (MPAS/spectral) radiation path.
@@ -2722,6 +2737,7 @@ class ModelDriver:
                 grid=config.grid._replace(grid_type=canonical_grid_type),
             )
         config.validate_icon_vdiff_lane()
+        config.validate_icon_tmx_lane()
         self.config = config
         # Cube-vertex halo fill is a module global read at trace time, so it
         # is applied here, before anything is traced.  Only the cubed-sphere
@@ -4404,15 +4420,18 @@ class ModelDriver:
         """turbulence=ifs_vdf: the filtered subgrid-orography std (IFS sigflt,
         ``SSO_STDH_FILT``) for its turbulent orographic form drag, read from
         ``subgrid_orography_path`` through the same loader and remap as the
-        GWD's ``SSO_STDH``.  Required; never defaulted (vote 9 G9)."""
+        GWD's ``SSO_STDH``, and the Lott-Miller SSO_STDH/K/L/M for its SSO drag
+        (``load_sso_lott_miller``).  Required; never defaulted (vote 9 G9)."""
         if not sso_path:
             raise ValueError(
                 "turbulence=ifs_vdf needs subgrid_orography_path: a file carrying "
                 "SSO_STDH_FILT (the filtered subgrid orography std for its form drag).")
-        from legoesm.grids.topography import load_subgrid_orography
+        from legoesm.grids.topography import load_sso_lott_miller, load_subgrid_orography
         filt = load_subgrid_orography(self.grid, sso_path, var_name="SSO_STDH_FILT").astype(dtype)
+        sso = jax.tree_util.tree_map(lambda a: a.astype(dtype),
+                                     load_sso_lott_miller(self.grid, sso_path))
         try:
-            self.grid = self.grid._replace(subgrid_topo_filt_stddev=filt)
+            self.grid = self.grid._replace(subgrid_topo_filt_stddev=filt, sso=sso)
         except (TypeError, ValueError, AttributeError) as e:
             raise ValueError(
                 "turbulence=ifs_vdf runs on the MPAS lane only; grid type "
@@ -4424,7 +4443,7 @@ class ModelDriver:
                     f"filtered subgrid orography has {filt.shape[0]} columns "
                     f"but the rank-local mesh has {int(_lm.nCells)}")
             self._voronoi_layout = self._voronoi_layout._replace(
-                local_mesh=_lm._replace(subgrid_topo_filt_stddev=filt))
+                local_mesh=_lm._replace(subgrid_topo_filt_stddev=filt, sso=sso))
         logger.info("  Filtered subgrid orography (IFS VDF form drag): %s (max=%.0f m)",
                     sso_path, float(jnp.max(filt)))
 
@@ -6734,8 +6753,11 @@ class ModelDriver:
                 cam6_rhminis=getattr(self.config, "cloud_cam6_rhminis", None),
                 cam6_rhmaxis=getattr(self.config, "cloud_cam6_rhmaxis", None),
             )
+        from legoesm.atmosphere.physics.microphysics.config import (
+            condensate_mass_species)
         self.diagnostics = DiagnosticCollector(
             nlev=self.config.grid.nlev,
+            condensate_mass=condensate_mass_species(self.config.microphysics),
             sigma_full=self.sigma.sigma_full,
             vcoord=self.sigma,
             dsigma=self.sigma.dsigma,
@@ -6759,6 +6781,7 @@ class ModelDriver:
             start_year=self.config.start_year,
             cloud_config=diag_cloud_config,
             clubb_config=diag_clubb_config,
+            snow_in_radiation=snow_in_radiation(self.config),
             # tas 2 m profile uses the SAME MOST bulk scheme and stable-branch
             # functions as the surface fluxes (defaults are byte-identical:
             # "constant" keeps the historical coare3 profile stand-in).
@@ -11495,7 +11518,9 @@ class ModelDriver:
             _qfrz_e = None
             if self.state.tracers is not None:
                 for _fk in ("q_i", "q_s", "q_g", "q_h"):
-                    if _fk in self.state.tracers:
+                    # Declared condensate mass only (not P3's rime slots).
+                    if (_fk in self.state.tracers
+                            and _fk in self._water_mass_names()):
                         _fd = self.state.tracers[_fk].data
                         _qfrz_e = _fd if _qfrz_e is None else _qfrz_e + _fd
 
@@ -11527,7 +11552,7 @@ class ModelDriver:
                 return _slot(i)
             _atop = _closure_slot(_sfc_diag_slot("rad_absorbed_above_top"))
             _pfz = _closure_slot(_sfc_diag_slot("precip_frozen"))
-            _lfs = None if _pfz is None else constants.L_f * _pfz  # latent-ok: deferred #2973
+            _lfs = None if _pfz is None else constants.L_f * _pfz  # latent-ok: reference energy definition
             _rad = (_sw_dn, _sw_up, _lw_up, _sw_ns, _lw_ns)
         except Exception as exc:  # noqa: BLE001
             if not _partitioned:
@@ -12289,6 +12314,7 @@ class ModelDriver:
         # which the collector skips rather than publishing a zero.
         q_c = None
         q_i = None
+        q_s = None
         _out_cfg = getattr(getattr(self, "config", None), "output", None)
         if (getattr(_out_cfg, "clear_sky_diag", False)
                 and state.tracers is not None):
@@ -12296,6 +12322,8 @@ class ModelDriver:
                 q_c = state.tracers["q_c"].data
             if "q_i" in state.tracers:
                 q_i = state.tracers["q_i"].data
+            if snow_in_radiation(self.config):
+                q_s = state.tracers["q_s"].data
         # Flux fields (slots of the sfc_diag contract: 2 precip
         # [kg/m2/s], 3 lw_up_toa, 4 sw_up_toa, 5 sw_down_toa, 6 shflx,
         # 7 lhflx) — INTERVAL MEANS from the per-step accumulator when
@@ -12432,6 +12460,7 @@ class ModelDriver:
             q_v=q_v,
             q_c=q_c,
             q_i=q_i,
+            q_s=q_s,
             u_east=u_east,
             v_north=v_north,
             precip=precip,

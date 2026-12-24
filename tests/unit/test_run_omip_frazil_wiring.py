@@ -60,6 +60,10 @@ def test_supercooled_column_makes_ice_only_with_frazil(tmp_path, frazil):
     from legoesm.ocean.vertical import compute_layer_thickness
     model, state, js = _setup(tmp_path, frazil=frazil)
     assert js["enable_frazil"] is frazil
+    # This wiring test asserts exact equilibrium. The smooth production
+    # default's remelt gap is covered separately by test_frazil_rule5.
+    if frazil:
+        js["frazil_config"] = js["frazil_config"]._replace(supercooling_switch_width_K=0.0)
     state, tf_C = _supercool(state)
     dt = 300.0
     block_fn = run_omip._build_jra55_block_fn(model, js, dt)

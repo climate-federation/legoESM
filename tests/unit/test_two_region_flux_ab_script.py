@@ -3,6 +3,7 @@ import importlib.util
 import pathlib
 import re
 
+import pytest
 import yaml
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
@@ -43,3 +44,6 @@ def test_each_deck_row_matches_its_cloud_scheme_and_subcolumns():
         (n_sub,) = set(_find(y, ("cloud_n_subcolumns",)))
         want_scheme, want_n, _ = mod.SETUPS[setup]
         assert (scheme, n_sub) == (want_scheme, want_n), deck
+        if scheme == "icon_koe":
+            with pytest.raises(ValueError, match="ICON KOE optics require"):
+                mod.solve({}, setup)

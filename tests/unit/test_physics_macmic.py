@@ -163,6 +163,7 @@ def test_macmic_matches_the_sequential_reference_and_is_not_a_rescaling():
     assert bool(jnp.isfinite(t3.dT_dt.data).all())
 
 
+@pytest.mark.usefixtures("float64")
 def test_jit_parity_and_finite_gradient():
     from legoesm.atmosphere.physics.combined import make_physics
     mesh, sigma, state = _moist_setup()

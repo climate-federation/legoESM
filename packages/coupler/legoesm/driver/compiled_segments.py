@@ -1753,7 +1753,9 @@ def split_physics_single_rank(carry, T_new, u_new, v_new, p_s_new,
     # water/dry enthalpy to the (global-mean) column store.
     if statics.budget_ledger:
         from legoesm.diagnostics.process_ledger import column_store_snapshot
-        _led_q_names = ("q_v", "q_c", "q_r", "q_i", "q_s", "q_g")
+        # Water mass only: P3's rime slots (q_s, q_g) are not mass.
+        _led_q_names = tuple(n for n in ("q_v", "q_c", "q_r", "q_i", "q_s",
+                                         "q_g") if n in water_names)
         _before_moist = carry_moist(carry)
         _led_before = column_store_snapshot(
             carry.p_s, statics.dsigma, carry.T,
@@ -1953,9 +1955,9 @@ def split_physics_single_rank(carry, T_new, u_new, v_new, p_s_new,
             moist["q_r"] + statics.dt * phys_out.dq_r_dt,
             None if moist["q_i"] is None
             else moist["q_i"] + statics.dt * phys_out.dq_i_dt,
-            None if moist["q_s"] is None
+            None if moist["q_s"] is None or "q_s" not in statics.water_names
             else moist["q_s"] + statics.dt * phys_out.dq_s_dt,
-            None if moist["q_g"] is None
+            None if moist["q_g"] is None or "q_g" not in statics.water_names
             else moist["q_g"] + statics.dt * phys_out.dq_g_dt,
             *([moist["q_h"] + statics.dt * phys_out.option_tendencies["q_h"]]
               if "q_h" in moist else []),
@@ -1966,7 +1968,9 @@ def split_physics_single_rank(carry, T_new, u_new, v_new, p_s_new,
         # enthalpy of the layer mass the physics water carried in or out.
         _led_clipped = column_store_snapshot(
             p_s_phys, statics.dsigma, T_upd,
-            q_v_upd, q_c_upd, q_r_upd, q_i_upd, q_s_upd, q_g_upd,
+            q_v_upd, q_c_upd, q_r_upd, q_i_upd,
+            q_s_upd if "q_s" in statics.water_names else None,
+            q_g_upd if "q_g" in statics.water_names else None,
             *([_floored["q_h"]] if "q_h" in _floored else []),
             area=statics.grid.grid_area)
         _led_clips = (_led_clipped - _led_raw) / statics.dt

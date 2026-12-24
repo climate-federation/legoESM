@@ -246,6 +246,8 @@ class ICONMetrics(NamedTuple):
     zd_intcoef: jnp.ndarray         # (nC, 3, nlev)
     zd_vertidx: jnp.ndarray         # (nC, 3, nlev) absolute level index
     topography: jnp.ndarray         # (nC,)
+    wgtfacq1_c: jnp.ndarray         # (nC, 3)  model top: weights of levels 0, 1, 2 (ICON TMX)
+    wgtfacq1_e: jnp.ndarray         # (nE, 3)
 
 
 class ICONMetricsConfig(NamedTuple):
@@ -360,6 +362,8 @@ def build_icon_metrics(grid, vcfg: ICONVerticalConfig, topography=None,
     w1, w2, w3 = _quadratic_extrapolation_weights(
         z_ifc[:, nlev], z_ifc[:, nlev - 1], z_ifc[:, nlev - 2], z_ifc[:, nlev - 3])
     wq_c = np.stack([w1, w2, w3], axis=1)
+    # wgtfacq1_c (mo_vertical_grid.f90:953-968): the same at the model top
+    wq1_c = np.stack(_quadratic_extrapolation_weights(*z_ifc[:, :4].T), axis=1)
 
     # coeff_dwdz (icon4py _compute_coeff_dwdz)
     c1 = np.zeros((nC, nlev))
@@ -522,6 +526,7 @@ def build_icon_metrics(grid, vcfg: ICONVerticalConfig, topography=None,
         ddqz_z_full_e=f64(to_edge(ddqz_full)),
         wgtfac_c=f64(wf), wgtfac_e=f64(to_edge(wf)),
         wgtfacq_c=f64(wq_c), wgtfacq_e=f64(to_edge(wq_c)),
+        wgtfacq1_c=f64(wq1_c), wgtfacq1_e=f64(to_edge(wq1_c)),
         coeff1_dwdz=f64(c1), coeff2_dwdz=f64(c2),
         ddxn_z_full=f64(ddxn_full), ddxt_z_full=f64(ddxt_full),
         theta_ref_mc=f64(theta_ref_mc), exner_ref_mc=f64(exner_ref_mc), rho_ref_mc=f64(rho_ref_mc),

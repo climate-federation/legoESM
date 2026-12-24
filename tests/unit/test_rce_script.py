@@ -1,7 +1,7 @@
 """Smoke test for the RCE (Radiative-Convective Equilibrium) script.
 
 Verifies import, grid setup, initial state construction, and a single
-physics step for the cubed-sphere configuration.
+physics step for the supported lat-lon configuration.
 """
 
 import jax.numpy as jnp
@@ -11,13 +11,16 @@ import pytest
 class TestRCESetup:
     """Verify RCE experiment can be configured and initialized."""
 
-    def test_cubed_sphere_setup_and_single_step(self):
-        """Set up RCE on a small cubed-sphere grid and run one physics step."""
-        from legoesm.grids.cubed_sphere import create_cubed_sphere
+    def test_latlon_setup_and_single_step(self):
+        """Set up RCE on a small lat-lon grid and run one physics step.
+
+        The C/D-grid cube used by the original smoke test was retired.
+        """
+        from legoesm.grids.latlon import create_latlon_grid
         from legoesm.grids.vertical import create_sigma_coordinate
         from legoesm.driver.component_factory import create_atmosphere_dycore
         from legoesm.driver.config import ExperimentConfig, GridConfig, DycoreConfig
-        from legoesm.atmosphere.forcing.idealized.held_suarez import held_suarez_init
+        from legoesm.atmosphere.forcing.idealized.held_suarez import held_suarez_init_latlon
         from legoesm.atmosphere.physics.radiation.config import GrayRadiationConfig
         from legoesm.atmosphere.physics.convection.config import SBMConfig
         from legoesm.atmosphere.physics.radiation.gray import gray_radiation
@@ -27,17 +30,17 @@ class TestRCESetup:
         from legoesm.thermo import saturation_mixing_ratio
 
         N, NLEV, DT = 8, 10, 600.0
-        grid = create_cubed_sphere(N)
+        grid = create_latlon_grid(N, 2 * N)
         sigma = create_sigma_coordinate(NLEV)
 
         config = ExperimentConfig(
-            grid=GridConfig(grid_type="cubed_sphere", resolution=N, nlev=NLEV),
-            dycore=DycoreConfig(energy_fixer=False, discretization="cdgrid", dt=DT),
+            grid=GridConfig(grid_type="latlon", resolution=N, nlev=NLEV),
+            dycore=DycoreConfig(energy_fixer=False, discretization="latlon_cgrid", dt=DT),
         )
         model = create_atmosphere_dycore(config, grid, sigma)
 
         # Initial state
-        state = held_suarez_init(grid, sigma, T_init=280.0)
+        state = held_suarez_init_latlon(grid, sigma, T_init=280.0)
         p_full_init = state.p_s.data[..., None] * sigma.sigma_full
         q_sat_init = saturation_mixing_ratio(state.T.data, p_full_init)
         q_v = 0.6 * q_sat_init * sigma.sigma_full ** 2

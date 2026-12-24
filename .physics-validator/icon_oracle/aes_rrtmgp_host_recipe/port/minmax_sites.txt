@@ -1,0 +1,91 @@
+MAX / MIN call sites of the ICON-AES radiation host layer as gfortran 10.2 -O0 compiled them.
+Library: _icon2_build/aes_rrtmgp_host_recipe/out_11922874/build_oracle/liboracle.so (oracle job 11922874).
+Command: objdump -d --no-show-raw-insn liboracle.so ; every maxsd / minsd of the scheme's routines is listed.
+AT&T syntax "maxsd S, D": D = (D > S) ? D : S ; "minsd S, D": D = (D < S) ? D : S.  So D is the first operand of
+icon_switches.fmax_gf10 / fmin_gf10 and S the second.  The order matters for -0.0 against +0.0 and for NaN only.
+
+routine                                   source                          first operand (D)   second operand (S)
+gas_profiles:300                          MAX(profile*frad, 0)            0                   profile*frad
+cloud_profiles:397, :398                  MAX(q*m*frad, 0)                0                   q*m*frad
+clamp_pressure:544 inner                  max(tgt_min, src)               src                 tgt_min
+clamp_pressure:544 outer                  min(tgt_max, .)                 tgt_max             the maximum
+clamp_temperature:561 inner               max(low, src)                   src                 low
+clamp_temperature:561 outer               min(high, .)                    the maximum         high
+onBlock:880 inner                         MIN(1, pcos_mu0)                pcos_mu0            1
+onBlock:880 outer                         MAX(1e-10, .)                   1e-10               the minimum
+onBlock:905 (band albedo) inner / outer   MAX(0, MIN(1, f))               1 / 0               f / the minimum
+set_fractions:72 inner / outer            MAX(0, MIN(1, f))               1 / 0               f / the minimum
+particle size, ice:1838 inner             MIN(reimax, 1e6*reff)           1e6*reff            reimax
+particle size, ice:1838 outer             MAX(reimin, .)                  the minimum         reimin
+particle size, droplet:1851 inner         MIN(relmax, r)                  relmax              r
+particle size, droplet:1851 outer         MAX(relmin, .)                  relmin              the minimum
+
+Raw instructions (routine, the two instructions before, the instruction):
+<__mo_cloud_gas_profiles_MOD_cloud_profiles>:
+   10308:	mulsd  -0xc0(%rbp),%xmm1
+   10310:	pxor   %xmm0,%xmm0
+   10314:	maxsd  %xmm1,%xmm0
+<__mo_cloud_gas_profiles_MOD_cloud_profiles>:
+   103af:	mulsd  -0xc0(%rbp),%xmm1
+   103b7:	pxor   %xmm0,%xmm0
+   103bb:	maxsd  %xmm1,%xmm0
+<__mo_cloud_gas_profiles_MOD_gas_profiles>:
+   12401:	mulsd  %xmm0,%xmm1
+   12405:	pxor   %xmm0,%xmm0
+   12409:	maxsd  %xmm1,%xmm0
+<__mo_fluxes_icon_MOD_set_fractions>:
+   16e5f:	movsd  (%rax,%rdx,8),%xmm2
+   16e64:	divsd  %xmm2,%xmm0
+   16e68:	minsd  %xmm0,%xmm1
+<__mo_fluxes_icon_MOD_set_fractions>:
+   16e68:	minsd  %xmm0,%xmm1
+   16e6c:	pxor   %xmm0,%xmm0
+   16e70:	maxsd  %xmm1,%xmm0
+<__mo_rte_rrtmgp_interface_MOD_prepare_cloud_particle_size_for_optics>:
+   183e7:	movsd  0x528f9(%rip),%xmm0        # 6ace8 <gas_names.0+0x48>
+   183ef:	mulsd  %xmm1,%xmm0
+   183f3:	minsd  %xmm3,%xmm0
+<__mo_rte_rrtmgp_interface_MOD_prepare_cloud_particle_size_for_optics>:
+   183ef:	mulsd  %xmm1,%xmm0
+   183f3:	minsd  %xmm3,%xmm0
+   183f7:	maxsd  %xmm2,%xmm0
+<__mo_rte_rrtmgp_interface_MOD_prepare_cloud_particle_size_for_optics>:
+   1863d:	mulsd  -0x158(%rbp),%xmm0
+   18645:	movsd  -0x1d0(%rbp),%xmm1
+   1864d:	minsd  %xmm0,%xmm1
+<__mo_rte_rrtmgp_interface_MOD_prepare_cloud_particle_size_for_optics>:
+   18651:	mov    -0x138(%rbp),%rax
+   18658:	movsd  (%rax),%xmm0
+   1865c:	maxsd  %xmm1,%xmm0
+<__mo_rte_rrtmgp_interface_MOD_rte_rrtmgp_interface_onblock>:
+   282fb:	mov    -0x190(%rbp),%rax
+   28302:	movsd  (%rax,%rdx,8),%xmm1
+   28307:	minsd  %xmm0,%xmm1
+<__mo_rte_rrtmgp_interface_MOD_rte_rrtmgp_interface_onblock>:
+   28307:	minsd  %xmm0,%xmm1
+   2830b:	movsd  0x42a0d(%rip),%xmm0        # 6ad20 <gas_names.0+0x80>
+   28313:	maxsd  %xmm1,%xmm0
+<__mo_rte_rrtmgp_interface_MOD_rte_rrtmgp_interface_onblock>:
+   28527:	subsd  %xmm2,%xmm0
+   2852b:	divsd  -0x790(%rbp),%xmm0
+   28533:	minsd  %xmm0,%xmm1
+<__mo_rte_rrtmgp_interface_MOD_rte_rrtmgp_interface_onblock>:
+   28533:	minsd  %xmm0,%xmm1
+   28537:	pxor   %xmm0,%xmm0
+   2853b:	maxsd  %xmm1,%xmm0
+<__mo_rte_rrtmgp_interface_MOD_clamp_temperature>:
+   2e74d:	mov    -0x50(%rbp),%r9
+   2e751:	movsd  (%r9,%rbx,8),%xmm0
+   2e757:	maxsd  %xmm2,%xmm0
+<__mo_rte_rrtmgp_interface_MOD_clamp_temperature>:
+   2e751:	movsd  (%r9,%rbx,8),%xmm0
+   2e757:	maxsd  %xmm2,%xmm0
+   2e75b:	minsd  %xmm1,%xmm0
+<__mo_rte_rrtmgp_interface_MOD_clamp_pressure>:
+   2ed48:	mov    -0x40(%rbp),%rdx
+   2ed4c:	movsd  (%rdx,%rsi,8),%xmm1
+   2ed51:	maxsd  %xmm0,%xmm1
+<__mo_rte_rrtmgp_interface_MOD_clamp_pressure>:
+   2ed5f:	mov    -0x78(%rbp),%rdx
+   2ed63:	movsd  (%rdx,%rsi,8),%xmm0
+   2ed68:	minsd  %xmm1,%xmm0

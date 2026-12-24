@@ -278,6 +278,19 @@ def test_mixed_float_dtypes_raise(other):
         assert isinstance(err, ValueError) and "t's dtype" in str(err) and other in str(err), repr(err)
 
 
+@pytest.mark.parametrize("dtype", [jnp.int32, jnp.bool_, jnp.complex128])
+def test_nonfloating_temperature_raises(dtype):
+    """Even uniformly non-floating fields must fail the REAL(wp) guard."""
+    arrays, _, _ = CASES["base"]
+    fields = ig.IconGraupelFields(**{
+        k: jnp.asarray(v, dtype=dtype) for k, v in _sub(arrays, E2E_COLS).items()
+        if k in ig.IconGraupelFields._fields
+    })
+    for check in (ig.icon_1mom_dtype, jax.jit(ig.icon_1mom_dtype, static_argnums=1)):
+        with pytest.raises(ValueError, match="t must have a floating dtype"):
+            check(fields, "icon_graupel")
+
+
 def test_cold_warm_deposition_follows_icon_nesting():
     """ICON: IF (present) IF (T <= t0) cold ELSE IF (melting) (IF (qv < qsw0) melt ELSE 0)
     ELSE evaporation, as exclusive-branch weights l4 (tle c + (1 - tle)(mw evm m + (1 - mw) e)).
@@ -292,7 +305,7 @@ def test_cold_warm_deposition_follows_icon_nesting():
 
 @pytest.mark.parametrize("dT", [0.1 + 1e-6, 0.5])
 def test_no_riming_or_snow_to_graupel_while_shedding(dT):
-    """T >= t0 + dT everywhere (dT = 0.5 K, and the edge of the 0.1 K temperature band),
+    """T = t0 + dT everywhere (dT = 0.5 K, and the edge of the 0.1 K temperature band),
     qi = 0, snow present, cloud water inside its presence band (warm3 fractional): ICON
     sheds all rimed water to rain (srim, srim2, sconsg = 0), so neither snow nor graupel
     depends on qc.  Gating on warm3 * (T >= t0) let srim and sconsg act (review round 3,
@@ -303,7 +316,8 @@ def test_no_riming_or_snow_to_graupel_while_shedding(dT):
     from legoesm import constants
     arrays, init, opts = CASES["base"]
     sub = {k: np.array(v) for k, v in _sub(arrays, [0, 1, 2, 3]).items()}
-    sub["t"] = np.maximum(sub["t"], constants.T_freeze + dT)
+    sub["t"] = np.full_like(sub["t"], constants.T_freeze + dT)
+    assert (sub["t"] == constants.T_freeze + dT).all(), "isolate the shedding temperature"
     sub["qi"] = np.zeros_like(sub["qi"])
     sub["qc"] = np.full_like(sub["qc"], 1e-15 + 0.5 * DEFAULTS["presence_width"])
     sub["qs"] = np.full_like(sub["qs"], 1e-4)
