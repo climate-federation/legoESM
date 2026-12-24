@@ -186,7 +186,7 @@ Kept exact at the default (vote G9), because they cannot act on states the schem
 | 1284, 3180 | `MAX(SQRT(tke), 1e-25)` | acts below TKE = 1e-50, i.e. at 0. A time step returns at least 0.9 times 5e-5 above the surface; the initialisation at least 3.75e-5 (1-2-1 filter next to a surface value of 0). A caller may pass 0: the value is ICON's, the derivative of the square root there is 0 (G12) |
 | 1288, 3182 | `tau < 1e-25` -> 300 s | needs TKE above 1e46; the scheme caps it at 3e3 |
 | 1436 | `MAX(S2, 1e-25)` | only the sign of Ri is used, and the smooth form tests `bvf` instead |
-| 3149 | `MAX(Gm2 c^2, 1e-25)` | never for Ri from -1e4 to 100 (`census.txt`, `init_ri`); the result is used from -100 (default: -102) to 0.95 only |
+| 3149 | `MAX(Gm2 c^2, 1e-25)` | Gm2 is at least 0.027 for Ri from -100 to 0.95, where it is used (arithmetic); never in float64 for Ri from -1e4 to 100 (`census.txt`, `init_ri`). In float32 ICON's form of the root can lose all digits near Ri = 0.00925; the default uses another form (below) |
 | 3217 | second `MAX(tke, tkemin)` | already limited at :3154; `max_rel` twice would raise the floor |
 | 3078 | `MIN(cover, 1)` | an interpolation of numbers <= 1 |
 | 4588 | `MAX(discr, 0)` | positive definite (UNCOVERED, below); the root gets derivative 0 at 0 |
@@ -197,7 +197,8 @@ masks, `l_pat > 0`, the sign of `tkhmin_strat`, `tkmmin_strat`, `ltmpcor`, all `
 
 Differences in structure at the default, none of them at width 0: the two Richardson-number limits of the initialisation are tested without division
 (`0.95*S2 + bvf > 0` = "the closure applies", `bvf - 100*S2 > 0` = "free convection") and blend the TKE, not `Gm2` = 1e10; the closure's root is evaluated only
-where its weight is not 0, because it has a pole at Ri = 0.955. Reset of Pt: all three quantities go to a consistent triple
+where its weight is not 0, because it has a pole at Ri = 0.955. Its root is `(num - r)/(2 den)` in ICON, which reads 0/0 at Ri = 0.00925 (`den` = 0); where `num > 0`
+the default takes the same root as `2 k2/(num + r)` (J14). Reset of Pt: all three quantities go to a consistent triple
 (`1e-25*(dry, wet)/(dry^2+wet^2)`), ICON's own formula has a pole at Pt = 0. No clearing of the exponential cloud tail (cover below 4e-13).
 
 Invariants: diffusivities stay above their minima (`max_rel >= max`), cover in [0, 1] and `Pt = dry*thlthv + wet*qtthv` (both tested on 4000 random states), qv and
@@ -470,6 +471,8 @@ Stage D (`vote_j.md`; `vote_j_glm.out` = `nwp_tkesv_voteJ_1`; codex J1-J6 in `re
 | J11 | smooth MIN of two zeros: the first operand, as the ICON microphysics ports do (a) / the second, as the compiled MIN (b); same value | a/(open)/(open) | done |
 | J12 | `_size` scaled by its largest term, length scale through `stable_div` (a) / plain (b); same values to the last bits, bitwise at the hard limit | a/(open)/(open) | done |
 | J13 | settings of the tests of round 3: slopes at steps 1e-11 and 1e-12 m s-2 for the level without TKE, Pt with variances of 5.025e-26 at steps 1e-6 and 1e-7 of 1e-25, bounds of J6; dry float32 column with a surface flux of 1e-24 kg m-2 s-1; cloud slope exactly 0 | a/(open)/(open) | |
+
+| J14 | the root for Gm2 of the cold start in the default form without cancellation, `2 k2/(num + r)` where `num > 0`; ICON's form at the hard limit (a) / ICON's form everywhere (b). Test: 50 columns with Ri 0.0090 to 0.0095, float32 against float64 to rtol 1e-3 (measured (open4)) | a/(open)/(open) | |
 
 ### Choices of this branch
 

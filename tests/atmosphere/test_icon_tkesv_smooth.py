@@ -165,7 +165,10 @@ WITHOUT_HELPER = {
                    "jnp.where(tau < _SMALL, _TAU_RI_REF, tau)",
                    "fmax(s2, _SMALL)", "fmin(1.0, _HSHR_HGT_FAC * dz)"],
     "init_turb_tkesv": ["fmin(1.0, _half(as_weight(sw.pres(qc > _SMALL, qc, _SMALL), qc.dtype), w))",
-                        "jnp.abs(bvf)", "jnp.abs(bvf)", "jnp.where(used, -bvf, 0.0)", "jnp.where(used, s2_pos, 1.0)", "fmax(x * c_eps_var * c_eps_var, _SMALL)",
+                        "jnp.abs(bvf)", "jnp.abs(bvf)", "jnp.where(used, -bvf, 0.0)", "jnp.where(used, s2_pos, 1.0)", "num > 0.0",
+                        "jnp.where(above, 2.0 * k2 / jnp.where(above, num + root, 1.0), "
+                        "(num - root) / jnp.where(above, 1.0, 2.0 * den))",
+                        "fmax(x * c_eps_var * c_eps_var, _SMALL)",
                         "fmax(jnp.sqrt(tke), _SMALL)", "jnp.where(tau < _SMALL, _TAU_RI_REF, tau)", "fmax(tke, _TKEMIN)"]}
 
 
@@ -421,6 +424,21 @@ def test_vapour_added_to_dry_air_stays_vapour():
     change = jnp.zeros_like(a["qv"]).at[:, 10].set(1.0)
     _, slope = jax.jvp(lambda e: _step(dict(a, qv=a["qv"] + e * change)), (0.0,), (1.0,))
     assert float(jnp.abs(slope.qc_tens).max()) == 0.0 and float(jnp.abs(slope.qv_tens).max()) > 0.0
+
+
+def test_cold_start_in_single_precision_at_the_removable_pole():
+    """the equation for Gm2 reads 0/0 at Ri = 0.00925, in weakly stable shear; columns with Ri = 0.0090 to 0.0095"""
+    ncol, ke = 50, 40
+    hhl = jnp.tile(jnp.linspace(4000.0, 0.0, ke + 1), (ncol, 1))
+    z, one, sfc = 0.5 * (hhl[:, :-1] + hhl[:, 1:]), jnp.ones((ncol, ke)), jnp.ones(ncol)
+    ri = jnp.linspace(0.0090, 0.0095, ncol)[:, None]
+    a = dict(gz0=0.1 * sfc, hhl=hhl, rdz_half=0.01 * jnp.ones_like(hhl), epr=one, u=0.01 * z, v=0.0 * one, qv=0.0 * one,
+             qc=0.0 * one, t=300.0 * (1.0 + ri * 1.0e-4 / tk._GRAV * z), tke_sfc=sfc)
+    single = {k: jnp.asarray(v, jnp.float32) for k, v in a.items()}
+    double = {k: jnp.asarray(v, jnp.float64) for k, v in single.items()}
+    x, y = (tk.init_turb_tkesv(tk.IconTkesvConfig(), **b) for b in (single, double))
+    for k in ("tke", "tkvm", "tkvh"):
+        np.testing.assert_allclose(getattr(x, k), getattr(y, k), rtol=1e-3, err_msg=k)
 
 
 def test_single_precision_without_turbulence_or_water():
