@@ -119,7 +119,8 @@ def test_no_plumes_up_to_1850(date, table, bank):
     host, optics = _host_inputs(bank["synthetic"]), _optics(bank["synthetic"])
     nwp = sp.nwp_add_bc_aeropt_splumes(table, date, *host, *optics)
     *aes, x_cdnc, f = sp.aes_add_bc_aeropt_splumes_opt(table, date, *host, *optics)
-    assert all(a is b for a, b in zip(nwp, optics[2:])) and all(a is b for a, b in zip(aes, optics[2:]))
+    for out in (nwp, aes):
+        assert len(out) == 3 and all(a is b for a, b in zip(out, optics[2:]))
     assert x_cdnc is None and f is None
     kept = object()
     assert sp.aes_add_bc_aeropt_splumes_opt(table, date, *host, *optics, f=kept)[-2:] == (None, kept)
@@ -132,7 +133,7 @@ def test_cached_geometry_factors_are_used_as_given(table, bank):
     *first, f = sp.aes_add_bc_aeropt_splumes_opt(table, fx.FULL_DATE, *host, *optics)
     *again, f_again = sp.aes_add_bc_aeropt_splumes_opt(table, fx.FULL_DATE, *host, *optics, f=f)
     assert f_again is f
-    for a, b in zip(first, again):
+    for a, b in zip(first, again, strict=True):
         np.testing.assert_array_equal(a, b)
     none = sp.aes_add_bc_aeropt_splumes_opt(table, fx.FULL_DATE, *host, *optics,
                                             f=tuple(jnp.zeros_like(a) for a in f))
