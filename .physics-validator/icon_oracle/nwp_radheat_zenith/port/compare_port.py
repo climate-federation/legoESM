@@ -41,6 +41,7 @@ from legoesm.atmosphere.physics.radiation import icon_zenith as iz
 from legoesm import constants
 
 MISMATCH_EXIT = 4
+HARD = rh.IconRadheatConfig(**rh.ICON_RADHEAT_HARD_LIMIT)
 # banked radheat output -> field of IconRadheatOutput
 RADHEAT_OUT = dict(
     pdtdtradsw="dT_dt_sw", pdtdtradlw="dT_dt_lw", swflxall="sw_net", pflxsfcsw="sw_net_sfc",
@@ -53,6 +54,7 @@ RADHEAT_OUT = dict(
 TILE_OUT = ("pflxsfcsw_t", "pflxsfclw_t")           # not ported
 # port keyword -> banked radheat input
 RADHEAT_IN = dict(
+    air_mass="pmair", qv="pqv", toa_insolation="pi0", sw_transmissivity="ptrmsw", lw_net_flux="pflxlw",
     emissivity="pemiss", T_sfc="ptsfc", T_sfc_rad="ptsfctrad", qc="pqc", qi="pqi", p_half="ppres_ifc",
     lw_up_sfc_rad="lwflx_up_sfc_rs", trsol_up_toa="trsol_up_toa", trsol_up_sfc="trsol_up_sfc",
     trsol_nir_sfc="trsol_nir_sfc", trsol_vis_sfc="trsol_vis_sfc", trsol_par_sfc="trsol_par_sfc",
@@ -161,17 +163,17 @@ def check_constants(z, rep):
                   f"bank {float(z[f'const_{key}'])!r} port {v!r}")
 
 
-def run_radheat(name, z, rep):
+def radheat_inputs(z):
+    """``(arrays, static)``: the keyword arguments of ``icon_radheat`` for one banked case."""
     fx = {k[3:]: z[k] for k in z.files if k.startswith("in_")}
-    nh = bool(fx["opt_nh_corr"]) if "opt_nh_corr" in fx else False
-    islope = int(z["set_islope_rad"])
-    arrays = {kw: jnp.asarray(fx[b]) for kw, b in RADHEAT_IN.items() if b in fx}
+    return ({kw: jnp.asarray(fx[b]) for kw, b in RADHEAT_IN.items() if b in fx},
+            dict(c_dry=float(z["set_pcd"]), c_vapor=float(z["set_pcv"]), islope_rad=int(z["set_islope_rad"]),
+                 nh_corr=bool(fx["opt_nh_corr"]) if "opt_nh_corr" in fx else False))
 
-    @jax.jit
-    def f(air_mass, qv, pi0, trm, flw, a):
-        return rh.icon_radheat(air_mass, qv, pi0, trm, flw, c_dry=float(z["set_pcd"]),
-                               c_vapor=float(z["set_pcv"]), nh_corr=nh, islope_rad=islope, **a)
-    out = f(*(jnp.asarray(fx[k]) for k in ("pmair", "pqv", "pi0", "ptrmsw", "pflxlw")), arrays)
+
+def run_radheat(name, z, rep):
+    arrays, static = radheat_inputs(z)
+    out = jax.jit(lambda a: rh.icon_radheat(**a, **static, config=HARD))(arrays)
     r = slice(int(z["set_jcs"]) - 1, int(z["set_jce"]))
     undefined = set(z["set_undefined"].tolist())
     for b, field in RADHEAT_OUT.items():

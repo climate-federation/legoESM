@@ -14,7 +14,7 @@ for ``islope_rad`` 1 / 3, the cosine on the sloping surface and the horizon shad
 Declination, equation of time and Earth-Sun distance are ICON's Fourier series in the
 day of year (:344-358 = :642-658).
 
-This module is the HARD form: ICON's arithmetic and evaluation order, bitwise equal to
+This is ICON's arithmetic and evaluation order, bitwise equal to
 the compiled routines on the banked call sequences (``RULES.md`` there) when ``sin`` /
 ``cos`` / ``asin`` / ``atan2`` are glibc's and XLA runs with ``--xla_cpu_max_isa=SSE4_2
 --xla_disable_hlo_passes=algsimp``; with XLA's own functions the last bits differ.  It is a SECOND
@@ -29,6 +29,13 @@ explicitly (:class:`IconZenithStepsCarry`, :class:`IconZenithHeatCarry`); the se
 evaluated at every call and selected with ``where``, which gives ICON's values and keeps
 the calendar inputs traceable.
 
+NO SMOOTHED SWITCH.  The selections (sun-up test ``> -1e-5``, floors 1e-3 and 0.05, slope
+cosine below 1e-3 set to 0, horizon shading 0 / 1) depend on latitude, longitude, slope and
+the calendar, never on the model state, so they stay exact (RULE 5, vote S4): smoothing them
+would change the prescribed insolation.  Every derivative is finite, also at the poles and
+in columns where the sun is never up, where ICON's plain ``SQRT`` of an exact zero has an
+infinite one; there the derivative of the square root is set to 0 (``safe_sqrt``, same value).
+
 NOT PORTED.  The date arithmetic (experiment start + ``INT(1000 t)`` ms through libmtime):
 the caller's calendar supplies ``(year, day_of_year, hour)`` at the times given by
 :func:`icon_zenith_substep_times`.  More than one block and OpenACC lines do not apply.
@@ -41,6 +48,34 @@ from typing import NamedTuple
 import jax.numpy as jnp
 from legoesm.atmosphere.physics.microphysics.icon_switches import fmax_gf10
 from legoesm.core.profile_metrics import safe_sqrt
+
+__physics_contract__ = {
+    "summary": (
+        "ICON NWP solar zenith angle (release-2026.10): cosine of the zenith angle averaged over the "
+        "radiation interval or at one heating step, solar constant at the time of year, slope cosine "
+        "and horizon shading mask. Prescribed forcing: a function of position and calendar only."
+    ),
+    "inputs": {
+        "lat/lon/slope_angle/slope_azimuth": "rad", "horizon/zenithang": "deg", "tsi_radt": "W/m^2",
+        "year/day_of_year": "1", "hour": "h (UTC)",
+    },
+    "outputs": {"cos_zenith/cos_zenith_slope/shading_mask": "1", "zsct": "W/m^2"},
+    "sign_convention": (
+        "cos_zenith > 0 = sun above the horizon; the heating-step value is negative at night, the "
+        "interval mean returns cosmu0_dark there. shading_mask 0 = shaded, 1 = not. lon positive east."
+    ),
+    "conserves": ["none"],
+    "differentiable": True,
+    "reference": (
+        "ICON release-2026.10-public 7de853356c src/atm_phy_schemes/mo_radiation.f90 "
+        "pre_radiation_nwp_steps (:106-459), pre_radiation_nwp (:461-762)"
+    ),
+    "idealized_test": (
+        "tests/atmosphere/test_icon_radheat_zenith_oracle.py: bitwise vs the compiled oracle; "
+        "tests/atmosphere/test_icon_radheat_zenith_smooth.py: finite derivatives everywhere, check_grads, "
+        "equinox noon cos(zenith) = cos(latitude), pole on 21 June = sin(23.44 deg)."
+    ),
+}
 
 _sin = jnp.sin   # hooks: the oracle comparison swaps in glibc sin / cos / asin / atan2
 _cos = jnp.cos

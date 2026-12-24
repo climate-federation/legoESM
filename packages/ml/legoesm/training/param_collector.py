@@ -52,6 +52,7 @@ SPEC_MODULES: tuple[str, ...] = (
     "legoesm.ice.shortwave",
     "legoesm.coupler.config",
     "legoesm.coupler.coupled_latlon_band",
+    "legoesm.atmosphere.physics.radiation.icon_radheat",
     "legoesm.coupler.lake.config",
     "legoesm.land.canopy.config",
     "legoesm.land.canopy.interception",

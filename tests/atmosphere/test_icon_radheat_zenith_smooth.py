@@ -1,0 +1,283 @@
+"""RULE 5 tests of the ICON ``radheat`` port, and the derivative tests of the ICON zenith kernels.
+
+radheat (two width fields, votes S1-S8 in ``.physics-validator/icon_oracle/nwp_radheat_zenith/RULES.md``):
+
+* HARD LIMIT: both widths 0 = the compiled ICON bitwise (test_icon_radheat_zenith_oracle.py).
+* GAP: per column of the 14 banked cases and of the synthetic ``probe`` columns (one per switch and
+  operand pair, port/smooth_gaps.py), each field at its default vs the hard limit, recorded in
+  ``icon_radheat_smooth_gaps.json``.
+* GRADIENT: ``check_grads`` in every probe column, i.e. inside every switch's band.
+
+The zenith kernels have no smoothed switch: their selections depend on latitude, longitude and the
+calendar only (vote S4).  Tested here: finite derivatives everywhere (poles, dark columns) and
+``check_grads`` at sunlit columns.
+"""
+import importlib.util
+import json
+from pathlib import Path
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+import pytest
+from jax.test_util import check_grads
+from legoesm.atmosphere.physics.radiation import icon_radheat as rh
+from legoesm.atmosphere.physics.radiation import icon_zenith as iz
+
+jax.config.update("jax_enable_x64", True)
+
+PORT = Path(__file__).resolve().parents[2] / ".physics-validator" / "icon_oracle" / "nwp_radheat_zenith" / "port"
+BANK = PORT.parent / "banked"
+_spec = importlib.util.spec_from_file_location("radheat_smooth_gaps", PORT / "smooth_gaps.py")
+sg = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(sg)
+
+GAPS = json.loads(Path(__file__).with_name("icon_radheat_smooth_gaps.json").read_text())
+CASES = {name: rest for name, *rest in sg.cases(BANK)}
+SITES = list(sg.PROBES)
+
+
+# ------------------------------------------------------------------ radheat: configuration and gaps
+def test_defaults_and_hard_limit():
+    assert rh.IconRadheatConfig() == (0.01, 0.01)
+    assert rh.IconRadheatConfig(**rh.ICON_RADHEAT_HARD_LIMIT) == (0.0, 0.0)
+    assert set(GAPS) == {"limiter_rel_width", "comparison_rel_width", "all_default"}
+    assert all(set(per) == set(CASES) for per in GAPS.values()) and len(CASES) == 15
+    arrays, static, *_ = CASES["rh_minimal"]
+    for bad in (dict(limiter_rel_width=-0.1), dict(limiter_rel_width=2.0), dict(comparison_rel_width=float("nan"))):
+        with pytest.raises(ValueError, match=next(iter(bad))):
+            rh.icon_radheat(**arrays, **static, config=rh.IconRadheatConfig(**bad))
+
+
+@pytest.mark.parametrize("name", sorted(CASES))
+@pytest.mark.parametrize("field", sorted(sg.CONFIGS))
+def test_default_gap_per_column_is_the_recorded_one(icon_gaps, field, name):
+    gaps = icon_gaps.measure(PORT / "smooth_gaps.py", BANK, "--write")
+    icon_gaps.check(gaps[field][name], GAPS[field][name])
+
+
+def test_every_switch_has_a_recorded_gap():
+    """Each probe column sits in the band of its own switch and of no other."""
+    for i, (site, (field, _)) in enumerate(sg.PROBES.items()):
+        other = next(f for f in sg.FIELDS if f != field)
+        assert GAPS[field]["probe"].get(str(i), 0.0) > 0.0, site
+        assert str(i) not in GAPS[other]["probe"], site
+
+
+def test_omitted_config_is_the_smooth_default():
+    arrays, static, *_ = CASES["probe"]
+    omitted = rh.icon_radheat(**arrays, **static)
+    explicit = rh.icon_radheat(**arrays, **static, config=rh.IconRadheatConfig(0.01, 0.01))
+    hard = rh.icon_radheat(**arrays, **static, config=sg.cp.HARD)
+    for k in ("dT_dt_lw", "sw_net_sfc_os", "sw_net_sfc_tan_os"):
+        np.testing.assert_array_equal(getattr(omitted, k), getattr(explicit, k))
+        assert np.any(np.asarray(getattr(omitted, k)) != np.asarray(getattr(hard, k))), k
+
+
+# ------------------------------------------------------------------ radheat: derivatives
+def _relative_fn(name, cols, config):
+    """Outputs of the columns ``cols`` (each divided by its hard-form maximum over them) as a function
+    of a relative change ``u`` of every input: ``x (1 + u)``, one ``u`` per input and column."""
+    arrays, static, *_ = CASES[name]
+    base = {k: jnp.asarray(v)[cols] for k, v in arrays.items()}
+    hard = {k: v for k, v in rh.icon_radheat(**base, **static, config=sg.cp.HARD)._asdict().items() if v is not None}
+    norm = {k: 1.0 / jnp.maximum(jnp.abs(v).max(), 1e-300) for k, v in hard.items()}
+
+    def f(u):
+        x = {k: v * (1.0 + u[i].reshape((-1,) + (1,) * (v.ndim - 1))) for i, (k, v) in enumerate(base.items())}
+        out = rh.icon_radheat(**x, **static, config=config)
+        return jnp.concatenate([(getattr(out, k) * n).ravel() for k, n in norm.items()])
+    return f, jnp.zeros((len(base), len(cols)))
+
+
+@pytest.mark.parametrize("site", SITES)
+def test_gradients_inside_every_switch_band(site):
+    cols = np.array([SITES.index(site)])
+    f, u = _relative_fn("probe", cols, rh.IconRadheatConfig())
+    check_grads(jax.jit(f), (u,), order=1, modes=("fwd", "rev"), eps=1e-7, atol=1e-6, rtol=1e-3)
+    smooth = np.asarray(jax.jacrev(f)(u))
+    hard = np.asarray(jax.jacrev(_relative_fn("probe", cols, sg.cp.HARD)[0])(u))
+    assert np.isfinite(smooth).all() and np.isfinite(hard).all()
+    # the smoothed switch carries derivative: at least 1 % (relative input change -> relative output change)
+    assert np.abs(smooth - hard).max() > 1e-2, site
+
+
+@pytest.mark.parametrize("config", [rh.IconRadheatConfig(), sg.cp.HARD], ids=["default", "hard"])
+@pytest.mark.parametrize("name", sorted(CASES))
+def test_vjp_finite_in_every_banked_column(name, config):
+    """Night, clear sky, dry columns, slopes in shadow: no column gives a NaN or infinite derivative."""
+    _, _, lo, hi = CASES[name]
+    f, u = _relative_fn(name, np.arange(lo, hi), config)
+    ct = jax.random.normal(jax.random.PRNGKey(0), jax.eval_shape(f, u).shape)
+    g = np.asarray(jax.jit(lambda v: jax.vjp(f, v)[1](ct)[0])(u))
+    assert np.isfinite(g).all() and np.abs(g).max() > 0.0
+
+
+def test_surface_pressure_derivative_is_finite():
+    """The pressure derivative at the surface interface (ICON: SQRT of an exactly zero difference)."""
+    arrays, static, *_ = CASES["probe"]
+
+    def loss(p_half):
+        return jnp.sum(rh.icon_radheat(**dict(arrays, p_half=p_half), **static).lw_net_sfc)
+    g = np.asarray(jax.grad(loss)(arrays["p_half"]))
+    assert np.isfinite(g).all() and np.abs(g).max() > 0.0
+
+
+# ------------------------------------------------------------------ radheat: direct unit tests at the default
+@pytest.mark.parametrize("name", ["rh_tiles_slope3", "rh_thresholds_klev1", "probe"])
+def test_eager_equals_jit(name):
+    arrays, static, *_ = CASES[name]
+    with jax.disable_jit():
+        eager = rh.icon_radheat(**arrays, **static)
+    jitted = jax.jit(lambda a: rh.icon_radheat(**a, **static))(arrays)
+    for k, v in eager._asdict().items():
+        assert (v is None) == (getattr(jitted, k) is None), k
+        if v is not None:
+            np.testing.assert_allclose(v, getattr(jitted, k), rtol=1e-9, atol=1e-18, err_msg=k)
+
+
+@pytest.mark.parametrize("name", ["rh_tiles", "rh_tiles_slope3", "probe"])
+def test_column_heating_equals_the_flux_difference(name):
+    """Sum over the layers of m c dT/dt = net flux at the top - net flux at the surface (downward > 0)."""
+    arrays, static, *_ = CASES[name]
+    out = rh.icon_radheat(**arrays, **static)
+    mc = arrays["air_mass"] * (static["c_dry"] + (static["c_vapor"] - static["c_dry"]) * arrays["qv"])
+    for heating, top, bottom in ((out.dT_dt_sw, out.sw_net_toa, out.sw_net_sfc),
+                                 (out.dT_dt_lw, out.lw_net_toa, out.lw_net_sfc)):
+        scale = float(jnp.maximum(jnp.abs(top), jnp.abs(bottom)).max())
+        np.testing.assert_allclose(jnp.sum(mc * heating, axis=-1), top - bottom, rtol=0, atol=1e-12 * scale)
+    assert float(jnp.abs(out.lw_net_toa - out.lw_net_sfc).max()) > 1.0
+
+
+def test_longwave_changes_only_with_the_surface_temperature():
+    """Same surface temperature as at the radiation call: the stored flux comes back unchanged.  A warmer
+    surface emits more, so the net downward flux falls at every interface, by at most the emission change."""
+    arrays, static, *_ = CASES["rh_tiles"]
+    same = rh.icon_radheat(**dict(arrays, T_sfc=arrays["T_sfc_rad"]), **static)
+    np.testing.assert_array_equal(same.lw_net_sfc, arrays["lw_net_flux"][:, -1])
+    np.testing.assert_array_equal(same.lw_net_toa, arrays["lw_net_flux"][:, 0])
+    np.testing.assert_array_equal(same.lw_up_sfc, arrays["lw_up_sfc_rad"])
+    paths = rh.column_paths(arrays["qv"], arrays["qc"], arrays["qi"], arrays["p_half"])
+    emission, net = rh.lw_flux_sensitivity(*paths, arrays["p_half"], arrays["emissivity"], arrays["T_sfc"])
+    assert bool(jnp.all(emission > 0.0)) and bool(jnp.all(net < 0.0)) and bool(jnp.all(-net <= emission[:, None]))
+
+
+@pytest.mark.parametrize("name", ["rh_tiles_slope3", "probe"])
+def test_slope_factors_keep_their_bounds_at_the_default(name):
+    """The smooth MAX is never below its operands: unshaded factor 1, shaded factor = the diffuse part, in [0, 1]."""
+    arrays, *_ = CASES[name]
+    args = [arrays["sw_transmissivity"][:, -1]] + [arrays[k] for k in (
+        "albedo", "trsol_dn_sfc_diff", "cos_zenith", "cos_zenith_slope")]
+    unshaded, _ = rh.slope_factors(*args, jnp.ones_like(args[0]))
+    shaded, slope_shaded = rh.slope_factors(*args, jnp.zeros_like(args[0]))
+    np.testing.assert_allclose(unshaded, 1.0, rtol=1e-15)
+    np.testing.assert_array_equal(shaded, slope_shaded)
+    assert bool(jnp.all((shaded >= 0.0) & (shaded <= 1.0)))
+
+
+def test_float32_state_stays_float32():
+    arrays, static, *_ = CASES["probe"]
+    out = rh.icon_radheat(**{k: v.astype(jnp.float32) for k, v in arrays.items()}, **static)
+    assert {v.dtype for v in out if v is not None} == {jnp.dtype("float32")}
+    lat = jnp.linspace(-1.5, 1.5, 7, dtype=jnp.float32)
+    zsmu0, zsct, _ = _steps(lat, lat, 1361.0, hour=(11.0, 12.0), dtype=jnp.float32)
+    assert zsmu0.dtype == zsct.dtype == jnp.float32
+
+
+# ------------------------------------------------------------------ zenith kernels
+def _steps(lat, lon, tsi, hour, izenith=4, day=172, dtype=float):
+    n = len(hour)
+    return iz.icon_cos_zenith_interval(
+        lat, lon, izenith=izenith, cosmu0_dark=-1e-9, tsi_radt=tsi, with_zsct=True, tsi_recalculated=False,
+        carry=iz.icon_zenith_steps_carry(dtype), year=jnp.full(n, 2021), day_of_year=jnp.full(n, day),
+        hour=jnp.asarray(hour, dtype))
+
+
+def _heat(lat, lon, tsi, slope_angle, slope_azimuth, horizon, islope_rad=3, izenith=4):
+    return iz.icon_cos_zenith_heat(
+        lat, lon, izenith=izenith, islope_rad=islope_rad, tsi_radt=tsi, with_zsct=True, tsi_recalculated=False,
+        carry=iz.icon_zenith_heat_carry(), year=2021, day_of_year=172, hour=13.3, slope_angle=slope_angle,
+        slope_azimuth=slope_azimuth, horizon=horizon)
+
+
+@pytest.fixture(scope="module")
+def geometry():
+    """The 48 banked columns (both poles, the equator, the date line) with their slopes and horizons."""
+    z = np.load(BANK / "heat_izenith4_slope3.npz")
+    assert np.any(np.abs(z["in_lat"]) == np.pi / 2)
+    return tuple(jnp.asarray(a) for a in (z["in_lat"], z["in_lon"], z["in_slope_ang"][:, 0], z["in_slope_azi"][:, 0],
+                                          z["in_horizon"][:, 0, :]))
+
+
+def _zenith_grads(geometry, izenith):
+    lat, lon, ang, azi, hor = geometry
+    hours = (0.0, 6.0, 9.5, 18.0)
+
+    def interval(lat, lon, tsi):
+        zsmu0, zsct, _ = _steps(lat, lon, tsi, hours, izenith=izenith)
+        return jnp.sum(zsmu0) + zsct
+
+    def heat(lat, lon, tsi, ang, azi):
+        out = _heat(lat, lon, tsi, ang, azi, hor, izenith=izenith)
+        slope = 0.0 if out.cos_zenith_slope is None else jnp.sum(out.cos_zenith_slope)
+        return jnp.sum(out.cos_zenith) + slope + out.zsct
+    return (*jax.grad(interval, argnums=(0, 1, 2))(lat, lon, 1361.0),
+            *jax.grad(heat, argnums=(0, 1, 2, 3, 4))(lat, lon, 1361.0, ang, azi))
+
+
+@pytest.mark.parametrize("izenith", [3, 4])
+def test_zenith_derivatives_are_finite_everywhere(izenith, geometry, monkeypatch):
+    lat, lon, *_ = geometry
+    dark = np.asarray(_steps(lat, lon, 1361.0, (0.0,), izenith=izenith)[0]) < 0.0
+    assert dark.any() and not dark.all()
+    grads = _zenith_grads(geometry, izenith)
+    assert all(np.isfinite(np.asarray(g)).all() for g in grads)
+    assert all(np.abs(np.asarray(g)).max() > 0.0 for g in grads[:3])
+    # the guard is needed: with ICON's plain SQRT the dark columns (and the poles) give NaN
+    monkeypatch.setattr(iz, "safe_sqrt", jnp.sqrt)
+    lone = jax.grad(lambda x: jnp.sum(_steps(x, lon, 1361.0, (0.0,), izenith=izenith)[0]))(lat)
+    assert not np.isfinite(np.asarray(lone)).all()
+
+
+def test_zenith_check_grads_at_sunlit_columns(geometry):
+    """Away from the selections (sun-up test, floors, slope cut) the kernels are smooth in geometry."""
+    lat, lon, ang, azi, hor = geometry
+    hours = (12.9, 13.1, 13.3, 13.5)
+    out = _heat(lat, lon, 1361.0, ang, azi, hor)
+    up = np.asarray((out.cos_zenith > 0.3) & (out.cos_zenith_slope > 0.1) & (jnp.abs(lat) < 1.4))
+    assert up.sum() >= 5
+    lat, lon, ang, azi, hor = (a[up] for a in (lat, lon, ang, azi, hor))
+
+    def interval(lat, lon, tsi):
+        zsmu0, zsct, _ = _steps(lat, lon, 1361.0 * tsi, hours)
+        return zsmu0, zsct / 1361.0
+
+    def heat(lat, lon, ang, azi):
+        out = _heat(lat, lon, 1361.0, ang, azi, hor)
+        return out.cos_zenith, out.cos_zenith_slope
+    check_grads(interval, (lat, lon, jnp.asarray(1.0)), order=1, modes=("fwd", "rev"), eps=1e-6, atol=1e-6, rtol=1e-6)
+    check_grads(heat, (lat, lon, ang, azi), order=1, modes=("fwd", "rev"), eps=1e-6, atol=1e-6, rtol=1e-6)
+    d_lat = np.asarray(jax.grad(lambda x: jnp.sum(interval(x, lon, 1.0)[0]))(lat))
+    assert np.abs(d_lat).min() > 0.0
+
+
+def test_zenith_eager_equals_jit(geometry):
+    lat, lon, ang, azi, hor = geometry
+    for f in (lambda la, lo: _steps(la, lo, 1361.0, (0.0, 6.0, 9.5, 18.0))[:2],
+              lambda la, lo: _heat(la, lo, 1361.0, ang, azi, hor)[:4]):
+        with jax.disable_jit():
+            eager = f(lat, lon)
+        for a, b in zip(eager, jax.jit(f)(lat, lon), strict=True):
+            np.testing.assert_allclose(a, b, rtol=1e-9, atol=1e-15)
+
+
+def test_zenith_equinox_noon_and_solstice_pole():
+    """izenith 3 at 12 UTC on the Greenwich meridian: cos(zenith) = cos(latitude).  izenith 4 at the north
+    pole on 21 June: sin(declination), 23.44 degrees within 0.1, all day."""
+    lat = jnp.linspace(-1.2, 1.2, 9)
+    noon, zsct, _ = _steps(lat, jnp.zeros(9), 1361.0, (12.0,), izenith=3)
+    np.testing.assert_allclose(noon, jnp.cos(lat), rtol=1e-14)
+    assert float(zsct) == 1361.0
+    pole, zsct, _ = _steps(jnp.array([np.pi / 2]), jnp.zeros(1), 1361.0, (0.0, 12.0))
+    assert abs(np.rad2deg(np.arcsin(float(pole[0]))) - 23.44) < 0.1
+    assert 0.965 < float(zsct) / 1361.0 < 0.970          # Earth near aphelion

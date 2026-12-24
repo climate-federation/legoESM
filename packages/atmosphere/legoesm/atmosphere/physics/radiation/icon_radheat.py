@@ -19,10 +19,11 @@ the net longwave flux.  ``radheat`` runs every step in between and
 * optionally scales the surface shortwave fluxes for slope and horizon shading
   (``islope_rad >= 1``, :1996-2004, :2024-2030, :2253-2257).
 
-This module is the HARD form: ICON's arithmetic and evaluation order, bitwise equal to
-the compiled routine on the banked fixtures (``RULES.md`` there) when ``exp`` / ``log`` are
-glibc's and XLA runs with ``--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp``; with
-XLA's own functions the last bits of the longwave outputs differ.  Levels run from the
+HARD LIMIT.  With ``IconRadheatConfig(**ICON_RADHEAT_HARD_LIMIT)`` this is ICON's
+arithmetic and evaluation order, bitwise equal to the compiled routine on the banked
+fixtures (``RULES.md`` there) when ``exp`` / ``log`` are glibc's and XLA runs with
+``--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp``; with XLA's own functions
+the last bits of the longwave outputs differ.  Levels run from the
 top of the atmosphere (index 0) to the surface (index ``nlev``).
 
 NOT PORTED.  The per-tile surface fluxes ``pflxsfcsw_t`` / ``pflxsfclw_t`` (:2093-2218,
@@ -41,9 +42,52 @@ from typing import NamedTuple
 
 import jax
 import jax.numpy as jnp
-from legoesm.atmosphere.physics.microphysics.icon_switches import fmax_gf10, fmin_gf10
+from legoesm.atmosphere.physics.microphysics.icon_switches import fmax_gf10, fmin_gf10, if_
+from legoesm.core.smooth import max_rel, min_rel, step_rel, validate_smoothing_width
 
 from legoesm import constants
+
+__physics_contract__ = {
+    "summary": (
+        "ICON NWP radheat (release-2026.10): every-step shortwave and longwave fluxes and heating "
+        "rates from the transmissivities and the net longwave flux of the last radiation call, the "
+        "current insolation and the change of surface temperature since that call."
+    ),
+    "inputs": {
+        "air_mass": "kg/m^2 (moist air per layer)", "qv/qc/qi": "kg/kg", "toa_insolation": "W/m^2",
+        "sw_transmissivity": "1 (net shortwave flux / insolation, interfaces)",
+        "lw_net_flux/lw_up_sfc_rad": "W/m^2", "c_dry/c_vapor": "J/kg/K", "T_sfc/T_sfc_rad": "K",
+        "emissivity/albedo/trsol_*": "1", "p_half": "Pa",
+        "cos_zenith/cos_zenith_slope/shading_mask": "1",
+    },
+    "outputs": {"dT_dt_sw/dT_dt_lw": "K/s", "sw_*/lw_*": "W/m^2"},
+    "sign_convention": (
+        "Level 0 = model top, interface nlev = surface. Net fluxes are positive DOWNWARD, so a layer "
+        "warms by (net flux at its top - net flux at its bottom) / (m c). lw_up_sfc and sw_up_* are "
+        "positive upward. A surface warmer than at the radiation call lowers the net (downward) "
+        "longwave flux."
+    ),
+    # sum over layers of m c dT/dt = net flux at the top - net flux at the surface, both spectra
+    "conserves": ["energy"],
+    "differentiable": True,
+    "reference": "ICON release-2026.10-public 7de853356c src/atm_phy_schemes/mo_radiation.f90 radheat (:1726-2293)",
+    "idealized_test": (
+        "tests/atmosphere/test_icon_radheat_zenith_oracle.py: bitwise vs the compiled oracle at the "
+        "hard limit; tests/atmosphere/test_icon_radheat_zenith_smooth.py: RULE 5 stored gaps, "
+        "check_grads, column energy closure, unchanged longwave flux when T_sfc = T_sfc_rad."
+    ),
+}
+
+__param_spec__ = {
+    "IconRadheatConfig": {
+        "scheme_key": "atm.radiation.IconRadheatConfig",
+        "params": {},
+        "excluded": {
+            "limiter_rel_width": "RULE 5 smoothing width (numerics), not trainable (vote S5)",
+            "comparison_rel_width": "RULE 5 smoothing width (numerics), not trainable (vote S5)",
+        },
+    },
+}
 
 _exp = jnp.exp   # hooks: the oracle comparison swaps in glibc exp / log (XLA's are not glibc's)
 _log = jnp.log
@@ -71,6 +115,32 @@ _ANGLE_RATIO_MAX = 10.0          # [-] cap of cos(zenith on the slope) / cos(zen
 _NH_CORR_INPUTS = ("emissivity", "T_sfc", "T_sfc_rad", "qc", "qi", "p_half", "lw_up_sfc_rad", "trsol_up_toa",
                    "trsol_up_sfc", "trsol_nir_sfc", "trsol_vis_sfc", "trsol_par_sfc", "trsol_dn_sfc_diff")
 _SLOPE_INPUTS = ("albedo", "cos_zenith", "cos_zenith_slope", "shading_mask")
+
+
+class IconRadheatConfig(NamedTuple):
+    """RULE 5 widths (field names of the other ICON ports); 0 = ICON."""
+
+    limiter_rel_width: float = 0.01      # MAX / MIN: C1 band |a - b| < width (|a| + |b|) / 2
+    comparison_rel_width: float = 0.01   # tqv > 15: C1 step over 15 < tqv < 15 + width (tqv + 15)
+
+
+ICON_RADHEAT_HARD_LIMIT = {"limiter_rel_width": 0.0, "comparison_rel_width": 0.0}
+
+
+def validate_config(cfg: IconRadheatConfig) -> None:
+    for k in IconRadheatConfig._fields:
+        validate_smoothing_width(f"IconRadheatConfig.{k}", getattr(cfg, k))
+    if cfg.limiter_rel_width >= 2.0:     # a wider band contains the |a| cusp at a = 0
+        raise ValueError(f"IconRadheatConfig.limiter_rel_width must be < 2, got {cfg.limiter_rel_width!r}")
+
+
+def _max(a, b, width):
+    """C1 MAX; at width 0 gfortran 10.2's (operand order read from the object file, RULES.md T6)."""
+    return fmax_gf10(a, b) if width == 0 else max_rel(a, b, width)
+
+
+def _min(a, b, width):
+    return fmin_gf10(a, b) if width == 0 else min_rel(a, b, width)
 
 
 class IconRadheatOutput(NamedTuple):
@@ -118,34 +188,37 @@ def column_paths(qv, qc, qi, p_half):
     return tqv, clw, cli
 
 
-def lw_flux_sensitivity(tqv, clw, cli, p_half, emissivity, T_sfc):
+def lw_flux_sensitivity(tqv, clw, cli, p_half, emissivity, T_sfc, config=IconRadheatConfig()):
     """``(dlwem_o_dtg [..], dlwflxall_o_dtg [.., nlev+1])``: derivative of the surface
     longwave emission and of the net longwave flux at every interface with respect to the
     surface temperature, W/m2/K (:2066-2085)."""
-    logtqv = _log(fmax_gf10(tqv, _TQV_LOG_FLOOR))
+    w = config.limiter_rel_width
+    logtqv = _log(_max(tqv, _TQV_LOG_FLOOR, w))
     dlwem_o_dtg = emissivity * 4.0 * constants.sigma_sb_icon * (T_sfc * (T_sfc * T_sfc))
     lwfac2 = _LWFAC2_COEF * _exp(-(_LWFAC2_EXPONENT * logtqv))
-    moist = tqv > _TQV_MOIST
-
-    def merge(a, b):                               # MERGE(a, b, tqv > 15) in the state's dtype
-        return jnp.where(moist, jnp.asarray(a, logtqv.dtype), jnp.asarray(b, logtqv.dtype))
-    lwfac1 = (merge(_LWFAC1_MOIST_COEF, _LWFAC1_DRY_COEF)
-              * _exp(merge(_LWFAC1_MOIST_EXPONENT, _LWFAC1_DRY_EXPONENT) * logtqv))
+    # MERGE(c1, c2, tqv > 15) * EXP(MERGE(e1, e2, tqv > 15) * logtqv): the two regimes differ by 1e-4
+    # relative at 15, their coefficients and exponents do not, so the results are blended
+    moist = (tqv > _TQV_MOIST if config.comparison_rel_width == 0 else
+             step_rel(tqv - _TQV_MOIST, tqv + _TQV_MOIST, config.comparison_rel_width))
+    lwfac1 = if_(moist, _LWFAC1_MOIST_COEF * _exp(_LWFAC1_MOIST_EXPONENT * logtqv),
+                 _LWFAC1_DRY_COEF * _exp(_LWFAC1_DRY_EXPONENT * logtqv))
     # EXP(-SQRT((p_sfc - p) pscal)); the surface interface is EXP(-SQRT(0)) = 1 exactly, written out
     # because the derivative of SQRT at 0 is infinite
     decay = _exp(-jnp.sqrt((p_half[..., -1:] - p_half[..., :-1]) * _PSCAL))
     decay = jnp.concatenate([decay, jnp.ones_like(decay[..., :1])], axis=-1)
     pfaclw = lwfac1[..., None] + (lwfac2 - lwfac1)[..., None] * decay
-    intqctot = fmin_gf10(_CLOUD_PATH_MAX, fmax_gf10(clw + _ICE_PATH_WEIGHT * cli, _CLOUD_PATH_MIN))
+    intqctot = _min(_CLOUD_PATH_MAX, _max(clw + _ICE_PATH_WEIGHT * cli, _CLOUD_PATH_MIN, w), w)
     dlwflxclr_o_dtg = -dlwem_o_dtg[..., None] * pfaclw
     return dlwem_o_dtg, dlwflxclr_o_dtg * (1.0 - (_CLOUD_LOG_OFFSET + _log(intqctot)) / _CLOUD_LOG_SCALE)
 
 
-def slope_factors(sw_trans_sfc, albedo, trsol_dn_sfc_diff, cos_zenith, cos_zenith_slope, shading_mask):
+def slope_factors(sw_trans_sfc, albedo, trsol_dn_sfc_diff, cos_zenith, cos_zenith_slope, shading_mask,
+                  config=IconRadheatConfig()):
     """``(shading_corr, slopeshade_corr)`` [..]: factors on the surface shortwave fluxes
     for horizon shading alone and for slope plus shading (:1999-2003)."""
-    solrad = fmax_gf10(fmax_gf10(sw_trans_sfc / (1.0 - albedo), _SOLRAD_MIN), trsol_dn_sfc_diff)
-    angle_ratio = fmin_gf10(cos_zenith_slope / fmax_gf10(cos_zenith, _COS_ZENITH_MIN), _ANGLE_RATIO_MAX)
+    w = config.limiter_rel_width
+    solrad = _max(_max(sw_trans_sfc / (1.0 - albedo), _SOLRAD_MIN, w), trsol_dn_sfc_diff, w)
+    angle_ratio = _min(cos_zenith_slope / _max(cos_zenith, _COS_ZENITH_MIN, w), _ANGLE_RATIO_MAX, w)
     direct = solrad - trsol_dn_sfc_diff
     shading_corr = (trsol_dn_sfc_diff + direct * shading_mask) / solrad
     slopeshade_corr = (trsol_dn_sfc_diff + direct * angle_ratio * shading_mask) / solrad
@@ -156,8 +229,10 @@ def icon_radheat(air_mass, qv, toa_insolation, sw_transmissivity, lw_net_flux, *
                  islope_rad, emissivity=None, T_sfc=None, T_sfc_rad=None, qc=None, qi=None, p_half=None,
                  lw_up_sfc_rad=None, trsol_up_toa=None, trsol_up_sfc=None, trsol_nir_sfc=None,
                  trsol_vis_sfc=None, trsol_par_sfc=None, trsol_dn_sfc_diff=None, trsol_clr_sfc=None,
-                 albedo=None, cos_zenith=None, cos_zenith_slope=None, shading_mask=None) -> IconRadheatOutput:
-    """ICON ``radheat``, hard form.  ICON's dummy argument in brackets.
+                 albedo=None, cos_zenith=None, cos_zenith_slope=None, shading_mask=None,
+                 config: IconRadheatConfig = IconRadheatConfig()) -> IconRadheatOutput:
+    """ICON ``radheat``.  ICON's dummy argument in brackets; ``config`` (static) holds the
+    smoothing widths.
 
     air_mass [pmair] kg/m2 and qv [pqv] kg/kg, shape [.., nlev]; toa_insolation [pi0] W/m2
     [..]; sw_transmissivity [ptrmsw] and lw_net_flux [pflxlw] (W/m2) at the last radiation
@@ -172,6 +247,7 @@ def icon_radheat(air_mass, qv, toa_insolation, sw_transmissivity, lw_net_flux, *
     addition with ``islope_rad >= 1``: albedo, cos_zenith [cosmu0], cos_zenith_slope
     [cosmu0_slp], shading_mask.
     """
+    validate_config(config)
     if islope_rad not in (0, 1, 2, 3):
         raise ValueError(f"icon_radheat: islope_rad must be 0, 1, 2 or 3, got {islope_rad!r}")
     given = dict(emissivity=emissivity, T_sfc=T_sfc, T_sfc_rad=T_sfc_rad, qc=qc, qi=qi, p_half=p_half,
@@ -193,7 +269,8 @@ def icon_radheat(air_mass, qv, toa_insolation, sw_transmissivity, lw_net_flux, *
     if nh_corr:
         if islope_rad >= 1:
             shading_corr, slopeshade_corr = slope_factors(
-                sw_transmissivity[..., -1], albedo, trsol_dn_sfc_diff, cos_zenith, cos_zenith_slope, shading_mask)
+                sw_transmissivity[..., -1], albedo, trsol_dn_sfc_diff, cos_zenith, cos_zenith_slope, shading_mask,
+                config)
         out.update(sw_up_toa=toa_insolation * trsol_up_toa, sw_up_sfc=toa_insolation * trsol_up_sfc,   # :2012-2017
                    sw_dn_sfc_diff=toa_insolation * trsol_dn_sfc_diff,
                    sw_nir_sfc=toa_insolation * trsol_nir_sfc, sw_vis_sfc=toa_insolation * trsol_vis_sfc,
@@ -205,7 +282,7 @@ def icon_radheat(air_mass, qv, toa_insolation, sw_transmissivity, lw_net_flux, *
         if trsol_clr_sfc is not None:                                              # :2038
             out["sw_clr_sfc"] = toa_insolation * trsol_clr_sfc
         tqv, clw, cli = column_paths(qv, qc, qi, p_half)
-        dlwem_o_dtg, dlwflxall_o_dtg = lw_flux_sensitivity(tqv, clw, cli, p_half, emissivity, T_sfc)
+        dlwem_o_dtg, dlwflxall_o_dtg = lw_flux_sensitivity(tqv, clw, cli, p_half, emissivity, T_sfc, config)
         dtsfc = T_sfc - T_sfc_rad
         out["lw_up_sfc"] = lw_up_sfc_rad + dlwem_o_dtg * dtsfc                     # :2068
         zflxlw = lw_net_flux + dlwflxall_o_dtg * dtsfc[..., None]                  # :2087
