@@ -191,10 +191,11 @@ def test_asymmetry_is_zero_where_icon_divides_zero_by_zero():
     assert np.all(np.asarray(_run(zf, dz, tables, date, DEFAULT).cg_sw_vr)[icon_nan] == 0.0)
 
 
-def _two_layers(dz, coarse, fine, dtype, aod_c=1.0, ssa_c=0.5, ssa_f=1.0, zf=(800.0, 200.0), dz_clim=500.0):
+def _two_layers(dz, coarse, fine, dtype, aod_c=1.0, ssa_c=0.5, aod_f=1.0, ssa_f=1.0, zf=(800.0, 200.0),
+                dz_clim=500.0, config=DEFAULT):
     """One column, one band, one month: two layers, by default in climatology levels 2 and 1, with
-    thicknesses ``dz``; the profiles as ``{level: value}``, 0 elsewhere.  Returns the kernel at the
-    default as a function of the tables (and a shift of the heights), and the tables."""
+    thicknesses ``dz``; the profiles as ``{level: value}``, 0 elsewhere.  Returns the kernel as a
+    function of the tables (and a shift of the heights), and the tables."""
     def band(value):
         return jnp.full((1, 1, 1), value, dtype)
 
@@ -205,11 +206,11 @@ def _two_layers(dz, coarse, fine, dtype, aod_c=1.0, ssa_c=0.5, ssa_f=1.0, zf=(80
         return jnp.asarray(p, dtype)
 
     tables = kinne.IconKinneTables(
-        aod_c_s=band(aod_c), ssa_c_s=band(ssa_c), asy_c_s=band(0.7), aod_f_s=band(1.0), ssa_f_s=band(ssa_f),
+        aod_c_s=band(aod_c), ssa_c_s=band(ssa_c), asy_c_s=band(0.7), aod_f_s=band(aod_f), ssa_f_s=band(ssa_f),
         asy_f_s=band(0.6), aod_c_f=band(0.1), ssa_c_f=band(0.4), z_km_aer_c_mo=profile(coarse),
         z_km_aer_f_mo=profile(fine))
     zf, dz = jnp.asarray([zf], dtype), jnp.asarray([dz], dtype)
-    return lambda t, shift=0.0: _run(zf + shift, dz, t, (dz_clim, 0, 0, 1.0, 0.0), DEFAULT), tables
+    return lambda t, shift=0.0: _run(zf + shift, dz, t, (dz_clim, 0, 0, 1.0, 0.0), config), tables
 
 
 @pytest.mark.parametrize("dz, moved, entry, column", [
@@ -276,6 +277,25 @@ def test_float32_keeps_a_small_share_at_the_ends_of_a_lookup_ramp(zf, coarse, la
     for x, y in zip(value32, value64, strict=True):
         np.testing.assert_allclose(x, y, rtol=1e-3)
     np.testing.assert_allclose(slope32.tau_sw_vr[:, layer], slope64.tau_sw_vr[:, layer], rtol=1e-3)
+
+
+def test_optical_depths_of_opposite_sign_that_cancel():
+    """Not a climatology, but the ramps must hold: at tau = 0 with scattering left, the albedo is 1 with
+    ICON and with the default, whose slope there is 3 * scattering / width**2; the asymmetry factor keeps
+    its ratio at the default and jumps to 0 in ICON's form."""
+    column = dict(coarse={1: 1.0}, fine={1: 1.0}, aod_f=-1.0, ssa_c=0.9, ssa_f=0.0, dtype=jnp.float64)
+    kernel, tables = _two_layers([100.0, 100.0], **column)
+    hard, _ = _two_layers([100.0, 100.0], config=HARD, **column)
+    out, icon = kernel(tables), hard(tables)
+    assert out.tau_sw_vr[0, 0, 0] == 0.0
+    assert out.piz_sw_vr[0, 0, 0] == icon.piz_sw_vr[0, 0, 0] == 1.0
+    assert icon.cg_sw_vr[0, 0, 0] == 0.0
+    np.testing.assert_allclose(out.cg_sw_vr[0, 0, 0], 0.7, rtol=1e-12)
+
+    def albedo(u):
+        return kernel(tables._replace(aod_c_s=tables.aod_c_s + u)).piz_sw_vr[0, 0, 0]
+
+    np.testing.assert_allclose(jax.grad(albedo)(0.0), 3.0 * 0.9 / DEFAULT.tau_width**2, rtol=1e-6)
 
 
 def test_no_kink_where_a_profile_entry_is_zero():

@@ -57,7 +57,8 @@ and column in tests/atmosphere/icon_kinne_smooth_gaps.json); width 0 recovers IC
   and cg from 0 to its ratio over the same width of the scattering optical depth
   |tau * piz|.  Largest gap 0.21 in piz and 0.82 in cg, but 5.4e-8 in tau * piz and 2e-7
   in tau * piz * cg, which radiation uses.  cg is 0, not NaN, where ICON divides by a zero
-  albedo.
+  albedo.  Where optical depths of opposite sign cancel (no such climatology) ICON's cg jumps
+  to 0 at tau == 0 and the default's keeps its ratio.
 
 A NaN height gives NaN (hard limit: level 1, as gfortran's INT gives on x86-64).
 
@@ -225,8 +226,9 @@ def _faded_quotient(x, y, width, step_over_t):
     that of ``x/y`` overflows and ``t*t`` underflows.  A NaN in ``y`` or ``width`` gives NaN."""
     inside = ~(jnp.abs(y) >= width)
     t = jnp.where(inside, stable_div(jnp.abs(y), jnp.where(inside, width, 1.0)), 1.0)
-    fade = jnp.where(y == 0.0, 0.0, step_over_t(t))
-    divisor = jnp.where(inside, jnp.where(y < 0.0, -width, width), jnp.where(y == 0.0, 1.0, y))
+    no_ramp = ~inside & (y == 0.0)  # width <= 0: a table without aerosol
+    fade = jnp.where(no_ramp, 0.0, step_over_t(t))
+    divisor = jnp.where(inside, jnp.where(y < 0.0, -width, width), jnp.where(no_ramp, 1.0, y))
     return fade * stable_div(x, divisor)
 
 
