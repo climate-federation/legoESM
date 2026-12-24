@@ -193,7 +193,7 @@ def test_zero_and_negative_water():
         assert np.asarray(iei.reff_crystal(c, w))[:2].tolist() == [4.0e-6, 4.0e-6]
         r = np.asarray(droplet(c, w))
         assert r[0] == 2.0e-6 and np.isnan(r[1]) and np.isfinite(r[2])
-    assert float(iei.reff_droplet(cfg, 0.1, 0.0, 0.0, 0.0, iei.ICON_FACT_REFFC)) == 32.0e-6        # x / 0, as ICON
+        assert float(iei.reff_droplet(c, w[2], jnp.zeros(()), 0.0, 0.0, iei.ICON_FACT_REFFC)) == 32.0e-6   # x / 0
     assert np.asarray(jax.vmap(jax.grad(lambda x: iei.reff_crystal(cfg, x)))(w))[:2].tolist() == [0.0, 0.0]
     assert float(jax.grad(lambda x: droplet(cfg, x))(0.0)) == 0.0
 
