@@ -8,9 +8,10 @@ temp / rho / q case, per output and per fixture point:
 
 with the floor 1e-8 m (ICON's no-ice radius) for ``ice_reff_moss`` and none for ``ice_x``,
 where a cell with hard = 0 must have smooth = 0 (the script stops otherwise).  ``hard`` is the
-port with all widths 0, bitwise equal to the compiled oracle (compare_port.py) except in the
-142 subnormal values that script exempts: there the gap is the distance to the hard port, not
-to ICON (the hard port's own distance to ICON is the KNOWN DIFFERENCE of RULES.md).  Only
+port with all widths 0 and its own jnp.power / jnp.exp: within 3 ulp of the compiled oracle
+(bitwise with glibc's, compare_port.py), except in the 142 subnormal values that script
+exempts.  There the gap is the distance to the hard port, not to ICON (the hard port's own
+distance to ICON is the KNOWN DIFFERENCE of RULES.md).  Only
 non-zero gaps are written: {field: {case: {output: {point: gap}}}}.
 
     XLA_FLAGS='--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp' JAX_ENABLE_X64=1 \\

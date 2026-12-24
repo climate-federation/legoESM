@@ -6,7 +6,8 @@
   stored in icon_aes_ice_reff_smooth_gaps.json (port/smooth_gaps.py --write).
 * GRADIENT: at the default, inside each switch's band and outside it, check_grads and a
   derivative that is finite, not zero and not the one with that switch hard.
-Plus finite derivatives at the degenerate points (float64 and float32) and jit == eager.
+Plus finite derivatives at the degenerate points and closed-form derivatives elsewhere (float64
+and float32), and jit == eager.
 """
 import json
 from functools import partial
@@ -84,24 +85,44 @@ def test_gradients_through_each_switch_at_the_default(field):
 
 @pytest.mark.parametrize("dtype", [jnp.float64, jnp.float32])
 def test_derivatives_are_finite_at_the_degenerate_points(dtype):
-    """No ice, the melting point, and corners of the range named in the module docstring.  At the
-    last four points, away from the switch at tmelt (273.15 is another number in float32), the
-    derivatives must also be the float64 ones: an underflow to 0 is finite and wrong."""
-    q = jnp.array([0.0, -0.0, -1e-6, 1e-30, 1e-5, 1e-18, 1e-18, 1e-5], dtype)
+    q = jnp.array([0.0, -0.0, -1e-6, 1e-30, 1e-5], dtype)
     tm = C["tmelt"]
-    temp = jnp.array([tm, tm + 10.0, tm - 0.05, tm - 0.05, 230.0, 230.0, 0.0, 0.0], dtype)
-    rho = jnp.array([1.0, 1.0, 1.0, 1.0, 1.0, 1e-4, 1e-4, 1e6], dtype)
+    temp = jnp.array([tm, tm + 10.0, tm - 0.05, tm - 0.05, 230.0], dtype)
+    rho = jnp.ones_like(q)
 
     def total(fn, cfg):
         return lambda *a: fn(C, *a, cfg).sum()
     for fn, args in ((air.icon_aes_ice_reff_moss, (rho, q)), (air.icon_aes_ice_x, (temp, rho, q))):
         assert fn(C, *args).dtype == dtype
-        grad = jax.grad(total(fn, DEFAULT), argnums=tuple(range(len(args))))
-        for g, g64 in zip(grad(*args), grad(*(a.astype(jnp.float64) for a in args))):
+        for g in jax.grad(total(fn, DEFAULT), argnums=tuple(range(len(args))))(*args):
             assert g.dtype == dtype and np.isfinite(np.asarray(g)).all()
-            np.testing.assert_allclose(np.asarray(g, np.float64)[4:], np.asarray(g64)[4:], rtol=1e-4, atol=0.0)
     # control: ICON's hard form has no usable derivative without ice
     assert not np.isfinite(np.asarray(jax.grad(total(air.icon_aes_ice_reff_moss, HARD), argnums=1)(rho, q))[0])
+
+
+@pytest.mark.parametrize("dtype, rtol", [(jnp.float64, 1e-10), (jnp.float32, 1e-4)])
+def test_derivatives_equal_their_closed_form(dtype, rtol):
+    """All derivatives of the default against the formulas differentiated by hand, away from the
+    bands at tmelt and at the ice-number cap: ordinary air, and corners of the range named in
+    the module docstring, where a float32 derivative that underflows to 0 is finite and wrong."""
+    temp = np.array([230.0, 260.0, 230.0, 0.0, 260.0, 0.0])
+    rho = np.array([1.0, 1.0, 1e-4, 1e-4, 1e-4, 1e6])
+    q = np.array([1e-5, 1e-5, 1e-18, 1e-18, 1e-18, 1e-5])
+    eps = float(np.float32(1e-8))
+    x = rho * q                                             # Moss: a function of rho qi only
+    r = 83.8e-6 * (1000.0 * x) ** 0.216
+    t = np.minimum(x / DEFAULT.presence_width, 1.0)         # its weight t**2 (3 - 2 t)
+    slope = 6.0 * t * (1.0 - t) / DEFAULT.presence_width * (r - eps) + t * t * (3.0 - 2.0 * t) * 0.216 * r / x
+    cooper = 5.0 * np.exp(0.304 * (C["tmelt"] - temp))
+    n = np.minimum(250.0e3, cooper) / rho                   # ice number per kg of air
+    want = {air.icon_aes_ice_reff_moss: (q * slope, rho * slope),
+            air.icon_aes_ice_x: (np.where(cooper < 250.0e3, 0.304, 0.0) * q * n / (n + eps) ** 2,
+                                 q * n / rho / (n + eps) ** 2, 1.0 / (n + eps))}
+    for fn, args in ((air.icon_aes_ice_reff_moss, (rho, q)), (air.icon_aes_ice_x, (temp, rho, q))):
+        args = [jnp.asarray(a, dtype) for a in args]
+        grad = jax.grad(lambda *a: fn(C, *a, DEFAULT).sum(), argnums=tuple(range(len(args))))(*args)
+        for g, w in zip(grad, want[fn], strict=True):
+            np.testing.assert_allclose(np.asarray(g, np.float64), w, rtol=rtol, atol=0.0)
 
 
 @pytest.mark.parametrize("config", [HARD, DEFAULT], ids=["hard", "default"])

@@ -70,11 +70,12 @@ Conventions: elementwise, arrays of any broadcastable shape; every input finite,
 ``temp >= 0`` [K], ``rho > 0`` [kg/m3], ``qi`` [kg/kg] (mass of ice per mass of air).
 Derivatives of the default, sampled for ``temp`` 0 to 400 K and ``|qi| <= 1`` (jobs 11932839,
 11933042): finite in float32 and float64 for ``rho`` 1e-16 to 1e6 kg/m3.  In float32 reverse
-mode the ``temp`` and ``rho`` derivatives of ``ice_x`` underflow to 0 where ``|qi|`` is below
-about ``7e-28 / rho**2`` (7e-20 kg/kg at 1e-4 kg/m3), and those of the radius are wrong where
-``rho qi`` is below about 1e-25 kg/m3.  A derivative of ``ice_x`` is not finite, though its value is,
-where the exponential of ``ice_number`` overflows (``temp`` = -100 K in float32) or ``rho**2``
-leaves the number range (``rho`` <= 1e-17 in float32, 1e-160 in float64).
+mode the ``temp`` and ``rho`` derivatives of ``ice_x`` underflow to 0 where
+``|qi| / ice_number**2`` is below 1.2e-38 (at the cap of the ice number: ``|qi|`` below about
+``7e-28 / rho**2``, 7e-20 kg/kg at 1e-4 kg/m3), and those of the radius are wrong where
+``rho qi`` is below about 1e-25 kg/m3.  A derivative of ``ice_x`` is not finite, though its
+value is, where the exponential of ``ice_number`` overflows (``temp`` = -100 K in float32) or
+``nimax / rho**2`` does (``rho`` <= 1e-17 in float32, 1e-160 in float64).
 
 Reference: Moss, S. J., Francis, P. N., and Johnson, D. G. (1996), Proc. 12th Int. Conf.
 on Clouds and Precipitation, 1255-1258; Cooper (1986) for the ice number.
