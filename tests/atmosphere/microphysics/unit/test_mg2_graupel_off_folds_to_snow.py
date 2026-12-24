@@ -26,9 +26,9 @@ from tests.atmosphere.microphysics.unit.test_mg2_warm_rain_oracle import (  # no
 DT = 600.0
 
 
-def _run(g, cfg, q_g):
+def _run(g, cfg, q_g, N_g=None):
     hyd = HydrometeorState(q_c=g["z"], q_r=g["q_r"], q_i=g["q_i"], q_s=g["q_s"], q_g=q_g,
-                           N_c=g["z"], N_r=g["N_r"], N_i=g["N_i"], N_s=g["N_s"])
+                           N_c=g["z"], N_r=g["N_r"], N_i=g["N_i"], N_s=g["N_s"], N_g=N_g)
     return M.morrison_microphysics(g["T"], g["q_v"], hyd, g["p_full"], g["p_half"], g["rho"], g["dz"], DT, cfg,
                                    cloud_fraction=g["cf"])
 
@@ -60,3 +60,15 @@ def test_entry_graupel_moves_to_snow_and_budgets_close(smooth):
               "precipitation", "precip_frozen"):
         np.testing.assert_array_equal(np.asarray(getattr(with_g, f)), np.asarray(getattr(no_g, f)), err_msg=f)
 
+
+def test_graupel_number_goes_with_the_mass():
+    g = _columns()
+    cfg = _cfg()._replace(do_graupel=False)
+    q_g = jnp.asarray(10.0 ** np.random.default_rng(3).uniform(-6.0, -4.0, g["z"].shape))
+    N_g = q_g / 1.0e-7
+    with_n, no_n = _run(g, cfg, q_g, N_g), _run(g, cfg, q_g)
+    assert no_n.dN_g_dt is None
+    assert np.abs(np.asarray(N_g + DT * with_n.dN_g_dt)).max() <= 1e-15 * float(N_g.max())
+    np.testing.assert_allclose(np.asarray(with_n.dN_s_dt - no_n.dN_s_dt), np.asarray(N_g) / DT,
+                               rtol=1e-12, atol=1e-12 * float(jnp.abs(no_n.dN_s_dt).max()))
+    np.testing.assert_array_equal(np.asarray(with_n.dq_s_dt), np.asarray(no_n.dq_s_dt))
