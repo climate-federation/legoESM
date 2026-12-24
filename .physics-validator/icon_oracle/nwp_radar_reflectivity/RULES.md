@@ -222,7 +222,7 @@ Traced switches that stay as ICON wrote them:
   every derivative at five values around 0 for the six species. Condition: `q_crit` above 3e-20 times the largest mean mass (1.5e-22 kg/m3 for hail); ICON passes 1e-8.
 - the mu-D relation at D = cmu3 (vote C5): both arms have the value cmu4 and slope 0 there, so it is C1; tested by the existing
   `test_icon_2mom_setup_ext.py::test_rain_shape_is_c1_at_threshold`.
-- `MAX(N0, 8e5)` (:379) goes through the smooth maximum but can never bind (see UNCOVERED), so it has no test of its own.
+- `MAX(N0, 8e5)` (:379) goes through the smooth maximum but can never bind (see UNCOVERED), so it has no gradient test; `test_defaults_and_hard_limit` asserts the condition.
 State-independent and therefore exact: igscp, igscpaer, `luse_mu_dm_rain`, the presence of optional arrays.
 
 Refused widths: negative, not finite, `limiter_rel_width` above 1, `temperature_width_K` above 40 (vote C15).
@@ -235,7 +235,7 @@ cloudy cells; the crystal number gets 1 where the ice weight is 0 (it underflows
 
 Recorded gaps (`port/smooth_gaps.py`, job 11934720 at fa4f4fc5bb, votes C6 and C7): 1400 fixture cells differ with `presence_width` alone, 761
 with `temperature_width_K`, 915 with `limiter_rel_width`, 2426 of 20646 with all three. The largest gap of any cell is 3.4472 with the temperature width alone
-(ice factor and snow clamp together) and 3.4515 with all three (`t4x_edges [3,57,0]`); most of them are in the `edges` files, which hold the ties
+(ice factor and snow clamp together) and 3.4515 with all three (`t4x_edges [3,57,0]`). Most cells with a gap are in the `edges` files, which hold the ties
 and the doubles next to them on purpose. The script stops if the default is not 0 where ICON is 0. The reference is the port's hard form with XLA's functions, which is ICON to
 1.5e-14 relative. The largest absolute difference is 2.1e9 mm6/m3, for 5e-2 kg/m3 of hail at its largest mean mass just below `T_melt` (ICON 6.05e8, 87.8 dBZ).
 The case `bands` of the table is synthetic, without a compiled reference: three cells inside each of 35 bands and one outside. Its cap at
@@ -364,9 +364,11 @@ Stage C (prompts `voteC.md`, `voteC_glm.md`; codex answer `voteC_codex.out`, job
 | C14 jit against eager 1e-12 | A | A | A | A |
 | C15 refuse `temperature_width_K` above 40 K, where the bands of the two snow temperature clamps start to overlap | A | A | A | A |
 | C16 a rain shape mu = -1, infinite in ICON itself, is a documented limit of the default, not a refused namelist | A | C: mask the factor in the whole cloud band | A | A |
+| C17 float32 derivative of cloud ice above 385 K: documented limit, no second (logarithmic) formula in the smooth mode | A | C: A, plus a test of the limit | A | A |
 
 C15 and C16 came out of codex's look at the code below (prompt `reviewC2.md`, answer `reviewC2_codex.out`, job 11935554; GLM: `reviewC_glm.md`, answer
-`reviewC_glm.answer.txt`). GLM's variant of C16 would put a wrong mu-D factor (denominator 1) into the blend for every namelist, also ICON's own.
+`reviewC_glm.answer.txt`). C17: `voteC17.md`, codex job 11937085, GLM `voteC17_glm.answer.txt`; the test asked for by GLM exists in
+part: `test_derivatives_are_finite_in_empty_cells` has a cell with ice at 370 K. GLM's variant of C16 would put a wrong mu-D factor (denominator 1) into the blend for every namelist, also ICON's own.
 
 codex (and GLM, for the first three) also asked for explicit coverage of the droplet floor, the crystal cap, all mean-mass limits and the snow clamps and limits: every one is a row of the
 switch table with its own gradient test, except `MAX(N0, 8e5)`, which is documented as unreachable.
@@ -409,7 +411,7 @@ codex, first look at 086c2a7c5c (job 11935240, answer `reviewC_codex.out`): FIX.
 | NIT: `q < q_crit` was written as `q >= q_crit` with swapped arms | kept: a NaN mass still gives NaN, because the term is factor * q * (0 or x) |
 
 codex, second look at 8fa35b1439 (job 11935554, answer `reviewC2_codex.out`): FIX for two details, both settled in cb74eae5ab: the 385 K limit above (it had asked for a
-logarithmic form of the ice ratio; cloud ice above 385 K does not exist, so the limit is documented instead), and the condition on `q_crit`, which had left out the band
+logarithmic form of the ice ratio; cloud ice above 385 K does not exist, so the limit is documented instead, vote C17), and the condition on `q_crit`, which had left out the band
 of the smooth upper limit.
 
 GLM on a44ffc7580 (answer `reviewC_glm.answer.txt`): FIX. No other hard branch and no NaN derivative found with ICON's namelist. Its points:
