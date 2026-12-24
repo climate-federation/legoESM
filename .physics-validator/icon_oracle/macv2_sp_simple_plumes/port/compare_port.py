@@ -4,9 +4,12 @@
         python compare_port.py BANKED_DIR [--mutant NAME]
 
 Every ``out_*`` array of every banked table is recomputed from the banked inputs and compared
-byte for byte (dtype, shape, bytes: the sign of zero counts; vote H14).  glibc's exp, log,
-pow, sin and cos replace the port's hooks.  ``--mutant NAME`` changes ONE operation in the
-port's source text first (MUTANTS): the run must then end "NOT ALL BITWISE" with exit status 4.
+byte for byte (dtype, shape, bytes: the sign of zero counts; vote H14).  XLA on CPU flushes
+subnormal numbers to zero, so an oracle value below TINY is replaced by a zero of its sign
+before the comparison and counted (vote S1); nothing else is adjusted and there is no
+tolerance.  glibc's exp, log, pow, sin and cos replace the port's hooks.  ``--mutant NAME``
+changes ONE operation in the port's source text first (MUTANTS): the run must then end
+"NOT ALL BITWISE" with exit status 4.
 Exit status: 0 all bitwise, 4 a completed comparison with a difference, 1 a crash.
 """
 import argparse
@@ -134,6 +137,12 @@ def evaluate(m, z):
     return out
 
 
+def flushed(ref):
+    """(``ref`` with every subnormal value replaced by a zero of its sign, their number)."""
+    sub = (ref != 0.0) & (np.abs(ref) < np.finfo(np.float64).tiny)
+    return np.where(sub, np.copysign(0.0, ref), ref), int(sub.sum())
+
+
 def difference(got, ref):
     """None if byte-identical, else a one-line description of the difference."""
     got = np.asarray(got)
@@ -142,12 +151,10 @@ def difference(got, ref):
     if got.tobytes() == ref.tobytes():
         return None
     ne = got.view(np.int64) != ref.view(np.int64)
-    tiny = np.finfo(np.float64).tiny
-    sub = ne & (np.abs(got) < tiny) & (np.abs(ref) < tiny)
-    d = np.abs(got - ref)
-    i = np.unravel_index(int(np.argmax(np.where(ne, d, -1.0))), ref.shape)
-    return (f"{int(ne.sum())} of {ref.size} values differ ({int(sub.sum())} with both below TINY), largest "
-            f"{d[i]:.3e} at {tuple(int(v) for v in i)}: port {float(got[i])!r} oracle {float(ref[i])!r}")
+    d = np.where(ne, np.abs(got - ref), -1.0)
+    i = np.unravel_index(int(np.argmax(d)), ref.shape)
+    return (f"{int(ne.sum())} of {ref.size} values differ, largest {d[i]:.3e} at {tuple(int(v) for v in i)}: "
+            f"port {float(got[i])!r} oracle {float(ref[i])!r}")
 
 
 def main():
@@ -162,7 +169,7 @@ def main():
           f"glibc {platform.libc_ver()[1]} node {platform.node()}")
     if a.mutant:
         print(f"MUTANT {a.mutant}: {MUTANTS[a.mutant][2]}")
-    n = same = 0
+    n = same = nsub = 0
     for name, z in cases(a.banked):
         out = evaluate(m, z)
         want = {k[4:] for k in z if k.startswith("out_")}
@@ -173,13 +180,18 @@ def main():
             out["aes_year_fr"], z["out_aes_year_fr"] = fr, z["in_aes_year_fr"]
         for key in sorted(out):
             n += 1
-            diff = difference(out[key], z[f"out_{key}"])
+            ref, k = flushed(z[f"out_{key}"])
+            if k:
+                nsub += k
+                print(f"NOTE {name}/{key}: {k} subnormal oracle values compared as zero")
+            diff = difference(out[key], ref)
             same += diff is None
             if diff:
                 print(f"DIFF {name}/{key}: {diff}")
         print(f"RESULT {name}: {len(out)} arrays compared")
     verdict = "ALL BITWISE" if same == n else "NOT ALL BITWISE"
-    print(f"RESULT port-vs-oracle (hard, mutant={a.mutant or 'none'}): {same}/{n} arrays, {verdict}")
+    print(f"RESULT port-vs-oracle (hard, mutant={a.mutant or 'none'}): {same}/{n} arrays, "
+          f"{nsub} subnormal oracle values as zero, {verdict}")
     return 0 if same == n else MISMATCH_EXIT
 
 
