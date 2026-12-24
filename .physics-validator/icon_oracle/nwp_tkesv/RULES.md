@@ -307,7 +307,7 @@ constants of the unedited source. Each variant now carries its own copy; the arr
 
 * Branch `feat/icon2-nwp_tkesv`. Last commit that changed code, harness or bank: a7ff597d49 (compare 11934144, tests 11934145, oracle 11934151). Later commits are records only, unless this line says otherwise.
 * Done: stage A (oracle, bank, coverage) and stage B: the port `turbulence/icon_tkesv.py`, `thomas_solve(operation_order="icon_tkesv")`,
-  `port/compare_port.py`, `tests/atmosphere/test_icon_tkesv_oracle.py`, two more oracle variants, votes P1-P12, D1-D5, E1-E3. Evidence above.
+  `port/compare_port.py`, `tests/atmosphere/test_icon_tkesv_oracle.py`, two more oracle variants, votes P1-P12, D1-D5, E1-E3, F1. Evidence above.
 * Next: stage C, the smooth differentiable default.
   1. Switch sites: `census.txt` lists all 152 MAX / MIN / MERGE sites with the operand counts; the plain IFs on traced state are :1153, :1442, :1447, :1874
      (roughness; `l_pat` is static) in `turb_tkesv` and :5209, :5219, :5224, :5244 in `sgscld_b95` (:1147 is not ported, vote P7). In the port they are the
