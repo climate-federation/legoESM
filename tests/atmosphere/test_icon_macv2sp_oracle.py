@@ -273,13 +273,13 @@ def _plume_depths(table, widths, z, dz, oro):
 @WIDTHS
 def test_flat_profile_at_the_clips(widths, table):
     """beta_a = beta_b = 1, not in ICON's table: the profile is the layer thickness.  ICON fills the levels at 0 m
-    and at 15 km too (0**0 = 1), the default leaves them empty; the column sum is the same."""
+    and at 15 km too (0**0 = 1), the default leaves them empty; the column sum is that of ICON's own profile."""
     flat = table._replace(beta_a=jnp.ones(9), beta_b=jnp.ones(9))
     z, dz = jnp.array([[0.0, 5000.0, 10000.0, 15000.0]]), jnp.array([[1.0, 2.0, 3.0, 4.0]])
     want = np.array([[0.1, 0.2, 0.3, 0.4]] if widths else [[0.0, 0.4, 0.6, 0.0]])
-    for depth in _plume_depths(flat, widths, z, dz, jnp.zeros(1)):
-        assert float(depth.sum()) > 1e-3
-        np.testing.assert_allclose(depth / depth.sum(), want, rtol=1e-13)
+    for depth, same_column in zip(*(_plume_depths(t, widths, z, dz, jnp.zeros(1)) for t in (flat, table)), strict=True):
+        assert float(same_column.sum()) > 1e-3
+        np.testing.assert_allclose(depth, want * float(same_column.sum()), rtol=1e-13)
 
 
 @WIDTHS

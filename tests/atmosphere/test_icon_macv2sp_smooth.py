@@ -122,22 +122,22 @@ def _present_mixed(table, bank, variant, config, x):
 @pytest.mark.parametrize("dtype", [np.float64, np.float32])
 @pytest.mark.parametrize("variant", ["nwp", "aes"])
 def test_optical_depth_threshold_is_exclusive(variant, dtype, table, bank):
-    """ICON divides only by a depth ABOVE the smallest normal number of its precision: at it, the albedo stays the scattering
-    depth itself (hard form and default); one unit in the last place above it, the hard form divides.  Without
-    any aerosol the derivatives of albedo and asymmetry to the optical depth are those of the scattering depth and
-    of its first moment, 1 and 0.5."""
+    """ICON divides only by a depth ABOVE the smallest normal number of its precision.  At it the albedo stays the
+    scattering depth and the asymmetry (here 1) the first moment, hard form and default; one unit in the last place
+    above it the hard form divides both.  Without any aerosol the derivatives of albedo and asymmetry to the optical
+    depth are those of the scattering depth and of its first moment, 1 and 0.5."""
     tiny = np.finfo(dtype).tiny
     z, table = bank["switch"], jax.tree.map(lambda a: a.astype(dtype), table)
     host = [jnp.asarray(z[f"in_{k}"], dtype)[:1] for k in ("lon_rad", "lat_rad", "zf", "dz_td", "oro")]
     add = {"nwp": sp.nwp_add_bc_aeropt_splumes, "aes": sp.aes_add_bc_aeropt_splumes_opt}[variant]
     one, band = jnp.ones((1, 16, 1), dtype), (jnp.array([14000.0], dtype), jnp.array([15000.0], dtype))
 
-    def optics(depth, config):               # albedo and asymmetry of the top level, above 15 km: no plume
-        out = add(table, (2005, 182, 365, 0), *host, *band, depth * one, one, 0.5 * one, config=config)
+    def optics(depth, config, asy=0.5):      # albedo and asymmetry of the top level, above 15 km: no plume
+        out = add(table, (2005, 182, 365, 0), *host, *band, depth * one, one, asy * one, config=config)
         assert out[1].dtype == dtype
         return jnp.array([out[1][0, -1, 0], out[2][0, -1, 0]])
     for depth, config, want in ((tiny, HARD, tiny), (tiny, DEFAULT, tiny), (np.nextafter(tiny, dtype(1.0)), HARD, 1.0)):
-        assert float(optics(depth, config)[0]) == want
+        assert optics(depth, config, 1.0).tolist() == [want] * 2
     for config in (DEFAULT, HARD):
         for jacobian in (jax.jacfwd, jax.jacrev):
             assert jacobian(optics)(dtype(0.0), config).tolist() == [1.0, 0.5]
@@ -205,6 +205,17 @@ def test_switch_is_continuous_and_exact_outside_its_band(name, table, bank):
     for x in ends:
         np.testing.assert_allclose(smooth(x + eps), smooth(x - eps), atol=1e-4)
         np.testing.assert_allclose(slope(x + eps), slope(x - eps), atol=1e-3)
+
+
+@pytest.mark.parametrize("name", SWITCHES)
+def test_the_field_sets_the_width(name, table, bank):
+    """In the middle of the default band a band of twice the width gives another value."""
+    field = {"sea_level": "sea_level_rel_width", "plume_top": "plume_top_rel_width",
+             "orography": "orography_rel_width", "surface": "orography_rel_width", "presence_plume": "presence_width",
+             "presence_mixed": "presence_width"}.get(name.partition("-")[0], "limiter_rel_width")
+    doubled = DEFAULT._replace(**{field: 2.0 * getattr(DEFAULT, field)})
+    default, wide = (np.atleast_1d(_probe(name, table, bank, c)(0.5)) for c in (DEFAULT, doubled))
+    assert (np.abs(wide - default) > 1e-3).all()
 
 
 @pytest.mark.parametrize("name", HEIGHT_CLIPS)
