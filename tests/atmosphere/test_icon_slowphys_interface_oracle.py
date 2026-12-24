@@ -56,30 +56,71 @@ MUTANT_HITS = {
     "gwd_factor": {"ddt_u_gwd", "ddt_v_gwd"},
 }
 
-# Every switch on traced state: width field, fixture, (input, cell, unit), (output, cell, unit).  The cell
-# lies inside the switch's band and outside every other band of the same column; the units make the
-# derivative of order 1.  Tracer slots: 0 qv, 1 qc, 2 qi.
+# Every switch on traced state: width field, fixture, (input, cell, unit), (output, cell, unit).
+# The cell lies inside the switch's band and outside every other band of the same column; the units
+# make the derivative of order 1.  Tracer slots: 0 qv, 1 qc, 2 qi.
 _LIM, _POS, _TK = "limiter_rel_width", "positive_part_rel_width", "temperature_width_K"
+# Gradients are taken this far (in units) from the banked cell: still inside every band, and off the
+# exact ties, where the derivative 1/2 of a hard jnp.minimum equals a central difference.
+OFF_TIE = 0.15
 SITES = {
-    "conv :679 ice tendency > 0": ("detrainment_width", "conv_post_band", ("ddt_tracer_pconv", (1, 3, 2), 1e-12), ("ddt_qi", (1, 3), 1e-12)),
-    "conv :680 MIN(1, 0.25 (T - 256.15))": (_LIM, "conv_post_band", ("temp", (4, 3), 0.04), ("ddt_qi", (4, 3), 1e-9)),
-    "conv :680 MAX(0, wfac)": (_POS, "conv_post_band", ("temp", (7, 3), 0.04), ("ddt_qi", (7, 3), 1e-9)),
-    "conv :681 MIN(0, T(mtop_con) - 256.15)": (_TK, "conv_post_band", ("temp", (10, 1), 0.1), ("ddt_qi", (10, 3), 1e-9)),
-    "conv :764 MAX(0, T(k950) - 273.15)": (_TK, "conv_post_band", ("temp", (13, 7), 0.1), ("rain_con_rate", (13,), 1e-5)),
-    "conv :765 MAX(0, t_2m - 274.65)": (_TK, "conv_post_band", ("t_2m", (16,), 0.1), ("rain_con_rate", (16,), 1e-5)),
-    "conv :764 MIN(1, convfac)": (_LIM, "conv_post_band", ("t_2m", (19,), 0.01), ("rain_con_rate", (19,), 1e-6)),
-    "gust MAX(0, V850 - V950)": (_POS, "conv_post_band", ("u", (22, 5), 0.4), ("con_gust", (22,), 0.1)),
-    "conv :787 MIN(1, 0.5 z_ddspeed)": (_LIM, "conv_post_band", ("z_ddspeed", (25,), 0.02), ("con_gust", (25,), 0.1)),
-    "conv :798 running maximum lpi": (_LIM, "conv_post_band", ("lpi_con", (28,), 0.1), ("lpi_con_max", (28,), 0.1)),
-    "conv :800 running maximum mlpi": (_LIM, "conv_post_band", ("mlpi_con", (28,), 0.1), ("mlpi_con_max", (28,), 0.1)),
-    "conv :809 running maximum lfd": (_LIM, "conv_post_band", ("lfd_con", (28,), 0.1), ("lfd_con_max", (28,), 0.1)),
-    "gw :200 cap, positive tendency": (_LIM, "sso_synth_low", ("ddt_u_sso", (2, 3), 5e-4), ("ddt_u_sso", (2, 3), 5e-4)),
-    "gw :202 cap, negative tendency": (_LIM, "sso_synth_low", ("ddt_v_sso", (2, 3), 5e-4), ("ddt_v_sso", (2, 3), 5e-4)),
-    "cldcov :553 qv_tot < 0.1 qv": (_LIM, "cldcov_band", ("tracer", (0, 1, 0), 1e-6), ("qc_tot", (0, 1), 1e-6)),
-    "cldcov :554 MAX(zcldlim, qc + qi)": (_LIM, "cldcov_band_eps", ("tot_cld", (3, 1, 2), 1e-10), ("qi_tot", (3, 1), 1e-10)),
-    "cldcov :555 MAX(0, qc)": (_POS, "cldcov_band", ("tracer", (3, 1, 0), 1e-7), ("qc_tot", (3, 1), 1e-7)),
-    "cldcov :556 MAX(0, qi)": (_POS, "cldcov_band", ("tracer", (3, 1, 0), 1e-7), ("qi_tot", (3, 1), 1e-7)),
-    "cldcov :561 qc + qi < zcldlim": ("presence_width", "cldcov_band_eps", ("tot_cld", (0, 1, 1), 1e-9), ("clc", (0, 1), 1.0)),
+    "conv :679 ice tendency > 0": (
+        "detrainment_width", "conv_post_band",
+        ("ddt_tracer_pconv", (1, 3, 2), 1e-12), ("ddt_qi", (1, 3), 1e-12)),
+    "conv :680 MIN(1, 0.25 (T - 256.15))": (
+        _LIM, "conv_post_band",
+        ("temp", (4, 3), 0.04), ("ddt_qi", (4, 3), 1e-9)),
+    "conv :680 MAX(0, wfac)": (
+        _POS, "conv_post_band",
+        ("temp", (7, 3), 0.04), ("ddt_qi", (7, 3), 1e-9)),
+    "conv :681 MIN(0, T(mtop_con) - 256.15)": (
+        _TK, "conv_post_band",
+        ("temp", (10, 1), 0.1), ("ddt_qi", (10, 3), 1e-9)),
+    "conv :764 MAX(0, T(k950) - 273.15)": (
+        _TK, "conv_post_band",
+        ("temp", (13, 7), 0.1), ("rain_con_rate", (13,), 1e-5)),
+    "conv :765 MAX(0, t_2m - 274.65)": (
+        _TK, "conv_post_band",
+        ("t_2m", (16,), 0.1), ("rain_con_rate", (16,), 1e-5)),
+    "conv :764 MIN(1, convfac)": (
+        _LIM, "conv_post_band",
+        ("t_2m", (19,), 0.01), ("rain_con_rate", (19,), 1e-6)),
+    "gust MAX(0, V850 - V950)": (
+        _POS, "conv_post_band",
+        ("u", (22, 5), 0.4), ("con_gust", (22,), 0.1)),
+    "conv :787 MIN(1, 0.5 z_ddspeed)": (
+        _LIM, "conv_post_band",
+        ("z_ddspeed", (25,), 0.02), ("con_gust", (25,), 0.1)),
+    "conv :798 running maximum lpi": (
+        _LIM, "conv_post_band",
+        ("lpi_con", (28,), 0.1), ("lpi_con_max", (28,), 0.1)),
+    "conv :800 running maximum mlpi": (
+        _LIM, "conv_post_band",
+        ("mlpi_con", (28,), 0.1), ("mlpi_con_max", (28,), 0.1)),
+    "conv :809 running maximum lfd": (
+        _LIM, "conv_post_band",
+        ("lfd_con", (28,), 0.1), ("lfd_con_max", (28,), 0.1)),
+    "gw :200 cap, positive tendency": (
+        _LIM, "sso_synth_low",
+        ("ddt_u_sso", (2, 3), 5e-4), ("ddt_u_sso", (2, 3), 5e-4)),
+    "gw :202 cap, negative tendency": (
+        _LIM, "sso_synth_low",
+        ("ddt_v_sso", (2, 3), 5e-4), ("ddt_v_sso", (2, 3), 5e-4)),
+    "cldcov :553 qv_tot < 0.1 qv": (
+        _LIM, "cldcov_band",
+        ("tracer", (0, 1, 0), 1e-6), ("qc_tot", (0, 1), 1e-6)),
+    "cldcov :554 MAX(zcldlim, qc + qi)": (
+        _LIM, "cldcov_band_eps",
+        ("tot_cld", (3, 1, 2), 1e-10), ("qi_tot", (3, 1), 1e-10)),
+    "cldcov :555 MAX(0, qc)": (
+        _POS, "cldcov_band",
+        ("tracer", (3, 1, 0), 1e-7), ("qc_tot", (3, 1), 1e-7)),
+    "cldcov :556 MAX(0, qi)": (
+        _POS, "cldcov_band",
+        ("tracer", (3, 1, 0), 1e-7), ("qi_tot", (3, 1), 1e-7)),
+    "cldcov :561 qc + qi < zcldlim": (
+        "presence_width", "cldcov_band_eps",
+        ("tot_cld", (0, 1, 1), 1e-9), ("clc", (0, 1), 1.0)),
 }
 
 
@@ -137,11 +178,11 @@ def _through(site, cfg):
 def test_gradient_through_each_switch_at_the_default(site):
     field = SITES[site][0]
     f = jax.jit(_through(site, DEFAULT))
-    check_grads(f, (0.0,), order=1, modes=["fwd", "rev"], eps=1e-4, atol=1e-5, rtol=1e-5)
-    g = float(jax.grad(f)(0.0))
-    hard = float(jax.grad(_through(site, DEFAULT._replace(**{field: 0.0})))(0.0))
+    check_grads(f, (OFF_TIE,), order=1, modes=["fwd", "rev"], eps=1e-4, atol=1e-5, rtol=1e-5)
+    g = float(jax.grad(f)(OFF_TIE))
+    hard = float(jax.grad(_through(site, DEFAULT._replace(**{field: 0.0})))(OFF_TIE))
     assert math.isfinite(g) and abs(g) > 1e-3, g
-    assert abs(g - hard) > 1e-6 * abs(g), (g, hard)      # the width carries this derivative (smallest: :554, 8.7e-5)
+    assert abs(g - hard) > 1e-6 * abs(g), (g, hard)      # the width carries this derivative
 
 
 @pytest.mark.parametrize("site", sorted(SITES))
@@ -154,7 +195,8 @@ def test_every_switch_has_a_recorded_gap(site):
 def test_jit_equals_eager_and_the_vjp_is_finite(name):
     z, m = CASES[name]
     run = {"conv_post": cp.port_conv_post, "sso": cp.port_sso, "cldcov": cp.port_cldcov}[m["entry"]]
-    keys = {"conv_post": ("temp", "ddt_tracer_pconv", "z_dtdt", "u", "v", "t_2m", "z_ddspeed", "rho", "lpi_con"),
+    keys = {"conv_post": ("temp", "ddt_tracer_pconv", "z_dtdt", "u", "v", "t_2m", "z_ddspeed", "rho",
+                          "lpi_con"),
             "sso": ("ddt_u_sso", "ddt_v_sso"), "cldcov": ("tracer", "tot_cld", "clc")}[m["entry"]]
 
     def f(wrap, *arrays):
@@ -165,20 +207,24 @@ def test_jit_equals_eager_and_the_vjp_is_finite(name):
     eager = f(lambda g: g, *x)
     for a, b in zip(f(jax.jit, *x), eager):
         np.testing.assert_allclose(a, b, rtol=1e-12, atol=1e-13 * float(np.abs(b).max()))
-    grads = jax.grad(lambda *a: sum(jnp.sum(o / (jnp.abs(e).max() + 1e-300))
-                                    for o, e in zip(f(lambda g: g, *a), eager)), argnums=tuple(range(len(x))))(*x)
-    # an input can be inert in one fixture (lpi_con with its flag off, no snow): non-zero is tested per switch above
-    assert all(np.isfinite(g).all() for g in grads) and any(np.any(np.asarray(g) != 0) for g in grads)
+
+    def total(*a):
+        return sum(jnp.sum(o / (jnp.abs(e).max() + 1e-300)) for o, e in zip(f(lambda g: g, *a), eager))
+
+    grads = jax.grad(total, argnums=tuple(range(len(x))))(*x)
+    assert all(np.isfinite(g).all() for g in grads)
+    # an input can be inert in one fixture (lpi_con with its flag off): non-zero per switch above
+    assert any(np.any(np.asarray(g) != 0) for g in grads)
 
 
 def test_invariants_of_the_default():
     z, m = CASES["conv_post_synth"]
     out = cp.port_conv_post(z, m, DEFAULT)
     t = z["in_ddt_tracer_pconv"]
-    np.testing.assert_allclose(out.ddt_qc + out.ddt_qi, t[..., 1] + t[..., 2], rtol=0, atol=1e-20)      # water
+    np.testing.assert_allclose(out.ddt_qc + out.ddt_qi, t[..., 1] + t[..., 2], rtol=0, atol=1e-20)
     np.testing.assert_allclose(out.rain_con_rate + out.snow_con_rate,
                                z["in_rain_con_rate_3d"][:, -1] + z["in_snow_con_rate_3d"][:, -1], rtol=1e-14)
-    # running maximum: between the stored value and the true maximum, unchanged by repetition with an older value
+    # running maximum: between the stored value and the true maximum
     new, stored = z["in_lpi_con"], z["in_lpi_con_max"]
     assert np.all(out.lpi_con_max >= stored) and np.all(out.lpi_con_max <= np.maximum(new, stored))
     for name in ("sso_synth_low", "sso_l90_strong_x8"):
@@ -204,7 +250,8 @@ def test_float32_stays_float32():
         z, m = CASES[name]
         z32 = {k: v.astype(np.float32) if v.dtype == np.float64 else v for k, v in z.items()}
         run = {"conv_post": cp.port_conv_post, "sso": cp.port_sso, "cldcov": cp.port_cldcov}[m["entry"]]
-        for a in tuple(run(z32, m, DEFAULT))[m["entry"] == "sso":]:       # ssolim itself is a host float64 profile
+        skip = int(m["entry"] == "sso")            # ssolim itself is a host float64 profile
+        for a in tuple(run(z32, m, DEFAULT))[skip:]:
             assert a.dtype == jnp.float32 and np.isfinite(a).all()
 
 
@@ -218,7 +265,7 @@ def test_configuration():
 
 def test_sso_limit_profile_values():
     """0.05 m/s2 up to and including 20 km, e-folding over 10 km above, nest offset."""
-    vct_a = np.array([41000.0, 39000.0, 21000.0, 19000.0, 1000.0, 0.0])     # full levels 40, 30, 20 km, ...
+    vct_a = np.array([41000.0, 39000.0, 21000.0, 19000.0, 1000.0, 0.0])     # full levels 40, 30, 20 km
     lim = sp.icon_sso_tendency_limit(vct_a, 5)
     np.testing.assert_allclose(lim, [0.05 * math.exp(-2.0), 0.05 * math.exp(-1.0), 0.05, 0.05, 0.05],
                                rtol=1e-15)
@@ -229,7 +276,11 @@ def test_level_index_outside_the_column_is_clipped():
     """KNOWN DIFFERENCE: non-convective columns carry mtop_con = -1; the gather stays in range."""
     z, m = CASES["conv_post_synth"]
     ice = np.zeros_like(z["in_temp"])
-    run = lambda k: sp.icon_conv_detrained_ice_to_liquid(ice, ice, ice + 1e-7, z["in_temp"], z["in_rho"], np.full(24, k))
+
+    def run(k):
+        return sp.icon_conv_detrained_ice_to_liquid(ice, ice, ice + 1e-7, z["in_temp"], z["in_rho"],
+                                                    np.full(24, k))
+
     for low, high in ((-1, 1), (99, 20)):
         for a, b in zip(run(low), run(high)):
             np.testing.assert_array_equal(a, b)

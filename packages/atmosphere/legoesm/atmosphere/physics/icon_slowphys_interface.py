@@ -89,7 +89,8 @@ import numpy as np
 from legoesm.atmosphere.physics.clouds.icon_cloud_cover import IconCloudCoverConfig
 from legoesm.atmosphere.physics.microphysics.icon_switches import (
     Switches, and_, fmax_gf10, fmin_gf10, if_)
-from legoesm.core.smooth import max_rel, min_rel, positive_part_rel, step_rel, validate_smoothing_width
+from legoesm.core.smooth import (
+    max_rel, min_rel, positive_part_rel, step_rel, validate_smoothing_width)
 
 from legoesm import constants
 
@@ -109,7 +110,8 @@ __physics_contract__ = {
         "ddt_qs": "kg/m3/s", "mtop_con": "1-based level", "k850": "1-based level",
         "k950": "1-based level", "ktype": "1 (ICON convection type)", "t_2m": "K",
         "rain_sfc": "kg/m2/s", "snow_sfc": "kg/m2/s", "z_ddspeed": "m/s",
-        "lpi_con": "J/kg", "mlpi_con": "J/kg", "lfd_con": "1/km2/day (all three with their running maxima)",
+        "lpi_con": "J/kg", "mlpi_con": "J/kg", "lfd_con": "1/km2/day",
+        "lpi_con_max": "J/kg", "mlpi_con_max": "J/kg", "lfd_con_max": "1/km2/day",
         "ddt_u_sso": "m/s2", "ddt_v_sso": "m/s2", "vct_a": "m (nominal half-level heights)",
         "clc": "1", "qc_tot": "kg/kg", "qi_tot": "kg/kg",
     },
@@ -118,8 +120,8 @@ __physics_contract__ = {
         "z_qhfl": "kg/m2/s", "z_shfl": "W/m2", "ddt_temp_pconv": "K/s (constant volume)",
         "ddt_qv": "kg/m3/s", "ddt_qc": "kg/m3/s", "ddt_qi": "kg/m3/s", "ddt_qr": "kg/m3/s",
         "ddt_qs": "kg/m3/s", "rain_con_rate": "kg/m2/s", "snow_con_rate": "kg/m2/s",
-        "con_gust": "m/s", "lpi_con_max": "J/kg", "mlpi_con_max": "J/kg", "lfd_con_max": "1/km2/day",
-        "ssolim": "m/s2", "ddt_u_sso": "m/s2", "ddt_v_sso": "m/s2",
+        "con_gust": "m/s", "ssolim": "m/s2", "ddt_u_sso": "m/s2", "ddt_v_sso": "m/s2",
+        "lpi_con_max": "J/kg", "mlpi_con_max": "J/kg", "lfd_con_max": "1/km2/day",
         "clc": "1", "qv_tot": "kg/kg", "qc_tot": "kg/kg", "qi_tot": "kg/kg",
     },
     "sign_convention": (
@@ -196,7 +198,7 @@ class IconSlowphysConfig(NamedTuple):
     """RULE 5 smoothing widths (votes C1 to C9); 0 = ICON's hard switch, all of them 0 =
     :data:`ICON_SLOWPHYS_HARD_LIMIT`.  Static (a Python value, not a traced one)."""
     detrainment_width: float = 1.0e-12      # ddt_qi > 0: C1 step over 0 .. this [kg m-3 s-1]
-    presence_width: float = 1.0e-9          # cloud removal: C1 step over this much below zcldlim [kg/kg]
+    presence_width: float = 1.0e-9          # cloud removal: C1 step, this far below zcldlim [kg/kg]
     temperature_width_K: float = 0.1        # MAX(0, T - T0) and MIN(0, T - T0): C1 band [K]
     limiter_rel_width: float = 0.01         # MIN/MAX of two quantities: C1 band width*(|a|+|b|)
     positive_part_rel_width: float = 0.01   # MAX(0, x): C1 band width*(stated scale)
@@ -454,7 +456,8 @@ def icon_cldcov_sanity_check(qv, qc, qi, clc, qc_tot, qi_tot, *,
         qv_new = jnp.where(qv_tot < qv_min, qv_min, qv_tot)
     else:
         qv_new = max_rel(qv_tot, qv_min, sw.w["limiter_rel_width"])
-    limit = qv_tot < qv_new     # exact: the shares below are 0 at its edge (condensate >= 0, as the schemes return)
+    # exact test: the shares below are 0 at its edge (condensate >= 0, as the schemes return it)
+    limit = qv_tot < qv_new
     zf_ice = qi_tot / _max(sw, qc_tot + qi_tot, _ZCLDLIM)
     dqc = (qv_tot - qv_new) * (1.0 - zf_ice)
     dqi = (qv_tot - qv_new) * zf_ice
