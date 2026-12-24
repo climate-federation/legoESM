@@ -28,9 +28,11 @@ Three properties of ICON a user should know:
 * SWISS12 does not test whether the surface lifted index exists: a missing one (-999.9) goes into the sum.
 
 KNOWN DIFFERENCES from ICON at the default widths (RULE 5).  ``config._replace(**ICON_CAPE_PARCEL_HARD_LIMIT)`` is
-ICON: bit for bit with glibc's ``exp``, ``log``, ``log10`` and ``pow`` and the XLA flags of the comparison, within
-2.5e-11 J/kg, 6e-14 K and 4e-12 m on the banked columns with XLA's own functions.  Each switch is a C1 ramp on one side of
-ICON's threshold; outside its band the default is ICON too, except for the iteration (next item).  Largest gaps on
+ICON: bit for bit with glibc's ``exp``, ``log``, ``log10`` and ``pow`` and the XLA flags of the comparison.  With XLA's own
+functions and default flags (CPU, double precision) the hard form is within 4e-11 J/kg, 1e-13 K and 2e-11 m of ICON on the
+banked columns but for FIVE_COLUMNS, where ICON's own choice rests on round-off; the default form
+moves by less than 1e-9 between the two sets of flags.  Each switch is a C1 ramp on one side of ICON's
+threshold; outside its band the default is ICON too, except for the iteration (next item).  Largest gaps on
 the banked columns (tests/atmosphere/icon_cape_parcel_smooth_gaps.json), at 0.3 of the band where a column was built for it:
 
 * ``newton_rel_width`` = 10: ICON stops the moist-adiabat iteration once the residual before the last update was below

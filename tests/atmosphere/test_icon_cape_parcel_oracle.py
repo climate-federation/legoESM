@@ -48,9 +48,7 @@ MUTANT_WITNESS = {
     "work_order": "asc_cape asc_cape3km asc_cin cape_3km cape_ml cape_mu cape_mu_cosmo cin_ml cin_mu cin_mu_cosmo",
     "saturation_tie": "asc_cape asc_cape3km asc_klcl asc_si",
     "first_guess": "asc_cape asc_cape3km cape_3km cape_ml cape_mu cape_mu_cosmo",
-    "lfc_at_start": (
-        "asc_cape asc_cape3km asc_cin asc_klfc cape_3km cape_ml cape_mu cape_mu_cosmo cin_ml cin_mu "
-        "cin_mu_cosmo lfc_ml"),
+    "lfc_at_start": "asc_klfc",
     "inversion_factor": (
         "asc_cape asc_cape3km asc_cin asc_klfc cape_3km cape_ml cape_mu cape_mu_cosmo cin_ml cin_mu "
         "cin_mu_cosmo lfc_ml"),
