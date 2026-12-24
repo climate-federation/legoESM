@@ -40,7 +40,7 @@
    "oracle_match": true,
    "differentiable": true,
    "tested": true,
-   "note": "ported in atmosphere/physics/radiation/icon_kinne_aerosol.py (standalone kernel, not wired). Hard limit bitwise on 9 compiled cases (22 kernel calls); smooth default with three widths, recorded gaps and gradient tests. The month positions and weights are arguments (see calculate_time_interpolation_weights). UNCOVERED: the stale-data abort :436-440 (an error exit, not ported)"
+   "note": "ported in atmosphere/physics/radiation/icon_kinne_aerosol.py (standalone kernel, not wired). Hard limit bitwise on 9 compiled cases (22 kernel calls) in float64 under fixed XLA flags, last digits differ under ordinary flags (RULES.md); smooth default with three widths, recorded gaps and gradient tests. The month positions and weights are arguments (see calculate_time_interpolation_weights). UNCOVERED: the stale-data abort :436-440 (an error exit, not ported)"
   },
   {
    "file": "src/atm_phy_bcs/mo_bc_aeropt_kinne.f90",

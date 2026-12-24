@@ -6,6 +6,11 @@ smooth differentiable default (stage C). Port:
 `packages/atmosphere/legoesm/atmosphere/physics/radiation/icon_kinne_aerosol.py`. It is a standalone kernel:
 no model, driver or default uses it.
 
+Condition of every "bitwise" about the port in this file: float64 and the XLA flags
+`--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp`. No glibc hooks are involved, the routine calls no `exp`, `log` or `pow`
+(K14). Under XLA's ordinary flags, as shipped, the hard limit differs from ICON by at most 1e-15 relative over the bank, 2.1e-13 in the
+one column with a negative profile ("Evidence (stage D)").
+
 ## What the scheme does
 
 ICON keeps S. Kinne's monthly aerosol climatology as column quantities: optical depth, single-scattering
@@ -65,6 +70,7 @@ Search before building (CLAUDE.md RULE 4), run in the edit tree at `origin/main`
 | `port/compare_port.py` | the port's hard limit against the bank, bitwise; one-site mutants of the port |
 | `port/smooth_gaps.py` | the smooth default against the bank, per case and column; jitted against un-jitted |
 | `port/smooth_mutants.py` | one-site changes of the port that the tests of the smooth default must catch (throwaway tree only) |
+| `port/independent_default.py` | a second implementation of the default in plain numpy, compared with the port; scans through every ramp |
 
 What is compiled (gfortran 10.2.0):
 - ICON's own files, byte-identical to the pinned commit: `shared/mo_kind.f90`,
@@ -243,14 +249,14 @@ comparison would not let pass.
 | K13 | arguments `month1`, `month2`, `weight1`, `weight2` | none: ICON's banked numbers are the inputs | the weights function is not ported |
 | K14 | none | the comparison is bitwise without libm hooks | none known |
 
-## Switches on traced state and their smooth form (stages C and D; votes 8, 9 and 12 to 17)
+## Switches on traced state and their smooth form (stages C and D; votes 8, 9 and 12 to 18)
 
 Search for switches: `grep -n "where\|clip\|minimum\|maximum\|trunc\|floor\|abs(" icon_kinne_aerosol.py`.
 Every hit is in the table or in the list below it.
 
 `IconKinneConfig` holds the three widths; `ICON_KINNE_HARD_LIMIT` sets all to 0 and gives the literal hard
 form. The gap columns are the largest differences from compiled ICON with that width alone at its default
-(`tests/atmosphere/icon_kinne_smooth_gaps.json`, job 11936242).
+(`tests/atmosphere/icon_kinne_smooth_gaps.json`, job 11937643).
 
 | switch (ICON line) | ICON | smooth default | width | largest gap | invariant broken |
 |---|---|---|---|---|---|
@@ -387,18 +393,25 @@ not touch (the brief, section 4, lists it as red on main).
 
 ## Evidence (stage D)
 
-Commit `3f8b2f5903`, the last one that changes the port (review rounds 1 to 5 of stage D); it leaves the gap table as it was.
-Same flags and log directory as above.
+Commit `3e5cce3da9`, the last one that touches the port (review rounds 1 to 6 of stage D; the last change of a statement is
+`3f8b2f5903`, after it only comments and the docstring). Same log directory as above, and the same flags unless a row says otherwise.
 
 | claim | job, log | decisive line |
 |---|---|---|
-| the hard limit is ICON, bitwise | 11936242, `d12_compare_11936242.log` | `RESULT hard port: 9/9 kernel cases BITWISE (36/36 arrays, 195832 elements, ...)`, `RESULT mutants: 15 one-site mutants, 14 recorded as detected, 1 as not detected, 0 unexpected outcomes` |
-| jitted equals un-jitted; the gaps are those of stage C | 11936242 | `RESULT un-jitted equals jitted: BITWISE (4 arms, 9 cases, first date)`; of 144 stored gaps 72 changed, by at most 2.9e-11 relative (rounding: the lookup's shares are no longer added to the level number) |
-| the scheme's tests pass | 11936243, `d12_pytest_11936243.log` | `95 passed in 175.19s` |
-| the tests of the default can fail | 11936241, `d12_smooth_mutants_11936241.log` | `RESULT smooth mutants: 17 of 17 seen as recorded` |
-| the default is what this file says it is | 11936244, `d12_probe_11936244.log` (script `d3_probe.py`, not in the repository) | numpy loops written from the Fortran and the switch table, without looking at the port: `RESULT independent default: worst 8.947e-14 over 36 case-quantity pairs` (relative to the field's maximum) |
-| the default has no jump, the hard form has | 11936244 | largest step of a scan with 4001 points halves with the spacing at the default (layer optical depth across the 3250 m edge 2.1e-4 to 1.0e-4, table top 5.2e-4 to 2.6e-4, column lifted through the table top 0.42 to 0.22 of 5.6) and does not in the hard form (0.11, 0.28, 5.6); so do the steps of the slope at the default |
-| float32 follows float64 in the lookup ramp | 11936244 | `A: 3073 heights, spacing 0.001953 m, peak slope 0.1988 per m; largest float32 slope error 1.45e-05 per m = 7.3e-05 of the peak` |
+| the hard limit is ICON, bitwise | 11937643, `d15_compare_11937643.log` | `RESULT hard port: 9/9 kernel cases BITWISE (36/36 arrays, 195832 elements, ...)`, `RESULT mutants: 15 one-site mutants, 14 recorded as detected, 1 as not detected, 0 unexpected outcomes` |
+| as shipped, that is under XLA's ordinary flags, the hard limit differs from ICON in the last digits | 11937555 and 11937617, `d14_asshipped_11937555.log` (`compare_port.py` without `XLA_FLAGS`), `d14_shipped_11937617.log` (the same split by column), commit `425adf834a` | 0 of 36 arrays bitwise; largest relative difference 9.2e-16, in `clim` column 7 (negative profile) 2.03e-13; largest absolute 5.6e-17 in shortwave optical depth, 4.4e-16 in albedo and asymmetry factor (column 7: 2.8e-12 and 3.2e-12). Xeon Gold 6226R |
+| jitted equals un-jitted; the gaps are those of the table | 11937643 | `RESULT un-jitted equals jitted: BITWISE (4 arms, 9 cases, first date)`, `RESULT gap table equals the committed one` |
+| the scheme's tests pass | 11937645, `d15_pytest_11937645.log` | `95 passed in 170.93s` |
+| the tests of the default can fail | 11937649, `d15_smooth_mutants_11937649.log` | `RESULT smooth mutants: 17 of 17 seen as recorded` |
+| the default is what this file says it is | 11937644, `d15_independent_11937644.log` (`port/independent_default.py`: numpy loops written from the Fortran and the switch table, not from the port) | `RESULT independent default: worst 8.947e-14 over 36 case-quantity pairs` (relative to the field's maximum) |
+| the default has no jump in a layer's height, in the height of a column or in the optical depth; the hard form has | 11937644 | largest step of a scan with 4001 points halves with the spacing at the default (layer optical depth across the 3250 m edge 2.1e-4 to 1.0e-4, table top 5.2e-4 to 2.6e-4, column lifted through the table top 0.42 to 0.22 of 5.6) and does not in the hard form (0.11, 0.28, 5.6); so do the steps of the slope at the default |
+| float32 follows float64 in the lookup ramp | 11937644 | `RESULT float32 lookup ramp: 3073 heights, peak slope 0.1988 per m, largest float32 slope error 1.45e-05 per m = 7.3e-05 of the peak` |
+| repository rule checks | 11937691, `d15_rules_11937691.log` | `1 failed, 15526 passed, 4 skipped`, the failure being the one named above |
+| the branch works with today's main | 11937704, `d15_merged_11937704.log` (throwaway tree, `origin/main` `fce314a316` merged with `3e5cce3da9`, no conflict; the merge was not pushed) | `1 failed, 929 passed` (scheme tests, `test_param_collector`, contracts, specs, coefficients, formulas, private imports, reachability; the same one failure) |
+
+`tests/unit/test_param_collector.py` has three failures on this branch (job 11937556): one compares the registry with modules other than this one that
+the branch's old base had not registered, two check parameters of other modules (one is `CLUBBConfig.mf_alphturb`). They come from the
+branch's old base and are green on main (job 11937692) and in the merged tree of the last row.
 
 ## UNCOVERED
 
@@ -411,6 +424,9 @@ Ported routine `set_bc_aeropt_kinne`, from `banked/coverage.txt` and by construc
 - `calculate_time_interpolation_weights` has no port: its three banked weight tables are compared with nothing.
 - The hard limit in float32 is not compared with ICON (vote 7 C4). For the default in float32 there are tests of the
   dtype, of finite gradients, of the derivative at tiny divisors (against float64) and of a profile near the largest number.
+- The default in float32 with a profile whose sum over the 40 levels is above 3.4e38 / (`overlap_rel_width` * `dz_clim`), 6.8e37 at the
+  default widths and 500 m: the scale of the integral ramp is infinite and the weights are 0 or NaN (D-g8, vote 18 S1). ICON's own
+  integral is infinite there too, unless the column holds less than 5 m of air inside the profile.
 - Heights with `|z*rdz_clim + 0.5| >= 2^31` and NaN heights (`INT` is processor-dependent there).
 - `MAX(INT(..),1)` cannot tell truncation from floor in any output: both give 1 for negative arguments.
 - OpenACC (`lacc=.TRUE.`): CPU build, `set_acc_host_or_device` returns `.FALSE.`.
@@ -570,9 +586,9 @@ Vote 10 (leftovers of stage C; codex job 11932635; GLM: `vote10_glm_answer.txt`)
 | G3 | exact numbers of the fixture `ramps` (A) | A | A | A | A |
 | G4 | the eight mutants of `smooth_mutants.py`, outside the test suite (A) | A | A | A | A |
 
-Votes 11 to 17 (stage D; codex jobs 11932991, 11933284, 11933768, 11934152, 11934889, 11936245; GLM `d2_glm_answer.txt`,
-`d9_glm_answer.txt`; questions in `d1_votes.md`, `d2_votes.md`, `d4_votes.md`, `d6_votes.md`, `d8_votes.md`, `d9_votes.md`,
-`d12_votes.md`):
+Votes 11 to 18 (stage D; codex jobs 11932991, 11933284, 11933768, 11934152, 11934889, 11936245, 11937557; GLM `d2_glm_answer.txt`,
+`d9_glm_answer.txt`, `d14_vote_glm_answer.txt`; questions in `d1_votes.md`, `d2_votes.md`, `d4_votes.md`, `d6_votes.md`, `d8_votes.md`,
+`d9_votes.md`, `d12_votes.md`, `d14_votes.md`):
 
 | id | question | Claude | GLM | codex | result |
 |---|---|---|---|---|---|
@@ -593,8 +609,20 @@ Votes 11 to 17 (stage D; codex jobs 11932991, 11933284, 11933768, 11934152, 1193
 | P1 | the slope of a ramp at a divisor of exactly 0: the ramp's own (A) or 0, documented (B) | A | A | A | A |
 | P2 | asymmetry factor where optical depths of opposite sign cancel: keep the ratio, documented (A) or ICON's 0, a jump (B) | A | A | A | A |
 | P3 | one test for both and a seventeenth mutant (A) | A | A | A | A |
-| R1 | `overlap_rel_width` at most 1, like `level_width` (A) or no bound (B) | A | A (its proposal) | A | A |
-| R2 | the test of cancelling optical depths also checks the slope on both sides (A) | A | asked for it | A | A |
+| R1 | `overlap_rel_width` at most 1, like `level_width` (A) or no bound (B) | A | A | A | A |
+| R2 | the test of cancelling optical depths also checks the slope on both sides (A) | A | A | A | A |
+| S1 | float32 overflow of the integral ramp's scale (D-g8): comment corrected and limit stated (A), ratio formed without the product (B), scale capped at the largest number (C) | A | A | A | A |
+| S2 | the numbers in the tests that no earlier vote names, listed below: accept (A) or change (B) | A | A | B (my text said "one four-layer column", they are two; "other numbers and tolerances are sound") | A, text corrected |
+| S3 | the independent check of the default stays outside the repository (A) or is committed as `port/independent_default.py` (B) | B | B | B | B |
+
+The numbers of S2. `test_icon_kinne_aerosol_smooth.py`: heights 3250.5 m and 20250.5 m, 0.5 m inside the lookup ramps; for the optical-depth
+ramps the layer and band nearest to `0.5 * tau_width`; the two-layer column (800 and 200 m, optical depths 1, albedos 0.5 and 1, asymmetry
+factors 0.7 and 0.6, longwave 0.1 and 0.4); near the float32 limit a longwave optical depth above 0.05 (exact 0.06); at the ends of a lookup
+ramp a layer optical depth between 0 and 2e-6 (1.4e-6 and 1.1e-8); cancelling optical depths: asymmetry factor 0.7 to 1e-12 relative, slope at
+0 to 1e-6 relative; zero profile entry: level 21, coarse levels 1 and 39 filled, slope below -1e-3; refused widths 1.5 and -0.01, -1 and 2, NaN.
+`test_icon_kinne_aerosol_oracle.py` (no tolerance): `RandomState(7)`, table ranges like the bank's, two equal four-layer columns from 200 m to
+30 km and one such column computed by hand, month weights 0.25 and 0.75, coupler path called with months 7 and 8 and weights 0.3 and
+0.9, month positions 2 and -1 as illegal ones. The existing helper `icon_gaps.check` compares gaps to 1e-6 relative, 1e-12 absolute.
 
 ## Review rounds
 
@@ -679,7 +707,7 @@ Stage D, round 2 at `2a0309783d` (codex job 11933284, answer `d2_codex_answer.tx
 |---|---|---|---|
 | D-c7 | float32: `t*t` of the cubic step underflows at `t` = 1e-24 before the division by `t`; the derivative of the asymmetry factor is 6e-18 instead of 3e-18 | true: mutant `step_divided_by_t` fails three of the four tests at tiny divisors | polynomials with the division carried out (vote 13 K1); the tests compare with float64 |
 | D-c8 | a NaN in a profile entry no layer sees switches the ramp off silently | true: mutant `nan_scale_ignored` | NaN (K2), test |
-| D-c9 | the independent numpy reference still used the absolute sum | true | `d3_probe.py`; same 8.9e-14 |
+| D-c9 | the independent numpy reference still used the absolute sum | true | corrected (now `port/independent_default.py`); same 8.9e-14 |
 
 Stage D, round 3 at `332bcea8f0` (codex job 11933768, answer `d4_codex_answer.txt`): the three findings of round 2 FIXED,
 two new, both in float32; FIX. Measured by `d5_findings.py` (job 11933800; after the fix 11933927).
@@ -719,6 +747,17 @@ Stage D, round 5 at `9b3b0ce41f`: codex (job 11935367, answer `d9_codex_answer.t
 GLM also suggests a note on the float32 loss of small shares at the definition of `smooth_round` / `blend_integer_index`: that is
 an existing file, see OPEN FOR COORDINATOR.
 
+Stage D, round 6 at `425adf834a`: codex (job 11937341, answer `d12_codex_answer.txt`) "New findings: None ... VERDICT: SHIP", and it
+confirms the refutations of D-g4 and D-g5; GLM (request `d12_glm_request_final.md`, answer `d12_glm_answer.txt`) FIX for one point.
+Measured by `d14_finding.py` (job 11937554).
+
+| # | finding | check | outcome |
+|---|---|---|---|
+| D-g8 | float32: the scale of the integral ramp still overflows before the integral where a column holds less than 5 m of air inside the profile; with an amplitude of 8.5e37 in level 1 and two layers of 2 m the weights are 0 instead of 0.47 each | true: 0.942 up to an amplitude of 6.8e37 and 0 above it; float64 gives 0.942 throughout. The comment in the code denied it. Aerosol extinction is nowhere near 1e37 in any unit; with layers of 100 m the hard form is NaN at 6.8e37 as well, and at 8.5e36 | comment corrected, limit in the docstring and under UNCOVERED; no guard that would never act (vote 18 S1, unanimous) |
+
+Settled before the last round, from the coordinator's list of audit points: the numbers in the tests voted on (vote 18 S2), the difference from
+ICON under XLA's ordinary flags measured, the independent check committed (S3), the merge with today's main tested.
+
 ## HANDOFF
 
 Stages A, B and C were finished on 2026-12-24. Stage D (review by codex and GLM, then the pull request) was done by an
@@ -727,8 +766,8 @@ agent that did not write the code. Next: stage E, the independent audit.
 - Branch `feat/icon2-kinne_aerosol_optics`, pushed. Main commits: `07635986a6` harness, `a91d516e44` bank,
   `e1317bad81` hard port, `b5cdf58ee1` and `6ee19c92d0` stage-B review fixes and the case `ramps`, `246313ef04` smooth
   default, `c11dd90e2f` unit-free integral ramp, `406334c356` gap table and smooth mutants, `ec3702f956`,
-  `5f18a35cfc`, `4e69b3ff57`, `ca48bd0d67`, `7dec291474` and `3f8b2f5903` stage-D review fixes (the last one is the last change of the
-  port).
+  `5f18a35cfc`, `4e69b3ff57`, `ca48bd0d67`, `7dec291474`, `3f8b2f5903` and `3e5cce3da9` stage-D review fixes (the last one changes
+  comments, the docstring and adds a script).
 - The verdicts of codex and GLM on the final head are in `verdicts.txt` in the log directory and in the pull request, not here:
   writing them into this file would change the head they are about.
 - Edit tree `/burg-archive/glab/users/pg2328/_icon2_kinne_aerosol_optics_edit`, job tree
@@ -752,10 +791,11 @@ Known limits of the default (all recorded, decided by vote):
 - `tau_width` is an absolute optical depth, not 1 % of something (vote 8 E8 gives the reason).
 - where the single-scattering albedo is 0 and the optical depth is not, ICON's asymmetry factor is NaN and the default's 0.
 The rule check `test_no_canonical_formula_reimpl[exner_potential_temperature]` is red for two files under
-`atmosphere/idealized/`, not for this branch; it is red on main as well (brief section 4).
+`atmosphere/idealized/`, not for this branch; it is red on main as well (job 11937692 at `fce314a316`: `1 failed, 73 passed`, the same two files). The three failures of
+`tests/unit/test_param_collector.py` come from the branch's old base and are gone with today's main.
 
-Open votes: none. UNASKED: none; the two choices of stage A that had only been seen by the reviewers were voted on in
-vote 11.
+Open votes: none. Open remarks: GLM's note on `core.smooth` (item 5 below). UNASKED: none; the two choices of stage A that had only been seen
+by the reviewers were voted on in vote 11, the remaining numbers in the tests in vote 18.
 
 OPEN FOR COORDINATOR:
 1. DECIDED (coordinator, 2026-12-24): `calculate_time_interpolation_weights`
