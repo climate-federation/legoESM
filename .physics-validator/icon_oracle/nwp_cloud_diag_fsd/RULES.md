@@ -518,7 +518,7 @@ Choices of stages B to D that had been made without a vote; the independent audi
 | M6 | latent-heat balance: rtol 1e-12 (measured 2.2e-16) | A | A | A | A |
 | M7 | strict condensate threshold: the FSD changes by more than 1e-3 one ulp above it (measured 0.071, 0.111) | A | A | A | A |
 | M8 | gaps relative to the array's largest hard value (columns) or to the larger of the two values (switch cells) | A | A | A | A |
-| M9 | the VJP tests ask for finite, not all zero derivatives; the float32 cells | A | A | A | A |
+| M9 | the VJP tests ask for finite derivatives, on the banked calls in double also for one that is not 0; the float32 calls and cells | A | A | A | A |
 | M10 | the floor is added to the divisor of the relative-humidity branch; B: a `where` | A | A | A | A |
 | M11 | the harness gates of stage D (8ebca34bcb, 6e1f0dd3a5) | A | A | A | A |
 | M12 | the harness changes of stage A made on codex's findings, on which GLM had not been asked | A | A | A | A |
@@ -715,7 +715,10 @@ all its votes (rounds A-E above).
 * The vote brought up two untested inputs of `icon_fsd` (codex, job 11936185), measured in job 11936202 and fixed in
   770889a837: `k_start` at or above the number of levels raised an `IndexError` with the ice part on (vote P1), and a
   negative `zcldlim` gave NaN in a cell without condensate (vote P2).
-* The review of the head after these changes: `scope2/nwp_cloud_diag_fsd/verdicts.txt`.
+* Round 5, commit e1af752a59, codex (job 11937139): SHIP. "All six changes are closed. No merge-blocking BUG or RISK found";
+  "Every vote row contains three votes ... I found no hidden unvoted choice". One NIT on this file: row M9 read as if every
+  VJP test asked for a non-zero derivative; reworded.
+* Last answers of both reviewers and the head they name: `scope2/nwp_cloud_diag_fsd/verdicts.txt`.
 
 ## OPEN FOR COORDINATOR
 
