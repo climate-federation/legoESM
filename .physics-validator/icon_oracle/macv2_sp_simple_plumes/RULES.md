@@ -416,7 +416,7 @@ Stage D (jobs in the throwaway tree):
 | 11941976 (commit e0544553cf) | every positive width replaced by its default | the field sets the width: 13 of the 15 probes (the two of the mixing read the width past the edited function) |
 | | asymmetry divided at TINY itself | optical-depth threshold: 4 |
 | | flat profile doubled | flat profile, both widths |
-| 11942110, 11942111 (commit a654a062cb) | seconds of the AES day cut to whole hours | the comparison with the bank, `89/92 arrays` (and AES week at its boundary) |
+| 11942110, 11942111 (commit a654a062cb) | seconds of the AES day cut to whole hours | the comparison with the bank, `89/92 arrays` (the year fractions) |
 | | plume optics divided at TINY itself, hard form | optical-depth threshold: 4 |
 | | unchanged | none, 138 passed |
 
@@ -740,7 +740,7 @@ Prompts and answers: `reviewD<round>_*` and `glm_D<round>_*` in the log director
 | author of stage D, after D11 | rounds 8 to 11 had each named one or two edits more; the claim that the port hands on the fill value had no test | test added (Y27); codex asked for ALL remaining edits at once, three times |
 | codex, list Y28 (`voteY25_codex.out`, job 11941169, commit 957ad710d3) | ten edits expected to pass (votes table) | nine confirmed; one (TINY of double precision in float32) was caught already by the float32 tests. All ten caught now |
 | GLM, answer to Y28 (`voteY25_glm.answer`) | the AES year fraction without the seconds would pass | refuted: the bank's main date is day 182 at 12:00, week 27 with and 26 without them; `65/92 arrays` (job 11941957) |
-| codex, lists Y29 and Y30 (`voteY28_codex.out`, job 11941958; `voteY29_codex.out`, job 11941977) | five more edits: ignored width fields, the asymmetry divided at TINY, a flat profile of twice the depth, AES seconds cut to hours, the plume optics divided at TINY | four confirmed; the hours are caught by the bank already (`89/92 arrays`, job 11942110), whole minutes would not be. Checks added for all five, with mutants |
+| codex, lists Y29 and Y30 (`voteY28_codex.out`, job 11941958; `voteY29_codex.out`, job 11941977) | five more edits: ignored width fields, the asymmetry divided at TINY, a flat profile of twice the depth, AES seconds cut to hours, the plume optics divided at TINY | four confirmed; the hours are caught by the bank already (`89/92 arrays`, job 11942110): the year fractions of 05:59:59 and 23:59:59 are compared. Checks added for all five, with mutants |
 | author of stage D, before the final round | settings of the tests added since round 1 (tolerances, bounds, seeds, probe points) had no vote of all three; "bitwise" stood without its conditions in three docstrings; `tests/unit/test_param_collector.py` had not been run | votes Y10 to Y20; docstrings completed and the difference as shipped measured (2.8e-13); the collector test is under HANDOFF |
 | author of stage D | illegal widths were tested at one of the four functions that check them; the output type in float32 was not tested; nor a table with fewer years, where JAX would clamp the index | all added |
 
