@@ -1,7 +1,7 @@
 # ICON NWP radheat + solar zenith angle (mo_radiation.f90) — ForTress rules (CLAUDE.md RULE 6)
 
 State: STAGE A DONE (compiled oracle, banked fixtures, controls, coverage), STAGE B DONE (hard-form JAX port,
-bitwise), STAGE C: see HANDOFF. The port: `packages/atmosphere/legoesm/atmosphere/physics/radiation/icon_radheat.py`
+bitwise), STAGE C DONE (smooth default, tests, records). The port: `packages/atmosphere/legoesm/atmosphere/physics/radiation/icon_radheat.py`
 (`icon_radheat`) and `icon_zenith.py` (`icon_cos_zenith_interval`, `icon_cos_zenith_heat`). Wired nowhere.
 
 Oracle: ICON release-2026.10-public 7de853356c, `src/atm_phy_schemes/mo_radiation.f90` (sha256 7c5818df...,
@@ -484,7 +484,13 @@ submodule pins, file locations following the existing oracles.
   `tests/atmosphere/icon_radheat_smooth_gaps.json`, `tests/atmosphere/test_icon_radheat_zenith_smooth.py`, contracts of
   both modules, `__param_spec__` of `icon_radheat.py` (registered in `SPEC_MODULES`),
   `docs/icon_port/schemes/nwp_radheat_zenith.json`.
-- Evidence on the last code commit: @@pending@@
+- Evidence, all at 6e836730b6 (later commits change only this file):
+  - 11932504 `RESULT port-vs-oracle (hard, libm=True, mutant=None): 32 cases, 426 arrays compared, 426 BITWISE, 0
+    differ; 101 fields ICON does not write are None in the port; 22 per-tile arrays NOT COMPARED (not ported)`;
+  - 11932506 oracle test file `15 passed`; 11932505 smooth test file `104 passed`;
+  - 11932507 contracts, parameter specs, coefficients, constants, saturation, private imports: `15381 passed, 4 skipped`;
+  - 11932508 dispatch, validation coverage, formula, reachability: `1 failed, 149 passed` (the failure is red on main);
+  - 11932335 at c9a08e9a22 (same code): `RESULT mutants: 10 of 10 caught`; lint with the selection of CI: 11932859 `All checks passed!`.
 - Red here and on `origin/main` alike (job 11932421 at 82d235ac1b, `4 failed, 33 passed`):
   `test_no_formula_reimpl[exner_potential_temperature]` and three tests of `tests/unit/test_param_collector.py`
   (`SPEC_MODULES` misses other modules such as `clouds.icon_cloud_cover`, not this one; two CLUBB parameters).
