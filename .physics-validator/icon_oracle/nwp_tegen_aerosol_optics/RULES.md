@@ -1,6 +1,6 @@
 # ICON aerosol for radiation: Tegen climatology, CAMS interpolation, dust factor - ForTress rules (CLAUDE.md RULE 6)
 
-Status: **stage A** (compiled oracle, banked fixtures). No JAX code exists yet. `## HANDOFF` at the
+Status: **stage A done** (compiled oracle, banked fixtures). No JAX code exists yet. `## HANDOFF` at the
 end is what the next stage reads first.
 
 Oracle: ICON release-2026.10-public `7de853356c`. Two files hold the scheme,
@@ -143,7 +143,7 @@ depend on traced model state (grid, date, options, tables).
 | G7 | time interpolation `m1 + (m2 - m1)*w` into the array the switch selects (`aercl` if 1, else `aerosol`); the profile always uses `aerosol` | static switches in {0, 1} | returns both arrays; the untouched one passes through unchanged |
 | G8 | `-rd/grav*(T1+T2)*(p1-p2)/(p1+p2)` :1070-1072 | `k850 /= nlev-1` | left to right: `(((-rd/grav)*(T1+T2))*(p1-p2))/(p1+p2)` |
 | G9 | `MERGE(zslatq**3, zslatq, latitude > 0)` | latitude is static | exact; latitude 0 and -0 take the southern arm |
-| G10 | `sat_pres_water(T) = c1es*EXP(c3les*(T-tmelt)/(T-c4les))`, set by `itype_satpres_coeffs` | T > c4les | reuse a repo helper (Scope); constants in `tables` |
+| G10 | `sat_pres_water(T) = c1es*EXP(c3les*(T-tmelt)/(T-c4les))`, set by `itype_satpres_coeffs` | T > c4les (35.86 K, set 2: 32.19 K; coldest banked T is 195.2 K) | reuse a repo helper (Scope); constants in `tables` |
 | G11 | `vinterp_cams` :893-927: `rescale = p_sfc/(p_cams(nk)*sigmasfc)`; three IF blocks; interval test `>` below, `<=` above | CAMS pressures strictly increasing downward (then exactly one block fires); nk in {21, 60, 137} | index pick by comparison with `p_cams*rescale` (the comparison forms the product, keep it); interpolation in ICON's operand order `(c1 + (p - p1*r)*(c2-c1)/(p2*r - p1*r))/r`; other nk raises |
 | G12 | `aod = aod + od(jk)`, jk = 1..nlev | - | sequential sum from the top |
 
@@ -151,7 +151,8 @@ ICON's output is a mixing ratio multiplied by `1/rescale` (G11): CAMS mass per c
 rescaled coordinate, so a column with lower surface pressure gets larger mixing ratios.
 
 MIN/MAX of the oracle objects (`banked/minmax_sites.txt`, 13 sites). x86 `maxsd`/`minsd` return the source operand
-when the comparison is false, so a NaN is either passed on or replaced by the limit:
+when the comparison is false, so a NaN is either passed on or replaced by the limit. Which operand that is, is a choice of
+gfortran 10.2 at -O0, not of ICON: the same expression `MAX(0, x)` passes a NaN on at :1095 and replaces it at :1104.
 
 | site (mo_nwp_aerosol.f90) | returned if the comparison is false or an operand is NaN | effect of a NaN |
 |---|---|---|
@@ -197,23 +198,26 @@ everything that depends only on latitude or longitude, the 2-D switches, `k850`,
 ## Votes
 
 Prompt: `scope2/nwp_tegen_aerosol_optics/vote1_questions.md`; codex job 11932103, `vote1_codex_answer.txt`. Q12 was
-added after the first build (H1). "changed" = Claude's first pick was A and moved to codex's argument.
+added after the first build (H1). GLM: shared queue, `glm_A_1.prompt.md`, `glm_A_1.answer.txt`. "changed" = Claude's first pick was A and moved to codex's argument.
 
 | item | Claude | GLM | codex | result |
 |---|---|---|---|---|
-| Q1 oracle = verbatim spans + real constant modules + stubs of variables + stand-in ecRad type that hands back the matrix | A | pending | A with the span corrected to end at line 88 | A |
-| Q2 `get_nbands_*`: not applicable, run in the oracle | A | pending | A | A |
-| Q3 matmul: bank library and inline result, inline is the port's target | C | pending | C | C |
-| Q4 builds oracle, r8, cov, chk, inl | A | pending | A | A |
-| Q5 2-D switches: 0/1 only (A) or also anthro = 2 (B) | A | pending | B | open: GLM decides |
-| Q6 fixtures of `nwp_aerosol_tegen`, with transition ends, polynomial cap, background, fractional weights | B (changed) | pending | B | B |
-| Q7 fixtures of `vinterp_cams` | A | pending | A | A |
-| Q8 NaN and 0/0 columns as separate probes, hard limit only | A | pending | A | A |
-| Q9 NaN prefill, tight and padded layouts, prognostic inputs kept, `tune_dust` without istart | A | pending | A with those two clarifications (its "B") | A |
-| Q10 numpy mirror as arm census and gate | A | pending | A | A |
-| Q11 tables from the compiled routine and compared with the Fortran literals | B (changed) | pending | B | B |
-| Q12 saturation set 1 everywhere, one case with set 2 | A | pending | A (in the review, job 11932518) | A |
+| Q1 oracle = verbatim spans + real constant modules + stubs of variables + stand-in ecRad type that hands back the matrix | A | A | A with the span corrected to end at line 88 | A |
+| Q2 `get_nbands_*`: not applicable, run in the oracle | A | A | A | A |
+| Q3 matmul: bank library and inline result, inline is the port's target | C | C | C | C |
+| Q4 builds oracle, r8, cov, chk, inl | A | A | A | A |
+| Q5 2-D switches: 0/1 only (A) or also anthro = 2 (B) | A | A | B | A |
+| Q6 fixtures of `nwp_aerosol_tegen`, with transition ends, polynomial cap, background, fractional weights | B (changed) | A (says B's extras are already in A) | B | B |
+| Q7 fixtures of `vinterp_cams` | A | A | A | A |
+| Q8 NaN and 0/0 columns as separate probes, hard limit only | A | A | A | A |
+| Q9 NaN prefill, tight and padded layouts, prognostic inputs kept, `tune_dust` without istart | A | A | A with those two clarifications (its "B") | A |
+| Q10 numpy mirror as arm census and gate | A | A | A | A |
+| Q11 tables from the compiled routine and compared with the Fortran literals | B (changed) | A | B | B |
+| Q12 saturation set 1 everywhere, one case with set 2 | A | A | A (in the review, job 11932518) | A |
 
+Details inside these votes that were not put to the voters one by one, all of them test design: the synthetic
+column recipe (heights, lapse rates, ranges above); `-finline-matmul-limit=1000`, so that every product is expanded;
+the 1e-12 of Q10 used for the library matmul too; the extra output `out_unwritten` of the CAMS probe.
 
 ## Evidence
 
@@ -257,7 +261,21 @@ banked files, open votes) corrected.
 Round 3, commit `168cef2b87`. codex (job 11932881, `reviewA3_codex_answer.txt`): **SHIP**, all round-2 findings closed, three
 wording NITs, corrected in the next commit (text only).
 
-GLM: request queued (vote and review in one file).
+GLM, one review together with its votes (`glm_A_1.answer.txt`; it saw excerpts of the source, the wrapper, the mirror and
+`process()`, and these translation rules): **FIX**, eight findings. One is adopted, one is a NIT left as it is, six do not hold:
+
+| finding | measured |
+|---|---|
+| 1 `oracle_bands` reads `tegen_scal_factors`, ICON fills `tegen_scal_factors_mod` | ICON copies `_mod` into it (mo_aerosol_util.f90:284-287, outside the excerpt); the banked inline result equals the ordered loop bitwise |
+| 2 G10 guard false because `c4les` is about 241 K | `c4les` is 35.86 K (`tables.npz`); coldest banked temperature 195.2 K |
+| 3 a wrong band count is banked as prefill | `run_bands` stops unless ICON's counts equal the expected ones (`run_oracle.py:155-157`) |
+| 4 which CAMS branch fired is not checked | the mirror picks the branch by ICON's conditions and equals ICON exactly (`mirror within 0.0e+00`); the census counts both sides and 6 + 6 ties |
+| 5 NaN handling of the two `MAX(0, x)` is an accident of operand order | adopted: said above the MIN/MAX table |
+| 6 the padding check is not in `process()` | it is in `unlay` (`run_oracle.py:88-91`), which every column routine returns through |
+| 7 (NIT) probe NaNs are compared as counts | positions are held bitwise by the replay of the bank |
+| 8 the set-2 coefficients are not banked | `const_c1es_ifs`, `const_c3les_ifs`, `const_c4les_ifs` in `tables.npz` |
+
+No code changed after GLM's review, so it was not asked again (brief: one check of the harness at the end of stage A).
 
 ## OPEN FOR COORDINATOR
 
@@ -270,7 +288,7 @@ GLM: request queued (vote and review in one file).
 
 ## HANDOFF
 
-Branch `feat/icon2-nwp_tegen_aerosol_optics`, stage A. The last commit that changed the harness is
+Branch `feat/icon2-nwp_tegen_aerosol_optics`, stage A done. The last commit that changed the harness is
 `41bba79c4c`, the last that changed a banked `.npz` is `6beae44a73`; job 11932866 verified both at `41bba79c4c`
 (`ORACLE_JOB_DONE`).
 
@@ -290,5 +308,6 @@ Next (stage B)
    `rdv = rd/rv`, `o_m_rdv = 1 - rd/rv`. `legoesm.constants` has `R_d_icon`, `g_icon`; `c_pd` (1004.64) and `R_v` (461.51) equal ICON's values.
 4. A one-site mutant must make the comparison fail.
 
-Open votes: GLM on Q1-Q12 (see Votes).
+Open votes: none. Reviews: codex SHIP on `168cef2b87` (text-only commits since); GLM's FIX answered finding by finding above,
+no change to code or bank.
 
