@@ -176,9 +176,30 @@ def test_known_answer():
         assert abs(balanced[f'momentum_{label}_Pa']) < 64*np.finfo(float).eps
     np.testing.assert_allclose(flipped['momentum_u_Pa'],2*moving['momentum_u_Pa'],rtol=1e-14)
     assert abs(flipped['momentum_u_Pa'])>64*np.finfo(float).eps
+    # Nonzero vapour supply and vapour-to-ice phase conversion independently
+    # validate the supplementary moist ledger (dry heat alone need not close).
+    evap=jnp.full_like(flux,3e-5)
+    qv=evap[:,None]/jnp.sum(mass,axis=-1)[:,None]*jnp.ones_like(heat)
+    freezing=jnp.full_like(heat,2e-8)
+    phase_heat=(constants.L_v+constants.L_f)*freezing/constants.c_pd
+    moist_t=t._replace(dT_dt=t.dT_dt.replace(data=heat+phase_heat),
+        lhflx_sfc=state.p_s.replace(data=constants.L_v*evap),
+        evap_sfc=state.p_s.replace(data=evap),
+        tracer_tendencies={'q_v':state.T.replace(data=qv-freezing),
+                           'q_i':state.T.replace(data=freezing)})
+    moist=budget(state,moist_t,mesh,coord,dt)
+    ice_missing=budget(state,moist_t._replace(tracer_tendencies={
+        'q_v':state.T.replace(data=qv-freezing)}),mesh,coord,dt)
+    expected_ice=float(area_mean(jnp.sum(mass*constants.L_f*freezing,axis=-1),mesh))
+    expected_phase=float(area_mean(jnp.sum(mass*constants.c_pd*phase_heat,axis=-1),mesh))
+    assert abs(moist['moist_residual_Wm2'])<64*np.finfo(float).eps*expected_phase
+    np.testing.assert_allclose(moist['dry_residual_Wm2'],expected_phase,rtol=1e-14)
+    np.testing.assert_allclose(ice_missing['moist_residual_Wm2'],expected_ice,rtol=1e-14)
+    assert expected_ice>64*np.finfo(float).eps*expected_phase
     EVIDENCE.mkdir(exist_ok=True)
     (EVIDENCE/'known_answer.json').write_text(json.dumps(dict(good=good,planted=bad,
-        impulse=moving,expected_ke_Wm2=expected_ke,balanced=balanced,stress_sign_flip=flipped),indent=2))
+        impulse=moving,expected_ke_Wm2=expected_ke,balanced=balanced,stress_sign_flip=flipped,
+        moist=moist,ice_missing=ice_missing,expected_ice_Wm2=expected_ice),indent=2))
 
 
 @pytest.mark.parametrize('scheme',SCHEMES)
