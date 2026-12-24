@@ -100,6 +100,16 @@ def test_dates_outside_the_table_raise(name, table, bank):
         call()
 
 
+def test_the_table_sets_the_number_of_years(table):
+    """A shorter table ends earlier: JAX would clamp the index and return the last year instead of stopping."""
+    short = table._replace(year_weight=table.year_weight[:50])                     # 1850-1899
+    for call in (lambda t, year: sp.nwp_set_time_weight(t, (year, 182, 365, 0)),
+                 lambda t, year: sp.aes_set_time_weight(t, year + 0.5)):
+        np.testing.assert_array_equal(call(short, 1899)[0], call(table, 1899)[0])
+        with pytest.raises(ValueError, match="(?i)time.*out of bounds"):
+            call(short, 1900)
+
+
 @pytest.mark.parametrize("date", [fx.NO_PLUME_DATE, fx.date(1849, 7, 1), fx.date(1700, 2, 28)])
 def test_no_plumes_up_to_1850(date, table, bank):
     """Both interfaces return the background itself, also before the first year of the table (NWP :545, AES

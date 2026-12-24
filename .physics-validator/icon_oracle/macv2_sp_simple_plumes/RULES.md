@@ -376,6 +376,11 @@ Stage D (jobs in the throwaway tree):
 | 11935366 (commit 75fc313510) | profile not normalised in float32 | float32 values: 3 |
 | | a recorded gap in the table raised from 0.026 to 0.036 | ceiling of the gaps: 1 |
 | 11935535 (commit 201974a92c) | quintic instead of cubic ramp in the optical-depth switch | `presence_plume` inside the band, both variants: 2 |
+| 11935890 (commit d12e159cb9) | reference date of the droplet factor read with the local year's length | week of the interfaces, `nwp`: 1 |
+| | a recorded plume gap, then a mixed-albedo gap raised in the table | ceiling of the gaps: 1 each |
+| 11936238 (commit 89a874fe68) | `year == 1850` for `year <= 1850`, NWP, then AES | no plumes before 1850: 2 each |
+| | orography weight written as `1 - step(oro - z)` | NaN orography, default: 1 |
+| | geometry factors returned without their gradient | gradient to the plume table; cached factors: 2 |
 
 ## Known failure conditions of ICON (not banked, votes D5 and F1)
 
@@ -446,7 +451,7 @@ Prompts and answers: `icon_port_jobs/scope2/macv2_sp_simple_plumes/voteA_prompt.
 H: `voteH_prompt.md`, `voteH_codex.out` (job 11922865). S and W: `voteW_prompt.md`, `voteW_codex.out` (job 11932141).
 X (test tolerances, after the tests were written): `voteX_prompt.md`, `voteX_codex.out` (job 11932897),
 `voteX_glm_prompt.md`. Y and Z (stage D): in the review prompts `reviewD1_*`, `reviewD2_*` (codex) and `glm_D1_T.md`; Y7 and
-Y8: `voteY_prompt.md`, `voteY_codex.out` (job 11935371), `voteY_glm.answer`. All in `icon_port_jobs/scope2/macv2_sp_simple_plumes/`.
+Y8: `voteY_prompt.md`, `voteY_codex.out` (job 11935371), `voteY_glm.answer`; Y9: `voteY9_*` (job 11936224). All in `icon_port_jobs/scope2/macv2_sp_simple_plumes/`.
 GLM through the `ask_glm` tool on 2026-12-24, vote X through the shared queue (answer: `voteX_glm.answer`).
 
 | id | question | Claude | GLM | codex | result |
@@ -496,6 +501,7 @@ GLM through the `ask_glm` tool on 2026-12-24, vote X through the shared queue (a
 | Z2 | single precision, lowest level above 14 km: (a) recorded as NaN, (b) rescaled normalisation | a | a | b in D1, a in D2 | a |
 | Y7 | float32 against float64, all outputs of the interfaces at the default: 1e-5 absolute | a | a | a | a |
 | Y8 | ceilings of the recorded gaps: 0.027, 0.023, 0.19, 1.0, 0.00251 for the five fields: (a) as listed, (b) also pin the ramp of the fourth inside its band | a | a | b | a, with codex's addition adopted: the ceiling 1.0 cannot show a changed ramp, so the continuity test compares it with the cubic at one inner point, to the 1e-12 of X3. Extended after codex D5 (author agreed): ceilings over all arrays 0.045, 0.023, 0.98, 1.0, 0.00251 and 3e-10 for the scattering moments under the ramp of 1e-9, all numbers of the switch table rounded up |
+| Y9 | NaN orography at the default: (a) no plumes, as ICON, (b) NaN | a | a | a | a |
 
 ## Review findings and what was measured
 
@@ -595,7 +601,13 @@ Prompts and answers: `reviewD<round>_*` and `glm_D<round>_*` in the log director
 | codex D5 (job 11935818, commit 201974a92c: FIX) 1 | the edge dates were tried as the local date of the droplet factor, not as its reference date | confirmed; both roles tested, with a mutant |
 | codex D5 2 | the ceilings left out `nwp_wl_aod`, the array with the largest gaps | confirmed; added, with a ceiling over all arrays of a switch and one for the scattering moments |
 | codex D5 3, 4 | the answer on the wrapper's argument order claimed too much for the equal factors; the number of the last rebuild was old | confirmed; reworded |
-| author of stage D | illegal widths were tested at one of the four functions that check them; the output type in float32 was not tested | both added |
+| codex D6 (job 11936196, commit d12e159cb9: FIX) 1 | the test of the years without plumes tried 1850 only; `== 1850` for `<= 1850` would pass | confirmed; 1849 and 1700 added, with mutants |
+| codex D6 2 | with a NaN orography the default gave the whole column plumes, ICON and the hard limit none | confirmed; the ramp is written as a step above the lower end of its band, which is 0 for NaN and the same function otherwise (vote Y9), test added, with a mutant |
+| codex D6 3 | geometry factors returned without their gradient would pass | confirmed; the gradient through a second call with the returned factors is compared with the direct one, with a mutant |
+| GLM D2, harness and tests (`reviewD2F_glm.answer`, commit d12e159cb9: SHIP) 1 | the float32 test drops the droplet ratio of the AES interface | refuted: `[:4]` keeps optical depth, albedo, asymmetry AND the ratio; the geometry factors are dropped |
+| GLM D2 2 | no run shows the oracle job failing on a moved bank | done: job 11937106, on a throwaway commit with one banked value moved by one unit in the last place (its manifest line refreshed), ends `GATE FAILED: banked fixtures moved`, `ORACLE_JOB_FAILED`, exit status 1 |
+| GLM D2, port (`reviewD2P_glm.answer`, commit d12e159cb9: SHIP) 1, 2 | for `beta_a = 1` ICON's power is 1 at the clip, the default 0; `max_rel` lies up to `width/4` above the larger operand | the first is now in the docstring; the second is the repo helper's documented formula and moves the factor inside its limits |
+| author of stage D | illegal widths were tested at one of the four functions that check them; the output type in float32 was not tested; nor a table with fewer years, where JAX would clamp the index | all added |
 
 ## OPEN FOR COORDINATOR
 

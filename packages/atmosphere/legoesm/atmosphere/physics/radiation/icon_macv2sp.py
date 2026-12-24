@@ -52,7 +52,8 @@ widths (``tests/atmosphere/test_icon_macv2sp_smooth.py``):
 
 * ``MAX(0, z / 15 km)`` and ``MIN(z / 15 km, 1)`` under the powers of the vertical profile:
   the power is multiplied by a ramp that is 0 at the clip and 1 from 7.5 m above sea level
-  (7.5 m below 15 km) on.  Without it the slope at sea level is infinite for ``beta_a < 2``;
+  (7.5 m below 15 km) on.  Without it the slope at sea level is infinite for ``beta_a < 2``.
+  (For ``beta_a`` or ``beta_b`` of exactly 1, not in ICON's table, ICON's power is 1 at the clip);
 * ``z >= oro``: weight 1 at and above the orography, ramp to 0 over 7.5 m BELOW it;
 * ``x > TINY`` before the divisions by an optical depth: blend of ICON's two branches over
   1e-9 of optical depth;
