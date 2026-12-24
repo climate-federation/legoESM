@@ -99,8 +99,9 @@ by the language: the port is compared on the computed cells only.
 
 Log `/burg-archive/glab/users/pg2328/_icon2_build/nwp_radar_reflectivity/logs/oracle-11933273.out`, commit aff323c199:
 - coverage build: `compare fix_oracle vs fix_cov: 81/81 output arrays bitwise equal -> BITWISE`;
-- init (every local variable preset: `-finit-real=snan -finit-integer=-99999 -finit-logical=true -finit-derived`):
-  `81/81 output arrays bitwise equal -> BITWISE`, so no result depends on uninitialised local memory;
+- init (local numbers and logicals preset: `-finit-real=snan -finit-integer=-99999 -finit-logical=true -finit-derived`):
+  `81/81 output arrays bitwise equal -> BITWISE`, so these presets show no result that depends on an unset local variable (pointers and
+  character variables are not preset);
 - r8 (`-fdefault-real-8 -fdefault-double-8` on every ICON file): `57/81 output arrays bitwise equal; 24 arrays differ, all of them the
   declared single-precision set -> SP SET MATCHES`. All 33 one-moment files are bitwise equal. The 24 are the two-moment
   reflectivities and particle parameters; largest relative change 1.3e-6;
@@ -150,8 +151,8 @@ Not traced: igscp, igscpaer, the presence of optional arrays, luse_mu_Dm_rain.
 
 Facts worth knowing before anyone uses the numbers:
 - One-moment cloud ice above T_melt: the crystal number 5 exp(0.304 (T_melt - T)) has no lower limit, so it falls below 1 per m3
-  at 5.3 K above melting and Z grows without bound. The largest value in the fixtures, 3.4e11 mm6/m3 (115 dBZ), is synthetic warm
-  ice of that kind. It is ICON's formula, not an artefact of the oracle.
+  at 5.3 K above melting and Z grows without bound. The largest values in the fixtures, 3.4e11 mm6/m3 (115 dBZ) in g1m0_mix
+  and 4.9e11 (117 dBZ) in g1m0_other_constants, are synthetic warm ice of that kind. It is ICON's formula, not an artefact of the oracle.
 - The last clamp of the snow intercept, MAX(N0, 8e5) (:379), can never bind: N0 is at least 0.5 hlp >= 3.8e6 before it.
 
 ## UNCOVERED (never "passing")
@@ -224,6 +225,10 @@ codex, second look: six of the seven fixes hold; FIX for these, all changed in a
 | RISK: `FIRST_BANK=1` skipped the comparison and still ended with `ORACLE_JOB_DONE` | the comparison is listed and the run has its own verdict |
 | RISK: HANDOFF item 4 read as if the dry-ice factor were cached | reworded |
 | NIT: two planted failures and the build failure had no log | planted failures are part of the job; the log is named |
+
+codex, third look (job 11933291 on dba248ac66, answer `reviewA3_codex.out`): the other fixes hold; FIX for three details, all changed in
+the next commit: the manifest check now compares the harness file names too, the claim about the init build is limited to what it
+tests, and the largest fixture value is corrected.
 
 GLM: SHIP, no bug. Its points:
 

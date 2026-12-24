@@ -13,8 +13,8 @@
 # Every ICON file is compiled unmodified.  Builds (gfortran 10.2):
 #   oracle : -O0 -ffp-contract=off
 #   cov    : oracle flags + --coverage                                   -> must be bitwise equal to oracle
-#   init   : oracle flags + every local variable preset (signalling NaN, -99999, .TRUE.) -> must be bitwise equal to
-#            oracle: no result depends on uninitialised memory
+#   init   : oracle flags + local numbers and logicals preset (signalling NaN, -99999, .TRUE.) -> must be bitwise
+#            equal to oracle: these presets show no result that depends on an unset local variable
 #   r8     : oracle flags + -fdefault-real-8 -fdefault-double-8          -> must differ exactly in the arrays tagged sp
 #   r8k    : r8 flags; in a copy of mo_2mom_mcrph_main.f90 the literal 0.333333 on 7 lines of the particle table
 #            carries an explicit kind 4 -> must be bitwise equal to oracle: the literal list is complete for what
@@ -43,6 +43,8 @@ B=/burg-archive/glab/users/pg2328/_icon2_build/$KEY
 PV=$WT/.physics-validator/icon_oracle/$KEY
 STUBS=$WT/.physics-validator/icon_oracle/sb2m/stubs.f90      # framework modules of the two-moment oracle (vote R8)
 SCHEME=$WT/docs/icon_port/schemes/$KEY.json
+HARNESS="scripts/cluster/icon_physics/build_run_reflectivity_oracle.sbatch .physics-validator/icon_oracle/sb2m/stubs.f90
+$(printf ".physics-validator/icon_oracle/$KEY/%s " oracle_wrapper.f90 fixtures.py run_oracle.py)"   # hashed in the manifest
 PY=/burg-archive/home/pg2328/.venvs/legoesm-gpu-cudampi/bin/python
 GCC=/burg/opt/gcc-10.2.0
 FC=$GCC/bin/gfortran
@@ -168,7 +170,7 @@ elif [ -d "$PV/banked/fixtures" ]; then   # the banked outputs must not move
   (cd "$PV/banked" && grep -E "${H}fixtures/" manifest.txt | sha256sum -c --quiet) \
     && [ "$(grep -E "${H}fixtures/" "$M" | cut -c67- | sort)" = "$(cd "$PV/banked" && ls fixtures/* | sort)" ] \
     && (cd "$WT" && grep -E "${H}(\.physics-validator|scripts)/" "$M" | sha256sum -c --quiet) \
-    && [ "$(grep -cE "${H}(\.physics-validator|scripts)/" "$M")" = 5 ] \
+    && [ "$(grep -E "${H}(\.physics-validator|scripts)/" "$M" | cut -c67- | sort)" = "$(printf '%s\n' $HARNESS | sort)" ] \
     && grep -qx "icon_sha $ICON_SHA" "$M" && grep -qx "scheme_file_sha256 $MODF_SHA256" "$M" \
     && grep -qx "particle_table_file_sha256 $MAINF_SHA256" "$M" \
     && grep -qx "lib_oracle $(sha "$OUT/build_oracle/liboracle.so")" "$M" \
@@ -226,8 +228,7 @@ command cp -f "$OUT"/fix_oracle/*.npz "$OUT/fix_oracle/meta.json" "$OUT/bank/fix
   echo "cpu $(lscpu | grep 'Model name' | sed 's/.*: *//') node $(hostname) job ${SLURM_JOB_ID:-manual}"
   $PY -c 'import sys, numpy; print("python", sys.version.split()[0], "numpy", numpy.__version__)'
   for n in oracle cov init r8 r8k; do echo "lib_$n $(sha "$OUT/build_$n/liboracle.so")"; done
-  (cd "$WT" && sha256sum .physics-validator/icon_oracle/$KEY/{oracle_wrapper.f90,fixtures.py,run_oracle.py} \
-     .physics-validator/icon_oracle/sb2m/stubs.f90 scripts/cluster/icon_physics/build_run_reflectivity_oracle.sbatch)
+  (cd "$WT" && sha256sum $HARNESS)
   (cd "$OUT/bank" && sha256sum fixtures/*)
 } > "$OUT/bank/manifest.txt"
 echo "RESULT bank: $(du -sb "$OUT/bank" | cut -f1) bytes in $OUT/bank ($(ls "$OUT/bank/fixtures" | wc -l) fixture files)"
