@@ -177,9 +177,10 @@ def _out(name, widths):
 
 def test_omitted_widths_are_the_config_defaults():
     a, _ = CASES["interp2d_bands"]
-    got = acn.icon_interpol_nccn_segalkhain_2d(C, TABS[1], a["ncn"], a["wcb"])
+    got = np.asarray(acn.icon_interpol_nccn_segalkhain_2d(C, TABS[1], a["ncn"], a["wcb"]))
     np.testing.assert_allclose(got, _out("interp2d_bands", DEFAULTS)["nccn"], rtol=1e-12)
-    assert np.abs(np.asarray(got) / _out("interp2d_bands", HARD)["nccn"] - 1.0).max(initial=0.0, where=a["wcb"] > 0) > 1e-3
+    hard = _out("interp2d_bands", HARD)["nccn"]
+    assert np.abs(got - hard).max() > 1e-3 * hard.max()
 
 
 def test_gradients_are_finite_without_aerosol_or_updraft():
@@ -259,7 +260,7 @@ def test_upper_limit_of_the_pressure_factor():
         one = jnp.ones(1)
         return acn.icon_calc_cdnc_from_cloud_num(C, 1.0e5 * one, p[None], jnp.zeros((1, 3)), 2.0e8 * one,
                                                  jnp.array([2]), 0.0 * one, 1000.0, widths=wd).sum()
-    p = jnp.array([0.99e4, 1.0e4, 1.01e4])                     # limit binds, tie, limit does not bind
+    p = jnp.array([0.98e4, 1.0e4, 1.02e4])       # limit binds, tie, limit does not bind (band 0.99e4-1.01e4)
     g, gh = (np.asarray(jax.grad(cdnc)(p, wd)) for wd in (DEFAULTS, HARD))
     assert g[0] == gh[0] == 0.0 and g[2] == gh[2] > 0.0
     assert 0.0 < g[1] < g[2]

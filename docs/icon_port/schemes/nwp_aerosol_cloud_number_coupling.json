@@ -6,81 +6,81 @@
    "file": "src/atm_phy_schemes/mo_cpl_aerosol_microphys.f90",
    "line": 90,
    "name": "init_cloud_num_cdnc",
-   "ported": false,
-   "oracle_match": false,
-   "differentiable": false,
-   "tested": false,
-   "note": "to port: static dispatch on icpl_aero_gscp / icpl_aero_conv to the Tegen arm (ncn_from_tau_aerosol_speccnconst at the lowest level, then specccn_segalkhain_simple), the CAMS arm (specccn_segalkhain_cams) or the constant get_cloud_number value; writes nothing for any other combination (vote A1i); oracle fixtures init_g*_c*"
+   "ported": true,
+   "oracle_match": true,
+   "differentiable": true,
+   "tested": true,
+   "note": "microphysics/icon_aerosol_cloud_number.py icon_init_cloud_num_cdnc: static dispatch on icpl_aero_gscp / icpl_aero_conv to the Tegen arm (ncn_from_tau_aerosol_speccnconst at the lowest level, then specccn_segalkhain_simple), the CAMS arm (specccn_segalkhain_cams) or the constant get_cloud_number value; writes nothing for any other combination (vote A1i); oracle fixtures init_g*_c*; bitwise at the hard limit (port/compare_port.py)"
   },
   {
    "file": "src/atm_phy_schemes/mo_cpl_aerosol_microphys.f90",
    "line": 144,
    "name": "update_cloud_num",
-   "ported": false,
-   "oracle_match": false,
-   "differentiable": false,
-   "tested": false,
-   "note": "to port: the Tegen arm of init_cloud_num_cdnc applied to an existing cloud_num (vote A1i); oracle fixtures update_cloud_num_*"
+   "ported": true,
+   "oracle_match": true,
+   "differentiable": true,
+   "tested": true,
+   "note": "microphysics/icon_aerosol_cloud_number.py icon_update_cloud_num: the Tegen arm of init_cloud_num_cdnc applied to an existing cloud_num (vote A1i); oracle fixtures update_cloud_num_*; bitwise at the hard limit (port/compare_port.py)"
   },
   {
    "file": "src/atm_phy_schemes/mo_cpl_aerosol_microphys.f90",
    "line": 178,
    "name": "calc_cloud_num_cdnc",
-   "ported": false,
-   "oracle_match": false,
-   "differentiable": false,
-   "tested": false,
-   "note": "to port: static dispatch on icpl_aero_gscp, 1 = calc_cdnc_from_cloud_num, 2 = specccn_segalkhain_cams, else nothing written (vote A1i); ICON's only call site passes icpl_aero_gscp = 2; oracle fixtures calc_g*"
+   "ported": true,
+   "oracle_match": true,
+   "differentiable": true,
+   "tested": true,
+   "note": "microphysics/icon_aerosol_cloud_number.py icon_calc_cloud_num_cdnc: static dispatch on icpl_aero_gscp, 1 = calc_cdnc_from_cloud_num, 2 = specccn_segalkhain_cams, else nothing written (vote A1i); ICON's only call site passes icpl_aero_gscp = 2; oracle fixtures calc_g*; bitwise at the hard limit (port/compare_port.py)"
   },
   {
    "file": "src/atm_phy_schemes/mo_cpl_aerosol_microphys.f90",
    "line": 217,
    "name": "nccn_lookupcreate_segalkhain_4D",
-   "ported": false,
-   "oracle_match": false,
+   "ported": true,
+   "oracle_match": true,
    "differentiable": false,
-   "tested": false,
-   "note": "to port: Segal-Khain table 3 x 5 x 8 x 11 (in-source data) and its axes; oracle fixture tables"
+   "tested": true,
+   "note": "microphysics/icon_aerosol_cloud_number.py icon_nccn_lookupcreate_segalkhain_4d: Segal-Khain table 3 x 5 x 8 x 11 (in-source data) and its axes; oracle fixture tables; bitwise at the hard limit (port/compare_port.py); constant data, no derivative"
   },
   {
    "file": "src/atm_phy_schemes/mo_cpl_aerosol_microphys.f90",
    "line": 653,
    "name": "nccn_lookupcreate_segalkhain_2D",
-   "ported": false,
-   "oracle_match": false,
+   "ported": true,
+   "oracle_match": true,
    "differentiable": false,
-   "tested": false,
-   "note": "to port: 2-D table (N_CN, w) cut from the 4-D one at a given (lsigs, r2); oracle fixtures tables, create2d_*"
+   "tested": true,
+   "note": "microphysics/icon_aerosol_cloud_number.py icon_nccn_lookupcreate_segalkhain_2d: 2-D table (N_CN, w) cut from the 4-D one at a given (lsigs, r2); oracle fixtures tables, create2d_*; bitwise at the hard limit (port/compare_port.py); constant data, no derivative"
   },
   {
    "file": "src/atm_phy_schemes/mo_cpl_aerosol_microphys.f90",
    "line": 701,
    "name": "lookupcreate_segalkhain",
-   "ported": false,
-   "oracle_match": false,
+   "ported": true,
+   "oracle_match": true,
    "differentiable": false,
-   "tested": false,
-   "note": "to port: builds the 4-D table and the 2-D table for r2_fix = 0.03, lsigs_fix = 0.3 (vote A1i); oracle fixture tables"
+   "tested": true,
+   "note": "microphysics/icon_aerosol_cloud_number.py icon_lookupcreate_segalkhain: builds the 4-D table and the 2-D table for r2_fix = 0.03, lsigs_fix = 0.3 (vote A1i); oracle fixture tables; bitwise at the hard limit (port/compare_port.py); constant data, no derivative"
   },
   {
    "file": "src/atm_phy_schemes/mo_cpl_aerosol_microphys.f90",
    "line": 711,
    "name": "interpol_nccn_segalkhain_4D",
-   "ported": false,
-   "oracle_match": false,
-   "differentiable": false,
-   "tested": false,
-   "note": "to port: activated number from the 4-D table (log-linear in N_CN, linear in r2, lsigs, w; clips and floors); oracle fixtures interp4d_*"
+   "ported": true,
+   "oracle_match": true,
+   "differentiable": true,
+   "tested": true,
+   "note": "microphysics/icon_aerosol_cloud_number.py icon_interpol_nccn_segalkhain_4d: activated number from the 4-D table (log-linear in N_CN, linear in r2, lsigs, w; clips and floors); oracle fixtures interp4d_*; bitwise at the hard limit (port/compare_port.py)"
   },
   {
    "file": "src/atm_phy_schemes/mo_cpl_aerosol_microphys.f90",
    "line": 769,
    "name": "interpol_nccn_segalkhain_2D",
-   "ported": false,
-   "oracle_match": false,
-   "differentiable": false,
-   "tested": false,
-   "note": "to port: the same on the 2-D table; oracle fixtures interp2d_*"
+   "ported": true,
+   "oracle_match": true,
+   "differentiable": true,
+   "tested": true,
+   "note": "microphysics/icon_aerosol_cloud_number.py icon_interpol_nccn_segalkhain_2d: the same on the 2-D table; oracle fixtures interp2d_*; bitwise at the hard limit (port/compare_port.py)"
   },
   {
    "file": "src/atm_phy_schemes/mo_cpl_aerosol_microphys.f90",
@@ -116,21 +116,21 @@
    "file": "src/atm_phy_schemes/mo_cpl_aerosol_microphys.f90",
    "line": 1059,
    "name": "specccn_segalkhain_cams",
-   "ported": false,
-   "oracle_match": false,
-   "differentiable": false,
-   "tested": false,
-   "note": "to port: droplet number from the 11 CAMS aerosol mixing ratios through the 4-D table, 3-D qnc and its column maximum cloud_num; oracle fixtures specccn_cams_*"
+   "ported": true,
+   "oracle_match": true,
+   "differentiable": true,
+   "tested": true,
+   "note": "microphysics/icon_aerosol_cloud_number.py icon_specccn_segalkhain_cams: droplet number from the 11 CAMS aerosol mixing ratios through the 4-D table, 3-D qnc and its column maximum cloud_num; oracle fixtures specccn_cams_*; bitwise at the hard limit (port/compare_port.py)"
   },
   {
    "file": "src/atm_phy_schemes/mo_cpl_aerosol_microphys.f90",
    "line": 1191,
    "name": "specccn_segalkhain_simple",
-   "ported": false,
-   "oracle_match": false,
-   "differentiable": false,
-   "tested": false,
-   "note": "to port: 2-D cloud_num from N_CN at w = 0.25 m/s through the 2-D table; oracle fixtures specccn_simple_*"
+   "ported": true,
+   "oracle_match": true,
+   "differentiable": true,
+   "tested": true,
+   "note": "microphysics/icon_aerosol_cloud_number.py icon_specccn_segalkhain_simple: 2-D cloud_num from N_CN at w = 0.25 m/s through the 2-D table; oracle fixtures specccn_simple_*; bitwise at the hard limit (port/compare_port.py)"
   },
   {
    "file": "src/atm_phy_schemes/mo_cpl_aerosol_microphys.f90",
@@ -146,41 +146,41 @@
    "file": "src/atm_phy_schemes/mo_cpl_aerosol_microphys.f90",
    "line": 1333,
    "name": "ncn_from_tau_aerosol_speccnconst",
-   "ported": false,
-   "oracle_match": false,
-   "differentiable": false,
-   "tested": false,
-   "note": "to port: aerosol number profile from the four Tegen 550 nm optical depths; oracle fixtures ncn_tegen_*"
+   "ported": true,
+   "oracle_match": true,
+   "differentiable": true,
+   "tested": true,
+   "note": "microphysics/icon_aerosol_cloud_number.py icon_ncn_from_tau_aerosol_speccnconst: aerosol number profile from the four Tegen 550 nm optical depths; oracle fixtures ncn_tegen_*; bitwise at the hard limit (port/compare_port.py)"
   },
   {
    "file": "src/atm_phy_schemes/mo_cpl_aerosol_microphys.f90",
    "line": 1455,
    "name": "ncn_from_tau_aerosol_speccnconst_dust",
-   "ported": false,
-   "oracle_match": false,
-   "differentiable": false,
-   "tested": false,
-   "note": "ported earlier with nwp_effective_radius as icon_effective_radius._dust (bitwise there through mo_reff_main, gfortran 8.5); not ported again (vote A1iii); flags stay false until a later stage compares it with the direct oracle fixtures dust, dust_inverted"
+   "ported": true,
+   "oracle_match": true,
+   "differentiable": true,
+   "tested": true,
+   "note": "ported earlier with nwp_effective_radius as icon_effective_radius._dust; not ported again (vote A1iii); the existing function is bitwise equal, at the hard limit, to direct gfortran 10.2 calls (fixtures dust, dust_inverted, port/compare_port.py, vote B12)"
   },
   {
    "file": "src/atm_phy_schemes/mo_cpl_aerosol_microphys.f90",
    "line": 1553,
    "name": "ice_nucleation_cooper",
-   "ported": false,
-   "oracle_match": false,
-   "differentiable": false,
-   "tested": false,
-   "note": "ported earlier with nwp_effective_radius as icon_effective_radius._cooper (bitwise there through mo_reff_main, gfortran 8.5); not ported again (vote A1iii); flags stay false until a later stage compares it with the direct oracle fixture cooper"
+   "ported": true,
+   "oracle_match": true,
+   "differentiable": true,
+   "tested": true,
+   "note": "ported earlier with nwp_effective_radius as icon_effective_radius._cooper; not ported again (vote A1iii); the existing function is bitwise equal, at the hard limit, to direct gfortran 10.2 calls (fixtures cooper, port/compare_port.py, vote B12)"
   },
   {
    "file": "src/atm_phy_schemes/mo_cpl_aerosol_microphys.f90",
    "line": 1583,
    "name": "ice_nucleation_demott",
-   "ported": false,
-   "oracle_match": false,
-   "differentiable": false,
-   "tested": false,
-   "note": "ported earlier with nwp_effective_radius as icon_effective_radius._demott (bitwise there through mo_reff_main, gfortran 8.5); not ported again (vote A1iii); flags stay false until a later stage compares it with the direct oracle fixture demott"
+   "ported": true,
+   "oracle_match": true,
+   "differentiable": true,
+   "tested": true,
+   "note": "ported earlier with nwp_effective_radius as icon_effective_radius._demott; not ported again (vote A1iii); the existing function is bitwise equal, at the hard limit, to direct gfortran 10.2 calls (fixtures demott, port/compare_port.py, vote B12)"
   },
   {
    "file": "src/atm_phy_schemes/mo_cpl_aerosol_microphys.f90",
@@ -196,11 +196,11 @@
    "file": "src/atm_phy_schemes/mo_cpl_aerosol_microphys.f90",
    "line": 1682,
    "name": "calc_cdnc_from_cloud_num",
-   "ported": false,
-   "oracle_match": false,
-   "differentiable": false,
-   "tested": false,
-   "note": "to port: 3-D droplet number profile from the 2-D cloud_num with the pressure weight and the stratocumulus (EIS) factor; oracle fixtures cdnc_*"
+   "ported": true,
+   "oracle_match": true,
+   "differentiable": true,
+   "tested": true,
+   "note": "microphysics/icon_aerosol_cloud_number.py icon_calc_cdnc_from_cloud_num: 3-D droplet number profile from the 2-D cloud_num with the pressure weight and the stratocumulus (EIS) factor; oracle fixtures cdnc_*; bitwise at the hard limit (port/compare_port.py)"
   }
  ]
 }
