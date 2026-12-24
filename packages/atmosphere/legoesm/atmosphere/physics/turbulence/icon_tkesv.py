@@ -41,12 +41,13 @@ more than 1 %; the large ones are layers whose stratification is inside the band
 * Overcast layers: cover 0.9975 instead of 1 (``MIN(1, .)`` at its tie); ``limiter_rel_width``.
 * Roughness just below ``gz0 = 0.01`` m2 s-2: the two forms of the minimum diffusivities are blended (``tke_tens`` 10 times
   the largest value of a nearly steady column); ``comparison_rel_width``.
-* TKE source of the subgrid orography: fades out below 1 % of its two terms plus the dissipation (``tke_tens`` 0.010);
-  ``positive_part_rel_width``.
+* TKE source of the subgrid orography: fades out below 1 % of the root of the sum of squares of its terms, the
+  dissipation and the shear production at S2 = 1e-6 s-2 (``tke_tens`` 0.010); ``positive_part_rel_width``.
 
 Invariants.  Kept: diffusivities of :func:`turb_tkesv` above their minima (the initialisation has none), cover in
 [0, 1], qv and qc >= 0, condensation conserves qv + qc.  Weakened: ``MAX(qv, 0)`` and ``MAX(qc, 0)`` remove up to 4/27
-of the band (1 % of old value + source + result) from a value inside it, at most 5e-5 kg/m2 per step in the banked time steps, where ICON's own column budget is off by up to 9e-3 kg/m2 (its
+of the band (1 % of the root of the sum of squares of old value, source and result) from a value inside it, at most
+5e-5 kg/m2 per step in the banked time steps, where ICON's own column budget is off by up to 9e-3 kg/m2 (its
 non-gradient flux divergence is not weighted with density, :1982).
 
 Kept exact, because they cannot act on states the scheme produces, or at TKE = 0 only (vote G9): ``MAX(Exner, 1e-25)``,
@@ -75,6 +76,7 @@ shape ``(ncol, ke)``; ``tket_hshr`` holds half levels 2..ke, shape ``(ncol, ke -
 """
 from typing import NamedTuple
 
+import jax
 import jax.numpy as jnp
 import numpy as np
 from legoesm.atmosphere.physics.microphysics.icon_aes_graupel import icon_aes_specific_humidity
@@ -88,6 +90,7 @@ from legoesm.atmosphere.physics.microphysics.icon_switches import (
     as_weight,
     clip_q,
     if_,
+    min_tie_first,
     nonzero,
     not_,
     tetens_vapor_pressure,
@@ -288,8 +291,13 @@ def switches(cfg):
 
 def _size(sw, *terms):
     """What a result is judged against: the root of the sum of squares.  A sum of magnitudes has a kink where one term goes
-    through 0, and the kink reaches the result if that happens inside the band."""
-    return sw.sqrt(sum(x * x for x in terms))
+    through 0, and the kink reaches the result if that happens inside the band.  Scaled by the largest term, whose
+    derivative cancels, because the square of a small number is 0 in float32."""
+    top = 0.0
+    for x in terms:
+        top = jnp.maximum(top, jnp.abs(jax.lax.stop_gradient(x)))
+    unit = jnp.where(top > 0.0, top, 1.0)
+    return unit * sw.sqrt(sum((x / unit) * (x / unit) for x in terms))
 
 
 def _max(sw, a, b, *more):
@@ -302,7 +310,9 @@ def _max(sw, a, b, *more):
 
 
 def _min(sw, a, b):
-    return fmin(a, b) if sw.w["limiter_rel_width"] == 0 else sw.min(a, b)
+    """``MIN(a, b)`` likewise; where both are 0 the smooth form is ``a``: no cloud water appears in dry air to which vapour
+    is added."""
+    return fmin(a, b) if sw.w["limiter_rel_width"] == 0 else min_tie_first(sw, a, b)
 
 
 def _floored(sw, x, scale):
@@ -472,8 +482,8 @@ def _theta_v_variance(sw, tt, qq, qt, dry_part, wet_part):
     q_t_th_v = qt * dry_part + qq * wet_part
     pt = th_l_th_v * dry_part + q_t_th_v * wet_part
     if sw.w[_CMP] != 0:
-        keep = sw.gt(_CMP, None, pt - _SMALL, jnp.abs(tt) * dry_part * dry_part
-                     + 2.0 * jnp.abs(qt * dry_part * wet_part) + jnp.abs(qq) * wet_part * wet_part)
+        keep = sw.gt(_CMP, None, pt - _SMALL, _size(sw, tt * dry_part * dry_part, 2.0 * qt * dry_part * wet_part,
+                                                    qq * wet_part * wet_part))
         least = _SMALL / (dry_part * dry_part + wet_part * wet_part)
         return if_(keep, th_l_th_v, least * dry_part), if_(keep, q_t_th_v, least * wet_part), if_(keep, pt, _SMALL)
     low = pt < _SMALL
@@ -721,7 +731,8 @@ def turb_tkesv(cfg, *, kstart_moist, ltmpcor, dt, hhl, rdz_half, rdz_full, ps, r
     tke_h = tke[:, 1:-1]
     sqrt_tke = sw.sqrt(tke_h)
     buo_freq = sw.sqrt_pos(jnp.sqrt(fmax(0.0, -bvf)), -bvf, bvf_size)
-    scale = l_inf * z_akt / (fmax(_SMALL, sqrt_tke) * (l_inf + z_akt) + l_inf * z_akt * buo_freq / cfg.clbuo)
+    # stable_div: the denominator is 1e-23 m2 s-1 at TKE = 0 in neutral air
+    scale = stable_div(l_inf * z_akt, fmax(_SMALL, sqrt_tke) * (l_inf + z_akt) + l_inf * z_akt * buo_freq / cfg.clbuo)
     length = scale * sqrt_tke
     tau = scale / c_eps_var
     tau = jnp.where(tau < _SMALL, _TAU_RI_REF, tau)
@@ -764,9 +775,11 @@ def turb_tkesv(cfg, *, kstart_moist, ltmpcor, dt, hhl, rdz_half, rdz_full, ps, r
     work = work_u + work_v
     dp_up, dp_dn = dp0[:, :-1], dp0[:, 1:]
     drag = (-work[:, 1:] * dp_up + -work[:, :-1] * dp_dn) / (dp_up + dp_dn)
-    # judged against its four terms and the dissipation, which keeps the band open where the drag vanishes with its terms
+    # judged against its four terms, the dissipation and the production by the smallest shear, which keep the band open where
+    # the drag vanishes with its terms
     source = source + sw.pos(fmax(drag, 0.0), drag, _size(
-        sw, *(x / (dp_up + dp_dn) for y in (work_u, work_v) for x in (y[:, 1:] * dp_up, y[:, :-1] * dp_dn)), tke_h / tau))
+        sw, *(x / (dp_up + dp_dn) for y in (work_u, work_v) for x in (y[:, 1:] * dp_up, y[:, :-1] * dp_dn)), tke_h / tau,
+        _XRI_S2_MIN * tkvm))
     sm_0 = (cl.b_m - cl.d_4 / cfg.d_mom) / cl.d_2
     fakt = 1.0 / ((2.0 * sm_0) * (2.0 * sm_0))
     lay = cfg.a_hshr * akt * 0.5 * l_hori[:, None]

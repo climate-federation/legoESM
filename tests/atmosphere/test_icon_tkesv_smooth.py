@@ -137,10 +137,11 @@ def _called(node):
 
 # every MAX, MIN, test and selection written without a switch helper: guards that cannot act on a state of the scheme, or that act at
 # TKE = 0 only (RULES.md, "Kept exact", vote G9), selections that keep unused values finite, choices by level, height, mask, option;
-# and in the helpers of the module (first five) the hard forms
+# and in the helpers of the module (first six) the hard forms and the scaling of a norm
 WITHOUT_HELPER = {
+    "_size": ["jnp.maximum(top, jnp.abs(jax.lax.stop_gradient(x)))", "jnp.where(top > 0.0, top, 1.0)"],
     "_max": ["w == 0", "fmax(a, b)", "sw.max(a, b)"],
-    "_min": ["sw.w['limiter_rel_width'] == 0", "fmin(a, b)", "sw.min(a, b)"],
+    "_min": ["sw.w['limiter_rel_width'] == 0", "fmin(a, b)"],
     "_floored": ["w != 0", "jnp.where(x >= w * scale, x, root * root)"],
     "_theta_v_variance": ["sw.w[_CMP] != 0", "pt < _SMALL", "jnp.where(low, _SMALL, pt)", "jnp.abs(th_l_th_v) > _SMALL",
                           "jnp.where(split, th_l_th_v, 1.0)", "jnp.where(low, jnp.where(split, th_l_low, 0.0), th_l_th_v)",
@@ -368,12 +369,16 @@ def test_shear_makes_turbulence_and_stratification_damps_it():
     assert bool((unstable.tt_new[:, inner] > 1.0e-6).all())
 
 
-# (tendency of u, output): all terms of the drag vanish together; one of them vanishes inside the band; calm and neutral, where
-# both operands of the MAX of tet_flux vanish with the change of the temperature gradient
-@pytest.mark.parametrize("change, out, start", [("sso", "tke_new", 0.0), ("sso", "tke_new", -1.0e-6), ("lapse", "tet_flux", 0.0)])
-def test_vanishing_terms_leave_one_derivative(change, out, start):
+# all terms of the drag vanish together; the same at a level without TKE; one of them vanishes inside the band; calm and neutral,
+# where both operands of the MAX of tet_flux vanish with the change of the temperature gradient
+@pytest.mark.parametrize("change, out, start, step", [
+    ("sso", "tke_new", 0.0, 1.0e-8), ("sso, no TKE", "tke_new", 0.0, 1.0e-11), ("sso", "tke_new", -1.0e-6, 1.0e-8),
+    ("lapse", "tet_flux", 0.0, 1.0e-8)])
+def test_vanishing_terms_leave_one_derivative(change, out, start, step):
     """slopes to either side approach the same derivative where a term goes through 0"""
-    a = _column()
+    a, levels = _column(), slice(1, -1)
+    if change == "sso, no TKE":                                  # the neighbours of level 10 keep its new TKE above the floor
+        a["tke"], levels = a["tke"].at[:, 10].set(0.0), slice(10, 11)
     z = 0.5 * (a["hhl"][:, :-1] + a["hhl"][:, 1:])
     wind = jnp.ones_like(z)
 
@@ -384,13 +389,44 @@ def test_vanishing_terms_leave_one_derivative(change, out, start):
             b = dict(a, u=wind, ut_sso=-e * wind)
         else:
             b = dict(a, u=wind, v=wind, ut_sso=start * wind, vt_sso=-e * wind)
-        return getattr(_step(b), out)[:, 1:-1]
+        return getattr(_step(b), out)[:, levels]
     base, slope = jax.jvp(f, (0.0,), (1.0,))
     full = max(float(jnp.abs(f(s * 1.0e-3) - base).max()) for s in (1, -1)) / 1.0e-3     # outside the band
-    q = {(e, s): float(jnp.abs((f(s * e) - base) / (s * e) - slope).max()) / full for e in (1.0e-8, 1.0e-9) for s in (1, -1)}
+    q = {(e, s): float(jnp.abs((f(s * e) - base) / (s * e) - slope).max()) / full for e in (step, 0.1 * step) for s in (1, -1)}
     assert full > 0.0
     for s in (1, -1):
-        assert q[1.0e-9, s] < 0.02 and q[1.0e-9, s] < 0.2 * q[1.0e-8, s] + 1e-6, q
+        assert q[0.1 * step, s] < 0.02 and q[0.1 * step, s] < 0.2 * q[step, s] + 1e-6, q
+
+
+def test_covariance_through_zero_leaves_one_derivative_of_pt():
+    """variances of 5e-26: Pt - 1e-25 is inside the band where the covariance changes sign"""
+    sw, v, w = tk.switches(tk.IconTkesvConfig()), 0.5025e-25, 200.0
+
+    def f(e):
+        return tk._theta_v_variance(sw, jnp.asarray(v), jnp.asarray(v / w ** 2), e * 1.0e-25 / w, 1.0, w)[2] / 1.0e-25
+    base, slope = jax.jvp(f, (0.0,), (1.0,))
+    q = {(e, s): abs(float((f(s * e) - base) / (s * e) - slope)) / abs(float(slope)) for e in (1.0e-6, 1.0e-7) for s in (1, -1)}
+    for s in (1, -1):
+        assert q[1.0e-7, s] < 0.02 and q[1.0e-7, s] < 0.2 * q[1.0e-6, s] + 1e-6, q
+
+
+def test_vapour_added_to_dry_air_stays_vapour():
+    """MIN(cloud, total water) where both are 0"""
+    a = _column()
+    change = jnp.zeros_like(a["qv"]).at[:, 10].set(1.0)
+    _, slope = jax.jvp(lambda e: _step(dict(a, qv=a["qv"] + e * change)), (0.0,), (1.0,))
+    assert float(jnp.abs(slope.qc_tens).max()) == 0.0 and float(jnp.abs(slope.qv_tens).max()) > 0.0
+
+
+def test_single_precision_without_turbulence_or_water():
+    """the squares of a trace of vapour (1e-25) and of the length-scale denominator at TKE = 0 (1e-23) are 0 in float32"""
+    a = dict(_column(), qvfl_s=jnp.full(2, 1.0e-24))             # takes water out of dry air
+    a["tke"] = 0.0 * a["tke"]
+    a = {k: jnp.asarray(v, jnp.float32) for k, v in a.items()}
+    out, vjp = jax.vjp(jax.jit(lambda a: _step(a)), a)
+    assert bool((out.qv_tens >= 0.0).all()) and bool((out.qc_tens >= 0.0).all())
+    g = vjp(jax.tree.map(jnp.ones_like, out))[0]
+    assert not [k for k, v in (*out._asdict().items(), *g.items()) if not np.isfinite(np.asarray(v)).all()]
 
 
 def test_cloud_cover_and_variance_split_keep_their_bounds():
