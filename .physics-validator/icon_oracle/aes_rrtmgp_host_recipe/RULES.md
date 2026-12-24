@@ -2,7 +2,7 @@
 
 Scheme key `aes_rrtmgp_host_recipe`. Status: stages A (compiled oracle), B (hard-form port, bitwise), C (smooth
 default, tests, records) and D (review by codex and GLM) done, pull request open; two independent audits (E) found no defect
-in the port, only gaps in the records, settled in stage R (Review record; HANDOFF at the end).
+in the port, only gaps and errors in the records, settled in stage R (Review record; HANDOFF at the end).
 "Bitwise" for the port means everywhere in this file: at the hard limit, in fp64, with glibc's `pow` / `log` / `tanh` / `atan2` and the
 fixed XLA flags `--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp`, except one subnormal cell. With XLA's own functions and
 default flags 315 of the 1379 compared arrays differ from ICON, by at most 1.5e-13 relative (Evidence).
@@ -422,7 +422,8 @@ tests; later commits change this file and the wording of one docstring:
 - The head of stage C (b9e715c759) was verified again before the review: jobs 11932937 to 11932945, same results.
 
 The last commit that changes a file other than this one is 3eb1ecf139 (texts, one assertion, one mutant). The second audit had run the whole set on
-cf41cb2a93, the head before it (`auditE2/`); no executed statement of the module differs between the two. On 3eb1ecf139:
+cf41cb2a93, the head before it (`auditE2/`); no computation of the module differs between the two, only its docstring and one text in
+`__physics_contract__`. On 3eb1ecf139:
 
 - `cmp_11938959`: `RESULT hard port vs oracle: 1378/1379 arrays BITWISE, 1 bitwise except subnormal cells, 0 DIFFER`.
 - `shipped_11938963`: XLA's own functions and default flags, hard limit: `1063/1379 arrays BITWISE, 1 bitwise except subnormal cells, 315 DIFFER`, line by line the
@@ -630,8 +631,18 @@ Second independent audit (stage E) of cf41cb2a93 (jobs in `auditE2/jobids.txt`; 
 | no record says that a NaN cos(zenith) gives an incident flux of 0 | true, in both forms, as in ICON (interface:1174) | V68 (recorded, kept), V69 (assertion and mutant) |
 | pull request: "a NaN ... cos(zenith) ... give NaN at the default" | true for `mu0` only | corrected in the pull request |
 
-The commit that answers this audit changes no statement of the module that is executed: docstring and the text of the contract line only. It went to both reviewers
-(round 5, `reviewR5_*`; verdicts in `verdicts.txt`).
+The commit that answers this audit changes no computation of the module, only its docstring and one text in `__physics_contract__`.
+
+Review round 5 on commit 0b4e35b406, on the difference to cf41cb2a93 only: codex job 11939041 (`reviewR5_codex_answer.txt`): FIX, "No other findings. The numerical
+qualifications and NaN behavior agree with the supplied logs"; GLM (`reviewR5_glm_answer.txt`): FIX, "All figures check", "Only the BUG blocks merge".
+
+| finding | check | outcome |
+|---|---|---|
+| codex and GLM BUG: the draft of the pull request text says that both answered SHIP on 0b4e35b406, before they had, with a placeholder for the job number | true, a draft, not published | the sentence is written after the verdicts exist |
+| GLM NIT: "no executed statement of the module" is inexact, the contract line sits in a dictionary built at import | true | "no computation", here and in the pull request |
+| GLM NIT: "only gaps in the records" at the top against "two errors" in the Review record | true | "gaps and errors" |
+
+The head that adds this paragraph, a change of this file only, went to both reviewers (round 6, `reviewR6_*`; verdicts in `verdicts.txt`).
 
 ## Votes (author / GLM / codex; majority wins; V1 to V20 on 2026-12-23, the others on 2026-12-24)
 
