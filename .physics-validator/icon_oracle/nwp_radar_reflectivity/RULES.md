@@ -9,7 +9,7 @@ from T_melt upwards 1). It is a diagnostic: nothing feeds back on the model stat
 
 Status: stages A, B and C done: compiled oracle with fixtures, controls and coverage; JAX port of both routines whose hard form (all smoothing
 widths 0) is bitwise equal to the compiled Fortran on every banked number with glibc's exp, log and tanh and fixed XLA flags (with XLA's own functions, as the
-module is shipped, within 1.46e-14 relative); smooth differentiable default with recorded gaps, gradient tests, contract and parameter spec. Stage D (review of the whole branch by codex and GLM, pull request): record below; the verdicts on the final
+module is shipped, within 1.46e-14 relative); smooth differentiable default with recorded gaps, gradient tests, contract and parameter spec. Stages D and E (review of the whole branch by codex and GLM, pull request, independent audit and its repair): records below; the verdicts on the final
 head are in `verdicts.txt` of the log directory named under HANDOFF. Nothing calls the port.
 
 ## Scope: the routine table
@@ -203,15 +203,16 @@ difference from ICON over the 20646 cells is 1.46e-14 (one-moment) and 1.22e-15 
 Both kernels take a last static argument `config` (`IconRadarReflectivityConfig`, vote C1). Its default is the smooth form;
 `IconRadarReflectivityConfig(**ICON_RADAR_REFLECTIVITY_HARD_LIMIT)`, all widths 0, is ICON's hard form, still bitwise after the change (HANDOFF).
 
-Switch table. "Gap" is `|Z_default - Z_hard| / Z_hard` of a cell, the largest over the fixtures and the synthetic band cells (job 11934720).
+Switch table. "Gap" is `|Z_default - Z_hard| / Z_hard` of a cell, the largest over the fixtures and the synthetic band cells (job 11938389); "scan" is `port/smooth_gaps.py
+--sweep`, a grid over the switches at ICON's default constants (votes E3, E4; job 11938390). Its extremes are sampled, not bounds.
 
 | switch (Fortran lines) | ICON's form | smooth form | width, default | largest recorded gap | what it breaks |
 |---|---|---|---|---|---|
 | mass thresholds, one-moment: cloud, rain, ice, snow, graupel (:308-403) | `IF (q*rho >= q_crit)` add the term | term times a C1 step, 0 at `q_crit`, 1 from `q_crit` + width | `presence_width`, 1e-9 kg/m3 | 1 (the whole term) at `q_crit`; none from 1.1e-8 kg/m3 on | the exact tie: ICON counts it, the default does not |
 | mass thresholds, two-moment, six species (:653-674) | the same | the same | the same | 1 at `q_crit` | the same |
-| rain in cloud (:658) | `q_c > q_crit`: fixed shape, else mu-D shape | blend of the two factors with the step of the cloud water | the same | 0.559 (-3.6 dB; 6.99e4 against 3.07e4 mm6/m3) one double above `q_crit` (`t7_edges`) | nothing |
-| dry or wet ice, both routines (:344, :386, :401, :676-694) | factor 0.2252 for `T < T_melt`, else 1 | blend over the width BELOW `T_melt`; exactly 1 from `T_melt` on | `temperature_width_K`, 0.1 K | 3.440 for this factor alone (4.44 times ICON, +6.5 dB) one double below `T_melt` | nothing |
-| snow temperature clamps (:363) | `MAX(MIN(T - T_melt, 0), -40)` | C1 within half a width of each limit (`icon_snow_n0`, existing) | the same | 1.53e-3 | nothing |
+| rain in cloud (:658) | `q_c > q_crit`: fixed shape, else mu-D shape | blend of the two factors with the step of the cloud water | the same | both directions. Fixtures, one double above `q_crit`: 0.559 below ICON (-3.6 dB; 6.99e4 against 3.08e4 mm6/m3, `t7_edges [0,63,0]`) and 0.404 above (+1.5 dB; 104.6 against 146.9, `t4x_edges [4,63,0]`, tuned constants). Band cells: 1.662 above for drops of 1.1 mm. Scan at 1e-6 of the band: 0.440 times ICON (-3.6 dB) at a mean diameter of 5.0 mm to 2.970 times ICON (+4.7 dB) at 1.1 mm = cmu3, where the mu-D factor has its largest value, 8.75, against 2.946 in cloud; above ICON from 0.88 to 1.45 mm (job 11938235) | nothing |
+| dry or wet ice, both routines (:344, :386, :401, :676-694) | factor 0.2252 for `T < T_melt`, else 1 | blend over the width BELOW `T_melt`; exactly 1 from `T_melt` on | `temperature_width_K`, 0.1 K | 3.440 for this factor alone (4.44 times ICON, +6.5 dB) one double below `T_melt`; with a limit in its band as well 3.4515 in the fixtures and in the scan (4.45 times ICON) | nothing |
+| snow temperature clamps (:363) | `MAX(MIN(T - T_melt, 0), -40)` | C1 within half a width of each limit (`icon_snow_n0`, existing) | the same | 1.53e-3 in the fixtures; scan of snow at `T_melt`: 1.82e-3 with this width alone (job 11938235), 3.00e-3 together with the lower limit of the intercept, both below ICON | nothing |
 | droplet number floor (:311-319) | `MAX(n, 1e7)` | `max_rel` | `limiter_rel_width`, 0.01 | 2.494e-3 | nothing |
 | crystal number cap (:339) | `MIN(250e3, Cooper)` | `min_rel` | the same | 2.506e-3 | nothing |
 | snow intercept, limits 0.5 hlp, 100 hlp, 1e9 (:376-378) | MAX, MIN, MIN | `Switches.max`, `.min` (existing) | the same | 1.67e-3 | nothing |
@@ -230,7 +231,7 @@ Traced switches that stay as ICON wrote them:
   3.2e-21 per m3 or less; none with it, job 11937408).
 State-independent and therefore exact: igscp, igscpaer, `luse_mu_dm_rain`, the presence of optional arrays.
 
-Refused widths: negative, not finite, `limiter_rel_width` above 1, `temperature_width_K` above 40 (vote C15).
+Refused widths: negative, not finite, `limiter_rel_width` above 1 (vote C1), `temperature_width_K` above 40 (vote C15).
 Not smooth: a namelist with rain shape mu = -1 makes ICON's mu-D factor infinite in rain outside cloud; the default is then NaN in the 1e-9 kg/m3 band of
 cloud water, where ICON uses its other shape (vote C16; job 11936210: ICON inf at 1e-8, 10747.3 at 1.05e-8; default inf and nan).
 
@@ -238,12 +239,14 @@ Safe arguments: the logarithms of rain, snow and graupel get 1 where the weight 
 does not evaluate the factor (rain weight 0 or cloud weight 1; vote C11), so a tuned shape mu = -1 leaves no NaN in the derivatives of dry and
 cloudy cells; the crystal number gets 1 where the ice weight is 0 (it underflows in very warm air); the mean mass and the ice term use `stable_div` (vote C10).
 
-Recorded gaps (`port/smooth_gaps.py`, job 11934720 at fa4f4fc5bb, votes C6 and C7): 1400 fixture cells differ with `presence_width` alone, 761
+Recorded gaps (`port/smooth_gaps.py`, job 11938389 at 933c6fb7e8, votes C6, C7, E1 and E2): 1400 fixture cells differ with `presence_width` alone, 761
 with `temperature_width_K`, 915 with `limiter_rel_width`, 2426 of 20646 with all three. The largest gap of any cell is 3.4472 with the temperature width alone
 (ice factor and snow clamp together) and 3.4515 with all three (`t4x_edges [3,57,0]`). Most cells with a gap are in the `edges` files, which hold the ties
 and the doubles next to them on purpose. The script stops if the default is not 0 where ICON is 0. The reference is the port's hard form with XLA's functions, which is ICON to
 1.5e-14 relative. The largest absolute difference is 2.1e9 mm6/m3, for 5e-2 kg/m3 of hail at its largest mean mass just below `T_melt` (ICON 6.05e8, 87.8 dBZ).
-The case `bands` of the table is synthetic, without a compiled reference: three cells inside each of 35 bands and one outside. Its cap at
+The table holds sizes; the printed lines give the sign: with `presence_width` alone 9 fixture cells lie above ICON and 1391 below (job 11938218).
+The case `bands` of the table is synthetic, without a compiled reference: three cells inside each band and one outside, 36 entries for 35 switches, because the
+rain shape is there at two drop sizes, 0.63 mm (geometric mean of the mass limits) and 1.1 mm (vote E1). Its cap at
 100 hlp uses the threshold 1e-13 and `presence_width` 0 (vote C9), because at ICON's threshold that cap decides nothing.
 
 float32 (vote C12): at the band cells, value and every derivative of the default agree with float64 at the same rounded inputs and constants
@@ -262,7 +265,7 @@ mode: `{'float64': [18834, 0, 0, 0], 'float32': [18834, 0, 0, 0]}` (cells, then 
 ### Tests of the default and proof that they can fail
 
 `tests/atmosphere/test_icon_radar_reflectivity_smooth.py` (vote C13): defaults, hard-limit dict and refused widths; recorded gaps, and that each width moves exactly the
-band cells of its own switches; `check_grads` (order 1, forward and reverse, step 1e-6 in band units, tolerance 1e-6, vote C8) for 35 switches, with a
+band cells of its own switches; `check_grads` (order 1, forward and reverse, step 1e-6 in band units, tolerance 1e-6, vote C8) for the 36 band entries (35 switches), with a
 derivative that inside the band is non-zero and differs from the one with that width 0, and outside equals it; the kinks at zero; finite derivatives in empty cells
 in float64 and float32; the mu = -1 case; float32 against float64; jit against eager (1e-12 relative, vote C14); liquid on graupel or hail counted like graupel or hail mass, in value and derivative; zero derivative by a vanishing number in float32.
 
@@ -299,6 +302,13 @@ Stage D (`mutantsD.py`, jobs 11937406 and 11937407 at ca32720e6a, unchanged copy
 | plain division in the mean mass | empty cells, two-moment, float32; 20 of the 35 float32 comparisons |
 | no derivative by the liquid on hail / on graupel | the liquid test, hail / graupel |
 | no `MAX(n, 0)` | empty cells, two-moment; recorded gaps |
+
+Repair after the audit (`mutantsR.py` in the log directory, job 11938394 at 933c6fb7e8, unchanged copy `98 passed`):
+
+| mutant | tests of this file that fail |
+|---|---|
+| cloud test around rain hard | gradient tests of both `rain_in_cloud` entries; recorded gaps |
+| no derivative through the blend of the two rain shapes | gradient tests of both `rain_in_cloud` entries and of `rain_threshold_2mom` |
 
 ## UNCOVERED (never "passing")
 
@@ -368,13 +378,13 @@ Stage C (prompts `voteC.md`, `voteC_glm.md`; codex answer `voteC_codex.out`, job
 
 | item | Claude | GLM | codex | result |
 |---|---|---|---|---|
-| C1 config with three width fields (1e-9 kg/m3, 0.1 K, 0.01), not the family's five, two of which would do nothing | A | A | A | A |
+| C1 config with three width fields (1e-9 kg/m3, 0.1 K, 0.01), not the family's five, two of which would do nothing; refused: a negative width and `limiter_rel_width` above 1 (codex: also one that is not finite; done) | A | A | A | A |
 | C2 thresholds: absolute band above `q_crit`, not relative, not below | A | A | A | A |
 | C3 ice factor: band below `T_melt`, exact from `T_melt` on | A | A | A | A |
 | C4 `MAX(q, 0)`, `MAX(n, 0)` stay hard, with a test that no kink reaches Z | A | A | A | A |
 | C5 mu-D relation stays as it is, being C1 | A | A | A | A |
 | C6 gap per cell, relative to the cell's hard Z | A | A | A | A |
-| C7 synthetic cells inside every band, reference = the hard port | A | A | A | A |
+| C7 synthetic cells inside every band, at 25, 50 and 90 % of it, reference = the hard port | A | A | A | A |
 | C8 gradient test: step and tolerance 1e-6, band units; non-zero only required inside the band | A | A | C = A with that wording | A |
 | C9 the 100 hlp cap tested with threshold 1e-13 and `presence_width` 0 | A | A | A | A |
 | C10 `stable_div` for the mean mass | A | A | A | A |
@@ -399,12 +409,22 @@ Stage D (D1: codex in its review `review_D1_codex.out`, job 11937301, GLM in `re
 | D6 special cells of the tests (kinks at zero, empty cells, vanishing number, liquid), exact equality there; refused widths tried at 1.001 times the limit; factor 4 between 0.5 N0 and the unreachable floor | A | A | A | A |
 | D7 harness: seeds 20261224, 20261225, 1, 2; shares of zero and negative inputs; at least 50 executed lines per routine; time limits 600 s and 1800 s | A | A | A | A |
 
+Repair after the audit (E1 to E5: `voteE_body.md`, codex `voteE_codex.out`, job 11938334, GLM `voteE_glm.answer.txt`):
+
+| item | Claude | GLM | codex | result |
+|---|---|---|---|---|
+| E1 a second entry of band cells for the rain shape, at D = cmu3 = 1.1 mm (rho 0.8, rain 1e-3 kg/kg, 280 K, droplets 1e8 per kg; 25, 50, 90 and 150 % of the band) | A | A | A | A |
+| E2 the table keeps the size of the gap (vote C6), the printed lines show the sign and the largest value above ICON; not signed values in the table | A | A | A | A |
+| E3 the scan at ICON's default constants is a mode of the gap script, run by hand, not by the tests; not a probe outside the repository | A | A | A | A |
+| E4 its grids: 4001 masses from 1.1e-8 to 2e-2 kg/m3; 401 rain diameters between the mass limits and 1.1 mm, cloud water at 1e-6, 0.25, 0.5, 0.9, 1 of its band; `T_melt` + 0 to 0.06 K (13), `T_melt` - 40 K within 0.06 K (25), 195 to 330 K (271), `T_melt` - 0.1 K to - 1e-9 K (41); crystal cap within 0.15 K, droplet floor and mean-mass limits within 3 % (61 each) | A | A | A | A |
+| E5 docstring: both ends at the default constants, worded as what the scan found (B), or the upper end only (A) | A, then B | A | B | B |
+
 C15 and C16 came out of codex's look at the code below (prompt `reviewC2.md`, answer `reviewC2_codex.out`, job 11935554; GLM: `reviewC_glm.md`, answer
 `reviewC_glm.answer.txt`). C17: `voteC17.md`, codex job 11937085, GLM `voteC17_glm.answer.txt`; the test asked for by GLM exists in
 part: `test_derivatives_are_finite_in_empty_cells` has a cell with ice at 370 K. GLM's variant of C16 would put a wrong mu-D factor (denominator 1) into the blend for every namelist, also ICON's own.
 
 UNASKED: none known. `grep -nE "rtol|atol|eps=|[<>]=? "` over the two test files and `port/` gives, besides these rows: 1e-6 step and tolerance (C8), 1e-3 (C12), 1e-12 jit (C14) and
-XLA functions (B12), 57 files / 81 arrays / 20646 cells (B10), and the 1e-6 / 1e-12 of the gap table, which CLAUDE.md RULE 5 sets.
+XLA functions (B12), 57 files / 81 arrays / 20646 cells (B10), the grids of `--sweep` (E4), and the 1e-6 / 1e-12 of the gap table, which CLAUDE.md RULE 5 sets.
 
 codex (and GLM, for the first three) also asked for explicit coverage of the droplet floor, the crystal cap, all mean-mass limits and the snow clamps and limits: every one is a row of the
 switch table with its own gradient test, except `MAX(N0, 8e5)`, which is documented as unreachable.
@@ -520,7 +540,7 @@ confirmed the operand order of `MIN(cooper, znimax)` and did not raise the other
 | codex RISK: the bound of vote D2 left out the density: a unit tangent of the mixing ratio is a tangent rho of the mass | right; formula corrected here, the docstring gives a round bound that holds for every density below 70 kg/m3 |
 | codex NIT: the derivative by the number is negative | "of size" added; the code comment no longer gives a formula |
 | codex NIT: 1.09e-19 is the smallest width sampled, not the smallest legal one | corrected |
-| GLM NIT: with a mass near the largest double an intermediate is infinite and the default gives `x_min` where ICON gives `x_max` | no change: not a mass of any atmosphere. GLM also named snow with q rho / ams above 1e123; codex objects that the raw snow intercept falls with the mass at the warm clamp (round 4); not measured |
+| GLM NIT: with a mass near the largest double an intermediate is infinite and the default gives `x_min` where ICON gives `x_max` (reworded here) | no change: not a mass of any atmosphere. GLM also named snow with q rho / ams above 1e123; codex objects that the raw snow intercept falls with the mass at the warm clamp (round 4); not measured |
 
 Round 4, head 76148cf65d (the text changes above), codex (job 11937866): SHIP; GLM (`review_D4_glm.out`): SHIP. Remarks, all settled in the next commit, which changes text only:
 
@@ -530,7 +550,24 @@ Round 4, head 76148cf65d (the text changes above), codex (job 11937866): SHIP; G
 | codex NIT: jobs 11937659 to 11937663 repeat only the first five checks of the table | said so |
 | codex NIT: the snow example of GLM's remark is not supported | corrected in the table of round 3 |
 
+Round 5, head 767da2f7ce (these text changes), codex (job 11938076): SHIP, no findings; GLM (`review_D5_glm.out`): SHIP, one wording NIT (the round 3 table shortens its remark without
+saying so), settled above.
+
 The verdicts of the last round are not written here, because that would change the reviewed head: they are in `verdicts.txt` and in the pull request.
+
+## Independent audit (stage E) and its repair
+
+The audit of 767da2f7ce repeated the comparison, the tests, the gap table and the rule checks (jobs 11938163 to 11938168, 11938190, 11938193), found the arithmetic right and failed the
+records. Its measurements: job 11938218 (`signedE.py`, the difference with its sign on the fixtures) and job 11938235 (`sweepE.py`, a scan at ICON's default constants).
+
+| finding | what was done |
+|---|---|
+| BLOCKING: docstring, switch table and pull request said that rain with cloud water in the threshold band is at most 56 % below ICON. 9 fixture cells lie above it (up to +40 %), and at ICON's default constants the default reaches 2.97 times ICON at a mean diameter of 1.1 mm. The table stores sizes, so the sign was lost | right on both counts, measured again with the script of the repository (jobs 11938389 and 11938390). Texts corrected; band cells at 1.1 mm (vote E1), signed output (E2), `--sweep` (E3) |
+| the docstring gives 0.153 % for the snow temperature clamps without "in the fixtures"; the scan finds 0.18 % (that width alone) and 0.27 % (with the limiter) | right; the finer grid of `--sweep` finds 0.30 % at `T_melt`, now in the docstring |
+| HANDOFF: "later commits touch only this file" is false for stage D | corrected |
+| the limit 1 of `limiter_rel_width` was voted in C1, not C15 | corrected in both places |
+
+One more sentence of the same kind was found in the repair: ice, snow, graupel and hail just below `T_melt` count for up to 4.45 times ICON, not 4.44, when a limit acts in the same cell.
 
 ## Harness review
 
@@ -582,7 +619,7 @@ Done, stage A: the bank comes from job 11933320, verified by job 11933344 on d45
 
 Done, stage B (hard port) on 601772a094: jobs 11933914 to 11933918; the same comparisons were repeated after stage C changed the code (next list).
 
-Done, stage C, on d2598033ec (later commits touch only this file):
+Done, stage C, on d2598033ec (the later commits of stage C touch only this file; stage D changed the smooth mode, vote D1, see its verification sets):
 - job 11936205, `test_icon_radar_reflectivity_smooth.py`: `89 passed`;
 - job 11936206, `test_icon_radar_reflectivity_oracle.py` (hard form bitwise, two mutants, unit tests): `11 passed`;
 - job 11936207: `57 files, 81/81 arrays bitwise, 20646 reflectivity cells -> ALL BITWISE`; `mutants: 30/30 caught; not caught: none`;
@@ -593,8 +630,18 @@ Done, stage C, on d2598033ec (later commits touch only this file):
   (ec4fa85f25) and on its merge base 3c03e98cc0: `4 failed, 61 passed` with the same four names on both. The three `test_param_collector.py` failures come from the branch's old
   base; main has the repair since fce314a316.
 
-Done, stage D: verification sets before the review and after its fixes, findings and answers: section "Review of the whole branch". Next: the coordinator's merge. `origin/main` has a rule check this branch does not contain
-(`tests/test_no_bare_latent_heat.py`); the coordinator's `premerge.sh` runs it.
+Done, stage D: verification sets before the review and after its fixes, findings and answers: section "Review of the whole branch".
+
+Done, repair after the audit, on 933c6fb7e8 (the port's code is that of ca32720e6a; since then only its docstring and one comment changed):
+- job 11938386, `test_icon_radar_reflectivity_smooth.py`: `98 passed`; job 11938387, `test_icon_radar_reflectivity_oracle.py`: `11 passed`;
+- job 11938393, both files with numpy's AVX-512 loops off (GitHub's processors have none): `109 passed`, indicator 0.350248;
+- job 11938388: `57 files, 81/81 arrays bitwise, 20646 reflectivity cells -> ALL BITWISE`; `mutants: 30/30 caught; not caught: none`; `WITHIN 1e-12`;
+- job 11938389, the gap table measured again: `SAME_TABLE`; all entries but the three new ones are those of job 11934720 (job 11938310: `rest of the table unchanged: True`);
+- job 11938390, `--sweep`: `rain, cloud water at 1e-06 of its band: default / ICON from 0.43959 (-3.570 dB) at diameter_mm 4.985717 to 2.96969 (+4.727 dB) at diameter_mm 1.1`;
+  `snow, one-moment scheme 2, at and above T_melt: default / ICON from 0.99700`;
+- job 11938391, the rule checks: `1 failed, 15528 passed, 4 skipped`, the same `test_no_canonical_formula_reimpl[exner_potential_temperature]`; lint is clean (job 11938433).
+
+Next: the coordinator's merge. `origin/main` has a rule check this branch does not contain (`tests/test_no_bare_latent_heat.py`); the coordinator's `premerge.sh` runs it.
 
 Open votes: none. OPEN FOR COORDINATOR:
 - Stage A asked whether the snow intercept may be shared. Stage B did it in the smallest way (a rename in `icon_effective_radius.py`, no change of
