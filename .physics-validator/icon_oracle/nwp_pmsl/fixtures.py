@@ -361,7 +361,8 @@ def _smooth_bands(dtdz):
         cols.append(_ifs(f"gradient:{f}", T_HIGH - 0.2, 0.2 / g))
         for lim, nm in ((VG_MIN, "clamp -8e-3"), (VG_MAX, "clamp -5e-3")):
             for side in (1.0, -1.0):
-                cols.append(_sai(f"{nm}:{side * f}", 280.0, 280.0 + dz2 * lim * (1.0 + side * f * BAND_REL), 279.0, 400.0))
+                tv2 = 280.0 + dz2 * lim * (1.0 + side * f * BAND_REL)
+                cols.append(_sai(f"{nm}:{side * f}", 280.0, tv2, 279.0, 400.0))
         lift = 500.0 * -VG_MAX - 1500.0 * dtdz            # t_far - tempv1 at 2000 m with the -5e-3 clamp
         for nm, t_far in (("cold", SAI_LOW - x), ("warm", SAI_HIGH + x), ("cap", 2.0 * (SAI_CAP + x) - SAI_HIGH)):
             cols.append(_sai(f"{nm}:{f}", t_far - lift, t_far - lift, t_far - lift - 2.0, 2000.0))

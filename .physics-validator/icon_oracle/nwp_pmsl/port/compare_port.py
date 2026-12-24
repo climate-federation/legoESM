@@ -22,8 +22,9 @@ import numpy as np
 from legoesm.atmosphere.physics import icon_pmsl as pm
 
 PMSL = ("pmsl_gme", "pmsl_ifs", "pmsl_ifs_corr", "pmsl_dwd", "pmsl_sai")
-METHODS = {"ifs": pm.ICON_PMSL_IFS, "ifs_corr": pm.ICON_PMSL_IFS_CORR, "dwd": pm.ICON_PMSL_DWD}
+METHODS = {"ifs": 3, "ifs_corr": 4, "dwd": 5}       # the numbers run_oracle.py passes to ICON, not the port's names
 MISMATCH_EXIT = 4
+CASES = ("free_random", "icon_alt", "icon_default", "nan_probe", "smooth_bands", "thresholds")
 
 # site -> (port function, the operation, its replacement).  *_order: another evaluation order of
 # the same formula; *_tie: the other side of an exact tie; sai_clamp_operands: the MAX operands swapped
@@ -47,15 +48,20 @@ def glibc_hook(name):
 
 
 def cases(directory):
-    """``name, inputs, settings, outputs`` of every banked case."""
-    for path in sorted(pathlib.Path(directory).glob("*.npz")):
+    """``name, inputs, settings, outputs`` of every banked case; a missing or extra file is an error."""
+    paths = sorted(pathlib.Path(directory).glob("*.npz"))
+    if [p.stem for p in paths] != list(CASES):
+        raise SystemExit(f"{directory} must hold exactly {CASES}")
+    for path in paths:
         with np.load(path) as z:
             yield path.stem, *({k[len(p):]: z[k] for k in z.files if k.startswith(p)} for p in ("in_", "set_", "out_"))
 
 
-def settings(st):
-    return pm.IconPmslConfig(zpbl1_m=float(st["zpbl1"]), zpbl2_m=float(st["zpbl2"]),
-                             z_target_m=float(st["z_target"]), extrapol_dist_m=float(st["extrapol_dist"]))
+def settings(st, **widths):
+    """The case's heights; ICON's hard switches unless ``widths`` says otherwise."""
+    cfg = pm.IconPmslConfig(zpbl1_m=float(st["zpbl1"]), zpbl2_m=float(st["zpbl2"]),
+                            z_target_m=float(st["z_target"]), extrapol_dist_m=float(st["extrapol_dist"]))
+    return cfg._replace(**{**pm.ICON_PMSL_HARD_LIMIT, **widths})
 
 
 def port_inputs(fx, out):
@@ -76,8 +82,8 @@ def port_inputs(fx, out):
 
 def kernels(cfg):
     """The five kernels as functions of their arrays only."""
-    calls = {f"pmsl_{name}": (lambda *a, m=m: pm.icon_pmsl_ifs(*a, m)) for name, m in METHODS.items()}
-    return dict(calls, pmsl_gme=pm.icon_pmsl_gme, pmsl_sai=lambda *a: pm.icon_pmsl_sai(*a, cfg))
+    calls = {f"pmsl_{name}": (lambda *a, m=m: pm.icon_pmsl_ifs(*a, m, cfg)) for name, m in METHODS.items()}
+    return dict(calls, pmsl_gme=lambda *a: pm.icon_pmsl_gme(*a, cfg), pmsl_sai=lambda *a: pm.icon_pmsl_sai(*a, cfg))
 
 
 def bitwise(got, ref):
@@ -121,7 +127,7 @@ def main():
                     print(f"{name}/{key} {how}: BITWISE ({ref.size} columns, {int(np.isnan(ref).sum())} NaN)")
                     continue
                 n_bad += 1
-                differ = ~((got == ref) | (np.isnan(got) & np.isnan(ref)))
+                differ = (got.view(np.uint64) != ref.view(np.uint64)) & ~(np.isnan(got) & np.isnan(ref))
                 cols = np.flatnonzero(differ)
                 print(f"{name}/{key} {how}: DIFF in {cols.size} of {ref.size} columns, max "
                       f"{np.nanmax(np.abs(got - ref)):.3e} Pa, NaN mismatch "

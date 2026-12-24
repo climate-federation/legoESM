@@ -21,7 +21,8 @@ from __future__ import annotations
 from typing import NamedTuple
 
 import jax.numpy as jnp
-from legoesm.atmosphere.physics.microphysics.icon_switches import fmax_gf10, fmin_gf10
+from legoesm.atmosphere.physics.microphysics.icon_switches import Switches, and_, fmax_gf10, fmin_gf10, if_
+from legoesm.core.smooth import max_rel, min_rel, positive_part_rel, validate_smoothing_width
 
 from legoesm import constants
 
@@ -45,7 +46,10 @@ __physics_contract__ = {
         "ICON release-2026.10-public mo_nh_diagnose_pmsl.f90; Trenberth, Berry and Buja (1993), "
         "Vertical Interpolation and Truncation of Model-coordinate Data"
     ),
-    "idealized_test": "terrain at sea level returns the surface pressure; constant-lapse column is analytic",
+    "idealized_test": (
+        "terrain at sea level returns the surface pressure (method 3: within 2e-8 of it, as in ICON); "
+        "a constant-lapse column is the analytic reduction"
+    ),
 }
 
 # --- temperature limits of the GME and IFS methods [K] (mo_nh_diagnose_pmsl.f90:29-30) ---
@@ -82,13 +86,20 @@ _log = jnp.log
 
 
 class IconPmslConfig(NamedTuple):
-    """Settings of :func:`icon_pmsl_sai` (static)."""
+    """Static settings: the heights are read by :func:`icon_pmsl_sai` only, the widths by all."""
     # --- stepwise integration (mo_initicon_nml.f90:276-277, mo_pp_tasks.f90:1088-1089) ---
     zpbl1_m: float = 500.0
     zpbl2_m: float = 1000.0
     z_target_m: float = 0.0
     extrapol_dist_m: float = -500.0
+    # --- RULE 5 smoothing widths, 0 = ICON's hard switch ---
+    temperature_width_K: float = 0.1      # temperature limits: C1 step over this many K
+    limiter_rel_width: float = 0.01       # SAI lapse-rate clamps: C1 band width*(|a|+|b|)
+    comparison_rel_width: float = 0.01    # |gradient| > 1e-4 K/m: C1 step over width*(|a|+|b|)
 
+
+PMSL_WIDTH_FIELDS = ("temperature_width_K", "limiter_rel_width", "comparison_rel_width")
+ICON_PMSL_HARD_LIMIT = dict.fromkeys(PMSL_WIDTH_FIELDS, 0.0)   # cfg._replace(**this): ICON, bitwise
 
 __param_spec__ = {
     "IconPmslConfig": {
@@ -98,6 +109,9 @@ __param_spec__ = {
             "zpbl2_m": "diagnostic convention: ICON namelist height, not a closure",
             "z_target_m": "diagnostic convention: 0 m is sea level",
             "extrapol_dist_m": "diagnostic convention: fixed in ICON's caller",
+            "temperature_width_K": "numerics: RULE 5 smoothing width, 0 = ICON's hard switch",
+            "limiter_rel_width": "numerics: RULE 5 smoothing width, 0 = ICON's hard switch",
+            "comparison_rel_width": "numerics: RULE 5 smoothing width, 0 = ICON's hard switch",
         },
         "params": {},
     },
@@ -105,75 +119,92 @@ __param_spec__ = {
 
 
 def _validate(cfg: IconPmslConfig) -> None:
-    """ICON has no check: it would divide by zero for these settings."""
+    """ICON has no check: with equal heights or a zero reach it can divide by zero (vote B7)."""
     if not (cfg.zpbl1_m > 0.0 and cfg.zpbl2_m > cfg.zpbl1_m and cfg.extrapol_dist_m < 0.0):
         raise ValueError(f"need 0 < zpbl1_m < zpbl2_m and extrapol_dist_m < 0, got {cfg}")
 
 
+def _switches(cfg: IconPmslConfig) -> Switches:
+    widths = {k: getattr(cfg, k) for k in PMSL_WIDTH_FIELDS}
+    for k, v in widths.items():
+        validate_smoothing_width(f"IconPmslConfig.{k}", v)
+    return Switches(widths)
+
+
 def _interpolate(field, k, weight):
     """``w f(k) + (1 - w) f(k+1)`` on the trailing level axis, ``k`` 0-based."""
-    upper, lower = (jnp.take_along_axis(field, (k + i)[..., None], axis=-1)[..., 0] for i in (0, 1))
+    k = jnp.asarray(k)[..., None]
+    upper, lower = (jnp.take_along_axis(field, k + i, axis=-1)[..., 0] for i in (0, 1))
     return weight * upper + (1.0 - weight) * lower
 
 
-def _integrate(pres, t_from, t_to, dtdz, dz):
+def _integrate(sw, pres, t_from, t_to, dtdz, dz):
     """Hydrostatic pressure after the height step ``dz`` from ``t_from`` to ``t_to``:
     constant gradient ``dtdz`` where it exceeds 1e-4 K/m, else the mean temperature."""
-    steep = jnp.abs(dtdz) > _DTDZ_THRESH
-    by_gradient = -_G / (_RD * jnp.where(steep, dtdz, 1.0)) * _log(t_to / t_from)
+    apart = jnp.abs(dtdz) > _DTDZ_THRESH
+    steep = sw.cgt(apart, jnp.abs(dtdz), _DTDZ_THRESH)
+    by_gradient = -_G / (_RD * jnp.where(apart, dtdz, 1.0)) * _log(t_to / t_from)
     by_mean = -(_G * dz) / (_RD * 0.5 * (t_from + t_to))
-    return pres * _exp(jnp.where(steep, by_gradient, by_mean))
+    return pres * _exp(if_(steep, by_gradient, by_mean))
 
 
-def icon_pmsl_gme(pres, pres_sfc, temp, z_sfc):
+def icon_pmsl_gme(pres, pres_sfc, temp, z_sfc, config: IconPmslConfig = IconPmslConfig()):
     """GME method.  ``pres`` and ``temp`` are the lowest full level; all inputs broadcast."""
+    sw = _switches(config)
     geop_sfc = z_sfc * _G
     t_sfc = (1.0 + _GME_LAPSE * _RD * _ZRG * (pres_sfc / pres - 1.0)) * temp
-    t_sfc = jnp.where(t_sfc < _T_LOW, 0.5 * (_T_LOW + t_sfc), t_sfc)
+    t_sfc = if_(sw.tgt(t_sfc < _T_LOW, _T_LOW - t_sfc), 0.5 * (_T_LOW + t_sfc), t_sfc)
     t_msl = t_sfc + _GME_LAPSE * _ZRG * geop_sfc
-    over = t_msl > _T_HIGH
-    warm = t_sfc > _T_HIGH
+    over = sw.tgt(t_msl > _T_HIGH, t_msl - _T_HIGH)
+    warm = sw.tgt(t_sfc > _T_HIGH, t_sfc - _T_HIGH)
     halved = 0.5 * (_T_HIGH + t_sfc)
-    t_msl = jnp.where(over, jnp.where(warm, halved, _T_HIGH), t_msl)
-    t_sfc = jnp.where(over & warm, halved, t_sfc)
+    t_msl = if_(over, if_(warm, halved, _T_HIGH), t_msl)
+    t_sfc = if_(and_(over, warm), halved, t_sfc)
     dt = t_msl - t_sfc
     elevated = jnp.abs(_ZRG * geop_sfc) > _GME_Z_MIN
     alpha = jnp.where(elevated, _RD * dt / jnp.where(elevated, geop_sfc, 1.0), _RD * _GME_LAPSE * _ZRG)
-    alpha = jnp.where(jnp.abs(dt) < _GME_DT_MIN, 0.0, alpha)
+    if config.temperature_width_K == 0.0:          # smooth form: the quotient needs no test (vote C3)
+        alpha = jnp.where(jnp.abs(dt) < _GME_DT_MIN, 0.0, alpha)
     x = geop_sfc / (_RD * t_sfc)
     y = x * alpha
     return pres_sfc * _exp(x * (1.0 - y * (0.5 - _THIRD * y)))
 
 
-def icon_pmsl_ifs(pres_sfc, temp, z_sfc, kextrap, wfac_extrap, zextrap, method: int):
+def icon_pmsl_ifs(pres_sfc, temp, z_sfc, kextrap, wfac_extrap, zextrap, method: int,
+                  config: IconPmslConfig = IconPmslConfig()):
     """IFS family.  ``temp`` is ``(..., nlev)``; ``kextrap`` is the 0-based level just above the
     height ``zextrap`` above ground, ``wfac_extrap`` its weight.  ``method`` is ICON's
     ``itype_pres_msl``: 3, 4 or 5 (4 and 5 are the same kernel with other coefficients)."""
     if method not in (ICON_PMSL_IFS, ICON_PMSL_IFS_CORR, ICON_PMSL_DWD):
         raise ValueError(f"icon_pmsl_ifs: method must be 3 (IFS), 4 (IFS_CORR) or 5 (DWD), got {method!r}")
+    sw = _switches(config)
     t_raw = _interpolate(temp, kextrap, wfac_extrap) - _DTDZ_STD * zextrap
-    t_sfc = jnp.where(t_raw < _T_LOW, 0.5 * (t_raw + _T_LOW),
-                      jnp.where(t_raw < _T_HIGH, t_raw, 0.5 * (t_raw + _T_HIGH)))
+    t_sfc = if_(sw.tgt(t_raw < _T_LOW, _T_LOW - t_raw), 0.5 * (t_raw + _T_LOW),
+                if_(sw.tgt(~(t_raw < _T_HIGH), t_raw - _T_HIGH), 0.5 * (t_raw + _T_HIGH), t_raw))
     t_msl = t_sfc - _DTDZ_STD * z_sfc
-    # method 3 leaves the unmodified temperature where no cap acts (ICON's own remark at :295)
+    # method 3 takes the unlimited temperature where no cap acts (:294-296)
     uncapped = t_raw - _DTDZ_STD * z_sfc if method == ICON_PMSL_IFS else t_msl
-    warm = t_sfc >= _T_HIGH
-    t_msl = jnp.where(warm, jnp.where(t_msl > t_sfc, t_sfc, uncapped),
-                      jnp.where(t_msl > _T_HIGH, _T_HIGH, uncapped))
+    # t_msl > t_sfc is terrain above sea level (static): t_msl = t_sfc + 6.5e-3 z_sfc (vote C5)
+    t_msl = if_(sw.tgt(t_sfc >= _T_HIGH, t_sfc - _T_HIGH), jnp.where(t_msl > t_sfc, t_sfc, uncapped),
+                if_(sw.tgt(t_msl > _T_HIGH, t_msl - _T_HIGH), _T_HIGH, uncapped))
     dtdz = (t_sfc - t_msl) / jnp.copysign(fmax_gf10(jnp.abs(z_sfc), _IFS_Z_MIN), z_sfc)
-    return _integrate(pres_sfc, t_sfc, t_msl, dtdz, -z_sfc)
+    return _integrate(sw, pres_sfc, t_sfc, t_msl, dtdz, -z_sfc)
 
 
 def icon_pmsl_sai(pres, tempv, z, kpbl1, wfacpbl1, kpbl2, wfacpbl2, config: IconPmslConfig = IconPmslConfig()):
     """Stepwise analytical integration.  ``pres`` and ``z`` are the lowest full level, ``tempv``
     is ``(..., nlev)``; ``kpbl1/2`` are the 0-based levels just above ``zpbl1/2`` over ``z``."""
     _validate(config)
+    sw, t_width, clamp_width = _switches(config), config.temperature_width_K, config.limiter_rel_width
     zpbl1, reach = config.zpbl1_m, config.extrapol_dist_m
     t_low = tempv[..., -1]
     t_1 = _interpolate(tempv, kpbl1, wfacpbl1)
     t_2 = _interpolate(tempv, kpbl2, wfacpbl2)
     grad = (t_2 - t_1) / (config.zpbl2_m - zpbl1)
-    grad = fmin_gf10(_SAI_DTDZ_MAX, fmax_gf10(_SAI_DTDZ_MIN, grad))
+    if clamp_width == 0.0:
+        grad = fmin_gf10(_SAI_DTDZ_MAX, fmax_gf10(_SAI_DTDZ_MIN, grad))
+    else:
+        grad = min_rel(_SAI_DTDZ_MAX, max_rel(_SAI_DTDZ_MIN, grad, clamp_width), clamp_width)
     zdiff = config.z_target_m - z                  # negative above the target height
     dist = jnp.abs(zdiff)
 
@@ -185,13 +216,16 @@ def icon_pmsl_sai(pres, tempv, z, kpbl1, wfacpbl1, kpbl2, wfacpbl2, config: Icon
     # temperature zpbl1 above the target: own gradient up to ``reach``, standard atmosphere beyond
     near = zdiff > reach
     t_far = t_1 + reach * grad + (zdiff - reach) * _DTDZ_STD
-    capped = fmax_gf10(_SAI_T_FLOOR, fmin_gf10(_SAI_T_CAP, 0.5 * (t_far + _SAI_T_HIGH)))
-    t_far = jnp.where(t_far < _SAI_T_LOW, 0.5 * (t_far + _SAI_T_LOW),
-                      jnp.where(t_far > _SAI_T_HIGH, capped, t_far))
+    capped = 0.5 * (t_far + _SAI_T_HIGH)
+    capped = (fmin_gf10(_SAI_T_CAP, capped) if t_width == 0.0
+              else capped - positive_part_rel(capped - _SAI_T_CAP, 1.0, t_width))
+    capped = fmax_gf10(_SAI_T_FLOOR, capped)       # never acts: capped > 290.65 K where its arm has weight
+    t_far = if_(sw.tgt(t_far < _SAI_T_LOW, _SAI_T_LOW - t_far), 0.5 * (t_far + _SAI_T_LOW),
+                if_(sw.tgt(t_far > _SAI_T_HIGH, t_far - _SAI_T_HIGH), capped, t_far))
     t_out1 = jnp.where(near, t_1 + zdiff * grad, t_far)
     grad_out = jnp.where(near, grad, (t_far - t_1) / jnp.where(near, 1.0, zdiff))
     t_out = t_out1 - grad_out * zpbl1 - inversion
 
-    p = _integrate(pres, t_low, t_1, (t_1 - t_low) / zpbl1, zpbl1)
-    p = _integrate(p, t_1, t_out1, grad_out, zdiff)
-    return _integrate(p, t_out1, t_out, (t_out1 - t_out) / zpbl1, -zpbl1)
+    p = _integrate(sw, pres, t_low, t_1, (t_1 - t_low) / zpbl1, zpbl1)
+    p = _integrate(sw, p, t_1, t_out1, grad_out, zdiff)
+    return _integrate(sw, p, t_out1, t_out, (t_out1 - t_out) / zpbl1, -zpbl1)

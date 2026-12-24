@@ -22,7 +22,7 @@ jax.config.update("jax_enable_x64", True)
 
 PV = Path(__file__).resolve().parents[2] / ".physics-validator" / "icon_oracle" / "nwp_pmsl"
 XLA = "--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp"
-N_CASES, N_ARRAYS = 5, 50          # five pressures per case, each eager and under jit
+N_CASES, N_ARRAYS = 6, 60          # five pressures per case, each eager and under jit
 
 _spec = importlib.util.spec_from_file_location("pmsl_compare_port", PV / "port" / "compare_port.py")
 cp = importlib.util.module_from_spec(_spec)
@@ -82,6 +82,24 @@ def test_constant_lapse_column_is_the_analytic_reduction():
     np.testing.assert_allclose(ifs, exact, rtol=1e-13)
     np.testing.assert_allclose(pm.icon_pmsl_gme(p * one, p * one, t * one, z * one), exact, rtol=1e-7)
     assert exact > p
+
+
+def test_method_numbers_are_icons():
+    """mo_impl_constants.f90:524-527; the comparison passes the numbers, callers the names."""
+    assert (pm.ICON_PMSL_IFS, pm.ICON_PMSL_IFS_CORR, pm.ICON_PMSL_DWD) == (3, 4, 5)
+
+
+def test_one_column_without_batch_axis():
+    """Scalar column values and Python integer levels give the batched answer."""
+    temp, w = [268.0, 275.0, 280.0], 0.4
+    one = pm.icon_pmsl_ifs(9.5e4, jnp.array(temp), 500.0, 1, w, 150.0, 3)
+    many = pm.icon_pmsl_ifs(*(jnp.array([x]) for x in (9.5e4, temp, 500.0, 1, w, 150.0)), 3)
+    assert one.shape == () and one > 9.5e4
+    np.testing.assert_allclose(one, many[0], rtol=1e-14)
+    one = pm.icon_pmsl_sai(9.4e4, jnp.array(temp), 520.0, 1, w, 0, w)
+    many = pm.icon_pmsl_sai(*(jnp.array([x]) for x in (9.4e4, temp, 520.0, 1, w, 0, w)))
+    assert one.shape == () and one > 9.4e4
+    np.testing.assert_allclose(one, many[0], rtol=1e-14)
 
 
 def test_unknown_method_and_unusable_settings_raise():
