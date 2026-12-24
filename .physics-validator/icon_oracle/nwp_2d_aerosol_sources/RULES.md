@@ -62,13 +62,13 @@ Real code besides the three files: ICON `mo_kind`, `mo_granules_kind/phys`, `mo_
 `externals/mtime` is empty in the ICON checkout; the library is a clone in `/burg-archive/glab/users/pg2328/_icon2_build/nwp_2d_aerosol_sources/ext/mtime`.
 
 Builds: `oracle` (writes the fixtures), `r8` (+ `-fdefault-real-8`), `cov` (+ `--coverage`), `chk` (+ `-fcheck=all -finit-real=snan`).
-All four agree bitwise on all 540 arrays (job 11942226). mtime is built once with the plain flags and linked into all four.
+All four agree bitwise on all 540 arrays (job 11942259). mtime is built once with the plain flags and linked into all four.
 
 - **H1 private functions (Q2).** Ten functions of mo_aerosol_sources are PRIVATE. `objcopy --globalize-symbol` makes their symbols
   callable in the very object ICON's routines use, so the intermediate values of the dust, sea-salt and nucleation sources are banked
   without a second copy of the code.
 - **H2 block layouts (Q7).** Each driver case runs with one block; with one block and two slots of padding before and after; and with two
-  blocks plus padding. The dust and sea-salt drivers also run with ICON's index lists in descending order. Every call, driver or point routine, is
+  blocks plus padding. The dust and sea-salt drivers also run with ICON's index lists in descending order. Every call, driver or point routine and in every layout, is
   made once with its outputs and the padding filled with NaN and once filled with the finite number -7e77, so that an unwritten slot shows even
   where NaN is the right answer. Padding must come back with the same bytes; the columns must agree bitwise. Arrays ICON reads at one level only (lowest model level, upper soil layer, the open-water tile) hold NaN elsewhere.
 - **H3 memory of the diffusion coefficients (Q6).** `aerosol_2D_diffusion` initialises its coefficients in their declaration
@@ -136,7 +136,7 @@ Two lower sides cannot be reached by ICON's formulas: `4a(a-1)+1 = (2a-1)^2` and
 
 ## Translation rules (pattern, guard, emission)
 
-Read off the Fortran and the -O0 objects of job 11942226; to be applied and verified in stage B. "Static" = does not depend on traced model state.
+Read off the Fortran and the -O0 objects of job 11942259; to be applied and verified in stage B. "Static" = does not depend on traced model state.
 
 | id | ICON pattern | guard | JAX emission |
 |---|---|---|---|
@@ -230,6 +230,12 @@ Round 1 on `093aa7c225` (codex job 11942145, GLM in two halves): both FIX. No er
 | comment on the season weight of 1 March | codex, GLM | corrected |
 | `t_patch` partly undefined; diffusion memory shaped by the first layout; only one table set told apart; "wgrav = wgravt" not exactly equal | GLM | refuted: every component has a default; the saved coefficients are scalars; the mirror checks each set with its own indices; the census counts one equal value |
 
+Round 2 on `441cb0edb8` (codex job 11942230; GLM): GLM SHIP, codex FIX with one finding, which GLM also noted: the finite filling was used in the padded layout only, so an unwritten
+slot of the two-block layout could pass where NaN is right. Every layout now runs with both fillings (job 11942259; the bank is unchanged).
+
+Votes asked in round 2 (Claude / GLM / codex): V1 the second filling is the number -7e77: A / A / A. V2 the added columns and the added diffusion case: A / A / A. V3 the mirror's grouping stays as it is and is
+documented (B: rewrite it operation by operation): A / A / A.
+
 ## HANDOFF
 
 Branch `feat/icon2-nwp_2d_aerosol_sources` (from origin/main `73fadbb1b3`), edit tree `/burg-archive/glab/users/pg2328/_icon2_nwp_2d_aerosol_sources_edit`,
@@ -237,10 +243,10 @@ job tree `..._job`. Prompts, answers, logs, job ids: `/burg-archive/glab/users/p
 (`oracle.sh` checks the job tree out at the pushed head and submits the oracle job; `try.sh` runs the harness scripts against an existing library).
 
 Stage A done:
-- fixtures written and banked from job 11942226 (`oracle_11942226.log`): "RESULT fixtures 32 cases written", "RESULT arm census: both sides of all 29 sites reached",
-  three times "BITWISE (540 arrays)" (r8, cov, chk), "RESULT uncovered list equals the banked one", "ORACLE_JOB_DONE".
-- the bank reproduces from its own inputs in job 11942227: "banked vs replay_banked: BITWISE (540 arrays)"; one bit changed on purpose is reported
-  ("DIFF dust2d_random.npz/out_aerosol", "1 arrays differ").
+- the final harness ran in job 11942259 (`oracle_11942259.log`): "RESULT fixtures 32 cases written", "RESULT arm census: both sides of all 29 sites reached",
+  three times "BITWISE (540 arrays)" (r8, cov, chk), the bank reproduced from its own inputs ("banked vs replay_banked: BITWISE (540 arrays)"),
+  "RESULT uncovered list equals the banked one", one bit changed on purpose reported ("DIFF dust2d_random.npz/out_aerosol", "1 arrays differ"), "ORACLE_JOB_DONE".
+  The `.npz` files were first written by job 11942226 and have the same sha256 in job 11942259.
 - harness review by codex and GLM, below.
 
 Next, stage B (hard port):

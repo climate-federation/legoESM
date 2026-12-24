@@ -1,4 +1,4 @@
-worktree_sha 9b886854aa90b705225accddf7ce971f58318077
+worktree_sha 79b067921bc8b37974cc5f6f125de3bd159df69d
 icon_sha 7de853356c97db40d9f57105c58e72c3bf822cb0
 iconmath a66ba16b446d4e816613532b14694368d2fc57b7
 fortran-support f15d8eb5e67487363e60f614d5b89b3748c694b2
@@ -10,13 +10,13 @@ flags_cov -O0 -ffp-contract=off --coverage
 flags_chk -O0 -ffp-contract=off -fcheck=all -finit-real=snan
 flags_mtime -O0 -std=gnu99 (C), -O0 -ffp-contract=off (Fortran)
 glibc ldd (GNU libc) 2.28 libm 9cde728a1acd58cdf4e9c534387ddb5d7012be39edb17d230c77190db9fb7be2
-cpu Intel(R) Xeon(R) Gold 6226R CPU @ 2.90GHz node g064 job 11942226
+cpu Intel(R) Xeon(R) Gold 6226R CPU @ 2.90GHz node g055 job 11942259
 libgfortran 98ce48b8ab3c4923f3a356ae3b1fbc816623fc7103d184306efc7c46c19bb7a8
 python 3.11.15 numpy 2.4.3
 lib_oracle 6806db9234997cfa711423248d3eab7337b098277962b5dab7a4d205ed191698
 lib_r8 0c73b32e42c0fe5253ac69a29280f8e2a50e1fe293a6e25bf58a55631a612aa1
-lib_cov 7512e0e6c9baa964d3869a163c191bf842c9d8b73f17b11843e0cd3f702d81c5
-lib_chk 7d89da0a002f1c743058b08fc1c6218bcb3a9f6bc0173928a73a77cb53337ea5
+lib_cov 7c107018a138279f1dbefe2ea6149f0d037b413d651ba53d6225a900c8f3af80
+lib_chk 7811a879a074aa31a6c99addc3b1f4f55b23df00909acfc46e5cb94a7b0fbfe8
 source icon-model-2026.10/src/shared/mo_kind.f90 da4c4ea4a01569d543a7e586b4a48e117d73d51e1143f1b3ced64badc004a768
 source icon-model-2026.10/src/physics_granules/common/mo_granules_kind.f90 164e4a37e104d083f082817d2277afbcfe7905df3ec8ed04bbb891f2e6d04998
 source icon-model-2026.10/src/physics_granules/common/mo_granules_phys.f90 6b890d75903a6857fb621c40bc6726b3e5cca3f5eb4ccbd64bff4cfdd4ff3fbc
@@ -39,7 +39,7 @@ harness 516ad5d8cd1bf0ae9de0ad66b45adfa313b5038915ea1ca0a7e70bf3fe244581  extrac
 harness 7c555bc28fc94f6d3a2751d429e5894067cab613cc6d0ffe8bd51b6f3100014f  stubs.f90
 harness 734c8b6b91849858e4f254ff03149fd923b155b132ccf4da1f9dde1fab682f4f  oracle_wrapper.f90
 harness 127a9a80ec71ed9d0cb65a518ad9de751a1ab64bef53612de7c626dbd55371f1  fixtures.py
-harness da379a8856316c28b2d190e725cd9e9c46d59f22a03609682962fea9b839ed70  run_oracle.py
+harness df147216e346eeb11842ccbf7ca2e2d5f95b8deeaecc00dae3e38e5659b20cb1  run_oracle.py
 fixture 34f4fdb7f3c3189b1d2cf0a6682e500ae27b7f4a6f05edc5623d29fe21374b01  ./anthro_edges.npz
 fixture 45caad55793aab8d2bb6546f57b88f1f6e294529e9f339f0b90c3837133e0f47  ./anthro_fire0.npz
 fixture 6b3ad517c91dd4a2d4e28ffedf7bc93016b03672cef88d52109cee7c72420d28  ./anthro_fire1.npz
