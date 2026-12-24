@@ -36,7 +36,7 @@ ICON's limiters and its regime switch are hard; here they are C1 in a band of re
   4.4e-3 W/m2 of net longwave flux and 4.0e-5 K/day; no banked column lies in a slope band.
   In the synthetic columns placed inside each band: 0.15 % of the slope-corrected shortwave
   (1.5 of 1056 W/m2, at the cap of 10), 0.1 % of the shading-only one.
-* ``comparison_rel_width``: ``tqv > 15`` kg/m2, a step over 15 < tqv < 15.3.  The two regimes are
+* ``comparison_rel_width``: ``tqv > 15`` kg/m2, a step from 15 to 15.303.  The two regimes are
   blended as results because their coefficients and exponents are far apart but their products
   differ by 1e-4 at 15.  Largest changes in the banked columns: 8.1e-3 W/m2 at the top of the
   atmosphere and 2.7e-3 K/day.

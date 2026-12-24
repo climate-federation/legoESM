@@ -143,10 +143,10 @@ def test_column_heating_equals_the_flux_difference(name):
     arrays, static, *_ = CASES[name]
     out = rh.icon_radheat(**arrays, **static)
     mc = arrays["air_mass"] * (static["c_dry"] + (static["c_vapor"] - static["c_dry"]) * arrays["qv"])
-    for heating, top, bottom in ((out.dT_dt_sw, out.sw_net_toa, out.sw_net_sfc),
-                                 (out.dT_dt_lw, out.lw_net_toa, out.lw_net_sfc)):
-        scale = float(jnp.maximum(jnp.abs(top), jnp.abs(bottom)).max())
-        np.testing.assert_allclose(jnp.sum(mc * heating, axis=-1), top - bottom, rtol=0, atol=1e-12 * scale)
+    for heating, top, bottom, flux in ((out.dT_dt_sw, out.sw_net_toa, out.sw_net_sfc, out.sw_net),
+                                       (out.dT_dt_lw, out.lw_net_toa, out.lw_net_sfc, arrays["lw_net_flux"])):
+        residual = jnp.abs(jnp.sum(mc * heating, axis=-1) - (top - bottom))
+        assert bool(jnp.all(residual <= 1e-12 * jnp.abs(flux).max(axis=-1)))     # per column
     assert float(jnp.abs(out.lw_net_toa - out.lw_net_sfc).max()) > 1.0
 
 
