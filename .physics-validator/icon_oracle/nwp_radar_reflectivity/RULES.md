@@ -41,8 +41,8 @@ Callers and callees outside the file, for orientation (none of them is a row of 
 
 ## The oracle
 
-Harness (this directory): `oracle_wrapper.f90` (BIND(C) entries that forward to ICON or copy ICON module data out, no
-arithmetic), `fixtures.py` (seeded inputs), `run_oracle.py` (`fixtures`, `abort`, `compare`, `coverage`), job file
+Harness (this directory): `oracle_wrapper.f90` (BIND(C) entries that forward to ICON or copy ICON module data out; its only
+arithmetic is the integer sum `cloud_type + iwarmrain` of ICON's own driver), `fixtures.py` (seeded inputs), `run_oracle.py` (`fixtures`, `abort`, `compare`, `coverage`), job file
 `scripts/cluster/icon_physics/build_run_reflectivity_oracle.sbatch`.
 
 Compiled with gfortran 10.2.0, `-O0 -ffp-contract=off`, glibc 2.28, every ICON file unmodified: the scheme file, the
@@ -67,8 +67,8 @@ of every process is repeated as its last call and must be bitwise equal.
 ## Fixtures
 
 `banked/fixtures/<set>_<case>.npz` (`in_*` as passed, `out_*` as returned) and `meta.json` (coefficient set, entry, arrays
-that depend on single-precision literals). 56 calls,
-80 output arrays, 1.40 MB banked in total.
+that depend on single-precision literals). 57 files, 81 output arrays,
+1.43 MB banked in total.
 
 | set | scheme | coefficients |
 |---|---|---|
@@ -85,24 +85,26 @@ that depend on single-precision literals). 56 calls,
 | edges | rho = 1, so the ties are exact: q = 1e-8 and both neighbouring doubles, zero and negative q; one-moment: T = T_melt and T = T_melt - 40 with neighbours, droplet number 1e7 with neighbours; two-moment: mean mass at both clamps, inside and outside, n = 0 and n < 0, rain with cloud water exactly at the threshold |
 | edges_low_threshold | the same with threshold 1e-13: the only place where the cap N0 <= 100 hlp decides the result (see UNCOVERED) |
 | verbose, subrange, other_constants | printing on at the first call; a sub-range of columns and levels; other rho_ice, K_w, K_ice, T_melt and threshold |
-| aer*, noaer* | every presence combination of `igscpaer`, `n_cloud_s`, `n_cloud` |
+| aer*, noaer* | every arm that picks the droplet number: surface value, 3-D value, constant droplet mass, with and without `igscpaer` |
 | mix_mudm, lwf, lwf_only_* | mu-D relation on; liquid on graupel and hail both present, or only one (ICON then ignores it) |
 
 The cells are independent random numbers, not atmospheric columns: the routines work cell by cell. z_radar holds -999 before
 the call. Cells outside ICON's loop range keep it here, but the argument is INTENT(OUT), so their content is not defined
 by the language: the port is compared on the computed cells only.
 
-## Controls (job 11932337)
+## Controls (job 11932444)
 
-Log `/burg-archive/glab/users/pg2328/_icon2_build/nwp_radar_reflectivity/logs/oracle-11932337.out`, commit 5da1fe8db8:
-- coverage build: `compare fix_oracle vs fix_cov: 80/80 output arrays bitwise equal -> BITWISE`;
-- r8 (`-fdefault-real-8 -fdefault-double-8` on every ICON file): `56/80 output arrays bitwise equal; 24 arrays differ, all of them the
-  declared single-precision set -> SP SET MATCHES`. All 32 one-moment files are bitwise equal. The 24 are the two-moment
+Log `/burg-archive/glab/users/pg2328/_icon2_build/nwp_radar_reflectivity/logs/oracle-11932444.out`, commit 31a3191044:
+- coverage build: `compare fix_oracle vs fix_cov: 81/81 output arrays bitwise equal -> BITWISE`;
+- r8 (`-fdefault-real-8 -fdefault-double-8` on every ICON file): `57/81 output arrays bitwise equal; 24 arrays differ, all of them the
+  declared single-precision set -> SP SET MATCHES`. All 33 one-moment files are bitwise equal. The 24 are the two-moment
   reflectivities and particle parameters; largest relative change 1.3e-6;
 - r8k (the same flags, `0.333333_4` on 7 lines of a copy of the particle table, `banked/literals_r8k.txt`):
-  `80/80 output arrays bitwise equal -> BITWISE`, so those 7 literals are the only ones that matter for what the fixtures exercise;
-- the comparison can fail: `the bitwise comparison rejects oracle vs r8 (56/80 ... -> NOT BITWISE)`;
+  `81/81 output arrays bitwise equal -> BITWISE`, so those 7 literals are the only ones that matter for what the fixtures exercise;
+- the comparison can fail: `the bitwise comparison rejects oracle vs r8 (57/81 ... -> NOT BITWISE)`;
 - first call repeated as the last call: BITWISE in all 8 processes; printing on or off: BITWISE in the 3 sets that print;
+- the committed bank is compared with every later run: fixtures, five listings, and the manifest (fixture hashes, ICON files, oracle
+  library sha256 `dce423ef...`, the same in four jobs on four nodes);
 - abort arms: `no_graupel: exit 7`, `igscp_4: exit 7`, both with ICON's message `-> STOPS AS EXPECTED`.
 The fortran-support library is built with the oracle flags in every build: with default reals promoted its generic
 `real2string` is ambiguous (job 11932197). It supplies message, finish and `set_acc_host_or_device` only.
@@ -114,7 +116,7 @@ T_melt. inwp_gscp 1 and 3 give the same bytes.
 
 ## Translation facts for stage B (gfortran's own expression trees, `-fdump-tree-original` of the scheme file)
 
-The dump of the oracle job is in `/burg-archive/glab/users/pg2328/_icon2_build/nwp_radar_reflectivity/out/oracle_11932337/tree/`.
+The dump of the oracle job is in `/burg-archive/glab/users/pg2328/_icon2_build/nwp_radar_reflectivity/out/oracle_11932444/tree/`.
 `banked/minmax_sites.txt` and `banked/libm_calls.txt` come from the oracle object.
 
 | id | Fortran pattern | guard | what the compiler evaluates |
@@ -128,7 +130,7 @@ The dump of the oracle job is in `/burg-archive/glab/users/pg2328/_icon2_build/n
 | T7 | `LOG(10.0_wp)` | alf | folded constant 2.302585092994046 (nearest double) |
 | T8 | `mom_fac*(muD+6.0)*...` | unsuffixed 6.0 ... 1.0 | exact in single precision: no literal effect |
 | T9 | `IF (q >= q_crit)` | thresholds | `>=` for every species, but the rain arm tests `q_c > q_crit` (:658): at the exact tie the cloud term counts while rain is treated as outside the cloud |
-| T10 | `MAX(MIN(x,a),b)`, `MIN(MAX(x,a),b)` | no NaN reaches them (n >= 0 plus 1e-20; LOG only of masses at or above the threshold) | operand order in the tree differs per site; it matters only for NaN and signed zero. `MAX(q,0)` of q = -0.0 is not in the fixtures |
+| T10 | `MAX(MIN(x,a),b)`, `MIN(MAX(x,a),b)` | no NaN reaches them (n >= 0 plus 1e-20; LOG only of masses at or above the threshold) | operand order in the tree differs per site; it matters only for NaN and signed zero. The two-moment fixtures contain inputs -0.0 (12 of 384 cloud masses in t4_mix); they cannot change Z, because every sum starts at +0.0 |
 | T11 | `mma(9)`, `mmb(9)` = 0 | the ztc**3 terms | add zero: no effect on a finite sum that is not itself zero |
 | L1 | unsuffixed `0.333333` in the particle table | mu of graupel, hail (both types), ice, rain; b_geo of rain: 7 lines of `mo_2mom_mcrph_main.f90` (164, 194, 225, 255, 314, 375, 379) | the single-precision value 0.3333329856395721; the list is complete for what the fixtures exercise (r8k control). `_icon_2mom_tables.PARTICLES` already carries it |
 
@@ -187,13 +189,51 @@ Second vote, with the harness review (prompt `reviewA.md`):
 
 | item | Claude | GLM | codex | result |
 |---|---|---|---|---|
-| R11 the r8 builds also carry `-fdefault-double-8` (as the two-moment oracle does), so that D-exponent literals and DOUBLE PRECISION stay double and only default REAL is promoted | yes | @G11@ | @C11@ | @R11@ |
-| R12 pre-call content of z_radar is -999, as in the other oracles of this batch | yes | @G12@ | @C12@ | @R12@ |
+| R11 the r8 builds also carry `-fdefault-double-8` (as the two-moment oracle does), so that D-exponent literals and DOUBLE PRECISION stay double and only default REAL is promoted | yes | GLM-PENDING | yes | yes |
+| R12 pre-call content of z_radar is -999, as in the other oracles of this batch | yes | GLM-PENDING | yes, with the INTENT(OUT) caveat stated above | yes |
 
 ## Harness review
 
-@REVIEW@
+One round (stage A needs one check). codex, job 11932361 on dea719123f, answer `reviewA_codex.out`: verdict FIX, seven findings, all
+confirmed by reading the code and all fixed:
+
+| finding | what was done |
+|---|---|
+| BUG: the reach report counted the droplet number floor in cases where ICON uses a constant droplet mass; the MAX(.,0) clamps were missing | counted only where ICON applies it; the twelve clamps added |
+| BUG: `compare --sp` took a dtype change for an expected difference | shape and dtype changes are structure errors. Checked: one array cast to float32 gives `SP SET MISMATCH` |
+| RISK: any non-zero exit passed the abort check | exit status must be 7, the wrapper's own |
+| RISK: an empty gcov file passed | at least 50 executed lines per routine required (134 and 98 found). Checked: an empty file gives `NO COVERAGE DATA` and exit 1 |
+| RISK: the banked manifest was never read | hashes checked at every run |
+| NIT: "no arithmetic", "every presence combination", negative zero | wording corrected, case `noaer_none` added |
+
+codex found the argument mapping, the initialisation, the process isolation and T1-T9, T11, L1 correct, and no further uncovered branch.
+
+GLM-PENDING
 
 ## HANDOFF
 
-@HANDOFF@
+Branch `feat/icon2-nwp_radar_reflectivity`; job tree `/burg-archive/glab/users/pg2328/_icon2_nwp_radar_reflectivity_job`; logs, prompts, answers and
+`submit.sh` (pins the job tree at the pushed head and submits the oracle job; `FIRST_BANK=1` only to make a new bank) in
+`/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/nwp_radar_reflectivity/`.
+
+Done: stage A. The bank comes from job 11932444; a later job that compares itself with the committed bank is quoted here:
+@VERIFY@
+
+Next: stage B, the hard-form port.
+1. Where: `packages/atmosphere/legoesm/atmosphere/physics/microphysics/` (both routines read the constants of the ICON schemes there).
+   Search again before writing; stage A found no reflectivity code.
+2. Reuse, do not port again: `init_2mom_scheme`, `rain_mue_dm_relation`, `moment_gamma` (private today), `poly_n0s` and the snow
+   intercept, which already exists twice (`icon_graupel.icon_snow_sedimentation`, `icon_effective_radius._snow_n0`). A third copy would
+   break RULE 4: share one helper, but changing the two existing modules needs the coordinator's agreement.
+3. Compare first the coefficients (`*_params`), then `*_single` (one species per cell), then `mix` and `edges`. Compare computed cells only
+   (index ranges are in the npz: `in_jk_start`, `in_startidx1`, `in_endidx2`).
+4. Coefficients depend on igscp, mu_rain, rho_w and the two-moment configuration only: compute them on the host, not traced.
+5. `rho_ice`, `K_w`, `K_ice`, `T_melt`, the threshold and rho_w are arguments of the ICON routines; the caller's values are listed under Scope.
+
+Open votes: none. OPEN FOR COORDINATOR:
+- May stage B move the snow-intercept formula into one shared helper used by `icon_graupel.py` and `icon_effective_radius.py` (their
+  results must stay bitwise), or must those files stay untouched (then the port calls `_snow_n0` after making it public)?
+- ICON's rho_ice 916.7, K_w 0.93 and K_ice 0.176 are not in `legoesm/constants.py` (which has rho_ice = 917.0): stage B would add three
+  ICON-named constants next to `rho_ice`.
+- One-moment cloud ice warmer than about 278 K gets fewer than one crystal per m3 and an unbounded reflectivity (ICON's formula, no floor).
+  The hard form must keep it; anyone who uses the diagnostic should know.

@@ -1,4 +1,4 @@
-RESULT coverage compute_field_dbz_1mom (:42): 6 lines never executed, 9 executed lines with an untaken branch
+RESULT coverage compute_field_dbz_1mom (:42): 134 lines executed, 6 never executed, 9 executed lines with an untaken branch
   UNCOVERED never-executed :354: ztc = T(jc,jk,jb) - T_melt
   UNCOVERED never-executed :355: ztc = MAX(MIN(ztc,0.0_wp),-40.0_wp)
   UNCOVERED never-executed :356: zn0s = zn0s1*EXP(zn0s2*ztc)
@@ -14,7 +14,7 @@ RESULT coverage compute_field_dbz_1mom (:42): 6 lines never executed, 9 executed
   UNCOVERED untaken-branch :359: ELSEIF (isnow_n0temp == 2) THEN
   UNCOVERED untaken-branch :417: zdebug = MAXVAL(z10olog10 * LOG(z_radar + eps))
   UNCOVERED untaken-branch :421: CALL message (TRIM(routine), TRIM(message_text), all_print=.TRUE.)
-RESULT coverage compute_field_dbz_2mom (:433): 0 lines never executed, 7 executed lines with an untaken branch
+RESULT coverage compute_field_dbz_2mom (:433): 98 lines executed, 0 never executed, 7 executed lines with an untaken branch
   UNCOVERED untaken-branch :439: q_cloud, q_rain, q_ice, q_snow, q_graupel, q_hail,     &
   UNCOVERED untaken-branch :440: n_cloud, n_rain, n_ice, n_snow, n_graupel, n_hail,     &
   UNCOVERED untaken-branch :441: ql_graupel, ql_hail, z_radar, lacc )

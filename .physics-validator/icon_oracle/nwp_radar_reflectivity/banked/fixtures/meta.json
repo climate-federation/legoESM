@@ -139,6 +139,16 @@
   "entry": "dbz_1mom",
   "sp": []
  },
+ "g1m0_noaer_none": {
+  "set": "g1m0",
+  "init": {
+   "kind": 1,
+   "igscp": 1,
+   "mu_rain": 0.0
+  },
+  "entry": "dbz_1mom",
+  "sp": []
+ },
  "g2m0_params": {
   "set": "g2m0",
   "init": {
