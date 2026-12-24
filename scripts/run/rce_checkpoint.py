@@ -41,8 +41,7 @@ def save(ckpt_dir, step: int, t_s: float, state, keep_last: int = 3, *,
     return path
 
 
-# Condensate MASS slots of the plane layout (P3, which reuses 4/5 for rime
-# mass/volume, is refused on the plane lane): liquid and ice.
+# Standard liquid/ice mass slots. P3's saved declaration excludes rime 4/5.
 _LIQUID_SLOTS = (1, 2)
 _ICE_SLOTS = (3, 4, 5)
 # (species, mass slot, number slot) of the 11-slot two-moment snow/graupel layout.
@@ -172,6 +171,29 @@ def load(path, state, reset_condensate: bool = False,
             f"verified {microphysics} continuation; preserving condensate."
             if same_scheme and not reset_condensate else
             "resetting condensate to vapour with latent-heat removal."))
+    saved_scheme = d["microphysics"] if "microphysics" in d else None
+    stamped_scheme = (saved_scheme.item() if saved_scheme is not None
+                      and saved_scheme.shape == () else None)
+    from legoesm.atmosphere.physics.microphysics.config import condensate_mass_slots
+    saved_mass_slots = None
+    if isinstance(stamped_scheme, str):
+        try:
+            saved_mass_slots = condensate_mass_slots(stamped_scheme)
+        except ValueError:
+            pass  # Unknown identity retains the legacy interpretation except for P3 below.
+    if (microphysics == "p3" and saved_mass_slots is None
+            and np.any(np.asarray(d["tracers"])[..., 4:6] != 0)):
+        raise ValueError(
+            "rce_checkpoint.load: unstamped slots 4/5 may be P3 rime or "
+            "snow/graupel; the source microphysics identity is required.")
+    if (microphysics and saved_mass_slots is not None
+            and (stamped_scheme == "p3") != (microphysics == "p3")
+            and not reset_condensate):
+        raise ValueError(
+            "rce_checkpoint.load: P3 rime slots cannot be reinterpreted as "
+            "snow/graupel; pass reset_condensate=True to change schemes.")
+    ice_slots = (_ICE_SLOTS if saved_mass_slots is None else
+                 tuple(k for k in _ICE_SLOTS if k in saved_mass_slots))
     dtype = state.u.data.dtype
     repl = {}
     theta_p = jnp.asarray(d["theta_prime"], dtype=dtype)
@@ -213,7 +235,7 @@ def load(path, state, reset_condensate: bool = False,
             n_keep = 1 if reset_condensate else min(ckpt_tr.shape[-1], n_tmpl)
             ckpt_tr, theta_p, msg = _evaporate_dropped_condensate(
                 ckpt_tr, theta_p, jnp.asarray(d["rho_prime"], dtype=dtype),
-                hc, n_keep)
+                hc, n_keep, ice_slots=ice_slots)
             if msg:
                 print(msg)
             ckpt_tr = ckpt_tr[..., :n_keep]

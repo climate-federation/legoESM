@@ -28,8 +28,11 @@ from legoesm.forcing.time_utils import day_to_calendar
 from legoesm.io.cmor_output import CMIP6_PLEV19, CONVECTIVE_MONTHLY_TABLE
 
 
-def _frozen_condensate(state):
+def _frozen_condensate(state, condensate=("q_i", "q_s", "q_g")):
     """Summed frozen condensate q_i+q_s+q_g from a state's tracers, or None.
+
+    ``condensate``: the run's condensate-MASS species (the microphysics
+    declaration); P3's q_s/q_g (rime mass inside q_i, rime volume) drop out.
 
     The phase-completeness input for the energy tracker (#1354/#1515): the
     conserved column energy carries −L_f·q_frozen.  Sums whatever frozen
@@ -41,7 +44,7 @@ def _frozen_condensate(state):
         return None
     total = None
     for k in ("q_i", "q_s", "q_g", "q_h"):
-        if k in tr and tr[k] is not None:
+        if (k in condensate or k == "q_h") and k in tr and tr[k] is not None:
             d = tr[k].data
             total = d if total is None else total + d
     return total
@@ -399,6 +402,8 @@ class DiagnosticCollector:
         cmip_variant_label: str = "r1i1p1f1",
         convective_diagnostics: tuple[str, ...] = (),
         snow_in_radiation: bool = False,
+        *,
+        condensate_mass=("q_c", "q_r", "q_i", "q_s", "q_g"),
     ):
         # The run's radiation reads the snow tracer, so CMIP6 counts snow in
         # clivi/clwvi (ModelDriver: ``snow_in_radiation(config)``).
@@ -407,6 +412,8 @@ class DiagnosticCollector:
         self._convective_monthly = self._convective_daily = None
         self.restored_convective_diagnostics = False
         self.nlev = nlev
+        # the microphysics scheme's condensate-MASS species (declaration)
+        self.condensate_mass = tuple(condensate_mass)
         self.sigma_full = sigma_full
         self.dsigma = dsigma
         # MOST selectors for the ``tas`` 2 m profile (``_tas_2m``): the SAME
@@ -1379,7 +1386,7 @@ class DiagnosticCollector:
             area_weights=_aw,
             dp=self._dp(state.p_s.data),
             p_full=self._p_full(state.p_s.data),
-            q_frozen=_frozen_condensate(state),
+            q_frozen=_frozen_condensate(state, self.condensate_mass),
         )
 
         # Moisture budget.  evspsbl is the SAME water flux reported as CMOR
@@ -1846,7 +1853,7 @@ class DiagnosticCollector:
                 area_weights=_aw,
                 dp=self._dp(state.p_s.data),
                 p_full=self._p_full(state.p_s.data),
-                q_frozen=_frozen_condensate(state),
+                q_frozen=_frozen_condensate(state, self.condensate_mass),
             )
 
         return {

@@ -4653,6 +4653,35 @@ def compute_terrain_metric(
     )
 
 
+def has_terrain(terrain_metric: TerrainMetric) -> bool:
+    """Static terrain flag; a traced surface height takes the terrain path."""
+    if isinstance(terrain_metric.z_s, jax.core.Tracer):
+        return True
+    return bool(np.any(np.asarray(terrain_metric.z_s) != 0.0))
+
+
+def height_surface_extrapolation(f, dz):
+    """MPAS-A cf1/cf2/cf3 ground extrapolation, levels top to bottom.
+
+    Shared by the MPAS and spectral NH terrain projections. The trailing
+    axis holds at least three full levels; dz contains their thicknesses.
+    """
+    dzw1, dzw2, dzw3 = dz[-1], dz[-2], dz[-3]
+    dzu2 = 0.5 * (dzw2 + dzw1)
+    dzu3 = 0.5 * (dzw3 + dzw2)
+    fzp2 = 0.5 * dzw2 / dzu2
+    fzm2 = 0.5 * dzw1 / dzu2
+    cof1 = (2.0 * dzu2 + dzu3) / (dzu2 + dzu3) * dzw1 / dzu2
+    cof2 = dzu2 / (dzu2 + dzu3) * dzw1 / dzu3
+    cf1, cf2, cf3 = fzp2 + cof1, fzm2 - cof1 - cof2, cof2
+    return cf1 * f[..., -1] + cf2 * f[..., -2] + cf3 * f[..., -3]
+
+
+def height_interface_interpolation(f, dz):
+    """MPAS-A fzm/fzp linear interpolation to interior height interfaces."""
+    return (dz[1:] * f[..., :-1] + dz[:-1] * f[..., 1:]) / (dz[:-1] + dz[1:])
+
+
 class BaseState3D(NamedTuple):
     """Column-dependent hydrostatic base state on physical height.
 

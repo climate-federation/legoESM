@@ -67,6 +67,7 @@ from legoesm.atmosphere.physics._ifs_smooth import IfsSmooth
 from legoesm.atmosphere.physics._ifs_thermo import lego_thermo, satur_qsat
 from legoesm.atmosphere.physics.convection._ifs_cuascent import cubasen, cuinin
 from legoesm.atmosphere.physics.convection._ifs_cumastrn import njkt_levels
+from legoesm.atmosphere.physics.gravity_wave_drag.ifs_sso import IFSSSOConfig, ifs_sso_tendencies
 from legoesm.core.smooth import sqrt_c1
 from legoesm.atmosphere.physics.turbulence.config import SurfaceLayerConfig
 from legoesm.atmosphere.physics.turbulence.output import TurbulenceOutput
@@ -1004,28 +1005,36 @@ class IFSVDFLaneConfig(NamedTuple):
     main: IFSVDFMainConfig = IFSVDFMainConfig()
     surface: SurfaceLayerConfig = SurfaceLayerConfig()
     cfm_wind_width_m_s: float = 1.0e-3     # MAX(|U|, 0.1 m/s) in CFM(KLEV) (vote 9 G3)
+    sso: IFSSSOConfig = IFSSSOConfig()     # Lott-Miller SSO (GWDRAG) feeding SOBETA/SOTEU/SOTEV
 
 
 def ifs_vdf_turbulence(u, v, T, q_v, p_full, p_half, z_full, z_half, T_sfc, q_sfc, rho, dt,
                        config: IFSVDFLaneConfig, surface_flux=None, *, q_c=None, q_i=None,
-                       rad_heating=None, sigflt=None, land_fraction=None) -> TurbulenceOutput:
+                       rad_heating=None, sigflt=None, land_fraction=None, sso=None,
+                       sso_levels=None) -> TurbulenceOutput:
     """OpenIFS 49r1 VDF (``ifs_vdfmain``) on (ncol, nlev) columns, top first.
 
     Required lane inputs, refused when absent (votes 9 G1/G9, 11): cloud liquid
     and ice ``q_c``/``q_i`` (kg/kg; not diffused, they enter s_lg, the cloud/fog
     PBL correction and the REPQMI correction), ``rad_heating`` (K/s, the total
     radiative heating as HRLW; HRSW = 0), ``sigflt`` (m, std of the filtered
-    subgrid orography for TOFD) and ``land_fraction``.
+    subgrid orography for TOFD), ``land_fraction``, ``sso`` (the Lott-Miller
+    std/gamma/theta/sigma, ``topography.SSOFields`` of (ncol,) arrays) and
+    ``sso_levels`` (NKTOPG, NGWDTOP, NGWDLIM from ``sugwd_levels``).  The SSO
+    drag (``ifs_sso_tendencies``) is handed to VDFMAIN as SOBETA/SOTEU/SOTEV,
+    as 49r1 CALLPAR does: blocking joins the implicit momentum solve and its
+    kinetic-energy loss is heated by VDFINCR.
 
     KNOWN DIFFERENCES vs VDFMAIN: SURFEXCDRIVER is not ported -- CFM(KLEV) =
     |tau| / max(|U_KLEV|, 0.1 m/s) from the lane's stress and the fluxes are the
     lane's (prescribed-flux path); input tendencies are zero (process split,
-    vote 9 G2); no SSO blocking (its own GWD scheme), no ocean current, no snow
+    vote 9 G2); SSO drag with momentum closure (see ``ifs_sso``), no ocean current, no snow
     evaporation tile; tiles are open water 1 - land_fraction and land
     land_fraction (vote 11).
     """
     for name, val in (("q_c", q_c), ("q_i", q_i), ("rad_heating", rad_heating),
-                      ("sigflt", sigflt), ("land_fraction", land_fraction)):
+                      ("sigflt", sigflt), ("land_fraction", land_fraction), ("sso", sso),
+                      ("sso_levels", sso_levels)):
         if val is None:
             raise ValueError(f"turbulence=ifs_vdf needs {name} from the lane; none was passed "
                              "(only the MPAS lane supplies the IFS VDF inputs).")
@@ -1053,18 +1062,20 @@ def ifs_vdf_turbulence(u, v, T, q_v, p_full, p_half, z_full, z_half, T_sfc, q_sf
     zk = jnp.zeros((K,), T.dtype)
     z8 = jnp.zeros((8,), T.dtype)
     z0m = jnp.asarray(config.surface.z0, T.dtype)
+    bc = lambda x: jnp.broadcast_to(jnp.asarray(x, T.dtype), (ncol,))
+    so = ifs_sso_tendencies(p_half, p_full, geo_full, T, u, v, *(bc(x) for x in sso),
+                            *sso_levels, config.sso, g, th.RD, th.RCPD)
 
     def col(u_, v_, T_, q_, qc_, qi_, ph_, pf_, gf_, gh_, hr_, sig_, shf_, lhf_, ust_, cfm_,
-            fr_, ts_):
+            fr_, ts_, sob_, sou_, sov_):
         return ifs_vdfmain(th, u_, v_, T_, q_, qc_, qi_, ph_, pf_, gf_, gh_, hr_, zk, z0m, sig_,
-                           -shf_, -lhf_, ust_, cfm_, fr_, 0.0, z8 + ts_, z8 + 1.0, zk, zk, zk,
-                           0.0, 0.0, zk, zk, zk, zk, zk, zk, dt, config.vdf, config.tofd,
+                           -shf_, -lhf_, ust_, cfm_, fr_, 0.0, z8 + ts_, z8 + 1.0, sob_, sou_,
+                           sov_, 0.0, 0.0, zk, zk, zk, zk, zk, zk, dt, config.vdf, config.tofd,
                            config.main)
 
     o = jax.vmap(col)(u, v, T, q_v, q_c, q_i, p_half, p_full, geo_full, geo_half, rad_heating,
                       jnp.broadcast_to(sigflt, (ncol,)), shf_in, evap * th.RLVTT, ustar, cfm_sfc,
-                      frti,
-                      T_sfc)
+                      frti, T_sfc, so.sobeta, so.soteu, so.sotev)
     return TurbulenceOutput(
         du_dt=o.vom, dv_dt=o.vol, dT_dt=o.te, dq_v_dt=o.qe, Km=o.km, Kh=o.kh, shflx=shflx,
         lhflx=lhflx, ustar=ustar, h_pbl=o.pblh, dq_c_dt=o.le, evap_sfc=evap,

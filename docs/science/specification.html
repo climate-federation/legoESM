@@ -642,18 +642,14 @@ class AtmosphereState:
 <h3 id="33-discrete-operators">3.3 Discrete Operators</h3>
 <h4 id="331-centered-operators-cubed-sphere-coreoperatorspy-operators_3dpy">3.3.1 Centered Operators — Cubed-Sphere (<code>core/operators.py</code>, <code>operators_3d.py</code>)</h4>
 <p>All spatial operators are pure functions operating on <code>(6, n, n)</code> cubed-sphere arrays:</p>
-<pre><code class="language-python">gradient_x(field, grid)           # d/dx via centered differences
-gradient_y(field, grid)           # d/dy via centered differences
-divergence(u_field, v_field, grid) # div(u,v) with vector halo exchange
-curl_z(u_field, v_field, grid)    # vorticity: dv/dx − du/dy
-laplacian(field, grid)            # 2nd-order ∇²
-hyperdiffusion(field, grid, coeff) # 4th-order ∇⁴ damping (two Laplacians)
+<pre><code class="language-python">curl_z(u_field, v_field, grid)    # vorticity diagnostic
+laplacian_compact(data, grid)    # adjacent-cell scalar diffusion
 global_integral(field, grid)      # Area-weighted integral (MPI-aware via allreduce)
 global_mean(field, grid)          # Area-weighted mean
 </code></pre>
-<p>3D versions (<code>operators_3d.py</code>): vmapped over vertical levels on <code>(6, n, n, nlev)</code> arrays.</p>
+<p>The collocated gradient, divergence, composed Laplacian and hyperdiffusion were retired in #3031 because cube axes are not perpendicular. Use <code>operators_cdgrid</code>. <code>operators_3d.py</code> is separate.</p>
 <h4 id="332-centered-operators-lat-lon-coreoperators_latlonpy-operators_latlon_3dpy">3.3.2 Centered Operators — Lat-Lon (<code>core/operators_latlon.py</code>, <code>operators_latlon_3d.py</code>)</h4>
-<p>Same operator set adapted for lat-lon geometry on <code>(n_lat, n_lon)</code> arrays:
+<p>Centered gradient, divergence, curl, Laplacian and hyperdiffusion for lat-lon geometry on <code>(n_lat, n_lon)</code> arrays:
 - Periodic in longitude, zero-gradient at poles
 - Metric terms include <code>cos(lat)</code> factors for spherical geometry
 - 3D versions via vmap</p>
@@ -1685,9 +1681,8 @@ Reference values: T=25°C, S=35 PSU, p=0 → ρ ≈ 1023.3 kg/m³.</p>
 <p><strong>Tracer transport options:</strong>
 - <strong>Centered</strong> (default): <code>-(u·∂T/∂x + v·∂T/∂y)</code> — simple, consistent with momentum operators
 - <strong>PPM</strong> (<code>use_fv_tracer_transport=True</code>): Reuses the same <code>fv_scalar_advection_3d</code> operators as the atmospheric FV dynamics. Reduces spurious numerical mixing, important for maintaining sharp thermocline gradients. Momentum remains centered (vector-invariant form).</p>
-<p><strong>Barotropic (fast) substeps</strong> (<code>ocean/dynamics/barotropic.py</code>):</p>
-<p>Forward-backward substeps for 2D free-surface gravity waves with semi-implicit Coriolis.
-Loop via <code>jax.lax.fori_loop</code> (fast) or <code>jax.lax.scan</code> (differentiable).</p>
+<p><strong>Barotropic (fast) substeps</strong> (<code>ocean/dynamics/barotropic_duo.py</code>):</p>
+<p>The cube ocean uses the FV3 duo solver. The former collocated A-grid solver was retired in #3031; <code>barotropic.py</code> retains the shared coastal land-cell fill.</p>
 <h4 id="426-ocean-physics">4.2.6 Ocean Physics</h4>
 <p>All ocean physics modules follow the same factory pattern as atmospheric physics.</p>
 <h5 id="vertical-mixing-oceanphysicsvertical_mixing">Vertical Mixing (<code>ocean/physics/vertical_mixing/</code>)</h5>
@@ -3329,7 +3324,7 @@ legoesm wizard
 │   │   ├── dynamics/
 │   │   │   ├── ocean_model.py              # OceanModel (split-explicit)
 │   │   │   ├── ocean_pe.py                 # Baroclinic tendencies
-│   │   │   ├── barotropic.py               # Barotropic substeps
+│   │   │   ├── barotropic.py               # Shared coastal land-cell fill
 │   │   │   ├── spectral_ocean_pe.py        # SpectralOceanModel
 │   │   │   ├── sfno_ocean.py               # SFNOOceanModel
 │   │   │   └── ocean_pe_fc_cgrid.py        # FC-Gram ocean PE + div damping

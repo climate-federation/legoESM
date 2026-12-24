@@ -1,10 +1,12 @@
 # Ocean Grid Staggering
 
-This document describes the grid staggering choices across all ocean
-discretizations in legoESM, explains the rationale for the cubed-sphere
-barotropic A-grid solver, and documents the trade-offs.
+Historical record of the former cubed-sphere A-grid barotropic trade-off.
+That callerless solver was retired in #3031 because its collocated operators
+assumed perpendicular cube axes. The production cube ocean uses FV3 duo;
+`barotropic.py` retains only shared coastal filling. The rationale and
+recommendations below describe the historical implementation, not current guidance.
 
-## Current staggering by grid type
+## Historical staggering by grid type
 
 | Grid | Baroclinic | Barotropic | Velocity representation |
 |---|---|---|---|
@@ -75,7 +77,7 @@ where:
 Upgrading to a C-grid barotropic solver on the cubed sphere would
 address these but is a nontrivial undertaking.
 
-## Recommendation
+## Historical recommendation
 
 **Cubed-sphere C-grid barotropic** is worth doing when boundary
 conditions become a practical blocker — e.g., when running experiments
@@ -97,7 +99,7 @@ interfaces.
 | File | Description |
 |---|---|
 | `src/legoesm/ocean/dynamics/ocean_pe_cdgrid.py` | Cubed-sphere baroclinic (C-D grid) |
-| `src/legoesm/ocean/dynamics/barotropic.py` | Cubed-sphere barotropic (**A-grid**) |
+| `packages/ocean/legoesm/ocean/dynamics/barotropic_duo.py` | Cubed-sphere barotropic (**FV3 duo**); the A-grid solver was retired in #3031 |
 | `src/legoesm/ocean/dynamics/ocean_pe_latlon.py` | Lat-lon baroclinic (A-grid) |
 | `src/legoesm/ocean/dynamics/barotropic_latlon.py` | Lat-lon barotropic (A-grid) |
 | `src/legoesm/ocean/dynamics/ocean_pe_mpas.py` | MPAS baroclinic (C-grid TRiSK) |
