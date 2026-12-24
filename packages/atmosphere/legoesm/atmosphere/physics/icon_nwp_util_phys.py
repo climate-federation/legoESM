@@ -148,6 +148,8 @@ _T_I = 250.16                                        # PARAMETER t_i of the blen
 # --- inversion_height_index ---
 _LAPSE_LIM = float(np.float32(constants.g_icon / constants.c_pd * 2.0))   # REAL (single) lapse_lim [K/m] (U1)
 _ZMIN_INV, _ZMAX_INV = 100.0, 3000.0                 # search range above the surface [m]
+# --- tracer_add_phytend ---
+_N_BINS = 132                                        # iqb_last, mass bins of the spectral-bin scheme
 
 _exp, _log = jnp.exp, jnp.log                        # hooks: the oracle comparison swaps in glibc's
 
@@ -360,10 +362,12 @@ def _validate_setup(s: IconPhytendSetup):
     if s.inwp_gscp not in range(-1, 10):                      # ICON's range, mo_nwp_phy_nml.f90:478
         raise ValueError(f"IconPhytendSetup.inwp_gscp must be -1..9, got {s.inwp_gscp!r}")
     need = [k for k in ("iqni", "ininact") if s.l2moment or s.inwp_gscp == 3]
-    need += [k for k in ("iqnc", "iqnr", "iqns") if s.l2moment] + ["iqbin"] * (s.inwp_gscp == 8)
-    missing = [k for k in need if getattr(s, k) in (None, ())]
+    need += [k for k in ("iqnc", "iqnr", "iqns") if s.l2moment]
+    missing = [k for k in need if getattr(s, k) is None]
     if missing:
         raise ValueError(f"IconPhytendSetup: inwp_gscp {s.inwp_gscp}, l2moment {s.l2moment} needs {missing}")
+    if s.inwp_gscp == 8 and len(s.iqbin) != _N_BINS:
+        raise ValueError(f"IconPhytendSetup: inwp_gscp 8 needs ICON's {_N_BINS} bins, got {len(s.iqbin)}")
 
 
 def tracer_add_phytend(cfg: IconNwpUtilPhysConfig, setup: IconPhytendSetup, tracer, ddt_tracer_pconv, rho,

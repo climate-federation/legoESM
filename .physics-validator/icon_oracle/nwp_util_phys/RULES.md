@@ -540,6 +540,11 @@ amount is now compared with its closed value to 1e-9, which contains that clip),
 were tested (now all 132 and all numbers), "no square underflows" (only the largest cannot). codex changed its vote S2
 to (a): a floor of the band would put 1/8 of it into every empty cell, taken from vapour.
 
+### Round 4 (codex, commit 36d14a729c, job 11934403): SHIP
+
+It re-checked GLM's operand-order point in the disassembly and refuted it, and asked for the full set of bins (done) and
+one correction of this file (done).
+
 ### GLM round 1 (request `reviewBC_4`: the Fortran and the whole module of commit ca9a2b39a9): FIX
 
 1. "BUG: the operand order of MAX / MIN is inconsistent from site to site, so some site cannot match; `u_env = NaN` gives
@@ -548,9 +553,9 @@ to (a): a floor of the band would put 1/8 of it into every empty cell, taken fro
    returns 0 for a NaN difference, as the port does; `MIN(0, zrhox)` is `minsd 0, zrhox` (152d), the last vapour MAX has
    the quotient first (1959), ART the sum (2fae). -0.0 rows are in the fixtures (rule U5).
 2. "RISK: `exp(log(x) / 4)` may differ from ICON's power." Did NOT hold: ICON writes `EXP(LOG(x) * 0.25)`
-   (mo_2mom_mcrph_util.f90:2235, :2253), and `set_qn.npz` is bitwise at 4096 points.
+   for rain and `EXP(LOG(x) * (1/(1+bms)))` for snow (mo_2mom_mcrph_util.f90:2235, :2253), and `set_qn.npz` is bitwise at 4096 points.
 3. `zxiconv` missing for `inwp_gscp` 3 gave a TypeError, and `inwp_gscp` 8 without bins skipped ICON's bin clip
-   silently. HELD: both raise ValueError now, tested.
+   silently. HELD: both raise ValueError now, tested; 8 needs all 132 positions (codex, round 4).
 4. The band of the ART clip uses the sum of the magnitudes of its two terms, `_split` the Euclidean norm; "harmless
    (neither term can be 0 inside the band) but inconsistent". True; vote E1.
 GLM found the payment chain, the level and tracer ranges, the number update, ties, `jktop` > 1, `jkbot` < nlev, the
@@ -558,7 +563,7 @@ random-search property of the inversion weights and the cold end of `rel_hum_ifs
 
 | id | decision | Claude | GLM | codex | result |
 |---|---|---|---|---|---|
-| E1 | band of the ART clip: sum of the two magnitudes, as `clip_q` is called in the other ICON ports (a) / Euclidean norm as in `_split` (b) | a | b | @E1@ | @E1R@ |
+| E1 | band of the ART clip: sum of the two magnitudes, as `clip_q` is called in the other ICON ports (a) / Euclidean norm as in `_split` (b) | a | b | a | a |
 | D1 | water the clips create where nobody can pay: (a) two-sided form, bound recorded / (b) one-sided, loses instead / (c) other | c: two-sided form plus `water_residual` as an output | queued | c, the same | c |
 
 ## Stage C: smooth default

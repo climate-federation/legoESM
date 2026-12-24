@@ -80,7 +80,7 @@ def test_unknown_settings_raise(call):
 
 
 @pytest.mark.parametrize("change", [
-    dict(inwp_gscp=10), dict(inwp_gscp=-2), dict(inwp_gscp=3), dict(l2moment=True), dict(inwp_gscp=8),
+    dict(inwp_gscp=10), dict(inwp_gscp=-2), dict(inwp_gscp=3), dict(l2moment=True), dict(inwp_gscp=8, iqbin=(4,)),
     dict(inwp_gscp=3, iqni=4, ininact=4)])
 def test_phytend_setup_raises(change):
     """An unknown scheme number; number tracers, bins or the crystal mass that a scheme needs but the caller lacks."""
