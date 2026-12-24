@@ -96,7 +96,7 @@ between 1e-4 and 1e-3 Pa.
 
 ## Controls
 
-Job 11942087, commit fb4031e39d, node g009; log `/burg-archive/glab/users/pg2328/_icon2_build/upatmo_rad_srbc_euv_no/logs/oracle-11942087.out`,
+Job 11942204, commit 9a0a28eb7c, node g009; log `/burg-archive/glab/users/pg2328/_icon2_build/upatmo_rad_srbc_euv_no/logs/oracle-11942204.out`,
 last line `ORACLE_JOB_DONE`. "Bitwise" here means equal bytes, without any condition.
 
 | control | decisive log line |
@@ -104,15 +104,18 @@ last line `ORACLE_JOB_DONE`. "Bitwise" here means equal bytes, without any condi
 | coverage build | `compare fix_oracle vs fix_cov: 43/43 output arrays bitwise equal -> BITWISE` |
 | `init` build: local variables preset (signalling NaN, -99999, .TRUE.), array bounds checked | `compare fix_oracle vs fix_init: 43/43 ... -> BITWISE`: these presets show no banked result that depends on an unset variable |
 | `r8`: `-fdefault-real-8 -fdefault-double-8` | `compare fix_oracle vs fix_r8: 32/43 output arrays bitwise equal; 11 arrays differ, all of them the declared single-precision set -> SP SET MATCHES`. The 11 are the six band tables, `euv_flux` and the four extreme-UV heating arrays; largest relative change 3.1e-5. All Schumann-Runge and NO results, the distance and `euv_flux_sq` are bitwise equal |
-| `r8k`: the same flags, the 222 table literals written with kind 4 | `compare fix_oracle vs fix_r8k: 43/43 ... -> BITWISE`; moreover the two libraries are the same file, byte for byte (`built oracle: 2740a5126de7b4ba`, `built r8k: 2740a5126de7b4ba`), so those 222 literals are all there are in the compiled ICON code |
-| one changed bit in one cell; oracle against r8; an empty coverage file | `control: the comparison sees one changed bit in one cell`, `the bitwise comparison rejects oracle vs r8`, `an empty gcov file is rejected` |
+| `r8k`: the same flags, the 222 table literals written with kind 4 | `compare fix_oracle vs fix_r8k: 43/43 ... -> BITWISE`; and `libraries: oracle and r8k are the same file, byte for byte` (`2740a5126de7b4ba`; the job checks it, and both `built` lines echo their flags). So in the compiled ICON code no other default-real literal loses anything in single precision; the one that remains, `1.463e5` (T2), is exact |
+| one changed bit in one cell; oracle against r8; a truncated coverage listing | `control: the comparison sees one changed bit in one cell`, `the bitwise comparison rejects oracle vs r8`, `a truncated gcov file is rejected` |
+| a failed gate stops the job | seen for real in job 11942063: `GATE FAILED: coverage`, last line `ORACLE_JOB_FAILED` |
+| error codes | every call's code is compared with the one read off the Fortran (`fixtures.expected_error`); a difference stops the run |
 | each real input times 1 + 1e-6, gas arrays swapped, date, orbit, column kind, level and column ranges, solar activity | `sensitivity: 37 of 37 changes are visible in the result -> ALL SEEN`. Swapping molar mass and specific heat is not in the list: they enter as a product |
-| optional arguments | `srbc_options: 21 option calls equal the masked full result, zero elsewhere`, the same for `euv_options` (21) and `no_options` (9) |
+| optional arguments | `srbc_options: 22 option calls equal the masked full result, zero elsewhere`, the same for `euv_options` (22) and `no_options` (10) |
+| tables and flux redone in Python | `facts: band tables from the single-precision literals 6/6 bitwise, euv_flux in Python 39/39 bitwise` |
 | repeated call | `srbc_layer_column: first call vs repeated as the last call: BITWISE` |
 | committed bank | `compare fix_oracle vs fixtures: 43/43 ... -> BITWISE`; `banked manifest: fixture, harness and oracle library hashes agree with this run`; `banked text: 0 of 3 banked listings differ` |
 
-The bank was made by job 11942075 (`FIRST_BANK=1`, commit cb92585f95, node g064). An edit of a harness file needs a new bank, because the manifest holds their
-hashes. The oracle library had the same hash in jobs 11942063, 11942075 and 11942087 (nodes g064, g064, g009).
+The bank was made by job 11942161 (`FIRST_BANK=1`, commit 1443d567d2, node g085). An edit of a harness file needs a new bank, because the manifest holds their
+hashes. The oracle library had the same hash in jobs 11942063, 11942075, 11942087, 11942161 and 11942204 (nodes g064, g064, g009, g085, g009).
 
 ## Findings about ICON (facts, no change made)
 
@@ -201,6 +204,21 @@ Open question A10, "what would let a wrong port pass": GLM asked for outputs fil
 repeated calls, hashes and planted failures for swapped gas columns, distance scaling, band order and ignored list lengths. The first two are done,
 the swaps are in the `sensitivity` control; the rest are mutants of the port and belong to stage B.
 
+## Review record
+
+Round A1 on 638b4f95a4 (codex job 11942101: FIX; GLM: SHIP with three text corrections).
+
+| finding | by | settled |
+|---|---|---|
+| F5 and the switch table said that no column with mu0 <= 0 is computed and that the mu0 floor acts only for listed columns; wrong, see T12 | codex, GLM | text corrected |
+| both end columns of the restricted column range were dark, and mu0 between 0 and 1e-10 was only reached through a list | codex, GLM | cases `columns_2_7`, `norm_own_search`, `own_search` added, new bank |
+| the coverage gate accepted a truncated listing | codex | the listing must reach the last line of the ICON file, an unexecuted line fails, planted failure = a cut listing |
+| the option walk skipped a missing label silently; error codes were only printed; a NaN counted as "changed"; not-finite values were allowed in `srbc_edges` | codex, GLM | all four are gates now |
+| a failed compilation inside the library group could pass | codex | the group runs with `set -e` active |
+| identity of the oracle and r8k libraries was not checked by the job; the numbers of F1, F2 and the Python checks had no script | codex | `cmp` in the job; `run_oracle.py facts` |
+| "those 222 literals are all there are" overclaims (`1.463e5`) | GLM | reworded |
+| `--sp` checks which arrays differ, not by how much | codex | not changed: the same 11 arrays are compared bitwise in the r8k control |
+
 ## HANDOFF
 
-Stage A in progress: bank committed, check job and review pending.
+Stage A: harness, bank and controls done (job 11942204); second look of the reviewers at the changes pending.
