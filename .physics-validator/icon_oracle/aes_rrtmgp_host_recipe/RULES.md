@@ -421,6 +421,22 @@ tests; later commits change this file and the wording of one docstring:
   `All checks passed!`. The import contracts (`lint-imports`) are not installed on the cluster: checked by GitHub only.
 - The head of stage C (b9e715c759) was verified again before the review: jobs 11932937 to 11932945, same results.
 
+The last commit that changes a file other than this one is 3eb1ecf139 (texts, one assertion, one mutant). The second audit had run the whole set on
+cf41cb2a93, the head before it (`auditE2/`); no executed statement of the module differs between the two. On 3eb1ecf139:
+
+- `cmp_11938959`: `RESULT hard port vs oracle: 1378/1379 arrays BITWISE, 1 bitwise except subnormal cells, 0 DIFFER`.
+- `shipped_11938963`: XLA's own functions and default flags, hard limit: `1063/1379 arrays BITWISE, 1 bitwise except subnormal cells, 315 DIFFER`, line by line the
+  differences of `shipped_11937720` and `auditE2/shippednolibm_11938379` (three nodes). Largest relative difference per routine, the source of the numbers in the JSON
+  rows: `modify_hydrometeor_conc_by_inhomogeneity` 1.451e-13 (`lts`), `reduce_icon` 3.609e-14, `tanh_profile` 1.599e-14, `gas_profiles` 8.807e-15,
+  `calculate_temperature_pressure` 3.817e-16, solar source and band albedo 3.324e-16, `prepare_cloud_particle_size_for_optics` 2.684e-16; none for the clamps,
+  the cloud mask and paths and the index helpers. With the default flags and glibc's functions also 315 arrays differ (`auditE2/shipped_11938354`), so most of it comes
+  from the flags, not from the functions.
+- `test_11938960`: `7 passed`; `smooth_11938961`: `97 passed`; both files with numpy's AVX-512 loops off, `nocpu_11938965`: `INDICATOR ... = 0.350248`, `104 passed`.
+- `smoothmut_11938964`: `SMOOTH MUTANT nan_zenith_in_the_flux: fails test_nan_state_surfaces_at_the_default`, `RESULT smooth mutants: 1/1 caught; missed: none`; the
+  other 34 on cf41cb2a93, `auditE2/smoothmut_11938422` to `11938426`: 7/7 four times and 6/6.
+- `rulesA_11938962`: `15371 passed, 4 skipped`; `lint_11938969`: `All checks passed!`. On cf41cb2a93: `auditE2/cmpeager_11938346` (as `cmp`), `mutants_11938347` (25/25),
+  `gaps_11938348` (`GAPS_IDENTICAL`), `rulesB_11938352` (`1 failed, 148 passed`) and `rulesC_11938353` (`3 failed, 57 passed`), the four failures named above.
+
 ## Review record
 
 Round 1 on commit 96e3443aa3 (codex job 11922728, `review1_codex_answer.txt`: FIX; GLM,
@@ -781,14 +797,14 @@ disassembly; any use with the repo's own RTE+RRTMGP kernel.
   logs, vote and review files, `jobids.txt`, `submit.sh` (moves the job tree to the pushed head and submits `<tag>
   "<command>"` pairs), `verify.sh` (the full verification set), `st.sh` (its decisive log lines) and `submit_oracle.sh` in
   `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/aes_rrtmgp_host_recipe/`.
-- Stages A to D are done, the findings of the audit E are settled (stage R). Verdicts of the last review round and the head they are
+- Stages A to D are done, the findings of both audits E are settled (stage R). Verdicts of the last review round and the head they are
   for: `verdicts.txt` in that directory.
   Files: the module `radiation/icon_aes_rad_host.py`; two constants in `legoesm/constants.py`; one line in
   `param_collector.SPEC_MODULES`; `port/compare_port.py`, `port/smooth_gaps.py`, `port/smooth_mutants.py`,
   `port/minmax_sites.txt`; the two tests `tests/atmosphere/test_icon_aes_rad_host{,_smooth}.py` with
   `icon_aes_rad_host_smooth_gaps.json`; `docs/icon_port/schemes/aes_rrtmgp_host_recipe.json` (16 ported rows, 5 not
   applicable). Nothing calls the module.
-- Next: a second audit if the coordinator wants one; the coordinator merges.
+- Next: the coordinator decides about a check of the last difference, cf41cb2a93 to the head, and merges.
 - To re-measure the gaps after a change of a smooth form: `smooth_gaps.py banked OUT.json` under the XLA flags of
   `tests/atmosphere/conftest.py`, copy OUT.json over the stored table, give the reason in the commit. The mutants of the
   smooth default need a throwaway tree (`MUTANT=1`): `mutjobs.sh 5` runs them in five jobs on copies in node-local scratch.
