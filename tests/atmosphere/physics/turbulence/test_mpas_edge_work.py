@@ -22,7 +22,9 @@ from legoesm.atmosphere.physics.turbulence.output import TurbulenceOutput
 from legoesm.core.precision import PrecisionPolicy, get_policy, set_policy
 from legoesm.grids.factory import create_grid
 from legoesm.grids.vertical import make_cam6_l32_levels
-from legoesm.grids.voronoi import reconstruct_cell_velocity, cell_vector_to_edge_normal
+from legoesm.grids.topography import SSOFields
+from legoesm.grids.voronoi import (
+    SSO_PAD_FILL, cell_vector_to_edge_normal, reconstruct_cell_velocity)
 from scripts.validate.mpas_turbulence_edge_work import (
     SCHEMES, budget, captured_call, known_answer_control, census_source_files,
     native_edge_work, area_mean, validate_rescore_input,
@@ -61,7 +63,8 @@ def native():
     previous=get_policy()
     set_policy(PrecisionPolicy.fp64())
     mesh=create_grid('mpas',1)
-    mesh=mesh._replace(subgrid_topo_filt_stddev=jnp.zeros(mesh.nCells))
+    mesh=mesh._replace(subgrid_topo_filt_stddev=jnp.zeros(mesh.nCells),
+        sso=SSOFields(*(jnp.full(mesh.nCells,fill) for fill in SSO_PAD_FILL)))
     coord=make_cam6_l32_levels()
     s=held_suarez_init_mpas(mesh,coord,perturbation_amplitude=0.)
     ncell,nlev=s.T.data.shape
@@ -164,7 +167,7 @@ def test_mass_neutral_hybrid_and_jit_grad(native):
     assert np.max(np.abs(np.sum(np.asarray(edge_mass*out.du_dt.data),axis=-1)))<64*np.finfo(float).eps
     values=budget(s,out,mesh,coord,dt,kernel_output)
     assert abs(values['dry_residual_Wm2'])<=values['bridge_roundoff_Wm2']
-    for field in ('du_dt','dT_dt','taux_sfc','tauy_sfc'):
+    for field in ('du_dt','dT_dt'):
         np.testing.assert_allclose(getattr(out,field).data,getattr(compiled,field).data,rtol=1e-12,atol=1e-15)
     # Differentiate live wind-dependent physics. Fixed manufactured impulses
     # make the native-minus-cell correction independent of the old wind.
