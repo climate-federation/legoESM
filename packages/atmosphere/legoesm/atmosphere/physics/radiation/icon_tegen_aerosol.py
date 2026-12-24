@@ -14,13 +14,38 @@ over.  Organics, black carbon and sulphate are enhanced under stable stratificat
 them, scaled by humidity (0.5 in dry, 5.3 in saturated air).  Band factors turn each 550-nm optical depth into
 absorption, scattering and asymmetry per band.
 
-Bitwise translation (``.physics-validator/icon_oracle/nwp_tegen_aerosol_optics/RULES.md``): Fortran evaluation order is
-kept; every MIN / MAX has the operand order gfortran 10.2 -O0 chose at its call site (it decides what a NaN does);
-EXP / LOG / SIN go through the ``_exp``, ``_log``, ``_sin`` hooks that the oracle compare swaps for glibc's.  In float64
-the port is bitwise equal to the compiled routines on every banked case under the fixed XLA flags (the band product to
-ICON's matmul as gfortran inlines it; the library matmul of an unoptimised build differs by up to 2 units in the last
-place).  With XLA's own functions and default flags the layer optical depths differ by at most 8.5e-15.  Other
-precisions follow the inputs and are not compared.
+HARD LIMIT.  ``IconTegenAerosolConfig(**ICON_TEGEN_AEROSOL_HARD_LIMIT)`` (all widths 0) is a bitwise translation
+(``.physics-validator/icon_oracle/nwp_tegen_aerosol_optics/RULES.md``): Fortran evaluation order is kept; every MIN /
+MAX has the operand order gfortran 10.2 -O0 chose at its call site (it decides what a NaN does); EXP / LOG / SIN go
+through the ``_exp``, ``_log``, ``_sin`` hooks that the oracle compare swaps for glibc's.  In float64 it is bitwise
+equal to the compiled routines on every banked case under the fixed XLA flags (the band product to ICON's matmul as
+gfortran inlines it; the library matmul of an unoptimised build differs by up to 2 units in the last place).  With
+XLA's own functions and default flags the layer optical depths differ by at most 8.5e-15.  Other precisions follow the
+inputs and are not compared.
+
+KNOWN DIFFERENCES of the default (CLAUDE.md RULE 5).  Every MIN and MAX on model state is C1 in a band of 1 % around
+its switch point and ICON's outside it.  The largest change of a layer in the banked columns, relative to the largest
+layer value of the column (per column in tests/atmosphere/icon_tegen_aerosol_smooth_gaps.json), and the width that
+recovers ICON:
+
+* reference pressure ``MAX(0.95 p_sfc, p_ref)``: up to 0.25 % higher, which the exponent 8.4 turns into 2.1 % less
+  optical depth above every level (dust 0.7 %) (``limiter_rel_width``);
+* relative humidity ``MIN(1, rh)``: up to 0.25 % lower; organics, black carbon and sulphate 3.0 % lower in the bank,
+  4.8 % in exactly saturated air, because the growth factor is steep there; only with ``i2daero_anthro = 1``
+  (``limiter_rel_width``);
+* stability cap ``MIN(1.5, .)`` 0.18 %, growth-factor floor ``MIN(2, .)`` 0.11 %, organics background ``MAX`` 0.044 %,
+  upper end of the tropopause transition 0.031 % (``limiter_rel_width``);
+* stability floor ``MAX(0, .)`` 0.047 %, lower end of the tropopause transition 0.037 % (``positive_part_rel_width``);
+* CAMS interpolation: the corner at each CAMS level is a parabola over 0.5 % of the thinner adjacent layer on either
+  side, 0.12 % (``level_rel_width``).
+
+No bound of ICON is crossed: the reference pressure stays at or above 0.95 of the surface pressure, the organics at or
+above the background, humidity, stability and growth factors and the stratosphere factor within their limits, CAMS
+values within the range of the file's column.  A NaN input gives NaN; ICON hides some (a NaN humidity counts as
+saturated air, a NaN pressure gives a CAMS value of 0), and so does the hard limit.  Selections by latitude,
+longitude, ``k850`` and options do not depend on model state and are ICON's exactly.  At ``k850 = nlev - 1`` ICON
+divides 0 by 0 and its MAX returns 0, neutral air: both forms return that, without the division, so that the
+derivative is finite.
 
 Conventions: arrays ``(ncol, nlev)``, level 0 = model top, interfaces ``(ncol, nlev + 1)``; species last, in ICON's
 order sea salt, organics, black carbon, sulphate, dust; ``k850`` is ICON's 1-based level index.  The five optical depths
@@ -385,7 +410,7 @@ def nwp_aerosol_tegen(temp, pres, pres_ifc, qv, aer_mo1, aer_mo2, pref_aerdis, l
     ``temp`` [K], ``pres``, ``dpres_mc`` [Pa], ``qv`` [kg/kg] ``(ncol, nlev)``; ``pres_ifc`` [Pa] ``(ncol, nlev + 1)``;
     ``aer_mo1``, ``aer_mo2`` ``(ncol, 5)``: column optical depths of the two months around the date, ``time_weight`` the
     weight of the second; ``pref_aerdis`` [Pa]: reference pressure of the profile; ``latitude`` [rad]; ``k850``: ICON's
-    1-based index of the 850-hPa level, 2..nlev.
+    1-based index of the 850-hPa level, 2..nlev (nlev-1: neutral stratification, as ICON's 0/0 gives).
 
     ``aerosol``, ``aercl`` ``(ncol, 5)`` are ICON's INOUT arrays, needed only if an ``i2daero_*`` is 1.  The
     time-interpolated climatology of a species goes into ``aercl`` if its switch is 1 (``aerosol`` then keeps the
