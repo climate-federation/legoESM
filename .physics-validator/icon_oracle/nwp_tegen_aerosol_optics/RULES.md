@@ -203,34 +203,50 @@ added after the first build (H1). "changed" = Claude's first pick was A and move
 | Q2 `get_nbands_*`: not applicable, run in the oracle | A | pending | A | A |
 | Q3 matmul: bank library and inline result, inline is the port's target | C | pending | C | C |
 | Q4 builds oracle, r8, cov, chk, inl | A | pending | A | A |
-| Q5 2-D switches: 0/1 only (A) or also anthro = 2 (B) | A | pending | B | pending |
+| Q5 2-D switches: 0/1 only (A) or also anthro = 2 (B) | A | pending | B | open: GLM decides |
 | Q6 fixtures of `nwp_aerosol_tegen`, with transition ends, polynomial cap, background, fractional weights | B (changed) | pending | B | B |
 | Q7 fixtures of `vinterp_cams` | A | pending | A | A |
 | Q8 NaN and 0/0 columns as separate probes, hard limit only | A | pending | A | A |
 | Q9 NaN prefill, tight and padded layouts, prognostic inputs kept, `tune_dust` without istart | A | pending | A with those two clarifications (its "B") | A |
 | Q10 numpy mirror as arm census and gate | A | pending | A | A |
 | Q11 tables from the compiled routine and compared with the Fortran literals | B (changed) | pending | B | B |
-| Q12 saturation set 1 everywhere, one case with set 2 | A | pending | pending | pending |
+| Q12 saturation set 1 everywhere, one case with set 2 | A | pending | A (in the review, job 11932518) | A |
 
 
 ## Evidence
 
 | claim | job, commit | decisive line |
 |---|---|---|
-| fixtures written | 11932311, `f67f63b1dc` | `RESULT fixtures 27 cases written to .../fix_oracle` |
-| the harness and the bank as committed reproduce | 11932420, `5dbdfd1bcf` | `RESULT compare .../banked vs .../replay_banked: BITWISE (446 arrays)`; `ORACLE_JOB_DONE` |
-| `-fdefault-real-8`, coverage, bounds-check builds | 11932420 | three times `RESULT compare .../fix_oracle vs .../fix_r8` (`fix_cov`, `fix_chk`)`: BITWISE (446 arrays)` |
-| inlined-matmul build | 11932420 | `BITWISE (446 arrays; allowed to differ and differing: ['out_absorption', 'out_asymmetry', 'out_scattering'])` |
-| tables are the Fortran literals | 11932420 | `RESULT tables compiled vs Fortran literals: BITWISE (510 values)` |
-| both sides of every limit reached | 11932420 | `RESULT arm census: both sides of all 16 sites reached` |
-| ICON's three aborts die with ICON's message, valid twins return | 11932420 | `RESULT [oracle] abort vinterp_61 ...: rc=1 -> DIED WITH ICON'S MESSAGE` and the four others |
+| fixtures written | 11932311, `f67f63b1dc`; `aod550`, `bands_single`, `vinterp_nan_probe` again by 11932640, `1c70056dcd` | `RESULT fixtures 27 cases written to .../fix_oracle` |
+| the harness and the bank as committed reproduce | 11932765, `6beae44a73` | `RESULT compare .../banked vs .../replay_banked: BITWISE (447 arrays)`; `ORACLE_JOB_DONE` |
+| `-fdefault-real-8`, coverage, bounds-check builds | 11932765 | three times `RESULT compare .../fix_oracle vs .../fix_r8` (`fix_cov`, `fix_chk`)`: BITWISE (447 arrays)` |
+| inlined-matmul build | 11932765 | `BITWISE (447 arrays; allowed to differ and differing: ['out_absorption', 'out_asymmetry', 'out_scattering'])` |
+| tables are the Fortran literals | 11932765 | `RESULT tables compiled vs Fortran literals: BITWISE (510 values)` |
+| both sides of every limit reached | 11932765 | `RESULT arm census: both sides of all 16 sites reached` |
+| ICON's three aborts die with ICON's message, valid twins return | 11932765 | `RESULT [oracle] abort vinterp_61 ...: rc=1 -> DIED WITH ICON'S MESSAGE` and the four others |
 
-Logs: `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/nwp_tegen_aerosol_optics/oracle_<job>.log`. The two jobs ran on
-different nodes (g205, g064; both Xeon Gold 6226R, see `manifest.txt`). Banked data: 27 files, 799,639 bytes.
+Logs: `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/nwp_tegen_aerosol_optics/oracle_<job>.log`. Banked bytes were
+written on g205 and reproduced on g064 (job 11932420) and g020 (Xeon Gold 6226R, `manifest.txt`). Banked data: 27 files,
+799,855 bytes.
 
 ## Review record
 
-Pending: codex and GLM check of the harness.
+Round 1, commit `e189cdf41f`. codex (job 11932518, `reviewA1_codex_answer.txt`): **FIX**, eight findings, all right, all
+about gates or wording; no banked number was wrong. It confirmed the argument forwarding, the species and
+`zaeq` order, the matrix orientation, the MIN/MAX operand order, the NaN counts and the row decisions.
+
+| finding | change |
+|---|---|
+| 1 an infinite `aercl` value would pass | infinite or NaN errors now stop the job |
+| 2 the inlined-matmul exemption covered every case | only arrays that have an `*_inline` twin may differ |
+| 3 recorded ecRad arguments unchecked; no case with different longwave and shortwave g-point flags | counts, calls, `use_bands` and the four wavenumber arrays are compared with what the case implies; `bands_single` mixes the flags |
+| 4 NaN probes only printed | NaN counts are compared with the prediction; `out_unwritten` marks slots ICON leaves alone |
+| 5 the census counts humidity only with the anthropogenic switch on | intended; now said |
+| 6 the CAMS mirror used `np.interp` | it uses ICON's interval rule and operand order and now equals ICON exactly |
+| 7 the order-sensitive column of `aod550` was not | small terms raised to 4e-13, asserted in `fixtures.py` |
+| 8 UNCOVERED left out two kinds of compiler-made branches | named |
+
+GLM: not reached yet (429 on every full request).
 
 ## OPEN FOR COORDINATOR
 
@@ -244,7 +260,7 @@ Pending: codex and GLM check of the harness.
 ## HANDOFF
 
 Branch `feat/icon2-nwp_tegen_aerosol_optics`, stage A. The last commit that changed the harness or a banked
-`.npz` is `5dbdfd1bcf`, verified by job 11932420 (`ORACLE_JOB_DONE`).
+`.npz` is `6beae44a73`, verified by job 11932765 (`ORACLE_JOB_DONE`).
 
 To rerun: push, check out the commit in the job tree, then
 `sbatch -o <log> --export=ALL,WT=<job tree>,EXPECT_SHA=<full sha> scripts/cluster/icon_physics/build_run_tegen_oracle.sbatch`
