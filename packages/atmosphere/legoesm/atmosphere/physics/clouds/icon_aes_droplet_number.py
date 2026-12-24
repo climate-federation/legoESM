@@ -27,7 +27,7 @@ KNOWN DIFFERENCES of the default from ICON (relative, per cell; job 11932081, ta
 ``tests/atmosphere/icon_aes_droplet_number_smooth_gaps.json``):
 
 * ``comparison_rel_width``: up to 0.94 % more droplets over land and 0.79 % over sea with
-  ICON's numbers, at 793 hPa (1 Pa sweep); zero outside 784.2-800 hPa.  Largest on the
+  ICON's numbers, at 793 hPa (1 Pa sweep); zero outside 78415.8-80000 Pa.  Largest on the
   fixtures 1.1 % (``dn_edges``).
 * ``limiter_rel_width``: no bit changes with ICON's numbers, because the capped term is
   1e-27 of ``cn2``.  Where ``cn1 = 0`` that term is the whole output (1e-19 m-3) and it is up

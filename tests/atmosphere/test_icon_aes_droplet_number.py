@@ -16,12 +16,10 @@ import numpy as np
 import pytest
 
 import jax
+import jax.numpy as jnp
+from jax.test_util import check_grads
 
-jax.config.update("jax_enable_x64", True)
-import jax.numpy as jnp  # noqa: E402
-from jax.test_util import check_grads  # noqa: E402
-
-from legoesm.atmosphere.physics.clouds import icon_aes_droplet_number as adn  # noqa: E402
+from legoesm.atmosphere.physics.clouds import icon_aes_droplet_number as adn
 
 PV = Path(__file__).resolve().parents[2] / ".physics-validator" / "icon_oracle" / "aes_phy_diag_helpers"
 XLA = "--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp"
@@ -31,6 +29,12 @@ DEFAULT = adn.IconAesDropletNumberConfig()
 HARD = DEFAULT._replace(**adn.ICON_AES_DROPLET_NUMBER_HARD_LIMIT)
 # cn1lnd = 0: the capped exponential is then the whole land output (fixture dn_edges)
 EDGES = DEFAULT._replace(cn1lnd=0.0, cn2lnd=220.25, cn1sea=15.02, cn2sea=60.07)
+
+
+@pytest.fixture(autouse=True)
+def _x64():
+    """Per test, not at import: tests/conftest.py restores the flag after each test."""
+    jax.config.update("jax_enable_x64", True)
 
 
 def _column(p, land, cfg):
@@ -76,6 +80,9 @@ def test_defaults_are_icon_s_and_unknown_width_raises():
     assert DEFAULT[:4] == tuple(z["set_default_cn"])          # returned by ICON's init_aes_cop_config
     assert (DEFAULT.limiter_rel_width, DEFAULT.comparison_rel_width) == (0.01, 0.01)
     assert adn.ICON_AES_DROPLET_NUMBER_HARD_LIMIT == dict.fromkeys(FIELDS, 0.0)
+    p = jnp.array([79324.0])                    # a call without a config is the smooth default
+    no_config = adn.icon_aes_droplet_number(p[None, :], jnp.ones(1), jnp.zeros(1))[0]
+    assert no_config == _column(p, True, DEFAULT) != _column(p, True, HARD)
     for k in FIELDS:
         with pytest.raises(ValueError, match=k):
             _column(jnp.array([5e4]), True, DEFAULT._replace(**{k: -0.01}))
@@ -140,10 +147,11 @@ def test_gradient_through_each_switch(p_band, cfg, scale, land):
     assert abs(float(g[0] - g_hard[0])) > 1e-2 * abs(float(g[0]))
 
 
-def test_gradient_is_finite_at_every_pressure():
+@pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
+def test_gradient_is_finite_at_every_pressure(dtype):
     """Including p = 0, both switch points and their neighbours."""
     edge = [np.nextafter(x, y) for x in (1e4, 8e4) for y in (0.0, x, 1e6)]
-    p = jnp.array([0.0, 1e-300, 1e-3, *edge, 78000.0, 101325.0])
+    p = jnp.array([0.0, 1e-300, 1e-3, *edge, 9990.0, 79000.0, 101325.0], dtype)
     for cfg in (DEFAULT, EDGES):
         for land in (True, False):
             g = jax.grad(lambda p: _column(p, land, cfg).sum())(p)
