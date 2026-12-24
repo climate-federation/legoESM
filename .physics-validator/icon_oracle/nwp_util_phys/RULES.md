@@ -553,7 +553,8 @@ one correction of this file (done).
    returns 0 for a NaN difference, as the port does; `MIN(0, zrhox)` is `minsd 0, zrhox` (152d), the last vapour MAX has
    the quotient first (1959), ART the sum (2fae). -0.0 rows are in the fixtures (rule U5).
 2. "RISK: `exp(log(x) / 4)` may differ from ICON's power." Did NOT hold: ICON writes `EXP(LOG(x) * 0.25)`
-   for rain and `EXP(LOG(x) * (1/(1+bms)))` for snow (mo_2mom_mcrph_util.f90:2235, :2253), and `set_qn.npz` is bitwise at 4096 points.
+   for rain and `EXP(LOG(x) * (1/(1+bms)))` for snow (mo_2mom_mcrph_util.f90:2235, :2253), and
+   `set_qn.npz` is bitwise at 4096 points.
 3. `zxiconv` missing for `inwp_gscp` 3 gave a TypeError, and `inwp_gscp` 8 without bins skipped ICON's bin clip
    silently. HELD: both raise ValueError now, tested; 8 needs all 132 positions (codex, round 4).
 4. The band of the ART clip uses the sum of the magnitudes of its two terms, `_split` the Euclidean norm; "harmless
@@ -568,7 +569,8 @@ It found the hard form, the residual, the slopes of the clip and the inversion w
    shared step (`core.smooth.step_rel`) divides only inside a non-empty band and returns 0 for `x <= 0`; the request had
    described it without that guard. New test with an exactly neutral column (`test_neutral_column_has_no_inversion`).
 2. "BUG: `tune_gust_factor` = -300 makes the band of the `mtn_lim` clip negative and `mtn_lim` 0 instead of 1." Did NOT
-   hold: a negative band gives the hard form (@NEG@).
+   hold: a negative band gives the hard form (measured with factors -300 and -30: gust -415.779 and -33.941 m/s at the
+   default and at the hard limit, job 11936159).
 3. "RISK: the band of `set_qnr/set_qns` is 1e-9 kg/m3, far above ICON's threshold 1e-20." True, chosen in vote B3 as in
    the repository's two-moment port, and recorded: switch table and gap table (up to 9e2 per kg).
 4. "RISK: that 99 bins hold the same water is not provable from the file." Evidence added above (ICON recomputes qc and
@@ -711,9 +713,9 @@ commit they were given on, are in `icon_port_jobs/scope2/nwp_util_phys/verdicts.
   `--sites`. New gap table after any change of a smooth form: `smooth_gaps.py <banked> <out.json>`.
 - Proof (`verify.sh` in the log directory submits the whole set, `verdicts.txt` lists the jobs of the final commit):
   - port against ICON: 205 of 205 arrays bitwise, eager and jit; 7 of 7 mutants of the comparison;
-  - both test files pass; tree mutants, one edited site each, all caught by the test named for them: 17 of the booked clip, the last clip and the
-    residual (11933906, script `mutants4.py`); stage C: 14
-    other sites (11932633) and the two gradient paths of `swdir_s` / `rel_hum` (11932863);
+  - both test files pass; tree mutants, one edited site each, all caught by the test named for them: 19 of the booked
+    clip, the last clip and the residual (11933986, script `mutants4.py`); stage C: 14 other sites (11932633) and the
+    two gradient paths of `swdir_s` / `rel_hum` (11932863);
   - contracts, param specs, inline coefficients, private imports, dispatch, strict validation 865 passed; constants 7315
     passed; saturation and formula re-implementation 7339 passed, 1 failed; reachability, collector, undefined names 42
     passed, 3 failed, 1 skipped (import boundaries: import-linter is not installed here).
