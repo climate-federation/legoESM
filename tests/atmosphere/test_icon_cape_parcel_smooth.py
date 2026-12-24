@@ -61,6 +61,8 @@ SWITCHES = {
     "wet bulb just warm": ("temperature_width_K", "snowlmt", "snowlmt"),
     "dew-point spread 600 hPa": ("temperature_width_K", "si", "swiss00"),
     "dew-point spread 650 hPa": ("temperature_width_K", "si", "swiss12"),
+    "humidity 600 hPa": ("presence_width", "si", "swiss00"),
+    "humidity 650 hPa": ("presence_width", "si", "swiss12"),
     "humidity floor": ("limiter_rel_width", "snowlmt", "snowlmt"),
 }
 # points of function_bands: output -> width field
@@ -78,6 +80,8 @@ def _routine(case, name, cols=slice(None), **widths):
     for names, fn, args in port.routines(fx, **widths):
         if name in (names, names[0]):
             break
+    else:
+        raise KeyError(name)
     if name == "free":                                   # with the heights of the LCL and the LFC
         config = port.configuration(widths, itype_satpres=int(fx["itype"]))
         names, fn = (*port.ASCENTS["free"], "asc_zlcl", "asc_zlfc"), (
@@ -141,7 +145,8 @@ def test_every_switch_has_a_recorded_gap():
             for name in names.split():
                 assert TABLE["gap"][field]["smooth_bands"][name].get(str(i), 0.0) > 1e-6, (BANDS[i], name)
     for name, field in POINTS.items():
-        assert len(TABLE["gap"][field]["function_bands"][name]) == 4
+        recorded = TABLE["gap"][field]["function_bands"][name]
+        assert len(recorded) == 4 and min(recorded.values()) > 1e-6
 
 
 @pytest.mark.parametrize("switch", sorted(SWITCHES))
@@ -155,10 +160,12 @@ def test_gradient_through_every_switch(switch):
     without = _routine("smooth_bands", routine, cols, **{**sg.DEFAULT, field: 0.0})[0]
     for name in names:
         grad, grad_hard = (_by_column(g, u0, [name]) for g in (f, without))
-        assert np.isfinite(grad).all()
-        moved = np.linalg.norm(grad - grad_hard, axis=1) / np.linalg.norm(grad, axis=1)
+        size = np.linalg.norm(grad, axis=1)
+        assert np.isfinite(size).all() and (size > 0.0).all()
         # the band itself carries derivative.  Without the temperature width the snowfall limit has none: 0 / 0 on the top level
-        assert ((moved > 1e-6) | (np.isnan(moved) & (switch.startswith("wet bulb")))).all(), (name, moved)
+        none = np.isnan(grad_hard).any(axis=1)
+        assert not none.any() or switch.startswith("wet bulb")
+        assert (none | (np.linalg.norm(grad - grad_hard, axis=1) > 1e-6 * size)).all(), name
 
 
 @pytest.mark.parametrize("name", sorted(POINTS))
@@ -268,39 +275,90 @@ def test_partial_restart_above_an_inversion(widths, part):
 
 
 @pytest.mark.parametrize("widths", [sg.DEFAULT, {}], ids=["default", "hard"])
-@pytest.mark.parametrize("second", [298.0, 303.0], ids=["buoyant above", "inversion above"])
-def test_partly_chosen_start_level_gives_the_mean_of_two_ascents(widths, second):
-    """A dry parcel with theta = 300 K starts with the weight 0.4 on the second lowest level and 0.6 on the lowest: CAPE, CIN and
-    LFC height are the means of the two ascents, with an LFC on the lowest level that the inversion above it cancels or not."""
+@pytest.mark.parametrize("lowest, second, share", [
+    (299.0, 298.0, (0.0, 0.4, 0.6)), (299.0, 303.0, (0.0, 0.4, 0.6)), (290.0, 301.4, (0.0, 0.4, 0.6)), (299.0, 298.0, (0.4, 0.3, 0.3)),
+], ids=["buoyant above", "inversion above", "inversion above, too weak", "three levels"])
+def test_partly_chosen_start_level_gives_the_mean_of_the_ascents(widths, lowest, second, share):
+    """A dry parcel with theta = 300 K starts with these weights on the three lowest levels: CAPE, CIN and LFC height are the means of
+    the single ascents.  The one from the lowest level finds an LFC there, and the inversion above it cancels that LFC or is too weak:
+    twice its CIN is 0.8 of the CAPE below, but more than 0.6 of it, the share of the parcel that has this CAPE."""
     hhl = np.array([12000.0, 8000.0, 4000.0, 2000.0, 1000.0, 500.0, 0.0])
     prs = np.array([2.5e4, 4.0e4, 7.0e4, 8.5e4, 9.2e4, 9.8e4])
     exner = (prs / 1.0e5) ** cp._KAPPA
-    te = np.array([296.0, 296.0, 296.0, second, second, 299.0]) * exner
+    te = np.array([296.0, 296.0, 296.0, second, second, lowest]) * exner
     config = cp.IconCapeParcelConfig(**{**HARD, **widths})
 
     def ascent(kstart, p):
         return cp.icon_parcel_ascent(*map(jnp.asarray, (te, np.zeros(6), prs, hhl)), kstart, 0.0,
                                      300.0 * (p / 1.0e5) ** cp._KAPPA, 0, config)
 
-    weights = jnp.array([0.0, 0.0, 0.0, 0.0, 0.4, 0.6])
-    both, high, low = ascent(weights, weights @ prs), ascent(4, prs[4]), ascent(5, prs[5])
-    assert low.cape > 1.0 and (low.cin > high.cin if second > 300.0 else low.cape > high.cape)
+    weights = np.array([0.0, 0.0, 0.0, *share])
+    both, single = ascent(jnp.asarray(weights), weights @ prs), {k: ascent(k, prs[k]) for k in np.flatnonzero(weights)}
+    assert single[5].cape > 1.0 and (single[5].cape, single[5].cin) != (single[4].cape, single[4].cin)
     for name in ("cape", "cin", "z_lfc"):
-        mean = 0.4 * getattr(high, name) + 0.6 * getattr(low, name)
+        mean = sum(weights[k] * getattr(a, name) for k, a in single.items())
         np.testing.assert_allclose(getattr(both, name), mean, rtol=1e-9, atol=1e-9, err_msg=name)
 
 
-def test_missing_values_are_never_blended():
-    """Every output of the smooth form is ICON's missing number or a plausible value; nothing in between."""
-    for case, fx in CASES.items():
-        if "te" not in fx:
-            continue
-        out = sg.outputs(fx, sg.DEFAULT)
-        for k in ("cin_ml", "lcl_ml", "lfc_ml", "cin_mu", "cin_mu_cosmo", "si", "sli", "swiss00", "asc_cin", "asc_si",
-                  "asc_zlcl", "asc_zlfc", "cloudtop", "snowlmt"):
-            x = out[k][np.isfinite(out[k])]
-            flag = cp.ICON_MISSING_SNOWLMT if k == "snowlmt" else cp.ICON_MISSING
-            assert ((x == flag) | (x > -400.0)).all(), (case, k, x[(x != flag) & (x <= -400.0)])
+def test_partly_chosen_start_level_in_saturated_air():
+    """On the lowest level only the part that starts there is present: the state is that of the ascent from there alone, moist."""
+    te, qve, prs, hhl = (jnp.asarray(CASES["soundings"][k][0]) for k in ("te", "qve", "prs", "hhl"))
+    config, theta = cp.IconCapeParcelConfig(), 300.0
+    q = 1.05 * cp.icon_fqvs(cp.icon_esat_water(theta), prs[-1])
+
+    def lowest(kstart, p):
+        return jax.tree.map(lambda x: x[-1], cp._ascent(te, qve, prs, hhl, kstart, q, theta * (p / cp._P0) ** cp._KAPPA, 0, config)[1][0])
+
+    weights = jnp.zeros(40).at[-2:].set(jnp.array([0.4, 0.6]))
+    both, alone = lowest(weights, weights @ prs), lowest(39, prs[-1])
+    np.testing.assert_allclose([both.moist, alone.moist], [0.6, 1.0], rtol=1e-12)
+    for name in ("tp", "qvp", "thp"):
+        np.testing.assert_allclose(getattr(both, name), getattr(alone, name), rtol=1e-12, err_msg=name)
+
+
+def test_missing_values_are_flags(monkeypatch):
+    """-999.9 and -999 are never mixed into a number: with other flags in the module the same places are missing and every number is the
+    same.  SWISS12 is left out where the lifted index is missing, ICON adds the flag there."""
+    def outputs():
+        return {case: sg.outputs(fx, sg.DEFAULT) for case, fx in CASES.items() if "te" in fx}
+
+    first, flags = outputs(), {"snowlmt": (cp.ICON_MISSING_SNOWLMT, -7000.0)}
+    monkeypatch.setattr(cp, "ICON_MISSING", -5000.0)
+    monkeypatch.setattr(cp, "ICON_MISSING_SNOWLMT", -7000.0)
+    second = outputs()
+    for case, out in first.items():
+        for k, x in out.items():
+            old, new = flags.get(k, (-999.9, -5000.0))
+            missing = x == old
+            np.testing.assert_array_equal(second[case][k] == new, missing, err_msg=f"{case} {k}")
+            if k == "swiss12":
+                missing |= out["sli"] == old
+            np.testing.assert_allclose(second[case][k][~missing], x[~missing], rtol=1e-12, err_msg=f"{case} {k}")
+    assert all(any((out[k] == flags.get(k, (-999.9,))[0]).any() for out in first.values())
+               for k in ("cin_ml", "lcl_ml", "lfc_ml", "cin_mu", "si", "sli", "swiss00", "swiss12", "cloudtop", "snowlmt"))
+
+
+def test_no_derivative_where_an_output_is_missing():
+    f, u0 = _routine("soundings", "ml", **sg.DEFAULT)
+    out = f(u0)
+    for name in ("cin_ml", "lcl_ml", "lfc_ml"):
+        missing = np.asarray(out[name]) == cp.ICON_MISSING / SCALE
+        assert 0 < missing.sum() < len(missing), name
+        np.testing.assert_array_equal(_by_column(f, u0, [name])[missing], 0.0)
+
+
+def test_level_that_dries_out():
+    """The SWISS indices take their dew point near 600 and 650 hPa from two levels near the middle between them.  Where one of the two
+    loses its humidity, the index follows without a jump, and it is missing only if both have none."""
+    fx, i = CASES["smooth_bands"], BANDS.index("nearest to 600 hPa:0.3")
+    a = [jnp.asarray(fx[k][i]) for k in ("te", "qve", "prs", "hhl", "u", "v")]
+
+    def swiss00(q, levels):
+        return cp.icon_si_sli_swiss(a[0], a[1].at[jnp.array(levels)].set(q), *a[2:], 1)[3]
+
+    np.testing.assert_allclose(swiss00(1e-13, [9]), swiss00(0.0, [9]), rtol=0.0, atol=1e-6)
+    assert abs(swiss00(1e-9, [9]) - swiss00(0.0, [9])) > 1.0
+    assert swiss00(0.0, [8, 9]) == cp.ICON_MISSING
 
 
 def test_level_weights():
@@ -314,9 +372,37 @@ def test_level_weights():
     np.testing.assert_array_equal(cp._first((test > 0.3).astype(float), 4), jax.nn.one_hot(one_hot, 5))
 
 
+LCL_GAP = {"T = T_dew": [0.0, 0.0], "T_dew = 57 K": [0.0, 0.0]}      # [K] at 0.3 and 0.7 of the band
+
+
+@pytest.mark.parametrize("limit", sorted(LCL_GAP))
+def test_limits_of_the_lcl_temperature(limit):
+    """MAX(T/T_dew, 1) and MAX(T_dew, 57 K) reach CAPE only through a tie in theta_e, so gap and derivative are taken where
+    icon_cape_cin_mu uses them, in the temperature at the LCL.  A dew point near 57 K occurs only inside the band of ``presence_width``."""
+    default, p, part = cp.IconCapeParcelConfig(), jnp.full(2, 9.0e4), 0.1 * jnp.array([0.3, 0.7])
+    hard = default._replace(temperature_width_K=0.0)
+    if limit == "T = T_dew":
+        q = jnp.full(2, 8.0e-3)
+        t = cp.icon_dewpoint_water(q, p) + part
+    else:
+        lo, hi, t = jnp.full(2, 1.0e-16), jnp.full(2, 1.0e-9), jnp.full(2, 280.0)
+        for _ in range(80):
+            q = 0.5 * (lo + hi)
+            low = cp.icon_dewpoint_water(q, p) < 57.0 + part
+            lo, hi = jnp.where(low, q, lo), jnp.where(low, hi, q)
+
+    def relative(config):
+        return lambda u: cp._lcl_temperature(t * (1.0 + u[0]), q * (1.0 + u[1]), p * (1.0 + u[2]), config)
+
+    u0 = (jnp.zeros(2),) * 3
+    np.testing.assert_allclose(jnp.abs(relative(default)(u0) - relative(hard)(u0)), LCL_GAP[limit], rtol=1e-6)
+    check_grads(relative(default), (u0,), order=1, modes=("fwd", "rev"), eps=1e-7, atol=1e-6, rtol=1e-6)
+    grad, grad_hard = (np.stack(jax.grad(lambda u, c=c: relative(c)(u).sum())(u0)) for c in (default, hard))
+    assert (np.linalg.norm(grad - grad_hard, axis=0) > 1e-3 * np.linalg.norm(grad, axis=0)).all()
+
+
 def test_limits_of_temperatures():
-    """MAX(T/T_dew, 1) and MAX(T_dew, 57 K) act on an output only where two levels have nearly the same theta_e, so they are
-    checked here: exact outside the first 0.1 K above the limit, C1 inside."""
+    """The form of the two limits: exact outside the first 0.1 K above the limit, C1 inside."""
     x = jnp.array([-1.0, 0.0, 0.05, 0.1, 3.0])
     got = cp._at_least(285.0 + x, 285.0, None, 0.1)
     np.testing.assert_allclose(got - 285.0, [0.0, 0.0, 0.05 * 0.5 * 1.5, 0.1, 3.0], rtol=0.0, atol=1e-12)

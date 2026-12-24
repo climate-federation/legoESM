@@ -396,6 +396,9 @@ def _smooth_bands(icon):
             q = q0.copy()
             q[k] = icon.c["rdv"] * e / (P18[k] - icon.c["o_m_rdv"] * e)
             add(f"dew-point spread {what} hPa:{part}", qve=q)
+            q = q0.copy()
+            q[k] = BAND_Q * part
+            add(f"humidity {what} hPa:{part}", qve=q)
 
         # humidity floor of the wet-bulb formula: the band is centred on 1e-10.  Air that dry has a wet-bulb temperature far
         # below wbl, so the floor reaches the limit only through the level above it

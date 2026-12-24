@@ -203,8 +203,9 @@ class IconCapeParcelConfig(NamedTuple):
     comparison_rel_width: float = 0.01   # saturation, capping inversion, larger CAPE, nearer level, cloud cover: C1 step over width*(|a|+|b|)
     pressure_rel_width: float = 0.01     # 50, 25, 300 hPa above the surface, 850 and 500 hPa: C1 step over width*(that pressure)
     limiter_rel_width: float = 0.01      # e <= p and the humidity floors of the wet-bulb formula: C1 band width*(|a|+|b|)
-    presence_width: float = 1.0e-9       # humidity of the dew point: C1 step over this many kg/kg above 1e-16
-    newton_rel_width: float = 10.0       # stop of the moist-adiabat iteration at 0.03 K: C1 step over width*0.03 K below it
+    presence_width: float = 1.0e-9       # humidity of a dew point: C1 step over this many kg/kg above 1e-16 (SWISS indices: 0)
+    newton_rel_width: float = 10.0       # stop of the moist-adiabat iteration at 0.03 K: C1 step over width*0.03 K below it (10: a
+                                         # weight of at most 0.028 per update, all 21 updates run)
 
 
 CAPE_PARCEL_WIDTH_FIELDS = ("temperature_width_K", "comparison_rel_width", "pressure_rel_width", "limiter_rel_width",
@@ -243,7 +244,7 @@ class ParcelAscent(NamedTuple):
 
 class _Parcel(NamedTuple):
     """What the ascent carries from one level to the next.  The three gates are bool in the hard form, weights 0..1 in the
-    smooth one."""
+    smooth one.  Where the start level is partly chosen, CAPE, CIN and the gates are sums over the parts that have started."""
     tp: jax.Array            # parcel temperature
     qvp: jax.Array           # parcel specific humidity
     thp: jax.Array           # theta_e held constant above the LCL
@@ -251,7 +252,8 @@ class _Parcel(NamedTuple):
     cape: jax.Array
     cape_3km: jax.Array
     cin: jax.Array           # negative
-    cin_help: jax.Array      # the part of cin above the LFC
+    cin_help: jax.Array      # cin since the LFC was found, or since the start without one
+    cin_above: jax.Array     # the part of cin_help above an LFC
     lcl: jax.Array           # level index, -1 = none
     lfc: jax.Array
     z_lcl: jax.Array         # height above ground
@@ -276,6 +278,14 @@ def _plus(gate, new):
         return gate | new
     total = gate + as_weight(new, gate.dtype)
     return jnp.where(total > 1.0, 1.0, total)
+
+
+def _without(here, gate):
+    """The part of ``here`` that is not in ``gate``, of which every part is in ``here``."""
+    if is_bool(gate):
+        return here & ~gate
+    here = as_weight(here, gate.dtype)
+    return jnp.where(here > gate, here - gate, 0.0)
 
 
 def _share(new, total):
@@ -408,6 +418,16 @@ def icon_dewpoint_water(q, p, config: IconCapeParcelConfig = IconCapeParcelConfi
     return if_(present, (z * c4 - c3 * _TMELT) / (z - c3), c4)
 
 
+def _lcl_temperature(t, q, p, config):
+    """Temperature at the lifting condensation level [K], Bolton (1980) Eq. 15 with ICON's two limits (:2921-2925)."""
+    width = config.temperature_width_K
+    t_dew = icon_dewpoint_water(q, p, config)
+    t_dew = _at_least(t_dew, _LCL_T_DEW_MIN, fmax_gf10(_LCL_T_DEW_MIN, t_dew), width)
+    ratio = t / t_dew
+    ratio = _at_least(ratio, 1.0, fmax_gf10(ratio, 1.0), width, unit=t_dew)
+    return _LCL_T_OFFSET + 1.0 / (1.0 / (t_dew - _LCL_T_OFFSET) + _log(ratio) / _LCL_LOG_SCALE)
+
+
 def _virtual_temperature(t, q):
     """ICON's form for this diagnostic: the factor takes the mixing ratio ``q / (1 - q)`` (:3878-3879)."""
     return t * (1.0 + _VTMPC1 * q / (1.0 - q))
@@ -473,16 +493,17 @@ def _ascent(te, qve, prs, hhl, kstart, qvp_start, te_start, kmoist, config, acti
         q_sat = icon_fqvs(icon_esat_water(t_dry, config), p, config)
         saturated = sw.le("comparison_rel_width", qvp_start >= q_sat, q_sat - qvp_start,
                           jnp.abs(q_sat) + jnp.abs(qvp_start))
-        new_lcl = and_(here, not_(c.moist), saturated)
+        new_lcl = and_(saturated, _without(here, c.moist))
         moist = _plus(c.moist, new_lcl)
+        wet = _share(moist, here)                            # among the parts present at this level
         lcl_share = _share(new_lcl, moist)
         thp = if_(lcl_share, icon_fthetae(t_dry, p, qvp_start), c.thp)
 
         # moist ascent, on the LCL level too; first guess: the temperature so far, on the start level the environment's
-        guess = if_(start, t_env, if_(c.moist, c.tp, t_dry))
+        guess = if_(_share(start, here), t_env, if_(_share(c.moist, moist), c.tp, t_dry))
         t_moist, count = _moist_adiabat(guess, thp, p, moist, config)
-        tp = if_(moist, t_moist, t_dry)
-        qvp = if_(moist, icon_fqvs(icon_esat_water(t_moist, config), p, config), qvp_start)
+        tp = if_(wet, t_moist, t_dry)
+        qvp = if_(wet, icon_fqvs(icon_esat_water(t_moist, config), p, config), qvp_start)
 
         tv_env = _virtual_temperature(t_env, q_env)
         buo = _virtual_temperature(tp, qvp) - tv_env
@@ -496,9 +517,9 @@ def _ascent(te, qve, prs, hhl, kstart, qvp_start, te_start, kmoist, config, acti
         # as at every start level (RULES.md, "Round-off")
         if warm_width > 0:
             buo = jnp.where(jnp.isnan(buo), 0.0, buo)        # fails every test in ICON
-        inversion = sw.cgt(_CC_COMP * jnp.abs(c.cin_help) > c.cape, _CC_COMP * jnp.abs(c.cin_help), c.cape)
+        inversion = sw.cgt(_CC_COMP * jnp.abs(c.cin_above) > c.cape, _CC_COMP * jnp.abs(c.cin_above), c.cape)
         buoyant = sw.gt("temperature_width_K", buo > 0.0, buo, 1.0)
-        first = and_(here, buoyant, not_(c.free))
+        first = and_(buoyant, _without(here, c.free))
         # CAPE so far belongs to the part that has an LFC (``c.free``): ``again`` is the share of that part which restarts
         again = and_(buoyant, sw.le("temperature_width_K", c.buo <= 0.0, c.buo, 1.0), inversion,
                      not_(_share(c.second_lfc, c.free)))
@@ -513,13 +534,16 @@ def _ascent(te, qve, prs, hhl, kstart, qvp_start, te_start, kmoist, config, acti
         else:
             gain = work(positive_part_c1(buo, 1.0 / warm_width))
             loss = -work(positive_part_c1(-buo, 1.0 / warm_width))
+        loss_above = if_(c.free, loss, 0.0)
         gain, loss = if_(here, gain, 0.0), if_(is_higher, loss, 0.0)
+        above = if_(again, 0.0, c.cin_above)
         new = _Parcel(
             tp=tp, qvp=qvp, thp=thp, buo=buo,
             cape=if_(again, 0.0, c.cape) + gain,
             cape_3km=if_(again, 0.0, c.cape_3km) + jnp.where((k_3km >= 0) & (k >= k_3km), gain, 0.0),
             cin=c.cin + loss,
-            cin_help=if_(found, 0.0, c.cin_help) + loss,
+            cin_help=if_(buoyant, 0.0, c.cin_help - c.cin_above) + above + loss,
+            cin_above=above + loss_above,
             lcl=jnp.where(nonzero(new_lcl), k, c.lcl), lfc=lfc,
             z_lcl=if_(lcl_share, z, c.z_lcl), z_lfc=if_(found, z, c.z_lfc),
             moist=moist, free=free, second_lfc=_plus(c.second_lfc, restart),
@@ -532,11 +556,11 @@ def _ascent(te, qve, prs, hhl, kstart, qvp_start, te_start, kmoist, config, acti
     zero = jnp.zeros_like(te[..., 0])
     none = jnp.full(zero.shape, -1)
     closed = none >= 0 if is_bool(visited) and not sw.diff else zero
-    start = _Parcel(tp=zero, qvp=zero, thp=zero, buo=zero, cape=zero, cape_3km=zero, cin=zero, cin_help=zero,
+    start = _Parcel(tp=zero, qvp=zero, thp=zero, buo=zero, cape=zero, cape_3km=zero, cin=zero, cin_help=zero, cin_above=zero,
                     lcl=none, lfc=none, z_lcl=zero + ICON_MISSING, z_lfc=zero + ICON_MISSING,
                     moist=closed, free=closed, second_lfc=closed, lifted_index=zero + ICON_MISSING)
     c, profile = jax.lax.scan(jax.checkpoint(step), start, levels, reverse=True)
-    cin = jnp.where((c.lfc < 0) | (jnp.abs(c.cape) < _CAPE_MIN), ICON_MISSING, jnp.abs(c.cin - c.cin_help))
+    cin = jnp.where((c.lfc < 0) | (jnp.abs(c.cape) < _CAPE_MIN), ICON_MISSING, _share(jnp.abs(c.cin - c.cin_help), c.free))
     return ParcelAscent(c.cape, c.cape_3km, cin, c.lcl, c.lfc, c.lifted_index, c.z_lcl, c.z_lfc), profile
 
 
@@ -580,11 +604,7 @@ def icon_cape_cin_mu(te, qve, prs, hhl, kmoist: int, config: IconCapeParcelConfi
     nlev = te.shape[-1]
     _check_level("kmoist", kmoist, nlev)
     sw, width = _switches(config), config.temperature_width_K
-    t_dew = icon_dewpoint_water(qve, prs, config)
-    t_dew = _at_least(t_dew, _LCL_T_DEW_MIN, fmax_gf10(_LCL_T_DEW_MIN, t_dew), width)
-    ratio = te / t_dew
-    ratio = _at_least(ratio, 1.0, fmax_gf10(ratio, 1.0), width, unit=t_dew)
-    t_lcl = _LCL_T_OFFSET + 1.0 / (1.0 / (t_dew - _LCL_T_OFFSET) + _log(ratio) / _LCL_LOG_SCALE)
+    t_lcl = _lcl_temperature(te, qve, prs, config)
     p_lcl = prs * _pow(t_lcl / te, 1.0 / _KAPPA)
     low = _full_heights(hhl) - hhl[..., -1:] <= config.z_limit_m
     theta_e = jnp.where(low, icon_fthetae(t_lcl, p_lcl, qve), -jnp.inf)       # ICON: -HUGE
@@ -650,18 +670,14 @@ def icon_si_sli_swiss(te, qve, prs, hhl, u, v, kmoist: int, config: IconCapeParc
         return sw.sqrt(_at(u, k) * _at(u, k) + _at(v, k) * _at(v, k))
 
     e = prs * qve / (qve + _RDV * (1.0 - qve))
-    dry = e <= 0.0                                           # no dew point
+    dry = e <= 0.0                                           # no dew point; the formula tends to _SW_B
     x = _log(jnp.where(dry, 1.0, e) / _SW_ES0)
-    spread = te - (_SW_T0 * _SW_A - x * _SW_B) / (_SW_A - x)
+    spread = te - if_(sw.gt("presence_width", ~dry, qve, 1.0), (_SW_T0 * _SW_A - x * _SW_B) / (_SW_A - x), _SW_B)
     spread = _at_least(spread, 0.0, fmax_gf10(spread, 0.0), config.temperature_width_K)
 
     def dew_point_depression(k):
         """And where it is missing."""
-        if _is_weights(k):
-            k = jnp.where(dry, 0.0, k)
-            k = _share(k, jnp.sum(k, axis=-1, keepdims=True))
-            return _at(spread, k), _not_found(k)
-        return _at(spread, k), _not_found(k) | _at(dry, k)
+        return _at(spread, k), _not_found(jnp.where(dry, 0.0, k)) if _is_weights(k) else _not_found(k) | _at(dry, k)
 
     depression, missing = dew_point_depression(k_600)
     swiss00 = si + _SW00_SHEAR * (speed(k_6km) - speed(k_3km)) + _SW00_DEWP * depression
@@ -698,7 +714,9 @@ def _wet_bulb_C(t, p, q, config):
 def icon_snowfall_limit(temp, pres, qv, hhl, hhl_ref, config: IconCapeParcelConfig = IconCapeParcelConfig()):
     """Height above sea level [m] where the wet-bulb temperature reaches ``wbl_C``, interpolated upward from the first
     level that is as warm; ICON_MISSING_SNOWLMT without one.  ``hhl_ref`` ``(nlev + 1)`` are the half levels over sea
-    level: the search starts one level below the first of them under 8000 m (on the third level if there is none)."""
+    level: the search starts one level below the first of them under 8000 m (on the third level if there is none).  If the
+    first level searched and the one above it are both as warm, ICON extrapolates from them: any height, infinite if they are
+    equally warm."""
     sw, wbl, nlev = _switches(config), config.wbl_C, temp.shape[-1]
     hhl_ref = jnp.asarray(hhl_ref)
     if hhl_ref.shape != (nlev + 1,):
@@ -709,8 +727,9 @@ def icon_snowfall_limit(temp, pres, qv, hhl, hhl_ref, config: IconCapeParcelConf
     k = _first(and_(warm, jnp.arange(nlev) > top), -1)
     z = _full_heights(hhl)
     colder = _above(wet) - wet
-    if config.temperature_width_K > 0:       # a level that is not yet as warm gives its own height
-        wet, colder = max_c1(wet, wbl, 1.0 / config.temperature_width_K), jnp.where(colder == 0.0, 1.0, colder)
+    if config.temperature_width_K > 0:       # a level that is not yet as warm gives its own height; no 0 / 0 where it is not used
+        colder = jnp.where((colder == 0.0) & ((k <= 0.0) | (wet <= wbl)), 1.0, colder)
+        wet = max_c1(wet, wbl, 1.0 / config.temperature_width_K)
     limit = z + (_above(z) - z) * ((wbl - wet) / colder)
     return jnp.where(_not_found(k), ICON_MISSING_SNOWLMT, _at(limit, k))
 

@@ -213,7 +213,7 @@ def test_cloud_top_and_snowfall_limit(config):
         t = t_surface - 6.5e-3 * z
         return cp.icon_snowfall_limit(t, P, cp.icon_fqvs(cp.icon_esat_water(t), P), Z_HALF, Z_HALF, config)
 
-    np.testing.assert_allclose(limit(constants.T_freeze + 10.0), (10.0 - 1.3) / 6.5e-3, atol=100.0)
+    np.testing.assert_allclose(limit(constants.T_freeze + 10.0), (10.0 - 1.3) / 6.5e-3, rtol=0.0, atol=100.0)
     assert limit(constants.T_freeze - 10.0) == cp.ICON_MISSING_SNOWLMT
 
 
