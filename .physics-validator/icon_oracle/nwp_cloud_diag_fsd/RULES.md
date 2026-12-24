@@ -14,7 +14,8 @@ Scheme key `nwp_cloud_diag_fsd`, ICON release-2026.10-public 7de853356c. Two ind
   `mo_nwp_cldcov_interface.f90:477-499` when `lcalculate_fsd` (default `.FALSE.`).
 
 **State: stages A (compiled oracle, banked fixtures, coverage), B (hard-form JAX port, bitwise) and C
-(smooth default, tests, records) are done; stage D (final review, pull request) is open.** Port:
+(smooth default, tests, records) are done; stage D (final review by codex and GLM, pull request): see the
+review record.** Port:
 `packages/atmosphere/legoesm/atmosphere/physics/clouds/icon_cloud_diag_fsd.py` (`icon_cloud_diag`,
 `icon_fsd`). Nothing is wired; the only existing file the branch changes is the parameter-module list
 (`param_collector.SPEC_MODULES`, one line).
@@ -331,6 +332,11 @@ Audit record of the rules (stage B). Evidence, unless another one is named: the 
    other condensate and are then not cloudy either. The port follows the source; the last two are
    pinned by `test_fsd_condensate_thresholds_are_strict`, which is NOT oracle evidence.
 6. Real ICON model input: every fixture is synthetic, including the two chains.
+7. Negative saturation humidity: where the vapour pressure exceeds `p/o_m_rdv` (270 K at 80 Pa),
+   `spec_humi` is negative and `cloud_diag` returns full cover. ICON does not pass such levels
+   (`kstart_moist`, `htop_moist_proc` = 22.5 km, `mo_nonhydrostatic_nml.f90:205`), the port computes
+   every cell it is given (vote F3). No fixture holds such a cell; `test_negative_saturation_humidity`
+   compares the default with the port's hard form there, which is NOT oracle evidence.
 
 ## Evidence (stage B): the hard form is bitwise
 
@@ -364,9 +370,9 @@ cell built inside the band. Both from job 11932348 (`port/smooth_gaps.py`), stor
 |---|---|---|---|---|
 | `mo_cloud_diag` :188 | `MIN(1, x)` of the RH cover | C1 min | limiter | 4.0e-3 |
 | :188 | `MAX(0, x)`, then squared | C1 positive part, scale 1 | positive part | 0.44 (of 2.5e-5) |
-| :195 | `dq > 0`: liquid water jumps by 1.5 | step over `0 < dq < 0.01 (qt + qs)` | comparison | 0.018 |
+| :195 | `dq > 0`: liquid water jumps by the factor `1 + clc_diag` | step over `0 < dq < 0.01 (qt + qs)` | comparison | 0.018 |
 | :206 | `MIN(zsig_max, rcld)` | C1 min | limiter | 3.8e-4 |
-| :211-213 | `sig <= 0` with `SIGN(1, dq)`: cover jumps 0 to 1 at `dq = 0` | no separate arm: the spread is at least 1 % of `qs` (C1 max) and the Gaussian arm is used; cover ramps over `abs(dq) < 0.016 qs` | comparison; the join by limiter | 0.34; 3.8e-4 |
+| :211-213 | `sig <= 0` with `SIGN(1, dq)`: cover jumps 0 to 1 at `dq = 0` | no separate arm: the spread is at least 1 % of `abs(qs)` + 1e-30 kg/kg (C1 max; votes G2, J1, K3) and the Gaussian arm is used; cover ramps over `abs(dq) < 0.016 qs` | comparison; the join by limiter | 0.34; 3.8e-4 |
 | :216-217 | `MAX(0, x)`, `MIN(1, x)` of the Gaussian cover | C1 positive part, C1 min | positive part, limiter | 0.25 (of 5e-3); 2.0e-3 |
 | :218 | `q <= -q_crit`: no liquid water | step over `0 < q + q_crit < 0.02 q_crit` | comparison | 0.50 (of 9e-7 kg/kg) |
 | :220 | `q >= zq_max`: all excess condenses | step over `0 < zq_max - q < 0.01 (q_crit + zq_max)` | comparison | 2.1e-3 |
@@ -377,7 +383,7 @@ cell built inside the band. Both from job 11932348 (`port/smooth_gaps.py`), stor
 | :178, :220, :222, :194 | clamps of total water, ice water, layer depth, cover | C1 min / max | limiter | 1.4e-5 to 2.7e-3 |
 | :185, :215, :241 | `qc`, `qi`, `qc + qi > zcldlim` | step over 1e-9 kg/kg | presence | 6.5e-5; 1.6e-4; 0.80 |
 | :205, :225 | `cc_tot > 0.95` | step up to `cc_tot` = 0.969 | comparison | 0.093; 0.069 |
-| :205 | `stratocumulus` flag | exact for a bool; a weight in [0, 1] is combined as a smooth OR | - | - |
+| :205 | `stratocumulus` flag | exact for a bool; a weight in [0, 1] blends the two values linearly (vote K1) | - | - |
 | :229 | `cc_tot > 0.001` | step up to 0.00102 | comparison | 0.34 |
 | :256 | `[0.1, 3.575]` clip | C1 max, C1 min | limiter | 1.4e-3; 2.0e-3 |
 
@@ -404,13 +410,13 @@ Invariants at the default, tested on every banked call: cover in [0, 1]; FSD in 
 
 Tests (`tests/atmosphere/clouds/unit/test_icon_cloud_diag_fsd_smooth.py`): the per-column gaps, the
 27 site gaps, `check_grads` at the 27 sites with a non-zero derivative that differs from the one with
-that switch hard, finite VJP on every banked call (float64) and in float32 including 100 K at 1 Pa,
-dry columns and zero detrainment, equal slopes on both sides of `q = 0` for `clc_diag` 1 and 1/1.005,
-`jit` equal to eager. Controls: `port/smooth_gaps.py --mutants` makes one switch of the port's source
-hard at a time; job 11932348: `RESULT smooth mutants: 27 of 27 detected, missed: none`. Sixteen
-one-site breaks of the port, each run against the tests that guard it (job 11932422 in a throwaway
-tree, script `test_mutants.py` in the log directory): `RESULT test mutants: 16 of 16 detected,
-missed: none`.
+that switch hard, finite VJP on every banked call (float64) and in float32 down to 40 K,
+dry columns and zero detrainment, a negative saturation humidity, equal slopes on both sides of `q = 0` for
+`clc_diag` 1 and 1/1.005, the same slope in a stratocumulus weight at 0, 1/2 and 1, `jit` equal to eager. Controls: `port/smooth_gaps.py --mutants` makes one switch of the port's source
+hard at a time; job 11932348: `RESULT smooth mutants: 27 of 27 detected, missed: none`. Twenty
+one-site breaks of the port, each run against the tests that guard it (job 11933056 in a throwaway
+tree at 80c79c6282, script `test_mutants.py` in the log directory): `RESULT test mutants: 20 of 20
+detected, missed: none`.
 
 ## Votes (author / GLM glm-5.4 / codex; majority wins)
 
@@ -455,28 +461,28 @@ Prompts and answers: `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/nwp_
 | E1 | an empty reachable MIN/MAX arm fails the fixture step (codex's proposal, round-4 MISSING, counted as its vote) | A | A | A | A |
 
 Stages B and C (`voteF_items.md`; H items in `reviewB_codex_prompt.md`, `reviewB2_codex_prompt.md`;
-codex jobs 11931967, 11932142, 11932325). GLM did not vote: every
-request on 2026-12-24 was answered with HTTP 429 (see the review record). The author and codex agree
-on every item, so each has two of three votes.
+codex jobs 11931967, 11932142, 11932325; GLM answers of stage D in `voteF2_glm.out` and
+`reviewD1_port_glm.out`). GLM voted only in stage D, after the code existed (HTTP 429 before); no vote
+turned a decision. G8 is 2 to 1: GLM wanted the layer-depth clamps left hard because depth is geometry.
 
 | id | question (option A) | author | GLM | codex | result |
 |---|---|---|---|---|---|
-| F1 | one new module for both kernels, two config tuples | A | - | A | A |
-| F2 | reuse the public saturation helpers, write only `dqsatdT` | A | - | A | A |
-| F3 | no index-range arguments; `k_start` for the FSD only (settles B4 / N10) | A | - | A | A |
-| F4 | config defaults = what ICON passes | A | - | A | A |
-| F5 | `ValueError` for unknown selectors and where ICON would divide by zero or flip a ramp | A | - | A | A |
-| F6 | test files beside the cloud-cover port's | A | - | A | A |
-| G1 | only the width fields a kernel reads, one hard-limit dict per config | A | - | A | A |
-| G2 | minimum spread of 1 % of `qs` instead of the `sig <= 0` arm (B: two blended arms) | A | - | A | A |
-| G3 | blend the `q <= -q_crit` and `q >= zq_max` arms | A | - | A | A |
-| G4 | cover clips as in the cloud-cover port | A | - | A | A |
-| G5 | RH `dq > 0` as a relative step | A | - | A | A |
-| G6 | the three `zcldlim` tests with the absolute 1e-9 band | A | - | A | A |
-| G7 | `cc_tot` thresholds as relative steps; `stratocumulus` bool or weight | A | - | A | A |
-| G8 | all FSD clamps smooth, layer depth included | A | - | A | A |
-| G9 | `ratio**0.4` near 0: A ICON's value with derivative 0 at 0; B the C1 function of the table above | B | - | B | B |
-| G10 | physical parameters "excluded" in the parameter spec, no driver reaches the module | A | - | A | A |
+| F1 | one new module for both kernels, two config tuples | A | A | A | A |
+| F2 | reuse the public saturation helpers, write only `dqsatdT` | A | A | A | A |
+| F3 | no index-range arguments; `k_start` for the FSD only (settles B4 / N10) | A | A | A | A |
+| F4 | config defaults = what ICON passes | A | A | A | A |
+| F5 | `ValueError` for unknown selectors and where ICON would divide by zero or flip a ramp | A | A | A | A |
+| F6 | test files beside the cloud-cover port's | A | A | A | A |
+| G1 | only the width fields a kernel reads, one hard-limit dict per config | A | A | A | A |
+| G2 | minimum spread of 1 % of `qs` instead of the `sig <= 0` arm (B: two blended arms) | A | A | A | A |
+| G3 | blend the `q <= -q_crit` and `q >= zq_max` arms | A | A | A | A |
+| G4 | cover clips as in the cloud-cover port | A | A | A | A |
+| G5 | RH `dq > 0` as a relative step | A | A | A | A |
+| G6 | the three `zcldlim` tests with the absolute 1e-9 band | A | A | A | A |
+| G7 | `cc_tot` thresholds as relative steps; `stratocumulus` bool or weight | A | A | A | A |
+| G8 | all FSD clamps smooth, layer depth included | A | B | A | A |
+| G9 | `ratio**0.4` near 0: A ICON's value with derivative 0 at 0; B the C1 function of the table above | B | B | B | B |
+| G10 | physical parameters "excluded" in the parameter spec, no driver reaches the module | A | A | A | A |
 | H1 | the three invisible ties: UNCOVERED plus a unit test (B: a new oracle fixture) | A | - | A | A |
 | H2 | `MAX(0, ratio)` stays exact | A | - | A | A |
 | H3 | denominators 1 where the sum is not above `zcldlim` | A | - | A | A |
@@ -485,6 +491,10 @@ on every item, so each has two of three votes.
 | H6 | one constructed cell per switch site besides the fixture gaps | A | - | A | A |
 | H7 | Gaussian `clc_diag > 1` raises | A | - | A | A |
 | H8 | band scales of the two liquid-water arms: A `abs(q) + q_crit`; B constants `2 q_crit` and `q_crit + zq_max` | B (A before codex's counter-example) | - | B | B |
+| J1 | negative `qs` (UNCOVERED 7): A minimum spread from `abs(qs)`; B leave it and document; C raise or clip | A | - | A | A |
+| K1 | stratocumulus weight: A linear blend; B smooth OR through `if_`, slope 0 at exactly 0 and 1 | A | - | - | - |
+| K2 | RH branch: A reject a `clc_diag` that rounds to 1 in float32; B only exactly 1 | A | - | - | - |
+| K3 | spread underflow in float32 at 76 K: A floor of 1e-30 kg/kg; B document a lower temperature limit | A | - | - | - |
 
 Reviewer remarks not turned into items, with the reason: GLM (B, round 2) asked for a policy for
 the unassigned `fsd` cells: `fsd` is INTENT(INOUT), so those cells are defined to keep the
@@ -508,8 +518,6 @@ comparison, the `.npz` layout `in_*` / `out_*`, the Slurm resources of the templ
 the conda python the other oracle jobs use.
 
 ## Review record
-
-agy: not available on 2026-12-24.
 
 ### Stage A (harness)
 
@@ -594,7 +602,22 @@ all its votes (rounds A-E above).
   the N8 and N10 rows, this heading). All corrected, the first one in the module docstring too; no
   code changed.
 * GLM REVIEW MISSING for stages B and C as well: HTTP 429 on every full request (votes and code
-  review) on 2026-12-24; only three one-word probes came through. UNREVIEWED-BY-GLM.
+  review) before stage D; only three one-word probes came through. The GLM review is in stage D.
+
+### Stage D (whole branch, codex and GLM)
+
+* Before round 1, commit d8a5c423b4: the stage-D author measured a cell with a negative saturation
+  humidity (270 K, 80 Pa; probe job 11932936). The default had NaN derivatives at `rcld = 0` and cover 0 for
+  ICON's 1 at `rcld < 0`; the minimum spread is now taken from `abs(qs)` (vote J1, UNCOVERED 7).
+* Round 1, commit d8a5c423b4, codex (job 11932973): FIX. "No hard-form transcription discrepancy found,
+  including operand order, powers, signed zero, accumulation, saturation coefficients and index
+  ranges." Four findings, the first three confirmed by probe job 11933005 and fixed in 80c79c6282:
+  (1) a stratocumulus weight of exactly 0 or 1 had derivative 0 where the FSD is linear in it (slope
+  -0.219): linear blend (vote K1); (2) `clc_diag = 0.99999999` rounds to 1 in float32 and the
+  relative-humidity branch gave NaN: rejected (vote K2); (3) at 76 K in float32 the minimum spread underflows
+  and `dq/sig` is 0/0: floor of 1e-30 kg/kg (vote K3); (4) the jump of the liquid water at saturation in the
+  relative-humidity branch is a factor `1 + clc_diag`, not always 1.5: text corrected here and in the
+  docstring. The hard form and the stored gap table did not change (jobs 11933046, 11933047).
 
 ## OPEN FOR COORDINATOR
 
@@ -605,10 +628,10 @@ all its votes (rounds A-E above).
    `nwp_cldcov_sanity_check` (scheme `nwp_slowphys_interface_postproc`). A chain test
    cloud cover -> sanity check -> FSD needs both branches merged; the two chained fixtures here
    skip the sanity check and are labelled synthetic.
-3. The RH branch (`itype_wcld = 1`) is ported, although no ICON caller reaches it (vote A2, 3 of 3).
-   Say so if it should be left out instead.
-4. Two votes were 2 to 1: B2 (GLM against the computed ties) and B4 (codex wanted the
-   unassigned `clc` / `clwc` cells banked as NaN).
+3. Settled: the RH branch (`itype_wcld = 1`) stays ported although no ICON caller reaches it (vote A2,
+   3 of 3; confirmed by the coordinator on 2026-12-24).
+4. Three votes were 2 to 1: B2 (GLM against the computed ties), B4 (codex wanted the unassigned
+   `clc` / `clwc` cells banked as NaN) and G8 (GLM wanted the layer-depth clamps left hard).
 5. GLM has reviewed neither the harness nor the port, and has not cast the F, G, H votes: its API
    was rate-limited (HTTP 429) for every full request on 2026-12-23 and 2026-12-24.
 6. The default's minimum spread (1 % of the saturation humidity, vote G2) also widens cells with a
@@ -635,16 +658,16 @@ Done:
   `ORACLE_JOB_DONE`).
 * Stage B: the port, bitwise on all 35 output arrays; mutant controls.
 * Stage C: smooth default, gap table, tests, contract, parameter spec, records.
-* Verification of the code at 54b6ccbbc1 (later commits change only this file and one line
-  of the module docstring; the same jobs on the branch head are the newest logs of each name): compare and mutants job 11932445; smooth mutants job 11932446 (`27 of 27
-  detected`); scheme tests plus the cloud-cover port's oracle tests job 11932447 (`228 passed`); rule
-  checks job 11932448 (`15377 passed, 4 skipped`: contracts, parameter specs, inline coefficients,
-  constants, saturation, private imports) and job 11932449 (`4 failed, 194 passed`: dispatch,
-  strict validation, formulas, reachability, parameter list; the four failures are those of the
-  branch point, OPEN item 7).
+* Stage D: see the review record. Verification of the code at 80c79c6282: compare and mutants job
+  11933046 (`35 arrays, 0 subnormal-only cells, ALL BITWISE`; `17 of 20 detected`, the three recorded
+  survivors); gap table and smooth mutants job 11933047 (`gap table identical to the stored one`, `27 of
+  27 detected`); scheme tests job 11933048 (`222 passed`); rule checks job 11933049 (`15377 passed, 4
+  skipped`: contracts, parameter specs, inline coefficients, constants, saturation, private imports) and
+  job 11933050 (`4 failed, 194 passed`: dispatch, strict validation, formulas, reachability, parameter
+  list, parameter bounds; the four failures are those of the branch point, OPEN item 7); test
+  mutants job 11933056 (`20 of 20 detected`). `verify.sh` in the log directory submits the first five.
 
-Next: stage D of `scope2/STAGES.md` (full review by codex and GLM, then the pull request).
-Open from B and C: the GLM votes F, G, H and the GLM look at the port (codex: see the review record).
+Next: finish stage D of `scope2/STAGES.md` (both reviewers SHIP on one head, then the pull request).
 
 Commands (each through `sub.sh`, with `X="XLA_FLAGS='--xla_cpu_max_isa=SSE4_2
 --xla_disable_hlo_passes=algsimp'"` and `P=.physics-validator/icon_oracle/nwp_cloud_diag_fsd/port`):
