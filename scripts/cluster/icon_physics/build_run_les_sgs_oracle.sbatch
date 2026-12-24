@@ -16,8 +16,8 @@
 #   r8     : oracle flags + -fdefault-real-8          -> must be bitwise equal to oracle
 #   cov    : oracle flags + --coverage                -> must be bitwise equal to oracle
 #   bounds : oracle flags + -fcheck=bounds            -> must be bitwise equal to oracle (no other out-of-bounds access)
-#   undef  : -O0 -ffp-contract=off -finit-real=snan, p_test_run = .FALSE., MALLOC_PERTURB_: the arrays that change depend on
-#            memory ICON never sets; that may only happen on the Deardorff path
+#   undef  : -O0 -ffp-contract=off -finit-real=snan, p_test_run = .FALSE. and NaN in the work arrays the driver allocates
+#            without setting them: what changes depends on memory ICON never sets; only the Deardorff path may
 set -euo pipefail
 
 WT=${WT:?WT (pinned job worktree) not set}
@@ -126,7 +126,7 @@ for n in r8 cov bounds; do
   run fixtures "$OUT/build_$n/liboracle.so" "$OUT/fix_$n" --inputs "$IN" > "$OUT/fix_$n.log" 2>&1 || { fail "fixtures $n"; tail -20 "$OUT/fix_$n.log"; }
   run compare "$OUT/fix_oracle" "$OUT/fix_$n" 2>&1 | tee "$OUT/compare_$n.log" || fail "oracle vs $n"
 done
-MALLOC_PERTURB_=170 run fixtures "$OUT/build_undef/liboracle.so" "$OUT/fix_undef" --inputs "$IN" --unpinned > "$OUT/fix_undef.log" 2>&1 || true
+run fixtures "$OUT/build_undef/liboracle.so" "$OUT/fix_undef" --inputs "$IN" --unpinned > "$OUT/fix_undef.log" 2>&1 || true
 run compare "$OUT/fix_oracle" "$OUT/fix_undef" --undefined > "$OUT/bank/undefined.txt" 2>&1 || fail "unset memory reaches an undeclared array"
 sed -i "s/fix_//g" "$OUT/bank/undefined.txt"; tail -1 "$OUT/bank/undefined.txt"
 grep -q -- '-> BITWISE$' "$OUT/compare_r8.log" || fail "no BITWISE verdict for r8"
@@ -144,14 +144,15 @@ if [ "$rc" = 1 ] && tail -1 "$OUT/control_planted.log" | grep -q -- '-> NOT BITW
 else fail "control: a changed last bit was not rejected (rc=$rc)"; fi
 
 # --- two defects of ICON's Deardorff path, each shown by a process that dies -------------------------------
-probe() {  # probe <build> <what> <message expected in the log or ->
-  local rc=0; run probe "$OUT/build_$1/liboracle.so" "$IN" "$2" > "$OUT/probe_$2.log" 2>&1 || rc=$?
+probe() {  # probe <build> <what> <pattern expected in the log>
+  local rc=0; ulimit -c 0; run probe "$OUT/build_$1/liboracle.so" "$IN" "$2" > "$OUT/probe_$2.log" 2>&1 || rc=$?
+  echo "exit $rc" >> "$OUT/probe_$2.log"
   if [ "$rc" != 0 ] && grep -q "calling ICON's driver" "$OUT/probe_$2.log" && ! grep -q "driver returned" "$OUT/probe_$2.log" \
      && grep -q -- "$3" "$OUT/probe_$2.log"; then
     echo "RESULT probe $2 ($1 build): ICON's driver dies, exit $rc: $(grep -m1 -E "$3" "$OUT/probe_$2.log" | cut -c1-160)"
   else fail "probe $2: expected a crash with '$3' (rc=$rc)"; tail -5 "$OUT/probe_$2.log"; fi
 }
-probe oracle kh_ie "SIGSEGV"
+probe oracle kh_ie "^exit 139"      # 128 + SIGSEGV
 probe bounds tke_bounds "Fortran runtime error"
 
 # --- coverage, MIN/MAX operand order, libm calls, expression trees ----------------------------------------

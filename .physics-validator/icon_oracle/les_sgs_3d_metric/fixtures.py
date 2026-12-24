@@ -18,7 +18,7 @@ CASES = {  # name: (metric set, seed, input options, settings)
     "smag_implicit": ("terrain", 1, {}, dict(sampling=1)),
     "smag_explicit": ("terrain", 2, {}, dict(vert_scheme_type=EXPLICIT)),
     "smag_flat": ("flat", 3, {}, {}),
-    "smag_dry_floor": ("terrain", 4, {}, dict(vert_scheme_type=EXPLICIT, dry=1, turb_prandtl=0.7, km_min=1.0)),
+    "smag_dry_floor": ("terrain", 4, {}, dict(vert_scheme_type=EXPLICIT, dry=1, turb_prandtl=0.7, km_min=20.0)),
     "smag_rest": ("terrain", 5, dict(rest=True), {}),
     "smag_band": ("terrain", 6, dict(band=True), dict(km_min=1.0)),
     "tke_implicit": ("terrain", 7, {}, dict(inwp_turb=IPROG)),
@@ -27,6 +27,7 @@ CASES = {  # name: (metric set, seed, input options, settings)
     "tke_explicit_below": ("terrain", 8, dict(below_seed=80), dict(inwp_turb=IPROG, vert_scheme_type=EXPLICIT, sampling=1)),
     # exactly neutral columns (uniform flat layers), cells without TKE, a step long enough for negative TKE
     "tke_edges": ("flat", 9, dict(edges=True), dict(inwp_turb=IPROG, km_min=0.5, dt=60.0)),
+    "tke_band": ("terrain", 10, dict(band=True), dict(inwp_turb=IPROG, km_min=8.0)),
 }
 
 _C, _E, _V, _K, _H = "c", "e", "v", NLEV, NLEV + 1
@@ -76,7 +77,7 @@ def metrics(g, name):
     if name == "flat":                                    # uniform layers: every weight is an exact binary fraction
         zs, eta = np.zeros((len(g["cell_xyz"]), 1)), np.linspace(1.0, 0.0, NLEV + 1)
     else:
-        zs, eta = 60.0 * (4.0 + _smooth(rng, g["cell_xyz"], 1, waves=6)), np.linspace(1.0, 0.0, NLEV + 1) ** 1.5
+        zs, eta = 40.0 * (4.0 + _smooth(rng, g["cell_xyz"], 1, waves=6)), np.linspace(1.0, 0.0, NLEV + 1) ** 1.5
     zh = zs + (ZTOP - zs) * eta[None, :]
     zf = 0.5 * (zh[:, :-1] + zh[:, 1:])
     dzh = np.empty_like(zh)
@@ -100,6 +101,38 @@ def metrics(g, name):
                 inv_ddqz_z_full_e=1.0 / to_edge(zh[:, :-1] - zh[:, 1:]),
                 ddxn_z_full=0.5 * (dn[:, :-1] + dn[:, 1:]), ddxn_z_half_e=dn,
                 ddxt_z_full=0.5 * (dt[:, :-1] + dt[:, 1:]), ddxt_z_half_e=dt), zf - zh[:, -1:]
+
+
+def band(st, settings, m, g, seed, run):
+    """Move inputs next to the switches of the closure, so that stage C has cells inside the smoothing widths.
+
+    ``run(state, settings)`` is one oracle run.  Smagorinsky: the first 40 columns get a theta_v profile whose N2/Pr is
+    within 3 % of half the shear term (which does not depend on theta_v); in the others the mixing length puts Km within
+    3 % of km_min.  Deardorff: the TKE of the stable cells puts the stability length within 3 % of the grid length.
+    """
+    rng, st = np.random.default_rng(seed), dict(st)
+    if settings["inwp_turb"] == SMAG:
+        half, n = 0.5 * run(st, settings)["mech_prod"], 40
+        n2 = settings["turb_prandtl"] * half[:n] * rng.uniform(0.97, 1.03, (n, NLEV + 1))
+        thv = st["tempv"] / st["exner"]
+        for k in range(NLEV - 1, 0, -1):                  # N2 = g (thv[k-1] - thv[k]) / dz / thv_ic[k], solved upwards
+            c = G * m["inv_ddqz_z_half"][:n, k]
+            thv[:n, k - 1] = thv[:n, k] * (1.0 + n2[:, k] / (c - (1.0 - m["wgtfac_c"][:n, k]) * n2[:, k]))
+        ratio = thv * st["exner"] / st["tempv"]
+        st["temp"], st["tempv"] = st["temp"] * ratio, st["tempv"] * ratio
+        km = np.maximum(run({**st, "mixing_length_sq": np.ones_like(half)}, {**settings, "km_min": 0.0})["km_ic"], 1e-6)
+        st["mixing_length_sq"] = m["mixing_length_sq"].copy()
+        st["mixing_length_sq"][n:] = (settings["km_min"] * rng.uniform(0.97, 1.03, km.shape) / km)[n:]
+        return st
+    thv = st["tempv"] / st["exner"]
+    dz, w = m["ddqz_z_half"], m["wgtfac_c"]
+    ic = np.concatenate([(m["wgtfacq1_c"] * thv[:, :3]).sum(1)[:, None], w[:, 1:-1] * thv[:, 1:] + (1.0 - w[:, 1:-1]) * thv[:, :-1],
+                         (m["wgtfacq_c"] * thv[:, :-4:-1]).sum(1)[:, None]], axis=1)
+    n2 = G * (ic[:, :-2] - ic[:, 2:]) / (dz[:, 1:-1] + dz[:, 2:]) / ic[:, 1:-1]
+    length = (dz[:, 1:-1] * g["cell_area"][:, None]) ** 0.333333 * rng.uniform(0.97, 1.03, n2.shape)
+    e = st["tke_now"][:, 1:-1]
+    st["tke_now"][:, 1:-1] = np.where(n2 > 0.0, (length / 0.76) ** 2 * np.maximum(n2, 0.0), e)
+    return st
 
 
 def state(g, zagl, seed, tke, rest=False, edges=False, below_seed=None, band=False):

@@ -7,6 +7,7 @@
 ! Call order: les_setup, les_config_set, les_io(put) ..., les_step(k) ..., les_io(get) ...
 MODULE les_sgs_oracle
   USE, INTRINSIC :: iso_c_binding, ONLY: c_int, c_double, c_char, c_null_char
+  USE, INTRINSIC :: ieee_arithmetic, ONLY: ieee_value, ieee_quiet_nan
   USE mo_kind, ONLY: wp
   USE mo_exception, ONLY: message
   USE mo_fortran_tools, ONLY: init
@@ -141,10 +142,12 @@ CONTAINS
     dt = dt_
   END SUBROUTINE les_config_set
 
-  ! One call of the driver's sequence (0-9), its clean-up (11), the whole driver (12), the metric set-up (13).
+  ! One call of the driver's sequence (0-9), its clean-up (11), the whole driver (12), the metric set-up (13), and
+  ! NaN in every work array that the driver has allocated but not set by the end of step 0 (14; vote Q3).
   SUBROUTINE les_step(step) BIND(C, name='les_step')
     INTEGER(c_int), VALUE :: step
     INTEGER :: nlev, nlevp1, i_startblk, i_endblk, i_startidx, i_endidx, rl_start, rl_end, jb, jc, jk, jg
+    REAL(wp) :: nan
     nseen = 0
     SELECT CASE (step)
     CASE (0)
@@ -182,6 +185,11 @@ CONTAINS
         & p_patch, p_int, p_prog_lnd_now, p_prog_lnd_new, p_diag_lnd, prm_diag, prm_nwp_tend, dt, lacc=.TRUE.)
     CASE (13)
       CALL init_vertical_grid_for_les(1, p_patch, p_int, p_nh_metrics)
+    CASE (14)
+      nan = ieee_value(nan, ieee_quiet_nan)
+      u_vert = nan; v_vert = nan; u_iv = nan; v_iv = nan; w_vert = nan; vn_ie = nan; vt_ie = nan; w_ie = nan; div_c = nan
+      D_11_ie = nan; D_12_ie = nan; D_13_ie = nan; diff_tke = nan
+      IF (ALLOCATED(kh_ie)) kh_ie = nan
     CASE DEFAULT
       ERROR STOP 'les_step: unknown step'
     END SELECT

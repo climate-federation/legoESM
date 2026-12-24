@@ -46,6 +46,9 @@ DRIVER = dict(ddt_u=(C, K), ddt_v=(C, K), ddt_w=(C, H), w=(C, H), ddt_temp=(C, K
               km_ic=(C, H), kh_ic=(C, H))     # what ICON's driver leaves in its arguments, both closures
 
 
+LOCAL_LEVELS = dict(diff_tke=slice(1, -1), hor_tend_w=slice(1, None))
+
+
 class Oracle:
     def __init__(self, path, grid):
         self.lib, self.g = ctypes.CDLL(str(path)), grid
@@ -109,15 +112,22 @@ def load(o, metric, st, unpinned, state=None, **kw):
 def run_case(o, metric, state, st, unpinned):
     tke = st["inwp_turb"] == fx.IPROG
     load(o, metric, st, unpinned, state)
-    out, profiles = {}, np.zeros((H, 5))
+    out = {}
     for step, gets in [BEGIN] + (TKE if tke else SMAG) + WIND_DIFFUSION + [THETA] + ([] if st["dry"] else MOIST):
         o.step(step)
+        if step == 0 and unpinned:
+            o.step(14)                                    # NaN in the work arrays not set so far
         for name, spec in gets.items():
             out[name] = o.get(*spec)
+    for name, levels in LOCAL_LEVELS.items():             # arrays local to ICON: only the levels it sets
+        if name in out:
+            out[name] = out[name][:, levels]
     profiles = o.get("profiles", H, 5)
     o.step(11)
     if st["sampling"]:
         out["profiles"] = profiles
+    if unpinned:
+        return out, [], 0
     # ICON's own driver from the same inputs; the moist tendencies start at 1 to see the dry branch reset them
     load(o, metric, st, unpinned, state)
     for name in ("ddt_qv", "ddt_qc"):
@@ -136,12 +146,14 @@ def run_case(o, metric, state, st, unpinned):
     return out, differ, len(names) + 1
 
 
-def reach(state, st, out, metric):
+def reach(state, st, out, metric, area):
     """How often each arm of a branch on the state is taken (MAX/MIN are branchless at -O0, gcov cannot see them)."""
     lines, lo = [], st["km_min"]
     if st["inwp_turb"] == fx.SMAG:
-        kh = out["kh_ic"][:, 1:-1]
-        lines.append(f"MAX(0, mech/2 - N2/Pr): zero {int((kh == 0).sum())}, positive {int((kh > 0).sum())}")
+        kh, half = out["kh_ic"][:, 1:-1], 0.5 * out["mech_prod"][:, 1:-1]
+        x = half - out["bruvais"][:, 1:-1] / st["turb_prandtl"]
+        lines.append(f"MAX(0, mech/2 - N2/Pr): zero {int((kh == 0).sum())}, positive {int((kh > 0).sum())},"
+                     f" within 1 % of mech/2 around zero {int((np.abs(x) < 0.01 * half).sum())}")
     else:
         e, new = state["tke_now"][:, 1:-1], out["tke_new"][:, 1:-1]
         reset = (new == 0.1 * e) & (e > 0)
@@ -152,6 +164,16 @@ def reach(state, st, out, metric):
                              (q * thv[:, :-4:-1]).sum(1)[:, None]], axis=1)
         d = ic[:, :-2] - ic[:, 2:]
         lines.append(f"dthvdz > 0: {int((d > 0).sum())}, == 0: {int((d == 0).sum())}, < 0: {int((d < 0).sum())}")
+        dz = metric["ddqz_z_half"]
+        grid = (dz[:, 1:-1] * area) ** 0.333333
+        slope = d / (dz[:, 1:-1] + dz[:, 2:])
+        stable = np.where(d > 0, 0.76 * np.sqrt(e / np.where(d > 0, fx.G * slope / ic[:, 1:-1], 1.0)) + 1e-5, grid)
+        near = np.abs(stable / grid - 1.0) < 0.01
+        lines.append(f"mixing length: stability length smaller {int((stable < grid).sum())}, grid length smaller or equal"
+                     f" {int((stable >= grid).sum())}, stable cells within 1 % of the grid length {int((near & (d > 0)).sum())}")
+        cap = 1.8 * dz[:, -2]
+        lines.append(f"lowest level: 1.8 dz below both lengths {int((cap < np.minimum(grid, stable)[:, -1]).sum())}, below the grid"
+                     f" length only {int(((cap < grid[:, -1]) & (cap >= stable[:, -1])).sum())}, above the grid length {int((cap >= grid[:, -1]).sum())}")
     for name in ("km_c", "km_iv", "km_ie", "km_ic") + (("kh_ie",) if "kh_ie" in out else ()):
         a = out[name]
         lines.append(f"{name}: at the floor {int((a == lo).sum())}, above {int((a > lo).sum())},"
@@ -186,11 +208,8 @@ def cmd_fixtures(lib, outdir, inputs, unpinned):
         else:
             st = {**fx.DEFAULT, **over}
             state = fx.state(g, zagl[mset], seed, st["inwp_turb"] == fx.IPROG, **opts)
-            if opts.get("band"):                          # choose the mixing length so that Km is within 3 % of km_min
-                probe, _, _ = run_case(o, metric[mset], {**state, "mixing_length_sq": np.ones((o.n[C], H))},
-                                       {**st, "km_min": 0.0}, unpinned)
-                km = np.maximum(probe["km_ic"], 1e-6)
-                state["mixing_length_sq"] = st["km_min"] * np.random.default_rng(seed).uniform(0.97, 1.03, km.shape) / km
+            if opts.get("band"):                          # inputs next to the switches, found with the oracle itself
+                state = fx.band(state, st, metric[mset], g, seed, lambda s, t: run_case(o, metric[mset], s, t, False)[0])
         out, differ, n = run_case(o, metric[mset], state, st, unpinned)
         finite = all(np.isfinite(v).all() for v in out.values())
         n_out += len(out)
@@ -201,7 +220,7 @@ def cmd_fixtures(lib, outdir, inputs, unpinned):
         print(f"RESULT {name}: {len(out)} arrays, finite {finite}; ICON's driver vs step by step ({n} arrays): "
               + ("BITWISE" if not differ else f"DIFFERENT {differ}"))
         if not unpinned:
-            for line in reach(state, st, out, {**metric[mset], **state}):
+            for line in reach(state, st, out, {**metric[mset], **state}, g["cell_area"][:, None]):
                 print(f"  reach {name}: {line}")
     size = sum(f.stat().st_size for f in outdir.glob("*.npz"))
     print(f"RESULT fixtures {outdir}: {len(fx.CASES)} cases, {n_out} output arrays, {size} bytes -> {'OK' if not bad else 'FAILED'}")
@@ -227,9 +246,9 @@ def cmd_compare(a, b, undefined):
                 wrong.append(f"{f}:{k}")
                 continue
             d = (za[k] != zb[k]) | (np.isnan(za[k]) != np.isnan(zb[k]))
-            differ.append((f[:-4], k[4:], sorted(set(np.nonzero(d)[1] + 1)) if d.ndim == 2 else [0]))
+            differ.append((f[:-4], k[4:], sorted({int(x) for x in np.nonzero(d)[1] + (2 if k[4:] in LOCAL_LEVELS else 1)})))
     for case, k, levels in differ:
-        print(f"  {case} {k}: differs at levels {[int(x) for x in levels]}")
+        print(f"  {case} {k}: differs at levels {levels}")
     head = f"RESULT compare {a.name} vs {b.name}: {n - len(differ)}/{n} output arrays bitwise equal" + (
         f"; INPUT OR STRUCTURE MISMATCH {wrong}" if wrong else "")
     if undefined:      # unset memory may show only on the Deardorff path, and there it must show
