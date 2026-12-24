@@ -86,6 +86,8 @@ OWN = dict(acdnc=jnp.full((1, 2), 1.0e8), fr_land=jnp.zeros(1), fr_glac=jnp.zero
 @pytest.mark.parametrize("kw, match", [
     (dict(icpl_reff=3), "icpl_reff"),
     (dict(), "acdnc"),
+    (dict(OWN, qc=None), "qc"),
+    (dict(icpl_reff=1, reff_liq=jnp.full((1, 2), 1e-5), reff_frz=jnp.full((1, 2), 1e-5), qi=None), "qi"),
     (dict(icpl_reff=1), "reff_liq"),
     (dict(icpl_reff=1, reff_liq=jnp.full((1, 2), 1e-5)), "reff_frz"),
     (dict(OWN, use_general_cloud_optics=True, hyd_list=(1, 2, 6)), "hydrometeor index"),

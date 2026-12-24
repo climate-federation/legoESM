@@ -243,7 +243,8 @@ def _switches(cfg) -> Switches:
 
 
 def _limit(sw, hard, soft, *operands):
-    """A MIN / MAX of two non-zero quantities: ``soft`` = min_rel / max_rel (band relative to the operands)."""
+    """A MIN / MAX of two quantities >= 0: ``soft`` = min_rel / max_rel (band relative to the operands, empty and so exact
+    where one of them is 0)."""
     w = sw.w["limiter_rel_width"]
     return hard if w == 0 else soft(*operands, w)
 
@@ -364,6 +365,7 @@ def ecrad_set_clouds(cfg: IconEcradInterfaceConfig, consts, *, qc, qi, clc, temp
     if unknown := set(hyd_list) - {ECRAD_IQC, ECRAD_IQI, ECRAD_IQR, ECRAD_IQS, ECRAD_IQG}:
         raise ValueError(f"{name}: unknown hydrometeor index {sorted(unknown)} in hyd_list")
 
+    _need(name, qc=qc, qi=qi)
     sw = _switches(cfg)
     # Shonk et al. (2010), cos**2 instead of |lat| (smooth over the equator)
     zcos_lat = _cos(_scm_angle(cfg, "lat_scm", lat))

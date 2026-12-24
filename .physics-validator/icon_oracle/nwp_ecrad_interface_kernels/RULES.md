@@ -513,6 +513,7 @@ folder and in the pull request.
 | 6 | 475dc6aa5e | GLM, `review_D6_glm_answer.txt` | FIX | one finding: "`jnp.result_type(x, float)` is strong float64", so single-precision state would come out double from `ecrad_set_thermodynamics`: REFUTED, JAX treats the class `float` as a weak type (`jax/_src/dtypes.py`, `_weak_types = [int, float, complex]`), and the test asserts float32 in, float32 out |
 | after 6 | c94ab96ca3 | author's probe `probe_D7.py`, job 11936094 | - | every kernel on 22 banked cases with inputs exact in single precision, hard and default: all float32, one float32 among float64, one float64 among float32, 1,582 runs against all float64: no error, no all-float32 run with a float64 output, differences above 1e-4 of the array maximum in three columns only: the two of `thresholds` with `cosmu0` = 0.05 and one ulp above it (both round to the same single-precision number) and `eps_floor` of `bands_own` (EPSILON of the type in use, vote B1-Q15) |
 | 7 | 3c56ba4cde | codex, job 11936157, `review_D7_codex.out` | FIX | "Round 6 findings are resolved. Hard formulas and defaults are unchanged." (1) single precision, `cosmu0` = 2**-70: the derivative of the transmissivities to `cosmu0` overflows although it is a float32 number: `stable_div` at the three divisions by `cosmu0`, test; (2), (3) wording of the previous row: corrected |
+| 7 | 3c56ba4cde | GLM, `review_D7_glm_answer.txt` | SHIP | "No wrong value or derivative found for float32/float64/mixed input under the documented options and voted domain." Two NITs taken over: `qc` or `qi` = `None` raises `ValueError` like every other missing input (vote B1-Q12), test; docstring of `_limit` |
 
 ## Choices made in stages B, C and D
 
@@ -553,14 +554,14 @@ complete when `verdicts.txt` in the log folder names the head of this branch wit
 
 - Oracle: job 11933435 on ef68639e82 (`oracle_11933435.log`): three times `RESULT compare 23 cases 1396 arrays: BITWISE` (r8 build,
   coverage build, banked files), `ORACLE_JOB_DONE`. Oracle sources and banked files have not changed since 574e61c4e3.
-- Port against the oracle: job 11935640 on c94ab96ca3 (`D10_compare_11935640.log`):
+- Port against the oracle: job 11936835 on bbf9c1e51d (`D12_compare_11936835.log`):
   `RESULT port-vs-oracle: 23 cases, 40 kernel runs, 0 subnormal-only cells, ALL BITWISE`, `RESULT mutants: ALL CAUGHT`
   (nine mutants, one per kernel plus `pow` and `NINT`).
 - The tests can fail: job 11932837 on 835f259713 (`C_mutants_11932837.log`, script `smooth_mutants.py` in the same folder, throwaway tree):
-  nine changes to the port, each caught, `RESULT smooth mutants: ALL CAUGHT`; for the tests changed in stage D job 11935644 on c94ab96ca3 (`D10_mutants_11935644.log`,
-  `stageD_mutants.py`): sixteen changes, each caught, `RESULT stage D mutants: ALL CAUGHT`.
-- Both test files: job 11935641 on c94ab96ca3 (`D10_tests_11935641.log`): `100 passed`.
-- Rule checks (the ten files of PORT_BRIEF section 4): job 11935642 on c94ab96ca3 (`D10_rules_11935642.log`): `1 failed, 15526 passed, 4 skipped`; the failure,
+  nine changes to the port, each caught, `RESULT smooth mutants: ALL CAUGHT`; for the tests changed in stage D job 11936795 on bbf9c1e51d (`D12_mutants_11936795.log`,
+  `stageD_mutants.py`): nineteen changes, each caught, `RESULT stage D mutants: ALL CAUGHT`.
+- Both test files: job 11936836 on bbf9c1e51d (`D12_tests_11936836.log`): `101 passed`.
+- Rule checks (the ten files of PORT_BRIEF section 4): job 11936838 on bbf9c1e51d (`D12_rules_11936838.log`): `1 failed, 15526 passed, 4 skipped`; the failure,
   `test_no_formula_reimpl[exner_potential_temperature]`, is also on `origin/main` 5aee8e3658 (job 11932637), as are three of
   `tests/unit/test_param_collector.py` (`C_base_11932637.log`: `4 failed, 61 passed`).
 - Import rules: job 11932847: `5 passed, 1 skipped` (`test_import_boundaries.py`, `test_federation_plan.py`).
