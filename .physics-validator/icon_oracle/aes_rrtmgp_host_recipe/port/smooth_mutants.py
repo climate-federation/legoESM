@@ -44,6 +44,7 @@ MUTANTS = {
     # a guard removed
     "droplet_power_unmasked": (_RADII, "_pow(jnp.where(liquid, ratio, 1.0), _THIRD)", "_pow(ratio, _THIRD)"),
     "droplet_number_zero": (_RADII, "infinite = cdnc == 0.0", "infinite = jnp.zeros(cdnc.shape, bool)"),
+    "close_pressure_limits_accepted": ("clamp_pressure", "(floor if low == 0.0 else cap * low) + cap * high", "cap * (low + high)"),
     "close_limits_accepted": ("_check_limits", "if band and", "if False and"),
     "invalid_droplet_number_hidden": (_RADII, "ratio != 0.0", "ratio > 0.0"),
     "step_blend_accepted": (_BLEND, "and _switches(cfg).diff", "and False"),

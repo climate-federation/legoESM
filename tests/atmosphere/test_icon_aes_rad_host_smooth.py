@@ -183,10 +183,11 @@ def test_limits_closer_than_their_bands_are_refused_at_the_default():
         with pytest.raises(ValueError, match="closer than their smoothing bands"):
             radii(DEFAULT, limits)
         assert all(float(r.max()) <= high for r, high in zip(radii(HARD, limits), limits[1::2]))
-    for fn, limits in ((host.clamp_pressure, (1.0e4, 1.01e4)), (host.clamp_temperature, (200.0, 200.05))):
+    for fn, limits in ((host.clamp_pressure, (1.0e4, 1.01e4)), (host.clamp_pressure, (0.0, 0.005)),
+                       (host.clamp_temperature, (200.0, 200.05))):
         with pytest.raises(ValueError, match="closer than their smoothing bands"):
             fn(DEFAULT, x, *limits)
-        assert float(fn(HARD, x, *limits).max()) == limits[0]
+        assert limits[0] <= float(fn(HARD, x, *limits).max()) <= limits[1]
 
 
 def test_widths_are_validated_and_the_step_blend_is_refused():

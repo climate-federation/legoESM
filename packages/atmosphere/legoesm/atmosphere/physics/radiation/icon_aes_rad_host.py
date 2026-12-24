@@ -377,7 +377,7 @@ def clamp_pressure(cfg: IconAesRadHostConfig, src, low, high):
     tgt_min = jnp.asarray(low + j * eps, src.dtype)
     tgt_max = jnp.asarray(high - (n - 1 - j) * eps, src.dtype)
     floor, cap = w["pressure_width_Pa"] if low == 0.0 else w["limiter_rel_width"], w["limiter_rel_width"]
-    _check_limits("pressure", low, high, cap * (low + high))
+    _check_limits("pressure", low, high, (floor if low == 0.0 else cap * low) + cap * high)
     if floor == 0:
         p = fmax_gf10(src, tgt_min)
     else:
