@@ -188,8 +188,8 @@ def sweep(bank, meta, const, part):
         setattr(tk, fn, old)
     for fn, text in blind:
         print(f"  NOT SEEN {fn}: {text}")
-    print(f"RESULT sweep {part}: {total} changes, {total - stopped - len(blind)} seen by the bank, {stopped} stop with an "
-          f"error, {len(blind)} not seen")
+    print(f"RESULT sweep {part}: {total} changes, {total - stopped - len(blind)} seen by the bank, {stopped} stop with "
+          f"an error, {len(blind)} not seen")
 
 
 def changed(bank, meta, const, group):
