@@ -1,7 +1,7 @@
 # ICON-AES radiation host layer around RTE+RRTMGP — ForTress rules (CLAUDE.md RULE 6)
 
-Scheme key `aes_rrtmgp_host_recipe`. Status: stages A (compiled oracle), B (hard-form port, bitwise) and C
-(smooth default, tests, records) done; review and pull request follow (see HANDOFF at the end).
+Scheme key `aes_rrtmgp_host_recipe`. Status: stages A (compiled oracle), B (hard-form port, bitwise), C (smooth
+default, tests, records) and D (review by codex and GLM) done, pull request open (see HANDOFF at the end).
 Port: `packages/atmosphere/legoesm/atmosphere/physics/radiation/icon_aes_rad_host.py`. Nothing calls it.
 
 What this scheme is. ICON-AES computes radiation with the external RTE+RRTMGP library. Six ICON
@@ -205,15 +205,23 @@ oracle cases, where the hard form is bitwise ICON. "Band probes": four points in
 Three tests per switch: hard limit bitwise (`test_icon_aes_rad_host.py`); recorded gap
 (`test_default_gap_per_case_and_column_is_the_recorded_one`, through `icon_gaps`); derivative at the default inside the
 band against finite differences, not zero, and different from the hard form's (`test_gradient_through_every_switch`).
-Also: value and slope continuous across both ends of every band, exact outside.
+Also: value and slope continuous across both ends of every band, exact outside; the table limits hold to the last bit
+in fp64 and fp32 (samples across every limiter band, crowded at its ends). Control of these tests:
+`port/smooth_mutants.py`, 27 one-place changes of the smooth default, each must fail the test file (jobs under Evidence).
+Two smooth limits act one after the other: limits closer than their bands raise at a non-zero width (vote V51).
 
 Invariants kept by the default: pressures, temperatures and radii inside the table limits, cloud paths and gases
 >= 0, night flux exactly 0, cloud ties at `cqx` as in ICON, heating = flux convergence. Changed: a phase below 1 % of the
 cell's cloud water loses up to 0.15 % of that cloud water in radiation; the incident flux below cos(zenith) = 1e-3
 (3e-7 of the global mean insolation).
 
-Not smoothed, with reason: `zlwp > 0` for the droplet radius (vote V35): both arms return the table minimum as the path
-goes to 0; only the argument of the 1/3 power is masked so that the derivative stays finite. NaN: at the hard limit a NaN
+Not smoothed, with reason: `zlwp > 0` for the droplet radius (vote V35): at a fixed droplet number above 0 both arms return
+the table minimum as the path goes to 0; only the argument of the 1/3 power is masked so that the derivative stays finite.
+A droplet number of exactly 0 in a cell with liquid gives the upper limit in both forms (ICON: MIN of an infinite radius)
+with zero derivative (vote V50); as path and droplet number go to 0 TOGETHER the radius has no limit, in ICON as well
+(ICON's own droplet number is 2e7 or more by default, `mo_aes_cop_config.f90:84-87`). `ratio != 0.0`: a quotient path / dz /
+number that underflows to 0 gives the lower limit, as ICON's 0**(1/3) does; only with a droplet number of 0 and path / dz
+below 2.2e-308 would ICON give the upper one (rule R16, subnormals). NaN: at the hard limit a NaN
 pressure or temperature becomes a table limit, as in ICON's binary (operand order); the default returns NaN. A NaN cloud
 mass gives path 0 in both.
 
@@ -307,8 +315,10 @@ with no fixture point fails the job. Last line: `switch sides never reached: 0; 
   order of `mo_radiation_general.f90` indices 9-11 are 12850-16000, 16000-22650, 22650-29000 cm-1,
   which is where PAR (400-700 nm = 14286-25000 cm-1) lies. CONFIRMED: the indices and both band
   tables. PLAUSIBLE: this is an off-by-one-band defect of ICON-AES (PAR takes 53 % of a
-  near-infrared band and nothing from 22650-29000 cm-1). The port reproduces ICON; see OPEN FOR
-  COORDINATOR.
+  near-infrared band and nothing from 22650-29000 cm-1). ICON's own comment on the solar irradiance
+  (`mo_aes_phy_bcs.f90:315-333`) states the same shift between the two band orders (data 14, 1, ..., 13 = model 1, ..., 14).
+  Not proven: ICON's authors were not asked and nothing in the code says which order the fractions were made for. The port
+  reproduces ICON and has no corrected variant (coordinator, 2026-12-24).
 - F2, the inhomogeneity factors scale the shortwave cloud paths only; longwave cloud optics and
   both particle-size computations see the unscaled paths (call order above).
 - F3, `tk_sfc` goes to the longwave gas optics unclamped while `tlev`/`tlay` are clamped.
@@ -356,23 +366,31 @@ Logs, vote and review files: `/burg-archive/glab/users/pg2328/icon_port_jobs/sco
   scheme files are instrumented), 11922673 (first complete run, 4.78 MB of fixtures), 11922695,
   11922699 (self-check: upper droplet-radius clamp not reached -> edge value added), 11922707.
 
-Stages B and C, all on commit 6b2b9a3848 (job tree, x64; same log directory, `<name>_<job>.log`):
+Stages B, C and D, all on commit 96f815b1ab (job tree, x64; same log directory, `<name>_<job>.log`); later commits
+change this file only:
 
-- `cmp_11932884`: `RESULT hard port vs oracle: 1378/1379 arrays BITWISE, 1 bitwise except subnormal cells, 0 DIFFER; 156
-  arrays ICON leaves unwritten; 315 not output of a ported routine`; `cmpeager_11932885` (without jit): the same line.
+- `cmp_11934832`: `RESULT hard port vs oracle: 1378/1379 arrays BITWISE, 1 bitwise except subnormal cells, 0 DIFFER; 156
+  arrays ICON leaves unwritten; 315 not output of a ported routine`; `cmpeager_11934833` (without jit): the same line.
   The 1379 are 1354 banked arrays and 25 fluxes ICON keeps local, compared with the library's own values. The 315
   are listed by reason in `compare_port.py NOT_PORTED`.
-- `mutants_11932886`: `RESULT mutants: 24/24 caught; missed: none`.
-- `gaps_11932887`: gap table identical to the stored one (measured by job 11932358 on commit 47a10dcce4).
-- `test_11932888` (`tests/atmosphere/test_icon_aes_rad_host.py`): `7 passed`; `smooth_11932889`
-  (`tests/atmosphere/test_icon_aes_rad_host_smooth.py`): `91 passed`.
-- Rule checks of the brief: `rulesA_11932890` (contracts, parameter spec, inline coefficients, constants, saturation):
-  `15371 passed, 4 skipped`; `rulesB_11932891`: `1 failed, 148 passed`, the failure is
-  `test_no_formula_reimpl[exner_potential_temperature]`; `rulesC_11932892` (reachability audit, parameter collector,
+- `mutants_11934834` (hard form): `RESULT mutants: 24/24 caught; missed: none`.
+- `smoothmut_11933822` (smooth default, throwaway tree, commit 2e439944fd): `RESULT smooth mutants: 27/27 caught; missed: none`.
+  96f815b1ab changes one test only, the one of the table limits; `smoothmut_11935245` repeats on it the three mutants of the limits:
+  `RESULT smooth mutants: 3/3 caught; missed: none`.
+- `gaps_11934835`: `GAPS_IDENTICAL`, the gap table is the stored one byte for byte.
+- `test_11934836` (`tests/atmosphere/test_icon_aes_rad_host.py`): `7 passed`; `smooth_11934837`
+  (`tests/atmosphere/test_icon_aes_rad_host_smooth.py`): `95 passed`.
+- Rule checks of the brief: `rulesA_11934838` (contracts, parameter spec, inline coefficients, constants, saturation):
+  `15371 passed, 4 skipped`; `rulesB_11934839`: `1 failed, 148 passed`, the failure is
+  `test_no_formula_reimpl[exner_potential_temperature]`; `rulesC_11934840` (reachability audit, parameter collector,
   bounds, federation plan): `3 failed, 57 passed`, the failures are `test_param_collector.py`
   `test_spec_modules_matches_gate_annotated_set`, `test_seeded_values_recover_defaults`,
   `test_as_dict_respects_declared_finite_bounds`. The same four tests fail on the branch's starting point on main,
-  5aee8e3658 (`basecontrol_11932832`: `4 failed, 37 passed`); this module is not named in any of them as missing.
+  5aee8e3658 (`basecontrol_11932832`: `4 failed, 37 passed`). The seven
+  modules the first of them lists as unregistered do not include this one.
+- `lint_11933203` (commit 53fe91f015): ruff with the rules of CI plus unused names, on the files of this scheme:
+  `All checks passed!`. The import contracts (`lint-imports`) are not installed on the cluster: checked by GitHub only.
+- The head of stage C (b9e715c759) was verified again before the review: jobs 11932937 to 11932945, same results.
 
 ## Review record
 
@@ -445,6 +463,42 @@ GLM on the hard form (`reviewB_glm_answer.txt`: FIX; four earlier calls hit a 42
 | RISK: the guard `ratio > 0` hides a negative layer thickness, where ICON returns NaN | interface:1851 | accepted: `ratio != 0`, NaN reaches the result (test) |
 | NIT: `k_lts = -1` would silently take the lowest level | ICON's `cinhoml_jk` is 0 only without the blend | accepted: raises (V42) |
 
+GLM's closing answer on the hard form (`reviewB2_glm_answer.txt`, module of commit 6b2b9a3848): its three findings resolved,
+"No other hard-form difference found", verdict SHIP.
+
+Stage D, whole diff. The author of this stage did not write the port; own reading first (commits dbedd4bbc3, 607cf27843):
+mutant control of the smooth tests added; test that the table limits hold to the last bit added. REFUTED claim of this
+stage: 607cf27843 exchanged the operands of the smooth pressure and temperature limits because the other order was
+expected to pass a limit by one rounding error. It does not: with that order every limit is reached exactly in fp64 and
+fp32, samples crowded at both ends of every band (`smooth_11934837`; the error of the correction term is far below the
+spacing of numbers at the limit), so 2e439944fd takes the exchange back. A first version of that test stopped 0.6 % past
+the limit where the band ends at 1 %, seen because its mutant was caught by another test only; corrected in 96f815b1ab.
+Round 1 on commit 607cf27843, codex job 11933024
+(`reviewD1_codex_answer.txt`: FIX; "All four stage-B fixes are resolved", "No additional sign, unit, heating-budget or
+existing-file changes found"):
+
+| codex finding | check | outcome |
+|---|---|---|
+| BUG: `cdnc` = 0 where the smooth cloud mask keeps part of a cloud ICON drops gives a NaN radius | infinite radius in `min_rel`; test fails without the fix (mutant `droplet_number_zero`) | accepted, V50 |
+| BUG: equal minimum and maximum radius, accepted by ICON, return 10.025 for 10 | the second smooth limit acts inside the band of the first (mutant `close_limits_accepted`) | accepted, V51; ICON's own tables are 2.5-21.5 and 10-180 micron |
+| RISK: ozone modes 5 and 6 could lose the smooth floor unnoticed | only mode 4 was probed | accepted: test and mutant |
+| NIT: gap table one rounding error behind the code; "code state verified" out of date | column 13, 0.0025 against 0.0024999999999998834, from the operand exchange | gone with the exchange; Evidence rewritten |
+| NIT: "bitwise" in the module docstring without its conditions | - | conditions named |
+
+Round 2 on commit 97de925617, codex job 11933161 (`reviewD2_codex_answer.txt`: FIX): four of its five findings resolved; the
+check of close limits ignored the absolute band of the floor at 0 Pa (limits `(0, 0.005)` Pa passed it) -> accepted, test
+and mutant `close_pressure_limits_accepted`; "No additional NaN, bound violation, or lost derivative found on the
+documented ICON input domain". Votes V50 A, V51 A.
+
+GLM on the smooth forms at 2e439944fd (`reviewD1_glm_answer.txt`: FIX): "every other switch is C1 at both joins and exact
+outside its band", "Limits provably stay inside", "Units/signs consistent".
+
+| GLM finding | check | outcome |
+|---|---|---|
+| BUG: the ice radius gate is `sw.cgt(ziwp > 0.0, ...)`, its band is not the documented one; proposed fix `sw.gt("comparison_rel_width", ziwp > 0.0, ziwp, _CCWMIN * _G_PER_KG)` | `grep -n "ziwp > 0.0"` in the module and in the text GLM was given: the code IS the proposed line; `cgt` occurs only in the path threshold | refuted, a misreading; the tests GLM expects to fail pass (`smooth_11934837`) |
+| NIT: `ratio != 0.0` is a hard branch not on the list of exceptions; with `cdnc` = 0 and a quotient path / dz below 2.2e-308 it gives the lower limit, ICON the upper | true for such numbers only | recorded above under "Not smoothed" |
+| NIT: the test that ozone modes 5 and 6 equal mode 4 cannot fail | mutant `gas_floor_hard_in_ozone_modes_5_6` fails exactly that test | refuted |
+
 ## Votes (author / GLM / codex; majority wins; all 2026-12-23)
 
 | id | decision | author | GLM | codex |
@@ -495,7 +549,21 @@ Stages B and C (2026-12-24; `vote3_*`, `vote4_*`, `reviewB_codex_answer.txt` in 
 | V39 | of the solar tables carry only `ssi_cmip6_picontrol`, the one ICON reads | B | B | B |
 | V40 | the subnormal cell is named, counted and pinned (rule R16) | A | A | A |
 | V41 | a band-count mismatch of the irradiance raises (A) / cut silently (B) | A | A | B |
-| V42 | a negative `k_lts` with the blend on raises (proposed by GLM) | A | A | not asked, 2 of 3 |
+| V42 | a negative `k_lts` with the blend on raises (proposed by GLM) | A | A | A |
+
+Stage D (2026-12-24; `reviewD1_votes.md`, `reviewD1_codex_answer.txt`, `reviewD1_glm_answer.txt`, `reviewD2_codex_answer.txt`):
+
+| id | decision | author | GLM | codex |
+|---|---|---|---|---|
+| V43 | tolerances of the new tests: `check_grads` order 2, eps 1e-4, atol 1e-6, rtol 1e-5 (switches) / 1e-6 (no switch); jit against eager 1e-12; continuity at the band ends 1e-5 in value, 1e-4 in slope | A | A | A |
+| V44 | four probe points per band, at 0.2, 0.4, 0.6, 0.8 of it | A | A | A |
+| V45 | non-contiguous g-point limits raise | A | A | A |
+| V46 | the four fluxes ICON keeps local are returned, documented, and compared with the library's values | A | A | A |
+| V47 | a NaN cloud mass gives path 0 at the default too, as ICON's MERGE (A) / NaN (B) | A | A | A |
+| V48 | names of the test, gap and script files | A | A | A |
+| V49 | operand order of the smooth limits: withdrawn, its premise was refuted by measurement (Review record, stage D); stage C's order stays | - | - | - |
+| V50 | droplet number 0 with liquid gives the upper limit, zero derivative (A) / NaN (B) | A | A | A |
+| V51 | limits closer than their smoothing bands raise at a non-zero width (A) / hard limits there (B) | A | A | A |
 
 Voter remarks kept: GLM on V4, a stand-in that only logs must leave every array the host reads
 later defined (they are INOUT arrays already filled; the diagnostics stay at the sentinel). codex
@@ -544,9 +612,8 @@ disassembly; any use with the repo's own RTE+RRTMGP kernel.
 
 ## OPEN FOR COORDINATOR
 
-1. Finding F1: ICON applies the PAR fractions one band too low in the RRTMGP band order. The port's
-   hard form will reproduce ICON. Whether a corrected PAR variant should exist at all is a
-   big-picture choice (it would differ from ICON).
+1. Finding F1 (suspected, not proven): ICON seems to apply the PAR fractions one band too low in the RRTMGP band
+   order. The port reproduces ICON, no corrected variant (decided 2026-12-24); named in the pull request.
 2. Wiring facts for whoever wires this later (unchanged from the scout report, not blocking the
    kernels): ICON's gas tables are the extended 100-355 K ones and its cloud-optics tables differ
    from the repo's; ICON's longwave call uses absorption-only optical properties; the library
@@ -559,26 +626,17 @@ disassembly; any use with the repo's own RTE+RRTMGP kernel.
 
 - Branch `feat/icon2-aes_rrtmgp_host_recipe`; trees `/burg-archive/glab/users/pg2328/_icon2_aes_rrtmgp_host_recipe_{edit,job}`;
   logs, vote and review files, `jobids.txt`, `submit.sh` (moves the job tree to the pushed head and submits `<tag>
-  "<command>"` pairs) and `submit_oracle.sh` in
+  "<command>"` pairs), `verify.sh` (the full verification set), `st.sh` (its decisive log lines) and `submit_oracle.sh` in
   `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/aes_rrtmgp_host_recipe/`.
-- Stages A, B and C are done. Code state verified: 6b2b9a3848 (jobs under Evidence); later commits change only this file.
+- Stages A to D are done. Verdicts of the last review round and the head they are for: `verdicts.txt` in that directory.
   Files: the module `radiation/icon_aes_rad_host.py`; two constants in `legoesm/constants.py`; one line in
-  `param_collector.SPEC_MODULES`; `port/compare_port.py`, `port/smooth_gaps.py`, `port/minmax_sites.txt`; the two tests
-  `tests/atmosphere/test_icon_aes_rad_host{,_smooth}.py` with `icon_aes_rad_host_smooth_gaps.json`;
-  `docs/icon_port/schemes/aes_rrtmgp_host_recipe.json` (16 ported rows, 5 not applicable). Nothing calls the module.
-- Next: stage D, final review by codex and GLM on one head, then the pull request. The smooth forms have been voted
-  (V28-V37) and tested but not yet reviewed as code by anybody; the hard form was (codex and GLM, findings handled above).
+  `param_collector.SPEC_MODULES`; `port/compare_port.py`, `port/smooth_gaps.py`, `port/smooth_mutants.py`,
+  `port/minmax_sites.txt`; the two tests `tests/atmosphere/test_icon_aes_rad_host{,_smooth}.py` with
+  `icon_aes_rad_host_smooth_gaps.json`; `docs/icon_port/schemes/aes_rrtmgp_host_recipe.json` (16 ported rows, 5 not
+  applicable). Nothing calls the module.
+- Next: stage E, independent audit; the coordinator merges.
 - To re-measure the gaps after a change of a smooth form: `smooth_gaps.py banked OUT.json` under the XLA flags of
-  `tests/atmosphere/conftest.py`, copy OUT.json over the stored table, give the reason in the commit.
-- GLM: its closing answer on the hard form is PENDING in the shared queue
-  (`/burg-archive/glab/users/pg2328/icon_port_jobs/glm/q/aes_rrtmgp_host_recipe_reviewB_1.answer` when it arrives; request:
-  `reviewB2_glm_prompt.txt`). Its last verdict on record is FIX, with three findings (one refuted, two fixed, see
-  "Review record"); there is no GLM SHIP on the hard form yet. Stage D reads that answer first.
-- Codex has not seen the fixes to its stage B findings; its verdict on record is FIX as well.
-- UNASKED so far (made by the author alone in stages B and C, none changes a value of the hard form; put them to the
-  vote with the first review round): the tolerances of the new tests (`check_grads` eps 1e-4, atol 1e-6, rtol 1e-5 or
-  1e-6; jit against eager 1e-12; continuity at the band ends 1e-5 in value, 1e-4 in slope); the four probe points per
-  band (0.2, 0.4, 0.6, 0.8); a `ValueError` for non-contiguous g-point limits; returning the four fluxes ICON keeps
-  local; keeping ICON's result for a NaN cloud mass (path 0) at the smooth default; the names of the test and gap files.
-  V42 was decided by two of three (codex not asked).
-- Open votes: the list above. Open for the coordinator: the three items above.
+  `tests/atmosphere/conftest.py`, copy OUT.json over the stored table, give the reason in the commit. The mutants of the
+  smooth default need a throwaway tree (`MUTANT=1`), about 60 minutes.
+- Choices: all VOTED (tables above); UNASKED: none that changes a value, a tolerance or
+  what is accepted (names inside the module and the number of samples of the limits test are the author's). Open votes: none. Open for the coordinator: the three items above.
