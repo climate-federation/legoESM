@@ -99,12 +99,14 @@ def test_missing_or_unknown_cloud_inputs_raise(kw, match):
 
 
 def test_branches_the_oracle_cannot_reach():
-    """Static branches unreachable in ICON (UNCOVERED in RULES.md): a list without cloud water (then the droplet
-    inputs are not read) or with a repeated type (ICON keeps the last index, :483-493), LW or SW off."""
+    """Static branches unreachable in ICON (UNCOVERED in RULES.md): a list without cloud ice, without cloud water
+    (then the droplet inputs are not read) or with a repeated type (ICON keeps the last index, :483-493), LW or SW off."""
     plain = _clouds(**OWN)
-    ice_only = _clouds(use_general_cloud_optics=True, hyd_list=(iei.ECRAD_IQI,))
-    np.testing.assert_array_equal(ice_only["effective_radius"][0], plain["effective_radius"][1])
-    assert len(ice_only["mixing_ratio"]) == 1
+    for i, one, kw in ((0, iei.ECRAD_IQC, OWN), (1, iei.ECRAD_IQI, {})):
+        alone = _clouds(**kw, use_general_cloud_optics=True, hyd_list=(one,))
+        for k in ("mixing_ratio", "effective_radius"):
+            assert len(alone[k]) == 1
+            np.testing.assert_array_equal(alone[k][0], plain[k][i])
     twice = _clouds(**OWN, use_general_cloud_optics=True, hyd_list=(iei.ECRAD_IQC, iei.ECRAD_IQI, iei.ECRAD_IQC))
     assert twice["mixing_ratio"][0] is None and twice["effective_radius"][0] is None
     np.testing.assert_array_equal(twice["effective_radius"][2], plain["effective_radius"][0])

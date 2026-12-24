@@ -38,8 +38,10 @@ ICON input); outside its band every switch returns ICON's branch:
 * pressure 0.75 .. 0.765 of the lowest level: that level counts partly; the 3-D correction (at most 0.074 at ICON's
   tuning) was 2.1 times ICON's in the test column;
 * radii within 1 % of a clamp: 0.23 % (0.25 % at the exact tie); overlap factor: 0.10 % of the 3-D correction;
-* direct / total 0.99 .. 1: diffuse fraction up to 1.3e-3 too small; caps: 0.13 % too large, never above the cap, for
-  every diffuse fraction 0.99 .. 1 even without low cloud; larger of the two covers: 0.46 % of the 3-D correction.
+* direct / total 0.99 .. 1: diffuse fraction 1.25e-3 too small at 0.995 (a quarter of it), at most 1.5e-3 in the band;
+* caps, from 0.99 of the cap on: 0.13 % too large at 0.995 of it, at most 0.15 % in the band, never above the cap; this
+  holds for every diffuse fraction 0.99 .. 1 even without low cloud;
+* larger of the two covers: 0.46 % of the 3-D correction in the test column.
 
 Kept invariants: diffuse fractions in [0, 1], diffuse <= total transmissivity, radii inside the clamps; the cloud fraction
 is never above the larger of cloud cover and 1 (as ICON, which clamps cloud cover above 1 only with ``ecrad_check_input``).
@@ -47,7 +49,8 @@ Ported exactly (independent of model state): sun masks ``cosmu0 > 0`` and ``cosm
 seed.  Domain, as in ICON: droplet number > 0 and non-zero aerosol optical depth (0 / 0 gives NaN; droplet number 0 with
 water gives the largest radius, with derivative 0); negative cloud water gives a NaN liquid radius, negative cloud ice
 the minimum radius.  Single precision: with a surface band flux of exactly 0 the reverse-mode derivatives of that diffuse
-fraction overflow (NaN to ``cosmu0``) for 0 < cosmu0 <= 2**-105; ICON's lit ``cosmu0`` is at least 0.05 by default (vote U1).
+fraction overflow (NaN to ``cosmu0``) for 0 < cosmu0 <= 2**-105 (measured down to 2**-125); ICON's lit ``cosmu0`` is at
+least 0.05 by default (vote U1).
 
 Conventions: arrays ``(ncol, nlev)``, level 0 = model top, half levels ``(ncol, nlev + 1)``; bands
 last (``(ncol, nband)``, ``(ncol, nlev, nband)``); band indices 0-based; the
