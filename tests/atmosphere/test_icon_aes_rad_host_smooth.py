@@ -246,8 +246,8 @@ def test_widths_are_validated_and_the_step_blend_is_refused():
 
 def test_nan_state_surfaces_at_the_default():
     """ICON's compiled MAX / MIN replace a NaN pressure, temperature, cos(zenith) or, in a cell with ice, ice radius by a
-    limit (operand order of port/minmax_sites.txt, kept at the hard limit); the smooth default returns NaN (votes V58, V62).  A NaN cloud mass
-    gives path 0 in both (ICON's MERGE)."""
+    limit (operand order of port/minmax_sites.txt, kept at the hard limit); the smooth default returns NaN (votes V58, V62).
+    A NaN cloud mass gives path 0 in both (ICON's MERGE)."""
     nan = jnp.full((1, 1), jnp.nan)
     for fn, limit in ((lambda c: host.clamp_pressure(c, nan, *sg.PLAY), sg.PLAY[0]),
                       (lambda c: host.clamp_pressure(c, nan, 0.0, 1.0e6), 0.0),
