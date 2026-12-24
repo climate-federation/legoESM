@@ -10,10 +10,15 @@ BITWISE = same shape, dtype and bytes on every element ICON writes; no tolerance
 --mutant   control: change ONE site of the port (MUTANTS), or put a repo helper of the same process in
            its place (REUSE); the comparison must then fail, or show that the helper is bitwise.
 --only     consts, kernel or one call of meta.json (the short form for the mutant tests; the verdict says SUBSET)
+--sweep    K/N: how much of the arithmetic the bank can see.  Every + and - of the port in turn becomes the other one,
+           every product a*b*c becomes a*(b*c) and every a*b/c becomes a*(b/c) (part K of N of these sites); lists
+           the changes no banked array shows.  Always exit status 0.
 Lines starting with RESULT carry the verdict.  Exit status 0 = bitwise, 4 = a completed comparison that
 is not, 1 = a crash or a bank that does not have the expected content.
 """
 import argparse
+import ast
+import copy
 import functools
 import importlib.util
 import inspect
@@ -136,6 +141,64 @@ def plant(name):
     exec(compile(src.replace(old, new), f"<mutant {name}>", "exec"), vars(tk))
 
 
+# function -> groups of the bank that see it, tried in this order
+SWEEP = {
+    "closure": ["consts"], "_pressure": ["init"], "saturation": ["kernel"], "_half": ["init"],
+    "_column": ["init", "init_aligned"], "_deficit_variance": ["init"], "_buoyancy_weights": ["init", "sweep_kstart1"],
+    "sgscld_b95": ["kernel"], "stabfun_tkesv_light": ["kernel"], "coef_tridiag": ["kernel"], "pstab2_5": ["kernel"],
+    "qstab2_5": ["kernel"], "minimum_diffusivities": ["sweep_tkred", "sweep"],
+    "turb_tkesv": ["sweep", "step_30", "edge", "sweep_kstart1"],
+    "init_turb_tkesv": ["init", "init_ri", "init_aligned"]}
+
+
+def sweep_changes():
+    """(function, description, changed syntax tree) of every site of --sweep"""
+    flip = {ast.Add: ast.Sub, ast.Sub: ast.Add}
+    for fn in SWEEP:
+        tree = ast.parse(textwrap.dedent(inspect.getsource(getattr(tk, fn))))
+        index = {id(x) for n in ast.walk(tree) if isinstance(n, ast.Subscript) for x in ast.walk(n.slice)}
+        for i, n in enumerate(ast.walk(tree)):
+            if not isinstance(n, ast.BinOp) or id(n) in index:
+                continue
+            new = copy.deepcopy(tree)
+            m = next(x for j, x in enumerate(ast.walk(new)) if j == i)
+            if type(n.op) in flip:
+                m.op = flip[type(n.op)]()
+            elif isinstance(n.op, (ast.Mult, ast.Div)) and isinstance(getattr(n.left, "op", None), ast.Mult):
+                m.left, m.right, m.op = m.left.left, ast.BinOp(m.left.right, m.op, m.right), ast.Mult()
+            else:
+                continue
+            yield fn, f"{ast.unparse(n)}  ->  {ast.unparse(m)}", ast.fix_missing_locations(new)
+
+
+def sweep(bank, meta, const, part):
+    k, n = map(int, part.split("/"))
+    seen, blind = 0, []
+    for i, (fn, text, tree) in enumerate(sweep_changes()):
+        if i % n != k % n:
+            continue
+        seen, old = seen + 1, getattr(tk, fn)
+        exec(compile(tree, f"<sweep {fn}>", "exec"), vars(tk))
+        try:
+            if not any(changed(bank, meta, const, group) for group in SWEEP[fn]):
+                blind.append((fn, text))
+        except (ValueError, TypeError) as e:                     # shapes no longer fit: seen
+            print(f"  {fn}: {text[:150]}: {type(e).__name__}")
+        setattr(tk, fn, old)
+    for fn, text in blind:
+        print(f"  NOT SEEN {fn}: {text}")
+    print(f"RESULT sweep {part}: {seen} changes, {seen - len(blind)} seen by the bank, {len(blind)} not seen")
+
+
+def changed(bank, meta, const, group):
+    """does the port, called eagerly, differ from the bank on this group?"""
+    if group == "consts":
+        port = port_constants()
+        return any(float.fromhex(v) != port[k] for k, v in const.items())
+    pairs = run_kernels(bank) if group == "kernel" else run_case(bank, meta, group)
+    return any(np.ascontiguousarray(o).tobytes() != np.ascontiguousarray(p).tobytes() for o, p in pairs.values())
+
+
 class Tally:
     """Byte comparison of named arrays."""
 
@@ -254,6 +317,7 @@ def main():
     ap.add_argument("--no-libm", action="store_true")
     ap.add_argument("--mutant", choices=sorted([*MUTANTS, *REUSE]))
     ap.add_argument("--only")
+    ap.add_argument("--sweep", metavar="K/N")
     a = ap.parse_args()
     if not a.no_libm:
         tk._exp, tk._log, tk._pow = (aes.glibc_hook(n, k) for n, k in (("exp", 1), ("log", 1), ("pow", 2)))
@@ -272,6 +336,10 @@ def main():
         raise SystemExit(f"consts.json: {sorted(set(const) ^ set(port))} missing or unexpected")
     if a.only not in (None, "consts", "kernel", *meta):
         raise SystemExit(f"--only {a.only}: no such group")
+    if a.sweep:
+        with jax.disable_jit():                                  # one program per operation, reused by all changes
+            sweep(a.bank, meta, const, a.sweep)
+        return 0
     t = Tally()
     if a.only in (None, "consts"):
         for k, v in const.items():

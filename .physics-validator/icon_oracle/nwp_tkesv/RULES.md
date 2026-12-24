@@ -6,8 +6,10 @@ constants, no routine). A column turbulence closure with prognostic turbulence k
 potential temperature variance `tt`, total-water variance `qq` and their covariance `qt` on half levels, algebraic
 fluxes, a statistical cloud scheme for the buoyancy terms, and implicit vertical diffusion of u, v, T, qv, qc.
 
-**State: stage A done (compiled oracle, banked fixtures, coverage). No JAX port exists yet.** Nothing existing in the
-repository was changed; nothing is wired. TKE and the three (co)variances are plain inputs and outputs of the kernel;
+**State: stages A (compiled oracle, banked fixtures, coverage) and B (hard-form JAX port, bitwise on the whole bank) done.** The port is
+`packages/atmosphere/legoesm/atmosphere/physics/turbulence/icon_tkesv.py`; the only existing file changed is
+`packages/core/legoesm/timestepping/tridiagonal.py` (one new `operation_order`, T8). The smooth differentiable default (stage C) does not
+exist yet. Nothing is wired. TKE and the three (co)variances are plain inputs and outputs of the kernel;
 surface fluxes, the tile-aggregated lower boundary values `lbc_*`, `tvm`, deformation and divergence are plain inputs
 (coordinator note of the scope vote; atmosphere only, user decision 2026-12-23).
 The argument `tke` is TKE itself [m2 s-2], not the turbulent velocity scale `sqrt(2 TKE)` that ICON's `turbdiff` / `turbtran` carry
@@ -37,15 +39,27 @@ factors 1; `k_st = 2`). The values are banked as compiled in `banked/consts.json
 
 Proof that they are dead: the dispatch above, and the coverage build, in which every line of the dead arms inside
 `turb_tkesv` is removed by the compiler (no executable line) and no dead routine is entered. Called but not rows of this
-scheme: `sat_pres_water`, `spec_humi`, `dqsatdT` (`mo_thdyn_functions.f90:94, 130, 203`): to come from repo helpers if
-measured bitwise equal on `kernels.npz` (`thermo_*`, both coefficient sets).
+scheme: `sat_pres_water`, `spec_humi`, `dqsatdT` (`mo_thdyn_functions.f90:94, 130, 203`), see "Port".
 
-Search before building (RULE 4), edit tree at origin/main 3c03e98cc0: `grep -rln -i -E
-'tkesv|ttvar|qqvar|qtvar|mironov|machulskaya|sgscld|cuijpers' packages src/legoesm tests docs/icon_port` finds nothing.
-Leads for stage B, read but not measured: `icon_turb_utilities.zpsat_w` (form of `sat_pres_water`),
-`icon_aes_graupel.icon_aes_dqsatdT` (form of `dqsatdT`, but it squares with `pow(d, 2.0)`; ICON multiplies here),
-`icon_turb_diffusion.tkv_minimum` (same logic as :1871-1905, other operation order and an extra molecular floor),
-`timestepping.tridiagonal.thomas_solve(operation_order="icon_tdma")` (see T8).
+## Port (stage B)
+
+`icon_tkesv.py` holds ICON's arithmetic in ICON's order with ICON's routine names; `init_turb_tkesv` and `turb_tkesv` take and return whole
+`(ncol, level)` arrays. Structure that differs from the Fortran, none of it arithmetic: the mean-state part both routines share is one
+function (`_column`), the matrix routine works on the solved levels only, levels ICON does not write are not returned (T14).
+
+Search before building (RULE 4), at origin/main 3c03e98cc0: `grep -rln -i -E 'tkesv|ttvar|qqvar|qtvar|mironov|machulskaya|sgscld|cuijpers'
+packages src/legoesm tests docs/icon_port` finds nothing, so there was no TKESV code. Pieces of it, each measured on the bank
+(`compare_port.py`, options `--mutant repo_...`):
+
+| ICON | repo candidate | measured | used |
+|---|---|---|---|
+| `sat_pres_water` | `icon_switches.tetens_vapor_pressure` (takes the coefficients) | bitwise, both coefficient sets | yes |
+| `spec_humi` | `icon_aes_graupel.icon_aes_specific_humidity` | bitwise | yes |
+| saturation coefficients | `icon_graupel.icon_graupel_coefficients` (`itype_satpres` 1, 2; raises on others) | bitwise (`consts.json`, `thermo_sat2`) | yes |
+| `dqsatdT` | `icon_aes_graupel.icon_aes_dqsatdT` | bitwise for set 1; set 2 differs (1 kernel array, 25 call outputs), because its coefficients are fixed to set 1 | no, two lines with the coefficients as arguments |
+| `tridiag` | `thomas_solve(operation_order="icon_tdma")` | last-bit differences in every solve (T8) | extended by the order `"icon_tkesv"` |
+| :1868-1911 | `icon_turb_diffusion.tkv_minimum` | REPO_TKV | no (T13) |
+| MAX, MIN | `icon_switches.fmax_gf10`, `fmin_gf10` | bitwise | yes |
 
 ## Oracle
 
@@ -94,22 +108,30 @@ tendency, deep cloud, very cold and dry, upper jet, `gz0 = 0.01` and `gz0 = 0`, 
 
 Size: 3.4 MB in 30 files.
 
-## Translation rules found so far (spans read; the port must confirm each)
+## Translation rules and their audit records
 
-| id | Fortran pattern | guard | emission |
-|---|---|---|---|
-| T1 | `d_m**(1./3.)` (:794), exponent without kind | default REAL is 4 bytes in ICON's build | exponent `float(np.float32(1/3))`; `c_tke`, `c_m`, `b_m` must equal `consts.json` (compiler-folded; Python's `16.6**exponent` gives the same bits). Reaches the TKE source of horizontal shear through `hdiv` only |
-| T2 | `EXP(cpd_o_rd*LOG(x))`, `cpd_o_rd = 1/rd_o_cpd` | :915, :972, :1119, :2568, :3054 | glibc `exp`, `log`; factor 3.4999999999999996, not `cpd/rd`; surface: `EXP(rd_o_cpd*LOG(ps/p0ref))` (:1007, :2199) |
-| T3 | `x**2`, `x**3`, `c**(-cn2o3)` | -O0 object code (`minmax_sites.txt`) | `x*x`; `x*(x*x)` (`__powidf2`, :2089, :2094); libm `pow` (:2109), whose base takes only two values |
-| T4 | `MAX(a, b)`, `MIN(a, b)` | no NaN in the domain | operand order matters only for +0 / -0 ties; listing in `minmax_sites.txt`, counts in `census.txt` |
-| T5 | `MERGE(a, b, mask)` with scalar arguments | gfortran 10.2 -O0 branches and evaluates only the selected side (object code of :4579, :5084) | `jnp.where` evaluates both, so the unselected side needs a safe argument: `tke2` is unset in the first iteration (:4579, :4580), `hwght(:,1)` is never set (:930, :3002), `rho_fl(:,ke+1)` does not exist (:5047, :5083, :5084 with full-level fields) |
-| T6 | `+ omimpl*(...)` with `omimpl = 1 - impl = 0` | all callers pass `impl = 1` | for finite operands it adds a zero, so only the sign of a zero result can change (a non-finite operand would give NaN; none occurs in the bank) |
-| T7 | coefficients of `coef_tridiag` | half-level fields use `m_coef = m`, full-level fields `m + 1`; density ratios multiply first | keep `dr*p*coef` and `fnonsta + impl*(pp + qq - lin*dt)` left to right; the wind equation has its own order (:5107). Its lower arm computes `qq` from `coef(:,ke+1)` = `tkvm(:,ke+1)`, which ICON leaves unset, and never uses it (:5104): do not carry that element into a shared expression |
-| T8 | `tridiag` | first level divides twice, interior multiplies by a reciprocal, last level divides directly | repo mode `icon_tdma` has the same first level and interior (with the off-diagonal signs changed) but multiplies by the reciprocal at the last level: expect a last-bit difference there. The port must divide at the last level, unless the bank shows that the repo mode is bitwise |
-| T9 | arrays reused under the same name | `tau_e`, `tkvm`, `diff_sclr` are recomputed with the new TKE (:2364-2369); `t_tens` first holds the dissipation heating (:2526-2541); `q_t`, `th_l` are overwritten at the end | separate names in the port |
-| T10 | `ABS((SIGN(1, svar) + 1)*0.5)` in the 0/1 cloud scheme (:5212) | reached only by a direct call (`kernels.npz`) | cloud water `min(svar, q_t)` (:5243); cover 1 if that is `>= 1e-25`, else 0. The sign of a zero `svar` cannot be seen: the final clip (:5244) sets cover and water to 0 when the water is below 1e-25 |
-| T11 | saturation coefficients | run-time variables, `c5les = c3les*(tmelt - c4les)` evaluated at run time | same expression from the same constants |
-| T12 | PARAMETERs local to `init_turb_tkesv` (:2793-2803) | not in `consts.json` (not visible outside the routine); decimal literals exact in working precision or rounded once | `tkemax_ini = 1e2`, `ttvarmax_ini = 1e2`, `taumax_ini = 1e3`, `Rimax_ini = 0.95`, `Rimin_ini = -1e2`, `Gm2lrg_ini = 1e10`, `l_smooth_ini = .TRUE.` |
+Span = lines of `mo_turb_tkesv.f90` unless another file is named. "Caught" names the planted one-site change of the port that the bank
+rejects (`compare_port.py --mutant`, jobs under Evidence): it shows that the bank can see the rule being broken.
+
+| id | Fortran pattern and span | assumptions (guard) | emission | evidence | known failure conditions |
+|---|---|---|---|---|---|
+| T1 | `d_m**(1./3.)` (:794), exponent without kind | default REAL is 4 bytes in ICON's build | exponent `float(np.float32(1/3))` | `c_tke`, `c_m`, `b_m` equal the compiled values; caught `t1_exponent` | a build with `-fdefault-real-8` (13 files change) |
+| T2 | `EXP(cpd_o_rd*LOG(x))`, `cpd_o_rd = 1/rd_o_cpd` (:915, :972, :1119, :2568, :3054); `EXP(rd_o_cpd*LOG(ps/p0ref))` (:1007, :2199) | `x >= 1e-25` | the same with the `_exp`, `_log` hooks; the factor is 3.4999999999999996, the same double as `cpd/rd` | caught `t2_exner_exponent` (3.5) | XLA's own exp and log differ from glibc's in the last bits (below) |
+| T3 | `x**2`, `x**3` (:2085-2094); `c**(-cn2o3)` (:2109) | -O0 object code: products (`__powidf2` for the cube), libm `pow` | `x*x`, `x*x*x` (`(x*x)*x` and `x*(x*x)` are the same number); `_pow` hook | caught `step_t3_cube` (cube through `pow`) | another optimisation level may expand powers differently |
+| T4 | `MAX(a, b)`, `MIN(a, b)`, 152 sites with MERGE | no NaN in the domain | `fmax_gf10`, `fmin_gf10` (first operand if strictly larger / smaller, else the second). The operand order can only show on a tie of +0 and -0, so where one operand is the constant 0 the order follows the object code (`minmax_sites.txt`): the variable is returned on a tie at :1283, :2554, :2580, :3333, :4588, :5221, :5227 (`fmax(0.0, y)`), the constant at :2066, :2566 (`fmax(y, 0.0)`) | bank bitwise | the bank does not see this order: swapping :2554 changed no output (job 11933391) |
+| T5 | `MERGE(a, b, mask)` with scalar arguments | gfortran 10.2 -O0 evaluates only the selected side (object code of :4579, :5084) | `jnp.where` with a safe argument on the other side: Python loop for `tke2` (:4579), level slices for `hwght(:,1)` (:930, :3002), `rho_fl(:,ke+1)` never indexed (:5047, :5083, :5084), `rcld` and `th_l_th_v` replaced by 1 where not used (:5218, :1449), `exp` of a non-positive argument (:5230) | bank bitwise, all results finite | none known |
+| T6 | `+ omimpl*(...)`, `omimpl = 1 - impl = 0`, and the factors `impl` (:5037-5124) | all callers pass `impl = 1`; finite operands | left out (vote P6) | every solve of the bank bitwise, zeros included | a result of exactly -0 plus the term +0 would be +0 in ICON; a non-finite operand would give NaN |
+| T7 | `coef_tridiag` (:4886-5133) | half-level fields use `m_coef = m`, full-level fields `m + 1` | `dr*p*coef` left to right; `1 + (pp + qq - lin*dt)`; the wind equation has its own order (:5107); `coef(:,ke+1)`, unset in ICON and unused, is never read | caught `matrix_order`, `neumann_order` | `kstart_moist >= ke`: refused with ValueError (vote P10) |
+| T8 | `tridiag` (:4786-4873) | pivots `1 + diffusion > 0` | `thomas_solve(-a, c, -b, f, operation_order="icon_tkesv")`: `"icon_tdma"` with the last row divided by its pivot | caught `t8_last_row` (`"icon_tdma"`) | none in the domain |
+| T9 | arrays reused under the same name: `tau_e`, `tkvm`, `diff_sclr` (:2364-2369), `t_tens` (:2526-2541), `q_t`, `th_l` (:2566, :2603) | | new names, or rebinding after the last use | caught `step_old_tau_e` | none known |
+| T10 | `ABS((SIGN(1, svar) + 1)*0.5)` (:5212) | reached only by a direct call of `sgscld_b95` | `copysign`; cover and water are 0 when the water is below 1e-25 (:5244) | `kernels.npz`, `cloud` | the sign of a zero `svar` cannot be seen |
+| T11 | saturation coefficients, `c5les = c3les*(tmelt - c4les)` | run-time variables | computed in `closure` in the same order | `consts.json`; `thermo_sat1`, `thermo_sat2`; caught `dqsat_two_divisions` | none known |
+| T12 | PARAMETERs local to `init_turb_tkesv` (:2793-2803) | not in `consts.json` | `_TKEMAX_INI = 1e2`, `_TTVARMAX_INI = 1e2`, `_TAUMAX_INI = 1e3`, `_RIMAX_INI = 0.95`, `_RIMIN_INI = -1e2`, `_GM2LRG_INI = 1e10`; smoothing always on | `init_ri` reaches every one of them (`census.txt`) | none known |
+| T13 | minimum diffusivities (:1868-1911) | | ICON's order `((tkred_sfc_h*tkred_sfc)*4e-3)*dz`; the repo's `tkv_minimum` multiplies in another order and has a molecular floor | caught `minimum_order`, `minimum_order_ramp`, only on `sweep_tkred` | none known |
+| T14 | INTENT(OUT) elements ICON never writes | | not returned: `tkvm`, `tkvh`, `edr`, `tet_flux`, `vap_flux`, `liq_flux` have shape `(ncol, ke)` (half levels 1..ke), `tket_hshr` `(ncol, ke-1)` (half levels 2..ke, so element 0 is half level 2) | `compare_port.py` stops if a compared element carries the unwritten mark | a caller must not index these arrays with ICON's level number |
+
+Other planted changes, all caught: `half_level_weight`, `column_gradient_sign`, `deficit_covariance_sign`, `buoyancy_order`, `cloud_tail`, `cloud_tie`,
+`stabfun_order`, `stabfun_iterations`, `pstab_term`, `qstab_term`, `step_flux_sign`, `step_filter`, `step_qv_limit`, `init_filter`, `init_discriminant`.
 
 Order of operations worth noting: the stability functions are doubled (scalars, Ri < 0, :1915) and multiplied by 0.4
 (momentum, Ri > 0, :1999) before the minimum diffusivities; the TKE equation uses diffusivities of the old TKE, the mean

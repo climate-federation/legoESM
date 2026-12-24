@@ -1,6 +1,6 @@
 """ICON TKESV turbulence closure (``inwp_turb = 7``; Mironov and Machulskaya): port of ICON
 release-2026.10-public 7de853356c ``mo_turb_tkesv.f90`` / ``mo_data_tkesv.f90`` under the ForTress
-strategy (CLAUDE.md RULE 6).  Oracle, translation rules T1-T12 and votes:
+translation rules T1-T14 and votes
 ``.physics-validator/icon_oracle/nwp_tkesv/RULES.md``.
 
 :func:`turb_tkesv` advances turbulence kinetic energy (TKE, ``tke`` [m2 s-2], not ``sqrt(2 TKE)``) and
@@ -53,7 +53,7 @@ _P0REF = constants.p0ref_icon
 _VTMPC1 = constants.R_v / _RD - 1.0         # vtmpc1 = rvd_m_o
 _RVD = _VTMPC1 + 1.0                        # Rvd
 _RD_O_CPD = _RD / _CPD
-_CPD_O_RD = 1.0 / _RD_O_CPD                 # not cpd/rd (T2)
+_CPD_O_RD = 1.0 / _RD_O_CPD
 _ALVDCP = constants.L_v_icon / _CPD
 
 # --- numerical limits (mo_data_tkesv.f90:347-360, 430) ---
@@ -543,7 +543,7 @@ def turb_tkesv(cfg, *, kstart_moist, ltmpcor, dt, hhl, rdz_half, rdz_full, ps, r
     source = shear_prod - beta * w_th_v
     work = ut_sso * u + vt_sso * v
     dp_up, dp_dn = dp0[:, :-1], dp0[:, 1:]
-    source = source + fmax(0.0, (-work[:, 1:] * dp_up + -work[:, :-1] * dp_dn) / (dp_up + dp_dn))
+    source = source + fmax((-work[:, 1:] * dp_up + -work[:, :-1] * dp_dn) / (dp_up + dp_dn), 0.0)
     sm_0 = (cl.b_m - cl.d_4 / cfg.d_mom) / cl.d_2
     fakt = 1.0 / ((2.0 * sm_0) * (2.0 * sm_0))
     lay = cfg.a_hshr * akt * 0.5 * l_hori[:, None]
