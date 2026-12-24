@@ -194,7 +194,7 @@ def icon_pmsl_ifs_levels(z, z_sfc, method: int):
     """``kextrap, wfac_extrap, zextrap`` of :func:`icon_pmsl_ifs` from the full-level heights ``z``
     ``(..., nlev)`` and the surface height: 150 m above ground, method 5 10 m, blended to 150 m over
     terrain between 1500 and 2000 m.  Without a level pair around that height the lowest pair is
-    extrapolated; if the heights decrease downward, that is a lowest level above it and a weight <= 0."""
+    extrapolated; if the heights decrease downward, that is a lowest level at or above it, weight <= 0."""
     _check_method(method)
     z, z_sfc = jnp.asarray(z), jnp.asarray(z_sfc)
     start = _START_DWD if method == ICON_PMSL_DWD else _START_IFS
@@ -228,7 +228,7 @@ def icon_pmsl_scan_start(z, z_ref, threshold):
 
 def _integrate(sw, pres, t_from, t_to, dtdz, dz):
     """Hydrostatic pressure after the height step ``dz`` from ``t_from`` to ``t_to``:
-    constant gradient ``dtdz`` where it exceeds 1e-4 K/m, else the mean temperature."""
+    constant gradient ``dtdz`` where its size exceeds 1e-4 K/m, else the mean temperature."""
     apart = jnp.abs(dtdz) > _DTDZ_THRESH
     steep = sw.cgt(apart, jnp.abs(dtdz), _DTDZ_THRESH)
     by_gradient = -_G / (_RD * jnp.where(apart, dtdz, 1.0)) * _log(t_to / t_from)

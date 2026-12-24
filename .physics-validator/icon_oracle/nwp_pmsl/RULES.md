@@ -332,6 +332,7 @@ Level routines, stage B (`oracle_`, `compareL_`, `testL_`, `testS_`, `rulesL_<jo
 | 11933154 | 997320333a | rule checks of the brief | `1 failed, 15526 passed, 4 skipped`; the same failure as in job 11932058 |
 | 11933277 | b76f0176dd | port after the review fixes, strict flags | `5 cases, 122 arrays, 122 BITWISE, 0 differ`; `6 cases, 60 arrays, 60 BITWISE, 0 differ`; `GAPS_SAME_BYTES` |
 | 11933278 | b76f0176dd | both test files | `62 passed` |
+| 11933396, 11933397, 11933398 | 6f9ba04659 | comparison, both test files, rule checks after the text fixes; the commits after it change docstrings and this file only | `122 arrays, 122 BITWISE, 0 differ` and `60 arrays, 60 BITWISE, 0 differ`; `62 passed`; `1 failed, 15526 passed, 4 skipped`, the same failure as in job 11932058 |
 
 "BITWISE" for a real array means equal bits (NaN by position, vote B8); level indices are equal as integers after the
 shift from ICON's 1-based to the port's 0-based numbers.
@@ -470,17 +471,19 @@ Stages B and C (2026-12-24; prompt and answers `voteB_*`, `voteC2_*`, `voteC3_*`
 | C8 | gap table per case, width, pressure and column, non-zero entries only (A) | A | A | A | A |
 | C9 | gradient test: smallest relative change that counts as "the switch carries derivative": 1e-9 (A) / 1e-6 with two exemptions (B) / 0 (C); smallest measured 5.4e-7 | A | A | A | A |
 | C10 | jit against eager at the default: 1e-12 (A) / 1e-13 (B) / bitwise under strict flags (C); measured 1.4e-14 | A | A | B | A |
-| C11 | names of the kernels, config fields and constants as written (A) | A | pending | A | A |
-| C12 | `check_grads`: forward and reverse, order 1, relative step 1e-8, tolerances 1e-6 (A) | A | pending | A | A |
-| C13 | analytic tests: sea-level terrain exact (method 3: 2e-8), 6.5 K/km column within 1e-13 (IFS) and 1e-7 (GME) (A) / the same for all three IFS methods (B) | B | pending | B | B |
-| C14 | the five one-operation controls (A) | A | pending | A | A |
-| C15 | heights of the `smooth_bands` columns (A) | A | pending | A | A |
-| C16 | every config field excluded from training in `__param_spec__` (A) | A | pending | A | A |
+| C11 | names of the kernels, config fields and constants as written (A) | A | A | A | A |
+| C12 | `check_grads`: forward and reverse, order 1, relative step 1e-8, tolerances 1e-6 (A) | A | A | A | A |
+| C13 | analytic tests: sea-level terrain exact (method 3: 2e-8), 6.5 K/km column within 1e-13 (IFS) and 1e-7 (GME) (A) / the same for all three IFS methods (B) | B | B | B | B |
+| C14 | the five one-operation controls (A) | A | A | A | A |
+| C15 | heights of the `smooth_bands` columns (A) | A | A | A | A |
+| C16 | every config field excluded from training in `__param_spec__` (A) | A | A | A | A |
 
 Notes on the votes.
 - L2: codex wanted both weights NaN if either height is missing, because the lapse-rate clamps could hide a missing
   `zpbl2`. They do not: with only the `zpbl2` weight NaN the pressure is NaN at the default widths and at the hard limit
   (`test_column_without_a_level_pair_is_nan`; the compiled ICON does the same, `nan_probe sai:wfacpbl2=nan`).
+- C11-C16: GLM's votes came with its review of 2026-12-24 (`glm_portreview_1.answer`). It was asked about C13 in the form
+  already extended to the three IFS methods and answered "keep as written", which is B here.
 - C4: GLM added that `MAX(248.15, .)` acts in cold columns and must be smoothed. It does not: in ICON the `MIN` and the
   `MAX` stand inside the arm `tempv_out_pbl1 > 290.65` (:444-447); the prompt had shown them on one line.
 - codex asked for complementary weights at :289-297 (the nested form has them), for the overshoot of the caps (measured
@@ -598,8 +601,13 @@ routing and integration signs agree. Round 6 is closed" (the last open item of s
 5. a +0 / -0 mismatch failed but was reported as zero columns -> counted by bits;
 6. two sentences were too strong (sea-level terrain with method 3; which settings divide by zero) -> corrected.
 
-GLM: not answered yet. Its tool refused every review request of this day ("429 Rate limit reached for requests"); the
-request now waits in the shared queue as `nwp_pmsl_portreview_1` (text: `scope2/nwp_pmsl/glm_portreview_1.md`).
+GLM (shared queue, request `nwp_pmsl_portreview_1`, code of commit `610a8b51f7`; answer `glm_portreview_1.answer`):
+"No real-valued divergence found: associations, strictness, MAX/MIN order, signed zero, dz signs, and level indexing are
+term-by-term exact." Verdict **FIX**, for three points:
+1. with a NaN height the port's NaN has another sign bit than ICON's (SAI step 2: `-(g*dz)` against `(-grav)*dz`) -> not
+   changed: NaN results are compared by position, not by payload or sign (vote B8, 3 of 3);
+2. with two different NaN inputs the payload differs (order of the two temperatures in the mean) -> the same;
+3. the docstring of `_integrate` said "where it exceeds 1e-4 K/m"; the test is on the size of the gradient -> fixed.
 
 ## Review record (stage B, level routines)
 
@@ -619,6 +627,10 @@ five findings of round 1 confirmed fixed. Findings, all in texts, all fixed: P13
 lower-tie control; HANDOFF justified an exact index for heights that are state with the continuity of the interpolated
 value alone; two more columns had to be left out of the gradient test (terrain at the ends of the ramp); "bitwise" for
 indices means equal integers; the docstring sentence on the lowest pair needed the same condition on the heights.
+
+Round 3, commit `6f9ba04659`. codex (job 11933395, `reviewL3_codex.out`): **SHIP**, all five findings confirmed fixed; two
+wording points taken (a lowest level "at or above" the start height; the coefficients jump only where a level between the
+top and the lowest one passes the target).
 
 GLM: the review request waits in the shared queue as `nwp_pmsl_reviewL_1` (text: `scope2/nwp_pmsl/glm_reviewL_1.md`).
 
@@ -657,8 +669,8 @@ Next, stage C for the three level functions. What is missing is a decision on re
    - Heights fixed, as in ICON (`z_mc`, `z_ifc` are grid fields): the index, the weight, the start height of method 5 and
      the scan start do not depend on state. RULE 5 puts such index picks out of its scope: they stay exact, like the
      height-only tests of vote C5. No width field, no gap.
-   - Heights that are state (a model with a pressure coordinate): the index and the weight jump where a level passes the
-     target (weight 0 in the upper pair, 1 in the lower one), so they are not differentiable there. The interpolated value
+   - Heights that are state (a model with a pressure coordinate): the index and the weight jump where a level between
+     the top and the lowest one passes the target (weight 0 in the upper pair, 1 in the lower one), so they are not differentiable there. The interpolated value
      `w f(k) + (1-w) f(k+1)` does not jump (for heights that decrease downward): both sides give `f` at that level, and the
      fallback uses the same pair and formula as the bracket it replaces. It is continuous with a kink where the slope of the
      profile changes, as any linear interpolation; between the levels its derivative with respect to the heights comes from
@@ -681,10 +693,8 @@ Next, stage C for the three level functions. What is missing is a decision on re
 5. `docs/icon_port/schemes/nwp_pmsl.json`: `differentiable` of the rows `prepare_extrap` and `prepare_extrap_ifspp` once item
    3 is green. `start_idx_diff_threshold` returns only an integer that the port does not use: decide by the same vote
    whether its flag is true or the note says why the question does not arise.
-6. Votes and reviews still open from stages B and C: GLM's review of the hard pressure kernels (`nwp_pmsl_portreview_1`,
-   waits in the shared queue; text `scope2/nwp_pmsl/glm_portreview_1.md`), GLM's votes C11-C16,
-   GLM's votes L1-L8 (`nwp_pmsl_voteL_1`) and its review of the level routines (`nwp_pmsl_reviewL_1`).
-   Every one of these is already decided by two equal votes. Read the answers in
+6. Still in the shared GLM queue: its votes L1-L8 (`nwp_pmsl_voteL_1`; each question is already decided by two equal votes)
+   and its review of the level routines (`nwp_pmsl_reviewL_1`). Do not submit them again. Read the answers in
    `/burg-archive/glab/users/pg2328/icon_port_jobs/glm/q/`, copy them to the log directory, act on them, complete the tables.
 
 Then stage D: final review by codex and GLM on one head, pull request with the section "Known limits".
