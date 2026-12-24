@@ -500,7 +500,7 @@ Verification set on ca32720e6a, the code after round 1:
 | 11937409 | lint, the CI selection | `All checks passed!` |
 | 11937303 (a818969fc2) | the oracle compiled again from the pinned ICON source | `compare fix_oracle vs fixtures: 81/81 output arrays bitwise equal -> BITWISE`; `banked manifest: ... agree with this run`; `ORACLE_JOB_DONE` |
 
-Repeated on dfba7f390c (jobs 11937659 to 11937663) with the same decisive lines. Later commits change comments, docstrings and records only.
+The first five checks were repeated on dfba7f390c (jobs 11937659 to 11937663) and on 76148cf65d (11937860 to 11937864) with the same decisive lines. Later commits change comments, docstrings and records only.
 
 Round 2, head 36a28f06d4 (the code of ca32720e6a), codex (job 11937472) and GLM (`review_D2_glm.out`): FIX from both. Neither found a wrong sign, unit, constant or order.
 
@@ -520,7 +520,15 @@ confirmed the operand order of `MIN(cooper, znimax)` and did not raise the other
 | codex RISK: the bound of vote D2 left out the density: a unit tangent of the mixing ratio is a tangent rho of the mass | right; formula corrected here, the docstring gives a round bound that holds for every density below 70 kg/m3 |
 | codex NIT: the derivative by the number is negative | "of size" added; the code comment no longer gives a formula |
 | codex NIT: 1.09e-19 is the smallest width sampled, not the smallest legal one | corrected |
-| GLM NIT: with snow above about 1e123 kg/m3, or a mass near the largest double, an intermediate is infinite and the default gives NaN or `x_min` where ICON stays finite | no change: not a mass of any atmosphere |
+| GLM NIT: with a mass near the largest double an intermediate is infinite and the default gives `x_min` where ICON gives `x_max` | no change: not a mass of any atmosphere. GLM also named snow with q rho / ams above 1e123; codex objects that the raw snow intercept falls with the mass at the warm clamp (round 4); not measured |
+
+Round 4, head 76148cf65d (the text changes above), codex (job 11937866): SHIP; GLM (`review_D4_glm.out`): SHIP. Remarks, all settled in the next commit, which changes text only:
+
+| finding | what was done |
+|---|---|
+| codex and GLM NIT: the bound of 1e-18 kg/m3 in the docstring needs its density condition | "for `rho` below 70 kg/m^3" added |
+| codex NIT: jobs 11937659 to 11937663 repeat only the first five checks of the table | said so |
+| codex NIT: the snow example of GLM's remark is not supported | corrected in the table of round 3 |
 
 The verdicts of the last round are not written here, because that would change the reviewed head: they are in `verdicts.txt` and in the pull request.
 

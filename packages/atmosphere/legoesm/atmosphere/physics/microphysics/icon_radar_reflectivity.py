@@ -63,7 +63,8 @@ hard maximum that does not reach Z either (vote D1; needed in float32).
 float32: the reverse derivative of one-moment cloud ice by temperature overflows where ice is
 present above 385 K (5e-2 kg/kg; 397 K at 1e-3), measured in job 11935555; float64 is finite to 599 K.
 The forward derivative by a mass can overflow at the limits of the mean mass, but not while ``q_crit``
-is above 1e-18 kg/m^3 (ICON: 1e-8), whatever the width (job 11937622, vote D2).
+is above 1e-18 kg/m^3 (ICON: 1e-8), whatever the width, for ``rho`` below 70 kg/m^3 (job 11937622,
+vote D2).
 
 As in ICON:
 
