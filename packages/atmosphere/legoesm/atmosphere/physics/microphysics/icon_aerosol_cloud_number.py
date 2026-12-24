@@ -95,7 +95,7 @@ arguments the other cells are undefined in Fortran; keeping the caller's values 
 what gfortran 10.2 -O0 did in the oracle, not an ICON result.  Never-read ICON arguments
 (``qc``, ``hhl`` of the CAMS routine, ``kend`` of the dispatchers, ``lacc``) are not in the
 signatures.  Inputs outside ICON's own domain are not handled: negative or NaN aerosol,
-``rho = 0`` in the CAMS routine, ``kc_inv`` outside the column.
+``rho = 0`` in the CAMS routine, ``kc_inv`` outside the column, a surface at 12000 m or above.
 
 References: ICON 2026.10 source above; Segal & Khain (2006, JGR 111, D15204); Tegen et al.
 (1997, JGR 102, 23895); Bozzo et al. (2020, GMD 13, 1007), Table A1.

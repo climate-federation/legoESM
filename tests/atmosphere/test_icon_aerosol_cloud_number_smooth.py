@@ -5,10 +5,11 @@
 * GAP: per fixture column, each width at its default (others 0) and all together vs the hard limit,
   stored in icon_aerosol_cloud_number_smooth_gaps.json (port/smooth_gaps.py), checked through
   ``icon_gaps``.  port/mutant_sweep.py puts each smoothed site back to ICON's hard form, one at a
-  time, and the table must change.
+  time: the table changes for every site but MIN(8, ..), which has no visible gap.
 * GRADIENT: at the default, per smoothed site, on the columns built for it with the largest gap of
   its field: forward derivative converges to central differences, ``check_grads``, and the VJP is
-  finite and differs from that of the port with THAT ONE SITE put back to ICON's hard form.
+  finite and differs from that of the port with THAT ONE SITE put back to ICON's hard form.  Limits no
+  banked column reaches or shows have direct tests at the tie: MIN(8, ..), DeMott's and the dust routine's.
 Plus jit = eager, and the facts behind the switches that stay hard (votes C9, C10, C13).
 """
 import importlib.util

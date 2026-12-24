@@ -143,8 +143,8 @@ smooth made-up profiles, not a model atmosphere: the routines take them as indep
 | `cdnc_bands` (20 columns, `tune_sc_eis` = 7) | `calc_cdnc_from_cloud_num` | pressure ratio 0.925 exactly and up to 0.95, `eis` 7 .. 7.15, `kc_inv = nlev` under a strong inversion, both limits of the pressure factor, `cloud_num` at 50e6 |
 | `ncn_tegen_tie` | `ncn_from_tau_aerosol_speccnconst` | lowest layer mid-height exactly z0 = 3000 m in all 16 columns |
 
-Pre-call content of INOUT buffers is `-999.0` (vote A5) and is banked as `in_<name>`; cells ICON does not
-write come back as `-999.0`. For buffers that are INTENT(OUT) in ICON (`ncn` of the Tegen profile,
+Pre-call content of the output buffers is `-999.0` (vote A5; `cloud_num` of `update_cloud_num` holds 200e6, and the
+profile routine's `cloud_num` is real input) and is banked as `in_<name>`; cells ICON does not write come back with it. For buffers that are INTENT(OUT) in ICON (`ncn` of the Tegen profile,
 `cloud_num` of the two activation routines, `cdnc` / `cloud_num` of `init_cloud_num_cdnc`, `cdnc` of
 `calc_cloud_num_cdnc`) the unwritten cells are undefined by the Fortran standard: the banked `-999.0` there
 records what gfortran 10.2 did (nothing), it is not an ICON result (codex, vote A5). Stage B decides what
@@ -152,7 +152,8 @@ the port returns there.
 
 Excluded, because ICON defines no result: negative or NaN aerosol numbers, optical depths or mixing ratios
 (`LOG` of a negative number), `kc_inv` outside 1..nlev (ICON would read out of bounds), density 0 (0/0 in the
-CAMS routine), and all three dust modes zero with the optical depth above `aod_crit` in
+CAMS routine), a surface at `zmax` = 12000 m or above (the height integral of both Tegen profiles is 0 at 12000 m and
+negative above), and all three dust modes zero with the optical depth above `aod_crit` in
 `aerosol_prepare_inas_dust` (0/0). N_CN = 0 IS included: `LOG(0) = -Inf`, then `MAX(-Inf, 0) = 0`.
 
 ## Translation rules (pattern, guard, emission) and their audit record
@@ -399,7 +400,7 @@ Stage D. Prompts and answers `review/D1_*` (codex job 11933085).
 | D2 | the three routines ported earlier: A private names stay, both proofs named in the rows / B public `icon_<routine>` names, the comparison calls those / C new wrappers with `widths=` | A, then B | pending (queue) | B | B |
 | D3 | `kc_inv` outside the column: A left, documented / B clipped / C raise when concrete | A | pending (queue) | C | open until GLM answers (code as A) |
 | D4 | gradient test of the profile's limiters: A one site per limiter / B joint | A | pending (queue) | A | A |
-| D5 | per-site gradient test, smallest difference that counts: A 1e-6 of the largest derivative / B another value | A | not asked yet | A | A |
+| D5 | per-site gradient test, smallest difference that counts: A 1e-6 of the largest derivative / B another value | A | pending (queue) | A | A |
 
 ## Review record
 
@@ -444,10 +445,9 @@ the source, the manifest or the log, SHIP. GLM (rounds 3 and 4 in one answer): `
 line forms, the whole-file listing comparison and the header all closed, no new hazard, SHIP. The commit
 after 74b91e9c8f changes this file only (job ids and this record).
 
-No finding of any round concerned the wrapper, the fixtures, the tags or the banked arrays; the banked
-`.npz` files, `meta.json`, `manifest.txt`, `coverage.txt` and `literals_r8k.txt` are unchanged since job
-11922632 (the manifest therefore lists the harness file checksums of that commit, 49e378efcb; the later
-commits changed gates, headers and this file only).
+No finding of any stage A round concerned the wrapper, the fixtures, the tags or the banked arrays; through stage A the
+banked `.npz` files, `meta.json`, `manifest.txt`, `coverage.txt` and `literals_r8k.txt` stayed those of job 11922632
+(49e378efcb). The present bank and manifest are those of job 11932049 (d69b781857, stage C, nine calls added).
 
 Stage B, round 1, commit 4054cae22f. Codex (job 11922864): no translation error in the twelve routines, FIX for
 three weaknesses of the evidence, all closed in a16249b12d and 1621bcb8df:
@@ -489,6 +489,11 @@ Round 2, commit b6563ab9c2. Codex (job 11933283): round-1 findings closed, renam
 | OPEN item 1 quoted the counts of the first bank | true | 25 of 106 and 106 of 106 (job 11932059) |
 | the cap is exact from 2.01/1.99, not 1.01 | true | "1.01 %" |
 
+Round 3, commit 44f9083753. Codex (job 11933431): round-2 findings closed (the new limit test fails for all four hard
+limits, job 11933437), no new finding in the port, SHIP with four remarks on wording, all taken over after that commit:
+the pre-call values, the manifest's job, the list of votes, the header of the smooth tests; and one on ICON itself: a
+surface at 12000 m makes the height integral of the Tegen profiles 0 (now under "Excluded").
+
 Own findings of this stage: this file claimed that the port clamps a `kc_inv` outside the column; measured (job
 11933045), it does not (rule T9 corrected, vote D3). Single precision (job 11933003): all outputs and gradients of the
 smooth default are finite on four fixtures; values agree with double precision to 1e-5 of the largest value.
@@ -510,7 +515,7 @@ smooth default are finite on four fixtures; values agree with double precision t
 
 ## Choices made
 
-VOTED (tables above): A1i-A9, B1-B18, C1-C16, D1-D4; V17 withdrawn, so vote C14 stands.
+VOTED (tables above): A1i-A9, B1-B18, C1-C16, D1-D5; V17 withdrawn, so vote C14 stands.
 UNASKED: none known. Dictated by the brief or the repository, not choices: gfortran 10.2, `-O0 -ffp-contract=off`, the
 build directory, the scheme-table format, standalone kernels, the 0.01 width, the gap tolerance (1e-6 relative,
 1e-12 absolute), the anchor of the `SPEC_MODULES` line. Sizes, seeds and sample values of the synthetic inputs are
@@ -532,7 +537,7 @@ inside A6 and C1; the sample points of the gradient tests (0.1-0.4 % off the fix
   unless GLM's reason changes the picture).
 - Stage C (smooth default): done on 88d82267df (jobs 11932414-18).
 - Stage D (review, pull request): running. Round 1 codex on 21c4e3a0fc: FIX, all findings closed (see "Review record").
-  GLM round 1 (smooth form, votes D1-D4) waits in the shared queue as
+  GLM round 1 (smooth form, votes D1-D5) waits in the shared queue as
   `nwp_aerosol_cloud_number_coupling_reviewD_1`. Verification jobs of the latest code commit: see the end of `jobids.txt`
   and the logs `D<round>_<what>_<job>.log`; the final list goes into `verdicts.txt` there.
 - To re-run (from the job tree at a pushed commit, `icon_port_jobs/scope2/run.sbatch <job tree> <sha> "<command>"`), with
@@ -547,4 +552,4 @@ inside A6 and C1; the sample points of the gradient tests (0.1-0.4 % off the fix
   - the oracle: `sbatch --export=ALL,WT=<job tree>,EXPECT_SHA=<sha> -o <log>
     <job tree>/scripts/cluster/icon_physics/build_run_aerosol_cloud_number_oracle.sbatch` (2 minutes)
 - Next: both reviewers SHIP on one head, `verdicts.txt`, the pull request; then stage E (independent audit).
-- Open votes: GLM's on V17 and D1-D4. OPEN FOR COORDINATOR: items 1, 4 and 5 above (2 and 3 are settled).
+- Open votes: GLM's on V17 and D1-D5. OPEN FOR COORDINATOR: items 1, 4 and 5 above (2 and 3 are settled).
