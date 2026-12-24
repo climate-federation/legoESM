@@ -242,7 +242,8 @@ def compare_native(fdir, meta):
         got, ref = run_dbz(z, m["init"], m["entry"], icon_radar_reflectivity)[mask], z["out_z"][mask]
         if not np.array_equal(got == 0.0, ref == 0.0):
             raise SystemExit(f"{name}: zero cells differ")
-        rel = np.max(np.abs(got - ref)[ref > 0.0] / ref[ref > 0.0])          # NaN stays NaN and fails below
+        on = ref != 0.0
+        rel = np.max(np.abs(got - ref)[on] / np.abs(ref[on]))                # NaN stays NaN and fails below
         n += ref.size
         routine = m["entry"][4:]
         worst[routine] = max(worst[routine], (rel, name)) if rel == rel else (rel, name)
