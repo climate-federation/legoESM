@@ -66,7 +66,7 @@ the RBF kernel depends on the resolution in km and gave reconstruction coefficie
 bank, whose winds were wrong by orders of magnitude for that reason, was thrown away. Eight levels below 2.4 km.
 `metrics_terrain`: hills with slopes up to 0.45, stretched layers. `metrics_flat`: uniform 300 m layers, all slopes 0. The edge slopes and layer
 metrics follow the definitions of `mo_vertical_grid.f90`; the slopes at cells and vertices are made by ICON's `init_vertical_grid_for_les`.
-The cell winds u, v are the RBF reconstruction of vn, as in ICON. Surface fluxes of heat and moisture are positive upward.
+The cell winds u, v are the RBF reconstruction of vn, as in ICON. Surface fluxes of heat and moisture are positive upward: ICON adds them to the lowest level (:3092), and the flat water budget closes with that sign.
 
 | case | metric | what it adds |
 |---|---|---|
@@ -79,36 +79,37 @@ The cell winds u, v are the RBF reconstruction of vn, as in ICON. Surface fluxes
 | `tke_implicit` | terrain | Deardorff, implicit |
 | `tke_explicit` | terrain | Deardorff, explicit, flux profiles on |
 | `tke_explicit_below` | terrain | the same with other values in the level below the TKE array: isolates the out-of-bounds read |
-| `tke_edges` | flat | cells with TKE exactly 0, exactly neutral columns, a 60 s step (negative TKE is reset) |
-| `tke_band` | terrain | stability length within 3 % of the grid length, km_min 40 |
+| `tke_edges` | flat | cells with TKE exactly 0, exactly neutral columns, km_min 0.5, a 60 s step (negative TKE is reset) |
+| `tke_band` | terrain | stability length within 3 % of the grid length, km_min 52.5 |
 
 Arms reached (counts over 80 columns x 7 interior half levels, 640 cells, 1080 edge or 378 vertex points; MIN and MAX have no branch at `-O0`, so gcov cannot
-see them and `run_oracle.py` counts them on the banked arrays; job 11942107):
+see them and `run_oracle.py` counts them on the banked arrays; job 11942218). `run_oracle.py fixtures` fails if one of the 42 sides is never reached over the cases together:
 
 | switch | taken / not taken, points within 1 % |
 |---|---|
 | MAX(0, mech/2 - N2/Pr) | zero 174 to 346, positive 214 to 386 per case; `smag_band` 92 points within 1 % of the shear term |
 | km_min floors, Smagorinsky | both sides at cells, vertices, edges and half-level cells in every case; `smag_band` 35 / 6 / 75 / 39 points up to 1 % above |
-| km_min floors, Deardorff | both sides at vertices and edges (km and kh) in every case, at cells in `tke_edges` and `tke_band`; few points within 1 % (at most 6 for kh at edges) |
+| km_min floors, Deardorff | both sides at vertices and edges (km and kh) in every case, at cells in `tke_edges` and `tke_band`. Thin just above the floor: `tke_band` has 2 / 1 / 5 / 4 / 3 points up to 1 % above it for km at cells, vertices, edges, half-level cells and kh at edges |
 | dthvdz > 0 | 308 to 348 stable, 112 to 235 unstable, 140 exactly neutral in `tke_edges` |
-| MIN(l_grid, l_stable) | stability length smaller 170 to 341, grid length 219 to 390; 105 stable points within 1 % in `tke_band` |
+| MIN(l_grid, l_stable) | stability length smaller 170 to 341; grid length smaller in stable air 5 to 155; 105 stable points within 1 % in `tke_band` |
 | lowest level, 1.8 dz | below both lengths 14 to 18, below the grid length only 1 to 5, above the grid length 61 (terrain) or 80 (flat) |
-| negative TKE reset | 11 points in `tke_edges`, none elsewhere; 48 points there have TKE exactly 0 |
+| negative TKE reset | 30 points in `tke_edges` (11 from a positive TKE, 19 from TKE exactly 0, which is reset to 0), none elsewhere; 48 points there start with TKE exactly 0 |
 
 ## Controls
 
-Banking job 11942107 (commit 88b7973055) made the bank; the enforcing job on the commit that adds the bank runs the committed files against it. Logs:
+Banking job 11942218 (commit 74ebc2d640) made the bank; the enforcing job on the commit that adds the bank runs the committed files against it. Logs:
 `/burg-archive/glab/users/pg2328/_icon2_build/les_sgs_3d_metric/logs/oracle-<job>.out`.
 
-- `r8` (`-fdefault-real-8`): `369/369 output arrays bitwise equal -> BITWISE`. Stronger: ICON's object file has the same sha256 with and without the
+- `r8` (`-fdefault-real-8`): `379/379 output arrays bitwise equal -> BITWISE`. Stronger: ICON's object file has the same sha256 with and without the
   flag, so the file holds no default-real literal or variable.
-- `cov` (`--coverage`) and `bounds` (`-fcheck=bounds`): `369/369 ... -> BITWISE`. The second one also shows that nothing reads or writes out of bounds
+- `cov` (`--coverage`) and `bounds` (`-fcheck=bounds`): `379/379 ... -> BITWISE`. The second one also shows that nothing reads or writes out of bounds
   apart from P3 below, whose array the fixtures extend.
 - `undef`: signalling NaN in every local, `p_test_run = .FALSE.`, NaN in the work arrays that the driver allocates without setting them:
   `45 arrays of the Deardorff cases depend on unset memory, none of the Smagorinsky cases -> AS DECLARED`. The list with levels is `banked/undefined.txt`.
   A constant fill of the heap (`MALLOC_PERTURB_`) was tried first and missed the dependence of w, because it cancels in differences.
+- `tke_explicit` and `tke_explicit_below` must differ in exactly `diff_tke`, `tke_new`, `tke_tracer_new`: `RESULT level below the TKE array: changes [...]`.
 - planted failure: one output changed in its last bit is rejected (`RESULT control: one changed last bit is rejected`).
-- ICON's driver against the step-by-step run: `BITWISE` in all 11 cases (12 arrays each).
+- ICON's driver against the step-by-step run: `BITWISE` in all 11 cases (12 arrays each; the arrays banked under `km_ic` and `kh_ic` are ICON's `tkvm` and `tkvh`).
 - a normal run reads the banked inputs and must reproduce the bank, its manifest (fixtures, harness files, ICON's object file) and the five listings.
 
 ## Defects of ICON's Deardorff path at this commit, and how the oracle pins them
@@ -118,10 +119,10 @@ These concern `inwp_turb = 4` only; the Smagorinsky path reads no unset memory (
 | id | defect | evidence | pin |
 |---|---|---|---|
 | P1 | `kh_ie` (:63) is never allocated in this module (the flat module allocates its own), but `prognostic_tke` writes it (:1134, :1142) and `diffuse_scalar` reads it (:2855). ICON's driver crashes | probe `kh_ie`: exit 139 (segmentation fault) | the wrapper allocates it before the call (vote Q2) |
-| P2 | `prognostic_tke` declares local `vn_ie`, `vt_ie` (:766-767) that hide the module arrays. `diffuse_hori_velocity` and `diffuse_vert_velocity` then use the module arrays, which nobody has set | control `undef`: ddt_u, ddt_v, ddt_w, w change at every level they are set | 0, which is what ICON itself sets when `p_test_run` is on (:149-157). With zeros all metric terms that use them vanish on this path |
+| P2 | `prognostic_tke` declares local `vn_ie`, `vt_ie` (:766-767) that hide the module arrays. `diffuse_hori_velocity` and `diffuse_vert_velocity` then use the module arrays, which nobody has set | control `undef`: ddt_u, ddt_v, ddt_w, w change at every level they are set | 0, which is what ICON itself sets when `p_test_run` is on (:149-157). With zeros the parts of the metric terms that use the edge winds at half levels vanish on this path; the parts that use the vertex winds (`u_iv`, `v_iv`) and w stay |
 | P3 | `diffuse_tke` reads the full-level TKE at level nlev+1 (:3305-3306 and :3416), outside the array. In ICON that is level 1 of the next block, or of the next tracer | probe `tke_bounds`: "Index '9' of dimension 2 of array 'var' above upper bound of 8" | the fixtures give the array a level nlev+1 with random banked values (`in_tke_tracer[:, 8]`, vote Q4) |
 | P4 | `diffuse_tke` reads two unset local values at the lowest half level: `nabla2_ie` at nlev (set for 2..nlev-1, read to nlev) and `km_e` at nlev+1 (then floored by km_min) | control `undef`: TKE at levels nlev and nlev+1 | 0 through `-finit-real=zero` (vote Q3), so `km_e(nlev+1) = km_min` |
-| P5 | `diffuse_tke` multiplies the horizontal TKE gradient by the module `km_ie` (:3346), which the driver has just set to 0 (:147): the horizontal TKE flux is always 0 | read off the code | none needed: defined behaviour, ported as it is |
+| P5 | `diffuse_tke` multiplies the horizontal TKE gradient by the module `km_ie` (:3346), which the driver has just set to 0 (:147): the horizontal TKE flux is 0 at the half levels ICON computes (2..nlev-1; nlev is P4) | read off the code | none needed: defined behaviour, ported as it is |
 
 Vote Q5 (GLM and codex against Claude): the port's Deardorff step takes the level below the TKE array as a REQUIRED argument; it does not hide a choice.
 
@@ -138,7 +139,7 @@ Read off the code, not tested against a reference. They go into the port's KNOWN
   distance (:2121); the tangential flux to vertex 2 takes `inv_ddqz_z_half_v` at jk-1 (:2167), that to vertex 1 at jk (:2186).
   ICON marks :2165 and :2184 with "check orig. code"; both divide by `edge_vert_length`.
 - `diffuse_vert_velocity`, implicit: the matrix has (slopes + 2) (:2328-2336) where the explicit form has 2 (1 + slopes) (:2291-2301).
-- `diffuse_scalar`: the slope terms at the edges are set to 0 at the lowest level (:2822); the explicit scheme leaves out the tangential slope at the top and lowest level.
+- `diffuse_scalar`: one of the slope terms, `metric_tend_e`, is set to 0 at the lowest level (:2822), while the slope part of the horizontal gradient stays (:2855-2862); the explicit scheme leaves out the tangential slope at the top and lowest level.
 - `diffuse_tke`: the implicit matrix has the factor 2 (slopes + 2), twice that of the explicit form on flat layers; its row 2 subtracts c(jc,1),
   which is 0, instead of c(jc,2) (:3481); the explicit form divides by the full-level thickness (:3420).
 - `prognostic_tke`: the viscosities of the new step are made from the old TKE (:1096), and the shear production uses the old viscosity.
@@ -176,9 +177,10 @@ The rules T1-T18 of `../aes_tmx/RULES.md` apply to the shared kernels.
 | T5 | `tdma_solver` (iconmath, :3507) | TKE only, b diagonally dominant | `m = b - c'a`, `c' = c/m`, `d' = (d - d'a)/m`; a third operation order next to `icon_tdma` |
 | T6 | sums and products as written | everywhere | left to right; note the factor order of every flux, for example `- 2/3 * (...) * inv_dz * slope` |
 | T7 | loop index after the loop (:1642-1652, `jk` = nlev) | explicit scheme, lowest level | level nlev |
-| T8 | strain at half levels accumulated in three loops (:430-520) | nlev >= 6 (below that the top and bottom loops overlap and count levels twice) | per half level: weight of the level below first, then the level above; the top and lowest half level start from 0 and add three terms in loop order |
-| T9 | levels ICON does not set | `mech_prod`, `bruvais` at the first and last half level, `ddt_w` there, `diff_tke` there | keep the previous value (0 in the bank); `diff_tke` and `hor_tend_w` are banked only at the levels ICON sets |
+| T8 | strain at half levels accumulated in three loops (:430-520) | nlev >= 6 (below that the top and bottom loops overlap and count levels twice) | half level k = `wgtfac_e(k)*D(k-1)` first (the level above), then `+ (1-wgtfac_e(k))*D(k)`. These weights are the other way round than in `vn_ie` and in the repository's `full_to_half`, which cannot be used here; the top and lowest half level start from 0 and add three terms in loop order |
+| T9 | levels ICON does not set | `mech_prod`, `bruvais` at the first and last half level (the fixtures start them at -999, so the bank shows -999 there); `ddt_w` at the first and last half level, except that `p_test_run` clears the whole array (:2025-2028); `diff_tke` there | keep the previous value; `diff_tke` and `hor_tend_w` are banked only at the levels ICON sets |
 | T10 | pentagon vertices | ICON repeats a valid index with coefficient 0 | the repository pads with -1 and masks; `run_oracle.py: _index` substitutes the last valid index |
+| T11 | flux profiles are added to what is already there (:1936-1947, :3151-3168) | `sampling` on; off leaves them untouched | the fixtures start the profiles at random non-zero values (`in_profiles`) and bank them in both states |
 
 Switches on traced state (RULE 5, stage C): MAX(0, .) under the root; the floors km_min at six places (Smagorinsky: cell, vertex, edge, half-level
 cell; Deardorff: also kh at edges and twice inside `diffuse_tke`); stable or not (dthvdz > 0); MIN of grid and stability length and of 1.8 dz; the reset
@@ -212,14 +214,40 @@ Question texts in short; the answers of 2026-12-24 (Claude / GLM / codex).
 | Q10 | show local arrays through the halo-exchange stub (A) or outputs only (B) | A | A | A | A |
 | Q11 | step-by-step run that must equal ICON's driver (A) or driver only (B) | A | A | A | A |
 | Q12 | closed sphere only, the rest UNCOVERED (A) or a boundary case (B) | A | A | A | A |
-Q13 to Q19 (choices made while building) are asked in the harness review below.
+| Q13 | the 800 m sphere is the Earth-size grid shrunk (A), because the grid built at 800 m gets RBF coefficients up to 1785 | A | A | A | A |
+| Q14 | cell winds are the RBF reconstruction of vn (A) or independent fields (B) | A | A | A | A |
+| Q15 | inputs next to the switches: `smag_band` and an added case `tke_band`, within 3 % (A) or other (B) | A | A | A | A |
+| Q16 | time step 3 s; km_min 20 in `smag_dry_floor`, 40 in `tke_band`, 0.5 and 60 s in `tke_edges` (A) or other (B) | A | A | A | A; 40 was replaced later, see Q20 |
+| Q17 | `diff_tke`, `hor_tend_w` banked only at the levels ICON sets (A) or everywhere with the pinned zeros (B) | A | A | A | A |
+| Q18 | unset-memory control writes NaN into the work arrays (A) or other (B) | A | A | A | A |
+| Q19 | the manifest pins the hash of ICON's object file (A) or other (B) | A | A | A | A |
+
+Q13 to Q19 were built first and voted afterwards, in the harness review.
+Q20 to Q23 (choices made while fixing round 1) are asked in round 2.
 
 ## Review of the harness
 
-Round 1 (codex and GLM) runs on the commit that adds the bank.
+Round 1 on commit 15e5b95e13 (bank of job 11942107, enforcing job 11942114): codex FIX, GLM FIX.
 
-UNASKED decisions: none known.
+| from | finding | outcome |
+|---|---|---|
+| codex | the dry case checked that ICON clears the moisture tendencies but did not bank them | fixed: ICON's two lines run verbatim as step 10 from tendencies of 1, and the result is banked |
+| codex | the count of negative-TKE resets (11) left out resets from TKE exactly 0 | fixed: 30, of which 19 from 0 |
+| codex | rule T8 had the two interpolation weights the wrong way round | fixed after reading :448-457 and :476-484 |
+| codex | flux profiles started from 0 and were banked only when sampling, so overwriting instead of adding would pass | fixed: random non-zero start, banked in every case |
+| codex | a port that clears the levels ICON leaves alone would pass | fixed for `mech_prod`, `bruvais`: they start at -999 |
+| codex | the bounds probe accepted any Fortran runtime error | fixed: the exact message is required |
+| codex | P2, P5 and the note on :2822 claimed too much | fixed |
+| GLM | nothing required the pair that isolates P3 to differ | fixed: gate on exactly three arrays |
+| GLM | counts of the switch sides were printed, not required | fixed: gate on 42 sides. It failed at first: `tke_band` had no km at vertices or half-level cells within 1 % above the floor of 40 (job 11942211), hence Q20 |
+| GLM | the sign of the surface fluxes was only asserted | holds: :3092 adds the flux to the lowest level, and the flat water budget closes to 1.5e-14 with it |
+| GLM | `tkvm`, `tkvh` and, for TKE, `mech_prod`, `bruvais` are not banked | does not hold: they are banked as `km_ic`, `kh_ic`, and `prognostic_tke` does not use the other two |
+| GLM | no run is compared with the bank | does not hold: GLM saw only a shortened job file; job 11942114 printed `RESULT compare fix_oracle vs fixtures: 369/369 output arrays bitwise equal` |
+
+Round 2 (codex and GLM, on the changes only) is running.
+
+UNASKED decisions: Q20 to Q23 until round 2 is in.
 
 ## HANDOFF
 
-Branch `feat/icon2-les_sgs_3d_metric`. Bank committed; the enforcing job and the harness review are running.
+Branch `feat/icon2-les_sgs_3d_metric`. New bank from job 11942218 committed; the enforcing job and review round 2 are running.
