@@ -63,14 +63,18 @@ MUTANT_WITNESS = {
     "nearest_lowest_pair": "swiss00 swiss12",
     "ml_depth_tie": "cape_3km cape_ml cin_ml lcl_ml lfc_ml",
     "ml_start_tie": "cape_3km cape_ml cin_ml lfc_ml",
+    "ml_sum_order": "cape_3km cape_ml cin_ml",
     "mu_maximum": "cape_mu cin_mu",
     "mu_limit_tie": "cape_mu cin_mu",
+    "mu_above_limit": "cape_mu cin_mu",
     "cosmo_depth_tie": "cape_mu_cosmo cin_mu_cosmo",
     "p850_tie": "si swiss00",
     "swiss_order": "swiss00 swiss12",
     "cloud_tie": "cloudtop",
     "wet_bulb_tie": "snowlmt",
     "wet_bulb_order": "snowlmt",
+    "snow_top_tie": "snowlmt",
+    "snow_top_none": "snowlmt",
     "integral_order": "vert_integral",
     "esat_coefficients": "esat_water_ifs",
     "fqvs_order": "fqvs",
@@ -232,7 +236,8 @@ def test_any_batch_shape():
 
 
 def test_single_level_column():
-    """ICON's loops over neighbours do not run: no level is found, and the parcel works on its own level only."""
+    """ICON's loops over neighbours do not run: no level is found, and the parcel works on its own level only.  The lifted
+    indices keep the missing value ICON's callers preset (:3166, :3219)."""
     one = jnp.array([300.0]), jnp.array([0.0]), jnp.array([1.0e5]), jnp.array([100.0, 0.0])
     a = cp.icon_parcel_ascent(*one, 0, 0.0, 303.0, kmoist=0)
     np.testing.assert_allclose(a.cape, constants.g_icon * 0.01 * 100.0, rtol=1e-12)

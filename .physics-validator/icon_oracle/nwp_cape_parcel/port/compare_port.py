@@ -51,9 +51,11 @@ MUTANTS = {
     # parcels
     "ml_depth_tie": ("icon_cape_cin_ml", "prs > p_low - _ML_DEPTH", "prs >= p_low - _ML_DEPTH", "thresholds"),
     "ml_start_tie": ("icon_cape_cin_ml", "prs > p_low - 0.5 * _ML_DEPTH", "prs >= p_low - 0.5 * _ML_DEPTH", "thresholds"),
+    "ml_sum_order": ("icon_cape_cin_ml", "jnp.where(layer, x, 0.0), reverse=True)", "jnp.where(layer, x, 0.0))", "soundings"),
     "mu_maximum": ("icon_cape_cin_mu", "nlev - 1 - _first(increase[..., ::-1], nlev - 1 - kmoist)",
                    "kmoist + jnp.argmax(theta_e[..., kmoist:], axis=-1)", "thresholds"),
     "mu_limit_tie": ("icon_cape_cin_mu", "<= config.z_limit_m", "< config.z_limit_m", "thresholds"),
+    "mu_above_limit": ("icon_cape_cin_mu", "-jnp.inf)", "jnp.inf)", "soundings"),
     "cosmo_depth_tie": ("icon_cape_cin_mu_cosmo", "prs[..., k] > prs[..., -1]", "prs[..., k] >= prs[..., -1]", "thresholds"),
     # indices
     "p850_tie": ("icon_si_sli_swiss", "prs >= _P_SI_START", "prs > _P_SI_START", "thresholds"),
@@ -62,6 +64,8 @@ MUTANTS = {
     "cloud_tie": ("icon_cloud_top", "clc > _CLC_TOP", "clc >= _CLC_TOP", "thresholds"),
     "wet_bulb_tie": ("icon_snowfall_limit", "wet >= config.wbl_C", "wet > config.wbl_C", "thresholds"),
     "wet_bulb_order": ("_wet_bulb_C", "(p_hpa * _DECI)", "(p / _DECI)", "soundings"),
+    "snow_top_tie": ("icon_snowfall_limit", "< _Z_SNOW_TOP", "<= _Z_SNOW_TOP", "eps_literal"),
+    "snow_top_none": ("icon_snowfall_limit", "< _Z_SNOW_TOP, 1)", "< _Z_SNOW_TOP, wet.shape[-1])", "free_random"),
     "integral_order": ("icon_vertical_integral", "average * (zup - zlow)",
                        "total * (zup - zlow) / jnp.where(thick, depth, 1.0)", "soundings"),
     # elemental functions

@@ -177,7 +177,7 @@ def _satpres(config):
 
 
 def icon_esat_water(t, config: IconCapeParcelConfig = IconCapeParcelConfig()):
-    """Saturation vapour pressure over water [Pa]; 0 at and below ``c4les`` (about 36 K), and for a NaN."""
+    """Saturation vapour pressure over water [Pa]; 0 at and below ``c4les`` (35.86 K, IFS 32.19 K), and for a NaN."""
     c3, c4 = _satpres(config)
     warm = t > c4 + _ESAT_T_MARGIN
     return jnp.where(warm, tetens_vapor_pressure(_exp, _C1ES, c3, c4, _TMELT, jnp.where(warm, t, _TMELT)), 0.0)
@@ -403,7 +403,8 @@ def icon_cloud_top(clc, h, kmoist: int):
 
 
 def _wet_bulb_C(t, p, q):
-    """Wet-bulb temperature after Egger and Joss [deg C] (:254-267)."""
+    """Wet-bulb temperature after Egger and Joss [deg C] (:254-267).  The operands of the three MAX stand as gfortran
+    compiled them, not as ICON writes them (RULES.md C11)."""
     p_hpa = p / _HPA
     e = fmax_gf10(_WB_FLOOR, q) * p_hpa / (_ZE + _ZF * fmax_gf10(q, _WB_FLOOR))
     x = _log10(fmax_gf10(_WB_FLOOR, e)) - _ZA
@@ -416,7 +417,7 @@ def _wet_bulb_C(t, p, q):
 def icon_snowfall_limit(temp, pres, qv, hhl, hhl_ref, config: IconCapeParcelConfig = IconCapeParcelConfig()):
     """Height above sea level [m] where the wet-bulb temperature reaches ``wbl_C``, interpolated upward from the first
     level that is as warm; ICON_MISSING_SNOWLMT without one.  ``hhl_ref`` ``(nlev + 1)`` are the half levels over sea
-    level: the search starts one level below the first of them under 8000 m."""
+    level: the search starts one level below the first of them under 8000 m (on the third level if there is none)."""
     wet = _wet_bulb_C(temp, pres, qv)
     top = _first(jnp.asarray(hhl_ref) < _Z_SNOW_TOP, 1)
     k = _first((wet >= config.wbl_C) & (jnp.arange(wet.shape[-1]) > top), -1)
