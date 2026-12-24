@@ -39,7 +39,7 @@ from legoesm.atmosphere.physics.clouds.icon_cloud_cover import IconCloudCoverCon
 from legoesm.atmosphere.physics.microphysics.icon_aes_graupel import icon_aes_specific_humidity
 from legoesm.atmosphere.physics.microphysics.icon_switches import (
     SWITCH_WIDTH_FIELDS, Switches, fmax_gf10, fmin_gf10, if_, or_, tetens_vapor_pressure)
-from legoesm.core.smooth import validate_smoothing_width
+from legoesm.core.smooth import stable_div, validate_smoothing_width
 
 __physics_contract__ = {
     "summary": (
@@ -239,7 +239,7 @@ def icon_cloud_diag(t, qv, qc, pp, p0, rcld, ps, consts, cfg: IconCloudDiagConfi
     if cfg.itype_wcld == 1:
         zsigma = pres / ps[:, None]
         uc = _ZUC - c["uc1"] * zsigma * (1.0 - zsigma) * (1.0 + c["uc2"] * (zsigma - 0.5))
-        x = _pos(sw, _min(sw, 1.0, clc_diag * ((qt / qs - uc) / (c["ucl"] - uc))))
+        x = _pos(sw, _min(sw, 1.0, clc_diag * ((stable_div(qt, qs) - uc) / (c["ucl"] - uc))))
         clc = x * x
         ql = qs * _ZCLWFAK
         r = (1.0 - uc) / (c["ucl"] - uc)
@@ -255,11 +255,13 @@ def icon_cloud_diag(t, qv, qc, pp, p0, rcld, ps, consts, cfg: IconCloudDiagConfi
         sig = _max(sw, sig, cfg.comparison_rel_width * qs)
     else:
         sig = jnp.where(grid_scale, 1.0, sig)      # these cells take the grid-scale arm below
-    q = dq / sig
+    q = stable_div(dq, sig)                        # x / y; its derivative never forms sig**-2
     clc = _min(sw, 1.0, _pos(sw, clc_diag * (1.0 + q / q_crit)))
     partial = gam * sig * (q + q_crit) * (q + zq_max) / (2.0 * (q_crit + zq_max))
-    above = sw.le("comparison_rel_width", q >= zq_max, zq_max - q, jnp.abs(q) + jnp.abs(zq_max))
-    ql = if_(sw.cgt(~(q <= -q_crit), q, -q_crit), if_(above, gam * dq, partial), 0.0)
+    scale = jnp.abs(q) + q_crit                    # not |zq_max|, which is 0 at clc_diag = 1
+    above = sw.le("comparison_rel_width", q >= zq_max, zq_max - q, scale)
+    ql = if_(sw.gt("comparison_rel_width", ~(q <= -q_crit), q + q_crit, scale),
+             if_(above, gam * dq, partial), 0.0)
     if cfg.comparison_rel_width > 0:
         return CloudDiagOutput(clc, ql)
     clc_g = jnp.abs((jnp.copysign(1.0, dq) + 1.0) * 0.5)

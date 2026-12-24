@@ -48,10 +48,10 @@ MUTANTS = {
     "dqsdt_turb_cloud": ("N6", '(1.0 + c["vtmpc1"] * qs) * qs', "(1.0 - qs) * qs"),
     "sigma_cap": ("N11", "_min(sw, _ZSIG_MAX, rcld[:, :t.shape[1]])", "rcld[:, :t.shape[1]]"),
     "sig_test": ("port", "sig <= 0.0", "sig < 0.0"),
-    "q_lower_tie": ("port", "q <= -q_crit", "q < -q_crit"),
-    "q_upper_tie": ("port", "q >= zq_max", "q > zq_max"),
+    "q_lower_tie": ("port", "~(q <= -q_crit)", "~(q < -q_crit)"),
+    "q_upper_tie": ("port", "q >= zq_max, zq", "q > zq_max, zq"),
     "zq_max": ("port", "q_crit * (1.0 / clc_diag - 1.0)", "q_crit"),
-    "rh_dq_tie": ("port", "sw.cgt(dq > 0.0, qt", "sw.cgt(dq >= 0.0, qt"),
+    "rh_dq_tie": ("port", "dq > 0.0, qt", "dq >= 0.0, qt"),
     "clip_all_levels": ("F1", ">= k_start, fsd, bg)", ">= 0, fsd, bg)"),
     "sum_order": ("F2", "(qc.T, qi.T))[0]", "(qc.T[::-1], qi.T[::-1]))[0]"),
     "sum_grouping": ("F2", "s + x[0] + x[1]", "s + (x[0] + x[1])"),
@@ -68,8 +68,8 @@ MUTANTS = {
 UNSEEN = {"q_upper_tie", "liquid_tie", "ice_tie"}
 
 
-def mutant_module(name):
-    _, old, new = MUTANTS[name]
+def mutant_module(name, table=MUTANTS):
+    _, old, new = table[name]
     src = Path(port.__file__).read_text()
     if src.count(old) != 1:
         raise ValueError(f"mutant {name}: {old!r} occurs {src.count(old)} times in the port, expected once")
@@ -84,7 +84,8 @@ def cloud_diag_call(m, z, o, **cfg_over):
     cfg = m.IconCloudDiagConfig(itype_wcld=o["itype_wcld"], itype_satpres=o["itype_satpres"],
                                 clc_diag=o["clc_diag"], q_crit=o["q_crit"])._replace(**cfg_over)
     reg = (slice(o["iis"] - 1, o["iie"]), slice(o["iks"] - 1, o["ike"]))
-    a = {k: jnp.asarray(z[f"in_{k}"][reg]) for k in ("t", "qv", "qc", "pp", "p0", "rcld")}
+    a = {k: jnp.asarray(z[f"in_{k}"][reg]) for k in ("t", "qv", "qc", "pp", "p0")}
+    a["rcld"] = jnp.asarray(z["in_rcld"][reg[0], o["iks"] - 1:o["ike"] + 1])     # half levels: one more, not read
     a["ps"] = jnp.asarray(z["in_ps"][reg[0]])
     c = m.icon_cloud_diag_constants(cfg)
     return lambda s, c=c: m.icon_cloud_diag(**s, consts=c, cfg=cfg)._asdict(), a, c, reg

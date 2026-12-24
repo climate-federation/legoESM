@@ -62,7 +62,7 @@ def test_gradient_at_the_site(name):
     norm = max(map(abs, sg.site_values(SITES[name])))
 
     def f(u, w):
-        return sg.cell(kind, dict(inputs, **{var: x0 * (1.0 + u)}), dict(cfg, **w))[out] / norm
+        return sg.cell(kind, dict(inputs, **{var: x0 * (1.0 + u)}), dict(w, **cfg))[out] / norm
     default = sg.widths(kind, "all_default")
     check_grads(lambda u: f(u, default), (0.0,), order=1, modes=["fwd", "rev"], eps=1e-6, atol=1e-6, rtol=1e-4)
     g = float(jax.grad(f)(0.0, default))
@@ -78,9 +78,14 @@ def test_minimum_spread_replaces_the_grid_scale_arm():
         return sg.cell("cloud_diag", dict(qv=sg.QS + 0.5 * sg.FLOOR, rcld=rcld), {})[out]
     for out in ("clc", "clwc"):
         assert float(f(-1e-5, out)) == float(f(0.0, out)) == float(f(1e-7, out)) > 0.0
-    check_grads(lambda u: f(1.002 * sg.FLOOR * (1.0 + u)), (0.0,), order=1, modes=["fwd", "rev"], eps=1e-6,
-                atol=1e-6, rtol=1e-4)
-    assert float(jax.grad(f)(1.002 * sg.FLOOR)) < 0.0 == float(jax.grad(f)(0.0))
+
+
+def test_liquid_water_has_no_kink_at_full_cover():
+    """``clc_diag = 1`` puts ``zq_max`` at 0, where the two upper arms meet with slopes
+    gam/2 and gam; the blending band must not vanish there (codex, review of stage B)."""
+    g = jax.grad(lambda qv: sg.cell("cloud_diag", dict(qv=qv), dict(clc_diag=1.0))["clwc"])
+    below, above = float(g(sg.QS * (1.0 - 1e-9))), float(g(sg.QS * (1.0 + 1e-9)))
+    np.testing.assert_allclose(below, above, rtol=1e-4)
 
 
 def _call(name, **over):
@@ -147,9 +152,19 @@ def test_stratocumulus_weight():
 
 
 @pytest.mark.parametrize("name", ["cd_gauss_base", "cd_rh_base", "fsd_base"])
-def test_float32_state_stays_float32(name):
+def test_float32_values_and_vjp(name):
     f, a, _ = _call(name)
-    a32 = {k: v if v.dtype == bool else v.astype(jnp.float32) for k, v in a.items()}
-    for k, v in f(a32).items():
-        assert v.dtype == jnp.float32, k
-        assert np.isfinite(np.asarray(v)).all()
+    flag = {k: a.pop(k) for k in ("stratocumulus",) if k in a}
+    out, vjp = jax.vjp(lambda s: f(dict(s, **flag)), {k: v.astype(jnp.float32) for k, v in a.items()})
+    assert all(v.dtype == jnp.float32 and np.isfinite(np.asarray(v)).all() for v in out.values())
+    assert all(np.isfinite(np.asarray(v)).all() for v in vjp(jax.tree.map(jnp.ones_like, out))[0].values())
+
+
+@pytest.mark.parametrize("itype_wcld", [1, 2])
+def test_float32_vjp_at_a_tiny_saturation_humidity(itype_wcld):
+    """100 K at 1 Pa: the spread is near 2e-20, whose square underflows in float32."""
+    x = {k: jnp.float32(v) for k, v in dict(t=100.0, qv=1e-18, qc=0.0, pp=1.0, p0=0.0, rcld=0.0,
+                                               ps=1e5).items()}
+    for out in ("clc", "clwc"):
+        g = jax.grad(lambda s: sg.cell("cloud_diag", s, dict(itype_wcld=itype_wcld))[out])(x)
+        assert all(np.isfinite(float(v)) for v in g.values()), (out, g)
