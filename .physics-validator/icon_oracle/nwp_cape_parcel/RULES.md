@@ -102,7 +102,7 @@ does not visit hold 0 (reals) and -1 (integers); `icount` = 0 on a dry level.
 The synthetic soundings span the branches, not a climatology: some have more CAPE than nature
 (up to about 10^4 J/kg in `soundings`, more in `free_random`).
 
-**Layouts** (vote Q10). Each case runs as one block with NaN guard columns outside `i_startidx..i_endidx` and
+**Layouts** (vote Q10). Each column case runs as one block with NaN guard columns outside `i_startidx..i_endidx` and
 again with every column alone: bitwise equal, or nothing is written. The guard slots of the outputs keep the
 caller's pre-fill, except that `calsnowlmt` sets -999 and `vert_integral_vec_1d` sets 0 in the whole array.
 (That ICON leaves the other `INTENT(OUT)` slots alone is what this compiler does, not a promise of the standard.)
@@ -136,7 +136,7 @@ What the Fortran requires; stage B confirms each against the banked outputs.
 | id | Fortran pattern | guard | JAX emission |
 |---|---|---|---|
 | C1 | `DO jc = i_startidx, i_endidx`; `CYCLE`, `lexit`, `lcomp` | columns are independent (block == single columns, bitwise) | vectorise over columns; `CYCLE` becomes "carry unchanged" |
-| C2 | `DO k = nlev, kmoist, -1` in `ascent`, state carried in per-column scalars | `k`, `kstart`, `lcllev`, `lfclev`, `kmoist` 1-based; 0 = not found; a level is active if `k <= kstart` | `lax.scan` from the surface up; compare 0-based levels consistently (`k > lcllev` with "not found" = 0 means dry everywhere) |
+| C2 | `DO k = nlev, kmoist, -1` in `ascent`, state carried in per-column scalars | `k`, `kstart`, `lcllev`, `lfclev`, `kmoist` 1-based; 0 = not found; a level is active if `k <= kstart` and `lcomp` is absent or true (:3738; only the COSMO variant passes `lcomp`, :3063) | `lax.scan` from the surface up; compare 0-based levels consistently (`k > lcllev` with "not found" = 0 means dry everywhere) |
 | C3 | the LCL level itself: dry ascent and saturation test first, then the moist iteration on the SAME level (`k <= lcllev` after `lcllev = k`) | `thp` is set once, from the dry temperature and `qvp_start` at that level | two sequential updates inside one scan step |
 | C4 | first guess `tguess1 = te(kstart)` if `k == kstart`, else `tp` of the level below | `tp` here is the converged (moist) or, at the LCL level, the just computed dry temperature | same selection |
 | C5 | `REAL(wp), PARAMETER :: eps=0.03` | default-kind literal: the value is REAL(4) 0.03 = 0.029999999329447746, strict `<` | `float(np.float32(0.03))`; the case `eps_literal` fails with 0.03 |
@@ -144,7 +144,7 @@ What the Fortran requires; stage B confirms each against the banked outputs.
 | C7 | NaN in C6 (theta_e = Infinity) | the comparison is false, the loop runs to 21, `tp` = NaN, `esat_water(NaN)` = 0 (`>` is false), so `qvp` = 0; all buoyancy tests are false, CAPE and CIN stay finite | keep every comparison in ICON's direction; compare the NaN positions of `nonconverged`, not the NaN bit patterns |
 | C8 | LFC logic, `:3905-3933` | order inside a level: LFC test, then CAPE/CIN accumulation with the updated `lfclev`, `cape`, `cin_help`; `lfcfound = 1` ends the search; CIN is `ABS(cin - cin_help)` at the end | same order; `buo_belo` starts at 0, so a buoyant start level is an LFC |
 | C9 | `(buo/tve)*grav*(hhl(k)-hhl(k+1))`, `rdv*e/(p - o_m_rdv*e)`, `(p0/p)**rd_o_cpd*t*EXP(alvdcp*q/(t*(1-q)))`, `vtmpc1*q/(1-q)` | left to right as written | same association |
-| C10 | `x**rd_o_cpd`, `x**(1/rd_o_cpd)`, `EXP`, `LOG`, `LOG10`; `u**2` | `-O0` calls glibc `pow`, `exp`, `log`, `log10` (relocations of the oracle object); `u**2` and `sqrt` are inline | the glibc hooks of the existing compare scripts, plus `log10`; `u*u` |
+| C10 | `x**rd_o_cpd`, `x**(1/rd_o_cpd)`, `EXP`, `LOG`, `LOG10`; `u**2` | `-O0` calls glibc `pow`, `exp`, `log`, `log10` (the job prints the calls per routine, `libm calls:`); `u**2` and `sqrt` are inline | the glibc hooks of the existing compare scripts, plus `log10`; `u*u` |
 | C11 | `MAX`/`MIN`, ten sites | operand order chosen by the compiler (`banked/minmax_sites.txt`), it matters only for NaN and for the sign of a zero (`+0.0` against `-0.0`): `(p > q) ? p : q` with (p, q) = :255 (1e-10, qv); :256 (qv, 1e-10); :257 (1e-10, ep); :2924 (57, t_dew); :2925 (te/t_dew, 1); :3327 and :3375 (te-td, 0); :5970 MAX (hhl-h, zlow). `(p < q) ? p : q` with :4011 (zex, zpx); :5970 MIN (hhl-h, zup) | `icon_switches.fmax_gf10(p, q)`, `fmin_gf10(p, q)` |
 | C12 | `cal_cape_cin` mixed layer: arithmetic mean over levels with `prs > prs(nlev) - 5000`, start level = highest one with `prs > prs(nlev) - 2500` | the mean is over levels, not mass-weighted; the sum starts at the lowest level and goes up (rounding) | cumulative sum in that order |
 | C13 | `cal_cape_cin_mu`: `IF (tequiv(jk) > tequiv(jk-1)) kstart = jk`, jk from the top down | this is the LOWEST level at which theta_e increases downwards, not the level of maximum theta_e that ICON's comment describes; levels above `z_limit` hold -HUGE | keep it in the hard form. Column "theta_e maximum at 900 hPa, last increase at the surface": the job prints start level 18 of 18, `cape_mu` 174.43 J/kg, against 3918.18 J/kg from the COSMO variant |
@@ -178,7 +178,7 @@ Logs: `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/nwp_cape_parcel/ora
   one the fixtures can feel.
 - Coverage (`cov` build): `Lines executed:99.30% of 430`, `Taken at least once:82.77% of 412`,
   `RESULT uncovered: 74 entries in 12 routines` (list: `banked/uncovered.txt`).
-- Both arms of the capping-inversion test (:3917) ran, 1420 and 660 times (gcov, both layouts); the 21-iteration stop ran on
+- Both arms of the capping-inversion test (:3917) ran, 1420 and 660 times (gcov counts over both layouts, printed by the job); the 21-iteration stop ran on
   24 of the 85 moist levels traced in `nonconverged`; in the traced ascents of the other cases the loop needs at most
   8 iterations.
 - Not measured here: any JAX result. Nothing in this stage imports JAX.

@@ -117,6 +117,11 @@ grep -A4 "^File.*cape_parcel_x\.f90" "$OUT/gcov.log" > "$OUT/coverage.txt" || fa
 /bin/cp -f "$OUT/build/cov/obj/cape_parcel_x.f90.gcov" "$OUT/" || fail "gcov file missing"
 $PY "$PV/run_oracle.py" uncovered "$OUT/extract_manifest.txt" "$OUT/cape_parcel_x.f90.gcov" > "$OUT/uncovered.txt" || fail "uncovered listing"
 cat "$OUT/coverage.txt"; tail -1 "$OUT/uncovered.txt"
+echo "arms of the capping-inversion test:"; grep -A2 'IF ( cc_comp \* ABS' "$OUT/cape_parcel_x.f90.gcov" || fail "capping-inversion test not in the gcov file"
+echo "libm calls: $(objdump -dr --no-show-raw-insn "$OUT/build/oracle/obj/cape_parcel_x.o" | awk '
+  /^[0-9a-f]+ <.*>:$/ {fn=$2; sub(/.*_MOD_/,"",fn); sub(/>:/,"",fn)}
+  /R_X86_64_PLT32/ {f=$NF; sub(/-0x4$/,"",f); if (f ~ /^(pow|exp|log|log10|sqrt)$/) n[fn " " f]++}
+  END {for (k in n) print k "x" n[k]}' | sort | paste -sd';')"
 
 # MAX/MIN operand order: every maxsd/minsd of the oracle object with the 24 preceding instructions
 { echo "# gfortran 10.2 -O0 oracle object (job ${SLURM_JOB_ID:-manual}): every maxsd/minsd with the preceding 24 instructions."

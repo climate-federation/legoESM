@@ -284,21 +284,27 @@ def compare_mode(a, b, mode="all"):
             {f.stem for f in files} != set(fixtures.COLUMN_CASES) | {"functions"}:
         print(f"RESULT compare FAILED: case files {[f.name for f in files]} vs {[f.name for f in b.glob('*.npz')]}")
         return False
-    diff, count = [], 0
+    diff, broken, count = [], [], 0          # value differences; arrays missing on one side or of another shape or dtype
     for fa in files:
         with np.load(fa) as za, np.load(b / fa.name) as zb:
             keys_a = {k for k in za.files if mode == "all" or not k.startswith("tr_")}
             count += len(keys_a)
-            diff += [f"{fa.stem}/{k}" for k in sorted(keys_a | set(zb.files))
-                     if k not in keys_a or k not in zb.files or not same(za[k], zb[k])]
+            broken += [f"{fa.stem}/{k}" for k in sorted(keys_a ^ set(zb.files))]
+            for k in sorted(keys_a & set(zb.files)):
+                x, y = za[k], zb[k]
+                if not same(x, y):
+                    (diff if x.shape == y.shape and x.dtype == y.dtype else broken).append(f"{fa.stem}/{k}")
+    for k in broken:
+        print(f"MISSING OR OF ANOTHER SHAPE {k}")
     if mode == "r8":
-        ok = diff == R8_DIFFERS
+        ok = diff == R8_DIFFERS and not broken
         print(f"RESULT r8 control: differs in {diff} -> {'AS DESIGNED, BITWISE elsewhere' if ok else 'FAILED'} ({count} arrays)")
         return ok
     for k in diff:
         print(f"DIFF {k}")
-    print(f"RESULT compare {a} vs {b}: {'BITWISE' if not diff else f'{len(diff)} arrays differ'} ({count} arrays, {mode})")
-    return not diff
+    bad = len(diff) + len(broken)
+    print(f"RESULT compare {a} vs {b}: {'BITWISE' if not bad else f'{bad} arrays differ'} ({count} arrays, {mode})")
+    return not bad
 
 
 def uncovered_mode(manifest, gcov):
