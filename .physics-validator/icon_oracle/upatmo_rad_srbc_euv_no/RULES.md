@@ -97,7 +97,7 @@ cells are sorted by the nominal pressure of the level (each column is shifted by
 
 ## Controls
 
-Job 11942204, commit 9a0a28eb7c, node g009; log `/burg-archive/glab/users/pg2328/_icon2_build/upatmo_rad_srbc_euv_no/logs/oracle-11942204.out`,
+Job 11942234, commit c0861eb3c9, node g009; log `/burg-archive/glab/users/pg2328/_icon2_build/upatmo_rad_srbc_euv_no/logs/oracle-11942234.out`,
 last line `ORACLE_JOB_DONE`. "Bitwise" here means equal bytes, without any condition.
 
 | control | decisive log line |
@@ -115,8 +115,8 @@ last line `ORACLE_JOB_DONE`. "Bitwise" here means equal bytes, without any condi
 | repeated call | `srbc_layer_column: first call vs repeated as the last call: BITWISE` |
 | committed bank | `compare fix_oracle vs fixtures: 43/43 ... -> BITWISE`; `banked manifest: fixture, harness and oracle library hashes agree with this run`; `banked text: 0 of 3 banked listings differ` |
 
-The bank was made by job 11942231 (`FIRST_BANK=1`, commit 5496b92a62). An edit of a harness file needs a new bank, because the manifest holds their
-hashes. The oracle library had the same hash in jobs 11942063, 11942075, 11942087, 11942161 and 11942204 (nodes g064, g064, g009, g085, g009).
+The bank was made by job 11942231 (`FIRST_BANK=1`, commit 5496b92a62, node g009). An edit of a harness file needs a new bank, because the manifest holds their
+hashes. The oracle library had the same hash in all seven jobs from 11942063 to 11942234 (nodes g009, g064, g085).
 
 ## Findings about ICON (facts, no change made)
 
@@ -237,7 +237,7 @@ Branch `feat/icon2-upatmo_rad_srbc_euv_no` (from origin/main 73fadbb1b3). Edit t
 job tree `..._job`; logs, prompts and answers in `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/upatmo_rad_srbc_euv_no/`
 (`jobs.txt` holds the job ids, `submit_oracle.sh` commits, pushes, moves the job tree and submits the oracle job).
 
-**Stage A is done.** Proof: job 11942204 on 9a0a28eb7c, log `_icon2_build/upatmo_rad_srbc_euv_no/logs/oracle-11942204.out`, last line `ORACLE_JOB_DONE`; the
+**Stage A is done.** Proof: job 11942234 on c0861eb3c9, log `/burg-archive/glab/users/pg2328/_icon2_build/upatmo_rad_srbc_euv_no/logs/oracle-11942234.out`, last line `ORACLE_JOB_DONE`; the
 decisive lines are quoted under Controls. Commits after it change RULES.md only.
 
 Next, stage B (hard form, bitwise):
