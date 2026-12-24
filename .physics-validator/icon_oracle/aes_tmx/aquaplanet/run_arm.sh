@@ -18,8 +18,11 @@ OUT=$ROOT/${ARM}_m$M; mkdir -p "$OUT"
 DONE=$LAST; CK=
 # a job killed while writing leaves a file that cannot be read back
 whole() { python -c 'import sys, zipfile; sys.exit(zipfile.ZipFile(sys.argv[1]).testzip() is not None)' "$1" 2> /dev/null; }
+TS=$OUT/timeseries.npz                                   # the driver writes it after the last checkpoint of a link
 while [ "$DONE" -gt 0 ]; do                              # newest whole checkpoint that ends a link
-  CK=$(printf '%s/checkpoint_day_%04d.npz' "$OUT" "$DONE"); whole "$CK" && break; DONE=$((DONE - DAYS)); CK=
+  CK=$(printf '%s/checkpoint_day_%04d.npz' "$OUT" "$DONE")
+  whole "$CK" && { [ "$DONE" -lt "$LAST" ] || { [ ! "$TS" -ot "$CK" ] && whole "$TS"; }; } && break
+  DONE=$((DONE - DAYS)); CK=
 done
 echo "node $(hostname) job $SLURM_JOB_ID cpus $SLURM_CPUS_PER_TASK sha $(git rev-parse HEAD) run $OUT"
 while [ "$DONE" -lt "$LAST" ]; do
