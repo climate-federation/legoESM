@@ -31,7 +31,7 @@ MUTANTS = {
     "month_29_february": ("idy = 27 if idy == 28 else idy", "idy = idy"),
     "table_antarctic_fall": ("_ANTARCTIC_LOWER_PA, _ANTARCTIC_LOWER_FALL_PA)", "_ANTARCTIC_LOWER_PA)"),
     "spline_grouping": ("3.0 * o - 2.0 * z1 - z2)", "3.0 * o - (2.0 * z1 + z2))"),
-    "increment_cap": ("fmin_gf10(maxinc, add) if w == 0", "add if w == 0"),
+    "increment_cap": ("_min(tuning.ozone_maxinc, add, cfg.limiter_rel_width)", "add"),
     "setup_top_edge": ("(z >= ztop)", "(z > ztop)"),
     "wmo_depth": ("_WMO_DEPTH_M = 2000.0", "_WMO_DEPTH_M = 500.0"),
     "sharpness_level": ("0.5 * (dtdz + dtdz_below)", "0.5 * (dtdz + dtdz)"),

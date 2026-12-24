@@ -370,6 +370,11 @@ def _running_sum(x):
     return jnp.concatenate((zero[..., None], jnp.moveaxis(sums, 0, -1)), axis=-1)
 
 
+def _min(a, b, width):
+    """Fortran ``MIN(a, b)``, C1 for ``width > 0``."""
+    return fmin_gf10(a, b) if width == 0 else min_rel(jnp.broadcast_to(a, b.shape).astype(b.dtype), b, width)
+
+
 def _above(x):
     """Value of the level above at each level of a column (level 0 keeps its own)."""
     return jnp.concatenate((x[:1], x[:-1]))
@@ -437,10 +442,10 @@ def _tropopause_coupling(o3, temp, pres, k850, latw, icpl_o3_tp, cfg):
     dtdz_below = jnp.concatenate((dtdz[1:], dtdz[-1:]))
     sharpness = 0.5 * (_above(dtdz) + _above(_above(dtdz))) - 0.5 * (dtdz + dtdz_below)
     excess = sharpness - _SHARPNESS_MIN_K_M
-    wp, wl = cfg.positive_part_rel_width, cfg.limiter_rel_width
+    wp = cfg.positive_part_rel_width
     ramp = _SHARPNESS_SLOPE_M_K * (fmax_gf10(0.0, excess) if wp == 0
                                    else positive_part_rel(excess, _SHARPNESS_MIN_K_M, wp))
-    wfac = tropopause * (latw * (fmin_gf10(1.0, ramp) if wl == 0 else min_rel(jnp.ones_like(ramp), ramp, wl)))
+    wfac = tropopause * (latw * _min(1.0, ramp, cfg.limiter_rel_width))
 
     # ozone just below 375 hPa (at level k850 when that is already above 375 hPa)
     lowest = level == k850 - 1
@@ -462,8 +467,10 @@ def _tropopause_coupling(o3, temp, pres, k850, latw, icpl_o3_tp, cfg):
     near_100 = gt(p_shift, pres, p_shift)
     profile = o3
     if icpl_o3_tp == 2:
-        # ICON reuses the 100 hPa weight for the two source levels; there it jumps when k100 changes
-        wfac2 = jnp.sum(jnp.where(level > 0, above_100 - _above(above_100), 0.0) * fraction)
+        # ICON reuses the 100 hPa weight for the two source levels; there it jumps when k100 changes.
+        # The bracket below k100 starts at a pressure above 100 hPa: its weight is 1, not more.
+        bracket = jnp.where(level > 0, above_100 - _above(above_100), 0.0)
+        wfac2 = jnp.sum(bracket * _min(1.0, fraction, cfg.limiter_rel_width))
         profile = (1.0 - wfac2) * o3 + wfac2 * _above(o3)
     o3_source = near_100 * o3_100 + (1.0 - near_100) * jnp.sum(source * profile, axis=1)
 
@@ -507,8 +514,7 @@ def calc_o3_gems(zo3, tuning, pres_ifc, dpres_mc, pres, temp, k850, lat, *, icpl
     fac = jnp.asarray(tuning.fac_ozone, dtype)
     shape = jnp.where(fac > 0.0, jnp.asarray(tuning.shapefunc_ozone, dtype)[:, None], 1.0)
     add = o3 * fac * shape
-    maxinc, w = jnp.asarray(tuning.ozone_maxinc, dtype), cfg.limiter_rel_width
-    o3 = o3 + (fmin_gf10(maxinc, add) if w == 0 else min_rel(maxinc, add, w))
+    o3 = o3 + _min(tuning.ozone_maxinc, add, cfg.limiter_rel_width)
     if icpl_o3_tp >= 1:
         poleward = jnp.abs(jnp.asarray(lat, dtype)) * _RAD2DEG - _LAT_MIN_DEG
         latw = jnp.where(poleward > 0.0, fmin_gf10(1.0, _LAT_SLOPE * poleward), 0.0)

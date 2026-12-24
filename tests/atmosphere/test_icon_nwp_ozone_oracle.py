@@ -126,8 +126,24 @@ def test_jit_equals_eager_at_the_default():
         np.testing.assert_allclose(jitted, _ozone(x, icpl, DEFAULT), rtol=1e-12)
 
 
+@pytest.mark.parametrize("band", [*BANDS, "three levels in 200 Pa"])
+def test_smooth_coupling_is_a_convex_combination(band):
+    """The coupling is linear in ozone: every weight >= 0, every row sums to 1."""
+    x, _ = _column("gems_bands", VARIANTS[2], BANDS.index("source_level" if " " in band else band))
+    temp, pres = x["temp"][0], x["pres"][0]
+    if " " in band:             # two levels inside the 100 hPa band (codex review of 7400a39ecc)
+        k = int(jnp.argmax(pres > 10000.0))
+        pres = pres.at[k - 1:k + 2].set(jnp.array([9900.0, 10050.0, 10100.0]))
+        assert (jnp.diff(pres) > 0.0).all()
+    for icpl in VARIANTS:
+        weights = np.asarray(jax.jacobian(lambda o3: oz._tropopause_coupling(
+            o3, temp, pres, x["k850"][0], 1.0, icpl, DEFAULT))(jnp.ones_like(temp)))
+        assert (weights != np.eye(temp.size)).any()
+        assert weights.min() >= -1e-15
+        np.testing.assert_allclose(weights.sum(axis=1), 1.0, rtol=1e-13)
+
+
 def test_coupled_ozone_stays_within_the_uncoupled_column():
-    """The smooth coupling is a convex combination: no new extrema, so no negative ozone."""
     z = cp.load(BANK, "gems_columns")
     zo3, tuning, lat = cp.gems_inputs(oz, z, 0)
     kernel = cp.gems_kernel(oz)
