@@ -1184,8 +1184,11 @@ def create_atmosphere_dycore(
                     f"dycore.{_f} is not read by the SPEEDY dycore (it runs "
                     f"SPEEDY's own diffusion, SpeedyDycoreConfig)")
         from legoesm.atmosphere.dynamics.gcm.speedy_pe import (
-            SpeedyPrimitiveEquationModel)
-        return SpeedyPrimitiveEquationModel(grid=grid, sigma_coord=sigma)
+            SpeedyDycoreConfig, SpeedyPrimitiveEquationModel)
+        return SpeedyPrimitiveEquationModel(
+            grid=grid, sigma_coord=sigma, config=SpeedyDycoreConfig(
+                condensate_species=condensate_mass_species(config.microphysics) + tuple(
+                    t.name for t in option_tracers(config) if t.name == "q_h")))
 
     if solver_name == "spectral_compressible_euler":
         _reject_unselectable_time_integrator("spectral non-hydrostatic (compressible Euler)")
