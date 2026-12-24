@@ -25,11 +25,12 @@ goes to the longwave gas optics unclamped; the PAR fractions sit on band indices
 order (suspected, not proven, to be one band too low: RULES.md F1).
 
 DEFAULT = DIFFERENTIABLE (CLAUDE.md RULE 5): every branch on the model state is a C1 function whose band is a width
-field of :class:`IconAesRadHostConfig`; ``ICON_AES_RAD_HOST_HARD_LIMIT`` (all widths 0) is ICON: bitwise on the banked
-fixtures in fp64 with glibc's ``pow`` / ``log`` / ``tanh`` / ``atan2``, except one subnormal input that XLA flushes to 0;
-with XLA's own functions the tanh gas profiles differ by up to 2.1e-14 relative.  Exact in both (no model state
-involved): the band shares of the spectral ranges, the land / glacier masks, the floor of constant and scenario gases,
-level limits, every option of the configuration.
+field of :class:`IconAesRadHostConfig` (one exception, a droplet number of exactly 0 where the liquid path goes to 0, see
+:func:`prepare_cloud_particle_size_for_optics`).  ``ICON_AES_RAD_HOST_HARD_LIMIT`` (all widths 0) is ICON: bitwise on
+the banked fixtures in fp64 with glibc's ``pow`` / ``log`` / ``tanh`` / ``atan2``, except one subnormal input that XLA
+flushes to 0; with XLA's own functions the tanh gas profiles differ by up to 2.1e-14 relative.  Exact in both (no model
+state involved): the band shares of the spectral ranges, the land / glacier masks, the floor of constant and scenario
+gases, level limits, every option of the configuration.
 
 KNOWN DIFFERENCES of the smooth default, nonzero only inside the band.  Gap = largest difference relative to
 the largest ICON value of the column; per fixture case and column in
@@ -378,7 +379,8 @@ def clamp_pressure(cfg: IconAesRadHostConfig, src, low, high):
     tgt_min = jnp.asarray(low + j * eps, src.dtype)
     tgt_max = jnp.asarray(high - (n - 1 - j) * eps, src.dtype)
     floor, cap = w["pressure_width_Pa"] if low == 0.0 else w["limiter_rel_width"], w["limiter_rel_width"]
-    _check_limits("pressure", low, high, (floor if low == 0.0 else cap * low) + cap * high)
+    offset = (n - 1) * eps                             # the narrowest interval of a level
+    _check_limits("pressure", low + offset, high - offset, (floor if low == 0.0 else cap * low) + cap * high)
     if floor == 0:
         p = fmax_gf10(src, tgt_min)
     else:

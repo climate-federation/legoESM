@@ -43,6 +43,7 @@ MUTANTS = {
     "droplet_number_unmasked": (_RADII, "jnp.where(liquid & ~infinite, cdnc, 1.0)", "jnp.where(infinite, 1.0, cdnc)"),
     "droplet_number_zero": (_RADII, "infinite = cdnc == 0.0", "infinite = jnp.zeros(cdnc.shape, bool)"),
     "close_pressure_limits_accepted": ("clamp_pressure", "(floor if low == 0.0 else cap * low) + cap * high", "cap * (low + high)"),
+    "level_offsets_not_in_the_check": ("clamp_pressure", "low + offset, high - offset", "low, high"),
     "close_limits_accepted": ("_check_limits", "if band and", "if False and"),
     "invalid_droplet_number_hidden": (_RADII, "ratio != 0.0", "ratio > 0.0"),
     "step_blend_accepted": (_BLEND, "and _switches(cfg).diff", "and False"),

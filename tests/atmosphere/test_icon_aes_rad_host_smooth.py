@@ -198,6 +198,8 @@ def test_limits_closer_than_their_bands_are_refused_at_the_default():
         with pytest.raises(ValueError, match="closer than their smoothing bands"):
             fn(DEFAULT, x, *limits)
         assert limits[0] <= float(fn(HARD, x, *limits).max()) <= limits[1]
+    with pytest.raises(ValueError, match="closer than their smoothing bands"):       # 2e-6 Pa - 19 fp32 epsilons < 0
+        host.clamp_pressure(DEFAULT, jnp.ones((1, 20), jnp.float32), 1.0e-6, 2.0e-6)
 
 
 def test_widths_are_validated_and_the_step_blend_is_refused():
