@@ -28,7 +28,7 @@ import numpy as np
 from legoesm.atmosphere.physics.radiation import icon_macv2sp as port
 
 HERE = Path(__file__).resolve().parent
-TABLES = ("real", "synthetic", "clamp")
+TABLES = ("real", "synthetic", "clamp", "switch")
 MISMATCH_EXIT = 4
 
 # name: (source text of the port that occurs exactly once, its replacement, what changes)

@@ -79,9 +79,9 @@ def put_table(lib, table, nyears):
 class Case:
     """One parameter table on the common geometry: thin calls into the oracle, padding handled."""
 
-    def __init__(self, lib, table):
+    def __init__(self, lib, table, name="real"):
         self.lib = lib
-        g = fx.geometry(table)
+        g = fx.geometry(table, name)
         self.g, self.ncol = g, g["lon"].size
         self.nproma = self.ncol + sum(fx.PAD)
         self.jcs, self.jce = fx.PAD[0] + 1, fx.PAD[0] + self.ncol
@@ -183,7 +183,7 @@ def run_cloud_num(case, name, out, notes):
 
 
 def run_table(lib, name, table, nyears, host_limits):
-    case, out, notes = Case(lib, table), {}, []
+    case, out, notes = Case(lib, table, name), {}, []
     ins = {k: v for k, v in case.g.items()}
     ins["nyears"] = np.int32(nyears)
     put_table(lib, table, nyears)
@@ -253,6 +253,12 @@ def run_table(lib, name, table, nyears, host_limits):
     wl = [case.nwp_wavelength(lam, aods[0]) for lam in fx.LAMBDAS]
     out["nwp_wl_aod"], out["nwp_wl_ssa"], out["nwp_wl_asy"] = (np.stack(a) for a in zip(*wl))
     ins["cloud_num_pairs"] = run_cloud_num(case, name, out, notes)
+    if name == "switch":                      # the ratios lie at the designed distances from the floor and the limits
+        got, want = out["cloud_num_fac"][:, 0], np.array(fx.SWITCH_CLOUD_NUM_FAC)
+        if not np.allclose(got, want, rtol=1e-6, atol=0.0):
+            raise SystemExit(f"switch table: cloud_num_fac at the centre of plume 1 {got.tolist()}, designed {want.tolist()}")
+        notes.append(f"cloud_num_fac at the centre of plume 1 equals the designed values to "
+                     f"{np.abs(got / want - 1.0).max():.1e} relative")
 
     # --- AES kernels (private) and interface (public)
     lib.oracle_setup(I(2))
@@ -329,7 +335,7 @@ def fixtures_mode(lib_path, outdir, name, table_nc, bands_nc):
     assert real["year_weight"].shape == (nyears, NP) and real["ann_cycle"].shape == (NF, fx.NTIMES, NP)
     with netCDF4.Dataset(bands_nc) as nc:
         host_limits = np.asarray(nc["bnd_limits_wavenumber"][:], dtype=np.float64)
-    table = {"real": lambda t: t, "synthetic": fx.synthetic, "clamp": fx.clamp}[name](real)
+    table = {"real": lambda t: t, "synthetic": fx.synthetic, "clamp": fx.clamp, "switch": fx.switch}[name](real)
     ins, out, notes = run_table(lib, name, table, nyears, host_limits)
     bad = [k for k, v in out.items()
            if not np.isfinite(v).all() or (v == fx.SENTINEL).any() or np.abs(v).max() >= fx.FILL_LIMIT]

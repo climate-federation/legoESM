@@ -12,7 +12,7 @@ NPLUMES, NFEATURES, NTIMES = 9, 2, 52
 PER_PLUME = ("plume_lat", "plume_lon", "beta_a", "beta_b", "aod_spmx", "aod_fmbg", "ssa550", "asy550", "angstrom")
 PER_FEATURE = ("sig_lat_W", "sig_lat_E", "sig_lon_W", "sig_lon_E", "theta", "ftr_weight")
 TABLE_VARS = PER_PLUME + PER_FEATURE + ("year_weight", "ann_cycle")
-TABLES = ("real", "synthetic", "clamp")
+TABLES = ("real", "synthetic", "clamp", "switch")
 
 NLEV = 16
 PAD = (1, 2)                     # unused columns before / after the active block (jcs = 2)
@@ -105,6 +105,35 @@ def clamp(real):
     return t
 
 
+# Table "switch" (stage C, vote S3): inputs INSIDE the smoothing bands of the JAX port, which the other tables miss.
+# dNovrN at the centre of plume 1 in the years 1850, 1851, ...: 1, then 1/3, 0.1 and 1e-6 (the upper limit, the lower
+# limit and the floor of cloud_num_scaling_factor, NWP :773-774) at these relative distances.
+SWITCH_DISTANCES = (-0.015, -0.004, 0.0, 0.004, 0.015)
+SWITCH_DNOVRN = (1.0,) + tuple(t * (1.0 + e) for t in (1.0 / 3.0, 0.1, 1.0e-6) for e in SWITCH_DISTANCES)
+SWITCH_LOWEST_M = (2.0, 5.0, 20.0, 60.0, 120.0)        # height of the lowest level, columns 2-6
+SWITCH_BELOW_TOP_M = (2.0, 6.0, 60.0, 140.0)           # distance of a level below 15 km, columns 7-10
+SWITCH_BELOW_ORO_M = (2.0, 5.0, 50.0, 140.0)           # distance of the lowest level below the orography, 11-14
+
+
+def switch(real):
+    """The synthetic table with (a) plume 1 = one feature of column AOD -0.02 w(year), alone in 1850-1865 and
+    absent later, no background plume AOD: its centre has caod_sp + caod_bg = 0.02 (1 - w), so w sets dNovrN =
+    LOG(20 (1 - w) + 1)/LOG(21) to SWITCH_DNOVRN; (b) beta_b = 1.5 for plume 4, so that its profile has an
+    infinite slope at 15 km and a level just below shows."""
+    t = synthetic(real)
+    n = len(SWITCH_DNOVRN)
+    t["aod_fmbg"][:] = 0.0
+    t["aod_spmx"][0] = -0.02
+    t["ftr_weight"][:, 0] = (1.0, 0.0)
+    t["ann_cycle"][:, :, 0] = 1.0
+    t["year_weight"][:, 0] = 0.0
+    t["year_weight"][:n, 1:] = 0.0
+    t["year_weight"][:n, 0] = 1.0 - (21.0 ** np.array(SWITCH_DNOVRN) - 1.0) / 20.0
+    t["year_weight"][0, 0] = 0.0
+    t["beta_b"][3] = 1.5
+    return t
+
+
 def date(year, month, day, seconds=0):
     """(year, day of year, days in year, seconds elapsed in the day), proleptic Gregorian.
     Day of year 1 = 1 January (ICON: mo_bc_greenhouse_gases.f90:144 subtracts 1 to count from 0)."""
@@ -141,6 +170,14 @@ CLOUD_NUM_PAIRS = {  # (local date, reference date)
     "clamp": ((FULL_DATE, date(1850, 7, 1)), (date(1850, 7, 1), FULL_DATE),
               (date(1851, 7, 1), date(1850, 7, 1)), (date(1850, 7, 1), date(1850, 7, 1))),
 }
+_SY = [date(1850 + k, 7, 1) for k in range(len(SWITCH_DNOVRN))]
+CLOUD_NUM_PAIRS["switch"] = (                                      # (local date, reference date)
+    tuple((_SY[0], ref) for ref in _SY[1:6])                       # 3 / (1 + e)
+    + tuple((loc, _SY[0]) for loc in _SY[6:11])                    # 0.1 (1 + e)
+    + tuple((_SY[14], ref) for ref in _SY[11:16]))                 # 1.004e-6 / max(1e-6, 1e-6 (1 + e))
+SWITCH_CLOUD_NUM_FAC = tuple(                                      # at the centre of plume 1, up to rounding
+    [min(3.0, 3.0 / (1.0 + e)) for e in SWITCH_DISTANCES] + [max(0.1, 0.1 * (1.0 + e)) for e in SWITCH_DISTANCES]
+    + [1.004 / max(1.0, 1.0 + e) for e in SWITCH_DISTANCES])
 CLAMP_KERNEL_DATES = (FULL_DATE, date(1850, 7, 1), date(1851, 7, 1))
 CLOUD_NUM_PAIRS["synthetic"] = CLOUD_NUM_PAIRS["real"] + ((date(2090, 7, 1), FULL_DATE),)
 ABORTS = {  # name: (entry, argument)
@@ -164,7 +201,9 @@ ABORT_EXPECT = {  # variant: (line on stderr, exit status)
 
 def dates(name, variant):
     """Dates of the time-weight fixtures of table `name` for `variant` in ("nwp", "aes")."""
-    d = list(EDGE_DATES) + year_days(2005) + year_days(2012)
+    d = list(EDGE_DATES)
+    if name != "switch":
+        d += year_days(2005) + year_days(2012)
     if name == "synthetic":
         d += list(SYNTHETIC_DATES)
     if variant == "nwp":
@@ -215,8 +254,28 @@ def columns(table):
     return lon, lat
 
 
-def geometry(table):
+def switch_geometry(table):
+    """Table "switch", 16 columns.  0: centre of plume 1.  1: on the longitude of plume 4 (offset exactly 0), 4
+    degrees north of it.  2-6: lowest level a few metres above sea level.  7-10: a level just below 15 km.
+    11-14: lowest level below the orography argument.  15: lowest level 1 mm above sea level.  Columns 2-15 are
+    near plume 4."""
+    k = np.arange(16.0)
+    lon, lat = table["plume_lon"][3] + 0.5 * (k - 8.0), table["plume_lat"][3] + 0.25 * (k - 8.0)
+    lon[0], lat[0] = table["plume_lon"][0], table["plume_lat"][0]
+    lon[1], lat[1] = table["plume_lon"][3], table["plume_lat"][3] + 4.0
+    zh = np.tile(30000.0 * (np.arange(NLEV + 1) / NLEV) ** 1.5, (16, 1))
+    z, dz, oro = 0.5 * (zh[:, 1:] + zh[:, :-1]), zh[:, 1:] - zh[:, :-1], np.zeros(16)
+    z[2:7, 0], z[15, 0] = SWITCH_LOWEST_M, 1.0e-3
+    z[np.arange(7, 11), np.argmin(np.abs(z[0] - 15000.0))] = 15000.0 - np.array(SWITCH_BELOW_TOP_M)
+    oro[11:15] = z[11:15, 0] + np.array(SWITCH_BELOW_ORO_M)
+    assert lon[1] - table["plume_lon"][3] == 0.0 and (np.diff(z, axis=1) > 0.0).all()
+    return lon, lat, z, dz, oro
+
+
+def geometry(table, name="real"):
     """Kernel-level inputs (bottom-up levels, degrees) and interface-level inputs (top-down, radians)."""
+    if name == "switch":
+        return _host_view(*switch_geometry(table))
     lon, lat = columns(table)
     ncol = lon.size
     surface = np.array([0.0, 300.0, 1500.0, 5000.0, -400.0])[np.arange(ncol) % 5]
@@ -229,6 +288,10 @@ def geometry(table):
     z[23, np.argmin(np.abs(z[23] - 15000.0))] = 15000.0   # a level exactly at the 15 km clip
     z[24, 0], z[24, 1] = -0.0, 0.0                 # signed zeros
     assert (z[4, 0] < 0.0) and (z[:, -1] > 15000.0).all()
+    return _host_view(lon, lat, z, dz, oro)
+
+
+def _host_view(lon, lat, z, dz, oro):
     lon180 = (lon + 180.0) % 360.0 - 180.0         # ICON cell centres are in [-pi, pi)
     return dict(lon=lon, lat=lat, z=z, dz=dz, oro=oro, lon_rad=np.deg2rad(lon180), lat_rad=np.deg2rad(lat),
                 zf=z[:, ::-1].copy(), dz_td=dz[:, ::-1].copy())

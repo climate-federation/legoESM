@@ -103,7 +103,7 @@ build cov "$FLAGS_ORACLE --coverage"
 } > "$OUT/manifest.txt"
 
 for n in oracle r8 cov; do
-  for t in real synthetic clamp; do
+  for t in real synthetic clamp switch; do
     $PY "$PV/run_oracle.py" fixtures "$OUT/build/$n/liboracle.so" "$OUT/fix_$n" "$t" "$TABLE" "$BANDS" 2>&1 \
       | tee -a "$OUT/fix_$n.log" || fail "fixtures $n $t"
     # a Fortran STOP ends the process with status 0: require the file and the result line
@@ -116,7 +116,7 @@ $PY "$PV/run_oracle.py" compare "$OUT/fix_oracle" "$OUT/fix_r8" 2>&1 | tee "$OUT
 $PY "$PV/run_oracle.py" compare "$OUT/fix_oracle" "$OUT/fix_cov" 2>&1 | tee "$OUT/compare_cov.log" || fail "compare oracle vs cov"
 cmp "$OUT/abort_cases_oracle.txt" "$OUT/abort_cases_r8.txt" || fail "abort cases differ oracle vs r8"
 if [ "${FIRST_BANK:-}" != 1 ]; then   # the banked outputs must exist and must not move (FIRST_BANK=1: before banking)
-  for t in real synthetic clamp; do [ -s "$PV/banked/$t.npz" ] || fail "banked $t.npz missing"; done
+  for t in real synthetic clamp switch; do [ -s "$PV/banked/$t.npz" ] || fail "banked $t.npz missing"; done
   $PY "$PV/run_oracle.py" compare "$OUT/fix_oracle" "$PV/banked" 2>&1 | sed 's/^/banked: /' | tee "$OUT/compare_banked.log" || true
   grep -q "RESULT compare BITWISE" "$OUT/compare_banked.log" || fail "banked fixtures moved"
   cmp "$OUT/abort_cases_oracle.txt" "$PV/banked/abort_cases.txt" || fail "banked abort cases moved"
