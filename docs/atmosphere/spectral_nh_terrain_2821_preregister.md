@@ -76,3 +76,24 @@ not a proven discrete invariant. Retain the registered cell-centred KE based
 on mean interface w, disclose its distinction from mean interface KE.
 Protocols already exist in docs/atmosphere (fv3_nh_consv_te_preregistration.md,
 cloud_cover_arms_prereg_2026-09.md); retain this one there under user's exception.
+
+## Reproduction
+
+The executed paired harness is preserved as
+`tests/atmosphere/nonhydrostatic/validation/spectral_nh_terrain_2821_probe.py`.
+Its five measurement/control functions are AST-identical to the report-folder
+harness used in the initial round-2 jobs. Run named selectors with node.sbatch;
+the `test_before` selector deliberately fails on the broken baseline.
+Prepare the archived baseline from its git blob (no other checkout required):
+
+```sh
+git show 64980f68b5:packages/atmosphere/legoesm/atmosphere/dynamics/gcm/spectral_nh.py > /scratch/b/b381103/issue_logs/campaign_2026-12-24/i2821/spectral_nh_baseline.py
+```
+
+The 24 parametrized `test_measure_pair` selectors reproduce all paired
+measurements. `test_energy_nonregression` reads those 24 pair files and repeats
+the unchanged mass/energy gates; `test_flat_bitwise` compares all seven state
+fields; `test_gradient_evidence` records the AD/FD values for both modes.
+The report contains task manifests and source hashes. The final diagnostic
+uses canonical Exner helpers; inverse exponent byte identity and a compute-node
+pressure byte-equality control certify equivalence to the running expression.
