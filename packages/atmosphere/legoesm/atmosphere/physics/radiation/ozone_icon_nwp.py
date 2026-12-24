@@ -17,6 +17,24 @@ Two ways to ozone [kg/kg] on model levels (top to bottom):
 
 Pressure must increase strictly downward and there must be at least 3 levels: ICON's level loops
 with EXIT are written as masks, which is the same thing for such columns only.
+
+KNOWN DIFFERENCES.  With ``ICON_NWP_OZONE_HARD_LIMIT`` the ozone is ICON's bit for bit (fp64, exact
+XLA flags, glibc set-up functions) on every banked fixture.
+
+* RULE 5.  By default the thresholds of the tropopause coupling, its two level choices and the
+  two MIN and one MAX are C1 switches 1 % of the threshold wide (:class:`IconOzoneConfig`); outside
+  the bands nothing changes.  Largest change in a column, relative to its ozone maximum:
+  4.3e-2 for a fixture built to sit in the middle of the 2 km band (comparison_rel_width), 3.3e-4
+  (limiter_rel_width), 4.2e-5 (positive_part_rel_width).  Per column:
+  ``tests/atmosphere/icon_nwp_ozone_smooth_gaps.json``.  The smooth coupling is a convex combination
+  of the column's own ozone values, so it cannot make ozone negative.
+* Level picks inside continuous piecewise interpolation stay exact: value continuous, slope jumps.
+* Where ICON has no defined result the port returns NaN: layers that touch an interface at or
+  below 1100 hPa (ICON reads an unassigned variable), and columns with a tropopause but a model top
+  below 100 hPa (ICON aborts the run).
+* An unknown ``irad_o3``, ``itune_o3`` or ``icpl_o3_tp`` raises ValueError (ICON runs on).
+* Not ported: the dispatch ``o3_interface``, the uncalled ``o3_zl2ml`` and the deprecated GME
+  climatology (``calc_o3_clim``, ``o3_par_t5``, ``legtri_vec``).
 """
 
 from __future__ import annotations

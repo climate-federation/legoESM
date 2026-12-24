@@ -16,21 +16,21 @@
    "file": "src/atm_phy_schemes/mo_o3_util.f90",
    "line": 258,
    "name": "o3_timeint",
-   "ported": false,
-   "oracle_match": false,
-   "differentiable": false,
-   "tested": false,
-   "note": "to port (stage B). Compiled oracle banked: timeint.npz, 34 dates over the three mtime calendars. The time weights come from calculate_time_interpolation_weights (src/shared/mo_bcs_time_interpolation.f90:44, outside this scheme's files) and are banked as oracle outputs"
+   "ported": true,
+   "oracle_match": true,
+   "differentiable": true,
+   "tested": true,
+   "note": "ported as ozone_icon_nwp.o3_timeint, bitwise on timeint.npz (34 dates, three calendars). Its time weights, calculate_time_interpolation_weights (src/shared/mo_bcs_time_interpolation.f90:44, outside this scheme's files), are ported as time_interpolation_weights in the same module; host side, no model state. Linear in ozone: no branch on model state"
   },
   {
    "file": "src/atm_phy_schemes/mo_o3_util.f90",
    "line": 294,
    "name": "o3_pl2ml",
-   "ported": false,
-   "oracle_match": false,
-   "differentiable": false,
-   "tested": false,
-   "note": "to port (stage B). Compiled oracle banked: pl2ml.npz, 3 cases x 50 columns x 90 levels"
+   "ported": true,
+   "oracle_match": true,
+   "differentiable": true,
+   "tested": true,
+   "note": "ported as ozone_icon_nwp.o3_pl2ml, bitwise on pl2ml.npz (3 cases x 50 columns x 90 levels, ICON's active columns). Level picks sit inside continuous piecewise-linear functions and stay exact (vote V28); gradients checked between knots. The column-range arguments and opt_o3_initval are not ported (vote V22)"
   },
   {
    "file": "src/atm_phy_schemes/mo_o3_util.f90",
@@ -76,11 +76,11 @@
    "file": "src/atm_phy_schemes/mo_o3_util.f90",
    "line": 1097,
    "name": "calc_o3_gems",
-   "ported": false,
-   "oracle_match": false,
-   "differentiable": false,
-   "tested": false,
-   "note": "to port (stage B). Compiled oracle banked: gems_table_grid.npz, gems_columns.npz, gems_near_top.npz, gems_low_top.npz. Its inputs fac_ozone, shapefunc_ozone and ozone_maxinc are computed in configure_atm_phy_nwp (src/configure_model/mo_atm_phy_nwp_config.f90:588-699, outside this scheme's files); that span is run verbatim by the oracle and banked (tune_setup.npz), see RULES.md OPEN FOR COORDINATOR O2. The tables rghg7 (mo_o3_gems_data.f90) and rghg7_macc (mo_o3_macc_data.f90) are data-only modules without routines; they are packaged as radiation/data/icon_o3_gems_macc.npz"
+   "ported": true,
+   "oracle_match": true,
+   "differentiable": true,
+   "tested": true,
+   "note": "ported as ozone_icon_nwp.calc_o3_gems with the host-side climatology_ozone_table and climatology_ozone_columns, bitwise on gems_table_grid, gems_columns, gems_near_top, gems_low_top and gems_bands at the hard limit. Smooth C1 switches 0.01 wide by default, recorded gaps up to 4.3e-2 of the column maximum in columns built to sit in a band. NaN where ICON's result is undefined (interface at or below 1100 hPa) or ICON aborts (no 100 hPa level). The ozone tuning set-up (src/configure_model/mo_atm_phy_nwp_config.f90:588-699, outside this scheme's files) is ported as ozone_tuning_setup and bitwise on tune_setup.npz. The tables rghg7 and rghg7_macc are packaged as radiation/data/icon_o3_gems_macc.npz"
   }
  ]
 }

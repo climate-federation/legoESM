@@ -8,9 +8,10 @@ set-up's sin/cos/pow are glibc's (``math``), as in the compiled code; ``--numpy-
 The two set-up cases with an irad_o3 that has no table climatology must be refused by the port
 (counted apart from the arrays).  Of ICON's time weights the month labels 1..12 and the years are not
 compared: the port does not compute them, o3_timeint does not read them.
-In the cases ICON aborts in there is no ICON ozone: the port must return NaN in exactly the
-columns where ICON's search (``aborting_columns``, its loops written out) finds a tropopause but no
-100 hPa level, and the banked ozone without coupling in the others.  ``--mutants`` plants one-site faults (MUTANTS) in the port's source, one at a time,
+In the cases ICON aborts in there is no ICON ozone.  ICON's search, its loops written out in
+``icon_search``, says what the port must return: NaN in exactly the columns with a tropopause but no
+100 hPa level, the banked ozone without coupling in the columns without a tropopause, and any finite
+ozone (no reference) in columns with both.  ``--mutants`` plants one-site faults (MUTANTS) in the port's source, one at a time,
 and requires every one of them to break a comparison that is bitwise without it.
 """
 import argparse
@@ -89,9 +90,9 @@ def tuning_pairs(name, tuning, z, c):
             f"{name}/ozone_maxinc": (np.float64(tuning.ozone_maxinc), z["out_ozone_maxinc"][c])}
 
 
-def aborting_columns(z):
-    """Columns in which calc_o3_gems reaches k100 < 0 (mo_o3_util.f90:1681-1730), loop by loop."""
-    out = np.zeros(len(z["lat"]), bool)
+def icon_search(z):
+    """Per column (tropopause found, 100 hPa level found), mo_o3_util.f90:1681-1730 loop by loop."""
+    out = np.zeros((2, len(z["lat"])), bool)
     for c, (t, p, k850) in enumerate(zip(z["temp"], z["pres"], z["k850"].tolist())):
         if not abs(z["lat"][c]) * (180.0 / np.pi) > 25.0:
             continue
@@ -109,7 +110,8 @@ def aborting_columns(z):
                 if ok:
                     ktp = k
                     break
-        out[c] = ktp is not None and not any(p[k] > 10000.0 >= p[k - 1] for k in range(ktp, 1, -1))
+        out[0, c] = ktp is not None
+        out[1, c] = ktp is not None and any(p[k] > 10000.0 >= p[k - 1] for k in range(ktp, 1, -1))
     return out
 
 
@@ -120,10 +122,13 @@ def gems_family(port, z, cfg):
         o3 = np.asarray(kernel(zo3, tuning, *gems_state(z), lat, icpl_o3_tp=int(z["case_icpl_o3_tp"][c]), cfg=cfg))
         if z["out_nfinish"][c]:
             free = (z["case_icpl_o3_tp"] == 0) & (z["case_date"] == z["case_date"][c]).all(axis=1)
-            stop = aborting_columns(z)
-            if not stop.any() or free.sum() != 1:
-                raise SystemExit(f"{name}: no reference for the case ICON aborts in")
-            out[f"{name}/o3 (ICON aborts)"] = (o3, np.where(stop[:, None], np.nan, z["out_o3"][free][0]))
+            tropopause, level_100 = icon_search(z)
+            stop, coupled = tropopause & ~level_100, tropopause & level_100
+            if not stop.any() or free.sum() != 1 or not np.isfinite(o3[coupled]).all():
+                raise SystemExit(f"{name}: no reference, or non-finite ozone in a coupled column")
+            ref = np.where(stop[:, None], np.nan, z["out_o3"][free][0])
+            ref[coupled] = o3[coupled]
+            out[f"{name}/o3 (ICON aborts)"] = (o3, ref)
         else:
             out[f"{name}/o3"] = (o3, z["out_o3"][c])
         out.update(tuning_pairs(name, tuning, z, c))
