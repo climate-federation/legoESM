@@ -3,16 +3,17 @@
     python run_arm.py ARM MEMBER OUTPUT_DIR DAYS [more run_amip options]        # from the repo root, x64
 
 ARM is none, tmx or tmx_exact, MEMBER 1 (no perturbation) or 2. The arms differ in ``ARMS`` only; every other
-choice of the plan is in ``COMMON``. Nothing in the model is edited. Three things are done from outside:
+choice of the plan is in ``COMMON``. Nothing in the model is edited. Two things are done from outside:
 
 * member 2's start gets one fixed random temperature field (``start_state.npz`` holds the start and the field);
-* the driver's generic time-step rule (``core.cfl``: 390 m/s against the full step) is reported but not applied:
-  it would replace 600 s by 450 s at level 4 and does not know the 5 acoustic substeps of this model (vote P1);
 * every step's global budgets, and every day's mean fields, go to ``daily_NNNN.npz`` (``Recorder``); the
   temperature right before and after TMX is read out of the compiled step by a host callback.
 
-RUN_ARM_BARE=1 switches the recorder off (used to check that it does not change a run). Units and signs are in
-``FLUXES`` and ``Recorder``; ``analyse.py`` reads the files. Votes: ``aes_tmx/RULES.md``, aquaplanet section.
+The step is 540 s, not the plan's 600 s: at level 4 the driver's own rule (``core.cfl``) allows at most 550 s and
+would silently run 450 s instead; 540 s is the largest step below it that divides a day (vote P1).
+
+RUN_ARM_BARE=1 switches the recorder off (measured: the run stays the same bit by bit). Units and signs are in
+``FLUXES`` and ``Recorder``; ``analyse.py`` reads the files. The votes P1-P14 are in this file's commit messages.
 """
 import functools
 import json
@@ -27,7 +28,7 @@ import numpy as np
 ARMS = {"none": ["--turbulence", "none", "--no-icon-tmx-exact"],
         "tmx": ["--turbulence", "icon_tmx", "--no-icon-tmx-exact"],
         "tmx_exact": ["--turbulence", "icon_tmx", "--icon-tmx-exact"]}
-DT = 600
+DT = 540
 COMMON = f"""--config config/icon_port/icon_nh_tmx.yaml --allow-disabled-physics
  --discretization icon --grid-type mpas --column-lane --resolution 4 --nlev 40 --dt {DT} --start-day 0 --precision fp64
  --dataset analytical --ic default --t-init 300 --rh-init 0.7 --topography flat --land-model none
@@ -236,19 +237,14 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
     sys.path.insert(0, "scripts/run")
     import run_amip
-    from legoesm.core import cfl
     from legoesm.driver.model_driver import ModelDriver
-    rule, run = cfl.cfl_check_and_adjust, ModelDriver.run
-
-    def report_only(dt, *a, **k):
-        print(f"[run_arm] the generic time-step rule asks for {rule(dt, *a, **k):.0f} s; {dt:.0f} s is kept", flush=True)
-        return dt
+    run = ModelDriver.run
 
     @functools.wraps(run)
     def prepared_run(self, *a, **k):
         prepare(self, member, out, k.get("start_day"))
         return run(self, *a, **k)
-    cfl.cfl_check_and_adjust, ModelDriver.run = report_only, prepared_run
+    ModelDriver.run = prepared_run
     argv = COMMON + ARMS[arm] + ["--days", str(days), "--output", str(out)] + sys.argv[5:]
     print("[run_arm] run_amip.py " + " ".join(argv), flush=True)
     return run_amip.main(argv)

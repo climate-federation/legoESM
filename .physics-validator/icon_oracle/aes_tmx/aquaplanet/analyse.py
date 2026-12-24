@@ -35,6 +35,7 @@ from legoesm.grids.icon_grid import create_icon_grid
 BANDS = {"tropics": (-15.0, 15.0), "north": (30.0, 60.0), "south": (-60.0, -30.0)}
 LOW_KM = 3.0
 DRY_MASS_GATE, WATER_GATE, NEGATIVE_WATER = 1.0e-10, 1.0e-6, -1.0e-15        # plan, plan, vote P9
+TMX_RANGE = 1.0e-2                                                           # [K], vote P7
 LAT_BINS = 36                                                                # vote P12
 MIN_WATER = [f"min_{k}" for k in ("q_v", "q_c", "q_r", "q_i", "q_s", "q_g")]
 
@@ -71,7 +72,8 @@ def days_of(run, first=1, last=None):
     files = [np.load(run / f"daily_{d:04d}.npz") for d in want]
     for a, b in zip(files, files[1:]):
         for k in b.files:
-            if k.startswith("start_") and a[k[6:]][-1] != b[k]:
+            # a new process recomputes the start with other operation order: equal to round-off, not bit by bit
+            if k.startswith("start_") and abs(a[k[6:]][-1] - b[k]) > 1e-12 * abs(b[k]):
                 raise RuntimeError(f"{run}: day {int(b['day'])} does not start where the day before ended ({k})")
     return files
 
@@ -197,19 +199,31 @@ def check():
 
 
 def config(runs):
-    """Differences between the records the driver wrote for each run, and of what it does not record."""
-    from legoesm.driver.restart import config_drift_rows
+    """Every setting that differs between runs: the driver's own record (its settings and the scheme settings it
+    handed to the physics) and runtime.json, which holds what that record leaves out."""
+    def flat(x, name=""):
+        if isinstance(x, dict):
+            return {k2: v2 for k, v in x.items() for k2, v2 in flat(v, f"{name}.{k}" if name else k).items()}
+        return {name: x}
     records = []
     for r in runs:
         cfg = json.loads((r / "run_manifest.json").read_text())["config"]
-        records.append(dict(run=cfg["resolved_config"], physics=cfg["resolved_physics"], runtime=json.loads((r / "runtime.json").read_text())))
-    rows = {}
-    for r, rec in zip(runs[1:], records[1:]):
-        for field, a, b in config_drift_rows(records[0], rec):
-            rows.setdefault(field, {runs[0].name: a})[r.name] = b
+        records.append(flat(dict(run=cfg["resolved_config"], physics=cfg["resolved_physics"],
+                                 runtime=json.loads((r / "runtime.json").read_text()))))
     print("| setting | " + " | ".join(r.name for r in runs) + " |\n|" + "---|" * (len(runs) + 1))
-    for field, row in rows.items():
-        print(f"| {field} | " + " | ".join(str(row.get(r.name, row[runs[0].name]))[:300] for r in runs) + " |")
+    keys = set().union(*records)
+    prefixes = {k.rsplit(".", i)[0] for k in keys for i in range(1, k.count(".") + 1)}
+    blocks = {}                                            # a whole scheme that one run has and another has not
+    for k in sorted(keys - prefixes):
+        values = [rec.get(k, "absent") for rec in records]
+        present = [v for v in values if v != "absent"]
+        block = next((p for p in (k.rsplit(".", i)[0] for i in range(1, k.count(".") + 1)) if p in keys), None)
+        if block and all(v == present[0] for v in present):
+            blocks.setdefault(block, [0, ["absent" if v == "absent" else "set" for v in values]])[0] += 1
+        elif any(v != values[0] for v in values):
+            print(f"| {k} | " + " | ".join(str(v) for v in values) + " |")
+    for k, (n, values) in blocks.items():
+        print(f"| {k}: {n} more settings, equal where set | " + " | ".join(values) + " |")
     return True
 
 
@@ -284,10 +298,11 @@ def series(run):
     lows = {k: float(v[k].min()) for k in MIN_WATER if k in v}
     good.append(report("GATE negative water", min(lows.values()) >= NEGATIVE_WATER, f"minima {lows} (gate {NEGATIVE_WATER:.0e})"))
     if "tmx_A_max" in v:
+        # the plan's wording is A; B and C take out the warming of air that is mixed downward (P6, voters split)
         for kind, text in (("A", "temperature, neighbours"), ("B", "height-corrected, neighbours"), ("C", "height-corrected, columns")):
             x = v[f"tmx_{kind}_max"]
             i = int(x.argmax())
-            print(f"     TMX step, {text}: largest excess {x[i]:.3e} K at step {i + 1} cell {v[f'tmx_{kind}_cell'][i]} level {v[f'tmx_{kind}_level'][i]}; "
+            print(f"{'ok  ' if x[i] < TMX_RANGE else 'FAIL'} TMX step {kind}, {text}: largest excess {x[i]:.3e} K (gate {TMX_RANGE} K) at step {i + 1} cell {v[f'tmx_{kind}_cell'][i]} level {v[f'tmx_{kind}_level'][i]}; "
                   f"steps with an excess above 1e-6 / 1e-2 K: {(v[f'tmx_{kind}_count'] > 0).sum(axis=0)}; cell-steps: {v[f'tmx_{kind}_count'].sum(axis=0)}")
     else:
         print("     TMX step: not in this arm")
@@ -366,12 +381,13 @@ def stability(run):
         rate = largest_eigenvalue(lambda x: -tmxh.scalar_tendency(cfg, x, ie, s.rho, m.ddqz_z_full, g), s.rho.shape)
         worst["k"], worst["kh"] = max(worst["k"], rate), max(worst["kh"], float(d["kh"].max()))
         worst["vertical"] = max(worst["vertical"], float((d["kh"][:, 1:-1] / m.ddqz_z_half[:, 1:-1] ** 2).max()))
-    print(f"sideways TMX mixing, explicit: largest K_h {worst['kh']:.2f} m2/s; rate {worst['k']:.3e} 1/s, dt x rate = {worst['k'] * dt:.2e} of 2; largest dt {2 / worst['k']:.3g} s")
+    print(f"sideways TMX mixing, explicit: largest K_h {worst['kh']:.2f} m2/s; rate {worst['k']:.3e} 1/s, dt x rate = {worst['k'] * dt:.2e} of 2; "
+          f"the limit needs K_h = {2 / (dt * lam):.1e} m2/s")
     print(f"vertical TMX mixing: solver_type {cfg.solver_type} (2 = implicit tridiagonal), no limit; dt K_h/dz2 = {worst['vertical'] * dt:.2f} (an explicit step would need < 0.5)")
     sl = physics["icon_tmx"]["surface"]
     heat, drag = (sl[k] * low / dz * f for k, f in (("Ch_neutral", c.c_pd / c.c_vd), ("Cd_neutral", 1.0)))
     print(f"surface exchange, explicit, {sl['bulk_scheme']} coefficients {sl['Ch_neutral']} / {sl['Cd_neutral']}: strongest lowest wind {low:.1f} m/s; dt x rate = {heat * dt:.3f} (heat), {drag * dt:.3f} (drag); "
-          f"1 = no overshoot, 2 = stable; overshoot at 600 s only above {dz / (600 * sl['Ch_neutral'] * c.c_pd / c.c_vd):.0f} m/s")
+          f"1 = no overshoot, 2 = stable; overshoot only above {dz / (dt * sl['Ch_neutral'] * c.c_pd / c.c_vd):.0f} m/s")
     return True
 
 
