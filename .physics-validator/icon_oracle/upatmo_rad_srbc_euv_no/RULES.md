@@ -232,7 +232,7 @@ Votes of round A2 (Claude / GLM / codex): random inputs rounded to 7 digits A / 
 A / A / A; findings F1 to F5 recorded and reported, nothing works around them A / A / A.
 
 Round A3 on 84ddecda95 (codex job 11942255: FIX, wording of the F1 item under HANDOFF; GLM: SHIP). The item now names the extreme-UV and non-LTE
-routines and says that the factors are medians.
+routines and says that the factors are medians; its pressure range was corrected after a further look (codex job 11942290).
 
 ## HANDOFF
 
@@ -258,8 +258,8 @@ Next, stage B (hard form, bitwise):
 
 OPEN FOR COORDINATOR:
 - F1: ICON feeds the Schumann-Runge routine the O2 column of one layer, but its extreme-UV and non-LTE routines the column from the top. Which one a legoESM
-  caller passes is a wiring decision; on the synthetic columns the layer column gives more heating, in the median 2.3 times (0.01 to 1 Pa) and 2.5 times (1 to
-  100 Pa), single cells 2.0 to 3.1 times. Possibly worth a question to the ICON developers.
+  caller passes is a wiring decision; on the synthetic columns the layer column gives more heating, in the median 2.3 times (0.01 to 1 Pa) and 2.5 times (cells
+  above 1 Pa), single cells 2.0 to 3.1 times. Possibly worth a question to the ICON developers.
 - A caller of the extreme-UV routine needs the Sun-Earth distance and the date. The repository's orbit code gives `(a/r)^2`; ICON's VSOP87 is not in it.
 - ICON's gas constant 8.314472 has to be added to `legoesm/constants.py` in stage B (it is missing).
 
