@@ -432,8 +432,9 @@ The commits after 1b38c11a8b only add this record and the closing votes U1-U5 to
 
 Round 2 — commit 0a82e62a06: codex "All five implementation findings are closed on static inspection. ... HARD PORT:
 SHIP" (job 11931960, `vote_C_codex.out`). Jobs on that commit: 11931957 (426 of 426 arrays bitwise), 11931958 (15 passed).
-GLM on the hard port: not answered yet (the service returned `429 Rate limit reached` to every review prompt on
-2026-12-24; its votes C, S and T did go through).
+GLM on the hard port and the smooth forms (whole code of 6e836730b6 and the Fortran, `review_B2_glm_prompt.md`): submitted to
+the shared queue on 2026-12-24 as `icon_port_jobs/glm/q/nwp_radheat_zenith_reviewB2_1.prompt`; NOT ANSWERED YET, so this is
+not a GLM verdict. (GLM's votes on C, S and T were answered.)
 
 ### Stage C — commit d6d66e6d42: codex, static look at the smooth forms and tests (job 11932302): "No substantive smooth-form
 defect or inherently unfailable test found"; its two remarks (the step ends at 15.303, not 15.3; closure per column) are
@@ -499,5 +500,7 @@ submodule pins, file locations following the existing oracles.
 - Rerun the oracle: `sbatch -o <log> --export=ALL,EXPECT_SHA=$(git -C <job tree> rev-parse HEAD)
   <job tree>/scripts/cluster/icon_physics/build_run_radheat_zenith_oracle.sbatch` (about 2 minutes; it compares
   the fresh oracle output with `banked/` and fails if any array moved or the bank is missing).
+- OPEN: GLM's review of the hard port and the smooth forms. Look for `icon_port_jobs/glm/q/nwp_radheat_zenith_reviewB2_1.answer`,
+  copy it to the log directory as `review_B2_glm.out`, answer its findings and record them above. Do not submit it again.
 - Next: stage D (final review by codex and GLM on one head, then the pull request).
 - OPEN FOR COORDINATOR: the five items above; none blocks stage D.
