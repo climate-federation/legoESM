@@ -1,11 +1,13 @@
 """Compare the JAX port of cloud_diag and calculate_fsd_mod with the banked compiled-oracle fixtures.
 
-    python compare_port.py [--libm] [--mutants]
+    python compare_port.py [--libm] [--mutants] [--tol T]
 
 --libm     swap the port's _exp / _pow hooks for glibc's (host callbacks); run with
            XLA_FLAGS='--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp'.
 --mutants  control: run every one-site mutant of MUTANTS (the module's source with one
            expression replaced) instead of the port; all but UNSEEN must be NOT bitwise.
+--tol T    an array passes if no cell is off by more than T times the array's largest value
+           (for JAX's own exp / pow, which are not glibc's); 0 = bitwise.
 
 The port computes every cell it is given (vote F3), so it is called on the sub-block the
 oracle call assigned and the result is pasted into the caller's INOUT / OUT buffer; the
@@ -127,7 +129,7 @@ def run(m, z, meta, **cfg_over):
     return res, {k: z[f"out_{k}"] for k in res}
 
 
-def compare(m, verbose):
+def compare(m, verbose, tol=0.0):
     n_bad = n_arrays = n_sub = 0
     first = ""
     for name, (z, meta) in cases().items():
@@ -136,12 +138,12 @@ def compare(m, verbose):
             r = aes.stats(res[k], ref[k])
             n_arrays += 1
             n_sub += r["n_subnormal_only"]
-            bad = r["n_not_bitwise"] != r["n_subnormal_only"]
+            bad = r["n_not_bitwise"] != r["n_subnormal_only"] and not (tol and r["max_abs"] <= tol * np.abs(ref[k]).max())
             n_bad += bad
             if bad and not first:
                 first = f"{name} {k}: {r['n_not_bitwise']} of {r['n']} cells, max ulp {r['max_ulp']}, max abs {r['max_abs']:.3g}"
             if verbose:
-                print(f"RESULT {name} {k}: " + (f"DIFF {json.dumps(r)}" if bad else "BITWISE")
+                print(f"RESULT {name} {k}: " + (f"DIFF {json.dumps(r)}" if bad else f"WITHIN {tol}" if tol else "BITWISE")
                       + f" ({r['n']} cells, {r['n_subnormal_only']} subnormal-only)")
     if not n_arrays:
         raise SystemExit("empty fixture set")
@@ -152,6 +154,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--libm", action="store_true")
     ap.add_argument("--mutants", action="store_true")
+    ap.add_argument("--tol", type=float, default=0.0)
     a = ap.parse_args()
     hooks = dict(_exp=aes.glibc_hook("exp", 1), _pow=aes.glibc_hook("pow", 2)) if a.libm else {}
     sha = subprocess.run(["git", "-C", str(HERE), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
@@ -171,9 +174,9 @@ def main():
               f"{'as recorded' if ok else f'EXPECTED {sorted(UNSEEN)}'}")
         return 0 if ok else MISMATCH_EXIT
     port.__dict__.update(hooks)
-    n_bad, n, n_sub, _ = compare(port, True)
+    n_bad, n, n_sub, _ = compare(port, True, a.tol)
     print(f"RESULT port-vs-oracle (hard, libm={a.libm}): {n} arrays, {n_sub} subnormal-only cells, "
-          f"{'ALL BITWISE' if not n_bad else f'{n_bad} NOT BITWISE'}")
+          + (f"{n_bad} NOT " if n_bad else "ALL ") + (f"WITHIN {a.tol}" if a.tol else "BITWISE"))
     return MISMATCH_EXIT if n_bad else 0
 
 

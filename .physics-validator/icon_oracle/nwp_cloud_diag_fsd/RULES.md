@@ -372,7 +372,7 @@ cell built inside the band. Both from job 11932348 (`port/smooth_gaps.py`), stor
 | :188 | `MAX(0, x)`, then squared | C1 positive part, scale 1 | positive part | 0.44 (of 2.5e-5) |
 | :195 | `dq > 0`: liquid water jumps by the factor `1 + clc_diag` | step over `0 < dq < 0.01 (qt + qs)` | comparison | 0.018 |
 | :206 | `MIN(zsig_max, rcld)` | C1 min | limiter | 3.8e-4 |
-| :211-213 | `sig <= 0` with `SIGN(1, dq)`: cover jumps 0 to 1 at `dq = 0` | no separate arm: the spread is at least 1 % of `abs(qs)` + the smallest normal number (C1 max; votes G2, J1, K3) and the Gaussian arm is used; cover ramps over `abs(dq) < 0.016 qs` | comparison; the join by limiter | 0.34; 3.8e-4 |
+| :211-213 | `sig <= 0` with `SIGN(1, dq)`: cover jumps 0 to 1 at `dq = 0` | no separate arm: the spread is at least 1 % of `abs(qs)` + the smallest normal number (C1 max; votes G2, J1, K3) and the Gaussian arm is used; cover ramps over `abs(dq) < 0.016 abs(qs)` at the default tuning | comparison; the join by limiter | 0.34; 3.8e-4 |
 | :216-217 | `MAX(0, x)`, `MIN(1, x)` of the Gaussian cover | C1 positive part, C1 min | positive part, limiter | 0.25 (of 5e-3); 2.0e-3 |
 | :218 | `q <= -q_crit`: no liquid water | step over `0 < q + q_crit < 0.02 q_crit` | comparison | 0.50 (of 9e-7 kg/kg) |
 | :220 | `q >= zq_max`: all excess condenses | step over `0 < zq_max - q < 0.01 (q_crit + zq_max)` | comparison | 2.1e-3 |
@@ -463,7 +463,8 @@ Prompts and answers: `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/nwp_
 Stages B and C (`voteF_items.md`; H items in `reviewB_codex_prompt.md`, `reviewB2_codex_prompt.md`;
 codex jobs 11931967, 11932142, 11932325; GLM answers of stage D in `voteF2_glm.out` and
 `reviewD1_port_glm.out`). GLM voted only in stage D, after the code existed (HTTP 429 before); no vote
-turned a decision. G8 is 2 to 1: GLM wanted the layer-depth clamps left hard because depth is geometry.
+turned a decision. Two are 2 to 1: G8, GLM wanted the layer-depth clamps left hard because depth is
+geometry; H1, GLM wanted a compiled fixture for the three invisible ties.
 
 | id | question (option A) | author | GLM | codex | result |
 |---|---|---|---|---|---|
@@ -483,18 +484,20 @@ turned a decision. G8 is 2 to 1: GLM wanted the layer-depth clamps left hard bec
 | G8 | all FSD clamps smooth, layer depth included | A | B | A | A |
 | G9 | `ratio**0.4` near 0: A ICON's value with derivative 0 at 0; B the C1 function of the table above | B | B | B | B |
 | G10 | physical parameters "excluded" in the parameter spec, no driver reaches the module | A | A | A | A |
-| H1 | the three invisible ties: UNCOVERED plus a unit test (B: a new oracle fixture) | A | - | A | A |
-| H2 | `MAX(0, ratio)` stays exact | A | - | A | A |
-| H3 | denominators 1 where the sum is not above `zcldlim` | A | - | A | A |
-| H4 | the minimum spread joins `rcld` with the limiter width | A | - | A | A |
-| H5 | gradient-test tolerances (eps 1e-6, atol 1e-6, rtol 1e-4; 0.1 % from the hard slope) | A | - | A | A |
-| H6 | one constructed cell per switch site besides the fixture gaps | A | - | A | A |
-| H7 | Gaussian `clc_diag > 1` raises | A | - | A | A |
-| H8 | band scales of the two liquid-water arms: A `abs(q) + q_crit`; B constants `2 q_crit` and `q_crit + zq_max` | B (A before codex's counter-example) | - | B | B |
-| J1 | negative `qs` (UNCOVERED 7): A minimum spread from `abs(qs)`; B leave it and document; C raise or clip | A | - | A | A |
-| K1 | stratocumulus weight: A linear blend; B smooth OR through `if_`, slope 0 at exactly 0 and 1 | A | - | A | A |
-| K2 | RH branch: A reject a `clc_diag` that rounds to 1 in float32; B only exactly 1 | A | - | A | A |
-| K3 | spread underflow in float32 at 76 K: A add a floor, the smallest normal number of the dtype; B document a lower temperature limit | A | - | A | A |
+| H1 | the three invisible ties: UNCOVERED plus a unit test (B: a new oracle fixture) | A | B | A | A |
+| H2 | `MAX(0, ratio)` stays exact | A | A | A | A |
+| H3 | denominators 1 where the sum is not above `zcldlim` | A | A | A | A |
+| H4 | the minimum spread joins `rcld` with the limiter width | A | A | A | A |
+| H5 | gradient-test tolerances (eps 1e-6, atol 1e-6, rtol 1e-4; 0.1 % from the hard slope) | A | A | A | A |
+| H6 | one constructed cell per switch site besides the fixture gaps | A | A | A | A |
+| H7 | Gaussian `clc_diag > 1` raises | A | A | A | A |
+| H8 | band scales of the two liquid-water arms: A `abs(q) + q_crit`; B constants `2 q_crit` and `q_crit + zq_max` | B (A before codex's counter-example) | B | B | B |
+| J1 | negative `qs` (UNCOVERED 7): A minimum spread from `abs(qs)`; B leave it and document; C raise or clip | A | A | A | A |
+| K1 | stratocumulus weight: A linear blend; B smooth OR through `if_`, slope 0 at exactly 0 and 1 | A | A | A | A |
+| K2 | RH branch: A reject a `clc_diag` that rounds to 1 in float32; B only exactly 1 | A | A | A | A |
+| K3 | spread underflow in float32 at 76 K: A add a floor, the smallest normal number of the dtype; B document a lower temperature limit | A | A | A | A |
+| L1 | the hard form with JAX's own `exp` / `pow` against the oracle: A test it, every array within 1e-12 of its largest value (measured 5e-14); B only the bitwise test with glibc's | A | - | - | - |
+| L2 | `icon_fsd` with a negative `k_start`: A `ValueError`; B unchecked | A | - | - | - |
 
 Reviewer remarks not turned into items, with the reason: GLM (B, round 2) asked for a policy for
 the unassigned `fsd` cells: `fsd` is INTENT(INOUT), so those cells are defined to keep the
@@ -626,6 +629,18 @@ all its votes (rounds A-E above).
   dtype; (3) a sentence of this file that still said GLM had not voted: removed. The hard form and the
   gap table are unchanged (jobs 11933244, 11933245).
 
+* Round 1, GLM, port at 26e9f380bc (`reviewD1_port_glm.out`): FIX. Hard form: "No BUG. Checked term by term";
+  default form: "no kink reaches the output". Fixed: (1) in the relative-humidity branch the guard of the
+  saturation humidity covered 0 but not subnormal numbers: probe job 11934135 found non-finite derivatives
+  in 172 of 400 cells between 40.5 and 43 K (float64) and in 308 of 400 cells between 73 and 78 K (float32), none in the
+  Gaussian branch; the guard now covers every magnitude below the smallest normal number; (2) a negative
+  `k_start` raises (vote L2); (3) the docstring's width of the cover ramp holds for the default tuning only: said so.
+* Round 1, GLM, tests at 26e9f380bc (`reviewD1_tests_glm.out`): SHIP, two RISKs and four NITs. Accepted: nothing
+  compared the port with JAX's own `exp` and `pow` with ICON; measured in job 11933998, no array is off by more than
+  5e-14 of its largest value, and `test_oracle` now checks 1e-12 (vote L1). Not changed: the absolute floor of 1e-12
+  in the gap check is the repository's rule for these tables (CLAUDE.md RULE 5); the gradient test hardens a whole
+  width field, but `port/smooth_gaps.py --mutants` hardens one switch at a time and is re-run on every head;
+  the operator at `q = zq_max` stays UNCOVERED 5.
 * Round 1, GLM, harness (two requests: `reviewD1_harness1_glm.out` wrapper and fixtures,
   `reviewD1_harness2_glm.out` driver and job file; the files had not changed since stage A): FIX twice. "Wrapper -
   clean", "No other threshold lacks a side in the current seeds; no zero divisors or negative
@@ -656,14 +671,13 @@ all its votes (rounds A-E above).
    skip the sanity check and are labelled synthetic.
 3. Settled: the RH branch (`itype_wcld = 1`) stays ported although no ICON caller reaches it (vote A2,
    3 of 3; confirmed by the coordinator on 2026-12-24).
-4. Three votes were 2 to 1: B2 (GLM against the computed ties), B4 (codex wanted the unassigned
-   `clc` / `clwc` cells banked as NaN) and G8 (GLM wanted the layer-depth clamps left hard).
-5. GLM has reviewed neither the harness nor the port, and has not cast the F, G, H votes: its API
-   was rate-limited (HTTP 429) for every full request on 2026-12-23 and 2026-12-24.
-6. The default's minimum spread (1 % of the saturation humidity, vote G2) also widens cells with a
+4. Four votes were 2 to 1: B2 (GLM against the computed ties), B4 (codex wanted the unassigned
+   `clc` / `clwc` cells banked as NaN), G8 (GLM wanted the layer-depth clamps left hard) and H1 (GLM
+   wanted a new compiled fixture for the three comparison operators no banked cell can see).
+5. The default's minimum spread (1 % of the saturation humidity, vote G2) also widens cells with a
    small positive `rcld`. How often ICON's turbulence scheme returns less than that is not
    measured; it matters only if this cloud scheme is wired.
-7. `tests/unit/test_param_collector.py` has three failures and `test_no_formula_reimpl` one that
+6. `tests/unit/test_param_collector.py` has three failures and `test_no_formula_reimpl` one that
    exist on the branch point 5aee8e3658 too (job 11932201): modules missing from the parameter list,
    a CLUBB parameter outside its bounds, Exner powers in two idealized cases. None concerns this
    scheme; not touched.
@@ -690,7 +704,7 @@ Done:
   27 detected`); scheme tests job 11933048 (`222 passed`); rule checks job 11933049 (`15377 passed, 4
   skipped`: contracts, parameter specs, inline coefficients, constants, saturation, private imports) and
   job 11933050 (`4 failed, 194 passed`: dispatch, strict validation, formulas, reachability, parameter
-  list, parameter bounds; the four failures are those of the branch point, OPEN item 7); test
+  list, parameter bounds; the four failures are those of the branch point, OPEN item 6); test
   mutants job 11933056 (`20 of 20 detected`). `verify.sh` in the log directory submits the first five.
 
 Next: finish stage D of `scope2/STAGES.md` (both reviewers SHIP on one head, then the pull request).
@@ -706,4 +720,4 @@ re-measures the gap table: copy the new JSON over
 `sbatch -o <log> --export=ALL,WT=<job tree>,EXPECT_SHA=<sha>
 <job tree>/scripts/cluster/icon_physics/build_run_cloud_diag_fsd_oracle.sbatch` (about 20 s).
 
-Votes: see the table; OPEN FOR COORDINATOR: the seven items above.
+Votes: see the table; OPEN FOR COORDINATOR: the six items above.

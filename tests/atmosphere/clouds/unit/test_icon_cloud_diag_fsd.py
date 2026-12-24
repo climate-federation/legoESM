@@ -2,7 +2,7 @@
 
 Fixtures: ``.physics-validator/icon_oracle/nwp_cloud_diag_fsd/banked`` (inputs before /
 outputs after the oracle call; coverage, UNCOVERED list and rules in RULES.md).  The
-bitwise run is a subprocess with the exact-arithmetic XLA flags and glibc exp / pow hooks.
+comparison is a subprocess with the exact-arithmetic XLA flags.
 """
 import json
 import os
@@ -24,14 +24,16 @@ PV = Path(__file__).resolve().parents[4] / ".physics-validator" / "icon_oracle" 
 META = json.loads((PV / "banked" / "meta.json").read_text())
 
 
-def test_oracle_bitwise():
-    """Every banked call, every OUT / INOUT array, bitwise at the hard limit."""
+@pytest.mark.parametrize("args,verdict", [(["--libm"], "BITWISE"), (["--tol", "1e-12"], "WITHIN 1e-12")])
+def test_oracle(args, verdict):
+    """Every banked call, every OUT / INOUT array at the hard limit: bitwise with glibc's exp / pow,
+    and within 1e-12 of the array's largest value with JAX's own (measured: 5e-14 at most)."""
     env = dict(os.environ, XLA_FLAGS="--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp",
                JAX_ENABLE_X64="1", JAX_PLATFORMS="cpu")
-    r = subprocess.run([sys.executable, str(PV / "port" / "compare_port.py"), "--libm"],
+    r = subprocess.run([sys.executable, str(PV / "port" / "compare_port.py"), *args],
                        capture_output=True, text=True, env=env, timeout=1800)
     n = sum({"cloud_diag": 2, "calculate_fsd_mod": 1}[m["kind"]] for m in META.values())
-    line = f"RESULT port-vs-oracle (hard, libm=True): {n} arrays, 0 subnormal-only cells, ALL BITWISE"
+    line = f"RESULT port-vs-oracle (hard, libm={'--libm' in args}): {n} arrays, 0 subnormal-only cells, ALL {verdict}"
     assert r.returncode == 0 and line in r.stdout, r.stdout[-4000:] + r.stderr[-4000:]
 
 
@@ -56,6 +58,8 @@ def test_cloud_diag_config_raises(bad):
 def test_fsd_config_raises():
     with pytest.raises(ValueError, match="fsd_gridlen"):
         port.icon_fsd_constants(port.IconFsdConfig(fsd_gridlen=0.0))
+    with pytest.raises(ValueError, match="k_start"):
+        _fsd(HARD, k_start=-1)
 
 
 def _fsd(cfg, k_start=0, **over):

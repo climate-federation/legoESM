@@ -33,7 +33,8 @@ gap = max |soft - hard| / max |hard| of the array); not measured on real ICON in
 
 * ``cloud_diag`` without sub-grid spread: ICON switches cover from 0 to 1 at saturation where
   ``rcld <= 0``; the default gives every cell a spread of at least ``comparison_rel_width``
-  (1 %) of the saturation humidity, so cover ramps over ``|qt - qs| < 0.016 qs``.  Gap up to
+  (1 %) of the saturation humidity, so cover ramps over ``|qt - qs| < 0.016 |qs|`` at the default
+  tuning (``-0.01 q_crit`` to ``0.01 q_crit (1/clc_diag - 1)`` in units of ``|qs|``).  Gap up to
   0.75 (a cell one ulp below saturation); it also widens cells whose ``rcld`` is positive but
   smaller than that.
 * The other comparisons are one-sided steps over 1 % bands: RH-branch liquid water at
@@ -264,13 +265,13 @@ def icon_cloud_diag(t, qv, qc, pp, p0, rcld, ps, consts, cfg: IconCloudDiagConfi
     qs = icon_aes_specific_humidity(
         tetens_vapor_pressure(_exp, c["c1es"], c["c3les"], c["c4les"], c["tmelt"], tl), pres)
     dq = qt - qs
-    tiny = jnp.finfo(qs.dtype).tiny                # default form only: qs underflows in float32 below 76 K
+    tiny = jnp.finfo(qs.dtype).tiny                # default form only: qs underflows in float32 below 80 K
     gam = 1.0 / (1.0 + c["alvdcp"] * _dqsatdT(c, qs, tl))
 
     if cfg.itype_wcld == 1:
         zsigma = pres / ps[:, None]
         uc = _ZUC - c["uc1"] * zsigma * (1.0 - zsigma) * (1.0 + c["uc2"] * (zsigma - 0.5))
-        qs_div = jnp.where(qs == 0.0, tiny, qs) if sw.diff else qs
+        qs_div = jnp.where(jnp.abs(qs) < tiny, tiny, qs) if sw.diff else qs
         x = _pos(sw, _min(sw, 1.0, clc_diag * ((stable_div(qt, qs_div) - uc) / (c["ucl"] - uc))))
         clc = x * x
         ql = qs * _ZCLWFAK
@@ -326,6 +327,8 @@ def icon_fsd(deltaz, qv, qi, cc_tot, qv_tot, qc_tot, qi_tot, qx_conv, stratocumu
     and convective condensate ``qx_conv`` [kg/kg]; ``cc_tot`` [1]; ``stratocumulus`` [ncol] bool, or
     a weight in [0, 1] (what ``icon_cldcov_koe`` returns at its smooth default).
     Levels above ``k_start`` (0-based) return the unclipped background."""
+    if k_start < 0:
+        raise ValueError(f"icon_fsd: k_start is a 0-based level index, got {k_start!r}")
     sw = _switches(cfg)
     c = consts
     bg, gridlen, zcldlim = c["fsd_background"], c["fsd_gridlen"], c["zcldlim"]
