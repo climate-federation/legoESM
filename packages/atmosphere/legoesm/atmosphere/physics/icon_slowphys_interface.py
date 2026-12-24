@@ -61,9 +61,9 @@ KNOWN DIFFERENCES
        ``MAX(0, V850 - V950)`` [1.7e-2 of the gust, on a realistic convection column]; the clips
        ``MAX(0, qc_tot + ...)``, ``MAX(0, qi_tot + ...)`` [4.8e-4].
      * ``presence_width`` (1e-9 kg/kg): removal of clouds with ``qc_tot + qi_tot < 1e-8``: between
-       0.9e-8 and 1e-8 kg/kg part of the cloud survives where ICON sets it to 0 [0.97 of the
-       cover; at most 1e-8 kg/kg of condensate, which in a fixture of clouds near 1e-8 kg/kg is
-       8.1e-3 of qv_tot, 1.4 of qc_tot and 2.0 of qi_tot].
+       0.9e-8 and 1e-8 kg/kg part of the cloud survives, nearly all of it just below 1e-8, where
+       ICON sets it to 0 [0.97 of the cover; at most 1e-8 kg/kg of condensate, which in a fixture
+       of clouds near 1e-8 kg/kg is 8.1e-3 of qv_tot, 1.4 of qc_tot and 2.0 of qi_tot].
 
      Kept in the smooth form: ``ddt_qc + ddt_qi``, rain + snow, ``|tendency| <= ssolim``,
      ``qv_tot >= 0.1 qv``, and a running maximum that never decreases nor passes the true one.
@@ -73,7 +73,7 @@ KNOWN DIFFERENCES
      the condensate, a phase that is (nearly) absent is charged a part of the vapour deficit and
      the clip refuses it (ICON: 2.8e-10 kg/kg in fixture cldcov_synth); the smooth floor and the smooth
      vapour limiter each make that part a little larger.  The bound holds in fp64; in fp32 rounding
-     moves total water by up to 1.5e-9 kg/kg at qv up to 1e-2, in ICON's hard form too.
+     moves total water by up to 1.6e-9 kg/kg at qv up to 1e-2, in ICON's hard form too.
      Slopes: a one-sided band starts with slope 0 and must reach ICON's value at its end, so
      inside it the slope exceeds ICON's, up to about 4/3 times (positive parts) and 27/16 times
      (the ice-tendency gate, the running maxima); for 0 < ddt_qi < 1e-12 and wfac > 16/27 the
