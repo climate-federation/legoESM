@@ -8,8 +8,8 @@ effective radii, gas inputs with tanh profiles for CH4 and N2O, the McICA seed, 
 ecRad's fluxes to transmissivities and diffuse fractions, a 3-D diffuse correction under low cloud,
 and the Tegen aerosol band mixing.
 
-**Status: stage A (compiled oracle), stage B (hard-form JAX port, bitwise) and stage C (smooth default, tests, records) are
-done. Open: stage D (final review by codex and GLM, pull request).** Read `## HANDOFF` at the end first.
+**Status: stages A (compiled oracle), B (hard-form JAX port, bitwise), C (smooth default, tests, records) and D (review by codex
+and GLM, pull request; the final verdicts are quoted in the pull request) are done.** Read `## HANDOFF` at the end first.
 
 The port is `packages/atmosphere/legoesm/atmosphere/physics/radiation/icon_ecrad_interface.py`, the comparison
 `port/compare_port.py`, the smoothing gaps `port/smooth_gaps.py`, the tests
@@ -249,7 +249,6 @@ All jobs ran `build_run_ecrad_interface_oracle.sbatch` on the pinned job tree; l
 | 11922646 | 0a19d60fdc | inputs pruned per kernel: `RESULT compare 19 cases 1125 arrays: BITWISE` twice |
 | 11922661 | 385886d599 | after review round 1: `RESULT compare 20 cases 1198 arrays: BITWISE` twice; census `thresholds` `'add3d_changed_cols': [4, 5, 6, 7, 8, 9, 10], 'add3d_cosmu0_le_005_cols': [0, 1, 2, 3]` |
 | 11922689 | 7a89dc2902 | after review round 2, **source of the banked files**: `built oracle: f34753359293b51a`, `RESULT fixtures 20 cases written` (three builds), `== control: oracle vs -fdefault-real-8` / `RESULT compare 20 cases 1198 arrays: BITWISE`, `== control: oracle vs --coverage build` / `RESULT compare 20 cases 1198 arrays: BITWISE`, `RESULT coverage mo_nwp_ecrad_utilities: 334 lines executed, 31 lines never executed, 46 lines with an untaken branch`, `fixture bytes: 773202 in 20 files`, `ORACLE_JOB_DONE` |
-
 | 11932090 | e6727e4047 | three in-band cases added: r8 and coverage builds `RESULT compare 23 cases 1396 arrays: BITWISE`; the gate against the 20 files banked then failed as it must (`20 vs 23 case files`); source of `bands_*.npz` |
 | 11932180 | 574e61c4e3 | all 23 files banked: three times `RESULT compare 23 cases 1396 arrays: BITWISE` (r8, coverage build, banked files), `ORACLE_JOB_DONE`; coverage unchanged (334 lines executed, 31 never) |
 
@@ -312,7 +311,7 @@ every fixture column per width and with all defaults on).
 | `own/ccmax` (:1092) | `MAX(clc, zcloud)` | `max_c1(zcloud, clc)`, band 0.01 of cloud cover | positive part | 4.62e-3 of the 3-D correction | never above the hard maximum: zcloud <= 1 |
 | `own/clc_floor` (:1099) | `MAX(epsi, clc)` | `max_rel` | limiter | 2.05e-4 of a correction of order 1e-20 | - |
 | `own/alpha` (:1099) | `MIN(EXP(.), ratio)` | `min_rel` | limiter | 1.03e-3 of the 3-D correction | alpha in [0, 1] |
-| `own/cap_one` (:1113-1115) | `MIN(1, fr + corr)` | `1 - pos(1 - x)`, s = 1 | positive part | 1.26e-3 | never above 1 |
+| `own/cap_one` (:1113-1115) | `MIN(1, fr + corr)` | `1 - pos(1 - x)`, s = 1 | positive part | 1.26e-3, also with correction 0 (fraction 0.995 gives 0.99625, job 11933338) | never above 1 |
 | `own/cap_total` (:1117) | `MIN(total, x)` | `total - pos(total - x)`, s = total | positive part | 1.26e-3 | diffuse <= total |
 
 Largest gap over all fixture columns, relative to the array maximum: comparison 1.0 (`general_reff2` column 1: rain, snow,
@@ -323,7 +322,8 @@ Three tests per site: hard limit bitwise (the `bands_*` cases in the comparison)
 when that width is set to 0 (`test_gradient_through_each_switch`).
 
 Not switches, but handled for the derivative; the value is unchanged (votes C1-D13, D15): `x**(1/3)` and `x**0.216` at x = 0
-(infinite slope) return derivative 0; droplet number 0 with cloud water returns 32 um with derivative 0 (vote C3); ratios with
+(infinite slope) return derivative 0; droplet number 0 with cloud water returns 32 um with derivative 0 to every argument
+(vote C3; the derivatives to land, glacier and `fact_reffc` were still NaN until stage D, job 11933338); ratios with
 possibly tiny denominators use `stable_div`.
 Ported exactly because they do not depend on model state (vote C1-D16): `cosmu0 > 0` (mask), `cosmu0 > 0.05`, the `irad_*` and
 hydrometeor-list dispatch, the integer seed.
@@ -478,8 +478,6 @@ columns, droplet-number overflow): confirmed, SHIP. NOT reviewed by GLM: `stubs.
 files have the codex rounds only.
 
 ### Hard port (stage B)
-
-agy: not available on 2026-12-24.
 
 | reviewer | commit | verdict | findings and what was done |
 |---|---|---|---|

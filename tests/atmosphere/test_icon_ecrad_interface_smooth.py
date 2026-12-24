@@ -207,8 +207,10 @@ def test_zero_and_negative_water():
         assert float(iei.reff_droplet(c, w[2], jnp.zeros(()), 0.0, 0.0, iei.ICON_FACT_REFFC)) == 32.0e-6   # x / 0
     assert np.asarray(jax.vmap(jax.grad(lambda x: iei.reff_crystal(cfg, x)))(w))[:2].tolist() == [0.0, 0.0]
     assert float(jax.grad(lambda x: droplet(cfg, x))(0.0)) == 0.0
-    no_drops = jax.grad(lambda x, n: iei.reff_droplet(cfg, x, n, 0.0, 0.0, iei.ICON_FACT_REFFC), (0, 1))(0.1, 0.0)
-    assert [float(v) for v in no_drops] == [0.0, 0.0]
+    for dt in (jnp.float32, jnp.float64):       # water without droplets: water, number, land, glacier, factor
+        x = [dt(v) for v in (0.1, 0.0, 0.3, 0.0, iei.ICON_FACT_REFFC)]
+        no_drops = jax.grad(lambda *x: iei.reff_droplet(cfg, *x), tuple(range(5)))(*x)
+        assert [float(v) for v in no_drops] == [0.0] * 5
 
 
 @pytest.mark.parametrize("lo, hi, k", [(2.0e-6, 32.0e-6, 0), (5.0e-6, 99.0e-6, 1)])
