@@ -105,9 +105,14 @@ ICON_AES_DROPLET_NUMBER_HARD_LIMIT = {"limiter_rel_width": 0.0, "comparison_rel_
 _exp = jnp.exp   # hook: the oracle test swaps in glibc's exp (XLA's differs in the last bit)
 
 
+def _floating(x):
+    x = jnp.asarray(x)
+    return x.astype(jnp.result_type(x, float))      # integer / boolean -> JAX's default float
+
+
 def _positive(x):
     """IEEE ``x > 0`` from the bits: XLA CPU flushes subnormals, so its ``5e-324 > 0`` is False."""
-    x = jnp.asarray(x)
+    x = _floating(x)
     return (jax.lax.bitcast_convert_type(x, jnp.dtype(f"int{x.dtype.itemsize * 8}")) > 0) & ~jnp.isnan(x)
 
 
@@ -118,7 +123,7 @@ def icon_aes_droplet_number(p_full, sftlf, sftgif,
     widths = {k: getattr(config, k) for k in ICON_AES_DROPLET_NUMBER_HARD_LIMIT}
     for k, w in widths.items():
         validate_smoothing_width(f"IconAesDropletNumberConfig.{k}", w)
-    p = jnp.asarray(p_full)
+    p = _floating(p_full)
     land = (_positive(sftlf) & ~_positive(sftgif))[..., None]
     zn1 = jnp.where(land, config.cn1lnd, config.cn1sea).astype(p.dtype)
     zn2 = jnp.where(land, config.cn2lnd, config.cn2sea).astype(p.dtype)

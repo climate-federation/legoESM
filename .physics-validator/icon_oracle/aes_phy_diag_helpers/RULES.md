@@ -102,8 +102,8 @@ not what the code computes.
 Audit record of the port. Each rule T1-T7 and T11 is exercised by the bitwise comparison of the
 whole routine (job 11932050 on fa57cfcbca, `RESULT port-vs-oracle (hard): 4 fixtures, ALL BITWISE`,
 7680 cells). What shows that the comparison would notice a wrong rule: seven copies of the port with ONE
-source site changed (same job; the pytest `test_one_site_mutants_are_noticed` asserts exactly
-this table):
+source site changed (same job; the pytest `test_one_site_mutants_are_noticed` asserts which
+fixtures notice each mutant, not the cell counts):
 
 | mutant of the port | rule | noticed by (cells that differ) |
 |---|---|---|
@@ -126,14 +126,14 @@ glacier selection (T6) depends on static masks and is ported exactly.
 
 | site | ICON form | smooth form | width field (default) | largest recorded gap (relative, per cell) | invariant broken |
 |---|---|---|---|---|---|
-| :189 | `IF (p < 80000)`; the branches meet in value at 80000 Pa, the slope jumps | ICON's two formulas blended with the one-sided C1 weight `Switches.cgt`: ICON's lower branch exactly for `p >= 80000`, cubic ramp down to 78416 Pa, ICON's upper branch exactly above that level | `comparison_rel_width` (0.01) | 1.06e-2 (`dn_edges`); with ICON's numbers on a 1 Pa sweep 9.4e-3 over land, 7.9e-3 over sea, both near 79324 Pa | none: the result stays between `cn1` and `cn2` and monotone in `p` |
+| :189 | `IF (p < 80000)`; the branches meet in value at 80000 Pa, the slope jumps | ICON's two formulas blended with the one-sided C1 weight `Switches.cgt`: ICON's lower branch exactly for `p >= 80000`, cubic ramp down to 78415.8 Pa (`80000 * 0.99 / 1.01`), ICON's upper branch exactly above that level | `comparison_rel_width` (0.01) | 1.06e-2 (`dn_edges`); with ICON's numbers on a 1 Pa sweep 9.4e-3 over land, 7.9e-3 over sea, both near 79324 Pa | none: the result stays between `cn1` and `cn2` and monotone in `p` |
 | :180 | `MIN(8, 80000/p)`, a kink at 10000 Pa | `80000 / max_rel(p, 10000, width)`: the same number for `p > 0` outside about 1 % of 10000 Pa, finite value and zero derivative at `p = 0` | `limiter_rel_width` (0.01) | 0.375 (`dn_edges`, land, `cn1 = 0`, where the capped term 9.6e-20 m-3 is the whole output); no bit changes with ICON's numbers | none; a NEGATIVE pressure takes the cap, ICON squares the negative ratio (the hard limit keeps ICON's result) |
 
 Both widths 0 (`ICON_AES_DROPLET_NUMBER_HARD_LIMIT`) is the hard form. The gap table is written by
 `port/smooth_gaps.py` (job 11932081) to `tests/atmosphere/icon_aes_droplet_number_smooth_gaps.json`.
 `Switches.min(80000/p, 8)`, the family's form of a MIN, was not usable: it is NaN at `p = 0`
-(measured, job 11931966). `dn_alt` has no pressure inside the 800 hPa band; its stored entries (5e-16)
-are the round-off between ICON's two formulas at the double just below 80000 Pa.
+(measured, job 11931966). The only pressure of `dn_alt` inside the 800 hPa band is the double just below 80000 Pa; its stored
+entries (5e-16) are the round-off between ICON's two formulas there.
 
 Tests per switch: hard limit bitwise (`test_hard_limit_is_bitwise_icon`), recorded gap
 (`test_default_gap_per_column_is_the_recorded_one`), `check_grads` inside each band with a non-zero
@@ -143,7 +143,7 @@ derivative that differs from the hard one (`test_gradient_through_each_switch`).
 
 - Smooth default against ICON: the table above; also in the module docstring.
 - `get_cvair` is not ported. `icon_nh_column.cv_moist * mair` against ICON's banked `cvair` (job
-  11932050): relative difference at most 8.0e-4 in the moist-air columns (qv up to 2.5e-2), 1.4e-5 in
+  11932050): relative difference at most 8.04e-4 in the moist-air columns (qv up to 2.5e-2), 1.4e-5 in
   dry air, 1.7e-2 in the deliberately unphysical columns (pure vapour, species summing to 1 or more).
   Cause: the constants (rule T9). `port/compare_port.py` prints these lines on every run (vote M9).
 
@@ -158,7 +158,7 @@ in every case) and `out_*` (oracle outputs). Arrays are `(ncol, nlev)`, tracers 
 | `dn_default` | `droplet_number` | `set_cn` = ICON's compiled defaults 20/180/20/80 | columns 0-23: levels log-spaced from 1 Pa to a surface pressure of 520-1050 hPa; columns 24-47: all twelve threshold pressures (0, smallest positive double, 1, 10000 and its two neighbouring doubles, 80000/sqrt(8), 80000 and its two neighbours, 101325, 110000 Pa) plus 28 random ones, shuffled. Masks `sftlf`, `sftgif` from {0, -0.0, smallest positive double, -1, 0.5, 1}: columns 0-35 hold all 36 pairs, and the threshold columns hold all four land / glacier truth combinations |
 | `dn_alt` | same | `set_cn` = 55.5/220.25/97/41.5: four distinct numbers with `cn1sea > cn2sea` (the defaults have `cn1lnd = cn1sea`, which would hide a swapped land / sea argument) | same design, another seed |
 | `dn_edges` | same | `set_cn` = 0/220.25/15.02/60.07 (vote E1). With `cn1lnd = 0` the capped term `1e6 cn2 exp(-63)` = 9.6e-20 m-3 is the whole output on land, so the cap can be seen; on sea columns `1e6 (15.02 + (60.07 - 15.02))` is not the double `60.07e6`, so `<` and `<=` at 80000 Pa can be told apart. In the other finite cases neither is visible (measured: every capped cell equals `cn1*1e6`) | same design, another seed |
-| `dn_nonfinite` | same | the `dn_edges` numbers (vote E3; the `dn_alt` numbers until 2026-12-24) | nine levels of every column replaced by NaN, +inf, -inf, -0.0, the negative smallest double, -1, -10000, -80000, -110000 Pa; masks from {NaN, +inf, -inf, 0, 1, -0.5}. These nine overwrite random levels, so a threshold column of this case no longer holds all twelve threshold pressures (vote E2). For the hard limit only. All outputs are finite; negative numbers occur (`p = -inf` gives `zprat = 0` and `EXP(1)`) |
+| `dn_nonfinite` | same | the `dn_edges` numbers (vote E3; the `dn_alt` numbers until 2026-12-24) | nine levels of every column replaced by NaN, +inf, -inf, -0.0, the negative smallest double, -1, -10000, -80000, -110000 Pa; masks from {NaN, +inf, -inf, 0, 1, -0.5}. These nine overwrite random levels, so a threshold column of this case no longer holds all twelve threshold pressures (vote E2). For the hard limit only. All outputs are finite and non-negative (`p = -inf` gives `zprat = 0` and `EXP(1)`, i.e. more than `cn2`) |
 | `cv_default` | `get_cvair` | 6 tracers, slots qv, qc, qi, qr, qs, qg = 1..6 (`mo_advection_utils.f90:362-391`) | log-uniform moist air (qv 1e-6..2.5e-2; each of the five condensates 1e-9..2e-3 and, independently, zero with probability 1/2 in every cell; `mair` 0.5..3000 kg m-2); column 30 dry; 31-36 one species alone; 37 `qv = 1`; 38 species summing to exactly 1; 39 sum 1.5; 40-41 small negative and mixed-sign values; 42-45 `mair` = 0, -0.0, 1e-3, 1e5 |
 | `cv_permuted` | same | 9 tracers, slots qv, qc, qi, qr, qs, qg = 7, 3, 9, 1, 4, 6; the three unused slots hold values of 1e2..1e4 | same design, another seed |
 
@@ -306,7 +306,8 @@ Vote 6 of 2026-12-24, details of stages B and C (`vote6_items.txt`; codex job 11
 | M10 | A seven one-site mutants with the fixtures that notice them / B one mutant | A | A | A | A |
 
 Remarks of the voters on vote 6, checked: codex, "at exactly 80000 Pa both branches can be bitwise identical"
-(true for three cases, which is why `dn_edges` exists: 18 cells notice the mutant); GLM, "the hard limit does
+(true for the numbers of `dn_default` and `dn_alt`; with those of `dn_edges` and `dn_nonfinite` 18 and 14 cells
+notice the mutant); GLM, "the hard limit does
 not keep ICON's result for p < 0" (refuted: `dn_nonfinite` holds -1, -10000, -80000 and -110000 Pa and is
 bitwise, job 11932050; only the smooth default differs there); GLM, "gap tables carry no pass/fail bound"
 (refuted: `icon_gaps.check` compares every column at 1e-6 relative, 1e-12 absolute).
@@ -336,7 +337,7 @@ A finding is treated as a hypothesis and checked before any edit.
 2. `get_cvair` is not ported; the repo's `cv_moist` uses other constants than ICON (`c_pv - R_v` =
    1384.49 against 1407.95, `c_pw` = 4218 against 4192.66, `c_vd` = 717.59 against 717.60). A lane
    that wants ICON's `cvair` bit for bit (the ICON turbulence port takes `cvair` as an input) cannot
-   get it from repo code. Measured: at most 8.0e-4 relative in moist air, 1.4e-5 in dry air (see
+   get it from repo code. Measured: at most 8.04e-4 relative in moist air, 1.4e-5 in dry air (see
    "Known differences"); whether that is acceptable for the ICON lane is a wiring decision.
 3. Wiring (not part of this work): the only ICON reader of the droplet number is the cloud optics of
    the AES radiation (`mo_interface_aes_rad.f90:162`); ICON calls `droplet_number` only when the

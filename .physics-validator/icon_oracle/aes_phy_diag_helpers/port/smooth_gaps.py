@@ -2,7 +2,8 @@
 
 Per width field and finite fixture: the port with that field at its default width (the other 0)
 against the hard form (bitwise ICON, compare_port.py), x64, under ICON_EXACT_XLA_FLAGS
-(tests/atmosphere/conftest.py), XLA's own exp as in the other gap tables.  Gap of a column = max over levels of
+(tests/atmosphere/conftest.py).  Both runs use XLA's own exp, as in the other gap tables, so the
+hard run here can differ from ICON in the last bit.  Gap of a column = max over levels of
 |soft - hard| / |hard| per cell; ``all_default``: both widths at their defaults.  Only non-zero
 columns are stored.
 
@@ -31,8 +32,8 @@ def widths(field):
 
 def cell_gap(z, field):
     hard, soft = cp.run(cp.adn, z), cp.run(cp.adn, z, **widths(field))
-    if not (np.isfinite(soft).all() and np.all(hard != 0.0)):
-        raise FloatingPointError("a smooth output is not finite, or a hard output is 0")
+    if not (np.isfinite(soft).all() and np.isfinite(hard).all() and np.all(hard != 0.0)):
+        raise FloatingPointError("an output is not finite, or a hard output is 0")
     return np.abs(soft - hard) / np.abs(hard)
 
 
