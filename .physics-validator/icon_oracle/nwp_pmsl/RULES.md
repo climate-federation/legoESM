@@ -1,9 +1,9 @@
 # ICON mean sea level pressure (nwp_pmsl) — ForTress rules (CLAUDE.md RULE 6)
 
-Status: **stages A, B and C done for the three pressure kernels** (compiled oracle, bitwise hard port, smooth
-default with its tests); **stages A and B done for the three routines that make their level indices and weights**
-(added by the coordinator's vote of 2026-12-24). Stage C of those three is next, then stage D (final review, pull
-request). The section `## HANDOFF` at the end is what the next stage reads first.
+Status: **stages A, B and C done** (compiled oracle, bitwise hard port, differentiable default with its tests) for the
+three pressure kernels and for the three routines that make their level indices and weights (the latter added by the
+coordinator's vote of 2026-12-24). Next is stage D (final review, pull request). The section `## HANDOFF` at the end is
+what the next stage reads first.
 
 Oracle: ICON release-2026.10-public `7de853356c`, `src/atm_phy_nwp/mo_nh_diagnose_pmsl.f90`
 (sha256 `c7e025d4…218336`), compiled WHOLE with gfortran 10.2.0 `-O0 -ffp-contract=off`. It holds the
@@ -220,7 +220,7 @@ Measured facts the port can rely on (banked fixtures, job in HANDOFF):
   routines finite (17 probe columns). In particular a NaN `tempv(kpbl2)` is NOT replaced by a clamp
   value at :410-411 (`RESULT nan_probe sai:tempv(kpbl2)=nan: pmsl_sai NaN, bitwise equal to no twin`).
 
-## Smooth default (RULE 5, votes C1-C8)
+## Smooth default (RULE 5, votes C1-C8; level functions: votes H1-H8)
 
 Three width fields of `IconPmslConfig`; 0 is ICON's hard switch, `ICON_PMSL_HARD_LIMIT` sets all three to 0.
 All bands lie on one side of ICON's threshold except the two clamps (both sides), and outside its band every
@@ -252,12 +252,32 @@ by 1e-8 of the pressure at most); SAI `|zdiff|` against `zpbl1` and `3 zpbl1`, `
 number. SAI `MAX(248.15, T)` (:447) stays a hard MAX: it stands inside the arm `T > 290.65`, where its operand is
 above 290.65 K, so it cannot act where its arm has any weight.
 
+**The level functions** (`icon_pmsl_ifs_levels`, `icon_pmsl_sai_levels`, `icon_pmsl_scan_start`) have no width and no
+gap: index, weight, start height and scan start read heights only, and heights are fixed fields in ICON, so RULE 5 leaves
+them exact (vote H1, 3 of 3). They are ICON bit for bit at the default widths too (`port/compare_port.py --levels` runs them
+with the default configuration), and the gap table did not change. What that means for a derivative with respect to heights:
+
+| where | what happens | measured (job 11934398, commit fcd3edd6c4, before the tests were written) |
+|---|---|---|
+| between kinks | the weight carries the derivative; the levels above the lowest one act through it alone | automatic derivative of the four pressures against central differences (step 1e-4 m, one random direction): within 6.2e-6 relative in every column of `icon_default` and `icon_alt` left after the next rows |
+| a level passes the height searched for | the index moves by one, the weight jumps between 0 and 1, the interpolated value does not jump but has a kink | value with the level one ulp below / on / one ulp above: equal to 2.2e-16 relative; slopes on the two sides differ by 8 % or more for a wiggly test profile; the automatic derivative is the one for the level moving up (2.0e-5 relative) |
+| terrain exactly 1500 or 2000 m, method 5 | kink of the start height above ground: slope 0 outside the ramp, 0.28 inside | the automatic derivative is the one of the flat side |
+| terrain within 1e-4 m of sea level, methods 3, 4, 5 | ICON's `SIGN(MAX(1e-4,abs(z)), z)`: the pressure hardly depends on the surface height there and steps at 0 (existing height-only test, vote C5) | derivatives finite; they do not agree with differences taken across 0 |
+
+If a caller's heights are state (a pressure coordinate), the statement on the second row holds as long as heights decrease
+downward; for other heights the last match can move to another pair and the value can jump. Then vote H1 has to be taken again.
+
 Tests (`tests/atmosphere/test_icon_pmsl_smooth.py`): the gap table per column, per width and all together
 (`icon_gaps`, 1e-6 relative, 1e-12 Pa absolute, same non-zero columns); every band column has a non-zero gap under
 its own width field, except the two GME columns with a warm surface below sea level, where ICON does not enter the
 outer IF and the gap must be exactly 0; `check_grads` (forward and reverse) on all band columns, a finite VJP, and a
 derivative that differs from the one with that switch hard in every band column; finite VJP and jit equal to eager
-(1e-12, vote C10) on every banked column; the two overshoots.
+(1e-12, vote C10) on every banked column; the two overshoots. For the heights: `check_grads` (forward and reverse, step
+1e-4 m) of the four pressures through the level functions on all `icon_*` columns but the named ones on a kink; a non-zero
+derivative through the weight in each of them (exactly 0 with the weight frozen) but one, `special_05` of `icon_default`, which has
+the same temperature at both levels of the pair for methods 3, 4 and 5; finite derivatives and jit equal to eager on
+all of them; the kink on the columns `ties below / tie / above` of `levels_columns` for each of the five searches; the slope
+of the start height.
 
 ## Evidence
 
@@ -479,7 +499,25 @@ Stages B and C (2026-12-24; prompt and answers `voteB_*`, `voteC2_*`, `voteC3_*`
 | C15 | heights of the `smooth_bands` columns (A) | A | A | A | A |
 | C16 | every config field excluded from training in `__param_spec__` (A) | A | A | A | A |
 
+Level functions, stage C (2026-12-24; `voteCL_*`; codex job 11934559; GLM answer `voteCL_glm.answer`; the prompt called them
+D1-D8). The measurements they refer to are those of job 11934398.
+
+| id | question | Claude | GLM | codex | result |
+|---|---|---|---|---|---|
+| H1 | index, weight and terrain ramp stay exactly ICON's, no width, documented (A) / smooth interpolation with a width, a gap and three tests (B) | A | A | A | A |
+| H2 | `check_grads` in metres: step 1e-4 m, atol 1e-5 Pa/m, rtol 1e-5 (A) / step 1e-3 m (B) | A | A | B | A |
+| H3 | the columns on a kink are named in the test, not computed (A) | A | A | A | A |
+| H4 | largest derivative with respect to a level above the lowest one more than 1e-6 Pa/m in every column (A) | A | A | A | A |
+| H5 | kink: value within 1e-14 relative, weight differs by 1, derivative = upward one-sided difference (1e-4 m) within 1e-3, the other side differs by more than 1 %; slope of the start height above ground 0, 0, 0.28, 0, 0 (A) | A | A | A | A |
+| H6 | jit against eager: values within 1e-12, equal indices not demanded (A) / demanded (B) | A | A | A | A |
+| H7 | records: `differentiable` true for the two level routines, false for `start_idx_diff_threshold`, which returns an integer (A) / true for it too (B) | A | A | A | A |
+| H8 | a measurement that would speak against H1-A | none | none | none for fixed heights; heights that are state would reopen it | none |
+
 Notes on the votes.
+- H2: codex preferred 1e-3 m because the prompt said that this step agrees to 2.5e-7 in every column. That was wrong for
+  method 5: four columns with terrain 1 mm from an end of the ramp (1499.999, 1500.001, 1999.999, 2000.001 m) are then
+  crossed by the difference (up to 7.5e-4 relative, same log). With 1e-4 m they stay in the test.
+- H4: codex asked for the frozen weight as a planted violation; it is part of the test.
 - L2: codex wanted both weights NaN if either height is missing, because the lapse-rate clamps could hide a missing
   `zpbl2`. They do not: with only the `zpbl2` weight NaN the pressure is NaN at the default widths and at the hard limit
   (`test_column_without_a_level_pair_is_nan`; the compiled ICON does the same, `nan_probe sai:wfacpbl2=nan`).

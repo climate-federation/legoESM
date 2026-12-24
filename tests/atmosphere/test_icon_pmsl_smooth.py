@@ -51,6 +51,8 @@ LEVELS = {name: rest for name, *rest in cp.cases(PV / "banked" / "levels", cp.LE
 _SEA_LEVEL = {"special_02", "special_02:height ties", "special_03"}
 KINKS = {"pmsl_ifs": _SEA_LEVEL, "pmsl_ifs_corr": _SEA_LEVEL, "pmsl_dwd": _SEA_LEVEL | {"special_09", "special_13"},
          "pmsl_sai": {"special_02:height ties"}}
+# the one column with the same temperature, bit for bit, at both levels of the pair: the weight has no effect
+ISOTHERMAL = {("icon_default", key): {"special_05"} for key in ("pmsl_ifs", "pmsl_ifs_corr", "pmsl_dwd")}
 
 
 def _bands(key):
@@ -174,7 +176,9 @@ def test_gradient_with_respect_to_heights(monkeypatch, case, key):
         p, vjp = jax.vjp(f, *u0)
         return np.abs(np.asarray(vjp(jnp.ones_like(p))[0])[:, :-1]).max(axis=1)
 
-    assert (upper_levels() > 1e-6).all()
+    kept = [x for x in map(str, CASES[case][0]["label"]) if x not in KINKS[key]]
+    flat = ISOTHERMAL.get((case, key), set())
+    np.testing.assert_array_equal(upper_levels() > 1e-6, [x not in flat for x in kept])
 
     every, v0 = _from_heights(case, key)             # on the kinks too: finite, and jit equal to eager
     p, vjp = jax.vjp(every, *v0)
