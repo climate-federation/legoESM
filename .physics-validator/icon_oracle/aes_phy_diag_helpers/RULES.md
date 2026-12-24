@@ -303,7 +303,7 @@ Vote 6 of 2026-12-24, details of stages B and C (`vote6_items.txt`; codex job 11
 | M7 | A two width fields at 0.01 / B one | A | A | A | A |
 | M8 | gap: A per cell, relative / B relative to the fixture maximum | A | A | A | A |
 | M9 | `get_cvair` difference: A printed by the comparison, recorded here / B also pinned by a test | A | A | A | A |
-| M10 | A seven one-site mutants with the fixtures that notice them / B one mutant | A | A | A | A |
+| M10 | A six one-site mutants with the fixtures that notice them / B one mutant (the seventh, land and sea swapped: vote N4) | A | A | A | A |
 
 Remarks of the voters on vote 6, checked: codex, "at exactly 80000 Pa both branches can be bitwise identical"
 (true for the numbers of `dn_default` and `dn_alt`; with those of `dn_edges` and `dn_nonfinite` 18 and 14 cells
@@ -311,6 +311,17 @@ notice the mutant); GLM, "the hard limit does
 not keep ICON's result for p < 0" (refuted: `dn_nonfinite` holds -1, -10000, -80000 and -110000 Pa and is
 bitwise, job 11932332; only the smooth default differs there); GLM, "gap tables carry no pass/fail bound"
 (refuted: `icon_gaps.check` compares every column at 1e-6 relative, 1e-12 absolute).
+
+Vote 7 of 2026-12-24, four details settled while handling codex's check, voted afterwards (`vote7_items.txt`;
+codex job 11932934; GLM's request is in the shared queue as `glm/q/aes_phy_diag_helpers_vote7_1.prompt`, not answered
+yet; author and codex agree on every item, which is a majority of the three):
+
+| id | question | author | GLM | codex | result |
+|---|---|---|---|---|---|
+| N1 | integer or boolean inputs: A promote to JAX's default float / B raise | A | pending | A | A |
+| N2 | test tolerances: A `check_grads` order 1, eps, atol, rtol 1e-6 at 79000 and 9990 Pa, gradient above 1e-2 and 1 % away from the hard one; eager/jit rtol 1e-9, atol 0; monotone to 1e-6 m-3 / B other | A | pending | A | A |
+| N3 | gap table with XLA's own `exp` on both sides: A yes, as the sibling tables / B glibc's | A | pending | A | A |
+| N4 | seventh mutant, land and sea swapped: A keep / B drop | A | pending | A | A |
 
 ## Review record (stage A)
 
@@ -385,5 +396,5 @@ Stage D (review by both, then the pull request) is next.
   aes_phy_diag_helpers_review5_1.prompt`; the answer appears beside it as `.answer`. Do not submit it again: read
   the answer first in stage D and measure its findings. Codex's answer (FIX) is handled, but codex has not
   seen the corrected code.
-- Open votes: none.
+- Open votes: none undecided; GLM's voice on vote 7 is pending in the same queue (`aes_phy_diag_helpers_vote7_1`).
 - OPEN FOR COORDINATOR: the three items of the section above.
