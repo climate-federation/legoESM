@@ -202,12 +202,13 @@ def test_cloud_top_and_snowfall_limit():
 
 def test_nan_pressure_on_the_lowest_level_takes_icons_other_branch():
     """No level is in the 50 hPa layer (:2812): the parcel is the lowest level's air.  Its start temperature is lost with
-    the pressure, ICON's saturation pressure of a NaN is 0, so it counts as saturated on the level above."""
+    the pressure; ICON's saturation pressure of a NaN is 0, so it counts as saturated on the level above."""
     c = moist_column()
     prs = c["prs"].at[:, -1].set(jnp.nan)
-    cape, cin, cape_3km, lcl, lfc = cp.icon_cape_cin_ml(c["te"], c["qve"], prs, c["hhl"], kmoist=5)
-    z = 0.5 * (c["hhl"][:, 38] + c["hhl"][:, 39]) - c["hhl"][:, 40]
-    np.testing.assert_array_equal(lcl, z)
+    out, (state, _, _) = port.with_profile(cp.icon_cape_cin_ml)(c["te"], c["qve"], prs, c["hhl"], 5)
+    np.testing.assert_array_equal(state.qvp[-1], c["qve"][:, -1])
+    cape, cin, cape_3km, lcl, lfc = out
+    np.testing.assert_array_equal(lcl, 0.5 * (c["hhl"][:, 38] + c["hhl"][:, 39]) - c["hhl"][:, 40])
     for x, missing in ((cape, 0.0), (cape_3km, 0.0), (cin, cp.ICON_MISSING), (lfc, cp.ICON_MISSING)):
         np.testing.assert_array_equal(x, missing)
 
