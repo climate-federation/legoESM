@@ -53,18 +53,18 @@ linear_interp|interp_lin|piecewise)" packages src --include=*.py` finds no splin
 | file | role |
 |---|---|
 | `oracle_wrapper.f90` | BIND(C) entries, one per routine; no arithmetic |
-| `fixtures.py` | the inputs of the 19 cases (numpy only) |
+| `fixtures.py` | the inputs of the 20 cases (numpy only) |
 | `run_oracle.py` | `fixtures`, `replay`, `compare`, `r8`, `literals`, `undefined`, `uncovered` |
 | `scripts/cluster/icon_physics/build_run_nlte_oracle.sbatch` | builds and runs everything (about 2 minutes); ends with `ORACLE_JOB_DONE` only if no gate failed |
-| `banked/` | 19 `<case>.npz` (`in_*`, `out_*`), `manifest.txt`, `census.txt`, `coverage.txt`, `uncovered.txt`, `minmax_sites.txt`, `r8.txt`, `undefined.txt` |
+| `banked/` | 20 `<case>.npz` (`in_*`, `out_*`), `manifest.txt`, `census.txt`, `coverage.txt`, `uncovered.txt`, `minmax_sites.txt`, `r8.txt`, `undefined.txt` |
 
 | build | what | result against `oracle` |
 |---|---|---|
 | `oracle` | `-O0 -ffp-contract=off`; ICON's file with line 58 changed from `PRIVATE` to `PUBLIC` (8 of the 12 routines and all tables are private) | writes the fixtures |
-| `vrb` | ICON's file byte for byte; only its public routines can be called | the 10 `nlte_heating` cases bitwise (174 arrays) |
+| `vrb` | ICON's file byte for byte; only its public routines can be called (`nlte_std_co2`, `nlte_set_co2_pre`, `nlte_set_co2`, `nlte_heating`) | the 11 `nlte_heating` cases bitwise (191 arrays); they run all other routines too, `intp_spl` and `nlte_nir` included |
 | `r8w` | everything except the scheme's file with `-fdefault-real-8` | the library file is identical, so the results are: the harness holds no default-real number |
 | `r8` | everything with `-fdefault-real-8` | **differs**, see H1 |
-| `cov`, `chk` | `--coverage`; `-fcheck=all -finit-real=snan -finit-integer=-2147483648` | bitwise (286 arrays); no uninitialised or out-of-bounds read on the banked inputs |
+| `cov`, `chk` | `--coverage`; `-fcheck=all -finit-real=snan -finit-integer=-2147483648` | bitwise (304 arrays); no out-of-bounds read, and no result changes when local variables start as NaN |
 
 - **H1 tables in single precision.** Nearly all table values are written without a kind (`2.699726e+11`) and stored in `REAL(wp)`: gfortran rounds them to
   single precision first. None of ICON's own build settings promotes them (`grep -rnE "default-real|freal-4|-r8|real-size|-s real64" config configure`: no hit), so
@@ -75,40 +75,43 @@ linear_interp|interp_lin|piecewise)" packages src --include=*.py` finds no splin
 - **H2 layouts.** `nlte_heating` runs tight (jcs = 1, jce = kbdim) and padded (jcs = 3, two columns after jce, NaN input); same columns bitwise, and the padding holds ICON's
   initial 0 and 1.
 - **H3 prefill.** Every output starts as NaN. `nlte_set_co2_pre` leaves 92 entries of `refcol` and 20 each of `co2inta`, `co2intb` unset (the skipped pairs i <= 5, j = 2; and
-  `refcol` where both levels are the same). They are NaN in `tables.npz`; no result is NaN, so nothing reads them.
-- **H4** `nlte_set_co2`, `nlte_nir` can pass the CO2 profile through optional arguments or module arrays; both ways give the same bytes. A second call of the two table
-  routines returns at once.
+  `refcol` where both levels are the same). They are NaN in `tables.npz`, checked place by place; no result is NaN, so
+  no banked call uses them. `nlte_nir` has an INOUT heating rate: levels outside 2 <= x <= 14 keep the value that comes in (its caller passes 0); the case `nir` passes random numbers.
+- **H4** `nlte_set_co2`, `nlte_nir` can pass the CO2 profile through optional arguments or module arrays; both ways give the same bytes. The module
+  arrays are NaN before every call of `nlte_set_co2`. The two table routines are called twice; the second call returns at once (gcov: both arms of `IF (...) RETURN` taken).
+- **H5** `1 - max(min((x - 9.25)/(xonefir - 9.25), 1), 0)` with `x = log(100000/p)` computed in Python equals ICON's `sclrlw` bit for bit in every `nlte_heating` case that returns it, so the x the census counts is ICON's.
 
-## Fixtures (synthetic, no data file; 0.95 MB)
+## Fixtures (synthetic, no data file; 1.0 MB)
 
 `heat_*` in ICON order, level index 0 = model top; the other cases bottom up. Columns: temperature through nine knots (288 K at the ground, 215 K, 268 K at the
-stratopause, 175 K at x = 12.5, 900 K at the top, each with a random part of 7 K) plus a wave of up to 6 K; CO2 200 to 700 ppm, falling off above x = 14; an ozone layer at x = 5 and
+stratopause, 175 K at x = 12.5, 900 K at the top, each with a normal random part of 7 K standard deviation) plus a wave of up to 6 K; CO2 200 to 700 ppm, falling off above x = 14; an ozone layer at x = 5 and
 a second one at 13.2; atomic oxygen growing towards the top; molar mass and heat capacity from the mixture; the CO2 column summed from the top as in `mo_upatmo_phy_diag.f90:542-561`.
 
 | case | size | purpose |
 |---|---|---|
 | `tables` | 42 arrays, 10 constants | all module arrays after ICON's two initialisation calls |
-| `intp_lin`, `intp_coeffs` | 276 calls | argument below, at, between, one unit beside and above the nodes; the two optional end values in all four combinations |
-| `intp_spl` | 450 calls | the same on four points, extrapolation included |
-| `set_co2` | 32 columns x 60 | uniform and falling CO2 of 100 to 3000 ppm, exactly the four tabulated amounts; tops at x = 6 to 21, at 16.5 and one unit beside it; CO2 columns times 0.001 to 30 |
+| `intp_lin`, `intp_coeffs` | 300 calls | argument at every node, one unit in the last place below and above it, between the nodes and beyond both ends; for `intp_lin` the two optional end values in all four combinations |
+| `intp_spl` | 510 calls | the same on four points, extrapolation included |
+| `set_co2` | 32 columns x 60 | uniform and falling CO2 of 100 to 3000 ppm, the four tabulated amounts to rounding (4e-16; `exp(log(.))` does not hit them exactly); tops at x = 6 to 21, at 16.5 and one unit beside it; CO2 columns times 0.001 to 30 |
 | `matrix`, `recurrence` | 24 | profiles on the scheme's own grids, coefficients from ICON's `nlte_set_co2` |
 | `escape` | 24 x 12 | above x = 16.5 |
-| `nir` | 24 x 60 | cosine of the zenith angle 1 to 1e-12, 0, -0.3 (the routine itself does not test it) |
+| `nir` | 24 x 60 | cosine of the zenith angle 1 to 1e-12, 0, -0.3 (the routine itself does not test it); random incoming heating rate |
 | `heat_deep` | 20 x 90 | tops at x = 17 to 21 (about 125 to 160 km): every regime in one column; day, night, cosine 0, -0, +-1e-9 |
 | `heat_tops` | 42 x 48 | one column per model top: at each of the 8 thresholds, one unit in the last place beside it, and between |
 | `heat_nodes` | 10 x 72 | a level on every node of the grids from x = 2 up (bit for bit); all thresholds missed by one unit; `x = xonefir`; one level in the matrix range |
 | `heat_gas` | 14 x 60 | CO2 100 to 3000 ppm; no O3 or O2 where the scheme does not use them; no atomic oxygen; CO2 column times 0.001 and 100; isothermal; mesopause at 110 K; 1500 K above |
 | `heat_dark` | 3 x 40 | no sunlit column: early return |
 | `heat_call_icon`, `_list`, `_count`, `heat_offline` | 8 x 40 | the optional arguments: as ICON's interface passes them; list alone, in descending order; count alone; offline mode |
+| `heat_call_other` | 8 x 40 | a list that contradicts the cosine: columns 3 (cosine -0.4), 1 (0) and 7, a fourth entry beyond the count, four sunlit columns not listed. The job checks that exactly the listed columns are heated |
 | `heat_probe` | 13 x 60 | O3, O2 or N2 zero, NaN in one level of one input, NaN zenith angle: what ICON's arithmetic gives where it is defined. For the hard limit only |
 
 Which side of each threshold the levels and the column tops of the `nlte_heating` cases fall on is counted in `banked/census.txt`; the job fails if one side has none, and checks first
 that `heat_deep` alone would fail. Table ranges in `set_co2`: 560 pairs of levels below the smallest tabulated column, 2145 inside, 591 above; 42, 378 and 28 levels for the CO2
-amount; the eight spline pairs are used below, above and in all three intervals. In `nir`: 65, 1095 and 16 slant columns below, inside and above the table.
+amount; the eight spline pairs are used below, above and in all three intervals. In `nir` (24 columns times 49 nodes): 65, 1095 and 16 slant columns below, inside and above the table.
 
 ### Inputs ICON does not handle (not banked)
 
-The `chk` build stops in all three (`banked/undefined.txt`, job 11942060); the ordinary build goes on with an index left over from the previous column, or reads outside an array.
+The `chk` build stops in all three (`banked/undefined.txt`); the ordinary build goes on with an index left over from the previous column, or reads outside an array.
 
 | input | what happens |
 |---|---|
@@ -130,20 +133,20 @@ Read off the Fortran in stage A, to be applied and verified in stage B. "Static"
 | N3 | sign test over the four tables (:1274, :1295, :1390, :1414) | static: 118 of the 121 `a` pairs and 116 of the 121 `b` pairs have one sign in all four tables, 3 (i = 4-6, j = 5) and 5 (i = 10-14, j = 5) do not | constant masks: `+-exp(linear in log)` or spline of the value itself |
 | N4 | `IF (i<=5 .AND. j==2) CYCLE`, `IF (imj<=1) imj=1` (:1380, :1384) | static | zero coefficient; index table |
 | N5 | extra level: if the top is below x = 16.5, the column profile gets the point (16.5, `logco2coltop`), the mixing ratio does not (:1350-1369) | traced top pressure | fixed size: one more slot, used or a copy of the end; jumps when the top crosses 16.5 |
-| N6 | `intp_lin`: ends clamped; inside, `k = MAXLOC(d,1,d<0)` = first node **above** x; `yn(k) + (yn(k)-yn(k-1))/(xn(k)-xn(k-1))*(x-xn(k))` (:2241-2263) | nodes strictly increasing | at an inner node the interval above it is used, so the result is `yn(k)` only up to rounding; keep the order: divide, then multiply |
+| N6 | `intp_lin`: ends clamped; inside, `k = MAXLOC(d,1,d<0)` = first node **above** x; `yn(k) + (yn(k)-yn(k-1))/(xn(k)-xn(k-1))*(x-xn(k))` (:2241-2263) | nodes strictly increasing | at an inner node x = xn(m) the interval above it is used (k = m+1), so the result is `yn(m)` only up to rounding; keep the order: divide, then multiply. `below`, `above` replace the clamped values strictly outside the ends; the scheme never passes them |
 | N7 | `intp_coeffs`, `intp_with_coeffs`: first node **at or above** x; `(yn(k)-yn(k-1))*((x-xn(k))/(xn(k)-xn(k-1))) + yn(k)` (:2302-2319, :2359-2365) | same | another tie rule and another order of operations than N6: do not merge the two |
 | N8 | natural cubic spline on four points, end intervals extended (:2143-2196); `h2**2`, `g**2` | static nodes for N3 | same loops unrolled; squares are products (the object calls only `exp` and `log`, no `pow`) |
 | N9 | Planck exponent `EXP((1/T)*aku)` in `nlte_matrix` (:1516-1528), `EXP(aku/T)` in the other two (:1612, :1721) | T > 0 | keep both forms |
-| N10 | matrix sum j = 1..9 from the left, `(a + b*su(i))*su(j)`; O3 only for x <= 10.5; its exponential set to 0 from x = 11.25 up (:1532-1558) | static indices | ordered sum, no `einsum` |
+| N10 | matrix sum j = 1..9 from the left, `(amat(i,j) + bmat(i,j)*su(is))*su(js)` with `is = 37 + i`, `js = is + ig(j)`: here the offsets are **not** clipped, unlike `imj` of N4; O3 only for x <= 10.5; its exponential set to 0 from x = 11.25 up (:1532-1558) | static indices | ordered sum, no `einsum` |
 | N11 | recurrence i = 2..17, state `h1`; `h = h2*co2*(1-lambda)/am*const` (:1641-1650); escape: `const/am*co2*(1-lambda)*(flux-s)` (:1724) | static length | `lax.scan` or unrolled; different order of the factors in the two routines |
 | N12 | atomic oxygen as `log(o+1)`, back by `exp(.)-1` (:1851, :1858, :1938) | o may be 0 | same; rounding noise of 1e-16 in place of tiny values |
 | N13 | level loops with `EXIT` and the index ranges `jsxm:jexm`, `jsxrf:jexrf`, `jsxes:klev` (:1881-1976) | pressure decreasing upwards, at least one level per crossed range (see "Inputs ICON does not handle") | choose per level by `x <= 12.5`, `x <= 16.5` |
-| N14 | near infrared: heating on the 49 nodes, top two nodes times .667 and .333, then 0 above x = 14 (:2078-2100) | traced pressure | mask `2 <= x <= 14`; value jumps to 0 above x = 14 |
-| N15 | list of sunlit columns (:1798-1822) | `prmu0 > 0` | mask. ICON detail: `opt_nsunlit` without `opt_sunlit_idx` is overwritten (case `heat_call_count`) |
+| N14 | near infrared: heating on the 49 nodes, top two nodes times .667 and .333; `hnir` is INOUT and written only for 2 <= x <= 14, both ends included (:2078-2100); `nlte_heating` passes 0 (:2005) | traced pressure | mask `2 <= x <= 14`; in the full scheme the heating jumps to 0 above x = 14 |
+| N15 | sunlit columns (:1798-1822, :2000-2022): a list that is passed is used as it is, whatever the cosine says, up to `opt_nsunlit` or its size; without a list ICON takes `prmu0 > 0` | ICON's interface makes its list with the same test (`mo_nwp_upatmo_interface.f90:600`) | mask: from the cosine, or passed in. A count without a list is overwritten (case `heat_call_count`) |
 | N16 | arrays reversed to bottom-up and back (:1835, :1842-1850, :1985-1988, :2022) | - | flip once at entry and exit |
 
 MIN/MAX (`banked/minmax_sites.txt`, 4 sites, all in `nlte_heating`), as compiled: `MIN(ratio, 1)` gives 1 for a NaN ratio, `MAX(., 0)` passes its argument on. Both belong to the two
-fade-in weights; a NaN ratio needs a NaN pressure.
+fade-in weights; a NaN ratio needs a NaN pressure, which is not banked: read off the object code only.
 
 ### Switches on traced state, for stage C
 
@@ -154,20 +157,63 @@ the weight is 0 there. Static: the sign test, the index tables, the optional arg
 
 ## UNCOVERED
 
-Of the 421 executable lines two are never executed (`banked/uncovered.txt`, 95 entries): the splines for a pair whose two levels coincide (:1408, :1432). No fixture can reach them: with ICON's tables every such pair has one sign (N3).
-Of the never-taken branches five belong to the scheme's own conditions: those two (:1405, :1429); a level loop that ends without `EXIT` (:1881, :2310), impossible after the test before it; and `IF (k==1) k=2` (:2314), which would
+`banked/uncovered.txt` has 95 entries: 2 of the 421 executable lines and 93 of the 480 branch outcomes. The two lines are the splines for a pair whose two levels coincide (:1408, :1432). No fixture can reach them: with ICON's tables every such pair has one sign (N3).
+Of the branches five belong to the scheme's own conditions: those two (:1405, :1429); a level loop that ends without `EXIT` (:1881, :2310), impossible after the test before it; and `IF (k==1) k=2` (:2314), which would
 need x <= the first node, tested before. The rest are gfortran's own (failed allocations, array temporaries, size checks).
 Not tested by the bank: the three kinds of input ICON does not handle; ICON's optimised builds (`-O2`, fused multiply-add).
 
 ## Votes
 
-Asked together with the check of the harness (A1 to A9); answers pending.
+Claude / GLM / codex (first check: prompts `scope2/upatmo_nlte_co2_o3_ir/reviewA_*`, codex job 11942091). Scope and table precision were decided before (vote X1, coordinator note).
+
+| item | Claude | GLM | codex | result |
+|---|---|---|---|---|
+| A1 the 8 private routines and the tables: ICON's file with `PRIVATE` changed to `PUBLIC`, and a build of the unchanged file as control (A); public routines only (B); copy the routines (C) | A | A | A | A |
+| A2 default-real control: the three gates of H1 (`r8w` bitwise; `r8` moves exactly the cases that read tables; literals) (A); first gate only (B) | A | A | A | A |
+| A3 inputs ICON does not handle: not banked, shown by the bounds check, the port's answer voted in stage B (A); bank what -O0 returns (B); only mention (C) | A | A | A | A |
+| A4 zero gases and single NaNs as `heat_probe`, for the hard limit only (A); leave out (B) | A | A | A | A |
+| A5 fixtures of the first version (A) or changed (B). codex's changes: true one-unit neighbours of every interpolation node; a sunlit list that contradicts the cosine; an incoming heating rate in `nir`. GLM's reason did not hold (below) | B | B | B | B, all three made |
+| A6 `nlte_nir` also with cosine 0 and -0.3 (A); positive only (B) | A | A | A | A |
+| A7 keep the case of a count without a list (A) | A | A | A | A |
+| A8 the two table routines are "port", values from the compiled arrays (A); "not applicable" (B); recompute with the port's logarithm (C) | A | A | A | A |
+| A9 names of directory, script and cases (A) | A | A | A | A |
+
+## Checks of the harness
+
+First check, `e7dba087bc`: codex (job 11942091) **FIX**, GLM (two requests, `reviewA_glm.out`, `reviewA2_glm.out`) **FIX**.
+
+| finding | answer |
+|---|---|
+| codex 1 (BUG) N6: at a node the result is the value of that node, not of the one above | true, text corrected |
+| codex 2 (BUG) N14: `hnir` is INOUT and untouched outside 2 to 14; only the prefill 0 was banked | true, text corrected, `nir` now has a random incoming rate |
+| codex 3 (BUG) N15: every list agreed with the cosine, a port that ignores the list would pass | true, new case `heat_call_other` with a check |
+| codex 4 (BUG) inner nodes had neighbours at 1e-13, not one unit away | true, `np.nextafter` at every node |
+| codex 5 (BUG) N10 lost the offsets `is`, `js` | true, text corrected |
+| codex 6, GLM 4 (RISK) "exactly the four tabulated amounts" | true: off by up to 4e-16, never exact; text corrected. Exact ties of `intp_lin` are in its own case |
+| codex 7 (RISK) `nlte_set_co2` without optional arguments could return the arrays of the call before | the arrays are now NaN before every call |
+| codex 8 (RISK) the control "the comparison can fail" accepted a crash | true, it now needs the line that counts the differing arrays |
+| codex 9 (RISK) unset table entries were counted, not located; "proves" too strong | true, checked place by place; wording |
+| codex 10 (NIT) job 11942086 not recorded | the table below lists all jobs that count |
+| GLM 1 (BUG) `xonefir` should be the single-precision 10.57 | does not hold: `THRESHOLDS` has `float(np.float32(10.57))` and the job compares it with the compiled constant; the pasted text lacked these lines |
+| GLM 2 (BUG) files missing from the pasted text | the program and the wrapper were in the second request; the head of `fixtures.py` was cut by mistake |
+| GLM 3 (RISK) are the lists shifted in the padded layout | they are (`run_heating`), and all list cases run padded |
+| GLM 5 (RISK) the NaN behaviour of MIN/MAX is not in the bank | true, said above |
+| GLM 6 (NIT) is N2 read at all | yes: with N2 zero 16 levels are NaN (`heat_probe`) |
+| GLM 7, 8, 9 (NIT) 2 lines against 95 entries; 1176 slant columns; which routines are public | said above |
+| GLM 10 (RISK) `intp_lin` with both optional arguments called by position | keywords now; ICON's order is `below, above` |
+| GLM 11 (RISK) an index left unset by `intp_coeffs` would go unnoticed | now refused |
+| GLM 12 (RISK) a 0 inside the used part of a list | now refused |
+| GLM 13 (RISK) the census computes x itself | now shown equal to ICON's bit for bit (H5) |
+| GLM 14 (NIT) "the second call returns at once" is not shown | gcov counts both arms of the two `RETURN` tests (H4) |
+| GLM 15 to 17 (NIT) `r8` needs a replay; `replay heat` needs all cases; line numbers in the program | the first said in the docstring; the others fail loudly, kept |
 
 ## Jobs of stage A
 
 | job | commit | decisive lines |
 |---|---|---|
-| 11942060 | `50da43691b` | first bank: `RESULT fixtures 19 cases written`; `compare ... fix_vrb: BITWISE (10 cases, 174 arrays)`; `fix_r8w`, `fix_cov`, `fix_chk`: `BITWISE (19 cases, 286 arrays)`; `RESULT literals: 25 tables and 5 scalars, single and double: BITWISE (4733 table values)`; `RESULT control: ... 59 arrays differ`; `ORACLE_JOB_DONE` |
+| 11942159 | `938f5d4816` | wrote the bank: `RESULT fixtures 20 cases written`; `compare fix_oracle vs fix_vrb: BITWISE (11 cases, 191 arrays)`; `fix_r8w`, `fix_cov`, `fix_chk`: `BITWISE (20 cases, 304 arrays)`; `RESULT r8: intp_lin, intp_spl, intp_coeffs, recurrence, escape BITWISE, all other cases move with their tables: yes`; `RESULT literals: 25 tables and 5 scalars, single and double: BITWISE (4733 table values)`; `RESULT control: ... 61 arrays differ (20 cases, 304 arrays)`; `ORACLE_JOB_DONE` |
+
+Earlier banks (jobs 11942060, 11942086) had 19 cases and are replaced. Job 11942146 stopped at a gate (constants asked from the `vrb` library, which cannot show them).
 
 ## OPEN FOR COORDINATOR
 
