@@ -1,6 +1,6 @@
 # ICON CAPE/CIN parcel routines (nwp_cape_parcel) — ForTress rules (CLAUDE.md RULE 6)
 
-Status: **stage A** (compiled oracle, banked fixtures). No JAX code exists yet. The section `## HANDOFF`
+Status: **stage A done** (compiled oracle, banked fixtures). No JAX code exists yet. The section `## HANDOFF`
 at the end is what the next stage reads first.
 
 Oracle: ICON release-2026.10-public `7de853356c`, `src/atm_phy_nwp/mo_opt_nwp_diagnostics.f90` (sha256
@@ -142,7 +142,7 @@ What the Fortran requires; stage B confirms each against the banked outputs.
 | C5 | `REAL(wp), PARAMETER :: eps=0.03` | default-kind literal: the value is REAL(4) 0.03 = 0.029999999329447746, strict `<` | `float(np.float32(0.03))`; the case `eps_literal` fails with 0.03 |
 | C6 | Newton loop: update first, then `EXIT` if `ABS(thetae1-thp) < eps .OR. icount > 20` | the residual tested is that of the guess BEFORE the update; at most 21 updates; the updated value is kept | fixed-count loop with a "done" mask, or `lax.while_loop`; slope is the one-sided difference `thetae2(T-1) - thetae1(T)`, not a derivative |
 | C7 | NaN in C6 (theta_e = Infinity) | the comparison is false, the loop runs to 21, `tp` = NaN, `esat_water(NaN)` = 0 (`>` is false), so `qvp` = 0; all buoyancy tests are false, CAPE and CIN stay finite | keep every comparison in ICON's direction; compare the NaN positions of `nonconverged`, not the NaN bit patterns |
-| C8 | LFC logic, `:3905-3933` | order inside a level: LFC test, then CAPE/CIN accumulation with the updated `lfclev`, `cape`, `cin_help`; `lfcfound = 1` ends the search; CIN is `ABS(cin - cin_help)` at the end | same order; `buo_belo` starts at 0, so a buoyant start level is an LFC |
+| C8 | LFC logic, `:3905-3933` | order inside a level: LFC test, then CAPE/CIN accumulation with the updated `lfclev`, `cape`, `cin_help`; `lfcfound = 1` ends the search; CIN is `ABS(cin - cin_help)` at the end, then -999.9 if `lfclev == 0` or `ABS(cape) < 1e-8` (:3976); `asi` is written only for `k < nlev` (:3957) | same order; `buo_belo` starts at 0, so a buoyant start level is an LFC |
 | C9 | `(buo/tve)*grav*(hhl(k)-hhl(k+1))`, `rdv*e/(p - o_m_rdv*e)`, `(p0/p)**rd_o_cpd*t*EXP(alvdcp*q/(t*(1-q)))`, `vtmpc1*q/(1-q)` | left to right as written | same association |
 | C10 | `x**rd_o_cpd`, `x**(1/rd_o_cpd)`, `EXP`, `LOG`, `LOG10`; `u**2` | `-O0` calls glibc `pow`, `exp`, `log`, `log10` (the job prints the calls per routine, `libm calls:`); `u**2` and `sqrt` are inline | the glibc hooks of the existing compare scripts, plus `log10`; `u*u` |
 | C11 | `MAX`/`MIN`, ten sites | operand order chosen by the compiler (`banked/minmax_sites.txt`), it matters only for NaN and for the sign of a zero (`+0.0` against `-0.0`): `(p > q) ? p : q` with (p, q) = :255 (1e-10, qv); :256 (qv, 1e-10); :257 (1e-10, ep); :2924 (57, t_dew); :2925 (te/t_dew, 1); :3327 and :3375 (te-td, 0); :5970 MAX (hhl-h, zlow). `(p < q) ? p : q` with :4011 (zex, zpx); :5970 MIN (hhl-h, zup) | `icon_switches.fmax_gf10(p, q)`, `fmin_gf10(p, q)` |
@@ -230,13 +230,13 @@ Prompt `voteA_questions.md`, answers `voteA_codex.out` (job 11932099) and `voteA
 | Q10 | one block with NaN guard columns and every column alone (A) / plain block (B) | A | A | A | A |
 | Q11 | ties only where ICON's output shows the arm (A) / none (B) | A | A | A | A |
 | Q12 | `esat_water`: port with the repo helper `tetens_vapor_pressure` plus ICON's guard (A) / replaced by `legoesm.thermo` (B) | A | A | A | A |
-| Q13 | the tie check needs a relative difference above 1e-6 in the named outputs (A) / any bitwise difference (B) | A | pending | A | A |
-| Q14 | traces for three ascents: mixed layer, most unstable, direct call (A) / for all (B) | A | pending | A | A |
-| Q15 | one wind profile for all `thresholds` columns, the `hhlr` = 8000 m tie in `eps_literal` (A) / other (B) | A | pending | A | A |
-| Q16 | extra gates: `nonconverged` must reach 21 iterations, `fqvs` and `fthetae` must not depend on the coefficient set (A) / none (B) | A | pending | A | A |
-| Q17 | stage B compares `nonconverged` by NaN positions and bitwise elsewhere (A) / NaN bytes too (B) | A | pending | A | A |
+| Q13 | the tie check needs a relative difference above 1e-6 in the named outputs (A) / any bitwise difference (B) | A | A | A | A |
+| Q14 | traces for three ascents: mixed layer, most unstable, direct call (A) / for all (B) | A | A | A | A |
+| Q15 | one wind profile for all `thresholds` columns, the `hhlr` = 8000 m tie in `eps_literal` (A) / other (B) | A | A | A | A |
+| Q16 | extra gates: `nonconverged` must reach 21 iterations, `fqvs` and `fthetae` must not depend on the coefficient set (A) / none (B) | A | A | A | A |
+| Q17 | stage B compares `nonconverged` by NaN positions and bitwise elsewhere (A) / NaN bytes too (B) | A | A | A | A |
 
-Q13-Q17 were asked with the review of the harness (codex job 11932517).
+Q13-Q17 were asked with the review of the harness (codex job 11932517, GLM answer `reviewA1_glm.txt`).
 
 Findings taken from the voters: codex — `asi` is written only on a 500 hPa crossing, so its preset must be stated
 (done above); iteration counts only on moist levels; `INTENT(OUT)` guards are compiler behaviour (stated above).
@@ -272,7 +272,19 @@ no false statement found in the sections Evidence, Review record and HANDOFF. On
 failure "two arrays missing" of job 11932865 also lacked the traces, so it did not isolate the missing arrays -> repeated
 with a replay that has no traces (job 11932898, refused as well).
 
-GLM: pending (request in the shared queue).
+GLM, commit `87137a780d` (harness of `a943777c54`; request `reviewA1_glm_request.md`, answer `reviewA1_glm.txt`): **SHIP**, with
+four risks and two nits, each measured (`glm_findings_check.log`):
+1. The 21-iteration gate is skipped when there is no trace: true for the control replays by design; the mode that writes
+   fixtures and the replay of the bank always get the traced library. No change.
+2. "The start-level check may read unvisited levels as visited": refuted. In the column with the start level at 700 hPa,
+   `tr_mu_icount` is -1 on the six levels below it and the start level reads 12.
+3. "`esat_water(NaN)` is NaN": refuted. ICON tests `temp > c4les + 1e-6` first; in `nonconverged`, `qvp` is exactly 0 on all 24 traced levels
+   where `tp` is NaN, after 21 iterations.
+4. Rule C8 left out the missing value of CIN and the `k < nlev` guard of `asi`: accepted, added.
+5. An int64 level index would be misread: refuted, `ptr()` refuses any type but float64 and int32.
+6. Three functions were not in the text it was sent (codex read them in the repository).
+
+Result: codex SHIP and GLM SHIP on the same harness and fixtures; the commits after `a943777c54` change this file only.
 
 ## OPEN FOR COORDINATOR
 
@@ -310,4 +322,4 @@ Next (stage B, hard port)
 
 Later stages: the switch list under "Translation rules" is the starting point for the vote on the smooth default.
 
-Open votes: none. OPEN FOR COORDINATOR: the two items of the section above.
+Reviews of stage A: codex SHIP (round 3), GLM SHIP. Open votes: none. OPEN FOR COORDINATOR: the two items of the section above.
