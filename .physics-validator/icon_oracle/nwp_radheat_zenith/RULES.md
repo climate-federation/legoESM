@@ -100,25 +100,25 @@ Audit records (assumption; evidence; known failure condition). Comparison = `por
 ## Smooth default (stage C, RULE 5)
 
 `IconRadheatConfig(limiter_rel_width=0.01, comparison_rel_width=0.01)`; `ICON_RADHEAT_HARD_LIMIT` sets both to 0 and
-gives ICON bitwise. "Largest gap" is relative: |smooth - hard| / max|hard| of the output over the case (job 11933208
-at e18830c458; 14 banked cases / synthetic probe columns). The probe columns are NOT oracle output: one column per
+gives ICON bitwise. "Largest gap" is relative: |smooth - hard| / max|hard| of the output over the case (job 11933346
+at a6f3983847; 14 banked cases / synthetic probe columns). The probe columns are NOT oracle output: one column per
 operand pair, placed inside that switch's band only, because no banked column lies in the bands of the slope factors or of
 the cloud-path clamp (vote S7).
 
 | site | ICON | smooth form | width field | largest gap bank / probe | invariant |
 |---|---|---|---|---|---|
-| :1999 floor | `MAX(0.1, q)`, q = trans/(1 - albedo) | `max_rel` | limiter | 0 / 2.0e-4 | kept: never below an operand |
-| :1999 `solrad` | `MAX(floored q, diffuse)` = diffuse + direct beam | diffuse + `positive_part_rel(floored q - diffuse)`: one-sided | limiter | 0 / 1.4e-3 | kept: no beam stays no beam (factors exactly 1), unshaded factor 1, never below the diffuse part |
+| :1999 floor | `MAX(q, 0.1)`, q = trans/(1 - albedo) | one-sided: 0.1 + `positive_part_rel(q - 0.1)` | limiter | 0 / 1.5e-4 | kept: never below 0.1 |
+| :1999 `solrad` | `MAX(floored q, diffuse)` = diffuse + direct beam | one-sided: diffuse + `positive_part_rel(floored q - diffuse)` | limiter | 0 / 1.4e-3 | kept: no beam in ICON = no beam (factors exactly 1), unshaded factor 1, never below the diffuse part |
 | :2000 floor | `MAX(1e-5, cosmu0)` | `max_rel` | limiter | 0 / 9.2e-4 | kept |
 | :2000 cap | `MIN(10, slope/floor)` | `min_rel` | limiter | 0 / 1.5e-3 | kept: never above 10 |
 | :2066 | `LOG(MAX(1, tqv))` | `max_rel` | limiter | 2.1e-5 (3 columns of `rh_thresholds_klev1`, tqv = 1 and its neighbours) / 2.2e-5 | kept: logarithm >= 0 |
 | :2080 | `MIN(0.30119, MAX(1.008e-3, path))` | `min_rel(max_rel)` | limiter | 0 / 2.4e-5 | kept: cloud factor stays in (0, 1) |
 | :2070-2071 | `MERGE(.., .., tqv > 15)` twice | one weight `step_rel(tqv - 15, tqv + 15, w)` blends the two products | comparison | 1.7e-4 / 1.7e-4 | none broken |
 
-Largest gap over all limiter sites in the bank: see `gaps_D2_11933208.log` (absolute: 4.3e-3 W/m2 of net longwave
+Largest gap over all limiter sites in the bank: see `gaps_D4_11933346.log` (absolute: 4.3e-3 W/m2 of net longwave
 flux, 4.0e-5 K/day; regime switch 8.1e-3 W/m2, 2.7e-3 K/day). The slope factor multiplies the loss of a weak direct
-beam (at most 4/27 of the 1 % band) by up to 9: at most -1.3 % of the surface shortwave
-(`test_weak_direct_beam_on_a_slope_facing_a_low_sun`). Column energy: heating times heat capacity still equals
+beam (at most 4/27 of the 1 % band) by up to 9: at most -1.3 % of the surface shortwave, -2.6 % where the diffuse part is
+also within 1 % of the floor 0.1 (`test_weak_direct_beam_on_a_slope_facing_a_low_sun`). Column energy: heating times heat capacity still equals
 the flux difference (test).
 
 Zenith kernels: no smoothed switch (vote S4, 3:0). Their selections (:272 and :382 sun-up test, :273 and :383 floor 1e-3,
@@ -368,10 +368,11 @@ Final review, round 1 (2026-12-24; Claude = author of the fixes; GLM and codex v
 
 | id | decision | Claude | GLM | codex | result |
 |---|---|---|---|---|---|
-| S11 | `MAX(floored q, diffuse)` at the default: diffuse + one-sided positive part (a) / two-sided C1 MAX, consequence documented (b) | a | asked | asked | a (provisional) |
-| S12 | probe column of that switch at angle ratio 9, the 0.1-floor probe on the side with a beam, plus the 1.3 % bound as a test (a) / probes unchanged (b) | a | asked | asked | a (provisional) |
-| S13 | layers without thickness: required positive mass, documented (a) / `safe_sqrt` over the column (b) | a | asked | asked | a (provisional) |
-| S14 | the day of year is cast to the dtype of the carry (a) / another dtype raises (b) | a | asked | asked | a (provisional) |
+| S11 | `MAX(floored q, diffuse)` at the default: diffuse + one-sided positive part (a) / two-sided C1 MAX, consequence documented (b) | a | asked | a | a |
+| S12 | probe column of that switch at angle ratio 9, the 0.1-floor probe on the side with a beam, plus the 1.3 % bound as a test (a) / probes unchanged (b) | a | asked | a | a |
+| S13 | layers without thickness: required positive mass, documented (a) / `safe_sqrt` over the column (b) | a | asked | a | a |
+| S14 | the day of year is cast to the dtype of the carry (a) / another dtype raises (b) | a | asked | a | a |
+| S15 | the floor `MAX(q, 0.1)` of the same expression one-sided too, so that q = diffuse near 0.1 has no beam either (a) / two-sided, slope factor 1.0098 there, documented (b) | a | asked | asked | a |
 
 S2: the vote text said the two regimes differ by 1e-4 relative at 15 kg/m2; computed exactly it is 2.3e-4 (0.238642
 against 0.238587). The 23 % of option b is confirmed. codex on S3 (dissent): both operands are prescribed solar geometry, which RULE 5 excludes. The majority: the kernel
@@ -468,12 +469,22 @@ skipped`), 11933139 (`1 failed, 149 passed`, the failure of main), 11933140 (CI 
 | RISK: a layer without thickness above the surface has an infinite pressure derivative | true and outside the domain: the same layer divides by zero mass in ICON. The requirement is now in the docstring of `icon_radheat` and in T16 (vote S13) |
 | NIT: "84 calls" for the sub-step count; "every banked column" for the zenith derivatives; the evidence list ignored later edits of a docstring and of the JSON file | all three corrected |
 
+Round 2 — commit e34a34239b: codex FIX (job 11933272, `review_D2_codex.out`); it votes a on S11-S14.
+Verification set at that commit: 11933265 (426 of 426 bitwise), 11933266 (`123 passed`), 11933267 (`15381 passed, 4
+skipped`), 11933268 (`1 failed, 149 passed`, the failure of main), 11933271 (`RESULT mutants: 13 of 13 caught`).
+
+| finding | disposition |
+|---|---|
+| BUG: with q = diffuse = 0.1 the smooth FLOOR is 0.10025, so the one-sided part still sees a beam: slope factor 1.0098 at the angle ratio 10 where ICON gives 1 | confirmed by hand; the floor is one-sided too (vote S15), the test has columns at 0.1 and 0.1003, the largest loss where both bands meet is measured (-2.6 %) |
+| NIT: the cloud path of the longwave correction is the path BELOW the interface, the docstrings said above | corrected (three places); the arithmetic follows :2054-2061 |
+| NIT: a test docstring still said "smooth MAX never below its operands" | corrected |
+
 ## Choices made in stage A
 
 Every decision above is VOTED (table); the details chosen while building the harness (input ranges, file
 layout, census, library build flags and locations) were put to the vote at the end (U1-U5, all 3:0 for keeping
 them). UNASKED: none.
-Stage B: B1-B16, C1-C9. Stage C: S1-S10, T1-T8. Stage D: S11-S14. All VOTED; UNASKED: none.
+Stage B: B1-B16, C1-C9. Stage C: S1-S10, T1-T8. Stage D: S11-S15. All VOTED; UNASKED: none.
 Not decisions (dictated by ICON or by the brief): compiler and flags, ICON pin, library pins = ICON's own
 submodule pins, file locations following the existing oracles.
 
@@ -505,7 +516,7 @@ submodule pins, file locations following the existing oracles.
   `tests/atmosphere/icon_radheat_smooth_gaps.json`, `tests/atmosphere/test_icon_radheat_zenith_smooth.py`, contracts of
   both modules, `__param_spec__` of `icon_radheat.py` (registered in `SPEC_MODULES`),
   `docs/icon_port/schemes/nwp_radheat_zenith.json`.
-- Evidence: the verification set (compare, both test files, rule checks, lint, 13 planted mutants) is rerun on every head of
+- Evidence: the verification set (compare, both test files, rule checks, lint, 14 planted mutants) is rerun on every head of
   stage D; job ids in `jobids.txt`, the decisive lines of the final head in the pull request. In this file: the set of
   908889688d under "Stage D, round 1"; 11932335 at c9a08e9a22 `RESULT mutants: 10 of 10 caught`.
 - Red here and on `origin/main` alike (job 11932421 at 82d235ac1b, `4 failed, 33 passed`):
