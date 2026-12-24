@@ -103,9 +103,11 @@ def icon_search(z):
         ktp = None
         for k in range(k850 - 1, 1, -1):
             if 10000.0 < p[k] < 37500.0 and dtdz[k] < -2.0e-3 < dtdz[k - 1]:
-                depth, ok = 0.0, True
+                ok = True
                 for a in range(k - 1, 0, -1):
-                    depth += dz[a]
+                    depth = 0.0
+                    for d in dz[a:k]:                   # SUM(deltaz(jk1:jk-1)), upper level first
+                        depth += d
                     if depth > 2000.0:
                         break
                     ok = ok and (a == k - 1 or (t[a] - t[k]) / depth >= -2.0e-3)

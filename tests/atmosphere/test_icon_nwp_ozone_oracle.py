@@ -332,8 +332,10 @@ def test_unknown_options_raise():
 
 
 def test_impossible_dates_raise():
-    for month, day, error in ((0, 1, ValueError), (13, 1, ValueError), (1, 0, ValueError), (1, 1.5, TypeError)):
+    for *date, error in ((0, 1, 0, 0, ValueError), (13, 1, 0, 0, ValueError), (1, 0, 0, 0, ValueError),
+                         (1, 1, 24, 0, ValueError), (1, 1, -1, 0, ValueError), (1, 1, 0, 60, ValueError),
+                         (1, 1, 0, -1, ValueError), (1, 1.5, 0, 0, TypeError)):
         with pytest.raises(error, match="not a date|integer"):
-            oz.gems_month_interpolation(month, day, 0, 0)
+            oz.gems_month_interpolation(*date)
         with pytest.raises(error, match="not a date|integer"):
-            oz.time_interpolation_weights((2021, month, day, 0, 0, 0, 0), "noleap")
+            oz.time_interpolation_weights((2021, *date, 0, 0), "noleap")

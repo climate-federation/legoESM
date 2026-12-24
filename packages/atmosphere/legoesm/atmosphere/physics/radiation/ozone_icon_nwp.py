@@ -40,9 +40,9 @@ XLA flags, glibc set-up functions) on every banked fixture.
 * An unknown ``irad_o3``, ``itune_o3`` or ``icpl_o3_tp`` raises ValueError (ICON runs on), and so does
   an unknown calendar name.  The calendar has no default here; ICON takes the proleptic Gregorian one if
   its namelists name none (``mo_master_nml.f90:218-220``).
-* Dates: a month outside 1..12 or a day below 1 raises ValueError, a fractional part TypeError.  Not checked:
-  days past the end of the month (ICON's mtime accepts a 31 April and gives the weights the port gives) and
-  the time of day (mtime refuses an hour 25).
+* Dates: a month outside 1..12, a day below 1, an hour outside 0..23 or a minute outside 0..59 raises
+  ValueError (ICON's mtime refuses such dates), a fractional part TypeError.  Not checked: days past the
+  end of the month (mtime accepts a 31 April, the weights are the same), seconds and milliseconds.
 * Not ported: the dispatch ``o3_interface``, the uncalled ``o3_zl2ml`` and the deprecated GME
   climatology (``calc_o3_clim``, ``o3_par_t5``, ``legtri_vec``).
 """
@@ -124,7 +124,7 @@ _RD_OVER_GRAV = constants.R_d_icon / constants.g_icon                     # [m/K
 
 # --- month selection in minutes (IFS 37r2 su_ghgclim, mo_o3_util.f90:1234-1270) ---
 _MINUTES_PER_HOUR = _SECONDS_PER_MINUTE = 60
-_MINUTES_PER_DAY = 1440
+_HOURS_PER_DAY, _MINUTES_PER_DAY = 24, 1440
 _JANUARY_MINUTES = 44640.0
 _FEBRUARY_DAY_MINUTES = 1452.8571       # 28.25*1440/28; 29 February counts as the 28th
 _YEAR_MINUTES = 525960.0                # 365.25 days
@@ -223,15 +223,15 @@ def _check_options(irad_o3, itune_o3):
         raise ValueError(f"itune_o3 must be one of {_ITUNE_O3}, got {itune_o3!r}")
 
 
-def _check_date(month, day):
-    if not 1 <= month <= _DECEMBER or day < 1:      # month 0 would pick a wrong table entry silently
-        raise ValueError(f"not a date: month {month!r}, day {day!r}")
+def _check_date(month, day, hour, minute):          # month 0 would pick a wrong table entry silently
+    if not (1 <= month <= _DECEMBER and day >= 1 and 0 <= hour < _HOURS_PER_DAY and 0 <= minute < _MINUTES_PER_HOUR):
+        raise ValueError(f"not a date: month {month}, day {day}, {hour} h {minute} min")
 
 
 def gems_month_interpolation(month, day, hour, minute):
     """``(im1, im2, ztimi)``: the table value is ``t(im2) + ztimi*(t(im1) - t(im2))``, months 1..12."""
     month, day, hour, minute = map(operator.index, (month, day, hour, minute))
-    _check_date(month, day)
+    _check_date(month, day, hour, minute)
     tab = load_icon_ozone_tables()
     zytime = tab["zytime"]
     idy, minutes = day - 1, hour * _MINUTES_PER_HOUR + minute
@@ -359,7 +359,7 @@ def time_interpolation_weights(date, calendar):
     if calendar not in _CALENDARS:
         raise ValueError(f"calendar must be one of {_CALENDARS}, got {calendar!r}")
     year, month, day, hour, minute, second, ms = map(operator.index, date)
-    _check_date(month, day)
+    _check_date(month, day, hour, minute)
     middle = _HALF_DAY_S * _month_days(year, month, calendar)
     minutes = hour * _MINUTES_PER_HOUR + minute
     now = float((day - 1) * _SECONDS_PER_DAY + minutes * _SECONDS_PER_MINUTE + second) + ms / _MS_PER_S
