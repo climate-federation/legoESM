@@ -300,6 +300,9 @@ def test_thetal_maps_hold_on_every_sub_step(monkeypatch, form):
 
     monkeypatch.setattr(clubb_mod, "clubb_step", step_spy)
     monkeypatch.setattr(clubb_mod, "advance_clubb_core", core_spy)
+    # the sub-step body is under jax.checkpoint, which traces it even with jit
+    # disabled; the spies need concrete values (checkpoint leaves them unchanged)
+    monkeypatch.setattr(jax, "checkpoint", lambda fun, **_: fun)
     jax.clear_caches()
     kw = budget_t._column()
     try:

@@ -1667,6 +1667,9 @@ class ExperimentConfig(NamedTuple):
     # the form drag on the MPAS lane: "pressure_thickness" (dz from dp/p_mid,
     # full levels midway between interfaces) or "cam_fv" (CAM finite-volume
     # geopotential_t: log-pressure interfaces, pressure-weighted mid height).
+    # KNOWN DIFFERENCE: the land/coupler reference height (lowest_level_height)
+    # and the published 2 m temperature keep their own height formulas (lowest
+    # level 63.38 m against 63.22 m under cam_fv on the CAM L32 table).
     physics_height_form: str = "pressure_thickness"
     # Saturation curves of the CAM6 physics where they are not CAM's already:
     # CLUBB's liquid curve (CLUBBConfig.saturation_formula: "legoesm" = flatau,

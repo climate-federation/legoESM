@@ -328,9 +328,11 @@ def test_combined_physics_refuses_unknown_form_other_lanes_and_unaudited_schemes
 
 def test_five_refuses_cam_fv_heights():
     from legoesm.atmosphere.physics.combined import PhysicsConfig, make_physics
+    from legoesm.atmosphere.physics.convection import ConvectionConfig
     from legoesm.atmosphere.physics.five import FiveConfig
     from legoesm.atmosphere.physics.turbulence import TurbulenceConfig
-    cfg = PhysicsConfig(turbulence=TurbulenceConfig(scheme="clubb"))
+    cfg = PhysicsConfig(convection=ConvectionConfig(scheme="zhang_mcfarlane"),
+                        turbulence=TurbulenceConfig(scheme="clubb"))
     with pytest.raises(ValueError, match="FIVE is not audited for height_form='cam_fv'"):
         make_physics(cfg._replace(height_form="cam_fv"), model_type="mpas", dt=600.0,
                      cld_macmic_num_steps=2, five=FiveConfig(enabled=True))

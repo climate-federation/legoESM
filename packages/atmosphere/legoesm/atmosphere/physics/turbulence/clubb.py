@@ -6211,7 +6211,7 @@ def advance_clubb_core(state: CLUBBMomentState, forcing: CLUBBForcing, *,
     # The callable is a trace-time Python closure of clubb_step: it cannot
     # cross a jit boundary placed around this function alone.
         thvm = (state.thlm + _EP1 * thv_ds_zt * state.rtm
-                + (constants.L_v / (constants.c_pd * exner_zt)
+                + (constants.L_v / (constants.c_pd * exner_zt)  # latent-ok: CAM6 CLUBB oracle constant
                    - _EP2 * thv_ds_zt) * pdf["rcm"])
         Lscale = Lscale_from_thvm(thvm)
         diag = compute_clubb_diagnostics(
@@ -6965,7 +6965,7 @@ def clubb_step(
     if liquid_partition:
         q_t = q_v + q_c
         if thl_cam22:
-            T_l = T - (constants.L_v / constants.c_pd) * q_c
+            T_l = T - (constants.L_v / constants.c_pd) * q_c  # latent-ok: CAM6 CLUBB oracle constant
         else:
             T_l = T - exner * (constants.L_v / constants.c_pd) * q_c
         thv = virtual_potential_temperature_with_liquid(T, q_v, q_c, exner)
@@ -7202,7 +7202,7 @@ def clubb_step(
         if thl_cam22:
             # cam_cesm2_2_rel_09 clubb_intr.F90:2565: s = cp thlm exner + L_v rcm
             T_new = (flip_vertical(new_state.thlm) * exner
-                     + (constants.L_v / constants.c_pd) * rcm_new)
+                     + (constants.L_v / constants.c_pd) * rcm_new)  # latent-ok: CAM6 CLUBB oracle constant
         else:
             T_new = (flip_vertical(new_state.thlm)
                      + (constants.L_v / constants.c_pd) * rcm_new) * exner
