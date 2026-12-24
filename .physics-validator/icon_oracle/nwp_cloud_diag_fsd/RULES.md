@@ -436,8 +436,9 @@ dry columns and zero detrainment, a negative saturation humidity, equal slopes o
 hard at a time; job 11936220: `RESULT smooth mutants: 27 of 27 detected, missed: none`. Twenty-seven
 one-site breaks of the port, each run against the tests that guard it (job 11936239 in a throwaway
 tree at 770889a837, script `test_mutants.py` in the log directory): `RESULT test mutants: 27 of 27
-detected, missed: none`. The four of them that the cold cells guard, and two more that must fail on the 36 K cells alone,
-at d6f46f3422: job 11937805, `RESULT test mutants: 6 of 6 detected, missed: none`.
+detected, missed: none`. Four of them (the floor and the divisors) again with
+the 36 K cells added, and two of these four on the 36 K cells alone, at d6f46f3422: job 11937805, `RESULT test mutants: 6 of 6 detected,
+missed: none`.
 
 ## Votes (author / GLM glm-5.4 / codex; majority wins)
 
@@ -553,12 +554,13 @@ Reviewer remarks that the second independent audit found unsettled (`voteR_items
 | R1 | `test_oracle` demands `0 subnormal-only cells`, `compare()` only counts them: A keep the demand; B accept any count | A | A | A | A |
 | R2 | the oracle job does not notice untracked files: A keep, as in the other ICON job files; B drop `--untracked-files=no` in this job | B (A before codex's counter-example) | A | B | B |
 | R3 | a float64 stratocumulus weight with float32 state gives a float64 result: A keep JAX's promotion and document it; B cast the weight | A | A | A | A |
-| R4 | below the pole of the saturation formula nothing is finite: A document, no guard; B guard or raise | A | A | A | A |
+| R4 | below the pole of the saturation formula the vapour pressure overflows and both forms give non-finite results: A document, no guard; B guard or raise | A | A | A | A |
 | R5 | test cells at 36 K, 100 Pa, float32 and double: A add; B the job is the record | A | A | A | A |
 | R6 | census row `256 strict clip, from inputs` counts a sufficient condition: A keep the row, say so; B rename and re-bank | A | A | A | A |
 
 Codex's counter-example on R2: an `.npz` of `banked/` that was never committed would take part in the comparison. Two numbers of
-the question were wrong, as codex noted: six ICON job files (not fourteen) use the flag, and the probe has 68880 cells per case, of which 62160 lie above the pole.
+the question were wrong, as codex noted: six ICON job files (not fourteen) use the flag, and the probe has 68880 cells per case, of which 62160 lie above the pole of
+coefficient set 1 (62880 above that of set 2).
 GLM asked whether R5 holds for `q_crit = 0.6`, which the probe did not vary: the 36 K cells include it and pass (job 11937788).
 
 GLM (M) also asked for a vote on the accepted deviation from the gap tables: that is 1e-6 relative with a floor of 1e-12,
@@ -772,7 +774,11 @@ all its votes (rounds A-E above).
   (3) "bitwise the same" for the repo's saturation functions without its condition: added, here at the top of the file as well;
   (4) four reviewer remarks were not in this file (R1, R2, R3 and R6 above): voted and recorded;
   (5) the four red rule checks are named in OPEN item 6 and were run on main: three are green there.
-* The code of d6f46f3422 differs from 1cf552f24d in docstrings only; its tests have 24 more cold cells and the oracle job two changed gates.
+* The code after this audit differs from 1cf552f24d in docstrings only; the tests have 24 more cold cells and the oracle job two changed gates.
+* Round 7, commit 1569a50865 (the difference since 1cf552f24d and the new text of the pull request), codex (job 11937897): SHIP, "no earlier
+  implementation finding was reopened", four NITs on the scope of statements, all corrected: "nothing is finite" below the pole (double precision is
+  finite again more than about 6 K below it); the count of probe cells above the pole holds for coefficient set 1 only; the six cold-cell mutants
+  are four, two of them run twice; the comparison shows the outputs of `cloud_diag` bitwise, not the saturation functions one by one.
 * Last answers of both reviewers and the head they name: `scope2/nwp_cloud_diag_fsd/verdicts.txt`.
 
 ## OPEN FOR COORDINATOR

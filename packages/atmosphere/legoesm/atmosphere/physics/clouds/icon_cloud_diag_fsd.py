@@ -55,7 +55,7 @@ gap = max |soft - hard| / max |hard| of the array); not measured on real ICON in
   by more than 0.1 below about 89 K (42 K), highest of 1000 and 1 hPa; colder values mean nothing.
   They and their derivatives stay finite down to the pole of ICON's saturation formula, 35.86 K
   (32.19 K for ``itype_satpres = 2``) in ``t - (L/c_p) qc``.  Below the pole the vapour pressure
-  overflows (everywhere in float32, within about 6 K in double) and neither form is finite there.
+  overflows (everywhere in float32, within about 6 K in double) and both forms give non-finite results.
 
 ICON itself returns negative liquid water in the RH branch just above saturation (cover below
 ``zclc1``) and, for ``clc_diag > 0.5``, in the Gaussian branch; the port does the same.  At
