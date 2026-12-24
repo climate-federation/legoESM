@@ -71,12 +71,12 @@ def sounding(icon, agl, zs, psfc, t0, zpbl, cap, lapse, rh0, rh_free, excess=0.0
 
 # (label, zs, psfc, t0, zpbl, cap, lapse, rh0, rh_free, options)
 SPECIALS = [
-    ("tropical", 0.0, 1.01e5, 302.0, 600.0, 0.0, 6.5e-3, 0.85, 0.6, {}),
-    ("tropical moist", 0.0, 1.0e5, 303.0, 500.0, 0.0, 7.0e-3, 0.90, 0.8, {}),
-    ("loaded gun", 300.0, 9.75e4, 304.0, 1200.0, 3.0, 8.0e-3, 0.55, 0.3, {}),
-    ("loaded gun, warm surface", 300.0, 9.75e4, 304.0, 1200.0, 4.0, 8.0e-3, 0.60, 0.3, {"excess": 2.0}),
-    ("strong cap, warm surface", 100.0, 1.0e5, 303.0, 1500.0, 6.0, 8.0e-3, 0.70, 0.2, {"excess": 3.0}),
-    ("weak cap, hot surface", 100.0, 1.0e5, 303.0, 1000.0, 0.8, 7.5e-3, 0.70, 0.4, {"excess": 5.0}),
+    ("tropical", 0.0, 1.01e5, 302.0, 600.0, 0.0, 6.5e-3, 0.78, 0.6, {}),
+    ("tropical moist", 0.0, 1.0e5, 302.0, 500.0, 0.0, 6.5e-3, 0.85, 0.8, {}),
+    ("loaded gun", 300.0, 9.75e4, 304.0, 1200.0, 5.0, 8.0e-3, 0.48, 0.3, {}),
+    ("loaded gun, warm surface", 300.0, 9.75e4, 304.0, 1200.0, 4.0, 8.0e-3, 0.48, 0.3, {"excess": 2.0}),
+    ("strong cap, warm surface", 100.0, 1.0e5, 303.0, 1500.0, 6.0, 8.0e-3, 0.52, 0.2, {"excess": 3.0}),
+    ("weak cap, hot surface", 100.0, 1.0e5, 302.0, 1000.0, 0.8, 7.0e-3, 0.45, 0.4, {"excess": 5.0}),
     ("lid, no LFC above", 0.0, 1.01e5, 295.0, 800.0, 15.0, 5.0e-3, 0.60, 0.2, {"excess": 1.0}),
     ("fog, saturated start", 50.0, 1.01e5, 285.0, 0.0, 5.0, 6.0e-3, 1.0, 1.0, {}),
     ("supersaturated start", 50.0, 1.01e5, 290.0, 400.0, 0.0, 7.0e-3, 1.01, 0.7, {}),
@@ -105,7 +105,7 @@ def _sounding_case(icon, seed, ncol, nlev, itype, p_moist, z_moist, z_limit, wbl
             ps = 101325.0 * math.exp(-zs / 8000.0) * float(rng.uniform(0.97, 1.03))
             t0 = float(rng.uniform(265.0, 312.0)) - 5.0e-3 * zs
             zpbl, cap = float(rng.uniform(100.0, 2200.0)), float(rng.choice([0.0, rng.uniform(0.2, 5.0)]))
-            lapse, rh0, rhf = float(rng.uniform(5.5e-3, 8.8e-3)), float(rng.uniform(0.4, 1.0)), float(rng.uniform(0.1, 0.9))
+            lapse, rh0, rhf = float(rng.uniform(5.5e-3, 8.0e-3)), float(rng.uniform(0.3, 0.9)), float(rng.uniform(0.1, 0.9))
             opt = {"excess": float(rng.choice([0.0, rng.uniform(0.0, 4.0)]))}
         cols.append(sounding(icon, agl, zs, ps, t0, zpbl, cap, lapse, rh0, rhf, **opt))
         labels.append(label)
@@ -245,6 +245,20 @@ def _thresholds(icon):
     stable = 288.0 + 3.0e-3 * np.minimum(0.5 * (HH18[:-1] + HH18[1:]), 9000.0)
     for d in (0.0, 1.0e-10, 1.0e-6, 1.0e-2, -1.0e-10):
         add(f"stable, start excess {d} K", te=stable, qve=np.full(18, 1.0e-3), start=(18, stable[-1] + d, 1.0e-3))
+    # stable up to 3000 m, one moist level there: cal_cape_cin_mu starts on the highest level with z <= z_limit, the COSMO
+    # variant on any level with p > p(nlev) - 300 hPa.  Both limits decide whether the moist level is a start level.
+    z = 0.5 * (HH18[:-1] + HH18[1:])
+    lifted = 288.0 + 3.0e-3 * np.minimum(z, 3000.0) - 7.5e-3 * np.maximum(z - 3000.0, 0.0)
+    lifted = np.maximum(lifted, 208.0)
+    rh = np.where(np.arange(18) == 11, 0.9, np.where(np.arange(18) < 11, 0.3, 0.05))
+    for tag, k, d in (("=", 11, 0.0), ("z +", 11, 2.0e-12), ("z -", 11, -2.0e-12)):
+        h = HH18.copy()
+        h[k] += d
+        add(f"moist level at 3000 m, 700 hPa {tag}", te=lifted, qve=rh * icon.qsat(lifted, P18), hhl=h)
+    for tag, f in (("p +ulp", up), ("p -ulp", dn)):
+        p = P18.copy()
+        p[11] = f(p[11])
+        add(f"moist level at 3000 m, 700 hPa {tag}", te=lifted, qve=rh * icon.qsat(lifted, P18), prs=p)
     # theta_e: last increase towards the surface away from the maximum (cal_cape_cin_mu :2937-2943)
     q = q0.copy()
     q[14], q[16], q[17] = 1.25 * q0[14], 0.4 * q0[16], 0.55 * q0[17]
@@ -263,9 +277,9 @@ def _thresholds(icon):
     kstart = fx["kstart"].astype(np.int32)
     _other_fields(fx, rng, labels)
     fx.update(own, kstart=kstart)
-    hhlr = HH18.copy()
-    hhlr[6] = 8000.0                                      # strict <: level 7 (1-based) does not count, level 8 does
-    fx.update(itype=1, kmoist=2, kmoist_mu=1, vi_kstart=3, z_limit=3000.0, wbl=wbl, hhlr=hhlr,
+    for k in ("u", "v"):                                  # the same wind everywhere: columns differ only by their threshold
+        fx[k][:] = fx[k][0]
+    fx.update(itype=1, kmoist=2, kmoist_mu=1, vi_kstart=3, z_limit=3000.0, wbl=wbl, hhlr=HH18.copy(),
               vi=vi_calls((0.0, 3000.0), (200.0, 6800.0), (400.0, 400.0), (-1.0, 0.0)))
     return fx
 
@@ -341,7 +355,10 @@ def _eps_literal(icon):
               hhl=np.tile(np.array([9000.0, 5000.0, 1500.0, 0.0]), (ncol, 1)))
     _other_fields(fx, np.random.default_rng(6), ["residual -0.03", "residual +0.03"], k_lowest=1)
     fx.update(kstart=np.full(ncol, 3, dtype=np.int32), te_start=np.full(ncol, t_start), qvp_start=np.full(ncol, q_start),
-              itype=1, kmoist=1, kmoist_mu=1, vi_kstart=1, z_limit=3000.0, wbl=1.3, hhlr=np.array([9000.0, 5000.0, 1500.0, 0.0]),
+              itype=1, kmoist=1, kmoist_mu=1, vi_kstart=1, z_limit=3000.0, wbl=1.3,
+              # hhlr exactly 8000 m on level 2 does not count (strict <), so the search starts on level 3 = nlev, where no
+              # upper neighbour is left: snowlmt = -999 although the lowest level is warmer than wbl
+              hhlr=np.array([9000.0, 8000.0, 1500.0, 0.0]),
               vi=vi_calls((0.0, 3000.0)))
     return fx
 

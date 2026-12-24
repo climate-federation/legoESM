@@ -139,18 +139,38 @@ def run_case(lib, fx, trace=False):
     return block, tr
 
 
+TIES = (   # (column on the threshold, its neighbours, outputs that must tell them apart)
+    ("base", ("p 500 hPa +ulp",), ("si", "sli", "asc_si")),
+    ("base", ("p 850 hPa -ulp",), ("si",)),
+    ("base", ("p psfc-50 hPa +ulp",), ("cape_ml",)),
+    ("base", ("p psfc-25 hPa +ulp",), ("cin_ml",)),
+    ("600 hPa between levels, tie", ("600 hPa between levels, upper nearer",), ("swiss00",)),
+    ("650 hPa between levels, tie", ("650 hPa between levels, upper nearer",), ("swiss12",)),
+    ("p(nlev) 850 hPa =", ("p(nlev) 850 hPa -ulp",), ("si", "swiss00")),
+    ("z 3000 m between levels, tie", ("z 3000 m between levels, -",), ("cape_3km", "swiss12", "swiss00")),
+    ("z 6000 m between levels, tie", ("z 6000 m between levels, -",), ("swiss00",)),
+    ("clc = 0.5", ("clc = 0.5 +ulp",), ("cloudtop",)),
+    ("moist level at 3000 m, 700 hPa =", ("moist level at 3000 m, 700 hPa z +",), ("cape_mu",)),
+    ("moist level at 3000 m, 700 hPa =", ("moist level at 3000 m, 700 hPa p +ulp",), ("cape_mu_cosmo",)),
+    ("start qv at saturation =", ("start qv at saturation -ulp",), ("asc_klcl",)),
+    ("wet bulb wbl =", ("wet bulb wbl -ulp",), ("snowlmt",)),
+)
+
+
 def check_ties(fx, out):
-    """The ties of ``thresholds`` whose arm ICON's own output shows (vote Q11)."""
+    """Designed ties of ``thresholds``: ICON's outputs on the threshold and one ulp beside it must differ visibly (vote Q11)."""
     at = {str(label): i for i, label in enumerate(fx["label"])}
-    snow, lcl, nlev = out["snowlmt"], out["asc_klcl"], fx["te"].shape[1]
-    ok = [snow[at["wet bulb wbl ="]] == fx["h"][at["wet bulb wbl ="], -1], snow[at["wet bulb wbl -ulp"]] == -999.0,
-          lcl[at["start qv at saturation ="]] == nlev, lcl[at["start qv at saturation +ulp"]] == nlev,
-          lcl[at["start qv at saturation -ulp"]] < nlev]
-    print(f"RESULT ties: wet bulb = wbl gives {snow[at['wet bulb wbl =']]} m, one ulp colder {snow[at['wet bulb wbl -ulp']]}; "
-          f"LCL level for start qv =, +ulp, -ulp of saturation: {[int(lcl[at[f'start qv at saturation {s}']]) for s in ('=', '+ulp', '-ulp')]}"
-          f" of {nlev} -> {'PROVEN' if all(ok) else 'FAILED'}")
-    if not all(ok):
-        raise SystemExit("a designed tie did not take the arm it was built for")
+    failed = 0
+    for tie, neighbours, keys in TIES:
+        for other in neighbours:
+            for k in keys:
+                a, b = float(out[k][at[tie]]), float(out[k][at[other]])
+                ok = abs(a - b) > 1.0e-6 * max(abs(a), abs(b))
+                failed += not ok
+                print(f"  tie [{tie}] vs [{other}]: {k} {a:.9g} / {b:.9g}{'' if ok else '  NOT VISIBLE'}")
+    if failed:
+        raise SystemExit(f"{failed} designed ties are not visible in ICON's output")
+    print(f"RESULT ties: all {len(TIES)} designed ties visible in ICON's output")
 
 
 def census(tr, out):
