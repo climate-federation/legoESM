@@ -9,7 +9,7 @@ from T_melt upwards 1). It is a diagnostic: nothing feeds back on the model stat
 
 Status: stages A, B and C done: compiled oracle with fixtures, controls and coverage; JAX port of both routines whose hard form (all smoothing
 widths 0) is bitwise equal to the compiled Fortran on every banked number with glibc's exp, log and tanh and fixed XLA flags (with XLA's own functions, as the
-module is shipped, within 1.46e-14 relative); smooth differentiable default with recorded gaps, gradient tests, contract and parameter spec. Stages D and E (review of the whole branch by codex and GLM, pull request, independent audit and its repair): records below; the verdicts on the final
+module is shipped, within 1.46e-14 relative); smooth differentiable default with recorded gaps, gradient tests, contract and parameter spec. Stages D and E (review of the whole branch by codex and GLM, pull request, two independent audits and their repairs): records below; the verdicts on the final
 head are in `verdicts.txt` of the log directory named under HANDOFF. Nothing calls the port.
 
 ## Scope: the routine table
@@ -180,7 +180,7 @@ Audit record of the rules. Evidence for every row: the bitwise comparison and th
 |---|---|---|---|---|---|
 | P1 first-call SAVE state (T3) and scalar factors | :173-273, :571-593 | dict of host floats built once per configuration; `math.exp`, float `**`, `fortran_gamma` = glibc `exp`, `pow`, `tgamma`; `x**2` as `x*x`, `D**3` as `D*(D*D)` | the host's glibc gives the oracle's bits (checked on the cluster nodes) | another libm: last-bit differences of the constants | `mom_fac`, `ice_factor_2mom`, `x_c_fix`, `rain_n0`, `graupel_n0` |
 | P2 one-moment getters | :178-188 | `icon_1mom_coefficients(config, igscp=...)`; the literals of the routine itself are module constants | `config` is the run's one-moment configuration (it carries mu_rain) | the dict's snow factor for inwp_gscp 3 is 1.0, the routine's is 0.5: the port uses its own | `snow_n0_low`, params files |
-| P3 `IF (q*rho >= q_crit)` adding a term | :308-403, :653-674 | `where(cond, z + term, z)`; the two-moment cloud and ice terms add a zero product below the threshold, as ICON does | finite factors | the mu-D factor is infinite at a tuned mu = -1, so the rain term is masked as a whole (review finding 1) | `cloud_`, `rain_`, `ice_`, `snow_`, `graupel_threshold`, `threshold_2mom` |
+| P3 `IF (q*rho >= q_crit)` adding a term | :308-403, :653-674 | `where(cond, z + term, z)`; the two-moment cloud and ice terms add a zero product below the threshold, as ICON does | finite factors | the mu-D factor is infinite at a tuned mu = -1, so the rain term is masked as a whole (review finding 1). Not shown by the bitwise comparison, no fixture has this shape; guarded by `test_dry_cell_stays_dry_when_the_mu_d_factor_is_infinite[hard]` (mutant `rain_mask_reverted`, job 11939125) | `cloud_`, `rain_`, `ice_`, `snow_`, `graupel_threshold`, `threshold_2mom` |
 | P4 droplet number arms | :309-323 | static Python choice on `igscpaer` and on which argument is `None` | | | `surface_number`, `droplet_floor` |
 | P5 MIN / MAX (T10) | :311-319, :339, :363, :376-379, :627-650 | `fmax_gf10` / `fmin_gf10` in the operand order of `banked/minmax_sites.txt`; `icon_snow_n0` has its own `fmax` / `fmin`, equal except for NaN and signed zero | no NaN input | NaN input: not ICON input, not compared | `crystal_cap`, `x_min`, `x_max`, `clip_number`, `snow_n0_high`, `snow_n0_cap` |
 | P6 `MERGE(dry, wet, T < T_melt)` | :344, :386, :401, :676-694 | `where(t < t_melt, dry, 1)` multiplied where ICON multiplies it | | | `melt_1mom`, `melt_2mom` |
@@ -192,8 +192,12 @@ Audit record of the rules. Evidence for every row: the bitwise comparison and th
 | P12 `CALL finish` | :236-240, :265-271 | `ValueError`: scheme number in `icon_dbz_1mom_constants`, missing graupel in the kernel (ICON checks at the first call only) | | | test of the ValueErrors |
 | P13 loops over blocks, columns, levels | :280-299, :397-398, :603-622 | none: every cell is computed, the caller slices | cells are independent | cells outside ICON's range are not compared (INTENT(OUT)) | |
 
-Arithmetic the comparison cannot discriminate: `MAX(q, 0)` of the six two-moment masses. A negative mass gives a negative density, which is
-below every positive threshold, so the term is zero either way. The clamp is ported; no fixture can show it.
+Arithmetic the comparison cannot discriminate:
+- `MAX(q, 0)` of the six two-moment masses. A negative mass gives a negative density, which is below every positive threshold, so the term is zero either
+  way. The clamp is ported; no fixture can show it.
+- the mask of the whole two-moment rain term (rule P3), `if_(rain, z + factor q x, z)`. With `z + factor q if_(rain, x, 0)` instead, the comparison still gives `81/81 arrays bitwise,
+  20646 reflectivity cells -> ALL BITWISE` (job 11939070), because the two differ only where the mu-D factor is not finite, and no coefficient set of the bank has the shape mu = -1. There
+  the second form gives NaN in a dry cell. That ICON gives 0 is read from its IF (:654), not from a compiled run (vote F3). The unit test named in rule P3 checks it for the hard form and the default.
 
 With XLA's own exp / log / tanh and default XLA flags (`compare_port.py --native`, what a user of the module gets) the largest relative
 difference from ICON over the 20646 cells is 1.46e-14 (one-moment) and 1.22e-15 (two-moment); limit 1e-12 (vote B12).
@@ -310,6 +314,17 @@ Repair after the audit (`mutantsR.py` in the log directory, job 11938394 at 933c
 | cloud test around rain hard | gradient tests of both `rain_in_cloud` entries; recorded gaps |
 | no derivative through the rain shape factor (blend and mu-D relation) | gradient tests of both `rain_in_cloud` entries and of `rain_threshold_2mom` |
 
+Repair after the second audit (`mutantsR2.py` in the log directory, jobs 11939125 to 11939128 at a3b3c9e036): the mask of the rain term, the guard of the mu-D denominator and its two halves, and the guards of the three
+logarithms, removed one at a time. Here BOTH test files run; unchanged copy `110 passed`:
+
+| mutant | tests of the two files that fail |
+|---|---|
+| mask of the rain term reverted to `z + factor q if_(rain, x, 0)` | dry cell at mu = -1, `hard` (`1 failed, 109 passed`) |
+| mu-D denominator not guarded | the mu = -1 gradient test |
+| both | dry cell at mu = -1, `hard` and `default`; the mu = -1 gradient test |
+| mu-D denominator guarded in rain-free cells only, or in cloudy cells only (two mutants) | the mu = -1 gradient test |
+| logarithm of rain, snow or graupel not guarded (three mutants) | empty cells, one-moment, float64 and float32 |
+
 ## UNCOVERED (never "passing")
 
 From `banked/coverage.txt` (gcov, coverage build including the two abort runs) and the reach report of the job log.
@@ -419,6 +434,15 @@ Repair after the audit (E1 to E5: `voteE_body.md`, codex `voteE_codex.out`, job 
 | E4 its grids: 4001 masses from 1.1e-8 to 2e-2 kg/m3; 401 rain diameters between the mass limits and 1.1 mm, cloud water at 1e-6, 0.25, 0.5, 0.9, 1 of its band; `T_melt` + 0 to 0.06 K (13), `T_melt` - 40 K within 0.06 K (25), 195 to 330 K (271), `T_melt` - 0.1 K to - 1e-9 K (41); crystal cap within 0.15 K, droplet floor and mean-mass limits within 3 % (61 each) | A | A | A | A |
 | E5 docstring: both ends at the default constants, worded as what the scan found (B), or the upper end only (A) | A, then B | A | B | B |
 
+Repair after the second audit (F1 to F4: `voteF_body.md`, codex `voteF_codex.out`, job 11939120, GLM `voteF_glm.answer.txt`):
+
+| item | Claude | GLM | codex | result |
+|---|---|---|---|---|
+| F1 the test of the dry cell at mu = -1 runs the hard limit and the default, same cell, Z exactly 0; not the hard limit only | A | A | A | A |
+| F2 its mutant is a script in the log directory with a row in the mutant tables, like the others; not a mutant test in the repository | A | A | A | A |
+| F3 ICON's 0 in that cell is stated as read from the IF; no ninth coefficient set in the bank | A | A | A | A |
+| F4 GLM's two wording remarks of round 7 are settled in the repair (docstring, HANDOFF) | A | A | A | A |
+
 C15 and C16 came out of codex's look at the code below (prompt `reviewC2.md`, answer `reviewC2_codex.out`, job 11935554; GLM: `reviewC_glm.md`, answer
 `reviewC_glm.answer.txt`). C17: `voteC17.md`, codex job 11937085, GLM `voteC17_glm.answer.txt`; the test asked for by GLM exists in
 part: `test_derivatives_are_finite_in_empty_cells` has a cell with ice at 370 K. GLM's variant of C16 would put a wrong mu-D factor (denominator 1) into the blend for every namelist, also ICON's own.
@@ -435,7 +459,7 @@ codex, first look at 26c1502cb4 (job 11933758, answer `reviewB_codex.out`): FIX.
 
 | finding | what was done |
 |---|---|
-| BUG: with the legal namelist values rain_cmu0 = rain_cmu1 = 0, rain_cmu4 = -1 the mu-D factor is infinite; the port multiplied it by zero in rain-free cells: NaN, ICON gives 0 | the rain term is masked as a whole. New test; job 11933782 (`nonvac.py`): it passes now and `FAILS: ... nan location mismatch` on 26c1502cb4 |
+| BUG: with the legal namelist values rain_cmu0 = rain_cmu1 = 0, rain_cmu4 = -1 the mu-D factor is infinite; the port multiplied it by zero in rain-free cells: NaN, ICON gives 0 | the rain term is masked as a whole. New test; job 11933782 (`nonvac.py`): it passes on efe2e1b5fc and `FAILS: ... nan location mismatch` on 26c1502cb4, both hard forms. From stage C (d5a0acdda6) to 3bea11561d the test called the smooth default only and no longer checked this mask; it runs both forms since a3b3c9e036 (second audit, below) |
 | RISK: the bitwise run replaces exp, log and tanh, so a fault in the production functions would pass | `--native` mode and its test |
 | RISK: the comparison passes every scalar, so a wrong default argument would pass | test against the scalars the compiled library reported, with each scalar perturbed as a control |
 | RISK: empty masks would compare equal | exactly 20646 compared cells are required |
@@ -583,6 +607,24 @@ numbers in agreement with the logs.
 | GLM NIT: vote C7 gives 25, 50 and 90 % for every band, the limits use other positions | said so; those positions are in vote D5 |
 | GLM NIT: the pull request text was ticked before the verdict | ticked only after it |
 
+Round 7, head 3bea11561d (these text changes), codex (job 11938935) and GLM (`review_E2_glm.out`): SHIP from both. codex NIT: `verdicts.txt` still named the old head (settled there). GLM's two NITs were settled in the
+second repair (vote F4): at `T_melt` - 0.1 K itself the ice factor equals ICON's, it is larger only inside the band; the job list in HANDOFF belongs to 933c6fb7e8.
+
+### Second audit and its repair
+
+The audit of 3bea11561d (jobs 11938994 to 11938999, 11939010, 11939070) found the port right and failed one test and two records.
+
+| finding | what was done |
+|---|---|
+| BLOCKING: the mask of the whole rain term in the hard form (rule P3, first finding of the port review) is guarded by no test. With the mask reverted the hard form gives `Z = [[nan, nan]]` in the dry cell at mu = -1, yet `109 passed` and `ALL BITWISE` (job 11939070). The test of that cell has called the smooth default since stage C, where the guard of the denominator (vote C11) protects the cell as well | right. The test runs both forms (vote F1); with the mask reverted the hard case fails (job 11939125) |
+| the port review presents this test as the proof of the fix, which was true only for the code of that date; rule P3 and the list of what the comparison cannot discriminate do not name the mask | right; three places corrected |
+| the open wording remarks of round 7 | settled (vote F4) |
+
+Looking for the same defect elsewhere: the other tests of `test_icon_radar_reflectivity_oracle.py` that call a kernel without `config` (rain and graupel against closed formulas, the two ValueErrors) check the default; the hard form of
+the same arithmetic is in the bitwise comparison. The guards of the mu-D denominator and of the three logarithms were removed one at a time as well: each removal fails a test (last mutant table).
+
+The rounds on this repair are not written here, because that would change the reviewed head: they are in `verdicts.txt` and in the pull request.
+
 ## Harness review
 
 Reviewers: codex (jobs 11932361 on dea719123f and 11933211 on 9a5be81dde, answers `reviewA_codex.out`, `reviewA2_codex.out`) and GLM (on
@@ -626,7 +668,7 @@ GLM: SHIP on 9a5be81dde, no bug; the later harness edits were not sent to it aga
 
 Branch `feat/icon2-nwp_radar_reflectivity`; job tree `/burg-archive/glab/users/pg2328/_icon2_nwp_radar_reflectivity_job`; logs, prompts and answers in
 `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/nwp_radar_reflectivity/` (`submit.sh`: oracle job at the pushed head; `subC.sh pin` pins the job tree at
-the pushed head, `subC.sh NAME "command"` runs a command there; job ids in `jobs.txt`, `jobsB.txt`, `jobsC.txt`, `jobsD.txt`).
+the pushed head, `subC.sh NAME "command"` runs a command there; job ids in `jobs.txt`, `jobsB.txt`, `jobsC.txt`, `jobsD.txt`, `jobsR.txt`, `jobsR2.txt`).
 
 Done, stage A: the bank comes from job 11933320, verified by job 11933344 on d45e11036f: `compare fix_oracle vs fixtures: 81/81 output arrays bitwise equal
 -> BITWISE`, `banked manifest: fixture, harness, ICON file and oracle library hashes agree with this run`, `ORACLE_JOB_DONE`.
@@ -646,8 +688,8 @@ Done, stage C, on d2598033ec (the later commits of stage C touch only this file;
 
 Done, stage D: verification sets before the review and after its fixes, findings and answers: section "Review of the whole branch".
 
-Done, repair after the audit, on 933c6fb7e8 (the port's code is that of ca32720e6a; since then only its docstring and one comment changed). The later commits of the repair change
-the docstring, one printed label of `--sweep` and records; the same jobs on the final head are listed in `verdicts.txt`:
+Done, repair after the first audit (the port's code is that of ca32720e6a; since then only its docstring and one comment changed). The jobs of this list ran on 933c6fb7e8; the later commits of that repair, up to
+3bea11561d, change the docstring, one printed label of `--sweep` and records, and `verdicts.txt` lists the same jobs on 3bea11561d separately:
 - job 11938386, `test_icon_radar_reflectivity_smooth.py`: `98 passed`; job 11938387, `test_icon_radar_reflectivity_oracle.py`: `11 passed`;
 - job 11938393, both files with numpy's AVX-512 loops off (GitHub's processors have none): `109 passed`, indicator 0.350248;
 - job 11938388: `57 files, 81/81 arrays bitwise, 20646 reflectivity cells -> ALL BITWISE`; `mutants: 30/30 caught; not caught: none`; `WITHIN 1e-12`;
@@ -655,6 +697,9 @@ the docstring, one printed label of `--sweep` and records; the same jobs on the 
 - job 11938390, `--sweep`: `rain, cloud water at 1e-06 of its band: default / ICON from 0.43959 (-3.570 dB) at diameter_mm 4.985717 to 2.96969 (+4.727 dB) at diameter_mm 1.1`;
   `snow, one-moment scheme 2, at and above T_melt: default / ICON from 0.99700`;
 - job 11938391, the rule checks: `1 failed, 15528 passed, 4 skipped`, the same `test_no_canonical_formula_reimpl[exner_potential_temperature]`; lint is clean (job 11938433).
+
+Done, repair after the second audit, on a3b3c9e036: the test of the dry cell at mu = -1 runs both forms, docstring and records corrected; votes F1 to F4; mutants in jobs 11939125 to 11939128. The port's code is still that of
+ca32720e6a. The verification set on the final head is listed in `verdicts.txt`, job ids in `jobsR2.txt`.
 
 Next: the coordinator's merge. `origin/main` has a rule check this branch does not contain (`tests/test_no_bare_latent_heat.py`); the coordinator's `premerge.sh` runs it.
 
