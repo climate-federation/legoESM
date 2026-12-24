@@ -87,6 +87,8 @@ def budget(state, tendency, mesh, coord, dt, column_output=None):
                                     ('v', v, vn, tendency.tauy_sfc)):
         tau = jnp.zeros_like(sh) if stress is None else stress.data
         result[f'momentum_{label}_Pa'] = integrate((new-old)/dt)+area_mean(tau,mesh)
+        result[f'momentum_{label}_roundoff_Pa'] = 64*np.finfo(np.float64).eps*jnp.maximum(
+            1.,integrate((jnp.abs(new)+jnp.abs(old))/dt)+area_mean(jnp.abs(tau),mesh))
     if column_output is not None:
         du, dv = column_output.du_dt, column_output.dv_dt
         cell_work = -constants.c_pd*ke_dissipation_heating(u,v,du,dv,dt)
@@ -262,9 +264,30 @@ def test_checkpoint_probe(scheme):
         row=budget(state,out,mesh,coord,dt,column)
         assert all(np.isfinite(v) for v in row.values()), row
         output=EVIDENCE/f'{os.environ.get("EDGEKE_PHASE","before")}_{scheme}_{day:04d}.npz'
-        np.savez(output,du_dt=np.asarray(out.du_dt.data),dT_dt=np.asarray(out.dT_dt.data),
+        arrays=dict(du_dt=np.asarray(out.du_dt.data),dT_dt=np.asarray(out.dT_dt.data),
             taux=np.asarray(out.taux_sfc.data) if out.taux_sfc is not None else np.zeros(mesh.nCells),
             tauy=np.asarray(out.tauy_sfc.data) if out.tauy_sfc is not None else np.zeros(mesh.nCells))
+        np.savez(output,**arrays)
+        if os.environ.get('EDGEKE_PHASE','before')=='after':
+            previous=json.loads((EVIDENCE/f'before_{scheme}.json').read_text())
+            assert previous['dt']==dt and previous['scheme_config']==repr(tc)
+            assert previous['source_config']==raw_config
+            before=next(value for value in previous['rows'] if value['day']==day)
+            assert before['checkpoint_sha256']==hashlib.sha256(checkpoint.read_bytes()).hexdigest()
+            with np.load(before['tendency_file'],allow_pickle=False) as old:
+                # Post-hoc descriptive sizes requested with the before/after
+                # tendencies; these are not additional acceptance thresholds.
+                for key,unit in (('du_dt','mps2'),('dT_dt','Kps'),('taux','Pa'),('tauy','Pa')):
+                    new=arrays[key]
+                    assert old[key].shape==new.shape
+                    row[f'{key}_before_maxabs_{unit}']=float(np.max(np.abs(old[key])))
+                    row[f'{key}_after_maxabs_{unit}']=float(np.max(np.abs(new)))
+                    row[f'{key}_delta_maxabs_{unit}']=float(np.max(np.abs(new-old[key])))
+            row['heat_delta_Wm2']=row['heat_Wm2']-before['heat_Wm2']
+            if column is not None:
+                assert abs(row['bridge_residual_Wm2'])<=row['bridge_roundoff_Wm2'],row
+            for label in ('u','v'):
+                assert abs(row[f'momentum_{label}_Pa'])<=row[f'momentum_{label}_roundoff_Pa'],row
         rows.append(dict(day=day,checkpoint=str(checkpoint),
             checkpoint_sha256=hashlib.sha256(checkpoint.read_bytes()).hexdigest(),
             tendency_file=str(output),**row))
