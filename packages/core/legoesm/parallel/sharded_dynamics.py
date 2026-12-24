@@ -94,7 +94,7 @@ from legoesm.core.field import Field
 from legoesm.core.precision import cast_pytree, finalize_to_storage, resolve_dtype
 from legoesm.core.state import MPASHydrostaticState, with_dyn_tendencies
 from legoesm.grids.vertical import create_sigma_coordinate
-from legoesm.grids.voronoi import VoronoiMesh
+from legoesm.grids.voronoi import SSO_PAD_FILL, VoronoiMesh
 from legoesm.parallel.mesh import N_FACES, DeviceConfig, multiprocess_safe_device_put
 from legoesm.parallel.shard_map_compat import shard_map
 from legoesm.timestepping.dispatch import dispatch_integrator
@@ -1055,7 +1055,6 @@ def _pad_local_mesh_to(mesh, target_nCells, target_nEdges, target_nVertices):
     pointing to index 0.  Ghost edges have ``dvEdge=0`` (zero flux),
     ``dcEdge=1``, and ``cellsOnEdge=[0,0]``.
     """
-    from legoesm.grids.voronoi import SSO_PAD_FILL
 
     pad_c = target_nCells - mesh.nCells
     pad_e = target_nEdges - mesh.nEdges

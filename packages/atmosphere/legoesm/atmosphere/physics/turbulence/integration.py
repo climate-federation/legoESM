@@ -35,6 +35,7 @@ from legoesm.atmosphere.physics.convection.integration import (
 from legoesm.atmosphere.physics.convection.zhang_mcfarlane import (
     cam6_detrain_condensate,
 )
+from legoesm.atmosphere.physics.gravity_wave_drag.ifs_sso import sugwd_levels
 from legoesm.atmosphere.physics.gradient import (
     apply_kernel_backward,
     apply_stop_site,
@@ -602,8 +603,6 @@ def ifs_sso_reference_levels(sigma_coord, sso_config):
     """SUGWD levels (NKTOPG, NGWDTOP, NGWDLIM) of the run's vertical coordinate,
     with STPRE = A + B * p_atm_std at the half-level midpoints (vote 2026-12-05
     V4a).  The coordinate must be concrete (a static model attribute)."""
-    from legoesm.atmosphere.physics.gravity_wave_drag.ifs_sso import sugwd_levels
-    from legoesm.grids.vertical import HybridSigmaPressureCoordinate
     if isinstance(sigma_coord, HybridSigmaPressureCoordinate):
         vah = np.asarray(sigma_coord.A_half, np.float64) * float(sigma_coord.p_ref)
         vbh = np.asarray(sigma_coord.B_half, np.float64)
