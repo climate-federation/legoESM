@@ -20,9 +20,11 @@ Heights are positive upward.  Level index 0 is the model top and level indices a
 (ICON: 1-based).  ICON's caller smooths the result horizontally afterwards
 (``mo_pp_tasks.f90:1210``); that grid operator is not part of these kernels.
 
-KNOWN DIFFERENCES from ICON at the default widths (RULE 5; ``config._replace(**ICON_PMSL_HARD_LIMIT)``
-is ICON bit for bit with glibc's ``exp`` and ``log``, within 6e-11 Pa with XLA's own).  Outside the bands the default is ICON too, but for the last item.  Largest gaps on the
-banked columns (tests/atmosphere/icon_pmsl_smooth_gaps.json; surface pressure near 950 hPa):
+KNOWN DIFFERENCES from ICON at the default widths (RULE 5).  ``config._replace(**ICON_PMSL_HARD_LIMIT)`` is
+ICON: bit for bit with glibc's ``exp`` and ``log`` and the XLA flags of the comparison, within 8e-10 Pa on the
+banked columns with XLA's own functions and default flags (CPU, double precision).  Outside the bands the
+default is ICON too, but for the last item.  Largest gaps on the banked columns
+(tests/atmosphere/icon_pmsl_smooth_gaps.json; surface pressure near 950 hPa):
 
 * ``temperature_width_K`` = 0.1: each temperature limit (255, 290.5, 255.65, 290.65, 298.15 K) is a C1
   ramp over the 0.1 K beyond it.  GME 0.51 Pa under 800 m of terrain and 4.3 Pa under 4627 m; IFS
@@ -294,8 +296,10 @@ def icon_pmsl_ifs(pres_sfc, temp, z_sfc, kextrap, wfac_extrap, zextrap, method: 
     t_msl = t_sfc - _DTDZ_STD * z_sfc
     # method 3 takes the unlimited temperature where no cap acts (:294-296)
     uncapped = t_raw - _DTDZ_STD * z_sfc if method == ICON_PMSL_IFS else t_msl
-    # t_msl > t_sfc is terrain above sea level (static): t_msl = t_sfc + 6.5e-3 z_sfc (vote C5)
-    t_msl = if_(sw.tgt(t_sfc >= _T_HIGH, t_sfc - _T_HIGH), jnp.where(t_msl > t_sfc, t_sfc, uncapped),
+    # t_msl = t_sfc + 6.5e-3 z_sfc: ICON's comparison is the sign of the terrain height (static), which
+    # rounding hides below 4e-12 m (votes C5, D6)
+    above = t_msl > t_sfc if config.temperature_width_K == 0.0 else jnp.asarray(z_sfc) > 0.0
+    t_msl = if_(sw.tgt(t_sfc >= _T_HIGH, t_sfc - _T_HIGH), jnp.where(above, t_sfc, uncapped),
                 if_(sw.tgt(t_msl > _T_HIGH, t_msl - _T_HIGH), _T_HIGH, uncapped))
     dtdz = (t_sfc - t_msl) / jnp.copysign(fmax_gf10(jnp.abs(z_sfc), _IFS_Z_MIN), z_sfc)
     if config.comparison_rel_width > 0.0:          # the mean-temperature formula, which integrates over z_sfc (vote D1)

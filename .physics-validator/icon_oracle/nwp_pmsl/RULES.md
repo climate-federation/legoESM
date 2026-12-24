@@ -254,8 +254,8 @@ there is round-off in a window as narrow (at most 0.2 Pa/K at 1e-3 m, 0.05 Pa/K,
 
 State-independent, ported exactly (vote C5): GME `ABS(zrg*geop_sfc) > 1e-4`; IFS `SIGN(MAX(1e-4,|z|), z)` and
 `tmsl_mod > tsfc_mod`, which is "terrain above sea level" because `tmsl_mod = tsfc_mod + 6.5e-3 z` (the literal
-comparison is kept: for |z| below about 4e-12 m rounding makes the two equal, and there the choice changes method 3
-by 1e-8 of the pressure at most, at the hard limit); SAI `|zdiff|` against `zpbl1` and `3 zpbl1`, `zdiff > extrapol_dist`; the method
+comparison is kept at the hard limit: for |z| below about 4e-12 m rounding makes the two equal, and there the choice changes
+method 3 by 1e-8 of the pressure at most; the default asks for `z > 0` itself, vote D6); SAI `|zdiff|` against `zpbl1` and `3 zpbl1`, `zdiff > extrapol_dist`; the method
 number. SAI `MAX(248.15, T)` (:447) stays a hard MAX: it stands inside the arm `T > 290.65`, where its operand is
 above 290.65 K, so it cannot act where its arm has any weight.
 
@@ -282,11 +282,11 @@ derivative that differs from the one with that switch hard in every band column;
 (1e-12, vote C10) on every banked column; the two overshoots. For the heights: `check_grads` (forward and reverse, step
 1e-4 m) of the four pressures through the level functions on all `icon_*` columns but the named ones on a kink; a non-zero
 derivative through the weight in each of them (exactly 0 with the weight frozen) but those named in the test for methods 3, 4 and 5:
-terrain 0 and 1e-5 m, where the pressure depends on the temperature by less than 1e-6 Pa/K, and `special_05` of `icon_default`, which has the same temperature at both
+terrain 0 and 1e-5 m, where that derivative is below 1e-6 Pa/m, and `special_05` of `icon_default`, which has the same temperature at both
 levels of the pair; finite derivatives and jit equal to eager on
 all of them; the kink on the columns `ties below / tie / above` of `levels_columns` for each of the five searches; the slope
 of the start height. For the last row of the table, at terrain 0 and +-5e-5 m and 60,007 temperatures up to 0.3 K beyond 255 and
-290.5 K: the pressure is the one of the mean-temperature formula (1e-11 relative; ICON's first formula is 6.7e-9 away), its slope in
+290.5 K: the pressure is the one of the mean-temperature formula (1e-11 relative; ICON's first formula is 5.9e-9 to 6.7e-9 away at 5e-5 m), its slope in
 temperature is below 1e-4 Pa/K, its slope in the terrain height is hydrostatic. A window can fall between two temperatures, a change of
 formula cannot (vote D5).
 
@@ -395,6 +395,8 @@ Stage D (`testD_`, `testDo_`, `compareD_`, `rulesD_`, `oracleD_`, `extraD_`, `pr
 | 11936201 | 15b6178754 | size of the SAI jump at 500 m (`probeD_sai500.py`) | `largest step (-1354.7...` at 215 K; `codex example 300/297/303: 100481.8... 100717.8...` |
 | 11936237 | 35c34fed27 (mutant tree, no change planted) | oracle with the four `smooth_bands` columns of vote D4 | all control and replay compares `BITWISE`; `regenerated fixtures differ from the banked ones (not a gate): 7 arrays, smooth_bands` (heights and five pressures); `RESULT uncovered: 36 entries in 6 routines`; `ORACLE_JOB_DONE` |
 | 11936261 | the same with that file banked | comparison and gap table | `60 arrays, 60 BITWISE, 0 differ`; of 181 gaps (all widths) the four of these columns changed |
+| 11937091, 11937092, 11937093, 11937094, 11937095, 11937096 | fb75f290a1 | both test files; comparison and gap table; rule checks; oracle with the new file banked; other repository checks | `58 passed`; `21 passed`; `122 arrays, 122 BITWISE, 0 differ`, `60 arrays, 60 BITWISE, 0 differ`, `GAPS_SAME_BYTES`; `1 failed, 15526 passed, 4 skipped`, the same failure as in job 11932058; `regenerated fixtures equal the banked ones: BITWISE`, `ORACLE_JOB_DONE`; `3 failed, 3714 passed, 3207 skipped`, the three of job 11932419 |
+| 11937143 | fb75f290a1 | the comparison with XLA's own `exp` and `log`, once with XLA's default flags and once with the strict ones | `6 cases, 60 arrays, 12 BITWISE, 48 differ` both times; at most 7.9e-10 Pa with the default flags (`free_random/pmsl_sai jit`), 5.8e-11 Pa with the strict ones |
 
 The jobs of the reviewed head are named in the pull request.
 
@@ -560,8 +562,8 @@ the shared queue; the prompts called them D1-D10). The measurements they refer t
 | H9 | artificial temperature of the kink test, 280 K + 6 K sin(1.7 k) at level k (A) | A | A | A | A |
 | H10 | one helper `kernels_from_heights` in `port/compare_port.py` for the bitwise comparison and the gradient test (A) | A | A | A | A |
 
-Stage D (2026-12-24; `voteD1_*`, `voteD4_*`; codex jobs 11935881, 11936200; GLM through the shared queue, answers
-`voteD1_glm.answer`, `voteD4_glm.answer`).
+Stage D (2026-12-24; `voteD1_*`, `voteD4_*`, `voteD6_*`; codex jobs 11935881, 11936200, 11937144; GLM through the shared queue, answers
+`voteD1_glm.answer`, `voteD4_glm.answer`, `voteD6_glm.answer`).
 
 | id | question | Claude | GLM | codex | result |
 |---|---|---|---|---|---|
@@ -570,6 +572,7 @@ Stage D (2026-12-24; `voteD1_*`, `voteD4_*`; codex jobs 11935881, 11936200; GLM 
 | D3 | tests: value and both derivatives at terrain 0 and 5e-5 m inside the windows; the columns with terrain 0 and 1e-5 m go back into the gradient test with respect to heights (A) | A | A | A | A |
 | D4 | `smooth_bands`, four columns for step 1 of SAI: lowest level at 1600 m instead of 100 m, computed again by ICON (A) / leave them (B) | A | A | A | A |
 | D5 | sea-level test: also the value at every sample, 1e-11 relative, and samples at 0.1 and 0.2 K beyond a limit (A) / the samples only (B) | A | A | A | A |
+| D6 | cap of the sea-level temperature, "terrain above sea level": at the default the height itself, `z_sfc > 0`, at the hard limit ICON's `tmsl_mod > tsfc_mod` (A) / the literal comparison at every width (B) | A | A | A | A |
 
 Notes on the votes.
 - H2: codex first preferred 1e-3 m because the prompt said that this step agrees to 2.5e-7 in every column. That was wrong for
@@ -770,6 +773,14 @@ Round 1, commit 15b6178754. codex (job 11936182, `reviewD1_codex.out`): **FIX**,
 3. The band columns for step 1 of SAI also had step 3 in its band -> vote D4.
 4. "No effect of the temperature" at 1e-5 m of terrain: it is small, not zero -> said with its size.
 5. "Bit for bit" at zero widths needs glibc's `exp` and `log` -> said in the docstring.
+
+Round 2, commit fb75f290a1. codex (job 11937105, `reviewD2_codex.out`): **FIX**, no BUG; the three RISKs of round 1 resolved.
+1. RISK: "terrain above sea level" was asked as `T_msl > T_sfc` at the default widths too. For a terrain height of about 4e-12 m the answer
+   depends on the last bit of the temperature -> vote D6, with a test at that height.
+2. Two units in one sentence (Pa/K for a derivative in Pa/m); the distance of ICON's first formula at 5e-5 m is 5.9e-9 to 6.7e-9, not one
+   number -> corrected.
+3. The size of the difference with XLA's own functions was quoted without its conditions -> measured again on the six cases with both sets
+   of flags (job 11937143): it is 7.9e-10 Pa with XLA's default flags, larger than the number quoted before.
 
 ## OPEN FOR COORDINATOR
 
