@@ -119,11 +119,7 @@ def create_grid(grid_type: str, resolution: int | None = None, **kwargs: Any):
             )
         # Function-scope imports: the core grids package must not import the
         # ocean package or fesom_jax at module scope.
-        from legoesm.ocean.dynamics.ocean_model_fesom import (
-            FesomOceanGrid,
-            require_fesom_jax,
-            build_flat_bottom_mesh,
-        )
+        from legoesm.grids.fesom import FesomOceanGrid, require_fesom_jax, build_flat_bottom_mesh
 
         # Raise a clear ImportError naming the package + install command
         # rather than a raw ModuleNotFoundError from the line below.

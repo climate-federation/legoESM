@@ -25,7 +25,7 @@ from legoesm.atmosphere.physics.turbulence.icon_vdiff import (
 from legoesm.core.environment import phase_timers_enabled
 from legoesm import constants
 from legoesm.thermo import saturation_mixing_ratio
-from legoesm.forcing.time_utils import daily_forcing_bucket, day_to_calendar
+from legoesm.core.time_utils import daily_forcing_bucket, day_to_calendar
 
 from legoesm.core.bulk_flux import GFS_UNSTABLE_JOIN_WIDTH, MOST_ZETA_CAP_WIDTH
 from legoesm.core.conservation import (
@@ -1042,7 +1042,7 @@ def _mpas_zenith_ocean_albedo(lat, day, orbit=None):
     Polar night gives ``f_day -> 0``; the floor keeps ``mu`` finite there and
     the albedo is irrelevant because there is no sunlight to reflect.
     """
-    from legoesm.atmosphere.physics.radiation.solar import (
+    from legoesm.core.solar import (
         daily_mean_insolation, daylight_fraction, earth_sun_distance_factor,
     )
     from legoesm.surface_albedo import OceanAlbedoConfig, ocean_albedo
@@ -2262,7 +2262,7 @@ def build_multilayer_land_tile(config, lat_rad, lon_rad, surfdata_grid):
         # for MODEST column counts, not full-AMIP resolution (the masked-vmap
         # rewrite, S3, removes the unroll).  MPI/SPMD is refused at the scatter
         # (the 1-based mlcanopy array does not match the per-column remap).
-        from legoesm.atmosphere.physics.radiation.solar import (
+        from legoesm.core.solar import (
             CIRCULAR_ORBIT_OBLIQUITY_DEG,
         )
         from legoesm.driver.orbit import experiment_orbit
@@ -4926,7 +4926,7 @@ class ModelDriver:
 
     def _init_state(self) -> None:
         """Initialize atmospheric state and moisture."""
-        from legoesm.diagnostics.column_integrals import column_water_vapor
+        from legoesm.core.column_integrals import column_water_vapor
 
         cfg = self.config
         # Backstop: SW is not a runnable ModelDriver equation set (the public
@@ -6498,7 +6498,7 @@ class ModelDriver:
         365.25-day year (the IFS's leap-day wobble, kept for parity).  Returns
         the two forcing arrays (C8a)."""
         from legoesm.atmosphere.physics.radiation.ecrad_ifs import ifs_aerosol
-        from legoesm.forcing.time_utils import day_to_date
+        from legoesm.core.time_utils import day_to_date
         cfg = self.config
         if getattr(self, "_ecrad_cams", None) is None:
             self._ecrad_cams = ifs_aerosol.load_cams_2d(cfg.ecrad_ifs_aerosol_file)
@@ -15390,7 +15390,7 @@ class ModelDriver:
                 CARIOLLE_TRACER, cariolle_daily_coefficients,
                 icon_cariolle_coefficients, load_cariolle_coefficients)
             # (a later function-local import makes the name local here too)
-            from legoesm.forcing.time_utils import daily_forcing_bucket
+            from legoesm.core.time_utils import daily_forcing_bucket
             _trc0 = self.state.tracers[CARIOLLE_TRACER]
             _car_lat = np.rad2deg(np.asarray(self._owned_p_s_and_lat()[1])).reshape(-1)
             if _car_lat.size != _trc0.data.shape[0]:
@@ -16663,7 +16663,7 @@ class ModelDriver:
             self._land_n_held_total = 0
             self._land_n_held_steps = 0
 
-            from legoesm.atmosphere.physics.radiation.solar import (
+            from legoesm.core.solar import (
                 cos_zenith_angle as _cza,
             )
             _lml_lon = jnp.asarray(self.grid.lonCell).reshape(-1)
@@ -16911,7 +16911,7 @@ class ModelDriver:
         # (a zero-step link rebuilds nothing).
         # (Imported here: the later function-local import makes the name local
         # to this whole function.)
-        from legoesm.forcing.time_utils import daily_forcing_bucket
+        from legoesm.core.time_utils import daily_forcing_bucket
 
         def _mid_forcing_day(abs_step):
             """Daily external forcing is on and ``abs_step`` opens no new
@@ -17556,7 +17556,7 @@ class ModelDriver:
         # sub-step count (device array; reported and reset per window, and
         # flushed after the loop so a partial window is not lost).
         _sed_req_window = None
-        from legoesm.forcing.time_utils import daily_forcing_bucket
+        from legoesm.core.time_utils import daily_forcing_bucket
         _qv_smooth_jit = make_mpas_qv_smooth_fn(
             self.grid, _qv_smooth_nu, DT, self.sigma, nu4=_qv_smooth_nu4,
             halo_refresh=_qv_halo_refresh,
@@ -17989,7 +17989,7 @@ class ModelDriver:
                     # McICA seed time (radiation_scheme.F90:390-405, vote
                     # S3a): NINDAT = the run start date (model day 0 on the
                     # insolation calendar), NSTEP*TSTEP = elapsed model time
-                    from legoesm.forcing.time_utils import day_to_date
+                    from legoesm.core.time_utils import day_to_date
                     _forcing["model_seconds"] = jnp.asarray(
                         float(_force_day) * 86400.0)  # coeff-ok: s per day
                     _forcing["model_start_day_of_month"] = jnp.asarray(
@@ -18874,7 +18874,7 @@ class ModelDriver:
                 _cwv_field = None
                 if (self.state.tracers is not None
                         and "q_v" in self.state.tracers):
-                    from legoesm.diagnostics.column_integrals import (
+                    from legoesm.core.column_integrals import (
                         column_water_vapor,
                     )
                     _cwv_field = column_water_vapor(
@@ -19617,7 +19617,7 @@ class ModelDriver:
         )
         from legoesm.atmosphere.physics.radiation.gray import gray_radiation
         from legoesm.atmosphere.physics.radiation.config import GrayRadiationConfig
-        from legoesm.atmosphere.physics.radiation.solar import (
+        from legoesm.core.solar import (
             daily_mean_insolation,
         )
         # Realistic orbit (Berger 1978) for this legacy spectral dry-gray path;

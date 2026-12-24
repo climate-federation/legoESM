@@ -466,7 +466,7 @@ def test_recipe_self_pins_constants_via_config():
     A_h via R_earth) to Veros values purely through config — no monkey-patch,
     no module-level constant mutation. This is what let the old
     override_constants context manager be deleted entirely."""
-    from legoesm.ocean.constants_config import VEROS_CONSTANTS_CONFIG
+    from legoesm.core.ocean_constants import VEROS_CONSTANTS_CONFIG
 
     recipe = build_acc_recipe()
     assert recipe.model_config.g == VEROS_CONSTANTS_CONFIG.g == 9.81

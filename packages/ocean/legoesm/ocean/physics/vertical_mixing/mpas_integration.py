@@ -30,7 +30,7 @@ from legoesm.ocean.eos import (
     rho_0 as _RHO_0,
     c_sw as _C_SW,
 )
-from legoesm.ocean.constants_config import ConstantsConfig
+from legoesm.core.ocean_constants import ConstantsConfig
 from legoesm.ocean.init_mpas import reconstruct_cell_velocity
 from legoesm.ocean.physics.mixing import (
     vertical_diffusion_variable_K,

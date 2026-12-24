@@ -2,7 +2,7 @@
 already-centralized drift primitives.
 
 Every gate delegates to
-:mod:`legoesm.diagnostics.conservation_drift`
+:mod:`legoesm.core.conservation_drift`
 (``compute_relative_drift`` / ``apply_drift_tolerance`` / ``apply_value_threshold``),
 so there is exactly **one** floor/NaN/tolerance convention across the whole
 codebase (the iter-78/80/83/87/152 history lives in that module).  This module
@@ -22,7 +22,7 @@ from __future__ import annotations
 
 from typing import Sequence
 
-from legoesm.diagnostics.conservation_drift import (
+from legoesm.core.conservation_drift import (
     apply_drift_tolerance,
     apply_value_threshold,
     compute_relative_drift,

@@ -39,7 +39,7 @@ def _compute_drift(values: list[float]) -> float:
     pathology pattern that was already fixed in
     ``scripts/matrix/run_ocean_test_matrix.py:_compute_drift`` (iter-90)
     and factored into
-    ``legoesm.diagnostics.conservation_drift`` (iter-88).  This
+    ``legoesm.core.conservation_drift`` (iter-88).  This
     second copy in the ``ocean_test_matrix`` package was missed in
     iter-88 and iter-90; iter-91's audit (re-greping for ``1e-30``
     in scripts/) caught it.
@@ -48,7 +48,7 @@ def _compute_drift(values: list[float]) -> float:
     (T_drift, PE_drift, S_integral_drift).  All inherit the 1.0
     floor convention via this delegation.
     """
-    from legoesm.diagnostics.conservation_drift import compute_relative_drift
+    from legoesm.core.conservation_drift import compute_relative_drift
     return compute_relative_drift(values)
 
 
@@ -57,10 +57,10 @@ def _apply_drift_tolerance(
     *, label: str, n_samples: int | None = None,
 ) -> tuple[bool, str]:
     """Thin wrapper that delegates to the centralized
-    ``legoesm.diagnostics.conservation_drift.apply_drift_tolerance``
+    ``legoesm.core.conservation_drift.apply_drift_tolerance``
     helper (iter-127 codex iter-126-followup LOW-5).
     """
-    from legoesm.diagnostics.conservation_drift import (
+    from legoesm.core.conservation_drift import (
         apply_drift_tolerance,
     )
     return apply_drift_tolerance(
@@ -75,7 +75,7 @@ def _apply_value_threshold(
     n_samples: int | None = None,
 ) -> tuple[bool, str]:
     """Thin wrapper for non-drift PASS thresholds.  Delegates
-    to ``legoesm.diagnostics.conservation_drift.apply_value_threshold``
+    to ``legoesm.core.conservation_drift.apply_value_threshold``
     (iter-128 codex iter-127-followup MEDIUM-2/3).
 
     iter-130 (codex iter-129-followup HIGH-2): added the
@@ -83,7 +83,7 @@ def _apply_value_threshold(
     ``n_samples=`` would raise ``TypeError``.  Mirror of the
     fix in monolithic ``run_ocean_test_matrix.py``.
     """
-    from legoesm.diagnostics.conservation_drift import (
+    from legoesm.core.conservation_drift import (
         apply_value_threshold,
     )
     return apply_value_threshold(
@@ -95,7 +95,7 @@ def _apply_value_threshold(
 # iter-154: import the centralized sentinel from
 # legoesm.diagnostics so the same singleton is used here and
 # in scripts/matrix/run_ocean_test_matrix.py.
-from legoesm.diagnostics import DAYS_REQUIRED as _DAYS_REQUIRED
+from legoesm.core.conservation_drift import DAYS_REQUIRED as _DAYS_REQUIRED
 
 # Absolute deadband for the Overflow / Lock-Exchange RPE-sign gate (iter-156).
 # 10x above the observed O(1e-6) quick-mode sign-noise, ~1000x below the 1e-2

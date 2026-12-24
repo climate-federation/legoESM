@@ -42,13 +42,8 @@ import jax.numpy as jnp  # noqa: E402  (fesom_jax import enables x64 first)
 from legoesm import constants  # noqa: E402
 from legoesm.ocean.freshwater import FreshwaterForcing  # noqa: E402
 from legoesm.ocean.state import OceanSurfaceForcing  # noqa: E402
-from legoesm.ocean.dynamics.ocean_model_fesom import (  # noqa: E402
-    FesomOceanConfig,
-    FesomOceanModel,
-    build_flat_bottom_mesh,
-    create_rest_state,
-    omip_to_surface_fluxes,
-)
+from legoesm.ocean.dynamics.ocean_model_fesom import FesomOceanConfig, FesomOceanModel, create_rest_state, omip_to_surface_fluxes
+from legoesm.grids.fesom import build_flat_bottom_mesh  # noqa: E402
 
 DT = 900.0        # test timestep [s] (the SSH operator is built for this dt)
 NLEV = 6

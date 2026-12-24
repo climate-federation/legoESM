@@ -41,7 +41,7 @@ _SOLSTICE_OFFSET_DAYS = 80.0
 # as in CESM2.1 cime5.6.47 share/util/shr_orb_mod.F90 shr_orb_decl
 # (``ve = 80.5_SHR_KIND_R8``, "Calday of vernal equinox, assumes Jan 1 = calday
 # 1"; March 21 at noon).  Calday 1.0 is Jan 1 00Z, the same origin as the
-# ``day_of_year`` this module receives (forcing.time_utils.day_to_calendar).
+# ``day_of_year`` this module receives (core.time_utils.day_to_calendar).
 _VERNAL_EQUINOX_CALDAY_SHR_ORB = 80.5
 _DAYS_PER_YEAR = 365.0
 # Newton iterations for Kepler's equation from E0 = pi (converges for every

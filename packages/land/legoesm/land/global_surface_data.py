@@ -229,7 +229,7 @@ def get_surfdata_preset(name: str) -> GlobalSurfaceDataConfig:
     if name == "clm5_surfdata":
         return GlobalSurfaceDataConfig(dataset="clm5_surfdata")
     if name == "legoesm_surfdata":
-        # Native harmonized file written by legoesm.land.surface_data.schema.
+        # Native harmonized file written by legoesm.grids.surfdata_schema.
         # Clean 1-D lat/lon coords; cell_area already in m^2 (area_scale=1.0).
         return GlobalSurfaceDataConfig(
             dataset="legoesm_surfdata",

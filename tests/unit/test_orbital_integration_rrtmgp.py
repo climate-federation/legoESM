@@ -39,7 +39,7 @@ from legoesm.atmosphere.physics.radiation.integration import (
     make_radiation_physics,
 )
 from legoesm.atmosphere.physics.radiation.output import RadiationOutput
-from legoesm.atmosphere.physics.radiation.solar import (
+from legoesm.core.solar import (
     earth_orbit,
     earth_sun_distance_factor,
 )
@@ -198,7 +198,7 @@ def test_spectral_pe_nondiurnal_forwards_eccf(monkeypatch, orbital, expect_facto
     radiation branch must bind eccf (it shares the ``eccf=eccf`` backend
     kwarg with the diurnal branch).  Before the fix this raised
     UnboundLocalError on every non-diurnal spectral run."""
-    from legoesm.atmosphere.physics.radiation.solar import (
+    from legoesm.core.solar import (
         earth_orbit, earth_sun_distance_factor,
     )
 

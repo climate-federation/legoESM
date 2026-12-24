@@ -460,14 +460,11 @@ modules = [
 unmatched_ignore_imports_alerting = "error"
 # frozen 2026-12-16 baseline; shrink only; burn-down issue #2957
 ignore_imports = [
-    "legoesm.ice.si3_orca2_state -> legoesm.ocean.eos",
     "legoesm.ice.si3_orca2_state -> legoesm.ocean.fidelity.nemo_recipe",
-    "legoesm.ice.si3_orca2_state -> legoesm.ocean.constants_config",
     "legoesm.ocean.bulk_flux_omip -> legoesm.ice.si3_finalize",
     "legoesm.ocean.bulk_flux_omip -> legoesm.ice.si3_orca2_state",
     "legoesm.ocean.bulk_flux_omip -> legoesm.ice.si3_o17",
     "legoesm.ocean.bulk_flux_omip -> legoesm.ice.dynamics",
-    "legoesm.forcing.jra55_do -> legoesm.atmosphere.physics.radiation.solar",
     "legoesm.land.surface_scheme.simple_seb -> legoesm.atmosphere.physics.turbulence.surface_layer",
 ]
 
@@ -515,36 +512,17 @@ ignore_imports = [
     # into gcm/les/crm/shared/neural) — the pre-reorg flat paths matched nothing
     # and, with unmatched_ignore_imports_alerting = "error", broke lint-imports.
     "legoesm.atmosphere.dynamics.neural.sfno_sw -> legoesm.ml.sfno",
-    "legoesm.atmosphere.dynamics.neural.sfno_sw -> legoesm.ml.normalization",
     "legoesm.atmosphere.dynamics.neural.sfno_sw -> legoesm.ml.channel_packing",
     "legoesm.atmosphere.dynamics.neural.sfno_pe -> legoesm.ml.sfno",
-    "legoesm.atmosphere.dynamics.neural.sfno_pe -> legoesm.ml.normalization",
     "legoesm.atmosphere.dynamics.neural.sfno_pe -> legoesm.ml.channel_packing",
-    "legoesm.atmosphere.dynamics.neural.sfno_pe -> legoesm.ml.conservation",
     "legoesm.atmosphere.dynamics.neural.ucast_pe -> legoesm.ml.ucast",
-    "legoesm.atmosphere.dynamics.neural.ucast_pe -> legoesm.ml.normalization",
     "legoesm.atmosphere.dynamics.neural.ucast_pe -> legoesm.ml.channel_packing",
-    "legoesm.atmosphere.dynamics.neural.ucast_pe -> legoesm.ml.conservation",
-    "legoesm.atmosphere.physics.ml_parameterization -> legoesm.ml.normalization",
     "legoesm.atmosphere.physics.ml_parameterization -> legoesm.ml.physics.io",
     "legoesm.atmosphere.physics.ml_parameterization -> legoesm.ml.physics.model",
     "legoesm.ocean.dynamics.sfno_ocean -> legoesm.ml.sfno",
-    "legoesm.ocean.dynamics.sfno_ocean -> legoesm.ml.normalization",
-    "legoesm.ocean.dynamics.sfno_ocean -> legoesm.ml.conservation",
-    # OPTIONAL FEATURE: ocean Stommel-gyre tracer experiment drift diagnostic.
-    # Declared by the legoesm-ocean[tools] extra (deferred/function-scope import).
-    "legoesm.ocean.experiments.stommel_gyre_tracer -> legoesm.diagnostics",
-    # OPTIONAL FEATURE: q-flux climatology reuses the AMIP monthly regrid +
-    # cyclic mid-month interpolation. legoesm-ocean[tools] extra; deferred to
-    # function scope so a bare legoesm-ocean can still import the module.
-    "legoesm.ocean.forcing.qflux -> legoesm.forcing.amip",
-    "legoesm.atmosphere._future.arm_obs_score -> legoesm.diagnostics.column_integrals",
     "legoesm.atmosphere.dynamics.gcm.primitive_eq_mpas -> legoesm.diagnostics.process_ledger",
     "legoesm.atmosphere.physics.combined -> legoesm.diagnostics.process_ledger",
     "legoesm.parallel.voronoi_mpi -> legoesm.diagnostics.process_ledger",
-    "legoesm.atmosphere.physics.radiation.ozone_cariolle -> legoesm.forcing.time_utils",
-    "legoesm.ocean.forcing.jra55_do -> legoesm.forcing.jra55_do",
-    "legoesm.ocean.forcing.jra55_do -> legoesm.forcing.time_utils",
 ]
 
 [[tool.importlinter.contracts]]
@@ -615,8 +593,6 @@ ignore_imports = [
     # config codec now lives canonically in driver.config.  io imports nothing
     # above it.
     "legoesm.parallel.voronoi_mpi -> legoesm.diagnostics.process_ledger",
-    "legoesm.grids.geography -> legoesm.land.surface_data.schema",
-    "legoesm.grids.factory -> legoesm.ocean.dynamics.ocean_model_fesom",
     "legoesm.parallel.voronoi_spmd_ocean -> legoesm.ocean.dynamics.advection_mpas",
     "legoesm.parallel.voronoi_spmd_ocean -> legoesm.ocean.dynamics.mpas_fill",
     "legoesm.parallel.voronoi_spmd_ocean -> legoesm.ocean.mpas_config",

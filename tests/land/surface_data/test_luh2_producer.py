@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 
 from legoesm.land.surface_params import CLM5_PFT_NAMES, N_PFT_CLM5
-from legoesm.land.surface_data.schema import write_surfdata
+from legoesm.grids.surfdata_schema import write_surfdata
 from legoesm.land.surface_data.sources.luh2 import LUH2_STATE_NAMES
 
 _IDX = {name: i for i, name in enumerate(CLM5_PFT_NAMES)}

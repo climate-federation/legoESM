@@ -15,7 +15,7 @@ from legoesm.driver.config import (  # noqa: E402
     DycoreConfig, ExperimentConfig, GridConfig,
 )
 from legoesm.driver.model_driver import ModelDriver  # noqa: E402
-from legoesm.forcing.time_utils import (  # noqa: E402
+from legoesm.core.time_utils import (  # noqa: E402
     NOLEAP_DAYS_PER_MONTH, NOLEAP_MONTH_STARTS,
 )
 from legoesm.thermo import latent_heat_vaporization  # noqa: E402

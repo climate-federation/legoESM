@@ -24,7 +24,8 @@ import jax.numpy as jnp  # noqa: E402
 
 import legoesm.ocean.bulk_flux_omip as bfo  # noqa: E402
 from legoesm.ocean.bulk_flux_omip import nemo_sbc_ice_if  # noqa: E402
-from legoesm.ocean.eos import nemo_eos_fzp, nemo_eos_fzp_eos80  # noqa: E402
+from legoesm.ocean.eos import nemo_eos_fzp_eos80
+from legoesm.core.seawater_freezing import nemo_eos_fzp  # noqa: E402
 
 HLS = 1
 
@@ -429,7 +430,8 @@ def test_nn_ice_1_production_call_site_runs_fld_read_and_sbc_ice_if():
 
 
 def test_teos10_select_cuts_inactive_negative_eos80_nan_gradient():
-    from legoesm.ocean.eos import nemo_eos_fzp, nemo_eos_fzp_eos80
+    from legoesm.ocean.eos import nemo_eos_fzp_eos80
+    from legoesm.core.seawater_freezing import nemo_eos_fzp
 
     salinity = jnp.asarray(-0.5, dtype=jnp.float64)
     assert bool(jnp.isnan(nemo_eos_fzp_eos80(salinity)))

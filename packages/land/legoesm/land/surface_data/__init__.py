@@ -22,7 +22,7 @@ Modules:
     aggregation.
   - :mod:`~legoesm.land.surface_data.sources` — one module per primary dataset
     (``hwsd2`` first).
-  - :mod:`~legoesm.land.surface_data.schema` — harmonized surfdata NetCDF schema
+  - :mod:`~legoesm.grids.surfdata_schema` — harmonized surfdata NetCDF schema
     + writer.
 """
 

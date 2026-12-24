@@ -923,7 +923,7 @@ def _evaluate_variant(
         )
         from legoesm.ml.channel_packing import PE3DChannelSpec
         from legoesm.ml.sfno import SFNOConfig
-        from legoesm.ml.normalization import load_normalization_stats
+        from legoesm.core.normalization import load_normalization_stats
         _channels = PE3DChannelSpec(nlev=spec_cfg.n_levels).n_channels
         eval_dt_sfno = float(cfg.get("dt_sfno", 21600.0))
         # sfno_full trains WITH per-channel Z-score normalization; reload the

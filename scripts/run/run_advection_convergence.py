@@ -364,7 +364,7 @@ def _run_level1_single(scheme, n_lat, n_lon, output_dir, dt_override=None,
     # False).  Same migration as iter-157 for cosine_bell.
     mass_init = float(np.sum(np.asarray(tracer_init[..., 0]) * area))
     mass_final = float(np.sum(np.asarray(tracer[..., 0]) * area))
-    from legoesm.diagnostics import compute_relative_drift
+    from legoesm.core.conservation_drift import compute_relative_drift
     mass_drift = compute_relative_drift([mass_init, mass_final])
 
     result = {

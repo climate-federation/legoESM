@@ -21,24 +21,9 @@ zarr = pytest.importorskip("zarr")
 
 from legoesm import constants
 from legoesm.core.coupling_fields import AtmToSurface
-from legoesm.forcing.jra55_do import (
-    JRA55_VARIABLES,
-    JRA55DoConfig,
-    JRA55Slice,
-    RECORDS_PER_DAY,
-    _floor_indices_and_alpha,
-    _gregorian_to_jdn,
-    _grid_edges_from_centers,
-    _jdn_to_gregorian,
-    _jra55_cos_zenith,
-    _parse_time_axis_to_gregorian,
-    _build_noleap_record_index,
-    build_jra55_cache,
-    jra55_to_atm_surface,
-    jra55_to_freshwater,
-    load_jra55_slice,
-)
-from legoesm.forcing.time_utils import date_to_day
+from legoesm.forcing.jra55_do import JRA55_VARIABLES, JRA55Slice, _floor_indices_and_alpha, _gregorian_to_jdn, _grid_edges_from_centers, _jdn_to_gregorian, _jra55_cos_zenith, _parse_time_axis_to_gregorian, _build_noleap_record_index, build_jra55_cache, jra55_to_atm_surface, jra55_to_freshwater, load_jra55_slice
+from legoesm.core.jra55_schema import JRA55DoConfig, RECORDS_PER_DAY
+from legoesm.core.time_utils import date_to_day
 from legoesm.ocean.freshwater import FreshwaterForcing
 
 

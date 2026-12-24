@@ -288,3 +288,21 @@ def test_codec_old_kpp_record_keeps_the_legacy_buoyancy_floor():
     assert ocean_config_from_dict(d).actual_buoyancy_flux is True
     del d["actual_buoyancy_flux"]
     assert ocean_config_from_dict(d).actual_buoyancy_flux is False
+
+
+@pytest.mark.parametrize("module, name, recorded", [
+    ("legoesm.core.ocean_constants", "ConstantsConfig", "legoesm.ocean.constants_config"),
+    ("legoesm.core.solar", "OrbitalParameters", "legoesm.atmosphere.physics.radiation.solar"),
+])
+def test_moved_config_type_keeps_its_recorded_tag(module, name, recorded):
+    """A config class that changed module (#2957) must still load from an old
+    record, through both readers, and must encode (so hash) as it did before."""
+    import importlib
+
+    from legoesm.driver.restart import physics_config_from_record
+
+    cfg = getattr(importlib.import_module(module), name)()
+    record = ocean_config_to_dict(cfg)
+    assert record["__type__"] == f"{recorded}:{name}"
+    assert ocean_config_from_dict(record) == cfg
+    assert physics_config_from_record(record) == cfg

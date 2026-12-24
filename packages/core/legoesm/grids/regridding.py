@@ -907,3 +907,52 @@ def conservative_regrid_latlon(field, src_lat, src_lon, tgt_lat, tgt_lon):
     with np.errstate(invalid="ignore", divide="ignore"):
         out = np.where(den > 0.0, num / np.maximum(den, 1e-300), np.nan)
     return out if has_layers else out[:, :, 0]
+
+
+def regrid_monthly_latlon_to_grid(field, lat_src_deg, lon_src_deg, grid):
+    """Bilinearly regrid a ``(ntime, nlat, nlon)`` regular-lat-lon field to the
+    model grid's ``grid_shape_2d``.
+
+    Shared by the AMIP SST/SIC loader and the slab q-flux loader (one owner for
+    the lon-wrap + RegularGridInterpolator target construction — no duplicated
+    regrid).  ``lat_src_deg``/``lon_src_deg`` are the source axes in degrees;
+    ``grid`` exposes ``grid_lat``/``grid_lon`` in radians (2-D for lat-lon /
+    cubed-sphere, or ``grid.lat``/``grid.lon`` for Gaussian).  Returns a
+    float64 array of shape ``(ntime, *target_shape)``; out-of-range target
+    points extrapolate (``fill_value=None``) as in the AMIP path.
+    """
+    from scipy.interpolate import RegularGridInterpolator
+
+    field = np.asarray(field, dtype=np.float64)
+    lat_src = np.asarray(lat_src_deg, dtype=np.float64)
+    lon_src = np.asarray(lon_src_deg, dtype=np.float64)
+    # Wrap longitude for interpolation continuity (pad one column each end).
+    lon_wrapped = np.concatenate(
+        [lon_src[-1:] - 360.0, lon_src, lon_src[:1] + 360.0])
+    field_wrapped = np.concatenate(
+        [field[:, :, -1:], field, field[:, :, :1]], axis=2)
+
+    grid_lat = np.asarray(grid.grid_lat)
+    grid_lon = np.asarray(grid.grid_lon)
+    is_gaussian = grid_lat.ndim == 2 and not hasattr(grid, 'n')
+    if is_gaussian:
+        target_lat_1d = np.asarray(grid.lat) * 180.0 / np.pi
+        target_lon_1d = (np.asarray(grid.lon) * 180.0 / np.pi) % 360.0
+        target_lon_2d, target_lat_2d = np.meshgrid(target_lon_1d, target_lat_1d)
+        target_shape = grid_lat.shape
+    else:
+        target_lat_2d = grid_lat * 180.0 / np.pi
+        target_lon_2d = (grid_lon * 180.0 / np.pi) % 360.0
+        target_shape = grid_lat.shape
+
+    target_points = np.stack(
+        [target_lat_2d.ravel(), target_lon_2d.ravel()], axis=-1)
+    ntime = field.shape[0]
+    out = np.zeros((ntime, *target_shape), dtype=np.float64)
+    for t in range(ntime):
+        interp = RegularGridInterpolator(
+            (lat_src, lon_wrapped), field_wrapped[t],
+            method="linear", bounds_error=False, fill_value=None,
+        )
+        out[t] = interp(target_points).reshape(target_shape)
+    return out

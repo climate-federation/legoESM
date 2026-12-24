@@ -27,13 +27,6 @@ from legoesm.atmosphere.physics.radiation.config import (
 )
 from legoesm.atmosphere.physics.radiation.output import RadiationOutput
 from legoesm.atmosphere.physics.radiation.gray import gray_radiation
-from legoesm.atmosphere.physics.radiation.solar import (
-    cos_zenith_angle,
-    daily_mean_insolation,
-    daylight_fraction,
-    perpetual_equinox_insolation,
-    solar_declination,
-)
 from legoesm.atmosphere.physics.radiation.integration import (
     make_radiation_physics,
 )
