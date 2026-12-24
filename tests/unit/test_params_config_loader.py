@@ -188,9 +188,10 @@ def test_atm_scalar_map_is_pipeline_threaded():
         "SeifertBehengConfig": "micro_config",
         "ThompsonConfig": "micro_config",
     }
-    sentinel = 0.123456789
     for qname, ec_field in build_atm_scalar_param_map().items():
         m = reg[qname]
+        # the crystal radius has a physical range, checked where it is threaded
+        sentinel = 1.0e-6 if ec_field == "morrison_ice_nuc_radius" else 0.123456789
         base = {
             "grid": GridConfig(grid_type="cubed_sphere", resolution=4, nlev=10),
             "dycore": DycoreConfig(model_type="hydrostatic",

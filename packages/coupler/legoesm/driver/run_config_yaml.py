@@ -259,6 +259,7 @@ _ATM_SCALAR_PARAM_MAP: dict[str, str] = {
     "atm.micro.MorrisonConfig.fall_a_i": "morrison_fall_a_i",
     "atm.micro.MorrisonConfig.ice_snow_d_auto": "morrison_ice_snow_d_auto",
     "atm.micro.MorrisonConfig.hom_ice_nuc_N": "morrison_hom_ice_nuc_N",
+    "atm.micro.MorrisonConfig.ice_nuc_radius": "morrison_ice_nuc_radius",
     "atm.micro.MorrisonConfig.autocon_fact": "morrison_autocon_fact",
     "atm.micro.MorrisonConfig.accre_enhan_fact": "morrison_accre_enhan_fact",
     # convection -> _resolve_convection (physics_pipeline)

@@ -2515,7 +2515,8 @@ class ExperimentConfig(NamedTuple):
     morrison_sed_cfl_substeps_strict: bool = False
     # MorrisonConfig.do_graupel: the prognostic graupel category (riming of
     # cloud water and rain onto graupel, frozen rain -> graupel).  CAM6's MG2
-    # carries no graupel; False routes frozen rain to snow and drops the
+    # carries no graupel; False routes frozen rain to snow, moves graupel
+    # already in the state (a graupel-on restart) to snow and drops the
     # graupel riming sink.  Default equals the leaf (True).
     morrison_do_graupel: bool = True
     # Morrison warm rain (appended at the END: positional ABI).
@@ -2746,6 +2747,47 @@ class ExperimentConfig(NamedTuple):
     icon_2mom_lprogmelt: bool = False
     icon_2mom_luse_mu_Dm_rain: bool = False
     icon_2mom_lwf_bound_width_rel: float | None = None
+    # --- CAM6 MG2 options for the faithful deck (appended: positional ABI) ---
+    # Droplet activation of morrison_prognostic_droplet_number (modal: dropmixnuc on
+    # cam6_aerosol_dir; bulk: ndrop_bam on the CAM radiation aerosol of
+    # cam6_radiation_aerosol_bulk_file / _strat_file).
+    morrison_droplet_activation: str = "cam6_modal"  # cam6_modal | cam6_bulk
+    # RULE 5 log widths of the bulk activation's q_c >= qsmall gate (qc) and
+    # max(ast, mincld) floor (cf); 0 = that CAM hard switch.  Read only under cam6_bulk.
+    morrison_bulk_activation_qc_log_width: float = 0.01
+    morrison_bulk_activation_cf_log_width: float = 0.01
+    # MorrisonConfig.mg2_snow_accretes_rain: CAM6 MG2 snow collects rain
+    # (pracs/npracs), read only in the CAM6 MG2 mode; default = the leaf (off).
+    morrison_mg2_snow_accretes_rain: bool = False
+    # MorrisonConfig.cirrus_mixed_phase_standin: "cooper" (default) | "none" |
+    # "cam6_bulk" (CAM's bulk-aerosol droplet freezing: Meyers in naai + MG2
+    # immersion and contact freezing; needs bulk droplet activation) |
+    # "cam6_hetfrz" (CAM6 CMIP6 classical-nucleation freezing on BC and dust,
+    # Meyers off; needs prognostic droplet number and hetfrz_aerosol_file);
+    # read only under morrison_cirrus_nucleation="cam6_liu_penner".
+    morrison_cirrus_mixed_phase_standin: str = "cooper"
+    # npz of the CNT freezing aerosol (14 MAM4 constituents, cloud-borne ratio,
+    # mode properties) mapped onto the run's cells by
+    # scripts/data/build_cam6_hetfrz_aerosol.py; read only under
+    # morrison_cirrus_mixed_phase_standin="cam6_hetfrz".  None = unset.
+    hetfrz_aerosol_file: str | None = None
+    # MorrisonConfig.cirrus_number_cap: "none" (default) | "mg2_nimax" (MG2's
+    # cap of the ice-number process tendency at the nuclei limit); read only
+    # under morrison_cirrus_nucleation="cam6_liu_penner".
+    morrison_cirrus_number_cap: str = "none"
+    # MorrisonConfig.hetfrz_T_width_K / hetfrz_rel_width: RULE 5 widths of the
+    # cam6_hetfrz switches (temperature [K]; relative band of the value
+    # thresholds, mins and maxes); 0 = CAM6's hard switches.  Range [0, 1],
+    # checked in validate_strict.
+    morrison_hetfrz_T_width_K: float = 0.1
+    morrison_hetfrz_rel_width: float = 0.01
+    # MorrisonConfig.melt_sharpness [1/K]: RULE 5 sharpness of the switches at
+    # the melting point (ramp width = 4/sharpness K: 2 K at the default 2.0);
+    # larger = closer to the hard switches of SAM/CAM.  Must be > 0.
+    morrison_melt_sharpness: float = 2.0
+    # MorrisonConfig.ice_nuc_radius [m]: radius of a new crystal (mass mi0);
+    # CAM6 MG2 mi0 uses 1 um (micro_mg_utils.F90:150).
+    morrison_ice_nuc_radius: float = 10.0e-6
 
     def _liquid_partition_resolved(self) -> bool:
         """Is CLUBB's cloud-liquid exchange selected, by ANY route?
@@ -5774,6 +5816,7 @@ class ExperimentConfig(NamedTuple):
             ("morrison_fall_a_i", 230.0, 6300.0),
             ("morrison_ice_snow_d_auto", 8.0e-5, 8.0e-4),
             ("morrison_hom_ice_nuc_N", 1.0e4, 1.0e7),
+            ("morrison_ice_nuc_radius", 5.0e-7, 3.0e-5),
             ("morrison_autocon_fact", 0.1, 20.0),
             ("morrison_accre_enhan_fact", 0.1, 10.0),
         ):
@@ -5903,7 +5946,8 @@ class ExperimentConfig(NamedTuple):
         for _nm in ("morrison_sed_cfl_substeps", "morrison_sed_cfl_substeps_strict",
                     "morrison_do_graupel", "morrison_warm_rain_incloud",
                     "morrison_prognostic_droplet_number",
-                    "morrison_mg2_snow_accretes_ice"):
+                    "morrison_mg2_snow_accretes_ice",
+                    "morrison_mg2_snow_accretes_rain"):
             _v = getattr(self, _nm)
             if not isinstance(_v, bool):
                 errors.append(f"{_nm} must be a bool, got {_v!r}")
@@ -6045,7 +6089,19 @@ class ExperimentConfig(NamedTuple):
             "morrison_cirrus_rel_width": (
                 lambda: _morr and self.morrison_cirrus_nucleation == "cam6_liu_penner",
                 "microphysics='morrison' and morrison_cirrus_nucleation='cam6_liu_penner'"),
+            "morrison_hetfrz_T_width_K": (
+                lambda: _morr and self.morrison_cirrus_mixed_phase_standin == "cam6_hetfrz",
+                "microphysics='morrison' and morrison_cirrus_mixed_phase_standin='cam6_hetfrz'"),
+            "morrison_hetfrz_rel_width": (
+                lambda: _morr and self.morrison_cirrus_mixed_phase_standin == "cam6_hetfrz",
+                "microphysics='morrison' and morrison_cirrus_mixed_phase_standin='cam6_hetfrz'"),
         }
+        _ms = self.morrison_melt_sharpness
+        if (isinstance(_ms, bool) or not isinstance(_ms, (int, float))
+                or not math.isfinite(_ms) or not _ms > 0.0):
+            errors.append(f"morrison_melt_sharpness must be a finite float > 0, got {_ms!r}")
+        elif _ms != type(self)._field_defaults["morrison_melt_sharpness"] and not _morr:
+            errors.append("morrison_melt_sharpness is read only with microphysics='morrison'.")
         for _rn, (_read, _where) in _reads.items():
             _rw = getattr(self, _rn)
             if (isinstance(_rw, bool) or not isinstance(_rw, (int, float))
@@ -6057,11 +6113,58 @@ class ExperimentConfig(NamedTuple):
                 errors.append(
                     f"{_rn}={_rw} is read only with {_where} "
                     "(it would be silently inert)")
-        if self.morrison_prognostic_droplet_number is True and not self.cam6_aerosol_dir:
+        _act = self.morrison_droplet_activation
+        if self.morrison_droplet_activation not in ("cam6_modal", "cam6_bulk"):
+            errors.append(f"morrison_droplet_activation={_act!r}; choose 'cam6_modal' or 'cam6_bulk'")
+        elif _act == "cam6_bulk" and not (self.morrison_prognostic_droplet_number is True
+                                          and self.cam6_radiation_aerosol_bulk_file):
+            errors.append("morrison_droplet_activation='cam6_bulk' needs "
+                          "morrison_prognostic_droplet_number=True and "
+                          "cam6_radiation_aerosol_bulk_file (its aerosol)")
+        if (self.morrison_prognostic_droplet_number is True and _act == "cam6_modal"
+                and not self.cam6_aerosol_dir):
             # user decision 2026-10-24, 3
             errors.append(
                 "morrison_prognostic_droplet_number=True needs cam6_aerosol_dir "
                 "(the CAM6 prescribed-aerosol climatology its activation reads).")
+        for _bn in ("morrison_bulk_activation_qc_log_width", "morrison_bulk_activation_cf_log_width"):
+            _bw = getattr(self, _bn)
+            if (isinstance(_bw, bool) or not isinstance(_bw, (int, float))
+                    or not math.isfinite(_bw) or not 0.0 <= _bw <= 2.0 * math.log(2.0)):
+                errors.append(f"{_bn} must be a finite float in "
+                              f"[0, 2 ln 2] (0 = CAM's hard switch), got {_bw!r}")
+            elif _bw != ExperimentConfig._field_defaults[_bn] and _act != "cam6_bulk":
+                errors.append(f"{_bn} is read only with "
+                              "morrison_droplet_activation='cam6_bulk' (it would be silently inert)")
+        if self.morrison_cirrus_mixed_phase_standin not in ("cooper", "none", "cam6_bulk",
+                                                            "cam6_hetfrz"):
+            errors.append("morrison_cirrus_mixed_phase_standin="
+                          f"{self.morrison_cirrus_mixed_phase_standin!r}; choose 'cooper', "
+                          "'none', 'cam6_bulk' or 'cam6_hetfrz'")
+        elif (self.morrison_cirrus_mixed_phase_standin == "cam6_hetfrz"
+              and not (self.morrison_prognostic_droplet_number and self.hetfrz_aerosol_file
+                       and self.morrison_cirrus_nucleation == "cam6_liu_penner")):
+            errors.append("morrison_cirrus_mixed_phase_standin='cam6_hetfrz' needs "
+                          "morrison_prognostic_droplet_number=true, hetfrz_aerosol_file and "
+                          "morrison_cirrus_nucleation='cam6_liu_penner'.")
+        elif (self.morrison_cirrus_mixed_phase_standin == "cam6_bulk"
+              and not (self.morrison_prognostic_droplet_number
+                       and self.morrison_droplet_activation == "cam6_bulk")):
+            errors.append("morrison_cirrus_mixed_phase_standin='cam6_bulk' needs "
+                          "morrison_prognostic_droplet_number=true with "
+                          "morrison_droplet_activation='cam6_bulk' (its aerosol gives the "
+                          "contact nuclei).")
+        elif (self.morrison_cirrus_mixed_phase_standin != "cooper"
+              and self.morrison_cirrus_nucleation != "cam6_liu_penner"):
+            errors.append("morrison_cirrus_mixed_phase_standin is read only with "
+                          "morrison_cirrus_nucleation='cam6_liu_penner'.")
+        if self.morrison_cirrus_number_cap not in ("none", "mg2_nimax"):
+            errors.append("morrison_cirrus_number_cap="
+                          f"{self.morrison_cirrus_number_cap!r}; choose 'none' or 'mg2_nimax'")
+        elif (self.morrison_cirrus_number_cap != "none"
+              and self.morrison_cirrus_nucleation != "cam6_liu_penner"):
+            errors.append("morrison_cirrus_number_cap is read only with "
+                          "morrison_cirrus_nucleation='cam6_liu_penner'.")
         if self.morrison_cirrus_nucleation not in ("fixed", "cam6_liu_penner"):
             errors.append(f"morrison_cirrus_nucleation={self.morrison_cirrus_nucleation!r}; "
                           "choose 'fixed' or 'cam6_liu_penner'.")
@@ -6071,6 +6174,9 @@ class ExperimentConfig(NamedTuple):
             errors.append(
                 "morrison_cirrus_nucleation='cam6_liu_penner' needs cirrus_aerosol_file, "
                 "homogeneous_ice_nucleation=True and morrison_warm_rain_incloud=True.")
+        if self.hetfrz_aerosol_file and self.morrison_cirrus_mixed_phase_standin != "cam6_hetfrz":
+            errors.append("hetfrz_aerosol_file is read only under "
+                          "morrison_cirrus_mixed_phase_standin='cam6_hetfrz'.")
         if self.cirrus_aerosol_file and self.morrison_cirrus_nucleation != "cam6_liu_penner":
             errors.append("cirrus_aerosol_file is read only under "
                           "morrison_cirrus_nucleation='cam6_liu_penner'.")

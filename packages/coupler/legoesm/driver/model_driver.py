@@ -15162,7 +15162,7 @@ class ModelDriver:
                 f"{DT_PHYS / cfg.cld_macmic_num_steps:.1f} s inside each "
                 "physics step, after the convective increment")
         _cam6_act, _cam6_hw = None, None
-        if cfg.morrison_prognostic_droplet_number:
+        if cfg.morrison_prognostic_droplet_number and cfg.morrison_droplet_activation == "cam6_modal":
             _cam6_act, _cam6_hw = self._cam6_activation_setup(
                 phys_cfg, DT_PHYS / cfg.cld_macmic_num_steps)
             logger.info(
@@ -15197,6 +15197,26 @@ class ModelDriver:
                 f"  CAM6 cirrus nucleation (Liu-Penner, pre-existing ice): prescribed "
                 f"aerosol from {cfg.cirrus_aerosol_file}, top_lev={_cirrus_setup.top_lev}")
 
+        _hetfrz_setup = None
+        if cfg.morrison_cirrus_mixed_phase_standin == "cam6_hetfrz":
+            # CAM6 CMIP6 droplet freezing (hetfrz_classnuc): same cells, clock and
+            # top_lev (trop_cloud_top_lev) as the cirrus aerosol above.
+            from legoesm.atmosphere.physics.microphysics.cam6_hetfrz_classnuc import (
+                load_hetfrz_setup)
+            _hetfrz_setup = load_hetfrz_setup(cfg.hetfrz_aerosol_file, _cirrus_setup.top_lev)
+            _nh_file = int(np.load(cfg.hetfrz_aerosol_file)["PS"].shape[-1])
+            _nh_want = (int(np.prod(np.shape(_ps_chk))) if _cirrus_cells is None
+                        else int(_vl_cir.partition.nCells_global))
+            if _nh_file != _nh_want:
+                raise ValueError(f"hetfrz_aerosol_file has {_nh_file} cells, the run's "
+                                 f"{'global mesh' if _cirrus_cells is not None else 'columns'} "
+                                 f"{_nh_want}")
+            logger.info(
+                f"  CAM6 CMIP6 droplet freezing (classical nucleation, Meyers off): aerosol "
+                f"from {cfg.hetfrz_aerosol_file}, cloud-borne = "
+                f"{_hetfrz_setup.cloudborne_ratio} x interstitial, top_lev="
+                f"{_hetfrz_setup.aerosol.top_lev}")
+
         _cam6_rad_aer = None
         if cfg.cam6_radiation_aerosol_bulk_file or cfg.cam6_radiation_aerosol_strat_file:
             from legoesm.atmosphere.physics.microphysics.cam6_aerosol_climatology import (
@@ -15222,6 +15242,31 @@ class ModelDriver:
                 f"{cfg.cam6_radiation_aerosol_strat_cyclic}, use_chemtrop "
                 f"{cfg.cam6_radiation_aerosol_strat_use_chemtrop}), delta_scale "
                 f"{cfg.cam6_radiation_aerosol_delta_scale}")
+        if cfg.morrison_prognostic_droplet_number and cfg.morrison_droplet_activation == "cam6_bulk":
+            from legoesm.atmosphere.physics.microphysics.cam6_aerosol_climatology import (
+                trop_cloud_top_lev)
+            from legoesm.atmosphere.physics.microphysics.cam6_ndrop_bam import (
+                Cam6BulkActivation, load_bulk_aerosol_props)
+            from legoesm.atmosphere.physics.radiation.rrtmgp.optics.cam6_bulk_aerosol_optics import (
+                BULK_PROPERTY_FILES, STRAT_PROPERTY_FILES)
+            from legoesm.atmosphere.physics.turbulence.integration import resolved_clubb_config
+            from pathlib import Path
+            # same species, same order as the radiation setup (rad_constituents)
+            _bulk_pp = (([f for _, f in BULK_PROPERTY_FILES] if _cam6_rad_aer.bulk_file is not None else [])
+                        + ([f for _, _, f in STRAT_PROPERTY_FILES]
+                           if _cam6_rad_aer.strat_file is not None else []))
+            _pref_mid = np.asarray(self.sigma.pressure_at_full(jnp.asarray(constants.p_ref)))
+            _cam6_act = Cam6BulkActivation(
+                _cam6_rad_aer, load_bulk_aerosol_props(
+                    [Path(cfg.cam6_radiation_aerosol_physprops_dir) / f for f in _bulk_pp]),
+                trop_cloud_top_lev(_pref_mid,
+                                   resolved_clubb_config(phys_cfg.turbulence).trop_cloud_top_press),
+                float(cfg.morrison_bulk_activation_qc_log_width),
+                float(cfg.morrison_bulk_activation_cf_log_width))
+            logger.info(
+                f"  CAM6 droplet activation: BULK (ndrop_bam) on the CAM radiation aerosol, "
+                f"{len(_bulk_pp)} species, top_lev={_cam6_act.top_lev}, log widths cloud water "
+                f"{_cam6_act.qc_log_width}, cloud fraction {_cam6_act.cf_log_width}")
         _cam6_rad_held = [None, None]
 
         _mynn_col = getattr(cfg, "turbulence", "none") == "mynn25"
@@ -15241,6 +15286,7 @@ class ModelDriver:
                                 mynn_initflag=mynn_initflag,
                                 cam6_activation=_cam6_act,
                                 cirrus_aerosol=_cirrus_setup,
+                                hetfrz_aerosol=_hetfrz_setup,
                                 cam6_radiation_aerosol=_cam6_rad_aer,
                                 budget_ledger_level_weight=_ledger_weight,
                                 column_mesh=_column_mesh, need_rad=need_rad,
@@ -16850,6 +16896,7 @@ class ModelDriver:
         _cam6_held = None
         _cirrus_held = None
         _ch4ox_held = None
+        _hetfrz_held = None
         # External CMIP6 forcing (ozone file / aerosol / transient GHG) on
         # the MPAS path: threaded through the same per-step TRACED
         # ``forcing`` dict as T_sfc, refreshed at daily cadence.  The
@@ -17738,6 +17785,7 @@ class ModelDriver:
                     or _cam6_act is not None
                     or _cariolle_monthly is not None
                     or _cirrus_setup is not None
+                    or _hetfrz_setup is not None
                     or _cam6_rad_aer is not None
                     or cfg.cam6_h2o_ch4ox_file):
                 # Anchored on the ABSOLUTE step from the run's day-0 origin:
@@ -17974,7 +18022,7 @@ class ModelDriver:
                         day_to_date(self._insolation_day(0.0),
                                     ref_year=int(cfg.start_year))[2],
                         dtype=jnp.int32)
-                if _cam6_act is not None:
+                if _cam6_hw is not None:
                     # CAM prescribed_aero_adv: the two monthly records held on
                     # device, reloaded when the bracket moves, linearly
                     # interpolated to this step's start time (noleap days since
@@ -17994,6 +18042,14 @@ class ModelDriver:
                     _cirrus_held, _forcing["cirrus_aerosol"] = cirrus_aerosol_forcing(
                         cfg.cirrus_aerosol_file, _cirrus_setup, _force_day % NOLEAP_ONE_YR,
                         held=_cirrus_held, cells=_cirrus_cells)
+                if _hetfrz_setup is not None:
+                    # CNT freezing aerosol: linear mixing ratios, same record handling.
+                    from legoesm.atmosphere.physics.microphysics.cam6_hetfrz_classnuc import (  # noqa: E501
+                        HETFRZ_FIELDS)
+                    _hetfrz_held, _forcing["hetfrz_aerosol"] = cirrus_aerosol_forcing(
+                        cfg.hetfrz_aerosol_file, _hetfrz_setup.aerosol,
+                        _force_day % NOLEAP_ONE_YR, held=_hetfrz_held, cells=_cirrus_cells,
+                        fields=HETFRZ_FIELDS, suffix="")
                 if _cam6_rad_aer is not None:
                     # CAM tracer_data: the two bracketing file records held on
                     # device, reloaded when the bracket moves; model time on the
