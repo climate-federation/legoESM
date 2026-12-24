@@ -6,6 +6,7 @@
     python run_oracle.py r8 <dir> <dir_r8>                      # default-real build: what may and what may not differ
     python run_oracle.py literals <mo_upatmo_phy_nlte.f90> <dir> <dir_r8>   # Fortran text vs compiled tables
     python run_oracle.py uncovered <x.gcov>                     # unexecuted lines, never-taken branches
+    python run_oracle.py undefined <lib with -fcheck=all>       # inputs for which ICON reads outside its arrays
 
 Each case is written to <outdir>/<case>.npz: inputs ``in_*`` and oracle outputs ``out_*``.  heat_* cases: one row
 per column, level index 0 = model top, ``in_idx`` is ICON's own 1-based list.  Other cases: one row per call,
@@ -17,6 +18,7 @@ import ctypes
 import math
 import pathlib
 import re
+import subprocess
 import sys
 
 import numpy as np
@@ -209,8 +211,9 @@ def check(name, fx, out):
         for k in ("xmb", "xm", "xma", "xrf", "xco2"):
             if not np.array_equal(out[k], getattr(fixtures, k.upper())):
                 raise SystemExit(f"fixtures.py holds another grid than ICON: {k}")
-        have = dict(zip(fixtures.THRESHOLDS, map(lambda v: float(np.float32(v)), (out["xm"][0], out["const_xonefir"], out["xm"][-1], out["xrf"][-1], out["xnir"][0],
-                                              out["xnir"][-1], out["const_xzeronir"], out["const_xonenir"]))))
+        icon = (out["xm"][0], out["const_xonefir"], out["xm"][-1], out["xrf"][-1], out["xnir"][0], out["xnir"][-1],
+                out["const_xzeronir"], out["const_xonenir"])
+        have = {k: float(np.float32(v)) for k, v in zip(fixtures.THRESHOLDS, icon)}     # float32: also for the r8 build
         if have != fixtures.THRESHOLDS:
             raise SystemExit(f"fixtures.py holds other thresholds than ICON: {have}")
     elif name == "heat_probe":
@@ -224,8 +227,9 @@ def check(name, fx, out):
         raise SystemExit(f"{name}: unwritten or non-finite outputs {nans}")
 
 
-def census(cases):
-    """Levels of the nlte_heating cases below / at / above each threshold on x, and the regime of each column's top."""
+def census(title, cases):
+    """Levels of the nlte_heating cases below / at / above each threshold on x, and the same for the columns' tops."""
+    print(f"census of {title}")
     x = np.concatenate([xgrid(fx["p"]).ravel() for fx in cases])
     top = np.concatenate([xgrid(fx["p"][:, 0]) for fx in cases])
     lacking = []
@@ -257,9 +261,9 @@ def fixtures_mode(lib_path, outdir, indir=None, heat=False):
               + ("; 2 layouts BITWISE" if name in fixtures.HEAT else ""))
     if not heat:
         # the gate must be able to fail: without the columns made for the thresholds some sides are missing
-        if not census([done["heat_deep"][0]]):
+        if not census("heat_deep alone (self-test: the gate must see missing sides)", [done["heat_deep"][0]]):
             raise SystemExit("census: the gate does not see a missing side")
-        lacking = census([done[k][0] for k in fixtures.HEAT])
+        lacking = census("all nlte_heating cases", [done[k][0] for k in fixtures.HEAT])
         if lacking:
             raise SystemExit(f"census: one side never reached: {lacking}")
         print("RESULT census: levels and column tops below, at and above all 8 thresholds")
@@ -359,6 +363,46 @@ def literals_mode(src, a, b):
     return ok
 
 
+# ---------------------------------------------------------------- inputs ICON does not handle
+UNDEFINED = {    # name: the line of mo_upatmo_phy_nlte.f90 at which the bounds check stops, or None if ICON returns
+    "control": None,
+    "no level in the matrix range": 1950,                 # jexm is set only at :1916, jsxrf = jexm + 1
+    "no level in the recurrence range": 1971,             # jexrf is set only at :1952, jsxes = jexrf + 1
+    "no CO2": 2262,                                       # log(0): NaN argument, MAXLOC finds nothing, yn(0) is read
+}
+
+
+def undefined_child(which, lib_path):
+    lib = load(lib_path)
+    x = np.arange(0.0, 19.0, 0.4)
+    if "matrix" in which:
+        x = x[(x < 9.25) | (x > 12.5)]
+    if "recurrence" in which:
+        x = x[(x <= 12.5) | (x > 16.5)]
+    c = fixtures.column(np.random.default_rng(1), x, constants(lib))
+    if which == "no CO2":
+        c["co2"] = 0.0 * c["co2"]
+    run_heating(lib, fixtures.block([c], [0.5]), 0, 0)
+    print("RETURNED")
+
+
+def undefined_mode(lib_path):
+    ok = True
+    for which, line in UNDEFINED.items():
+        r = subprocess.run([sys.executable, __file__, "undefined-child", which, str(lib_path)], capture_output=True, text=True)
+        text = r.stdout + r.stderr
+        at = re.search(r"At line (\d+) of file .*?\n(Fortran runtime error: .*)", text)
+        if line is None:
+            good = r.returncode == 0 and "RETURNED" in text and at is None
+        else:
+            good = r.returncode != 0 and at is not None and int(at[1]) == line and "RETURNED" not in text
+        print(f"RESULT undefined, {which}: " + (f"line {at[1]}: {at[2]}" if at else "ICON returns") + ("" if good else "  UNEXPECTED"))
+        if not good:
+            print(text)
+        ok &= good
+    return ok
+
+
 # ---------------------------------------------------------------- coverage listing
 def uncovered_mode(path):
     """Every unexecuted line and never-taken branch (the open copy keeps ICON's line numbers)."""
@@ -409,5 +453,9 @@ if __name__ == "__main__":
         sys.exit(0 if literals_mode(*args) else 1)
     elif mode == "uncovered":
         uncovered_mode(args[0])
+    elif mode == "undefined":
+        sys.exit(0 if undefined_mode(args[0]) else 1)
+    elif mode == "undefined-child":
+        undefined_child(*args)
     else:
         raise SystemExit(f"unknown mode {mode!r}")

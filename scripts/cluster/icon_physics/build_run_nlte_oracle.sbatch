@@ -107,6 +107,8 @@ $RUN literals "$ICON/$SCHEME" "$OUT/fix_oracle" "$OUT/fix_r8" 2>&1 | tee "$OUT/l
 # the comparison itself must be able to fail
 if $RUN compare "$OUT/fix_oracle" "$OUT/fix_r8" > "$OUT/compare_r8.log" 2>&1; then fail "compare does not see the r8 build"
 else echo "RESULT control: $(tail -1 "$OUT/compare_r8.log" | sed 's/^RESULT //')"; fi
+$RUN undefined "$(lib chk)" 2>&1 | tee "$OUT/undefined.txt" || fail "undefined inputs behave otherwise"
+grep -E '^census|heat_probe NaN' "$OUT/fix_oracle.log" > "$OUT/census.txt"
 if ls "$PV"/banked/*.npz > /dev/null 2>&1; then     # the banked fixtures must reproduce from their own inputs
   $RUN replay "$(lib oracle)" "$PV/banked" "$OUT/replay_banked" > "$OUT/replay_banked.log" 2>&1 || fail "replay banked"
   tail -1 "$OUT/replay_banked.log"
@@ -132,6 +134,11 @@ cat "$OUT/coverage.txt" "$OUT/uncovered.txt"
       /maxsd|minsd/ {print "== " fn; for (i=NR-16; i<=NR; i++) print buf[i]}'
 } > "$OUT/minmax_sites.txt"
 echo "minmax sites: $(grep -c '^==' "$OUT/minmax_sites.txt")"
+if [ -f "$PV/banked/uncovered.txt" ]; then
+  for f in uncovered.txt minmax_sites.txt undefined.txt; do
+    cmp -s "$OUT/$f" "$PV/banked/$f" && echo "RESULT banked $f: identical" || fail "banked $f moved or missing"
+  done
+fi
 
 { echo "worktree_sha $EXPECT_SHA"; echo "icon_sha $ICON_SHA"; echo "scheme_sha256 $SCHEME_SHA256"
   echo "iconmath $IM_SHA"; echo "fortran-support $FS_SHA"
