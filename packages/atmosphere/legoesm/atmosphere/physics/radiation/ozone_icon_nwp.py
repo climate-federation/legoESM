@@ -35,6 +35,49 @@ from legoesm import constants
 from legoesm.atmosphere.physics.microphysics.icon_switches import fmax_gf10, fmin_gf10
 from legoesm.core.smooth import min_rel, positive_part_rel, step_rel, validate_smoothing_width
 
+__physics_contract__ = {
+    "summary": (
+        "ICON NWP ozone mass mixing ratio for radiation: GEMS/MACC monthly zonal climatology put on "
+        "model layers as a pressure integral, with DWD tuning and tropopause coupling, or a "
+        "pressure-level climatology remapped to model levels."
+    ),
+    "inputs": {
+        "zo3": "kg/kg Pa (climatological ozone times layer thickness)",
+        "pres_ifc": "Pa (interfaces, top first)", "pres": "Pa", "dpres_mc": "Pa (layer thickness, positive)",
+        "temp": "K", "lat": "rad", "k850": "1-based level index",
+        "fac_ozone": "1", "shapefunc_ozone": "1", "ozone_maxinc": "kg/kg",
+        "pfoz": "Pa", "phoz": "Pa", "ppf": "Pa", "pph": "Pa", "o3_time_int": "kg/kg",
+    },
+    "outputs": {"o3": "kg/kg (ozone mass mixing ratio, level index increasing downward)"},
+    "sign_convention": (
+        "Pressure and level index increase downward; dtdz is dT/dz with z upward (negative in the "
+        "troposphere); ozone is a non-negative state, not a tendency."
+    ),
+    "conserves": ["none"],
+    "differentiable": True,
+    "reference": (
+        "ICON release-2026.10 (7de853356c) mo_o3_util.f90, mo_atm_phy_nwp_config.f90:588-699, "
+        "mo_bcs_time_interpolation.f90; IFS 37r2 su_ghgclim.F90 and radghg.F90."
+    ),
+    "idealized_test": (
+        "tests/atmosphere/test_icon_nwp_ozone_oracle.py: hard limit bitwise equal to compiled ICON on "
+        "every banked fixture, recorded smooth gaps per column, gradients through every switch; "
+        "without tuning and coupling the layer sum of o3*dp is the climatological column."
+    ),
+}
+
+__param_spec__ = {
+    "IconOzoneConfig": {
+        "scheme_key": "atm.radiation.IconOzoneConfig",
+        "excluded": {
+            "comparison_rel_width": "numerics: RULE 5 smoothing width, 0 = ICON's hard comparison",
+            "limiter_rel_width": "numerics: RULE 5 smoothing width, 0 = ICON's MIN",
+            "positive_part_rel_width": "numerics: RULE 5 smoothing width, 0 = ICON's MAX(0, x)",
+        },
+        "params": {},
+    },
+}
+
 ICON_O3_TABLE_FILE = os.path.join(os.path.dirname(__file__), "data", "icon_o3_gems_macc.npz")
 
 # --- options of the table climatologies (mo_o3_util.f90:1300-1504) ---
