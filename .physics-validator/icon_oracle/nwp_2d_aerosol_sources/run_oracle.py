@@ -9,11 +9,10 @@
 Each case is written to <outdir>/<case>.npz: inputs ``in_*`` and oracle outputs ``out_*``, one row per column, point or
 mesh cell (level index 0 = model top; ``kstart``, ``kend``, ``soiltyp``, ``lc_class``, ``i_lc`` and ``idx`` are ICON's own
 numbers).  The drivers run in several layouts (vote Q7): one block; one block with padding before and after; two blocks
-with padding; the second one with ICON's index lists in descending order; and the second one with a finite number
-instead of NaN in the padding.  Padding must come back with the same bytes, the columns must agree bitwise.  Every call is made
-twice, its outputs filled with NaN and with that finite number, so that a slot ICON leaves unwritten shows even where NaN is
-the right answer.  Every diffusion case runs in its own process, because ICON keeps the coefficients of
-aerosol_2D_diffusion between calls (vote Q6).
+with padding; and the second one with ICON's index lists in descending order.  Every call, in every layout, is made twice:
+outputs and padding filled with NaN, and with a finite number, so that a slot ICON leaves unwritten shows even where NaN
+is the right answer.  Padding must come back with the same bytes, the columns must agree bitwise.  Every diffusion
+case runs in its own process, because ICON keeps the coefficients of aerosol_2D_diffusion between calls (vote Q6).
 """
 import ctypes
 import pathlib
@@ -234,8 +233,8 @@ def agree(name, what, outs):
 def layouts(name, fx, call):
     n = fx["aerosol" if "aerosol" in fx else "temp"].shape[0]
     names = ("tight", "padded") + (() if name.startswith("so4") else ("blocked",)) + (("descending",) if name.startswith(("dust2d", "seas")) else ())
-    outs = [call(Layout(n, k)) for k in names] + [filled(FINITE, call, Layout(n, "padded"))]
-    return agree(name, f"the layouts {names} and the finite filling", outs)
+    return agree(name, f"the layouts {names} or their two fillings",
+                 [filled(fill, call, Layout(n, k)) for k in names for fill in (NAN, FINITE)])
 
 
 def diffusion_child(lib_path, name, src, dst):
