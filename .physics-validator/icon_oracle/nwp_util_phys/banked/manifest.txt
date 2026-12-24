@@ -1,4 +1,4 @@
-worktree_sha d060e2cd4732297b82f5ae158fcc72936e309513
+worktree_sha fb62ba263e9575e8fe1091304cd5e71111ef79a9
 icon_sha 7de853356c97db40d9f57105c58e72c3bf822cb0
 fortran-support f15d8eb5e67487363e60f614d5b89b3748c694b2
 iconmath a66ba16b446d4e816613532b14694368d2fc57b7
@@ -8,11 +8,16 @@ flags_r8 -O0 -ffp-contract=off -fdefault-real-8 -fPIC -cpp -ffree-line-length-no
 preprocessor __NO_ICON_LES__ undefined, _OPENACC undefined, __LOOP_EXCHANGE undefined
 glibc ldd (GNU libc) 2.28
 numpy 2.4.3
-cpu Intel(R) Xeon(R) Gold 6226R CPU @ 2.90GHz node g064 job 11922867
+cpu Intel(R) Xeon(R) Gold 6226R CPU @ 2.90GHz node g057 job 11932244
 lib_oracle 6dfb3cea2284ad8ee0e8f3b072a98b3f20bd03bd66162c587d30e18dc9c08603
 lib_r8 48dddefc32c87c3b5779c1e69dfca33e3418ffc4b9c128d3918aa71194a8157a
-lib_cov 982ce27e42196fa10a4f7a5b89ea468642edd7ecb8a8fcf7d9791fbb7e381c1f
+lib_cov 80b253a8ffab7b7c93824f76f006d6b1d985fd23265cdfcc60f5d43e80687d68
 tracer layouts banked: inwp_gscp 1, 2, 3, 4, 7, 8; not banked: 5, 6 (same code lines, other index values)
+content_sha256 band_con_gust.npz 39bfd0af281e8256989efaa68995876693d8c8e58355838b64c4117fffe6f05c arrays 6 bytes 1277
+content_sha256 band_gusts.npz d4c18bcb6b1ed42f0d08fc19f4d34231bc276407f0a20f56789d3c8686bc521c arrays 18 bytes 4730
+content_sha256 band_humidity.npz 66c74e2022b4eca44546c36e0da6171db4d9a9e0eb85e66a9f380d1799a65274 arrays 6 bytes 1885
+content_sha256 band_inversion.npz daa7b889e1448efc07a5cab138aa0e0c44e669ee0a0f11e0fc4be656ec18df7f arrays 10 bytes 2821
+content_sha256 band_phytend.npz 0f12d1093f758e8d499ec39f030092cc65baf569fee9e34b0235eeede792967c arrays 52 bytes 12467
 content_sha256 con_gust.npz 7f9423e4fd01f46146ff42f1e5297684078560cecd9d28c5a2f3ec12d88a00df arrays 6 bytes 143068
 content_sha256 gusts.npz ffc9e7935adc11249feac499453692541e82c2aeaa38ada9c3fd31fcdcbae0cd arrays 26 bytes 623119
 content_sha256 humidity.npz dcbf952a86b4884b3f76738cef6b9a979ec53e19257f793ae66d3b24a0d282a1 arrays 24 bytes 475144
