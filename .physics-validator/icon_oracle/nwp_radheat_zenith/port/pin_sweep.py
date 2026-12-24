@@ -120,7 +120,8 @@ def main():
     bank = [(f.stem, np.load(f)) for f in sorted((HERE.parent / "banked").glob("*.npz"))]
     bank = [(name, z) for name, z in bank if ("set_kind" in z.files) == (which == "iz")]
     saved, unseen, refused, count = dict(vars(mod)), 0, 0, 0
-    assert difference(run, bank, ARRAYS[which]) == "", "the unchanged port differs from the bank, or the bank is not whole"
+    if difference(run, bank, ARRAYS[which]):
+        raise SystemExit("the unchanged port differs from the bank, or the bank is not whole")
     tree = ast.parse(pathlib.Path(mod.__file__).read_text())
     for top in tree.body:
         if not isinstance(top, (ast.FunctionDef, ast.Assign)) or name_of(top) in SKIP:
