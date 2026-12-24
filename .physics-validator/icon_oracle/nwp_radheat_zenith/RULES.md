@@ -248,10 +248,11 @@ Line coverage of the three routines (gcov 10.2, `banked/coverage.txt`): 440 of 4
     non-hydrostatic correction (`opt_nh_corr` false with `islope_rad >= 1`; ICON's two call sites pass `.TRUE.`): no
     fixture has them; the second is a unit test read off the source (:1959-1960, :2255-2256; vote S9).
 12. Years before 1949 (T13), and calendars of the caller that are not proleptic Gregorian.
-13. What the bank does not pin although the line runs. `port/pin_sweep.py` changes every number and every comparison, MAX, MIN,
-    `where` and `|` written in the code of the two modules, one at a time (numbers by 1e-9 relative, then by up to a factor 10; integers
+13. What the bank does not pin although the line runs. `port/pin_sweep.py` changes the numbers, comparisons, MAX, MIN,
+    `where` and `|` written in the functions and constants of the two modules, one at a time (numbers by 1e-9 relative, then by up to a factor 10; integers
     by 1), and repeats the comparison with the 426 banked arrays: 460 changes, 75 of them not seen at the smallest size
-    (jobs 11937734 to 11937739 at ff203c8089). Arithmetic operators are not part of the sweep. The 75, by group (line numbers of `icon_zenith.py`, "z", and
+    (jobs 11938002 to 11938007 at 7affcdc523); of the 385 seen, 103 are seen because the port refuses the change
+    (shape, index or setting error). The 75, by group (line numbers of `icon_zenith.py`, "z", and
     `icon_radheat.py`, "r"):
     - FOUR ICON THRESHOLDS (9 changes). The slope cosine cut at 1e-3 (z109; ICON :694): any cut between -0.020 and 0.0039 gives the same
       bits. The sun-up test cos(zenith) > -1e-5 (z106; :272, :382): any value between -2.9e-4 and -6.2e-17 does. The floor 1e-5 of
@@ -278,6 +279,8 @@ Line coverage of the three routines (gcov 10.2, `banked/coverage.txt`): 440 of 4
       are accepted (r292, r299; 4), and the factor 1 of the slope outputs without the non-hydrostatic correction (r308; 2; item 11).
     Not part of the sweep but found with it (job 11937175): whether the solar constant of izenith 1 is `tsi * rpi` (:214) or `tsi / pi` (:577)
     gives the same bits at 1361.371 W/m2, the only irradiance banked for it.
+    Left out of the sweep: arithmetic operators, `ICON_RADHEAT_HARD_LIMIT`, `validate_config`, the contract and spec dictionaries, and the
+    smooth helpers of `core/smooth.py`, which the hard form does not call.
     The two unit tests can fail: 16 of 16 planted changes at these sites are caught (job 11937697, `mutants_R3.py`).
 
 ## Hazards of the source (recorded, not repaired)
@@ -437,6 +440,13 @@ Second batch, after the first review of these answers (`vote_R2_body.md`, `vote_
 | R12 | the sweep script is committed as `port/pin_sweep.py` (a) / stays in the log directory (b) | a | a | a | a |
 | R13 | the changes the bank does not see: listed by group (a) / listed, and a unit test read off the source for the saved solar constant and the mean over one sub-step (b) | b | b | b | b |
 | R14 | numbers of that test: days 172 and 173, 1361 and 1000 W/m2, next day 0.7-0.8 of the first value (1000/1361 = 0.735), three columns at 12 UTC, rtol 1e-14: keep (a) / change (b) | a | a | a | a |
+
+Third batch, after round 2 of that review (`vote_R3_body.md`, `vote_R3_glm.out`, `vote_R3_codex.out` job 11937900):
+
+| id | decision | Claude | GLM | codex | result |
+|---|---|---|---|---|---|
+| R15 | the smoothing widths a test expects to be refused, -0.1, 2.0 and NaN (range: vote S8), and the count of 15 cases in the gap table: keep (a) / change (b) | a | a | a | a |
+| R16 | `port/pin_sweep.py` needs the pinned number of arrays (194 + 232), counts only ValueError, TypeError and IndexError as a refusal, gives a replaced operand the shape of the selection, prints the number of refusals (a) / as it was (b) | a | a | a | a |
 
 The text of R13 said that 30 of the 75 changes cannot touch the hard form; counted from the logs it is 26.
 
@@ -604,13 +614,25 @@ three collector tests of the old base).
 | GLM BUG | the sun-up part of `test_selections_that_no_fixture_pins` omits the declination, so the test must be red | refuted. It uses `izenith = 3`, whose ICON branch (:257-262) has no declination: cos(zenith) = -cos(lat) cos(lon + hour/24 2 pi). Measured: `125 passed` at that head (11937450); unchanged control `1 passed`, 10 of 10 planted changes fail (11937447). GLM withdrew it (`vote_R2_glm.out`: "my R1 remark was wrong") |
 | GLM NIT | the sector test does not pin the sector width | the bank does (`sector_width`: 1 array differs, job 11937175) |
 
+Round 2 — commit 4d8d01c1f2: codex SHIP with four remarks (job 11937844, `review_R2_codex.out`: "All 75 misses reconcile exactly by group ... No physics
+defect or merge-blocking evidence gap found"); the remarks were settled before GLM was asked, which therefore reviews the next head. Verification set at
+that commit: 11937838 (426 of 426 bitwise), 11937839 (`126 passed`), 11937840 (`15381 passed, 4 skipped`), 11937841 (`1 failed, 149 passed`), 11937842
+(CI lint selection `All checks passed!`), 11937843 (`3 failed, 33 passed`, the collector tests of the old base).
+
+| who | finding | disposition |
+|---|---|---|
+| codex RISK | the sweep accepts an empty bank and counts any exception as seen | fixed (vote R16) and rerun: the same 75 changes are not seen; the ten that were "seen" only through an `AttributeError` now change arrays or fail a check (jobs 11938002 to 11938007) |
+| codex NIT | "every" is too much: `ICON_RADHEAT_HARD_LIMIT`, `max_rel` / `min_rel` and chained comparisons are left out | item 13, the script and the pull request name what is left out; the two modules have no chained comparison |
+| codex NIT | the run without glibc and flags was made at ff203c8089, not at the head | rerun at the final head |
+| codex NIT | no vote names the refused widths -0.1 and NaN | vote R15 |
+
 ## Choices made in stage A
 
 Every decision above is VOTED (table); the details chosen while building the harness (input ranges, file
 layout, census, library build flags and locations) were put to the vote at the end (U1-U5, all 3:0 for keeping
 them). UNASKED: none.
-Stage B: B1-B16, C1-C9. Stage C: S1-S10, T1-T8. Stage D: S11-S15. After the audit: R1-R14. The numbers under R1-R7 and
-R10 stood in the test files without a vote until then. All VOTED now; UNASKED: none.
+Stage B: B1-B16, C1-C9. Stage C: S1-S10, T1-T8. Stage D: S11-S15. After the audit: R1-R16. The numbers under R1-R7,
+R10 and R15 stood in the test files without a vote until then. All VOTED now; UNASKED: none.
 Not decisions (dictated by ICON or by the brief): compiler and flags, ICON pin, library pins = ICON's own
 submodule pins, file locations following the existing oracles.
 
