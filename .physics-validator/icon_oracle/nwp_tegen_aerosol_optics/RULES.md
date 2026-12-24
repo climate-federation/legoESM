@@ -219,16 +219,16 @@ added after the first build (H1). "changed" = Claude's first pick was A and move
 | claim | job, commit | decisive line |
 |---|---|---|
 | fixtures written | 11932311, `f67f63b1dc`; `aod550`, `bands_single`, `vinterp_nan_probe` again by 11932640, `1c70056dcd` | `RESULT fixtures 27 cases written to .../fix_oracle` |
-| the harness and the bank as committed reproduce | 11932765, `6beae44a73` | `RESULT compare .../banked vs .../replay_banked: BITWISE (447 arrays)`; `ORACLE_JOB_DONE` |
-| `-fdefault-real-8`, coverage, bounds-check builds | 11932765 | three times `RESULT compare .../fix_oracle vs .../fix_r8` (`fix_cov`, `fix_chk`)`: BITWISE (447 arrays)` |
-| inlined-matmul build | 11932765 | `BITWISE (447 arrays; allowed to differ and differing: ['out_absorption', 'out_asymmetry', 'out_scattering'])` |
-| tables are the Fortran literals | 11932765 | `RESULT tables compiled vs Fortran literals: BITWISE (510 values)` |
-| both sides of every limit reached | 11932765 | `RESULT arm census: both sides of all 16 sites reached` |
-| ICON's three aborts die with ICON's message, valid twins return | 11932765 | `RESULT [oracle] abort vinterp_61 ...: rc=1 -> DIED WITH ICON'S MESSAGE` and the four others |
+| the harness and the bank as committed reproduce | 11932866, `41bba79c4c` | `RESULT compare .../banked vs .../replay_banked: BITWISE (447 arrays)`; `ORACLE_JOB_DONE` |
+| `-fdefault-real-8`, coverage, bounds-check builds | 11932866 | three times `RESULT compare .../fix_oracle vs .../fix_r8` (`fix_cov`, `fix_chk`)`: BITWISE (447 arrays)` |
+| inlined-matmul build | 11932866 | `BITWISE (447 arrays; allowed to differ and differing: ['out_absorption', 'out_asymmetry', 'out_scattering'])` |
+| tables are the Fortran literals | 11932866 | `RESULT tables compiled vs Fortran literals: BITWISE (510 values)` |
+| both sides of every limit reached | 11932866 | `RESULT arm census: both sides of all 16 sites reached` |
+| ICON's three aborts die with ICON's message, valid twins return | 11932866 | `RESULT [oracle] abort vinterp_61 ...: rc=1 -> DIED WITH ICON'S MESSAGE` and the four others |
 
 Logs: `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/nwp_tegen_aerosol_optics/oracle_<job>.log`. 24 of the banked files were
-written on node g205 (job 11932311), the three replaced ones on g209 (11932640); the verifying job reproduced all of
-them. Banked data: 27 files, 799,855 bytes.
+written on node g205 (job 11932311), the three replaced ones on g209 (11932640); jobs 11932765 (g020) and 11932866 (g055)
+reproduced all of them bitwise. Banked data: 27 files, 799,855 bytes.
 
 ## Review record
 
@@ -247,6 +247,14 @@ about gates or wording; no banked number was wrong. It confirmed the argument fo
 | 7 the order-sensitive column of `aod550` was not | small terms raised to 4e-13, asserted in `fixtures.py` |
 | 8 UNCOVERED left out two kinds of compiler-made branches | named |
 
+Round 2, commit `e7a9fabd75`. codex (job 11932850, `reviewA2_codex_answer.txt`): **FIX**, six findings, all right; no
+banked number was wrong and none changed. Closed at `41bba79c4c`: the unwritten slots of the CAMS probe are compared with
+ICON's IF conditions slot by slot; infinite values stop the probes too, and their `aerosol` and `aercl` patterns
+are checked; the library matmul must agree with the loop to 1e-12; three wordings (ALLOCATED guards, provenance of the
+banked files, open votes) corrected.
+
+Round 3: running.
+
 GLM: not reached yet (429 on every full request).
 
 ## OPEN FOR COORDINATOR
@@ -260,8 +268,9 @@ GLM: not reached yet (429 on every full request).
 
 ## HANDOFF
 
-Branch `feat/icon2-nwp_tegen_aerosol_optics`, stage A. The last commit that changed the harness or a banked
-`.npz` is `6beae44a73`, verified by job 11932765 (`ORACLE_JOB_DONE`).
+Branch `feat/icon2-nwp_tegen_aerosol_optics`, stage A. The last commit that changed the harness is
+`41bba79c4c`, the last that changed a banked `.npz` is `6beae44a73`; job 11932866 verified both at `41bba79c4c`
+(`ORACLE_JOB_DONE`).
 
 To rerun: push, check out the commit in the job tree, then
 `sbatch -o <log> --export=ALL,WT=<job tree>,EXPECT_SHA=<full sha> scripts/cluster/icon_physics/build_run_tegen_oracle.sbatch`
