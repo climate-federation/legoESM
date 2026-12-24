@@ -102,15 +102,16 @@ Audit records (assumption; evidence; known failure condition). Comparison = `por
 `IconRadheatConfig(limiter_rel_width=0.01, comparison_rel_width=0.01)`; `ICON_RADHEAT_HARD_LIMIT` sets both to 0 and
 gives ICON bitwise. "Largest gap" is relative: |smooth - hard| / max|hard| of the output over the case (job 11932120
 at 25997fc7d1; 14 banked cases / synthetic probe columns). The probe columns are NOT oracle output: one column per
-operand pair, placed inside that switch's band only, because no banked column lies in a slope band (vote S7).
+operand pair, placed inside that switch's band only, because no banked column lies in the bands of the slope factors or of
+the cloud-path clamp (vote S7).
 
 | site | ICON | smooth form | width field | largest gap bank / probe | invariant |
 |---|---|---|---|---|---|
 | :1999 `solrad` | `MAX(0.1, q, diffuse)`, q = trans/(1 - albedo) | two nested `max_rel` | limiter | 0 / 1.0e-3 | kept: never below an operand, unshaded factor stays 1 |
 | :2000 floor | `MAX(1e-5, cosmu0)` | `max_rel` | limiter | 0 / 9.2e-4 | kept |
 | :2000 cap | `MIN(10, slope/floor)` | `min_rel` | limiter | 0 / 1.5e-3 | kept: never above 10 |
-| :2066 | `LOG(MAX(1, tqv))` | `max_rel` | limiter | in 3 columns of `rh_thresholds_klev1` / 2.2e-5 | kept: logarithm >= 0 |
-| :2080 | `MIN(0.30119, MAX(1.008e-3, path))` | `min_rel(max_rel)` | limiter | same 3 columns / 2.4e-5 | kept: cloud factor stays in (0, 1) |
+| :2066 | `LOG(MAX(1, tqv))` | `max_rel` | limiter | 2.1e-5 (3 columns of `rh_thresholds_klev1`, tqv = 1 and its neighbours) / 2.2e-5 | kept: logarithm >= 0 |
+| :2080 | `MIN(0.30119, MAX(1.008e-3, path))` | `min_rel(max_rel)` | limiter | 0 / 2.4e-5 | kept: cloud factor stays in (0, 1) |
 | :2070-2071 | `MERGE(.., .., tqv > 15)` twice | one weight `step_rel(tqv - 15, tqv + 15, w)` blends the two products | comparison | 1.7e-4 / 1.7e-4 | none broken |
 
 Largest gap over all limiter sites in the bank: see `gaps_C1_11932120.log` (absolute: 4.3e-3 W/m2 of net longwave
@@ -359,7 +360,8 @@ Details chosen while building stage C (`vote_C2_body.md`, `vote_C2_glm.out`, `vo
 | T7 | energy closure 1e-12 of the largest flux; eager vs jit rtol 1e-9 (a) / change (b); codex asked for a scale per column: done | a | a | a | a |
 | T8 | registered in `SPEC_MODULES` with both widths `excluded` (a) / not registered (b) | a | a | a | a |
 
-codex on S3 (dissent): both operands are prescribed solar geometry, which RULE 5 excludes. The majority: the kernel
+S2: the vote text said the two regimes differ by 1e-4 relative at 15 kg/m2; computed exactly it is 2.3e-4 (0.238642
+against 0.238587). The 23 % of option b is confirmed. codex on S3 (dissent): both operands are prescribed solar geometry, which RULE 5 excludes. The majority: the kernel
 cannot know where its array arguments come from, and the hard limit is reachable.
 
 Voters' remarks acted on. codex D10: the decode spans are :326-339 and :608-621 (my first numbers were off by

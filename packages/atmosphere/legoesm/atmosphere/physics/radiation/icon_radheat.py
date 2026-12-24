@@ -33,12 +33,13 @@ ICON's limiters and its regime switch are hard; here they are C1 in a band of re
 * ``limiter_rel_width``: ``MAX(0.1, q, diffuse)`` and ``MIN(10, slope / MAX(1e-5, cos_zenith))``
   of the slope factors, ``LOG(MAX(1, tqv))`` and the cloud-path clamp ``MIN(0.30119,
   MAX(1.008e-3, .))`` of the longwave correction.  Largest changes in the banked columns:
-  4.4e-3 W/m2 of net longwave flux and 4.0e-5 K/day; no banked column lies in a slope band.
-  In the synthetic columns placed inside each band: 0.15 % of the slope-corrected shortwave
+  4.3e-3 W/m2 of net longwave flux and 4.0e-5 K/day, all at ``MAX(1, tqv)``; no banked column
+  lies in the band of the slope factors or of the cloud-path clamp.  In the synthetic columns
+  placed inside each band: 1.6e-3 W/m2 of longwave flux, 0.15 % of the slope-corrected shortwave
   (1.5 of 1056 W/m2, at the cap of 10), 0.1 % of the shading-only one.
 * ``comparison_rel_width``: ``tqv > 15`` kg/m2, a step from 15 to 15.303.  The two regimes are
   blended as results because their coefficients and exponents are far apart but their products
-  differ by 1e-4 at 15.  Largest changes in the banked columns: 8.1e-3 W/m2 at the top of the
+  differ by 0.02 % at 15.  Largest changes in the banked columns: 8.1e-3 W/m2 at the top of the
   atmosphere and 2.7e-3 K/day.
 
 No budget is broken: the column heating still equals the flux difference (to rounding), the smooth
@@ -217,7 +218,7 @@ def lw_flux_sensitivity(tqv, clw, cli, p_half, emissivity, T_sfc, config=IconRad
     logtqv = _log(_max(tqv, _TQV_LOG_FLOOR, w))
     dlwem_o_dtg = emissivity * 4.0 * constants.sigma_sb_icon * (T_sfc * (T_sfc * T_sfc))
     lwfac2 = _LWFAC2_COEF * _exp(-(_LWFAC2_EXPONENT * logtqv))
-    # MERGE(c1, c2, tqv > 15) * EXP(MERGE(e1, e2, tqv > 15) * logtqv): the two regimes differ by 1e-4
+    # MERGE(c1, c2, tqv > 15) * EXP(MERGE(e1, e2, tqv > 15) * logtqv): the two regimes differ by 2e-4
     # relative at 15, their coefficients and exponents do not, so the results are blended
     moist = (tqv > _TQV_MOIST if config.comparison_rel_width == 0 else
              step_rel(tqv - _TQV_MOIST, tqv + _TQV_MOIST, config.comparison_rel_width))
