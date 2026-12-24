@@ -384,7 +384,7 @@ Stage C. Prompts and answers `votes/vote_C*.{md,out}` (codex jobs 11931964, 1193
 | C14 | pressure factor limits, `MIN(cloud_num, 50e6)`, `MAX(cloud_num, 10e6)`, `MAX(w, 0.05)`: A C1 / B hard | A | A | A | A |
 | C15 | Tegen `MAX(3000, zs)`, `z <= z0`: A exact, grid heights / B smooth as the dust twin | A | A | A | A |
 | C16 | tests: A separate file, gap table, check_grads, site mutants / B other | A | A | A | A |
-| V17 | proposal to make `MIN(8, ..)` hard again: withdrawn by the author after codex pointed out that its derivative is visible to autodiff; C14 stands | A, then B | not asked in the end (rate limit) | B | B (C14 unchanged) |
+| V17 | proposal to make `MIN(8, ..)` hard again: withdrawn by the author after codex pointed out that its derivative is visible to autodiff; C14 stands | A, then B | pending (queue) | B | B (C14 unchanged) |
 
 ## Review record
 
@@ -448,7 +448,9 @@ Round 2, commit 1621bcb8df. Codex (job 11932092): round-1 findings closed, equiv
 lookups, no translation error left; FIX for the mutant tool only: any failing pytest counted as "caught", and
 the port could have been picked up from another checkout. Both fixed in a33b73e3e7 (named assertion required;
 the module must lie in the script's own worktree); codex (job 11932185) on a33b73e3e7: both closed, SHIP.
-GLM: not reached yet for this check (every call on 2026-12-24 answered "429 Rate limit reached"); open, see HANDOFF.
+GLM has NOT answered for stage B yet: its direct calls on 2026-12-24 were refused (rate limit), and its request
+(the hard port of 1621bcb8df with the Fortran, and vote V17) waits in the shared queue, see HANDOFF. No answer is
+not a review.
 
 ## OPEN FOR COORDINATOR
 
@@ -488,7 +490,12 @@ inside A6 and C1; the sample points of the gradient tests (0.1-0.4 % off the fix
   `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/nwp_aerosol_cloud_number_coupling/`.
 - Stage A (oracle): done. Job 11932059 on 1621bcb8df, `ORACLE_JOB_DONE`, every gate passing on the 52-call bank.
 - Stage B (hard port): done. `50 fixtures compared, 102 output arrays, 2 fixtures not ported [...]: ALL BITWISE` in job
-  11932060 (1621bcb8df) and, after the smooth form was added, in job 11932414 (88d82267df); codex SHIP (job 11932185). GLM check of the hard port: still open (rate limit).
+  11932060 (1621bcb8df) and, after the smooth form was added, in job 11932414 (88d82267df); codex SHIP (job 11932185).
+  MISSING: GLM's check of the hard port. Submitted once as
+  `icon_port_jobs/glm/q/nwp_aerosol_cloud_number_coupling_reviewB_1.prompt` (copy: `review/review_B3_glm.md`); the answer
+  appears there as `..._reviewB_1.answer`. Stage D: copy it to `review/review_B3_glm.out`, measure its findings, record
+  them under "Review record". It also carries vote V17 (two of three votes are in, both B; C14 stands either way
+  unless GLM's reason changes the picture).
 - Stage C (smooth default): done. Decisive lines on commit 88d82267df (the branch head differs from it in this file only):
   - job 11932414: `50 fixtures compared, 102 output arrays, 2 fixtures not ported [...]: ALL BITWISE`; literal sweep
     `37 change a banked output, 9 do not`
@@ -499,9 +506,9 @@ inside A6 and C1; the sample points of the gradient tests (0.1-0.4 % off the fix
     `wfac_min`, no visible effect)
   - job 11932418: `4 failed, 15571 passed, 4 skipped` over the ten rule-check files of the brief plus
     `test_param_collector.py` and `test_param_bounds_agree.py`.
- 
-  Rule checks with failures that `origin/main` shows too: `test_no_formula_reimpl[exner_potential_temperature]`, and
-  in `tests/unit/test_param_collector.py` three tests that name other modules; both reproduced on the merge
+
+  The four failures are not from this branch, the merge base shows the same four: `test_no_formula_reimpl[exner_potential_temperature]`, and
+  in `tests/unit/test_param_collector.py` three tests that name other modules; reproduced on the merge
   base 5aee8e3658 by job 11932351 (`rulechecks_base_11932351.log`).
 - To re-run (from the job tree at a pushed commit, `icon_port_jobs/scope2/run.sbatch <job tree> <sha> "<command>"`), with
   `X="XLA_FLAGS='--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp'"` and `K` = this directory:
@@ -517,4 +524,4 @@ inside A6 and C1; the sample points of the gradient tests (0.1-0.4 % off the fix
   (commit a33b73e3e7 and later) has been voted item by item but not yet reviewed as code. Points worth a
   reviewer's time: the level-order dependence of the smooth column maximum, the hard sites listed in "The smooth
   default", the gradient at table nodes.
-- Open votes: none. OPEN FOR COORDINATOR: the seven items above.
+- Open votes: GLM's on V17 (see stage B above). OPEN FOR COORDINATOR: the seven items above.
