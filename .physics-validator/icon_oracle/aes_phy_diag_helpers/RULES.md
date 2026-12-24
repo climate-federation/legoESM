@@ -155,8 +155,8 @@ for piecewise-linear versions of the two smooth forms (job 11933449), and the te
   measured with the fixed XLA flags for 1501 numbers from 1e-4 to 0.1 m-3 at 20001 pressures from 9900.6 to 10100.4 Pa (job
   11937694, `scripts/audit2_probe2.py` in the log folder), a bit changes up to 3.7e-3 m-3 with ICON's land number (180) at
   800 hPa and more, and up to 1.9e-3 m-3 with its sea number (80); at these limits the change is 1.2e-16 relative. These limits hold for those
-  two numbers only: doubling both the number aloft and the one at 800 hPa doubles every term exactly, so a larger number at
-  800 hPa moves the limit up (arithmetic, not run).
+  two numbers only and grow with the number at 800 hPa: 7.4e-3 m-3 for 360, 1.5e-2 m-3 for 720 (1e6 m-3; job 11937845, same
+  sampling, `scripts/probe_double.py`).
 - Non-finite pressure at the smooth default (job 11932966): NaN and +inf give `cn2`, as in ICON (a NaN pressure is therefore
   not visible in the output, in ICON as here); -inf gives NaN, where ICON gives `1e6 (cn1 + (cn2 - cn1) e)`.
 - float32, 3 Pa grid 0 to 110000 Pa, land and sea: |float32 - float64| / |float64| per cell at most 2.9e-7 with ICON's
