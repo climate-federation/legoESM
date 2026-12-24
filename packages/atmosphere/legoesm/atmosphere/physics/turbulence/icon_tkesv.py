@@ -27,8 +27,8 @@ banked time steps (24 columns each) at least 11 columns have diffusivities withi
 more than 1 %; the large ones are layers whose stratification is inside the band:
 
 * Sign of the stratification.  ICON jumps there by 2 (diffusivity of scalars), 0.4 (of momentum) and 1.33
-  (dissipation).  In a near-neutral layer ``tkvm`` differs by up to 0.71, ``tkvh`` by 0.50, ``u_tens`` by 5.8 times
-  the column's largest value (nearly steady column); ``comparison_rel_width``.
+  (dissipation).  In a near-neutral layer ``tkvm`` differs by up to 0.71, ``tkvh`` by 0.50; in a nearly steady column
+  ``u_tens`` by 5.8 times and ``tke_tens`` by 79 times the column's largest value; ``comparison_rel_width``.
 * Variance of virtual potential temperature near 0: ICON switches the non-gradient flux off at a threshold, here it
   fades (``tke_tens`` 0.23); ``comparison_rel_width``.
 * Grid-scale condensation starts smoothly within 1 % of saturation (``qc_tens`` 0.25); ``positive_part_rel_width``.
@@ -38,15 +38,21 @@ more than 1 %; the large ones are layers whose stratification is inside the band
   closure's value there); ``comparison_rel_width``.
 * A trace of cloud water, below 1e-9 kg/kg, counts in part (up to 0.41 in ``qv_tens`` for qc = 1e-25 everywhere).
 * Overcast layers: cover 0.9975 instead of 1 (``MIN(1, .)`` at its tie); ``limiter_rel_width``.
+* Roughness just below ``gz0 = 0.01`` m2 s-2: the two forms of the minimum diffusivities are blended (``tke_tens`` 10 times
+  the largest value of a nearly steady column); ``comparison_rel_width``.
+* TKE source of the subgrid orography: fades out below 1 % of its two terms plus the dissipation (``tke_tens`` 0.011);
+  ``positive_part_rel_width``.
+* The diagnostic ``tet_flux`` keeps a kink in exactly calm, exactly neutral air, where both operands of its MAX are 0.
 
-Invariants.  Kept: diffusivities above their minima, cover in [0, 1], qv and qc >= 0, condensation conserves
-qv + qc.  Weakened: ``MAX(qv, 0)`` and ``MAX(qc, 0)`` remove up to 4/27 of 1 % of a value inside the band, at most
-5e-5 kg/m2 per step in the banked time steps, where ICON's own column budget is off by up to 9e-3 kg/m2 (its
+Invariants.  Kept: diffusivities of :func:`turb_tkesv` above their minima (the initialisation has none), cover in
+[0, 1], qv and qc >= 0, condensation conserves qv + qc.  Weakened: ``MAX(qv, 0)`` and ``MAX(qc, 0)`` remove up to 4/27
+of the band (1 % of old value + source + result) from a value inside it, at most 5e-5 kg/m2 per step in the banked time steps, where ICON's own column budget is off by up to 9e-3 kg/m2 (its
 non-gradient flux divergence is not weighted with density, :1982).
 
-Kept exact, because they cannot act on states the scheme produces (vote G9): ``MAX(Exner, 1e-25)``,
-``MAX(SQRT(tke), 1e-25)``, ``tau < 1e-25`` (needs TKE above 1e46), ``MAX(Gm2 c**2, 1e-25)``, the second
-``MAX(tke, tkemin)`` of the initialisation, ``MIN(cover, 1)`` of a mean of covers, ``MAX(discr, 0)`` of a positive
+Kept exact, because they cannot act on states the scheme produces, or at TKE = 0 only (vote G9): ``MAX(Exner, 1e-25)``,
+``MAX(SQRT(tke), 1e-25)`` (TKE = 0), ``tau < 1e-25`` (needs TKE above 1e46), ``MAX(Gm2 c**2, 1e-25)``, the second
+``MAX(tke, tkemin)`` of the initialisation, ``MAX(S2, 1e-25)`` of a Richardson number of which only the sign is used,
+and only by the hard form, ``MIN(cover, 1)`` of a mean of covers, ``MAX(discr, 0)`` of a positive
 definite form, the 0/1 cloud scheme for sigma <= 1e-25.  Height ramps, masks, ``l_pat`` and level selections do not
 depend on the state.
 

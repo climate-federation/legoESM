@@ -380,10 +380,12 @@ def test_cloud_cover_and_variance_split_keep_their_bounds():
     cover, water = tk.sgscld_b95(cfg, tk.closure(cfg), q1 * sigma, sigma, q_t)
     assert bool((cover >= 0.0).all()) and bool((cover <= 1.0).all())
     assert bool((water >= 0.0).all()) and bool((water <= q_t).all())
-    tt, qq, cor, wet = (jnp.asarray(x) for x in (r.uniform(0.0, 1.0, 4000), r.uniform(0.0, 1.0e-6, 4000),
-                                                 r.uniform(-1.2, 1.2, 4000), r.uniform(100.0, 400.0, 4000)))
+    tt, ratio, cor, wet = (jnp.asarray(x) for x in (r.uniform(0.0, 1.0, 4000), r.uniform(0.8, 1.2, 4000),
+                                                    r.uniform(-1.05, -0.95, 4000), r.uniform(100.0, 400.0, 4000)))
+    qq = tt * ratio * (1.01 / wet) ** 2                          # heat and moisture parts nearly cancel: inside the band
     th, q, pt = tk._theta_v_variance(tk.switches(cfg), tt, qq, cor * jnp.sqrt(tt * qq), 1.01, wet)
-    assert bool((pt >= 1.0e-25).all())
+    size = 1.01 ** 2 * tt * (1.0 + ratio + 2.0 * jnp.abs(cor) * jnp.sqrt(ratio))
+    assert bool((pt >= 1.0e-25).all()) and bool(((pt > 1.0e-25) & (pt < 0.01 * size)).any())
     np.testing.assert_allclose(th * 1.01 + q * wet, pt, rtol=1e-9, atol=1e-12)
 
 
