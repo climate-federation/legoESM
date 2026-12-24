@@ -49,10 +49,10 @@ def _compare(*args):
 
 
 def test_hard_form_is_bitwise_icon():
-    """Every banked oracle array of the three tables; the 20 subnormal values count as zero."""
+    """Every banked oracle array of the four tables; the 24 subnormal values count as zero."""
     r = _compare()
-    want = ("RESULT port-vs-oracle (hard, mutant=none): 62/62 arrays, "
-            "20 subnormal oracle values as zero, ALL BITWISE")
+    want = ("RESULT port-vs-oracle (hard, mutant=none): 92/92 arrays, "
+            "24 subnormal oracle values as zero, ALL BITWISE")
     assert r.returncode == 0 and want in r.stdout, r.stdout[-4000:] + r.stderr[-4000:]
 
 
@@ -113,15 +113,22 @@ def test_cached_geometry_factors_are_used_as_given(table, bank):
     assert float(jnp.max(first[0] - optics[2])) > 1e-3 and float(jnp.max(first[3])) > 1.01
 
 
-def test_zero_longitude_offset_takes_the_western_widths(table):
-    """MERGE(sig_E, sig_W, dlon > 0) at dlon = 0 exactly.  The bank does not see this side (its only
-    zero offsets are plume centres, where the widths drop out), so it is checked against the
-    Fortran expression evaluated by hand; T10 "width_ge" is the undetected mutant of RULES.md."""
-    p, dlat = 3, 4.0
-    f = sp.aes_precalc_sp_aop_profile(table, table.plume_lon[p:p + 1], table.plume_lat[p:p + 1] + dlat)
-    for feature in (0, 1):
-        t = {k: float(getattr(table, k)[feature, p]) for k in ("sig_lon_w", "sig_lat_w", "sig_lat_e", "theta", "ftr_weight")}
-        assert t["sig_lat_w"] != t["sig_lat_e"]
-        lon1, lat1 = np.sin(t["theta"]) * dlat, np.cos(t["theta"]) * dlat
-        want = t["ftr_weight"] * np.exp(-0.5 * ((lon1 / t["sig_lon_w"]) ** 2 + (lat1 / t["sig_lat_w"]) ** 2))
-        np.testing.assert_allclose(float(f[feature][0, p]), want, rtol=1e-13)
+def test_hard_form_with_the_shipped_math_functions(bank):
+    """The bitwise run swaps glibc into the hooks; with the port's own exp, log, pow, sin and cos the
+    oracle is met to rounding."""
+    z = bank["switch"]
+    for key, got in cp.evaluate(sp, z, sp.ICON_MACV2SP_HARD_LIMIT).items():
+        np.testing.assert_allclose(got, z[f"out_{key}"], rtol=1e-11, atol=1e-300, err_msg=key)
+
+
+def test_column_optical_depth_at_a_plume_centre(bank):
+    """Analytic: at its own centre both Gaussians are 1 and the profile sums to 1 over the levels, so the
+    column optical depth of plume p is the sum over its features of time weight * feature weight * aod_spmx."""
+    z = bank["real"]
+    table = cp.parameter_table(sp, z)
+    tw, tw_bg = sp.nwp_set_time_weight(table, fx.FULL_DATE)
+    aod_550, dnovrn = sp.nwp_sp_plume_profile_550(
+        table, tw, tw_bg, *(jnp.asarray(z[f"in_{k}"])[:9] for k in ("z", "dz", "oro", "lon", "lat")))
+    want = np.asarray((tw * table.ftr_weight).sum(axis=0) * table.aod_spmx)
+    np.testing.assert_allclose(np.diagonal(np.asarray(aod_550.sum(axis=1))), want, rtol=1e-13)
+    assert want.min() > 0.0 and float(dnovrn.min()) > 1.0

@@ -1,4 +1,4 @@
-"""ICON MACv2-SP simple-plume anthropogenic aerosol, NWP and AES variants (hard form).
+"""ICON MACv2-SP simple-plume anthropogenic aerosol, NWP and AES variants.
 
 ORACLE.  ICON release-2026.10 (7de853356c), ``src/atm_phy_bcs/mo_bc_aeropt_splumes.f90``
 (NWP physics) and ``src/atm_phy_bcs/mo_bc_aeropt_splumes_opt.f90`` (AES physics), compiled
@@ -38,16 +38,43 @@ calendar is the caller's.  The year and week index are computed in Python and a 
 outside the table raises ``ValueError`` where ICON stops the model (vote H4); the time
 weights then enter the kernels as arrays, so a kernel traces once for all dates.
 
-HARD FORM ONLY (stage B of the port).  Every expression keeps ICON's operation order; with
-glibc ``exp``/``log``/``pow``/``sin``/``cos`` swapped into the hooks below, x64 and
-``XLA_FLAGS='--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp'`` the port equals
-the compiled ICON routines on the banked fixtures (``port/compare_port.py``,
-``tests/atmosphere/test_icon_macv2sp_oracle.py``).  The switches on model state (the
-0 / 15 km clip of the height, ``z >= oro``, the ``TINY`` tests, the floor and the limits of
-the cloud-number factor) are still ICON's hard ones: the smooth differentiable default
-(CLAUDE.md RULE 5) is the next stage.
+HARD LIMIT = ICON.  Every expression keeps ICON's operation order.  With all widths of
+:class:`MACv2SPConfig` 0 (``ICON_MACV2SP_HARD_LIMIT``), glibc ``exp``/``log``/``pow``/``sin``/
+``cos`` in the hooks below, x64 and ``XLA_FLAGS='--xla_cpu_max_isa=SSE4_2
+--xla_disable_hlo_passes=algsimp'`` the port returns the bytes of the compiled ICON routines on
+the banked fixtures (``port/compare_port.py``, ``tests/atmosphere/test_icon_macv2sp_oracle.py``),
+subnormal values excepted (below).
+
+DEFAULT = DIFFERENTIABLE (CLAUDE.md RULE 5).  Each switch on model state is C1 at the default
+widths (``tests/atmosphere/test_icon_macv2sp_smooth.py``):
+
+* ``MAX(0, z / 15 km)`` and ``MIN(z / 15 km, 1)`` under the powers of the vertical profile:
+  the power is multiplied by a ramp that is 0 at the clip and 1 from 7.5 m above sea level
+  (7.5 m below 15 km) on.  Without it the slope at sea level is infinite for ``beta_a < 2``;
+* ``z >= oro``: weight 1 at and above the orography, ramp to 0 over 7.5 m BELOW it;
+* ``x > TINY`` before the divisions by an optical depth: blend of ICON's two branches over
+  1e-9 of optical depth;
+* the floor 1e-6 and the limits 0.1 and 3 of the droplet-number factor: relative band 0.01.
+
+State independent, ported exactly: the longitude wrap, east or west widths, the year and week
+index, ``MIN(1, 700 nm / lambda)``, the test ``year > 1850``.
 
 KNOWN DIFFERENCES FROM ICON.
+Smooth default against the hard limit, on the banked fixtures (per column in
+``tests/atmosphere/icon_macv2sp_smooth_gaps.json``; relative to the largest value of the array):
+* a level 2 m above sea level loses optical depth, 2.6e-2 of the largest plume optical depth
+  of a level; the other levels of the column take it up, the column sum is ICON's;
+* a level 2 m below 15 km: 2.2e-2, in a plume given ``beta_b = 1.5``; nothing above 1e-15 in
+  ICON's own table, whose ``beta_b`` is 8 and more;
+* a level 2 m BELOW the orography, which a model grid does not have, gets plume aerosol where
+  ICON gives none: 8.9e-2 in the mixed optical depth, 4.4e-3 in ``dNovrN``.  There the column
+  sum is not ICON's;
+* the albedo and asymmetry of levels with an optical depth below 1e-9 change by up to their
+  full value; the optical depth, its scattered part and its first moment by 3e-10 or less;
+* the droplet-number factor differs by at most 0.25 % within 1 % of the floor or a limit and
+  stays inside [0.1, 3].
+
+In both forms:
 * Subnormal numbers: XLA on CPU flushes them to zero.  Where ICON's Gaussian factor is
   subnormal (a column tens of standard deviations from a plume) the port returns 0.
 * ICON's AES geometry factors are cached in model memory and recomputed only while
@@ -71,6 +98,53 @@ from legoesm import constants
 from legoesm.atmosphere.physics.microphysics.icon_switches import as_weight, fmax_gf10, fmin_gf10, if_
 from legoesm.atmosphere.physics.radiation.ecrad_ifs.mcica_solvers import seqsum
 from legoesm.core.smooth import max_rel, min_rel, stable_div, step_rel, validate_smoothing_width
+
+__physics_contract__ = {
+    "summary": (
+        "ICON MACv2-SP simple plumes: analytic anthropogenic aerosol optics (nine plumes, two rotated "
+        "Gaussians each, beta-function profile below 15 km, annual cycle times yearly weight, Angstrom "
+        "scaling) mixed into a background aerosol, and the Twomey droplet-number ratio."
+    ),
+    "inputs": {
+        "z/zf": "m above sea level (full levels)", "dz": "m", "oro/z_sfc": "m", "lon/lat": "deg (kernels)",
+        "lon_rad/lat_rad": "rad (interfaces)", "lam": "nm", "sw_wv1/sw_wv2": "1/cm",
+        "aod/ssa/asy": "1 (optical depth, single-scattering albedo, asymmetry per layer and band)",
+        "date": "(year, day of year, days in year, s in the day)",
+    },
+    "outputs": {
+        "aod/ssa/asy": "1 (background plus plumes)", "dNovrN/x_cdnc": "1 (droplet-number ratio)",
+        "cloud_num_fac": "1 (droplet-number factor between two dates, 0.1 to 3)",
+    },
+    "sign_convention": (
+        "Optical depths are positive amounts added to the background. Kernels and optics arrays: index 0 "
+        "= lowest level; interface heights zf, dz: index 0 = model top, as in ICON."
+    ),
+    "conserves": ["none"],
+    "differentiable": True,
+    "reference": (
+        "Stevens et al. (2017), GMD 10, 433-452; ICON release-2026.10-public 7de853356c "
+        "mo_bc_aeropt_splumes.f90 and mo_bc_aeropt_splumes_opt.f90"
+    ),
+    "idealized_test": (
+        "tests/atmosphere/test_icon_macv2sp_oracle.py: bitwise vs the compiled ICON routines at the hard "
+        "limit; column optical depth at a plume centre = weights times the plume maximum. "
+        "tests/atmosphere/test_icon_macv2sp_smooth.py: RULE 5 gaps, check_grads per switch."
+    ),
+}
+
+__param_spec__ = {
+    "MACv2SPConfig": {
+        "scheme_key": "atm.radiation.MACv2SPConfig",
+        "params": {},
+        "excluded": {
+            "sea_level_rel_width": "RULE 5 smoothing width (numerics), not trainable (vote W10)",
+            "plume_top_rel_width": "RULE 5 smoothing width (numerics), not trainable (vote W10)",
+            "orography_rel_width": "RULE 5 smoothing width (numerics), not trainable (vote W10)",
+            "presence_width": "RULE 5 smoothing width (numerics), not trainable (vote W10)",
+            "limiter_rel_width": "RULE 5 smoothing width (numerics), not trainable (vote W10)",
+        },
+    },
+}
 
 # --- time axis of the table (NWP :33-36, :209-212; AES :218-219, :582-586) ---
 NTIMES = 52                    # steps of the annual cycle

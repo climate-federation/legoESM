@@ -1,0 +1,202 @@
+"""RULE 5 of the MACv2-SP port: the smooth default of every switch on model state.
+
+Per switch: the hard limit is ICON bitwise (``test_icon_macv2sp_oracle.py``, whose table "switch"
+has inputs inside every smoothing band), the gap at the default is recorded per column, and the
+derivative through the switch at the default passes ``check_grads``.
+"""
+import functools
+import importlib.util
+import json
+from pathlib import Path
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+import pytest
+from jax.test_util import check_grads
+from legoesm.atmosphere.physics.radiation import icon_macv2sp as sp
+
+jax.config.update("jax_enable_x64", True)
+
+PV = Path(__file__).resolve().parents[2] / ".physics-validator" / "icon_oracle" / "macv2_sp_simple_plumes"
+GAPS = json.loads(Path(__file__).with_name("icon_macv2sp_smooth_gaps.json").read_text())
+_spec = importlib.util.spec_from_file_location("macv2sp_compare_port_smooth", PV / "port" / "compare_port.py")
+cp = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(cp)
+
+HARD = sp.MACv2SPConfig(**sp.ICON_MACV2SP_HARD_LIMIT)
+DEFAULT = sp.MACv2SPConfig()
+FIELDS = sp.MACv2SPConfig._fields
+# field: (table/group, its columns whose input lies inside the band; date pairs for "limits")
+BANDS = {"sea_level_rel_width": ("switch/plume", "2 3".split()),
+         "plume_top_rel_width": ("switch/plume", "7 8".split()),
+         "orography_rel_width": ("switch/plume", "11 12".split()),
+         "presence_width": ("real/mixed", [str(c) for c in range(36)]),
+         "limiter_rel_width": ("switch/limits", "1 2 3 6 7 8 11 12 13".split())}
+
+
+@pytest.fixture(scope="module")
+def bank():
+    return dict(cp.cases(PV / "banked"))
+
+
+@pytest.fixture(scope="module")
+def table(bank):
+    return cp.parameter_table(sp, bank["switch"])
+
+
+@pytest.mark.parametrize("field", FIELDS + ("all_default",))
+def test_recorded_gap_per_column(field, icon_gaps):
+    gaps = icon_gaps.measure(PV / "port" / "smooth_gaps.py", PV / "banked")[field]
+    assert gaps.keys() == GAPS[field].keys()
+    for case, recorded in GAPS[field].items():
+        icon_gaps.check(gaps[case], recorded)
+
+
+def test_every_switch_has_a_recorded_gap_in_its_band():
+    assert set(BANDS) == set(FIELDS)
+    for field, (case, columns) in BANDS.items():
+        recorded = GAPS[field][case]
+        assert set(columns) <= set(recorded) and min(recorded[c] for c in columns) > 1e-5, field
+
+
+def _columns(z):
+    return [jnp.asarray(z[f"in_{k}"]) for k in ("z", "dz", "oro", "lon", "lat")]
+
+
+def _plume_aod(table, bank, config, col, lev, height):
+    """Optical depth of plume 4 at one level of table "switch" as a function of that level's height."""
+    z, *rest = _columns(bank["switch"])
+    weights = sp.nwp_set_time_weight(table, cp.date(bank["switch"]["in_full_date"]))
+    return sp.nwp_sp_plume_profile_550(table, *weights, z.at[col, lev].set(height), *rest, config)[0][col, lev, 3]
+
+
+def _present(table, config, x):
+    """Plume optics at 550 nm for a total optical depth x * 1e-9."""
+    aod_550 = x * 1e-9 * (jnp.linspace(0.05, 0.15, 9) / 0.9)[None, None, :]
+    _, ssa, asy = sp.nwp_sp_aop_profile_wavelength(table, 550.0, aod_550, config)
+    return jnp.array([ssa[0, 0], asy[0, 0]])
+
+
+def _present_mixed(table, bank, config, x):
+    """Mixed optics at the top level (above 15 km, no plume) for a background optical depth x * 1e-9."""
+    z = bank["switch"]
+    host = [jnp.asarray(z[f"in_{k}"])[:1] for k in ("lon_rad", "lat_rad", "zf", "dz_td", "oro")]
+    aod, ssa, asy = (jnp.full((1, 16, 1), v) for v in (1.0e-9, 0.9, 0.6))
+    out = sp.nwp_add_bc_aeropt_splumes(table, (2005, 182, 365, 0), *host, jnp.array([14000.0]), jnp.array([15000.0]),
+                                       aod * x, ssa, asy, config=config)
+    return jnp.array([out[1][0, -1, 0], out[2][0, -1, 0]])
+
+
+def _probe(name, table, bank, config):
+    """x in (0, 1) across the smoothing band of one switch -> the outputs behind it, of order one."""
+    band = 5.0e-4 * 15000.0
+    oro = float(bank["switch"]["in_oro"][11])
+    lev = int(np.argmin(np.abs(bank["switch"]["in_z"][0] - 15000.0)))
+    aod = functools.partial(_plume_aod, table, bank, config)
+    scale = {"sea_level": 1e-5, "plume_top": 1e-4, "orography": 1e-2}.get(name)
+    return {
+        "sea_level": lambda x: aod(2, 0, band * x) / scale,
+        "plume_top": lambda x: aod(7, lev, 15000.0 - band * x) / scale,
+        "orography": lambda x: aod(11, 0, oro - band * x) / scale,
+        "presence_plume": lambda x: _present(table, config, x),
+        "presence_mixed": lambda x: _present_mixed(table, bank, config, x),
+        "floor": lambda x: sp.nwp_cloud_num_limits(1.0e-6, 1.0e-6 * (1.0 + 0.02 * (x - 0.5)), config),
+        "lower_limit": lambda x: 10.0 * sp.nwp_cloud_num_limits(0.1 * (1.0 + 0.02 * (x - 0.5)), 1.0, config),
+        "upper_limit": lambda x: sp.nwp_cloud_num_limits(3.0 * (1.0 + 0.02 * (x - 0.5)), 1.0, config),
+    }[name]
+
+
+SWITCHES = ("sea_level", "plume_top", "orography", "presence_plume", "presence_mixed", "floor", "lower_limit",
+            "upper_limit")
+
+
+@pytest.mark.parametrize("name", SWITCHES)
+def test_gradient_through_the_switch(name, table, bank):
+    """At the default: finite, non-zero, equal to finite differences, and not the hard derivative."""
+    smooth, hard = (jax.jit(_probe(name, table, bank, c)) for c in (DEFAULT, HARD))
+    for x in (0.3, 0.45, 0.6):
+        d = np.atleast_1d(jax.jacfwd(smooth)(x))
+        assert np.isfinite(d).all() and (np.abs(d) > 1e-3).all(), (x, d)
+        check_grads(smooth, (x,), order=1, modes=("fwd", "rev"), eps=1e-6, rtol=1e-6, atol=1e-8)
+        assert not np.allclose(d, np.atleast_1d(jax.jacfwd(hard)(x)), rtol=1e-3), x
+
+
+@pytest.mark.parametrize("name", SWITCHES)
+def test_switch_is_continuous_and_exact_outside_its_band(name, table, bank):
+    """At both ends of the band value and slope meet the hard form's branches (C1), and beyond the
+    ends the smooth form is the hard one."""
+    smooth, hard = (jax.jit(_probe(name, table, bank, c)) for c in (DEFAULT, HARD))
+    for x in (-0.2, 1.4):
+        np.testing.assert_allclose(smooth(x), hard(x), rtol=1e-12, atol=1e-15)
+    slope, eps = jax.jit(jax.jacfwd(_probe(name, table, bank, DEFAULT))), 1e-6
+    for x in (0.0, 1.0):
+        np.testing.assert_allclose(smooth(x + eps), smooth(x - eps), atol=1e-4)
+        np.testing.assert_allclose(slope(x + eps), slope(x - eps), atol=1e-3)
+
+
+@pytest.mark.parametrize("name", ["sea_level", "plume_top"])
+def test_hard_height_clip_has_an_infinite_slope(name, table, bank):
+    """Why the height clips need the ramp: ICON's eta**(a-1) at eta = 0 and (1-eta)**(b-1) at eta = 1."""
+    assert not np.isfinite(jax.jacfwd(_probe(name, table, bank, HARD))(0.0))
+    assert np.isfinite(jax.jacfwd(_probe(name, table, bank, DEFAULT))(0.0))
+
+
+@pytest.mark.parametrize("dtype", [jnp.float64, jnp.float32])
+@pytest.mark.parametrize("name", ["real", "synthetic", "switch"])
+def test_default_gradients_are_finite_on_every_column(name, dtype, bank):
+    """Levels at, below and next to 0 m, 15 km and the orography, signed zeros, columns without aerosol."""
+    z = bank[name]
+    table = jax.tree.map(lambda a: a.astype(dtype), cp.parameter_table(sp, z))
+    date = cp.date(z["in_full_date"])
+    lon, lat, zf, dz, z_sfc, wv1, wv2, *optics = (
+        jnp.asarray(z[f"in_{k}"], dtype) for k in ("lon_rad", "lat_rad", "zf", "dz_td", "oro", "wv1", "wv2",
+                                                   "bg_aod", "bg_ssa", "bg_asy"))
+
+    def total(zf, dz, z_sfc, *optics):
+        nwp = sp.nwp_add_bc_aeropt_splumes(table, date, lon, lat, zf, dz, z_sfc, wv1, wv2, *optics)
+        aes = sp.aes_add_bc_aeropt_splumes_opt(table, date, lon, lat, zf, dz, z_sfc, wv1, wv2, *optics)[:4]
+        fac = sp.nwp_cloud_num_scaling_factor(table, (1900, 182, 365, 0), date, lon, lat, zf, dz, z_sfc)
+        return sum(jnp.sum(a) for a in (*nwp, *aes, fac))
+
+    grads = jax.jit(jax.grad(total, argnums=tuple(range(6))))(zf, dz, z_sfc, *optics)
+    for g, what in zip(grads, ("zf", "dz", "z_sfc", "aod", "ssa", "asy")):
+        assert g.dtype == dtype and bool(jnp.all(jnp.isfinite(g))), what
+    assert float(jnp.max(jnp.abs(grads[0]))) > 0.0 and float(jnp.max(jnp.abs(grads[1]))) > 0.0
+
+
+@pytest.mark.parametrize("name", ["real", "switch"])
+def test_default_jit_equals_eager(name, bank):
+    z = bank[name]
+    table, date = cp.parameter_table(sp, z), cp.date(z["in_full_date"])
+    args = [jnp.asarray(z[f"in_{k}"]) for k in ("lon_rad", "lat_rad", "zf", "dz_td", "oro")]
+    optics = [jnp.asarray(z[f"in_{k}"]) for k in ("wv1", "wv2", "bg_aod", "bg_ssa", "bg_asy")]
+    for fn, a, static in ((sp.nwp_add_bc_aeropt_splumes, (table, date, *args, *optics), 1),
+                          (sp.aes_add_bc_aeropt_splumes_opt, (table, date, *args, *optics), 1),
+                          (sp.nwp_cloud_num_scaling_factor, (table, (1900, 182, 365, 0), date, *args), (1, 2))):
+        for e, j in zip(jax.tree.leaves(fn(*a)), jax.tree.leaves(jax.jit(fn, static_argnums=static)(*a))):
+            np.testing.assert_allclose(j, e, rtol=1e-11, atol=1e-13)
+
+
+def test_default_keeps_the_column_optical_depth_and_the_limits(table, bank):
+    """The ramps at sea level and 15 km are inside the normalised profile: the column sum is ICON's.
+    The droplet factor stays inside [0.1, 3] and the albedo inside [0, 1]."""
+    z = bank["switch"]
+    weights = sp.nwp_set_time_weight(table, cp.date(z["in_full_date"]))
+    column = {c: sp.nwp_sp_plume_profile_550(table, *weights, *_columns(z), c)[0].sum(axis=1) for c in (DEFAULT, HARD)}
+    above = np.asarray(z["in_z"][:, 0] >= z["in_oro"])
+    assert above.sum() == 12
+    np.testing.assert_allclose(column[DEFAULT][above], column[HARD][above], rtol=1e-13, atol=1e-18)
+    out = cp.evaluate(sp, z, DEFAULT._asdict())
+    fac = np.asarray(out["cloud_num_fac"])
+    assert fac.min() == 0.1 and fac.max() == 3.0
+    for v in ("nwp", "aes"):
+        ssa = np.asarray(out[f"{v}_add_ssa"])
+        assert ssa.min() >= 0.0 and ssa.max() <= 1.0
+
+
+@pytest.mark.parametrize("field", FIELDS)
+@pytest.mark.parametrize("bad", [-0.01, float("nan"), float("inf"), True, 1e-30])
+def test_illegal_width_raises(field, bad):
+    with pytest.raises(ValueError, match=field):
+        sp.nwp_cloud_num_limits(1.0, 1.0, DEFAULT._replace(**{field: bad}))
