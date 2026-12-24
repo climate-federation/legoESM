@@ -443,7 +443,10 @@ findings of stage A round 6 confirmed.
    test.
 3. The mutant control accepted any subset of the `phytend_*` files. HELD: exact file names now.
 4. An empty comparison would have counted as bitwise. HELD: it is an error now.
-GLM_B_PLACEHOLDER
+GLM: no verdict yet. It voted (batch 4); its eleven direct review calls of 2026-12-24 were all refused (HTTP
+429, rate limit). One request with the whole module, the Fortran and all open questions of stages B and C is in
+the shared queue since then: `icon_port_jobs/glm/q/nwp_util_phys_reviewBC_1` (copy of the request:
+`reviewBC_glm_prompt.md`).
 agy (Gemini): not available on 2026-12-24.
 
 ### Votes of stages B and C (author Claude / GLM / codex; prompt and answers `vote4_*`)
@@ -564,9 +567,21 @@ Stages A, B and C are complete; stage D (final review by codex and GLM, pull req
   compare BITWISE on every array of 33 files` and `ORACLE_JOB_DONE` (job 11932307 on commit c5cc5b74c0).
 - Port against oracle: `compare_port.py <banked>` with the flags in its docstring, `--jit`, `--mutants`,
   `--sites`. New gap table after any change of a smooth form: `smooth_gaps.py <banked> <out.json>`.
-FINAL_RUNS_PLACEHOLDER
-- Still owed to the review: GLM has not seen the port (service answered HTTP 429 to every request of
-  2026-12-24 after the vote); stage D must get its verdict. codex saw the hard form once (FIX, all four
-  findings fixed), not the fixes and not stage C.
+- Proof, port and tests:
+  - commit a69ffd0be6 (module, compare script, `test_icon_nwp_util_phys.py` unchanged since): 205 of 205 arrays
+    bitwise (11932435), 7 of 7 mutants (11932436), hard-form tests 19 passed (11932437);
+  - commit 28cf9051b1 (only the smooth test file changed): `test_icon_nwp_util_phys_smooth.py` 110 passed (11932862);
+  - tree mutants, one edited site of the module each, all caught by the test named for them: 14 (11932633) and,
+    after the gradient test of `swdir_s` / `rel_hum` was rewritten, 2 (11932863, the unmutated test passes there).
+- Proof, rule checks on a69ffd0be6: contracts, param specs, inline coefficients, private imports, dispatch, strict
+  validation 865 passed (11932438); constants 7315 passed (11932439); saturation and formula re-implementation 7339
+  passed, 1 failed (11932440); reachability, collector, undefined names, import boundaries 42 passed, 3 failed (11932441).
+  The 4 failures (`test_no_canonical_formula_reimpl[exner_potential_temperature]` and
+  `test_spec_modules_matches_gate_annotated_set`, `test_seeded_values_recover_defaults`,
+  `test_as_dict_respects_declared_finite_bounds` of `test_param_collector.py`) are the same 4 on the branch's base
+  commit 5aee8e3658 (11932840); this module is annotated and registered, so it adds nothing to the drift.
+- Still owed to the review: the GLM verdict. Its request is queued (see "Review at the end of stage B"); if
+  `nwp_util_phys_reviewBC_1.answer` is there when stage D starts, measure its findings first. codex saw the hard
+  form once (FIX, all four findings fixed), not the fixes and not stage C.
 - Open votes: none.
 - OPEN FOR COORDINATOR: items 1-5 above.
