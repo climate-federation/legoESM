@@ -231,6 +231,9 @@ Round A2 on 5159618c46 (codex job 11942213: FIX, two texts; GLM: SHIP). Both fou
 Votes of round A2 (Claude / GLM / codex): random inputs rounded to 7 digits A / A / A; sensitivity factor 1 + 1e-6 A / A / A; outputs filled with -999 before each call
 A / A / A; findings F1 to F5 recorded and reported, nothing works around them A / A / A.
 
+Round A3 on 84ddecda95 (codex job 11942255: FIX, wording of the F1 item under HANDOFF; GLM: SHIP). The item now names the extreme-UV and non-LTE
+routines and says that the factors are medians.
+
 ## HANDOFF
 
 Branch `feat/icon2-upatmo_rad_srbc_euv_no` (from origin/main 73fadbb1b3). Edit tree `/burg-archive/glab/users/pg2328/_icon2_upatmo_rad_srbc_euv_no_edit`,
@@ -254,8 +257,9 @@ Next, stage B (hard form, bitwise):
 7. `param_collector.SPEC_MODULES`: insert only after `legoesm.atmosphere.physics.radiation.ozone_cariolle`.
 
 OPEN FOR COORDINATOR:
-- F1: ICON feeds the Schumann-Runge routine the O2 column of one layer, the other two schemes the column from the top. Which one a legoESM caller
-  passes is a wiring decision; on the synthetic columns the layer column gives 2.3 to 2.5 times the heating at pressures above 0.01 Pa. Possibly worth a question to the ICON developers.
+- F1: ICON feeds the Schumann-Runge routine the O2 column of one layer, but its extreme-UV and non-LTE routines the column from the top. Which one a legoESM
+  caller passes is a wiring decision; on the synthetic columns the layer column gives more heating, in the median 2.3 times (0.01 to 1 Pa) and 2.5 times (1 to
+  100 Pa), single cells 2.0 to 3.1 times. Possibly worth a question to the ICON developers.
 - A caller of the extreme-UV routine needs the Sun-Earth distance and the date. The repository's orbit code gives `(a/r)^2`; ICON's VSOP87 is not in it.
 - ICON's gas constant 8.314472 has to be added to `legoesm/constants.py` in stage B (it is missing).
 
