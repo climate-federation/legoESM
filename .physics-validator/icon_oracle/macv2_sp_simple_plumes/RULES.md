@@ -317,8 +317,9 @@ interfaces; "scattering moments": ssa tau and g ssa tau of the mixed optics.
 | `MAX(1e-6, ref)`, `MAX(0.1, fac)`, `MIN(.., 3)` (NWP :773-774) | hard | `max_rel`, `min_rel` | `limiter_rel_width` 0.01 | 2.5e-3 at the upper limit, 8.3e-4 at the floor, 8.3e-5 at the lower limit, relative to the largest factor 3 (0.25 % of the limit itself in each case) | none: the factor stays in [0.1, 3] |
 
 The normalisation `prof/beta_sum` (through `stable_div`, same value, derivative without `beta_sum**2`) uses the ramped values, so the first two rows move optical depth between levels only.
-A level at or below 0 m has no plume aerosol in either form when `beta_a > 1`; for `beta_a <= 1` ICON gives a finite or
-infinite value there (K3) and the smooth form 0 (no such table exists). K2 is kept: a column without a level between 0
+A level at or below 0 m has no plume aerosol in either form when `beta_a > 1`. For `beta_a = 1` ICON fills it (`0**0 = 1`)
+and the smooth form leaves it empty; for `beta_a < 1` ICON's power is infinite there, so the sum over the column is infinite
+too and the level gets `Inf/Inf` = NaN (K3), the others 0, while the smooth form stays finite (no such table exists). K2 is kept: a column without a level between 0
 and 15 km is NaN in both forms where ICON divides 0 by 0 (vote W8); ICON's NWP variant writes 0 below the orography,
 the default there only from 7.5 m below on. Single precision, measured on columns of ICON's table (job 11933243, commit
 ab6569af3b): values agree with double precision to 8e-7 and gradients to 6e-5 relative for lowest levels up to 10 km;

@@ -4,6 +4,8 @@ Per switch: the hard limit is ICON bitwise under glibc's math functions and fixe
 (``test_icon_macv2sp_oracle.py``, whose table "switch" has inputs inside every smoothing band), the gap at
 the default is recorded per column, and the derivative through the switch at the default passes ``check_grads``.
 """
+import ast
+import collections
 import functools
 import importlib.util
 import inspect
@@ -125,25 +127,59 @@ def test_optical_depth_threshold_is_exclusive(variant, dtype, table, bank):
     """ICON divides only by a depth ABOVE the smallest normal number of its precision.  At it the albedo stays the
     scattering depth and the asymmetry (here 1) the first moment, hard form and default; one unit in the last place
     above it the hard form divides both.  The plumes alone have the albedo 1 and the asymmetry 0 at it.  Without any
-    aerosol the derivatives of albedo and asymmetry to the optical depth are those of the scattering depth and of its
-    first moment, 1 and 0.5."""
+    aerosol the derivatives of the optical depth, albedo and asymmetry to the background optical depth are those of the
+    depth, of the scattering depth and of its first moment: 1, 1 and 0.5."""
     tiny = np.finfo(dtype).tiny
     z, table = bank["switch"], jax.tree.map(lambda a: a.astype(dtype), table)
     host = [jnp.asarray(z[f"in_{k}"], dtype)[:1] for k in ("lon_rad", "lat_rad", "zf", "dz_td", "oro")]
     add = {"nwp": sp.nwp_add_bc_aeropt_splumes, "aes": sp.aes_add_bc_aeropt_splumes_opt}[variant]
     one, band = jnp.ones((1, 16, 1), dtype), (jnp.array([14000.0], dtype), jnp.array([15000.0], dtype))
 
-    def optics(depth, config, asy=0.5):      # albedo and asymmetry of the top level, above 15 km: no plume
+    def optics(depth, config, asy=0.5):      # depth, albedo and asymmetry of the top level, above 15 km: no plume
         out = add(table, (2005, 182, 365, 0), *host, *band, depth * one, one, asy * one, config=config)
         assert out[1].dtype == dtype
-        return jnp.array([out[1][0, -1, 0], out[2][0, -1, 0]])
+        return jnp.array([a[0, -1, 0] for a in out[:3]])
     for depth, config, want in ((tiny, HARD, tiny), (tiny, DEFAULT, tiny), (np.nextafter(tiny, dtype(1.0)), HARD, 1.0)):
-        assert optics(depth, config, 1.0).tolist() == [want] * 2
+        assert optics(depth, config, 1.0).tolist() == [depth, want, want]
     one_plume = jnp.zeros((1, 1, 9), dtype).at[0, 0, 0].set(tiny)
     for config in (DEFAULT, HARD):
         assert [float(a[0, 0]) for a in sp.nwp_sp_aop_profile_wavelength(table, 550.0, one_plume, config)] == [tiny, 1.0, 0.0]
         for jacobian in (jax.jacfwd, jax.jacrev):
-            assert jacobian(optics)(dtype(0.0), config).tolist() == [1.0, 0.5]
+            assert jacobian(optics)(dtype(0.0), config).tolist() == [1.0, 1.0, 0.5]
+
+
+@pytest.mark.parametrize("variant", ["nwp", "aes"])
+def test_plume_optical_depth_is_linear_through_zero(variant, table, bank):
+    """The optical depth is the sum of the plumes' weights times fixed profiles: its slope where the weights are zero is
+    the depth of the whole plumes, and negative weights give the negative depth.  The slope of
+    the droplet ratio there is that of its formula with the background column 0.02.  A clip at 0 would halve both."""
+    z, dz, oro, weights, (f1, f2, f3, f4) = _aes_inputs(table, bank)
+    lon, lat = _columns(bank["switch"])[3:]
+
+    def depth_and_ratio(k):
+        if variant == "nwp":
+            aod_550, ratio = sp.nwp_sp_plume_profile_550(table, k * weights[0], weights[1], z, dz, oro, lon, lat)
+            return sp.nwp_sp_aop_profile_wavelength(table, 550.0, aod_550)[0], ratio
+        return sp.aes_sp_aop_profile(table, 550.0, oro, *weights, k * f1, k * f2, f3, f4, z, dz)[1::-1]
+    whole = depth_and_ratio(1.0)[0]
+    assert float(whole.max()) > 1e-3
+    np.testing.assert_array_equal(depth_and_ratio(-1.0)[0], -whole)
+    for jacobian in (jax.jacfwd, jax.jacrev):
+        depth, ratio = jacobian(depth_and_ratio)(0.0)
+        np.testing.assert_allclose(depth, whole, rtol=1e-12)
+        np.testing.assert_allclose(ratio, 1000.0 * whole.sum(axis=1) / (21.0 * np.log(21.0)), rtol=1e-12)
+
+
+def test_inventory_of_hard_operations():
+    """Every call of the port that can put a kink or a jump on model state, by name.  RULES.md ("Smooth default")
+    says for each why it is exact in the default or harmless; a new one has to be argued there and counted here."""
+    hard = ("abs", "ceil", "clip", "copysign", "fabs", "floor", "fmax", "fmax_gf10", "fmin", "fmin_gf10", "heaviside", "max",
+            "maximum", "min", "minimum", "nan_to_num", "relu", "round", "select", "sign", "where")
+    calls = (n.func for n in ast.walk(ast.parse(inspect.getsource(sp))) if isinstance(n, ast.Call))
+    names = collections.Counter(getattr(f, "attr", getattr(f, "id", "")) for f in calls)
+    assert {n: names[n] for n in hard if names[n]} == {
+        "floor": 3, "abs": 1, "copysign": 1, "where": 7,      # static dates; longitude wrap and widths (four of the where)
+        "fmax_gf10": 4, "fmin_gf10": 4}                       # clips under a ramp, hard limits, MIN(1, 700 nm / lambda)
 
 
 def _probe(name, table, bank, config):
