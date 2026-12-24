@@ -621,10 +621,20 @@ that commit: 11937838 (426 of 426 bitwise), 11937839 (`126 passed`), 11937840 (`
 
 | who | finding | disposition |
 |---|---|---|
-| codex RISK | the sweep accepts an empty bank and counts any exception as seen | fixed (vote R16) and rerun: the same 75 changes are not seen; the ten that were "seen" only through an `AttributeError` now change arrays or fail a check (jobs 11938002 to 11938007) |
+| codex RISK | the sweep accepts an empty bank and counts any exception as seen | fixed (vote R16) and rerun: the same 75 changes are not seen; the six that were "seen" only through an `AttributeError` now change arrays (jobs 11938002 to 11938007) |
 | codex NIT | "every" is too much: `ICON_RADHEAT_HARD_LIMIT`, `max_rel` / `min_rel` and chained comparisons are left out | item 13, the script and the pull request name what is left out; the two modules have no chained comparison |
 | codex NIT | the run without glibc and flags was made at ff203c8089, not at the head | rerun at the final head |
 | codex NIT | no vote names the refused widths -0.1 and NaN | vote R15 |
+
+Round 3 — commit ee673e5ec0: codex SHIP with three remarks (job 11938085, `review_R3_codex.out`: "All four previous remarks are substantively resolved ... No
+merge-blocking finding"), settled before GLM was asked. Jobs at that commit: 11938078 (426 of 426 bitwise), 11938083 (331 of 426 without glibc's functions
+and flags), 11938079 (`126 passed`), 11938080 (`15381 passed, 4 skipped`), 11938081 (`1 failed, 149 passed`), 11938082 (CI lint selection `All checks passed!`), 11938084 (`3 failed, 33 passed`, the collector tests of the old base).
+
+| who | finding | disposition |
+|---|---|---|
+| codex NIT | this file said ten `AttributeError` refusals in the first run of the sweep; it was six | corrected above |
+| codex NIT | the pull request names the arithmetic operators as left out of the sweep, not the other exclusions | it names all of them now |
+| codex NIT | `python -O` would skip the `assert` that refuses an incomplete bank | an explicit exit; planted: a bank with one file less stops the sweep (job 11938122) |
 
 ## Choices made in stage A
 
