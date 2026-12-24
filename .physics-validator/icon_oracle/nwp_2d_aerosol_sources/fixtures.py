@@ -419,7 +419,12 @@ class Mirror:
 
 
 def season_weights(calendar, date):
-    """get_time_weights: (previous, current, next) season and days since mid-season / 90, whole days towards zero."""
+    """get_time_weights: (previous, current, next) season and days since mid-season / 90, whole days towards zero.
+
+    ICON takes the day count from mtime's timedelta (months + days) of the difference.  mtime makes the months with one
+    month length and turns them back into days with another (mtime_timedelta.c:642-880, 390-560), so beyond one month
+    the count is off by the difference of the two: before mid-season it takes the length of the base month and
+    returns that of the month before it; after mid-season, in the 365- and 360-day calendars only, the reverse."""
     y, m, d, *clock = (int(v) for v in date)
     cur, start = m // 3 + 1, (m // 3) * 3 + 1
     y0 = y
@@ -428,8 +433,13 @@ def season_weights(calendar, date):
     day = lambda yy, mm, dd: sum(sum(month_lengths(calendar, k)) for k in range(1899, yy)) + sum(month_lengths(calendar, yy)[:mm - 1]) + dd  # noqa: E731
     ms = ((clock[0] * 60 + clock[1]) * 60 + clock[2]) * 1000 + clock[3]
     diff = (day(y, m, d) - day(y0, start, 15)) * 86400000 + ms
-    whole = abs(diff) // 86400000 * (1 if diff >= 0 else -1)
-    return (4 if cur == 1 else cur - 1, cur, 1 if cur == 4 else cur + 1), whole / 90.0
+    whole, base = abs(diff) // 86400000, month_lengths(calendar, y0)[start - 1]
+    prior = month_lengths(calendar, y0 - (start == 1))[start - 2]
+    if diff < 0 and whole >= base:
+        whole += prior - base
+    if diff > 0 and calendar != 1 and whole >= prior:
+        whole += base - prior
+    return (4 if cur == 1 else cur - 1, cur, 1 if cur == 4 else cur + 1), (whole if diff >= 0 else -whole) / 90.0
 
 
 def mirror(name, fx, c, census):
