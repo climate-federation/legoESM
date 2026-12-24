@@ -93,3 +93,13 @@ def test_declared_mass_budget_includes_stamped_hail():
     result = acc.budgets(ckpt, np.ones(3), np.ones(3), mass_slots=(1, 2, 3))
     expected = ((1.0 + ckpt["rho_prime"]) * (0.01 + 2e-4 + 4e-4)).sum()
     np.testing.assert_allclose(result["water"], expected, rtol=1e-12, atol=0)
+
+
+def test_p3_stamp_refuses_standard_slot_scoring():
+    ckpt = _ckpt()
+    ckpt["microphysics"] = np.asarray("p3")
+    with pytest.raises(ValueError, match="condensate declaration"):
+        acc.budgets(ckpt, np.ones(3), np.ones(3))
+    # The explicit declared slots retain a supported scoring path.
+    result = acc.budgets(ckpt, np.ones(3), np.ones(3), mass_slots=(1, 2, 3))
+    assert np.isfinite(result["water"]) and result["water"] > 0.0

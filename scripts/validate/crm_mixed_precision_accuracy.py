@@ -40,6 +40,14 @@ def relative_rms(a: np.ndarray, ref: np.ndarray) -> float:
 def budgets(ckpt, rho_ref: np.ndarray, dz: np.ndarray,
             mass_slots=(1, 2, 3, 4, 5)) -> dict:
     """``mass_slots``: the microphysics scheme's condensate-MASS slots."""
+    if "microphysics" in ckpt:
+        stamp = np.asarray(ckpt["microphysics"])
+        if stamp.shape == () and isinstance(stamp.item(), str) and stamp.item():
+            from legoesm.atmosphere.physics.microphysics.config import condensate_mass_slots
+            if tuple(mass_slots) != condensate_mass_slots(stamp.item()):
+                raise ValueError(
+                    "checkpoint condensate declaration disagrees with the scored slots; "
+                    "pass --microphysics matching the saved scheme")
     rho = rho_ref + np.asarray(ckpt["rho_prime"], np.float64)
     tr = np.asarray(ckpt["tracers"], np.float64)
     hail = tuple(int(key.removeprefix("tracer_slot_")) for key in ckpt
