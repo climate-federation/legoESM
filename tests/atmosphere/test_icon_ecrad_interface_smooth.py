@@ -167,10 +167,10 @@ def test_derivatives_away_from_the_switches():
                 modes=["fwd", "rev"], eps=1e-4, atol=1e-5, rtol=1e-5)
     zaeq, scal, bands = cp.tegen_inputs(z)
 
-    def tegen(u):
-        out = iei.nwp_ecrad_prep_aerosol_tegen([q[:2] * (1.0 + u) for q in zaeq], *scal, **bands)
+    def tegen(u):                       # each species on its own: a common factor would leave ssa and g unchanged
+        out = iei.nwp_ecrad_prep_aerosol_tegen([q[:2] * (1.0 + u[i]) for i, q in enumerate(zaeq)], *scal, **bands)
         return jnp.concatenate([out[k] for k in ("od_lw", "od_sw", "ssa_sw", "g_sw")], axis=-1)
-    check_grads(tegen, (jnp.zeros((2, 16)),), order=1, modes=["fwd", "rev"], eps=1e-5, atol=1e-6, rtol=1e-6)
+    check_grads(tegen, (jnp.zeros((5, 2, 16)),), order=1, modes=["fwd", "rev"], eps=1e-5, atol=1e-6, rtol=1e-6)
 
 
 def test_smooth_forms_keep_the_bounds():
@@ -254,3 +254,14 @@ def test_tegen_and_gas_keep_single_precision():
     p = jnp.full((1, 2), 5e4, jnp.float32)
     gas = iei.ecrad_set_gas(iei.IconEcradInterfaceConfig(), CONSTS, pres=p, qv=p)
     assert all(v.dtype == jnp.float32 for v in gas.values())
+
+
+def test_integer_coordinates_do_not_truncate():
+    """Integer pressure (gases) and latitude (single-column mode) give what the same float values give (vote D4)."""
+    cfg = iei.IconEcradInterfaceConfig(l_scm_mode=True, lon_scm=14.0, lat_scm=52.0, decorr_pole=1000.0)
+    p, a, o = jnp.array([[50000, 90000]]), jnp.array([1]), jnp.ones((1, 2))
+    for f in (lambda t: iei.ecrad_set_gas(cfg, CONSTS, pres=p.astype(t), qv=0.01 * o),
+              lambda t: iei.ecrad_set_clouds(cfg, CONSTS, qc=o, qi=o, clc=o, temp=o, pres=o, lat=a.astype(t), icpl_reff=1,
+                                             reff_liq=o, reff_frz=o)["decorrelation_length"]):
+        jax.tree.map(np.testing.assert_array_equal, f(int), f(float))
+    assert float(iei.ecrad_set_gas(cfg, CONSTS, pres=p, qv=0.01 * o)["o2"][0, 0]) == cfg.vmr_o2

@@ -229,7 +229,7 @@ def _need(routine: str, **fields):
 def _scm_angle(cfg, name, angle):
     """Column longitude / latitude [rad]; in single-column mode the configured value everywhere (:168-179)."""
     if cfg.l_scm_mode:
-        return jnp.full_like(angle, getattr(cfg, name) * math.pi / _DEG_PER_HALF_TURN)
+        return jnp.full_like(angle, getattr(cfg, name) * math.pi / _DEG_PER_HALF_TURN, jnp.result_type(angle, float))
     return angle
 
 
@@ -442,7 +442,7 @@ def ecrad_set_gas(cfg: IconEcradInterfaceConfig, consts, *, pres, qv=None, o3=No
     irad = -1 to its external field [kg/kg]; ``ghg_mmr`` maps a gas with irad = 4 to its value [kg/kg]
     from the greenhouse-gas file.  irad_o3 = 11 (single-column input) puts no ozone.
     """
-    name, out = "ecrad_set_gas", {}
+    name, out, dtype = "ecrad_set_gas", {}, jnp.result_type(pres, float)        # integer pressure: float output (vote D4)
     for gas in _GAS_SOURCES:
         spec = _gas_source(cfg, gas)
         if spec is None:
@@ -462,8 +462,8 @@ def ecrad_set_gas(cfg: IconEcradInterfaceConfig, consts, *, pres, qv=None, o3=No
             table, label = (ext, "ext") if source == "ext" else (ghg_mmr, "ghg_mmr")
             value = (table or {}).get(gas)
             _need(name, **{f"{label}[{gas}]": value})
-        out[gas] = jnp.broadcast_to(jnp.asarray(value, pres.dtype), pres.shape)
-    return {**out, **{g: jnp.zeros_like(pres) for g in _ZERO_GASES}}
+        out[gas] = jnp.broadcast_to(jnp.asarray(value, dtype), pres.shape)
+    return {**out, **{g: jnp.zeros(pres.shape, dtype) for g in _ZERO_GASES}}
 
 
 # ---------------------------------------------------------------------------
