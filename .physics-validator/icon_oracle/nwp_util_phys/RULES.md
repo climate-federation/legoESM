@@ -700,7 +700,7 @@ fixtures, scripts, tests and module for further choices without a vote and found
 GLM withdrew both dissents of vote 10 after recomputing the eight gaps. Its new points:
 1. "BUG: the largest water created by the smoothing with a 600 s step is at least 3.6e-7, not 1.8e-7: the rain columns of
    `band_phytend` have no vapour, so nobody pays." Did NOT hold: snow pays. In columns 16 to 19 the recorded gaps of rain and
-   snow are equal to round-off and that of `water_residual` is 0; water is created in columns 20 to 23 only, at most 1.7946e-7 kg/m2/s (gap table;
+   snow are equal to round-off and that of `water_residual` is 0; the smoothing creates water in columns 20 to 23 only, at most 1.7946e-7 kg/m2/s (gap table;
    job 11938872 on fc53c00440: "band_phytend dt 600: ... default minus hard ... max 1.795e-07").
 2. NIT: U5 claimed the 17th call site as confirmed. HELD, corrected with codex's first point.
 
