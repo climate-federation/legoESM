@@ -188,6 +188,7 @@ fi
 # --- coverage, MIN/MAX operand order, run-time libm calls, expression trees ------------------------------
 OBJS="mo_upatmo_phy_srbc mo_upatmo_phy_euv mo_upatmo_phy_no"
 for o in $OBJS; do
+  ln -sf "$ICON/$UP/$o.f90" "$OUT/build_cov/obj/"     # gcov looks for the source under its compiled (relative) name
   (cd "$OUT/build_cov/obj" && $GCC/bin/gcov -b -c -o . $o.o > "$OUT/gcov_$o.txt" 2>&1 && command cp -f $o.f90.gcov "$OUT/") || fail "gcov $o"
 done
 run coverage "$OUT" "$SCHEME" > "$OUT/bank/coverage.txt" || fail "coverage"
