@@ -76,10 +76,11 @@ def test_registry_and_tier_continuum():
     assert set(agg.raw_values) == set(reg)
 
 
-def test_config_key_selects_only_the_two_extended_knobs():
+def test_config_key_tiers_select_only_pdf_variance_scale():
+    """mf_alphturb is explicit_only: declared, never tier-selected."""
     for tier in ("core", "extended", "aggressive"):
         tp = build_trainable_params(active_scheme_keys={_CONFIG_KEY}, tier=tier)
-        expected = set() if tier == "core" else _CONFIG_TUNABLE
+        expected = set() if tier == "core" else {"pdf_variance_scale"}
         assert set(tp.raw_values) == {f"{_CONFIG_KEY}.{k}" for k in expected}
 
 
