@@ -52,6 +52,7 @@ from legoesm.grids.vertical import (
     dcmip2012_gw31_isothermal_g,
     pressure_from_hybrid,
 )
+from legoesm.thermo import inverse_poisson_power, poisson_power
 
 from legoesm.atmosphere.idealized.dcmip2008._shared import (
     isothermal_state_cube,
@@ -116,8 +117,8 @@ def surface_pressure(lat):
     - 1)) (T_s/T_eq)^(1/kappa)`` [Pa]."""
     G = dcmip2012_gw31_isothermal_g()
     return P_EQ * jnp.exp(U0 * U0 / (4.0 * G * constants.R_d)
-                          * (jnp.cos(2.0 * lat) - 1.0)) * (
-        surface_temperature(lat) / T_EQ) ** (1.0 / constants.kappa)
+                          * (jnp.cos(2.0 * lat) - 1.0)) * inverse_poisson_power(
+        surface_temperature(lat) / T_EQ)
 
 
 def _column_ratio(p, T_s, p_s):
@@ -125,12 +126,12 @@ def _column_ratio(p, T_s, p_s):
     (92), (96), (98)."""
     G = dcmip2012_gw31_isothermal_g()
     return T_s[..., None] / G * (
-        (p / p_s[..., None]) ** constants.kappa - 1.0) + 1.0
+        poisson_power(p / p_s[..., None]) - 1.0) + 1.0
 
 
 def background_temperature(p, T_s, p_s):
     """Eq. (92): T_b at pressure ``p`` (..., nlev) [K]."""
-    return (T_s[..., None] * (p / p_s[..., None]) ** constants.kappa
+    return (T_s[..., None] * poisson_power(p / p_s[..., None])
             / _column_ratio(p, T_s, p_s))
 
 
@@ -166,7 +167,7 @@ def columns(lon, lat, coord: HybridSigmaPressureCoordinate, radius: float):
     p = pressure_from_hybrid(coord, p_s, full=True)
     T = (background_temperature(p, T_s, p_s)
          + theta_perturbation(lon, lat, p, T_s, p_s, radius)
-         * (p / P0) ** constants.kappa)
+         * poisson_power(p / P0))
     return p_s, T
 
 
