@@ -307,7 +307,8 @@ def fsd_qsum_col(a, o):
 
 
 def fsd_census(a, out, o):
-    """Cells on each side of every MIN/MAX of calculate_fsd_mod, inside kidia:kfdia, kstart:klev."""
+    """Cells on each side of every MIN/MAX of calculate_fsd_mod, inside kidia:kfdia, kstart:klev.
+    A MIN/MAX that reaches fsd only through the liquid (ice) branch is counted in its cells."""
     reg = (slice(o["kidia"] - 1, o["kfdia"]), slice(o["kstart"] - 1, None))
     g = {k: a[k][reg] for k in ("deltaz", "qv", "qi", "cc_tot", "qv_tot", "qc_tot", "qi_tot", "qx_conv")}
     cloudy = g["qc_tot"] + g["qi_tot"] > o["zcldlim"]
@@ -317,7 +318,8 @@ def fsd_census(a, out, o):
     # final clip, strict by construction: a cloudy cell entering neither branch gets
     # 0*bg + 0*bg = 0 < 0.1; a clear cell keeps the background, strict if it is above 3.575
     no_branch = cloudy & ~liq & ~ice
-    cen = {"178 MIN(total water g/kg,30)": _sides((g["qv_tot"] + g["qc_tot"] + g["qi_tot"]) * 1000.0, 30.0),
+    cen = {"178 MIN(total water g/kg,30), liquid cells": _sides(
+               ((g["qv_tot"] + g["qc_tot"] + g["qi_tot"]) * 1000.0)[liq], 30.0),
            "194 MAX(cc_tot,0.1), liquid cells": _sides(g["cc_tot"][liq], 0.1),
            "256 MIN(MAX(0.1,fsd),3.575), from fsd": _clip_sides(out["fsd"][reg], 0.1, 3.575),
            "256 strict clip, from inputs": dict(
@@ -332,7 +334,8 @@ def fsd_census(a, out, o):
             s_rev = s_rev + a["qc_tot"][:, k] + a["qi_tot"][:, k]
         s_np = (a["qc_tot"] + a["qi_tot"])[:, o["kstart"] - 1:].sum(axis=1)
         cen.update({
-            "154 MIN(1,ratio), ratio = (qx_conv/qsum_col)**0.4": _sides(ratio_num, ratio_den),
+            "154 MIN(1,ratio), ratio = (qx_conv/qsum_col)**0.4, ice cells": _sides(
+                ratio_num[ice[cloudy]], ratio_den[ice[cloudy]]),
             "152 sign of qx_conv/qsum_col (below: negative base of **0.4, NaN, excluded)": _sides(
                 ratio_num / ratio_den, 0.0),
             "220 min((qv+qi) g/kg,30), ice cells": _sides(x, 30.0),
