@@ -91,9 +91,10 @@ def _switches():
     cap = math.log(C1["znimax"] / C1["cooper_a"]) / C1["cooper_b"]
     out["crystal_cap"] = Switch("1mom", "limiter_rel_width", lambda x: dict(
         t=TM - cap - W_LIM / C1["cooper_b"] * x, q_ice=Q), mid)
-    # band T - limit = -width/2 .. width/2; at the melting point only the half where the ice factor is 1
+    # band T - limit = -width/2 .. width/2; at the melting point only the half where the ice factor is 1, and not
+    # T_melt itself: the ice factor's own band starts there and a central difference across its edge is first order
     out["snow_t_max"] = Switch("1mom", "temperature_width_K", lambda x: dict(
-        t=TM + W_T * x, q_snow=1.0e-4), (0.0, 0.2, 0.4, 0.6))
+        t=TM + W_T * x, q_snow=1.0e-4), (0.1, 0.2, 0.4, 0.6))
     out["snow_t_min"] = Switch("1mom", "temperature_width_K", lambda x: dict(
         t=TM + C1["snow"]["tc_min"] + W_T * x, q_snow=3.0e-5), (-0.3, 0.0, 0.3, 0.7))
     s = C1["snow"]
@@ -174,7 +175,7 @@ def main():
         print(f"RESULT band {label} ({s.field}): gap at x = " + ", ".join(
             f"{x}: {own.get(f'{label}:{x}', 0.0):.3e}" for x in s.x) + f"; Z hard {hard[1]:.3e} mm6/m3")
     meta = json.loads((a.fixture_dir / "meta.json").read_text())
-    worst = dict.fromkeys(CONFIGS, (0.0, ""))
+    worst, most = dict.fromkeys(CONFIGS, (0.0, "")), dict.fromkeys(CONFIGS, (0.0, ""))
     for name, m in meta.items():
         if not m["entry"].startswith("dbz_"):
             continue
@@ -188,9 +189,12 @@ def main():
             if g:
                 cell = max(g, key=g.get)
                 worst[f] = max(worst[f], (g[cell], f"{name} [{cell}]"))
+                i = np.unravel_index(np.argmax(np.abs(soft - hard)), hard.shape)
+                most[f] = max(most[f], (abs(soft[i] - hard[i]), f"{name} {[int(j) for j in i]} (hard {hard[i]:.4e})"))
     for f, (g, where) in worst.items():
         n = sum(len(c) for k, c in table[f].items() if k != "bands")
-        print(f"RESULT gap {f}: {n} fixture cells differ, largest {g:.4e} in {where}")
+        print(f"RESULT gap {f}: {n} fixture cells differ, largest {g:.4e} in {where}; largest "
+              f"absolute difference {most[f][0]:.4e} mm6/m3 in {most[f][1]}")
     lines = [f' "{f}": {{\n' + ",\n".join(f'  "{k}": {json.dumps(v)}' for k, v in per.items()) + "\n }"
              for f, per in table.items()]
     a.write.write_text("{\n" + ",\n".join(lines) + "\n}\n")
