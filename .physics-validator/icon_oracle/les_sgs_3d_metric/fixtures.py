@@ -123,7 +123,7 @@ def state(g, zagl, seed, tke, rest=False, edges=False, below_seed=None, band=Fal
     vn_c = u[g["e2c"]] * n_x[..., None] + v[g["e2c"]] * n_y[..., None]
     vn = g["c_lin_e"][:, :1] * vn_c[:, 0] + g["c_lin_e"][:, 1:] * vn_c[:, 1] + rng.normal(0.0, 0.1, (len(n_x), NLEV))
     st = dict(w=w, vn=vn, rho=rho, exner=exner, u=u, v=v, temp=temp, tempv=tempv, qv=qv, qc=qc,
-              umfl_s=field(0.1, 1), vmfl_s=field(0.1, 1), shfl_s=-60.0 + field(40.0, 1), lhfl_s=-100.0 + field(60.0, 1))
+              umfl_s=field(0.1, 1), vmfl_s=field(0.1, 1), shfl_s=60.0 + field(40.0, 1), lhfl_s=100.0 + field(60.0, 1))   # fluxes positive upward
     if rest:
         for k in ("u", "v", "w", "vn", "umfl_s", "vmfl_s"):
             st[k] = np.zeros_like(st[k])

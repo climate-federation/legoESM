@@ -49,7 +49,7 @@ MODULE mo_model_domain
       & inv_vert_vert_length(:,:), edge_vert_length(:,:,:)
   END TYPE t_grid_edges
   TYPE t_patch
-    INTEGER :: id = 1, nlev = 0, nlevp1 = 0, nblks_c = 1, nblks_e = 1, nblks_v = 1
+    INTEGER :: id = 1, nlev = 0, nlevp1 = 0, nblks_c = 1, nblks_e = 1, nblks_v = 1, npromz_c = 0
     TYPE(t_grid_cells) :: cells
     TYPE(t_grid_edges) :: edges
     TYPE(t_grid_vertices) :: verts
