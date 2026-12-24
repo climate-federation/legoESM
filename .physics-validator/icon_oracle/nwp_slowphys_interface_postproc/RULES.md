@@ -281,7 +281,8 @@ Stage D runs:
 | 11933831, 11933829 | ed64233e70 | after the two kernel changes (`clip_q`, `safe_sqrt_nan`): 173/173 hard limit, `102 passed` with the unchanged gap table; `RESULT stage D mutants: 3/3 caught by the test meant for them` |
 | 11934133, 11934164 | b4089886c2 | `102 passed`; 173/173 hard limit, seven hard mutants exit 4 |
 | 11934013 | b4089886c2 | five slope-kink mutants of the floor and the clips: `RESULT stage D mutants: 5/5 caught by the test meant for them`; the band scan per site: one-step over two-step change at most 0.502 at the default, 1.00 for the hard form |
-| 11935093, 11935094 | 744cb5ed64 | the last commit that changes code, tests or harness: oracle rebuilt, 404/404 items bitwise against the bank; 173/173 hard limit, seven hard mutants exit 4, `102 passed` |
+| 11935304, 11935305 | de531aa926 | the last commit that changes code, tests or harness: oracle rebuilt, 404/404 items bitwise against the bank, 43 census sites, coverage total 0; 173/173 hard limit, seven hard mutants exit 4, `102 passed` |
+| 11935310 | de531aa926 | four mutants for the last tests (vapour limiter hard, floor hard or twice as wide, short height array accepted): `RESULT stage D mutants: 4/4 caught by the test meant for them` |
 
 An earlier version of the gradient tests stood on exact MIN / MAX ties and missed the mutant "hard MIN at the default" (job
 11932519): there the derivative 1/2 of `jnp.minimum` equals the central difference. The tests now stand beside the tie.
@@ -408,7 +409,7 @@ Round 5, choices of stage C that had not been voted (T) and choices of stage D (
 | U4 | band scan: +-2 units, 4001 points, one-step over two-step change below 0.6 at the default and above 0.9 for the hard form (A); the same with the :554 switch isolated and non-finite samples refused (B) | B | B | B | B |
 | U5 | wind speed: `safe_sqrt_nan`, a NaN wind stays NaN, as on `feat/icon2-nwp_util_phys` (A), or `Switches.sqrt`, which turns it into 0 in the smooth mode (B) | A | A | A | A |
 | U6 | running maxima at stored = new = 0: record and test the derivative of the stored value (A) or special-case it here (B) | A | A | A | A |
-| U7 | `vct_a` shorter than the levels need: `ValueError` in the kernel's host function (A) or NumPy's silent broadcast (B) | A | pending | A | A |
+| U7 | `vct_a` shorter than the levels need: `ValueError` in the kernel's host function (A) or NumPy's silent broadcast (B) | A | A | A | A |
 
 Claude's picks T1 and T3 were made after reading codex's reasons (the measured margins); the others before. GLM was asked U4 as "keep or
 change" on the revised form and kept it. No file held GLM's answers to round 4 (C1 to C14), so it was asked again in stage D with the code in
@@ -542,7 +543,7 @@ head are in `verdicts.txt` there and in the pull request (they cannot be in the 
 | D2 | c8b83d0ee8 | FIX: 2 BUG, 1 RISK, 1 NIT (job 11933804) | - (one answer per file, see D1) | below |
 | D3 | 980e9f95d1 | FIX: 1 BUG (a statement on a derivative), 1 RISK, 1 NIT (job 11933932) | - (one answer per file, see D1) | below |
 | D4 | b4089886c2 | FIX: 1 BUG (the same statement), 1 NIT, no finding on code or tests (job 11934163) | - (one answer per file, see D1) | below |
-| D5 | 57265f31cf | FIX: 1 BUG (a statement on 7e-13 kg/kg of water), 1 RISK, 1 NIT; "no wrong banked number, unsupported refutation or new executable smoothing blocker" (job 11935145) | - (not sent for this commit) | below |
+| D5 | 57265f31cf | FIX: 1 BUG (a statement on 7e-13 kg/kg of water), 1 RISK, 1 NIT; "no wrong banked number, unsupported refutation or new executable smoothing blocker" (job 11935145) | SHIP on the code of de531aa926, smooth form and harness: no BUG, no RISK, no NIT | below |
 
 Codex D1, smooth form, each checked first:
 
@@ -617,6 +618,9 @@ GLM D1, harness ("the oracle itself is sound"):
 5. "No check of the length of `vct_a`": added. "A NaN constant would be banked": the port compares all 14 bitwise.
 6. "Columns 0-2 of `cldcov_band_eps` sit on the limiter's tie": refuted, vapour there is 1e-6 against a threshold of 1e-7.
 
+GLM D5 (on the code, tests and harness of de531aa926; asked for its verdict on both parts): "no refutation fails"; the bound of 3e-11 kg/kg re-derived
+(2.81e-11); both new driver checks right; nothing to change.
+
 Found by this stage itself: the recorded gap of `MIN(1, convfac)` is 2.8e-3 of the snow rate (`conv_post_synth`), not 2.5e-3. The surplus of
 `cldcov_synth` caused by ICON's floor is 2.8e-10 kg/kg (column 3); the 9.1e-10 seen there belong to a column with negative total water. The first
 form of the band scan had two holes, found with its mutants (job 11933929: one of three missed) and by printing its numbers per site (job
@@ -654,7 +658,7 @@ Stages A to D are done except the merge. Branch `feat/icon2-nwp_slowphys_interfa
 (the coordinator merges). Trees: edit `/burg-archive/glab/users/pg2328/_icon2_nwp_slowphys_interface_postproc_edit`, job
 `/burg-archive/glab/users/pg2328/_icon2_nwp_slowphys_interface_postproc_job`. Log directory:
 `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/nwp_slowphys_interface_postproc/` (`voteA`-`voteE`, `reviewA*`, `reviewB*`,
-`reviewD*`, `verdicts.txt`, `run_compare.sh`, `run_gaps.sh`, `mutants_smooth.py`, `mutants_D2.py` to `mutants_D5.py`, `probe_grad.py`, `probe_scan.py`, `mk_glm.py`).
+`reviewD*`, `verdicts.txt`, `run_compare.sh`, `run_gaps.sh`, `mutants_smooth.py`, `mutants_D2.py` to `mutants_D6.py`, `probe_grad.py`, `probe_scan.py`, `mk_glm.py`).
 
 What exists:
 
@@ -667,11 +671,11 @@ What exists:
   `tests/atmosphere/test_icon_slowphys_interface_oracle.py`, `tests/atmosphere/icon_slowphys_interface_smooth_gaps.json`;
   `docs/icon_port/schemes/nwp_slowphys_interface_postproc.json` (4 routines ported, 1 not applicable).
 
-Proof. The last commit that changes anything but this file is 744cb5ed64; the last one that changes a code line of the kernel is ed64233e70.
+Proof. The last commit that changes anything but this file is de531aa926.
 
-- job 11935094 on 744cb5ed64: `RESULT hard port: 173/173 items bitwise`, seven one-site mutants exit 4, `102 passed` (the scheme's test file);
-- job 11935093 on 744cb5ed64: the oracle rebuilt, 404/404 items bitwise against the bank, 43 census sites, coverage total 0;
-- job 11933931 on 980e9f95d1, the ten rule-check files of brief section 4: `1 failed, 15524 passed, 4 skipped`; the failure is
+- job 11935305 on de531aa926: `RESULT hard port: 173/173 items bitwise`, seven one-site mutants exit 4, `102 passed` (the scheme's test file);
+- job 11935304 on de531aa926: the oracle rebuilt, 404/404 items bitwise against the bank, 43 census sites, coverage total 0;
+- job 11935306 on de531aa926, the ten rule-check files of brief section 4: `1 failed, 15524 passed, 4 skipped`; the failure is
   `test_no_formula_reimpl[exner_potential_temperature]`;
 - job 11932762 on 57f714b66b, ten more repository-wide scans: `4 failed, 674 passed, 1 skipped` (three in
   `tests/unit/test_param_collector.py`, one in `tests/unit/test_installed_package_imports.py`); none names this scheme;
