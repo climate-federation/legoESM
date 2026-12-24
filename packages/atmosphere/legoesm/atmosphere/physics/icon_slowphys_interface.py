@@ -49,7 +49,7 @@ KNOWN DIFFERENCES
      * ``temperature_width_K`` (0.1 K): ``MIN(0, T(mtop_con) - 256.15)`` [3.5e-3 of ddt_qi];
        ``MAX(0, T(k950) - 273.15)`` and ``MAX(0, t_2m - 274.65)`` [2.8e-2 of snow, 9.4e-3 of rain].
      * ``limiter_rel_width`` (0.01): ``MIN(1, 0.25 (T - 256.15))`` [2.5e-3 of ddt_qi];
-       ``MIN(1, convfac)`` [2.5e-3 of snow]; ``MIN(1, 0.5 z_ddspeed)`` [2.5e-3 of the gust]; the
+       ``MIN(1, convfac)`` [2.8e-3 of snow]; ``MIN(1, 0.5 z_ddspeed)`` [2.5e-3 of the gust]; the
        running maxima [5.0e-3]; the SSO cap [2.5e-3]; ``qv_tot < 0.1 qv`` [2.5e-3 of qv_tot];
        ``MAX(zcldlim, qc_tot + qi_tot)`` [2.8e-6 of qi_tot].
      * ``positive_part_rel_width`` (0.01): ``MAX(0, wfac)`` [1.4e-3 of ddt_qi]; the gust's

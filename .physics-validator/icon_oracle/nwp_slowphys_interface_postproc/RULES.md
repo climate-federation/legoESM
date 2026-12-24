@@ -108,7 +108,7 @@ the named output, from `tests/atmosphere/icon_slowphys_interface_smooth_gaps.jso
 | conv :681 | `MIN(0, T(mtop_con) - 256.15)` | minus the positive part of the opposite | `temperature_width_K` | 3.5e-3 of `ddt_qi` | none (<= 0) |
 | conv :764 | `MAX(0, T(k950) - tmelt)` | `positive_part_rel`, absolute band | `temperature_width_K` | 2.8e-2 of snow, 9.4e-3 of rain | none (rain + snow kept) |
 | conv :765 | `MAX(0, t_2m - (tmelt + 1.5))` | same | `temperature_width_K` | 2.8e-2 of snow, 9.4e-3 of rain | none |
-| conv :764 | `MIN(1, product)` = `convfac` | `min_rel` | `limiter_rel_width` | 2.5e-3 of snow | none (<= 1, snow >= 0) |
+| conv :764 | `MIN(1, product)` = `convfac` | `min_rel` | `limiter_rel_width` | 2.8e-3 of snow (`conv_post_synth`, column 19) | none (<= 1, snow >= 0) |
 | mo_util_phys :152 | `MAX(0, V850 - V950)` | `positive_part_rel`, scale V850 + V950 | `positive_part_rel_width` | 1.7e-2 of the gust (`conv_post_tb_l32`, column 13) | none |
 | conv :787 | `MIN(1, 0.5 z_ddspeed)` | `min_rel` | `limiter_rel_width` | 2.5e-3 of the gust | none |
 | conv :798, :800, :809 | `MAX(stored, new)` | stored + `step_rel` x (new - stored) | `limiter_rel_width` | 5.0e-3 | none (never decreases, never above the true maximum) |
