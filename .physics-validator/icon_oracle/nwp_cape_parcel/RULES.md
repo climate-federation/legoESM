@@ -1,6 +1,6 @@
 # ICON CAPE/CIN parcel routines (nwp_cape_parcel) — ForTress rules (CLAUDE.md RULE 6)
 
-Status: **stage D, under review** (compiled oracle, banked fixtures, hard-form JAX port bitwise on all fixtures, smooth default with
+Status: **stage D** (compiled oracle, banked fixtures, hard-form JAX port bitwise on all fixtures, smooth default with
 recorded gaps and gradient tests, contract, parameter spec; review rounds in "Review record (stage D)"). The section `## HANDOFF` at the end is what the next stage
 reads first.
 
@@ -291,7 +291,7 @@ by more than 1e-9 in four of the 389 columns: `alt` "fog, saturated start" (star
 1.1e-11 m. The default form changes between the two sets of flags by less than 1e-9 in every output of every case, apart from ten LFC heights that are missing in
 one of the two (largest buoyancy 1e-15 to 2e-14 K, CAPE below 1e-24 J/kg; job 11940099).
 With bands a million times narrower than the default the smooth form differs from the hard one by less than 1e-9 on all random columns of `soundings` and `free_random`
-(job 11938992); in `alt` two columns differ because ICON's choice rests on round-off (2.3 J/kg and CIN 43 J/kg in `random_20`; 0.045 K in the
+(job 11940225); in `alt` two columns differ because ICON's choice rests on round-off (2.3 J/kg and CIN 43 J/kg in `random_20`; 0.045 K in the
 saturated fog column), in `thresholds` and `smooth_bands` because columns sit on a tie by design.
 
 ### Tests of the smooth form
@@ -351,7 +351,8 @@ Logs: same directory, `<name>_<job>.log`. x64, `--xla_cpu_max_isa=SSE4_2 --xla_d
 
 ## Evidence (stage C)
 
-Same directory; x64; "fixed flags" = `--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp`; glibc hooks only where said. "final" = the code, tests, bank and table as they are now; later commits change docstrings and this file.
+Same directory; x64; "fixed flags" = `--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp`; glibc hooks only where said. "final" = the code at the end of stage C;
+stage D changed code, bank, table and tests, and repeated all of it: next section.
 
 | job | commit | what it did | decisive log lines |
 |---|---|---|---|
@@ -377,6 +378,32 @@ Same directory; x64; "fixed flags" = `--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo
 
 - 752 arrays: the 636 of stage B, 104 of `smooth_bands` (52 outputs and traces, eager and under jit), 12 of `function_bands`.
 - NOT MEASURED: float32, GPU. Memory of the derivative of the COSMO variant grows with the square of the number of levels (one ascent per start level); the level step is checkpointed (vote C15).
+
+## Evidence (stage D)
+
+Same directory and settings. All rows are on `2a4e7cd615` unless another commit is given: the code, tests, bank and table as they are now; later commits change this file only.
+
+| job | what it did | decisive log lines |
+|---|---|---|
+| 11940209 | hard form against the bank, fixed flags, glibc | `RESULT port-vs-oracle (hard, libm=True): 9 cases, 752 arrays, 752 BITWISE, 0 differ` |
+| 11940210 | the same as shipped (default flags, XLA's functions) | `752 arrays, 300 BITWISE, 452 differ`; sizes in the next row |
+| 11940212 | both forms under both sets of flags, and the hard form as shipped against ICON | `out_shipped.npz columns beyond 1e-9: 4`; default form: ten LFC heights `missing in one only`, no other output moves by 1e-9 |
+| 11940211 | columns outside the bank against the compiled library | `RESULT fresh columns: 364 arrays, 364 BITWISE, 0 differ` |
+| 11940224 | planted mutants of the hard form | `RESULT mutants: 31 of 31 noticed; survived []` |
+| 11940226 | gap table written again | `GAPS_SAME_BYTES` as the committed one |
+| 11940225 | bands a million times narrower | `soundings`, `free_random`: at most 2.3e-12 |
+| 11940227 | continuity of the default: 381 columns moved along two random lines in their inputs, the six sharpest of 1500 steps bisected 26 times (to about 1e-11 of the line); a step at which an output becomes missing is left out | 190 lines `largest jumps`, the largest `1.65e-04` (CIN, J/kg): no jump in any of the 19 outputs |
+| 11939887 (`fb694ef13f`) | the same for the hard form, one line, 377 columns | jumps in each of the 19 outputs, for example `8.72e+03` (CAPE), `1.40e+01` (Showalter index) |
+| 11940213 | `test_icon_cape_parcel_oracle.py` | `52 passed` |
+| 11940214, 11940215, 11940216 | `test_icon_cape_parcel_smooth.py` in three parts | `9 passed`, `25 passed`, `31 passed` (65 tests) |
+| 11940217, 11940218 | one broken operation per closed-form or smooth test | `RESULT unit mutants: 2 of 2`, `40 of 40 make their test fail` |
+| 11940219 | the ten rule checks of the brief | `1 failed, 15528 passed, 4 skipped`: `test_no_canonical_formula_reimpl[exner_potential_temperature]`, red on the base too (job 11937318) |
+| 11940220 | CI's lint selection; public surface, layout, imports, parameter collector | `RUFF_EXIT=0`; `3 failed, 3714 passed, 3207 skipped`: three tests of `test_param_collector.py`, from the branch's old base, green on main since fce314a316 (job 11937782) |
+| 11940221 | both test files with numpy's AVX-512 loops off | `INDICATOR ... = 0.350248`; `117 passed` |
+| 11940222 | the same with XLA's code for processors without AVX-512 (`--xla_cpu_max_isa=AVX2`) | `INDICATOR ... = 0.350248`; `117 passed` |
+| 11940223 | oracle built again, committed bank replayed | `RESULT compare ... banked vs ... replay_banked: BITWISE (524 arrays, all)`; `RESULT uncovered: 74 entries in 12 routines`; `ORACLE_JOB_DONE` |
+| 11939956 (`fd1f5680a1`) | oracle with the four new columns; wrote `smooth_bands.npz` | `case smooth_bands: 43 columns x 18 levels, one block with guards == single columns == traced build: BITWISE`; the other eight files byte for byte |
+| 11939905, 11940099, 11940242 | sizes quoted in the texts: start levels of `alt` random_20 and the 500 hPa crossing; the ten LFC heights; a second inversion above a partial restart | `319.597` and `317.294 J/kg`; `RESULT 10 heights`; `default, CAPE CIN LFC [175.0, 137.9, 3000]` |
 
 ## UNCOVERED
 
@@ -535,6 +562,20 @@ the findings (`voteG_questions.md`; codex job 11939940, `voteG_codex.out`; GLM `
 | G8 | derivative witness: norm finite and > 0; elemental gaps > 1e-6; snowfall limit with `rtol=0`; humidity along the ascent 1e-14 for the default too (A) / other (B) | A | A | A | A |
 | G9 | closed forms: three start levels (weights 0.4, 0.3, 0.3), an inversion between the two thresholds of G2 (weights 0.4, 0.6), relative and absolute 1e-9; a saturated start, 1e-12 (A) / other (B) | A | A | A | A |
 
+Votes of round D2: H with the review requests (`voteH_questions.md`; codex job 11940121, GLM `nwp_cape_parcel_reviewD2b_1`), I on a finding (`voteI_questions.md`; codex job 11940207, GLM `nwp_cape_parcel_voteI_1`).
+
+| id | question | Claude | GLM | codex | result |
+|---|---|---|---|---|---|
+| H1 | SWISS dew point: the bare limit still jumps by about 100 K between a humidity of 1e-13 and 0, because it is reached like 1/ln(q); the ramp of the other dew point instead (A) / the bare limit (B) | A | A | A | A |
+| H2 | `check_grads` of the LCL temperature with eps 1e-7 (A) / other (B) | A | A | A | A |
+| H3 | bounds of the tests of a level that dries out (1e-6 K, 1 K) and of two equally warm levels (-Inf; the level's own height exactly) (A) / other (B) | A | A | A | A |
+| H4 | -5000 and -7000 as the other flags (A) / other (B) | A | A | A | A |
+| I1 | a second inversion above a partial restart acts on the mean of the two searches: document (A) / carry four more numbers (B) | A | A | B | A |
+| I2 | start humidity 1.05 times saturation, 80 bisection steps, an infinite derivative fails the derivative tests (A) / other (B) | A | A | A | A |
+
+I1, codex: the bias stays when the second inversion is far outside its band, and four numbers are justified. Majority: it needs a first inversion within 1 % of ICON's threshold; the size in codex's column is
+175 against 150 J/kg, where ICON gives 200 or 100 on the two sides of that threshold (job 11940242).
+
 G4, codex: infinities and undefined derivatives do not belong in the smooth default. They appear only where the wet bulb at 8 km is above 1.3 C and equal on two levels, and the height there is
 ICON's own extrapolation; a finite number would hide that. codex's comments on G1 (first guess of the iteration weighted the same way), G2 (losses counted with the share that had an LFC on the level
 below) and G8 (infinite derivatives) are in the code.
@@ -640,6 +681,14 @@ Round D1, commit `fb694ef13f`. codex (job 11939913, `reviewD1_codex.out`): **FIX
 9. GLM, risk: the iteration's stop weight never reaches 1 at the default. By design (vote C4): the comment at the width now says so. GLM, risk: `ellev` is not ported: ICON never reads it.
 10. Both, nits: "on one side" (limiters: both sides), "nothing existing was changed", 0.18 for 0.184, 43 J/kg with all widths, tolerance of the snowfall test, `_routine` falling through. Corrected.
 
+Round D2, commit `4538744a60`. GLM (requests `nwp_cape_parcel_reviewD2a_1`, `..._reviewD2b_1`; answers `reviewD2a_glm.txt`, `reviewD2b_glm.txt`): **SHIP** twice. codex (job 11940121, `reviewD2_codex.out`): **FIX**.
+1. codex, bug: a second inversion above a partial restart takes CAPE from the part that has already restarted. True (175 instead of 150 J/kg in its column); documented by vote I1.
+2. codex and GLM, risk: "mean of the single ascents" is exact only for one and the same dry parcel. Texts corrected.
+3. codex, risk: an infinite derivative of the form without the band passed the derivative tests. Now it fails them. Settings not named in a vote: vote I2.
+4. codex, nits: old job numbers, one width named "same", the condition for a missing SWISS index. Corrected.
+5. GLM, risk: `k_3km < 0` would be wrong for level weights. Refuted: heights are fixed fields, `_nearest_level` returns an integer there (no `sw` argument). Now named in the list of missing values.
+6. GLM, risk: the idle iteration rests on `thp` = 0. Comment added. GLM, nits: -999 is a flag too (added); a layer of thickness 0 (rule C8 has it); `mean` and `rescale` together (the bank has all eight flag combinations).
+
 ## OPEN FOR COORDINATOR
 
 1. `cal_cape_cin_mu` does not start from the maximum theta_e, although its comment says so (rule C13). Both forms follow ICON's code. Following
@@ -654,21 +703,18 @@ UNASKED: none.
 
 ## HANDOFF
 
-Branch `feat/icon2-nwp_cape_parcel` (pushed). Stages A, B and C are done; nothing is wired and no pull request is open. Code, tests, bank and tables as they are
-now were run at commit `47184f0400` ("Evidence (stage C)", rows "final"); later commits change this file only.
+Branch `feat/icon2-nwp_cape_parcel` (pushed). Stages A, B, C and D are done; nothing is wired. The code, tests, bank and tables as they are now were run at commit `2a4e7cd615` ("Evidence (stage D)");
+later commits change this file only. Next: stage E (independent audit), then the coordinator merges.
 
-Done in stage C
-- Smooth default behind six widths, `ICON_CAPE_PARCEL_HARD_LIMIT`, contract, parameter spec (every field excluded, vote C19) and its line in `param_collector.SPEC_MODULES`.
-- Fixtures `smooth_bands` and `function_bands` from the compiled ICON; `port/smooth_gaps.py`; `tests/atmosphere/icon_cape_parcel_smooth_gaps.json`.
-- `tests/atmosphere/test_icon_cape_parcel_smooth.py` (52 tests) and `test_icon_cape_parcel_oracle.py` (52 tests).
-- `docs/icon_port/schemes/nwp_cape_parcel.json`: the twelve rows.
-- Rule checks: red only for `test_no_canonical_formula_reimpl[exner_potential_temperature]`, red on the branch's base too (job 11937318).
+What there is
+- `packages/atmosphere/legoesm/atmosphere/physics/icon_cape_parcel.py`: twelve functions, smooth default behind six widths, `ICON_CAPE_PARCEL_HARD_LIMIT`, contract, parameter spec (every field excluded, vote C19); its
+  line in `param_collector.SPEC_MODULES`.
+- `banked/`: nine cases from the compiled ICON; `port/`: comparison, columns outside the bank, gap table.
+- `tests/atmosphere/test_icon_cape_parcel_oracle.py` (52 tests), `test_icon_cape_parcel_smooth.py` (65), `icon_cape_parcel_smooth_gaps.json`; `docs/icon_port/schemes/nwp_cape_parcel.json` (49 rows, 12 ported).
 
-Next (stage D): review of the whole branch by codex and GLM, then the draft pull request. Points a reviewer will ask about: the round-off section, the
-missing values that stay hard, the blended parcels (votes C3, C6). After any change of the module's arithmetic write the gap table again
-(`smooth_gaps.py <banked> --write <json>` with the fixed flags) and compare it with `cmp_tables.py`.
+After any change of the module's arithmetic write the gap table again (`smooth_gaps.py <banked> --write <json>` with the fixed flags) and compare it with `cmp_tables.py`.
 
-Useful scripts in `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/nwp_cape_parcel/`: `sub.sh <name> "<command>"` (one job on the job tree's commit), `finish_c.sh rules`
-(the verification set of stage C), `unit_mutants.py`, `flags.sh`, `shipped.py`, `largest.py`, `cmp_tables.py`.
+Useful scripts in `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/nwp_cape_parcel/`: `sub.sh <name> "<command>"` (one job on the job tree's commit), `verify_d.sh core extra nocpu avx2 oracle` (the verification set),
+`unit_mutants.py`, `flags.sh`, `probe_jumps.py`, `cmp_tables.py`.
 
-Reviews: stage A codex SHIP, GLM SHIP; stage B codex SHIP (round 4), GLM SHIP (round 2); stage C not reviewed yet (stage D does it). Open votes: none.
+Reviews: stage A codex SHIP, GLM SHIP; stage B codex SHIP (round 4), GLM SHIP (round 2); stage D: see "Review record (stage D)" and `verdicts.txt` in the same directory. Open votes: none.
