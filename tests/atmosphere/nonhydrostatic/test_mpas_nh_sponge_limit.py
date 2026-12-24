@@ -37,7 +37,8 @@ def test_limit_is_the_rk3_stability_limit():
 
 
 @pytest.mark.parametrize("integrator,below,above", [
-    ("ssp_rk3", -0.824, -1.149), ("ssp_rk34", None, None)])
+    
+    ("ssp_rk3", -0.824, -1.149), ("ws_rk3", -0.824, -1.149), ("ssp_rk34", None, None)])
 def test_real_step_damps_below_the_limit(case, monkeypatch, integrator, below, above):
     """Wind on the top level after one 1 s step, over the same step without
     sponge: the RK polynomial at rate * dt = 2.4 (damped) and 2.6 (RK3: grown),
@@ -53,7 +54,7 @@ def test_real_step_damps_below_the_limit(case, monkeypatch, integrator, below, a
     def factor(x):
         u = np.asarray(model(sponge_coeff=x / unit, **kw).step(state, 1.0).u.data)
         return float(np.median(u[fast, top] / free[fast, top]))
-    if integrator == "ssp_rk3":
+    if below is not None:
         np.testing.assert_allclose([factor(2.4), factor(2.6)], [below, above], atol=0.01)
     else:
         assert abs(factor(2.5)) < 1.0
