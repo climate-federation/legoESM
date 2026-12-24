@@ -108,7 +108,7 @@ the cloud-path clamp (vote S7).
 | site | ICON | smooth form | width field | largest gap bank / probe | invariant |
 |---|---|---|---|---|---|
 | :1999 floor | `MAX(q, 0.1)`, q = trans/(1 - albedo) | one-sided: 0.1 + `positive_part_rel(q - 0.1)` | limiter | 0 / 1.5e-4 | kept: never below 0.1 |
-| :1999 `solrad` | `MAX(floored q, diffuse)` = diffuse + direct beam | one-sided: diffuse + `positive_part_rel(floored q - diffuse)` | limiter | 0 / 1.4e-3 | kept: no beam in ICON = no beam (factors exactly 1), unshaded factor 1, never below the diffuse part |
+| :1999 `solrad` | `MAX(floored q, diffuse)` = diffuse + direct beam | one-sided: diffuse + `positive_part_rel(floored q - diffuse)` | limiter | 0 / 1.4e-3 | kept: no beam in ICON = no beam (factors exactly 1), unshaded factor 1, never below the diffuse part. ICON's floor is not: near it the result is up to 0.3 % below 0.1 (positive denominator) |
 | :2000 floor | `MAX(1e-5, cosmu0)` | `max_rel` | limiter | 0 / 9.2e-4 | kept |
 | :2000 cap | `MIN(10, slope/floor)` | `min_rel` | limiter | 0 / 1.5e-3 | kept: never above 10 |
 | :2066 | `LOG(MAX(1, tqv))` | `max_rel` | limiter | 2.1e-5 (3 columns of `rh_thresholds_klev1`, tqv = 1 and its neighbours) / 2.2e-5 | kept: logarithm >= 0 |
@@ -116,9 +116,10 @@ the cloud-path clamp (vote S7).
 | :2070-2071 | `MERGE(.., .., tqv > 15)` twice | one weight `step_rel(tqv - 15, tqv + 15, w)` blends the two products | comparison | 1.7e-4 / 1.7e-4 | none broken |
 
 Largest gap over all limiter sites in the bank: see `gaps_D4_11933346.log` (absolute: 4.3e-3 W/m2 of net longwave
-flux, 4.0e-5 K/day; regime switch 8.1e-3 W/m2, 2.7e-3 K/day). The slope factor multiplies the loss of a weak direct
-beam (at most 4/27 of the 1 % band) by up to 9: at most -1.3 % of the surface shortwave, -2.6 % where the diffuse part is
-also within 1 % of the floor 0.1 (`test_weak_direct_beam_on_a_slope_facing_a_low_sun`). Column energy: heating times heat capacity still equals
+flux, 4.0e-5 K/day; regime switch 8.1e-3 W/m2, 2.7e-3 K/day). A weak direct beam loses at
+most 4/27 of the 1 % band per maximum: 0.15 % of the total, 0.30 % where the diffuse part is also within 1 % of the floor
+0.1. The slope factor multiplies that by up to 9: at most -1.3 % of the surface shortwave, -2.6 % near the floor
+(`test_weak_direct_beam_on_a_slope_facing_a_low_sun` holds all four bounds). Column energy: heating times heat capacity still equals
 the flux difference (test).
 
 Zenith kernels: no smoothed switch (vote S4, 3:0). Their selections (:272 and :382 sun-up test, :273 and :383 floor 1e-3,
@@ -372,7 +373,7 @@ Final review, round 1 (2026-12-24; Claude = author of the fixes; GLM and codex v
 | S12 | probe column of that switch at angle ratio 9, the 0.1-floor probe on the side with a beam, plus the 1.3 % bound as a test (a) / probes unchanged (b) | a | asked | a | a |
 | S13 | layers without thickness: required positive mass, documented (a) / `safe_sqrt` over the column (b) | a | asked | a | a |
 | S14 | the day of year is cast to the dtype of the carry (a) / another dtype raises (b) | a | asked | a | a |
-| S15 | the floor `MAX(q, 0.1)` of the same expression one-sided too, so that q = diffuse near 0.1 has no beam either (a) / two-sided, slope factor 1.0098 there, documented (b) | a | asked | asked | a |
+| S15 | the floor `MAX(q, 0.1)` of the same expression one-sided too, so that q = diffuse near 0.1 has no beam either (a) / two-sided, slope factor 1.0098 there, documented (b) | a | asked | a | a |
 
 S2: the vote text said the two regimes differ by 1e-4 relative at 15 kg/m2; computed exactly it is 2.3e-4 (0.238642
 against 0.238587). The 23 % of option b is confirmed. codex on S3 (dissent): both operands are prescribed solar geometry, which RULE 5 excludes. The majority: the kernel
@@ -448,9 +449,11 @@ The commits after 1b38c11a8b only add this record and the closing votes U1-U5 to
 
 Round 2 — commit 0a82e62a06: codex "All five implementation findings are closed on static inspection. ... HARD PORT:
 SHIP" (job 11931960, `vote_C_codex.out`). Jobs on that commit: 11931957 (426 of 426 arrays bitwise), 11931958 (15 passed).
-GLM on the hard port and the smooth forms (whole code of 6e836730b6 and the Fortran, `review_B2_glm_prompt.md`): submitted to
-the shared queue on 2026-12-24 as `icon_port_jobs/glm/q/nwp_radheat_zenith_reviewB2_1.prompt`; NOT ANSWERED YET, so this is
-not a GLM verdict. (GLM's votes on C, S and T were answered.)
+GLM on the hard port and the smooth forms (whole code of 6e836730b6 and the Fortran, `review_B2_glm_prompt.md`, answer
+`review_B2_glm.out`): no defects in the port, the derivatives or the smooth forms; "HARD PORT: SHIP", "SMOOTH FORMS: SHIP". It
+did not see the two overcast findings of codex below. Its two remarks: the MAX nesting and operand order rest on the object
+file (T6; NaN inputs are UNCOVERED item 11), and `lslope_aspect = .TRUE.` (:664) has no counterpart (a local variable that
+ICON never reads: `grep -n lslope_aspect` finds the declaration and this assignment only).
 
 ### Stage C — commit d6d66e6d42: codex, static look at the smooth forms and tests (job 11932302): "No substantive smooth-form
 defect or inherently unfailable test found"; its two remarks (the step ends at 15.303, not 15.3; closure per column) are
@@ -478,6 +481,15 @@ skipped`), 11933268 (`1 failed, 149 passed`, the failure of main), 11933271 (`RE
 | BUG: with q = diffuse = 0.1 the smooth FLOOR is 0.10025, so the one-sided part still sees a beam: slope factor 1.0098 at the angle ratio 10 where ICON gives 1 | confirmed by hand; the floor is one-sided too (vote S15), the test has columns at 0.1 and 0.1003, the largest loss where both bands meet is measured (-2.6 %) |
 | NIT: the cloud path of the longwave correction is the path BELOW the interface, the docstrings said above | corrected (three places); the arithmetic follows :2054-2061 |
 | NIT: a test docstring still said "smooth MAX never below its operands" | corrected |
+
+Round 3 — commit 32bb2718fe: codex FIX, documentation only (job 11933407, `review_D3_codex.out`): "All previous findings are
+closed. The composite is C1 ... No further blocking implementation issue found"; it votes a on S15.
+
+| finding | disposition |
+|---|---|
+| RISK: the stated loss of a weak beam, 0.15 % of the total, holds for one maximum; where both bands meet it is 0.295 % | confirmed (short script and the test); docstring and this file give both bounds |
+| NIT: the total can fall slightly below ICON's floor 0.1 | recorded in the switch table |
+| NIT: the tolerance of the weak-beam test let a value past the stated bound pass | the test now asserts the four bounds themselves |
 
 ## Choices made in stage A
 
@@ -527,8 +539,6 @@ submodule pins, file locations following the existing oracles.
 - Rerun the oracle: `sbatch -o <log> --export=ALL,EXPECT_SHA=$(git -C <job tree> rev-parse HEAD)
   <job tree>/scripts/cluster/icon_physics/build_run_radheat_zenith_oracle.sbatch` (about 2 minutes; it compares
   the fresh oracle output with `banked/` and fails if any array moved or the bank is missing).
-- GLM's review of the hard port at 6e836730b6 (`icon_port_jobs/glm/q/nwp_radheat_zenith_reviewB2_1`) was still queued when round 2
-  of stage D started; its answer, when it comes, is copied to `review_B2_glm.out`.
 - Next: stage D rounds until codex and GLM answer SHIP on one head (`verdicts.txt` in the log directory), then the pull request;
   then stage E (independent audit).
 - OPEN FOR COORDINATOR: nothing; the answers are above.

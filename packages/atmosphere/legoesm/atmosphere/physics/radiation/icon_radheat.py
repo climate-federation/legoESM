@@ -38,9 +38,10 @@ ICON's limiters and its regime switch are hard; here they are C1 in a band of re
   placed inside each band: 1.6e-3 W/m2 of longwave flux, 0.15 % of the slope-corrected shortwave
   (1.5 of 1056 W/m2, at the cap of 10), 0.07 % of the shading-only one.  The direct beam
   ``MAX(0.1, q) - diffuse`` is smoothed one-sided: where ICON has none (an overcast column) both
-  factors stay exactly 1, and a beam below 1 % of the total loses at most 0.15 % of the total.  The
-  slope factor multiplies that loss by up to 9, on a slope facing a low sun: at most -1.3 % of the
-  surface shortwave, -2.6 % where the diffuse part is also within 1 % of the floor 0.1.
+  factors stay exactly 1, and a beam below 1 % of the total loses at most 0.15 % of the total, or
+  0.30 % where the diffuse part is also within 1 % of the floor 0.1 (both maxima act).  The slope factor
+  multiplies that loss by up to 9, on a slope facing a low sun: at most -1.3 % of the surface
+  shortwave, or -2.6 % near the floor.
 * ``comparison_rel_width``: ``tqv > 15`` kg/m2, a step from 15 to 15.303.  The two regimes are
   blended as results because their coefficients and exponents are far apart but their products
   differ by 0.02 % at 15.  Largest changes in the banked columns: 8.1e-3 W/m2 at the top of the

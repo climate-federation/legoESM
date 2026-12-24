@@ -190,18 +190,19 @@ def test_overcast_column_gets_no_direct_beam():
             np.testing.assert_array_equal(factor, 1.0)
 
 
-@pytest.mark.parametrize("lo, hi, largest", [(0.4, 0.4, -0.0129), (0.0985, 0.1015, -0.0255)])
-def test_weak_direct_beam_on_a_slope_facing_a_low_sun(lo, hi, largest):
+@pytest.mark.parametrize("lo, hi, total_loss, slope_loss", [(0.4, 0.4, 0.0015, 0.013), (0.0985, 0.1015, 0.0030, 0.026)])
+def test_weak_direct_beam_on_a_slope_facing_a_low_sun(lo, hi, total_loss, slope_loss):
     """The docstring's bounds: a beam of 0-2 % of the diffuse part, unshaded, at the largest angle ratio (10).
-    The default only weakens the beam: the slope factor falls by at most 1.3 %, and by at most 2.6 % where the
-    diffuse part is near the floor 0.1 (two bands)."""
+    The default only weakens the beam: by at most 0.15 % of the total and 1.3 % of the slope factor, twice that
+    where the diffuse part is near the floor 0.1 (two bands).  The bounds are tight (reached within 5 %)."""
     diffuse, more = jnp.meshgrid(jnp.linspace(lo, hi, 61), jnp.linspace(0.0, 0.02, 401), indexing="ij")
     total, one = diffuse * (1.0 + more), jnp.ones_like(diffuse)
-    args = (total, 0.0 * one, diffuse, 0.05 * one, 0.6 * one, one)
-    hard, smooth = (rh.slope_factors(*args, config)[1] for config in (sg.cp.HARD, rh.IconRadheatConfig()))
-    change = np.asarray(smooth / hard - 1.0)
-    assert change.max() <= 1e-15
-    np.testing.assert_allclose(change.min(), largest, atol=2e-4)
+    args, configs = (total, 0.0 * one, diffuse, 0.05 * one, 0.6 * one), (sg.cp.HARD, rh.IconRadheatConfig())
+    hard, smooth = (rh.slope_factors(*args, one, config)[1] for config in configs)
+    shaded_hard, shaded_smooth = (rh.slope_factors(*args, 0.0 * one, config)[0] for config in configs)
+    # fully shaded factor = diffuse / total, so the second line is the loss of the total itself
+    for loss, bound in ((1.0 - smooth / hard, slope_loss), (1.0 - shaded_hard / shaded_smooth, total_loss)):
+        assert float(loss.min()) >= -1e-15 and 0.95 * bound < float(loss.max()) < bound
     outside = total >= jnp.maximum(diffuse, 0.1) * 1.0101
     assert outside.any()
     np.testing.assert_array_equal(smooth[outside], hard[outside])
