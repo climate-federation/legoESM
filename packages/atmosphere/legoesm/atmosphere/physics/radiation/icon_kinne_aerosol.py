@@ -32,20 +32,29 @@ blended single-scattering albedo without a guard (:663-665): for non-negative ta
 asymmetry factor is NaN where that albedo is 0 and tau is not.
 
 KNOWN DIFFERENCES of the default (CLAUDE.md RULE 5, votes 8 E3-E9).  ICON's switches on
-traced state are smooth; outside the ramps the arithmetic is ICON's.
+traced state are smooth; outside the ramps the arithmetic is ICON's.  Sizes are the largest
+differences from compiled ICON over the bank with that width alone at its default (per case
+and column in tests/atmosphere/icon_kinne_smooth_gaps.json); width 0 recovers ICON.
 
 * Climatology level (``level_width``).  ICON takes the level nearest to the layer height
   and 0 above level 40: a jump at every level edge.  Here the two neighbouring levels
-  (level 41 = 0) are blended over ``level_width`` of a level, centred on the edge.
+  (level 41 = 0) are blended over ``level_width`` of a level, centred on the edge.  Largest
+  gap 0.024 in layer optical depth, 0.021 in tau * piz, for a layer exactly on an edge;
+  0.21 in piz and 0.82 in cg at the table top, where ICON's layer is already empty.
 * Profile integral (``overlap_rel_width``).  ICON divides by the integral over the model
   column unless it is <= 0: the weights jump from a sum of 1 to 0 when a column loses its
-  last aerosol layer.  Here the division fades in over the first ``overlap_rel_width`` of
-  the profile's integral over its own 40 levels.  Broken invariant: in that ramp the layer
-  optical depths do not sum to the column optical depth.
+  last aerosol layer.  Here the weights fade in over the first ``overlap_rel_width`` of the
+  profile's integral over its own 40 levels (vote 9 F1).  Broken invariant: in that ramp the
+  layer optical depths sum to less than the column optical depth.   For a
+  NEGATIVE integral (no such climatology) the mode gives no aerosol, where ICON gives
+  un-normalised negative optical depths.  Kept from ICON: the weights do not depend on the
+  amplitude of the profile table, so a table scaled to exactly 0 is still a jump (F2).
 * Zero optical depth (``tau_width``).  ICON sets piz = 1, cg = 0 where tau == 0 and uses
   the ratios elsewhere.  Here piz moves from 1 to its ratio over 0 < |tau| < ``tau_width``,
   and cg from 0 to its ratio over the same width of the scattering optical depth
-  |tau * piz|.  So cg is 0, not NaN, where ICON divides by a zero albedo.
+  |tau * piz|.  Largest gap 0.21 in piz and 0.82 in cg, but 5.5e-8 in tau * piz and 2e-7
+  in tau * piz * cg, which radiation uses.  cg is 0, not NaN, where ICON divides by a zero
+  albedo.
 
 A NaN height gives NaN (hard limit: level 1, as gfortran's INT gives on x86-64).
 
@@ -62,6 +71,7 @@ import jax.numpy as jnp
 from legoesm.core.smooth import (
     blend_integer_index,
     smooth_round,
+    smoothstep_quintic,
     stable_div,
     step_rel,
     validate_smoothing_width,
@@ -99,9 +109,9 @@ __physics_contract__ = {
     ),
     "idealized_test": (
         "tests/atmosphere/test_icon_kinne_aerosol_oracle.py: hard limit bitwise equal to the "
-        "compiled ICON routine on the 9 banked kernel cases (fp64, fixed XLA flags), stored "
-        "gaps and gradients of the smooth default; a layer above the 40 climatology levels "
-        "has tau = 0, piz = 1, cg = 0."
+        "compiled ICON routine on the 9 banked kernel cases (fp64, fixed XLA flags); a layer "
+        "above the 40 climatology levels has tau = 0, piz = 1, cg = 0. "
+        "test_icon_kinne_aerosol_smooth.py: stored gaps and gradients of the default."
     ),
 }
 
@@ -198,9 +208,9 @@ def _normalised_weight(profile, dz_vr, table_integral, overlap_rel_width):
     """``dz*profile/zq_int`` with ``zq_int`` the sum of ``profile*dz`` accumulated from
     the lowest level upward, and ``zq_int <= 0 -> 1`` (:504-530, :532-556).
 
-    Smooth form: ICON's two arms blended by a C1 step of ``zq_int``, 1 from
-    ``overlap_rel_width * table_integral`` on (``table_integral``: the profile over its own
-    40 levels, so the profile's unit cancels)."""
+    Smooth form: the quotient times a C2 step of ``zq_int``, 0 for ``zq_int <= 0`` and 1
+    from ``overlap_rel_width * table_integral`` on (``table_integral``: the profile over its
+    own 40 levels, so the profile's unit cancels)."""
 
     def add_level(zq_int, level):
         q, dz = level
@@ -211,8 +221,9 @@ def _normalised_weight(profile, dz_vr, table_integral, overlap_rel_width):
     divisor = jnp.where(zq_int <= 0.0, 1.0, zq_int)[:, None]
     amount = dz_vr * profile
     if overlap_rel_width != 0:
-        step = step_rel(zq_int, table_integral, overlap_rel_width)[:, None]
-        return step * stable_div(amount, divisor) + (1.0 - step) * amount
+        ramp = overlap_rel_width * table_integral
+        step = smoothstep_quintic(stable_div(zq_int, jnp.where(ramp > 0.0, ramp, 1.0)))
+        return step[:, None] * stable_div(amount, divisor)
     return amount / divisor
 
 
