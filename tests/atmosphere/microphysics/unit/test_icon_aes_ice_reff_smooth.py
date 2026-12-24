@@ -84,18 +84,22 @@ def test_gradients_through_each_switch_at_the_default(field):
 
 @pytest.mark.parametrize("dtype", [jnp.float64, jnp.float32])
 def test_derivatives_are_finite_at_the_degenerate_points(dtype):
-    """No ice, the melting point, and corners of the box named in the module docstring."""
-    q = jnp.array([0.0, -0.0, -1e-6, 1e-30, 1e-5, 1.0, 1e-5, 1.0], dtype)
+    """No ice, the melting point, and corners of the range named in the module docstring.  At the
+    last four points, away from the switch at tmelt (273.15 is another number in float32), the
+    derivatives must also be the float64 ones: an underflow to 0 is finite and wrong."""
+    q = jnp.array([0.0, -0.0, -1e-6, 1e-30, 1e-5, 1e-18, 1e-18, 1e-5], dtype)
     tm = C["tmelt"]
-    temp = jnp.array([tm, tm + 10.0, tm - 0.05, tm - 0.05, 230.0, 0.0, 0.0, tm - 0.05], dtype)
-    rho = jnp.array([1.0, 1.0, 1.0, 1.0, 1.0, 1e-16, 1e6, 1e-16], dtype)
+    temp = jnp.array([tm, tm + 10.0, tm - 0.05, tm - 0.05, 230.0, 230.0, 0.0, 0.0], dtype)
+    rho = jnp.array([1.0, 1.0, 1.0, 1.0, 1.0, 1e-4, 1e-4, 1e6], dtype)
 
     def total(fn, cfg):
         return lambda *a: fn(C, *a, cfg).sum()
     for fn, args in ((air.icon_aes_ice_reff_moss, (rho, q)), (air.icon_aes_ice_x, (temp, rho, q))):
         assert fn(C, *args).dtype == dtype
-        for g in jax.grad(total(fn, DEFAULT), argnums=tuple(range(len(args))))(*args):
+        grad = jax.grad(total(fn, DEFAULT), argnums=tuple(range(len(args))))
+        for g, g64 in zip(grad(*args), grad(*(a.astype(jnp.float64) for a in args))):
             assert g.dtype == dtype and np.isfinite(np.asarray(g)).all()
+            np.testing.assert_allclose(np.asarray(g, np.float64)[4:], np.asarray(g64)[4:], rtol=1e-4, atol=0.0)
     # control: ICON's hard form has no usable derivative without ice
     assert not np.isfinite(np.asarray(jax.grad(total(air.icon_aes_ice_reff_moss, HARD), argnums=1)(rho, q))[0])
 
