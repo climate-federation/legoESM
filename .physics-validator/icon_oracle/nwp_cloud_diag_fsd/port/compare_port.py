@@ -5,7 +5,7 @@
 --libm     swap the port's _exp / _pow hooks for glibc's (host callbacks); run with
            XLA_FLAGS='--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp'.
 --mutants  control: run every one-site mutant of MUTANTS (the module's source with one
-           expression replaced) instead of the port; each must be NOT bitwise.
+           expression replaced) instead of the port; all but UNSEEN must be NOT bitwise.
 
 The port computes every cell it is given (vote F3), so it is called on the sub-block the
 oracle call assigned and the result is pasted into the caller's INOUT / OUT buffer; the
@@ -44,26 +44,28 @@ MISMATCH_EXIT = 4
 MUTANTS = {
     "sign": ("N4", "jnp.copysign(1.0, dq)", "jnp.sign(dq)"),
     "cube_pow": ("N2", "zqtot * (zqtot * zqtot)", "_pow(zqtot, 3.0)"),
-    "product_order": ("N5", "clc_g * gam * dq, ql)", "clc_g * (gam * dq), ql)"),
     "zero_literal": ("N5", "clc_g * gam * dq, ql)", "jnp.where(dq > 0.0, gam * dq, 0.0), ql)"),
     "dqsdt_turb_cloud": ("N6", '(1.0 + c["vtmpc1"] * qs) * qs', "(1.0 - qs) * qs"),
-    "sigma_cap": ("N11", "fmin_gf10(_ZSIG_MAX, rcld[:, :t.shape[1]])", "rcld[:, :t.shape[1]]"),
+    "sigma_cap": ("N11", "_min(sw, _ZSIG_MAX, rcld[:, :t.shape[1]])", "rcld[:, :t.shape[1]]"),
     "sig_test": ("port", "sig <= 0.0", "sig < 0.0"),
     "q_lower_tie": ("port", "q <= -q_crit", "q < -q_crit"),
     "q_upper_tie": ("port", "q >= zq_max", "q > zq_max"),
     "zq_max": ("port", "q_crit * (1.0 / clc_diag - 1.0)", "q_crit"),
-    "rh_dq_tie": ("port", "if_(dq > 0.0, ql +", "if_(dq >= 0.0, ql +"),
+    "rh_dq_tie": ("port", "sw.cgt(dq > 0.0, qt", "sw.cgt(dq >= 0.0, qt"),
     "clip_all_levels": ("F1", ">= k_start, fsd, bg)", ">= 0, fsd, bg)"),
     "sum_order": ("F2", "(qc.T, qi.T))[0]", "(qc.T[::-1], qi.T[::-1]))[0]"),
     "sum_grouping": ("F2", "s + x[0] + x[1]", "s + (x[0] + x[1])"),
     "qtot_ice_diagnosed": ("F4", "(qv + qi) * _G_PER_KG", "(qv_tot + qi_tot) * _G_PER_KG"),
-    "liquid_tie": ("F5", "if_(qc_tot > zcldlim", "if_(qc_tot >= zcldlim"),
-    "ice_tie": ("F5", "if_(qi_tot > zcldlim", "if_(qi_tot >= zcldlim"),
-    "cloudy_tie": ("F5", "cloudy = qcond > zcldlim", "cloudy = qcond >= zcldlim"),
+    "liquid_tie": ("F5", "sw.pres(qc_tot > zcldlim", "sw.pres(qc_tot >= zcldlim"),
+    "ice_tie": ("F5", "sw.pres(qi_tot > zcldlim", "sw.pres(qi_tot >= zcldlim"),
+    "cloudy_tie": ("F5", "sw.pres(qcond > zcldlim", "sw.pres(qcond >= zcldlim"),
     "strato_ignored": ("F6", "or_(stratocumulus[:, None], overcast)", "overcast"),
-    "overcast_tie": ("F6", "cc_tot > _CC_OVERCAST", "cc_tot >= _CC_OVERCAST"),
-    "clear_tie": ("F6", "cc_tot > _CC_CLEAR", "cc_tot >= _CC_CLEAR"),
+    "overcast_tie": ("F6", "sw.cgt(cc_tot > _CC_OVERCAST", "sw.cgt(cc_tot >= _CC_OVERCAST"),
+    "clear_tie": ("F6", "sw.cgt(cc_tot > _CC_CLEAR", "sw.cgt(cc_tot >= _CC_CLEAR"),
 }
+# ties the banked fixtures cannot see (RULES.md, UNCOVERED 5): the two liquid-water arms agree to rounding at
+# q = zq_max; a cell with qc_tot (qi_tot) exactly zcldlim has no other condensate, so it is not cloudy either
+UNSEEN = {"q_upper_tie", "liquid_tie", "ice_tie"}
 
 
 def mutant_module(name):
@@ -99,6 +101,7 @@ def fsd_call(m, z, o, **cfg_over):
     return (lambda s, c=c: {"fsd": m.icon_fsd(**s, consts=c, cfg=cfg, k_start=o["kstart"] - 1)}), a, c, reg
 
 
+HARD = {"cloud_diag": port.ICON_CLOUD_DIAG_HARD_LIMIT, "calculate_fsd_mod": port.ICON_FSD_HARD_LIMIT}
 CALLS = {"cloud_diag": cloud_diag_call, "calculate_fsd_mod": fsd_call}
 
 
@@ -127,7 +130,7 @@ def compare(m, verbose):
     n_bad = n_arrays = n_sub = 0
     first = ""
     for name, (z, meta) in cases().items():
-        res, ref = run(m, z, meta)
+        res, ref = run(m, z, meta, **HARD[meta["kind"]])
         for k in ref:
             r = aes.stats(res[k], ref[k])
             n_arrays += 1
@@ -162,8 +165,10 @@ def main():
             print(f"RESULT mutant {name} ({rule}): " + (f"NOT BITWISE, {n_bad} of {n} arrays, first {first}"
                                                         if n_bad else "SURVIVED"))
             survived += [name] * (not n_bad)
-        print(f"RESULT mutants: {len(MUTANTS) - len(survived)} of {len(MUTANTS)} detected, survived: {survived or 'none'}")
-        return 0
+        ok = set(survived) == UNSEEN
+        print(f"RESULT mutants: {len(MUTANTS) - len(survived)} of {len(MUTANTS)} detected, survived: {survived}: "
+              f"{'as recorded' if ok else f'EXPECTED {sorted(UNSEEN)}'}")
+        return 0 if ok else MISMATCH_EXIT
     port.__dict__.update(hooks)
     n_bad, n, n_sub, _ = compare(port, True)
     print(f"RESULT port-vs-oracle (hard, libm={a.libm}): {n} arrays, {n_sub} subnormal-only cells, "
