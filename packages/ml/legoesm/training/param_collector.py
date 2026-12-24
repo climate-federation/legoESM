@@ -113,6 +113,14 @@ SPEC_MODULES: tuple[str, ...] = (
     "legoesm.atmosphere.physics.radiation.config",
     "legoesm.atmosphere.physics.radiation.rrtmgp.optics.cam6_bulk_aerosol_optics",
     "legoesm.atmosphere.physics.ml_parameterization",
+    # ifs_vdf's only tunable, tofd_alpha, is explicit_only; the other six exclude every field
+    "legoesm.atmosphere.physics.clouds.icon_cloud_cover",
+    "legoesm.atmosphere.physics.five",
+    "legoesm.atmosphere.physics.microphysics.icon_effective_radius",
+    "legoesm.atmosphere.physics.tofd",
+    "legoesm.atmosphere.physics.turbulence.clubb_mf",
+    "legoesm.atmosphere.physics.turbulence.ifs_vdf",
+    "legoesm.ocean.physics.frazil",
 )
 
 # Tier thresholds for the conservative<->broad continuum. ``build_trainable_params``

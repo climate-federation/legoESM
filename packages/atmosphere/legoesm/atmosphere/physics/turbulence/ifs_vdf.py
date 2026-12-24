@@ -157,7 +157,7 @@ __param_spec__ = {
             "tofd_alpha": {"units": "1", "bounds": (5.0, 50.0), "tunable_tier": 1,
                            "transform": "sigmoid", "category": "form_drag",
                            "reference": "Beljaars et al. (2004); OpenIFS 49r1 suvdf RTOFDALPHA",
-                           "shape": None},
+                           "shape": None, "explicit_only": True},
         },
     },
 }
