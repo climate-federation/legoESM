@@ -121,7 +121,7 @@ five band files of stage C (job 11932244, 4,545,815 bytes in total); the 28 keep
 | `inversion_exact.npz` | same | 17 columns with exact arithmetic (Exner 1, qc 0, levels at exactly 100 m and 3000 m above the base, 128 m spacing, dyadic temperature steps): `z(jk+1) == 100 + zsurf` and +-1 m, plateau ties and 2^-30 K asymmetries, `z(jk) == 3000 + zsurf` and +-1 m, the two controls just outside the float32/float64 gap, none / one / two inversions, strong layers the search never tests, and a first candidate that fails only because the layer below it (the initial `dthetadz(1)`) is stronger |
 | `inversion_f32edge.npz` | same | 5 columns whose only strong gradient lies in (double, float32] of 2g/cpd (U1): four at the midpoint, one exactly ON the float32 value, where the strict `>` decides |
 
-| `band_gusts`, `band_con_gust`, `band_humidity`, `band_phytend`, `band_inversion` (stage C, vote B7; 23 kB) | the same entries | one group of four columns per smoothing switch, placed at 10, 33, 60 and 90 % of the one-sided 1 % bands (or at -80, -30, 10 and 60 % of the half width of the two-sided ones), quiet otherwise; `set_switch` names the switch of each column. `rh_cap` is a sweep of 24 vapour values across 100 %. ICON has no bands: these are ordinary hard outputs |
+| `band_gusts`, `band_con_gust`, `band_humidity`, `band_phytend`, `band_inversion` (stage C, vote B7; 23 kB) | the same entries | one group of four columns per smoothing switch, placed at 10, 33, 60 and 90 % of the one-sided 1 % bands (or at -80, -30, 10 and 60 % of the half width of the two-sided ones, which since vote T1 include the booked clips of `band_phytend`: job 11933002, `band_phytend.npz` alone changed), quiet otherwise; `set_switch` names the switch of each column. `rh_cap` is a sweep of 24 vapour values across 100 %. ICON has no bands: these are ordinary hard outputs |
 
 Layouts not banked: gscp 5 and 6 (same code lines, other index values).
 The `sbm_l2moment_noconv` case is an explicit fixture setting, not an ICON production state: ICON leaves
@@ -449,7 +449,7 @@ the shared queue since then: `icon_port_jobs/glm/q/nwp_util_phys_reviewBC_1` (co
 `reviewBC_glm_prompt.md`).
 agy (Gemini): not available on 2026-12-24.
 
-### Votes of stages B and C (author Claude / GLM / codex; prompt and answers `vote4_*`)
+### Votes of stages B and C (author Claude / GLM / codex; prompts and answers `vote4_*`, `vote5_*`, `vote6_*`)
 
 | id | decision | Claude | GLM | codex | result |
 |---|---|---|---|---|---|
@@ -470,6 +470,13 @@ agy (Gemini): not available on 2026-12-24.
 | B5 | inversion: hard integers only (a) / additionally smooth level weights (b) | b | b | b | b |
 | B6 | one config with the five shared widths, tunables excluded pending tiers (a) / one per kernel (b) | a | a | a | a |
 | B7 | band columns: new fixtures through the compiled oracle (a) / built in the test (b) | a | a | a | a |
+| T1 | booked clips: two-sided C1 minimum, vapour's band from its original terms (a) / one-sided as in B1 (b) | a | queued | a, with a differentiable band scale (done) | a |
+| S1 | band of the inversion's height tests: relative to height above ground + limit (a) / to absolute heights (b) | a | queued | a | a |
+| S2 | relative bands where all terms are 0: collapse, derivative 1, as `clip_q` does (a) / a positive floor (b) | a | queued | b | open 1:1; the repo helper `clip_q` is used unchanged |
+| S3 | `jktop > jkbot-3` or `jkbot > nlev`: ValueError (a) / no check (b) | a | queued | a | a |
+| S4 | missing number positions, unknown species: ValueError (a) / no check (b) | a | queued | a | a |
+| S5 | test tolerances: 1e-13 of the turnover, 1e-12 jit, 1e-5 check_grads, 1e-9 weights (a) / change (b) | a, then b | queued | b: `rtol=0` for the weights | b |
+| S6 | JSON flag `differentiable` of `inversion_height_index`: true (a) / false (b), its note naming the weights | a, then b: the integers cannot carry a gradient | queued | b | b |
 
 codex's extra points: the relative band vanishes where all terms are zero (B1): there `clip_q` keeps value 0
 with derivative 1, as in the other ICON ports; snow exhaustion is not paid for (B1): as in ICON, tested; "none
@@ -479,7 +486,7 @@ found" and the entrainment base need separate weights (B5): done.
 
 The five width fields of the ICON ports (`IconNwpUtilPhysConfig`), all 0 = `ICON_NWP_UTIL_PHYS_HARD_LIMIT`
 = ICON. Gaps: `|default - hard|` per column, `tests/atmosphere/icon_nwp_util_phys_smooth_gaps.json` (written by
-`port/smooth_gaps.py`, job 11932306, commit c5cc5b74c0). "Band" is the largest gap on the four or more band
+`port/smooth_gaps.py`, job 11933025; the gaps of the tracer update were measured again after vote T1). "Band" is the largest gap on the four or more band
 columns of that switch, "all" the largest on the 28 stage A files.
 
 | site (mo_util_phys.f90) | ICON | smooth form | width | band | all |
@@ -494,10 +501,10 @@ columns of that switch, "all" the largest on the 28 stage A files.
 | `nwp_con_gust` :152 | `MAX(0, V_850 - V_950)` | C1 positive part, band 1 % of the sum | positive_part_rel_width | 1.8e-2 m/s | 6.9e-2 m/s |
 | `rel_hum_ifs` :324 | `IF (temp > t3)` | weight of the blend uses a C1 `MIN(T, t3)`, band +-0.05 K | temperature_width_K 0.1 | 9.0e-6 % RH | 1.6e-6 % RH |
 | `rel_hum_ifs` clip :499 | `MIN(100, rh)` | C1 minimum, band +-1 % | limiter_rel_width | 0.20 % RH | 0.15 % RH |
-| tracer clip :625, :628 | `MAX(0, rho q + dt tend)`, `MIN(0, .)` booked | C1 positive part, band 1 % of `rho q + dt |tend|`; the remainder is booked | positive_part_rel_width | 5.9e-7 kg/kg (qc 2e-4); none for vapour itself, what is removed comes straight back | 1.7e-7 kg/kg (`gscp1_detrain`) |
-| vapour deficit :655-656 | `MIN(0, rho q_v)`, `MAX(0, .)` | same split | positive_part_rel_width | 2.4e-5 kg/kg vapour (of 8e-3), 7.9e-6 kg/m2/s rain | none |
-| rain :663-664 | `MAX(0, rain + clip)`, `MIN(0, .)` | same split | positive_part_rel_width | 7.4e-7 kg/m2/s, moved to snow | none |
-| snow :665 | `MAX(0, snow + rest)` | C1 positive part | positive_part_rel_width | 3.7e-7 kg/m2/s, lost | none |
+| tracer clip :625, :628 | `MAX(0, rho q + dt tend)`, `MIN(0, .)` booked | booked part = C1 minimum with 0 over +-0.5 % of the norm of the two terms, kept part = the rest (`_split`) | positive_part_rel_width | 2.9e-7 kg/kg (qc 2e-4); vapour 1.2e-5 kg/kg (of 8e-3) | 2.7e-5 kg/kg (`twomom`), all five booked clips together |
+| vapour deficit :655-656 | `MIN(0, rho q_v)`, `MAX(0, .)` | same, norm of vapour's two original terms and the clipped mass | positive_part_rel_width | 1.2e-5 kg/kg vapour, 3.8e-6 kg/m2/s rain | as above |
+| rain :663-664 | `MAX(0, rain + clip)`, `MIN(0, .)` | same, norm of rate and clip | positive_part_rel_width | 3.6e-7 kg/m2/s, taken from snow | 1.5e-5 kg/m2/s; 2.9e-4 for a time step of 1 s |
+| snow :665 | `MAX(0, snow + rest)` | same | positive_part_rel_width | 1.8e-7 kg/m2/s, created | 1.6e-5 kg/m2/s; 3.8e-4 for a time step of 1 s |
 | ART tracers :744 | `MAX(0, c + dt tend/rho)` | C1 positive part, band 1 % of the two terms | positive_part_rel_width | 3.0e-10 kg/kg (of 1e-7) | 1.8e-9 |
 | last clip, mass :761 | `MAX(0, q)` | C1 positive part, absolute band 1e-9 | presence_width 1e-9 | 1.5e-10 kg/kg | 1.5e-10 kg/kg |
 | last clip, numbers :774 and bins :787 | `MAX(0, n)` | same | presence_width | 1.5e-10 per kg | as above |
@@ -516,14 +523,19 @@ slope, so it is C1 already (vote B4). The `SQRT` of a wind speed has a cone at z
 is taken as 0 (value unchanged, vote A10).
 
 What the smoothing does to invariants:
-- Water in `tracer_add_phytend`: the C1 clip never exceeds `MAX(0, x)` and books exactly what it removes, so the
-  budget closes to round-off in every column in which it closes in ICON (`test_water_closes_wherever_it_closes_in_icon`).
-  Exception: when snow itself is the last payer and ends within 1 % of zero, up to 4/27 % of (snow + deficit) is
-  lost. Where rain and snow cannot pay, water is created, as in ICON.
+- Water in `tracer_add_phytend`: `pos + neg = x` in every split, with `neg <= MIN(0, x)` and `pos >= MAX(0, x)`. What
+  a nearly exhausted tracer keeps is paid by vapour, then rain, then snow, so the budget closes to round-off
+  wherever it closes in ICON (`test_water_closes_wherever_it_closes_in_icon`), and rain and snow never gain
+  (`test_smooth_clip_signs`). Two consequences: a tracer consumed exactly keeps 0.125 % of the norm of its terms,
+  and where no rain or snow is left to pay, that amount of water is CREATED (at most 0.125 % of the norm of
+  vapour's terms, only within 0.5 % of exhaustion, `test_water_created_when_nobody_can_pay_is_bounded`). ICON
+  creates water there too, once the deficit exceeds vapour.
+- First version (until commit ddd95e2c99, vote B1 one-sided): with only vapour's own tendency at work the first split
+  recombined exactly and the second one, whose band had shrunk to the result, was a hard clip. Found by codex.
 - The later clips of transport noise (mass tracers without convective tendency, numbers, bins) remove at most
   1.5e-10 kg/kg (or 1.5e-10 per kg) from values between 0 and 1e-9; that water is not booked, like the negative
   values ICON sets to zero.
-- No tracer, rate or gust becomes negative. Vapour may rise by the booked remainder.
+- No tracer, rate or gust becomes negative.
 - `inversion_level_weights`: a tie or a gradient just above the limit gives a small weight where ICON's strict
   comparison decides fully, so the weight gap reaches 1 at such columns (`inversion_exact`, `inversion_f32edge`);
   this is the nature of an index and has no smaller smooth form.
@@ -541,11 +553,11 @@ What the smoothing does to invariants:
 3. `inversion_height_index` returns integer level indices selected by comparisons on traced state. Vote B5
    (3:0): the integer routine stays as ICON has it, and `inversion_level_weights` gives the differentiable
    form (weights per level, one-hot at ICON's index for width 0). Whether `icon_cloud_cover` should one day
-   take weights instead of `kcinv` is a wiring decision. The JSON row counts the routine as differentiable
-   on the strength of the weights.
+   take weights instead of `kcinv` is a wiring decision. The JSON row says differentiable false for the
+   integers and names the weights (vote S6).
 4. `tracer_add_phytend` is the routine whose clip the coordinator note keeps out of every host fixer. Its
-   smooth default does conserve convective water (see "Stage C"); the exception is snow within 1 % of
-   exhaustion.
+   smooth default conserves convective water wherever ICON does, except within 0.5 % of exhausting the last
+   payer (see "Stage C").
 5. V8.2 / V8.3: GLM accepted replacing `virtual_temp` and `vap_pres` by the repo helpers only if the measured
    difference is exactly zero. Measured: 2.9e-4 K and 3.5e-5 relative, from `R_d` 287.05 against ICON's 287.04.
    The brief's rule and the 2:1 vote stand: replaced.

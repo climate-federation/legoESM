@@ -48,13 +48,13 @@ KNOWN DIFFERENCES (smooth default against ICON), measured per column on the bank
 
 * gusts 0.24 m/s (dynamic), 0.07 m/s (convective), friction velocity 3.6e-4 m/s;
 * ``rel_hum_ifs`` 9e-6 % at ``t3``, 0.20 % at the cap;
-* tracers: 1.7e-7 kg/kg on the stage A cases, 2.4e-5 kg/kg of vapour (of 8e-3) and 7.9e-6 kg/m^2/s of rain in
-  columns built to end within 1 % of exhausting the vapour; numbers 9e2 per kg (``set_qnr`` below 1e-9 kg/m^3);
+* tracers, only within 0.5 % of exhaustion: 2.7e-5 kg/kg, corrected rain and snow 1.6e-5 kg/m^2/s (3.8e-4 for a
+  time step of 1 s); numbers 9e2 per kg (``set_qnr`` below 1e-9 kg/m^3);
 * inversion weights: up to 1 where a gradient sits on ICON's limit or ties with its neighbour.
 
-Invariants.  Convective water closes to round-off wherever it closes in ICON, except that snow within 1 % of
-exhaustion loses up to 0.15 % of (snow + deficit); the last clip removes up to 1.5e-10 kg/kg, unbooked, from
-values below 1e-9.  Nothing becomes negative.
+Invariants.  Convective water closes to round-off wherever it closes in ICON, except within 0.5 % of exhausting
+the LAST payer: with no rain and snow left, up to 0.125 % of the norm of vapour's terms is created.  The last clip
+removes up to 1.5e-10 kg/kg, unbooked, from values below 1e-9.  Nothing becomes negative.
 """
 from __future__ import annotations
 
