@@ -1911,9 +1911,11 @@ def _make_rrtmgp_physics(model_type: str, dt: float, hs_fn=None,
             )
             return summed, phys_state_out
     else:
-        # hydrostatic, nonhydrostatic, mpas — all use HydrostaticTendencies
-        def combined_fn(state, grid, sigma_coord, phys_state=None):
-            rrtmgp_result = rrtmgp_fn(state, grid, sigma_coord, phys_state=phys_state)
+        # hydrostatic, nonhydrostatic, mpas — all use HydrostaticTendencies.
+        # The MPAS core also passes ``forcing=``; the other cores do not.
+        def combined_fn(state, grid, sigma_coord, phys_state=None, **core_kwargs):
+            rrtmgp_result = rrtmgp_fn(state, grid, sigma_coord,
+                                      phys_state=phys_state, **core_kwargs)
             rrtmgp_tend = rrtmgp_result[0] if isinstance(rrtmgp_result, tuple) else rrtmgp_result
             phys_state_out = rrtmgp_result[1] if isinstance(rrtmgp_result, tuple) else None
             hs_tend = hs_fn(state, grid, sigma_coord)
