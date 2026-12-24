@@ -11,7 +11,7 @@ repository was changed; nothing is wired. TKE and the three (co)variances are pl
 surface fluxes, the tile-aggregated lower boundary values `lbc_*`, `tvm`, deformation and divergence are plain inputs
 (coordinator note of the scope vote; atmosphere only, user decision 2026-12-23).
 The argument `tke` is TKE itself [m2 s-2], not the turbulent velocity scale `sqrt(2 TKE)` that ICON's `turbdiff` / `turbtran` carry
-(the interfaces convert, `mo_nwp_phy_init.f90:1741, 1799`).
+(the interfaces convert, `mo_nwp_phy_init.f90:1741, 1798`).
 
 ## Routine table
 
@@ -65,7 +65,7 @@ Leads for stage B, read but not measured: `icon_turb_utilities.zpsat_w` (form of
 | `r8` | `+ -fdefault-real-8` | control: bitwise equal, except the 13 `turb_tkesv` files with `hdiv /= 0` (see T1) |
 | `lit` | literal :794 written in working precision, no flag | bitwise equal to `r8` everywhere, so :794 is the only default-REAL effect |
 | `cov` | `+ --coverage` | bitwise equal; line and branch coverage |
-| `instr` | MAX / MIN / MERGE of the reached routines counted, local arrays copied out | bitwise equal; `census.txt`, `trace_*.npz` |
+| `instr` | MAX, MIN and the masks of MERGE counted in the reached routines, local arrays copied out | bitwise equal; `census.txt`, `trace_*.npz` |
 
 Elements ICON does not write (they keep the sentinel, checked exactly): `tkvm`, `tkvh`, `edr`, `tet_flux`, `vap_flux`,
 `liq_flux` at the surface level `ke+1`; `tket_hshr` at levels 1 and `ke+1`; `tkvh` at level 1 in the initialisation if
@@ -80,7 +80,7 @@ tendency, deep cloud, very cold and dry, upper jet, `gz0 = 0.01` and `gz0 = 0`, 
 | file | content |
 |---|---|
 | `init`, `init_omit1`, `init_omit2`, `init_satpres2` | `init_turb_tkesv`: all, no, one optional output; second saturation coefficient set |
-| `init_ri` | dry columns with one Richardson number each, -10^4 to 100; three reach the upper clips |
+| `init_ri` | dry columns with one nominal Richardson number each below 3 km, -10^4 to 100, no shear above; three other profiles reach the upper clips |
 | `init_aligned` | one jump per column along the saturation curve, so the variance of the saturation deficit cancels to round-off of either sign (clips :3333, :3334) |
 | `step_01`, `step_02`, `step_30` | `turb_tkesv` in a feedback run of 30 steps of 60 s started from `init` (surface fluxes, density and Exner pressure held fixed) |
 | `sweep` | random TKE and (co)variances, including unrealisable covariances, variances above the upper limits, zero variances |
@@ -101,12 +101,12 @@ Size: 3.4 MB in 30 files.
 | T2 | `EXP(cpd_o_rd*LOG(x))`, `cpd_o_rd = 1/rd_o_cpd` | :915, :972, :1119, :2568, :3054 | glibc `exp`, `log`; factor 3.4999999999999996, not `cpd/rd`; surface: `EXP(rd_o_cpd*LOG(ps/p0ref))` (:1007, :2199) |
 | T3 | `x**2`, `x**3`, `c**(-cn2o3)` | -O0 object code (`minmax_sites.txt`) | `x*x`; `x*(x*x)` (`__powidf2`, :2089, :2094); libm `pow` (:2109), whose base takes only two values |
 | T4 | `MAX(a, b)`, `MIN(a, b)` | no NaN in the domain | operand order matters only for +0 / -0 ties; listing in `minmax_sites.txt`, counts in `census.txt` |
-| T5 | `MERGE(a, b, mask)` | both sides are evaluated | the unselected side may be Inf or NaN (`tke2` is unset in the first iteration, :4579): harmless forward, needs a safe argument for reverse-mode gradients |
+| T5 | `MERGE(a, b, mask)` with scalar arguments | gfortran 10.2 -O0 branches and evaluates only the selected side (object code of :4579, :5084) | `jnp.where` evaluates both, so the unselected side needs a safe argument: `tke2` is unset in the first iteration (:4579, :4580), `hwght(:,1)` is never set (:930, :3002), `rho_fl(:,ke+1)` does not exist (:5047, :5083, :5084 with full-level fields) |
 | T6 | `+ omimpl*(...)` with `omimpl = 1 - impl = 0` | all callers pass `impl = 1` | adds a zero: only the sign of a zero result can change |
 | T7 | coefficients of `coef_tridiag` | half-level fields use `m_coef = m`, full-level fields `m + 1`; density ratios multiply first | keep `dr*p*coef` and `fnonsta + impl*(pp + qq - lin*dt)` left to right; the wind equation has its own order (:5107) |
 | T8 | `tridiag` | first level divides twice, interior multiplies by a reciprocal, last level divides directly | repo mode `icon_tdma` has the same first level and interior (with the off-diagonal signs changed) but multiplies by the reciprocal at the last level: expect a last-bit difference there; measure |
 | T9 | arrays reused under the same name | `tau_e`, `tkvm`, `diff_sclr` are recomputed with the new TKE (:2364-2369); `t_tens` first holds the dissipation heating (:2526-2541); `q_t`, `th_l` are overwritten at the end | separate names in the port |
-| T10 | `SIGN(1, svar)` in the 0/1 cloud scheme | `svar = -0.0` gives cloud cover 0, `+0.0` gives 1 | reached only by a direct call (`kernels.npz`) |
+| T10 | `ABS((SIGN(1, svar) + 1)*0.5)` in the 0/1 cloud scheme (:5212) | reached only by a direct call (`kernels.npz`) | cloud cover 1 for `svar >= 1e-25`, else 0. The sign of a zero `svar` cannot be seen: the final clip (:5244) sets cover and water to 0 when the water is below 1e-25 |
 | T11 | saturation coefficients | run-time variables, `c5les = c3les*(tmelt - c4les)` evaluated at run time | same expression from the same constants |
 
 Order of operations worth noting: the stability functions are doubled (scalars, Ri < 0, :1915) and multiplied by 0.4

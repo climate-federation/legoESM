@@ -157,7 +157,7 @@ def edge(a):
     a["epr"][3], a["t"][3], a["qv"][3], a["qc"][3] = 1.0, 300.0, 5.0e-3, 0.0
     a["rho"][3], a["dp0"][3] = 1.15, 1000.0                                # 3: N^2 = 0, so Ri = 0 exactly
     a["tke"][4] = 1.0e60                                                   # 4: tau < small
-    a["qc"][5] = SMALL                                                     # 5: interpolated qc == small
+    a["qc"][5] = np.where(np.arange(KE) + 1 < KSTART_MOIST, 0.0, SMALL)     # 5: interpolated qc == small
     a["tt"][6], a["qq"][6], a["qt"][6] = 0.0, 0.0, -1.0e-6                 # 6: covariance without variances
     a["tke"][7] = 5.0e-5                                                   # 7: tke == tkemin
     for k in ("shfl_s", "qvfl_s", "lbc_tt", "lbc_tq", "lbc_qt", "lbc_qq"):
@@ -175,8 +175,8 @@ RI_LIST = [-1.0e4, -101.0, -99.0, -30.0, -10.0, -3.0, -1.0, -0.3, -0.1, -0.03, 0
 
 
 def ri_profiles(a):
-    """init_turb_tkesv over dry columns of constant shear and stratification, one Richardson
-    number per column; columns 1 and 12 carry a 0.5 s-1 shear and column 2 a 90 K jump, for the upper clips"""
+    """init_turb_tkesv over dry columns of constant shear (below 3 km, constant wind above) and
+    stratification, one nominal Richardson number per column; columns 1 and 12 carry a 0.5 s-1 shear, column 2 a 90 K jump (upper clips)"""
     a = {k: v.copy() for k, v in a.items()}
     for k in ("hhl", "epr", "gz0"):
         a[k][:] = a[k][1]

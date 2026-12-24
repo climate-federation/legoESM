@@ -7,9 +7,9 @@ Every edit replaces one exact, asserted line (line numbers stay ICON's):
            constants PUBLIC.  Nothing else.  The banked outputs come from this file.
   lit/     oracle/ with the default-REAL literal of :794 written in working precision
            (the literal control of the -fdefault-real-8 build).
-  instr/   oracle/ with MAX / MIN / MERGE of the reached routines called through counting
-           functions that return the same intrinsic, and two inserted calls that copy local
-           arrays out.  sites.json lists every numbered call.
+  instr/   oracle/ with MAX / MIN of the reached routines called through counting functions
+           that return the same intrinsic, the masks of MERGE counted, and two inserted lines
+           of calls that copy local arrays out.  sites.json lists every numbered call.
 Each directory also gets tkesv_local_const.inc: its lines 791-799 (PARAMETERs local to
 turb_tkesv), which the wrapper compiles only to report their values.
 """
@@ -67,18 +67,38 @@ def swap(lines, n, old, new):
 
 
 def number_calls(lines):
-    """MAX( / MIN( / MERGE( outside comments in SPANS -> cmax(id, ...) etc.; returns the site table"""
-    sites = []
+    """Outside comments in SPANS: MAX( / MIN( -> cmax(id, / cmin(id, ; MERGE(a, b, mask) ->
+    MERGE(a, b, cmask(id, mask)), so that the side MERGE does not select stays unevaluated as in
+    ICON's object code.  Returns the site table."""
+    sites, edits = [], []                    # edits: (line, column, characters replaced, new text)
     for lo, hi, name in SPANS:
         for n in range(lo, hi + 1):
-            code, sep, comment = lines[n - 1].partition("!")
-
-            def sub(m, n=n, name=name, code=code):
-                sites.append({"id": len(sites) + 1, "line": n, "routine": name, "op": m.group(1).upper(),
+            code = lines[n - 1].partition("!")[0]
+            for m in re.finditer(r"\b(MAX|MIN|MERGE)\(", code, flags=re.I):
+                op, sid = m.group(1).upper(), len(sites) + 1
+                sites.append({"id": sid, "line": n, "routine": name, "op": op,
                               "nth": sum(s["line"] == n for s in sites) + 1, "text": code.strip()})
-                return {"MAX": "cmax(", "MIN": "cmin(", "MERGE": "cmrg("}[m.group(1).upper()] + f"{len(sites)}, "
-
-            lines[n - 1] = re.sub(r"\b(MAX|MIN|MERGE)\(", sub, code, flags=re.I) + sep + comment
+                if op != "MERGE":
+                    edits.append((n, m.start(), m.end() - m.start(), f"c{op.lower()}({sid}, "))
+                    continue
+                depth, commas, row, col = 1, 0, n, m.end()
+                while depth:                 # to the closing parenthesis, over continuation lines
+                    text = lines[row - 1].partition("!")[0]
+                    if col >= len(text):
+                        row, col = row + 1, 0
+                        continue
+                    ch = text[col]
+                    depth += (ch == "(") - (ch == ")")
+                    if ch == "," and depth == 1:
+                        commas += 1
+                        if commas == 2:
+                            edits.append((row, col + 1, 0, f" cmask({sid}, "))
+                    col += 1
+                if commas != 2:
+                    raise SystemExit(f"MERGE at line {n}: {commas + 1} arguments")
+                edits.append((row, col - 1, 0, ")"))
+    for n, col, k, new in sorted(edits, reverse=True):
+        lines[n - 1] = lines[n - 1][:col] + new + lines[n - 1][col + k:]
     return sites
 
 
@@ -94,7 +114,7 @@ def main():
     lit = list(base)
     swap(lit, LIT_LINE, LIT, LIT_WP)
     ins = list(base)
-    swap(ins, USE_LINE, "IMPLICIT NONE", "USE mo_tkesv_instr, ONLY: trc, cmax, cmin, cmrg ; IMPLICIT NONE")
+    swap(ins, USE_LINE, "IMPLICIT NONE", "USE mo_tkesv_instr, ONLY: trc, cmax, cmin, cmask ; IMPLICIT NONE")
     sites = number_calls(ins)
     swap(ins, TRACE_A, RULER, trace_a())
     swap(ins, TRACE_B, RULER, trace_b())

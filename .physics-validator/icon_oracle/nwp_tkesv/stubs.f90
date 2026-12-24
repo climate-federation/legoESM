@@ -20,7 +20,7 @@ MODULE mo_tkesv_instr
   USE mo_kind, ONLY: wp
   IMPLICIT NONE
   PRIVATE
-  PUBLIC :: trc, put, reg_clear, reg, nreg, cmax, cmin, cmrg, cnt, max_sites
+  PUBLIC :: trc, put, reg_clear, reg, nreg, cmax, cmin, cmask, cnt, max_sites
 
   TYPE t_entry
     CHARACTER(len=24) :: name = ' '
@@ -39,9 +39,6 @@ MODULE mo_tkesv_instr
   INTERFACE cmin
     MODULE PROCEDURE cmin_r, cmin_i, cmin_r3
   END INTERFACE cmin
-  INTERFACE cmrg
-    MODULE PROCEDURE cmrg_r, cmrg_i
-  END INTERFACE cmrg
 CONTAINS
   SUBROUTINE reg_clear()
     INTEGER :: n
@@ -107,17 +104,10 @@ CONTAINS
     CALL tally(id, a < b, a == b)
     cmin_i = MIN(a, b)
   END FUNCTION cmin_i
-  REAL(wp) FUNCTION cmrg_r(id, t, f, mask)  ! MERGE: first = the mask is true
+  LOGICAL FUNCTION cmask(id, mask)          ! MERGE(a, b, cmask(id, mask)): first = the mask is true
     INTEGER, INTENT(IN) :: id
-    REAL(wp), INTENT(IN) :: t, f
     LOGICAL, INTENT(IN) :: mask
     CALL tally(id, mask, .FALSE.)
-    cmrg_r = MERGE(t, f, mask)
-  END FUNCTION cmrg_r
-  INTEGER FUNCTION cmrg_i(id, t, f, mask)
-    INTEGER, INTENT(IN) :: id, t, f
-    LOGICAL, INTENT(IN) :: mask
-    CALL tally(id, mask, .FALSE.)
-    cmrg_i = MERGE(t, f, mask)
-  END FUNCTION cmrg_i
+    cmask = mask
+  END FUNCTION cmask
 END MODULE mo_tkesv_instr

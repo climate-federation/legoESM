@@ -17,7 +17,7 @@
 #   r8     : oracle + -fdefault-real-8  -> control: only the turb_tkesv cases with hdiv /= 0 may differ
 #   lit    : oracle flags, literal :794 in working precision -> must equal r8 bitwise everywhere
 #   cov    : oracle + --coverage        -> line / branch coverage; must equal oracle bitwise
-#   instr  : counted MAX / MIN / MERGE + local arrays copied out; must equal oracle bitwise
+#   instr  : counted MAX, MIN and MERGE masks + local arrays copied out; must equal oracle bitwise
 # Result for banking: $OUT/bank.  If the worktree holds anything in banked/, the run must
 # reproduce every .npz bitwise and the text files byte for byte, else ORACLE_JOB_FAILED.
 set -euo pipefail
@@ -104,7 +104,7 @@ echo "RESULT census: $(grep -vc '^#' "$OUT/bank/census.txt") sites, $(grep -c UN
 echo "RESULT bank: $(ls "$OUT/bank" | wc -l) files, $(du -sb "$OUT/bank" | cut -f1) bytes in $OUT/bank"
 
 if [ -n "$(ls -A "$PV/banked" 2> /dev/null)" ]; then
-  $R compare "$OUT/bank" "$PV/banked" || fail "banked fixtures moved or incomplete"
+  $R compare --traces "$OUT/bank" "$PV/banked" || fail "banked fixtures moved or incomplete"
   for f in coverage.txt census.txt minmax_sites.txt; do
     cmp -s "$OUT/bank/$f" "$PV/banked/$f" && echo "RESULT banked $f: identical" || fail "banked $f moved or missing"
   done

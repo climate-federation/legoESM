@@ -5,8 +5,9 @@ scripts/cluster/icon_physics/build_run_tkesv_oracle.sbatch).
                                 (in_* as before the call, out_* after it), kernels.npz,
                                 consts.json, meta.json.  With SITES (the instrumented build):
                                 also trace_<case>.npz and census.txt
-  compare A B [--r8]            bitwise comparison of two runs; --r8: the promotion control
-                                (R8_MUST_DIFFER files must differ, all others be bitwise equal)
+  compare A B [--r8] [--traces] bitwise comparison of two runs; --r8: the promotion control
+                                (the outputs of R8_MUST_DIFFER must differ, everything else be bitwise
+                                equal); --traces: also the same trace files, all bitwise equal
   controls GOOD R8 TMP          planted failures the gates must reject
   guards LIB                    ICON's four consistency checks stop the run
   coverage GCOV_DIR             unreached lines / branches of the reached routines
@@ -249,7 +250,12 @@ def cmd_fixtures(lib, out_dir, sites):
             data.update({f"out_{tag}_{k}": x for k, x in out.items()})
             for k, x in out.items():
                 left = x.view(np.uint64) == SENTINEL_BITS
-                if not np.isfinite(x[~left]).all() or left.any() != (name in ("solve", "stabfun")):
+                want = np.zeros(x.shape, bool)               # levels above kst, and ke+1, are not written
+                if name == "solve":
+                    want[:, :s[3]] = True
+                elif name == "stabfun":
+                    want[:, [0, -1]] = True
+                if not np.isfinite(x[~left]).all() or not np.array_equal(left, want):
                     bad.append(f"kernel {tag} {k}: non-finite, or unexpectedly (un)written")
     np.savez_compressed(out_dir / "kernels.npz", **data)
     o.lib.oracle_satpres(1)
@@ -284,7 +290,10 @@ R8_MUST_DIFFER = ("step_01", "step_02", "step_30", "sweep", "sweep_kstart1", "sw
 R8_CONSTS = ("c_tke", "c_m", "b_m")
 
 
-def cmd_compare(a, b, r8):
+R8_FEEDBACK = ("step_02.npz", "step_30.npz")         # their inputs come from earlier steps
+
+
+def cmd_compare(a, b, r8=False, traces=False):
     names = sorted(f.name for f in a.glob("*.npz") if not f.name.startswith("trace_"))
     meta = json.loads((a / "meta.json").read_text())
     if names != sorted([f"{k}.npz" for k in meta] + ["kernels.npz"]) or names != sorted(
@@ -298,7 +307,11 @@ def cmd_compare(a, b, r8):
     diff = sorted(k for k in set(ca) | set(cb) if ca.get(k) != cb.get(k))
     if diff:
         moved["consts.json"] = diff
-    names += sorted({f.name for f in a.glob('trace_*.npz')} & {f.name for f in b.glob('trace_*.npz')})
+    if traces:
+        ta, tb = (sorted(f.name for f in d.glob("trace_*.npz")) for d in (a, b))
+        if ta != tb or ta != sorted(f"trace_{k}.npz" for k in TRACED):
+            moved["trace files"] = ["file set"]
+        names += sorted(set(ta) & set(tb))
     for name in names:
         za, zb = np.load(a / name), np.load(b / name)
         if za.files != zb.files or not za.files:
@@ -312,9 +325,11 @@ def cmd_compare(a, b, r8):
         print(f"  {k}: {len(v)} differ: {' '.join(v)}")
     if not r8:
         ok = not moved
-    else:                                    # step_02, step_30: the inputs differ too (feedback)
+    else:
         ok = (set(moved) == {f"{k}.npz" for k in R8_MUST_DIFFER} | {"consts.json"}
-              and moved["consts.json"] == sorted(R8_CONSTS))
+              and moved["consts.json"] == sorted(R8_CONSTS)
+              and all("out_tke_new" in v and (k in R8_FEEDBACK or all(x.startswith("out_") for x in v))
+                      for k, v in moved.items() if k != "consts.json"))
         print(f"  expected to differ: {len(R8_MUST_DIFFER)} turb_tkesv files with hdiv /= 0 and {R8_CONSTS}")
     nd = sum(len(v) for k, v in moved.items() if k.endswith(".npz"))
     print(f"RESULT compare{'-r8' if r8 else ''} {a.name} vs {b.name}: {n - nd}/{n} arrays of {len(names)} files equal, "
@@ -348,18 +363,23 @@ def cmd_controls(good, r8, tmp):
     nan, unset = dict(out, t_tens=out["t_tens"].copy()), dict(out, tke_new=out["tke_new"].copy())
     nan["t_tens"][2, 5] = np.nan
     unset["tke_new"].view(np.uint64)[0, 0] = SENTINEL_BITS
+    r8_input = tmp / "r8_input"
+    shutil.copytree(r8, r8_input)
+    change(r8_input, "sweep.npz", "in_t", ulp)
     checks = {
-        "r8 without its allow-list": cmd_compare(good, r8, False),
-        "r8 control on two equal runs": cmd_compare(good, good, True),
+        "r8 without its allow-list": cmd_compare(good, r8),
+        "r8 control on two equal runs": cmd_compare(good, good, r8=True),
+        "r8 control with one ULP in an input": cmd_compare(good, r8_input, r8=True),
+        "trace files missing": cmd_compare(good, good, traces=True),
         "one ULP in sweep out_t_tens": cmd_compare(
-            good, broken("ulp", lambda d: change(d, "sweep.npz", "out_t_tens", ulp)), False),
+            good, broken("ulp", lambda d: change(d, "sweep.npz", "out_t_tens", ulp))),
         "+0 -> -0 in edge out_qc_tens": cmd_compare(
-            good, broken("zero", lambda d: change(d, "edge.npz", "out_qc_tens", negzero)), False),
-        "missing file": cmd_compare(good, broken("file", lambda d: (d / "edge.npz").unlink()), False),
+            good, broken("zero", lambda d: change(d, "edge.npz", "out_qc_tens", negzero))),
+        "missing file": cmd_compare(good, broken("file", lambda d: (d / "edge.npz").unlink())),
         "NaN in an output": len(check_outputs("step", 0, nan)),
         "output left unwritten": len(check_outputs("step", 0, unset)),
     }
-    clean = cmd_compare(good, good, False) == 0 and not check_outputs("step", 0, out)
+    clean = cmd_compare(good, good) == 0 and not check_outputs("step", 0, out)
     for k, v in checks.items():
         print(f"RESULT planted failure ({k}): {'rejected' if v else 'NOT REJECTED'}")
     print(f"RESULT unbroken bank: {'accepted' if clean else 'REJECTED'}")
@@ -379,6 +399,10 @@ def cmd_guards(lib):
         print(f"RESULT guard {flag}: {'stops the run' if hit else 'NOT TRIGGERED'} (exit {p.returncode}) "
               f"{' '.join(p.stdout.split())[:110]}")
     return 0 if ok else 1
+
+
+# RULES.md UNCOVERED: 0/1 cloud branch behind sig > small, a constant test, the unused upper 'Neumann' arm
+UNREACHED = {1174, 2407, 2408, 2409, *range(5030, 5042)}
 
 
 def cmd_coverage(gcov_dir):
@@ -413,7 +437,9 @@ def cmd_coverage(gcov_dir):
     alive = [nm for *_, nm in DEAD if nexec.get(nm) or not never.get(nm)]
     print(f"RESULT coverage of the {len(DEAD)} routines called dead: " + (f"ENTERED {alive}" if alive else
           f"none entered, {sum(len(never[nm]) for *_, nm in DEAD)} executable lines never executed"))
-    return 0 if all(nexec.get(nm) for *_, nm in SPANS) and not alive else 1
+    lost = sorted({n for *_, nm in SPANS for n, _ in never.get(nm, [])} - UNREACHED)
+    print(f"RESULT coverage: never-executed lines outside the known unreachable ones: {lost or 'none'}")
+    return 0 if all(nexec.get(nm) for *_, nm in SPANS) and not alive and not lost else 1
 
 
 def cmd_sites(obj):
@@ -451,13 +477,15 @@ def main():
     s.add_argument("lib", type=Path), s.add_argument("out_dir", type=Path), s.add_argument("sites", type=Path, nargs="?")
     s = sp.add_parser("compare")
     s.add_argument("a", type=Path), s.add_argument("b", type=Path), s.add_argument("--r8", action="store_true")
+    s.add_argument("--traces", action="store_true")
     s = sp.add_parser("controls")
     s.add_argument("a", type=Path), s.add_argument("b", type=Path), s.add_argument("tmp", type=Path)
     sp.add_parser("guards").add_argument("lib", type=Path)
     sp.add_parser("coverage").add_argument("gcov_dir", type=Path)
     sp.add_parser("sites").add_argument("obj", type=Path)
     a = ap.parse_args()
-    return {"fixtures": lambda: cmd_fixtures(a.lib, a.out_dir, a.sites), "compare": lambda: cmd_compare(a.a, a.b, a.r8),
+    return {"fixtures": lambda: cmd_fixtures(a.lib, a.out_dir, a.sites),
+            "compare": lambda: cmd_compare(a.a, a.b, a.r8, a.traces),
             "controls": lambda: cmd_controls(a.a, a.b, a.tmp),
             "guards": lambda: cmd_guards(a.lib), "coverage": lambda: cmd_coverage(a.gcov_dir),
             "sites": lambda: cmd_sites(a.obj)}[a.cmd]()
