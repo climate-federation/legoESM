@@ -15,12 +15,15 @@ def _near(x):
     return [np.nextafter(x, -np.inf), x, np.nextafter(x, np.inf)]
 
 
-# every threshold column holds all of these
+# every threshold column holds all of these (the odd case then overwrites nine levels per column)
 P_THRESHOLD = [0.0, TINY, 1.0, *_near(P_CAP), P_IF / np.sqrt(8.0), *_near(P_IF), 101325.0, 110000.0]
 MASKS = [0.0, -0.0, TINY, -1.0, 0.5, 1.0]            # sftlf, sftgif (ICON tests "> 0")
 P_ODD = [np.nan, np.inf, -np.inf, -0.0, -TINY, -1.0, -P_CAP, -P_IF, -110000.0]
 MASKS_ODD = [np.nan, np.inf, -np.inf, 0.0, 1.0, -0.5]
 ALT_NUMBERS = (55.5, 220.25, 97.0, 41.5)             # cn1lnd, cn2lnd, cn1sea, cn2sea: distinct, cn1sea > cn2sea
+# Votes E1, E3. Land: zn1 = 0, so the capped value 1e6 * 220.25 * exp(-63) is the whole output where MIN(8, .) acts.
+# Sea: fl(1e6 * (15.02 + (60.07 - 15.02))) = 60069999.99999999 is not fl(60.07 * 1e6), so "<" shows at 80000 Pa.
+EDGE_NUMBERS = (0.0, 220.25, 15.02, 60.07)
 SPECIES = ("qv", "qc", "qi", "qr", "qs", "qg")       # order of the oracle's iq argument
 
 
@@ -85,7 +88,8 @@ def cvair_inputs(seed, ntracer, iq):
 CASES = (
     ("dn_default", "dn", dict(seed=11), dict(cn=None)),              # None: ICON's compiled default numbers
     ("dn_alt", "dn", dict(seed=12), dict(cn=ALT_NUMBERS)),
-    ("dn_nonfinite", "dn", dict(seed=13, odd=True), dict(cn=ALT_NUMBERS)),
+    ("dn_nonfinite", "dn", dict(seed=13, odd=True), dict(cn=EDGE_NUMBERS)),   # vote E3
+    ("dn_edges", "dn", dict(seed=14), dict(cn=EDGE_NUMBERS)),
     ("cv_default", "cv", dict(seed=21, ntracer=6, iq=(1, 2, 3, 4, 5, 6)), {}),   # mo_advection_utils.f90:362-391
     ("cv_permuted", "cv", dict(seed=22, ntracer=9, iq=(7, 3, 9, 1, 4, 6)), {}),
 )

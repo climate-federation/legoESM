@@ -77,8 +77,13 @@ def fixtures_mode(lib_path, outdir):
             st["cn"] = np.array(default_cn if st["cn"] is None else st["cn"], dtype=np.float64)
             out = run_dn(lib, name, fx, st["cn"])
             land = (fx["sftlf"] > 0) & ~(fx["sftgif"] > 0)
+            with np.errstate(divide="ignore", invalid="ignore"):
+                capped = (fx["pfull"] < 80000.0) & (np.abs(80000.0 / fx["pfull"]) > 8.0)
+            shown = capped & (out["acdnc"] != np.where(land, st["cn"][0], st["cn"][2])[:, None] * 1e6)
             note = (f"cells p<80000: {int(np.sum(fx['pfull'] < 80000.0))} of {fx['pfull'].size}, "
-                    f"land-and-not-glacier columns: {int(land.sum())} of {land.size}")
+                    f"land-and-not-glacier columns: {int(land.sum())} of {land.size}, "
+                    f"cells with |80000/p|>8: {int(capped.sum())}, of which the output is not zn1*1e6: "
+                    f"{int(shown.sum())} ({np.unique(out['acdnc'][shown]).size} distinct values)")
         else:
             fx = fixtures.cvair_inputs(**mk)
             st.update(iq=np.array(mk["iq"]), ntracer=mk["ntracer"])
