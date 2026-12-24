@@ -8,10 +8,12 @@
 
 Each case is written to <outdir>/<case>.npz: inputs ``in_*`` and oracle outputs ``out_*``, one row per column, point or
 mesh cell (level index 0 = model top; ``kstart``, ``kend``, ``soiltyp``, ``lc_class``, ``i_lc`` and ``idx`` are ICON's own
-numbers).  The drivers run in four layouts (vote Q7): one block; one block with padding before and after; two blocks
-with padding; and the second one with ICON's index lists in descending order.  Padding is NaN on input and must
-come back untouched, the columns must agree bitwise.  Every diffusion case runs in its own process, because ICON
-keeps the coefficients of aerosol_2D_diffusion between calls (vote Q6).
+numbers).  The drivers run in several layouts (vote Q7): one block; one block with padding before and after; two blocks
+with padding; the second one with ICON's index lists in descending order; and the second one with a finite number
+instead of NaN in the padding.  Padding must come back with the same bytes, the columns must agree bitwise.  Every call is made
+twice, its outputs filled with NaN and with that finite number, so that a slot ICON leaves unwritten shows even where NaN is
+the right answer.  Every diffusion case runs in its own process, because ICON keeps the coefficients of
+aerosol_2D_diffusion between calls (vote Q6).
 """
 import ctypes
 import pathlib
@@ -26,6 +28,8 @@ import fixtures  # noqa: E402
 
 I, D, P = ctypes.c_int, ctypes.c_double, ctypes.c_void_p
 NAN = float("nan")
+FINITE = -7.0e77                                          # no input or result of any case comes near it
+FILL = NAN                                                # outputs and padding before a call: NAN, or FINITE in the second run
 POISON = np.iinfo(np.int32).min
 FINISH = "icon_2d_aerosol_oracle: ICON called finish()"
 CONSTANTS = ("rd", "grav", "cpd", "rdv", "o_m_rdv", "p0ref", "tmelt", "c1es", "c3les", "c4les")
@@ -77,7 +81,7 @@ class Layout:
         """(ncol, rest...) -> column-major (np, rest...) with the block axis inserted at ``block_axis`` (1, or -1 = last)."""
         a = np.asarray(a)
         a = a.astype(np.int32) if a.dtype == bool else a
-        full = np.full((self.nblks * self.np,) + a.shape[1:], POISON if a.dtype.kind == "i" else NAN, dtype=a.dtype)
+        full = np.full((self.nblks * self.np,) + a.shape[1:], POISON if a.dtype.kind == "i" else FILL, dtype=a.dtype)
         full[self.lo:self.lo + self.n] = a
         full = full.reshape((self.nblks, self.np) + a.shape[1:])
         return np.asfortranarray(np.moveaxis(full, 0, 1 if block_axis == 1 else -1))
@@ -85,7 +89,7 @@ class Layout:
     def get(self, name, b, block_axis=-1):
         full = np.moveaxis(b, 1 if block_axis == 1 else -1, 0).reshape((self.nblks * self.np,) + b.shape[1:-1])
         pad = np.concatenate([full[:self.lo], full[self.lo + self.n:]])
-        if not np.all(np.isnan(pad)):
+        if not same(pad, np.full_like(pad, FILL)):
             raise SystemExit(f"{name} ({self.name}): ICON wrote outside the column range")
         return np.array(full[self.lo:self.lo + self.n], order="C")
 
@@ -103,7 +107,7 @@ class Layout:
 # ---------------------------------------------------------------- one call of each family
 def run_dust(lib, fx):
     n = fx["u"].size
-    out = {k: np.full(n, NAN) for k in ("aod_flux", "dust_flux", "aod_flux_alone", "wgrav", "h_snow_fac", "f_eta", "f_z0", "ustar", "ustart",
+    out = {k: np.full(n, FILL) for k in ("aod_flux", "dust_flux", "aod_flux_alone", "wgrav", "h_snow_fac", "f_eta", "f_z0", "ustar", "ustart",
                                          "mflux", "aod_mflux")}
     lib.oracle_dust_point(I(n), *(ptr(np.ascontiguousarray(fx[k])) for k in ("i_lc", "soiltyp", "lc_class", "dzsoil", "w_so", "w_so_ice", "h_snow", "plcov",
                                                                             "rho_a", "tcm", "u", "v")), *map(ptr, out.values()))
@@ -114,7 +118,7 @@ def run_dust(lib, fx):
 
 def run_ssa(lib, fx):
     n = fx["sst"].size
-    out = {k: np.full(n, NAN) for k in ("aod_flux", "temp_wgt", "ssa_aod")}
+    out = {k: np.full(n, FILL) for k in ("aod_flux", "temp_wgt", "ssa_aod")}
     degc = fx["sst"] - constants(lib)["tmelt"]
     lib.oracle_ssa_point(I(n), ptr(fx["sst"]), ptr(degc), ptr(fx["sp_10m"]), *map(ptr, out.values()))
     return out
@@ -123,27 +127,27 @@ def run_ssa(lib, fx):
 def run_so4(lib, fx, lay):
     nlev = fx["temp"].shape[1]
     f = {k: np.asfortranarray(lay.put(fx[k])[:, 0]) for k in ("temp", "relhum", "cosmu0", "aod_so4")}      # one block only
-    ccrit = np.full_like(f["temp"], NAN)
+    ccrit = np.full_like(f["temp"], FILL)
     lib.oracle_so4(I(lay.np), I(nlev), I(lay.istart), I(lay.iend), I(int(fx["kstart"])), I(int(fx["kend"])), ptr(f["temp"]), ptr(f["relhum"]),
                    ptr(f["cosmu0"]), ptr(f["aod_so4"]), ptr(ccrit))
     return {"aod_so4": lay.get("aod_so4", f["aod_so4"][..., None]), "ccrit": lay.get("ccrit", ccrit[..., None])}
 
 
 def run_scalars(lib, fx):
-    out = {k: np.full(fx["x"].size, NAN) for k in ("val_now", "aod_flux")}
+    out = {k: np.full(fx["x"].size, FILL) for k in ("val_now", "aod_flux")}
     lib.oracle_scalars(I(fx["x"].size), *(ptr(np.array(fx[k])) for k in ("x", "val_pre", "val_cur", "val_post", "scale_fac")), *map(ptr, out.values()))
     return out
 
 
 def run_rel_hum(lib, fx):
-    rh = np.full(fx["temp"].size, NAN)
+    rh = np.full(fx["temp"].size, FILL)
     lib.oracle_rel_hum(I(rh.size), ptr(fx["temp"]), ptr(fx["qv"]), ptr(fx["exner"]), ptr(rh))
     return {"rel_hum": rh}
 
 
 def run_time_weights(lib, calendar, date):
     n = len(calendar)
-    idx, weight = np.full((3, n), POISON, dtype=np.int32, order="F"), np.full(n, NAN)
+    idx, weight = np.full((3, n), POISON, dtype=np.int32, order="F"), np.full(n, FILL)
     lib.oracle_time_weights(I(n), ptr(np.ascontiguousarray(calendar)), ptr(np.asfortranarray(np.asarray(date).T)), ptr(idx), ptr(weight))
     return {"idx": np.array(idx.T, order="C"), "time_weight": weight}
 
@@ -151,7 +155,7 @@ def run_time_weights(lib, calendar, date):
 def run_tables(lib, fx):
     out = {}
     for key in ("glc2000", "globcover"):
-        bare, clay = np.full(23, NAN), np.full(10, NAN)
+        bare, clay = np.full(23, FILL), np.full(10, FILL)
         lib.oracle_dust_tables(ptr(fx[f"i_lc_{key}"]), ptr(bare), ptr(clay))
         out[f"f_bare_{key}"] = bare
         if "f_clay" in out and not same(out["f_clay"], clay):
@@ -205,20 +209,33 @@ def run_seas(lib, fx, lay):
 
 def run_diffusion(lib, fx, lay, switches):
     slot = lay.lo + fx["neighbor"]
-    aerosol, lap = lay.put(fx["aerosol"], -1), lay.put(np.full(fx["aerosol"].shape, NAN), -1)
+    aerosol, lap = lay.put(fx["aerosol"], -1), lay.put(np.full(fx["aerosol"].shape, FILL), -1)
     lib.oracle_diffusion(I(lay.np), I(7), *lay.range()[1:], *(I(int(s)) for s in switches), ptr(lay.put(fx["area"])),
                          ptr(lay.put(slot % lay.np + 1)), ptr(lay.put(slot // lay.np + 1)), ptr(lay.put(fx["geofac_n2s"], -1)), ptr(lap), ptr(aerosol))
     return {"nabla2": lay.get("nabla2", lap), "aerosol": lay.get("aerosol", aerosol)}
 
 
 # ---------------------------------------------------------------- cases
+def filled(fill, call, *args):
+    global FILL
+    FILL = fill
+    try:
+        return call(*args)
+    finally:
+        FILL = NAN
+
+
+def agree(name, what, outs):
+    if any(not same(np.asarray(outs[0][k]), np.asarray(o[k])) for o in outs[1:] for k in outs[0]):
+        raise SystemExit(f"case {name}: {what} differ")
+    return outs[0], len(outs)
+
+
 def layouts(name, fx, call):
     n = fx["aerosol" if "aerosol" in fx else "temp"].shape[0]
     names = ("tight", "padded") + (() if name.startswith("so4") else ("blocked",)) + (("descending",) if name.startswith(("dust2d", "seas")) else ())
-    outs = [call(Layout(n, k)) for k in names]
-    if any(not same(outs[0][k], o[k]) for o in outs[1:] for k in outs[0]):
-        raise SystemExit(f"case {name}: the layouts {names} differ")
-    return outs[0], len(names)
+    outs = [call(Layout(n, k)) for k in names] + [filled(FINITE, call, Layout(n, "padded"))]
+    return agree(name, f"the layouts {names} and the finite filling", outs)
 
 
 def diffusion_child(lib_path, name, src, dst):
@@ -244,9 +261,9 @@ def run_case(lib, lib_path, name, fx, tmp):
     drivers = {"so4": run_so4, "anthro": run_anthro, "dust2d": run_dust2d, "seas": run_seas}
     if family in drivers:
         return layouts(name, fx, lambda lay: drivers[family](lib, fx, lay))
-    if name == "time_weights":
-        return run_time_weights(lib, fx["calendar"], fx["date"]), 1
-    return {"tables": run_tables, "dust": run_dust, "ssa": run_ssa, "scalars": run_scalars, "rel": run_rel_hum}[family](lib, fx), 1
+    point = {"tables": run_tables, "dust": run_dust, "ssa": run_ssa, "scalars": run_scalars, "rel": run_rel_hum,
+             "time": lambda lib, fx: run_time_weights(lib, fx["calendar"], fx["date"])}[family]
+    return agree(name, "the two fillings of the outputs", [filled(fill, point, lib, fx) for fill in (NAN, FINITE)])
 
 
 def check(name, fx, out, ref):
@@ -266,7 +283,7 @@ def check(name, fx, out, ref):
             raise SystemExit(f"case {name}: {k}: NaN in other slots than the mirror: {rows}")
         if np.isinf(v).any():
             raise SystemExit(f"case {name}: {k}: infinite values")
-        if nan.any() and not name.endswith(("edges", "nan_probe")):
+        if nan.any() and not name.endswith("edges") and "nan_probe" not in name:
             raise SystemExit(f"case {name}: {k}: NaN")
         if (~nan).any():
             e = float(np.max(np.abs(v - r)[~nan]) / max(np.max(np.abs(v[~nan])), 1e-300))
@@ -303,7 +320,7 @@ def fixtures_mode(lib_path, outdir, indir=None):
                     fx = {k[3:]: z[k] for k in z.files if k.startswith("in_")}
             out, k = run_case(lib, lib_path, name, fx, tmp)
             worst = check(name, fx, out, fixtures.mirror(name, fx, c, census))
-        print(f"RESULT {name}: {k} layout(s) BITWISE; outputs {({k: np.shape(v) for k, v in out.items()})}; mirror within {worst:.1e}")
+        print(f"RESULT {name}: {k} runs (layouts, fillings) BITWISE; outputs {({k: np.shape(v) for k, v in out.items()})}; mirror within {worst:.1e}")
         if name == "tables":
             out.update({f"const_{k}": np.float64(v) for k, v in c.items()})
         if first is None and name == "seas_random":

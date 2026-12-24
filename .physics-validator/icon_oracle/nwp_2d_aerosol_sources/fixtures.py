@@ -21,7 +21,7 @@ CASES = ("tables", "dust_random", "dust_edges", "ssa_random", "ssa_edges", "so4_
          "scalars", "rel_hum", "time_weights", "anthro_fire0", "anthro_fire1", "anthro_fire2", "anthro_fire2dec", "anthro_off",
          "anthro_edges", "anthro_nan_probe", "dust2d_random", "dust2d_edges", "dust2d_nan_probe", "seas_random", "seas_edges",
          "seas_nan_probe", "diffusion_111", "diffusion_100", "diffusion_010", "diffusion_001", "diffusion_000",
-         "diffusion_nan_probe", "diffusion_memory")
+         "diffusion_nan_probe", "diffusion_nan_probe_010", "diffusion_memory")
 
 
 def step(name):
@@ -105,7 +105,8 @@ def so4(name):
         plan += [("T 243 K, saturated", dict(t=243.0, rh=1.0)), ("warm, dry", dict(t=310.0, rh=0.0)),
                  ("T 200 K", dict(t=200.0, rh=1.0)), ("night", dict(mu=-1e-9)), ("mu 0", dict(mu=0.0)), ("mu 1", dict(mu=1.0)),
                  ("mu -0.5", dict(mu=-0.5)), ("nan:aod", dict(aod=NAN)), ("nan:temp(first)", dict(first=NAN)),
-                 ("nan:temp(last)", dict(last=NAN)), ("nan:relhum", dict(rh=NAN)), ("nan:cosmu0", dict(mu=NAN))]
+                 ("nan:temp(last)", dict(last=NAN)), ("nan:relhum", dict(rh=NAN)), ("nan:cosmu0", dict(mu=NAN)),
+                 ("nan:temp(first), aod -0.01", dict(first=NAN, aod=-0.01))]
         get = lambda k, d: np.array([o.get(k, d) for _, o in plan], dtype=np.float64)  # noqa: E731
         temp = get("t", 250.0)[:, None] + np.array([-9.0, 0.5, 0.0, 1.0, 9.0])
         temp[:, 1] += get("first", 0.0)
@@ -211,7 +212,7 @@ def anthro(name, c):
             fx[k][3] = 1e-10
         for k in ("bcfire_clim", "ocfire_clim", "so2fire_clim"):
             fx[k][5] = 1e-11
-            fx[k][6] = (0.0, 0.0, 9e-11, 0.0)            # 1 March: x = -0.5 between seasons 1, 2, 3
+            fx[k][6] = (0.0, 0.0, 9e-11, 0.0)            # 1 March: x = -46/90 between seasons 1, 2, 3
         fx["aerosol"][7] = -0.01
         fx["aerosol"][8, 3], fx["aerosol"][9, 3] = 0.5, 1.2
         fx["aerosol"][10], fx["llsm"][10], fx["cosmu0"][10] = 0.0, False, 0.0
@@ -227,6 +228,8 @@ def anthro(name, c):
             slot = {None: (), "first": (14,), "last": (17,), "above": (13,), "pre": (0,), "cur": (1,), "post": (2,), "organics": (1,), "bc": (2,),
                     "so4": (3,)}[where]
             fx[key][(i, *slot)] = NAN
+            if key.startswith("aercl"):                    # a sea point: ICON multiplies the climatology by 0 there
+                fx["llsm"][i] = False
             label.append(f"nan:{k}")
         fx["label"] = np.array(label)
     return fx
@@ -324,9 +327,9 @@ def diffusion(name):
     fx["aerosol"] = np.array([0.05, 0.1, 0.02, 0.1, 0.2]) * rng.lognormal(0.0, 1.2, (n, 5))
     fx["aerosol"][5] = -0.001                              # negative and zero input; MAX(0, ...) also acts with the switch off
     fx["aerosol"][7] = 0.0
-    on = {"nan_probe": "111", "memory": "000"}.get(name.split("_", 1)[1], name[-3:])
+    on = {"nan_probe": "111", "memory": "000"}.get(name.split("_", 1)[1], name[-3:])     # ICON multiplies by 0 what is off
     fx.update({f"i2daero_{s}": np.int32(on[i]) for i, s in enumerate(("dust", "seas", "anthro"))})
-    if name == "diffusion_nan_probe":
+    if "nan_probe" in name:
         fx["aerosol"][20, 0] = fx["aerosol"][40, 4] = fx["geofac_n2s"][60, 2] = fx["area"][80] = NAN
     return fx
 

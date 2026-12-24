@@ -134,11 +134,10 @@ with np.load(src / "dust2d_random.npz") as z:
 a["out_aerosol"][0, 4] = np.nextafter(a["out_aerosol"][0, 4], np.inf)
 np.savez_compressed(dst / "dust2d_random.npz", **a)
 PYEND
-if run compare "$OUT/fix_oracle" "$OUT/fix_mutant" > "$OUT/compare_mutant.log" 2>&1; then
-  fail "compare does not see one changed bit"
-else
-  sed 's/^RESULT/RESULT [one bit changed on purpose]/' "$OUT/compare_mutant.log"
-fi
+run compare "$OUT/fix_oracle" "$OUT/fix_mutant" > "$OUT/compare_mutant.log" 2>&1 && fail "compare accepts one changed bit"
+sed 's/^RESULT/RESULT [one bit changed on purpose]/' "$OUT/compare_mutant.log"
+grep -qx "DIFF dust2d_random.npz/out_aerosol" "$OUT/compare_mutant.log" && grep -q ": 1 arrays differ" "$OUT/compare_mutant.log" \
+  || fail "compare does not name the changed array"
 # ICON's finish() path, in a subprocess that must die with ICON's message (cov: gcov counts it)
 for n in oracle cov; do
   run aborts "$(lib $n)" 2>&1 | sed "s/^RESULT/RESULT [$n]/" | tee "$OUT/aborts_$n.log" || fail "aborts $n"
@@ -163,6 +162,10 @@ done > "$OUT/coverage.txt"
 [ "$(grep -c '^Lines executed' "$OUT/coverage.txt")" = 6 ] || fail "gcov summary incomplete"
 run uncovered $gcovs > "$OUT/uncovered.txt" || fail "uncovered listing"
 cat "$OUT/coverage.txt" "$OUT/uncovered.txt"
+# ratchet: a line or branch that stops (or starts) being reached is re-banked on purpose
+if [ -e "$PV/banked/uncovered.txt" ]; then
+  cmp "$OUT/uncovered.txt" "$PV/banked/uncovered.txt" && echo "RESULT uncovered list equals the banked one" || fail "uncovered list differs from the banked one"
+fi
 
 # MAX/MIN operand order: every maxsd/minsd of the oracle objects with the 24 preceding instructions
 { echo "# gfortran 10.2 -O0 oracle objects (job ${SLURM_JOB_ID:-manual}): every maxsd/minsd with the preceding 24 instructions."

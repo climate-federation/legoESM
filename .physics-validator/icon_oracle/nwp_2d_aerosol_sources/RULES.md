@@ -51,7 +51,7 @@ packages src/legoesm --include=*.py` has one hit, a comment on a climatology in 
 | `extract.py` | byte-for-byte spans of the three helpers, source files pinned by sha256; span digests in `banked/extract_manifest.txt` |
 | `stubs.f90` | storage-only stand-ins for the framework: `t_patch`, `t_int_state`, `nproma`, tiles and soil layers, `rcucov`, averaging levels, message level; the file reader aborts if called (it never is) |
 | `oracle_wrapper.f90` | BIND(C) entries with the arguments of ICON's callers; no arithmetic |
-| `fixtures.py` | the 31 cases (numpy only) and a numpy mirror that counts the two sides of each MIN/MAX/MERGE |
+| `fixtures.py` | the 32 cases (numpy only) and a numpy mirror that counts the two sides of each MIN/MAX/MERGE |
 | `run_oracle.py` | `fixtures`, `replay`, `compare`, `aborts`, `uncovered` |
 | `scripts/cluster/icon_physics/build_run_2d_aerosol_oracle.sbatch` | builds and runs everything; ends with `ORACLE_JOB_DONE` only if no gate failed |
 | `banked/` | `<case>.npz` (`in_*`, `out_*`), `manifest.txt`, `extract_manifest.txt`, `coverage.txt`, `uncovered.txt`, `minmax_sites.txt` |
@@ -68,8 +68,9 @@ All four agree bitwise on all 531 arrays (job 11942125). mtime is built once wit
   callable in the very object ICON's routines use, so the intermediate values of the dust, sea-salt and nucleation sources are banked
   without a second copy of the code.
 - **H2 block layouts (Q7).** Each driver case runs with one block; with one block and two slots of padding before and after; and with two
-  blocks plus padding. The dust and sea-salt drivers also run with ICON's index lists in descending order. Padding is NaN and must come
-  back untouched; the columns must agree bitwise. Arrays ICON reads at one level only (lowest model level, upper soil layer, the open-water tile) hold NaN elsewhere.
+  blocks plus padding. The dust and sea-salt drivers also run with ICON's index lists in descending order. Every call, driver or point routine, is
+  made once with its outputs and the padding filled with NaN and once filled with the finite number -7e77, so that an unwritten slot shows even
+  where NaN is the right answer. Padding must come back with the same bytes; the columns must agree bitwise. Arrays ICON reads at one level only (lowest model level, upper soil layer, the open-water tile) hold NaN elsewhere.
 - **H3 memory of the diffusion coefficients (Q6).** `aerosol_2D_diffusion` initialises its coefficients in their declaration
   (mo_aerosol_util.f90:754-758), so Fortran keeps them between calls: after a call with a species on, a later call with it off still
   diffuses it. Each diffusion case therefore runs in its own process. `diffusion_memory` calls ICON with all species on and then with all off:
@@ -91,7 +92,7 @@ tiles are added in the order 1, 2, 3. 691 kB in all.
 | `dust_random` | 512 points | dust source with every intermediate value: soil water, snow factor, moisture and roughness corrections, friction velocity, threshold, flux |
 | `dust_edges` | 56 | each soil type; eight land-use classes; soil water zero, at, 1e-9 above the threshold, saturated, frozen; snow 1, 4.9999, 5, 100 cm; wind 1e-9 either side of the threshold; transfer coefficient at and either side of its floor; plant cover 0, 0.9 and outside ICON's range (below); one NaN per input |
 | `ssa_random`, `ssa_edges` | 256, 27 | sea salt; 271.35 to 313.15 K, wind 0 to 60 m/s, NaN |
-| `so4_random`, `so4_onelevel`, `so4_edges` | 128 x 20, 32 x 8, 23 x 5 | nucleation; averaging over 5, 1 and 3 levels; optical depth at 0, 0.5, 0.5 +- 1e-9, 1, above 1, negative; 243 K saturated air; night; NaN |
+| `so4_random`, `so4_onelevel`, `so4_edges` | 128 x 20, 32 x 8, 24 x 5 | nucleation; averaging over 5, 1 and 3 levels; optical depth at 0, 0.5, 0.5 +- 1e-9, 1, above 1, negative; 243 K saturated air; night; NaN |
 | `scalars`, `rel_hum` | 64, 64 | seasonal parabola, emission scaling, relative humidity |
 | `time_weights` | 1896 dates | H4 |
 | `anthro_fire0`, `_fire1`, `_fire2`, `_fire2dec` | 96 x 20 | anthropogenic driver without fire, with daily fire fields, with the seasonal fire climatology on 1 March and 20 December (season index wraps) |
@@ -100,16 +101,18 @@ tiles are added in the order 1, 2, 3. 691 kB in all.
 | `dust2d_random`, `_edges`, `_nan_probe` | 96, 8, 9 x 3 tiles | dust driver; empty tile, no land, zero and negative aerosol, all washed out |
 | `seas_random`, `_edges`, `_nan_probe` | 96, 8, 8 | sea-salt driver; land, coast, calm, all washed out |
 | `diffusion_111`, `_100`, `_010`, `_001`, `_000` | 96 cells | switches dust, sea salt, anthropogenic in that order; doubly periodic mesh of 8 x 6 x 2 triangles, coefficients `sqrt(3)/area` +- 20 %, every twelfth cell 30 times larger so that the clip at zero acts |
-| `diffusion_nan_probe`, `diffusion_memory` | 96 | H3 |
+| `diffusion_nan_probe`, `diffusion_nan_probe_010` | 96 | NaN in two species, one coefficient and one cell area, with all switches on and with sea salt only: ICON multiplies by a zero coefficient what is switched off, so the NaN reaches it too |
+| `diffusion_memory` | 96 | H3 |
 
 Every run constant has at least two values among the cases (time step 360, 150, 900 s; `rcucov` 0.05, 0.2, 0.17; averaging levels; soil layer 0.01, 0.02, 0.05 m; index set).
 
-Plant cover: ICON's cover is at most 0.9 (`mo_ext_data_init.f90`, land-use tables), and the source says "requires a check for plcov being smaller than 1 (<0.995)". From
-0.9967 on `1 - 0.5*lambda` is negative and the square root is NaN. The flux is then NaN: `MAX(0, NaN)` returns the NaN at that site (S2). The columns 0.995, 0.9966, 0.9967, 0.9968, 1, 1.01
+Plant cover: ICON's cover is at most 0.9 (`mo_ext_data_init.f90`, land-use tables), and the source says "requires a check for plcov being smaller than 1 (<0.995)". Above
+`1 - exp(-2/0.35)` = 0.99670 (between the fixture values 0.9967 and 0.9968) `1 - 0.5*lambda` is negative and the square root is NaN. The flux is then NaN: `MAX(0, NaN)` returns the NaN at that site (S2). The columns 0.995, 0.9966, 0.9967, 0.9968, 1, 1.01
 record this for the hard form only (Q9).
 
 Arm census (gcov cannot see MIN, MAX, MERGE): the mirror counts the values below, at and above each limit; the job fails if one side has none, and
-checks first that the gate can fail (before the diffusion cases ran, their sites are reported missing). It agrees with the compiled result, NaN slots
+checks first that the gate can fail (before the diffusion cases ran, their sites are reported missing). The counts use the mirror's own arithmetic: a value
+within round-off of a limit may stand in the neighbouring column. It agrees with the compiled result, NaN slots
 included, to 1e-12 of the largest value of each output (largest seen 1.1e-15). It is a check of the fixtures, not an oracle.
 
 | site | below | at | above |
@@ -161,7 +164,7 @@ This is the repo's `icon_switches.fmax_gf10(x, y)` / `fmin_gf10(x, y)`.
 | snow factor (:350) | `MAX(0, h_snow_fac)` | 0 | `h_snow_fac` | NaN |
 | friction velocity (mo_util_phys:125) | `MAX(tcm, 5e-4)` | `tcm` | 5e-4 | 5e-4 |
 | level minimum (:666) | `MIN(ccrit_min, ccrit)` | `ccrit` | `ccrit_min` | the minimum so far |
-| `aod_fac` (:672) | `MIN(1, MAX(0, p))` | 0, then 1 | `p`, then the maximum | NaN |
+| `aod_fac` (:672) | `MIN(1, MAX(0, p))` | 0, then 1 | `p`, then the maximum | NaN (not observable: `p` is NaN only if `aod_so4` is, and then the last MAX returns it) |
 | `ccrit_fac` (:675) | `MIN(1, MAX(0, q))` | `q`, then 1 | 0, then the maximum | 0 |
 | nucleation (:679) | `MAX(aod_so4, target)` | `target` | `aod_so4` | the present optical depth |
 | emission caps (mo_aerosol_util:489-492) | `MIN(emi, cap)` | `emi` | cap | the cap |
@@ -186,7 +189,7 @@ Every executable line of the 21 routines to port runs, except two (`banked/cover
 2. H4: the season weight is one day (1/90) off on part of the days further than one month from mid-season.
 3. `aod_fac = (2a-1)^2` falls from 1 at a = 0 to 0 at a = 0.5 and rises again, capped at 1 from a = 1; the comment calls 0.5 the minimum. Above 0.5 the pull towards the target 1.5
    therefore returns: with a high sun and cold, humid air a column at 1.2 is raised.
-4. Plant cover from 0.9967 on gives NaN dust. ICON's own tables stay at or below 0.9.
+4. Plant cover above 0.99670 gives NaN dust. ICON's own tables stay at or below 0.9.
 
 ## Votes, stage A (Claude / GLM / codex; GLM answer and codex job 11941963 of 2026-12-24)
 
