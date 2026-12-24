@@ -490,8 +490,8 @@ def _ascent(te, qve, prs, hhl, kstart, qvp_start, te_start, kmoist, config, acti
 
         # LFC: the first level with positive buoyancy.  Where buoyancy turns positive again above it, everything restarts once if
         # _CC_COMP times the CIN in between exceeds the CAPE so far (a capping inversion).  ICON asks "c.buo <= 0" and "no CAPE
-        # so far" for the first level too, which is the same; the gate ``free`` cannot miss a level when buo is 0 up to round-off,
-        # as at every start level, and the compiler evaluates it twice
+        # so far" for the first level too, which is the same; the gate ``free`` cannot miss an LFC when buo is 0 up to round-off,
+        # as at every start level (RULES.md, "Round-off")
         if warm_width > 0:
             buo = jnp.where(jnp.isnan(buo), 0.0, buo)        # fails every test in ICON
         inversion = sw.cgt(_CC_COMP * jnp.abs(c.cin_help) > c.cape, _CC_COMP * jnp.abs(c.cin_help), c.cape)

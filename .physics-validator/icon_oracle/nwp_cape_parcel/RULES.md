@@ -272,9 +272,10 @@ the code, not the comment: see OPEN FOR COORDINATOR.
 
 ### Round-off
 A parcel has zero buoyancy at its own start level, up to round-off, so the sign ICON tests there is an accident of rounding. Under XLA's default CPU
-flags (fused multiply-add) the hard form of stage B could then lose the LFC altogether: XLA evaluated the buoyancy twice, stored a value of
-+2.6e-14 K and no LFC, and the next level saw no change of sign (`soundings`, "weak cap, hot surface": CAPE 6e-14 instead of
-4074 J/kg; jobs 11938215, 11938245). Found by this stage's logic test. The port now asks whether an LFC was found instead of asking for the sign
+flags (fused multiply-add) the hard form of stage B could then lose the LFC altogether. Measured on `soundings`, "weak cap, hot surface": the start level stored a
+buoyancy of +2.6e-14 K, a CAPE of 6e-14 J/kg and no LFC, the next level saw no change of sign, and CAPE stayed there instead of reaching 4074 J/kg; without
+fused multiply-add the same column is ICON's (jobs 11938215, 11938245). That XLA evaluated the buoyancy twice with different rounding is inferred from this state
+(one evaluation cannot give CAPE without an LFC), not read from the compiled code; vote D1 was asked with it as a fact. Found by this stage's logic test. The port now asks whether an LFC was found instead of asking for the sign
 below, which is the same rule in exact arithmetic and bitwise ICON on all fixtures. What is left (job 11938983, `shipped.py`): with XLA's own functions and default flags the hard form differs from ICON
 by more than 1e-9 in four of the 385 columns: `alt` "fog, saturated start" (start humidity = saturation; CAPE of the most unstable parcel 10 J/kg, indices 0.045 K),
 `free_random` 018 (CAPE 19.8, CIN 30.7 J/kg) and 061 (LFC 425 m), `soundings` 28 (CAPE 3.4, CIN 78 J/kg of the COSMO variant); elsewhere by at most 3.8e-11 J/kg, 8.5e-14 K,
@@ -361,6 +362,7 @@ Same directory; x64; "fixed flags" = `--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo
 | 11938988, 11938989 | 47184f0400 | final: one broken operation per closed-form or smooth test | `RESULT unit mutants: 2 of 2`, `30 of 30 make their test fail` |
 | 11938990 | 47184f0400 | final: the ten rule checks of the brief | `1 failed, 15528 passed, 4 skipped`: `test_no_canonical_formula_reimpl[exner_potential_temperature]`, red on the base too (job 11937318) |
 | 11938993 | 47184f0400 | final: both test files with numpy's AVX-512 loops off | `INDICATOR ... = 0.350248`; `104 passed` |
+| 11939573-11939583 | 5aae777a1d | the same set again on the commit with the final docstring (no code change since 47184f0400) | `752 BITWISE, 0 differ`; `364 BITWISE`; `52 passed`; `9`, `23`, `20 passed`; `2 of 2`, `30 of 30`; `1 failed, 15528 passed, 4 skipped` (the same one) |
 
 - 752 arrays: the 636 of stage B, 104 of `smooth_bands` (52 outputs and traces, eager and under jit), 12 of `function_bands`.
 - NOT MEASURED: float32, GPU. Memory of the derivative of the COSMO variant grows with the square of the number of levels (one ascent per start level); the level step is checkpointed (vote C15).
