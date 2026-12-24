@@ -64,12 +64,13 @@ KNOWN DIFFERENCES
      ``qv_tot >= 0.1 qv``, and a running maximum that never decreases nor passes the true one.
      Broken: inside the band of the two clips the diagnosed total water is short by up to
      0.3 % of that phase's condensate (ICON's own clip adds water there instead).  Between 0.99
-     and 1.01 zcldlim of condensate the smooth floor lies up to 0.25 % above the condensate, so
-     a phase that is absent is charged a share of the vapour deficit, the clip refuses it, and
-     up to 2.5e-11 kg/kg of water appear (ICON's floor does that only below zcldlim, by more).
+     and 1.01 zcldlim of condensate the smooth floor lies up to 0.25 % above ICON's
+     MAX(zcldlim, condensate), so a phase that is absent is charged a share of the vapour
+     deficit, the clip refuses it, and up to 2.5e-11 kg/kg of water appear on top of what
+     ICON's own floor creates in this way below zcldlim (2.8e-10 kg/kg in fixture cldcov_synth).
      Slopes: a one-sided band starts with slope 0 and must reach ICON's value at its end, so
-     inside it the slope exceeds ICON's, up to 4/3 times (positive parts) and 1.69 times (the
-     ice-tendency gate, the running maxima); for 0 < ddt_qi < 1e-12 and wfac > 0.59 the
+     inside it the slope exceeds ICON's, up to about 4/3 times (positive parts) and 27/16 times
+     (the ice-tendency gate, the running maxima); for 0 < ddt_qi < 1e-12 and wfac > 16/27 the
      returned ice tendency can fall while the input rises.
      Zero operands: a relative band closes where both operands are exactly 0 (a running maximum
      before any lightning, a phase absent from the cloud).  The value is ICON's; the function

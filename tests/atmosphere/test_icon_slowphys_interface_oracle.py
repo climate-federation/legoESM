@@ -162,10 +162,14 @@ def test_default_gap_per_column_is_the_recorded_one(icon_gaps, field):
             icon_gaps.check(got[name][array], want[name][array])
 
 
-def _through(site, cfg):
-    """The site's output (one cell, in its unit) as a function of its input cell's displacement."""
+def _through(site, cfg, shift=None):
+    """The site's output (one cell, in its unit) as a function of its input cell's displacement;
+    ``shift = (input, cell, amount)`` first moves another input."""
     _, name, (key, cell, du), (out, ocell, unit) = SITES[site]
     z, m = CASES[name]
+    if shift:
+        z = dict(z, **{f"in_{shift[0]}": z[f"in_{shift[0]}"].copy()})
+        z[f"in_{shift[0]}"][shift[1]] += shift[2]
     run = {"conv_post": cp.port_conv_post, "sso": cp.port_sso, "cldcov": cp.port_cldcov}[m["entry"]]
 
     def f(x):
@@ -187,14 +191,19 @@ def test_gradient_through_each_switch_at_the_default(site):
     assert abs(g - hard) > 1e-6 * abs(g), (g, hard)      # the width carries this derivative
 
 
+# On the banked cell of :554 the vapour limiter is off at the tie of the MAX; less water keeps it on in the whole scan.
+SCAN_SHIFT = {"cldcov :554 MAX(zcldlim, qc + qi)": ("tracer", (3, 1, 1), -2.3e-10)}
+
+
 @pytest.mark.parametrize("site", sorted(SITES))
 def test_value_and_slope_have_no_jump_across_the_band(site):
-    """Two units to each side of the cell cover the band with both edges.  Over one grid step a smooth
-    function changes half as much as over two; across a jump of the value or the slope it changes as much."""
+    """Two units to each side of the cell cover the band of this switch alone, with both edges.  Over one grid step
+    a smooth function changes half as much as over two; across a jump of the value or the slope it changes as much."""
     x = jnp.linspace(-2.0, 2.0, 4001)
 
     def worst(cfg):
-        out = jax.jit(jax.vmap(jax.value_and_grad(_through(site, cfg))))(x)
+        out = jax.jit(jax.vmap(jax.value_and_grad(_through(site, cfg, SCAN_SHIFT.get(site)))))(x)
+        assert all(np.isfinite(a).all() for a in out)
         steps = [[float(jnp.abs(a[n:] - a[:-n]).max()) for n in (1, 2)] for a in out]
         return max(one / two for one, two in steps if two > 0.0)
 
