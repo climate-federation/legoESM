@@ -30,6 +30,9 @@ ENV = dict(os.environ, XLA_FLAGS="--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_pas
            JAX_ENABLE_X64="1", JAX_PLATFORMS="cpu")
 
 
+HARD = irr.IconRadarReflectivityConfig(**irr.ICON_RADAR_REFLECTIVITY_HARD_LIMIT)
+
+
 def _compare(*extra, env=ENV):
     r = subprocess.run([sys.executable, str(PV / "port" / "compare_port.py"),
                         str(PV / "banked" / "fixtures"), *extra],
@@ -58,7 +61,7 @@ def test_oracle_with_jax_functions():
 @pytest.mark.parametrize("mutant, differ", [
     # only the edge files hold cells with exactly this value (T = T_melt; cloud water = threshold)
     ("melt_1mom", {"g1m0_edges", "g1m0_edges_low_threshold", "g1m0_aer2_3d_edges", "g1m5_edges",
-                   "g2m0_edges", "g2m5_edges", "g3m0_edges"}),
+                   "g2m0_edges", "g2m5_edges", "g3m0_edges", "t4_edges", "t4x_edges", "t7_edges"}),
     ("rain_in_cloud", {"t4_edges", "t4x_edges", "t7_edges"}),
 ])
 def test_one_changed_comparison_is_caught(mutant, differ):
@@ -132,7 +135,7 @@ def test_droplet_number_selection_and_broadcast():
     """[ncol, nlev] arrays with a [ncol] surface number; igscpaer = 2 takes the 3-D number; the
     1e7 floor; Z of cloud water goes as 1 / number."""
     c = irr.icon_dbz_1mom_constants(IconGraupelConfig(), igscp=1)
-    a = _one(q_cloud=jnp.full((2, 3), 1e-3))
+    a = _one(q_cloud=jnp.full((2, 3), 1e-3), config=HARD)
     n3 = jnp.array([[1e8, 2e8, 4e8], [1e6, 1e7, 2e7]])
     surface = irr.icon_compute_field_dbz_1mom(c, **a, n_cloud_s=n3[:, 0], n_cloud=n3)
     np.testing.assert_allclose(surface[0] / surface[1], 0.1, rtol=1e-14)     # 1e7 / 1e8

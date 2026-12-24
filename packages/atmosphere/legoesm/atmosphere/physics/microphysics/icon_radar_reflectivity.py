@@ -41,6 +41,7 @@ cell, so the level order does not matter.  An OPTIONAL Fortran argument that is 
 from __future__ import annotations
 
 import math
+from typing import NamedTuple
 
 import jax.numpy as jnp
 
@@ -52,9 +53,51 @@ from legoesm.atmosphere.physics.microphysics.icon_graupel import icon_1mom_coeff
 from legoesm.atmosphere.physics.microphysics.icon_switches import (
     SWITCH_WIDTH_FIELDS,
     Switches,
+    and_,
     fmax_gf10,
     fmin_gf10,
+    if_,
+    not_,
 )
+from legoesm.core.smooth import max_rel, min_rel, stable_div, validate_smoothing_width
+
+__physics_contract__ = {
+    "summary": (
+        "ICON NWP (release-2026.10 mo_opt_nwp_reflectivity) equivalent radar reflectivity factor of "
+        "the one-moment and two-moment microphysics: Rayleigh approximation, no attenuation, Debye "
+        "approximation for ice-air mixtures, instantaneous melting at t_melt."
+    ),
+    "inputs": {
+        "t": "K", "rho": "kg/m^3", "q_*": "kg/kg", "ql_graupel/ql_hail": "kg/kg",
+        "n_cloud_s/n_cloud/n_*": "1/kg",
+    },
+    "outputs": {"z_radar": "mm^6/m^3 (linear; dBZ = 10 log10 Z)"},
+    "sign_convention": "Diagnostic, cell by cell: no flux, no tendency, no prognostic state is changed; Z >= 0.",
+    "conserves": ["none"],
+    "differentiable": True,
+    "reference": (
+        "ICON release-2026.10-public 7de853356c mo_opt_nwp_reflectivity.f90; Field et al. (2005) snow "
+        "intercept; Cooper (1986) ice number; Seifert (2008) rain mu-D relation"
+    ),
+    "idealized_test": (
+        "tests/atmosphere/test_icon_radar_reflectivity_oracle.py: bitwise vs the compiled oracle "
+        "(gfortran 10.2 -O0, ICON's literal kinds) at the hard limit (glibc exp/log/tanh hooks, XLA ISA "
+        "SSE4_2, algsimp off); Marshall-Palmer rain; melting-point factor.  "
+        "test_icon_radar_reflectivity_smooth.py: RULE 5 stored gaps; check_grads."
+    ),
+}
+
+__param_spec__ = {
+    "IconRadarReflectivityConfig": {
+        "scheme_key": "atm.microphysics.IconRadarReflectivityConfig",
+        "params": {},
+        "excluded": {
+            "presence_width": "RULE 5 smoothing width (numerics), not trainable (vote C1)",
+            "temperature_width_K": "RULE 5 smoothing width (numerics), not trainable (vote C1)",
+            "limiter_rel_width": "RULE 5 smoothing width (numerics), not trainable (vote C1)",
+        },
+    },
+}
 
 _CONVFAC = 1.0e18                       # m^6/m^3 -> mm^6/m^3
 _Q_CRIT_RADAR = 1.0e-8                  # threshold of ICON's only caller [kg/m^3]
@@ -75,8 +118,49 @@ _N0S_LO, _N0S_HI, _N0S_MAX, _N0S_MIN = 0.5, 1.0e2, 1.0e9, 8.0e5
 _EPS2 = 1.0e-20                         # added to the number in the mean mass [1/m^3]
 _SPECIES = ("cloud", "rain", "ice", "snow", "graupel", "hail")
 
-_HARD = Switches(dict.fromkeys(SWITCH_WIDTH_FIELDS, 0.0))   # icon_snow_n0 without smoothing
 _exp, _log = jnp.exp, jnp.log           # hooks: the oracle comparison swaps in glibc's
+
+
+class IconRadarReflectivityConfig(NamedTuple):
+    """RULE 5 widths; 0 = ICON's hard switch (:data:`ICON_RADAR_REFLECTIVITY_HARD_LIMIT`)."""
+    presence_width: float = 1.0e-9      # q rho against q_crit: C1 step over q_crit .. q_crit + this [kg/m^3]
+    temperature_width_K: float = 0.1    # T < t_melt: C1 step over this many K below t_melt; snow N0 clamps of T [K]
+    limiter_rel_width: float = 0.01     # MIN / MAX of two quantities: C1 band width*(|a|+|b|)
+
+
+ICON_RADAR_REFLECTIVITY_HARD_LIMIT = dict.fromkeys(IconRadarReflectivityConfig._fields, 0.0)
+
+
+def icon_radar_reflectivity_widths(
+        config: IconRadarReflectivityConfig = IconRadarReflectivityConfig()) -> dict[str, float]:
+    """The widths of ``config`` (static), validated."""
+    widths = config._asdict()
+    for k, v in widths.items():
+        validate_smoothing_width(f"IconRadarReflectivityConfig.{k}", v)
+    if widths["limiter_rel_width"] > 1.0:   # above 2 the C1 minimum of two positive numbers can be negative
+        raise ValueError("IconRadarReflectivityConfig.limiter_rel_width must be <= 1, "
+                         f"got {config.limiter_rel_width!r}")
+    return widths
+
+
+def _switches(config):
+    return Switches(dict.fromkeys(SWITCH_WIDTH_FIELDS, 0.0) | icon_radar_reflectivity_widths(config))
+
+
+def _max(sw, a, b):
+    """``MAX(a, b)``: gfortran 10.2's operand order at width 0, else the C1 maximum."""
+    w = sw.w["limiter_rel_width"]
+    return fmax_gf10(a, b) if w == 0 else max_rel(a, b, w)
+
+
+def _min(sw, a, b):
+    w = sw.w["limiter_rel_width"]
+    return fmin_gf10(a, b) if w == 0 else min_rel(a, b, w)
+
+
+def _ice_factor(sw, c, t):
+    """``MERGE(z_fac_ice_dry, 1, T < T_melt)``; the smooth step lies below ``t_melt``."""
+    return if_(sw.tgt(t < c["t_melt"], c["t_melt"] - t), c["z_fac_ice_dry"], 1.0)
 
 
 def _shared_constants(rho_w, rho_ice, k_w, k_ice, t_melt, q_crit_radar):
@@ -131,41 +215,46 @@ def icon_dbz_1mom_constants(config, *, igscp: int, rho_w: float = constants.rho_
 
 
 def icon_compute_field_dbz_1mom(c, *, t, rho, q_cloud, q_rain, q_ice, q_snow, q_graupel=None,
-                                igscpaer: int | None = None, n_cloud_s=None, n_cloud=None):
+                                igscpaer: int | None = None, n_cloud_s=None, n_cloud=None,
+                                config: IconRadarReflectivityConfig = IconRadarReflectivityConfig()):
     """Z [mm^6/m^3] of ICON's one-moment schemes; ``c`` from :func:`icon_dbz_1mom_constants`.
 
     ``t`` [K], ``rho`` [kg/m^3], ``q_*`` [kg/kg] are ``[..., nlev]``.  Droplet number [1/kg]: the
     3-D ``n_cloud`` for ``igscpaer`` (ICON's icpl_aero_gscp) 2, else the surface value ``n_cloud_s``
-    ``[...]``; when the selected one is absent, a constant droplet mass (diameter 20 um)."""
+    ``[...]``; when the selected one is absent, a constant droplet mass (diameter 20 um).
+    ``config`` (static) holds the smoothing widths."""
     if "z_g" in c and q_graupel is None:
         raise ValueError("optional argument q_graupel needed for inwp_gscp = 2 but is not present!")
-    q_crit = c["q_crit"]
-    melt = jnp.where(t < c["t_melt"], c["z_fac_ice_dry"], 1.0)
+    sw, q_crit = _switches(config), c["q_crit"]
+    melt = _ice_factor(sw, c, t)
     rho_c, rho_r, rho_i, rho_s = q_cloud * rho, q_rain * rho, q_ice * rho, q_snow * rho
     # cloud droplets: gamma distribution of the mass
     if igscpaer == 2:
         number = n_cloud
     else:
         number = None if n_cloud_s is None else n_cloud_s[..., None]
-    x_c = c["x_c_fix"] if number is None else q_cloud / fmax_gf10(number, c["n_cloud_min"])
-    z = jnp.where(rho_c >= q_crit, c["z_fac_c"] * rho_c * x_c * _CONVFAC, 0.0)
+    x_c = c["x_c_fix"] if number is None else q_cloud / _max(sw, number, c["n_cloud_min"])
+    on = sw.pres(rho_c >= q_crit, rho_c, q_crit)
+    z = if_(on, c["z_fac_c"] * rho_c * x_c * _CONVFAC, 0.0)
     # rain: gamma distribution of the diameter
-    z_rain = c["z_r"] * _exp(c["p_r"] * _log(rho_r))
-    z = jnp.where(rho_r >= q_crit, z + z_rain * _CONVFAC, z)
+    on = sw.pres(rho_r >= q_crit, rho_r, q_crit)
+    z_rain = c["z_r"] * _exp(c["p_r"] * _log(sw.safe(rho_r, on)))
+    z = if_(on, z + z_rain * _CONVFAC, z)
     # cloud ice: all crystals have the same mass
-    n_i = fmin_gf10(c["znimax"], c["cooper_a"] * _exp(c["cooper_b"] * (c["t_melt"] - t)))
+    n_i = _min(sw, c["znimax"], c["cooper_a"] * _exp(c["cooper_b"] * (c["t_melt"] - t)))
     z_ice = melt * c["mom_fac"] * rho_i * (rho_i / n_i)
-    z = jnp.where(rho_i >= q_crit, z + z_ice * _CONVFAC, z)
+    z = if_(sw.pres(rho_i >= q_crit, rho_i, q_crit), z + z_ice * _CONVFAC, z)
     # snow: exponential distribution, N0 of Field et al. (2005)
-    snow = rho_s >= q_crit
-    zn0s = icon_snow_n0(_HARD, c["snow"], t, rho, q_snow, snow)
+    on = sw.pres(rho_s >= q_crit, rho_s, q_crit)
+    zn0s = icon_snow_n0(sw, c["snow"], t, rho, q_snow, on)
     hlp = c["z_s"] * _exp((1.0 - c["p_s"]) * _log(zn0s))
-    z_snow = hlp * _exp(c["p_s"] * _log(rho_s)) * melt
-    z = jnp.where(snow, z + z_snow * _CONVFAC, z)
+    z_snow = hlp * _exp(c["p_s"] * _log(sw.safe(rho_s, on))) * melt
+    z = if_(on, z + z_snow * _CONVFAC, z)
     if "z_g" in c:                      # graupel: exponential distribution with a constant N0
         rho_g = q_graupel * rho
-        z_grau = c["z_g"] * _exp(c["p_g"] * _log(rho_g)) * melt
-        z = jnp.where(rho_g >= q_crit, z + z_grau * _CONVFAC, z)
+        on = sw.pres(rho_g >= q_crit, rho_g, q_crit)
+        z_grau = c["z_g"] * _exp(c["p_g"] * _log(sw.safe(rho_g, on))) * melt
+        z = if_(on, z + z_grau * _CONVFAC, z)
     return z
 
 
@@ -193,25 +282,29 @@ def icon_dbz_2mom_constants(coefficients, *, rho_w: float = constants.rho_water,
 
 def icon_compute_field_dbz_2mom(c, *, t, rho, q_cloud, q_rain, q_ice, q_snow, q_graupel, q_hail,
                                 n_cloud, n_rain, n_ice, n_snow, n_graupel, n_hail,
-                                luse_mu_dm_rain: bool, ql_graupel=None, ql_hail=None):
+                                luse_mu_dm_rain: bool, ql_graupel=None, ql_hail=None,
+                                config: IconRadarReflectivityConfig = IconRadarReflectivityConfig()):
     """Z [mm^6/m^3] of ICON's two-moment scheme; ``c`` from :func:`icon_dbz_2mom_constants`.
 
     ``t`` [K], ``rho`` [kg/m^3], ``q_*`` [kg/kg] and ``n_*`` [1/kg] are ``[..., nlev]``; ``ql_*``
     [kg/kg] is the liquid water on graupel and hail (inwp_gscp 7).  ``luse_mu_dm_rain``: outside
-    cloud water the rain shape follows the mu-D relation of Seifert (2008)."""
-    q_crit = c["q_crit"]
+    cloud water the rain shape follows the mu-D relation of Seifert (2008).  ``config`` (static)
+    holds the smoothing widths."""
+    sw, q_crit = _switches(config), c["q_crit"]
     if ql_graupel is not None and ql_hail is not None:
         q_graupel, q_hail = q_graupel + ql_graupel, q_hail + ql_hail
-    q, x = {}, {}
+    q, x, on = {}, {}, {}
     for sp, mass, number in zip(_SPECIES,
                                 (q_cloud, q_rain, q_ice, q_snow, q_graupel, q_hail),
                                 (n_cloud, n_rain, n_ice, n_snow, n_graupel, n_hail)):
+        # the two MAX(., 0) stay hard: their kinks do not reach Z (module docstring)
         q[sp] = fmax_gf10(mass, 0.0) * rho
         n = fmax_gf10(number, 0.0) * rho
-        x[sp] = fmin_gf10(fmax_gf10(q[sp] / (n + _EPS2), c[f"{sp}_x_min"]), c[f"{sp}_x_max"])
+        x[sp] = _min(sw, _max(sw, stable_div(q[sp], n + _EPS2), c[f"{sp}_x_min"]), c[f"{sp}_x_max"])
+        on[sp] = sw.pres(q[sp] >= q_crit, q[sp], q_crit)
 
     def term(sp):                       # one species, 0 below the threshold
-        return c[f"{sp}_z_fac"] * q[sp] * jnp.where(q[sp] < q_crit, 0.0, x[sp])
+        return c[f"{sp}_z_fac"] * q[sp] * if_(on[sp], x[sp], 0.0)
 
     z = term("cloud")
     z_fac_r = c["rain_z_fac"]
@@ -220,11 +313,12 @@ def icon_compute_field_dbz_2mom(c, *, t, rho, q_cloud, q_rain, q_ice, q_snow, q_
         mu = rain_mue_dm_relation(c, d_r, None)
         # M6 M0 / M3^2 of a gamma distribution of the diameter with shape mu
         num = c["mom_fac"] * (mu + 6.0) * (mu + 5.0) * (mu + 4.0)  # coeff-ok: moment ratio
-        z_fac_mu = num / ((mu + 3.0) * (mu + 2.0) * (mu + 1.0))
-        z_fac_r = jnp.where(q["cloud"] > q_crit, z_fac_r, z_fac_mu)
-    # masked as a whole: the mu-D factor is infinite for a tuned shape mu = -1
-    z = jnp.where(q["rain"] >= q_crit, z + z_fac_r * q["rain"] * x["rain"], z)
-    melt = jnp.where(t < c["t_melt"], c["z_fac_ice_dry"], 1.0)
+        in_cloud = sw.pres(q["cloud"] > q_crit, q["cloud"], q_crit)
+        # infinite for a tuned shape mu = -1: masked where ICON does not evaluate it
+        den = sw.safe((mu + 3.0) * (mu + 2.0) * (mu + 1.0), and_(on["rain"], not_(in_cloud)))
+        z_fac_r = if_(in_cloud, z_fac_r, num / den)
+    z = if_(on["rain"], z + z_fac_r * q["rain"] * x["rain"], z)
+    melt = _ice_factor(sw, c, t)
     for sp in _SPECIES[2:]:
         z = z + term(sp) * melt
     return z * _CONVFAC

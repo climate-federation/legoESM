@@ -5,7 +5,8 @@
 Run under XLA_FLAGS='--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp', x64 (compute node).  glibc's
 exp / log / tanh replace the port's hooks (XLA's own differ from glibc in the last bit); --native keeps XLA's.
 
-Every banked output array of every file is compared: the coefficient getters, moment_gamma, the mu-D relation, and
+The port runs with ICON_RADAR_REFLECTIVITY_HARD_LIMIT (all smoothing widths 0) in every mode; smooth_gaps.py measures
+the smooth default.  Every banked output array of every file is compared: the coefficient getters, moment_gamma, the mu-D relation, and
 the reflectivity on the cells ICON computes, jit-compiled with the constants traced.  Equal means the same bytes,
 shape and dtype.  57 files with 81 arrays and 20646 reflectivity cells must be there.  Exit 0 = all bitwise, 4 = a completed comparison that
 is not.
@@ -18,6 +19,7 @@ is not.
            differ from ICON's; a crash or a NaN is an error, not a catch.  Exit 0 = all caught.
 Verdict lines start with RESULT."""
 import argparse
+import functools
 import importlib.util
 import json
 import os
@@ -69,18 +71,17 @@ MUTANTS = {
                         "r * r * (k_ice / k_w)"),
     "droplet_floor": ("1mom", "droplet number floor 1e7 -> 2e7", "_N_CLOUD_MIN = 1.0e7", "_N_CLOUD_MIN = 2.0e7"),
     "x_c_fix": ("1mom", "constant droplet diameter 20 -> 21 um", "_D_C_FIX = 2.0e-5", "_D_C_FIX = 2.1e-5"),
-    "cloud_threshold": ("1mom", "cloud: >= -> >", "jnp.where(rho_c >= q_crit", "jnp.where(rho_c > q_crit"),
-    "rain_threshold": ("1mom", "rain: >= -> >", "jnp.where(rho_r >= q_crit", "jnp.where(rho_r > q_crit"),
-    "ice_threshold": ("1mom", "ice: >= -> >", "jnp.where(rho_i >= q_crit", "jnp.where(rho_i > q_crit"),
-    "snow_threshold": ("1mom", "snow: >= -> >", "snow = rho_s >= q_crit", "snow = rho_s > q_crit"),
-    "graupel_threshold": ("1mom", "graupel: >= -> >", "jnp.where(rho_g >= q_crit", "jnp.where(rho_g > q_crit"),
-    "melt_1mom": ("1mom", "T < T_melt -> <=", "    melt = jnp.where(t < c[\"t_melt\"], c[\"z_fac_ice_dry\"], 1.0)\n    rho_c",
-                  "    melt = jnp.where(t <= c[\"t_melt\"], c[\"z_fac_ice_dry\"], 1.0)\n    rho_c"),
-    "crystal_cap": ("1mom", "no cap on the crystal number", "fmin_gf10(c[\"znimax\"], c[\"cooper_a\"]",
+    "cloud_threshold": ("1mom", "cloud: >= -> >", "sw.pres(rho_c >= q_crit", "sw.pres(rho_c > q_crit"),
+    "rain_threshold": ("1mom", "rain: >= -> >", "sw.pres(rho_r >= q_crit", "sw.pres(rho_r > q_crit"),
+    "ice_threshold": ("1mom", "ice: >= -> >", "sw.pres(rho_i >= q_crit", "sw.pres(rho_i > q_crit"),
+    "snow_threshold": ("1mom", "snow: >= -> >", "sw.pres(rho_s >= q_crit", "sw.pres(rho_s > q_crit"),
+    "graupel_threshold": ("1mom", "graupel: >= -> >", "sw.pres(rho_g >= q_crit", "sw.pres(rho_g > q_crit"),
+    "melt_1mom": ("1mom", "T < T_melt -> <=", "sw.tgt(t < c[\"t_melt\"]", "sw.tgt(t <= c[\"t_melt\"]"),
+    "crystal_cap": ("1mom", "no cap on the crystal number", "_min(sw, c[\"znimax\"], c[\"cooper_a\"]",
                     "(c[\"cooper_a\"]"),
     "ice_order": ("1mom", "(melt mom_fac rho_i)(rho_i/n) -> ((melt mom_fac rho_i) rho_i)/n", "rho_i * (rho_i / n_i)",
                   "rho_i * rho_i / n_i"),
-    "rain_pow": ("1mom", "exp(p log q) -> q**p", "_exp(c[\"p_r\"] * _log(rho_r))", "rho_r ** c[\"p_r\"]"),
+    "rain_pow": ("1mom", "exp(p log q) -> q**p", "_exp(c[\"p_r\"] * _log(sw.safe(rho_r, on)))", "rho_r ** c[\"p_r\"]"),
     "rain_n0": ("1mom", "rain N0: base 0.01 -> 0.02 (mu = 0.5 only)", "_RAIN_N0_BASE = 8.0e6, 3.2, 0.01",
                 "_RAIN_N0_BASE = 8.0e6, 3.2, 0.02"),
     "snow_n0_low": ("1mom", "snow N0 lower factor 0.5 -> 1 (the cloud-ice scheme's)", "_N0S_MIN = 0.5,", "_N0S_MIN = 1.0,"),
@@ -92,14 +93,14 @@ MUTANTS = {
     "surface_number": ("1mom", "igscpaer 2 takes the surface number", "if igscpaer == 2:", "if igscpaer == 3:"),
     "clip_number": ("2mom", "no MAX(n, 0)", "fmax_gf10(number, 0.0) * rho", "number * rho"),
     "eps2": ("2mom", "1e-20 -> 1e-19 in the mean mass", "_EPS2 = 1.0e-20", "_EPS2 = 1.0e-19"),
-    "x_min": ("2mom", "no lower mean-mass limit", "fmax_gf10(q[sp] / (n + _EPS2), c[f\"{sp}_x_min\"])", "(q[sp] / (n + _EPS2))"),
+    "x_min": ("2mom", "no lower mean-mass limit", "_max(sw, stable_div(q[sp], n + _EPS2), c[f\"{sp}_x_min\"])",
+              "stable_div(q[sp], n + _EPS2)"),
     "x_max": ("2mom", "no upper mean-mass limit", ", c[f\"{sp}_x_max\"])\n", ", 1.0e30)\n"),
-    "threshold_2mom": ("2mom", "q < q_crit -> <=", "jnp.where(q[sp] < q_crit", "jnp.where(q[sp] <= q_crit"),
-    "rain_in_cloud": ("2mom", "rain arm: q_c > q_crit -> >=", "jnp.where(q[\"cloud\"] > q_crit", "jnp.where(q[\"cloud\"] >= q_crit"),
+    "threshold_2mom": ("2mom", "q >= q_crit -> >", "sw.pres(q[sp] >= q_crit", "sw.pres(q[sp] > q_crit"),
+    "rain_in_cloud": ("2mom", "rain arm: q_c > q_crit -> >=", "sw.pres(q[\"cloud\"] > q_crit", "sw.pres(q[\"cloud\"] >= q_crit"),
     "mu_order": ("2mom", "mom_fac multiplied last in the mu-D factor", "c[\"mom_fac\"] * (mu + 6.0) * (mu + 5.0) * (mu + 4.0)",
                  "(mu + 6.0) * (mu + 5.0) * (mu + 4.0) * c[\"mom_fac\"]"),
-    "melt_2mom": ("2mom", "T < T_melt -> <=", "    melt = jnp.where(t < c[\"t_melt\"], c[\"z_fac_ice_dry\"], 1.0)\n    for sp",
-                  "    melt = jnp.where(t <= c[\"t_melt\"], c[\"z_fac_ice_dry\"], 1.0)\n    for sp"),
+    "melt_2mom": ("2mom", "T < T_melt -> <=", "sw.tgt(t < c[\"t_melt\"]", "sw.tgt(t <= c[\"t_melt\"]"),
     "liquid": ("2mom", "liquid counted when only one is given (on graupel)", "if ql_graupel is not None and ql_hail is not None:",
                "if ql_graupel is not None:\n        ql_hail = 0.0 if ql_hail is None else ql_hail"),
 }
@@ -160,8 +161,14 @@ def cells(z):
     return mask
 
 
-def run_dbz(z, init, entry, mod, jit=True):
-    """The kernel on [nblks, npr, nlev] arrays; back in ICON's (npr, nlev, nblks) layout."""
+@functools.lru_cache(maxsize=None)
+def jitted(kernel):
+    return jax.jit(kernel, static_argnames=("config", "igscpaer" if "1mom" in kernel.__name__ else "luse_mu_dm_rain"))
+
+
+def run_dbz(z, init, entry, mod, jit=True, config=None):
+    """The kernel on [nblks, npr, nlev] arrays; back in ICON's (npr, nlev, nblks) layout.  ``config``: smoothing widths,
+    by default the hard limit."""
     def cell(name):
         return np.moveaxis(z[f"in_{name}"], -1, 0).copy()
     scalars = {k: float(z[f"in_{v}"]) for k, v in SCALARS.items()}
@@ -186,10 +193,9 @@ def run_dbz(z, init, entry, mod, jit=True):
         c = mod.icon_dbz_2mom_constants(setup_2mom(init)[0], **scalars)
         kernel = mod.icon_compute_field_dbz_2mom
     arrays.update(t=cell("t"), rho=cell("rho"))
-
-    def call(c, a):
-        return kernel(c, **a, **static)
-    out = (jax.jit(call) if jit else call)(c, jax.tree.map(jax.numpy.asarray, arrays))
+    if config is None:
+        config = mod.IconRadarReflectivityConfig(**mod.ICON_RADAR_REFLECTIVITY_HARD_LIMIT)
+    out = (jitted(kernel) if jit else kernel)(c, config=config, **static, **jax.tree.map(jax.numpy.asarray, arrays))
     return np.moveaxis(np.asarray(out), 0, -1)
 
 
