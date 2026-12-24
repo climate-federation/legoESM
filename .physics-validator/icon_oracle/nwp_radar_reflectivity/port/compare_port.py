@@ -1,16 +1,18 @@
 """Compare the JAX radar reflectivity port (hard form) with the banked compiled-ICON fixtures.
 
-    python compare_port.py FIXTURE_DIR [--mutant LABEL | --sweep]
+    python compare_port.py FIXTURE_DIR [--mutant LABEL | --sweep | --native]
 
 Run under XLA_FLAGS='--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp', x64 (compute node).  glibc's
-exp / log / tanh replace the port's hooks (XLA's own differ from glibc in the last bit).
+exp / log / tanh replace the port's hooks (XLA's own differ from glibc in the last bit); --native keeps XLA's.
 
 Every banked output array of every file is compared: the coefficient getters, moment_gamma, the mu-D relation, and
 the reflectivity on the cells ICON computes, jit-compiled with the constants traced.  Equal means the same bytes,
-shape and dtype.  57 files with 81 arrays must be there.  Exit 0 = all bitwise, 4 = a completed comparison that
+shape and dtype.  57 files with 81 arrays and 20646 reflectivity cells must be there.  Exit 0 = all bitwise, 4 = a completed comparison that
 is not.
 --mutant   the same comparison on a deliberately changed port (control, must exit 4): ONE source span of
            icon_radar_reflectivity.py, which must occur exactly once, is replaced in memory.
+--native   the reflectivity files through the module as it is, without glibc's functions and without a condition on
+           XLA_FLAGS: the largest relative difference from ICON, which must stay below NATIVE_RTOL.
 --sweep    every mutant of MUTANTS against the reflectivity files of its routine, not jit-compiled to keep it
            short; the unchanged source runs first in the same way and must be bitwise.  CAUGHT = finite numbers that
            differ from ICON's; a crash or a NaN is an error, not a catch.  Exit 0 = all caught.
@@ -51,7 +53,8 @@ aes = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(aes)          # the glibc hook and the difference statistics of the AES graupel harness
 
 MISMATCH_EXIT = 4
-N_FILES, N_ARRAYS = 57, 81
+N_FILES, N_ARRAYS, N_CELLS = 57, 81, 20646
+NATIVE_RTOL = 1.0e-12
 CONFIGS = {1: IconCloudiceConfig, 2: IconGraupelConfig, 3: IconCloudice2momConfig}
 SPECIES = ("cloud", "rain", "ice", "snow", "graupel", "hail")
 SCALARS = dict(rho_w="rho_w", rho_ice="rho_ice", k_w="k_w", k_ice="k_ice", t_melt="t_melt", q_crit_radar="q_crit")
@@ -195,7 +198,7 @@ def differs(got, ref):
 
 
 def compare_all(fdir, meta, mod, mutant):
-    n_arrays, bad = 0, 0
+    n_arrays, bad, n_cells = 0, 0, 0
     for name, m in meta.items():
         with np.load(fdir / f"{name}.npz") as f:
             z = dict(f)
@@ -206,6 +209,7 @@ def compare_all(fdir, meta, mod, mutant):
             got = run_mue(z, m["init"])
         else:
             mask = cells(z)
+            n_cells += int(mask.sum())
             got = dict(z=run_dbz(z, m["init"], m["entry"], mod)[mask])
             ref = dict(z=ref["z"][mask])
         if set(got) != set(ref):
@@ -219,11 +223,34 @@ def compare_all(fdir, meta, mod, mutant):
                 lines.append(f"{k} {got[k].dtype}{got[k].shape} vs {ref[k].dtype}{ref[k].shape} {s}")
         print(f"RESULT {name}: {'BITWISE' if not lines else 'DIFF ' + '; '.join(lines)}"
               f" ({', '.join(f'{k} {v.size}' for k, v in ref.items())} numbers)")
-    complete = len(meta) == N_FILES and n_arrays == N_ARRAYS
-    print(f"RESULT port-vs-oracle (hard form, mutant={mutant!r}): {len(meta)} files, {n_arrays - bad}/{n_arrays} arrays bitwise"
-          f"{'' if complete else f'; INCOMPLETE BANK (want {N_FILES} files, {N_ARRAYS} arrays)'} -> "
+    complete = (len(meta), n_arrays, n_cells) == (N_FILES, N_ARRAYS, N_CELLS)
+    print(f"RESULT port-vs-oracle (hard form, mutant={mutant!r}): {len(meta)} files, {n_arrays - bad}/{n_arrays} arrays bitwise,"
+          f" {n_cells} reflectivity cells"
+          f"{'' if complete else f'; INCOMPLETE BANK (want {N_FILES} files, {N_ARRAYS} arrays, {N_CELLS} cells)'} -> "
           f"{'ALL BITWISE' if complete and not bad else 'NOT ALL BITWISE'}")
     return 0 if complete and not bad else MISMATCH_EXIT
+
+
+def compare_native(fdir, meta):
+    worst, n = {"1mom": (0.0, ""), "2mom": (0.0, "")}, 0
+    for name, m in meta.items():
+        if not m["entry"].startswith("dbz_"):
+            continue
+        with np.load(fdir / f"{name}.npz") as f:
+            z = dict(f)
+        mask = cells(z)
+        got, ref = run_dbz(z, m["init"], m["entry"], icon_radar_reflectivity)[mask], z["out_z"][mask]
+        if not np.array_equal(got == 0.0, ref == 0.0):
+            raise SystemExit(f"{name}: zero cells differ")
+        rel = np.max(np.abs(got - ref)[ref > 0.0] / ref[ref > 0.0])          # NaN stays NaN and fails below
+        n += ref.size
+        routine = m["entry"][4:]
+        worst[routine] = max(worst[routine], (rel, name)) if rel == rel else (rel, name)
+    ok = n == N_CELLS and all(w[0] <= NATIVE_RTOL for w in worst.values())
+    print(f"RESULT native exp / log / tanh vs oracle: {n} cells, largest relative difference "
+          + ", ".join(f"{k} {w[0]:.2e} ({w[1]})" for k, w in worst.items())
+          + f" -> {'WITHIN' if ok else 'NOT WITHIN'} {NATIVE_RTOL:.0e}")
+    return 0 if ok else MISMATCH_EXIT
 
 
 def mutate(label):
@@ -281,6 +308,7 @@ def main():
     ap.add_argument("fixture_dir", type=Path)
     ap.add_argument("--mutant", choices=list(MUTANTS), default="")
     ap.add_argument("--sweep", action="store_true")
+    ap.add_argument("--native", action="store_true")
     a = ap.parse_args()
     root = HERE.parents[3]
     if root not in Path(icon_radar_reflectivity.__file__).resolve().parents:
@@ -290,6 +318,8 @@ def main():
     meta = json.loads((a.fixture_dir / "meta.json").read_text())
     if sorted(meta) != sorted(p.stem for p in a.fixture_dir.glob("*.npz")):
         raise SystemExit("meta.json and the .npz files do not describe the same fixtures")
+    if a.native:
+        return compare_native(a.fixture_dir, meta)
     if a.sweep:
         return mutant_sweep(a.fixture_dir, meta)
     return compare_all(a.fixture_dir, meta, mutate(a.mutant), a.mutant)

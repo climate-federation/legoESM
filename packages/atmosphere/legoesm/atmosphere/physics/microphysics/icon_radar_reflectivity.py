@@ -210,10 +210,10 @@ def icon_compute_field_dbz_2mom(c, *, t, rho, q_cloud, q_rain, q_ice, q_snow, q_
         n = fmax_gf10(number, 0.0) * rho
         x[sp] = fmin_gf10(fmax_gf10(q[sp] / (n + _EPS2), c[f"{sp}_x_min"]), c[f"{sp}_x_max"])
 
-    def term(sp, z_fac):                # one species, 0 below the threshold
-        return z_fac * q[sp] * jnp.where(q[sp] < q_crit, 0.0, x[sp])
+    def term(sp):                       # one species, 0 below the threshold
+        return c[f"{sp}_z_fac"] * q[sp] * jnp.where(q[sp] < q_crit, 0.0, x[sp])
 
-    z = term("cloud", c["cloud_z_fac"])
+    z = term("cloud")
     z_fac_r = c["rain_z_fac"]
     if luse_mu_dm_rain:
         d_r = c["rain_a_geo"] * _exp(c["rain_b_geo"] * _log(x["rain"]))
@@ -222,8 +222,9 @@ def icon_compute_field_dbz_2mom(c, *, t, rho, q_cloud, q_rain, q_ice, q_snow, q_
         num = c["mom_fac"] * (mu + 6.0) * (mu + 5.0) * (mu + 4.0)  # coeff-ok: moment ratio
         z_fac_mu = num / ((mu + 3.0) * (mu + 2.0) * (mu + 1.0))
         z_fac_r = jnp.where(q["cloud"] > q_crit, z_fac_r, z_fac_mu)
-    z = z + term("rain", z_fac_r)
+    # masked as a whole: the mu-D factor is infinite for a tuned shape mu = -1
+    z = jnp.where(q["rain"] >= q_crit, z + z_fac_r * q["rain"] * x["rain"], z)
     melt = jnp.where(t < c["t_melt"], c["z_fac_ice_dry"], 1.0)
     for sp in _SPECIES[2:]:
-        z = z + term(sp, c[f"{sp}_z_fac"]) * melt
+        z = z + term(sp) * melt
     return z * _CONVFAC

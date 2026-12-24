@@ -9,6 +9,7 @@ import math
 import os
 import subprocess
 import sys
+from functools import partial
 from pathlib import Path
 
 import numpy as np
@@ -29,10 +30,10 @@ ENV = dict(os.environ, XLA_FLAGS="--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_pas
            JAX_ENABLE_X64="1", JAX_PLATFORMS="cpu")
 
 
-def _compare(*extra):
+def _compare(*extra, env=ENV):
     r = subprocess.run([sys.executable, str(PV / "port" / "compare_port.py"),
                         str(PV / "banked" / "fixtures"), *extra],
-                       capture_output=True, text=True, env=ENV, timeout=1800)
+                       capture_output=True, text=True, env=env, timeout=1800)
     verdicts = dict(ln[len("RESULT "):].split(": ", 1) for ln in r.stdout.splitlines()
                     if ln.startswith("RESULT "))
     return r, verdicts, r.stdout[-4000:] + r.stderr[-4000:]
@@ -43,7 +44,15 @@ def test_oracle_bitwise():
     r, v, tail = _compare()
     assert r.returncode == 0, tail
     assert v["port-vs-oracle (hard form, mutant='')"] == (
-        "57 files, 81/81 arrays bitwise -> ALL BITWISE"), tail
+        "57 files, 81/81 arrays bitwise, 20646 reflectivity cells -> ALL BITWISE"), tail
+
+
+def test_oracle_with_jax_functions():
+    """The module as a user calls it: XLA's own exp / log / tanh and default XLA flags."""
+    r, v, tail = _compare("--native", env={k: x for k, x in ENV.items() if k != "XLA_FLAGS"})
+    assert r.returncode == 0, tail
+    verdict = v["native exp / log / tanh vs oracle"]
+    assert verdict.startswith("20646 cells") and verdict.endswith("-> WITHIN 1e-12"), tail
 
 
 @pytest.mark.parametrize("mutant, differ", [
@@ -60,6 +69,19 @@ def test_one_changed_comparison_is_caught(mutant, differ):
     assert v.pop(f"port-vs-oracle (hard form, mutant={mutant!r})").endswith("NOT ALL BITWISE"), tail
     assert {n for n, s in v.items() if s.startswith("DIFF")} == differ, tail
     assert {n for n, s in v.items() if s.startswith("BITWISE")} == set(v) - differ, tail
+
+
+def test_default_arguments_are_what_icons_caller_passes():
+    """The scalars the compiled library reported, and the threshold of compute_field_dbz3d_lin."""
+    with np.load(PV / "banked" / "fixtures" / "t4_params.npz") as f:
+        caller = dict(zip(("rho_w", "rho_ice", "k_w", "k_ice", "t_melt"), f["in_c"].tolist()),
+                      q_crit_radar=1e-8)
+    one = partial(irr.icon_dbz_1mom_constants, IconGraupelConfig(), igscp=2)
+    two = partial(irr.icon_dbz_2mom_constants, tables.COEFFICIENTS)
+    assert one() == one(**caller) and two() == two(**caller)
+    for k, x in caller.items():
+        for f in (one, two):
+            assert f() != f(**{**caller, k: 1.01 * x}), k
 
 
 def _one(shape=(2, 3), **over):
@@ -82,15 +104,28 @@ def test_marshall_palmer_rain():
 @pytest.mark.parametrize("t, factor", [(260.0, (1000.0 / 916.7) ** 2 * 0.176 / 0.93), (280.0, 1.0)])
 def test_two_moment_ice_counts_as_water_from_the_melting_point(t, factor):
     """Graupel of one mean mass x: Z = moment_gamma (6 / (pi rho_w))^2 q x times the ice factor."""
-    names = ("cloud", "rain", "ice", "snow", "graupel", "hail")
-    z0 = jnp.zeros((1, 2))
-    a = {f"{v}_{s}": z0 for s in names for v in "qn"}
-    a.update(t=z0 + t, rho=z0 + 0.5, q_graupel=z0 + 2e-3, n_graupel=z0 + 2e3)      # x = 1e-6 kg
+    f = jnp.ones((1, 2))
+    a = _two(t=t * f, rho=0.5 * f, q_graupel=2e-3 * f, n_graupel=2e3 * f)   # x = 1e-6 kg
     c = irr.icon_dbz_2mom_constants(tables.COEFFICIENTS)
     z = irr.icon_compute_field_dbz_2mom(c, **a, luse_mu_dm_rain=True)
     m2 = tables.moment_gamma(tables.PARTICLES["graupel"], 2)
     want = m2 * (6.0 / (math.pi * 1000.0)) ** 2 * 1e-3 * 1e-6 * factor * 1e18
     np.testing.assert_allclose(z, np.full((1, 2), want), rtol=1e-12)
+
+
+def _two(shape=(1, 2), **over):
+    names = ("cloud", "rain", "ice", "snow", "graupel", "hail")
+    z = jnp.zeros(shape)
+    return {**{f"{v}_{s}": z for s in names for v in "qn"}, "t": z + 260.0, "rho": z + 1.0, **over}
+
+
+def test_dry_cell_stays_dry_when_the_mu_d_factor_is_infinite():
+    """rain_cmu0 = rain_cmu1 = 0, rain_cmu4 = -1 (a legal namelist) gives mu = -1 and a division by
+    zero in the mu-D factor; ICON never evaluates it below the rain threshold."""
+    tuned = dict(rain_coeffs_cmu0=0.0, rain_coeffs_cmu1=0.0, rain_coeffs_cmu4=-1.0)
+    c = irr.icon_dbz_2mom_constants(tables.COEFFICIENTS | tuned)
+    z = irr.icon_compute_field_dbz_2mom(c, **_two(), luse_mu_dm_rain=True)
+    np.testing.assert_array_equal(z, 0.0)
 
 
 def test_droplet_number_selection_and_broadcast():
