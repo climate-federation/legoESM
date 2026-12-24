@@ -107,9 +107,9 @@ def test_native_bridge_preserves_backend_budget(native,scheme):
         stable_residual=non_native+direct
         old_de=cell_vector_to_edge_normal(column.du_dt,column.dv_dt,mesh)
         old_residual=native_edge_work(s.u.data,old_de,mass,mesh,dt)-area_mean(jnp.sum(mass*cell_work,axis=-1),mesh)
-        evidence=dict(stored_difference_Wm2=values['native_ke_Wm2'],edge_product_Wm2=float(direct),
+        evidence=dict(stored_difference_Wm2=values['native_ke_storage_Wm2'],edge_product_Wm2=float(direct),
             formal_longdouble_Wm2=float(formal),rounded_longdouble_Wm2=float(stored),
-            storage_minus_edge_Wm2=float(values['native_ke_Wm2']-direct),
+            storage_minus_edge_Wm2=float(values['native_ke_storage_Wm2']-direct),
             stable_bridge_Wm2=float(stable_residual),old_bridge_stable_Wm2=float(old_residual),
             roundoff_bar_Wm2=values['bridge_roundoff_Wm2'])
         print('MYNN_STORAGE_RESOLUTION',json.dumps(evidence))

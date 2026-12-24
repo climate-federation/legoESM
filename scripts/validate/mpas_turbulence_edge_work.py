@@ -69,7 +69,11 @@ def native_edge_work(u_edge, du_edge, mass_cell, mesh, dt):
 
 
 def budget(state, tendency, mesh, coord, dt, column_output=None):
-    """Independent finite-storage KE census; no midpoint identity in scorer."""
+    """Native edge bilinear work, independent of source-cell heat allocation.
+
+    The rounded wind/storage subtraction remains a separate diagnostic: its
+    resolution scales with old KE, rather than with the much smaller work.
+    """
     mass = coord.layer_thickness_dp(state.p_s.data) / constants.g
     def integrate(x):
         return area_mean(jnp.sum(mass * x, axis=-1), mesh)
@@ -77,6 +81,8 @@ def budget(state, tendency, mesh, coord, dt, column_output=None):
     un, vn = reconstruct_cell_velocity(state.u.data + dt*tendency.du_dt.data, mesh)
     native_work = (kinetic_energy_cell_3d(state.u.data + dt*tendency.du_dt.data, mesh)
                    - kinetic_energy_cell_3d(state.u.data, mesh)) / dt
+    edge_work=native_edge_work(state.u.data,tendency.du_dt.data,mass,mesh,dt)
+    storage_work=integrate(native_work)
     heating = constants.c_pd * tendency.dT_dt.data
     sh = (jnp.zeros_like(state.p_s.data) if tendency.shflx_sfc is None
           else tendency.shflx_sfc.data)
@@ -85,15 +91,17 @@ def budget(state, tendency, mesh, coord, dt, column_output=None):
     # Positive up into atmosphere. This dry boundary is what the common
     # latent_enthalpy_correction uses, NOT the entire latent surface flux.
     dry_flux = area_mean(sh + lh - constants.L_v*ev, mesh)
-    dry = integrate(heating + native_work) - dry_flux
+    dry = integrate(heating) + edge_work - dry_flux
     latent = jnp.zeros_like(heating)
     for key, coefficient in (('q_v', constants.L_v), ('q_i', -constants.L_f)):
         raw = (tendency.tracer_tendencies or {}).get(key)
         if raw is not None:
             latent = latent + coefficient * getattr(raw, 'data', raw)
     result = dict(dry_residual_Wm2=dry,
-                  moist_residual_Wm2=integrate(heating+native_work+latent)-area_mean(sh+lh, mesh),
-                  heat_Wm2=integrate(heating), native_ke_Wm2=integrate(native_work),
+                  moist_residual_Wm2=integrate(heating+latent)+edge_work-area_mean(sh+lh, mesh),
+                  heat_Wm2=integrate(heating), native_ke_Wm2=edge_work,
+                  native_ke_storage_Wm2=storage_work,
+                  storage_minus_edge_Wm2=storage_work-edge_work,
                   dry_surface_flux_Wm2=dry_flux, surface_work_Wm2=0.)
     for label, old, new, stress in (('u', u, un, tendency.taux_sfc),
                                     ('v', v, vn, tendency.tauy_sfc)):
@@ -106,7 +114,7 @@ def budget(state, tendency, mesh, coord, dt, column_output=None):
         cell_work = -constants.c_pd*ke_dissipation_heating(u,v,du,dv,dt)
         cell_heat = constants.c_pd*column_output.dT_dt
         result.update(backend_dry_residual_Wm2=integrate(cell_heat+cell_work)-dry_flux,
-                      bridge_residual_Wm2=integrate(heating-cell_heat+native_work-cell_work),
+                      bridge_residual_Wm2=integrate(heating-cell_heat-cell_work)+edge_work,
                       bridge_roundoff_Wm2=64*np.finfo(np.float64).eps * jnp.maximum(
                           1., integrate(jnp.abs(heating)+jnp.abs(cell_heat)
                                         +jnp.abs(native_work)+jnp.abs(cell_work))),
@@ -314,7 +322,7 @@ def test_checkpoint_probe(scheme):
             checkpoint_sha256=hashlib.sha256(checkpoint.read_bytes()).hexdigest(),
             tendency_file=str(output),**row))
     receipt=dict(scheme=scheme,dt=dt,nCells=mesh.nCells,nlev=coord.n_levels,
-        phase=os.environ.get('EDGEKE_PHASE','before'),
+        phase=os.environ.get('EDGEKE_PHASE','before'),metric_version='native_edge_increment_v2',
         sha=subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip(),
         diff_sha256=hashlib.sha256(subprocess.check_output(['git','diff','HEAD'])).hexdigest(),
         source_files=source_files,geometry_dtype=str(mesh.areaCell.dtype),
@@ -324,3 +332,49 @@ def test_checkpoint_probe(scheme):
         boundary='all ocean; T_sfc=lowest air T; stationary surface; sigflt=0',
         carry='checkpoint' if scheme==cfg.turbulence else 'scheme cold start',rows=rows)
     (EVIDENCE/f'{receipt["phase"]}_{scheme}.json').write_text(json.dumps(receipt,indent=2,allow_nan=False))
+
+
+@pytest.mark.parametrize('scheme',SCHEMES)
+def test_rescore_saved_tendencies(scheme):
+    """Apply one cancellation-safe metric to BOTH immutable raw tendency sets.
+
+    No turbulence rerun or model edits: only the KE arithmetic is replaced.
+    Original v1 receipts are retained; all acceptance constants stay unchanged.
+    """
+    assert os.environ.get('SLURM_JOB_ID'), 'Use sbatch'
+    assert jax.config.x64_enabled
+    set_policy(PrecisionPolicy.fp64())
+    source_files=census_source_files()
+    known_answer_control()
+    from legoesm.driver.config import experiment_config_from_dict
+    cfg=experiment_config_from_dict(json.loads((RUN/'experiment_config.json').read_text()))
+    mesh=create_grid('mpas',cfg.grid.resolution)
+    coord=make_cam6_l32_levels()
+    for phase in ('before','after'):
+        record=json.loads((EVIDENCE/f'{phase}_{scheme}.json').read_text())
+        record['original_measurement_sha']=record['sha']
+        record['rescore_sha']=subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip()
+        record['metric_version']='native_edge_increment_v2'
+        record['rescore_source_files']=source_files
+        for row in record['rows']:
+            checkpoint=Path(row['checkpoint'])
+            assert hashlib.sha256(checkpoint.read_bytes()).hexdigest()==row['checkpoint_sha256']
+            with np.load(checkpoint,allow_pickle=False) as data, np.load(row['tendency_file'],allow_pickle=False) as tendencies:
+                ue=jnp.asarray(data['u'],dtype=jnp.float64)
+                ps=jnp.asarray(data['p_s'],dtype=jnp.float64)
+                de=jnp.asarray(tendencies['du_dt'],dtype=jnp.float64)
+                mass=coord.layer_thickness_dp(ps)/constants.g
+                edge=float(native_edge_work(ue,de,mass,mesh,record['dt']))
+            storage=row['native_ke_Wm2']
+            correction=edge-storage
+            row['native_ke_storage_Wm2']=storage
+            row['storage_minus_edge_Wm2']=storage-edge
+            row['native_ke_Wm2']=edge
+            for key in ('dry_residual_Wm2','moist_residual_Wm2','bridge_residual_Wm2'):
+                if key in row:
+                    row[key+'_v1']=row[key]
+                    row[key]+=correction
+            assert all(np.isfinite(v) for v in (edge,storage,correction))
+            if phase=='after' and 'bridge_residual_Wm2' in row:
+                assert abs(row['bridge_residual_Wm2'])<=row['bridge_roundoff_Wm2'],row
+        (EVIDENCE/f'v2_{phase}_{scheme}.json').write_text(json.dumps(record,indent=2,allow_nan=False))
