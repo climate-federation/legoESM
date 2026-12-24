@@ -92,16 +92,22 @@ def test_runner_positivity_routes_through_borrow(plot_mod, tmp_path, case, nz):
 
 @pytest.mark.parametrize("scheme", ["p3", "seifert_beheng"])
 @pytest.mark.parametrize("arm", ["clip", "borrow"])
+@pytest.mark.parametrize("explicit_slots", [False, True])
 def test_runner_budget_uses_declared_mass_and_optional_hail(
-        plot_mod, tmp_path, monkeypatch, scheme, arm):
+        plot_mod, tmp_path, monkeypatch, scheme, arm, explicit_slots):
     """The instrument counts water and frozen energy, not P3 passengers."""
     runner = tmp_path / "runner.py"
     runner.write_text('''
 import jax.numpy as jnp
-from legoesm.atmosphere.dynamics.les.spectral_les_moist import conserving_positive
+from legoesm.atmosphere.dynamics.les.spectral_les_moist import conserving_positive as repair
 from legoesm.atmosphere.physics.microphysics.config import (
     MicrophysicsConfig, SeifertBehengConfig, condensate_mass_slots)
 from legoesm.core.tracers import option_tracer_slots
+
+def conserving_positive(*args, **kwargs):
+    expected = condensate_mass_slots(SCHEME) if EXPLICIT_SLOTS else None
+    assert kwargs["mass_slots"] == expected
+    return repair(*args, **kwargs)
 
 def main():
     cfg = MicrophysicsConfig(scheme=SCHEME, seifert_beheng=
@@ -116,9 +122,10 @@ def main():
         tr = tr.at[..., options["q_h"]].set(-3e-6)
     conserving_positive(tr, jnp.ones(6), 40.0,
                         theta=jnp.full(tr.shape[:-1], 290.0), exner=jnp.ones(6),
-                        microphysics_config=cfg, mass_slots=condensate_mass_slots(SCHEME))
+                        microphysics_config=cfg,
+                        mass_slots=condensate_mass_slots(SCHEME) if EXPLICIT_SLOTS else None)
     return 0
-'''.replace("SCHEME", repr(scheme)))
+'''.replace("SCHEME", repr(scheme)).replace("EXPLICIT_SLOTS", repr(explicit_slots)))
     monkeypatch.setitem(plot_mod._RUNNERS, "bomex", runner)
     r = plot_mod.run_arm("bomex", arm, [])
     assert r.shape == (1, 9)

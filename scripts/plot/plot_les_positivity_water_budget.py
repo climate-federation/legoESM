@@ -56,10 +56,11 @@ def run_arm(case, arm, argv, inject_negative=0.0):
             tracers = tracers.at[0, 0, 0, 0].set(-inject_negative)
             tracers = tracers.at[0, 0, :, 1].set(-inject_negative)
         theta_before = theta
-        if mass_slots is None and microphysics_config is not None:
-            mass_slots = condensate_mass_slots(microphysics_config.scheme)
-        water_slots = (list(range(n_water)) if mass_slots is None else
-                       [k for k in (0,) + tuple(mass_slots) if k < n_water])
+        diagnostic_slots = mass_slots
+        if diagnostic_slots is None and microphysics_config is not None:
+            diagnostic_slots = condensate_mass_slots(microphysics_config.scheme)
+        water_slots = (list(range(n_water)) if diagnostic_slots is None else
+                       [k for k in (0,) + tuple(diagnostic_slots) if k < n_water])
         options = {} if microphysics_config is None else option_tracer_slots(microphysics_config)
         if "q_h" in options:
             water_slots.append(options["q_h"])
