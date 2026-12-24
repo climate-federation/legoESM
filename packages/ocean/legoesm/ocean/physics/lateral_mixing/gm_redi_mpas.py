@@ -53,7 +53,7 @@ from legoesm.ocean.physics.lateral_mixing._gm_redi_common import (
     validate_treguier_cfg,
     vertical_flux_divergence,
 )
-from legoesm.ocean.vertical import compute_ocean_jacobian
+from legoesm.ocean.vertical import compute_layer_thickness, compute_ocean_jacobian
 
 if TYPE_CHECKING:
     from legoesm.grids.voronoi import VoronoiMesh
@@ -90,7 +90,7 @@ __physics_contract__ = {
     "idealized_test": (
         "tests/ocean/unit/test_gm_redi_mpas.py — the centred MPAS tendency "
         "matches the lat-lon C-grid path on an equivalent slope and conserves "
-        "cell-area-integrated T, S; the triads path raises NotImplementedError."
+        "cell-volume-integrated T, S; the triads path raises NotImplementedError."
     ),
 }
 
@@ -372,6 +372,8 @@ def gm_redi_tracer_tendency_centered_mpas(
     mesh: "VoronoiMesh",
     kappa_GM,
     kappa_Redi: float,
+    *,
+    layer_thickness: jnp.ndarray,
 ) -> jnp.ndarray:
     """Centred GM+Redi tracer tendency on Voronoi (Phase 2).
 
@@ -388,15 +390,16 @@ def gm_redi_tracer_tendency_centered_mpas(
         F_n[edge, k_int] = κ_R · ∂_n q + (κ_R − κ_GM) · S_n · ∂_z q
         F_n[edge, k_full] = ½ · (F_n[..., k_int-1] + F_n[..., k_int])
                             (zero pad at surface/bottom)
-        F_n[edge, *]      *= edge_mask
-        dq_h               = divergence_cell_3d(F_n, mesh)
+        dq_h               = divergence_cell_3d(h_edge * F_n, mesh) / h
+                             (zero flux unless both cells are wet)
 
     Vertical (cell-centred via Perot reconstruction):
         (S · ∇q)_c[k_int]  = Perot Σ over cell edges of (S_n · ∂_n q)
         (|S|²)_c[k_int]    = Perot Σ over cell edges of (S_n²)
         F_z[c, k_int]      = (κ_R + κ_GM) · (S · ∇q)_c
                              + κ_R · |S|²_c · ∂_z q[c]
-        dq_vert            = vertical_flux_divergence(F_z, dz_actual)
+        dq_vert            = vertical_flux_divergence(F_z, h)
+                             (zero flux unless both cells are wet)
 
     Parameters
     ----------
@@ -414,12 +417,17 @@ def gm_redi_tracer_tendency_centered_mpas(
         edges for the horizontal flux and used directly at cell centres
         for the vertical flux.
     kappa_Redi : float
+    layer_thickness : (nCells, nlev)
+        Live tracer-storage thickness, positive in wet cells.
 
     Returns
     -------
     tendency : (nCells, nlev)
     """
-    dz_actual = z_coord.dz_ref * jacobian[:, jnp.newaxis]    # (nCells, nlev)
+    wet = jnp.broadcast_to(mask[:, None] > 0, q.shape)
+    if hasattr(z_coord, "is_active"):
+        wet = wet & z_coord.is_active
+    h_safe = jnp.where(wet, layer_thickness, 1.0)
     dz_half = z_coord.dz_half_ref * jacobian[:, jnp.newaxis]  # (nCells, nlev-1)
 
     # --- Per-cell vs scalar kappa_GM ---
@@ -475,28 +483,16 @@ def gm_redi_tracer_tendency_centered_mpas(
         + jnp.concatenate([F_n_half, z_pad], axis=-1)
     )                                                          # (nEdges, nlev)
 
-    # Per-level edge mask on partial-cell coordinates: zero F_n at
-    # levels below the shallower neighbor's seafloor.  Without this,
-    # the divergence at deep cells' deep levels would include spurious
-    # flux from the (sub-seafloor, T_fill) side of the step edge.
-    if hasattr(z_coord, 'bottom_level'):
-        from legoesm.ocean.dynamics.mpas_partial_cell_helpers import (
-            compute_max_level_edge_bot,
-        )
-        bot_e = compute_max_level_edge_bot(z_coord.bottom_level, mesh)
-        nlev_loc = F_n_full.shape[1]
-        k_idx = jnp.arange(nlev_loc, dtype=bot_e.dtype)
-        edge_mask_3d = (
-            (k_idx[None, :] <= bot_e[:, None]).astype(F_n_full.dtype)
-            * edge_mask[:, None]
-        )
-        F_n_full = F_n_full * edge_mask_3d
-    else:
-        # Land-boundary flux is zero.
-        F_n_full = F_n_full * edge_mask[:, None]
-
-    # Horizontal flux divergence: standard TRiSK divergence_cell.
-    dq_h = divergence_cell_3d(F_n_full, mesh)                  # (nCells, nlev)
+    # Integrate across each open face once. TRiSK applies edge width and
+    # opposite signs for the two cells, then divides by cell area.
+    c1, c2 = mesh.cellsOnEdge
+    has_neighbors = (c1 >= 0) & (c2 >= 0)
+    edge_open = wet[c1] & wet[c2] & (has_neighbors & (edge_mask != 0))[:, None]
+    h1 = jnp.where(edge_open, layer_thickness[c1], 0.0)
+    h2 = jnp.where(edge_open, layer_thickness[c2], 0.0)
+    h_edge = 2.0 * h1 * h2 / jnp.where(edge_open, h1 + h2, 1.0)
+    transport_n = jnp.where(edge_open, h_edge * F_n_full * edge_mask[:, None], 0.0)
+    dq_h = divergence_cell_3d(transport_n, mesh) / h_safe
 
     # ------------------------------------------------------------------
     # Vertical flux at cell-centred interfaces (Perot reconstruction)
@@ -525,31 +521,11 @@ def gm_redi_tracer_tendency_centered_mpas(
         + kappa_Redi * S_sq_cell * dq_dz_cell
     )                                                          # (nCells, nlev-1)
 
-    # No-flux SEAFLOOR boundary on partial-cell coordinates (z positive up).
-    # F_z lives at the nlev-1 interior interfaces; interface j is the
-    # interface between cells j and j+1.  Zero F_z on any interface whose
-    # LOWER cell is below the seafloor (inactive) BEFORE it enters the
-    # vertical divergence: interface j is active iff BOTH adjacent cells are
-    # wet (mirrors the horizontal ``edge_mask_3d`` seafloor cut above and the
-    # lat-lon centered path's zero-flux seafloor BC).  Without this, the
-    # seafloor interface F_z[:, bottom_level] — reconstructed via Perot from
-    # the sub-seafloor (filled) side of a step edge and from the S²·∂_z q
-    # term — carries a spurious diapycnal flux into the DEEPEST ACTIVE cell
-    # (k = bottom_level).  The caller's final-tendency active mask never
-    # removes it because that cell IS active, so it must be cut here.
-    if hasattr(z_coord, "is_active"):
-        _active = z_coord.is_active                            # (nCells, nlev) bool
-        interface_active = (
-            _active[:, :-1] & _active[:, 1:]
-        ).astype(F_z.dtype)                                    # (nCells, nlev-1)
-        F_z = F_z * interface_active
-
-    dq_vert = vertical_flux_divergence(F_z, dz_actual)         # (nCells, nlev)
-
-    # ------------------------------------------------------------------
-    # Total, masked
-    # ------------------------------------------------------------------
-    return (dq_h + dq_vert) * mask[:, None]
+    # Close the seafloor interface before differencing. Dry rows use the
+    # dummy divisor above, so every wet row can use its exact thickness.
+    F_z = jnp.where(wet[:, :-1] & wet[:, 1:], F_z, 0.0)
+    dq_vert = vertical_flux_divergence(F_z, h_safe, eps=0.0)
+    return dq_h + dq_vert
 
 
 def gm_redi_tracer_tendency_triads_mpas(
@@ -623,6 +599,7 @@ def gm_redi_tracer_tendency_mpas(
     z_coord: "OceanZStarCoordinate",
     cfg: "GMRediConfig",
     *,
+    min_water_column_m: float,
     eos: str = "wright",
     eos_linear=None,
     mask: jnp.ndarray | None = None,
@@ -654,6 +631,8 @@ def gm_redi_tracer_tendency_mpas(
     mask : (nCells,) — ocean mask (default all ocean).
     edge_mask : (nEdges,) — face mask, default = mask[c1] · mask[c2].
     f_coriolis : (nCells,) — default 2·Ω·sin(latCell).
+    min_water_column_m : float
+        Water-column floor used by the caller's tracer storage.
 
     Returns
     -------
@@ -850,27 +829,17 @@ def gm_redi_tracer_tendency_mpas(
 
     scheme = getattr(cfg, "slope_scheme", "centered")
     if scheme == "centered":
-        # Pass the sub-seafloor-filled T/S to the tendency function so
-        # the tracer gradients across step edges use sensible values on
-        # the inactive side.  The active_3d mask zeros the tendency at
-        # sub-seafloor levels before returning.
+        h = compute_layer_thickness(
+            eta, H_bathy, z_coord, min_water_column_m=min_water_column_m,
+        )
         dT_dt = gm_redi_tracer_tendency_centered_mpas(
             T_fill, S_n, mask, edge_mask, z_coord, jacobian, mesh,
-            kappa_GM, cfg.kappa_Redi,
+            kappa_GM, cfg.kappa_Redi, layer_thickness=h,
         )
         dS_dt = gm_redi_tracer_tendency_centered_mpas(
             S_fill, S_n, mask, edge_mask, z_coord, jacobian, mesh,
-            kappa_GM, cfg.kappa_Redi,
+            kappa_GM, cfg.kappa_Redi, layer_thickness=h,
         )
-        # Per-level active mask: zero the tendency at inactive (sub-
-        # seafloor) levels on partial-cell coords.  Without this, GM/
-        # Redi imprints O(K_redi * gradient / dz) tendencies on cells
-        # below the seafloor where there is no real water — the same
-        # bug class that crashed KPP before the 2026-05-10 fixes.
-        if hasattr(z_coord, 'is_active'):
-            _active = z_coord.is_active.astype(dT_dt.dtype)
-            dT_dt = dT_dt * _active
-            dS_dt = dS_dt * _active
     elif scheme == "triads":
         raise NotImplementedError(
             "GM/Redi triad scheme is not yet implemented on MPAS. "

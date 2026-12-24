@@ -6,6 +6,7 @@ water vapour on the lat-lon finite-volume grid — in contrast to the
 uniform-300 K rest state, which gives ~6x too much.
 """
 
+import logging
 import tempfile
 
 import jax
@@ -340,6 +341,25 @@ class TestDriverStandardIC:
         umax = float(jnp.max(jnp.abs(drv.state.u.data)))
         assert 10.0 < umax < 60.0, f"standard-IC jet {umax:.1f} m/s not wired"
 
+    @pytest.mark.parametrize("ic, warns", [("default", True),
+                                           ("standard", False)])
+    def test_default_ic_placeholder_is_announced_2853(self, caplog, ic, warns):
+        """#2853: the isothermal T_init rest start is announced, not silent.
+        Warn-only: the state is still the isothermal seed (no behaviour
+        change)."""
+        with caplog.at_level(logging.WARNING, logger="legoesm.driver"):
+            drv = self._build(ic)
+        msgs = [r.getMessage() for r in caplog.records
+                if r.levelno >= logging.WARNING]
+        hit = [m for m in msgs if m.startswith("ic='default':")]
+        assert len(hit) == int(warns), msgs
+        if warns:
+            assert f"isothermal at {drv.config.T_init} K" in hit[0]
+            # the message is true: every level above the perturbed lowest
+            # one is exactly T_init (state unchanged by the warning)
+            T = drv.state.T.data[..., :-1]
+            assert float(jnp.max(jnp.abs(T - drv.config.T_init))) == 0.0
+
 
 
 
@@ -451,12 +471,35 @@ class TestDriverStandardICMPAS:
         assert 5.0 < float(jnp.mean(cwv)) < 40.0
         assert float(jnp.max(jnp.abs(drv.state.u.data))) == 0.0
 
-    def test_refused_over_topography(self, drv):
+    def test_reduces_the_flat_seed_over_topography(self, drv):
+        from legoesm.atmosphere.standard_atmosphere import (
+            StandardAtmosphereConfig, standard_atmosphere_temperature)
         flat = drv.state
-        drv.state = flat._replace(
-            phis=flat.phis.replace(data=jnp.ones_like(flat.phis.data)))
+        p_seed = np.asarray(flat.p_s.data)
+        assert np.all(p_seed == p_seed[0])          # the MPAS seed is flat
+        z = 1500.0 * (1.0 + np.sin(np.asarray(drv.grid.latCell)))   # 0..3000 m: above the L8 cutoff
+        phis = constants.g * z
+        drv.state = flat._replace(phis=flat.phis.replace(data=jnp.asarray(phis)))
         try:
-            with pytest.raises(NotImplementedError, match="flat topography"):
-                drv._apply_standard_atmosphere_ic()
+            drv._apply_standard_atmosphere_ic()
+            T_sfc = np.asarray(standard_atmosphere_temperature(
+                jnp.asarray(drv.grid.latCell), jnp.ones((1,)),
+                StandardAtmosphereConfig(T_sfc_equator_K=drv.config.T_init)))[..., 0]
+            np.testing.assert_allclose(
+                np.asarray(drv.state.p_s.data),
+                p_seed * np.exp(-phis / (constants.R_d * T_sfc)), rtol=1e-12)
         finally:
             drv.state = flat
+
+    @pytest.mark.parametrize("coord_name", ["hybrid", "cam_l32"])
+    def test_refuses_a_reduced_p_s_the_hybrid_coordinate_cannot_hold(self, drv, coord_name):
+        # the check keys on the coordinate's A/B, not on its config name
+        flat, cfg = drv.state, drv.config
+        phis = jnp.full_like(flat.phis.data, constants.g * 9000.0)
+        drv.state = flat._replace(phis=flat.phis.replace(data=phis))
+        drv.config = cfg._replace(grid=cfg.grid._replace(vertical_coord=coord_name))
+        try:
+            with pytest.raises(ValueError, match="reduced p_s"):
+                drv._apply_standard_atmosphere_ic()
+        finally:
+            drv.state, drv.config = flat, cfg

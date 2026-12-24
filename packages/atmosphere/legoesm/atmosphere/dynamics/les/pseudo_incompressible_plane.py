@@ -30,8 +30,11 @@ Hydrostatic base state ``(θ0, π0, ρ0)`` per LEX (``dπ0/dz=−g/(Cp θ0)``,
 
 Moisture / lego
 ---------------
-``cfg.moist`` switches the buoyancy to the density potential temperature
-``θ_ρ=θ·(1+reps·q_v)/(1+q_v)`` using tracer slot 0 (``q_v``). Water tracers (standard
+Moisture enters the buoyancy and the Poisson weighting through the density
+potential temperature ``θ_ρ=θ·(1+(R_v/R_d)·q_v)/(1+q_t)`` (``q_v`` slot 0, ``q_t`` = vapour +
+the condensate slots 1-5 carried; LEX's vapour-only form when no condensate is
+carried).  ``cfg.moist=None`` (default, user rule "moisture always enters buoyancy")
+is moist whenever ``n_tracers >= 1``; an explicit ``False`` declares the tracers passive. Water tracers (standard
 microphysics slot layout ``[0]=q_v,[1]=q_c,…``) are transported by the same shared scalar
 operator, so any microphysics scheme swaps in unchanged via the existing factory (latent
 heating enters ``θ`` through the physics hook — wired with the moist cases). Dry runs
@@ -50,15 +53,18 @@ import jax.numpy as jnp
 
 from legoesm import constants
 from legoesm.atmosphere.dynamics.les import plane_fd_advection as _adv
+from legoesm.atmosphere.dynamics.les.plane_operators import horizontal_laplacian
 from legoesm.atmosphere.dynamics.les import pseudo_incompressible_poisson as _poisson
 from legoesm.atmosphere.dynamics.les.spectral_les_plane import most_surface_flux
 from legoesm.core.bulk_flux import MOST_ZETA_CAP_WIDTH
+from legoesm.core.conservation import apply_packed_option_positivity
+from legoesm.core.tracers import option_tracer_slots
+from legoesm.atmosphere.dynamics.gcm.compressible_euler import moist_theta_factors
 from legoesm.atmosphere.physics.turbulence.vreman import (
     VREMAN_BBETA_GUARD_WIDTH, vreman_nu_t)
 from legoesm.atmosphere.physics.turbulence.lasd_core import lasd_cs2
 
 _AY, _AX, _AZ = 0, 1, 2
-_REPS = constants.R_v / constants.R_d            # 1/epsilon ≈ 1.608
 _SGS = ("none", "smagorinsky", "vreman", "lasd")
 _SURFACE = ("free", "flux", "most_cooling")
 
@@ -79,7 +85,8 @@ class PseudoIncompressibleConfig(NamedTuple):
     #                                  spectral core; "central" needs a 2Δ de-noiser, see
     #                                  momentum_shapiro_coeff). None ⇒ FOLLOW `scheme`
     #                                  (bit-identical to before this field existed).
-    moist: bool = False              # θ_ρ buoyancy from tracer slot 0 (q_v)
+    moist: bool | None = None        # θ_ρ buoyancy from the water slots; None ⇒ moist
+    #                                  iff n_tracers>=1 (user rule); False ⇒ tracers passive
     n_tracers: int = 0               # water-tracer slots (0 ⇒ dry)
     poisson_tol: float = 1e-6
     poisson_atol: float = 1e-10
@@ -169,6 +176,13 @@ class PseudoIncompressibleGrid(NamedTuple):
     z_f: jax.Array                   # (nz+1,)
     theta0: jax.Array                # (nz,) base-state θ
     rho0_theta0: jax.Array           # (nz,) base-state ρ0·θ0 (anelastic mass weight)
+    icon_2mom_lwf_bound_width_rel: float | None
+    option_slots: tuple[tuple[str, int], ...] | None = None
+
+    @property
+    def rho0(self):
+        """Base-state density [kg/m³] from the anelastic mass weight."""
+        return self.rho0_theta0 / self.theta0
 
 
 class PseudoIncompressibleState(NamedTuple):
@@ -180,8 +194,11 @@ class PseudoIncompressibleState(NamedTuple):
     tracers: jax.Array | None = None  # (ny, nx, nz, n_tracers)
 
 
-def make_grid(cfg: PseudoIncompressibleConfig, dtype=jnp.float64
+def make_grid(cfg: PseudoIncompressibleConfig, dtype=jnp.float64, *, microphysics_config=None
               ) -> PseudoIncompressibleGrid:
+    options = {} if microphysics_config is None else option_tracer_slots(microphysics_config)
+    if options:
+        cfg = cfg._replace(n_tracers=max(options.values()) + 1)
     if cfg.scheme not in _adv._SCHEMES:
         raise ValueError(f"scheme must be one of {_adv._SCHEMES}, got {cfg.scheme!r}.")
     if cfg.momentum_scheme is not None and cfg.momentum_scheme not in _adv._SCHEMES:
@@ -217,23 +234,51 @@ def make_grid(cfg: PseudoIncompressibleConfig, dtype=jnp.float64
     pi0 = 1.0 - (g / (cp * cfg.theta_ref0)) * z_c
     rho0_theta0 = pi0 ** (cv / rd) * p00 / rd
     return PseudoIncompressibleGrid(cfg=cfg, dx=dx, dy=dy, dz=dz, z_c=z_c, z_f=z_f,
-                                    theta0=theta0, rho0_theta0=rho0_theta0)
+                                    theta0=theta0, rho0_theta0=rho0_theta0,
+                                    icon_2mom_lwf_bound_width_rel=(
+                                        microphysics_config.seifert_beheng.icon_2mom_lwf_bound_width_rel
+                                        if microphysics_config is not None else None),
+                                    option_slots=tuple(options.items()) if options else None)
 
 
 # --------------------------------------------------------------------------- #
 # Buoyancy + variable Poisson coefficient                                     #
 # --------------------------------------------------------------------------- #
-def _theta_rho(theta, tracers, cfg):
-    """Density potential temperature θ_ρ = θ·(1+reps·q_v)/(1+q_v) (θ when dry)."""
-    if cfg.moist and tracers is not None:
-        qv = tracers[..., 0]
-        return theta * (1.0 + _REPS * qv) / (1.0 + qv)
+def is_moist(cfg) -> bool:
+    """Whether the run's water enters the dynamics: ``cfg.moist`` when set,
+    else (None, the default) whenever it carries water tracers."""
+    return bool(cfg.moist) if cfg.moist is not None else cfg.n_tracers >= 1
+
+
+def _theta_rho(theta, tracers, cfg, option_slots=None):
+    """Density potential temperature ``θ_ρ = θ·(1+(R_v/R_d)·q_v)/(1+q_t)`` (θ when
+    dry); ``q_t = q_v`` + the condensate slots 1-5 the state carries (slots
+    >= 6 are numbers).  Vapour-only (no condensate slot) is LEX's form."""
+    n_state = 0 if tracers is None else tracers.shape[-1]
+    if n_state != cfg.n_tracers:
+        raise ValueError(f"state carries {n_state} tracer slots, config "
+                         f"n_tracers={cfg.n_tracers}")
+    if is_moist(cfg):
+        if n_state < 1:
+            raise ValueError("moist=True needs the vapour tracer slot 0")
+        if tracers.ndim < 3:
+            raise ValueError(f"moist _theta_rho needs (..., nz, n_tracers) tracers with "
+                             f">= 3 dims (the shared moist_theta_factors contract), got "
+                             f"shape {tracers.shape}")
+        # the shared MPAS dry-density form theta_m / (1 + q_t) (slot 0 vapour,
+        # 1-5 condensate), bit for bit the former inline copy
+        condensate = (1, 2, 3, 4, 5)
+        if option_slots is not None:
+            hail_slot = dict(option_slots).get("q_h")
+            if hail_slot is not None:
+                condensate += (hail_slot,)
+        return moist_theta_factors(theta, tracers, 0, condensate, density="dry")[1]
     return theta
 
 
 def buoyancy_faces(theta, tracers, g: PseudoIncompressibleGrid):
     """Buoyancy ``b=g·(θ_ρ−θ_ρ0)/θ_ρ0`` interpolated to w-faces (walls 0)."""
-    th_rho = _theta_rho(theta, tracers, g.cfg)
+    th_rho = _theta_rho(theta, tracers, g.cfg, g.option_slots)
     th_rho0 = g.theta0[None, None, :]                 # dry base θ_ρ0 = θ0
     b_c = constants.g * (th_rho - th_rho0) / th_rho0   # centres (ny,nx,nz)
     b_f = _adv._centre_to_face_z(b_c)                  # (ny,nx,nz+1)
@@ -242,7 +287,7 @@ def buoyancy_faces(theta, tracers, g: PseudoIncompressibleGrid):
 
 def _rtt(theta, tracers, g: PseudoIncompressibleGrid):
     """Variable Poisson coefficient C = ρ0θ0·θ_ρ (the moist density weighting)."""
-    return g.rho0_theta0[None, None, :] * _theta_rho(theta, tracers, g.cfg)
+    return g.rho0_theta0[None, None, :] * _theta_rho(theta, tracers, g.cfg, g.option_slots)
 
 
 # --------------------------------------------------------------------------- #
@@ -298,7 +343,7 @@ def project(u, v, w, theta, tracers, pi_prev, dt, g: PseudoIncompressibleGrid):
     pi, _info = _poisson.solve_pressure(
         rhs, c, g.dx, g.dy, g.dz, x0=pi_prev,
         tol=tol, atol=atol, maxiter=cfg.poisson_maxiter)
-    th_rho = _theta_rho(theta, tracers, cfg)
+    th_rho = _theta_rho(theta, tracers, cfg, g.option_slots)
     # horizontal: gradient + θ_ρ both at the i+½ / j+½ faces (C-grid).
     thr_xf = 0.5 * (th_rho + jnp.roll(th_rho, -1, axis=_AX))
     thr_yf = 0.5 * (th_rho + jnp.roll(th_rho, -1, axis=_AY))
@@ -340,9 +385,7 @@ def _ddy_c(f, dy):
 def _hlap(f, g: PseudoIncompressibleGrid):
     """Horizontal 5-point Laplacian ∇²_h f on periodic x,y (roll). Vertical untouched,
     so it applies unchanged to centre fields (…,nz) and z-face w (…,nz+1)."""
-    d2x = (jnp.roll(f, -1, axis=_AX) - 2.0 * f + jnp.roll(f, 1, axis=_AX)) / g.dx ** 2
-    d2y = (jnp.roll(f, -1, axis=_AY) - 2.0 * f + jnp.roll(f, 1, axis=_AY)) / g.dy ** 2
-    return d2x + d2y
+    return horizontal_laplacian(f, g.dx, g.dy, x_axis=_AX, y_axis=_AY)
 
 
 def _hyperdiff(f, g: PseudoIncompressibleGrid):
@@ -615,7 +658,7 @@ def _euler_then_project(s_u, s_v, s_w, s_th, s_tr, theta_for_p, tr_for_p,
 
 
 def make_microphysics(g: PseudoIncompressibleGrid, micro_config, dt,
-                      p_sfc=constants.p_ref, qv_prof=None):
+                      p_sfc=constants.p_ref, qv_prof=None, *, latitude_deg=None):
     """Composable microphysics adapter (OPERATOR-SPLIT) — reuses the shared LES adapter
     ``spectral_les_moist.make_les_microphysics_fn`` so ANY scheme (kessler/morrison/
     thompson/…) swaps in via ``MicrophysicsConfig`` (dispatch raises on unknown). Returns
@@ -628,17 +671,23 @@ def make_microphysics(g: PseudoIncompressibleGrid, micro_config, dt,
         dth, dtr, _ = micro(s.theta, s.tracers)
         s = s._replace(theta=s.theta + dt*dth, tracers=s.tracers + dt*dtr)
 
+    For option tracers, build the grid with the same microphysics config and pass
+    the state velocity as ``micro(s.theta, s.tracers, w_half=s.w)``. It is positive
+    up and bottom first, like the grid heights. Cloudice2mom requires the
+    caller's ``latitude_deg``.
+
     The latent heating enters θ through the reference Exner; total water is conserved by
     the scheme. Requires ``cfg.moist`` + enough ``n_tracers`` for the chosen scheme."""
-    if not g.cfg.moist or g.cfg.n_tracers < 1:
+    if not is_moist(g.cfg) or g.cfg.n_tracers < 1:
         raise ValueError(
-            "make_microphysics requires cfg.moist=True and n_tracers>=1 (the standard "
+            "make_microphysics requires a moist run (cfg.moist None/True) and n_tracers>=1 (the standard "
             f"q_v,... slot layout); got moist={g.cfg.moist}, n_tracers={g.cfg.n_tracers}.")
     from legoesm.atmosphere.dynamics.les.spectral_les_moist import (
         make_anelastic_reference, make_les_microphysics_fn)
     ref = make_anelastic_reference(g.z_c, g.z_f, p_sfc, g.theta0, qv_prof,
                                    dtype=g.z_c.dtype)
-    return make_les_microphysics_fn(micro_config, ref, g.dz, dt)
+    return make_les_microphysics_fn(micro_config, ref, g.dz, dt,
+                                    z_f=g.z_f, latitude_deg=latitude_deg)
 
 
 def step(state: PseudoIncompressibleState, g: PseudoIncompressibleGrid, dt,
@@ -694,5 +743,9 @@ def step(state: PseudoIncompressibleState, g: PseudoIncompressibleGrid, dt,
         th3 = th3 + s * (_shapiro_h(th3, so) - th3)
         if tr3 is not None:
             tr3 = tr3 + s * (_shapiro_h(tr3, so) - tr3)
+    if g.option_slots is not None:
+        mass = g.rho0 * g.dz
+        tr3 = apply_packed_option_positivity(tr3, dict(g.option_slots), mass,
+                                             width_rel=g.icon_2mom_lwf_bound_width_rel)
     return PseudoIncompressibleState(u=u3, v=v3, w=w3, theta=th3, pi_prev=pi3,
                                      tracers=tr3)

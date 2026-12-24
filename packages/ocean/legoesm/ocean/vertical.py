@@ -23,6 +23,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from legoesm.core.precision import get_policy
+from legoesm.core.smooth import smoothstep_cubic
 from legoesm.core.source_rounding import nemo_source_round
 from legoesm.timestepping.tridiagonal import thomas_solve
 from legoesm.grids.halo_latlon import lat_faces_from_north, lat_north
@@ -39,6 +40,12 @@ _AIMP_CU_MAX = 0.30
 # Layer-thickness floor [m] for advective-tendency / Courant denominators
 # (matches ``flux_form_vertical_momentum_advection``).
 _H_FLOOR = 1.0e-10
+# Width [m/s] of the smooth upwind-side selection in vertical tracer advection
+# (#2994): across |w| < width/2 the face value blends the two neighbours with
+# a C1 smoothstep instead of jumping, so the flux is differentiable in w at
+# w = 0. 0 recovers the hard upwind switch. Dimensional and ~2 orders below
+# any resolved ocean |w|; not a per-lane tuning knob.
+VERTICAL_UPWIND_WIDTH_M_S = 1.0e-8
 
 
 def nemo_qco_live_t_thickness(
@@ -2821,6 +2828,7 @@ def flux_form_vertical_tracer_advection(
     field: jnp.ndarray,
     w_half: jnp.ndarray,
     cell_active: jnp.ndarray | None = None,
+    upwind_width: float = VERTICAL_UPWIND_WIDTH_M_S,
 ) -> jnp.ndarray:
     """Flux-form vertical tracer advection with first-order upwind.
 
@@ -2841,6 +2849,20 @@ def flux_form_vertical_tracer_advection(
       - w[k] <= 0 (downward): fluid from level k-1 (above) → T_face = field[k-1]
 
     Surface and bottom fluxes are zero (w[0] = w[nlev] = 0 by construction).
+
+    Within ``|w| < upwind_width/2`` the face value is a C1 smoothstep blend
+    of the two neighbours (one flux per interface, so tracer is still
+    conserved exactly). KNOWN DIFFERENCE from the hard upwind reference: the
+    flux there differs by at most ``|w| * |T_below - T_above|``; on the
+    lat-lon test cases the 20-day temperature differs by at most 6.5e-8 K
+    at the 1e-8 m/s default (#2994). The blend is NOT bounded: inside the
+    band the face partly takes the downstream cell, so one step can pass the
+    neighbours' min/max by about |w| dt / h times their difference (1.7e-8 K
+    for dt = 1200 s on the unit-test column; the hard switch gives 0). No new
+    global extremum appeared in 20 lat-lon days. A passive tracer near zero
+    can go negative by the same small amount; the TVD variant is monotone
+    only outside the band. ``upwind_width`` is in m/s: callers must pass
+    ``w_half`` in m/s. ``upwind_width=0`` gives the hard switch.
 
     Parameters
     ----------
@@ -2886,7 +2908,11 @@ def flux_form_vertical_tracer_advection(
     T_below = field[..., 1:]    # field[k]   for k=1..nlev-1 → (..., nlev-1)
     T_above = field[..., :-1]   # field[k-1] for k=1..nlev-1 → (..., nlev-1)
 
-    T_face_interior = jnp.where(w_interior > 0.0, T_below, T_above)
+    if upwind_width == 0:
+        T_face_interior = jnp.where(w_interior > 0.0, T_below, T_above)
+    else:
+        T_face_interior = T_above + smoothstep_cubic(
+            w_interior / upwind_width + 0.5) * (T_below - T_above)
     F_interior = w_interior * T_face_interior  # (..., nlev-1)
 
     # Mask the flux at interfaces that border any inactive cell.  An
@@ -3000,6 +3026,7 @@ def flux_form_vertical_tracer_advection_tvd(
     dt: float,
     cell_active: jnp.ndarray | None = None,
     limiter_fn=_van_leer_limiter_vert,
+    upwind_width: float = VERTICAL_UPWIND_WIDTH_M_S,
 ) -> jnp.ndarray:
     """Flux-form vertical tracer advection with TVD scheme.
 
@@ -3024,8 +3051,9 @@ def flux_form_vertical_tracer_advection_tvd(
         Positive = upward. Zero at surface and bottom.
     h_k : array, shape (..., nlev)
         Layer thickness [m] at full levels (z-star actual thickness).
-    dt : float
-        Time step [s], for CFL computation.
+    dt : float or array, shape (..., nlev)
+        Time step [s], for CFL computation.  An array gives each level its
+        own tracer step; the interface above level k uses level k's.
     cell_active : array, shape (..., nlev), optional
         Per-level active mask (1=ocean, 0=sub-seafloor).  When provided,
         sub-seafloor ghost values in the upwind-of-upwind stencil are
@@ -3075,8 +3103,13 @@ def flux_form_vertical_tracer_advection_tvd(
     h_above = h_k[..., :-1]           # h[k-1] for k=1..nlev-1
     h_donor = jnp.where(w_interior > 0.0, h_below, h_above)
     t_grad = _ratio_grad_floor(field.dtype)
+    # Per-level dt (depth-dependent tracer step): the interface above level k
+    # takes level k's dt, as MITgcm gad_advection passes deltaTLev(k) for the
+    # flux at the top face of level k.
+    dt_face = dt[..., 1:] if jnp.ndim(dt) else dt
     CFL = _grad_safe_ratio(
-        jnp.abs(w_interior) * dt, jnp.maximum(h_donor, eps), h_donor > t_grad)
+        jnp.abs(w_interior) * dt_face, jnp.maximum(h_donor, eps),
+        h_donor > t_grad)
     CFL = jnp.minimum(CFL, 1.0)
 
     # --- Smoothness ratio r ---
@@ -3110,6 +3143,19 @@ def flux_form_vertical_tracer_advection_tvd(
     # --- Flux limiter and TVD correction ---
     phi = limiter_fn(r)
     F_interior = F_upwind + 0.5 * jnp.abs(w_interior) * (1.0 - CFL) * phi * delta
+    if upwind_width != 0:
+        def _one_side(donor, h_don, d_up, sgn):
+            # signed, not |w|: equal where s_up selects this side alone, and
+            # no w*|w| kink in the second derivative at w = 0
+            cfl = jnp.minimum(_grad_safe_ratio(
+                sgn * w_interior * dt_face, jnp.maximum(h_don, eps), h_don > t_grad), 1.0)
+            r_ = _grad_safe_ratio(
+                d_up, jnp.where(jnp.abs(delta) > eps, delta, eps), jnp.abs(delta) > t_grad)
+            return w_interior * (donor + sgn * 0.5 * (1.0 - cfl) * limiter_fn(r_) * delta)
+        s_up = smoothstep_cubic(w_interior / upwind_width + 0.5)
+        F_down = _one_side(T_above, h_above, delta_upwind_down, -1.0)
+        F_interior = F_down + s_up * (
+            _one_side(T_below, h_below, delta_upwind_up, 1.0) - F_down)
 
     # Full flux array with zero boundaries — single Pad HLO op.
     pad_axes_t = ((0, 0),) * (F_interior.ndim - 1)

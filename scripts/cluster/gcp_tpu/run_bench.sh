@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
 # Run the cubed-sphere FV3 scaling benchmark ON a Cloud TPU VM.
 #
+# BROKEN since #2777: run_levante_gpu_scaling.py no longer offers
+# --grid cubed-sphere (the legacy cube core is retired), so the default GRID
+# fails at argument parsing.  Benchmark FV3 duo with
+# scripts/bench/bench_fv3_duo_spmd_scaling.py.
+#
 # Phase 3 of the TPU plan: real-hardware scaling on a single-host slice.
 #   - float32 only (TPUs have no efficient native float64; spectral excluded)
 #   - cubed-sphere face sharding on 6 of the 8 chips (8 does not divide the
@@ -32,9 +37,6 @@ cd "$REPO_ROOT"
 # shellcheck disable=SC1091
 source "$VENV_DIR/bin/activate"
 
-# The bench driver imports tests.test_cases.baroclinic_wave (the shared IC),
-# so the repo root must be importable.  Without this every run silently
-# reports "FAILED: No module named 'tests'".
 export PYTHONPATH="$REPO_ROOT${PYTHONPATH:+:$PYTHONPATH}"
 
 # Do NOT set JAX_PLATFORMS — let JAX pick the TPU backend.  Do NOT enable x64.

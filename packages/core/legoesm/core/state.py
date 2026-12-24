@@ -226,7 +226,49 @@ class HydrostaticTendencies(NamedTuple):
     # cache keeps them under a physics cadence.  ``make_physics(
     # momentum_rows=True)`` only; None = off.  Appended LAST.
     momentum_rows: Field | None = None
+    # Half-level SEDIMENTATION mass fluxes of the water species [kg/m^2/s,
+    # +downward], data (ncol, nlev+1, 6) in conservation.WATER_MASS_SPECIES
+    # order, step-mean; top 0, bottom = surface precipitation.  Published by
+    # microphysics that report it (Kessler, conserving form); read by the
+    # ICON-NH column lane to move momentum / enthalpy with falling water.
+    # None = not reported.  Appended LAST.
+    sed_flux_half: Field | None = None
+    # Prescribed land exchange, per unit LAND area, for external accounting.
+    shflx_land: Field | None = None
+    lhflx_land: Field | None = None
+    evap_land: Field | None = None
+    taux_land: Field | None = None
+    tauy_land: Field | None = None
 
+    # TOFD explicit solid-Earth sink and native energy-adjoint heat diagnostics.
+    tauu_tofd: Field | None = None
+    tauv_tofd: Field | None = None
+    tofd_ke_heat: Field | None = None
+    drag_tofd: Field | None = None
+    du_tofd: Field | None = None
+    dv_tofd: Field | None = None
+    dT_tofd: Field | None = None
+    tofd_energy_residual: Field | None = None
+    tofd_momentum_u_residual: Field | None = None
+    tofd_momentum_v_residual: Field | None = None
+    tauu_tofd_cam_old: Field | None = None
+    tauv_tofd_cam_old: Field | None = None
+    tauu_tofd_source: Field | None = None
+    tauv_tofd_source: Field | None = None
+    # ICON KOE sub-grid condensation heating [K/s], diagnostic only.
+    ttend_clcov: Field | None = None
+
+
+    # Instantaneous ICON convection-scheme output, never fed back to physics.
+    lpi: Field | None = None
+    mlpi: Field | None = None
+    koi: Field | None = None
+    lfd: Field | None = None
+    cape: Field | None = None
+
+
+# Pressure velocity [Pa/s, top first] supplied by the host to column physics.
+HOST_OMEGA_FORCING_KEY = "clubb_host_omega"
 
 # Slot contract of the MPAS lean-loop ``sfc_diag`` export tuple, shared by BOTH
 # producers — the serial ``MPASPrimitiveEquationModel._step_jit`` and the MPI
@@ -276,6 +318,13 @@ MPAS_SFC_DIAG_EXTRA_KEYS = (
     # slot 25: net radiation absorbed above the model top [W/m^2] (energy
     # budget sink).  Appended at the END, no index moves.
     "rad_absorbed_above_top",
+    # slots 26-31: applied solid-Earth sink: tauu/tauv [Pa], positive SURFACE gain (unlike
+    # taux_ow/tauy_ow atmospheric sign). Never reapplied as a boundary stress.
+    # CAM old-wind atmospheric-sign diagnostics are NOT exported in this tuple.
+    "tauu_tofd", "tauv_tofd", "tofd_ke_heat", "tofd_energy_residual",
+    "tofd_momentum_u_residual", "tofd_momentum_v_residual",
+    # slots 32-36: prescribed-land tile exchange, atmospheric sign
+    "shflx_land", "lhflx_land", "evap_land", "taux_land", "tauy_land",
 )
 
 # Extras the MPI producer deliberately leaves EMPTY (published as None at their
@@ -293,6 +342,17 @@ MPAS_SFC_DIAG_EXTRA_KEYS = (
 # here rather than being dropped from the tuple, because a SHORTER tuple is
 # what misindexes every slot after it.
 MPAS_SFC_DIAG_MPI_UNPUBLISHED: tuple[str, ...] = ()
+
+# Optional suffix of the surface diagnostic tuple. The legacy tuple keeps
+# its original length when neither lightning diagnostic is enabled.
+MPAS_SFC_DIAG_CONVECTIVE_KEYS = ("lpi", "mlpi", "koi", "lfd", "cape")
+
+
+def convective_sfc_diag_slots(tend) -> tuple:
+    """Append ICON's 2-D slots when either flag's diagnostics were exported."""
+    if getattr(tend, "lpi", None) is None and getattr(tend, "lfd", None) is None:
+        return ()
+    return tuple(getattr(tend, key) for key in MPAS_SFC_DIAG_CONVECTIVE_KEYS)
 
 
 class FV3HydrostaticState(NamedTuple):
@@ -747,6 +807,14 @@ class MPASOceanState(NamedTuple):
     # chain): zero behaviour change for every existing MPAS run/restart.
     # APPENDED LAST so positional/tuple consumers keep their field order.
     tke: Field | None = None
+    # Explicit sink/source of the depth-dependent tracer step
+    # (MPASOceanConfig.tracer_dt_level_ratio): per column, the cumulative
+    # content the acceleration itself added, sum_k h*dT [K m] and sum_k h*dS
+    # [psu m] (RULE 0 sink: area * (sum_k h*T - accel_heat) closes wherever
+    # the unaccelerated step conserves; see MPASOceanConfig).  Seeded to zero by MPASOceanModel.seed_accel_sink when the
+    # ratio is set; None otherwise (no change to any other run's carry).
+    accel_heat: Field | None = None
+    accel_salt: Field | None = None
 
 
 class MPASOceanTendencies(NamedTuple):

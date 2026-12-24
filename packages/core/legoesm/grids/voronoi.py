@@ -116,6 +116,7 @@ class VoronoiMesh(NamedTuple):
     # filtered subgrid-orography std (IFS sigflt, ERA5 SSO_STDH_FILT) for the
     # IFS VDF turbulent orographic form drag; loaded only for turbulence=ifs_vdf
     subgrid_topo_filt_stddev: jnp.ndarray | None = None   # (nCells,) [m]
+    tofd_sgh30: jnp.ndarray | None = None  # separate checksummed CAM asset [m]
     # Lott-Miller SSO inputs (topography.SSOFields: std [m], gamma, theta
     # [rad], sigma; each (nCells,)) for the IFS SSO drag; turbulence=ifs_vdf only
     sso: tuple | None = None   # padded cells: SSO_PAD_FILL (std 0 = drag off)

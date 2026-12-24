@@ -6,6 +6,7 @@ across the six coupled ESM presets.
 
 import tempfile
 import unittest
+import pytest
 import sys
 from pathlib import Path
 
@@ -751,3 +752,67 @@ class TestLandModeDispatch(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def _tiny_mpas_cfg(n_steps, ckpt_steps):
+    from legoesm.driver.config import (
+        ExperimentConfig, GridConfig, DycoreConfig, OutputConfig,
+    )
+    return ExperimentConfig(
+        grid=GridConfig(grid_type="mpas", resolution=3, nlev=5),
+        dycore=DycoreConfig(dt=1.0, discretization="mpas"),
+        output=OutputConfig(diag_days=1, checkpoint_days=ckpt_steps / 86400.0),
+        days=n_steps / 86400.0, dataset="analytical", radiation="none")
+
+
+def test_mpas_wallclock_exit_skips_the_final_step(tmp_path):
+    """An exhausted wallclock budget exits at a mid-run checkpoint, but not
+    on the last step: there the run completes and finalizes (a resume AT the
+    target runs nothing, so a final-step exit would never finalize)."""
+    import unittest.mock as mock
+    from legoesm.driver.model_driver import ModelDriver
+
+    with mock.patch("legoesm.driver.model_driver._wallclock_exhausted",
+                    return_value=True):
+        last = ModelDriver(_tiny_mpas_cfg(3, 3), output_dir=tmp_path / "last")
+        last.setup()
+        assert last.run() == "COMPLETED"
+
+        mid = ModelDriver(_tiny_mpas_cfg(4, 3), output_dir=tmp_path / "mid")
+        mid.setup()
+        with pytest.raises(SystemExit):
+            mid.run()
+
+
+@pytest.mark.usefixtures("allow_version_drift")
+def test_mpas_resume_at_target_runs_zero_steps_to_completion(tmp_path):
+    """run_coupled hands the MPAS loop zero days when a checkpoint sits at the
+    target; the loop must complete (and finalize) without stepping, and keep
+    the finished run's time series in the same directory."""
+    from legoesm.driver.model_driver import ModelDriver
+
+    a = ModelDriver(_tiny_mpas_cfg(3, 3), output_dir=tmp_path)
+    a.setup()
+    assert a.run() == "COMPLETED"
+    ts = tmp_path / "timeseries.npz"
+    before = ts.read_bytes()
+    ckpt = sorted(tmp_path.glob("checkpoint_day_*.npz"))[-1]
+    b = ModelDriver(_tiny_mpas_cfg(3, 3), output_dir=tmp_path)
+    b.setup()
+    step, day = b.load_checkpoint(ckpt)
+    assert step == 3
+    b.config = b.config._replace(days=0.0)
+    assert b.run(start_step=step, start_day=day) == "COMPLETED"
+    assert ts.read_bytes() == before
+    # a finished run killed before writing its series gets one on the retry
+    ts.unlink()
+    c = ModelDriver(_tiny_mpas_cfg(3, 3), output_dir=tmp_path)
+    c.setup()
+    step, day = c.load_checkpoint(ckpt)
+    c.config = c.config._replace(days=0.0)
+    assert c.run(start_step=step, start_day=day) == "COMPLETED"
+    assert ts.is_file()
+    # the recovered row is the checkpoint state: stamped with its day (#2900)
+    import numpy as np
+    with np.load(ts) as z:
+        assert day > 0.0 and np.asarray(z["days"]).tolist() == [day]

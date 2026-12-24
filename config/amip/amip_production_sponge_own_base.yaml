@@ -1,0 +1,8 @@
+# Explicit own-base sponge selection (B22/B23/B24, owner-approved option 1).
+# The production background is unchanged: equal scales give the same tendency.
+# This deck decouples the top sponge from later a_h_scale overrides.
+# m2/s = scale * 3e-3 * dx_min^2 / dt (inverse timestep dependence);
+# resolved base/top coefficients are logged at dycore initialization.
+# The included production energy_fixer=True returns damping energy as heat.
+include: amip_production.yaml
+mpas_sponge_del2_base_scale: 0.375

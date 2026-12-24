@@ -35,6 +35,7 @@ import jax
 import jax.numpy as jnp
 
 from legoesm import constants
+from legoesm.thermo import virtual_temperature
 
 
 def _validate_plane_state(state, height_coord) -> None:
@@ -425,8 +426,7 @@ def resolved_turbulent_fluxes_plane(
     w = state.w.data
     theta_total = height_coord.theta_ref + state.theta_prime.data
     q_v = state.tracers.data[..., qv_slot]
-    coeff = 1.0 / constants.epsilon - 1.0
-    theta_v = theta_total * (1.0 + coeff * q_v)
+    theta_v = virtual_temperature(theta_total, q_v)
     return ResolvedTurbulentFluxes(
         z_half_interior=jnp.asarray(height_coord.z_half)[1:-1],
         w_theta=_resolved_flux_interfaces(w, theta_total),
@@ -535,6 +535,7 @@ class CRMComparisonProfiles(NamedTuple):
 def crm_comparison_profiles_plane(
     state, height_coord, qv_slot: int = 0, qc_slot: int = 1,
     cloud_threshold: float = 1.0e-6,
+    *, hail_slot: int | None = None,
 ) -> CRMComparisonProfiles:
     """Assemble the full CRM comparison bundle from a plane state.
 
@@ -544,7 +545,8 @@ def crm_comparison_profiles_plane(
     """
     _validate_plane_state(state, height_coord)
     means = domain_mean_profiles_plane(state, height_coord, qv_slot=qv_slot)
-    cond = condensate_profile_plane(state, height_coord)
+    precip_slots = (2, 4, 5) if hail_slot is None else (2, 4, 5, hail_slot)
+    cond = condensate_profile_plane(state, height_coord, precip_slots=precip_slots)
     return CRMComparisonProfiles(
         z_full=jnp.asarray(height_coord.z_full),
         z_half=jnp.asarray(height_coord.z_half),

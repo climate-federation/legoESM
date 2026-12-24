@@ -1,0 +1,83 @@
+RESULT coverage data_gwd.f90.gcov: 7 lines never executed, 7 lines with an untaken branch
+  untaken-branch data_gwd:111: IF (lhook) CALL dr_hook('SUGWWMS',0,zhook_handle)
+  untaken-branch data_gwd:130: IF ( icpl_gwd_prec == 0 )THEN
+  untaken-branch data_gwd:132: ELSEIF ( icpl_gwd_prec > 0 ) THEN
+  untaken-branch data_gwd:153: IF(PRESENT(ksmax))THEN
+  untaken-branch data_gwd:155: IF (ksmax == 255) THEN
+  untaken-branch data_gwd:157: ELSEIF (ksmax < 255) THEN
+  untaken-branch data_gwd:163: IF (lhook) CALL dr_hook('SUGWWMS',1,zhook_handle)
+  never-executed data_gwd:132: ELSEIF ( icpl_gwd_prec > 0 ) THEN
+  never-executed data_gwd:133: lozpr = .TRUE.
+  never-executed data_gwd:154: gtphygwwms=3600.0_JPRB
+  never-executed data_gwd:155: IF (ksmax == 255) THEN
+  never-executed data_gwd:156: gtphygwwms=5400.0_JPRB
+  never-executed data_gwd:157: ELSEIF (ksmax < 255) THEN
+  never-executed data_gwd:158: gtphygwwms=7200.0_JPRB
+RESULT coverage mo_gwd_wms.f90.gcov: 44 lines never executed, 23 lines with an untaken branch
+  untaken-branch mo_gwd_wms:58: & ptm1 ,  pum1,    pvm1,  papm1,  paphm1, pgeo1, &
+  untaken-branch mo_gwd_wms:59: & pgelat, pprecip, &
+  untaken-branch mo_gwd_wms:60: & ptenu, ptenv,   pfluxu, pfluxv, &
+  untaken-branch mo_gwd_wms:360: IF(nslope==1) THEN
+  untaken-branch mo_gwd_wms:373: ELSEIF(nslope==-1) THEN
+  untaken-branch mo_gwd_wms:376: DO inc=1,incdim
+  untaken-branch mo_gwd_wms:380: DO jl=kidia,kfdia
+  untaken-branch mo_gwd_wms:386: ELSEIF(nslope==0) THEN
+  untaken-branch mo_gwd_wms:389: DO inc=1,incdim
+  untaken-branch mo_gwd_wms:393: DO jl=kidia,kfdia
+  untaken-branch mo_gwd_wms:430: IF (lozpr) THEN
+  untaken-branch mo_gwd_wms:431: IF (ngauss==1) THEN
+  untaken-branch mo_gwd_wms:433: DO jl=kidia,kfdia
+  untaken-branch mo_gwd_wms:434: zfluxlaun(jl)=gfluxlaun*(1.0_JPRB+MIN(0.5_JPRB,gcoeff*pprecip(jl)))     !precip
+  untaken-branch mo_gwd_wms:438: ELSEIF (ngauss==2) THEN
+  untaken-branch mo_gwd_wms:440: DO jl=kidia,kfdia
+  untaken-branch mo_gwd_wms:446: ELSEIF (ngauss==4) THEN
+  untaken-branch mo_gwd_wms:450: DO jl=kidia,kfdia
+  untaken-branch mo_gwd_wms:581: IF(gptwo==3.0_JPRB) THEN
+  untaken-branch mo_gwd_wms:583: DO inc=1,incdim
+  untaken-branch mo_gwd_wms:587: DO jl=kidia,kfdia
+  untaken-branch mo_gwd_wms:593: IF(zdep>0.0_JPRB) THEN
+  untaken-branch mo_gwd_wms:598: ELSEIF(gptwo==2.0_JPRB) THEN
+  never-executed mo_gwd_wms:373: ELSEIF(nslope==-1) THEN
+  never-executed mo_gwd_wms:376: DO inc=1,incdim
+  never-executed mo_gwd_wms:377: zcin=zci(inc)
+  never-executed mo_gwd_wms:378: zcin2=(zms*zcin)**2
+  never-executed mo_gwd_wms:380: DO jl=kidia,kfdia
+  never-executed mo_gwd_wms:381: zbvfl2=zbvfl(jl)**2
+  never-executed mo_gwd_wms:382: zflux(jl,inc,1)=zfct(jl,klaunch)*zbvfl2*zcin/(zbvfl2+zcin2)
+  never-executed mo_gwd_wms:383: zact(jl,inc,1)=1.0_JPRB
+  never-executed mo_gwd_wms:386: ELSEIF(nslope==0) THEN
+  never-executed mo_gwd_wms:389: DO inc=1,incdim
+  never-executed mo_gwd_wms:390: zcin=zci(inc)
+  never-executed mo_gwd_wms:391: zcin3=(zms*zcin)**3
+  never-executed mo_gwd_wms:393: DO jl=kidia,kfdia
+  never-executed mo_gwd_wms:394: zbvfl3=zbvfl(jl)**3
+  never-executed mo_gwd_wms:395: zflux(jl,inc,1)=zfct(jl,klaunch)*zbvfl3*zcin/(zbvfl3+zcin3)
+  never-executed mo_gwd_wms:396: zact(jl,inc,1)=1.0_JPRB
+  never-executed mo_gwd_wms:397: zacc(jl,inc,1)=1.0_JPRB
+  never-executed mo_gwd_wms:431: IF (ngauss==1) THEN
+  never-executed mo_gwd_wms:433: DO jl=kidia,kfdia
+  never-executed mo_gwd_wms:434: zfluxlaun(jl)=gfluxlaun*(1.0_JPRB+MIN(0.5_JPRB,gcoeff*pprecip(jl)))     !precip
+  never-executed mo_gwd_wms:436: zfnorm(jl)=zfluxlaun(jl)/zpu(jl,klaunch,1)
+  never-executed mo_gwd_wms:438: ELSEIF (ngauss==2) THEN
+  never-executed mo_gwd_wms:440: DO jl=kidia,kfdia
+  never-executed mo_gwd_wms:441: zgelatdeg=pgelat(jl)*zradtodeg
+  never-executed mo_gwd_wms:442: zgauss(jl)=ggaussb*EXP((-zgelatdeg*zgelatdeg)/(2._jprb*ggaussa*ggaussa))
+  never-executed mo_gwd_wms:443: zfluxlaun(jl)=(1.0_JPRB+zgauss(jl))*gfluxlaun
+  never-executed mo_gwd_wms:444: zfnorm(jl)=zfluxlaun(jl)/zpu(jl,klaunch,1)
+  never-executed mo_gwd_wms:446: ELSEIF (ngauss==4) THEN
+  never-executed mo_gwd_wms:448: z50s=-50.0_JPRB
+  never-executed mo_gwd_wms:450: DO jl=kidia,kfdia
+  never-executed mo_gwd_wms:451: zgelatdeg=pgelat(jl)*zradtodeg-z50s
+  never-executed mo_gwd_wms:452: zgauss(jl)=ggaussb*EXP((-zgelatdeg*zgelatdeg)/(2._jprb*ggaussa*ggaussa))
+  never-executed mo_gwd_wms:453: zfluxlaun(jl)=(1.0_JPRB+zgauss(jl))*gfluxlaun
+  never-executed mo_gwd_wms:454: zfnorm(jl)=zfluxlaun(jl)/zpu(jl,klaunch,1)
+  never-executed mo_gwd_wms:583: DO inc=1,incdim
+  never-executed mo_gwd_wms:584: zcin=zci(inc)
+  never-executed mo_gwd_wms:585: zcinc=1.0_JPRB/zcin
+  never-executed mo_gwd_wms:587: DO jl=kidia,kfdia
+  never-executed mo_gwd_wms:588: ze1=zcin-zui(jl,jk,iazi)
+  never-executed mo_gwd_wms:589: ze2=gcstar*zfct(jl,jk)*ze1
+  never-executed mo_gwd_wms:590: zfluxsq=ze2*ze2*ze1*zcinc
+  never-executed mo_gwd_wms:592: zdep=zact(jl,inc,iazi)*(zflux(jl,inc,iazi)**2-zfluxsq)
+  never-executed mo_gwd_wms:593: IF(zdep>0.0_JPRB) THEN
+  never-executed mo_gwd_wms:594: zflux(jl,inc,iazi)=SQRT(zfluxsq)

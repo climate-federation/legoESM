@@ -1,0 +1,736 @@
+{
+  "registries": {
+    "fast_sbm": {
+      "tracers": [
+        [
+          "q_v",
+          "kg/kg",
+          true,
+          true,
+          "specific humidity"
+        ],
+        [
+          "q_c",
+          "kg/kg",
+          true,
+          true,
+          "cloud liquid water"
+        ],
+        [
+          "q_r",
+          "kg/kg",
+          true,
+          true,
+          "rain water"
+        ],
+        [
+          "q_i",
+          "kg/kg",
+          true,
+          true,
+          "cloud ice"
+        ],
+        [
+          "q_s",
+          "kg/kg",
+          true,
+          true,
+          "snow"
+        ],
+        [
+          "q_g",
+          "kg/kg",
+          true,
+          true,
+          "graupel"
+        ],
+        [
+          "N_c",
+          "1/kg",
+          true,
+          true,
+          "cloud droplet number"
+        ],
+        [
+          "N_r",
+          "1/kg",
+          true,
+          true,
+          "rain droplet number"
+        ],
+        [
+          "N_i",
+          "1/kg",
+          true,
+          true,
+          "ice crystal number"
+        ]
+      ],
+      "minimum": 9
+    },
+    "icon_aes_graupel": {
+      "tracers": [
+        [
+          "q_v",
+          "kg/kg",
+          true,
+          true,
+          "specific humidity"
+        ],
+        [
+          "q_c",
+          "kg/kg",
+          true,
+          true,
+          "cloud liquid water"
+        ],
+        [
+          "q_r",
+          "kg/kg",
+          true,
+          true,
+          "rain water"
+        ],
+        [
+          "q_i",
+          "kg/kg",
+          true,
+          true,
+          "cloud ice"
+        ],
+        [
+          "q_s",
+          "kg/kg",
+          true,
+          true,
+          "snow"
+        ],
+        [
+          "q_g",
+          "kg/kg",
+          true,
+          true,
+          "graupel"
+        ],
+        [
+          "N_c",
+          "1/kg",
+          true,
+          true,
+          "cloud droplet number"
+        ],
+        [
+          "N_r",
+          "1/kg",
+          true,
+          true,
+          "rain droplet number"
+        ],
+        [
+          "N_i",
+          "1/kg",
+          true,
+          true,
+          "ice crystal number"
+        ]
+      ],
+      "minimum": 6
+    },
+    "icon_graupel": {
+      "tracers": [
+        [
+          "q_v",
+          "kg/kg",
+          true,
+          true,
+          "specific humidity"
+        ],
+        [
+          "q_c",
+          "kg/kg",
+          true,
+          true,
+          "cloud liquid water"
+        ],
+        [
+          "q_r",
+          "kg/kg",
+          true,
+          true,
+          "rain water"
+        ],
+        [
+          "q_i",
+          "kg/kg",
+          true,
+          true,
+          "cloud ice"
+        ],
+        [
+          "q_s",
+          "kg/kg",
+          true,
+          true,
+          "snow"
+        ],
+        [
+          "q_g",
+          "kg/kg",
+          true,
+          true,
+          "graupel"
+        ],
+        [
+          "N_c",
+          "1/kg",
+          true,
+          true,
+          "cloud droplet number"
+        ],
+        [
+          "N_r",
+          "1/kg",
+          true,
+          true,
+          "rain droplet number"
+        ],
+        [
+          "N_i",
+          "1/kg",
+          true,
+          true,
+          "ice crystal number"
+        ]
+      ],
+      "minimum": 6
+    },
+    "ifs_cloudsc": {
+      "tracers": [
+        [
+          "q_v",
+          "kg/kg",
+          true,
+          true,
+          "specific humidity"
+        ],
+        [
+          "q_c",
+          "kg/kg",
+          true,
+          true,
+          "cloud liquid water"
+        ],
+        [
+          "q_r",
+          "kg/kg",
+          true,
+          true,
+          "rain water"
+        ],
+        [
+          "q_i",
+          "kg/kg",
+          true,
+          true,
+          "cloud ice"
+        ],
+        [
+          "q_s",
+          "kg/kg",
+          true,
+          true,
+          "snow"
+        ],
+        [
+          "q_g",
+          "kg/kg",
+          true,
+          true,
+          "graupel"
+        ],
+        [
+          "N_c",
+          "1/kg",
+          true,
+          true,
+          "cloud droplet number"
+        ],
+        [
+          "N_r",
+          "1/kg",
+          true,
+          true,
+          "rain droplet number"
+        ],
+        [
+          "N_i",
+          "1/kg",
+          true,
+          true,
+          "ice crystal number"
+        ],
+        [
+          "cloud_fraction_ifs",
+          "1",
+          true,
+          true,
+          "IFS prognostic cloud fraction"
+        ]
+      ],
+      "minimum": 10
+    },
+    "kessler": {
+      "tracers": [
+        [
+          "q_v",
+          "kg/kg",
+          true,
+          true,
+          "specific humidity"
+        ],
+        [
+          "q_c",
+          "kg/kg",
+          true,
+          true,
+          "cloud liquid water"
+        ],
+        [
+          "q_r",
+          "kg/kg",
+          true,
+          true,
+          "rain water"
+        ]
+      ],
+      "minimum": 3
+    },
+    "ml_emulator": {
+      "tracers": [
+        [
+          "q_v",
+          "kg/kg",
+          true,
+          true,
+          "specific humidity"
+        ],
+        [
+          "q_c",
+          "kg/kg",
+          true,
+          true,
+          "cloud liquid water"
+        ],
+        [
+          "q_r",
+          "kg/kg",
+          true,
+          true,
+          "rain water"
+        ],
+        [
+          "q_i",
+          "kg/kg",
+          true,
+          true,
+          "cloud ice"
+        ],
+        [
+          "q_s",
+          "kg/kg",
+          true,
+          true,
+          "snow"
+        ],
+        [
+          "q_g",
+          "kg/kg",
+          true,
+          true,
+          "graupel"
+        ],
+        [
+          "N_c",
+          "1/kg",
+          true,
+          true,
+          "cloud droplet number"
+        ],
+        [
+          "N_r",
+          "1/kg",
+          true,
+          true,
+          "rain droplet number"
+        ],
+        [
+          "N_i",
+          "1/kg",
+          true,
+          true,
+          "ice crystal number"
+        ]
+      ],
+      "minimum": 9
+    },
+    "morrison": {
+      "tracers": [
+        [
+          "q_v",
+          "kg/kg",
+          true,
+          true,
+          "specific humidity"
+        ],
+        [
+          "q_c",
+          "kg/kg",
+          true,
+          true,
+          "cloud liquid water"
+        ],
+        [
+          "q_r",
+          "kg/kg",
+          true,
+          true,
+          "rain water"
+        ],
+        [
+          "q_i",
+          "kg/kg",
+          true,
+          true,
+          "cloud ice"
+        ],
+        [
+          "q_s",
+          "kg/kg",
+          true,
+          true,
+          "snow"
+        ],
+        [
+          "q_g",
+          "kg/kg",
+          true,
+          true,
+          "graupel"
+        ],
+        [
+          "N_c",
+          "1/kg",
+          true,
+          true,
+          "cloud droplet number"
+        ],
+        [
+          "N_r",
+          "1/kg",
+          true,
+          true,
+          "rain droplet number"
+        ],
+        [
+          "N_i",
+          "1/kg",
+          true,
+          true,
+          "ice crystal number"
+        ]
+      ],
+      "minimum": 9
+    },
+    "none": {
+      "tracers": [
+        [
+          "q_v",
+          "kg/kg",
+          true,
+          true,
+          "specific humidity"
+        ],
+        [
+          "q_c",
+          "kg/kg",
+          true,
+          true,
+          "cloud liquid water"
+        ],
+        [
+          "q_r",
+          "kg/kg",
+          true,
+          true,
+          "rain water"
+        ]
+      ],
+      "minimum": 0
+    },
+    "p3": {
+      "tracers": [
+        [
+          "q_v",
+          "kg/kg",
+          true,
+          true,
+          "specific humidity"
+        ],
+        [
+          "q_c",
+          "kg/kg",
+          true,
+          true,
+          "cloud liquid water"
+        ],
+        [
+          "q_r",
+          "kg/kg",
+          true,
+          true,
+          "rain water"
+        ],
+        [
+          "q_i",
+          "kg/kg",
+          true,
+          true,
+          "cloud ice"
+        ],
+        [
+          "q_s",
+          "kg/kg",
+          true,
+          true,
+          "snow"
+        ],
+        [
+          "q_g",
+          "kg/kg",
+          true,
+          true,
+          "graupel"
+        ],
+        [
+          "N_c",
+          "1/kg",
+          true,
+          true,
+          "cloud droplet number"
+        ],
+        [
+          "N_r",
+          "1/kg",
+          true,
+          true,
+          "rain droplet number"
+        ],
+        [
+          "N_i",
+          "1/kg",
+          true,
+          true,
+          "ice crystal number"
+        ]
+      ],
+      "minimum": 9
+    },
+    "sdm": {
+      "tracers": [
+        [
+          "q_v",
+          "kg/kg",
+          true,
+          true,
+          "specific humidity"
+        ],
+        [
+          "q_c",
+          "kg/kg",
+          true,
+          true,
+          "cloud liquid water"
+        ],
+        [
+          "q_r",
+          "kg/kg",
+          true,
+          true,
+          "rain water"
+        ]
+      ],
+      "minimum": 2
+    },
+    "seifert_beheng": {
+      "tracers": [
+        [
+          "q_v",
+          "kg/kg",
+          true,
+          true,
+          "specific humidity"
+        ],
+        [
+          "q_c",
+          "kg/kg",
+          true,
+          true,
+          "cloud liquid water"
+        ],
+        [
+          "q_r",
+          "kg/kg",
+          true,
+          true,
+          "rain water"
+        ],
+        [
+          "q_i",
+          "kg/kg",
+          true,
+          true,
+          "cloud ice"
+        ],
+        [
+          "q_s",
+          "kg/kg",
+          true,
+          true,
+          "snow"
+        ],
+        [
+          "q_g",
+          "kg/kg",
+          true,
+          true,
+          "graupel"
+        ],
+        [
+          "N_c",
+          "1/kg",
+          true,
+          true,
+          "cloud droplet number"
+        ],
+        [
+          "N_r",
+          "1/kg",
+          true,
+          true,
+          "rain droplet number"
+        ],
+        [
+          "N_i",
+          "1/kg",
+          true,
+          true,
+          "ice crystal number"
+        ]
+      ],
+      "minimum": 9
+    },
+    "sundqvist": {
+      "tracers": [
+        [
+          "q_v",
+          "kg/kg",
+          true,
+          true,
+          "specific humidity"
+        ],
+        [
+          "q_c",
+          "kg/kg",
+          true,
+          true,
+          "cloud liquid water"
+        ],
+        [
+          "q_r",
+          "kg/kg",
+          true,
+          true,
+          "rain water"
+        ]
+      ],
+      "minimum": 3
+    },
+    "thompson": {
+      "tracers": [
+        [
+          "q_v",
+          "kg/kg",
+          true,
+          true,
+          "specific humidity"
+        ],
+        [
+          "q_c",
+          "kg/kg",
+          true,
+          true,
+          "cloud liquid water"
+        ],
+        [
+          "q_r",
+          "kg/kg",
+          true,
+          true,
+          "rain water"
+        ],
+        [
+          "q_i",
+          "kg/kg",
+          true,
+          true,
+          "cloud ice"
+        ],
+        [
+          "q_s",
+          "kg/kg",
+          true,
+          true,
+          "snow"
+        ],
+        [
+          "q_g",
+          "kg/kg",
+          true,
+          true,
+          "graupel"
+        ],
+        [
+          "N_c",
+          "1/kg",
+          true,
+          true,
+          "cloud droplet number"
+        ],
+        [
+          "N_r",
+          "1/kg",
+          true,
+          true,
+          "rain droplet number"
+        ],
+        [
+          "N_i",
+          "1/kg",
+          true,
+          true,
+          "ice crystal number"
+        ]
+      ],
+      "minimum": 9
+    }
+  },
+  "state_sha256": {
+    ".u[<flat index 0>]": "f83acbb7593f6e8afeb697b89c58b387ad1ddd2c63a32cc547a3e4c4c69a6b3e",
+    ".T[<flat index 0>]": "f1dff73f03aaca1e17cc9ea31962b1fc4b45e7b82597adaa67151c5a8d91c3b0",
+    ".p_s[<flat index 0>]": "5ddc0dbacdf8418d3f90f4cc7b9d1a69f0f063e850496384e66fd361ecce021c",
+    ".phis[<flat index 0>]": "03859502f021706a67b26b12fd7b72d0ef125356fc2255efd82bd4fd20f2b797",
+    ".tracers['q_c'][<flat index 0>]": "ffd8a0023f795208bbff976afb9089937c8694c0aff1d23511d6b6b981970522",
+    ".tracers['q_r'][<flat index 0>]": "a5805f30eeadda68c529979d2c097c0314d8f0b2ecf1eb058d5a0d84aa7fabc3",
+    ".tracers['q_v'][<flat index 0>]": "d0009710205aa1446e95ddcddc0938f76c41f2116518aca032b69649f4d2808c"
+  }
+}

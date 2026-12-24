@@ -69,15 +69,18 @@ from legoesm.atmosphere.idealized.rcemip_initial_conditions import (
     wing2018_q_sfc,
     WING_Q_SFC_DEFAULT,
 )
-from legoesm.atmosphere.physics.microphysics.config import MicrophysicsConfig
+from legoesm.atmosphere.physics.microphysics.config import (
+    MicrophysicsConfig, apply_microphysics_experiment_flags,
+)
 from legoesm.atmosphere.physics.microphysics.integration import (
-    make_microphysics_physics,
+    make_microphysics_physics, min_tracer_slots,
 )
 from legoesm.atmosphere.physics.radiation.config import RadiationConfig
 from legoesm.atmosphere.physics.radiation.integration import (
     make_radiation_physics,
 )
 from legoesm.core.field import Field
+from legoesm.core.tracers import option_tracer_slots
 from legoesm.core.state import PlaneNonHydrostaticTendencies
 from legoesm.grids.plane import create_plane_grid
 from legoesm.grids.vertical import (
@@ -563,6 +566,9 @@ def make_rcemip_physics(
         ]
         return sum_plane_tendencies(*tendencies)
 
+    if microphysics_config is not None and hasattr(mic, "option_tracer_slots"):
+        physics_fn.option_tracer_slots = mic.option_tracer_slots
+        physics_fn.icon_2mom_lwf_bound_width_rel = mic.icon_2mom_lwf_bound_width_rel
     return physics_fn
 
 
@@ -622,6 +628,9 @@ def split_rad_from_other_physics(
         )
         if mixed_precision:
             rad_physics_fn = _in_fp64(rad_physics_fn)
+    if microphysics_config is not None and hasattr(mic, "option_tracer_slots"):
+        non_rad_physics_fn.option_tracer_slots = mic.option_tracer_slots
+        non_rad_physics_fn.icon_2mom_lwf_bound_width_rel = mic.icon_2mom_lwf_bound_width_rel
     return non_rad_physics_fn, rad_physics_fn
 
 
@@ -665,7 +674,7 @@ def apply_radiation_forward_euler(state, rad_tend, dt):
 
 
 def emit_crm_profiles(state, height_coord, out_dir, label="run",
-                      npz_name=None, verbose=True):
+                      npz_name=None, verbose=True, *, hail_slot=None):
     """Report CRM convective magnitudes + vertical profiles from a final state
     via :func:`crm_comparison_profiles_plane` (w'^2(z), T/q_v ± std, cloud
     fraction, condensate, CWV, max|w|, precip proxy) and save an npz.  Shared
@@ -675,7 +684,7 @@ def emit_crm_profiles(state, height_coord, out_dir, label="run",
     from legoesm.atmosphere.dynamics.crm.rce_diagnostics import (
         crm_comparison_profiles_plane,
     )
-    prof = crm_comparison_profiles_plane(state, height_coord)
+    prof = crm_comparison_profiles_plane(state, height_coord, hail_slot=hail_slot)
     zf = _np.asarray(prof.z_full)
     zh = _np.asarray(prof.z_half)
     wvar = _np.asarray(prof.w_var_half)
@@ -1149,22 +1158,38 @@ def _build_radiation_config(
     )
 
 
+_PLANE_MICROPHYSICS = (
+    "kessler", "morrison", "sundqvist", "seifert_beheng", "thompson", "p3",
+    "sdm", "fast_sbm", "ml_emulator", "icon_cloudice",
+    "icon_cloudice2mom", "none",
+)
+
+
 def _build_microphysics_config(
     scheme: str, homogeneous_ice_nucleation: bool = False,
     hard_saturation_adjustment: bool = False,
     hard_sat_adjust_threshold: float | None = None,
     hard_sat_max_heating_K: float | None = None,
     saturation_sharpness: float | None = None,
+    *, kessler_variant: str = "escomp",
+    seifert_beheng_variant: str = "gsam_m2005",
+    icon_2mom_lprogmelt: bool = False,
+    icon_2mom_luse_mu_Dm_rain: bool = False,
 ) -> MicrophysicsConfig | None:
+    if kessler_variant != "escomp" and scheme != "kessler":
+        raise ValueError("--kessler-variant requires --microphysics kessler.")
+    if seifert_beheng_variant != "gsam_m2005" and scheme != "seifert_beheng":
+        raise ValueError("--seifert-beheng-variant requires --microphysics seifert_beheng.")
+    if (icon_2mom_lprogmelt or icon_2mom_luse_mu_Dm_rain) and (
+            scheme != "seifert_beheng" or seifert_beheng_variant != "icon_2mom"):
+        raise ValueError("ICON 2-moment switches require --microphysics seifert_beheng "
+                         "--seifert-beheng-variant icon_2mom.")
     if scheme == "none":
         return None
-    valid = ("kessler", "morrison", "sundqvist",
-             "seifert_beheng", "thompson", "p3", "sdm", "fast_sbm",
-             "ml_emulator")
-    if scheme not in valid:
+    if scheme not in _PLANE_MICROPHYSICS:
         raise ValueError(
             f"Unknown --microphysics: {scheme!r}; "
-            f"choose from {valid + ('none',)}."
+            f"choose from {_PLANE_MICROPHYSICS}."
         )
     if scheme == "morrison":
         # The plane CRM validates against the gSAM oracle, so use the SAM
@@ -1230,15 +1255,20 @@ def _build_microphysics_config(
                 f"{', '.join(_set)} requires --hard-saturation-adjustment "
                 "(the override would be silently inert without it)."
             )
-        from legoesm.atmosphere.physics.microphysics.config import (
-            apply_microphysics_experiment_flags,
-        )
         cfg = cfg._replace(**{scheme: apply_microphysics_experiment_flags(
             getattr(cfg, scheme), scheme,
             hard_saturation_adjustment=hard_saturation_adjustment,
             hard_sat_adjust_threshold=hard_sat_adjust_threshold,
             hard_sat_max_heating_K=hard_sat_max_heating_K,
         )})
+    if kessler_variant != "escomp":
+        cfg = cfg._replace(kessler=apply_microphysics_experiment_flags(
+            cfg.kessler, scheme, kessler_variant=kessler_variant))
+    if scheme == "seifert_beheng":
+        cfg = cfg._replace(seifert_beheng=apply_microphysics_experiment_flags(
+            cfg.seifert_beheng, scheme, seifert_beheng_variant=seifert_beheng_variant,
+            icon_2mom_lprogmelt=icon_2mom_lprogmelt,
+            icon_2mom_luse_mu_Dm_rain=icon_2mom_luse_mu_Dm_rain))
     return cfg
 
 
@@ -1592,8 +1622,11 @@ def build_rcemip_height_coord(args, p_sfc_rcemip, dtype):
 P_SFC_RCEMIP = 101480.0
 
 
-def microphysics_n_tracers(microphysics):
+def microphysics_n_tracers(microphysics, microphysics_config=None):
     """Tracer slot count the driver allocates for ``--microphysics``."""
+    options = option_tracer_slots(microphysics_config or MicrophysicsConfig(scheme=microphysics))
+    if options:
+        return max(options.values()) + 1
     if microphysics == "morrison":
         # slot [9] = prognostic snow number, [10] = prognostic graupel number
         # ⇒ fully double-moment M2005 (snow + graupel).
@@ -1601,6 +1634,8 @@ def microphysics_n_tracers(microphysics):
     elif microphysics in ("seifert_beheng", "p3", "thompson", "fast_sbm"):
         # fast_sbm (FSBM-2): q_v,q_c,q_r + N_c,N_r live, ice slots zero ⇒ 9.
         return 9
+    elif microphysics == "icon_cloudice":
+        return min_tracer_slots(microphysics)
     else:
         return 3
 
@@ -1886,11 +1921,18 @@ def parse_args(argv=None):
                         "51.7deg, S_0=685 (~425); 'off' = latitude daily-mean "
                         "(legacy, full S_0).")
     p.add_argument("--microphysics",
-                   choices=["kessler", "morrison", "sundqvist",
-                            "seifert_beheng", "thompson", "p3", "sdm",
-                            "fast_sbm", "ml_emulator", "none"],
+                   choices=_PLANE_MICROPHYSICS,
                    default="kessler",
                    help="Microphysics scheme. 'none' skips the branch.")
+    p.add_argument("--seifert-beheng-variant", choices=("gsam_m2005", "icon_2mom"),
+                   default="gsam_m2005")
+    p.add_argument("--icon-2mom-lprogmelt", action=argparse.BooleanOptionalAction,
+                   default=False, help="Carry prognostic liquid within ICON graupel and hail.")
+    p.add_argument("--icon-2mom-luse-mu-dm-rain", dest="icon_2mom_luse_mu_Dm_rain",
+                   action=argparse.BooleanOptionalAction, default=False,
+                   help="Use the ICON rain shape relation based on mean diameter.")
+    p.add_argument("--kessler-variant", choices=("escomp", "icon"), default="escomp",
+                   help="Kessler backend used with --microphysics kessler.")
     # --- Hard (iterated) saturation-adjustment guard -----------------------
     # This is the RCE/CRM lane, where a super-saturated initial sounding is a
     # real configuration (a ~140 %-RH RCEMIP sounding produced a persistent
@@ -2019,12 +2061,19 @@ def parse_args(argv=None):
                    help="Resume from this checkpoint npz (rce_checkpoint). Empty=fresh "
                         "IC. Use 'latest' to auto-pick the newest in <output>/checkpoints.")
     p.add_argument("--restart-reset-condensate", action="store_true",
-                   help="On restart, keep only q_v (slot 0) and zero all "
-                        "hydrometeor mass/number. Use when switching FROM a "
+                   help="On restart, return all hydrometeor mass to q_v "
+                        "(slot 0, with its latent heat removed from theta) "
+                        "and zero all hydrometeor number. Use when switching FROM a "
                         "single-moment scheme (kessler) TO a double-moment one "
                         "(morrison/thompson/p3/seifert_beheng): copying bare "
                         "condensate mass with zero number is inconsistent and "
                         "blows up. The new scheme re-grows condensate in minutes.")
+    p.add_argument("--restart-auto-reset-condensate", action="store_true",
+                   help="On restart, preserve condensate only when checkpoint "
+                        "scheme identity and tracer shape match this run; "
+                        "otherwise return condensate to vapour with latent-heat "
+                        "removal. Legacy checkpoints reset. An explicit "
+                        "--restart-reset-condensate always resets.")
     p.add_argument("--restart-seed-numbers", action="store_true",
                    help="On restart into a double-moment scheme, KEEP the "
                         "single-moment condensate mass (q_c/q_r) so updrafts "
@@ -2235,7 +2284,12 @@ def main():
         hard_saturation_adjustment=args.hard_saturation_adjustment,
         hard_sat_adjust_threshold=args.hard_sat_adjust_threshold,
         hard_sat_max_heating_K=args.hard_sat_max_heating_k,
-        saturation_sharpness=args.saturation_sharpness)
+        saturation_sharpness=args.saturation_sharpness,
+        kessler_variant=args.kessler_variant,
+        seifert_beheng_variant=args.seifert_beheng_variant,
+        icon_2mom_lprogmelt=args.icon_2mom_lprogmelt,
+        icon_2mom_luse_mu_Dm_rain=args.icon_2mom_luse_mu_Dm_rain,
+    )
     if args.no_physics:
         physics_fn = None
         rad_physics_fn = None
@@ -2310,7 +2364,9 @@ def main():
     # The microphysics integration validates the slot count at JIT time
     # and raises ValueError if too few — but we allocate generously
     # here to surface schema errors at parse time, not deep in JIT.
-    n_tracers = microphysics_n_tracers(args.microphysics)
+    n_tracers = microphysics_n_tracers(args.microphysics, microphysics_config)
+    option_slots = ({} if microphysics_config is None else
+                    option_tracer_slots(microphysics_config))
     if snd is not None:
         # Shared SAM-deck IC builder: u/v/q_v interpolated from the sounding,
         # θ' = θ_snd − θ_ref (≈0, θ_ref IS the sounding) + the same bottom-level
@@ -2336,7 +2392,11 @@ def main():
         else:
             state, _start_step, _t0 = rce_checkpoint.load(
                 _rpath, state, reset_condensate=args.restart_reset_condensate,
-                seed_numbers=args.restart_seed_numbers)
+                seed_numbers=args.restart_seed_numbers, hc=hc,
+                auto_reset_condensate=args.restart_auto_reset_condensate,
+                microphysics=args.microphysics,
+                has_snow_number=n_tracers == 11,
+                option_slots=option_slots)
             print(f"  RESTART from {_rpath} at step {_start_step} "
                   f"(t={_t0:.0f}s, day {_t0/86400:.2f})")
     if args.vortex_seed_vmax > 0.0:
@@ -2666,15 +2726,19 @@ def main():
             )
             rce_snapshot.save_surface_levels(
                 args.output, i + 1, (i + 1) * args.dt, state, grid, hc,
-                heights_m=_snap_heights, surface_fields=_surface_fields)
+                heights_m=_snap_heights, surface_fields=_surface_fields,
+                hail_slot=option_slots.get("q_h"))
         if (i + 1) in _snap3d_steps:
             rce_snapshot.save_3d(
-                args.output, i + 1, (i + 1) * args.dt, state, grid, hc)
+                args.output, i + 1, (i + 1) * args.dt, state, grid, hc,
+                hail_slot=option_slots.get("q_h"))
             print(f"  [3D snapshot dumped @ day {(i+1)*args.dt/86400:.1f}]",
                   flush=True)
         if _ckpt_every and (i + 1) % _ckpt_every == 0:
             rce_checkpoint.save(args.output / "checkpoints", i + 1,
-                                (i + 1) * args.dt, state)
+                                (i + 1) * args.dt, state,
+                                microphysics=args.microphysics,
+                                option_slots=option_slots)
             print(f"  [checkpoint @ step {i+1}, day {(i+1)*args.dt/86400:.2f}]",
                   flush=True)
 

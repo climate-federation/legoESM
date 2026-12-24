@@ -130,7 +130,7 @@ for ENTRY in "${GRID_TABLE[@]}"; do
         DT_FLAG="--dt $DT_OVERRIDE"
     fi
     JAX_PLATFORMS="${JAX_PLATFORMS:-cpu}" JAX_ENABLE_X64=1 .venv/bin/python scripts/run/run_amip.py \
-        --grid-type "$GRID" --discretization "$DISC" \
+        --ic default --grid-type "$GRID" --discretization "$DISC" \
         --resolution "$RES" \
         $TRUNC $DT_FLAG --days "$DAYS" --diag-days 1 --output "$OUTDIR" \
         $EXTRA_FLAGS || {

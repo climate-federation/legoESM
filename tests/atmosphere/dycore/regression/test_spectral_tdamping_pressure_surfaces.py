@@ -40,7 +40,7 @@ def _setup(on: bool, *, filt: float = 0.01, hyperdiff: float = 2.338e15,
     from legoesm.grids.vertical import standard_hybrid_levels
     from legoesm.atmosphere.dynamics.gcm.spectral_pe import (
         SpectralPEConfig, SpectralPrimitiveEquationModel)
-    from tests.test_cases.dcmip2012 import rest_state_topography as rst
+    from legoesm.atmosphere.idealized.dcmip2012 import rest_state_topography as rst
     grid = create_gaussian_grid(_NMAX)
     coord = standard_hybrid_levels(_NLEV)
     cfg = SpectralPEConfig(hyperdiff_coeff=hyperdiff, spectral_filter_order=8,

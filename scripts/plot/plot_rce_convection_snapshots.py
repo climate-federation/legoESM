@@ -32,7 +32,9 @@ import matplotlib.pyplot as plt
 # Use legoesm helpers — never re-derive constants or saturation curves
 # (per CLAUDE.md "always use existing shared utilities by default").
 from legoesm import constants
-from legoesm.thermo import saturation_mixing_ratio as _model_q_sat
+from legoesm.atmosphere.physics.microphysics.kessler import (
+    KESSLER_SCHEME_ID, kessler_saturation_mixing_ratio,
+)
 
 
 SCHEME_ORDER = (
@@ -61,7 +63,7 @@ SCHEME_COLOURS = {
 # we refuse to combine — the snapshots came from different sweep
 # invocations and plotting them on the same axes would be misleading.
 _CONFIG_STAMPS = ("days", "N", "nlev", "dt", "sst", "T_init", "RH_init",
-                  "run_id")
+                  "run_id", "microphysics")
 
 
 def _scalar(v):
@@ -81,7 +83,7 @@ def _load_snapshots(root: Path, *, strict: bool = True) -> dict[str, dict]:
 
     1. **Completeness**: every snapshot must carry the full set of
        run-config stamps (``days``, ``N``, ``nlev``, ``dt``, ``sst``,
-       ``T_init``, ``RH_init``, ``run_id``).  A snapshot missing any
+       ``T_init``, ``RH_init``, ``run_id``, ``microphysics``).  A snapshot missing any
        of these fields is from a pre-stamping version of the sweep
        script (or has been hand-edited) and is therefore rejected
        *before* it can be used as the reference — otherwise an
@@ -89,7 +91,8 @@ def _load_snapshots(root: Path, *, strict: bool = True) -> dict[str, dict]:
        cause every newer (correctly stamped) snapshot to be silently
        skipped as "the mismatch".
 
-    2. **Consistency**: among the snapshots that pass step 1, every
+    2. **Consistency**: the microphysics stamp must match the supported
+       scheme. Among the snapshots that pass validation, every
        stamp must match the first-loaded one.  Snapshots that disagree
        are skipped with a clear warning.
 
@@ -120,6 +123,14 @@ def _load_snapshots(root: Path, *, strict: bool = True) -> dict[str, dict]:
             print(f"  REJECT: {msg}", file=sys.stderr)
             continue
         cfg = {k: _scalar(snap[k]) for k in _CONFIG_STAMPS}
+        if not np.array_equal(cfg["microphysics"], KESSLER_SCHEME_ID):
+            msg = (
+                f"snapshot {p.name} has microphysics={cfg['microphysics']!r}, "
+                f"expected {KESSLER_SCHEME_ID!r}"
+            )
+            issues.append(msg)
+            print(f"  REJECT: {msg}", file=sys.stderr)
+            continue
         if reference is None:
             reference = cfg
             reference_scheme = name
@@ -155,8 +166,7 @@ def _load_snapshots(root: Path, *, strict: bool = True) -> dict[str, dict]:
 
 def _moist_adiabat(T_sfc: float, p_full: np.ndarray) -> np.ndarray:
     """Reversible saturated moist adiabat using ``legoesm.constants``
-    + ``legoesm.thermo`` for q_sat (so the reference matches the
-    model's saturation formula bit-for-bit, per CLAUDE.md).
+    and Kessler's saturation mixing ratio.
     """
     R_d = float(constants.R_d)
     c_pd = float(constants.c_pd)
@@ -166,7 +176,7 @@ def _moist_adiabat(T_sfc: float, p_full: np.ndarray) -> np.ndarray:
     T[-1] = T_sfc
     for k in range(len(p_full) - 2, -1, -1):
         Tk = T[k + 1]
-        q_sat = float(_model_q_sat(np.asarray(Tk), np.asarray(p_full[k + 1])))
+        q_sat = float(kessler_saturation_mixing_ratio(Tk, p_full[k + 1]))
         num = R_d * Tk + L_v * q_sat
         den = c_pd + L_v ** 2 * q_sat * eps / (R_d * Tk * Tk)
         dTdp = num / (p_full[k + 1] * den)

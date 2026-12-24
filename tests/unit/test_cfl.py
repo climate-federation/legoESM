@@ -218,9 +218,13 @@ def test_compiled_lane_cfl_uses_grid_aware_spacing():
 
     from legoesm.driver.model_driver import ModelDriver
 
-    src = inspect.getsource(ModelDriver._run_compiled)
-    code = " ".join(
-        t.string for t in tokenize.generate_tokens(io.StringIO(src).readline)
-        if t.type not in (tokenize.COMMENT, tokenize.STRING))
-    assert "estimate_min_dx (" in code
-    assert "estimate_min_dx_cubed_sphere" not in code
+    for method, call in (
+        (ModelDriver._run_compiled, "self . _diagnostic_max_cfl ("),
+        (ModelDriver._diagnostic_max_cfl, "estimate_min_dx ("),
+    ):
+        src = inspect.getsource(method)
+        code = " ".join(
+            t.string for t in tokenize.generate_tokens(io.StringIO(src).readline)
+            if t.type not in (tokenize.COMMENT, tokenize.STRING))
+        assert call in code
+        assert "estimate_min_dx_cubed_sphere" not in code

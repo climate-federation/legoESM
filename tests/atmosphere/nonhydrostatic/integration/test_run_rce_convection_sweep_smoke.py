@@ -21,6 +21,8 @@ from __future__ import annotations
 
 import re
 
+import numpy as np
+
 from tests.atmosphere.nonhydrostatic.integration._bench_smoke_helpers import (
     REPO_ROOT, fail_on_nonzero, run_bench,
 )
@@ -66,6 +68,7 @@ def test_run_rce_convection_sweep_all_schemes_1day_smoke(tmp_path):
         "--N", "6",
         "--nlev", "10",
         "--dt", "600.0",
+        "--snap3d-days", "1",
         "--output", str(out_dir),
     ], timeout_s=300)
     fail_on_nonzero(result, "run_rce_convection_sweep.py")
@@ -77,6 +80,12 @@ def test_run_rce_convection_sweep_all_schemes_1day_smoke(tmp_path):
             f"Per-scheme snapshot not written at {snapshot}.\n"
             f"stdout tail:\n{result.stdout[-1500:]}"
         )
+        with np.load(snapshot) as data:
+            assert data["microphysics"].item() == "kessler-escomp-v1"
+            assert data["qr_profile"].shape == data["qc_profile"].shape
+        with np.load(out_dir / f"snapshot3d_{scheme}.npz") as data:
+            assert data["microphysics"].item() == "kessler-escomp-v1"
+            assert data["q_r"].shape == data["q_c"].shape
 
     # Find summary rows for ALL schemes.
     summary_matches: dict[str, re.Match] = {}
@@ -93,7 +102,7 @@ def test_run_rce_convection_sweep_all_schemes_1day_smoke(tmp_path):
                     if m is not None:
                         summary_matches[scheme] = m
     assert set(summary_matches) == set(_ALL_SCHEMES), (
-        f"Expected summary rows for all 8 schemes; got "
+        f"Expected summary rows for all 7 schemes; got "
         f"{list(summary_matches)!r}.\nstdout tail:\n{result.stdout[-1500:]}"
     )
 

@@ -109,18 +109,21 @@ def _slice_state_to_rank(state, layout):
     )
 
 
-def _cfg():
+def _cfg(semi_implicit=True):
+    # Explicit vertical leg (Klemp-Wilhelmson full split) refuses
+    # off-centering; SI keeps the production beta = 0.1.
     return CompressibleEulerConfig(
-        semi_implicit_acoustic=True,
+        semi_implicit_acoustic=semi_implicit,
         substep_horizontal_acoustic=True,
-        acoustic_off_centering=0.1,
+        acoustic_off_centering=0.1 if semi_implicit else 0.0,
         n_acoustic_substeps=4,
         sponge_coeff=0.05, sponge_width=5_000.0,
         smagorinsky_cs=0.0, use_coriolis=False, fix_mass=False,
     )
 
 
-def test_acoustic_si_horizontal_halo_multirank(mpi_layout):
+@pytest.mark.parametrize("semi_implicit", [True, False])
+def test_acoustic_si_horizontal_halo_multirank(mpi_layout, semi_implicit):
     """Gathered multi-rank halo substep == serial substep on global state."""
     if mpi_layout.n_ranks == 1:
         pytest.skip("requires multi-rank mpirun")
@@ -130,7 +133,7 @@ def test_acoustic_si_horizontal_halo_multirank(mpi_layout):
     )
     hc = create_height_coordinate(NLEV, H=20_000.0)
     tm_global = make_flat_plane_terrain_metric(grid_global, hc)
-    cfg = _cfg()
+    cfg = _cfg(semi_implicit)
     se_cfg = SplitExplicitConfig(n_substeps=cfg.n_acoustic_substeps)
 
     state_global = _build_state(grid_global, hc)
@@ -164,7 +167,8 @@ def test_acoustic_si_horizontal_halo_multirank(mpi_layout):
             )
 
 
-def test_acoustic_si_horizontal_halo_yslab(mpi_layout):
+@pytest.mark.parametrize("semi_implicit", [True, False])
+def test_acoustic_si_horizontal_halo_yslab(mpi_layout, semi_implicit):
     """Forced (n_ranks × 1) Y-SLAB decomposition: exercises the NORTH/SOUTH
     per-substep exchange, which the balanced factoring skips at np=2 (it
     picks 1×2 → x-only)."""
@@ -187,7 +191,7 @@ def test_acoustic_si_horizontal_halo_yslab(mpi_layout):
     )
     hc = create_height_coordinate(NLEV, H=20_000.0)
     tm_global = make_flat_plane_terrain_metric(grid_global, hc)
-    cfg = _cfg()
+    cfg = _cfg(semi_implicit)
     se_cfg = SplitExplicitConfig(n_substeps=cfg.n_acoustic_substeps)
     state_global = _build_state(grid_global, hc)
     ref = plane_acoustic_substeps_si_horizontal(
@@ -215,7 +219,8 @@ def test_acoustic_si_horizontal_halo_yslab(mpi_layout):
             )
 
 
-def test_step_halo_substep_horizontal_multirank(mpi_layout):
+@pytest.mark.parametrize("semi_implicit", [True, False])
+def test_step_halo_substep_horizontal_multirank(mpi_layout, semi_implicit):
     """Full step_halo with the Skamarock-Klemp split on multi-rank
     (previously NotImplementedError) matches the serial step."""
     if mpi_layout.n_ranks == 1:
@@ -226,7 +231,7 @@ def test_step_halo_substep_horizontal_multirank(mpi_layout):
     )
     hc = create_height_coordinate(NLEV, H=20_000.0)
     tm_global = make_flat_plane_terrain_metric(grid_global, hc)
-    cfg = _cfg()
+    cfg = _cfg(semi_implicit)
 
     state_global = _build_state(grid_global, hc)
     model_global = PlaneCompressibleEulerModel(

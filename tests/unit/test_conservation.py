@@ -20,6 +20,8 @@ from legoesm.core.conservation import (
 from legoesm.core.operators import global_integral
 from legoesm.grids.cubed_sphere import create_cubed_sphere
 
+jax.config.update("jax_enable_x64", True)
+
 
 class TestConservationFixers:
     """Tests for mass and energy conservation fixers."""
@@ -346,7 +348,7 @@ class TestFixTotalWater:
         total = tracers["q_v"] + tracers["q_c"] + tracers["q_r"]
         current = compute_global_moisture(total, p_s, dsigma, grid)
         target = current * 0.9                      # 10% drift correction
-        out = fix_total_water(tracers, target, p_s, dsigma, grid)
+        out = fix_total_water(tracers, target, p_s, dsigma, grid, width_rel=0.0)
         # Column-integrated total water hits the target exactly.
         new_total = out["q_v"] + out["q_c"] + out["q_r"]
         new_int = compute_global_moisture(new_total, p_s, dsigma, grid)
@@ -365,7 +367,7 @@ class TestFixTotalWater:
         dsigma = jnp.full((4,), 0.25)
         total = tracers["q_v"] + tracers["q_c"] + tracers["q_r"]
         current = compute_global_moisture(total, p_s, dsigma, grid)
-        out = fix_total_water(tracers, current, p_s, dsigma, grid)
+        out = fix_total_water(tracers, current, p_s, dsigma, grid, width_rel=0.0)
         for name in ("q_v", "q_c", "q_r"):
             assert float(jnp.mean(out[name] / tracers[name])) == pytest.approx(
                 1.0, rel=1e-6)
@@ -379,7 +381,7 @@ class TestFixTotalWater:
         dsigma = jnp.full((4,), 0.25)
         total = tracers["q_v"] + tracers["q_c"] + tracers["q_r"]
         target = compute_global_moisture(total, p_s, dsigma, grid) * 0.8
-        out = fix_total_water(tracers, target, p_s, dsigma, grid)
+        out = fix_total_water(tracers, target, p_s, dsigma, grid, width_rel=0.0)
         assert bool(jnp.all(out["dust"] == tracers["dust"]))
 
 

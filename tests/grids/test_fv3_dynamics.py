@@ -231,7 +231,7 @@ def _run_np(ctx, eta, *, hydrostatic, k_split=1, n_split=2, zvir=0.0,
 
 def _run_jax(jctx, eta, *, hydrostatic, k_split=1, n_split=2, zvir=0.0,
              sphum_index=None, q_scale=1.0, batched=False, consv_te=0.0,
-             cfg=None):
+             cfg=None, w_limiter_heat_return=True):
     ak, bk, ptop = eta
     jst = state_3d_to_jax(_state(hydrostatic))
     # Tracer-major, matching this module's contract (nq entries, each
@@ -247,7 +247,8 @@ def _run_jax(jctx, eta, *, hydrostatic, k_split=1, n_split=2, zvir=0.0,
                                  **_common(ptop, ak, bk, hydrostatic,
                                            k_split, n_split),
                                  **_moist(zvir, sphum_index), **_extra,
-                                 cfg=cfg, dp2_seam_blend=False)
+                                 cfg=cfg, dp2_seam_blend=False,
+                                 w_limiter_heat_return=w_limiter_heat_return)
 
 
 def _out_state(got):
@@ -750,7 +751,10 @@ def test_mass_drift_parity_not_conservation(ctx, jctx, eta):
     ({"consv_te": -1.0}, NotImplementedError),   # prescribed-flux branch
     ({"consv_te": 1.0, "zvir": 0.61, "sphum_index": 0},
      NotImplementedError),                       # moist x consv, unscored
-    ({"consv_te": 1.0, "hydrostatic": False}, NotImplementedError),
+    ({"consv_te": 1.0, "hydrostatic": False},
+     (ValueError, "consv_te_adiabatic=True")),   # would silently do nothing
+    ({"consv_te": 1.0, "hydrostatic": False, "consv_te_adiabatic": True},
+     (ValueError, "delz")),
     ({"k_split": 0}, ValueError),
     ({"n_split": 0}, ValueError),
     ({"n_sponge": 2}, (ValueError, NotImplementedError)),
@@ -864,10 +868,22 @@ def test_gradient_through_a_whole_step_is_finite(jctx, eta):
 
 
 @pytest.mark.parametrize("hydrostatic", [True, False])
-def test_batched_matches_loop(jctx, eta, hydrostatic):
-    loop = _run_jax(jctx, eta, hydrostatic=hydrostatic, k_split=2)
+@pytest.mark.parametrize("heat_return", [False, True])
+def test_batched_matches_loop(jctx, eta, hydrostatic, heat_return, monkeypatch):
+    real_remap = jdyn.lagrangian_to_eulerian
+    seen = []
+
+    def checked_remap(**kw):
+        assert kw["w_limiter_heat_return"] is heat_return
+        seen.append(heat_return)
+        return real_remap(**kw)
+
+    monkeypatch.setattr(jdyn, "lagrangian_to_eulerian", checked_remap)
+    loop = _run_jax(jctx, eta, hydrostatic=hydrostatic, k_split=2,
+                    w_limiter_heat_return=heat_return)
     bat = _run_jax(jctx, eta, hydrostatic=hydrostatic, k_split=2,
-                   batched=True)
+                   batched=True, w_limiter_heat_return=heat_return)
+    assert len(seen) >= 2  # both execution paths actually reached the remap
     # nsplt/nsplt_exceeded ride along: the tracer arm's schedule is
     # exact arithmetic on exact max-reductions, so it must agree too.
     keys = ["state", "press", "q", "omga", "nsplt",
@@ -905,16 +921,8 @@ def test_batched_matches_loop_consv_fixer(jctx, eta):
         f"({correction:.3e}); the batched-vs-loop parity above would "
         f"pass vacuously if the fixer were disabled or its dtmp "
         f"mis-paired to zero.")
-    # NOTE (why there is no jit arm here): the consv_te total-energy
-    # fixer is EAGER-ONLY. Its energy integrals (fixer_energy_2d /
-    # _hs_face_jax) np.asarray traced arrays, so the whole consv_te>0
-    # branch raises TracerArrayConversionError under jit -- a
-    # PRE-EXISTING property, unrelated to this face-batching change.
-    # The duo lane's jitted step always runs consv_te=0 (the fixer is
-    # exercised only through the eager fv_dynamics_step spec path), so
-    # the vmapped close_out_pt arm never executes under jit in
-    # production; eager batched-vs-loop parity above is the whole of
-    # its reachable coverage.
+    # Composed JIT/eager energy-fixer parity is also exercised by
+    # tests/grids/test_fv3_nh_consv_te.py on the NH arm.
 
 
 def test_batched_defaults_off(jctx, eta):

@@ -35,7 +35,7 @@ def _atm_cfg(days, **kw):
         output=OutputConfig(**out),
         days=days, dataset="analytical", radiation="gray",
         rad_update_steps=1, convection="none", turbulence="none",
-        microphysics="kessler", precision="fp64", **kw)
+        microphysics=kw.pop("microphysics", "kessler"), precision="fp64", **kw)
 
 
 def _coupled(days, coupling_dt, outdir, **kw):
@@ -232,3 +232,39 @@ def test_coupling_dt_not_multiple_of_1800_refused(tmp_path):
     d = _coupled(DT / 86400.0, 1200.0, str(tmp_path))
     with pytest.raises(ValueError, match="multiple of 1800 s"):
         d.run()
+
+
+@pytest.mark.parametrize("scheme,variant", [
+    ("icon_graupel", "escomp"), ("icon_cloudice", "escomp"),
+    ("icon_cloudice2mom", "escomp"), ("kessler", "icon"),
+])
+def test_coupled_mpas_icon_stage5(tmp_path, scheme, variant):
+    from scripts.run import run_coupled
+
+    args = run_coupled.build_parser().parse_args([
+        "--grid", "voronoi", "--microphysics", scheme, "--kessler-variant", variant,
+    ])
+    parsed = run_coupled._coupled_atm_config(args)
+    assert (parsed.microphysics, parsed.kessler_variant) == (scheme, variant)
+    coupling_dt = 3 * DT
+    driver = _coupled(coupling_dt / 86400.0, coupling_dt, tmp_path,
+                      microphysics=parsed.microphysics, kessler_variant=parsed.kessler_variant)
+    assert driver.run() == "COMPLETED"
+    assert ("n_inact" in driver._atm.state.tracers) == (scheme == "icon_cloudice2mom")
+    assert np.isfinite(driver._atm.state.T.data).all()
+
+
+def test_coupled_closed_fv3_refuses_icon_kessler_with_radiation():
+    from legoesm.driver.component_factory import create_atmosphere_dycore
+    from legoesm.grids.cubed_sphere import create_cubed_sphere
+    from legoesm.grids.vertical import create_sigma_coordinate
+    from scripts.run import run_coupled
+
+    args = run_coupled.build_parser().parse_args([
+        "--grid", "cubed_sphere", "--radiation", "gray",
+        "--microphysics", "kessler", "--kessler-variant", "icon",
+    ])
+    cfg = run_coupled._coupled_atm_config(args)
+    cfg = cfg._replace(dycore=cfg.dycore._replace(energy_fixer=False))
+    with pytest.raises(ValueError, match="Kessler microphysics ALONE"):
+        create_atmosphere_dycore(cfg, create_cubed_sphere(4), create_sigma_coordinate(5))

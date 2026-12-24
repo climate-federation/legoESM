@@ -1,0 +1,420 @@
+{
+ "base": {
+  "init": {
+   "igscp": 1,
+   "itype_satpres": 1,
+   "tune_zceff_min": 0.01,
+   "tune_v0snow": -1.0,
+   "tune_zcsg": 0.5,
+   "tune_zvz0i": 1.25,
+   "tune_mu_rain": 0.0,
+   "tune_dice_conv": 0.0001,
+   "tune_icesedi_exp": 0.3,
+   "tune_rain_n0_factor": 1.0,
+   "lvariable_rain_n0": 0
+  },
+  "opts": {
+   "ivstart": 1,
+   "ivend": 300,
+   "kstart": 1,
+   "idbg": 5,
+   "zdt": 30.0,
+   "qi0": 0.0,
+   "qc0": 0.0,
+   "l_cv": 1,
+   "ldass_lhn": 0,
+   "ldiag_ttend": 1,
+   "ldiag_qtend": 1,
+   "ithermo_water": 1
+  }
+ },
+ "l_cv_off": {
+  "init": {
+   "igscp": 1,
+   "itype_satpres": 1,
+   "tune_zceff_min": 0.01,
+   "tune_v0snow": -1.0,
+   "tune_zcsg": 0.5,
+   "tune_zvz0i": 1.25,
+   "tune_mu_rain": 0.0,
+   "tune_dice_conv": 0.0001,
+   "tune_icesedi_exp": 0.3,
+   "tune_rain_n0_factor": 1.0,
+   "lvariable_rain_n0": 0
+  },
+  "opts": {
+   "ivstart": 1,
+   "ivend": 300,
+   "kstart": 1,
+   "idbg": 5,
+   "zdt": 30.0,
+   "qi0": 0.0,
+   "qc0": 0.0,
+   "l_cv": 0,
+   "ldass_lhn": 0,
+   "ldiag_ttend": 1,
+   "ldiag_qtend": 1,
+   "ithermo_water": 1
+  }
+ },
+ "ithermo_water_0": {
+  "init": {
+   "igscp": 1,
+   "itype_satpres": 1,
+   "tune_zceff_min": 0.01,
+   "tune_v0snow": -1.0,
+   "tune_zcsg": 0.5,
+   "tune_zvz0i": 1.25,
+   "tune_mu_rain": 0.0,
+   "tune_dice_conv": 0.0001,
+   "tune_icesedi_exp": 0.3,
+   "tune_rain_n0_factor": 1.0,
+   "lvariable_rain_n0": 0
+  },
+  "opts": {
+   "ivstart": 1,
+   "ivend": 300,
+   "kstart": 1,
+   "idbg": 5,
+   "zdt": 30.0,
+   "qi0": 0.0,
+   "qc0": 0.0,
+   "l_cv": 1,
+   "ldass_lhn": 0,
+   "ldiag_ttend": 1,
+   "ldiag_qtend": 1,
+   "ithermo_water": 0
+  }
+ },
+ "ldass_lhn": {
+  "init": {
+   "igscp": 1,
+   "itype_satpres": 1,
+   "tune_zceff_min": 0.01,
+   "tune_v0snow": -1.0,
+   "tune_zcsg": 0.5,
+   "tune_zvz0i": 1.25,
+   "tune_mu_rain": 0.0,
+   "tune_dice_conv": 0.0001,
+   "tune_icesedi_exp": 0.3,
+   "tune_rain_n0_factor": 1.0,
+   "lvariable_rain_n0": 0
+  },
+  "opts": {
+   "ivstart": 1,
+   "ivend": 300,
+   "kstart": 1,
+   "idbg": 5,
+   "zdt": 30.0,
+   "qi0": 0.0,
+   "qc0": 0.0,
+   "l_cv": 1,
+   "ldass_lhn": 1,
+   "ldiag_ttend": 1,
+   "ldiag_qtend": 1,
+   "ithermo_water": 1
+  }
+ },
+ "no_diag": {
+  "init": {
+   "igscp": 1,
+   "itype_satpres": 1,
+   "tune_zceff_min": 0.01,
+   "tune_v0snow": -1.0,
+   "tune_zcsg": 0.5,
+   "tune_zvz0i": 1.25,
+   "tune_mu_rain": 0.0,
+   "tune_dice_conv": 0.0001,
+   "tune_icesedi_exp": 0.3,
+   "tune_rain_n0_factor": 1.0,
+   "lvariable_rain_n0": 0
+  },
+  "opts": {
+   "ivstart": 1,
+   "ivend": 300,
+   "kstart": 1,
+   "idbg": 5,
+   "zdt": 30.0,
+   "qi0": 0.0,
+   "qc0": 0.0,
+   "l_cv": 1,
+   "ldass_lhn": 0,
+   "ldiag_ttend": 0,
+   "ldiag_qtend": 0,
+   "ithermo_water": 1
+  }
+ },
+ "use3dcdnc": {
+  "init": {
+   "igscp": 1,
+   "itype_satpres": 1,
+   "tune_zceff_min": 0.01,
+   "tune_v0snow": -1.0,
+   "tune_zcsg": 0.5,
+   "tune_zvz0i": 1.25,
+   "tune_mu_rain": 0.0,
+   "tune_dice_conv": 0.0001,
+   "tune_icesedi_exp": 0.3,
+   "tune_rain_n0_factor": 1.0,
+   "lvariable_rain_n0": 0
+  },
+  "opts": {
+   "ivstart": 1,
+   "ivend": 300,
+   "kstart": 1,
+   "idbg": 5,
+   "zdt": 30.0,
+   "qi0": 0.0,
+   "qc0": 0.0,
+   "l_cv": 1,
+   "ldass_lhn": 0,
+   "ldiag_ttend": 1,
+   "ldiag_qtend": 1,
+   "ithermo_water": 1
+  }
+ },
+ "qc0_qi0": {
+  "init": {
+   "igscp": 1,
+   "itype_satpres": 1,
+   "tune_zceff_min": 0.01,
+   "tune_v0snow": -1.0,
+   "tune_zcsg": 0.5,
+   "tune_zvz0i": 1.25,
+   "tune_mu_rain": 0.0,
+   "tune_dice_conv": 0.0001,
+   "tune_icesedi_exp": 0.3,
+   "tune_rain_n0_factor": 1.0,
+   "lvariable_rain_n0": 0
+  },
+  "opts": {
+   "ivstart": 1,
+   "ivend": 300,
+   "kstart": 1,
+   "idbg": 5,
+   "zdt": 30.0,
+   "qi0": 1e-05,
+   "qc0": 0.0001,
+   "l_cv": 1,
+   "ldass_lhn": 0,
+   "ldiag_ttend": 1,
+   "ldiag_qtend": 1,
+   "ithermo_water": 1
+  }
+ },
+ "var_rain_n0": {
+  "init": {
+   "igscp": 1,
+   "itype_satpres": 1,
+   "tune_zceff_min": 0.01,
+   "tune_v0snow": -1.0,
+   "tune_zcsg": 0.5,
+   "tune_zvz0i": 1.25,
+   "tune_mu_rain": 0.0,
+   "tune_dice_conv": 0.0001,
+   "tune_icesedi_exp": 0.3,
+   "tune_rain_n0_factor": 0.1,
+   "lvariable_rain_n0": 1
+  },
+  "opts": {
+   "ivstart": 1,
+   "ivend": 300,
+   "kstart": 1,
+   "idbg": 5,
+   "zdt": 30.0,
+   "qi0": 0.0,
+   "qc0": 0.0,
+   "l_cv": 1,
+   "ldass_lhn": 0,
+   "ldiag_ttend": 1,
+   "ldiag_qtend": 1,
+   "ithermo_water": 1
+  }
+ },
+ "satpres_ifs": {
+  "init": {
+   "igscp": 1,
+   "itype_satpres": 2,
+   "tune_zceff_min": 0.01,
+   "tune_v0snow": -1.0,
+   "tune_zcsg": 0.5,
+   "tune_zvz0i": 1.25,
+   "tune_mu_rain": 0.0,
+   "tune_dice_conv": 0.0001,
+   "tune_icesedi_exp": 0.3,
+   "tune_rain_n0_factor": 1.0,
+   "lvariable_rain_n0": 0
+  },
+  "opts": {
+   "ivstart": 1,
+   "ivend": 300,
+   "kstart": 1,
+   "idbg": 5,
+   "zdt": 30.0,
+   "qi0": 0.0,
+   "qc0": 0.0,
+   "l_cv": 1,
+   "ldass_lhn": 0,
+   "ldiag_ttend": 1,
+   "ldiag_qtend": 1,
+   "ithermo_water": 1
+  }
+ },
+ "subdomain": {
+  "init": {
+   "igscp": 1,
+   "itype_satpres": 1,
+   "tune_zceff_min": 0.01,
+   "tune_v0snow": -1.0,
+   "tune_zcsg": 0.5,
+   "tune_zvz0i": 1.25,
+   "tune_mu_rain": 0.0,
+   "tune_dice_conv": 0.0001,
+   "tune_icesedi_exp": 0.3,
+   "tune_rain_n0_factor": 1.0,
+   "lvariable_rain_n0": 0
+  },
+  "opts": {
+   "ivstart": 3,
+   "ivend": 298,
+   "kstart": 4,
+   "idbg": 5,
+   "zdt": 30.0,
+   "qi0": 0.0,
+   "qc0": 0.0,
+   "l_cv": 1,
+   "ldass_lhn": 0,
+   "ldiag_ttend": 1,
+   "ldiag_qtend": 1,
+   "ithermo_water": 1
+  }
+ },
+ "dt180": {
+  "init": {
+   "igscp": 1,
+   "itype_satpres": 1,
+   "tune_zceff_min": 0.01,
+   "tune_v0snow": -1.0,
+   "tune_zcsg": 0.5,
+   "tune_zvz0i": 1.25,
+   "tune_mu_rain": 0.0,
+   "tune_dice_conv": 0.0001,
+   "tune_icesedi_exp": 0.3,
+   "tune_rain_n0_factor": 1.0,
+   "lvariable_rain_n0": 0
+  },
+  "opts": {
+   "ivstart": 1,
+   "ivend": 300,
+   "kstart": 1,
+   "idbg": 5,
+   "zdt": 180.0,
+   "qi0": 0.0,
+   "qc0": 0.0,
+   "l_cv": 1,
+   "ldass_lhn": 0,
+   "ldiag_ttend": 1,
+   "ldiag_qtend": 1,
+   "ithermo_water": 1
+  }
+ },
+ "tunes": {
+  "init": {
+   "igscp": 1,
+   "itype_satpres": 1,
+   "tune_zceff_min": 0.075,
+   "tune_v0snow": 25.0,
+   "tune_zcsg": 0.3,
+   "tune_zvz0i": 0.85,
+   "tune_mu_rain": 0.5,
+   "tune_dice_conv": 0.0001,
+   "tune_icesedi_exp": 0.33,
+   "tune_rain_n0_factor": 1.0,
+   "lvariable_rain_n0": 0
+  },
+  "opts": {
+   "ivstart": 1,
+   "ivend": 300,
+   "kstart": 1,
+   "idbg": 5,
+   "zdt": 30.0,
+   "qi0": 0.0,
+   "qc0": 0.0,
+   "l_cv": 1,
+   "ldass_lhn": 0,
+   "ldiag_ttend": 1,
+   "ldiag_qtend": 1,
+   "ithermo_water": 1
+  }
+ },
+ "icon_input_cloudice_2": {
+  "init": {
+   "igscp": 1,
+   "itype_satpres": 1,
+   "tune_zceff_min": 0.01,
+   "tune_v0snow": -1.0,
+   "tune_zcsg": 0.5,
+   "tune_zvz0i": 1.25,
+   "tune_mu_rain": 0.0,
+   "tune_dice_conv": 0.0001,
+   "tune_icesedi_exp": 0.3,
+   "tune_rain_n0_factor": 1.0,
+   "lvariable_rain_n0": 0
+  },
+  "opts": {
+   "ivstart": 1,
+   "ivend": 160,
+   "kstart": 1,
+   "zdt": 30.0,
+   "qi0": 0.0,
+   "qc0": 0.0,
+   "l_cv": 1,
+   "ithermo_water": 1,
+   "ldiag_ttend": 1,
+   "ldiag_qtend": 1,
+   "ldass_lhn": 0,
+   "idbg": 5
+  },
+  "sha256": {
+   "in_dz": "29695eea6ea366424c7afa53928bca0888a5222b455fca127d0fde4fd02ac63b",
+   "in_t": "3f98eefe812ea5cac9e8b84caa2a9deae4ae669972f3b5073cb04df82327ea49",
+   "in_p": "481b42252d4fc24a175e3dd3ff20f9b78b950dd5492a6df4cd701f68090fcb41",
+   "in_rho": "ff98743be118759fb01747ecdd5d91c1aea1783019c210bac421f5af2e902984",
+   "in_qv": "434a24b51c0767de68c367b6641d314c6b60dd9963bed0297d566faab731a595",
+   "in_qc": "eb065beeee9f9cde4730bd286f94eb51471d6a8b72f86b876b3b97d4d96336b2",
+   "in_qi": "079b202e8bc2b00b571fce62508157e0baff9a0849255110d5e7ce13523777aa",
+   "in_qr": "e5309d6155645e86ad228eec78f62ba6928caf76bf9d73111caf1bc276901704",
+   "in_qs": "841e6e1c8e2c4ee7c852331a135fcbf8a56bec924718f271dc14c670628268f4",
+   "in_qnc": "c09d848537b8694865f6dedd34ca4c7f2b90268487c4372e6d3f4d67adf72064",
+   "in_zninc": "75f941a06f43d8c55b3054b6b063b6742b62164f50a21fe3f4ebf46874520984",
+   "in_prr_gsp": "bfe492baf731a0dbf6e1e050f5bc3fe8c1b049383194dcdf82f023bfa409f462",
+   "in_prs_gsp": "bfe492baf731a0dbf6e1e050f5bc3fe8c1b049383194dcdf82f023bfa409f462",
+   "in_pri_gsp": "bfe492baf731a0dbf6e1e050f5bc3fe8c1b049383194dcdf82f023bfa409f462",
+   "in_qrsflux": "a6430511b6325d09ced3334a8eb3172755a07f3224265eed8c80005f182ccde3",
+   "in_ddt_tend_t": "a6430511b6325d09ced3334a8eb3172755a07f3224265eed8c80005f182ccde3",
+   "in_ddt_tend_qv": "a6430511b6325d09ced3334a8eb3172755a07f3224265eed8c80005f182ccde3",
+   "in_ddt_tend_qc": "a6430511b6325d09ced3334a8eb3172755a07f3224265eed8c80005f182ccde3",
+   "in_ddt_tend_qi": "a6430511b6325d09ced3334a8eb3172755a07f3224265eed8c80005f182ccde3",
+   "in_ddt_tend_qr": "a6430511b6325d09ced3334a8eb3172755a07f3224265eed8c80005f182ccde3",
+   "in_ddt_tend_qs": "a6430511b6325d09ced3334a8eb3172755a07f3224265eed8c80005f182ccde3",
+   "out_t": "17859d595a474acd8f235743d4685c86d95cbffdf2dabfb4494be8d696839558",
+   "out_qv": "51ab4ad36c69ac42a2d65a562ecec215d93d651406f30d276011da91512cd1df",
+   "out_qc": "7f719911689af5b45e6254b7a673d99b3e5591a906313db49c478a037279bd81",
+   "out_qi": "68bccb49d6fb8a8393ad3e33a9ca9dda34c71f7a5b44d39ea54704fc0c2c76de",
+   "out_qr": "a90e42e58faf30650262c23de0d23d99598e61c3a0ba09739b53be1be7e267bb",
+   "out_qs": "264f6c97a4d1fe2f81e4277e9459e886d4f0a094988dcdeb2c4e8b479a5e708b",
+   "out_zninc": "75f941a06f43d8c55b3054b6b063b6742b62164f50a21fe3f4ebf46874520984",
+   "out_qrsflux": "a6430511b6325d09ced3334a8eb3172755a07f3224265eed8c80005f182ccde3",
+   "out_ddt_tend_t": "82223215ee998112c4c11d1c6e6de0f63a87e0d2a536990853cfae41a813514e",
+   "out_ddt_tend_qv": "c14ce008a9090116149f752b381dcb43270c745296c77faf8ed923f11e7b07d7",
+   "out_ddt_tend_qc": "993e3234676c7a0b11b237eed4c515bb15199fa8168828d23687d794ffe07a6a",
+   "out_ddt_tend_qi": "8556bfbd9cc3b4332aafdf901c5df93b226a4a99e3de998fe1269b2d4a60e659",
+   "out_ddt_tend_qr": "2524703625f6737dd70d289ab24fa06654ee1442a45b149e504e638dfba5db75",
+   "out_ddt_tend_qs": "79d10b7c45c40fca47e7078088de94d3743dd6baad4f0637beb942bf63adc3ce",
+   "out_qnc": "c09d848537b8694865f6dedd34ca4c7f2b90268487c4372e6d3f4d67adf72064",
+   "out_prr_gsp": "20b6a223201152591f5de69d1a1f8df351b7977487a5dbcbf394f2ed66263deb",
+   "out_prs_gsp": "9e586e2cc931faf3db8493df5788f6a48b0ff0818d707cabd2d06a7ff27313a6",
+   "out_pri_gsp": "bfe492baf731a0dbf6e1e050f5bc3fe8c1b049383194dcdf82f023bfa409f462"
+  }
+ }
+}

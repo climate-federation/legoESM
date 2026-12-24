@@ -343,6 +343,14 @@ def refuse_unsupported_spmd_config(config) -> None:
             "MPAS ocean SPMD: runoff_depth_spread_levels is unsupported — the "
             "model bakes this per-cell static in at construction, so it is "
             "not re-sliced per device.")
+    if getattr(config, "tracer_dt_level_ratio", None) is not None:
+        # The local-state rebuild and packed cell list in the step carry no
+        # accel_heat/accel_salt sink; refuse rather than drop it (VOTED a/a/b
+        # on #2807).
+        raise NotImplementedError(
+            "MPAS ocean SPMD: tracer_dt_level_ratio is unsupported — its "
+            "accel_heat/accel_salt sink is not carried on this lane; run it "
+            "single-process or on the MPI lane.")
 
 
 # ---------------------------------------------------------------------------

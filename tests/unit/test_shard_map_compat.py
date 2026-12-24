@@ -13,6 +13,7 @@ def test_is_the_jax_shard_map():
     import jax
     from legoesm.parallel.shard_map_compat import shard_map
     expected = getattr(jax, "shard_map", None)
-    if expected is None:  # older JAX fallback path
-        from jax.experimental.shard_map import shard_map as expected
-    assert shard_map is expected
+    if expected is not None:  # JAX >= 0.8 top-level export
+        assert shard_map is expected
+    else:  # older JAX fallback wrapper translates check_vma -> check_rep
+        assert callable(shard_map)

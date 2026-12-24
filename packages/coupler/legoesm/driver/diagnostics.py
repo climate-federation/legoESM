@@ -25,7 +25,7 @@ from legoesm.diagnostics.energy_budget import (
 from legoesm.diagnostics.monthly_means import MonthlyAccumulator
 from legoesm.forcing.surface_utils import blend_surface_temperature
 from legoesm.forcing.time_utils import day_to_calendar
-from legoesm.io.cmor_output import CMIP6_PLEV19
+from legoesm.io.cmor_output import CMIP6_PLEV19, CONVECTIVE_MONTHLY_TABLE
 
 
 def _frozen_condensate(state):
@@ -40,7 +40,7 @@ def _frozen_condensate(state):
     if not tr:
         return None
     total = None
-    for k in ("q_i", "q_s", "q_g"):
+    for k in ("q_i", "q_s", "q_g", "q_h"):
         if k in tr and tr[k] is not None:
             d = tr[k].data
             total = d if total is None else total + d
@@ -208,6 +208,77 @@ def diagnostic_interval_steps(diag_days, dt_s, fallback_steps):
     return max(1, int(diag_days * 86400.0 / dt_s))
 
 
+def convective_step_weights(start_day: float, step: int, n_steps: int, dt: float):
+    """Native physics intervals overlap these absolute no-leap day bins.
+
+    Return the absolute day indices and their overlap in seconds per step.
+    Work relative to the epoch's midnight to avoid adding small timesteps
+    to a large absolute model day. Zero-weight padding keeps the schedule
+    rectangular for the compiled scan.
+    """
+    epoch_day = _math.floor(start_day)
+    dt_day = 86400.0
+    edges = (start_day - epoch_day) * dt_day + dt * np.arange(
+        step, step + n_steps + 1, dtype=np.float64)
+    # Remove only representation noise at midnight, e.g. (31 - dt/86400)
+    # rounded when the experiment's absolute start date was constructed.
+    midnight = np.rint(edges / dt_day) * dt_day
+    clock_days = epoch_day + edges / dt_day
+    tol = np.spacing(np.maximum(np.abs(clock_days), 1.0)) * dt_day
+    edges = np.where(np.abs(edges - midnight) <= tol, midnight, edges)
+    days = (np.floor(edges[:-1] / dt_day).astype(np.int64)[:, None]
+            + np.arange(_math.ceil(dt / dt_day) + 1))
+    seconds = np.maximum(0.0, np.minimum(edges[1:, None], (days + 1) * dt_day)
+                         - np.maximum(edges[:-1, None], days * dt_day))
+    return days + epoch_day, seconds
+
+
+class ConvectiveDiagnosticWindow:
+    """Native-grid device integrals awaiting the next diagnostic transfer."""
+
+    def __init__(self, names: tuple[str, ...]):
+        self.names = names
+        self.bins: dict[int, tuple[float, dict]] = {}
+
+    def add_sample(self, fields, start_day: float, step: int, dt: float) -> None:
+        if fields is None or set(fields) != set(self.names):
+            raise ValueError("ICON convection did not publish all enabled diagnostics")
+        days, weights = convective_step_weights(start_day, step, 1, dt)
+        for day, duration in zip(days[0], weights[0]):
+            if duration > 0:
+                previous_duration, sums = self.bins.get(day, (0.0, {}))
+                self.bins[day] = (previous_duration + duration,
+                                  _integrate_convective(sums, fields, duration))
+
+    def add_segment(self, sums, first_day: int, durations: np.ndarray) -> None:
+        for offset, duration in enumerate(durations):
+            if duration > 0:
+                day = first_day + offset
+                previous_duration, previous = self.bins.get(day, (0.0, {}))
+                fields = {name: values[..., offset] for name, values in sums.items()}
+                if previous:
+                    fields = {name: previous[name] + value for name, value in fields.items()}
+                self.bins[day] = (previous_duration + duration, fields)
+
+
+@jax.jit
+def _integrate_convective(sums, fields, duration):
+    dtype = jnp.float64 if jax.config.x64_enabled else jnp.float32
+    return {name: sums.get(name, 0) + value.astype(dtype) * jnp.asarray(duration, dtype)
+            for name, value in fields.items()}
+
+
+def convective_accumulator_path(directory: Path, step: int, day: float) -> Path:
+    """Bind the optional CMOR sidecar to the checkpoint's exact step and day."""
+    return directory / f"cmor_convective_step_{step:08d}_day_{day:.17g}.npz"
+
+
+def _convective_end_day(day: float) -> float:
+    """Match the one-ULP midnight snap used to split physics intervals."""
+    midnight = round(day)
+    return float(midnight) if abs(day - midnight) <= np.spacing(max(abs(day), 1.0)) else day
+
+
 def physical_state_blowup_reason(elapsed_day, T_min, T_max,
                                  ps_min=None, ps_max=None):
     """BLOWUP reason string if T (and optional p_s) are outside the physical
@@ -323,7 +394,11 @@ class DiagnosticCollector:
         cmip_institution_id: str = "CU",
         cmip_source_id: str = "legoESM-1-0",
         cmip_variant_label: str = "r1i1p1f1",
+        convective_diagnostics: tuple[str, ...] = (),
     ):
+        self.convective_diagnostic_names = convective_diagnostics if cmip_output else ()
+        self._convective_monthly = self._convective_daily = None
+        self.restored_convective_diagnostics = False
         self.nlev = nlev
         self.sigma_full = sigma_full
         self.dsigma = dsigma
@@ -470,6 +545,8 @@ class DiagnosticCollector:
             )
             self._cmip_nlat = _cmip_nlat
             self._cmip_nlon = _cmip_nlon
+            if self.convective_diagnostic_names:
+                self.reset_convective_accumulators()
             # Time-invariant (``fx`` table) fields — filled by
             # ``set_fixed_fields`` if the driver supplies topography /
             # land mask; written once at end-of-run.
@@ -1119,6 +1196,7 @@ class DiagnosticCollector:
         q_s=None,
         q_g=None,
         t_low_mean=None,
+        cell_area=None,
     ) -> None:
         """Collect diagnostics at a diagnostic interval.
 
@@ -1156,6 +1234,12 @@ class DiagnosticCollector:
             diurnal alias over land; the residual alias of the stability
             offset itself is small).  ``None`` (default) keeps the legacy
             instantaneous ``tas``.
+        cell_area : array, optional
+            Per-cell area of the (gathered) fields, weighting every global
+            mean and the zonal monthly bands (#2905).  ``None`` uses the
+            registered area weights (:meth:`set_area_weights`); the lat-lon
+            MPI driver passes the GATHERED global areas because the
+            registered ones are its band's.
         """
         # Fuse 12 diagnostic reductions into one ``jnp.stack`` +
         # ``np.asarray`` host transfer.  Each ``float(jnp.X(...))``
@@ -1170,7 +1254,7 @@ class DiagnosticCollector:
             wind_term = jnp.max(jnp.abs(state.u.data))
         cwv = column_water_vapor(q_v, state.p_s.data, self.dsigma,
                                  dp=self._dp(state.p_s.data))
-        _aw = self._area_w
+        _aw = cell_area if cell_area is not None else self._area_w
         # Build a zero-padded sentinel for optional fields (shflx, lhflx,
         # sw_down_toa) so they can be fused into the single device→host
         # transfer.  Using jnp.zeros(()) keeps the scalar shape uniform.
@@ -1235,8 +1319,8 @@ class DiagnosticCollector:
         # Stacked into one ``np.asarray`` host transfer (same dtype as
         # T) so the two profile means share a single device→host sync.
         _profiles_host = np.asarray(jnp.stack([
-            area_weighted_profile(state.T.data, self._area_w),
-            area_weighted_profile(q_v, self._area_w).astype(state.T.data.dtype),
+            area_weighted_profile(state.T.data, _aw),
+            area_weighted_profile(q_v, _aw).astype(state.T.data.dtype),
         ]))
         self.profiles_T.append(_profiles_host[0])
         self.profiles_qv.append(_profiles_host[1] * 1000.0)
@@ -1275,7 +1359,7 @@ class DiagnosticCollector:
             self.dsigma, self.sigma_full,
             sw_down_toa, sw_up_toa, lw_up_toa, sw_net_sfc, lw_net_sfc,
             elapsed_seconds=elapsed_s,
-            area_weights=self._area_w,
+            area_weights=_aw,
             dp=self._dp(state.p_s.data),
             p_full=self._p_full(state.p_s.data),
             q_frozen=_frozen_condensate(state),
@@ -1292,7 +1376,7 @@ class DiagnosticCollector:
             evap=(evspsbl if evspsbl is not None
                   else jnp.zeros_like(state.p_s.data)),
             elapsed_seconds=elapsed_s,
-            area_weights=self._area_w,
+            area_weights=_aw,
             dp=self._dp(state.p_s.data),
         )
 
@@ -1327,7 +1411,12 @@ class DiagnosticCollector:
             fields_2d['psl'] = _ps_np * np.exp(
                 _phis_np / (_c.R_d * np.maximum(fields_2d['T_low'], _c.T_min_atmosphere))
             )
-            self.monthly_accum.add_2d(doy, year, fields_2d, lat_deg_grid)
+            # Area-weighted bands (#2905); grids without grid_area keep the
+            # cell-count mean.
+            _zonal_area = _aw
+            _zonal_area = None if _zonal_area is None else np.asarray(_zonal_area)
+            self.monthly_accum.add_2d(doy, year, fields_2d, lat_deg_grid,
+                                      area=_zonal_area)
             # profile_u: use geographic eastward wind when rotation angle is
             # available (cubed-sphere).  Panel-local u averaged over latitude
             # bands produces sign cancellations across cube faces.
@@ -1357,7 +1446,8 @@ class DiagnosticCollector:
                 fields_3d['q_c'] = np.asarray(q_c) * 1000.0
             if q_i is not None:
                 fields_3d['q_i'] = np.asarray(q_i) * 1000.0
-            self.monthly_accum.add_3d(doy, year, fields_3d, lat_deg_grid)
+            self.monthly_accum.add_3d(doy, year, fields_3d, lat_deg_grid,
+                                      area=_zonal_area)
             self.monthly_accum.add_scalar(doy, year, {
                 'T_atm': mean_T,
                 'T_low': mean_T_low,
@@ -1821,6 +1911,7 @@ class DiagnosticCollector:
         o3=None,
         flux_interval_days=None,
         include_state=True,
+        cell_area=None,
     ) -> bool:
         """Feed the CMIP spatial (``Amon``/``day``) + zonal-mean monthly
         accumulators from NATIVE-grid host arrays, bypassing the heavy
@@ -1857,10 +1948,9 @@ class DiagnosticCollector:
         * ``ua850``/``va850`` come from :meth:`_interp_to_plev19`, which BOUNDED
           -extrapolates below the lowest model level (inherited shared-helper
           behaviour, identical to :meth:`collect`; not masked to NaN).
-        * The zonal ``MonthlyAccumulator`` arithmetic-averages cells per lat
-          band (inherited); exact only for equal-area cells — a variable-
-          resolution MPAS mesh biases the zonal mean.  The SPATIAL (regridded)
-          CMOR path is unaffected (area-neutral IDW to a regular grid).
+        * The zonal ``MonthlyAccumulator`` band means are weighted by
+          *cell_area* (MPAS ``areaCell``, #2905); without it they fall back
+          to the cell-count mean, exact only for equal-area cells.
 
         Commit is ATOMIC: every regrid / plev interpolation AND the zonal
         lat-length check (the failure-prone work) run in PHASE 1, before any
@@ -1882,6 +1972,9 @@ class DiagnosticCollector:
         lat_deg : array, shape ``(nCells,)``, optional
             Cell-centre latitude [degrees] for the zonal-mean bands.  When
             ``None`` the zonal accumulator is skipped.
+        cell_area : array, shape ``(nCells,)``, optional
+            Cell area [m2] (MPAS ``areaCell``) weighting the zonal band
+            means.  ``None`` = cell-count mean (exact only for equal areas).
         q_v : array, shape ``(nCells, nlev)``, optional
             Water-vapour mixing ratio [kg/kg].
         u_east, v_north : array, shape ``(nCells, nlev)``, optional
@@ -2269,6 +2362,9 @@ class DiagnosticCollector:
                     cloud_optics_inhomogeneity="constant",
                     cloud_inhomogeneity_factor=1.0,
                     cloud_partial_coverage_optics="none",
+                    # ICON's set_max_reff factor on the radiative water
+                    # (r_eff_scheme "icon_nwp") is optics too.
+                    r_eff_scheme="repo",
                 )
                 cloud_props = compute_cloud_properties(
                     jnp.asarray(T_np),
@@ -2375,6 +2471,16 @@ class DiagnosticCollector:
                 raise ValueError(
                     "feed_cmip_accumulators_native: lat_deg has non-finite "
                     "values")
+            area_np = None
+            if cell_area is not None:
+                area_np = np.asarray(cell_area, dtype=np.float64)
+                if (area_np.shape != (_ncol,)
+                        or not np.all(np.isfinite(area_np))
+                        or np.any(area_np <= 0.0)):
+                    raise ValueError(
+                        "feed_cmip_accumulators_native: cell_area must be "
+                        f"finite, positive, shape ({_ncol},); got "
+                        f"{area_np.shape}")
             if include_state:
                 z2d['T_low'] = np.asarray(T_low)   # lowest model level, NOT 2 m tas
             if precip_np is not None:
@@ -2445,11 +2551,14 @@ class DiagnosticCollector:
             if _same_bin:
                 _state_z, _flux_z = z2d, {}
             if _state_z:
-                self.monthly_accum.add_2d(doy, year, _state_z, lat_np)
+                self.monthly_accum.add_2d(doy, year, _state_z, lat_np,
+                                          area=area_np)
             if _flux_z:
-                self.monthly_accum.add_2d(flux_doy, flux_year, _flux_z, lat_np)
+                self.monthly_accum.add_2d(flux_doy, flux_year, _flux_z, lat_np,
+                                          area=area_np)
             if z3d:
-                self.monthly_accum.add_3d(doy, year, z3d, lat_np)
+                self.monthly_accum.add_3d(doy, year, z3d, lat_np,
+                                          area=area_np)
             fed = True
 
         return fed
@@ -2531,6 +2640,28 @@ class DiagnosticCollector:
                 **{k: np.array(v) for k, v in moisture_data.items()},
             )
 
+    def feed_convective_diagnostics(self, day: int, duration: float, sums: dict) -> None:
+        """Regrid native-grid time integrals into one exact calendar day."""
+        fields = {name: self._regrid_to_latlon_2d(np.asarray(value, dtype=np.float64))
+                  for name, value in sums.items()}
+        if any(value is None for value in fields.values()):
+            raise ValueError("ICON convective diagnostics require horizontal regridding")
+        year, doy = divmod(int(day), 365)
+        self._convective_monthly.add_2d(doy + 1, year, fields, duration=float(duration))
+        self._convective_daily.add_2d(doy + 1, year, fields, duration=float(duration))
+
+    def reset_convective_accumulators(self) -> None:
+        """Start empty calendar buckets for the optional convective channel."""
+        from legoesm.diagnostics.monthly_means import (
+            SpatialDailyAccumulator, SpatialMonthlyAccumulator,
+        )
+
+        self._convective_monthly = SpatialMonthlyAccumulator(
+            nlat=self._cmip_nlat, nlon=self._cmip_nlon, nlev=self.nlev)
+        self._convective_daily = SpatialDailyAccumulator(
+            nlat=self._cmip_nlat, nlon=self._cmip_nlon, track_extremes=set())
+        self.restored_convective_diagnostics = False
+
     def flush_cmip_monthly(self, current_day: float, *,
                            write: bool = True) -> None:
         """Write completed CMIP months incrementally and free their memory.
@@ -2549,18 +2680,16 @@ class DiagnosticCollector:
         if self._spatial_monthly is None or self.cf_writer is None:
             return
 
-        doy, _ = day_to_calendar(current_day)
-        current_year = int(current_day // 365.0)
-        current_month = MonthlyAccumulator.day_to_month(doy)
-
-        data = self._spatial_monthly.pop_completed_months(
-            current_year, current_month,
-        )
-        months = data.get('months', [])
-        if not months or not write:
-            return
-
-        self._write_cmip_data(data)
+        for accum in (self._spatial_monthly, self._convective_monthly):
+            if accum is not None:
+                cutoff = (_convective_end_day(current_day)
+                          if accum is self._convective_monthly else current_day)
+                doy, _ = day_to_calendar(cutoff)
+                current_year = int(cutoff // 365.0)
+                current_month = MonthlyAccumulator.day_to_month(doy)
+                data = accum.pop_completed_months(current_year, current_month)
+                if write and data.get("months"):
+                    self._write_cmip_data(data)
 
     def finalize_cmip_daily(self, current_day: float) -> None:
         """Write the COMPLETED days of the CMIP6 ``day`` table if a CMIP
@@ -2574,24 +2703,73 @@ class DiagnosticCollector:
         are emitted (and freed).  The in-progress day is deliberately withheld
         — writing it here and again from the restart segment (which resumes
         inside the same ``(year, doy)``) would create duplicate ``time``
-        coordinates, since ``CFWriter.write_field`` appends blindly.  The one
-        boundary day straddling the exit is therefore a bounded imperfection
-        (its restart-segment mean omits the pre-exit samples), matching the
-        monthly-boundary limitation; a fully lossless chain would require
-        checkpointing the accumulator state.  Guarded on ``cf_writer`` and the
+        coordinates, since ``CFWriter.write_field`` appends blindly.  The
+        withheld samples remain in the accumulator and are carried by
+        :meth:`save_cmor_accumulators` to the restart segment.  Guarded on
+        ``cf_writer`` and the
         daily accumulator (no-op for non-CMOR / daily-off runs)."""
         if self._spatial_daily is None or self.cf_writer is None:
             return
-        doy, _ = day_to_calendar(current_day)
-        current_year = int(current_day // 365.0)
-        data = self._spatial_daily.pop_completed_days(current_year, int(doy))
-        if not data.get('days'):
-            return
-        lat, lon = self._cmip_target_latlon()
-        # Preserve hourly-extreme metadata on restart-chain flushes too.
-        self.cf_writer.write_daily(
-            data, lat=lat, lon=lon,
-            extra_attrs_by_var=self._daily_extreme_attrs())
+        for accum in (self._spatial_daily, self._convective_daily):
+            if accum is None:
+                continue
+            cutoff = (_convective_end_day(current_day)
+                      if accum is self._convective_daily else current_day)
+            doy, _ = day_to_calendar(cutoff)
+            current_year = int(cutoff // 365.0)
+            data = accum.pop_completed_days(current_year, int(doy))
+            if data.get("days"):
+                lat, lon = self._cmip_target_latlon()
+                self.cf_writer.write_daily(
+                    data, lat=lat, lon=lon,
+                    extra_attrs_by_var=self._daily_extreme_attrs())
+
+    def finalize_cmip_files(self, final_day: float) -> dict:
+        """End-of-run CMOR write that keeps a completed run EXTENDABLE (#2866).
+
+        Writes (and pops) only the COMPLETE periods: months strictly before the
+        month of ``final_day`` and days strictly before its day — the same
+        rule as the incremental :meth:`flush_cmip_monthly` /
+        :meth:`finalize_cmip_daily`.  A month (or day) still in progress at
+        ``final_day`` is WITHHELD, never written as a full-period mean; it stays
+        in the accumulators so the final checkpoint's sidecar carries it to a
+        run-extending restart, which completes and writes it once.  Then writes
+        the ``fx`` table and closes the writer.
+
+        Returns ``{"months": {(year, month): n_samples},
+        "days": {(year, doy): n_samples}}`` for the withheld buckets, so the
+        caller can report them.  No-op (empty dict) without a CMIP writer.
+        """
+        if self.cf_writer is None:
+            return {}
+        # The flush helpers pop BEFORE they write: on a writer failure restore
+        # the pre-write state, so the terminal sidecar never persists periods
+        # that were popped but not written (the NetCDF may still hold a
+        # partial append — the CMOR writer is not transactional).
+        accums = [a for a in (self._spatial_monthly, self._spatial_daily,
+                              self._convective_monthly, self._convective_daily)
+                  if a is not None]
+        before = [a.get_state() for a in accums]
+        try:
+            self.flush_cmip_monthly(final_day)
+            self.finalize_cmip_daily(final_day)
+            self._write_cmip_fixed_files()
+            self.cf_writer.close()
+        except Exception:
+            for a, st in zip(accums, before):
+                a.set_state(st)
+            raise
+        withheld: dict = {"months": {}, "days": {}}
+        sm = self._spatial_monthly
+        if sm is not None:
+            withheld["months"] = {
+                k: sm._call_counts.get(k, 0)
+                for k in sorted(set(sm._data_2d) | set(sm._data_3d))}
+        sd = self._spatial_daily
+        if sd is not None:
+            withheld["days"] = {k: sd._call_counts.get(k, 0)
+                                for k in sorted(sd._data)}
+        return withheld
 
     def finalize_cmip_fixed(self) -> None:
         """Write the CMOR ``fx`` table (areacella / sftlf / orog) if a CMIP
@@ -2611,7 +2789,19 @@ class DiagnosticCollector:
         if self.cf_writer is not None:
             self._write_cmip_fixed_files()
 
-    def save_cmor_accumulators(self, path: str | Path) -> None:
+    def _cmor_accumulators(self, convective_only: bool) -> dict:
+        if convective_only:
+            return {
+                "convective_monthly.": self._convective_monthly,
+                "convective_daily.": self._convective_daily,
+            }
+        return {
+            "monthly.": self._spatial_monthly,
+            "daily.": self._spatial_daily,
+            "zonal.": self.monthly_accum,
+        }
+
+    def save_cmor_accumulators(self, path: str | Path, *, convective_only: bool = False) -> None:
         """Persist the CMOR accumulator state to an additive sidecar ``.npz``.
 
         Serializes the spatial-monthly, spatial-daily, and zonal-monthly
@@ -2632,11 +2822,7 @@ class DiagnosticCollector:
         if self.cf_writer is None:
             return
         merged: dict[str, np.ndarray] = {}
-        for prefix, accum in (
-            ("monthly.", self._spatial_monthly),
-            ("daily.", self._spatial_daily),
-            ("zonal.", self.monthly_accum),
-        ):
+        for prefix, accum in self._cmor_accumulators(convective_only).items():
             if accum is None:
                 continue
             for key, arr in accum.get_state().items():
@@ -2658,7 +2844,7 @@ class DiagnosticCollector:
             tmp_path.unlink(missing_ok=True)  # never leave a partial temp
             raise
 
-    def load_cmor_accumulators(self, path: str | Path) -> bool:
+    def load_cmor_accumulators(self, path: str | Path, *, convective_only: bool = False) -> bool:
         """Restore CMOR accumulator state from a sidecar written by
         :meth:`save_cmor_accumulators`.
 
@@ -2671,11 +2857,7 @@ class DiagnosticCollector:
         path = Path(path)
         if self.cf_writer is None or not path.exists():
             return False
-        namespaced = {
-            "monthly.": self._spatial_monthly,
-            "daily.": self._spatial_daily,
-            "zonal.": self.monthly_accum,
-        }
+        namespaced = self._cmor_accumulators(convective_only)
         substates: dict[str, dict] = {prefix: {} for prefix in namespaced}
         with np.load(str(path), allow_pickle=False) as npz:
             stamp = (str(npz[_SIDECAR_SAMPLING_KEY])
@@ -2699,9 +2881,13 @@ class DiagnosticCollector:
         for prefix, accum in namespaced.items():
             sub = substates[prefix]
             if accum is not None and sub:
-                accum.set_state(sub)
+                if convective_only:
+                    accum.set_state(sub, field_names=self.convective_diagnostic_names)
+                    self.restored_convective_diagnostics = True
+                else:
+                    accum.set_state(sub)
                 restored = True
-        if restored and not self.produces_tas:
+        if restored and not convective_only and not self.produces_tas:
             buckets = [
                 *(self._spatial_monthly._data_2d.values()
                   if self._spatial_monthly is not None else ()),
@@ -2718,8 +2904,16 @@ class DiagnosticCollector:
                     "partial month.")
         return restored
 
-    def save(self, output_dir: str | Path) -> None:
-        """Save all accumulated diagnostics to disk."""
+    def save(self, output_dir: str | Path,
+             final_day: float | None = None) -> dict:
+        """Save all accumulated diagnostics to disk.
+
+        ``final_day`` (the run's end day) selects the extendable CMOR write
+        (:meth:`finalize_cmip_files`): an in-progress month/day is withheld and
+        returned rather than written as a full mean (#2866).  ``None`` (no
+        restartable end state, e.g. a blown-up run) writes every bucket,
+        subject to the accumulators' partial-period guard.
+        """
         output_dir = Path(output_dir)
         output_dir.mkdir(parents=True, exist_ok=True)
 
@@ -2771,10 +2965,13 @@ class DiagnosticCollector:
             np.savez(output_dir / "snapshots.npz", **snap_data)
 
         if self.cf_writer is not None:
+            if final_day is not None:
+                return self.finalize_cmip_files(final_day)
             self._write_cmip_monthly_files()
             self._write_cmip_daily_files()
             self._write_cmip_fixed_files()
             self.cf_writer.close()
+        return {}
 
     def _write_cmip_monthly_files(self) -> None:
         """Write CMIP-compliant NetCDF files from the spatial accumulator.
@@ -2976,6 +3173,12 @@ class DiagnosticCollector:
                 var_name = key[len("field_2d_"):]
                 field_slice = arr[i]
                 if np.all(np.isnan(field_slice)):
+                    continue
+                if var_name in self.convective_diagnostic_names:
+                    self.cf_writer.write_field(
+                        var_name=var_name, data=field_slice, time=time_mid,
+                        time_bounds=time_bounds, lat=lat, lon=lon,
+                        table=CONVECTIVE_MONTHLY_TABLE)
                     continue
                 try:
                     self.cf_writer.write_field(

@@ -6,7 +6,7 @@ spectral):
 
 - ``CompressibleEulerConfig`` — base configuration NamedTuple
 - ``compute_exner_perturbation`` — Exner function perturbation from EOS
-- ``sponge_profile`` — Rayleigh damping profile
+- (the Rayleigh sponge profile lives in ``legoesm.core.sponge``)
 - ``acoustic_substeps`` — forward-backward acoustic substeps
 - ``acoustic_substeps_semi_implicit`` — tridiagonal implicit acoustic substeps
 
@@ -104,6 +104,7 @@ from legoesm.atmosphere.physics.turbulence.amd import (AMD_DENOM_FLOOR_WIDTH,
                                                         AMD_FLOOR_WIDTH)
 from legoesm.atmosphere.physics.turbulence.vreman import VREMAN_BBETA_GUARD_WIDTH
 from legoesm import constants
+from legoesm.thermo import density_temperature, modified_moist_potential_temperature
 
 
 class CompressibleEulerConfig(NamedTuple):
@@ -171,7 +172,8 @@ class CompressibleEulerConfig(NamedTuple):
                                           # Only active when
                                           # semi_implicit_acoustic=True.
     substep_horizontal_acoustic: bool = False
-                                          # Plane SI dycore only. When True the
+                                          # Plane dycore only (SI or explicit
+                                          # vertical acoustics). When True the
                                           # horizontal pressure gradient AND the
                                           # mass-continuity divergence are moved
                                           # OUT of the slow tendency and INTO the
@@ -191,6 +193,16 @@ class CompressibleEulerConfig(NamedTuple):
                                           # theta_0/rho_0. Substepping the
                                           # horizontal acoustic terms lowers their
                                           # effective CFL to c_s*dt/(nsub*dx) << 1.
+                                          # The vertical-only split (False) is
+                                          # unstable at every dt tested for
+                                          # grid-scale modes with horizontal +
+                                          # vertical structure (the explicit
+                                          # 200 m warm bubble blows up at dt=0.5
+                                          # AND dt=0.1 s); use True (subject to
+                                          # the full split's own combined
+                                          # substep acoustic CFL,
+                                          # c_s*dt_s*sqrt(dx^-2+dy^-2+dz^-2) < 1
+                                          # for an explicit vertical leg).
                                           # Default False preserves the iter-183
                                           # coarse-grid contract bit-for-bit.
     # The following two knobs are consumed ONLY by the doubly-periodic
@@ -486,11 +498,74 @@ class CompressibleEulerConfig(NamedTuple):
                                           # storage dtype each stage, SSP-RK3 uses
                                           # rounding-safe combinations, and the
                                           # dry-mass fixer sums run in fp64.
+    hail_slot: int | None = None         # plane CRM slot from option_tracers
 
 
 # ==============================================================================
 # Equation of state
 # ==============================================================================
+
+# ============================================================================
+# Moisture in the equation of state and the pressure gradient (MPAS / Skamarock-Klemp NH cores)
+# ============================================================================
+
+#: Default NH water-slot layout (the microphysics layout of the MPAS NH and
+#: spectral NH tracer arrays): slot 0 = q_v, slots 1-5 = q_c, q_r, q_i, q_s,
+#: q_g (mixing ratios per kg of dry air); slots >= 6 are number
+#: concentrations and carry no mass.  The cores take it from their config
+#: (``water_vapour_slot`` / ``condensate_slots``) so a run carrying passive
+#: tracers names its layout explicitly (``water_vapour_slot=None``: no water).
+NH_VAPOUR_SLOT = 0
+NH_CONDENSATE_SLOTS = (1, 2, 3, 4, 5)
+
+
+def moist_theta_factors(theta_total, tracers, vapour_slot=NH_VAPOUR_SLOT,
+                        condensate_slots=NH_CONDENSATE_SLOTS, density="dry"):
+    """``(theta_eos - theta, theta_pgf)``: the potential temperature the
+    equation of state takes (``pi`` from ``rho theta_eos``) and the one the
+    pressure-gradient coefficient ``-c_p theta_pgf grad pi`` takes.
+
+    ``density="dry"`` -- the MPAS form (Skamarock et al. 2012, MWR 140,
+    eqs. 2-5): the core's density is DRY air, ``tracers`` are MIXING
+    ratios; ``theta_eos = theta_m = theta (1 + (R_v/R_d) q_v)`` and
+    ``-(rho_d/rho_m) grad p`` gives ``theta_pgf = theta_m / (1 + q_t)``,
+    ``q_t`` vapour + all condensate.
+    ``density="total"`` -- the core's density is the TOTAL (moist) density,
+    ``tracers`` mass fractions: ``p = rho R_d T_rho``, so ``theta_eos =
+    theta_pgf = theta_rho = theta (1 + (R_v/R_d - 1) q_v - q_cond)``
+    (``legoesm.thermo.density_temperature``).
+    ``tracers`` (..., n_tr); ``vapour_slot`` /
+    ``condensate_slots`` name the water slots (condensate slots past
+    ``n_tr`` are absent species).  ``None`` when the state carries no
+    tracers or ``vapour_slot is None`` (the dry path, bit for bit); with
+    all water zero both outputs are exact (``+0`` and ``theta``).  The
+    prognostic stays the dry ``theta`` (``theta_m`` diagnosed: the same
+    continuous system while water is only advected)."""
+    if vapour_slot is None or tracers.ndim < 3 or tracers.shape[-1] == 0:
+        return None
+    n_tr = tracers.shape[-1]
+    if not 0 <= vapour_slot < n_tr:
+        raise ValueError(f"water_vapour_slot {vapour_slot} outside the "
+                         f"{n_tr} tracer slots")
+    if (any(k < 0 for k in condensate_slots) or vapour_slot in condensate_slots
+            or len(set(condensate_slots)) != len(condensate_slots)):
+        raise ValueError(f"condensate_slots {condensate_slots} must be distinct, "
+                         f"non-negative and exclude the vapour slot {vapour_slot}")
+    q_v = tracers[..., vapour_slot]
+    q_t = q_v
+    q_cond = 0.0
+    for k in condensate_slots:
+        if k < n_tr:                       # absent trailing species
+            q_t = q_t + tracers[..., k]
+            q_cond = q_cond + tracers[..., k]
+    if density == "total":
+        theta_rho = density_temperature(theta_total, q_v, q_cond)
+        return theta_rho - theta_total, theta_rho
+    if density != "dry":
+        raise ValueError(f"density must be 'dry' or 'total', got {density!r}")
+    theta_m = modified_moist_potential_temperature(theta_total, q_v)
+    return theta_m - theta_total, theta_m / (1.0 + q_t)
+
 
 def compute_exner_perturbation(
     rho_prime: jax.Array,
@@ -539,45 +614,6 @@ def compute_exner_perturbation(
 
 
 # ==============================================================================
-# Sponge layer
-# ==============================================================================
-
-def sponge_profile(
-    z_full: jax.Array,
-    H: float,
-    sponge_width: float,
-    sponge_coeff: float,
-    shape: str = "sin2",
-) -> jax.Array:
-    """Compute Rayleigh damping coefficient profile.
-
-    Increases from 0 to ``sponge_coeff`` over the top ``sponge_width`` metres.
-    ``shape`` (static config string) selects the taper:
-
-    * ``"sin2"`` (default) — ``sin²(0.5π·frac)``, a gentle ramp.
-    * ``"sam_rational"`` — SAM ``damping.f90``: ``zzz/(1+zzz)`` with
-      ``zzz=100·frac²`` (``frac=(ν−nub)/(1−nub)`` exactly, since the sponge
-      base ``H−sponge_width`` ⇔ SAM ``nub``). Ramps FAST after the base (≈half
-      strength by ``frac=0.1``) — concentrates the damping in the lower sponge,
-      unlike sin²'s upward-shifted profile. SAM-faithful CRM runs use this.
-
-    Returns shape (nlev,).
-    """
-    z_sponge_bottom = H - sponge_width
-    # Fraction into sponge layer: 0 below, 1 at top
-    frac = jnp.clip((z_full - z_sponge_bottom) / sponge_width, 0.0, 1.0)
-    if shape == "sam_rational":
-        zzz = 100.0 * frac ** 2
-        return sponge_coeff * zzz / (1.0 + zzz)
-    if shape == "sin2":
-        return sponge_coeff * jnp.sin(0.5 * jnp.pi * frac) ** 2
-    raise ValueError(
-        f"Unknown sponge profile shape: {shape!r}. Expected "
-        f"'sin2' or 'sam_rational'."
-    )
-
-
-# ==============================================================================
 # Acoustic substeps (forward-backward)
 # ==============================================================================
 
@@ -623,6 +659,32 @@ def _theta_vert_advection_van_leer_kernel(
     return (flux_div + dwdz) / J[..., None]
 
 
+def _moist_acoustic_thetas(theta_p_c, theta_total, theta_rho_fn):
+    """``(theta_eos', theta_pgf, theta_buoy')`` for the acoustic w-equation.
+
+    Dry (``theta_rho_fn`` None, or it returns its argument itself -- the
+    shared ``moist_density_temperature`` does when the state carries no
+    water): ``(theta', theta, theta')``, the same arrays, bit for bit.
+    Moist, TOTAL-density form (``moist_theta_factors(density="total")``):
+    ``p = rho R_d T_rho`` so the EOS and the PGF coefficient take the density
+    potential temperature ``theta_rho = theta (1 + (R_v/R_d - 1) q_v -
+    q_cond)`` and the buoyancy ``g (theta' + theta_rho - theta) / theta_0``
+    (vapour lightens, condensate loads).  The prognostic stays the dry
+    ``theta``; water is frozen over the acoustic loop.  In the
+    semi-implicit kernels with ``implicit_buoyancy`` the implicit bands keep
+    the dry reference linearisation (``theta_0``, ``dtheta_ref/dz``); the
+    moist part (``theta_rho - theta``, frozen water) stays in the explicit
+    right-hand side.
+    """
+    if theta_rho_fn is None:
+        return theta_p_c, theta_total, theta_p_c
+    theta_rho = theta_rho_fn(theta_total)
+    if theta_rho is theta_total:
+        return theta_p_c, theta_total, theta_p_c
+    delta = theta_rho - theta_total
+    return theta_p_c + delta, theta_rho, theta_p_c + delta
+
+
 def acoustic_column_kernel(
     w_c: jax.Array,
     theta_p_c: jax.Array,
@@ -633,6 +695,7 @@ def acoustic_column_kernel(
     beta: float,
     g: float,
     theta_vert_van_leer: bool = False,
+    theta_rho_fn=None,
 ) -> tuple[jax.Array, jax.Array, jax.Array]:
     """Single forward-backward acoustic substep (column-local algebra).
 
@@ -682,15 +745,17 @@ def acoustic_column_kernel(
     )
 
     # --- Forward: update w ---
-    pi_p = compute_exner_perturbation(rho_p_c, theta_p_c, height_coord)
+    theta_eos_p, theta_pgf, theta_b = _moist_acoustic_thetas(
+        theta_p_c, theta_total, theta_rho_fn)
+    pi_p = compute_exner_perturbation(rho_p_c, theta_eos_p, height_coord)
 
     dpi_dz_inner = (pi_p[..., :-1] - pi_p[..., 1:]) / (
         0.5 * (dz[:-1] + dz[1:])
     )
 
-    theta_half_inner = 0.5 * (theta_total[..., :-1] + theta_total[..., 1:])
+    theta_half_inner = 0.5 * (theta_pgf[..., :-1] + theta_pgf[..., 1:])
 
-    theta_p_half = 0.5 * (theta_p_c[..., :-1] + theta_p_c[..., 1:])
+    theta_p_half = 0.5 * (theta_b[..., :-1] + theta_b[..., 1:])
     theta_0_half = 0.5 * (theta_0[:-1] + theta_0[1:])
     buoyancy = g * theta_p_half / theta_0_half
 
@@ -742,6 +807,48 @@ def acoustic_column_kernel(
     return (w_new, theta_p_new, rho_p_new)
 
 
+def _run_acoustic_scan(
+    substep_body,
+    init_carry: tuple[jax.Array, jax.Array, jax.Array],
+    n_substeps: int,
+    *,
+    unroll: int | bool = 1,
+) -> tuple[jax.Array, jax.Array, jax.Array]:
+    """Run ``n_substeps`` acoustic iterations via ``jax.lax.scan``.
+
+    Uses ``jax.lax.scan(..., unroll=unroll)`` so XLA compiles one substep body
+    instead of duplicating HLO ``n_substeps`` times (keeping compile time O(1)
+    on GPU/TPU and reverse-mode ``jax.grad`` clean).  Falls back to a Python
+    loop only if ``substep_body`` changes carry dtypes/shapes on iteration 1
+    (mixed-precision promotion guard, matching ``semi_implicit.py``).
+    """
+    n = int(n_substeps)
+    if n < 0:
+        raise ValueError(f"n_substeps must be >= 0, got {n_substeps!r}")
+    if n == 0:
+        return init_carry
+    out_spec = jax.eval_shape(substep_body, init_carry)
+    if (
+        jax.tree.structure(out_spec) == jax.tree.structure(init_carry)
+        and all(
+            o.dtype == jnp.result_type(x) and o.shape == x.shape
+            for o, x in zip(jax.tree.leaves(out_spec), jax.tree.leaves(init_carry))
+        )
+    ):
+        final_carry, _ = jax.lax.scan(
+            lambda carry, _: (substep_body(carry), None),
+            init_carry,
+            xs=None,
+            length=n,
+            unroll=unroll,
+        )
+        return final_carry
+    carry = init_carry
+    for _ in range(n):
+        carry = substep_body(carry)
+    return carry
+
+
 def acoustic_substeps(
     state: NonHydrostaticState,
     slow_tend: NonHydrostaticTendencies,
@@ -751,6 +858,9 @@ def acoustic_substeps(
     height_coord: HeightCoordinate,
     terrain_metric: TerrainMetric,
     euler_config: CompressibleEulerConfig,
+    *,
+    unroll: int | bool = 1,
+    theta_rho_fn=None,
 ) -> NonHydrostaticState:
     """Run N acoustic substeps using forward-backward scheme.
 
@@ -796,16 +906,12 @@ def acoustic_substeps(
         w_c, theta_p_c, rho_p_c = carry
         return acoustic_column_kernel(
             w_c, theta_p_c, rho_p_c,
-            height_coord, J, dt_s, beta, g,
+            height_coord, J, dt_s, beta, g, theta_rho_fn=theta_rho_fn,
         )
 
-    # Python-loop unroll (n_substeps is compile-time static via
-    # SplitExplicitConfig). See semi-implicit variant for full rationale.
-    w_final, theta_p_final, rho_p_final = (w, theta_p, rho_p)
-    for _i in range(int(n_substeps)):
-        w_final, theta_p_final, rho_p_final = substep_body(
-            (w_final, theta_p_final, rho_p_final),
-        )
+    w_final, theta_p_final, rho_p_final = _run_acoustic_scan(
+        substep_body, (w, theta_p, rho_p), n_substeps, unroll=unroll,
+    )
 
     return NonHydrostaticState(
         u=state.u,
@@ -931,6 +1037,7 @@ def semi_implicit_acoustic_column_kernel(
     precomputed_tridiag: tuple[jax.Array, jax.Array, jax.Array] | None = None,
     si_w_vertical_filter_nu: float = 0.0,
     theta_vert_van_leer: bool = False,
+    theta_rho_fn=None,
 ) -> tuple[jax.Array, jax.Array, jax.Array]:
     """Single semi-implicit acoustic substep (column-local algebra).
 
@@ -981,10 +1088,12 @@ def semi_implicit_acoustic_column_kernel(
     )
 
     # --- Explicit RHS for w (same as forward step) ---
-    pi_p = compute_exner_perturbation(rho_p_c, theta_p_c, height_coord)
+    theta_eos_p, theta_pgf, theta_b = _moist_acoustic_thetas(
+        theta_p_c, theta_total, theta_rho_fn)
+    pi_p = compute_exner_perturbation(rho_p_c, theta_eos_p, height_coord)
     dpi_dz_inner = (pi_p[..., :-1] - pi_p[..., 1:]) / dz_inner
-    theta_half_inner = 0.5 * (theta_total[..., :-1] + theta_total[..., 1:])
-    theta_p_half = 0.5 * (theta_p_c[..., :-1] + theta_p_c[..., 1:])
+    theta_half_inner = 0.5 * (theta_pgf[..., :-1] + theta_pgf[..., 1:])
+    theta_p_half = 0.5 * (theta_b[..., :-1] + theta_b[..., 1:])
     theta_0_half = 0.5 * (theta_0[:-1] + theta_0[1:])
     buoyancy = g * theta_p_half / theta_0_half
     dw_dt_inner = (
@@ -1109,6 +1218,9 @@ def acoustic_substeps_semi_implicit(
     height_coord: HeightCoordinate,
     terrain_metric: TerrainMetric,
     euler_config: CompressibleEulerConfig,
+    *,
+    unroll: int | bool = 1,
+    theta_rho_fn=None,
 ) -> NonHydrostaticState:
     """Semi-implicit acoustic substeps using tridiagonal solve for w.
 
@@ -1198,11 +1310,13 @@ def acoustic_substeps_semi_implicit(
         )
 
         # --- Explicit RHS for w (same as forward step) ---
-        pi_p = compute_exner_perturbation(rho_p_c, theta_p_c, height_coord)
+        theta_eos_p, theta_pgf, theta_b = _moist_acoustic_thetas(
+            theta_p_c, theta_total, theta_rho_fn)
+        pi_p = compute_exner_perturbation(rho_p_c, theta_eos_p, height_coord)
         dpi_dz_inner = (pi_p[..., :-1] - pi_p[..., 1:]) / dz_inner
 
-        theta_half_inner = 0.5 * (theta_total[..., :-1] + theta_total[..., 1:])
-        theta_p_half = 0.5 * (theta_p_c[..., :-1] + theta_p_c[..., 1:])
+        theta_half_inner = 0.5 * (theta_pgf[..., :-1] + theta_pgf[..., 1:])
+        theta_p_half = 0.5 * (theta_b[..., :-1] + theta_b[..., 1:])
         theta_0_half = 0.5 * (theta_0[:-1] + theta_0[1:])
         buoyancy = g * theta_p_half / theta_0_half
 
@@ -1267,15 +1381,9 @@ def acoustic_substeps_semi_implicit(
 
         return (w_new, theta_p_new, rho_p_new)
 
-    # Python-loop unroll: n_substeps is compile-time static so XLA can
-    # fuse the post-cuSPARSE tail of one substep with the pre-cuSPARSE
-    # head of the next. lax.fori_loop kept the substeps as a while-loop
-    # and prevented inter-iteration fusion.
-    w_final, theta_p_final, rho_p_final = (w, theta_p, rho_p)
-    for _i in range(int(n_substeps)):
-        w_final, theta_p_final, rho_p_final = substep_body(
-            (w_final, theta_p_final, rho_p_final),
-        )
+    w_final, theta_p_final, rho_p_final = _run_acoustic_scan(
+        substep_body, (w, theta_p, rho_p), n_substeps, unroll=unroll,
+    )
 
     return NonHydrostaticState(
         u=state.u,

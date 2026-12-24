@@ -1,0 +1,77 @@
+RESULT gap base presence_width: 294/300 nonzero, max 5.1745616740e-01
+RESULT gap base temperature_width_K: 80/300 nonzero, max 5.7968836983e-01
+RESULT gap base limiter_rel_width: 298/300 nonzero, max 2.5242074785e-03
+RESULT gap base positive_part_rel_width: 300/300 nonzero, max 6.1819661685e-01
+RESULT gap base comparison_rel_width: 299/300 nonzero, max 2.0704860956e-03
+RESULT gap base default: 300/300 nonzero, max 6.1819661813e-01
+RESULT water base: 3.0158167630e-15 kg/m2
+RESULT gap l_cv_off presence_width: 294/300 nonzero, max 5.1745616740e-01
+RESULT gap l_cv_off temperature_width_K: 80/300 nonzero, max 5.7968836983e-01
+RESULT gap l_cv_off limiter_rel_width: 298/300 nonzero, max 2.5242074785e-03
+RESULT gap l_cv_off positive_part_rel_width: 300/300 nonzero, max 6.1819661685e-01
+RESULT gap l_cv_off comparison_rel_width: 299/300 nonzero, max 2.0704860956e-03
+RESULT gap l_cv_off default: 300/300 nonzero, max 6.1819661813e-01
+RESULT water l_cv_off: 3.0158167630e-15 kg/m2
+RESULT gap ithermo_water_0 presence_width: 293/300 nonzero, max 5.1745616740e-01
+RESULT gap ithermo_water_0 temperature_width_K: 80/300 nonzero, max 5.7968836983e-01
+RESULT gap ithermo_water_0 limiter_rel_width: 298/300 nonzero, max 2.5242074785e-03
+RESULT gap ithermo_water_0 positive_part_rel_width: 300/300 nonzero, max 6.1819661685e-01
+RESULT gap ithermo_water_0 comparison_rel_width: 299/300 nonzero, max 2.1695723467e-03
+RESULT gap ithermo_water_0 default: 300/300 nonzero, max 6.1819661813e-01
+RESULT water ithermo_water_0: 3.0158167630e-15 kg/m2
+RESULT gap ldass_lhn presence_width: 294/300 nonzero, max 5.1745616740e-01
+RESULT gap ldass_lhn temperature_width_K: 80/300 nonzero, max 5.7968836983e-01
+RESULT gap ldass_lhn limiter_rel_width: 298/300 nonzero, max 2.5242074785e-03
+RESULT gap ldass_lhn positive_part_rel_width: 300/300 nonzero, max 6.1819661685e-01
+RESULT gap ldass_lhn comparison_rel_width: 299/300 nonzero, max 2.0704860956e-03
+RESULT gap ldass_lhn default: 300/300 nonzero, max 6.1819661813e-01
+RESULT water ldass_lhn: 3.0158167630e-15 kg/m2
+RESULT gap no_diag presence_width: 294/300 nonzero, max 5.1745616740e-01
+RESULT gap no_diag temperature_width_K: 80/300 nonzero, max 5.7968640629e-01
+RESULT gap no_diag limiter_rel_width: 298/300 nonzero, max 2.0075278530e-03
+RESULT gap no_diag positive_part_rel_width: 300/300 nonzero, max 6.1819661685e-01
+RESULT gap no_diag comparison_rel_width: 299/300 nonzero, max 2.0704860956e-03
+RESULT gap no_diag default: 300/300 nonzero, max 6.1819661813e-01
+RESULT water no_diag: 3.0158167630e-15 kg/m2
+RESULT gap qc0_qi0 presence_width: 273/300 nonzero, max 5.1745616740e-01
+RESULT gap qc0_qi0 temperature_width_K: 76/300 nonzero, max 5.7968794639e-01
+RESULT gap qc0_qi0 limiter_rel_width: 292/300 nonzero, max 7.0677714390e-03
+RESULT gap qc0_qi0 positive_part_rel_width: 300/300 nonzero, max 6.1819661685e-01
+RESULT gap qc0_qi0 comparison_rel_width: 299/300 nonzero, max 2.0704801478e-03
+RESULT gap qc0_qi0 default: 300/300 nonzero, max 6.1819661813e-01
+RESULT water qc0_qi0: 1.7486012638e-15 kg/m2
+RESULT gap satpres_ifs presence_width: 295/300 nonzero, max 5.1745616740e-01
+RESULT gap satpres_ifs temperature_width_K: 79/300 nonzero, max 5.7968836983e-01
+RESULT gap satpres_ifs limiter_rel_width: 298/300 nonzero, max 2.5242158311e-03
+RESULT gap satpres_ifs positive_part_rel_width: 300/300 nonzero, max 6.1819654956e-01
+RESULT gap satpres_ifs comparison_rel_width: 300/300 nonzero, max 1.7348853161e-03
+RESULT gap satpres_ifs default: 300/300 nonzero, max 6.1819655088e-01
+RESULT water satpres_ifs: 2.8310687128e-15 kg/m2
+RESULT gap subdomain presence_width: 278/300 nonzero, max 5.0020762849e-01
+RESULT gap subdomain temperature_width_K: 54/300 nonzero, max 5.9681987513e-01
+RESULT gap subdomain limiter_rel_width: 283/300 nonzero, max 2.7760089200e-03
+RESULT gap subdomain positive_part_rel_width: 296/300 nonzero, max 5.9759006335e-01
+RESULT gap subdomain comparison_rel_width: 292/300 nonzero, max 2.0704853758e-03
+RESULT gap subdomain default: 296/300 nonzero, max 5.9759006458e-01
+RESULT water subdomain: 1.6080886622e-15 kg/m2
+RESULT gap dt180 presence_width: 292/300 nonzero, max 6.2525953561e-01
+RESULT gap dt180 temperature_width_K: 85/300 nonzero, max 4.9388510876e-01
+RESULT gap dt180 limiter_rel_width: 293/300 nonzero, max 1.3703278409e-02
+RESULT gap dt180 positive_part_rel_width: 300/300 nonzero, max 7.4698630347e-01
+RESULT gap dt180 comparison_rel_width: 293/300 nonzero, max 2.3290519555e-02
+RESULT gap dt180 default: 300/300 nonzero, max 7.4698641351e-01
+RESULT water dt180: 5.8147930915e-15 kg/m2
+RESULT gap tunes presence_width: 292/300 nonzero, max 5.1745616740e-01
+RESULT gap tunes temperature_width_K: 80/300 nonzero, max 5.8571358095e-01
+RESULT gap tunes limiter_rel_width: 297/300 nonzero, max 2.7769608469e-03
+RESULT gap tunes positive_part_rel_width: 300/300 nonzero, max 6.1819785698e-01
+RESULT gap tunes comparison_rel_width: 299/300 nonzero, max 2.0637623017e-03
+RESULT gap tunes default: 300/300 nonzero, max 6.1819785789e-01
+RESULT water tunes: 2.2759572005e-15 kg/m2
+RESULT gap icon_input_cloudice2mom_2 presence_width: 116/160 nonzero, max 1.0000000000e+00
+RESULT gap icon_input_cloudice2mom_2 temperature_width_K: 32/160 nonzero, max 3.5623242398e-04
+RESULT gap icon_input_cloudice2mom_2 limiter_rel_width: 100/160 nonzero, max 1.6717104839e-02
+RESULT gap icon_input_cloudice2mom_2 positive_part_rel_width: 116/160 nonzero, max 2.7867732728e-03
+RESULT gap icon_input_cloudice2mom_2 comparison_rel_width: 67/160 nonzero, max 4.9741491753e-02
+RESULT gap icon_input_cloudice2mom_2 default: 116/160 nonzero, max 1.0000000000e+00
+RESULT water icon_input_cloudice2mom_2: 1.7499023064e-16 kg/m2

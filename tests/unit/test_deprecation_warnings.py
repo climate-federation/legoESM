@@ -45,7 +45,7 @@ class TestOceanDiscretizationAliases:
         from legoesm.grids.cubed_sphere import create_cubed_sphere
         from legoesm.ocean.vertical import create_ocean_z_star
 
-        grid = create_cubed_sphere(4)
+        grid = create_cubed_sphere(8, gnomonic="ed")
         z_coord = create_ocean_z_star(3)
         with warnings.catch_warnings(record=True) as w:
             warnings.simplefilter("always")
@@ -59,7 +59,7 @@ class TestOceanDiscretizationAliases:
         from legoesm.grids.cubed_sphere import create_cubed_sphere
         from legoesm.ocean.vertical import create_ocean_z_star
 
-        grid = create_cubed_sphere(4)
+        grid = create_cubed_sphere(8, gnomonic="ed")
         z_coord = create_ocean_z_star(3)
         with warnings.catch_warnings(record=True) as w:
             warnings.simplefilter("always")
@@ -143,7 +143,9 @@ class TestSupportedMatrix:
         # (tracer_transport_spectral landed without bumping this count, CI
         # dark) while this assertion still said 17; fv3_duo_primitive_
         # equations (the certified duo-cube lane) makes it 19.
-        assert len(ATMOSPHERE_MATRIX) == 17
+        # + speedy_primitive_equations (the SPEEDY dycore, speedy_pe.py) and
+        # icon_nh (the ICON nonhydrostatic lane) = 19.
+        assert len(ATMOSPHERE_MATRIX) == 19
         assert len(OCEAN_MATRIX) == 5
 
     def test_canonical_solver_names_helper(self):

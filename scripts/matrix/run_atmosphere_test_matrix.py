@@ -74,6 +74,11 @@ GRID_RESOLUTIONS: dict[str, str] = {
 
 GRID_TYPES = list(GRID_RESOLUTIONS.keys())
 
+# ICON-NH lane: a separate grid option (``--grid icon``), outside GRID_TYPES so
+# ``--grid all`` and the cross-grid summaries keep their composition.
+ICON_GRID_TYPE = "icon"
+ICON_RESOLUTION = "icon5"     # bisection level 5: 20480 triangles (~160 km)
+
 # Vertical level count for the matrix cases.  ``LEGOESM_MATRIX_NLEV`` overrides
 # it for a one-variable level-count arm (#1029: is the terrain pressure-gradient
 # truncation error, which falls with vertical resolution, what seeds the
@@ -262,7 +267,7 @@ def _gw31_diag_every(dt: float) -> int:
     document's 3000 s and 3600 s analysis times.  Raises if ``dt`` itself
     does not divide 600 s (the run could not hit those times either) or
     exceeds 100 s."""
-    from tests.test_cases.dcmip2012.gravity_wave_3_1 import check_step
+    from legoesm.atmosphere.idealized.dcmip2012.gravity_wave_3_1 import check_step
     if not (0.0 < dt <= 100.0):
         raise ValueError(f"gravity_wave_3_1: dt={dt!r} s is not in (0, 100] s")
     m = check_step(dt)    # the same rule as the cube adapter
@@ -351,6 +356,12 @@ _CASE_FAMILIES: dict[str, frozenset[str]] = {
     "mountain_rossby_5_0": frozenset({"hydro", "dcmip2008", "hughes"}),
     "rossby_haurwitz_6_0": frozenset({"hydro", "dcmip2008", "hughes"}),
     "rest_state_topo":    frozenset({"hydro", "dcmip2012", "hughes"}),
+    # ICON-NH lane (``--grid icon`` only; not part of ``--grid all``)
+    "icon_rest_topo":       frozenset({"nh", "dcmip2012"}),
+    "icon_gravity_wave":    frozenset({"nh", "dcmip2012"}),
+    "icon_jw_steady":       frozenset({"nh"}),
+    "icon_jw_baroclinic":   frozenset({"nh"}),
+    "icon_mountain_rossby": frozenset({"nh", "dcmip2008"}),
     # Tracer transport
     "dcmip_transport_11": frozenset({"tracer", "dcmip2012", "hughes"}),
     "dcmip_transport_12": frozenset({"tracer", "dcmip2012", "hughes"}),
@@ -550,6 +561,16 @@ def _build_test_matrix() -> list[TestCase]:
         # runner wiring is deferred to M1.b because the existing
         # ``run_held_suarez`` builds grids with default Earth radius.
 
+    # --- SPEEDY dycore (speedy_pe.py): a spectral VARIANT lane, T30 on its
+    # 96x48 Gaussian grid with SPEEDY's own L8 sigma levels (vertical label
+    # "speedy": never compared cross-grid with the L40 rows).  Dry cases only.
+    for case, dur, quick, kw in [
+            ("held_suarez", 200, 30, {}),
+            ("baroclinic", 10, 2, {}),
+            ("baroclinic_steady", 10, 2, {"perturbed": False})]:
+        matrix.append(TestCase("hydrostatic", case, "speedy", "T30", "speedy",
+                               dur, quick, dict(kw)))
+
     # --- Non-hydrostatic: cubed-sphere, icosahedral, and spectral only ---
     # (lat-lon NH dycore does not exist)
     nh_grids = ["cubed_sphere", "icosahedral", "spectral"]
@@ -564,6 +585,19 @@ def _build_test_matrix() -> list[TestCase]:
             matrix.append(TestCase(
                 "nonhydrostatic", case, g, res[g], "height", dur, quick,
                 dict(kw)))
+
+    # --- ICON-NH (triangular C-grid, the dual of the icosahedral mesh) ---
+    # Selected only by ``--grid icon`` (see ``ICON_GRID_TYPE``): ``--grid all``
+    # and the cross-grid summaries are unchanged.
+    for case, dur, quick in [
+        ("icon_rest_topo", 1.0, 6 / 24),
+        ("icon_gravity_wave", 1 / 24, 1 / 24),
+        ("icon_jw_steady", 9.0, 1.0),
+        ("icon_jw_baroclinic", 9.0, 1.0),
+        ("icon_mountain_rossby", 10.0, 1.0),
+    ]:
+        matrix.append(TestCase("nonhydrostatic", case, ICON_GRID_TYPE, ICON_RESOLUTION,
+                               "height", dur, quick, {}))
 
     # Fill in the primary equation-set family tag for the --list column.
     # Multi-tag membership (including paper vintage) is consulted
@@ -3630,7 +3664,7 @@ def _latlon_sw_initial_state(grid, test_num: int):
         # depth, NON-ROTATING (omega=0 grid above).  Same face-midpoint
         # analytic wind init as W6 (winds depend on lon AND lat), via
         # _modon_winds_geo; v_north is identically zero (pole-safe).
-        from tests.test_cases.colliding_modons import (
+        from legoesm.atmosphere.idealized.colliding_modons import (
             colliding_modons_latlon, _modon_winds_geo,
         )
         _cm = colliding_modons_latlon(grid)
@@ -3671,7 +3705,7 @@ def _ico_sw_initial_state(mesh, test_num: int):
     elif test_num == 8:
         # Colliding modons: geographic winds projected onto edge
         # normals (same pattern as the Williamson MPAS ICs).
-        from tests.test_cases.colliding_modons import (
+        from legoesm.atmosphere.idealized.colliding_modons import (
             colliding_modons_mpas)
         init_fns = {8: colliding_modons_mpas}
     else:
@@ -3753,7 +3787,7 @@ def run_shallow_water(tc: TestCase, output_dir: Path, days: float, *,
         # on the colliding_modons depth (Lin et al. 2017: 10 km,
         # sqrt(g*1e4) ~ 313 m/s), the Williamson cases on ~3000 m
         # equivalent.
-        from tests.test_cases.colliding_modons import _MODON_H0
+        from legoesm.atmosphere.idealized.colliding_modons import _MODON_H0
         _c_grav = _m.sqrt(_consts_grav.g * (_MODON_H0 if test_num == 8
                                             else 3000.0))
         dt = min(300.0, 0.5 * _dx_pole / _c_grav)
@@ -3897,7 +3931,7 @@ def run_shallow_water(tc: TestCase, output_dir: Path, days: float, *,
         import math
         # shallow-water wave speed; the modons use their own (deeper,
         # Lin et al. 2017: 10 km) depth so the CFL law still holds
-        from tests.test_cases.colliding_modons import _MODON_H0
+        from legoesm.atmosphere.idealized.colliding_modons import _MODON_H0
         _c_gw = math.sqrt(constants.g * (_MODON_H0 if test_num == 8
                                          else 5960.0))
         dt = min(600.0, 0.5 * grid.radius / (n_max * _c_gw))
@@ -3950,7 +3984,7 @@ def run_shallow_water(tc: TestCase, output_dir: Path, days: float, *,
             state = williamson_test6_spectral(grid)
             state = model.filter_initial_state(state)
         elif test_num == 8:
-            from tests.test_cases.colliding_modons import (
+            from legoesm.atmosphere.idealized.colliding_modons import (
                 colliding_modons_spectral)
             state = colliding_modons_spectral(grid)
             # One-time IC cleanup INCLUDING the wind fields: the modon
@@ -4194,7 +4228,7 @@ def run_cosine_bell(tc: TestCase, output_dir: Path, days: float, *,
     crossing only face EDGES (issue 504 isolation diagnostic, matching the
     FV3 ``test_cases.F90`` namelist default ``alpha = 0.0``).
     """
-    from tests.test_cases.cosine_bell import (
+    from legoesm.atmosphere.idealized.cosine_bell import (
         cosine_bell_cubesphere, cosine_bell_latlon,
         cosine_bell_mpas, cosine_bell_spectral,
         cosine_bell_error_norms, cosine_bell_exact,
@@ -4614,6 +4648,85 @@ def _hs_persistent_d_enabled() -> bool:
              or "1") in ("1", "true", "yes", "on"))
 
 
+def _speedy_lane(tc: "TestCase"):
+    """The SPEEDY dycore lane: (grid, sigma, dt, model, state, physics_fn,
+    scalar_fn, extract_fn, check_fn) for held_suarez / baroclinic(_steady).
+
+    Held-Suarez runs SPEEDY's own constants and its rest atmosphere + the HS
+    lanes' 1 K lowest-level noise (an isothermal 300 K start is 83 K above
+    SPEEDY's top-level semi-implicit Tref and violates the scheme's stability
+    condition).  The baroclinic rows run the legoESM constants their analytic
+    (Ullrich 2014) state is balanced in (docs/speedy_dycore.md)."""
+    from legoesm import constants
+    from legoesm.atmosphere.dynamics.gcm import speedy_pe as sp
+    from legoesm.atmosphere.dynamics.gcm.spectral_pe import (
+        isothermal_rest_state_spectral, spectral_pe_to_grid)
+    from legoesm.grids.gaussian import sh_synthesis_3d
+    if tc.resolution != "T30" or tc.vertical_coord != "speedy":
+        raise NotImplementedError(f"SPEEDY lane runs T30 L8 only, got {tc}")
+    sigma = sp.speedy_sigma_coordinate(8)
+    dt = sp.SPEEDY_T30_DT
+    if tc.case == "held_suarez":
+        from legoesm.atmosphere.forcing.idealized.held_suarez import (
+            held_suarez_forcing_spectral)
+        grid = sp.create_speedy_grid(30)
+        model = sp.SpeedyPrimitiveEquationModel(grid, sigma)
+        state = sp.speedy_rest_state(grid, sigma)
+        noise = isothermal_rest_state_spectral(grid, sigma, T_init=0.0)
+        state = state._replace(T_hat=state.T_hat.replace(
+            data=state.T_hat.data + noise.T_hat.data))
+        physics_fn = held_suarez_forcing_spectral
+    elif tc.case in ("baroclinic", "baroclinic_steady"):
+        from legoesm.atmosphere.idealized.baroclinic_wave import baroclinic_wave_init_spectral
+        grid = sp.create_speedy_grid(30, radius=constants.R_earth,
+                                     omega=constants.Omega)
+        model = sp.SpeedyPrimitiveEquationModel(grid, sigma, sp.SpeedyDycoreConfig(
+            rgas=constants.R_d, akap=constants.kappa, grav=constants.g))
+        state = baroclinic_wave_init_spectral(
+            grid, sigma, perturbed=bool(tc.run_kwargs.get("perturbed", True)))
+        physics_fn = None
+    else:
+        raise NotImplementedError(f"{tc.case} has no SPEEDY lane")
+    cp = model.config.rgas / model.config.akap
+    ps0 = np.asarray(spectral_pe_to_grid(state, grid, sigma)["p_s"])
+
+    def step_fn(s, dt_):
+        return model.step(s, dt_, physics_fn=physics_fn)
+
+    def check_fn(s):
+        T = sh_synthesis_3d(grid, s.T_hat.data)
+        f = spectral_pe_to_grid(s, grid, sigma)
+        return (check_finite({"T": T, "vor": f["vor"], "div": f["div"],
+                              "lnps": sh_synthesis_3d(grid, s.lnps_hat.data[:, None]),
+                              "p_s": jnp.exp(sh_synthesis_3d(
+                                  grid, s.lnps_hat.data[:, None]))}),
+                float(jnp.max(jnp.abs(T))))
+
+    def scalar_fn(s, _matched=False):
+        f = spectral_pe_to_grid(s, grid, sigma)
+        ke = 0.5 * (f["u"] ** 2 + f["v"] ** 2)
+        col = (jnp.sum((cp * f["T"] + ke) * sigma.dsigma, -1) * f["p_s"]
+               + f["phis"] * f["p_s"]) / model.config.grav
+        return {
+            "mass": _area_weighted_sum(f["p_s"], grid.grid_area),
+            # SPEEDY's own c_p and g (the lane's constants), sigma layers
+            "total_energy": float(jnp.sum(col * grid.grid_area)),
+            "max_wind": float(jnp.max(jnp.sqrt(f["u"] ** 2 + f["v"] ** 2))),
+            "mean_T": _area_weighted_mean(f["T"], grid.grid_area),
+            "ps_perturbation": float(jnp.max(jnp.abs(f["p_s"] - ps0))),
+        }
+
+    def extract_fn(s):
+        f = spectral_pe_to_grid(s, grid, sigma)
+        u, v = (np.asarray(f[k][..., -1], dtype=np.float64) for k in ("u", "v"))
+        return {"u": u, "v": v, "wind_speed": np.sqrt(u ** 2 + v ** 2),
+                "p_s": np.asarray(f["p_s"], dtype=np.float64),
+                "T_3d": np.asarray(f["T"], dtype=np.float64)}
+
+    return (grid, sigma, dt, model, state, step_fn, check_fn, scalar_fn,
+            extract_fn)
+
+
 def run_held_suarez(tc: TestCase, output_dir: Path, days: float, *,
                     radiation: str = "gray") -> tuple[str, float, str]:
     """Run a Held-Suarez test on the given test case.
@@ -4822,8 +4935,7 @@ def run_held_suarez(tc: TestCase, output_dir: Path, days: float, *,
             # 2026-06 envelope at EVERY resolved level. Verify the real
             # profiles; raise on violation rather than ship a
             # silently-disabled or accidentally-strengthened run.
-            from legoesm.atmosphere.dynamics.gcm.compressible_euler import (
-                sponge_profile as _sponge_profile)
+            from legoesm.core.sponge import sponge_profile as _sponge_profile
             # Evaluate the lat-lon profile EXACTLY as the tendency does (codex R4):
             # from the NATIVE (policy-dtype, often fp32) sigma_full via jnp, so the
             # tripwire checks the same numbers the model runs -- not a fp64 re-eval.
@@ -5105,6 +5217,17 @@ def run_held_suarez(tc: TestCase, output_dir: Path, days: float, *,
         lon_deg = np.asarray(grid.lon, dtype=np.float64) * 180 / np.pi
         lat_deg = np.asarray(grid.lat, dtype=np.float64) * 180 / np.pi
 
+    elif tc.grid_type == "speedy":
+        if radiation != "gray":
+            raise NotImplementedError("the SPEEDY lane runs dry Held-Suarez only")
+        (grid, sigma, dt, model, state, step_fn, check_fn, scalar_fn,
+         extract_fn) = _speedy_lane(tc)
+        nlev = sigma.n_levels
+        key_array_fn = lambda s: s.T_hat.data
+        coord_kind = "gaussian"
+        lon_deg = np.asarray(grid.lon, dtype=np.float64) * 180 / np.pi
+        lat_deg = np.asarray(grid.lat, dtype=np.float64) * 180 / np.pi
+
     else:
         raise NotImplementedError(
             f"Held-Suarez not implemented for grid '{tc.grid_type}'")
@@ -5204,7 +5327,7 @@ def _build_dcmip2008_state(case: str, grid_kind: str, grid_or_mesh, sigma):
     runner expects.
     """
     if case == "inertio_gravity_3_2":
-        from tests.test_cases.dcmip2008 import inertio_gravity_3_2 as _m
+        from legoesm.atmosphere.idealized.dcmip2008 import inertio_gravity_3_2 as _m
         fn = {
             "cube": _m.inertio_gravity_init,
             "latlon": _m.inertio_gravity_init_latlon,
@@ -5212,7 +5335,7 @@ def _build_dcmip2008_state(case: str, grid_kind: str, grid_or_mesh, sigma):
             "spectral": _m.inertio_gravity_init_spectral,
         }[grid_kind]
     elif case == "mountain_rossby_5_0":
-        from tests.test_cases.dcmip2008 import mountain_rossby_5_0 as _m
+        from legoesm.atmosphere.idealized.dcmip2008 import mountain_rossby_5_0 as _m
         fn = {
             "cube": _m.mountain_rossby_init,
             "latlon": _m.mountain_rossby_init_latlon,
@@ -5220,7 +5343,7 @@ def _build_dcmip2008_state(case: str, grid_kind: str, grid_or_mesh, sigma):
             "spectral": _m.mountain_rossby_init_spectral,
         }[grid_kind]
     elif case == "rossby_haurwitz_6_0":
-        from tests.test_cases.dcmip2008 import rossby_haurwitz_6_0 as _m
+        from legoesm.atmosphere.idealized.dcmip2008 import rossby_haurwitz_6_0 as _m
         fn = {
             "cube": _m.rossby_haurwitz_init,
             "latlon": _m.rossby_haurwitz_init_latlon,
@@ -5500,7 +5623,7 @@ def run_baroclinic(tc: TestCase, output_dir: Path, days: float, *,
     # recipe, see _cube_duo_adapters.)
     _gw31 = None
     if tc.case == "gravity_wave_3_1":
-        from tests.test_cases.dcmip2012 import gravity_wave_3_1 as _gw31
+        from legoesm.atmosphere.idealized.dcmip2012 import gravity_wave_3_1 as _gw31
 
     if tc.grid_type == "cubed_sphere":
         if tc.case not in ("baroclinic", "baroclinic_steady",
@@ -5578,7 +5701,7 @@ def run_baroclinic(tc: TestCase, output_dir: Path, days: float, *,
         from legoesm.atmosphere.dynamics.gcm.primitive_eq_latlon_cgrid import (
             CGridLatLonPrimitiveEquationModel, CGridLatLonPrimitiveEquationConfig,
             hydrostatic_to_cgrid)
-        from tests.test_cases.baroclinic_wave import (
+        from legoesm.atmosphere.idealized.baroclinic_wave import (
             baroclinic_wave_init_latlon)
 
         n_lat, n_lon = (int(x) for x in tc.resolution.split("x"))
@@ -5631,13 +5754,13 @@ def run_baroclinic(tc: TestCase, output_dir: Path, days: float, *,
         )
         model = CGridLatLonPrimitiveEquationModel(grid, sigma, config, dt=dt)
         if _rotated:
-            from tests.test_cases.dcmip2008.jablonowski_rotated import (
+            from legoesm.atmosphere.idealized.dcmip2008.jablonowski_rotated import (
                 rotated_baroclinic_init_latlon)
             state_cc = rotated_baroclinic_init_latlon(
                 grid, sigma,
                 perturbed=_rot_perturbed, alpha=_rot_alpha)
         elif _rest:
-            from tests.test_cases.dcmip2012.rest_state_topography import (
+            from legoesm.atmosphere.idealized.dcmip2012.rest_state_topography import (
                 lapse_rate_state_topography_init_latlon)
             state_cc = lapse_rate_state_topography_init_latlon(
                 grid, sigma, h_0=_rest_h0)
@@ -5708,7 +5831,7 @@ def run_baroclinic(tc: TestCase, output_dir: Path, days: float, *,
         from legoesm.grids.vertical import create_sigma_coordinate
         from legoesm.atmosphere.dynamics.gcm.primitive_eq_mpas import (
             MPASPrimitiveEquationModel, MPASPrimitiveEquationConfig)
-        from tests.test_cases.baroclinic_wave import (
+        from legoesm.atmosphere.idealized.baroclinic_wave import (
             baroclinic_wave_init_mpas)
 
         level = int(tc.resolution.replace("ico", ""))
@@ -5737,13 +5860,13 @@ def run_baroclinic(tc: TestCase, output_dir: Path, days: float, *,
         config = config._replace(**_pe_mass_fixer_kw("mpas"))
         model = MPASPrimitiveEquationModel(mesh, sigma, config)
         if _rotated:
-            from tests.test_cases.dcmip2008.jablonowski_rotated import (
+            from legoesm.atmosphere.idealized.dcmip2008.jablonowski_rotated import (
                 rotated_baroclinic_init_mpas)
             state = rotated_baroclinic_init_mpas(
                 mesh, sigma,
                 perturbed=_rot_perturbed, alpha=_rot_alpha)
         elif _rest:
-            from tests.test_cases.dcmip2012.rest_state_topography import (
+            from legoesm.atmosphere.idealized.dcmip2012.rest_state_topography import (
                 lapse_rate_state_topography_init_mpas)
             state = lapse_rate_state_topography_init_mpas(
                 mesh, sigma, h_0=_rest_h0)
@@ -5812,7 +5935,7 @@ def run_baroclinic(tc: TestCase, output_dir: Path, days: float, *,
             SpectralPrimitiveEquationModel, SpectralPEConfig,
             spectral_pe_to_grid,
         )
-        from tests.test_cases.baroclinic_wave import baroclinic_wave_init_spectral
+        from legoesm.atmosphere.idealized.baroclinic_wave import baroclinic_wave_init_spectral
 
         n_max = int(tc.resolution.replace("T", ""))
         _gauss_kwargs = {}
@@ -5857,13 +5980,13 @@ def run_baroclinic(tc: TestCase, output_dir: Path, days: float, *,
             _spec_tdamp_note = f"{_spec_tdamp_note}; {_spec_diss_note}"
         model = SpectralPrimitiveEquationModel(grid, sigma, pe_config)
         if _rotated:
-            from tests.test_cases.dcmip2008.jablonowski_rotated import (
+            from legoesm.atmosphere.idealized.dcmip2008.jablonowski_rotated import (
                 rotated_baroclinic_init_spectral)
             state = rotated_baroclinic_init_spectral(
                 grid, sigma,
                 perturbed=_rot_perturbed, alpha=_rot_alpha)
         elif _rest:
-            from tests.test_cases.dcmip2012.rest_state_topography import (
+            from legoesm.atmosphere.idealized.dcmip2012.rest_state_topography import (
                 lapse_rate_state_topography_init_spectral)
             # Orography on the band the model keeps (its lnps is truncated
             # to it every step): the first-step p_s adjustment drops from
@@ -5933,6 +6056,16 @@ def run_baroclinic(tc: TestCase, output_dir: Path, days: float, *,
         lon_deg = np.asarray(grid.lon, dtype=np.float64) * 180 / np.pi
         lat_deg = np.asarray(grid.lat, dtype=np.float64) * 180 / np.pi
 
+    elif tc.grid_type == "speedy":
+        (grid, sigma, dt, model, state, step_fn, check_fn, scalar_fn,
+         extract_fn) = _speedy_lane(tc)
+        nlev = sigma.n_levels
+        _total_area = float(jnp.sum(jnp.asarray(grid.grid_area, jnp.float64)))
+        key_array_fn = lambda s: s.T_hat.data
+        coord_kind = "gaussian"
+        lon_deg = np.asarray(grid.lon, dtype=np.float64) * 180 / np.pi
+        lat_deg = np.asarray(grid.lat, dtype=np.float64) * 180 / np.pi
+
     else:
         raise NotImplementedError(
             f"Baroclinic wave not implemented for grid '{tc.grid_type}'")
@@ -5965,6 +6098,8 @@ def run_baroclinic(tc: TestCase, output_dir: Path, days: float, *,
     if _cons_note:
         notes += f", {_cons_note}"
     notes += ", mass fixer " + (
+        "none (SPEEDY lane: n=0 ln p_s diagnosed from the conserved mass, legoESM default)"
+        if tc.grid_type == "speedy" else
         "on (ln p_s core)" if tc.grid_type == "spectral"
         else "none (FV3 flux-form)" if tc.grid_type == "cubed_sphere"
         else "on" if config.fix_mass else "off")
@@ -7201,7 +7336,7 @@ def run_amip(tc: TestCase, output_dir: Path, days: float, *,
 # ===========================================================================
 
 
-def _make_kessler_nh_grid_fn(height_coord, dt_phys):
+def _make_kessler_nh_grid_fn(height_coord, dt_phys, density):
     """Grid-space Kessler core shared by every NH grid's physics_fn.
 
     Returns ``fn(theta_prime, rho_prime, tracers) -> (dtheta_prime_dt,
@@ -7220,6 +7355,7 @@ def _make_kessler_nh_grid_fn(height_coord, dt_phys):
     """
     from legoesm.atmosphere.dynamics.gcm.compressible_euler import (
         compute_exner_perturbation,
+        moist_theta_factors,
     )
     from legoesm.atmosphere.physics.microphysics.kessler import kessler_microphysics
     from legoesm.atmosphere.physics.microphysics.config import KesslerConfig
@@ -7242,8 +7378,12 @@ def _make_kessler_nh_grid_fn(height_coord, dt_phys):
         theta_total = theta_ref + theta_prime
         rho_total = rho_ref + rho_prime
 
+        # The dycore's moist EOS (density: "dry" = MPAS theta_m on the dry
+        # density, "total" = spectral NH theta_rho): p and T as the PGF sees them.
+        _moist = moist_theta_factors(theta_total, tr, density=density)
         pi_prime = compute_exner_perturbation(
-            rho_prime, theta_prime, height_coord,
+            rho_prime, theta_prime if _moist is None else theta_prime + _moist[0],
+            height_coord,
         )
         exner_total = exner_ref + pi_prime
         T = theta_total * exner_total
@@ -7335,7 +7475,7 @@ def _make_kessler_spectral_nh_physics_fn(height_coord, dt_phys):
     """
     from legoesm.grids.gaussian import sh_analysis_3d, sh_synthesis_3d
 
-    grid_fn = _make_kessler_nh_grid_fn(height_coord, dt_phys)
+    grid_fn = _make_kessler_nh_grid_fn(height_coord, dt_phys, density="total")
 
     def physics_fn(state, grid, hcoord, tmetric):
         n_sh, nlev, n_tr = state.tracers_hat.data.shape
@@ -7400,7 +7540,7 @@ def _make_kessler_nh_physics_fn(height_coord, dt_phys, tendencies_cls):
     """
     from legoesm.core.field import Field
 
-    grid_fn = _make_kessler_nh_grid_fn(height_coord, dt_phys)
+    grid_fn = _make_kessler_nh_grid_fn(height_coord, dt_phys, density="dry")
     # Cubed-sphere tendencies have dv_dt; MPAS does not
     has_dv = "dv_dt" in tendencies_cls._fields
 
@@ -7467,18 +7607,19 @@ def run_nonhydrostatic(tc: TestCase, output_dir: Path, days: float, *,
         if test_case == "tc1":
             from tests.atmosphere.nonhydrostatic.test_cases.dcmip2025.test_case_1_mpas import (
                 dcmip25_tc1_init_mpas)
-            state, hcoord, tmetric = dcmip25_tc1_init_mpas(
+            state, hcoord, tmetric, base_state = dcmip25_tc1_init_mpas(
                 mesh, n_levels=nlev)
         elif test_case == "tc2a":
-            from tests.atmosphere.nonhydrostatic.test_cases.dcmip2025.test_case_2_mpas import (
+            from legoesm.atmosphere.idealized.dcmip2025_tc2_mpas import (
                 dcmip25_tc2_init_mpas)
-            state, hcoord, tmetric, mesh = dcmip25_tc2_init_mpas(
+            state, hcoord, tmetric, mesh, base_state = dcmip25_tc2_init_mpas(
                 mesh, n_levels=nlev, subcase="a")
         elif test_case == "tc3":
             from tests.atmosphere.nonhydrostatic.test_cases.dcmip2025.test_case_3_mpas import (
                 dcmip25_tc3_init_mpas)
             state, hcoord, tmetric, mesh = dcmip25_tc3_init_mpas(
                 mesh, n_levels=nlev)
+            base_state = None
         else:
             record(tc, "SKIP", 0.0, f"MPAS NH: unsupported test case {test_case}")
             return "SKIP", 0.0, ""
@@ -7515,7 +7656,7 @@ def run_nonhydrostatic(tc: TestCase, output_dir: Path, days: float, *,
             # as the cubed-sphere NH config in iter-7).
             fix_mass=True, anchor_mass_to_initial=True)
         model = MPASCompressibleEulerModel(
-            mesh, hcoord, tmetric, nh_config)
+            mesh, hcoord, tmetric, nh_config, base_state=base_state)
 
         lon_cell = np.asarray(mesh.lonCell, dtype=np.float64) * 180 / np.pi
         lat_cell = np.asarray(mesh.latCell, dtype=np.float64) * 180 / np.pi
@@ -7899,6 +8040,258 @@ def run_nonhydrostatic(tc: TestCase, output_dir: Path, days: float, *,
     return "PASS" if ok else "FAIL", wall, notes
 
 
+
+# ===========================================================================
+# ICON-NH lane (``--grid icon``)
+# ===========================================================================
+
+#: per-case setup: (bisection level, levels, top [m], dt [s], reduced-planet X)
+_ICON_CASES = {
+    # DCMIP 2012 2-0-0: lapse-rate atmosphere at rest over the ridged mountain
+    "icon_rest_topo": dict(level=5, nlev=30, top=12000.0, dt=300.0, X=1.0),
+    # DCMIP 2012 3-1: nonhydrostatic gravity waves, small planet X = 125
+    "icon_gravity_wave": dict(level=5, nlev=20, top=10000.0, dt=5.0, X=125.0),
+    # Jablonowski-Williamson (ICON jabw_s / jabw)
+    "icon_jw_steady": dict(level=5, nlev=35, top=35000.0, dt=300.0, X=1.0),
+    "icon_jw_baroclinic": dict(level=5, nlev=35, top=35000.0, dt=300.0, X=1.0),
+    # DCMIP 2008 5-0 mountain-induced Rossby wave train
+    "icon_mountain_rossby": dict(level=5, nlev=26, top=35000.0, dt=300.0, X=1.0),
+}
+
+
+def run_icon_nh(tc: TestCase, output_dir: Path, days: float, *,
+                radiation: str = "gray") -> tuple[str, float, str]:
+    """ICON-NH cases.  PASS = finite, mass drift <= 1e-12 (flux form: mass is
+    conserved to round-off, so the NH tolerance is tightened 6 orders) and the
+    case-specific bound in the notes."""
+    from legoesm import constants
+    from legoesm.atmosphere.dynamics.gcm import icon_nh as nh
+    from legoesm.atmosphere.dynamics.gcm import icon_nh_ic as ic
+    from legoesm.atmosphere.dynamics.gcm.icon_nh_metrics import (
+        ICONVerticalConfig, build_icon_metrics)
+    from legoesm.atmosphere.idealized.topography import (
+        dcmip_2_0_0_mountain, gaussian_mountain)
+    from legoesm.core import operators_icon as iop
+    from legoesm.grids.icon_grid import create_icon_grid
+
+    cs = dict(_ICON_CASES[tc.case])
+    m_res = re.fullmatch(r"icon(\d+)", tc.resolution)
+    if m_res is None:
+        raise ValueError(f"ICON-NH lane resolution must be 'icon<level>', got {tc.resolution!r}")
+    cs["level"] = int(m_res.group(1))
+    if tc.vertical_coord != "height":
+        raise ValueError(f"ICON-NH lane runs the SLEVE height coordinate only; got "
+                         f"vertical_coord={tc.vertical_coord!r} (LEGOESM_MATRIX_VCOORD?)")
+    radius = constants.R_earth / cs["X"]
+    # DCMIP 2012 2-0-0 and 3-1 are non-rotating
+    omega = 0.0 if tc.case in ("icon_gravity_wave", "icon_rest_topo") else constants.Omega
+    grid = create_icon_grid(cs["level"], radius=radius, omega=omega)
+    lon, lat = np.asarray(grid.cell_lon), np.asarray(grid.cell_lat)
+    topo = None
+    flat_h, damp_h, lowest = 16000.0, 0.75 * cs["top"], 50.0
+    if tc.case == "icon_rest_topo":
+        topo = np.asarray(dcmip_2_0_0_mountain(lon, lat, radius))
+        flat_h, lowest = cs["top"], 0.0
+    elif tc.case == "icon_mountain_rossby":
+        from legoesm.atmosphere.idealized.dcmip2008 import mountain_rossby_5_0 as _mr
+        H0, LAT_C, LON_C, SIGMA_M, T0_MR = _mr.H0, _mr.LAT_C, _mr.LON_C, _mr.SIGMA_M, _mr.T0_MR
+        eq83_zonal_surface_pressure = _mr.eq83_zonal_surface_pressure
+        topo = np.asarray(gaussian_mountain(lon, lat, radius, h_0=H0, lon_c=float(LON_C),
+                                            lat_c=float(LAT_C), sigma=SIGMA_M))
+    elif tc.case == "icon_gravity_wave":
+        flat_h, lowest, damp_h = cs["top"], 0.0, 2.0 * cs["top"]
+    elif tc.case in ("icon_jw_steady", "icon_jw_baroclinic"):
+        topo = ic.jablonowski_williamson_topography(grid, omega=omega)
+    vcfg = ICONVerticalConfig(num_levels=cs["nlev"], model_top_height=cs["top"],
+                              lowest_layer_thickness=lowest, flat_height=flat_h,
+                              rayleigh_damping_height=damp_h)
+    metrics = build_icon_metrics(grid, vcfg, topography=topo)
+    if tc.case == "icon_rest_topo":
+        lapse, T0, p0 = 0.0065, 300.0, 1.0e5
+        expo = constants.g / (constants.R_d * lapse)
+        state = ic.rest_state(grid, metrics, p_of_z=lambda z: p0 * (1 - lapse * z / T0) ** expo,
+                              T_of_z=lambda z: T0 - lapse * z)
+    elif tc.case == "icon_gravity_wave":
+        state = ic.dcmip31_gravity_wave(grid, metrics)
+        background = ic.dcmip31_gravity_wave(grid, metrics, dtheta=0.0)
+    elif tc.case in ("icon_jw_steady", "icon_jw_baroclinic"):
+        state = ic.jablonowski_williamson(grid, metrics,
+                                          perturbed=tc.case == "icon_jw_baroclinic")
+    else:
+        state = ic.isothermal_zonal_flow(
+            grid, metrics, T0=T0_MR, u0=20.0,
+            p_zonal=lambda la: np.asarray(eq83_zonal_surface_pressure(
+                la, radius, omega=omega, T_0=T0_MR, u_0=20.0)))
+    # reference ICON: dissipative heating (legoESM addition) OFF (user decision)
+    model = nh.ICONNonhydrostaticModel(grid, metrics, nh.ICONNHConfig(dissipative_heating=False))
+    dt = cs["dt"]
+    nlev = metrics.nlev
+    area = np.asarray(grid.cell_area)
+    lon_d, lat_d = np.degrees(lon), np.degrees(lat)
+    elon, elat = np.degrees(np.asarray(grid.edge_lon)), np.degrees(np.asarray(grid.edge_lat))
+    th0 = state.theta_v if tc.case != "icon_gravity_wave" else background.theta_v
+    state0 = state
+
+    def step_fn(s, dt_):
+        return model.step(s, dt_)
+
+    def check_fn(s):
+        ok = check_finite({"vn": s.vn, "w": s.w, "rho": s.rho, "theta_v": s.theta_v,
+                           "exner": s.exner})
+        return ok, float(jnp.max(jnp.abs(s.vn)))
+
+    def scalar_fn(s):
+        return {"max_abs_w": float(jnp.max(jnp.abs(s.w))),
+                "max_abs_vn": float(jnp.max(jnp.abs(s.vn))),
+                "mass": float(model.compute_dry_mass(s)),
+                "total_energy": float(model.compute_total_energy(s)),
+                "mean_theta_prime": _area_weighted_mean(
+                    np.asarray(s.theta_v - th0)[:, -1], area)}
+
+    def extract_fn(s):
+        vt = iop.tangential_wind(s.vn, grid)
+        u_e = (np.asarray(s.vn)[:, -1] * np.asarray(grid.primal_normal_v1)
+               + np.asarray(vt)[:, -1] * np.asarray(grid.dual_normal_v1))
+        v_e = (np.asarray(s.vn)[:, -1] * np.asarray(grid.primal_normal_v2)
+               + np.asarray(vt)[:, -1] * np.asarray(grid.dual_normal_v2))
+        u_ll = _bin_to_latlon(u_e, elon, elat)
+        v_ll = _bin_to_latlon(v_e, elon, elat)
+        w_mid = np.asarray(s.w)[:, nlev // 2]
+        return {"u": u_ll, "v": v_ll, "w_mid": _bin_to_latlon(w_mid, lon_d, lat_d),
+                "wind_speed": np.hypot(u_ll, v_ll),
+                "theta_prime_3d": np.asarray(s.theta_v - th0, dtype=np.float64)}
+
+    n_steps = max(1, int(round(days * 86400.0 / dt)))
+    diag_every = max(1, n_steps // 20)
+    state, snapshots, diag, wall, ok = _run_timeloop(
+        step_fn, state, dt, n_steps, check_fn, scalar_fn, extract_fn, diag_every,
+        lambda s: s.vn, label=f"ICON-NH {tc.case}", total_days=days,
+        blowup_check_interval=25)
+    notes = f"dt={dt:.1f}s, L{cs['level']}, nlev={nlev}"
+    if ok:
+        # max |relative drift| over every sample AND the returned final state
+        # (the sampled series may stop before the last step)
+        m0 = float(model.compute_dry_mass(state0))
+        e0 = float(model.compute_total_energy(state0))
+        masses = list(diag.get("mass", [])) + [float(model.compute_dry_mass(state))]
+        energies = list(diag.get("total_energy", [])) + [
+            float(model.compute_total_energy(state))]
+        vals = np.asarray(masses + energies + [m0, e0], dtype=np.float64)
+        if not np.all(np.isfinite(vals)):            # max() would drop a NaN sample
+            ok = False
+            notes += ", non-finite mass/energy diagnostic"
+        drift = float(np.max(np.abs(np.asarray(masses) / m0 - 1.0)))
+        e_drift = float(np.max(np.abs(np.asarray(energies) / e0 - 1.0)))
+        notes += f", mass_drift={drift:.2e}, energy_drift={e_drift:.2e}"
+        ok, notes = _apply_mass_drift_tolerance(ok, notes, drift, _ICON_MASS_DRIFT_TOL,
+                                                n_samples=len(masses))
+        bg_end = None
+        if tc.case == "icon_gravity_wave":
+            # matched run without the bubble: theta' is measured against it
+            bg_end = background
+            for _ in range(n_steps):
+                bg_end = model.step(bg_end, dt)
+        ok_case, case_note = _icon_case_check(tc.case, state, state0, grid, metrics, days,
+                                              tc.duration_days, diag=diag, background=bg_end)
+        notes += f", {case_note}"
+        ok = ok and ok_case
+    _write_results_txt(output_dir, {
+        "test": tc.case, "grid": tc.grid_type, "resolution": tc.resolution, "levels": nlev,
+        "duration_hours": days * 24.0, "dt": dt, "status": "PASS" if ok else "FAIL",
+        "notes": notes, "wall_time": f"{wall:.1f}s"}, diag=diag)
+    _save_case_diagnostics(
+        output_dir, f"ICON-NH {tc.case} {tc.resolution}", dt, diag, snapshots, "icosa",
+        lon_d, lat_d,
+        field_specs_2d=[("u", "Zonal wind u, lowest level (m/s)", "RdBu_r"),
+                        ("v", "Meridional wind v, lowest level (m/s)", "RdBu_r"),
+                        ("w_mid", "Vertical velocity w mid (m/s)", "RdBu_r"),
+                        ("wind_speed", "Wind speed (m/s)", "magma")],
+        field_3d_key="theta_prime_3d", level_values=np.asarray(metrics.z_mc)[0],
+        level_label="Height (m)", invert_levels=False,
+        mass_key="mass", energy_key="total_energy",
+        scalar_units={"max_abs_w": "m/s", "max_abs_vn": "m/s", "mass": "kg",
+                      "total_energy": "J", "mean_theta_prime": "K"})
+    return "PASS" if ok else "FAIL", wall, notes
+
+
+#: ICON-NH mass tolerance: flux-form rho conserves mass to round-off (fp64).
+_ICON_MASS_DRIFT_TOL = 1e-12
+
+
+def _icon_case_check(case, state, state0, grid, metrics, days, full_days, diag=None,
+                     background=None):
+    """Case-specific response gate (a frozen or identity step fails every case).
+
+    Bounds (measured at level 5 unless noted; see docs/icon_nh.md):
+      rest_topo     max|vn| <= 1 m/s (spurious; 0.083 at 6 h), max|w| <= 0.1 m/s
+                    and state moved;
+      gravity_wave  max|w| >= 0.02 m/s and the bubble-centre theta' at 5 km
+                    fell below half its initial 1 K (propagated away);
+      jw_steady     rms(vn - vn0) <= 1 m/s (0.05 at day 1), max|w| <= 0.1 m/s,
+                    state moved;
+      jw_baroclinic rms(vn - vn0) > 0 always; at the full 9 days min p_s
+                    < 990 hPa (wave grew; JW 2006 converged ~ 950 hPa);
+      mountain_rossby  max|vn - vn0| >= 1 m/s (mountain forces a response).
+    """
+    from legoesm import constants
+    dvn = np.asarray(state.vn - state0.vn)
+    moved = bool(np.any(dvn != 0.0)) and bool(np.any(np.asarray(state.w - state0.w) != 0.0))
+    rms = float(np.sqrt(np.mean(dvn ** 2)))
+    # rest / steady bounds apply to the peak over the sampled series and the end
+    d = diag if isinstance(diag, dict) else {}
+    wmax = max([float(np.max(np.abs(np.asarray(state.w))))] + list(d.get("max_abs_w", [])))
+    vmax = max([float(np.max(np.abs(np.asarray(state.vn))))] + list(d.get("max_abs_vn", [])))
+    if case == "icon_rest_topo":
+        v = vmax
+        return (moved and v <= 1.0 and wmax <= 0.1,
+                f"max|vn|={v:.3f} (<=1), max|w|={wmax:.4f} (<=0.1)")
+    if case == "icon_gravity_wave":
+        w = float(np.max(np.abs(np.asarray(state.w))))
+        z = np.asarray(metrics.z_mc)
+        k = int(np.argmin(np.abs(z[0] - 5000.0)))
+        lat, lon = np.asarray(grid.cell_lat), np.asarray(grid.cell_lon)
+        r = np.arccos(np.clip(np.cos(lat) * np.cos(lon - 2.0 * np.pi / 3.0), -1.0, 1.0))
+        c = int(np.argmin(r))
+        # initial bubble theta' at that cell/level (DCMIP 3-1: d = 5 km, Lz = 20 km)
+        rr = r[c] * grid.radius
+        init = _ICON_GW_BUBBLE * 5000.0 ** 2 / (5000.0 ** 2 + rr ** 2) * np.sin(
+            2.0 * np.pi * z[c, k] / 20000.0)
+        if background is None:
+            return False, "gravity wave: matched background run missing"
+        thp = np.asarray(state.theta_v - background.theta_v)[:, k]      # theta' vs matched run
+        now = float(thp[c])
+        # off-centre propagation: theta' in the equatorial far field, 60-180 deg
+        # from the ADVECTED bubble centre at the actual elapsed time
+        u0, t_end = 20.0, days * 86400.0
+        lon_adv = 2.0 * np.pi / 3.0 + u0 * t_end / grid.radius
+        r_adv = np.arccos(np.clip(np.cos(lat) * np.cos(lon - lon_adv), -1.0, 1.0))
+        # far from BOTH the advected centre and the launch site
+        far = (np.abs(lat) < 0.1) & (r_adv > np.pi / 3.0) & (r > np.pi / 3.0)
+        off = float(np.max(np.abs(thp[far]))) if far.any() else 0.0
+        return (moved and w >= 0.02 and abs(now) < 0.5 * init and off >= 0.05,
+                f"max|w|={w:.3f} (>=0.02), centre theta' {init:.3f} -> {now:+.3f} K, "
+                f"far-field (>60 deg from launch and advected centre) max|theta'|={off:.3f} K (>=0.05)")
+    if case == "icon_jw_steady":
+        return (moved and rms <= 1.0 and wmax <= 0.1,
+                f"rms dvn={rms:.3f} (<=1), max|w|={wmax:.4f} (<=0.1)")
+    if case == "icon_jw_baroclinic":
+        ex, th, zz = (np.asarray(state.exner)[:, -1], np.asarray(state.theta_v)[:, -1],
+                      np.asarray(metrics.z_mc)[:, -1] - np.asarray(metrics.z_ifc)[:, -1])
+        p = constants.p_ref * ex ** (constants.c_pd / constants.R_d)
+        ps = p * np.exp(constants.g * zz / (constants.R_d * th * ex))
+        ok = moved and rms > 0.0
+        if days >= full_days:
+            ok = ok and ps.min() < 99000.0
+        return ok, f"rms dvn={rms:.3f}, min p_s={ps.min() / 100:.1f} hPa"
+    if case == "icon_mountain_rossby":
+        d = float(np.max(np.abs(dvn)))
+        return moved and d >= 1.0, f"max|dvn|={d:.2f} (>=1)"
+    raise ValueError(f"unknown ICON-NH case {case!r}")
+
+
+#: DCMIP 3-1 bubble amplitude [K] (icon_nh_ic.dcmip31_gravity_wave default)
+_ICON_GW_BUBBLE = 1.0
+
 # ===========================================================================
 # Runner dispatch
 # ===========================================================================
@@ -7928,6 +8321,11 @@ RUNNERS: dict[str, Callable] = {
     "dcmip_tc1": run_nonhydrostatic,
     "dcmip_tc2": run_nonhydrostatic,
     "dcmip_tc3": run_nonhydrostatic,
+    "icon_rest_topo": run_icon_nh,
+    "icon_gravity_wave": run_icon_nh,
+    "icon_jw_steady": run_icon_nh,
+    "icon_jw_baroclinic": run_icon_nh,
+    "icon_mountain_rossby": run_icon_nh,
 }
 
 CATEGORY_RUNNER_HINTS: dict[str, str] = {
@@ -9511,8 +9909,10 @@ def build_parser() -> argparse.ArgumentParser:
               "multiple families simultaneously."))
     p.add_argument(
         "--grid", type=str, default="all",
-        choices=["cubed_sphere", "latlon", "icosahedral", "spectral", "all"],
-        help="Run only a specific grid type (default: all)")
+        choices=["cubed_sphere", "latlon", "icosahedral", "spectral", "speedy", "all",
+                 ICON_GRID_TYPE],
+        help="Run only a specific grid type (default: all; 'icon' = the ICON-NH "
+             "lane, which 'all' does not include)")
     p.add_argument(
         "--test", type=str, default=None,
         help="Run only cases matching this name (e.g. held_suarez)")
@@ -9664,6 +10064,8 @@ def filter_tests(tests: list[TestCase], args) -> list[TestCase]:
         ]
     if args.grid != "all":
         filtered = [t for t in filtered if t.grid_type == args.grid]
+    else:
+        filtered = [t for t in filtered if t.grid_type != ICON_GRID_TYPE]
     if args.test:
         # ``=name`` selects the case by EXACT match (the form emitted by an
         # atmosphere ``setup:`` template via legoesm.core.setup_selector); a
@@ -9676,7 +10078,19 @@ def filter_tests(tests: list[TestCase], args) -> list[TestCase]:
     return filtered
 
 
+def _set_run_precision_policy():
+    """An x64 matrix stores grids and initial states in float64: the grid
+    builders take the global policy's storage dtype, which is float32 by
+    default, and float32 geometry gave the cosine-bell cases a mass drift of
+    3e-8 (lat-lon) and 6e-7 (icosahedral) and machine-dependent initial
+    states (#2750). No-op when x64 is off (fp32 matrix)."""
+    if jax.config.jax_enable_x64:
+        from legoesm.core.precision import PrecisionPolicy, set_policy
+        set_policy(PrecisionPolicy.fp64())
+
+
 def main():
+    _set_run_precision_policy()
     parser = build_parser()
     args = parser.parse_args()
 
@@ -9942,6 +10356,8 @@ def main():
     print("=" * 78)
     print(f"  Backend:    {jax.default_backend()}")
     print(f"  X64:        {jax.config.jax_enable_x64}")
+    from legoesm.core.precision import get_policy
+    print(f"  Storage:    {jnp.dtype(get_policy().storage).name}")
     print(f"  Devices:    {jax.devices()}")
     print(f"  Output:     {output_base}")
     print(f"  Radiation:  {args.radiation}")

@@ -174,6 +174,12 @@ class OceanState(NamedTuple):
         Bathymetry depth [m]. Static (positive downward). Shape (6, n, n).
     land_mask : Field
         Ocean mask. Static. 1=ocean, 0=land. Shape (6, n, n).
+    heat_residual : Field or None
+        Frictional heat not yet registered in ``T`` [K m], per column,
+        shape (6, n, n).  The cube barotropic's round-trip KE sink adds
+        to it; :meth:`OceanModel.step` moves into ``T`` whatever the
+        storage dtype can represent and carries the rest (RULE 0: a sub-ulp
+        heating is not lost at the fp32 storage cast).  Prognostic carry.
     """
     u: Field
     v: Field
@@ -182,6 +188,7 @@ class OceanState(NamedTuple):
     eta: Field
     H_bathy: Field
     land_mask: Field
+    heat_residual: Field | None = None
 
 
 class OceanTendencies(NamedTuple):
@@ -475,16 +482,17 @@ class OceanConfig(NamedTuple):
     # the rest-state PGF vanishes.  Mirrors the proven latlon/tripole path
     # (which default to "smc03").
     pgf_scheme: str = "adcroft"
-    barotropic_staggering: str = "a_grid"  # "a_grid", "c_grid" or "fv3sw"
-    # Damping for the "fv3sw" barotropic (the validated cube SW core).  The
-    # atmosphere-calibrated iter1009 preset (div_damp_factor=8) is too weak for
-    # the slower ocean barotropic, so phillips_two_layer over-grows (eta_growth
-    # 24 vs latlon/mpas ~4.5).  div_damp_factor=120 is ocean-tuned at C24 so
-    # phillips matches latlon/mpas (max_eta 0.44 vs latlon 0.41) WHILE keeping
-    # barotropic_wave (0.86 m) and geostrophic_adjustment (max_speed 0.014 ≈
-    # latlon) un-over-damped.  Only used when barotropic_staggering=="fv3sw".
-    barotropic_sw_div_damp_factor: float = 120.0
-    barotropic_sw_damp_v: float = 0.030
+    # Cube barotropic: the FV3 duo km=1 acoustic stepper (the ONLY cubed-
+    # sphere SW core; legoesm.ocean.dynamics.barotropic_duo; needs the
+    # gnomonic_ed grid).  "a_grid"/"c_grid" (non-duo cube solvers) and the
+    # legacy "fv3sw"/"fv3edge" are refused by OceanModel.
+    barotropic_staggering: str = "fv3_duo"
+    # Its SW deck = the production duo SW deck of the atmosphere matrix
+    # (SW_CFG_CASE8: hord 8, del-6 nord 2, vorticity damping off) with:
+    barotropic_duo_d4_bg: float = 0.12   # del-6 divergence damping (FV3 d4_bg)
+    barotropic_duo_nord: int = 2         # divergence-damping order (FV3 nord)
+    barotropic_duo_beta: float = 0.4     # PG off-centering (FV3 beta; CUBE_PGRAD_BETA)
+    barotropic_duo_d_ext: float = 0.0    # external-mode damping (FV3 d_ext)
     # cd-grid tracer advection: add q*div_h(u) to the FCT tendency and close
     # coastal C-faces for tracer fluxes on z*, so a uniform tracer stays uniform
     # (flux-form horizontal + advective vertical left -q div_h u, and open

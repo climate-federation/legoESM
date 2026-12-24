@@ -1,0 +1,2 @@
+RESULT compare fix_oracle vs fix_noflag: 1868/1868 arrays bitwise
+RESULT compare fix_oracle vs fix_cov: 1868/1868 arrays bitwise

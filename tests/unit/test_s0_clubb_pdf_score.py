@@ -126,6 +126,7 @@ def test_rh_cover_hands_condensate_to_the_scheme(monkeypatch):
 
     class _Cfg:
         convective_cloud = False
+        cap_floor_on = False
     cfg = _Cfg()
     monkeypatch.setattr(s0.cl, "resolved_cloud_config", lambda exp: cfg)
     d = {"T": np.full((3, 4), 250.0), "q_v": np.zeros((3, 4)), "p_s": np.full(3, 1e5),
@@ -142,6 +143,22 @@ def test_rh_cover_hands_condensate_to_the_scheme(monkeypatch):
     d["conv_precip"] = None
     with pytest.raises(SystemExit, match="conv_precip"):
         s0.rh_cover(d, {})
+
+
+def test_rh_cover_requires_latitude_and_applies_run_floor(monkeypatch):
+    from legoesm.atmosphere.physics.clouds.config import CloudConfig
+
+    cfg = CloudConfig(scheme="sundqvist", convective_cloud=False,
+                      cap_floor_on=True, cap_floor_cf=0.6)
+    monkeypatch.setattr(s0.cl, "resolved_cloud_config", lambda exp: cfg)
+    dry = np.zeros((2, 2))
+    d = dict(T=np.full_like(dry, 280.), q_v=dry, p_s=np.full(2, 1.e5),
+             vgrid=np.array([[0., 0., 0.], [0.1, 0.6, 1.]]),
+             trc_q_c=dry, trc_q_i=dry, trc_N_c=None, trc_N_i=None)
+    with pytest.raises(SystemExit, match="latitudes"):
+        s0.rh_cover(d, {})
+    d["lat_deg"] = np.array([80., cfg.cap_floor_lat_deg - 0.1])
+    np.testing.assert_allclose(s0.rh_cover(d, {}), [[0., 0.6], [0., 0.]], atol=1e-7)
 
 
 def test_arm_without_moments_is_refused(tmp_path, monkeypatch):

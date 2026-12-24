@@ -84,8 +84,6 @@ def _make_ocean():
     )
     model = LatLonCGridOceanModel(grid, z, config)
     template = rest_state_latlon_cgrid_ocean(grid, z, land_lat_threshold=90.0)
-    # NB: this model is intrinsically float32 (finite-volume); the HVP test
-    # below picks a float32-appropriate finite-difference step + tolerance.
     model.prime_step_caches(template)
     step_fn = lambda s: model._step_impl(s, 300.0)
     return _pack(template.T.data, step_fn,
@@ -101,8 +99,12 @@ def _make_land():
         step_multilayer_land,
     )
 
+    from legoesm.land.surface_scheme import SimpleSEBConfig
+
+    # Exercise the real soil column without compiling the two-leaf canopy
+    # nonlinear solve and its adjoint inside both checkpoint schedules.
     ncol = 8
-    base = MultiLayerLandConfig()
+    base = MultiLayerLandConfig(surface_scheme=SimpleSEBConfig(), bulk_scheme="constant")
     config = base._replace(soil_grid=base.soil_grid._replace(n_layers=5))
     scale = jnp.linspace(0.9, 1.1, ncol)
     fields = dict(
@@ -188,6 +190,8 @@ def test_hvp_matches_finite_difference(name):
         eps, tol = 1e-4, 5e-3
     else:
         eps, tol = 3e-3, 8e-2
+    if name == "ocean_latlon_cgrid":
+        eps = 0.1  # its gradient jumps by ~1e-7 at the rest state (#2994): error ~ 3e-5/eps
     # COMPILE FOOTPRINT, not style (#1736).  Each bare ``jax.grad(step_loss)(...)``
     # is its own top-level compilation, so the line this replaces asked XLA for
     # TWO more programs the size of the land column's gradient, on top of the

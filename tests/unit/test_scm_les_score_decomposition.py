@@ -13,8 +13,11 @@ import importlib.util
 import json
 from pathlib import Path
 
+import jax
 import numpy as np
 import pytest
+
+jax.config.update("jax_enable_x64", True)
 
 _SCRIPT = (Path(__file__).resolve().parents[2]
            / "scripts" / "validate" / "scm_les_score_decomposition.py")
