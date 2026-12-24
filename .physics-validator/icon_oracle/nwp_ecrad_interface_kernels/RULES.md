@@ -495,8 +495,9 @@ columns, droplet-number overflow): confirmed, SHIP. NOT reviewed by GLM in stage
 ### Final review (stage D)
 
 Prompts and answers are `review_D<n>_*` in the log folder. GLM's answer to the request of round 1 arrived in round 5 (shared queue;
-the request was kept at the newest commit), so rounds 1 to 4 are codex only. After the six rounds the brief allows there is no
-commit on which both said SHIP: GLM did on ff92c9c646, codex never did. The fixes of round 6 have not been reviewed.
+the request was kept at the newest commit), so rounds 1 to 4 are codex only. The brief's limit of six rounds was raised to ten by
+the coordinator on 2026-12-24. A commit cannot contain its own verdicts: those on the final commit are in `verdicts.txt` in the log
+folder and in the pull request.
 
 | round | commit | reviewer | verdict | findings and what was done |
 |---|---|---|---|---|
@@ -510,6 +511,7 @@ commit on which both said SHIP: GLM did on ff92c9c646, codex never did. The fixe
 | 5 | harness, unchanged since ef68639e82 | GLM, `review_D1h_glm_answer.txt` (job file, `extract.py`, `run_oracle.py`, `bands_*` fixtures) | SHIP | "Banked gate (last fix): sound, no false pass. ... bands_* columns: none misses its switch." Remarks without a change: a duplicated case name would lose a case unseen: not the case (`RESULT fixtures 23 cases written`, `in 23 files`, job 11933435; `compare_port.py` requires exactly the names of `fixtures.py`); a commit that banks only a manifest would fail the job: safe side; `pres_ifc` of the `pres_frac` column is older than its pressure: no kernel of that case reads it |
 | 6 | 475dc6aa5e | codex, job 11935546, `review_D6_codex.out` | FIX | "The round-5 examples are addressed. Defaults are unchanged. ... I found no additional ineffective test." Mixed precision only: (1) EPSILON of the diffuse fractions followed the type of the broadband flux, not of the band sums (float32 `sw_dn`, float64 bands, total 1e-8: fraction 0.958 instead of 0.5): fixed, test; (2) double-precision `cosmu0` with single-precision clouds: the level scan starts in the common type of both; (3) wording of the seed resolution: corrected |
 | 6 | 475dc6aa5e | GLM, `review_D6_glm_answer.txt` | FIX | one finding: "`jnp.result_type(x, float)` is strong float64", so single-precision state would come out double from `ecrad_set_thermodynamics`: REFUTED, JAX treats the class `float` as a weak type (`jax/_src/dtypes.py`, `_weak_types = [int, float, complex]`), and the test asserts float32 in, float32 out |
+| after 6 | c94ab96ca3 | author's probe `probe_D7.py`, job 11936094 | - | every kernel on 22 banked cases with inputs exact in single precision, hard and default: all float32, one float32 among float64, one float64 among float32, 1,582 runs against all float64: no error, no all-float32 run with a float64 output, differences below 1e-5 except in three columns: the two exact ties `cosmu0 = 0.05` of `thresholds` (0.05 rounds up in single precision) and `eps_floor` of `bands_own` (EPSILON of the type in use, vote B1-Q15) |
 
 ## Choices made in stages B, C and D
 
@@ -543,20 +545,21 @@ UNASKED: none.
 
 ## HANDOFF
 
-**Branch** `feat/icon2-nwp_ecrad_interface_kernels` (off `origin/main` 5aee8e3658). Stages A, B and C are complete. Stage D is NOT: the
-review did not converge within six rounds (see "Final review (stage D)"), and no pull request is open.
+**Branch** `feat/icon2-nwp_ecrad_interface_kernels` (off `origin/main` 5aee8e3658). Stages A, B and C are complete. Stage D is
+complete when `verdicts.txt` in the log folder names the head of this branch with SHIP from codex and GLM and the pull request is open.
 
 **Evidence** (logs in `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/nwp_ecrad_interface_kernels/`)
 
 - Oracle: job 11933435 on ef68639e82 (`oracle_11933435.log`): three times `RESULT compare 23 cases 1396 arrays: BITWISE` (r8 build,
   coverage build, banked files), `ORACLE_JOB_DONE`. Oracle sources and banked files have not changed since 574e61c4e3.
-- Port against the oracle: job 11933433 on ef68639e82 (`D1_compare_11933433.log`):
+- Port against the oracle: job 11935640 on c94ab96ca3 (`D10_compare_11935640.log`):
   `RESULT port-vs-oracle: 23 cases, 40 kernel runs, 0 subnormal-only cells, ALL BITWISE`, `RESULT mutants: ALL CAUGHT`
   (nine mutants, one per kernel plus `pow` and `NINT`).
 - The tests can fail: job 11932837 on 835f259713 (`C_mutants_11932837.log`, script `smooth_mutants.py` in the same folder, throwaway tree):
-  nine changes to the port, each caught, `RESULT smooth mutants: ALL CAUGHT`; for the tests changed in stage D job 11935309 on 7968c853d5 (`D8_mutants_11935309.log`,
-  `stageD_mutants.py`): fourteen changes, each caught, `RESULT stage D mutants: ALL CAUGHT`.
-- Rule checks (the ten files of PORT_BRIEF section 4): job 11933323 on 1511bc0f5f: `1 failed, 15526 passed, 4 skipped`; the failure,
+  nine changes to the port, each caught, `RESULT smooth mutants: ALL CAUGHT`; for the tests changed in stage D job 11935644 on c94ab96ca3 (`D10_mutants_11935644.log`,
+  `stageD_mutants.py`): sixteen changes, each caught, `RESULT stage D mutants: ALL CAUGHT`.
+- Both test files: job 11935641 on c94ab96ca3 (`D10_tests_11935641.log`): `100 passed`.
+- Rule checks (the ten files of PORT_BRIEF section 4): job 11935642 on c94ab96ca3 (`D10_rules_11935642.log`): `1 failed, 15526 passed, 4 skipped`; the failure,
   `test_no_formula_reimpl[exner_potential_temperature]`, is also on `origin/main` 5aee8e3658 (job 11932637), as are three of
   `tests/unit/test_param_collector.py` (`C_base_11932637.log`: `4 failed, 61 passed`).
 - Import rules: job 11932847: `5 passed, 1 skipped` (`test_import_boundaries.py`, `test_federation_plan.py`).
@@ -579,9 +582,8 @@ directory, and fails if the committed `banked/` files are not reproduced):
 **How to read a fixture**: `np.load("banked/<case>.npz")`; `set_kernels` lists the kernels of the case, `in_*` their inputs,
 `set_*` every setting, `out_<kernel>_<name>` the outputs. `compare_port.py` holds the mapping to the port's arguments.
 
-**Next**: the coordinator decides on one more review round by codex and GLM on the head (diff since 475dc6aa5e: three small fixes
-for mixed precision). If both say SHIP: write `verdicts.txt`, fill the `@...@` fields of `pr_body.md` (both in the log folder) and open
-the pull request; then the independent audit (stage E).
+**Next**: if `verdicts.txt` is missing, another review round on the head (at most ten in all), then the pull request from `pr_body.md`
+(same folder); after that the independent audit (stage E), then the coordinator merges.
 
 **Open votes**: none.
 
