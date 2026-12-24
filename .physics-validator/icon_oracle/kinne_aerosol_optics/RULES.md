@@ -629,7 +629,9 @@ Stages A, B and C are finished (2026-12-24). Next: stage D, by an agent that did
   `scripts/cluster/icon_physics/build_run_kinne_oracle.sbatch`, and ONE line in the only existing file that
   changes: `packages/ml/legoesm/training/param_collector.py`, directly after
   `"legoesm.ocean.physics.tidal_forcing"`.
-- Evidence with job ids and decisive lines: "Evidence (stage A)" and "Evidence (stages B and C)".
+- Evidence with job ids and decisive lines: "Evidence (stage A)" and "Evidence (stages B and C)". Repeated at
+  `ea2f44c271` (same code): job 11932848 (`final_scheme_11932848.log`) 9/9 cases BITWISE and `83 passed`; job
+  11932849 (`final_rules_11932849.log`) `1 failed, 15526 passed, 4 skipped`, the known exner check.
 - Reviews so far: stage A codex SHIP and GLM SHIP (round 3); hard port codex (all points fixed) and GLM SHIP. The
   smooth default has had votes but NO review yet. That is stage D's first job.
 
@@ -664,5 +666,5 @@ OPEN FOR COORDINATOR:
 4. Kinne's real files are not on this machine and no reader is ported (coordinator's note). Band order
    and wavelength mapping, the reader, the choice between this per-band path and the repo's gray Kinne
    path (double counting), and any consumer are wiring questions outside this branch.
-5. GLM answers most calls with `429 Rate limit reached for requests` (thirteen agents share it): four answers in
-   seventeen calls on 2026-12-24. Stage D needs it for every round.
+5. GLM: no question of stages A to C is open. Direct calls were mostly refused (429); stage D must use the shared
+   file queue described at the end of PORT_BRIEF.md section 10, not the tool, and submit each round as one file.
