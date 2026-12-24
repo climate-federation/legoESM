@@ -1,0 +1,328 @@
+"""ICON upper atmosphere: non-LTE infrared cooling by CO2 and O3, near-infrared heating by CO2.
+
+ORACLE.  ICON release-2026.10 (7de853356c) ``src/upatmo/physics/mo_upatmo_phy_nlte.f90``, all routines; line numbers
+below are of that file.  Records: ``.physics-validator/icon_oracle/upatmo_nlte_co2_o3_ir/RULES.md``.
+Scheme: V. Fomichev (1998), rewritten for ECHAM5 (M. Giorgetta) and ICON (G. Zhou).
+
+Vertical coordinate x = ln(1000 hPa / p).  :func:`icon_nlte_heating` adds two independent parts:
+
+* far infrared (CO2 at 15 um, O3 at 9.6 um): a matrix formula for 9.25 <= x <= 12.5 (:func:`nlte_matrix`), a recurrence
+  formula up to x = 16.5 (:func:`nlte_recurrence`), cooling to space above (:func:`nlte_escape`).  It fades in between
+  x = 9.25 (9.6 Pa) and 10.57; the second output is 1 - this weight: ICON multiplies the heating rate of its standard
+  long-wave scheme by it.
+* near infrared: solar heating by CO2 for 2 <= x <= 14 in sunlit columns (:func:`nlte_nir`), fading in between x = 2.75
+  (64 hPa) and 3.5.  Nothing takes it off the standard short-wave scheme: **a model whose short-wave scheme has the CO2
+  near-infrared bands counts this heating twice**.  ICON leaves the question open (:1995).
+
+Standalone: no model calls this module.  This is ICON's hard form; every threshold on x and every choice of a table
+interval is a kink or a jump of the result as a function of pressure and CO2.
+
+Pressure must increase strictly downward.  Where ICON has no defined result:
+
+* a column whose top is above x = 12.5 (16.5) without a level in 9.25..12.5 (12.5..16.5): ICON uses an index it never
+  set.  Here each level takes the formula of its own range.  Only levels more than 3 scale heights apart do this.
+* CO2 of 0 in the far-infrared range: ICON reads outside an array; here the result is NaN.
+"""
+
+from __future__ import annotations
+
+import functools
+import os
+from typing import NamedTuple
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+
+from legoesm import constants
+from legoesm.atmosphere.physics.microphysics.icon_switches import fmax_gf10, fmin_gf10
+
+# Arrays of the compiled ICON module, byte for byte (port/extract_tables.py of the records)
+ICON_NLTE_TABLE_FILE = os.path.join(os.path.dirname(__file__), "data", "icon_upatmo_nlte.npz")
+_CO2_BASES = (150, 360, 540, 720)       # [ppm] the four CO2 amounts of the tables
+
+# --- grids in x, spacing 0.25 (:81-196) ---
+_X_TEMP = 0.25 * np.arange(57)          # 0 to 14: temperatures the matrix formula needs (xmb, xm, xma)
+_X_MATRIX = _X_TEMP[37:51]              # 9.25 to 12.5 (xm)
+_X_CO2 = 9.25 + 0.25 * np.arange(30)    # 9.25 to 16.5 (xco2)
+_X_RECURRENCE = _X_CO2[13:]             # 12.5 to 16.5 (xrf)
+_X_NIR = 2.0 + 0.25 * np.arange(49)     # 2 to 14 (xnir)
+_N_MATRIX, _N_O3, _N_CORRECTED = 14, 6, 6       # matrix levels; of these with O3; recurrence levels with a correction
+_N_NIR_BELOW = 29                       # levels of _X_NIR below _X_CO2
+
+# --- thresholds on x (:108, :126-136, :200, :2085-2100) ---
+_X_FIR_START, _X_MATRIX_END, _X_RECURRENCE_END = 9.25, 12.5, 16.5
+_X_FIR_FULL = float(np.float32(10.57))          # a single-precision literal in ICON
+_X_NIR_START, _X_NIR_END = 2.0, 14.0
+_X_NIR_FADE = (2.75, 3.5)
+_LOG_CO2_COLUMN_TOP = float(np.float32(31.725366))      # ln(CO2 column [1/cm2]) at x = 16.5 (:1343), same
+
+# --- matrix formula (:145, :1261-1264, :1380-1384, :1527) ---
+_OFFSETS = np.array([-25, -12, -7, -3, -1, 0, 1, 3, 6])         # levels that exchange heat with level i (ig)
+_I = np.arange(_N_MATRIX)[:, None]
+_OTHER = np.maximum(_I + _OFFSETS, 0)           # the other level, on _X_CO2: not below its first level
+_SAME_LEVEL = _OTHER == _I                      # these pairs interpolate in the mixing ratio, the others in the column
+_UNUSED = (_I < 5) & (np.arange(9) == 1)
+_ON_TEMP_GRID = 37 + _I + _OFFSETS              # the other level, on _X_TEMP
+_N_O3_EXP = 45                                  # the O3 exponential is 0 from x = 11.25 up
+
+# --- radiation and collisions, cgs units as in the source (:1499-1500, :1590-1610, :1630-1632) ---
+_CO2_PLANCK_K, _O3_PLANCK_K = -960.217, -1500.0         # -h c nu / k
+_BOLTZMANN_ERG_K = 1.38066e-16
+_EINSTEIN_A10 = 1.5988                                  # [1/s]
+_HEAT, _HEAT_BOUNDARY = 2.55521e11, 8.82325e9           # Na h c nu g'/g A; the same / 28.96
+_QUENCH_N2 = (5.5e-17, 6.7e-10, -83.8)                  # [cm3/s] a sqrt(T) + b exp(c T^-1/3)
+_QUENCH_O2 = (1.0e-15, 23.37, 230.9, 564.0)             # [cm3/s] a exp(b - (c - d y) y), y = T^-1/3
+_QUENCH_O = 3.0e-12                                     # [cm3/s]
+_PA_TO_BARYE_1000HPA = 1.0e6                            # 1000 hPa in dyn/cm2
+_ONE_THIRD = 1.0 / 3.0
+_NEAR, _FAR = 0.75, 0.25                                # weights of the two levels of a recurrence step
+_CP_SI_TO_CGS = 1.0e4                                   # J/(kg K) to erg/(g K)
+
+# --- near infrared (:2075, :2091-2092) ---
+_SLANT, _SLANT_MU2 = 35.0, 1224.0                       # 35 / sqrt(1224 mu^2 + 1)
+_NIR_TAPER = np.array([1.0] * 47 + [0.667, 0.333])      # the two uppermost levels
+
+# libm hooks: the oracle comparison swaps in glibc's functions
+_exp, _log = jnp.exp, jnp.log
+
+
+class Co2Coefficients(NamedTuple):
+    """Output of :func:`nlte_set_co2` for one column."""
+
+    co2x: jax.Array         # CO2 volume mixing ratio on _X_CO2 [mol/mol]
+    co2colx: jax.Array      # CO2 column above, on _X_CO2 [molecules/cm2]
+    amat: jax.Array         # (14, 9) matrix coefficients [erg/(g s)]
+    bmat: jax.Array         # (14, 9) those of the products of two exponentials [erg/(g s)]
+    al: jax.Array           # (17,) coefficients of the recurrence formula
+
+
+class IconNlteHeating(NamedTuple):
+    """Output of :func:`icon_nlte_heating`, (ncol, nlev)."""
+
+    dtdt: jax.Array         # heating rate, positive = warming [K/s]
+    lw_factor: jax.Array    # factor for the heating rate of the standard long-wave scheme (sclrlw), 0 to 1
+
+
+@functools.lru_cache(maxsize=1)
+def _tables():
+    """ICON's module arrays (NumPy float64) in the order the port uses them, and the sign tests on them (:1274, :1295)."""
+    with np.load(ICON_NLTE_TABLE_FILE) as z:
+        t = {k: z[k] for k in z.files}
+    basis = np.broadcast_to(t["co2bas"][:, None, None], (4, _N_MATRIX, 9))
+    # nodes of the interpolation in the CO2 amount; ICON leaves the unused pairs unset
+    t["nodes"] = np.moveaxis(np.where(_SAME_LEVEL | _UNUSED, basis, t["refcol"]), 0, -1)
+    for s in "ab":
+        negative = np.sum([np.signbit(t[f"{s}{c}"]) for c in _CO2_BASES], axis=0)
+        t[f"sign_{s}"] = np.select([negative == 0, negative == 4], [1.0, -1.0], 0.0)    # 0: the four signs differ
+        t[f"values_{s}"] = np.moveaxis(np.where(_UNUSED, 0.0, t[f"co2int{s}"]), 0, -1)
+    recurrence = slice(_N_MATRIX - 1, _N_MATRIX - 1 + _N_CORRECTED)
+    t["column_ref"] = np.stack([t[f"co2col{c}"][recurrence] for c in _CO2_BASES], axis=-1)
+    t["correction"] = np.stack([t[f"cor{c}"] for c in _CO2_BASES], axis=-1)
+    return t
+
+
+# ---------------------------------------------------------------------------
+# Interpolation (:2125-2365).  Nodes strictly increasing, on the last axis; arguments broadcast.
+# ---------------------------------------------------------------------------
+
+def intp_lin(x, xn, yn, below=None, above=None):
+    """Linear interpolation, constant beyond the ends (or ``below``, ``above``).  A node counts to the interval above
+    it, so its value comes out to rounding only.  ``jnp.interp`` anchors at the lower node: other rounding."""
+    y = _intp_lin(x, xn, yn)
+    if below is not None:
+        y = jnp.where(x < xn[..., 0], below, y)
+    if above is not None:
+        y = jnp.where(x > xn[..., -1], above, y)
+    return y
+
+
+@functools.partial(jnp.vectorize, signature="(),(n),(n)->()")
+def _intp_lin(x, xn, yn):
+    k = jnp.clip(jnp.sum(xn <= x), 1, xn.size - 1)              # first node above x
+    y = yn[k] + (yn[k] - yn[k - 1]) / (xn[k] - xn[k - 1]) * (x - xn[k])
+    return jnp.where(x <= xn[0], yn[0], jnp.where(x >= xn[-1], yn[-1], y))
+
+
+@functools.partial(jnp.vectorize, signature="(),(n)->(),()")
+def intp_coeffs(x, xn):
+    """Factor and 0-based index of the first node at or above x, for :func:`intp_with_coeffs`; both 0 at and beyond
+    the ends, where they are not used."""
+    k = jnp.clip(jnp.sum(xn < x), 1, xn.size - 1)
+    inside = (x > xn[0]) & (x < xn[-1])
+    return jnp.where(inside, (x - xn[k]) / (xn[k] - xn[k - 1]), 0.0), jnp.where(inside, k, 0)
+
+
+@functools.partial(jnp.vectorize, signature="(),(n),(n),(),()->()")
+def intp_with_coeffs(x, xn, yn, f, k):
+    """Linear interpolation with the factor and the index from :func:`intp_coeffs`, constant beyond the ends."""
+    y = (yn[k] - yn[k - 1]) * f + yn[k]
+    return jnp.where(x <= xn[0], yn[0], jnp.where(x >= xn[-1], yn[-1], y))
+
+
+@functools.partial(jnp.vectorize, signature="(n),(n),()->()")
+def intp_spl(x1, y1, x2):
+    """Natural cubic spline; the end intervals are extended beyond the ends."""
+    n = x1.size
+    h = x1[1:] - x1[:-1]
+    e, f, a = [0.0] * n, [0.0] * n, [0.0] * n
+    for k in range(n - 2, 0, -1):
+        g = 1.0 / (h[k] * e[k + 1] + 2.0 * (h[k - 1] + h[k]))
+        e[k] = -h[k - 1] * g
+        f[k] = (3.0 * ((y1[k + 1] - y1[k]) / h[k] - (y1[k] - y1[k - 1]) / h[k - 1]) - h[k] * f[k + 1]) * g
+    for k in range(1, n - 1):
+        a[k] = e[k] * a[k - 1] + f[k]
+    a = jnp.stack([jnp.asarray(v, y1.dtype) for v in a])
+    i = jnp.clip(jnp.sum(x1 < x2), 1, n - 1) - 1                # interval i..i+1 with x1[i] < x2 <= x1[i+1]
+    g, h2 = x2 - x1[i], h[i]
+    f1, f3 = h2 * h2, g * g
+    return y1[i] + g / h2 * (y1[i + 1] - y1[i] - _ONE_THIRD * (a[i + 1] * (f1 - f3)
+                                                               + a[i] * (2.0 * f1 - 3.0 * g * h2 + f3)))
+
+
+# ---------------------------------------------------------------------------
+# One column, from the bottom up
+# ---------------------------------------------------------------------------
+
+def nlte_set_co2(x, logco2, logco2col):
+    """CO2 on the scheme's grid and the coefficients that depend on it (:1328), from the logarithms of mixing ratio
+    [mol/mol] and column above [molecules/cm2] on the levels ``x``."""
+    tab, dt = _tables(), x.dtype
+    grid = jnp.asarray(_X_CO2, dt)
+    co2x = _exp(intp_lin(grid, x, logco2))
+    # below x = 16.5 a column gets a point there; the extra slot is without effect in the other columns
+    short = x[-1] < _X_RECURRENCE_END
+    x_col = jnp.append(x, jnp.where(short, _X_RECURRENCE_END, x[-1] + 1.0))
+    column = jnp.append(logco2col, jnp.where(short, _LOG_CO2_COLUMN_TOP, logco2col[-1]))
+    co2colx = _exp(intp_lin(grid, x_col, column))
+
+    co2 = co2x[:_N_MATRIX, None]
+    between = jnp.abs(co2colx[:_N_MATRIX, None] - co2colx[_OTHER])
+    amount = jnp.where(_SAME_LEVEL, co2, _log(jnp.where(_SAME_LEVEL, 1.0, between)))
+
+    def coefficient(values, sign):
+        """Interpolation of the logarithm, or a spline of the value itself where the four signs differ."""
+        spline = sign == 0.0
+        a = jnp.asarray(sign, dt) * _exp(intp_lin(amount, jnp.asarray(tab["nodes"], dt),
+                                                  jnp.asarray(np.where(spline[..., None], 0.0, values), dt)))
+        a = a.at[spline].set(intp_spl(jnp.asarray(tab["nodes"][spline], dt), jnp.asarray(values[spline], dt),
+                                      amount[spline]))
+        return jnp.where(_UNUSED, 0.0, a * co2)
+
+    above = co2colx[_N_MATRIX - 1:]             # on _X_RECURRENCE
+    al = intp_lin(above, jnp.asarray(tab["uco2ro"], dt), jnp.asarray(tab["alo"], dt))
+    correction = intp_lin(above[:_N_CORRECTED], jnp.asarray(tab["column_ref"], dt), jnp.asarray(tab["correction"], dt))
+    al = _exp(jnp.concatenate([correction + al[:_N_CORRECTED], al[_N_CORRECTED:]]))
+    return Co2Coefficients(co2x, co2colx, coefficient(tab["values_a"], tab["sign_a"]),
+                           coefficient(tab["values_b"], tab["sign_b"]), al)
+
+
+def nlte_matrix(amat, bmat, t, o3):
+    """Heating by CO2 and O3 [erg/(g s)] on ``_X_MATRIX`` (:1487) from the temperature ``t`` [K] on ``_X_TEMP`` and the
+    O3 mixing ratio ``o3`` [mol/mol] on ``_X_MATRIX``."""
+    tinv = 1.0 / t
+    co2_exp = _exp(tinv * _CO2_PLANCK_K)
+    o3_exp = jnp.where(np.arange(t.size) < _N_O3_EXP, _exp(tinv * _O3_PLANCK_K), 0.0)
+    ao3 = jnp.asarray(_tables()["ao3"], t.dtype)
+    here = co2_exp[_ON_TEMP_GRID[:, 5]]         # offset 0
+    h_co2 = h_o3 = 0.0
+    for j, other in enumerate(_ON_TEMP_GRID.T):         # ICON's order of the sum
+        h_co2 = h_co2 + (amat[:, j] + bmat[:, j] * here) * co2_exp[other]
+        h_o3 = h_o3 + ao3[:, j] * o3_exp[other[:_N_O3]]
+    return h_co2.at[:_N_O3].add(h_o3 * o3[:_N_O3])
+
+
+def _survival_probability(x, t, o2, o, n2):
+    """Probability that an excited CO2 molecule emits before a collision takes its energy (lambda, :1614-1632)."""
+    y = _exp(-_ONE_THIRD * _log(t))
+    density = _PA_TO_BARYE_1000HPA * _exp(-x) / (t * _BOLTZMANN_ERG_K)          # [1/cm3]
+    a, b, c = _QUENCH_N2
+    by_n2 = a * jnp.sqrt(t) + b * _exp(c * y)
+    a, b, c, d = _QUENCH_O2
+    by_o2 = a * _exp(b - (c - d * y) * y)
+    return _EINSTEIN_A10 / (_EINSTEIN_A10 + (n2 * by_n2 + o2 * by_o2 + o * _QUENCH_O) * density)
+
+
+def nlte_recurrence(al, hb, x, t, am, o2, o, co2, n2):
+    """Heating by CO2 [erg/(g s)] on ``_X_RECURRENCE``, going up from ``hb`` at x = 12.5, and the upward flux at x = 16.5
+    for :func:`nlte_escape` (:1565).  ``am`` molar mass of air [g/mol], ``o2``, ``o``, ``co2``, ``n2`` [mol/mol]."""
+    source = _exp(_CO2_PLANCK_K / t)
+    lam = _survival_probability(x, t, o2, o, n2)
+
+    def step(h1, levels):
+        (al0, lam0, s0), (al1, lam1, s1) = levels
+        aa1 = 1.0 - lam0 * (1.0 - _FAR * al1 - _NEAR * al0)
+        aa2 = 1.0 - lam1 * (1.0 - _NEAR * al1 - _FAR * al0)
+        d1 = -_FAR * (al1 + 3.0 * al0)
+        d2 = _FAR * (3.0 * al1 + al0)
+        h2 = (aa1 * h1 - d1 * s0 - d2 * s1) / aa2
+        return h2, h2
+
+    first = hb / (co2[0] * (1.0 - lam[0]) * _HEAT_BOUNDARY)
+    last, h = jax.lax.scan(step, first, (tuple(v[:-1] for v in (al, lam, source)), tuple(v[1:] for v in (al, lam, source))))
+    h = h * co2[1:] * (1.0 - lam[1:]) / am[1:] * _HEAT
+    return jnp.append(hb, h), last + source[-1]
+
+
+def nlte_escape(flux, x, t, am, o2, o, co2, n2):
+    """Cooling to space by CO2 above x = 16.5 [erg/(g s)] (:1665)."""
+    lam = _survival_probability(x, t, o2, o, n2)
+    return _HEAT / am * co2 * (1.0 - lam) * (flux - _exp(_CO2_PLANCK_K / t))
+
+
+def nlte_nir(cos_zenith, x, logco2, logco2col, co2x, co2colx, hnir=0.0):
+    """Near-infrared solar heating by CO2 [K/s] on the levels ``x`` (:2040); ``hnir`` is kept outside 2 <= x <= 14."""
+    tab, dt = _tables(), x.dtype
+    slant = _SLANT / jnp.sqrt(_SLANT_MU2 * (cos_zenith * cos_zenith) + 1.0)
+    low, n = jnp.asarray(_X_NIR[:_N_NIR_BELOW], dt), _X_NIR.size - _N_NIR_BELOW
+    co2 = jnp.concatenate([_exp(intp_lin(low, x, logco2)), co2x[:n]])
+    column = jnp.concatenate([_exp(intp_lin(low, x, logco2col)), co2colx[:n]])
+    heat = intp_lin(column * slant, jnp.asarray(tab["nir_refcol"].T, dt), jnp.asarray(tab["nir_heat"].T, dt)) * co2
+    heat = heat * jnp.asarray(_NIR_TAPER, dt)
+    return jnp.where((x >= _X_NIR_START) & (x <= _X_NIR_END), intp_lin(x, jnp.asarray(_X_NIR, dt), heat), hnir)
+
+
+def _fade_in(x, start, end):
+    return fmax_gf10(0.0, fmin_gf10((x - start) / (end - start), 1.0))       # operand order as compiled
+
+
+def _column_heating(p, t, co2, co2col, o3, o2, o, n2, am, cp, cos_zenith, sunlit):
+    """Heating rate [K/s] and far-infrared weight of one column, from the bottom up (:1833-2024)."""
+    x = _log(constants.p_ref / p)
+    dt = x.dtype
+    logt, logco2, logco2col = _log(t), _log(co2), _log(co2col)
+    c = nlte_set_co2(x, logco2, logco2col)
+
+    matrix_grid, recurrence_grid = jnp.asarray(_X_MATRIX, dt), jnp.asarray(_X_RECURRENCE, dt)
+    t_grid = _exp(intp_lin(jnp.asarray(_X_TEMP, dt), x, logt))
+    h_matrix = nlte_matrix(c.amat, c.bmat, t_grid, _exp(intp_lin(matrix_grid, x, _log(o3))))
+
+    f, k = intp_coeffs(recurrence_grid, x)
+    t_r, am_r, o2_r, o1_r, co2_r, n2_r = (_exp(intp_with_coeffs(recurrence_grid, x, y, f, k)) for y in (
+        logt, _log(am), _log(o2), _log(o + 1.0), logco2, _log(n2)))
+    h_recurrence, flux = nlte_recurrence(c.al, h_matrix[-1], recurrence_grid, t_r, am_r, o2_r, o1_r - 1.0, co2_r, n2_r)
+
+    hfir = jnp.where(x < _X_FIR_START, 0.0,
+                     jnp.where(x <= _X_MATRIX_END, intp_lin(x, matrix_grid, h_matrix),
+                               jnp.where(x <= _X_RECURRENCE_END, intp_lin(x, recurrence_grid, h_recurrence),
+                                         nlte_escape(flux, x, t, am, o2, o, co2, n2))))
+    weight = _fade_in(x, _X_FIR_START, _X_FIR_FULL)
+    heating = hfir / (_CP_SI_TO_CGS * cp) * weight
+    hnir = nlte_nir(cos_zenith, x, logco2, logco2col, c.co2x, c.co2colx) * _fade_in(x, *_X_NIR_FADE)
+    return jnp.where(sunlit, heating + hnir, heating), weight
+
+
+def icon_nlte_heating(pres, temp, vmr_co2, co2_column, vmr_o3, vmr_o2, vmr_o, vmr_n2, mol_weight, cp, cos_zenith, *,
+                      sunlit=None, offline=False):
+    """Heating rate by the infrared bands of CO2 and O3 and the factor for the standard long-wave scheme (:1737).
+
+    Arrays (ncol, nlev), index 0 = model top: ``pres`` [Pa] and ``temp`` [K] at full levels, volume mixing ratios
+    ``vmr_*`` [mol/mol], ``co2_column`` CO2 above the level [molecules/cm2], ``mol_weight`` of air [g/mol], ``cp`` heat
+    capacity of air at constant pressure [J/(kg K)].  ``cos_zenith`` (ncol,): cosine of the solar zenith angle.
+    ``sunlit`` (ncol,) bool: columns with near-infrared heating, whatever the cosine says; default ``cos_zenith > 0``.
+    ``offline`` leaves the factor at 1.
+    """
+    sunlit = cos_zenith > 0.0 if sunlit is None else sunlit
+    profiles = (pres, temp, vmr_co2, co2_column, vmr_o3, vmr_o2, vmr_o, vmr_n2, mol_weight, cp)
+    heating, weight = jax.vmap(_column_heating)(*(a[:, ::-1] for a in profiles), cos_zenith, sunlit)
+    return IconNlteHeating(heating[:, ::-1], jnp.ones_like(weight) if offline else 1.0 - weight[:, ::-1])
