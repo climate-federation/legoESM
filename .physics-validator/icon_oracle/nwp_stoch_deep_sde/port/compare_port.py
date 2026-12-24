@@ -38,7 +38,7 @@ X3D = ("birth_mean", None, "births", "deaths", "cloud_mass_flux", "mass_flux_bor
 OUT = dict(pclnum="cloud_number", pclmf="cloud_mass_flux", mfp="mass_flux", clnum="cell_clouds")
 # one-site mutants: (function, exact text, replacement, cases that must show it)
 MUTANTS = {
-    "seed_order": ("icon_minstd_state", "j * r * poly * _MINSTD_A0", "j * r * (poly * _MINSTD_A0)", "rng_"),
+    "seed_order": ("icon_minstd_state", "optimization_barrier(x * poly) * _MINSTD_A0", "optimization_barrier(x * (poly * _MINSTD_A0))", "rng_"),
     "scale_division": ("icon_minstd_uniform", "new * _MINSTD_SCALE", "new / _MINSTD_M", "rng_"),
     "table_order": ("_poisson_one", "p * mean / (i + 1.0)", "p * (mean / (i + 1.0))", "poisson_"),
     "tie": ("_poisson_one", "u < limit", "u <= limit", "poisson_"),
@@ -120,6 +120,10 @@ def run_deep(name, z, params, rep, skipped):
             rep.check(f"{name}{lab}/{key} not deep", key not in ("mfp", "clnum") or not getattr(out, field)[~is_deep].any())
         x3d = np.stack([out.cloud_number * z["in_cell_area"] if f is None else getattr(out, f) for f in X3D], axis=1)
         rep.array(f"{name}{lab}/x3d", z["out_x3d"][cells], x3d[cells])
+        if subnormal.any():
+            size = [float(np.abs(a[subnormal] - b[subnormal]).max()) for a, b in
+                    ((z["out_pclnum"], out.cloud_number), (z["out_pclmf"], out.cloud_mass_flux), *zip(z["out_x3d"].T, x3d.T))]
+            print(f"{name}{lab}: {int(subnormal.sum())} cells with a subnormal flux, largest difference of number, flux and the nine diagnostics {size}")
 
 
 def run_rng(name, z, rep):

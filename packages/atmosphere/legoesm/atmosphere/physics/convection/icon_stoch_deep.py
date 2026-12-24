@@ -99,7 +99,10 @@ def icon_minstd_state(seed, n_streams: int = N_STREAMS):
     j = np.arange(1.0, n_streams + 1.0)
     poly = 1.0 - j * _STREAM_POLY[0] + j * j * _STREAM_POLY[1]
     r = jnp.abs(jnp.asarray(seed, jnp.float64))[..., None]
-    s0 = smooth_round(jnp.fmod(j * r * poly * _MINSTD_A0, _MINSTD_M), 0)      # NINT
+    # The product passes 2**53, so its rounding decides the number: the barriers keep XLA from regrouping the constants.
+    x = jax.lax.optimization_barrier(j * r)
+    x = jax.lax.optimization_barrier(x * poly) * _MINSTD_A0
+    s0 = smooth_round(jnp.fmod(x, _MINSTD_M), 0)                              # NINT
     return jnp.fmod(s0 * _MINSTD_A, _MINSTD_M)
 
 
