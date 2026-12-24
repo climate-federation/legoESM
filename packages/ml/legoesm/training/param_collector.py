@@ -108,6 +108,7 @@ SPEC_MODULES: tuple[str, ...] = (
     "legoesm.atmosphere.physics.radiation.ecrad_ifs.config",
     "legoesm.atmosphere.physics.microphysics.aerosol_activation",
     "legoesm.atmosphere.physics.microphysics.arg_activation",
+    "legoesm.atmosphere.physics.clouds.icon_cloud_diag_fsd",
     "legoesm.atmosphere.physics.microphysics.cam6_aerosol_climatology",
     "legoesm.atmosphere.physics.microphysics.prognostic_aerosol",
     "legoesm.atmosphere.physics.turbulence.config",
