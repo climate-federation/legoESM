@@ -51,6 +51,8 @@ MUTANTS = {
     "zenith_bands_overlap_accepted": ("limit_cos_zenith", "2.0 * w", "0.0 * w"),
     "close_limits_accepted": ("_check_limits", "if band and", "if False and"),
     "invalid_droplet_number_hidden": (_RADII, "ratio != 0.0", "ratio > 0.0"),
+    "nan_zenith_in_the_flux": ("solar_source", "as_weight(day, cos_zenith.dtype)[:, None]",
+                               "(as_weight(day, cos_zenith.dtype) + 0.0 * cos_zenith)[:, None]"),
     "step_blend_accepted": (_BLEND, "and _switches(cfg).diff", "and False"),
     "negative_level_accepted": (_BLEND, "if k_lts < 0:", "if False:"),
     # a derivative lost

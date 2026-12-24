@@ -1,7 +1,7 @@
 """RULE 5 tests of the ICON-AES radiation host layer (radiation/icon_aes_rad_host.py).
 
 Every branch on the model state that has a width (a switch) has three tests: the hard limit is bitwise ICON on the banked
-fixtures except one subnormal cell (test_icon_aes_rad_host.py); the gap of the smooth default per fixture case, width field, output and column is the recorded one
+fixtures with glibc's functions and the fixed XLA flags, except one subnormal cell (test_icon_aes_rad_host.py); the gap of the smooth default per fixture case, width field, output and column is the recorded one
 (icon_aes_rad_host_smooth_gaps.json, written by port/smooth_gaps.py); the derivative at the default inside the
 switch's band agrees with finite differences and is not zero.  The switches and their bands are SWITCHES of
 port/smooth_gaps.py.  The three tests on the droplet radius without a width (votes V35, V50, V52) are checked in
@@ -247,7 +247,7 @@ def test_widths_are_validated_and_the_step_blend_is_refused():
 def test_nan_state_surfaces_at_the_default():
     """ICON's compiled MAX / MIN replace a NaN pressure, temperature, cos(zenith) or, in a cell with ice, ice radius by a
     limit (operand order of port/minmax_sites.txt, kept at the hard limit); the smooth default returns NaN (votes V58, V62).
-    A NaN cloud mass gives path 0 in both (ICON's MERGE)."""
+    A NaN cloud mass gives path 0, a NaN cos(zenith) an incident flux of 0 in both (ICON's MERGE; votes V47, V68)."""
     nan = jnp.full((1, 1), jnp.nan)
     for fn, limit in ((lambda c: host.clamp_pressure(c, nan, *sg.PLAY), sg.PLAY[0]),
                       (lambda c: host.clamp_pressure(c, nan, 0.0, 1.0e6), 0.0),
@@ -259,6 +259,7 @@ def test_nan_state_surfaces_at_the_default():
     for cfg in (DEFAULT, HARD):
         assert np.isnan(sg._gas("h2o", cfg, nan)).all()
         assert float(host.prepare_cloud_mass_for_optics(cfg, nan, nan)[0][0, 0]) == 0.0
+        np.testing.assert_array_equal(sg._source(cfg, nan), 0.0)
         assert np.isnan(sg._radii(cfg, zlwp=-nan)[0]).sum() == 0           # NaN > 0 is false: no liquid
         assert np.isnan(sg._radii(cfg, cdnc=-1.0e8)[0]).all()              # invalid droplet number: NaN as in ICON
 

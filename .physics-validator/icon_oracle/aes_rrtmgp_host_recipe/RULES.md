@@ -1,8 +1,11 @@
 # ICON-AES radiation host layer around RTE+RRTMGP — ForTress rules (CLAUDE.md RULE 6)
 
 Scheme key `aes_rrtmgp_host_recipe`. Status: stages A (compiled oracle), B (hard-form port, bitwise), C (smooth
-default, tests, records) and D (review by codex and GLM) done, pull request open; the independent audit E found no defect
-in the port and seven gaps in the records, settled in stage R (Review record; HANDOFF at the end).
+default, tests, records) and D (review by codex and GLM) done, pull request open; two independent audits (E) found no defect
+in the port, only gaps in the records, settled in stage R (Review record; HANDOFF at the end).
+"Bitwise" for the port means everywhere in this file: at the hard limit, in fp64, with glibc's `pow` / `log` / `tanh` / `atan2` and the
+fixed XLA flags `--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp`, except one subnormal cell. With XLA's own functions and
+default flags 315 of the 1379 compared arrays differ from ICON, by at most 1.5e-13 relative (Evidence).
 Port: `packages/atmosphere/legoesm/atmosphere/physics/radiation/icon_aes_rad_host.py`. Nothing calls it.
 
 What this scheme is. ICON-AES computes radiation with the external RTE+RRTMGP library. Six ICON
@@ -211,7 +214,7 @@ band against finite differences, not zero, and different from the hard form's (`
 Also: in one driver case every output of the whole input preparation has a non-zero derivative along exactly the input arrays
 that move it (vote V64; an array is raised as a whole, single columns are not told apart); value and slope continuous across both ends of every band, equal to the hard form outside it; the table limits hold to the last bit
 in fp64 and fp32 (samples across every limiter band, crowded at its ends). Control of these tests:
-`port/smooth_mutants.py`, 34 one-place changes of the smooth default, each must fail the test file (jobs under Evidence).
+`port/smooth_mutants.py`, 35 one-place changes of the smooth default, each must fail the test file (jobs under Evidence).
 Two smooth limits act one after the other: limits closer than their bands raise at a non-zero width (vote V51), measured on the interval of a
 level, which ICON's offsets make (n - 1) epsilon shorter than the table's (vote V59), with a sufficient criterion for the relative bands (vote V67); the same holds for the two ends of `mu0` (vote V63).
 
@@ -231,8 +234,12 @@ Kept without a width, each by a vote; all three concern the droplet radius:
   number go to 0 TOGETHER the radius has no limit, in ICON as well; ICON's own droplet number is 2e7 or more by default,
   `mo_aes_cop_config.f90:84-87`.
 
-NaN: at the hard limit a NaN pressure, temperature, cos(zenith), or ice radius in a cell with ice, becomes a table limit, as in ICON's
-binary (operand order); the default returns NaN (votes V58, V62). A cell without ice does not read the ice radius. A NaN cloud mass gives path 0 in both (vote V47).
+NaN: at the hard limit a NaN pressure, temperature, cos(zenith), or ice radius in a cell with ice, becomes a limit, as in ICON's
+binary (operand order); at the default the limited quantity is NaN (votes V58, V62). For cos(zenith) that quantity is the cosine given to the shortwave
+solver, `mu0`: 1 at the hard limit, NaN at the default. The incident solar flux of the same column is 0 in both forms, as ICON's
+`MERGE(1, 0, pcos_mu0 > 0)` (interface:1174) gives, because the comparison is false for a NaN (vote V68; `auditE2/probe_11938421.log`: `PROBE NaN zenith
+default mu0 nan flux [0.]`, `PROBE NaN zenith hard mu0 1.0 flux [0.]`; test and mutant `nan_zenith_in_the_flux`, vote V69).
+A cell without ice does not read the ice radius. A NaN cloud mass gives path 0 in both (vote V47).
 
 Inputs the port does not check, because ICON has no guard there either (vote V63): layers of equal or non-positive pressure; layer
 thickness 0 (droplet radius with liquid: upper limit in the hard form, NaN at the default) or below (NaN in both;
@@ -589,6 +596,27 @@ remaining unvoted tolerance or state guard." The head that adds this paragraph w
 | NIT: "upper bound of the two bands" is not exact for equal limits (1 and 1: 0.0200005 against 0.02; the check refuses them all the same) | true | called a sufficient criterion, in the docstring and here |
 | NIT: the 0.25 % of the pull request holds for the relative table limits; the 0 Pa floor of the half-level pressure has its own absolute bound, 0.0015 Pa | gap table, `leaf_edge/clamp_plev`: 7.5e-3 | corrected in the pull request |
 
+Review round 4 on commit cf41cb2a93: codex job 11938125 (`reviewR4_codex_answer.txt`): SHIP; GLM (`reviewR4_glm_answer.txt`): SHIP.
+
+| finding | check | outcome |
+|---|---|---|
+| codex NIT: "table limits are rounded off by at most 0.25 %" still reads as universal | true | "relative table limits" in the pull request |
+| GLM NIT: for relative limits `width * (low + high)` is the exact sum of the bands, nothing above touching is refused | `max_rel` (`core/smooth.py`) leaves its band at a = low (1 + w/2) / (1 - w/2) = 1.0100503 low at w = 0.01, not at 1.01 low | refuted; the docstring and V67 stand. OPEN as a remark of GLM |
+| GLM NIT: a comment in the test of close limits rounds 2.265e-6 Pa to 2.27e-6 | true | left. OPEN as a remark of GLM |
+
+Second independent audit (stage E) of cf41cb2a93 (jobs in `auditE2/jobids.txt`; whole verification set, 11 mutants of its own, `auditE2/auditmut_11938420.log`:
+`RESULT audit mutants: 11/11 caught`): no defect in the port, the oracle, the bank, the smooth default or the tests; not passed because of two errors in the records:
+
+| audit finding | check | outcome |
+|---|---|---|
+| the JSON rows and the contract line say "bitwise" without glibc's functions and the XLA flags | true, 16 rows; per routine without them: `shipped_11937720.log`, `auditE2/shippednolibm_11938379.log` | every row that uses XLA names the condition and its own difference without it (V70); the two rows of static numbers say so; condition added to the contract line, the docstrings of `smooth_gaps.py` and of the smooth tests, and defined at the top of this file |
+| V66 names `validate_widths`; the module uses `validate_smoothing_width` | true, the wrong name was in the vote text too (`vote7_body.md`), the range described there was the right one | corrected in V66 |
+| no record says that a NaN cos(zenith) gives an incident flux of 0 | true, in both forms, as in ICON (interface:1174) | V68 (recorded, kept), V69 (assertion and mutant) |
+| pull request: "a NaN ... cos(zenith) ... give NaN at the default" | true for `mu0` only | corrected in the pull request |
+
+The commit that answers this audit changes no statement of the module that is executed: docstring and the text of the contract line only. It went to both reviewers
+(round 5, `reviewR5_*`; verdicts in `verdicts.txt`).
+
 ## Votes (author / GLM / codex; majority wins; V1 to V20 on 2026-12-23, the others on 2026-12-24)
 
 | id | decision | author | GLM | codex |
@@ -661,7 +689,8 @@ Stage D (2026-12-24; `reviewD1_votes.md`, `reviewD1_codex_answer.txt`, `reviewD1
 | V50 | droplet number 0 with liquid gives the upper limit, zero derivative (A) / NaN (B) | A | A | A |
 | V51 | limits closer than their smoothing bands raise at a non-zero width (A) / hard limits there (B) | A | A | A |
 
-Stage R (2026-12-24; V52 to V61 `vote5_{body.md,author.txt,glm_answer.txt,codex_answer.txt}`, V62 to V64 `vote6_*`, V65 and V66 `vote7_*`, V67 `vote8_*`):
+Stage R (2026-12-24; V52 to V61 `vote5_{body.md,author.txt,glm_answer.txt,codex_answer.txt}`, V62 to V64 `vote6_*`, V65 and V66 `vote7_*`, V67 `vote8_*`,
+V68 to V70 `vote9_*`):
 
 | id | decision | author | GLM | codex |
 |---|---|---|---|---|
@@ -671,7 +700,7 @@ Stage R (2026-12-24; V52 to V61 `vote5_{body.md,author.txt,glm_answer.txt,codex_
 | V55 | self-check of the oracle harness: two sums within 1e-12 relative, "not limited" within 1e-9 for the counts: keep (A) / count from input and bounds (B) | A | A | B |
 | V56 | samples of the limits test (20001 even, 4 x 3001 crowded at the joins, fp64 and fp32), the extreme value must equal the limit | A | A | A |
 | V57 | fixed numbers of the probes, seeds, 1e-30 divisor, lists of mutants: keep (A) / keep, and add the mutant without the ratio test and an fp32 underflow probe (B) | B | A | B |
-| V58 | NaN pressure, temperature, cos(zenith) or tracer: the smooth default returns NaN (A) / ICON's limit (B) | A | A | A |
+| V58 | NaN pressure, temperature, cos(zenith) or tracer: the smooth default returns NaN (A) / ICON's limit (B); for cos(zenith) this is `mu0`, the incident flux is V68 | A | A | A |
 | V59 | check of close pressure limits: keep the interval common to all levels, correct its comment (A) / use the exact length of a level's interval (B) | B | A | B |
 | V60 | `reduce_icon` keeps ICON's argument `top_at_1`, default true | A | A | A |
 | V61 | the stage-A and module details named in the end-of-stage list below | A | A | A |
@@ -679,8 +708,11 @@ Stage R (2026-12-24; V52 to V61 `vote5_{body.md,author.txt,glm_answer.txt,codex_
 | V63 | inputs without a check: record them (A) / also refuse a `cos_zenith_width` whose bands at 0 and 1 overlap (B) | B | B | B |
 | V64 | numbers that belong to one test and state no tolerance: accept (A) / accept, and check the derivatives of the whole input preparation output by output (B) | B | A | B |
 | V65 | mechanics of the compare and mutant scripts: masks read with > 0.5; "bitwise except subnormal" = both sides below 2.2e-308, number and cell pinned by the test; 1e-300 as divisor of a printed ratio; the first 12 of 14 irradiances in the 12-band fixture; the constants 100 and 1 written in the script; a mutant is one unique text replacement, caught = an array differs / pytest names a failed test; `--no-libm` asserts nothing: accept (A) / accept, and refuse a port gas without a banked counterpart (B) | B | A | B |
-| V66 | bands of two limits may touch (true for the absolute widths; for the relative ones see V67); width 0 has no check of close limits; widths are 0 or in the range of the repository's `validate_widths`; the probe of the `mu0` floor names its band 1e-10 to 1e-3, exact end 1e-3 + 1e-10 | A | A | A |
+| V66 | bands of two limits may touch (true for the absolute widths; for the relative ones see V67); width 0 has no check of close limits; widths are 0 or in the range of `validate_smoothing_width` (`legoesm/core/smooth.py:324`); the probe of the `mu0` floor names its band 1e-10 to 1e-3, exact end 1e-3 + 1e-10 | A | A | A |
 | V67 | check of close relative limits: keep `width * (low + high)`, a sufficient criterion (overlapping bands never pass at any width; at width 0.01 limits whose ratio is up to 5e-7 above that of touching bands are refused too), and say so (A) / compute the exact ends, which needs a guard for widths from 2 on (B) | A | A | B |
+| V68 | NaN cos(zenith), incident solar flux: 0 in both forms as ICON's MERGE, and say so (A) / NaN at the default (B) | A | A | A |
+| V69 | that statement rests on the audit's job log (A) / also on an assertion in `test_nan_state_surfaces_at_the_default`, with a mutant (B) | A | B | B |
+| V70 | rows of `docs/icon_port/schemes/aes_rrtmgp_host_recipe.json`: each names the condition of "bitwise" and its own largest difference without it (A) / one bound, 1.5e-13, for all (B) | A | A | A |
 
 codex in V63 also wanted a negative width of the stability blend refused; the author and GLM did not: ICON computes with it and the
 blend stays smooth. The author's V63, V64 and V65 were A before codex's answer and are recorded with the reason for the change in

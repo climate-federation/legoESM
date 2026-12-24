@@ -5,7 +5,7 @@
 ``{arm: {case: {output: {column: gap}}}}`` with only non-zero gaps stored.  Arms: every width field alone at its
 default (the others 0) and ``all``.  A column's gap is max|default - hard| / max|hard| over its levels (or
 g-points), the plain difference where the hard column is 0 (vote V37).  Cases: the banked oracle fixtures (whole
-driver and leaves; there the hard form is bitwise ICON with glibc's functions, except one subnormal cell, compare_port.py;
+driver and leaves; there the hard form is bitwise ICON with glibc's functions and the fixed XLA flags, except one subnormal cell, compare_port.py;
 here XLA's own functions run, with which, under the fixed XLA flags, the tanh gas profiles differ by up to 2.1e-14
 relative) and ``probe_*``, the switches of SWITCHES at four points inside their band, one point per column, where the
 reference is the hard form of the port.

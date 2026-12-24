@@ -54,8 +54,9 @@ the largest ICON value of the column; per fixture case and column in
   radius leaves the table minimum over ice paths of 0 to 1e-6 g/m^2 (gap up to 0.94 of the radius).
 
 What still holds: pressures, temperatures and radii inside the table limits, cloud paths >= 0, zero flux at
-night, heating = flux convergence.  A NaN pressure, temperature or cos(zenith), and a NaN ice radius in a cell with ice,
-stay NaN (ICON's compiled MIN / MAX return a limit).
+night, heating = flux convergence.  A NaN pressure or temperature, and a NaN ice radius in a cell with ice, stay NaN
+(ICON's compiled MIN / MAX return a limit).  A NaN cos(zenith) gives a NaN ``mu0`` (1 at the hard limit, as ICON) and an
+incident flux of 0 in both forms, as ICON's ``MERGE(1, 0, pcos_mu0 > 0)`` (vote V68).
 """
 from __future__ import annotations
 
@@ -104,8 +105,10 @@ __physics_contract__ = {
     "differentiable": True,
     "reference": "ICON release-2026.10-public 7de853356c src/atm_phy_rte_rrtmgp; Martin et al. (1994) breadth parameters",
     "idealized_test": (
-        "tests/atmosphere/test_icon_aes_rad_host.py: bitwise vs the compiled ICON routines at the hard limit, isothermal "
-        "column, column energy budget; test_icon_aes_rad_host_smooth.py: recorded smooth gaps and gradients."
+        "tests/atmosphere/test_icon_aes_rad_host.py: bitwise vs the compiled ICON routines at the hard limit (fp64, glibc's "
+        "pow/log/tanh/atan2, fixed XLA flags, except one subnormal input; with XLA's own functions and default flags within "
+        "1.5e-13 relative), isothermal column, column energy budget; test_icon_aes_rad_host_smooth.py: recorded smooth "
+        "gaps and gradients."
     ),
 }
 
