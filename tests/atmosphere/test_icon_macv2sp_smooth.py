@@ -31,7 +31,7 @@ FIELDS = sp.MACv2SPConfig._fields
 BANDS = {"sea_level_rel_width": ("switch/plume", "2 3".split()),
          "plume_top_rel_width": ("switch/plume", "7 8".split()),
          "orography_rel_width": ("switch/plume", "11 12".split()),
-         "presence_width": ("real/mixed", [str(c) for c in range(36)]),
+         "presence_width": ("real/mixed", "0 1".split()),       # the columns without background aerosol
          "limiter_rel_width": ("switch/limits", "1 2 3 6 7 8 11 12 13".split())}
 
 
