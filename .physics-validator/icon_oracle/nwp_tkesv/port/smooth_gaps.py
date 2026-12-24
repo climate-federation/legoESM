@@ -1,7 +1,7 @@
 """How far the smooth default of the TKESV port is from ICON's hard form, on the banked inputs (RULES.md, "Switches").
 
     JAX_ENABLE_X64=1 XLA_FLAGS='--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp' \
-        python smooth_gaps.py [--sites] OUT.json
+        python smooth_gaps.py [--sites | --record] OUT.json
 
 Default: {arm: {call: {output: {column: gap}}}}.  gap = largest |smooth - hard| over the levels of the column, relative
 to the column's largest |hard| (to the call's if the column is all 0, absolute if the call is); gaps up to 1e-12 are
@@ -13,6 +13,8 @@ these inputs (compare_port.py).
 only this site smooth, and where.  A site is one call of a switch helper in icon_tkesv.py, named by its function and
 source text.  Inputs: the columns of ``BASE`` and those of ``planted``, variations of banked columns that put into
 their band the switches the bank does not reach.
+
+--record: both, {"arms": .., "sites": ..}, as stored in tests/atmosphere/icon_tkesv_smooth_gaps.json.
 """
 import argparse
 import json
@@ -63,6 +65,19 @@ def measure():
     return table
 
 
+def water_change():
+    """what the smooth default does to the column's water in one step, against the hard form (the positive parts of qv
+    and qc remove some of a value inside their band)"""
+    for name in BASE["step"]:
+        a = cp.inputs(BANK, META, name)
+        mass = a["rho"] * (a["hhl"][:, :-1] - a["hhl"][:, 1:])
+        soft, hard = (np.asarray(x.qv_tens + x.qc_tens) for x in (cp.call(META, name, a, w) for w in (DEFAULT, HARD)))
+        change = META[name]["opts"]["dt"] * (mass * (soft - hard)).sum(axis=1)
+        path = (mass * (a["qv"] + a["qc"])).sum(axis=1)
+        i = int(np.abs(change).argmax())
+        print(f"RESULT water {name}: largest change of the column water {change[i]:.2e} kg/m2 of {path[i]:.2e} (column {i})")
+
+
 # ---- columns for the site table
 def planted(kind):
     """[(label, inputs)] of columns that differ from a banked one only in what is named here"""
@@ -85,14 +100,17 @@ def planted(kind):
 
         def jump(a, u):                                          # the 90 K jump of init_ri column 2, times 0.2 .. 1.2
             a["t"] = (300.0 + (a["t"] / a["epr"] - 300.0) * u(0.2, 1.2)) * a["epr"]
-        return [vary("shear", "init_ri", range(24), 20, shear(-1.5, 1.5)),
-                vary("Ri near -100", "init_ri", [1], 64, shear(-0.05, 0.05)),
-                vary("thin cloud", "init", [1], 32, thin_cloud), vary("jump", "init_ri", [2], 64, jump)]
+        return [vary("shear", "init_ri", range(24), 8, shear(-1.5, 1.5)),
+                vary("weak shear", "init_ri", [10], 128, shear(-3.0, 0.0)),
+                vary("Ri near -100", "init_ri", [0], 64, shear(0.98, 1.02)),
+                vary("thin cloud", "init", [1], 32, thin_cloud), vary("jump", "init_ri", [2], 256, jump)]
 
     def cloud(spread):
         def change(a, u):
             f = 10.0 ** u(-1.0, 1.0)
             a["qv"], a["qq"], a["qt"] = a["qv"] * (1.0 + u(-spread, spread)), a["qq"] * f, a["qt"] * np.sqrt(f)
+            if spread < 0.1:
+                a["qc"] = a["qc"] * 0.0                          # the banked column is saturated by qv alone
         return change
 
     def dry(a, u):
@@ -107,7 +125,7 @@ def planted(kind):
         return change
 
     def caps(a, u):
-        a["tke"][:, :-1], a["tt"] = 10.0 ** u(3.3, 4.2), a["tt"] * 0.0 + 10.0 ** u(3.3, 4.2)
+        a["tke"][:, :-1], a["tt"] = 10.0 ** u(3.3, 4.2), a["tt"] * 0.0 + 10.0 ** u(3.4, 5.0)
 
     def drag(a, u):                                              # the two parts of the SSO work cancel to within 2 %
         v = np.where(np.abs(a["v"]) < 0.1, 0.1, a["v"])
@@ -117,7 +135,7 @@ def planted(kind):
             vary("dry", "sweep", [19], 32, dry), vary("reduction", "step_02", (1, 6), 32, reduction(None)),
             vary("reduction, smooth land", "step_02", (1, 6), 32, reduction((1.0e-3, 9.0e-3))),
             vary("gz0 near 0.01", "step_02", (1, 6), 16, reduction((9.8e-3, 1.0e-2))),
-            vary("caps", "sweep", [8], 64, caps), vary("drag", "step_02", [12], 32, drag)]
+            vary("caps", "sweep", [8], 128, caps), vary("drag", "step_02", [12], 32, drag)]
 
 
 def batch(kind):
@@ -177,6 +195,48 @@ def run_with(widths, kind, a):
         tk.switches = old
 
 
+def operands(kind):
+    """{site: [(helper, its arguments after ``sw``)]} of every switch, in one run of the default form on the batch"""
+    calls, depth = {}, [0]
+
+    def outermost(name, fn, skip):
+        def run(*args):
+            if depth[0]:
+                return fn(*args)
+            calls.setdefault(call_site(), []).append((name, args[skip:]))
+            depth[0] += 1
+            try:
+                return fn(*args)
+            finally:
+                depth[0] -= 1
+        return run
+
+    def switches(cfg):
+        sw = tk.Switches(DEFAULT)
+        for name in METHODS:
+            setattr(sw, name, outermost(name, getattr(sw, name), 0))
+        return sw
+    old = {k: getattr(tk, k) for k in (*FUNCTIONS, "switches")}
+    vars(tk).update({k: outermost(k, old[k], 1) for k in FUNCTIONS}, switches=switches)
+    try:
+        with jax.disable_jit():
+            routine(kind, batch(kind)[0])
+    finally:
+        vars(tk).update(old)
+    return calls
+
+
+FUNCTIONS = ("_max", "_min", "_floored", "_theta_v_variance", "_cleared", "clip_q")
+METHODS = ("gt", "pres", "cgt", "pos", "sqrt_pos")
+
+
+def apply(widths, name, args):
+    """the switch helper ``name`` by itself, as a tuple of float arrays"""
+    sw = tk.Switches(widths)
+    out = getattr(tk, name)(sw, *args) if name in FUNCTIONS else getattr(sw, name)(*args)
+    return tuple(jnp.asarray(x, float) for x in (out if isinstance(out, tuple) else (out,)))
+
+
 def sites():
     table = {}
     with jax.disable_jit():                                      # one program per operation, reused by all sites
@@ -195,13 +255,16 @@ def sites():
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--sites", action="store_true")
+    group = ap.add_mutually_exclusive_group()
+    group.add_argument("--sites", action="store_true")
+    group.add_argument("--record", action="store_true")
     ap.add_argument("out", type=Path)
     a = ap.parse_args()
-    table = sites() if a.sites else measure()
+    arms = {} if a.sites else measure()
+    table = {"arms": arms, "sites": sites()} if a.record else sites() if a.sites else arms
     a.out.write_text(json.dumps(table, indent=0, sort_keys=True, allow_nan=False) + "\n")
-    if not a.sites:
-        for arm, calls in table.items():
+    if arms:
+        for arm, calls in arms.items():
             worst = {}
             for name, outs in calls.items():
                 for k, cols in outs.items():
@@ -209,6 +272,7 @@ def main():
                         if v > worst.get(k, (0.0,))[0]:
                             worst[k] = v, name, i
             print(f"RESULT {arm}: " + ", ".join(f"{k} {v:.2e} ({n} {i})" for k, (v, n, i) in sorted(worst.items())))
+        water_change()
     print(f"RESULT table written: {len(table)} rows, {a.out.stat().st_size} bytes")
     return 0
 
