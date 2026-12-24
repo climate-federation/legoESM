@@ -85,7 +85,7 @@ class Oracle:
             self.put(name, g[key], ent, nk)
 
     def put(self, name, a, ent, nk):
-        b = np.array(np.reshape(a, (self.n[ent], nk)), dtype=np.float64, order="F")
+        b = np.array(np.reshape(a, (self.n.get(ent, ent), nk)), dtype=np.float64, order="F")
         self.lib.les_io(name.encode(), b.ctypes.data_as(ctypes.c_void_p), I(b.shape[0]), I(nk), I(1))
 
     def get(self, name, ent, nk):
@@ -143,46 +143,42 @@ def run_case(o, metric, state, st, unpinned):
 
 
 def reach(state, st, out, metric, area):
-    """How often each arm of a branch on the state is taken (MAX/MIN are branchless at -O0, gcov cannot see them)."""
-    lines, lo = [], st["km_min"]
-    if st["inwp_turb"] == fx.SMAG:
+    """Points on each side of every switch on the state (MAX/MIN are branchless at -O0, gcov cannot see them), and
+    points within 1 % of it.  Returns {switch side: count}; every count must be positive over the cases together."""
+    n, lo, smag = {}, st["km_min"], st["inwp_turb"] == fx.SMAG
+    if smag:
         kh, half = out["kh_ic"][:, 1:-1], 0.5 * out["mech_prod"][:, 1:-1]
         x = half - out["bruvais"][:, 1:-1] / st["turb_prandtl"]
-        lines.append(f"MAX(0, mech/2 - N2/Pr): zero {int((kh == 0).sum())}, positive {int((kh > 0).sum())},"
-                     f" within 1 % of mech/2 around zero {int((np.abs(x) < 0.01 * half).sum())}")
+        n |= {"shear term zero": kh == 0, "shear term positive": kh > 0, "shear term within 1 %": np.abs(x) < 0.01 * half}
     else:
         e, new = state["tke_now"][:, 1:-1], out["tke_new"][:, 1:-1]
         reset = new == 0.1 * e                            # TKE 0 is reset to 0
-        lines.append(f"negative TKE reset: {int((reset & (e > 0)).sum())} points from positive TKE, {int((reset & (e == 0)).sum())}"
-                     f" from TKE exactly 0, of {e.size}; points with TKE exactly 0: {int((e == 0).sum())}")
-        w = metric["wgtfac_c"][:, 1:-1]
+        n |= {"TKE reset from positive": reset & (e > 0), "TKE reset from 0": reset & (e == 0), "TKE not reset": ~reset}
+        w, dz = metric["wgtfac_c"][:, 1:-1], metric["ddqz_z_half"]
         thv, q, q1 = out["theta_v"], metric["wgtfacq_c"], metric["wgtfacq1_c"]
         ic = np.concatenate([(q1 * thv[:, :3]).sum(1)[:, None], w * thv[:, 1:] + (1.0 - w) * thv[:, :-1],
                              (q * thv[:, :-4:-1]).sum(1)[:, None]], axis=1)
         d = ic[:, :-2] - ic[:, 2:]
-        lines.append(f"dthvdz > 0: {int((d > 0).sum())}, == 0: {int((d == 0).sum())}, < 0: {int((d < 0).sum())}")
-        dz = metric["ddqz_z_half"]
         grid = (dz[:, 1:-1] * area) ** 0.333333
-        slope = d / (dz[:, 1:-1] + dz[:, 2:])
-        stable = np.where(d > 0, 0.76 * np.sqrt(e / np.where(d > 0, fx.G * slope / ic[:, 1:-1], 1.0)) + 1e-5, grid)
-        near = np.abs(stable / grid - 1.0) < 0.01
-        lines.append(f"mixing length: stability length smaller {int((stable < grid).sum())}, grid length smaller or equal"
-                     f" {int((stable >= grid).sum())}, stable cells within 1 % of the grid length {int((near & (d > 0)).sum())}")
-        cap = 1.8 * dz[:, -2]
-        lines.append(f"lowest level: 1.8 dz below both lengths {int((cap < np.minimum(grid, stable)[:, -1]).sum())}, below the grid"
-                     f" length only {int(((cap < grid[:, -1]) & (cap >= stable[:, -1])).sum())}, above the grid length {int((cap >= grid[:, -1]).sum())}")
-    for name in ("km_c", "km_iv", "km_ie", "km_ic") + (("kh_ie",) if "kh_ie" in out else ()):
-        a = out[name]
-        lines.append(f"{name}: at the floor {int((a == lo).sum())}, above {int((a > lo).sum())},"
-                     f" within 1 % above {int(((a > lo) & (a < 1.01 * lo)).sum())}")
-    return lines
+        n2 = fx.G * d / (dz[:, 1:-1] + dz[:, 2:]) / ic[:, 1:-1]
+        stable = np.where(d > 0, 0.76 * np.sqrt(e / np.where(d > 0, n2, 1.0)) + 1e-5, grid)
+        cap, both = 1.8 * dz[:, -2], np.minimum(grid, stable)[:, -1]
+        n |= {"stable": d > 0, "neutral": d == 0, "unstable": d < 0, "stability length smaller": stable < grid,
+              "stable, grid length smaller": (d > 0) & (stable > grid),
+              "stable, lengths within 1 %": (d > 0) & (np.abs(stable / grid - 1.0) < 0.01),
+              "lowest level 1.8 dz smallest": cap < both, "lowest level 1.8 dz below grid length only": (cap < grid[:, -1]) & (cap >= both),
+              "lowest level 1.8 dz above grid length": cap >= grid[:, -1]}
+    for name in ("km_c", "km_iv", "km_ie", "km_ic") + (() if smag else ("kh_ie",)):
+        a, key = out[name], f"{'Smagorinsky' if smag else 'Deardorff'} {name}"
+        n |= {f"{key} at the floor": a == lo, f"{key} above": a > lo, f"{key} within 1 % above": (a > lo) & (a < 1.01 * lo)}
+    return {k: int(v.sum()) for k, v in n.items()}
 
 
 def cmd_fixtures(lib, outdir, inputs, unpinned):
     outdir.mkdir(parents=True, exist_ok=True)
     g = dict(np.load(inputs / "grid.npz")) if inputs else fx.grid()
     np.savez_compressed(outdir / "grid.npz", **g)
-    o, metric, zagl, bad, n_out = Oracle(lib, g), {}, {}, 0, 0
+    o, metric, zagl, bad, n_out, total, runs = Oracle(lib, g), {}, {}, 0, 0, {}, {}
     for name in ("terrain", "flat"):
         if inputs:
             z = np.load(inputs / f"metrics_{name}.npz")
@@ -219,8 +215,18 @@ def cmd_fixtures(lib, outdir, inputs, unpinned):
         top = {k: float(np.abs(out[k]).max()) for k in ("vt_ie", "km_ic", "tke_new", "ddt_u", "ddt_w", "ddt_temp") if k in out}
         print(f"  range {name}: largest " + ", ".join(f"{k} {v:.3g}" for k, v in top.items()))
         if not unpinned:
-            for line in reach(state, st, out, {**metric[mset], **state}, g["cell_area"][:, None]):
-                print(f"  reach {name}: {line}")
+            hits = reach(state, st, out, {**metric[mset], **state}, g["cell_area"][:, None])
+            print(f"  reach {name}: " + ", ".join(f"{k} {v}" for k, v in hits.items()))
+            total = {k: total.get(k, 0) + hits.get(k, 0) for k in {**total, **hits}}
+            runs[name] = out
+    if not unpinned:
+        empty = [k for k, v in total.items() if v == 0]
+        print(f"RESULT reach: {len(total)} sides of switches, counts over all cases from {min(total.values())} to {max(total.values())}"
+              + (f"; NEVER REACHED {empty}" if empty else " -> ALL REACHED"))
+        a, b = runs["tke_explicit"], runs["tke_explicit_below"]
+        below = sorted(k for k in a if not same(a[k], b[k]))
+        print(f"RESULT level below the TKE array: changes {below}")
+        bad += bool(empty) + (below != ["diff_tke", "tke_new", "tke_tracer_new"])
     size = sum(f.stat().st_size for f in outdir.glob("*.npz"))
     print(f"RESULT fixtures {outdir}: {len(fx.CASES)} cases, {n_out} output arrays, {size} bytes -> {'OK' if not bad else 'FAILED'}")
     return 1 if bad else 0
