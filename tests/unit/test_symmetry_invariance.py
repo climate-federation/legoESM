@@ -109,18 +109,18 @@ class TestGridRotationInvariance:
     @pytest.fixture
     def setup(self):
         from legoesm.grids.cubed_sphere import create_cubed_sphere
-        from legoesm.core.operators import hyperdiffusion
+        from legoesm.core.operators import laplacian_compact
 
         grid = create_cubed_sphere(8)
-        return grid, hyperdiffusion
+        return grid, laplacian_compact
 
     def test_impulse_response_face_invariance(self, setup):
         """Place an impulse on each face and compare L2 norms after diffusion."""
-        grid, hyperdiffusion = setup
+        grid, laplacian_compact = setup
         n = grid.n
         dx_min = float(jnp.min(grid.dx))
         dt = 0.1
-        nu = dx_min**4 / (16.0 * dt)
+        nu = dx_min**4 / (1024.0 * dt)
         N_steps = 5
 
         l2_norms = []
@@ -129,7 +129,7 @@ class TestGridRotationInvariance:
             field_data = field_data.at[face, n // 2, n // 2].set(1.0)
             field = Field(data=field_data, name="q", dims=("face", "x", "y"), units="1")
             for _ in range(N_steps):
-                tendency = hyperdiffusion(field, grid, nu)
+                tendency = field.replace(data=-nu * laplacian_compact(laplacian_compact(field.data, grid), grid))
                 field = field.replace(data=field.data + dt * tendency.data)
             l2 = float(jnp.sqrt(jnp.sum(field.data**2 * grid.area)))
             l2_norms.append(l2)
