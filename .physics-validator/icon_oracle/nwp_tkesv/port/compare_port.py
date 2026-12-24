@@ -56,15 +56,17 @@ def port_constants():
     cfg = tk.IconTkesvConfig()
     cl = tk.closure(cfg)
     return dict(
-        CONST_SWITCHES, grav=tk._GRAV, cpd=tk._CPD, rd=tk._RD, vtmpc1=tk._VTMPC1, rd_o_cpd=tk._RD_O_CPD, alvdcp=tk._ALVDCP,
-        p0ref=tk._P0REF, Rvd=tk._RVD, cpd_o_rd=tk._CPD_O_RD, rdv=ag._ICON_RDV, o_m_rdv=ag._ICON_O_M_RDV, tmelt=tk._TMELT,
-        c1es=cl.c1es, c3les=cl.c3les, c4les=cl.c4les, c5les=cl.c5les, ftimesmth_var=cfg.ftimesmth_var, ckappa_ts=cfg.ckappa,
-        ctkedif_ts=cfg.ctkedif, ctkediss_ts=cl.c_eps, ctkedissssl_ts=cl.c_eps_ssl, cttdif_ts=cfg.cttdif, crtau_ts=cfg.crtau,
-        cptrio_ts=cl.ctt, cptbu_ts=cfg.cptbu, clbuo_ts=cfg.clbuo, linfty_ts=cfg.linfty, clc_diag_ts=cfg.clc_diag,
-        q_crit_ts=cfg.q_crit, q_max_ts=cl.q_max, q_crit_exp_ts=cfg.q_crit_exp, csmall_ts=tk._SMALL, tkemin_ts=tk._TKEMIN,
-        tkemax_ts=tk._TKEMAX, ttvarmax_ts=tk._TTVARMAX, tau_ri_ref=tk._TAU_RI_REF, cn2o3=tk._TWO_THIRDS, cmsfs1_ts=cl.c_u,
-        cssfngbu_ts=cl.cb_lt, Ct1_ts=cl.ct1, Ct2_ts=cl.ct2, Ft_ts=cl.ft, Fu_ts=cl.fu, C1_ts=cl.c1, C2_ts=cl.c2, D_ts=cl.d,
-        H1_ts=cl.h1, c1_lt=cl.c1_lt, c2_lt=cl.c2_lt, cu_lt=cl.cu_lt, cb_lt=cl.cb_lt, cs1_lt=cl.cs1_lt, cs2_lt=cl.cs2_lt,
+        CONST_SWITCHES, grav=tk._GRAV, cpd=tk._CPD, rd=tk._RD, vtmpc1=tk._VTMPC1, rd_o_cpd=tk._RD_O_CPD,
+        alvdcp=tk._ALVDCP, p0ref=tk._P0REF, Rvd=tk._RVD, cpd_o_rd=tk._CPD_O_RD, rdv=ag._ICON_RDV,
+        o_m_rdv=ag._ICON_O_M_RDV, tmelt=tk._TMELT, c1es=cl.c1es, c3les=cl.c3les, c4les=cl.c4les, c5les=cl.c5les,
+        ftimesmth_var=cfg.ftimesmth_var, ckappa_ts=cfg.ckappa, ctkedif_ts=cfg.ctkedif, ctkediss_ts=cl.c_eps,
+        ctkedissssl_ts=cl.c_eps_ssl, cttdif_ts=cfg.cttdif, crtau_ts=cfg.crtau, cptrio_ts=cl.ctt, cptbu_ts=cfg.cptbu,
+        clbuo_ts=cfg.clbuo, linfty_ts=cfg.linfty, clc_diag_ts=cfg.clc_diag, q_crit_ts=cfg.q_crit, q_max_ts=cl.q_max,
+        q_crit_exp_ts=cfg.q_crit_exp, csmall_ts=tk._SMALL, tkemin_ts=tk._TKEMIN, tkemax_ts=tk._TKEMAX,
+        ttvarmax_ts=tk._TTVARMAX, tau_ri_ref=tk._TAU_RI_REF, cn2o3=tk._TWO_THIRDS, cmsfs1_ts=cl.c_u,
+        cssfngbu_ts=cl.cb_lt, Ct1_ts=cl.ct1, Ct2_ts=cl.ct2, Ft_ts=cl.ft, Fu_ts=cl.fu, C1_ts=cl.c1, C2_ts=cl.c2,
+        D_ts=cl.d, H1_ts=cl.h1,
+        c1_lt=cl.c1_lt, c2_lt=cl.c2_lt, cu_lt=cl.cu_lt, cb_lt=cl.cb_lt, cs1_lt=cl.cs1_lt, cs2_lt=cl.cs2_lt,
         cl4S2N2_lt=cl.cl4s2n2_lt, a_m=cfg.a_mom, d_h=cfg.d_heat, d_m=cfg.d_mom, c_tke=cl.c_tke, c_m=cl.c_m, b_m=cl.b_m,
         d_2=cl.d_2, d_4=cl.d_4, d_5=cl.d_5, i_k_st=float(tk._K_ST), i_niter_tke2=float(tk._NITER_TKE2))
 
@@ -77,17 +79,22 @@ MUTANTS = {
     "half_level_weight": ("_half", "(x[:, :-1] - x[:, 1:]) * w", "w * x[:, :-1] - w * x[:, 1:]"),
     "column_gradient_sign": ("_column", "(x[:, :-1] - x[:, 1:]) * rdz", "(x[:, 1:] - x[:, :-1]) * rdz"),
     "deficit_covariance_sign": ("_deficit_variance", "- 2.0 * p_th", "+ 2.0 * p_th"),
-    "buoyancy_order": ("_buoyancy_weights", "cover * a_th * col.p_th / col.q_th", "cover * (a_th * col.p_th) / col.q_th"),
+    "buoyancy_order": ("_buoyancy_weights", "cover * a_th * col.p_th / col.q_th",
+                       "cover * (a_th * col.p_th) / col.q_th"),
     "cloud_tail": ("sgscld_b95", "q1) - 1.0)", "q1))"),
     "cloud_tie": ("sgscld_b95", "q1 >= q_max", "q1 > q_max"),
     "stabfun_order": ("stabfun_tkesv_light", "cl.cl4s2n2_lt * l2s2 * l2n2", "cl.cl4s2n2_lt * (l2s2 * l2n2)"),
     "stabfun_iterations": ("stabfun_tkesv_light", "range(_NITER_TKE2)", "range(_NITER_TKE2 - 1)"),
-    "matrix_order": ("coef_tridiag", "dr_pp * (dt / (dz_back * dz_2)) * k_up", "dr_pp * (dt / (dz_back * dz_2) * k_up)"),
-    "neumann_order": ("coef_tridiag", "dr_qq[:, -1] * low_bc * dt / dz_2[:, -1]", "dr_qq[:, -1] * dt * low_bc / dz_2[:, -1]"),
+    "matrix_order": ("coef_tridiag", "dr_pp * (dt / (dz_back * dz_2)) * k_up",
+                     "dr_pp * (dt / (dz_back * dz_2) * k_up)"),
+    "neumann_order": ("coef_tridiag", "dr_qq[:, -1] * low_bc * dt / dz_2[:, -1]",
+                      "dr_qq[:, -1] * dt * low_bc / dz_2[:, -1]"),
     "t8_last_row": ("tridiag", "icon_tkesv", "icon_tdma"),
     "pstab_term": ("pstab2_5", "cl.ctt * cl.c2 * cl.d * y", "cl.ctt * cl.c1 * cl.d * y"),
     "qstab_term": ("qstab2_5", "+ 4.0 * fu * fu * x * x", "+ 4.0 * fu * (fu * x * x)"),
     "minimum_order": ("minimum_diffusivities", "red_m * _KMIN_SMOOTH_FAC * dz", "red_m * (_KMIN_SMOOTH_FAC * dz)"),
+    "minimum_order_ramp": ("minimum_diffusivities", "fmin(1.0, red_h * ramp)",
+                           "fmin(1.0, tkred_sfc_h[:, None] * (red_m * ramp))"),
     "step_flux_sign": ("turb_tkesv", "buo_factor * th_l_th_v\n    w_q_t", "-buo_factor * th_l_th_v\n    w_q_t"),
     "step_filter": ("turb_tkesv", "(1.0 - cfg.ftimesmth_var) * old", "old - cfg.ftimesmth_var * old"),
     "step_old_tau_e": ("turb_tkesv", "tau_e = length * jnp.sqrt(tke_new) / c_eps_var", "tau_e = tau_e"),
@@ -109,12 +116,13 @@ def _repo_tkv_minimum(cfg, hhl, gz0, l_pat, tkred_sfc, tkred_sfc_h, trop_mask, i
 
 
 def _repo_dqsatdt(cl, temp, pres):
-    q_s = tk.icon_aes_specific_humidity(tk.tetens_vapor_pressure(tk._exp, cl.c1es, cl.c3les, cl.c4les, tk._TMELT, temp),
-                                        pres)
+    es = tk.tetens_vapor_pressure(tk._exp, cl.c1es, cl.c3les, cl.c4les, tk._TMELT, temp)
+    q_s = tk.icon_aes_specific_humidity(es, pres)
     return q_s, ag.icon_aes_dqsatdT(q_s, temp)
 
 
-REUSE = {"repo_tkv_minimum": ("minimum_diffusivities", _repo_tkv_minimum), "repo_dqsatdT": ("saturation", _repo_dqsatdt)}
+REUSE = {"repo_tkv_minimum": ("minimum_diffusivities", _repo_tkv_minimum),
+         "repo_dqsatdT": ("saturation", _repo_dqsatdt)}
 
 
 def plant(name):
@@ -186,7 +194,8 @@ def run_case(bank, meta, name):
     if sorted(a) != sorted(want):
         raise SystemExit(f"{name}: inputs {sorted(set(a) ^ set(want))} missing or unexpected")
     if step:
-        out = step_fn(config(o), o["kstart_moist"], bool(o["ltmpcor"]))({k: jnp.asarray(v) for k, v in a.items()}, o["dt"])
+        fn = step_fn(config(o), o["kstart_moist"], bool(o["ltmpcor"]))
+        out = fn({k: jnp.asarray(v) for k, v in a.items()}, o["dt"])
     else:
         a["tke_sfc"] = a.pop("tke")[:, -1]
         out = init_fn(config(o))({k: jnp.asarray(v) for k, v in a.items()})
@@ -227,9 +236,9 @@ def run_kernels(bank):
     a = get("solve")
     for name, grid, low, kst in SOLVES:
         def solve(a, grid=grid, low=low, kst=kst):
-            coefs = tk.coef_tridiag(kst, DT, a["hhl"], a["coef"], *(a[k][:, kst:] for k in ("field", "source", "lin_term")),
-                                    a["rho_fl"], a["rho_hl"], a["low_bc"], a["upp_bc"], grid=grid, tvm=a["tvm"],
-                                    low_bc_type=("Dirichlet", "Neumann")[low - 1])
+            solved = (a[k][:, kst:] for k in ("field", "source", "lin_term"))
+            coefs = tk.coef_tridiag(kst, DT, a["hhl"], a["coef"], *solved, a["rho_fl"], a["rho_hl"], a["low_bc"],
+                                    a["upp_bc"], grid=grid, tvm=a["tvm"], low_bc_type=("Dirichlet", "Neumann")[low - 1])
             return *coefs, tk.tridiag(*coefs)
         put(f"solve_{name}", KERNELS["solve"][1], jax.jit(solve)(a), slice(kst, None))
     a = get("stab2_5")
@@ -276,8 +285,10 @@ def main():
         for k, (o, p) in run_case(a.bank, meta, name).items():
             t.check(f"case {name}", k, o, p)
         t.verdict(f"case {name}")
-    print(f"RESULT port-vs-oracle (hard, libm={not a.no_libm}, mutant={a.mutant}{', SUBSET ' + a.only if a.only else ''}): "
-          f"{t.n - len(t.bad)}/{t.n} arrays, " + ("ALL BITWISE" if not t.bad else f"NOT BITWISE, first {next(iter(t.bad))}"))
+    subset = f", SUBSET {a.only}" if a.only else ""
+    verdict = f"NOT BITWISE, first {next(iter(t.bad))}" if t.bad else "ALL BITWISE"
+    print(f"RESULT port-vs-oracle (hard, libm={not a.no_libm}, mutant={a.mutant}{subset}): "
+          f"{t.n - len(t.bad)}/{t.n} arrays, {verdict}")
     return MISMATCH_EXIT if t.bad else 0
 
 

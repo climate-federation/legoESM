@@ -387,7 +387,8 @@ def pstab2_5(cl, x, y):
 def qstab2_5(cl, x, y):
     """Denominator of the level-2.5 scalar stability function."""
     ctt, ct1, ct2, ft, fu, c1, c2, d = cl.ctt, cl.ct1, cl.ct2, cl.ft, cl.fu, cl.c1, cl.c2, cl.d
-    return (-7.0 * ctt * fu * x - 3.0 * ft * x * ctt * ctt + 3.0 * ctt * ctt - 3.0 * ct2 * y * ct1 * ctt * ctt     # coeff-ok: algebra
+    return (-7.0 * ctt * fu * x     # coeff-ok: algebra
+            - 3.0 * ft * x * ctt * ctt + 3.0 * ctt * ctt - 3.0 * ct2 * y * ct1 * ctt * ctt
             - 3.0 * c2 * ctt * ctt * c1 * y - 3.0 * c2 * ctt * ctt * d * y + 3.0 * fu * x * x * ft * ctt
             + 4.0 * fu * fu * x * x - 4.0 * c1 * ct2 * y * fu * x * ctt + 2.0 * c2 * ct2 * y * fu * x * ctt
             + 3.0 * c2 * ctt * ctt * c1 * y * ft * x + 3.0 * c2 * ctt * ctt * c1 * y * ct2 * y * ct1
@@ -484,7 +485,8 @@ def turb_tkesv(cfg, *, kstart_moist, ltmpcor, dt, hhl, rdz_half, rdz_full, ps, r
     f_ng = jnp.where(q1 < 0.0, jnp.where(q1 > cfg.q_crit_exp, 1.0 + (1.0 - cfg.q_crit_exp) * q1 / cfg.q_crit_exp,
                                          2.0 - q1), 1.0)         # non-Gaussian buoyancy flux
     cover = fmin(1.0, f_ng * _half(cld, w))
-    dry_part, wet_part = _buoyancy_weights(col, q_t_h, _half(temp_sgs / epr, w), _half(temp_sgs, w), _half(q_l, w), cover)
+    dry_part, wet_part = _buoyancy_weights(col, q_t_h, _half(temp_sgs / epr, w), _half(temp_sgs, w), _half(q_l, w),
+                                           cover)
     bvf = beta * (col.grad_th_l * dry_part + col.grad_q_t * wet_part)       # bvf = -N^2
     c_eps_var = jnp.where(-bvf > 0.0, cl.c_eps_ssl, cl.c_eps)
 
@@ -555,7 +557,8 @@ def turb_tkesv(cfg, *, kstart_moist, ltmpcor, dt, hhl, rdz_half, rdz_full, ps, r
     source = source + tket_hshr + hdef2[:, 1:-1] * tkvm
 
     # --- TKE and (co)variance equations (:2105-2387) ---
-    low_tke = fmax(tke[:, -1], _pow(c_eps_var[:, -1], -_TWO_THIRDS) * jnp.sqrt(umfl_s * umfl_s + vmfl_s * vmfl_s) / rho_s)
+    low_tke = fmax(tke[:, -1],
+                   _pow(c_eps_var[:, -1], -_TWO_THIRDS) * jnp.sqrt(umfl_s * umfl_s + vmfl_s * vmfl_s) / rho_s)
     y = tridiag(*coef_tridiag(1, dt, hhl, diff_tke, tke_h, source, -1.0 / tau, rho, rho_hl, low_tke, _TKEMIN,
                               grid=1, low_bc_type="Dirichlet"))
     tke_new = fmax(_SMALL, y)
@@ -669,7 +672,8 @@ def init_turb_tkesv(cfg, *, gz0, hhl, rdz_half, epr, u, v, t, qv, qc, tke_sfc):
           + 2.0 * _TWO_THIRDS * ctt * fu * ri * (2.0 * h1 + c2 - 2.0 * c1 - 1.5 * ct1))     # coeff-ok: algebra
     b4 = 2.0 * h1 * ctt * ctt * ft * ri
     l1 = 2.0 * (fu * ri + ct2 * h1 * ctt - c2 * ctt * (2.0 * c1 + d))
-    l2 = ctt * (7.0 * fu * ri + 3.0 * ft * ctt * ri - 3.0 * ct1 * ct2 * ctt - 3.0 * c2 * ctt * (2.0 * c1 + d))     # coeff-ok: algebra
+    l2 = ctt * (7.0 * fu * ri     # coeff-ok: algebra
+                + 3.0 * ft * ctt * ri - 3.0 * ct1 * ct2 * ctt - 3.0 * c2 * ctt * (2.0 * c1 + d))
     m2 = (3.0 * fu * ft * ctt * ri * ri + 4.0 * fu * fu * ri * ri - 2.0 * ct2 * fu * ctt * ri * (c2 - 2.0 * c1)
           - c2 * ctt * (2.0 * c1 + d) * (3.0 * ft * ctt * ri - 3.0 * ct1 * ct2 * ctt + 4.0 * fu * ri))
     den = m2 + l1 * ri - b1 - b4
