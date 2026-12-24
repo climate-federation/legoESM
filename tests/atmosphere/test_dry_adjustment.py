@@ -8,6 +8,7 @@ Regenerate the recorded gaps after a change to the smooth form or its width:
 """
 from __future__ import annotations
 
+import functools
 import sys
 from pathlib import Path
 
@@ -174,17 +175,36 @@ def test_mpas_module_returns_the_adjustment_as_tendencies(fx, float32_policy):
     assert float(jnp.abs(t.du_dt.data).max()) == 0.0 and float(jnp.abs(t.dp_s_dt.data).max()) == 0.0
 
 
-def test_combined_runs_it_first_and_later_physics_sees_the_adjusted_state(fx):
+@pytest.mark.parametrize("convection", ["none", "sbm"])
+def test_combined_runs_it_first_and_later_physics_sees_the_adjusted_state(fx, convection, monkeypatch):
     """CAM tphysbc order: total tendency = adjustment + the rest of the physics
     evaluated on the adjusted state (not on the pre-physics state)."""
+    from legoesm.atmosphere.physics import combined
     from legoesm.atmosphere.physics.combined import PhysicsConfig, make_physics
+    from legoesm.atmosphere.physics.convection.config import ConvectionConfig
     from legoesm.atmosphere.physics.radiation.config import RadiationConfig
     from legoesm.atmosphere.physics.turbulence import TurbulenceConfig
     mesh, coord, state, _ = _mpas_state(fx)
     dt = 1800.0
     forcing = {"T_sfc": state.T.data[:, -1] + 1.0}
-    base = PhysicsConfig(radiation=RadiationConfig(scheme="none"), turbulence=TurbulenceConfig(scheme="tke"))
+    base = PhysicsConfig(radiation=RadiationConfig(scheme="none"), turbulence=TurbulenceConfig(scheme="tke"),
+                         convection=ConvectionConfig(scheme=convection))
     on = base._replace(dry_adjustment=DryAdjustmentConfig(enabled=True))
+    real = combined.make_convection_physics
+
+    def probe(*a, **k):
+        # convection that reads the adjusted top layers (the scheme itself does not)
+        inner = real(*a, **k)
+
+        @functools.wraps(inner)
+        def fn(st, *x, **y):
+            out = inner(st, *x, **y)
+            t, *rest = out if type(out) is tuple else (out,)
+            t = t._replace(dT_dt=t.dT_dt.replace(data=t.dT_dt.data + 1.0e-6 * st.T.data))
+            return (t, *rest) if type(out) is tuple else t
+        return fn
+
+    monkeypatch.setattr(combined, "make_convection_physics", probe)
 
     def run(cfg, st):
         out = make_physics(cfg, model_type="mpas", dt=dt, cld_macmic_num_steps=2,

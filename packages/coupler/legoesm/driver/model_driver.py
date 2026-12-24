@@ -11765,8 +11765,8 @@ class ModelDriver:
         return out
 
     def _checkpoint_state_finite(self) -> bool:
-        """True iff every prognostic (u, T, p_s, phis, every tracer) is
-        finite.  Under a
+        """True iff every prognostic (u, T, p_s, phis, every tracer, and the
+        v of the cell-wind column lanes) is finite.  Under a
         cell partition each rank sees only its own cells, so the verdict is
         AND-reduced across ranks: a NaN on one rank must stop every rank,
         or that rank breaks out while its peers walk into the checkpoint's
@@ -11777,6 +11777,7 @@ class ModelDriver:
         # One compiled reduction and one host sync: the check runs every step.
         ok = bool(_all_finite_jit()((
             s.u.data, s.T.data, s.p_s.data, s.phis.data,
+            getattr(getattr(s, "v", None), "data", None),
             *(_f.data if hasattr(_f, "data") else _f
               for _f in (s.tracers or {}).values()))))
         if _is_mpas_cell_partitioned(self):
@@ -11795,6 +11796,8 @@ class ModelDriver:
                 else getattr(self.model, "mesh", None))
         fields = {"u": s.u, "T": s.T, "p_s": s.p_s, "phis": s.phis,
                   **(s.tracers or {})}
+        if getattr(s, "v", None) is not None:
+            fields["v"] = s.v
         out = []
         for name, f in fields.items():
             a = np.asarray(f.data if hasattr(f, "data") else f)

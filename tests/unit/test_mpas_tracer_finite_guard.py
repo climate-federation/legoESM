@@ -38,6 +38,15 @@ def test_one_bad_tracer_cell_fails_the_check_and_is_located(bad):
     assert "q_v" not in rep
 
 
+def test_a_bad_v_on_a_cell_wind_column_lane_fails_the_check():
+    d = _fake(jnp.ones((4, 3)))
+    d.state.v = SimpleNamespace(data=jnp.ones((4, 3)))
+    assert d._checkpoint_state_finite()
+    d.state.v.data = d.state.v.data.at[1, 0].set(jnp.nan)
+    assert not d._checkpoint_state_finite()
+    assert "v: 1 non-finite, first index (1, 0)" in d._nonfinite_report()
+
+
 def _run_with_nan_on_second_step(monkeypatch, tmp_path):
     _patch_land_loaders(monkeypatch)
     d = _build_driver(str(tmp_path), FOUR_STEPS_DAYS, precision="fp32",

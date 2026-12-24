@@ -58,6 +58,7 @@ from legoesm.atmosphere.physics.turbulence.clubb import (
 )
 from legoesm.atmosphere.physics.turbulence.clubb_lite import clubb_lite_turbulence
 from legoesm.atmosphere.physics.turbulence.config import TurbulenceConfig
+from legoesm.atmosphere.physics.turbulence.dew_limiter import dew_limit_increase
 from legoesm.atmosphere.physics.turbulence.edmf import edmf_turbulence
 from legoesm.atmosphere.physics.turbulence.holtslag_boville import (
     cam_pblintd_height,
@@ -1874,9 +1875,6 @@ def _make_mpas_turbulence(
                         "cam_dew_limiter routes its water to the bulk non-land "
                         "share; with the coupler ice/lake handback that share is "
                         "debited by the coupler, which the limiter does not tell.")
-                from legoesm.atmosphere.physics.turbulence.dew_limiter import (
-                    dew_limit_increase,
-                )
                 _dew = dew_limit_increase(
                     _ev_blend, q_v_col[:, -1],
                     p_half_col[:, -1] - p_half_col[:, -2], dt,
