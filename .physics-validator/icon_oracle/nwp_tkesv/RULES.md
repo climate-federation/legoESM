@@ -69,7 +69,7 @@ Leads for stage B, read but not measured: `icon_turb_utilities.zpsat_w` (form of
 
 Elements ICON does not write (they keep the sentinel, checked exactly): `tkvm`, `tkvh`, `edr`, `tet_flux`, `vap_flux`,
 `liq_flux` at the surface level `ke+1`; `tket_hshr` at levels 1 and `ke+1`; `tkvh` at level 1 in the initialisation if
-`tkvm` is absent (:3262). In `kernels.npz`: the solver results above the first solved level (`k <= kst`, second entry of
+`tkvm` is absent (:3262). In `kernels.npz`: the solver results above the first solved level (`k <= kst`, fourth entry of
 `SOLVES` in `fixtures.py`) and levels 1 and `ke+1` of the stability functions.
 
 ## Fixtures (24 columns x 40 levels unless noted; votes A4-A6)
@@ -108,8 +108,8 @@ Size: 3.4 MB in 30 files.
 | T8 | `tridiag` | first level divides twice, interior multiplies by a reciprocal, last level divides directly | repo mode `icon_tdma` has the same first level and interior (with the off-diagonal signs changed) but multiplies by the reciprocal at the last level: expect a last-bit difference there; measure |
 | T9 | arrays reused under the same name | `tau_e`, `tkvm`, `diff_sclr` are recomputed with the new TKE (:2364-2369); `t_tens` first holds the dissipation heating (:2526-2541); `q_t`, `th_l` are overwritten at the end | separate names in the port |
 | T10 | `ABS((SIGN(1, svar) + 1)*0.5)` in the 0/1 cloud scheme (:5212) | reached only by a direct call (`kernels.npz`) | cloud water `min(svar, q_t)` (:5243); cover 1 if that is `>= 1e-25`, else 0. The sign of a zero `svar` cannot be seen: the final clip (:5244) sets cover and water to 0 when the water is below 1e-25 |
-| T12 | PARAMETERs local to `init_turb_tkesv` (:2793-2803) | not in `consts.json` (not visible outside the routine); decimal literals exact in working precision or rounded once | `tkemax_ini = 1e2`, `ttvarmax_ini = 1e2`, `taumax_ini = 1e3`, `Rimax_ini = 0.95`, `Rimin_ini = -1e2`, `Gm2lrg_ini = 1e10`, `l_smooth_ini = .TRUE.` |
 | T11 | saturation coefficients | run-time variables, `c5les = c3les*(tmelt - c4les)` evaluated at run time | same expression from the same constants |
+| T12 | PARAMETERs local to `init_turb_tkesv` (:2793-2803) | not in `consts.json` (not visible outside the routine); decimal literals exact in working precision or rounded once | `tkemax_ini = 1e2`, `ttvarmax_ini = 1e2`, `taumax_ini = 1e3`, `Rimax_ini = 0.95`, `Rimin_ini = -1e2`, `Gm2lrg_ini = 1e10`, `l_smooth_ini = .TRUE.` |
 
 Order of operations worth noting: the stability functions are doubled (scalars, Ri < 0, :1915) and multiplied by 0.4
 (momentum, Ri > 0, :1999) before the minimum diffusivities; the TKE equation uses diffusivities of the old TKE, the mean
@@ -195,14 +195,14 @@ Logs in `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/nwp_tkesv/`, buil
 |---|---|---|
 | 11932336 | 515c07ef93 | source of the banked files: `RESULT fixtures fix_oracle: 20 calls + kernels, 2248362 bytes; problems: none`, `ORACLE_JOB_DONE` |
 | 11932858 | 13f4c0a000 | after review round 1; source of the current `edge.npz`, `trace_edge.npz`, `census.txt`, `coverage.txt`, `manifest.txt`. Ended in `ORACLE_JOB_FAILED` because these five differed from the older bank, as intended by the fixture change: `edge.npz: 2 differ: in_qc out_qv_tens`; all other gates passed |
-| JOBFINAL | SHAFINAL | last run, with the current bank in the tree: `RESULT compare-r8 fix_oracle vs fix_r8: 388/564 arrays of 21 files equal, BITWISE except exactly the expected files`; `RESULT compare fix_lit vs fix_r8: 564/564 arrays of 21 files equal, BITWISE`; the same line for `fix_cov` and `fix_instr` against `fix_oracle`; nine `RESULT planted failure (...): rejected`; four `RESULT guard ...: stops the run`; `RESULT coverage of the 11 routines called dead: none entered, 434 executable lines never executed`; `RESULT coverage: never-executed lines outside the known unreachable ones: none`; `RESULT compare bank vs banked: 810/810 arrays of 24 files equal, BITWISE`; `ORACLE_JOB_DONE` |
+| 11932993 | 8eedaf3abc | last run, with the current bank in the tree: `RESULT compare-r8 fix_oracle vs fix_r8: 388/564 arrays of 21 files equal, BITWISE except exactly the expected files`; `RESULT compare fix_lit vs fix_r8: 564/564 arrays of 21 files equal, BITWISE`; the same line for `fix_cov` and `fix_instr` against `fix_oracle`; nine `RESULT planted failure (...): rejected`; four `RESULT guard ...: stops the run`; `RESULT coverage of the 11 routines called dead: none entered, 434 executable lines never executed`; `RESULT coverage: never-executed lines outside the known unreachable ones: none`; `RESULT compare bank vs banked: 810/810 arrays of 24 files equal, BITWISE`; `ORACLE_JOB_DONE` |
 
 The first run (11932241) ended in `ORACLE_JOB_FAILED` on one gate of the harness itself: the wrapper of the `lit` build reported the
 constants of the unedited source. Each variant now carries its own copy; the arrays were bitwise equal in both runs.
 
 ## HANDOFF
 
-* Branch `feat/icon2-nwp_tkesv`. Last commit that changed the harness or the bank: SHAFINAL (job JOBFINAL). Later commits are records only,
+* Branch `feat/icon2-nwp_tkesv`. Last commit that changed the harness or the bank: 8eedaf3abc (job 11932993). Later commits are records only,
   unless this line says otherwise.
 * Done: stage A. Routine table (19 rows), harness, 3.4 MB of banked fixtures, controls, coverage, votes A1-A10.
 * Next: stage B, the hard-form port of the 8 routines, bitwise on every file of `banked/`.
