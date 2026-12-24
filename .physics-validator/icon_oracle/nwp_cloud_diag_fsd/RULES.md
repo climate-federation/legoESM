@@ -416,9 +416,9 @@ Tests (`tests/atmosphere/clouds/unit/test_icon_cloud_diag_fsd_smooth.py`): the p
 that switch hard, finite VJP on every banked call (float64) and in float32 down to 40 K,
 dry columns and zero detrainment, a negative saturation humidity, equal slopes on both sides of `q = 0` for
 `clc_diag` 1 and 1/1.005, the same slope in a stratocumulus weight at 0, 1/2 and 1, `jit` equal to eager. Controls: `port/smooth_gaps.py --mutants` makes one switch of the port's source
-hard at a time; job 11932348: `RESULT smooth mutants: 27 of 27 detected, missed: none`. Twenty-five
-one-site breaks of the port, each run against the tests that guard it (job 11934186 in a throwaway
-tree at 7ce36ddb88, script `test_mutants.py` in the log directory): `RESULT test mutants: 25 of 25
+hard at a time; job 11932348: `RESULT smooth mutants: 27 of 27 detected, missed: none`. Twenty-four
+one-site breaks of the port, each run against the tests that guard it (job 11934817 in a throwaway
+tree at ee6501c64e, script `test_mutants.py` in the log directory): `RESULT test mutants: 24 of 24
 detected, missed: none`.
 
 ## Votes (author / GLM glm-5.4 / codex; majority wins)
@@ -499,9 +499,9 @@ geometry; H1, GLM wanted a compiled fixture for the three invisible ties.
 | K1 | stratocumulus weight: A linear blend; B smooth OR through `if_`, slope 0 at exactly 0 and 1 | A | A | A | A |
 | K2 | RH branch: A reject a `clc_diag` that rounds to 1 in float32; B only exactly 1 | A | A | A | A |
 | K3 | spread underflow in float32 at 76 K: A add a floor; B document a lower temperature limit (size of the floor: L3) | A | A | A | A |
-| L1 | the hard form with JAX's own `exp` / `pow` against the oracle: A test it, every array within 1e-12 of its largest value (measured 5e-14); B only the bitwise test with glibc's | A | - | A | A |
-| L2 | `icon_fsd` with a negative `k_start`: A `ValueError`; B unchecked | A | - | A | A |
-| L3 | size of that floor: A smallest normal number / eps of the dtype (1e-31 in float32, 1e-292 in double); B the smallest normal number (NaN derivatives under `jit`, measured) | A | - | A | A |
+| L1 | the hard form with JAX's own `exp` / `pow` against the oracle: A test it, every array within 1e-12 of its largest value (measured 5e-14); B only the bitwise test with glibc's | A | in `reviewD2_glm.out` | A | A |
+| L2 | `icon_fsd` with a negative `k_start`: A `ValueError`; B unchecked | A | in `reviewD2_glm.out` | A | A |
+| L3 | size of that floor: A smallest normal number / eps of the dtype (1e-31 in float32, 1e-292 in double); B the smallest normal number (NaN derivatives under `jit`, measured) | A | in `reviewD2_glm.out` | A | A |
 
 Reviewer remarks not turned into items, with the reason: GLM (B, round 2) asked for a policy for
 the unassigned `fsd` cells: `fsd` is INTENT(INOUT), so those cells are defined to keep the
@@ -632,7 +632,6 @@ all its votes (rounds A-E above).
   results at 76 K with no water at all (cover 0 to 0.5): the floor is now the smallest normal number of the
   dtype; (3) a sentence of this file that still said GLM had not voted: removed. The hard form and the
   gap table are unchanged (jobs 11933244, 11933245).
-
 * Round 1, GLM, port at 26e9f380bc (`reviewD1_port_glm.out`): FIX. Hard form: "No BUG. Checked term by term";
   default form: "no kink reaches the output". Fixed: (1) non-finite derivatives of the relative-humidity
   branch where the saturation humidity is subnormal: measured in 172 of 400 cells between 40.5 and 43 K (float64) and
@@ -648,12 +647,6 @@ all its votes (rounds A-E above).
   in the gap check is the repository's rule for these tables (CLAUDE.md RULE 5); the gradient test hardens a whole
   width field, but `port/smooth_gaps.py --mutants` hardens one switch at a time and is re-run on every head;
   the operator at `q = zq_max` stays UNCOVERED 5.
-* Round 3, commit 341c7ee6da, codex (job 11934718): FIX. "Hard arithmetic and dtype handling look sound"; votes L1,
-  L2, L3 all A. Fixed in the commit after it: (1) the guard of the saturation humidity in the relative-humidity branch was a
-  hard `where` on model state with a kink at the floor: the floor is now added to the divisor, no branch;
-  (2) in double the floor dominates below 42 K (cover near 0.5 in a cell without water): recorded in the
-  docstring, with the float32 range (90 K); (3) the 1e-12 comparison of the sub-domain calls was
-  normalised with a sentinel: it uses the assigned cells; (4) a loose sentence about the author's picks.
 * Round 1, GLM, harness (two requests: `reviewD1_harness1_glm.out` wrapper and fixtures,
   `reviewD1_harness2_glm.out` driver and job file; the files had not changed since stage A): FIX twice. "Wrapper -
   clean", "No other threshold lacks a side in the current seeds; no zero divisors or negative
@@ -672,6 +665,12 @@ all its votes (rounds A-E above).
   sign of the ratio does it (0 cells; minimum of the banked `qx_conv` is 0); "no cell at a rounding tie of
   `qc + qi > zcldlim`" - column 2 level 2 holds `0.5 + 0.5` of it exactly, and the sum of two terms has one
   rounding in any order.
+* Round 3, commit 341c7ee6da, codex (job 11934718): FIX. "Hard arithmetic and dtype handling look sound"; votes L1,
+  L2, L3 all A. Fixed in ee6501c64e: (1) the guard of the saturation humidity in the relative-humidity branch was a
+  hard `where` on model state with a kink at the floor: the floor is now added to the divisor, no branch;
+  (2) in double the floor dominates below 42 K (cover near 0.5 in a cell without water): recorded in the
+  docstring, with the float32 range (90 K); (3) the 1e-12 comparison of the sub-domain calls was
+  normalised with a sentinel: it uses the assigned cells; (4) a loose sentence about the author's picks.
 
 ## OPEN FOR COORDINATOR
 
@@ -711,16 +710,16 @@ Done:
   `ORACLE_JOB_DONE`).
 * Stage B: the port, bitwise on all 35 output arrays; mutant controls.
 * Stage C: smooth default, gap table, tests, contract, parameter spec, records.
-* Stage D: see the review record. Verification of the code at 7ce36ddb88 (a later commit that changes only
+* Stage D: see the review record. Verification of the code at ee6501c64e (a later commit that changes only
   this file does not need it again; `scope2/nwp_cloud_diag_fsd/verdicts.txt` names the head both reviewers
-  answered SHIP on): compare and mutants job 11934180 (`35 arrays, 0 subnormal-only cells, ALL BITWISE`; `17 of
-  20 detected`, the three recorded survivors); gap table and smooth mutants job 11934181 (`gap table identical
-  to the stored one`, `27 of 27 detected`); scheme tests job 11934182 (`268 passed`); rule checks job 11934183
+  answered SHIP on): compare and mutants job 11934811 (`35 arrays, 0 subnormal-only cells, ALL BITWISE`; `17 of
+  20 detected`, the three recorded survivors); gap table and smooth mutants job 11934812 (`gap table identical
+  to the stored one`, `27 of 27 detected`); scheme tests job 11934813 (`268 passed`); rule checks job 11934814
   (`15377 passed, 4 skipped`: contracts, parameter specs, inline coefficients, constants, saturation,
-  private imports) and job 11934184 (`4 failed, 194 passed`: dispatch, strict validation, formulas,
+  private imports) and job 11934815 (`4 failed, 194 passed`: dispatch, strict validation, formulas,
   reachability, parameter list, parameter bounds; the four failures are those of the branch point, OPEN
-  item 6); derivatives near the underflow of the saturation humidity job 11934185 (0 of 400 cells non-finite in
-  each of 12 cases); test mutants job 11934186 (`25 of 25 detected`). `verify.sh` in the log directory submits
+  item 6); derivatives near the underflow of the saturation humidity job 11934816 (0 of 400 cells non-finite in
+  each of 12 cases); test mutants job 11934817 (`24 of 24 detected`). `verify.sh` in the log directory submits
   the first five, `oracle.sh` the oracle job.
 
 Next: stage E of `scope2/STAGES.md` (independent audit) once the pull request is open.
