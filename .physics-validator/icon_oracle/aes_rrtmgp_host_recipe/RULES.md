@@ -213,7 +213,7 @@ that move it (vote V64; an array is raised as a whole, single columns are not to
 in fp64 and fp32 (samples across every limiter band, crowded at its ends). Control of these tests:
 `port/smooth_mutants.py`, 34 one-place changes of the smooth default, each must fail the test file (jobs under Evidence).
 Two smooth limits act one after the other: limits closer than their bands raise at a non-zero width (vote V51), measured on the interval of a
-level, which ICON's offsets make (n - 1) epsilon shorter than the table's (vote V59), with an upper bound of the relative bands (vote V67); the same holds for the two ends of `mu0` (vote V63).
+level, which ICON's offsets make (n - 1) epsilon shorter than the table's (vote V59), with a sufficient criterion for the relative bands (vote V67); the same holds for the two ends of `mu0` (vote V63).
 
 Invariants kept by the default: pressures, temperatures and radii inside the table limits, cloud paths and gases
 >= 0, night flux exactly 0, cloud ties at `cqx` as in ICON, heating = flux convergence. Changed: a phase below 1 % of the
@@ -383,7 +383,7 @@ Logs, vote and review files: `/burg-archive/glab/users/pg2328/icon_port_jobs/sco
 
 Stages B, C, D and R, on commit 14dd3f633e, or on 885c826188 where the line says so (job tree, x64; same log directory,
 `<name>_<job>.log`). 885c826188 differs from 14dd3f633e by docstrings of the module and of the smooth tests and by one added assertion in those
-tests; later commits change this file only:
+tests; later commits change this file and the wording of one docstring:
 
 - `cmp_11937705`: `RESULT hard port vs oracle: 1378/1379 arrays BITWISE, 1 bitwise except subnormal cells, 0 DIFFER; 156
   arrays ICON leaves unwritten; 315 not output of a ported routine`; `cmpeager_11937706` (without jit): the same line.
@@ -560,7 +560,7 @@ actual change (before it, a detached half-level temperature inside `icon_aes_rad
 
 Stage R, review round 1. codex on commit 1fd1d309df, job 11937679 (`reviewR1_codex_answer.txt`: FIX): "The zenith and droplet changes look correct. I
 found no changed hard-form behavior for ICON-reachable inputs, vacuous new test, or remaining unvoted tolerance or state guard." GLM's
-request for that commit was withdrawn unsent; it judged the corrected commit.
+request for that commit was withdrawn before it was sent; so were those of rounds 2 and 3, each time because codex had answered first and the text changed.
 
 | codex finding | check | outcome |
 |---|---|---|
@@ -572,13 +572,22 @@ request for that commit was withdrawn unsent; it judged the corrected commit.
 
 Review round 2. codex on commit 1b972b844d, job 11937899 (`reviewR2_codex_answer.txt`: FIX): "The zenith and droplet changes look correct. I found no
 changed hard-form behavior for ICON-reachable inputs or remaining unvoted discretionary tolerance or state guard"; "The logged comparison and
-mutant counts support the PR". GLM's request was withdrawn unsent again; it judged the next commit.
+mutant counts support the PR". GLM: see round 1.
 
 | codex finding | check | outcome |
 |---|---|---|
-| BUG: the check of close relative limits refuses limits whose bands just touch (39601 / 40401 Pa), against the text of V66 | the check uses the bound width x (low + high); touching bands: ratio 1.02020151, the check accepts from 1.02020202 | vote V67: kept, 2 to 1; the bound is on the safe side at every width, the text of V66 and the docstring say so |
+| BUG: the check of close relative limits refuses limits whose bands just touch (39601 / 40401 Pa), against the text of V66 | the check uses width x (low + high); touching bands: ratio 1.02020151, the check accepts from 1.02020202 | vote V67: kept, 2 to 1; it is on the safe side at every width, the text of V66 and the docstring say so |
 | NIT: the opening docstring of the smooth tests claims three tests for every branch and bitwise agreement without exception; the docstring of the NaN test omits the ice condition | true | corrected |
 | NIT: a NaN derivative would pass the test of every output against every input | `NaN != 0` is true | accepted: finite values asserted first |
+
+Review round 3. codex on commit c22bbd8335, job 11938092 (`reviewR3_codex_answer.txt`): SHIP, "The three code changes look correct, with no changed
+hard-form behavior for ICON-reachable inputs. I found no vacuous changed test, demonstrated false rejection of a correct port, or
+remaining unvoted tolerance or state guard." The head that adds this paragraph went to both reviewers (round 4, `reviewR4_*`; verdicts in `verdicts.txt`).
+
+| codex finding | check | outcome |
+|---|---|---|
+| NIT: "upper bound of the two bands" is not exact for equal limits (1 and 1: 0.0200005 against 0.02; the check refuses them all the same) | true | called a sufficient criterion, in the docstring and here |
+| NIT: the 0.25 % of the pull request holds for the relative table limits; the 0 Pa floor of the half-level pressure has its own absolute bound, 0.0015 Pa | gap table, `leaf_edge/clamp_plev`: 7.5e-3 | corrected in the pull request |
 
 ## Votes (author / GLM / codex; majority wins; V1 to V20 on 2026-12-23, the others on 2026-12-24)
 
@@ -671,7 +680,7 @@ Stage R (2026-12-24; V52 to V61 `vote5_{body.md,author.txt,glm_answer.txt,codex_
 | V64 | numbers that belong to one test and state no tolerance: accept (A) / accept, and check the derivatives of the whole input preparation output by output (B) | B | A | B |
 | V65 | mechanics of the compare and mutant scripts: masks read with > 0.5; "bitwise except subnormal" = both sides below 2.2e-308, number and cell pinned by the test; 1e-300 as divisor of a printed ratio; the first 12 of 14 irradiances in the 12-band fixture; the constants 100 and 1 written in the script; a mutant is one unique text replacement, caught = an array differs / pytest names a failed test; `--no-libm` asserts nothing: accept (A) / accept, and refuse a port gas without a banked counterpart (B) | B | A | B |
 | V66 | bands of two limits may touch (true for the absolute widths; for the relative ones see V67); width 0 has no check of close limits; widths are 0 or in the range of the repository's `validate_widths`; the probe of the `mu0` floor names its band 1e-10 to 1e-3, exact end 1e-3 + 1e-10 | A | A | A |
-| V67 | check of close relative limits: keep `width * (low + high)`, an upper bound of the two bands (overlapping bands never pass at any width; at width 0.01 limits whose ratio is up to 5e-7 above that of touching bands are refused too), and say so (A) / compute the exact ends, which needs a guard for widths from 2 on (B) | A | A | B |
+| V67 | check of close relative limits: keep `width * (low + high)`, a sufficient criterion (overlapping bands never pass at any width; at width 0.01 limits whose ratio is up to 5e-7 above that of touching bands are refused too), and say so (A) / compute the exact ends, which needs a guard for widths from 2 on (B) | A | A | B |
 
 codex in V63 also wanted a negative width of the stability blend refused; the author and GLM did not: ICON computes with it and the
 blend stays smooth. The author's V63, V64 and V65 were A before codex's answer and are recorded with the reason for the change in
