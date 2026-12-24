@@ -186,6 +186,8 @@ def test_checkpoint_probe(scheme):
     assert os.environ.get('SLURM_JOB_ID'), 'Use sbatch'
     assert jax.config.x64_enabled, 'This census requires fp64'
     set_policy(PrecisionPolicy.fp64())
+    # Mechanical gate: each census process validates all budget channels first.
+    test_known_answer()
     from legoesm.driver.config import experiment_config_from_dict
     from legoesm.driver.physics_pipeline import turbulence_config_for
     from legoesm.atmosphere.physics._shared import diagnose_grid_w_from_omega
