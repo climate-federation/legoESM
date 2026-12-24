@@ -293,7 +293,7 @@ entry lines of routines with assumed-shape or OPTIONAL arguments (:135-136, :212
 
 Not observable in the fixtures (no NaN or signed-zero tie reaches them): the operand order of every MIN /
 MAX site except the two of `reff_droplet` (rule E5), that is of 22 of the 24 sites (vote B1-Q10: the order is taken from the
-disassembly, not tested). Measured by swapping the order at one site after the other (job 11938091): `RESULT operand orders: 2 of 24
+disassembly, not tested). Measured by 15 swaps of the order, one after the other, sites that share a line of the port together (job 11938091): `RESULT operand orders: 2 of 24
 sites observed by the fixtures`.
 Not in the fixtures: the tie `clc == clc_min` with general cloud optics (:414, :497; job 11938254); the port has one comparison for all three
 lines, and the tie is fixtured at :527.
@@ -310,7 +310,7 @@ Forms: `ramp` = `step_rel(x - threshold, |x| + |threshold|, w)`, 0 at and below 
 af5aa10cd0, stored in `tests/atmosphere/icon_ecrad_interface_smooth_gaps.json` under `sites`; the same file holds the gap of
 every fixture column per width and with all defaults on, without the `edge_*` cases). It is the gap at the positions of vote V2, not the
 largest one inside the band. For the one-sided forms the largest is 4/27 of the width times s, reached a third of the way into the band:
-1.48e-3 s (job 11938254: `largest gap 1.4815e-03 at 0.00333`; as a fraction of a value under a cap at 1, 1.49e-3).
+1.4815e-3 s (job 11938254: `largest gap 1.4815e-03 at 0.00333`; as a fraction of a value under a cap at 1, 1.4864e-3). "At most 1.49e-3" in the table is this bound.
 
 | site (ICON line) | ICON form | smooth form | width | gap | invariant |
 |---|---|---|---|---|---|
@@ -320,7 +320,7 @@ largest one inside the band. For the one-sided forms the largest is 4/27 of the 
 | `own/liq_max`, `liq_min`, `ice_max`, `ice_min` (:1243, :1212) | radius clamps, own formulas | `max_rel(min_rel(x, hi), lo)` | limiter | 2.26e-3 | radii inside the clamps |
 | `external/liq_max`, `liq_min`, `ice_max`, `ice_min` (:474, :552-553) | radius clamps, external radii | the same | limiter | 2.26e-3 | radii inside the clamps |
 | `external/check_input` (:580) | `MIN(fraction, 1)` (debug switch) | `1 - pos(1 - x)`, s = 1 | positive part | 1.48e-3 | never above 1, exactly 1 from x = 1 on |
-| `own/direct_total` (:971-973) | `1 - MIN(1, d / t)` | `pos(1 - d / t)`, s = 1 | positive part | 0.25 (1.25e-3 absolute, at most 1.48e-3 inside the band) | in [0, 1] |
+| `own/direct_total` (:971-973) | `1 - MIN(1, d / t)` | `pos(1 - d / t)`, s = 1 | positive part | 0.25 (1.25e-3 absolute, at most 1.49e-3 inside the band) | in [0, 1] |
 | `own/eps_floor` (:971-973) | `MAX(t, EPSILON)` | `max_rel` | limiter | 1.60e-3 | - |
 | `own/ccmax` (:1092) | `MAX(clc, zcloud)` | `max_c1(zcloud, clc)`, band 0.01 of cloud cover | positive part | 4.62e-3 of the 3-D correction | never above the hard maximum: zcloud <= 1 |
 | `own/clc_floor` (:1099) | `MAX(epsi, clc)` | `max_rel` | limiter | 2.05e-4 of a correction of order 1e-20 | - |
@@ -492,10 +492,18 @@ Vote V (from the audit of 3a08ab6ac1: settings of the committed fixtures and tes
 | item | Claude | GLM | codex | result |
 |---|---|---|---|---|
 | V1 cases `bands_own` (13 columns), `bands_external` (5), `bands_general` (3): numpy `default_rng` seeds 21, 22, 23; `cosmu0` 0.6 in the 13 columns | a | a | a | a |
-| V2 positions in the `bands_*` cases. Radius clamps: clamp x (0.992 + 0.016 s); cloud cover: `clc_min` x (1 + 0.02 s); large hydrometeors: `qcrit_rad` x (1 + 0.02 s), snow, rain, graupel one per column; cover under the clamp at 1: 0.988 + 0.016 s; direct / total 0.995; NIR transmissivity 1.002 EPSILON (band 14 alone, weight 0.8125), half of it direct; pressure 0.756 of the lowest level with covers 0.1, 0.6, 0.3, 0.2, 0.45, 0.3; larger of two covers: 0.605 above 0.6; cover floor 1e-20: covers 0.4e-20, 1.002e-20; smaller overlap factor: cover ratio 1.002 x exp(-dz / 2000 m); caps at 1 and at the total: direct 0.005 of the total under overcast low cloud. Other cells: 1 to 500 hPa equidistant, then 600, 700, 800, 850, 920, 1000 hPa; 210 to 288 K; cover 0.5 aloft, 0.1, 0.1, 0.6, 0.2, 0.45, 0.3 below (uniform 0.15 to 0.95 in the columns of the other kernels); droplet number 1e8; no land; radii 10 um, 50 um, 1 mm; mixing ratios 1e-6; all sunlight direct | a | a | a | a |
+| V2 positions in the `bands_*` cases. Radius clamps: clamp x (0.992 + 0.016 s); cloud cover: `clc_min` x (1 + 0.02 s); large hydrometeors: `qcrit_rad` x (1 + 0.02 s), snow, rain, graupel one per column; cover under the clamp at 1: 0.988 + 0.016 s; direct / total 0.995; NIR transmissivity 1.002 EPSILON (band 14 alone, weight 0.8125), half of it direct; pressure 0.756 of the lowest level with covers 0.1, 0.6, 0.3, 0.2, 0.45, 0.3; larger of two covers: 0.605 above 0.6; cover floor 1e-20: covers 0.4e-20, 1.002e-20; smaller overlap factor: cover ratio 1.002 x exp(-dz / 2000 m); caps at 1 and at the total: direct 0.005 of the total under overcast low cloud. Other cells: 1 to 500 hPa equidistant, then 600, 700, 800, 850, 920, 1000 hPa; 210 to 288 K; cover 0.5 aloft, 0.1, 0.1, 0.6, 0.2, 0.45, 0.3 below (uniform 0.15 to 0.95 in the columns of the other kernels); droplet number 1e8; no land; radii 10 um, 50 um, 1 mm; mixing ratios 1e-6 (not cloud water and ice of `bands_own`, see W2); all sunlight direct | a | a | a | a |
 | V3 single numbers of the stage A designs that votes A1-F4, F5, A2-G1, G2 cover in general terms. `thresholds`: column 4: 600, 700, 750, 800, 900, 1000 hPa, covers 0.4, 0.3, 0.9, 0.2, 0.6, 0.5; column 5: 700, 800, 850, 900, 950, 1000 hPa, covers 0.5, 0, 0.7, 0, 0, 0.3; column 6: 800, 850, 900, 940, 970, 1000 hPa, covers 0.1, 0.2, 0.4, 0.8, 0.9, 0.95; covers 0.3, 0.5, 0.2, 0.6 in column 11; water at least 1e-6 in columns 0 to 2; direct 1.5 x total in column 9; fluxes x 1e-20 in column 10; `cosmu0` -0.2, 0, 1e-12, 0.05, one ulp above, 0.1, 0.3, 0.5, 0.7, 0.9, 1, 0.8. Radii 1e-7 and 1e-3 m beyond the clamps; `edge_acdnc_zero`: cover 0.5, water 1e-4, droplet number 0 and 1e-310; `edge_tegen_zero`: SW band 3 without scattering; synthetic band weights 0.4219, 0.8125, 0.5781, 0.6832, 0.3516; `scm` site 14.12 E, 52.21 N; decorrelation lengths 416 and 2899 m; solar constant 1361.371 x 1.0167 | a | a | a | a |
 | V4 test inputs in neither T nor U3: external radius 1e-5 m; pressure 5e4 Pa (also as water vapour where only the type or an error is tested); land fraction 0.3 without glacier; 280 K; water vapour 0.01; latitude 1 rad; CO2 mixing ratio 1e-3; aerosol in 1 LW and 2 SW bands; solar constant 1; all other inputs of a call 0 or 1. Refused values: width -0.1, `icpl_reff` 3, gas selector 99, hydrometeor type 6. Scaling in the gradient tests: temperature / 300 K, CH4 x 1e6, hard maximum of an output not below 1e-300. Cases: jit against eager `bands_own` (clouds, store_fluxes, add_3d), `bands_general` (clouds); single precision `bands_own` (clouds, store_fluxes), `thresholds` (add_3d), `bands_general`, `reff_coupled` (clouds); recorded gap of each site above 0 | a | a | a | a |
 | V5 own radii with a hydrometeor list without cloud ice (:510, false side; ICON cannot reach it) was run by no test: a) say so under UNCOVERED, b) add a unit test | b | a ("branch unreachable in ICON has no reference behavior") | b | b: `test_branches_the_oracle_cannot_reach` |
+
+Vote W (from review round 12: the numbers of `fixtures.py` that no vote had named, so that the generator is voted as a whole; a) keep / right, b) change / wrong). Text `vote_W_body.txt`;
+codex `vote_W_codex.out`, job 11938745; GLM `vote_W_glm_answer.txt` (it had the whole file).
+
+| item | Claude | GLM | codex | result |
+|---|---|---|---|---|
+| W1 `fixtures.py` as committed, every number in it; not named before: full-level pressure at 0.35 to 0.65 of the layer; around hand-set full levels, half levels at the midpoints, top = half the first level, surface = last level + 2000 Pa; longitude uniform in +-pi, latitude in +-pi/2, columns 4 to 7 at the poles (the first one at longitude pi), the equator, 60 N; seed ties at longitude +-3 x 2**-9 and +-2**-9, latitude 0; skin temperature 240 to 310 K, albedos 0.05 to 0.8, emissivity 0.9 to 1; land fraction 0, 0.37 or 1, glacier part of it 0, 0.5 or 1; standard deviation of cloud water 0.3 to 1.5; external radii log-uniform, liquid 10**-6.3 to 10**-4.2 m, frozen 10**-5.7 to 10**-3.7, rain, snow, graupel 10**-4.5 to 10**-2.5; water vapour 1e-6 to 1e-2, ozone 1e-8 to 1e-5, external gas fields 1e-9 to 1e-3 kg/kg, log-uniform; gas selectors: `gas_file` CO2, CH4, N2O, CFCs 4, O3 10; `gas_const` CH4, N2O 2, O3 5; O3 alone 7, 9, 79, 97, 11; all -1; all 0; all 99; band indices (1-based) NIR 1 to 9 and 14, VIS 9 to 12, PAR 9 to 11, unused entries band 1 with the sentinel as weight; fluxes with x = (level / 16)**2: SW down `cosmu0` (1 - a x), a 0.15 to 0.75, up 0.05 to 0.5 of it times 0.6 + 0.4 x, clear sky 0.5 a and 0.8 of the up flux, direct part 0 to 1 times 1 - 0.3 x, LW down 80 + 300 x + (0 to 20) W/m^2, up 30 to 70 more, clear-sky LW 0 to 30 less down and 0 to 5 more up, direct part of each surface band 0 to 1; dark columns of `thresholds` get the fluxes of `cosmu0` 0.3; synthetic Tegen tables: absorption 0.01 to 0.5, scattering 0.05 to 1.5, asymmetry 0.3 to 0.9; `thresholds`: levels above the hand-set ones equidistant from 1 hPa to 500 (columns 3, 4), 600 (5), 700 hPa (6), no flux in bands 9 to 12 in column 7, direct half of the total in column 10; `edge_acdnc_zero`: column 1 dry, column 2 cloud-free; `edge_tegen_zero`: column 0 without aerosol, column 1 with the fifth species only. Named by GLM and codex as further numbers of the file: exponents -6.7 and -2.7 of cloud water; clear cells drawn before overcast ones; Dirichlet weights 1; band weight 1 of the other bands; 100 band slots; 4 columns in `tegen_synthetic`, `general_reff2_nograupel`, `edge_tegen_zero`, `edge_acdnc_zero`; dark columns outside `thresholds` without SW flux; `thresholds` columns 1 and 2 one ulp above `clc_min` and overcast, column 8 all direct, column 11 without direct light; cells one ulp beside each radius clamp (2, 32, 5, 99 um) and `qcrit_rad` (5e-5), cover one ulp above 1; constants of the backward radius formulas 287.04, 1.077, 1000, 83.8, 0.216, 1e-6 and 9.80665 for the layer depth; covers 0.6 x ratio, 0.6, 0.2, 0.3 in the overlap column; settings of the `bands_*` cases as in the case table | a | a | a | a |
+| W2 correction of V2: cloud water and ice of `bands_own` are computed backwards from the wanted radii (10 um and 50 um, in the site's column the sweep) with ICON's radius formulas; 1e-6 kg/kg holds for the other species, and in `bands_external` and `bands_general` for all but the one swept | a | a | a | a |
 
 Vote C3 (from the GLM review; codex `vote_C3_codex.out`, job 11933234; GLM `vote_D_glm_answer.txt`).
 
@@ -577,6 +585,8 @@ folder and in the pull request.
 | 11 | 3a08ab6ac1 | codex, job 11937800, `review_D11_codex.out` | SHIP | "Round 10's three findings are settled. ... No blocking defect in the reviewed diff." Three NITs on the row of round 10 and the list below: `izenith` = 2 is COS(lat) / pi; the floor of the reduced grid acts only above 1e-5; the lower bound 0 < `cosmu0` was missing. All three right against the ICON source, left for the pull request text then, corrected here now |
 | 11 | 3a08ab6ac1 | GLM, `review_D11_glm_answer.txt` | SHIP | "They follow: 2.65e-15, the NOT-BITWISE lists ... Port code unchanged since 248ba780b6 (my SHIP) ... No BUG." RISK: who set the round limit: the coordinator (PORT_BRIEF.md, section 10). NITs: "16 ulp" was cut off in the excerpt: it is in the full log (`trsol_dn_sfc_diff` of `bands_own`, jobs 11937533 and 11937797); the limit 2**-105 was measured down to 2**-125: said below; "no recorded gap changes": gap table identical (job 11937796); evidence list still on ba9260b591: updated (HANDOFF) |
 | audit | 3a08ab6ac1 | independent audit (stage E, Claude), jobs 11938059 to 11938068, 11938088, 11938091 | not passed | "no defect in the port, oracle, smooth default, tests or bank". Wrong or missing in this file: 23 sites (it is 22); the seed range; seeds and positions of the `bands_*` cases and a few test inputs in no vote (vote V); three mask tests listed as `>` tests (rule E15); the three NITs of codex; the row of round 11; the docstring gave the gap of the caps at one position as the largest. All corrected in the commit after 3a08ab6ac1. Found while correcting: no fixture has the tie of :414 and :497, no test had a hydrometeor list without cloud ice (test added, vote V5) |
+| 12 | a6cd82795d | codex, job 11938507, `review_D12_codex.out` | FIX | "The remaining listed audit corrections check out. ... The extended test ... correctly catches an extra ice output that passed the previous test. No port defect found." (1) numbers of `fixtures.py` still in no vote (level position, surface ranges, land and glacier fractions, Tegen table ranges): CONFIRMED by reading, the whole generator is voted now (vote W1); (2) V2 called all mixing ratios of `bands_own` 1e-6, cloud water and ice follow from the radii: CONFIRMED, vote W2; (3) "one site after the other", (4) "at most 1.48e-3" for 1.4815e-3: corrected |
+| 12 | a6cd82795d | GLM | - | the request was withdrawn unsent when codex answered FIX; replaced by one on the next commit |
 
 Remarks that stay open, without a change:
 
@@ -590,14 +600,15 @@ Remarks that stay open, without a change:
 
 ## Choices made in stages B, C and D
 
-Every choice is in the vote tables B1, C1, C2, C3, D, T, U and V (VOTED). The settings of tables T, U and V were voted after they had been written; those of V
-(seeds and positions of the `bands_*` cases, some numbers of the stage A designs, some test inputs) only after the audit had found them missing. UNASKED: none left.
+Every choice is in the vote tables B1, C1, C2, C3, D, T, U, V and W (VOTED). The settings of tables T, U, V and W were voted after they had been written; those of V
+(seeds and positions of the `bands_*` cases, some numbers of the stage A designs, some test inputs) and W (the rest of the fixture generator) only after the audit and
+review round 12 had found them missing. UNASKED: none left.
 
 ## Choices made in stage A
 
 Every choice is in the three vote tables above (VOTED, three votes shown) or dictated (end of the Votes
 section). The fixture corrections made on review round 1 (before anything was banked) are part of the case
-list and designs confirmed 3:0 in vote A2 (G1, G7, G9), their single numbers in vote V3; the job gates added on rounds 2, 3 and 6 were
+list and designs confirmed 3:0 in vote A2 (G1, G7, G9), their single numbers in votes V3 and W1; the job gates added on rounds 2, 3 and 6 were
 confirmed 3:0 in vote A3 (H4; the round-6 condition is of the same kind, proposed by codex and accepted by
 the author).
 UNASKED: none.
