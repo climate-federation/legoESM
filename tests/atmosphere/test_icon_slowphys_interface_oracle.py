@@ -219,6 +219,7 @@ def test_value_and_slope_have_no_jump_across_the_band(site):
 
 @pytest.mark.parametrize("site", sorted(SITES))
 def test_every_switch_has_a_recorded_gap(site):
+    """The table itself: a non-zero entry at the site's column (that the port still gives it is the test of the table above)."""
     field, name, _, (out, ocell, _) = SITES[site]
     assert GAPS[field][name][out][str(ocell[0])] > 1e-12
 

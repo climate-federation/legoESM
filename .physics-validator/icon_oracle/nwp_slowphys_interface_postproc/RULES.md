@@ -63,7 +63,7 @@ Block by block, with what the oracle compiles (`extract.py` copies these line ra
 | O3 | `oracle_wrapper.f90` | five BIND(C) entries plus `oracle_constants`. It declares locals with ICON's names and kinds, copies the C arrays into the stubs and back, sets the loop bounds, and `#include`s the spans in ICON's execution order. It types no arithmetic |
 | O4 | real ICON modules compiled whole | `mo_kind`, `mo_granules_kind`, `mo_granules_phys`, `mo_physical_constants` (constants `grav`, `alf`, `alv`, `als`, `cvd`, `cpd`, `tmelt`, `rd`) |
 | O5 | `set_acc_host_or_device` (called by the sanity check) | the shim of the sso_cosmo oracle, `../sso_cosmo/shims/mo_fortran_tools.f90`, reused, not copied (vote Q6) |
-| O6 | cells ICON's lines never write | the Python driver prefills every pure output with NaN and asserts the exact set of NaN cells afterwards (vote Q7). Unwritten by ICON: `z_dtdt_sv` above `kstart_moist` (never read: the post-processing loops start at `kstart_moist`), `z_qhfl` / `z_shfl` at levels 1..nlev (only level nlev+1 is set). INOUT state gets seeded "before" values banked as inputs, and the driver asserts what must stay untouched (vote R2): everything above `kstart_moist` in `ddt_temp_pconv` and the tracer tendencies; the qv, qr, qs tendency slots outside the SBM branch; the running maxima when their flag is off. Exception (codex, stage D): `ssolim` is a local array of ICON's routine that the wrapper copies out afterwards, so the prefill does not guard it. ICON's loop :120-128 assigns every level, and the port, which computes the profile on its own, matches all eight banked profiles bitwise |
+| O6 | cells ICON's lines never write | the Python driver prefills every pure output with NaN and asserts the exact set of NaN cells afterwards (vote Q7). Unwritten by ICON: `z_dtdt_sv` above `kstart_moist` (never read: the post-processing loops start at `kstart_moist`), `z_qhfl` / `z_shfl` at levels 1..nlev (only level nlev+1 is set). INOUT state gets seeded "before" values banked as inputs, and the driver asserts what must stay untouched (vote R2): everything above `kstart_moist` in `ddt_temp_pconv` and the tracer tendencies; the qv, qr, qs tendency slots outside the SBM branch; the running maxima when their flag is off. Exception (codex, stage D): `ssolim` is a local array of ICON's routine that the wrapper copies out afterwards, so the prefill does not guard it; the driver checks its range and its order instead. ICON's loop :120-128 assigns every level, and the port, which computes the profile on its own, matches all eight banked profiles bitwise |
 | O7 | `lcompute_lpi`, `lcompute_lfd` | ICON derives them from `SIZE()` of optional output fields (conv :256-260); the oracle takes two flags (vote R6) |
 | O8 | builds | gfortran 10.2.0: `-O0 -ffp-contract=off` (banked), the same plus `-fdefault-real-8` (control), the same plus `--coverage`. `scripts/cluster/icon_physics/build_run_slowphys_oracle.sbatch`; it refuses a dirty tree, a wrong commit or a modified ICON `src` |
 | O9 | index guards | ICON reads `temp(jc, mtop_con(jc))` in every column that re-partitions ice, `temp(jc, k950)` in every column, and the wind levels `k` and `k - 1` of `k850`, `k950` where `ktype == 1`; an index outside the arrays there is undefined behaviour. `run_oracle.py` stops before the compiled call unless `1 <= mtop_con <= nlev` in the re-partitioning columns and `2 <= k850, k950 <= nlev` in every column. The second condition is ICON's own floor (mo_nwp_phy_init.f90:1385-1387) and stricter than the reads need: `k950 = 1` with `ktype /= 1` is defined in ICON and not in the fixtures (codex round 4). Non-convective columns of the convection bank carry `mtop_con = -1`, which ICON never reads |
@@ -276,6 +276,9 @@ Stage D runs:
 | 11933400 | 22181b7cd4 | 173/173 hard limit, seven hard mutants exit 4, `102 passed`; sizes behind the test tolerances (`probe_grad.py` in the log directory): smallest derivative 0.21, smallest relative distance to the hard derivative 2.0e-4, largest finite-difference error 1.3e-8 |
 | 11933399 | 22181b7cd4 | 9 mutants for the tests added in stage D (`mutants_D2.py` in the log directory: slope kink at the upper and at the lower edge of a band, linear ramp, value jump, floor of the ice share hard or too high, two wrong forms at zero operands, plain square root in fp32): `RESULT stage D mutants: 9/9 caught by the test meant for them` |
 | 11933500 | b556ff8e7f | the harness after the review: 404/404 items bitwise against the bank (oracle, r8, coverage builds), negative control, `RESULT census fix_oracle: 43 sites (expected 43); sites with an arm never taken: none` (now `banked/census.txt`), coverage total 0 |
+| 11933831, 11933829 | ed64233e70 | after the two kernel changes (`clip_q`, `safe_sqrt_nan`): 173/173 hard limit, `102 passed` with the unchanged gap table; `RESULT stage D mutants: 3/3 caught by the test meant for them` |
+| 11934133, 11934164 | b4089886c2 | `102 passed`; 173/173 hard limit, seven hard mutants exit 4 |
+| 11934013 | b4089886c2 | five slope-kink mutants of the floor and the clips: `RESULT stage D mutants: 5/5 caught by the test meant for them`; the band scan per site: one-step over two-step change at most 0.502 at the default, 1.00 for the hard form |
 
 An earlier version of the gradient tests stood on exact MIN / MAX ties and missed the mutant "hard MIN at the default" (job
 11932519): there the derivative 1/2 of `jnp.minimum` equals the central difference. The tests now stand beside the tie.
@@ -389,22 +392,23 @@ Round 5, choices of stage C that had not been voted (T) and choices of stage D (
 
 | id | question | Claude | GLM | codex | result |
 |---|---|---|---|---|---|
-| T1 | `check_grads` order 1, forward and reverse, eps 1e-4, tolerance 1e-5 (A) or 1e-6 (B) | B | pending | B | B |
-| T2 | gradients taken 0.15 unit beside the banked cell (A) or elsewhere (B) | A | pending | A | A |
-| T3 | the derivative must exceed 1e-3 (A) or 0.1 (B) in the site's unit | B | pending | B | B |
-| T4 | smooth and hard derivative differ by more than 1e-6 (A) or 1e-4 (B) relative | A | pending | A | A |
-| T5 | invariants: qc + qi 1e-20 kg m-3 s-1, rain + snow 1e-14 relative, cloud water shortfall 3.0e-3 of the condensate (A) or tighter (B) | A | pending | A | A |
-| T6 | jit against eager 1e-12 relative plus 1e-13 of the array maximum (A) or other (B) | A | pending | A | A |
-| T7 | band fixtures at 0.25 / 0.5 / 0.75 of the one-sided bands and at -0.5 %, 0, +0.5 % around the ties (A) or other (B) | A | pending | A | A |
-| U1 | clips of the diagnosed phases where the phase is absent: `clip_q` of the microphysics ports (A) or the plain positive part, derivative 0 (B) | A | pending | A | A |
-| U2 | water created near `zcldlim`: record, test and bound it (A) or change the form (B) | A | pending | A | A |
-| U3 | ice-tendency gate with slope up to 1.69: record it (A) or `positive_part_rel`, slope up to 1.33 (B) | A | pending | A | A |
-| U4 | band scan: +-2 units, 4001 points, one-step over two-step change below 0.6 at the default and above 0.9 for the hard form (A); the same with the :554 switch isolated and non-finite samples refused (B) | B | pending | B | B |
+| T1 | `check_grads` order 1, forward and reverse, eps 1e-4, tolerance 1e-5 (A) or 1e-6 (B) | B | B | B | B |
+| T2 | gradients taken 0.15 unit beside the banked cell (A) or elsewhere (B) | A | A | A | A |
+| T3 | the derivative must exceed 1e-3 (A) or 0.1 (B) in the site's unit | B | B | B | B |
+| T4 | smooth and hard derivative differ by more than 1e-6 (A) or 1e-4 (B) relative | A | B | A | A |
+| T5 | invariants: qc + qi 1e-20 kg m-3 s-1, rain + snow 1e-14 relative, cloud water shortfall 3.0e-3 of the condensate (A) or tighter (B) | A | A | A | A |
+| T6 | jit against eager 1e-12 relative plus 1e-13 of the array maximum (A) or other (B) | A | A | A | A |
+| T7 | band fixtures at 0.25 / 0.5 / 0.75 of the one-sided bands and at -0.5 %, 0, +0.5 % around the ties (A) or other (B) | A | A | A | A |
+| U1 | clips of the diagnosed phases where the phase is absent: `clip_q` of the microphysics ports (A) or the plain positive part, derivative 0 (B) | A | A | A | A |
+| U2 | water created near `zcldlim`: record, test and bound it (A) or change the form (B) | A | A | A | A |
+| U3 | ice-tendency gate with slope up to 1.69: record it (A) or `positive_part_rel`, slope up to 1.33 (B) | A | A | A | A |
+| U4 | band scan: +-2 units, 4001 points, one-step over two-step change below 0.6 at the default and above 0.9 for the hard form (A); the same with the :554 switch isolated and non-finite samples refused (B) | B | B | B | B |
+| U5 | wind speed: `safe_sqrt_nan`, a NaN wind stays NaN, as on `feat/icon2-nwp_util_phys` (A), or `Switches.sqrt`, which turns it into 0 in the smooth mode (B) | A | A | A | A |
+| U6 | running maxima at stored = new = 0: record and test the derivative of the stored value (A) or special-case it here (B) | A | A | A | A |
 
-| U5 | wind speed: `safe_sqrt_nan`, a NaN wind stays NaN, as on `feat/icon2-nwp_util_phys` (A), or `Switches.sqrt`, which turns it into 0 in the smooth mode (B) | A | pending | A | A |
-| U6 | running maxima at stored = new = 0: record and test the derivative of the stored value (A) or special-case it here (B) | A | pending | A | A |
-
-Claude's picks T1 and T3 were made after reading codex's reasons (the measured margins); the others before.
+Claude's picks T1 and T3 were made after reading codex's reasons (the measured margins); the others before. GLM was asked U4 as "keep or
+change" on the revised form and kept it. No file held GLM's answers to round 4 (C1 to C14), so it was asked again in stage D with the code in
+view: A on all fourteen (`reviewD1_glm_smooth_answer.txt`).
 
 Decisions named by the voters and taken over without a separate vote because they were forced by the method
 (all three agreed in substance): constants only from the compiled `mo_physical_constants`; conv :188-192
@@ -529,11 +533,11 @@ head are in `verdicts.txt` there and in the pull request (they cannot be in the 
 
 | round | commit | codex | GLM | outcome |
 |---|---|---|---|---|
-| D1, smooth form | fb11b878b9 | FIX: 3 BUG, 3 RISK, 1 NIT (job 11933274) | pending | below |
-| D1, harness | 22181b7cd4 | FIX: 2 BUG, 2 RISK, 1 NIT, none of them a wrong banked number (job 11933392) | pending | below |
-| D2 | c8b83d0ee8 | FIX: 2 BUG, 1 RISK, 1 NIT (job 11933804) | in the queue | below |
-| D3 | 980e9f95d1 | FIX: 1 BUG (a statement on a derivative), 1 RISK, 1 NIT (job 11933932) | in the queue | below |
-| D4 | b4089886c2 | FIX: 1 BUG (the same statement), 1 NIT, no finding on code or tests (job 11934163) | in the queue | below |
+| D1, smooth form | fb11b878b9 | FIX: 3 BUG, 3 RISK, 1 NIT (job 11933274) | SHIP on the code of 5302444674: no BUG, 4 RISK, 4 NIT | below |
+| D1, harness | 22181b7cd4 | FIX: 2 BUG, 2 RISK, 1 NIT, none of them a wrong banked number (job 11933392) | FIX on the code of b556ff8e7f: 1 BUG, 3 RISK, 5 NIT | below |
+| D2 | c8b83d0ee8 | FIX: 2 BUG, 1 RISK, 1 NIT (job 11933804) | - (one answer per file, see D1) | below |
+| D3 | 980e9f95d1 | FIX: 1 BUG (a statement on a derivative), 1 RISK, 1 NIT (job 11933932) | - (one answer per file, see D1) | below |
+| D4 | b4089886c2 | FIX: 1 BUG (the same statement), 1 NIT, no finding on code or tests (job 11934163) | - (one answer per file, see D1) | below |
 
 Codex D1, smooth form, each checked first:
 
@@ -579,6 +583,28 @@ Codex D4 (on b4089886c2; "I found no remaining scan or executable-kernel blocker
 1. "`1 - deficit / condensate` ignores the smooth floor (0.900249 instead of 0.9 near `zcldlim`)": true, the formula is no longer stated.
 2. "ICON's clip does not add water inside the positive band": true, the docstring now says where water is added (negative argument).
 
+GLM D1, smooth form (it re-derived the slopes at both band edges, the factors 4/3 and 27/16, the bounds 0.3 % and 2.5e-11 kg/kg, and wfac's zero
+slope at 256.15 K; "no false statement"):
+
+1. "`limit = qv_tot < qv_new` is a hard test on traced state, harmless, not named in the docstring": named there now.
+2. "`test_every_switch_has_a_recorded_gap` never runs the port": true and intended, its docstring says what it checks. "The gap test rewrites the
+   golden table": refuted, it writes to a temporary directory (`conftest.py::_IconGaps`).
+3. "T5 is 0.24 % above the analytic worst case; the 2.0e-4 site is close to 1e-4": no action, the threshold in use is 1e-6 (vote T4).
+4. "The smooth gust is -0.0 for negative shear": true, equal in value. "`test_level_index_outside_the_column_is_clipped` compares index -1 with
+   99": refuted, it compares -1 with 1 and 99 with 20.
+
+GLM D1, harness ("the oracle itself is sound"):
+
+1. BUG "columns 6-8 of `conv_post_band` are also in a band of the test T > ticeini": refuted. The port keeps that test exact (vote C3); the request
+   had not said so. The docstring of the fixture says it now.
+2. "The tracer order may differ in SBM runs": refuted as a risk for the numbers. The lines address the species by name (`iqv` ... `iqs`), the
+   kernel takes one array per species (vote B12).
+3. "conv, sso and cldcov are not anchored to an external bank, a swapped slot would be banked": the port computes every output from the banked
+   inputs by name, without the wrapper, and agrees bitwise; the wrapper's argument order was checked by both reviewers.
+4. "`ssolim` is one local array without a guard" (also codex): the driver now requires it to be in (0, 0.05] and non-decreasing downward.
+5. "No check of the length of `vct_a`": added. "A NaN constant would be banked": the port compares all 14 bitwise.
+6. "Columns 0-2 of `cldcov_band_eps` sit on the limiter's tie": refuted, vapour there is 1e-6 against a threshold of 1e-7.
+
 Found by this stage itself: the recorded gap of `MIN(1, convfac)` is 2.8e-3 of the snow rate (`conv_post_synth`), not 2.5e-3. The surplus of
 `cldcov_synth` caused by ICON's floor is 2.8e-10 kg/kg (column 3); the 9.1e-10 seen there belong to a column with negative total water. The first
 form of the band scan had two holes, found with its mutants (job 11933929: one of three missed) and by printing its numbers per site (job
@@ -616,7 +642,7 @@ Stages A to D are done except the merge. Branch `feat/icon2-nwp_slowphys_interfa
 (the coordinator merges). Trees: edit `/burg-archive/glab/users/pg2328/_icon2_nwp_slowphys_interface_postproc_edit`, job
 `/burg-archive/glab/users/pg2328/_icon2_nwp_slowphys_interface_postproc_job`. Log directory:
 `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/nwp_slowphys_interface_postproc/` (`voteA`-`voteE`, `reviewA*`, `reviewB*`,
-`reviewD*`, `verdicts.txt`, `run_compare.sh`, `run_gaps.sh`, `mutants_smooth.py`, `mutants_D2.py`, `probe_grad.py`, `mk_glm.py`).
+`reviewD*`, `verdicts.txt`, `run_compare.sh`, `run_gaps.sh`, `mutants_smooth.py`, `mutants_D2.py` to `mutants_D5.py`, `probe_grad.py`, `probe_scan.py`, `mk_glm.py`).
 
 What exists:
 
@@ -629,20 +655,21 @@ What exists:
   `tests/atmosphere/test_icon_slowphys_interface_oracle.py`, `tests/atmosphere/icon_slowphys_interface_smooth_gaps.json`;
   `docs/icon_port/schemes/nwp_slowphys_interface_postproc.json` (4 routines ported, 1 not applicable).
 
-Proof (the last commit that changes code or tests is b556ff8e7f; later ones change this file and `banked/census.txt` only):
+Proof. The last commit that changes the kernel's docstring or the tests is 5302444674, the last one that changes a code line of the kernel is
+ed64233e70; later commits change this file only.
 
-- job 11933501 on b556ff8e7f: `102 passed` (the scheme's test file);
-- job 11933400 on 22181b7cd4: `RESULT hard port: 173/173 items bitwise`, seven one-site mutants exit 4 (the kernel is the same file);
-- job 11933500 on b556ff8e7f: the oracle rebuilt, 404/404 items bitwise against the bank;
-- job 11933147 on 5aa14499d5, the ten rule-check files of brief section 4: `1 failed, 15524 passed, 4 skipped`; the failure is
+- job 11934133 on b4089886c2: `102 passed` (the scheme's test file; 5302444674 changes a docstring and a comment after it);
+- job 11934164 on b4089886c2: `RESULT hard port: 173/173 items bitwise`, seven one-site mutants exit 4;
+- job 11933500 on b556ff8e7f: the oracle rebuilt, 404/404 items bitwise against the bank (the harness has not changed since);
+- job 11933931 on 980e9f95d1, the ten rule-check files of brief section 4: `1 failed, 15524 passed, 4 skipped`; the failure is
   `test_no_formula_reimpl[exner_potential_temperature]`;
 - job 11932762 on 57f714b66b, ten more repository-wide scans: `4 failed, 674 passed, 1 skipped` (three in
   `tests/unit/test_param_collector.py`, one in `tests/unit/test_installed_package_imports.py`); none names this scheme;
 - job 11932861 on `origin/main` 82d235ac1b: the same five tests fail there.
 
-The runs on the final head are in `verdicts.txt` and in the pull request. Not run: the full test suite.
+The same runs on the final head are listed in `verdicts.txt` and in the pull request. Not run: the full test suite.
 
 Next: the independent audit (stage E), then the merge by the coordinator. To refresh the gap table after a change of a smooth form:
 `run_gaps.sh` in a job, copy the JSON next to the test, state the reason.
 
-Open votes: none (tables above). OPEN FOR COORDINATOR: the eight items above.
+Open votes: none (64 decisions; tables above). OPEN FOR COORDINATOR: the eight items above.

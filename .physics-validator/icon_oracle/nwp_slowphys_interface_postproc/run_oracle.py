@@ -124,6 +124,8 @@ class Oracle:
 
     def sso(self, vct_a, nshift, du, dv):
         n, L = du.shape
+        if len(vct_a) < nshift + L + 1:
+            raise SystemExit(f"vct_a has {len(vct_a)} half levels, ICON reads {nshift + L + 1}")
         return self._run(self.lib.oracle_sso_post, (n, L, nshift, len(vct_a)), {"vct_a": vct_a},
                          ("vct_a", "ddt_u_sso", "ddt_v_sso", "ssolim"), {"ddt_u_sso": du, "ddt_v_sso": dv}, {"ssolim": (L,)})
 
@@ -343,8 +345,9 @@ def band_conv_post(c, L=8):
     site per group of three columns, no other switch inside its band.  Groups: 0 tendency gate
     (band 1e-12 kg m-3 s-1), 1 MIN(1, .) and 2 MAX(0, .) of wfac, 3 T(mtop_con), 4 T(k950), 5 t_2m, 6 MIN(1, .)
     of convfac, 7 wind-speed difference, 8 MIN(1, 0.5 z_ddspeed), 9 the three running maxima together (separate
-    inputs and outputs).  Column 30 (calm) and 31 (neutral) are in no band.  Outside groups 7 and 8 the winds at
-    850 and 950 hPa are equal, so the gust's MAX(0, .) sits on its threshold, where both forms give 0."""
+    inputs and outputs).  Column 30 (calm) and 31 (neutral) are in no band.  ICON's test T > ticeini has no band
+    either: the port keeps it exact (vote C3).  Outside groups 7 and 8 the winds at 850 and 950 hPa are equal, so the
+    gust's MAX(0, .) sits on its threshold, where both forms give 0."""
     n, tice, tmelt = 32, c["ticeini"], c["tmelt"]
     T, u = np.full((n, L), 250.0), np.full((n, L), 5.0)
     T[:, 1], T[:, L - 1] = 270.0, 270.0                  # mtop_con = 2 warm, k950 = nlev below freezing
@@ -520,6 +523,10 @@ def cmd_fixtures(lib, out_dir):
     bank("cldcov_band", "cldcov", o.cldcov(*band_cldcov(), 1), kstart_moist=1)
     bank("cldcov_band_eps", "cldcov", o.cldcov(*band_cldcov_eps(c), 1), kstart_moist=1)
     for name, m in meta.items():
+        if m.get("entry") == "sso":      # ssolim is a local array of ICON's routine: no NaN prefill guards it
+            lim = np.load(out_dir / f"{name}.npz")["out_ssolim"]
+            keep(name, "ssolim is not in (0, 0.05] and non-decreasing downward",
+                 bool(np.all((lim > 0.0) & (lim <= 0.05)) and np.all(np.diff(lim) >= 0.0)))
         if m.get("entry") in ("sso", "gwd", "cldcov"):
             expect_nan(name, {k[4:]: v for k, v in np.load(out_dir / f"{name}.npz").items() if k.startswith("out_")}, {})
 

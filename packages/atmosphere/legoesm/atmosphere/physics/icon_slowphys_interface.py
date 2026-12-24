@@ -78,7 +78,9 @@ KNOWN DIFFERENCES
      maximum, and for the absent phase that of the clip's argument (``icon_switches.clip_q``).
   2. Not smoothed (votes C3, C10): ``ktype == 1`` and the level indices ``mtop_con``, ``k850``,
      ``k950`` are integers from the convection scheme and carry no gradient, so the gust still
-     jumps when the scheme changes type; ``temp > 256.15 K`` separates two equal values.
+     jumps when the scheme changes type.  Two tests on real values stay exact because they
+     separate two equal values: ``temp > 256.15 K``, and ``qv_tot < qv_new`` (the vapour limiter
+     acts) as long as the scheme's condensate is not negative.
      The wind speeds keep their cone at zero wind (value 0, derivative set to 0 there).
   3. Level indices outside 1..nlev are clipped into range in the gather.  ICON reads
      ``temp(mtop_con)`` only where ice is re-partitioned and the wind levels only where
