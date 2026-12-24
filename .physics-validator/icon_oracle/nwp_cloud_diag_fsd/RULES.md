@@ -319,7 +319,8 @@ Audit record of the rules (stage B). Evidence, unless another one is named: the 
    by any input: the power is non-negative or NaN.
 3. Parameters ICON divides by: `q_crit = 0` and `clc_diag = 0` in the Gaussian branch,
    `clc_diag = 1` in the RH branch (`1 - zclc1 = 0`).
-4. `zcldlim` other than `1e-8` (a PARAMETER in ICON); `je > 1`; `ike < ke`; `lacc = .TRUE.`
+4. `zcldlim` other than `1e-8` (a PARAMETER in ICON; the port rejects a negative one, vote P2); `kstart > klev`
+   (the port returns the background, read off the empty loops, vote P1); `je > 1`; `ike < ke`; `lacc = .TRUE.`
    (OpenACC); the `rp = sp` build; `ipsat = 2` in `mo_thdyn_functions` (a PARAMETER, dead code).
 5. Ties on computed thresholds other than the four placed ones, for instance `q = -q_crit` with
    `q_crit` 0.6 or 2.6. A tie inside a MIN/MAX returns the same value from either operand; the
@@ -375,7 +376,7 @@ cell built inside the band. Both from job 11932348 (`port/smooth_gaps.py`), stor
 | :188 | `MAX(0, x)`, then squared | C1 positive part, scale 1 | positive part | 0.44 (of 2.5e-5) |
 | :195 | `dq > 0`: liquid water jumps by the factor `1 + clc_diag` | step over `0 < dq < 0.01 (qt + qs)` | comparison | 0.018 |
 | :206 | `MIN(zsig_max, rcld)` | C1 min | limiter | 3.8e-4 |
-| :211-213 | `sig <= 0` with `SIGN(1, dq)`: cover jumps 0 to 1 at `dq = 0` | no separate arm: the spread is at least 1 % of `abs(qs)` + a floor of the smallest normal number / eps (C1 max; votes G2, J1, K3, L3) and the Gaussian arm is used; cover ramps over `abs(dq) < 0.016 abs(qs)` at the default tuning | comparison; the join by limiter | 0.34; 3.8e-4 |
+| :211-213 | `sig <= 0` with `SIGN(1, dq)`: cover jumps 0 to 1 at `dq = 0` | no separate arm: the spread is at least 1 % of `abs(qs)` + a floor of the smallest normal number / eps (C1 max; votes G2, J1, K3, L3) and the Gaussian arm is used; cover ramps over `abs(dq) < 0.016 abs(qs)` at the default tuning, its ends rounded by the limiters of the next row (0.9975 at the upper end, job 11936202) | comparison; the join by limiter | 0.34; 3.8e-4 |
 | :216-217 | `MAX(0, x)`, `MIN(1, x)` of the Gaussian cover | C1 positive part, C1 min | positive part, limiter | 0.25 (of 5e-3); 2.0e-3 |
 | :218 | `q <= -q_crit`: no liquid water | step over `0 < q + q_crit < 0.02 q_crit` | comparison | 0.50 (of 9e-7 kg/kg) |
 | :220 | `q >= zq_max`: all excess condenses | step over `0 < zq_max - q < 0.01 (q_crit + zq_max)` | comparison | 2.1e-3 |
@@ -413,12 +414,12 @@ Invariants at the default, tested on every banked call: cover in [0, 1]; FSD in 
 
 Tests (`tests/atmosphere/clouds/unit/test_icon_cloud_diag_fsd_smooth.py`): the per-column gaps, the
 27 site gaps, `check_grads` at the 27 sites with a non-zero derivative that differs from the one with
-that switch hard, finite VJP on every banked call (float64) and in float32 down to 40 K,
+that switch hard, finite VJP on every banked call (float64), in float32 down to 40 K and in double at 41 K,
 dry columns and zero detrainment, a negative saturation humidity, equal slopes on both sides of `q = 0` for
 `clc_diag` 1 and 1/1.005, the same slope in a stratocumulus weight at 0, 1/2 and 1, `jit` equal to eager. Controls: `port/smooth_gaps.py --mutants` makes one switch of the port's source
-hard at a time; job 11932348: `RESULT smooth mutants: 27 of 27 detected, missed: none`. Twenty-four
-one-site breaks of the port, each run against the tests that guard it (job 11934817 in a throwaway
-tree at ee6501c64e, script `test_mutants.py` in the log directory): `RESULT test mutants: 24 of 24
+hard at a time; job 11936220: `RESULT smooth mutants: 27 of 27 detected, missed: none`. Twenty-seven
+one-site breaks of the port, each run against the tests that guard it (job 11936239 in a throwaway
+tree at 770889a837, script `test_mutants.py` in the log directory): `RESULT test mutants: 27 of 27
 detected, missed: none`.
 
 ## Votes (author / GLM glm-5.4 / codex; majority wins)
@@ -465,9 +466,9 @@ Prompts and answers: `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/nwp_
 
 Stages B and C (`voteF_items.md`; H items in `reviewB_codex_prompt.md`, `reviewB2_codex_prompt.md`;
 codex jobs 11931967, 11932142, 11932325; GLM answers of stage D in `voteF2_glm.out` and
-`reviewD1_port_glm.out`). GLM voted only in stage D, after the code existed (HTTP 429 before); no vote
-turned a decision. Two are 2 to 1: G8, GLM wanted the layer-depth clamps left hard because depth is
-geometry; H1, GLM wanted a compiled fixture for the three invisible ties.
+`reviewD1_port_glm.out`, for L1 to L3 in `reviewD2_glm.out`). GLM voted only in stage D, after the code
+existed (HTTP 429 before); no vote on items F to L turned a decision. Two are 2 to 1: G8, GLM wanted the layer-depth
+clamps left hard because depth is geometry; H1, GLM wanted a compiled fixture for the three invisible ties.
 
 | id | question (option A) | author | GLM | codex | result |
 |---|---|---|---|---|---|
@@ -499,9 +500,36 @@ geometry; H1, GLM wanted a compiled fixture for the three invisible ties.
 | K1 | stratocumulus weight: A linear blend; B smooth OR through `if_`, slope 0 at exactly 0 and 1 | A | A | A | A |
 | K2 | RH branch: A reject a `clc_diag` that rounds to 1 in float32; B only exactly 1 | A | A | A | A |
 | K3 | spread underflow in float32 at 76 K: A add a floor; B document a lower temperature limit (size of the floor: L3) | A | A | A | A |
-| L1 | the hard form with JAX's own `exp` / `pow` against the oracle: A test it, every array within 1e-12 of its largest value (measured 5e-14); B only the bitwise test with glibc's | A | in `reviewD2_glm.out` | A | A |
-| L2 | `icon_fsd` with a negative `k_start`: A `ValueError`; B unchecked | A | in `reviewD2_glm.out` | A | A |
-| L3 | size of that floor: A smallest normal number / eps of the dtype (1e-31 in float32, 1e-292 in double); B the smallest normal number (NaN derivatives under `jit`, measured) | A | in `reviewD2_glm.out` | A | A |
+| L1 | the hard form with JAX's own `exp` / `pow` against the oracle: A test it, every array within 1e-12 of its largest value (measured 5e-14); B only the bitwise test with glibc's | A | A | A | A |
+| L2 | `icon_fsd` with a negative `k_start`: A `ValueError`; B unchecked | A | A | A | A |
+| L3 | size of that floor: A smallest normal number / eps of the dtype (1e-31 in float32, 1e-292 in double); B the smallest normal number (NaN derivatives under `jit`, measured) | A | A | A | A |
+
+Choices of stages B to D that had been made without a vote; the independent audit of d1647eefd3 asked for one
+(`voteM_items.md`, `voteM2_items.md`; codex jobs 11936185 and 11936199, `voteM_codex.out`, `voteM2_codex.out`; GLM
+`voteM_glm.out`; Q1 and Q2 are N1 and N2 in the prompts). "Measured" is job 11936161 (`probe_slack.py`).
+
+| id | question (option A) | author | GLM | codex | result |
+|---|---|---|---|---|---|
+| M1 | eager equal to `jit`: rtol 1e-12, atol 1e-18 (measured: 6.8e-14 at most); B: 1e-9 as the cloud-cover test | A | B | A | A |
+| M2 | equal slopes 1e-9 below and above saturation: rtol 1e-4 (measured 3.3e-12 and 6.8e-6; the defect is a factor 2) | A | A | A | A |
+| M3 | slope of the FSD at zero detrainment: below 1e7, equal to a one-sided difference of 1e-13 kg/kg to rtol 1e-4 (measured slope 1.2e6, difference 1.9e-7) | A | A | A | A |
+| M4 | negative saturation humidity, liquid water of default and hard form: rtol 1e-12 (measured: identical) | A | A | A | A |
+| M5 | slope in the stratocumulus weight: rtol 1e-12 (measured 1.1e-15) | A | A | A | A |
+| M6 | latent-heat balance: rtol 1e-12 (measured 2.2e-16) | A | A | A | A |
+| M7 | strict condensate threshold: the FSD changes by more than 1e-3 one ulp above it (measured 0.071, 0.111) | A | A | A | A |
+| M8 | gaps relative to the array's largest hard value (columns) or to the larger of the two values (switch cells) | A | A | A | A |
+| M9 | the VJP tests ask for finite, not all zero derivatives; the float32 cells | A | A | A | A |
+| M10 | the floor is added to the divisor of the relative-humidity branch; B: a `where` | A | A | A | A |
+| M11 | the harness gates of stage D (8ebca34bcb, 6e1f0dd3a5) | A | A | A | A |
+| M12 | the harness changes of stage A made on codex's findings, on which GLM had not been asked | A | A | A | A |
+| M13 | the control runs of stage A (jobs 11922722, 11922792) stay in the record | A | A | A | A |
+| Q1 | the check that the two oracle libraries differ would pass if one were missing: A leave it, the job stops earlier (`set -e`); B test the exit status | A | B | B | B |
+| Q2 | pin the cold-air failure in double with one test cell (41 K, 1 hPa) | A | A | A | A |
+| P1 | `icon_fsd` with `k_start` at or above the number of levels returns the background everywhere, as the Fortran's empty loops; B: `ValueError` | A | A | A | A |
+| P2 | a negative `zcldlim` raises (0/0 in a cell without condensate; vote F5) | A | A | A | A |
+
+GLM (M) also asked for a vote on the accepted deviation from the gap tables: that is 1e-6 relative with a floor of 1e-12,
+fixed by CLAUDE.md RULE 5 and built into the shared `icon_gaps` fixture, so it is not a choice of this scheme.
 
 Reviewer remarks not turned into items, with the reason: GLM (B, round 2) asked for a policy for
 the unassigned `fsd` cells: `fsd` is INTENT(INOUT), so those cells are defined to keep the
@@ -511,14 +539,9 @@ accumulation order bitwise: yes, the brief requires the hard form bitwise. GLM (
 INTENT(IN) checks and the three-build comparison: all in the harness. codex (C) asked that the
 level-flip check verify every reversed input array, not one: done.
 
-Choices of stage A, as CLAUDE.md asks: every item of the table is VOTED. Changes made on a
-reviewer's finding without a separate vote (author and codex agree, GLM not asked): the fixes
-of review rounds 1-4 listed in the review record (strict-clip census rows with a 1e-9 margin,
-the extra tie-input check, the stricter `compare`, the job gates on banked files and on the
-output directory, the census label). UNASKED (1): which gates the control jobs 11922722 and
-11922792 exercise and how (one ulp in one output cell, one ulp in the qv of one tie cell, a
-halved `rcld`, two archives with an empty array). They are measurements on scratch copies and
-changed no file; to revert them, ignore their logs.
+Choices of all stages, as CLAUDE.md asks: every item of the tables is VOTED (author, GLM, codex); the fixes made on a
+reviewer's finding are covered by J1, K1-K3, L1-L3, M10-M12, Q1, Q2, P1 and P2, or restore ICON's behaviour, a statement of
+this file or a check that could pass vacuously. UNASKED: none.
 Taken from the brief or the templates without a vote (not choices): gfortran 10.2 with
 `-O0 -ffp-contract=off`, the `-fdefault-real-8` control and the `--coverage` build, bitwise
 comparison, the `.npz` layout `in_*` / `out_*`, the Slurm resources of the template job files,
@@ -671,6 +694,28 @@ all its votes (rounds A-E above).
   (2) in double the floor dominates below 42 K (cover near 0.5 in a cell without water): recorded in the
   docstring, with the float32 range (90 K); (3) the 1e-12 comparison of the sub-domain calls was
   normalised with a sentinel: it uses the assigned cells; (4) a loose sentence about the author's picks.
+* Round 4, commit d1647eefd3, codex (job 11935060): SHIP, two NITs on statements, both corrected in 770889a837: the
+  ramp of the Gaussian cover is meant before the limiters round its ends, and the temperature below which the floor
+  matters is now measured, not derived.
+* Round 2, commit d1647eefd3, GLM (`reviewD2_glm.out`): SHIP. "All findings closed; no refutation is wrong"; votes L1, L2,
+  L3 all A; two NITs, voted as Q1 and Q2 and done in 770889a837. Control for Q1: with the `r8` library deleted the
+  oracle job reports `GATE FAILED: the r8 control library is missing or is the oracle library (cmp status 2)` (job
+  11936226).
+
+### Stage E (independent audit of d1647eefd3) and what followed
+
+* The audit re-ran the scheme's tests, the compare script, the oracle job and the rule checks and broke the port in six
+  places (jobs 11935756 to 11935760, 11935821 to 11935823, 11935837): no defect in port, tests, fixtures or harness. It failed on
+  three records: (1) the GLM column of L1 to L3 named a file instead of the vote: filled in; (2) choices of stages B to D
+  without a vote: voted (M, P and Q items), which leaves no unasked choice; (3) the pull request said that the
+  saturation humidity underflows below about 90 K in float32. Measured in job 11936161: it underflows at 77.2 K at 1000 hPa and
+  75.0 K at 1 hPa (double: 41.6 and 41.5 K). What starts near 90 K is the effect of the floor on the divisors: it moves
+  the cover by more than 0.01 below 90.4 K and by more than 0.1 below 88.6 K (double: 41.9 K for both), the highest of both
+  pressures and both branches over nine humidities from 0 to twice saturation. Pull request and docstring now say this.
+* The vote brought up two untested inputs of `icon_fsd` (codex, job 11936185), measured in job 11936202 and fixed in
+  770889a837: `k_start` at or above the number of levels raised an `IndexError` with the ice part on (vote P1), and a
+  negative `zcldlim` gave NaN in a cell without condensate (vote P2).
+* The review of the head after these changes: `scope2/nwp_cloud_diag_fsd/verdicts.txt`.
 
 ## OPEN FOR COORDINATOR
 
@@ -683,9 +728,10 @@ all its votes (rounds A-E above).
    skip the sanity check and are labelled synthetic.
 3. Settled: the RH branch (`itype_wcld = 1`) stays ported although no ICON caller reaches it (vote A2,
    3 of 3; confirmed by the coordinator on 2026-12-24).
-4. Four votes were 2 to 1: B2 (GLM against the computed ties), B4 (codex wanted the unassigned
-   `clc` / `clwc` cells banked as NaN), G8 (GLM wanted the layer-depth clamps left hard) and H1 (GLM
-   wanted a new compiled fixture for the three comparison operators no banked cell can see).
+4. Six votes were 2 to 1: B2 (GLM against the computed ties), B4 (codex wanted the unassigned
+   `clc` / `clwc` cells banked as NaN), G8 (GLM wanted the layer-depth clamps left hard), H1 (GLM
+   wanted a new compiled fixture for the three comparison operators no banked cell can see), M1 (GLM wanted
+   1e-9 for eager against `jit`) and Q1 (the author was outvoted).
 5. The default's minimum spread (1 % of the saturation humidity, vote G2) also widens cells with a
    small positive `rcld`. How often ICON's turbulence scheme returns less than that is not
    measured; it matters only if this cloud scheme is wired.
@@ -705,24 +751,24 @@ output in `/burg-archive/glab/users/pg2328/_icon2_build/nwp_cloud_diag_fsd/` (ca
 
 Done:
 
-* Stage A: compiled oracle and 23 banked calls (last oracle run: job 11933905 at b0f1102446,
+* Stage A: compiled oracle and 23 banked calls (last oracle run: job 11936225 at 770889a837,
   `RESULT compare fix_oracle vs banked: 253/253 arrays of 23 calls equal, BITWISE`,
   `ORACLE_JOB_DONE`).
 * Stage B: the port, bitwise on all 35 output arrays; mutant controls.
 * Stage C: smooth default, gap table, tests, contract, parameter spec, records.
-* Stage D: see the review record. Verification of the code at ee6501c64e (a later commit that changes only
-  this file does not need it again; `scope2/nwp_cloud_diag_fsd/verdicts.txt` names the head both reviewers
-  answered SHIP on): compare and mutants job 11934811 (`35 arrays, 0 subnormal-only cells, ALL BITWISE`; `17 of
-  20 detected`, the three recorded survivors); gap table and smooth mutants job 11934812 (`gap table identical
-  to the stored one`, `27 of 27 detected`); scheme tests job 11934813 (`268 passed`); rule checks job 11934814
+* Stage D and the repairs after the audit of stage E: see the review record. Verification of the code at 770889a837 (a later
+  commit that changes only this file does not need it again; `scope2/nwp_cloud_diag_fsd/verdicts.txt` names the head
+  both reviewers answered SHIP on): compare and mutants job 11936219 (`35 arrays, 0 subnormal-only cells, ALL BITWISE`;
+  `17 of 20 detected`, the three recorded survivors); gap table and smooth mutants job 11936220 (`gap table identical
+  to the stored one`, `27 of 27 detected`); scheme tests job 11936221 (`280 passed`); rule checks job 11936222
   (`15377 passed, 4 skipped`: contracts, parameter specs, inline coefficients, constants, saturation,
-  private imports) and job 11934815 (`4 failed, 194 passed`: dispatch, strict validation, formulas,
+  private imports) and job 11936223 (`4 failed, 194 passed`: dispatch, strict validation, formulas,
   reachability, parameter list, parameter bounds; the four failures are those of the branch point, OPEN
-  item 6); derivatives near the underflow of the saturation humidity job 11934816 (0 of 400 cells non-finite in
-  each of 12 cases); test mutants job 11934817 (`24 of 24 detected`). `verify.sh` in the log directory submits
-  the first five, `oracle.sh` the oracle job.
+  item 6); test mutants job 11936239 (`27 of 27 detected`). Derivatives near the underflow of the saturation humidity were
+  mapped at ee6501c64e (job 11934816: 0 of 400 cells non-finite in each of 12 cases); that code did not change since.
+  `verify.sh` in the log directory submits the first five, `oracle.sh` the oracle job.
 
-Next: stage E of `scope2/STAGES.md` (independent audit) once the pull request is open.
+Next: the coordinator's merge decision on pull request 3076 (or a second audit of the new head).
 
 Commands (each through `sub.sh`, with `X="XLA_FLAGS='--xla_cpu_max_isa=SSE4_2
 --xla_disable_hlo_passes=algsimp'"` and `P=.physics-validator/icon_oracle/nwp_cloud_diag_fsd/port`):
