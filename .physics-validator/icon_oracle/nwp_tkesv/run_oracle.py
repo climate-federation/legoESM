@@ -200,6 +200,8 @@ def cmd_fixtures(lib, out_dir, sites):
         bank(name, "init", opts, b, v, "init", bi)
     b, v = o.init(fx.ri_profiles(atm), init0)
     bank("init_ri", "init", init0, b, v)
+    b, v = o.init(fx.aligned(atm, lambda t, p: o.kernel("thermo", {"temp": t, "pres": p})[1]["dqs"]), init0)
+    bank("init_aligned", "init", init0, b, v)
     st = {**atm, **{k: out[k] for k in fx.MOMENTS}}
     for n in range(1, fx.NSTEPS + 1):
         before, out = o.step(st, fx.STEP)
@@ -250,8 +252,8 @@ def cmd_fixtures(lib, out_dir, sites):
     np.savez_compressed(out_dir / "kernels.npz", **data)
     o.lib.oracle_satpres(1)
     o.lib.oracle_consts()
-    (out_dir / "consts.json").write_text(json.dumps({k: float(x[0, 0]).hex() for k, (_, x) in o.registry().items()},
-                                                    indent=0))
+    const = {k: float(x[0, 0]).hex() for k, (_, x) in o.registry().items()}
+    (out_dir / "consts.json").write_text(json.dumps(const, indent=0))
     (out_dir / "meta.json").write_text(json.dumps(meta, indent=1))
     if sites:
         s = json.loads(sites.read_text())
@@ -380,7 +382,7 @@ def cmd_sites(obj):
             inside = any(lo <= line <= hi for lo, hi, _ in SPANS)
             continue
         m = re.search(r"R_X86_64_PLT32\s+(\w+)", ln)
-        if m and inside and not m.group(1).startswith("_gfortran"):
+        if m and inside and not m.group(1).startswith(("_gfortran", "malloc", "free")):
             calls[(line, m.group(1))] = calls.get((line, m.group(1)), 0) + 1
         if inside and re.search(r"\b(maxsd|minsd)\b", ln):
             n += 1

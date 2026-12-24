@@ -195,6 +195,26 @@ def ri_profiles(a):
     return a
 
 
+def aligned(a, dqsdt):
+    """init_turb_tkesv over 24 columns with one jump each, in which humidity changes along the
+    saturation curve (dq = Exner * dqs/dT * dtheta at that half level): the variance of the
+    saturation deficit is a difference of equal numbers, so the clips :3333 and :3334 see
+    round-off of either sign.  dqsdt(T, p): ICON's own derivative, from the compiled library."""
+    a = {k: v.copy() for k, v in a.items()}
+    for k in ("hhl", "gz0"):
+        a[k][:] = a[k][1]
+    a["rdz_half"], a["rdz_full"] = grid(a["hhl"])
+    j = 30                                                      # first full level below the jump
+    z, up = a["hhl"], np.arange(KE) < j
+    w = (z[:, j] - z[:, j + 1]) / (z[:, j - 1] - z[:, j + 1])      # weight of the level above (:hwght)
+    t0, dth = np.linspace(255.0, 303.0, NCOL), np.linspace(0.4, 6.0, NCOL)
+    p = dqsdt(t0 + dth * w, np.full(NCOL, C.p0ref_icon))
+    a["epr"], a["qc"], a["v"] = np.ones((NCOL, KE)), np.zeros((NCOL, KE)), np.zeros((NCOL, KE))
+    a["t"], a["qv"] = t0[:, None] + dth[:, None] * up, 1.0e-3 + (p * dth)[:, None] * up
+    a["u"] = np.full((NCOL, 1), 8.0) * up
+    return a
+
+
 # ---- step options: every case on the sweep changes one thing against ``STEP``
 STEP = dict(kstart_moist=KSTART_MOIST, ltmpcor=1, omit=0, dt=DT, tk=TK_DEFAULT, satpres=1, over={})
 SWEEP_VARIANTS = {
