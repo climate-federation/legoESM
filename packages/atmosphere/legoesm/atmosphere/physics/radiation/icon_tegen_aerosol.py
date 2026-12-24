@@ -20,9 +20,10 @@ MAX has the operand order gfortran 10.2 -O0 chose at its call site (it decides w
 through the ``_exp``, ``_log``, ``_sin`` hooks that the oracle compare swaps for glibc's.  In float64, with glibc's
 functions and the fixed XLA flags of that comparison, it is bitwise equal to the compiled routines on every banked case
 (the band product to ICON's matmul as gfortran inlines it; the library matmul of an unoptimised build differs by up to 2
-units in the last place).  The same hard limit in ordinary use, with XLA's own functions and default flags, differs from
-ICON on the bank by at most 8.5e-15 in the layer optical depths and 20 units in the last place in the dust factor
-(measured on one CPU type).  Other precisions follow the inputs and are not compared.
+units in the last place; a NaN counts as equal where ICON has one).  The same hard limit in ordinary use, with XLA's
+own functions and default flags, differs from ICON on the bank by at most 8.5e-15 in the layer optical depths, 1 unit in
+the last place in the interpolated climatology and 20 in the dust factor (measured on one CPU type).  Other precisions
+follow the inputs and are not compared.
 
 KNOWN DIFFERENCES of the default (CLAUDE.md RULE 5).  Every MIN and MAX on model state is C1 in a band of 1 % around
 its switch point and ICON's outside it.  The largest change of a layer in the banked columns, relative to the largest

@@ -4,7 +4,8 @@ Status: **stages A to D done** (compiled oracle and banked fixtures; hard-form J
 whole branch by codex and GLM). Not wired to any model.
 
 "Bitwise" said of the port always means: all smoothing widths 0, float64, glibc's `exp`, `log`, `sin` in the port's hooks, and
-`XLA_FLAGS='--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp'`. With XLA's own functions and default flags the same hard limit
+`XLA_FLAGS='--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp'`; a NaN must sit where ICON has one, its sign and payload are not
+compared, every other value has the same 8 bytes. With XLA's own functions and default flags the same hard limit
 differs from ICON on the bank by at most 8.5e-15 in the layer optical depths, 1 unit in the last place in the interpolated climatology and
 20 in the dust factor (job 11937751, `422d09f5f3`). Said of the oracle builds it means equal bytes, without any condition.
 
@@ -356,7 +357,7 @@ Stage C. Prompts: `voteC_questions.md` (C1-C12, before the code), `voteC2_questi
 | C18 the common width 0.01 also for the steep humidity cap (3.0 %, 4.8 % at saturation), recorded | A | A | A | A |
 
 Stage D. D1 to D3 were asked in the second codex and first GLM review (codex job 11937098, `glm_reviewD3.answer.txt`), D4 in the fifth and second
-(codex job 11937379, `glm_reviewD4.answer.txt`), T1 to T12 in a vote of their own (codex job 11937598, `glm_voteT.answer.txt`): the numbers in the tests and
+(codex job 11937379, `glm_reviewD4.answer.txt`), T1 to T12 in a vote of their own (codex job 11937598, `glm_voteT.answer.txt`), T13 to T16 in a second one (codex job 11938042, `glm_voteT2.answer.txt`): the numbers in the tests and
 in the fixtures that no earlier vote had covered. "Measured" = distance from the bound at `34c935a03c`, jobs 11937528 and 11937558.
 
 | item | Claude | GLM | codex | result |
@@ -371,18 +372,24 @@ in the fixtures that no earlier vote had covered. "Measured" = distance from the
 | T4 gap at width 0.02 more than 1.05 times the gap at 0.01 (measured ratios 1.11 to 2.95) | A | A | A | A |
 | T5 CAMS values at most 10 machine epsilons of the column's largest value outside the range (measured 1.1 in float64, 0.8 in float32) | A | A | A | A |
 | T6 finite differences of the 13 inputs: seed 3, element changes uniform in -1..1, layer weights uniform in 0.5..1.5 over the largest value (measured deviation at most 7.3e-7, bound 1e-5 of D2) | A | A | A | A |
-| T7 CAMS slope at -h, 0 and +h of a level, 1e-6 h on both sides of the ends, tolerance 1e-4 of the steeper side (measured 1.2e-6): one inner level (A) or also the first and the last (B) | B (changed) | B: a slope jump where an end arc meets the constant value could pass | A | B |
+| T7 CAMS slope at -h, 0 and +h of a level, 1e-6 h on both sides of the ends, relative tolerance 1e-4 (measured 1.2e-6): one inner level (A) or also the first and the last (B; its tolerance is T14) | B (changed) | B: a slope jump where an end arc meets the constant value could pass | A, then B (asked again with T13) | B |
 | T8 dry-air test: top layer at 95 K with zero humidity, float32 | A | A | A | A |
 | T9 kernels without switches: tolerance 1e-6, JAX's default step, seed 2; dust derivative above 1 (measured 4.995), factor above 5 (measured 5.995) at 17.2 N, 11.5 E | A | A | A | A |
 | T10 climatology-only call: mean of the two months to 1e-6, the rest exactly equal with and without the optional arrays | A | A | A | A |
 | T11 widths that must be refused: -0.01, 1.01, NaN, True (A), also False (B) | B (changed) | A | B: "false" in a configuration file would read as 0, the hard form | B |
 | T12 1800 s limit of the comparison subprocess; imaginary part below 1e-12 = real root in the set-up of one gradient point | A | A | A | A |
+| T13 example inputs: 6-level column (interfaces 100 to 1000 hPa, 280 K, 45 N, optical depths 0.1, `k850` = 4); CAMS profile of 21 even levels from 20 to 990 hPa, mixing ratios uniform in 1e-8..5e-8 with seed 1, surface pressure 900 hPa; option tests with 2 such columns at the equator and distinct numbers in distinct slots; dust factor at 0.3 rad N, 0.2 rad E | A | B: with equal optical depths and one northern dust point, swapped species names or `abs(lat)` in the dust factor pass (measured: they do not, see below) | A | A |
+| T14 tolerance of the slope test since T7: 1e-4 of the steeper of the two adjacent slopes, absolute, because the slope is 0 outside the end levels (measured 8.6e-7, job 11938031) | A | A | A | A |
+| T15 checks without a margin: exact equality of untouched or equal arrays, finite derivatives, optical depths not negative, positions (not payload) of NaN | A | A | A | A |
+| T16 controls: the 16 one-place edits of `compare_port.py` and the 32 of `smooth_mutants.py` | A | B: add the swapped species names as a control | A | A |
 
-GLM's example under T7 is noticed by the recorded gaps too, at the banked columns that lie on an end level (control "arc at the end levels not tangent"); the
+GLM's two examples under T13 and T16 were measured (job 11938090, `f4d86d7645`): the comparison with the bank, which has five different optical depths per column and
+dust points from 90 S to 90 N, notices both (swapped names of black carbon and sulphate or of sea salt and dust: all 12 `tegen` cases; `abs(lat)`: `tune_dust_1`, `_03`).
+So the example inputs stay. GLM's example under T7 is noticed by the recorded gaps too, at the banked columns that lie on an end level (control "arc at the end levels not tangent"); the
 added levels cost nothing.
 
 Choices: every one is in the tables of this section (VOTED). UNASKED: none. The tolerance of the gap comparison (1e-6 relative, floor 1e-12) is that of the shared
-`icon_gaps` helper and CLAUDE.md RULE 5. The plain example inputs of the unit tests (a 6-level column, distinct numbers in distinct slots) decide no result.
+`icon_gaps` helper and CLAUDE.md RULE 5.
 
 ## Evidence
 
@@ -419,7 +426,7 @@ Stage C (logs `compare_`, `mutants_`, `gaps_`, `tests_`, `smooth_mutants_`, `gat
 | repository rule checks (list of the brief) | 11934831, `35b386c7b7` | `1 failed, 15528 passed`: only `test_no_canonical_formula_reimpl[exner_potential_temperature]`, which fails on main `5aee8e3658` too (job 11932207) |
 | parameter collector (`tests/unit/test_param_collector.py`) | 11934830, `35b386c7b7` | `3 failed, 33 passed`: the three come from the branch's old base (they fail on main `5aee8e3658`, job 11932207) and are green on newer main (fixed before `fce314a316`); merged with main `fce314a316` this branch passes them (stage D) |
 
-Stage D, all on `422d09f5f3` unless another commit is named; later commits change only this file:
+Stage D, all on `422d09f5f3` unless another commit is named; later commits change only this file and wording in the module's docstring:
 
 | claim | job | decisive line |
 |---|---|---|
@@ -433,7 +440,7 @@ Stage D, all on `422d09f5f3` unless another commit is named; later commits chang
 | parameter collector on the branch | 11937753 | `3 failed, 33 passed`, from the branch's old base |
 | branch merged with main `fce314a316`: parameter collector, `tests/test_no_bare_latent_heat.py`, parameter specs, contracts, both test files | 11937625, `30020a2ef0` merged | `3851 passed, 3209 skipped` |
 | NaN latitude and longitude in the compiled `tune_dust` | 11937371, `1969e404eb` | `RESULT NaN at the same places: True  largest difference elsewhere: 0.0` (strength 0 and 1) |
-| distance of the tests from their bounds | 11937528, 11937558, `34c935a03c` | numbers in the vote table T1 to T12 |
+| distance of the tests from their bounds | 11937528, 11937558, `34c935a03c`; 11938031, `f4d86d7645` | numbers in the vote table T1 to T14 |
 
 Logs: `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/nwp_tegen_aerosol_optics/oracle_<job>.log`. 24 of the banked files were
 written on node g205 (job 11932311), the three replaced ones on g209 (11932640); jobs 11932765 (g020) and 11932866 (g055)
@@ -586,7 +593,16 @@ Round 5, `34c935a03c`. codex (job 11937379, `reviewD5_codex_answer.txt`): **SHIP
 After round 5, before the last one: the vote T1 to T12, the refused width `False` (T11), the end levels in the slope test with a control of their own (T7), the conditions of "bitwise" wherever it is claimed (module, routine table, this
 file), the full name of the failing rule check. The port's code did not change.
 
-Round 6 is on the commit that holds this sentence; its two verdicts are named in the pull request and in `verdicts.txt`, because a record here would be a new commit.
+Round 6, `f4d86d7645`. codex (job 11937991, `reviewD6_codex_answer.txt`): **FIX**, no numerical or derivative defect; GLM's request was withdrawn unsent:
+
+| finding | answer |
+|---|---|
+| 1 (RISK) seed 1 of the CAMS profile of the gradient points is in no vote | true: vote T13, which now covers every example input |
+| 2 (RISK) the end levels of T7 brought another tolerance, absolute instead of relative, without a vote | true: vote T14, measured anew |
+| 3 (NIT) "bitwise" ignores sign and payload of a NaN | said in the docstring, above and in the pull request; T15 |
+| 4 (NIT) the pull request text says "un-jitted equals jitted" without its scope | 14 `tegen` and `vinterp` cases without the NaN probes, layer optical depths and CAMS values, at the default widths; said there |
+
+Round 7 is on the commit that holds this sentence; its two verdicts are named in the pull request and in `verdicts.txt`, because a record here would be a new commit.
 
 Open remarks: none. Remarks that led to no change, with the reason, are marked "no change", "no fix", "does not hold" or "true and kept" in the tables above.
 
