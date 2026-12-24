@@ -75,7 +75,8 @@ KNOWN DIFFERENCES
      the condensate, a phase that is (nearly) absent is charged a part of the vapour deficit and
      the clip refuses it (ICON: 2.8e-10 kg/kg in fixture cldcov_synth); the smooth floor and the smooth
      vapour limiter each make that part a little larger.  The bound holds in fp64; in fp32 rounding
-     moves total water by up to 1.6e-9 kg/kg at qv up to 1e-2, in ICON's hard form too.
+     alone moves total water by more (1.54e-9 kg/kg is the largest of 400000 random cells with qv
+     up to 1e-2; no bound), in ICON's hard form too.
      Slopes: a one-sided band starts with slope 0 and must reach ICON's value at its end, so
      inside it the slope exceeds ICON's, up to about 4/3 times (positive parts) and 27/16 times
      (the ice-tendency gate, the running maxima); for 0 < ddt_qi < 1e-12 and wfac > 16/27 the

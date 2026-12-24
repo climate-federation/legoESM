@@ -150,8 +150,9 @@ What the smooth form does not keep (codex, stage D round 1; each measured by a t
   limiter, up to 2.5e-4 qv above ICON's, adds at most 2.8e-12 (at its tie qv <= condensate / 0.9). Examples with ICON at 0: qv = `qi_tot` = 1e-8:
   2.494e-12; qv = 5e-9, `qi_tot` = 4.5e-9: 6.875e-13. `test_smooth_cloud_check_creates_a_little_water_near_zcldlim` has both and 400000 random
   cells (largest surplus 2.15e-11; 2.17e-11 to 2.33e-11 with three other seeds, job 11937699); `test_invariants_of_the_default` has the fixtures.
-  The bound is a statement for fp64 (vote W12). In fp32 the rounding of total water is larger: up to 1.6e-9 kg/kg for vapour between 1e-6 and
-  1e-2 kg/kg (400000 random cells, job 11937699), and the same for ICON's hard form in fp32.
+  The bound is a statement for fp64 (vote W12). In fp32 the rounding of total water is larger: 1.54e-9 kg/kg is the largest
+  value in 400000 random cells with vapour between 1e-6 and 1e-2 kg/kg (job 11937699), and the same for ICON's hard form in fp32. That is a sample, not a
+  bound: codex (D10) gives a cell with four rounding errors that add up to 2^-29 = 1.86e-9 kg/kg.
 - Slopes inside a one-sided band. The form starts with slope 0 and meets ICON's value at the end of the band, so its slope must exceed
   ICON's in between: up to 4/3 times for `positive_part_rel` (t(2 - t) x; 1.336 for the clips, whose scale moves with x), 27/16 = 1.69 times for `step_rel(x) x` (the ice-tendency gate, the
   running maxima). For 0 < `ddt_qi` < 1e-12 kg m-3 s-1 and `wfac` > 16/27 the returned ice tendency can fall while the input rises
@@ -604,6 +605,7 @@ the final head and any remark in them cannot be in the commit they judge: they a
 | E, independent audit | 6f26dcbba9 | - | - | code, oracle, bank and tests passed; seven issues, all in records and claims, below |
 | D8 | 63d2cc5363 | SHIP: no BUG, no RISK, 2 NIT (job 11938027) | FIX: no BUG, no RISK, 5 NIT; "issues 1-7 are settled" | below |
 | D9 | c78e21b3ed | SHIP: no BUG, no RISK, 3 NIT (job 11938232) | - (its request was moved to the next commit before it was sent) | below |
+| D10 | b6193e3bac | SHIP: no BUG, no RISK, 1 NIT (job 11938333) | - (moved once more, as above) | below |
 
 Codex D1, smooth form, each checked first:
 
@@ -689,7 +691,7 @@ broadcasts silently.
 Round D7, open remarks and how each was settled in stage R:
 
 1. Codex RISK "separate rounding of redistributed vapour and ice can exceed the water bound by one ULP in fp32": true, and larger than one ULP of
-   the bound: up to 1.6e-9 kg/kg for realistic vapour, in ICON's hard form as well (job 11937699). The bound is now stated for fp64 only, in the
+   the bound: 1.54e-9 kg/kg in the worst of 400000 random cells with realistic vapour, in ICON's hard form as well (job 11937699). The bound is now stated for fp64 only, in the
    docstring, here and under UNCOVERED (vote W12). No change of code.
 2. Codex NIT "differences of finite numbers never return -0.0 is false in general": true, the reason in rule S1 is replaced by one per site.
 3. GLM NIT "no job is cited on 6f26dcbba9 for the two-line test change": job 11937166 ran the test file on that commit, `102 passed`.
@@ -712,13 +714,16 @@ Round D8 (on the corrections after the audit; both reviewers checked the numbers
 1. Codex and GLM: "value jump 0" in the row of W10 holds for the condensates; the vapour differs by 2e-19 kg/kg, the step of the input. Stated.
 2. Codex: "up to 0.97 of its cover" confuses the gap, normalised with the fixture's largest cover (0.995), with the fraction a cell keeps: just below 1e-8 kg/kg a cell
    keeps nearly its whole cover. Reworded in the routine table, the docstring and the switch table.
-3. GLM: 1.5442e-9 kg/kg must not be rounded down in "up to": 1.6e-9.
+3. GLM: 1.5442e-9 kg/kg must not be rounded down in "up to". Now given as what it is, the largest value of a sample (see D10).
 4. GLM: two reasons in rule S1 were not exact (:556 outside ICON's IF, the sign of the first term at :680): replaced.
 5. GLM: the entry counts of job 11937538 add up to 145 of 172: the constants are the missing item, named now.
 
 Round D9, codex (on c78e21b3ed), three NITs on the draft of the pull request, all true: 14 of the 39 calls belong to the non-orographic drag (now said in the docstring,
 here and in the pull request); "up to 0.97" is 0.974 and the ice gap 2.05 (pull request, routine table); "keeps cloud water + ice" is a statement on the
 re-partition, the SBM branch hands both to vapour as ICON does (docstring and pull request now say that the smoothing does not change the sum).
+
+Round D10, codex (on b6193e3bac): the fp32 number is the maximum of a sample and not a bound, with a counterexample of 1.86e-9 kg/kg: true, reworded in the docstring, here and in
+the pull request.
 
 Found by stage D itself: the recorded gap of `MIN(1, convfac)` is 2.8e-3 of the snow rate (`conv_post_synth`), not 2.5e-3. The surplus of
 `cldcov_synth` caused by ICON's floor is 2.8e-10 kg/kg (column 3); the 9.1e-10 seen there belong to a column with negative total water. The first
@@ -783,7 +788,7 @@ height array).
 - stage R on 63d2cc5363 (the text after the audit): job 11938023 `RESULT hard port: 173/173 items bitwise`, seven mutants exit 4, `102 passed`; job 11938022 oracle 404/404;
   job 11938024 with XLA's default flags 146/173 and the round-off of the table above; job 11938025 rule checks `1 failed, 15524 passed, 4 skipped`; job 11938026 `4 failed,
   48 passed`, the failures being those named here;
-- on c78e21b3ed jobs 11938225 (oracle), 11938226 (tests), 11938227 (default flags) and 11938229 gave the same numbers;
+- on c78e21b3ed jobs 11938225 (oracle), 11938226 (tests), 11938227 (default flags), 11938228 (rule checks) and 11938229 gave the same numbers;
 - job 11937623 on the newer `origin/main` fce314a316: `2 failed, 88 passed`. The three failures of `test_param_collector.py` come from the branch's old base
   (seven modules of other schemes were not registered; #3052 repaired it) and are green on that main. Still red on it: `test_no_canonical_formula_reimpl[exner_potential_temperature]` and
   `test_installed_package_imports.py::test_no_new_tests_imports_in_production[scripts]`.
