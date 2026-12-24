@@ -96,6 +96,25 @@ def test_switch_is_continuous_and_exact_at_the_joins(name):
         np.testing.assert_allclose(slope(below), slope(above), atol=1e-4, rtol=1e-4)
 
 
+@pytest.mark.parametrize("dtype", [jnp.float64, jnp.float32])
+def test_table_limits_hold_to_the_last_bit(dtype):
+    """Dense samples across the bands of the table limits: no rounding error of a smooth form carries a value past one."""
+    def radii(x, liquid):                    # x [micron]
+        one, no = jnp.ones_like(x), jnp.zeros(x.shape[0], bool)
+        return host.prepare_cloud_particle_size_for_optics(DEFAULT, sg.RADII, sg._droplet_path(x) if liquid else one, one, 1e8 * one,
+                                                           1e-6 * x, 500.0 * one, no, no)[0 if liquid else 1]
+
+    for name, (low, high), half_band, fn in (
+            ("temperature", sg.TEMP, 0.06, lambda x: host.clamp_temperature(DEFAULT, x, *sg.TEMP)),
+            ("play", sg.PLAY, None, lambda x: host.clamp_pressure(DEFAULT, x, *sg.PLAY)),
+            ("plev", (0.0, 1.0e6), None, lambda x: host.clamp_pressure(DEFAULT, x, 0.0, 1.0e6)),
+            ("droplet", sg.RADII[:2], None, lambda x: radii(x, True)), ("ice", sg.RADII[2:], None, lambda x: radii(x, False))):
+        for limit in (low, high):
+            half = half_band or max(0.006 * limit, 0.012)
+            y = np.asarray(fn(jnp.asarray(limit + half * np.linspace(-1.0, 1.0, 100001), dtype)[:, None]))
+            assert y.dtype == dtype and np.asarray(low, dtype) <= y.min() and y.max() <= np.asarray(high, dtype), (name, limit)
+
+
 def test_droplet_radius_without_cloud_is_the_table_minimum_from_both_sides():
     """Vote V35: ``IF (zlwp > 0)`` needs no width, the two arms meet, and the 1/3 power has a finite derivative."""
     x = jnp.asarray([0.0, 1e-300, 1e-12, 1e-6])[:, None]

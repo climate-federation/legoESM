@@ -35,6 +35,11 @@ MUTANTS = {
     # a band moved or widened
     "cloud_mask_band_above_cqx": ("cloud_profiles", "cfg.cqx - q_cloud, 1.0", "1.1 * cfg.cqx - q_cloud, 1.0"),
     "mu0_floor_band_doubled": ("limit_cos_zenith", "_MU0_MIN, 1.0 / w)", "_MU0_MIN, 0.5 / w)"),
+    # an operand order with which a rounding error passes the table limit
+    "pressure_cap_operands": ("clamp_pressure", "min_rel(p, tgt_max, cap)", "min_rel(tgt_max, p, cap)"),
+    "temperature_cap_operands": ("clamp_temperature", "smooth_min_c1(high, smooth_max_c1(low, src, w), w)",
+                                 "smooth_min_c1(smooth_max_c1(low, src, w), high, w)"),
+    "temperature_floor_operands": ("clamp_temperature", "smooth_max_c1(low, src, w)", "smooth_max_c1(src, low, w)"),
     # a guard removed
     "droplet_power_unmasked": (_RADII, "_pow(jnp.where(liquid, ratio, 1.0), _THIRD)", "_pow(ratio, _THIRD)"),
     "droplet_number_unmasked": (_RADII, "jnp.where(liquid, cdnc, 1.0)", "cdnc"),

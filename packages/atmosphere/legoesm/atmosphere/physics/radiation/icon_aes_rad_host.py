@@ -374,7 +374,8 @@ def clamp_pressure(cfg: IconAesRadHostConfig, src, low, high):
         p = fmax_gf10(src, tgt_min)
     else:
         p = max_c1(src, tgt_min, 1.0 / floor) if low == 0.0 else max_rel(src, tgt_min, floor)
-    return min_rel(tgt_max, p, cap) if cap else fmin_gf10(tgt_max, p)
+    # the limit as second operand of the smooth form: no rounding error carries a value past it
+    return min_rel(p, tgt_max, cap) if cap else fmin_gf10(tgt_max, p)
 
 
 def clamp_temperature(cfg: IconAesRadHostConfig, src, low, high):
@@ -382,7 +383,8 @@ def clamp_temperature(cfg: IconAesRadHostConfig, src, low, high):
     w = _switches(cfg).w["temperature_width_K"]
     if w == 0:
         return fmin_gf10(fmax_gf10(src, low), high)
-    return smooth_min_c1(smooth_max_c1(src, low, w), high, w)
+    # the limits as first operands of the smooth forms: no rounding error carries a value past them
+    return smooth_min_c1(high, smooth_max_c1(low, src, w), w)
 
 
 def limit_cos_zenith(cfg: IconAesRadHostConfig, cos_zenith):
