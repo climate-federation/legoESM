@@ -32,9 +32,9 @@ the calendar inputs traceable.
 NO SMOOTHED SWITCH.  The selections (sun-up test ``> -1e-5``, floors 1e-3 and 0.05, slope
 cosine below 1e-3 set to 0, horizon shading 0 / 1) depend on latitude, longitude, slope and
 the calendar, never on the model state, so they stay exact (RULE 5, vote S4): smoothing them
-would change the prescribed insolation.  Every derivative is finite, also at the poles and
-in columns where the sun is never up, where ICON's plain ``SQRT`` of an exact zero has an
-infinite one; there the derivative of the square root is set to 0 (``safe_sqrt``, same value).
+would change the prescribed insolation.  Every derivative is finite.  At the poles ICON's
+``SQRT(1 - sin(lat)**2)`` is the root of an exact zero with an infinite derivative; there
+the derivative of the root is set to 0 (``safe_sqrt``, same value).
 
 NOT PORTED.  The date arithmetic (experiment start + ``INT(1000 t)`` ms through libmtime):
 the caller's calendar supplies ``(year, day_of_year, hour)`` at the times given by
@@ -236,7 +236,7 @@ def icon_cos_zenith_interval(lat, lon, *, izenith, cosmu0_dark, tsi_radt, with_z
             for j in range(len(hour)):
                 z = -(_cos(lat) * _cos(lon + hour[j] / _HOURS_PER_DAY * 2.0 * _PI))
                 acc, n = _sun_up_mean_square(acc, n, z)
-            mean = safe_sqrt(acc / jnp.maximum(n, 1).astype(dt))
+            mean = jnp.sqrt(acc / jnp.maximum(n, 1).astype(dt))
         else:                                                                 # :309-419
             _need("icon_cos_zenith_interval", izenith, hour=hour, year=year, day_of_year=day_of_year,
                   tsi_recalculated=tsi_recalculated)
@@ -261,7 +261,7 @@ def icon_cos_zenith_interval(lat, lon, *, izenith, cosmu0_dark, tsi_radt, with_z
                 z = sin_dec * sinphi + cos_dec * cosphi * _cos(zeit0 + lon)
                 acc, n = _sun_up_mean_square(acc, n, z)
             # the mean is limited to 0.05 "to avoid numerical trouble along the day-night boundary" (:402-404)
-            mean = fmax_gf10(safe_sqrt(acc / jnp.maximum(n, 1).astype(dt)), _COS_ZENITH_MEAN_MIN)
+            mean = fmax_gf10(jnp.sqrt(acc / jnp.maximum(n, 1).astype(dt)), _COS_ZENITH_MEAN_MIN)
             zsct = jnp.where(n_zsct > 0, zsct_h / jnp.maximum(n_zsct, 1).astype(dt), zsct_save)   # :413-417
             carry = IconZenithStepsCarry(prev, zsct_save, eq_time, sin_dec, cos_dec)
         zsmu0 = jnp.where(n > 0, mean, cosmu0_dark)

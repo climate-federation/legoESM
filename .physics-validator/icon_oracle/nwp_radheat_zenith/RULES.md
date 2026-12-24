@@ -1,7 +1,8 @@
 # ICON NWP radheat + solar zenith angle (mo_radiation.f90) — ForTress rules (CLAUDE.md RULE 6)
 
-State: STAGE A DONE (compiled oracle, banked fixtures, controls, coverage; codex and GLM both SHIP on
-1b38c11a8b). No JAX code exists yet.
+State: STAGE A DONE (compiled oracle, banked fixtures, controls, coverage), STAGE B DONE (hard-form JAX port,
+bitwise), STAGE C: see HANDOFF. The port: `packages/atmosphere/legoesm/atmosphere/physics/radiation/icon_radheat.py`
+(`icon_radheat`) and `icon_zenith.py` (`icon_cos_zenith_interval`, `icon_cos_zenith_heat`). Wired nowhere.
 
 Oracle: ICON release-2026.10-public 7de853356c, `src/atm_phy_schemes/mo_radiation.f90` (sha256 7c5818df...,
 pinned in `extract.py`). The file USEs about 25 modules that this tree cannot build (lrtm, srtm, ART, Kinne
@@ -23,12 +24,12 @@ at ICON's pin and clean.
 
 | line | routine | decision |
 |---|---|---|
-| 106 | `pre_radiation_nwp_steps` | to port — cos(zenith) over the radiation interval (izenith 0-6), solar constant |
-| 461 | `pre_radiation_nwp` | to port — cos(zenith) at the heating step, slope cosine, horizon shading mask |
+| 106 | `pre_radiation_nwp_steps` | ported — cos(zenith) over the radiation interval (izenith 0-6), solar constant |
+| 461 | `pre_radiation_nwp` | ported — cos(zenith) at the heating step, slope cosine, horizon shading mask |
 | 777 | `radiation_nwp` | not applicable — legacy RRTM driver (scope vote V2i: RRTMG never) |
 | 1078 | `gas_profile` | not applicable — gas profiles of that driver only |
 | 1170 | `rrtm_interface` | not applicable — cloud optics, aerosol and the lrtm / srtm calls |
-| 1726 | `radheat` | to port — every-step SW/LW fluxes and constant-volume heating rates |
+| 1726 | `radheat` | ported without the per-tile surface fluxes (:2093-2218, vote B3) — every-step SW/LW fluxes and constant-volume heating rates |
 
 What the three routines do, in the model's words. `radheat` runs every fast-physics step: it multiplies the
 shortwave transmissivities stored by the last radiation call by the current top-of-atmosphere insolation, corrects
@@ -48,8 +49,9 @@ solar-geometry consumer"). No ICON radheat or ICON zenith code exists in the rep
 
 ## Rules found so far
 
-Stage A established the O rows; the T rows are read off the source and the object file and still have to be
-confirmed bitwise by stage B (a mismatch revises the rule).
+Stage A established the O rows; the T rows were read off the source and the object file and are confirmed by the
+bitwise comparison of stage B (job 11932119: 426 of 426 arrays), except T2 and the tile parts of T6 and T9, which
+belong to the block that is not ported. The audit record of each T row follows the table.
 
 | id | Fortran pattern | guard | JAX emission |
 |---|---|---|---|
@@ -74,6 +76,53 @@ confirmed bitwise by stage B (a mismatch revises the rule).
 | T14 | `SIN`, `COS`, `ASIN`, `ATAN2` | -O0: libm calls (object file: 30 `cos`, 22 `sin`, 1 `asin`, 1 `atan2`) | the existing compare scripts hook only `exp`/`pow`/`log`: stage B must add or measure `sin`/`cos`/`asin`/`atan2` |
 | T16 | `SQRT` (:296, :374, :404, :675, :2078) | inline `sqrtsd` (5 in the object file, no libm call) | `jnp.sqrt` (correctly rounded in both) |
 | T15 | `lat_scm * pi/180.`, `zphi_sun < 0.0` | default-real literals that are exact | plain float64 |
+
+Audit records (assumption; evidence; known failure condition). Comparison = `port/compare_port.py`, job 11932119 at
+25997fc7d1, `RESULT port-vs-oracle (hard, libm=True, mutant=None): 32 cases, 426 arrays compared, 426 BITWISE, 0 differ`.
+
+| id | in the port | evidence | known failure condition |
+|---|---|---|---|
+| T1 | leading column axis, levels last, index 0 = top | all 14 radheat cases | none known |
+| T3 | `exp(e * logtqv)`; the module hooks `_exp`, `_log` | bitwise with glibc hooks; 18 arrays differ with XLA's own functions (job 11922891) | not bitwise without the hooks |
+| T4 | `T * (T * T)` | `lwflx_up_sfc` of all cases | none known |
+| T5 | `x * x` | zenith cases | none known |
+| T6 | `fmax_gf10` / `fmin_gf10` at width 0; operand order from `radheat_zenith_x.objdump`: :1999 `fmax(fmax(q, 0.1), diffuse)`, :2000 `fmin(slope / fmax(cosmu0, 1e-5), 10)`, :2066 `fmax(tqv, 1)`, :2080 `fmin(0.30119, fmax(path, 1.008e-3))`, :273 = :383 `fmax(1e-3, z)`, :404 `fmax(sqrt, 0.05)` | values bitwise; the ORDER is visible only with a NaN operand, which no fixture has (vote C9): UNCOVERED item 11 | NaN inputs |
+| T7 | `where(tqv > 15, moist result, dry result)`: both products are formed and one is selected; same bits as merging coefficient and exponent first | `rh_thresholds_klev1` (tqv exactly 15 and its neighbours) | none known |
+| T8 | `lax.scan(..., reverse=True)`, each layer `q * ((p_below - p_above) / grav)` | all cases with the longwave correction | a pairwise `sum` is not bitwise |
+| T10 | static Python branches; unknown `izenith`, `islope_rad` and missing inputs raise | unit tests | none known |
+| T11 | `icon_zenith_substeps` (half away from zero, plain Python) | 84 calls against `dgn_nsteps`; unit test with ratio 2.5 | none known |
+| T12 | not ported: the caller's calendar supplies year, day of year, hour; the times are `icon_zenith_substep_times` | the times equal the banked ones in all calls | a caller that does not truncate to milliseconds |
+| T13 | `trunc((jj - 1949) / 4)` | years 2021-2025 only | years before 1949: read off the source, UNCOVERED item 12 |
+| T14 | hooks `_sin`, `_cos`, `_asin`, `_atan2` | as T3 | as T3 |
+| T16 | `sqrt`; where the argument can be exactly 0, `safe_sqrt` (same value, derivative 0) or, at the surface interface, the constant 1 | bitwise; finite derivatives (smooth test file) | none known |
+| O4 | explicit carry `IconZenithStepsCarry` / `IconZenithHeatCarry`; the series is evaluated at each call and selected with `where` | call sequences across midnight and across the year change | hazard H2 (never-assigned value: NaN in the port) |
+
+## Smooth default (stage C, RULE 5)
+
+`IconRadheatConfig(limiter_rel_width=0.01, comparison_rel_width=0.01)`; `ICON_RADHEAT_HARD_LIMIT` sets both to 0 and
+gives ICON bitwise. "Largest gap" is relative: |smooth - hard| / max|hard| of the output over the case (job 11932120
+at 25997fc7d1; 14 banked cases / synthetic probe columns). The probe columns are NOT oracle output: one column per
+operand pair, placed inside that switch's band only, because no banked column lies in a slope band (vote S7).
+
+| site | ICON | smooth form | width field | largest gap bank / probe | invariant |
+|---|---|---|---|---|---|
+| :1999 `solrad` | `MAX(0.1, q, diffuse)`, q = trans/(1 - albedo) | two nested `max_rel` | limiter | 0 / 1.0e-3 | kept: never below an operand, unshaded factor stays 1 |
+| :2000 floor | `MAX(1e-5, cosmu0)` | `max_rel` | limiter | 0 / 9.2e-4 | kept |
+| :2000 cap | `MIN(10, slope/floor)` | `min_rel` | limiter | 0 / 1.5e-3 | kept: never above 10 |
+| :2066 | `LOG(MAX(1, tqv))` | `max_rel` | limiter | in 3 columns of `rh_thresholds_klev1` / 2.2e-5 | kept: logarithm >= 0 |
+| :2080 | `MIN(0.30119, MAX(1.008e-3, path))` | `min_rel(max_rel)` | limiter | same 3 columns / 2.4e-5 | kept: cloud factor stays in (0, 1) |
+| :2070-2071 | `MERGE(.., .., tqv > 15)` twice | one weight `step_rel(tqv - 15, tqv + 15, w)` blends the two products | comparison | 1.7e-4 / 1.7e-4 | none broken |
+
+Largest gap over all limiter sites in the bank: see `gaps_C1_11932120.log` (absolute: 4.3e-3 W/m2 of net longwave
+flux, 4.0e-5 K/day; regime switch 8.1e-3 W/m2, 2.7e-3 K/day). Column energy: heating times heat capacity still equals
+the flux difference (test).
+
+Zenith kernels: no smoothed switch (vote S4, 3:0). Their selections (:272 and :382 sun-up test, :273 and :383 floor 1e-3,
+:404 floor 0.05, :694 slope cosine < 1e-3, :715 shading) depend on latitude, longitude, slope and calendar only, never on
+the model state (RULE 5, "out of scope"); the same reading as the daylight mask of the ICON Cariolle port. Derivatives
+with respect to latitude, longitude, slope angles and solar irradiance are finite in every banked column, both poles and
+dark columns included; at the poles this needs `safe_sqrt` for `SQRT(1 - sin(lat)**2)` (derivative of the root set to
+0 where the root is 0), and the test shows that ICON's plain `SQRT` gives NaN exactly there.
 
 ## Fixture design (`fixtures.py`; votes D5-D7, D11, D13, D14, F1, F3, G2-G4)
 
@@ -184,6 +233,10 @@ Line coverage of the three routines (gcov 10.2, `banked/coverage.txt`): 440 of 4
 9. `MERGE` ties other than tqv = 15: a horizon angle exactly equal to the solar elevation (:715).
 10. gcov reports further never-taken branches that are compiler-generated (allocation failure, array
     descriptors of optional arguments, routine exit); they are listed in `banked/coverage.txt`.
+11. Port side: the operand order of `MAX` / `MIN` (T6) for NaN operands (vote C9), and slope outputs without the
+    non-hydrostatic correction (`opt_nh_corr` false with `islope_rad >= 1`; ICON's two call sites pass `.TRUE.`): no
+    fixture has them; the second is a unit test read off the source (:1959-1960, :2255-2256; vote S9).
+12. Years before 1949 (T13), and calendars of the caller that are not proleptic Gregorian.
 
 ## Hazards of the source (recorded, not repaired)
 
@@ -193,7 +246,9 @@ Line coverage of the three routines (gcov 10.2, `banked/coverage.txt`): 440 of 4
 - H2 `pre_radiation_nwp_steps` assigns the SAVE variable `zsct_save` only when `zsct` is present; a call without
   `zsct` followed by a call with `zsct` on the same day returns a never-assigned value. ICON's only call site
   always passes `zsct`. Not built (vote D15).
-- H3 `islope_rad = 2` ("option was removed", mo_radiation_config.f90:61, not rejected by the namelist): 
+- H3 `islope_rad = 2` ("option was removed", mo_radiation_config.f90:61). An NWP run cannot reach it:
+  `mo_nml_crosscheck.f90:586-588` stops with "islope_rad = 2 was removed, use islope_rad = 3 instead" (an earlier
+  version of this file said the namelist does not reject it; codex, review B1). The routines still accept it:
   `pre_radiation_nwp` writes neither `cosmu0_slp` nor `shading_mask` (`heat_izenith4_slope2`, and
   `heat_static` for izenith other than 4), which radheat would then read.
 - H4 the kind-less exponent of rule T2.
@@ -244,6 +299,55 @@ at the end).
 | U3 | the numpy census of switch sides, banked and labelled as not oracle output: keep (a) / change (b) | a | a | a | a |
 | U4 | libmtime C sources with `-std=gnu99 -O0 -fPIC`, its Fortran bindings with ICON's flags: keep (a) / change (b) | a | a | a | a |
 | U5 | libiconmath and fortran-support read from the clones of the earlier oracles, pin- and clean-checked: keep (a) / change (b) | a | a | a | a |
+
+Stage B (2026-12-23; `vote_B_body.md`, `vote_B_glm.out`, `vote_B_codex.out` job 11922837) and its closing votes
+(C items: `review_B1_codex.out` job 11922898, `vote_C_glm.out`):
+
+| id | decision | Claude | GLM | codex | result |
+|---|---|---|---|---|---|
+| B1 | flat module `radiation/icon_radheat.py` (a) / sub-package (b) | a | a | a | a |
+| B2 | zenith routines ported ICON-exact in their own module while the coordinator item is open (a) / not ported (b) | a | a | a | a |
+| B3 | per-tile outputs left out, banked arrays reported NOT COMPARED (a) / ported as a separate function (b) | a | a | a | a |
+| B4 | `sigma_sb_icon` after `sigma_sb` (a) / in the ICON block after `Omega_icon` (b) / kernel argument (c) | a | b | b | b |
+| B5 | repo-style argument names, ICON's in the docstring (a) / ICON's names (b) | a | a | a | a |
+| B6 | `nh_corr` static; False returns `None` for what ICON leaves undefined (a) / raise (b) | a | a | a | a |
+| B7 | column sums in ICON's order (a) / repo `column_water_vapor` (b) | a | a | a | a |
+| B8 | unwritten outputs `None` (a) / zeros (b) | a | a | a | a |
+| B9 | every given column computed (a) / `jcs`, `jce` arguments (b) | a | a | a | a |
+| B10 | module-level libm hooks (a) / `core.transcendentals` (b) | a | a | a | a |
+| B11 | rounding-class one-site mutants (a) / gross mutants (b) | a | a | a | a |
+| B12 | explicit SAVE carry, traced calendar (a) / Python `if` (b) | a | a | a | a |
+| B13 | date decoding not ported, checked helpers for the times (a) / Gregorian decode (b) | a | a | a | a |
+| B14 | zenith settings as required keywords (a) / a config with namelist defaults (b) | a | a | a | a |
+| B15 | outputs unwritten for `islope_rad = 2` are `None` (a) / raise (b) | a | a | a | a |
+| B16 | single-column centre as a helper (a) / kernel flag (b) | a | a | a | a |
+| C1 | `islope_rad` outside 0-3 raises (a) / no check (b) | a | a | a | a |
+| C2 | keep the routine-level behaviour for `islope_rad = 2` although the namelist check stops it (a) / raise (b) | a | a | a | a |
+| C3 | never-assigned SAVE reals start as NaN (a) / zeros (b) | a | a | a | a |
+| C4 | a missing input raises and is named (a) / no check (b) | a | a | a | a |
+| C5 | unrolled sub-step loop (a) / `lax.scan` (b) | a | a | a | a |
+| C6 | `sw_clr_sfc` returned when its input is given, net fluxes always (a) / flags (b) | a | a | a | a |
+| C7 | one oracle test file for both modules (a) / two (b) | a | a | a | a |
+| C8 | helper functions public (a) / underscore-private (b) | a | a | b | a |
+| C9 | NaN operand order recorded UNCOVERED (a) / NaN fixtures (b) | a | a | a | a |
+
+Stage C (2026-12-24; `vote_C_body.md`, `vote_C_glm.out`, `vote_C_codex.out` job 11931960):
+
+| id | decision | Claude | GLM | codex | result |
+|---|---|---|---|---|---|
+| S1 | two width fields with the family names, both 0.01, passed as `config` (a) / one field per site (b) | a | a | a | a |
+| S2 | `tqv > 15`: blend the two products (a) / blend coefficient and exponent (b: 23 % above both regimes in mid-band) | a | a | a | a |
+| S3 | the two limiters of the slope ratio (solar geometry only) smooth like the others (a) / exact (b) | a | a | b | a |
+| S4 | zenith selections exact, derivatives finite and tested (a) / smooth with widths (b) | a | a | a | a |
+| S5 | fit coefficients stay module constants, config holds the widths only (a) / tunable fields (b) | a | a | a | a |
+| S6 | gap normalised by the output's maximum over the case, tolerances of the other ports (a) / other (b) | a | a | a | a |
+| S7 | synthetic probe columns, one per operand pair, labelled as not oracle output (a) / banked columns only (b) | a | a | a | a |
+| S8 | width range: common check plus limiter < 2 (a) / common check only (b) | a | a | a | a |
+| S9 | slope outputs without `opt_nh_corr`: unit test read off the source plus UNCOVERED (a) / new fixture (b) | a | a | a | a |
+| S10 | stage C tests in a new file (a) / existing file (b) | a | a | a | a |
+
+codex on S3 (dissent): both operands are prescribed solar geometry, which RULE 5 excludes. The majority: the kernel
+cannot know where its array arguments come from, and the hard limit is reachable.
 
 Voters' remarks acted on. codex D10: the decode spans are :326-339 and :608-621 (my first numbers were off by
 one line and cut the hour expression; checked with sha256: the izenith 3 copy :245-258 is identical to
@@ -301,6 +405,24 @@ calls). GLM's one remark, not blocking: the generator takes "finite" as the sign
 legitimately non-finite solar constant would stop the generator instead of being banked (fail-closed).
 The commits after 1b38c11a8b only add this record and the closing votes U1-U5 to this file.
 
+### Stage B, round 1 — commit 90ab729c80: codex FIX (job 11922898, `review_B1_codex.out`)
+
+| finding | disposition |
+|---|---|
+| NaN pressure gradient at the surface interface (`SQRT(0)`) | fixed in 0a82e62a06: the exponential is written as 1 there; still bitwise |
+| NaN gradients in dark columns of the zenith kernels (`SQRT(0)` of an empty mean) | refuted for the dark columns: with ICON's plain `sqrt` their derivatives are finite, because the infinite factor only reaches the constant start value of the sum (job 11932146, where the planted plain `sqrt` did not produce a NaN for izenith 3); the guard first added there was removed again and a test pins it. The poles, which the finding did not name, do give NaN through `SQRT(1 - sin(lat)**2)`: `safe_sqrt` there, still bitwise; `test_zenith_pole_guard_is_needed` |
+| the comparison sliced before it checked the shape | fixed; unit test with planted shapes and dtype |
+| UNWRITTEN-OK without looking at the bank | fixed: the banked field must hold its NaN prefill; unit test |
+| no case with slope outputs and without `opt_nh_corr` | vote S9: unit test read off the source, UNCOVERED item 11 |
+| H3 said the namelist accepts `islope_rad = 2` | corrected |
+| docstrings must say that bitwise needs the glibc hooks and the XLA flags | done |
+
+Round 2 — commit 0a82e62a06: codex "All five implementation findings are closed on static inspection. ... HARD PORT:
+SHIP" (job 11931960, `vote_C_codex.out`). Jobs on that commit: 11931957 (426 of 426 arrays bitwise), 11931958 (15 passed).
+GLM: @@pending@@
+
+agy: not available on 2026-12-24.
+
 ## Choices made in stage A
 
 Every decision above is VOTED (table); the details chosen while building the harness (input ranges, file
@@ -331,37 +453,24 @@ submodule pins, file locations following the existing oracles.
 
 ## HANDOFF
 
-- Branch `feat/icon2-nwp_radheat_zenith`. Stage A commits: daf74c3e37 (harness), 6f2756bbf0 (routine table),
-  b400a21576 (first bank, RULES.md), a12655336b (review round 1 fixes), b338db1eab (re-bank), then commits
-  that only edit this file (job ids, review record): `git diff --stat b338db1eab HEAD` shows RULES.md alone.
-  Reviews: codex and GLM SHIP on 1b38c11a8b (round 4).
-- Done, with proof (logs in `icon_port_jobs/scope2/nwp_radheat_zenith/`):
-  - fixtures written and controls: job 11922698 at a12655336b — `RESULT fixtures 32 cases written` (four builds),
-    `RESULT compare BITWISE: 1792 arrays of 32 cases equal, 0 unexpected` (coverage build), `RESULT compare-r8
-    BITWISE: 1789 arrays of 32 cases equal, 0 unexpected; 3 expected-different arrays differ`, `RESULT compare
-    BITWISE: 1792 arrays ...` (literal control vs r8), `COVERAGE ... 440 of 442 executable lines executed`,
-    `ORACLE_JOB_DONE`;
-  - the committed bank reproduced from the committed tree: job 11922720 at b338db1eab — fourth comparison
-    (fresh vs `banked/`) `RESULT compare BITWISE: 1792 arrays of 32 cases equal, 0 unexpected`, `ORACLE_JOB_DONE`;
-  - the missing-bank gate fails closed: job 11922744 at a12655336b (a pushed commit without banked files, run
-    without `NO_BANK=1`): `GATE FAILED: no banked fixtures ...`, `ORACLE_JOB_FAILED`.
-- Next (stage B, hard port): decide the module location after a RULE 4 search (`physics/radiation/` is where the
-  IFS counterpart lives); port `radheat` first (rules T1-T10), then the zenith kernels if the coordinator keeps
-  them (rules T11-T16, explicit SAVE carry O4). Read the operand order of every `MAX`/`MIN` (T6) from
-  `<job out>/radheat_zenith_x.objdump` (written by every run of the sbatch file under
-  `/burg-archive/glab/users/pg2328/_icon2_build/nwp_radheat_zenith/out/<job>/`; not banked). Add glibc hooks for
-  `sin`/`cos`/`asin`/`atan2` to the compare script or measure XLA against them (T14). What to compare: radheat —
-  only the columns `set_jcs-1 .. set_jce-1` (they differ from the whole block in `rh_subrange`; outside them
-  the four net-flux fields and the tile fields hold their zero prefill, everything else NaN); inside them skip
-  NaN (outputs not written in that configuration) and use `wrt_tiles` for the two tile fields. Zenith —
-  `out_zsmu0`, `out_cosmu0_slp`, `out_shading_mask` where their `wrt_*` mask is true; `out_zsct` for the calls
-  with `set_with_zsct` true (it is NaN, not passed, for the others).
-  `rh_no_nh_corr_*` bank no longwave output (H1). Intermediate quantities of radheat (`trsolclr`,
-  `dflxsw_o_dalb`, `dlwflxall_o_dtg`) are locals and are not banked: localise a mismatch with the simple outputs
-  first (`swflxall`, the `swflx_*`, `lwflx_up_sfc`, then heating, then tiles). A one-site mutant must make the
-  comparison fail. Stage B may need one more fixture for UNCOVERED item 8 (a column on the terminator); that is
-  a fixture-design vote.
-- Open votes: none. OPEN FOR COORDINATOR: the five items above.
-- Rerun: `sbatch -o <log> --export=ALL,EXPECT_SHA=$(git -C <job tree> rev-parse HEAD)
+- Branch `feat/icon2-nwp_radheat_zenith`; logs in `icon_port_jobs/scope2/nwp_radheat_zenith/` (`jobids.txt` lists every
+  job with its commit).
+- Stage A (oracle, fixtures) done: bank written by job 11922698, reproduced by job 11922720 (1792 arrays bitwise),
+  reviews SHIP/SHIP on 1b38c11a8b.
+- Stage B (hard port) done: `icon_radheat.py`, `icon_zenith.py`, `constants.sigma_sb_icon`, `port/compare_port.py`,
+  `tests/atmosphere/test_icon_radheat_zenith_oracle.py`. Three one-site mutants change 14, 12 and 10 arrays (jobs
+  11922888, 11922890, 11922889, and in the test file).
+- Stage C (smooth default, records): `IconRadheatConfig`, `port/smooth_gaps.py`,
+  `tests/atmosphere/icon_radheat_smooth_gaps.json`, `tests/atmosphere/test_icon_radheat_zenith_smooth.py`, contracts of
+  both modules, `__param_spec__` of `icon_radheat.py` (registered in `SPEC_MODULES`),
+  `docs/icon_port/schemes/nwp_radheat_zenith.json`.
+- Evidence on the last code commit: @@pending@@
+- `test_no_formula_reimpl[exner_potential_temperature]` fails; it names two `idealized/dcmip*` files this branch does not
+  touch (known red on main).
+- Regenerate the gap table: job with `XLA_FLAGS='--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp' python
+  port/smooth_gaps.py banked --write <file>`, then copy it to `tests/atmosphere/icon_radheat_smooth_gaps.json`.
+- Rerun the oracle: `sbatch -o <log> --export=ALL,EXPECT_SHA=$(git -C <job tree> rev-parse HEAD)
   <job tree>/scripts/cluster/icon_physics/build_run_radheat_zenith_oracle.sbatch` (about 2 minutes; it compares
   the fresh oracle output with `banked/` and fails if any array moved or the bank is missing).
+- Next: stage D (final review by codex and GLM on one head, then the pull request).
+- OPEN FOR COORDINATOR: the five items above; none blocks stage D.
