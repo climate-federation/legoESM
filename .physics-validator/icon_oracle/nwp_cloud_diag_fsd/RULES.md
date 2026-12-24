@@ -349,6 +349,9 @@ than the temperature, as in ICON.
   `calculate_fsd_mod` calls). No mismatch ever occurred, so no rule was revised.
 * Job 11932445 (commit 54b6ccbbc1, the code of the smooth default at zero widths): the same line,
   `35 arrays, 0 subnormal-only cells, ALL BITWISE`.
+* With JAX's own `exp` and `pow` instead of glibc's (job 11933998) no array is bitwise; the largest
+  difference is 5e-14 for cover, 1.9e-18 kg/kg for liquid water (values up to 3.9e-3) and 4.4e-16 for the FSD, with the
+  fixed XLA flags and with XLA's default flags. `test_oracle` checks 1e-12 of each array's largest value.
 * Controls: `--mutants` runs the module's source with one expression replaced. Job 11932195:
   `RESULT mutants: 17 of 20 detected, survived: ['q_upper_tie', 'liquid_tie', 'ice_tie']: as recorded`
   (the script fails if the set of survivors changes). A 21st mutant of the first run (job 11932043),
@@ -413,9 +416,9 @@ Tests (`tests/atmosphere/clouds/unit/test_icon_cloud_diag_fsd_smooth.py`): the p
 that switch hard, finite VJP on every banked call (float64) and in float32 down to 40 K,
 dry columns and zero detrainment, a negative saturation humidity, equal slopes on both sides of `q = 0` for
 `clc_diag` 1 and 1/1.005, the same slope in a stratocumulus weight at 0, 1/2 and 1, `jit` equal to eager. Controls: `port/smooth_gaps.py --mutants` makes one switch of the port's source
-hard at a time; job 11932348: `RESULT smooth mutants: 27 of 27 detected, missed: none`. Twenty
-one-site breaks of the port, each run against the tests that guard it (job 11933056 in a throwaway
-tree at 80c79c6282, script `test_mutants.py` in the log directory): `RESULT test mutants: 20 of 20
+hard at a time; job 11932348: `RESULT smooth mutants: 27 of 27 detected, missed: none`. Twenty-five
+one-site breaks of the port, each run against the tests that guard it (job 11934186 in a throwaway
+tree at 7ce36ddb88, script `test_mutants.py` in the log directory): `RESULT test mutants: 25 of 25
 detected, missed: none`.
 
 ## Votes (author / GLM glm-5.4 / codex; majority wins)
@@ -697,21 +700,24 @@ output in `/burg-archive/glab/users/pg2328/_icon2_build/nwp_cloud_diag_fsd/` (ca
 
 Done:
 
-* Stage A: compiled oracle and 23 banked calls (last oracle run: job 11922882 at cb360f258f,
+* Stage A: compiled oracle and 23 banked calls (last oracle run: job 11933905 at b0f1102446,
   `RESULT compare fix_oracle vs banked: 253/253 arrays of 23 calls equal, BITWISE`,
   `ORACLE_JOB_DONE`).
 * Stage B: the port, bitwise on all 35 output arrays; mutant controls.
 * Stage C: smooth default, gap table, tests, contract, parameter spec, records.
-* Stage D: see the review record. Verification of the code at 80c79c6282: compare and mutants job
-  11933046 (`35 arrays, 0 subnormal-only cells, ALL BITWISE`; `17 of 20 detected`, the three recorded
-  survivors); gap table and smooth mutants job 11933047 (`gap table identical to the stored one`, `27 of
-  27 detected`); scheme tests job 11933048 (`222 passed`); rule checks job 11933049 (`15377 passed, 4
-  skipped`: contracts, parameter specs, inline coefficients, constants, saturation, private imports) and
-  job 11933050 (`4 failed, 194 passed`: dispatch, strict validation, formulas, reachability, parameter
-  list, parameter bounds; the four failures are those of the branch point, OPEN item 6); test
-  mutants job 11933056 (`20 of 20 detected`). `verify.sh` in the log directory submits the first five.
+* Stage D: see the review record. Verification of the code at 7ce36ddb88 (a later commit that changes only
+  this file does not need it again; `scope2/nwp_cloud_diag_fsd/verdicts.txt` names the head both reviewers
+  answered SHIP on): compare and mutants job 11934180 (`35 arrays, 0 subnormal-only cells, ALL BITWISE`; `17 of
+  20 detected`, the three recorded survivors); gap table and smooth mutants job 11934181 (`gap table identical
+  to the stored one`, `27 of 27 detected`); scheme tests job 11934182 (`268 passed`); rule checks job 11934183
+  (`15377 passed, 4 skipped`: contracts, parameter specs, inline coefficients, constants, saturation,
+  private imports) and job 11934184 (`4 failed, 194 passed`: dispatch, strict validation, formulas,
+  reachability, parameter list, parameter bounds; the four failures are those of the branch point, OPEN
+  item 6); derivatives near the underflow of the saturation humidity job 11934185 (0 of 400 cells non-finite in
+  each of 12 cases); test mutants job 11934186 (`25 of 25 detected`). `verify.sh` in the log directory submits
+  the first five, `oracle.sh` the oracle job.
 
-Next: finish stage D of `scope2/STAGES.md` (both reviewers SHIP on one head, then the pull request).
+Next: stage E of `scope2/STAGES.md` (independent audit) once the pull request is open.
 
 Commands (each through `sub.sh`, with `X="XLA_FLAGS='--xla_cpu_max_isa=SSE4_2
 --xla_disable_hlo_passes=algsimp'"` and `P=.physics-validator/icon_oracle/nwp_cloud_diag_fsd/port`):
