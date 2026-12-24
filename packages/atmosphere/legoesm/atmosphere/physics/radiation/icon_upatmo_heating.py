@@ -1,0 +1,239 @@
+"""ICON's upper-atmosphere heating by O2 (Schumann-Runge), extreme UV and nitric oxide.
+
+ORACLE.  ICON release-2026.10-public (7de853356c), ``src/upatmo/physics/``, one function per ICON routine:
+
+* ``mo_upatmo_phy_srbc.f90``: :func:`icon_srbc_heating` (``srbc_heating`` :48).  Sunlight absorbed by O2 in the
+  Schumann-Runge continuum and bands (Strobel 1978, HAMMONIA coefficients), with the pressure-dependent efficiency of the
+  continuum after Mlynczak and Solomon (1993);
+* ``mo_upatmo_phy_euv.f90``: :func:`icon_euv_heating` (``euv_heating`` :153), :func:`icon_euv_flux` (``euv_flux`` :321)
+  and :func:`icon_euv_flux_sq` (``euv_flux_sq`` :399).  Absorption between 5 and 105 nm by O2, N2 and O in 37 bands with
+  the EUVAC flux model (Richards et al. 1994), and a 23-band flux table that nothing in ICON calls;
+* ``mo_upatmo_phy_no.f90``: :func:`icon_no_heating` (``no_heating`` :28).  Cooling by the 5.3 um emission of NO
+  (Kockarts 1980).
+
+HARD FORM ONLY.  Every branch is ICON's: the arithmetic and its order are ICON's, bitwise equal to the compiled routines
+on the banked cases (``.physics-validator/icon_oracle/upatmo_rad_srbc_euv_no/RULES.md``) in float64 when ``exp``,
+``log10`` and ``sin`` are glibc's and XLA runs with ``--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp``.  The
+smooth default of CLAUDE.md RULE 5 is not there yet.
+
+Conventions.  Arrays ``(..., nlev)``, level 0 = model top; ``cos_zenith`` and ``sunlit`` ``(...)``.  Mixing ratios are
+by volume, molar mass in g/mol, ``cp`` in J/(kg K), O2 / N2 / O columns in molecules per cm2 above (and in) the layer,
+all tendencies in K/s, positive = warming.  ICON's own caller gives ``srbc_heating`` the O2 column of the LAYER ALONE,
+although the routine uses it as the absorber above (finding F1 of RULES.md): the caller of the port has to choose.
+The O2 column must be positive: at 0 ICON divides 0 by 0, and so does the port.
+
+What is an input here and computed in ICON: the Sun-Earth distance [AU] (``mo_orbit.f90``; the repository's
+``radiation/solar.py: earth_sun_distance_factor`` returns ``(a/r)**2``) and the whole seconds since 1990-01-01 00 UTC
+(libmtime).  ICON's index list of sunlit columns is the mask ``sunlit``; its column range is not ported.
+"""
+from __future__ import annotations
+
+import math
+from typing import NamedTuple
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+
+from legoesm import constants
+from legoesm.atmosphere.physics.microphysics.icon_switches import fmax_gf10
+
+_exp = jnp.exp       # hooks: the oracle comparison swaps in glibc's functions (XLA's are not glibc's)
+_log10 = jnp.log10
+_sin = jnp.sin
+
+
+def _single(*v):
+    """ICON writes these tables as default REAL literals: rounded to single precision, then widened."""
+    return np.array(v, np.float32).astype(np.float64)
+
+
+_CM2_PER_M2 = 10000.0
+# --- Schumann-Runge continuum and bands (mo_upatmo_phy_srbc.f90) ---
+_MU0_MIN = 1.0e-10                                     # [-] floor of cos(zenith) (:93)
+_P_EFF_HIGH, _P_EFF_LOW = 1.0, 1.0e-2                  # [Pa] the efficiency changes its form here, strict ``>`` (:181)
+_EFF_HIGH, _EFF_LOW = 0.7938, 0.8320                   # [-] above 1 Pa, and at 1e-2 Pa and below
+_EFF_CHEBYSHEV = (0.75349, 0.0036, 0.059468, -0.022795)          # [-] cho2, in log10(p / Pa) + 1 (:92)
+_SRC1_COEF, _SRC1_SIGMA = 2.716e6, 1.0e-17             # continuum, first term; cross sections in cm2 (:212)
+_SRC2_COEF = 5.902e23
+_SRC2_WEIGHT = 0.43883429
+_SRC2_SIGMAS = (2.9e-19, 1.7e-18, 1.15e-17)            # [cm2]
+_SRB_N2 = 1.0e18                                       # [1/cm2] above this slant column the bands are attenuated (:223)
+_SRB_LINEAR, _SRB_SQRT = 1.113e-24, 5.712e-15
+_SRB_THIN = 1.463e5                                    # default REAL literal in ICON, exact in single precision
+# f_svar: factors of (first continuum term, its second and third band, Schumann-Runge bands) (:147-165)
+_SRBC_ACTIVITY = {
+    ("low", "rottman"): (1.378, 1.108, 0.951, 0.97),
+    ("low", "lean"): (1.384, 1.145, 0.956, 0.949),
+    ("high", "rottman"): (1.666, 1.277, 1.045, 1.03),
+    ("high", "lean"): (1.717, 1.318, 1.068, 1.021),
+    ("norm", "rottman"): (1.0, 1.0, 1.0, 1.0),
+    ("norm", "lean"): (1.0, 1.0, 1.0, 1.0),
+}
+# --- extreme UV, 37 bands (mo_upatmo_phy_euv.f90:86-136); digits copied from the text ---
+_EUV_WAVELENGTH = _single(                             # [nm] band centres (al)
+    7.5, 12.5, 17.5, 22.5, 25.63, 28.415, 27.5, 30.331, 30.378, 32.5, 36.807, 37.5, 42.5, 46.522, 47.5, 52.5,
+    55.437, 58.433, 57.5, 60.976, 62.973, 62.5, 67.5, 70.336, 72.5, 76.515, 77.041, 78.936, 77.5, 82.5, 87.5,
+    92.5, 97.702, 97.5, 102.572, 103.191, 102.5)
+_EUV_SIGMA_O2 = 1.0e-18 * _single(                     # [cm2] absorption cross sections (so2, sn2, so)
+    1.316, 3.806, 7.509, 10.900, 13.370, 15.790, 14.387, 16.800, 16.810, 17.438, 18.320, 18.118, 20.310, 21.910,
+    23.101, 24.606, 26.040, 22.720, 26.610, 28.070, 32.060, 26.017, 21.919, 27.440, 28.535, 20.800, 18.910,
+    26.668, 22.145, 16.631, 8.562, 12.817, 18.730, 21.108, 1.630, 1.050, 1.346)
+_EUV_SIGMA_N2 = 1.0e-18 * _single(
+    0.720, 2.261, 4.958, 8.392, 10.210, 10.900, 10.493, 11.670, 11.700, 13.857, 16.910, 16.395, 21.675, 23.160,
+    23.471, 24.501, 24.130, 22.400, 22.787, 22.790, 23.370, 23.339, 31.755, 26.540, 24.662, 120.49, 14.180,
+    16.487, 33.578, 16.992, 20.249, 9.680, 2.240, 50.988, 0.0, 0.0, 0.0)
+_EUV_SIGMA_O = 1.0e-18 * _single(
+    0.730, 1.839, 3.732, 5.202, 6.050, 7.080, 6.461, 7.680, 7.700, 8.693, 9.840, 9.687, 11.496, 11.930, 12.127,
+    12.059, 12.590, 13.090, 13.024, 13.400, 13.400, 13.365, 17.245, 11.460, 10.736, 4.000, 3.890, 3.749, 5.091,
+    3.498, 4.554, 1.315, 0.0, 0.0, 0.0, 0.0, 0.0)
+_EUV_F74113 = _single(                                 # [1e9 photons/(cm2 s)] reference spectrum (f74113)
+    1.200, 0.450, 4.800, 3.100, 0.460, 0.210, 1.679, 0.800, 6.900, 0.965, 0.650, 0.314, 0.383, 0.290, 0.285,
+    0.452, 0.720, 1.270, 0.357, 0.530, 1.590, 0.342, 0.230, 0.360, 0.141, 0.170, 0.260, 0.702, 0.758, 1.625,
+    3.537, 3.000, 4.400, 1.475, 3.500, 2.100, 2.467)
+_EUV_ACTIVITY_SLOPE = _single(                         # [1/sfu] relative change with the F10.7 proxy (ai)
+    1.0017e-02, 7.1250e-03, 1.3375e-02, 1.9450e-02, 2.7750e-03, 1.3768e-01, 2.6467e-02, 2.5000e-02, 3.3333e-03,
+    2.2450e-02, 6.5917e-03, 3.6542e-02, 7.4083e-03, 7.4917e-03, 2.0225e-02, 8.7583e-03, 3.2667e-03, 5.1583e-03,
+    3.6583e-03, 1.6175e-02, 3.3250e-03, 1.1800e-02, 4.2667e-03, 3.0417e-03, 4.7500e-03, 3.8500e-03, 1.2808e-02,
+    3.2750e-03, 4.7667e-03, 4.8167e-03, 5.6750e-03, 4.9833e-03, 3.9417e-03, 4.4167e-03, 5.1833e-03, 5.2833e-03,
+    4.3750e-03)
+_EUV_F107 = {"norm": 150.0, "low": 68.7, "high": 235.1}          # [sfu] F10.7 index (:344-356)
+_EUV_F107_REF = 80.0                                   # [sfu]
+_EUV_HC = 1.98648                                      # h c, scaled so that the flux is in erg/(cm2 s) (:389)
+_CYCLE_AMPLITUDE = 0.1116                              # [-] 27-day cycle of the instantaneous F10.7 (:336)
+_CYCLE_OMEGA = 1.0 / 86400.0 / 27.0 * (2.0 * math.pi)  # [1/s] (:337)
+_AIR_MASS_MAX, _AIR_MASS_MU2 = 35.0, 1224.0            # [-] air mass 35 / sqrt(1224 mu0**2 + 1) (:298)
+# --- 23-band photon flux of FISM2 for the Solomon and Qian scheme (mo_upatmo_phy_euv.f90:408-425), [1/(cm2 s)] ---
+_FISM2_SOLAR_MAX = np.array([
+    1.44709921e+04, 1.15222235e+06, 1.21106640e+08, 2.73220487e+08, 1.44602408e+09, 2.53516558e+09,
+    1.25424453e+10, 1.03335920e+10, 1.21059060e+10, 1.48814303e+10, 8.33721011e+09, 3.86559084e+09,
+    2.31308646e+09, 3.84957172e+09, 1.18762137e+10, 5.62317993e+09, 1.14243119e+09, 2.93251071e+09,
+    2.40557123e+09, 8.94140031e+09, 8.97489806e+09, 1.00335258e+10, 3.90265311e+10])
+_FISM2_SOLAR_MIN = np.array([
+    5.37395286e+02, 5.99835055e+04, 7.12665194e+06, 2.11307408e+07, 2.26131979e+08, 8.11129157e+08,
+    4.35742747e+09, 2.81266906e+09, 7.49557955e+09, 5.53958386e+09, 5.18417110e+09, 2.94027351e+09,
+    1.77309138e+09, 2.29081364e+09, 7.01189850e+09, 3.45398833e+09, 7.24562025e+08, 1.70652711e+09,
+    1.37173995e+09, 6.32208799e+09, 5.19554885e+09, 6.14148005e+09, 2.66065659e+10])
+_FISM2_MAX_FRACTION = 0.5                              # [-] share of the solar maximum at normal activity
+# --- NO cooling (mo_upatmo_phy_no.f90:58-64) ---
+_NO_PHOTON_ENERGY = 3.726e-20                          # [J] of a 5.3 um photon (hv)
+_NO_K10 = 6.5e-17                                      # [m3/s] quenching of NO(v=1) by O
+_NO_A10 = 13.3                                         # [1/s] spontaneous emission
+_KG_PER_G = 1.0e-3
+
+_CYCLES = ("std", "day27")
+
+
+class IconUpatmoHeatingConfig(NamedTuple):
+    """Solar options (ICON namelist ``upatmo_nml``, same defaults) and the one coefficient ICON describes as chosen."""
+
+    solar_activity: str = "norm"     # solvar_type: "norm", "low" or "high"
+    solar_data: str = "lean"         # solvar_data: "rottman" or "lean"; Schumann-Runge at low and high activity only
+    solar_cycle: str = "day27"       # solcyc_type: "day27" = 27-day cycle of F10.7, "std" = none; extreme UV only
+    euv_efficiency: float = 0.49     # [-] share of the absorbed extreme UV that heats, with NO cooling separate (euveff)
+
+
+def validate_config(cfg: IconUpatmoHeatingConfig) -> None:
+    if (cfg.solar_activity, cfg.solar_data) not in _SRBC_ACTIVITY:
+        raise ValueError(f"IconUpatmoHeatingConfig: (solar_activity, solar_data) must be one of "
+                         f"{sorted(_SRBC_ACTIVITY)}, got {(cfg.solar_activity, cfg.solar_data)!r}")
+    if cfg.solar_cycle not in _CYCLES:
+        raise ValueError(f"IconUpatmoHeatingConfig.solar_cycle must be one of {_CYCLES}, got {cfg.solar_cycle!r}")
+
+
+def _levels(nlev, start_level, end_level):
+    """ICON's level range: numbers from 1, both ends included, each moved into the grid; empty if start > end."""
+    first, last = (min(max(1, k), nlev) for k in (start_level, nlev if end_level is None else end_level))
+    k = np.arange(1, nlev + 1)
+    return (k >= first) & (k <= last)
+
+
+def _computed(cos_zenith, sunlit, nlev, start_level, end_level):
+    lit = cos_zenith > 0.0 if sunlit is None else sunlit
+    return lit[..., None] & _levels(nlev, start_level, end_level)
+
+
+def icon_srbc_heating(pressure, cos_zenith, molar_mass, cp, vmr_o2, column_o2, *, sunlit=None, start_level=1,
+                      end_level=None, config: IconUpatmoHeatingConfig = IconUpatmoHeatingConfig()):
+    """ICON ``srbc_heating``: warming [K/s], shape (..., nlev), by O2 in the Schumann-Runge continuum and bands.
+
+    ``pressure`` [ppf] Pa, ``cos_zenith`` [prmu0], ``molar_mass`` [am], ``cp``, ``vmr_o2`` [zo2], ``column_o2`` [tto2].
+    ``sunlit`` (boolean, one per column) names the columns to compute; None = those with ``cos_zenith > 0``.  Levels
+    ``start_level`` to ``end_level`` (static, 1 = model top, None = last level) are computed, the others are 0."""
+    validate_config(config)
+    f1, f2, f3, f4 = _SRBC_ACTIVITY[config.solar_activity, config.solar_data]
+    c0, c1, c2, c3 = _EFF_CHEBYSHEV
+    x = _log10(pressure) + 1.0
+    efficiency = jnp.where(pressure > _P_EFF_HIGH, _EFF_HIGH, jnp.where(
+        pressure > _P_EFF_LOW, c0 + x * (c1 + x * (c2 + c3 * x)), _EFF_LOW))               # :181-188
+    n2 = column_o2 * (1.0 / fmax_gf10(cos_zenith, _MU0_MIN))[..., None]                    # slant column, :174, :191
+    s1, s2, s3 = _SRC2_SIGMAS
+    src1 = _SRC1_COEF * f1 * _exp(-_SRC1_SIGMA * n2)                                       # :212-220
+    src2 = _SRC2_COEF * (f3 * _exp(-s1 * n2) + (_SRC2_WEIGHT * f2 - f3) * _exp(-s2 * n2)
+                         - _SRC2_WEIGHT * f2 * _exp(-s3 * n2)) / n2
+    src = (src1 + src2) * efficiency
+    srb = jnp.where(n2 > _SRB_N2, 1.0 / (_SRB_LINEAR * n2 + _SRB_SQRT * jnp.sqrt(n2)) * f4, _SRB_THIN * f4)
+    heating = vmr_o2 * (src + srb) / (_CM2_PER_M2 * molar_mass * cp)                       # :230
+    return jnp.where(_computed(cos_zenith, sunlit, heating.shape[-1], start_level, end_level), heating, 0.0)
+
+
+def icon_euv_flux(seconds, config: IconUpatmoHeatingConfig = IconUpatmoHeatingConfig()):
+    """ICON ``euv_flux``: solar energy flux [erg/(cm2 s)] in the 37 extreme-UV bands at 1 AU, shape (37,).
+
+    ``seconds``: whole seconds since 1990-01-01 00 UTC, a number; it sets the phase of the 27-day cycle, which changes
+    the instantaneous F10.7 index but not its mean, and is not used with ``solar_cycle="std"``."""
+    validate_config(config)
+    f107a = f107 = _EUV_F107[config.solar_activity]
+    if config.solar_cycle == "day27":
+        f107 = f107 * (1.0 + _sin(_CYCLE_OMEGA * seconds) * _CYCLE_AMPLITUDE)
+    p = _EUV_HC * (0.5 * (f107 + f107a) - _EUV_F107_REF)
+    return jnp.asarray(_EUV_F74113 * (_EUV_HC + p * _EUV_ACTIVITY_SLOPE) / _EUV_WAVELENGTH)
+
+
+def icon_euv_heating(cos_zenith, vmr_o2, vmr_n2, vmr_o, column_o2, column_n2, column_o, molar_mass, cp, *, dist_sun,
+                     seconds, sunlit=None, start_level=1, end_level=None,
+                     config: IconUpatmoHeatingConfig = IconUpatmoHeatingConfig()):
+    """ICON ``euv_heating``: warming [K/s], shape (..., nlev), by extreme UV between 5 and 105 nm.
+
+    ``cos_zenith`` [prmu0]; mixing ratios [zo2, zn2, zo] and columns from the model top [tto2, ttn2, ttox] of O2, N2 and
+    O; ``molar_mass`` [amu]; ``cp``; ``dist_sun`` (a number): Sun-Earth distance in AU; ``seconds`` as in
+    :func:`icon_euv_flux`; ``sunlit``, ``start_level``, ``end_level`` as in :func:`icon_srbc_heating`."""
+    flux = icon_euv_flux(seconds, config)
+    root = jnp.sqrt(_AIR_MASS_MU2 * (cos_zenith * cos_zenith) + 1.0)[..., None]
+    dtype = jnp.result_type(vmr_o2, column_o2, root)
+    scale = jnp.asarray(config.euv_efficiency * constants.N_A_icon / (_CM2_PER_M2 * (dist_sun * dist_sun)), dtype)  # :280
+
+    def band(total, b):                                                                    # :291-302, in band order
+        o2, n2, o, f = b
+        s = o2 * column_o2 + n2 * column_n2 + o * column_o
+        s1 = f * (o2 * vmr_o2 + n2 * vmr_n2 + o * vmr_o)
+        return total + s1 * _exp(-(s * _AIR_MASS_MAX) / root), None
+
+    bands = tuple(jnp.asarray(t, dtype) for t in (_EUV_SIGMA_O2, _EUV_SIGMA_N2, _EUV_SIGMA_O, flux))
+    total, _ = jax.lax.scan(band, jnp.zeros(vmr_o2.shape, dtype), bands)
+    heating = scale * total / (molar_mass * cp)
+    return jnp.where(_computed(cos_zenith, sunlit, heating.shape[-1], start_level, end_level), heating, 0.0)
+
+
+def icon_euv_flux_sq(config: IconUpatmoHeatingConfig = IconUpatmoHeatingConfig()):
+    """ICON ``euv_flux_sq``: photon flux [1/(cm2 s)] in the 23 bands of Solomon and Qian, shape (23,), at solar minimum
+    (``"low"``), maximum (``"high"``) or their mean (``"norm"``)."""
+    validate_config(config)
+    weight = {"low": 0.0, "norm": _FISM2_MAX_FRACTION, "high": 1.0}[config.solar_activity]
+    return jnp.asarray(_FISM2_SOLAR_MIN * (1.0 - weight) + _FISM2_SOLAR_MAX * weight)
+
+
+def icon_no_heating(vmr_o, vmr_no, cp, temperature, pressure, molar_mass, *, start_level=1, end_level=None):
+    """ICON ``no_heating``: tendency [K/s, never positive], shape (..., nlev), by the 5.3 um emission of NO.
+
+    ``vmr_o`` [zo], ``vmr_no`` [zno], ``cp``, ``temperature`` [tm1] K, ``pressure`` [apm1] Pa, ``molar_mass`` [amu];
+    ``start_level``, ``end_level`` as in :func:`icon_srbc_heating`."""
+    inv_t = 1.0 / temperature
+    molar = 1.0 / constants.R_gas_icon * inv_t * pressure                                  # [mol/m3], :92
+    number = constants.N_A_icon * molar                                                    # [1/m3]
+    n_o, n_no = number * vmr_o, number * vmr_no
+    density = _KG_PER_G * molar * molar_mass                                               # [kg/m3], :101
+    emission = (_NO_PHOTON_ENERGY * _NO_K10 * _NO_A10 * n_no * n_o
+                * _exp(-_NO_PHOTON_ENERGY / constants.k_B_icon * inv_t) / (_NO_K10 * n_o + _NO_A10))   # [W/m3]
+    heating = -emission / (cp * density)
+    return jnp.where(_levels(heating.shape[-1], start_level, end_level), heating, 0.0)

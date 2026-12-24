@@ -1,0 +1,299 @@
+"""JAX port (radiation/icon_upatmo_heating.py) against the banked output of the compiled ICON routines, hard form.
+
+    JAX_ENABLE_X64=1 XLA_FLAGS='--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp' \
+        python compare_port.py BANK [--mutants] [--measure]
+
+Every call of every case, the port jitted, with glibc's exp / log10 / sin in the port's hooks.  BITWISE = same shape, dtype
+and bytes (so -0 is not +0); a NaN must sit where ICON has one, its payload is not compared.  No tolerance.  A call with an
+invalid solar option must raise ValueError.  Not compared, because they are inputs of the port: the distance, the seconds,
+the error codes of an invalid ORBIT option.
+
+ICON's column list and column range become the mask ``sunlit`` (``column_mask``); a call without either leaves the search
+for mu0 > 0 to the port.
+--mutants  control: change one operation at a time (MUTANTS: the port, or the translation of the column list) and rerun
+           the cases of its routine; every change must be seen.  Refused unless the unchanged port is bitwise.
+--measure  no verdict: distance to ICON of the port as shipped (XLA's own functions), in float64 and in float32
+Lines starting with RESULT carry the verdict.  Exit status 0 = bitwise (or all mutants seen), 4 = not, 1 = a crash or a
+bank with unexpected content."""
+import argparse
+import importlib.util
+import inspect
+import json
+import os
+import platform
+import subprocess
+import sys
+from pathlib import Path
+
+import jax
+import numpy as np
+
+jax.config.update("jax_enable_x64", True)
+import jax.numpy as jnp  # noqa: E402
+from legoesm.atmosphere.physics.radiation import icon_upatmo_heating as iu  # noqa: E402
+
+HERE = Path(__file__).resolve().parent
+MISMATCH_EXIT = 4
+
+
+def load(name, path):
+    """The file as module ``name``, which does not go into sys.modules: other schemes have files of the same names."""
+    spec = importlib.util.spec_from_file_location(name, path)
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    return m
+
+
+fx = load("upatmo_rad_fixtures", HERE.parent / "fixtures.py")
+glibc_hook = load("aes_muphys_compare_port", HERE.parents[1] / "aes_muphys" / "port" / "compare_port.py").glibc_hook
+
+ACTIVITY = {1: "norm", 2: "low", 3: "high", 4: "transient"}                            # isolvar
+DATA = {1: "rottman", 2: "lean"}                                                       # isolvardat
+TABLES = dict(al="_EUV_WAVELENGTH", so2="_EUV_SIGMA_O2", sn2="_EUV_SIGMA_N2", so="_EUV_SIGMA_O", f74113="_EUV_F74113",
+              ai="_EUV_ACTIVITY_SLOPE")
+# port argument <- ICON argument
+SRBC = dict(pressure="ppf", cos_zenith="prmu0", molar_mass="am", cp="cp", vmr_o2="zo2", column_o2="tto2")
+EUV = dict(cos_zenith="prmu0", vmr_o2="zo2", vmr_n2="zn2", vmr_o="zo", column_o2="tto2", column_n2="ttn2",
+           column_o="ttox", molar_mass="amu", cp="cp")
+NO = dict(vmr_o="zo", vmr_no="zno", cp="cp", temperature="tm1", pressure="apm1", molar_mass="amu")
+
+
+def config(kw):
+    act = ACTIVITY[int(kw["solvar_type"])]
+    data = int(kw.get("solvar_data", 2))
+    # ICON does not look at the data set at normal activity; the port refuses an unknown one always (vote B3)
+    data = "lean" if act == "norm" and data not in DATA else DATA.get(data, f"unknown {data}")
+    return iu.IconUpatmoHeatingConfig(solar_activity=act, solar_data=data,
+                                      solar_cycle="day27" if int(kw.get("solcyc_type", 2)) == 2 else "std")
+
+
+def column_mask(entry, kw):
+    """The columns ICON computes, or None where it searches mu0 > 0 over all columns itself."""
+    if not (kw["has_idx"] or kw["has_nsun"]) and (kw["jcs"], kw["jce"]) == (1, kw["kbdim"]):
+        return None
+    return fx.expected_mask(entry, {**kw, "has_start": 0, "has_end": 0})[:, 0]
+
+
+def heating(entry, kw, port, dtype=np.float64):
+    """The port's tendency for one call."""
+    levels = dict(start_level=int(kw["istart"]) if kw["has_start"] else 1, end_level=int(kw["iend"]) if kw["has_end"] else None)
+
+    def arrays(names):
+        return {k: jnp.asarray(np.asarray(kw[v]), dtype) for k, v in names.items()}
+    if entry == "no":
+        out = np.asarray(jax.jit(lambda a: iu.icon_no_heating(**a, **levels))(arrays(NO)))
+        inside = (np.arange(1, kw["kbdim"] + 1) >= kw["jcs"]) & (np.arange(1, kw["kbdim"] + 1) <= kw["jce"])
+        return np.where(inside[:, None], out, np.zeros((), out.dtype))                 # column range: not ported
+    mask = column_mask(entry, kw)
+    levels.update(sunlit=None if mask is None else jnp.asarray(mask), config=config(kw))
+    if entry == "srbc":
+        return np.asarray(jax.jit(lambda a: iu.icon_srbc_heating(**a, **levels))(arrays(SRBC)))
+    sun = {k: jnp.asarray(port[k][0], dtype) for k in ("dist_sun", "seconds")}
+    return np.asarray(jax.jit(lambda a, s: iu.icon_euv_heating(**a, **s, **levels))(arrays(EUV), sun))
+
+
+def invalid_solar(entry, kw):
+    """ICON rejects the solar option (srbc:147-169, euv:344-359, :428-436)."""
+    act = int(kw["solvar_type"])
+    return act not in (1, 2, 3) or (entry == "srbc" and act != 1 and int(kw["solvar_data"]) not in DATA)
+
+
+def refused(call):
+    try:
+        call()
+    except ValueError as e:
+        return str(e).startswith("IconUpatmoHeatingConfig")
+    return False
+
+
+class Bank:
+    def __init__(self, path):
+        self.path, self.meta = path, json.loads((path / "meta.json").read_text())
+        if sorted(self.meta) != sorted(f.stem for f in path.glob("*.npz")):
+            raise SystemExit("the .npz files do not match meta.json")
+
+    def calls(self, name):
+        """(label, arguments as passed to ICON, distance and seconds, outputs) of each call of a case"""
+        z, calls = np.load(self.path / f"{name}.npz"), self.meta[name]["calls"]
+        kw = {k[3:]: z[k] for k in z.files if k.startswith("in_")}
+        kw = {k: v.item() if v.ndim == 0 else v for k, v in kw.items()}
+        for i, (label, over) in enumerate((calls or {"": {}}).items()):
+            part = {p: {k[len(p) + 1:]: z[k][i] if calls else z[k] for k in z.files if k.startswith(p + "_")}
+                    for p in ("port", "out")}
+            over = {k: np.array(v, type(v[0]) if v else int) if isinstance(v, list) else v for k, v in over.items()}
+            yield label, {**kw, **over}, part["port"], part["out"]
+
+
+def difference(port, icon):
+    """None if bitwise, else a description."""
+    port, icon = np.ascontiguousarray(port), np.ascontiguousarray(icon)
+    if port.shape != icon.shape or port.dtype != icon.dtype:
+        return f"{port.shape} {port.dtype} instead of {icon.shape} {icon.dtype}"
+    nan = np.isnan(icon)
+    bad = (port.view(np.uint64) != icon.view(np.uint64)) & ~(nan & np.isnan(port))
+    if not bad.any():
+        return None
+    a, b = np.abs(icon[bad]), np.abs(port[bad])
+    with np.errstate(invalid="ignore", divide="ignore"):
+        rel = np.abs(port[bad] - icon[bad]) / a
+    return (f"{int(bad.sum())} of {icon.size} values differ, largest relative difference {np.nanmax(rel):.2e}, ICON's values there "
+            f"{np.nanmin(a):.2e} to {np.nanmax(a):.2e}, the port's {np.nanmin(b):.2e} to {np.nanmax(b):.2e}")
+
+
+def compare(bank, name, first_only=False):
+    """(arrays compared, calls refused as in ICON, {call: difference}) of one case; ``first_only``: stop at a difference"""
+    entry, n, raised, bad = bank.meta[name]["entry"], 0, 0, {}
+    if entry == "tables":
+        for k, icon in np.load(bank.path / "tables.npz").items():
+            n += 1
+            if d := difference(getattr(iu, TABLES[k.removeprefix("out_")]), icon):
+                bad[k] = d
+        return n, raised, bad
+    for label, kw, port, out in bank.calls(name):
+        if bad and first_only:
+            break
+        solar_error = entry != "no" and invalid_solar(entry, kw)
+        if entry in ("euv_error", "euv_flux_sq_error") or solar_error:
+            call = {"srbc": lambda: heating("srbc", kw, port), "euv_error": lambda: heating("euv", kw, port),
+                    "euv_flux_sq_error": lambda: iu.icon_euv_flux_sq(config(kw))}[entry]
+            if refused(call) != solar_error:
+                bad[label] = f"raises ValueError: {not solar_error}, invalid solar option: {solar_error}"
+            elif solar_error and entry == "srbc" and out["heat"].any():
+                bad[label] = "ICON's tendency is not zero"
+            raised += solar_error
+            continue
+        if entry == "euv_flux":
+            got, icon = jax.jit(lambda s: iu.icon_euv_flux(s, config(kw)))(port["seconds"][0]), out["flux"]
+        elif entry == "euv_flux_sq":
+            got, icon = iu.icon_euv_flux_sq(config(kw)), out["flux"]
+        else:
+            got, icon = heating(entry, kw, port), out["heat"]
+        n += 1
+        if d := difference(np.asarray(got), icon):
+            bad[label] = d
+    return n, raised, bad
+
+
+# name: (cases that are rerun, function, text, replacement)
+_S, _E, _N = ("srbc_edges",), ("euv_single_gas",), ("no_columns",)
+MUTANTS = {
+    "srbc: product order": (("srbc_layer_column",), "icon_srbc_heating", "(_CM2_PER_M2 * molar_mass * cp)", "(_CM2_PER_M2 * (molar_mass * cp))"),
+    "srbc: sign of the third exponential": (_S, "icon_srbc_heating", "- _SRC2_WEIGHT * f2 * _exp(-s3", "+ _SRC2_WEIGHT * f2 * _exp(-s3"),
+    "srbc: log10 as a ratio of logarithms": (_S, "icon_srbc_heating", "_log10(pressure)", "(jnp.log(pressure) / jnp.log(10.0))"),
+    "srbc: tie at 1 Pa": (_S, "icon_srbc_heating", "pressure > _P_EFF_HIGH", "pressure >= _P_EFF_HIGH"),
+    "srbc: tie at 0.01 Pa": (_S, "icon_srbc_heating", "pressure > _P_EFF_LOW", "pressure >= _P_EFF_LOW"),
+    "srbc: tie at n2 = 1e18": (_S, "icon_srbc_heating", "n2 > _SRB_N2", "n2 >= _SRB_N2"),
+    "srbc: mu0 floor dropped": (_S, "icon_srbc_heating", "fmax_gf10(cos_zenith, _MU0_MIN)", "cos_zenith"),
+    "srbc: mu0 floor only with a list": (_S, "icon_srbc_heating", "fmax_gf10(cos_zenith, _MU0_MIN)",
+                                         "(cos_zenith if sunlit is None else fmax_gf10(cos_zenith, _MU0_MIN))"),
+    "srbc: Rottman and Lean swapped": (("srbc_layer_column",), "icon_srbc_heating", "config.solar_data]",
+                                       "{'lean': 'rottman', 'rottman': 'lean'}[config.solar_data]]"),
+    "euv: O2 and N2 columns swapped": (_E, "icon_euv_heating", "o2 * column_o2 + n2 * column_n2", "o2 * column_n2 + n2 * column_o2"),
+    "euv: N2 and O columns swapped": (_E, "icon_euv_heating", "n2 * column_n2 + o * column_o", "n2 * column_o + o * column_n2"),
+    "euv: O2 and O mixing ratios swapped": (_E, "icon_euv_heating", "f * (o2 * vmr_o2 + n2 * vmr_n2 + o * vmr_o)",
+                                            "f * (o2 * vmr_o + n2 * vmr_n2 + o * vmr_o2)"),
+    "euv: sign of the exponent": (_E, "icon_euv_heating", "_exp(-(s", "_exp((s"),
+    "euv: division order": (_E, "icon_euv_heating", "(s * _AIR_MASS_MAX) / root", "s * (_AIR_MASS_MAX / root)"),
+    "euv: distance to the first power": (_E, "icon_euv_heating", "(dist_sun * dist_sun)", "dist_sun"),
+    "euv: bands summed in reverse": (_E, "icon_euv_heating", "dtype), bands)", "dtype), bands, reverse=True)"),
+    "euv: tables in double precision": (("tables",), "_single", "np.array(v, np.float32)", "np.array(v, np.float64)"),
+    "flux: 27-day cycle in the mean index too": (("euv_flux",), "icon_euv_flux", "        f107 = f107 *", "        f107a = f107 = f107 *"),
+    "flux: sign of the reference index": (("euv_flux",), "icon_euv_flux", "- _EUV_F107_REF", "+ _EUV_F107_REF"),
+    "flux: product order": (("euv_flux",), "icon_euv_flux", "_EUV_F74113 * (_EUV_HC + p * _EUV_ACTIVITY_SLOPE) / _EUV_WAVELENGTH",
+                            "_EUV_F74113 * ((_EUV_HC + p * _EUV_ACTIVITY_SLOPE) / _EUV_WAVELENGTH)"),
+    "flux_sq: minimum and maximum swapped": (("euv_flux_sq",), "icon_euv_flux_sq", '"low": 0.0', '"low": 1.0'),
+    "flux_sq: wrong share at normal activity": (("euv_flux_sq",), "icon_euv_flux_sq", "_FISM2_MAX_FRACTION, ", "0.25, "),
+    "no: sign": (_N, "icon_no_heating", "-emission", "emission"),
+    "no: product order": (_N, "icon_no_heating", "* _NO_A10 * n_no * n_o", "* _NO_A10 * (n_no * n_o)"),
+    "no: O and NO swapped": (_N, "icon_no_heating", "number * vmr_o, number * vmr_no", "number * vmr_no, number * vmr_o"),
+    "sunlit: given mask ignored": (("srbc_options",), "_computed", "cos_zenith > 0.0 if sunlit is None else sunlit", "cos_zenith > 0.0"),
+    "sunlit: horizon included": (("euv_edges",), "_computed", "cos_zenith > 0.0", "cos_zenith >= 0.0"),
+    "levels: last one dropped": (("no_options",), "_levels", "k <= last", "k < last"),
+    "levels: not moved into the grid": (("no_options",), "_levels", "min(max(1, k), nlev)", "k"),
+    "comparison: length of the column list ignored": (("srbc_options", "euv_options"), "column_mask", '{**kw, "has', '{**kw, "nsun": 1, "has_nsun": 0, "has'),
+    "comparison: last column of a range dropped": (("srbc_options", "euv_options"), "column_mask", '{**kw, "has', '{**kw, "jce": kw["jce"] - 1, "has'),
+}
+
+
+def plant(name):
+    """Change one function in memory; returns the undo."""
+    _, fn, old, new = MUTANTS[name]
+    space = globals() if fn == "column_mask" else vars(iu)
+    keep = {k: space[k] for k in (fn, *TABLES.values()) if k in space}
+    src = inspect.getsource(space[fn])
+    if src.count(old) != 1:
+        raise SystemExit(f"{name}: the text to change occurs {src.count(old)} times")
+    exec(compile(src.replace(old, new), f"<mutant {name}>", "exec"), space)
+    if fn == "_single":                                      # evaluated at import: build the tables again
+        fresh = {"__name__": "mutant"}
+        exec(compile(Path(iu.__file__).read_text().replace(old, new), f"<mutant {name}>", "exec"), fresh)
+        space.update({t: fresh[t] for t in TABLES.values()})
+    return lambda: space.update(keep)
+
+
+def run_mutants(bank):
+    blind = []
+    for name, (cases, *_) in MUTANTS.items():
+        undo = plant(name)
+        seen = [f"{c} {label}: {d}" for c in cases for label, d in compare(bank, c, first_only=True)[2].items()]
+        undo()
+        print(f"  {name}: " + ("; ".join(seen) or "NOT SEEN"))
+        if not seen:
+            blind.append(name)
+    print(f"RESULT mutants: {len(MUTANTS) - len(blind)} of {len(MUTANTS)} planted changes are seen -> "
+          + ("ALL SEEN" if not blind else f"NOT SEEN {blind}"))
+    return MISMATCH_EXIT if blind else 0
+
+
+def measure(bank):
+    """Each value against ICON's largest one in the same column, and against itself."""
+    for dtype in (np.float64, np.float32):
+        for name in ("srbc_layer_column", "srbc_column_above", "srbc_edges", "euv_columns", "euv_edges", "no_columns", "no_edges"):
+            of_max, of_self, lost, nonfinite = 0.0, 0.0, 0, 0
+            for _, kw, port, out in bank.calls(name):
+                got, icon = heating(bank.meta[name]["entry"], kw, port, dtype=dtype).astype(np.float64), out["heat"]
+                d, ok = np.abs(got - icon), np.isfinite(got)
+                peak = np.broadcast_to(np.abs(icon).max(axis=1, keepdims=True), icon.shape)
+                normal = np.abs(icon) >= np.finfo(dtype).tiny
+                nonfinite += int((~ok).sum())
+                lost += int(((icon != 0.0) & (got == 0.0)).sum())
+                of_max = max(of_max, (d / np.where(peak > 0.0, peak, 1.0))[ok].max())
+                of_self = max(of_self, (d / np.where(normal, np.abs(icon), 1.0))[ok & normal & (got != 0.0)].max(initial=0.0))
+            print(f"MEASURE as shipped {dtype.__name__} {name}: largest difference {of_max:.1e} of the column's largest value, "
+                  f"{of_self:.1e} of the value itself; {nonfinite} not finite, {lost} zero where ICON is not")
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("bank", type=Path)
+    ap.add_argument("--mutants", action="store_true")
+    ap.add_argument("--measure", action="store_true")
+    a = ap.parse_args()
+    sha = subprocess.run(["git", "-C", str(HERE), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+    print(f"provenance: git {sha} jax {jax.__version__} numpy {np.__version__} XLA_FLAGS={os.environ.get('XLA_FLAGS', '')!r} "
+          f"glibc functions {not a.measure} node {platform.node()}")
+    bank = Bank(a.bank)
+    if a.measure:
+        measure(bank)
+        return 0
+    iu._exp, iu._log10, iu._sin = (glibc_hook(k, 1) for k in ("exp", "log10", "sin"))
+    total = np.zeros(3, int)
+    for name in bank.meta:
+        if name == "sun":
+            print("RESULT case sun: not compared, distance and seconds are inputs of the port")
+            continue
+        n, raised, bad = compare(bank, name)
+        for label, d in bad.items():
+            print(f"  {name} {label}: {d}")
+        total += (n, raised, len(bad))
+        print(f"RESULT case {name}: {n} arrays compared, {raised} calls refused as in ICON -> {'BITWISE' if not bad else 'NOT BITWISE'}")
+    n, raised, bad = map(int, total)
+    print(f"RESULT port-vs-oracle: {n} arrays compared, {raised} calls refused as in ICON, {bad} differences -> "
+          f"{'ALL BITWISE' if not bad else 'NOT BITWISE'}")
+    if bad:
+        return MISMATCH_EXIT
+    return run_mutants(bank) if a.mutants else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
