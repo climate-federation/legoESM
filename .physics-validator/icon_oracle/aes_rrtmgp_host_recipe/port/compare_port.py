@@ -280,7 +280,7 @@ class Tally:
             print(f"DIFF {name}: {why}")
 
 
-def compare(fixdir, jit=jax.jit, verbose=True):
+def compare(fixdir, jit=jax.jit, verbose=True, stop_at_first=False):
     t = Tally(verbose)
     fixdir = Path(fixdir)
     tables = {k[4:]: v for k, v in np.load(fixdir / "tables.npz").items()}
@@ -296,10 +296,14 @@ def compare(fixdir, jit=jax.jit, verbose=True):
             else:
                 port = run_leaf(tag, i, dim, default, jit)
             t.check(f"{name}/{tag}", port, ref)
+            if stop_at_first and t.bad:
+                return t
     for case in chain_names(fixdir):
         z = load_case(fixdir, case)
         t.check(case, run_chain(z, config(z), jit), chain_reference(z))
         t.check(case, *gas_table(z, config(z), "leaf_gas_table_out_"))
+        if stop_at_first and t.bad:
+            return t
     return t
 
 
@@ -350,15 +354,14 @@ def mutate(name):
     return lambda: setattr(host, fn, original)
 
 
-def run_mutants(fixdir, jit):
+def run_mutants(fixdir):
+    """Without jit, each mutant up to the first fixture that catches it."""
     missed = []
     for name in MUTANTS:
         restore = mutate(name)
-        t = compare(fixdir, jit, verbose=False)
+        t = compare(fixdir, lambda f: f, verbose=False, stop_at_first=True)
         restore()
-        kinds = sorted({b.split("/")[-1].removeprefix("cap_").removeprefix("out_") for b in t.bad})
-        print(f"MUTANT {name}: {len(t.bad)} arrays differ ({', '.join(kinds[:6])}{', ...' if len(kinds) > 6 else ''})",
-              flush=True)
+        print(f"MUTANT {name}: caught by {', '.join(t.bad[:3]) or 'NOTHING'}", flush=True)
         if not t.bad:
             missed.append(name)
     print(f"RESULT mutants: {len(MUTANTS) - len(missed)}/{len(MUTANTS)} caught; missed: {missed or 'none'}")
@@ -404,7 +407,7 @@ def main():
     if a.helpers:
         return helpers(a.fixdir)
     if a.mutants:
-        return MISMATCH_EXIT if run_mutants(a.fixdir, jit) else 0
+        return MISMATCH_EXIT if run_mutants(a.fixdir) else 0
     t = compare(a.fixdir, jit)
     total = t.same + len(t.subnormal) + len(t.bad)
     print(f"RESULT hard port vs oracle: {t.same}/{total} arrays BITWISE, {len(t.subnormal)} bitwise except subnormal cells, "
