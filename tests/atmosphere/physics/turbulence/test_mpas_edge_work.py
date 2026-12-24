@@ -106,6 +106,8 @@ def test_mass_neutral_hybrid_and_jit_grad(native):
     assert abs(values['dry_residual_Wm2'])<=values['bridge_roundoff_Wm2']
     for field in ('du_dt','dT_dt','taux_sfc','tauy_sfc'):
         np.testing.assert_allclose(getattr(out,field).data,getattr(compiled,field).data,rtol=1e-12,atol=1e-15)
-    # The native heat correction must remain connected to native winds.
-    grad=jax.grad(lambda ue:jnp.sum(fn(s._replace(u=s.u.replace(data=ue)),mesh,coord)[0].dT_dt.data))(s.u.data)
+    # Differentiate live wind-dependent physics. Fixed manufactured impulses
+    # make the native-minus-cell correction independent of the old wind.
+    live=bridge.make_turbulence_physics(TurbulenceConfig(scheme='louis'),'mpas',dt=dt)
+    grad=jax.grad(lambda ue:jnp.sum(live(s._replace(u=s.u.replace(data=ue)),mesh,coord)[0].dT_dt.data))(s.u.data)
     assert np.all(np.isfinite(grad)) and np.any(np.asarray(grad)!=0.)
