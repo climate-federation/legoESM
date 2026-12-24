@@ -27,7 +27,7 @@ CASES = {  # name: (metric set, seed, input options, settings)
     "tke_explicit_below": ("terrain", 8, dict(below_seed=80), dict(inwp_turb=IPROG, vert_scheme_type=EXPLICIT, sampling=1)),
     # exactly neutral columns (uniform flat layers), cells without TKE, a step long enough for negative TKE
     "tke_edges": ("flat", 9, dict(edges=True), dict(inwp_turb=IPROG, km_min=0.5, dt=60.0)),
-    "tke_band": ("terrain", 10, dict(band=True), dict(inwp_turb=IPROG, km_min=8.0)),
+    "tke_band": ("terrain", 10, dict(band=True), dict(inwp_turb=IPROG, km_min=40.0)),
 }
 
 _C, _E, _V, _K, _H = "c", "e", "v", NLEV, NLEV + 1
@@ -45,9 +45,22 @@ STATE = dict(w=(_C, _H), vn=(_E, _K), rho=(_C, _K), exner=(_C, _K), u=(_C, _K), 
 STATE_TKE = dict(tke_now=(_C, _H), tke_tracer=(_C, _K + 1), ddt_tke_adv=(_C, _K), km_ic=(_C, _H), kh_ic=(_C, _H))
 
 
+GRID = dict(   # the ICONGrid fields the scheme needs, with the power of the length scale each one carries
+    c2e=0, e2c=0, e2v=0, e2c2v=0, e2c2e=0, c2e2c2e=0, v2e=0, v2c=0, cell_xyz=0, tangent_orientation=0,
+    primal_normal_cell_x=0, primal_normal_cell_y=0, primal_normal_vert_x=0, primal_normal_vert_y=0,
+    dual_normal_vert_x=0, dual_normal_vert_y=0, c_lin_e=0, e_bln_c_s=0, c_intp=0,
+    rbf_vec_coeff_c1=0, rbf_vec_coeff_c2=0, rbf_vec_coeff_e=0, rbf_vec_coeff_v1=0, rbf_vec_coeff_v2=0,
+    radius=1, edge_vert_length=1, edge_cell_length=1, cell_area=2,
+    inv_primal_edge_length=-1, inv_dual_edge_length=-1, inv_vert_vert_length=-1, geofac_div=-1)
+
+
 def grid():
+    """The Earth-size grid shrunk to RADIUS.  Building it at 800 m does not work: ICON's default width of the RBF
+    kernel is a function of the resolution in km and gives coefficients of order 1000 for 450 m on so coarse a sphere."""
     from legoesm.grids.icon_grid import create_icon_grid
-    return {k: np.asarray(v) for k, v in create_icon_grid(1, radius=RADIUS)._asdict().items()}
+    g = create_icon_grid(1)
+    s = RADIUS / float(g.radius)
+    return {k: np.asarray(getattr(g, k)) * s**p if p else np.asarray(getattr(g, k)) for k, p in GRID.items()}
 
 
 def _smooth(rng, xyz, n, waves=4):

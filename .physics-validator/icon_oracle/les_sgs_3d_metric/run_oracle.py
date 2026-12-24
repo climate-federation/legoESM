@@ -4,6 +4,7 @@
     python run_oracle.py compare <dirA> <dirB> [--undefined]
     python run_oracle.py probe <liboracle.so> kh_ie|tke_bounds
     python run_oracle.py coverage <gcov file> <scheme json>
+    python run_oracle.py budget <fixture dir>
 
 ``fixtures`` writes grid.npz, metrics_<set>.npz and one file per case: ``in_*`` inputs, ``set_*`` settings, ``out_*``
 ICON's arrays after each routine of the driver's sequence.  Every case also runs ICON's own driver once from the same
@@ -219,6 +220,8 @@ def cmd_fixtures(lib, outdir, inputs, unpinned):
                             **{f"set_{k}": v for k, v in st.items()}, **{f"out_{k}": v for k, v in out.items()})
         print(f"RESULT {name}: {len(out)} arrays, finite {finite}; ICON's driver vs step by step ({n} arrays): "
               + ("BITWISE" if not differ else f"DIFFERENT {differ}"))
+        top = {k: float(np.abs(out[k]).max()) for k in ("vt_ie", "km_ic", "tke_new", "ddt_u", "ddt_w", "ddt_temp") if k in out}
+        print(f"  range {name}: largest " + ", ".join(f"{k} {v:.3g}" for k, v in top.items()))
         if not unpinned:
             for line in reach(state, st, out, {**metric[mset], **state}, g["cell_area"][:, None]):
                 print(f"  reach {name}: {line}")
@@ -260,6 +263,23 @@ def cmd_compare(a, b, undefined):
     ok = not differ and not wrong
     print(head + (" -> BITWISE" if ok else " -> NOT BITWISE"))
     return 0 if ok else 1
+
+
+def cmd_budget(d):
+    """Water budget of each case: change of sum(area rho dz q) by ddt_qv, ddt_qc minus the surface source."""
+    g = np.load(d / "grid.npz")
+    for name, (mset, *_) in fx.CASES.items():
+        z, m = np.load(d / f"{name}.npz"), np.load(d / f"metrics_{mset}.npz")
+        if "out_ddt_qv" not in z.files:
+            continue
+        mass = g["cell_area"][:, None] * z["in_rho"] / m["in_inv_ddqz_z_full"]
+        source = (g["cell_area"][:, None] * z["in_lhfl_s"] / 2.5008e6).sum()     # alv of mo_physical_constants
+        line = []
+        for q, src in (("qv", source), ("qc", 0.0)):
+            t = mass * z[f"out_ddt_{q}"]
+            line.append(f"{q} {(t.sum() - src) / np.abs(t).sum():+.1e}")
+        print(f"RESULT budget {name} ({mset}): (change - surface source) / sum of |change|: " + ", ".join(line))
+    return 0
 
 
 def cmd_probe(lib, inputs, what):
@@ -309,7 +329,8 @@ def cmd_coverage(gcov, scheme):
 def main():
     ap = argparse.ArgumentParser()
     sp = ap.add_subparsers(dest="cmd", required=True)
-    for cmd, names in (("fixtures", "lib out"), ("compare", "a b"), ("probe", "lib inputs"), ("coverage", "gcov scheme")):
+    for cmd, names in (("fixtures", "lib out"), ("compare", "a b"), ("probe", "lib inputs"), ("coverage", "gcov scheme"),
+                       ("budget", "dir")):
         s = sp.add_parser(cmd)
         for n in names.split():
             s.add_argument(n, type=Path)
@@ -327,6 +348,8 @@ def main():
         return cmd_compare(a.a, a.b, a.undefined)
     if a.cmd == "probe":
         return cmd_probe(a.lib, a.inputs, a.what)
+    if a.cmd == "budget":
+        return cmd_budget(a.dir)
     return cmd_coverage(a.gcov, a.scheme)
 
 

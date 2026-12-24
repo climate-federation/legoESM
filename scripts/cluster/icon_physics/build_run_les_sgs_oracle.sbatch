@@ -120,7 +120,7 @@ else
   IN=$PV/banked/fixtures
   run fixtures "$OUT/build_oracle/liboracle.so" "$OUT/fix_oracle" --inputs "$IN" > "$OUT/fix_oracle.log" 2>&1 || fail "fixtures oracle"
 fi
-grep -E '^RESULT|^  reach|Error' "$OUT/fix_oracle.log" || tail -20 "$OUT/fix_oracle.log"
+grep -E '^RESULT|^  (reach|range)|Error' "$OUT/fix_oracle.log" || tail -20 "$OUT/fix_oracle.log"
 [ -f "$IN/grid.npz" ] || { echo "ORACLE_JOB_FAILED no inputs $OUT"; exit 1; }
 for n in r8 cov bounds; do
   run fixtures "$OUT/build_$n/liboracle.so" "$OUT/fix_$n" --inputs "$IN" > "$OUT/fix_$n.log" 2>&1 || { fail "fixtures $n"; tail -20 "$OUT/fix_$n.log"; }
@@ -142,6 +142,8 @@ PYEOF
 rc=0; run compare "$OUT/fix_oracle" "$OUT/fix_planted" > "$OUT/control_planted.log" 2>&1 || rc=$?
 if [ "$rc" = 1 ] && tail -1 "$OUT/control_planted.log" | grep -q -- '-> NOT BITWISE$'; then echo "RESULT control: one changed last bit is rejected"
 else fail "control: a changed last bit was not rejected (rc=$rc)"; fi
+
+run budget "$OUT/fix_oracle" || fail "budget"
 
 # --- two defects of ICON's Deardorff path, each shown by a process that dies -------------------------------
 probe() {  # probe <build> <what> <pattern expected in the log>
