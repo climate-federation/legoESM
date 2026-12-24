@@ -572,6 +572,11 @@ the port pasted (`glm_B_hard2.txt` in the log directory), waits in the shared qu
   `sbatch --export=ALL,WT=<job tree>,EXPECT_SHA=<sha> -o <log> scripts/cluster/icon_physics/build_run_o3_gems_oracle.sbatch`.
   A change of the smooth form or a width needs a new gap table:
   `python port/smooth_gaps.py banked OUT.json` under the exact XLA flags, copied over the JSON file.
+- MISSING: GLM's check of the hard port. The request holds the module as of `a84366d72e`, which is the
+  module at the head; stage D reads the answer in
+  `icon_port_jobs/glm/q/nwp_ozone_gems_macc_climatology_reviewB_1.answer`, copies it into the log directory and
+  records it in the review record. codex has checked the hard port (its findings are closed) and named
+  finding 6 on the smooth form; it has not seen the fix of finding 6.
 - Nothing is wired: no lane, driver, flag or default selects this module.
 - OPEN FOR COORDINATOR: O1 (GME arm, provisional "not applicable"), O4 (NaN at 1100 hPa and above), O5; O2 and
   O3 are done.
