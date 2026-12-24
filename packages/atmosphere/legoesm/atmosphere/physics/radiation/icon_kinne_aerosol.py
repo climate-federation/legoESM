@@ -27,7 +27,9 @@ mode on 40 levels of constant spacing ``dz_clim``.  The kernel
 HARD LIMIT.  ``IconKinneConfig(**ICON_KINNE_HARD_LIMIT)`` (all widths 0) is ICON's
 arithmetic in ICON's evaluation order: in float64 it is bitwise equal to the compiled
 routine on every banked kernel case under the fixed XLA flags (``port/compare_port.py``;
-other precisions follow the inputs and are not compared).  Like ICON, it divides by the
+other precisions follow the inputs and are not compared).  Under XLA's ordinary flags the
+last digits differ, by at most 1e-15 relative over the bank and 2.1e-13 in its one column with
+a negative profile.  Like ICON, it divides by the
 blended single-scattering albedo without a guard (:663-665): for non-negative tables the
 asymmetry factor is NaN where that albedo is 0 and tau is not.
 
@@ -51,7 +53,9 @@ and column in tests/atmosphere/icon_kinne_smooth_gaps.json); width 0 recovers IC
   NEGATIVE integral (no such climatology; one bank column) the mode gives no aerosol, where
   ICON gives un-normalised negative optical depths and piz off by up to 45.  Kept from
   ICON: the weights do not depend on the amplitude of the profile table, so a table scaled
-  to exactly 0 is still a jump (vote 9 F2).
+  to exactly 0 is still a jump (vote 9 F2).  Limit in float32: the sum of a profile over its
+  40 levels must stay below 3.4e38 / (``overlap_rel_width * dz_clim``), 6.8e37 at the default
+  and 500 m; above it the ramp's scale is infinite and the weights are 0 or NaN (vote 18 S1).
 * Zero optical depth (``tau_width``).  ICON sets piz = 1, cg = 0 where tau == 0 and uses
   the ratios elsewhere.  Here piz moves from 1 to its ratio over 0 < |tau| < ``tau_width``,
   and cg from 0 to its ratio over the same width of the scattering optical depth
@@ -322,7 +326,7 @@ def set_bc_aeropt_kinne(zf, dz, tables: IconKinneTables, dz_clim, month1, month2
         ramp = None
         if config.overlap_rel_width != 0:
             # A share of the profile's integral over its own 40 levels, so that its unit cancels.
-            # Small factors first: in float32 this product must not overflow before ``zq_int`` does.
+            # Small factors first: in float32 finite while the sum is below 3.4e38 / (width * dz_clim).
             ramp = config.overlap_rel_width * dz_clim * jnp.sum(profile, axis=1)
         return _normalised_weight(_profile_at_levels(profile, height, config.level_width),
                                   zdeltag_vr, ramp)
