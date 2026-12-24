@@ -769,7 +769,7 @@ def _resolve_prescribed_surface_fluxes(scheme_config, phys_state, rho):
         # path; the training lane prescribes ERA5 kinematic fluxes).
         evp = rho_sfc * wqv
         # kinematic training override, no surface phase in scope
-        lhf = rho_sfc * constants.L_v * wqv  # latent-ok: deferred #2973
+        lhf = rho_sfc * constants.L_v * wqv  # latent-ok: reference energy definition
     # Energetic fluxes / stresses pass through unchanged (no rho conversion)
     # into the shared fold.
     return fold_prescribed_surface_fluxes(

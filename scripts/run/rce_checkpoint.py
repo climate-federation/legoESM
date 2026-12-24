@@ -87,7 +87,7 @@ def _evaporate_dropped_condensate(tr, theta_p, rho_p, hc, n_keep, *, ice_slots=_
                                             hc.rho_ref + rho_p)
     p = pressure_from_eos(rho_tot, theta_tot)
     T = theta_tot * (p / constants.p_ref) ** constants.kappa
-    T_new = T - (constants.L_v * q_liq + constants.L_s * q_ice) / constants.c_vd  # latent-ok: deferred #2973
+    T_new = T - (constants.L_v * q_liq + constants.L_s * q_ice) / constants.c_vd  # latent-ok: reference energy definition
     t_floor = float(potential_temperature_from_temperature(0.0, constants.p_ref))
     if float(jnp.min(T_new)) <= t_floor:
         # The EOS helpers clip T at this floor, which would break the budget.
