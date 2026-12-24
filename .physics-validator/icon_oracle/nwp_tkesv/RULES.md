@@ -214,7 +214,7 @@ of these columns inside its band; `check_grads` of both routines on two calls ea
 neutral layer, of the orographic drag where all its terms or one of them vanish (with and without TKE at the level), of `tet_flux` in calm neutral air and of Pt where the
 covariance changes sign; vapour added to dry air; float32 state on five calls and in a dry column without TKE (type kept, values and derivatives finite); jit against eager; budgets, signs, rest state.
 The input columns of `planted` use numpy's `10**u` and `sqrt`, whose last bit may depend on the processor (vote K11). The gaps are compared to 1e-6 relative; all 155 tests pass with
-numpy's AVX-512 loops on (job 11939936) and off (job 11939939), which stands in for GitHub's machines.
+numpy's default settings (job 11939936) and with its AVX-512 loops off (job 11939939), which stands in for GitHub's machines.
 The set of switches is found by running the port with instrumented helpers, and compared with a count of the helper calls in the source. Every comparison in the module, and every
 call named `fmax`, `max`, `maximum`, `where`, `clip`, `sign`, `cond` or the like (names in the test) outside a helper's hard form, is compared with a list in the test. A new switch
 therefore fails a test unless it is written with a function of another name.
@@ -321,7 +321,7 @@ MAX / MIN operands never returned (`census.txt`; dead arms not repeated here):
 
 How much of the port's arithmetic the bank can see (`compare_port.py --sweep`, jobs 11934146, 11934147, commit a7ff597d49): one at a time, every `+` and `-` was turned into the
 other one, every `a*b*c` into `a*(b*c)` and every `a*b/c` into `a*(b/c)`. Of 503 changes 415 are
-seen, 2 stop with an error (array sizes) and 86 are not seen.
+seen, 2 stop with an error (array sizes) and 86 are not seen. The recurrence of the solver is in `thomas_solve` (core) and not in this count; the planted change `t8_last_row` is its control.
 Not seen, and therefore READ against the Fortran line, not measured:
 
 * the sign between the two terms of `cs1_lt` and `cs2_lt` (`mo_data_tkesv.f90:438-439`): the second term is 0, because `cpts2 = 1`;
@@ -500,9 +500,18 @@ z = height above ground.
 | L1 | codex's corrections of the ballot K, which described five places wrongly: nominal N2/S2 in K4; drawn signs and neighbours of `svar` in K6; moisture over heat part in K9; the arrays in K10. The ballot L itself said of the last one that the boundary values are 0 (a); right is: source and linear term 0, boundary values 1 (b, codex; the author changed to it) | b/a/b | codex's form, text above |
 | L2 | numbers the ballot K left out: 32 x 20 cloud states (K6); solver calls as (grid 1 half / 2 full levels, lower boundary 1 Dirichlet / 2 Neumann): TKE (1, 1), variance (1, 2), scalar (2, 2), qc (2, 2), wind (2, 1); `sweep_noltmpcor` `ltmpcor` 0; `sweep_smooth` `gz0` 5e-3 m2/s2 and `l_pat` 50 m (E1) with the reduction factors 0.43, 0.71 and masks 0.45, 0.85 of F1; direct calls start at level 2 (stability functions) and 1 (cloud scheme); ICON's four consistency checks are reached with omit = 11 to 14 on the initial atmosphere with tt = qq = qt = TKE; the listing of MAX / MIN sites prints the 8 instructions before each; exit status 4 of `compare_port.py` for a completed comparison that is not bitwise | a/b/a | kept; GLM (b): name the first solved levels too, which K6 does |
 
+Review round 8 found settings that were still in no row. The numeric literals other than 0 to 3 of `run_oracle.py`, `prepare.py`, `compare_port.py`, `smooth_gaps.py` and the two test files were then listed with Python's
+tokenizer and compared with the votes (`fixtures.py` is K1 to K7, line by line); M names what was left (`vote_m_body.md`; `vote_m_codex.out`, job 11940182; `vote_m_glm.out` = `nwp_tkesv_voteM_1`). Statements of that ballot corrected here: where the buffer sizes are set, which slope tests look at which levels, 3000 characters per stream (codex); `SWEEP` has no entry for `tridiag` (GLM).
+
+| id | decision | votes | result |
+|---|---|---|---|
+| M1 | votes A to M are about the files as committed at 7300d925b5, whole: `fixtures.py`, `run_oracle.py`, `prepare.py`, `oracle_wrapper.f90`, `stubs.f90`, `port/compare_port.py`, `port/smooth_gaps.py`, `build_run_tkesv_oracle.sbatch`, `test_icon_tkesv_oracle.py`, `test_icon_tkesv_smooth.py`. The rows describe them; a setting in these files that no row spells out is kept by this vote | a/a/a | kept |
+| M2 | named in no row before. `compare_port.py`: the texts of the 25 planted one-site changes (`MUTANTS`; names under "Translation rules"), among them the exponent 3.5 for cpd/rd, one iteration fewer for the equilibrium TKE, the filter 0.25, 0.5, 0.25 summed in another order, a cube as pow(x, 3); the two repo helpers put in the port's place; the groups of the bank on which `--sweep` looks for each function's changes (`SWEEP`; `tridiag` is not in it, because the recurrence is in `thomas_solve`). `test_icon_tkesv_oracle.py`: the unwritten element of the single-bit test is [0, 1]; failure messages show the last 3000 characters of either stream. `test_icon_tkesv_smooth.py`: the slope tests of vanishing terms leave out the first and the last output level, and look at level 10 alone without TKE; the slope test of the neutral layer looks at all levels; the fall of TKE at rest is tested on half levels 1 to ke - 1. `stubs.f90`: buffers for 256 registered arrays and 400 MAX / MIN / MERGE sites, names of 24 characters. `prepare.py`: line numbers of ICON's file, checked against its text | a/a/a | kept |
+| M3 | job 11939936 ran with numpy's default settings (its log does not record the state of the AVX-512 loops), job 11939939 with them off | a/a/a | text under "Switches" corrected |
+
 ### Choices of this branch
 
-ASKED: none. VOTED: A1-A10, B1-B9, P1-P12, D1-D5, E1-E3, F1, G1-G14, H1-H7, I1-I8, J1-J14, K1-K12, L1, L2, all above with their three votes. UNASKED: none.
+ASKED: none. VOTED: A1-A10, B1-B9, P1-P12, D1-D5, E1-E3, F1, G1-G14, H1-H7, I1-I8, J1-J14, K1-K12, L1, L2, M1-M3, all above with their three votes. UNASKED: none.
 
 Gaps the voters named. Done: the surface TKE is seeded; one incomplete optional group (`sweep_omit2`, `init_omit2`); the
 sub-range `i_start = 4, i_end = ncol - 3` (checked in every run: inside bitwise equal to the full call, outside untouched);
@@ -607,7 +616,15 @@ Independent audit (stage E) of 7c1b0872ab: no defect in the port, the oracle ban
 | note: `planted` builds its columns with numpy's `10**u` | right; 155 tests pass with numpy's AVX-512 loops off (job 11939939) | kept, written under "Switches" (K11) |
 | note: rounds 6 and 7 were only in `verdicts.txt`; no own run without AVX-512 loops | right | above; jobs under Evidence |
 
-Round 8 covers the commit of this text only. Its verdicts are in `verdicts.txt` and in the pull request, because they are given on that commit.
+Round 8 at 7300d925b5, on the difference from 7c1b0872ab only. Codex (job 11940168): **FIX** for one RISK. GLM (`nwp_tkesv_reviewD8_1`): **SHIP**, one NIT line.
+
+| finding | measurement | action |
+|---|---|---|
+| codex RISK: "UNASKED: none" is too strong: two planted changes of `compare_port.py` (exponent 3.5, one iteration fewer), the element [0, 1] of the single-bit test and the levels the slope tests leave out are in no vote | right | vote M |
+| codex NIT: the log of job 11939936 does not say that numpy's AVX-512 loops were on | right | "default settings" (M3) |
+| GLM NIT: no job numbers for the head in the evidence table | right for a commit that names itself | the jobs of 7300d925b5 are in the table now |
+
+Round 9 covers the commit of this text, which changes this file only. Its verdicts are in `verdicts.txt` and in the pull request, because they are given on that commit.
 
 ## Evidence (stage A)
 
@@ -690,15 +707,19 @@ Not done: ICON's own answer on the planted columns; the accuracy of single preci
 | 11939934-37 (audit) | 7c1b0872ab | the same four again: `439/439 arrays, ALL BITWISE`; `40 passed`; `155 passed`; `1 failed, 15528 passed, 4 skipped` |
 | 11939938, 11939939 (audit) | 7c1b0872ab | numpy's AVX-512 loops off (`INDICATOR .. 0.350248`): `40 passed`, `155 passed` |
 | 11939952 (audit) | 7c1b0872ab | the module with XLA's functions and default flags, hard limit: `95/439 arrays`; the largest differences are those under "Port" |
-| (repair) | the commit of this text | changes this file and one number of the module docstring; the runs on it are in `verdicts.txt` of the log directory and in the pull request |
+| 11940156, 11940158-59 | 7300d925b5 | `439/439 arrays, ALL BITWISE`; `155 passed`; `40 passed`. The rule checks (11940160) were cancelled unfinished on an overloaded node; they run on the last commit |
+| 11940157 | 7300d925b5 | XLA's functions and default flags, hard limit: `95/439 arrays`, the sizes under "Port" |
+| 11940161-62 | 7300d925b5 | users of the two shared files: `4 failed, 60 passed` (the same four); `113 passed` |
+| 11940164-65 | 7300d925b5 | numpy's AVX-512 loops off: `40 passed`, `155 passed` |
+| (last) | the commit of this text | changes this file only; the runs on it are in `verdicts.txt` of the log directory and in the pull request |
 
 ## HANDOFF
 
 * Branch `feat/icon2-nwp_tkesv`. Stages A to D done: module `turbulence/icon_tkesv.py` (smooth default, `ICON_TKESV_HARD_LIMIT`, contract, spec), `SPEC_MODULES` line after
   `clubb`, `"icon_tkesv"` in `thomas_solve`, `port/compare_port.py`, `port/smooth_gaps.py`, `tests/atmosphere/test_icon_tkesv_oracle.py`, `tests/atmosphere/test_icon_tkesv_smooth.py`
-  with `icon_tkesv_smooth_gaps.json`, routine flags in `docs/icon_port/schemes/nwp_tkesv.json`. Votes A to L.
+  with `icon_tkesv_smooth_gaps.json`, routine flags in `docs/icon_port/schemes/nwp_tkesv.json`. Votes A to M.
 * Review: rounds and answers under "Review record of the pull request"; head, answers and jobs of the last round in `verdicts.txt` of the log directory. The first audit (stage E) found
-  three wrong or missing statements in this file; they are settled (votes K, L). The pull request (3090) is open and waits for the second look of the auditor and the coordinator.
+  three wrong or missing statements in this file; they are settled (votes K to M). The pull request (3090) is open and waits for the second look of the auditor and the coordinator.
 * The commit 9684d91446 carries only the message "x" by mistake: it holds the loading of the harness files under own names (J4).
 * Points to look at first: the switches kept exact at the default (list under "Switches", vote G9); the size S of the stratification and the large gaps it causes in near-neutral
   layers; `_theta_v_variance`, whose reset of Pt at the default is another formula than ICON's; gaps on planted columns are smooth minus hard port, not minus ICON.
