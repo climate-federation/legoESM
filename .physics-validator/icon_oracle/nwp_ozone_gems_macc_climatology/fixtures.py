@@ -156,8 +156,8 @@ def gems_bands():
     half, rdg = 0.005, constants.R_d_icon / constants.g_icon
     cols, names = [], []
 
-    def base(kind):
-        fx = columns([50.0], [P_SEA], [kind])
+    def base(kind, ps=P_SEA):
+        fx = columns([50.0], [ps], [kind])
         return {k: np.asarray(v)[0].copy() for k, v in fx.items() if k != "vct_a"}
 
     def dz(c, k):       # layer between full levels k and k+1 as in mo_o3_util.f90:1667
@@ -191,10 +191,12 @@ def gems_bands():
     def add(name, c, x, scale_x):
         if not 0.4 * 0.01 * scale_x < x < 0.6 * 0.01 * scale_x:
             raise SystemExit(f"gems_bands: {name} is not in its band ({x} of {0.01 * scale_x})")
+        if c["pres_ifc"][-1] >= 110000.0:
+            raise SystemExit(f"gems_bands: {name}: ICON's ozone is undefined at this surface pressure")
         names.append(name)
         cols.append(c)
 
-    c = base("low")                                                 # candidate test pres < 375 hPa
+    c = base("low", 85000.0)                                        # candidate test pres < 375 hPa
     k = tropopause(c)
     scale(c, 37500.0 * (1.0 - half) / c["pres"][k])
     add("window_375", c, 37500.0 - c["pres"][k], 37500.0)
