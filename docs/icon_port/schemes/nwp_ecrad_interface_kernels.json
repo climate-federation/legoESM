@@ -40,7 +40,7 @@
    "oracle_match": true,
    "differentiable": true,
    "tested": true,
-   "note": "packages/atmosphere/legoesm/atmosphere/physics/radiation/icon_ecrad_interface.py; bitwise vs the compiled ICON routine on the banked fixtures (23 cases, 40 kernel runs); all branches (general cloud optics or not, own or external radii, SCM, fsd, ecrad_check_input clamp); cloud threshold, large-hydrometeor threshold, radius clamps and the clamp at 1 are smooth by default (gaps recorded per site); ecRad's set_overlap_param is not ported here; operand order of the MIN / MAX sites taken from the disassembly, not observable in the fixtures"
+   "note": "packages/atmosphere/legoesm/atmosphere/physics/radiation/icon_ecrad_interface.py; bitwise vs the compiled ICON routine on the banked fixtures (23 cases, 40 kernel runs); all branches (general cloud optics or not, own or external radii, SCM, fsd, ecrad_check_input clamp); cloud threshold, large-hydrometeor threshold, radius clamps and the clamp at 1 are smooth by default (gaps recorded per site); ecRad's set_overlap_param is not ported here; operand order of the MIN / MAX sites taken from the disassembly, not observable in the fixtures (the droplet clamp is, see reff_droplet)"
   },
   {
    "file": "src/atm_phy_nwp/mo_nwp_ecrad_utilities.f90",

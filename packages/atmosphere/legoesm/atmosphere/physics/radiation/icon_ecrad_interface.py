@@ -334,7 +334,7 @@ def reff_droplet(cfg: IconEcradInterfaceConfig, zlwc, zcdnc, zland, zglac, zfact
     zkap = _ZKAP_CONT * (zland - zglac) + _ZKAP_MRTM * (1.0 - zland + zglac)
     number = zcdnc * _PER_M3_TO_PER_CM3
     # (almost) no droplets, differentiable mode: where ICON's ratio is Inf (upper clamp) the derivative is 0 instead of NaN
-    no_drops = sw.diff & (zlwc / number == jnp.inf)
+    no_drops = sw.diff & (jnp.divide(zlwc, number) == jnp.inf)
     ratio = stable_div(zlwc, jnp.where(no_drops, 1.0, number))
     x = jnp.where(no_drops, jnp.inf, zfact * zkap * _root(sw, ratio, _ONE_THIRD, ratio != 0.0))
     return _clamp(sw, fmax_gf10(_REFF_LIQ_MIN, fmin_gf10(_REFF_LIQ_MAX, x)), x, _REFF_LIQ_MIN, _REFF_LIQ_MAX)
