@@ -48,11 +48,11 @@ equal at degree 60 and at most 5.1e-14 apart, 17508 of 94878 and 1.4e-12 at degr
 |---|---|---|---|
 | O1 | private module state (`rcoeff`, `sigma`, `gcoeff`, `nstart` ...) | both files compiled unedited; the compiler flag `-DPRIVATE=PUBLIC` for the generator only; the build without it gives the same patterns bit for bit | explicit carry (NamedTuple): `rcoeff`, `ntime`; static set-up: bands, `sigma` / `gcoeff`, `tau`, `nstep` |
 | O2 | framework modules | storage only; every stub names the ICON line it stands for | inputs |
-| O3 | `RANDOM_NUMBER`, single precision | compiler dependent; values are multiples of 2**-24, 0 allowed, 1 excluded | uniforms are an input array, `2*nlen(j)` per pattern and scale, pattern outer loop, scale inner loop |
-| O4 | `ntime` never initialised (declared :63, only ever `ntime+1`, :372) | the fresh library holds 0 in every case (log); the wrapper sets 0 | carry starts at 0 |
-| T1 | kinds: coefficients, spectrum, normals, `phi`, `xlon`, sin/cos in single; Legendre functions, sum over modes, `spg` in double | `sp`, `wp` written at every literal of the ported routines: the `-fdefault-real-8` library is byte-identical to the oracle | explicit float32 / float64, never x64 promotion of a literal |
+| O3 | `RANDOM_NUMBER`, single precision | compiler dependent; values are multiples of 2**-24, 0 allowed, 1 excluded | uniforms are an input array, `2*nlen(j)` per pattern and scale, pattern outer loop, scale inner loop; within a block the pairs of Box-Muller are neighbours, and of the resulting normals the first `nlen` are the real parts |
+| O4 | `ntime` never initialised (declared :69, only ever `ntime+1`, :372) | the fresh library holds 0 in every case (log); the wrapper sets 0 | carry starts at 0 |
+| T1 | kinds: coefficients, spectrum, normals, `phi`, `xlon`, sin/cos in single; Legendre functions, sum over modes, `spg` in double | every inexact literal carries `sp` or `wp`; the only literals without a kind are the two `2.0` of :166-167, exact in both kinds. With `-fdefault-real-8 -fdefault-double-8` the library is byte-identical to the oracle | explicit float32 / float64, never x64 promotion of a literal |
 | T2 | `phi`: init :198 `EXP(-REAL(dtime,sp)/tau*nstep)` in single; step :386 `EXP(-dtime/tau*nstep)` in double, then rounded to single | two different numbers in general | two expressions; negation after the product (object file) |
-| T3 | `phi*rcoeff + sigma*random_normals`, `1/SQRT(1-phi**2)*sigma*random_normals` (:322, :399, :406): real times complex | gfortran converts the real to complex and forms all four products (object file of `stochastic_pattern_step`: 4 `mulss` per product, two of them with 0): real part `r*a - 0*b`, imaginary part `r*b + 0*a` | the four products written out: equal to `r*a`, `r*b` for finite values up to the sign of a zero, but an infinite part turns the other part into NaN |
+| T3 | `phi*rcoeff + sigma*random_normals`, `1/SQRT(1-phi**2)*sigma*random_normals` (:308, :320, :396, :403): real times complex | gfortran converts the real to complex and forms all four products (object file of `stochastic_pattern_step`: 4 `mulss` per product, two of them with 0): real part `r*a - 0*b`, imaginary part `r*b + 0*a` | the four products written out: equal to `r*a`, `r*b` for finite values up to the sign of a zero, but an infinite part turns the other part into NaN |
 | T4 | left-to-right products: `kappaT*n*(n+1)`, `-pi8*kappaT*(n*n+m*m)`, `(2*n+1)*EXP(..)`, `re*COS*COS - im*SIN*SIN` | integers up to 250*251 are exact in single | same order, integers converted to float32 |
 | T5 | sequential sums: `fsum` over n (or n, m), `spg` over pattern, scale, n, m | not associative | `lax.scan` / `cumsum`-free loop in ICON's order; a vectorised `sum` is not bitwise |
 | T6 | `EXP`, `COS`, `SIN`, `LOG` | libm calls: `expf` 5 in init, `exp` 1 in step, `cosf`/`sinf` 3/3 in the synthesis, `cosf`/`sinf`/`logf` 1/1/2 in Box-Muller (`banked/libm_calls.txt`) | glibc hooks, single AND double |
@@ -61,9 +61,9 @@ equal at degree 60 and at most 5.1e-14 apart, 17508 of 94878 and 1.4e-12 at degr
 | T9 | band: `n*sigmacoeff(n) > sigm` (first maximum), `nloc +- pmodes/2` (integer division), clipped to 1..250; `pmodes <= 0`: `nloc/3` .. 250 | depends on the namelist only | static Python integers |
 | T10 | `nstep = MAX(MIN(INT(MINVAL(ptime)/(4*dtime)),10),1)` (:176) | static; `INT` truncates | static Python integer; MINVAL over all five entries (quirk Q2) |
 | T11 | `MOD(ntime,nstep) == 0` (:374, :445) | the counter is carried; the step draws and the synthesis writes only then, otherwise the pattern array keeps its values | carry `ntime`; `spg` is INOUT |
-| T12 | `spg(:,:) = 0` before the sum (:457, :482) | whole array, also outside `istart:iend` | cells outside the range give 0 |
-| T13 | `f1`, `f2` of `PlmON`: order of the products and divisions differs between m = 0 and m > 0 (:194-201) | `DBLE()` | tables in numpy float64, same order |
-| T14 | `phase * pmm * sqr(..) / sqr(..)`, `rescalem = rescalem*u` (:246-275) | scaled by 1e-280 against underflow | sequential recursion in m and l |
+| T12 | `spg(:,:) = 0` before the sum (:458, :482) | whole array, also outside `istart:iend` | cells outside the range give 0 |
+| T13 | `f1`, `f2` of `PlmON`: order of the products and divisions differs between m = 0 and m > 0 (:197-203) | `DBLE()` | tables in numpy float64, same order |
+| T14 | `phase * pmm * sqr(..) / sqr(..)`, `rescalem = rescalem*u` (:239-275) | scaled by 1e-280 against underflow | sequential recursion in m and l |
 
 ## ICON's behaviour that a reader would not expect (ported exactly unless the coordinator says otherwise)
 
@@ -73,16 +73,16 @@ equal at degree 60 and at most 5.1e-14 apart, 17508 of 94878 and 1.4e-12 at degr
 |---|---|---|
 | Q1 | The Legendre argument is latitude * 2/pi (:479), not sin(latitude). The map is still smooth and its variance is the same everywhere (the sum over m does not depend on the argument), but the harmonics are evaluated at a displaced latitude, so its length scale changes with latitude. | read |
 | Q2 | `nstep` uses the smallest of ALL five time scales; the namelist pads with 0 (`mo_nwp_phy_nml.f90:262-266`), so nstep = 1 unless five scales are set. | bank: nstep = 1 in every case except the three with five scales (3, 10, 3) |
-| Q3 | The number of scales is counted in the first `spg_num` entries only (:131). Fewer patterns than scales (say one pattern, two scales, which the namelist text calls independent) drops scales, and because the other lists still hold more entries it runs into a consistency check that reads a variable that was never set (:133-144). | read; not run |
-| Q4 | `nlen = nend*(nend+3)/2 - (nstart-3)*nstart/2 + 1` (:258) is larger than the number of modes by 2*nstart, so more numbers are drawn than used, and the imaginary parts start after `nlen`, not after the number of modes. | bank: 631 against 629 modes, 31221 against 31161 |
-| Q5 | With more than 31501 numbers per scale (nend = 250 and nstart < 18; or 178 or more Fourier modes) init writes past the end of its local array (:114, :297). | read: arithmetic; not run |
-| Q6 | A uniform of exactly 0 gives log(0): the coefficient becomes infinite or NaN and stays so for the rest of the run. RANDOM_NUMBER may return 0 (values are multiples of 2**-24). | bank: `kernel_box_muller`, 15 infinities and 1 NaN from the 8 pairs with first value 0 |
+| Q3 | The number of scales is counted in the first `spg_num` entries only (:132). Fewer patterns than scales (say one pattern, two scales, which the namelist text calls independent) drops scales, and because the other lists still hold more entries it runs into a consistency check that reads a variable that was never set (:133-144). | read; not run |
+| Q4 | `nlen = nend*(nend+3)/2 - (nstart-3)*nstart/2 + 1` (:256) is larger than the number of modes by 2*nstart, so more numbers are drawn than used, and the imaginary parts start after `nlen`, not after the number of modes. | bank: 631 against 629 modes, 31221 against 31161 |
+| Q5 | With more than 31501 numbers per scale (nend = 250 and nstart < 18; or 178 or more Fourier modes) init writes past the end of its local array (:119, :295). | read: arithmetic; not run |
+| Q6 | A uniform of exactly 0 in the FIRST position of a Box-Muller pair gives log(0): both normals of the pair become infinite or NaN, and so does every coefficient that uses them, for the rest of the run (0 in the second position is harmless, and so is a pair whose normals are not used, Q4). RANDOM_NUMBER may return 0 (values are multiples of 2**-24). | bank: `kernel_box_muller`, 15 infinities and 1 NaN from the 8 pairs with first value 0 |
 | Q7 | The Fourier sum skips a mode unless its real OR imaginary part is larger than +1e-16 (:464): the test has no absolute value, so every mode with two negative parts is left out, a quarter of them on average. | bank: `fou_tall_box` 109 of 450, `fou_two_patterns_two_scales` 347 of 1350 |
-| Q8 | The standard deviation of the map is far below the square root of the namelist's "variance in grid point space": on the globe variance/(8 pi) (0.20 for a variance of 1), with Fourier modes about 0.03 for a variance of 1. | bank: rms over cells and calls 0.17 to 0.20 in the five global-harmonics cases with variance 1 whose band holds the dominant wave number and is not cut short at 250, 0.018 and 0.032 in the two Fourier cases with variance 1. The factor 8 pi is arithmetic (sum over m of P^2 = (2n+1)/(4 pi), which the banked degree-60 values satisfy to 4e-14, times 1/2 from :234) |
+| Q8 | The variance of the map is far below the namelist's "variance in grid point space": with spherical harmonics it is variance * R / (8 pi), R = the share of the spectrum, summed over degrees 1 to 250, that lies in the band kept (standard deviation 0.20 for a variance of 1 and R = 1); with Fourier modes variance * 0.75 / (64 pi^2) (0.034), the 0.75 from Q7. | arithmetic: sum over m of P^2 = (2n+1)/(4 pi), which the banked degree-60 values satisfy to 4e-14, and the 2 of :227; :218 and the mean 1/2 of the products of sines and cosines. Bank, rms over cells and calls, variance 1: 0.17 to 0.20 in the five spherical cases with a wide band, 0.08 in `sph_short_capped` (cut at 250), 0.018 and 0.032 with Fourier modes |
 | Q9 | A second init (ICON's incremental analysis update calls it twice) draws new coefficients but does not reset `ntime`, so the calling interval keeps its phase. | bank: `sph_reinit` |
 | Q10 | :308 reads `gcoeff(m,n,j)` where :305 wrote `gcoeff(m,n,jj)`. Harmless: the value depends on the scale only, so all patterns of a scale hold the same number (the scouting report called this wrong for more than one pattern; it is not). | read; `fou_two_patterns_two_scales` |
-| Q11 | `rcoeff` is allocated down to the smallest `nstart(1:spg_num)`, which includes entries never set when there are fewer scales than patterns (:265). Only the array's extent depends on it. | bank keeps the rows of the set scales |
-| Q12 | In a limited area the box is doubled in both directions and the shorter side in radians sets the length scale (:158-164); the convergence of the meridians is not considered. | read |
+| Q11 | `rcoeff` is allocated down to the smallest `nstart(1:spg_num)`, which includes entries never set when there are fewer scales than patterns (:266). Only the array's extent depends on it. | bank keeps the rows of the set scales |
+| Q12 | With Fourier modes the box is doubled in both directions and the shorter side in radians times the Earth's radius takes the place of the radius (:163-168); the convergence of the meridians is not considered. Spherical harmonics in a limited area use the Earth's radius. | read |
 
 Branches on traced state (`grep -n -i '\bIF\b\|MAX\|MIN\|ABS\|MERGE\|WHERE'` on :366-:532): one, the skip test :464 on `rcoeff`. All others depend on the
 namelist, on the call counter or on the message level. Latitude, longitude, the box and the band are static.
@@ -111,7 +111,8 @@ Cells: 36 on the globe (both poles, equator, both sides of the date line, 1e-7 r
 corners first). Kernels: `kernel_box_muller` (all 64 pairs of 0, 2**-24, 2**-23, 0.25, 0.5, 0.75, 1-2**-23, 1-2**-24, then 400 values; and one packing of 100 uniforms),
 `kernel_plmon` (degree 0, 1, 2, 10, 60 at 12 arguments, 250 at 3; the two options ICON does not use; four error codes; the index for degree <= 12).
 File layout: see the head of `run_oracle.py`. The uniforms are banked because a gate proves they are ICON's: after each drawing call the generator is set back, the
-same number of values is drawn, and the end state must equal the state ICON left. The seed is the one ICON prints (`iseed = ...`, message level above 5, therefore
+same number of values is drawn, and the end state must equal the state ICON left (same start, same number: the same stream, in stream order). That every value sits
+where the layout says is checked for each init: the signs of all coefficients, real and imaginary, equal the signs of ICON's own Box-Muller normals of the banked uniforms. The seed is the one ICON prints (`iseed = ...`, message level above 5, therefore
 init always runs with level 6 or more).
 
 ## Evidence
@@ -122,7 +123,7 @@ All runs so far on node g210 (CPU in `banked/manifest.txt`) except where another
 - The bank is the output of job 11942084 (ae3c5060ca, `NO_BANK=1`): `RESULT fixtures 19 cases written`, `ORACLE_JOB_DONE`. 2,456,432 bytes in 19 files.
 - It is reproduced from the committed tree: job 11942096 (685701565b): `[banked] RESULT compare BITWISE: 682 arrays of 19 cases equal, 0 differ`.
 - Controls, same job: `[cov]`, `[r8]` and `[chk]` each `RESULT compare BITWISE: 682 arrays of 19 cases equal, 0 differ`. "r8" is `-fdefault-real-8 -fdefault-double-8`: its
-  library has the same sha256 as the oracle (`lib_oracle`, `lib_r8` in the manifest), so no default-real number exists in the compiled files. "chk" has all run-time
+  library has the same sha256 as the oracle (`lib_oracle`, `lib_r8` in the manifest): no result depends on the kind of a default-real number. "chk" has all run-time
   checks and signalling-NaN initialisation of local reals.
 - Visibility flag: `[plain] RESULT compare BITWISE: 17 arrays of 19 cases equal, 0 differ (arrays out_spg* only)`: the module compiled without `-DPRIVATE=PUBLIC` gives the same 17 series of patterns.
 - `-fdefault-real-8` alone (information, not a gate): 16 of 682 arrays differ, only Legendre values (at most 1.5e-12 at degree 250) and patterns made from them (at most 1.3e-14):
@@ -174,8 +175,8 @@ Closing vote and harness review: running.
 - Open votes: none.
 
 OPEN FOR COORDINATOR:
-1. Q8: the realised variance is not the namelist's; a user of the kernel has to know. The hard form stays ICON's.
-2. Q6: a uniform of exactly 0 poisons the run in ICON (about one step in 27000 with the default 631 pairs per step: arithmetic, 631 / 2**24). The port's uniforms are an input; whether the
+1. Q8: the realised variance is about 25 times (spherical harmonics) and 850 times (Fourier) smaller than the namelist's; a user of the kernel has to know. The hard form stays ICON's.
+2. Q6: a uniform of exactly 0 can poison a run in ICON (about one step in 27000 with the default 631 pairs per step: arithmetic, 631 / 2**24). The port's uniforms are an input; whether the
    default form should guard against 0 is a decision for stage C.
 3. Q5 and Q3 are defects of ICON (write past an array; test of a variable never set); worth a note to the ICON developers, not our port.
 4. Q7: the skip test drops modes by sign, probably not intended; ported as it is.

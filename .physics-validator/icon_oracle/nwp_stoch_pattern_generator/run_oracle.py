@@ -130,6 +130,7 @@ def run_sequence(o, name):
         band = o.bands(sc["nscales"])
         drew = op[0] == "init" or not np.array_equal(o.seed(), s0)
         if drew:
+            lib.oracle_config(I(c["limited_area"]), I(0), I(c["member"]))         # the replay issues no messages
             before = ((lambda: lib.oracle_reseed(I(o.k), I(rec["seed"][-1]))) if op[0] == "init"
                       else (lambda: lib.oracle_seed_put(I(o.k), ptr(s0))))
             rec["uniforms"].append(o.replay(before, npat, band[2]))
@@ -143,6 +144,16 @@ def run_sequence(o, name):
                 inside[jj, n - n_low, slice(b, e + 1) if sc["lfourier"] else slice(0, n + 1)] = True
         if np.any(rc[~inside] != 0.0) or not np.all(np.isfinite(rc)):
             raise SystemExit(f"case {name}: rcoeff outside its band is not zero, or not finite; no fixture written")
+        if op[0] == "init":                                    # position of every uniform: coefficient = positive factor * normal
+            z = rec["uniforms"][-1].copy()
+            lib.oracle_box_muller(I(z.size), ptr(z))           # ICON's own; every block has an even length
+            at = 0
+            for jj in range(rc.shape[0]):
+                n, x = int(band[2][jj % sc["nscales"]]), rc[jj][inside[jj]]          # rows n, columns m = ICON's order
+                for part, start in ((x.real, at), (x.imag, at + n)):
+                    if not np.all((np.sign(part) == np.sign(z[start:start + x.size])) | (part == 0.0)):
+                        raise SystemExit(f"case {name}: a coefficient and its normal have different signs; no fixture written")
+                at += 2 * n
         rec["drew"].append(drew)
         rec["ntime"].append(ntime)
         rec["rcoeff"].append(rc[:, sl])
@@ -167,7 +178,9 @@ def run_sequence(o, name):
                "zero_coeff": int(np.sum(r == 0.0)), "messages": int(out["set_messages"])}
         if sc["lfourier"]:                                     # :464 keeps a mode if either part is > 1e-16
             keep, big = (r.real > thr) | (r.imag > thr), (np.abs(r.real) > thr) | (np.abs(r.imag) > thr)
-            cen.update(kept=int(keep.sum()), skipped_both_negative=int((~keep & big).sum()), skipped_tiny=int((~keep & ~big).sum()))
+            neg = ~keep & (r.real < 0) & (r.imag < 0) & big
+            cen.update(kept=int(keep.sum()), skipped_both_negative=int(neg.sum()), skipped_other_sign=int((~keep & big & ~neg).sum()),
+                       skipped_tiny=int((~keep & ~big).sum()))
         print(f"CENSUS {name}: nstep={sc['nstep']} nstart={band[0].tolist()} nend={band[1].tolist()} nlen={band[2].tolist()} "
               + " ".join(f"{k}={v}" for k, v in cen.items()) + f" spg_rms={np.sqrt(np.mean(out['out_spg']**2)):.3g}")
     return out

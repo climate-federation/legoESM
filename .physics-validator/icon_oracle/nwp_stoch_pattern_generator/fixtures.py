@@ -50,7 +50,7 @@ def box_cells(n, seed, box):
 
 BASE = dict(limited_area=0, plam=1, msg_level=0, member=0, npat=1, dtime=360.0, box=None, ncell=36, cseed=1,
             istart=1, iend_off=0)
-# ICON's namelist defaults (mo_nwp_phy_nml.f90:257-268); plam = .TRUE. is ignored on the globe
+# ICON's namelist defaults (mo_nwp_phy_nml.f90:257-268) with one pattern (default spg_num = 0); plam is ignored on the globe
 DEFAULT = dict(plength=pad(1000 * KM), ptime=pad(3600.0), pvar=pad(1.0), pmodes=pad(50, kind=int))
 FIVE = dict(npat=5, ncell=16, plength=pad(2000 * KM, 1500 * KM, 1000 * KM, 800 * KM, 500 * KM),
             pvar=pad(0.3, 0.2, 0.2, 0.2, 0.1), pmodes=pad(6, 6, 6, 4, 5, kind=int))
