@@ -23,14 +23,18 @@ _CAM6 = {
     "cam_dry_adjustment": True, "cam_dew_limiter": True,
 }
 
+_PATHS = [w for f in ("ic-path", "forcing-path", "sic-path", "solar-file", "ozone-file", "ghg-file",
+                      "aerosol-file", "volcanic-aerosol-file", "topography", "output")
+          for w in (f"--{f}", f"/dummy/{f}")] + ["--days", "10"]
+
 
 def _launched(deck):
-    """The deck resolved as run_amip resolves it (grid lane settled); no launch paths."""
+    """The deck resolved as run_amip resolves it, with dummy launch paths."""
     from scripts.run.run_amip import (
         _postprocess_args, build_arg_parser, build_config_from_args)
     p = build_arg_parser()
     p.set_defaults(**load_yaml_config(str(deck), p))
-    return build_config_from_args(_postprocess_args(p.parse_args([]), p))
+    return build_config_from_args(_postprocess_args(p.parse_args(_PATHS), p))
 
 
 def _errors(cfg):
@@ -55,7 +59,6 @@ def test_faithful_deck_selects_cam6_and_production_does_not():
 
 @pytest.mark.parametrize("deck", ["_cam6_control", "_cam6_faithful"])
 def test_cam6_decks_add_no_validation_error_to_production(deck):
-    # a bare deck lacks the launch-time paths, so compare the complaints
     prod = _errors(_launched(_AMIP / "amip_production.yaml"))
     new = [e for e in _errors(_launched(_AMIP / f"amip_production{deck}.yaml")) if e not in prod]
     assert not new, new
