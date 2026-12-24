@@ -86,7 +86,7 @@ MUTANTS = {
     "deficit_covariance_sign": ("_deficit_variance", "- 2.0 * p_th", "+ 2.0 * p_th"),
     "buoyancy_order": ("_buoyancy_weights", "cover * a_th * col.p_th / col.q_th",
                        "cover * (a_th * col.p_th) / col.q_th"),
-    "cloud_tail": ("sgscld_b95", "q1) - 1.0)", "q1))"),
+    "cloud_tail": ("sgscld_b95", "q1, 0.0) - 1.0)", "q1, 0.0))"),
     "cloud_tie": ("sgscld_b95", "q1 >= q_max", "q1 > q_max"),
     "stabfun_order": ("stabfun_tkesv_light", "cl.cl4s2n2_lt * l2s2 * l2n2", "cl.cl4s2n2_lt * (l2s2 * l2n2)"),
     "stabfun_iterations": ("stabfun_tkesv_light", "range(_NITER_TKE2)", "range(_NITER_TKE2 - 1)"),
@@ -98,8 +98,8 @@ MUTANTS = {
     "pstab_term": ("pstab2_5", "cl.ctt * cl.c2 * cl.d * y", "cl.ctt * cl.c1 * cl.d * y"),
     "qstab_term": ("qstab2_5", "+ 4.0 * fu * fu * x * x", "+ 4.0 * fu * (fu * x * x)"),
     "minimum_order": ("minimum_diffusivities", "red_m * _KMIN_SMOOTH_FAC * dz", "red_m * (_KMIN_SMOOTH_FAC * dz)"),
-    "minimum_order_ramp": ("minimum_diffusivities", "fmin(1.0, red_h * ramp)",
-                           "fmin(1.0, tkred_sfc_h[:, None] * (red_m * ramp))"),
+    "minimum_order_ramp": ("minimum_diffusivities", "_min(sw, 1.0, red_h * ramp)",
+                           "_min(sw, 1.0, tkred_sfc_h[:, None] * (red_m * ramp))"),
     "step_flux_sign": ("turb_tkesv", "buo_factor * th_l_th_v\n    w_q_t", "-buo_factor * th_l_th_v\n    w_q_t"),
     "step_filter": ("turb_tkesv", "(1.0 - cfg.ftimesmth_var) * old", "old - cfg.ftimesmth_var * old"),
     "step_old_tau_e": ("turb_tkesv", "tau_e = length * jnp.sqrt(tke_new) / c_eps_var", "tau_e = tau_e"),
@@ -229,9 +229,10 @@ class Tally:
         print(f"RESULT {group}: " + ("BITWISE" if not n else f"{n} arrays differ"))
 
 
-def config(o):
+def config(o, widths=tk.ICON_TKESV_HARD_LIMIT):
+    """the configuration of a banked call; ``widths`` = the hard limit unless smooth_gaps.py asks for another one"""
     tk_ = dict(zip(("tkhmin", "tkmmin", "tkhmin_strat", "tkmmin_strat"), o["tk"], strict=True))
-    return tk.IconTkesvConfig(itype_satpres=o["satpres"], **tk_)
+    return tk.IconTkesvConfig(itype_satpres=o["satpres"], **tk_, **widths)
 
 
 @functools.lru_cache(maxsize=None)
@@ -251,6 +252,15 @@ def inputs(bank, meta, name):
     return {**a, **{k[3:]: z[k] for k in z.files if k.startswith("in_")}}
 
 
+def call(meta, name, a, widths=tk.ICON_TKESV_HARD_LIMIT):
+    """the port's result for the inputs ``a`` of a banked call"""
+    o, a = meta[name]["opts"], {k: jnp.asarray(v) for k, v in a.items()}
+    if meta[name]["kind"] == "step":
+        return step_fn(config(o, widths), o["kstart_moist"], bool(o["ltmpcor"]))(a, o["dt"])
+    a["tke_sfc"] = a.pop("tke")[:, -1]
+    return init_fn(config(o, widths))(a)
+
+
 def run_case(bank, meta, name):
     """{output: (oracle, port)} on the levels ICON writes"""
     m, a = meta[name], inputs(bank, meta, name)
@@ -258,12 +268,7 @@ def run_case(bank, meta, name):
     want = STEP_IN if step else [*INIT_IN, "tke"]
     if sorted(a) != sorted(want):
         raise SystemExit(f"{name}: inputs {sorted(set(a) ^ set(want))} missing or unexpected")
-    if step:
-        fn = step_fn(config(o), o["kstart_moist"], bool(o["ltmpcor"]))
-        out = fn({k: jnp.asarray(v) for k, v in a.items()}, o["dt"])
-    else:
-        a["tke_sfc"] = a.pop("tke")[:, -1]
-        out = init_fn(config(o))({k: jnp.asarray(v) for k, v in a.items()})
+    out = call(meta, name, a)
     z = np.load(bank / f"{name}.npz")
     banked = {k[4:]: z[k] for k in z.files if k.startswith("out_")}
     if set(banked) != set(STEP_OUT if step else INIT_OUT) - ABSENT.get((m["kind"], o["omit"]), set()):
@@ -281,7 +286,7 @@ def run_kernels(bank):
     """{(call, output): (oracle, port)} of the direct calls"""
     z = np.load(bank / "kernels.npz")
     get = lambda n: {k: jnp.asarray(z[f"in_{n}_{k}"]) for k in KERNELS[n][0]}  # noqa: E731
-    cfg, res = tk.IconTkesvConfig(), {}
+    cfg, res = tk.IconTkesvConfig(**tk.ICON_TKESV_HARD_LIMIT), {}
     cl = tk.closure(cfg)
 
     def put(tag, names, values, lev=slice(None)):
@@ -295,7 +300,7 @@ def run_kernels(bank):
             tk.tetens_vapor_pressure(tk._exp, c.c1es, c.c3les, c.c4les, tk._TMELT, t), *tk.saturation(c, t, p)))(**{
                 "t": a["temp"], "p": a["pres"]}))
     a, inner = get("stabfun"), slice(1, -1)
-    put("stabfun", KERNELS["stabfun"][1], jax.jit(functools.partial(tk.stabfun_tkesv_light, cl))(
+    put("stabfun", KERNELS["stabfun"][1], jax.jit(functools.partial(tk.stabfun_tkesv_light, cfg, cl))(
         *(a[k][:, inner] for k in ("c_eps_v", "tke", "length", "s2", "bvf", "pt"))), inner)
     put("cloud", KERNELS["cloud"][1], jax.jit(functools.partial(tk.sgscld_b95, cfg, cl))(**get("cloud")))
     a = get("solve")

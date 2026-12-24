@@ -37,9 +37,19 @@ import jax.numpy as jnp
 import numpy as np
 from legoesm.atmosphere.physics.microphysics.icon_aes_graupel import icon_aes_specific_humidity
 from legoesm.atmosphere.physics.microphysics.icon_graupel import IconGraupelConfig, icon_graupel_coefficients
+from legoesm.atmosphere.physics.microphysics.icon_switches import (
+    Switches,
+    and_,
+    as_weight,
+    clip_q,
+    if_,
+    nonzero,
+    not_,
+    tetens_vapor_pressure,
+)
 from legoesm.atmosphere.physics.microphysics.icon_switches import fmax_gf10 as fmax
 from legoesm.atmosphere.physics.microphysics.icon_switches import fmin_gf10 as fmin
-from legoesm.atmosphere.physics.microphysics.icon_switches import tetens_vapor_pressure
+from legoesm.core.smooth import sqrt_rel, validate_smoothing_width
 from legoesm.timestepping.tridiagonal import thomas_solve
 
 from legoesm import constants
@@ -133,6 +143,43 @@ class IconTkesvConfig(NamedTuple):
     tkmmin_strat: float = 4.0       # [m2 s-1] stratosphere, momentum
     # --- saturation coefficients: 1 = DWD (ICON default), 2 = IFS ---
     itype_satpres: int = 1
+    # --- RULE 5 smoothing widths; 0 = ICON's hard switch ---
+    limiter_rel_width: float = 0.01        # MIN / MAX of two operands: C1 band width*(|a|+|b|)
+    positive_part_rel_width: float = 0.01  # MAX(x, 0): C1 band width*(size of the terms of x)
+    comparison_rel_width: float = 0.01     # tests on the state: C1 step over width*(size of the terms)
+    presence_width: float = 1.0e-9         # [kg/kg] cloud water present: C1 step over 1e-25 .. 1e-25 + this
+
+
+WIDTH_FIELDS = ("limiter_rel_width", "positive_part_rel_width", "comparison_rel_width", "presence_width")
+ICON_TKESV_HARD_LIMIT = {k: 0.0 for k in WIDTH_FIELDS}
+_CMP = "comparison_rel_width"
+
+
+def switches(cfg):
+    """The RULE 5 switches of ``cfg`` (static widths, validated)."""
+    w = {k: getattr(cfg, k) for k in WIDTH_FIELDS}
+    for k, v in w.items():
+        validate_smoothing_width(f"IconTkesvConfig.{k}", v)
+    return Switches(w)
+
+
+def _max(sw, a, b):
+    """``MAX(a, b)`` with the limiter width; hard form = gfortran 10.2's (T4)."""
+    return fmax(a, b) if sw.w["limiter_rel_width"] == 0 else sw.max(a, b)
+
+
+def _min(sw, a, b):
+    return fmin(a, b) if sw.w["limiter_rel_width"] == 0 else sw.min(a, b)
+
+
+def _floored(sw, x, scale):
+    """``MAX(x, 1e-25)`` of a variance or TKE whose square root is taken too.  Smooth form: 0 for ``x <= 0``,
+    ``sqrt_rel(x)**2`` up to ``width * scale``, ``x`` above, so that ``x`` and ``sqrt(x)`` are both C1."""
+    w = sw.w["positive_part_rel_width"]
+    if w != 0:
+        root = sqrt_rel(x, scale, w)
+        x = jnp.where(x >= w * scale, x, root * root)
+    return _max(sw, _SMALL, x)
 
 
 class Closure(NamedTuple):
@@ -261,8 +308,9 @@ def _column(cl, hhl, rdz_half, epr, u, v, t, qv, qc):
 
 
 def _deficit_variance(p_th, q_th, tt, qq, qt):
-    """Variance of the saturation deficit [(kg/kg)2] from the scalar (co)variances (:984)."""
-    return (qq + p_th * p_th * tt - 2.0 * p_th * qt) / (q_th * q_th)
+    """Variance of the saturation deficit [(kg/kg)2] from the scalar (co)variances (:984), and the size of its terms."""
+    return ((qq + p_th * p_th * tt - 2.0 * p_th * qt) / (q_th * q_th),
+            (jnp.abs(qq) + p_th * p_th * jnp.abs(tt) + 2.0 * jnp.abs(p_th * qt)) / (q_th * q_th))
 
 
 def _buoyancy_weights(col, q_t, th, temp, q_l, cover):
@@ -273,33 +321,77 @@ def _buoyancy_weights(col, q_t, th, temp, q_l, cover):
     return dry_part, wet_part
 
 
+def _stratification(sw, cl, col, dry_part, wet_part):
+    """Minus the squared buoyancy frequency [s-2] (:1196), the size its sign is judged against, and the dissipation
+    constant, which depends on that sign (:1226)."""
+    heat, water = col.grad_th_l * dry_part, col.grad_q_t * wet_part
+    bvf = col.beta * (heat + water)
+    size = jnp.abs(col.beta) * (jnp.abs(heat) + jnp.abs(water)) + (_XRI_S2_MIN + col.s2)
+    return bvf, size, if_(sw.gt(_CMP, -bvf > 0.0, -bvf, size), cl.c_eps_ssl, cl.c_eps)
+
+
+def _theta_v_variance(sw, tt, qq, qt, dry_part, wet_part):
+    """Covariances of theta_l and q_t with the virtual potential temperature and the variance ``pt`` of the latter
+    (:1424-1457).  Where ``pt < 1e-25`` ICON sets it to 1e-25 and shrinks both covariances with it, to practically
+    nothing.  The smooth form blends all three towards such a triple as ``pt`` falls from ``width * (size of its
+    terms)`` to 1e-25; both forms keep ``pt = th_l_th_v * dry_part + q_t_th_v * wet_part``."""
+    th_l_th_v = tt * dry_part + qt * wet_part
+    q_t_th_v = qt * dry_part + qq * wet_part
+    pt = th_l_th_v * dry_part + q_t_th_v * wet_part
+    if sw.w[_CMP] != 0:
+        keep = sw.gt(_CMP, None, pt - _SMALL, jnp.abs(tt) * dry_part * dry_part
+                     + 2.0 * jnp.abs(qt * dry_part * wet_part) + jnp.abs(qq) * wet_part * wet_part)
+        least = _SMALL / (dry_part * dry_part + wet_part * wet_part)
+        return if_(keep, th_l_th_v, least * dry_part), if_(keep, q_t_th_v, least * wet_part), if_(keep, pt, _SMALL)
+    low = pt < _SMALL
+    pt = jnp.where(low, _SMALL, pt)
+    split = jnp.abs(th_l_th_v) > _SMALL
+    th_l_safe = jnp.where(split, th_l_th_v, 1.0)
+    th_l_low = pt / (dry_part + wet_part * q_t_th_v / th_l_safe)
+    return (jnp.where(low, jnp.where(split, th_l_low, 0.0), th_l_th_v),
+            jnp.where(low, jnp.where(split, q_t_th_v * th_l_low / th_l_safe, pt / wet_part), q_t_th_v), pt)
+
+
+def _cleared(sw, cld, q_l, q_t):
+    """ICON sets cover and liquid water to 0 where either is below 1e-25 (:5244).  That happens in the exponential tail,
+    which vanishes smoothly by itself, and in dry air: the smooth form fades both out with the total water."""
+    if sw.w["presence_width"] != 0:
+        moist = sw.pres(None, q_t, _SMALL)
+        return moist * cld, moist * q_l
+    clear = (cld < _SMALL) | (q_l < _SMALL)
+    return jnp.where(clear, 0.0, cld), jnp.where(clear, 0.0, q_l)
+
+
 def sgscld_b95(cfg, cl, svar, rcld, q_t):
     """Statistical cloud scheme (Bechtold et al. 1995): cover and liquid water [kg/kg] from the saturation
     deficit ``svar`` and its standard deviation ``rcld``."""
+    sw = switches(cfg)
     q_crit, q_max, q_exp = cfg.q_crit, cl.q_max, cfg.q_crit_exp
     no_sigma = rcld <= _SMALL
     cld_01 = jnp.abs((jnp.copysign(1.0, svar) + 1.0) * 0.5)
     sigma = jnp.where(no_sigma, 1.0, rcld)
     q1 = svar / sigma
-    cld_gauss = fmin(1.0, fmax(0.0, cfg.clc_diag * (1.0 + q1 / q_crit)))
+    cld_gauss = cfg.clc_diag * (1.0 + q1 / q_crit)
+    cld_gauss = _min(sw, 1.0, sw.pos(fmax(0.0, cld_gauss), cld_gauss, cfg.clc_diag * (1.0 + jnp.abs(q1) / q_crit)))
     parabola = sigma * (q1 + q_crit) * (q1 + q_max) / (2.0 * (q_crit + q_max))
-    pos, tail = q1 > 0.0, ~(q1 > q_exp)
-    cld_exp = _exp(jnp.where(pos, 0.0, q1) - 1.0)                # not used where pos; keeps it finite there
+    # the pieces join continuously in q1; the smooth form blends neighbours just above each join
+    pos, mix = sw.gt(_CMP, q1 > 0.0, q1, jnp.abs(q1) + q_crit), sw.cgt(q1 > q_exp, q1, q_exp)
+    cld_exp = _exp(jnp.where(nonzero(not_(pos)), q1, 0.0) - 1.0)     # finite where it is not used
     q_l_exp = cld_exp * sigma
-    q_l_gauss = jnp.where(q1 <= -q_crit, 0.0, parabola)
+    q_l_gauss = if_(sw.cgt(q1 > -q_crit, q1, -q_crit), parabola, 0.0)
     cld_mix = (-q1 * cld_exp + (q1 - q_exp) * cld_gauss) / (-q_exp)
     q_l_mix = (-q1 * q_l_exp + (q1 - q_exp) * q_l_gauss) / (-q_exp)
-    cld = jnp.where(pos, cld_gauss, jnp.where(tail, cld_exp, cld_mix))
-    q_l = jnp.where(pos, jnp.where(q1 >= q_max, svar, parabola), jnp.where(tail, q_l_exp, q_l_mix))
+    cld = if_(pos, cld_gauss, if_(mix, cld_mix, cld_exp))
+    q_l = if_(pos, if_(sw.cgt(q1 >= q_max, q1, q_max), svar, parabola), if_(mix, q_l_mix, q_l_exp))
     cld = jnp.where(no_sigma, cld_01, cld)
-    q_l = fmin(jnp.where(no_sigma, cld_01 * svar, q_l), q_t)
-    clear = (cld < _SMALL) | (q_l < _SMALL)
-    return jnp.where(clear, 0.0, cld), jnp.where(clear, 0.0, q_l)
+    q_l = _min(sw, jnp.where(no_sigma, cld_01 * svar, q_l), q_t)
+    return _cleared(sw, cld, q_l, q_t)
 
 
-def stabfun_tkesv_light(cl, c_eps_var, tke, length, s2, bvf, pt):
+def stabfun_tkesv_light(cfg, cl, c_eps_var, tke, length, s2, bvf, pt):
     """Equilibrium TKE ``tke2`` and the stability functions of momentum, scalars and the non-gradient scalar
     flux.  ``bvf`` is minus the squared buoyancy frequency, ``pt`` the scaled virtual temperature variance."""
+    sw = switches(cfg)
     ctt, c1, c2, cu, cb, cs1, cs2 = cl.ctt, cl.c1_lt, cl.c2_lt, cl.cu_lt, cl.cb_lt, cl.cs1_lt, cl.cs2_lt
     l2s2 = length * length * s2
     l2n2 = -(length * length) * bvf
@@ -310,11 +402,11 @@ def stabfun_tkesv_light(cl, c_eps_var, tke, length, s2, bvf, pt):
                  + (_ONE_THIRD * c1 + c2) * (_ONE_THIRD * c1 + c2) * l2n2 * l2n2 - cl.cl4s2n2_lt * l2s2 * l2n2
                  + 4.0 * cb * eps2 * pt * (1.0 + c1 * n2tau2 + (c1 * ctt * cs1) * s2tau2))
         tke2 = (0.5 / eps2) * ((cu * ctt + cs1 * cs2) * l2s2 - ((7.0 / 3.0) * c1 + c2) * l2n2     # coeff-ok: algebra
-                               + jnp.sqrt(fmax(0.0, discr)))
-        tke2 = fmax(_TKEMIN, tke2)
+                               + sw.sqrt(fmax(0.0, discr)))
+        tke2 = _max(sw, _TKEMIN, tke2)
         s2tau2, n2tau2 = l2s2 / (eps2 * tke2), l2n2 / (eps2 * tke2)
-    tkemax = fmax(tke, tke2)
-    tkerat = jnp.sqrt(fmin(1.0, tke / tke2))
+    tkemax = _max(sw, tke, tke2)
+    tkerat = sw.sqrt(_min(sw, 1.0, tke / tke2))
     s2tau2 = l2s2 / (eps2 * tkemax)
     n2tau2 = l2n2 / (eps2 * tkemax)
     t2tau2 = pt / (eps2 * tkemax * tkemax)
@@ -401,21 +493,22 @@ def qstab2_5(cl, x, y):
 def minimum_diffusivities(cfg, hhl, gz0, l_pat, tkred_sfc, tkred_sfc_h, trop_mask, innertrop_mask, xri):
     """Lower limits of the diffusivities of momentum and scalars on half levels 2..ke (:1868-1911).  Same logic as
     ``icon_turb_diffusion.tkv_minimum`` in another operation order and without its molecular floor (T13)."""
+    sw = switches(cfg)
     z, dz = hhl[:, 1:-1], hhl[:, 1:-1] - hhl[:, -1:]
     red_m, red_h = tkred_sfc[:, None], (tkred_sfc_h * tkred_sfc)[:, None]
-    smooth = ((gz0 < _GZ0_SMOOTH) & (l_pat > 0.0))[:, None]
+    smooth = and_(sw.cgt(gz0 < _GZ0_SMOOTH, _GZ0_SMOOTH, gz0), l_pat > 0.0)[:, None]
     ramp = _KMIN_OFS + _KMIN_FAC * dz
-    fakt = jnp.where(smooth, fmin(1.0, red_m * _KMIN_SMOOTH_FAC * dz), fmin(1.0, red_m * ramp))
-    fakt2 = jnp.where(smooth, fmin(1.0, red_h * _KMIN_SMOOTH_FAC * dz), fmin(1.0, red_h * ramp))
-    val1 = cfg.tkmmin * fmin(_KMIN_XRI_MAX, fmax(_KMIN_XRI_MIN, fakt * xri))
-    val2 = cfg.tkhmin * fmin(_KMIN_XRI_MAX, fmax(_KMIN_XRI_MIN, fakt2 * xri))
+    fakt = if_(smooth, _min(sw, 1.0, red_m * _KMIN_SMOOTH_FAC * dz), _min(sw, 1.0, red_m * ramp))
+    fakt2 = if_(smooth, _min(sw, 1.0, red_h * _KMIN_SMOOTH_FAC * dz), _min(sw, 1.0, red_h * ramp))
+    val1 = cfg.tkmmin * _min(sw, _KMIN_XRI_MAX, _max(sw, _KMIN_XRI_MIN, fakt * xri))
+    val2 = cfg.tkhmin * _min(sw, _KMIN_XRI_MAX, _max(sw, _KMIN_XRI_MIN, fakt2 * xri))
     if cfg.tkhmin_strat > 0.0 or cfg.tkmmin_strat > 0.0:
         fakt = fmin(1.0, _STRAT_FAC * fmax(0.0, z - _STRAT_BASE))
         x4 = 1.0 - _ONE_THIRD * trop_mask[:, None] * fmin(1.0, _STRAT_FAC * fmax(0.0, _STRAT_TROP - z))
         x4i = 1.0 - _TWO_THIRDS * innertrop_mask[:, None] * fmin(1.0, _STRAT_FAC * fmax(0.0, _STRAT_INNERTROP - z))
-        fakt = fakt * fmin(x4 * _STRAT_X4_FAC, fmax(_STRAT_SQRT_MIN, jnp.sqrt(xri)))
-        val1 = fmax(val1, cfg.tkmmin_strat * fmin(x4, x4i) * fakt)
-        val2 = fmax(val2, cfg.tkhmin_strat * x4 * fakt)
+        fakt = fakt * _min(sw, x4 * _STRAT_X4_FAC, _max(sw, _STRAT_SQRT_MIN, jnp.sqrt(xri)))
+        val1 = _max(sw, val1, cfg.tkmmin_strat * fmin(x4, x4i) * fakt)
+        val2 = _max(sw, val2, cfg.tkhmin_strat * x4 * fakt)
     return val1, val2
 
 
@@ -455,7 +548,7 @@ def turb_tkesv(cfg, *, kstart_moist, ltmpcor, dt, hhl, rdz_half, rdz_full, ps, r
     if k_cld >= ke:
         raise ValueError(f"turb_tkesv: kstart_moist = {kstart_moist} must be below ke = {ke} (ICON's qc solve "
                          "then reads an element it never set)")
-    cl = closure(cfg)
+    cl, sw = closure(cfg), switches(cfg)
     akt, l_inf = cfg.ckappa, cfg.linfty
     col = _column(cl, hhl, rdz_half, epr, u, v, t, qv, qc)
     w, beta, s2 = col.w, col.beta, col.s2
@@ -473,7 +566,7 @@ def turb_tkesv(cfg, *, kstart_moist, ltmpcor, dt, hhl, rdz_half, rdz_full, ps, r
     p_th, q_th = (jnp.concatenate([x, y[:, None]], axis=1) for x, y in (
         (col.p_th, exner_s * dqsdt_s), (col.q_th, 1.0 + _ALVDCP * dqsdt_s)))
     rho_hl = jnp.concatenate([rho[:, :1], _half(rho, w), rho_s[:, None]], axis=1)
-    ss = fmax(_SMALL, _deficit_variance(p_th, q_th, tt[:, 1:], qq[:, 1:], qt[:, 1:]))
+    ss = _floored(sw, *_deficit_variance(p_th, q_th, tt[:, 1:], qq[:, 1:], qt[:, 1:]))
     rcld = jnp.concatenate([zero, jnp.where(moist, jnp.sqrt(ss) * q_th, 0.0)], axis=1)
 
     # --- subgrid clouds and the squared buoyancy frequency (:1027-1228); cloud-free above k_cld ---
@@ -482,53 +575,46 @@ def turb_tkesv(cfg, *, kstart_moist, ltmpcor, dt, hhl, rdz_half, rdz_full, ps, r
     temp_sgs = col.t_l + _ALVDCP * q_l
     q_t_h = _half(col.q_t, w)
     q1 = (q_t_h - col.qsat) / col.q_th / jnp.sqrt(ss[:, :-1])
-    f_ng = jnp.where(q1 < 0.0, jnp.where(q1 > cfg.q_crit_exp, 1.0 + (1.0 - cfg.q_crit_exp) * q1 / cfg.q_crit_exp,
-                                         2.0 - q1), 1.0)         # non-Gaussian buoyancy flux
-    cover = fmin(1.0, f_ng * _half(cld, w))
+    f_ng = if_(sw.cgt(q1 > cfg.q_crit_exp, q1, cfg.q_crit_exp),
+               1.0 + (1.0 - cfg.q_crit_exp) * q1 / cfg.q_crit_exp, 2.0 - q1)
+    f_ng = if_(sw.gt(_CMP, q1 < 0.0, -q1, jnp.abs(q1) + cfg.q_crit), f_ng, 1.0)     # non-Gaussian buoyancy flux
+    cover = _min(sw, 1.0, f_ng * _half(cld, w))
     dry_part, wet_part = _buoyancy_weights(col, q_t_h, _half(temp_sgs / epr, w), _half(temp_sgs, w), _half(q_l, w),
                                            cover)
-    bvf = beta * (col.grad_th_l * dry_part + col.grad_q_t * wet_part)       # bvf = -N^2
-    c_eps_var = jnp.where(-bvf > 0.0, cl.c_eps_ssl, cl.c_eps)
+    bvf, bvf_size, c_eps_var = _stratification(sw, cl, col, dry_part, wet_part)     # bvf = -N^2
 
     # --- length and time scales (:1276-1399) ---
     z_akt = akt * dz + akt * gz0[:, None] / _GRAV
     tke_h = tke[:, 1:-1]
-    scale = l_inf * z_akt / (fmax(_SMALL, jnp.sqrt(tke_h)) * (l_inf + z_akt)
-                             + l_inf * z_akt * jnp.sqrt(fmax(0.0, -bvf)) / cfg.clbuo)
-    length = scale * jnp.sqrt(tke_h)
+    sqrt_tke = sw.sqrt(tke_h)
+    buo_freq = sw.sqrt_pos(jnp.sqrt(fmax(0.0, -bvf)), -bvf, bvf_size)
+    scale = l_inf * z_akt / (fmax(_SMALL, sqrt_tke) * (l_inf + z_akt) + l_inf * z_akt * buo_freq / cfg.clbuo)
+    length = scale * sqrt_tke
     tau = scale / c_eps_var
     tau = jnp.where(tau < _SMALL, _TAU_RI_REF, tau)
     tau_e = tau * tke_h
-    tau_e_s = gz0 * jnp.sqrt(tke[:, -1]) / (_GRAV * c_eps_var[:, -1])
+    tau_e_s = gz0 * sw.sqrt(tke[:, -1]) / (_GRAV * c_eps_var[:, -1])
 
     # --- covariances with virtual potential temperature, stability functions (:1422-1860) ---
-    th_l_th_v = tt[:, 1:-1] * dry_part + qt[:, 1:-1] * wet_part
-    q_t_th_v = qt[:, 1:-1] * dry_part + qq[:, 1:-1] * wet_part
-    ri = -bvf / fmax(s2, _SMALL)
-    pt = th_l_th_v * dry_part + q_t_th_v * wet_part              # virtual potential temperature variance
-    low = pt < _SMALL
-    pt = jnp.where(low, _SMALL, pt)
-    split = jnp.abs(th_l_th_v) > _SMALL
-    th_l_safe = jnp.where(split, th_l_th_v, 1.0)
-    th_l_low = pt / (dry_part + wet_part * q_t_th_v / th_l_safe)
-    q_t_th_v = jnp.where(low, jnp.where(split, q_t_th_v * th_l_low / th_l_safe, pt / wet_part), q_t_th_v)
-    th_l_th_v = jnp.where(low, jnp.where(split, th_l_low, 0.0), th_l_th_v)
+    th_l_th_v, q_t_th_v, pt = _theta_v_variance(sw, tt[:, 1:-1], qq[:, 1:-1], qt[:, 1:-1], dry_part, wet_part)
     pt = length * length * beta * beta * pt
-    _, stab_mom, stab_sclr, stab_sclr_ng = stabfun_tkesv_light(cl, c_eps_var, tke_h, length, s2, bvf, pt)
-    stab_sclr = jnp.where(ri < 0.0, _SCLR_UNSTABLE_FAC * stab_sclr, stab_sclr)
-    stab_mom = jnp.where(ri > 0.0, _MOM_STABLE_FAC * stab_mom, stab_mom)
+    _, stab_mom, stab_sclr, stab_sclr_ng = stabfun_tkesv_light(cfg, cl, c_eps_var, tke_h, length, s2, bvf, pt)
+    ri = -bvf / fmax(s2, _SMALL)                                 # Richardson number; only its sign is used
+    stab_sclr = if_(sw.gt(_CMP, ri < 0.0, bvf, bvf_size), _SCLR_UNSTABLE_FAC * stab_sclr, stab_sclr)
+    stab_mom = if_(sw.gt(_CMP, ri > 0.0, -bvf, bvf_size), _MOM_STABLE_FAC * stab_mom, stab_mom)
 
     # --- diffusivities and turbulent fluxes, upward positive (:1868-2026) ---
-    xri = _exp(_TWO_THIRDS * _log(fmax(_XRI_S2_MIN, s2) / fmax(_XRI_N2_MIN, -bvf)))
+    xri = _exp(_TWO_THIRDS * _log(_max(sw, _XRI_S2_MIN, s2) / _max(sw, _XRI_N2_MIN, -bvf)))
     val1, val2 = minimum_diffusivities(cfg, hhl, gz0, l_pat, tkred_sfc, tkred_sfc_h, trop_mask, innertrop_mask, xri)
     buo_factor = -stab_sclr_ng * tau * beta
-    diff_sclr = fmax(tau_e * stab_sclr, val2)
+    diff_sclr = _max(sw, tau_e * stab_sclr, val2)
     w_th_l = -diff_sclr * col.grad_th_l + buo_factor * th_l_th_v
     w_q_t = -diff_sclr * col.grad_q_t + buo_factor * q_t_th_v
     w_th_v = w_th_l * dry_part + w_q_t * wet_part
-    tkvm = fmax(val1, tau_e * stab_mom)
+    tkvm = _max(sw, val1, tau_e * stab_mom)
     u_w, v_w = -tkvm * col.grad_u, -tkvm * col.grad_v
-    cloudy = jnp.where(_half(qc, w) < _SMALL, 0.0, 1.0)
+    qc_h = _half(qc, w)
+    cloudy = as_weight(sw.pres(~(qc_h < _SMALL), qc_h, _SMALL), qc_h.dtype)
     buo_t = buo_factor * th_l_th_v                               # non-gradient fluxes; zero at the surface
     buo_qv = buo_factor * (q_t_th_v * (col.q_th - cloudy) + cloudy * col.p_th * th_l_th_v) / col.q_th
     buo_qc = cloudy * buo_factor * (q_t_th_v - col.p_th * th_l_th_v) / col.q_th
@@ -541,39 +627,42 @@ def turb_tkesv(cfg, *, kstart_moist, ltmpcor, dt, hhl, rdz_half, rdz_full, ps, r
     shear_prod = -u_w * col.grad_u - v_w * col.grad_v
     buoy_prod = -beta * w_th_v
     source = shear_prod - beta * w_th_v
-    work = ut_sso * u + vt_sso * v
+    work, work_size = ut_sso * u + vt_sso * v, jnp.abs(ut_sso * u) + jnp.abs(vt_sso * v)
     dp_up, dp_dn = dp0[:, :-1], dp0[:, 1:]
-    source = source + fmax((-work[:, 1:] * dp_up + -work[:, :-1] * dp_dn) / (dp_up + dp_dn), 0.0)
+    drag = (-work[:, 1:] * dp_up + -work[:, :-1] * dp_dn) / (dp_up + dp_dn)
+    source = source + sw.pos(fmax(drag, 0.0), drag,
+                             (work_size[:, 1:] * dp_up + work_size[:, :-1] * dp_dn) / (dp_up + dp_dn))
     sm_0 = (cl.b_m - cl.d_4 / cfg.d_mom) / cl.d_2
     fakt = 1.0 / ((2.0 * sm_0) * (2.0 * sm_0))
     lay = cfg.a_hshr * akt * 0.5 * l_hori[:, None]
     x4i = fmin(1.0, _HSHR_HGT_FAC * dz)
     x4 = 3.0 * (x4i * x4i) - 2.0 * (x4i * x4i * x4i)
-    hor_scale = (lay * fmin(_HSHR_XRI_MAX, fmax(_HSHR_XRI_MIN, x4 * xri))
-                 / fmax(1.0, _HSHR_TKE_FAC * tke_h))
+    hor_scale = (lay * _min(sw, _HSHR_XRI_MAX, _max(sw, _HSHR_XRI_MIN, x4 * xri))
+                 / _max(sw, 1.0, _HSHR_TKE_FAC * tke_h))
     wert = fakt * hdiv[:, 1:-1]
-    shv = hor_scale * (jnp.sqrt(wert * wert + hdef2[:, 1:-1]) - wert)
+    shv = hor_scale * (sw.sqrt(wert * wert + hdef2[:, 1:-1]) - wert)
     tket_hshr = shv * shv * shv / hor_scale
     source = source + tket_hshr + hdef2[:, 1:-1] * tkvm
 
     # --- TKE and (co)variance equations (:2105-2387) ---
-    low_tke = fmax(tke[:, -1],
-                   _pow(c_eps_var[:, -1], -_TWO_THIRDS) * jnp.sqrt(umfl_s * umfl_s + vmfl_s * vmfl_s) / rho_s)
+    low_tke = _max(sw, tke[:, -1],
+                   _pow(c_eps_var[:, -1], -_TWO_THIRDS) * sw.sqrt(umfl_s * umfl_s + vmfl_s * vmfl_s) / rho_s)
     y = tridiag(*coef_tridiag(1, dt, hhl, diff_tke, tke_h, source, -1.0 / tau, rho, rho_hl, low_tke, _TKEMIN,
                               grid=1, low_bc_type="Dirichlet"))
-    tke_new = fmax(_SMALL, y)
+    tke_new = _floored(sw, y, tke_h + dt * jnp.abs(source))
     tau_e = length * jnp.sqrt(tke_new) / c_eps_var
-    tkvm = _with_top(fmax(val1, tau_e * stab_mom))
-    tkvh = _with_top(fmax(val2, tau_e * stab_sclr))
+    tkvm = _with_top(_max(sw, val1, tau_e * stab_mom))
+    tkvh = _with_top(_max(sw, val2, tau_e * stab_sclr))
 
     def variance(field, src, low_bc, upp_bc):
         return tridiag(*coef_tridiag(1, dt, hhl, diff_sv, field[:, 1:-1], src, -1.0 / (cfg.crtau * tau), rho, rho_hl,
                                      low_bc, upp_bc, grid=1, low_bc_type="Neumann"))
 
-    tt_new = variance(tt, -2.0 * w_th_l * col.grad_th_l, -lbc_tt / (_CPD * rho_s), _SMALL)
+    tt_src, qq_src = -2.0 * w_th_l * col.grad_th_l, -2.0 * w_q_t * col.grad_q_t
+    tt_new = variance(tt, tt_src, -lbc_tt / (_CPD * rho_s), _SMALL)
     qt_new = variance(qt, -w_th_l * col.grad_q_t - w_q_t * col.grad_th_l,
                       -lbc_tq / rho_s - lbc_qt / (_CPD * rho_s * rho_s), 0.0)
-    qq_new = variance(qq, -2.0 * w_q_t * col.grad_q_t, -lbc_qq / (rho_s * rho_s), _SMALL)
+    qq_new = variance(qq, qq_src, -lbc_qq / (rho_s * rho_s), _SMALL)
 
     # --- mean fields (:2187-2459) ---
     def scalar(kst, field, src, low_bc, upp_bc):
@@ -591,19 +680,22 @@ def turb_tkesv(cfg, *, kstart_moist, ltmpcor, dt, hhl, rdz_half, rdz_full, ps, r
     u_new, v_new = wind(u), wind(v)
 
     # --- limits, dissipation heating, condensation (:2476-2586) ---
-    tt_new = fmin(_TTVARMAX, fmax(tt_new, _SMALL))
-    qq_new = fmax(_SMALL, qq_new)
+    # scale of a positive part of a solve: old value + one time step of its source
+    tt_new = _min(sw, _TTVARMAX, _floored(sw, tt_new, jnp.abs(tt[:, 1:-1]) + dt * jnp.abs(tt_src)))
+    qq_new = _floored(sw, qq_new, jnp.abs(qq[:, 1:-1]) + dt * jnp.abs(qq_src))
     tke_s = tke[:, -1:]
     if ltmpcor:
         heat = (tke_new[:, :-1] + tke_new[:, 1:]) * dt / ((tau[:, :-1] + tau[:, 1:]) * _CPD)
         heat_s = 0.5 * (tke_new[:, -1:] + tke_s) * dt / (tau[:, -1:] * _CPD)
         heat = jnp.concatenate([heat, heat_s], axis=1)
-    tke_new = fmin(_TKEMAX, fmax(tke_new, _TKEMIN))
-    qv_new = fmax(0.0, qv_new)
-    q_t_new = qv_new[:, kc - 1:] + fmax(qc_new, 0.0)
+    tke_new = _min(sw, _TKEMAX, _max(sw, tke_new, _TKEMIN))
+    qv_new = clip_q(sw, fmax(0.0, qv_new), qv_new, jnp.abs(qv[:, 1:]) + dt * jnp.abs(div_qv) + jnp.abs(qv_new))
+    q_t_new = qv_new[:, kc - 1:] + clip_q(sw, fmax(qc_new, 0.0), qc_new, jnp.abs(qc[:, kc:])
+                                          + dt * jnp.abs(div_qc[:, kc - 1:]) + jnp.abs(qc_new))
     t_l_new = th_l_new[:, kc - 1:] * epr[:, kc:]
     q_s, dqsdt = saturation(cl, t_l_new, p_full[:, kc:])
-    qc_new = fmin(fmax(0.0, (q_t_new - q_s) / (1.0 + _ALVDCP * dqsdt)), q_t_new)
+    excess, size = ((q_t_new + x) / (1.0 + _ALVDCP * dqsdt) for x in (-q_s, q_s))
+    qc_new = _min(sw, sw.pos(fmax(0.0, excess), excess, size), q_t_new)
     qv_new = jnp.concatenate([qv_new[:, :kc - 1], q_t_new - qc_new], axis=1)
     qc_all = jnp.concatenate([qc[:, 1:kc], qc_new], axis=1)      # full levels 2..ke
     t_new = th_l_new * epr[:, 1:] + _ALVDCP * qc_all
@@ -614,7 +706,7 @@ def turb_tkesv(cfg, *, kstart_moist, ltmpcor, dt, hhl, rdz_half, rdz_full, ps, r
         return jnp.concatenate([zero, (new - old[:, 1:]) / dt], axis=1)
 
     # --- diagnostics (:2622-2635) ---
-    tet_flux = fmax(buoy_prod, shear_prod * (1.0 / (1.0 + (cfg.d_mom - cl.d_4) / cl.d_5) - 1.0))
+    tet_flux = _max(sw, buoy_prod, shear_prod * (1.0 / (1.0 + (cfg.d_mom - cl.d_4) / cl.d_5) - 1.0))
     up, dn = _with_top(tke_new[:, :-1]), jnp.concatenate([tke_new[:, 1:], tke_new[:, -1:]], axis=1)
     rdz_up = _with_top(rdz_full[:, 1:-1])
     k_dn = jnp.concatenate([diff_tke[:, 2:], diff_tke[:, -1:]], axis=1)
@@ -651,19 +743,23 @@ class TkesvInit(NamedTuple):
 def init_turb_tkesv(cfg, *, gz0, hhl, rdz_half, epr, u, v, t, qv, qc, tke_sfc):
     """Initial TKE, (co)variances and diffusivities from the equilibrium level-2.5 closure (:2716-3406).
     ``tke_sfc`` [m2 s-2] is the TKE at the surface half level, which ICON's caller sets."""
-    cl = closure(cfg)
+    cl, sw = closure(cfg), switches(cfg)
     ctt, ct1, ct2, ft, fu, c1, c2, d, h1 = cl.ctt, cl.ct1, cl.ct2, cl.ft, cl.fu, cl.c1, cl.c2, cl.d, cl.h1
     col = _column(cl, hhl, rdz_half, epr, u, v, t, qv, qc)
     w, s2 = col.w, col.s2
-    cover = fmin(1.0, _half(jnp.where(qc > _SMALL, 1.0, 0.0), w))
+    cover = fmin(1.0, _half(as_weight(sw.pres(qc > _SMALL, qc, _SMALL), qc.dtype), w))
     dry_part, wet_part = _buoyancy_weights(col, _half(col.q_t, w), _half(col.th, w), _half(t, w), _half(qc, w), cover)
-    bvf = col.beta * (col.grad_th_l * dry_part + col.grad_q_t * wet_part)
-    c_eps_var = jnp.where(-bvf > 0.0, cl.c_eps_ssl, cl.c_eps)
+    bvf, _, c_eps_var = _stratification(sw, cl, col, dry_part, wet_part)
     z_akt = cfg.ckappa * (hhl[:, 1:-1] - hhl[:, -1:]) + cfg.ckappa * gz0[:, None] / _GRAV
     length = z_akt * cfg.linfty / (z_akt + cfg.linfty)
-    ri = -bvf / fmax(s2, _SMALL)
 
-    # --- TKE from the Richardson number (:3114-3154) ---
+    # --- TKE from the Richardson number (:3114-3154): free convection, equilibrium closure, no turbulence ---
+    s2_pos = _max(sw, s2, _SMALL)
+    ri = -bvf / s2_pos
+    free = sw.gt(_CMP, ri < _RIMIN_INI, bvf + _RIMIN_INI * s2_pos, jnp.abs(bvf) - _RIMIN_INI * s2_pos)
+    equil = sw.gt(_CMP, ~(ri > _RIMAX_INI), bvf + _RIMAX_INI * s2_pos, jnp.abs(bvf) + _RIMAX_INI * s2_pos)
+    used = nonzero(equil) & nonzero(not_(free))                  # the closure has a pole at Ri = 0.955
+    ri = jnp.where(used, -bvf, 0.0) / jnp.where(used, s2_pos, 1.0)
     a1, k1, k2 = 2.0 * h1 * ctt * ctt, 2.0 * ctt, 3.0 * ctt * ctt
     gh2 = ((-7.0 * fu - 3.0 * ft * ctt - 2.0     # coeff-ok: algebra
             + jnp.sqrt((fu + 2.0) * (fu + 2.0) + 3.0 * ft * ctt * (2.0 * fu + 3.0 * ft * ctt + 4.0)))
@@ -679,14 +775,13 @@ def init_turb_tkesv(cfg, *, gz0, hhl, rdz_half, epr, u, v, t, qv, qc, tke_sfc):
     den = m2 + l1 * ri - b1 - b4
     gm2 = ((a1 - l2 - k1 * ri - jnp.sqrt((l2 + k1 * ri - a1) * (l2 + k1 * ri - a1) - 4.0 * k2 * den))
            / (2.0 * den))
-    gm2 = jnp.where(ri > _RIMAX_INI, _GM2LRG_INI, gm2)
-    tke = length * length * s2 / fmax(gm2 * c_eps_var * c_eps_var, _SMALL)
-    tke = jnp.where(ri < _RIMIN_INI, length * length * (-bvf) / (gh2 * c_eps_var * c_eps_var), tke)
-    tke = fmax(_TKEMIN, tke)
+    tke, tke_large = (length * length * s2 / fmax(x * c_eps_var * c_eps_var, _SMALL) for x in (gm2, _GM2LRG_INI))
+    tke = if_(free, length * length * (-bvf) / (gh2 * c_eps_var * c_eps_var), if_(equil, tke, tke_large))
+    tke = _max(sw, _TKEMIN, tke)
 
     # --- diffusivities and (co)variances in production-dissipation balance (:3176-3235) ---
     tau = length / (fmax(jnp.sqrt(tke), _SMALL) * c_eps_var)
-    tau = fmin(_TAUMAX_INI, jnp.where(tau < _SMALL, _TAU_RI_REF, tau))
+    tau = _min(sw, _TAUMAX_INI, jnp.where(tau < _SMALL, _TAU_RI_REF, tau))
     tau_e = length * jnp.sqrt(tke) / c_eps_var
     n2tau2, s2tau2 = tau * tau * bvf, tau * tau * s2
     diff_sclr = tau_e * (pstab2_5(cl, n2tau2, s2tau2) / qstab2_5(cl, n2tau2, s2tau2))
@@ -695,9 +790,9 @@ def init_turb_tkesv(cfg, *, gz0, hhl, rdz_half, epr, u, v, t, qv, qc, tke_sfc):
     tt = -(-2.0 * w_th_l * col.grad_th_l) / lin_term
     qq = -(-2.0 * w_q_t * col.grad_q_t) / lin_term
     qt = -(-w_th_l * col.grad_q_t - w_q_t * col.grad_th_l) / lin_term
-    tke = fmin(_TKEMAX_INI, fmax(tke, _TKEMIN))
-    tt = fmin(_TTVARMAX_INI, fmax(tt, _SMALL))
-    qq = fmax(_SMALL, qq)
+    tke = _min(sw, _TKEMAX_INI, fmax(tke, _TKEMIN))
+    tt = _min(sw, _TTVARMAX_INI, _max(sw, tt, _SMALL))
+    qq = _max(sw, _SMALL, qq)
 
     def smoothed(x, surface):                                    # 1-2-1 filter of half levels 2..ke (:3277-3319)
         x = jnp.concatenate([_with_top(x), surface], axis=1)
@@ -705,7 +800,7 @@ def init_turb_tkesv(cfg, *, gz0, hhl, rdz_half, epr, u, v, t, qv, qc, tke_sfc):
 
     tke = smoothed(tke, tke_sfc[:, None])
     tt, qt, qq = (smoothed(x, x[:, -1:]) for x in (tt, qt, qq))
-    rcld = _deficit_variance(col.p_th, col.q_th, tt[:, 1:-1], qq[:, 1:-1], qt[:, 1:-1])
-    rcld = fmax(_SMALL, jnp.sqrt(fmax(0.0, rcld)))
+    var, var_size = _deficit_variance(col.p_th, col.q_th, tt[:, 1:-1], qq[:, 1:-1], qt[:, 1:-1])
+    rcld = _max(sw, _SMALL, sw.sqrt_pos(jnp.sqrt(fmax(0.0, var)), var, var_size))
     rcld = jnp.concatenate([jnp.full_like(rcld[:, :1], _SMALL), rcld, rcld[:, -1:]], axis=1)
     return TkesvInit(tke=tke, tt=tt, qt=qt, qq=qq, rcld=rcld, tkvm=_with_top(cl.c_u * tau_e), tkvh=_with_top(diff_sclr))
