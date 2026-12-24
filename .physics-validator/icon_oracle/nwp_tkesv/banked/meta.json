@@ -327,7 +327,7 @@
    ],
    "satpres": 1,
    "over": {
-    "tkred_sfc": 0.37,
+    "tkred_sfc": 0.43,
     "tkred_sfc_h": 0.71
    }
   },
@@ -348,12 +348,12 @@
    ],
    "satpres": 1,
    "over": {
-    "tkred_sfc": 0.37,
+    "tkred_sfc": 0.43,
     "tkred_sfc_h": 0.71,
     "gz0": 0.005,
     "l_pat": 50.0,
-    "trop_mask": 0.63,
-    "innertrop_mask": 0.29
+    "trop_mask": 0.45,
+    "innertrop_mask": 0.85
    }
   },
   "inputs": "sweep"

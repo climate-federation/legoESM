@@ -40,35 +40,35 @@
 1801 turb_tkesv MAX#1 | 0 | 0 | 0 | Pt(i,kz) = MAX(Pt(i,kz), ctlmin_ts) | UNCOVERED: never called
 1802 turb_tkesv MAX#1 | 0 | 0 | 0 | T2tau2(i,kz) = tau(i,kz)*tau(i,kz)*beta(i,kz)*beta(i,kz)*Pt(i,kz)/MAX(tke(i,kz),small) | UNCOVERED: never called
 1848 turb_tkesv MERGE#1 | 0 | 0 | 0 | stab_mom(i,kz) = MERGE(c_u, stab_mom(i,kz), lstr_1) | UNCOVERED: never called
-1876 turb_tkesv MIN#1 | 3814 | 398 | 0 | fakt=MIN( 1._wp, tkred_sfc(i)*4.e-3_wp*(hhl(i,kz)-hhl(i,ke+1)) )
-1878 turb_tkesv MIN#1 | 3788 | 424 | 0 | fakt2=MIN( 1._wp, tkred_sfc_h(i)*tkred_sfc(i)*4.e-3_wp*(hhl(i,kz)-hhl(i,ke+1)) )
-1880 turb_tkesv MIN#1 | 34367 | 1903 | 0 | fakt=MIN( 1._wp, tkred_sfc(i)*(0.25_wp+7.5e-3_wp*(hhl(i,kz)-hhl(i,ke+1))))
-1881 turb_tkesv MIN#1 | 34265 | 2005 | 0 | fakt2=MIN(1._wp, tkred_sfc_h(i)*tkred_sfc(i)*(0.25_wp+7.5e-3_wp*(hhl(i,kz)-hhl(i,ke+1))))
+1876 turb_tkesv MIN#1 | 3838 | 374 | 0 | fakt=MIN( 1._wp, tkred_sfc(i)*4.e-3_wp*(hhl(i,kz)-hhl(i,ke+1)) )
+1878 turb_tkesv MIN#1 | 3812 | 400 | 0 | fakt2=MIN( 1._wp, tkred_sfc_h(i)*tkred_sfc(i)*4.e-3_wp*(hhl(i,kz)-hhl(i,ke+1)) )
+1880 turb_tkesv MIN#1 | 34389 | 1881 | 0 | fakt=MIN( 1._wp, tkred_sfc(i)*(0.25_wp+7.5e-3_wp*(hhl(i,kz)-hhl(i,ke+1))))
+1881 turb_tkesv MIN#1 | 34285 | 1985 | 0 | fakt2=MIN(1._wp, tkred_sfc_h(i)*tkred_sfc(i)*(0.25_wp+7.5e-3_wp*(hhl(i,kz)-hhl(i,ke+1))))
 1883 turb_tkesv MAX#1 | 9579 | 30903 | 0 | xri(i,kz) = EXP( (2._wp/3._wp)*LOG(MAX(S2(i,kz),1.e-6_wp)/MAX(-bvf(i,kz),1.e-5_wp) ) )
 1883 turb_tkesv MAX#2 | 38020 | 2462 | 0 | xri(i,kz) = EXP( (2._wp/3._wp)*LOG(MAX(S2(i,kz),1.e-6_wp)/MAX(-bvf(i,kz),1.e-5_wp) ) )
-1884 turb_tkesv MIN#1 | 1376 | 39106 | 0 | fakt=MIN( 2.5_wp, MAX( 0.01_wp, fakt*xri(i,kz) ) )
-1884 turb_tkesv MAX#2 | 160 | 40322 | 0 | fakt=MIN( 2.5_wp, MAX( 0.01_wp, fakt*xri(i,kz) ) )
-1885 turb_tkesv MIN#1 | 1371 | 39111 | 0 | fakt2=MIN( 2.5_wp, MAX( 0.01_wp, fakt2*xri(i,kz) ) )
-1885 turb_tkesv MAX#2 | 161 | 40321 | 0 | fakt2=MIN( 2.5_wp, MAX( 0.01_wp, fakt2*xri(i,kz) ) )
+1884 turb_tkesv MIN#1 | 1380 | 39102 | 0 | fakt=MIN( 2.5_wp, MAX( 0.01_wp, fakt*xri(i,kz) ) )
+1884 turb_tkesv MAX#2 | 157 | 40325 | 0 | fakt=MIN( 2.5_wp, MAX( 0.01_wp, fakt*xri(i,kz) ) )
+1885 turb_tkesv MIN#1 | 1374 | 39108 | 0 | fakt2=MIN( 2.5_wp, MAX( 0.01_wp, fakt2*xri(i,kz) ) )
+1885 turb_tkesv MAX#2 | 160 | 40322 | 0 | fakt2=MIN( 2.5_wp, MAX( 0.01_wp, fakt2*xri(i,kz) ) )
 1891 turb_tkesv MIN#1 | 9337 | 30209 | 0 | fakt = MIN( 1._wp, 2.e-4_wp*MAX( 0._wp, hhl(i,kz) - 12500._wp ) )
 1891 turb_tkesv MAX#2 | 25139 | 14407 | 0 | fakt = MIN( 1._wp, 2.e-4_wp*MAX( 0._wp, hhl(i,kz) - 12500._wp ) )
 1892 turb_tkesv MIN#1 | 30209 | 9337 | 0 | x4  = 1._wp-1._wp/3._wp*trop_mask(i)*MIN(1._wp, 2.e-4_wp*MAX(0._wp, 22500._wp-hhl(i,kz)) )
 1892 turb_tkesv MAX#2 | 5198 | 34348 | 0 | x4  = 1._wp-1._wp/3._wp*trop_mask(i)*MIN(1._wp, 2.e-4_wp*MAX(0._wp, 22500._wp-hhl(i,kz)) )
 1893 turb_tkesv MIN#1 | 34348 | 5198 | 0 | x4i = 1._wp-2._wp/3._wp*innertrop_mask(i)*MIN(1._wp, 2.e-4_wp*MAX(0._wp, 27500._wp-hhl(i,kz)) )
 1893 turb_tkesv MAX#2 | 1142 | 38404 | 0 | x4i = 1._wp-2._wp/3._wp*innertrop_mask(i)*MIN(1._wp, 2.e-4_wp*MAX(0._wp, 27500._wp-hhl(i,kz)) )
-1894 turb_tkesv MIN#1 | 1863 | 37683 | 0 | fakt = fakt*MIN( x4*1.5_wp, MAX( 0.25_wp, SQRT(xri(i,kz)) ) )
+1894 turb_tkesv MIN#1 | 1855 | 37691 | 0 | fakt = fakt*MIN( x4*1.5_wp, MAX( 0.25_wp, SQRT(xri(i,kz)) ) )
 1894 turb_tkesv MAX#2 | 29977 | 9569 | 0 | fakt = fakt*MIN( x4*1.5_wp, MAX( 0.25_wp, SQRT(xri(i,kz)) ) )
-1895 turb_tkesv MAX#1 | 25315 | 14231 | 0 | val1(i,kz)=MAX( val1(i,kz), tkmmin_strat*MIN(x4,x4i)*fakt ) ; val2(i,kz)=MAX( val2(i,kz), tkhmin_strat*x4*fakt )
-1895 turb_tkesv MIN#2 | 2109 | 4868 | 32569 | val1(i,kz)=MAX( val1(i,kz), tkmmin_strat*MIN(x4,x4i)*fakt ) ; val2(i,kz)=MAX( val2(i,kz), tkhmin_strat*x4*fakt )
-1895 turb_tkesv MAX#3 | 26406 | 13140 | 0 | val1(i,kz)=MAX( val1(i,kz), tkmmin_strat*MIN(x4,x4i)*fakt ) ; val2(i,kz)=MAX( val2(i,kz), tkhmin_strat*x4*fakt )
+1895 turb_tkesv MAX#1 | 25316 | 14230 | 0 | val1(i,kz)=MAX( val1(i,kz), tkmmin_strat*MIN(x4,x4i)*fakt ) ; val2(i,kz)=MAX( val2(i,kz), tkhmin_strat*x4*fakt )
+1895 turb_tkesv MIN#2 | 1394 | 5583 | 32569 | val1(i,kz)=MAX( val1(i,kz), tkmmin_strat*MIN(x4,x4i)*fakt ) ; val2(i,kz)=MAX( val2(i,kz), tkhmin_strat*x4*fakt )
+1895 turb_tkesv MAX#3 | 26404 | 13142 | 0 | val1(i,kz)=MAX( val1(i,kz), tkmmin_strat*MIN(x4,x4i)*fakt ) ; val2(i,kz)=MAX( val2(i,kz), tkhmin_strat*x4*fakt )
 1902 turb_tkesv MAX#1 | 0 | 0 | 0 | val1(i,kz)=MAX(fakt*val1(i,kz), val1_small) | UNCOVERED: never called
 1903 turb_tkesv MAX#1 | 0 | 0 | 0 | val2(i,kz)=MAX(fakt*val2(i,kz), val2_small) | UNCOVERED: never called
 1915 turb_tkesv MERGE#1 | 2023 | 38459 | 0 | stab_sclr(i,kz) = MERGE(2._wp*stab_sclr(i,kz), stab_sclr(i,kz), (Ri(i,kz) < 0._wp))
-1922 turb_tkesv MAX#1 | 13182 | 27300 | 0 | diff_sclr(i,kz) = MAX(diff_sclr(i,kz), val2(i,kz))
+1922 turb_tkesv MAX#1 | 13178 | 27304 | 0 | diff_sclr(i,kz) = MAX(diff_sclr(i,kz), val2(i,kz))
 1954 turb_tkesv MERGE#1 | 39732 | 750 | 0 | cld_factor = MERGE(0._wp, 1._wp, (str_01 < small))
 1978 turb_tkesv MERGE#1 | 0 | 44 | 0 | istr_1 = MERGE(nqv, nqc, l_qtprog) | UNCOVERED: first never returned
 1999 turb_tkesv MERGE#1 | 38294 | 2188 | 0 | stab_mom(i,kz) = MERGE(0.4_wp*stab_mom(i,kz), stab_mom(i,kz), (Ri(i,kz) > 0._wp))
-2003 turb_tkesv MAX#1 | 29428 | 11054 | 0 | tkvm(i,kz) = MAX(val1(i,kz), str_01)
+2003 turb_tkesv MAX#1 | 29419 | 11063 | 0 | tkvm(i,kz) = MAX(val1(i,kz), str_01)
 2066 turb_tkesv MAX#1 | 1677 | 3528 | 35277 | str_01 = MAX(0._wp, (vel1+vel2)/(dp0(i,kz-1)+dp0(i,kz)))
 2088 turb_tkesv MIN#1 | 30272 | 10210 | 0 | x4i    = MIN( 1._wp, 0.5e-3_wp*(hhl(i,kz)-hhl(i,ke+1)) )
 2090 turb_tkesv MAX#1 | 9579 | 30903 | 0 | xri(i,kz) = EXP( (2._wp/3._wp)*LOG(MAX(S2(i,kz),1.e-6_wp)/MAX(-bvf(i,kz),1.e-5_wp) ) )
@@ -81,8 +81,8 @@
 2321 turb_tkesv MAX#1 | 0 | 0 | 0 | tvm(i) = str_02/MAX(str_01, small) | UNCOVERED: never called
 2323 turb_tkesv MIN#1 | 0 | 0 | 0 | tvm(i) = MIN(tvm(i), flim_tvm_sfcflx*str_01) | UNCOVERED: never called
 2364 turb_tkesv MAX#1 | 18188 | 22294 | 0 | tke_new(i,kz) = MAX(output_field(i,kz,ntke), small)
-2367 turb_tkesv MAX#1 | 28167 | 12315 | 0 | tkvm(i,kz) = MAX(val1(i,kz), tau_e(i,kz)*stab_mom(i,kz))
-2369 turb_tkesv MAX#1 | 25648 | 14834 | 0 | diff_sclr(i,kz) = MAX(val2(i,kz), tau_e(i,kz)*stab_sclr(i,kz))
+2367 turb_tkesv MAX#1 | 28157 | 12325 | 0 | tkvm(i,kz) = MAX(val1(i,kz), tau_e(i,kz)*stab_mom(i,kz))
+2369 turb_tkesv MAX#1 | 25651 | 14831 | 0 | diff_sclr(i,kz) = MAX(val2(i,kz), tau_e(i,kz)*stab_sclr(i,kz))
 2480 turb_tkesv MIN#1 | 40062 | 420 | 0 | tt_new (i,kz) = MIN(MAX(output_field(i,kz,ntt),small),ttvarmax_ts)
 2480 turb_tkesv MAX#2 | 40198 | 284 | 0 | tt_new (i,kz) = MIN(MAX(output_field(i,kz,ntt),small),ttvarmax_ts)
 2481 turb_tkesv MAX#1 | 39215 | 1267 | 0 | qq_new (i,kz) = MAX(output_field(i,kz,nqq),small)
@@ -94,7 +94,7 @@
 2568 turb_tkesv MAX#1 | 36426 | 0 | 0 | str_01 = p0ref*EXP(cpd_o_rd*LOG(MAX(epr(i,kz),small))) | UNCOVERED: second never returned
 2580 turb_tkesv MIN#1 | 35406 | 227 | 793 | qc_new(i,kz) = MIN(MAX(str_04, 0._wp), q_t(i,kz))
 2580 turb_tkesv MAX#2 | 1266 | 35160 | 0 | qc_new(i,kz) = MIN(MAX(str_04, 0._wp), q_t(i,kz))
-2632 turb_tkesv MAX#1 | 7160 | 31450 | 0 | tet_flux(i,kz) = MAX(tet_flux(i,kz),vap_flux(i,kz)*(1.0_wp/(1.0_wp+(d_m-d_4)/d_5)-1.))
+2632 turb_tkesv MAX#1 | 7159 | 31451 | 0 | tet_flux(i,kz) = MAX(tet_flux(i,kz),vap_flux(i,kz)*(1.0_wp/(1.0_wp+(d_m-d_4)/d_5)-1.))
 2633 turb_tkesv MAX#1 | 36630 | 990 | 990 | liq_flux(i,kz) = (diff_tke(i,kz)*(tke_new(i,MAX(kz-1,k_st))-tke_new(i,kz))*rdz_full(i,MAX(kz-1,k_st)) &
 2633 turb_tkesv MAX#2 | 36630 | 990 | 990 | liq_flux(i,kz) = (diff_tke(i,kz)*(tke_new(i,MAX(kz-1,k_st))-tke_new(i,kz))*rdz_full(i,MAX(kz-1,k_st)) &
 2634 turb_tkesv MIN#1 | 36630 | 990 | 990 | &             -  diff_tke(i,MIN(kz+1,ke))*(tke_new(i,kz)-tke_new(i,MIN(kz+1,ke)))*rdz_full(i,MIN(kz,ke)))*rdz_half(i,kz)
