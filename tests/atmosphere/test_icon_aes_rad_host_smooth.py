@@ -4,7 +4,7 @@ Every branch on the model state has three tests: the hard limit is bitwise ICON 
 banked fixtures); the gap of the smooth default per fixture case, width field, output and column is the recorded one
 (icon_aes_rad_host_smooth_gaps.json, written by port/smooth_gaps.py); the derivative at the default inside the
 switch's band agrees with finite differences and is not zero.  The switches and their bands are SWITCHES of
-port/smooth_gaps.py.
+port/smooth_gaps.py.  Tolerances and samples: votes V43, V44, V54, V56, V57.
 """
 import importlib.util
 import json
@@ -96,7 +96,7 @@ def test_switch_is_continuous_and_exact_at_the_joins(name):
     """Just outside the band the default is the hard form; across each join value and slope do not jump."""
     smooth, hard = _in_band(name, DEFAULT), _in_band(name, HARD)
     outside = jnp.asarray([-1e-3, -1e-3, 1.0 + 1e-3, 1.0 + 1e-3])
-    np.testing.assert_allclose(smooth(outside), hard(outside), rtol=1e-9, atol=1e-9)
+    np.testing.assert_array_equal(smooth(outside), hard(outside))
     slope = jax.grad(lambda t: smooth(t).sum())
     for join in (0.0, 1.0):
         below, above = (jnp.full(4, join + d) for d in (-1e-6, 1e-6))
@@ -132,17 +132,23 @@ def test_table_limits_hold_to_the_last_bit(dtype):
             assert (y.min() if limit == low else y.max()) == np.asarray(limit, dtype), (name, limit)
 
 
-def test_droplet_radius_without_cloud_is_the_table_minimum_from_both_sides():
-    """Vote V35: ``IF (zlwp > 0)`` needs no width, the two arms meet, and the 1/3 power has a finite derivative."""
-    x = jnp.asarray([0.0, 1e-300, 1e-12, 1e-6])[:, None]
+@pytest.mark.parametrize("dtype", [jnp.float64, jnp.float32])
+def test_droplet_radius_without_cloud_is_the_table_minimum_from_both_sides(dtype):
+    """Votes V35, V52: ``IF (zlwp > 0)`` and a path / dz / number that underflows to 0 (``tiny``) need no width, both sides
+    give the table minimum, and the 1/3 power has a finite derivative."""
+    tiny = 100.0 * float(jnp.finfo(dtype).tiny)
+    x = jnp.asarray([0.0, tiny, 1e-12, 1e-6], dtype)[:, None]
+    one, no = jnp.ones_like(x), jnp.zeros(x.shape[0], bool)
     for cfg in (DEFAULT, HARD):
-        np.testing.assert_array_equal(sg._radii(cfg, zlwp=x)[0], sg.RADII[0])
-        np.testing.assert_array_equal(jax.grad(lambda x, c=cfg: sg._radii(c, zlwp=x)[0].sum())(x), 0.0)
+        def radius(path, number, c=cfg):
+            return host.prepare_cloud_particle_size_for_optics(c, sg.RADII, path, one, number, 4e-5 * one, 500.0 * one, no, no)[0]
+
+        np.testing.assert_array_equal(radius(x, 1e8 * one), sg.RADII[0])
+        np.testing.assert_array_equal(jax.grad(lambda *a: radius(*a).sum(), argnums=(0, 1))(x, 1e8 * one), 0.0)
         # a clear cell does not read the droplet number (0, NaN), in the derivatives either; with liquid 0 gives the upper
         # limit, as MIN(relmax, infinity) in ICON
-        for path, number in ((0.0, 0.0), (0.0, jnp.nan), (4.75e-4, 0.0)):
-            value, slopes = jax.value_and_grad(lambda x, n, c=cfg: sg._radii(c, zlwp=x, cdnc=n)[0].sum(), argnums=(0, 1))(
-                jnp.full_like(x, path), jnp.full_like(x, number))
+        for path, number in ((0.0, 0.0), (0.0, jnp.nan), (4.75e-4, 0.0), (tiny, 0.0)):
+            value, slopes = jax.value_and_grad(lambda *a: radius(*a).sum(), argnums=(0, 1))(path * one, number * one)
             assert float(value) == x.size * sg.RADII[1 if path else 0]
             np.testing.assert_array_equal(slopes, 0.0)
 
@@ -200,6 +206,7 @@ def test_limits_closer_than_their_bands_are_refused_at_the_default():
         assert limits[0] <= float(fn(HARD, x, *limits).max()) <= limits[1]
     with pytest.raises(ValueError, match="closer than their smoothing bands"):       # 2e-6 Pa - 19 fp32 epsilons < 0
         host.clamp_pressure(DEFAULT, jnp.ones((1, 20), jnp.float32), 1.0e-6, 2.0e-6)
+    host.clamp_pressure(DEFAULT, jnp.ones((1, 20), jnp.float32), 3.0e-6, 6.0e-6)           # wide enough at every level: accepted
 
 
 def test_widths_are_validated_and_the_step_blend_is_refused():

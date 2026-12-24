@@ -1,7 +1,7 @@
 """ICON-AES radiation host layer (radiation/icon_aes_rad_host.py) vs the compiled ICON oracle.
 
 The bitwise runs are subprocesses of the oracle's compare script with fixed XLA CPU flags, x64 and glibc's
-pow / log / tanh / atan2 (.physics-validator/icon_oracle/aes_rrtmgp_host_recipe, RULES.md).
+pow / log / tanh / atan2 (.physics-validator/icon_oracle/aes_rrtmgp_host_recipe, RULES.md).  Tolerances: vote V53.
 """
 import os
 import subprocess
@@ -65,7 +65,7 @@ def test_heating_closes_the_column_budget():
     rng = np.random.default_rng(0)
     dn, up = (jnp.asarray(300.0 * rng.random((4, 9))) for _ in range(2))
     f = host.reduce_icon(up, dn)
-    np.testing.assert_allclose(host.radiative_heating(dn, up).sum(axis=1), f["nt_toa"] - f["nt_sfc"], atol=1e-11)
+    np.testing.assert_allclose(host.radiative_heating(dn, up).sum(axis=1), f["nt_toa"] - f["nt_sfc"], rtol=0, atol=1e-11)
     warm = host.radiative_heating(jnp.asarray([[10.0, 4.0]]), jnp.zeros((1, 2)))
     assert float(warm[0, 0]) == 6.0                     # flux absorbed in the layer heats it
 

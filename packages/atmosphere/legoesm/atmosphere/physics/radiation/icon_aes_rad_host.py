@@ -24,9 +24,11 @@ SHORTWAVE cloud paths only; both particle radii come from the unscaled paths; th
 goes to the longwave gas optics unclamped; the PAR fractions sit on band indices 9-11 of the library's band
 order (suspected, not proven, to be one band too low: RULES.md F1).
 
-DEFAULT = DIFFERENTIABLE (CLAUDE.md RULE 5): every branch on the model state is a C1 function whose band is a width
-field of :class:`IconAesRadHostConfig` (one exception, a droplet number of exactly 0 where the liquid path goes to 0, see
-:func:`prepare_cloud_particle_size_for_optics`).  ``ICON_AES_RAD_HOST_HARD_LIMIT`` (all widths 0) is ICON: bitwise on
+DEFAULT = DIFFERENTIABLE (CLAUDE.md RULE 5): 22 branches on the model state are C1 functions whose bands are set by the
+8 width fields of :class:`IconAesRadHostConfig`.  The tests of the droplet radius on a liquid path and on a quotient of
+exactly 0 have no width, because both sides give the table minimum there (votes V35, V52).  The one point where the
+default is not C1 is a droplet number of exactly 0 where the liquid path goes to 0 (vote V50), see
+:func:`prepare_cloud_particle_size_for_optics`.  ``ICON_AES_RAD_HOST_HARD_LIMIT`` (all widths 0) is ICON: bitwise on
 the banked fixtures in fp64 with glibc's ``pow`` / ``log`` / ``tanh`` / ``atan2``, except one subnormal input that XLA
 flushes to 0; with XLA's own functions the tanh gas profiles differ by up to 2.1e-14 relative.  Exact in both (no model
 state involved): the band shares of the spectral ranges, the land / glacier masks, the floor of constant and scenario
@@ -379,8 +381,8 @@ def clamp_pressure(cfg: IconAesRadHostConfig, src, low, high):
     tgt_min = jnp.asarray(low + j * eps, src.dtype)
     tgt_max = jnp.asarray(high - (n - 1 - j) * eps, src.dtype)
     floor, cap = w["pressure_width_Pa"] if low == 0.0 else w["limiter_rel_width"], w["limiter_rel_width"]
-    offset = (n - 1) * eps                             # the narrowest interval of a level
-    _check_limits("pressure", low + offset, high - offset, (floor if low == 0.0 else cap * low) + cap * high)
+    # the interval of every level is (n - 1) eps shorter than the table's (vote V59)
+    _check_limits("pressure", low + (n - 1) * eps, high, (floor if low == 0.0 else cap * low) + cap * high)
     if floor == 0:
         p = fmax_gf10(src, tgt_min)
     else:
@@ -484,10 +486,10 @@ def prepare_cloud_particle_size_for_optics(cfg: IconAesRadHostConfig, radius_lim
     liquid = zlwp > 0.0
     infinite = cdnc == 0.0
     ratio = zlwp / dz / jnp.where(liquid & ~infinite, cdnc, 1.0)
-    liquid = liquid & (ratio != 0.0)                   # a ratio flushed to 0 would give relmin as well
-    radius = _DROPLET_PREFACTOR * zkap * _pow(jnp.where(liquid, ratio, 1.0), _THIRD)     # no 0**(-2/3) in the derivative
+    positive = liquid & (ratio != 0.0)                 # a ratio that underflows to 0 gives relmin as well (vote V52)
+    radius = _DROPLET_PREFACTOR * zkap * _pow(jnp.where(positive, ratio, 1.0), _THIRD)   # no 0**(-2/3) in the derivative
     radius = limit(radius, relmin, relmax, fmax_gf10(relmin, fmin_gf10(relmax, radius)))
-    return jnp.where(liquid, jnp.where(infinite, relmax, radius), relmin), re_cryst
+    return jnp.where(liquid & infinite, relmax, jnp.where(positive, radius, relmin)), re_cryst
 
 
 def modify_hydrometeor_conc_by_inhomogeneity(cfg: IconAesRadHostConfig, zlwp, ziwp, T_full, T_sfc, p_full, p_sfc,

@@ -39,11 +39,14 @@ MUTANTS = {
     # a table limit passed in the last bits
     "pressure_cap_two_bits_high": ("clamp_pressure", "jnp.asarray(high - ", "jnp.asarray(high * (1.0 + 4e-16) - "),
     # a guard removed
-    "droplet_power_unmasked": (_RADII, "_pow(jnp.where(liquid, ratio, 1.0), _THIRD)", "_pow(ratio, _THIRD)"),
+    "droplet_power_unmasked": (_RADII, "_pow(jnp.where(positive, ratio, 1.0), _THIRD)", "_pow(ratio, _THIRD)"),
+    "droplet_underflow_unmasked": (_RADII, "liquid & (ratio != 0.0)", "liquid"),
+    "droplet_underflow_hides_number_zero": (_RADII, "liquid & infinite, relmax", "positive & infinite, relmax"),
     "droplet_number_unmasked": (_RADII, "jnp.where(liquid & ~infinite, cdnc, 1.0)", "jnp.where(infinite, 1.0, cdnc)"),
     "droplet_number_zero": (_RADII, "infinite = cdnc == 0.0", "infinite = jnp.zeros(cdnc.shape, bool)"),
     "close_pressure_limits_accepted": ("clamp_pressure", "(floor if low == 0.0 else cap * low) + cap * high", "cap * (low + high)"),
-    "level_offsets_not_in_the_check": ("clamp_pressure", "low + offset, high - offset", "low, high"),
+    "level_offsets_not_in_the_check": ("clamp_pressure", "low + (n - 1) * eps, high,", "low, high,"),
+    "level_offsets_counted_twice": ("clamp_pressure", "low + (n - 1) * eps, high,", "low + (n - 1) * eps, high - (n - 1) * eps,"),
     "close_limits_accepted": ("_check_limits", "if band and", "if False and"),
     "invalid_droplet_number_hidden": (_RADII, "ratio != 0.0", "ratio > 0.0"),
     "step_blend_accepted": (_BLEND, "and _switches(cfg).diff", "and False"),
