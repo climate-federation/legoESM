@@ -71,7 +71,7 @@ cloud, death mean), which ICON writes for `luse3d = .TRUE.`; every call is repea
 
 ## Controls
 
-Job 11942194 (log `/burg-archive/glab/users/pg2328/_icon2_build/nwp_stoch_deep_sde/logs/oracle-11942194.out`, commit 31b9a6d1b8, node g009), run against the committed bank, which job 11942174 made on another run of the same files. Decisive lines:
+Job @JOB@ (log `/burg-archive/glab/users/pg2328/_icon2_build/nwp_stoch_deep_sde/logs/oracle-@JOB@.out`, commit @SHA@), run against the committed bank, which job @BANKJOB@ made from the same files. Decisive lines:
 
 | control | result |
 |---|---|
@@ -93,10 +93,11 @@ A normal run also requires the committed bank: fixtures bitwise, the four listin
 
 | id | condition | outside it |
 |---|---|---|
-| G1 | the mean of a Poisson draw is finite and the table size `INT(20*(mean + 1))` is at least 1 and fits a 4-byte integer: -0.95 <= mean < 1.07e8 | below -0.95 element 1 of the table is written out of bounds (:219, :266); from 1.07e8 on, for infinity and for NaN the size itself is undefined (:219). ICON's bulk flux and stored state are not negative (the state is clipped at the end of every call), so its means are >= 0; `deep_edges` holds -0.5 clouds (mean -1.9e-4), `poisson_grid` the means -0.1 and -0.95 |
+| G1 | the mean of a Poisson draw is finite and the table size `INT(20*(mean + 1))` is at least 1 and fits a 4-byte integer: from -0.95 to about 1.0737e8 (2^31/20 - 1) | below -0.95 element 1 of the table is written out of bounds (:219, :266); above the upper bound, for infinity and for NaN the size itself is undefined (:219). ICON's bulk flux and stored state are not negative (the state is clipped at the end of every call), so its means are >= 0; `deep_edges` holds -0.5 clouds (mean -1.9e-4), `poisson_grid` the means -0.1 and -0.95 |
 | G2 | the seed is not -2^31 | `ABS` overflows |
 | G3 | double precision, at most 5120 streams | the MINSTD state needs integers up to 1e14, which single precision cannot hold; `initialize` with more than 5120 streams writes beyond its state array (:142-146), whatever the size of the output |
 | G4 | capped births with few deaths: births + 100 uniforms are read | **ICON defect.** After the cap (:213-219) the count of deaths can be negative (0 deaths always become -1 or less). ICON then generates births + deaths + 100 uniforms, fewer than the births + 100 it reads (:223-236); the last ones are left over from the cell before, or are uninitialised memory. The same cell behind three different cells gives three results (0.0098518, 0.0098642, 0.0098562 kg/m2/s). Banked only behind a cell with the same seed, where the left-over numbers are the cell's own stream; a port with the complete array u gives that result for every order of cells. It needs more than 5020 births and deaths in one cell and step |
+| G5 | births + deaths drawn in a cell are at most 3.3e6 | the cap computes `CEILING((n + 50)*(total/5120 - 1))` as a 4-byte integer (:215-216); the product passes 2^31 near 3.3e6 clouds of one kind |
 
 Source facts that are easy to misread:
 - For cells that are not deep the comment (:283-286) says the ensemble keeps decaying. It does not: `death_rate` is set for deep cells only (:104, :145), so no cloud dies there and the ensemble is frozen until
@@ -122,8 +123,8 @@ The trees are in `/burg-archive/glab/users/pg2328/_icon2_build/nwp_stoch_deep_sd
 | T8 | rates (:119-123, :141-145, :172, :177) | | births: `((mfb*area) / (mean_mf*tau)) * dt`; deaths: `((number*area) / tau) * dt`; `mean_m = (flux*area) / max(number*area, 1e-10)` |
 | T9 | `eps = .9*rdxy` (:113, :191) | | `rdxy * 0.8999999761581421`: the literal is single precision. The only literal that matters (control r8k) |
 | T10 | no clouds yet (:124-137) | | `number < eps .and. flux == 0`: number = mfb/mean_mf, flux = mfb, for the death rate and mean_m only |
-| T11 | cap at 5120 uniforms (:207-219) | counts below 2^24 | if `total = births + deaths + 100 > 5120`: `e = total/5120 - 1`; `n = n - ceil((n + 50)*e)` for each of the two, `n + 50` in single precision (exact); counts can become negative and are used as such |
-| T12 | flux of each cloud (:226-245) | G4 | births k = 101 ... 100 + births, deaths k = 101 + births ... 100 + births + deaths, also when births < 0; one by one in this order: `flux = flux - (log(1 - u(k))*mean_mf)*rdxy`, then `flux = flux + (log(1 - u(k))*mean_m)*rdxy`; the two diagnostics are summed separately from 0 |
+| T11 | cap at 5120 uniforms (:207-219) | G5 | if `total = births + deaths + 100 > 5120`: `e = total/5120 - 1`; `n = n - ceil((n + 50)*e)` for each of the two, `n + 50` in single precision (exact); counts can become negative and are used as such |
+| T12 | flux of each cloud (:226-245) | G4 | births k = 101 ... 100 + births, deaths k = 101 + births ... 100 + births + deaths, also when births < 0; one by one in this order: `flux = flux - (log(1 - u(k))*mean_mf)*rdxy`, then `flux = flux + (log(1 - u(k))*mean_m)*rdxy`; the two diagnostics are summed separately from 0, both with a minus sign: `mf_new - (log(1 - u(k))*mean_mf)*rdxy`, `mf_die - (log(1 - u(k))*mean_m)*rdxy` |
 | T13 | cloud number (:249) | counts below 2^24 | `number + (n_births - n_deaths)*rdxy`, the difference passes through single precision (exact) |
 | T14 | clips (:250-260, :314-321) | no NaN | flux and number `max(x, 0)`; flux = 0 where `number <= eps`. All six `MAX` sites: `banked/minmax_sites.txt`; `max(x, 0)` is `0 > x ? 0 : x`, so -0.0 stays -0.0 |
 | T15 | diagnostics (:263-267) | deep cells | `mfp = flux`; `clnum = number*area`, 0 below 0.1 |
@@ -201,7 +202,7 @@ GLM, two requests on the same commit: RULES.md and the ICON source, SHIP (`revie
 Branch `feat/icon2-nwp_stoch_deep_sde`, from origin/main 73fadbb1b3. Edit tree `/burg-archive/glab/users/pg2328/_icon2_nwp_stoch_deep_sde_edit`, job tree `..._job`; logs, prompts and small scripts
 (`push.sh` commits, pushes and moves the job tree; `oracle.sh` submits the oracle job) in `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/nwp_stoch_deep_sde/`.
 
-Stage A is done; oracle job 11942194 on 31b9a6d1b8 ends with `ORACLE_JOB_DONE` (`fixtures: 123/123 output arrays bitwise equal -> BITWISE` against the committed bank). Later commits change this file only.
+Stage A is done; oracle job @JOB@ on @SHA@ ends with `ORACLE_JOB_DONE` (`fixtures: 123/123 output arrays bitwise equal -> BITWISE` against the committed bank). Later commits change this file only.
 
 Next, stage B (hard port). To settle by vote first:
 1. Place: a new module under `packages/atmosphere/legoesm/atmosphere/physics/convection/`; the MINSTD generator and the Poisson draw in the same file or apart.
@@ -210,7 +211,8 @@ Next, stage B (hard port). To settle by vote first:
 3. G4: with a complete `u` the port gives the result ICON gives behind a cell with the same seed. `deep_few_deaths` is bitwise only with that reading, for every cell.
 4. What `mfp` and `clnum` are where the cell is not deep (undefined in ICON; its caller presets the perturbed flux with 0, `mo_cumaster.f90:1270-1273`).
 5. The two sums over clouds must run in the order of k (T12): a scan over 5020 draws, not a masked `sum`, for the bitwise form.
-6. float32: G3. The generator needs x64; the scheme itself does not.
+6. float32: the generator needs x64 (G3), and so does the Poisson draw as ICON writes it: in single precision `exp(-mean)` is 0 from a mean of about 104 on, the recurrence then stays at 0 and never ends.
+   What the port does in float32 is a choice to vote.
 Stage C (decided in the scope vote: draws are constants for the gradient; the counts need a differentiable form with fixed uniforms, designed by vote, with its effect on mean and variance of
 the ensemble stated). The switches are listed after the translation rules.
 

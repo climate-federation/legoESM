@@ -77,11 +77,10 @@ class Oracle:
     def rng(self, kw):
         s0, s1, u = (np.full(m, fx.SENT, order="F") for m in (5120, 5120, (kw["n1"], kw["n2"])))
         self.lib.oracle_rng(*(kw[k] for k in ("mode", "defaults", "iseed", "nmaxstreams", "n1", "n2")), kw["mask"], s0, s1, u)
-        w = max(kw["n1"], 0 if kw["defaults"] else kw["nmaxstreams"])      # the states beyond stay at the preset
-        if not (s0[w:] == fx.SENT).all() or not (s1[w:] == fx.SENT).all():
-            raise AssertionError("generator state written beyond nmaxstreams")
-        if not (u[5120 if kw["defaults"] else kw["nmaxstreams"]:] == fx.SENT).all():
-            raise AssertionError("uniforms written beyond nmaxstreams")        # so the preset there is the filler of the bank
+        m = 5120 if kw["defaults"] else kw["nmaxstreams"]
+        if not all((a[m:] == fx.SENT).all() for a in (s0, s1, u)):             # so the preset there is the filler of the bank
+            raise AssertionError("generator state or uniforms written beyond nmaxstreams")
+        w = max(kw["n1"], m)
         return dict(state0=s0[:w], state1=s1[:w], u=u)
 
     def stream(self, seeds, nu):
