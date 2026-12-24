@@ -34,9 +34,10 @@ lapse-rate limit of the inversion search (U1) and the 1e-10 of ``set_qni`` (U2).
 
 DEFAULT = DIFFERENTIABLE (CLAUDE.md RULE 5), the five widths of the ICON ports:
 
-* ``positive_part_rel_width`` (0.01): every ``MAX(0, x)`` / ``MIN(0, x)`` pair of the gust formulas and of the
-  tracer update, as the C1 positive part with a band relative to the terms of ``x``; the tracer update books
-  the remainder ``x - pos``, so what the smoothing removes goes on to vapour, rain and snow;
+* ``positive_part_rel_width`` (0.01): every ``MAX(0, x)`` of the gust formulas, as the C1 positive part with a
+  band relative to the terms of ``x``; the ``MAX(0, x)`` / ``MIN(0, x)`` pairs of the tracer update, as a C1
+  minimum and its remainder (:func:`_split`): what is added to a nearly exhausted tracer is paid by vapour,
+  rain and snow like ICON's own clipped water;
 * ``limiter_rel_width`` (0.01): ``MIN(2, .)``, ``MIN(1, .)`` and ``MAX(tcm, 5e-4)`` of the gusts, the 100 % cap;
 * ``temperature_width_K`` (0.1 K): the slope kink of the IFS saturation pressure at ``t3``;
 * ``presence_width`` (1e-9 in the tracer's unit): the last clip of transport noise, ``q >= 1e-20`` in ``set_qnr/s``;
@@ -92,8 +93,7 @@ __physics_contract__ = {
     "sign_convention": (
         "Level 0 = model top. Tracer tendencies positive = source of the tracer. Convective rain and "
         "snow rates and both shortwave fluxes positive downward. Clipped mass is negative: it is added "
-        "to vapour, then to the rain rate, then to the snow rate, so each of them can only decrease "
-        "(except by the smoothing remainder, see the module docstring)."
+        "to vapour, then to the rain rate, then to the snow rate, so each of them can only decrease."
     ),
     # tracer_add_phytend closes water only while rain and snow can pay for the clipped vapour (as ICON)
     "conserves": ["none"],
@@ -176,12 +176,16 @@ def _min(sw, a, b):
 
 
 def _split(sw, hard_pos, hard_neg, x, scale):
-    """``(MAX(0, x), MIN(0, x))``.  Smooth: the C1 positive part and the REMAINDER ``x - pos``,
-    so the two always add up to ``x`` and the water bookkeeping stays closed (vote B1)."""
-    if sw.w["positive_part_rel_width"] == 0:
+    """``(MAX(0, x), MIN(0, x))`` with ``pos + neg = x`` at every width, so clipped water is never lost on
+    the way to its payer.  Smooth: the C1 minimum over ``|x| < width*scale/2`` and the remainder, i.e.
+    ``neg <= MIN(0, x)`` and ``pos >= MAX(0, x)``: no tracer turns negative and no payer ever gains
+    (votes B1, T1).  ``scale``: the magnitudes ``x`` is the balance of; where it is 0, ``x`` is 0 and
+    ``pos = x`` keeps derivative 1, as :func:`clip_q` does."""
+    w = sw.w["positive_part_rel_width"]
+    if w == 0:
         return hard_pos, hard_neg
-    pos = clip_q(sw, None, x, scale)
-    return pos, x - pos
+    neg = jnp.where(scale > 0.0, smooth_min_c1(x, 0.0, w * scale), 0.0)
+    return x - neg, neg
 
 
 # ---------------------------------------------------------------- 10 m gusts, surface shortwave
@@ -369,16 +373,18 @@ def tracer_add_phytend(cfg: IconNwpUtilPhysConfig, setup: IconPhytendSetup, trac
     r, dz = rho[:, k_start:], ddqz_z_full[:, k_start:]
     dm = {i: pdtime * ddt_tracer_pconv[:, k_start:, i] for i in conv}
 
-    new, clipped = {}, 0.0
+    new, size, clipped = {}, {}, 0.0
     for i in conv:                                            # ICON's order: qv, qc, qi, qr, qs
         m = r * q(i)
         x = m + dm[i]
-        pos, neg = _split(sw, fmax_gf10(0.0, x), fmin_gf10(x, 0.0), x, jnp.abs(m) + jnp.abs(dm[i]))
+        size[i] = jnp.abs(m) + jnp.abs(dm[i])
+        pos, neg = _split(sw, fmax_gf10(0.0, x), fmin_gf10(x, 0.0), x, size[i])
         clipped = clipped + neg
         new[i] = pos if i == s.iqv else pos / r
     if conv:
         x = new[s.iqv] + clipped                              # vapour pays for the clipped mass
-        pos, deficit = _split(sw, None, fmin_gf10(0.0, x), x, jnp.abs(new[s.iqv]) + jnp.abs(clipped))
+        # the band of vapour's own terms: pos + neg alone would shrink to |x| and leave the kink of a hard clip
+        pos, deficit = _split(sw, None, fmin_gf10(0.0, x), x, size[s.iqv] + jnp.abs(clipped))
         new[s.iqv] = fmax_gf10(x / r, 0.0) if hard else pos / r
         # what vapour cannot pay, summed from the top down as ICON's loop does [kg/m^2/s], <= 0
         rate, _ = jax.lax.scan(lambda a, b: (a + b, None), jnp.zeros_like(rain_con_rate),

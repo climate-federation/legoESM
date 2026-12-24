@@ -67,6 +67,7 @@ SWITCHES = {
     ("band_con_gust", "con_gust_max0"): ("positive_part_rel_width", "vgust_con", ("u_850", (), 0.2)),
     ("band_humidity", "t3_kink"): ("temperature_width_K", "rh_ifs_satpres1", ("temp", (0,), 0.1)),
     ("band_humidity", "rh_cap"): ("limiter_rel_width", "rh_ifs_clip_satpres1", ("qv", (0,), 2.0e-4)),
+    ("band_phytend", "clip_qv"): ("positive_part_rel_width", "tracer_mass", _tend(0)),
     ("band_phytend", "clip_qc"): ("positive_part_rel_width", "tracer_mass", _tend(1)),
     ("band_phytend", "clip_qr"): ("positive_part_rel_width", "tracer_mass", _tend(3)),
     ("band_phytend", "vapour_deficit"): ("positive_part_rel_width", "tracer_mass", (
@@ -100,8 +101,7 @@ def _columns(name, switch):
 
 def test_every_band_column_has_an_entry():
     seen = {(f, s) for f in GAPS if f.startswith("band_") for s in np.unique(bank(f)[1]["switch"])}
-    # vapour's own clip has no gap: what the C1 clip removes is booked and comes straight back
-    assert seen - set(SWITCHES) == {("band_phytend", "clip_qv")} and not set(SWITCHES) - seen
+    assert seen == set(SWITCHES)
 
 
 @pytest.mark.parametrize("name, switch", SWITCHES, ids=IDS)
@@ -114,13 +114,6 @@ def test_switch_gap_belongs_to_its_width(name, switch):
     for c in map(str, cols):
         assert rec[field][output][c] > 0.0 and rec["all"][output][c] == rec[field][output][c]
         assert not [f for f in sg.FIELDS if f != field and c in rec[f][output]]
-
-
-def test_vapour_clip_alone_has_no_gap():
-    st = bank("band_phytend")[1]
-    cols = {str(c) for c in np.flatnonzero(st["switch"] == "clip_qv")}
-    for arm in GAPS["band_phytend"].values():
-        assert not any(cols & rec.keys() for rec in arm.values())
 
 
 @pytest.mark.parametrize("name, switch", SWITCHES, ids=IDS)
@@ -217,18 +210,56 @@ def _unpaid(name, cfg):
 
 @pytest.mark.parametrize("name", ["phytend_gscp1_detrain", "phytend_gscp2_kstart5_noacc", "band_phytend"])
 def test_water_closes_wherever_it_closes_in_icon(name):
-    """Vote B1: the smooth clip books what it removes, so the default closes the water budget to round-off in
-    every column in which ICON does (rain and snow can pay)."""
+    """Votes B1, T1: the smooth clip books what it adds, so the default closes the water budget to round-off in
+    every column in which ICON does (rain and snow can pay), and no payer gains."""
     hard, turnover = _unpaid(name, HARD)
     soft, _ = _unpaid(name, DEFAULT)
     closed = np.abs(hard) < 1e-13 * turnover
-    if name == "band_phytend":                               # inside the last band the default destroys a little snow
+    if name == "band_phytend":                               # the last payer within 0.5 % of exhaustion
         last = bank(name)[1]["switch"] == "snow_max0"
         closed &= ~last
-        assert (soft[last] < 0.0).all() and (soft[last] > -0.01 * 4.0 / 27.0 * 2.0 * 1.3e-4).all()
+        # like ICON's own clip it creates water there: at most 1/8 % of snow + deficit (2.5e-4 kg/m2/s) more
+        extra = (soft - hard)[last]
+        assert (extra > 0.0).all() and extra.max() < 0.01 / 8.0 * 2.6e-4
     assert closed.sum() >= 8
     assert (np.abs(soft[closed]) < 1e-13 * turnover[closed]).all()
     assert name == "band_phytend" or (hard[~closed] > 0.0).all()      # what nobody can pay is created, as in ICON
+
+
+@pytest.mark.parametrize("name", ["phytend_gscp1_detrain", "phytend_twomom_detrain_dt1", "band_phytend"])
+def test_smooth_clip_signs(name):
+    """Nothing negative; no hydrometeor below ICON's value; the corrected rain and snow never above the input rates."""
+    fx, st, _ = bank(name)
+    hard, soft = (cp.run_phytend(c, fx, st)[1] for c in (HARD, DEFAULT))
+    mass = [np.asarray(o["tracer"])[..., :5] for o in (hard, soft)]
+    assert (mass[1] >= 0.0).all() and (mass[1][..., 1:] >= mass[0][..., 1:]).all()
+    for k in ("rain", "snow"):
+        rate = np.asarray(soft[f"{k}_con_rate_corr"])
+        assert (rate >= 0.0).all() and (rate <= fx[f"{k}_con_rate"]).all()
+
+
+@pytest.mark.parametrize("empty_rain", [False, True])
+def test_vapour_through_zero_has_no_kink(empty_rain):
+    """codex, vote 5: vapour consumed exactly to zero by its own tendency.  Left and right derivatives of every output
+    with respect to the vapour tendency agree at x = 0 at the default and differ in ICON's hard form."""
+    fx, st, _ = bank("band_phytend")
+    fx = {k: jnp.asarray(v[:1]) for k, v in fx.items()}
+    st = dict(st, i_startidx=1, i_endidx=1)
+    fx["tracer"] = fx["tracer"].at[0, K, 0].set(8.0e-3)
+    if empty_rain:
+        fx = dict(fx, rain_con_rate=0.0 * fx["rain_con_rate"], snow_con_rate=0.0 * fx["snow_con_rate"])
+    unit = fx["rho"][0, K] * fx["tracer"][0, K, 0] / float(st["pdtime"])
+
+    def f(s, cfg):
+        a = dict(fx, ddt_tracer_pconv=fx["ddt_tracer_pconv"].at[0, K, 0].set((s - 1.0) * unit))
+        out = cp.run_phytend(cfg, a, st)[1]
+        return jnp.stack([out["tracer"][0, K, 0] / 8.0e-3, out["rain_con_rate_corr"][0] / (250.0 * unit),
+                          out["snow_con_rate_corr"][0] / (250.0 * unit)])
+    jump = {}
+    for tag, cfg in (("hard", HARD), ("smooth", DEFAULT)):
+        d = lambda s, c=cfg: np.asarray(jax.jvp(lambda x: f(x, c), (s,), (1.0,))[1])  # noqa: E731
+        jump[tag] = np.abs(d(1e-9) - d(-1e-9)).max()
+    assert jump["hard"] > 0.9 and jump["smooth"] < 1e-5
 
 
 # --------------------------------------------------------------------------- inversion weights
@@ -274,11 +305,11 @@ def test_inversion_weights_follow_the_search(cfg):
             run[k] += moved
             done, run = done + run * over, run * (1.0 - over)
         inv[-1] += 1.0 - inv.sum()
-        np.testing.assert_allclose(w_inv[c], inv, atol=1e-9)
-        np.testing.assert_allclose(w_ent[c], run + done, atol=1e-9)
+        np.testing.assert_allclose(w_inv[c], inv, rtol=0.0, atol=1e-9)
+        np.testing.assert_allclose(w_ent[c], run + done, rtol=0.0, atol=1e-9)
     for x in (w_inv, w_ent):
         assert (x >= 0.0).all()
-        np.testing.assert_allclose(x.sum(axis=1), 1.0, atol=1e-14)
+        np.testing.assert_allclose(x.sum(axis=1), 1.0, rtol=0.0, atol=1e-14)
     if w == 0.0:
         k_inv, k_ent = nup.inversion_height_index(**{k: jnp.asarray(v) for k, v in fx.items()})
         assert (w_inv[np.arange(n), np.asarray(k_inv) - 1] == 1.0).all() and np.unique(k_inv).size > 5

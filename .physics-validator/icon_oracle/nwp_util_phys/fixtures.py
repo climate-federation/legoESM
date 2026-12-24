@@ -489,8 +489,9 @@ def band_phytend_inputs():
     lay = dict(dict(iqni=0, iqnr=0, iqns=0, iqnc=0, ininact=0), **LAYOUTS[4])
     labels = ("clip_qv", "clip_qc", "clip_qr", "vapour_deficit", "rain_max0", "snow_max0", "art_max0", "noise_mass",
               "noise_number", "set_qnr", "set_qns")
+    booked = labels[:6]                                             # clips that book the remainder: two-sided band
     names = np.array([lab for lab in labels for _ in TS])
-    ts = np.array(list(TS) * len(labels))
+    ts = np.array([t for lab in labels for t in (SS if lab in booked else TS)])
     ncol, nlev, dt, k = names.size, BAND_PHYTEND_NLEV, 600.0, BAND_LEV
     shp = (ncol, nlev)
     rho, ddqz = np.full(shp, 0.8), np.full(shp, 250.0)
@@ -500,7 +501,8 @@ def band_phytend_inputs():
     rain, snow = np.full(ncol, 2.0e-4), np.full(ncol, 1.0e-4)
     conv, conv_tend = np.full(shp + (1,), 1.0e-7), np.zeros(shp + (1,))
     for c, (lab, t) in enumerate(zip(names, ts)):
-        part = -(1.0 - 0.02 * t)                       # leaves x = 0.02 t of a mass, scale 2: band position t
+        eps = (0.01 if lab in booked else 0.02) * t    # x = eps * mass, scale 2 masses: position t in the band
+        part = -(1.0 - eps)
         if lab.startswith("clip_"):
             i = dict(clip_qv=0, clip_qc=1, clip_qr=3)[lab]
             tend[c, k, i] = part * rho[c, k] * tr[c, k, i] / dt
@@ -511,9 +513,9 @@ def band_phytend_inputs():
             tr[c, k, :2] = 0.0
             tend[c, k, 1] = -1.0e-6
             rate = 1.0e-6 * dt * (ddqz[c, k] / dt)
-            rain[c] = rate * (1.0 + 0.02 * t) if lab == "rain_max0" else 0.5 * rate
+            rain[c] = rate * (1.0 + eps) if lab == "rain_max0" else 0.5 * rate
             if lab == "snow_max0":
-                snow[c] = 0.5 * rate * (1.0 + 0.02 * t)
+                snow[c] = 0.5 * rate * (1.0 + eps)
         elif lab == "art_max0":
             conv_tend[c, k, 0] = part * rho[c, k] * conv[c, k, 0] / dt
         elif lab == "noise_mass":
