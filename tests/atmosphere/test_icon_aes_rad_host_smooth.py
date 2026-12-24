@@ -129,10 +129,11 @@ def test_droplet_radius_without_cloud_is_the_table_minimum_from_both_sides():
     for cfg in (DEFAULT, HARD):
         np.testing.assert_array_equal(sg._radii(cfg, zlwp=x)[0], sg.RADII[0])
         np.testing.assert_array_equal(jax.grad(lambda x, c=cfg: sg._radii(c, zlwp=x)[0].sum())(x), 0.0)
-        # clear cells with an unset droplet number: no 0/0 in either derivative
-        for path in (0.0, 4.75e-4):          # ... and in a cell with liquid the upper limit, as MIN(relmax, infinity) in ICON
+        # a clear cell does not read the droplet number (0, NaN), in the derivatives either; with liquid 0 gives the upper
+        # limit, as MIN(relmax, infinity) in ICON
+        for path, number in ((0.0, 0.0), (0.0, jnp.nan), (4.75e-4, 0.0)):
             value, slopes = jax.value_and_grad(lambda x, n, c=cfg: sg._radii(c, zlwp=x, cdnc=n)[0].sum(), argnums=(0, 1))(
-                0.0 * x + path, 0.0 * x)
+                jnp.full_like(x, path), jnp.full_like(x, number))
             assert float(value) == x.size * sg.RADII[1 if path else 0]
             np.testing.assert_array_equal(slopes, 0.0)
 

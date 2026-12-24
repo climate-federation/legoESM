@@ -27,8 +27,9 @@ order (suspected, not proven, to be one band too low: RULES.md F1).
 DEFAULT = DIFFERENTIABLE (CLAUDE.md RULE 5): every branch on the model state is a C1 function whose band is a width
 field of :class:`IconAesRadHostConfig`; ``ICON_AES_RAD_HOST_HARD_LIMIT`` (all widths 0) is ICON: bitwise on the banked
 fixtures in fp64 with glibc's ``pow`` / ``log`` / ``tanh`` / ``atan2``, except one subnormal input that XLA flushes to 0;
-with XLA's own functions the tanh gas profiles differ by up to 2.1e-14 relative.  Exact in both (no model state involved): the band shares of the spectral ranges, the land / glacier
-masks, the floor of constant and scenario gases, level limits, every option of the configuration.
+with XLA's own functions the tanh gas profiles differ by up to 2.1e-14 relative.  Exact in both (no model state
+involved): the band shares of the spectral ranges, the land / glacier masks, the floor of constant and scenario gases,
+level limits, every option of the configuration.
 
 KNOWN DIFFERENCES of the smooth default, nonzero only inside the band.  Gap = largest difference relative to
 the largest ICON value of the column; per fixture case and column in
@@ -382,8 +383,7 @@ def clamp_pressure(cfg: IconAesRadHostConfig, src, low, high):
         p = fmax_gf10(src, tgt_min)
     else:
         p = max_c1(src, tgt_min, 1.0 / floor) if low == 0.0 else max_rel(src, tgt_min, floor)
-    # the limit as second operand of the smooth form: no rounding error carries a value past it
-    return min_rel(p, tgt_max, cap) if cap else fmin_gf10(tgt_max, p)
+    return min_rel(tgt_max, p, cap) if cap else fmin_gf10(tgt_max, p)
 
 
 def clamp_temperature(cfg: IconAesRadHostConfig, src, low, high):
@@ -392,8 +392,7 @@ def clamp_temperature(cfg: IconAesRadHostConfig, src, low, high):
     if w == 0:
         return fmin_gf10(fmax_gf10(src, low), high)
     _check_limits("temperature", low, high, w)
-    # the limits as first operands of the smooth forms: no rounding error carries a value past them
-    return smooth_min_c1(high, smooth_max_c1(low, src, w), w)
+    return smooth_min_c1(smooth_max_c1(src, low, w), high, w)
 
 
 def limit_cos_zenith(cfg: IconAesRadHostConfig, cos_zenith):
@@ -482,7 +481,7 @@ def prepare_cloud_particle_size_for_optics(cfg: IconAesRadHostConfig, radius_lim
     zkap = jnp.where(land & ~glacier, _ZKAP_CONT, _ZKAP_MRTM)[:, None]
     liquid = zlwp > 0.0
     infinite = cdnc == 0.0
-    ratio = zlwp / dz / jnp.where(infinite, 1.0, cdnc)
+    ratio = zlwp / dz / jnp.where(liquid & ~infinite, cdnc, 1.0)
     liquid = liquid & (ratio != 0.0)                   # a ratio flushed to 0 would give relmin as well
     radius = _DROPLET_PREFACTOR * zkap * _pow(jnp.where(liquid, ratio, 1.0), _THIRD)     # no 0**(-2/3) in the derivative
     radius = limit(radius, relmin, relmax, fmax_gf10(relmin, fmin_gf10(relmax, radius)))
