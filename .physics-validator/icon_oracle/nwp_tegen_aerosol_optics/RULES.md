@@ -358,7 +358,7 @@ Stage C. Prompts: `voteC_questions.md` (C1-C12, before the code), `voteC2_questi
 
 Stage D. D1 to D3 were asked in the second codex and first GLM review (codex job 11937098, `glm_reviewD3.answer.txt`), D4 in the fifth and second
 (codex job 11937379, `glm_reviewD4.answer.txt`), T1 to T12 in a vote of their own (codex job 11937598, `glm_voteT.answer.txt`), T13 to T16 in a second one (codex job 11938042, `glm_voteT2.answer.txt`),
-T17 in a third after the audit (codex jobs 11938800 and, with item g, 11938828, `glm_voteT3.answer.txt`): the numbers in the tests and in the fixtures that no earlier vote had covered. "Measured" = distance from the bound at `34c935a03c`, jobs 11937528 and 11937558.
+T17 in a third after the audit (codex jobs 11938800, with item g 11938828, with item h 11939000; `glm_voteT3.answer.txt`): the numbers in the tests and in the fixtures that no earlier vote had covered. "Measured" = distance from the bound at `34c935a03c`, jobs 11937528 and 11937558.
 
 | item | Claude | GLM | codex | result |
 |---|---|---|---|---|
@@ -389,9 +389,9 @@ dust points from 90 S to 90 N, notices both (swapped names of black carbon and s
 So the example inputs stay. GLM's example under T7 is noticed by the recorded gaps too, at the banked columns that lie on an end level (control "arc at the end levels not tangent"); the
 added levels cost nothing.
 
-T17 (list of the audit, completed by codex's search of both test files and `port/`), as put to the vote except for item d, where GLM's four sizes are added:
+T17 (list of the audit, completed by codex's search of both test files and `port/`), as put to the vote, except that GLM's four sizes are added in d, the wording of a and g is that of round 8, and h came later:
 
-- a. Weight of the second month: 0.5 in the 2-column option tests, 0 in the 6-level column of the gradient points (its two months are equal).
+- a. Weight of the second month: 0.5 in the 2-column option tests; 0 in the 6-level column of the gradient points, i.e. the first month alone.
 - b. Climatology-only call with and without the optional arrays: INOUT arrays that must have no effect 0.6 and 0.7, months 0.1 and 0.3.
 - c. Dust factor: strength 1 where it must exceed 5, 0.5 where the derivative is taken (the factor is linear in it), 0 and 1 for the NaN latitude and longitude (the
   other coordinate 0.3 rad N, 0.2 rad E).
@@ -400,12 +400,13 @@ T17 (list of the audit, completed by codex's search of both test files and `port
 - e. Small arrays: 2 x 5 (column sum), 16 x 3 and 14 x 2 (derivative) or 14 x 3 (negative zeros) for the band matrices, uniform in 0..1.
 - f. Gradient points: column sum of sea salt (reference pressure) and of black carbon (both stability switches); third layer, 475 hPa, of black carbon (humidity, growth
   cap) and of organics (background); sea salt in the top layer, whose pressure is moved (both tropopause switches); CAMS levels 1, 10 and 21 of 21.
-- g. Zero humidity in both example columns; INOUT arrays 0.2 + 0.01 i and 0.7 + 0.01 i, i = 0..9 over 2 columns x 5 species, in the test that tells them apart; arrays of
-  ones (1 column, 3 levels or bands) in refused calls; the root of the growth polynomial between 0 and 1; the background point placed with the layer values at organics
-  optical depths 0 and 1; weights and tangents of 1 in derivatives of a sum; optical depths of the climatology-only call above 0; dust, organics, black carbon and sulphate
-  prognostic, sea salt not, in the test of all state inputs.
+- g. Zero humidity in both example columns, except where a gradient point sets it; INOUT arrays 0.2 + 0.01 i and 0.7 + 0.01 i, i = 0..9 over 2 columns x 5 species, in the
+  test that tells them apart; arrays of ones (1 column, 3 levels or bands) in refused calls; the humidity at which the growth polynomial is 0.2 band widths above its cap,
+  taken between 0 and 1; the background point placed with the layer values at organics optical depths 0 and 1; weights and tangents of 1 in derivatives of a sum; the
+  largest optical depth of each array of the climatology-only call above 0; dust, organics, black carbon and sulphate prognostic, sea salt not, in the test of all state inputs.
+- h. Added in round 8, where GLM named it: the arrays with 4 or 6 species, refused before a value is read, hold 0.1. Claude A, GLM A, codex A (job 11939000).
 
-The INOUT arrays of the gradient column hold 0.1 like its climatology (T13: every optical depth 0.1).
+The INOUT arrays of the gradient column hold 0.1 too (T13: every optical depth 0.1).
 
 Choices: every one is in the tables of this section (VOTED). UNASKED: none. The tolerance of the gap comparison (1e-6 relative, floor 1e-12) is that of the shared
 `icon_gaps` helper and CLAUDE.md RULE 5.
@@ -446,7 +447,7 @@ Stage C (logs `compare_`, `mutants_`, `gaps_`, `tests_`, `smooth_mutants_`, `gat
 | parameter collector (`tests/unit/test_param_collector.py`) | 11934830, `35b386c7b7` | `3 failed, 33 passed`: the three come from the branch's old base (they fail on main `5aee8e3658`, job 11932207) and are green on newer main (fixed before `fce314a316`); merged with main `fce314a316` this branch passes them (stage D) |
 
 Stage D, all on `422d09f5f3` unless another commit is named; later commits change only this file, wording in the module's docstring and contract,
-one docstring of `fixtures.py` and, by vote T17, four refused sizes in the first test file with three controls; the jobs on the last commit are named in the pull request:
+one docstring of `fixtures.py` and, by vote T17, four refused sizes in two tests of the first test file with three controls; the jobs on the last commit are named in the pull request:
 
 | claim | job | decisive line |
 |---|---|---|
@@ -463,7 +464,8 @@ one docstring of `fixtures.py` and, by vote T17, four refused sizes in the first
 | distance of the tests from their bounds | 11937528, 11937558, `34c935a03c`; 11938031, `f4d86d7645` | numbers in the vote table T1 to T14 |
 | the same set on `af4b00a75f` | 11938114 to 11938120; by the audit 11938336 to 11938339 | the same lines (`27 cases, 82 arrays, ALL BITWISE`; `ALL 16 SEEN`; `TABLE_IDENTICAL`; `121 passed`; `1 failed, 15528 passed`) |
 | the tests do not depend on numpy's AVX-512 loops | 11938340, `af4b00a75f` | `INDICATOR np.log10(float32 2.24) = 0.350248`; `121 passed` |
-| "bound kept" in the switch table: the smooth MIN and MAX do not cross ICON's limits even by rounding, no layer turns negative above the tropopause | 11938744, `af4b00a75f` | each of the six MIN / MAX with a band around a tie `crossed at 0 of 6000003 points` in and around it, the positive part (the two `MAX(0, x)`) nowhere below 0, in float64 and in float32; top layer of all five types `negative at 0 of 400001` pressures |
+| the whole set on `9c935449ae`; later commits change only this file | 11938902 to 11938908; oracle, controls and bank 11938910; without AVX-512 loops 11938909; controls of the tests 11938913 | `27 cases, 82 arrays, ALL BITWISE`; `ALL 16 SEEN`; `TABLE_IDENTICAL`; `121 passed` (twice); `1 failed, 15528 passed`; `zaeq` `max abs 8.44e-15`; `3 failed, 33 passed`; `BITWISE (447 arrays)`, `ORACLE_JOB_DONE`; `35 of 35 seen as recorded` |
+| "bound kept" in the switch table: at the default width and for finite operands the smooth MIN and MAX do not cross ICON's limits even by rounding, because the band adds at most about 1 % of the limit and the rounding error of that term is far below half a unit in the last place of the limit | 11938953, `9c935449ae` | for each of the six with a band around a tie, 4,000,000 random points in each of three distances from the join where rounding could matter: `crossed at 0 of 4000000`, in float64 and in float32; the positive part of the two `MAX(0, x)` is a product of factors that are not negative |
 
 Logs: `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/nwp_tegen_aerosol_optics/oracle_<job>.log`. 24 of the banked files were
 written on node g205 (job 11932311), the three replaced ones on g209 (11932640); jobs 11932765 (g020) and 11932866 (g055)
@@ -633,7 +635,7 @@ Round 7, `af4b00a75f`. codex (job 11938121, `reviewD7_codex_answer.txt`): **SHIP
 | codex 1 (NIT) "five different optical depths per column" (votes T13, T16): one column is all 0, two species are equal in one edge case | true, reworded; the measurement (job 11938090) stands |
 | codex 2 (NIT) the contract shortens the height in `k850` to 1457 m; a level at 1457.1 m counts for ICON | true: 1457.235199 m in contract and docstring; `fixtures.py` names its constant instead |
 | codex 3 (NIT) S1: the slope is 0 beyond the first and last level only outside the arc there | true, reworded |
-| codex 4 (NIT) CAMS values stay within the range of the file's column up to rounding only | true: docstrings and switch table. The other bounds hold exactly (job 11938744) |
+| codex 4 (NIT) CAMS values stay within the range of the file's column up to rounding only | true: docstrings and switch table. The other bounds are not crossed at the default width (evidence of stage D, job 11938953) |
 | codex 5 (NIT) jobs on the head not finished when it looked | they gave the same lines (table above) |
 | GLM 1, 2 (NIT) pull request text: the difference in ordinary use was measured on one CPU type; SHIP named before it was given | the first said there; the second was true when the pull request was opened |
 
@@ -641,7 +643,19 @@ Audit of `af4b00a75f` (independent, stage E): no defect in the port, the oracle,
 the test inputs that no vote named (T17), and for this record; and that the row "MIN/MAX order" point to the table above it. The pull request said that
 the difference from ICON is stored; stored is the difference from the port's own exact form, which in that run is within 1.6e-14 of ICON (job 11938337).
 
-Round 8 covers these corrections and is on the commit that holds this sentence; its two verdicts are named in the pull request and in `verdicts.txt`, because a record here would be a new commit.
+Round 8, `9c935449ae`, on these corrections. codex (job 11938911, `reviewD8_codex_answer.txt`): **SHIP**; GLM (`reviewG5_prompt.txt`, `glm_reviewD8.answer.txt`): **SHIP**. Both
+found the points of the audit settled and nothing changed that a program computes. Remarks on wording:
+
+| finding | answer |
+|---|---|
+| codex 1 (NIT) T17 a: the two months differ at the background point | true, reworded |
+| codex 2 (NIT) T17 g: it is not the root of the growth polynomial itself | true, reworded |
+| codex 3 (NIT) "the other bounds hold exactly": the scan of job 11938744 shows no crossing at its points, not a guarantee | true, and that scan was coarse at the join, the only place where rounding could matter: measured there (job 11938953), with the reason, and said for the default width only |
+| codex 4, 5 (NIT) pull request text: "without NaN inputs" (the INOUT slots hold NaN), "one test extension earlier" (two) | corrected there |
+| GLM 1 (NIT) pull request text: the three controls and the second test are not named | corrected there |
+| GLM 2 (NIT) the 0.1 in the refused arrays with 4 or 6 species is in no vote | true: T17 h |
+
+Round 9 covers these wordings, in this file only, and is on the commit that holds this sentence; its two verdicts are named in the pull request and in `verdicts.txt`, because a record here would be a new commit.
 
 Open remarks: none. Remarks that led to no change, with the reason, are marked "no change", "no fix", "does not hold" or "true and kept" in the tables above.
 
@@ -658,7 +672,7 @@ Open remarks: none. Remarks that led to no change, with the reason, are marked "
 
 ## HANDOFF
 
-Branch `feat/icon2-nwp_tegen_aerosol_optics`, pull request 3087 against main; stages A to D done, records corrected after the first audit (no arithmetic changed; vote T17 added four refused sizes to a test).
+Branch `feat/icon2-nwp_tegen_aerosol_optics`, pull request 3087 against main; stages A to D done, records corrected after the first audit (no arithmetic changed; vote T17 added four refused sizes to two tests).
 Next is the second audit of that difference, on the head named in `verdicts.txt`. Harness last changed at `41bba79c4c` (one docstring of `fixtures.py` after that), bank at `6beae44a73`, smooth default and gap table at `727ea32e75`; stage D changed the derivative of the humidity quotient, tests and wording.
 Open votes: none.
 
