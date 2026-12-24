@@ -239,7 +239,7 @@ job tree `..._job`. Prompts, answers, logs, job ids: `/burg-archive/glab/users/p
 Stage A done:
 - fixtures written and banked from job 11942226 (`oracle_11942226.log`): "RESULT fixtures 32 cases written", "RESULT arm census: both sides of all 29 sites reached",
   three times "BITWISE (540 arrays)" (r8, cov, chk), "RESULT uncovered list equals the banked one", "ORACLE_JOB_DONE".
-- the bank reproduces from its own inputs in job @REPRO@: "banked vs replay_banked: BITWISE (540 arrays)"; one bit changed on purpose is reported
+- the bank reproduces from its own inputs in job 11942227: "banked vs replay_banked: BITWISE (540 arrays)"; one bit changed on purpose is reported
   ("DIFF dust2d_random.npz/out_aerosol", "1 arrays differ").
 - harness review by codex and GLM, below.
 
