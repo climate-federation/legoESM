@@ -1,0 +1,70 @@
+"""ICON's Tegen / CAMS aerosol input to radiation (radiation/icon_tegen_aerosol.py) vs the compiled ICON routines.
+
+Fixtures: ``.physics-validator/icon_oracle/nwp_tegen_aerosol_optics/banked`` (ICON's own code, gfortran 10.2 -O0; what
+they do not reach is listed as UNCOVERED in RULES.md there).  The bitwise run is a subprocess with fixed XLA flags and
+glibc exp / log / sin hooks, as for the other ICON ports.
+"""
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import jax.numpy as jnp
+import numpy as np
+import pytest
+
+from legoesm.atmosphere.physics.radiation import icon_tegen_aerosol as ita
+
+PV = Path(__file__).resolve().parents[2] / ".physics-validator" / "icon_oracle" / "nwp_tegen_aerosol_optics"
+Config = ita.IconTegenAerosolConfig
+
+
+def _compare(*args):
+    env = dict(os.environ, XLA_FLAGS="--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp",
+               JAX_ENABLE_X64="1", JAX_PLATFORMS="cpu")
+    return subprocess.run([sys.executable, str(PV / "port" / "compare_port.py"), str(PV / "banked"), "--libm", *args],
+                          capture_output=True, text=True, env=env, timeout=1800)
+
+
+def test_every_banked_output_is_bitwise():
+    r = _compare()
+    assert r.returncode == 0, r.stdout[-4000:] + r.stderr[-4000:]
+    assert "RESULT port-vs-oracle: 27 cases, 82 arrays, ALL BITWISE" in r.stdout
+
+
+def test_one_changed_operation_is_seen():
+    r = _compare("--mutants")
+    assert r.returncode == 0, r.stdout[-4000:] + r.stderr[-4000:]
+    assert "RESULT mutants: ALL 13 SEEN" in r.stdout
+
+
+def _column(ncol=2, nlev=6):
+    p_ifc = jnp.broadcast_to(jnp.linspace(1.0e4, 1.0e5, nlev + 1), (ncol, nlev + 1))
+    pres = 0.5 * (p_ifc[:, 1:] + p_ifc[:, :-1])
+    aod = jnp.full((ncol, 5), 0.1)
+    return dict(temp=280.0 + 0.0 * pres, pres=pres, pres_ifc=p_ifc, qv=0.0 * pres, aer_mo1=aod, aer_mo2=aod,
+                pref_aerdis=p_ifc[:, -1], latitude=jnp.zeros(ncol), dpres_mc=jnp.diff(p_ifc, axis=1), time_weight=0.5,
+                k850=jnp.full(ncol, 4))
+
+
+@pytest.mark.parametrize("field", ["i2daero_dust", "i2daero_seas", "i2daero_anthro", "itype_satpres"])
+def test_unknown_option_raises(field):
+    with pytest.raises(ValueError, match=field):
+        ita.nwp_aerosol_tegen(**_column(), config=Config(**{field: 3}))
+
+
+def test_prognostic_species_needs_its_optical_depth():
+    with pytest.raises(ValueError, match="aerosol"):
+        ita.nwp_aerosol_tegen(**_column(), config=Config(i2daero_dust=1))
+
+
+def test_unsupported_sizes_raise():
+    """ICON stops in the same cases (oracle runs vinterp_61, bands_lw_mismatch, bands_sw_mismatch)."""
+    levels = jnp.ones((1, 61))
+    with pytest.raises(ValueError, match="61 levels"):
+        ita.vinterp_cams(jnp.ones((1, 3)), jnp.ones(1), levels, levels)
+    for n_lw, n_sw in ((15, 14), (16, 13), (None, None)):
+        with pytest.raises(ValueError, match="16 \\+ 14 bands"):
+            ita.init_aerosol_props_tegen_ecrad(l_rrtm_gas_model=True, n_bands_lw=n_lw, n_bands_sw=n_sw)
+    with pytest.raises(ValueError, match="mapping_sw must have 14 rows"):
+        ita.init_aerosol_props_tegen_ecrad(None, np.ones((16, 3)), l_rrtm_gas_model=False)
