@@ -266,7 +266,7 @@ def gems_bands():
     if not 22500.0 * 1.01 < c["pres"][k] < 37500.0 * 0.99:
         raise SystemExit("gems_bands: weight_100 left the pressure range of the shift")
     add("weight_100", c, (c["pres"][j + 1] - 10000.0) / (c["pres"][j + 1] - c["pres"][j]) - 1.0 + half, 1.0)
-    c = base("standard", ztop=17000.0)                              # model top: the second level next to 100 hPa
+    c = base("standard", ztop=16000.0)                              # model top: the second level next to 100 hPa
     scale(c, 10000.0 * (1.0 - half) / c["pres"][1])
     add("top_level_100", c, 10000.0 - c["pres"][1], 10000.0)
     fx = {k: np.stack([c[k] for c in cols]) for k in cols[0]}
