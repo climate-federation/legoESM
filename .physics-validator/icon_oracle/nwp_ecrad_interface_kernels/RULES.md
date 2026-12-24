@@ -434,15 +434,16 @@ Vote C2 (details met while writing the smooth default). Questions: `vote_C2_ques
 | E3 the one-operation mutants: a) in memory inside `compare_port.py`, part of the test suite, b) in a throwaway worktree (as Q17 said) | a | a | a | a |
 | E4 gap per site: a) relative to ICON's value cell by cell, b) relative to the array maximum | a | a | a | a |
 
-Vote D (D1, D2: choices of stage B that had been taken from ICON and the repo without a vote; D3: met in stage D; codex in `review_D1_codex.out`, job
+Vote D (D1, D2: choices of stage B that had been taken from ICON and the repo without a vote; D3, D4: met in stage D; codex in `review_D1_codex.out`, job
 11933436; GLM in `vote_D_glm_answer.txt`; D3 in `vote_D3_codex.out`, job 11934129, and
-`vote_D3_glm_answer.txt`).
+`vote_D3_glm_answer.txt`; D4 in `vote_D4_codex.out`, job 11934170, and `vote_D4_glm_answer.txt`).
 
 | item | Claude | GLM | codex | result |
 |---|---|---|---|---|
 | D1 `icpl_reff` other than 0, 1, 2: a) `ValueError`, as ICON's namelist check stops (`mo_nwp_phy_nml.f90:486`), b) accepted | a | a | a | a |
 | D2 band weights: a) static (0-based indices, weights) pairs as in `ifs_interface.py`, b) dense vector over all bands | a | a | a | a |
 | D3 single precision, forward mode, droplet number in (0, 1e-14) per m^3: tangent can be NaN (measured at 2e-32 to 1e-20, job 11933977; the bound is arithmetic, for 1e4 g/m^3 of water): a) stated in the docstring, b) a further mask with a second power evaluation | a | a | a | a |
+| D4 integer pressure (gases) cut every mixing ratio to 0; the same for an integer latitude in single-column mode: a) JAX's own promotion to a floating type, b) an error | a | a | a | a |
 
 Vote C3 (from the GLM review; codex `vote_C3_codex.out`, job 11933234; GLM `vote_D_glm_answer.txt`).
 
@@ -502,6 +503,7 @@ the last round are in `verdicts.txt` there and in the pull request.
 | 1 | ef68639e82 | codex, job 11933436, `review_D1_codex.out` | FIX | "All six original B1 examples are addressed. The bank gate fails closed on missing fixtures. ... All 21 named switch columns have nonzero recorded gaps consistent with the switch table." (1) single precision, droplet number 1e-30: NaN derivative: CONFIRMED by the probe, `stable_div`, test; (2) ef68639e82 made the hard form return 32 um for `zfact = 0` where ICON computes 0 x Inf = NaN: CONFIRMED by reading, hard mode is the literal formula again, test; (3) the cap at the total keeps ICON's kink at total = 0: true of every relative band, recorded in the switch table; (4) an extra output of `ecrad_set_clouds` would not be compared: fixed; (5) census counts older than the `bands_*` cases, "every fixture column" without the `edge_*` exception, the bound of the cloud fraction: corrected; (6) status line ahead of the handoff: corrected |
 | 2 | 9b44551197 | codex, job 11933494, `review_D2_codex.out` | FIX | (1) single precision, 10 g/m^3 of water and 2e-32 droplets per m^3: the quotient itself is Inf, derivatives NaN: true by arithmetic; the no-droplets branch now acts wherever the quotient is Inf, test; (2) the docstring let one expect a species-last array for `zaeq`, the function takes five arrays: docstring corrected; (3) status line, (4) "every fixture column" in the test docstring: corrected |
 | 3 | c427c6c185 | codex, job 11933821, `review_D3_codex.out` | FIX | "The current commit's hard-form comparison passes all 23 cases and 40 kernel runs. I found no changed existing default or additional ineffective test." (1) the new quotient test divides Python floats, so a call with nothing but Python floats and droplet number 0 raises: `jnp.divide`, test; (2) JSON note on the operand order: corrected; (3) the derivative probe did not contain the overflow it was quoted for: grid extended by cloudy cells with 0, 2e-32, 1e-30, 1e-20 droplets per m^3 (`probe_D3.py`, job 11933977 on 6b8d479e5b, 84,468 cases): all values, all reverse-mode derivatives and all double-precision forward-mode derivatives finite; the single-precision forward mode fails for such droplet numbers (vote D3) |
+| 4 | b1f58c395d | codex, job 11934159, `review_D4_codex.out` | FIX | "Round 3 findings are resolved. ... The probe totals and recorded votes agree with their sources. No existing default changed." (1) integer pressure gives zero mixing ratios: CONFIRMED by reading, fixed as voted (D4), also for the single-column latitude, test; (2) the Tegen gradient test scaled all five species together, which leaves the albedo and the asymmetry factor unchanged: each species is perturbed on its own now, and a stopped gradient of the two is caught |
 
 ## Choices made in stages B, C and D
 
@@ -546,7 +548,8 @@ is open; the final commit, its verdicts and the last job ids are in `verdicts.tx
   `RESULT port-vs-oracle: 23 cases, 40 kernel runs, 0 subnormal-only cells, ALL BITWISE`, `RESULT mutants: ALL CAUGHT`
   (nine mutants, one per kernel plus `pow` and `NINT`).
 - The tests can fail: job 11932837 on 835f259713 (`C_mutants_11932837.log`, script `smooth_mutants.py` in the same folder, throwaway tree):
-  nine changes to the port, each caught, `RESULT smooth mutants: ALL CAUGHT`; job 11933441 for the test added in stage D.
+  nine changes to the port, each caught, `RESULT smooth mutants: ALL CAUGHT`; for the tests changed in stage D job 11934558 on 81a18bfc8c (`D6_mutants_11934558.log`,
+  `stageD_mutants.py`): eight changes, each caught, `RESULT stage D mutants: ALL CAUGHT`.
 - Rule checks (the ten files of PORT_BRIEF section 4): job 11933323 on 1511bc0f5f: `1 failed, 15526 passed, 4 skipped`; the failure,
   `test_no_formula_reimpl[exner_potential_temperature]`, is also on `origin/main` 5aee8e3658 (job 11932637), as are three of
   `tests/unit/test_param_collector.py` (`C_base_11932637.log`: `4 failed, 61 passed`).
