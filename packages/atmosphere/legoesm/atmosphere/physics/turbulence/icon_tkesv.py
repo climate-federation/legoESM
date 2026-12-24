@@ -401,10 +401,11 @@ def _buoyancy_weights(col, q_t, th, temp, q_l, cover):
 
 def _stratification(sw, cl, col, dry_part, wet_part):
     """Minus the squared buoyancy frequency [s-2] (:1196), the size its sign is judged against, and the dissipation
-    constant, which depends on that sign (:1226)."""
+    constant, which depends on that sign (:1226).  The size has no kink where one of the gradients vanishes."""
     heat, water = col.grad_th_l * dry_part, col.grad_q_t * wet_part
     bvf = col.beta * (heat + water)
-    size = jnp.abs(col.beta) * (jnp.abs(heat) + jnp.abs(water)) + (_XRI_S2_MIN + col.s2)
+    floor = _XRI_S2_MIN + col.s2
+    size = jnp.sqrt(col.beta * col.beta * (heat * heat + water * water) + floor * floor)
     return bvf, size, if_(sw.gt(_CMP, -bvf > 0.0, -bvf, size), cl.c_eps_ssl, cl.c_eps)
 
 

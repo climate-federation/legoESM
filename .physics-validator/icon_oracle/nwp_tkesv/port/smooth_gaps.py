@@ -135,7 +135,7 @@ def planted(kind):
 
     def variance_cap(a, u):                                      # one level only: its buoyancy flux cools the layer below
         a["tke"][:, :-1], a["tt"], a["qt"] = 0.1, a["tt"] * 0.0 + 1.0, a["qt"] * 0.0
-        a["tt"][:, 1:2] = 10.0 ** u(3.45, 3.75)
+        a["tt"][:, 1:2] = 10.0 ** u(3.8, 3.9)
 
     def drag(a, u):                                              # the two parts of the SSO work cancel to within 2 %
         v = np.where(np.abs(a["v"]) < 0.1, 0.1, a["v"])
