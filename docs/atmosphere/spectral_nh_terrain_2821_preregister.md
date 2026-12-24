@@ -34,6 +34,9 @@ T21 and T42, L30, H=30 km, Gaussian hill centred at (0, pi), 2000 km half-width,
 heights 1 and 2 km, projected to the existing 0.667 band; dt=6 s, 150 steps
 (900 s), 20 acoustic substeps, Earth radius/rotation, dry, no physics, sponge,
 hyperdiffusion or mass/energy fixer. Both acoustic modes are checked.
+Before any run started, independent review required the moving fixture to
+start with the SAME representable kinematic ground w in both arms. Without
+that control the comparison would include a boundary-condition repair.
 
 Primary resting profile: constant theta=300 K (the existing default reference,
 so hydrostatic quadrature is exact). Additional isothermal 250 K profile
@@ -57,3 +60,19 @@ violations because by definition reverting a preservation fix cannot fail.
 Choices and alternatives will be recorded in the final report, including any
 post-hoc changes. Two independent design readers found no transform-space
 obstruction, but neither energy closure nor runtime performance is assumed.
+
+## Round 2 before measurement (2026-12-24)
+
+Whole-node node.sbatch replaces the withdrawn CPU/memory cap. Retain all
+registered configurations and thresholds. Run each baseline/candidate pair
+sequentially within one parametrized case, cases in parallel, and compare
+all represented initial arrays byte for byte. Per-case JSON avoids races.
+Also record initial/final absolute axial angular momentum using the existing
+NH diagnostic adapted to Gaussian geometry and J*rho. Integrate the mountain
+pressure torque -integral(p_surface*d_lambda h dA) by the trapezoid rule at
+every 6-second step, with shared MPAS-A ground pressure extrapolation. Report
+the remaining residual explicitly; this diagnostic boundary quadrature is
+not a proven discrete invariant. Retain the registered cell-centred KE based
+on mean interface w, disclose its distinction from mean interface KE.
+Protocols already exist in docs/atmosphere (fv3_nh_consv_te_preregistration.md,
+cloud_cover_arms_prereg_2026-09.md); retain this one there under user's exception.
