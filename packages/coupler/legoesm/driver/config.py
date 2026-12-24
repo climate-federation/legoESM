@@ -1057,6 +1057,16 @@ class ExperimentConfig(NamedTuple):
     rrtmgp_cam6_liquid_file: str = ""
     # Smoothing width of CAM's Mitchell cloud-ice LW depth cap (0 = hard min).
     rrtmgp_ice_lw_cap_width: float = 0.25
+    # Vertical profile of CH4, N2O, CFC-11, CFC-12 in radiation: "uniform"
+    # (default) or "cam_trcmix" (CAM6 ghg_data trcmix, see
+    # ``RRTMGPConfig.ghg_profile``).  Needs rrtmgp/rrtmg and external GHG.
+    rrtmgp_ghg_profile: str = "uniform"
+    # RULE 5 width of trcmix's tropopause min in p/p_trop
+    # (``RRTMGPConfig.ghg_trcmix_width``); 0 = CAM's hard min.
+    rrtmgp_ghg_trcmix_width: float = 0.01
+    # Held radiative heating rescaled by layer mass on every step between
+    # radiation calls (CAM's Q*dp hold); False = held in K/s.
+    rad_held_heating_mass_rescale: bool = False
     co2_ppmv: float = 415.0
     ch4_ppbv: float = 1900.0
     n2o_ppbv: float = 332.0
@@ -1264,6 +1274,9 @@ class ExperimentConfig(NamedTuple):
     # thresholds (CloudConfig.cam6_rad_gate_log_width); None => 0.01, 0 = CAM6's
     # hard switches.
     cloud_cam6_rad_gate_log_width: float | None = None
+    # Floor on the cloud fraction dividing the water path handed to radiation
+    # (CloudConfig.rad_incloud_cf_floor; CAM 1e-4).  None => 1e-3.
+    cloud_rad_incloud_cf_floor: float | None = None
     # Polar-cap radiative cloud floor (CloudConfig.cap_floor_*): an attribution
     # lever for the 2026-09 Arctic self-isolation A/B, radiation-only, MPAS /
     # spectral standalone radiation path only (the FV pipeline refuses it).
@@ -2717,6 +2730,10 @@ class ExperimentConfig(NamedTuple):
     cam6_radiation_aerosol_physprops_dir: str | None = None
     cam6_radiation_aerosol_delta_scale: bool | None = True
     cam6_radiation_aerosol_rh_cap_width: float = 0.01
+    # CAM6 h2o_ch4ox_ext_file adapted by scripts/data/adapt_cesm_forcing.py
+    # h2o_ch4ox: prescribed H2O source from CH4 oxidation (MPAS column lane);
+    # None = off.
+    cam6_h2o_ch4ox_file: str | None = None
     # Appended to preserve the positional config and checkpoint ABI.
     bechtold_ifs_variant: str = "openifs"  # openifs | icon
 
@@ -2970,6 +2987,9 @@ class ExperimentConfig(NamedTuple):
             if self.ifs_methox:
                 errors.append(
                     "ifs_methox runs only on the MPAS column lane")
+            if self.cam6_h2o_ch4ox_file:
+                errors.append(
+                    "cam6_h2o_ch4ox_file runs only on the MPAS column lane")
         if self.ozone_chem_variant not in ("ifs", "icon"):
             errors.append(f"Unknown ozone_chem_variant {self.ozone_chem_variant!r}")
         if self.ozone_chem_variant == "icon" and not self.ifs_ozone_chem:
@@ -3918,6 +3938,53 @@ class ExperimentConfig(NamedTuple):
             errors.append(
                 "rrtmgp_ice_lw_cap_width must be in [0, 10], got "
                 f"{self.rrtmgp_ice_lw_cap_width!r}")
+        if self.rad_held_heating_mass_rescale and self.radiation not in (
+                "rrtmg", "rrtmgp"):
+            errors.append(
+                "rad_held_heating_mass_rescale is read only by the rrtmg/rrtmgp "
+                f"radiation; radiation={self.radiation!r} would ignore it.")
+        _mpas_only = [n for n, on in (
+            ("rad_held_heating_mass_rescale", self.rad_held_heating_mass_rescale),
+            ("cloud_rad_incloud_cf_floor", self.cloud_rad_incloud_cf_floor is not None)) if on]
+        if _mpas_only and not (d.discretization == "mpas"
+                               and normalize_grid_type(g.grid_type) == "mpas"):
+            errors.append(
+                ", ".join(_mpas_only) + " are wired on the native MPAS column "
+                "loop only; this lane would ignore them or fail in the solver.")
+        _v = self.cloud_rad_incloud_cf_floor
+        if _v is not None and not 1.0e-6 <= _v <= 1.0:
+            errors.append(
+                f"cloud_rad_incloud_cf_floor must be in [1e-06, 1.0], got {_v!r}")
+        if _v is not None and self.radiation not in ("rrtmg", "rrtmgp"):
+            errors.append(
+                "cloud_rad_incloud_cf_floor is read only by the rrtmg/rrtmgp "
+                f"radiation; radiation={self.radiation!r} would ignore it.")
+        _valid_ghg_profile = ("uniform", "cam_trcmix")
+        from legoesm.core.smooth import validate_smoothing_width
+        try:
+            validate_smoothing_width("rrtmgp_ghg_trcmix_width",
+                                     self.rrtmgp_ghg_trcmix_width)
+        except ValueError as exc:
+            errors.append(str(exc))
+        if self.rrtmgp_ghg_trcmix_width > 2.0:
+            # the C1 band min(p/p_trop, 1) stays positive for p >= 0 only up
+            # to width 2; beyond, the profile's base goes negative (NaN power)
+            errors.append("rrtmgp_ghg_trcmix_width must be <= 2 (positivity of "
+                          f"the smoothed p/p_trop); got {self.rrtmgp_ghg_trcmix_width!r}")
+        if self.rrtmgp_ghg_profile not in _valid_ghg_profile:
+            errors.append(
+                f"rrtmgp_ghg_profile must be one of {_valid_ghg_profile}, "
+                f"got {self.rrtmgp_ghg_profile!r}"
+            )
+        elif self.rrtmgp_ghg_profile != "uniform" and (
+                self.radiation not in ("rrtmg", "rrtmgp")
+                or self.ghg_forcing != "external"):
+            errors.append(
+                f"rrtmgp_ghg_profile={self.rrtmgp_ghg_profile!r} is applied to "
+                "the external gas dictionary of the rrtmg/rrtmgp radiation; "
+                f"radiation={self.radiation!r}, ghg_forcing="
+                f"{self.ghg_forcing!r} would ignore it."
+            )
         _valid_ozone_forcing = ("inline", "external", "off")
         if self.ozone_forcing not in _valid_ozone_forcing:
             errors.append(
@@ -6710,6 +6777,11 @@ class ExperimentConfig(NamedTuple):
             rrtmgp_mitchell_ice_file=getattr(amip_cfg, "rrtmgp_mitchell_ice_file", ""),
             rrtmgp_ice_optics=getattr(amip_cfg, "rrtmgp_ice_optics", "rrtmgp"),
             rrtmgp_ice_lw_cap_width=getattr(amip_cfg, "rrtmgp_ice_lw_cap_width", 0.25),
+            rrtmgp_ghg_profile=getattr(amip_cfg, "rrtmgp_ghg_profile", "uniform"),
+            rrtmgp_ghg_trcmix_width=getattr(amip_cfg, "rrtmgp_ghg_trcmix_width", 0.01),
+            rad_held_heating_mass_rescale=getattr(
+                amip_cfg, "rad_held_heating_mass_rescale", False),
+            cloud_rad_incloud_cf_floor=getattr(amip_cfg, "cloud_rad_incloud_cf_floor", None),
             rrtmgp_liquid_optics=getattr(amip_cfg, "rrtmgp_liquid_optics", "rrtmgp"),
             rrtmgp_cam6_liquid_file=getattr(amip_cfg, "rrtmgp_cam6_liquid_file", ""),
             cloud_scheme=amip_cfg.cloud_scheme,

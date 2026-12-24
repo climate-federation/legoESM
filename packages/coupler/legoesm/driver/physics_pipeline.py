@@ -4522,6 +4522,10 @@ def rrtmgp_config_from_experiment(config, **lane_fields):
         ice_lw_cap_width=float(getattr(config, 'rrtmgp_ice_lw_cap_width', 0.25)),
         liquid_optics=getattr(config, 'rrtmgp_liquid_optics', 'rrtmgp'),
         cam6_liquid_file=getattr(config, 'rrtmgp_cam6_liquid_file', ''),
+        held_heating_mass_rescale=bool(getattr(
+            config, 'rad_held_heating_mass_rescale', False)),
+        ghg_profile=getattr(config, 'rrtmgp_ghg_profile', 'uniform'),
+        ghg_trcmix_width=getattr(config, 'rrtmgp_ghg_trcmix_width', 0.01),
         **lane_fields,
     )
 
@@ -4660,6 +4664,14 @@ def _build_rrtmgp_radiation_fn(config):
             cloud_rho_ice=cloud_rho_ice,
             cloud_fraction=cloud_fraction,
         )
+        if (ghg_vmr_override is not None
+                and rrtmg_config.ghg_profile == "cam_trcmix"):
+            from legoesm.atmosphere.physics.radiation.cam_ghg_profile import (
+                apply_cam_trcmix,
+            )
+            _rad_kwargs["ghg_vmr_override"] = apply_cam_trcmix(
+                ghg_vmr_override, lat_col, p_full_col,
+                rrtmg_config.ghg_trcmix_width)
         if o3_top_vmr_col is not None:  # overhead-layer ozone
             _rad_kwargs["o3_top_vmr"] = o3_top_vmr_col
         if open_ocean_frac_col is not None:

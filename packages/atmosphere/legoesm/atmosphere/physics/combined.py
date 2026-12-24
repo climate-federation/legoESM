@@ -62,6 +62,7 @@ from legoesm.atmosphere.physics.microphysics.config import (
     MicrophysicsConfig, resolve_warm_rain_scheme)
 from legoesm.atmosphere.physics.gravity_wave_drag.config import GravityWaveDragConfig
 from legoesm.atmosphere.physics.methane_oxidation import MethoxConfig, make_methox_physics
+from legoesm.atmosphere.physics.cam6_h2o_ch4ox import make_cam6_h2o_ch4ox_physics
 from legoesm.atmosphere.physics.radiation.ozone_cariolle import (
     OzoneCariolleConfig, make_cariolle_physics)
 
@@ -165,6 +166,8 @@ class PhysicsConfig(NamedTuple):
     # way.  The spectral and nonhydrostatic builders do not read it.
     module_checkpoint: bool = True
     icon_koe: IconCloudCoverConfig = IconCloudCoverConfig()
+    # CAM6 prescribed H2O source from CH4 oxidation (forcing["h2o_ch4ox_*"], every step).
+    cam6_h2o_ch4ox: bool = False
 
 
 def _micro_liquid_from_closure_on(microphysics_config) -> bool:
@@ -487,6 +490,9 @@ def make_physics(
             f"{model_type!r} would silently drop the surface exchange.")
     if config.methox.enabled and model_type != "mpas":
         raise ValueError("ifs_methox runs only on the MPAS column lane; "
+                         f"got model_type={model_type!r}")
+    if config.cam6_h2o_ch4ox and model_type != "mpas":
+        raise ValueError("cam6_h2o_ch4ox runs only on the MPAS column lane; "
                          f"got model_type={model_type!r}")
     if config.cariolle.enabled and model_type != "mpas":
         raise ValueError("ifs_ozone_chem runs only on the MPAS column lane; "
@@ -908,6 +914,19 @@ def _remat_module(fn):
     return call
 
 
+def rescale_held_heating(heating, p_s_rad, p_s_now, sigma_coord):
+    """Held radiative heating [K/s], (ncol, nlev), rescaled by layer mass:
+    ``heating * dp(p_s_rad) / dp(p_s_now)``, CAM's Q*dp hold
+    (rrtmg/radiation.F90 radiation_tend, conserve_energy), so
+    ``sum(heating * dp)`` of the held step is that of the radiation step.
+    A column with ``p_s_rad == 0`` (no radiation step yet) is returned as held.
+    """
+    seen = (p_s_rad > 0.0)[:, None]
+    dp_rad = sigma_coord.layer_thickness_dp(jnp.where(p_s_rad > 0.0, p_s_rad, p_s_now))
+    out = heating * dp_rad / sigma_coord.layer_thickness_dp(p_s_now)
+    return jnp.where(seen, out, heating).astype(heating.dtype)
+
+
 def held_physics_variant(physics_fn):
     """The held-physics step: ``PhysicsState.held_physics`` with the STATE
     tendencies zeroed (the whole physics increment was applied on the physics
@@ -1264,6 +1283,8 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
             raise ValueError("ifs_methox runs only on the MPAS column lane; "
                              f"got model_type={model_type!r}")
         tagged_fns.append((make_methox_physics(config.methox), False, None))
+    if config.cam6_h2o_ch4ox:
+        tagged_fns.append((make_cam6_h2o_ch4ox_physics(), False, None))
     if config.cariolle.enabled:
         if model_type != "mpas":
             raise ValueError("ifs_ozone_chem runs only on the MPAS column lane; "
@@ -1294,6 +1315,8 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
         _macmic_group.append("once")
     if config.methox.enabled:
         _macmic_group.append("once")
+    if config.cam6_h2o_ch4ox:
+        _macmic_group.append("once")
     if config.cariolle.enabled:
         _macmic_group.append("once")
     if config.tofd_beljaars:
@@ -1311,6 +1334,7 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
     # the held-radiation variant (``need_rad=False``) re-uses.
     # ``_non_rad_fns`` is the module list with radiation removed.
     _has_rad = config.radiation.scheme != "none"
+    _held_rad_rescale = bool(config.radiation.rrtmgp.held_heating_mass_rescale)
     _non_rad_fns = tagged_fns[1:] if _has_rad else tagged_fns
     _non_rad_groups = _macmic_group[1:] if _has_rad else _macmic_group
     if _icon_koe:
@@ -1350,6 +1374,8 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
         if config.gravity_wave_drag.scheme != "none":
             _ledger_row_of.append(ROW_OTHER)
         if config.methox.enabled:
+            _ledger_row_of.append(ROW_OTHER)
+        if config.cam6_h2o_ch4ox:
             _ledger_row_of.append(ROW_OTHER)
         if config.cariolle.enabled:
             _ledger_row_of.append(ROW_OTHER)
@@ -1985,6 +2011,11 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
         if (not need_rad) and _has_rad and not _ecrad_rad:
             cached_rad = (phys_state.rad_heating
                           if phys_state is not None else None)
+            if (cached_rad is not None and _held_rad_rescale
+                    and phys_state.rad_heating_p_s is not None):
+                cached_rad = rescale_held_heating(
+                    cached_rad, phys_state.rad_heating_p_s,
+                    state.p_s.data.reshape(-1), sigma_coord)
             if not _non_rad_fns:
                 # Radiation was the only active module: held heating only.
                 zt = _zero_mom_rows(_zero_tendencies(state, has_v))
@@ -2063,6 +2094,9 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
             # consumers below reshape it back to native before adding.
             _rad = first.dT_dt.data
             phys_updates["rad_heating"] = _rad.reshape(-1, _rad.shape[-1])
+            if _held_rad_rescale and phys_state.rad_heating_p_s is not None:
+                phys_updates["rad_heating_p_s"] = state.p_s.data.reshape(-1).astype(
+                    phys_state.rad_heating_p_s.dtype)
         combined = _build_combined(
             first, du_dt, dv_dt, dT_dt, dp_s_dt, dphis_dt,
             combined_tracer_tends)
