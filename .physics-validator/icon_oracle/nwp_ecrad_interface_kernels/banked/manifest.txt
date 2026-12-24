@@ -11,3 +11,4 @@ python 3.11.15 numpy 2.4.3
 lib_oracle f34753359293b51a750c8cb55931a5df3911f28b2c22eec1265b1bf045387c6f
 lib_r8 77f3933c1837ecd531a645d978d3bcfc97aa411f056a1c18be9bef37ab16b491
 lib_cov ce05e2d80a3d9842373c1bed53527538a8bc0b15723ccf4c6b27e983dc80ff45
+cases bands_own, bands_external, bands_general: job 11932090, worktree_sha e6727e4047bd6c0757d1bece8b62924026b16001, node g055, same lib_oracle
