@@ -150,7 +150,7 @@
 "tests/unit/test_classical_sweep.py": 14.5,
 "tests/unit/test_cli_retired_subcommands.py": 13.9,
 "tests/unit/test_climateeval_hook.py": 19.9,
-"tests/unit/test_clivi_radiative_ice_only.py": 24.3,
+"tests/unit/test_clivi_radiative_ice.py": 24.3,
 "tests/unit/test_cloud_cap_floor.py": 26.6,
 "tests/unit/test_cloud_cover_condensate_floor.py": 20.2,
 "tests/unit/test_cloud_gate_consistency.py": 20.9,
