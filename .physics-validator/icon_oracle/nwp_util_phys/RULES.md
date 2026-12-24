@@ -693,16 +693,21 @@ Two remarks: the size of the bank (4,545,802 bytes, not the 4,545,815 of an earl
 ### Round 13 (commit dd049b1f3a, the repairs above): codex, job 11939055, FIX; GLM round 8 (`reviewD_10`), FIX; texts only
 
 codex, two sentences and two wordings, all HELD and corrected. Rule U5 said that no MAX/MIN operand of the gust formulas is negative; at
-zero wind `0.2 (ff10m - offset)` is -2 (what matters is that none is -0.0). The seven controls of the comparison were called one-site
+zero wind with itune 1 `0.2 (ff10m - offset)` is -2 (what matters is that none is -0.0). The seven controls of the comparison were called one-site
 changes; the one named "MAX operands swapped" swaps every MAX at once (pull request, two docstrings). The first S2 question was
 about sums and differences, and codex's answer to it a regularised sum. The positions in the bands are nominal. codex searched the
 fixtures, scripts, tests and module for further choices without a vote and found none that matters.
 GLM withdrew both dissents of vote 10 after recomputing the eight gaps. Its new points:
 1. "BUG: the largest water created by the smoothing with a 600 s step is at least 3.6e-7, not 1.8e-7: the rain columns of
    `band_phytend` have no vapour, so nobody pays." Did NOT hold: snow pays. In columns 16 to 19 the recorded gaps of rain and
-   snow are equal and that of `water_residual` is 0; water is created in columns 20 to 23 only, at most 1.7946e-7 kg/m2/s (gap table;
+   snow are equal to round-off and that of `water_residual` is 0; water is created in columns 20 to 23 only, at most 1.7946e-7 kg/m2/s (gap table;
    job 11938872 on fc53c00440: "band_phytend dt 600: ... default minus hard ... max 1.795e-07").
 2. NIT: U5 claimed the 17th call site as confirmed. HELD, corrected with codex's first point.
+
+### Round 14 (commit 872f3d4eac): codex, job 11939558, FIX for one word; GLM round 9 (`reviewD_11`): SHIP
+
+Both noted that the gaps of rain and snow compared in round 13 are equal to round-off, not exactly; codex also that the -2 belongs
+to itune 1. HELD, corrected above. GLM accepts the refutation of its point on created water.
 
 | id | decision | Claude | GLM | codex | result |
 |---|---|---|---|---|---|
