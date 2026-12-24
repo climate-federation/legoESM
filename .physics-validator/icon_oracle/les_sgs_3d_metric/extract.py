@@ -5,7 +5,8 @@
 * ``mo_statistics_x.f90``: the two routines behind ``levels_horizontal_mean``, byte for byte, in a module
   that supplies the framework (mo_statistics itself needs the MPI layer); the MPI sum is a no-op, as in
   ICON's own ``gather_sums_1D`` on one process (:1728).
-* ``driver_begin.inc``: lines 113-193 of the driver (allocation, initialisation, theta, rho at interfaces).
+* ``driver_begin.inc``: lines 113-193 of the driver (allocation, initialisation, theta, rho at interfaces);
+  ``driver_dry.inc``: lines 236-237 (the dry branch sets the moisture tendencies to zero).
 
 The manifest (stdout) lists the sha256 of every ICON file and span; a file that is not the pinned one stops.
 """
@@ -66,6 +67,9 @@ def main(src, out):
     (out / "mo_statistics_x.f90").write_text(STATISTICS + "".join(body) + "END MODULE mo_statistics\n")
     (out / "driver_begin.inc").write_text(
         span("atm_phy_les/mo_sgs_turbmetric.f90", 113, 193, "IF (msg_level >= 15)", "p_nh_prog%tracer(:,:,:,iqv), p_sim_time"))
+    (out / "driver_dry.inc").write_text(
+        span("atm_phy_les/mo_sgs_turbmetric.f90", 236, 237, "CALL init(prm_nwp_tend%ddt_tracer_turb(:,:,:,iqv)",
+             "CALL init(prm_nwp_tend%ddt_tracer_turb(:,:,:,iqc)"))
 
 
 if __name__ == "__main__":

@@ -155,7 +155,7 @@ probe() {  # probe <build> <what> <pattern expected in the log>
   else fail "probe $2: expected a crash with '$3' (rc=$rc)"; tail -5 "$OUT/probe_$2.log"; fi
 }
 probe oracle kh_ie "^exit 139"      # 128 + SIGSEGV
-probe bounds tke_bounds "Fortran runtime error"
+probe bounds tke_bounds "Index '9' of dimension 2 of array 'var' above upper bound of 8"
 
 # --- coverage, MIN/MAX operand order, libm calls, expression trees ----------------------------------------
 OBJN=mo_sgs_turbmetric

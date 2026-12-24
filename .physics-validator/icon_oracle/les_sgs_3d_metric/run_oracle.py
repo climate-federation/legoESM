@@ -43,8 +43,9 @@ WIND_DIFFUSION = [(5, dict(vn_new=("seen1", E, K), ddt_u=("ddt_u", C, K), ddt_v=
                   (6, dict(hor_tend_w=("seen1", E, K), ddt_w=("ddt_w", C, H), w_new=("w", C, H)))]
 THETA = (7, dict(theta_ic=("seen1", C, H), ddt_temp=("ddt_temp", C, K)))
 MOIST = [(8, dict(ddt_qv=("ddt_qv", C, K))), (9, dict(ddt_qc=("ddt_qc", C, K)))]
+DRY = [(10, dict(ddt_qv=("ddt_qv", C, K), ddt_qc=("ddt_qc", C, K)))]
 DRIVER = dict(ddt_u=(C, K), ddt_v=(C, K), ddt_w=(C, H), w=(C, H), ddt_temp=(C, K), ddt_qv=(C, K), ddt_qc=(C, K),
-              km_ic=(C, H), kh_ic=(C, H))     # what ICON's driver leaves in its arguments, both closures
+              km_ic=(C, H), kh_ic=(C, H), profiles=(H, 5))     # what ICON's driver leaves in its arguments, both closures
 
 
 LOCAL_LEVELS = dict(diff_tke=slice(1, -1), hor_tend_w=slice(1, None))
@@ -102,6 +103,10 @@ def same(a, b):
 
 def load(o, metric, st, unpinned, state=None, **kw):
     o.setup(st, unpinned, **kw)
+    for name in ("mech_prod", "bruvais"):
+        o.put(name, np.full((o.n[C], H), fx.SENTINEL), C, H)
+    for name in ("ddt_qv", "ddt_qc"):                     # not zero before the call: the dry branch must reset them
+        o.put(name, np.ones((o.n[C], K)), C, K)
     for name, shape in {**fx.METRIC_IN, **fx.METRIC_OUT}.items():
         if name in metric:
             o.put(name, metric[name], *shape)
@@ -114,7 +119,7 @@ def run_case(o, metric, state, st, unpinned):
     tke = st["inwp_turb"] == fx.IPROG
     load(o, metric, st, unpinned, state)
     out = {}
-    for step, gets in [BEGIN] + (TKE if tke else SMAG) + WIND_DIFFUSION + [THETA] + ([] if st["dry"] else MOIST):
+    for step, gets in [BEGIN] + (TKE if tke else SMAG) + WIND_DIFFUSION + [THETA] + (DRY if st["dry"] else MOIST):
         o.step(step)
         if step == 0 and unpinned:
             o.step(14)                                    # NaN in the work arrays not set so far
@@ -123,28 +128,18 @@ def run_case(o, metric, state, st, unpinned):
     for name, levels in LOCAL_LEVELS.items():             # arrays local to ICON: only the levels it sets
         if name in out:
             out[name] = out[name][:, levels]
-    profiles = o.get("profiles", H, 5)
+    out["profiles"] = o.get("profiles", H, 5)             # accumulated when sampling, otherwise untouched
     o.step(11)
-    if st["sampling"]:
-        out["profiles"] = profiles
     if unpinned:
         return out, [], 0
-    # ICON's own driver from the same inputs; the moist tendencies start at 1 to see the dry branch reset them
-    load(o, metric, st, unpinned, state)
-    for name in ("ddt_qv", "ddt_qc"):
-        o.put(name, np.ones((o.n[C], K)), C, K)
+    load(o, metric, st, unpinned, state)                  # ICON's own driver from the same inputs
     o.step(12)
     names = dict(DRIVER, **(dict(tke_new=(C, H), tke_tracer=(C, K + 1)) if tke else dict(mech_prod=(C, H), bruvais=(C, H))))
     differ = []
     for name, spec in names.items():
-        want = {"w": out["w_new"], "tke_tracer": out.get("tke_tracer_new")}.get(name, out.get(name))
-        if want is None:                                  # dry: ICON sets the moisture tendencies to zero
-            want = np.zeros((o.n[C], K))
-        if not same(o.get(name, *spec), want):
+        if not same(o.get(name, *spec), {"w": out["w_new"], "tke_tracer": out.get("tke_tracer_new")}.get(name, out.get(name))):
             differ.append(name)
-    if not same(o.get("profiles", H, 5), profiles):
-        differ.append("profiles")
-    return out, differ, len(names) + 1
+    return out, differ, len(names)
 
 
 def reach(state, st, out, metric, area):
@@ -157,8 +152,9 @@ def reach(state, st, out, metric, area):
                      f" within 1 % of mech/2 around zero {int((np.abs(x) < 0.01 * half).sum())}")
     else:
         e, new = state["tke_now"][:, 1:-1], out["tke_new"][:, 1:-1]
-        reset = (new == 0.1 * e) & (e > 0)
-        lines.append(f"negative TKE reset: {int(reset.sum())} of {reset.size}; cells with TKE exactly 0: {int((e == 0).sum())}")
+        reset = new == 0.1 * e                            # TKE 0 is reset to 0
+        lines.append(f"negative TKE reset: {int((reset & (e > 0)).sum())} points from positive TKE, {int((reset & (e == 0)).sum())}"
+                     f" from TKE exactly 0, of {e.size}; points with TKE exactly 0: {int((e == 0).sum())}")
         w = metric["wgtfac_c"][:, 1:-1]
         thv, q, q1 = out["theta_v"], metric["wgtfacq_c"], metric["wgtfacq1_c"]
         ic = np.concatenate([(q1 * thv[:, :3]).sum(1)[:, None], w * thv[:, 1:] + (1.0 - w) * thv[:, :-1],
@@ -270,7 +266,7 @@ def cmd_budget(d):
     g = np.load(d / "grid.npz")
     for name, (mset, *_) in fx.CASES.items():
         z, m = np.load(d / f"{name}.npz"), np.load(d / f"metrics_{mset}.npz")
-        if "out_ddt_qv" not in z.files:
+        if z["set_dry"]:
             continue
         mass = g["cell_area"][:, None] * z["in_rho"] / m["in_inv_ddqz_z_full"]
         source = (g["cell_area"][:, None] * z["in_lhfl_s"] / 2.5008e6).sum()     # alv of mo_physical_constants

@@ -2,7 +2,7 @@
 ! metric terms).  One block, level 1 = model top.  No arithmetic is written here: the wrapper stores inputs,
 ! calls ICON's routines (reached because that one file is compiled with -DPRIVATE=PUBLIC, vote Q1) and copies
 ! arrays out.  The module variables carry the names of the driver's dummies, because lines 113-193 of the
-! driver are included byte for byte (driver_begin.inc, vote Q11).
+! driver are included byte for byte (driver_begin.inc, vote Q11), as are lines 236-237 (driver_dry.inc).
 !
 ! Call order: les_setup, les_config_set, les_io(put) ..., les_step(k) ..., les_io(get) ...
 MODULE les_sgs_oracle
@@ -142,7 +142,7 @@ CONTAINS
     dt = dt_
   END SUBROUTINE les_config_set
 
-  ! One call of the driver's sequence (0-9), its clean-up (11), the whole driver (12), the metric set-up (13), and
+  ! One call of the driver's sequence (0-10), its clean-up (11), the whole driver (12), the metric set-up (13), and
   ! NaN in every work array that the driver has allocated but not set by the end of step 0 (14; vote Q3).
   SUBROUTINE les_step(step) BIND(C, name='les_step')
     INTEGER(c_int), VALUE :: step
@@ -178,6 +178,8 @@ CONTAINS
     CASE (9)
       CALL diffuse_scalar(p_nh_prog%tracer(:,:,:,iqc), p_nh_metrics, p_patch, p_int, prm_nwp_tend%ddt_tracer_turb(:,:,:,iqc), &
         & p_nh_prog%exner, prm_diag, p_nh_prog%rho, dt, tracer_qc)
+    CASE (10)
+#include "driver_dry.inc"
     CASE (11)
       DEALLOCATE(u_vert, v_vert, w_vert, vn_ie, vt_ie, w_ie, km_iv, km_ie, theta, theta_v, km_c, rho_ic, div_c, u_iv, v_iv)
     CASE (12)
