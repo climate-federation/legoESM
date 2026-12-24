@@ -68,6 +68,7 @@ SPEC_MODULES: tuple[str, ...] = (
     "legoesm.land.soil_hydraulics",
     "legoesm.land.surface_scheme.patch_mosaic",
     "legoesm.land.topmodel_runoff",
+    "legoesm.atmosphere.physics.microphysics.icon_aes_ice_reff",
     "legoesm.ocean.physics.convection.config",
     "legoesm.ocean.physics.ice_shelf",
     "legoesm.ocean.physics.lateral_mixing.backscatter",
