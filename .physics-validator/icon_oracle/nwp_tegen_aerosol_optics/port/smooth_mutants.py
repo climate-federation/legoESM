@@ -44,6 +44,10 @@ MUTANTS = {
                          "test_cams_slope_is_continuous_at_a_level"]),
     "arc not tangent": ("/ (4.0 * h)", "/ (2.0 * h)",
                         [f"{GAP}[cams_level]", "test_cams_slope_is_continuous_at_a_level"]),
+    "arc at the end levels not tangent": (
+        "(scaled[:, 1:] - scaled[:, :-1]), ((0, 0), (1, 1)))",
+        "(scaled[:, 1:] - scaled[:, :-1]), ((0, 0), (1, 1)), mode=\"edge\")",
+        [f"{GAP}[cams_level]", *(f"test_cams_slope_is_continuous_at_a_level[{k}]" for k in (0, 20))]),
     "arc over the thicker layer": ("jnp.minimum(layer", "jnp.maximum(layer", [f"{GAP}[cams_level]"]),
     "0/0 at k850 = nlev-1": ("jnp.where(same_level, 1.0, p_850 - p_low)", "(p_850 - p_low)",
                              [f"{FINITE}[tegen_nan_probe-float64]", f"{FINITE}[tegen_nan_probe-float32]"]),

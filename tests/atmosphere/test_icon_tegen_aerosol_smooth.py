@@ -269,16 +269,20 @@ def test_dry_air_near_the_mesopause_has_finite_derivatives_in_single_precision()
         assert g.dtype == jnp.float32 and np.isfinite(np.asarray(g)).all(), k
 
 
-def test_cams_slope_is_continuous_at_a_level():
-    """At a CAMS level the slope is the mean of those of the two adjacent layers; at the end of the arc it is theirs."""
-    slopes = np.diff(CAMS) / np.diff(CAMS_PRES) * CAMS_HALF_BAND / (RESCALE * RESCALE)
+@pytest.mark.parametrize("level", [0, 9, 20])
+def test_cams_slope_is_continuous_at_a_level(level):
+    """At a CAMS level the slope is the mean of the slopes on its two sides (0 beyond the first and the last level); at
+    the ends of the arc it is theirs."""
+    slopes = np.pad(np.diff(CAMS) / np.diff(CAMS_PRES) * CAMS_HALF_BAND / (RESCALE * RESCALE), 1)
+    above, below = slopes[level:level + 2]
     default = dict.fromkeys(HARD, WIDTH)
 
     def slope(where):
-        return float(jax.grad(_cams(9, where))(jnp.asarray(0.0), default))
+        return float(jax.grad(_cams(level, where))(jnp.asarray(0.0), default))
 
     np.testing.assert_allclose([slope(w) for w in (-1.0 - 1e-6, -1.0 + 1e-6, 0.0, 1.0 - 1e-6, 1.0 + 1e-6)],
-                               [slopes[8], slopes[8], 0.5 * (slopes[8] + slopes[9]), slopes[9], slopes[9]], rtol=1e-4)
+                               [above, above, 0.5 * (above + below), below, below],
+                               rtol=0.0, atol=1e-4 * max(abs(above), abs(below)))
 
 
 def test_nan_inputs_give_nan_at_the_default():
