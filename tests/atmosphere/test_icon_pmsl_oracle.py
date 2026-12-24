@@ -106,16 +106,18 @@ def test_column_without_a_level_pair_is_nan(z, weights):
 
 
 def test_sea_level_terrain_returns_the_surface_pressure():
-    """Exactly, except method 3: ICON divides the unlimited minus the limited temperature by
+    """Exactly, except method 3 at the hard limit: ICON divides the unlimited minus the limited temperature by
     MAX(1e-4, |z|), which leaves 1.4e-8 of the pressure at 240 K and 1.2e-8 at 300 K."""
     t = jnp.array([240.0, 280.0, 300.0])
     p = jnp.full(3, 1.0e5)
     z = jnp.zeros(3)
-    np.testing.assert_array_equal(pm.icon_pmsl_gme(0.99 * p, p, t, z), p)
     k, w = jnp.zeros(3, dtype=int), jnp.ones(3)
-    for method in cp.METHODS.values():
-        got = pm.icon_pmsl_ifs(p, jnp.stack([t, t], axis=-1), z, k, w, z, method)
-        np.testing.assert_allclose(got, p, rtol=2e-8 if method == pm.ICON_PMSL_IFS else 0.0)
+    hard = pm.IconPmslConfig(**pm.ICON_PMSL_HARD_LIMIT)
+    for cfg in (pm.IconPmslConfig(), hard):
+        np.testing.assert_array_equal(pm.icon_pmsl_gme(0.99 * p, p, t, z, cfg), p)
+        for method in cp.METHODS.values():
+            got = pm.icon_pmsl_ifs(p, jnp.stack([t, t], axis=-1), z, k, w, z, method, cfg)
+            np.testing.assert_allclose(got, p, rtol=2e-8 if method == pm.ICON_PMSL_IFS and cfg is hard else 0.0)
 
 
 def test_constant_lapse_column_is_the_analytic_reduction():

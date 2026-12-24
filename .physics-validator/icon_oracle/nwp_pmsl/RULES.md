@@ -26,7 +26,6 @@ What ICON does with these routines: they run only when the output field `pres_ms
 | `diagnose_pmsl_gme` (mo_nh_diagnose_pmsl.f90:69) | `itype_pres_msl = 1`: Trenberth/GME reduction from the lowest full level, lapse rate 6.5 K/km, corrections below 255 K and above 290.5 K | `icon_pmsl_gme` |
 | `diagnose_pmsl_ifs` (:199) | `itype_pres_msl = 3` (IFS), `4` (IFS_CORR), `5` (DWD): IFS `ppmer` reduction from a temperature interpolated to a start height above ground | `icon_pmsl_ifs(..., method)` |
 | `diagnose_pmsl` (:332) | `itype_pres_msl = 2` (SAI): three analytical integrations of the hydrostatic equation through `zpbl1` and `zpbl2` above the lowest level | `icon_pmsl_sai` |
-
 | `prepare_extrap_ifspp` (mo_nh_vert_interp.f90:1151) | for methods 3, 4, 5: the start height above ground (150 m; method 5: 10 m, blended to 150 m over terrain between 1500 and 2000 m), the level above it, its weight | `icon_pmsl_ifs_levels(z, z_sfc, method)` |
 | `prepare_extrap` (mo_nh_vert_interp.f90:1040) | for SAI: the levels above `zpbl1` and `zpbl2` over the lowest full level, and their weights | `icon_pmsl_sai_levels(z, config)` |
 | `start_idx_diff_threshold` (mo_nh_vert_interp.f90:89) | the level at which the search loops of the two routines above start, one number per block of columns | `icon_pmsl_scan_start(z, z_ref, threshold)`; the port's own search does not use it (P14) |

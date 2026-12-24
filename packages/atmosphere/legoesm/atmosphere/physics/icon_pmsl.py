@@ -21,8 +21,8 @@ Heights are positive upward.  Level index 0 is the model top and level indices a
 (``mo_pp_tasks.f90:1210``); that grid operator is not part of these kernels.
 
 KNOWN DIFFERENCES from ICON at the default widths (RULE 5; ``config._replace(**ICON_PMSL_HARD_LIMIT)``
-is ICON bit for bit).  Outside the bands the default is ICON too.  Largest gaps on the banked columns
-(tests/atmosphere/icon_pmsl_smooth_gaps.json; surface pressure near 950 hPa):
+is ICON bit for bit).  Outside the bands the default is ICON too, but for the last item.  Largest gaps on the
+banked columns (tests/atmosphere/icon_pmsl_smooth_gaps.json; surface pressure near 950 hPa):
 
 * ``temperature_width_K`` = 0.1: each temperature limit (255, 290.5, 255.65, 290.65, 298.15 K) is a C1
   ramp over the 0.1 K beyond it.  GME 0.51 Pa under 800 m of terrain and 4.3 Pa under 4627 m; IFS
@@ -36,6 +36,11 @@ is ICON bit for bit).  Outside the bands the default is ICON too.  Largest gaps 
 * ``limiter_rel_width`` = 0.01: the SAI lapse-rate clamps -8 and -5 K/km are C1 MAX / MIN: 0.12 Pa.
 * ``comparison_rel_width`` = 0.01: the choice between the constant-gradient and the mean-temperature
   formula at 1e-4 K/m blends the two exponents: 1.0e-3 Pa.
+* Methods 3, 4 and 5 where the terrain is within 1e-4 m of sea level: there ICON's constant-gradient formula
+  integrates over 1e-4 m, the other one over the terrain height, and a temperature difference of 1e-8 K selects
+  between them.  With ``comparison_rel_width`` > 0 the second one is always taken, so terrain at sea level returns
+  the surface pressure and the derivative with respect to the terrain height is the hydrostatic one: 2e-8 of the
+  pressure.
 
 Not smoothed, because they depend on heights only: the GME terrain test, the IFS smallest height
 difference and terrain sign, every SAI test on the extrapolation distance, and the three level functions,
@@ -88,7 +93,7 @@ __physics_contract__ = {
         "Vertical Interpolation and Truncation of Model-coordinate Data"
     ),
     "idealized_test": (
-        "terrain at sea level returns the surface pressure (method 3: within 2e-8 of it, as in ICON); "
+        "terrain at sea level returns the surface pressure (at the hard limit method 3 within 2e-8 of it, as ICON); "
         "a constant-lapse column is the analytic reduction"
     ),
 }
@@ -292,6 +297,8 @@ def icon_pmsl_ifs(pres_sfc, temp, z_sfc, kextrap, wfac_extrap, zextrap, method: 
     t_msl = if_(sw.tgt(t_sfc >= _T_HIGH, t_sfc - _T_HIGH), jnp.where(t_msl > t_sfc, t_sfc, uncapped),
                 if_(sw.tgt(t_msl > _T_HIGH, t_msl - _T_HIGH), _T_HIGH, uncapped))
     dtdz = (t_sfc - t_msl) / jnp.copysign(fmax_gf10(jnp.abs(z_sfc), _IFS_Z_MIN), z_sfc)
+    if config.comparison_rel_width > 0.0:          # the mean-temperature formula, which integrates over z_sfc (vote D1)
+        dtdz = jnp.where(jnp.abs(z_sfc) < _IFS_Z_MIN, 0.0, dtdz)
     return _integrate(sw, pres_sfc, t_sfc, t_msl, dtdz, -z_sfc)
 
 

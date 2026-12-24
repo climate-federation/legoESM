@@ -22,6 +22,8 @@ from legoesm.atmosphere.physics import icon_pmsl as pm
 from legoesm.atmosphere.physics.microphysics.icon_switches import Switches, if_
 from legoesm.core.smooth import positive_part_rel
 
+from legoesm import constants
+
 jax.config.update("jax_enable_x64", True)
 
 PV = Path(__file__).resolve().parents[2] / ".physics-validator" / "icon_oracle" / "nwp_pmsl"
@@ -46,13 +48,13 @@ FIELD = {"cold": "temperature_width_K", "warm": "temperature_width_K", "over": "
 NOT_A_SWITCH = ("gme:warm:0.3,z=-300.0", "gme:warm:0.7,z=-300.0")
 
 LEVELS = {name: rest for name, *rest in cp.cases(PV / "banked" / "levels", cp.LEVEL_CASES)}
-# columns on a kink of ICON's height tests: terrain 0 and 1e-5 m (SIGN(MAX(1e-4, |z|), z), :300), terrain 1500 and
-# 2000 m (ends of the ramp of method 5), and in icon_default full levels exactly on every height searched for
-_SEA_LEVEL = {"special_02", "special_02:height ties", "special_03"}
-KINKS = {"pmsl_ifs": _SEA_LEVEL, "pmsl_ifs_corr": _SEA_LEVEL, "pmsl_dwd": _SEA_LEVEL | {"special_09", "special_13"},
-         "pmsl_sai": {"special_02:height ties"}}
-# the one column with the same temperature, bit for bit, at both levels of the pair: the weight has no effect
-ISOTHERMAL = {("icon_default", key): {"special_05"} for key in ("pmsl_ifs", "pmsl_ifs_corr", "pmsl_dwd")}
+# columns on a kink of ICON's height tests: in icon_default full levels exactly on every height searched for, and
+# terrain 1500 and 2000 m (ends of the ramp of method 5)
+_TIES = {"special_02:height ties"}
+KINKS = {"pmsl_ifs": _TIES, "pmsl_ifs_corr": _TIES, "pmsl_dwd": _TIES | {"special_09", "special_13"}, "pmsl_sai": _TIES}
+# columns in which the weight has no effect on methods 3, 4 and 5: terrain 0 and 1e-5 m, and in icon_default the one
+# with the same temperature, bit for bit, at both levels of the pair
+NO_WEIGHT = {"icon_alt": {"special_02", "special_03"}, "icon_default": {"special_03", "special_05"}}
 
 
 def _bands(key):
@@ -153,6 +155,27 @@ def test_default_gradient_is_finite_and_jit_equals_eager(case, key):
     np.testing.assert_allclose(np.asarray(jax.jit(f)(u0)), np.asarray(f(u0)), rtol=1e-12)   # vote C10
 
 
+@pytest.mark.parametrize("method", cp.METHODS.values(), ids=cp.METHODS)
+def test_sea_level_terrain_has_no_spike(method):
+    """Within 1e-4 m of sea level ICON's two formulas integrate over different heights, and a temperature difference
+    of 1e-8 K selects between them.  Blended, that is a slope of 7e2 to 3e5 Pa/K in windows of 1e-6 K (vote D1)."""
+    d = jnp.geomspace(1e-9, 0.3, 20001)
+    t = jnp.concatenate([jnp.array([270.0]), 255.0 - d, 290.5 + d])
+    k, p = jnp.zeros((), dtype=int), 9.5e4
+
+    def pmsl(t, z):
+        return pm.icon_pmsl_ifs(p, jnp.stack([t, t]), z, k, 1.0, 0.0, method)
+
+    for z in (0.0, 5e-5, -5e-5):
+        got, (dt, dz) = jax.vmap(jax.value_and_grad(pmsl, argnums=(0, 1)), (0, None))(t, z)
+        if z == 0.0:
+            np.testing.assert_array_equal(got, p)
+        assert np.abs(dt).max() < 1e-4                                       # Pa/K
+        rho_g = p * constants.g_icon / (constants.R_d_icon * np.asarray(t))
+        np.testing.assert_allclose(dz[0], rho_g[0], rtol=1e-6)
+        np.testing.assert_allclose(dz, rho_g, rtol=1e-3)                     # the limits move T by up to 0.15 K
+
+
 def _from_heights(case, key, leave_out=frozenset()):
     """The pressure [Pa] as a function of changes [m] of the level heights and, for the IFS family, the surface
     height: through the level functions and the kernel."""
@@ -177,7 +200,7 @@ def test_gradient_with_respect_to_heights(monkeypatch, case, key):
         return np.abs(np.asarray(vjp(jnp.ones_like(p))[0])[:, :-1]).max(axis=1)
 
     kept = [x for x in map(str, CASES[case][0]["label"]) if x not in KINKS[key]]
-    flat = ISOTHERMAL.get((case, key), set())
+    flat = set() if key == "pmsl_sai" else NO_WEIGHT[case]
     np.testing.assert_array_equal(upper_levels() > 1e-6, [x not in flat for x in kept])
 
     every, v0 = _from_heights(case, key)             # on the kinks too: finite, and jit equal to eager
