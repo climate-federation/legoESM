@@ -95,22 +95,27 @@ The cells are independent random numbers, not atmospheric columns: the routines 
 the call. Cells outside ICON's loop range keep it here, but the argument is INTENT(OUT), so their content is not defined
 by the language: the port is compared on the computed cells only.
 
-## Controls (job 11932444)
+## Controls (job 11933273)
 
-Log `/burg-archive/glab/users/pg2328/_icon2_build/nwp_radar_reflectivity/logs/oracle-11932444.out`, commit 31a3191044:
+Log `/burg-archive/glab/users/pg2328/_icon2_build/nwp_radar_reflectivity/logs/oracle-11933273.out`, commit aff323c199:
 - coverage build: `compare fix_oracle vs fix_cov: 81/81 output arrays bitwise equal -> BITWISE`;
+- init (every local variable preset: `-finit-real=snan -finit-integer=-99999 -finit-logical=true -finit-derived`):
+  `81/81 output arrays bitwise equal -> BITWISE`, so no result depends on uninitialised local memory;
 - r8 (`-fdefault-real-8 -fdefault-double-8` on every ICON file): `57/81 output arrays bitwise equal; 24 arrays differ, all of them the
   declared single-precision set -> SP SET MATCHES`. All 33 one-moment files are bitwise equal. The 24 are the two-moment
   reflectivities and particle parameters; largest relative change 1.3e-6;
 - r8k (the same flags, `0.333333_4` on 7 lines of a copy of the particle table, `banked/literals_r8k.txt`):
   `81/81 output arrays bitwise equal -> BITWISE`, so those 7 literals are the only ones that matter for what the fixtures exercise;
-- the comparison can fail: `the bitwise comparison rejects oracle vs r8 (57/81 ... -> NOT BITWISE)`;
+- planted failures, in the same log: `the bitwise comparison rejects oracle vs r8 (57/81 ... -> NOT BITWISE)`, `the sp gate rejects a changed
+  dtype`, `an empty gcov file is rejected`;
 - first call repeated as the last call: BITWISE in all 8 processes; printing on or off: BITWISE in the 3 sets that print;
-- the committed bank is compared with every later run: fixtures, five listings, and the manifest (fixture hashes, ICON files, oracle
-  library sha256 `dce423ef...`, the same in four jobs on four nodes);
+- every normal run is compared with the committed bank: fixtures, five listings, and the manifest (fixture, harness, ICON file and oracle
+  library hashes). A banking run (`FIRST_BANK=1`) only lists differences and ends with `ORACLE_BANKING_RUN_DONE`, not `ORACLE_JOB_DONE`. Any
+  edit of the harness files therefore needs a new bank. The oracle library had the same sha256 (`dce423ef...`) in jobs 11932214,
+  11932337, 11932360, 11932444, 11932524 and 11933273 (nodes g057, g060, g210, g055, g205, g060; line `built oracle` of each log);
 - abort arms: `no_graupel: exit 7`, `igscp_4: exit 7`, both with ICON's message `-> STOPS AS EXPECTED`.
 The fortran-support library is built with the oracle flags in every build: with default reals promoted its generic
-`real2string` is ambiguous (job 11932197). It supplies message, finish and `set_acc_host_or_device` only.
+`real2string` is ambiguous (log `oracle-11932197.out`). It supplies message, finish and `set_acc_host_or_device` only.
 
 Instrument checks by hand from the banked numbers (not a reference): Marshall-Palmer rain, q = 1e-3 kg/m3:
 720 N0 (pi rho_w N0 / q)^(-7/4) = 20417.5 mm6/m3 (43.1 dBZ), ICON 20417.50774361; two-moment cloud water
@@ -119,7 +124,7 @@ T_melt. inwp_gscp 1 and 3 give the same bytes.
 
 ## Translation facts for stage B (gfortran's own expression trees, `-fdump-tree-original` of the scheme file)
 
-The dump of the oracle job is in `/burg-archive/glab/users/pg2328/_icon2_build/nwp_radar_reflectivity/out/oracle_11932444/tree/`.
+The dump of the oracle job is in `/burg-archive/glab/users/pg2328/_icon2_build/nwp_radar_reflectivity/out/oracle_11933273/tree/`.
 `banked/minmax_sites.txt` and `banked/libm_calls.txt` come from the oracle object.
 
 | id | Fortran pattern | guard | what the compiler evaluates |
@@ -192,13 +197,13 @@ Second vote, with the harness review (prompt `reviewA.md`):
 
 | item | Claude | GLM | codex | result |
 |---|---|---|---|---|
-| R11 the r8 builds also carry `-fdefault-double-8` (as the two-moment oracle does), so that D-exponent literals and DOUBLE PRECISION stay double and only default REAL is promoted | yes | GLM-PENDING | yes | yes |
-| R12 pre-call content of z_radar is -999, as in the other oracles of this batch | yes | GLM-PENDING | yes, with the INTENT(OUT) caveat stated above | yes |
+| R11 the r8 builds also carry `-fdefault-double-8` (as the two-moment oracle does), so that D-exponent literals and DOUBLE PRECISION stay double and only default REAL is promoted | yes | yes | yes | yes |
+| R12 pre-call content of z_radar is -999, as in the other oracles of this batch | yes | yes | yes, with the INTENT(OUT) caveat stated above | yes |
 
 ## Harness review
 
-One round (stage A needs one check). codex, job 11932361 on dea719123f, answer `reviewA_codex.out`: verdict FIX, seven findings, all
-confirmed by reading the code and all fixed:
+Reviewers: codex (jobs 11932361 on dea719123f and 11933211 on 9a5be81dde, answers `reviewA_codex.out`, `reviewA2_codex.out`) and GLM (on
+9a5be81dde, answer `reviewA_glm.txt`). codex, first look: FIX, seven findings, all confirmed by reading the code and fixed:
 
 | finding | what was done |
 |---|---|
@@ -211,7 +216,24 @@ confirmed by reading the code and all fixed:
 
 codex found the argument mapping, the initialisation, the process isolation and T1-T9, T11, L1 correct, and no further uncovered branch.
 
-GLM-PENDING
+codex, second look: six of the seven fixes hold; FIX for these, all changed in aff323c199:
+
+| finding | what was done |
+|---|---|
+| BUG: the manifest check ignored the harness hashes and a duplicated fixture line | harness hashes checked, file list compared name by name |
+| RISK: `FIRST_BANK=1` skipped the comparison and still ended with `ORACLE_JOB_DONE` | the comparison is listed and the run has its own verdict |
+| RISK: HANDOFF item 4 read as if the dry-ice factor were cached | reworded |
+| NIT: two planted failures and the build failure had no log | planted failures are part of the job; the log is named |
+
+GLM: SHIP, no bug. Its points:
+
+| finding | answer |
+|---|---|
+| RISK: nothing shows that no unset variable is read | the init build above |
+| RISK: 50 executed lines is an absolute limit | kept: it only rejects an empty or foreign file; every unexecuted line is listed and the listing is banked |
+| NIT: ICON could write -999 itself outside its range | it assigns z_radar only inside the loops |
+| NIT: the r8 flags promote all default REAL objects, not only literals | true; r8k shows that nothing but the 7 literals matters here |
+| NIT: is ICON's abort message captured? | yes, `run_oracle.py` reads both output streams and requires the text |
 
 ## HANDOFF
 
@@ -219,9 +241,8 @@ Branch `feat/icon2-nwp_radar_reflectivity`; job tree `/burg-archive/glab/users/p
 `submit.sh` (pins the job tree at the pushed head and submits the oracle job; `FIRST_BANK=1` only to make a new bank) in
 `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/nwp_radar_reflectivity/`.
 
-Done: stage A. The bank comes from job 11932444; a later job that compares itself with the committed bank is quoted here:
-job 11932524 on d2761b9178: `compare fix_oracle vs fixtures: 81/81 output arrays bitwise equal -> BITWISE`, `banked manifest: fixture hashes,
-ICON files and oracle library sha256 agree with this run`, `0 of 5 banked listings differ from this run`, `ORACLE_JOB_DONE`.
+Done: stage A. The bank comes from job 11933273. A later normal run compares itself with the committed bank:
+@VERIFY@
 
 Next: stage B, the hard-form port.
 1. Where: `packages/atmosphere/legoesm/atmosphere/physics/microphysics/` (both routines read the constants of the ICON schemes there).
