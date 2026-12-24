@@ -14,8 +14,9 @@ apply around three schemes that are converted elsewhere in this package:
 Every function is ICON's arithmetic in ICON's evaluation order.  With
 ``IconSlowphysConfig(**ICON_SLOWPHYS_HARD_LIMIT)`` (all widths 0), in fp64 on the CPU and with
 ``XLA_FLAGS="--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp"``, it matches the
-compiled oracle bitwise on the 39 banked calls (173 of 173 items;
-``.physics-validator/icon_oracle/nwp_slowphys_interface_postproc``, RULES.md there).  Without
+compiled oracle bitwise on its 25 banked calls; with the 14 calls of the non-orographic drag
+(existing ``wms_drag``) the comparison counts 173 of 173 items
+(``.physics-validator/icon_oracle/nwp_slowphys_interface_postproc``, RULES.md there).  Without
 these flags XLA fuses and rewrites operations: 146 of 173 items stay bitwise (14 of the other
 27 belong to the existing ``wms_drag``) and the rest differ by round-off, in the outputs of
 this module by at most 2.7e-16 of the array's largest value and 6e-14 of the cell itself
@@ -65,8 +66,9 @@ KNOWN DIFFERENCES
        ICON sets it to 0 [0.97 of the cover; at most 1e-8 kg/kg of condensate, which in a fixture
        of clouds near 1e-8 kg/kg is 8.1e-3 of qv_tot, 1.4 of qc_tot and 2.0 of qi_tot].
 
-     Kept in the smooth form: ``ddt_qc + ddt_qi``, rain + snow, ``|tendency| <= ssolim``,
-     ``qv_tot >= 0.1 qv``, and a running maximum that never decreases nor passes the true one.
+     Not changed by the smoothing (to rounding): the sums ``ddt_qc + ddt_qi`` and rain + snow.
+     Kept: ``|tendency| <= ssolim``, ``qv_tot >= 0.1 qv``, and a running maximum that never
+     decreases nor passes the true one.
      Broken: the total water of the diagnosed cloud.  Inside the band of the two clips it is
      short by up to 0.3 % of that phase's condensate.  For condensate below about 1.01 zcldlim up
      to 3e-11 kg/kg appear on top of ICON's own surplus: where the floor of the ice share exceeds

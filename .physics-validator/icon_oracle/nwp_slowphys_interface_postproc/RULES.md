@@ -114,7 +114,7 @@ revises it on the first counterexample. The graupel table (`../graupel_1mom/port
 
 Width fields of `IconSlowphysConfig` (0 = ICON's hard form, `ICON_SLOWPHYS_HARD_LIMIT` = all 0): `detrainment_width` 1e-12 kg m-3 s-1,
 `presence_width` 1e-9 kg/kg, `temperature_width_K` 0.1 K, `limiter_rel_width` 0.01, `positive_part_rel_width` 0.01. The hard limit is
-bitwise with the oracle on all 39 calls (jobs below). "Largest gap" is |smooth - ICON| over the fixture's largest value of
+bitwise with the oracle on all 39 calls, 25 of this module and 14 of the non-orographic drag (jobs below). "Largest gap" is |smooth - ICON| over the fixture's largest value of
 the named output, from `tests/atmosphere/icon_slowphys_interface_smooth_gaps.json` (measured under the fixed XLA flags above), on the in-band
 oracle fixtures (`conv_post_band`, `cldcov_band`, `cldcov_band_eps`) unless another fixture is named. Every row with a width field has the three tests
 (hard limit, recorded gap, `check_grads` at the default) in `tests/atmosphere/test_icon_slowphys_interface_oracle.py`
@@ -603,6 +603,7 @@ the final head and any remark in them cannot be in the commit they judge: they a
 | D7 | 6f26dcbba9 | SHIP: no BUG, 1 RISK (the fp32 rounding of D6), 1 NIT (rule S1) (job 11937169) | SHIP on the head: no BUG, no RISK, 1 NIT (no job cited for the last change of a test) | below |
 | E, independent audit | 6f26dcbba9 | - | - | code, oracle, bank and tests passed; seven issues, all in records and claims, below |
 | D8 | 63d2cc5363 | SHIP: no BUG, no RISK, 2 NIT (job 11938027) | FIX: no BUG, no RISK, 5 NIT; "issues 1-7 are settled" | below |
+| D9 | c78e21b3ed | SHIP: no BUG, no RISK, 3 NIT (job 11938232) | - (its request was moved to the next commit before it was sent) | below |
 
 Codex D1, smooth form, each checked first:
 
@@ -715,6 +716,10 @@ Round D8 (on the corrections after the audit; both reviewers checked the numbers
 4. GLM: two reasons in rule S1 were not exact (:556 outside ICON's IF, the sign of the first term at :680): replaced.
 5. GLM: the entry counts of job 11937538 add up to 145 of 172: the constants are the missing item, named now.
 
+Round D9, codex (on c78e21b3ed), three NITs on the draft of the pull request, all true: 14 of the 39 calls belong to the non-orographic drag (now said in the docstring,
+here and in the pull request); "up to 0.97" is 0.974 and the ice gap 2.05 (pull request, routine table); "keeps cloud water + ice" is a statement on the
+re-partition, the SBM branch hands both to vapour as ICON does (docstring and pull request now say that the smoothing does not change the sum).
+
 Found by stage D itself: the recorded gap of `MIN(1, convfac)` is 2.8e-3 of the snow rate (`conv_post_synth`), not 2.5e-3. The surplus of
 `cldcov_synth` caused by ICON's floor is 2.8e-10 kg/kg (column 3); the 9.1e-10 seen there belong to a column with negative total water. The first
 form of the band scan had two holes, found with its mutants (job 11933929: one of three missed) and by printing its numbers per site (job
@@ -778,6 +783,7 @@ height array).
 - stage R on 63d2cc5363 (the text after the audit): job 11938023 `RESULT hard port: 173/173 items bitwise`, seven mutants exit 4, `102 passed`; job 11938022 oracle 404/404;
   job 11938024 with XLA's default flags 146/173 and the round-off of the table above; job 11938025 rule checks `1 failed, 15524 passed, 4 skipped`; job 11938026 `4 failed,
   48 passed`, the failures being those named here;
+- on c78e21b3ed jobs 11938225 (oracle), 11938226 (tests), 11938227 (default flags) and 11938229 gave the same numbers;
 - job 11937623 on the newer `origin/main` fce314a316: `2 failed, 88 passed`. The three failures of `test_param_collector.py` come from the branch's old base
   (seven modules of other schemes were not registered; #3052 repaired it) and are green on that main. Still red on it: `test_no_canonical_formula_reimpl[exner_potential_temperature]` and
   `test_installed_package_imports.py::test_no_new_tests_imports_in_production[scripts]`.
