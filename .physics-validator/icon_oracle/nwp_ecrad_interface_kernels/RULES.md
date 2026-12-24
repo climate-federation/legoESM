@@ -323,7 +323,8 @@ Three tests per site: hard limit bitwise (the `bands_*` cases in the comparison)
 when that width is set to 0 (`test_gradient_through_each_switch`).
 
 Not switches, but handled for the derivative; the value is unchanged (votes C1-D13, D15): `x**(1/3)` and `x**0.216` at x = 0
-(infinite slope) return derivative 0; ratios with possibly tiny denominators use `stable_div`.
+(infinite slope) return derivative 0; droplet number 0 with cloud water returns 32 um with derivative 0 (vote C3); ratios with
+possibly tiny denominators use `stable_div`.
 Ported exactly because they do not depend on model state (vote C1-D16): `cosmu0 > 0` (mask), `cosmu0 > 0.05`, the `irad_*` and
 hydrometeor-list dispatch, the integer seed.
 
@@ -424,19 +425,23 @@ GLM `glm_C1_answers.txt`.
 | D19 parameter spec: a) all excluded with reasons, b) two tier-2 parameters | a | a | a | a |
 
 Vote C2 (details met while writing the smooth default). Questions: `vote_C2_questions.md`; codex `vote_C2_codex.out` (job
-11932908), GLM: in the shared queue since 2026-12-24
-(`icon_port_jobs/glm/q/nwp_ecrad_interface_kernels_voteC2_1`), not yet answered; author and codex agree on every item, so the
-majority stands whatever GLM answers.
+11932908), GLM `vote_C2_glm_answer.txt`.
 
 | item | Claude | GLM | codex | result |
 |---|---|---|---|---|
-| E1 droplet number 0 with cloud water (radius argument +Inf): a) capped at twice the clamp before smoothing, so 32 um as ICON, b) NaN | a | pending | a | a |
-| E2 negative cloud ice: a) the derivative mask is x <= 0, value 4 um as ICON, b) NaN | a | pending | a | a |
-| E3 the one-operation mutants: a) in memory inside `compare_port.py`, part of the test suite, b) in a throwaway worktree (as Q17 said) | a | pending | a | a |
-| E4 gap per site: a) relative to ICON's value cell by cell, b) relative to the array maximum | a | pending | a | a |
+| E1 droplet number 0 with cloud water (radius argument +Inf): a) capped at twice the clamp before smoothing, so 32 um as ICON, b) NaN | a | a | a | a |
+| E2 negative cloud ice: a) the derivative mask is x <= 0, value 4 um as ICON, b) NaN | a | a | a | a |
+| E3 the one-operation mutants: a) in memory inside `compare_port.py`, part of the test suite, b) in a throwaway worktree (as Q17 said) | a | a | a | a |
+| E4 gap per site: a) relative to ICON's value cell by cell, b) relative to the array maximum | a | a | a | a |
 
 Taken from ICON or the repo, not voted: `icpl_reff` other than 0, 1, 2 raises (ICON's namelist check, `mo_nwp_phy_nml.f90:486`);
 band weights are (0-based indices, weights) pairs as in `ifs_interface.py`.
+
+Vote C3 (from the GLM review; codex `vote_C3_codex.out`, job 11933234).
+
+| item | Claude | GLM | codex | result |
+|---|---|---|---|---|
+| F1 droplet number 0 with cloud water: a) value 32 um with derivative 0, b) NaN derivative, stated in the docstring | a | a (reported the NaN derivative as a bug to fix) | a | a |
 
 Dictated, not voted: gfortran 10.2 and the flags (PORT_BRIEF section 3); `rp` = double (ICON's default
 configure); ecRad never built (coordinator note).
@@ -479,11 +484,11 @@ agy: not available on 2026-12-24.
 | reviewer | commit | verdict | findings and what was done |
 |---|---|---|---|
 | codex, job 11932183, `review_B1_codex.out` | 574e61c4e3 | FIX | (1) BUG: with ICON's own radii a repeated type in the hydrometeor list was returned at every occurrence, ICON writes only the last: fixed, rule E16, unit test; (2) droplet inputs were demanded for a list without cloud water: fixed; (3) the comparison looked at outputs after projection, an extra band or gas would pass: raw names and shapes are checked now; (4) the comparison took the number of cases from the directory it tested: it now requires exactly the cases of `fixtures.py`; (5) the log cited in the prompt (11932066) had missed two mutants: job 11932181 catches all nine; (6) wording of the subnormal exception: corrected. All in commit af5aa10cd0. "All 24 MIN/MAX operand orders agree with the disassembly. Gas selectors, units, well-mixed flags, wrapper argument mappings, level and band indexing, arithmetic ordering, SCM latitude, and cloud-fraction clamp agree." |
-| GLM | 835f259713 | NOT YET ANSWERED | The hard port and the smooth default were sent in one request to the shared queue on 2026-12-24 (`icon_port_jobs/glm/q/nwp_ecrad_interface_kernels_reviewBC_1.prompt`, copy `review_BC_glm.txt`; six earlier direct calls had returned 429). The answer appears there as `.answer`. This is not a review until it is read. |
+| GLM, `review_BC_glm_answer.txt` (request `review_BC_glm.txt`) | 835f259713 | hard port SHIP; smooth default FIX | "No hard-form error found". Eight findings, each checked: (1) "smooth radius clamps leave [lo, hi]": REFUTED, 200,001 points through each band give maximum exactly hi and minimum exactly lo (job 11933214), now a test; (2) droplet number 0 with water: value 32 um but NaN derivative: CONFIRMED (same job), fixed in 0c35e5fa73 (vote C3), test added; (3) `cosmu0 > 0.05` is hard: voted (C1-D16, sun position, not model state); (4) single-precision NaN at zero cloud cover: REFUTED, finite in the same job, `stable_div` is there for this case; (5) radius of large hydrometeors unwritten above `qcrit_rad`: REFUTED, ICON writes it outside the IF (:467); (6) `icpl_reff = -1` accepted by ICON: REFUTED, ICON's namelist check stops (`mo_nwp_phy_nml.f90:486`); (7) the Tegen routine starts at `slev`: ICON's only call passes 1, said in the docstring; (8) wording of the seed docstring: corrected |
 
 ## Choices made in stages B and C
 
-Every choice is in the vote tables B1, C1 and C2 (VOTED) or in the paragraph after them. UNASKED: none.
+Every choice is in the vote tables B1, C1, C2 and C3 (VOTED) or in the paragraph after them. UNASKED: none.
 
 ## Choices made in stage A
 
@@ -520,14 +525,13 @@ was written with the last commit of stage C (`git log -1`).
 
 - Oracle: job 11932180 on 574e61c4e3 (`oracle_11932180.log`): three times `RESULT compare 23 cases 1396 arrays: BITWISE`
   (r8 build, coverage build, banked files), `ORACLE_JOB_DONE`. Oracle sources and banked files have not changed since.
-- Port against the oracle: job 11932845 on 835f259713 (`C_compare_11932845.log`):
+- Port against the oracle: job 11933236 on 0c35e5fa73 (`F_compare_11933236.log`):
   `RESULT port-vs-oracle: 23 cases, 40 kernel runs, 0 subnormal-only cells, ALL BITWISE`, `RESULT mutants: ALL CAUGHT`
   (nine mutants, one per kernel plus `pow` and `NINT`).
-- Hard-form tests: job 11932639 on 0d66f6078b (`C_oracle_11932639.log`): `19 passed`. The two files it tests have not changed.
-- Smooth-default tests: job 11932838 on 835f259713 (`C_smooth_11932838.log`): `78 passed`.
-- Those tests can fail: job 11932837 (`C_mutants_11932837.log`, script `smooth_mutants.py` in the same folder, throwaway tree):
+- Both test files: job 11933235 on 0c35e5fa73 (`F_tests_11933235.log`): `99 passed`.
+- The tests can fail: job 11932837 on 835f259713 (`C_mutants_11932837.log`, script `smooth_mutants.py` in the same folder, throwaway tree):
   nine changes to the port, each caught, `RESULT smooth mutants: ALL CAUGHT`.
-- Rule checks (the ten files of PORT_BRIEF section 4 plus `tests/unit/test_param_collector.py`): job 11932844 on 835f259713:
+- Rule checks (the ten files of PORT_BRIEF section 4 plus `tests/unit/test_param_collector.py`): job 11933237 on 0c35e5fa73:
   `4 failed, 15559 passed, 4 skipped`. The four failures are `test_no_formula_reimpl[exner_potential_temperature]` and three of
   `test_param_collector` (`spec_modules_matches_gate_annotated_set`, `seeded_values_recover_defaults`,
   `as_dict_respects_declared_finite_bounds`); the same four fail on `origin/main` 5aee8e3658 (job 11932637,
@@ -556,13 +560,11 @@ directory, and fails if the committed `banked/` files are not reproduced):
 pull request. What a reviewer should look at first: the switch table above, `_cap` / `_clamp` / `_root` in the module, and the
 excused cells of `compare_port.py` (0 occur).
 
-**Missing: two GLM answers**, both waiting in the shared queue `/burg-archive/glab/users/pg2328/icon_port_jobs/glm/q/` (do not submit
-them again): `nwp_ecrad_interface_kernels_reviewBC_1` (review of the hard port and the smooth default, the module text of
-835f259713; its text is the current one) and `nwp_ecrad_interface_kernels_voteC2_1` (vote C2). Stage D: read the `.answer`
-files, copy them to the log directory, check each finding by measurement, fill in the GLM row of the review table and the GLM
-column of vote C2. Until then the hard port has a codex review only, and codex has not seen its own findings fixed.
+**Review so far**: hard port: codex FIX (all findings fixed, not shown to codex again), GLM SHIP. Smooth default: GLM FIX (one
+finding confirmed and fixed, the others refuted or voted, see the review table; not shown to GLM again), codex has not seen it.
+Both reviewers on the same head are stage D's work. No GLM request is open.
 
-**Open votes**: only the GLM column of C2 (already decided 2 of 3).
+**Open votes**: none.
 
 **OPEN FOR COORDINATOR**: the six items of the section above (ecRad-side pieces and ICON's missing ecRad
 fork; synthetic band weights; Tegen tables as inputs; `fact_reffc` from the caller; the unported debug
