@@ -1,0 +1,184 @@
+"""JAX port (radiation/ozone_icon_nwp.py) against the banked compiled-ICON fixtures, bitwise.
+
+    JAX_ENABLE_X64=1 XLA_FLAGS='--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp' \
+        python compare_port.py BANKED_DIR [--numpy-libm] [--mutants]
+
+Every ``out_*`` array of the seven files is computed by the port at the hard limit.  The static
+set-up's sin/cos/pow are glibc's (``math``), as in the compiled code; ``--numpy-libm`` keeps NumPy's.
+In the cases ICON aborts in there is no ICON ozone: the port must return NaN columns there and
+only there.  ``--mutants`` plants one-site faults (MUTANTS) in the port's source, one at a time,
+and requires every one of them to break the comparison.
+"""
+import argparse
+import math
+import pathlib
+import sys
+import types
+
+import jax
+import numpy as np
+from legoesm.atmosphere.physics.radiation import ozone_icon_nwp as PORT
+
+# name -> (text of the port, replacement); each site occurs exactly once
+MUTANTS = {
+    "month_29_february": ("idy = 27 if idy == 28 else idy", "idy = idy"),
+    "table_antarctic_fall": ("_ANTARCTIC_LOWER_PA, _ANTARCTIC_LOWER_FALL_PA)", "_ANTARCTIC_LOWER_PA)"),
+    "spline_grouping": ("3.0 * o - 2.0 * z1 - z2)", "3.0 * o - (2.0 * z1 + z2))"),
+    "increment_cap": ("fmin_gf10(maxinc, add) if w == 0", "add if w == 0"),
+    "setup_top_edge": ("(z >= ztop)", "(z > ztop)"),
+    "wmo_depth": ("_WMO_DEPTH_M = 2000.0", "_WMO_DEPTH_M = 2500.0"),
+    "sharpness_level": ("0.5 * (dtdz + dtdz_below)", "0.5 * (dtdz + dtdz)"),
+    "variant_2_weight": ("profile = (1.0 - wfac2) * o3 + wfac2 * _above(o3)", "profile = o3"),
+    "source_level": ("source * profile", "source * _above(profile)"),
+    "pl2ml_column_end": ("bottom = pph[:, -2:-1]", "bottom = pph[:, -1:]"),
+    "month_middle": ("if now <= middle:", "if now < middle:"),
+}
+
+
+def glibc_libm(port):
+    for name in ("sin", "cos", "pow"):
+        setattr(port, f"_{name}", np.vectorize(getattr(math, name), otypes=[np.float64]))
+    return port
+
+
+def mutant(name):
+    old, new = MUTANTS[name]
+    src = pathlib.Path(PORT.__file__).read_text()
+    if src.count(old) != 1:
+        raise SystemExit(f"mutant {name}: site found {src.count(old)} times")
+    m = types.ModuleType(f"ozone_mutant_{name}")
+    m.__file__ = PORT.__file__
+    exec(compile(src.replace(old, new), f"<{name}>", "exec", dont_inherit=True), m.__dict__)
+    return m
+
+
+def hard(port):
+    return port.IconOzoneConfig(**port.ICON_NWP_OZONE_HARD_LIMIT)
+
+
+def gems_inputs(port, z, c):
+    """Static part of case ``c``: (climatology columns, tuning, latitude)."""
+    irad, itune = int(z["case_irad_o3"][c]), int(z["case_itune_o3"][c])
+    tuning = port.ozone_tuning_setup(irad, itune, z["vct_a"], z["lat"])
+    lat = z["lat"]
+    if z["case_l_scm_mode"][c]:                         # mo_o3_util.f90:1189-1194
+        lat = np.full_like(lat, z["lat_scm"] * np.pi / 180.0)
+    table = port.climatology_ozone_table(irad, tuning.itune_o3, *(int(x) for x in z["case_date"][c][1:5]))
+    return port.climatology_ozone_columns(table, lat), tuning, lat
+
+
+def gems_kernel(port):
+    return jax.jit(port.calc_o3_gems, static_argnames=("icpl_o3_tp", "cfg"))
+
+
+def gems_state(z):
+    return tuple(z[k] for k in ("pres_ifc", "dpres_mc", "pres", "temp", "k850"))
+
+
+def gems_family(port, z, cfg):
+    kernel, out = gems_kernel(port), {}
+    for c, name in enumerate(z["case_name"]):
+        zo3, tuning, lat = gems_inputs(port, z, c)
+        o3 = np.asarray(kernel(zo3, tuning, *gems_state(z), lat, icpl_o3_tp=int(z["case_icpl_o3_tp"][c]), cfg=cfg))
+        if z["out_nfinish"][c]:
+            nan = np.isnan(o3)
+            out[f"{name}/o3 (ICON aborts)"] = (nan.any() and (nan.all(axis=1) == nan.any(axis=1)).all(), True)
+        else:
+            out[f"{name}/o3"] = (o3, z["out_o3"][c])
+        for k, v in (("itune_eff", np.int32(tuning.itune_o3)), ("fac_ozone", tuning.fac_ozone),
+                     ("shapefunc_ozone", tuning.shapefunc_ozone), ("ozone_maxinc", np.float64(tuning.ozone_maxinc))):
+            out[f"{name}/{k}"] = (v, z[f"out_{k}"][c])
+    return out
+
+
+def tune_setup(port, z, cfg):
+    out = {}
+    for c, (irad, itune) in enumerate(zip(z["case_irad_o3"].tolist(), z["case_itune_o3"].tolist())):
+        if irad not in (7, 9, 79, 97, 10):              # no table climatology: the port refuses the option
+            try:
+                port.ozone_tuning_setup(irad, itune, z["vct_a"], z["lat"])
+                refused = False
+            except ValueError:
+                refused = True
+            out[f"{irad}_{itune}/refused"] = (refused, True)
+            continue
+        t = port.ozone_tuning_setup(irad, itune, z["vct_a"], z["lat"])
+        for k, v in (("itune_eff", np.int32(t.itune_o3)), ("fac_ozone", t.fac_ozone),
+                     ("shapefunc_ozone", t.shapefunc_ozone), ("ozone_maxinc", np.float64(t.ozone_maxinc))):
+            out[f"{irad}_{itune}/{k}"] = (v, z[f"out_{k}"][c])
+    return out
+
+
+def pl2ml(port, z, cfg):
+    kernel, out = jax.jit(port.o3_pl2ml), {}
+    for c, (name, grid) in enumerate(zip(z["case_name"], z["case_grid"])):
+        o3 = kernel(z[f"{grid}_pfoz"], z[f"{grid}_phoz"], z["ppf"], z["pph"], z[f"{grid}_o3_time_int"])
+        rows = slice(int(z["case_jcs"][c]) - 1, int(z["case_jce"][c]))      # ICON's active columns (vote V22)
+        out[f"{name}/o3_clim"] = (np.asarray(o3)[rows], z["out_o3_clim"][c][rows])
+    return out
+
+
+def timeint(port, z, cfg):
+    kernel, out = jax.jit(port.o3_timeint), {}
+    for cal, name in ((1, "proleptic_gregorian"), (2, "noleap"), (3, "360_day")):
+        w = [port.time_interpolation_weights(d, name) for d in z[f"cal{cal}_date"]]
+        out[f"{name}/weights"] = (np.array([x[:2] for x in w]), z[f"out_cal{cal}_weights"])
+        out[f"{name}/months"] = (np.array([x[2:] for x in w], np.int32), z[f"out_cal{cal}_month"][:, :2])
+        out[f"{name}/o3_time_int"] = (np.stack([kernel(z["ext_o3"], *x) for x in w]), z[f"out_cal{cal}_o3_time_int"])
+    return out
+
+
+FAMILIES = {"gems_table_grid": gems_family, "gems_columns": gems_family, "gems_near_top": gems_family,
+            "gems_low_top": gems_family, "tune_setup": tune_setup, "pl2ml": pl2ml, "timeint": timeint}
+
+
+def load(directory, name):
+    with np.load(pathlib.Path(directory) / f"{name}.npz") as z:
+        return dict(z)
+
+
+def bitwise(got, ref):
+    got, ref = np.asarray(got), np.asarray(ref)
+    return got.shape == ref.shape and got.dtype == ref.dtype and got.tobytes() == ref.tobytes()
+
+
+def compare(port, directory, report=True):
+    """(number of bitwise arrays, number of arrays)."""
+    cfg, good, total = hard(port), 0, 0
+    for name, family in FAMILIES.items():
+        pairs = family(port, load(directory, name), cfg)
+        bad = {k: v for k, v in pairs.items() if not bitwise(*v)}
+        good, total = good + len(pairs) - len(bad), total + len(pairs)
+        if report:
+            for k, (got, ref) in bad.items():
+                got, ref = np.asarray(got, np.float64), np.asarray(ref, np.float64)
+                where = np.argwhere(got != ref) if got.shape == ref.shape else [got.shape, ref.shape]
+                gap = np.abs(got - ref).max() if got.shape == ref.shape else np.nan
+                print(f"DIFF {name}/{k}: {len(where)} elements, max abs {gap:.3e} (max|ICON| {np.abs(ref).max():.3e}), "
+                      f"first at {tuple(where[0]) if len(where) else 'dtype'}")
+            print(f"RESULT {name}: {len(pairs) - len(bad)}/{len(pairs)} arrays bitwise")
+    return good, total
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("banked")
+    ap.add_argument("--numpy-libm", action="store_true")
+    ap.add_argument("--mutants", action="store_true")
+    a = ap.parse_args()
+    libm = (lambda port: port) if a.numpy_libm else glibc_libm
+    if a.mutants:
+        alive = []
+        for name in MUTANTS:
+            good, total = compare(libm(mutant(name)), a.banked, report=False)
+            print(f"RESULT mutant {name}: {total - good} of {total} arrays differ")
+            alive += [name] if good == total else []
+        print(f"RESULT mutants: {len(MUTANTS) - len(alive)}/{len(MUTANTS)} rejected; not rejected: {alive or 'none'}")
+        return 1 if alive else 0
+    good, total = compare(libm(PORT), a.banked)
+    print(f"RESULT hard port: {good}/{total} arrays bitwise")
+    return 0 if good == total else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
