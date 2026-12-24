@@ -27,7 +27,11 @@ from legoesm.atmosphere.dynamics.gcm.spectral_pe import (
     SpectralHydrostaticState,
     spectral_pe_to_grid,
 )
-from legoesm.atmosphere.physics._shared import diagnose_grid_w_from_omega
+from legoesm.atmosphere.physics._shared import (
+    diagnose_grid_w_from_omega,
+    ke_dissipation_heating,
+    mpas_midpoint_work_heating,
+)
 from legoesm.atmosphere.physics.convection.integration import (
     diagnose_omega_columns_hydrostatic,
     land_fraction_for_columns,
@@ -1372,9 +1376,10 @@ def _make_mpas_turbulence(
     column turbulence backend, then convert the cell-centered wind
     tendencies back to edge-normal tendencies via
     ``du_normal = du_east * cosθ + dv_north * sinθ`` where θ is
-    ``mesh.angleEdge``.  The averaging cells-flanking-edge is the
-    canonical MPAS C-grid projection; round-trip on a uniform field
-    is the identity to within floating-point error.
+    ``mesh.angleEdge``. Layer-mass weighting makes this the adjoint of
+    reconstruction in the native KE metric. Midpoint work replaces the
+    cell-wind work in the heat tendency, preserving the backend's energy
+    budget (including any pre-existing backend residual).
 
     Audit 2026-05-12 finding MEDIUM #10.
     """
@@ -2208,21 +2213,25 @@ def _make_mpas_turbulence(
                 turbulence_config.holtslag_boville,
                 p_sfc=p_half_col[:, -1]))
 
-        # Cell → edge tendency projection.  Average the cell tendencies
-        # of the two cells flanking each edge, then project onto the
-        # edge normal via ``angleEdge`` (eastward = 0).
-        # ``mesh.cellsOnEdge`` has shape ``(2, nEdges)`` in the MPAS
-        # layout: slice along axis 0 to get the per-edge cell-index
-        # vectors (``cellsOnEdge[0]`` and ``cellsOnEdge[1]``).
+        # Top-first dp [Pa]. Native momentum uses the mass adjoint of the
+        # reconstruction; direct cell-wind hosts retain their column budget.
         du_cell = turb_out.du_dt  # (nCells, nlev)
         dv_cell = turb_out.dv_dt
+        dT_cell = turb_out.dT_dt
+        _dp_col = p_half_col[:, 1:] - p_half_col[:, :-1]
         if _cell_winds:
             du_edge_normal, _dv_leaf = du_cell, dv_cell
         else:
-            du_edge_normal = cell_vector_to_edge_normal(du_cell, dv_cell, mesh)
+            du_edge_normal = cell_vector_to_edge_normal(
+                du_cell, dv_cell, mesh, dp_cell=_dp_col)
+            # Positive heat returns native KE loss. Only the representation
+            # difference is changed: do not erase a backend's existing energy
+            # residual or assume it already added cell dissipation heating.
+            dT_cell = dT_cell + (
+                mpas_midpoint_work_heating(
+                    u_edge, du_cell, dv_cell, du_edge_normal, mesh, dt)
+                - ke_dissipation_heating(u_cell, v_cell, du_cell, dv_cell, dt))
             _dv_leaf = None
-
-        dT_cell = turb_out.dT_dt
 
         # Moisture tendency stays at cells (tracer pytree).
         tracer_tends = {}
@@ -2283,12 +2292,13 @@ def _make_mpas_turbulence(
         _lhf = getattr(turb_out, "lhflx", None)
         _evp = getattr(turb_out, "evap_sfc", None)
         # Surface stress on the surface [Pa, +east/north]: minus the column
-        # integral of the momentum tendency (flux form, no flux at the top),
-        # i.e. all the stress this scheme applied, form drag included (as
-        # CAM's TAUX includes its turbulent mountain stress).
-        _dp_col = p_half_col[:, 1:] - p_half_col[:, :-1]          # top-first, Pa
-        _taux = -jnp.sum(du_cell * _dp_col, axis=-1) / constants.g
-        _tauy = -jnp.sum(dv_cell * _dp_col, axis=-1) / constants.g
+        # integral of the APPLIED momentum tendency (flux form, no top flux),
+        # including the native projection. Surface gain balances atmospheric
+        # storage; the intended cell source is not an inverse reconstruction.
+        du_applied, dv_applied = ((du_cell, dv_cell) if _cell_winds else
+                                 reconstruct_cell_velocity(du_edge_normal, mesh))
+        _taux = -jnp.sum(du_applied * _dp_col, axis=-1) / constants.g
+        _tauy = -jnp.sum(dv_applied * _dp_col, axis=-1) / constants.g
         tendencies = HydrostaticTendencies(
             du_dt=state.u.replace(data=du_edge_normal, name="du_dt_turb"),
             dv_dt=(None if _dv_leaf is None

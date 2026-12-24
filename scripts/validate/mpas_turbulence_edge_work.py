@@ -209,6 +209,15 @@ def test_checkpoint_probe(scheme):
     set_policy(PrecisionPolicy.fp64())
     # Mechanical gate: each census process validates all budget channels first.
     test_known_answer()
+    source_files={
+        'bridge':bridge.__file__,
+        'cell_work':ke_dissipation_heating.__code__.co_filename,
+        'reconstruction':reconstruct_cell_velocity.__code__.co_filename,
+        'native_ke':kinetic_energy_cell_3d.__code__.co_filename,
+    }
+    repo=Path(__file__).resolve().parents[2]
+    source_files={key:str(Path(value).resolve()) for key,value in source_files.items()}
+    assert all(Path(value).is_relative_to(repo) for value in source_files.values()), source_files
     from legoesm.driver.config import experiment_config_from_dict
     from legoesm.driver.physics_pipeline import turbulence_config_for
     from legoesm.atmosphere.physics._shared import diagnose_grid_w_from_omega
@@ -263,6 +272,9 @@ def test_checkpoint_probe(scheme):
         phase=os.environ.get('EDGEKE_PHASE','before'),
         sha=subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip(),
         diff_sha256=hashlib.sha256(subprocess.check_output(['git','diff','HEAD'])).hexdigest(),
+        source_files=source_files,geometry_dtype=str(mesh.areaCell.dtype),
+        state_dtype=str(state.T.data.dtype),jax_version=jax.__version__,
+        slurm_job=os.environ['SLURM_JOB_ID'],
         scheme_config=repr(tc),source_config=raw_config,
         boundary='all ocean; T_sfc=lowest air T; stationary surface; sigflt=0',
         carry='checkpoint' if scheme==cfg.turbulence else 'scheme cold start',rows=rows)
