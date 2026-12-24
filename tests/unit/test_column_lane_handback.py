@@ -41,6 +41,7 @@ def _bnd_inputs():
     )
 
 
+@pytest.mark.usefixtures("float64")
 def test_boundary_emits_and_reflects_the_tile_sum():
     a = _bnd_inputs()
     b = handback_surface_boundary(**a)
@@ -69,6 +70,7 @@ def test_boundary_emits_and_reflects_the_tile_sum():
     np.testing.assert_allclose(b["sfc_albedo"], alb, rtol=1e-15)
 
 
+@pytest.mark.usefixtures("float64")
 def test_boundary_gradients_finite_including_zero_emission():
     a = _bnd_inputs()
 
@@ -252,6 +254,7 @@ def test_handback_without_land_is_the_land_channel_with_zero_land():
             np.asarray(getattr(via_land, name).data), err_msg=name)
 
 
+@pytest.mark.usefixtures("float64")
 def test_handback_without_land_closes_and_keeps_its_sign():
     """Closure: atmosphere flux = f_ow x open-water bulk + handback, so the
     handback moves the total by exactly itself (positive UP, surface -> air,
@@ -282,6 +285,7 @@ def test_handback_without_land_closes_and_keeps_its_sign():
                                rtol=1e-12)
 
 
+@pytest.mark.usefixtures("float64")
 def test_handback_without_land_runs_under_jit():
     """The zero-land guard reads the factory's concrete mask on the host, so
     the kernel traces under jit (a staged reduction there would raise)."""

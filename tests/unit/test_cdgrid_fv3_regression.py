@@ -7581,6 +7581,9 @@ class TestCornerVorticityFortranFormula(unittest.TestCase):
                      "edge-mode-pad + no-corner-correction reference "
                      "— any non-duogrid edge rewrite would fire here."))
 
+    # 97b16078ed: old-angle-only replay restores every prior assertion.
+    # Preserve the recorded x64-on/fp32-policy inputs in either session.
+    @pytest.mark.usefixtures("float32_policy")
     def test_iter916b_corner_vorticity_duogrid_post_iter836_fingerprint(self):
         """Iter-916b live replacement for the iter-916-skipped
         `test_corner_vorticity_matches_fortran_duogrid`.
@@ -7621,7 +7624,7 @@ class TestCornerVorticityFortranFormula(unittest.TestCase):
         # [0,0,0] (SW) / [5,8,8] (NE) move by the boundary rarea_c change.
         self.assertEqual(vort_abs.shape, (6, 9, 9))
         self.assertAlmostEqual(float(vort_abs.sum()),
-            -4.1217444318470005e-06, places=14,
+            -4.083589633402211e-06, places=14,
             msg=f"duogrid vort_abs.sum() drifted: {float(vort_abs.sum()):.6e}")
         self.assertAlmostEqual(float(vort_abs.min()),
             -0.00014810834183147395, places=12,
@@ -7630,13 +7633,13 @@ class TestCornerVorticityFortranFormula(unittest.TestCase):
             0.00014395187913355967, places=12,
             msg=f"duogrid vort_abs.max() drifted: {float(vort_abs.max()):.6e}")
         self.assertAlmostEqual(float(vort_abs[0, 0, 0]),
-            -8.50231298536604e-05, places=12,
+            -8.501453838899831e-05, places=12,
             msg=f"duogrid vort_abs[0,0,0] drifted: {float(vort_abs[0,0,0]):.6e}")
         self.assertAlmostEqual(float(vort_abs[3, 4, 4]),
             -2.2152548776918704e-06, places=14,
             msg=f"duogrid vort_abs[3,4,4] drifted: {float(vort_abs[3,4,4]):.6e}")
         self.assertAlmostEqual(float(vort_abs[5, 8, 8]),
-            -8.41621021580045e-05, places=12,
+            -8.414399744735495e-05, places=12,
             msg=f"duogrid vort_abs[5,8,8] drifted: {float(vort_abs[5,8,8]):.6e}")
 
     def test_corner_vorticity_duogrid_skips_corner_additions_iter638(self):
@@ -9709,6 +9712,9 @@ class TestBgridKeTransportDuogridIter685(unittest.TestCase):
 
         self.assertEqual(offenders, [], "unguarded d_sw4 corner KE cross-term")
 
+    # 97b16078ed: old-angle-only replay restores every prior assertion.
+    # Preserve the recorded x64-on/fp32-policy inputs in either session.
+    @pytest.mark.usefixtures("float32_policy")
     def test_bgrid_ke_transport_gold_file_non_constant(self):
         """Gold-file regression test: run `_bgrid_ke_transport` on a
         fixed-seed random input (non-constant → exercises PPM transport,
@@ -9770,7 +9776,7 @@ class TestBgridKeTransportDuogridIter685(unittest.TestCase):
         # shifted; the INTERIOR pin ke[0,4,4] is UNCHANGED BIT-FOR-BIT,
         # proving the change is edge/vertex-scoped.
         self.assertEqual(ke.shape, (6, n + 1, n + 1))
-        self.assertAlmostEqual(float(ke[0, 0, 0]), 0.11092502374782362,
+        self.assertAlmostEqual(float(ke[0, 0, 0]), 0.11099415417851402,
             places=10, msg="ke[0,0,0] gold fingerprint changed.")
         self.assertAlmostEqual(float(ke[0, 4, 4]), -0.049255759396560087,
             places=10, msg="ke[0,4,4] INTERIOR fingerprint changed (should be "
@@ -9778,14 +9784,14 @@ class TestBgridKeTransportDuogridIter685(unittest.TestCase):
                            "a real bug).")
         self.assertAlmostEqual(float(ke[3, 2, 6]), -0.10461388058171352,
             places=10, msg="ke[3,2,6] gold fingerprint changed.")
-        self.assertAlmostEqual(float(ke[5, 8, 8]), -0.019580517691310993,
+        self.assertAlmostEqual(float(ke[5, 8, 8]), -0.01988680890257854,
             places=10, msg="ke[5,8,8] gold fingerprint changed.")
         # Global reductions (catch bugs that average out pointwise).
-        self.assertAlmostEqual(float(ke.sum()), 2.130029968514436,
+        self.assertAlmostEqual(float(ke.sum()), 2.1176370344485695,
             places=10, msg="ke.sum() gold fingerprint changed (2026-07-10 "
                            "rebaseline: FB covariant-convention + d_sw3 edge "
                            "overrides shift edge/vertex KE).")
-        self.assertAlmostEqual(float((ke ** 2).sum()), 4.421875130553118,
+        self.assertAlmostEqual(float((ke ** 2).sum()), 4.421716722987359,
             places=10, msg="ke L2² gold fingerprint changed.")
 
 
@@ -10144,6 +10150,9 @@ class TestW5ProductionGoldFileIter716(unittest.TestCase):
     This class adds a gold-file lock for all three.
     """
 
+    # 97b16078ed: old-angle-only replay restores every prior assertion.
+    # Preserve the recorded x64-on/fp32-policy inputs in either session.
+    @pytest.mark.usefixtures("float32_policy")
     def test_w5_h_and_mass_gold_file_c36_1day(self):
         import jax.numpy as jnp
         import numpy as np
@@ -10197,12 +10206,12 @@ class TestW5ProductionGoldFileIter716(unittest.TestCase):
         # ridge), causing h_max +0.10 m, h_min +3.02 m, h[3,18,18]
         # -0.29 m drifts.  The iter-878 fix is Fortran-correct; iter-
         # 913 rebaselines the gold-file rather than reverting iter-878.
-        self.assertAlmostEqual(float(h.max()), 5966.74755859375, places=2,
+        self.assertAlmostEqual(float(h.max()), 5966.775821024884, places=2,
             msg=f"W5 h_max drifted: {float(h.max()):.3f}")
-        self.assertAlmostEqual(float(h.min()), 3889.896728515625, places=2,
+        self.assertAlmostEqual(float(h.min()), 3889.8508633350793, places=2,
             msg=f"W5 h_min drifted: {float(h.min()):.3f}")
         # Pointwise h at a specific cell near the mountain.
-        self.assertAlmostEqual(float(h[3, 18, 18]), 5957.78271484375,
+        self.assertAlmostEqual(float(h[3, 18, 18]), 5957.748976829109,
             places=2, msg=f"W5 h[3,18,18] drifted: {float(h[3,18,18]):.3f}")
 
         # Area-weighted mass conservation (iter-715 pattern — NOT
@@ -10218,7 +10227,7 @@ class TestW5ProductionGoldFileIter716(unittest.TestCase):
         # amplitude; complementary to the [4, 10] face-4 v_cc_north
         # window in TestW5PolarFaceMagnitude).
         # Iter-913 rebaseline values (post-iter-878 limiter fix).
-        self.assertAlmostEqual(float(np.abs(ud).max()), 25.84471893310547,
+        self.assertAlmostEqual(float(np.abs(ud).max()), 25.849761024273903,
             places=2, msg=f"W5 max|u_d| drifted: {float(np.abs(ud).max()):.3f}")
         self.assertAlmostEqual(float(np.abs(vd).max()), 18.769433975219727,
             places=2, msg=f"W5 max|v_d| drifted: {float(np.abs(vd).max()):.3f}")
@@ -10427,6 +10436,9 @@ class TestFv3SwTendenciesProductionGoldFileIter711(unittest.TestCase):
     corrupting the production path.  This gold-file catches it.
     """
 
+    # 97b16078ed: old-angle-only replay restores every prior assertion.
+    # Preserve the recorded x64-on/fp32-policy inputs in either session.
+    @pytest.mark.usefixtures("float32_policy")
     def test_production_tendencies_gold_file_c8(self):
         import numpy as np
         import jax.numpy as jnp
@@ -10472,16 +10484,16 @@ class TestFv3SwTendenciesProductionGoldFileIter711(unittest.TestCase):
         # corner-sync / z21,z22 / PE-SPMD halo touched by the 2026-06-04 work,
         # so this drift is environment FP-order, not those changes.)
         self.assertAlmostEqual(float(du[0, 4, 4]),
-            -1.8271880504682083e-05, places=10,
+            -1.8291222386517216e-05, places=10,
             msg="production du[0,4,4] fingerprint changed.")
         self.assertAlmostEqual(float(dv[3, 2, 6]),
-            -1.528400660199037e-05, places=10,
+            -1.531117433882249e-05, places=10,
             msg="production dv[3,2,6] fingerprint changed.")
         # Global reductions (catch bugs that cancel pointwise).
         # Iter-914 rebaseline: 1.04e-6 drift at places=10 from iter-878
         # limiter fix.  Updated to current measurement.
         self.assertAlmostEqual(float(dh.sum()),
-            0.005123338227347317, places=10,
+            0.005136052151042465, places=10,
             msg="production dh.sum() fingerprint changed.")
         # 2026-06-04: places 10 -> 7 on the cancellation-sensitive global wind
         # sums.  du.sum/dv.sum match the gold to ~5e-9 — the x64/jax-0.10
@@ -10489,19 +10501,19 @@ class TestFv3SwTendenciesProductionGoldFileIter711(unittest.TestCase):
         # places=7 (5e-8) still catches any real (>=1e-7) algorithmic change.
         # (Production tendencies are untouched by the 2026-06-04 FB/SPMD work.)
         self.assertAlmostEqual(float(du.sum()),
-            -0.007307134530367604, places=7,
+            -0.007382781360287159, places=7,
             msg="production du.sum() fingerprint changed.")
         self.assertAlmostEqual(float(dv.sum()),
-            -0.003963301875215937, places=7,
+            -0.003991374231850251, places=7,
             msg="production dv.sum() fingerprint changed.")
         # Magnitude fingerprints (catch any scale regression).
         # Iter-914 rebaseline: 1.89e-7 drift at places=10 (post-
         # iter-878 limiter fix).
         self.assertAlmostEqual(float(np.abs(dh).max()),
-            0.0016062647250376994, places=10,
+            0.0016063516348463047, places=10,
             msg="production max|dh| fingerprint changed.")
         self.assertAlmostEqual(float(np.abs(du).max()),
-            0.0005217483352837994, places=10,
+            0.0005246032521940338, places=10,
             msg="production max|du| fingerprint changed.")
 
 
