@@ -117,6 +117,7 @@ JAX_ENABLE_X64=1 $PY -u scripts/run/run_omip_core2.py --grid tripole \
   `# ---- wet domain = the oracle's: the Great Lakes, Caspian and Lake Victoria` \
   `# (207 cells wet in mesh_mask.nc, land in NEMO's domain_cfg) become land ----` \
   --nemo-domain-mask \
+  --nemo-geometry domain_cfg `# ROW 1: NEMO domain_cfg cells (bottom_level, bottom e3t_0, gdept_1d/e3w_1d ladders), no thin-cell snap` \
   `# EOS stays wright: --eos nemo_teos10 is REFUSED because NEMO's TEOS-10` \
   `# takes Conservative Temperature and ABSOLUTE salinity while our tracers` \
   `# are potential temperature and PRACTICAL salinity.` \
@@ -127,6 +128,13 @@ ST=("${PIPESTATUS[@]}")   # driver | tee | tail
 # The driver's own status when it failed; otherwise a tee/tail failure (an
 # unwritten run.log) still fails the job.
 RC=${ST[0]}; [ "$RC" = 0 ] && RC=$(( ST[1] ? ST[1] : ST[2] ))
+# Leg 2 rewrites snapshot_final.npz; keep leg 1's under its day so the
+# conservation gate can close the windows on both sides of the leg boundary.
+if [ "$RC" = 0 ] && [ "$LEG" = 1 ] && [ "${HALF#*.}" = 0 ]; then
+  cp -f $OUT/snapshot_final.npz $OUT/snapshot_day$(printf %04d ${HALF%.*}).npz || RC=1
+elif [ "$LEG" = 1 ] && [ "${HALF#*.}" != 0 ]; then
+  echo "[warn] leg 1 ends on fractional day $HALF: no boundary snapshot kept"
+fi
 echo "=== card exit: $RC ==="
 echo "OUT=$OUT"
 echo DONE
