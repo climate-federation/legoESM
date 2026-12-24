@@ -35,7 +35,7 @@ def test_every_banked_output_is_bitwise():
 def test_one_changed_operation_is_seen():
     r = _compare("--mutants")
     assert r.returncode == 0, r.stdout[-4000:] + r.stderr[-4000:]
-    assert "RESULT mutants: ALL 13 SEEN" in r.stdout
+    assert "RESULT mutants: ALL 14 SEEN" in r.stdout
 
 
 def _column(ncol=2, nlev=6):
@@ -53,16 +53,25 @@ def test_unknown_option_raises(field):
         ita.nwp_aerosol_tegen(**_column(), config=Config(**{field: 3}))
 
 
-def test_prognostic_species_needs_its_optical_depth():
-    with pytest.raises(ValueError, match="aerosol"):
-        ita.nwp_aerosol_tegen(**_column(), config=Config(i2daero_dust=1))
+@pytest.mark.parametrize("given", [(), ("aerosol",), ("aercl",)])
+def test_prognostic_species_needs_both_arrays(given):
+    column = _column()
+    with pytest.raises(ValueError, match="needs the arguments aerosol and aercl"):
+        ita.nwp_aerosol_tegen(**column, **{k: column["aer_mo1"] for k in given}, config=Config(i2daero_dust=1))
 
 
-@pytest.mark.parametrize("name", ["aer_mo1", "aer_mo2"])
+def test_sum_of_negative_zeros_is_positive_zero():
+    """ICON's sums start from 0.0; the bank holds no such column."""
+    assert not np.signbit(ita.calc_aod550_kinne(jnp.full((2, 5), -0.0))).any()
+    factors = ita.init_aerosol_props_tegen_ecrad(None, jnp.full((14, 3), -0.0), l_rrtm_gas_model=False)
+    assert not np.signbit(factors.absorption).any()
+
+
+@pytest.mark.parametrize("name", ["aer_mo1", "aer_mo2", "aerosol", "aercl"])
 def test_wrong_number_of_species_raises(name):
     column = _column()
     with pytest.raises(ValueError, match=f"{name} must have 5 species"):
-        ita.nwp_aerosol_tegen(**dict(column, **{name: column[name][:, :4]}))
+        ita.nwp_aerosol_tegen(**dict(column, **{name: column["aer_mo1"][:, :4]}))
 
 
 def test_no_spectrum_gives_no_bands():

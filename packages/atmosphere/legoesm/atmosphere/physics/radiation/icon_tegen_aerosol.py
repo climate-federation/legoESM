@@ -172,7 +172,7 @@ class IconTegenAerosol(NamedTuple):
     zaeq: tuple[jax.Array, ...]   # five (ncol, nlev): 550-nm optical depth per layer of organics, sea salt, dust,
     #                               black carbon, sulphate with the stratospheric background
     aerosol: jax.Array            # (ncol, 5) column optical depth used: prognostic where its switch is 1
-    climatology: jax.Array        # (ncol, 5) time-interpolated climatology (ICON's aercl_* where the switch is 1)
+    aercl: jax.Array | None       # (ncol, 5) the argument, with the climatology where the switch is 1
 
 
 def _prognostic_species(config):
@@ -182,6 +182,11 @@ def _prognostic_species(config):
             raise ValueError(f"IconTegenAerosolConfig.{name} must be 0 or 1, got {getattr(config, name)!r}")
     anthro = config.i2daero_anthro
     return np.array([config.i2daero_seas, anthro, anthro, anthro, config.i2daero_dust]) == 1
+
+
+def _sum_from_zero(terms):
+    """ICON's loop ``s = 0; s = s + terms(i)`` over the first axis (terms that are all -0.0 give +0.0)."""
+    return seqsum(jnp.concatenate([jnp.zeros_like(terms[:1]), terms]), axis=0)
 
 
 def init_aerosol_props_tegen_rrtm() -> IconTegenBandFactors:
@@ -213,7 +218,7 @@ def init_aerosol_props_tegen_ecrad(mapping_lw=None, mapping_sw=None, *, l_rrtm_g
             spectra.append((mapping, rows))
 
     def remap(table):       # ICON's matmul as a loop over the RRTM bands
-        parts = [seqsum(m[:, :, None] * table[rows][:, None, :], axis=0) for m, rows in spectra]
+        parts = [_sum_from_zero(m[:, :, None] * table[rows][:, None, :]) for m, rows in spectra]
         return jnp.concatenate(parts or [table[:0]])
 
     return IconTegenBandFactors(*map(remap, factors))
@@ -237,7 +242,7 @@ def tune_dust(lat, lon, *, config: IconTegenAerosolConfig = IconTegenAerosolConf
 def calc_aod550_kinne(od_sw_band10):
     """Column optical depth ``(ncol,)`` of shortwave band 10 (442-625 nm), ICON's diagnostic for 550 nm:
     ``od_sw_band10`` ``(ncol, nlev)`` summed from the top down."""
-    return seqsum(od_sw_band10, axis=1)
+    return _sum_from_zero(od_sw_band10.T)
 
 
 def vinterp_cams(pres, sfcpres, cams_pres_in, cams):
@@ -267,26 +272,30 @@ def vinterp_cams(pres, sfcpres, cams_pres_in, cams):
 
 
 def nwp_aerosol_tegen(temp, pres, pres_ifc, qv, aer_mo1, aer_mo2, pref_aerdis, latitude, dpres_mc, time_weight, k850,
-                      aerosol=None, *, config: IconTegenAerosolConfig = IconTegenAerosolConfig()) -> IconTegenAerosol:
+                      aerosol=None, aercl=None, *,
+                      config: IconTegenAerosolConfig = IconTegenAerosolConfig()) -> IconTegenAerosol:
     """550-nm optical depth per layer of the five Tegen aerosol types.
 
     ``temp`` [K], ``pres``, ``dpres_mc`` [Pa], ``qv`` [kg/kg] ``(ncol, nlev)``; ``pres_ifc`` [Pa] ``(ncol, nlev + 1)``;
     ``aer_mo1``, ``aer_mo2`` ``(ncol, 5)``: column optical depths of the two months around the date, ``time_weight`` the
     weight of the second; ``pref_aerdis`` [Pa]: reference pressure of the profile; ``latitude`` [rad]; ``k850``: ICON's
     1-based index of the 850-hPa level, 2..nlev (nlev-1 gives 0/0, which ICON turns into neutral stratification).
-    ``aerosol`` ``(ncol, 5)``: the prognostic optical depths, read only for species whose ``i2daero_*`` is 1."""
+
+    ``aerosol``, ``aercl`` ``(ncol, 5)`` are ICON's INOUT arrays, needed only if an ``i2daero_*`` is 1.  The
+    time-interpolated climatology of a species goes into ``aercl`` if its switch is 1 (``aerosol`` then keeps the
+    prognostic value), else into ``aerosol`` (``aercl`` keeps its value).  The profile always uses ``aerosol``."""
     prognostic = _prognostic_species(config)
     c = icon_cloud_cover_constants(IconCloudCoverConfig(itype_satpres=config.itype_satpres))    # raises on others
-    for name, x in (("aer_mo1", aer_mo1), ("aer_mo2", aer_mo2), ("aerosol", aerosol)):
+    for name, x in (("aer_mo1", aer_mo1), ("aer_mo2", aer_mo2), ("aerosol", aerosol), ("aercl", aercl)):
         if x is not None and x.shape[-1] != _NSPECIES:
             raise ValueError(f"nwp_aerosol_tegen: {name} must have {_NSPECIES} species, got shape {x.shape}")
     climatology = aer_mo1 + (aer_mo2 - aer_mo1) * time_weight
     if not prognostic.any():
         aerosol = climatology
-    elif aerosol is None:
-        raise ValueError("nwp_aerosol_tegen: a prognostic aerosol (i2daero_* = 1) needs the argument 'aerosol'")
+    elif aerosol is None or aercl is None:
+        raise ValueError("nwp_aerosol_tegen: i2daero_* = 1 needs the arguments aerosol and aercl")
     else:
-        aerosol = jnp.where(prognostic, aerosol, climatology)
+        aerosol, aercl = jnp.where(prognostic, aerosol, climatology), jnp.where(prognostic, climatology, aercl)
     ss, org, bc, so4, du = (aerosol[:, i, None] for i in range(_NSPECIES))
 
     # optical depth above each layer's lower interface, then per layer (nothing above the top layer)
@@ -332,4 +341,4 @@ def nwp_aerosol_tegen(temp, pres, pres_ifc, qv, aer_mo1, aer_mo2, pref_aerdis, l
         tropo * zpblfac * per_layer(zvdaes * bc),
         tropo * zpblfac * per_layer(zvdaes * so4) + zstrfac * _ZSTBGA * dpres_mc,
     )
-    return IconTegenAerosol(zaeq, aerosol, climatology)
+    return IconTegenAerosol(zaeq, aerosol, aercl)

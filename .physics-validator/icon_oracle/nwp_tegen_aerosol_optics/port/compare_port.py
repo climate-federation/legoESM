@@ -86,11 +86,9 @@ def run_tegen(fx):
     cfg = ita.IconTegenAerosolConfig(**{k: int(fx[k]) for k in ("i2daero_dust", "i2daero_seas", "i2daero_anthro",
                                                                "itype_satpres")})
     names = ("temp", "pres", "pres_ifc", "qv", "aer_mo1", "aer_mo2", "pref_aerdis", "latitude", "dpres_mc",
-             "time_weight", "k850", "aerosol")
+             "time_weight", "k850", "aerosol", "aercl")
     out = jax.jit(lambda *a: ita.nwp_aerosol_tegen(*a, config=cfg))(*(jnp.asarray(fx[k]) for k in names))
-    # ICON's INOUT aercl: the climatology where the species is prognostic, the caller's value (NaN here) elsewhere
-    aercl = np.where(ita._prognostic_species(cfg), out.climatology, fx["aercl"])
-    return {"zaeq": jnp.stack(out.zaeq, axis=-1), "aerosol": out.aerosol, "aercl": aercl}
+    return {"zaeq": jnp.stack(out.zaeq, axis=-1), "aerosol": out.aerosol, "aercl": out.aercl}
 
 
 RUNNERS = dict(tables=run_tables, bands=run_bands, tune=run_tune, aod550=run_aod550, vinterp=run_vinterp,
@@ -99,14 +97,16 @@ RUNNERS = dict(tables=run_tables, bands=run_bands, tune=run_tune, aod550=run_aod
 # name: (cases that must notice it, source fragment, replacement)
 MUTANTS = {
     "table digit": ("tables", "0.0304, 0.0367", "0.0304, 0.0368"),
-    "band product, order": ("bands", "seqsum(m[:, :, None] * table[rows][:, None, :], axis=0)",
-                            "seqsum((m[:, :, None] * table[rows][:, None, :])[::-1], axis=0)"),
+    "band product, order": ("bands", "_sum_from_zero(m[:, :, None] * table[rows][:, None, :])",
+                            "_sum_from_zero((m[:, :, None] * table[rows][:, None, :])[::-1])"),
     "tune_dust, order": ("tune", "* (1.0 - lat_term)[:, None] * (1.0 - lon_term)[:, None]",
                          "* ((1.0 - lat_term)[:, None] * (1.0 - lon_term)[:, None])"),
-    "aod550, order": ("aod550", "seqsum(od_sw_band10, axis=1)", "seqsum(od_sw_band10[:, ::-1], axis=1)"),
+    "aod550, order": ("aod550", "_sum_from_zero(od_sw_band10.T)", "_sum_from_zero(od_sw_band10.T[::-1])"),
     "vinterp, order": ("vinterp", "(pres - p1) * (c2 - c1) / (p2 - p1)", "(pres - p1) * ((c2 - c1) / (p2 - p1))"),
     "vinterp, tie": ("vinterp", "(p > scaled[:, None, :-1]) & (p <= scaled[:, None, 1:])",
                      "(p >= scaled[:, None, :-1]) & (p < scaled[:, None, 1:])"),
+    "tegen, switches": ("tegen", "[config.i2daero_seas, anthro, anthro, anthro, config.i2daero_dust]",
+                        "[config.i2daero_dust, anthro, anthro, anthro, config.i2daero_seas]"),
     "tegen, order": ("tegen", "zstrfac * _ZSTBGA * dpres_mc", "zstrfac * (_ZSTBGA * dpres_mc)"),
     # operand order of MIN / MAX, visible to a NaN only.  No control where no output can show it: latitude factor (a NaN
     # latitude makes every zaeq NaN), caps 1.5 and 2 (their argument is never NaN); nor for the purely geographic terms
