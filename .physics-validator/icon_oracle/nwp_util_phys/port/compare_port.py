@@ -209,7 +209,8 @@ MUTANTS = {      # one operation or constant of the port -> exactly the stage A 
     # every case with l2moment and convection, and no other
     "set_qni divides by the double 1e-10": ({"icon_2mom_constants": _double_qni}, {"set_qn"} | _phytend(
         "twomom", "twomom_detrain_dt1", "twomom_gscp4_lwf_layout_detrain_partial", "twomom_lwf_detrain_kstart5")),
-    "MAX operands swapped": ({"fmax_gf10": _swapped_max}, _phytend(         # signed zeros: every case but the 8-column SBM one
+    # signed zeros: every case but the 8-column SBM one with convection
+    "MAX operands swapped": ({"fmax_gf10": _swapped_max}, _phytend(
         "art1_kstart5_partial", "art_lartoff", "art_noconvtr", "gscp1", "gscp1_detrain", "gscp2_detrain",
         "gscp2_kstart5_noacc", "gscp2_twomom_layout_detrain_partial", "gscp3",
         "gscp3_twomom_layout_detrain_zxiconv2_kstart5_partial", "noconv_gscp3_kstart5_partial",
