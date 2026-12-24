@@ -66,6 +66,7 @@ SPEC_MODULES: tuple[str, ...] = (
     "legoesm.land.pedotransfer",
     "legoesm.land.richards",
     "legoesm.land.soil_albedo",
+    "legoesm.atmosphere.physics.clouds.icon_aes_droplet_number",
     "legoesm.land.soil_grid",
     "legoesm.land.soil_hydraulics",
     "legoesm.land.surface_scheme.patch_mosaic",
