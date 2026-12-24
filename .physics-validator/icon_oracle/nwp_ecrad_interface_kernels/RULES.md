@@ -8,8 +8,13 @@ effective radii, gas inputs with tanh profiles for CH4 and N2O, the McICA seed, 
 ecRad's fluxes to transmissivities and diffuse fractions, a 3-D diffuse correction under low cloud,
 and the Tegen aerosol band mixing.
 
-**Status: stage A (compiled oracle and banked fixtures) is done. There is no JAX code yet.**
-Read `## HANDOFF` at the end first.
+**Status: stage A (compiled oracle), stage B (hard-form JAX port, bitwise) and stage C (smooth default, tests, records) are
+done. Open: stage D (final review by codex and GLM, pull request).** Read `## HANDOFF` at the end first.
+
+The port is `packages/atmosphere/legoesm/atmosphere/physics/radiation/icon_ecrad_interface.py`, the comparison
+`port/compare_port.py`, the smoothing gaps `port/smooth_gaps.py`, the tests
+`tests/atmosphere/test_icon_ecrad_interface_oracle.py` and `tests/atmosphere/test_icon_ecrad_interface_smooth.py`.
+Nothing in the model uses the port: it is not wired.
 
 ## What the oracle is
 
@@ -38,8 +43,7 @@ Read `## HANDOFF` at the end first.
 
 ## Scope: routine table (vote A1, R1-R4)
 
-`docs/icon_port/schemes/nwp_ecrad_interface_kernels.json` has the same 18 rows (all flags false: nothing
-is ported yet).
+`docs/icon_port/schemes/nwp_ecrad_interface_kernels.json` has the same 18 rows; the 13 "port" rows are ported.
 
 | routine (file:line) | decision | in the oracle |
 |---|---|---|
@@ -62,8 +66,8 @@ is ported yet).
 | `nwp_ecrad_prep_aerosol_td` (:255) | not applicable - framework copies; its debug-only clamp `ssa_sw = MIN(ssa_sw, 1)` (:311-320) is not ported | no |
 | `nwp_ecrad_prep_aerosol_CAMS` (:328) | not applicable - framework: copies 11 tracers | no |
 
-"port" means: to be ported in stage B. Whether an existing repo helper replaces one of them is
-measured in stage B, not decided here (candidates under "Search before build").
+"port" means: translated in stage B under ICON's routine name in lower case (vote B1-Q2). No repo helper replaces one of
+them (measurements under "Search before build").
 
 ### What belongs to ecRad and is outside the oracle
 
@@ -78,8 +82,21 @@ per gas), `out_of_physical_bounds` (always `.FALSE.`, vote B3). The NIR/VIS/PAR 
 Searched `packages/atmosphere/legoesm/atmosphere/physics` (`*.py`) for
 `mo_nwp_ecrad|ecrad_utilities|trsolall|lwflxall|difrad_3d|ecrad_set_|prep_aerosol|add_3D_diffuse`: 0 hits;
 `vpp_|gas_profile|tanh` in `radiation/`: 0 hits. No ICON-side ecRad interface exists in the repo.
-Related code of the IFS lineage that stage B must measure against the banked fixtures before porting a
-duplicate (all four statements below are read off the code, not measured):
+Related code of the IFS lineage, measured on the banked fixtures before anything was written (`port/measure_reuse.py`,
+job 11922876 on commit a7def42551); vote B1-Q13: port the three pieces that differ literally, reuse `nint`:
+
+| repo helper | against | result |
+|---|---|---|
+| `radiation/ecrad_ifs/lane.py::half_level_temperature` | `ecrad_set_thermodynamics` | interior levels: 49, 41, 48 of 180 values differ by 1 ulp (cases default, reff_coupled, thresholds); top level up to 1.3e-2 relative (another formula) |
+| `turbulence/icon_turb_transfer.py::nint` | `NINT` | 17 tie probes and 24 banked seeds equal: REUSED |
+| `ifs_interface.py::_nint` | `NINT` | equal too, but a private name of another module |
+| `core/smooth.py::smooth_round(x, 0)`, `jnp.round` | `NINT` | wrong at +-0.49999999999999994; wrong on 8 of 17 probes and 4 of 24 seeds |
+| `microphysics/icon_effective_radius.py` RRTM branch | `reff_droplet`, `reff_crystal` | liquid: 50 of 127 and 48 of 129 cloudy cells differ, up to 8 ulp; ice: 86 of 127 and 77 of 129, up to 5.8e-7 relative; clear cells keep the caller's radius where ICON writes 2 um / 4 um |
+| `ifs_interface.py::_weighted_band_sum`, then one division | `transmissivity_in_band` | 2 to 5 of 8 to 10 lit columns differ by 1 to 2 ulp per band group |
+
+Reused as they are: `icon_switches` (`fmax_gf10`, `fmin_gf10`, `if_`, `nonzero`, `Switches`), `core.smooth` (`max_rel`,
+`min_rel`, `max_c1`, `positive_part_rel`, `stable_div`), `constants.R_d_icon`, `g_icon`, `rho_water`. What stage A had read off
+the code:
 
 - interior half-level temperature: `radiation/ecrad_ifs/lane.py::half_level_temperature` multiplies by a
   reciprocal where ICON divides (`mo_nwp_ecrad_utilities.f90:253-256`); top and surface differ (ICON
@@ -106,28 +123,49 @@ duplicate (all four statements below are read off the code, not measured):
 | O7 | index range | always the whole array (`i_startidx = 1`, `i_endidx = ncol`); sub-block bookkeeping is framework |
 | O8 | settings | ICON's defaults are read back from the compiled spans (`oracle_defaults`); switches whose defaults live in files the harness does not compile are typed in `run_oracle.py::defaults` with file:line (`icpl_rad_reff = 0`, general optics off, `l_scm_mode` off, `iqg = 0`, `l_3d_rad_fluxes` off) |
 
-## Translation rules found so far
+## Translation rules and their audit record
 
-Pattern and guard are facts of the Fortran. The emission column is the PROPOSAL for stage B; none of it
-has been executed yet.
+Source: `mo_nwp_ecrad_utilities.f90` unless noted. Every rule is claimed for real(8) state, gfortran 10.2 -O0, ascending
+pressure. Evidence for all of them: job 11932181 (commit 574e61c4e3) and job 11932338 (commit af5aa10cd0, with the smooth
+default in the code and its widths set to 0): `RESULT port-vs-oracle: 23 cases, 40 kernel runs, 0 subnormal-only cells, ALL
+BITWISE`. The column "mutant" names the changed operation that the comparison was shown to catch, in that kernel and in no
+other (same jobs, `RESULT mutants: ALL CAUGHT`).
 
-| id | Fortran pattern (file `mo_nwp_ecrad_utilities.f90` unless noted) | guard | JAX emission (proposal) |
-|---|---|---|---|
-| E1 | `x**(1.0_wp / 3.0_wp)` (:1243), `ziwc**0.216_wp` (:1212) | real(8), -O0: a glibc `pow` call | `_pow` hook as in `aes_tmx/port/compare_port.py`; the exponent `1/3` is folded to the double nearest 1/3 |
-| E2 | `fact_reffc = (3.0e-9_wp / (4.0_wp * pi * rhoh2o))**(1.0_wp / 3.0_wp)` (`mo_nwp_ecrad_interface.f90:202`) | all operands are PARAMETERs: gfortran folds it at compile time (correctly rounded), not through glibc | use the banked value `set_fact_reffc = 6.203504908994004e-05` or show that the Python expression gives this double |
-| E3 | `(1._wp - zcloud(jc))**2` (:1111) | integer exponent | `x * x` |
-| E4 | `NINT(lon * 108000000._wp + (lat * rad2deg * 100._wp))` (:1187) | halves away from zero; int32; ties of both signs and parities are in the fixtures | repo `_nint`; `jnp.round` and `floor(x + 0.5)` are wrong on ties |
-| E5 | `MAX(a, MIN(b, x))` (:1212, :1243), `MAX(MIN(x, hi), lo)` (:474, :552-553), `MIN(fraction, 1)` (:580), `1 - MIN(1, d / MAX(t, EPSILON(1._wp)))` (:971-973), `MAX(clc, zcloud)`, `MIN(EXP(.), ratio)`, `MAX(epsi, clc)` (:1092-1099), `MIN(1, .)` and `MIN(total, .)` (:1113-1118) | gfortran 10.2 -O0 picks the operand order per call site (aes_tmx rule T2); it shows only for NaN and signed-zero ties | `icon_switches.fmax_gf10 / fmin_gf10` per site. Observed here: at `reff_droplet` a NaN argument comes out as NaN (case `edge_acdnc_zero`); no other site sees a NaN or a signed-zero tie in the fixtures |
-| E6 | `TANH(LOG(pres / xp(2)) / xp(3))` (:1283), `EXP(-deltaz / zdecorr)` (:1099), `COS(lat)` (:393) | glibc 2.28 `tanh`, `log`, `exp`, `cos` | libm hooks (`radiation/ecrad_ifs/_libm.py` has `exp`; `tanh`, `log`, `cos` to be checked) |
-| E7 | `liwcfac = 1000.0_wp / clc * pres / temp / rd` (:498, :528) | left to right | `((1000 / clc) * pres / temp) / rd`, no regrouping |
-| E8 | `(t(k-1) p(k-1) (p(k) - ph(k)) + t(k) p(k) (ph(k) - p(k-1))) / (ph(k) (p(k) - p(k-1)))` (:253-256) and the two extrapolations (:264-269, the top one uses the already computed level 2) | division, not multiplication by a reciprocal | literal form; `lane.py::half_level_temperature` is not bitwise equal by construction |
-| E9 | `DO jk = 2, nlev` recursion on `zcloud` (:1088-1103), started at 0 | sequential, top to bottom, only where `pres / pres(nlev) > 0.75` | loop or scan over levels in that order |
-| E10 | `tr_wgt = tr_wgt + weights(jband) * tr_band(bands(jband), jc) / cosmu0(jc)` (:1022-1023) | band loop outermost, accumulation from 0 in band order, `(w * tr) / mu` | Python loop over the weight list in order; 1-based band indices rebased |
-| E11 | `jband_shift = n_bands_lw + jband` (`mo_nwp_ecrad_prep_aerosol.f90:212`), 5-term sums left to right | table rows: LW bands first, then SW | rebase to 0; sums in source order; `ssa = tau_sca / (tau_abs + tau_sca)`, `g = (...) / tau_sca` unguarded |
-| E12 | `SELECT CASE (irad_*)` (:651-780) | static namelist integers; `CASE DEFAULT` is `finish` | Python dispatch on static config that raises on an unknown value |
-| E13 | storage ICON leaves unwritten (the eight 3-D flux outputs without `l_3d_rad_fluxes`; with it the LW ones are copies and the SW ones are ecRad's normalised fluxes times `zsct`, :909-920; a hydrometeor type the branch ignores, `fractional_std` without `lcalculate_fsd`, a gas with `irad_o3 = 11`) | holds the sentinel in the fixtures | the port must not invent values there; compare only what ICON writes |
-| E14 | `lat_scm * pi / 180.` (:173-174, :377-378) | unsuffixed literal, exactly representable; the `-fdefault-real-8` build is bitwise equal | `x * pi / 180.0` |
-| E15 | `IF (clc > clc_min)` (:414, :497, :527), `IF (ptr_qx > qcrit_rad)` (:461), `IF (cosmu0 > 0.05_wp)` (:1110), `pres / pres(nlev) > 0.75_wp` (:1091), `IF (cosmu0mask)` (:896, :933, :1021) | strict comparisons; each tie is in case `thresholds` or `general_reff2` | strict `>` in the hard form |
+| id | Fortran pattern | JAX emission | known failure conditions | mutant |
+|---|---|---|---|---|
+| E1 | `x**(1.0_wp / 3.0_wp)` (:1243), `ziwc**0.216_wp` (:1212) | `_pow` hook (`jnp.power`; glibc `pow` in the comparison), exponent `1.0 / 3.0` | without the hook XLA's `pow` differs from glibc in the last bits | `pow`: `exp(y log x)` |
+| E2 | `fact_reffc = (3.0e-9_wp / (4.0_wp * pi * rhoh2o))**(1.0_wp / 3.0_wp)` (`mo_nwp_ecrad_interface.f90:202`) | argument of `ecrad_set_clouds`, default `ICON_FACT_REFFC`, the same expression in Python floats: equal to gfortran's folded value, `0x1.0431a07375752p-14` | none | test against the banked value |
+| E3 | `(1._wp - zcloud(jc))**2` (:1111) | `clear * clear` | none | - |
+| E4 | `NINT(lon * 108000000._wp + (lat * rad2deg * 100._wp))` (:1187) | `icon_turb_transfer.nint(...)` cast to int32; `rad2deg = 180 / pi` | single-precision longitude loses the kilometre resolution | `nint`: `jnp.round` |
+| E5 | 24 `MIN` / `MAX` sites | `fmin_gf10(a, b)` = `a < b ? a : b`, `fmax_gf10` likewise, with the operand order of each site read from the disassembly of the oracle object (`port/minmax_sites.py`, job 11922877), table below | matters only for a NaN operand or signed zeros; observed by a fixture at `reff_droplet` only (UNCOVERED list) | - |
+| E6 | `TANH`, `LOG`, `EXP`, `COS` | hooks `_tanh`, `_log`, `_exp`, `_cos` | as E1 | - |
+| E7 | `liwcfac = 1000.0_wp / clc * pres / temp / rd` (:498, :528) | the same order; `rd` from the traced constants, `clc` replaced by 1 where ICON does not divide | a literal divisor would be folded to a reciprocal by XLA | `clouds`: `1000 * pres / clc` |
+| E8 | half-level temperature (:253-269) | the same order; surface and top extrapolated, the top one from the new level 2 | equal pressure on two levels divides by 0, as in ICON | `thermodynamics`: `/ ph / (p1 - p0)` |
+| E9 | `DO jk = 2, nlev` recursion on `zcloud` (:1088-1103) | overlap factors as whole arrays, `lax.scan` over levels for `zcloud` only | none | `add_3d`: `c + (z - c z)` |
+| E10 | `tr_wgt = tr_wgt + weights(jband) * tr_band(bands(jband), jc) / cosmu0(jc)` (:1022-1023) | Python loop over the static (band, weight) pairs in ICON's order; band indices rebased to 0; `cosmu0` replaced by 1 on dark columns | none | `store_fluxes`: `w * (tr / mu)` |
+| E11 | Tegen sums (`mo_nwp_ecrad_prep_aerosol.f90:181-244`) | five terms left to right, SW rows after the LW rows of the table, divisions unguarded | 0 / 0 at zero optical depth, as ICON | `tegen`: `1 / (1 + abs / sca)` |
+| E12 | `SELECT CASE (irad_*)` (:651-780) | static table `_GAS_SOURCES`; an unknown value raises `ValueError` (ICON: `finish`) | none | `gas`: `zx_m - zx_d * tanh` |
+| E13 | storage ICON leaves unwritten | `None`, or no key for a gas; the comparison requires the sentinel there and nowhere else | a caller that wants ICON's INOUT behaviour must keep its own old values | - |
+| E14 | `lat_scm * pi / 180.` (:173-174, :377-378) | `x * math.pi / 180.0` in Python floats | none | - |
+| E15 | strict `>` tests (:414, :461, :497, :527, :896, :933, :1021, :1091, :1110) | strict `>`; ties are in cases `thresholds`, `reff_coupled`, `general_reff2` | none | - |
+| E16 | list with a repeated type and ICON's own radii (:483-493: the last index wins) | only the last occurrence is returned, earlier ones are `None` | unreachable in ICON; found by codex in review B1, unit test only | - |
+| E17 | copies (surface fields, H2O, O3, full levels, LW fluxes) | the input array itself | none | `single_level`: the two direct albedos swapped |
+
+Operand order per site. `fmin_gf10(a, b)` returns `b` whenever `a < b` is false, so also when either operand is NaN
+(written `fmin` / `fmax` below):
+
+| site | ICON | port |
+|---|---|---|
+| :1243 | `MAX(rmin, MIN(rmax, x))` droplets | `fmax(rmin, fmin(rmax, x))`: NaN x gives NaN |
+| :1212 | `MAX(rmin, MIN(rmax, x))` crystals | `fmax(fmin(rmax, x), rmin)`: NaN x gives rmin |
+| :474 | `MAX(MIN(reff, hi), lo)` general optics | `fmax(fmin(reff, hi), lo)` |
+| :552, :553 | the same, plain optics | `fmax(lo, fmin(reff, hi))` |
+| :580 | `MIN(fraction, 1)` | `fmin(1, fraction)` |
+| :971-973 | `1 - MIN(1, d / MAX(t, EPSILON))` | `fmin(1, d / fmax(t, eps))` |
+| :1092 | `MAX(clc, zcloud)` | `fmax(clc, zcloud)` |
+| :1099 | `MIN(EXP(.), up / MAX(epsi, clc))` | `fmin(exp, up / fmax(clc, epsi))` |
+| :1113-1115 | `MIN(1, fr + corr)` | `fmin(fr + corr, 1)` |
+| :1117 | `MIN(total, tr + corr * sw / mu)` | `fmin(tr + corr * sw / mu, total)` |
 
 What the fixtures show about ICON's behaviour (each line checked on the banked files of job 11922689):
 
@@ -150,7 +188,7 @@ What the fixtures show about ICON's behaviour (each line checked on the banked f
 
 ## Fixture design (votes A1 F1-F5, A2 G1-G4, G8, G9)
 
-20 cases, 12 columns x 16 levels unless noted, 16 LW + 14 SW bands (RRTMG counts of ICON's default gas
+23 cases (20 from stage A, three `bands_*` added in stage C), 12 columns x 16 levels unless noted, 16 LW + 14 SW bands (RRTMG counts of ICON's default gas
 model). `fixtures.py` builds the inputs with numpy `default_rng` seeds 1..20 (numpy 2.4.3; recorded in
 `banked/manifest.txt`). Each `banked/<case>.npz` holds only the inputs its kernels read (`in_*`), every
 setting (`set_*`, ICON's defaults read back from the compiled oracle), and the outputs
@@ -168,6 +206,9 @@ setting (`set_*`, ICON's defaults read back from the compiled oracle), and the o
 | `thresholds` | thermodynamics, clouds, store_fluxes, add_3d | one tie per column, see below |
 | `tegen_synthetic` | tegen, 4 columns | synthetic band table |
 | `gas_external`, `gas_zero`, `gas_file`, `gas_const`, `gas_o3_7`, `gas_o3_9`, `gas_o3_79`, `gas_o3_97`, `gas_o3_scm`, `gas_invalid` | gas, 4 columns | together every selector value of every `irad_*` switch; `gas_invalid` (all 99) counts 8 `finish` calls and leaves the eight gases unwritten |
+| `bands_own` | clouds, store_fluxes, add_3d, 13 columns | nothing; one column per switch site inside its smoothing band (names `BAND_OWN_SITES`), all sunlight direct so that the 3-D correction shows bit by bit |
+| `bands_external` | clouds, 5 columns | `icpl_reff = 1`, `ecrad_check_input`; the four external radius clamps and the cloud-cover clamp |
+| `bands_general` | clouds, 3 columns | general optics, `icpl_reff = 2`, five types; snow, rain, graupel just above `qcrit_rad` |
 | `edge_acdnc_zero` | clouds, 4 columns | droplet number 0 with and without water, and 1e-310 |
 | `edge_tegen_zero` | tegen, 4 columns | a column without aerosol, a column with stratospheric background only, an SW band without scattering |
 
@@ -194,7 +235,8 @@ gives NaN (32 values), 1e-310 overflows to the upper clamp. `edge_tegen_zero`: 0
 where the optical depth is 0, and `ssa = 0`, `g = NaN` in the band without scattering (the numerator of `g`
 carries the scattering factor too, so `x / 0` with `x != 0` cannot occur for inputs >= 0).
 
-Banked size: 773,202 bytes in 20 `.npz` files (797,644 bytes with the four text files); 284 output arrays.
+Banked size: 845,183 bytes in 23 `.npz` files. The 20 files of stage A are unchanged byte for byte; the three `bands_*`
+files come from job 11932090 (same `lib_oracle` sha256, recorded in `banked/manifest.txt`).
 
 ## Evidence
 
@@ -208,7 +250,8 @@ All jobs ran `build_run_ecrad_interface_oracle.sbatch` on the pinned job tree; l
 | 11922661 | 385886d599 | after review round 1: `RESULT compare 20 cases 1198 arrays: BITWISE` twice; census `thresholds` `'add3d_changed_cols': [4, 5, 6, 7, 8, 9, 10], 'add3d_cosmu0_le_005_cols': [0, 1, 2, 3]` |
 | 11922689 | 7a89dc2902 | after review round 2, **source of the banked files**: `built oracle: f34753359293b51a`, `RESULT fixtures 20 cases written` (three builds), `== control: oracle vs -fdefault-real-8` / `RESULT compare 20 cases 1198 arrays: BITWISE`, `== control: oracle vs --coverage build` / `RESULT compare 20 cases 1198 arrays: BITWISE`, `RESULT coverage mo_nwp_ecrad_utilities: 334 lines executed, 31 lines never executed, 46 lines with an untaken branch`, `fixture bytes: 773202 in 20 files`, `ORACLE_JOB_DONE` |
 
-The check that the committed `banked/` files equal a fresh run is in HANDOFF.
+| 11932090 | e6727e4047 | three in-band cases added: r8 and coverage builds `RESULT compare 23 cases 1396 arrays: BITWISE`; the gate against the 20 files banked then failed as it must (`20 vs 23 case files`); source of `bands_*.npz` |
+| 11932180 | 574e61c4e3 | all 23 files banked: three times `RESULT compare 23 cases 1396 arrays: BITWISE` (r8, coverage build, banked files), `ORACLE_JOB_DONE`; coverage unchanged (334 lines executed, 31 never) |
 
 Census (`banked/census.txt`, MIN and MAX are branch-free in the binary so gcov cannot show which side a
 clamp took): liquid radius at the 2 um clamp in 7 of the 8 clouds cases (not in `edge_acdnc_zero`) and at
@@ -242,20 +285,47 @@ entry lines of routines with assumed-shape or OPTIONAL arguments (:135-136, :212
 (:171, :200, :203, :375, :747, :753, :769, :775, :789).
 
 Not observable in the fixtures (no NaN or signed-zero tie reaches them): the operand order of every MIN /
-MAX site except `reff_droplet` (rule E5). Not exercised: index sub-ranges (rule O7), single-precision ecRad
+MAX site except `reff_droplet` (rule E5; 23 sites, vote B1-Q10: the order is taken from the disassembly, not tested).
+Exercised by a plain unit test but not by the oracle (unreachable in ICON): `do_lw` / `do_sw` false, a hydrometeor list
+without cloud water, a repeated type. Not exercised: index sub-ranges (rule O7), single-precision ecRad
 (`__SINGLE_PRECISION_ECRAD`), OpenACC.
 
-## RULE 5 switches (inventory for stage C; nothing decided here)
+## RULE 5 switches
 
-Branches on traced model state in the routines to be ported: cloud-fraction threshold `clc > clc_min`
-(fraction and in-cloud factor); the radius clamps (own formulas and external radii); the large-hydrometeor
-threshold `q > qcrit_rad` (general optics with external radii only: sets fraction 1, zeroes the mixing
-ratio); the debug clamp `MIN(fraction, 1)`;
-the diffuse fraction `1 - MIN(1, d / MAX(t, EPSILON))`; in `add_3D_diffuse_rad` the pressure cutoff
-`pres / pres(nlev) > 0.75`, `MAX(clc, zcloud)`, `MIN(EXP(.), clc(jk-1) / MAX(epsi, clc(jk)))`, the caps
-`MIN(1, .)` and `MIN(total, .)`. State-independent selections (ported exactly): the sun mask
-`cosmu0 > 0` and `cosmu0 > 0.05` (astronomy, not model state), the `irad_*` dispatch, the hydrometeor
-list, the integer seed.
+Widths: fields of `IconEcradInterfaceConfig`, 0.01 each; `ICON_ECRAD_INTERFACE_HARD_LIMIT` sets all to 0. w = width, s = scale.
+Forms: `ramp` = `step_rel(x - threshold, |x| + |threshold|, w)`, 0 at and below the threshold; `max_rel` / `min_rel`: band
+|a - b| < w (|a| + |b|) / 2; `pos` = `positive_part_rel(x, s, w)`, never above `max(x, 0)`.
+"Gap" = largest cell-wise |soft - hard| / |hard| on the column built for that site, only that width on (job 11932339, commit
+af5aa10cd0, stored in `tests/atmosphere/icon_ecrad_interface_smooth_gaps.json` under `sites`; the same file holds the gap of
+every fixture column per width and with all defaults on).
+
+| site (ICON line) | ICON form | smooth form | width | gap | invariant |
+|---|---|---|---|---|---|
+| `own/clc_min` (:414, :497, :527) | `clc > clc_min`: fraction and water factor, else 0 | ramp x value | comparison | fraction 0.997 (at most 1e-6 absolute), liquid radius 0.80, ice radius 0.72 | kept |
+| `general/snow_qcrit`, `rain_qcrit`, `graupel_qcrit` (:461) | `q > qcrit_rad`: fraction 1, else mixing ratio 0 | ramp blend | comparison | fraction 0.499, mixing ratio 0.997 | fraction <= 1 kept |
+| `own/pres_frac` (:1091) | `pres / pres(nlev) > 0.75`: level takes part | ramp blend of zcloud | comparison | 1.12 of the 3-D correction | kept |
+| `own/liq_max`, `liq_min`, `ice_max`, `ice_min` (:1243, :1212) | radius clamps, own formulas | `max_rel(min_rel(x, hi), lo)` | limiter | 2.26e-3 | radii inside the clamps |
+| `external/liq_max`, `liq_min`, `ice_max`, `ice_min` (:474, :552-553) | radius clamps, external radii | the same | limiter | 2.26e-3 | radii inside the clamps |
+| `external/check_input` (:580) | `MIN(fraction, 1)` (debug switch) | `1 - pos(1 - x)`, s = 1 | positive part | 1.48e-3 | never above 1, exactly 1 from x = 1 on |
+| `own/direct_total` (:971-973) | `1 - MIN(1, d / t)` | `pos(1 - d / t)`, s = 1 | positive part | 0.25 (1.25e-3 absolute) | in [0, 1] |
+| `own/eps_floor` (:971-973) | `MAX(t, EPSILON)` | `max_rel` | limiter | 1.60e-3 | - |
+| `own/ccmax` (:1092) | `MAX(clc, zcloud)` | `max_c1(zcloud, clc)`, band 0.01 of cloud cover | positive part | 4.62e-3 of the 3-D correction | never above the hard maximum: zcloud <= 1 |
+| `own/clc_floor` (:1099) | `MAX(epsi, clc)` | `max_rel` | limiter | 2.05e-4 of a correction of order 1e-20 | - |
+| `own/alpha` (:1099) | `MIN(EXP(.), ratio)` | `min_rel` | limiter | 1.03e-3 of the 3-D correction | alpha in [0, 1] |
+| `own/cap_one` (:1113-1115) | `MIN(1, fr + corr)` | `1 - pos(1 - x)`, s = 1 | positive part | 1.26e-3 | never above 1 |
+| `own/cap_total` (:1117) | `MIN(total, x)` | `total - pos(total - x)`, s = total | positive part | 1.26e-3 | diffuse <= total |
+
+Largest gap over all fixture columns, relative to the array maximum: comparison 1.0 (`general_reff2` column 1: rain, snow,
+graupel one ulp above `qcrit_rad`), limiter 2.5e-3 (`reff_coupled` column 0: radii exactly at a clamp), positive part 1.5e-3.
+
+Three tests per site: hard limit bitwise (the `bands_*` cases in the comparison), recorded gap
+(`test_gap_per_switch_site_is_the_recorded_one`), `check_grads` at the default with a derivative that is not zero and changes
+when that width is set to 0 (`test_gradient_through_each_switch`).
+
+Not switches, but handled for the derivative; the value is unchanged (votes C1-D13, D15): `x**(1/3)` and `x**0.216` at x = 0
+(infinite slope) return derivative 0; ratios with possibly tiny denominators use `stable_div`.
+Ported exactly because they do not depend on model state (vote C1-D16): `cosmu0 > 0` (mask), `cosmu0 > 0.05`, the `irad_*` and
+hydrometeor-list dispatch, the integer seed.
 
 ## Votes (author Claude / GLM / codex; majority wins)
 
@@ -304,6 +374,61 @@ Vote A3 (decisions that had been taken without a vote, put to one at the end of 
 | H3 each case file banks only the inputs its kernels read: a) yes, b) all generated inputs | a | a | a | a |
 | H4 job gates added during review (fresh output directory; failing `git status`, comparison exit status, missing gcov report, unreproduced banked files fail the job): a) accept, b) other | a | a | a | a |
 
+Vote B1 (before the port was written). Questions: `vote_B1_questions.md`; codex `vote_B1_codex.out` (job 11922901), GLM
+`glm_B1_answers.txt`.
+
+| item | Claude | GLM | codex | result |
+|---|---|---|---|---|
+| Q1 module: a) `radiation/ecrad_ifs/icon_interface.py`, b) `radiation/icon_ecrad_interface.py` | b | b | b | b |
+| Q2 names: a) ICON's, lower case, b) with prefix | a | a | a | a |
+| Q3 outputs: a) dicts with ecRad's component names, b) NamedTuples | a | a | a | a |
+| Q4 unwritten storage: a) `None` / no key, b) NaN, c) old storage passed through, d) zeros | a | c | a | a |
+| Q5 layout: a) column, level, band, b) ecRad's | a | a | a | a |
+| Q6 a) `_exp` ... `_pow` hooks, b) `core.transcendentals` | a | a | a | a |
+| Q7 `NINT`: a) `icon_turb_transfer.nint`, b) `smooth_round`, c) copy, d) private `_nint` | a | a | a | a |
+| Q8 `fact_reffc`: a) argument only, b) argument plus tested constant | b | b | b | b |
+| Q9 `edge_*` cases: a) reproduce the NaN pattern, b) not compared | a | a | a | a |
+| Q10 unobservable operand orders: a) from the disassembly, listed UNCOVERED, b) NaN fixtures, c) one order | a | a | a | a |
+| Q11 divisor on discarded columns: a) replaced by 1, b) plain division | a | b | a | a |
+| Q12 inputs ICON stops on: a) `ValueError`, b) fall through | a | a | a | a |
+| Q13 a) port the three pieces literally, b) reuse repo helpers, not bitwise | a | a | a | a |
+| Q14 settings: a) one config with ICON's defaults plus traced dividing constants, b) keywords | a | a | a | a |
+| Q15 `EPSILON`: a) of the array's dtype, b) 2.22e-16 | a | a | a | a |
+| Q16 `gas_invalid`: a) each selector alone must raise, b) skip | a | a | a | a |
+| Q17 mutants: a) in the test plus one source edit per kernel, b) in-process only, c) one | a | a | a | a |
+| Q18 unreachable static branches: a) port, UNCOVERED, unit test, b) `ValueError` | a | a | a | a |
+
+Vote C1 (before the smooth default was written). Questions: `vote_C1_questions.md`; codex `vote_C1_codex.out` (job 11931990),
+GLM `glm_C1_answers.txt`.
+
+| item | Claude | GLM | codex | result |
+|---|---|---|---|---|
+| D1 gas output: a) arrays plus static `ecrad_gas_units`, b) mixed dict | a | a | a | a |
+| D2 date: a) day, hour, minute, b) datetime | a | a | a | a |
+| D3 widths: a) the three in use, b) all five of the family | a | a | a | a |
+| D4 `clc > clc_min`: a) relative 0.01, b) absolute 1e-9 | a | b | a | a |
+| D5 `q > qcrit_rad`: a) relative 0.01, b) absolute 1e-9 | a | a | a | a |
+| D6 `pres / pres(nlev) > 0.75`: a) smooth, b) hard | a | a | a | a |
+| D7 radius clamps: a) `max_rel` / `min_rel`, b) positive-part form | a | b | a | a |
+| D8 caps at 1: a) one-sided, b) `min_rel` | a | a | a | a |
+| D9 diffuse fraction: a) positive part, b) `min_rel` | a | a | a | a |
+| D10 cap at the total: a) one-sided, b) `min_rel` | a | a | a | a |
+| D11 `MAX(clc, zcloud)`: a) one-sided, b) `max_rel` | a | a | a | a |
+| D12 overlap factor: a) `min_rel` / `max_rel`, b) positive-part forms | a | a | a | a |
+| D13 powers at 0: a) mask exact zeros only, value unchanged, b) mask x <= 0 | a | a | a | a |
+| D14 droplet number 0, zero aerosol: a) ICON's NaN, outside the domain, b) invented value | a | a | a | a |
+| D15 a) `stable_div`, b) plain division | a | a | a | a |
+| D16 state-independent selections exact: a) yes, b) no | a | a | a | a |
+| D17 a) three in-band oracle cases, b) only the 20 cases | a | a | a | a |
+| D18 gap table: a) per width, all-default and per site, b) all-default only | a | a | a | a |
+| D19 parameter spec: a) all excluded with reasons, b) two tier-2 parameters | a | a | a | a |
+
+How two items were carried out. Q17: the per-kernel source edits are applied to the source text in memory
+(`compare_port.py --all-mutants`), not in a separate worktree, so they stay in the test suite and no file is touched. D13: for
+ice ICON returns the minimum radius for negative water (its `MAX` drops the NaN), so there the mask is x <= 0, which keeps the
+value unchanged as voted; for liquid it is x = 0 (negative water gives NaN in ICON and here). Droplet number 0 with liquid
+water present gives 32 um as in ICON, with and without smoothing.
+
 Dictated, not voted: gfortran 10.2 and the flags (PORT_BRIEF section 3); `rp` = double (ICON's default
 configure); ecRad never built (coordinator note).
 
@@ -338,6 +463,19 @@ columns, droplet-number overflow): confirmed, SHIP. NOT reviewed by GLM: `stubs.
 `extract.py`, the job file (ten other review calls returned `429 Rate limit reached for requests`); those
 files have the codex rounds only.
 
+### Hard port (stage B)
+
+agy: not available on 2026-12-24.
+
+| reviewer | commit | verdict | findings and what was done |
+|---|---|---|---|
+| codex, job 11932183, `review_B1_codex.out` | 574e61c4e3 | FIX | (1) BUG: with ICON's own radii a repeated type in the hydrometeor list was returned at every occurrence, ICON writes only the last: fixed, rule E16, unit test; (2) droplet inputs were demanded for a list without cloud water: fixed; (3) the comparison looked at outputs after projection, an extra band or gas would pass: raw names and shapes are checked now; (4) the comparison took the number of cases from the directory it tested: it now requires exactly the cases of `fixtures.py`; (5) the log cited in the prompt (11932066) had missed two mutants: job 11932181 catches all nine; (6) wording of the subnormal exception: corrected. All in commit af5aa10cd0. "All 24 MIN/MAX operand orders agree with the disassembly. Gas selectors, units, well-mixed flags, wrapper argument mappings, level and band indexing, arithmetic ordering, SCM latitude, and cloud-fraction clamp agree." |
+| GLM | 835f259713 | NOT YET ANSWERED | The hard port and the smooth default were sent in one request to the shared queue on 2026-12-24 (`icon_port_jobs/glm/q/nwp_ecrad_interface_kernels_reviewBC_1.prompt`, copy `review_BC_glm.txt`; six earlier direct calls had returned 429). The answer appears there as `.answer`. This is not a review until it is read. |
+
+## Choices made in stages B and C
+
+Every choice is in the vote tables B1 and C1 (VOTED, three votes shown) or in the paragraph after them. UNASKED: none.
+
 ## Choices made in stage A
 
 Every choice is in the three vote tables above (VOTED, three votes shown) or dictated (end of the Votes
@@ -366,64 +504,48 @@ UNASKED: none.
 
 ## HANDOFF
 
-**Branch** `feat/icon2-nwp_ecrad_interface_kernels` (off `origin/main` 5aee8e3658). Stage A is complete; this
-section was written with the last commit of stage A (`git log -1`), which differs from the job-tested
-commit 410095a999 only in this file.
+**Branch** `feat/icon2-nwp_ecrad_interface_kernels` (off `origin/main` 5aee8e3658). Stages A, B and C are complete. This section
+was written with the last commit of stage C (`git log -1`).
 
-**Done, with the evidence**
+**Done, with the evidence** (logs in `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/nwp_ecrad_interface_kernels/`)
 
-- Compiled oracle of ICON's own code (two files whole, ecRad not built), wrapper, fixture generator, job file.
-- 20 banked cases, 773,202 bytes of `.npz` (797,644 bytes with `manifest.txt`, `extract_manifest.txt`,
-  `coverage.txt`, `census.txt`), 284 output arrays. Produced by job 11922689 (commit 7a89dc2902, node g064,
-  `lib_oracle f34753359293b51a...`).
-- Controls, job 11922824 on commit 410095a999 (log `oracle_11922824.log`):
-  `== control: oracle vs -fdefault-real-8` / `RESULT compare 20 cases 1198 arrays: BITWISE`;
-  `== control: oracle vs --coverage build` / `RESULT compare 20 cases 1198 arrays: BITWISE`;
-  `== banked fixtures vs this run` / `RESULT compare 20 cases 1198 arrays: BITWISE`;
-  `RESULT coverage mo_nwp_ecrad_utilities: 334 lines executed, 31 lines never executed, 46 lines with an untaken branch`;
-  `fixture bytes: 773202 in 20 files`; `ORACLE_JOB_DONE`.
-  The same three BITWISE lines were printed by jobs 11922745 (682fdb1af5), 11922761 (b34d66fda8),
-  11922774 (d4ead3b4af) and 11922813 (52235a42e5).
-- Routine table: 18 rows in `docs/icon_port/schemes/nwp_ecrad_interface_kernels.json`, 13 to port, 5 not
-  applicable, all flags false.
-- Votes A1 (13 items), A2 (10 items) and A3 (4 items), three votes each, tables above. No open vote.
-  UNASKED: none.
-- Review: table above. codex: six rounds, the last finding fixed but not re-reviewed (not converged). GLM:
-  wrapper calls and fixture ties only.
+- Oracle: job 11932180 on 574e61c4e3 (`oracle_11932180.log`): three times `RESULT compare 23 cases 1396 arrays: BITWISE`
+  (r8 build, coverage build, banked files), `ORACLE_JOB_DONE`. Oracle sources and banked files have not changed since.
+- Port against the oracle: job 11932845 on 835f259713 (`C_compare_11932845.log`):
+  `RESULT port-vs-oracle: 23 cases, 40 kernel runs, 0 subnormal-only cells, ALL BITWISE`, `RESULT mutants: ALL CAUGHT`
+  (nine mutants, one per kernel plus `pow` and `NINT`).
+- Hard-form tests: job 11932639 on 0d66f6078b (`C_oracle_11932639.log`): `19 passed`. The two files it tests have not changed.
+- Smooth-default tests: job 11932838 on 835f259713 (`C_smooth_11932838.log`): `78 passed`.
+- Those tests can fail: job 11932837 (`C_mutants_11932837.log`, script `smooth_mutants.py` in the same folder, throwaway tree):
+  nine changes to the port, each caught, `RESULT smooth mutants: ALL CAUGHT`.
+- Rule checks (the ten files of PORT_BRIEF section 4 plus `tests/unit/test_param_collector.py`): job 11932844 on 835f259713:
+  `4 failed, 15559 passed, 4 skipped`. The four failures are `test_no_formula_reimpl[exner_potential_temperature]` and three of
+  `test_param_collector` (`spec_modules_matches_gate_annotated_set`, `seeded_values_recover_defaults`,
+  `as_dict_respects_declared_finite_bounds`); the same four fail on `origin/main` 5aee8e3658 (job 11932637,
+  `C_base_11932637.log`: `4 failed, 61 passed`).
+- Import rules: job 11932847: `5 passed, 1 skipped` (`test_import_boundaries.py`, `test_federation_plan.py`).
+- Changed files that existed before: `packages/ml/legoesm/training/param_collector.py` (one line, after `icon_graupel`).
 
-**How to rerun the oracle** (about 3 minutes; the job refuses a dirty tree, another commit, or an existing
-output directory, and fails if the committed `banked/` files are not reproduced bitwise):
+**How to rerun** (`$J` = job tree at the pushed head, `$O` = this directory)
+
+    XLA_FLAGS='--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp' python $O/port/compare_port.py $O/banked --libm
+    ... python $O/port/compare_port.py $O/banked --libm --all-mutants
+    ... python $O/port/smooth_gaps.py <out.json>        # then copy it to tests/atmosphere/icon_ecrad_interface_smooth_gaps.json
+    python -m pytest -q tests/atmosphere/test_icon_ecrad_interface_oracle.py tests/atmosphere/test_icon_ecrad_interface_smooth.py
+
+through `scope2/run.sbatch`. The oracle itself (about 3 minutes; refuses a dirty tree, another commit, an existing output
+directory, and fails if the committed `banked/` files are not reproduced):
 
     S=$(git -C <job tree> rev-parse HEAD)
     sbatch -o <log> --export=ALL,WT=<job tree>,EXPECT_SHA=$S \
         <job tree>/scripts/cluster/icon_physics/build_run_ecrad_interface_oracle.sbatch
 
-**How to read a fixture**: `np.load("banked/<case>.npz")`; `set_kernels` lists the kernels of the case,
-`in_*` their inputs (`fixtures.KERNEL_INPUTS` says which kernel reads which), `set_*` every setting,
-`out_<kernel>_<name>` the outputs. Array layouts are documented at each entry of `oracle_wrapper.f90` and
-in `run_oracle.py` (`k_*` functions, name tuples `FLX1`, `FLX2`, `SFC_OUT`, `GAS_NAMES`). Level 0 is the
-model top. The Tegen outputs are `(band, level, column)`; the surface band input `in_band` is
-`(band, column, 2)` with total and direct flux on the last axis. `add_3d` reads `in_clc`, `in_pres`,
-`in_temp`, `in_cosmu0`, `in_flx[:, :, 0]` (ecRad's `sw_dn`), `set_tune_difrad_3dcont`, and the four
-`store_fluxes` outputs of the same case `fr_nir_sfc_diff`, `fr_vis_sfc_diff`, `fr_par_sfc_diff`,
-`trsol_dn_sfc_diff`.
-Compare only what ICON writes: values equal to `set_sentinel` are unwritten storage.
+**How to read a fixture**: `np.load("banked/<case>.npz")`; `set_kernels` lists the kernels of the case, `in_*` their inputs,
+`set_*` every setting, `out_<kernel>_<name>` the outputs. `compare_port.py` holds the mapping to the port's arguments.
 
-**Next: stage B (hard port)**
-
-1. Decide by vote where the module goes (the coordinator's note: an ICON arm next to
-   `radiation/ecrad_ifs/ifs_interface.py`) and its public names.
-2. Measure the four reuse candidates listed under "Search before build" against the banked outputs before
-   writing a duplicate; record each as reused or "differs, ported literally" with the number.
-3. Port the 13 routines as pure functions following rules E1-E15; compare bitwise on all 20 cases under
-   `XLA_FLAGS='--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp'`, x64, with glibc hooks for `pow`,
-   `exp`, `log`, `tanh`, `cos` (check which hooks exist; `tanh` and `cos` may need adding).
-4. `fact_reffc`: use the banked ICON value or prove the Python expression gives it (rule E2).
-5. One-site mutants to show each comparison can fail.
-6. `edge_*` cases: decide by vote whether the hard form must reproduce the NaN patterns (operand order at
-   `reff_droplet`, rule E5) or whether they are recorded as out-of-domain.
-
-Stage C then needs the switch inventory above ("RULE 5 switches").
+**Next: stage D**: full verification set on the head, review by codex and GLM until both say SHIP on the same head, then the
+pull request. What a reviewer should look at first: the switch table above, `_cap` / `_clamp` / `_root` in the module, and the
+excused cells of `compare_port.py` (0 occur).
 
 **Open votes**: none.
 
