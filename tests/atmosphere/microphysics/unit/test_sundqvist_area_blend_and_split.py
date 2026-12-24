@@ -136,14 +136,16 @@ def test_split_closes_moist_enthalpy_and_fails_without_the_heating():
                                    prev_state=_fresh())
     q_i_split = hyd.q_i + split.dq_i_dt * dt
     assert float(jnp.max(q_i_split)) > 1e-5          # the split made ice
-    # same precpd (q_i = 0 in): the split alone must not change H
+    # H changes only by the L_f that surface snowfall leaves behind (#2980)
+    snow = constants.L_f * split.precip_frozen * dt
+    H_in = _H(T, q_v, hyd.q_i, dp) + snow
     H_split = _H(T + split.dT_dt * dt, q_v + split.dq_v_dt * dt, q_i_split, dp)
-    H_whole = _H(T + whole.dT_dt * dt, q_v + whole.dq_v_dt * dt, hyd.q_i, dp)
-    scale = float(jnp.max(jnp.abs(H_whole)))
-    assert float(jnp.max(jnp.abs(H_split - H_whole))) <= 1e-12 * scale
-    # without the fusion heating the same comparison misses by L_f * ice
+    scale = float(jnp.max(jnp.abs(H_in)))
+    assert float(jnp.max(jnp.abs(H_split - H_in))) <= 1e-12 * scale
+    # the no-q_i call has the same precpd: without the fusion heating the
+    # budget misses
     H_noheat = _H(T + whole.dT_dt * dt, q_v + split.dq_v_dt * dt, q_i_split, dp)
-    assert float(jnp.max(jnp.abs(H_noheat - H_whole))) > 1e3 * 1e-12 * scale
+    assert float(jnp.max(jnp.abs(H_noheat - H_in))) > 1e3 * 1e-12 * scale
 
 
 def test_split_condensate_conserves_mass_and_enthalpy_with_an_input_ice_share():
