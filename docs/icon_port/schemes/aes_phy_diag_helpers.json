@@ -30,7 +30,7 @@
    "oracle_match": false,
    "differentiable": false,
    "tested": false,
-   "note": "not ported - replaced by repo icon_nh_column.cv_moist x mair (vote R2 b/b/b, reuse rule of 2026-12-15); not equivalent (repo constants): relative difference to the compiled ICON output at most 8.04e-4 in moist air and 1.4e-5 in dry air on 2 fixture cases (job 11932050); no test pins it"
+   "note": "not ported - replaced by repo icon_nh_column.cv_moist x mair (vote R2 b/b/b, reuse rule of 2026-12-15); not equivalent (repo constants): relative difference to the compiled ICON output at most 8.1e-4 in 45 of the 48 columns of each of the 2 fixture cases (1.4e-5 in the dry one) and 1.7e-2 in the three whose species sum to 1 or more (job 11937694); no test pins it"
   },
   {
    "file": "src/atm_phy_aes/mo_aes_phy_diag.f90",

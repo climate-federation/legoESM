@@ -126,8 +126,8 @@ glacier selection (T6) depends on static masks and is ported exactly.
 
 | site | ICON form | smooth form | width field (default) | largest recorded gap (relative, per cell) | invariant broken |
 |---|---|---|---|---|---|
-| :189 | `IF (p < 80000)`; the branches meet in value at 80000 Pa, the slope jumps | ICON's two formulas blended with the one-sided C1 weight `Switches.cgt`: ICON's lower branch exactly for `p >= 80000`, cubic ramp down to 78415.8 Pa (`80000 * 0.99 / 1.01`), ICON's upper branch exactly above that level | `comparison_rel_width` (0.01) | 1.06e-2 (`dn_edges`); with ICON's numbers on a 1 Pa sweep 9.4e-3 over land, 7.9e-3 over sea, both near 79324 Pa | none: the result stays between `cn1` and `cn2` and monotone in `p` (at `p = -inf` it is NaN) |
-| :180 | `MIN(8, 80000/p)`, a kink at 10000 Pa | `80000 / max_rel(p, 10000, width)`: the same number for `p > 0` outside about 1 % of 10000 Pa, finite value and zero derivative at `p = 0` | `limiter_rel_width` (0.01) | 0.375 (`dn_edges`, land, `cn1 = 0`, where the capped term 9.6e-20 m-3 is the whole output); no bit changes with ICON's numbers | none; a NEGATIVE pressure takes the cap, ICON squares the negative ratio (the hard limit keeps ICON's result) |
+| :189 | `IF (p < 80000)`; the branches meet in value at 80000 Pa, the slope jumps | ICON's two formulas blended with the one-sided C1 weight `Switches.cgt`: ICON's lower branch exactly for `p >= 80000`, cubic ramp down to 78415.8 Pa (`80000 * 0.99 / 1.01`), ICON's upper branch exactly above that level | `comparison_rel_width` (0.01) | 1.06e-2 (`dn_edges`); with ICON's numbers on a 1 Pa sweep 9.4e-3 over land, 7.9e-3 over sea, both near 79324 Pa | none: for `p >= 0` the result stays between `cn1` and `cn2` and monotone in `p`; at `p = -inf` this switch alone gives ICON's result (job 11937559) |
+| :180 | `MIN(8, 80000/p)`, a kink at 10000 Pa | `80000 / max_rel(p, 10000, width)`: the same number for `p > 0` outside about 1 % of 10000 Pa, finite value and zero derivative at `p = 0` | `limiter_rel_width` (0.01) | 0.375 (`dn_edges`, land, `cn1 = 0`, where the capped term 9.6e-20 m-3 is the whole output); no bit changes with ICON's numbers | none; a NEGATIVE pressure takes the cap, ICON squares the negative ratio, and `p = -inf` gives NaN where ICON gives a finite number (job 11937559); the hard limit keeps ICON's result for both |
 
 Both widths 0 (`ICON_AES_DROPLET_NUMBER_HARD_LIMIT`) is the hard form. The gap table is written by
 `port/smooth_gaps.py` (job 11932081) to `tests/atmosphere/icon_aes_droplet_number_smooth_gaps.json`.
@@ -151,15 +151,22 @@ for piecewise-linear versions of the two smooth forms (job 11933449), and the te
   28, `dn_alt` 27, `dn_edges` 56, `dn_nonfinite` 117), by at most 7.25e-16 relative; with the fixed flags in 83 cells (6, 6, 15, 56),
   by at most 2.98e-16.
 - Smooth default against the hard form: the table above; also in the module docstring.
+- When the 100 hPa smoothing can show at all: with ICON's numbers (2e7 m-3 aloft) no bit changes. With a smaller number aloft,
+  measured with the fixed XLA flags for 1501 numbers from 1e-4 to 0.1 m-3 at 20001 pressures from 9900.6 to 10100.4 Pa (job
+  11937694, `scripts/audit2_probe2.py` in the log folder), a bit changes up to 3.7e-3 m-3 with ICON's land number (180) at
+  800 hPa and more, and up to 1.9e-3 m-3 with its sea number (80); at these limits the change is 1.2e-16 relative.
 - Non-finite pressure at the smooth default (job 11932966): NaN and +inf give `cn2`, as in ICON (a NaN pressure is therefore
   not visible in the output, in ICON as here); -inf gives NaN, where ICON gives `1e6 (cn1 + (cn2 - cn1) e)`.
 - float32, 3 Pa grid 0 to 110000 Pa, land and sea: |float32 - float64| / |float64| per cell at most 2.9e-7 with ICON's
   numbers and 9.2e-6 with those of `dn_edges` (there the 1.4e-19 m-3 output at 10011 Pa) (job 11933449); derivatives finite,
   non-negative and within 0.05 m-3 Pa-1 of float64, the largest being 9.4e3 m-3 Pa-1 (job 11932966).
-- `get_cvair` is not ported. `icon_nh_column.cv_moist * mair` against ICON's banked `cvair` (job
-  11932332): relative difference at most 8.04e-4 in the moist-air columns (qv up to 2.5e-2), 1.4e-5 in
-  dry air, 1.7e-2 in the deliberately unphysical columns (pure vapour, species summing to 1 or more).
-  Cause: the constants (rule T9). `port/compare_port.py` prints these lines on every run (vote M9).
+- `get_cvair` is not ported. `icon_nh_column.cv_moist * mair` against ICON's banked `cvair`, largest relative difference over
+  the two `cv_*` cases (job 11937694, by group of columns): 8.04e-4 in the moist-air columns (0-29, 46, 47; qv up to 2.5e-2),
+  1.4e-5 in the dry one (30), 6.3e-4 with one species alone (31-36), 8.1e-4 with tiny negative or mixed-sign species (40, 41),
+  7.2e-4 with an odd air mass (42-45), and 1.7e-2 in the three columns whose species sum to 1 or more (37 pure vapour, 38, 39).
+  So at most 8.1e-4 in 45 of the 48 columns and 1.7e-2 in the other three. Cause: the constants (rule T9).
+  `port/compare_port.py` prints the largest value over all columns, over the moist-air ones and of the dry one on every run
+  (vote M9).
 
 ## Fixtures
 
@@ -402,6 +409,8 @@ comparison with the counts of "Rules"; job 11932953 `SAME_AS_STORED`; job 119329
 | 3 | codex (job 11933908, `review8_codex_answer.txt`) and GLM (`review8_glm_answer.txt`), ebd120afe5: **SHIP**, both | three remarks on wording: the 100 hPa band rounded inward (exact: 9900.4975 to 10100.5025 Pa); the percentages of the no-kink test rounded down (0.1416, 0.0835, 25.88); "between cn1 and cn2" does not hold at -inf | all three correct; left open then, worded exactly in 151b4e8a58 |
 | audit | independent audit (stage E) of ebd120afe5: not passed; its re-runs of tests, comparison, gap table, oracle and rule checks agree with the numbers above (jobs 11936187 to 11936193) | (a1) the pull request says "bit for bit" without the condition of rule T3; measured without it: 228 of 7680 cells differ (job 11936434); (a2) two test tolerances without a vote; (a3) the pull request says "finite gradient at every pressure", the test samples 12 | a1: the condition now stands in the pull request, the docstring, the JSON note and "Known differences", the measured size in all of them but the JSON note; a2: votes 10 and 11; a3: test renamed, the pull request says 12 pressures and cites the 3 Pa grid of job 11932966 |
 | 4 | codex, b7e469bdff (job 11937317, `review9_codex_answer.txt`): **SHIP** | four remarks on wording: who sets the XLA flags; what the JSON note holds; "up to 37.5 %" is 37.55 % (stored table); the 3 Pa probe ran on another commit than the pull request said | all correct, reworded here, in the docstring and in the pull request; GLM was asked only after that, on the reworded commit |
+| 5 | codex (job 11937411, `review10_codex_answer.txt`) and GLM (`review10_glm_answer.txt`), b518092f0b: **SHIP**, both | six remarks on wording. codex: the pull request rounded the 100 hPa band inward and said the smoothing there matters only if the number aloft is 0; this file named two jobs (11932966, 11937348) as cited in the pull request that were not. GLM: the commit of job 11932966 was missing in the pull request; the switch table blamed the NaN at -inf on the 800 hPa switch | all correct. The five that a change of the pull request settles were settled there; the switch table is corrected in the commit after b518092f0b (measured, job 11937559) |
+| audit 2 | second independent audit, of b518092f0b: not passed, on two sentences of the pull request; its re-runs agree with the numbers above (jobs 11937610 to 11937616, 11937647), and six more one-site changes of the port are each caught by at least one test (job 11937646) | (a4) "the 100 hPa smoothing can show only if the number aloft is set below about 1e-3 m-3" had no log behind it and is too low: 3.7e-3 with ICON's land number (job 11937694); (a5) the difference of `cv_moist` left out the 1.7e-2 of the three columns whose species sum to 1 or more, and 8.1e-4 of columns 40 and 41 is above the "at most 8.04e-4" given for moist air | both confirmed from the log; corrected in the pull request, here and in the JSON note. No code change |
 
 Each test can fail. One source change of the port at a time, in a throwaway tree, and the tests that then fail
 (job 11933450 on df4f59c26c; the control without a change: `31 passed`):
@@ -449,16 +458,16 @@ Short names: gap = `test_default_gap_per_column_is_the_recorded_one`; defaults =
 2. `get_cvair` is not ported; the repo's `cv_moist` uses other constants than ICON (`c_pv - R_v` =
    1384.49 against 1407.95, `c_pw` = 4218 against 4192.66, `c_vd` = 717.59 against 717.60). A lane
    that wants ICON's `cvair` bit for bit (the ICON turbulence port takes `cvair` as an input) cannot
-   get it from repo code. Measured: at most 8.04e-4 relative in moist air, 1.4e-5 in dry air (see
-   "Known differences"); whether that is acceptable for the ICON lane is a wiring decision.
+   get it from repo code. Measured: at most 8.1e-4 relative in 45 of the 48 banked columns, 1.7e-2 in the three whose species
+   sum to 1 or more (see "Known differences"); whether that is acceptable for the ICON lane is a wiring decision.
 3. Wiring (not part of this work): the only ICON reader of the droplet number is the cloud optics of
    the AES radiation (`mo_interface_aes_rad.f90:162`); ICON calls `droplet_number` only when the
    radiation time step is positive (`mo_aes_phy_main.f90:196-206`).
 
 ## HANDOFF
 
-State: stages A to D done, the independent audit (stage E) of ebd120afe5 answered (stage R). The review by codex and GLM runs again
-until both say SHIP on one commit. That commit and the two answers are named in
+State: stages A to D done, the two independent audits (stage E) of ebd120afe5 and b518092f0b answered (stage R). The review by codex
+and GLM runs again until both say SHIP on one commit. That commit and the two answers are named in
 `icon_port_jobs/scope2/aes_phy_diag_helpers/verdicts.txt`, written after this file, and in pull request 3073; when that file names the
 head of the branch, stage R is finished.
 
@@ -467,15 +476,15 @@ head of the branch, stage R is finished.
   `/burg-archive/glab/users/pg2328/_icon2_aes_phy_diag_helpers_job` (detached at a pushed commit of the branch), oracle build
   output `/burg-archive/glab/users/pg2328/_icon2_build/aes_phy_diag_helpers/out/<job>/`; logs, prompts, answers and
   `jobids.txt` in `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/aes_phy_diag_helpers/`. The mutant tree is removed.
-- Proof, on 151b4e8a58 (later commits change this file and one number in the docstring of the port; the same set on the head of the
-  branch is in the `r2_*` logs and in the pull request). Since df4f59c26c only docstrings, one test name and one JSON note changed, so
+- Proof, on b518092f0b (the commit after it changes this file and one JSON note only; the same set on the head of the branch is in
+  the `r4_*` logs and in the pull request). Since df4f59c26c only docstrings, one test name and two JSON notes changed, so
   the mutant table of job 11933450 still holds:
-  - tests: job 11937112, `130 passed` (the scheme's 31 and `test_param_specs.py`);
-  - hard port: job 11937113, `RESULT port-vs-oracle (hard): 4 fixtures, ALL BITWISE`, the seven mutants each noticed;
-  - the same without glibc's `exp`: job 11937119 (see "Known differences");
-  - gap table: job 11937114, `SAME_AS_STORED`;
-  - oracle rebuilt: job 11937118, `banked: RESULT compare 6 cases BITWISE`, `ORACLE_JOB_DONE`;
-  - rule checks: job 11937115 `15375 passed, 4 skipped`; job 11937116 `1 failed, 142 passed`; job 11937117
+  - tests: job 11937346, `130 passed` (the scheme's 31 and `test_param_specs.py`);
+  - hard port: job 11937347, `RESULT port-vs-oracle (hard): 4 fixtures, ALL BITWISE`, the seven mutants each noticed;
+  - the same without glibc's `exp`: job 11937353 (see "Known differences");
+  - gap table: job 11937348, `SAME_AS_STORED`;
+  - oracle rebuilt: job 11937352, `banked: RESULT compare 6 cases BITWISE`, `ORACLE_JOB_DONE`;
+  - rule checks: job 11937349 `15375 passed, 4 skipped`; job 11937350 `1 failed, 142 passed`; job 11937351
     `3 failed, 45 passed` (parameter reachability all passed).
 - Failing on the branch base 5aee8e3658 too (job 11932207, `4 failed, 37 passed`, the same names):
   `test_no_canonical_formula_reimpl[exner_potential_temperature]` and, in `tests/unit/test_param_collector.py`,
