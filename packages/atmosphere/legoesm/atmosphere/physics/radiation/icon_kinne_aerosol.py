@@ -74,8 +74,6 @@ import jax.numpy as jnp
 from legoesm.core.smooth import (
     blend_integer_index,
     smooth_round,
-    smoothstep_cubic,
-    smoothstep_quintic,
     stable_div,
     step_rel,
     validate_smoothing_width,
@@ -208,15 +206,25 @@ def _profile_at_levels(profile, height, level_width):
     return jnp.where(inside, value, 0.0)
 
 
-def _faded_quotient(x, y, width, step):
-    """``x / y`` times ``step(|y| / width)``: 0 at ``y = 0``, the plain quotient from ``|y| = width`` on.
+def _cubic_over_t(t):
+    """``smoothstep_cubic(t) / t`` for ``t`` in [0, 1]."""
+    return t * (3.0 - 2.0 * t)
 
-    Inside the ramp it is formed as ``step(t)/t * x/width``, ``t = |y|/width``, never as
-    ``step * (x/y)``: at a tiny ``y`` the derivative of ``x/y`` overflows float32, and the step
-    of 0 then gives 0*inf = NaN in forward mode."""
-    inside = jnp.abs(y) < width
+
+def _quintic_over_t(t):
+    """``smoothstep_quintic(t) / t`` for ``t`` in [0, 1]."""
+    return t * t * (10.0 - 15.0 * t + 6.0 * t * t)  # coeff-ok: the polynomial of core.smooth.smoothstep_quintic
+
+
+def _faded_quotient(x, y, width, step_over_t):
+    """``x / y`` times ``step(t)``, ``t = |y| / width``: 0 at ``y = 0``, the plain quotient from ``t = 1`` on.
+
+    In the ramp it is ``step(t)/t * x/width`` with the division by ``t`` carried out in
+    ``step_over_t``.  Formed as ``step(t) * (x/y)`` its float32 derivatives fail at a tiny ``y``:
+    that of ``x/y`` overflows and ``t*t`` underflows.  A NaN in ``y`` or ``width`` gives NaN."""
+    inside = ~(jnp.abs(y) >= width)
     t = jnp.where(inside, stable_div(jnp.abs(y), jnp.where(inside, width, 1.0)), 1.0)
-    fade = jnp.where(y == 0.0, 0.0, stable_div(step(t), jnp.where(t > 0.0, t, 1.0)))
+    fade = jnp.where(y == 0.0, 0.0, step_over_t(t))
     divisor = jnp.where(inside, jnp.where(y < 0.0, -width, width), jnp.where(y == 0.0, 1.0, y))
     return fade * stable_div(x, divisor)
 
@@ -239,7 +247,7 @@ def _normalised_weight(profile, dz_vr, table_integral, overlap_rel_width):
     if overlap_rel_width != 0:
         positive = jnp.where(zq_int <= 0.0, 0.0, zq_int)
         return _faded_quotient(amount, positive[:, None], overlap_rel_width * table_integral[:, None],
-                               smoothstep_quintic)
+                               _quintic_over_t)
     divisor = jnp.where(zq_int <= 0.0, 1.0, zq_int)[:, None]
     return amount / divisor
 
@@ -255,12 +263,12 @@ def _solar_ratios(tau, scattering, scattering_asy, tau_width):
     den = jnp.where(nonzero, tau, 1.0)  # same quotient where it is used, finite gradient elsewhere
     if tau_width != 0:
         piz = (1.0 - step_rel(jnp.abs(tau), 1.0, tau_width)) + _faded_quotient(
-            scattering, tau, tau_width, smoothstep_cubic)
+            scattering, tau, tau_width, _cubic_over_t)
         in_ramp = jnp.abs(scattering) < tau_width
         den = jnp.where(in_ramp, 1.0, den)  # the plain quotients are not used in the ramp
         albedo = jnp.where(in_ramp, 1.0, stable_div(scattering, den))
         return piz, jnp.where(
-            in_ramp, _faded_quotient(scattering_asy, scattering, tau_width, smoothstep_cubic),
+            in_ramp, _faded_quotient(scattering_asy, scattering, tau_width, _cubic_over_t),
             stable_div(stable_div(scattering_asy, albedo), den))
     piz = jnp.where(nonzero, scattering / den, 1.0)
     return piz, jnp.where(nonzero, scattering_asy / piz / den, 0.0)

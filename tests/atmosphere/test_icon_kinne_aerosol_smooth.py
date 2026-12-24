@@ -191,7 +191,7 @@ def test_asymmetry_is_zero_where_icon_divides_zero_by_zero():
     assert np.all(np.asarray(_run(zf, dz, tables, date, DEFAULT).cg_sw_vr)[icon_nan] == 0.0)
 
 
-def _two_layers(dz, coarse, fine, dtype, aod_c=1.0, ssa_c=0.5):
+def _two_layers(dz, coarse, fine, dtype, aod_c=1.0, ssa_c=0.5, ssa_f=1.0):
     """One column, one band, one month: layers at 800 m and 200 m (climatology levels 2 and 1) with
     thicknesses ``dz``; the profiles as ``{level: value}``, 0 elsewhere.  Returns the kernel at the
     default as a function of the tables, and the tables."""
@@ -205,33 +205,46 @@ def _two_layers(dz, coarse, fine, dtype, aod_c=1.0, ssa_c=0.5):
         return jnp.asarray(p, dtype)
 
     tables = kinne.IconKinneTables(
-        aod_c_s=band(aod_c), ssa_c_s=band(ssa_c), asy_c_s=band(0.7), aod_f_s=band(1.0), ssa_f_s=band(1.0),
+        aod_c_s=band(aod_c), ssa_c_s=band(ssa_c), asy_c_s=band(0.7), aod_f_s=band(1.0), ssa_f_s=band(ssa_f),
         asy_f_s=band(0.6), aod_c_f=band(0.1), ssa_c_f=band(0.4), z_km_aer_c_mo=profile(coarse),
         z_km_aer_f_mo=profile(fine))
     zf, dz = jnp.asarray([[800.0, 200.0]], dtype), jnp.asarray([dz], dtype)
     return lambda t: _run(zf, dz, t, (500.0, 0, 0, 1.0, 0.0), DEFAULT), tables
 
 
-@pytest.mark.parametrize("dz, moved, column", [
-    ([1000.0, 1.0], "z_km_aer_c_mo", dict(coarse={1: 2e-38, 40: 1.0}, fine={1: 1.0})),
-    ([100.0, 100.0], "z_km_aer_f_mo", dict(coarse={1: 1.0, 2: 1.0}, fine={1: 1e-4}, aod_c=4e-38, ssa_c=0.0)),
-    ([100.0, 100.0], "z_km_aer_f_mo", dict(coarse={1: 1.0, 2: 1.0}, fine={1: 1e-4}, aod_c=4e-38, ssa_c=0.9)),
-], ids=["integral", "depth-black", "depth-bright"])
-def test_derivatives_are_finite_at_a_tiny_float32_divisor(dz, moved, column):
-    """Profile integral 2e-38 (its ramp ends at 5) or optical depth 2e-38 in the upper layer, and a
-    derivative with respect to the empty level 2 of a profile: the plain quotient's overflows."""
-    kernel, tables = _two_layers(dz, dtype=jnp.float32, **column)
-    table = getattr(tables, moved)
+@pytest.mark.parametrize("dz, moved, entry, column", [
+    ([1000.0, 1.0], "z_km_aer_c_mo", 1, dict(coarse={1: 2e-38, 40: 1.0}, fine={1: 1.0})),
+    ([100.0, 100.0], "z_km_aer_f_mo", 1, dict(coarse={1: 1.0, 2: 1.0}, fine={1: 1e-4}, aod_c=4e-38, ssa_c=0.0)),
+    ([100.0, 100.0], "z_km_aer_f_mo", 1, dict(coarse={1: 1.0, 2: 1.0}, fine={1: 1e-4}, aod_c=4e-38, ssa_c=0.9)),
+    ([100.0, 100.0], "ssa_f_s", 0, dict(coarse={2: 1.0}, fine={2: 1.0}, ssa_c=1e-30, ssa_f=0.0)),
+], ids=["integral", "depth-black", "depth-bright", "scattering"])
+def test_derivatives_at_a_tiny_float32_divisor(dz, moved, entry, column):
+    """A profile integral of 2e-38 (its ramp ends at 5), an optical depth of 2e-38 or a scattering optical
+    depth of 1e-30, in the upper layer; derivative with respect to one table entry that is 0.  Float32
+    must give float64's: there the plain quotient overflows and the square of ``t`` underflows."""
+    def at(dtype):
+        kernel, tables = _two_layers(dz, dtype=dtype, **column)
+        table = getattr(tables, moved)
 
-    def f(u):
-        return kernel(tables._replace(**{moved: table.at[0, 1, 0].add(u)}))
+        def f(u):
+            return kernel(tables._replace(**{moved: table.at[0, entry, 0].add(u)}))
+        return f, jnp.zeros((), dtype)
 
-    zero, one = jnp.float32(0.0), jnp.float32(1.0)
-    out, forward = jax.jvp(f, (zero,), (one,))
+    f, zero = at(jnp.float32)
+    out, forward = jax.jvp(f, (zero,), (jnp.ones_like(zero),))
     reverse = jax.vjp(f, zero)[1](jax.tree.map(jnp.ones_like, out))
     for x in (*out, *forward, *reverse):
         assert x.dtype == jnp.float32
         assert np.isfinite(np.asarray(x)).all()
+    f, zero = at(jnp.float64)
+    for x, y in zip(forward, jax.jvp(f, (zero,), (jnp.ones_like(zero),))[1], strict=True):
+        np.testing.assert_allclose(x[:, 1], y[:, 1], rtol=1e-4, atol=1e-30)
+
+
+def test_nan_in_a_profile_entry_no_layer_sees_gives_nan():
+    """It makes the scale of the profile-integral ramp unknown."""
+    kernel, tables = _two_layers([100.0, 100.0], coarse={1: 1.0, 30: np.nan}, fine={1: 1.0}, dtype=jnp.float64)
+    assert np.isnan(np.asarray(kernel(tables).tau_lw_vr)).all()
 
 
 def test_no_kink_where_a_profile_entry_is_zero():

@@ -17,7 +17,7 @@ MODULE = pathlib.Path("packages/atmosphere/legoesm/atmosphere/physics/radiation/
 TESTS = "tests/atmosphere/test_icon_kinne_aerosol_smooth.py"
 RAMP = "test_gradient_inside_each_ramp_at_the_default"
 FINITE = "test_gradients_are_finite_on_every_banked_case"
-TINY = "test_derivatives_are_finite_at_a_tiny_float32_divisor"
+TINY = "test_derivatives_at_a_tiny_float32_divisor"
 
 # name: (text that occurs once, its replacement, tests that must fail)
 MUTANTS = {
@@ -30,8 +30,13 @@ MUTANTS = {
     "kink_at_a_zero_entry": ("jnp.sum(profile, axis=1)", "jnp.sum(jnp.abs(profile), axis=1)",
                              ["test_no_kink_where_a_profile_entry_is_zero"]),
     "step_times_quotient": ("return fade * stable_div(x, divisor)",
-                            "return step(t) * stable_div(x, jnp.where(y == 0.0, 1.0, y))",
+                            "return t * step_over_t(t) * stable_div(x, jnp.where(y == 0.0, 1.0, y))",
                             [f"{TINY}[integral]", f"{TINY}[depth-black]", f"{TINY}[depth-bright]"]),
+    "step_divided_by_t": ("    return t * (3.0 - 2.0 * t)\n",
+                          "    return stable_div(t * t * (3.0 - 2.0 * t), jnp.where(t > 0.0, t, 1.0))\n",
+                          [f"{TINY}[scattering]"]),
+    "nan_scale_ignored": ("inside = ~(jnp.abs(y) >= width)", "inside = jnp.abs(y) < width",
+                          ["test_nan_in_a_profile_entry_no_layer_sees_gives_nan"]),
     "hard_ratios": ("if tau_width != 0:", "if False:",
                     [f"{RAMP}[tau_albedo]", f"{RAMP}[tau_asymmetry]", f"{FINITE}[nan_piz0-float64]"]),
     "hard_asymmetry": ("in_ramp = jnp.abs(scattering) < tau_width", "in_ramp = scattering == 0.0",
