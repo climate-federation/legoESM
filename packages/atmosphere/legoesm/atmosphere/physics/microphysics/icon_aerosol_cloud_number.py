@@ -1,4 +1,4 @@
-"""ICON NWP aerosol -> cloud-droplet-number coupling (mo_cpl_aerosol_microphys), HARD form.
+"""ICON NWP aerosol -> cloud-droplet-number coupling (mo_cpl_aerosol_microphys).
 
 ORACLE.  ICON release-2026.10-public (7de853356c)
 ``src/atm_phy_schemes/mo_cpl_aerosol_microphys.f90``, compiled with gfortran 10.2 ``-O0
@@ -28,9 +28,48 @@ Not here: ``ice_nucleation_cooper`` / ``_demott`` and
 only.  The land / lake floor ``MAX(175e6, cloud_num)`` and the month interpolation of the
 optical depths are in ICON's callers, not in this file.
 
-THIS IS THE HARD FORM ONLY: every MAX / MIN / IF / FLOOR of ICON is ported as it is, so the
-kernels are not differentiable at their switches yet (the smooth default of CLAUDE.md RULE 5
-is a later stage of this port).  Nothing calls this module: standalone kernels.
+Nothing calls this module: standalone kernels.
+
+DEFAULT = DIFFERENTIABLE (CLAUDE.md RULE 5).  ``widths=None`` uses the three widths of
+:class:`IconAerosolCloudNumberConfig` (votes C2, C3); ``widths=``
+:data:`ICON_AEROSOL_CLOUD_NUMBER_HARD_LIMIT` (all 0) is ICON's form, bitwise on the banked
+fixtures with the oracle comparison's exp / log hooks and XLA flags:
+
+* ``limiter_rel_width``: ``MIN(nccn, ncn)`` of the lookup, ``MAX(cloud_num, 10e6)``,
+  ``MAX(w, 0.05)``, ``MAX(qnc, 10e6*rho)``, ``MAXVAL`` over the column (the C1 maximum folded
+  over the levels), ``MAX(1, MIN(8, ..))`` of the pressure factor, ``MIN(cloud_num, 50e6)``;
+* ``positive_part_rel_width``: ``MAX(LOG(ncn), 0)`` and ``MAX(w, 0)`` of the lookup (band = width
+  times the table spacing: ln 2 and 0.5 m/s);
+* ``comparison_rel_width``: the reset ``nccn < 2e-8``, ``pres(kc_inv)/pres_sfc > 0.925`` and
+  ``eis > tune_sc_eis`` (one-sided: 0 up to the threshold, 1 from about 2 % above it).
+
+Exact at every width, because they do not switch with the state or cannot reach the output:
+the tables and the cell index / ``r2`` / ``lsigs`` clamps of the continuous interpolation (its
+derivative jumps at table nodes, votes C4, C5); ``MAX(ncn_j, 1e-18)`` (any number below 2e-8
+activates to 0, vote C9); the two floors after the first one of the CAMS routine (they bind only
+by rounding, vote C10); ``pres >= pres(kc_inv)`` (the index test ``k >= kc_inv``, vote C13); the
+grid-height tests of the Tegen profile (vote C15); the option dispatch.
+
+KNOWN DIFFERENCES (smooth default vs ICON), as |smooth - ICON| / max |ICON| of the output array,
+per fixture column in ``tests/atmosphere/icon_aerosol_cloud_number_smooth_gaps.json`` (measured by
+``port/smooth_gaps.py``; the fixtures named ``_bands``, ``_tiny``, ``_floor`` sit inside the bands on
+purpose):
+
+1. Inversion gate (``comparison_rel_width``): ICON jumps by ``2 eis / tune_sc_eis`` when ``eis``
+   passes ``tune_sc_eis`` or the pressure ratio passes 0.925; the smooth factor rises over the 2 %
+   above each threshold.  Up to 0.54 in the columns placed there, 0.10 in the other fixtures with
+   ``tune_sc_eis`` = 7; 0 in the fixture with ICON's default ``tune_sc_eis`` = 1000 K.  The reset
+   ``nccn < 2e-8`` is worth at most 3.2e-8.
+2. Limiters (``limiter_rel_width``): 0.25 % at an exact tie of two operands.  This includes fully
+   activated aerosol (``nccn = ncn``): the smooth number is then 0.25 % below ICON's.  At most
+   0.48 % in the fixtures not placed in a band; 0.76 % for the column maximum of 12 levels that all sit
+   on the floor (1.0 % in the limit of many equal levels: ``cloud_num`` 10.1e6 for ICON's 10e6).
+3. ``MAX(LOG(ncn), 0)`` and ``MAX(w, 0)``: at most 0.16 %, for ``ncn`` within 0.7 % above 1 m^-3 and
+   updrafts below 5 mm/s (the CAMS and Tegen paths never pass such an updraft).
+
+The smooth forms keep ICON's bounds: activated number <= aerosol number, ``cloud_num`` and ``qnc``
+not below 10e6, no negative number.  The smoothed ``MIN(8, ..)`` has no visible gap: it enters as
+EXP(1 - 64), below the rounding of the background number.
 
 Bitwise translation (RULES.md in the oracle directory): Fortran evaluation order is kept;
 MAX / MIN use the operand order gfortran 10.2 emitted per call site
@@ -81,7 +120,8 @@ __physics_contract__ = {
         "ICON NWP aerosol to cloud-droplet-number coupling (release-2026.10 "
         "mo_cpl_aerosol_microphys): Segal-Khain table and lookup, aerosol number from Tegen "
         "optical depths or CAMS mixing ratios, activated number, 2-D cloud_num and the 3-D "
-        "droplet number profile with the stratocumulus factor. Hard form of ICON's switches."
+        "droplet number profile with the stratocumulus factor. Smooth switches by default, "
+        "ICON's own at the hard limit."
     ),
     "inputs": {
         "aer_ss/aer_so4/aer_org/aer_dust": "1 (550 nm optical depth)", "hhl": "m",
@@ -92,14 +132,28 @@ __physics_contract__ = {
                 "cdnc/acdnc/qnc": "1/m^3 (1/kg from CAMS)"},
     "sign_convention": "Level 0 = model top; w positive upward. Diagnostic: no prognostic state is changed.",
     "conserves": ["none"],
-    "differentiable": False,
+    "differentiable": True,
     "reference": "ICON release-2026.10-public 7de853356c mo_cpl_aerosol_microphys.f90; Segal & Khain (2006)",
     "idealized_test": (
         "tests/atmosphere/test_icon_aerosol_cloud_number_oracle.py: bitwise vs the compiled "
-        "oracle (gfortran 10.2 -O0, ICON's literal kinds) on the banked fixtures (glibc exp/log "
-        "hooks, XLA ISA SSE4_2, algsimp off); mutant controls."
+        "oracle (gfortran 10.2 -O0, ICON's literal kinds) on the banked fixtures at the hard limit "
+        "(glibc exp/log hooks, XLA ISA SSE4_2, algsimp off), mutant controls; "
+        "tests/atmosphere/test_icon_aerosol_cloud_number_smooth.py: RULE 5 stored gaps, check_grads."
     ),
 }
+
+__param_spec__ = {
+    "IconAerosolCloudNumberConfig": {
+        "scheme_key": "atm.microphysics.IconAerosolCloudNumberConfig",
+        "params": {},
+        "excluded": {
+            "limiter_rel_width": "RULE 5 smoothing width (numerics), not trainable (as the other ICON ports)",
+            "positive_part_rel_width": "RULE 5 smoothing width (numerics), not trainable",
+            "comparison_rel_width": "RULE 5 smoothing width (numerics), not trainable",
+        },
+    },
+}
+
 
 def _f32(lit) -> float:
     """A Fortran default-REAL (unsuffixed) literal as ICON's build reads it: float32, widened."""

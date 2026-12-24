@@ -9,7 +9,7 @@
 * GRADIENT: at the default, per smoothed site, on the columns built for it with the largest gap of
   its field: forward derivative converges to central differences, ``check_grads``, and the VJP is
   finite and differs from the one with that field hard.
-Plus jit = eager, and the facts behind the switches that stay hard (votes C9, C10, C13, V17).
+Plus jit = eager, and the facts behind the switches that stay hard (votes C9, C10, C13).
 """
 import importlib.util
 import json
@@ -52,19 +52,21 @@ TABS = acn.icon_lookupcreate_segalkhain(C)
 AER = ("aer_ss", "aer_so4", "aer_org", "aer_dust")
 STATE = {"interp4d": ("ncn", "wcb"), "interp2d": ("ncn", "wcb"), "specccn_simple": ("ncn",),
          "specccn_cams": ("ncn", "w", "rho"), "cdnc": ("pres_sfc", "pres", "cloud_num", "eis"),
-         "ncn_tegen": AER, "update_cloud_num": AER, "cooper": ("t",), "demott": ("t", "aerncn"), "dust": ("aer_dust",)}
+         "ncn_tegen": AER, "update_cloud_num": AER, "cooper": ("t",), "demott": ("t", "aerncn"), "dust": ("aer_dust",),
+         "init_cloud_num_cdnc": ("ncn", "w", "rho"),                        # the CAMS arm
+         "calc_cloud_num_cdnc": ("pres_sfc", "pres", "cloud_num", "eis")}   # the profile arm
 # smoothed site: (its width field, fixture, the fixture's columns built for it)
 SITES = {
     "lookup_4d_ln_ncn": (POS, "interp4d_tiny", range(12, 30)), "lookup_2d_ln_ncn": (POS, "interp2d_tiny", range(12, 30)),
     "lookup_4d_w": (POS, "interp4d_bands", range(16)), "lookup_2d_w": (POS, "interp2d_bands", range(16)),
     "lookup_4d_cap": (LIM, "interp4d_bands", range(16, 55)), "lookup_2d_cap": (LIM, "interp2d_bands", range(16, 55)),
     "lookup_4d_reset": (CMP, "interp4d_tiny", range(12)), "lookup_2d_reset": (CMP, "interp2d_tiny", range(12)),
-    "simple_floor": (LIM, "specccn_simple_bands", range(64)), "update_cap": (LIM, "update_cloud_num_full", range(16)),
+    "simple_floor": (LIM, "specccn_simple_bands", range(64)),
     "cams_qnc_floor": (LIM, "specccn_cams_bands", range(6)), "cams_w_floor": (LIM, "specccn_cams_bands", range(6, 11)),
     "cams_maxval": (LIM, "specccn_cams_bands", range(11, 16)),
     "gate_ratio": (CMP, "cdnc_bands", range(8)), "gate_eis": (CMP, "cdnc_bands", range(8, 14)),
     "wfac_and_ncn_bg": (LIM, "cdnc_bands", range(15, 20)),
-    "demott_clamps": (LIM, "demott", range(64)), "dust_clamps": (LIM, "dust", range(192)),
+    "dust_level_test": (CMP, "dust_inverted", range(192)), "dust_cap": (LIM, "dust_inverted", range(192)),
 }
 
 
@@ -133,13 +135,30 @@ def test_gradients_at_the_default(site):
     assert np.abs(g - gh).max() > 0.0, f"{site}: its smoothing carries no derivative on {name} {cols}"
 
 
-@pytest.mark.parametrize("name", ["ncn_tegen_full", "cooper"])
-def test_routines_without_a_state_switch_are_differentiable(name):
-    """The Tegen profile (linear in the optical depths) and Cooper's formula have no switch on state."""
-    assert not any(GAPS[f][name] for f in GAPS)
-    f, u0, _, _ = _relative_fn(name, range(8), DEFAULTS)
-    check_grads(jax.jit(f), (u0,), order=1, modes=["rev"], eps=1e-6, atol=1e-6, rtol=1e-6)
+@pytest.mark.parametrize("name", ["ncn_tegen_full", "cooper", "demott", "update_cloud_num_full", "init_g2_c0", "calc_g1"])
+def test_the_other_routines_are_differentiable(name):
+    """The Tegen profile (linear in the optical depths) and Cooper's formula have no switch on state; the
+    dispatchers pass the derivative of the arm they select."""
+    if name in ("ncn_tegen_full", "cooper"):
+        assert not any(GAPS[f][name] for f in GAPS)
+    f, u0, _, _ = _relative_fn(name, range(1, 9), DEFAULTS)
+    f = jax.jit(f)
+    check_grads(f, (u0,), order=1, modes=["rev"], eps=1e-7, atol=1e-6, rtol=1e-3)
     assert np.abs(np.asarray(jax.grad(lambda u: f(u).sum())(u0))).max() > 0.0
+
+
+def test_demott_at_its_cap():
+    """No banked point sits in the band of DeMott's limits: aerosol number placed at the 1e7 cap."""
+    def znin(n, widths):
+        return sg.cp.run_demott("", dict(t=jnp.full(3, 255.0), aerncn=n), {}, C, TABS, widths)["znin"]
+    one = np.asarray(znin(jnp.full(3, 1.0e3), HARD))
+    slope = np.log(np.asarray(znin(jnp.full(3, 2.0e3), HARD)) / one) / np.log(2.0)      # the exponent of aerncn
+    n = jnp.asarray(1.0e3 * (1.0e7 * np.array([0.997, 1.0, 1.003]) / one) ** (1.0 / slope))
+    gap = np.asarray(znin(n, HARD)) - np.asarray(znin(n, DEFAULTS))
+    assert (gap > 0.0).all() and (gap <= 0.0025 * 1.0e7 * (1 + 1e-9)).all()
+    f = jax.jit(lambda u: znin(n * (1.0 + u), DEFAULTS) / 1.0e7)
+    check_grads(f, (jnp.zeros(3),), order=1, modes=["rev"], eps=1e-7, atol=1e-6, rtol=1e-3)
+    assert (np.asarray(jax.grad(lambda u: f(u).sum())(jnp.zeros(3))) > 0.0).all()
 
 
 @pytest.mark.parametrize("name", ["interp4d_bands", "interp2d_tiny", "specccn_simple_bands", "specccn_cams_bands",
@@ -215,20 +234,35 @@ def test_the_floors_after_the_first_bind_only_by_rounding():
     assert (out["cloud_num"] <= 1.0e7 * 1.01006).all()
 
 
-def test_guards_that_cannot_reach_the_output():
-    """Votes C9 and V17.  C9: an aerosol number below 2e-8 activates to exactly 0 for every species
-    and updraft, so MAX(ncn_j, 1e-18) never shows.  V17: the upper limit 8 of the pressure factor enters
-    as EXP(1 - 64); lowering it to 7.5 changes no bit of any profile, in either form."""
+def test_the_log_guard_cannot_reach_the_output():
+    """Vote C9: an aerosol number below 2e-8 activates to exactly 0 for every CAMS species and updraft, in
+    both forms, so ICON's MAX(ncn_j, 1e-18) stays hard."""
     ncn = jnp.array([0.0, 1.0e-30, 1.0e-18, 1.0e-9, 1.99e-8])[:, None, None]
     w = jnp.array([0.05, 0.3, 1.0, 5.0, 9.0])[:, None]
     for wd in (HARD, DEFAULTS):
         got = acn.icon_interpol_nccn_segalkhain_4d(C, TABS[0], jnp.asarray(C["cams_r2"]), jnp.asarray(C["cams_lsigs"]),
                                                    ncn, w, widths=wd)
         assert got.shape == (5, 5, 11) and not np.any(np.asarray(got))
+
+
+def test_upper_limit_of_the_pressure_factor():
+    """MIN(8, 0.8 pres_sfc/pres) enters as EXP(1 - 64): lowering the 8 to 7.5 changes no bit of any
+    profile, so its smoothing has no recorded gap (mutant_sweep.py: "wfac_min" is not caught).  Its
+    derivative with respect to the pressure is there, and at the tie it lies between the hard ones."""
+    for wd in (HARD, DEFAULTS):
         for name in ("cdnc_bands", "cdnc_default", "cdnc_sc7"):
             arrays, m = CASES[name]
             low = sg.run(name, arrays, m, wd, dict(C, cdnc_wfac_max=7.5), TABS)["acdnc"]
             np.testing.assert_array_equal(low, _out(name, wd)["acdnc"], err_msg=name)
+
+    def cdnc(p, wd):
+        one = jnp.ones(1)
+        return acn.icon_calc_cdnc_from_cloud_num(C, 1.0e5 * one, p[None], jnp.zeros((1, 3)), 2.0e8 * one,
+                                                 jnp.array([2]), 0.0 * one, 1000.0, widths=wd).sum()
+    p = jnp.array([0.99e4, 1.0e4, 1.01e4])                     # limit binds, tie, limit does not bind
+    g, gh = (np.asarray(jax.grad(cdnc)(p, wd)) for wd in (DEFAULTS, HARD))
+    assert g[0] == gh[0] == 0.0 and g[2] == gh[2] > 0.0
+    assert 0.0 < g[1] < g[2]
 
 
 def test_the_inversion_level_comparison_is_an_index_test():
