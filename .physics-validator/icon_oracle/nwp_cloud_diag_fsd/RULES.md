@@ -423,7 +423,7 @@ precisions, sets and branches; lowest cell 35.87 K, set 2: 32.25 K; 1, 100 and 1
 directory). Below the pole every cell is non-finite in float32; in double those between 30.00 and 35.75 K are (set 2: 26.25 to
 32.00 K) and colder ones are finite again. For set 1 the probe also shows that these are exactly the cells in which the vapour
 pressure overflows. The hard form is non-finite in the same cells below the pole; its relative-humidity branch is non-finite above the
-pole as well, up to 75.00 K in float32 and 41.50 K in double (set 2: 72.40 and 37.95 K), where the saturation humidity underflows.
+pole as well, up to 75.00 K in float32 and 41.50 K in double (set 2: 72.40 and 37.95 K).
 The port has no guard below the pole (vote R4); the test cells go down to 36 K (vote R5).
 
 Invariants at the default, tested on every banked call: cover in [0, 1]; FSD in [0.1, 3.575] from
@@ -787,6 +787,12 @@ all its votes (rounds A-E above).
   relative-humidity branch is not (up to 75 K in float32); rewritten. Its count of the cases was wrong (the prompt held 12 of the 16 lines of the log,
   without the hard form of set 2). Three NITs, done: "no array is bitwise" says which arrays; the divisor `where`s are counted among
   the exact branches in docstring and pull request; the pull request no longer says "only down to 35.9 K".
+* Round 9, commit 51308c4d8d, codex (job 11938223): SHIP, no finding on the branch. Round 5, same commit, GLM (`reviewE4_glm.out`): SHIP, every
+  number of the paragraph on cold air compared with the log; three NITs. That paragraph gave underflow of the saturation humidity as the
+  cause of the hard form's non-finite cells above the pole; in float32 the jobs do not show that (the humidity is 0 up to 77.2 K at 1000 hPa,
+  job 11936161, the non-finite cells end at 75.0 K): cause removed. The docstring's heading "KNOWN DIFFERENCES (default vs ICON)" stays:
+  the lines below it define the gap as default minus hard form. The pull request now quotes the log line behind its sentence on the
+  saturation functions.
 * Last answers of both reviewers and the head they name: `scope2/nwp_cloud_diag_fsd/verdicts.txt`.
 
 ## OPEN FOR COORDINATOR
