@@ -229,6 +229,65 @@ def test_combined_runs_it_first_and_later_physics_sees_the_adjusted_state(fx, co
         make_physics(on, dt=dt, model_type="mpas", cld_macmic_num_steps=2, five=FiveConfig(enabled=True))
 
 
+def test_held_radiation_step_with_adjustment_and_methane_water_closes(fx, monkeypatch):
+    """The three CAM6 pieces of a held-radiation step together: the adjustment
+    runs on the un-heated state, the held heating keeps the radiation step's
+    column power over a changed surface pressure, and the methane water source
+    (evaluated after both) is the only column water change."""
+    from legoesm.atmosphere.physics import combined
+    from legoesm.atmosphere.physics.cam6_h2o_ch4ox import h2o_ch4ox_tendency
+    from legoesm.atmosphere.physics.combined import PhysicsConfig, make_physics
+    from legoesm.atmosphere.physics.convection.config import ConvectionConfig
+    from legoesm.atmosphere.physics.gravity_wave_drag.config import GravityWaveDragConfig
+    from legoesm.atmosphere.physics.microphysics.config import MicrophysicsConfig
+    from legoesm.atmosphere.physics.physics_state import init_physics_state
+    from legoesm.atmosphere.physics.radiation.config import RadiationConfig, RRTMGPConfig
+    from legoesm.atmosphere.physics.turbulence import TurbulenceConfig
+    from legoesm.core.state import HydrostaticTendencies
+    seen = []
+
+    def idle_turbulence(*a, **k):                      # the sub-cycle needs a member
+        def fn(st, *x, **y):
+            seen.append(np.asarray(st.T.data))
+            zero = lambda f: f.replace(data=jnp.zeros_like(f.data))              # noqa: E731
+            return HydrostaticTendencies(
+                du_dt=zero(st.u), dv_dt=zero(st.v), dT_dt=zero(st.T), dp_s_dt=zero(st.p_s),
+                dphis_dt=zero(st.phis), tracer_tendencies={}), None
+        return fn
+
+    monkeypatch.setattr(combined, "make_turbulence_physics", idle_turbulence)
+    mesh, coord, state, _ = _mpas_state(fx)
+    dt, (ncol, nlev) = 1800.0, state.T.data.shape
+    cfg = PhysicsConfig(
+        radiation=RadiationConfig(scheme="gray", rrtmgp=RRTMGPConfig(held_heating_mass_rescale=True)),
+        convection=ConvectionConfig(scheme="none"), turbulence=TurbulenceConfig(scheme="louis"),
+        module_checkpoint=False,
+        microphysics=MicrophysicsConfig(scheme="none"), gravity_wave_drag=GravityWaveDragConfig(scheme="none"),
+        cam6_h2o_ch4ox=True, dry_adjustment=DryAdjustmentConfig(enabled=True))
+    p_s = state.p_s.data
+    held = jnp.asarray(np.random.default_rng(1).normal(0.0, 2e-5, (ncol, nlev)))
+    ps = init_physics_state(ncol, nlev, cfg, dtype=p_s.dtype)._replace(rad_heating=held, rad_heating_p_s=p_s / 1.01)
+    prod = 1.0e5                                       # molecules/cm3/s, uniform
+    forcing = {"T_sfc": state.T.data[:, -1], "h2o_ch4ox_w": jnp.asarray(0.5), "h2o_ch4ox_plev": jnp.array([1.0, 2.0e5]),
+               **{f"h2o_ch4ox_{k}": jnp.full((ncol, 2), prod) for k in ("lo", "hi")}}
+    out, _ = make_physics(cfg, model_type="mpas", dt=dt, cld_macmic_num_steps=2, need_rad=False,
+                          surface_bulk_coeffs=None)(state, mesh, coord, ps, forcing=forcing)
+    adj = make_dry_adjustment_physics(cfg.dry_adjustment, dt)(state, mesh, coord)
+    assert float(jnp.abs(adj.dT_dt.data).max()) > 1e-4
+    np.testing.assert_allclose(seen[0], state.T.data + dt * adj.dT_dt.data, rtol=1e-14)   # adjusted, not yet heated
+    dp, dp_rad = (np.asarray(coord.layer_thickness_dp(p)) for p in (p_s, p_s / 1.01))
+    heat = np.asarray(held) * dp_rad / dp
+    np.testing.assert_allclose(out.dT_dt.data, np.asarray(adj.dT_dt.data) + heat, rtol=1e-11, atol=1e-18)
+    size = np.sum(np.abs(np.asarray(out.dT_dt.data)) * dp, 1)
+    assert np.all(np.abs(np.sum(np.asarray(out.dT_dt.data) * dp - np.asarray(held) * dp_rad, 1)) < 1e-12 * size)
+    T_seen = state.T.data + dt * (adj.dT_dt.data + heat)
+    src = np.asarray(h2o_ch4ox_tendency(prod, T_seen, coord.pressure_at_full(p_s)))
+    dq = np.asarray(out.tracer_tendencies["q_v"].data)
+    np.testing.assert_allclose(dq, np.asarray(adj.tracer_tendencies["q_v"].data) + src, rtol=1e-10, atol=1e-26)
+    assert np.all(np.abs(np.sum((dq - src) * dp, 1)) < 1e-12 * np.sum(np.abs(dq) * dp, 1))
+    assert float(jnp.abs(out.dp_s_dt.data).max()) == 0.0
+
+
 if __name__ == "__main__" and sys.argv[1:2] == ["--write-gap"]:
     np.savez(GAP, **measure_default_gap({k: jnp.asarray(v) for k, v in np.load(REF).items()}))
     print({k: v for k, v in np.load(GAP).items()})
