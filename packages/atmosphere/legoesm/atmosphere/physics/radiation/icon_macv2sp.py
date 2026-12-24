@@ -102,9 +102,9 @@ class MACv2SPConfig(NamedTuple):
     """Smoothing widths of the switches on model state (RULE 5).  0 is ICON's hard switch."""
 
     # --- height switches, in units of the 15 km that normalise the height ---
-    sea_level_rel_width: float = 0.01     # MAX(0, z / 15 km): ramp above z = 0
-    plume_top_rel_width: float = 0.01     # MIN(z / 15 km, 1): ramp below 15 km
-    orography_rel_width: float = 0.01     # z >= oro: ramp below the orography
+    sea_level_rel_width: float = 5.0e-4   # MAX(0, z / 15 km): ramp above z = 0 (7.5 m)
+    plume_top_rel_width: float = 5.0e-4   # MIN(z / 15 km, 1): ramp below 15 km
+    orography_rel_width: float = 5.0e-4   # z >= oro: ramp below the orography
     # --- optical depth ---
     presence_width: float = 1.0e-9        # x > TINY before a division by x: ramp above TINY
     # --- droplet-number factor ---
