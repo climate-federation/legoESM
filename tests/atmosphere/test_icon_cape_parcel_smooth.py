@@ -230,30 +230,27 @@ def test_calm_wind():
 
 
 # ------------------------------------------------------------------------------------------ closed form of the blends
-def step(x):
-    x = min(max(x, 0.0), 1.0)
-    return x * x * (3.0 - 2.0 * x)
-
-
 @pytest.mark.parametrize("part", [0.3, 0.7])
-def test_partial_restart_above_an_inversion(part):
-    """Dry column ``inversion``: CAPE A below the inversion, CIN H in it, CAPE B above, with 2 H - A at ``part`` of the band.
-    With s the weight of the restart, CAPE = (1 - s) A + B, CIN = s H, and the LFC height is the mean of the two.  A second
-    restart on the next buoyant level (codex, vote C5) would raise s."""
-    i = np.array([BANDS.index(f"inversion:{part}")])
-    f, u0 = _routine("smooth_bands", "free", i, comparison_rel_width=0.01)
-    a = {k: float(x[0] * SCALE) for k, x in f(u0).items()}
-    fx = CASES["smooth_bands"]
-    te, prs, hhl = (np.asarray(fx[k][i[0]]) for k in ("te", "prs", "hhl"))
-    lifted = 300.0 * (prs / 1.0e5) ** cp._KAPPA
-    work = (lifted / te - 1.0) * cp._GRAV * -np.diff(hhl)
-    low, cin, high = work[14:].sum(), -work[13], work[1:13].sum()
-    z = 0.5 * (hhl[:-1] + hhl[1:]) - hhl[-1]
-    s = step((2.0 * cin - low) / (2.0 * cin + low) / 0.01)
-    np.testing.assert_allclose(s, step(part), rtol=1e-9)
-    np.testing.assert_allclose(a["asc_cape"], (1.0 - s) * low + high, rtol=1e-10)
-    np.testing.assert_allclose(a["asc_cin"], s * cin, rtol=1e-10)
-    np.testing.assert_allclose(a["asc_zlfc"], (1.0 - s) * z[17] + s * z[12], rtol=1e-10)
+@pytest.mark.parametrize("widths", [sg.DEFAULT, {"comparison_rel_width": 0.01}], ids=["default", "comparison only"])
+def test_partial_restart_above_an_inversion(widths, part):
+    """Dry air: CAPE A in the lowest level, an inversion with the CIN H, two thin levels with a buoyancy of 0.15 K, CAPE above;
+    2 H - A at ``part`` of the band.  With s the weight of the restart, CAPE = (1 - s) A + the rest, CIN = s H, and the
+    LFC height is the mean of the two.  On the second thin level the inversion test is still inside its band: a restart there as well
+    (codex, vote C5) would raise s."""
+    hhl = np.array([12000.0, 8000.0, 4000.0, 1540.0, 1520.0, 1500.0, 1000.0, 0.0])
+    prs = np.array([2.5e4, 4.0e4, 7.0e4, 8.4e4, 8.42e4, 8.7e4, 9.5e4])
+    exner, g_dz = (prs / 1.0e5) ** cp._KAPPA, cp._GRAV * -np.diff(hhl)
+    theta = np.array([296.0, 296.0, 296.0, 300.0 - 0.15 / exner[3], 300.0 - 0.15 / exner[4], 0.0, 297.0])
+    low = (300.0 / 297.0 - 1.0) * g_dz[6]
+    cin = 0.5 * low * (1.0 + 0.01 * part) / (1.0 - 0.01 * part)
+    theta[5] = 300.0 / (1.0 - cin / g_dz[5])
+    a = cp.icon_parcel_ascent(*map(jnp.asarray, (theta * exner, np.zeros(7), prs, hhl)), 6, 0.0, 300.0 * exner[6], 0,
+                              cp.IconCapeParcelConfig(**{**HARD, **widths}))
+    z, t = 0.5 * (hhl[:-1] + hhl[1:]), part
+    s = t * t * (3.0 - 2.0 * t)
+    np.testing.assert_allclose(a.cape, (1.0 - s) * low + ((300.0 / theta - 1.0) * g_dz)[:5].sum(), rtol=1e-9)
+    np.testing.assert_allclose(a.cin, s * cin, rtol=1e-9)
+    np.testing.assert_allclose(a.z_lfc, (1.0 - s) * z[6] + s * z[4], rtol=1e-9)
 
 
 def test_missing_values_are_never_blended():
