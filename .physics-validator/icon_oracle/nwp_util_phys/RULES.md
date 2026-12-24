@@ -405,9 +405,9 @@ arrays of stage A, so no rule needed a repair.
 
 As shipped, i.e. hard widths but JAX's own `exp` / `log` and no XLA flags (`compare_port.py --shipped`, job 11937695, commit
 1b0ad4ab7b): eager 184 of 205 arrays bitwise, largest difference 7.8e-16 of the element. Under `jit` 88 of 205 bitwise,
-largest difference 6.3e-16 of the array's largest value (per tracer in the tracer arrays) and 2.4e-12 of the element itself
-(in a corrected snow rate); 853 tracer elements where ICON gives exactly 0 are not 0 but at most 3.0e-16 of that tracer's
-largest value. No level index differs. Probable cause under `jit`: XLA fuses multiplications and additions (not measured).
+all differences below 6.4e-16 of the array's largest value (per tracer in the tracer arrays), the largest 2.4e-12 of the
+element itself (in a corrected snow rate); 853 tracer elements where ICON gives exactly 0 are not 0 but below 3.1e-16 of
+that tracer's largest value. No level index differs. Probable cause under `jit`: XLA fuses multiplications and additions (not measured).
 
 Not compared: columns outside the stored column range (the port has no column range, vote A4; ICON's own
 restraint there is an oracle gate), `virtual_temp.npz` and `out_vap_pres` (replaced routines, below).
@@ -426,7 +426,7 @@ Audit record per rule:
 | U8 | :619-667 | sequential sums | bitwise; order qv, qc, qi, qr, qs and top to bottom (`lax.scan`) | none |
 | U9 | :195-241 | routine replaced | difference measured, below | - |
 | U10 | all loops | levels above `kstart_moist` untouched, ART loop from level 1 | bitwise on the `kstart5` cases; `test_levels_above_k_start_keep_their_input` | the caller must slice partial column blocks itself |
-| U11 | indices | static 0-based positions (`IconPhytendSetup`), `None` = absent | bitwise on all layouts, incl. the three nested ones | layouts of gscp 5, 6 not banked |
+| U11 | indices | static 0-based positions (`IconPhytendSetup`), `None` = absent | bitwise on all layouts, incl. the three nested ones | layouts of gscp 5, 6 not banked; array sizes are not checked: the caller must pass arrays that hold every position and count of the setup (tracers, bins, convective species, `nconv_tracer` ART tracers), as in ICON (vote F11) |
 | U12 | :848-942 | `jktop <= jkbot - 3` (ICON would read above `jktop`): `ValueError` | bitwise on 4 stage A inversion files + the band file; results stay ICON's 1-based indices | NaN profiles |
 | U13 | :674-675, :709 | dead code | not emitted | - |
 
@@ -635,6 +635,21 @@ water budget. One NIT: ART convection switched on without its arrays gave a Type
 - Acceptance numbers of the tests that no vote had named: votes F2 to F9, with the measured margins (job 11937585, 203
   passed). No value was changed. GLM called F4 the thinnest margin (3.6 times).
 
+### Round 9 (codex, commit e91784b173, job 11938029): FIX, text only, "no further kernel or test changes needed"
+
+It found the new check, the settings F2 to F9 and the eight logs of the commit right. HELD and corrected: the fixture points of
+the humidity gradient are levels 10:20 of column 10, not level 10; two bounds of the as-shipped comparison were rounded down;
+the section "Choices" now says which votes ratified numbers that were already in the tests.
+
+### GLM round 5 (request `reviewD_6`, commit e91784b173): SHIP
+
+1. RISK: ART arrays with fewer tracers than `nconv_tracer` are sliced silently. True, as for every other array size, and in
+   ICON; documented at rule U11 instead of checked (vote F11).
+2. NIT: the bound for the 853 tracer elements that are 0 in ICON is not shown. Did NOT hold: the second measure of `shipped()`
+   divides by that tracer's largest value, so it includes them (3.028e-16 over all tracer elements).
+3. NIT: a sign of zero alone makes an array "not bitwise" without a printed line. True; `--shipped` is a measurement, its
+   count of bitwise arrays is the strict one.
+
 | id | decision | Claude | GLM | codex | result |
 |---|---|---|---|---|---|
 | E1 | band of the ART clip: sum of the two magnitudes, as `clip_q` is called in the other ICON ports (a) / Euclidean norm as in `_split` (b) | a | b, then a | a | a |
@@ -646,7 +661,7 @@ In F2 to F9: keep every number of the row (a) / change (b); measured margins in 
 | id | acceptance numbers and settings of the tests | Claude | GLM | codex | result |
 |---|---|---|---|---|---|
 | F2 | recorded gaps: rtol 1e-6, atol 1e-12, the same columns, floor 0 (RULE 5) [2.9e-15]; at least 4 band columns per switch, whose gap is exactly that of the switch's own width and 0 for the others; all switches of the band files present; of the humidity sweep only the columns inside the band | a | a | a | a |
-| F3 | gradient per switch: `check_grads` order 1, both modes, eps 1e-4 of a step across the band (table `SWITCHES`), atol = rtol = 1e-5 on outputs normalised by their largest derivative [passes at 1e-6]; finite and non-zero in every band column, more than 1e-5 relative away from the hard derivative in at least 3; `swdir_s`, `rel_hum`: order 2, rtol 1e-4, 10 fixture points (20:30; level 10, 10:20), `rel_hum` in relative steps, 10 K and the logarithm [1e-6] | a | a | a | a |
+| F3 | gradient per switch: `check_grads` order 1, both modes, eps 1e-4 of a step across the band (table `SWITCHES`), atol = rtol = 1e-5 on outputs normalised by their largest derivative [passes at 1e-6]; finite and non-zero in every band column, more than 1e-5 relative away from the hard derivative in at least 3; `swdir_s`, `rel_hum`: order 2, rtol 1e-4, 10 fixture points (`swdir` 20:30; `humidity` column 10, levels 10:20, 0-based), `rel_hum` in relative steps, 10 K and the logarithm [1e-6] | a | a | a | a |
 | F4 | jit = eager rtol 1e-12, atol 1e-300, 7 files [2.8e-13]; repo helpers against `virtual_temp`, `vap_pres`: recorded largest differences to rtol 1e-5 [6.4e-8] | a | a | a | a |
 | F5 | water: budget with the residual to 1e-13 of the column's turnover, 19 files and 400 random columns (seed 7, within 1 % of exhaustion, 1e-6 to 1e-3 kg/kg, payers rain / both / snow) [4.0e-16]; a residual above 1e-12 in every file [3.4e-11]; created beyond ICON between -1e-13 and the bound + 1e-13, above a tenth of the bound in more than 20 of the 400; closed to 1e-13 wherever ICON is, 3 files, at least 8 columns each [24, 25, 40; 2.2e-16] | a | a | a | a |
 | F6 | booked clip alone: 20000 points -4..8 rounding errors around the joins (seeds 3, 4, 5; scales 1e-6 to 1), signs exact; slope below the upper join (1000 points, seed 6) to 4 eps [0]; at exact cancellation rtol 1e-5, terms 1e-30 to 1e-1, both precisions [1.2e-8]. Slopes in the bands: 12 columns (seed 11, payers within 0.3 %), condensates rtol 1e-9 for less than 0.49 of the band [1e-14], at least 20 elements per species, vapour in 0.02..0.98 for less than 0.45 % of the norm, rain and snow in 0.05..0.95; `check_grads` 6 columns, eps 3e-10, atol = rtol = 1e-5 [1e-7]; last clip at 0.1 to 0.6 of its band, level 10, rtol 1e-12 [3.4e-16]; no negative mass, no payer above its input | a | a | a | a |
@@ -654,6 +669,7 @@ In F2 to F9: keep every number of the row (a) / change (b); measured margins in 
 | F8 | inversion weights: 200 random columns (seed 5, noise 0.3 K), widths 0, 1 %, 50 %, atol 1e-9 against the simulation [5.6e-16], sum 1 to 1e-14 [3.3e-16], non-negative, more than 5 different indices; neutral column of 12 levels, 4000 to 20 m, 300 K: exact | a | a | a | a |
 | F9 | named by codex as missing from F2 to F8: 205 of 205 arrays and 7 of 7 mutants exact, 1800 s time limit of the subprocess; the lists of settings that must raise and of schemes that take the plain path (-1, 0, 9, ART without tracers); finite gradients on 9 files, float32 on 4, `jktop` 4 in the jit test | a | a | a | a |
 | F10 | ART convection on without `conv_tracer`, `conv_tracer_tend`: ValueError as in S4 (a) / leave the TypeError (b) | a | a | a | a |
+| F11 | sizes of the caller's arrays: document the precondition at rule U11 (a) / check the ART arrays only (b) / check all (c) | a | a | a | a |
 
 ## Stage C: smooth default
 
@@ -742,8 +758,10 @@ What the smoothing does to invariants:
 
 ## Choices
 
-VOTED: every row of the vote tables above (V1-V11, W1-W14, X1-X3, A1-A10, B1-B7, T1, S1-S6, D1, E1, F1-F10). Taken over from
-the house rules without a vote: gap tolerances (RULE 5), base width 0.01, `check_grads` at the default. UNASKED: none known.
+VOTED: every row of the vote tables above (V1-V11, W1-W14, X1-X3, A1-A10, B1-B7, T1, S1-S6, D1, E1, F1-F11). Most numbers of
+F2 to F9 were in the tests before they were voted on; the votes ratified them unchanged. Prescribed by the house rules
+(CLAUDE.md RULE 5, port brief): the gap tolerances, the relative width 0.01, `check_grads` at the default. UNASKED: none
+known.
 
 ## OPEN FOR COORDINATOR (not decided here)
 
