@@ -306,7 +306,7 @@ interfaces; "scattering moments": ssa tau and g ssa tau of the mixed optics.
 | `eta` at 0 (NWP :313-314, AES :314, :343) | `MAX(0, q)**(beta_a-1)`, `q = z/15000` | `q**(beta_a-1) * step(q)`; the C1 ramp is 0 for `q <= 0` and 1 for `q >= width` | `sea_level_rel_width` 5e-4 (7.5 m) | 2.6e-2 plume optical depth, 1.2e-2 mixed optical depth and scattering moments, 4.4e-2 mixed albedo (`switch` column 2, level at 2 m); 0 in `real`, `synthetic` | none: column optical depth kept to rounding |
 | `eta` at 1 (same lines) | `(1 - MIN(q, 1))**(beta_b-1)` | `(1-q)**(beta_b-1) * step(1-q)` | `plume_top_rel_width` 5e-4 | 2.2e-2 plume optical depth, 1.1e-2 mixed optical depth, 5.5e-3 mixed asymmetry (`switch` column 7, 2 m below 15 km, `beta_b = 1.5`); 0 in `real`, `synthetic` | none: as above |
 | `z >= oro` (NWP :323, AES :313) | 1 or 0 | 1 for `z >= oro`, C1 ramp to 0 below it | `orography_rel_width` 5e-4 | 1.9e-1 plume optical depth, 9.8e-1 plume asymmetry (of a level ICON leaves empty), 8.9e-2 mixed optical depth, 4.4e-3 `dNovrN` (`switch` column 11, 2 m below) | below the orography the column keeps part of the depth ICON drops |
-| `ssa_prof > TINY`, `aod_prof > TINY` (NWP :456-466, AES :409-420), `ssa > TINY`, `aod > TINY` (NWP :625-635, AES :638-648) | ratio, or 0, 1, the un-normalised value | C1 blend of the two over `TINY < x < TINY + width` | `presence_width` 1e-9 (optical depth) | 1.0 plume, 9.3e-1 mixed (albedo and asymmetry of levels with optical depth below 1e-9), 2.9e-10 scattering moments | none |
+| `ssa_prof > TINY`, `aod_prof > TINY` (NWP :456-466, AES :409-420), `ssa > TINY`, `aod > TINY` (NWP :625-635, AES :638-648) | ratio, or 0, 1, the un-normalised value | C1 blend of the two over `TINY < x < TINY + width` | `presence_width` 1e-9 (optical depth) | 1.0 plume, 9.3e-1 mixed (albedo of levels with optical depth, asymmetry of levels with scattering depth below 1e-9), 2.9e-10 scattering moments | none |
 | `MAX(1e-6, ref)`, `MAX(0.1, fac)`, `MIN(.., 3)` (NWP :773-774) | hard | `max_rel`, `min_rel` | `limiter_rel_width` 0.01 | 2.5e-3 at the upper limit, 8.3e-4 at the floor, 8.3e-5 at the lower limit, relative to the largest factor 3 (0.25 % of the limit itself in each case) | none: the factor stays in [0.1, 3] |
 
 The normalisation `prof/beta_sum` (through `stable_div`, same value, derivative without `beta_sum**2`) uses the ramped values, so the first two rows move optical depth between levels only.
@@ -381,6 +381,7 @@ Stage D (jobs in the throwaway tree):
 | 11936238 (commit 89a874fe68) | `year == 1850` for `year <= 1850`, NWP, then AES | no plumes before 1850: 2 each |
 | | orography weight written as `1 - step(oro - z)` | NaN orography, default: 1 |
 | | geometry factors returned without their gradient | gradient to the plume table; cached factors: 2 |
+| 11937339 (commit 18b3ec1f29) | 251 years whatever the table | the table sets the number of years: 1 |
 
 ## Known failure conditions of ICON (not banked, votes D5 and F1)
 
@@ -607,6 +608,11 @@ Prompts and answers: `reviewD<round>_*` and `glm_D<round>_*` in the log director
 | GLM D2, harness and tests (`reviewD2F_glm.answer`, commit d12e159cb9: SHIP) 1 | the float32 test drops the droplet ratio of the AES interface | refuted: `[:4]` keeps optical depth, albedo, asymmetry AND the ratio; the geometry factors are dropped |
 | GLM D2 2 | no run shows the oracle job failing on a moved bank | done: job 11937106, on a throwaway commit with one banked value moved by one unit in the last place (its manifest line refreshed), ends `GATE FAILED: banked fixtures moved`, `ORACLE_JOB_FAILED`, exit status 1 |
 | GLM D2, port (`reviewD2P_glm.answer`, commit d12e159cb9: SHIP) 1, 2 | for `beta_a = 1` ICON's power is 1 at the clip, the default 0; `max_rel` lies up to `width/4` above the larger operand | the first is now in the docstring; the second is the repo helper's documented formula and moves the factor inside its limits |
+| codex D7 (job 11937410, commit 18b3ec1f29: FIX) 1 | the test of the reused factors looks at the optical depth, which f3 and f4 do not enter | confirmed; the droplet ratio added, there and (author) in the finite-difference test of the AES interface, with mutants |
+| codex D7 2 | `depth >= TINY` for `depth > TINY` would pass | confirmed; test at the smallest normal number and one unit above it, with a mutant |
+| codex D7 3 | the asymmetry is ramped on the scattering depth, the docstring said optical depth | confirmed; reworded |
+| codex D7 4 | the rule checks of that commit were still running when the log was read | finished since: job 11937337, `1 failed, 15526 passed, 4 skipped`, the failure of `origin/main` |
+| GLM D3 (`reviewD3G_glm.answer`, commit 18b3ec1f29: SHIP) 1, 2 | an infinite height at an infinite orography; the background weight not compared in the test of the short table | neither state nor defect plausible, as GLM says; no change |
 | author of stage D | illegal widths were tested at one of the four functions that check them; the output type in float32 was not tested; nor a table with fewer years, where JAX would clamp the index | all added |
 
 ## OPEN FOR COORDINATOR

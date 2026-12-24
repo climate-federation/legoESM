@@ -118,6 +118,21 @@ def _present_mixed(table, bank, variant, config, x):
     return jnp.array([out[1][0, -1, 0], out[2][0, -1, 0]])
 
 
+@pytest.mark.parametrize("variant", ["nwp", "aes"])
+def test_optical_depth_threshold_is_exclusive(variant, table, bank):
+    """ICON divides only by a depth ABOVE the smallest normal number: at it, the albedo stays the scattering
+    depth itself (hard form and default); one unit in the last place above it, the hard form divides."""
+    tiny = np.finfo(np.float64).tiny
+    z = bank["switch"]
+    host = [jnp.asarray(z[f"in_{k}"])[:1] for k in ("lon_rad", "lat_rad", "zf", "dz_td", "oro")]
+    add = {"nwp": sp.nwp_add_bc_aeropt_splumes, "aes": sp.aes_add_bc_aeropt_splumes_opt}[variant]
+    one = jnp.ones((1, 16, 1))
+    for depth, config, want in ((tiny, HARD, tiny), (tiny, DEFAULT, tiny), (np.nextafter(tiny, 1.0), HARD, 1.0)):
+        out = add(table, (2005, 182, 365, 0), *host, jnp.array([14000.0]), jnp.array([15000.0]), depth * one, one,
+                  0.5 * one, config=config)
+        assert float(out[1][0, -1, 0]) == want                     # top level, above 15 km: no plume
+
+
 def _probe(name, table, bank, config):
     """x in (0, 1) across the smoothing band of one switch -> the outputs behind it, of order one."""
     name, _, variant = name.partition("-")
@@ -207,7 +222,8 @@ def test_default_gradient_to_the_state(variant, table, bank):
             return jnp.mean(weight[:, 0, 0] * sp.nwp_cloud_num_scaling_factor(table, (1900, 182, 365, 0), date, *host))
         fn = {"nwp": sp.nwp_add_bc_aeropt_splumes, "aes": sp.aes_add_bc_aeropt_splumes_opt}[variant]
         out = fn(table, date, *host, wv1, wv2, aod * (1.0 + v[3]), ssa * (1.0 + v[4]), asy * (1.0 + v[5]))
-        return sum(jnp.mean(weight * a) for a in out[:3])
+        ratio = jnp.mean(weight[:, 0, 0] * out[3]) if variant == "aes" else 0.0
+        return sum(jnp.mean(weight * a) for a in out[:3]) + ratio
 
     zero = [jnp.zeros_like(a) for a in (zf, dz, z_sfc, aod, ssa, asy)]
     for i in range(3 if variant == "droplet_factor" else 6):
@@ -300,7 +316,8 @@ def test_default_gradient_to_the_plume_table(bank):
     @functools.partial(jax.jit, static_argnums=1)
     def later(table, reuse):                    # the AES factors of a first call, handed to a second one
         f = sp.aes_add_bc_aeropt_splumes_opt(table, date, *host, *optics)[4] if reuse else None
-        return jnp.mean(sp.aes_add_bc_aeropt_splumes_opt(table, (2006, 1, 365, 0), *host, *optics, f=f)[0])
+        aod, *_, ratio, _ = sp.aes_add_bc_aeropt_splumes_opt(table, (2006, 1, 365, 0), *host, *optics, f=f)
+        return jnp.mean(aod) + jnp.mean(ratio)                     # f3, f4 enter only the ratio
 
     table = cp.parameter_table(sp, z)
     for a, b in zip(jax.grad(later)(table, True), jax.grad(later)(table, False)):

@@ -75,8 +75,9 @@ Smooth default against the hard limit, on the banked fixtures (per column in
   ICON gives none: 1.9e-1 of the largest plume optical depth of any level (mixed 8.9e-2) with
   the plumes' albedo and asymmetry instead of 1 and 0, and 4.4e-3 in ``dNovrN``.  There the
   column sum is not ICON's;
-* the albedo and asymmetry of levels with an optical depth below 1e-9 change by up to their
-  full value; the optical depth, its scattered part and its first moment by 3e-10 or less;
+* the albedo of levels with an optical depth below 1e-9 and the asymmetry of levels with a
+  SCATTERING depth below 1e-9 change by up to their full value; the optical depth, its
+  scattered part and its first moment by 3e-10 or less;
 * the droplet-number factor differs by at most 0.25 % within 1 % of the floor or a limit and
   stays inside [0.1, 3]; a NaN stays NaN, where ICON's MAX and MIN return a limit.
 
