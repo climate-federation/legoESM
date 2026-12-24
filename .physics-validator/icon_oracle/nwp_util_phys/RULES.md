@@ -551,6 +551,12 @@ one correction of this file (done).
 2. The check of the bin positions accepted 132 times the same one. HELD, they must differ; tested.
 It found all answers to GLM right and the comparison logs of the commit complete.
 
+### Round 6 (codex, commit b4d61089d8, job 11936272): FIX, text only
+
+Asked to compare every number of the record with the logs and the gap table, it named: the inversion weights differ by 1
+at NEAR ties, not at ties; four rounded values of the switch table (1.2e-3 m/s, 0.14 %, twice 1.1e-5 kg/kg); 15, not 16,
+different tree mutants in stage C; gusts can be negative for negative tuning factors. All HELD, corrected.
+
 ### GLM round 1 (request `reviewBC_4`: the Fortran and the whole module of commit ca9a2b39a9): FIX
 
 1. "BUG: the operand order of MAX / MIN is inconsistent from site to site, so some site cannot match; `u_env = NaN` gives
@@ -604,12 +610,12 @@ columns of that switch, "all" the largest on the 28 stage A files.
 | `gust_nonlin` :103 | `MAX(0, .)` | C1 positive part, band 1 % of `0.2 (ff10m + offset)` | positive_part_rel_width | 2.7e-3 m/s |  |
 | `mtn_lim` :105 | `MIN(1, 2 - base/lim)` | C1 minimum | limiter_rel_width | 3.0e-2 m/s |  |
 | `mtn_lim` :105 | `MAX(0, .)` | C1 positive part, band 1 % of `2 + base/lim` | positive_part_rel_width | 8.9e-2 m/s |  |
-| `calc_ustar` :125 | `MAX(tcm, 5e-4)` | C1 maximum | limiter_rel_width | 1.1e-4 m/s in u*, 1.1e-3 m/s in the gust | 3.6e-4 m/s in u* |
+| `calc_ustar` :125 | `MAX(tcm, 5e-4)` | C1 maximum | limiter_rel_width | 1.1e-4 m/s in u*, 1.2e-3 m/s in the gust | 3.6e-4 m/s in u* |
 | `nwp_con_gust` :152 | `MAX(0, V_850 - V_950)` | C1 positive part, band 1 % of the sum | positive_part_rel_width | 1.8e-2 m/s | 6.9e-2 m/s |
 | `rel_hum_ifs` :324 | `IF (temp > t3)` | weight of the blend uses a C1 `MIN(T, t3)`, band +-0.05 K | temperature_width_K 0.1 | 9.0e-6 % RH | 1.6e-6 % RH |
-| `rel_hum_ifs` clip :499 | `MIN(100, rh)` | C1 minimum, band +-1 % | limiter_rel_width | 0.20 % RH | 0.15 % RH |
-| tracer clip :625, :628 | `MAX(0, rho q + dt tend)`, `MIN(0, .)` booked | booked part = C1 minimum with 0 over +-0.5 % of the norm of the two terms, kept part = the rest (`_split`: `neg = MIN(0, x) - (W/2 - |x|)^2 / (2 W)`; the norm has its largest term taken out, whose square then cannot underflow in float32) | positive_part_rel_width | 2.9e-7 kg/kg (qc 2e-4); vapour 1.2e-5 kg/kg (of 8e-3) | 2.7e-5 kg/kg (`twomom`), all five booked clips together |
-| vapour deficit :655-656 | `MIN(0, rho q_v)`, `MAX(0, .)` | same, norm of vapour's two original terms and the clipped mass | positive_part_rel_width | 1.2e-5 kg/kg vapour, 3.8e-6 kg/m2/s rain | as above |
+| `rel_hum_ifs` clip :499 | `MIN(100, rh)` | C1 minimum, band +-1 % | limiter_rel_width | 0.20 % RH | 0.14 % RH |
+| tracer clip :625, :628 | `MAX(0, rho q + dt tend)`, `MIN(0, .)` booked | booked part = C1 minimum with 0 over +-0.5 % of the norm of the two terms, kept part = the rest (`_split`: `neg = MIN(0, x) - (W/2 - |x|)^2 / (2 W)`; the norm has its largest term taken out, whose square then cannot underflow in float32) | positive_part_rel_width | 2.9e-7 kg/kg (qc 2e-4); vapour 1.1e-5 kg/kg (of 8e-3) | 2.7e-5 kg/kg (`twomom`), all five booked clips together |
+| vapour deficit :655-656 | `MIN(0, rho q_v)`, `MAX(0, .)` | same, norm of vapour's two original terms and the clipped mass | positive_part_rel_width | 1.1e-5 kg/kg vapour, 3.8e-6 kg/m2/s rain | as above |
 | rain :663-664 | `MAX(0, rain + clip)`, `MIN(0, .)` | same, norm of rate and clip | positive_part_rel_width | 3.6e-7 kg/m2/s, taken from snow | 1.5e-5 kg/m2/s; 2.9e-4 for a time step of 1 s |
 | snow :665 | `MAX(0, snow + rest)` | same | positive_part_rel_width | 1.8e-7 kg/m2/s, created | 1.6e-5 kg/m2/s; 3.8e-4 for a time step of 1 s |
 | ART tracers :744 | `MAX(0, c + dt tend/rho)` | C1 positive part, band 1 % of the two terms | positive_part_rel_width | 3.0e-10 kg/kg (of 1e-7) | 1.8e-9 |
@@ -668,10 +674,11 @@ What the smoothing does to invariants:
   routine no temperature; the latent heat of the clipped mass is therefore not booked anywhere (OPEN 6).
 - ICON accumulates the UNcorrected convective rates (:800-812): accumulated precipitation is larger than what the
   corrected rates deliver by the water taken from rain and snow (OPEN 6).
-- No tracer, rate or gust becomes negative.
-- `inversion_level_weights`: a tie or a gradient just above the limit gives a small weight where ICON's strict
-  comparison decides fully, so the weight gap reaches 1 at such columns (`inversion_exact`, `inversion_f32edge`);
-  this is the nature of an index and has no smaller smooth form.
+- No tracer or rate becomes negative, and no gust with ICON's (positive) tuning values.
+- `inversion_level_weights`: a gradient that exceeds the limit or its neighbour by next to nothing gets a weight near 0
+  where ICON's strict comparison decides fully, so the weight gap reaches 1 in such columns (`inversion_exact`, columns 4
+  and 5); at exact equality both forms say no and there is no gap. This is the nature of an index and has no smaller
+  smooth form.
 
 ## OPEN FOR COORDINATOR (not decided here)
 
@@ -722,7 +729,7 @@ commit they were given on, are in `icon_port_jobs/scope2/nwp_util_phys/verdicts.
   - port against ICON: 205 of 205 arrays bitwise, eager and jit; 7 of 7 mutants of the comparison;
   - both test files pass; tree mutants, one edited site each, all caught by the test named for them: 19 of the booked
     clip, the last clip and the residual (11933986, script `mutants4.py`); stage C: 14 other sites (11932633) and the
-    two gradient paths of `swdir_s` / `rel_hum` (11932863);
+    gradient path of `rel_hum` (11932863);
   - contracts, param specs, inline coefficients, private imports, dispatch, strict validation 865 passed; constants 7315
     passed; saturation and formula re-implementation 7339 passed, 1 failed; reachability, collector, undefined names 42
     passed, 3 failed, 1 skipped (import boundaries: import-linter is not installed here).

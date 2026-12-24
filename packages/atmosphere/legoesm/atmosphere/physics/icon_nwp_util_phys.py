@@ -52,7 +52,8 @@ KNOWN DIFFERENCES (smooth default against ICON), measured per column on the bank
 * tracers, only within 0.5 % of exhaustion: 2.7e-5 kg/kg, corrected rain and snow 1.6e-5 kg/m^2/s (3.8e-4 for a
   time step of 1 s); numbers 9e2 per kg (``set_qnr`` below 1e-9 kg/m^3);
 * water created beyond ICON's own: 1.8e-7 kg/m^2/s (9.8e-3 for a time step of 1 s, ICON itself up to 7.2e-2 there);
-* inversion weights: up to 1 where a gradient sits on ICON's limit or ties with its neighbour.
+* inversion weights: up to 1 where a gradient exceeds ICON's limit or its neighbour by next to nothing (at equality
+  both forms say no).
 
 Water budget.  ICON's clip creates water once vapour, rain and snow are exhausted, and its last clip creates what it
 raises to zero.  Both are kept and RETURNED (``water_residual``): water after = water before + tendencies + residual,
@@ -61,7 +62,7 @@ at most 0.125 % of the norms of the terms of every clip on the way (each tracer,
 ICON; its last clip removes up to 1.5e-10 kg/kg from values below 1e-9.  No C1 form neither
 creates nor loses water there: with ``W`` the water left along a path that exhausts the last payer, "non-negative" and
 "closed for ``W >= 0``" force slope 1 above and slope <= 0 below ``W = 0``; a one-sided form would lose water instead
-(vote D1).  Nothing becomes negative.  The clip moves water between species without latent heat (ICON).
+(vote D1).  No tracer or rate becomes negative.  The clip moves water between species without latent heat (ICON).
 """
 from __future__ import annotations
 
