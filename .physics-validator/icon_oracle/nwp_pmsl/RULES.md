@@ -224,7 +224,8 @@ Measured facts the port can rely on (banked fixtures, job in HANDOFF):
 
 Three width fields of `IconPmslConfig`; 0 is ICON's hard switch, `ICON_PMSL_HARD_LIMIT` sets all three to 0.
 All bands lie on one side of ICON's threshold except the two clamps (both sides), and outside its band every
-switch is ICON exactly, but for the last row of the table and the dropped GME test (at most 1.5e-11 Pa outside the bands). Gap = |smooth - hard port| in Pa with only that width at its default; "band columns" =
+switch is ICON exactly, but for the last row of the table and the dropped GME test (fourth row; it also acts where the terrain is 1e-4 to
+1.5e-4 m, by round-off: 1.5e-11 Pa in the banked columns, 2.9e-11 Pa at most in 4e5 random ones, job 11938328). Gap = |smooth - hard port| in Pa with only that width at its default; "band columns" =
 case `smooth_bands` (surface or lowest-level pressure 950 hPa), 0.3 / 0.7 of the way into the band
 (job 11932341).
 
@@ -233,15 +234,15 @@ case `smooth_bands` (surface or lowest-level pressure 950 hPa), 0.3 / 0.7 of the
 | GME surface colder than 255 K (:142) | `IF (T < t_low) T = 0.5*(t_low+T)` | blend with a C1 step in `t_low - T` | `temperature_width_K` = 0.1 K | 0.51 / 0.33 (800 m), 0.17 / 0.11 (-300 m) | none found |
 | GME sea level warmer than 290.5 K (:148, :152) | `T_msl = t_high` | same | same | 0.40 / 0.26 (800 m), 0.12 / 0.08 (-300 m, where both temperatures jump by 0.98 K and their mean does not) | `T_msl <= t_high`: exceeded by up to 0.026 K |
 | GME surface warmer than 290.5 K (:149-151) | both temperatures become `0.5*(t_high+T)` | same | same | 5.4e-6 / 2.2e-6 (the blend keeps the mean of the two temperatures) | none found |
-| GME `ABS(ztmsl-ztstar) < 1e-6` (:157) | `zalph = 0` | the test is dropped if the width is not 0: `rd*(T_msl-T_sfc)/geop_sfc` is smooth, its divisor is static (vote C3) | same | 8.5e-6 (column 5e-7 K below the limit) | none |
+| GME `ABS(ztmsl-ztstar) < 1e-6` (:157) | `zalph = 0` | the test is dropped if the width is not 0: `rd*(T_msl-T_sfc)/geop_sfc` is smooth, its divisor is static (vote C3) | same | no band: 8.5e-6 in the banked column (surface 5e-7 K below 290.5 K, sea level capped, 800 m). It is largest 1e-6 K below the limit and grows with the terrain: 1.7e-5 at 800 m, 4.4e-4 at 8500 m, both at 950 hPa (job 11938328, vote R1) | none |
 | IFS surface colder than 255 K, warmer than 290.5 K (:279-285) | average with the limit | blend | same | methods 4, 5: 0.51 / 0.33 and 0.025 / 0.18 (800 m); method 3: 0.26 / 0.17 and 0.025 / 0.18 | none found |
 | IFS cap of the sea-level temperature (:289-297) | three-way IF | nested blend: `warm` weight on `T_sfc - t_high`, `over` weight on `T_msl - t_high` | same | 0.40 / 0.26 (800 m); 7.4 / 4.8 (methods 4, 5 at 6500 m) | `T_msl <= t_high`: up to 0.026 K |
-| the same line, method 3 with a surface below 255 K and terrain above 5462 m | `T_msl` jumps from the unlimited temperature to `t_high` | the ramp replaces the jump | same | 1688 / 454 at 6500 m; ICON's own jump there is 2182 Pa | none |
+| the same line, method 3 with a surface below 255 K and terrain above 5462 m | `T_msl` jumps from the unlimited temperature to `t_high` | the ramp replaces the jump | same | 1688 / 454 at 6500 m; ICON's own jump there is 2182 Pa. Both grow with the terrain: 8609 Pa of jump at 8000 m, 950 hPa (job 11938087) | none |
 | SAI 255.65 and 290.65 K (:442-445) | average with the limit | blend | same | 1.2 / 0.78 and 0.91 / 0.58 (2000 m) | none found |
 | SAI `MIN(298.15, T)` (:446) | `MIN` | `T` minus a C1 positive part of `T - 298.15` (vote C4) | same | 1.1 / 0.45 (2000 m) | `T <= 298.15`: exceeded by up to 0.0148 K (4/27 of the width) |
 | SAI lapse-rate clamps (:410-411) | `MAX`, `MIN` | `max_rel`, `min_rel`, exact outside about +-1 % of each limit | `limiter_rel_width` = 0.01 | 0.12 / 0.02 (-8 K/km), 0.07 / 0.014 (-5 K/km) | the gradient stays above -8 and below -5 K/km (`max_rel` >= MAX, `min_rel` <= MIN), but reaches the limits only outside the band |
 | formula choice `ABS(gradient) > 1e-4` (:302, :464, :473, :483) | IF / ELSE | blend of the two exponents over `|gradient|` = 1e-4 .. 1.02e-4 K/m (vote C6) | `comparison_rel_width` = 0.01 | IFS 8.7e-4 / 2.4e-4; SAI step 1 1.5e-5 / 4.3e-6, step 2 8.3e-4 / 2.4e-4, step 3 1.3e-5 / 3.7e-6 | none |
-| the same choice, methods 3, 4, 5 with terrain within 1e-4 m of sea level (:300-308) | the first formula integrates over `MAX(1e-4,abs(z))`, the second over `z`; a temperature difference of 1e-8 K selects | always the second formula: `where(abs(z) < 1e-4, 0, gradient)` in front of the test, a selection on the height only (vote D1) | same (not 0) | no band: up to 1.3e-3 Pa in every such column in which ICON takes the first formula (`thresholds`, 240 K at terrain 0, method 3) | none; the default returns the surface pressure at terrain 0 exactly, ICON's method 3 does not |
+| the same choice, methods 3, 4, 5 with terrain within 1e-4 m of sea level (:300-308) | the first formula integrates over `MAX(1e-4,abs(z))`, the second over `z`; a temperature difference of 1e-8 K selects | always the second formula: `where(abs(z) < 1e-4, 0, gradient)` in front of the test, a selection on the height only (vote D1) | same (not 0) | no band, every such column in which ICON takes the first formula: 1.33e-3 Pa at most in the banked columns (`thresholds`, 240 K at terrain 0, method 3); it grows with pressure and in colder columns, 1.9e-3 Pa at 180 K and 1080 hPa (job 11938087) | none; the default returns the surface pressure at terrain 0 exactly, ICON's method 3 does not |
 
 Largest gaps outside that case, all widths at default: GME 4.3 Pa (`free_random` 078: terrain 4627 m,
 sea level 0.05 K above 290.5 K), DWD 0.12 Pa and SAI 1.8e-3 Pa (`icon_alt`), SAI 4.6e-2 Pa (`thresholds`), and 1.2e-3 Pa in `icon_default` (terrain 1e-5 m).
@@ -403,6 +404,18 @@ Stage D (`testD_`, `testDo_`, `compareD_`, `rulesD_`, `oracleD_`, `extraD_`, `pr
 | 11937362, 11937363, 11937364, 11937365, 11937366, 11937367 | d44548b603 | both test files; comparison and gap table; rule checks; oracle; other repository checks | `58 passed`; `21 passed`; `122 arrays, 122 BITWISE, 0 differ`, `60 arrays, 60 BITWISE, 0 differ`, `GAPS_SAME_BYTES`; `1 failed, 15526 passed, 4 skipped`, the same failure as in job 11932058; `ORACLE_JOB_DONE`; `3 failed, 3714 passed, 3207 skipped`, the three of job 11932419 |
 | 11937525 | d44548b603 | sign of ICON's `SIGN` at terrain -0.0 (`probeD_sign.py`) | `RESULT copysign: 0 columns differ`; `RESULT where(z<0): 2 columns differ` |
 | 11937604, 11937605, 11937606, 11937607, 11937608, 11937609 | 272232dc7b | both test files (the second with control `ifs_sign`); comparison and gap table; rule checks; other repository checks; oracle | `58 passed`; `22 passed`; `122 arrays, 122 BITWISE, 0 differ`, `60 arrays, 60 BITWISE, 0 differ`, `GAPS_SAME_BYTES`; `1 failed, 15526 passed, 4 skipped`, the same failure as in job 11932058; `3 failed, 3714 passed, 3207 skipped`, the three of job 11932419; `ORACLE_JOB_DONE` |
+| 11937770, 11937771, 11937772, 11937773, 11937774 | 4217e4c1f0 | both test files; comparison and gap table; rule checks; other repository checks | `58 passed`; `22 passed`; `122 arrays, 122 BITWISE, 0 differ`, `60 arrays, 60 BITWISE, 0 differ`, `GAPS_SAME_BYTES`; `1 failed, 15526 passed, 4 skipped`, the same failure as in job 11932058; `3 failed, 3714 passed, 3207 skipped`, the three of job 11932419 |
+
+Stage E, the independent audit, and the repair after it (`auditE_*`, `probeR_<job>.log`):
+
+| job | commit | what it did | decisive log lines |
+|---|---|---|---|
+| 11938053, 11938054, 11938055, 11938056, 11938057, 11938058 | 4217e4c1f0 | the audit's own run of the tests, the comparison, the rule checks, the other checks and the oracle | the same lines as above; `ORACLE_JOB_DONE` |
+| 11938086 | 4217e4c1f0 (mutant tree) | five planted changes chosen by the audit (`auditE_mutants.sh`) | no change `17 passed`; the changes fail 3, 3, 3, 4 and 2 tests; `MUTANTS_DONE` |
+| 11938087 | 4217e4c1f0 | size of the sea-level gap and of the jump of method 3 outside the banked columns (`auditE_probe.py`) | `D1GAP p=108000.0 m=3: max 1.8620e-03 Pa at z=0.0 T=180.0`; `JUMP p=95000.0 z=8000.0 T=222.00: hard -8609.1 Pa` |
+| 11938123 | 4217e4c1f0 | the comparison with XLA's own `exp` and `log` | `60 arrays, 12 BITWISE, 48 differ`, at most 7.858e-10 Pa |
+| 11938197 | 4217e4c1f0 | both test files with numpy's AVX-512 loops off, as on GitHub's machines | `INDICATOR np.log10(float32 2.24) = 0.350248`; `80 passed` |
+| 11938328 | 4217e4c1f0 | size of the dropped GME test, and random columns outside every band (`probeR_bounds.py`) | `GME below 290.5 K, z=8500.0: n=400 max 4.4372e-04 Pa`; `GME terrain 1e-4..1.6e-4 m: n=399449 max 2.9104e-11 Pa`; `GME outside the bands: n=399131 max 0.0000e+00 Pa`, the same for methods 3, 4 and 5. A first run, job 11938311, took the band of method 3, 4, 5 above 290.5 K half as wide as it is in the input temperature and reported 9.1 Pa from inside it |
 
 The jobs of the reviewed head are named in the pull request.
 
@@ -461,7 +474,8 @@ outcome (result 0). Also not compiled: the OpenACC variant of `start_idx_diff_th
 - Standalone functions: nothing calls them, and the repo's `psl` diagnostic is not changed.
 - A column that does not reach `zpbl1` or `zpbl2` above its lowest level gives NaN (P18), where ICON stops the run.
 - Methods 3, 4 and 5 with terrain within 1e-4 m of sea level: the default does not reproduce ICON's constant-gradient formula
-  there (up to 1.3e-3 Pa, vote D1).
+  there (vote D1): 1.33e-3 Pa at most in the banked columns; it grows with pressure and in colder columns, 1.9e-3 Pa at 180 K and
+  1080 hPa (job 11938087).
 - The level index and weight are exact, not smoothed: they read heights only, which ICON keeps fixed. A caller whose
   heights are model state gets kinks where a level passes the height searched for (section "Smooth default"), and with
   SAI a jump where the lowest level passes `-extrapol_dist` (500 m) above the target: ICON applies the limits 255.65 and
@@ -474,6 +488,9 @@ outcome (result 0). Also not compiled: the OpenACC variant of `start_idx_diff_th
 Prompts and answers: `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/nwp_pmsl/voteA*`
 (codex jobs 11922603, 11922619, 11922659, 11922681, and 11922719 for Q27-Q29; GLM through its tool, which
 refused requests for about an hour, so its answers to Q26-Q29 came after the two other votes).
+GLM's answers to Q1-Q29, B1-B9 and C1-C10 were not saved when they were given. They were copied on 2026-12-24 from the
+transcripts of the agents that had asked, with prompt, time and call number, to `voteA_glm_1`, `voteA_glm_2`, `voteA3_glm`,
+`voteA4_glm`, `voteB_glm` (B1-B9, C1-C8) and `voteC2_glm` (C9, C10) in the same directory; all 48 letters are those of the tables.
 
 | id | question | Claude | GLM | codex | result |
 |---|---|---|---|---|---|
@@ -591,7 +608,15 @@ Stage D (2026-12-24; `voteD1_*`, `voteD4_*`, `voteD6_*`, `voteD7_*` (D7-D13), `v
 | D15 | remaining made-up inputs of the two test files, listed in `voteD14_body.md`: lowest level at 0.99 of the surface pressure (terrain 0), level indices 0 and 1, start height 150 m, 280 K and 950 hPa in the no-level-pair test, the refused methods 1, 2, 6 and settings, width -0.1, full levels 900 / 200 / 100 / 5 m above ground (slope test) (A) | A | A | A | A |
 | D16 | every other literal of the two test files at commit 272232dc7b is an array shape, a file name or a count that follows from the fixtures, and stays (A) | A | A | A | A |
 
+After the audit (2026-12-24; `voteR1_*`; codex job 11938396; GLM through the shared queue, answer `voteR1_glm.answer`).
+
+| id | question | Claude | GLM | codex | result |
+|---|---|---|---|---|---|
+| R1 | vote C3 again, whose prompt had called the difference "at most about 4e-10 of the pressure"; it is up to 4.7e-9 of the surface pressure at 8500 m of terrain: keep the GME test dropped at the default and state the sizes (A) / a ramp of 0.1 K instead (B) | A | A | A | A |
+
 Notes on the votes.
+- R1: GLM estimated 1.6e-4 Pa at 8500 m instead of 4.4e-4 Pa. Its estimate takes the surface pressure; the difference is relative to the reduced
+  pressure, 2.6e5 Pa there, which gives 4.4e-4 Pa.
 - D11: with an expected slope of 0 a relative tolerance demands exactly 0, which is stricter than GLM's 1e-14; the slopes are exactly 0.
 - H2: codex first preferred 1e-3 m because the prompt said that this step agrees to 2.5e-7 in every column. That was wrong for
   method 5: four columns with terrain 1 mm from an end of the ramp (1499.999, 1500.001, 1999.999, 2000.001 m) are then
@@ -781,8 +806,8 @@ The agent of this stage did not write the code. The verification set was run fir
 - That is the finding of vote D1; fixed as voted. The hard form did not change (job 11936007: 122 and 60 arrays `BITWISE`), and in
   the gap table no entry changed; 68 were added to `comparison_rel_width` and the same 68 to `all`.
 
-Every review round by codex and GLM follows, but for the last one: its verdicts are on the commit that holds this text, so they are in
-`verdicts.txt` in the log directory and in the pull request.
+Every review round by codex and GLM follows, here and in the next section, but for the last one: its verdicts are on the commit that holds this
+text, so they are in `verdicts.txt` in the log directory and in the pull request.
 
 Round 1, commit 15b6178754. codex (job 11936182, `reviewD1_codex.out`): **FIX**, no BUG.
 1. The text promised a continuous pressure for heights that are state; SAI jumps where the lowest level passes 500 m above sea level, as in
@@ -835,6 +860,32 @@ operand order, level search clean; "3. None" (no branch on temperature that is h
 column is the analytic reduction, for GME it is so up to the truncation of its series (about 2.9 Pa at 3000 m by GLM's estimate, not measured) -> said; "within 2e-8" is relative ->
 said; the half-ulp assertion of the sea-level test can fail for method 3 only -> no change needed, methods 4 and 5 are controls there.
 
+Round 6, commit 4217e4c1f0 (text only since 272232dc7b). codex (job 11937775, `reviewD6_codex.out`): **SHIP**, four NITs "no change needed" (three
+confirm the record; the generated listing `banked/minmax_sites.txt` has trailing blanks). GLM (request `nwp_pmsl_reviewD4_1`,
+`reviewD4_glm.answer`): **SHIP**, two NITs "no change".
+
+## Audit and repair (stages E and R)
+
+The independent audit of 4217e4c1f0 ran everything again (jobs 11938053-11938058, 11938086, 11938123, 11938197) and found no fault in the code, the
+tests or the fixtures. It failed the head for one sentence in two places of this file: "up to 1.3e-3 Pa" for terrain within 1e-4 m of sea level is not a
+bound (job 11938087). Settled in one commit:
+1. Both sentences name the banked columns and give the size outside them. The jump of method 3 is given at 8000 m of terrain too.
+2. The same kind of sentence was looked for in this file and in the docstring. One more was wrong: the dropped GME test was said to act with
+   "at most 1.5e-11 Pa outside the bands", but the banked column with 8.5e-6 Pa is outside every band. Measured (job 11938328), the table row and
+   the docstring corrected, vote C3 asked again with the right size (R1).
+3. GLM's answers to 48 early votes were only in the tables here -> copied from the transcripts to the log directory (first lines of "Votes").
+4. GLM had never been shown the compiled-oracle harness -> reviewed now:
+   - Part 1, wrapper, stubs, `extract.py`, `run_oracle.py` with ICON's argument lists and its caller (request `nwp_pmsl_reviewH1_1`,
+     `reviewH1_glm.answer`): **SHIP**. "All six CALLs match ICON's dummy lists exactly", the block layout, the padding checks and the setting of the
+     module variables are clean. Six NITs "no change"; the first says that hand-set level indices are not checked before ICON reads with
+     them, and that the bitwise `-fcheck=all` build shows that no banked case reads out of bounds.
+   - Part 2, `fixtures.py` and the job file (request `nwp_pmsl_reviewH2_1`, `reviewH2_glm.answer`): **FIX** for one RISK. Ties, band
+     placements and the job file are clean: "No DONE-with-failed-gate path", "Banked numbers can't be wrong". The RISK: "GME's
+     |gradient|>1e-4 switch ... has no band columns" -> refuted, GME has no such switch. In `mo_nh_diagnose_pmsl.f90` the gradient threshold stands at
+     :242, :302 (IFS) and :375, :464, :473, :483 (SAI) only; the 1e-4 of GME (:159) is a terrain height in m, state-independent (vote C5), and
+     GME's only other test, |T_msl - T_sfc| < 1e-6 K, has its banked column. The request had listed the limits without saying that this one belongs to IFS
+     and SAI. Six NITs, one of them that `NPROMA` is unused in `fixtures.py`: `run_oracle.py` reads it from there.
+
 ## OPEN FOR COORDINATOR
 
 1. Answered: the three level routines are ported with this scheme (vote of the coordinator, 3 of 3).
@@ -851,7 +902,7 @@ existing default, deck, tolerance or test is changed. Existing files the branch 
 `packages/core/legoesm/constants.py` (one new constant after `Omega_icon`) and
 `packages/ml/legoesm/training/param_collector.py` (one line after `microphysics.config`).
 
-Stages A, B and C are done for all six routines; stage D is under way (this file cannot name its own last commit: see
+Stages A to D are done for all six routines; the first audit (stage E) asked for changes of texts, which are made (this file cannot name its own last commit: see
 `verdicts.txt` in the log directory for the reviewed head and both answers, and the pull request).
 
 | | oracle | hard port, bitwise | differentiable default and records |
@@ -869,8 +920,7 @@ What proves it (Evidence table)
   also fails on the branch point (jobs 11937607, 11932419). Three tests of `test_param_collector.py` fail from the branch's old base; they
   are fixed on newer main (fce314a316).
 
-Next: stage D ends with SHIP of codex and GLM on one head and the pull request with the section "Known limits"; then the
-independent audit (stage E) and the coordinator's merge.
+Next: SHIP of codex and GLM on the head of the repair, then the second audit (stage E) and the coordinator's merge of pull request 3084.
 - The mutant tree `_icon2_nwp_pmsl_mut` is removed after each use; `mutantsCL.sh` in the log directory plants the five changes again.
 
 How to rerun: `sbatch -o <log> .../scope2/run.sbatch <job tree> <sha> "<command>"` with the commands at the top of
