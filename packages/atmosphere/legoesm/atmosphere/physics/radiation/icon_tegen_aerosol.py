@@ -17,9 +17,10 @@ absorption, scattering and asymmetry per band.
 Bitwise translation (``.physics-validator/icon_oracle/nwp_tegen_aerosol_optics/RULES.md``): Fortran evaluation order is
 kept; every MIN / MAX has the operand order gfortran 10.2 -O0 chose at its call site (it decides what a NaN does);
 EXP / LOG / SIN go through the ``_exp``, ``_log``, ``_sin`` hooks that the oracle compare swaps for glibc's.  In float64
-the port is bitwise equal to the compiled routines on every banked case under the fixed XLA flags; with XLA's own
-functions and default flags the layer optical depths differ by at most 8.5e-15.  Other precisions follow the inputs and
-are not compared.
+the port is bitwise equal to the compiled routines on every banked case under the fixed XLA flags (the band product to
+ICON's matmul as gfortran inlines it; the library matmul of an unoptimised build differs by up to 2 units in the last
+place).  With XLA's own functions and default flags the layer optical depths differ by at most 8.5e-15.  Other
+precisions follow the inputs and are not compared.
 
 Conventions: arrays ``(ncol, nlev)``, level 0 = model top, interfaces ``(ncol, nlev + 1)``; species last, in ICON's
 order sea salt, organics, black carbon, sulphate, dust; ``k850`` is ICON's 1-based level index.  The five optical depths
