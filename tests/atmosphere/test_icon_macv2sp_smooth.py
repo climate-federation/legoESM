@@ -124,8 +124,9 @@ def _present_mixed(table, bank, variant, config, x):
 def test_optical_depth_threshold_is_exclusive(variant, dtype, table, bank):
     """ICON divides only by a depth ABOVE the smallest normal number of its precision.  At it the albedo stays the
     scattering depth and the asymmetry (here 1) the first moment, hard form and default; one unit in the last place
-    above it the hard form divides both.  Without any aerosol the derivatives of albedo and asymmetry to the optical
-    depth are those of the scattering depth and of its first moment, 1 and 0.5."""
+    above it the hard form divides both.  The plumes alone have the albedo 1 and the asymmetry 0 at it.  Without any
+    aerosol the derivatives of albedo and asymmetry to the optical depth are those of the scattering depth and of its
+    first moment, 1 and 0.5."""
     tiny = np.finfo(dtype).tiny
     z, table = bank["switch"], jax.tree.map(lambda a: a.astype(dtype), table)
     host = [jnp.asarray(z[f"in_{k}"], dtype)[:1] for k in ("lon_rad", "lat_rad", "zf", "dz_td", "oro")]
@@ -138,7 +139,9 @@ def test_optical_depth_threshold_is_exclusive(variant, dtype, table, bank):
         return jnp.array([out[1][0, -1, 0], out[2][0, -1, 0]])
     for depth, config, want in ((tiny, HARD, tiny), (tiny, DEFAULT, tiny), (np.nextafter(tiny, dtype(1.0)), HARD, 1.0)):
         assert optics(depth, config, 1.0).tolist() == [want] * 2
+    one_plume = jnp.zeros((1, 1, 9), dtype).at[0, 0, 0].set(tiny)
     for config in (DEFAULT, HARD):
+        assert [float(a[0, 0]) for a in sp.nwp_sp_aop_profile_wavelength(table, 550.0, one_plume, config)] == [tiny, 1.0, 0.0]
         for jacobian in (jax.jacfwd, jax.jacrev):
             assert jacobian(optics)(dtype(0.0), config).tolist() == [1.0, 0.5]
 

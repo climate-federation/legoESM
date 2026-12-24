@@ -215,8 +215,10 @@ def test_nwp_week_ignores_the_time_of_day(table, bank):
 
 
 def test_aes_week_starts_exactly_at_its_boundary(table):
-    """2005.25 starts week 14 (0.25 * 52 = 13); the number just before it lies in week 13."""
-    for year_fr, week in ((np.nextafter(2005.25, 0.0), 13), (2005.25, 14)):
+    """2005.25 starts week 14 (0.25 * 52 = 13); the number just before it lies in week 13.  Week 2 of 2005 starts
+    365 / 52 = 7 days and 1661.5 seconds into ICON's count, on 7 January between 00:27:41 and 00:27:42."""
+    january = [sp.aes_year_fraction((2005, 7, 365, seconds)) for seconds in (1661, 1662)]
+    for year_fr, week in ((np.nextafter(2005.25, 0.0), 13), (2005.25, 14), (january[0], 1), (january[1], 2)):
         np.testing.assert_array_equal(sp.aes_set_time_weight(table, year_fr)[1], table.ann_cycle[:, week - 1])
 
 
