@@ -247,8 +247,8 @@ To rerun the oracle (about 2 minutes): `sbatch -o <log> --export=ALL,WT=<job tre
 no untracked file. `scope2/upatmo_nlte_co2_o3_ir/submit.sh "<message>" <paths>` commits, pushes, moves the job tree and submits it (`NOJOB=1`: commit and push only).
 
 For stage B:
-- Start with the four interpolation functions, then `nlte_set_co2`, `nlte_matrix`, `nlte_recurrence`, `nlte_escape`, `nlte_nir`, last `nlte_heating`. Each has its own case, so a mismatch in `heat_*` can be
-  narrowed down by routine.
+- Start with the four interpolation functions, then `nlte_set_co2`, `nlte_matrix`, `nlte_recurrence`, `nlte_escape`, `nlte_nir`, last `nlte_heating`. Each has its own case (`intp_coeffs` and `intp_with_coeffs`
+  share one, with separate outputs `f`, `k` and `y`), so a mismatch in `heat_*` can be narrowed down by routine.
 - `exp` and `log` are the only library functions; bitwise needs glibc's.
 - To be voted: what the port does for the inputs ICON does not handle; how sunlit columns come in (mask from the cosine, or passed); where the tables live in the package (data file or generated module);
   module name and place (`physics/radiation/`).

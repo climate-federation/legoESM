@@ -222,8 +222,8 @@ def check(name, fx, out, K):
             raise SystemExit(f"{name}: sclrlw is not 1 - weight(x)")
         print(f"  {name}: x bit for bit ICON's on the {int(np.sum((w > 0.0) & (w < 1.0)))} levels between x = 9.25 and 10.57")
     if name == "set_co2":                                 # information: how near the uniform profiles come to the basis amounts
-        b = np.array([150e-6, 360e-6, 540e-6, 720e-6], np.float32).astype(np.float64)[:, None]
-        print(f"  set_co2: the four uniform CO2 profiles are the basis amounts to {np.max(np.abs(out['co2x'][-4:] / b - 1.0)):.1e} "
+        b = K["co2bas"][:, None]                          # this build's table
+        print(f"  set_co2: the four uniform CO2 profiles are the basis amounts to {np.max(np.abs(out['co2x'][-4:] - b) / b):.1e} "
               f"(relative), {int(np.sum(out['co2x'][-4:] == b))} of 120 values exactly")
     if name == "tables":
         # nlte_set_co2_pre skips j = 2 for i <= 5 (:1261); refcol also has no value where both levels coincide (:1266)
@@ -282,6 +282,8 @@ def fixtures_mode(lib_path, outdir, indir=None, heat=False):
         else:
             fx = complete(lib, name, fixtures.make(name, K))
         out = run_case(lib, name, fx)
+        if name == "tables":
+            K["co2bas"] = out["co2bas"]
         check(name, fx, out, K)
         done[name] = fx, out
         print(f"RESULT {name}: {({k: np.shape(v) for k, v in out.items() if name != 'tables'}) or 'module arrays'}"
