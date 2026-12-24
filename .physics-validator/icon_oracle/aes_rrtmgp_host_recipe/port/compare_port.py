@@ -247,8 +247,8 @@ class Tally:
     def check(self, where, port, ref):
         """Every array of ``ref`` accounted for; every array of ``port`` that ICON wrote compared bitwise."""
         for k in port:
-            if k.startswith("out_") and k not in ref:
-                self.fail(f"{where}/{k}", "an output of the port without reference")
+            if k.startswith(("out_", "cap_vmr_")) and k not in ref:
+                self.fail(f"{where}/{k}", "an output or a gas of the port without reference")
         for k, r in ref.items():
             name = f"{where}/{k}"
             if k in SKIP or k.split("_out_")[-1] in SKIP or k.removeprefix("out_") in SKIP:
@@ -352,6 +352,7 @@ MUTANTS = {
     "radii_from_scaled_path": ("icon_aes_radiation_inputs", "sw_radii = radii(spectral.sw_radius_limits)",
                                "sw_radii = prepare_cloud_particle_size_for_optics(cfg, spectral.sw_radius_limits, "
                                "zlwp * cfg.cinhoml_cfo, ziwp * cfg.cinhomi, cdnc, reff_ice, dz, land, glacier)"),
+    "gas_icon_does_not_have": ("icon_aes_radiation_inputs", "vmr=vmr, play=", "vmr=vmr | {'co': vmr['o2']}, play="),
     "surface_temperature_clamped": ("icon_aes_radiation_inputs", "tsfc=T_sfc",
                                     "tsfc=clamp_temperature(cfg, T_sfc, spectral.temp_min, spectral.temp_max)"),
 }
