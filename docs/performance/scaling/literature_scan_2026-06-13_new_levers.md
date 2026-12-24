@@ -78,7 +78,8 @@ BEFORE building. Both collapse at production/Ginsburg scale:
   The GRIST 44% was off a fp64 baseline. Ocean f32 path also already exists.
 - **#1 split-explicit wide-halo barotropic — ALREADY REALIZED + the novel
   part is net-negative.** `explicit_substep` ALREADY EXISTS
-  (`barotropic_latlon_cgrid.py`, `barotropic.py`, `barotropic_mpas.py`) and
+  (`barotropic_latlon_cgrid.py`, the former A-grid `barotropic.py` solver
+  [retired in #3031], `barotropic_mpas.py`) and
   its substep body ALREADY avoids allreduces — it uses point-to-point
   `pad_ns_*` halos (lines 318, 365), NOT global reductions. The PCG-allreduce
   wall is `implicit_cn`-ONLY; the bench already runs `explicit_substep` as the

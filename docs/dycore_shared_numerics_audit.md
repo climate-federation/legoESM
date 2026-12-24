@@ -76,7 +76,7 @@ factor and `compute_spectral_filter` into `G/gaussian.py` and expose them on spe
 |---|---|---|
 | plane CE inline `-c lap5(lap5 f)` | `A/les/compressible_euler_plane.py:2221-2270` (+ halo twin `compressible_euler_plane_halo.py:~715-745,1135`) | **DUP** of `pseudo_incompressible_plane._hyperdiff` (`:368`); halo twin differs only by an exchange between passes |
 | `operators_latlon.hyperdiffusion` / `_3d` | `C/operators_latlon.py:189`, `C/operators_latlon_3d.py:150` | canonical lat-lon |
-| `operators.hyperdiffusion` / `_3d` (cube) | `C/operators.py:243`, `C/operators_3d.py:172` | canonical cube |
+| cube scalar biharmonic | `C/operators_cdgrid.py`: compact Laplacian applied twice; separate 3D operators in `C/operators_3d.py` | 2D collocated helper retired in #3031 |
 | latlon PE del4 + CFL row cap | `A/gcm/primitive_eq_latlon_cgrid.py:826`; `A/gcm/shallow_water_latlon_cgrid.py:667` | canonical (shared by latlon SW/PE/generic) |
 | MPAS PE `mpas_momentum_dissipation` | `A/gcm/primitive_eq_mpas.py:616` | canonical MPAS |
 | MPAS CE del2/del4 inline | `A/gcm/compressible_euler_mpas.py:232-250` | **DUP** of `mpas_momentum_dissipation` (minus sponge / edge scaling) |
