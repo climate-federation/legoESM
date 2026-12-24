@@ -13,6 +13,8 @@ import numpy as np
 
 FILL = -999.0                      # pre-call content of every output: ICON must overwrite all of it
 NO_ERR = -999                      # pre-call content of the error code
+# (exp + exp - exp) / n2 of srbc_heating: 0/0 at n2 = 0, rounding error of either sign at a few molecules per cm2
+ILL_CONDITIONED = ("srbc_zero_column", "srbc_edges")
 GASES = ("o2", "n2", "o")
 MOL_MASS = dict(o2=32.0, n2=28.0, o=16.0)       # [g/mol], rounded: synthetic air only
 DATE = (2016, 6, 21, 12, 0, 0, 0)

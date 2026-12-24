@@ -145,10 +145,12 @@ def cmd_fixtures(lib, out_dir):
             c: {k: np.asarray(v).tolist() for k, v in over.items()} for c, over in calls.items()})
         if "out_heat" in bank:
             h = bank["out_heat"]
-            sign = (h <= 0.0).all() if entry == "no" else (h >= 0.0).all()
-            fin = np.isfinite(h).all()
-            if (h == fx.FILL).any() or (name != "srbc_zero_column" and not (fin and sign)):
+            wrong = (h > 0.0) if entry == "no" else (h < 0.0)
+            if (h == fx.FILL).any() or (name not in fx.ILL_CONDITIONED and (wrong.any() or not np.isfinite(h).all())):
                 raise AssertionError(f"{name}: unwritten, non-finite or wrong-signed values")
+            if wrong.any():                                   # srbc_heating only: cancellation in the continuum term
+                n2 = np.broadcast_to(kw["tto2"] / np.maximum(fx.MU0_MIN, kw["prmu0"][:, None]), h.shape)
+                print(f"RESULT {name}: {int(wrong.sum())} cells with NEGATIVE heating, all at slant columns n2 <= {n2[wrong].max():.1e} per cm2")
             print(f"RESULT {name}: {h.size} cells in {len(outs)} calls, {int((h != 0).sum())} non-zero,"
                   f" {int((~np.isfinite(h)).sum())} not finite, largest |dT/dt| {86400.0 * np.abs(h[np.isfinite(h)]).max(initial=0.0):.4e} K/day")
         if "out_ierr" in bank:
