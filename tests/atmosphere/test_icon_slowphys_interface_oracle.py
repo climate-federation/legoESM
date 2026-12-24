@@ -349,8 +349,8 @@ def test_sso_limit_profile_values():
     np.testing.assert_allclose(lim, [0.05 * math.exp(-2.0), 0.05 * math.exp(-1.0), 0.05, 0.05, 0.05],
                                rtol=1e-15)
     np.testing.assert_array_equal(sp.icon_sso_tendency_limit(vct_a, 3, nshift_total=2), lim[2:])
-    with pytest.raises(ValueError, match="needs 7 half-level heights"):       # NumPy would broadcast
-        sp.icon_sso_tendency_limit(vct_a, 6)
+    with pytest.raises(ValueError, match="needs 3 half-level heights"):   # NumPy would broadcast these two
+        sp.icon_sso_tendency_limit(np.array([60000.0, 40000.0]), 2)
 
 
 def test_level_index_outside_the_column_is_clipped():

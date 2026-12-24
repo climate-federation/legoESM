@@ -97,7 +97,7 @@ bitwise with the oracle on all 39 calls (jobs below). "Largest gap" is |smooth -
 the named output, from `tests/atmosphere/icon_slowphys_interface_smooth_gaps.json`, on the in-band oracle fixtures
 (`conv_post_band`, `cldcov_band`, `cldcov_band_eps`) unless another fixture is named. Every row with a width field has the three tests
 (hard limit, recorded gap, `check_grads` at the default) in `tests/atmosphere/test_icon_slowphys_interface_oracle.py`
-(`SITES`; the SSO cap and the three running maxima are separate entries there, 19 in all). A fourth test scans the whole band of
+(`SITES`; the two signs of the SSO cap, the three running maxima and the two clips are separate entries there: 19 for the 15 rows with a width). A fourth test scans the whole band of
 each site, both edges included, and finds no jump of value or slope at the default and the jump of the hard form.
 
 | site | ICON form | smooth form | width field | largest gap | invariant broken |
@@ -112,17 +112,17 @@ each site, both edges included, and finds no jump of value or slope at the defau
 | conv :764 | `MIN(1, product)` = `convfac` | `min_rel` | `limiter_rel_width` | 2.8e-3 of snow (`conv_post_synth`, column 19) | none (<= 1, snow >= 0) |
 | mo_util_phys :152 | `MAX(0, V850 - V950)` | `positive_part_rel`, scale V850 + V950 | `positive_part_rel_width` | 1.7e-2 of the gust (`conv_post_tb_l32`, column 13) | none |
 | conv :787 | `MIN(1, 0.5 z_ddspeed)` | `min_rel` | `limiter_rel_width` | 2.5e-3 of the gust | none |
-| conv :798, :800, :809 | `MAX(stored, new)` | stored + `step_rel` x (new - stored) | `limiter_rel_width` | 5.0e-3 | none (never decreases, never above the true maximum) |
+| conv :798, :800, :809 | `MAX(stored, new)` | stored + `step_rel` x (new - stored) | `limiter_rel_width` | 5.0e-3 of each maximum | none (never decreases, never above the true maximum) |
 | gw :200, :202 | `SIGN(MIN(ssolim, ABS(x)), x)` | `max_rel(min_rel(x, lim), -lim)` | `limiter_rel_width` | 2.5e-3 (`sso_synth_low`, `sso_synth_nest`); 7.1e-4 on the SSO bank | none (<= the limit) |
 | cldcov :553 | `qv_tot < 0.1 qv` | `max_rel(qv_tot, 0.1 qv)`; the condensate gives the difference | `limiter_rel_width` | 2.5e-3 of `qv_tot` | floor kept; total water: below, "Water" |
 | cldcov :554 | `MAX(zcldlim, qc_tot + qi_tot)` | `max_rel` | `limiter_rel_width` | 2.8e-6 of `qi_tot` | total water: below, "Water" |
-| cldcov :555, :556 | `MAX(0, qc_tot + ...)`, `MAX(0, qi_tot + ...)` | `clip_q` = `positive_part_rel`, scale = sum of the terms | `positive_part_rel_width` | 4.8e-4 | total water short by up to 0.3 % of that phase inside the band (vote C6; ICON's clip adds water when it binds) |
+| cldcov :555, :556 | `MAX(0, qc_tot + ...)`, `MAX(0, qi_tot + ...)` | `clip_q` = `positive_part_rel`, scale = sum of the terms | `positive_part_rel_width` | 4.8e-4 of `qc_tot`, `qi_tot` | total water short by up to 0.3 % of that phase inside the band (vote C6; ICON's clip adds water when it binds) |
 | cldcov :561 | `qc_tot + qi_tot < zcldlim` | weight `step_rel(zcldlim - sum)`, blended with `if_` | `presence_width` | 0.97 of the cover (`cldcov_synth` column 8, one float below the threshold); at most 1e-8 kg/kg of condensate | none (water kept) |
 
 What the smooth form does not keep (codex, stage D round 1; each measured by a test):
 
 - Water of the diagnosed cloud. Short by up to 0.3 % of a phase's condensate inside the band of the clips (vote C6). And up to 3e-11 kg/kg more than
-  ICON creates, for condensate below about 1.01 `zcldlim` (the edge of the band is 1.005 / 0.995): where the floor of cldcov :554 exceeds the condensate, a phase that is (nearly) absent is charged a
+  ICON creates, for condensate below about 1.01 `zcldlim` (the band of the floor ends at 1.01005 `zcldlim`): where the floor of cldcov :554 exceeds the condensate, a phase that is (nearly) absent is charged a
   part of the vapour deficit, the clip at zero refuses it, and that water appears. ICON does this below `zcldlim` (2.8e-10 kg/kg in
   `cldcov_synth`, column 3). The smooth floor, up to 0.25 % above ICON's between 0.99 and 1.01 `zcldlim`, adds at most 2.5e-11; the smooth vapour
   limiter, up to 2.5e-4 qv above ICON's, adds at most 2.8e-12 (at its tie qv <= condensate / 0.9). Examples with ICON at 0: qv = `qi_tot` = 1e-8:
@@ -281,7 +281,7 @@ Stage D runs:
 | 11933831, 11933829 | ed64233e70 | after the two kernel changes (`clip_q`, `safe_sqrt_nan`): 173/173 hard limit, `102 passed` with the unchanged gap table; `RESULT stage D mutants: 3/3 caught by the test meant for them` |
 | 11934133, 11934164 | b4089886c2 | `102 passed`; 173/173 hard limit, seven hard mutants exit 4 |
 | 11934013 | b4089886c2 | five slope-kink mutants of the floor and the clips: `RESULT stage D mutants: 5/5 caught by the test meant for them`; the band scan per site: one-step over two-step change at most 0.502 at the default, 1.00 for the hard form |
-| 11935304, 11935305 | de531aa926 | the last commit that changes code, tests or harness: oracle rebuilt, 404/404 items bitwise against the bank, 43 census sites, coverage total 0; 173/173 hard limit, seven hard mutants exit 4, `102 passed` |
+| 11935304, 11935305 | de531aa926 | the last commit that changes the kernel or the harness: oracle rebuilt, 404/404 items bitwise against the bank, 43 census sites, coverage total 0; 173/173 hard limit, seven hard mutants exit 4, `102 passed` |
 | 11935310 | de531aa926 | four mutants for the last tests (vapour limiter hard, floor hard or twice as wide, short height array accepted): `RESULT stage D mutants: 4/4 caught by the test meant for them` |
 
 An earlier version of the gradient tests stood on exact MIN / MAX ties and missed the mutant "hard MIN at the default" (job
@@ -291,7 +291,7 @@ An earlier version of the gradient tests stood on exact MIN / MAX ties and misse
 
 Not reached by any fixture, therefore neither "passing" nor banked:
 
-- Every line and source branch of the extracted ICON code is executed (gcov, job 11922733). gcov reports
+- No line or source branch of the extracted ICON code is on this list (gcov, job 11922733: all executed). gcov reports
   untaken branches only on two header lines of `nwp_cldcov_sanity_check` (`slowphys_icon_x.f90:27-28`); these
   are gfortran's own branches for the assumed-shape dummies, not branches of the source.
 - `__MIXED_PRECISION` builds (`vp` = single for `ddt_temp_pconv`, the SSO / GWD tendencies, `ssolim`,
@@ -534,7 +534,7 @@ writes (vote B4), stated in the docstring of `IconConvInputs`.
 ### Final review (stage D)
 
 The agent who wrote this section did not write the code. Prompts and answers: `reviewD*` in the log directory; the verdicts on the final
-head are in `verdicts.txt` there and in the pull request (they cannot be in the commit they judge).
+head (round D7) are in `verdicts.txt` there and in the pull request: they cannot be in the commit they judge.
 
 | round | commit | codex | GLM | outcome |
 |---|---|---|---|---|
@@ -544,6 +544,7 @@ head are in `verdicts.txt` there and in the pull request (they cannot be in the 
 | D3 | 980e9f95d1 | FIX: 1 BUG (a statement on a derivative), 1 RISK, 1 NIT (job 11933932) | - (one answer per file, see D1) | below |
 | D4 | b4089886c2 | FIX: 1 BUG (the same statement), 1 NIT, no finding on code or tests (job 11934163) | - (one answer per file, see D1) | below |
 | D5 | 57265f31cf | FIX: 1 BUG (a statement on 7e-13 kg/kg of water), 1 RISK, 1 NIT; "no wrong banked number, unsupported refutation or new executable smoothing blocker" (job 11935145) | SHIP on the code of de531aa926, smooth form and harness: no BUG, no RISK, no NIT | below |
+| D6 | f551c74914 | SHIP: no BUG, 1 RISK (fp32 rounding, covered by UNCOVERED), 2 NIT (job 11935762) | FIX on RULES.md (six of its parts; code, tests and harness unchanged since its SHIP): 1 BUG, 3 NIT | below |
 
 Codex D1, smooth form, each checked first:
 
@@ -621,6 +622,11 @@ GLM D1, harness ("the oracle itself is sound"):
 GLM D5 (on the code, tests and harness of de531aa926; asked for its verdict on both parts): "no refutation fails"; the bound of 3e-11 kg/kg re-derived
 (2.81e-11); both new driver checks right; nothing to change.
 
+Round D6. GLM read six parts of this file: "the edge of the band is 1.005 / 0.995" was meant as a quotient (1.01005) and reads as two edges: reworded. Its
+NITs (two gaps without the name of the output, the count of 19 entries for 15 rows, a sentence on full coverage under UNCOVERED) are corrected.
+Codex: the comment "NumPy would broadcast" did not fit the array of that test: the test now uses the array of its round 5 example, which NumPy
+broadcasts silently.
+
 Found by this stage itself: the recorded gap of `MIN(1, convfac)` is 2.8e-3 of the snow rate (`conv_post_synth`), not 2.5e-3. The surplus of
 `cldcov_synth` caused by ICON's floor is 2.8e-10 kg/kg (column 3); the 9.1e-10 seen there belong to a column with negative total water. The first
 form of the band scan had two holes, found with its mutants (job 11933929: one of three missed) and by printing its numbers per site (job
@@ -671,7 +677,8 @@ What exists:
   `tests/atmosphere/test_icon_slowphys_interface_oracle.py`, `tests/atmosphere/icon_slowphys_interface_smooth_gaps.json`;
   `docs/icon_port/schemes/nwp_slowphys_interface_postproc.json` (4 routines ported, 1 not applicable).
 
-Proof. The last commit that changes anything but this file is de531aa926.
+Proof. The last commit that changes the kernel or the harness is de531aa926. After it only this file changed and, in round D6, one test (the short
+height array).
 
 - job 11935305 on de531aa926: `RESULT hard port: 173/173 items bitwise`, seven one-site mutants exit 4, `102 passed` (the scheme's test file);
 - job 11935304 on de531aa926: the oracle rebuilt, 404/404 items bitwise against the bank, 43 census sites, coverage total 0;
