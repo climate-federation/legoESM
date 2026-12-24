@@ -202,11 +202,10 @@ def nlte_set_co2(x, logco2, logco2col):
 
     def coefficient(values, sign):
         """Interpolation of the logarithm, or a spline of the value itself where the four signs differ."""
-        spline = sign == 0.0
-        a = jnp.asarray(sign, dt) * _exp(intp_lin(amount, jnp.asarray(tab["nodes"], dt),
-                                                  jnp.asarray(np.where(spline[..., None], 0.0, values), dt)))
-        a = a.at[spline].set(intp_spl(jnp.asarray(tab["nodes"][spline], dt), jnp.asarray(values[spline], dt),
-                                      amount[spline]))
+        nodes, spline = jnp.asarray(tab["nodes"], dt), (sign == 0.0)[..., None]
+        logs = jnp.asarray(np.where(spline, 0.0, values), dt)
+        a = jnp.where(spline[..., 0], intp_spl(nodes, jnp.asarray(values, dt), amount),
+                      jnp.asarray(sign, dt) * _exp(intp_lin(amount, nodes, logs)))
         return jnp.where(_UNUSED, 0.0, a * co2)
 
     above = co2colx[_N_MATRIX - 1:]             # on _X_RECURRENCE
@@ -229,7 +228,7 @@ def nlte_matrix(amat, bmat, t, o3):
     for j, other in enumerate(_ON_TEMP_GRID.T):         # ICON's order of the sum
         h_co2 = h_co2 + (amat[:, j] + bmat[:, j] * here) * co2_exp[other]
         h_o3 = h_o3 + ao3[:, j] * o3_exp[other[:_N_O3]]
-    return h_co2.at[:_N_O3].add(h_o3 * o3[:_N_O3])
+    return jnp.concatenate([h_co2[:_N_O3] + h_o3 * o3[:_N_O3], h_co2[_N_O3:]])
 
 
 def _survival_probability(x, t, o2, o, n2):
