@@ -29,9 +29,6 @@ from pathlib import Path
 import numpy as np
 
 HERE = Path(__file__).resolve().parent
-sys.path.insert(0, str(HERE))
-from prepare import DEAD, SPANS  # noqa: E402
-
 _D, _I = C.c_double, C.c_int
 _P = np.ctypeslib.ndpointer(dtype=np.float64, flags="F_CONTIGUOUS")
 _PI = np.ctypeslib.ndpointer(dtype=np.int32, flags="F_CONTIGUOUS")
@@ -408,6 +405,7 @@ UNREACHED = {1174, 2407, 2408, 2409, *range(5030, 5042)}
 
 
 def cmd_coverage(gcov_dir):
+    from prepare import DEAD, SPANS
     f = gcov_dir / "mo_turb_tkesv.f90.gcov"
     if not f.exists():
         print("RESULT coverage: NO GCOV FILE")
@@ -446,6 +444,7 @@ def cmd_coverage(gcov_dir):
 
 def cmd_sites(obj):
     """AT&T: 'maxsd src,dst' = (dst > src) ? dst : src;  'minsd src,dst' = (dst < src) ? dst : src."""
+    from prepare import SPANS
     txt = subprocess.run(["objdump", "-dl", "-r", "--no-show-raw-insn", obj.name], cwd=obj.parent, check=True,
                          capture_output=True, text=True).stdout
     print("# gfortran 10.2 -O0 -g object of the oracle build, reached routines only: every maxsd / minsd with the")

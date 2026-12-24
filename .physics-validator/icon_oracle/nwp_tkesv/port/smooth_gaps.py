@@ -17,6 +17,7 @@ their band the switches the bank does not reach.
 --record: both, {"arms": .., "sites": ..}, as stored in tests/atmosphere/icon_tkesv_smooth_gaps.json.
 """
 import argparse
+import importlib.util
 import json
 import sys
 from pathlib import Path
@@ -25,9 +26,10 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-import compare_port as cp  # noqa: E402
-
+# not `import compare_port`: other schemes have a file of that name, and one test session imports several
+_spec = importlib.util.spec_from_file_location("tkesv_compare_port", Path(__file__).resolve().with_name("compare_port.py"))
+cp = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(cp)
 tk = cp.tk
 BANK = cp.HERE.parent / "banked"
 META = json.loads((BANK / "meta.json").read_text())

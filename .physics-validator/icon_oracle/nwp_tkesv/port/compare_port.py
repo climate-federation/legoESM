@@ -41,23 +41,21 @@ from legoesm.atmosphere.physics.turbulence import icon_turb_diffusion as itd  # 
 from legoesm.atmosphere.physics.turbulence import icon_turb_utilities as itu  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
-sys.path.insert(0, str(HERE.parent))
-from fixtures import DT, SOLVES  # noqa: E402
-from run_oracle import (  # noqa: E402
-    ABSENT,
-    INIT_IN,
-    INIT_OUT,
-    KERNELS,
-    SENTINEL_BITS,
-    STEP_IN,
-    STEP_OUT,
-    UNWRITTEN,
-)
 
-_spec = importlib.util.spec_from_file_location(
-    "aes_compare_port", HERE.parents[1] / "aes_muphys" / "port" / "compare_port.py")
-aes = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(aes)
+
+def load(name, path):
+    """The file ``path`` as module ``name``, which goes into neither sys.modules nor sys.path: the harnesses of other schemes
+    have files of the same names, and one test session imports several."""
+    spec = importlib.util.spec_from_file_location(name, path)
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    return m
+
+
+fx = load("tkesv_fixtures", HERE.parent / "fixtures.py")
+ro = load("tkesv_run_oracle", HERE.parent / "run_oracle.py")
+aes = load("aes_compare_port", HERE.parents[1] / "aes_muphys" / "port" / "compare_port.py")
+SENTINEL_BITS = ro.SENTINEL_BITS
 MISMATCH_EXIT = 4
 
 # ICON name -> value of the port; the switches are the ported path (module docstring)
@@ -275,18 +273,18 @@ def run_case(bank, meta, name):
     """{output: (oracle, port)} on the levels ICON writes"""
     m, a = meta[name], inputs(bank, meta, name)
     o, step = m["opts"], m["kind"] == "step"
-    want = STEP_IN if step else [*INIT_IN, "tke"]
+    want = ro.STEP_IN if step else [*ro.INIT_IN, "tke"]
     if sorted(a) != sorted(want):
         raise SystemExit(f"{name}: inputs {sorted(set(a) ^ set(want))} missing or unexpected")
     out = call(meta, name, a)
     z = np.load(bank / f"{name}.npz")
     banked = {k[4:]: z[k] for k in z.files if k.startswith("out_")}
-    if set(banked) != set(STEP_OUT if step else INIT_OUT) - ABSENT.get((m["kind"], o["omit"]), set()):
+    if set(banked) != set(ro.STEP_OUT if step else ro.INIT_OUT) - ro.ABSENT.get((m["kind"], o["omit"]), set()):
         raise SystemExit(f"{name}: unexpected set of banked outputs {sorted(banked)}")
     res = {}
     for k, x in banked.items():
         p, first = np.asarray(getattr(out, k)), int((m["kind"], o["omit"], k) == ("init", 2, "tkvh"))
-        skip = {lev % x.shape[1] for lev in UNWRITTEN.get(k, ())}
+        skip = {lev % x.shape[1] for lev in ro.UNWRITTEN.get(k, ())}
         x = np.delete(x, sorted(skip), axis=1)
         res[k] = x[:, first:], p[:, first:]                      # :3262: level 1 only if both are present
     return res
@@ -295,7 +293,7 @@ def run_case(bank, meta, name):
 def run_kernels(bank):
     """{(call, output): (oracle, port)} of the direct calls"""
     z = np.load(bank / "kernels.npz")
-    get = lambda n: {k: jnp.asarray(z[f"in_{n}_{k}"]) for k in KERNELS[n][0]}  # noqa: E731
+    get = lambda n: {k: jnp.asarray(z[f"in_{n}_{k}"]) for k in ro.KERNELS[n][0]}  # noqa: E731
     cfg, res = tk.IconTkesvConfig(**tk.ICON_TKESV_HARD_LIMIT), {}
     cl = tk.closure(cfg)
 
@@ -310,19 +308,19 @@ def run_kernels(bank):
             tk.tetens_vapor_pressure(tk._exp, c.c1es, c.c3les, c.c4les, tk._TMELT, t), *tk.saturation(c, t, p)))(**{
                 "t": a["temp"], "p": a["pres"]}))
     a, inner = get("stabfun"), slice(1, -1)
-    put("stabfun", KERNELS["stabfun"][1], jax.jit(functools.partial(tk.stabfun_tkesv_light, cfg, cl))(
+    put("stabfun", ro.KERNELS["stabfun"][1], jax.jit(functools.partial(tk.stabfun_tkesv_light, cfg, cl))(
         *(a[k][:, inner] for k in ("c_eps_v", "tke", "length", "s2", "bvf", "pt"))), inner)
-    put("cloud", KERNELS["cloud"][1], jax.jit(functools.partial(tk.sgscld_b95, cfg, cl))(**get("cloud")))
+    put("cloud", ro.KERNELS["cloud"][1], jax.jit(functools.partial(tk.sgscld_b95, cfg, cl))(**get("cloud")))
     a = get("solve")
-    for name, grid, low, kst in SOLVES:
+    for name, grid, low, kst in fx.SOLVES:
         def solve(a, grid=grid, low=low, kst=kst):
             solved = (a[k][:, kst:] for k in ("field", "source", "lin_term"))
-            coefs = tk.coef_tridiag(kst, DT, a["hhl"], a["coef"], *solved, a["rho_fl"], a["rho_hl"], a["low_bc"],
+            coefs = tk.coef_tridiag(kst, fx.DT, a["hhl"], a["coef"], *solved, a["rho_fl"], a["rho_hl"], a["low_bc"],
                                     a["upp_bc"], grid=grid, tvm=a["tvm"], low_bc_type=("Dirichlet", "Neumann")[low - 1])
             return *coefs, tk.tridiag(*coefs)
-        put(f"solve_{name}", KERNELS["solve"][1], jax.jit(solve)(a), slice(kst, None))
+        put(f"solve_{name}", ro.KERNELS["solve"][1], jax.jit(solve)(a), slice(kst, None))
     a = get("stab2_5")
-    put("stab2_5", KERNELS["stab2_5"][1], jax.jit(lambda x, y: (tk.pstab2_5(cl, x, y), tk.qstab2_5(cl, x, y)))(**a))
+    put("stab2_5", ro.KERNELS["stab2_5"][1], jax.jit(lambda x, y: (tk.pstab2_5(cl, x, y), tk.qstab2_5(cl, x, y)))(**a))
     if len(res) != sum(k.startswith("out_") for k in z.files):
         raise SystemExit(f"kernels.npz holds other outputs than the {len(res)} compared")
     return res
