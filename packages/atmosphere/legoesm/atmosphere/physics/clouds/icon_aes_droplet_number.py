@@ -33,7 +33,7 @@ KNOWN DIFFERENCES of the default from the hard form (relative, per cell; job 119
   fixtures 1.06 % (``dn_edges``).
 * ``limiter_rel_width``: no bit changes with ICON's numbers, because the capped term is
   4e-28 of ``cn2``.  Where ``cn1 = 0`` that term is the whole output (9.6e-20 m-3 on land in
-  ``dn_edges``) and it is up to 37.5 % larger, at 10000 Pa; zero
+  ``dn_edges``) and it is about 37.5 % larger at 10000 Pa, the maximum; zero
   outside 9900.49-10100.51 Pa.
 * A negative pressure takes the cap here; ICON squares the negative ratio (kept at width 0).
 * Non-finite pressure: NaN and +inf give ``cn2``, as in ICON; -inf gives NaN, where ICON gives
