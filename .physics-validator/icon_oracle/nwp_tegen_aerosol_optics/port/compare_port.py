@@ -5,7 +5,8 @@
 
 --libm      swap the port's _exp / _log / _sin hooks for glibc's (host callbacks); needed for BITWISE
 --mutants   control: change one operation of the port at a time (MUTANTS, one source fragment replaced in memory) and
-            rerun the cases of its routine; exit 0 only if every change is seen
+            rerun the cases of its routine; exit 0 only if every change is seen.  Refused unless the unchanged port is
+            bitwise under the same settings
 
 The port runs jitted.  Bitwise = same shape, dtype and bytes; a NaN must sit where ICON has one (payloads are not
 compared).  Every out_* array of every case must be compared or named in HARNESS (records of the oracle harness).  The
@@ -180,6 +181,10 @@ def compare_all(bank):
 
 def run_mutants(bank, libm):
     clean, source, missed = dict(vars(ita)), Path(ita.__file__).read_text(), []
+    if libm:
+        swap_libm()
+    if not compare_all(bank):
+        raise SystemExit("--mutants: the unchanged port is not bitwise under these settings")
     for label, (routine, old, new) in MUTANTS.items():
         if source.count(old) != 1:
             raise SystemExit(f"mutant {label}: {old!r} occurs {source.count(old)} times in the port")

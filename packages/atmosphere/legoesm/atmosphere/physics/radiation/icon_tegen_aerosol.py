@@ -11,11 +11,15 @@ What they compute.  Five monthly 550-nm optical depths (sea salt, organics, blac
 interpolated in time, spread over the column with the profile ``(p/p_ref)**(8434/H)``, H = 1000 m (dust 3000 m), and
 removed above the tropopause (100 hPa at the equator, 300 hPa at the poles), where a constant sulphate background takes
 over.  Organics, black carbon and sulphate are enhanced under stable stratification and, with the prognostic scheme for
-them, by humidity.  Band factors turn each 550-nm optical depth into absorption, scattering and asymmetry per band.
+them, scaled by humidity (0.5 in dry, 5.3 in saturated air).  Band factors turn each 550-nm optical depth into
+absorption, scattering and asymmetry per band.
 
 Bitwise translation (``.physics-validator/icon_oracle/nwp_tegen_aerosol_optics/RULES.md``): Fortran evaluation order is
 kept; every MIN / MAX has the operand order gfortran 10.2 -O0 chose at its call site (it decides what a NaN does);
-EXP / LOG / SIN go through the ``_exp``, ``_log``, ``_sin`` hooks that the oracle compare swaps for glibc's.
+EXP / LOG / SIN go through the ``_exp``, ``_log``, ``_sin`` hooks that the oracle compare swaps for glibc's.  In float64
+the port is bitwise equal to the compiled routines on every banked case under the fixed XLA flags; with XLA's own
+functions and default flags the layer optical depths differ by at most 8.5e-15.  Other precisions follow the inputs and
+are not compared.
 
 Conventions: arrays ``(ncol, nlev)``, level 0 = model top, interfaces ``(ncol, nlev + 1)``; species last, in ICON's
 order sea salt, organics, black carbon, sulphate, dust; ``k850`` is ICON's 1-based level index.  The five optical depths
@@ -43,7 +47,7 @@ _exp, _log, _sin = jnp.exp, jnp.log, jnp.sin          # libm hooks: the oracle c
 
 # --- band factors relative to 550 nm (mo_aerosol_util.f90:113-179), generated from the Fortran text ---
 # one row per aerosol type; 16 longwave bands, then 14 shortwave bands
-_JPBAND, _JPSW = 16, 14
+_JPBAND, _JPSW, _NSPECIES = 16, 14, 5
 _ABSORPTION = (  # zaea_rrtm: absorption
     # continental
     (0.0304, 0.0367, 0.0462, 0.0566, 0.0496, 0.0336, 0.0355, 0.0456, 0.0272, 0.0264,
@@ -186,7 +190,8 @@ def init_aerosol_props_tegen_rrtm() -> IconTegenBandFactors:
 
 
 def init_aerosol_props_tegen_ecrad(mapping_lw=None, mapping_sw=None, *, l_rrtm_gas_model: bool,
-                                   n_bands_lw: int | None = None, n_bands_sw: int | None = None) -> IconTegenBandFactors:
+                                   n_bands_lw: int | None = None,
+                                   n_bands_sw: int | None = None) -> IconTegenBandFactors:
     """The factors for ecRad's bands or g-points.
 
     ``l_rrtm_gas_model``: the RRTM factors; ecRad must then have ``n_bands_lw`` = 16 and ``n_bands_sw`` = 14 bands.
@@ -208,14 +213,15 @@ def init_aerosol_props_tegen_ecrad(mapping_lw=None, mapping_sw=None, *, l_rrtm_g
             spectra.append((mapping, rows))
 
     def remap(table):       # ICON's matmul as a loop over the RRTM bands
-        return jnp.concatenate([seqsum(m[:, :, None] * table[rows][:, None, :], axis=0) for m, rows in spectra])
+        parts = [seqsum(m[:, :, None] * table[rows][:, None, :], axis=0) for m, rows in spectra]
+        return jnp.concatenate(parts or [table[:0]])
 
     return IconTegenBandFactors(*map(remap, factors))
 
 
 def tune_dust(lat, lon, *, config: IconTegenAerosolConfig = IconTegenAerosolConfig()):
-    """Factor ``(ncol, 16)`` on the longwave absorption of dust in the RRTM bands: > 1 around the Sahara
-    (5 S - 35 N, 30 W - 70 E), 1 elsewhere and in band 16.  ``lat``, ``lon`` [rad]."""
+    """Factor ``(ncol, 16)`` on the longwave absorption of dust in the RRTM bands: up to ``1 + 5 tune_dust_abs`` around
+    the Sahara (5 S - 35 N, 30 W - 70 E), 1 elsewhere and in band 16.  ``lat``, ``lon`` [rad]."""
     band = np.arange(1, _JPBAND + 1)
     maxfac = config.tune_dust_abs * _DUST_FAC * (_JPBAND - np.maximum(_DUST_FULL_BANDS, band)) \
         / (_JPBAND - _DUST_FULL_BANDS)
@@ -271,6 +277,9 @@ def nwp_aerosol_tegen(temp, pres, pres_ifc, qv, aer_mo1, aer_mo2, pref_aerdis, l
     ``aerosol`` ``(ncol, 5)``: the prognostic optical depths, read only for species whose ``i2daero_*`` is 1."""
     prognostic = _prognostic_species(config)
     c = icon_cloud_cover_constants(IconCloudCoverConfig(itype_satpres=config.itype_satpres))    # raises on others
+    for name, x in (("aer_mo1", aer_mo1), ("aer_mo2", aer_mo2), ("aerosol", aerosol)):
+        if x is not None and x.shape[-1] != _NSPECIES:
+            raise ValueError(f"nwp_aerosol_tegen: {name} must have {_NSPECIES} species, got shape {x.shape}")
     climatology = aer_mo1 + (aer_mo2 - aer_mo1) * time_weight
     if not prognostic.any():
         aerosol = climatology
@@ -278,7 +287,7 @@ def nwp_aerosol_tegen(temp, pres, pres_ifc, qv, aer_mo1, aer_mo2, pref_aerdis, l
         raise ValueError("nwp_aerosol_tegen: a prognostic aerosol (i2daero_* = 1) needs the argument 'aerosol'")
     else:
         aerosol = jnp.where(prognostic, aerosol, climatology)
-    ss, org, bc, so4, du = (aerosol[:, i, None] for i in range(5))
+    ss, org, bc, so4, du = (aerosol[:, i, None] for i in range(_NSPECIES))
 
     # optical depth above each layer's lower interface, then per layer (nothing above the top layer)
     log_eta = _log(pres_ifc[:, 1:] / fmax_gf10(_PREF_MIN_FRAC * pres_ifc[:, -1], pref_aerdis)[:, None])

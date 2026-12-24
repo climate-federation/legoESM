@@ -58,6 +58,18 @@ def test_prognostic_species_needs_its_optical_depth():
         ita.nwp_aerosol_tegen(**_column(), config=Config(i2daero_dust=1))
 
 
+@pytest.mark.parametrize("name", ["aer_mo1", "aer_mo2"])
+def test_wrong_number_of_species_raises(name):
+    column = _column()
+    with pytest.raises(ValueError, match=f"{name} must have 5 species"):
+        ita.nwp_aerosol_tegen(**dict(column, **{name: column[name][:, :4]}))
+
+
+def test_no_spectrum_gives_no_bands():
+    """ecRad with longwave and shortwave off: ICON's arrays have 0 bands (not banked)."""
+    assert all(f.shape == (0, 5) for f in ita.init_aerosol_props_tegen_ecrad(l_rrtm_gas_model=False))
+
+
 def test_unsupported_sizes_raise():
     """ICON stops in the same cases (oracle runs vinterp_61, bands_lw_mismatch, bands_sw_mismatch)."""
     levels = jnp.ones((1, 61))
