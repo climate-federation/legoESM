@@ -27,7 +27,10 @@ _KNOWN_LAYOUT_BREAKS = (
     "from 59 trainable entries to 50);\n"
     "  - 2026-10-15: AIMIP spatial surface fields the selected schemes never "
     "read (e.g. z0 under the constant bulk law) are no longer built, so a "
-    "checkpoint that still holds them has extra leaves.\n"
+    "checkpoint that still holds them has extra leaves;\n"
+    "  - 2026-12-24: CLUBBConfig.mf_alphturb (default 0 = off) is no longer "
+    "selected by tier; a run trains it only by naming it with a start value. "
+    "Its transform changed too, so give that value in physical units.\n"
     "Those checkpoints are not migrated by design — retrain from scratch "
     "with the current code.")
 

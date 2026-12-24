@@ -1,0 +1,16 @@
+# ICON-grid nonhydrostatic model with ICON's own 3D Smagorinsky turbulence (AES TMX).
+# Only what this model needs is set; resolution, levels, time step and input paths come from
+# the command line, with --allow-disabled-physics because convection and gravity-wave drag are off.
+# The conserving form runs unless icon_tmx_exact is set.
+discretization: icon
+grid_type: mpas
+column_lane: true
+turbulence: icon_tmx
+microphysics: kessler
+# ICON-NH accepts only water moves it can follow; no convection scheme here reports them.
+convection: none
+gravity_wave_drag: none
+radiation: gray
+# This model conserves air mass itself and has no energy fixer.
+fix_mass: false
+energy_fixer: false
