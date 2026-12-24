@@ -175,16 +175,17 @@ def _min(sw, a, b):
     return fmin_gf10(a, b) if sw.w["limiter_rel_width"] == 0 else sw.min(a, b)
 
 
-def _split(sw, hard_pos, hard_neg, x, scale):
-    """``(MAX(0, x), MIN(0, x))`` with ``pos + neg = x`` at every width, so clipped water is never lost on
-    the way to its payer.  Smooth: the C1 minimum over ``|x| < width*scale/2`` and the remainder, i.e.
-    ``neg <= MIN(0, x)`` and ``pos >= MAX(0, x)``: no tracer turns negative and no payer ever gains
-    (votes B1, T1).  ``scale``: the magnitudes ``x`` is the balance of; where it is 0, ``x`` is 0 and
-    ``pos = x`` keeps derivative 1, as :func:`clip_q` does."""
+def _split(sw, hard_pos, hard_neg, x, *terms):
+    """``(MAX(0, x), MIN(0, x))`` of the balance ``x`` of ``terms``; ``pos + neg = x`` at every width, so what
+    is clipped reaches its payer.  Smooth: the C1 minimum over ``|x| < width/2 * scale`` and the remainder,
+    ``neg <= MIN(0, x)`` and ``pos >= MAX(0, x)``: nothing turns negative and rain and snow never gain
+    (votes B1, T1).  ``scale`` is the Euclidean norm of the terms, differentiable where a single term is 0
+    (a sum of magnitudes is not).  All terms 0: ``pos = x`` with derivative 1, as :func:`clip_q`."""
     w = sw.w["positive_part_rel_width"]
     if w == 0:
         return hard_pos, hard_neg
-    neg = jnp.where(scale > 0.0, smooth_min_c1(x, 0.0, w * scale), 0.0)
+    scale = safe_sqrt_nan(sum(t * t for t in terms))
+    neg = jnp.where(scale > 0.0, smooth_min_c1(x, 0.0, w * scale), jnp.where(x < 0.0, x, 0.0))
     return x - neg, neg
 
 
@@ -373,26 +374,25 @@ def tracer_add_phytend(cfg: IconNwpUtilPhysConfig, setup: IconPhytendSetup, trac
     r, dz = rho[:, k_start:], ddqz_z_full[:, k_start:]
     dm = {i: pdtime * ddt_tracer_pconv[:, k_start:, i] for i in conv}
 
-    new, size, clipped = {}, {}, 0.0
+    new, clipped = {}, 0.0
     for i in conv:                                            # ICON's order: qv, qc, qi, qr, qs
         m = r * q(i)
         x = m + dm[i]
-        size[i] = jnp.abs(m) + jnp.abs(dm[i])
-        pos, neg = _split(sw, fmax_gf10(0.0, x), fmin_gf10(x, 0.0), x, size[i])
+        pos, neg = _split(sw, fmax_gf10(0.0, x), fmin_gf10(x, 0.0), x, m, dm[i])
         clipped = clipped + neg
         new[i] = pos if i == s.iqv else pos / r
     if conv:
         x = new[s.iqv] + clipped                              # vapour pays for the clipped mass
-        # the band of vapour's own terms: pos + neg alone would shrink to |x| and leave the kink of a hard clip
-        pos, deficit = _split(sw, None, fmin_gf10(0.0, x), x, size[s.iqv] + jnp.abs(clipped))
+        # vapour's ORIGINAL terms: pos + neg = x again, whose own size would give the band of a hard clip
+        pos, deficit = _split(sw, None, fmin_gf10(0.0, x), x, r * q(s.iqv), dm[s.iqv], clipped)
         new[s.iqv] = fmax_gf10(x / r, 0.0) if hard else pos / r
         # what vapour cannot pay, summed from the top down as ICON's loop does [kg/m^2/s], <= 0
         rate, _ = jax.lax.scan(lambda a, b: (a + b, None), jnp.zeros_like(rain_con_rate),
                                (dz / pdtime * deficit).T)
         x = rain_con_rate + rate
-        rain, rate = _split(sw, fmax_gf10(0.0, x), fmin_gf10(0.0, x), x, jnp.abs(rain_con_rate) + jnp.abs(rate))
+        rain, rate = _split(sw, fmax_gf10(0.0, x), fmin_gf10(0.0, x), x, rain_con_rate, rate)
         x = snow_con_rate + rate
-        snow, _ = _split(sw, fmax_gf10(0.0, x), None, x, jnp.abs(snow_con_rate) + jnp.abs(rate))
+        snow, _ = _split(sw, fmax_gf10(0.0, x), None, x, snow_con_rate, rate)
         precip = precip._replace(rain_con_rate_corr=rain, snow_con_rate_corr=snow)
 
     if s.l2moment:

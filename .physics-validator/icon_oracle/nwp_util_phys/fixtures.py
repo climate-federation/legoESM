@@ -501,7 +501,8 @@ def band_phytend_inputs():
     rain, snow = np.full(ncol, 2.0e-4), np.full(ncol, 1.0e-4)
     conv, conv_tend = np.full(shp + (1,), 1.0e-7), np.zeros(shp + (1,))
     for c, (lab, t) in enumerate(zip(names, ts)):
-        eps = (0.01 if lab in booked else 0.02) * t    # x = eps * mass, scale 2 masses: position t in the band
+        # x = eps * mass; band half width 0.005*sqrt(2) masses (booked, two-sided) or 0.02 masses (one-sided)
+        eps = (0.007 if lab in booked else 0.02) * t
         part = -(1.0 - eps)
         if lab.startswith("clip_"):
             i = dict(clip_qv=0, clip_qc=1, clip_qr=3)[lab]

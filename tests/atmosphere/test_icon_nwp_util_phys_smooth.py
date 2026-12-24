@@ -218,9 +218,9 @@ def test_water_closes_wherever_it_closes_in_icon(name):
     if name == "band_phytend":                               # the last payer within 0.5 % of exhaustion
         last = bank(name)[1]["switch"] == "snow_max0"
         closed &= ~last
-        # like ICON's own clip it creates water there: at most 1/8 % of snow + deficit (2.5e-4 kg/m2/s) more
+        # like ICON's own clip it creates water there: at most 1/8 % of the norm of snow and deficit more
         extra = (soft - hard)[last]
-        assert (extra > 0.0).all() and extra.max() < 0.01 / 8.0 * 2.6e-4
+        assert (extra > 0.0).all() and extra.max() < 0.01 / 8.0 * 1.25e-4 * np.sqrt(2.0) * 1.01
     assert closed.sum() >= 8
     assert (np.abs(soft[closed]) < 1e-13 * turnover[closed]).all()
     assert name == "band_phytend" or (hard[~closed] > 0.0).all()      # what nobody can pay is created, as in ICON
@@ -238,28 +238,53 @@ def test_smooth_clip_signs(name):
         assert (rate >= 0.0).all() and (rate <= fx[f"{k}_con_rate"]).all()
 
 
-@pytest.mark.parametrize("empty_rain", [False, True])
-def test_vapour_through_zero_has_no_kink(empty_rain):
-    """codex, vote 5: vapour consumed exactly to zero by its own tendency.  Left and right derivatives of every output
-    with respect to the vapour tendency agree at x = 0 at the default and differ in ICON's hard form."""
+def _vapour_column(case):
+    """One quiet column in which vapour at level K passes through zero with ``s``: consumed by its own tendency, or
+    by a cloud-water deficit of exactly its mass while its own tendency passes zero.  Returns (outputs of s and
+    cfg as [q_v, rain, snow], each over the level's vapour mass [kg/m2/s]), and that mass."""
     fx, st, _ = bank("band_phytend")
     fx = {k: jnp.asarray(v[:1]) for k, v in fx.items()}
-    st = dict(st, i_startidx=1, i_endidx=1)
-    fx["tracer"] = fx["tracer"].at[0, K, 0].set(8.0e-3)
-    if empty_rain:
+    st, dt = dict(st, i_startidx=1, i_endidx=1), float(st["pdtime"])
+    fx["ddt_tracer_pconv"] = 0.0 * fx["ddt_tracer_pconv"]
+    unit = float(fx["rho"][0, K] * fx["tracer"][0, K, 0]) / dt
+    mass = unit * float(fx["ddqz_z_full"][0, K])
+    if case != "with rain":
         fx = dict(fx, rain_con_rate=0.0 * fx["rain_con_rate"], snow_con_rate=0.0 * fx["snow_con_rate"])
-    unit = fx["rho"][0, K] * fx["tracer"][0, K, 0] / float(st["pdtime"])
+    tend = fx["ddt_tracer_pconv"]
+    if case == "cloud water deficit":
+        fx["tracer"] = fx["tracer"].at[0, K, 1].set(0.0)
+        tend = tend.at[0, K, 1].set(-unit)
 
     def f(s, cfg):
-        a = dict(fx, ddt_tracer_pconv=fx["ddt_tracer_pconv"].at[0, K, 0].set((s - 1.0) * unit))
+        a = dict(fx, ddt_tracer_pconv=tend.at[0, K, 0].set((s if case == "cloud water deficit" else s - 1.0) * unit))
         out = cp.run_phytend(cfg, a, st)[1]
-        return jnp.stack([out["tracer"][0, K, 0] / 8.0e-3, out["rain_con_rate_corr"][0] / (250.0 * unit),
-                          out["snow_con_rate_corr"][0] / (250.0 * unit)])
-    jump = {}
+        q = out["tracer"][0, K, 0] * fx["rho"][0, K] * fx["ddqz_z_full"][0, K] / dt
+        return jnp.stack([q, out["rain_con_rate_corr"][0], out["snow_con_rate_corr"][0]]) / mass
+    return f
+
+
+@pytest.mark.parametrize("case", ["with rain", "no rain", "cloud water deficit"])
+def test_vapour_through_zero_has_no_kink(case):
+    """codex, votes 5 and 6: left and right derivatives of vapour, rain and snow agree where the balance of vapour is
+    exactly zero (default), also where one of its terms is; ICON's hard form jumps by 1 there."""
+    f, jump = _vapour_column(case), {}
     for tag, cfg in (("hard", HARD), ("smooth", DEFAULT)):
         d = lambda s, c=cfg: np.asarray(jax.jvp(lambda x: f(x, c), (s,), (1.0,))[1])  # noqa: E731
         jump[tag] = np.abs(d(1e-9) - d(-1e-9)).max()
     assert jump["hard"] > 0.9 and jump["smooth"] < 1e-5
+
+
+def test_water_created_when_nobody_can_pay_is_bounded():
+    """Vapour exactly exhausted, no rain, no snow: ICON closes at that very point, the default creates 1/8 of the
+    band (0.125 % of the norm of vapour's terms) and never more; a few bands to either side both agree."""
+    f = _vapour_column("no rain")
+    gain = lambda s, cfg: float(np.asarray(f(s, cfg)).sum() - s)  # noqa: E731
+    assert abs(gain(0.0, HARD)) < 1e-14
+    peak = 0.01 / 8.0 * np.sqrt(2.0)
+    np.testing.assert_allclose(gain(0.0, DEFAULT), peak, rtol=1e-3)
+    s = np.linspace(-0.03, 0.03, 25)
+    extra = np.array([gain(x, DEFAULT) - gain(x, HARD) for x in s])
+    assert (extra > -1e-14).all() and extra.max() < 1.01 * peak and np.abs(extra[np.abs(s) > 0.0075]).max() < 1e-14
 
 
 # --------------------------------------------------------------------------- inversion weights
