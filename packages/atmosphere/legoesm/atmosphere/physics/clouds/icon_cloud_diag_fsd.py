@@ -184,9 +184,10 @@ def _pos(sw, x):
 def _validate_cloud_diag(cfg: IconCloudDiagConfig) -> None:
     if cfg.itype_wcld not in (1, 2):
         raise ValueError(f"IconCloudDiagConfig.itype_wcld must be 1 or 2, got {cfg.itype_wcld!r}")
-    # ICON divides by clc_diag and q_crit (Gaussian branch) and by 1 - clc_diag (RH branch)
-    if not cfg.clc_diag > 0.0 or (cfg.itype_wcld == 1 and not cfg.clc_diag < 1.0):
-        raise ValueError(f"IconCloudDiagConfig.clc_diag must be positive (and below 1 for itype_wcld 1), "
+    # ICON divides by clc_diag and q_crit (Gaussian branch) and by 1 - clc_diag (RH branch); above 1
+    # the Gaussian branch returns negative liquid water below saturation
+    if not 0.0 < cfg.clc_diag <= 1.0 or (cfg.itype_wcld == 1 and cfg.clc_diag == 1.0):
+        raise ValueError(f"IconCloudDiagConfig.clc_diag must be in (0, 1] (below 1 for itype_wcld 1), "
                          f"got {cfg.clc_diag!r}")
     if not cfg.q_crit > 0.0:
         raise ValueError(f"IconCloudDiagConfig.q_crit must be positive, got {cfg.q_crit!r}")
@@ -258,9 +259,9 @@ def icon_cloud_diag(t, qv, qc, pp, p0, rcld, ps, consts, cfg: IconCloudDiagConfi
     q = stable_div(dq, sig)                        # x / y; its derivative never forms sig**-2
     clc = _min(sw, 1.0, _pos(sw, clc_diag * (1.0 + q / q_crit)))
     partial = gam * sig * (q + q_crit) * (q + zq_max) / (2.0 * (q_crit + zq_max))
-    scale = jnp.abs(q) + q_crit                    # not |zq_max|, which is 0 at clc_diag = 1
-    above = sw.le("comparison_rel_width", q >= zq_max, zq_max - q, scale)
-    ql = if_(sw.gt("comparison_rel_width", ~(q <= -q_crit), q + q_crit, scale),
+    # band scales without |q|: its cusp at q = 0 lies inside the upper band when zq_max is near 0
+    above = sw.le("comparison_rel_width", q >= zq_max, zq_max - q, q_crit + zq_max)
+    ql = if_(sw.gt("comparison_rel_width", ~(q <= -q_crit), q + q_crit, 2.0 * q_crit),
              if_(above, gam * dq, partial), 0.0)
     if cfg.comparison_rel_width > 0:
         return CloudDiagOutput(clc, ql)

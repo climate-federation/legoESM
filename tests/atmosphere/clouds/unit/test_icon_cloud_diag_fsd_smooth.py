@@ -78,12 +78,15 @@ def test_minimum_spread_replaces_the_grid_scale_arm():
         return sg.cell("cloud_diag", dict(qv=sg.QS + 0.5 * sg.FLOOR, rcld=rcld), {})[out]
     for out in ("clc", "clwc"):
         assert float(f(-1e-5, out)) == float(f(0.0, out)) == float(f(1e-7, out)) > 0.0
+        assert float(jax.grad(f)(0.0, out)) == 0.0
 
 
-def test_liquid_water_has_no_kink_at_full_cover():
-    """``clc_diag = 1`` puts ``zq_max`` at 0, where the two upper arms meet with slopes
-    gam/2 and gam; the blending band must not vanish there (codex, review of stage B)."""
-    g = jax.grad(lambda qv: sg.cell("cloud_diag", dict(qv=qv), dict(clc_diag=1.0))["clwc"])
+@pytest.mark.parametrize("clc_diag", [1.0, 1.0 / 1.005])
+def test_liquid_water_has_no_kink_at_saturation(clc_diag):
+    """``clc_diag = 1`` puts ``zq_max`` at 0, where the two upper arms meet with slopes gam/2
+    and gam: the blending band must not vanish there, nor carry a cusp of ``|q|`` when
+    ``zq_max`` is only near 0 (codex, reviews of stage B)."""
+    g = jax.grad(lambda qv: sg.cell("cloud_diag", dict(qv=qv), dict(clc_diag=clc_diag))["clwc"])
     below, above = float(g(sg.QS * (1.0 - 1e-9))), float(g(sg.QS * (1.0 + 1e-9)))
     np.testing.assert_allclose(below, above, rtol=1e-4)
 
