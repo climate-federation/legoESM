@@ -35,7 +35,7 @@ def test_hard_form_is_bitwise_icon(mode):
     assert r.returncode == 0, r.stdout[-3000:] + r.stderr[-3000:]
     assert ("RESULT hard port vs oracle: 1353/1354 arrays BITWISE, 1 bitwise except subnormal cells, 0 DIFFER; 156 "
             "arrays ICON leaves unwritten; 315 not output of a ported routine") in r.stdout, r.stdout[-3000:]
-    assert "SUBNORMAL leaf_edge/clamp_plev/tgt: 1 cell(s), oracle [4.94065646e-324], port [0.]" in r.stdout
+    assert "SUBNORMAL leaf_edge/clamp_plev/tgt: 1 cell(s), oracle [5.e-324], port [0.]" in r.stdout
 
 
 def test_every_one_operation_mutant_is_caught():

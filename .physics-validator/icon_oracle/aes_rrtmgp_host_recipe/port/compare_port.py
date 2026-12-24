@@ -308,16 +308,18 @@ def compare(fixdir, jit=jax.jit, verbose=True, stop_at_first=False):
 
 
 # ---------------------------------------------------------------- controls
-# name -> (function, text, replacement): one operation or one operand order changed
+# name -> (function, text, replacement): one operation or one operand order changed.  Three re-orderings were tried
+# and cannot be told from ICON on these fixtures (job 11932178): the top half-level product (absorbed in the last
+# bit of T), q*(m*frad) (frad_h2o is 0, 0.5 or 1) and (p_sfc/1e5)**(-kappa); there the order rests on the source.
 MUTANTS = {
     "half_level_reciprocal": ("calculate_temperature_pressure", " / (ph * (p1 - p0))", " * (1.0 / (ph * (p1 - p0)))"),
-    "half_level_top_order": ("calculate_temperature_pressure", "p_full[:, 0] * (T_full[:, 0] - inner[:, 0]) / (",
-                             "(T_full[:, 0] - inner[:, 0]) / (1.0 / p_full[:, 0]) / ("),
+    "half_level_top_index": ("calculate_temperature_pressure", "(p_full[:, 0] - p_half[:, 1])",
+                             "(p_full[:, 0] - p_half[:, 0])"),
     "tanh_order": ("tanh_profile", "* gas_profile * zx_p * 0.5", "* (gas_profile * zx_p * 0.5)"),
     "gas_floor_operands": ("gas_profiles", "fmax_gf10(0.0, vmr * getattr(cfg, f\"frad_{gas}\"))",
                            "fmax_gf10(vmr * getattr(cfg, f\"frad_{gas}\"), 0.0)"),
     "cloud_mask_strict": ("cloud_profiles", "qc + qi >= cfg.cqx", "qc + qi > cfg.cqx"),
-    "cloud_mass_order": ("cloud_profiles", "q * m_air * frad", "q * (m_air * frad)"),
+    "cloud_mass_unscaled": ("cloud_profiles", "q * m_air * frad", "q * m_air"),
     "cloud_floor_operands": ("cloud_profiles", "fmax_gf10(0.0, q * m_air * frad)", "fmax_gf10(q * m_air * frad, 0.0)"),
     "clamp_no_offsets": ("clamp_pressure", "low + j * eps", "low + 0 * j * eps"),
     "clamp_p_operands": ("clamp_pressure", "fmax_gf10(src, tgt_min)", "fmax_gf10(tgt_min, src)"),
@@ -329,8 +331,9 @@ MUTANTS = {
     "threshold_not_strict": ("prepare_cloud_mass_for_optics", "xm > _CCWMIN", "xm >= _CCWMIN"),
     "droplet_order": ("prepare_cloud_particle_size_for_optics", "zlwp / dz / cdnc", "zlwp / (dz * cdnc)"),
     "glacier_ignored": ("prepare_cloud_particle_size_for_optics", "land & ~glacier", "land"),
-    "lts_reference": ("modify_hydrometeor_conc_by_inhomogeneity", "_pow(_P0REF / p_sfc, _RD_O_CPD)",
-                      "_pow(p_sfc / _P0REF, -_RD_O_CPD)"),
+    "lts_surface_pressure": ("modify_hydrometeor_conc_by_inhomogeneity", "_P0REF / p_sfc", "_P0REF / p_full[:, -1]"),
+    "blend_order": ("modify_hydrometeor_conc_by_inhomogeneity", "lts - cfg.cinhoml_del2) / math.pi",
+                    "lts - cfg.cinhoml_del2) * (1.0 / math.pi)"),
     "heating_order": ("radiative_heating", "(flux_dn[:, :-1] - flux_up[:, :-1]) - (flux_dn[:, 1:] - flux_up[:, 1:])",
                       "(flux_dn[:, :-1] - flux_dn[:, 1:]) - (flux_up[:, :-1] - flux_up[:, 1:])"),
     "surface_at_top": ("reduce_icon", "(0, -1) if top_at_1", "(-1, 0) if top_at_1"),
