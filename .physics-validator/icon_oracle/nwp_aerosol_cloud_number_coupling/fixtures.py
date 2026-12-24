@@ -88,6 +88,67 @@ def _sent(*shape):
     return np.full(shape, SENT)
 
 
+def band_cases():
+    """Stage C (vote C1): exact ties the first 43 cases do not discriminate, and inputs inside every band of the
+    port's smooth default.  Yields the arguments of ``add``; its own generator, so the first cases do not move."""
+    rng, na = np.random.default_rng(20261224), np.nextafter
+    pairs = lambda n, w: tuple(a.ravel() for a in np.meshgrid(n, w, indexing="ij"))  # noqa: E731
+    # tiny: the reset (nccn < 2e-8) and the clamp of LOG(ncn) at ncn = 1; the largest result is about 1
+    a = pairs([5e-9, 1e-8, 1.5e-8, na(2e-8, 0.0), 2e-8, 2.005e-8, 2.01e-8, 2.02e-8, 2.03e-8, 2.04e-8, 2.05e-8, 3e-8], [1.0])
+    b = pairs([0.995, 1.0, 1.0005, 1.001, 1.003, 1.005, 1.0069, 1.008, 1.01], [0.006, 0.04])
+    tiny = [np.concatenate(v) for v in zip(a, b)]
+    # bands: updraft just above the lower table end; nccn within 1 % of ncn (full activation)
+    a = pairs([1e8, 1e9], [0.0, 1e-4, 1e-3, 2.5e-3, 4e-3, 4.9e-3, 5e-3, 6e-3])
+    b = pairs(np.geomspace(5e7, 4e8, 13), [3.0, 4.0, 6.0])
+    bands = [np.concatenate(v) for v in zip(a, b)]
+    for nm, (ncn, wcb), note in (("tiny", tiny, "ties and band of the reset nccn < 2e-8 and of MAX(LOG(ncn), 0)"),
+                                 ("bands", bands, "updraft 0..6 mm/s; nccn within 1 % of ncn")):
+        n = ncn.size
+        yield (f"interp4d_{nm}", "interp4d", (), note, dict(
+            n=n, r2=np.full(n, 0.0355), lsigs=np.full(n, 0.301), ncn=ncn, wcb=wcb, nccn=_sent(n)))
+        yield (f"interp2d_{nm}", "interp2d", (), note, dict(
+            n=n, mode=0, lsigs=0.0, r2=0.0, ncn=ncn, wcb=wcb, nccn=_sent(n)))
+    yield ("specccn_simple_bands", "specccn_simple", (), "activated number within 2 % of the 10e6 floor", dict(
+        ie=64, istart=1, iend=64, ncn=np.geomspace(2.15e7, 2.27e7, 64), cloud_num=_sent(64)))
+
+    c = columns()
+    cams = np.zeros((IE, KE, NCAMS))
+    w = np.full((IE, KE + 1), 5.0)
+    rho = c["rho"].copy()
+    # columns 1-6: sulfate only, fully activated, number per kg within 2 % of the 10e6 floor
+    cams[:6, :, 10] = 1.0e7 * 2.87254232e-18 * (1.0 + np.linspace(-0.015, 0.015, KE) + np.linspace(-0.004, 0.004, 6)[:, None])
+    # columns 7-11: updraft within 1.2 % of 0.05 m/s; columns 12-16: levels within 1 % of each other
+    cams[6:11] = 10.0 ** rng.uniform(-11.0, -9.0, (5, KE, NCAMS))
+    w[6:11] = 0.05 * (1.0 + np.linspace(-0.012, 0.012, KE + 1))
+    cams[11:] = 10.0 ** rng.uniform(-11.0, -9.0, (5, 1, NCAMS)) * (1.0 + rng.uniform(-0.004, 0.004, (5, KE, 1)))
+    w[11:], rho[11:] = 2.0, 1.0
+    rest = dict(ie=IE, ke=KE, istart=1, iend=IE, qc=c["qc"], hhl=c["hhl"], qnc=_sent(IE, KE), cloud_num=_sent(IE))
+    yield ("specccn_cams_bands", "specccn_cams", ("qnc", "cloud_num"),
+           "number at the floor, updraft at 0.05 m/s, levels of nearly equal number", dict(kend=KE, ncn=cams, w=w, rho=rho, **rest))
+    yield ("specccn_cams_floor", "specccn_cams", (), "no aerosol, kend = 2: every cell on the floor", dict(
+        kend=2, ncn=np.zeros((IE, KE, NCAMS)), w=w, rho=c["rho"], **rest))
+
+    ratio = np.array([0.925, 0.926, 0.93, 0.935, 0.94, 0.943, 0.944, 0.95] + 5 * [0.95] + [0.93, 0.95, 0.95] + 4 * [0.9])
+    eis = np.array(8 * [9.0] + [7.0, 7.01, 7.05, 7.1, 7.15, 7.05] + 6 * [9.0])
+    cloud_num = np.array(15 * [200e6] + [50.1e6, 49.8e6, 50e6, 50.2e6, 50.6e6])
+    kc_inv = np.where(np.arange(20) == 14, 12, 9).astype(np.int32)
+    sigma = np.tile([0.02, 0.0997, 0.1, 0.1002, 0.4, 0.7985, 0.8, 0.8015, 0.0, 0.96, 0.98, 0.997], (20, 1))
+    sigma[:, 8] = ratio
+    pres = 1.0e5 * sigma
+    pres[0, 8] = 92500.0                                       # pres / pres_sfc == 0.925 exactly
+    yield ("cdnc_bands", "cdnc", (), "inversion gate at and just above 0.925 and tune_sc_eis, kc_inv = nlev under a strong "
+           "inversion, both wfac limits, cloud_num at 50e6", dict(
+               ie=20, nlev=KE, istart=1, iend=20, tune_sc_eis=7.0, acdnc=_sent(20, KE), pres_sfc=np.full(20, 1.0e5),
+               pres=pres, kc_inv=kc_inv, eis=eis, cloud_num=cloud_num))
+
+    zs = np.linspace(2500.0, 2990.0, IE)
+    hhl = 4000.0 + np.repeat(1000.0 * np.arange(KE, -1.0, -1.0)[None, :], IE, axis=0)
+    hhl[:, KE], hhl[:, KE - 1] = zs, 6000.0 - zs               # lowest layer mid-height == z0 = 3000 in every column
+    yield ("ncn_tegen_tie", "ncn_tegen", ("ncn",), "lowest layer mid-height exactly z0 = 3000 m", dict(
+        ie=IE, ke=KE, istart=1, iend=IE, kstart=1, kend=KE, hhl=hhl, ncn=_sent(IE, KE),
+        **{k: rng.uniform(0.01, 0.3, IE) for k in ("aer_ss", "aer_so4", "aer_org", "aer_dust")}))
+
+
 def cases():
     out = []
 
@@ -169,4 +230,6 @@ def cases():
     for nm, (i0, i1, k0) in (("full", (1, IE, 1)), ("sub", (3, 14, 4))):
         add(f"inas_dust_{nm}", "inas_dust", ie=IE, ke=KE, istart=i0, iend=i1, kstart=k0, kend=KE, rho=c["rho"],
             aod=aod, aod_crit=0.2, ndust=_sent(IE, KE), sdust=_sent(IE, KE), **nd)
+    for name, entry, sp, note, kw in band_cases():
+        add(name, entry, sp=sp, note=note, **kw)
     return out
