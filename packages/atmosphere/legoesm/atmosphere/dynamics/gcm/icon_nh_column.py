@@ -428,9 +428,8 @@ class ICONColumnModel:
         vn = edge_normal_tendency(jnp.asarray(col["u"]), jnp.asarray(col["v"]), g)
         nat = state_from_columns(g, m, T_v=T_v, p=col["p"], vn=vn, tracers=trc)
         # Diagnostic only: the native state is returned unchanged.
-        from legoesm.training.era5_to_state import era5_icon_inventory
-        inventory = era5_icon_inventory(col["era5_source"], g, m, nat,
-                                         self.tracer_names, moist=self.moist)
+        inventory = col["era5_inventory"](g, m, nat, self.tracer_names,
+                                          moist=self.moist)
         inventory.update(input_path=driver.config.ic_path,
                          requested_year=driver.config.start_year, dtype=str(nat.rho.dtype))
         logging.getLogger(__name__).info(
