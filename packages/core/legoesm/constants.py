@@ -286,6 +286,7 @@ rcpl_icon = 3.1733              # [-] mo_physical_constants.f90:143 rcpl = cp_d/
 
 L_s_icon = 2.8345e6             # [J/kg] mo_granules_phys.f90:21 als
 Omega_icon = 7.29212e-5          # [rad/s] mo_physical_constants.f90:93 earth_angular_velocity
+dtdz_standardatm_icon = -6.5e-3  # [K/m] mo_physical_constants.f90:163 dtdz_standardatm
 sigma_sb_icon = 5.6704e-8        # [W/(m^2*K^4)] mo_physical_constants.f90:44 stbo (sigma_sb differs)
 
 # WRF v4.8.0 Thompson microphysics (phys/module_mp_thompson.F, commit
