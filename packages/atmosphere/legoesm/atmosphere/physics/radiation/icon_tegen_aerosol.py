@@ -45,7 +45,7 @@ from legoesm.atmosphere.physics.radiation.ecrad_ifs.mcica_solvers import seqsum
 
 _exp, _log, _sin = jnp.exp, jnp.log, jnp.sin          # libm hooks: the oracle compare swaps in glibc's
 
-# --- band factors relative to 550 nm (mo_aerosol_util.f90:113-179), generated from the Fortran text ---
+# --- band factors relative to 550 nm (mo_aerosol_util.f90:111-179), generated from the Fortran text ---
 # one row per aerosol type; 16 longwave bands, then 14 shortwave bands
 _JPBAND, _JPSW, _NSPECIES = 16, 14, 5
 _ABSORPTION = (  # zaea_rrtm: absorption
@@ -114,7 +114,7 @@ _ASYMMETRY = (  # zaeg_rrtm: asymmetry factor
      0.0428, 0.0583, 0.0773, 0.0856, 0.0985, 0.1310, 0.1310, 0.1906, 0.2625, 0.3154,
      0.3869, 0.4787, 0.5279, 0.6272, 0.6941, 0.7286, 0.7358, 0.7177, 0.6955, 0.0616),
 )
-# --- RRTM band limits [1/cm] (:53-70), which ICON passes to ecRad for the mapping matrix ---
+# --- RRTM band limits [1/cm] (:54-70), which ICON passes to ecRad for the mapping matrix ---
 ICON_RRTM_WAVENUMBER_LOWER_LW = (
     10.0, 350.0, 500.0, 630.0, 700.0, 820.0, 980.0, 1080.0,
     1180.0, 1390.0, 1480.0, 1800.0, 2080.0, 2250.0, 2380.0, 2600.0)
@@ -128,7 +128,7 @@ ICON_RRTM_WAVENUMBER_UPPER_SW = (
     3250.0, 4000.0, 4650.0, 5150.0, 6150.0, 7700.0, 8050.0, 12850.0,
     16000.0, 22650.0, 29000.0, 38000.0, 50000.0, 2600.0)
 
-# --- nwp_aerosol_tegen (mo_nwp_aerosol.f90:1001-1007, :1048, :1069-1078, :1095-1104) ---
+# --- nwp_aerosol_tegen (mo_nwp_aerosol.f90:991-995, :1049, :1069-1078, :1095-1104) ---
 _ZTRBGA = 0.03 / (101325.0 - 19330.0)                  # tropospheric background optical depth [1/Pa]
 _ZSTBGA = 0.015 / 19330.0                              # stratospheric background optical depth [1/Pa]
 _ZHSS = 8434.0 / 1000.0                                # exponent of the profile, scale height 1000 m
@@ -145,7 +145,7 @@ _RH_CUBIC = (-9.2, 19.36, -14.97, 5.0)                 # 1 / growth factor, coef
 _DUST_FAC, _DUST_FULL_BANDS = 5.0, 8                   # factor at tune_dust_abs = 1; bands 1-8 get all of it
 _DUST_LAT0, _DUST_DLAT, _DUST_LON0, _DUST_DLON = 15.0, 20.0, 20.0, 50.0        # [deg]
 _RAD2DEG = 180.0 / math.pi
-# --- vinterp_cams (mo_nwp_aerosol.f90:893-899): twice (lowest mid-level / surface pressure) of the CAMS file ---
+# --- vinterp_cams (mo_nwp_aerosol.f90:894-899): twice (lowest mid-level / surface pressure) of the CAMS file ---
 _CAMS_HALF_SIGMA = {60: 1.997630, 21: 1.992281, 137: 1.997630}
 
 
