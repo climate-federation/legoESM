@@ -1,0 +1,221 @@
+"""ICON NWP statistical cloud diagnosis and cloud-condensate variability (FSD).
+
+ORACLE.  ICON release-2026.10-public (7de853356c), two independent kernels:
+
+* ``atm_phy_schemes/mo_cloud_diag.f90::cloud_diag`` -> :func:`icon_cloud_diag`:
+  stratiform cloud cover and grid-mean liquid water per cell, from a Gaussian
+  distribution of the saturation deficit whose standard deviation ``rcld`` comes from
+  the turbulence scheme (``itype_wcld = 2``, what ICON passes for ``inwp_cldcover = 4``)
+  or from relative humidity (``itype_wcld = 1``, no ICON caller);
+* ``atm_phy_schemes/mo_fsd.f90::calculate_fsd_mod`` -> :func:`icon_fsd`: fractional
+  standard deviation of in-cloud condensate for the radiation scheme
+  (``lcalculate_fsd``, default off in ICON).
+
+Saturation: ``mo_thdyn_functions`` ``sat_pres_water`` / ``spec_humi`` are the repo's
+:func:`tetens_vapor_pressure` / :func:`icon_aes_specific_humidity` (same arithmetic) with
+the ``init_satpres_coeffs`` sets of :func:`icon_cloud_cover_constants`; ``dqsatdT`` is
+here because the AES twin is fixed to coefficient set 1 and squares with ``pow``.
+
+HARD FORM = the Fortran arithmetic in its order (rules N1-N11, F1-F9 of
+``.physics-validator/icon_oracle/nwp_cloud_diag_fsd/RULES.md``): MIN/MAX with gfortran
+10.2's operand order per call site, integer powers as products, EXP and real ``**``
+through the ``_exp`` / ``_pow`` hooks the oracle test swaps for glibc's, every constant
+that divides read from the traced ``consts``.
+
+Conventions: arrays ``[ncol, nlev]``, level 0 = model top.  ICON's block index ranges are
+not arguments: every cell passed in is computed.  :func:`icon_fsd` keeps ``k_start``
+(0-based), which changes the column sum and the final clip.  Inputs must be finite and
+condensates non-negative.
+"""
+from __future__ import annotations
+
+from typing import NamedTuple
+
+import jax
+import jax.numpy as jnp
+
+from legoesm import constants
+from legoesm.atmosphere.physics.clouds.icon_cloud_cover import IconCloudCoverConfig, icon_cloud_cover_constants
+from legoesm.atmosphere.physics.microphysics.icon_aes_graupel import icon_aes_specific_humidity
+from legoesm.atmosphere.physics.microphysics.icon_switches import (
+    fmax_gf10, fmin_gf10, if_, or_, tetens_vapor_pressure)
+
+# --- cloud_diag PARAMETERs (mo_cloud_diag.f90:130-132) ---
+_ZSIG_MAX = 1.0e-3                   # max. standard deviation of the saturation deficit [kg/kg]
+_ZCLWFAK = 0.005                     # in-cloud water as a fraction of saturation humidity
+_ZUC = 0.95                          # critical relative humidity constant
+
+# --- calculate_fsd_mod PARAMETERs and literals (mo_fsd.f90) ---
+_ZR12 = 1.3                          # 1D-to-2D variability enhancement (Hill et al. 2015)
+_ZU1, _ZU2, _ZU3, _ZU4 = 0.446585, 0.308061, 0.395736, -0.744527   # background ice FSD
+_G_PER_KG, _KM_PER_M = 1000.0, 0.001
+_QTOT_MAX_GKG, _QTOT_MIN_GKG = 30.0, 0.00001        # total-water clamps [g/kg]
+_PHI1 = (0.2, 0.01, 0.0027, 0.00008)                # a1 polynomial in total water (:190)
+_PHI2_OFF, _PHI3_FAC, _PHI3_EXP = 0.2, 0.123, 0.55
+_CC_LIQ_MIN = 0.1                    # lower cut of cloud cover in the liquid FSD
+_AUTO_POW, _AUTO_POW2 = 1.5, -0.17   # Boutle et al. enhancement factor (:198)
+_THIRD = 1.0 / 3.0
+_FRAC_OVERCAST = 0.17                # liquid FSD factor without cloud edges
+_CC_OVERCAST, _CC_CLEAR = 0.95, 0.001
+_DZ_MIN_KM, _DZ_MAX_KM = 0.001, 0.5
+_DZ_REF_KM, _QTOT_REF_GKG = 0.24, 10.0
+_DZ_POW, _QTOT_POW = 0.11, 0.03
+_ICE_FAC = 1.5                       # partial cover (:229) and detrainment (:227, :231)
+_DETR_POW = 0.4                      # detrainment-ratio exponent (:152)
+_FSD_MIN, _FSD_MAX = 0.1, 3.575      # ecRad look-up-table range (:256)
+
+_exp = jnp.exp   # hooks: the oracle test swaps in glibc exp / pow (XLA's are not glibc's)
+_pow = jnp.power
+
+
+class IconCloudDiagConfig(NamedTuple):
+    """``cloud_diag`` settings; defaults = what ICON's interface passes
+    (mo_nwp_cldcov_interface.f90:393, mo_turbdiff_config.f90:244-245)."""
+    itype_wcld: int = 2                 # 1: relative humidity, 2: Gaussian saturation deficit
+    itype_satpres: int = 1              # init_satpres_coeffs (1 = DWD, 2 = IFS)
+    clc_diag: float = 0.5               # cloud cover at saturation [1]
+    q_crit: float = 1.6                 # critical normalised super-saturation [1]
+
+
+class IconFsdConfig(NamedTuple):
+    """``calculate_fsd_mod`` settings; defaults = ICON's (mo_radiation_nml.f90:319-320,
+    mo_atm_phy_nwp_config.f90:256; ice FSD on = deep convection scheme active)."""
+    lcalculate_ice_fsd: bool = True
+    fsd_background: float = 1.0         # [1]
+    fsd_gridlen: float = 80.0           # assumed grid spacing [km]
+    zcldlim: float = 1.0e-8             # cloud condensate threshold [kg/kg]
+
+
+class CloudDiagOutput(NamedTuple):
+    clc: jax.Array                      # stratiform cloud cover [1]
+    clwc: jax.Array                     # grid-mean cloud liquid water [kg/kg]
+
+
+def _validate_cloud_diag(cfg: IconCloudDiagConfig) -> None:
+    if cfg.itype_wcld not in (1, 2):
+        raise ValueError(f"IconCloudDiagConfig.itype_wcld must be 1 or 2, got {cfg.itype_wcld!r}")
+    # ICON divides by clc_diag and q_crit (Gaussian branch) and by 1 - clc_diag (RH branch)
+    if not cfg.clc_diag > 0.0 or (cfg.itype_wcld == 1 and not cfg.clc_diag < 1.0):
+        raise ValueError(f"IconCloudDiagConfig.clc_diag must be positive (and below 1 for itype_wcld 1), "
+                         f"got {cfg.clc_diag!r}")
+    if not cfg.q_crit > 0.0:
+        raise ValueError(f"IconCloudDiagConfig.q_crit must be positive, got {cfg.q_crit!r}")
+
+
+def icon_cloud_diag_constants(cfg: IconCloudDiagConfig) -> dict:
+    """The constants :func:`icon_cloud_diag` reads; pass them TRACED (a jit argument) so
+    XLA cannot fold a division by a literal.  An unknown ``itype_satpres`` raises."""
+    _validate_cloud_diag(cfg)
+    c = icon_cloud_cover_constants(IconCloudCoverConfig(itype_satpres=cfg.itype_satpres))
+    return dict({k: c[k] for k in ("c1es", "c3les", "c4les", "c5les", "tmelt", "uc1", "ucl", "uc2")},
+                alvdcp=constants.L_v_icon / constants.c_pd,
+                vtmpc1=constants.R_v / constants.R_d_icon - 1.0,
+                clc_diag=float(cfg.clc_diag), q_crit=float(cfg.q_crit))
+
+
+def icon_fsd_constants(cfg: IconFsdConfig) -> dict:
+    """The constants :func:`icon_fsd` reads; traced, as :func:`icon_cloud_diag_constants`."""
+    if not cfg.fsd_gridlen > 0.0:
+        raise ValueError(f"IconFsdConfig.fsd_gridlen must be positive, got {cfg.fsd_gridlen!r}")
+    return dict(fsd_background=float(cfg.fsd_background), fsd_gridlen=float(cfg.fsd_gridlen),
+                zcldlim=float(cfg.zcldlim), dz_ref=_DZ_REF_KM, qtot_ref=_QTOT_REF_GKG)
+
+
+def _dqsatdT(c, qs, t):
+    """``mo_thdyn_functions::dqsatdT`` [1/K] (:218)."""
+    d = t - c["c4les"]
+    return c["c5les"] * (1.0 + c["vtmpc1"] * qs) * qs / (d * d)
+
+
+def icon_cloud_diag(t, qv, qc, pp, p0, rcld, ps, consts, cfg: IconCloudDiagConfig) -> CloudDiagOutput:
+    """``mo_cloud_diag::cloud_diag``.
+
+    ``t`` [K], ``qv`` / ``qc`` [kg/kg], ``pp + p0`` = full pressure [Pa] (ICON passes
+    ``p0 = 0``), ``rcld`` [kg/kg] standard deviation of the saturation deficit (the first
+    ``nlev`` levels are read, as ICON does with its half-level array), ``ps`` [ncol] [Pa]
+    (RH branch only).  ``consts``: :func:`icon_cloud_diag_constants` of ``cfg``, traced."""
+    _validate_cloud_diag(cfg)
+    c = consts
+    clc_diag, q_crit = c["clc_diag"], c["q_crit"]
+    qt = qc + qv
+    pres = p0 + pp
+    tl = t - c["alvdcp"] * qc
+    qs = icon_aes_specific_humidity(
+        tetens_vapor_pressure(_exp, c["c1es"], c["c3les"], c["c4les"], c["tmelt"], tl), pres)
+    dq = qt - qs
+    gam = 1.0 / (1.0 + c["alvdcp"] * _dqsatdT(c, qs, tl))
+
+    if cfg.itype_wcld == 1:
+        zsigma = pres / ps[:, None]
+        uc = _ZUC - c["uc1"] * zsigma * (1.0 - zsigma) * (1.0 + c["uc2"] * (zsigma - 0.5))
+        x = fmax_gf10(0.0, fmin_gf10(1.0, clc_diag * ((qt / qs - uc) / (c["ucl"] - uc))))
+        clc = x * x
+        ql = qs * _ZCLWFAK
+        r = (1.0 - uc) / (c["ucl"] - uc)
+        zclc1 = clc_diag * (r * r)
+        ql = if_(dq > 0.0, ql + (gam * dq - ql) * (clc - zclc1) / (1.0 - zclc1), ql)
+        return CloudDiagOutput(clc, clc * ql)
+
+    zq_max = q_crit * (1.0 / clc_diag - 1.0)
+    sig = fmin_gf10(_ZSIG_MAX, rcld[:, :t.shape[1]])
+    grid_scale = sig <= 0.0
+    sig = jnp.where(grid_scale, 1.0, sig)          # its cells take the grid-scale arm below
+    q = dq / sig
+    clc = fmin_gf10(1.0, fmax_gf10(0.0, clc_diag * (1.0 + q / q_crit)))
+    partial = gam * sig * (q + q_crit) * (q + zq_max) / (2.0 * (q_crit + zq_max))
+    ql = if_(q <= -q_crit, 0.0, if_(q >= zq_max, gam * dq, partial))
+    clc_g = jnp.abs((jnp.copysign(1.0, dq) + 1.0) * 0.5)
+    return CloudDiagOutput(if_(grid_scale, clc_g, clc), if_(grid_scale, clc_g * gam * dq, ql))
+
+
+def _column_sum(qc, qi):
+    """``qsum_col``: top down, ``(s + qc) + qi`` per level (mo_fsd.f90:136)."""
+    return jax.lax.scan(lambda s, x: (s + x[0] + x[1], None), jnp.zeros_like(qc[:, 0]), (qc.T, qi.T))[0]
+
+
+def icon_fsd(deltaz, qv, qi, cc_tot, qv_tot, qc_tot, qi_tot, qx_conv, stratocumulus, consts,
+             cfg: IconFsdConfig, *, k_start: int = 0):
+    """``mo_fsd::calculate_fsd_mod``: fractional standard deviation of in-cloud condensate [1].
+
+    ``deltaz`` [m]; prognostic ``qv`` / ``qi``, diagnosed ``qv_tot`` / ``qc_tot`` / ``qi_tot``
+    and convective condensate ``qx_conv`` [kg/kg]; ``cc_tot`` [1]; ``stratocumulus`` [ncol] bool.
+    Levels above ``k_start`` (0-based) return the unclipped background."""
+    c = consts
+    bg, gridlen, zcldlim = c["fsd_background"], c["fsd_gridlen"], c["zcldlim"]
+    qcond = qi_tot + qc_tot
+    cloudy = qcond > zcldlim
+    qcond_ok = jnp.where(qcond > 0.0, qcond, 1.0)
+    overcast = cc_tot > _CC_OVERCAST
+
+    # liquid (Ahlgrimm and Forbes 2016)
+    zqtot = fmin_gf10(_QTOT_MAX_GKG, (qv_tot + qc_tot + qi_tot) * _G_PER_KG)
+    zliqf = if_(qc_tot > zcldlim, qc_tot / qcond_ok, 0.0)
+    a0, a1, a2, a3 = _PHI1
+    zphip1 = a0 + a1 * zqtot + a2 * (zqtot * zqtot) - a3 * (zqtot * (zqtot * zqtot))
+    zphip2 = zphip1 - _PHI2_OFF
+    zphip3 = _PHI3_FAC * _exp(-zphip1 * _PHI3_EXP)
+    zanew = fmax_gf10(_CC_LIQ_MIN, cc_tot)
+    zphic = _pow(gridlen * zanew, _THIRD) * _pow(
+        _pow(zphip3 * gridlen * zanew, _AUTO_POW) + 3.0 * zphip3, _AUTO_POW2)
+    zfracsdc = if_(or_(stratocumulus[:, None], overcast), _FRAC_OVERCAST * zphic,
+                   (zphip1 - zphip2 * zanew) * zphic)
+    fsd = zliqf * (_ZR12 * zfracsdc)               # zliqf = 0 where ICON leaves zlfsd at the background
+
+    # ice (Ahlgrimm and Forbes 2017)
+    if cfg.lcalculate_ice_fsd:
+        qsum = _column_sum(qc_tot[:, k_start:], qi_tot[:, k_start:])[:, None]
+        ratio = _pow(qx_conv / jnp.where(qsum > 0.0, qsum, 1.0), _DETR_POW)
+        zratfsd = if_(cloudy, fmax_gf10(0.0, fmin_gf10(ratio, 1.0)), 0.0)
+        zicef = if_(qi_tot > zcldlim, qi_tot / qcond_ok, 0.0)
+        zifsdback = _ZU1 * _pow(gridlen, _THIRD) * _pow(_pow(_ZU2 * gridlen, _ZU3) + 1.0, _ZU4)
+        zqice = fmax_gf10(_QTOT_MIN_GKG, fmin_gf10((qv + qi) * _G_PER_KG, _QTOT_MAX_GKG))
+        zdelz = fmax_gf10(_DZ_MIN_KM, fmin_gf10(deltaz * _KM_PER_M, _DZ_MAX_KM))
+        zphi = _pow(zdelz / c["dz_ref"], _DZ_POW) * _pow(zqice / c["qtot_ref"], _QTOT_POW)
+        zifsd = zifsdback * zphi
+        zifsd = if_(overcast, _ZR12 * (zifsd + zratfsd * _ICE_FAC),
+                    if_(cc_tot > _CC_CLEAR, _ZR12 * (zifsd * _ICE_FAC + zratfsd * _ICE_FAC), bg))
+        fsd = zicef * zifsd + fsd
+
+    fsd = if_(cloudy, fsd, bg)
+    fsd = fmin_gf10(_FSD_MAX, fmax_gf10(fsd, _FSD_MIN))
+    return jnp.where(jnp.arange(fsd.shape[1]) >= k_start, fsd, bg)
