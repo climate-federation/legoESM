@@ -20,6 +20,7 @@
 #   instr  : counted MAX, MIN and MERGE masks + local arrays copied out; must equal oracle bitwise
 # Result for banking: $OUT/bank.  If the worktree holds anything in banked/, the run must
 # reproduce every .npz bitwise and the text files byte for byte, else ORACLE_JOB_FAILED.
+# An empty banked/ fails too, unless FIRST_BANK=1 is exported.
 set -euo pipefail
 WT=${WT:?WT (pinned job worktree) not set}
 ICON=/burg/glab/users/pg2328/icon-model-2026.10
@@ -109,10 +110,11 @@ if [ -n "$(ls -A "$PV/banked" 2> /dev/null)" ]; then
     cmp -s "$OUT/bank/$f" "$PV/banked/$f" && echo "RESULT banked $f: identical" || fail "banked $f moved or missing"
   done
   prov() { grep -E '^(icon_sha|GNU Fortran|flags|glibc|src |reused )' "$1"; }
-  diff <(prov "$OUT/manifest.txt") <(prov "$PV/banked/manifest.txt") > /dev/null \
+  [ "$(prov "$OUT/manifest.txt" | grep -c '^src ')" = 11 ] \
+    && diff <(prov "$OUT/manifest.txt") <(prov "$PV/banked/manifest.txt") > /dev/null \
     && echo "RESULT banked manifest.txt: same compiler, flags and sources" || fail "banked manifest.txt of another build"
 else
-  echo "RESULT banked: none in the worktree yet (first run)"
+  [ -n "${FIRST_BANK:-}" ] && echo "RESULT banked: none in the worktree yet (FIRST_BANK set)" || fail "banked/ is empty or missing"
 fi
 [ "$(git -C "$WT" rev-parse HEAD)" = "$EXPECT_SHA" ] && [ -z "$(git -C "$WT" status --porcelain --untracked-files=no)" ] \
   || fail "worktree changed while the job ran"

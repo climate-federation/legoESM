@@ -124,6 +124,7 @@ All 890 executable lines of the reached routines run, except:
 
 MAX / MIN operands never returned (`census.txt`; dead arms not repeated here):
 
+* :1466, inside the side of a `MERGE` that `l_sflight = .TRUE.` never selects.
 * `MAX(Exner, 1e-25)` at :915, :972, :1119, :2568, :3054: would need an Exner pressure below 1e-25.
 * :3149 `MAX(Gm2 c^2, 1e-25)`: never, over Richardson numbers from -10^4 to 100 and the shear-free columns.
 * :4588 `MAX(discr, 0)`: the negative side needs a negative quadratic form, but with the compiled constants
@@ -159,6 +160,23 @@ the four consistency checks (:831-869) each stop a subprocess; accelerating SSO 
 not isolate the literal" (GLM): `c_tke` enters only through `wert = fakt*hdiv` (:2092) and `sweep_hdiv0` is bitwise equal
 in the r8 build. Recorded above as not exercised: optimised flags, `kstart_moist >= ke`.
 
+
+## Review record of the harness
+
+Round 1 (codex at bd11c582c7, job 11932763, `review_a1_codex.out`: FIX; GLM at 13f4c0a000, gates only, `review_a1_glm.out`: FIX). Each finding was measured:
+
+| finding | measurement | action |
+|---|---|---|
+| codex: the instrumented build called `MERGE` through a function, which evaluates both sides: `rho_fl(:,ke+1)` read past the buffer (:5084), unset `hwght`, `tke2` read; rule T5 said ICON does the same | object code of :4579 and :5084: a branch, only the selected side is evaluated. Right on all three | the mask is counted, `MERGE` stays the compiler's; T5 rewritten. The banked outputs never came from this build |
+| codex: trace files compared only where both directories have them | right | `--traces` requires the same, complete set |
+| codex: `--r8` accepts any change in an allow-listed file | right (hidden only by the literal control) | inputs must be equal except in the two feedback files, `tke_new` must differ, no missing key; planted input change rejected |
+| codex: direct solver and stability calls only need some unwritten element | right | exact unwritten levels required |
+| codex: the coverage gate accepts lost lines | right for a first run | any never-executed line outside the list under UNCOVERED fails |
+| codex: T10, the sign of a zero `svar` is not visible in the output | :5244 resets cover and water | T10 rewritten |
+| codex: `init_ri` columns do not have one Richardson number; `edge` column 5 had cloud water above `kstart_moist` | right | text corrected; cloud water only from `kstart_moist` down, `edge.npz` and `trace_edge.npz` re-banked |
+| GLM: an empty `banked/` turns the reproduction gates off | right | fails unless `FIRST_BANK=1` |
+| GLM: two empty provenance streams would compare equal | cannot happen with a written manifest | number of source hashes checked anyway |
+| GLM: a dropped case, a dropped gcov file, a lost constant would pass; `lit` could be built with the r8 flag; key order | refuted: the bank fixes the file set, a missing gcov file returns 1, constants are compared as the union of keys, the log prints `source=lit flags='-O0 -g -ffp-contract=off'` with a library hash different from r8, the list is sorted | none |
 
 ## Evidence (stage A)
 

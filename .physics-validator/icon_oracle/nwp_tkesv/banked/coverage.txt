@@ -60,3 +60,4 @@ RESULT coverage sgscld_b95: 26 lines executed, 0 never executed, 2 lines with a 
 RESULT coverage Pstab2_5: 3 lines executed, 0 never executed, 0 lines with a never-taken branch
 RESULT coverage Qstab2_5: 3 lines executed, 0 never executed, 0 lines with a never-taken branch
 RESULT coverage of the 11 routines called dead: none entered, 434 executable lines never executed
+RESULT coverage: never-executed lines outside the known unreachable ones: none
