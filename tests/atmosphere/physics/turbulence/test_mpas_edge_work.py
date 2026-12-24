@@ -25,7 +25,7 @@ from legoesm.grids.vertical import make_cam6_l32_levels
 from legoesm.grids.voronoi import reconstruct_cell_velocity, cell_vector_to_edge_normal
 from scripts.validate.mpas_turbulence_edge_work import (
     SCHEMES, budget, captured_call, known_answer_control, census_source_files,
-    native_edge_work, area_mean,
+    native_edge_work, area_mean, validate_rescore_input,
 )
 
 
@@ -44,6 +44,16 @@ def test_probe_rejects_foreign_source(monkeypatch):
     monkeypatch.setattr(bridge,'__file__','/foreign/checkout/integration.py')
     with pytest.raises(AssertionError,match='foreign/checkout'):
         census_source_files()
+
+
+def test_rescore_rejects_mismatched_metadata():
+    config={'precision':'fp64'}
+    record={'source_config':config}
+    validate_rescore_input(record,config)
+    with pytest.raises(AssertionError,match='already versioned'):
+        validate_rescore_input({**record,'metric_version':'native_edge_increment_v2'},config)
+    with pytest.raises(AssertionError,match='configuration differs'):
+        validate_rescore_input(record,{'precision':'fp32'})
 
 
 @pytest.fixture(scope='module')

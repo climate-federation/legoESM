@@ -334,6 +334,12 @@ def test_checkpoint_probe(scheme):
     (EVIDENCE/f'{receipt["phase"]}_{scheme}.json').write_text(json.dumps(receipt,indent=2,allow_nan=False))
 
 
+def validate_rescore_input(record, raw_config):
+    """Only original unversioned receipts may be replayed as stored-KE v1."""
+    assert 'metric_version' not in record, 'receipt is already versioned'
+    assert record['source_config']==raw_config, 'rescore configuration differs'
+
+
 @pytest.mark.parametrize('scheme',SCHEMES)
 def test_rescore_saved_tendencies(scheme):
     """Apply one cancellation-safe metric to BOTH immutable raw tendency sets.
@@ -347,11 +353,13 @@ def test_rescore_saved_tendencies(scheme):
     source_files=census_source_files()
     known_answer_control()
     from legoesm.driver.config import experiment_config_from_dict
-    cfg=experiment_config_from_dict(json.loads((RUN/'experiment_config.json').read_text()))
+    raw_config=json.loads((RUN/'experiment_config.json').read_text())
+    cfg=experiment_config_from_dict(raw_config)
     mesh=create_grid('mpas',cfg.grid.resolution)
     coord=make_cam6_l32_levels()
     for phase in ('before','after'):
         record=json.loads((EVIDENCE/f'{phase}_{scheme}.json').read_text())
+        validate_rescore_input(record,raw_config)
         record['original_measurement_sha']=record['sha']
         record['rescore_sha']=subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip()
         record['metric_version']='native_edge_increment_v2'
