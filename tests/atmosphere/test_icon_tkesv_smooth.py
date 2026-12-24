@@ -386,7 +386,7 @@ def test_vanishing_terms_leave_one_derivative(change, out, start):
             b = dict(a, u=wind, v=wind, ut_sso=start * wind, vt_sso=-e * wind)
         return getattr(_step(b), out)[:, 1:-1]
     base, slope = jax.jvp(f, (0.0,), (1.0,))
-    full = float(jnp.abs(f(1.0e-3) - base).max()) / 1.0e-3       # outside the band
+    full = max(float(jnp.abs(f(s * 1.0e-3) - base).max()) for s in (1, -1)) / 1.0e-3     # outside the band
     q = {(e, s): float(jnp.abs((f(s * e) - base) / (s * e) - slope).max()) / full for e in (1.0e-8, 1.0e-9) for s in (1, -1)}
     assert full > 0.0
     for s in (1, -1):

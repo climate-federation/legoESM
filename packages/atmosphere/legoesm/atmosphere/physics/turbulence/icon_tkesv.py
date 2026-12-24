@@ -840,7 +840,8 @@ def turb_tkesv(cfg, *, kstart_moist, ltmpcor, dt, hhl, rdz_half, rdz_full, ps, r
         return jnp.concatenate([zero, (new - old[:, 1:]) / dt], axis=1)
 
     # --- diagnostics (:2622-2635) ---
-    tet_flux = _max(sw, buoy_prod, shear_prod * (1.0 / (1.0 + (cfg.d_mom - cl.d_4) / cl.d_5) - 1.0), tke_h / tau)
+    tet_flux = _max(sw, buoy_prod, shear_prod * (1.0 / (1.0 + (cfg.d_mom - cl.d_4) / cl.d_5) - 1.0),
+                    _XRI_S2_MIN * tkvm[:, 1:])                    # both are 0 in calm neutral air
     up, dn = _with_top(tke_new[:, :-1]), jnp.concatenate([tke_new[:, 1:], tke_new[:, -1:]], axis=1)
     rdz_up = _with_top(rdz_full[:, 1:-1])
     k_dn = jnp.concatenate([diff_tke[:, 2:], diff_tke[:, -1:]], axis=1)
