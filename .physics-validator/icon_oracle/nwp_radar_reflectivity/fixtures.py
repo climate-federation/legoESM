@@ -109,6 +109,7 @@ def one_cases(name, info):
         yield case("aer1_no2d", mix, aer=1, ncs=0)               # constant droplet mass
         yield case("noaer_2d", mix, has_aer=0)                   # surface droplet number
         yield case("noaer_only3d", mix, has_aer=0, ncs=0)        # constant droplet mass
+        yield case("noaer_none", mix, has_aer=0, ncs=0, nc3=0)   # constant droplet mass
 
 
 def abort_calls(info):
@@ -219,8 +220,10 @@ def reach(case, entry, kw, info):
     out = [f"T vs T_melt {_sides(t, kw['t_melt'])}"]
     if entry == "dbz_1mom":
         on = kw["qc"] * rho >= qx
-        num = np.broadcast_to(kw["ncs"][:, None, :], t.shape) if kw["igscpaer"] != 2 else kw["nc3"]
-        out.append(f"droplet number vs 1e7 {_sides(num[on], NC_MIN)}")
+        aer2 = kw["has_aer"] and kw["igscpaer"] == 2
+        if (kw["has_nc3"] if aer2 else kw["has_ncs"]):         # otherwise ICON uses a constant droplet mass
+            num = kw["nc3"] if aer2 else np.broadcast_to(kw["ncs"][:, None, :], t.shape)
+            out.append(f"droplet number vs 1e7 {_sides(num[on], NC_MIN)}")
         on = kw["qi"] * rho >= qx
         out.append(f"Cooper number vs 250e3 {_sides(5.0 * np.exp(0.304 * (kw['t_melt'] - t[on])), 250.0e3)}")
         r = kw["qs"] * rho
@@ -241,6 +244,7 @@ def reach(case, entry, kw, info):
     part = info["part"]
     for k, s in enumerate(TWO):
         extra = kw["ql" + s] if kw["has_lg"] and kw["has_lh"] and s in "gh" else 0.0
+        out.append(f"{s}: MAX(.,0) mass {_sides(kw['q' + s] + extra, 0.0)} number {_sides(kw['n' + s], 0.0)}")
         q = np.maximum(kw["q" + s] + extra, 0.0) * rho
         x = q / (np.maximum(kw["n" + s], 0.0) * rho + 1.0e-20)
         on = q >= qx

@@ -178,7 +178,7 @@ def cmd_abort(lib, out_file, child):
         r = subprocess.run([sys.executable, __file__, "abort", str(lib), str(out_file), "--child", label],
                            capture_output=True, text=True, timeout=600)
         hit = [ln.strip() for ln in (r.stdout + r.stderr).splitlines() if want in ln]
-        ok = r.returncode != 0 and bool(hit)
+        ok = r.returncode == 7 and bool(hit)             # 7 = ERROR STOP of oracle_abort, not a crash
         bad += not ok
         lines.append(f"{label}: exit {r.returncode}; ICON message: {hit[0] if hit else 'NOT FOUND'}")
         print(f"RESULT abort {lines[-1]} -> {'STOPS AS EXPECTED' if ok else 'WRONG'}")
@@ -207,7 +207,9 @@ def cmd_compare(a, b, sp):
         for k in keys:
             n += 1
             x, y = za[k], zb[k]
-            if not same(x, y):
+            if x.shape != y.shape or x.dtype != y.dtype:     # never an expected difference
+                wrong.append(f"{f}:{k}")
+            elif not same(x, y):
                 differ.add(f"{f[:-4]}:{k[4:]}")
                 cells = x != y
                 rel = (np.abs(x - y)[cells] / np.maximum(np.abs(x[cells]), np.abs(y[cells]))).max() if cells.any() else 0.0
@@ -227,19 +229,25 @@ def cmd_compare(a, b, sp):
 
 def cmd_coverage(gcov, scheme):
     rows = sorted(json.loads(scheme.read_text())["routines"], key=lambda r: r["line"])
-    never, untaken, src = {}, {}, None
+    never, untaken, ran, src = {}, {}, set(), None
     for ln in gcov.read_text().splitlines():
         m = re.match(r"\s*([^:]+):\s*(\d+):(.*)", ln)
         if m:
             src = (int(m.group(2)), m.group(3).strip())
             if m.group(1).strip() == "#####":
                 never[src[0]] = src[1]
+            elif m.group(1).strip()[0].isdigit():
+                ran.add(src[0])
         elif src and re.match(r"branch\s+\d+ (never executed|taken 0(%| |$))", ln):
             untaken[src[0]] = src[1]
     for r, end in zip(rows, [x["line"] for x in rows[1:]] + [10**9]):
         nv = {k: v for k, v in never.items() if r["line"] <= k < end}
         ut = {k: v for k, v in untaken.items() if r["line"] <= k < end and k not in nv}
-        print(f"RESULT coverage {r['name']} (:{r['line']}): {len(nv)} lines never executed,"
+        done = sum(r["line"] <= k < end for k in ran)
+        if done < 50:                                     # an empty or foreign gcov file must not look like full coverage
+            print(f"RESULT coverage {r['name']}: only {done} executed lines found -> NO COVERAGE DATA")
+            return 1
+        print(f"RESULT coverage {r['name']} (:{r['line']}): {done} lines executed, {len(nv)} never executed,"
               f" {len(ut)} executed lines with an untaken branch")
         for lab, d in (("never-executed", nv), ("untaken-branch", ut)):
             for k, v in sorted(d.items()):

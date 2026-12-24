@@ -141,12 +141,20 @@ if [ "$rc" = 1 ] && tail -1 "$OUT/control_plain.log" | grep -q -- '-> NOT BITWIS
 else fail "control: the bitwise comparison did not reject the r8 build with a verdict (rc=$rc)"; fi
 run abort "$OUT/build_oracle/liboracle.so" "$OUT/bank/abort_cases.txt" || fail "abort arms"
 run abort "$OUT/build_cov/liboracle.so" "$OUT/abort_cov.txt" > "$OUT/abort_cov.log" 2>&1 || fail "abort arms, cov build"
-if [ -d "$PV/banked/fixtures" ]; then   # the banked outputs must not move
+if [ "${FIRST_BANK:-}" = 1 ]; then
+  echo "RESULT banked: FIRST_BANK=1, this run makes a new bank and is not compared with the committed one"
+elif [ -d "$PV/banked/fixtures" ]; then   # the banked outputs must not move
   run compare "$OUT/fix_oracle" "$PV/banked/fixtures" 2>&1 | tee "$OUT/compare_banked.log" || fail "banked fixtures moved"
-elif [ "${FIRST_BANK:-}" = 1 ]; then
-  echo "RESULT banked: FIRST_BANK=1, nothing banked in this commit yet"
+  M=$PV/banked/manifest.txt               # and its manifest must describe them and this oracle
+  (cd "$PV/banked" && grep -E '^[0-9a-f]{64}  fixtures/' manifest.txt | sha256sum -c --quiet) \
+    && [ "$(grep -cE '^[0-9a-f]{64}  fixtures/' "$M")" = "$(ls "$PV/banked/fixtures" | wc -l)" ] \
+    && grep -qx "icon_sha $ICON_SHA" "$M" && grep -qx "scheme_file_sha256 $MODF_SHA256" "$M" \
+    && grep -qx "particle_table_file_sha256 $MAINF_SHA256" "$M" \
+    && grep -qx "lib_oracle $(sha "$OUT/build_oracle/liboracle.so")" "$M" \
+    && echo "RESULT banked manifest: fixture hashes, ICON files and oracle library sha256 agree with this run" \
+    || fail "banked manifest does not describe the banked files or this oracle library"
 else
-  fail "no banked fixtures in this commit (FIRST_BANK=1 is for the first banking run only)"
+  fail "no banked fixtures in this commit (use FIRST_BANK=1 for a banking run)"
 fi
 
 # --- coverage, MIN/MAX operand order, run-time libm calls, expression trees ------------------------------
@@ -172,7 +180,7 @@ echo "RESULT sites: $(grep -c '^==' "$OUT/bank/minmax_sites.txt") maxsd/minsd si
 (mkdir -p "$OUT/tree" && cd "$OUT/tree" && $FC $FLAGS_ORACLE -ffree-line-length-none -fPIC -cpp -J"$OUT/tree" \
    -I"$OUT/build_oracle/mod" -I"$OUT/build_oracle/fs/src/mod" -I"$ICON/src/include" -fdump-tree-original \
    -c "$ICON/$MODF" -o tree.o && ls "$OUT/tree") || fail "tree dump"
-if [ -d "$PV/banked" ]; then   # the banked listings must be byte for byte what this run produces
+if [ "${FIRST_BANK:-}" != 1 ]; then   # the banked listings must be byte for byte what this run produces
   nt=0
   for f in coverage.txt literals_r8k.txt minmax_sites.txt libm_calls.txt abort_cases.txt; do
     [ -s "$OUT/bank/$f" ] && [ -s "$PV/banked/$f" ] && cmp -s "$OUT/bank/$f" "$PV/banked/$f" \

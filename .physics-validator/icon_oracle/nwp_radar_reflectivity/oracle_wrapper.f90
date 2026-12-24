@@ -1,7 +1,7 @@
 ! BIND(C) entry points for the compiled ICON radar reflectivity oracle (called through ctypes).
 !
 ! Every entry only forwards to ICON routines of the pinned commit (compiled from the unmodified files, see the
-! job file) or copies ICON module data out.  No arithmetic is done here.
+! job file) or copies ICON module data out.  No real arithmetic is done here (one integer sum, as ICON's driver).
 ! Scalars are passed by VALUE, arrays are explicit-shape column-major buffers owned by the caller.
 ! ICON's OPTIONAL dummies are made absent by passing a disassociated pointer (Fortran 2008).
 ! z_radar holds the caller's pre-call content in cells ICON does not write.
