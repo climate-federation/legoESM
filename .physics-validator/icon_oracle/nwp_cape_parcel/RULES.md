@@ -172,6 +172,8 @@ Logs: `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/nwp_cape_parcel/ora
 | 11932442 | cf95e645b5 | verification of the committed files | `RESULT compare <job tree>/.../banked vs .../replay_banked: BITWISE (442 arrays)`; `INFO regenerated fixtures equal the banked ones: BITWISE`; `RESULT uncovered: 74 entries in 12 routines`; `ORACLE_JOB_DONE` |
 | 11932757 | d2c982afc4 | the same after the fixes of review round 1 | the same lines, and `RESULT r8 control: differs in ['eps_literal/out_asc_cape', 'eps_literal/out_asc_si'] -> AS DESIGNED, BITWISE elsewhere (262 arrays)`; `RESULT cal_cape_cin_mu, column [theta_e maximum at 900 hPa, last increase at the surface]: start level 18 of 18, cape_mu 174.43, cape_mu_cosmo 3918.18 J/kg`; `ORACLE_JOB_DONE` |
 | 11932819 | d2c982afc4 | planted failures (`gates_11932819.log`): a bank without one trace, a replay without traces, one ulp in `out_cape_ml`, an extra difference in the r8 control, an r8 control without a difference; and the theta_e profile of the C13 column | `ACCEPTED BY MISTAKE: []`; `theta_e maximum below 3000 m at level 15` (900 hPa; ICON starts at level 18) |
+| 11932860 | a943777c54 | the same after review round 2 (the harness as it is now) | `RESULT fixtures 7 cases written to .../cape_11932860/fix_oracle`; `RESULT compare <job tree>/.../banked vs .../replay_banked: BITWISE (442 arrays, all)`; `fix_cov: BITWISE`, `fix_chk: BITWISE`; the r8 line as above; `libm calls: ascent powx2;cal_cape_cin_mu logx1;...`; `ORACLE_JOB_DONE` |
+| 11932865 | a943777c54 | planted failures again, with two more for the r8 control: the two arrays missing, and of another shape | `ACCEPTED BY MISTAKE: []` |
 
 - `-fdefault-real-8`: `RESULT r8 control: differs in ['eps_literal/out_asc_cape', 'eps_literal/out_asc_si'] -> AS
   DESIGNED, BITWISE elsewhere`. The control can therefore fail, and the default-kind literal of rule C5 is the only
@@ -255,6 +257,17 @@ accepted; none changes a banked number:
 9. Rule C14: 3000 m not found gives CAPE up to 3 km = 0, not a missing value -> corrected.
 The fixed gates were tried on planted failures (job 11932819, Evidence table).
 
+Round 2, commit `9775837ef9`. codex (job 11932833, `reviewA2_codex.out`): **FIX**. Eight of the nine fixes confirmed, no
+regression; five points left, all accepted, none changes a banked number:
+1. The r8 control counted a MISSING array as the designed difference -> missing arrays and arrays of another shape or
+   dtype always fail (planted failures of job 11932865).
+2. "Each case" runs in two layouts: true for the column cases, not for `functions` -> reworded.
+3. Rule C2 left out `lcomp` -> added.
+4. The list of libm calls (rule C10) was in no log -> the job prints it.
+5. The counts of the two arms of the capping-inversion test were in no log -> the job prints them.
+
+Round 3: pending.
+
 GLM: pending (its tool answered "429 Rate limit reached for requests" so far).
 
 ## OPEN FOR COORDINATOR
@@ -266,4 +279,31 @@ GLM: pending (its tool answered "429 Rate limit reached for requests" so far).
 
 ## HANDOFF
 
-Stage A in progress: harness and fixtures banked, verification job and the codex + GLM check are next.
+Branch `feat/icon2-nwp_cape_parcel` (pushed). The harness and the banked fixtures as they are now were run at commit
+`a943777c54` (job 11932860); later commits change this file only.
+
+Done in stage A (proof: the Evidence table)
+- Routine table: `docs/icon_port/schemes/nwp_cape_parcel.json`, 49 rows, 12 "port", 37 "not applicable", all flags false.
+- Oracle harness in this directory and `scripts/cluster/icon_physics/build_run_cape_parcel_oracle.sbatch`.
+- Seven banked cases: 346 columns in six column cases and 216 points of the elemental functions; 1,029,268 bytes.
+- Controls: traced, `--coverage` and `-fcheck=all` builds bitwise equal; the `-fdefault-real-8` build bitwise equal
+  except for the two arrays designed to differ; the committed files reproduce bitwise from their own inputs.
+- Coverage: 427 of 430 executable lines; UNCOVERED section above.
+
+Next (stage B, hard port)
+1. Search before building (RULE 4; the greps are under Scope) and vote the module location and names. Do not touch
+   `compute_cape` / `parcel_profile_and_cape`.
+2. Order of work: the elemental functions against `functions.npz`; then `ascent` against `asc_*` and `tr_free_*`
+   (inputs `in_kstart`, `in_te_start`, `in_qvp_start`, `set_kmoist`); then `cal_cape_cin` and `cal_cape_cin_mu`
+   (`tr_ml_*`, `tr_mu_*` show the first diverging level), the COSMO variant, the indices, and the three independent
+   routines `calsnowlmt`, `cal_cloudtop`, `vert_integral_vec_1d` (integrand = `in_u`, one output column per `set_vi` row).
+3. `port/compare_port.py`: bitwise on all seven cases with the strict XLA flags and glibc hooks for `pow`, `exp`, `log`
+   and `log10` (C10); `nonconverged` by NaN positions (C7, vote Q17). A one-site mutant must make it fail.
+4. The saturation coefficients follow `set_itype`; case `alt` is the only column case with the IFS set.
+5. Traps most likely to cost time: C3/C4 (both steps on the LCL level), C5 (single-precision 0.03), C6 (test before
+   update), C13 (start level is not the theta_e maximum), C14 (3000 m above ground in `ascent`, above sea level in the
+   SWISS indices), C15 (own dew-point constants).
+
+Later stages: the switch list under "Translation rules" is the starting point for the vote on the smooth default.
+
+Open votes: none. OPEN FOR COORDINATOR: the two items of the section above.
