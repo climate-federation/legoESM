@@ -13,6 +13,7 @@ import ast
 import importlib.util
 import inspect
 import json
+import sys
 from pathlib import Path
 
 import jax
@@ -127,7 +128,61 @@ def test_every_switch_is_in_the_table(operands):
     helpers = {*sg.FUNCTIONS, *sg.METHODS}
     calls = [n for f in ast.parse(inspect.getsource(tk)).body if isinstance(f, ast.FunctionDef) and f.name not in sg.ATOMS
              for n in ast.walk(f) if isinstance(n, ast.Call)]
-    assert sum(getattr(c.func, "id", getattr(c.func, "attr", None)) in helpers for c in calls) == len(SITES)
+    assert sum(_called(c) in helpers for c in calls) == len(SITES)
+
+
+def _called(node):
+    return getattr(node.func, "id", getattr(node.func, "attr", None)) if isinstance(node, ast.Call) else None
+
+
+# every MAX, MIN, test and selection written without a switch helper: guards that cannot act on a state of the scheme, or that act at
+# TKE = 0 only (RULES.md, "Kept exact", vote G9), selections that keep unused values finite, and choices by level, height, mask, option
+WITHOUT_HELPER = {
+    "_pressure": ["fmax(exner, _SMALL)"],
+    "sgscld_b95": ["rcld <= _SMALL", "jnp.copysign(1.0, svar)", "jnp.where(no_sigma, 1.0, rcld)",
+                   "jnp.where(nonzero(not_(pos)), q1, 0.0)", "jnp.where(no_sigma, cld_01, cld)",
+                   "jnp.where(no_sigma, cld_01 * svar, q_l)"],
+    "stabfun_tkesv_light": ["fmax(0.0, discr)"],
+    "coef_tridiag": ["grid == 1", "grid == 2", "low_bc_type == 'Neumann'", "low_bc_type != 'Dirichlet'", "grid == 1"],
+    "minimum_diffusivities": ["l_pat > 0.0", "cfg.tkhmin_strat > 0.0", "cfg.tkmmin_strat > 0.0",
+                              "fmin(1.0, _STRAT_FAC * fmax(0.0, z - _STRAT_BASE))",
+                              "fmin(1.0, _STRAT_FAC * fmax(0.0, _STRAT_TROP - z))",
+                              "fmin(1.0, _STRAT_FAC * fmax(0.0, _STRAT_INNERTROP - z))", "fmin(x4, x4i)"],
+    "turb_tkesv": ["k_cld >= ke", "jnp.arange(_K_ST, ke + 2) >= k_cld", "jnp.where(moist, jnp.sqrt(ss) * q_th, 0.0)",
+                   "jnp.where(moist[:-1], x, 0.0)", "fmax(_SMALL, sqrt_tke)", "jnp.where(tau < _SMALL, _TAU_RI_REF, tau)",
+                   "fmax(s2, _SMALL)", "fmin(1.0, _HSHR_HGT_FAC * dz)"],
+    "init_turb_tkesv": ["fmin(1.0, _half(as_weight(sw.pres(qc > _SMALL, qc, _SMALL), qc.dtype), w))",
+                        "jnp.where(used, -bvf, 0.0)", "jnp.where(used, s2_pos, 1.0)", "fmax(x * c_eps_var * c_eps_var, _SMALL)",
+                        "fmax(jnp.sqrt(tke), _SMALL)", "jnp.where(tau < _SMALL, _TAU_RI_REF, tau)", "fmax(tke, _TKEMIN)"]}
+
+
+def test_no_other_choice_without_a_helper():
+    """a MAX, a comparison or a ``where`` added next to the helpers would have no row in the table and no gradient test"""
+    hard_form = {"gt": 1, "pres": 0, "cgt": 0, "pos": 0, "sqrt_pos": 0, "clip_q": 1}     # argument that holds ICON's own form
+    found = {}
+
+    def look(node, function):
+        name = _called(node)
+        if isinstance(node, ast.Compare) or name in {"fmax", "fmin", "where", "select", "maximum", "minimum", "clip", "sign",
+                                                     "copysign", "heaviside", "floor", "ceil", "round"}:
+            found.setdefault(function, []).append(ast.unparse(node))
+            return
+        skip = node.args[hard_form[name]] if name in hard_form else None
+        for child in ast.iter_child_nodes(node):
+            if child is not skip:
+                look(child, function)
+    for f in ast.parse(inspect.getsource(tk)).body:
+        if isinstance(f, ast.FunctionDef) and f.name not in sg.ATOMS:
+            look(f, f.name)
+    assert found == WITHOUT_HELPER
+
+
+def test_the_harness_leaves_no_generic_module_name():
+    """a test of another scheme that says ``import compare_port`` must not get this one"""
+    modules, path = set(sys.modules), list(sys.path)
+    cp.load("tkesv_smooth_gaps_again", PORT / "smooth_gaps.py")
+    assert not {"compare_port", "smooth_gaps", "run_oracle", "fixtures", "prepare"} & (set(sys.modules) - modules)
+    assert sys.path == path
 
 
 # ---- derivatives of the whole routines at the default
@@ -212,6 +267,25 @@ def test_derivatives_are_finite_in_every_column(kind):
     assert all(np.abs(np.asarray(g[k])).max() > 0.0 for k in STATE[kind])
 
 
+@pytest.mark.parametrize("kind, call", [("init", "init"), ("init", "init_ri"), ("step", "step_01"), ("step", "step_30")])
+def test_single_precision_keeps_its_type_and_finite_derivatives(kind, call):
+    """float32 state: 1e-25 squared is 0 there, so the derivative of a plain quotient by a floored S2 is not a number in the calm
+    columns of ``init_ri``"""
+    a = {k: jnp.asarray(v, jnp.float32) for k, v in cp.inputs(sg.BANK, sg.META, call).items()}
+    if kind == "init":
+        a["tke_sfc"] = a.pop("tke")[:, -1]
+    o, cfg = sg.META[call]["opts"], tk.IconTkesvConfig()
+
+    def f(a):
+        if kind == "init":
+            return tk.init_turb_tkesv(cfg, **a)
+        return tk.turb_tkesv(cfg, kstart_moist=o["kstart_moist"], ltmpcor=True, dt=o["dt"], **a)
+    out, vjp = jax.vjp(jax.jit(f), a)
+    g = vjp(jax.tree.map(jnp.ones_like, out))[0]
+    assert {v.dtype for v in (*out, *g.values())} == {jnp.dtype("float32")}
+    assert not [k for k, v in (*out._asdict().items(), *g.items()) if not np.isfinite(np.asarray(v)).all()]
+
+
 @pytest.mark.parametrize("kind, call", [("init", "init"), ("step", "step_02")])
 def test_jit_equals_eager_at_the_default(kind, call):
     a = cp.inputs(sg.BANK, sg.META, call)
@@ -282,6 +356,35 @@ def test_shear_makes_turbulence_and_stratification_damps_it():
     assert bool((neutral.tke_new[:, inner] < unstable.tke_new[:, inner]).all())
     assert bool((stable.tt_new[:, inner] > 1.0e-6).all())        # variance is produced against a gradient of either sign
     assert bool((unstable.tt_new[:, inner] > 1.0e-6).all())
+
+
+def test_vanishing_orographic_drag_has_one_derivative():
+    """MAX(drag, 0) where both terms of the work go through 0 together, here u = 1 m/s and v = 0: slopes to either side approach the
+    same derivative"""
+    a = dict(_column(), u=jnp.ones((2, 20)))
+
+    def f(e):
+        return _step(dict(a, ut_sso=-e * a["u"])).tke_new[:, 1:-1]
+    base, slope = jax.jvp(f, (0.0,), (1.0,))
+    full = float(jnp.abs(f(1.0e-3) - base).max()) / 1.0e-3       # outside the band
+    q = {(e, s): float(jnp.abs((f(s * e) - base) / (s * e) - slope).max()) / full for e in (1.0e-8, 1.0e-9) for s in (1, -1)}
+    assert full > 0.0
+    for s in (1, -1):
+        assert q[1.0e-9, s] < 0.02 and q[1.0e-9, s] < 0.2 * q[1.0e-8, s] + 1e-6, q
+
+
+def test_cloud_cover_and_variance_split_keep_their_bounds():
+    cfg, r = tk.IconTkesvConfig(), np.random.default_rng(3)
+    q1, sigma, q_t = (jnp.asarray(x) for x in (r.uniform(-6.0, 6.0, 4000), 10.0 ** r.uniform(-7.0, -3.0, 4000),
+                                               10.0 ** r.uniform(-9.0, -2.0, 4000)))
+    cover, water = tk.sgscld_b95(cfg, tk.closure(cfg), q1 * sigma, sigma, q_t)
+    assert bool((cover >= 0.0).all()) and bool((cover <= 1.0).all())
+    assert bool((water >= 0.0).all()) and bool((water <= q_t).all())
+    tt, qq, cor, wet = (jnp.asarray(x) for x in (r.uniform(0.0, 1.0, 4000), r.uniform(0.0, 1.0e-6, 4000),
+                                                 r.uniform(-1.2, 1.2, 4000), r.uniform(100.0, 400.0, 4000)))
+    th, q, pt = tk._theta_v_variance(tk.switches(cfg), tt, qq, cor * jnp.sqrt(tt * qq), 1.01, wet)
+    assert bool((pt >= 1.0e-25).all())
+    np.testing.assert_allclose(th * 1.01 + q * wet, pt, rtol=1e-9, atol=1e-12)
 
 
 def test_water_stays_non_negative_at_the_default():

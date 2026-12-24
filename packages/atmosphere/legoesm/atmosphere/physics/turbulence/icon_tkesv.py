@@ -88,7 +88,7 @@ from legoesm.atmosphere.physics.microphysics.icon_switches import (
 )
 from legoesm.atmosphere.physics.microphysics.icon_switches import fmax_gf10 as fmax
 from legoesm.atmosphere.physics.microphysics.icon_switches import fmin_gf10 as fmin
-from legoesm.core.smooth import sqrt_rel, validate_smoothing_width
+from legoesm.core.smooth import sqrt_rel, stable_div, validate_smoothing_width
 from legoesm.timestepping.tridiagonal import thomas_solve
 
 from legoesm import constants
@@ -748,8 +748,9 @@ def turb_tkesv(cfg, *, kstart_moist, ltmpcor, dt, hhl, rdz_half, rdz_full, ps, r
     work, work_size = ut_sso * u + vt_sso * v, jnp.abs(ut_sso * u) + jnp.abs(vt_sso * v)
     dp_up, dp_dn = dp0[:, :-1], dp0[:, 1:]
     drag = (-work[:, 1:] * dp_up + -work[:, :-1] * dp_dn) / (dp_up + dp_dn)
-    source = source + sw.pos(fmax(drag, 0.0), drag,
-                             (work_size[:, 1:] * dp_up + work_size[:, :-1] * dp_dn) / (dp_up + dp_dn))
+    # judged against its two terms and the dissipation: they alone vanish with the drag, which would leave a kink there
+    source = source + sw.pos(fmax(drag, 0.0), drag, (work_size[:, 1:] * dp_up + work_size[:, :-1] * dp_dn)
+                             / (dp_up + dp_dn) + tke_h / tau)
     sm_0 = (cl.b_m - cl.d_4 / cfg.d_mom) / cl.d_2
     fakt = 1.0 / ((2.0 * sm_0) * (2.0 * sm_0))
     lay = cfg.a_hshr * akt * 0.5 * l_hori[:, None]
@@ -877,7 +878,8 @@ def init_turb_tkesv(cfg, *, gz0, hhl, rdz_half, epr, u, v, t, qv, qc, tke_sfc):
     free = sw.gt(_CMP, ri < _RIMIN_INI, bvf + _RIMIN_INI * s2_pos, jnp.abs(bvf) - _RIMIN_INI * s2_pos)
     equil = sw.gt(_CMP, ~(ri > _RIMAX_INI), bvf + _RIMAX_INI * s2_pos, jnp.abs(bvf) + _RIMAX_INI * s2_pos)
     used = nonzero(equil) & nonzero(not_(free))                  # the closure has a pole at Ri = 0.955
-    ri = jnp.where(used, -bvf, 0.0) / jnp.where(used, s2_pos, 1.0)
+    # s2_pos = 1e-25 in calm air: the derivative of a plain quotient squares it, which is 0 in float32
+    ri = stable_div(jnp.where(used, -bvf, 0.0), jnp.where(used, s2_pos, 1.0))
     a1, k1, k2 = 2.0 * h1 * ctt * ctt, 2.0 * ctt, 3.0 * ctt * ctt
     gh2 = ((-7.0 * fu - 3.0 * ft * ctt - 2.0     # coeff-ok: algebra
             + jnp.sqrt((fu + 2.0) * (fu + 2.0) + 3.0 * ft * ctt * (2.0 * fu + 3.0 * ft * ctt + 4.0)))
