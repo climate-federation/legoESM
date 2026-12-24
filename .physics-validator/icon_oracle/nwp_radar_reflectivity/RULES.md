@@ -224,6 +224,9 @@ Traced switches that stay as ICON wrote them:
 - the mu-D relation at D = cmu3 (vote C5): both arms have the value cmu4 and slope 0 there, so it is C1; tested by the existing
   `test_icon_2mom_setup_ext.py::test_rain_shape_is_c1_at_threshold`.
 - `MAX(N0, 8e5)` (:379) goes through the smooth maximum but can never bind (see UNCOVERED), so it has no gradient test; `test_defaults_and_hard_limit` asserts the condition.
+- Not in ICON, smooth mode only (vote D1): the denominator of the mean mass is at least q / (4 x_max), so the quotient stops at 4 x_max. This hard maximum never
+  reaches Z: from 3 x_max on (the end of the band at the largest legal width) both limits give exactly `x_max` with derivative 0. Without it the forward derivative by the
+  number is NaN in float32 for more than about 0.05 kg/m3 with fewer than about 4e-21 particles per m3 (job 11937324: 69 of 3465 cells per species; none with it, job 11937408).
 State-independent and therefore exact: igscp, igscpaer, `luse_mu_dm_rain`, the presence of optional arrays.
 
 Refused widths: negative, not finite, `limiter_rel_width` above 1, `temperature_width_K` above 40 (vote C15).
@@ -255,7 +258,7 @@ mode: `{'float64': [18834, 0, 0, 0], 'float32': [18834, 0, 0, 0]}` (cells, then 
 `tests/atmosphere/test_icon_radar_reflectivity_smooth.py` (vote C13): defaults, hard-limit dict and refused widths; recorded gaps, and that each width moves exactly the
 band cells of its own switches; `check_grads` (order 1, forward and reverse, step 1e-6 in band units, tolerance 1e-6, vote C8) for 35 switches, with a
 derivative that inside the band is non-zero and differs from the one with that width 0, and outside equals it; the kinks at zero; finite derivatives in empty cells
-in float64 and float32; the mu = -1 case; float32 against float64; jit against eager (1e-12 relative, vote C14); liquid on graupel counted like graupel mass, in value and derivative.
+in float64 and float32; the mu = -1 case; float32 against float64; jit against eager (1e-12 relative, vote C14); liquid on graupel or hail counted like graupel or hail mass, in value and derivative; zero derivative by a vanishing number in float32.
 
 One-site mutants of the port in job-local copies of the tree (`mutantsC.py` in the log directory): jobs 11934861 to 11934864 at ec4fa85f25, where the unchanged copy gives `88 passed`;
 the last five rows jobs 11935320 and 11935461 at a44ffc7580 and 11935656 at cb74eae5ab, unchanged copy `89 passed`:
@@ -280,6 +283,16 @@ the last five rows jobs 11935320 and 11935461 at a44ffc7580 and 11935656 at cb74
 | crystal number not guarded | empty cells, one-moment, float32 |
 | plain division in the ice term | empty cells, one-moment, float32 |
 | liquid on graupel times 1.0000001 | the liquid test; recorded gaps |
+
+Stage D (`mutantsD.py`, jobs 11937406 and 11937407 at ca32720e6a, unchanged copy `96 passed`):
+
+| mutant | tests of this file that fail |
+|---|---|
+| denominator of the mean mass not bounded | vanishing number, six species |
+| quotient bounded at x_max instead of 4 x_max | gradient and float32 tests of the six `x_max`; recorded gaps |
+| plain division in the mean mass | empty cells, two-moment, float32; 20 of the 35 float32 comparisons |
+| no derivative by the liquid on hail / on graupel | the liquid test, hail / graupel |
+| no `MAX(n, 0)` | empty cells, two-moment; recorded gaps |
 
 ## UNCOVERED (never "passing")
 
@@ -367,6 +380,12 @@ Stage C (prompts `voteC.md`, `voteC_glm.md`; codex answer `voteC_codex.out`, job
 | C16 a rain shape mu = -1, infinite in ICON itself, is a documented limit of the default, not a refused namelist | A | C: mask the factor in the whole cloud band | A | A |
 | C17 float32 derivative of cloud ice above 385 K: documented limit, no second (logarithmic) formula in the smooth mode | A | C: A, plus a test of the limit | A | A |
 
+Stage D (codex in its review `review_D1_codex.out`, job 11937301; GLM in `review_D2_glm.out`):
+
+| item | Claude | GLM | codex | result |
+|---|---|---|---|---|
+| D1 bound the denominator of the mean mass in the smooth mode (A), or only document the float32 overflow (B) | A | see `verdicts.txt` | A | A |
+
 C15 and C16 came out of codex's look at the code below (prompt `reviewC2.md`, answer `reviewC2_codex.out`, job 11935554; GLM: `reviewC_glm.md`, answer
 `reviewC_glm.answer.txt`). C17: `voteC17.md`, codex job 11937085, GLM `voteC17_glm.answer.txt`; the test asked for by GLM exists in
 part: `test_derivatives_are_finite_in_empty_cells` has a cell with ice at 370 K. GLM's variant of C16 would put a wrong mu-D factor (denominator 1) into the blend for every namelist, also ICON's own.
@@ -443,9 +462,29 @@ Done by an agent that did not write the code. Verification set on db23fcb6cb (co
 
 Review rounds (prompts `review_D<n>_*_prompt.md`, answers `review_D<n>_*.out` in the log directory):
 
-| round | head | codex | GLM |
-|---|---|---|---|
-| 1 | the commit that adds this table | see `verdicts.txt` | see `verdicts.txt` |
+Round 1, head a818969fc2, codex (job 11937301): FIX. GLM was not asked, because the head changed before the request left the queue.
+
+| finding | what was done |
+|---|---|
+| BUG: float32, two-moment, 5e-2 kg/kg of hail with 1e-22 per kg: the forward derivative by the number is NaN | right, for all six species (job 11937324); denominator bounded in the smooth mode (vote D1). The first form of the fix also changed the hard mode; the sweep then no longer caught `clip_number` (job 11937356), so the hard form was put back as it was |
+| RISK: no test has a tiny positive number | `test_vanishing_number_has_zero_derivative_in_float32`, six species, forward and reverse |
+| NIT: the `all_default` entries of `snow_n0_high` have `presence_width` 0 | said in the docstring of `smooth_gaps.py`; as voted (C9) |
+| NIT: the liquid test never has liquid on hail | runs for graupel and for hail |
+
+Verification set on ca32720e6a, the code after round 1:
+
+| job | what | decisive line |
+|---|---|---|
+| 11937401 | `test_icon_radar_reflectivity_smooth.py` | `96 passed` |
+| 11937402 | `test_icon_radar_reflectivity_oracle.py` | `11 passed` |
+| 11937403 | comparison, mutant sweep, XLA's functions | `81/81 arrays bitwise, 20646 reflectivity cells -> ALL BITWISE`; `mutants: 30/30 caught; not caught: none`; `WITHIN 1e-12` |
+| 11937404 | gap table measured again | `SAME_TABLE` |
+| 11937405 | rule checks | `1 failed, 15528 passed, 4 skipped`, the same `exner_potential_temperature` |
+| 11937408 | `probeD3.py`: 3465 pairs of mass (1e-9 to 0.1) and number (1e-40 to 1e12) per species, float32 and float64 | no non-finite Z, reverse or forward derivative |
+| 11937409 | lint, the CI selection | `All checks passed!` |
+| 11937303 (a818969fc2) | the oracle compiled again from the pinned ICON source | `compare fix_oracle vs fixtures: 81/81 output arrays bitwise equal -> BITWISE`; `banked manifest: ... agree with this run`; `ORACLE_JOB_DONE` |
+
+The verdicts of the last round are not written here, because that would change the reviewed head: they are in `verdicts.txt` and in the pull request.
 
 ## Harness review
 
@@ -507,8 +546,7 @@ Done, stage C, on d2598033ec (later commits touch only this file):
   in two files of `atmosphere/idealized` that this branch does not touch. Job 11934878 ran that test file and `tests/unit/test_param_collector.py` on this branch
   (ec4fa85f25) and on its merge base 3c03e98cc0: `4 failed, 61 passed` with the same four names on both.
 
-Done, stage D: the verification set was run again by another agent on db23fcb6cb before the review (first table of "Review of the whole branch");
-later heads are listed there. Next: the coordinator's merge. `origin/main` has a rule check this branch does not contain
+Done, stage D: verification sets before the review and after its fixes, findings and answers: section "Review of the whole branch". Next: the coordinator's merge. `origin/main` has a rule check this branch does not contain
 (`tests/test_no_bare_latent_heat.py`); the coordinator's `premerge.sh` runs it.
 
 Open votes: none. OPEN FOR COORDINATOR:
