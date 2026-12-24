@@ -98,14 +98,14 @@ Size: 3.4 MB in 30 files.
 
 | id | Fortran pattern | guard | emission |
 |---|---|---|---|
-| T1 | `d_m**(1./3.)` (:794), exponent without kind | default REAL is 4 bytes in ICON's build | exponent `float(np.float32(1/3))`; `c_tke`, `c_m`, `b_m` as in `consts.json`. Reaches the TKE source of horizontal shear through `hdiv` only |
+| T1 | `d_m**(1./3.)` (:794), exponent without kind | default REAL is 4 bytes in ICON's build | exponent `float(np.float32(1/3))`; `c_tke`, `c_m`, `b_m` must equal `consts.json` (compiler-folded; Python's `16.6**exponent` gives the same bits). Reaches the TKE source of horizontal shear through `hdiv` only |
 | T2 | `EXP(cpd_o_rd*LOG(x))`, `cpd_o_rd = 1/rd_o_cpd` | :915, :972, :1119, :2568, :3054 | glibc `exp`, `log`; factor 3.4999999999999996, not `cpd/rd`; surface: `EXP(rd_o_cpd*LOG(ps/p0ref))` (:1007, :2199) |
 | T3 | `x**2`, `x**3`, `c**(-cn2o3)` | -O0 object code (`minmax_sites.txt`) | `x*x`; `x*(x*x)` (`__powidf2`, :2089, :2094); libm `pow` (:2109), whose base takes only two values |
 | T4 | `MAX(a, b)`, `MIN(a, b)` | no NaN in the domain | operand order matters only for +0 / -0 ties; listing in `minmax_sites.txt`, counts in `census.txt` |
 | T5 | `MERGE(a, b, mask)` with scalar arguments | gfortran 10.2 -O0 branches and evaluates only the selected side (object code of :4579, :5084) | `jnp.where` evaluates both, so the unselected side needs a safe argument: `tke2` is unset in the first iteration (:4579, :4580), `hwght(:,1)` is never set (:930, :3002), `rho_fl(:,ke+1)` does not exist (:5047, :5083, :5084 with full-level fields) |
-| T6 | `+ omimpl*(...)` with `omimpl = 1 - impl = 0` | all callers pass `impl = 1` | adds a zero: only the sign of a zero result can change |
+| T6 | `+ omimpl*(...)` with `omimpl = 1 - impl = 0` | all callers pass `impl = 1` | for finite operands it adds a zero, so only the sign of a zero result can change (a non-finite operand would give NaN; none occurs in the bank) |
 | T7 | coefficients of `coef_tridiag` | half-level fields use `m_coef = m`, full-level fields `m + 1`; density ratios multiply first | keep `dr*p*coef` and `fnonsta + impl*(pp + qq - lin*dt)` left to right; the wind equation has its own order (:5107). Its lower arm computes `qq` from `coef(:,ke+1)` = `tkvm(:,ke+1)`, which ICON leaves unset, and never uses it (:5104): do not carry that element into a shared expression |
-| T8 | `tridiag` | first level divides twice, interior multiplies by a reciprocal, last level divides directly | repo mode `icon_tdma` has the same first level and interior (with the off-diagonal signs changed) but multiplies by the reciprocal at the last level: expect a last-bit difference there; measure |
+| T8 | `tridiag` | first level divides twice, interior multiplies by a reciprocal, last level divides directly | repo mode `icon_tdma` has the same first level and interior (with the off-diagonal signs changed) but multiplies by the reciprocal at the last level: expect a last-bit difference there. The port must divide at the last level, unless the bank shows that the repo mode is bitwise |
 | T9 | arrays reused under the same name | `tau_e`, `tkvm`, `diff_sclr` are recomputed with the new TKE (:2364-2369); `t_tens` first holds the dissipation heating (:2526-2541); `q_t`, `th_l` are overwritten at the end | separate names in the port |
 | T10 | `ABS((SIGN(1, svar) + 1)*0.5)` in the 0/1 cloud scheme (:5212) | reached only by a direct call (`kernels.npz`) | cloud water `min(svar, q_t)` (:5243); cover 1 if that is `>= 1e-25`, else 0. The sign of a zero `svar` cannot be seen: the final clip (:5244) sets cover and water to 0 when the water is below 1e-25 |
 | T11 | saturation coefficients | run-time variables, `c5les = c3les*(tmelt - c4les)` evaluated at run time | same expression from the same constants |
@@ -158,12 +158,25 @@ Prompt `vote_a.md`, answers `vote_a_glm.out` and `vote_a_codex.out` (job 1193212
 | A9 | variants store what they change, bank below 6 MB (a) / self-contained files (b) | a/a/a | a |
 | A10 | file names (a) / other (b) | a/a/a | a |
 
+Choices made while building, voted afterwards (`vote_b.md`, `vote_b_glm.out`, `vote_b_codex.out`, job 11933081):
+
+| id | decision | votes | result |
+|---|---|---|---|
+| B1 | two extra initialisation files, `init_ri` and `init_aligned` | a/a/a | kept |
+| B2 | fixture numbers: seed 20261224, 30 steps, the 14 special columns, bulk surface fluxes, tile contrasts of the `lbc_*` inputs | a/a/a | kept |
+| B3 | the r8 control names the 13 files that must differ | a/a/a | kept |
+| B4 | `-g` in all builds | a/a/a | kept |
+| B5 | 82 local arrays banked for three cases (1.1 MB) | a/a/a | kept |
+| B6 | an empty bank fails unless `FIRST_BANK=1` | a/a/a | kept |
+| B7 | the known never-executed lines are listed in `run_oracle.py`, any other one fails | a/a/a | kept |
+| B8 | the PARAMETERs local to `init_turb_tkesv` are in rule T12, not in `consts.json` | a/a/a | kept |
+| B9 | `kstart_moist >= ke`, a single level and optimised flags stay not exercised | a/a/a | kept |
+
 Gaps the voters named. Done: the surface TKE is seeded; one incomplete optional group (`sweep_omit2`, `init_omit2`); the
 sub-range `i_start = 4, i_end = ncol - 3` (checked in every run: inside bitwise equal to the full call, outside untouched);
 the four consistency checks (:831-869) each stop a subprocess; accelerating SSO work (column 16). Refuted: "`hdiv = 0` does
 not isolate the literal" (GLM): `c_tke` enters only through `wert = fakt*hdiv` (:2092) and `sweep_hdiv0` is bitwise equal
 in the r8 build. Recorded above as not exercised: optimised flags, `kstart_moist >= ke`.
-
 
 ## Review record of the harness
 
@@ -184,7 +197,10 @@ Round 1 (codex at bd11c582c7, job 11932763, `review_a1_codex.out`: FIX; GLM at 1
 
 Round 2 at 10ece98542 (codex job 11932950, `review_a2_codex.out`: **SHIP**, four RISK and four NIT lines). Shape and dtype changes now fail the
 r8 control; `FIRST_BANK` must be exactly 1; T7, T10, T12, the positivity argument of :4588 and the list of unwritten kernel levels were
-completed from its lines; evidence and handoff brought up to date.
+completed from its lines; evidence and handoff brought up to date. GLM on the gates at 8eedaf3abc (`vote_b_glm.out`): **SHIP**, its round-1 findings resolved. GLM on the rules (`review_a3_glm.out`): FIX, three BUG lines. T6 now says "finite operands"; T8 now
+says that the port must divide; the third was the letter `dt` used twice in the prompt (time step and temperature contrast), not in the files.
+Its RISK lines were checked: `d_m` is `REAL(wp)` (:793), the source writes `EXP(cpd_o_rd*LOG(..))`, Python reproduces the folded `c_tke`, `c_m`
+and `b_m` bit for bit, and `c_eps_var`, `l2N2` do not change inside the iteration loop (:4574-4589).
 
 ## Evidence (stage A)
 
@@ -204,7 +220,7 @@ constants of the unedited source. Each variant now carries its own copy; the arr
 
 * Branch `feat/icon2-nwp_tkesv`. Last commit that changed the harness or the bank: 8eedaf3abc (job 11932993). Later commits are records only,
   unless this line says otherwise.
-* Done: stage A. Routine table (19 rows), harness, 3.4 MB of banked fixtures, controls, coverage, votes A1-A10.
+* Done: stage A. Routine table (19 rows), harness, 3.4 MB of banked fixtures, controls, coverage, votes A1-A10 and B1-B9, harness check SHIP by codex and GLM.
 * Next: stage B, the hard-form port of the 8 routines, bitwise on every file of `banked/`.
   1. Start with `consts.json` (compare every derived constant, T1 first), then `kernels.npz` (small routines, both saturation sets), then
      `init*`, then `edge`, `sweep*`, `step_*`.
