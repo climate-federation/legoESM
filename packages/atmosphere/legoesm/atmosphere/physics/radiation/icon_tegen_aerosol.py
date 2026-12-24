@@ -466,7 +466,7 @@ def nwp_aerosol_tegen(temp, pres, pres_ifc, qv, aer_mo1, aer_mo2, pref_aerdis, l
         tunefac_pbl = _TUNEFAC_MIN + _TUNEFAC_ADD * fmax_gf10(
             fmin_gf10(1.0, (deglat - _TUNEFAC_LAT0) / _TUNEFAC_DLAT), 0.0)
         e_sat = tetens_vapor_pressure(_exp, c["c1es"], c["c3les"], c["c4les"], c["tmelt"], temp)
-        # stable_div: below about 97 K the square of the denominator underflows in float32 (derivative 0 * inf)
+        # stable_div: up to 97 K the square of the denominator is below float32's normal range (derivative 0 * inf)
         rh = _min(stable_div(qv * pres, (c["rdv"] + c["one_m_rdv"] * qv) * e_sat), 1.0, width["saturation"])
         a3, a2, a1, a0 = _RH_CUBIC
         humidity_fac = 1.0 / _min(2.0, a3 * (rh * (rh * rh)) + a2 * (rh * rh) + a1 * rh + a0, width["growth_cap"])

@@ -1,7 +1,7 @@
 # ICON aerosol for radiation: Tegen climatology, CAMS interpolation, dust factor - ForTress rules (CLAUDE.md RULE 6)
 
-Status: **stages A, B and C done** (compiled oracle and banked fixtures; hard-form JAX port, bitwise; smooth differentiable default).
-Not wired to any model. Next is stage D, the review. The last section, HANDOFF, is what the next stage reads first.
+Status: **stages A to C done** (compiled oracle and banked fixtures; hard-form JAX port, bitwise; smooth differentiable default),
+stage D (review of the whole branch by codex and GLM) recorded below. Not wired to any model.
 
 Oracle: ICON release-2026.10-public `7de853356c`. Two files hold the scheme,
 `src/atm_phy_schemes/mo_aerosol_util.f90` (sha256 `c308012a...68c5fe`) and
@@ -234,7 +234,7 @@ bank of stage A, so no fixture was added (vote C9).
 |---|---|---|---|---|---|---|
 | `reference_pressure` | `MAX(pref_aerdis, 0.95 p_sfc)` :1049 | `max_rel`, exact outside +-1 % | `limiter_rel_width` | 2.1e-2 (`tegen_edges_111` 28, exactly at the tie: the largest possible); dust 7.0e-3 | 19 | at or above 0.95 p_sfc |
 | `stability_floor` | `MAX(0, dT/dz + g/cp)` :1104 | `positive_part_rel`, band 0 to 1.5e-4 K/m (1 % of the range 1.5/100) | `positive_part_rel_width` | 4.7e-4 (`tegen_111` 21) | 4 | not negative |
-| `stability_cap` | `MIN(1.5, 100 x)` :1104 | `min_rel` | `limiter_rel_width` | 1.8e-3 (`tegen_edges_111` 37, at the tie) | 9 | at most 1.5 |
+| `stability_cap` | `MIN(1.5, 100 x)` :1104 | `min_rel` | `limiter_rel_width` | 1.8e-3 (`tegen_edges_111` 37, 1e-7 above the tie) | 9 | at most 1.5 |
 | `saturation` | `MIN(1, rh)` :1099 | `min_rel` | `limiter_rel_width` | 3.0e-2 (`tegen_111` 31); 4.8e-2 at exactly saturated air by arithmetic, `P(1)/P(0.9975)` with the growth polynomial P | 19 | at most 1 |
 | `growth_cap` | `MIN(2, P(rh))` :1100 | `min_rel` | `limiter_rel_width` | 1.1e-3 (`tegen_111` 10) | 17 | growth factor at least 0.5 |
 | `background` | `MAX(organics, background)` :1106 | `max_rel` | `limiter_rel_width` | 4.4e-4 (`tegen_011` 15) | 5 | at or above the background |
@@ -260,8 +260,9 @@ Tests per switch: hard limit bitwise (`test_icon_tegen_aerosol_oracle.py`); reco
 table `tests/atmosphere/icon_tegen_aerosol_smooth_gaps.json`, written by `port/smooth_gaps.py`); `check_grads` at a point inside the band where the
 hard derivative differs by more than 10 % (`test_gradient_inside_the_band_at_the_default`). `port/smooth_gaps.py` also requires the un-jitted port to
 give the bits of the jitted one. Besides: finite derivatives with respect to every state input on every banked `tegen` and
-`vinterp` column, in float64 and float32; the slope across a CAMS level; NaN in, NaN out; refused widths. `port/smooth_mutants.py` makes every switch hard
-in turn and changes eight other details; the tests named there must fail.
+`vinterp` column that has no NaN on input, in float64 and float32; the derivative with respect to each state input against finite differences (one
+case per kernel); a dry layer at 95 K in float32; the slope across a CAMS level; NaN in, NaN out; refused widths. `port/smooth_mutants.py` makes every
+switch hard in turn and changes fourteen other details; the tests named there must fail.
 
 ## UNCOVERED
 
@@ -349,6 +350,14 @@ Stage C. Prompts: `voteC_questions.md` (C1-C12, before the code), `voteC2_questi
 | C16 gradient test: derivative finite, not 0, more than 10 % from the hard one; `check_grads` step 1e-4 of a band, tolerances 1e-6 | A | A | A | A |
 | C17 NaN probes not in the gap table, tested directly | A | A | A | A |
 | C18 the common width 0.01 also for the steep humidity cap (3.0 %, 4.8 % at saturation), recorded | A | A | A | A |
+
+Stage D. Questions in `reviewD2_codex_prompt.md` and `reviewD2_glm_q.md`, asked with the changes of the first review; codex job 11937098.
+
+| item | Claude | GLM | codex | result |
+|---|---|---|---|---|
+| D1 humidity quotient through `core/smooth.py` `stable_div` (A) or a documented lower temperature limit (B) | A | open | A | A |
+| D2 derivative of every state input against finite differences: random relative changes of 1e-6, tolerance 1e-5, case `tegen_101` and `vinterp_21` | A | open | A | A |
+| D3 test of the two INOUT arrays: to 1e-6 relative (A) or exact in the input's dtype (B) | B (changed) | open | B: a kept slot must come back unchanged | B |
 
 ## Evidence
 
@@ -476,6 +485,27 @@ GLM (`glm_voteC_2.prompt.md`, `glm_voteC_2.answer.txt`): **OK**, joins, sides, b
 | 3 (NIT) the latitude terms are limits, not only selections | reworded |
 | 4 (NIT) the gradient points repeat constants of the port | no change: a point outside its band fails the 10 % check, as GLM says |
 
+### Stage D: the whole branch (`git diff origin/main...HEAD`)
+
+Round 1, `21ae98b384`. codex (job 11936184, `reviewD1_codex_answer.txt`): **FIX**, six findings, no discrepancy in the hard form:
+
+| finding | answer |
+|---|---|
+| 1 (BUG) float32 derivatives are NaN in a very cold, dry layer when humidity is used | measured (job 11936204): NaN at 90, 95 and 97 K, finite from 100 K, values finite throughout. No model column is that cold, but the cure costs nothing: the quotient goes through `stable_div`, whose value is `x / y`; the hard form stays bitwise |
+| 2, 4 (RISK) a `stop_gradient` on `aerosol` or on the rescaling factor of `vinterp_cams` passes every test | true: `test_derivative_with_respect_to_every_state_input`, 13 inputs against finite differences |
+| 3 (RISK) `aerosol` and `aercl` both hold NaN where ICON leaves a slot alone, so the bank cannot tell which of them the port returns | true: `test_each_inout_array_keeps_its_own_values`, distinct finite values |
+| 5 (RISK) "keeps the column mass" can be read as a conservative interpolation | true, it is pointwise: docstring of `vinterp_cams` and the paragraph under the translation rules reworded |
+| 6 (NIT) rule G8 still gave the NaN derivative that stage C removed | corrected |
+
+Round 2, `74b6ec550c`. codex (job 11937098, `reviewD2_codex_answer.txt`): **FIX**, the six answers hold; one gap and three wordings:
+
+| finding | answer |
+|---|---|
+| 1 (RISK) the INOUT test leaves out the case without any prognostic species, the only one usable in this repo, and its tolerance hides a cast to float32 | true: case added, comparison exact in the input's dtype |
+| 2 (NIT) at 95 K the squared saturation pressure is a subnormal float32, not below the range | reworded |
+| 3 (NIT) `tegen_edges_111` column 37 lies just above the tie of the stability cap | reworded |
+| 4 (NIT) this file described the tests and later commits of stage C | brought up to date |
+
 ## OPEN FOR COORDINATOR
 
 1. Which optical-depth switches the port must accept when it is wired: with the prognostic 2-D aerosol
@@ -487,17 +517,12 @@ GLM (`glm_voteC_2.prompt.md`, `glm_voteC_2.answer.txt`): **OK**, joins, sides, b
 
 ## HANDOFF
 
-Branch `feat/icon2-nwp_tegen_aerosol_optics`; stages A, B and C done. Harness last changed at `41bba79c4c`, bank at `6beae44a73`. The smooth
-default, its tests and the gap table came with `9e8fd4e0f6` and `727ea32e75`; later commits change wording
-only, and the mutant script (`35b386c7b7`, where all stage C jobs ran).
+Branch `feat/icon2-nwp_tegen_aerosol_optics`; stages A, B and C done, stage D (review) as recorded above. Harness last changed at `41bba79c4c`, bank at
+`6beae44a73`, smooth default and gap table at `727ea32e75`; stage D changed the derivative of the humidity quotient, tests and wording.
 
-To rerun the oracle: `scope2/nwp_tegen_aerosol_optics/oracle.sh` (about two minutes). Everything else:
-`scope2/nwp_tegen_aerosol_optics/submit.sh <label> "<command>" ...` checks the pushed head out in the job tree and submits one job per
-pair; the commands are in the headers of `port/compare_port.py`, `port/smooth_gaps.py` (writes the gap table; needed again after any change of a
-smooth form or width) and `port/smooth_mutants.py` (throwaway tree, about 12 minutes).
+In `scope2/nwp_tegen_aerosol_optics/`: `oracle.sh` reruns the oracle (about two minutes); `verify.sh rules` checks the pushed head out in the job tree and
+submits the comparison, its controls, the gap table, both test files and the repository rule checks; `port/smooth_mutants.py` runs in a throwaway tree
+(about 15 minutes). `port/smooth_gaps.py` rewrites the gap table; needed again after any change of a smooth form or width.
+`verdicts.txt` there names the reviewed head and both answers.
 
-Next (stage D)
-1. Adversarial review by codex and GLM of the whole diff on one head, then the pull request.
-2. The branch does not have the rule check `tests/test_no_bare_latent_heat.py`, new on main since 2026-12-24 (coordinator list). The port uses no latent heat.
-
-Open votes: none.
+The branch does not have the rule check `tests/test_no_bare_latent_heat.py`, new on main since 2026-12-24. The port uses no latent heat.

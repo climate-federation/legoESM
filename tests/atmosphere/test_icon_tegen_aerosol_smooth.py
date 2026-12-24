@@ -248,7 +248,7 @@ def test_derivative_with_respect_to_every_state_input(kernel, name):
 
 
 def test_dry_air_near_the_mesopause_has_finite_derivatives_in_single_precision():
-    """At 95 K the square of the saturation pressure is below the float32 range."""
+    """At 95 K the square of the saturation pressure is below the normal float32 range."""
     fx = _banked("tegen_001")
     state = {k: jnp.asarray(fx[k], jnp.float32) for k in STATE}
     state["temp"], state["qv"] = state["temp"].at[:, 0].set(95.0), state["qv"].at[:, 0].set(0.0)

@@ -63,7 +63,10 @@ MUTANTS = {
                                 "qv * pres / ((c[\"rdv\"] + c[\"one_m_rdv\"] * qv) * e_sat)",
                                 ["test_dry_air_near_the_mesopause_has_finite_derivatives_in_single_precision"]),
     "the other INOUT array": ("jnp.where(prognostic, climatology, aercl)",
-                              "jnp.where(prognostic, climatology, aerosol)", [INOUT]),
+                              "jnp.where(prognostic, climatology, aerosol)",
+                              [f"{INOUT}[i2daero_{s}-species{i}]" for i, s in enumerate(("dust", "seas", "anthro"), 1)]),
+    "aercl lost without a switch": ("        aerosol = climatology\n", "        aerosol, aercl = climatology, aerosol\n",
+                                    [f"{INOUT}[None-species0]"]),
 }
 
 
@@ -76,7 +79,7 @@ def main():
             if source.count(old) != 1:
                 raise SystemExit(f"mutant {name}: {old!r} occurs {source.count(old)} times")
             MODULE.write_text(source.replace(old, new))
-            ids = sorted({f"{TESTS.format('oracle' if t == INOUT else 'smooth')}::"
+            ids = sorted({f"{TESTS.format('oracle' if t.startswith(INOUT) else 'smooth')}::"
                           f"{t if t.endswith(']') else t.split('[')[0]}" for t in expected})
             r = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", *ids],
                                capture_output=True, text=True)
