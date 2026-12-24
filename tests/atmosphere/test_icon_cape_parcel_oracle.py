@@ -158,7 +158,10 @@ def test_moist_ascent_keeps_theta_e():
     np.testing.assert_allclose(state.qvp[moist], cp.icon_fqvs(cp.icon_esat_water(state.tp), p)[moist], rtol=1e-14)
     theta_e = cp.icon_fthetae(state.tp, p, state.qvp)
     np.testing.assert_allclose(theta_e[moist], state.thp[moist], rtol=0.0, atol=0.03)
-    np.testing.assert_array_equal(a.k_lcl, state.lcl[0])
+    # the LCL: the lowest level where the start humidity saturates air on the dry adiabat of the start temperature
+    t_dry = te[:, -1:] * (prs / prs[:, -1:]) ** KAPPA
+    saturated = qve[:, -1:] >= cp.icon_fqvs(cp.icon_esat_water(t_dry), prs)
+    np.testing.assert_array_equal(a.k_lcl, [np.flatnonzero(column).max() for column in np.asarray(saturated)])
 
 
 def test_dew_point_inverts_the_saturation_pressure():
@@ -225,6 +228,17 @@ def test_any_batch_shape():
             assert b.shape == () and d.shape == (1, 2), name
             np.testing.assert_allclose(b, a[1], rtol=1e-12, err_msg=name)
             np.testing.assert_allclose(d[0], a, rtol=1e-12, err_msg=name)
+
+
+def test_single_level_column():
+    """ICON's loops over neighbours do not run: no level is found, and the parcel works on its own level only."""
+    one = jnp.array([300.0]), jnp.array([0.0]), jnp.array([1.0e5]), jnp.array([100.0, 0.0])
+    a = cp.icon_parcel_ascent(*one, 0, 0.0, 303.0, kmoist=0)
+    np.testing.assert_allclose(a.cape, constants.g_icon * 0.01 * 100.0, rtol=1e-12)
+    assert a.cape_3km == 0.0 and a.cin == 0.0 and a.lifted_index == cp.ICON_MISSING
+    for cape, cin in (cp.icon_cape_cin_ml(*one, 0)[:2], cp.icon_cape_cin_mu(*one, 0), cp.icon_cape_cin_mu_cosmo(*one, 0)):
+        assert cape == 0.0 and cin == cp.ICON_MISSING
+    assert all(x == cp.ICON_MISSING for x in cp.icon_si_sli_swiss(*one, one[0], one[0], 0))
 
 
 def test_unusable_settings_raise():

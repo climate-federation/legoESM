@@ -9,7 +9,8 @@ that ``icon_cape_cin_ml``, ``icon_cape_cin_mu`` and ``icon_parcel_ascent`` run. 
 and every other value equal bit for bit (vote Q17).  Exit 0 only if everything is bitwise, else 4.
 
 ``--mutants``: change ONE operation of the port at a time (MUTANTS; all of them, or the sites named), run the case that
-can see it, and print which arrays stop being bitwise.  Exit 4 if every site was noticed, 5 if one was not.
+can see it, and print which arrays stop being bitwise.  Exit 4 if every site was noticed, 5 if one was not; the unchanged
+port must be bitwise on those cases first.
 """
 import argparse
 import importlib.util
@@ -45,8 +46,8 @@ MUTANTS = {
     "newton_last_update": ("_moist_adiabat", "jnp.where(running, new, t)",
                            "jnp.where(running & ~(jnp.abs(here - thp) < _NEWTON_EPS), new, t)", "eps_literal"),
     # nearest level
-    "nearest_tie": ("_nearest_level", "<= jnp.abs(upper - target)", "< jnp.abs(upper - target)", "thresholds"),
-    "nearest_lowest_pair": ("_nearest_level", "(pair < upper.shape[-1] - 1)", "(pair < upper.shape[-1])", "free_random"),
+    "nearest_tie": ("_nearest_level", "<= jnp.abs(above - target)", "< jnp.abs(above - target)", "thresholds"),
+    "nearest_lowest_pair": ("_nearest_level", "(k < x.shape[-1] - 1)", "(k < x.shape[-1])", "free_random"),
     # parcels
     "ml_depth_tie": ("icon_cape_cin_ml", "prs > p_low - _ML_DEPTH", "prs >= p_low - _ML_DEPTH", "thresholds"),
     "ml_start_tie": ("icon_cape_cin_ml", "prs > p_low - 0.5 * _ML_DEPTH", "prs >= p_low - 0.5 * _ML_DEPTH", "thresholds"),
@@ -257,6 +258,9 @@ def main():
           f"node {platform.node()}")
     if a.mutants is not None:
         sites = a.mutants or list(MUTANTS)
+        n, bad = compare(a.banked, sorted({MUTANTS[site][3] for site in sites}), ("jit",))
+        if bad:
+            raise SystemExit("the unchanged port is not bitwise: a mutant would prove nothing")
         survived = []
         for site in sites:
             case, moved = run_mutant(a.banked, site)

@@ -7,7 +7,7 @@ Output diagnostics only; nothing feeds back on the model state.  One function pe
 * :func:`icon_cape_cin_ml` -- ``cal_cape_cin`` (:2656): the mean parcel of the lowest 50 hPa;
 * :func:`icon_cape_cin_mu` -- ``cal_cape_cin_mu`` (:2866): most unstable parcel, start level from theta_e;
 * :func:`icon_cape_cin_mu_cosmo` -- ``cal_cape_cin_mu_COSMO`` (:2976): most unstable parcel, one ascent from
-  every level within 300 hPa of the surface;
+  every level less than 300 hPa above the lowest one;
 * :func:`icon_si_sli_swiss` -- ``cal_si_sli_swiss`` (:3095): Showalter index, surface lifted index, SWISS12, SWISS00;
 * :func:`icon_cloud_top` -- ``cal_cloudtop`` (:3384); :func:`icon_snowfall_limit` -- ``calsnowlmt`` (:163);
 * :func:`icon_vertical_integral` -- ``vert_integral_vec_1d`` (:5933);
@@ -15,13 +15,14 @@ Output diagnostics only; nothing feeds back on the model state.  One function pe
   :func:`icon_dewpoint_water` (:4061).
 
 Arrays are ``(..., nlev)``, half-level heights ``hhl`` ``(..., nlev + 1)``; index 0 is the model top, heights are
-positive upward.  Level indices are 0-based and -1 means "not found" (ICON: 1-based, 0).  ``kmoist`` is the highest
+positive upward, pressure increases downward.  Level indices are 0-based and -1 means "not found" (ICON: 1-based, 0).  ``kmoist`` is the highest
 level used, a static integer.  Missing values are ICON's: :data:`ICON_MISSING`, :data:`ICON_MISSING_SNOWLMT`.
 
-This is ICON's hard form, bit for bit.  Three properties of ICON a user should know:
+This is ICON's hard form: bit for bit with glibc's ``exp``, ``log``, ``log10`` and ``pow`` and without fused or
+reordered operations, to the last bits otherwise.  Three properties of ICON a user should know:
 
-* ``icon_cape_cin_mu`` starts from the LOWEST level at which theta_e increases downward, not from the level of
-  maximum theta_e that ICON's comment describes;
+* ``icon_cape_cin_mu`` starts from the LOWEST level (up to ``z_limit_m``) at which theta_e increases downward, not from
+  the level of maximum theta_e that ICON's comment describes;
 * the level nearest to a pressure or height (600 and 650 hPa, 3000 and 6000 m) is never searched for in the
   lowest layer;
 * SWISS12 does not test whether the surface lifted index exists: a missing one (-999.9) goes into the sum.
@@ -59,7 +60,7 @@ _DEWPOINT_Q_MIN = 1.0e-16    # up to it the dew point is c4les (:4072)
 # --- parcel ascent (:3565-3585, :3865, :3976) ---
 _NEWTON_EPS = float(np.float32(0.03))   # [K] ICON's literal has no kind: single precision
 _NEWTON_MAX = 21                        # updates; ICON stops at icount > 20
-_CC_COMP = 2.0                          # CIN above an LFC that restarts the search, in units of its CAPE
+_CC_COMP = 2.0                          # an LFC restarts the search if this times the CIN below it exceeds the CAPE so far
 _CAPE_MIN = 1.0e-8                      # [J/kg] below it CIN is missing
 _P_SI_STOP = 50000.0                    # [Pa] level of the lifted indices
 _Z_CAPE_3KM = 3000.0                    # [m above ground]
@@ -149,6 +150,11 @@ def _level_sum(x, reverse=False):
     return jax.lax.scan(lambda total, layer: (total + layer, None), jnp.zeros_like(x[0]), x, reverse=reverse)[0]
 
 
+def _above(x):
+    """``x(k-1)``; the top level, which has none above it, gets its own."""
+    return jnp.concatenate([x[..., :1], x[..., :-1]], axis=-1)
+
+
 def _full_heights(hhl):
     return 0.5 * (hhl[..., :-1] + hhl[..., 1:])
 
@@ -157,11 +163,10 @@ def _nearest_level(x, target, kmoist):
     """The level where ``x``, which increases downward, is nearest to ``target``; the lower one of two at the same
     distance; -1 if ``target`` is not bracketed.  ICON looks at the pairs of neighbours from ``kmoist`` down except
     the lowest pair, and the highest bracketing pair wins (:3253-3294, :3715-3728)."""
-    upper, lower = x[..., :-1], x[..., 1:]
-    pair = jnp.arange(upper.shape[-1])
-    hit = (lower >= target) & (upper <= target) & (pair >= kmoist) & (pair < upper.shape[-1] - 1)
-    k = pair + (jnp.abs(lower - target) <= jnp.abs(upper - target))
-    return jnp.where(jnp.any(hit, axis=-1), _at(k, jnp.argmax(hit, axis=-1)), -1)
+    k, above = jnp.arange(x.shape[-1]), _above(x)
+    hit = (x >= target) & (above <= target) & (k > kmoist) & (k < x.shape[-1] - 1)
+    nearest = jnp.where(jnp.abs(x - target) <= jnp.abs(above - target), k, k - 1)
+    return jnp.where(jnp.any(hit, axis=-1), _at(nearest, _first(hit, 0)), -1)
 
 
 # ------------------------------------------------------------------------------------------ thermodynamic functions
@@ -250,8 +255,8 @@ def _ascent(te, qve, prs, hhl, kstart, qvp_start, te_start, kmoist, config, acti
         tv_env = _virtual_temperature(t_env, q_env)
         buo = _virtual_temperature(tp, qvp) - tv_env
 
-        # LFC: buoyancy turns positive.  With CAPE below it, only if the CIN in between exceeds _CC_COMP times that
-        # CAPE (a capping inversion); then everything restarts here and the search ends
+        # LFC: buoyancy turns positive.  With CAPE below it, only if _CC_COMP times the CIN in between exceeds that CAPE
+        # (a capping inversion); then everything restarts here and the search ends
         crossing = (buo > 0.0) & (c.buo <= 0.0) & ~c.second_lfc
         restart = crossing & (c.cape > 0.0) & (_CC_COMP * jnp.abs(c.cin_help) > c.cape)
         found = restart | (crossing & ~(c.cape > 0.0))
@@ -331,15 +336,15 @@ def icon_cape_cin_mu(te, qve, prs, hhl, kmoist: int, config: IconCapeParcelConfi
     p_lcl = prs * _pow(t_lcl / te, 1.0 / _KAPPA)
     low = _full_heights(hhl) - hhl[..., -1:] <= config.z_limit_m
     theta_e = jnp.where(low, icon_fthetae(t_lcl, p_lcl, qve), -jnp.inf)       # ICON: -HUGE
-    increase = (theta_e[..., 1:] > theta_e[..., :-1]) & (jnp.arange(nlev - 1) >= kmoist)
+    increase = (theta_e > _above(theta_e)) & (jnp.arange(nlev) > kmoist)
     kstart = nlev - 1 - _first(increase[..., ::-1], nlev - 1 - kmoist)
     a = icon_parcel_ascent(te, qve, prs, hhl, kstart, _at(qve, kstart), _at(te, kstart), kmoist, config)
     return a.cape, a.cin
 
 
 def icon_cape_cin_mu_cosmo(te, qve, prs, hhl, kmoist: int, config: IconCapeParcelConfig = IconCapeParcelConfig()):
-    """``cape_mu, cin_mu`` [J/kg] of the parcel with the largest CAPE among one ascent from every level with a pressure
-    above that of the lowest level minus 300 hPa; the highest start level wins a tie."""
+    """``cape_mu, cin_mu`` [J/kg] of the parcel with the largest CAPE among one ascent from every level less than
+    300 hPa above the lowest one; the highest start level wins a tie."""
     _check_level("kmoist", kmoist, te.shape[-1])
     te, qve, prs = map(jnp.asarray, (te, qve, prs))     # indexed by a traced level
 
