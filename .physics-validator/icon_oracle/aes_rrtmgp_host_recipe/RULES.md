@@ -213,7 +213,7 @@ that move it (vote V64; an array is raised as a whole, single columns are not to
 in fp64 and fp32 (samples across every limiter band, crowded at its ends). Control of these tests:
 `port/smooth_mutants.py`, 34 one-place changes of the smooth default, each must fail the test file (jobs under Evidence).
 Two smooth limits act one after the other: limits closer than their bands raise at a non-zero width (vote V51), measured on the interval of a
-level, which ICON's offsets make (n - 1) epsilon shorter than the table's (vote V59); the same holds for the two ends of `mu0` (vote V63).
+level, which ICON's offsets make (n - 1) epsilon shorter than the table's (vote V59), with an upper bound of the relative bands (vote V67); the same holds for the two ends of `mu0` (vote V63).
 
 Invariants kept by the default: pressures, temperatures and radii inside the table limits, cloud paths and gases
 >= 0, night flux exactly 0, cloud ties at `cqx` as in ICON, heating = flux convergence. Changed: a phase below 1 % of the
@@ -381,8 +381,9 @@ Logs, vote and review files: `/burg-archive/glab/users/pg2328/icon_port_jobs/sco
   scheme files are instrumented), 11922673 (first complete run, 4.78 MB of fixtures), 11922695,
   11922699 (self-check: upper droplet-radius clamp not reached -> edge value added), 11922707.
 
-Stages B, C, D and R, all on commit 14dd3f633e (job tree, x64; same log directory, `<name>_<job>.log`); later commits change
-this file only:
+Stages B, C, D and R, on commit 14dd3f633e, or on 885c826188 where the line says so (job tree, x64; same log directory,
+`<name>_<job>.log`). 885c826188 differs from 14dd3f633e by docstrings of the module and of the smooth tests and by one added assertion in those
+tests; later commits change this file only:
 
 - `cmp_11937705`: `RESULT hard port vs oracle: 1378/1379 arrays BITWISE, 1 bitwise except subnormal cells, 0 DIFFER; 156
   arrays ICON leaves unwritten; 315 not output of a ported routine`; `cmpeager_11937706` (without jit): the same line.
@@ -397,9 +398,9 @@ this file only:
   `11937715`, `11937716`, `11937717`: `RESULT smooth mutants: 7/7 caught; missed: none`; `11937718`: `RESULT smooth mutants:
   6/6 caught; missed: none`.
 - `gaps_11937708`: `GAPS_IDENTICAL`, the gap table is the stored one byte for byte.
-- `test_11937709` (`tests/atmosphere/test_icon_aes_rad_host.py`): `7 passed`; `smooth_11937710`
+- On 885c826188: `test_11938044` (`tests/atmosphere/test_icon_aes_rad_host.py`): `7 passed`; `smooth_11938043`
   (`tests/atmosphere/test_icon_aes_rad_host_smooth.py`): `97 passed`.
-- Rule checks of the brief: `rulesA_11937711` (contracts, parameter spec, inline coefficients, constants, saturation):
+- Rule checks of the brief: `rulesA_11938046` (on 885c826188; contracts, parameter spec, inline coefficients, constants, saturation):
   `15371 passed, 4 skipped`; `rulesB_11937712`: `1 failed, 148 passed`, the failure is
   `test_no_canonical_formula_reimpl[exner_potential_temperature]`; `rulesC_11937713` (reachability audit, parameter collector,
   bounds, federation plan): `3 failed, 57 passed`, the failures are `test_param_collector.py`
@@ -409,7 +410,7 @@ this file only:
   modules the first of them lists as unregistered do not include this one. On newer main, fce314a316, the three
   `test_param_collector.py` tests pass and `exner_potential_temperature` still fails (`maincontrol_11937526`: `1 failed, 73 passed`):
   the three failures come from the branch's old base.
-- `lint_11937719`: ruff with the rules of CI plus unused names, on the files of this scheme:
+- `lint_11938045` (on 885c826188): ruff with the rules of CI plus unused names, on the files of this scheme:
   `All checks passed!`. The import contracts (`lint-imports`) are not installed on the cluster: checked by GitHub only.
 - The head of stage C (b9e715c759) was verified again before the review: jobs 11932937 to 11932945, same results.
 
@@ -569,6 +570,16 @@ request for that commit was withdrawn unsent; it judged the corrected commit.
 | NIT: "bitwise with glibc" without the subnormal cell, twice | - | corrected |
 | NIT: the test of every output against every input moves whole arrays in one case; one detached column would pass | true | the claim is narrowed, here and in the test's docstring |
 
+Review round 2. codex on commit 1b972b844d, job 11937899 (`reviewR2_codex_answer.txt`: FIX): "The zenith and droplet changes look correct. I found no
+changed hard-form behavior for ICON-reachable inputs or remaining unvoted discretionary tolerance or state guard"; "The logged comparison and
+mutant counts support the PR". GLM's request was withdrawn unsent again; it judged the next commit.
+
+| codex finding | check | outcome |
+|---|---|---|
+| BUG: the check of close relative limits refuses limits whose bands just touch (39601 / 40401 Pa), against the text of V66 | the check uses the bound width x (low + high); touching bands: ratio 1.02020151, the check accepts from 1.02020202 | vote V67: kept, 2 to 1; the bound is on the safe side at every width, the text of V66 and the docstring say so |
+| NIT: the opening docstring of the smooth tests claims three tests for every branch and bitwise agreement without exception; the docstring of the NaN test omits the ice condition | true | corrected |
+| NIT: a NaN derivative would pass the test of every output against every input | `NaN != 0` is true | accepted: finite values asserted first |
+
 ## Votes (author / GLM / codex; majority wins; V1 to V20 on 2026-12-23, the others on 2026-12-24)
 
 | id | decision | author | GLM | codex |
@@ -641,7 +652,7 @@ Stage D (2026-12-24; `reviewD1_votes.md`, `reviewD1_codex_answer.txt`, `reviewD1
 | V50 | droplet number 0 with liquid gives the upper limit, zero derivative (A) / NaN (B) | A | A | A |
 | V51 | limits closer than their smoothing bands raise at a non-zero width (A) / hard limits there (B) | A | A | A |
 
-Stage R (2026-12-24; V52 to V61 `vote5_{body.md,author.txt,glm_answer.txt,codex_answer.txt}`, V62 to V64 `vote6_*`, V65 and V66 `vote7_*`):
+Stage R (2026-12-24; V52 to V61 `vote5_{body.md,author.txt,glm_answer.txt,codex_answer.txt}`, V62 to V64 `vote6_*`, V65 and V66 `vote7_*`, V67 `vote8_*`):
 
 | id | decision | author | GLM | codex |
 |---|---|---|---|---|
@@ -659,12 +670,13 @@ Stage R (2026-12-24; V52 to V61 `vote5_{body.md,author.txt,glm_answer.txt,codex_
 | V63 | inputs without a check: record them (A) / also refuse a `cos_zenith_width` whose bands at 0 and 1 overlap (B) | B | B | B |
 | V64 | numbers that belong to one test and state no tolerance: accept (A) / accept, and check the derivatives of the whole input preparation output by output (B) | B | A | B |
 | V65 | mechanics of the compare and mutant scripts: masks read with > 0.5; "bitwise except subnormal" = both sides below 2.2e-308, number and cell pinned by the test; 1e-300 as divisor of a printed ratio; the first 12 of 14 irradiances in the 12-band fixture; the constants 100 and 1 written in the script; a mutant is one unique text replacement, caught = an array differs / pytest names a failed test; `--no-libm` asserts nothing: accept (A) / accept, and refuse a port gas without a banked counterpart (B) | B | A | B |
-| V66 | bands of two limits may touch; width 0 has no check of close limits; widths are 0 or in the range of the repository's `validate_widths`; the probe of the `mu0` floor names its band 1e-10 to 1e-3, exact end 1e-3 + 1e-10 | A | A | A |
+| V66 | bands of two limits may touch (true for the absolute widths; for the relative ones see V67); width 0 has no check of close limits; widths are 0 or in the range of the repository's `validate_widths`; the probe of the `mu0` floor names its band 1e-10 to 1e-3, exact end 1e-3 + 1e-10 | A | A | A |
+| V67 | check of close relative limits: keep `width * (low + high)`, an upper bound of the two bands (overlapping bands never pass at any width; at width 0.01 limits whose ratio is up to 5e-7 above that of touching bands are refused too), and say so (A) / compute the exact ends, which needs a guard for widths from 2 on (B) | A | A | B |
 
 codex in V63 also wanted a negative width of the stability blend refused; the author and GLM did not: ICON computes with it and the
 blend stays smooth. The author's V63, V64 and V65 were A before codex's answer and are recorded with the reason for the change in
 `vote6_author.txt` and `vote7_author.txt`. GLM remarked on V57 that a divisor of 1e-30 overflows in fp32: the divisor is under `stop_gradient` and the
-test passes in fp32 (`smooth_11937710`).
+test passes in fp32 (`smooth_11938043`).
 
 Voter remarks kept: GLM on V4, a stand-in that only logs must leave every array the host reads
 later defined (they are INOUT arrays already filled; the diagnostics stay at the sentinel). codex
