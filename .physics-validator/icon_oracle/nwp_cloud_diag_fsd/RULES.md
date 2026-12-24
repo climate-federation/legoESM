@@ -292,9 +292,10 @@ Audit record of the rules (stage B). Evidence, unless another one is named: the 
 | N5 | `zero_literal`: 53 cells of `cd_gauss_base` clwc lose `-0.0` | |
 | N6 | `dqsdt_turb_cloud`: 314 cells of `cd_gauss_base` clwc | |
 | N7 | the two `_satpres_ifs` fixtures are bitwise | |
-| N8 | not mutated separately; every array depends on them | |
+| N8 | not mutated separately; every `cloud_diag` array depends on them (the FSD uses none of these constants) | |
 | N9 | `test_cloud_diag_config_raises` | |
-| N10, F1 | `clip_all_levels`: 61 cells of `fsd_subdomain` | |
+| N10 | not a rule of the port any more: the harness slices; the `_subdomain` calls are bitwise over the whole buffer | |
+| F1 | `clip_all_levels`: 61 cells of `fsd_subdomain` | |
 | N11 | `sigma_cap` (cap removed): 65 cells of `cd_gauss_base`; the operand ORDER is not observable (UNCOVERED 2) | inputs without NaN |
 | F2 | `sum_order`: 21 cells of `fsd_base`; `sum_grouping`: 3 cells | |
 | F3 | `cube_pow` | |
@@ -390,8 +391,9 @@ State-independent and exact: `itype_wcld`, `itype_satpres`, `lcalculate_ice_fsd`
 | presence | - | - | 0.85 |
 | all (the default) | 0.75 | 0.016 | 0.85 |
 
-The large entries are cells on a threshold, which the fixtures were built to hold: 0.75 is the cell at
-exact saturation with zero spread in `cd_gauss_clc075` (cover 0.75 for ICON's 0 or 1), and most cells
+The large entries are cells on a threshold, which the fixtures were built to hold: 0.75 is the cell one
+ulp below saturation with zero spread in `cd_gauss_clc075` (cover 0.75 for ICON's 0; at saturation
+itself ICON has 1 and the gap is 0.25), and most cells
 with `rcld <= 0` were drawn within 4e-6 kg/kg of saturation (fixture design); 0.85 is a cell with
 1.013e-8 kg/kg of condensate in `fsd_bg4`, where the background is 4. The size on real ICON input is
 not measured.
@@ -403,7 +405,7 @@ Invariants at the default, tested on every banked call: cover in [0, 1]; FSD in 
 Tests (`tests/atmosphere/clouds/unit/test_icon_cloud_diag_fsd_smooth.py`): the per-column gaps, the
 27 site gaps, `check_grads` at the 27 sites with a non-zero derivative that differs from the one with
 that switch hard, finite VJP on every banked call (float64) and in float32 including 100 K at 1 Pa,
-dry columns and zero detrainment, slopes on both sides of `zq_max` for `clc_diag` 1 and 1/1.005,
+dry columns and zero detrainment, equal slopes on both sides of `q = 0` for `clc_diag` 1 and 1/1.005,
 `jit` equal to eager. Controls: `port/smooth_gaps.py --mutants` makes one switch of the port's source
 hard at a time; job 11932348: `RESULT smooth mutants: 27 of 27 detected, missed: none`. Sixteen
 one-site breaks of the port, each run against the tests that guard it (job 11932422 in a throwaway
@@ -571,7 +573,7 @@ all its votes (rounds A-E above).
 * Round 6, commit cb360f258f. codex (job 11922883): FIX, one finding on this file: the sentence
   that listed what the commit after a0040bd143 changed was incomplete. Reworded above.
 
-### Stages B and C (port, checked once by each reviewer; the full review is stage D)
+### Stages B and C (port; checks by codex only, the full review is stage D)
 
 * Commit 3d2ef0afef, codex (job 11932142): FIX. Hard form: "No numerical translation error found
   in the supported cases. Constants, arithmetic grouping, integer powers, all 15 MIN/MAX operand
@@ -587,6 +589,10 @@ all its votes (rounds A-E above).
   the repaired band of (2) contained the cusp of `abs(q)` for `clc_diag` just below 1 (constant band
   scales, vote H8, test at 1/1.005); Gaussian `clc_diag > 1` raises (vote H7); the zero derivative
   at `rcld = 0` is asserted.
+* Commit 382f00119d, codex (job 11932766): the three findings of the second look are closed; FIX for
+  five wrong or loose statements in this file (where the 0.75 gap sits, what the slope test samples,
+  the N8 and N10 rows, this heading). All corrected, the first one in the module docstring too; no
+  code changed.
 * GLM REVIEW MISSING for stages B and C as well: HTTP 429 on every full request (votes and code
   review) on 2026-12-24; only three one-word probes came through. UNREVIEWED-BY-GLM.
 

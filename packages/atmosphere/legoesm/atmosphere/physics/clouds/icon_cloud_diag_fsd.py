@@ -34,7 +34,7 @@ gap = max |soft - hard| / max |hard| of the array); not measured on real ICON in
 * ``cloud_diag`` without sub-grid spread: ICON switches cover from 0 to 1 at saturation where
   ``rcld <= 0``; the default gives every cell a spread of at least ``comparison_rel_width``
   (1 %) of the saturation humidity, so cover ramps over ``|qt - qs| < 0.016 qs``.  Gap up to
-  0.75 (a cell exactly at saturation); it also widens cells whose ``rcld`` is positive but
+  0.75 (a cell one ulp below saturation); it also widens cells whose ``rcld`` is positive but
   smaller than that.
 * The other comparisons are one-sided steps over 1 % bands: RH-branch liquid water at
   ``dq = 0`` (ICON jumps by a factor 1.5; gap 0.016), the ends of the partial liquid-water
