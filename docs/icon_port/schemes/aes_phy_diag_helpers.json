@@ -16,11 +16,11 @@
    "file": "src/atm_phy_aes/mo_aes_phy_diag.f90",
    "line": 134,
    "name": "droplet_number",
-   "ported": false,
-   "oracle_match": false,
-   "differentiable": false,
-   "tested": false,
-   "note": "to port: prescribed cloud droplet number (land / sea numbers below 800 hPa, exp(1 - min(8, 80000/p)^2) decay above); compiled oracle and 3 fixture cases banked (stage A), JAX port pending"
+   "ported": true,
+   "oracle_match": true,
+   "differentiable": true,
+   "tested": true,
+   "note": "icon_aes_droplet_number.icon_aes_droplet_number: prescribed cloud droplet number (land / sea numbers at 800 hPa and below, exp(1 - min(8, 80000/p)^2) decay aloft); hard limit bitwise on 4 fixture cases (7680 cells), smooth default with recorded gaps for both switches on pressure; standalone kernel, not wired"
   },
   {
    "file": "src/atm_phy_aes/mo_aes_phy_diag.f90",
@@ -30,7 +30,7 @@
    "oracle_match": false,
    "differentiable": false,
    "tested": false,
-   "note": "not ported - replaced by repo icon_nh_column.cv_moist x mair (vote R2 b/b/b, reuse rule of 2026-12-15); not equivalent (repo constants); compiled oracle output banked in 2 fixture cases, difference to be measured in stage B"
+   "note": "not ported - replaced by repo icon_nh_column.cv_moist x mair (vote R2 b/b/b, reuse rule of 2026-12-15); not equivalent (repo constants): relative difference to the compiled ICON output at most 8.0e-4 in moist air and 1.4e-5 in dry air on 2 fixture cases (job 11932050); no test pins it"
   },
   {
    "file": "src/atm_phy_aes/mo_aes_phy_diag.f90",

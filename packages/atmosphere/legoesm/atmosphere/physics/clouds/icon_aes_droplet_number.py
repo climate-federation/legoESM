@@ -22,6 +22,19 @@ smooth; the land / glacier selection is a static surface mask and stays exact.
   ``width * (p + 80000)`` below 800 hPa; at and above 800 hPa it is ICON's value.
 * ``limiter_rel_width``: ``MIN(8, 80000/p)`` is written ``80000 / max(p, 10000)``, the same
   number for ``p > 0``, with a C1 max; value and derivative are finite at ``p = 0``.
+
+KNOWN DIFFERENCES of the default from ICON (relative, per cell; job 11932081, table
+``tests/atmosphere/icon_aes_droplet_number_smooth_gaps.json``):
+
+* ``comparison_rel_width``: up to 0.94 % more droplets over land and 0.79 % over sea with
+  ICON's numbers, at 793 hPa (1 Pa sweep); zero outside 784.2-800 hPa.  Largest on the
+  fixtures 1.1 % (``dn_edges``).
+* ``limiter_rel_width``: no bit changes with ICON's numbers, because the capped term is
+  1e-27 of ``cn2``.  Where ``cn1 = 0`` that term is the whole output (1e-19 m-3) and it is up
+  to 38 % larger within about 1 % of 100 hPa (``dn_edges``).
+* A negative pressure takes the cap here; ICON squares the negative ratio (kept at width 0).
+* The result still lies between ``cn1`` and ``cn2`` and still increases with pressure when
+  ``cn2 > cn1``.
 """
 from __future__ import annotations
 

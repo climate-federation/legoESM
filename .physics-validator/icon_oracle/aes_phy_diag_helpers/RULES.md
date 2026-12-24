@@ -3,8 +3,12 @@
 Scheme key `aes_phy_diag_helpers`. Source: ICON release 2026.10, commit 7de853356c,
 `src/atm_phy_aes/mo_aes_phy_diag.f90` (294 lines, four subroutines, no literature reference in the
 source). This file is the record of the conversion: scope, translation rules, fixtures, votes, what
-is not covered, and the handoff to the next stage. Stage A (this stage) delivers the compiled
-oracle and the banked fixtures only; there is no JAX code yet.
+is not covered, and the handoff to the next stage. Stage A built the compiled oracle and the
+banked fixtures, stage B the JAX port in its hard form, stage C the smooth default and the tests.
+
+JAX code: `packages/atmosphere/legoesm/atmosphere/physics/clouds/icon_aes_droplet_number.py`
+(standalone kernel, called by nothing in the repo). Tests:
+`tests/atmosphere/test_icon_aes_droplet_number.py`. Comparison and gap scripts: `port/`.
 
 ## Scope: one row per Fortran routine
 
@@ -13,8 +17,8 @@ Machine-readable copy: `docs/icon_port/schemes/aes_phy_diag_helpers.json`.
 | routine (line) | what it does | decision | why |
 |---|---|---|---|
 | `surface_fractions` (34) | land / open-water / ice-covered-water tile fractions from land mask, lake fraction, sea-ice and lake-ice fraction, clipped to [0, 1]; resets the temperature of a tile that reappears (`ts_tile == cdimissval`) | not applicable - surface comes from repo code (user decision) | The user decided on 2026-12-23 "No - no land model only the atmosphere". Tile fractions and tile temperature are surface-model bookkeeping (lake, sea-ice state); only the surface scheme and the surface part of radiation read them, and none of the other routines of this file do. Same class as the tile routines of the merged turbulence port (`aes_tmx_vdf`). Vote R1: 3 of 3. |
-| `droplet_number` (134) | prescribed cloud droplet number [m-3]: a land or a sea number at pressures of 800 hPa and more, decaying aloft as `exp(1 - min(8, 80000/p)^2)` | **port** | New arithmetic, absent from the repo (search below). |
-| `get_cvair` (209) | isochoric heat capacity of moist air times the layer air mass, `cv * mair` [J m-2 K-1] | not ported - replaced by repo `icon_nh_column.cv_moist` x `mair` | Reuse rule (user 2026-12-15, "no redundancy"): the repo already has a moist `c_v` (`dynamics/gcm/icon_nh_column.py::cv_moist`), which the ICON-NH column lane uses for the same purpose. It is not equivalent (repo constants, see T9); the difference is measured against the banked oracle output in stage B. Vote R2: 3 of 3. |
+| `droplet_number` (134) | prescribed cloud droplet number [m-3]: a land or a sea number at pressures of 800 hPa and more, decaying aloft as `exp(1 - min(8, 80000/p)^2)` | **ported**: `icon_aes_droplet_number` | New arithmetic, absent from the repo (search below). |
+| `get_cvair` (209) | isochoric heat capacity of moist air times the layer air mass, `cv * mair` [J m-2 K-1] | not ported - replaced by repo `icon_nh_column.cv_moist` x `mair` | Reuse rule (user 2026-12-15, "no redundancy"): the repo already has a moist `c_v` (`dynamics/gcm/icon_nh_column.py::cv_moist`), which the ICON-NH column lane uses for the same purpose. It is not equivalent (repo constants, see T9); the measured difference is in "Known differences". Vote R2: 3 of 3. |
 | `initialize` (250) | zeroes ICON's per-step heating accumulators `q_phy`, `q_phy_vi` | not applicable - framework | A pure kernel has no shared memory to reset. Vote R3: 3 of 3. |
 
 Search before building (CLAUDE.md RULE 4), run on `origin/main` 5aee8e3658 inside `packages/` and
@@ -25,6 +29,12 @@ Search before building (CLAUDE.md RULE 4), run on `origin/main` 5aee8e3658 insid
   `icon_nh_column.cv_moist` is the only moist-`c_v` function; `icon_tmx.update_energy_tendencies`
   takes `cvair` as a plain input; `icon_aes_graupel.internal_energy` has the expression inline with
   `ci = 2108`. The scout's `cv_moist_icon` does not exist.
+- Repeated at the start of stage B on this branch with
+  `grep -rn -i -E 'cdnc|droplet_number|Nc_default|droplet number'`: the repo has a constant
+  (`clouds/config.py` `Nc_default`), specified numbers of the microphysics schemes, and the aerosol
+  activation paths; still no prescribed pressure profile. Reused by the port: `icon_switches`
+  (`Switches.cgt`, `if_`, `fmin_gf10`), `core.smooth` (`max_rel`, `validate_smoothing_width`), and for
+  the scripts the glibc hook of `aes_muphys/port/compare_port.py`.
 - `grep -rn -E 'def .*(surface_fraction|tile_fraction|open_water_frac)'`: `coupler/tile_fractions.py::
   compute_tile_fractions` is the repo's own tile rule (four tiles including a lake tile, land + lake
   rescaled when above 1, no lake ice, no temperature reset). It is a different rule from ICON's and was
@@ -70,12 +80,12 @@ disassembly of the oracle object, `banked/arithmetic_sites.txt` (job 11922760; i
 
 | id | Fortran pattern | guard | JAX emission |
 |---|---|---|---|
-| T1 | `(MIN(...))**2`, integer exponent | real(8), gfortran 10.2 `-O0`: one `mulsd %xmm0,%xmm0`, no `pow` call | `x * x` |
-| T2 | `MIN(8._wp, 80000._wp/p)` (:180) | one `minsd %xmm1,%xmm0` with `xmm0 = 80000/p`, `xmm1 = 8.0` (constants read from `.rodata`): `(r < 8) ? r : 8`, so a NaN ratio gives 8 | hard form `icon_switches.fmin_gf10(r, 8.0)` with `r = 80000/p` first. The operand order cannot be seen in the outputs: `r` is NaN only for NaN `p`, and NaN `p` takes the ELSE branch of :189, which never reads `zprat`; there is no signed-zero tie against 8 |
+| T1 | `(MIN(...))**2`, integer exponent | real(8), gfortran 10.2 `-O0`: one `mulsd %xmm0,%xmm0`, no `pow` call | `jnp.square(x)` (one multiplication `x * x`) |
+| T2 | `MIN(8._wp, 80000._wp/p)` (:180) | one `minsd %xmm1,%xmm0` with `xmm0 = 80000/p`, `xmm1 = 8.0` (constants read from `.rodata`): `(r < 8) ? r : 8`, so a NaN ratio gives 8 | hard form `icon_switches.fmin_gf10(_P_LOW_PA / p, _RATIO_CAP)`. The operand order cannot be seen in the outputs: `r` is NaN only for NaN `p`, and NaN `p` takes the ELSE branch of :189, which never reads `zprat`; there is no signed-zero tie against 8 |
 | T3 | `EXP(1._wp - zprat)` (:190) | real(8) `-O0`: a call to glibc `exp` (one `R_X86_64_PLT32 exp` relocation), glibc 2.28 | bitwise comparison needs the glibc `exp` hook of the existing compare scripts (`cloudice_1mom/port/compare_port.py::glibc_exp_hook`) |
-| T4 | `80000._wp/p` with `p = 0`, subnormal, negative, `-0` | IEEE division, ICON has no guard: `+inf` -> `MIN` gives 8; `-inf` or a negative ratio passes `MIN` and is squared | plain division, no clamp. `p = 0` and the smallest positive double are in `dn_default` / `dn_alt`; negative, `-0`, `+-inf`, NaN only in `dn_nonfinite` |
-| T5 | `IF (p .LT. 80000._wp) ... ELSE zn2*1.e6_wp` (:189) | branch on TRACED pressure; NaN `p` -> ELSE | hard: `jnp.where(p < 80000, upper, lower)`; RULE 5 switch for stage C (see "Switches") |
-| T6 | `lland = sftlf > 0`, `lglac = sftgif > 0`, `IF (lland .AND. .NOT. lglac)` (:170-182) | static surface masks, state-independent (RULE 5 out of scope); NaN, `-0.0`, negative -> false; smallest positive double -> true | exact boolean selection of `(cn1lnd, cn2lnd)` or `(cn1sea, cn2sea)`. A glacier cell with land takes the SEA numbers |
+| T4 | `80000._wp/p` with `p = 0`, subnormal, negative, `-0` | IEEE division, ICON has no guard: `+inf` -> `MIN` gives 8; `-inf` or a negative ratio passes `MIN` and is squared | plain division, no clamp. `p = 0` and the smallest positive double are in `dn_default` / `dn_alt`; negative, `-0`, `+-inf`, NaN only in `dn_nonfinite`. XLA CPU flushes the subnormal `p` to a zero of the same sign, which gives the same ratio (`+-inf`) |
+| T5 | `IF (p .LT. 80000._wp) ... ELSE zn2*1.e6_wp` (:189) | branch on TRACED pressure; NaN `p` -> ELSE | hard: `if_(p < 80000, aloft, zn2*1e6)`, which is `jnp.where`; smooth default see "Switches" |
+| T6 | `lland = sftlf > 0`, `lglac = sftgif > 0`, `IF (lland .AND. .NOT. lglac)` (:170-182) | static surface masks, state-independent (RULE 5 out of scope); NaN, `-0.0`, negative -> false; smallest positive double -> true | exact boolean selection of `(cn1lnd, cn2lnd)` or `(cn1sea, cn2sea)`. A glacier cell with land takes the SEA numbers. XLA CPU flushes subnormals, so its `5e-324 > 0` is False (measured, job 11931966); `_positive` tests the bits instead: integer view `> 0` and not NaN (vote M4) |
 | T7 | `1.e6_wp*(zn1+(zn2-zn1)*(EXP(...)))` and `zn2*1.e6_wp` | disassembly order: `subsd` (`zn2 - zn1`), `call exp`, `mulsd`, `addsd zn1`, `mulsd 1e6` (grouping only, as in T8) | same grouping; do not factor `1e6` out or merge the two branches |
 | T8 | `get_cvair` (:232-237) | GROUPING of the sums as written, left to right: `qliq = qc + qr`; `qice = (qi + qs) + qg`; `qtot = (qvap + qice) + qliq`; `cv = ((cvd*(1 - qtot) + cvv*qvap) + clw*qliq) + ci*qice`; `cvair = cv*mair`. Which operand of a single `addsd` / `mulsd` is the destination is the compiler's choice per instruction (it decides only which payload survives when BOTH operands are NaN; not claimed, no fixture has that) | not ported (vote R2); recorded in case a bitwise form is ever asked for |
 | T9 | physical constants are taken by MODULE OF IMPORT, never by name | `mo_aes_phy_diag.f90:17` imports `cvd, cvv, clw, ci` from `mo_physical_constants`. Compiled values (job 11922760): `cvd = 717.5999999999999` (0x1.66cccccccccccp+9), `cvv = 1407.95`, `clw = 4192.6641119999995`, `ci = 2106.0`. This `ci` is the sea-ice block value (`mo_physical_constants.f90:198`), NOT the 2108.0 of `mo_aes_thermo.f90:48` / `mo_aes_graupel.f90:72` | compare any repo constant with the banked `set_cvd / set_cvv / set_clw / set_ci` before use. `icon_aes_graupel_constants()["ci"]` (2108) is not this `ci`. Repo values for the measurement of stage B: `c_vd = 717.59`, `c_pv - R_v = 1384.49`, `c_pw = 4218`, `c_pi = 2106` |
@@ -89,18 +99,57 @@ Units, read from the code: `acdnc` is in m-3 (the configured numbers are in 1e6 
 `cvair = cv * mair` is in J m-2 K-1; the comment in `mo_aes_phy_memory.f90:284` says J/kg/K, which is
 not what the code computes.
 
-## Switches on traced state (RULE 5), for stage C
+Audit record of the port. Each rule T1-T7 and T11 is exercised by the bitwise comparison of the
+whole routine (job 11932050 on fa57cfcbca, `RESULT port-vs-oracle (hard): 4 fixtures, ALL BITWISE`,
+7680 cells). What shows that the comparison would notice a wrong rule: seven copies of the port with ONE
+source site changed (same job; the pytest `test_one_site_mutants_are_noticed` asserts exactly
+this table):
 
-Read from the formula, not yet run:
-1. `IF (p < 80000)` (:189). The two branches meet in value at `p = 80000` (`zprat = 1`, `EXP(0) = 1`),
-   only the slope jumps there (zero on the high-pressure side).
-2. `MIN(8, 80000/p)` (:180), a kink at `p = 10000 Pa`. Above it the profile is flat
-   (`exp(1 - 64)` is about 4e-28).
-The land / glacier selection (T6) depends on static masks and is ported exactly.
+| mutant of the port | rule | noticed by (cells that differ) |
+|---|---|---|
+| cap removed (`80000/p` alone) | T2, T4 | `dn_edges` 459, `dn_nonfinite` 228 |
+| cap on the square (`min((80000/p)^2, 64)`) | T1, T2, T4 | `dn_nonfinite` 30 (negative pressures only) |
+| `<=` instead of `<` at 80000 Pa | T5, T7 | `dn_edges` 18, `dn_nonfinite` 14 |
+| glacier test dropped | T6 | all four: 81 to 360 |
+| `cn1sea` read as `cn1lnd` | T6, T11 | `dn_alt` 1227, `dn_edges` 1226, `dn_nonfinite` 1371; not `dn_default` (equal numbers) |
+| land and sea swapped | T6 | all four: 414 to 1920 |
+| mask test `x > 0` with flushed subnormals | T6 | `dn_default` 56, `dn_alt` 280, `dn_edges` 280 (`dn_nonfinite` holds no subnormal mask) |
+
+Known failure conditions of the rules: T1-T7 are claimed for real(8) and the oracle flags; T3 needs
+glibc's `exp` (with XLA's own `exp` the last bit can differ); outside the fixed XLA flags XLA may fuse
+the multiply and add of T7.
+
+## Switches on traced state (RULE 5)
+
+`grep` of the port for comparisons and MIN/MAX on `p` gives two sites, the two of the Fortran. The land /
+glacier selection (T6) depends on static masks and is ported exactly.
+
+| site | ICON form | smooth form | width field (default) | largest recorded gap (relative, per cell) | invariant broken |
+|---|---|---|---|---|---|
+| :189 | `IF (p < 80000)`; the branches meet in value at 80000 Pa, the slope jumps | ICON's two formulas blended with the one-sided C1 weight `Switches.cgt`: ICON's lower branch exactly for `p >= 80000`, cubic ramp down to 78416 Pa, ICON's upper branch exactly above that level | `comparison_rel_width` (0.01) | 1.06e-2 (`dn_edges`); with ICON's numbers on a 1 Pa sweep 9.4e-3 over land, 7.9e-3 over sea, both near 79324 Pa | none: the result stays between `cn1` and `cn2` and monotone in `p` |
+| :180 | `MIN(8, 80000/p)`, a kink at 10000 Pa | `80000 / max_rel(p, 10000, width)`: the same number for `p > 0` outside about 1 % of 10000 Pa, finite value and zero derivative at `p = 0` | `limiter_rel_width` (0.01) | 0.375 (`dn_edges`, land, `cn1 = 0`, where the capped term 9.6e-20 m-3 is the whole output); no bit changes with ICON's numbers | none; a NEGATIVE pressure takes the cap, ICON squares the negative ratio (the hard limit keeps ICON's result) |
+
+Both widths 0 (`ICON_AES_DROPLET_NUMBER_HARD_LIMIT`) is the hard form. The gap table is written by
+`port/smooth_gaps.py` (job 11932081) to `tests/atmosphere/icon_aes_droplet_number_smooth_gaps.json`.
+`Switches.min(80000/p, 8)`, the family's form of a MIN, was not usable: it is NaN at `p = 0`
+(measured, job 11931966). `dn_alt` has no pressure inside the 800 hPa band; its stored entries (5e-16)
+are the round-off between ICON's two formulas at the double just below 80000 Pa.
+
+Tests per switch: hard limit bitwise (`test_hard_limit_is_bitwise_icon`), recorded gap
+(`test_default_gap_per_column_is_the_recorded_one`), `check_grads` inside each band with a non-zero
+derivative that differs from the hard one (`test_gradient_through_each_switch`).
+
+## Known differences
+
+- Smooth default against ICON: the table above; also in the module docstring.
+- `get_cvair` is not ported. `icon_nh_column.cv_moist * mair` against ICON's banked `cvair` (job
+  11932050): relative difference at most 8.0e-4 in the moist-air columns (qv up to 2.5e-2), 1.4e-5 in
+  dry air, 1.7e-2 in the deliberately unphysical columns (pure vapour, species summing to 1 or more).
+  Cause: the constants (rule T9). `port/compare_port.py` prints these lines on every run (vote M9).
 
 ## Fixtures
 
-Five cases, 48 columns x 40 levels each, `banked/<case>.npz` with keys `in_*` (inputs), `set_*`
+Six cases, 48 columns x 40 levels each, `banked/<case>.npz` with keys `in_*` (inputs), `set_*`
 (settings and ICON's compiled constants: `set_cvd`, `set_cvv`, `set_clw`, `set_ci`, `set_default_cn`
 in every case) and `out_*` (oracle outputs). Arrays are `(ncol, nlev)`, tracers `(ncol, nlev, ntracer)`.
 
@@ -108,11 +157,12 @@ in every case) and `out_*` (oracle outputs). Arrays are `(ncol, nlev)`, tracers 
 |---|---|---|---|
 | `dn_default` | `droplet_number` | `set_cn` = ICON's compiled defaults 20/180/20/80 | columns 0-23: levels log-spaced from 1 Pa to a surface pressure of 520-1050 hPa; columns 24-47: all twelve threshold pressures (0, smallest positive double, 1, 10000 and its two neighbouring doubles, 80000/sqrt(8), 80000 and its two neighbours, 101325, 110000 Pa) plus 28 random ones, shuffled. Masks `sftlf`, `sftgif` from {0, -0.0, smallest positive double, -1, 0.5, 1}: columns 0-35 hold all 36 pairs, and the threshold columns hold all four land / glacier truth combinations |
 | `dn_alt` | same | `set_cn` = 55.5/220.25/97/41.5: four distinct numbers with `cn1sea > cn2sea` (the defaults have `cn1lnd = cn1sea`, which would hide a swapped land / sea argument) | same design, another seed |
-| `dn_nonfinite` | same | the `dn_alt` numbers | nine levels of every column replaced by NaN, +inf, -inf, -0.0, the negative smallest double, -1, -10000, -80000, -110000 Pa; masks from {NaN, +inf, -inf, 0, 1, -0.5}. For the hard limit only. All outputs are finite; negative numbers occur (`p = -inf` gives `zprat = 0` and `EXP(1)`) |
+| `dn_edges` | same | `set_cn` = 0/220.25/15.02/60.07 (vote E1). With `cn1lnd = 0` the capped term `1e6 cn2 exp(-63)` = 9.6e-20 m-3 is the whole output on land, so the cap can be seen; on sea columns `1e6 (15.02 + (60.07 - 15.02))` is not the double `60.07e6`, so `<` and `<=` at 80000 Pa can be told apart. In the other finite cases neither is visible (measured: every capped cell equals `cn1*1e6`) | same design, another seed |
+| `dn_nonfinite` | same | the `dn_edges` numbers (vote E3; the `dn_alt` numbers until 2026-12-24) | nine levels of every column replaced by NaN, +inf, -inf, -0.0, the negative smallest double, -1, -10000, -80000, -110000 Pa; masks from {NaN, +inf, -inf, 0, 1, -0.5}. These nine overwrite random levels, so a threshold column of this case no longer holds all twelve threshold pressures (vote E2). For the hard limit only. All outputs are finite; negative numbers occur (`p = -inf` gives `zprat = 0` and `EXP(1)`) |
 | `cv_default` | `get_cvair` | 6 tracers, slots qv, qc, qi, qr, qs, qg = 1..6 (`mo_advection_utils.f90:362-391`) | log-uniform moist air (qv 1e-6..2.5e-2; each of the five condensates 1e-9..2e-3 and, independently, zero with probability 1/2 in every cell; `mair` 0.5..3000 kg m-2); column 30 dry; 31-36 one species alone; 37 `qv = 1`; 38 species summing to exactly 1; 39 sum 1.5; 40-41 small negative and mixed-sign values; 42-45 `mair` = 0, -0.0, 1e-3, 1e5 |
 | `cv_permuted` | same | 9 tracers, slots qv, qc, qi, qr, qs, qg = 7, 3, 9, 1, 4, 6; the three unused slots hold values of 1e2..1e4 | same design, another seed |
 
-Size of the banked data: 249,076 bytes in total (five `.npz` files 244,665 bytes, plus `manifest.txt`,
+Size of the banked data: 266,963 bytes in total (six `.npz` files 262,463 bytes, plus `manifest.txt`,
 `coverage.txt`, `arithmetic_sites.txt`).
 
 ## Evidence
@@ -126,27 +176,33 @@ Intel Xeon Gold 6226R nodes with GNU Fortran 10.2.0, glibc 2.28, python 3.11.15,
 | 11922628 | 2ac0255afa | g006 | rebuild against the bank: `banked: RESULT compare 5 cases BITWISE` |
 | 11922688 | cdb7ad1253 | g064 | same on another node, plus `selftest: mutated copy rejected` |
 | 11922747 | b5d779b200 | g006 | same after review round 2 |
-| 11922760 | 135ccec9bb | g207 | final harness, third node. `banked/manifest.txt`, `coverage.txt` and `arithmetic_sites.txt` are this job's files |
+| 11922760 | 135ccec9bb | g207 | final harness of stage A, third node |
+| 11931951 | 6037697cce | g205 | banking run (`BOOTSTRAP=1`) after votes E1 and E3: `dn_edges` new, `dn_nonfinite` with new numbers |
+| 11931961 | 908fcdf4fc | g162 | rebuild against that bank: `banked: RESULT compare 6 cases BITWISE`. `banked/manifest.txt`, `coverage.txt` and `arithmetic_sites.txt` are this job's files |
 
 The five `.npz` files written by job 11922760 are byte-identical to those of the first banking run
-(same sha256 in both manifests), so the bank did not change when the harness gates were fixed.
-Decisive lines of job 11922760:
+(same sha256 in both manifests), so the bank did not change when the harness gates were fixed. The
+re-banking of 2026-12-24 left `dn_default`, `dn_alt`, `cv_default` and `cv_permuted` byte-identical
+(same sha256 in the manifests of jobs 11922760 and 11931951).
+Decisive lines of job 11931961:
 
-- Fixtures written: `RESULT fixtures 5 cases written to .../out/11922760/fix_oracle`.
-- Control `-fdefault-real-8` against oracle: `RESULT compare 5 cases BITWISE`. The two libraries are
+- Fixtures written: `RESULT fixtures 6 cases written to .../out/11931961/fix_oracle`.
+- Control `-fdefault-real-8` against oracle: `RESULT compare 6 cases BITWISE`. The two libraries are
   byte-identical (`lib_oracle` and `lib_r8` both have sha256 `873e5533...4870003c`): under the tested
   flags the option changes nothing in the object code, so this control cannot differ. That the option
   reached the compiler is shown by gfortran's warning in the same log, printed between `built oracle`
   and `built r8`: `... NUMERIC_STORAGE_SIZE ... is incompatible with option -fdefault-real-8`. (This
   is not a statement that the sources hold no default-kind real: `mo_kind.f90:111-112` has two,
   `= 1.0`, exact in either kind.)
-- Coverage build against oracle: `RESULT compare 5 cases BITWISE`.
+- Coverage build against oracle: `RESULT compare 6 cases BITWISE`.
 - The comparison can fail: `selftest: mutated copy rejected (exit status non-zero): DIFF
-  cv_default/out_cvair  RESULT compare 5 cases 1 arrays differ` (one bit of one value flipped).
-- Rebuilt outputs against the bank: `banked: RESULT compare 5 cases BITWISE`.
+  cv_default/out_cvair  RESULT compare 6 cases 1 arrays differ` (one bit of one value flipped).
+- Rebuilt outputs against the bank: `banked: RESULT compare 6 cases BITWISE`.
 - Both branches are populated: `case dn_default: cells p<80000: 1801 of 1920, land-and-not-glacier
-  columns: 15 of 48`; gcov counts over the three droplet cases: land branch 1600, sea branch 4160,
-  `p < 80000` 5326, else 434.
+  columns: 15 of 48`; gcov counts over the four droplet cases: land branch 2200, sea branch 5480,
+  `p < 80000` 7119, else 561.
+- The cap is visible: `case dn_edges: ... cells with |80000/p|>8: 1406, of which the output is not
+  zn1*1e6: 459` (the land cells); 0 such cells in `dn_default` and `dn_alt`.
 - Coverage: `routine droplet_number :134-205 CALLED: 26 executable lines, never executed 0, branch
   outcomes never taken 0`; `routine get_cvair :209-246 CALLED: 13 executable lines, never executed 0,
   branch outcomes never taken 0`. The listing was checked against the raw gcov file: 48 branch
@@ -167,7 +223,7 @@ Not exercised, and not visible as a gcov line:
 - `get_cvair` with non-finite input: no case (the routine has no branch, vote F2);
 - NaN payloads: which of two NaN operands survives an addition or a multiplication (rules T7, T8);
 - the operand order of the `MIN` at :180: not observable in any output (rule T2);
-- droplet numbers `cn*` that are negative, zero or non-finite;
+- droplet numbers `cn*` that are negative or non-finite (zero: `cn1lnd` of `dn_edges`);
 - `eval_aes_cop_config`, `print_aes_cop_config`, `init_sfc_indices` (compiled, never called).
 
 Not ported, never executed by the oracle (compiled with the file):
@@ -222,6 +278,39 @@ majority of the three voters.
 | D10 | tests in this stage: A none (the job's gates are the check, pytest comes with the port) / B a numpy-only pytest of the manifest now | A | no answer | A | A |
 | D11 | job resources 2 CPUs, 8 GB, 20 minutes: A / B other | A | no answer | A | A |
 
+Votes 4 and 5 (codex jobs 11922886, 11922895 of 2026-12-23; GLM on 2026-12-24), after GLM's review of the
+fixture design showed that no banked case could see the cap (`vote4_items.txt`, `vote5_items.txt`):
+
+| id | question | author | GLM | codex | result |
+|---|---|---|---|---|---|
+| E1 | cap and `<` at 80000 Pa invisible: A new case `dn_edges` with 0/220.25/15.02/60.07 / B list as UNCOVERED | A | A | A | A |
+| E2 | threshold pressures overwritten in `dn_nonfinite`: A reword the claim to the finite cases / B re-bank | A | A | A | A |
+| E3 | cap on the square, visible at negative pressures only: A list as UNCOVERED / B give `dn_nonfinite` the `dn_edges` numbers / C a fifth case | B | B | B | B |
+
+GLM also answered vote 3 (all eleven items A) in its answer `review1_glm_answer_c.txt`, so vote 3 is A/A/A
+on every item; the "no answer" entries above are as recorded at the time.
+
+Vote 6 of 2026-12-24, details of stages B and C (`vote6_items.txt`; codex job 11931991; GLM on the third attempt):
+
+| id | question | author | GLM | codex | result |
+|---|---|---|---|---|---|
+| M1 | place and names: A `physics/clouds/icon_aes_droplet_number.py`, `IconAesDropletNumberConfig`, `ICON_AES_DROPLET_NUMBER_HARD_LIMIT` / B under `physics/radiation/` | A | A | A | A |
+| M2 | A ICON's names and units (1e6 m-3) and defaults / B other | A | A | A | A |
+| M3 | parameter spec: A numbers and widths "excluded" with a reason / B tunable with bounds | A | A | A | A |
+| M4 | subnormal masks: A test the bits / B plain `x > 0`, record the difference / C the caller passes the finished mask | A | A | A | A |
+| M5 | smooth `IF (p < 80000)`: A one-sided C1 blend / B C1 maximum inside the exponent | A | A | A | A |
+| M6 | smooth `MIN(8, 80000/p)`: A `80000 / max_rel(p, 10000)` / B `Switches.min` (NaN at p = 0) / C leave it hard | A | A | A | A |
+| M7 | A two width fields at 0.01 / B one | A | A | A | A |
+| M8 | gap: A per cell, relative / B relative to the fixture maximum | A | A | A | A |
+| M9 | `get_cvair` difference: A printed by the comparison, recorded here / B also pinned by a test | A | A | A | A |
+| M10 | A seven one-site mutants with the fixtures that notice them / B one mutant | A | A | A | A |
+
+Remarks of the voters on vote 6, checked: codex, "at exactly 80000 Pa both branches can be bitwise identical"
+(true for three cases, which is why `dn_edges` exists: 18 cells notice the mutant); GLM, "the hard limit does
+not keep ICON's result for p < 0" (refuted: `dn_nonfinite` holds -1, -10000, -80000 and -110000 Pa and is
+bitwise, job 11932050; only the smooth default differs there); GLM, "gap tables carry no pass/fail bound"
+(refuted: `icon_gaps.check` compares every column at 1e-6 relative, 1e-12 absolute).
+
 ## Review record (stage A)
 
 A finding is treated as a hypothesis and checked before any edit.
@@ -234,10 +323,8 @@ A finding is treated as a hypothesis and checked before any edit.
 | 2 | codex, cdb7ad1253 (job 11922690): FIX | `BOOTSTRAP` accepted any non-empty value; the self-test ignored the exit status; the condensate description overstated "half of the cells" | all three confirmed and fixed (b5d779b200) |
 | 3 | codex, b5d779b200 (job 11922752): FIX | the clean-tree gates ignored a failing `git status`; a reused output directory could keep stale fixture files | both fixed (135ccec9bb): exit status checked, an existing output directory is refused |
 | 4 | codex, 135ccec9bb (job 11922766): **SHIP** | none | "No remaining concrete defect identified that would produce or accept an incorrect banked number" |
-| 2-4 | GLM | not obtained: HTTP 429 on seven attempts | the fixture-design review (`review1_glm_prompt_c_UNSENT.txt`) and a re-review of the fixed harness are still owed |
+| 2-4 | GLM, 135ccec9bb, fixture design (`review1_glm_answer_c.txt`): FIX | the claim "every threshold column holds all twelve threshold pressures" is wrong for `dn_nonfinite`; the cap on the square cannot be told apart | both confirmed; led to votes 4 and 5 |
 
-Commits after 135ccec9bb change only `RULES.md` and `banked/manifest.txt` (the manifest of the
-final run).
 
 ## OPEN FOR COORDINATOR
 
@@ -249,52 +336,19 @@ final run).
 2. `get_cvair` is not ported; the repo's `cv_moist` uses other constants than ICON (`c_pv - R_v` =
    1384.49 against 1407.95, `c_pw` = 4218 against 4192.66, `c_vd` = 717.59 against 717.60). A lane
    that wants ICON's `cvair` bit for bit (the ICON turbulence port takes `cvair` as an input) cannot
-   get it from repo code. Stage B measures the size of the difference; whether a difference of that
-   size is acceptable for the ICON lane is a wiring decision.
+   get it from repo code. Measured: at most 8.0e-4 relative in moist air, 1.4e-5 in dry air (see
+   "Known differences"); whether that is acceptable for the ICON lane is a wiring decision.
 3. Wiring (not part of this work): the only ICON reader of the droplet number is the cloud optics of
    the AES radiation (`mo_interface_aes_rad.f90:162`); ICON calls `droplet_number` only when the
    radiation time step is positive (`mo_aes_phy_main.f90:196-206`).
-4. GLM could not be reached after review round 1 (HTTP 429, seven attempts). Its vote on the eleven
-   detail items of vote 3 and its review of the fixture design and of the fixed harness are missing;
-   codex alone answered SHIP. The prompt to send is ready (see "Review record").
 
 ## HANDOFF
 
-State at the end of stage A (2026-12-23).
+State on 2026-12-24: stage B (hard port) done, stage C written, final runs and the end-of-B check in progress.
 
-- Branch `feat/icon2-aes_phy_diag_helpers`, pushed. Harness as reviewed: commit 135ccec9bb. The
-  commits after it touch only this file and `banked/manifest.txt`.
+- Branch `feat/icon2-aes_phy_diag_helpers`, pushed.
 - Trees: edit `/burg-archive/glab/users/pg2328/_icon2_aes_phy_diag_helpers_edit`, job
-  `/burg-archive/glab/users/pg2328/_icon2_aes_phy_diag_helpers_job` (detached at the branch head),
-  build output `/burg-archive/glab/users/pg2328/_icon2_build/aes_phy_diag_helpers/out/<job>/`, logs,
-  prompts, votes and `jobids.txt` in
-  `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/aes_phy_diag_helpers/`.
-- Done, with proof:
-  - routine table: `docs/icon_port/schemes/aes_phy_diag_helpers.json` (4 rows, all flags false);
-  - compiled oracle and fixtures: job 11922760 on 135ccec9bb, `RESULT fixtures 5 cases written`,
-    r8 control `RESULT compare 5 cases BITWISE`, coverage build `RESULT compare 5 cases BITWISE`,
-    `banked: RESULT compare 5 cases BITWISE`, `RESULT coverage: 0 UNCOVERED lines / branch outcomes
-    in the called routines`, `ORACLE_JOB_DONE`;
-  - banked data: 249,076 bytes under `banked/`;
-  - review: codex SHIP on 135ccec9bb (job 11922766) after three FIX rounds; GLM reviewed the
-    wrapper, the stubs, the rules and the gates in round 1 (FIX, all findings handled) and could not
-    be reached afterwards (rate limit).
-- How to rerun the oracle: commit, push, `git -C <job tree> checkout --detach <sha>`, then
-  `sbatch --export=ALL,EXPECT_SHA=<sha> -o <log> <job tree>/scripts/cluster/icon_physics/build_run_aes_phy_diag_oracle.sbatch`
-  (about 10 s). It fails unless the rebuilt outputs equal the bank bitwise.
-- Next, stage B (hard port):
-  1. Port `droplet_number` only. Inputs `pfull (ncol, nlev)`, `sftlf`, `sftgif (ncol,)` and the four
-     numbers; output `acdnc`. Rules T1-T7, T11; bitwise on `dn_default`, `dn_alt`, `dn_nonfinite`
-     with the glibc `exp` hook and the strict XLA flags. Module location and config name are a vote
-     of stage B (the only ICON reader is the cloud optics of the AES radiation).
-  2. `get_cvair` is NOT ported (vote R2). Measure `icon_nh_column.cv_moist(tracers, names) * mair`
-     against `out_cvair` of `cv_default` and `cv_permuted` (slots in `set_iq`, order qv, qc, qi, qr,
-     qs, qg, 1-based) and record the difference per case as a KNOWN DIFFERENCE. The banked
-     `set_cvd / set_cvv / set_clw / set_ci` say where it comes from (rule T9).
-  3. A one-site mutant must make the comparison fail (for example the land / sea numbers swapped:
-     `dn_alt` must notice, `dn_default` alone cannot tell `cn1lnd` from `cn1sea`).
-- For stage C: two switches on traced pressure (section "Switches"); the land / glacier selection
-  is static and stays exact.
-- Open votes: none. Owed: GLM's answer to vote 3 and its review of the fixture design and of the
-  fixed harness (prompt ready, see "Review record").
-- OPEN FOR COORDINATOR: the four items of the section above.
+  `/burg-archive/glab/users/pg2328/_icon2_aes_phy_diag_helpers_job` (detached at the commit last tested),
+  oracle build output `/burg-archive/glab/users/pg2328/_icon2_build/aes_phy_diag_helpers/out/<job>/`; logs,
+  prompts, votes and `jobids.txt` in `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/aes_phy_diag_helpers/`.
+- Next: codex + GLM check of the port, records, rule checks on the head.
