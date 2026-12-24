@@ -505,7 +505,9 @@ Verification set at that commit: 11933442 (426 of 426 bitwise), 11933443 (`124 p
 | NIT: `orbit_angle` accepts a non-integral year | the docstring says that year and day of year are integers; the caller's calendar supplies them |
 | NIT: the gap is normalised by the maximum over the case, not per column | known and voted (S6); the table header says so |
 
-The last round (these records, and the votes above filled in) is in `verdicts.txt` of the log directory and in the pull request.
+Round 5 — commit d5aa4ca4b1 (records only): codex SHIP (job 11935092, `review_D5_codex.out`: "All recorded votes, verdicts and quoted job
+results check out"); its two NITs, both on statements of this file, are corrected in the next commit. The answers on that commit, the
+head of the branch, are recorded outside it: in `verdicts.txt` of the log directory and in the pull request.
 
 ## Choices made in stage A
 
@@ -544,10 +546,11 @@ submodule pins, file locations following the existing oracles.
   `tests/atmosphere/icon_radheat_smooth_gaps.json`, `tests/atmosphere/test_icon_radheat_zenith_smooth.py`, contracts of
   both modules, `__param_spec__` of `icon_radheat.py` (registered in `SPEC_MODULES`),
   `docs/icon_port/schemes/nwp_radheat_zenith.json`.
-- Evidence: the verification set (compare, both test files, rule checks, lint, 14 planted mutants) is rerun on every head of
-  stage D; job ids in `jobids.txt`, the decisive lines of the final head in the pull request. In this file: the sets
-  of the review rounds, under "Stage D".
-- Red here and on `origin/main` alike (job 11932421 at 82d235ac1b, `4 failed, 33 passed`):
+- Evidence: the verification set (compare, both test files, rule checks, lint) was run at every head reviewed in stage D; job ids in
+  `jobids.txt`, the decisive lines in this file under "Stage D" and, for the final head, in the pull request. Planted mutants of the
+  smooth default, all caught: 10 at c9a08e9a22 (11932335), 13 at e34a34239b (11933271), 14 at 32bb2718fe (11933406) and at
+  d5aa4ca4b1 (11935091), whose code is that of the final head.
+- Red here (jobs 11935088, 11935090 at d5aa4ca4b1) and on `origin/main` alike (job 11932421 at 82d235ac1b, `4 failed, 33 passed`):
   `test_no_formula_reimpl[exner_potential_temperature]` and three tests of `tests/unit/test_param_collector.py`
   (`SPEC_MODULES` misses other modules such as `clouds.icon_cloud_cover`, not this one; two CLUBB parameters).
 - Regenerate the gap table: job with `XLA_FLAGS='--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp' python
