@@ -11,9 +11,11 @@ apply around three schemes that are converted elsewhere in this package:
   reset above ``kstart_moist`` (:229-240) and the total-water sanity check (:512-571);
 * ``mo_util_phys.f90`` ``nwp_con_gust`` (:140-154), called at conv :787.
 
-Every function is ICON's arithmetic in ICON's evaluation order (the HARD form) and
-matches the compiled oracle bitwise in fp64 on the banked fixtures
-(``.physics-validator/icon_oracle/nwp_slowphys_interface_postproc``, RULES.md there).
+Every function is ICON's arithmetic in ICON's evaluation order.  With
+``IconSlowphysConfig(**ICON_SLOWPHYS_HARD_LIMIT)`` (all widths 0) it matches the compiled
+oracle bitwise in fp64 on the 39 banked calls (173 of 173 items;
+``.physics-validator/icon_oracle/nwp_slowphys_interface_postproc``, RULES.md there).  The
+DEFAULT config is the smooth differentiable form (CLAUDE.md RULE 5).
 Standalone kernels: nothing is wired, no scheme selector reads this module.  The
 schemes themselves (``cumastrn``, ``sso``, the cloud-cover schemes) are plain inputs.
 
@@ -35,19 +37,45 @@ non-orographic drag (gw :255-277) are ``top_layer_factor`` and ``tendency_cap_m_
 ``gravity_wave_drag/ifs_wms.py::wms_drag``; the oracle comparison proves that on the
 same fixtures.
 
-KNOWN DIFFERENCES (see RULES.md):
-  1. Hard form only (stage B of the conversion).  The switches on model state
-     (temperature gates, MIN / MAX clips, the tendency cap, the cloud limiters) are
-     ICON's; the smooth differentiable default (CLAUDE.md RULE 5) is the next stage.
-  2. Level indices outside 1..nlev are clipped into range in the gather.  ICON reads
+KNOWN DIFFERENCES
+  1. SMOOTH DEFAULT.  Each branch on model state is a C1 function that equals ICON's hard
+     form outside a narrow band; the width field that recovers ICON at 0 is named first.
+     In brackets the largest recorded gap at the default width, |smooth - ICON| over the
+     fixture's largest value of that output, on columns placed inside the band
+     (tests/atmosphere/icon_slowphys_interface_smooth_gaps.json has every column):
+
+     * ``detrainment_width`` (1e-12 kg m-3 s-1): the test ``ddt_qi > 0`` of the
+       ice-to-liquid re-partition [6.3e-7 of ddt_qi]; no realistic fixture cell is that small.
+     * ``temperature_width_K`` (0.1 K): ``MIN(0, T(mtop_con) - 256.15)`` [3.5e-3 of ddt_qi];
+       ``MAX(0, T(k950) - 273.15)`` and ``MAX(0, t_2m - 274.65)`` [2.8e-2 of snow, 9.4e-3 of rain].
+     * ``limiter_rel_width`` (0.01): ``MIN(1, 0.25 (T - 256.15))`` [2.5e-3 of ddt_qi];
+       ``MIN(1, convfac)`` [2.5e-3 of snow]; ``MIN(1, 0.5 z_ddspeed)`` [2.5e-3 of the gust]; the
+       running maxima [5.0e-3]; the SSO cap [2.5e-3]; ``qv_tot < 0.1 qv`` [2.5e-3 of qv_tot];
+       ``MAX(zcldlim, qc_tot + qi_tot)`` [2.8e-6 of qi_tot].
+     * ``positive_part_rel_width`` (0.01): ``MAX(0, wfac)`` [1.4e-3 of ddt_qi]; the gust's
+       ``MAX(0, V850 - V950)`` [1.7e-2 of the gust, on a realistic convection column]; the clips
+       ``MAX(0, qc_tot + ...)``, ``MAX(0, qi_tot + ...)`` [4.8e-4].
+     * ``presence_width`` (1e-9 kg/kg): removal of clouds with ``qc_tot + qi_tot < 1e-8``: between
+       0.9e-8 and 1e-8 kg/kg part of the cover survives where ICON sets it to 0 [0.97 of the
+       cover, 1e-8 kg/kg of condensate at most].
+
+     Kept in the smooth form: ``ddt_qc + ddt_qi``, rain + snow, ``|tendency| <= ssolim``,
+     ``qv_tot >= 0.1 qv``, and a running maximum that never decreases nor passes the true one.
+     Broken: inside the band of the two clips the diagnosed total water is short by up to
+     0.3 % of that phase's condensate (ICON's own clip adds water there instead).
+  2. Not smoothed (votes C3, C10): ``ktype == 1`` and the level indices ``mtop_con``, ``k850``,
+     ``k950`` are integers from the convection scheme and carry no gradient, so the gust still
+     jumps when the scheme changes type; ``temp > 256.15 K`` separates two equal values.
+     The wind speeds keep their cone at zero wind (value 0, derivative set to 0 there).
+  3. Level indices outside 1..nlev are clipped into range in the gather.  ICON reads
      ``temp(mtop_con)`` only where ice is re-partitioned and the wind levels only where
      ``ktype == 1`` (there an index outside the arrays is undefined behaviour in ICON);
      elsewhere the gathered value is not used.
-  3. No padding columns: every column is computed (ICON's ``i_startidx..i_endidx``).
-  4. ``icon_sso_tendency_limit`` runs on the host (numpy, ``math.exp`` = the C library's
+  4. No padding columns: every column is computed (ICON's ``i_startidx..i_endidx``).
+  5. ``icon_sso_tendency_limit`` runs on the host (numpy, ``math.exp`` = the C library's
      ``exp`` that gfortran calls): the nominal heights ``vct_a`` are static geometry
      and cannot be a traced value.
-  5. ICON's SBM branch (conv :721-757) subtracts the rain, ice and snow latent terms
+  6. ICON's SBM branch (conv :721-757) subtracts the rain, ice and snow latent terms
      with the sign opposite to the cloud-water term; ported as written.
 """
 from __future__ import annotations
@@ -107,9 +135,10 @@ __physics_contract__ = {
         "Bechtold and Bidlot 2009, ECMWF Newsletter 119 (convective gusts)."
     ),
     "idealized_test": (
-        "tests/atmosphere/test_icon_slowphys_interface_oracle.py: every function bitwise against "
-        "the compiled ICON oracle on the banked fixtures (columns on both sides of every switch "
-        "and on exact ties)."
+        "tests/atmosphere/test_icon_slowphys_interface_oracle.py: with all widths 0 every function "
+        "bitwise against the compiled ICON oracle on the banked fixtures (columns on both sides of "
+        "every switch, on exact ties and inside every smoothing band); recorded gaps and "
+        "check_grads per switch at the default."
     ),
 }
 
@@ -424,7 +453,7 @@ def icon_cldcov_sanity_check(qv, qc, qi, clc, qc_tot, qi_tot, *,
         qv_new = jnp.where(qv_tot < qv_min, qv_min, qv_tot)
     else:
         qv_new = max_rel(qv_tot, qv_min, sw.w["limiter_rel_width"])
-    limit = qv_tot < qv_new                 # exact: at its edge the shares below are 0
+    limit = qv_tot < qv_new     # exact: the shares below are 0 at its edge (condensate >= 0, as the schemes return)
     zf_ice = qi_tot / _max(sw, qc_tot + qi_tot, _ZCLDLIM)
     dqc = (qv_tot - qv_new) * (1.0 - zf_ice)
     dqi = (qv_tot - qv_new) * zf_ice

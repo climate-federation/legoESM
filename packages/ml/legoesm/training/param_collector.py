@@ -97,6 +97,7 @@ SPEC_MODULES: tuple[str, ...] = (
     "legoesm.atmosphere.physics.microphysics.icon_cloudice2mom",
     "legoesm.atmosphere.physics.microphysics.icon_aes_graupel",
     "legoesm.atmosphere.physics.turbulence.icon_turb_utilities",
+    "legoesm.atmosphere.physics.icon_slowphys_interface",
     "legoesm.atmosphere.physics.microphysics._icon_2mom",
     "legoesm.atmosphere.physics.radiation.ecrad_ifs.config",
     "legoesm.atmosphere.physics.microphysics.aerosol_activation",
