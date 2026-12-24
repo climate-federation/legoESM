@@ -558,9 +558,11 @@ UNASKED (decided without a vote of all three; each can be reverted by the next s
     zero, ALL BITWISE`, and each of the nine mutants ends `NOT ALL BITWISE` with exit status 4;
   - oracle tests: job 11932510, `16 passed`; smooth tests: job 11932509, `60 passed`;
   - rule checks of the brief: job 11932513, `1 failed, 15526 passed, 4 skipped`; the failure is
-    `test_no_formula_reimpl[exner_potential_temperature]`, which the brief lists as failing on `origin/main` (not re-run
-    there by this stage);
+    `test_no_formula_reimpl[exner_potential_temperature]`, raised by two DCMIP files that this branch does not touch
+    (the brief lists it as failing on `origin/main`; not re-run there by this stage);
   - mutants of the smooth form and of the tests: jobs 11932343 and 11932758 (table under "Smooth default").
+  On the heads after it: job 11932895 (605ae40dd2) rule checks, the same line; job 11932967 (52d383a816) both test
+  files, `76 passed`.
   Oracle rebuild with the four tables: job 11932200 (commit f473eabe7a; the harness is unchanged since),
   `banked: RESULT compare BITWISE (239 arrays, 4 files)`.
 - Next: stage D, a fresh agent: adversarial review of the whole diff by codex and GLM, then the pull request. The
