@@ -94,7 +94,7 @@ lib() { echo "$OUT/build/$1/liboracle.so"; }
 RUN="$PY $PV/run_oracle.py"
 
 # fixtures from the oracle build; the control builds rerun the SAME inputs
-$RUN fixtures "$(lib oracle)" "$OUT/fix_oracle" 2>&1 | tee "$OUT/fix_oracle.log" || fail "fixtures oracle"
+$RUN fixtures "$(lib oracle)" "$OUT/fix_oracle" 2>&1 | tee "$OUT/fix_oracle.log" || { echo "ORACLE_JOB_FAILED (fixtures) $OUT"; exit 1; }
 for n in vrb r8w cov chk; do
   heat=; [ $n = vrb ] && heat=heat
   $RUN replay "$(lib $n)" "$OUT/fix_oracle" "$OUT/fix_$n" $heat > "$OUT/fix_$n.log" 2>&1 || fail "replay $n"

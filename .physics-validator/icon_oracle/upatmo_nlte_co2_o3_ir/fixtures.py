@@ -40,7 +40,7 @@ def pressure(x, exact=()):
                 break
             up, down = math.nextafter(up, math.inf), math.nextafter(down, 0.0)
         else:
-            raise SystemExit(f"no pressure gives x = {x[i]!r}")
+            raise SystemExit(f"no pressure gives x = {float(x[i])!r}")
     return p
 
 
@@ -118,17 +118,17 @@ def make(name, K):
         cols = [column(rng, levels(rng, 48, t), K, exact=(47,)) for t in tops()]
         return block(cols, np.full(len(cols), 0.6), label=np.array([repr(t) for t in tops()]))
     if name == "heat_nodes":                                  # levels on every grid node and beside every threshold
-        nodes = 0.25 * np.arange(72)
-        cols, label = [column(rng, nodes, K, exact=range(72)) for _ in range(4)], ["every node"] * 4
+        nodes, bits = 0.25 * np.arange(72), range(8, 72)      # below x = 2 the logarithm cannot hit every node exactly
+        cols, label = [column(rng, nodes, K, exact=bits) for _ in range(4)], ["every node"] * 4
         for side, d in (("one unit below", 0.0), ("one unit above", 99.0)):
             x = nodes.copy()
             for c in THRESHOLDS.values():
                 x[np.argmin(np.abs(nodes - c))] = math.nextafter(c, d)
-            cols += [column(rng, x, K, exact=range(72)) for _ in range(2)]
+            cols += [column(rng, x, K, exact=bits) for _ in range(2)]
             label += [side + " each threshold"] * 2
         x = nodes.copy()
         x[np.argmin(np.abs(nodes - THRESHOLDS["xonefir"]))] = THRESHOLDS["xonefir"]
-        cols, label = cols + [column(rng, x, K, exact=range(72))], label + ["x = xonefir"]
+        cols, label = cols + [column(rng, x, K, exact=bits)], label + ["x = xonefir"]
         x = np.concatenate([np.arange(0.1, 9.0, 0.25), [8.9999, 9.2499, 10.9, 12.51, 16.49, 16.51], np.linspace(17, 19, 30)])
         cols, label = cols + [column(rng, x, K)], label + ["one level in the matrix range, two in the recurrence range"]
         return block(cols, np.full(len(cols), 0.7), label=np.array(label))
