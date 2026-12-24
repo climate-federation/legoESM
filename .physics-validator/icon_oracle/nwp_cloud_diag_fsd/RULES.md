@@ -13,8 +13,11 @@ Scheme key `nwp_cloud_diag_fsd`, ICON release-2026.10-public 7de853356c. Two ind
   in-cloud condensate for the radiation scheme (Ahlgrimm and Forbes 2016, 2017), called at
   `mo_nwp_cldcov_interface.f90:477-499` when `lcalculate_fsd` (default `.FALSE.`).
 
-**State: stage A is done (compiled oracle, banked fixtures, coverage). No JAX port exists yet.**
-Nothing existing in the repository was changed and nothing is wired.
+**State: stages A (compiled oracle, banked fixtures, coverage), B (hard-form JAX port, bitwise) and C
+(smooth default, tests, records) are done; stage D (final review, pull request) is open.** Port:
+`packages/atmosphere/legoesm/atmosphere/physics/clouds/icon_cloud_diag_fsd.py` (`icon_cloud_diag`,
+`icon_fsd`). Nothing is wired; the only existing file the branch changes is the parameter-module list
+(`param_collector.SPEC_MODULES`, one line).
 
 ## Routine table
 
@@ -27,13 +30,17 @@ routine each). Machine-readable copy: `docs/icon_port/schemes/nwp_cloud_diag_fsd
 | `src/atm_phy_schemes/mo_fsd.f90` | 39 | `calculate_fsd_mod` | port |
 
 Called by `cloud_diag` but NOT rows of this scheme (file `mo_thdyn_functions.f90`, group
-`nwp_thdyn_functions`, marked "reuse repo, no port" in the scope vote): `sat_pres_water` (:94),
-`spec_humi` (:130), `dqsatdT` (:203). The oracle compiles ICON's own versions. Leads for stage B,
-to be measured there, not decided here: `clouds/icon_cloud_cover.py::_fgew` has the arithmetic of
-`sat_pres_water` and `_fgqv` that of `spec_humi` (both private to that module); `dqsatdT` is the
-NWP form `c5les*(1 + vtmpc1*qs)*qs/(T - c4les)**2`, which is neither `icon_cloud_cover._dqsdt`
-(`(1 - qs)`) nor exactly `icon_aes_graupel.icon_aes_dqsatdT` (same formula but `pow(d, 2.0)`
-instead of `d*d`).
+`nwp_thdyn_functions`, marked "reuse repo, no port" in the scope vote); the oracle compiles ICON's
+own versions. In the port (vote F2):
+
+| ICON function | port | difference on the banked fixtures |
+|---|---|---|
+| `sat_pres_water` (:94) | `icon_switches.tetens_vapor_pressure` | none: the cloud_diag arrays are bitwise equal |
+| `spec_humi` (:130) | `icon_aes_graupel.icon_aes_specific_humidity` | none, as above |
+| `dqsatdT` (:203) | new, `icon_cloud_diag_fsd._dqsatdT` | none; `icon_aes_graupel.icon_aes_dqsatdT` is fixed to coefficient set 1 and squares with `pow`, so it cannot serve `itype_satpres = 2` |
+
+The coefficient sets of `init_satpres_coeffs` and `uc1`, `ucl`, `uc2` come from
+`icon_cloud_cover.icon_cloud_cover_constants`, the only public place that holds both sets.
 
 In ICON's call path but outside the scheme's files: the interface zeroes the diagnosed cloud ice
 after `cloud_diag` (`mo_nwp_cldcov_interface.f90:420`), and `nwp_cldcov_sanity_check`
@@ -48,6 +55,10 @@ literature citation in `icon_graupel.py:172` and `itype_icecloud_diag`). Harness
 `cloud_cover/oracle.py`, `aes_tmx/run_oracle.py` and `cariolle/run_oracle.py` each bind their
 own library and there is no shared binding module, so this harness has its own short binding; the thermodynamic base columns ARE reused from
 `cloud_cover/fixtures.py::base_columns`.
+Stage B repeated the search for the saturation functions: `grep -rn
+'spec_humi\|fgqv\|dqsatdT\|vtmpc1\|o_m_rdv' --include='*.py' packages src` and `grep -rn
+'tetens_vapor_pressure(' packages` (results: the table above; the look-alikes `_fgew`, `_fgqv` of
+`icon_cloud_cover.py` are private to that module).
 
 ## Oracle
 
@@ -214,10 +225,10 @@ Things the banked OUTPUTS show that a port must reproduce and must not "repair":
   where the ice branch is on); in `fsd_bg4` the same level 1 returns 3.575, the clipped
   background 4.0.
 
-## Translation rules found so far
+## Translation rules
 
-Read from the source and from the disassembly; none is tested against a port yet (stage B).
-The tables of the earlier ICON ports apply (`../graupel_1mom/port/RULES.md` R1-R16,
+Read from the source and from the disassembly; applied in the port and checked by the compare job
+(audit records below the tables). The tables of the earlier ICON ports apply (`../graupel_1mom/port/RULES.md` R1-R16,
 `../cloud_cover/port/RULES.md` C1-C11, `../aes_tmx/RULES.md` T2).
 
 | id | Fortran pattern | guard | JAX emission |
@@ -228,20 +239,20 @@ The tables of the earlier ICON ports apply (`../graupel_1mom/port/RULES.md` R1-R
 | N4 | `SIGN(1.0, dq)` (`mo_cloud_diag.f90:212`) | +1 for `dq = +0` (tie cell: `clc = 1`); `dq = -0` cannot come out of `qt - qs` | sign transfer (`copysign(1, dq)`), never `jnp.sign` (0 at 0) |
 | N5 | `ql = clc(i,j,k) * gam * dq` with `clc = 0` | left to right; gives `-0.0` for `dq < 0` | keep the product, do not replace it by a literal 0 |
 | N6 | statement-function renames `zqvap(zpsat_w(tl), pres)`, `zdqsdt(qs, tl)` | `mo_cloud_diag.f90:27-30`: `spec_humi(sat_pres_water(tl), pres)`, `dqsatdT(zqsat = qs, temp = tl)` (humidity first) | the NWP `mo_thdyn_functions` forms: `(1 + vtmpc1*qs)`, total pressure, `(T - c4les)**2` by N1 |
-| N7 | saturation coefficients | run-time variables set by `init_satpres_coeffs(itype_satpres)`, 1 = DWD (default), 2 = IFS; `c1es = 610.78` in both | static config field with both sets (as `icon_cloud_cover._SATPRES`), `c5les = c3les*(tmelt - c4les)` in that order |
+| N7 | saturation coefficients | run-time variables set by `init_satpres_coeffs(itype_satpres)`, 1 = DWD (default), 2 = IFS; `c1es = 610.78` in both | static config field `itype_satpres`; the numbers come from `icon_cloud_cover_constants`, `c5les = c3les*(tmelt - c4les)` in that order |
 | N8 | constants `alvdcp = alv/cpd`, `rdv = rd/rv`, `o_m_rdv = 1 - rd/rv`, `vtmpc1 = rv/rd - 1`, `uc1 = 0.8`, `ucl = 1.0`, `uc2 = sqrt3` | ICON values: `rd` 287.04, `alv` 2.5008e6 differ from the repo's; `rv`, `cpd`, `tmelt` equal | `constants.R_d_icon`, `L_v_icon`, `R_v`, `c_pd`, `T_freeze`, folded in Python in ICON's order |
 | N9 | `IF (itype_wcld == 1) ... ELSEIF (itype_wcld == 2)` | static integer; any other value falls through (clc unassigned, `clwc = qc`) | static Python dispatch; unknown value raises (vote A3) |
-| N10 | loops `iis:iie`, `iks:ike` over INTENT(OUT) `clc`, `clwc` | cells outside are never assigned (formally undefined; gfortran leaves the caller's values, which is what is banked) | open: pass the caller's arrays through, or mask those cells in the compare (stage-B vote, B4) |
+| N10 | loops `iis:iie`, `iks:ike` over INTENT(OUT) `clc`, `clwc` | cells outside are never assigned (formally undefined; gfortran leaves the caller's values, which is what is banked) | no index ranges in the port: every cell passed in is computed; the compare script calls it on the assigned sub-block and pastes the result into the caller's buffer (vote F3) |
 | N11 | `MIN` / `MAX` | gfortran 10.2 -O0: one `minsd` / `maxsd` per call, operand order chosen per site | `icon_switches.fmin_gf10 / fmax_gf10(p, q)` with `p` from the table below |
 | F1 | `fsd(jl,jk) = fsd_background` for `jk = 1, klev`, then the clip `MIN(MAX(0.1, fsd), 3.575)` on EVERY cell of `jk = kstart, klev`, cloudy or not | `mo_fsd.f90:164-168`, `:256` | background, unclipped, above `kstart`; clipped background in clear cells from `kstart` down; INOUT cells outside `kidia:kfdia` untouched (defined by the standard, unlike N10) |
 | F2 | `qsum_col = qsum_col + qc_tot + qi_tot` over `jk = kstart, klev` | sequential, top down, `(s + qc) + qi` | explicit loop over levels from `kstart`; not `jnp.sum` (21 output cells show the order) |
 | F3 | `.2 + .01*zqtot + .0027*zqtot**2 - .00008*zqtot**3` | left to right | same order, N1 and N2 for the powers |
 | F4 | `zqtot` is assigned twice | :178 from the DIAGNOSED `qv_tot + qc_tot + qi_tot` (liquid branch), :220 from the PROGNOSTIC `qv + qi` (ice branch) | two variables |
-| F5 | `zliqf = qc_tot/(qi_tot + qc_tot)`, `zicef = qi_tot/(qi_tot + qc_tot)`, `fsd = zicef*zifsd + zliqf*zlfsd` | three separate tests: `zliqf` only if `qc_tot > zcldlim` (:185), `zicef` only if `lcalculate_ice_fsd .AND. qi_tot > zcldlim` (:215), both 0 otherwise; the combination is assigned only if `qi_tot + qc_tot > zcldlim` (:241), else the background stays; either value then passes the final clip (:256, rule F1) | three `where`s on exactly these tests (the ice one includes the static flag), safe denominator in the inactive arms, then the clip on every cell of `kstart:klev` |
+| F5 | `zliqf = qc_tot/(qi_tot + qc_tot)`, `zicef = qi_tot/(qi_tot + qc_tot)`, `fsd = zicef*zifsd + zliqf*zlfsd` | three separate tests: `zliqf` only if `qc_tot > zcldlim` (:185), `zicef` only if `lcalculate_ice_fsd .AND. qi_tot > zcldlim` (:215), both 0 otherwise; the combination is assigned only if `qi_tot + qc_tot > zcldlim` (:241), else the background stays; either value then passes the final clip (:256, rule F1) | three `where`s on exactly these tests (the ice one is under the static flag), denominators replaced by 1 where the sum is not above `zcldlim` (vote H3; every quotient that is used has a larger sum), then the clip on every cell of `kstart:klev`. The background ICON leaves in `zlfsd` / `zifsd` of an inactive phase is multiplied by 0 and is not carried |
 | F6 | `IF (stratocumulus(jl) .OR. cc_tot > 0.95) zfracsdc = 0.17*zphic` | logical column input | state-independent selection for the flag; the `cc_tot` test is a traced switch (stage C) |
-| F7 | `zdelz / .24_wp`, `zqtot / 10._wp`, `1.0/clc_diag`, `q/q_crit` | XLA folds a division by a literal into a multiplication | divisors read from a traced constants pytree (cloud-cover rule C4 / W2) |
+| F7 | `zdelz / .24_wp`, `zqtot / 10._wp`, `1.0/clc_diag`, `q/q_crit` | XLA folds a division by a literal into a multiplication | divisors read from the traced `consts` (`icon_cloud_diag_constants`, `icon_fsd_constants`; cloud-cover rule C4 / W2) |
 | F8 | `fsd_background` is `REAL(rp)` | `rp = dp` in this build (`oracle_kinds_ok`); `rp = sp` under `__SINGLE_PRECISION` or `__SINGLE_PRECISION_ECRAD` (`mo_kind.f90:53-73`) | double; the single-precision build is not covered |
-| F9 | `fsd_gridlen**(1/3)` and the other grid-length powers | recomputed per cell at -O0, inputs are configuration | may be computed once per call (same `pow`, same operands) |
+| F9 | `fsd_gridlen**(1/3)` and the other grid-length powers | recomputed per cell at -O0, inputs are configuration | computed once per call (same `pow`, same operands) |
 
 MIN/MAX operand order (N11), read from `banked/minmax_sites.txt` (`maxsd src,dst` gives
 `(dst > src) ? dst : src`). `p` is the operand returned when the comparison holds; when it does
@@ -267,6 +278,34 @@ still compare bitwise: stage B must take it from this table.
 | `mo_fsd.f90:256` inner | `MAX(0.1, fsd)` | fsd | 0.1 |
 | `mo_fsd.f90:256` outer | `MIN(m, 3.575)` | 3.575 | m |
 
+Audit record of the rules (stage B). Evidence, unless another one is named: the compare job (see
+"Evidence (stage B)"), all 35 output arrays bitwise. "Mutant" is the one-site change of the port in
+`port/compare_port.py::MUTANTS` that breaks the rule, with the first array in which it shows
+(job 11932195).
+
+| rule | mutant that breaks it: where it shows | assumption / known failure condition |
+|---|---|---|
+| N1 | none: glibc `pow(y, 2.0)` returns `y*y` (`../cloud_cover/port/RULES.md` C1), so the mutant would be equal | |
+| N2 | `cube_pow`: 1 cell of `fsd_gridlen13`, 2 ulp | the only fixture array that tells `x*(x*x)` from `pow(x, 3)` |
+| N3 | not mutated: without `--libm` the hooks are XLA's `exp` / `pow`, not glibc's | bitwise only with the glibc hooks |
+| N4 | `sign`: `cd_gauss_base` clc, the tie cell, 0.5 for 1 | |
+| N5 | `zero_literal`: 53 cells of `cd_gauss_base` clwc lose `-0.0` | |
+| N6 | `dqsdt_turb_cloud`: 314 cells of `cd_gauss_base` clwc | |
+| N7 | the two `_satpres_ifs` fixtures are bitwise | |
+| N8 | not mutated separately; every array depends on them | |
+| N9 | `test_cloud_diag_config_raises` | |
+| N10, F1 | `clip_all_levels`: 61 cells of `fsd_subdomain` | |
+| N11 | `sigma_cap` (cap removed): 65 cells of `cd_gauss_base`; the operand ORDER is not observable (UNCOVERED 2) | inputs without NaN |
+| F2 | `sum_order`: 21 cells of `fsd_base`; `sum_grouping`: 3 cells | |
+| F3 | `cube_pow` | |
+| F4 | `qtot_ice_diagnosed`: 207 cells of `fsd_base` | |
+| F5 | `cloudy_tie`: 3 cells of `fsd_base`; `liquid_tie`, `ice_tie` SURVIVE (UNCOVERED 5) | non-negative condensates |
+| F6 | `strato_ignored`: 58 cells of `fsd_base`; `overcast_tie`, `clear_tie`: 1 cell each | |
+| F7 | not mutated | the effect of a literal divisor was not measured here |
+| F8 | not covered (double build only) | |
+| F9 | the two `fsd_gridlen*` fixtures are bitwise | |
+| branch tests of `cloud_diag` | `sig_test`, `q_lower_tie` (the `-0.0` of `cd_gauss_clc075`, as predicted in stage A), `zq_max`, `rh_dq_tie` detected; `q_upper_tie` SURVIVES (UNCOVERED 5) | |
+
 ## UNCOVERED (not reached by any banked fixture; nothing here is "passing")
 
 1. `mo_cloud_diag.f90:201`: the fall-through for `itype_wcld` outside {1, 2} (the only
@@ -285,7 +324,91 @@ still compare bitwise: stage B must take it from this table.
    two placed Gaussian ties ARE such ties (cover argument exactly 0 and exactly 1), and the
    input-derived rows of `banked/census.txt` count 203 cells with `rcld = zsig_max`, 7 with
    `cc_tot = 0.1` and 1694 with a zero detrainment ratio (`MAX(0, 0)`), 0 at the other sites.
+   Measured with the port's mutants (job 11932195), three comparison operators are invisible to the
+   fixtures (vote H1): `>` for `>=` at `q = zq_max` (the two arms agree to rounding there), and `>=`
+   for `>` at `qc_tot = zcldlim` and at `qi_tot = zcldlim`, because the banked tie cells hold no
+   other condensate and are then not cloudy either. The port follows the source; the last two are
+   pinned by `test_fsd_condensate_thresholds_are_strict`, which is NOT oracle evidence.
 6. Real ICON model input: every fixture is synthetic, including the two chains.
+
+## Evidence (stage B): the hard form is bitwise
+
+`port/compare_port.py --libm` under `XLA_FLAGS='--xla_cpu_max_isa=SSE4_2
+--xla_disable_hlo_passes=algsimp'`, x64, all widths 0; the port sees `rcld` with one half level more
+than the temperature, as in ICON.
+
+* Job 11932042 (commit 95a5350903, the first version, hard form only): `RESULT port-vs-oracle (hard,
+  libm=True): 35 arrays, 0 subnormal-only cells, ALL BITWISE` (12 `cloud_diag` calls x 2 arrays, 11
+  `calculate_fsd_mod` calls). No mismatch ever occurred, so no rule was revised.
+* Job 11932445 (commit 54b6ccbbc1, the code of the smooth default at zero widths): the same line,
+  `35 arrays, 0 subnormal-only cells, ALL BITWISE`.
+* Controls: `--mutants` runs the module's source with one expression replaced. Job 11932195:
+  `RESULT mutants: 17 of 20 detected, survived: ['q_upper_tie', 'liquid_tie', 'ice_tie']: as recorded`
+  (the script fails if the set of survivors changes). A 21st mutant of the first run (job 11932043),
+  `clc*(gam*dq)` for `clc*gam*dq`, survived because it is the same number when `clc` is 0 or 1; it
+  was removed.
+
+## Smooth default (stage C, CLAUDE.md RULE 5)
+
+Widths are config fields of `IconCloudDiagConfig` / `IconFsdConfig`: `limiter_rel_width`,
+`positive_part_rel_width`, `comparison_rel_width` (0.01 each) and, for the FSD, `presence_width`
+(1e-9 kg/kg), the family's defaults. `ICON_CLOUD_DIAG_HARD_LIMIT` and `ICON_FSD_HARD_LIMIT` set them
+to 0 and give ICON's form back (bitwise, see above). Largest gap = largest relative difference from
+the hard form over the columns of the banked calls with only that width on
+(max |soft - hard| / max |hard| of the array); site gap = |soft - hard| / max(|soft|, |hard|) of one
+cell built inside the band. Both from job 11932348 (`port/smooth_gaps.py`), stored in
+`tests/atmosphere/clouds/unit/icon_cloud_diag_fsd_smooth_gaps.json`.
+
+| site | ICON | default | width field | site gap |
+|---|---|---|---|---|
+| `mo_cloud_diag` :188 | `MIN(1, x)` of the RH cover | C1 min | limiter | 4.0e-3 |
+| :188 | `MAX(0, x)`, then squared | C1 positive part, scale 1 | positive part | 0.44 (of 2.5e-5) |
+| :195 | `dq > 0`: liquid water jumps by 1.5 | step over `0 < dq < 0.01 (qt + qs)` | comparison | 0.018 |
+| :206 | `MIN(zsig_max, rcld)` | C1 min | limiter | 3.8e-4 |
+| :211-213 | `sig <= 0` with `SIGN(1, dq)`: cover jumps 0 to 1 at `dq = 0` | no separate arm: the spread is at least 1 % of `qs` (C1 max) and the Gaussian arm is used; cover ramps over `abs(dq) < 0.016 qs` | comparison; the join by limiter | 0.34; 3.8e-4 |
+| :216-217 | `MAX(0, x)`, `MIN(1, x)` of the Gaussian cover | C1 positive part, C1 min | positive part, limiter | 0.25 (of 5e-3); 2.0e-3 |
+| :218 | `q <= -q_crit`: no liquid water | step over `0 < q + q_crit < 0.02 q_crit` | comparison | 0.50 (of 9e-7 kg/kg) |
+| :220 | `q >= zq_max`: all excess condenses | step over `0 < zq_max - q < 0.01 (q_crit + zq_max)` | comparison | 2.1e-3 |
+| `mo_fsd` :147 | `qc + qi > zcldlim` for the detrainment ratio | step over 1e-9 kg/kg | presence | 0.67, with :215 and :241 |
+| :152 | `ratio**0.4`, slope infinite at 0 | `w**0.4 (1.6 t - 0.6 t**2)`, `t = ratio/w`, below `w = 0.01` | positive part | 0.051 |
+| :154 | `MIN(1, ratio)` | C1 min | limiter | 1.3e-3 |
+| :154 | `MAX(0, ratio)` | exact: no non-negative input selects its 0 (vote H2, UNCOVERED 2) | - | - |
+| :178, :220, :222, :194 | clamps of total water, ice water, layer depth, cover | C1 min / max | limiter | 1.4e-5 to 2.7e-3 |
+| :185, :215, :241 | `qc`, `qi`, `qc + qi > zcldlim` | step over 1e-9 kg/kg | presence | 6.5e-5; 1.6e-4; 0.80 |
+| :205, :225 | `cc_tot > 0.95` | step up to `cc_tot` = 0.969 | comparison | 0.093; 0.069 |
+| :205 | `stratocumulus` flag | exact for a bool; a weight in [0, 1] is combined as a smooth OR | - | - |
+| :229 | `cc_tot > 0.001` | step up to 0.00102 | comparison | 0.34 |
+| :256 | `[0.1, 3.575]` clip | C1 max, C1 min | limiter | 1.4e-3; 2.0e-3 |
+
+State-independent and exact: `itype_wcld`, `itype_satpres`, `lcalculate_ice_fsd`, `k_start`.
+
+| width on (others 0) | `cloud_diag`, Gaussian | `cloud_diag`, RH | `calculate_fsd_mod` |
+|---|---|---|---|
+| limiter | 2.5e-3 | 0 | 5.3e-4 |
+| positive part | 1.4e-3 | 4.4e-7 | 0.041 |
+| comparison | 0.75 | 0.016 | 0.15 |
+| presence | - | - | 0.85 |
+| all (the default) | 0.75 | 0.016 | 0.85 |
+
+The large entries are cells on a threshold, which the fixtures were built to hold: 0.75 is the cell at
+exact saturation with zero spread in `cd_gauss_clc075` (cover 0.75 for ICON's 0 or 1), and most cells
+with `rcld <= 0` were drawn within 4e-6 kg/kg of saturation (fixture design); 0.85 is a cell with
+1.013e-8 kg/kg of condensate in `fsd_bg4`, where the background is 4. The size on real ICON input is
+not measured.
+
+Invariants at the default, tested on every banked call: cover in [0, 1]; FSD in [0.1, 3.575] from
+`k_start` down (the range of ecRad's table); Gaussian liquid water not negative for
+`clc_diag <= 0.5`, as in ICON. No invariant of ICON is broken; no conservation is claimed (diagnostics).
+
+Tests (`tests/atmosphere/clouds/unit/test_icon_cloud_diag_fsd_smooth.py`): the per-column gaps, the
+27 site gaps, `check_grads` at the 27 sites with a non-zero derivative that differs from the one with
+that switch hard, finite VJP on every banked call (float64) and in float32 including 100 K at 1 Pa,
+dry columns and zero detrainment, slopes on both sides of `zq_max` for `clc_diag` 1 and 1/1.005,
+`jit` equal to eager. Controls: `port/smooth_gaps.py --mutants` makes one switch of the port's source
+hard at a time; job 11932348: `RESULT smooth mutants: 27 of 27 detected, missed: none`. Sixteen
+one-site breaks of the port, each run against the tests that guard it (job 11932422 in a throwaway
+tree, script `test_mutants.py` in the log directory): `RESULT test mutants: 16 of 16 detected,
+missed: none`.
 
 ## Votes (author / GLM glm-5.4 / codex; majority wins)
 
@@ -329,6 +452,38 @@ Prompts and answers: `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/nwp_
 | D8 | coverage counted inside the spans of the two routines and the three called functions | A | A | A | A |
 | E1 | an empty reachable MIN/MAX arm fails the fixture step (codex's proposal, round-4 MISSING, counted as its vote) | A | A | A | A |
 
+Stages B and C (`voteF_items.md`; H items in `reviewB_codex_prompt.md`, `reviewB2_codex_prompt.md`;
+codex jobs 11931967, 11932142, 11932325). GLM did not vote: every
+request on 2026-12-24 was answered with HTTP 429 (see the review record). The author and codex agree
+on every item, so each has two of three votes.
+
+| id | question (option A) | author | GLM | codex | result |
+|---|---|---|---|---|---|
+| F1 | one new module for both kernels, two config tuples | A | - | A | A |
+| F2 | reuse the public saturation helpers, write only `dqsatdT` | A | - | A | A |
+| F3 | no index-range arguments; `k_start` for the FSD only (settles B4 / N10) | A | - | A | A |
+| F4 | config defaults = what ICON passes | A | - | A | A |
+| F5 | `ValueError` for unknown selectors and where ICON would divide by zero or flip a ramp | A | - | A | A |
+| F6 | test files beside the cloud-cover port's | A | - | A | A |
+| G1 | only the width fields a kernel reads, one hard-limit dict per config | A | - | A | A |
+| G2 | minimum spread of 1 % of `qs` instead of the `sig <= 0` arm (B: two blended arms) | A | - | A | A |
+| G3 | blend the `q <= -q_crit` and `q >= zq_max` arms | A | - | A | A |
+| G4 | cover clips as in the cloud-cover port | A | - | A | A |
+| G5 | RH `dq > 0` as a relative step | A | - | A | A |
+| G6 | the three `zcldlim` tests with the absolute 1e-9 band | A | - | A | A |
+| G7 | `cc_tot` thresholds as relative steps; `stratocumulus` bool or weight | A | - | A | A |
+| G8 | all FSD clamps smooth, layer depth included | A | - | A | A |
+| G9 | `ratio**0.4` near 0: A ICON's value with derivative 0 at 0; B the C1 function of the table above | B | - | B | B |
+| G10 | physical parameters "excluded" in the parameter spec, no driver reaches the module | A | - | A | A |
+| H1 | the three invisible ties: UNCOVERED plus a unit test (B: a new oracle fixture) | A | - | A | A |
+| H2 | `MAX(0, ratio)` stays exact | A | - | A | A |
+| H3 | denominators 1 where the sum is not above `zcldlim` | A | - | A | A |
+| H4 | the minimum spread joins `rcld` with the limiter width | A | - | A | A |
+| H5 | gradient-test tolerances (eps 1e-6, atol 1e-6, rtol 1e-4; 0.1 % from the hard slope) | A | - | A | A |
+| H6 | one constructed cell per switch site besides the fixture gaps | A | - | A | A |
+| H7 | Gaussian `clc_diag > 1` raises | A | - | A | A |
+| H8 | band scales of the two liquid-water arms: A `abs(q) + q_crit`; B constants `2 q_crit` and `q_crit + zq_max` | B (A before codex's counter-example) | - | B | B |
+
 Reviewer remarks not turned into items, with the reason: GLM (B, round 2) asked for a policy for
 the unassigned `fsd` cells: `fsd` is INTENT(INOUT), so those cells are defined to keep the
 caller's values; the harness checks it. GLM (C) asked whether the port must match the
@@ -337,7 +492,7 @@ accumulation order bitwise: yes, the brief requires the hard form bitwise. GLM (
 INTENT(IN) checks and the three-build comparison: all in the harness. codex (C) asked that the
 level-flip check verify every reversed input array, not one: done.
 
-Choices of this stage, as CLAUDE.md asks: every item of the table is VOTED. Changes made on a
+Choices of stage A, as CLAUDE.md asks: every item of the table is VOTED. Changes made on a
 reviewer's finding without a separate vote (author and codex agree, GLM not asked): the fixes
 of review rounds 1-4 listed in the review record (strict-clip census rows with a 1e-9 margin,
 the extra tie-input check, the stricter `compare`, the job gates on banked files and on the
@@ -350,12 +505,15 @@ Taken from the brief or the templates without a vote (not choices): gfortran 10.
 comparison, the `.npz` layout `in_*` / `out_*`, the Slurm resources of the template job files,
 the conda python the other oracle jobs use.
 
-## Review record (stage A harness; the port does not exist yet)
+## Review record
+
+agy: not available on 2026-12-24.
+
+### Stage A (harness)
 
 GLM REVIEW MISSING: the GLM API answered every review request with HTTP 429 (rate limit;
 eight attempts during rounds 1-5), so the harness has been reviewed by codex only. GLM did cast
-all its votes (rounds A-E above). Stage B should obtain the GLM review of the harness before
-relying on it, or say UNREVIEWED-BY-GLM.
+all its votes (rounds A-E above).
 
 * Round 1, commit 4dbb68f06d. codex (job 11922735): FIX, six findings, all accepted and fixed in
   2db65015f7: (1) the census read clip counts from clipped outputs, which cannot tell a strict
@@ -409,8 +567,28 @@ relying on it, or say UNREVIEWED-BY-GLM.
 * Round 5, commit a0040bd143. codex (job 11922859): `VERDICT: SHIP` ("Round 4 is closed. F1 and
   F5 now correctly describe the unconditional final clip within kstart:klev. No additional
   defects found that would cause a faithful stage-B implementation to fail bitwise comparison
-  or rely on an incorrect fixture."). The commit after a0040bd143 adds only the paragraph on
-  the missing GLM review, this entry and the run lines of the handoff.
+  or rely on an incorrect fixture."). The commit after a0040bd143 changes only this file.
+* Round 6, commit cb360f258f. codex (job 11922883): FIX, one finding on this file: the sentence
+  that listed what the commit after a0040bd143 changed was incomplete. Reworded above.
+
+### Stages B and C (port, checked once by each reviewer; the full review is stage D)
+
+* Commit 3d2ef0afef, codex (job 11932142): FIX. Hard form: "No numerical translation error found
+  in the supported cases. Constants, arithmetic grouping, integer powers, all 15 MIN/MAX operand
+  orders, comparison strictness, signed zero, saturation functions and sequential column
+  accumulation match the source." Five findings, all accepted and fixed in 1e3efd794c: (1) the
+  compare script passed `rcld` already cut to the temperature's levels; it passes one half level
+  more; (2) at `clc_diag = 1` the blending band of the upper liquid-water arm vanished and left a
+  kink; (3) in float32 the derivative of `dq/sig` overflows for a spread near 2e-20:
+  `core.smooth.stable_div`, with float32 VJP tests; (4) the gaps of the sub-domain calls were
+  normalised with the sentinels: they are now computed on the assigned cells; (5) one site cell
+  activates three presence ramps at once: one mutant per switch shows each of them.
+* Commit 9ed4a3683c, codex (job 11932325): FIX; findings 1, 3, 4, 5 closed. Fixed in e72258bf1b:
+  the repaired band of (2) contained the cusp of `abs(q)` for `clc_diag` just below 1 (constant band
+  scales, vote H8, test at 1/1.005); Gaussian `clc_diag > 1` raises (vote H7); the zero derivative
+  at `rcld = 0` is asserted.
+* GLM REVIEW MISSING for stages B and C as well: HTTP 429 on every full request (votes and code
+  review) on 2026-12-24; only three one-word probes came through. UNREVIEWED-BY-GLM.
 
 ## OPEN FOR COORDINATOR
 
@@ -421,72 +599,56 @@ relying on it, or say UNREVIEWED-BY-GLM.
    `nwp_cldcov_sanity_check` (scheme `nwp_slowphys_interface_postproc`). A chain test
    cloud cover -> sanity check -> FSD needs both branches merged; the two chained fixtures here
    skip the sanity check and are labelled synthetic.
-3. The RH branch (`itype_wcld = 1`) has banked fixtures and is meant to be ported, although no
-   ICON caller reaches it (vote A2, 3 of 3). Say so if it should be left out instead.
+3. The RH branch (`itype_wcld = 1`) is ported, although no ICON caller reaches it (vote A2, 3 of 3).
+   Say so if it should be left out instead.
 4. Two votes were 2 to 1: B2 (GLM against the computed ties) and B4 (codex wanted the
    unassigned `clc` / `clwc` cells banked as NaN).
-5. The harness review is codex-only (SHIP in round 5 after four FIX rounds); the GLM API was
-   rate-limited for every review request (its votes were obtained earlier).
+5. GLM has reviewed neither the harness nor the port, and has not cast the F, G, H votes: its API
+   was rate-limited (HTTP 429) for every full request on 2026-12-23 and 2026-12-24.
+6. The default's minimum spread (1 % of the saturation humidity, vote G2) also widens cells with a
+   small positive `rcld`. How often ICON's turbulence scheme returns less than that is not
+   measured; it matters only if this cloud scheme is wired.
+7. `tests/unit/test_param_collector.py` has three failures and `test_no_formula_reimpl` one that
+   exist on the branch point 5aee8e3658 too (job 11932201): modules missing from the parameter list,
+   a CLUBB parameter outside its bounds, Exner powers in two idealized cases. None concerns this
+   scheme; not touched.
 
 ## HANDOFF
 
 Branch `feat/icon2-nwp_cloud_diag_fsd` (edit tree
 `/burg-archive/glab/users/pg2328/_icon2_nwp_cloud_diag_fsd_edit`, job tree
-`.../_icon2_nwp_cloud_diag_fsd_job`); logs and vote files in
-`/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/nwp_cloud_diag_fsd/`
-(job ids in `jobids.txt`); build output in
-`/burg-archive/glab/users/pg2328/_icon2_build/nwp_cloud_diag_fsd/out/<job id>/` (about 3.5 MB per
-run; `control_11922722/` and `control_11922792/` beside it are the controls' scratch copies;
-all of it can be deleted).
+`.../_icon2_nwp_cloud_diag_fsd_job`); logs, prompts and answers in
+`/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/nwp_cloud_diag_fsd/` (job ids in `jobids.txt`;
+`go.sh` pushes and moves the job tree, `sub.sh <label> "<command>"` submits on it); oracle build
+output in `/burg-archive/glab/users/pg2328/_icon2_build/nwp_cloud_diag_fsd/` (can be deleted).
 
-Done (stage A):
+Done:
 
-* Routine table: this file and `docs/icon_port/schemes/nwp_cloud_diag_fsd.json` (2 rows, all
-  flags false).
-* Oracle harness and job file; the `.npz` banked from job 11922702 at commit 71974b2997
-  (`253/253 arrays of 23 calls equal, BITWISE` against the `-fdefault-real-8` control and
-  against the coverage build; `problems: none`), reproduced bitwise by jobs 11922718, 11922734
-  and, after the fixes of review round 1, 11922767 at 2db65015f7 (`RESULT compare fix_oracle vs
-  banked: 253/253 arrays of 23 calls equal, BITWISE`, `ORACLE_JOB_DONE`).
-* The banked text files were re-banked twice after review fixes that changed the census rows
-  (jobs 11922767 and 11922825; the current ones are job 11922825's); the fixture values never
-  moved. The wrapper is unchanged since
-  the first banking commit and `fixtures.py` changed only in `_qs_ref` (a coefficient-set
-  argument; same bits for the default set), `cd_census` / `fsd_census` and comments
-  (`git diff 71974b2997 HEAD -- <harness>/fixtures.py`). Run at 473e9082a5, the commit that
-  re-banked them last: job 11922831, `RESULT compare fix_oracle vs banked: 253/253 arrays of 23
-  calls equal, BITWISE`, `RESULT banked coverage.txt: identical`, `RESULT banked census.txt:
-  identical`, `RESULT banked minmax_sites.txt: identical`, `RESULT banked manifest.txt: same
-  compiler, flags, sources and oracle library`, `ORACLE_JOB_DONE`; the same lines at a0040bd143
-  (job 11922858). Later commits change only this file; the run at the branch head is the
-  newest `oracle_<job>.log` in the log directory and is quoted in the stage-A report.
-* Coverage: every line of both routines executed; UNCOVERED list above.
+* Stage A: compiled oracle and 23 banked calls (last oracle run: job 11922882 at cb360f258f,
+  `RESULT compare fix_oracle vs banked: 253/253 arrays of 23 calls equal, BITWISE`,
+  `ORACLE_JOB_DONE`).
+* Stage B: the port, bitwise on all 35 output arrays; mutant controls.
+* Stage C: smooth default, gap table, tests, contract, parameter spec, records.
+* Verification of the code at 54b6ccbbc1 (later commits change only this file, unless the review
+  record says otherwise): compare and mutants job 11932445; smooth mutants job 11932446 (`27 of 27
+  detected`); scheme tests plus the cloud-cover port's oracle tests job 11932447 (`228 passed`); rule
+  checks job 11932448 (`15377 passed, 4 skipped`: contracts, parameter specs, inline coefficients,
+  constants, saturation, private imports) and job 11932449 (`4 failed, 194 passed`: dispatch,
+  strict validation, formulas, reachability, parameter list; the four failures are those of the
+  branch point, OPEN item 7).
 
-Next (stage B, hard port):
+Next: stage D of `scope2/STAGES.md` (full review by codex and GLM, then the pull request).
+Open from B and C: the GLM votes F, G, H and the GLM look at the port (codex: see the review record).
 
-1. Vote the module location (new files `clouds/icon_cloud_diag.py` and `clouds/icon_fsd.py`
-   merge without conflict; the scout suggested adding to `clouds/icon_cloud_cover.py`, which
-   other branches may touch), the saturation helpers (leads in the routine-table section), and
-   N10 (pass-through or mask).
-2. Write `port/compare_port.py` on the pattern of `../cloud_cover/port/compare_port.py`
-   (glibc `exp` / `pow` hooks, `XLA_FLAGS='--xla_cpu_max_isa=SSE4_2
-   --xla_disable_hlo_passes=algsimp'`, x64) over all 23 banked calls; `meta.json` holds the
-   options of every call (1-based inclusive index ranges).
-3. Mutant controls, each to be SHOWN not bitwise (none is measured yet): `jnp.sign` for N4
-   (the tie cell `cd_gauss_base` column 0 level 1 would give cover 0.5 instead of 1), another
-   summation order for F2 (`fsd_base` and `fsd_flipped` differ in 21 cells), clipping every
-   level for F1 (`fsd_subdomain_bg4` holds 4.0 above `kstart`), `pow` for N2. `<` for `<=` at
-   `q = -q_crit` (column 0 level 7): in `cd_gauss_base` both arms give +0 at the tie, but in
-   `cd_gauss_clc075` the middle arm would give `-0.0` (`q + zq_max < 0` there) where ICON's
-   banked value is `+0.0` (the neighbour one ulp above is -6.4e-20), so that fixture should
-   catch it (codex, review round 2). Whether `>` for `>=` at `q = zq_max` (column 0 level 10)
-   changes a bit is not known: the two arms agree to rounding there.
-4. The MIN/MAX operand order cannot be tested (UNCOVERED 2): take it from the table.
+Commands (each through `sub.sh`, with `X="XLA_FLAGS='--xla_cpu_max_isa=SSE4_2
+--xla_disable_hlo_passes=algsimp'"` and `P=.physics-validator/icon_oracle/nwp_cloud_diag_fsd/port`):
+`$X python $P/compare_port.py --libm` (also `--mutants`); `$X python $P/smooth_gaps.py OUT.json`
+(also `--mutants <recorded json>`); `python -m pytest -n 4
+tests/atmosphere/clouds/unit/test_icon_cloud_diag_fsd.py
+tests/atmosphere/clouds/unit/test_icon_cloud_diag_fsd_smooth.py`. A change of a smooth form or width
+re-measures the gap table: copy the new JSON over
+`tests/atmosphere/clouds/unit/icon_cloud_diag_fsd_smooth_gaps.json`. The oracle job itself:
+`sbatch -o <log> --export=ALL,WT=<job tree>,EXPECT_SHA=<sha>
+<job tree>/scripts/cluster/icon_physics/build_run_cloud_diag_fsd_oracle.sbatch` (about 20 s).
 
-To re-run the oracle job (about 20 s once it starts): `git -C <job tree> checkout --detach <sha>`
-on a pushed commit, then `sbatch -o <log> --export=ALL,WT=<job tree>,EXPECT_SHA=<sha>
-<job tree>/scripts/cluster/icon_physics/build_run_cloud_diag_fsd_oracle.sbatch`; the decisive
-lines are `RESULT compare fix_oracle vs banked: ... BITWISE` and `ORACLE_JOB_DONE`.
-
-Open votes: none. Open review: GLM (see the review record). OPEN FOR COORDINATOR: the five
-items above.
+Votes: see the table; OPEN FOR COORDINATOR: the seven items above.
