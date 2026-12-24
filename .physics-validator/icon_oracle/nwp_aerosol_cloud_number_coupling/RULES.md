@@ -488,8 +488,18 @@ inside A6 and C1; the sample points of the gradient tests (0.1-0.4 % off the fix
   `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/nwp_aerosol_cloud_number_coupling/`.
 - Stage A (oracle): done. Job 11932059 on 1621bcb8df, `ORACLE_JOB_DONE`, every gate passing on the 52-call bank.
 - Stage B (hard port): done. `50 fixtures compared, 102 output arrays, 2 fixtures not ported [...]: ALL BITWISE` in job
-  11932060 (1621bcb8df) and, after the smooth form was added, in job 11932175 (a33b73e3e7); codex SHIP (job 11932185). GLM check of the hard port: still open (rate limit).
-- Stage C (smooth default): done. The verification jobs on the final commit are running; their ids are the last lines of `jobids.txt`.
+  11932060 (1621bcb8df) and, after the smooth form was added, in job 11932414 (88d82267df); codex SHIP (job 11932185). GLM check of the hard port: still open (rate limit).
+- Stage C (smooth default): done. Decisive lines on commit 88d82267df (the branch head differs from it in this file only):
+  - job 11932414: `50 fixtures compared, 102 output arrays, 2 fixtures not ported [...]: ALL BITWISE`; literal sweep
+    `37 change a banked output, 9 do not`
+  - job 11932415: `9 passed` (`test_icon_aerosol_cloud_number_oracle.py`)
+  - job 11932416: `215 passed` (`test_icon_aerosol_cloud_number_smooth.py`: 176 gap checks, 17 site gradients, 6
+    further routines, 6 jit = eager cases, 10 others)
+  - job 11932417: `29 one-site mutants: 27 caught, 2 not caught, 0 crashed` (not caught: `floor_trunc`, equivalent;
+    `wfac_min`, no visible effect)
+  - job 11932418: `4 failed, 15571 passed, 4 skipped` over the ten rule-check files of the brief plus
+    `test_param_collector.py` and `test_param_bounds_agree.py`.
+ 
   Rule checks with failures that `origin/main` shows too: `test_no_formula_reimpl[exner_potential_temperature]`, and
   in `tests/unit/test_param_collector.py` three tests that name other modules; both reproduced on the merge
   base 5aee8e3658 by job 11932351 (`rulechecks_base_11932351.log`).
