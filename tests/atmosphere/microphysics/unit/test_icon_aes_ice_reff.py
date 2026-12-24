@@ -48,6 +48,23 @@ def test_icon_aes_ice_reff_oracle_bitwise():
     for case in ("grid", "random", "thresholds", "eps_observable", "subnormal"):
         n = META["cases"][case]["n"]
         assert f"RESULT {case}: BITWISE 3/3 arrays, {n} points" in r.stdout, r.stdout[-4000:]
+    # what the port returns in the exempt cells that differ: the no-ice radius and a zero mass
+    for line in (f"port == oracle in 4; in the other 60 the port returns [{EPS32!r}]",
+                 "port == oracle in 41; in the other 37 the port returns [0.0]"):
+        assert line in r.stdout, r.stdout[-4000:]
+
+
+@pytest.mark.parametrize("case", ["grid", "random", "thresholds", "eps_observable"])
+def test_production_hooks_match_the_oracle(case):
+    """The bitwise run swaps in glibc's pow / exp; here the port runs with its own jnp.power
+    and jnp.exp and this process's XLA flags, at rtol 1e-12 (vote C5; at most 4.4e-16 was
+    measured under the fixed flags).  The case ``subnormal`` is left to the bitwise run."""
+    z = np.load(FIX / f"{case}.npz")
+    c, temp, rho, q = air.icon_aes_ice_reff_constants(), *(jnp.asarray(z[f"in_{k}"]) for k in ("temp", "rho", "q"))
+    got = dict(ice_reff_moss=jax.jit(air.icon_aes_ice_reff_moss)(c, rho, q),
+               ice_x=jax.jit(air.icon_aes_ice_x)(c, temp, rho, q))
+    for k, v in got.items():
+        np.testing.assert_allclose(np.asarray(v), z[f"out_{k}"], rtol=1e-12, atol=0.0, err_msg=k)
 
 
 @pytest.mark.parametrize("mutant", ["eps64", "premul", "powexp"])
