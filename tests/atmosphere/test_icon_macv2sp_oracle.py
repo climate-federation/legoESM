@@ -124,6 +124,22 @@ def test_cached_geometry_factors_are_used_as_given(table, bank):
     assert float(jnp.max(first[0] - optics[2])) > 1e-3 and float(jnp.max(first[3])) > 1.01
 
 
+def test_background_factors_enter_only_the_background(table, bank):
+    """f3, f4 are ICON's copies of f1, f2, equal in every ICON call.  With f3 = f4 = 0 the background column is
+    0.02 and the ratio is LOG(1000 (plumes + 0.02) + 1) / LOG(21); with f1 = f2 = 0 there are no plumes."""
+    z, dz, oro, lon, lat = (jnp.asarray(bank["synthetic"][f"in_{k}"]) for k in ("z", "dz", "oro", "lon", "lat"))
+    weights = sp.aes_set_time_weight(table, sp.aes_year_fraction(fx.FULL_DATE))
+    f1, f2, f3, f4 = sp.aes_precalc_sp_aop_profile(table, lon, lat)
+    none = jnp.zeros_like(f1)
+    ratio, aod, *_ = sp.aes_sp_aop_profile(table, 550.0, oro, *weights, f1, f2, none, none, z, dz)
+    column = aod.sum(axis=1)
+    np.testing.assert_allclose(ratio, jnp.log(1000.0 * (column + 0.02) + 1.0) / np.log(21.0), rtol=1e-12)
+    assert float(column.max()) > 0.1
+    ratio, aod, *_ = sp.aes_sp_aop_profile(table, 550.0, oro, *weights, none, none, f3, f4, z, dz)
+    np.testing.assert_array_equal(aod, 0.0)
+    np.testing.assert_array_equal(ratio, 1.0)
+
+
 def test_hard_form_with_the_shipped_math_functions(bank):
     """The bitwise run swaps glibc into the hooks; with the port's own exp, log, pow, sin and cos the
     oracle is met to rounding."""

@@ -79,9 +79,9 @@ Smooth default against the hard limit, on the banked fixtures (per column in
 In both forms:
 * Subnormal numbers: XLA on CPU flushes them to zero.  Where ICON's Gaussian factor is
   subnormal (a column tens of standard deviations from a plume) the port returns 0.
-* A column without a level between 0 and 15 km gives NaN, as ICON's 0/0 does.  In float32 this
-  starts earlier: from a lowest level of about 14 km on, the profile of a plume with a large
-  ``beta_b`` underflows at every level.
+* A column without a level between 0 and 15 km gives ICON's 0/0 = NaN, in the whole column (AES) or
+  at the levels at and above the orography (NWP).  In float32 this starts earlier: from a lowest
+  level of about 14 km on, the profile of a plume with a large ``beta_b`` underflows at every level.
 * ICON's AES geometry factors are cached in model memory and recomputed only while
   ``f1(jcs, 1) < 0``; here the caller keeps them (``f`` argument, vote H7).
 * For ``year <= 1850`` ICON's AES interface leaves ``x_cdnc`` undefined; the port returns

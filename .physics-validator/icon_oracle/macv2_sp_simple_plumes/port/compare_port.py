@@ -175,6 +175,8 @@ def main():
     ap.add_argument("banked", type=Path)
     ap.add_argument("--mutant", choices=sorted(MUTANTS))
     a = ap.parse_args()
+    if HERE.parents[3] not in Path(port.__file__).resolve().parents:       # the provenance line names this checkout
+        raise RuntimeError(f"the port imported is {port.__file__}, not the one of {HERE.parents[3]}")
     m = load_mutant(a.mutant) if a.mutant else port
     use_glibc(m)
     sha = subprocess.run(["git", "-C", str(HERE), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()

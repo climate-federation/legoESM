@@ -75,15 +75,16 @@ def _aes_inputs(table, bank):
     return z, dz, oro, weights, sp.aes_precalc_sp_aop_profile(table, lon, lat)
 
 
-def _plume_aod(table, bank, variant, col, lev, config, height):
-    """550 nm optical depth at one level of table "switch" as a function of that level's height: of plume 4
-    from the NWP kernel, of all plumes from the AES kernel."""
-    if variant == "nwp":
-        z, *rest = _columns(bank["switch"])
-        weights = sp.nwp_set_time_weight(table, cp.date(bank["switch"]["in_full_date"]))
-        return sp.nwp_sp_plume_profile_550(table, *weights, z.at[col, lev].set(height), *rest, config)[0][col, lev, 3]
+def _plume_aod(table, bank, variant, moved, col, lev, config, height):
+    """550 nm optical depth at one level of table "switch" as a function of that level's height (``moved`` = "z")
+    or of the orography of its column ("oro"): of plume 4 from the NWP kernel, of all plumes from the AES kernel."""
     z, dz, oro, weights, f = _aes_inputs(table, bank)
-    return sp.aes_sp_aop_profile(table, 550.0, oro, *weights, *f, z.at[col, lev].set(height), dz, config)[1][col, lev]
+    z, oro = (z.at[col, lev].set(height), oro) if moved == "z" else (z, oro.at[col].set(height))
+    if variant == "nwp":
+        weights = sp.nwp_set_time_weight(table, cp.date(bank["switch"]["in_full_date"]))
+        lon, lat = _columns(bank["switch"])[3:]
+        return sp.nwp_sp_plume_profile_550(table, *weights, z, dz, oro, lon, lat, config)[0][col, lev, 3]
+    return sp.aes_sp_aop_profile(table, 550.0, oro, *weights, *f, z, dz, config)[1][col, lev]
 
 
 def _present(table, bank, variant, config, x):
@@ -114,15 +115,16 @@ def _present_mixed(table, bank, variant, config, x):
 def _probe(name, table, bank, config):
     """x in (0, 1) across the smoothing band of one switch -> the outputs behind it, of order one."""
     name, _, variant = name.partition("-")
-    band, oro = 5.0e-4 * 15000.0, float(bank["switch"]["in_oro"][11])
+    band, oro, low = 5.0e-4 * 15000.0, float(bank["switch"]["in_oro"][11]), float(bank["switch"]["in_z"][11, 0])
     top = int(np.argmin(np.abs(bank["switch"]["in_z"][0] - 15000.0)))
-    # column, level, height at x, the end of the band where the smooth form is ICON's (the unit of the result)
-    heights = {"sea_level": (2, 0, lambda x: band * x, 1.0),
-               "plume_top": (7, top, lambda x: 15000.0 - band * x, 1.0),
-               "orography": (11, 0, lambda x: oro - band * x, 0.0)}
+    # what moves, column, level, height at x, end of the band where the smooth form is ICON's (the unit of the result)
+    heights = {"sea_level": ("z", 2, 0, lambda x: band * x, 1.0),
+               "plume_top": ("z", 7, top, lambda x: 15000.0 - band * x, 1.0),
+               "orography": ("z", 11, 0, lambda x: oro - band * x, 0.0),
+               "surface": ("oro", 11, 0, lambda x: low + band * x, 0.0)}
     if name in heights:
-        col, lev, height, end = heights[name]
-        aod = functools.partial(_plume_aod, table, bank, variant, col, lev)
+        moved, col, lev, height, end = heights[name]
+        aod = functools.partial(_plume_aod, table, bank, variant, moved, col, lev)
         unit = float(aod(HARD, height(end)))
         return lambda x: aod(config, height(x)) / unit
     return {
@@ -135,8 +137,9 @@ def _probe(name, table, bank, config):
 
 
 HEIGHT_CLIPS = ("sea_level-nwp", "sea_level-aes", "plume_top-nwp", "plume_top-aes")
-SWITCHES = HEIGHT_CLIPS + ("orography-nwp", "orography-aes", "presence_plume-nwp", "presence_plume-aes",
-                           "presence_mixed-nwp", "presence_mixed-aes", "floor", "lower_limit", "upper_limit")
+SWITCHES = HEIGHT_CLIPS + ("orography-nwp", "orography-aes", "surface-nwp", "surface-aes",
+                           "presence_plume-nwp", "presence_plume-aes", "presence_mixed-nwp", "presence_mixed-aes",
+                           "floor", "lower_limit", "upper_limit")
 
 
 @pytest.mark.parametrize("name", SWITCHES)
@@ -157,8 +160,11 @@ def test_switch_is_continuous_and_exact_outside_its_band(name, table, bank):
     smooth, hard = (jax.jit(_probe(name, table, bank, c)) for c in (DEFAULT, HARD))
     for x in (-0.2, 1.4):
         np.testing.assert_allclose(smooth(x), hard(x), rtol=1e-12, atol=1e-15)
-    slope, eps = jax.jit(jax.jacfwd(_probe(name, table, bank, DEFAULT))), 1e-6
-    for x in (0.0, 1.0):
+    slope, eps, ends = jax.jit(jax.jacfwd(_probe(name, table, bank, DEFAULT))), 1e-6, (0.0, 1.0)
+    if name.startswith("presence"):      # the asymmetry is divided by the scattering depth, albedo * x
+        ends += (1.0 / float(hard(1.0)[0]),)
+        assert 1.05 < ends[-1] < 1.3
+    for x in ends:
         np.testing.assert_allclose(smooth(x + eps), smooth(x - eps), atol=1e-4)
         np.testing.assert_allclose(slope(x + eps), slope(x - eps), atol=1e-3)
 

@@ -1,6 +1,6 @@
 # ICON MACv2-SP simple plumes: compiled oracle and ForTress rules (CLAUDE.md RULE 6)
 
-Status: **stages A, B and C done**: compiled oracle and banked fixtures; the JAX port
+Status: **stages A to D done** (D: adversarial review by codex and GLM, pull request): compiled oracle and banked fixtures; the JAX port
 `packages/atmosphere/legoesm/atmosphere/physics/radiation/icon_macv2sp.py`, byte-identical to compiled ICON at the
 hard limit; its smooth default with recorded gaps and gradient tests. Not wired into any model.
 Read the section HANDOFF at the end first.
@@ -178,7 +178,7 @@ The bank was written by job 11922773 (commit 27ea2803a0, log
 `icon_port_jobs/scope2/macv2_sp_simple_plumes/oracle_11922773.log`); the lines below are quoted from that log.
 `real.npz` and `clamp.npz` are byte-identical to the ones first written by job 11922682; `synthetic.npz` was
 regenerated after the synthetic table changed (review 3). Every later job rebuilds everything and must reproduce
-the bank; the proof job is named in HANDOFF.
+the bank; the last one is job 11933358 (commit 48351f6e4c), which also compared coverage and call sites with the bank.
 
 - `RESULT compare BITWISE (170 arrays, 3 files)` for oracle against the `-fdefault-real-8` control. The two
   libraries are byte-identical (`built oracle: 2ebedc505bdc986e`, `built r8: 2ebedc505bdc986e`): the flag does not
@@ -309,7 +309,7 @@ interfaces; "scattering moments": ssa tau and g ssa tau of the mixed optics.
 The normalisation `prof/beta_sum` (through `stable_div`, same value, derivative without `beta_sum**2`) uses the ramped values, so the first two rows move optical depth between levels only.
 A level at or below 0 m has no plume aerosol in either form when `beta_a > 1`; for `beta_a <= 1` ICON gives a finite or
 infinite value there (K3) and the smooth form 0 (no such table exists). K2 is kept: a column without a level between 0
-and 15 km is NaN in both forms (vote W8). Single precision, measured on columns of ICON's table (job 11933243, commit
+and 15 km is NaN in both forms where ICON divides 0 by 0 (vote W8). Single precision, measured on columns of ICON's table (job 11933243, commit
 ab6569af3b): values agree with double precision to 8e-7 and gradients to 6e-5 relative for lowest levels up to 10 km;
 at 12 and 13 km the values were right and the gradients NaN, which `stable_div` cures; from 14 km on the profile of the
 plume with `beta_b = 35` underflows at every level and the result is NaN. No surface on Earth is above 9 km.
@@ -355,6 +355,9 @@ Stage D (jobs in the throwaway tree):
 | | AES orography test hard | gradient and continuity `orography-aes`: 2 |
 | | mask of the ramped power written as `not (x > 0)` | NaN height, default: 1 |
 | | unchanged | none, 64 passed |
+| 11933353 (commit 48351f6e4c) | gradient through the AES optical depth at 550 nm stopped | 8, among them `presence_plume-aes` |
+| | gradient to the background optical depth stopped in the AES interface | gradient `presence_mixed-aes`: 1 |
+| | plain division in the NWP, then in the AES normalisation | single-precision gradient of a high column: 1 each |
 
 ## Known failure conditions of ICON (not banked, votes D5 and F1)
 
@@ -424,7 +427,7 @@ Prompts and answers: `icon_port_jobs/scope2/macv2_sp_simple_plumes/voteA_prompt.
 
 H: `voteH_prompt.md`, `voteH_codex.out` (job 11922865). S and W: `voteW_prompt.md`, `voteW_codex.out` (job 11932141).
 X (test tolerances, after the tests were written): `voteX_prompt.md`, `voteX_codex.out` (job 11932897),
-`voteX_glm_prompt.md`. All in `icon_port_jobs/scope2/macv2_sp_simple_plumes/`.
+`voteX_glm_prompt.md`. Y and Z (stage D): in the review prompts `reviewD1_*`, `reviewD2_*` (codex) and `glm_D1_T.md`. All in `icon_port_jobs/scope2/macv2_sp_simple_plumes/`.
 GLM through the `ask_glm` tool on 2026-12-24, vote X through the shared queue (answer: `voteX_glm.answer`).
 
 | id | question | Claude | GLM | codex | result |
@@ -464,6 +467,14 @@ GLM through the `ask_glm` tool on 2026-12-24, vote X through the shared queue (a
 | X4 | jit equals eager to 1e-11 relative, 1e-13 absolute | a | a | a | a |
 | X5 | gap group `limits` keyed by date pair besides `number` | a | a | a | a |
 | X6 | numbers of the table `switch` | a | a | a | a |
+| Y1 | (was U1) offsets of the synthetic table, `+ 1e-5` per year in `year_weight`, `+ 1e-4` per week in `ann_cycle`: (a) keep | a | pending | a | a |
+| Y2 | (was U2) hardening of the oracle job and the exact check `cloud_num_fac == dNovrN(1851)/1e-6` on the clamp table: (a) keep | a | pending | a | a |
+| Y3 | (was U3) file name `prepare.py`: (a) keep | a | pending | a | a |
+| Y4 | tolerances of tests not in vote X: column optical depth at a plume centre 1e-13 relative; column sum smooth = hard 1e-13 relative, 1e-18 absolute; each band column has a gap above 1e-5; cached-factor test more than 1e-3 of depth and a ratio above 1.01: (a) keep | a | pending | a | a |
+| Y5 | the AES kernel gets the same switch probes as the NWP kernel, same tolerances: (a) | a | pending | a | a |
+| Y6 | a NaN height stays NaN in the default, as in ICON: (a) | a | pending | a | a |
+| Z1 | gaps recorded per output array, not per group (changes W7): (a) | a | pending | a | a |
+| Z2 | single precision, lowest level above 14 km: (a) recorded as NaN, (b) rescaled normalisation | a | pending | b in D1, a in D2 | a |
 
 ## Review findings and what was measured
 
@@ -531,6 +542,11 @@ Prompts and answers: `reviewD<round>_*` and `glm_D<round>_*` in the log director
 | codex D1 5 | the oracle job does not check the coverage it reports; an emptied routine table would pass | confirmed as possible; the job compares `coverage.txt` and `libm_sites.txt` with the bank |
 | codex D1 6 | an assignment to the INTENT(INOUT) optics that ICON skipped would not be seen by a prefill | true and stated under "Harness rules"; no change: the coverage list shows every line of both interfaces executed, and it is compared now |
 | codex D1 7 | two sentences of this file claimed too much (fractional year; last commit that changed the port) | confirmed; reworded |
+| codex D2 (job 11933360, commit 48351f6e4c: FIX) 1 | compare_port.py imports the installed port but prints the commit of its own checkout | confirmed as possible (the Slurm jobs set PYTHONPATH to the checkout); the script now refuses a port from another checkout |
+| codex D2 2 | the orography probes move the level, not the orography: a stopped gradient to the orography would pass | confirmed; probes `surface-nwp`, `surface-aes` added, with a mutant |
+| codex D2 3 | the ramp of the asymmetry ends where the SCATTERING depth is 1e-9, which the continuity test did not visit | confirmed; that end added, with a mutant that has a kink only there |
+| codex D2 4 | f3, f4 taken for f1, f2 would pass: ICON's factors are equal in every fixture | confirmed; test with zero background factors added, with a mutant |
+| codex D2 5, 6 | the docstring says a column without a level in 0-15 km is NaN, true in NWP only at or above the orography; HANDOFF named an old commit | confirmed; reworded |
 
 ## OPEN FOR COORDINATOR
 
@@ -553,20 +569,13 @@ Prompts and answers: `reviewD<round>_*` and `glm_D<round>_*` in the log director
 
 ## Choices
 
-Stages B and C: every choice is in the vote tables H, S, W and X; UNASKED: none. Stage A:
+Stages B, C and D: every choice is in the vote tables H, S, W, X, Y and Z; UNASKED: none. Stage A:
 
 Every choice below was made while implementing the voted design and then put to the vote
 (`voteG_prompt.md`, `voteG_codex.out`, job 11922697). VOTED: D1-D11, F1-F6, G1-G7.
 
-UNASKED (decided without a vote of all three; each can be reverted by the next stage):
-- U1 the two offsets added to the synthetic table after codex review 3 (`+ 1e-5` per year in `year_weight`,
-  `+ 1e-4` per week in `ann_cycle`). Codex asked for distinct year entries; the two numbers are the author's; GLM
-  was not reachable (HTTP 429). Revert: remove the offsets and regenerate `synthetic.npz` with `FIRST_BANK=1`.
-- U2 job hardening taken from codex review findings with the author's agreement only (GLM not asked): the exact
-  check `cloud_num_fac == dNovrN(1851)/1e-6` on the clamp table, the bank required unless `FIRST_BANK=1`, the
-  refusal of untracked files and of a stale include file next to the harness, the pinned sha256 of the two ICON
-  data files, `unset PYTHONOPTIMIZE`, the build check `wp = rp = 64 bit`. None changes a banked value.
-- U3 the file name `prepare.py` (the other harness file names follow the templates).
+UNASKED: none. Three choices that stage A had made without a vote of all three (the offsets of the synthetic table, the
+hardening of the oracle job, the file name `prepare.py`) were put to the vote in stage D: Y1-Y3.
 
 | id | question | Claude | GLM | codex | result |
 |---|---|---|---|---|---|
@@ -584,22 +593,12 @@ UNASKED (decided without a vote of all three; each can be reverted by the next s
   `_icon2_macv2_sp_simple_plumes_job` (jobs); logs `icon_port_jobs/scope2/macv2_sp_simple_plumes/` (`jobids.txt`;
   `sync.sh` pushes and moves the job tree, `go.sh <tag> "<command>"` submits); build output
   `_icon2_build/macv2_sp_simple_plumes/out_<job>`.
-- Stage A done: oracle, bank, coverage, stop cases, routine table. codex ended its sixth round with FIX on wording and
-  job-hardening points, all acted on and not re-reviewed: stage A is not at "both SHIP on one commit".
-- Stages B and C done. Commit 0a308abb9b is the last one that changes the port, the bank or the scripts; afterwards one
-  assertion of the smooth tests was made stricter (vote X2). Proofs on 0a308abb9b:
-  - hard form: job 11932512, `RESULT port-vs-oracle (hard, mutant=none): 92/92 arrays, 24 subnormal oracle values as
-    zero, ALL BITWISE`, and each of the nine mutants ends `NOT ALL BITWISE` with exit status 4;
-  - oracle tests: job 11932510, `16 passed`; smooth tests: job 11932509, `60 passed`;
-  - rule checks of the brief: job 11932513, `1 failed, 15526 passed, 4 skipped`; the failure is
-    `test_no_formula_reimpl[exner_potential_temperature]`, raised by two DCMIP files that this branch does not touch
-    (the brief lists it as failing on `origin/main`; not re-run there by this stage);
-  - mutants of the smooth form and of the tests: jobs 11932343 and 11932758 (table under "Smooth default").
-  On the heads after it: job 11932895 (605ae40dd2) rule checks, the same line; job 11932967 (52d383a816) both test
-  files, `76 passed`.
-  Oracle rebuild with the four tables: job 11932200 (commit f473eabe7a; the harness is unchanged since),
-  `banked: RESULT compare BITWISE (239 arrays, 4 files)`.
-- Next: stage D, a fresh agent: adversarial review of the whole diff by codex and GLM, then the pull request. The
-  smooth form has been voted on (W1-W10) but not reviewed as code. GLM only through the shared queue (brief section 10).
-- Open: GLM's answer to vote X (test tolerances) in the shared queue, `icon_port_jobs/glm/q/macv2_sp_simple_plumes_voteX_1.answer`;
-  Claude and codex agree on every item, so it cannot change a result, only add an argument. OPEN FOR COORDINATOR: items 1-6 above.
+- Stages A, B and C done; their record is above. Oracle, bank and rules: stage A; hard port, comparison and oracle tests:
+  B; smooth default, gap table and smooth tests: C.
+- Stage D: review rounds in the table "Stage D". `verdicts.txt` in the log directory names the reviewed head, the codex
+  job, the answers of both reviewers and the proof jobs of that head (port against the oracle with nine mutants, oracle
+  rebuild, both test files, rule checks). GLM only through the shared queue (brief section 10).
+- `test_no_formula_reimpl[exner_potential_temperature]` is the one red rule check. It fails on `origin/main` alike: job
+  11933070 on main at 8860508de7, `1 failed, 28 passed`, naming `dcmip2008/inertio_gravity_3_2.py` and
+  `dcmip2012/gravity_wave_3_1.py`, which this branch does not touch.
+- Next: stage E, an independent audit; then the coordinator merges. OPEN FOR COORDINATOR: items 1-6 above.
