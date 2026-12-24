@@ -13,7 +13,7 @@ BITWISE = same shape, dtype and bytes.  Only in ``cg_sw`` of ``nan_piz0`` a NaN 
 oracle is matched by a NaN at the same place (payload not compared); a NaN anywhere else
 is a difference (vote 6 B10).  The jitted port runs on every date and the un-jitted one on
 the first date of each case (B14).  The three weights-only cases are listed as NOT COMPARED:
-``calculate_time_interpolation_weights`` has no port (OPEN FOR COORDINATOR).
+``calculate_time_interpolation_weights`` has no port, its results are arguments of the kernel (RULES.md K13).
 
 --mutant NAME  the same comparison on the port's source with ONE replacement (MUTANTS);
                exit 4 when the bank sees it.

@@ -45,8 +45,9 @@ and column in tests/atmosphere/icon_kinne_smooth_gaps.json); width 0 recovers IC
   column unless it is <= 0: the weights jump from a sum of 1 to 0 when a column loses its
   last aerosol layer.  Here the weights fade in over the first ``overlap_rel_width`` of the
   profile's integral over its own 40 levels (vote 9 F1).  Broken invariant: in that ramp the
-  layer optical depths sum to less than the column optical depth.  Largest gap 0.20 in layer
-  optical depth, 0.18 in tau * piz, in a column whose surface lies at 20150 m.  For a
+  layer optical depths sum to less than the column optical depth (to half of it when the
+  column sees 0.5 % of its profile), where ICON always distributes all of it.  Largest gap
+  0.20 in layer optical depth, 0.18 in tau * piz, in a column whose surface lies at 20150 m.  For a
   NEGATIVE integral (no such climatology; one bank column) the mode gives no aerosol, where
   ICON gives un-normalised negative optical depths and piz off by up to 45.  Kept from
   ICON: the weights do not depend on the amplitude of the profile table, so a table scaled
@@ -54,7 +55,7 @@ and column in tests/atmosphere/icon_kinne_smooth_gaps.json); width 0 recovers IC
 * Zero optical depth (``tau_width``).  ICON sets piz = 1, cg = 0 where tau == 0 and uses
   the ratios elsewhere.  Here piz moves from 1 to its ratio over 0 < |tau| < ``tau_width``,
   and cg from 0 to its ratio over the same width of the scattering optical depth
-  |tau * piz|.  Largest gap 0.21 in piz and 0.82 in cg, but 5.5e-8 in tau * piz and 2e-7
+  |tau * piz|.  Largest gap 0.21 in piz and 0.82 in cg, but 5.4e-8 in tau * piz and 2e-7
   in tau * piz * cg, which radiation uses.  cg is 0, not NaN, where ICON divides by a zero
   albedo.
 

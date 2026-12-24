@@ -70,7 +70,7 @@
    "oracle_match": false,
    "differentiable": false,
    "tested": false,
-   "note": "dependency outside the scheme's file list, called by set_bc_aeropt_kinne (:434); compiled unchanged with ICON's pinned mtime. Banked: 216 weight records (195 dates in three calendar tables, 21 dates of the kernel cases); the function ran 256 times in the oracle (also 22 calls inside the kernel and 18 in su_bc_aeropt_kinne). Whether it is ported on this branch is OPEN FOR COORDINATOR (other boundary-condition schemes call it too) (vote 1 Q8)"
+   "note": "dependency outside the scheme's file list, called by set_bc_aeropt_kinne (:434); compiled unchanged with ICON's pinned mtime. Banked: 216 weight records (195 dates in three calendar tables, 21 dates of the kernel cases); the function ran 256 times in the oracle (also 22 calls inside the kernel and 18 in su_bc_aeropt_kinne). Not ported on this branch: its month positions and weights stay plain arguments of the kernel port (coordinator decision, 2026-12-24)"
   }
  ]
 }

@@ -30,7 +30,7 @@ Oracle: ICON release-2026.10, commit `7de853356c97db40d9f57105c58e72c3bf822cb0`,
 | `read_bc_aeropt_kinne` (223) | not applicable: file reading and coupler receive. `rdz_clim = 1._wp/dz_clim` (:351) moves into the port (K3). |
 | `read_months_bc_aeropt_kinne` (685) | not applicable: netCDF reading. |
 | `read_single_month_bc_aeropt_kinne` (812) | not applicable: netCDF reading. |
-| `calculate_time_interpolation_weights` (`src/shared/mo_bcs_time_interpolation.f90`:44) | NOT in the scheme's file list, but the kernel calls it (:434). Compiled unchanged and banked. Whether it is ported on this branch is OPEN FOR COORDINATOR. |
+| `calculate_time_interpolation_weights` (`src/shared/mo_bcs_time_interpolation.f90`:44) | NOT in the scheme's file list, but the kernel calls it (:434). Compiled unchanged and banked. Not ported here: its results stay plain arguments of the kernel port (coordinator decision, 2026-12-24). |
 
 The coordinator's note is binding: no file reader and no download of the climatology; the port works on
 arrays and the fixtures are synthetic. Four of the five "not applicable" routines still RUN in the oracle
@@ -215,7 +215,7 @@ Arithmetic is real(8), gfortran 10.2 `-O0 -ffp-contract=off` (no fused multiply-
 | K10 | SW (:647-668): `ztaua_c = zt_c*zq_c`, `ztaua_f = zt_f*zq_f`, `tau = ztaua_c + ztaua_f`, `piz = ztaua_c*zs_c + ztaua_f*zs_f`, `IF (tau /= 0) piz = piz/tau ELSE piz = 1`; `cg = ztaua_c*zs_c*zg_c + ztaua_f*zs_f*zg_f`, `IF (tau /= 0) cg = cg/piz/tau ELSE cg = 0` | left to right; `(cg/piz)/tau`; -0 counts as 0; NO guard for `piz = 0` with `tau /= 0` (NaN, case `nan_piz0`) | `den = where(tau != 0, tau, 1)`, `where(tau != 0, x/den, default)`: ICON's values and NaN, finite gradient at `tau = 0` |
 | K11 | `from_coupler`: month slot 1, no weights (:478-481, :564, :585-587, :605-612) | static flag, independent of model state | a Python `if` on a static argument; ported exactly, never smoothed |
 | K12 | loops run over `jcs:jce`; `INTENT(OUT)` arrays are not touched outside | block-loop bookkeeping | port computes every column; comparisons use `jcs..jce`. That the -999 pre-fill survives outside `jcs:jce` is gfortran behaviour for `INTENT(OUT)` explicit-shape arrays (formally undefined), recorded as such (vote 2 W5) |
-| K13 | `tiw = calculate_time_interpolation_weights(current_date)` (:434), also computed and ignored in the coupler path | depends on the date and the calendar only, never on model state | the four numbers `out_tiw_{month1_index,month2_index,weight1,weight2}` are inputs of the kernel port; porting the function is OPEN FOR COORDINATOR |
+| K13 | `tiw = calculate_time_interpolation_weights(current_date)` (:434), also computed and ignored in the coupler path | depends on the date and the calendar only, never on model state | the four numbers `out_tiw_{month1_index,month2_index,weight1,weight2}` are inputs of the kernel port and stay so (coordinator decision, 2026-12-24) |
 | K14 | the kernel uses only `+ - * /`, `INT`, `MAX` and comparisons (no `EXP`, `LOG`, `**`, `SQRT`, `MIN`, `NINT` in :372-677; same for the weights function :44-122) | grep of the source | no glibc `exp`/`pow`/`log` hooks are needed for a bitwise comparison; the strict XLA flags are |
 | O1 | whole-file compile, one inserted PUBLIC line | sha256 of the file, exact one-line diff | build script |
 | O2 | framework modules (`t_patch`, `time_config`, `nproma`, `n_dom`, timers, messages, reads, coupler) | storage, in-memory records, no arithmetic | `stubs.f90` |
@@ -257,7 +257,7 @@ form. The gap columns are the largest differences from compiled ICON with that w
 | nearest climatology level (:476, :490) | `MAX(INT(z*rdz_clim + 0.5), 1)` | `core.smooth.smooth_round(z*rdz_clim)` (C2 staircase centred on the edge) clipped to 1..41, `blend_integer_index` between the two neighbouring levels | `level_width` 0.01 climatology level (5 m at 500 m) | 0.024 in layer optical depth (`clim` column 9, heights exactly on edges) | none (weights still sum to 1) |
 | table top (:477, :491) | 0 where `kindex > 40` | the same staircase, level 41 = 0 | the same field (vote 8 E5) | at 20250 m, `clim` column 9: ICON's layer is empty (piz 1, cg 0), the default's holds half of level 40: 0.82 in cg; 0.21 in piz (`ramps` column 0) | none |
 | profile integral (:520, :547) | `IF (zq_int <= 0) zq_int = 1`, `dz*q/zq_int` | `s*(dz*q/zq_int)`, `s = smoothstep_quintic(zq_int/(w*Q_table))`, `Q_table = dz_clim * sum of abs(profile) over the 40 levels` | `overlap_rel_width` 0.01 | 0.20 in layer optical depth, 0.18 in `tau*piz` (`ramps` column 2, surface at 20150 m). Negative integral (`clim` column 7, unphysical): no aerosol of that mode, ICON un-normalised negative optical depths; 0.076 in optical depth, 45 in piz | the layer optical depths of a mode sum to `s` times its column optical depth while the column sees less than 1 % of the profile |
-| `tau /= 0`, albedo (:652) | `piz = num/tau`, else 1 | `(1 - s) + s*num/tau`, `s` = C1 step of `abs(tau)` | `tau_width` 1e-6 optical depth | 0.21 (`ramps` column 3); 5.5e-8 in `tau*piz` | none |
+| `tau /= 0`, albedo (:652) | `piz = num/tau`, else 1 | `(1 - s) + s*num/tau`, `s` = C1 step of `abs(tau)` | `tau_width` 1e-6 optical depth | 0.21 (`ramps` column 3); 5.4e-8 in `tau*piz` | none |
 | `tau /= 0`, asymmetry (:662) | `cg = x/piz/tau`, else 0 | `s*x/(num/tau)/tau`, `s` = C1 step of the scattering optical depth `abs(num)` | the same field | 0.82 (`ramps` columns 3, 4); 1.9e-7 in `tau*piz*cg` | none; finite (0) where ICON is NaN (`nan_piz0`, 368 places) |
 
 What is not smoothed, and why:
@@ -612,7 +612,8 @@ the profile table (vote 9 F1).
 
 ## HANDOFF
 
-Stages A, B and C are finished (2026-12-24). Next: stage D, by an agent that did not write this code.
+Stages A, B and C are finished (2026-12-24). Stage D (review by codex and GLM, then the pull request) is running, by an
+agent that did not write this code; its rounds are in "Review rounds", its files are `d*_*` in the log directory.
 
 - Branch `feat/icon2-kinne_aerosol_optics`, pushed. Last commit that changes code, tests or data: `406334c356`;
   after it only this file changed. Main commits: `07635986a6` harness, `a91d516e44` bank, `e1317bad81` hard
@@ -650,13 +651,9 @@ record as seen by both reviewers but not voted: which column of a case carries t
 random seeds 20261223 to 20261230.
 
 OPEN FOR COORDINATOR:
-1. `calculate_time_interpolation_weights` (`src/shared/mo_bcs_time_interpolation.f90`, 79 lines, needs
-   only days-in-month and seconds-elapsed-in-month of the calendar): the kernel calls it, it is not in this
-   scheme's file list, and the repo has no port (its nearest relative, `cariolle_month_weights`, is IFS's
-   day-of-year rule). The bank supports a bitwise port (216 records, three calendars, both arms). Other
-   boundary-condition schemes of this wave call the same function (the build directories of
-   `nwp_ozone_gems_macc_climatology` and `nwp_radheat_zenith` also hold a clone of mtime), so two branches
-   may port it twice. Decide who owns it; until then the kernel takes the four numbers as arguments.
+1. DECIDED (coordinator, 2026-12-24): `calculate_time_interpolation_weights`
+   (`src/shared/mo_bcs_time_interpolation.f90`) is not ported here; the kernel takes its two month positions and two
+   weights as plain arguments. The bank would support a bitwise port (216 records, three calendars, both arms).
 2. ICON's kernel has no guard for a single-scattering albedo of 0 with a non-zero optical depth: the
    asymmetry factor becomes NaN (:663-665, case `nan_piz0`). The hard limit reproduces it; the default gives 0
    there (vote 8 E9). This is a difference from ICON in exactly that situation.
