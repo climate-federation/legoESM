@@ -209,7 +209,7 @@ Switch table. "Gap" is `|Z_default - Z_hard| / Z_hard` of a cell, the largest ov
 | mass thresholds, one-moment: cloud, rain, ice, snow, graupel (:308-403) | `IF (q*rho >= q_crit)` add the term | term times a C1 step, 0 at `q_crit`, 1 from `q_crit` + width | `presence_width`, 1e-9 kg/m3 | 1 (the whole term) at `q_crit`; none from 1.1e-8 kg/m3 on | the exact tie: ICON counts it, the default does not |
 | mass thresholds, two-moment, six species (:653-674) | the same | the same | the same | 1 at `q_crit` | the same |
 | rain in cloud (:658) | `q_c > q_crit`: fixed shape, else mu-D shape | blend of the two factors with the step of the cloud water | the same | 0.559 (-3.6 dB; 6.99e4 against 3.07e4 mm6/m3) one double above `q_crit` (`t7_edges`) | nothing |
-| dry or wet ice, both routines (:344, :386, :401, :676-694) | factor 0.2252 for `T < T_melt`, else 1 | blend over the width BELOW `T_melt`; exactly 1 from `T_melt` on | `temperature_width_K`, 0.1 K | 3.440 (4.44 times ICON, +6.5 dB) one double below `T_melt` | nothing |
+| dry or wet ice, both routines (:344, :386, :401, :676-694) | factor 0.2252 for `T < T_melt`, else 1 | blend over the width BELOW `T_melt`; exactly 1 from `T_melt` on | `temperature_width_K`, 0.1 K | 3.440 for this factor alone (4.44 times ICON, +6.5 dB) one double below `T_melt` | nothing |
 | snow temperature clamps (:363) | `MAX(MIN(T - T_melt, 0), -40)` | C1 within half a width of each limit (`icon_snow_n0`, existing) | the same | 1.53e-3 | nothing |
 | droplet number floor (:311-319) | `MAX(n, 1e7)` | `max_rel` | `limiter_rel_width`, 0.01 | 2.494e-3 | nothing |
 | crystal number cap (:339) | `MIN(250e3, Cooper)` | `min_rel` | the same | 2.506e-3 | nothing |
@@ -219,18 +219,23 @@ Switch table. "Gap" is `|Z_default - Z_hard| / Z_hard` of a cell, the largest ov
 Traced switches that stay as ICON wrote them:
 - `MAX(q, 0)` and `MAX(n, 0)` of the twelve two-moment inputs (vote C4): the kinks do not reach Z. For `q <= 0` the term is below the threshold; near
   `n = 0` the mean mass is far above `x_max` and clamped, so the derivative is 0 on both sides. `test_the_clips_at_zero_leave_no_kink` checks Z and
-  every derivative at five values around 0 for the six species.
+  every derivative at five values around 0 for the six species. Condition: `q_crit` above 3e-20 times the largest mean mass (1.5e-22 kg/m3 for hail); ICON passes 1e-8.
 - the mu-D relation at D = cmu3 (vote C5): both arms have the value cmu4 and slope 0 there, so it is C1; tested by the existing
   `test_icon_2mom_setup_ext.py::test_rain_shape_is_c1_at_threshold`.
 - `MAX(N0, 8e5)` (:379) goes through the smooth maximum but can never bind (see UNCOVERED), so it has no test of its own.
 State-independent and therefore exact: igscp, igscpaer, `luse_mu_dm_rain`, the presence of optional arrays.
 
+Refused widths: negative, not finite, `limiter_rel_width` above 1, `temperature_width_K` above 40 (vote C15).
+Not smooth: a namelist with rain shape mu = -1 makes ICON's mu-D factor infinite in rain outside cloud; the default is then NaN in the 1e-9 kg/m3 band of
+cloud water, where ICON uses its other shape (vote C16; job 11936210: ICON inf at 1e-8, 10747.3 at 1.05e-8; default inf and nan).
+
 Safe arguments: the logarithms of rain, snow and graupel get 1 where the weight of the term is 0; the denominator of the mu-D factor gets 1 where ICON
 does not evaluate the factor (rain weight 0 or cloud weight 1; vote C11), so a tuned shape mu = -1 leaves no NaN in the derivatives of dry and
-cloudy cells; the mean mass uses `stable_div` (vote C10).
+cloudy cells; the crystal number gets 1 where the ice weight is 0 (it underflows in very warm air); the mean mass and the ice term use `stable_div` (vote C10).
 
 Recorded gaps (`port/smooth_gaps.py`, job 11934720 at fa4f4fc5bb, votes C6 and C7): 1400 fixture cells differ with `presence_width` alone, 761
-with `temperature_width_K`, 915 with `limiter_rel_width`, 2426 of 20646 with all three; most of them are in the `edges` files, which hold the ties
+with `temperature_width_K`, 915 with `limiter_rel_width`, 2426 of 20646 with all three. The largest gap of any cell is 3.4472 with the temperature width alone
+(ice factor and snow clamp together) and 3.4515 with all three (`t4x_edges [3,57,0]`); most of them are in the `edges` files, which hold the ties
 and the doubles next to them on purpose. The script stops if the default is not 0 where ICON is 0. The reference is the port's hard form with XLA's functions, which is ICON to
 1.5e-14 relative. The largest absolute difference is 2.1e9 mm6/m3, for 5e-2 kg/m3 of hail at its largest mean mass just below `T_melt` (ICON 6.05e8, 87.8 dBZ).
 The case `bands` of the table is synthetic, without a compiled reference: three cells inside each of 35 bands and one outside. Its cap at
@@ -238,7 +243,9 @@ The case `bands` of the table is synthetic, without a compiled reference: three 
 
 float32 (vote C12): at the band cells, value and every derivative of the default agree with float64 at the same rounded inputs and constants
 to 1e-3 relative; in empty cells (no water, mass without number, number without mass, negative masses) they are finite.
-Probe (job 11935058 at ec4fa85f25, `probe_grad.py` in the log directory, not in the repository): on the 18834 cells of the reflectivity fixtures (all files but the
+In one-moment cloud ice the reverse derivative by temperature overflows in float32 where ice is present above 385 K (at 5e-2 kg/kg; 397 K at 1e-3; job 11935555,
+`probe_warm_ice.py`); with a plain division it would do so from 357 K. In float64 it is finite up to 599 K, the end of the scan.
+Probe (job 11935655 at cb74eae5ab, `probe_grad.py` in the log directory, not in the repository): on the 18834 cells of the reflectivity fixtures (all files but the
 repeated `verbose` and `subrange` cases) Z and its derivatives with respect to every input array are finite in both precisions, in forward and reverse
 mode: `{'float64': [18834, 0, 0, 0], 'float32': [18834, 0, 0, 0]}` (cells, then the counts of non-finite values).
 
@@ -247,10 +254,10 @@ mode: `{'float64': [18834, 0, 0, 0], 'float32': [18834, 0, 0, 0]}` (cells, then 
 `tests/atmosphere/test_icon_radar_reflectivity_smooth.py` (vote C13): defaults, hard-limit dict and refused widths; recorded gaps, and that each width moves exactly the
 band cells of its own switches; `check_grads` (order 1, forward and reverse, step 1e-6 in band units, tolerance 1e-6, vote C8) for 35 switches, with a
 derivative that inside the band is non-zero and differs from the one with that width 0, and outside equals it; the kinks at zero; finite derivatives in empty cells
-in float64 and float32; the mu = -1 case; float32 against float64; jit against eager (1e-12 relative, vote C14).
+in float64 and float32; the mu = -1 case; float32 against float64; jit against eager (1e-12 relative, vote C14); liquid on graupel counted like graupel mass, in value and derivative.
 
-One-site mutants of the port in job-local copies of the tree at ec4fa85f25 (jobs 11934861 to 11934864, `mutantsC.py` in the log directory); the unchanged
-copy gives `88 passed`:
+One-site mutants of the port in job-local copies of the tree (`mutantsC.py` in the log directory): jobs 11934861 to 11934864 at ec4fa85f25, where the unchanged copy gives `88 passed`;
+the last five rows jobs 11935320 and 11935461 at a44ffc7580 and 11935656 at cb74eae5ab, unchanged copy `89 passed`:
 
 | mutant | tests of this file that fail |
 |---|---|
@@ -268,6 +275,10 @@ copy gives `88 passed`:
 | no `MAX(n, 0)` | the kinks at zero, six species; recorded gaps |
 | result 1e-9 different under jit | jit against eager |
 | limiter width above 1 accepted | defaults |
+| temperature width above 40 K accepted | defaults |
+| crystal number not guarded | empty cells, one-moment, float32 |
+| plain division in the ice term | empty cells, one-moment, float32 |
+| liquid on graupel times 1.0000001 | the liquid test; recorded gaps |
 
 ## UNCOVERED (never "passing")
 
@@ -333,26 +344,31 @@ two port reviews below, GLM `voteB2_glm.answer.txt`):
 | B11 the kernel has no igscp argument, the graupel arm follows from the constants dict | A | A | A | A |
 | B12 limit of the comparison with XLA's functions: 1e-12 relative | A | A | A | A |
 
-Stage C (prompts `voteC.md`, `voteC_glm.md`; codex answer `voteC_codex.out`, job 11934400; GLM: request in the shared queue, no answer yet):
+Stage C (prompts `voteC.md`, `voteC_glm.md`; codex answer `voteC_codex.out`, job 11934400; GLM `voteC_glm.answer.txt`):
 
 | item | Claude | GLM | codex | result |
 |---|---|---|---|---|
-| C1 config with three width fields (1e-9 kg/m3, 0.1 K, 0.01), not the family's five, two of which would do nothing | A | pending | A | A |
-| C2 thresholds: absolute band above `q_crit`, not relative, not below | A | pending | A | A |
-| C3 ice factor: band below `T_melt`, exact from `T_melt` on | A | pending | A | A |
-| C4 `MAX(q, 0)`, `MAX(n, 0)` stay hard, with a test that no kink reaches Z | A | pending | A | A |
-| C5 mu-D relation stays as it is, being C1 | A | pending | A | A |
-| C6 gap per cell, relative to the cell's hard Z | A | pending | A | A |
-| C7 synthetic cells inside every band, reference = the hard port | A | pending | A | A |
-| C8 gradient test: step and tolerance 1e-6, band units; non-zero only required inside the band | A | pending | C = A with that wording | A |
-| C9 the 100 hlp cap tested with threshold 1e-13 and `presence_width` 0 | A | pending | A | A |
-| C10 `stable_div` for the mean mass | A | pending | A | A |
-| C11 mu-D denominator masked where its weight is 0 | A | pending | C = A, decided by the smooth weights | A, by the weights |
-| C12 float32 test, 1e-3 relative | A | pending | A | A |
-| C13 file names | A | pending | A | A |
-| C14 jit against eager 1e-12 | A | pending | A | A |
+| C1 config with three width fields (1e-9 kg/m3, 0.1 K, 0.01), not the family's five, two of which would do nothing | A | A | A | A |
+| C2 thresholds: absolute band above `q_crit`, not relative, not below | A | A | A | A |
+| C3 ice factor: band below `T_melt`, exact from `T_melt` on | A | A | A | A |
+| C4 `MAX(q, 0)`, `MAX(n, 0)` stay hard, with a test that no kink reaches Z | A | A | A | A |
+| C5 mu-D relation stays as it is, being C1 | A | A | A | A |
+| C6 gap per cell, relative to the cell's hard Z | A | A | A | A |
+| C7 synthetic cells inside every band, reference = the hard port | A | A | A | A |
+| C8 gradient test: step and tolerance 1e-6, band units; non-zero only required inside the band | A | A | C = A with that wording | A |
+| C9 the 100 hlp cap tested with threshold 1e-13 and `presence_width` 0 | A | A | A | A |
+| C10 `stable_div` for the mean mass | A | A | A | A |
+| C11 mu-D denominator masked where its weight is 0 | A | A | C = A, decided by the smooth weights | A, by the weights |
+| C12 float32 test, 1e-3 relative | A | A | A | A |
+| C13 file names | A | A | A | A |
+| C14 jit against eager 1e-12 | A | A | A | A |
+| C15 refuse `temperature_width_K` above 40 K, where the bands of the two snow temperature clamps start to overlap | A | A | A | A |
+| C16 a rain shape mu = -1, infinite in ICON itself, is a documented limit of the default, not a refused namelist | A | C: mask the factor in the whole cloud band | A | A |
 
-codex also asked for explicit coverage of the droplet floor, the crystal cap, all mean-mass limits and the snow clamps and limits: every one is a row of the
+C15 and C16 came out of codex's look at the code below (prompt `reviewC2.md`, answer `reviewC2_codex.out`, job 11935554; GLM: `reviewC_glm.md`, answer
+`reviewC_glm.answer.txt`). GLM's variant of C16 would put a wrong mu-D factor (denominator 1) into the blend for every namelist, also ICON's own.
+
+codex (and GLM, for the first three) also asked for explicit coverage of the droplet floor, the crystal cap, all mean-mass limits and the snow clamps and limits: every one is a row of the
 switch table with its own gradient test, except `MAX(N0, 8e5)`, which is documented as unreachable.
 
 ## Port review (stage B)
@@ -369,8 +385,43 @@ codex, first look at 26c1502cb4 (job 11933758, answer `reviewB_codex.out`): FIX.
 codex, second look at efe2e1b5fc (job 11933798, answer `reviewB2_codex.out`): SHIP, one RISK: the `--native` mode skipped negative reference values
 (none exist in the bank): changed to all non-zero values in the next commit.
 
-GLM: the review request (`reviewB2_glm.md`, code of efe2e1b5fc) is in the shared queue as `nwp_radar_reflectivity_reviewB_1`; no answer yet, so there is
-no GLM review of the port. Whoever continues reads the answer file first.
+GLM on the hard port (code of efe2e1b5fc, prompt `reviewB2_glm.md`, answer `reviewB2_glm.answer.txt`): SHIP, no bug. Its points:
+
+| finding | answer |
+|---|---|
+| RISK: the bank has one species per cell, so the order of the sums and the place of the factor 1e18 are not tested | not so: the `mix` cases hold all species in every cell. Measured: mutant `sum_before_convfac` is `CAUGHT in 16 files` (job 11935547) |
+| RISK: `zn0s1`, `zn0s2`, `n0s_fac` come from the configuration and could be tuned away from ICON | they are module constants of `icon_graupel.py` (:281, :314), not configuration fields |
+| NIT: an additional banked output of a reflectivity file would be ignored | every banked output is compared now |
+| NIT: operand order of the crystal cap | differs from the source only for a NaN temperature, not ICON input (rule P5) |
+
+## Review of the smooth default (stage C)
+
+codex, first look at 086c2a7c5c (job 11935240, answer `reviewC_codex.out`): FIX.
+
+| finding | what was done |
+|---|---|
+| BUG: mu = -1 and cloud water inside the band: Z not finite where ICON is finite | documented (vote C16) |
+| BUG: float32, cloud ice in very warm air: the derivative overflows | crystal number guarded without ice, `stable_div` with ice; the remaining limit, 385 K, is measured and documented |
+| BUG: `temperature_width_K` = 1600 is accepted and lets the snow clamps overlap | refused above 40 K (vote C15) |
+| RISK: the clip of the number is only invisible for a large enough `q_crit` | condition stated; test for liquid on graupel added |
+| RISK: the jit test ran `snow_n0_high` with the wrong constants, comparing zeros | fixed; the test requires Z > 0 |
+| NIT: labels of the largest gap, "bit for bit" | reworded |
+| NIT: `q < q_crit` was written as `q >= q_crit` with swapped arms | kept: a NaN mass still gives NaN, because the term is factor * q * (0 or x) |
+
+codex, second look at 8fa35b1439 (job 11935554, answer `reviewC2_codex.out`): FIX for two details, both settled in cb74eae5ab: the 385 K limit above (it had asked for a
+logarithmic form of the ice ratio; cloud ice above 385 K does not exist, so the limit is documented instead), and the condition on `q_crit`, which had left out the band
+of the smooth upper limit.
+
+GLM on a44ffc7580 (answer `reviewC_glm.answer.txt`): FIX. No other hard branch and no NaN derivative found with ICON's namelist. Its points:
+
+| finding | answer |
+|---|---|
+| BUG: with mu = -1 the band gives NaN, not infinity, and the test samples only cloud water 0 and 1e-3 | right about the NaN: measured, wording and code comment corrected in d2598033ec; the limit itself stays documented (vote C16) |
+| RISK: the liquid on graupel is dropped without a message when the liquid on hail is absent | ICON's own rule (:562-566), compared bitwise in `t7_lwf_only_graupel`; stated in the module docstring (vote B7) |
+| RISK: cloud ice present at 1500 K has a NaN derivative | cloud ice does not exist there; the measured limits, 385 K in float32 and above 599 K in float64, are documented |
+| NIT: the check that a width at its limit is accepted cannot fail | it fails if the limit itself is refused |
+| NIT: the gap test overwrites the stored table | not so: the `icon_gaps` fixture passes a file of its own temporary directory |
+| NIT: the conditions behind the two hard clips and the unreachable floor are not asserted | asserted in d2598033ec |
 
 ## Harness review
 
@@ -422,19 +473,21 @@ Done, stage A: the bank comes from job 11933320, verified by job 11933344 on d45
 
 Done, stage B (hard port) on 601772a094: jobs 11933914 to 11933918; the same comparisons were repeated after stage C changed the code (next list).
 
-Done, stage C, on ec4fa85f25 (later commits touch only this file):
-- job 11934856, `test_icon_radar_reflectivity_smooth.py`: `88 passed`; job 11934857, `test_icon_radar_reflectivity_oracle.py` (hard form bitwise, two mutants, unit tests):
-  `11 passed`;
-- job 11934576 on d5a0acdda6 (the port's code has not changed since, only its docstring and one contract string): `mutants: 29/29 caught; not caught: none`; job 11934575 there: `57 files, 81/81 arrays bitwise, 20646 reflectivity cells -> ALL BITWISE`;
-- job 11934858 `native exp / log / tanh vs oracle: 20646 cells, largest relative difference 1mom 1.46e-14 ..., 2mom 1.22e-15 ... -> WITHIN 1e-12`;
-- job 11934859, the rule checks of the brief: `1 failed, 15528 passed, 4 skipped`; the failure is `test_no_canonical_formula_reimpl[exner_potential_temperature]`, in two
-  files of `atmosphere/idealized` that this branch does not touch. Job 11934878 runs it, and `tests/unit/test_param_collector.py`, on this branch and on its
-  merge base 3c03e98cc0: the same `4 failed, 61 passed` with the same four names on both.
+Done, stage C, on d2598033ec (later commits touch only this file):
+- job 11936205, `test_icon_radar_reflectivity_smooth.py`: `89 passed`;
+- job 11936206, `test_icon_radar_reflectivity_oracle.py` (hard form bitwise, two mutants, unit tests): `11 passed`;
+- job 11936207: `57 files, 81/81 arrays bitwise, 20646 reflectivity cells -> ALL BITWISE`; `mutants: 30/30 caught; not caught: none`;
+  `native exp / log / tanh vs oracle: 20646 cells, largest relative difference 1mom 1.46e-14 ..., 2mom 1.22e-15 ... -> WITHIN 1e-12`;
+- job 11936208, the gap table measured again: `SAME_TABLE` (byte for byte the committed one);
+- job 11936209, the rule checks of the brief: `1 failed, 15528 passed, 4 skipped`. The failure is `test_no_canonical_formula_reimpl[exner_potential_temperature]`,
+  in two files of `atmosphere/idealized` that this branch does not touch. Job 11934878 ran that test file and `tests/unit/test_param_collector.py` on this branch
+  (ec4fa85f25) and on its merge base 3c03e98cc0: `4 failed, 61 passed` with the same four names on both.
 
 Next: stage D (review by codex and GLM, then the pull request). Pointers:
+0. Neither reviewer has given SHIP on the smooth default yet: codex's last look was at 8fa35b1439, GLM's at a44ffc7580, both FIX, every finding settled above.
 1. The switch table and the mutant list above say what each test guards. The hard arms left at the default are the two clips at zero, the mu-D branch and
    the static choices; votes C4 and C5.
-2. The stage B code change in `icon_effective_radius.py`, `_icon_2mom_tables.py` and `constants.py` is unchanged; stage C touched only the new module, its tests and
+2. The stage B code change in `icon_effective_radius.py`, `_icon_2mom_tables.py` and `constants.py` is unchanged; stage C touched only the new module, its tests, the comparison script and
    records, and one line of `param_collector.SPEC_MODULES`.
 3. `origin/main` has a rule check this branch does not contain (`tests/test_no_bare_latent_heat.py`); the coordinator's `premerge.sh` runs it.
 
