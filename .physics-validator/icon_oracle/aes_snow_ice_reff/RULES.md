@@ -415,8 +415,8 @@ together, each fixture point's `|smooth - hard| / max(|hard|, floor)`, floor 1e-
 flags. Points with a gap: ice switch 1168 of 2880 (`grid`), 1921 of 4096 (`random`), 18 of 62 (`thresholds`), 0 of
 288 (`eps_observable`), 36 of 100 (`subnormal`); temperature switch 162 / 7 / 2 / 36 / 0; cap 0 / 5 / 10 / 0 / 0.
 A relative gap of 1 in the radius means ICON's radius is far below 1e-8 m (q of 1e-290) and the default is 1e-8 m.
-The reference of the table is the port's own hard form. That is ICON bitwise, except in the 142 exempt values of the
-case `subnormal`: there the table holds the distance to the hard port, and the hard port's distance to ICON is the
+The reference of the table is the port's own hard form, run with `jnp.power` and `jnp.exp`. That is ICON to 3 ulp (job
+11922796; bitwise with glibc's functions), except in the 142 exempt values of the case `subnormal`: there the table holds the distance to the hard port, and the hard port's distance to ICON is the
 subject of "KNOWN DIFFERENCE" above (for example the 37 cells where ICON's mass is subnormal and both forms return 0
 have no entry in the table).
 The large counts of the ice switch come from the fixtures' many tiny contents (q down to 1e-14 in `random`).
@@ -430,8 +430,8 @@ Range of the derivatives (stage D; the probes `probe_D2.py`, `probe_D3.py` are i
   the temperature derivative is NaN, in the hard form as well.
 - Right (job 11933042 at 9015d74551, float32 against float64 at the same inputs, `|qi|` from 1e-20 to 1, where the
   derivative is above 1e-30): to 0.12 % for densities from 1e-3 kg/m3 up; the 0.12 % come from the 0.1 K ramp below
-  `tmelt`, where a float32 temperature has steps of 3e-5 K. At lower densities the float32 REVERSE derivatives of `ice_x`
-  with respect to temperature and density underflow to 0 for tiny ice contents, where `|qi| / ice_number**2` is below the
+  `tmelt`, where a float32 temperature has steps of 3e-5 K. At lower densities the float32 REVERSE derivatives of the
+  quotient in `ice_x` with respect to temperature and density underflow to 0 for tiny ice contents, where `|qi| / ice_number**2` is below the
   smallest float32 number, 1.2e-38. At the cap of the ice number that is `|qi|` below about `7e-28 / rho**2` (7e-20 kg/kg
   at 1e-4 kg/m3, 7e-16 at 1e-6); in warmer air the ice number and so the limit are smaller. Forward mode is right down to
   1e-13 kg/m3. The radius derivatives are wrong by more than 1 % in float32 where `rho qi` is below about 1e-25 kg/m3.
@@ -469,12 +469,13 @@ removed; scripts `mutants_C.sh`, `mutant_jit.sh` in the log directory):
 | exponent of `ice_number` shifted by log(1e3) and scaled back (same value) | closed-form derivatives, float32 |
 | `rho` of `ice_x` behind `stop_gradient` | closed-form derivatives, float64 and float32 |
 | `rho` of `ice_reff_moss` behind `stop_gradient` | closed-form derivatives, float64 and float32 |
+| upper limit 1 of `limiter_rel_width` removed | defaults |
 
-The last four are stage D's (job 11933465, `mutant_D4.sh`; the unchanged port passes in the same job). The two with `stop_gradient`
-passed all 25 tests as they were before stage D (same job): nothing checked the density derivatives. The first two failed
+The last five are stage D's: the `limiter_rel_width` one in job 11933907, the four before it in job 11933465
+(`mutant_D4.sh`; the unchanged port passes in the same job). The two with `stop_gradient` passed all 25 tests as they were before stage D (same job): nothing checked the density derivatives. The other two failed
 only the bitwise test there, by round-off, not because of their derivatives.
 
-A first version of the last mutant passed the test because it was without effect (it looked for an attribute that
+A first version of the jit mutant passed the test because it was without effect (it looked for an attribute that
 this JAX version's tracers do not have); the repeated one tests for a tracer explicitly and fails as it should.
 
 Repository rule checks at 9b6441468d (job 11932211: contracts, parameter specs, inline coefficients, hardcoded
@@ -567,12 +568,13 @@ Test details, voted after they were written and before stage C closed (`vote_Q_b
 | Q3 | pin what the port returns in the exempt subnormal cells (A) / not (B) | A | A | A | A |
 | Q4 | widths validated on every kernel call (A) / only in the separate function (B) | A | A | A | A |
 
-Stage D votes (2026-12-24; codex: round F2, `review_D2_codex.out`; GLM: round F3, `review_D3_glm.out`):
+Stage D votes (2026-12-24; codex: round F2, `review_D2_codex.out`; GLM: round F4, `review_D4_glm.out`; F3: both in round F4):
 
 | id | question | Claude | GLM | codex | result |
 |---|---|---|---|---|---|
-| F1 | derivatives of `ice_x` that are not finite below 0 K or below 1e-16 kg/m3, and float32 reverse derivatives that underflow to 0 for tiny ice contents at low density: state the range, keep ICON's arithmetic (A) / guards or a hand-written derivative rule in `ice_x` and the shared `ice_number` (B) | A | asked in round F3 | A | A |
-| F2 | derivative test beyond the switches: compare with float64 at four points of the capped range, 1e-4 relative (A) / keep 1e-4, add 260 K and compare with closed-form derivatives (B; float64 at 1e-10) | A, then B after codex's reason | asked in round F3 | B | B |
+| F1 | derivatives of `ice_x` that are not finite below 0 K or below 1e-16 kg/m3, and float32 reverse derivatives that underflow to 0 for tiny ice contents at low density: state the range, keep ICON's arithmetic (A) / guards or a hand-written derivative rule in `ice_x` and the shared `ice_number` (B) | A | asked in round F4 | A | A |
+| F2 | derivative test beyond the switches: compare with float64 at four points of the capped range, 1e-4 relative (A) / keep 1e-4, add 260 K and compare with closed-form derivatives (B; float64 at 1e-10) | A, then B after codex's reason | asked in round F4 | B | B |
+| F3 | upper limit of `limiter_rel_width`: 2, the largest value for which the smooth minimum of two positive numbers stays positive (A) / 1, as the TMX port has for its positive-part width (B) / none (C) | B | asked in round F4 | asked in round F4 | open |
 
 Remarks: codex on B6, "guard the inactive power argument to prevent NaN gradients while preserving
 selected results bitwise" (outvoted for stage B; it is exactly what stage C must do); codex on B7,
@@ -643,7 +645,7 @@ Round B1 (stage B, commit 10a38c38f9; codex job 11922852, `review_B1_codex.out`:
 Stage C had no review round of its own beyond the vote; the rounds below (stage D) review the whole branch.
 
 Round F1 (whole branch, commit db2ba62369; codex job 11932764, `review_D1_codex.out`: VERDICT FIX; GLM answered "429 Rate limit
-reached" and was asked on the next commit). Fixed in 9015d74551, 7d01ded73b and the commit after it:
+reached" and was asked again later). Fixed in 9015d74551, 7d01ded73b and the commit after it:
 
 | # | reviewer | finding | check | outcome |
 |---|---|---|---|---|
@@ -658,7 +660,7 @@ reached" and was asked on the next commit). Fixed in 9015d74551, 7d01ded73b and 
 The AES graupel port, whose helper this branch renames, passes all its tests at 9015d74551 (job 11932903: `66 passed`).
 
 Round F2 (commit 7d01ded73b; codex job 11933420, `review_D2_codex.out`: VERDICT FIX; GLM was asked again on
-the next commit, through the queue that the ICON agents share). Fixed in the commit that adds this text:
+a later commit, through the queue that the ICON agents share). Fixed in the commit that adds this text:
 
 | # | reviewer | finding | check | outcome |
 |---|---|---|---|---|
@@ -667,6 +669,16 @@ the next commit, through the queue that the ICON agents share). Fixed in the com
 | 38 | codex BUG | the float32 underflow limit was given as if it did not depend on temperature | `7e-28 / rho**2` holds at the cap only: true | docstring and "Range of the derivatives" give the limit in terms of the ice number |
 | 39 | codex NIT | at 1e-17 kg/m3 it is `nimax / rho**2` that overflows, not `rho**2` that leaves the range | true | reworded |
 | 40 | codex NIT | `smooth_gaps.py` calls its hard form bitwise ICON although it runs without the glibc hooks | job 11922796: at most 3 ulp then | reworded |
+
+Round F3 (commit 83a841fb36; codex job 11933788, `review_D3_codex.out`: VERDICT FIX; GLM's request was still in the queue and was
+replaced by one on the next commit). Fixed in the commit that adds this text:
+
+| # | reviewer | finding | check | outcome |
+|---|---|---|---|---|
+| 41 | codex BUG | `limiter_rel_width` = 3 is accepted and gives a negative crystal mass for positive ice (270 K, 1 kg/m3) | algebra of `core.smooth.min_rel` for two positive numbers: above a width of 2 the minimum is negative when one of them is much smaller; measured (job 11933907, 2461 temperatures from 150 to 273 K, float64 and float32): 1490 masses not positive at a width of 2.1, 2114 at 3, none at 2 or below | a width above 1 is refused (vote F3), as `icon_tmx.py` refuses a positive-part width above 1; the shared helper is unchanged |
+| 42 | codex RISK | docstring and RULES.md still called the reference of the gap table bitwise ICON | log 11922796: up to 3 ulp without the glibc hooks: true | reworded in both |
+| 43 | codex NIT | the underflow concerns the quotient, not the ramp's own temperature derivative | read the formula: true | reworded |
+| 44 | codex NIT | "the last mutant" had become another one | true | "the jit mutant" |
 
 ## OPEN FOR COORDINATOR
 

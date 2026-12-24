@@ -44,7 +44,8 @@ of :class:`IconAesSnowIceReffConfig`:
 
 KNOWN DIFFERENCE, smooth default against ICON's hard form (job 11932187; every fixture point is
 stored in ``tests/atmosphere/microphysics/unit/icon_aes_ice_reff_smooth_gaps.json``, measured
-against this module's hard form, which is ICON except in the subnormal cells below):
+against this module's hard form with ``jnp.power`` / ``jnp.exp``, which is ICON to 3 ulp except in
+the subnormal cells below):
 
 * radius, only where ``0 < rho qi < 1e-9`` kg/m3: smaller than ICON's by up to 2.67e-6 m (at
   ``rho qi = 2e-10``, where ICON has 2.99e-6 m); as ``rho qi -> 0`` it tends to ICON's no-ice
@@ -70,7 +71,7 @@ Conventions: elementwise, arrays of any broadcastable shape; every input finite,
 ``temp >= 0`` [K], ``rho > 0`` [kg/m3], ``qi`` [kg/kg] (mass of ice per mass of air).
 Derivatives of the default, sampled for ``temp`` 0 to 400 K and ``|qi| <= 1`` (jobs 11932839,
 11933042): finite in float32 and float64 for ``rho`` 1e-16 to 1e6 kg/m3.  In float32 reverse
-mode the ``temp`` and ``rho`` derivatives of ``ice_x`` underflow to 0 where
+mode the ``temp`` and ``rho`` derivatives of the quotient in ``ice_x`` underflow to 0 where
 ``|qi| / ice_number**2`` is below 1.2e-38 (at the cap of the ice number: ``|qi|`` below about
 ``7e-28 / rho**2``, 7e-20 kg/kg at 1e-4 kg/m3), and those of the radius are wrong where
 ``rho qi`` is below about 1e-25 kg/m3.  A derivative of ``ice_x`` is not finite, though its
@@ -154,6 +155,8 @@ def icon_aes_snow_ice_reff_widths(
     widths = config._asdict()
     for k, v in widths.items():
         validate_smoothing_width(f"IconAesSnowIceReffConfig.{k}", v)
+    if widths["limiter_rel_width"] > 1.0:   # above 2 the C1 minimum of two positive numbers can be negative
+        raise ValueError(f"IconAesSnowIceReffConfig.limiter_rel_width must be <= 1, got {config.limiter_rel_width!r}")
     return widths
 
 

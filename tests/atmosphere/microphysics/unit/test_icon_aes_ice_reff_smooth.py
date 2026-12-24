@@ -37,11 +37,17 @@ def test_defaults_and_hard_limit():
     assert DEFAULT._asdict() == {"presence_width": 1e-9, "temperature_width_K": 0.1, "limiter_rel_width": 0.01}
     assert air.ICON_AES_SNOW_ICE_REFF_HARD_LIMIT == dict.fromkeys(DEFAULT._fields, 0.0)
     assert set(GAPS) == set(DEFAULT._fields) | {"all_default"} and all(set(g) == set(CASES) for g in GAPS.values())
-    bad = DEFAULT._replace(limiter_rel_width=-0.1)
-    with pytest.raises(ValueError, match="limiter_rel_width"):
-        air.icon_aes_ice_reff_moss(C, 1.0, 1e-5, bad)
-    with pytest.raises(ValueError, match="limiter_rel_width"):
-        air.icon_aes_ice_x(C, 250.0, 1.0, 1e-5, bad)
+    for width in (-0.1, 1.001):
+        bad = DEFAULT._replace(limiter_rel_width=width)
+        with pytest.raises(ValueError, match="limiter_rel_width"):
+            air.icon_aes_ice_reff_moss(C, 1.0, 1e-5, bad)
+        with pytest.raises(ValueError, match="limiter_rel_width"):
+            air.icon_aes_ice_x(C, 250.0, 1.0, 1e-5, bad)
+    # at the widest band allowed the mass of positive ice is still positive below tmelt
+    for dtype in (jnp.float64, jnp.float32):
+        temp = jnp.linspace(150.0, 273.0, 124, dtype=dtype)
+        x = air.icon_aes_ice_x(C, temp, 1.0, 1e-5, DEFAULT._replace(limiter_rel_width=1.0))
+        assert x.dtype == dtype and np.all(np.asarray(x) > 0.0)
 
 
 @pytest.mark.parametrize("field", sorted(GAPS))
