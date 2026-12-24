@@ -316,6 +316,8 @@ def test_nan_height_is_not_hidden(config, table, bank):
     aes, aod, *_ = sp.aes_sp_aop_profile(table, 550.0, oro, *weights, *f, z, dz, config)
     for a in (nwp, aes, aod[:, 0]):
         np.testing.assert_array_equal(jnp.isnan(a), jnp.arange(16) == 2)
+    factor = sp.nwp_cloud_num_limits(jnp.array([jnp.nan, 1.0]), jnp.array([1.0, jnp.nan]), config)
+    np.testing.assert_array_equal(factor, [0.1, 3.0] if config == HARD else [jnp.nan] * 2)      # hard: ICON's MAX, MIN
 
 
 @pytest.mark.parametrize("field", FIELDS)

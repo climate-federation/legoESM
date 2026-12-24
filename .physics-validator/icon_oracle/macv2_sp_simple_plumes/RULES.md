@@ -368,6 +368,10 @@ Stage D (jobs in the throwaway tree):
 | | f3, f4 taken for f1, f2 in the AES background | background factors: 1 |
 | 11933949 (commit 4a072e3ba0) | gradient to the layer thickness stopped in the AES interface | gradient to the state, `aes`: 1 |
 | | floor of the droplet factor with a kink at the upper end of its band only | continuity `floor`: 1 |
+| 11934173 (commit 1d6a5c0311) | gradient to the surface stopped in the droplet-factor interface | gradient to the state, `droplet_factor`: 1 |
+| | a year of 365 days in the AES, then in the NWP interface | week of the interfaces, `aes`, then `nwp`: 1 each |
+| | width check of the NWP plume kernel removed | illegal widths: 25 |
+| | Gaussian computed in float64 | output type in float32, three tables: 3 |
 
 ## Known failure conditions of ICON (not banked, votes D5 and F1)
 
@@ -567,6 +571,17 @@ Prompts and answers: `reviewD<round>_*` and `glm_D<round>_*` in the log director
 | codex D4 2 | the interfaces are compared with ICON on one date of an ordinary year, so a wrong year length in the interface alone would pass | confirmed; `test_interfaces_select_the_week_icon_selects` runs the nine edge dates after 1850, with mutants |
 | codex D4 3 | the manifest check counted lines, so one file named twice would pass | confirmed as possible; each file must have its own line |
 | codex D4 4, 5 | "byte-identical" in the summary and the routine table without its conditions; the centimetre case of the float32 underflow holds for the default only | confirmed; reworded |
+| GLM D1, Fortran side of the oracle (`reviewD1H1_glm.answer`, commit e67881da8f: FIX) 1 | nothing ties the order of the wrapper's arguments to ICON's dummies; a swap would compile | refuted by the comparison: ICON's own interfaces call the kernels themselves, and one port matches the bytes of the interfaces AND of the kernels called through the wrapper, so no argument is swapped |
+| GLM D1 2, 3 | the in-memory file accepts dimensions that do not match the values, and a name longer than its buffer | cannot happen with the driver (one array gives both), but cheap to refuse; two checks added |
+| GLM D1 4, 5, 6 | the bank comparison was gated on its text, not its exit status; the stop cases of the coverage build were not compared; a FIRST_BANK=1 job checks less | the first two changed; the third is the purpose of FIRST_BANK, and a bank counts only after a job without it |
+| GLM D1, fixtures and driver (`reviewD1H2_glm.answer`, commit e67881da8f: FIX) 1 | the optical depth and the factors f1..f4 are reused between calls without a check that they are unchanged | refuted: they are `INTENT(IN)` in ICON's kernels and in the wrapper, and the port, which recomputes them, matches every wavelength bit for bit |
+| GLM D1 2 | the comment on the stop case `-2**-55` reads as if week 53 were tested alone | reworded: `iyear < 1` holds too, in the same IF (stated under UNCOVERED) |
+| GLM D1 3, 6 | `compare` passes on equal subsets of the files; `same` ignores surplus arrays | the job requires each file anyway; both made strict |
+| GLM D1 4 | plume 1 of the table `switch` is active after 1865 | refuted: `year_weight[:, 0] = 0.0` clears all years before 1850-1865 are set |
+| GLM D1, port (`reviewD1P_glm.answer`, commit 1d6a5c0311: FIX) 1 | byte identity holds only with glibc's functions swapped in | true and stated in the docstring and at the top of this file; with XLA's functions the port meets ICON to 1e-11 (tested) |
+| GLM D1 2 | the docstring lists the gaps of the optical depth but not those of albedo and asymmetry | confirmed; added |
+| GLM D1 3 | the wrap and the east/west widths jump in longitude, so they are not "state independent" | the longitude is a coordinate of the grid, not model state (RULE 5, out of scope); the docstring now says that they are discontinuous in it |
+| GLM D1 4, 5 | the default returns NaN for a NaN or infinite droplet ratio, ICON a limit | true; `dNovrN` is finite for finite inputs, and a NaN is better seen than hidden; stated in the docstring and tested |
 | author of stage D | illegal widths were tested at one of the four functions that check them; the output type in float32 was not tested | both added |
 
 ## OPEN FOR COORDINATOR

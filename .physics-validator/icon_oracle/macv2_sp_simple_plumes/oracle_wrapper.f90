@@ -34,6 +34,7 @@ CONTAINS
     REAL(c_double), INTENT(IN) :: values(n)
     CHARACTER(LEN=32) :: fname
     INTEGER :: i
+    IF (nlen > LEN(fname)) ERROR STOP 'wrapper: variable name too long'
     fname = ''
     DO i = 1, nlen
       fname(i:i) = name(i)

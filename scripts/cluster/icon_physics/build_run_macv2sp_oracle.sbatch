@@ -114,15 +114,15 @@ for n in oracle r8 cov; do
 done
 $PY "$PV/run_oracle.py" compare "$OUT/fix_oracle" "$OUT/fix_r8" 2>&1 | tee "$OUT/compare_r8.log" || fail "compare oracle vs r8"
 $PY "$PV/run_oracle.py" compare "$OUT/fix_oracle" "$OUT/fix_cov" 2>&1 | tee "$OUT/compare_cov.log" || fail "compare oracle vs cov"
-cmp "$OUT/abort_cases_oracle.txt" "$OUT/abort_cases_r8.txt" || fail "abort cases differ oracle vs r8"
+for n in r8 cov; do cmp "$OUT/abort_cases_oracle.txt" "$OUT/abort_cases_$n.txt" || fail "abort cases differ oracle vs $n"; done
 if [ "${FIRST_BANK:-}" != 1 ]; then   # the banked outputs must exist and must not move (FIRST_BANK=1: before banking)
   for t in real synthetic clamp switch; do      # present, and named by the committed manifest (compare_port.py relies on it)
     [ -s "$PV/banked/$t.npz" ] || fail "banked $t.npz missing"
     grep -qxF "banked $(sha256sum < "$PV/banked/$t.npz" | cut -d' ' -f1)  ./$t.npz" "$PV/banked/manifest.txt" \
       && echo "banked $t.npz is the file of the committed manifest" || fail "banked $t.npz is not the file of its manifest"
   done
-  $PY "$PV/run_oracle.py" compare "$OUT/fix_oracle" "$PV/banked" 2>&1 | sed 's/^/banked: /' | tee "$OUT/compare_banked.log" || true
-  grep -q "RESULT compare BITWISE" "$OUT/compare_banked.log" || fail "banked fixtures moved"
+  $PY "$PV/run_oracle.py" compare "$OUT/fix_oracle" "$PV/banked" 2>&1 | sed 's/^/banked: /' | tee "$OUT/compare_banked.log" \
+    || fail "banked fixtures moved"   # pipefail: the comparison's own exit status
   cmp "$OUT/abort_cases_oracle.txt" "$PV/banked/abort_cases.txt" || fail "banked abort cases moved"
   (cd "$PV/banked" && sha256sum ./*.npz) | sed 's/^/banked /' >> "$OUT/manifest.txt"
 else

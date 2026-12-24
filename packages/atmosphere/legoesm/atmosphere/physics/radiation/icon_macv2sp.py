@@ -58,23 +58,26 @@ widths (``tests/atmosphere/test_icon_macv2sp_smooth.py``):
   1e-9 of optical depth;
 * the floor 1e-6 and the limits 0.1 and 3 of the droplet-number factor: relative band 0.01.
 
-State independent, ported exactly: the longitude wrap, east or west widths, the year and week
-index, ``MIN(1, 700 nm / lambda)``, the test ``year > 1850``.
+State independent, ported exactly: the longitude wrap and the east or west widths (functions of
+the grid's longitude and latitude, in which they are discontinuous), the year and week index,
+``MIN(1, 700 nm / lambda)``, the test ``year > 1850``.
 
 KNOWN DIFFERENCES FROM ICON.
 Smooth default against the hard limit, on the banked fixtures (per column in
 ``tests/atmosphere/icon_macv2sp_smooth_gaps.json``; relative to the largest value of the array):
-* a level 2 m above sea level loses plume optical depth, 2.6e-2 of the largest of any level; the
-  other levels of the column take it up, the column sum is ICON's;
-* a level 2 m below 15 km: 2.2e-2, in a plume given ``beta_b = 1.5``; nothing above 1e-15 in
-  ICON's own table, whose ``beta_b`` is 8 and more;
+* a level 2 m above sea level loses plume optical depth, 2.6e-2 of the largest of any level
+  (1.2e-2 in the mixed optical depth, 4.4e-2 in the mixed albedo); the other levels of the
+  column take it up, the column sum is ICON's;
+* a level 2 m below 15 km: 2.2e-2 (mixed 1.1e-2), in a plume given ``beta_b = 1.5``; nothing
+  above 1e-15 in ICON's own table, whose ``beta_b`` is 8 and more;
 * a level 2 m BELOW the orography, which a model grid does not have, gets plume aerosol where
-  ICON gives none: 1.9e-1 of the largest plume optical depth of any level, 8.9e-2 in the mixed
-  optical depth, 4.4e-3 in ``dNovrN``.  There the column sum is not ICON's;
+  ICON gives none: 1.9e-1 of the largest plume optical depth of any level (mixed 8.9e-2) with
+  the plumes' albedo and asymmetry instead of 1 and 0, and 4.4e-3 in ``dNovrN``.  There the
+  column sum is not ICON's;
 * the albedo and asymmetry of levels with an optical depth below 1e-9 change by up to their
   full value; the optical depth, its scattered part and its first moment by 3e-10 or less;
 * the droplet-number factor differs by at most 0.25 % within 1 % of the floor or a limit and
-  stays inside [0.1, 3].
+  stays inside [0.1, 3]; a NaN stays NaN, where ICON's MAX and MIN return a limit.
 
 In both forms:
 * Subnormal numbers: XLA on CPU flushes them to zero.  Where ICON's Gaussian factor is

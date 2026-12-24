@@ -190,7 +190,7 @@ ABORTS = {  # name: (entry, argument)
     "nwp_time_weight_day_0": ("nwp_time_weight", (2005, 0, 365, 0)),
     "nwp_time_weight_day_366_of_365": ("nwp_time_weight", (2005, 366, 365, 0)),
     "aes_time_weight_negative": ("aes_time_weight", -0.5),
-    # year_fr - FLOOR(year_fr) rounds to exactly 1: the only way to week 53 in the AES variant (vote F6, codex)
+    # year_fr - FLOOR(year_fr) rounds to exactly 1, so iweek = 53 (vote F6, codex); iyear < 1 holds too, in the same IF
     "aes_time_weight_minus_2_pow_55": ("aes_time_weight", -2.0 ** -55),
 }
 ABORT_EXPECT = {  # variant: (line on stderr, exit status)

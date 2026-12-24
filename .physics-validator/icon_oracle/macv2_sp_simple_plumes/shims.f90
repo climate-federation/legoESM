@@ -40,6 +40,7 @@ CONTAINS
     INTEGER, INTENT(IN) :: rank, dims(3)
     REAL(wp), INTENT(IN) :: values(:)
     INTEGER :: i
+    IF (SIZE(values) /= PRODUCT(dims(1:rank))) ERROR STOP 'shim: dimensions do not match the number of values'
     DO i = 1, nvars
       IF (vars(i)%name == name) EXIT
     END DO

@@ -170,7 +170,7 @@ class Case:
 
 
 def same(a, b):
-    return all(np.asarray(x).tobytes() == np.asarray(y).tobytes() for x, y in zip(a, b))
+    return all(np.asarray(x).tobytes() == np.asarray(y).tobytes() for x, y in zip(a, b, strict=True))
 
 
 def run_cloud_num(case, name, out, notes):
@@ -406,8 +406,8 @@ def aborts_mode(lib_path, out_txt, table_nc):
 def compare_mode(a, b):
     a, b = pathlib.Path(a), pathlib.Path(b)
     files, bad, n = sorted(a.glob("*.npz")), 0, 0
-    if not files or [f.name for f in files] != sorted(f.name for f in b.glob("*.npz")):
-        print(f"RESULT compare FAILED: file lists differ ({a} vs {b})")
+    if not sorted(fx.TABLES) == [f.stem for f in files] == sorted(f.stem for f in b.glob("*.npz")):
+        print(f"RESULT compare FAILED: not the files of the {len(fx.TABLES)} tables ({a} vs {b})")
         return False
     for fa in files:
         za, zb = np.load(fa), np.load(b / fa.name)
