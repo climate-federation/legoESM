@@ -62,7 +62,7 @@ RULE 4 search for the pressure kernels (repeated for the port on 2026-12-24, `pa
 | `run_oracle.py` | `fixtures`, `replay`, `levels`, `levels-replay`, `compare`, `aborts`, `uncovered` |
 | `scripts/cluster/icon_physics/build_run_pmsl_oracle.sbatch` | builds and runs everything; needs `EXPECT_SHA`, a worktree at that commit without local changes, a harness directory with committed files only, the six banked fixtures and the three banked level cases; `ORACLE_JOB_DONE` only if no gate failed |
 | `banked/` | `<case>.npz` (inputs `in_*`, settings `set_*`, ICON outputs `out_*`), `manifest.txt`, `extract_manifest.txt`, `coverage.txt`, `uncovered.txt`, `minmax_sites.txt` |
-| `banked/levels/` | the three level cases with the `manifest.txt`, `coverage.txt` and `uncovered.txt` of the job that wrote them (coverage: all nine cases together) |
+| `banked/levels/` | the three level cases with their `manifest.txt` (the one of `banked/`: job 11936237 wrote these files again, same bytes), `coverage.txt` and `uncovered.txt` (all nine cases together) |
 | `port/compare_port.py` | the JAX port against the banked outputs, bitwise, eager and jit; `--levels`: the level routines instead of the pressures; `--mutant SITE` plants one changed operation |
 | `port/smooth_gaps.py` | the gaps of the smooth default per column; writes `tests/atmosphere/icon_pmsl_smooth_gaps.json` |
 | `tests/atmosphere/test_icon_pmsl_oracle.py`, `test_icon_pmsl_smooth.py` | hard form and controls; gaps, gradients, jit |
@@ -99,7 +99,7 @@ Level indices are banked exactly as ICON has them: 1-based, in `1..nlev-1` (vote
 | `thresholds` | 268 x 6 | hand-set (`in_kextrap`, `in_wfac_extrap`, `in_zextrap`, `in_kpbl1`, `in_wfacpbl1`, `in_kpbl2`, `in_wfacpbl2`) | every arm of the per-column IFs except GME's last ELSE (reached by `nan_probe` only); exact ties with neighbours on either side. The `method < 3` abort is not a column case: it runs in its own process |
 | `free_random` | 200 x 12 | hand-set, random | wide ranges: T 190-330 K, terrain -500..8500 m, 10 % of the columns within 0.3 mm of sea level, weights for `kextrap` in [-0.5, 1] |
 | `nan_probe` | 17 x 6 | hand-set | 15 columns with one NaN input each, 2 finite twin columns (hard limit only) |
-| `smooth_bands` | 53 x 6 | hand-set | 0.3 and 0.7 of the way into each smoothing band of the port's default (vote C7), plus one column with sea level 5e-7 K warmer than the surface; the label names the switch |
+| `smooth_bands` | 53 x 6 | hand-set | 0.3 and 0.7 of the way into each smoothing band of the port's default (vote C7), plus one column with sea level 5e-7 K warmer than the surface; the label names the switch. The four columns for step 1 of SAI have their lowest level at 1600 m, where no inversion is restored; lower down step 3 repeats the gradient of step 1 and hides most of its gap (vote D4) |
 
 `icon_*` (recipe of vote Q17): half-level heights above ground `h_j = d1 j + (top - d1 nlev)(j/nlev)^3`,
 top 23 km, lowest layer `d1` 6-380 m so the lowest full level is about 3-190 m above ground; full levels are
@@ -149,7 +149,7 @@ padding: 5 slots in `icon_default`, 4 in `thresholds`, 8 in `free_random`, 15 in
 `icon_alt` (two full blocks). The `zextrap` padding is never set by ICON and is neither checked nor
 banked (vote Q26). No fixture file is written unless every case passed all of this.
 
-Banked size: 226,058 bytes for the six `.npz` files, 239,888 bytes with the text records.
+Banked size: 226,059 bytes for the six `.npz` files, 240,184 bytes with the text records.
 
 Level cases (vote L6), heights only, in `banked/levels/` (28,258 bytes for the three `.npz` files). Inputs `in_z_mc`,
 `in_z_ifc` (NaN except the surface height, the only entry ICON reads), `set_zpbl1`, `set_zpbl2`; outputs as in the
@@ -239,7 +239,7 @@ case `smooth_bands` (surface or lowest-level pressure 950 hPa), 0.3 / 0.7 of the
 | SAI 255.65 and 290.65 K (:442-445) | average with the limit | blend | same | 1.2 / 0.78 and 0.91 / 0.58 (2000 m) | none found |
 | SAI `MIN(298.15, T)` (:446) | `MIN` | `T` minus a C1 positive part of `T - 298.15` (vote C4) | same | 1.1 / 0.45 (2000 m) | `T <= 298.15`: exceeded by up to 0.0148 K (4/27 of the width) |
 | SAI lapse-rate clamps (:410-411) | `MAX`, `MIN` | `max_rel`, `min_rel`, exact outside about +-1 % of each limit | `limiter_rel_width` = 0.01 | 0.12 / 0.02 (-8 K/km), 0.07 / 0.014 (-5 K/km) | the gradient stays above -8 and below -5 K/km (`max_rel` >= MAX, `min_rel` <= MIN), but reaches the limits only outside the band |
-| formula choice `ABS(gradient) > 1e-4` (:302, :464, :473, :483) | IF / ELSE | blend of the two exponents over `|gradient|` = 1e-4 .. 1.02e-4 K/m (vote C6) | `comparison_rel_width` = 0.01 | IFS 8.7e-4 / 2.4e-4; SAI step 1 8.5e-8 / 2.4e-8, step 2 8.3e-4 / 2.4e-4, step 3 1.3e-5 / 3.7e-6 | none |
+| formula choice `ABS(gradient) > 1e-4` (:302, :464, :473, :483) | IF / ELSE | blend of the two exponents over `|gradient|` = 1e-4 .. 1.02e-4 K/m (vote C6) | `comparison_rel_width` = 0.01 | IFS 8.7e-4 / 2.4e-4; SAI step 1 1.5e-5 / 4.3e-6, step 2 8.3e-4 / 2.4e-4, step 3 1.3e-5 / 3.7e-6 | none |
 | the same choice, methods 3, 4, 5 with terrain within 1e-4 m of sea level (:300-308) | the first formula integrates over `MAX(1e-4,abs(z))`, the second over `z`; a temperature difference of 1e-8 K selects | always the second formula: `where(abs(z) < 1e-4, 0, gradient)` in front of the test, a selection on the height only (vote D1) | same (not 0) | no band: up to 1.3e-3 Pa in every such column in which ICON takes the first formula (`thresholds`, 240 K at terrain 0, method 3) | none; the default returns the surface pressure at terrain 0 exactly, ICON's method 3 does not |
 
 Largest gaps outside that case, all widths at default: GME 4.3 Pa (`free_random` 078: terrain 4627 m,
@@ -282,18 +282,20 @@ derivative that differs from the one with that switch hard in every band column;
 (1e-12, vote C10) on every banked column; the two overshoots. For the heights: `check_grads` (forward and reverse, step
 1e-4 m) of the four pressures through the level functions on all `icon_*` columns but the named ones on a kink; a non-zero
 derivative through the weight in each of them (exactly 0 with the weight frozen) but those named in the test for methods 3, 4 and 5:
-terrain 0 and 1e-5 m, where the temperature has no effect, and `special_05` of `icon_default`, which has the same temperature at both
+terrain 0 and 1e-5 m, where the pressure depends on the temperature by less than 1e-6 Pa/K, and `special_05` of `icon_default`, which has the same temperature at both
 levels of the pair; finite derivatives and jit equal to eager on
 all of them; the kink on the columns `ties below / tie / above` of `levels_columns` for each of the five searches; the slope
-of the start height. At terrain 0 and +-5e-5 m: 40,003 temperatures up to 0.3 K beyond 255 and 290.5 K, dense enough to hit the
-windows of the last switch.
+of the start height. For the last row of the table, at terrain 0 and +-5e-5 m and 60,007 temperatures up to 0.3 K beyond 255 and
+290.5 K: the pressure is the one of the mean-temperature formula (1e-11 relative; ICON's first formula is 6.7e-9 away), its slope in
+temperature is below 1e-4 Pa/K, its slope in the terrain height is hydrostatic. A window can fall between two temperatures, a change of
+formula cannot (vote D5).
 
 ## Evidence
 
 Logs: `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/nwp_pmsl/oracle_<job>.log`; build
 output: `/burg-archive/glab/users/pg2328/_icon2_build/nwp_pmsl/out/pmsl_<job>/`. All jobs ran on Intel Xeon
 Gold 6226R nodes, glibc 2.28, python 3.11.15, numpy 2.4.3 (the `cpu`, `glibc` and `python` lines of each log;
-`banked/manifest.txt` is the record of job 11922742).
+`banked/manifest.txt` is the record of job 11936237, which wrote all nine banked files).
 
 | job | commit | what it did | decisive log lines |
 |---|---|---|---|
@@ -308,8 +310,8 @@ Gold 6226R nodes, glibc 2.28, python 3.11.15, numpy 2.4.3 (the `cpu`, `glibc` an
 | 11922896 | 7cef83bb28 | rerun after review round 6 (the job file as it is now; node g006) | `RESULT fixtures 5 cases written to .../pmsl_11922896/fix_oracle`; `RESULT compare .../fix_oracle vs .../fix_r8: BITWISE`, likewise `fix_cov`, `fix_chk`; `RESULT compare <job tree>/.physics-validator/icon_oracle/nwp_pmsl/banked vs .../replay_banked: BITWISE`; `INFO regenerated fixtures equal the banked ones: BITWISE`; `RESULT uncovered: 36 entries in 6 routines`; `ORACLE_JOB_DONE` |
 
 - Fixtures written: `RESULT fixtures 5 cases written to .../pmsl_11922742/fix_oracle`, `fixture bytes 218815 total`
-  (the banked files: `thresholds.npz` from job 11922742; the other four have the same sha256 in jobs
-  11922657, 11922687, 11922708 and 11922742; `banked/manifest.txt` is the one of job 11922742).
+  (`thresholds.npz` is the file of job 11922742; the other four have the same sha256 in jobs 11922657, 11922687, 11922708 and
+  11922742). `smooth_bands.npz` is the file of job 11936237, which wrote the other eight again with the same sha256.
 - `-fdefault-real-8` control: bitwise equal. The log also shows `built oracle: 956cc251c555424c` and
   `built r8: 956cc251c555424c`: the two libraries are the same bytes, so the equality of their outputs
   holds by construction. It shows that the compiled code does not depend on the default REAL kind; it
@@ -388,6 +390,11 @@ Stage D (`testD_`, `testDo_`, `compareD_`, `rulesD_`, `oracleD_`, `extraD_`, `pr
 | 11935657 | 7ee4042248 | other repository checks (public surface, script layout, undefined names, import boundaries, latent heat, sigma pressure, federation plan, `test_param_collector.py`) | `3 failed, 3717 passed, 3207 skipped`: the three failures of `test_param_collector.py` that job 11932419 has on the branch point |
 | 11935746, 11935820 | 7ee4042248 | the two scans of the default (review record of stage D) | the numbers under "Why the last row" |
 | 11936007, 11936008 | d0f21a70ae | after the change of vote D1: comparison and new gap table; second scan again | `122 arrays, 122 BITWISE, 0 differ`, `60 arrays, 60 BITWISE, 0 differ`; `z=0.0 m=3 default limit 255.0: max|p-p_sfc|=0.000e+00 Pa, max|dp/dT|=0.000e+00 Pa/K` |
+| 11936178, 11936179, 11936180 | 15b6178754 | both test files; comparison and gap table | `58 passed`; `21 passed`; `122 arrays, 122 BITWISE, 0 differ`, `60 arrays, 60 BITWISE, 0 differ`, `GAPS_SAME_BYTES` |
+| 11936123 | 15b6178754 (mutant tree) | 24 of the tests with one planted change at a time (`mutantsD.sh`) | no change `24 passed`; without the lines of vote D1 `10 failed`; temperature of the IFS family frozen `9 failed`; sign of the mean-temperature exponent `5 failed`; hard 298.15 K cap at the default `1 failed`; `MUTANTS_DONE` |
+| 11936201 | 15b6178754 | size of the SAI jump at 500 m (`probeD_sai500.py`) | `largest step (-1354.7...` at 215 K; `codex example 300/297/303: 100481.8... 100717.8...` |
+| 11936237 | 35c34fed27 (mutant tree, no change planted) | oracle with the four `smooth_bands` columns of vote D4 | all control and replay compares `BITWISE`; `regenerated fixtures differ from the banked ones (not a gate): 7 arrays, smooth_bands` (heights and five pressures); `RESULT uncovered: 36 entries in 6 routines`; `ORACLE_JOB_DONE` |
+| 11936261 | the same with that file banked | comparison and gap table | `60 arrays, 60 BITWISE, 0 differ`; of 181 gaps (all widths) the four of these columns changed |
 
 The jobs of the reviewed head are named in the pull request.
 
@@ -448,8 +455,10 @@ outcome (result 0). Also not compiled: the OpenACC variant of `start_idx_diff_th
 - Methods 3, 4 and 5 with terrain within 1e-4 m of sea level: the default does not reproduce ICON's constant-gradient formula
   there (up to 1.3e-3 Pa, vote D1).
 - The level index and weight are exact, not smoothed: they read heights only, which ICON keeps fixed. A caller whose
-  heights are model state gets a pressure that is continuous but has kinks in the heights, as long as the heights decrease
-  downward (section "Smooth default").
+  heights are model state gets kinks where a level passes the height searched for (section "Smooth default"), and with
+  SAI a jump where the lowest level passes `-extrapol_dist` (500 m) above the target: ICON applies the limits 255.65 and
+  290.65 K beyond that distance only. At 950 hPa the jump is -1.35 kPa for a column of 215 K at the lowest level, +0.24 kPa for
+  one of 303 K, 0 between 256 and 290 K, at the hard limit and at the default widths alike (job 11936201).
 - The UNCOVERED list above, and the gaps of the smooth default (switch table).
 
 ## Votes (Claude / GLM / codex; majority wins)
@@ -551,13 +560,16 @@ the shared queue; the prompts called them D1-D10). The measurements they refer t
 | H9 | artificial temperature of the kink test, 280 K + 6 K sin(1.7 k) at level k (A) | A | A | A | A |
 | H10 | one helper `kernels_from_heights` in `port/compare_port.py` for the bitwise comparison and the gradient test (A) | A | A | A | A |
 
-Stage D (2026-12-24; `voteD1_*`; codex job 11935881; GLM through the shared queue, answer `voteD1_glm.answer`).
+Stage D (2026-12-24; `voteD1_*`, `voteD4_*`; codex jobs 11935881, 11936200; GLM through the shared queue, answers
+`voteD1_glm.answer`, `voteD4_glm.answer`).
 
 | id | question | Claude | GLM | codex | result |
 |---|---|---|---|---|---|
 | D1 | default of methods 3, 4, 5 for terrain within 1e-4 m of sea level: nothing, recorded as a limit (A) / always the mean-temperature formula (B) | B | B | B | B |
 | D2 | switched by `comparison_rel_width`, the width of this IF (A) / by any width that is not 0 (B) | A | A | A | A |
 | D3 | tests: value and both derivatives at terrain 0 and 5e-5 m inside the windows; the columns with terrain 0 and 1e-5 m go back into the gradient test with respect to heights (A) | A | A | A | A |
+| D4 | `smooth_bands`, four columns for step 1 of SAI: lowest level at 1600 m instead of 100 m, computed again by ICON (A) / leave them (B) | A | A | A | A |
+| D5 | sea-level test: also the value at every sample, 1e-11 relative, and samples at 0.1 and 0.2 K beyond a limit (A) / the samples only (B) | A | A | A | A |
 
 Notes on the votes.
 - H2: codex first preferred 1e-3 m because the prompt said that this step agrees to 2.5e-7 in every column. That was wrong for
@@ -749,7 +761,15 @@ The agent of this stage did not write the code. The verification set was run fir
   the gap table no entry changed; 68 were added to `comparison_rel_width` and the same 68 to `all`.
 
 The reviews by codex and GLM after that are recorded in the text of the pull request and in `verdicts.txt` in the log
-directory, so that the reviewed commit stays the last one.
+directory, so that the reviewed commit stays the last one. The findings that led to a change:
+
+Round 1, commit 15b6178754. codex (job 11936182, `reviewD1_codex.out`): **FIX**, no BUG.
+1. The text promised a continuous pressure for heights that are state; SAI jumps where the lowest level passes 500 m above sea level, as in
+   ICON -> measured (job 11936201) and said in the docstring and under "Known limits".
+2. The sea-level test missed the narrowest window that had been measured (1.7e-7 K wide) and did not check the value -> vote D5.
+3. The band columns for step 1 of SAI also had step 3 in its band -> vote D4.
+4. "No effect of the temperature" at 1e-5 m of terrain: it is small, not zero -> said with its size.
+5. "Bit for bit" at zero widths needs glibc's `exp` and `log` -> said in the docstring.
 
 ## OPEN FOR COORDINATOR
 
