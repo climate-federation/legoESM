@@ -79,6 +79,9 @@ Smooth default against the hard limit, on the banked fixtures (per column in
 In both forms:
 * Subnormal numbers: XLA on CPU flushes them to zero.  Where ICON's Gaussian factor is
   subnormal (a column tens of standard deviations from a plume) the port returns 0.
+* A column without a level between 0 and 15 km gives NaN, as ICON's 0/0 does.  In float32 this
+  starts earlier: from a lowest level of about 14 km on, the profile of a plume with a large
+  ``beta_b`` underflows at every level.
 * ICON's AES geometry factors are cached in model memory and recomputed only while
   ``f1(jcs, 1) < 0``; here the caller keeps them (``f`` argument, vote H7).
 * For ``year <= 1850`` ICON's AES interface leaves ``x_cdnc`` undefined; the port returns
@@ -400,7 +403,7 @@ def nwp_sp_plume_profile_550(table: MACv2SPTable, time_weight, time_weight_bg, z
     config = _validated(config)
     prof, beta_sum = _beta_profile(table, eta, dz, config)
     above = _above_orography(z, oro, config.orography_rel_width)
-    prof = if_(above[..., None], prof / beta_sum[:, None, :], 0.0)
+    prof = if_(above[..., None], stable_div(prof, beta_sum[:, None, :]), 0.0)
     gauss = _feature_gaussians(table, lon, lat)
     f_an = (time_weight * table.ftr_weight) * gauss
     f_bg = (time_weight_bg * table.ftr_weight) * gauss
@@ -476,7 +479,7 @@ def aes_sp_aop_profile(table: MACv2SPTable, lam, oro, time_weight, time_weight_b
     z_beta = as_weight(_above_orography(z, oro, config.orography_rel_width), z.dtype)
     eta = fmax_gf10(0.0, fmin_gf10(1.0, z / _PLUME_TOP_M))
     prof, beta_sum = _beta_profile(table, eta, dz, config)
-    prof = prof / beta_sum[:, None, :] * z_beta[..., None]
+    prof = stable_div(prof, beta_sum[:, None, :]) * z_beta[..., None]
     cw_an = (time_weight[0] * f1) * table.aod_spmx + (time_weight[1] * f2) * table.aod_spmx
     cw_bg = (time_weight_bg[0] * f3) * table.aod_fmbg + (time_weight_bg[1] * f4) * table.aod_fmbg
     aod_550 = prof * cw_an[:, None, :]

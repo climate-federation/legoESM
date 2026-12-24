@@ -14,7 +14,9 @@ Exit status: 0 all bitwise, 4 a completed comparison with a difference, 1 a cras
 """
 import argparse
 import functools
+import hashlib
 import importlib.util
+import io
 import os
 import platform
 import subprocess
@@ -71,8 +73,13 @@ def use_glibc(m):
 
 
 def cases(directory):
+    """(table, its arrays) for every banked table; each file must be the one the oracle job's manifest names."""
+    manifest = (Path(directory) / "manifest.txt").read_text().splitlines()
     for name in TABLES:
-        with np.load(Path(directory) / f"{name}.npz") as z:
+        raw = (Path(directory) / f"{name}.npz").read_bytes()
+        if f"banked {hashlib.sha256(raw).hexdigest()}  ./{name}.npz" not in manifest:
+            raise RuntimeError(f"{name}.npz is not the file named in manifest.txt")
+        with np.load(io.BytesIO(raw)) as z:
             yield name, dict(z)
 
 

@@ -5,6 +5,7 @@ Bank, rules and the comparison script: ``.physics-validator/icon_oracle/macv2_sp
 import importlib.util
 import os
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -64,6 +65,16 @@ def test_one_changed_operation_is_detected(mutant, arrays):
     r = _compare("--mutant", mutant)
     assert r.returncode == cp.MISMATCH_EXIT and "NOT ALL BITWISE" in r.stdout, r.stdout[-4000:] + r.stderr[-4000:]
     assert re.search(arrays, r.stdout), r.stdout
+
+
+def test_the_bank_is_the_one_of_the_oracle_job(tmp_path):
+    """compare_port.py takes inputs and outputs from one file, so a wrong file would agree with itself."""
+    for f in ("manifest.txt", "real.npz"):
+        shutil.copy(PV / "banked" / f, tmp_path)
+    assert next(cp.cases(tmp_path))[0] == "real"
+    shutil.copy(PV / "banked" / "synthetic.npz", tmp_path / "real.npz")
+    with pytest.raises(RuntimeError, match="real.npz is not the file"):
+        next(cp.cases(tmp_path))
 
 
 def _host_inputs(z):

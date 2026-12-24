@@ -64,52 +64,66 @@ def _columns(z):
     return [jnp.asarray(z[f"in_{k}"]) for k in ("z", "dz", "oro", "lon", "lat")]
 
 
+def _aes_inputs(table, bank):
+    date = cp.date(bank["switch"]["in_full_date"])
+    weights = sp.aes_set_time_weight(table, sp.aes_year_fraction(date))
+    z, dz, oro, lon, lat = _columns(bank["switch"])
+    return z, dz, oro, weights, sp.aes_precalc_sp_aop_profile(table, lon, lat)
+
+
 def _plume_aod(table, bank, variant, col, lev, config, height):
     """550 nm optical depth at one level of table "switch" as a function of that level's height: of plume 4
     from the NWP kernel, of all plumes from the AES kernel."""
-    z, dz, oro, lon, lat = _columns(bank["switch"])
-    z, date = z.at[col, lev].set(height), cp.date(bank["switch"]["in_full_date"])
     if variant == "nwp":
-        weights = sp.nwp_set_time_weight(table, date)
-        return sp.nwp_sp_plume_profile_550(table, *weights, z, dz, oro, lon, lat, config)[0][col, lev, 3]
-    weights = sp.aes_set_time_weight(table, sp.aes_year_fraction(date))
-    f = sp.aes_precalc_sp_aop_profile(table, lon, lat)
-    return sp.aes_sp_aop_profile(table, 550.0, oro, *weights, *f, z, dz, config)[1][col, lev]
+        z, *rest = _columns(bank["switch"])
+        weights = sp.nwp_set_time_weight(table, cp.date(bank["switch"]["in_full_date"]))
+        return sp.nwp_sp_plume_profile_550(table, *weights, z.at[col, lev].set(height), *rest, config)[0][col, lev, 3]
+    z, dz, oro, weights, f = _aes_inputs(table, bank)
+    return sp.aes_sp_aop_profile(table, 550.0, oro, *weights, *f, z.at[col, lev].set(height), dz, config)[1][col, lev]
 
 
-def _present(table, config, x):
-    """Plume optics at 550 nm for a total optical depth x * 1e-9."""
-    aod_550 = x * 1e-9 * (jnp.linspace(0.05, 0.15, 9) / 0.9)[None, None, :]
-    _, ssa, asy = sp.nwp_sp_aop_profile_wavelength(table, 550.0, aod_550, config)
-    return jnp.array([ssa[0, 0], asy[0, 0]])
+def _present(table, bank, variant, config, x):
+    """Albedo and asymmetry of the plumes at 550 nm at a level whose optical depth is x * 1e-9."""
+    if variant == "nwp":
+        aod_550 = x * 1e-9 * (jnp.linspace(0.05, 0.15, 9) / 0.9)[None, None, :]
+        _, ssa, asy = sp.nwp_sp_aop_profile_wavelength(table, 550.0, aod_550, config)
+        return jnp.array([ssa[0, 0], asy[0, 0]])
+    z, dz, oro, weights, (f1, f2, f3, f4) = _aes_inputs(table, bank)
+
+    def optics(k):                                      # aod, ssa, asy at column 5, level 4 for k times the plumes
+        out = sp.aes_sp_aop_profile(table, 550.0, oro, *weights, k * f1, k * f2, f3, f4, z, dz, config)
+        return [a[5, 4] for a in out[1:]]
+    return jnp.array(optics(x * 1e-9 / optics(1.0)[0])[1:])
 
 
-def _present_mixed(table, bank, config, x):
+def _present_mixed(table, bank, variant, config, x):
     """Mixed optics at the top level (above 15 km, no plume) for a background optical depth x * 1e-9."""
     z = bank["switch"]
     host = [jnp.asarray(z[f"in_{k}"])[:1] for k in ("lon_rad", "lat_rad", "zf", "dz_td", "oro")]
     aod, ssa, asy = (jnp.full((1, 16, 1), v) for v in (1.0e-9, 0.9, 0.6))
-    out = sp.nwp_add_bc_aeropt_splumes(table, (2005, 182, 365, 0), *host, jnp.array([14000.0]), jnp.array([15000.0]),
-                                       aod * x, ssa, asy, config=config)
+    add = {"nwp": sp.nwp_add_bc_aeropt_splumes, "aes": sp.aes_add_bc_aeropt_splumes_opt}[variant]
+    out = add(table, (2005, 182, 365, 0), *host, jnp.array([14000.0]), jnp.array([15000.0]), aod * x, ssa, asy,
+              config=config)
     return jnp.array([out[1][0, -1, 0], out[2][0, -1, 0]])
 
 
 def _probe(name, table, bank, config):
     """x in (0, 1) across the smoothing band of one switch -> the outputs behind it, of order one."""
-    if "-" in name:                                     # a height switch of one kernel, "-nwp" or "-aes"
-        name, variant = name.split("-")
-        band, oro = 5.0e-4 * 15000.0, float(bank["switch"]["in_oro"][11])
-        top = int(np.argmin(np.abs(bank["switch"]["in_z"][0] - 15000.0)))
-        # column, level, height at x, the end of the band where the smooth form is ICON's (the unit of the result)
-        col, lev, height, end = {"sea_level": (2, 0, lambda x: band * x, 1.0),
-                                 "plume_top": (7, top, lambda x: 15000.0 - band * x, 1.0),
-                                 "orography": (11, 0, lambda x: oro - band * x, 0.0)}[name]
+    name, _, variant = name.partition("-")
+    band, oro = 5.0e-4 * 15000.0, float(bank["switch"]["in_oro"][11])
+    top = int(np.argmin(np.abs(bank["switch"]["in_z"][0] - 15000.0)))
+    # column, level, height at x, the end of the band where the smooth form is ICON's (the unit of the result)
+    heights = {"sea_level": (2, 0, lambda x: band * x, 1.0),
+               "plume_top": (7, top, lambda x: 15000.0 - band * x, 1.0),
+               "orography": (11, 0, lambda x: oro - band * x, 0.0)}
+    if name in heights:
+        col, lev, height, end = heights[name]
         aod = functools.partial(_plume_aod, table, bank, variant, col, lev)
         unit = float(aod(HARD, height(end)))
         return lambda x: aod(config, height(x)) / unit
     return {
-        "presence_plume": lambda x: _present(table, config, x),
-        "presence_mixed": lambda x: _present_mixed(table, bank, config, x),
+        "presence_plume": lambda x: _present(table, bank, variant, config, x),
+        "presence_mixed": lambda x: _present_mixed(table, bank, variant, config, x),
         "floor": lambda x: sp.nwp_cloud_num_limits(1.0e-6, 1.0e-6 * (1.0 + 0.02 * (x - 0.5)), config),
         "lower_limit": lambda x: 10.0 * sp.nwp_cloud_num_limits(0.1 * (1.0 + 0.02 * (x - 0.5)), 1.0, config),
         "upper_limit": lambda x: sp.nwp_cloud_num_limits(3.0 * (1.0 + 0.02 * (x - 0.5)), 1.0, config),
@@ -117,8 +131,8 @@ def _probe(name, table, bank, config):
 
 
 HEIGHT_CLIPS = ("sea_level-nwp", "sea_level-aes", "plume_top-nwp", "plume_top-aes")
-SWITCHES = HEIGHT_CLIPS + ("orography-nwp", "orography-aes", "presence_plume", "presence_mixed", "floor",
-                           "lower_limit", "upper_limit")
+SWITCHES = HEIGHT_CLIPS + ("orography-nwp", "orography-aes", "presence_plume-nwp", "presence_plume-aes",
+                           "presence_mixed-nwp", "presence_mixed-aes", "floor", "lower_limit", "upper_limit")
 
 
 @pytest.mark.parametrize("name", SWITCHES)
@@ -173,6 +187,27 @@ def test_default_gradients_are_finite_on_every_column(name, dtype, bank):
     for g, what in zip(grads, ("zf", "dz", "z_sfc", "aod", "ssa", "asy")):
         assert g.dtype == dtype and bool(jnp.all(jnp.isfinite(g))), what
     assert float(jnp.max(jnp.abs(grads[0]))) > 0.0 and float(jnp.max(jnp.abs(grads[1]))) > 0.0
+
+
+def test_single_precision_gradient_of_a_high_column(bank):
+    """Lowest level at 12.5 km: the profile of the plume with beta_b = 35 sums to 1e-23, whose square, formed by
+    the derivative of a plain division, underflows.  (No surface on Earth is above 9 km.)"""
+    z = bank["real"]
+    table = jax.tree.map(lambda a: a.astype(jnp.float32), cp.parameter_table(sp, z))
+    date, oro = cp.date(z["in_full_date"]), jnp.zeros(1, jnp.float32)
+    lon, lat = table.plume_lon[4:5], table.plume_lat[4:5]
+    zh = jnp.linspace(11900.0, 30000.0, 17, dtype=jnp.float32)[None]
+
+    def lowest_level(z, dz):
+        nwp, _ = sp.nwp_sp_plume_profile_550(table, *sp.nwp_set_time_weight(table, date), z, dz, oro, lon, lat)
+        _, aes, *_ = sp.aes_sp_aop_profile(
+            table, 550.0, oro, *sp.aes_set_time_weight(table, sp.aes_year_fraction(date)),
+            *sp.aes_precalc_sp_aop_profile(table, lon, lat), z, dz)
+        return nwp[0, 0, 4], aes[0, 0]
+
+    for g in jax.jacrev(lowest_level, argnums=(0, 1))(0.5 * (zh[:, 1:] + zh[:, :-1]), jnp.diff(zh)):
+        for d in g:
+            assert d.dtype == jnp.float32 and bool(jnp.isfinite(d).all()) and float(jnp.abs(d).max()) > 0.0
 
 
 def test_default_gradient_to_the_plume_table(bank):
@@ -231,12 +266,12 @@ def test_default_keeps_the_column_optical_depth_and_the_limits(table, bank):
 def test_nan_height_is_not_hidden(config, table, bank):
     """One NaN height makes the optical depth and droplet ratio of its column NaN, as in ICON (the sum of the
     profile is NaN); the other columns are untouched."""
-    z, dz, oro, lon, lat = _columns(bank["switch"])
-    z, date = z.at[2, 3].set(jnp.nan), cp.date(bank["switch"]["in_full_date"])
-    _, nwp = sp.nwp_sp_plume_profile_550(table, *sp.nwp_set_time_weight(table, date), z, dz, oro, lon, lat, config)
-    aes, aod, *_ = sp.aes_sp_aop_profile(
-        table, 550.0, oro, *sp.aes_set_time_weight(table, sp.aes_year_fraction(date)),
-        *sp.aes_precalc_sp_aop_profile(table, lon, lat), z, dz, config)
+    z, *rest = _columns(bank["switch"])
+    z = z.at[2, 3].set(jnp.nan)
+    weights = sp.nwp_set_time_weight(table, cp.date(bank["switch"]["in_full_date"]))
+    _, nwp = sp.nwp_sp_plume_profile_550(table, *weights, z, *rest, config)
+    _, dz, oro, weights, f = _aes_inputs(table, bank)
+    aes, aod, *_ = sp.aes_sp_aop_profile(table, 550.0, oro, *weights, *f, z, dz, config)
     for a in (nwp, aes, aod[:, 0]):
         np.testing.assert_array_equal(jnp.isnan(a), jnp.arange(16) == 2)
 

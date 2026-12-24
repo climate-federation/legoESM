@@ -132,6 +132,9 @@ tail -1 "$OUT/coverage.log"
 objdump -dr --no-show-raw-insn "$OUT/build/oracle/mo_bc_aeropt_splumes.o" "$OUT/build/oracle/mo_bc_aeropt_splumes_opt.o" \
   > "$OUT/objdump.txt"
 $PY "$PV/run_oracle.py" sites "$OUT/objdump.txt" "$OUT/libm_sites.txt" || fail "call-site list"
+if [ "${FIRST_BANK:-}" != 1 ]; then   # the same lines and branches reached, the same libm calls in the same order
+  for f in coverage.txt libm_sites.txt; do cmp "$OUT/$f" "$PV/banked/$f" || fail "banked $f moved"; done
+fi
 du -ch "$OUT"/fix_oracle/*.npz | tail -1 | sed 's/^/fixture size: /'
 if [ -s "$OUT/failures.txt" ]; then echo "ORACLE_JOB_FAILED $OUT"; exit 1; fi
 echo "ORACLE_JOB_DONE $OUT"
