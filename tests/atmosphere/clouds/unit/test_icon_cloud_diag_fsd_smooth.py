@@ -177,8 +177,8 @@ def test_float32_values_and_vjp(name):
     assert all(np.isfinite(np.asarray(v)).all() for v in vjp(jax.tree.map(jnp.ones_like, out))[0].values())
 
 
-@pytest.mark.parametrize("itype_wcld,t,p", [(1, 100.0, 1.0), (1, 76.0, 100.0), (2, 100.0, 1.0), (2, 76.0, 100.0),
-                                            (2, 40.0, 100.0)])
+@pytest.mark.parametrize("itype_wcld", [1, 2])
+@pytest.mark.parametrize("t,p", [(100.0, 1.0), (76.0, 100.0), (40.0, 100.0)])
 @pytest.mark.parametrize("qv", [0.0, 1e-18, 1e-9])
 def test_float32_vjp_at_a_tiny_saturation_humidity(itype_wcld, t, p, qv):
     """100 K at 1 Pa: the spread is near 2e-20, whose square underflows in float32.  At 76 K one

@@ -127,7 +127,6 @@ __param_spec__ = {
 _ZSIG_MAX = 1.0e-3                   # max. standard deviation of the saturation deficit [kg/kg]
 _ZCLWFAK = 0.005                     # in-cloud water as a fraction of saturation humidity
 _ZUC = 0.95                          # critical relative humidity constant
-_SPREAD_FLOOR = 1.0e-30              # [kg/kg] default form only: keeps dq / sig defined where qs underflows
 
 # --- calculate_fsd_mod PARAMETERs and literals (mo_fsd.f90) ---
 _ZR12 = 1.3                          # 1D-to-2D variability enhancement (Hill et al. 2015)
@@ -265,12 +264,14 @@ def icon_cloud_diag(t, qv, qc, pp, p0, rcld, ps, consts, cfg: IconCloudDiagConfi
     qs = icon_aes_specific_humidity(
         tetens_vapor_pressure(_exp, c["c1es"], c["c3les"], c["c4les"], c["tmelt"], tl), pres)
     dq = qt - qs
+    tiny = jnp.finfo(qs.dtype).tiny                # default form only: qs underflows in float32 below 76 K
     gam = 1.0 / (1.0 + c["alvdcp"] * _dqsatdT(c, qs, tl))
 
     if cfg.itype_wcld == 1:
         zsigma = pres / ps[:, None]
         uc = _ZUC - c["uc1"] * zsigma * (1.0 - zsigma) * (1.0 + c["uc2"] * (zsigma - 0.5))
-        x = _pos(sw, _min(sw, 1.0, clc_diag * ((stable_div(qt, qs) - uc) / (c["ucl"] - uc))))
+        qs_div = jnp.where(qs == 0.0, tiny, qs) if sw.diff else qs
+        x = _pos(sw, _min(sw, 1.0, clc_diag * ((stable_div(qt, qs_div) - uc) / (c["ucl"] - uc))))
         clc = x * x
         ql = qs * _ZCLWFAK
         r = (1.0 - uc) / (c["ucl"] - uc)
@@ -284,7 +285,7 @@ def icon_cloud_diag(t, qv, qc, pp, p0, rcld, ps, consts, cfg: IconCloudDiagConfi
     if cfg.comparison_rel_width > 0:
         # minimum spread instead of ICON's grid-scale arm, the limit of this arm for sig -> 0; abs: qs is
         # negative where the vapour pressure exceeds p / o_m_rdv (270 K at 80 Pa; ICON does not call it there)
-        sig = _max(sw, sig, cfg.comparison_rel_width * jnp.abs(qs) + _SPREAD_FLOOR)
+        sig = _max(sw, sig, cfg.comparison_rel_width * jnp.abs(qs) + tiny)
     else:
         sig = jnp.where(grid_scale, 1.0, sig)      # these cells take the grid-scale arm below
     q = stable_div(dq, sig)                        # x / y; its derivative never forms sig**-2

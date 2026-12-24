@@ -372,7 +372,7 @@ cell built inside the band. Both from job 11932348 (`port/smooth_gaps.py`), stor
 | :188 | `MAX(0, x)`, then squared | C1 positive part, scale 1 | positive part | 0.44 (of 2.5e-5) |
 | :195 | `dq > 0`: liquid water jumps by the factor `1 + clc_diag` | step over `0 < dq < 0.01 (qt + qs)` | comparison | 0.018 |
 | :206 | `MIN(zsig_max, rcld)` | C1 min | limiter | 3.8e-4 |
-| :211-213 | `sig <= 0` with `SIGN(1, dq)`: cover jumps 0 to 1 at `dq = 0` | no separate arm: the spread is at least 1 % of `abs(qs)` + 1e-30 kg/kg (C1 max; votes G2, J1, K3) and the Gaussian arm is used; cover ramps over `abs(dq) < 0.016 qs` | comparison; the join by limiter | 0.34; 3.8e-4 |
+| :211-213 | `sig <= 0` with `SIGN(1, dq)`: cover jumps 0 to 1 at `dq = 0` | no separate arm: the spread is at least 1 % of `abs(qs)` + the smallest normal number (C1 max; votes G2, J1, K3) and the Gaussian arm is used; cover ramps over `abs(dq) < 0.016 qs` | comparison; the join by limiter | 0.34; 3.8e-4 |
 | :216-217 | `MAX(0, x)`, `MIN(1, x)` of the Gaussian cover | C1 positive part, C1 min | positive part, limiter | 0.25 (of 5e-3); 2.0e-3 |
 | :218 | `q <= -q_crit`: no liquid water | step over `0 < q + q_crit < 0.02 q_crit` | comparison | 0.50 (of 9e-7 kg/kg) |
 | :220 | `q >= zq_max`: all excess condenses | step over `0 < zq_max - q < 0.01 (q_crit + zq_max)` | comparison | 2.1e-3 |
@@ -494,7 +494,7 @@ turned a decision. G8 is 2 to 1: GLM wanted the layer-depth clamps left hard bec
 | J1 | negative `qs` (UNCOVERED 7): A minimum spread from `abs(qs)`; B leave it and document; C raise or clip | A | - | A | A |
 | K1 | stratocumulus weight: A linear blend; B smooth OR through `if_`, slope 0 at exactly 0 and 1 | A | - | - | - |
 | K2 | RH branch: A reject a `clc_diag` that rounds to 1 in float32; B only exactly 1 | A | - | - | - |
-| K3 | spread underflow in float32 at 76 K: A floor of 1e-30 kg/kg; B document a lower temperature limit | A | - | - | - |
+| K3 | spread underflow in float32 at 76 K: A add a floor, the smallest normal number of the dtype; B document a lower temperature limit | A | - | - | - |
 
 Reviewer remarks not turned into items, with the reason: GLM (B, round 2) asked for a policy for
 the unassigned `fsd` cells: `fsd` is INTENT(INOUT), so those cells are defined to keep the
