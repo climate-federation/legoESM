@@ -172,14 +172,15 @@ sha256, harness sha256, the `prepare:` lines, sha256 of the banked `.npz`), `cov
 byte-identical to the bank (`cmp`). Proof that a fresh build reproduces all four: job 11932200 (commit f473eabe7a, log
 `oracle_11932200.log`): `banked: RESULT compare BITWISE (239 arrays, 4 files)`, the same line for the control build and
 the coverage build, `RESULT aborts ALL STOPPED: 9 cases` three times, `ORACLE_JOB_DONE`; coverage, stop cases and libm
-call sites unchanged. `banked/manifest.txt` is the manifest of that job. The rest of this section is stage A's record of
+call sites unchanged. `banked/manifest.txt` is the
+manifest of job 11934866, which repeated that proof after the harness checks added in stage D. The rest of this section is stage A's record of
 the first three tables.
 
 The bank was written by job 11922773 (commit 27ea2803a0, log
 `icon_port_jobs/scope2/macv2_sp_simple_plumes/oracle_11922773.log`); the lines below are quoted from that log.
 `real.npz` and `clamp.npz` are byte-identical to the ones first written by job 11922682; `synthetic.npz` was
 regenerated after the synthetic table changed (review 3). Every later job rebuilds everything and must reproduce
-the bank; the last one is job 11933953 (commit 4a072e3ba0), which also compared coverage and call sites with the bank.
+the bank; the last one is job 11934866 (commit 63d847e4e7), which also compared coverage and call sites with the bank.
 
 - `RESULT compare BITWISE (170 arrays, 3 files)` for oracle against the `-fdefault-real-8` control. The two
   libraries are byte-identical (`built oracle: 2ebedc505bdc986e`, `built r8: 2ebedc505bdc986e`): the flag does not
