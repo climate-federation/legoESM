@@ -35,7 +35,7 @@ The four routines of mo_aerosol_util.f90 are marked "later unit" in `docs/icon_p
 the old file is unchanged. Land, snow, plant cover, tiles, land-use class and soil type are plain input arrays (user decision: no land code).
 
 Helpers from files outside the scheme, compiled as verbatim spans and not rows of the JSON (Q11): `calc_ustar` and `rel_hum`
-(`mo_util_phys.f90:116, 280`; ported on branch `feat/icon2-nwp_util_phys` as `icon_nwp_util_phys.calc_ustar` and `.rel_hum`) and `nabla2_scalar`
+(`mo_util_phys.f90:116, 280`; already ported: `legoesm.atmosphere.physics.icon_nwp_util_phys.calc_ustar` and `.rel_hum`) and `nabla2_scalar`
 (`mo_math_laplace.f90:362`, which calls iconmath's `nabla2_scalar_lib`).
 
 RULE 4 search (edit tree, 2026-12-24): `grep -rnI -i -E "aerosol_sources|kok2014|kok et al|fecan|raupach|grythe|jaegl|saltation|so4_nucleation|calc_ccrit|2d.?aerosol|aerosol.?2d"
@@ -236,9 +236,11 @@ slot of the two-block layout could pass where NaN is right. Every layout now run
 Votes asked in round 2 (Claude / GLM / codex): V1 the second filling is the number -7e77: A / A / A. V2 the added columns and the added diffusion case: A / A / A. V3 the mirror's grouping stays as it is and is
 documented (B: rewrite it operation by operation): A / A / A.
 
+Round 3, the difference since round 2, on `353a8117cf` (codex job 11942291; GLM): SHIP / SHIP, no new finding. After it only this file changed, and origin/main was merged (below).
+
 ## HANDOFF
 
-Branch `feat/icon2-nwp_2d_aerosol_sources` (from origin/main `73fadbb1b3`), edit tree `/burg-archive/glab/users/pg2328/_icon2_nwp_2d_aerosol_sources_edit`,
+Branch `feat/icon2-nwp_2d_aerosol_sources` (from origin/main `73fadbb1b3`; origin/main `20e33182ee` merged once, as the coordinator allowed, to bring in the nwp_util_phys port), edit tree `/burg-archive/glab/users/pg2328/_icon2_nwp_2d_aerosol_sources_edit`,
 job tree `..._job`. Prompts, answers, logs, job ids: `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/nwp_2d_aerosol_sources/`
 (`oracle.sh` checks the job tree out at the pushed head and submits the oracle job; `try.sh` runs the harness scripts against an existing library).
 
@@ -247,16 +249,15 @@ Stage A done:
   three times "BITWISE (540 arrays)" (r8, cov, chk), the bank reproduced from its own inputs ("banked vs replay_banked: BITWISE (540 arrays)"),
   "RESULT uncovered list equals the banked one", one bit changed on purpose reported ("DIFF dust2d_random.npz/out_aerosol", "1 arrays differ"), "ORACLE_JOB_DONE".
   The `.npz` files were first written by job 11942226 and have the same sha256 in job 11942259.
-- harness review by codex and GLM, below.
+- harness review by codex and GLM: three rounds, above; both SHIP.
 
 Next, stage B (hard port):
-1. Reuse `calc_ustar` and `rel_hum` of `atmosphere/physics/.../icon_nwp_util_phys.py` (branch `feat/icon2-nwp_util_phys`; not in this branch's base). If main lacks it when stage B
-   starts, tell the coordinator; do not write a second one.
+1. Reuse `calc_ustar` and `rel_hum` of `legoesm.atmosphere.physics.icon_nwp_util_phys` (in this branch since the merge); do not write a second one. `rel_hum` returns percent, the driver divides by 100.
 2. Measure `core/operators_icon.nabla2_cell` (it sums with `jnp.sum` over the four coefficients) against `out_nabla2` of the `diffusion_*` cases; its argument is a grid object with `geofac_n2s` and `c2e2co`
    (self first), the bank stores `in_neighbor` (0-based, 3) and `in_geofac_n2s` (4, centre first).
 3. Follow the operand orders of S2 and the groupings of S4. The point cases (`dust_*`, `ssa_*`, `so4_*`, `scalars`) come before the drivers.
 4. Shared-file rule: a new entry of `param_collector.SPEC_MODULES` goes directly after `legoesm.atmosphere.physics.microphysics.prognostic_aerosol`.
+5. Tests load the scheme's scripts under names of their own (brief, "Test helpers must not share module names"): `fixtures.py`, `run_oracle.py` and a later `compare_port.py` exist for other schemes too.
 
 Open votes: none. OPEN FOR COORDINATOR:
-- `calc_ustar` / `rel_hum` must be on main before stage B.
 - The four "later unit" rows of `docs/icon_port/schemes/nwp_tegen_aerosol_optics.json` are carried by this scheme now; the old file is unchanged.
