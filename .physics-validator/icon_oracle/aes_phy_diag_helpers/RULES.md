@@ -82,8 +82,8 @@ disassembly of the oracle object, `banked/arithmetic_sites.txt` (job 11922760; i
 |---|---|---|---|
 | T1 | `(MIN(...))**2`, integer exponent | real(8), gfortran 10.2 `-O0`: one `mulsd %xmm0,%xmm0`, no `pow` call | `jnp.square(x)` (one multiplication `x * x`) |
 | T2 | `MIN(8._wp, 80000._wp/p)` (:180) | one `minsd %xmm1,%xmm0` with `xmm0 = 80000/p`, `xmm1 = 8.0` (constants read from `.rodata`): `(r < 8) ? r : 8`, so a NaN ratio gives 8 | hard form `icon_switches.fmin_gf10(_P_LOW_PA / p, _RATIO_CAP)`. The operand order cannot be seen in the outputs: `r` is NaN only for NaN `p`, and NaN `p` takes the ELSE branch of :189, which never reads `zprat`; there is no signed-zero tie against 8 |
-| T3 | `EXP(1._wp - zprat)` (:190) | real(8) `-O0`: a call to glibc `exp` (one `R_X86_64_PLT32 exp` relocation), glibc 2.28 | bitwise comparison needs the glibc `exp` hook of the existing compare scripts (`cloudice_1mom/port/compare_port.py::glibc_exp_hook`) |
-| T4 | `80000._wp/p` with `p = 0`, subnormal, negative, `-0` | IEEE division, ICON has no guard: `+inf` -> `MIN` gives 8; `-inf` or a negative ratio passes `MIN` and is squared | plain division, no clamp. `p = 0` and the smallest positive double are in `dn_default` / `dn_alt`; negative, `-0`, `+-inf`, NaN only in `dn_nonfinite`. XLA CPU flushes the subnormal `p` to a zero of the same sign, which gives the same ratio (`+-inf`) |
+| T3 | `EXP(1._wp - zprat)` (:190) | real(8) `-O0`: a call to glibc `exp` (one `R_X86_64_PLT32 exp` relocation), glibc 2.28 | bitwise comparison needs the glibc `exp` hook of the existing compare scripts (`aes_muphys/port/compare_port.py::glibc_hook`) |
+| T4 | `80000._wp/p` with `p = 0`, subnormal, negative, `-0` | IEEE division, ICON has no guard: `+inf` -> `MIN` gives 8; `-inf` or a negative ratio passes `MIN` and is squared | plain division, no clamp. `p = 0` and the smallest positive double are in the three finite cases; negative, `-0`, `+-inf`, NaN only in `dn_nonfinite`. XLA CPU flushes the subnormal `p` to a zero of the same sign, which gives the same ratio (`+-inf`) |
 | T5 | `IF (p .LT. 80000._wp) ... ELSE zn2*1.e6_wp` (:189) | branch on TRACED pressure; NaN `p` -> ELSE | hard: `if_(p < 80000, aloft, zn2*1e6)`, which is `jnp.where`; smooth default see "Switches" |
 | T6 | `lland = sftlf > 0`, `lglac = sftgif > 0`, `IF (lland .AND. .NOT. lglac)` (:170-182) | static surface masks, state-independent (RULE 5 out of scope); NaN, `-0.0`, negative -> false; smallest positive double -> true | exact boolean selection of `(cn1lnd, cn2lnd)` or `(cn1sea, cn2sea)`. A glacier cell with land takes the SEA numbers. XLA CPU flushes subnormals, so its `5e-324 > 0` is False (measured, job 11931966); `_positive` tests the bits instead: integer view `> 0` and not NaN (vote M4) |
 | T7 | `1.e6_wp*(zn1+(zn2-zn1)*(EXP(...)))` and `zn2*1.e6_wp` | disassembly order: `subsd` (`zn2 - zn1`), `call exp`, `mulsd`, `addsd zn1`, `mulsd 1e6` (grouping only, as in T8) | same grouping; do not factor `1e6` out or merge the two branches |
@@ -331,7 +331,7 @@ A finding is treated as a hypothesis and checked before any edit.
 | reviewer, commit | findings | outcome |
 |---|---|---|
 | codex, b214d695d5 (job 11932243, `review5_codex_answer.txt`): FIX | (b1) `_positive` read `uint8(255)` as negative; (b2) an int32 pressure truncated the droplet numbers; (b3) two statements in this file contradicted the logs (negative outputs of `dn_nonfinite`; which fixtures see `<=`); (b4) the gap script would drop a column with a NaN hard output; (b5) this file claimed the test asserts the cell counts; the eager/jit test's absolute tolerance hid the 9.6e-20 output; (b6) three rounded numbers | b1, b2 confirmed: new test red on the old code (job 11932316, 3 failed: 2.2e8 and 6e7 instead of 2.2025e8, and a TypeError for boolean masks), green after inputs are promoted to floating point (job 11932331). b3-b6 confirmed by reading the logs, text and scripts corrected; the new gap table equals the stored one byte for byte (job 11932333, `SAME_AS_STORED`) |
-| GLM, fa1efe9a7c | not obtained yet: HTTP 429 (rate limit) on every attempt with the code since the vote | prompt kept as `review5_glm_prompt.txt`; owed |
+| GLM, fa1efe9a7c | NOT OBTAINED: direct calls were refused (HTTP 429); the request is in the shared queue as `glm/q/aes_phy_diag_helpers_review5_1.prompt` (copy: `review5_glm_prompt.txt`) | owed; stage D reads the `.answer` file |
 
 ## OPEN FOR COORDINATOR
 
@@ -366,7 +366,7 @@ Stage D (review by both, then the pull request) is next.
   - hard port: job 11932332, `RESULT port-vs-oracle (hard): 4 fixtures, ALL BITWISE`; the seven one-site
     mutants each noticed (same log);
   - smooth default: job 11932333, gap table `SAME_AS_STORED`; largest gaps in "Switches on traced state";
-  - tests: job 11932331, `26 passed`;
+  - tests: job 11932331, `26 passed`; again on 3e9d499645 with the parameter-spec gate: job 11932896, `125 passed`;
   - rule checks: job 11932514 `15375 passed, 4 skipped` (contracts, parameter specs, inline coefficients,
     constants, saturation, private imports); job 11932515 `1 failed, 142 passed` (dispatch, strict
     validation, formulas; the failure is `exner_potential_temperature`); job 11932516 `3 failed, 45 passed`
@@ -380,5 +380,10 @@ Stage D (review by both, then the pull request) is next.
   <job tree>/scripts/cluster/icon_physics/build_run_aes_phy_diag_oracle.sbatch`.
 - Existing files changed by the branch: one line in `packages/ml/legoesm/training/param_collector.py`
   (`SPEC_MODULES`, directly after `legoesm.land.soil_albedo`, as the coordinator asked).
+- Missing: GLM's answer to the end-of-B check of the port. The request (port, tests, both scripts, log lines) was put
+  in the shared queue once, on 2026-12-24 at 09:54: `/burg-archive/glab/users/pg2328/icon_port_jobs/glm/q/
+  aes_phy_diag_helpers_review5_1.prompt`; the answer appears beside it as `.answer`. Do not submit it again: read
+  the answer first in stage D and measure its findings. Codex's answer (FIX) is handled, but codex has not
+  seen the corrected code.
 - Open votes: none.
 - OPEN FOR COORDINATOR: the three items of the section above.
