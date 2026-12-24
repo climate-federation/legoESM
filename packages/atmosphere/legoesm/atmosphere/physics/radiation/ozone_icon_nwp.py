@@ -418,7 +418,8 @@ def _tropopause_coupling(o3, temp, pres, k850, latw, icpl_o3_tp, cfg):
     w_down = in_range * jnp.sum(jnp.where(ktp_below.T, wfac[:, None], 0.0), axis=0)
     out = (1.0 - (w_up + w_down)) * o3 + (up + w_down * o3_375)
     # ICON stops the run here: tropopause found, no 100 hPa level (vote V19)
-    return jnp.where((first < 2) & (jnp.sum(tropopause) > 0.0), jnp.nan, out)
+    found = (latw > 0.0) & (jnp.sum(tropopause) > 0.0)
+    return jnp.where(found & (first < 2), jnp.nan, out)
 
 
 def calc_o3_gems(zo3, tuning, pres_ifc, dpres_mc, pres, temp, k850, lat, *, icpl_o3_tp,

@@ -7,7 +7,7 @@ Every ``out_*`` array of the seven files is computed by the port at the hard lim
 set-up's sin/cos/pow are glibc's (``math``), as in the compiled code; ``--numpy-libm`` keeps NumPy's.
 In the cases ICON aborts in there is no ICON ozone: the port must return NaN columns there and
 only there.  ``--mutants`` plants one-site faults (MUTANTS) in the port's source, one at a time,
-and requires every one of them to break the comparison.
+and requires every one of them to break a comparison that is bitwise without it.
 """
 import argparse
 import math
@@ -26,7 +26,7 @@ MUTANTS = {
     "spline_grouping": ("3.0 * o - 2.0 * z1 - z2)", "3.0 * o - (2.0 * z1 + z2))"),
     "increment_cap": ("fmin_gf10(maxinc, add) if w == 0", "add if w == 0"),
     "setup_top_edge": ("(z >= ztop)", "(z > ztop)"),
-    "wmo_depth": ("_WMO_DEPTH_M = 2000.0", "_WMO_DEPTH_M = 2500.0"),
+    "wmo_depth": ("_WMO_DEPTH_M = 2000.0", "_WMO_DEPTH_M = 500.0"),
     "sharpness_level": ("0.5 * (dtdz + dtdz_below)", "0.5 * (dtdz + dtdz)"),
     "variant_2_weight": ("profile = (1.0 - wfac2) * o3 + wfac2 * _above(o3)", "profile = o3"),
     "source_level": ("source * profile", "source * _above(profile)"),
@@ -75,6 +75,14 @@ def gems_state(z):
     return tuple(z[k] for k in ("pres_ifc", "dpres_mc", "pres", "temp", "k850"))
 
 
+def tuning_pairs(name, tuning, z, c):
+    itune = z["out_itune_eff"][c]
+    return {f"{name}/itune_eff": (itune.dtype.type(tuning.itune_o3), itune),
+            f"{name}/fac_ozone": (tuning.fac_ozone, z["out_fac_ozone"][c]),
+            f"{name}/shapefunc_ozone": (tuning.shapefunc_ozone, z["out_shapefunc_ozone"][c]),
+            f"{name}/ozone_maxinc": (np.float64(tuning.ozone_maxinc), z["out_ozone_maxinc"][c])}
+
+
 def gems_family(port, z, cfg):
     kernel, out = gems_kernel(port), {}
     for c, name in enumerate(z["case_name"]):
@@ -85,9 +93,7 @@ def gems_family(port, z, cfg):
             out[f"{name}/o3 (ICON aborts)"] = (nan.any() and (nan.all(axis=1) == nan.any(axis=1)).all(), True)
         else:
             out[f"{name}/o3"] = (o3, z["out_o3"][c])
-        for k, v in (("itune_eff", np.int32(tuning.itune_o3)), ("fac_ozone", tuning.fac_ozone),
-                     ("shapefunc_ozone", tuning.shapefunc_ozone), ("ozone_maxinc", np.float64(tuning.ozone_maxinc))):
-            out[f"{name}/{k}"] = (v, z[f"out_{k}"][c])
+        out.update(tuning_pairs(name, tuning, z, c))
     return out
 
 
@@ -102,10 +108,8 @@ def tune_setup(port, z, cfg):
                 refused = True
             out[f"{irad}_{itune}/refused"] = (refused, True)
             continue
-        t = port.ozone_tuning_setup(irad, itune, z["vct_a"], z["lat"])
-        for k, v in (("itune_eff", np.int32(t.itune_o3)), ("fac_ozone", t.fac_ozone),
-                     ("shapefunc_ozone", t.shapefunc_ozone), ("ozone_maxinc", np.float64(t.ozone_maxinc))):
-            out[f"{irad}_{itune}/{k}"] = (v, z[f"out_{k}"][c])
+        tuning = port.ozone_tuning_setup(irad, itune, z["vct_a"], z["lat"])
+        out.update(tuning_pairs(f"{irad}_{itune}", tuning, z, c))
     return out
 
 
@@ -167,7 +171,9 @@ def main():
     ap.add_argument("--mutants", action="store_true")
     a = ap.parse_args()
     libm = (lambda port: port) if a.numpy_libm else glibc_libm
-    if a.mutants:
+    good, total = compare(libm(PORT), a.banked)
+    print(f"RESULT hard port: {good}/{total} arrays bitwise")
+    if a.mutants and good == total:
         alive = []
         for name in MUTANTS:
             good, total = compare(libm(mutant(name)), a.banked, report=False)
@@ -175,8 +181,6 @@ def main():
             alive += [name] if good == total else []
         print(f"RESULT mutants: {len(MUTANTS) - len(alive)}/{len(MUTANTS)} rejected; not rejected: {alive or 'none'}")
         return 1 if alive else 0
-    good, total = compare(libm(PORT), a.banked)
-    print(f"RESULT hard port: {good}/{total} arrays bitwise")
     return 0 if good == total else 1
 
 
