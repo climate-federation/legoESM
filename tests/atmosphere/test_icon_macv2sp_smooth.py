@@ -27,12 +27,15 @@ _spec.loader.exec_module(cp)
 HARD = sp.MACv2SPConfig(**sp.ICON_MACV2SP_HARD_LIMIT)
 DEFAULT = sp.MACv2SPConfig()
 FIELDS = sp.MACv2SPConfig._fields
-# field: (table/group, its columns whose input lies inside the band; date pairs for "limits")
-BANDS = {"sea_level_rel_width": ("switch/plume", "2 3".split()),
-         "plume_top_rel_width": ("switch/plume", "7 8".split()),
-         "orography_rel_width": ("switch/plume", "11 12".split()),
-         "presence_width": ("real/mixed", "0 1".split()),       # the columns without background aerosol
-         "limiter_rel_width": ("switch/limits", "1 2 3 6 7 8 11 12 13".split())}
+# field: (table, output arrays of both variants that the switch acts on, columns whose input lies inside the band;
+# for the limits the date pairs)
+_AOD = ("nwp_aod_550", "aes_wl_aod", "nwp_add_aod", "aes_add_aod")
+BANDS = {"sea_level_rel_width": ("switch", _AOD, "2 3"),
+         "plume_top_rel_width": ("switch", _AOD, "7 8"),
+         "orography_rel_width": ("switch", _AOD + ("nwp_dnovrn", "aes_dnovrn"), "11 12"),
+         "presence_width": ("real", tuple(f"{v}_{k}_{o}" for v in ("nwp", "aes") for k in ("wl", "add")
+                                          for o in ("ssa", "asy")), "0 1"),
+         "limiter_rel_width": ("switch", ("cloud_num_fac_per_date",), "1 2 3 6 7 8 11 12 13")}
 
 
 @pytest.fixture(scope="module")
@@ -55,9 +58,10 @@ def test_recorded_gap_per_column(field, icon_gaps):
 
 def test_every_switch_has_a_recorded_gap_in_its_band():
     assert set(BANDS) == set(FIELDS)
-    for field, (case, columns) in BANDS.items():
-        recorded = GAPS[field][case]
-        assert set(columns) <= set(recorded) and min(recorded[c] for c in columns) > 1e-5, field
+    for field, (name, arrays, columns) in BANDS.items():
+        for array in arrays:
+            recorded = GAPS[field][f"{name}/{array}"]
+            assert min(recorded.get(c, 0.0) for c in columns.split()) > 1e-5, (field, array)
 
 
 def _columns(z):

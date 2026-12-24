@@ -246,8 +246,9 @@ value except 20 subnormal ones (rule T23): no rule T1-T22 had to be revised. The
 
 Evidence common to all rules: `port/compare_port.py`, last run job 11932512 (commit 0a308abb9b, log `cmp_11932512.log`):
 `RESULT port-vs-oracle (hard, mutant=none): 92/92 arrays, 24 subnormal oracle values as zero, ALL BITWISE`. 89 of the 92
-are compiled-ICON outputs; the other three compare the port's fractional year with the harness's `in_aes_year_fr`,
-which the AES interface confirms date by date. A mutant changes one operation in the source text of the port; each must end
+are compiled-ICON outputs; the other three compare the port's fractional year with the harness's `in_aes_year_fr`. ICON
+does not return its own fractional year; for every banked date after 1850 its AES interface selects the same weights as
+the kernel does with the harness's number. A mutant changes one operation in the source text of the port; each must end
 `NOT ALL BITWISE` with exit status 4 (same log). Common assumptions: real(8), glibc 2.28 functions through host
 callbacks, no fused multiply-add, columns independent.
 
@@ -291,21 +292,27 @@ pins the count. No downstream array differs.
 ## Smooth default (stage C, RULE 5)
 
 `MACv2SPConfig` holds five widths; `ICON_MACV2SP_HARD_LIMIT` sets all to 0 = ICON. Gaps are measured by
-`port/smooth_gaps.py` (job 11932199, commit f473eabe7a) with one field at its default, relative to the largest value of
-the output array, and stored per table, output group and column in `tests/atmosphere/icon_macv2sp_smooth_gaps.json`.
+`port/smooth_gaps.py` (job 11933282, commit 62102c682d) with one field at its default, relative to the largest value of
+the output array, and stored per table, output array and column in `tests/atmosphere/icon_macv2sp_smooth_gaps.json`
+(until stage D the maximum over a group of arrays was stored; the 514 old numbers are the maxima of the new ones).
+"plume" below: optical depth per plume and the plume optics at the kernel wavelengths; "mixed": optics returned by the
+interfaces; "scattering moments": ssa tau and g ssa tau of the mixed optics.
 
 | site | ICON form | smooth form | field, default | largest recorded gap | invariant broken |
 |---|---|---|---|---|---|
-| `eta` at 0 (NWP :313-314, AES :314, :343) | `MAX(0, q)**(beta_a-1)`, `q = z/15000` | `q**(beta_a-1) * step(q)`; the C1 ramp is 0 for `q <= 0` and 1 for `q >= width` | `sea_level_rel_width` 5e-4 (7.5 m) | 2.6e-2 plume, 4.4e-2 mixed optics, 1.2e-2 scattering moments (`switch` column 2, level at 2 m); 0 in `real`, `synthetic` | none: column optical depth kept to rounding |
-| `eta` at 1 (same lines) | `(1 - MIN(q, 1))**(beta_b-1)` | `(1-q)**(beta_b-1) * step(1-q)` | `plume_top_rel_width` 5e-4 | 2.2e-2 plume, 1.1e-2 mixed (`switch` column 7, 2 m below 15 km, `beta_b = 1.5`); 0 in `real`, `synthetic` | none: as above |
-| `z >= oro` (NWP :323, AES :313) | 1 or 0 | 1 for `z >= oro`, C1 ramp to 0 below it | `orography_rel_width` 5e-4 | 9.8e-1 plume (albedo of a level ICON leaves empty), 8.9e-2 mixed, 4.4e-3 number (`switch` column 11, 2 m below) | below the orography the column keeps part of the depth ICON drops |
+| `eta` at 0 (NWP :313-314, AES :314, :343) | `MAX(0, q)**(beta_a-1)`, `q = z/15000` | `q**(beta_a-1) * step(q)`; the C1 ramp is 0 for `q <= 0` and 1 for `q >= width` | `sea_level_rel_width` 5e-4 (7.5 m) | 2.6e-2 plume optical depth, 1.2e-2 mixed optical depth and scattering moments, 4.4e-2 mixed albedo (`switch` column 2, level at 2 m); 0 in `real`, `synthetic` | none: column optical depth kept to rounding |
+| `eta` at 1 (same lines) | `(1 - MIN(q, 1))**(beta_b-1)` | `(1-q)**(beta_b-1) * step(1-q)` | `plume_top_rel_width` 5e-4 | 2.2e-2 plume optical depth, 1.1e-2 mixed optical depth, 5.5e-3 mixed asymmetry (`switch` column 7, 2 m below 15 km, `beta_b = 1.5`); 0 in `real`, `synthetic` | none: as above |
+| `z >= oro` (NWP :323, AES :313) | 1 or 0 | 1 for `z >= oro`, C1 ramp to 0 below it | `orography_rel_width` 5e-4 | 1.9e-1 plume optical depth, 9.8e-1 plume asymmetry (of a level ICON leaves empty), 8.9e-2 mixed optical depth, 4.4e-3 `dNovrN` (`switch` column 11, 2 m below) | below the orography the column keeps part of the depth ICON drops |
 | `ssa_prof > TINY`, `aod_prof > TINY` (NWP :456-466, AES :409-420), `ssa > TINY`, `aod > TINY` (NWP :625-635, AES :638-648) | ratio, or 0, 1, the un-normalised value | C1 blend of the two over `TINY < x < TINY + width` | `presence_width` 1e-9 (optical depth) | 1.0 plume, 9.3e-1 mixed (albedo and asymmetry of levels with optical depth below 1e-9), 2.9e-10 scattering moments | none |
 | `MAX(1e-6, ref)`, `MAX(0.1, fac)`, `MIN(.., 3)` (NWP :773-774) | hard | `max_rel`, `min_rel` | `limiter_rel_width` 0.01 | 2.5e-3 at the upper limit, 8.3e-4 at the floor, 8.3e-5 at the lower limit, relative to the largest factor 3 (0.25 % of the limit itself in each case) | none: the factor stays in [0.1, 3] |
 
-The normalisation `prof/beta_sum` uses the ramped values, so the first two rows move optical depth between levels only.
+The normalisation `prof/beta_sum` (through `stable_div`, same value, derivative without `beta_sum**2`) uses the ramped values, so the first two rows move optical depth between levels only.
 A level at or below 0 m has no plume aerosol in either form when `beta_a > 1`; for `beta_a <= 1` ICON gives a finite or
 infinite value there (K3) and the smooth form 0 (no such table exists). K2 is kept: a column without a level between 0
-and 15 km is NaN in both forms (vote W8).
+and 15 km is NaN in both forms (vote W8). Single precision, measured on columns of ICON's table (job 11933243, commit
+ab6569af3b): values agree with double precision to 8e-7 and gradients to 6e-5 relative for lowest levels up to 10 km;
+at 12 and 13 km the values were right and the gradients NaN, which `stable_div` cures; from 14 km on the profile of the
+plume with `beta_b = 35` underflows at every level and the result is NaN. No surface on Earth is above 9 km.
 
 Why the ramps exist: at `q = 0` the derivative of `q**(beta_a-1)` is infinite for `beta_a < 2` (six of the nine plumes of
 `real` have `beta_a` below 2), and the same holds at 15 km for `beta_b < 2`; the test
@@ -339,6 +346,15 @@ Mutants of the smooth form and of the other tests (throwaway tree, one change ea
 | | supplied geometry factors ignored | cached geometry factors |
 | | shipped `exp` wrong by 1e-9 | shipped math functions |
 | | profile not normalised | column optical depth at a plume centre |
+
+Stage D (jobs in the throwaway tree):
+
+| job | change in the port | tests that fail |
+|---|---|---|
+| 11933240 (commit f9e215300e) | gradient through the AES height stopped | gradient of the three AES height switches, infinite slope of the two AES clips: 5 |
+| | AES orography test hard | gradient and continuity `orography-aes`: 2 |
+| | mask of the ramped power written as `not (x > 0)` | NaN height, default: 1 |
+| | unchanged | none, 64 passed |
 
 ## Known failure conditions of ICON (not banked, votes D5 and F1)
 
@@ -499,6 +515,22 @@ GLM through the `ask_glm` tool on 2026-12-24, vote X through the shared queue (a
 | codex check | removing the 1850 skip or ignoring supplied cached factors could pass the comparison | true of the comparison, not of the test file: `test_no_plumes_up_to_1850` and `test_cached_geometry_factors_are_used_as_given` cover both (mutants above) |
 | codex check | the arrays counted include Python-generated year fractions | confirmed; stated in the audit record |
 | GLM check of the hard port (2026-12-24, formulas pasted from commit 0a308abb9b): SHIP for NaN-free inputs, otherwise FIX | it assumed that `MIN(1, q)` and `MAX(1e-6, ref)` compare their first argument first, so a NaN wavelength or reference would differ | refuted by the object code of job 11932200 (`objdump.txt`): `movsd ref,%xmm1; maxsd %xmm0,%xmm1` is `(ref > 1e-6) ? ref : 1e-6`, and `minsd %xmm1,%xmm0` with `xmm0 = 700/lambda` is `(q < 1) ? q : 1`, as rule T5 and the port have it. Shown the object code, GLM withdrew the point: `VERDICT: SHIP` (answer in `glm_hard_check.txt` of the log directory) |
+
+### Stage D (adversarial review of the whole branch by codex and GLM)
+
+Prompts and answers: `reviewD<round>_*` and `glm_D<round>_*` in the log directory.
+
+| who | finding | outcome |
+|---|---|---|
+| author of stage D, before the first round | the check_grads probes of the height switches ran on the NWP kernel only; the AES kernel clips and masks at its own lines | confirmed; AES probes added, with mutants |
+| author of stage D | a NaN height was turned into an empty level by the default, where ICON's column becomes NaN | confirmed by reading and by the mutant above; the NaN now stays (vote Y6), test added |
+| codex D1 (job 11933191, commit ab6569af3b: FIX) 1 | float32: a column whose levels lie just below 15 km gives 0/0, and at 12 km the derivative of the plain division overflows | measured (job 11933243): true from 14 km (value) and 12 km (gradient) on, not below 10 km. The division goes through `stable_div`; the underflow is recorded in the docstring, not rescaled (vote Z2), because no surface on Earth is above 9 km |
+| codex D1 2 | the two probes of the optical-depth switches ran on the NWP routines only | confirmed; AES probes added, with mutants |
+| codex D1 3 | the recorded gap is the maximum over a group of arrays of both variants, so a change in one array can hide | confirmed: the group maximum 9.8e-1 (asymmetry) hid the 1.9e-1 of the plume optical depth below the orography; gaps are now stored per array (vote Z1) |
+| codex D1 4 | compare_port.py trusts the banked files: a swapped file agrees with itself | confirmed as possible; the files must match the sha256 in `banked/manifest.txt`, test added |
+| codex D1 5 | the oracle job does not check the coverage it reports; an emptied routine table would pass | confirmed as possible; the job compares `coverage.txt` and `libm_sites.txt` with the bank |
+| codex D1 6 | an assignment to the INTENT(INOUT) optics that ICON skipped would not be seen by a prefill | true and stated under "Harness rules"; no change: the coverage list shows every line of both interfaces executed, and it is compared now |
+| codex D1 7 | two sentences of this file claimed too much (fractional year; last commit that changed the port) | confirmed; reworded |
 
 ## OPEN FOR COORDINATOR
 
