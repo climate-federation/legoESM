@@ -1,7 +1,7 @@
 # ICON aerosol for radiation: Tegen climatology, CAMS interpolation, dust factor - ForTress rules (CLAUDE.md RULE 6)
 
-Status: **stages A and B done** (compiled oracle, banked fixtures; hard-form JAX port, bitwise). Not wired to any model.
-The smooth default is stage C. The last section, HANDOFF, is what the next stage reads first.
+Status: **stages A, B and C done** (compiled oracle and banked fixtures; hard-form JAX port, bitwise; smooth differentiable default).
+Not wired to any model. Next is stage D, the review. The last section, HANDOFF, is what the next stage reads first.
 
 Oracle: ICON release-2026.10-public `7de853356c`. Two files hold the scheme,
 `src/atm_phy_schemes/mo_aerosol_util.f90` (sha256 `c308012a...68c5fe`) and
@@ -182,8 +182,8 @@ everything that depends only on latitude or longitude, the 2-D switches, `k850`,
 
 ## Stage B: the port and its audit records
 
-Port: `packages/atmosphere/legoesm/atmosphere/physics/radiation/icon_tegen_aerosol.py` (hard form only; no smoothing, contract
-or parameter spec yet). Comparison: `port/compare_port.py`. Test: `tests/atmosphere/test_icon_tegen_aerosol_oracle.py`.
+Port: `packages/atmosphere/legoesm/atmosphere/physics/radiation/icon_tegen_aerosol.py`; this section describes its hard limit
+(all smoothing widths 0). Comparison: `port/compare_port.py`. Test: `tests/atmosphere/test_icon_tegen_aerosol_oracle.py`.
 
 RULE 4 search before writing (edit tree): `grep -rn "c1es\|_SATPRES" packages src` for the saturation curve,
 `grep -rn "def .*seq.*sum\|def seqsum"` for ordered sums, `grep -rn "def .*interp"` for vertical interpolation,
@@ -215,6 +215,52 @@ Audit records. "Seen by" names the change of one operation in `compare_port.py` 
 Without the glibc hooks the same bank gives (largest absolute difference in `zaeq`, optical depths up to a few units):
 5.3e-15 with the fixed XLA flags (job 11933826), 8.4e-15 with XLA's default flags (job 11933827), where the
 interpolated climatology and `tunefac` also move by 1 and 20 units in the last place. No CAMS, table, band or column-sum array moves.
+
+## Stage C: the smooth default (CLAUDE.md RULE 5)
+
+Three width fields of `IconTegenAerosolConfig`, each 0.01 by default; 0 is ICON's hard form, `ICON_TEGEN_AEROSOL_HARD_LIMIT`
+sets all three to 0. A width above 1 raises. The helpers are `max_rel`, `min_rel`, `positive_part_rel` and
+`validate_smoothing_width` of `core/smooth.py`; only the arc of the CAMS interpolation is new code.
+RULE 4 search for that arc: `grep -n "^def " packages/core/legoesm/core/smooth.py` (it has minima, maxima, steps and staircases, no
+corner of a piecewise linear function) and `grep -rniE "bezier|tangent parabola|round.*corner|smooth.*interp" packages src --include=*.py`
+(no such interpolation).
+
+"Gap" = largest change of a layer value in a banked column when this switch alone is smooth, relative to the largest layer
+value of the column (same aerosol type; job 11934167). "Columns" = banked columns with a gap. Every switch has columns inside its band in the
+bank of stage A, so no fixture was added (vote C9).
+
+| switch (`_SWITCHES`) | ICON form, line of mo_nwp_aerosol.f90 | smooth form | width field | largest gap | columns | bound kept |
+|---|---|---|---|---|---|---|
+| `reference_pressure` | `MAX(pref_aerdis, 0.95 p_sfc)` :1049 | `max_rel`, exact outside +-1 % | `limiter_rel_width` | 2.1e-2 (`tegen_edges_111` 28, exactly at the tie: the largest possible); dust 7.0e-3 | 19 | at or above 0.95 p_sfc |
+| `stability_floor` | `MAX(0, dT/dz + g/cp)` :1104 | `positive_part_rel`, band 0 to 1.5e-4 K/m (1 % of the range 1.5/100) | `positive_part_rel_width` | 4.7e-4 (`tegen_111` 21) | 4 | not negative |
+| `stability_cap` | `MIN(1.5, 100 x)` :1104 | `min_rel` | `limiter_rel_width` | 1.8e-3 (`tegen_edges_111` 37, at the tie) | 9 | at most 1.5 |
+| `saturation` | `MIN(1, rh)` :1099 | `min_rel` | `limiter_rel_width` | 3.0e-2 (`tegen_111` 31); 4.8e-2 at exactly saturated air by arithmetic, `P(1)/P(0.9975)` with the growth polynomial P | 19 | at most 1 |
+| `growth_cap` | `MIN(2, P(rh))` :1100 | `min_rel` | `limiter_rel_width` | 1.1e-3 (`tegen_111` 10) | 17 | growth factor at least 0.5 |
+| `background` | `MAX(organics, background)` :1106 | `max_rel` | `limiter_rel_width` | 4.4e-4 (`tegen_011` 15) | 5 | at or above the background |
+| `tropopause` | `MAX(0, x)`, `x = 10 (p_trop - p)/p_trop` :1095 | `positive_part_rel`, band 0 to 0.01 | `positive_part_rel_width` | 3.7e-4 (dust, `tegen_000` 52) | 4 | not negative |
+| `stratosphere` | `MIN(1, .)` of it :1095 | `min_rel` | `limiter_rel_width` | 3.1e-4 (sulphate, `tegen_edges_111` 32, at the tie) | 5 | at most 1, so no layer turns negative |
+| `cams_level` | level pick of the linear interpolation in `vinterp_cams` :908-925; value continuous, slope jumps at every CAMS level | within `h` = 0.5 % of the thinner adjacent layer: parabola tangent to both lines | `level_rel_width` | 1.2e-3 (`vinterp_60` 10) | 36 | within the range of the column's CAMS values (rescaled like them) |
+
+All switches together: at most 3.0e-2 (`tegen_111` 31), 2.1e-2 for sea salt, 7.0e-3 for dust.
+
+- **S1 arc.** With `d` = distance to the CAMS level (downward positive), `s1`, `s2` = slopes above and below it, `c` = its value: `c + s1 d + (s2 - s1)
+  (d + h)^2/(4 h)` for `|d| < h`. At `d = -h` value and slope are those of the upper line, at `d = h` of the lower one. It is a
+  quadratic Bezier curve with the level as its middle control point, so it stays between the lines and their ends. Beyond the first and last level
+  the slope is 0. `level_rel_width <= 1` keeps neighbouring arcs apart. The thinner layer is picked on the pressures of the file, not on state.
+- **S2 `k850 = nlev-1`.** ICON computes 0/0 and `MAX(0, NaN)` gives 0. The port tests the level index, which is not state, in both forms: result 0, division
+  with a harmless divisor. The hard limit is still bitwise on the probe column, and the derivative, NaN before (job 11933767), is finite.
+- **S3 NaN.** At the default a NaN gives NaN in every layer that uses it: the helpers pass it on, and `vinterp_cams` returns NaN where the hard limit has ICON's 0.
+- **S4 exact at every width** because they do not depend on state: latitude terms, `tune_dust`, tables and band product, 2-D switches, `k850`.
+  `init_aerosol_props_tegen_*`, `tune_dust` and `calc_aod550_kinne` contain no operation that switches on state
+  (`grep -nE "where|_min|_max|fmin|fmax|positive_part" icon_tegen_aerosol.py`: in these functions only the two `fmin_gf10` of `tune_dust`, on latitude
+  and longitude).
+
+Tests per switch: hard limit bitwise (`test_icon_tegen_aerosol_oracle.py`); recorded gap per column (`test_gap_to_icon_per_column_is_the_recorded_one`,
+table `tests/atmosphere/icon_tegen_aerosol_smooth_gaps.json`, written by `port/smooth_gaps.py`); `check_grads` at a point inside the band where the
+hard derivative differs by more than 10 % (`test_gradient_inside_the_band_at_the_default`). `port/smooth_gaps.py` also requires the un-jitted port to
+give the bits of the jitted one. Besides: finite derivatives with respect to every state input on every banked `tegen` and
+`vinterp` column, in float64 and float32; the slope across a CAMS level; NaN in, NaN out; refused widths. `port/smooth_mutants.py` makes every switch hard
+in turn and changes eight other details; the tests named there must fail.
 
 ## UNCOVERED
 
@@ -279,6 +325,30 @@ Stage B. Prompt: `voteB_questions.md` (V1-V13, before the code) and `reviewB_que
 | W5 `k850` outside 2..nlev: documented domain, no check | A | A | A | A |
 | W6 a species axis other than 5 raises (codex finding 2) | A | A | A | A |
 
+Stage C. Prompts: `voteC_questions.md` (C1-C12, before the code), `voteC2_questions.md` (C13-C18, with the code); codex jobs 11934130
+(`voteC_codex_answer.txt`) and 11934554 (`voteC2_codex_answer.txt`); GLM: `glm_voteC_1.answer.txt`, `glm_voteC_2.answer.txt`.
+
+| item | Claude | GLM | codex | result |
+|---|---|---|---|---|
+| C1 three width fields with the names of the sibling ports, not one per switch | A | A | A | A |
+| C2 default 0.01 | A | A | A | A |
+| C3 `max_rel`, `min_rel`, `positive_part_rel` as in the table above | A | A | A | A |
+| C4 band of the stability floor: 1 % of the range of the term (0.015 K/m), not of the sum of its two parts | A | A | A | A |
+| C5 corners of the CAMS interpolation smoothed (A) or exact (B, the ozone port's choice) | A | A | A | A |
+| C6 half-width of the arc relative to the thinner adjacent layer | A | A | A | A |
+| C7 `k850 = nlev-1` handled by the level index in both forms | A | A | A | A |
+| C8 NaN in, NaN out at the default; ICON's treatment at the hard limit | A | A | A | A |
+| C9 no new fixtures, every band is populated | A | A | A | A |
+| C10 gap table per width field (A) or per switch (B): switches share a field, so one can hide another | B (changed) | A | B | B |
+| C11 `tune_dust_abs` and the widths `excluded` in `__param_spec__`: no driver reads the module | A | A | A | A |
+| C12 one gradient point per switch, three for the CAMS levels; finite derivatives on the whole bank | A | A | A | A |
+| C13 every width at most 1, else ValueError | A | pending | A | A |
+| C14 gap relative to the column's largest layer value (the shared check has an absolute floor of 1e-12, larger than CAMS gaps in kg/kg), against the all-hard port in the same run, which must be within 1e-12 of ICON | A | pending | A | A |
+| C15 the gap script isolates a switch by replacing the private `_switch_widths`; "all" runs the unmodified function | A | pending | A | A |
+| C16 gradient test: derivative finite, not 0, more than 10 % from the hard one; `check_grads` step 1e-4 of a band, tolerances 1e-6 | A | pending | A | A |
+| C17 NaN probes not in the gap table, tested directly | A | pending | A | A |
+| C18 the common width 0.01 also for the steep humidity cap (3.0 %, 4.8 % at saturation), recorded | A | pending | A | A |
+
 ## Evidence
 
 | claim | job, commit | decisive line |
@@ -301,6 +371,18 @@ Stage B (jobs on the pushed commit named; logs `compare_`, `mutants_`, `tests_`,
 | without glibc hooks, fixed XLA flags | 11933826, `c721fb3ccb` | `zaeq` of the 12 `tegen` cases differs, `max abs 5.33e-15` (`tegen_001`); all else bitwise |
 | without hooks, default XLA flags | 11933827, `c721fb3ccb` | `max abs 8.44e-15` (`tegen_011/zaeq`) |
 | repository rule checks (list of the brief) | 11933828, `c721fb3ccb` | `3 failed, 15524 passed`: no contract and no parameter spec yet (stage C, item 3), and `exner_potential_temperature`, which the brief lists as failing on main |
+
+Stage C (logs `compare_`, `mutants_`, `gaps_`, `tests_`, `smooth_mutants_`, `gates_`, `collector_<job>.log`):
+
+| claim | job, commit | decisive line |
+|---|---|---|
+| hard limit still bitwise | 11934826, `35b386c7b7` | `RESULT port-vs-oracle: 27 cases, 82 arrays, ALL BITWISE` |
+| the hard comparison can fail | 11934827, `35b386c7b7` | `RESULT mutants: ALL 15 SEEN` |
+| gap table measured; un-jitted equals jitted | 11934167, `9e8fd4e0f6`, repeated by 11934828, `35b386c7b7`: `TABLE_IDENTICAL` | `RESULT all-hard port with XLA's functions: within 1.6e-14 of compiled ICON (relative)`; `RESULT un-jitted equals jitted: BITWISE (14 cases, all switches)` |
+| both test files | 11934829, `35b386c7b7` | `84 passed` |
+| the tests of the smooth default can fail | 11934809, `35b386c7b7` | `RESULT smooth mutants: 17 of 17 seen as recorded` |
+| repository rule checks (list of the brief) | 11934831, `35b386c7b7` | `1 failed, 15528 passed`: only `exner_potential_temperature`, which fails on main `5aee8e3658` too (job 11932207) |
+| parameter collector (`tests/unit/test_param_collector.py`) | 11934830, `35b386c7b7` | `3 failed, 33 passed`: the same three tests fail on main `5aee8e3658` (job 11932207); this module is in both sets that the drift test compares |
 
 Logs: `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/nwp_tegen_aerosol_optics/oracle_<job>.log`. 24 of the banked files were
 written on node g205 (job 11932311), the three replaced ones on g209 (11932640); jobs 11932765 (g020) and 11932866 (g055)
@@ -365,6 +447,19 @@ changes only that docstring.
 GLM voted (V1-W6 above). Its review of the port, `glm_reviewB_3.prompt.md`, waits in the shared queue as
 `icon_port_jobs/glm/q/nwp_tegen_aerosol_optics_voteB_1`; no answer yet.
 
+Stage C, check of the smooth code together with votes C13-C18, commit `727ea32e75`. codex (job 11934554, `voteC2_codex_answer.txt`): **FIX**, no sign or
+join error and no vacuous gradient test; five findings, none changes a number:
+
+| finding | answer |
+|---|---|
+| 1 (called BUG) the arc's width takes the thinner of two layers of the CAMS file, so the derivative with respect to the file's pressures jumps where the two are equal | true and kept: the file's pressures are input data, not model state (RULE 5, out of scope), and the pick is what C6 voted. The jump is `(s2 - s1) w / 8` at the level, 0.13 % of the slope difference (arithmetic). The derivative with respect to the model's pressure and surface pressure has no jump |
+| 2 (RISK) two float32 CAMS pressures one unit apart near 600 hPa can coincide after scaling: division by 0 | no fix: with 21 to 137 levels from the top to the surface, levels 0.004 Pa apart near 600 hPa do not occur (thinnest layer of the bank: 0.67 Pa), and ICON divides by the same difference. The docstring now asks for increasing pressures after the scaling |
+| 3 (NIT) "within the range of the file's column" holds for the rescaled values | reworded |
+| 4 (NIT) the end value holds only beyond the arc at the first and last level | reworded |
+| 5 (NIT) a NaN humidity has no effect when humidity is not used | reworded: a NaN gives NaN where it is used |
+
+GLM (`glm_voteC_2.prompt.md`): in the shared queue as `nwp_tegen_aerosol_optics_voteC_2`, no answer yet.
+
 ## OPEN FOR COORDINATOR
 
 1. Which optical-depth switches the port must accept when it is wired: with the prognostic 2-D aerosol
@@ -376,24 +471,18 @@ GLM voted (V1-W6 above). Its review of the port, `glm_reviewB_3.prompt.md`, wait
 
 ## HANDOFF
 
-Branch `feat/icon2-nwp_tegen_aerosol_optics`; stages A and B done. Harness last changed at `41bba79c4c`, bank at `6beae44a73`. Port,
-comparison script and test last changed at `670bd29cfc`, where jobs 11933963, 11933964 and 11933965 ran.
+Branch `feat/icon2-nwp_tegen_aerosol_optics`; stages A, B and C done. Harness last changed at `41bba79c4c`, bank at `6beae44a73`. The smooth
+default, its tests and the gap table came with `9e8fd4e0f6` and `727ea32e75`; the port has not changed since `d1c9adab48` (wording only), the mutant script since `35b386c7b7`, where all stage C jobs ran.
 
-To rerun the oracle: `scope2/nwp_tegen_aerosol_optics/oracle.sh` (about two minutes). To rerun the port:
+To rerun the oracle: `scope2/nwp_tegen_aerosol_optics/oracle.sh` (about two minutes). Everything else:
 `scope2/nwp_tegen_aerosol_optics/submit.sh <label> "<command>" ...` checks the pushed head out in the job tree and submits one job per
-pair; the commands are in the header of `port/compare_port.py`.
+pair; the commands are in the headers of `port/compare_port.py`, `port/smooth_gaps.py` (writes the gap table; needed again after any change of a
+smooth form or width) and `port/smooth_mutants.py` (throwaway tree, about 12 minutes).
 
-Next (stage C)
-1. Smooth default (RULE 5). Traced switches, all in `nwp_aerosol_tegen` unless named: `MAX(0.95 p_sfc, pref_aerdis)`; the
-   stratosphere factor (0 and 1); stability floor 0 and cap 1.5; `MIN(rh, 1)`; `MIN(2, polynomial)`; `MAX(background, organics)`;
-   `vinterp_cams`: the level pick (value continuous at every CAMS level and at both ends, slope jumps). Static, to stay exact:
-   latitude terms, `tune_dust`, tables, 2-D switches, `k850`.
-2. The derivative at `k850 = nlev-1` must be finite (0/0 behind the MAX; codex finding 3 of round 1). The NaN probes hold for
-   the hard form only; the value 0 for a NaN CAMS pressure (V6) is ICON's and can be reconsidered for the default.
-3. `__physics_contract__` and `__param_spec__` are missing: two rule checks are red until then (job 11933828). `tune_dust_abs` is the
-   only real-valued setting. SPEC_MODULES anchor: directly after "legoesm.atmosphere.physics.radiation.config".
-4. `docs/icon_port/schemes/nwp_tegen_aerosol_optics.json` still says "to be ported (stage B)" for the six routines; stage C sets the flags.
-5. GLM's review of the hard form is still in the queue (`icon_port_jobs/glm/q/nwp_tegen_aerosol_optics_voteB_1.answer` when it comes):
-   read it, answer each finding in the review record above. Stage D asks both reviewers again on the final head.
+Next (stage D)
+1. Adversarial review by codex and GLM of the whole diff on one head, then the pull request.
+2. Two GLM answers are still to come (`icon_port_jobs/glm/q/`: `nwp_tegen_aerosol_optics_voteB_1.answer`, its review of the hard form, and
+   `..._voteC_2.answer`, votes C13-C18 with a check of the smooth code): read them and answer each finding in the review record above.
+3. The branch does not have the rule check `tests/test_no_bare_latent_heat.py`, new on main since 2026-12-24 (coordinator list). The port uses no latent heat.
 
-Open votes: none.
+Open votes: GLM's vote on C13-C18 (Claude and codex agree on all six, so the majority stands).
