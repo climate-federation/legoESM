@@ -117,7 +117,7 @@ def _probe(name, table, bank, config):
     name, _, variant = name.partition("-")
     band, oro, low = 5.0e-4 * 15000.0, float(bank["switch"]["in_oro"][11]), float(bank["switch"]["in_z"][11, 0])
     top = int(np.argmin(np.abs(bank["switch"]["in_z"][0] - 15000.0)))
-    # what moves, column, level, height at x, end of the band where the smooth form is ICON's (the unit of the result)
+    # what moves, column, level, height at x, the x where the smooth form is ICON's (its value there is the unit)
     heights = {"sea_level": ("z", 2, 0, lambda x: band * x, 1.0),
                "plume_top": ("z", 7, top, lambda x: 15000.0 - band * x, 1.0),
                "orography": ("z", 11, 0, lambda x: oro - band * x, 0.0),
@@ -127,12 +127,15 @@ def _probe(name, table, bank, config):
         aod = functools.partial(_plume_aod, table, bank, variant, moved, col, lev)
         unit = float(aod(HARD, height(end)))
         return lambda x: aod(config, height(x)) / unit
+
+    def near(x):                          # ratio of the operands: |a - b| < 0.005 (|a| + |b|) is 0 < x < 1
+        return (1.005 / 0.995) ** (2.0 * x - 1.0)
     return {
         "presence_plume": lambda x: _present(table, bank, variant, config, x),
         "presence_mixed": lambda x: _present_mixed(table, bank, variant, config, x),
-        "floor": lambda x: sp.nwp_cloud_num_limits(1.0e-6, 1.0e-6 * (1.0 + 0.02 * (x - 0.5)), config),
-        "lower_limit": lambda x: 10.0 * sp.nwp_cloud_num_limits(0.1 * (1.0 + 0.02 * (x - 0.5)), 1.0, config),
-        "upper_limit": lambda x: sp.nwp_cloud_num_limits(3.0 * (1.0 + 0.02 * (x - 0.5)), 1.0, config),
+        "floor": lambda x: sp.nwp_cloud_num_limits(1.0e-6, 1.0e-6 * near(x), config),
+        "lower_limit": lambda x: 10.0 * sp.nwp_cloud_num_limits(0.1 * near(x), 1.0, config),
+        "upper_limit": lambda x: sp.nwp_cloud_num_limits(3.0 * near(x), 1.0, config),
     }[name]
 
 
@@ -174,6 +177,32 @@ def test_hard_height_clip_has_an_infinite_slope(name, table, bank):
     """Why the height clips need the ramp: ICON's eta**(a-1) at eta = 0 and (1-eta)**(b-1) at eta = 1."""
     assert not np.isfinite(jax.jacfwd(_probe(name, table, bank, HARD))(0.0))
     assert np.isfinite(jax.jacfwd(_probe(name, table, bank, DEFAULT))(0.0))
+
+
+@pytest.mark.parametrize("variant", ["nwp", "aes"])
+def test_default_gradient_to_the_state(variant, table, bank):
+    """Each interface as a whole against finite differences in the heights, thicknesses, surface heights and
+    background optics, one at a time: a gradient stopped anywhere on the way shows.  Columns 2-15 (levels inside
+    the height bands; columns 0 and 1 have no background aerosol)."""
+    z = bank["switch"]
+    fn = {"nwp": sp.nwp_add_bc_aeropt_splumes, "aes": sp.aes_add_bc_aeropt_splumes_opt}[variant]
+    lon, lat, zf, dz, z_sfc, aod, ssa, asy = (jnp.asarray(z[f"in_{k}"])[2:] for k in (
+        "lon_rad", "lat_rad", "zf", "dz_td", "oro", "bg_aod", "bg_ssa", "bg_asy"))
+    wv1, wv2, date = jnp.asarray(z["in_wv1"]), jnp.asarray(z["in_wv2"]), cp.date(z["in_full_date"])
+    weight = np.random.default_rng(1).uniform(1.0, 2.0, aod.shape)          # no sum that the scheme conserves
+
+    @jax.jit
+    def total(v):                         # changes: heights in units of 100 m, the others relative
+        out = fn(table, date, lon, lat, zf + 100.0 * v[0], dz * (1.0 + v[1]), z_sfc + 100.0 * v[2], wv1, wv2,
+                 aod * (1.0 + v[3]), ssa * (1.0 + v[4]), asy * (1.0 + v[5]))
+        return sum(jnp.mean(weight * a) for a in out[:3])
+
+    zero = [jnp.zeros_like(a) for a in (zf, dz, z_sfc, aod, ssa, asy)]
+    for i in range(6):
+        def one(v, i=i):
+            return total(zero[:i] + [v] + zero[i + 1:])
+        assert float(jnp.abs(jax.grad(one)(zero[i])).max()) > 1e-6, i
+        check_grads(one, (zero[i],), order=1, modes=("fwd", "rev"), eps=1e-6, rtol=1e-6, atol=1e-8)
 
 
 @pytest.mark.parametrize("dtype", [jnp.float64, jnp.float32])

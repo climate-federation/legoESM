@@ -30,6 +30,9 @@ import numpy as np
 from legoesm.atmosphere.physics.radiation import icon_macv2sp as port
 
 HERE = Path(__file__).resolve().parent
+PORT = HERE.parents[3] / "packages/atmosphere/legoesm/atmosphere/physics/radiation/icon_macv2sp.py"
+if Path(port.__file__).resolve() != PORT:          # the results are reported under this checkout's commit
+    raise RuntimeError(f"the port imported is {port.__file__}, not {PORT}")
 TABLES = ("real", "synthetic", "clamp", "switch")
 MISMATCH_EXIT = 4
 
@@ -175,8 +178,6 @@ def main():
     ap.add_argument("banked", type=Path)
     ap.add_argument("--mutant", choices=sorted(MUTANTS))
     a = ap.parse_args()
-    if HERE.parents[3] not in Path(port.__file__).resolve().parents:       # the provenance line names this checkout
-        raise RuntimeError(f"the port imported is {port.__file__}, not the one of {HERE.parents[3]}")
     m = load_mutant(a.mutant) if a.mutant else port
     use_glibc(m)
     sha = subprocess.run(["git", "-C", str(HERE), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()

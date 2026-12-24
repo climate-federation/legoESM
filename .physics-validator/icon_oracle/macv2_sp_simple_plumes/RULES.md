@@ -244,7 +244,8 @@ value except 20 subnormal ones (rule T23): no rule T1-T22 had to be revised. The
 
 ## Audit record of the rules (stage B)
 
-Evidence common to all rules: `port/compare_port.py`, last run job 11932512 (commit 0a308abb9b, log `cmp_11932512.log`):
+Evidence common to all rules: `port/compare_port.py`, rerun on every reviewed head (stage B: job 11932512, commit
+0a308abb9b, log `cmp_11932512.log`; stage D: `D*cmp_*.log`), always with the same line:
 `RESULT port-vs-oracle (hard, mutant=none): 92/92 arrays, 24 subnormal oracle values as zero, ALL BITWISE`. 89 of the 92
 are compiled-ICON outputs; the other three compare the port's fractional year with the harness's `in_aes_year_fr`. ICON
 does not return its own fractional year; for every banked date after 1850 its AES interface selects the same weights as
@@ -309,10 +310,13 @@ interfaces; "scattering moments": ssa tau and g ssa tau of the mixed optics.
 The normalisation `prof/beta_sum` (through `stable_div`, same value, derivative without `beta_sum**2`) uses the ramped values, so the first two rows move optical depth between levels only.
 A level at or below 0 m has no plume aerosol in either form when `beta_a > 1`; for `beta_a <= 1` ICON gives a finite or
 infinite value there (K3) and the smooth form 0 (no such table exists). K2 is kept: a column without a level between 0
-and 15 km is NaN in both forms where ICON divides 0 by 0 (vote W8). Single precision, measured on columns of ICON's table (job 11933243, commit
+and 15 km is NaN in both forms where ICON divides 0 by 0 (vote W8); ICON's NWP variant writes 0 below the orography,
+the default there only from 7.5 m below on. Single precision, measured on columns of ICON's table (job 11933243, commit
 ab6569af3b): values agree with double precision to 8e-7 and gradients to 6e-5 relative for lowest levels up to 10 km;
 at 12 and 13 km the values were right and the gradients NaN, which `stable_div` cures; from 14 km on the profile of the
-plume with `beta_b = 35` underflows at every level and the result is NaN. No surface on Earth is above 9 km.
+plume with `beta_b = 35` underflows at every level and the result is NaN. No surface on Earth is above 9 km. The same
+follows from the formula for a column whose levels below 14 km all lie within a few centimetres of sea level
+(`beta_a = 7`: `q**6` times the ramp is below 1.2e-38); such a column does not exist in a model.
 
 Why the ramps exist: at `q = 0` the derivative of `q**(beta_a-1)` is infinite for `beta_a < 2` (six of the nine plumes of
 `real` have `beta_a` below 2), and the same holds at 15 km for `beta_b < 2`; the test
@@ -550,6 +554,12 @@ Prompts and answers: `reviewD<round>_*` and `glm_D<round>_*` in the log director
 | codex D2 3 | the ramp of the asymmetry ends where the SCATTERING depth is 1e-9, which the continuity test did not visit | confirmed; that end added, with a mutant that has a kink only there |
 | codex D2 4 | f3, f4 taken for f1, f2 would pass: ICON's factors are equal in every fixture | confirmed; test with zero background factors added, with a mutant |
 | codex D2 5, 6 | the docstring says a column without a level in 0-15 km is NaN, true in NWP only at or above the orography; HANDOFF named an old commit | confirmed; reworded |
+| codex D3 (job 11933903, commit 6dccc33839: FIX) 1, 2 | the default is NaN in float32 for a column with one level 1.5 cm above the sea and the next at 16 km, and in any precision for a column whose only level below 15 km is at 0 m, 2 m below the orography, where ICON's NWP variant writes 0 | true by the formulas; both are columns without a level inside the scheme (K2, votes W8, Z2), so the behaviour stays and the docstring names the cases |
+| codex D3 3 | a stopped gradient to the layer thickness in the AES interface would pass | confirmed; `test_default_gradient_to_the_state` compares each interface with finite differences in every input, with a mutant |
+| codex D3 4 | the limiter probes put the ends of the bands 0.0025 beside the visited points | confirmed; the probes are written in the operand ratio, so the ends are at 0 and 1 exactly, with a mutant that has a kink only at the upper end |
+| codex D3 5 | the checkout check of compare_port.py accepted a nested checkout and was not used by smooth_gaps.py | confirmed; the exact file is required, at import |
+| codex D3 6 | the oracle job did not check the committed manifest against the committed files | confirmed as possible; it does now |
+| codex D3 7 | a job number out of date; `verdicts.txt` not there yet | reworded; the file is written when both reviewers have answered on one head |
 
 ## OPEN FOR COORDINATOR
 

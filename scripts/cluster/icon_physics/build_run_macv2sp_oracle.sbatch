@@ -117,6 +117,9 @@ $PY "$PV/run_oracle.py" compare "$OUT/fix_oracle" "$OUT/fix_cov" 2>&1 | tee "$OU
 cmp "$OUT/abort_cases_oracle.txt" "$OUT/abort_cases_r8.txt" || fail "abort cases differ oracle vs r8"
 if [ "${FIRST_BANK:-}" != 1 ]; then   # the banked outputs must exist and must not move (FIRST_BANK=1: before banking)
   for t in real synthetic clamp switch; do [ -s "$PV/banked/$t.npz" ] || fail "banked $t.npz missing"; done
+  # the committed manifest names the committed files (compare_port.py relies on it)
+  [ "$(grep -c '^banked ' "$PV/banked/manifest.txt")" = 4 ] && (cd "$PV/banked" && sed -n 's/^banked //p' manifest.txt \
+    | sha256sum -c -) || fail "banked manifest does not name the banked files"
   $PY "$PV/run_oracle.py" compare "$OUT/fix_oracle" "$PV/banked" 2>&1 | sed 's/^/banked: /' | tee "$OUT/compare_banked.log" || true
   grep -q "RESULT compare BITWISE" "$OUT/compare_banked.log" || fail "banked fixtures moved"
   cmp "$OUT/abort_cases_oracle.txt" "$PV/banked/abort_cases.txt" || fail "banked abort cases moved"
