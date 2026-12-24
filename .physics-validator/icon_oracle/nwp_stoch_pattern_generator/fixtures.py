@@ -59,6 +59,9 @@ FOURIER = dict(limited_area=1, plam=1, box=GERMANY)
 
 SEQUENCES = {
     "sph_default": dict(DEFAULT, ops=seq(3)),
+    # the settings of ICON's own test run/checksuite.nwp/nwpexp.run_ICON_19_R2B4_cmip_forcing:270-280
+    "sph_icon_test_settings": dict(npat=2, plength=pad(1000 * KM, 2000 * KM), ptime=pad(14400.0, 28800.0), pvar=pad(0.3, 0.1),
+                                   pmodes=pad(5, 5, kind=int), cseed=17, ops=seq(2)),
     "sph_two_patterns_two_scales": dict(npat=2, plength=pad(1000 * KM, 500 * KM), ptime=pad(21600.0, 3600.7),
                                         pvar=pad(0.3, 0.1), pmodes=pad(30, 25, kind=int), member=3, cseed=2, ops=seq(2)),
     "sph_two_patterns_one_scale": dict(DEFAULT, npat=2, cseed=3, ops=seq(1)),
