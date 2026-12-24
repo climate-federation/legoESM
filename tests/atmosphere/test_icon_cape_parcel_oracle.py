@@ -168,6 +168,10 @@ def test_moist_ascent_keeps_theta_e(config):
     p = prs[:, 5:].T
     moist = np.asarray(visited & (state.lcl >= 0))
     assert moist.sum() > 40 and np.all((np.asarray(count) > 0) == moist)
+    if config != HARD:                                       # one LCL level is only partly saturated: 98.03 % relative humidity
+        partly = moist & (np.asarray(state.moist) < 1.0)
+        assert partly.sum() == 1
+        moist &= ~partly
     np.testing.assert_allclose(state.qvp[moist], cp.icon_fqvs(cp.icon_esat_water(state.tp), p, config)[moist], rtol=1e-14)
     theta_e = cp.icon_fthetae(state.tp, p, state.qvp)
     np.testing.assert_allclose(theta_e[moist], state.thp[moist], rtol=0.0, atol=0.03 if config == HARD else 1e-10)
