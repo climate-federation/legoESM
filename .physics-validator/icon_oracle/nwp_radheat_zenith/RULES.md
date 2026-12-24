@@ -90,39 +90,43 @@ Audit records (assumption; evidence; known failure condition). Comparison = `por
 | T7 | `where(tqv > 15, moist result, dry result)`: both products are formed and one is selected; same bits as merging coefficient and exponent first | `rh_thresholds_klev1` (tqv exactly 15 and its neighbours) | none known |
 | T8 | `lax.scan(..., reverse=True)`, each layer `q * ((p_below - p_above) / grav)` | all cases with the longwave correction | a pairwise `sum` is not bitwise |
 | T10 | static Python branches; unknown `izenith`, `islope_rad` and missing inputs raise | unit tests | none known |
-| T11 | `icon_zenith_substeps` (half away from zero, plain Python) | 84 calls against `dgn_nsteps`; unit test with ratio 2.5 | none known |
+| T11 | `icon_zenith_substeps` (half away from zero, plain Python) | the 32 interval calls against `dgn_nsteps` (the heating routine has no sub-steps); unit test with ratio 2.5 | none known |
 | T12 | not ported: the caller's calendar supplies year, day of year, hour; the times are `icon_zenith_substep_times` | the times equal the banked ones in all calls | a caller that does not truncate to milliseconds |
 | T13 | `trunc((jj - 1949) / 4)` | years 2021-2025 only | years before 1949: read off the source, UNCOVERED item 12 |
 | T14 | hooks `_sin`, `_cos`, `_asin`, `_atan2` | as T3 | as T3 |
-| T16 | `sqrt`; where the argument can be exactly 0, `safe_sqrt` (same value, derivative 0) or, at the surface interface, the constant 1 | bitwise; finite derivatives (smooth test file) | none known |
+| T16 | `sqrt`; where the argument can be exactly 0, `safe_sqrt` (same value, derivative 0) or, at the surface interface, the constant 1 | bitwise; finite derivatives (smooth test file) | a layer without thickness above the surface: infinite pressure derivative (its heating rate is a division by zero in ICON too, :1950); positive layer mass is required (vote S13) |
 | O4 | explicit carry `IconZenithStepsCarry` / `IconZenithHeatCarry`; the series is evaluated at each call and selected with `where` | call sequences across midnight and across the year change | hazard H2 (never-assigned value: NaN in the port) |
 
 ## Smooth default (stage C, RULE 5)
 
 `IconRadheatConfig(limiter_rel_width=0.01, comparison_rel_width=0.01)`; `ICON_RADHEAT_HARD_LIMIT` sets both to 0 and
-gives ICON bitwise. "Largest gap" is relative: |smooth - hard| / max|hard| of the output over the case (job 11932120
-at 25997fc7d1; 14 banked cases / synthetic probe columns). The probe columns are NOT oracle output: one column per
+gives ICON bitwise. "Largest gap" is relative: |smooth - hard| / max|hard| of the output over the case (job 11933208
+at e18830c458; 14 banked cases / synthetic probe columns). The probe columns are NOT oracle output: one column per
 operand pair, placed inside that switch's band only, because no banked column lies in the bands of the slope factors or of
 the cloud-path clamp (vote S7).
 
 | site | ICON | smooth form | width field | largest gap bank / probe | invariant |
 |---|---|---|---|---|---|
-| :1999 `solrad` | `MAX(0.1, q, diffuse)`, q = trans/(1 - albedo) | two nested `max_rel` | limiter | 0 / 1.0e-3 | kept: never below an operand, unshaded factor stays 1 |
+| :1999 floor | `MAX(0.1, q)`, q = trans/(1 - albedo) | `max_rel` | limiter | 0 / 2.0e-4 | kept: never below an operand |
+| :1999 `solrad` | `MAX(floored q, diffuse)` = diffuse + direct beam | diffuse + `positive_part_rel(floored q - diffuse)`: one-sided | limiter | 0 / 1.4e-3 | kept: no beam stays no beam (factors exactly 1), unshaded factor 1, never below the diffuse part |
 | :2000 floor | `MAX(1e-5, cosmu0)` | `max_rel` | limiter | 0 / 9.2e-4 | kept |
 | :2000 cap | `MIN(10, slope/floor)` | `min_rel` | limiter | 0 / 1.5e-3 | kept: never above 10 |
 | :2066 | `LOG(MAX(1, tqv))` | `max_rel` | limiter | 2.1e-5 (3 columns of `rh_thresholds_klev1`, tqv = 1 and its neighbours) / 2.2e-5 | kept: logarithm >= 0 |
 | :2080 | `MIN(0.30119, MAX(1.008e-3, path))` | `min_rel(max_rel)` | limiter | 0 / 2.4e-5 | kept: cloud factor stays in (0, 1) |
 | :2070-2071 | `MERGE(.., .., tqv > 15)` twice | one weight `step_rel(tqv - 15, tqv + 15, w)` blends the two products | comparison | 1.7e-4 / 1.7e-4 | none broken |
 
-Largest gap over all limiter sites in the bank: see `gaps_C1_11932120.log` (absolute: 4.3e-3 W/m2 of net longwave
-flux, 4.0e-5 K/day; regime switch 8.1e-3 W/m2, 2.7e-3 K/day). Column energy: heating times heat capacity still equals
+Largest gap over all limiter sites in the bank: see `gaps_D2_11933208.log` (absolute: 4.3e-3 W/m2 of net longwave
+flux, 4.0e-5 K/day; regime switch 8.1e-3 W/m2, 2.7e-3 K/day). The slope factor multiplies the loss of a weak direct
+beam (at most 4/27 of the 1 % band) by up to 9: at most -1.3 % of the surface shortwave
+(`test_weak_direct_beam_on_a_slope_facing_a_low_sun`). Column energy: heating times heat capacity still equals
 the flux difference (test).
 
 Zenith kernels: no smoothed switch (vote S4, 3:0). Their selections (:272 and :382 sun-up test, :273 and :383 floor 1e-3,
 :404 floor 0.05, :694 slope cosine < 1e-3, :715 shading) depend on latitude, longitude, slope and calendar only, never on
 the model state (RULE 5, "out of scope"); the same reading as the daylight mask of the ICON Cariolle port. Derivatives
-with respect to latitude, longitude, slope angles and solar irradiance are finite in every banked column, both poles and
-dark columns included; at the poles this needs `safe_sqrt` for `SQRT(1 - sin(lat)**2)` (derivative of the root set to
+with respect to latitude, longitude, slope angles and solar irradiance are finite in the 48 columns of the banked geometry
+(`heat_izenith4_slope3`: both poles, equator, date line), for izenith 3 and 4 on 21 June at the hours of the test, dark
+columns included; at the poles this needs `safe_sqrt` for `SQRT(1 - sin(lat)**2)` (derivative of the root set to
 0 where the root is 0), and the test shows that ICON's plain `SQRT` gives NaN exactly there.
 
 ## Fixture design (`fixtures.py`; votes D5-D7, D11, D13, D14, F1, F3, G2-G4)
@@ -360,6 +364,15 @@ Details chosen while building stage C (`vote_C2_body.md`, `vote_C2_glm.out`, `vo
 | T7 | energy closure 1e-12 of the largest flux; eager vs jit rtol 1e-9 (a) / change (b); codex asked for a scale per column: done | a | a | a | a |
 | T8 | registered in `SPEC_MODULES` with both widths `excluded` (a) / not registered (b) | a | a | a | a |
 
+Final review, round 1 (2026-12-24; Claude = author of the fixes; GLM and codex vote in round 2, prompts `review_D2_*`):
+
+| id | decision | Claude | GLM | codex | result |
+|---|---|---|---|---|---|
+| S11 | `MAX(floored q, diffuse)` at the default: diffuse + one-sided positive part (a) / two-sided C1 MAX, consequence documented (b) | a | asked | asked | a (provisional) |
+| S12 | probe column of that switch at angle ratio 9, the 0.1-floor probe on the side with a beam, plus the 1.3 % bound as a test (a) / probes unchanged (b) | a | asked | asked | a (provisional) |
+| S13 | layers without thickness: required positive mass, documented (a) / `safe_sqrt` over the column (b) | a | asked | asked | a (provisional) |
+| S14 | the day of year is cast to the dtype of the carry (a) / another dtype raises (b) | a | asked | asked | a (provisional) |
+
 S2: the vote text said the two regimes differ by 1e-4 relative at 15 kg/m2; computed exactly it is 2.3e-4 (0.238642
 against 0.238587). The 23 % of option b is confirmed. codex on S3 (dissent): both operands are prescribed solar geometry, which RULE 5 excludes. The majority: the kernel
 cannot know where its array arguments come from, and the hard limit is reachable.
@@ -443,12 +456,24 @@ defect or inherently unfailable test found"; its two remarks (the step ends at 1
 done in c9a08e9a22. Planted mutants of the smooth default: `RESULT mutants: 10 of 10 caught` (job 11932335 at
 c9a08e9a22, script `mutants_C.py` in the log directory). The final review is stage D.
 
+### Stage D (final review, new reviewer-side agent), round 1 — commit 908889688d: codex FIX (job 11933141, `review_D1_codex.out`)
+
+Verification set at that commit: 11933136 (426 of 426 bitwise), 11933137 (`119 passed`), 11933138 (`15381 passed, 4
+skipped`), 11933139 (`1 failed, 149 passed`, the failure of main), 11933140 (CI lint selection `All checks passed!`).
+
+| finding | disposition |
+|---|---|
+| RISK: the two-sided smooth MAX gives an overcast column (all radiation diffuse) a direct beam of 0.25 %; at the angle ratio 10 the slope factor becomes 1.0224 instead of 1 | confirmed by hand and by the planted mutant `two_sided_solrad`; fixed in e18830c458 with a one-sided form (vote S11): exactly 1 there, tested, and the largest change over the band is measured (-1.3 %) |
+| BUG: with an int64 calendar the zenith carries change dtype, `lax.scan` refuses them | confirmed by the planted mutants `carry_dtype_*`; fixed in e18830c458 (vote S14), scan test with int32 and int64 days |
+| RISK: a layer without thickness above the surface has an infinite pressure derivative | true and outside the domain: the same layer divides by zero mass in ICON. The requirement is now in the docstring of `icon_radheat` and in T16 (vote S13) |
+| NIT: "84 calls" for the sub-step count; "every banked column" for the zenith derivatives; the evidence list ignored later edits of a docstring and of the JSON file | all three corrected |
+
 ## Choices made in stage A
 
 Every decision above is VOTED (table); the details chosen while building the harness (input ranges, file
 layout, census, library build flags and locations) were put to the vote at the end (U1-U5, all 3:0 for keeping
 them). UNASKED: none.
-Stage B: B1-B16, C1-C9. Stage C: S1-S10, T1-T8. All VOTED; UNASKED: none.
+Stage B: B1-B16, C1-C9. Stage C: S1-S10, T1-T8. Stage D: S11-S14. All VOTED; UNASKED: none.
 Not decisions (dictated by ICON or by the brief): compiler and flags, ICON pin, library pins = ICON's own
 submodule pins, file locations following the existing oracles.
 
@@ -480,14 +505,9 @@ submodule pins, file locations following the existing oracles.
   `tests/atmosphere/icon_radheat_smooth_gaps.json`, `tests/atmosphere/test_icon_radheat_zenith_smooth.py`, contracts of
   both modules, `__param_spec__` of `icon_radheat.py` (registered in `SPEC_MODULES`),
   `docs/icon_port/schemes/nwp_radheat_zenith.json`.
-- Evidence, all at 635613f298 (later commits change only this file):
-  - 11933020 `RESULT port-vs-oracle (hard, libm=True, mutant=None): 32 cases, 426 arrays compared, 426 BITWISE, 0
-    differ; 101 fields ICON does not write are None in the port; 22 per-tile arrays NOT COMPARED (not ported)`;
-  - 11933021 the two test files (15 oracle, 104 smooth): `119 passed`;
-  - 11933022 contracts, parameter specs, coefficients, constants, saturation, private imports: `15381 passed, 4 skipped`;
-  - 11933023 dispatch, validation coverage, formula, reachability: `1 failed, 149 passed` (the failure is red on main);
-  - 11932335 at c9a08e9a22: `RESULT mutants: 10 of 10 caught`; 11932859 at 6e836730b6, lint with CI's selection:
-    `All checks passed!` (between these commits and 635613f298 the code differs in comments and docstrings only).
+- Evidence: the verification set (compare, both test files, rule checks, lint, 13 planted mutants) is rerun on every head of
+  stage D; job ids in `jobids.txt`, the decisive lines of the final head in the pull request. In this file: the set of
+  908889688d under "Stage D, round 1"; 11932335 at c9a08e9a22 `RESULT mutants: 10 of 10 caught`.
 - Red here and on `origin/main` alike (job 11932421 at 82d235ac1b, `4 failed, 33 passed`):
   `test_no_formula_reimpl[exner_potential_temperature]` and three tests of `tests/unit/test_param_collector.py`
   (`SPEC_MODULES` misses other modules such as `clouds.icon_cloud_cover`, not this one; two CLUBB parameters).
@@ -496,7 +516,8 @@ submodule pins, file locations following the existing oracles.
 - Rerun the oracle: `sbatch -o <log> --export=ALL,EXPECT_SHA=$(git -C <job tree> rev-parse HEAD)
   <job tree>/scripts/cluster/icon_physics/build_run_radheat_zenith_oracle.sbatch` (about 2 minutes; it compares
   the fresh oracle output with `banked/` and fails if any array moved or the bank is missing).
-- OPEN: GLM's review of the hard port and the smooth forms. Look for `icon_port_jobs/glm/q/nwp_radheat_zenith_reviewB2_1.answer`,
-  copy it to the log directory as `review_B2_glm.out`, answer its findings and record them above. Do not submit it again.
-- Next: stage D (final review by codex and GLM on one head, then the pull request).
+- GLM's review of the hard port at 6e836730b6 (`icon_port_jobs/glm/q/nwp_radheat_zenith_reviewB2_1`) was still queued when round 2
+  of stage D started; its answer, when it comes, is copied to `review_B2_glm.out`.
+- Next: stage D rounds until codex and GLM answer SHIP on one head (`verdicts.txt` in the log directory), then the pull request;
+  then stage E (independent audit).
 - OPEN FOR COORDINATOR: nothing; the answers are above.

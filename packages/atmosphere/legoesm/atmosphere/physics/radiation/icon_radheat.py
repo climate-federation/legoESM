@@ -36,14 +36,18 @@ ICON's limiters and its regime switch are hard; here they are C1 in a band of re
   4.3e-3 W/m2 of net longwave flux and 4.0e-5 K/day, all at ``MAX(1, tqv)``; no banked column
   lies in the band of the slope factors or of the cloud-path clamp.  In the synthetic columns
   placed inside each band: 1.6e-3 W/m2 of longwave flux, 0.15 % of the slope-corrected shortwave
-  (1.5 of 1056 W/m2, at the cap of 10), 0.1 % of the shading-only one.
+  (1.5 of 1056 W/m2, at the cap of 10), 0.07 % of the shading-only one.  The direct beam
+  ``MAX(0.1, q) - diffuse`` is smoothed one-sided: zero stays zero, so an overcast column keeps both
+  factors at exactly 1, and a beam below 1 % of the total loses at most 0.15 % of the total.  The slope
+  factor multiplies that loss by up to 9: at most -1.3 % of the surface shortwave, on a slope facing a
+  low sun.
 * ``comparison_rel_width``: ``tqv > 15`` kg/m2, a step from 15 to 15.303.  The two regimes are
   blended as results because their coefficients and exponents are far apart but their products
   differ by 0.02 % at 15.  Largest changes in the banked columns: 8.1e-3 W/m2 at the top of the
   atmosphere and 2.7e-3 K/day.
 
 No budget is broken: the column heating still equals the flux difference (to rounding), the smooth
-MAX / MIN never cross their bounds (unshaded factor 1, shading-only factor in [0, 1],
+limiters never cross their bounds (unshaded factor 1, shading-only factor in [0, 1],
 longwave correction between 0 and the emission change), and equal surface temperatures return the
 stored flux unchanged.  ``IconRadheatConfig(**ICON_RADHEAT_HARD_LIMIT)`` recovers ICON.
 The per-column table is ``tests/atmosphere/icon_radheat_smooth_gaps.json``.

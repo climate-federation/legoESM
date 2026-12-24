@@ -36,7 +36,7 @@ CONFIGS["all_default"] = rh.IconRadheatConfig()
 BASE = dict(q=0.6, diff=0.2, mu=0.5, mu_slope=0.6, tqv=5.0, path=0.02)
 PROBES = {
     "solrad_q_floor": ("limiter_rel_width", dict(q=0.1001, diff=0.02)),
-    # little direct beam on a slope towards a low sun (angle ratio 9): the smoothed beam is amplified 8 times
+    # weak direct beam on a slope towards a low sun: angle ratio 9, times the shading mask 0.5 below
     "solrad_q_diffuse": ("limiter_rel_width", dict(q=0.4012, diff=0.4, mu=0.05, mu_slope=0.45)),
     "solrad_floor_diffuse": ("limiter_rel_width", dict(q=0.01, diff=0.0997)),
     "cos_zenith_floor": ("limiter_rel_width", dict(mu=1.001e-5, mu_slope=5.0e-5)),

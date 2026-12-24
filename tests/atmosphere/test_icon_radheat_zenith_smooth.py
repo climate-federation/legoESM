@@ -189,6 +189,18 @@ def test_overcast_column_gets_no_direct_beam():
             np.testing.assert_array_equal(factor, 1.0)
 
 
+def test_weak_direct_beam_on_a_slope_facing_a_low_sun():
+    """The docstring's bound: a beam of 0-2 % of the total, unshaded, at the largest angle ratio (10).  The
+    default only weakens the beam, by at most 4/27 of the band, i.e. the slope factor by at most 1.3 %."""
+    n = 401
+    total = 0.4 * (1.0 + jnp.linspace(0.0, 0.02, n))
+    args = (total, jnp.zeros(n), jnp.full(n, 0.4), jnp.full(n, 0.05), jnp.full(n, 0.6), jnp.ones(n))
+    hard, smooth = (rh.slope_factors(*args, config)[1] for config in (sg.cp.HARD, rh.IconRadheatConfig()))
+    change = np.asarray(smooth / hard - 1.0)
+    assert change.max() <= 1e-15 and -0.0131 < change.min() < -0.0127
+    np.testing.assert_array_equal(smooth[total >= 0.4 * 1.0101], hard[total >= 0.4 * 1.0101])
+
+
 def test_float32_state_stays_float32():
     arrays, static, *_ = CASES["probe"]
     out = rh.icon_radheat(**{k: v.astype(jnp.float32) for k, v in arrays.items()}, **static)
