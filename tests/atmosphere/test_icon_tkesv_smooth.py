@@ -74,11 +74,13 @@ def operands():
 
 
 def _in_band(name, args, n=6):
-    """``args`` at up to ``n`` points where the smooth value differs from the hard one, and the size of the value"""
+    """``args`` at up to ``n`` points inside the band, and the size of the value: a weight well between 0 and 1, or a value
+    other than the hard one"""
     soft, hard = (np.stack([np.asarray(x) for x in sg.apply(w, name, args)]) for w in (sg.DEFAULT, sg.HARD))
     soft, hard = np.broadcast_arrays(soft, hard)
     size = np.maximum(np.abs(soft), np.abs(hard))
-    at = np.argwhere((np.abs(soft - hard) > 1e-9 * size).any(axis=0))
+    inside = (soft > 1e-4) & (soft < 1.0 - 1e-4) if name in ("gt", "pres", "cgt") else np.abs(soft - hard) > 1e-9 * size
+    at = np.argwhere(inside.any(axis=0))
     if not len(at):
         return None
     at = tuple(at[np.linspace(0, len(at) - 1, min(n, len(at))).astype(int)].T)
@@ -265,7 +267,7 @@ def test_surface_fluxes_and_drag_have_icons_sign():
 
 
 def test_shear_makes_turbulence_and_stratification_damps_it():
-    a, z = _column(), None
+    a = _column()
     z = 0.5 * (a["hhl"][:, :-1] + a["hhl"][:, 1:])
     sheared = dict(a, u=0.01 * z)
     neutral, stable, unstable = (_step(dict(sheared, t=300.0 + g * z)) for g in (0.0, 5.0e-3, -5.0e-3))
@@ -275,6 +277,8 @@ def test_shear_makes_turbulence_and_stratification_damps_it():
     assert bool((stable.tet_flux[:, inner] < 0.0).all()) and bool((unstable.tet_flux[:, inner] > 0.0).all())
     assert bool((stable.tkvh[:, inner] < neutral.tkvh[:, inner]).all())
     assert bool((neutral.tkvh[:, inner] < unstable.tkvh[:, inner]).all())
+    assert bool((stable.tke_new[:, inner] < neutral.tke_new[:, inner]).all())
+    assert bool((neutral.tke_new[:, inner] < unstable.tke_new[:, inner]).all())
     assert bool((stable.tt_new[:, inner] > 1.0e-6).all())        # variance is produced against a gradient of either sign
     assert bool((unstable.tt_new[:, inner] > 1.0e-6).all())
 
