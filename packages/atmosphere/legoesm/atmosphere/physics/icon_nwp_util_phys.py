@@ -367,8 +367,8 @@ def _validate_setup(s: IconPhytendSetup):
     missing = [k for k in need if getattr(s, k) is None]
     if missing:
         raise ValueError(f"IconPhytendSetup: inwp_gscp {s.inwp_gscp}, l2moment {s.l2moment} needs {missing}")
-    if s.inwp_gscp == 8 and len(s.iqbin) != _N_BINS:
-        raise ValueError(f"IconPhytendSetup: inwp_gscp 8 needs ICON's {_N_BINS} bins, got {len(s.iqbin)}")
+    if s.inwp_gscp == 8 and not len(set(s.iqbin)) == len(s.iqbin) == _N_BINS:
+        raise ValueError(f"IconPhytendSetup: inwp_gscp 8 needs {_N_BINS} different bin positions, got {s.iqbin!r}")
 
 
 def tracer_add_phytend(cfg: IconNwpUtilPhysConfig, setup: IconPhytendSetup, tracer, ddt_tracer_pconv, rho,

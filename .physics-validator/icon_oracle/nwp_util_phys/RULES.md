@@ -545,6 +545,12 @@ to (a): a floor of the band would put 1/8 of it into every empty cell, taken fro
 It re-checked GLM's operand-order point in the disassembly and refuted it, and asked for the full set of bins (done) and
 one correction of this file (done).
 
+### Round 5 (codex, commit ee07389ce1, job 11936174): FIX, text only, "no physics change required"
+
+1. The largest loss of the last clip was given for the 600 s fixtures only. HELD, the 1 s value is added below.
+2. The check of the bin positions accepted 132 times the same one. HELD, they must differ; tested.
+It found all answers to GLM right and the comparison logs of the commit complete.
+
 ### GLM round 1 (request `reviewBC_4`: the Fortran and the whole module of commit ca9a2b39a9): FIX
 
 1. "BUG: the operand order of MAX / MIN is inconsistent from site to site, so some site cannot match; `u_env = NaN` gives
@@ -653,7 +659,8 @@ What the smoothing does to invariants:
   recombined exactly and the second one, whose band had shrunk to the result, was a hard clip. Found by codex.
 - The later clips of transport noise (mass tracers without convective tendency, numbers, bins) remove at most
   1.5e-10 kg/kg (or 1.5e-10 per kg) from values between 0 and 1e-9; for the mass tracers `water_residual` contains it
-  (negative, up to 1.1e-10 kg/m2/s per column on the fixtures). Numbers and ART tracers are not water. Of the
+  (negative, per column up to 1.1e-10 kg/m2/s on the fixtures with a 600 s step and 3.6e-8 with the 1 s step, job
+  11933393). Numbers and ART tracers are not water. Of the
   132 spectral bins 99 (water, snow, graupel) are size distributions of the same water, ICON recomputes qc and qr from them
   (mo_sbm_main.f90:831-867), and 33 are condensation nuclei; ICON clips them separately, and what that creates in the
   bins is not in the residual.
