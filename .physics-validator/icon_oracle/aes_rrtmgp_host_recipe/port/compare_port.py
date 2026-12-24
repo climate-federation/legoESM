@@ -101,6 +101,7 @@ def chain_arguments(z):
              glacier=z["in_loglac"] > 0.5, cos_zenith=z["in_pcos_mu0"], emissivity=z["in_emissivity"],
              **{f"alb_{r}_{d}": z[f"in_alb_{r}_{d}"] for r in ("vis", "nir") for d in ("dir", "dif")})
     a = {k: v[cols] for k, v in a.items()} | dict(qv=tracer("iqv"), qc=tracer("iqc"), qi=tracer("iqi"),
+                                                  # 14 values; ICON reads the first nbndsw (12 in one case)
                                                   ssi_radt=z["in_ssi_radt"][:z["spec_sw_band2gpt"].shape[1]])
     if int(z["set_irad_co2"]) == 1:
         a["q_co2"] = tracer("ico2")
@@ -152,6 +153,11 @@ def chain_reference(z):
     cols = slice(int(z["set_jcs"]) - 1, int(z["set_jce"]))
     ref = {k: v[cols] for k, v in z.items()
            if k.startswith(("out_", "leaf_gas_profiles_out_", "leaf_cloud_profiles_out_"))}
+    for band, clear, level, name in (("lw", "", 0, "dn_toa"), ("lw", "_clr", 0, "dn_toa"), ("lw", "_clr", -1, "up_sfc"),
+                                     ("sw", "_clr", 0, "dn_toa")):       # local to ICON's host: the library's own value
+        if not clear or z[f"set_lclrsky_{band}"]:
+            ref[f"out_{band}_{name}{clear}"] = np.ascontiguousarray(
+                z[f"in_replay_{band}_{'clr' if clear else 'all'}_flux_{name[:2]}"][cols][:, level])
     return ref | {k: v for k, v in z.items() if k.startswith("cap_")}
 
 
@@ -240,6 +246,9 @@ class Tally:
 
     def check(self, where, port, ref):
         """Every array of ``ref`` accounted for; every array of ``port`` that ICON wrote compared bitwise."""
+        for k in port:
+            if k.startswith("out_") and k not in ref:
+                self.fail(f"{where}/{k}", "an output of the port without reference")
         for k, r in ref.items():
             name = f"{where}/{k}"
             if k in SKIP or k.split("_out_")[-1] in SKIP or k.removeprefix("out_") in SKIP:

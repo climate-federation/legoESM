@@ -33,7 +33,7 @@ def test_hard_form_is_bitwise_icon(mode):
     0 Pa limit, which XLA flushes to zero."""
     r = _compare(*mode)
     assert r.returncode == 0, r.stdout[-3000:] + r.stderr[-3000:]
-    assert ("RESULT hard port vs oracle: 1353/1354 arrays BITWISE, 1 bitwise except subnormal cells, 0 DIFFER; 156 "
+    assert ("RESULT hard port vs oracle: 1378/1379 arrays BITWISE, 1 bitwise except subnormal cells, 0 DIFFER; 156 "
             "arrays ICON leaves unwritten; 315 not output of a ported routine") in r.stdout, r.stdout[-3000:]
     assert "SUBNORMAL leaf_edge/clamp_plev/tgt: 1 cell(s), oracle [5.e-324], port [0.]" in r.stdout
 
@@ -54,6 +54,10 @@ def test_isothermal_column_keeps_its_temperature():
     p_sfc, T_half = host.calculate_temperature_pressure(p_half, p_full, T, T_sfc)
     np.testing.assert_allclose(T_half, 260.0, rtol=1e-13)
     np.testing.assert_array_equal(p_sfc, p_half[:, -1])
+    # one layer (not in the oracle fixtures): ICON extrapolates the top from the surface value it set before
+    _, one = host.calculate_temperature_pressure(p_half[:, :2], p_full[:, :1], T[:, :1], T_sfc + 1.0)
+    p, ph = p_full[:, 0], p_half[:, 1]
+    np.testing.assert_allclose(one, jnp.stack([260.0 + p / (p - ph), T_sfc + 1.0], axis=1), rtol=1e-14)
 
 
 def test_heating_closes_the_column_budget():
@@ -75,7 +79,7 @@ def test_missing_inputs_and_unknown_options_raise():
         with pytest.raises(ValueError, match=text):
             host.gas_profiles(CFG._replace(**change), p_full, q)
     with pytest.raises(ValueError, match="minimum size"):
-        host.prepare_cloud_particle_size_for_optics((5.0, 4.0, 10.0, 180.0), q, q, q, q, q, None, None)
+        host.prepare_cloud_particle_size_for_optics(CFG, (5.0, 4.0, 10.0, 180.0), q, q, q, q, q, None, None)
     with pytest.raises(ValueError, match="bands 9 to 11"):
         host.set_fractions(np.array([[1.0, 2.0], [2.0, 3.0]]))
     with pytest.raises(ValueError, match="not contiguous"):
@@ -89,6 +93,8 @@ def test_solar_source_carries_the_band_irradiance():
         sw_solar_source=np.arange(1.0, 25.0), nbndlw=3, press_min=1.0, press_max=1.1e5, temp_min=100.0, temp_max=355.0,
         lw_radius_limits=(2.5, 21.5, 10.0, 180.0), sw_radius_limits=(2.5, 21.5, 10.0, 180.0))
     ssi = jnp.asarray(np.linspace(5.0, 340.0, 12))
-    toa = host.solar_source(spec, ssi, jnp.asarray([0.5, 0.0, -0.2]))
+    toa = host.solar_source(CFG, spec, ssi, jnp.asarray([0.5, 0.0, -0.2]))
     np.testing.assert_allclose(toa[0].reshape(12, 2).sum(axis=1), ssi, rtol=1e-14)
     assert not np.any(toa[1:])
+    with pytest.raises(ValueError, match="12 shortwave bands"):
+        host.solar_source(CFG, spec, jnp.ones(14), jnp.asarray([0.5]))

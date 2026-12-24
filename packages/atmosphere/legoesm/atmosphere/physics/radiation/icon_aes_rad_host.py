@@ -9,8 +9,8 @@ The radiative transfer itself (gas optics, cloud optics, ``rte_lw``, ``rte_sw``)
 NOT here; nothing in the model calls this module yet.
 
 One function per ICON routine, under ICON's name.  :func:`icon_aes_radiation_inputs` and
-:func:`icon_aes_radiation_outputs` chain them in ICON's order (``rte_rrtmgp_radiation`` and
-``rte_rrtmgp_interface_onBlock``).  ``init_gas_profiles`` has no function: its table is
+:func:`icon_aes_radiation_outputs` compose them with the data flow of ``rte_rrtmgp_radiation`` and
+``rte_rrtmgp_interface_onBlock`` (independent steps are not in ICON's textual order).  ``init_gas_profiles`` has no function: its table is
 :class:`IconAesRadHostConfig` plus ``_MMR2VMR`` and ``_TANH_VPP``; ICON's tracer indices become named
 arrays (vote V23).  Not ported: ``snow_profiles`` (no caller in ICON), the aerosol schemes and the
 ozone regridding (plain inputs), column chunking.
@@ -145,8 +145,9 @@ _NIR_VIS_BOUNDARY = 14500.0              # [1/cm]
 _PAR_FRACTION = {8: 0.533725, 9: 1.0, 10: 0.550164}      # 0-based band index
 _MIN_SW_BANDS = 11
 # mo_radiation_solar_data.f90:66-69, the one solar table ICON reads (isolrad = 2): mean 1850-1873 of the CMIP6
-# irradiance [W/m^2] at 1 AU, in RRTMG band order (the caller rotates it by one band to RRTMGP order, divides
-# by the squared sun-earth distance and passes the result as ``ssi_radt``; vote V39)
+# irradiance [W/m^2] at 1 AU, in RRTMG band order.  ICON's caller (mo_aes_phy_bcs.f90:331-335) rotates it by one
+# band to RRTMGP order, divides by the squared sun-earth distance, multiplies by the namelist factor fsolrad
+# and passes the result, here ``ssi_radt`` (vote V39)
 SSI_CMIP6_PICONTROL = (12.02503, 20.24537, 23.69633, 22.42093, 55.91312, 103.5685, 24.46918, 346.3545,
                        217.1642, 344.9984, 127.7391, 45.95287, 2.957935, 13.2384)
 
@@ -256,8 +257,9 @@ def calculate_temperature_pressure(p_half, p_full, T_full, T_sfc):
     two layers, the top extrapolated, the lowest = the surface temperature."""
     ph, p0, p1 = p_half[:, 1:-1], p_full[:, :-1], p_full[:, 1:]
     inner = (T_full[:, :-1] * p0 * (p1 - ph) + T_full[:, 1:] * p1 * (ph - p0)) / (ph * (p1 - p0))
-    top = T_full[:, 0] - p_full[:, 0] * (T_full[:, 0] - inner[:, 0]) / (p_full[:, 0] - p_half[:, 1])
-    return p_half[:, -1], jnp.concatenate([top[:, None], inner, T_sfc[:, None]], axis=1)
+    lower = jnp.concatenate([inner, T_sfc[:, None]], axis=1)         # a single layer extrapolates from the surface
+    top = T_full[:, 0] - p_full[:, 0] * (T_full[:, 0] - lower[:, 0]) / (p_full[:, 0] - p_half[:, 1])
+    return p_half[:, -1], jnp.concatenate([top[:, None], lower], axis=1)
 
 
 # ------------------------------------------------------------------ mo_cloud_gas_profiles.f90
@@ -380,6 +382,8 @@ def solar_source(cfg: IconAesRadHostConfig, spectral: IconAesSpectral, ssi_radt,
     ssrc_bnd = np.zeros(spectral.sw_band2gpt.shape[1])
     for gpt, b in enumerate(band):
         ssrc_bnd[b] += spectral.sw_solar_source[gpt]
+    if np.shape(ssi_radt) != ssrc_bnd.shape:
+        raise ValueError(f"ssi_radt has shape {np.shape(ssi_radt)}, the table has {ssrc_bnd.size} shortwave bands")
     scale_gpt = (jnp.asarray(ssi_radt) / jnp.asarray(ssrc_bnd, cos_zenith.dtype))[band]
     toa = jnp.asarray(spectral.sw_solar_source, cos_zenith.dtype)
     day = _switches(cfg).gt("cos_zenith_width", cos_zenith > 0.0, cos_zenith, 1.0)
@@ -551,7 +555,8 @@ def icon_aes_radiation_outputs(spectral: IconAesSpectral, *, lw_up, lw_dn, sw_up
 
     All-sky broadband fluxes ``(ncol, nlev + 1)``, all-sky shortwave g-point fluxes at the surface ``(ncol,
     ngpt)``; ``lw_clear`` / ``sw_clear`` = clear-sky ``(up, down)`` or ``None``, and then their fields are
-    absent (ICON leaves them unwritten)."""
+    absent (ICON leaves them unwritten).  ``lw_dn_toa``, ``lw_dn_toa_clr``, ``lw_up_sfc_clr`` and ``sw_dn_toa_clr``
+    are local to ICON's host (finding F5) and returned here."""
     out = {f"lw_{k}": v for k, v in reduce_icon(lw_up, lw_dn).items()}
     out |= {f"sw_{k}": v for k, v in reduce_icon(sw_up, sw_dn).items()}
     for band, clear in (("lw", lw_clear), ("sw", sw_clear)):
