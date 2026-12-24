@@ -143,8 +143,8 @@ Total 8434 points, 68 arrays, 92146 banked values; `banked/` is 429 kB in 15 fil
 
 Sanity check of the oracle against hand arithmetic (`grid`, T = tmelt-20, rho = 1, q = 1e-5): Moss radius
 3.09916014655863e-05 m (83.8e-6 x 0.01^0.216 = 3.0992e-05), `ice_number` 2185.1459735919575 (= 5 e^6.08),
-`ice_x` 4.576353305823e-09 kg. Over `random` the Moss radius spans 0.13 to 144 micrometres: the routine
-has no clamp (ICON clamps later, see HANDOFF).
+`ice_x` 4.576353305823e-09 kg. Over the points of `random` with ice the Moss radius spans 0.13 to 144
+micrometres (0.01 without ice): the routine has no clamp (ICON clamps later, item 3 of OPEN FOR COORDINATOR).
 
 ## Evidence
 
@@ -350,7 +350,7 @@ fixture test (it reads the bank only).
 Repository rule checks at d537ad036d (job 11922798: contracts, private cross-imports, inline
 coefficients, hardcoded constants, parameter specs, saturation and formula re-implementation):
 `1 failed, 15400 passed, 4 skipped`; the failure is
-`test_no_formula_reimpl[exner_potential_temperature]`, which fails on `main` too (files under
+`test_no_canonical_formula_reimpl[exner_potential_temperature]`, which fails on `main` too (files under
 `idealized/dcmip*`, not touched here).
 
 ### KNOWN DIFFERENCE: subnormal numbers (rule S12, vote B8)
@@ -480,7 +480,7 @@ this JAX version's tracers do not have); the repeated one tests for a tracer exp
 
 Repository rule checks at 9b6441468d (job 11932211: contracts, parameter specs, inline coefficients, hardcoded
 constants, saturation and formula re-implementation, private cross-imports, dispatch hardening, strict validation):
-`1 failed, 15519 passed, 4 skipped`; the failure is `test_no_formula_reimpl[exner_potential_temperature]`, known to fail
+`1 failed, 15519 passed, 4 skipped`; the failure is `test_no_canonical_formula_reimpl[exner_potential_temperature]`, known to fail
 on `main`. Reachability audit and parameter bounds: all pass (job 11932212).
 
 ## Votes (2026-12-23; Claude / GLM glm-5.4 / codex; prompts and answers in
@@ -568,13 +568,13 @@ Test details, voted after they were written and before stage C closed (`vote_Q_b
 | Q3 | pin what the port returns in the exempt subnormal cells (A) / not (B) | A | A | A | A |
 | Q4 | widths validated on every kernel call (A) / only in the separate function (B) | A | A | A | A |
 
-Stage D votes (2026-12-24; codex: round F2, `review_D2_codex.out`; GLM: round F4, `review_D4_glm.out`; F3: both in round F4):
+Stage D votes (2026-12-24; codex: F1 and F2 in `review_D2_codex.out`, F3 in `review_D4_codex.out`; GLM: `review_D4_glm.out`):
 
 | id | question | Claude | GLM | codex | result |
 |---|---|---|---|---|---|
-| F1 | derivatives of `ice_x` that are not finite below 0 K or below 1e-16 kg/m3, and float32 reverse derivatives that underflow to 0 for tiny ice contents at low density: state the range, keep ICON's arithmetic (A) / guards or a hand-written derivative rule in `ice_x` and the shared `ice_number` (B) | A | asked in round F4 | A | A |
-| F2 | derivative test beyond the switches: compare with float64 at four points of the capped range, 1e-4 relative (A) / keep 1e-4, add 260 K and compare with closed-form derivatives (B; float64 at 1e-10) | A, then B after codex's reason | asked in round F4 | B | B |
-| F3 | upper limit of `limiter_rel_width`: 2, the largest value for which the smooth minimum of two positive numbers stays positive (A) / 1, as the TMX port has for its positive-part width (B) / none (C) | B | asked in round F4 | asked in round F4 | open |
+| F1 | derivatives of `ice_x` that are not finite below 0 K or below 1e-16 kg/m3, and float32 reverse derivatives that underflow to 0 for tiny ice contents at low density: state the range, keep ICON's arithmetic (A) / guards or a hand-written derivative rule in `ice_x` and the shared `ice_number` (B) | A | A | A | A |
+| F2 | derivative test beyond the switches: compare with float64 at four points of the capped range, 1e-4 relative (A) / keep 1e-4, add 260 K and compare with closed-form derivatives (B; float64 at 1e-10) | A, then B after codex's reason | B | B | B |
+| F3 | upper limit of `limiter_rel_width`: 2, the largest value for which the smooth minimum of two positive numbers stays positive (A) / 1, as the TMX port has for its positive-part width (B) / none (C) | B | B | B | B |
 
 Remarks: codex on B6, "guard the inactive power argument to prevent NaN gradients while preserving
 selected results bitwise" (outvoted for stage B; it is exactly what stage C must do); codex on B7,
@@ -645,7 +645,7 @@ Round B1 (stage B, commit 10a38c38f9; codex job 11922852, `review_B1_codex.out`:
 Stage C had no review round of its own beyond the vote; the rounds below (stage D) review the whole branch.
 
 Round F1 (whole branch, commit db2ba62369; codex job 11932764, `review_D1_codex.out`: VERDICT FIX; GLM answered "429 Rate limit
-reached" and was asked again later). Fixed in 9015d74551, 7d01ded73b and the commit after it:
+reached" and was asked again later). Fixed in 9015d74551, 7d01ded73b and 83a841fb36:
 
 | # | reviewer | finding | check | outcome |
 |---|---|---|---|---|
@@ -660,7 +660,7 @@ reached" and was asked again later). Fixed in 9015d74551, 7d01ded73b and the com
 The AES graupel port, whose helper this branch renames, passes all its tests at 9015d74551 (job 11932903: `66 passed`).
 
 Round F2 (commit 7d01ded73b; codex job 11933420, `review_D2_codex.out`: VERDICT FIX; GLM was asked again on
-a later commit, through the queue that the ICON agents share). Fixed in the commit that adds this text:
+a later commit, through the queue that the ICON agents share). Fixed in 83a841fb36:
 
 | # | reviewer | finding | check | outcome |
 |---|---|---|---|---|
@@ -671,7 +671,7 @@ a later commit, through the queue that the ICON agents share). Fixed in the comm
 | 40 | codex NIT | `smooth_gaps.py` calls its hard form bitwise ICON although it runs without the glibc hooks | job 11922796: at most 3 ulp then | reworded |
 
 Round F3 (commit 83a841fb36; codex job 11933788, `review_D3_codex.out`: VERDICT FIX; GLM's request was still in the queue and was
-replaced by one on the next commit). Fixed in the commit that adds this text:
+replaced by one on the next commit). Fixed in 229a08e6dc:
 
 | # | reviewer | finding | check | outcome |
 |---|---|---|---|---|
@@ -679,6 +679,20 @@ replaced by one on the next commit). Fixed in the commit that adds this text:
 | 42 | codex RISK | docstring and RULES.md still called the reference of the gap table bitwise ICON | log 11922796: up to 3 ulp without the glibc hooks: true | reworded in both |
 | 43 | codex NIT | the underflow concerns the quotient, not the ramp's own temperature derivative | read the formula: true | reworded |
 | 44 | codex NIT | "the last mutant" had become another one | true | "the jit mutant" |
+
+Round F4 (commit 229a08e6dc; codex job 11933924, `review_D4_codex.out`: VERDICT SHIP with five nits; GLM by the shared queue,
+with the code pasted, `review_D4_glm.out`: VERDICT SHIP, no findings). Codex's nits, handled in the commit that adds this text:
+
+| # | reviewer | finding | check | outcome |
+|---|---|---|---|---|
+| 45 | codex NIT | `run_oracle.py` counts the else-cells of the Moss radius by comparing with the single-precision literal, so the count is 0 in the `meta.json` of the plain r8 control build | true; that file is not banked and no gate reads the count | no change |
+| 46 | codex NIT | the radius range quoted for `random` left out the points without ice | true | text completed |
+| 47 | codex NIT | the name of the known failing rule check lacked `canonical` | true | corrected |
+| 48 | codex NIT | a HANDOFF row called the port of job 11933465 the same code as the commit | true: the width limit came later | row replaced by the run on 229a08e6dc |
+| 49 | codex NIT | `smooth_gaps.py` still printed its hard reference as "ICON" | true | prints "hard" |
+
+Round F5 is the confirmation of the commit that adds this text (the votes, the nits above, no change to the port or its tests);
+its verdicts are in `verdicts.txt` in the log directory, because they cannot be part of the commit they judge.
 
 ## OPEN FOR COORDINATOR
 
@@ -716,9 +730,9 @@ replaced by one on the next commit). Fixed in the commit that adds this text:
 
 ## HANDOFF
 
-State on 2026-12-24: stages A, B and C are done; stage D (final review by codex and GLM, pull request) is in its review
-rounds. Nothing is wired; no existing default, deck, tolerance or test is changed. The reviewers' verdicts on the final
-commit, with the job ids of the checks run on it, are in `verdicts.txt` in the log directory (they cannot be written into the
+State on 2026-12-24: stages A, B and C are done, and so are the review rounds of stage D; the pull request is opened from
+the commit on which both reviewers answered SHIP. Nothing is wired; no existing default, deck, tolerance or test is
+changed. The reviewers' verdicts on the final commit, with the job ids of the checks run on it, are in `verdicts.txt` in the log directory (they cannot be written into the
 commit they judge); the pull request repeats them. After stage D: an independent audit (stage E), then the coordinator merges.
 
 - Files of the branch: the harness and bank in this directory; `port/compare_port.py`, `port/smooth_gaps.py`;
@@ -734,14 +748,13 @@ commit they judge); the pull request repeats them. After stage D: an independent
 
 | claim | job, commit | decisive line |
 |---|---|---|
-| oracle rebuilt, bank reproduced | 11933415, 7d01ded73b | `RESULT compare fix_oracle vs fixtures: BITWISE; 68/68 input and output arrays equal, 92146 values` |
-| hard form bitwise | 11933412, 7d01ded73b | `22136 values compared, 142 exempt (subnormal chain): ALL BITWISE` |
+| oracle rebuilt, bank reproduced | 11933923, 229a08e6dc | `RESULT compare fix_oracle vs fixtures: BITWISE; 68/68 input and output arrays equal, 92146 values` |
+| hard form bitwise | 11933920, 229a08e6dc | `22136 values compared, 142 exempt (subnormal chain): ALL BITWISE` |
 | gap table | 11932187, 8c817107eb | `RESULT gap table: 6730 non-zero gaps` |
-| both test files, before the closed-form test was added | 11933411, 7d01ded73b | `25 passed in 46.44s` |
-| the closed-form derivative test | 11933465, same port code as this commit | `2 passed, 12 deselected` |
+| both test files | 11933919, 229a08e6dc | `27 passed in 55.06s` |
 | the graupel port is unchanged by the rename | 11932903, 9015d74551 | `66 passed in 2143.91s` (all its test files) |
-| each test fails when its subject is broken | 11932210, 11932326, 11933465 | table under Stage C |
-| all ten rule-check files of the brief | 11933414, 7d01ded73b | `1 failed, 15526 passed, 4 skipped`; the failure is `exner_potential_temperature`, known on main |
+| each test fails when its subject is broken | 11932210, 11932326, 11933465, 11933907 | table under Stage C |
+| all ten rule-check files of the brief | 11933922, 229a08e6dc | `1 failed, 15526 passed, 4 skipped`; the failure is `exner_potential_temperature`, known on main |
 | reachability audit, parameter bounds | 11932212, 9b6441468d | only the three `test_param_collector.py` failures of main, item 6 above |
 
 To rebuild the oracle: `sbatch -o <log> --export=ALL,WT=<job tree>,EXPECT_SHA=<sha>

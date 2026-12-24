@@ -80,9 +80,9 @@ def main():
                     i, d = int(np.argmax(g)), np.abs(soft[k] - h)
                     j = int(np.argmax(d))
                     print(f"RESULT {field} {name} {k}: {idx.size} of {g.size} points, largest gap {g[i]:.4e} at "
-                          f"T {z['temp'][i]:.6f} K rho {z['rho'][i]:.4g} q {z['q'][i]:.4g} (ICON {h[i]:.4e}, "
+                          f"T {z['temp'][i]:.6f} K rho {z['rho'][i]:.4g} q {z['q'][i]:.4g} (hard {h[i]:.4e}, "
                           f"default {soft[k][i]:.4e}); largest absolute {d[j]:.4e} at "
-                          f"rho*q {z['rho'][j] * z['q'][j]:.4g} (ICON {h[j]:.4e})")
+                          f"rho*q {z['rho'][j] * z['q'][j]:.4g} (hard {h[j]:.4e})")
     Path(a.write).write_text(json.dumps(table, indent=1, sort_keys=True) + "\n")
     print(f"RESULT gap table: {sum(len(p) for f in table.values() for c in f.values() for p in c.values())} non-zero gaps")
 
