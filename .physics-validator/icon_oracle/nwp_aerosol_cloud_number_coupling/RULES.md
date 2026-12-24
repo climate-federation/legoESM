@@ -202,7 +202,7 @@ or `compare_port.py --mutant` that breaks the rule and is caught (`mutant_sweep_
 | T6 | :1171 | `w(i,k)` is the upper interface | compare; mutant `cams_lower_w` | none |
 | T7 | :1186 | MAXVAL over all levels | compare; mutant `cams_maxval_range`, caught only by `specccn_cams_floor` (one rounding step) | none |
 | T8 | :711 | argument order r2, lsigs, ncn, w | compare; instrument check of the oracle | none |
-| T9 | :1711 | `kc_inv` inside the column | compare; mutants `cdnc_kcinv_le`, `cdnc_pinv_gt` | `kc_inv` outside 1..nlev: ICON reads out of bounds. The port treats an index past the last level as "no inversion", with a NaN derivative with respect to the surface pressure in the smooth form, and counts a negative one from the surface (job 11933045). ICON never passes such a value: `k_inversion` starts at nlev (`mo_nwp_phy_state.f90:1342`) and is limited to 1..nlev (`mo_util_phys.f90:890, 924`) |
+| T9 | :1711 | `kc_inv` inside the column | compare; mutants `cdnc_kcinv_le`, `cdnc_pinv_gt` | `kc_inv` outside 1..nlev: ICON reads out of bounds. The port raises where the value is known (vote D3); under jit an index past the last level acts as "no inversion", with a NaN derivative with respect to the surface pressure in the smooth form, and a negative one counts from the surface (job 11933045). ICON never passes such a value: `k_inversion` starts at nlev (`mo_nwp_phy_state.f90:1342`) and is limited to 1..nlev (`mo_util_phys.f90:890, 924`) |
 | T10 | :745, :795 | LOG(0) = -Inf, then MAX(., 0) | compare on N_CN = 0 | the derivative: solved in the smooth form (below) |
 | T11 | :133, `gscp_data.f90:86` | the ICON graupel port's `cloud_num` is 200e6 | compare on `init_g0_c0`; pytest | a change of that default would show in both |
 | T12 (stage B) | :754-757, :802-803 | sums and products of the interpolation associate left to right, `a*b*c` = `(a*b)*c` | mutants `assoc4d`, `assoc2d` | XLA's algebraic simplifier reorders them: the comparison runs with `algsimp` off |
@@ -392,15 +392,15 @@ Stage C. Prompts and answers `votes/vote_C*.{md,out}` (codex jobs 11931964, 1193
 | C16 | tests: A separate file, gap table, check_grads, site mutants / B other | A | A | A | A |
 | V17 | proposal to make `MIN(8, ..)` hard again: withdrawn by the author after codex pointed out that its derivative is visible to autodiff; C14 stands | A, then B | B | B | B (C14 unchanged) |
 
-Stage D. Prompts and answers `review/D1_*` (codex job 11933085).
+Stage D. Prompts and answers `review/D1_*`, `D2_*` (codex jobs 11933085, 11933283; GLM through the queue, `review/D1_glm.out`).
 
 | id | question | author | GLM | codex | result |
 |---|---|---|---|---|---|
-| D1 | single-precision pi and ln 2, exact-cube helper: A declared in both modules / B public names in `icon_effective_radius.py`, imported here / C moved to `icon_switches.py` | B | pending (queue) | B | B (replaces B5) |
-| D2 | the three routines ported earlier: A private names stay, both proofs named in the rows / B public `icon_<routine>` names, the comparison calls those / C new wrappers with `widths=` | A, then B | pending (queue) | B | B |
-| D3 | `kc_inv` outside the column: A left, documented / B clipped / C raise when concrete | A | pending (queue) | C | open until GLM answers (code as A) |
-| D4 | gradient test of the profile's limiters: A one site per limiter / B joint | A | pending (queue) | A | A |
-| D5 | per-site gradient test, smallest difference that counts: A 1e-6 of the largest derivative / B another value | A | pending (queue) | A | A |
+| D1 | single-precision pi and ln 2, exact-cube helper: A declared in both modules / B public names in `icon_effective_radius.py`, imported here / C moved to `icon_switches.py` | B | B | B | B (replaces B5) |
+| D2 | the three routines ported earlier: A private names stay, both proofs named in the rows / B public `icon_<routine>` names, the comparison calls those / C new wrappers with `widths=` | A, then B | B | B | B |
+| D3 | `kc_inv` outside the column: A left, documented / B clipped / C raises where the value is known | A | C | C | C |
+| D4 | gradient test of the profile's limiters: A one site per limiter / B joint | A | A | A | A |
+| D5 | per-site gradient test, smallest difference that counts: A 1e-6 of the largest derivative / B another value | A, then B 1e-3 | B 1e-3 | A | B, 1e-3 (author's vote changed by the measurement of round 1, GLM) |
 
 ## Review record
 
@@ -498,8 +498,19 @@ limits, job 11933437), no new finding in the port, SHIP with four remarks on wor
 the pre-call values, the manifest's job, the list of votes, the header of the smooth tests; and one on ICON itself: a
 surface at 12000 m makes the height integral of the Tegen profiles 0 (now under "Excluded").
 
+GLM, round 1 (queue, `review/D1_glm.out`; smooth form and its tests as of 334a2ab0df): the smooth form checked term by term
+without a finding (bands, sides, bounds, column fold, hard sites), votes D1-D5, FIX for:
+
+| finding | checked | outcome |
+|---|---|---|
+| nothing measures the rounding that the 1e-6 of the per-site gradient test must exceed | measured (job 11934697): hardening a site moves the VJP by 5.9e-3 (`wfac_max`) to 1.0 of the largest derivative; an unchanged copy of the port by 0 | threshold 1e-3 (vote D5); the unchanged copy is a test of its own |
+| columns with a recorded gap of 0 would make the per-site test vacuous | the table holds no zero (2230 entries, smallest 3.6e-20): only non-zero gaps are stored | no change |
+| the constant arm, the arm `gscp = 0, conv = 1` and the pass-through values may be missing from the 50 calls | they are there: `init_g0_c0`, `init_g0_c1`, `init_g3_*`, `calc_g0`, `calc_g3` (the excerpt sent to GLM did not list them) | no change |
+| the docstring's list of exact operations leaves out the guard of the LOG | true | added |
+| nowhere stated that `cloud_num` is per m^3 on one path and per kg on the other | it is in the contract; ICON does the same | repeated in the docstring |
+
 Own findings of this stage: this file claimed that the port clamps a `kc_inv` outside the column; measured (job
-11933045), it does not (rule T9 corrected, vote D3). Single precision (job 11933003): all outputs and gradients of the
+11933045), it did not (rule T9 corrected; it raises now, vote D3). Single precision (job 11933003): all outputs and gradients of the
 smooth default are finite on four fixtures; values agree with double precision to 1e-5 of the largest value.
 
 ## OPEN FOR COORDINATOR
@@ -536,10 +547,9 @@ inside A6 and C1; the sample points of the gradient tests (0.1-0.4 % off the fix
   11932060 (1621bcb8df) and, after the smooth form was added, in job 11932414 (88d82267df); codex SHIP (job 11932185).
   GLM SHIP on the hard port (`review/review_B3_glm.out`).
 - Stage C (smooth default): done on 88d82267df (jobs 11932414-18).
-- Stage D (review, pull request): running. Round 1 codex on 21c4e3a0fc: FIX, all findings closed (see "Review record").
-  GLM round 1 (smooth form, votes D1-D5) waits in the shared queue as
-  `nwp_aerosol_cloud_number_coupling_reviewD_1`. Verification jobs of the latest code commit: see the end of `jobids.txt`
-  and the logs `D<round>_<what>_<job>.log`; the final list goes into `verdicts.txt` there.
+- Stage D (review): rounds 1 to 3 (codex) and 1 (GLM) are closed, see "Review record". The final round on the head of this file,
+  its answers, the verification jobs of that head and both verdicts are in `verdicts.txt` of the log directory and in the
+  pull request; nothing is committed after it.
 - To re-run (from the job tree at a pushed commit, `icon_port_jobs/scope2/run.sbatch <job tree> <sha> "<command>"`), with
   `X="XLA_FLAGS='--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp'"` and `K` = this directory:
   - `$X python $K/port/compare_port.py $K/banked/fixtures --libm --literal-sweep` (under 2 minutes)
@@ -551,5 +561,5 @@ inside A6 and C1; the sample points of the gradient tests (0.1-0.4 % off the fix
     and copy the result to `tests/atmosphere/icon_aerosol_cloud_number_smooth_gaps.json`
   - the oracle: `sbatch --export=ALL,WT=<job tree>,EXPECT_SHA=<sha> -o <log>
     <job tree>/scripts/cluster/icon_physics/build_run_aerosol_cloud_number_oracle.sbatch` (2 minutes)
-- Next: both reviewers SHIP on one head, `verdicts.txt`, the pull request; then stage E (independent audit).
-- Open votes: GLM's on D1-D5. OPEN FOR COORDINATOR: items 1, 4 and 5 above (2 and 3 are settled).
+- Next: stage E (independent audit), then the coordinator merges.
+- Open votes: none. OPEN FOR COORDINATOR: items 1, 4 and 5 above (2 and 3 are settled).

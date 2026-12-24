@@ -97,13 +97,15 @@ def test_default_gap_per_column_is_the_recorded_one(icon_gaps, field, name):
     icon_gaps.check(gaps[field][name], GAPS[field][name])
 
 
-def _one_site_hard(label):
-    """The port with one smoothed site put back to ICON's hard form."""
-    _, old, new = HARD_SITES[label]
+def _copy_of_the_port(label=None):
+    """A second copy of the port; ``label``: with that smoothed site put back to ICON's hard form."""
     src = Path(acn.__file__).read_text()
-    assert src.count(old) == 1, label
+    if label:
+        _, old, new = HARD_SITES[label]
+        assert src.count(old) == 1, label
+        src = src.replace(old, new)
     mod = types.ModuleType(acn.__name__)
-    exec(compile(src.replace(old, new), acn.__file__, "exec"), mod.__dict__)  # noqa: S102 (own source)
+    exec(compile(src, acn.__file__, "exec"), mod.__dict__)  # noqa: S102 (own source)
     return mod
 
 
@@ -139,6 +141,16 @@ def _largest_gap(field, name, cols, n=4):
     return sorted(sorted(g, key=lambda i: -g[i])[:n])
 
 
+def _vjp(f, u0):
+    ct = jax.random.normal(jax.random.PRNGKey(0), jax.eval_shape(f, u0).shape)
+    return np.asarray(jax.vjp(jax.jit(f), u0)[1](ct)[0])
+
+
+# A site counts when hardening it moves the VJP by more than this part of the largest derivative (vote D5).
+# Measured: 5.9e-3 (wfac_max) to 1.0 over the sites, 0 for an unchanged copy of the port.
+SITE_VJP_CHANGE = 1.0e-3
+
+
 @pytest.mark.parametrize("site", sorted(SITES))
 def test_gradients_at_the_default(site, monkeypatch):
     field, name, cols, label = SITES[site]
@@ -149,15 +161,22 @@ def test_gradients_at_the_default(site, monkeypatch):
     bad = fd_bad(f, u0, outs, sizes)
     assert not bad, (name, cols, bad)
     check_grads(f, (u0,), order=1, modes=["rev"], eps=1e-7, atol=1e-6, rtol=1e-3)
-    ct = jax.random.normal(jax.random.PRNGKey(0), jax.eval_shape(f, u0).shape)
-    g = np.asarray(jax.vjp(f, u0)[1](ct)[0])
+    g = _vjp(f, u0)
     if label:
-        monkeypatch.setattr(sg.cp, "acn", _one_site_hard(label))
-    fh = _relative_fn(name, cols, DEFAULTS if label else dict(DEFAULTS, **{field: 0.0}), tag=f"hard {site} ")[0]
-    gh = np.asarray(jax.vjp(jax.jit(fh), u0)[1](ct)[0])
+        monkeypatch.setattr(sg.cp, "acn", _copy_of_the_port(label))
+    gh = _vjp(_relative_fn(name, cols, DEFAULTS if label else dict(DEFAULTS, **{field: 0.0}), tag=f"hard {site} ")[0], u0)
     assert np.isfinite(g).all() and np.abs(g).max() > 0.0
-    # 1e-6: far above the rounding between the two compiled kernels
-    assert np.abs(g - gh).max() > 1e-6 * np.abs(g).max(), f"{site}: its smoothing carries no derivative on {name} {cols}"
+    assert np.abs(g - gh).max() > SITE_VJP_CHANGE * np.abs(g).max(), f"{site}: its smoothing carries no derivative on {name} {cols}"
+
+
+@pytest.mark.parametrize("name", ["cdnc_bands", "specccn_cams_bands"])
+def test_an_unchanged_copy_of_the_port_gives_the_same_vjp(name, monkeypatch):
+    """Control of the test above: compiling the port a second time does not move the derivative."""
+    f, u0, *_ = _relative_fn(name, range(16), DEFAULTS)
+    g = _vjp(f, u0)
+    monkeypatch.setattr(sg.cp, "acn", _copy_of_the_port())
+    gc = _vjp(_relative_fn(name, range(16), DEFAULTS, tag="copy ")[0], u0)
+    assert np.abs(g - gc).max() <= 1e-9 * np.abs(g).max()
 
 
 @pytest.mark.parametrize("name", ["ncn_tegen_full", "cooper", "demott", "update_cloud_num_full", "init_g2_c0", "calc_g1"])
