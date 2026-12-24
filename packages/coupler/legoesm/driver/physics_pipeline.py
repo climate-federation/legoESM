@@ -4892,10 +4892,11 @@ def _zm_overrides(config):
     """ZM leaf overrides from the flat zm_* scalars; refuses them when the run
     does not select zhang_mcfarlane (they would be silently inert)."""
     from legoesm.driver.config import (
-        ZM_SCALAR_FIELDS, ZM_TRIGGER_FIELDS, ZM_WIDTH_FIELDS,
+        ZM_CHOICE_FIELDS, ZM_SCALAR_FIELDS, ZM_TRIGGER_FIELDS, ZM_WIDTH_FIELDS,
     )
 
-    table = {**ZM_SCALAR_FIELDS, **ZM_WIDTH_FIELDS, **ZM_TRIGGER_FIELDS}
+    table = {**ZM_SCALAR_FIELDS, **ZM_WIDTH_FIELDS, **ZM_TRIGGER_FIELDS,
+             **ZM_CHOICE_FIELDS}
     given = [f for f in table if getattr(config, f, None) is not None]
     if given and config.convection != "zhang_mcfarlane":
         raise ValueError(
@@ -4928,6 +4929,13 @@ def _zm_overrides(config):
             v = getattr(config, f)
             validate_trigger_width(v)
             out[ZM_TRIGGER_FIELDS[f]] = float(v)
+        if f in ZM_CHOICE_FIELDS:
+            from legoesm.atmosphere.physics.convection.zhang_mcfarlane import (
+                parcel_heat_capacities,
+            )
+            v = getattr(config, f)
+            parcel_heat_capacities(v)
+            out[ZM_CHOICE_FIELDS[f]] = v
     return out
 
 
@@ -5875,6 +5883,46 @@ def turbulence_config_for(config):
             )
             tc = materialize_sub_config(tc)
             tc = tc._replace(clubb=tc.clubb._replace(prognostic=True))
+        # CAM6's liquid saturation curve in CLUBB (cam_saturation_curves):
+        # same threading and refusal.  None => CLUBBConfig's own formula.
+        _sc = getattr(config, "cam_saturation_curves", None)
+        if _sc is not None:
+            from legoesm.driver.config import CAM_SATURATION_CURVES
+            if _sc not in CAM_SATURATION_CURVES:
+                raise ValueError(
+                    "cam_saturation_curves must be one of "
+                    f"{tuple(CAM_SATURATION_CURVES)}; got {_sc!r}")
+            if tc.scheme != "clubb":
+                raise ValueError(
+                    "cam_saturation_curves selects CLUBB's liquid saturation "
+                    f"curve; got turbulence={tc.scheme!r}.")
+            from legoesm.atmosphere.physics.turbulence.integration import (
+                materialize_sub_config,
+            )
+            tc = materialize_sub_config(tc)
+            tc = tc._replace(clubb=tc.clubb._replace(
+                saturation_formula=CAM_SATURATION_CURVES[_sc]))
+        # Host-interface choices of prognostic CLUBB (CLUBB_HOST_CHOICES):
+        # same threading and refusal.  None => CLUBBConfig's own value.
+        from legoesm.driver.config import CLUBB_HOST_CHOICES
+        _hc_given = [f for f in CLUBB_HOST_CHOICES
+                     if getattr(config, f, None) is not None]
+        _hc = {CLUBB_HOST_CHOICES[f][0]: getattr(config, f) for f in _hc_given}
+        if _hc:
+            for f in _hc_given:
+                leaf, legal = CLUBB_HOST_CHOICES[f]
+                if _hc[leaf] not in legal:
+                    raise ValueError(f"{f} must be one of {legal}; got {_hc[leaf]!r}")
+            if (tc.scheme != "clubb" or not getattr(config, "clubb_prognostic", False)
+                    or not getattr(config, "clubb_liquid_partition", False)):
+                raise ValueError(
+                    f"{_hc_given} are read only by prognostic CLUBB with the "
+                    f"liquid partition; got turbulence={tc.scheme!r}.")
+            from legoesm.atmosphere.physics.turbulence.integration import (
+                materialize_sub_config,
+            )
+            tc = materialize_sub_config(tc)
+            tc = tc._replace(clubb=tc.clubb._replace(**_hc))
         # CLUBB's two-sided cloud-liquid exchange with the host (CAM
         # clubb_intr.F90).  Same threading and the same refusal as the flag
         # above, plus a prognostic requirement: the liquid the closure writes
@@ -6077,6 +6125,18 @@ def turbulence_config_for(config):
                 f"and does not select it (override scheme={tc.scheme!r}, "
                 f"clubb_mf={getattr(tc, 'clubb_mf', None)!r}). Set "
                 "TurbulenceConfig(clubb_mf=True) on the override.")
+    if getattr(config, "cam_saturation_curves", None) is not None:
+        raise ValueError(
+            "cam_saturation_curves is set but an explicit turbulence_override "
+            "is in force; the override is authoritative, so set "
+            "CLUBBConfig(saturation_formula=...) on it instead.")
+    from legoesm.driver.config import CLUBB_HOST_CHOICES
+    _hc_set = sorted(f for f in CLUBB_HOST_CHOICES
+                     if getattr(config, f, None) is not None)
+    if _hc_set:
+        raise ValueError(
+            f"{_hc_set} are set but an explicit turbulence_override is in "
+            "force; set them in the override's CLUBBConfig instead.")
     if getattr(config, "clubb_q_flux_scale", None) is not None:
         # Same reason as the prognostic refusal above, and the same rule as
         # validate_strict: the override is authoritative, so the

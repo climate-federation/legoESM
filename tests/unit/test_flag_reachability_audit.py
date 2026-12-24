@@ -65,10 +65,12 @@ from legoesm.atmosphere.physics.convection.config import BechtoldConfig
 from legoesm.atmosphere.physics.microphysics.morrison import MorrisonConfig
 from legoesm.driver import physics_pipeline as pp
 from legoesm.driver.config import (
+    CLUBB_HOST_CHOICES,
     CLUBB_SCALAR_FIELDS,
     DycoreConfig,
     GridConfig,
     ZM_SCALAR_FIELDS,
+    ZM_CHOICE_FIELDS,
     ZM_TRIGGER_FIELDS,
     ZM_WIDTH_FIELDS,
     ExperimentConfig,
@@ -97,7 +99,11 @@ _RESOLVERS = {
          dict(**_MPAS, turbulence="louis", use_multilayer_land=True,
               land_beta_soil=True, topography="elevation.nc", radiation="gray"),
          {"turbulence": "louis"}, {"turbulence": "tke"},
-         {"turbulence": "holtslag_boville"}],
+         {"turbulence": "holtslag_boville"},
+         # CLUBB_HOST_CHOICES are legal only with the liquid partition, which
+         # needs the MPAS macro/micro sub-cycle and its cloud scheme
+         # (validate_strict).
+         _MG],
     ),
     "convection_config_for": (
         lambda c: pp.convection_config_for(c),
@@ -213,6 +219,10 @@ _STRING_ALTS = {
     "sea_ice_tile_law": "ice_most",
     "seifert_beheng_variant": "icon_2mom",
     "zm_land_fraction": "none",
+    "zm_parcel_heat_capacities": "cam6",
+    "cam_saturation_curves": "goff_gratch",
+    "clubb_mixing_length_thvm": "clubb",
+    "clubb_host_thetal_form": "cam22",
 }
 
 _HINTS = typing.get_type_hints(ExperimentConfig)
@@ -274,7 +284,9 @@ _CFG_NAMES = ("config", "cfg")
 _FIELD_TABLES = {"ZM_SCALAR_FIELDS": ZM_SCALAR_FIELDS,
                  "ZM_WIDTH_FIELDS": ZM_WIDTH_FIELDS,
                  "ZM_TRIGGER_FIELDS": ZM_TRIGGER_FIELDS,
-                 "CLUBB_SCALAR_FIELDS": CLUBB_SCALAR_FIELDS}
+                 "ZM_CHOICE_FIELDS": ZM_CHOICE_FIELDS,
+                 "CLUBB_SCALAR_FIELDS": CLUBB_SCALAR_FIELDS,
+                 "CLUBB_HOST_CHOICES": CLUBB_HOST_CHOICES}
 
 
 def _spec_midpoint(field):
@@ -386,6 +398,9 @@ def _candidates(field, value) -> list:
         # yields a value.  Substring matching on the annotation string would
         # read "float" out of ``dict[str, float] | None`` and invent 1.5.
         args = typing.get_args(_HINTS.get(field))
+        if set(args) == {str, type(None)}:        # an opt-in string choice
+            alt = _STRING_ALTS.get(field)
+            return [alt] if alt is not None else []
         scalars = [a for a in args if a in _SCALARS]
         other = [a for a in args if a not in _SCALARS and a is not type(None)]
         if len(scalars) != 1 or other:

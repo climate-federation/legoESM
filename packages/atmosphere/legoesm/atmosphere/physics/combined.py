@@ -103,7 +103,8 @@ from legoesm.atmosphere.physics.gradient import (
     validate_physics_gradient,
     wrap_physics_fn,
 )
-from legoesm.atmosphere.physics._shared import zero_like_tracers
+from legoesm.atmosphere.physics._shared import (
+    require_positive_top_pressure, validate_height_form, zero_like_tracers)
 from legoesm.atmosphere.dynamics.gcm.spectral_pe import (
     SpectralHydrostaticState,
     spectral_pe_to_grid,
@@ -168,6 +169,10 @@ class PhysicsConfig(NamedTuple):
     icon_koe: IconCloudCoverConfig = IconCloudCoverConfig()
     # CAM6 prescribed H2O source from CH4 oxidation (forcing["h2o_ch4ox_*"], every step).
     cam6_h2o_ch4ox: bool = False
+    # Hydrostatic height form handed to ZM, CLUBB, the orographic drag and
+    # the form drag (``_shared.HEIGHT_FORMS``; MPAS lane only).  Microphysics
+    # keeps the pressure-thickness depth, as CAM's MG2 does.
+    height_form: str = "pressure_thickness"
 
 
 def _micro_liquid_from_closure_on(microphysics_config) -> bool:
@@ -391,6 +396,20 @@ def make_physics(
     # TOFD split applies TOFD before calling radiation on the evolved state.
     if config.tofd_beljaars and config.radiation.cloud_scheme == "icon_koe":
         raise ValueError("VOTE-PENDING: select the KOE/TOFD radiation ordering")
+    if validate_height_form(config.height_form) == "cam_fv":
+        if model_type != "mpas":
+            raise ValueError("height_form='cam_fv' is wired on the MPAS lane only; "
+                             f"got model_type={model_type!r}")
+        if (config.convection.scheme not in ("zhang_mcfarlane", "none")
+                or config.turbulence.scheme not in ("clubb", "none")
+                or config.gravity_wave_drag.scheme not in ("mcfarlane", "none")):
+            raise ValueError(
+                "height_form='cam_fv' is audited for convection='zhang_mcfarlane', "
+                "turbulence='clubb' and gravity_wave_drag='mcfarlane' only (their "
+                "hosts follow CAM's layer-mass convention); got convection="
+                f"{config.convection.scheme!r}, turbulence="
+                f"{config.turbulence.scheme!r}, gravity_wave_drag="
+                f"{config.gravity_wave_drag.scheme!r}")
     if cld_macmic_num_steps != 1 and model_type not in (
             "hydrostatic", "mpas", "spectral_pe"):
         raise ValueError(
@@ -614,6 +633,10 @@ def _wrap_five(host_fn, config, five, model_type, dt, column_mesh, need_rad,
         raise ValueError("FIVE does not pass the host omega to the fine CLUBB yet")
     if config.microphysics.scheme == "ifs_cloudsc":
         raise ValueError("FIVE is not built with ifs_cloudsc (no convection replay hand-off)")
+    if config.height_form != "pressure_thickness":
+        raise ValueError("FIVE is not audited for height_form="
+                         f"{config.height_form!r} (its own convection call and "
+                         "replay keep the pressure-thickness heights)")
     if host_coord is None:
         raise ValueError("FIVE needs the host vertical coordinate (five_host_coord), "
                          "a hybrid sigma-pressure coordinate")
@@ -1220,7 +1243,8 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
         tagged_fns.append((apply_freeze("convection", make_convection_physics(
             config.convection, model_type, dt,
             defer_detrainment=_defer_dlf, defer_to_cloudsc=_cloudsc,
-            icon_koe=_icon_koe, koe_config=config.icon_koe, icon_mtnmask=icon_mtnmask)
+            icon_koe=_icon_koe, koe_config=config.icon_koe, icon_mtnmask=icon_mtnmask,
+            height_form=config.height_form)
             if convection_override is None else convection_override, _grad),
             True, "conv_prog_profile"))
         _conv_entry = tagged_fns[-1]
@@ -1249,7 +1273,8 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
                            if _defer_dlf else None),
                 mynn_initflag=mynn_initflag,
                 gradient=gradient_slice(_grad, "turbulence"),
-                cloud_config=cloud_config), _grad),
+                cloud_config=cloud_config,
+                height_form=config.height_form), _grad),
             True,
             _turb_field,
         ))
@@ -1283,7 +1308,8 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
             cam6_activation=cam6_activation,
             cirrus_aerosol=cirrus_aerosol,
             hetfrz_aerosol=hetfrz_aerosol,
-            gradient=gradient_slice(_grad, "microphysics"))
+            gradient=gradient_slice(_grad, "microphysics"),
+            height_form=config.height_form)
         _micro_fn = apply_freeze("microphysics", _micro_fn, _grad)
         # CAM6 droplet activation writes the CLDO carry (cloud_fraction_old),
         # Sundqvist its gscond previous-step carry (zc_*), both as a dict.
@@ -1293,7 +1319,8 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
         _micro_entry = tagged_fns[-1]
     if config.gravity_wave_drag.scheme != "none":
         tagged_fns.append((apply_freeze("gravity_wave_drag", make_gwd_physics(
-            config.gravity_wave_drag, model_type, dt), _grad), True, "gwd_spectrum"))
+            config.gravity_wave_drag, model_type, dt,
+            height_form=config.height_form), _grad), True, "gwd_spectrum"))
     if config.methox.enabled:
         if model_type != "mpas":
             raise ValueError("ifs_methox runs only on the MPAS column lane; "
@@ -1309,7 +1336,9 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
             config.cariolle, dt, orbit=config.radiation.orbit,
             obliquity=config.radiation.gray.obliquity), False, None))
     if config.tofd_beljaars:
-        tagged_fns.append((make_tofd_physics(dt, config.tofd, tofd_halo_exchange), False, None))
+        tagged_fns.append((make_tofd_physics(
+            dt, config.tofd, tofd_halo_exchange,
+            height_form=config.height_form), False, None))
     # Macmic group of each module, PARALLEL to ``tagged_fns`` (same append
     # order): "pre" = applied to the intermediate state before the loop
     # (deep convection), "sub" = sub-cycled (turbulence, microphysics),
@@ -2016,6 +2045,8 @@ def _make_hydrostatic_combined(config: PhysicsConfig, dt: float,
         return acc
 
     def physics_fn(state, grid, sigma_coord, phys_state=None, forcing=None):
+        if config.height_form == "cam_fv":
+            require_positive_top_pressure(sigma_coord)
         has_v = state.v is not None
 
         # ---- Held-radiation sub-cycle variant (need_rad=False) ----

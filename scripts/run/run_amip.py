@@ -141,6 +141,7 @@ from legoesm.driver.config import (
     CLUBB_SCALAR_FIELDS,
     VALID_RADIATION,
     ZM_SCALAR_FIELDS,
+    ZM_CHOICE_FIELDS,
     ZM_TRIGGER_FIELDS,
     ZM_WIDTH_FIELDS,
     VALID_TURBULENCE,
@@ -1464,6 +1465,14 @@ def build_arg_parser() -> argparse.ArgumentParser:
                                  "[J/kg] of the cape > capelmt deep-convection "
                                  "trigger (0 = CAM's hard switch). Default: the "
                                  "scheme's own value.")
+    parser.add_argument("--zm-parcel-heat-capacities", type=str, default=None,
+                        choices=["legoesm", "cam6"],
+                        dest="zm_parcel_heat_capacities",
+                        help="ZhangMcFarlaneConfig.parcel_heat_capacities: "
+                             "liquid-water / vapour heat capacities of the "
+                             "parcel entropy; cam6 = CAM's cpliq / cpwv "
+                             "(4188 / 1810). Default: the scheme's own value "
+                             "(legoesm, 4218 / 1846).")
     parser.add_argument("--clubb-q-flux-scale", type=float, default=None,
                         dest="clubb_q_flux_scale",
                         help="Moisture-only multiplier on CLUBB's q_v eddy "
@@ -1986,6 +1995,37 @@ def build_arg_parser() -> argparse.ArgumentParser:
                              "--bechtold-ifs-variant. "
                              "Default "
                              f"{_EXPERIMENT_DEFAULTS.bechtold_use_ifs_ascent}.")
+    parser.add_argument("--cam-saturation-curves", type=str, default=None,
+                        choices=("legoesm", "goff_gratch"),
+                        dest="cam_saturation_curves",
+                        help="Saturation curves of CLUBB (liquid) and of the "
+                             "cam6_clubb ice-stratus fraction: goff_gratch = "
+                             "CAM6's (CLUBB gfdl; qsat_water/svp_water/svp_ice)."
+                             " Default: the schemes' own (legoesm: Flatau; "
+                             "shared Goff + Flatau ice).")
+    parser.add_argument("--clubb-mixing-length-thvm", type=str, default=None,
+                        choices=("host", "clubb"),
+                        dest="clubb_mixing_length_thvm",
+                        help="CLUBBConfig.mixing_length_thvm: environment "
+                             "theta_v of the parcel mixing length; clubb = "
+                             "CLUBB's own thvm from the pre-advance PDF liquid "
+                             "(prognostic CLUBB with the liquid partition). "
+                             "Default: the scheme's own (host theta_v).")
+    parser.add_argument("--clubb-host-thetal-form", type=str, default=None,
+                        choices=("cam21", "cam22"),
+                        dest="clubb_host_thetal_form",
+                        help="CLUBBConfig.host_thetal_form: host map between T "
+                             "and liquid-water potential temperature; cam22 = "
+                             "(T - L_v/c_pd q_c)/exner (CESM 2.2), cam21 = "
+                             "T/exner - L_v/c_pd q_c (CESM 2.1). Default: the "
+                             "scheme's own (cam21).")
+    parser.add_argument("--physics-height-form",
+                        choices=("pressure_thickness", "cam_fv"),
+                        default=_EXPERIMENT_DEFAULTS.physics_height_form,
+                        help="Hydrostatic heights handed to ZM, CLUBB and the "
+                             "orographic/form drag on the MPAS lane: "
+                             "pressure_thickness (default) or cam_fv (CAM "
+                             "finite-volume geopotential)")
     parser.add_argument("--tofd-beljaars", action=argparse.BooleanOptionalAction,
                         default=_EXPERIMENT_DEFAULTS.tofd_beljaars,
                         help="CAM6 Beljaars form drag (default off)")
@@ -3930,7 +3970,7 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         clubb_trop_cloud_top_press=args.clubb_trop_cloud_top_press,
         **{_f: getattr(args, _f)
            for _f in {**ZM_SCALAR_FIELDS, **ZM_WIDTH_FIELDS, **ZM_TRIGGER_FIELDS,
-                      **CLUBB_SCALAR_FIELDS}},
+                      **ZM_CHOICE_FIELDS, **CLUBB_SCALAR_FIELDS}},
         clubb_q_flux_scale=args.clubb_q_flux_scale,
         clubb_q_flux_scale_sigma_band=(tuple(args.clubb_q_flux_scale_sigma_band)
                                        if args.clubb_q_flux_scale_sigma_band
@@ -4052,6 +4092,10 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         albedo_land_path=args.albedo_land_file,
         albedo_land_month=args.albedo_land_month,
         subgrid_orography_path=args.subgrid_orography_file,
+        physics_height_form=args.physics_height_form,
+        cam_saturation_curves=args.cam_saturation_curves,
+        clubb_mixing_length_thvm=args.clubb_mixing_length_thvm,
+        clubb_host_thetal_form=args.clubb_host_thetal_form,
         tofd_beljaars=args.tofd_beljaars,
         tofd_sgh30_path=args.tofd_sgh30_file,
         tofd_sgh30_sha256=args.tofd_sgh30_sha256,
