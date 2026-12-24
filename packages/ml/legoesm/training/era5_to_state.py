@@ -2082,13 +2082,16 @@ def era5_icon_inventory(era5, grid, metrics, native, tracer_names, *, moist):
 
     Source and regridded references span p=0 to their own terrain. The
     finite-lid reference uses the model's interface heights. Its remaining
-    difference from native rho*dz combines height-point humidity sampling,
-    hypsometric approximation and discrete hydrostatic adjustment; it is
-    NOT an isolated estimate of any one of these. Water here is vapour in
+    height_sampled stage uses the model's actual q on those interface dp
+    weights, isolating humidity reconstruction/sampling from the final
+    change to native rho*dz weights (vertical discretisation including the
+    hydrostatic adjustment). Water here is vapour in
     the source, all named water-mass species in the model (condensates zero
     at this start). Dry runs intentionally discard source humidity.
     """
     from legoesm.core.conservation import WATER_MASS_SPECIES
+    from legoesm.diagnostics.column_integrals import column_mass_integral
+    from legoesm.diagnostics.water_budget import area_integral
     from legoesm.grids.conservative_regrid import cell_edges_1d
     from legoesm.grids.regridding import (
         cell_edges_from_centers, compute_latlon_to_voronoi_weights, regrid_scalar)
@@ -2118,6 +2121,13 @@ def era5_icon_inventory(era5, grid, metrics, native, tracer_names, *, moist):
               "finite_lid": pressure_level_inventory(
                   era5.plev_Pa, np.maximum(q, 0), interfaces["p"][:, -1], area,
                   p_top=interfaces["p"][:, 0])}
+    q_water = sum((native.tracers[..., i] for i, name in enumerate(tracer_names)
+                   if name in WATER_MASS_SPECIES), jnp.zeros_like(native.rho))
+    dp = jnp.diff(jnp.asarray(interfaces["p"]), axis=-1)
+    stages["height_sampled"] = {
+        key: float(area_integral(column_mass_integral(field, None, None, dp=dp),
+                                  jnp.asarray(area)))
+        for key, field in (("dry_air_kg", 1-q_water), ("water_vapour_kg", q_water))}
     masses = np.asarray(tracer_mass(native, grid, metrics)) if native.tracers is not None else []
     water = sum(float(masses[i]) for i, name in enumerate(tracer_names)
                 if name in WATER_MASS_SPECIES)
@@ -2125,7 +2135,7 @@ def era5_icon_inventory(era5, grid, metrics, native, tracer_names, *, moist):
                         "water_vapour_kg": water}
     differences = {}
     previous = stages["source_full"]
-    for name in ("horizontal", "humidity_floor", "terrain", "finite_lid", "model"):
+    for name in ("horizontal", "humidity_floor", "terrain", "finite_lid", "height_sampled", "model"):
         differences[name] = {key: stages[name][key] - previous[key] for key in previous}
         previous = stages[name]
     return {"reference": "global midpoint-cell areas; pressure-linear-q; log-p boundary sampling; source p_top=0; vapour only",

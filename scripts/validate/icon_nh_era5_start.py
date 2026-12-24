@@ -41,6 +41,16 @@ def test_cached_era5_start():
     report['pressure_levels_hPa'] = ds.level.values.tolist()
     report['source_metadata_sha256'] = hashlib.sha256((source/'zarr.json').read_bytes()).hexdigest()
     ds.close()
+    digest = hashlib.sha256()
+    for path in sorted(source.rglob('*')):
+        if path.is_file():
+            digest.update(str(path.relative_to(source)).encode())
+            with path.open('rb') as stream:
+                for block in iter(lambda: stream.read(1024*1024), b''):
+                    digest.update(block)
+    report['source_tree_sha256'] = digest.hexdigest()
+    report['git_dirty'] = bool(subprocess.check_output(['git', 'status', '--porcelain'], text=True).strip())
+    report['tracked_diff_sha256'] = hashlib.sha256(subprocess.check_output(['git', 'diff', 'HEAD'])).hexdigest()
     report['git_sha'] = subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip()
     report['source_path'] = str(source)
     report['requested_time'] = '1979-01-01T00:00:00'

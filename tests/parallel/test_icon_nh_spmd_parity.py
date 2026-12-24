@@ -210,6 +210,63 @@ CASE = textwrap.dedent('''
             tr._min_nonneg = original
         return out
 
+    def run_branches(level, n_dev, depth, dt=900.0):
+        """Probe-only observation of the slope limiter's actual local partials.
+
+        The callback can change optimization; the observed gradient gap is
+        reported so its effect is visible rather than assumed absent.
+        """
+        import functools
+        from legoesm.atmosphere.dynamics.gcm import icon_nh_tracers as tr
+        g, m, st = initial_case(level)
+        mesh = Mesh(np.array(jax.devices()[:n_dev]), ("device",))
+        original = tr._min_nonneg
+        records = []
+        def record(a, b, da, db):
+            a, b, da, db = map(np.asarray, (a, b, da, db))
+            # Select the constant tracer, not the other vertically perturbed
+            # tracer. Every observation carries its actual maximum operands.
+            if np.max(a+b) < 1e-10:
+                records.append({"max_a": float(np.max(a)), "max_b": float(np.max(b)),
+                    "zero_sum": int(np.sum(a+b == 0)), "size": a.size,
+                    "partials_at_3_18": [float(x[3,18]) for x in (a,b,da,db)],
+                    "partial_counts": {"da_zero": int(np.sum(da == 0)),
+                        "da_one": int(np.sum(da == 1)), "db_zero": int(np.sum(db == 0)),
+                        "db_one": int(np.sum(db == 1))},
+                    "samples": [[int(i),int(k),float(a[i,k]),float(b[i,k]),
+                                 float(da[i,k]),float(db[i,k])]
+                                for i,k in np.argwhere(a+b > 0)[:12]]})
+        @functools.partial(jax.custom_jvp, nondiff_argnums=(2,))
+        def observed(a,b,width):
+            return original(a,b,width)
+        @observed.defjvp
+        def observed_jvp(width, primals, tangents):
+            a,b = primals
+            fn = lambda aa,bb: original(aa,bb,width)
+            value,tangent = jax.jvp(fn, primals, tangents)
+            da = jax.jvp(fn, primals, (jnp.ones_like(a),jnp.zeros_like(b)))[1]
+            db = jax.jvp(fn, primals, (jnp.zeros_like(a),jnp.ones_like(b)))[1]
+            jax.debug.callback(record,a,b,da,db)
+            return value,tangent
+        tr._min_nonneg = observed
+        model = nh.ICONNonhydrostaticModel(g,m)
+        ref,arrs = global_reference(g,m,model,st,mesh)
+        out,grads = {},[]
+        for name,fn in (("single",lambda s:model.step(s,dt)),
+                        ("replicated",lambda s:ref(s,jnp.asarray(dt,s.rho.dtype),arrs)[0])):
+            records.clear()
+            def observed_loss(s):
+                new = fn(s)
+                return jnp.sum(new.rho * new.tracers[...,1]**2)
+            grad = jax.grad(observed_loss)(st)
+            jax.block_until_ready(grad)
+            jax.effects_barrier()
+            grads.append(np.asarray(grad.tracers[...,1]))
+            out[name] = list(records)
+        tr._min_nonneg = original
+        out["observed_gradient_gap"] = float(np.max(np.abs(grads[0]-grads[1]))/np.max(np.abs(grads[0])))
+        return out
+
     def run_fill(level, n_dev, depth):
         from legoesm.parallel.sharded_dynamics import ppermute_halo_fill
         g, m, st = initial_case(level)
@@ -255,7 +312,7 @@ CASE = textwrap.dedent('''
         return {"runtime_guard_fired": False}
 
     if __name__ == "__main__":
-        fn = {"diagnose": run_diagnose, "grad": run_grad, "fill": run_fill, "case": run_case, "reject": run_reject}[sys.argv[1]]
+        fn = {"branches": run_branches, "diagnose": run_diagnose, "grad": run_grad, "fill": run_fill, "case": run_case, "reject": run_reject}[sys.argv[1]]
         print("RESULT " + json.dumps(fn(*map(json.loads, sys.argv[2:]))))
 ''')
 
@@ -335,3 +392,6 @@ def test_compilation_gradient_finite_differences():
             with pytest.raises(AssertionError):
                 np.testing.assert_allclose(fd, 1.01*ad, rtol=1e-5, atol=1e-7)
     print("FD_CONTROL caught 1% nonzero adjoint error in both compilations")
+    branches = _run(3, 3, HALO_DEPTH, kind="branches")
+    print("ICON_BRANCH_DIAG", json.dumps(branches, sort_keys=True))
+    assert branches["single"] and branches["replicated"], branches

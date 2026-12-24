@@ -290,6 +290,7 @@ def test_inventory_report_known_answer_and_planted_loss(reverse_lat, radius_fact
     assert_inventory(report)
     for key in expected:
         np.testing.assert_allclose(report["stages"]["finite_lid"][key], expected[key], rtol=1e-12)
+        np.testing.assert_allclose(report["stages"]["height_sampled"][key], expected[key], rtol=1e-12)
         increments = sum(stage[key] for stage in report["increments_kg"].values())
         np.testing.assert_allclose(increments, report["model_minus_source_kg"][key], rtol=1e-12)
     assert before == [np.asarray(x).tobytes() for x in jax.tree.leaves(native)]
