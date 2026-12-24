@@ -3,6 +3,7 @@
     python analyse.py check                     # known-answer checks of the instrument; no run needed
     python analyse.py config RUN RUN ...        # resolved settings that differ between runs
     python analyse.py start RUN RUN ...         # same member = same start; member 2 = member 1 plus the stored field
+    python analyse.py same RUN RUN              # the last checkpoint both runs have, compared bit by bit
     python analyse.py verify RUN                # one run: two ways to the same number, signs, files complete
     python analyse.py stability RUN             # time-step limits on the run's grid, levels and last state
     python analyse.py series RUN                # budgets of every step and the plan's gates
@@ -28,6 +29,7 @@ from legoesm.atmosphere.dynamics.gcm.icon_nh_metrics import ICONVerticalConfig, 
 from legoesm.atmosphere.physics.turbulence import icon_tmx as tmx
 from legoesm.atmosphere.physics.turbulence import icon_tmx_horizontal as tmxh
 from legoesm.core import operators_icon as op
+from legoesm.core.precision import PrecisionPolicy, set_policy
 from legoesm.grids.icon_grid import create_icon_grid
 
 BANDS = {"tropics": (-15.0, 15.0), "north": (30.0, 60.0), "south": (-60.0, -30.0)}
@@ -234,6 +236,17 @@ def start(runs):
     return all(good)
 
 
+def same(runs):
+    """Two runs that must be one: with and without the recorder, or one piece and several links."""
+    a, b = runs
+    day = max({p.name for p in a.glob("checkpoint_day_*.npz")} & {p.name for p in b.glob("checkpoint_day_*.npz")})
+    x, y = np.load(a / day), np.load(b / day)
+    keys = sorted(set(x.files) | set(y.files))
+    off = {k: "absent" if k not in x.files or k not in y.files else f"{np.abs(x[k] - y[k]).max():.2e}" if x[k].dtype.kind == "f" else "differs"
+           for k in keys if k not in x.files or k not in y.files or not np.array_equal(x[k], y[k])}
+    return report(f"{a} = {b}, {day}", not off, f"{len(keys)} arrays, different: {off or 'none'}")
+
+
 def closure(files):
     """Series over all steps: water residual [kg m-2, since the start] and energy residual [W m-2, per step]."""
     dt = float(files[0]["dt"])
@@ -407,11 +420,12 @@ def means(run, first, last):
 
 if __name__ == "__main__":
     jax.config.update("jax_enable_x64", True)
+    set_policy(PrecisionPolicy.fp64())            # as --precision fp64: the grid is stored in the policy's precision
     command, args = sys.argv[1], sys.argv[2:]
     if command == "check":
         ok = check()
-    elif command in ("config", "start"):
-        ok = {"config": config, "start": start}[command]([pathlib.Path(a) for a in args])
+    elif command in ("config", "start", "same"):
+        ok = {"config": config, "start": start, "same": same}[command]([pathlib.Path(a) for a in args])
     elif command == "means":
         ok = means(pathlib.Path(args[0]), int(args[1]), int(args[2]))
     else:
