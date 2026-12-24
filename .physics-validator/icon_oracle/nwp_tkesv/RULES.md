@@ -57,8 +57,8 @@ packages src/legoesm tests docs/icon_port` finds nothing, so there was no TKESV 
 | `spec_humi` | `icon_aes_graupel.icon_aes_specific_humidity` | bitwise | yes |
 | saturation coefficients | `icon_graupel.icon_graupel_coefficients` (`itype_satpres` 1, 2; raises on others) | bitwise (`consts.json`, `thermo_sat2`) | yes |
 | `dqsatdT` | `icon_aes_graupel.icon_aes_dqsatdT` | bitwise for set 1; set 2 differs (1 kernel array, 25 call outputs), because its coefficients are fixed to set 1 | no, two lines with the coefficients as arguments |
-| `tridiag` | `thomas_solve(operation_order="icon_tdma")` | last-bit differences in every solve (T8) | extended by the order `"icon_tkesv"` |
-| :1868-1911 | `icon_turb_diffusion.tkv_minimum` | REPO_TKV | no (T13) |
+| `tridiag` | `thomas_solve(operation_order="icon_tdma")` | not bitwise: last-bit differences wherever it is used (T8, `t8_last_row`) | extended by the order `"icon_tkesv"` |
+| :1868-1911 | `icon_turb_diffusion.tkv_minimum` | last-bit differences on `sweep_tkred` (4 of 18 output arrays) and `sweep_smooth` (5), bitwise on the older files; it also has a molecular floor TKESV lacks | no (T13) |
 | MAX, MIN | `icon_switches.fmax_gf10`, `fmin_gf10` | bitwise | yes |
 
 ## Oracle
@@ -76,7 +76,7 @@ packages src/legoesm tests docs/icon_port` finds nothing, so there was no TKESV 
 | build | difference | required result |
 |---|---|---|
 | `oracle` | `-O0 -g -ffp-contract=off` | the banked outputs |
-| `r8` | `+ -fdefault-real-8` | control: bitwise equal, except the 13 `turb_tkesv` files with `hdiv /= 0` (see T1) |
+| `r8` | `+ -fdefault-real-8` | control: bitwise equal, except the 15 `turb_tkesv` files with `hdiv /= 0` (see T1) |
 | `lit` | literal :794 written in working precision, no flag | bitwise equal to `r8` everywhere, so :794 is the only default-REAL effect |
 | `cov` | `+ --coverage` | bitwise equal; line and branch coverage |
 | `instr` | MAX, MIN and the masks of MERGE counted in the reached routines, local arrays copied out | bitwise equal; `census.txt`, `trace_*.npz` |
@@ -99,14 +99,14 @@ tendency, deep cloud, very cold and dry, upper jet, `gz0 = 0.01` and `gz0 = 0`, 
 | `init_aligned` | one jump per column along the saturation curve, so the variance of the saturation deficit cancels to round-off of either sign (clips :3333, :3334) |
 | `step_01`, `step_02`, `step_30` | `turb_tkesv` in a feedback run of 30 steps of 60 s started from `init` (surface fluxes, density and Exner pressure held fixed) |
 | `sweep` | random TKE and (co)variances, including unrealisable covariances, variances above the upper limits, zero variances |
-| `sweep_*` | one option changed each: `kstart_moist` 1, no dissipation heating, optional outputs absent (all / the flux group incomplete), no stratospheric minimum, ICON's global minimum diffusivities, second saturation set, dt 360 s, `hdiv = 0`. They store only the inputs they change; `meta.json` names the file with the others |
+| `sweep_*` | one option changed each: `kstart_moist` 1, no dissipation heating, optional outputs absent (all / the flux group incomplete), no stratospheric minimum, ICON's global minimum diffusivities, second saturation set, dt 360 s, `hdiv = 0`, minimum diffusivities with generic reduction factors (`sweep_tkred`) and the same over smooth land with generic tropics masks (`sweep_smooth`; both added in stage B, votes D1, E1). They store only the inputs they change; `meta.json` names the file with the others |
 | `edge` | 12 columns with exact special values: no turbulence at all, dry, calm, Ri = 0, TKE = 1e60, cloud water = 1e-25, covariance without variances, ... |
 | `kernels` | direct calls of the saturation functions, `stabfun_tkesv_light`, `sgscld_b95` (exact ties, the 0/1 scheme), `coef_tridiag` + `tridiag` in the five used forms, `Pstab2_5` / `Qstab2_5` |
 | `trace_step_02`, `trace_sweep`, `trace_edge` | 82 local arrays of `turb_tkesv` (key `<name>@<first level, 1-based>`), to localise a first divergence |
 | `consts.json` | every constant the reached routines read, as compiled (hex) |
 | `census.txt`, `coverage.txt`, `minmax_sites.txt`, `manifest.txt` | arm counts per MAX / MIN / MERGE site; gcov; operand order and libm calls; provenance |
 
-Size: 3.4 MB in 30 files.
+Size: 3.6 MB in 32 files.
 
 ## Translation rules and their audit records
 
@@ -115,7 +115,7 @@ rejects (`compare_port.py --mutant`, jobs under Evidence): it shows that the ban
 
 | id | Fortran pattern and span | assumptions (guard) | emission | evidence | known failure conditions |
 |---|---|---|---|---|---|
-| T1 | `d_m**(1./3.)` (:794), exponent without kind | default REAL is 4 bytes in ICON's build | exponent `float(np.float32(1/3))` | `c_tke`, `c_m`, `b_m` equal the compiled values; caught `t1_exponent` | a build with `-fdefault-real-8` (13 files change) |
+| T1 | `d_m**(1./3.)` (:794), exponent without kind | default REAL is 4 bytes in ICON's build | exponent `float(np.float32(1/3))` | `c_tke`, `c_m`, `b_m` equal the compiled values; caught `t1_exponent` | a build with `-fdefault-real-8` (15 files change) |
 | T2 | `EXP(cpd_o_rd*LOG(x))`, `cpd_o_rd = 1/rd_o_cpd` (:915, :972, :1119, :2568, :3054); `EXP(rd_o_cpd*LOG(ps/p0ref))` (:1007, :2199) | `x >= 1e-25` | the same with the `_exp`, `_log` hooks; the factor is 3.4999999999999996, the same double as `cpd/rd` | caught `t2_exner_exponent` (3.5) | XLA's own exp and log differ from glibc's in the last bits (below) |
 | T3 | `x**2`, `x**3` (:2085-2094); `c**(-cn2o3)` (:2109) | -O0 object code: products (`__powidf2` for the cube), libm `pow` | `x*x`, `x*x*x` (`(x*x)*x` and `x*(x*x)` are the same number); `_pow` hook | caught `step_t3_cube` (cube through `pow`) | another optimisation level may expand powers differently |
 | T4 | `MAX(a, b)`, `MIN(a, b)`, 152 sites with MERGE | no NaN in the domain | `fmax_gf10`, `fmin_gf10` (first operand if strictly larger / smaller, else the second). The operand order can only show on a tie of +0 and -0, so where one operand is the constant 0 the order follows the object code (`minmax_sites.txt`): the variable is returned on a tie at :1283, :2554, :2580, :3333, :4588, :5221, :5227 (`fmax(0.0, y)`), the constant at :2066, :2566 (`fmax(y, 0.0)`) | bank bitwise | the bank does not see this order: swapping :2554 changed no output (job 11933391) |
@@ -126,8 +126,8 @@ rejects (`compare_port.py --mutant`, jobs under Evidence): it shows that the ban
 | T9 | arrays reused under the same name: `tau_e`, `tkvm`, `diff_sclr` (:2364-2369), `t_tens` (:2526-2541), `q_t`, `th_l` (:2566, :2603) | | new names, or rebinding after the last use | caught `step_old_tau_e` | none known |
 | T10 | `ABS((SIGN(1, svar) + 1)*0.5)` (:5212) | reached only by a direct call of `sgscld_b95` | `copysign`; cover and water are 0 when the water is below 1e-25 (:5244) | `kernels.npz`, `cloud` | the sign of a zero `svar` cannot be seen |
 | T11 | saturation coefficients, `c5les = c3les*(tmelt - c4les)` | run-time variables | computed in `closure` in the same order | `consts.json`; `thermo_sat1`, `thermo_sat2`; caught `dqsat_two_divisions` | none known |
-| T12 | PARAMETERs local to `init_turb_tkesv` (:2793-2803) | not in `consts.json` | `_TKEMAX_INI = 1e2`, `_TTVARMAX_INI = 1e2`, `_TAUMAX_INI = 1e3`, `_RIMAX_INI = 0.95`, `_RIMIN_INI = -1e2`, `_GM2LRG_INI = 1e10`; smoothing always on | `init_ri` reaches every one of them (`census.txt`) | none known |
-| T13 | minimum diffusivities (:1868-1911) | | ICON's order `((tkred_sfc_h*tkred_sfc)*4e-3)*dz`; the repo's `tkv_minimum` multiplies in another order and has a molecular floor | caught `minimum_order`, `minimum_order_ramp`, only on `sweep_tkred` | none known |
+| T12 | PARAMETERs local to `init_turb_tkesv` (:2793-2803) | not in `consts.json` | `_TKEMAX_INI = 1e2`, `_TTVARMAX_INI = 1e2`, `_TAUMAX_INI = 1e3`, `_RIMAX_INI = 0.95`, `_RIMIN_INI = -1e2`, `_GM2LRG_INI = 1e10`; smoothing always on | the `init*` files reach every one of them (`census.txt`) | none known |
+| T13 | minimum diffusivities (:1868-1911) | | ICON's order `((tkred_sfc_h*tkred_sfc)*4e-3)*dz`; the repo's `tkv_minimum` multiplies in another order and has a molecular floor | caught `minimum_order` and `minimum_order_ramp`, only on `sweep_tkred` and `sweep_smooth` | none known |
 | T14 | INTENT(OUT) elements ICON never writes | | not returned: `tkvm`, `tkvh`, `edr`, `tet_flux`, `vap_flux`, `liq_flux` have shape `(ncol, ke)` (half levels 1..ke), `tket_hshr` `(ncol, ke-1)` (half levels 2..ke, so element 0 is half level 2) | `compare_port.py` stops if a compared element carries the unwritten mark | a caller must not index these arrays with ICON's level number |
 
 Other planted changes, all caught: `half_level_weight`, `column_gradient_sign`, `deficit_covariance_sign`, `buoyancy_order`, `cloud_tail`, `cloud_tie`,
@@ -158,6 +158,18 @@ MAX / MIN operands never returned (`census.txt`; dead arms not repeated here):
 * :3078, :3180, :3182, :3217, :2634, :5221, :5227: excluded by an earlier clip or by the sign of the argument (:3182 would
   need TKE above 1e52).
 
+How much of the port's arithmetic the bank can see (`compare_port.py --sweep`, jobs 11934146, 11934147, commit a7ff597d49): one at a time, every `+` and `-` was turned into the
+other one, every `a*b*c` into `a*(b*c)` and every `a*b/c` into `a*(b/c)`. Of 503 changes 415 are
+seen, 2 stop with an error (array sizes) and 86 are not seen.
+Not seen, and therefore READ against the Fortran line, not measured:
+
+* the sign between the two terms of `cs1_lt` and `cs2_lt` (`mo_data_tkesv.f90:438-439`): the second term is 0, because `cpts2 = 1`;
+* product orders that round alike for the shipped constants (in `closure`, `stabfun_tkesv_light`, `pstab2_5`, `qstab2_5` and the Richardson-number
+  polynomials of `init_turb_tkesv`); they would matter if a constant were changed, and then ICON's own result would have to be recomputed;
+* `akt*gz0/grav`, `cpd*rho_s*EXP(..)` (:2199), `0.5*(..)*dt/(tau*cpd)` at the lowest level (:2538), `dr_qq*dt*tvm*low_bc/dz_2` (:5107, :5108),
+  `tkmmin_strat*MIN(x4, x4i)*fakt` (:1895; exact with ICON's 4.0);
+* factors 2, 4, 0.5, 1 and 0 or 1 masks, whose place cannot change a result.
+
 Not exercised: mixed or single precision, OpenACC (the scheme has none), more than one block, ICON's own trajectory (the
 feedback run is not coupled to `turbtran` or to the surface scheme), NaN inputs (ICON defines no behaviour for them), optimised compiler flags,
 and `kstart_moist >= ke`: `tridiag` would then start at the last level and read `beta(ke-1)`, which it never set (:4836-4859).
@@ -186,7 +198,7 @@ Choices made while building, voted afterwards (`vote_b.md`, `vote_b_glm.out`, `v
 |---|---|---|---|
 | B1 | two extra initialisation files, `init_ri` and `init_aligned` | a/a/a | kept |
 | B2 | fixture numbers: seed 20261224, 30 steps, the 14 special columns, bulk surface fluxes, tile contrasts of the `lbc_*` inputs | a/a/a | kept |
-| B3 | the r8 control names the 13 files that must differ | a/a/a | kept |
+| B3 | the r8 control names the files that must differ (13, now 15) | a/a/a | kept |
 | B4 | `-g` in all builds | a/a/a | kept |
 | B5 | 82 local arrays banked for three cases (1.1 MB) | a/a/a | kept |
 | B6 | an empty bank fails unless `FIRST_BANK=1` | a/a/a | kept |
@@ -221,7 +233,14 @@ Second round (`vote_d.md`, `vote_d_glm.out` = `nwp_tkesv_voteD_1`, `vote_d_codex
 | D4 | literals of `turb_tkesv` without a namelist entry are module constants, not config fields | a/a/a | kept |
 | D5 | the test file runs the comparison once and 12 planted changes on the group that shows them | a/a/a | kept |
 
-VOTE_E
+Third round (`vote_e.md`, `vote_e_glm.out` = `nwp_tkesv_voteE_1`, `vote_e_codex.out`, job 11933794):
+
+| id | decision | votes | result |
+|---|---|---|---|
+| E1 | bank one more variant of the sweep, `sweep_smooth` | a/a/a | done |
+| E2 | list the product orders no fixture shows as "read, not measured" | a/a/a | under UNCOVERED |
+| F1 | (`vote_f.md`, `vote_f_glm.out` = `nwp_tkesv_voteF_1`, `vote_f_codex.out`, job 11934132) other numbers in the two variants: with `tkred_sfc` = 0.37 two product orders round alike at 138 of 140 heights, with 0.43 they differ at 43 of 118 | a/a/a | done |
+| E3 | keep `compare_port.py --sweep` as an instrument outside the test suite | a/a/a | kept; codex: count changes that stop with an error separately, done |
 Gaps the voters named. Done: the surface TKE is seeded; one incomplete optional group (`sweep_omit2`, `init_omit2`); the
 sub-range `i_start = 4, i_end = ncol - 3` (checked in every run: inside bitwise equal to the full call, outside untouched);
 the four consistency checks (:831-869) each stop a subprocess; accelerating SSO work (column 16). Refuted: "`hdiv = 0` does
@@ -263,25 +282,45 @@ Logs in `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/nwp_tkesv/`, buil
 | 11932858 | 13f4c0a000 | after review round 1; source of the current `edge.npz`, `trace_edge.npz`, `census.txt`, `coverage.txt`, `manifest.txt`. Ended in `ORACLE_JOB_FAILED` because these five differed from the older bank, as intended by the fixture change: `edge.npz: 2 differ: in_qc out_qv_tens`; all other gates passed |
 | 11932993 | 8eedaf3abc | last run, with the current bank in the tree: `RESULT compare-r8 fix_oracle vs fix_r8: 388/564 arrays of 21 files equal, BITWISE except exactly the expected files`; `RESULT compare fix_lit vs fix_r8: 564/564 arrays of 21 files equal, BITWISE`; the same line for `fix_cov` and `fix_instr` against `fix_oracle`; nine `RESULT planted failure (...): rejected`; four `RESULT guard ...: stops the run`; `RESULT coverage of the 11 routines called dead: none entered, 434 executable lines never executed`; `RESULT coverage: never-executed lines outside the known unreachable ones: none`; `RESULT compare bank vs banked: 810/810 arrays of 24 files equal, BITWISE`; `ORACLE_JOB_DONE` |
 
+## Evidence (stage B)
+
+Logs in the same directory; the comparison runs with `XLA_FLAGS='--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp'`, x64, glibc `exp`,
+`log`, `pow` through the hooks of the port, jax 0.9.1.
+
+| job | commit | decisive lines |
+|---|---|---|
+| 11933365 | c6427ac1d9 | first run of the port, on the bank of stage A: `RESULT port-vs-oracle (hard, libm=True, mutant=None): 403/403 arrays, ALL BITWISE`. No mismatch had to be localised |
+| 11933389-91 | 8edfc21e8b | 24 planted changes and two repo helpers on the whole bank: 19 of 26 caught. Not caught: four that do not change the arithmetic (`(x*x)*x`, `a+b`, `4*(k*d)`, `cpd/rd`) and the sign of a zero (T4), all five replaced by real changes; and `minimum_order` and the repo's `tkv_minimum`, a blind spot of the bank (votes D1, E1, F1) |
+| 11933388 | 8edfc21e8b | XLA's own `exp`, `log`, `pow` instead of glibc's: 141/403 bitwise; largest relative difference per output 2.8e-11 (`t_tens`, near-zero tendencies; 6.3e-16 K/s absolute), 1.4e-11 (`qv_tens`), 7e-15 (`tkvm`), 3.7e-15 (`tke_new`) |
+| 11934144 | a7ff597d49 | the port on the final bank: `RESULT port-vs-oracle (hard, libm=True, mutant=None): 439/439 arrays, ALL BITWISE`, `EXIT=0` |
+| 11934145 | a7ff597d49 | `tests/atmosphere/test_icon_tkesv_oracle.py`: `40 passed` |
+| 11934148-50 | a7ff597d49 | the 25 planted changes and the two repo helpers of the reuse table, each on the whole bank: 27 of 27 `NOT BITWISE`, exit status 4 |
+| 11934146-47 | a7ff597d49 | `--sweep`, all 8 parts: 503 changes, 415 seen, 2 stop, 86 not seen (list under UNCOVERED) |
+| 11934151 | a7ff597d49 | oracle job on the final bank: `RESULT compare-r8 fix_oracle vs fix_r8: 408/608 arrays of 23 files equal, BITWISE except exactly the expected files`; `lit` against `r8`, `cov` and `instr` against `oracle`: `608/608 ... BITWISE`; `RESULT compare bank vs banked: 854/854 arrays of 26 files equal, BITWISE`; `ORACLE_JOB_DONE`. The runs that made the two new files (11933448, 11933799, 11934134) ended in `ORACLE_JOB_FAILED` only because the bank did not hold them yet; all older `.npz` files came out with identical bytes |
+| 11933801 | c19f22ace4 | existing solver tests with the new `operation_order`: `114 passed` |
+| 11933802 | c19f22ace4 | ICON TMX tests, bitwise users of `"icon_tdma"`: `38 passed` |
+
 The first run (11932241) ended in `ORACLE_JOB_FAILED` on one gate of the harness itself: the wrapper of the `lit` build reported the
 constants of the unedited source. Each variant now carries its own copy; the arrays were bitwise equal in both runs.
 
 ## HANDOFF
 
-* Branch `feat/icon2-nwp_tkesv`. Last commit that changed the harness or the bank: 8eedaf3abc (job 11932993). Later commits are records only,
-  unless this line says otherwise.
-* Done: stage A. Routine table (19 rows), harness, 3.4 MB of banked fixtures, controls, coverage, votes A1-A10 and B1-B9, harness check SHIP by codex and GLM.
-* Next: stage B, the hard-form port of the 8 routines, bitwise on every file of `banked/`.
-  1. Start with `consts.json` (compare every derived constant, T1 first), then `kernels.npz` (small routines, both saturation sets), then
-     `init*`, then `edge`, `sweep*`, `step_*`.
-  2. On a mismatch in `turb_tkesv` compare the local arrays of `trace_sweep`, `trace_step_02`, `trace_edge` in program order to find the first
-     diverging one. More traces: `run_oracle.py fixtures <instr library> <dir> <sites.json>` with another `TRACED` tuple; the instrumented library is kept
-     in the build directory named above.
-  3. Inputs of `sweep_*` and `init_omit*`, `init_satpres2`: take `sweep.npz` / `init.npz` and override with the `in_*` arrays of the variant;
-     options are in `meta.json` (`tk` = tkhmin, tkmmin, tkhmin_strat, tkmmin_strat; `satpres` = coefficient set).
-  4. Leave out of the comparison only the elements listed under "Elements ICON does not write".
-* For stage C: `census.txt` is the list of all 152 MAX / MIN / MERGE sites with the operand counts; the plain IFs on traced state are :1147 (always
-  true, see UNCOVERED), :1153, :1442, :1447, :1874 (roughness; `l_pat` is static) in `turb_tkesv`, and :5209, :5219, :5224, :5244 in `sgscld_b95`.
+* Branch `feat/icon2-nwp_tkesv`. Last commit that changed code, harness or bank: a7ff597d49 (compare 11934144, tests 11934145, oracle 11934151). Later commits are records only, unless this line says otherwise.
+* Done: stage A (oracle, bank, coverage) and stage B: the port `turbulence/icon_tkesv.py`, `thomas_solve(operation_order="icon_tkesv")`,
+  `port/compare_port.py`, `tests/atmosphere/test_icon_tkesv_oracle.py`, two more oracle variants, votes P1-P12, D1-D5, E1-E3. Evidence above.
+* Next: stage C, the smooth differentiable default.
+  1. Switch sites: `census.txt` lists all 152 MAX / MIN / MERGE sites with the operand counts; the plain IFs on traced state are :1153, :1442, :1447, :1874
+     (roughness; `l_pat` is static) in `turb_tkesv` and :5209, :5219, :5224, :5244 in `sgscld_b95` (:1147 is not ported, vote P7). In the port they are the
+     calls of `fmax`, `fmin` and `jnp.where`; selections by level (`moist`) and the height ramps of `minimum_diffusivities` depend on the grid only.
+  2. The hard form already keeps unselected branches finite (`sigma`, `th_l_safe`, `exp` of a non-positive argument), except `sqrt` of 0
+     (`-bvf` in the length scale, `discr`, the initialisation's Richardson-number root for Ri > 0.95, NaN in the unselected side) and
+     `tke / tke2`: check them under reverse mode.
+  3. The closure constants are plain Python floats of `IconTkesvConfig`; `closure(cfg)` is written so that they can be traced (read, not run) except `itype_satpres`
+     and the static test `tkhmin_strat > 0 or tkmmin_strat > 0`.
+  4. Not there yet, on purpose: `__physics_contract__`, `__param_spec__`, the widths, the flags in `docs/icon_port/schemes/nwp_tkesv.json`. Until then the rule checks of
+     the brief are red for this module in exactly two places, `test_physics_contracts.py` (no contract) and `test_param_specs.py` (no spec), and in
+     `test_no_formula_reimpl[exner_potential_temperature]`, known red on main (job 11933803, c19f22ace4: `3 failed, 15524 passed, 4 skipped`).
+  5. After any change of the port or the bank run `compare_port.py` and the test file; `--mutant`, `--only`, `--sweep` are described in its docstring.
 * Open votes: none.
 
 ### OPEN FOR COORDINATOR
