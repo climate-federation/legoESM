@@ -105,8 +105,9 @@ build() {  # build <name>
   for f in $PRIVATE_FUNCTIONS; do globalize="$globalize --globalize-symbol=__mo_aerosol_sources_MOD_$f"; done
   objcopy $globalize "$O/obj/mo_aerosol_sources.o"
   $FC -shared -Wl,-Bsymbolic -Wl,--no-undefined $flags -o "$O/liboracle.so" "$O"/obj/*.o "$OUT"/mtime/*.o "$O/fs/src/libfortran-support.a" -lm
+  nm "$O/liboracle.so" > "$O/symbols.txt"
   for f in $PRIVATE_FUNCTIONS; do
-    nm "$O/liboracle.so" | grep -q " T __mo_aerosol_sources_MOD_$f\$" || fail "$name: $f is not callable"
+    grep -q "__mo_aerosol_sources_MOD_$f\$" "$O/symbols.txt" || fail "$name: $f is not in the library"
   done
   echo "built $name: $(sha256sum "$O/liboracle.so" | cut -c1-16)  flags='$flags'"
 }

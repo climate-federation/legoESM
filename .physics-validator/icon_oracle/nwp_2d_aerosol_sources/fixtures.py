@@ -351,7 +351,8 @@ def missing(census):
 
 
 def fmax(a, b):
-    """MAX(a, b) as gfortran 10.2 compiles it (maxsd): the second operand unless the first is larger; so b if one is NaN."""
+    """The machine's maxsd: a if a > b, else b; so b if either is NaN.  Which Fortran argument is a and which is b differs
+    per call site in the -O0 objects (RULES.md, rule S2; banked/minmax_sites.txt); the calls below follow the objects."""
     return np.where(np.greater(a, b), a, b)
 
 
@@ -377,7 +378,7 @@ class Mirror:
         snow = -20.0 * f["h_snow"] + 1.0
         self.side("dust snow factor vs 0", snow, 0.0, where)
         snow = fmax(0.0, snow)
-        f_eta = np.sqrt(1.0 + 1.21 * fmax(0.0, wgrav - wgravt) ** 0.68)
+        f_eta = np.sqrt(1.0 + 1.21 * fmax(wgrav - wgravt, 0.0) ** 0.68)
         lam = -0.35 * np.log(1.0 - f["plcov"])
         f_z0 = np.sqrt((1.0 - 0.5 * lam) * (1.0 + 45.0 * lam))
         self.side("dust tcm vs 5e-4", f["tcm"], 5e-4, where)
@@ -405,16 +406,16 @@ class Mirror:
         low = ccrit[:, kstart - 1]
         for k in range(kstart, kend):
             self.side("so4 ccrit vs minimum above", ccrit[:, k], low)
-            low = fmin(low, ccrit[:, k])
+            low = fmin(ccrit[:, k], low)
         poly = 4.0 * aod * (aod - 1.0) + 1.0
         self.side("so4 (2a-1)^2 vs 0", poly, 0.0)
         self.side("so4 (2a-1)^2 vs 1", poly, 1.0)
         fac = 2.0 * ref / (ref + low)
         self.side("so4 ccrit factor vs 0", fac, 0.0)
         self.side("so4 ccrit factor vs 1", fac, 1.0)
-        target = 1.5 * fmin(1.0, fmax(0.0, poly)) * fmin(1.0, fmax(0.0, fac)) * mu ** 4
+        target = 1.5 * fmin(1.0, fmax(0.0, poly)) * fmin(1.0, fmax(fac, 0.0)) * mu ** 4
         self.side("so4 target vs aod", target, aod)
-        return fmax(aod, target), ccrit
+        return fmax(target, aod), ccrit
 
 
 def season_weights(calendar, date):
@@ -476,7 +477,7 @@ def mirror(name, fx, c, census):
     def finish(i, clim, site):
         a = wash(aerosol[:, i])
         m.side(site, a, 0.025 * clim)
-        aerosol[:, i] = fmax(a, 0.025 * clim)
+        aerosol[:, i] = fmax(0.025 * clim, a)
 
     if family == "dust2d":
         a = aerosol[:, 4] - dt / (12 * 86400.0) * aerosol[:, 4]
