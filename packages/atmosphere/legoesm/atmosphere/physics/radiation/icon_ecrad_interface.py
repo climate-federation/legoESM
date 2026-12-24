@@ -284,8 +284,9 @@ def create_rdm_seed_in_time(day, hour, minute):
 
 def create_rdm_seed(lon, lat, seed_in_time):
     """McICA seed (int32) of a column at ``lon``, ``lat`` [rad]; ICON (IFS algorithm): distinct for roughly every
-    1-km square and every minute."""
-    return jnp.asarray(seed_in_time, jnp.int32) + nint(lon * _SEED_LON_FACTOR + (lat * _RAD2DEG * _SEED_LAT_FACTOR)).astype(jnp.int32)
+    1-km square and every minute.  Single-precision angles keep the latitude part only to about 0.3 degrees."""
+    in_space = nint(lon * _SEED_LON_FACTOR + (lat * _RAD2DEG * _SEED_LAT_FACTOR)).astype(jnp.int32)
+    return jnp.asarray(seed_in_time, jnp.int32) + in_space
 
 
 def ecrad_set_single_level(cfg: IconEcradInterfaceConfig, *, day, hour, minute, lon, lat, cosmu0, tsfc,

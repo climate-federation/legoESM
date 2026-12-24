@@ -136,7 +136,7 @@ other (same jobs, `RESULT mutants: ALL CAUGHT`).
 | E1 | `x**(1.0_wp / 3.0_wp)` (:1243), `ziwc**0.216_wp` (:1212) | `_pow` hook (`jnp.power`; glibc `pow` in the comparison), exponent `1.0 / 3.0` | without the hook XLA's `pow` differs from glibc in the last bits | `pow`: `exp(y log x)` |
 | E2 | `fact_reffc = (3.0e-9_wp / (4.0_wp * pi * rhoh2o))**(1.0_wp / 3.0_wp)` (`mo_nwp_ecrad_interface.f90:202`) | argument of `ecrad_set_clouds`, default `ICON_FACT_REFFC`, the same expression in Python floats: equal to gfortran's folded value, `0x1.0431a07375752p-14` | none | test against the banked value |
 | E3 | `(1._wp - zcloud(jc))**2` (:1111) | `clear * clear` | none | - |
-| E4 | `NINT(lon * 108000000._wp + (lat * rad2deg * 100._wp))` (:1187) | `icon_turb_transfer.nint(...)` cast to int32; `rad2deg = 180 / pi` | single-precision longitude loses the kilometre resolution | `nint`: `jnp.round` |
+| E4 | `NINT(lon * 108000000._wp + (lat * rad2deg * 100._wp))` (:1187) | `icon_turb_transfer.nint(...)` cast to int32; `rad2deg = 180 / pi` | in single precision the sum (up to 3.4e8) is rounded to multiples of 32, i.e. 0.32 degrees of latitude | `nint`: `jnp.round` |
 | E5 | 24 `MIN` / `MAX` sites | `fmin_gf10(a, b)` = `a < b ? a : b`, `fmax_gf10` likewise, with the operand order of each site read from the disassembly of the oracle object (`port/minmax_sites.py`, job 11922877), table below | matters only for a NaN operand or signed zeros; observed by a fixture at `reff_droplet` only (UNCOVERED list) | - |
 | E6 | `TANH`, `LOG`, `EXP`, `COS` | hooks `_tanh`, `_log`, `_exp`, `_cos` | as E1 | - |
 | E7 | `liwcfac = 1000.0_wp / clc * pres / temp / rd` (:498, :528) | the same order; `rd` from the traced constants, `clc` replaced by 1 where ICON does not divide | a literal divisor would be folded to a reciprocal by XLA | `clouds`: `1000 * pres / clc` |
@@ -443,7 +443,7 @@ Vote D (D1, D2: choices of stage B that had been taken from ICON and the repo wi
 | D1 `icpl_reff` other than 0, 1, 2: a) `ValueError`, as ICON's namelist check stops (`mo_nwp_phy_nml.f90:486`), b) accepted | a | a | a | a |
 | D2 band weights: a) static (0-based indices, weights) pairs as in `ifs_interface.py`, b) dense vector over all bands | a | a | a | a |
 | D3 single precision, forward mode, droplet number in (0, 1e-14) per m^3: tangent can be NaN (measured at 2e-32 to 1e-20, job 11933977; the bound is arithmetic, for 1e4 g/m^3 of water): a) stated in the docstring, b) a further mask with a second power evaluation | a | a | a | a |
-| D4 integer pressure (gases) cut every mixing ratio to 0; the same for an integer latitude in single-column mode: a) JAX's own promotion to a floating type, b) an error | a | a | a | a |
+| D4 integer pressure (gases) cut every mixing ratio to 0; the same type of input also broke the single-column latitude and the half-level temperature: a) JAX's own promotion to a floating type, b) an error | a | a | a | a |
 
 Vote C3 (from the GLM review; codex `vote_C3_codex.out`, job 11933234; GLM `vote_D_glm_answer.txt`).
 
@@ -551,8 +551,8 @@ is open; the final commit, its verdicts and the last job ids are in `verdicts.tx
   `RESULT port-vs-oracle: 23 cases, 40 kernel runs, 0 subnormal-only cells, ALL BITWISE`, `RESULT mutants: ALL CAUGHT`
   (nine mutants, one per kernel plus `pow` and `NINT`).
 - The tests can fail: job 11932837 on 835f259713 (`C_mutants_11932837.log`, script `smooth_mutants.py` in the same folder, throwaway tree):
-  nine changes to the port, each caught, `RESULT smooth mutants: ALL CAUGHT`; for the tests changed in stage D job 11934558 on 81a18bfc8c (`D6_mutants_11934558.log`,
-  `stageD_mutants.py`): eight changes, each caught, `RESULT stage D mutants: ALL CAUGHT`.
+  nine changes to the port, each caught, `RESULT smooth mutants: ALL CAUGHT`; for the tests changed in stage D job 11935309 on 7968c853d5 (`D8_mutants_11935309.log`,
+  `stageD_mutants.py`): fourteen changes, each caught, `RESULT stage D mutants: ALL CAUGHT`.
 - Rule checks (the ten files of PORT_BRIEF section 4): job 11933323 on 1511bc0f5f: `1 failed, 15526 passed, 4 skipped`; the failure,
   `test_no_formula_reimpl[exner_potential_temperature]`, is also on `origin/main` 5aee8e3658 (job 11932637), as are three of
   `tests/unit/test_param_collector.py` (`C_base_11932637.log`: `4 failed, 61 passed`).
