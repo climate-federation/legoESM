@@ -434,6 +434,8 @@ def tracer_add_phytend(cfg: IconNwpUtilPhysConfig, setup: IconPhytendSetup, trac
 
     n = s.nconv_tracer if s.lart and s.lart_conv else 0
     if n > 0:                                                 # all levels, also above k_start
+        if conv_tracer is None or conv_tracer_tend is None:
+            raise ValueError("tracer_add_phytend: ART tracers need conv_tracer and conv_tracer_tend")
         c, dc = conv_tracer[:, :, :n], pdtime * conv_tracer_tend[:, :, :n] / rho[:, :, None]
         x = c + dc
         conv_tracer = conv_tracer.at[:, :, :n].set(clip_q(sw, fmax_gf10(x, 0.0), x, jnp.abs(c) + jnp.abs(dc)))

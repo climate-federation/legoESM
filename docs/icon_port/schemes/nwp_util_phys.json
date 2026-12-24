@@ -3,19 +3,19 @@
  "icon_commit": "7de853356c97db40d9f57105c58e72c3bf822cb0",
  "routines": [
   {"file": "src/atm_phy_nwp/mo_util_phys.f90", "line": 71, "name": "nwp_dyn_gust", "ported": true, "oracle_match": true, "differentiable": true, "tested": true,
-   "note": "icon_nwp_util_phys.nwp_dyn_gust: 10 m dynamic gust; bitwise on banked/gusts.npz (11 tuning cases) and band_gusts.npz; itune_gust_diag outside 1..4 raises (vote A5), 0 and 5 are compared through the private kernel; 6 smooth switches"},
+   "note": "icon_nwp_util_phys.nwp_dyn_gust: 10 m dynamic gust; bitwise (fixed XLA flags, glibc exp/log) on banked/gusts.npz (11 tuning cases) and band_gusts.npz; itune_gust_diag outside 1..4 raises (vote A5), 0 and 5 are compared through the private kernel; 6 smooth switches"},
   {"file": "src/atm_phy_nwp/mo_util_phys.f90", "line": 116, "name": "calc_ustar", "ported": true, "oracle_match": true, "differentiable": true, "tested": true,
-   "note": "icon_nwp_util_phys.calc_ustar: friction velocity with the 5e-4 floor on tcm; bitwise on banked/gusts.npz and band_gusts.npz; 1 smooth switch"},
+   "note": "icon_nwp_util_phys.calc_ustar: friction velocity with the 5e-4 floor on tcm; bitwise (fixed XLA flags, glibc exp/log) on banked/gusts.npz and band_gusts.npz; 1 smooth switch"},
   {"file": "src/atm_phy_nwp/mo_util_phys.f90", "line": 140, "name": "nwp_con_gust", "ported": true, "oracle_match": true, "differentiable": true, "tested": true,
-   "note": "icon_nwp_util_phys.nwp_con_gust: convective gust from the 850-950 hPa speed difference; bitwise on banked/con_gust.npz and band_con_gust.npz; 1 smooth switch"},
+   "note": "icon_nwp_util_phys.nwp_con_gust: convective gust from the 850-950 hPa speed difference; bitwise (fixed XLA flags, glibc exp/log) on banked/con_gust.npz and band_con_gust.npz; 1 smooth switch"},
   {"file": "src/atm_phy_nwp/mo_util_phys.f90", "line": 166, "name": "virtual_temp", "ported": false, "oracle_match": false, "differentiable": false, "tested": false,
    "note": "not ported - replaced by repo legoesm.thermo.density_temperature (vote V8.2 claude a / glm a only if the difference is exactly 0 / codex a); the difference is at most 2.9e-4 K (R_d 287.05 against ICON's 287.04), measured and tested on banked/virtual_temp.npz (5 argument sets of ICON's callers; ICON sums the condensates in the order qc, qr, qi, qs, qg, qh)"},
   {"file": "src/atm_phy_nwp/mo_util_phys.f90", "line": 263, "name": "swdir_s", "ported": true, "oracle_match": true, "differentiable": true, "tested": true,
-   "note": "icon_nwp_util_phys.swdir_s: direct shortwave flux at the surface; bitwise on banked/swdir.npz; no switch"},
+   "note": "icon_nwp_util_phys.swdir_s: direct shortwave flux at the surface; bitwise (fixed XLA flags, glibc exp/log) on banked/swdir.npz; no switch"},
   {"file": "src/atm_phy_nwp/mo_util_phys.f90", "line": 280, "name": "rel_hum", "ported": true, "oracle_match": true, "differentiable": true, "tested": true,
-   "note": "icon_nwp_util_phys.rel_hum: relative humidity in percent (Exner input, ICON's Tetens curve, both coefficient sets); bitwise on banked/humidity.npz; no switch"},
+   "note": "icon_nwp_util_phys.rel_hum: relative humidity in percent (Exner input, ICON's Tetens curve, both coefficient sets); bitwise (fixed XLA flags, glibc exp/log) on banked/humidity.npz; no switch"},
   {"file": "src/atm_phy_nwp/mo_util_phys.f90", "line": 310, "name": "rel_hum_ifs", "ported": true, "oracle_match": true, "differentiable": true, "tested": true,
-   "note": "icon_nwp_util_phys.rel_hum_ifs: IFS mixed-phase saturation pressure, optional cap at 100 % as argument; bitwise on banked/humidity.npz and band_humidity.npz; 2 smooth switches, the cold end is C1 already"},
+   "note": "icon_nwp_util_phys.rel_hum_ifs: IFS mixed-phase saturation pressure, optional cap at 100 % as argument; bitwise (fixed XLA flags, glibc exp/log) on banked/humidity.npz and band_humidity.npz; 2 smooth switches, the cold end is C1 already"},
   {"file": "src/atm_phy_nwp/mo_util_phys.f90", "line": 346, "name": "compute_field_rel_hum_wmo", "ported": false, "oracle_match": false, "differentiable": false, "tested": false,
    "note": "not applicable - block and level loop over the elemental rel_hum (vote V8.5 a/a/a); compiled and run in the oracle, its output is bitwise the elemental function's"},
   {"file": "src/atm_phy_nwp/mo_util_phys.f90", "line": 425, "name": "compute_field_rel_hum_ifs", "ported": false, "oracle_match": false, "differentiable": false, "tested": false,
@@ -23,8 +23,8 @@
   {"file": "src/atm_phy_nwp/mo_util_phys.f90", "line": 517, "name": "vap_pres", "ported": false, "oracle_match": false, "differentiable": false, "tested": false,
    "note": "not ported - replaced by repo legoesm.thermo.vapor_pressure_from_specific_humidity (vote V8.3 claude a / glm a only if the difference is exactly 0 / codex a); the difference is at most 3.5e-5 relative (R_d 287.05 against ICON's 287.04), measured and tested on banked/humidity.npz out_vap_pres"},
   {"file": "src/atm_phy_nwp/mo_util_phys.f90", "line": 546, "name": "tracer_add_phytend", "ported": true, "oracle_match": true, "differentiable": true, "tested": true,
-   "note": "icon_nwp_util_phys.tracer_add_phytend, standalone kernel (must not enter a host fixer): bitwise on 18 cases banked/phytend_*.npz and band_phytend.npz; two-moment numbers through set_qn (constants of the repo's two-moment port); the water ICON's clips create without a payer is returned as water_residual, the budget closes with it to round-off at every width. Not ported: the call of apply_ls_forc_nudge_qv (single-column large-scale forcing, other file)"},
+   "note": "icon_nwp_util_phys.tracer_add_phytend, standalone kernel (must not enter a host fixer): bitwise (fixed XLA flags, glibc exp/log) on 18 cases banked/phytend_*.npz and band_phytend.npz; two-moment numbers through set_qn (constants of the repo's two-moment port); the water ICON's clips create without a payer is returned as water_residual, the budget closes with it to round-off at every width. Not ported: the call of apply_ls_forc_nudge_qv (single-column large-scale forcing, other file)"},
   {"file": "src/atm_phy_nwp/mo_util_phys.f90", "line": 848, "name": "inversion_height_index", "ported": true, "oracle_match": true, "differentiable": false, "tested": true,
-   "note": "icon_nwp_util_phys.inversion_height_index: ICON's integer level indices, bitwise on 5 fixture files; integers carry no gradient, the differentiable form is inversion_level_weights (one-hot at these indices for width 0; vote B5)"}
+   "note": "icon_nwp_util_phys.inversion_height_index: ICON's integer level indices, bitwise (fixed XLA flags, glibc exp/log) on 5 fixture files; integers carry no gradient, the differentiable form is inversion_level_weights (one-hot at these indices for width 0; vote B5)"}
  ]
 }

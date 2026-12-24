@@ -1,7 +1,7 @@
 """JAX port (atmosphere/physics/icon_nwp_util_phys.py) vs the banked compiled-ICON outputs, bitwise.
 
     JAX_ENABLE_X64=1 XLA_FLAGS='--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp' \\
-        python compare_port.py FIXTURE_DIR [--jit] [--mutants] [--sites]
+        python compare_port.py FIXTURE_DIR [--jit] [--mutants] [--sites] [--shipped]
 
 Default: the hard form (ICON_NWP_UTIL_PHYS_HARD_LIMIT) with glibc ``exp`` / ``log`` (host callbacks);
 one line per fixture file, exit status 4 unless every compared element has identical bytes.
@@ -10,6 +10,8 @@ one line per fixture file, exit status 4 unless every compared element has ident
            listed for it (else the comparison could not fail); exit status 4 if one is not caught.
 --sites    swaps the two operands of one MAX / MIN call site of the port at a time and lists which files
            notice; a site no file notices has its operand order from the disassembly alone (RULES.md U5)
+--shipped  the module as it is imported: JAX's own ``exp`` / ``log`` (run it without XLA_FLAGS); prints how far it is
+           from ICON, no pass or fail
 Elements ICON leaves undefined or untouched by construction are not compared: columns outside the
 stored column range (the port has no column range, vote A4) and the unwritten part of temp_v.
 Also printed: the measured difference of the two ICON routines that are replaced by repo helpers.
@@ -267,18 +269,48 @@ def run_sites(bank):
     print(f"RESULT sites {len(seen)}, of which {sum(map(bool, seen.values()))} observable on the fixtures")
 
 
+def shipped(bank, wrap):
+    """Largest difference per output array over all files: absolute, and relative to the largest magnitude ICON gives
+    in that array (per tracer in the tracer arrays); differing level indices are counted by the first number."""
+    worst, total, same = {}, 0, 0
+    for name, (fx, st, ref) in bank.items():
+        if name == "virtual_temp":
+            continue
+        for k, (v, where) in port_outputs(name, fx, st, wrap=wrap).items():
+            if k == "water_residual":
+                continue
+            a, b = np.asarray(v), ref[k][where]
+            total, same = total + 1, same + (a.tobytes() == b.tobytes())
+            d = np.abs(a.astype(np.float64) - b)
+            top = np.abs(b).max(axis=(0, 1) if b.ndim == 3 else None, keepdims=True)
+            rel = float((d / np.where(top == 0.0, 1.0, top)).max(initial=0.0))
+            n, dabs, drel, where_ = worst.get(k, (0, 0.0, 0.0, "-"))
+            worst[k] = (n + int((d != 0.0).sum()), max(dabs, float(d.max(initial=0.0))), max(drel, rel),
+                        name if rel > drel else where_)
+    for k, (n, dabs, drel, name) in worst.items():
+        if n:
+            print(f"{k}: {n} elements differ, max abs {dabs:.3e}, relative to the array's largest {drel:.3e} ({name})")
+    print(f"RESULT as shipped: {same} of {total} arrays BITWISE, largest relative difference "
+          f"{max(w[2] for w in worst.values()):.3e}")
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("fixdir")
     ap.add_argument("--jit", action="store_true")
     ap.add_argument("--mutants", action="store_true")
     ap.add_argument("--sites", action="store_true")
+    ap.add_argument("--shipped", action="store_true")
     a = ap.parse_args()
-    nup._exp, nup._log = glibc_hook("exp", 1), glibc_hook("log", 1)
+    if not a.shipped:
+        nup._exp, nup._log = glibc_hook("exp", 1), glibc_hook("log", 1)
     sha = subprocess.run(["git", "-C", str(HERE), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
     print(f"provenance: git {sha} jax {jax.__version__} XLA_FLAGS={os.environ.get('XLA_FLAGS', '')!r} "
           f"glibc {platform.libc_ver()[1]} node {platform.node()} jit={a.jit}")
     bank = files(a.fixdir)
+    if a.shipped:
+        shipped(bank, jax.jit if a.jit else (lambda f: f))
+        return 0
     if a.sites:
         run_sites(bank)
         return 0

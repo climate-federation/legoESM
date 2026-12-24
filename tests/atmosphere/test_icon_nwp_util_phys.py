@@ -82,15 +82,15 @@ def test_unknown_settings_raise(call):
 @pytest.mark.parametrize("change", [
     dict(inwp_gscp=10), dict(inwp_gscp=-2), dict(inwp_gscp=3), dict(l2moment=True), dict(inwp_gscp=8, iqbin=(4,)),
     dict(inwp_gscp=8, iqbin=(4,) * 132),
-    dict(inwp_gscp=3, iqni=4, ininact=4)])
+    dict(inwp_gscp=3, iqni=4, ininact=4), dict(lart=True, lart_conv=True, nconv_tracer=1)])
 def test_phytend_setup_raises(change):
-    """An unknown scheme number; number tracers, bins or the crystal mass that a scheme needs but the caller lacks."""
+    """An unknown scheme number; number tracers, bins, the crystal mass or ART arrays that are needed but missing."""
     ok = nup.IconPhytendSetup(inwp_gscp=1, inwp_convection=1, ldetrain_conv_prec=False, l2moment=False,
                               lcalc_acc_avg=True, iqm_max=4)
     q = jnp.ones((2, 4, 5))
     args = (q, 0.0 * q, q[..., 0], q[..., 0], 600.0, jnp.ones(2), jnp.ones(2), nup.IconConvPrecip(*[jnp.ones(2)] * 6))
     nup.tracer_add_phytend(nup.IconNwpUtilPhysConfig(), ok, *args)
-    with pytest.raises(ValueError, match="inwp_gscp"):
+    with pytest.raises(ValueError, match="inwp_gscp|ART"):
         nup.tracer_add_phytend(nup.IconNwpUtilPhysConfig(), ok._replace(**change), *args)
 
 
