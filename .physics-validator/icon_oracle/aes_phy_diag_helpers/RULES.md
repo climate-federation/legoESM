@@ -154,21 +154,21 @@ for piecewise-linear versions of the two smooth forms (job 11933449), and the te
 - When the 100 hPa smoothing can show at all: with ICON's numbers (2e7 m-3 aloft) no bit changes. With a smaller number aloft,
   measured with the fixed XLA flags for 1501 numbers from 1e-4 to 0.1 m-3 at 20001 pressures from 9900.6 to 10100.4 Pa (job
   11937694, `scripts/audit2_probe2.py` in the log folder), a bit changes up to 3.7e-3 m-3 with ICON's land number (180) at
-  800 hPa and more, and up to 1.9e-3 m-3 with its sea number (80); at these limits the change is 1.2e-16 relative. These limits hold for those
-  two numbers only and grow with the number at 800 hPa: 7.4e-3 m-3 for 360, 1.5e-2 m-3 for 720 (1e6 m-3; job 11937845, same
-  sampling, `scripts/probe_double.py`).
+  800 hPa and more, and up to 1.9e-3 m-3 with its sea number (80); at these limits the change is 1.2e-16
+  relative. The limit grows in steps with the number at 800 hPa: 1.9e-3 m-3 for 80, 3.7e-3 for 160 and for 180, 7.4e-3 for 360,
+  1.5e-2 for 720 (1e6 m-3; job 11937845, same sampling, `scripts/probe_double.py`).
 - Non-finite pressure at the smooth default (job 11932966): NaN and +inf give `cn2`, as in ICON (a NaN pressure is therefore
   not visible in the output, in ICON as here); -inf gives NaN, where ICON gives `1e6 (cn1 + (cn2 - cn1) e)`.
-- float32, 3 Pa grid 0 to 110000 Pa, land and sea: |float32 - float64| / |float64| per cell at most 2.9e-7 with ICON's
+- float32, 3 Pa grid 0 to 109998 Pa, land and sea: |float32 - float64| / |float64| per cell at most 2.9e-7 with ICON's
   numbers and 9.2e-6 with those of `dn_edges` (there the 1.4e-19 m-3 output at 10011 Pa) (job 11933449); derivatives finite,
   non-negative and within 0.05 m-3 Pa-1 of float64, the largest being 9.4e3 m-3 Pa-1 (job 11932966).
 - `get_cvair` is not ported. `icon_nh_column.cv_moist * mair` against ICON's banked `cvair`, largest relative difference over
   the two `cv_*` cases (job 11937694, by group of columns): 8.04e-4 in the moist-air columns (0-29, 46, 47; qv up to 2.5e-2),
   1.4e-5 in the dry one (30), 6.3e-4 with one species alone (31-36), 8.1e-4 with tiny negative or mixed-sign species (40, 41),
-  7.2e-4 with an odd air mass (42-45), and 1.7e-2 in the three columns whose species sum to 1 or more (37 pure vapour, 38, 39).
+  7.1e-4 with an odd air mass (42-45), and 1.7e-2 in the three columns whose species sum to 1 or more (37 pure vapour, 38, 39).
   So at most 8.1e-4 in 45 of the 48 columns and 1.7e-2 in the other three. Cause: the constants (rule T9).
-  `port/compare_port.py` prints the largest value over all columns, over the moist-air ones and of the dry one on every run
-  (vote M9).
+  `port/compare_port.py` prints the largest value over all columns, over the moist-air ones and of the dry one on every
+  run without `--mutants` (vote M9).
 
 ## Fixtures
 
@@ -413,7 +413,8 @@ comparison with the counts of "Rules"; job 11932953 `SAME_AS_STORED`; job 119329
 | 4 | codex, b7e469bdff (job 11937317, `review9_codex_answer.txt`): **SHIP** | four remarks on wording: who sets the XLA flags; what the JSON note holds; "up to 37.5 %" is 37.55 % (stored table); the 3 Pa probe ran on another commit than the pull request said | all correct, reworded here, in the docstring and in the pull request; GLM was asked only after that, on the reworded commit |
 | 5 | codex (job 11937411, `review10_codex_answer.txt`) and GLM (`review10_glm_answer.txt`), b518092f0b: **SHIP**, both | six remarks on wording. codex: the pull request rounded the 100 hPa band inward and said the smoothing there matters only if the number aloft is 0; this file named two jobs (11932966, 11937348) as cited in the pull request that were not. GLM: the commit of job 11932966 was missing in the pull request; the switch table blamed the NaN at -inf on the 800 hPa switch | all correct. The five that a change of the pull request settles were settled there; the switch table is corrected in the commit after b518092f0b (measured, job 11937559) |
 | audit 2 | second independent audit, of b518092f0b: not passed, on two sentences of the pull request; its re-runs agree with the numbers above (jobs 11937610 to 11937616, 11937647), and six more one-site changes of the port are each caught by at least one test (job 11937646) | (a4) "the 100 hPa smoothing can show only if the number aloft is set below about 1e-3 m-3" had no log behind it and is too low: 3.7e-3 with ICON's land number (job 11937694); (a5) the difference of `cv_moist` left out the 1.7e-2 of the three columns whose species sum to 1 or more, and 8.1e-4 of columns 40 and 41 is above the "at most 8.04e-4" given for moist air | both confirmed from the log; corrected in the pull request, here and in the JSON note. No code change |
-| 6 | codex, bc4aa6c109 (job 11937785, `review11_codex_answer.txt`): FIX, on the pull request text; the numbers of `cv_moist`, the switch table, the job results and the fixture counts check out | (d10) "can show only if the number aloft is set below about 4e-3 m-3" holds for ICON's numbers at 800 hPa only; (d11) the 9.6e-20 m-3 quoted there belong to `dn_edges` (220.25 on land), not to ICON's 180; (d12) "nothing in the repo calls it" leaves out the tests and `port/compare_port.py` | all three correct; the pull request, "Known differences" and the head of this file reworded. GLM was asked only after that, on the reworded commit |
+| 6 | codex, bc4aa6c109 (job 11937785, `review11_codex_answer.txt`): FIX, on the pull request text; the numbers of `cv_moist`, the switch table, the job results and the fixture counts check out | (d10) "can show only if the number aloft is set below about 4e-3 m-3" was given without the numbers at 800 hPa it was measured with (it grows with them); (d11) the 9.6e-20 m-3 quoted there belong to `dn_edges` (220.25 on land), not to ICON's 180; (d12) "nothing in the repo calls it" leaves out the tests and `port/compare_port.py` | all three correct; the pull request, "Known differences" and the head of this file reworded. GLM was asked only after the next row |
+| 7 | codex, 980f393411 (job 11938075, `review12_codex_answer.txt`): **SHIP** | four remarks on wording: the measured limits "hold for those two numbers only", although 160 and 180 give the same one; `port/compare_port.py --mutants` does not print the `cv_moist` lines; 7.1e-4, not 7.2e-4, with an odd air mass; the 3 Pa grid ends at 109998 Pa | all correct, reworded here and in the pull request; GLM was asked only after that, on the reworded commit |
 
 Each test can fail. One source change of the port at a time, in a throwaway tree, and the tests that then fail
 (job 11933450 on df4f59c26c; the control without a change: `31 passed`):
@@ -479,8 +480,8 @@ head of the branch, stage R is finished.
   `/burg-archive/glab/users/pg2328/_icon2_aes_phy_diag_helpers_job` (detached at a pushed commit of the branch), oracle build
   output `/burg-archive/glab/users/pg2328/_icon2_build/aes_phy_diag_helpers/out/<job>/`; logs, prompts, answers and
   `jobids.txt` in `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/aes_phy_diag_helpers/`. The mutant tree is removed.
-- Proof, on b518092f0b (the commits after it change this file and one JSON note only; the same set on the head of the branch is in
-  the `r5_*` logs and in the pull request). Since df4f59c26c only docstrings, one test name and two JSON notes changed, so
+- Proof, on b518092f0b (the commits after it change this file and one JSON note only; the same set on 980f393411,
+  which differs from the head of the branch in this file only, is in the `r5_head_*` logs and in the pull request). Since df4f59c26c only docstrings, one test name and two JSON notes changed, so
   the mutant table of job 11933450 still holds:
   - tests: job 11937346, `130 passed` (the scheme's 31 and `test_param_specs.py`);
   - hard port: job 11937347, `RESULT port-vs-oracle (hard): 4 fixtures, ALL BITWISE`, the seven mutants each noticed;
