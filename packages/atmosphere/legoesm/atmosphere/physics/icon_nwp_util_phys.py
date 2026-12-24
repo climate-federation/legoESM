@@ -258,7 +258,7 @@ def rel_hum_ifs(cfg: IconNwpUtilPhysConfig, temp, qv, p_ex, *, clip: bool = Fals
 class IconPhytendSetup(NamedTuple):
     """Static switches and tracer positions of :func:`tracer_add_phytend`.  Names are ICON's;
     positions are 0-based (ICON's minus 1) and inclusive, ``None`` = tracer absent."""
-    inwp_gscp: int                    # microphysics, 0..8
+    inwp_gscp: int                    # microphysics, -1 (external) .. 9; only 3 and 8 matter here
     inwp_convection: int              # 0 = no convection
     ldetrain_conv_prec: bool          # rain and snow are detrained too
     l2moment: bool
@@ -311,8 +311,8 @@ def set_qn(cfg: IconNwpUtilPhysConfig, species: str, q):
 
 
 def _validate_setup(s: IconPhytendSetup):
-    if s.inwp_gscp not in range(9):
-        raise ValueError(f"IconPhytendSetup.inwp_gscp must be 0..8, got {s.inwp_gscp!r}")
+    if s.inwp_gscp not in range(-1, 10):                      # ICON's range, mo_nwp_phy_nml.f90:478
+        raise ValueError(f"IconPhytendSetup.inwp_gscp must be -1..9, got {s.inwp_gscp!r}")
     need = [k for k in ("iqni", "ininact") if s.l2moment or s.inwp_gscp == 3]
     need += [k for k in ("iqnc", "iqnr", "iqns") if s.l2moment]
     missing = [k for k in need if getattr(s, k) is None]
@@ -374,8 +374,8 @@ def tracer_add_phytend(cfg: IconNwpUtilPhysConfig, setup: IconPhytendSetup, trac
     elif s.inwp_gscp == 3 and conv:
         new[s.iqni] = q(s.iqni) + dm[s.iqi] / (zxiconv * r)
 
-    if s.lart and s.lart_conv:                                # all levels, also above k_start
-        n = s.nconv_tracer
+    n = s.nconv_tracer if s.lart and s.lart_conv else 0
+    if n > 0:                                                 # all levels, also above k_start
         c, dc = conv_tracer[:, :, :n], pdtime * conv_tracer_tend[:, :, :n] / rho[:, :, None]
         x = c + dc
         conv_tracer = conv_tracer.at[:, :, :n].set(clip_q(sw, fmax_gf10(x, 0.0), x, jnp.abs(c) + jnp.abs(dc)))

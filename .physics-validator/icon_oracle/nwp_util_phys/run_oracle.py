@@ -177,8 +177,7 @@ def run_set_qn(lib):
     return fx, dict(nspecial=nspecial), out
 
 
-def run_phytend(lib, name):
-    fx, st = fxm.phytend_inputs(name)
+def _phytend_call(lib, fx, st):
     ncol, nlev, nt = fx["tracer"].shape
     nconv = fx["conv_tracer"].shape[2]
     icfg = np.array([st[k] for k in ICFG], dtype=np.int32)
@@ -193,6 +192,13 @@ def run_phytend(lib, name):
                        D(st["zxiconv"]), I(st["i_startidx"]), I(st["i_endidx"]), *map(ptr, ins),
                        *(ptr(out[k]) for k in ("tracer", "rain_con_rate_corr", "snow_con_rate_corr", "rain_con",
                                                "snow_con", "prec_con", "prec_con_d", "conv_tracer")))
+    return out
+
+
+def run_phytend(lib, name):
+    fx, st = fxm.phytend_inputs(name)
+    ncol, nlev, nt = fx["tracer"].shape
+    out = _phytend_call(lib, fx, st)
     # ---- gates on the oracle outputs (X2): the cases reach the branches and bounds they were built for
     cols = np.zeros(ncol, dtype=bool)
     cols[st["i_startidx"] - 1:st["i_endidx"]] = True
@@ -326,10 +332,67 @@ def run_inversion_f32edge(lib):
     return fx, st, out
 
 
+# ---------------------------------------------------------------- band fixtures (stage C, vote B7)
+def run_band_gusts(lib):
+    fx, switch = fxm.band_gust_inputs()
+    a = [F(fx[k]) for k in fxm.GUST_NAMES]
+    n = a[0].size
+    cases = [c for c in fxm.GUST_CASES if c[0] in ("itune1_lim100", "itune1_lim20", "itune2_lim100")]
+    out = {"ustar": filled(n)}
+    lib.oracle_ustar(I(n), ptr(a[2]), ptr(a[3]), ptr(a[4]), ptr(out["ustar"]))
+    for name, itune, fac, lim in cases:
+        out[f"vgust_{name}"] = filled(n)
+        lib.oracle_dyn_gust(I(n), I(itune), D(fac), D(lim), *map(ptr, a), ptr(out[f"vgust_{name}"]))
+    return fx, dict(case_names=np.array([c[0] for c in cases]), switch=switch,
+                    itune_gust_diag=np.array([c[1] for c in cases], dtype=np.int32),
+                    tune_gust_factor=np.array([c[2] for c in cases]),
+                    tune_gustsso_lim=np.array([c[3] for c in cases])), out
+
+
+def run_band_con_gust(lib):
+    fx, switch = fxm.band_con_gust_inputs()
+    a = [F(fx[k]) for k in ("u_850", "u_950", "v_850", "v_950")]
+    out = {"vgust_con": filled(a[0].size)}
+    lib.oracle_con_gust(I(a[0].size), *map(ptr, a), ptr(out["vgust_con"]))
+    return fx, dict(switch=switch), out
+
+
+def run_band_humidity(lib):
+    fx, switch = fxm.band_humidity_inputs()
+    n = switch.size
+    fx = {k: v[:, None] for k, v in fx.items()}                      # [ncol, 1 level]
+    a = [F(fx[k]) for k in ("temp", "qv", "exner")]
+    gate(lib.oracle_init_satpres(I(1)) == 0, "init_satpres_coeffs error code")
+    out = {}
+    for key, lclip in (("rh_ifs", 0), ("rh_ifs_clip", 1)):
+        out[f"{key}_satpres1"] = filled(n, 1)
+        lib.oracle_rel_hum_field(I(n), I(1), I(1), I(lclip), I(0), I(0), I(1), I(n), *map(ptr, a),
+                                 ptr(out[f"{key}_satpres1"]))
+    cap = np.abs(out["rh_ifs_satpres1"][switch == "rh_cap", 0] - 100.0)
+    gate(int((cap < 1.0).sum()) >= 4, "at least four columns within 1 % of saturation")
+    return fx, dict(switch=switch), out
+
+
+def run_band_phytend(lib):
+    fx, st = fxm.band_phytend_inputs()
+    return fx, st, _phytend_call(lib, fx, st)
+
+
+def run_band_inversion(lib):
+    fx, switch = fxm.band_inversion_inputs()
+    nlev = fx["z"].shape[1]
+    out = dict(zip(("k_inversion", "k_ent_zone"), _inversion(lib, fx, 1)))
+    print("  band_inversion: k_inversion", out["k_inversion"].tolist(), "k_ent_zone", out["k_ent_zone"].tolist())
+    want = np.repeat([27, 28, nlev, 27, 26], len(fxm.TS))       # beyond 3000 m the hard search has stopped
+    gate(np.array_equal(out["k_inversion"], want), f"band_inversion design {want.tolist()}")
+    return fx, dict(jktop=1, jkbot=nlev, switch=switch), out
+
+
 FILES = dict(gusts=run_gusts, con_gust=run_con_gust, humidity=run_humidity, swdir=run_swdir,
              virtual_temp=run_virtual_temp, set_qn=run_set_qn, inversion=run_inversion,
              inversion_shallow=run_inversion_shallow, inversion_exact=run_inversion_exact,
-             inversion_f32edge=run_inversion_f32edge)
+             inversion_f32edge=run_inversion_f32edge, band_gusts=run_band_gusts, band_con_gust=run_band_con_gust,
+             band_humidity=run_band_humidity, band_phytend=run_band_phytend, band_inversion=run_band_inversion)
 
 
 def fixtures_mode(lib_path, outdir):

@@ -20,7 +20,7 @@ from legoesm.atmosphere.physics import icon_nwp_util_phys as nup  # noqa: E402
 
 PV = Path(__file__).resolve().parents[2] / ".physics-validator" / "icon_oracle" / "nwp_util_phys"
 FIX = PV / "banked"
-N_ARRAYS = 188
+N_ARRAYS, N_COMPARED = 205, 32             # arrays, files with a ported routine
 
 
 def _load(relpath):
@@ -45,7 +45,8 @@ def _compare(*flags):
 @pytest.mark.parametrize("jit", [False, True])
 def test_hard_limit_is_icon_bitwise(jit):
     out = _compare(*(["--jit"] if jit else []))
-    assert f"RESULT port-vs-oracle hard, jit={jit}: {N_ARRAYS} arrays of 27 files, {N_ARRAYS} BITWISE, 0 differ" in out
+    line = f"jit={jit}: {N_ARRAYS} arrays of {N_COMPARED} files, {N_ARRAYS} BITWISE, 0 differ"
+    assert f"RESULT port-vs-oracle hard, {line}" in out, out[-4000:]
 
 
 def test_mutants_are_caught():
@@ -78,7 +79,7 @@ def test_unknown_settings_raise(call):
         call()
 
 
-@pytest.mark.parametrize("change", [dict(inwp_gscp=9), dict(inwp_gscp=-1), dict(inwp_gscp=3), dict(l2moment=True)])
+@pytest.mark.parametrize("change", [dict(inwp_gscp=10), dict(inwp_gscp=-2), dict(inwp_gscp=3), dict(l2moment=True)])
 def test_phytend_setup_raises(change):
     """An unknown scheme number, and number tracers that a scheme needs but the layout lacks."""
     ok = nup.IconPhytendSetup(inwp_gscp=1, inwp_convection=1, ldetrain_conv_prec=False, l2moment=False,
@@ -88,6 +89,20 @@ def test_phytend_setup_raises(change):
     nup.tracer_add_phytend(nup.IconNwpUtilPhysConfig(), ok, *args)
     with pytest.raises(ValueError):
         nup.tracer_add_phytend(nup.IconNwpUtilPhysConfig(), ok._replace(**change), *args)
+
+
+@pytest.mark.parametrize("change", [dict(inwp_gscp=9), dict(inwp_gscp=-1), dict(inwp_gscp=0),
+                                    dict(lart=True, lart_conv=True)])
+def test_settings_icon_allows_take_the_plain_path(change):
+    """ICON's namelist allows inwp_gscp -1..9 (mo_nwp_phy_nml.f90:478); 9 (Kessler), 0 and -1 run the one-moment
+    path.  ART on with no convective ART tracer runs its loop zero times."""
+    fx, st, _ = cp.load(FIX / "phytend_gscp1.npz")
+    _, a = cp.phytend_args(fx, st)
+    a = {k: v for k, v in a.items() if not k.startswith("conv_tracer")}
+    setup = cp.setup_of(st)
+    ref, got = (nup.tracer_add_phytend(cp.HARD, s, **a) for s in (setup, setup._replace(**change)))
+    for x, y in zip(jax.tree.leaves(ref), jax.tree.leaves(got), strict=True):
+        assert np.asarray(x).tobytes() == np.asarray(y).tobytes()
 
 
 def test_levels_above_k_start_keep_their_input():

@@ -40,7 +40,7 @@ glibc_hook, stats = _aes.glibc_hook, _aes.stats
 
 HARD = nup.IconNwpUtilPhysConfig(**nup.ICON_NWP_UTIL_PHYS_HARD_LIMIT)
 MISMATCH_EXIT = 4
-N_FILES = 28
+N_FILES = 33                # 28 of stage A, 5 band_* (columns inside the smoothing bands, vote B7)
 GUST_NAMES = ("u_10m", "v_10m", "tcm", "u1", "v1", "u_env", "v_env", "fr_oce", "mtnmask")
 ACC = nup.IconConvPrecip._fields
 
@@ -74,7 +74,7 @@ def run_phytend(cfg, fx, st, wrap=lambda f: f):
 def port_outputs(name, fx, st, cfg=HARD, wrap=lambda f: f):
     """``{oracle key: (port array, mask or column slice of the oracle array it corresponds to)}``."""
     J = {k: jnp.asarray(v) for k, v in fx.items()}
-    full = slice(None)
+    full, name = slice(None), name.removeprefix("band_")
     if name == "gusts":
         a = [J[k] for k in GUST_NAMES]
         out = {"ustar": wrap(lambda *x: nup.calc_ustar(cfg, *x))(*a[2:5])}
@@ -90,6 +90,10 @@ def port_outputs(name, fx, st, cfg=HARD, wrap=lambda f: f):
                                                                                            "v_950"))), full)}
     if name == "swdir":
         return {"swdir_s": (wrap(nup.swdir_s)(J["albedo"], J["swdifd_s"], J["sobs"]), full)}
+    if name == "humidity" and "switch" in st:
+        a = (J["temp"], J["qv"], J["exner"])
+        return {f"{k}_satpres1": (wrap(lambda *x, b=b: nup.rel_hum_ifs(cfg, *x, clip=b))(*a), full)
+                for k, b in (("rh_ifs", False), ("rh_ifs_clip", True))}
     if name == "humidity":
         out, a = {}, (J["temp"], J["qv"], J["exner"])
         sub = np.zeros(fx["temp"].shape, dtype=bool)
@@ -105,7 +109,7 @@ def port_outputs(name, fx, st, cfg=HARD, wrap=lambda f: f):
         return out
     if name == "set_qn":
         return {k: (wrap(lambda x, k=k: nup.set_qn(cfg, k, x))(J["x"]), full) for k in ("qnc", "qni", "qnr", "qns")}
-    if name.startswith("phytend_"):
+    if name.startswith("phytend"):
         c, out = run_phytend(cfg, fx, st, wrap)
         return {k: (v, c) for k, v in out.items()}
     if name.startswith("inversion"):
@@ -173,6 +177,8 @@ def compare(bank, wrap=lambda f: f, only=None):
             a, b = np.asarray(v), ref[k][where]
             if a.shape != b.shape or a.dtype != b.dtype:
                 raise SystemExit(f"{name}/{k}: port {a.dtype}{a.shape}, oracle {b.dtype}{b.shape}")
+            if a.size == 0:
+                raise SystemExit(f"{name}/{k}: nothing to compare")
             n += 1
             if a.tobytes() != b.tobytes():
                 bad.setdefault(name, {})[k] = stats(a, b)
@@ -187,21 +193,35 @@ def _double_qni(f=nup.icon_2mom_constants):
     return dict(f(), qni_div=1.0e-10)
 
 
-PHYTEND = "phytend_"
-MUTANTS = {      # one operation or constant of the port -> the fixture files that must notice
-    "tcm floor one ulp up": ({"_TCM_MIN": float(np.nextafter(nup._TCM_MIN, 1.0))}, {"gusts"}),
-    "con_gust alpha one ulp up": ({"_CON_GUST_ALPHA": float(np.nextafter(nup._CON_GUST_ALPHA, 1.0))}, {"con_gust"}),
+def _phytend(*cases):
+    return {f"phytend_{c}" for c in cases}
+
+
+def _ulp_up(name):
+    return {name: float(np.nextafter(getattr(nup, name), 1.0))}
+
+
+MUTANTS = {      # one operation or constant of the port -> exactly the stage A files that must notice
+    "tcm floor one ulp up": (_ulp_up("_TCM_MIN"), {"gusts"}),
+    "con_gust alpha one ulp up": (_ulp_up("_CON_GUST_ALPHA"), {"con_gust"}),
     "swdir_s as sobs/(1-albedo)": ({"swdir_s": lambda al, d, s: s / (1.0 - al) - d}, {"swdir"}),
     "t_i = t3-23 (one ulp)": ({"_T_I": nup._T_COLD}, {"humidity"}),
-    "set_qni divides by the double 1e-10": ({"icon_2mom_constants": _double_qni}, {"set_qn", PHYTEND}),
-    "MAX operands swapped": ({"fmax_gf10": _swapped_max}, {PHYTEND}),
+    # every case with l2moment and convection, and no other
+    "set_qni divides by the double 1e-10": ({"icon_2mom_constants": _double_qni}, {"set_qn"} | _phytend(
+        "twomom", "twomom_detrain_dt1", "twomom_gscp4_lwf_layout_detrain_partial", "twomom_lwf_detrain_kstart5")),
+    "MAX operands swapped": ({"fmax_gf10": _swapped_max}, _phytend(         # signed zeros: every case but the 8-column SBM one
+        "art1_kstart5_partial", "art_lartoff", "art_noconvtr", "gscp1", "gscp1_detrain", "gscp2_detrain",
+        "gscp2_kstart5_noacc", "gscp2_twomom_layout_detrain_partial", "gscp3",
+        "gscp3_twomom_layout_detrain_zxiconv2_kstart5_partial", "noconv_gscp3_kstart5_partial",
+        "noconv_twomom_detrain_art", "sbm_l2moment_noconv", "twomom", "twomom_detrain_dt1",
+        "twomom_gscp4_lwf_layout_detrain_partial", "twomom_lwf_detrain_kstart5")),
     "lapse limit in double": ({"_LAPSE_LIM": float(nup.constants.g_icon / nup.constants.c_pd * 2.0)},
                               {"inversion_f32edge"}),
 }
 
 
 def run_mutants(bank):
-    caught = 0
+    bank, caught = {k: v for k, v in bank.items() if not k.startswith("band_")}, 0
     for what, (patch, expect) in MUTANTS.items():
         saved = {k: getattr(nup, k) for k in patch}
         try:
@@ -211,10 +231,10 @@ def run_mutants(bank):
         finally:
             for k, v in saved.items():
                 setattr(nup, k, v)
-        got = {PHYTEND if f.startswith(PHYTEND) else f for f in bad}
-        ok = got == expect
+        ok = set(bad) == expect
         caught += ok
-        print(f"mutant '{what}': differs in {sorted(bad)} -> {'caught' if ok else 'NOT AS EXPECTED ' + str(expect)}")
+        print(f"mutant '{what}': differs in {sorted(bad)} -> "
+              f"{'caught' if ok else 'NOT AS EXPECTED: ' + str(sorted(expect))}")
     print(f"RESULT mutants {caught} of {len(MUTANTS)} caught in exactly the expected files")
     return caught == len(MUTANTS)
 

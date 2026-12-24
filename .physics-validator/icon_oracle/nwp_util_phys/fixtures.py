@@ -440,3 +440,109 @@ def inversion_f32edge_inputs():
         assert lo < _grad(z, te, c, lev) <= hi, (lev, _grad(z, te, c, lev), lo, hi)
     assert _grad(z, te, 4, 26) == INV_LIM32 == hi          # exactly representable: 128 m layer, float32 value
     return dict(z=z, zsurf=zsurf, qc=np.zeros_like(z), te=te, exner=np.ones_like(z))
+
+
+# ---------------------------------------------------------------- band fixtures (stage C, vote B7)
+# One group of columns per smoothing switch of the JAX port, placed INSIDE the band of its default width, so
+# that the smooth default differs from ICON there and nowhere else.  ICON itself has no bands: the oracle
+# outputs are its hard form.  The one-sided bands are 0 < x < 0.01*scale (TS = x over the band width), the
+# two-sided ones |a - b| < 0.01*(|a| + |b|)/2 (SS = (a - b) over the half width).
+TS, SS = (0.1, 0.33, 0.6, 0.9), (-0.8, -0.3, 0.1, 0.6)
+
+
+def _table(rows, names):
+    """rows = [(switch, {input: value})]: the switch labels and one array per input."""
+    return dict({k: np.array([r[1][k] for r in rows]) for k in names}), np.array([r[0] for r in rows])
+
+
+def band_gust_inputs():
+    base = dict(u_10m=4.0, v_10m=0.0, tcm=2.0e-3, u1=5.0, v1=0.0, u_env=9.0, v_env=0.0, fr_oce=0.5, mtnmask=1.0)
+    rows = [("uadd_sso_max0", dict(base, u_env=5.0 * (1.0 + 0.02 * t))) for t in TS]
+    rows += [("offset_max0", dict(base, u1=4.0, u_env=10.0 - 0.12 * t, u_10m=8.0)) for t in TS]     # itune 2 only
+    rows += [("gust_nonlin_min2", dict(base, u_10m=20.0 + 0.1 * s)) for s in SS]                     # itune 1
+    rows += [("gust_nonlin_max0", dict(base, u_10m=10.0 + 0.2 * t)) for t in TS]                     # itune 1
+    still = dict(base, u1=0.0, u_env=15.0)                        # u* = 0: base_gust = ff10m
+    rows += [("mtn_lim_min1", dict(still, u_10m=20.0 + 0.2 * s)) for s in SS]                        # lim 20
+    rows += [("mtn_lim_max0", dict(still, u_10m=40.0 - 0.8 * t)) for t in TS]                        # lim 20
+    rows += [("tcm_floor", dict(base, tcm=5.0e-4 * (1.0 + 0.01 * s))) for s in SS]
+    return _table(rows, GUST_NAMES)
+
+
+def band_con_gust_inputs():
+    return _table([("con_gust_max0", dict(u_850=10.0 * (1.0 + 0.02 * t), u_950=10.0, v_850=0.0, v_950=0.0))
+                   for t in TS], ("u_850", "u_950", "v_850", "v_950"))
+
+
+def band_humidity_inputs():
+    """t3 +- 0.05 K, and a fine sweep of vapour across RH = 100 % at 290 K (band +-1 %)."""
+    rows = [("t3_kink", dict(temp=T3 + 0.05 * s, qv=3.0e-3, exner=0.97)) for s in SS]
+    rows += [("rh_cap", dict(temp=290.0, qv=q, exner=0.97)) for q in np.linspace(0.0128, 0.0140, 24)]
+    return _table(rows, ("temp", "qv", "exner"))
+
+
+BAND_PHYTEND_NLEV, BAND_LEV = 6, 3                                  # 0-based level that carries the switch
+
+
+def band_phytend_inputs():
+    """Two-moment layout with detrainment and ART on; every column is quiet (no tendency, nothing near a
+    band) except for the one thing its label names."""
+    lay = dict(dict(iqni=0, iqnr=0, iqns=0, iqnc=0, ininact=0), **LAYOUTS[4])
+    labels = ("clip_qv", "clip_qc", "clip_qr", "vapour_deficit", "rain_max0", "snow_max0", "art_max0", "noise_mass",
+              "noise_number", "set_qnr", "set_qns")
+    names = np.array([lab for lab in labels for _ in TS])
+    ts = np.array(list(TS) * len(labels))
+    ncol, nlev, dt, k = names.size, BAND_PHYTEND_NLEV, 600.0, BAND_LEV
+    shp = (ncol, nlev)
+    rho, ddqz = np.full(shp, 0.8), np.full(shp, 250.0)
+    tr, tend = np.zeros(shp + (lay["ntracer"],)), np.zeros(shp + (5,))
+    tr[:, :, :7] = (8.0e-3, 2.0e-4, 1.0e-4, 1.5e-4, 1.2e-4, 5.0e-5, 4.0e-5)
+    tr[:, :, 7:] = 1.0e4
+    rain, snow = np.full(ncol, 2.0e-4), np.full(ncol, 1.0e-4)
+    conv, conv_tend = np.full(shp + (1,), 1.0e-7), np.zeros(shp + (1,))
+    for c, (lab, t) in enumerate(zip(names, ts)):
+        part = -(1.0 - 0.02 * t)                       # leaves x = 0.02 t of a mass, scale 2: band position t
+        if lab.startswith("clip_"):
+            i = dict(clip_qv=0, clip_qc=1, clip_qr=3)[lab]
+            tend[c, k, i] = part * rho[c, k] * tr[c, k, i] / dt
+        elif lab == "vapour_deficit":                  # over-consumed cloud water almost exhausts the vapour
+            tr[c, k, 1] = 0.0
+            tend[c, k, 1] = part * rho[c, k] * tr[c, k, 0] / dt
+        elif lab in ("rain_max0", "snow_max0"):        # a deficit the vapour cannot pay at all
+            tr[c, k, :2] = 0.0
+            tend[c, k, 1] = -1.0e-6
+            rate = 1.0e-6 * dt * (ddqz[c, k] / dt)
+            rain[c] = rate * (1.0 + 0.02 * t) if lab == "rain_max0" else 0.5 * rate
+            if lab == "snow_max0":
+                snow[c] = 0.5 * rate * (1.0 + 0.02 * t)
+        elif lab == "art_max0":
+            conv_tend[c, k, 0] = part * rho[c, k] * conv[c, k, 0] / dt
+        elif lab == "noise_mass":
+            tr[c, k, 6] = 1.0e-9 * t                   # hail: only the last clip touches it
+        elif lab == "noise_number":
+            tr[c, k, 11] = 1.0e-9 * t                  # hail number
+        else:
+            tend[c, k, 3 if lab == "set_qnr" else 4] = 1.0e-9 * t / dt
+    fx = dict(rho=rho, ddqz_z_full=ddqz, tracer=tr, ddt_tracer_pconv=tend, rain_con_rate=rain, snow_con_rate=snow,
+              conv_tracer=conv, conv_tracer_tend=conv_tend, rain_con_rate_corr=np.full(ncol, 1.5e-3),
+              snow_con_rate_corr=np.full(ncol, 2.5e-3), rain_con=np.full(ncol, 3.0), snow_con=np.full(ncol, 2.0),
+              prec_con=np.full(ncol, 5.5), prec_con_d=np.full(ncol, 7.0))
+    st = dict(inwp_gscp=4, inwp_convection=1, ldetrain_conv_prec=1, l2moment=1, lcalc_acc_avg=1, lart=1, lart_conv=1,
+              nconv_tracer=1, kstart_moist=1, iqv=1, iqc=2, iqi=3, iqr=4, iqs=5, iqni=lay["iqni"],
+              ininact=lay["ininact"], iqm_max=lay["iqm_max"], iqnc=lay["iqnc"], iqnr=lay["iqnr"], iqns=lay["iqns"],
+              nqtendphy=lay["nqtendphy"], iqbin=np.zeros(NBIN, dtype=np.int32), pdtime=dt, dt_loc=0.25 * dt,
+              zxiconv=ZXICONV, i_startidx=1, i_endidx=ncol, kend=nlev, nextra=0, switch=names)
+    return fx, st
+
+
+def band_inversion_inputs():
+    """Columns of the exact grid: one strong layer whose test sits inside a band of 1 %."""
+    s4 = 4.0
+    rows = [("lapse_limit", {26: INV_LIM32 * (1.0 + 0.02 * t) * 128.0}, ZS) for t in TS]
+    rows += [("above_zmin", {27: s4}, ZS - 2.0 * t) for t in TS]             # z(28) - zsurf = 100 + 2 t
+    rows += [("above_zmax", {5: s4}, ZS - 60.0 * t) for t in TS]             # z(6) - zsurf = 3000 + 60 t
+    rows += [("peak_above", {26: s4 * (1.0 + 0.02 * t), 25: s4}, ZS) for t in TS]
+    rows += [("peak_below", {26: s4, 25: s4 * (1.0 + 0.02 * t)}, ZS) for t in TS]
+    out = [_exact_column(strong, zs) for _, strong, zs in rows]
+    z, te, zsurf = (np.array([o[i] for o in out]) for i in range(3))
+    return (dict(z=z, zsurf=zsurf, qc=np.zeros_like(z), te=te, exner=np.ones_like(z)),
+            np.array([r[0] for r in rows]))
