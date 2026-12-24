@@ -1,8 +1,9 @@
 """Shrink-only baseline for tests/test_no_bare_latent_heat.py (generated 2026-09-28).
 
 Per-file count of bare ``constants.L_v/L_s/L_f`` READS in production code and
-scripts (every read, not every line).  Entries may only decrease; retain zero
-entries when a file reaches zero."""
+scripts (every read, not every line). Entries may only decrease, except a
+source-verified deferred-to-oracle reclassification may transfer existing reads
+without growing the combined per-file allowance. Retain zero entries."""
 
 LATENT_BUDGET: dict[str, int] = {
     'packages/atmosphere/legoesm/atmosphere/dynamics/crm/rce_diagnostics.py': 3,
@@ -85,9 +86,9 @@ LATENT_BUDGET: dict[str, int] = {
 DEFERRED_BUDGET: dict[str, int] = {
     'packages/atmosphere/legoesm/atmosphere/dynamics/gcm/icon_nh_column.py': 1,
     'packages/atmosphere/legoesm/atmosphere/physics/convection/tiedtke.py': 2,
-    'packages/atmosphere/legoesm/atmosphere/physics/five.py': 1,
+    'packages/atmosphere/legoesm/atmosphere/physics/five.py': 0,
     'packages/atmosphere/legoesm/atmosphere/physics/turbulence/integration.py': 1,
-    'packages/atmosphere/legoesm/atmosphere/physics/turbulence/routec.py': 1,
+    'packages/atmosphere/legoesm/atmosphere/physics/turbulence/routec.py': 0,
     'packages/atmosphere/legoesm/atmosphere/physics/turbulence/surface_layer.py': 1,
     'packages/core/legoesm/core/conservation.py': 6,
     'packages/coupler/legoesm/driver/functional_rollout.py': 3,
@@ -134,6 +135,9 @@ ORACLE_REASONS: dict[str, set[str]] = {
     'packages/atmosphere/legoesm/atmosphere/physics/convection/zhang_mcfarlane.py': {
         'CAM6 ZM oracle constant',
     },
+    'packages/atmosphere/legoesm/atmosphere/physics/five.py': {
+        'CLUBB oracle constant (theta_l definition)',
+    },
     'packages/atmosphere/legoesm/atmosphere/physics/microphysics/_warm_rain.py': {
         'MG2 oracle constant',
         'MG2 oracle constant (calc_ab, xxlv)',
@@ -178,6 +182,9 @@ ORACLE_REASONS: dict[str, set[str]] = {
     },
     'packages/atmosphere/legoesm/atmosphere/physics/turbulence/mynnedmf_wrf.py': {
         'WRF MYNN oracle constant',
+    },
+    'packages/atmosphere/legoesm/atmosphere/physics/turbulence/routec.py': {
+        'CLUBB oracle constant (theta_l definition)',
     },
     'packages/atmosphere/legoesm/atmosphere/physics/turbulence/sfclayrev_wrf.py': {
         'WRF sfclayrev oracle constant',
@@ -267,6 +274,7 @@ ORACLE_BUDGET: dict[str, int] = {
     'packages/atmosphere/legoesm/atmosphere/physics/convection/kain_fritsch_wrf.py': 1,
     'packages/atmosphere/legoesm/atmosphere/physics/convection/tiedtke.py': 3,
     'packages/atmosphere/legoesm/atmosphere/physics/convection/zhang_mcfarlane.py': 1,
+    'packages/atmosphere/legoesm/atmosphere/physics/five.py': 1,
     'packages/atmosphere/legoesm/atmosphere/physics/microphysics/_warm_rain.py': 29,
     'packages/atmosphere/legoesm/atmosphere/physics/microphysics/arg_activation.py': 5,
     'packages/atmosphere/legoesm/atmosphere/physics/microphysics/morrison.py': 8,
@@ -277,6 +285,7 @@ ORACLE_BUDGET: dict[str, int] = {
     'packages/atmosphere/legoesm/atmosphere/physics/turbulence/ifs_vdf.py': 1,
     'packages/atmosphere/legoesm/atmosphere/physics/turbulence/myj_wrf.py': 3,
     'packages/atmosphere/legoesm/atmosphere/physics/turbulence/mynnedmf_wrf.py': 3,
+    'packages/atmosphere/legoesm/atmosphere/physics/turbulence/routec.py': 1,
     'packages/atmosphere/legoesm/atmosphere/physics/turbulence/sfclayrev_wrf.py': 1,
     'packages/atmosphere/legoesm/atmosphere/physics/turbulence/smagorinsky.py': 1,
     'packages/ice/legoesm/ice/bitz_lipscomb.py': 6,
