@@ -635,8 +635,8 @@ Done:
   `ORACLE_JOB_DONE`).
 * Stage B: the port, bitwise on all 35 output arrays; mutant controls.
 * Stage C: smooth default, gap table, tests, contract, parameter spec, records.
-* Verification of the code at 54b6ccbbc1 (later commits change only this file, unless the review
-  record says otherwise): compare and mutants job 11932445; smooth mutants job 11932446 (`27 of 27
+* Verification of the code at 54b6ccbbc1 (later commits change only this file and one line
+  of the module docstring; the same jobs on the branch head are the newest logs of each name): compare and mutants job 11932445; smooth mutants job 11932446 (`27 of 27
   detected`); scheme tests plus the cloud-cover port's oracle tests job 11932447 (`228 passed`); rule
   checks job 11932448 (`15377 passed, 4 skipped`: contracts, parameter specs, inline coefficients,
   constants, saturation, private imports) and job 11932449 (`4 failed, 194 passed`: dispatch,
