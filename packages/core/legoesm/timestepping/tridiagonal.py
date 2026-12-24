@@ -99,6 +99,10 @@ def thomas_solve(
         (reciprocal pivot ``m = 1/(b - c'a)`` multiplied in, no pivot clamp).
         Caller: ICON TMX vertical diffusion (``turbulence/icon_tmx.py``),
         whose matrix ``1/dt + diffusion`` is diagonally dominant.
+      * ``"icon_tkesv"`` transcribes ICON ``mo_turb_tkesv.f90`` ``tridiag``:
+        ``"icon_tdma"`` except that the last row divides by its pivot.
+        Caller: ``turbulence/icon_tkesv.py`` (matrix ``1 + diffusion``,
+        diagonally dominant).
       * ``"lapack_dgtsv"`` transcribes reference LAPACK ``dgtsv``: Gaussian
         elimination with partial pivoting between adjacent rows, no pivot
         clamp.  Caller: CLUBB (``tridiag_solve_method = lapack``).
@@ -268,7 +272,7 @@ def _thomas_solve_impl(
         x = jnp.moveaxis(x, 0, -1)
         return jax.lax.convert_element_type(x, out_dtype)
 
-    if operation_order == "icon_tdma":
+    if operation_order in ("icon_tdma", "icon_tkesv"):
         # ICON libiconmath a66ba16b mo_math_utilities.F90 tdma_impl_dp (:158-216):
         #   c'(1) = c/b, d'(1) = d/b; m = 1/(b - c'(k-1) a); c' = c m;
         #   d' = (d - d'(k-1) a) m; x(n) = d'(n); x = d' - c' x(k+1).
@@ -292,6 +296,8 @@ def _thomas_solve_impl(
         _, (cps, dps) = jax.lax.scan(fwd, (cp0, dp0), (a_[1:], b_[1:], c_[1:], d_[1:]))
         cps = jnp.concatenate([cp0[None], cps], axis=0)
         dps = jnp.concatenate([dp0[None], dps], axis=0)
+        if operation_order == "icon_tkesv":      # mo_turb_tkesv.f90:4859
+            dps = dps.at[-1].set((d_[-1] - dps[-2] * a_[-1]) / (b_[-1] - cps[-2] * a_[-1]))
 
         def back(x_next, row):
             cp_k, dp_k = row
