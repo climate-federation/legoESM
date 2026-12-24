@@ -184,9 +184,10 @@ everything that depends only on latitude or longitude, the 2-D switches, `k850`,
 
 - Every executable line of the ten extracted routines runs (`banked/uncovered.txt`: 0 lines not executed in
   each; the one line gcov counts as not executed in the module is `END MODULE`, compiler-made copy
-  code), and every source-level IF arm of the six ported routines is taken. The 113 branch outcomes never taken (`banked/uncovered.txt`) are compiler-made: argument-descriptor checks on the SUBROUTINE statements, size and
+  code), and every IF arm of the six ported routines is taken except the false side of the four
+  `IF (ALLOCATED(mapping..)) DEALLOCATE` guards (mo_aerosol_util.f90:256-257, 278-279). The 113 branch outcomes never taken (`banked/uncovered.txt`) are compiler-made: argument-descriptor checks on the SUBROUTINE statements, size and
   failure checks of ALLOCATE, reallocation in `mapping = transpose(..)`, clean-up at the END of the band routine, and
-  the false side of `IF (ALLOCATED(..)) DEALLOCATE`.
+  the false side of the ALLOCATED guards.
 - Not run: OpenACC code, single precision (`wp` or `rp` = 4 bytes), the Cray branch, the `#ifdef __ICON_ART` use of the tables.
 - Not banked: 2-D switch values other than 0 and 1 (vote Q5), CAMS pressures that do not increase downward (vote Q7).
 - ecRad's `calc_mapping_from_wavenumber_bands` is not part of the oracle: the matrices are synthetic
@@ -225,9 +226,9 @@ added after the first build (H1). "changed" = Claude's first pick was A and move
 | both sides of every limit reached | 11932765 | `RESULT arm census: both sides of all 16 sites reached` |
 | ICON's three aborts die with ICON's message, valid twins return | 11932765 | `RESULT [oracle] abort vinterp_61 ...: rc=1 -> DIED WITH ICON'S MESSAGE` and the four others |
 
-Logs: `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/nwp_tegen_aerosol_optics/oracle_<job>.log`. Banked bytes were
-written on g205 and reproduced on g064 (job 11932420) and g020 (Xeon Gold 6226R, `manifest.txt`). Banked data: 27 files,
-799,855 bytes.
+Logs: `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/nwp_tegen_aerosol_optics/oracle_<job>.log`. 24 of the banked files were
+written on node g205 (job 11932311), the three replaced ones on g209 (11932640); the verifying job reproduced all of
+them. Banked data: 27 files, 799,855 bytes.
 
 ## Review record
 
@@ -278,5 +279,5 @@ Next (stage B)
    `rdv = rd/rv`, `o_m_rdv = 1 - rd/rv`. `legoesm.constants` has `R_d_icon`, `g_icon`; `c_pd` (1004.64) and `R_v` (461.51) equal ICON's values.
 4. A one-site mutant must make the comparison fail.
 
-Open votes: GLM on Q1-Q12, codex on Q12 (see Votes).
+Open votes: GLM on Q1-Q12 (see Votes).
 

@@ -189,6 +189,8 @@ def process_bands(lib, lib_inline, name, fx):
             rows.append(acc)
         if not same(np.concatenate(rows), np.array(inl[k], order="C")):
             raise SystemExit(f"{name}/{k}: the inline build is not the plain ordered loop")
+        if not np.all(np.abs(out[k] - inl[k]) <= 1e-12 * np.max(np.abs(inl[k]))):      # false for NaN and infinity
+            raise SystemExit(f"{name}/{k}: the library matmul is not the product of the mapping and the table")
         out[f"{k}_inline"] = inl[k]
         worst = max(worst, ulps(out[k], inl[k]))
     print(f"RESULT {name}: inline matmul == ordered loop without fused multiply-add: BITWISE; "
@@ -211,6 +213,8 @@ def process(lib, lib_inline, name, fx, census):
     out, padded = run(lib, fx, 0, 0), run(lib, fx, 2, 2)
     if any(not same(out[k], padded[k]) for k in out):
         raise SystemExit(f"case {name}: tight and padded layouts differ")
+    if any(np.isinf(v).any() for v in out.values()):
+        raise SystemExit(f"case {name}: infinite values")
     if name.endswith("nan_probe"):
         for i, label in enumerate(fx["label"]):
             print(f"  {name} {label}: " + ", ".join(
@@ -226,16 +230,19 @@ def process(lib, lib_inline, name, fx, census):
                 raise SystemExit(f"{name}: a written slot depends on the prefill")
             left = dict(zip(map(str, fx["label"]), out["unwritten"].sum(axis=1).tolist()))
             print(f"  {name}: slots left unwritten {left}")
-            if left["random"] or left["nan:cams(9)"] or left["nan:pres(4)"] != 1 or left["nan:pres_sfc"] != 12:
-                raise SystemExit(f"{name}: unexpected unwritten slots")
+            if not np.array_equal(out["unwritten"], ~fixtures.vinterp_fires(fx)):
+                raise SystemExit(f"{name}: ICON leaves other slots unwritten than its IF conditions say")
+        else:                                             # sea salt and dust are climatologies here (001)
+            bad_mo1 = np.array([str(s) == "nan:aer_mo1" for s in fx["label"]])[:, None] & (np.arange(5) == 0)
+            untouched = np.broadcast_to(np.isin(np.arange(5), (0, 4)), out["aercl"].shape)
+            if not (np.array_equal(np.isnan(out["aerosol"]), bad_mo1) and np.array_equal(np.isnan(out["aercl"]), untouched)):
+                raise SystemExit(f"{name}: NaN in other aerosol / aercl slots than expected")
         print(f"RESULT {name}: 2 layouts BITWISE")
         return out
     ref = fixtures.mirror(name, fx, constants(lib), sat_pres_water(lib), census)
     err = 0.0
     for k, v in out.items():
         poison = np.isnan(v)                              # slots ICON must not touch: aercl of a species without
-        if np.isinf(v).any():
-            raise SystemExit(f"case {name}: {k} has infinite values")
         if k == "aercl":                                  # the 2-D scheme
             on = np.array([fx["i2daero_seas"]] + [fx["i2daero_anthro"]] * 3 + [fx["i2daero_dust"]]) == 1
             if not np.array_equal(poison, np.broadcast_to(~on, v.shape)):

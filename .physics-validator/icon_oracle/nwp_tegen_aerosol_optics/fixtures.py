@@ -177,6 +177,14 @@ def vinterp(nk, probe=False):
                 prefill=np.float64(0.0 if probe else NAN))
 
 
+def vinterp_fires(fx):
+    """Where one of ICON's three IF conditions holds (mo_nwp_aerosol.f90:910-924; NaN compares false)."""
+    nk = fx["cams"].shape[1]
+    q = fx["cams_pres"] * (fx["pres_sfc"] / (fx["cams_pres"][:, -1] * (1.0 / (0.5 * NK_SIGMA[nk]))))[:, None]
+    p, q = fx["pres"][:, :, None], q[:, None, :]
+    return ((p > q[..., :-1]) & (p <= q[..., 1:])).any(axis=-1) | (p[..., 0] > q[..., -1]) | (p[..., 0] <= q[..., 0])
+
+
 # ---------------------------------------------------------------- band mapping, dust factor, column sum
 def mapping(rng, nwn, n):
     """(wavenumber interval, band): non-negative, each band's weights sum to 1; band 0 is one interval."""
