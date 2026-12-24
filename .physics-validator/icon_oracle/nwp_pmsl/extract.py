@@ -29,7 +29,7 @@ HEAD = """\
   USE mo_fortran_tools,      ONLY: set_acc_host_or_device, assert_acc_device_only, minval_2d
   IMPLICIT NONE
   PRIVATE
-  PUBLIC :: prepare_extrap, prepare_extrap_ifspp
+  PUBLIC :: prepare_extrap, prepare_extrap_ifspp, start_idx_diff_threshold
 """
 
 

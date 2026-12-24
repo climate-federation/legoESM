@@ -125,13 +125,33 @@ else
 fi
 
 # coverage of the fixtures (cov build): gcov summary + every unexecuted line / never-taken branch
-(cd "$OUT/build/cov/obj" && for f in mo_nh_diagnose_pmsl pmsl_vert_interp_x; do
-   $GCC/bin/gcov -b -c -o . "$f.o" 2>&1 | grep -A4 "^File.*\(mo_nh_diagnose_pmsl\|pmsl_vert_interp_x\)\.f90" || true; done) > "$OUT/coverage.txt"
-[ "$(grep -c '^Lines executed' "$OUT/coverage.txt")" = 2 ] || fail "gcov summary incomplete"
-/bin/cp -f "$OUT"/build/cov/obj/{mo_nh_diagnose_pmsl,pmsl_vert_interp_x}.f90.gcov "$OUT/" || fail "gcov files missing"
-$PY "$PV/run_oracle.py" uncovered "$OUT/extract_manifest.txt" "$OUT"/{mo_nh_diagnose_pmsl,pmsl_vert_interp_x}.f90.gcov \
-  > "$OUT/uncovered.txt" || fail "uncovered listing"
-cat "$OUT/coverage.txt"; tail -1 "$OUT/uncovered.txt"
+coverage() {  # coverage <directory for the listing>: of everything the cov library ran so far
+  mkdir -p "$1"
+  (cd "$OUT/build/cov/obj" && for f in mo_nh_diagnose_pmsl pmsl_vert_interp_x; do
+     $GCC/bin/gcov -b -c -o . "$f.o" 2>&1 | grep -A4 "^File.*\(mo_nh_diagnose_pmsl\|pmsl_vert_interp_x\)\.f90" || true; done) > "$1/coverage.txt"
+  [ "$(grep -c '^Lines executed' "$1/coverage.txt")" = 2 ] || fail "gcov summary incomplete"
+  /bin/cp -f "$OUT"/build/cov/obj/{mo_nh_diagnose_pmsl,pmsl_vert_interp_x}.f90.gcov "$1/" || fail "gcov files missing"
+  $PY "$PV/run_oracle.py" uncovered "$OUT/extract_manifest.txt" "$1"/{mo_nh_diagnose_pmsl,pmsl_vert_interp_x}.f90.gcov \
+    > "$1/uncovered.txt" || fail "uncovered listing"
+  cat "$1/coverage.txt"; tail -1 "$1/uncovered.txt"
+}
+coverage "$OUT"
+
+# level-search cases (heights only; banked/levels, vote L5): the same runs, controls and gates
+$PY "$PV/run_oracle.py" levels "$(lib oracle)" "$OUT/lev_oracle" 2>&1 | tee "$OUT/lev_oracle.log" || fail "levels oracle"
+for n in r8 cov chk; do
+  $PY "$PV/run_oracle.py" levels-replay "$(lib $n)" "$OUT/lev_oracle" "$OUT/lev_$n" > "$OUT/lev_$n.log" 2>&1 || fail "levels replay $n"
+  tail -1 "$OUT/lev_$n.log"
+  $PY "$PV/run_oracle.py" compare "$OUT/lev_oracle" "$OUT/lev_$n" 2>&1 | tee "$OUT/compare_lev_$n.log" || fail "compare levels oracle vs $n"
+done
+NLEV=$( (ls "$PV"/banked/levels/*.npz 2> /dev/null || true) | wc -l)
+if [ "$NLEV" != 3 ]; then
+  fail "expected 3 banked level fixtures in $PV/banked/levels, found $NLEV"
+else
+  $PY "$PV/run_oracle.py" levels-replay "$(lib oracle)" "$PV/banked/levels" "$OUT/replay_levels" > "$OUT/replay_levels.log" 2>&1 || fail "replay banked levels"
+  $PY "$PV/run_oracle.py" compare "$PV/banked/levels" "$OUT/replay_levels" 2>&1 | tee "$OUT/compare_banked_levels.log" || fail "banked levels do not reproduce"
+fi
+coverage "$OUT/levels"      # the fixtures above and the level cases together
 
 # MAX/MIN operand order: every maxsd/minsd of the oracle objects with the 24 preceding instructions
 { echo "# gfortran 10.2 -O0 oracle objects (job ${SLURM_JOB_ID:-manual}): every maxsd/minsd with the preceding 24 instructions."
@@ -153,9 +173,11 @@ echo "minmax sites: $(grep -c '^==' "$OUT/minmax_sites.txt")"
   echo "icon_file $(cd "$ICON/src" && sha256sum atm_phy_nwp/mo_nh_diagnose_pmsl.f90)"
   for n in oracle r8 cov chk; do echo "lib_$n $(sha256sum "$(lib $n)" | cut -d' ' -f1)"; done
   (cd "$OUT/fix_oracle" && sha256sum ./*.npz | sed 's/^/fixture /')
+  (cd "$OUT/lev_oracle" && sha256sum ./*.npz | sed 's/^/level fixture /')
 } > "$OUT/manifest.txt"
 cat "$OUT/manifest.txt"
 du -cb "$OUT"/fix_oracle/*.npz | tail -1 | sed 's/^/fixture bytes /'
+du -cb "$OUT"/lev_oracle/*.npz | tail -1 | sed 's/^/level fixture bytes /'
 
 if [ -s "$OUT/failures.txt" ]; then echo "ORACLE_JOB_FAILED $OUT"; exit 1; fi
 echo "ORACLE_JOB_DONE $OUT"

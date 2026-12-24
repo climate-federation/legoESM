@@ -2,6 +2,8 @@
 
     python run_oracle.py fixtures <liboracle.so> <outdir>          # build inputs (fixtures.py), run, write
     python run_oracle.py replay <liboracle.so> <indir> <outdir>    # rerun the inputs stored in <indir>
+    python run_oracle.py levels <liboracle.so> <outdir>            # the same two for the level-search cases
+    python run_oracle.py levels-replay <liboracle.so> <indir> <outdir>
     python run_oracle.py compare <dirA> <dirB>                     # bitwise, every array of every case
     python run_oracle.py aborts <liboracle.so>                     # ICON's two finish() paths, in subprocesses
     python run_oracle.py uncovered <extract_manifest> <x.gcov>...  # unexecuted lines, never-taken branches
@@ -14,6 +16,10 @@ Every case runs in three block layouts: blocks of ``fixtures.NPROMA`` columns wi
 last block, one full block, and every column alone in its block (votes Q3, Q11, Q25); the
 per-column outputs must be bitwise equal.  Padded input slots hold NaN (indices: the most
 negative int32), outputs are pre-filled the same way.
+
+The level-search cases (``fixtures.LEVEL_CASES``) hold heights only: their outputs are the indices and
+weights of prepare_extrap / prepare_extrap_ifspp, and in ``scan_start`` the result of one direct call of
+start_idx_diff_threshold per row.
 """
 import ctypes
 import pathlib
@@ -76,11 +82,11 @@ def same(a, b):
 
 
 def run_case(lib, fx, nproma):
-    ncol, nlev = fx["temp"].shape
+    ncol, nlev = fx["z_mc"].shape
     nblks = -(-ncol // nproma)
     dims = (I(nproma), I(nlev), I(nblks), I(ncol - (nblks - 1) * nproma))
-    hand = "kextrap" in fx
-    b = {k: to_blocks(fx[k], nproma) for k in REAL_IN + (COEF_IN if hand else ())}
+    hand, pressures = "kextrap" in fx, "temp" in fx          # level cases: ICON's coefficients, no pressures
+    b = {k: to_blocks(fx[k], nproma) for k in REAL_IN + COEF_IN if k in fx}
     out = {}
 
     def new(kind=np.float64):
@@ -98,10 +104,11 @@ def run_case(lib, fx, nproma):
         out[name] = cols
 
     # ICON zero-fills the pressure padding of the last block (mo_nh_diagnose_pmsl.f90:110, :261, :389)
-    config(GME)
-    p = new()
-    lib.oracle_pmsl_gme(*dims, ptr(b["pres"]), ptr(b["pres_sfc"]), ptr(b["temp"]), ptr(b["z_ifc"]), ptr(p))
-    take("pmsl_gme", p, 0.0)
+    if pressures:
+        config(GME)
+        p = new()
+        lib.oracle_pmsl_gme(*dims, ptr(b["pres"]), ptr(b["pres_sfc"]), ptr(b["temp"]), ptr(b["z_ifc"]), ptr(p))
+        take("pmsl_gme", p, 0.0)
 
     for method, tag in METHODS:
         config(method)
@@ -114,6 +121,8 @@ def run_case(lib, fx, nproma):
             take(f"kextrap_{tag}", k, nlev)
             take(f"zextrap_{tag}", zx, None)
             take(f"wfac_extrap_{tag}", w, 0.5)
+        if not pressures:
+            continue
         p = new()
         lib.oracle_pmsl_ifs(*dims, I(method), ptr(b["pres_sfc"]), ptr(b["temp"]), ptr(b["z_ifc"]), ptr(w), ptr(k),
                             ptr(zx), ptr(p))
@@ -131,6 +140,8 @@ def run_case(lib, fx, nproma):
         lib.oracle_prepare_extrap(*dims, ptr(b["z_mc"]), ptr(k1), ptr(w1), ptr(k2), ptr(w2))
         for name, arr, pad in (("kpbl1", k1, nlev), ("wfacpbl1", w1, 0.5), ("kpbl2", k2, nlev), ("wfacpbl2", w2, 0.5)):
             take(name, arr, pad)
+    if not pressures:
+        return out
     p = new()
     lib.oracle_pmsl_sai(*dims, D(fx["z_target"]), D(fx["extrapol_dist"]), ptr(b["pres"]), ptr(b["tempv"]),
                         ptr(b["z_mc"]), ptr(w1), ptr(k1), ptr(w2), ptr(k2), ptr(p))
@@ -152,31 +163,45 @@ def nan_report(fx, out):
               f"bitwise equal to {match if match else 'no twin'}")
 
 
+def scan_start(lib, fx):
+    """start_idx_diff_threshold called directly, one block per row of the case."""
+    start = np.empty(fx["nlen"].size, dtype=np.int32)
+    for i, nlen in enumerate(fx["nlen"]):
+        z, ref = np.asfortranarray(fx["z"][i]), np.asfortranarray(fx["z_reference"][i])
+        start[i] = lib.oracle_scan_start(I(z.shape[0]), I(z.shape[1]), I(int(nlen)), D(fx["threshold"][i]), ptr(z),
+                                         ptr(ref))
+    print(f"case scan_start: {start.size} calls, results {sorted(set(start.tolist()))}")
+    return {**{f"in_{k}": v for k, v in fx.items()}, "out_start": start}
+
+
 def process(lib, name, fx):
     """Run one case in the three layouts; returns the arrays of its .npz (the caller writes them)."""
-    ncol = fx["temp"].shape[0]
+    if name == "scan_start":
+        return scan_start(lib, fx)
+    ncol, nlev = fx["z_mc"].shape
     out = run_case(lib, fx, fixtures.NPROMA)
     for nproma in (ncol, 1):                 # one full block; every column alone in its block
         other = run_case(lib, fx, nproma)
         diff = [k for k in out if not same(out[k], other[k])]
         if diff or sorted(out) != sorted(other):
             raise SystemExit(f"case {name}: nproma {fixtures.NPROMA} and {nproma} differ in {diff}; nothing written")
-    bad = [k for k, v in out.items() if v.dtype == np.float64 and not np.all(np.isfinite(v))]
+    nan_in = np.char.startswith(fx["label"], "nan:")         # columns of the level cases with a NaN height
+    bad = [k for k, v in out.items() if v.dtype == np.float64 and not np.all(np.isfinite(v) | nan_in)]
     if name == "nan_probe":
         nan_report(fx, out)
     elif bad:
         raise SystemExit(f"case {name}: non-finite oracle outputs {bad}; nothing written")
     arrs = {f"in_{k}": np.asarray(fx[k]) for k in fx if k not in SETTINGS}
-    arrs.update({f"set_{k}": np.float64(fx[k]) for k in SETTINGS}, set_nproma=np.int32(fixtures.NPROMA))
+    arrs.update({f"set_{k}": np.float64(fx[k]) for k in SETTINGS if k in fx}, set_nproma=np.int32(fixtures.NPROMA))
     arrs.update({f"out_{k}": v for k, v in out.items()})
     nblks = -(-ncol // fixtures.NPROMA)
-    print(f"case {name}: {ncol} columns x {fx['temp'].shape[1]} levels, {nblks} blocks of {fixtures.NPROMA} "
+    print(f"case {name}: {ncol} columns x {nlev} levels, {nblks} blocks of {fixtures.NPROMA} "
           f"(last {ncol - (nblks - 1) * fixtures.NPROMA}) == 1 block of {ncol} == {ncol} blocks of 1: BITWISE; "
           f"{len(out)} outputs, non-finite: {bad}")
     return arrs
 
 
-def fixtures_mode(lib_path, outdir, indir=None):
+def fixtures_mode(lib_path, outdir, indir=None, names=fixtures.CASES):
     lib = load(lib_path)
     outdir = pathlib.Path(outdir)
     if list(outdir.glob("*.npz")):
@@ -184,13 +209,13 @@ def fixtures_mode(lib_path, outdir, indir=None):
     grav, rd, dtdz = constants(lib)
     print(f"ICON constants grav={grav!r} rd={rd!r} dtdz_standardatm={dtdz!r}")
     done = {}
-    for name in fixtures.CASES:
+    for name in names:
         if indir is None:
             fx = fixtures.make(name, grav, dtdz)
         else:
             with np.load(pathlib.Path(indir) / f"{name}.npz") as z:
                 fx = {k[3:]: z[k] for k in z.files if k.startswith("in_")}
-                fx.update({k: float(z[f"set_{k}"]) for k in SETTINGS})
+                fx.update({k: float(z[f"set_{k}"]) for k in SETTINGS if f"set_{k}" in z.files})
         done[name] = process(lib, name, fx)
     outdir.mkdir(parents=True, exist_ok=True)       # no file is written unless every case passed
     for name, arrs in done.items():
@@ -325,6 +350,10 @@ if __name__ == "__main__":
         fixtures_mode(args[0], args[1])
     elif mode == "replay":
         fixtures_mode(args[0], args[2], indir=args[1])
+    elif mode == "levels":
+        fixtures_mode(args[0], args[1], names=fixtures.LEVEL_CASES)
+    elif mode == "levels-replay":
+        fixtures_mode(args[0], args[2], indir=args[1], names=fixtures.LEVEL_CASES)
     elif mode == "compare":
         sys.exit(0 if compare_mode(args[0], args[1]) else 1)
     elif mode == "aborts":

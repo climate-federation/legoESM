@@ -16,6 +16,10 @@ level indices 1-based as in ICON).
 library (oracle_constants).  The only arithmetic of the routines repeated here is the operand
 of a comparison whose exact tie a column is built to hit (+ - * / in ICON's order, never
 exp/log); each such replica is asserted, and says nothing about which arm ICON took.
+
+Three further cases (LEVEL_CASES, vote L6) hold heights only: ``levels_columns`` and ``levels_two`` for
+prepare_extrap / prepare_extrap_ifspp (z_ifc is NaN except the surface, the only entry they read), and
+``scan_start`` with one direct call of start_idx_diff_threshold per row.
 """
 import numpy as np
 
@@ -28,6 +32,7 @@ NPROMA = 16                           # block length of the oracle runs (vote Q3
 ICON_SETTINGS = dict(zpbl1=500.0, zpbl2=1000.0, z_target=0.0, extrapol_dist=-500.0)
 ALT_SETTINGS = dict(zpbl1=300.0, zpbl2=800.0, z_target=100.0, extrapol_dist=-300.0)
 CASES = ("icon_default", "icon_alt", "thresholds", "free_random", "nan_probe", "smooth_bands")
+LEVEL_CASES = ("levels_columns", "levels_two", "scan_start")
 # default RULE 5 widths of the JAX port (vote C1), used only to place the smooth_bands columns
 BAND_K, BAND_REL = 0.1, 0.01
 
@@ -377,6 +382,112 @@ def _smooth_bands(dtdz):
     return _assemble(cols, s)
 
 
+# ---------------------------------------------------------------- level search, heights only (vote L6)
+def _start_height(zs, zagl):
+    """zextrap above ground (mo_nh_vert_interp.f90:1216-1223)."""
+    if zs <= 1500.0:
+        return zagl
+    return 150.0 if zs >= 1500.0 + 500.0 else zagl + (150.0 - zagl) * (zs - 1500.0) / 500.0
+
+
+def _heights(cols, zpbl1, zpbl2):
+    """``cols``: (label, surface height, full-level heights from the top)."""
+    z_mc = np.array([c[2] for c in cols], dtype=np.float64)
+    z_ifc = np.full((z_mc.shape[0], z_mc.shape[1] + 1), np.nan)
+    z_ifc[:, -1] = [c[1] for c in cols]
+    fx = dict(z_ifc=z_ifc, z_mc=z_mc, label=np.array([c[0] for c in cols]), zpbl1=zpbl1, zpbl2=zpbl2)
+    top = z_mc[:, 0]                                  # else ICON's scan starts at level 0, outside the array
+    assert not np.any((top - z_mc[:, -1] <= zpbl2) | (top - z_ifc[:, -1] <= 150.0))
+    return fx
+
+
+def _levels_columns(seed=11):
+    zpbl1, zpbl2 = ICON_SETTINGS["zpbl1"], ICON_SETTINGS["zpbl2"]
+    cols = []
+    # a level on each of the four target heights, and one ulp to either side
+    for zs in (-420.0, 0.0, dn(1500.0), 1500.0, up(1500.0), 1600.0, 1750.0, 1999.0, dn(2000.0), 2000.0, up(2000.0)):
+        zn, ifs, dwd = zs + 5.0, zs + 150.0, zs + _start_height(zs, 10.0)
+        for nm, side in (("below", dn), ("tie", float), ("above", up)):
+            low = [side(ifs), 0.5 * (ifs + dwd), side(dwd)] if ifs - dwd > 1.0 else [side(ifs), zs + 100.0, zs + 50.0]
+            z = [zs + 9000.0, zs + 3000.0, side(zn + zpbl2), side(zn + zpbl1), *low, zn]
+            assert np.all(np.diff(z) < 0.0)
+            cols.append((f"ties {nm}:zs={zs!r}", zs, z))
+    # every pair as the bracket: k levels above all targets, the others below; both zpbl heights in one layer
+    for k in range(1, 8):
+        for lowest, nm in ((120.0, "150 m"), (8.0, "10 m")):
+            above = [300.0 + 1200.0 + 700.0 * i for i in range(k - 1, -1, -1)]
+            cols.append((f"pair {k}:{nm}", 300.0, above + list(300.0 + np.linspace(2.0, lowest, 9 - k)[-2::-1])))
+    # lowest level at / above the start heights 10 and 150 m: fallback to the lowest pair, weight 0 or negative
+    for h in (dn(110.0), 110.0, up(110.0), 140.0, dn(250.0), 250.0, up(250.0), 290.0):
+        cols.append((f"lowest level:{h!r}", 100.0, [h + a for a in (9000.0, 4000.0, 1500.0, 900.0, 450.0, 200.0, 90.0, 0.0)]))
+    cols += [
+        ("not monotone:four brackets", 0.0, [9000.0, 60.0, 5000.0, 70.0, 3000.0, 80.0, 2000.0, 5.0]),
+        ("not monotone:bracket above, none below", 0.0, [9000.0, 5000.0, 60.0, 4000.0, 3000.0, 2500.0, 2200.0, 2000.0]),
+        ("not monotone:level on the target, next above it", 0.0, [9000.0, 5000.0, 3000.0, 2000.0, 400.0, 150.0, 300.0, 250.0]),
+        ("not monotone:upside down", 0.0, [9000.0, 3.0, 50.0, 100.0, 120.0, 130.0, 140.0, 149.0]),
+        ("nan:surface height", float("nan"), [9000.0, 4000.0, 1300.0, 700.0, 200.0, 100.0, 40.0, 5.0]),
+        ("nan:level 5", 0.0, [9000.0, 4000.0, 1300.0, 300.0, float("nan"), 100.0, 40.0, 5.0]),
+        ("nan:level 1", 0.0, [float("nan"), 4000.0, 1300.0, 700.0, 200.0, 100.0, 40.0, 5.0]),
+    ]
+    rng = np.random.default_rng(seed)
+    for i in range(60):
+        zs = rng.uniform(1500.0, 2000.0) if i % 3 == 0 else rng.uniform(-500.0, 6000.0)
+        zn = zs + 10.0 ** rng.uniform(np.log10(2.0), np.log10(250.0))
+        cols.append((f"random_{i:02d}", zs, list(zn + np.cumsum(rng.uniform(20.0, 1500.0, 7))[::-1]) + [zn]))
+    return _heights(cols, zpbl1, zpbl2)
+
+
+def _levels_two(seed=12):
+    """Two levels: ICON's loops run once.  Other zpbl heights than the default."""
+    rng, cols = np.random.default_rng(seed), []
+    for i in range(20):
+        zs = rng.uniform(1500.0, 2000.0) if i % 2 == 0 else rng.uniform(-500.0, 6000.0)
+        zn = zs + rng.uniform(1.0, 250.0)
+        cols.append((f"random_{i:02d}", zs, [zn + rng.uniform(4300.0, 9000.0), zn]))
+    return _heights(cols, 37.5, 4200.0)
+
+
+def _scan_start(seed=13):
+    nan, high = float("nan"), [5000.0, 3000.0, 2500.0, 700.0, 300.0, 20.0]      # reaches 1000 m at level 4
+    calls = []
+
+    def call(label, threshold=1000.0, nlen=4, reference=1234.5, **levels):
+        """Four equal columns; ``c<column>=(level, height above the reference)`` moves one level of one column."""
+        z = np.tile(np.array(high), (4, 1)) + 1234.5
+        for name, (level, h) in levels.items():
+            z[int(name[1]) - 1, level - 1] = h + 1234.5
+        ref = np.broadcast_to(np.asarray(reference, dtype=np.float64), 4)
+        calls.append((label, z, ref, threshold, nlen))
+
+    call("level 1", c2=(1, 100.0))
+    for h, nm in ((dn(2234.5), "below"), (2234.5, "tie"), (up(2234.5), "above")):
+        call(f"level 3 {nm}", c3=(3, 0.0))
+        calls[-1][1][2, 2] = h
+    call("no column moved")
+    call("lowest level only", threshold=20.0)
+    call("never", threshold=19.0)
+    for c in (1, 2, 3, 4):
+        call(f"column {c}", **{f"c{c}": (2, 900.0)})
+        call(f"column {c}, nlen=2", nlen=2, **{f"c{c}": (2, 900.0)})
+    call("one column", nlen=1, c2=(1, 100.0))
+    call("not monotone", c1=(2, 900.0), c2=(4, 5000.0))
+    call("nan in the deciding column", c1=(2, nan))
+    call("nan next to the deciding column", c1=(2, nan), c2=(2, 900.0))
+    call("nan after the deciding column", c1=(2, 900.0), c2=(2, nan))
+    call("nan below the deciding level", c1=(2, 900.0), c2=(3, nan))
+    call("nan level", c1=(4, nan), c2=(4, nan), c3=(4, nan), c4=(4, nan))
+    call("nan reference in one column", reference=[nan, 1234.5, 1234.5, 1234.5], c1=(1, 100.0))
+    call("nan reference", reference=nan)
+    rng = np.random.default_rng(seed)
+    for i in range(40):
+        ref = rng.uniform(-500.0, 6000.0, 4)
+        z = ref[:, None] + np.sort(10.0 ** rng.uniform(1.0, 4.0, (4, 6)), axis=1)[:, ::-1]
+        calls.append((f"random_{i:02d}", z, ref, float(10.0 ** rng.uniform(1.0, 4.0)), int(rng.integers(1, 5))))
+    label, z, ref, threshold, nlen = zip(*calls)
+    return dict(z=np.array(z), z_reference=np.array(ref), threshold=np.array(threshold),
+                nlen=np.array(nlen, dtype=np.int32), label=np.array(label))
+
+
 def make(name, grav, dtdz):
     if name == "icon_default":
         return _icon_case(0, 30, 43, ICON_SETTINGS, ties=True)
@@ -390,4 +501,10 @@ def make(name, grav, dtdz):
         return _nan_probe()
     if name == "smooth_bands":
         return _smooth_bands(dtdz)
+    if name == "levels_columns":
+        return _levels_columns()
+    if name == "levels_two":
+        return _levels_two()
+    if name == "scan_start":
+        return _scan_start()
     raise ValueError(f"unknown case {name!r}")

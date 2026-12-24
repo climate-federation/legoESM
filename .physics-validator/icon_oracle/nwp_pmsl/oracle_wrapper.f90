@@ -19,7 +19,7 @@ MODULE icon_pmsl_oracle
   USE mo_initicon_config, ONLY: zpbl1, zpbl2
   USE mo_io_config, ONLY: itype_pres_msl
   USE mo_nh_diagnose_pmsl, ONLY: diagnose_pmsl, diagnose_pmsl_gme, diagnose_pmsl_ifs
-  USE pmsl_vert_interp_x, ONLY: prepare_extrap, prepare_extrap_ifspp
+  USE pmsl_vert_interp_x, ONLY: prepare_extrap, prepare_extrap_ifspp, start_idx_diff_threshold
   IMPLICIT NONE
   PRIVATE
 
@@ -99,6 +99,15 @@ CONTAINS
     REAL(c_double), INTENT(INOUT) :: wfacpbl1(np, nblks), wfacpbl2(np, nblks)
     CALL prepare_extrap(z_mc, nblks, npromz, nlev, kpbl1, wfacpbl1, kpbl2, wfacpbl2, lacc=.TRUE.)
   END SUBROUTINE oracle_prepare_extrap
+
+  ! mo_nh_vert_interp.f90:1098, :1227: the scan start of one block (np slots, the first nlen are columns)
+  INTEGER(c_int) FUNCTION oracle_scan_start(np, nlev, nlen, threshold, z, z_reference) &
+       BIND(C, name='oracle_scan_start')
+    INTEGER(c_int), VALUE :: np, nlev, nlen
+    REAL(c_double), VALUE :: threshold
+    REAL(c_double), INTENT(IN) :: z(np, nlev), z_reference(np)
+    oracle_scan_start = start_idx_diff_threshold(threshold, z, z_reference, nlen, nlev, lacc=.FALSE.)
+  END FUNCTION oracle_scan_start
 
   ! mo_pp_tasks.f90:1150-1155 (reads zpbl1, zpbl2)
   SUBROUTINE oracle_pmsl_sai(np, nlev, nblks, npromz, z_target, extrapol_dist, pres, tempv, z_mc, &
