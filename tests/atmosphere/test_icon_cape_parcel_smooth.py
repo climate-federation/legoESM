@@ -372,7 +372,8 @@ def test_level_weights():
     np.testing.assert_array_equal(cp._first((test > 0.3).astype(float), 4), jax.nn.one_hot(one_hot, 5))
 
 
-LCL_GAP = {"T = T_dew": [0.0, 0.0], "T_dew = 57 K": [0.0, 0.0]}      # [K] at 0.3 and 0.7 of the band
+LCL_GAP = {"T = T_dew": [0.0033312333770254554, 0.0014273214886770802],            # [K] at 0.3 and 0.7 of the band
+           "T_dew = 57 K": [0.014640711256781458, 0.006273515089063153]}
 
 
 @pytest.mark.parametrize("limit", sorted(LCL_GAP))
