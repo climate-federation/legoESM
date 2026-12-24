@@ -62,9 +62,8 @@ hard maximum that does not reach Z either (vote D1; needed in float32).
 
 float32: the reverse derivative of one-moment cloud ice by temperature overflows where ice is
 present above 385 K (5e-2 kg/kg; 397 K at 1e-3), measured in job 11935555; float64 is finite to 599 K.
-The forward derivative by a mass overflows at the limits of the mean mass for masses below
-1.5e-39 / ``limiter_rel_width`` kg/m^3 (job 11937622): at no legal width while ``q_crit`` is above
-1.4e-20 kg/m^3 (ICON: 1e-8; vote D2).
+The forward derivative by a mass can overflow at the limits of the mean mass, but not while ``q_crit``
+is above 1e-18 kg/m^3 (ICON: 1e-8), whatever the width (job 11937622, vote D2).
 
 As in ICON:
 
@@ -348,8 +347,9 @@ def icon_compute_field_dbz_2mom(c, *, t, rho, q_cloud, q_rain, q_ice, q_snow, q_
         q[sp] = fmax_gf10(mass, 0.0) * rho
         den, x_max = fmax_gf10(number, 0.0) * rho + _EPS2, c[f"{sp}_x_max"]
         if sw.diff:
-            # Quotient at most 4 x_max, where the limits give exactly x_max at every legal width; else its forward
-            # derivative by the number, q / (n + 1e-20)^2, can overflow in float32 (vote D1).  This maximum never reaches Z.
+            # Quotient at most 4 x_max, where the limits give exactly x_max at every legal width: this
+            # maximum never reaches Z.  Without it the forward derivative of the quotient by a tiny number
+            # can overflow in float32 (vote D1).
             den = jnp.maximum(den, q[sp] / (4.0 * x_max))
         x[sp] = _min(sw, _max(sw, stable_div(q[sp], den), c[f"{sp}_x_min"]), x_max)
         on[sp] = sw.pres(q[sp] >= q_crit, q[sp], q_crit)

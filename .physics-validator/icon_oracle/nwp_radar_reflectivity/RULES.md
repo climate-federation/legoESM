@@ -226,7 +226,7 @@ Traced switches that stay as ICON wrote them:
 - `MAX(N0, 8e5)` (:379) goes through the smooth maximum but can never bind (see UNCOVERED), so it has no gradient test; `test_defaults_and_hard_limit` asserts the condition.
 - Not in ICON, smooth mode only (vote D1): the denominator of the mean mass is at least q / (4 x_max), so the quotient stops at 4 x_max. This hard maximum never
   reaches Z: from 3 x_max on (the end of the band at the largest legal width) both limits give exactly `x_max` with derivative 0. Without it the forward derivative by the
-  number, q / (n + 1e-20)^2, can overflow in float32 (job 11937324: NaN in 69 of 3465 sampled cells per species, all with q of 0.056 kg/m3 or more and n of
+  number, of size q / (n + 1e-20)^2, can overflow in float32 (job 11937324: NaN in 69 of 3465 sampled cells per species, all with q of 0.056 kg/m3 or more and n of
   3.2e-21 per m3 or less; none with it, job 11937408).
 State-independent and therefore exact: igscp, igscpaer, `luse_mu_dm_rain`, the presence of optional arrays.
 
@@ -250,10 +250,10 @@ float32 (vote C12): at the band cells, value and every derivative of the default
 to 1e-3 relative; in empty cells (no water, mass without number, number without mass, negative masses) they are finite.
 In one-moment cloud ice the reverse derivative by temperature overflows in float32 where ice is present above 385 K (at 5e-2 kg/kg; 397 K at 1e-3; job 11935555,
 `probe_warm_ice.py`); with a plain division it would do so from 357 K. In float64 it is finite up to 599 K, the end of the scan.
-At the limits of the mean mass the ramp has the slope 1 / (2 w q) in the mass q (w = `limiter_rel_width`), so in float32 the forward derivative by the mass overflows for
-q below 1.47e-39 / w (vote D2). Job 11937622 puts the mean mass of 684 cells per width exactly on a limit: the largest mass with a non-finite derivative is 1.16e-20 kg/m3 at the
-smallest legal width (1.09e-19), 1.17e-31 at 1e-8, and there is none from 1e-4 up. It needs `q_crit` below 1.4e-20 kg/m3 as well; with ICON's 1e-8 no legal width overflows,
-because below the threshold the blend selects 0. Job 11937535, masses from 1e-38 to 0.1 kg/m3: no non-finite Z, reverse or forward derivative at `q_crit` 1e-8 or 1e-30 for seven
+At the limits of the mean mass the ramp has the slope rho / (2 w q) in the mixing ratio (q: mass in kg/m3, w = `limiter_rel_width`), so in float32 its forward derivative by the mixing
+ratio overflows for q below 1.47e-39 rho / w (vote D2). Job 11937622, rho = 1, puts the mean mass of 684 cells per width exactly on a limit: the largest mass with a non-finite derivative is
+1.16e-20 kg/m3 at w = 1.09e-19 (the smallest legal width is 2^-63 = 1.084e-19), 1.17e-31 at 1e-8, and there is none at 1e-4 and 1e-2. Below the threshold the blend selects 0, so the
+derivative is finite at every legal width while `q_crit` is above 1.4e-20 rho; the module docstring says 1e-18, ICON passes 1e-8. Job 11937535, masses from 1e-38 to 0.1 kg/m3: no non-finite Z, reverse or forward derivative at `q_crit` 1e-8 or 1e-30 for seven
 widths from 1e-2 to 1e-8 (261954 two-moment cells each), nor for the five one-moment species from 195 to 330 K at the default widths (40392 cells each).
 Probe (job 11935655 at cb74eae5ab, `probe_grad.py` in the log directory, not in the repository): on the 18834 cells of the reflectivity fixtures (all files but the
 repeated `verbose` and `subrange` cases) Z and its derivatives with respect to every input array are finite in both precisions, in forward and reverse
@@ -500,15 +500,27 @@ Verification set on ca32720e6a, the code after round 1:
 | 11937409 | lint, the CI selection | `All checks passed!` |
 | 11937303 (a818969fc2) | the oracle compiled again from the pinned ICON source | `compare fix_oracle vs fixtures: 81/81 output arrays bitwise equal -> BITWISE`; `banked manifest: ... agree with this run`; `ORACLE_JOB_DONE` |
 
+Repeated on dfba7f390c (jobs 11937659 to 11937663) with the same decisive lines. Later commits change comments, docstrings and records only.
+
 Round 2, head 36a28f06d4 (the code of ca32720e6a), codex (job 11937472) and GLM (`review_D2_glm.out`): FIX from both. Neither found a wrong sign, unit, constant or order.
 
 | finding | what was done |
 |---|---|
-| codex BUG: float32, `limiter_rel_width` 2^-62, `presence_width` 0, `q_crit` 1e-21: the forward derivative by the mass of hail overflows | right (job 11937474: `[0, 1, 0]`); range measured, 1e13 below ICON's threshold; condition stated in the module docstring (vote D2) |
+| codex BUG: float32, `limiter_rel_width` 2^-62, `presence_width` 0, `q_crit` 1e-21: the forward derivative by the mass of hail overflows | right (job 11937474: `[0, 1, 0]`); range measured, more than 1e11 below ICON's threshold; condition stated in the module docstring (vote D2) |
 | codex NIT: the overflow region of round 1 is described too broadly | reworded: "can overflow", with the sampled bounds |
 | GLM RISK: `MIN(cooper, znimax)` is ported with the operands swapped, so a NaN temperature gives NaN where ICON gives 250e3 | not so: gfortran emits `minsd` with 250e3 as the destination (`banked/minmax_sites.txt`, offset 58eb), that is `250e3 < cooper ? 250e3 : cooper`, NaN for a NaN temperature. The port follows the compiled code (rule P5). NaN input is not compared |
 | GLM RISK: the gap test overwrites the stored table | not so: `icon_gaps` appends the name of a file in its own temporary directory after `--write` (`tests/atmosphere/conftest.py:26-31`); same answer as in stage C |
 | GLM NIT: the bound of vote D1 is a third hard maximum, which the docstring does not list | listed |
+
+Round 3, head dfba7f390c (docstring, one comment and records changed), codex (job 11937665): FIX. GLM (`review_D3_glm.out`): SHIP, no bug and no risk; it withdrew its two
+risks of round 2.
+
+| finding | what was done |
+|---|---|
+| codex RISK: the bound of vote D2 left out the density: a unit tangent of the mixing ratio is a tangent rho of the mass | right; formula corrected here, the docstring gives a round bound that holds for every density below 70 kg/m3 |
+| codex NIT: the derivative by the number is negative | "of size" added; the code comment no longer gives a formula |
+| codex NIT: 1.09e-19 is the smallest width sampled, not the smallest legal one | corrected |
+| GLM NIT: with snow above about 1e123 kg/m3, or a mass near the largest double, an intermediate is infinite and the default gives NaN or `x_min` where ICON stays finite | no change: not a mass of any atmosphere |
 
 The verdicts of the last round are not written here, because that would change the reviewed head: they are in `verdicts.txt` and in the pull request.
 
@@ -555,7 +567,7 @@ GLM: SHIP on 9a5be81dde, no bug; the later harness edits were not sent to it aga
 
 Branch `feat/icon2-nwp_radar_reflectivity`; job tree `/burg-archive/glab/users/pg2328/_icon2_nwp_radar_reflectivity_job`; logs, prompts and answers in
 `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/nwp_radar_reflectivity/` (`submit.sh`: oracle job at the pushed head; `subC.sh pin` pins the job tree at
-the pushed head, `subC.sh NAME "command"` runs a command there; job ids in `jobs.txt`, `jobsB.txt`, `jobsC.txt`).
+the pushed head, `subC.sh NAME "command"` runs a command there; job ids in `jobs.txt`, `jobsB.txt`, `jobsC.txt`, `jobsD.txt`).
 
 Done, stage A: the bank comes from job 11933320, verified by job 11933344 on d45e11036f: `compare fix_oracle vs fixtures: 81/81 output arrays bitwise equal
 -> BITWISE`, `banked manifest: fixture, harness, ICON file and oracle library hashes agree with this run`, `ORACLE_JOB_DONE`.
