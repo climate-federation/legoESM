@@ -1,7 +1,12 @@
 # ICON aerosol for radiation: Tegen climatology, CAMS interpolation, dust factor - ForTress rules (CLAUDE.md RULE 6)
 
-Status: **stages A to C done** (compiled oracle and banked fixtures; hard-form JAX port, bitwise; smooth differentiable default),
-stage D (review of the whole branch by codex and GLM) recorded below. Not wired to any model.
+Status: **stages A to D done** (compiled oracle and banked fixtures; hard-form JAX port; smooth differentiable default; review of the
+whole branch by codex and GLM). Not wired to any model.
+
+"Bitwise" said of the port always means: all smoothing widths 0, float64, glibc's `exp`, `log`, `sin` in the port's hooks, and
+`XLA_FLAGS='--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp'`. With XLA's own functions and default flags the same hard limit
+differs from ICON on the bank by at most 8.5e-15 in the layer optical depths, 1 unit in the last place in the interpolated climatology and
+20 in the dust factor (job 11937751, `422d09f5f3`). Said of the oracle builds it means equal bytes, without any condition.
 
 Oracle: ICON release-2026.10-public `7de853356c`. Two files hold the scheme,
 `src/atm_phy_schemes/mo_aerosol_util.f90` (sha256 `c308012a...68c5fe`) and
@@ -15,7 +20,7 @@ organics, black carbon, sulphate, dust) into layer optical depths `zaeq1..5`; th
 the 30 radiation bands; `vinterp_cams` is the alternative that puts CAMS mixing ratios on model levels;
 `calc_aod550_kinne` sums an optical depth for output; `tune_dust` is a regional factor on the longwave
 absorption of dust, called only by the deprecated RRTM interface. Default ICON uses none of them
-(`irad_aero = 2`); most run scripts set `irad_aero = 6` (Tegen).
+(`irad_aero = 2`); its run scripts set `irad_aero = 6` (Tegen) in 83 of the 154 places that name the option.
 
 ## Scope (coordinator note, vote W6; 25 rows in `docs/icon_port/schemes/nwp_tegen_aerosol_optics.json`)
 
@@ -261,8 +266,8 @@ table `tests/atmosphere/icon_tegen_aerosol_smooth_gaps.json`, written by `port/s
 hard derivative differs by more than 10 % (`test_gradient_inside_the_band_at_the_default`). `port/smooth_gaps.py` also requires the un-jitted port to
 give the bits of the jitted one. Besides: finite derivatives with respect to every state input on every banked `tegen`
 column that has no NaN on input and on `vinterp_21`, `_60` and `_137`, in float64 and float32; the derivative with respect to each state input against finite differences (one
-case per kernel); a dry layer at 95 K in float32; a gap that grows with the width; the slope across a CAMS level; NaN in, NaN out; refused widths. `port/smooth_mutants.py` makes every
-switch hard in turn and changes twenty-two other details; the tests named there must fail.
+case per kernel); a dry layer at 95 K in float32; a gap that grows with the width; the slope across the first, an inner and the last CAMS level; NaN in, NaN out; refused widths. `port/smooth_mutants.py` makes every
+switch hard in turn and changes twenty-three other details; the tests named there must fail.
 
 ## UNCOVERED
 
@@ -298,9 +303,8 @@ added after the first build (H1). GLM: shared queue, `glm_A_1.prompt.md`, `glm_A
 | Q11 tables from the compiled routine and compared with the Fortran literals | B (changed) | A | B | B |
 | Q12 saturation set 1 everywhere, one case with set 2 | A | A | A (in the review, job 11932518) | A |
 
-Details inside these votes that were not put to the voters one by one, all of them test design: the synthetic
-column recipe (heights, lapse rates, ranges above); `-finline-matmul-limit=1000`, so that every product is expanded;
-the 1e-12 of Q10 used for the library matmul too; the extra output `out_unwritten` of the CAMS probe.
+Three details of stage A were not put to the voters then: the synthetic column recipe with its seeds, the matmul settings and the
+record `out_unwritten`. They were voted in stage D (T1, T2).
 
 Stage B. Prompt: `voteB_questions.md` (V1-V13, before the code) and `reviewB_questions.md` (W1-W5, on the draft); codex jobs 11933289
 (`voteB_codex_answer.txt`) and 11933384 (`reviewB1_codex_answer.txt`); GLM: `glm_voteB_2.prompt.md`, `glm_voteB_2.answer.txt`.
@@ -351,13 +355,34 @@ Stage C. Prompts: `voteC_questions.md` (C1-C12, before the code), `voteC2_questi
 | C17 NaN probes not in the gap table, tested directly | A | A | A | A |
 | C18 the common width 0.01 also for the steep humidity cap (3.0 %, 4.8 % at saturation), recorded | A | A | A | A |
 
-Stage D. Questions in `reviewD2_codex_prompt.md` (codex job 11937098) and `reviewD3_glm_q.md` (`glm_reviewD3.answer.txt`), asked with the code they concern.
+Stage D. D1 to D3 were asked in the second codex and first GLM review (codex job 11937098, `glm_reviewD3.answer.txt`), D4 in the fifth and second
+(codex job 11937379, `glm_reviewD4.answer.txt`), T1 to T12 in a vote of their own (codex job 11937598, `glm_voteT.answer.txt`): the numbers in the tests and
+in the fixtures that no earlier vote had covered. "Measured" = distance from the bound at `34c935a03c`, jobs 11937528 and 11937558.
 
 | item | Claude | GLM | codex | result |
 |---|---|---|---|---|
 | D1 humidity quotient through `core/smooth.py` `stable_div` (A) or a documented lower temperature limit (B) | A | A | A | A |
 | D2 derivative of every state input against finite differences: random relative changes of 1e-6, tolerance 1e-5, case `tegen_101` and `vinterp_21` | A | A, "acceptable but thin" | A | A |
 | D3 test of the two INOUT arrays: to 1e-6 relative (A) or exact in the input's dtype (B) | B (changed) | B (asked after the change) | B: a kept slot must come back unchanged | B |
+| D4 NaN probe of `tune_dust`: direct test with the values measured from the compiled routine (A) or a 28th banked case (B) | A | A | A | A |
+| T1 synthetic columns of the bank: the recipe under "Fixture design", CAMS files with top 5-300 Pa, surface pressure ratio 0.5-1.2 and lognormal mixing ratios, band weights over 1 to 4 intervals, lognormal optical depths; seeds 101-109, 7, 200 + nk, 300 + index, 400 | A | A | A | A |
+| T2 `-finline-matmul-limit=1000`; library matmul within 1e-12 of the largest value of the ordered loop (measured: 2 ulp); record `out_unwritten`, prefills 0 and -1 | A | A | A | A |
+| T3 gradient points: 0.1 band widths above the lower end (the two `MAX(0, x)`), 0.2 off the tie (the six MIN / MAX), 0.3 arc half-widths off the CAMS level; smooth and hard slope differ there by 100 to 170 % | A | A | A | A |
+| T4 gap at width 0.02 more than 1.05 times the gap at 0.01 (measured ratios 1.11 to 2.95) | A | A | A | A |
+| T5 CAMS values at most 10 machine epsilons of the column's largest value outside the range (measured 1.1 in float64, 0.8 in float32) | A | A | A | A |
+| T6 finite differences of the 13 inputs: seed 3, element changes uniform in -1..1, layer weights uniform in 0.5..1.5 over the largest value (measured deviation at most 7.3e-7, bound 1e-5 of D2) | A | A | A | A |
+| T7 CAMS slope at -h, 0 and +h of a level, 1e-6 h on both sides of the ends, tolerance 1e-4 of the steeper side (measured 1.2e-6): one inner level (A) or also the first and the last (B) | B (changed) | B: a slope jump where an end arc meets the constant value could pass | A | B |
+| T8 dry-air test: top layer at 95 K with zero humidity, float32 | A | A | A | A |
+| T9 kernels without switches: tolerance 1e-6, JAX's default step, seed 2; dust derivative above 1 (measured 4.995), factor above 5 (measured 5.995) at 17.2 N, 11.5 E | A | A | A | A |
+| T10 climatology-only call: mean of the two months to 1e-6, the rest exactly equal with and without the optional arrays | A | A | A | A |
+| T11 widths that must be refused: -0.01, 1.01, NaN, True (A), also False (B) | B (changed) | A | B: "false" in a configuration file would read as 0, the hard form | B |
+| T12 1800 s limit of the comparison subprocess; imaginary part below 1e-12 = real root in the set-up of one gradient point | A | A | A | A |
+
+GLM's example under T7 is noticed by the recorded gaps too, at the banked columns that lie on an end level (control "arc at the end levels not tangent"); the
+added levels cost nothing.
+
+Choices: every one is in the tables of this section (VOTED). UNASKED: none. The tolerance of the gap comparison (1e-6 relative, floor 1e-12) is that of the shared
+`icon_gaps` helper and CLAUDE.md RULE 5. The plain example inputs of the unit tests (a 6-level column, distinct numbers in distinct slots) decide no result.
 
 ## Evidence
 
@@ -380,7 +405,7 @@ Stage B (jobs on the pushed commit named; logs `compare_`, `mutants_`, `tests_`,
 | tests | 11933965, `670bd29cfc` | `16 passed` |
 | without glibc hooks, fixed XLA flags | 11933826, `c721fb3ccb` | `zaeq` of the 12 `tegen` cases differs, `max abs 5.33e-15` (`tegen_001`); all else bitwise |
 | without hooks, default XLA flags | 11933827, `c721fb3ccb` | `max abs 8.44e-15` (`tegen_011/zaeq`) |
-| repository rule checks (list of the brief) | 11933828, `c721fb3ccb` | `3 failed, 15524 passed`: no contract and no parameter spec yet (stage C, item 3), and `exner_potential_temperature`, which the brief lists as failing on main |
+| repository rule checks (list of the brief) | 11933828, `c721fb3ccb` | `3 failed, 15524 passed`: no contract and no parameter spec yet (stage C, item 3), and `exner_potential_temperature`, i.e. `test_no_canonical_formula_reimpl[exner_potential_temperature]`, which the brief lists as failing on main |
 
 Stage C (logs `compare_`, `mutants_`, `gaps_`, `tests_`, `smooth_mutants_`, `gates_`, `collector_<job>.log`):
 
@@ -391,8 +416,24 @@ Stage C (logs `compare_`, `mutants_`, `gaps_`, `tests_`, `smooth_mutants_`, `gat
 | gap table measured; un-jitted equals jitted | 11934167, `9e8fd4e0f6`, repeated by 11934828, `35b386c7b7`: `TABLE_IDENTICAL` | `RESULT all-hard port with XLA's functions: within 1.6e-14 of compiled ICON (relative)`; `RESULT un-jitted equals jitted: BITWISE (14 cases, all switches)` |
 | both test files | 11934829, `35b386c7b7` | `84 passed` |
 | the tests of the smooth default can fail | 11934809, `35b386c7b7` | `RESULT smooth mutants: 17 of 17 seen as recorded` |
-| repository rule checks (list of the brief) | 11934831, `35b386c7b7` | `1 failed, 15528 passed`: only `exner_potential_temperature`, which fails on main `5aee8e3658` too (job 11932207) |
-| parameter collector (`tests/unit/test_param_collector.py`) | 11934830, `35b386c7b7` | `3 failed, 33 passed`: the same three tests fail on main `5aee8e3658` (job 11932207); this module is in both sets that the drift test compares |
+| repository rule checks (list of the brief) | 11934831, `35b386c7b7` | `1 failed, 15528 passed`: only `test_no_canonical_formula_reimpl[exner_potential_temperature]`, which fails on main `5aee8e3658` too (job 11932207) |
+| parameter collector (`tests/unit/test_param_collector.py`) | 11934830, `35b386c7b7` | `3 failed, 33 passed`: the three come from the branch's old base (they fail on main `5aee8e3658`, job 11932207) and are green on newer main (fixed before `fce314a316`); merged with main `fce314a316` this branch passes them (stage D) |
+
+Stage D, all on `422d09f5f3` unless another commit is named; later commits change only this file:
+
+| claim | job | decisive line |
+|---|---|---|
+| hard limit bitwise | 11937743 | `RESULT port-vs-oracle: 27 cases, 82 arrays, ALL BITWISE` |
+| the hard comparison can fail | 11937744 | `RESULT mutants: ALL 16 SEEN` |
+| gap table reproduced; un-jitted equals jitted | 11937746 | `TABLE_IDENTICAL`; `RESULT un-jitted equals jitted: BITWISE (14 cases, all switches)` |
+| both test files | 11937748 | `121 passed` |
+| the tests of the smooth default can fail | 11937690 | `RESULT smooth mutants: 32 of 32 seen as recorded` |
+| hard limit with XLA's functions and default flags | 11937751 | `zaeq` `max abs 8.44e-15` (`tegen_011`), `aerosol` and `aercl` 1 ulp, `tunefac` 20 ulp (`tune_dust_1`); tables, bands, CAMS, column sum `BITWISE` |
+| repository rule checks (list of the brief) | 11937749 | `1 failed, 15528 passed`: only `test_no_canonical_formula_reimpl[exner_potential_temperature]`, which fails on main `fce314a316` too (job 11937524) |
+| parameter collector on the branch | 11937753 | `3 failed, 33 passed`, from the branch's old base |
+| branch merged with main `fce314a316`: parameter collector, `tests/test_no_bare_latent_heat.py`, parameter specs, contracts, both test files | 11937625, `30020a2ef0` merged | `3851 passed, 3209 skipped` |
+| NaN latitude and longitude in the compiled `tune_dust` | 11937371, `1969e404eb` | `RESULT NaN at the same places: True  largest difference elsewhere: 0.0` (strength 0 and 1) |
+| distance of the tests from their bounds | 11937528, 11937558, `34c935a03c` | numbers in the vote table T1 to T12 |
 
 Logs: `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/nwp_tegen_aerosol_optics/oracle_<job>.log`. 24 of the banked files were
 written on node g205 (job 11932311), the three replaced ones on g209 (11932640); jobs 11932765 (g020) and 11932866 (g055)
@@ -534,23 +575,41 @@ species orders, the arc (algebra of value and slope at both ends), the bounds an
 | 2 (RISK) no banked case may have `tune_dust_abs` above 0 | three cases, 0, 1 and 0.3, 132 points each, bitwise |
 | 3 (NIT) the 10 % check of the gradient test is empty for the first and last CAMS level, where the hard slope is 0 | no change: there the requirement is a slope that is not 0, which the hard form fails |
 
+Round 5, `34c935a03c`. codex (job 11937379, `reviewD5_codex_answer.txt`): **SHIP**; all answers hold, the operand orders of `tune_dust` confirmed. GLM, round 2
+(`reviewG2_prompt.txt`, `glm_reviewD4.answer.txt`): **SHIP**, no finding; it withdrew its finding on `tune_dust`. codex's two NITs, both true:
+
+| finding | answer |
+|---|---|
+| 1 (NIT) `k850` was called the 850-hPa level; ICON takes the highest level less than 1457.235199 m above ground, another level over a mountain | docstring, contract and open item 2 reworded; the fixtures follow ICON's rule |
+| 2 (NIT) open item 2 did not say that ICON cuts the date to the full hour before it computes `time_weight` | added there and in the docstring |
+
+After round 5, before the last one: the vote T1 to T12, the refused width `False` (T11), the end levels in the slope test with a control of their own (T7), the conditions of "bitwise" wherever it is claimed (module, routine table, this
+file), the full name of the failing rule check. The port's code did not change.
+
+Round 6 is on the commit that holds this sentence; its two verdicts are named in the pull request and in `verdicts.txt`, because a record here would be a new commit.
+
+Open remarks: none. Remarks that led to no change, with the reason, are marked "no change", "no fix", "does not hold" or "true and kept" in the tables above.
+
 ## OPEN FOR COORDINATOR
 
 1. Which optical-depth switches the port must accept when it is wired: with the prognostic 2-D aerosol
    not ported (vote W7), only the combination 000 is reachable in this repo. The kernel's other
    seven combinations are ported and bitwise on the bank.
-2. ICON's two scheme inputs `pref_aerdis` and `k850` are computed in `mo_nwp_phy_init.f90:804-822` and
-   `:1367-1387` (reference pressure from orography, level below 1457 m), `time_weight` in the calendar module. They are
-   plain inputs of the kernel. Whoever wires it needs them; other branches port or bank parts of both.
+2. ICON's three set-up inputs are plain inputs of the kernel; whoever wires it needs them, other branches port or bank parts of them.
+   `pref_aerdis`: `mo_nwp_phy_init.f90:804-822`, from the orography. `k850`: `:1367-1387`, the highest level less than 1457.235199 m
+   above ground, at least 2; over a mountain this is not the level at 850 hPa. `time_weight` and the two months: `get_time_intp_weights`
+   (`mo_nwp_aerosol.f90:1128-1153`) sets minutes and seconds of the date to 0 before it calls the calendar module; without
+   that the climatology of 12:30 differs from ICON's.
 
 ## HANDOFF
 
-Branch `feat/icon2-nwp_tegen_aerosol_optics`; stages A, B and C done, stage D (review) as recorded above. Harness last changed at `41bba79c4c`, bank at
-`6beae44a73`, smooth default and gap table at `727ea32e75`; stage D changed the derivative of the humidity quotient, tests and wording.
+Branch `feat/icon2-nwp_tegen_aerosol_optics`; stages A to D done. The pull request against main is opened when both reviewers have
+answered SHIP on this head; next is the independent audit (stage E). Harness last changed at `41bba79c4c`, bank at `6beae44a73`, smooth default and gap table at `727ea32e75`; stage D changed the derivative of the humidity quotient, tests and wording.
+Open votes: none.
 
 In `scope2/nwp_tegen_aerosol_optics/`: `oracle.sh` reruns the oracle (about two minutes); `verify.sh rules` checks the pushed head out in the job tree and
 submits the comparison, its controls, the gap table, both test files and the repository rule checks; `port/smooth_mutants.py` runs in a throwaway tree
 (about 15 minutes). `port/smooth_gaps.py` rewrites the gap table; needed again after any change of a smooth form or width.
 `verdicts.txt`, written there when both reviewers answer SHIP on one head, names that head and both answers.
 
-The branch does not have the rule check `tests/test_no_bare_latent_heat.py`, new on main since 2026-12-24. The port uses no latent heat.
+The branch does not have the rule check `tests/test_no_bare_latent_heat.py`, new on main since 2026-12-24; merged with main it is green (evidence of stage D, job 11937625).
