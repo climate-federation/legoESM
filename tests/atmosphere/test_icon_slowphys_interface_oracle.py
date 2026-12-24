@@ -162,9 +162,9 @@ def test_default_gap_per_column_is_the_recorded_one(icon_gaps, field):
             icon_gaps.check(got[name][array], want[name][array])
 
 
-def _through(site, cfg, shift=None):
+def _through(site, cfg, shift=None, output=None):
     """The site's output (one cell, in its unit) as a function of its input cell's displacement;
-    ``shift = (input, cell, amount)`` first moves another input."""
+    ``shift = (input, cell, amount)`` first moves another input, ``output`` replaces the site's output."""
     _, name, (key, cell, du), (out, ocell, unit) = SITES[site]
     z, m = CASES[name]
     if shift:
@@ -176,6 +176,8 @@ def _through(site, cfg, shift=None):
         arr = jnp.asarray(z[f"in_{key}"])
         res = run(dict(z, **{f"in_{key}": arr.at[cell].add(du * x)}), m, cfg, wrap=lambda g: g)
         res = dict(zip(("ssolim", "ddt_u_sso", "ddt_v_sso"), res)) if m["entry"] == "sso" else res._asdict()
+        if output == "total water":
+            return (res["qv_tot"] + res["qc_tot"] + res["qi_tot"])[ocell] / unit
         return res[out][ocell] / unit
     return f
 
@@ -191,18 +193,22 @@ def test_gradient_through_each_switch_at_the_default(site):
     assert abs(g - hard) > 1e-6 * abs(g), (g, hard)      # the width carries this derivative
 
 
-# On the banked cell of :554 the vapour limiter is off at the tie of the MAX; less water keeps it on in the whole scan.
-SCAN_SHIFT = {"cldcov :554 MAX(zcldlim, qc + qi)": ("tracer", (3, 1, 1), -2.3e-10)}
+# What keeps a second switch out of a scan.  :554: on the banked cell the vapour limiter is off at the tie of the
+# MAX; less water keeps it on throughout.  :555, :556: where the clip closes the cloud falls below zcldlim and is
+# removed; the removal does not change total water, the clip does.
+SCAN = {"cldcov :554 MAX(zcldlim, qc + qi)": dict(shift=("tracer", (3, 1, 1), -2.3e-10)),
+        "cldcov :555 MAX(0, qc)": dict(output="total water"), "cldcov :556 MAX(0, qi)": dict(output="total water")}
 
 
 @pytest.mark.parametrize("site", sorted(SITES))
 def test_value_and_slope_have_no_jump_across_the_band(site):
     """Two units to each side of the cell cover the band of this switch alone, with both edges.  Over one grid step
-    a smooth function changes half as much as over two; across a jump of the value or the slope it changes as much."""
-    x = jnp.linspace(-2.0, 2.0, 4001)
+    a smooth function changes half as much as over two; across a jump of the value or the slope it changes as much.
+    The grid avoids round numbers: AD gives a tie of jnp.maximum the mean slope, which would halve the jump."""
+    x = jnp.linspace(-2.0, 2.0, 4001) + 3.3e-4
 
     def worst(cfg):
-        out = jax.jit(jax.vmap(jax.value_and_grad(_through(site, cfg, SCAN_SHIFT.get(site)))))(x)
+        out = jax.jit(jax.vmap(jax.value_and_grad(_through(site, cfg, **SCAN.get(site, {})))))(x)
         assert all(np.isfinite(a).all() for a in out)
         steps = [[float(jnp.abs(a[n:] - a[:-n]).max()) for n in (1, 2)] for a in out]
         return max(one / two for one, two in steps if two > 0.0)
@@ -278,7 +284,7 @@ def test_smooth_floor_of_the_ice_share_creates_a_little_water():
     np.testing.assert_allclose(surplus(DEFAULT), 1.0e-9 * (1.0 - 1.0 / 1.0025), rtol=1e-6)
 
 
-def test_zero_operands_have_a_finite_one_sided_derivative():
+def test_zero_operands_have_a_finite_derivative():
     """KNOWN DIFFERENCE: the relative bands close where both operands are 0."""
     sw = sp._switches(DEFAULT)
     assert jax.grad(lambda s, n: sp._running_max(sw, s, n), argnums=(0, 1))(0.0, 0.0) == (1.0, 0.0)
@@ -286,7 +292,7 @@ def test_zero_operands_have_a_finite_one_sided_derivative():
     def liquid(qc_tot):         # ice cloud that must give up half its water; no liquid
         return sp.icon_cldcov_sanity_check(1.0e-4, 0.0, 0.0, 0.5, qc_tot, 1.8e-4).qc_tot
 
-    # the derivative on the side of a phase that appears, 1 - deficit / condensate (icon_switches.clip_q)
+    # the derivative of the clip's argument, 1 - deficit / condensate = the slope of a phase that appears here
     np.testing.assert_allclose(jax.grad(liquid)(0.0), 0.5, rtol=1e-12)
     np.testing.assert_allclose(liquid(1.0e-9) / 1.0e-9, 0.5, rtol=1e-5)
 

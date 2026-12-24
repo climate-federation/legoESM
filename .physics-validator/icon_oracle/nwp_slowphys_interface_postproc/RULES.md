@@ -131,11 +131,12 @@ What the smooth form does not keep (codex, stage D round 1; each measured by a t
   running maxima). For 0 < `ddt_qi` < 1e-12 kg m-3 s-1 and `wfac` > 16/27 the returned ice tendency can fall while the input rises
   (codex: slope 0 instead of ICON's 0.2 at `ddt_qi` = 5e-13, `wfac` = 0.8). No realistic fixture cell lies in that band (vote C2).
 - Both operands exactly 0. The relative bands of `max_rel`, `step_rel` and `positive_part_rel` close there; the value is ICON's, the
-  function keeps a corner and the derivative is finite and one-sided. Running maxima at stored = new = 0: derivative 1 for the stored
-  value, 0 for the new one (ICON's MAX at the tie: the reverse). Clip of an absent phase while the vapour limiter acts: the derivative of a
-  phase that appears, `1 - deficit / condensate`, by `icon_switches.clip_q`, the helper the microphysics ports use for `MAX(0, q + dq)`
-  (vote U1; stage C had the plain positive part, derivative 0; the values are the same).
-  `test_zero_operands_have_a_finite_one_sided_derivative`.
+  function keeps a corner and AD returns a finite convention. Running maxima at stored = new = 0: derivative 1 for the stored
+  value, 0 for the new one (ICON's MAX at the tie: the reverse). Clip of an absent phase while the vapour limiter acts: the derivative of
+  the clip's argument, `1 - deficit / condensate`, by `icon_switches.clip_q`, the helper the microphysics ports use for `MAX(0, q + dq)`
+  (vote U1; stage C had the plain positive part, derivative 0; the values are the same). That is the slope of a phase that appears unless
+  less than 2 % of the condensate remains, where the clip's own band changes it (codex D3: 0.0075 instead of 0.01).
+  `test_zero_operands_have_a_finite_derivative`.
 
 Not smoothed: `ktype == 1` and the indices `mtop_con`, `k850`, `k950` (integers without gradient, vote C10): the gust
 still jumps when the convection scheme changes type. The wind speed `SQRT(u**2 + v**2)` keeps its cone at zero wind: value 0 with
@@ -395,13 +396,13 @@ Round 5, choices of stage C that had not been voted (T) and choices of stage D (
 | T5 | invariants: qc + qi 1e-20 kg m-3 s-1, rain + snow 1e-14 relative, cloud water shortfall 3.0e-3 of the condensate (A) or tighter (B) | A | pending | A | A |
 | T6 | jit against eager 1e-12 relative plus 1e-13 of the array maximum (A) or other (B) | A | pending | A | A |
 | T7 | band fixtures at 0.25 / 0.5 / 0.75 of the one-sided bands and at -0.5 %, 0, +0.5 % around the ties (A) or other (B) | A | pending | A | A |
-| U1 | clips of the diagnosed phases where the phase is absent: `clip_q` of the microphysics ports (A) or the plain positive part, derivative 0 (B) | A | pending | pending | A |
+| U1 | clips of the diagnosed phases where the phase is absent: `clip_q` of the microphysics ports (A) or the plain positive part, derivative 0 (B) | A | pending | A | A |
 | U2 | water created near `zcldlim`: record, test and bound it (A) or change the form (B) | A | pending | A | A |
 | U3 | ice-tendency gate with slope up to 1.69: record it (A) or `positive_part_rel`, slope up to 1.33 (B) | A | pending | A | A |
 | U4 | band scan: +-2 units, 4001 points, one-step over two-step change below 0.6 at the default and above 0.9 for the hard form (A); the same with the :554 switch isolated and non-finite samples refused (B) | B | pending | B | B |
 
-| U5 | wind speed: `safe_sqrt_nan`, a NaN wind stays NaN, as on `feat/icon2-nwp_util_phys` (A), or `Switches.sqrt`, which turns it into 0 in the smooth mode (B) | A | pending | pending | A |
-| U6 | running maxima at stored = new = 0: record and test the derivative of the stored value (A) or special-case it here (B) | A | pending | pending | A |
+| U5 | wind speed: `safe_sqrt_nan`, a NaN wind stays NaN, as on `feat/icon2-nwp_util_phys` (A), or `Switches.sqrt`, which turns it into 0 in the smooth mode (B) | A | pending | A | A |
+| U6 | running maxima at stored = new = 0: record and test the derivative of the stored value (A) or special-case it here (B) | A | pending | A | A |
 
 Claude's picks T1 and T3 were made after reading codex's reasons (the measured margins); the others before.
 
@@ -530,7 +531,8 @@ head are in `verdicts.txt` there and in the pull request (they cannot be in the 
 |---|---|---|---|---|
 | D1, smooth form | fb11b878b9 | FIX: 3 BUG, 3 RISK, 1 NIT (job 11933274) | pending | below |
 | D1, harness | 22181b7cd4 | FIX: 2 BUG, 2 RISK, 1 NIT, none of them a wrong banked number (job 11933392) | pending | below |
-| D2 | c8b83d0ee8 | FIX: 2 BUG, 1 RISK, 1 NIT (job 11933804) | - | below |
+| D2 | c8b83d0ee8 | FIX: 2 BUG, 1 RISK, 1 NIT (job 11933804) | in the queue | below |
+| D3 | 980e9f95d1 | FIX: 1 BUG (a statement on a derivative), 1 RISK, 1 NIT (job 11933932) | in the queue | below |
 
 Codex D1, smooth form, each checked first:
 
@@ -565,7 +567,17 @@ Codex D2 (on c8b83d0ee8; it confirmed the five harness items, the unchanged kern
 3. "A NaN slope would be dropped silently": true; the scan asserts finite values and slopes.
 4. "4/3 holds at a fixed scale; use 16/27": stated.
 
-Found by this stage before the first round: the recorded gap of `MIN(1, convfac)` is 2.8e-3 of the snow rate (`conv_post_synth`), not 2.5e-3.
+Codex D3 (on 980e9f95d1; "all four previous findings are addressed", "both kernel changes are sound"):
+
+1. "The derivative of `clip_q` is not the right derivative where less than 2 % of the condensate remains": true, the statement is qualified.
+2. "The quoted 102 passes predate the new scan": the scan on that commit is job 11933930 (table above).
+3. "HANDOFF names an old commit": rewritten.
+
+Found by this stage itself: the recorded gap of `MIN(1, convfac)` is 2.8e-3 of the snow rate (`conv_post_synth`), not 2.5e-3. The surplus of
+`cldcov_synth` caused by ICON's floor is 2.8e-10 kg/kg (column 3); the 9.1e-10 seen there belong to a column with negative total water. The first
+form of the band scan had two holes, found with its mutants (job 11933929: one of three missed) and by printing its numbers per site (job
+11933989): a kink exactly on a grid point is halved by AD's mean slope at a tie, so the grid now avoids round numbers; and the scans of the two
+clips also crossed the removal of thin cloud, so they now read total water, which the removal does not change.
 
 ## OPEN FOR COORDINATOR
 

@@ -74,8 +74,9 @@ KNOWN DIFFERENCES
      returned ice tendency can fall while the input rises.
      Zero operands: a relative band closes where both operands are exactly 0 (a running maximum
      before any lightning, a phase absent from the cloud).  The value is ICON's; the function
-     has a corner there and the derivative is finite and one-sided: that of the stored maximum,
-     and for the absent phase that of a phase that appears (``icon_switches.clip_q``).
+     has a corner there and AD returns a finite convention: the derivative of the stored
+     maximum, and for the absent phase that of the clip's argument (``icon_switches.clip_q``),
+     which is the slope of a phase that appears unless less than 2 % of the condensate remains.
   2. Not smoothed (votes C3, C10): ``ktype == 1`` and the level indices ``mtop_con``, ``k850``,
      ``k950`` are integers from the convection scheme and carry no gradient, so the gust still
      jumps when the scheme changes type; ``temp > 256.15 K`` separates two equal values.
