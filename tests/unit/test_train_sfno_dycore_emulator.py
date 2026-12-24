@@ -258,6 +258,33 @@ def test_single_precision_run_is_single_throughout_and_close_to_double(data, tmp
         trainer.main(_args(root, tmp_path / "d", 2, "--precision", "single", "--resume"))
 
 
+@pytest.mark.parametrize("partial", [False, True])
+def test_resume_never_holds_a_second_copy_of_the_state(data, tmp_path, monkeypatch, partial):
+    """The load gets shapes, not arrays: a freed second copy fragmented the GPU
+    memory and the resumed width-512 step ran out of it."""
+    import legoesm.ml.training as training
+    for k in trainer.SH_ENV:
+        monkeypatch.delenv(k, raising=False)
+    root, _ = data
+    extra = ("--checkpoint-every-steps", "1") if partial else ()
+    trainer.main(_args(root, tmp_path, 2, *extra))
+    want = (tmp_path / "epoch_0001.eqx").read_bytes()
+    (tmp_path / "epoch_0001.eqx").unlink()
+    original, seen = training.load_checkpoint, []
+
+    def spy(template, path):
+        seen.append(path.name)
+        leaves = jax.tree.leaves(template[:2], is_leaf=lambda v: isinstance(v, jax.ShapeDtypeStruct))
+        assert sum(isinstance(v, jax.ShapeDtypeStruct) for v in leaves) > 5
+        assert not any(isinstance(v, jax.Array) for v in leaves)
+        return original(template, path)
+
+    monkeypatch.setattr(training, "load_checkpoint", spy)
+    trainer.main(_args(root, tmp_path, 2, *extra, "--resume"))
+    assert seen == ["partial.eqx" if partial else "epoch_0000.eqx"]    # one load only
+    assert (tmp_path / "epoch_0001.eqx").read_bytes() == want
+
+
 def test_stats_data_normalises_a_subset_with_the_full_set(data, tmp_path, monkeypatch):
     import shutil
     for k in trainer.SH_ENV:

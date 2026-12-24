@@ -493,24 +493,29 @@ def main(argv=None):
         del grads
 
     opt_state = optimizer.init(eqx.filter(model, eqx.is_array))
-    first = 0
-    if args.resume and saved:
-        model, opt_state, done = load_checkpoint((model, opt_state, jnp.asarray(0)), saved[-1])
-        first = int(done) + 1
-        print(f"[RESUME] {saved[-1].name}", flush=True)
-    progress = None
-    if args.resume and partial.exists():
-        model_p, opt_p, p = load_checkpoint(
-            (model, opt_state, progress_template(run)), partial)
-        validate_progress(p, run)
-        if int(p["epoch"]) >= first:
-            if int(p["epoch"]) != first:
+    first, progress = 0, None
+    if args.resume:
+        # Shapes only: a second copy of the state on the device, even if freed,
+        # fragments its memory and the medium model's step no longer fits.
+        template = jax.tree.map(lambda v: jax.ShapeDtypeStruct(v.shape, v.dtype)
+                                if eqx.is_array(v) else v, (model, opt_state))
+        del model, opt_state
+        first = int(saved[-1].stem.removeprefix("epoch_")) + 1 if saved else 0
+        if partial.exists():
+            state = load_checkpoint((*template, progress_template(run)), partial)
+            validate_progress(state[2], run)
+            if int(state[2]["epoch"]) > first:
                 raise SystemExit("--resume: partial skips an unpublished epoch")
-            model, opt_state, progress = model_p, opt_p, p
-            print(f"[RESUME] partial epoch {first} next sample {int(p['next_sample'])}", flush=True)
-        # A stale rolling state must not retain an extra network/Adam copy
-        # throughout the resumed run (especially at the medium model size).
-        del model_p, opt_p, p
+            if int(state[2]["epoch"]) == first:
+                model, opt_state, progress = state
+                print(f"[RESUME] partial epoch {first} next sample "
+                      f"{int(progress['next_sample'])}", flush=True)
+            del state                       # stale: freed before the epoch file is read
+        if progress is None:
+            model, opt_state, done = load_checkpoint((*template, jnp.asarray(0)), saved[-1])
+            if int(done) + 1 != first:
+                raise SystemExit(f"--resume: {saved[-1]} holds epoch {int(done)}")
+            print(f"[RESUME] {saved[-1].name}", flush=True)
 
     step = make_train_step(optimizer, grid)
     validate = eqx.filter_jit(loss_of)
