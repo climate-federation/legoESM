@@ -1,4 +1,5 @@
   tables: unwritten entries {'refcol': 92, 'co2inta': 20, 'co2intb': 20}, at the expected places
+  set_co2: the four uniform CO2 profiles are the basis amounts to 3.3e-16 (relative), 0 of 120 values exactly
   heat_deep: x bit for bit ICON's on the 123 levels between x = 9.25 and 10.57
   heat_tops: x bit for bit ICON's on the 94 levels between x = 9.25 and 10.57
   heat_nodes: x bit for bit ICON's on the 44 levels between x = 9.25 and 10.57

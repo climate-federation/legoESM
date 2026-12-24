@@ -79,7 +79,7 @@ linear_interp|interp_lin|piecewise)" packages src --include=*.py` finds no splin
   no banked call uses them. In `nlte_nir` levels outside 2 <= x <= 14 keep the value that comes in (its caller passes 0); the case `nir` passes random numbers.
 - **H4** `nlte_set_co2`, `nlte_nir` can pass the CO2 profile through optional arguments or module arrays; both ways give the same bytes. The module
   arrays are NaN before every direct call of `nlte_set_co2` (not before the calls inside `nlte_heating`, which passes them on as arguments). The two table routines are called twice; the second call returns at once (gcov: both arms of `IF (...) RETURN` taken).
-- **H5** `1 - max(min((x - 9.25)/(xonefir - 9.25), 1), 0)` with `x = log(100000/p)` computed in Python equals ICON's `sclrlw` bit for bit in every `nlte_heating` case that returns it.
+- **H5** `1 - max(min((x - 9.25)/(xonefir - 9.25), 1), 0)` with `x = log(100000/p)` computed in Python equals ICON's `sclrlw` bit for bit in every `nlte_heating` case except `heat_offline`, where ICON leaves it at 1.
   Between x = 9.25 and 10.57 (455 levels) this shows that Python's x is ICON's; elsewhere the output does not show x, and the census rests on both calling glibc's `log` with the same argument.
 
 ## Fixtures (synthetic, no data file; 1.0 MB)
@@ -103,7 +103,7 @@ a second one at 13.2; atomic oxygen growing towards the top; molar mass and heat
 | `heat_gas` | 14 x 60 | CO2 100 to 3000 ppm; no O3 or O2 where the scheme does not use them; no atomic oxygen; CO2 column times 0.001 and 100; isothermal; mesopause at 110 K; 1500 K above |
 | `heat_dark` | 3 x 40 | no sunlit column: early return |
 | `heat_call_icon`, `_list`, `_count`, `heat_offline` | 8 x 40 | the optional arguments: as ICON's interface passes them; list alone, in descending order; count alone; offline mode |
-| `heat_call_other` | 8 x 40 | a list that contradicts the cosine: columns 3 (cosine -0.4), 1 (0) and 7, a fourth entry beyond the count, four sunlit columns not listed. The job checks that exactly the listed columns are heated |
+| `heat_call_other` | 8 x 40 | a list that contradicts the cosine: columns 3 (cosine -0.4), 1 (0) and 7, a fourth entry beyond the count, four sunlit columns not listed. The job checks that exactly the listed columns get the near-infrared part |
 | `heat_probe` | 13 x 60 | O3, O2 or N2 zero, NaN in one level of one input, NaN zenith angle: what ICON's arithmetic gives where it is defined. For the hard limit only |
 
 Which side of each threshold the levels and the column tops of the `nlte_heating` cases fall on is counted in `banked/census.txt`; the job fails if one side has none, and checks first
@@ -208,21 +208,50 @@ First check, `e7dba087bc`: codex (job 11942091) **FIX**, GLM (two requests, `rev
 | GLM 14 (NIT) "the second call returns at once" is not shown | gcov counts both arms of the two `RETURN` tests (H4) |
 | GLM 15 to 17 (NIT) `r8` needs a replay; `replay heat` needs all cases; line numbers in the program | the first said in the docstring; the others fail loudly, kept |
 
+Second check, `d76e7d0cbe`: GLM (`reviewA3_glm.out`) **SHIP**, codex (job 11942173) **FIX**; both found the votes recorded as given and the new cases sound.
+
+| finding | answer |
+|---|---|
+| codex 1 (BUG) H5 claimed ICON's x everywhere; `sclrlw` is constant outside 9.25 to 10.57 | true, H5 says where it holds and what the rest relies on |
+| codex 2 (BUG) N7 left out `k = 0`, `f = 0` at and beyond the ends | true, added |
+| codex 3 (RISK) "4e-16, never exact" had no record | the job prints it now (3.3e-16 relative, 0 of 120 values exact) |
+| codex 4 (RISK) the control accepted any non-zero exit after the expected line | exit status 1 is required |
+| codex 5 (NIT) H3, H4: the prefill does not cover the calls inside `nlte_heating`, nor INOUT and integer arguments | true, said there |
+| codex 6, GLM 3 (NIT) HANDOFF not up to date | brought up to date |
+| GLM 1, 2 (NIT) H5: `heat_offline` is an exception; "heated" for the near-infrared part | true, said there |
+| GLM 4 (NIT) the answers to GLM 1 and 11 cite lines it was not shown | `fixtures.py`: `"xonefir": float(np.float32(10.57))`, compared in `check` with the compiled constant; `run_case`: `np.full(m, -99, np.int32)`, refused if still there |
+
 ## Jobs of stage A
 
 | job | commit | decisive lines |
 |---|---|---|
 | 11942159 | `938f5d4816` | wrote the bank: `RESULT fixtures 20 cases written`; `compare fix_oracle vs fix_vrb: BITWISE (11 cases, 191 arrays)`; `fix_r8w`, `fix_cov`, `fix_chk`: `BITWISE (20 cases, 304 arrays)`; `RESULT r8: intp_lin, intp_spl, intp_coeffs, recurrence, escape BITWISE, all other cases move with their tables: yes`; `RESULT literals: 25 tables and 5 scalars, single and double: BITWISE (4733 table values)`; `RESULT control: ... 61 arrays differ (20 cases, 304 arrays)`; `ORACLE_JOB_DONE` |
+| 11942168 | `d76e7d0cbe` | the bank reproduces from its own inputs and from the generator: `compare .../banked vs .../replay_banked: BITWISE (20 cases, 304 arrays)`; `banked coverage.txt`, `uncovered.txt`, `minmax_sites.txt`, `undefined.txt`: `identical` |
+| 11942235 | `084430727d` | the same after the second check, all gates; `set_co2: the four uniform CO2 profiles are the basis amounts to 3.3e-16 (relative), 0 of 120 values exactly`; `ORACLE_JOB_DONE`. `census.txt` and `manifest.txt` are from this job, the `.npz` files are the same bytes |
 
 Earlier banks (jobs 11942060, 11942086) had 19 cases and are replaced. Job 11942146 stopped at a gate (constants asked from the `vrb` library, which cannot show them).
 
 ## OPEN FOR COORDINATOR
 
-1. **Double counting.** The near-infrared part would act in every model of this repo above about 19 km; the standard short-wave schemes here (RRTMGP, ecRad) have the CO2 near-infrared bands. ICON
+1. **Double counting.** The near-infrared part would act in every model of this repo above about 19 km; the standard short-wave schemes here (RRTMGP, ecRad) have CO2 near-infrared bands (from the scouting report, not measured here). ICON
    itself leaves this open (:1995). To be settled before any wiring.
 2. **Reach.** The far-infrared part needs a full level at p <= 9.6 Pa. The scout found no vertical grid in this repo that high (lowest top 10 Pa), so only the near-infrared part would act today.
 3. Wiring needs profiles of O3, O2, O, N2 and CO2 as inputs; ICON reads them from `upatmo_gases_chemheat.nc`.
 
 ## HANDOFF
 
-Branch `feat/icon2-upatmo_nlte_co2_o3_ir`, no pull request yet. Stage A: harness and bank are in the tree; the votes A1 to A9 and the check of the harness by codex and GLM are being asked.
+Branch `feat/icon2-upatmo_nlte_co2_o3_ir` (from `73fadbb1b3`), no pull request yet. **Stage A is done**: program last changed at `084430727d` (job 11942235, all gates), 20 cases banked (1.0 MB),
+votes A1 to A9 recorded, checked by codex and GLM. Stage B is next: the hard-form JAX port.
+
+To rerun the oracle (about 2 minutes): `sbatch -o <log> --export=ALL,WT=<job tree>,EXPECT_SHA=<its commit> scripts/cluster/icon_physics/build_run_nlte_oracle.sbatch`; the harness directory of the job tree must hold
+no untracked file. `scope2/upatmo_nlte_co2_o3_ir/submit.sh "<message>" <paths>` commits, pushes, moves the job tree and submits it (`NOJOB=1`: commit and push only).
+
+For stage B:
+- Start with the four interpolation functions, then `nlte_set_co2`, `nlte_matrix`, `nlte_recurrence`, `nlte_escape`, `nlte_nir`, last `nlte_heating`. Each has its own case, so a mismatch in `heat_*` can be
+  narrowed down by routine.
+- `exp` and `log` are the only library functions; bitwise needs glibc's.
+- To be voted: what the port does for the inputs ICON does not handle; how sunlit columns come in (mask from the cosine, or passed); where the tables live in the package (data file or generated module);
+  module name and place (`physics/radiation/`).
+- Units: heat capacity goes in as J/(kg K) and is multiplied by 10000 (erg/(g K)); rates come out in K/s; the CO2 column is in molecules/cm2; molar mass in g/mol.
+
+Open votes: none. UNASKED decisions: none.
