@@ -13,6 +13,7 @@ MODULE icon_tegen_oracle
   USE mo_kind, ONLY: wp, rp
   USE mo_physical_constants, ONLY: rd, grav, cpd, rdv, o_m_rdv, tmelt
   USE mo_math_constants, ONLY: rad2deg
+  USE mo_granules_phys, ONLY: init_satpres_coeffs
   USE mo_lookup_tables_constants, ONLY: c1es, c3les, c4les
   USE mo_impl_constants, ONLY: iss, iorg, ibc, iso4, idu
   USE mo_exception, ONLY: init_logger
@@ -45,6 +46,13 @@ CONTAINS
     CALL init_logger(0, .TRUE., error_unit, callback_abort=oracle_abort)
     oracle_init = 0
   END FUNCTION oracle_init
+
+  ! mo_atmo_nonhydrostatic.f90:331: the coefficients of sat_pres_water are run-time variables, zero until
+  ! this call.  itype = itype_satpres_coeffs of nwp_phy_nml: 1 = DWD (default), 2 = IFS.
+  INTEGER(c_int) FUNCTION oracle_satpres(itype) BIND(C, name='oracle_satpres')
+    INTEGER(c_int), VALUE :: itype
+    oracle_satpres = init_satpres_coeffs(itype)
+  END FUNCTION oracle_satpres
 
   ! ICON's constants, for the bank and for the arm census of fixtures.py.
   SUBROUTINE oracle_constants(c) BIND(C, name='oracle_constants')

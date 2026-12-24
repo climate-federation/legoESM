@@ -39,6 +39,7 @@ def load(path):
     lib = ctypes.CDLL(str(path))
     if lib.oracle_init() != 0:
         raise SystemExit("oracle_init failed: kind or index order not as documented")
+    satpres(lib, 1)
     return lib
 
 
@@ -50,7 +51,15 @@ def ptr(a):
 def constants(lib):
     c = np.zeros(len(CONSTANTS))
     lib.oracle_constants(ptr(c))
-    return dict(zip(CONSTANTS, c.tolist()))
+    c = dict(zip(CONSTANTS, c.tolist()))
+    if not all(np.isfinite(v) and v != 0.0 for v in c.values()):
+        raise SystemExit(f"ICON constant not initialised: {c}")
+    return c
+
+
+def satpres(lib, itype):
+    if lib.oracle_satpres(I(int(itype))) != 0:
+        raise SystemExit(f"init_satpres_coeffs({itype}) failed")
 
 
 def sat_pres_water(lib):
@@ -124,6 +133,9 @@ def run_tables(lib):
     out.update({k: np.full(16 if k.endswith("lw") else 14, NAN) for k in WAVENUMBERS})
     lib.oracle_tables(*map(ptr, out.values()))
     out.update({f"const_{k}": np.float64(v) for k, v in constants(lib).items()})
+    satpres(lib, 2)                                       # the IFS set, itype_satpres_coeffs = 2
+    out.update({f"const_{k}_ifs": np.float64(constants(lib)[k]) for k in ("c1es", "c3les", "c4les")})
+    satpres(lib, 1)
     return out
 
 
@@ -184,6 +196,8 @@ def process(lib, lib_inline, name, fx, census):
         return run_tables(lib)
     if name in fixtures.BANDS:
         return process_bands(lib, lib_inline, name, fx)
+    if name.startswith("tegen"):
+        satpres(lib, fx["itype_satpres"])
     run = RUNNERS[name.split("_")[0]]
     out, padded = run(lib, fx, 0, 0), run(lib, fx, 2, 2)
     if any(not same(out[k], padded[k]) for k in out):
@@ -222,12 +236,13 @@ def fixtures_mode(lib_path, lib_inline_path, outdir, indir=None):
         raise SystemExit(f"{outdir} already holds fixture files")
     if indir is not None and sorted(p.stem for p in pathlib.Path(indir).glob("*.npz")) != sorted(fixtures.CASES):
         raise SystemExit(f"{indir}: not the {len(fixtures.CASES)} cases of fixtures.py")
-    c, es = constants(lib), sat_pres_water(lib)
-    print("ICON constants", c)
+    es = sat_pres_water(lib)
+    print("ICON constants", constants(lib))
     done, census, first = {}, {}, None
     for name in fixtures.CASES:
+        satpres(lib, fixtures.satpres_type(name))
         if indir is None:
-            fx = fixtures.make(name, c, es)
+            fx = fixtures.make(name, constants(lib), es)
         else:
             with np.load(pathlib.Path(indir) / f"{name}.npz") as z:
                 fx = {k[3:]: z[k] for k in z.files if k.startswith("in_")}

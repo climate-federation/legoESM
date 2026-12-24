@@ -14,11 +14,16 @@ import numpy as np
 NAN = float("nan")
 NK_SIGMA = {60: 1.997630, 21: 1.992281, 137: 1.997630}          # mo_nwp_aerosol.f90:894-899
 H850 = 1457.235199                                                # mo_nwp_phy_init.f90:1355
-COMBOS = {"000": 101, "111": 102, "100": 103, "010": 104, "001": 105, "110": 106, "101": 107, "011": 108}
+COMBOS = {"000": 101, "111": 102, "100": 103, "010": 104, "001": 105, "110": 106, "101": 107, "011": 108, "satpres2": 109}
 CASES = (["tables", "bands_rrtm", "bands_ckd_band", "bands_ckd_gpoint", "bands_lw_only", "bands_sw_only",
           "bands_single", "tune_dust_0", "tune_dust_1", "tune_dust_03", "aod550"]
          + [f"vinterp_{nk}" for nk in NK_SIGMA] + ["vinterp_nan_probe"]
          + [f"tegen_{k}" for k in COMBOS] + ["tegen_edges_000", "tegen_edges_111", "tegen_nan_probe"])
+
+
+def satpres_type(name):
+    """itype_satpres_coeffs (nwp_phy_nml; 1 = DWD, the default, 2 = IFS) of a case."""
+    return 2 if name.endswith("satpres2") else 1
 
 
 # ---------------------------------------------------------------- nwp_aerosol_tegen
@@ -52,10 +57,11 @@ def column(nlev, c, es, ps, t0, lapse, tstrat, inv, rh, phase, lat_deg, pref):
 def switches(combo, fx, rng, tw):
     """i2daero_* and the INOUT fields: prognostic species carry a value in ``aerosol``; the slots ICON
     must overwrite, or must not touch, hold NaN (vote Q9)."""
-    dust, seas, anthro = (int(s) for s in combo)
+    dust, seas, anthro = (int(s) for s in ("111" if combo == "satpres2" else combo))
     n = fx["latitude"].shape[0]
     on = np.array([seas, anthro, anthro, anthro, dust]) == 1
     fx.update(i2daero_dust=np.int32(dust), i2daero_seas=np.int32(seas), i2daero_anthro=np.int32(anthro),
+              itype_satpres=np.int32(satpres_type(combo)),
               time_weight=np.float64(tw), aercl=np.full((n, 5), NAN),
               aerosol=np.where(on, fx["aer_mo1"] * rng.uniform(0.2, 3.0, (n, 5)), NAN))
     return fx
@@ -220,7 +226,7 @@ def make(name, c, es):
         return tegen_edges("001", c, es, probe=True)
     if name.startswith("tegen_edges"):
         return tegen_edges(name[-3:], c, es)
-    return tegen_random(name[-3:], c, es)
+    return tegen_random(name.split("_")[1], c, es)
 
 
 # ---------------------------------------------------------------- numpy mirror and arm census
