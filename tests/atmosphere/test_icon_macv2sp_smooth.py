@@ -27,15 +27,15 @@ _spec.loader.exec_module(cp)
 HARD = sp.MACv2SPConfig(**sp.ICON_MACV2SP_HARD_LIMIT)
 DEFAULT = sp.MACv2SPConfig()
 FIELDS = sp.MACv2SPConfig._fields
-# field: (table, output arrays of both variants that the switch acts on, columns whose input lies inside the band;
-# for the limits the date pairs)
+# field: (table, output arrays of both variants that the switch acts on, columns whose input lies inside the band
+# (for the limits the date pairs), the largest gap in these arrays: the numbers of the port's docstring)
 _AOD = ("nwp_aod_550", "aes_wl_aod", "nwp_add_aod", "aes_add_aod")
-BANDS = {"sea_level_rel_width": ("switch", _AOD, "2 3"),
-         "plume_top_rel_width": ("switch", _AOD, "7 8"),
-         "orography_rel_width": ("switch", _AOD + ("nwp_dnovrn", "aes_dnovrn"), "11 12"),
+BANDS = {"sea_level_rel_width": ("switch", _AOD, "2 3", 0.027),
+         "plume_top_rel_width": ("switch", _AOD, "7 8", 0.023),
+         "orography_rel_width": ("switch", _AOD + ("nwp_dnovrn", "aes_dnovrn"), "11 12", 0.19),
          "presence_width": ("real", tuple(f"{v}_{k}_{o}" for v in ("nwp", "aes") for k in ("wl", "add")
-                                          for o in ("ssa", "asy")), "0 1"),
-         "limiter_rel_width": ("switch", ("cloud_num_fac_per_date",), "1 2 3 6 7 8 11 12 13")}
+                                          for o in ("ssa", "asy")), "0 1", 1.0),
+         "limiter_rel_width": ("switch", ("cloud_num_fac_per_date",), "1 2 3 6 7 8 11 12 13", 0.00251)}
 
 
 @pytest.fixture(scope="module")
@@ -58,10 +58,11 @@ def test_recorded_gap_per_column(field, icon_gaps):
 
 def test_every_switch_has_a_recorded_gap_in_its_band():
     assert set(BANDS) == set(FIELDS)
-    for field, (name, arrays, columns) in BANDS.items():
+    for field, (name, arrays, columns, largest) in BANDS.items():
         for array in arrays:
             recorded = GAPS[field][f"{name}/{array}"]
             assert min(recorded.get(c, 0.0) for c in columns.split()) > 1e-5, (field, array)
+            assert max(recorded.values()) <= largest, (field, array)
 
 
 def _columns(z):
@@ -229,6 +230,25 @@ def test_default_gradients_are_finite_on_every_column(name, dtype, bank):
     for g, what in zip(grads, ("zf", "dz", "z_sfc", "aod", "ssa", "asy")):
         assert g.dtype == dtype and bool(jnp.all(jnp.isfinite(g))), what
     assert float(jnp.max(jnp.abs(grads[0]))) > 0.0 and float(jnp.max(jnp.abs(grads[1]))) > 0.0
+
+
+@pytest.mark.parametrize("name", ["real", "synthetic", "switch"])
+def test_single_precision_values(name, bank):
+    """The interfaces at the default in float32 against float64."""
+    z = bank[name]
+
+    def outputs(dtype):
+        table = jax.tree.map(lambda a: a.astype(dtype), cp.parameter_table(sp, z))
+        date = cp.date(z["in_full_date"])
+        host = [jnp.asarray(z[f"in_{k}"], dtype) for k in ("lon_rad", "lat_rad", "zf", "dz_td", "oro")]
+        optics = [jnp.asarray(z[f"in_{k}"], dtype) for k in ("wv1", "wv2", "bg_aod", "bg_ssa", "bg_asy")]
+        return (*sp.nwp_add_bc_aeropt_splumes(table, date, *host, *optics),
+                *sp.aes_add_bc_aeropt_splumes_opt(table, date, *host, *optics)[:4],
+                sp.nwp_cloud_num_scaling_factor(table, (1900, 182, 365, 0), date, *host))
+
+    for a, b in zip(outputs(jnp.float32), outputs(jnp.float64), strict=True):
+        assert a.dtype == jnp.float32
+        np.testing.assert_allclose(a, b, rtol=0.0, atol=1e-5)
 
 
 def test_single_precision_gradient_of_a_high_column(bank):
