@@ -295,7 +295,9 @@ def test_optical_depths_of_opposite_sign_that_cancel():
     def albedo(u):
         return kernel(tables._replace(aod_c_s=tables.aod_c_s + u)).piz_sw_vr[0, 0, 0]
 
-    np.testing.assert_allclose(jax.grad(albedo)(0.0), 3.0 * 0.9 / DEFAULT.tau_width**2, rtol=1e-6)
+    slope, h = 3.0 * 0.9 / DEFAULT.tau_width**2, 1e-10
+    np.testing.assert_allclose(jax.grad(albedo)(0.0), slope, rtol=1e-6)
+    np.testing.assert_allclose([(albedo(h) - 1.0) / h, (1.0 - albedo(-h)) / h], slope, rtol=1e-3)
 
 
 def test_no_kink_where_a_profile_entry_is_zero():
@@ -315,6 +317,7 @@ def test_no_kink_where_a_profile_entry_is_zero():
     ({"level_width": 1.5}, "at most 1 level"),
     ({"level_width": -0.01}, "level_width must be 0"),
     ({"overlap_rel_width": -1.0}, "overlap_rel_width must be 0"),
+    ({"overlap_rel_width": 2.0}, "overlap_rel_width must be at most 1"),
     ({"tau_width": float("nan")}, "tau_width must be 0"),
 ])
 def test_illegal_widths_are_refused(widths, message):

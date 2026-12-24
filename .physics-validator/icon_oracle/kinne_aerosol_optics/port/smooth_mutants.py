@@ -45,7 +45,7 @@ MUTANTS = {
                           [f"{TINY}[scattering]"]),
     "no_slope_at_zero": ("fade = jnp.where(no_ramp, 0.0, step_over_t(t))", "fade = jnp.where(y == 0.0, 0.0, step_over_t(t))",
                          ["test_optical_depths_of_opposite_sign_that_cancel"]),
-    "nan_scale_ignored": ("inside = ~(jnp.abs(y) >= width)", "inside = jnp.abs(y) < width",
+    "nan_scale_ignored": ("inside = ~(size >= width)", "inside = size < width",
                           ["test_nan_in_a_profile_entry_no_layer_sees_gives_nan"]),
     "hard_ratios": ("if tau_width != 0:", "if False:",
                     [f"{RAMP}[tau_albedo]", f"{RAMP}[tau_asymmetry]", f"{FINITE}[nan_piz0-float64]"]),

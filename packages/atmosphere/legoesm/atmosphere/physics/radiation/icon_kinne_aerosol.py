@@ -137,7 +137,7 @@ class IconKinneConfig(NamedTuple):
     """RULE 5 widths (vote 8 E3-E10); 0 = ICON's hard form, :data:`ICON_KINNE_HARD_LIMIT`."""
 
     level_width: float = 0.01        # blend of two climatology levels at their edge [levels], <= 1
-    overlap_rel_width: float = 0.01  # profile integral <= 0 test [share of the 40-level integral]
+    overlap_rel_width: float = 0.01  # profile integral <= 0 test [share of the 40-level integral], <= 1
     tau_width: float = 1.0e-6        # tau == 0 tests [optical depth]
 
 
@@ -224,8 +224,9 @@ def _faded_quotient(x, y, width, step_over_t):
     In the ramp it is ``step(t)/t * x/width`` with the division by ``t`` carried out in
     ``step_over_t``.  Formed as ``step(t) * (x/y)`` its float32 derivatives fail at a tiny ``y``:
     that of ``x/y`` overflows and ``t*t`` underflows.  A NaN in ``y`` or ``width`` gives NaN."""
-    inside = ~(jnp.abs(y) >= width)
-    t = jnp.where(inside, stable_div(jnp.abs(y), jnp.where(inside, width, 1.0)), 1.0)
+    size = jnp.where(y < 0.0, -y, y)  # |y| with slope 1 at 0: with the sign of the divisor the slope is two-sided
+    inside = ~(size >= width)
+    t = jnp.where(inside, stable_div(size, jnp.where(inside, width, 1.0)), 1.0)
     no_ramp = ~inside & (y == 0.0)  # width <= 0: a table without aerosol
     fade = jnp.where(no_ramp, 0.0, step_over_t(t))
     divisor = jnp.where(inside, jnp.where(y < 0.0, -width, width), jnp.where(no_ramp, 1.0, y))
@@ -237,7 +238,7 @@ def _normalised_weight(profile, dz_vr, ramp):
     the lowest level upward, and ``zq_int <= 0 -> 1`` (:504-530, :532-556).
 
     Smooth form: the quotient times a C2 step of ``zq_int``, 0 for ``zq_int <= 0`` and 1
-    from ``ramp`` on (``None``: ICON's hard form)."""
+    from ``ramp`` on (``None``: ICON's hard form); the weight itself is C1 at ``zq_int = 0``."""
 
     def add_level(zq_int, level):
         q, dz = level
@@ -280,6 +281,9 @@ def _validate_config(config):
         validate_smoothing_width(f"IconKinneConfig.{name}", getattr(config, name))
     if config.level_width > 1:
         raise ValueError(f"IconKinneConfig.level_width must be at most 1 level, got {config.level_width}")
+    if config.overlap_rel_width > 1:
+        raise ValueError("IconKinneConfig.overlap_rel_width must be at most 1, the whole profile, "
+                         f"got {config.overlap_rel_width}")
 
 
 def set_bc_aeropt_kinne(zf, dz, tables: IconKinneTables, dz_clim, month1, month2, weight1, weight2,
