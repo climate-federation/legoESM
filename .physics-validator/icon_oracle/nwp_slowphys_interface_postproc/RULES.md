@@ -279,6 +279,7 @@ Stage D runs:
 | 11933831, 11933829 | ed64233e70 | after the two kernel changes (`clip_q`, `safe_sqrt_nan`): 173/173 hard limit, `102 passed` with the unchanged gap table; `RESULT stage D mutants: 3/3 caught by the test meant for them` |
 | 11934133, 11934164 | b4089886c2 | `102 passed`; 173/173 hard limit, seven hard mutants exit 4 |
 | 11934013 | b4089886c2 | five slope-kink mutants of the floor and the clips: `RESULT stage D mutants: 5/5 caught by the test meant for them`; the band scan per site: one-step over two-step change at most 0.502 at the default, 1.00 for the hard form |
+| 11935093, 11935094 | 744cb5ed64 | the last commit that changes code, tests or harness: oracle rebuilt, 404/404 items bitwise against the bank; 173/173 hard limit, seven hard mutants exit 4, `102 passed` |
 
 An earlier version of the gradient tests stood on exact MIN / MAX ties and missed the mutant "hard MIN at the default" (job
 11932519): there the derivative 1/2 of `jnp.minimum` equals the central difference. The tests now stand beside the tie.
@@ -655,12 +656,10 @@ What exists:
   `tests/atmosphere/test_icon_slowphys_interface_oracle.py`, `tests/atmosphere/icon_slowphys_interface_smooth_gaps.json`;
   `docs/icon_port/schemes/nwp_slowphys_interface_postproc.json` (4 routines ported, 1 not applicable).
 
-Proof. The last commit that changes the kernel's docstring or the tests is 5302444674, the last one that changes a code line of the kernel is
-ed64233e70; later commits change this file only.
+Proof. The last commit that changes anything but this file is 744cb5ed64; the last one that changes a code line of the kernel is ed64233e70.
 
-- job 11934133 on b4089886c2: `102 passed` (the scheme's test file; 5302444674 changes a docstring and a comment after it);
-- job 11934164 on b4089886c2: `RESULT hard port: 173/173 items bitwise`, seven one-site mutants exit 4;
-- job 11933500 on b556ff8e7f: the oracle rebuilt, 404/404 items bitwise against the bank (the harness has not changed since);
+- job 11935094 on 744cb5ed64: `RESULT hard port: 173/173 items bitwise`, seven one-site mutants exit 4, `102 passed` (the scheme's test file);
+- job 11935093 on 744cb5ed64: the oracle rebuilt, 404/404 items bitwise against the bank, 43 census sites, coverage total 0;
 - job 11933931 on 980e9f95d1, the ten rule-check files of brief section 4: `1 failed, 15524 passed, 4 skipped`; the failure is
   `test_no_formula_reimpl[exner_potential_temperature]`;
 - job 11932762 on 57f714b66b, ten more repository-wide scans: `4 failed, 674 passed, 1 skipped` (three in
