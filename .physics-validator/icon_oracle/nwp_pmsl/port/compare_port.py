@@ -26,12 +26,12 @@ METHODS = {"ifs": pm.ICON_PMSL_IFS, "ifs_corr": pm.ICON_PMSL_IFS_CORR, "dwd": pm
 MISMATCH_EXIT = 4
 
 # site -> (port function, the operation, its replacement).  *_order: another evaluation order of
-# the same formula; gradient_tie: the other side of an exact tie; sai_clamp_operands: the MAX operands
-# swapped (only a NaN tells them apart)
+# the same formula; *_tie: the other side of an exact tie; sai_clamp_operands: the MAX operands swapped
+# (only a NaN tells them apart)
 MUTANTS = {
     "gme_order": ("icon_pmsl_gme", "x * (1.0 - y * (0.5 - _THIRD * y))", "(x - x * y * (0.5 - _THIRD * y))"),
     "ifs_order": ("icon_pmsl_ifs", "t_raw - _DTDZ_STD * z_sfc", "t_raw + (-_DTDZ_STD / 3.0) * (3.0 * z_sfc)"),
-    "sai_order": ("icon_pmsl_sai", "t_1 - grad * zpbl1 - t_low", "t_1 - (grad * zpbl1 + t_low)"),
+    "sai_reach_tie": ("icon_pmsl_sai", "zdiff > reach", "zdiff >= reach"),
     "gradient_tie": ("_integrate", "jnp.abs(dtdz) > _DTDZ_THRESH", "jnp.abs(dtdz) >= _DTDZ_THRESH"),
     "sai_clamp_operands": ("icon_pmsl_sai", "fmax_gf10(_SAI_DTDZ_MIN, grad)", "fmax_gf10(grad, _SAI_DTDZ_MIN)"),
 }

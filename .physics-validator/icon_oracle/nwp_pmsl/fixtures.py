@@ -1,6 +1,6 @@
 """Fixture inputs for the compiled ICON mean-sea-level-pressure oracle (numpy only).
 
-Five cases (RULES.md "Fixture design", votes Q3, Q4, Q17, Q18, Q19).  Every case is a dict of
+Six cases (RULES.md "Fixture design", votes Q3, Q4, Q17, Q18, Q19, C7).  Every case is a dict of
 per-column arrays, level index 0 = model top:
 
     z_ifc (ncol, nlev+1)  half-level heights [m], last = surface
@@ -8,7 +8,7 @@ per-column arrays, level index 0 = model top:
     temp, tempv, pres (ncol, nlev); pres_sfc (ncol); label (ncol) text
 
 plus the settings zpbl1, zpbl2, z_target, extrapol_dist.  The two ``icon_*`` cases leave the
-index/weight coefficients to ICON's own prepare_extrap / prepare_extrap_ifspp; the other three
+index/weight coefficients to ICON's own prepare_extrap / prepare_extrap_ifspp; the other four
 carry hand-set coefficients (kextrap, wfac_extrap, zextrap, kpbl1, wfacpbl1, kpbl2, wfacpbl2;
 level indices 1-based as in ICON).
 
@@ -27,7 +27,9 @@ VG_MIN, VG_MAX = -8.0e-3, -5.0e-3     # :410-411
 NPROMA = 16                           # block length of the oracle runs (vote Q3)
 ICON_SETTINGS = dict(zpbl1=500.0, zpbl2=1000.0, z_target=0.0, extrapol_dist=-500.0)
 ALT_SETTINGS = dict(zpbl1=300.0, zpbl2=800.0, z_target=100.0, extrapol_dist=-300.0)
-CASES = ("icon_default", "icon_alt", "thresholds", "free_random", "nan_probe")
+CASES = ("icon_default", "icon_alt", "thresholds", "free_random", "nan_probe", "smooth_bands")
+# default RULE 5 widths of the JAX port (vote C1), used only to place the smooth_bands columns
+BAND_K, BAND_REL = 0.1, 0.01
 
 
 def up(x):
@@ -340,6 +342,40 @@ def _nan_probe():
     return _assemble(cols, ICON_SETTINGS)
 
 
+def _smooth_bands(dtdz):
+    """Vote C7: columns 0.3 and 0.7 of the way into each smoothing band of the port's default, one
+    switch per column where the formulas allow it (the label names it)."""
+    s = ICON_SETTINGS
+    zpbl1, dz2 = s["zpbl1"], s["zpbl2"] - s["zpbl1"]
+    cols = []
+    for f in (0.3, 0.7):
+        x = f * BAND_K
+        g = THRESH * (1.0 + 2.0 * f * BAND_REL)           # |gradient| inside (1e-4, 1e-4 (1 + ~0.02))
+        for z in (800.0, -300.0):
+            cols += [_gme(f"cold:{f},z={z}", T_LOW - x, z), _ifs(f"cold:{f},z={z}", T_LOW - x, z)]
+            cols.append(_gme(f"over:{f},z={z}", T_HIGH + x - ZLAPSE * z, z))
+            cols += [_gme(f"warm:{f},z={z}", T_HIGH + x, z), _ifs(f"warm:{f},z={z}", T_HIGH + x, z)]
+        cols.append(_ifs(f"over:{f},z=800.0", T_HIGH + x + dtdz * 800.0, 800.0))
+        # method 3 jumps here: a surface colder than t_low under terrain so high that sea level is capped
+        cols.append(_ifs(f"cold over:{f},z=6500.0", 2.0 * (T_HIGH + x + dtdz * 6500.0) - T_LOW, 6500.0))
+        cols.append(_ifs(f"gradient:{f}", T_HIGH - 0.2, 0.2 / g))
+        for lim, nm in ((VG_MIN, "clamp -8e-3"), (VG_MAX, "clamp -5e-3")):
+            for side in (1.0, -1.0):
+                cols.append(_sai(f"{nm}:{side * f}", 280.0, 280.0 + dz2 * lim * (1.0 + side * f * BAND_REL), 279.0, 400.0))
+        lift = 500.0 * -VG_MAX - 1500.0 * dtdz            # t_far - tempv1 at 2000 m with the -5e-3 clamp
+        for nm, t_far in (("cold", SAI_LOW - x), ("warm", SAI_HIGH + x), ("cap", 2.0 * (SAI_CAP + x) - SAI_HIGH)):
+            cols.append(_sai(f"{nm}:{f}", t_far - lift, t_far - lift, t_far - lift - 2.0, 2000.0))
+        for sign in (1.0, -1.0):
+            cols.append(_sai(f"gradient step 1:{sign * f}", 280.0, 276.75, 280.0 - sign * g * zpbl1, 100.0))
+            d = sign * g * 2000.0
+            cols.append(_sai(f"gradient step 2:{sign * f}", SAI_CAP - d, SAI_CAP - d, SAI_CAP - d - 2.0, 2000.0))
+            # 1000 m: half of the inversion restored, grad_out = dtdz
+            cols.append(_sai(f"gradient step 3:{sign * f}", 280.0, 280.0 + dz2 * dtdz,
+                             280.0 - zpbl1 * dtdz - 2.0 * zpbl1 * (sign * g - dtdz), 1000.0))
+    cols += [_gme("equal temperatures:-5e-7 K", T_HIGH - 5.0e-7, 800.0)]     # |ztmsl - ztstar| < 1e-6
+    return _assemble(cols, s)
+
+
 def make(name, grav, dtdz):
     if name == "icon_default":
         return _icon_case(0, 30, 43, ICON_SETTINGS, ties=True)
@@ -351,4 +387,6 @@ def make(name, grav, dtdz):
         return _free_random()
     if name == "nan_probe":
         return _nan_probe()
+    if name == "smooth_bands":
+        return _smooth_bands(dtdz)
     raise ValueError(f"unknown case {name!r}")
