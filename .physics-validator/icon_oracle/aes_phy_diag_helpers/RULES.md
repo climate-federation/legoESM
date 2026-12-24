@@ -317,15 +317,23 @@ bitwise, job 11932332; only the smooth default differs there); GLM, "gap tables 
 (refuted: `icon_gaps.check` compares every column at 1e-6 relative, 1e-12 absolute).
 
 Vote 7 of 2026-12-24, four details settled while handling codex's check, voted afterwards (`vote7_items.txt`;
-codex job 11932934; GLM's request is in the shared queue as `glm/q/aes_phy_diag_helpers_vote7_1.prompt`, not answered
-yet; author and codex agree on every item, which is a majority of the three):
+codex job 11932934; GLM through the shared queue):
 
 | id | question | author | GLM | codex | result |
 |---|---|---|---|---|---|
-| N1 | integer or boolean inputs: A promote to JAX's default float / B raise | A | pending | A | A |
-| N2 | test tolerances: A `check_grads` order 1, eps, atol, rtol 1e-6 at 79000 and 9990 Pa, gradient above 1e-2 and 1 % away from the hard one; eager/jit rtol 1e-9, atol 0; monotone to 1e-6 m-3 / B other | A | pending | A | A |
-| N3 | gap table with XLA's own `exp` on both sides: A yes, as the sibling tables / B glibc's | A | pending | A | A |
-| N4 | seventh mutant, land and sea swapped: A keep / B drop | A | pending | A | A |
+| N1 | integer or boolean inputs: A promote to JAX's default float / B raise | A | A | A | A |
+| N2 | test tolerances: A `check_grads` order 1, eps, atol, rtol 1e-6 at 79000 and 9990 Pa, gradient above 1e-2 and 1 % away from the hard one; eager/jit rtol 1e-9, atol 0; monotone to 1e-6 m-3 / B other | A | A | A | A |
+| N3 | gap table with XLA's own `exp` on both sides: A yes, as the sibling tables / B glibc's | A | A | A | A |
+| N4 | seventh mutant, land and sea swapped: A keep / B drop | A | A | A | A |
+
+Vote 8 of 2026-12-24, details settled in stage D (`vote8_items.txt`; codex job 11933102; GLM through the shared queue):
+
+| id | question | author | GLM | codex | result |
+|---|---|---|---|---|---|
+| P1 | a call without a config is tested against the default and the hard config at 79324 Pa over land: A yes / B no | A | A | A | A |
+| P2 | the finite-gradient test runs in float32 too: A yes / B float64 only, the probe is enough | A | A | A | A |
+| P3 | x64 in the test file: A set by a per-test fixture / B at import, as four sibling oracle tests do | A | A | A | A |
+| P4 | non-finite pressure at the smooth default: A say what it gives, no guard / B guard it (which value?) | A | A | A | A |
 
 ## Review record (stage A)
 
@@ -348,6 +356,50 @@ A finding is treated as a hypothesis and checked before any edit.
 | codex, b214d695d5 (job 11932243, `review5_codex_answer.txt`): FIX | (b1) `_positive` read `uint8(255)` as negative; (b2) an int32 pressure truncated the droplet numbers; (b3) two statements in this file contradicted the logs (negative outputs of `dn_nonfinite`; which fixtures see `<=`); (b4) the gap script would drop a column with a NaN hard output; (b5) this file claimed the test asserts the cell counts; the eager/jit test's absolute tolerance hid the 9.6e-20 output; (b6) three rounded numbers | b1, b2 confirmed: new test red on the old code (job 11932316, 3 failed: 2.2e8 and 6e7 instead of 2.2025e8, and a TypeError for boolean masks), green after inputs are promoted to floating point (job 11932331). b3-b6 confirmed by reading the logs, text and scripts corrected; the new gap table equals the stored one byte for byte (job 11932333, `SAME_AS_STORED`) |
 | GLM, fa1efe9a7c | NOT OBTAINED: direct calls were refused (HTTP 429); the request is in the shared queue as `glm/q/aes_phy_diag_helpers_review5_1.prompt` (copy: `review5_glm_prompt.txt`) | owed; stage D reads the `.answer` file |
 
+## Review record (stage D)
+
+Before the first round the full set was run again on deedceaee0: job 11932951 `125 passed` (scheme tests and
+`test_param_specs.py`); job 11932952 `RESULT port-vs-oracle (hard): 4 fixtures, ALL BITWISE` and the seven mutants of the
+comparison with the counts of "Rules"; job 11932953 `SAME_AS_STORED`; job 11932957 `banked: RESULT compare 6 cases BITWISE`,
+`ORACLE_JOB_DONE`; job 11932954 `15375 passed, 4 skipped`; job 11932955 `1 failed, 142 passed`; job 11932956
+`3 failed, 40 passed` (the same four failures as on the branch base, job 11932207).
+
+| round | reviewer, commit | findings | outcome |
+|---|---|---|---|
+| 0 | stage D author's own reading, deedceaee0 | the texts did not say what a non-finite pressure or float32 input gives at the default; "at 800 hPa and below" can be read as height | measured (job 11932966), see "Known differences"; texts give the pressure range (6cc1a3c1f8) |
+| 1 | codex, 6cc1a3c1f8 (job 11933006, `review6_codex_answer.txt`): FIX; hard form, smooth form and the unchanged existing code found clean | (d1) no test calls the kernel WITHOUT a config inside a band, so a default argument set to the hard form would pass; (d2) the finite-gradient test is float64 only; (d3) importing the test file switches x64 on for every file collected later; (d4) "zero outside 784.2-800 hPa" cuts off 0.4 Pa of the band; (d5) HANDOFF said the later commits touch only this file | d1-d5 confirmed. d1, d2: tests added (a4c68af48a), shown red by the mutants below; d3: the flag is set per test, `x64 before import False after import False` (job 11933057); d4, d5: texts corrected |
+
+Each test can fail. One source change of the port at a time, in a throwaway tree, and the tests that then fail
+(job 11933158 on a4c68af48a; the control without a change: `27 passed`):
+
+| change of the port | failing tests (of 27) | which |
+|---|---|---|
+| default comparison width 0 | 9 | gap, defaults, gradient |
+| default limiter width 0 | 7 | gap, defaults, finite gradient, gradient |
+| IF left hard at the default | 10 | gap, defaults, gradient, oracle mutants |
+| MIN left hard at the default | 4 | gap, gradient |
+| comparison width used at half | 6 | gap, gradient |
+| blend centred above 800 hPa | 10 | gap, between, defaults, gradient |
+| derivative through the blend stopped | 2 | gradient |
+| ratio without cap at the default | 4 | gap, finite gradient |
+| cn2sea default 85 | 4 | between, defaults, profile |
+| glacier test dropped | 8 | gap, hard limit, oracle mutants, profile |
+| integer inputs not promoted | 3 | integer |
+| mask test x > 0 | 7 | gap, hard limit, oracle mutants, IEEE mask |
+| width check dropped | 1 | defaults |
+| jit differs from eager by 1e-6 | 11 | gap, jit, gradient, hard limit, oracle mutants |
+| default argument = hard form | 1 | defaults |
+| float32 only: relative MIN of the ratio | 1 | finite gradient |
+| 1e6 dropped in the lower branch | 14 | gap, between, hard limit, integer, oracle mutants, profile |
+
+Short names: gap = `test_default_gap_per_column_is_the_recorded_one`; defaults =
+`test_defaults_are_icon_s_and_unknown_width_raises`; gradient = `test_gradient_through_each_switch`; finite gradient =
+`test_gradient_is_finite_at_every_pressure`; oracle mutants = `test_one_site_mutants_are_noticed`; hard limit =
+`test_hard_limit_is_bitwise_icon`; between = `test_default_stays_between_cn1_and_cn2`; profile =
+`test_profile_and_masks`; integer = `test_integer_and_boolean_inputs_are_promoted`; IEEE mask =
+`test_positive_is_ieee_for_every_class_of_number`; jit = `test_eager_vs_jit_parity_at_the_default`.
+`test_every_switch_has_a_recorded_gap` checks the stored table, not the port, so no change of the port can fail it.
+
 ## OPEN FOR COORDINATOR
 
 1. `surface_fractions` is marked "not applicable - surface comes from repo code (user decision)".
@@ -366,39 +418,30 @@ A finding is treated as a hypothesis and checked before any edit.
 
 ## HANDOFF
 
-State on 2026-12-24: stages B and C are done, except GLM's answer to the end-of-B check (see below).
-Stage D (review by both, then the pull request) is next.
+State: stages A to D done; the pull request is open; stage E (independent audit) is next. The reviewers' final verdicts, with the
+commit they refer to, are in `icon_port_jobs/scope2/aes_phy_diag_helpers/verdicts.txt` and in the pull request: a commit
+that recorded them here would change the reviewed head.
 
-- Branch `feat/icon2-aes_phy_diag_helpers`, pushed. Last commit that changes code, tests or data: fa1efe9a7c;
-  the commits after it touch only this file. All runs below are on fa1efe9a7c unless noted.
-- Trees: edit `/burg-archive/glab/users/pg2328/_icon2_aes_phy_diag_helpers_edit`, job
-  `/burg-archive/glab/users/pg2328/_icon2_aes_phy_diag_helpers_job` (detached at the commit last tested),
-  oracle build output `/burg-archive/glab/users/pg2328/_icon2_build/aes_phy_diag_helpers/out/<job>/`; logs,
-  prompts, votes and `jobids.txt` in `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/aes_phy_diag_helpers/`.
-- Done, with proof:
-  - oracle re-banked after votes E1 and E3: job 11931961 on 908fcdf4fc, `banked: RESULT compare 6 cases
-    BITWISE`, `RESULT coverage: 0 UNCOVERED lines / branch outcomes in the called routines`;
-  - hard port: job 11932332, `RESULT port-vs-oracle (hard): 4 fixtures, ALL BITWISE`; the seven one-site
-    mutants each noticed (same log);
-  - smooth default: job 11932333, gap table `SAME_AS_STORED`; largest gaps in "Switches on traced state";
-  - tests: job 11932331, `26 passed`; again on 3e9d499645 with the parameter-spec gate: job 11932896, `125 passed`;
-  - rule checks: job 11932514 `15375 passed, 4 skipped` (contracts, parameter specs, inline coefficients,
-    constants, saturation, private imports); job 11932515 `1 failed, 142 passed` (dispatch, strict
-    validation, formulas; the failure is `exner_potential_temperature`); job 11932516 `3 failed, 45 passed`
-    (parameter reachability all passed; `test_param_collector.py`: `test_spec_modules_matches_gate_annotated_set`,
-    `test_seeded_values_recover_defaults`, `test_as_dict_respects_declared_finite_bounds`). These four fail on the
-    branch base 5aee8e3658 too: job 11932207, `4 failed, 37 passed`, the same names.
-- How to rerun: commit, push, `git -C <job tree> checkout --detach <sha>` when no job of this scheme is running, then
-  `sbatch -o <log> .../scope2/run.sbatch <job tree> <sha> "python -m pytest -q
-  tests/atmosphere/test_icon_aes_droplet_number.py"` (about a minute); the comparison and gap commands are in the
-  docstrings of `port/*.py`; the oracle with `sbatch --export=ALL,EXPECT_SHA=<sha> -o <log>
-  <job tree>/scripts/cluster/icon_physics/build_run_aes_phy_diag_oracle.sbatch`.
+- Branch `feat/icon2-aes_phy_diag_helpers`, pushed. Trees: edit
+  `/burg-archive/glab/users/pg2328/_icon2_aes_phy_diag_helpers_edit`, job
+  `/burg-archive/glab/users/pg2328/_icon2_aes_phy_diag_helpers_job` (detached at the commit last tested), oracle build output
+  `/burg-archive/glab/users/pg2328/_icon2_build/aes_phy_diag_helpers/out/<job>/`; logs, prompts, answers and `jobids.txt` in
+  `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/aes_phy_diag_helpers/`. The mutant tree is removed.
+- Proof, on the last commit that changes code or tests (a4c68af48a):
+  - tests: job 11933162, `126 passed` (the scheme's 27 and `test_param_specs.py`); the 27 also started with
+    `JAX_ENABLE_X64=0`: job 11933057, `27 passed`;
+  - hard port: job 11933163, `RESULT port-vs-oracle (hard): 4 fixtures, ALL BITWISE`, the seven mutants each noticed;
+  - gap table: job 11933164, `SAME_AS_STORED`;
+  - oracle rebuilt: job 11933168, `banked: RESULT compare 6 cases BITWISE`, `ORACLE_JOB_DONE`;
+  - rule checks: job 11933165 `15375 passed, 4 skipped`; job 11933166 `1 failed, 142 passed`; job 11933167
+    `3 failed, 45 passed` (parameter reachability all passed).
+- Failing on the branch base 5aee8e3658 too (job 11932207, `4 failed, 37 passed`, the same names):
+  `test_no_canonical_formula_reimpl[exner_potential_temperature]` and, in `tests/unit/test_param_collector.py`,
+  `test_spec_modules_matches_gate_annotated_set`, `test_seeded_values_recover_defaults`,
+  `test_as_dict_respects_declared_finite_bounds`.
+- How to rerun: `scripts/submit_all.sh <full sha> <tag> [oracle]` in the log folder submits the whole set on the job tree
+  (check it out at that commit first, when no job of this scheme is running); the single commands are in the docstrings
+  of `port/*.py` and in the sbatch file.
 - Existing files changed by the branch: one line in `packages/ml/legoesm/training/param_collector.py`
   (`SPEC_MODULES`, directly after `legoesm.land.soil_albedo`, as the coordinator asked).
-- Missing: GLM's answer to the end-of-B check of the port. The request (port, tests, both scripts, log lines) was put
-  in the shared queue once, on 2026-12-24 at 09:54: `/burg-archive/glab/users/pg2328/icon_port_jobs/glm/q/
-  aes_phy_diag_helpers_review5_1.prompt`; the answer appears beside it as `.answer`. Do not submit it again: read
-  the answer first in stage D and measure its findings. Codex's answer (FIX) is handled, but codex has not
-  seen the corrected code.
-- Open votes: none undecided; GLM's voice on vote 7 is pending in the same queue (`aes_phy_diag_helpers_vote7_1`).
-- OPEN FOR COORDINATOR: the three items of the section above.
+- Open votes: none. OPEN FOR COORDINATOR: the three items of the section above.
