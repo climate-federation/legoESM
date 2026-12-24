@@ -26,7 +26,6 @@ import json
 import os
 import platform
 import subprocess
-import sys
 import textwrap
 from pathlib import Path
 
