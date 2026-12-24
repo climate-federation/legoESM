@@ -1,4 +1,4 @@
-"""ICON 2026.10 Kinne aerosol optics: monthly climatology to layer optics per band (HARD form).
+"""ICON 2026.10 Kinne aerosol optics: monthly climatology to layer optics per band.
 
 ORACLE.  ICON release-2026.10 (7de853356c), ``src/atm_phy_bcs/mo_bc_aeropt_kinne.f90``,
 ``set_bc_aeropt_kinne`` (:372-677), compiled with gfortran 10.2 and banked in
@@ -24,14 +24,30 @@ mode on 40 levels of constant spacing ``dz_clim``.  The kernel
          piz = (aod_c q_c ssa_c + aod_f q_f ssa_f) / tau          (1 where tau == 0)
          cg  = (aod_c q_c ssa_c g_c + aod_f q_f ssa_f g_f) / piz / tau   (0 where tau == 0)
 
-HARD FORM ONLY.  This is ICON's arithmetic in ICON's evaluation order: in float64 it is
-bitwise equal to the compiled routine on every banked kernel case under the fixed XLA
-flags (``port/compare_port.py``; other precisions follow the inputs and are not
-compared).  It keeps ICON's switches as they are: the lookup is piecewise constant in
-height, the table top and the ``sum <= 0`` and ``tau == 0`` tests are hard, and, like
-ICON, it divides by the blended single-scattering albedo without a guard (:663-665): for
-non-negative tables the asymmetry factor is NaN where that albedo is 0 and tau is not.  The smooth
-differentiable default (CLAUDE.md RULE 5) is not in this module yet.
+HARD LIMIT.  ``IconKinneConfig(**ICON_KINNE_HARD_LIMIT)`` (all widths 0) is ICON's
+arithmetic in ICON's evaluation order: in float64 it is bitwise equal to the compiled
+routine on every banked kernel case under the fixed XLA flags (``port/compare_port.py``;
+other precisions follow the inputs and are not compared).  Like ICON, it divides by the
+blended single-scattering albedo without a guard (:663-665): for non-negative tables the
+asymmetry factor is NaN where that albedo is 0 and tau is not.
+
+KNOWN DIFFERENCES of the default (CLAUDE.md RULE 5, votes 8 E3-E9).  ICON's switches on
+traced state are smooth; outside the ramps the arithmetic is ICON's.
+
+* Climatology level (``level_width``).  ICON takes the level nearest to the layer height
+  and 0 above level 40: a jump at every level edge.  Here the two neighbouring levels
+  (level 41 = 0) are blended over ``level_width`` of a level, centred on the edge.
+* Profile integral (``overlap_rel_width``).  ICON divides by the integral over the model
+  column unless it is <= 0: the weights jump from a sum of 1 to 0 when a column loses its
+  last aerosol layer.  Here the division fades in over the first ``overlap_rel_width`` of
+  the profile's integral over its own 40 levels.  Broken invariant: in that ramp the layer
+  optical depths do not sum to the column optical depth.
+* Zero optical depth (``tau_width``).  ICON sets piz = 1, cg = 0 where tau == 0 and uses
+  the ratios elsewhere.  Here piz moves from 1 to its ratio over 0 < |tau| < ``tau_width``,
+  and cg from 0 to its ratio over the same width of the scattering optical depth
+  |tau * piz|.  So cg is 0, not NaN, where ICON divides by a zero albedo.
+
+A NaN height gives NaN (hard limit: level 1, as gfortran's INT gives on x86-64).
 
 NOT PORTED: the file reader and its month bookkeeping, and
 ``calculate_time_interpolation_weights`` (``mo_bcs_time_interpolation.f90``, called
@@ -43,12 +59,19 @@ from typing import NamedTuple
 
 import jax
 import jax.numpy as jnp
+from legoesm.core.smooth import (
+    blend_integer_index,
+    smooth_round,
+    stable_div,
+    step_rel,
+    validate_smoothing_width,
+)
 
 __physics_contract__ = {
     "summary": (
         "ICON set_bc_aeropt_kinne: Kinne monthly aerosol climatology (column optical "
         "depth, single-scattering albedo, asymmetry factor, 40-level extinction "
-        "profile) to layer optics per shortwave and longwave band. Hard form."
+        "profile) to layer optics per shortwave and longwave band."
     ),
     "inputs": {
         "zf": "m (height of the layer mid-point above sea level; index 0 = model top)",
@@ -69,20 +92,44 @@ __physics_contract__ = {
         "model top downward, results from the lowest level upward, as in ICON."
     ),
     "conserves": ["none"],
-    "differentiable": False,
+    "differentiable": True,
     "reference": (
         "ICON 7de853356c src/atm_phy_bcs/mo_bc_aeropt_kinne.f90:372-677 (header: 'Read "
         "and apply monthly aerosol optical properties of S. Kinne'; the source cites no paper)."
     ),
     "idealized_test": (
-        "tests/atmosphere/test_icon_kinne_aerosol_oracle.py: bitwise equal to the "
-        "compiled ICON routine on the 8 banked kernel cases (fp64, fixed XLA flags); a "
-        "layer above the 40 climatology levels has tau = 0, piz = 1, cg = 0."
+        "tests/atmosphere/test_icon_kinne_aerosol_oracle.py: hard limit bitwise equal to the "
+        "compiled ICON routine on the 9 banked kernel cases (fp64, fixed XLA flags), stored "
+        "gaps and gradients of the smooth default; a layer above the 40 climatology levels "
+        "has tau = 0, piz = 1, cg = 0."
     ),
+}
+
+__param_spec__ = {
+    "IconKinneConfig": {
+        "scheme_key": "atm.rad.IconKinneConfig",
+        "excluded": {
+            "level_width": "numerics: RULE 5 smoothing width [climatology levels] (vote 8 E4), 0 = ICON",
+            "overlap_rel_width": "numerics: RULE 5 smoothing width (vote 8 E7), 0 = ICON",
+            "tau_width": "numerics: RULE 5 smoothing width [optical depth] (vote 8 E8), 0 = ICON",
+        },
+        "params": {},
+    },
 }
 
 # --- climatology grid (mo_bc_aeropt_kinne.f90:58) ---
 _LEV_CLIM = 40  # levels of the extinction profiles (ICON PARAMETER lev_clim)
+
+
+class IconKinneConfig(NamedTuple):
+    """RULE 5 widths (vote 8 E3-E10); 0 = ICON's hard form, :data:`ICON_KINNE_HARD_LIMIT`."""
+
+    level_width: float = 0.01        # blend of two climatology levels at their edge [levels], <= 1
+    overlap_rel_width: float = 0.01  # profile integral <= 0 test [share of the 40-level integral]
+    tau_width: float = 1.0e-6        # tau == 0 tests [optical depth]
+
+
+ICON_KINNE_HARD_LIMIT = dict.fromkeys(IconKinneConfig._fields, 0.0)
 
 
 class IconKinneTables(NamedTuple):
@@ -123,11 +170,23 @@ def _month_blend(table, month1, month2, weight1, weight2, from_coupler):
     return weight1 * x1 + weight2 * x2
 
 
-def _profile_at_levels(profile, scaled_height):
-    """``profile(kindex)`` with ``kindex = MAX(INT(scaled_height), 1)``, and 0 where
-    ``kindex > 40`` (:476-477, :490-491).  The comparisons are made on the float, and only
-    an index that is inside the table is converted to an integer."""
-    nearest = jnp.trunc(scaled_height)
+def _profile_at_levels(profile, height, level_width):
+    """``profile(kindex)`` with ``kindex = MAX(INT(height + 0.5), 1)``, ``height`` in
+    climatology levels, and 0 where ``kindex > 40`` (:476-477, :490-491).
+
+    Smooth form: the staircase ``kindex(height)`` rises over ``level_width`` around each
+    edge, and the two neighbouring levels are blended; level 41 is 0.  Clipping the
+    staircase to 1..41 adds no kink: it is flat wherever the clip starts to act.
+
+    Hard form: the comparisons are made on the float, and only an index that is inside the
+    table is converted to an integer."""
+    if level_width != 0:
+        above = _LEV_CLIM + 1
+        padded = jnp.concatenate([profile, jnp.zeros_like(profile[:, :1])], axis=1)
+        kindex = jnp.clip(smooth_round(height, level_width), 1.0, above)
+        return blend_integer_index(
+            kindex, lambda k: jnp.take_along_axis(padded, jnp.minimum(k, above) - 1, axis=1))
+    nearest = jnp.trunc(height + 0.5)
     kindex = jnp.where(nearest > 1.0, nearest, 1.0)
     inside = kindex <= _LEV_CLIM
     index = jnp.where(inside, kindex, 1.0).astype(jnp.int32) - 1  # 1-based to 0-based
@@ -135,9 +194,13 @@ def _profile_at_levels(profile, scaled_height):
     return jnp.where(inside, value, 0.0)
 
 
-def _normalised_weight(profile, dz_vr):
+def _normalised_weight(profile, dz_vr, table_integral, overlap_rel_width):
     """``dz*profile/zq_int`` with ``zq_int`` the sum of ``profile*dz`` accumulated from
-    the lowest level upward, and ``zq_int <= 0 -> 1`` (:504-530, :532-556)."""
+    the lowest level upward, and ``zq_int <= 0 -> 1`` (:504-530, :532-556).
+
+    Smooth form: ICON's two arms blended by a C1 step of ``zq_int``, 1 from
+    ``overlap_rel_width * table_integral`` on (``table_integral``: the profile over its own
+    40 levels, so the profile's unit cancels)."""
 
     def add_level(zq_int, level):
         q, dz = level
@@ -145,13 +208,44 @@ def _normalised_weight(profile, dz_vr):
 
     start = jnp.zeros(profile.shape[0], jnp.result_type(profile, dz_vr))
     zq_int, _ = jax.lax.scan(add_level, start, (profile.T, dz_vr.T))
-    zq_int = jnp.where(zq_int <= 0.0, 1.0, zq_int)
-    return dz_vr * profile / zq_int[:, None]
+    divisor = jnp.where(zq_int <= 0.0, 1.0, zq_int)[:, None]
+    amount = dz_vr * profile
+    if overlap_rel_width != 0:
+        step = step_rel(zq_int, table_integral, overlap_rel_width)[:, None]
+        return step * stable_div(amount, divisor) + (1.0 - step) * amount
+    return amount / divisor
+
+
+def _solar_ratios(tau, scattering, scattering_asy, tau_width):
+    """Single-scattering albedo ``scattering/tau`` (1 where ``tau == 0``) and asymmetry
+    factor ``scattering_asy/albedo/tau`` (0 where ``tau == 0``) (:652-668).
+
+    Smooth form: C1 steps from ICON's value at 0 to its ratio, in ``|tau|`` for the albedo
+    and in the scattering optical depth for the asymmetry factor.  Weighted sums, so that
+    both ends are exact and a NaN stays a NaN."""
+    nonzero = tau != 0.0
+    den = jnp.where(nonzero, tau, 1.0)  # same quotient where it is used, finite gradient elsewhere
+    if tau_width != 0:
+        ratio = stable_div(scattering, den)
+        asy = stable_div(stable_div(scattering_asy, jnp.where(ratio != 0.0, ratio, 1.0)), den)
+        piz_step = step_rel(jnp.abs(tau), 1.0, tau_width)
+        cg_step = step_rel(jnp.abs(scattering), 1.0, tau_width)
+        return (1.0 - piz_step) + piz_step * ratio, cg_step * asy
+    piz = jnp.where(nonzero, scattering / den, 1.0)
+    return piz, jnp.where(nonzero, scattering_asy / piz / den, 0.0)
+
+
+def _validate_config(config):
+    for name in IconKinneConfig._fields:
+        validate_smoothing_width(f"IconKinneConfig.{name}", getattr(config, name))
+    if config.level_width > 1:
+        raise ValueError(f"IconKinneConfig.level_width must be at most 1 level, got {config.level_width}")
 
 
 def set_bc_aeropt_kinne(zf, dz, tables: IconKinneTables, dz_clim, month1, month2, weight1, weight2,
-                        *, from_coupler: bool) -> IconKinneOptics:
-    """ICON ``set_bc_aeropt_kinne`` (mo_bc_aeropt_kinne.f90:372-677), hard form.
+                        *, from_coupler: bool,
+                        config: IconKinneConfig = IconKinneConfig()) -> IconKinneOptics:
+    """ICON ``set_bc_aeropt_kinne`` (mo_bc_aeropt_kinne.f90:372-677).
 
     ``zf``, ``dz`` ``(ncol, klev)``: mid-point height and thickness [m], index 0 = model
     top.  ``dz_clim`` [m]: spacing of the climatology levels (ICON: 500 in the coupler
@@ -159,8 +253,10 @@ def set_bc_aeropt_kinne(zf, dz, tables: IconKinneTables, dz_clim, month1, month2
     the tables' month axis (ICON's ``tiw%month?_index`` minus ``imonth_beg``);
     ``weight1``, ``weight2``: their weights.  ``from_coupler`` (static): the tables hold
     one month, which is used as it is; the months and weights are ignored, as in ICON.
+    ``config`` (static): the smoothing widths, see the module docstring.
     The results are in ICON's reversed order, index 0 = LOWEST level.
     """
+    _validate_config(config)
     for name in ("z_km_aer_c_mo", "z_km_aer_f_mo"):
         if getattr(tables, name).shape[1] != _LEV_CLIM:
             raise ValueError(f"IconKinneTables.{name} must have {_LEV_CLIM} levels, "
@@ -175,11 +271,16 @@ def set_bc_aeropt_kinne(zf, dz, tables: IconKinneTables, dz_clim, month1, month2
 
     # (ii) :462-556.  Height profile of each mode on the model levels, normalised.
     rdz_clim = 1.0 / dz_clim  # :134, :351
-    scaled_height = zh_vr * rdz_clim + 0.5
-    zq_aod_c = _normalised_weight(
-        _profile_at_levels(at_date(tables.z_km_aer_c_mo), scaled_height), zdeltag_vr)
-    zq_aod_f = _normalised_weight(
-        _profile_at_levels(at_date(tables.z_km_aer_f_mo), scaled_height), zdeltag_vr)
+    height = zh_vr * rdz_clim  # [climatology levels]
+
+    def layer_weight(table):
+        profile = at_date(table)
+        table_integral = dz_clim * jnp.sum(jnp.abs(profile), axis=1)
+        return _normalised_weight(_profile_at_levels(profile, height, config.level_width),
+                                  zdeltag_vr, table_integral, config.overlap_rel_width)
+
+    zq_aod_c = layer_weight(tables.z_km_aer_c_mo)
+    zq_aod_f = layer_weight(tables.z_km_aer_f_mo)
 
     # (iii) :559-596.  Far infrared: absorption by the coarse mode.
     zs_i = 1.0 - at_date(tables.ssa_c_f)
@@ -194,9 +295,6 @@ def set_bc_aeropt_kinne(zf, dz, tables: IconKinneTables, dz_clim, month1, month2
     ztaua_c = at_date(tables.aod_c_s)[:, None, :] * zq_aod_c[:, :, None]
     ztaua_f = at_date(tables.aod_f_s)[:, None, :] * zq_aod_f[:, :, None]
     tau = ztaua_c + ztaua_f
-    nonzero = tau != 0.0
-    den = jnp.where(nonzero, tau, 1.0)  # same quotient where it is used, finite gradient elsewhere
-    piz = jnp.where(nonzero, (ztaua_c * zs_c + ztaua_f * zs_f) / den, 1.0)
-    cg = ztaua_c * zs_c * zg_c + ztaua_f * zs_f * zg_f
-    cg = jnp.where(nonzero, cg / piz / den, 0.0)
+    piz, cg = _solar_ratios(tau, ztaua_c * zs_c + ztaua_f * zs_f,
+                            ztaua_c * zs_c * zg_c + ztaua_f * zs_f * zg_f, config.tau_width)
     return IconKinneOptics(tau_sw_vr=tau, piz_sw_vr=piz, cg_sw_vr=cg, tau_lw_vr=tau_lw)

@@ -76,6 +76,7 @@ SPEC_MODULES: tuple[str, ...] = (
     "legoesm.ocean.physics.lateral_mixing.mle",
     "legoesm.ocean.physics.surface_forcing.config",
     "legoesm.ocean.physics.tidal_forcing",
+    "legoesm.atmosphere.physics.radiation.icon_kinne_aerosol",
     "legoesm.ocean.physics.vertical_mixing.config",
     "legoesm.ocean.physics.vertical_mixing.double_diffusion",
     "legoesm.ocean.physics.vertical_mixing.internal_wave_mixing",

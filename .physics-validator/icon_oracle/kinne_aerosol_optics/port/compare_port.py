@@ -1,9 +1,10 @@
-"""JAX hard-form port (radiation/icon_kinne_aerosol.py) vs the banked compiled ICON results.
+"""JAX port (radiation/icon_kinne_aerosol.py) in its hard limit vs the banked compiled ICON results.
 
     JAX_ENABLE_X64=1 XLA_FLAGS='--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp' \
         python compare_port.py BANK_DIR [--mutant NAME | --mutants]
 
-Every kernel case of the bank, every date: the port is called with the oracle's own inputs
+Every kernel case of the bank, every date: the port (``ICON_KINNE_HARD_LIMIT``: all smoothing
+widths 0) is called with the oracle's own inputs
 (``in_zf``, ``in_dz``, ICON's tables ``out_tab_*`` after its reader ran, ``out_dz_clim``, the
 banked month slots and weights) and its four results are compared with ``out_tau_sw``,
 ``out_piz_sw``, ``out_cg_sw``, ``out_tau_lw`` on the columns ``jcs..jce`` of each block.
@@ -39,24 +40,24 @@ NAN_ALLOWED = {("nan_piz0", "cg_sw")}
 # name: (text that occurs exactly once in the port's source, its replacement, the bank sees it)
 MUTANTS = {
     "no_flip": ("zh_vr = zf[:, ::-1]", "zh_vr = zf", True),
-    "no_half": ("zh_vr * rdz_clim + 0.5", "zh_vr * rdz_clim", True),
-    "divide_by_dz_clim": ("zh_vr * rdz_clim + 0.5", "zh_vr / dz_clim + 0.5", True),
+    "no_half": ("jnp.trunc(height + 0.5)", "jnp.trunc(height)", True),
+    "divide_by_dz_clim": ("zh_vr * rdz_clim ", "zh_vr / dz_clim ", True),
     "no_max": ("jnp.where(nearest > 1.0, nearest, 1.0)", "nearest", True),
     "no_zero_above_table": ("return jnp.where(inside, value, 0.0)", "return value", True),
-    "fine_profile_from_coarse": ("_profile_at_levels(at_date(tables.z_km_aer_f_mo)",
-                                 "_profile_at_levels(at_date(tables.z_km_aer_c_mo)", True),
+    "fine_profile_from_coarse": ("layer_weight(tables.z_km_aer_f_mo)",
+                                 "layer_weight(tables.z_km_aer_c_mo)", True),
     "month1_twice": ("jnp.where(month2 < 0, n_month, month2)",
                      "jnp.where(month1 < 0, n_month, month1)", True),
     "months_swapped": ("weight1 * x1 + weight2 * x2", "weight1 * x2 + weight2 * x1", True),
     "sum_from_top": ("(profile.T, dz_vr.T))", "(profile.T, dz_vr.T), reverse=True)", True),
     "lt_zero": ("zq_int <= 0.0, 1.0", "zq_int < 0.0, 1.0", True),
-    "divide_first": ("dz_vr * profile / zq_int[:, None]", "dz_vr * (profile / zq_int[:, None])", True),
+    "divide_first": ("return amount / divisor", "return dz_vr * (profile / divisor)", True),
     "lw_product_order": ("zq_aod_c[:, :, None] * zs_i[:, None, :] * aod_lw[:, None, :]",
                          "zq_aod_c[:, :, None] * (zs_i[:, None, :] * aod_lw[:, None, :])", True),
     "piz_zero_tau": ("/ den, 1.0)", "/ den, 0.0)", True),
-    "cg_one_division": ("cg / piz / den", "cg / (piz * den)", True),
+    "cg_one_division": ("scattering_asy / piz / den", "scattering_asy / (piz * den)", True),
     # Equivalent for every input: MAX(., 1) hides the difference (RULES.md K2).
-    "floor_for_trunc": ("jnp.trunc(scaled_height)", "jnp.floor(scaled_height)", False),
+    "floor_for_trunc": ("jnp.trunc(height + 0.5)", "jnp.floor(height + 0.5)", False),
 }
 
 
@@ -94,6 +95,8 @@ def load_bank(directory):
 def check_case(name, z):
     """Facts the comparison rests on: at least one active column per block, ICON's reciprocal
     ``rdz_clim`` is the ``1/dz_clim`` the port forms (K3), ICON's NaN sit exactly at piz = 0, tau /= 0."""
+    if not (int(z["set_nblks"]) > 0 and float(z["out_dz_clim"]) > 0.0):
+        refuse(f"{name}: {z['set_nblks']} blocks, dz_clim {z['out_dz_clim']}")
     per_block, rest = divmod(z["in_zf"].shape[0], int(z["set_nblks"]))
     if rest or not 1 <= int(z["set_jcs"]) <= int(z["set_jce"]) <= per_block:
         refuse(f"{name}: columns {z['set_jcs']}..{z['set_jce']} of blocks of {per_block} (rest {rest})")
@@ -114,10 +117,13 @@ def active_columns(z):
     return (in_block >= int(z["set_jcs"]) - 1) & (in_block <= int(z["set_jce"]) - 1)
 
 
-def run_port(port, z, dates, *, jit=True):
-    """The port's results on ``dates`` of one case: ``{name: (len(dates), ncol, klev, band)}``."""
+def run_port(port, z, dates, *, jit=True, widths=None):
+    """The port's results on ``dates`` of one case: ``{name: (len(dates), ncol, klev, band)}``.
+    ``widths``: the smoothing widths, by default all 0 (ICON's hard form)."""
+    config = port.IconKinneConfig(**(port.ICON_KINNE_HARD_LIMIT if widths is None else widths))
     tables = port.IconKinneTables(*(jnp.asarray(z[f"out_tab_{f}"]) for f in port.IconKinneTables._fields))
-    kernel = functools.partial(port.set_bc_aeropt_kinne, from_coupler=int(z["set_from_coupler"]) == 1)
+    kernel = functools.partial(port.set_bc_aeropt_kinne, from_coupler=int(z["set_from_coupler"]) == 1,
+                               config=config)
     if jit:
         kernel = jax.jit(kernel)
     first = int(z["out_state_month_beg"])  # ICON month slot of table position 0

@@ -1,4 +1,4 @@
-"""ICON 2026.10 Kinne aerosol optics (``set_bc_aeropt_kinne``): hard form vs the compiled oracle.
+"""ICON 2026.10 Kinne aerosol optics (``set_bc_aeropt_kinne``): hard limit vs the compiled oracle.
 
 Oracle: the compiled ICON routine, banked in
 ``.physics-validator/icon_oracle/kinne_aerosol_optics/banked`` (``RULES.md`` there).
@@ -8,6 +8,8 @@ Oracle: the compiled ICON routine, banked in
 * The comparison can fail: one-site mutants of the port's source (``compare_port.MUTANTS``),
   each seen or not seen by the bank as recorded there.
 * Direct, exact checks of the kernel's branches on a small column (no tolerance).
+
+The smooth default: test_icon_kinne_aerosol_smooth.py.
 """
 from __future__ import annotations
 
@@ -66,6 +68,7 @@ def test_every_mutant_is_seen_or_not_seen_as_recorded():
 
 # --- direct checks on a small column (exact; any precision) -------------------------------
 
+HARD = kinne.IconKinneConfig(**kinne.ICON_KINNE_HARD_LIMIT)
 N_SW, N_LW = 3, 2
 DZ_CLIM_M = 500.0  # table top at 40 * 500 m = 20 km
 # Index 0 = model top.  The top level lies above the table, the lowest in its first level.
@@ -86,9 +89,9 @@ def _tables(n_month):
         z_km_aer_c_mo=table(0.1, 1.0, 40), z_km_aer_f_mo=table(0.1, 1.0, 40))
 
 
-def _file_path(tables, month1=0, month2=1, weight1=0.25, weight2=0.75):
+def _file_path(tables, month1=0, month2=1, weight1=0.25, weight2=0.75, config=kinne.IconKinneConfig()):
     return kinne.set_bc_aeropt_kinne(ZF, DZ, tables, DZ_CLIM_M, month1, month2, weight1, weight2,
-                                     from_coupler=False)
+                                     from_coupler=False, config=config)
 
 
 def test_hand_computed_column():
@@ -109,7 +112,8 @@ def test_hand_computed_column():
         aod_f_s=bands(0.0, 2.0, 0.0), ssa_f_s=bands(0.875, 0.875, 0.875), asy_f_s=bands(0.625, 0.625, 0.625),
         aod_c_f=bands(4.0, 1.0), ssa_c_f=bands(0.5, 0.25),
         z_km_aer_c_mo=jnp.asarray(coarse), z_km_aer_f_mo=jnp.asarray(fine))
-    out = kinne.set_bc_aeropt_kinne(ZF[:1], dz, tables, DZ_CLIM_M, 0, 0, 1.0, 0.0, from_coupler=False)
+    out = kinne.set_bc_aeropt_kinne(ZF[:1], dz, tables, DZ_CLIM_M, 0, 0, 1.0, 0.0,
+                                    from_coupler=False, config=HARD)
     w_c, w_f = np.array([0.25, 0.125, 0.625, 0.0]), np.array([0.125, 0.5, 0.375, 0.0])
     in_table = np.array([1.0, 1.0, 1.0, 0.0])
     zero = np.zeros(4)
@@ -132,9 +136,10 @@ def test_coupler_path_reads_its_single_month_and_ignores_the_weights():
             np.testing.assert_array_equal(np.asarray(x), np.asarray(y))
 
 
+@pytest.mark.parametrize("config", [HARD, kinne.IconKinneConfig()], ids=["hard", "default"])
 @pytest.mark.parametrize("month1, month2", [(2, 1), (0, 2), (-1, 1), (0, -1)])
-def test_month_position_outside_the_table_gives_nan_not_another_month(month1, month2):
-    out = _file_path(_tables(2), month1=month1, month2=month2)
+def test_month_position_outside_the_table_gives_nan_not_another_month(month1, month2, config):
+    out = _file_path(_tables(2), month1=month1, month2=month2, config=config)
     for x in out:
         assert np.all(np.isnan(np.asarray(x)))
 
@@ -146,16 +151,17 @@ def test_profile_tables_must_have_40_levels(name):
         _file_path(tables._replace(**{name: getattr(tables, name)[:, :39]}))
 
 
-def test_gradient_is_finite_where_the_optical_depth_is_zero():
+@pytest.mark.parametrize("config", [HARD, kinne.IconKinneConfig()], ids=["hard", "default"])
+def test_gradient_is_finite_where_the_optical_depth_is_zero(config):
     tables = _tables(2)
     tables = tables._replace(aod_c_s=tables.aod_c_s.at[:, 0].set(0.0),
                              aod_f_s=tables.aod_f_s.at[:, 0].set(0.0))
 
     def total(aod_c_s):
-        out = _file_path(tables._replace(aod_c_s=aod_c_s))
+        out = _file_path(tables._replace(aod_c_s=aod_c_s), config=config)
         return jnp.sum(out.tau_sw_vr) + jnp.sum(out.piz_sw_vr) + jnp.sum(out.cg_sw_vr)
 
-    out = _file_path(tables)
+    out = _file_path(tables, config=config)
     assert np.all(np.asarray(out.tau_sw_vr[..., 0]) == 0.0)  # the band without aerosol
     assert np.all(np.asarray(out.piz_sw_vr[..., 0]) == 1.0)
     assert np.all(np.asarray(out.cg_sw_vr[..., 0]) == 0.0)
