@@ -1,10 +1,11 @@
 """RULE 5 tests of the ICON-AES radiation host layer (radiation/icon_aes_rad_host.py).
 
-Every branch on the model state has three tests: the hard limit is bitwise ICON (test_icon_aes_rad_host.py, all
-banked fixtures); the gap of the smooth default per fixture case, width field, output and column is the recorded one
+Every branch on the model state that has a width (a switch) has three tests: the hard limit is bitwise ICON on the banked
+fixtures except one subnormal cell (test_icon_aes_rad_host.py); the gap of the smooth default per fixture case, width field, output and column is the recorded one
 (icon_aes_rad_host_smooth_gaps.json, written by port/smooth_gaps.py); the derivative at the default inside the
 switch's band agrees with finite differences and is not zero.  The switches and their bands are SWITCHES of
-port/smooth_gaps.py.  Tolerances and samples: votes V43, V44, V54, V56, V57.
+port/smooth_gaps.py.  The three tests on the droplet radius without a width (votes V35, V50, V52) are checked in
+test_droplet_radius_without_cloud_is_the_table_minimum_from_both_sides.  Tolerances and samples: votes V43, V44, V54, V56, V57.
 """
 import importlib.util
 import json
@@ -187,6 +188,7 @@ def test_every_output_has_the_derivative_of_every_input_that_moves_it():
     for name, x in state.items():
         slope = jax.jvp(run, (state,), ({k: x if k == name else jnp.zeros_like(v) for k, v in state.items()},))[1]
         for i, (b, m, d) in enumerate(zip(base, run(state | {name: 1.001 * x}), slope, strict=True)):
+            assert np.isfinite(np.asarray(d)).all(), (name, i)
             assert np.any(np.asarray(d) != 0.0) == np.any(np.asarray(m) != np.asarray(b)), (name, i)
             links += bool(np.any(np.asarray(d) != 0.0))
     assert links >= len(state)
@@ -243,8 +245,8 @@ def test_widths_are_validated_and_the_step_blend_is_refused():
 
 
 def test_nan_state_surfaces_at_the_default():
-    """ICON's compiled MAX / MIN replace a NaN pressure, temperature or ice radius by a table limit (operand order of
-    port/minmax_sites.txt, kept at the hard limit); the smooth default returns NaN (votes V58, V62).  A NaN cloud mass
+    """ICON's compiled MAX / MIN replace a NaN pressure, temperature, cos(zenith) or, in a cell with ice, ice radius by a
+    limit (operand order of port/minmax_sites.txt, kept at the hard limit); the smooth default returns NaN (votes V58, V62).  A NaN cloud mass
     gives path 0 in both (ICON's MERGE)."""
     nan = jnp.full((1, 1), jnp.nan)
     for fn, limit in ((lambda c: host.clamp_pressure(c, nan, *sg.PLAY), sg.PLAY[0]),

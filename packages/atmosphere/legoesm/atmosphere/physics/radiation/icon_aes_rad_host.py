@@ -366,7 +366,10 @@ def cloud_profiles(cfg: IconAesRadHostConfig, qc, qi, m_air, k_cloudy: int):
 
 # ------------------------------------------------------------------ mo_rte_rrtmgp_interface.f90
 def _check_limits(name, low, high, band):
-    """Two smooth limits act one after the other: with overlapping bands the second would undo the first (votes V51, V63)."""
+    """Two smooth limits act one after the other: with overlapping bands the second would undo the first (votes V51, V63).
+
+    For relative limits ``band = width * (low + high)`` is an upper bound of the two bands, at any width: overlapping bands
+    never pass, and at width 0.01 limits whose ratio is up to 5.1e-7 above that of touching bands are refused too (V67)."""
     if band and high - low < band:
         raise ValueError(f"{name} limits {low}, {high} are closer than their smoothing bands ({band}); set the width to 0")
 
