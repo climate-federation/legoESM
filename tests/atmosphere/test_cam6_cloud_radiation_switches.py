@@ -485,6 +485,7 @@ def test_liquid_validation_and_cli():
         (dict(cloud_rad_incloud_cf_floor=0.0), "cloud_rad_incloud_cf_floor"),
         (dict(cloud_rad_incloud_cf_floor=1.0e-4), "native MPAS column"),      # default lane is not MPAS
         (dict(cloud_rad_incloud_cf_floor=1.0e-4, radiation="gray"), "rrtmg/rrtmgp"),
+        (dict(cloud_rad_incloud_cf_floor=1.0e-4, cloud_scheme="none"), "needs clouds in radiation"),
     ):
         with pytest.raises(ValueError, match=msg):
             ExperimentConfig(**kw).validate_strict()

@@ -3963,6 +3963,9 @@ class ExperimentConfig(NamedTuple):
             errors.append(
                 "cloud_rad_incloud_cf_floor is read only by the rrtmg/rrtmgp "
                 f"radiation; radiation={self.radiation!r} would ignore it.")
+        if _v is not None and self.cloud_scheme == "none":
+            errors.append("cloud_rad_incloud_cf_floor needs clouds in radiation; "
+                          "cloud_scheme='none' would ignore it.")
         _valid_ghg_profile = ("uniform", "cam_trcmix")
         from legoesm.core.smooth import validate_smoothing_width
         try:
