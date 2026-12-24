@@ -312,6 +312,27 @@
   },
   "inputs": "sweep"
  },
+ "sweep_tkred": {
+  "kind": "step",
+  "opts": {
+   "kstart_moist": 6,
+   "ltmpcor": 1,
+   "omit": 0,
+   "dt": 60.0,
+   "tk": [
+    0.75,
+    0.75,
+    0.75,
+    4.0
+   ],
+   "satpres": 1,
+   "over": {
+    "tkred_sfc": 0.37,
+    "tkred_sfc_h": 0.71
+   }
+  },
+  "inputs": "sweep"
+ },
  "edge": {
   "kind": "step",
   "opts": {
