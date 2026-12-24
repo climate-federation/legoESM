@@ -239,8 +239,10 @@ def columns(table):
     for base, la in ((plon[2] + 180.0, plat[2] + 2.0), (plon[2] - 180.0, plat[2] - 2.0)):   # 13-16: plume 3, 180 deg
         lon += [base, beyond(base, plon[2])]
         lat += [la, la]
-    lon += [np.nextafter(plon[3], up), np.nextafter(plon[3], down), 0.0, 180.0]             # 17-18 east/west; 19-20 poles
-    lat += [plat[3], plat[3], 90.0, -90.0]
+    # 17-18: one representable step east and west of plume 4, 4 degrees north, where the east and west widths count
+    # (vote Y22); 19-20: poles
+    lon += [np.nextafter(plon[3], up), np.nextafter(plon[3], down), 0.0, 180.0]
+    lat += [plat[3] + 4.0, plat[3] + 4.0, 90.0, -90.0]
     lon += list(rng.uniform(-180.0, 180.0, 7)) + list(rng.uniform(0.0, 360.0, 8))           # 21-27, 28-35
     lat += list(rng.uniform(-90.0, 90.0, 15))
     lon, lat = np.array(lon), np.array(lat)
@@ -256,7 +258,7 @@ def columns(table):
 
 def switch_geometry(table):
     """Table "switch", 16 columns.  0: centre of plume 1.  1: on the longitude of plume 4 (offset exactly 0), 4
-    degrees north of it.  2-6: lowest level a few metres above sea level.  7-10: a level just below 15 km.
+    degrees north of it.  2-6: lowest level 2 to 120 m above sea level.  7-10: a level just below 15 km.
     11-14: lowest level below the orography argument.  15: lowest level 1 mm above sea level.  Columns 2-15 are
     near plume 4."""
     k = np.arange(16.0)
