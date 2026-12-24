@@ -95,8 +95,8 @@ class Oracle:
 
 def used(kw, x3d):
     """Largest index of the uniforms the call reads: the 100 of the Poisson draws, then one per born and dying cloud."""
-    rows = x3d[kw["kidia"] - 1:kw["kfdia"]]
-    return int(max(100, 100 + (rows[:, 2] + rows[:, 3]).max()))
+    births, deaths = x3d[kw["kidia"] - 1:kw["kfdia"], 2:4].T
+    return int(100 + max(0.0, births.max(), (births + deaths).max()))
 
 
 def reach(kw, out):
@@ -138,9 +138,12 @@ def cmd_fixtures(lib, out_dir):
                 r[k][skip | (kt != 1)] = fx.SENT
         ok = all(same(plain[k], out[k]) for k in DEEP_OUT)
         ok &= all(same(out[k][skip], np.asarray(kw[k])[skip]) for k in ("pclnum", "pclmf")) and bool((out["x3d"][skip] == fx.SENT).all())
-        births, deaths = out["x3d"][s, 2], out["x3d"][s, 3]
-        if ((births > 0) & (deaths < 0)).any():      # RULES.md G4
-            raise AssertionError(f"{name}: a column reads uniforms ICON did not generate")
+        # RULES.md G4: with deaths < 0 after the cap ICON reads births + 100 uniforms but has generated fewer; the rest is left
+        # from the column before.  Such a column is only allowed behind one with the same seed that generated enough.
+        births, total = out["x3d"][s, 2], out["x3d"][s, 2] + out["x3d"][s, 3]
+        for j in np.flatnonzero(births > np.maximum(total, 0)):
+            if j == 0 or kw["lseed"][s][j - 1] != kw["lseed"][s][j] or total[j - 1] < births[j]:
+                raise AssertionError(f"{name}: column {j} reads uniforms ICON did not generate")
         u = o.stream(kw["lseed"], used(kw, out["x3d"]))
         bank("deep_" + name, {**kw, "u": u}, out, sp, params=list(map(float, params)))
         print(f"RESULT deep_{name}: {len(kt)} columns, uniforms to index {u.shape[1]}; same without extra_3d, state outside the range kept: {ok}")
@@ -159,10 +162,12 @@ def cmd_fixtures(lib, out_dir):
     want = [[n - int(np.ceil(e * (n + 50))) for n in c] for c in fx.CAP for e in [max(sum(c) + 100, 5120) / 5120 - 1]]
     print(f"RESULT cap: drawn counts {fx.CAP} leave {x}: {'AS THE FORMULA OF :213-219' if x == want else 'NOT AS EXPECTED'}")
     good &= x == want
-    pair = [fx.ensemble(*np.array([c, fx.STALE]).T, [11, 12]) for c in ((2500.0, 2500.0), (0.0, 0.0))]
-    flux = [o.deep(kw)["pclmf"][1].hex() for kw in pair]
-    print(f"RESULT stale uniforms: births, deaths {fx.STALE} behind two different columns: {flux[0]} and {flux[1]}: "
-          f"{'DEPENDS ON THE COLUMN BEFORE (ICON defect, case not banked)' if flux[0] != flux[1] else 'same'}")
+    kw = [fx.ensemble(*np.array([fx.PRIMER, fx.FEW_DEATHS]).T, [other, 12]) for other in (12, 11, 13)]
+    flux = [o.deep(k)["pclmf"][1] for k in kw]
+    ok = len(set(flux)) == 3
+    print(f"RESULT stale uniforms: the same cell (births, deaths {fx.FEW_DEATHS}) behind cells with seeds 12 (its own), 11, 13: {flux}: "
+          f"{'DEPENDS ON THE CELL BEFORE (ICON defect; banked behind its own seed only)' if ok else 'NOT AS EXPECTED'}")
+    good &= ok
 
     seq, state = [], {}
     for kw in fx.evolve_forcing():

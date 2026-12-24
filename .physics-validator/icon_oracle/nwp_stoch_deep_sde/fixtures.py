@@ -82,11 +82,12 @@ def dt0():
 
 
 # expected births, expected deaths in the step: log start of the Poisson table (>= 300), the cap at 5120 numbers.
-# Few deaths with capped births are left out: ICON then reads uniforms it has not generated (RULES.md, G4).
 LARGE = [(299.0, 1.0), (300.5, 301.0), (2000.0, 2000.0), (2600.0, 2600.0), (5500.0, 400.0), (3.0, 5500.0), (0.0, 5300.0),
          (7000.0, 7000.0), (12000.0, 100.0), (100.0, 12000.0), (900.0, 40.0)]
 CAP = [(2510, 2510), (2511, 2510), (4971, 50), (50, 4971), (5070, 5070)]      # drawn counts: 5120, 5121 (3 x), 10240 numbers
-STALE = (5500.0, 0.0)                # the left-out case; run_oracle.py shows that ICON's result then depends on the column before
+# Capped births with few deaths: ICON reads uniforms it has not generated for this cell (RULES.md, G4).  Behind a cell with
+# the same seed that generated enough of them they are this cell's own stream, and the result is defined.
+PRIMER, FEW_DEATHS = (2600.0, 2600.0), (5500.0, 0.1)
 
 
 def ensemble(births, deaths, lseed, area=1.0e13):
@@ -98,6 +99,11 @@ def ensemble(births, deaths, lseed, area=1.0e13):
 def large():
     births, deaths = np.array(LARGE).T
     return ensemble(births, deaths, host_seed(np.random.default_rng(104), births.size))
+
+
+def few_deaths():
+    cells = [PRIMER, FEW_DEATHS, PRIMER, (5200.0, 20.0), PRIMER, (9000.0, 1.0)]
+    return ensemble(*np.array(cells).T, np.repeat(host_seed(np.random.default_rng(110), 3), 2))
 
 
 def cap(stream, count):
@@ -120,7 +126,7 @@ def seeds():
 
 
 DEEP = dict(mixed=mixed, subrange=subrange, other_params=other_params, edges=edges, literal=literal, nondeep=nondeep,
-            dt0=dt0, large=large, seeds=seeds)      # and cap, evolve: see run_oracle.py
+            dt0=dt0, large=large, few_deaths=few_deaths, seeds=seeds)      # and cap, evolve: see run_oracle.py
 SP = dict(literal=("pclmf", "mfp", "x3d"))      # outputs that must change when .9 becomes a double
 
 
