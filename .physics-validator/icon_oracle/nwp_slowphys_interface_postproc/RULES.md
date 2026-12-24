@@ -9,7 +9,7 @@ Oracle: ICON release-2026.10-public, commit 7de853356c, files
 `src/atm_phy_nwp/mo_nwp_conv_interface.f90`, `mo_nwp_gw_interface.f90`, `mo_nwp_cldcov_interface.f90`.
 Status (2026-12-24): compiled oracle and fixtures (stage A) finished; hard-form JAX port
 `packages/atmosphere/legoesm/atmosphere/physics/icon_slowphys_interface.py` bitwise on every fixture (stage B);
-smooth differentiable default, gap table, gradient tests (stage C).
+smooth differentiable default, gap table, gradient tests (stage C); final review of the whole diff (stage D).
 
 ## Scope
 
@@ -265,6 +265,15 @@ Stage C runs (`compare_port.py` and `smooth_gaps.py` under the flags of `../GAP_
 | 11932759 | 57f714b66b | the scheme's test file: `81 passed` |
 | 11932760 | 57f714b66b | 13 mutants of the SMOOTH form in a throwaway tree (`mutants_smooth.py` in the log directory: hard MIN / MAX / temperature band / clip / limiter at the default, another band, scale or maximum, water not returned, plain square root): `RESULT smooth mutants: 13/13 caught` |
 
+Stage D runs:
+
+| job | commit | what it shows |
+|---|---|---|
+| 11933149 | 5aa14499d5 | the harness of the reviewed head built again: 404/404 items bitwise against the bank |
+| 11933400 | 22181b7cd4 | 173/173 hard limit, seven hard mutants exit 4, `102 passed`; sizes behind the test tolerances (`probe_grad.py` in the log directory): smallest derivative 0.21, smallest relative distance to the hard derivative 2.0e-4, largest finite-difference error 1.3e-8 |
+| 11933399 | 22181b7cd4 | 9 mutants for the tests added in stage D (`mutants_D2.py` in the log directory: slope kink at the upper and at the lower edge of a band, linear ramp, value jump, floor of the ice share hard or too high, two wrong forms at zero operands, plain square root in fp32): `RESULT stage D mutants: 9/9 caught by the test meant for them` |
+| 11933500 | b556ff8e7f | the harness after the review: 404/404 items bitwise against the bank (oracle, r8, coverage builds), negative control, `RESULT census fix_oracle: 43 sites (expected 43); sites with an arm never taken: none` (now `banked/census.txt`), coverage total 0 |
+
 An earlier version of the gradient tests stood on exact MIN / MAX ties and missed the mutant "hard MIN at the default" (job
 11932519): there the derivative 1/2 of `jnp.minimum` equals the central difference. The tests now stand beside the tie.
 
@@ -372,6 +381,24 @@ Round 4, the smooth default (`voteE_*`, 2026-12-24; codex job 11932080), voted b
 Codex on C8: repeated calls still converge upward to the true maximum (true up to rounding: an increment below one unit in the last
 place is lost, codex stage D round 1; they never pass it). Codex on C11: a zero
 derivative at calm wind alone does not make the speed C1 (true; stated above).
+
+Round 5, choices of stage C that had not been voted (T) and choices of stage D (U) (`reviewD*_codex_*`, `reviewD*_glm_*`):
+
+| id | question | Claude | GLM | codex | result |
+|---|---|---|---|---|---|
+| T1 | `check_grads` order 1, forward and reverse, eps 1e-4, tolerance 1e-5 (A) or 1e-6 (B) | B | pending | B | B |
+| T2 | gradients taken 0.15 unit beside the banked cell (A) or elsewhere (B) | A | pending | A | A |
+| T3 | the derivative must exceed 1e-3 (A) or 0.1 (B) in the site's unit | B | pending | B | B |
+| T4 | smooth and hard derivative differ by more than 1e-6 (A) or 1e-4 (B) relative | A | pending | A | A |
+| T5 | invariants: qc + qi 1e-20 kg m-3 s-1, rain + snow 1e-14 relative, cloud water shortfall 3.0e-3 of the condensate (A) or tighter (B) | A | pending | A | A |
+| T6 | jit against eager 1e-12 relative plus 1e-13 of the array maximum (A) or other (B) | A | pending | A | A |
+| T7 | band fixtures at 0.25 / 0.5 / 0.75 of the one-sided bands and at -0.5 %, 0, +0.5 % around the ties (A) or other (B) | A | pending | A | A |
+| U1 | zero operands: record and test the closed band (A) or special-case it here, away from the shared helpers (B) | A | pending | pending | A |
+| U2 | water created near `zcldlim`: record, test and bound it (A) or change the form (B) | A | pending | pending | A |
+| U3 | ice-tendency gate with slope up to 1.69: record it (A) or `positive_part_rel`, slope up to 1.33 (B) | A | pending | pending | A |
+| U4 | band scan: +-2 units, 4001 points, one-step over two-step change below 0.6 at the default and above 0.9 for the hard form (A) or other (B) | A | pending | pending | A |
+
+Claude's picks T1 and T3 were made after reading codex's reasons (the measured margins); the others before.
 
 Decisions named by the voters and taken over without a separate vote because they were forced by the method
 (all three agreed in substance): constants only from the compiled `mo_physical_constants`; conv :188-192
@@ -489,6 +516,39 @@ active gust branch in the fixtures?" Yes: `conv_post_synth_sbm`, `conv_post_synt
 [ncol], as documented; no check added. (7) "`z_dtdt_sv` is not returned": it equals the returned `z_dtdt` on every level ICON
 writes (vote B4), stated in the docstring of `IconConvInputs`.
 
+### Final review (stage D)
+
+The agent who wrote this section did not write the code. Prompts and answers: `reviewD*` in the log directory; the verdicts on the final
+head are in `verdicts.txt` there and in the pull request (they cannot be in the commit they judge).
+
+| round | commit | codex | GLM | outcome |
+|---|---|---|---|---|
+| D1, smooth form | fb11b878b9 | FIX: 3 BUG, 3 RISK, 1 NIT (job 11933274) | pending | below |
+| D1, harness | 22181b7cd4 | FIX: 2 BUG, 2 RISK, 1 NIT, none of them a wrong banked number (job 11933392) | pending | below |
+
+Codex D1, smooth form, each checked first:
+
+1. "Relative widths collapse at zero; the blanket C1 claim is false." True. Docstring and switch section now state it, a test pins the
+   derivatives. The behaviour is that of the shared helpers on main and is not changed here (vote U1).
+2. "Smoothing can create water where ICON conserves it": reproduced, 2.494e-12 kg/kg in their example. Bounded by 2.5e-11 kg/kg, stated, tested (U2).
+3. "The gate's slope overshoots": true and unavoidable for a one-sided form that meets ICON's value at the band edge. Stated with its size (U3).
+4. "`rho` = 0 in an inactive cell poisons reverse gradients": refuted as a case. Air density is positive; ICON divides by it too.
+   "fp32 loses a wind of 1e-24 m/s": ICON's single-precision square underflows alike. The fp32 test now also checks the gradients.
+5. "Interior checks miss edge slopes; a dropped `SITES` entry goes unnoticed; the water check has no upper bound": adopted (band scan,
+   count of 19 sites, upper bound).
+6. "Repeated updates need not converge in floating point": the sentence on vote C8 now says "up to rounding".
+7. Provenance in HANDOFF: rewritten at the end of the stage.
+
+Codex D1, harness, each checked first:
+
+1. "Band columns 27-29 and column 3 of `cldcov_band` are in more than one band; 30 and 31 in none": true, statements corrected here and in
+   the two docstrings. The clip gradients now use columns 4 and 5, where only that clip is in its band. No fixture changed.
+2. "The NaN prefill does not guard `ssolim`": true, stated in O6 with the evidence that covers it.
+3. "The census merges u and v": adopted, 43 sites instead of 38. Every arm is taken by each component.
+4. "Lightning flags summarised wrongly": corrected from `meta.json`.
+
+Found by this stage before the first round: the recorded gap of `MIN(1, convfac)` is 2.8e-3 of the snow rate (`conv_post_synth`), not 2.5e-3.
+
 ## OPEN FOR COORDINATOR
 
 1. Constant-pressure against constant-volume heating. ICON's interface returns `ddt_temp_pconv` multiplied by
@@ -498,8 +558,9 @@ writes (vote B4), stated in the docstring of `IconConvInputs`.
    lane can leave the factor out, but the latent heat of the re-partition would then need `alf/cpd`. A wiring question.
 2. The SBM branch (`inwp_gscp == 8`, conv :721-757) is converted with the rest (a static branch of ten lines). The repo
    has no ICON SBM microphysics that would consume it.
-3. `nwp_con_gust` (mo_util_phys.f90:140) is implemented here as `icon_nwp_con_gust` (vote B6) and belongs to the scope of the
-   parallel branch `feat/icon2-nwp_util_phys`. After both merges one copy should stay.
+3. `nwp_con_gust` (mo_util_phys.f90:140) is implemented here as `icon_nwp_con_gust` (vote B6) and also on the parallel branch
+   `feat/icon2-nwp_util_phys` (`icon_nwp_util_phys.nwp_con_gust`: same formula, same smooth form, scale and width, the config as first argument).
+   Both branches keep their copy until one is merged; the coordinator then removes the copy here and lets `icon_conv_gust` call the other.
 4. The SSO port's record D7 (`icon_sso.py:71-72`, `sso_cosmo/port/RULES.md:104, :118`: "interface x0.125 +
    ssolim not ported") is to point at `icon_sso_interface_post`. That edits an existing file's docstring: not done here.
 5. gw :219-231 (total precipitation rate, latitude) is not ported (vote Q3, codex dissenting): it only feeds a
@@ -511,17 +572,15 @@ writes (vote B4), stated in the docstring of `IconConvInputs`.
    repo's lane seam `icon_cloud_cover.koe_liquid_fraction` ramps between `T_freeze - 38` = 235.15 K and
    273.15 K. I found no measurement of that 0.01 K shift against ICON (the numbers in `icon_cloud_cover.py`
    :740-742 compare the smooth and the hard form of the repo's own function; codex round 5).
-8. The review of the stage A harness did not converge in its six rounds (codex FIX on wording each time; the last items were
-   corrected without a further round). GLM has since read the ICON lines and the hard port of every entry. The final review of
-   stage D covers the whole diff.
+8. The review of the stage A harness did not converge in its six rounds; it was repeated in full in stage D (section "Final review").
 
 ## HANDOFF
 
-Stages A, B and C are finished. Branch `feat/icon2-nwp_slowphys_interface_postproc`, pushed. Trees: edit
-`/burg-archive/glab/users/pg2328/_icon2_nwp_slowphys_interface_postproc_edit`, job
-`/burg-archive/glab/users/pg2328/_icon2_nwp_slowphys_interface_postproc_job`. Logs, vote prompts and answers, job ids:
-`/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/nwp_slowphys_interface_postproc/` (`voteD_*` = votes B1-B15, `voteE_*` =
-votes C1-C14, `reviewB_*` = review of the hard port, `run_compare.sh`, `run_gaps.sh`, `mutants_smooth.py`).
+Stages A to D are done except the merge. Branch `feat/icon2-nwp_slowphys_interface_postproc`, pushed; pull request to `main`, not merged
+(the coordinator merges). Trees: edit `/burg-archive/glab/users/pg2328/_icon2_nwp_slowphys_interface_postproc_edit`, job
+`/burg-archive/glab/users/pg2328/_icon2_nwp_slowphys_interface_postproc_job`. Log directory:
+`/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/nwp_slowphys_interface_postproc/` (`voteA`-`voteE`, `reviewA*`, `reviewB*`,
+`reviewD*`, `verdicts.txt`, `run_compare.sh`, `run_gaps.sh`, `mutants_smooth.py`, `mutants_D2.py`, `probe_grad.py`, `mk_glm.py`).
 
 What exists:
 
@@ -534,20 +593,20 @@ What exists:
   `tests/atmosphere/test_icon_slowphys_interface_oracle.py`, `tests/atmosphere/icon_slowphys_interface_smooth_gaps.json`;
   `docs/icon_port/schemes/nwp_slowphys_interface_postproc.json` (4 routines ported, 1 not applicable).
 
-Proof on the last code commit 57f714b66b (later commits change this file only):
+Proof (the last commit that changes code or tests is b556ff8e7f; later ones change this file and `banked/census.txt` only):
 
-- job 11932759: `81 passed` (`tests/atmosphere/test_icon_slowphys_interface_oracle.py`: hard limit 173/173 bitwise, 7 mutants, gap
-  table, 19 gradient tests, jit against eager, invariants, float32);
-- job 11932761, the ten rule-check files of brief section 4: `1 failed, 15524 passed, 4 skipped`; the failure is
+- job 11933501 on b556ff8e7f: `102 passed` (the scheme's test file);
+- job 11933400 on 22181b7cd4: `RESULT hard port: 173/173 items bitwise`, seven one-site mutants exit 4 (the kernel is the same file);
+- job 11933500 on b556ff8e7f: the oracle rebuilt, 404/404 items bitwise against the bank;
+- job 11933147 on 5aa14499d5, the ten rule-check files of brief section 4: `1 failed, 15524 passed, 4 skipped`; the failure is
   `test_no_formula_reimpl[exner_potential_temperature]`;
-- job 11932762, ten more repository-wide scans: `4 failed, 674 passed, 1 skipped` (three in `tests/unit/test_param_collector.py`, one
-  in `tests/unit/test_installed_package_imports.py`); none names this scheme;
+- job 11932762 on 57f714b66b, ten more repository-wide scans: `4 failed, 674 passed, 1 skipped` (three in
+  `tests/unit/test_param_collector.py`, one in `tests/unit/test_installed_package_imports.py`); none names this scheme;
 - job 11932861 on `origin/main` 82d235ac1b: the same five tests fail there.
 
-Not run: the full test suite.
+The runs on the final head are in `verdicts.txt` and in the pull request. Not run: the full test suite.
 
-Next (stage D): final review by codex and GLM (through the shared queue, end of the brief) on one head, then the pull
-request (brief sections 6 and 7). The smooth form has been voted on but not yet reviewed as code by codex or GLM. To refresh the gap
-table after a change of a smooth form: `run_gaps.sh` in a job, copy the JSON next to the test, state the reason.
+Next: the independent audit (stage E), then the merge by the coordinator. To refresh the gap table after a change of a smooth form:
+`run_gaps.sh` in a job, copy the JSON next to the test, state the reason.
 
-Open votes: none (51 decisions, all three voters on each; tables above). OPEN FOR COORDINATOR: the eight items above.
+Open votes: none (tables above). OPEN FOR COORDINATOR: the eight items above.
