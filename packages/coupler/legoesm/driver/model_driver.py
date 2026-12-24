@@ -6,6 +6,7 @@ checkpointing into a single reusable class.
 """
 from __future__ import annotations
 
+import functools
 import gc
 import logging
 import os
@@ -234,6 +235,16 @@ def _land_columns_to_local(arr, partition):
     if int(arr.shape[0]) == n_global + 1:          # CLM 1-based
         return _scatter_1based_voronoi_columns(arr, partition)
     return arr
+
+
+@functools.lru_cache(maxsize=1)
+def _all_finite_jit():
+    """Compiled "every leaf finite" scalar (the lat-lon lane's in-graph
+    blow-up reduction, reused)."""
+    from legoesm.atmosphere.dynamics.gcm.sharded_atm_latlon_step import (
+        state_finite_scalar,
+    )
+    return jax.jit(state_finite_scalar)
 
 
 def _wait_for_mpi_device_work():
@@ -4383,6 +4394,7 @@ class ModelDriver:
         if getattr(self.config, "turbulence", "none") == "ifs_vdf":
             self._attach_ifs_vdf_sigflt(sso_path, _sd)
 
+        self._attach_cam6_ridges(_sd)
         if self.config.tofd_beljaars:
             self._attach_tofd_sgh30()
 
@@ -4401,6 +4413,39 @@ class ModelDriver:
         if self._voronoi_layout is not None:
             self._voronoi_layout = self._voronoi_layout._replace(
                 local_mesh=self._voronoi_layout.local_mesh._replace(tofd_sgh30=_sgh))
+
+    def _attach_cam6_ridges(self, dtype) -> None:
+        """gravity_wave_drag=cam6_ridge: CAM's ridge table from
+        ``oro_ridge_path`` at this (rank-local) mesh's cell centres."""
+        path = getattr(self.config, "oro_ridge_path", "")
+        if str(getattr(self.config, "gravity_wave_drag", "none")) != "cam6_ridge":
+            if path:
+                logger.warning(
+                    "  oro_ridge_path=%s set but gravity_wave_drag is not "
+                    "cam6_ridge: file NOT loaded", path)
+            return
+        if not path:
+            raise ValueError(
+                "gravity_wave_drag=cam6_ridge needs oro_ridge_path (the ridge "
+                "table built by scripts/data/build_cam6_ridges.py)")
+        if not hasattr(self.grid, "oro_ridges"):
+            raise ValueError(
+                "gravity_wave_drag=cam6_ridge runs on the MPAS lane only; grid "
+                f"type {type(self.grid).__name__} has no oro_ridges field")
+        from legoesm.grids.topography import load_cam6_ridges
+        rdg = jnp.asarray(load_cam6_ridges(
+            self.grid.latCell, self.grid.lonCell, path), dtype=dtype)
+        self.grid = self.grid._replace(oro_ridges=rdg)
+        if self._voronoi_layout is not None:
+            _lm = self._voronoi_layout.local_mesh
+            if rdg.shape[0] != int(_lm.nCells):
+                raise ValueError(
+                    f"ridge table has {rdg.shape[0]} columns but the "
+                    f"rank-local mesh has {int(_lm.nCells)}")
+            self._voronoi_layout = self._voronoi_layout._replace(
+                local_mesh=_lm._replace(oro_ridges=rdg))
+        logger.info("  CAM6 ridges: %s (%d per cell, max height %.0f m)",
+                    path, rdg.shape[1], float(jnp.max(rdg[..., 0])))
 
     def _attach_ifs_vdf_sigflt(self, sso_path, dtype) -> None:
         """turbulence=ifs_vdf: the filtered subgrid-orography std (IFS sigflt,
@@ -8540,10 +8585,16 @@ class ModelDriver:
                             backups.append((b, p))
             except Exception as exc:  # noqa: BLE001
                 logger.warning(f"Blow-up dump: backup step failed: {exc!r}")
+        # No CMOR sidecar for a blow-up dump: its name is not renamed below,
+        # so it would replace a healthy same-day checkpoint's sidecar.
+        _sup = getattr(self, "_suppress_cmor_sidecar", False)
+        self._suppress_cmor_sidecar = True
         try:
             self.save_checkpoint(step, day)
         except Exception as exc:  # noqa: BLE001 — forensics must never mask the blowup
             logger.warning(f"Blow-up dump: state write failed (non-fatal): {exc!r}")
+        finally:
+            self._suppress_cmor_sidecar = _sup
         if _is_root:
             try:
                 src = next((c for c in candidates if c.exists()), None)
@@ -9813,9 +9864,9 @@ class ModelDriver:
         The TERMINAL checkpoint of a COMPLETED run writes one too: the end-of-
         run CMOR write pops every period it wrote, so the sidecar holds only
         the withheld in-progress month/day a run-extending restart needs
-        (#2866)."""
+        (#2866).  :meth:`_write_blowup_state` suppresses it."""
         diag = getattr(self, "diagnostics", None)
-        if diag is None:
+        if diag is None or getattr(self, "_suppress_cmor_sidecar", False):
             return
         try:
             sidecar = (self._output_dir
@@ -11719,21 +11770,54 @@ class ModelDriver:
         return out
 
     def _checkpoint_state_finite(self) -> bool:
-        """True iff every prognostic (u, T, p_s, phis) is finite.  Under a
+        """True iff every prognostic (u, T, p_s, phis, every tracer, and the
+        v of the cell-wind column lanes) is finite.  Under a
         cell partition each rank sees only its own cells, so the verdict is
         AND-reduced across ranks: a NaN on one rank must stop every rank,
         or that rank breaks out while its peers walk into the checkpoint's
-        collectives and hang."""
+        collectives and hang.  Tracers are included because nothing else
+        stops on them: a NaN rain number ran 30 days and was scored
+        (2026-12-01)."""
         s = self.state
-        ok = bool(jnp.all(jnp.isfinite(s.u.data))
-                  & jnp.all(jnp.isfinite(s.T.data))
-                  & jnp.all(jnp.isfinite(s.p_s.data))
-                  & jnp.all(jnp.isfinite(s.phis.data)))
+        # One compiled reduction and one host sync: the check runs every step.
+        ok = bool(_all_finite_jit()((
+            s.u.data, s.T.data, s.p_s.data, s.phis.data,
+            getattr(getattr(s, "v", None), "data", None),
+            *(_f.data if hasattr(_f, "data") else _f
+              for _f in (s.tracers or {}).values()))))
         if _is_mpas_cell_partitioned(self):
             from mpi4py import MPI as _MPI
             _wait_for_mpi_device_work()
             ok = bool(_MPI.COMM_WORLD.allreduce(ok, op=_MPI.LAND))
         return ok
+
+    def _nonfinite_report(self) -> str:
+        """This rank's non-finite fields: name, count, first (cell, level)
+        and, for cell fields, that cell's lat/lon [rad].  Host-side, failure
+        path only."""
+        s = self.state
+        mesh = (self._voronoi_layout.local_mesh
+                if getattr(self, "_voronoi_layout", None) is not None
+                else getattr(self.model, "mesh", None))
+        fields = {"u": s.u, "T": s.T, "p_s": s.p_s, "phis": s.phis,
+                  **(s.tracers or {})}
+        if getattr(s, "v", None) is not None:
+            fields["v"] = s.v
+        out = []
+        for name, f in fields.items():
+            a = np.asarray(f.data if hasattr(f, "data") else f)
+            bad = ~np.isfinite(a)
+            if not bad.any():
+                continue
+            first = tuple(int(i) for i in np.argwhere(bad)[0])
+            where = ""
+            lat = getattr(mesh, "latCell", None)
+            if lat is not None and a.shape[0] == np.shape(lat)[0]:
+                where = (f" lat {float(np.asarray(lat)[first[0]]):.4f}"
+                         f" lon {float(np.asarray(mesh.lonCell)[first[0]]):.4f}")
+            out.append(f"{name}: {int(bad.sum())} non-finite, first index "
+                       f"{first}{where}")
+        return "; ".join(out) or "none on this rank"
 
     def _mpas_global_diag(self, T_data, p_s_data, u_data, cwv_field,
                           ni_field=None):
@@ -14580,6 +14664,7 @@ class ModelDriver:
         # cubed-sphere/lat-lon).  Includes RRTMGP + Held-Suarez forcing
         # when radiation is configured.
         from legoesm.atmosphere.physics.combined import PhysicsConfig, make_physics
+        from legoesm.atmosphere.physics.dry_adjustment import DryAdjustmentConfig
         from legoesm.atmosphere.physics.methane_oxidation import MethoxConfig
         from legoesm.atmosphere.physics.radiation.ozone_cariolle import OzoneCariolleConfig
         from legoesm.atmosphere.physics.radiation.config import RadiationConfig
@@ -14851,6 +14936,9 @@ class ModelDriver:
             cariolle=OzoneCariolleConfig(enabled=bool(cfg.ifs_ozone_chem),
                                           variant=cfg.ozone_chem_variant),
             cam6_h2o_ch4ox=bool(cfg.cam6_h2o_ch4ox_file),
+            dry_adjustment=DryAdjustmentConfig(
+                enabled=bool(cfg.cam_dry_adjustment),
+                gate_width_K=cfg.cam_dry_adjustment_gate_width_K),
             # Derivative treatment of the physics (forward unchanged).
             gradient=physics_gradient_config_for(cfg),
         )
@@ -18324,6 +18412,11 @@ class ModelDriver:
                         (self._voronoi_layout.local_mesh
                          if self._voronoi_layout is not None else self.model.mesh),
                         self.model.sigma_coord, _phys_state, _forcing))
+            # Handles the checkpoint writer reads and the step replaces
+            # (``_last``: the column adapters' native state).
+            _pre_step = (self.state, getattr(self.model, "_sfc_diag", None),
+                         self._mynn_col_pending,
+                         getattr(self.model, "_last", None))
             if self._mpas_step_export is not None:
                 # Differentiable-step export (review F9): hand the production
                 # closures built above to mpas_diff_step and stop BEFORE the
@@ -18407,6 +18500,40 @@ class ModelDriver:
                         _led_accum = (_ls if _led_accum is None
                                       else _led_accum + _ls)
                         _led_nsteps += 1
+            # Per-step finite tripwire (winds, T, p_s, terrain, EVERY tracer),
+            # placed before the eager ice/land/post-step edits and before the
+            # persisted physics-carry handle is refreshed, so the dump below
+            # is the PRE-step restart set of the failing step (state, physics
+            # carry, land, ice, flux lags; the step's forcing is not dumped,
+            # it follows from the model day).  The compiled step is
+            # untouched.  One bad tracer cell covers the globe within a day
+            # and is absorbed by the microphysics into finite, wrong
+            # tendencies, so the run must stop here.
+            if not self._checkpoint_state_finite():
+                _bad_day = START_DAY + (step + 1) * DT / 86400.0
+                run_status = f"BLOWUP at day {_bad_day - START_DAY:.1f}"
+                logger.error(
+                    "%s: non-finite state after step %d (abs step %d, day "
+                    "%.6f), rank %s: %s.  Writing the PRE-step state as "
+                    "blowup_state for replay; run invalid for scoring.",
+                    run_status, step, start_step + step + 1, _bad_day,
+                    getattr(self, "_mpi_rank", 0), self._nonfinite_report())
+                # Swap the pre-step set in for the dump only: after the loop
+                # the driver must still hold the failing state, as on every
+                # other blow-up path (end-of-run summary, timeseries).
+                _bad = (self.state, getattr(self.model, "_sfc_diag", None),
+                        self._mynn_col_pending,
+                        getattr(self.model, "_last", None))
+                for _set in (_pre_step, _bad):
+                    (self.state, self.model._sfc_diag,
+                     self._mynn_col_pending) = _set[:3]
+                    if hasattr(self.model, "_last"):
+                        self.model._last = _set[3]
+                    if _set is _pre_step:
+                        self._write_blowup_state(
+                            start_step + step,
+                            START_DAY + step * DT / 86400.0)
+                break
             if _land_presc_on:
                 from legoesm.core.state import MPAS_SFC_DIAG_BASE_KEYS, MPAS_SFC_DIAG_EXTRA_KEYS
                 from legoesm.forcing.prescribed_land import prescribed_land_external_budget

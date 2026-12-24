@@ -138,6 +138,7 @@ if "--multicontroller" not in sys.argv:
 
 from legoesm.atmosphere.physics.turbulence.config import refuse_retired_turbulence
 from legoesm.driver.config import (
+    CAM6_RIDGE_DECK_FIELDS,
     CLUBB_SCALAR_FIELDS,
     VALID_RADIATION,
     ZM_SCALAR_FIELDS,
@@ -2041,6 +2042,32 @@ def build_arg_parser() -> argparse.ArgumentParser:
                         help="OpenIFS 49r1 methane-oxidation water source "
                              "(METHOX) with the run's CH4. Default "
                              f"{_EXPERIMENT_DEFAULTS.ifs_methox}.")
+    parser.add_argument("--cam-dry-adjustment",
+                        dest="cam_dry_adjustment",
+                        action=argparse.BooleanOptionalAction,
+                        default=_EXPERIMENT_DEFAULTS.cam_dry_adjustment,
+                        help="CAM6 dry adiabatic adjustment of the top 3 "
+                             "layers, first in the physics (dadadj). Default "
+                             f"{_EXPERIMENT_DEFAULTS.cam_dry_adjustment}.")
+    parser.add_argument("--cam-dry-adjustment-gate-width-k",
+                        dest="cam_dry_adjustment_gate_width_K", type=float,
+                        default=_EXPERIMENT_DEFAULTS.cam_dry_adjustment_gate_width_K,
+                        help="Width [K] of the smooth instability test of the "
+                             "dry adjustment (0 = CAM's hard test). Default "
+                             f"{_EXPERIMENT_DEFAULTS.cam_dry_adjustment_gate_width_K}.")
+    parser.add_argument("--cam-dew-limiter",
+                        dest="cam_dew_limiter",
+                        action=argparse.BooleanOptionalAction,
+                        default=_EXPERIMENT_DEFAULTS.cam_dew_limiter,
+                        help="CAM6 dew limiter (qneg4) on the land-coupled MPAS "
+                             "surface flux. Default "
+                             f"{_EXPERIMENT_DEFAULTS.cam_dew_limiter}.")
+    parser.add_argument("--cam-dew-limiter-rel-width",
+                        dest="cam_dew_limiter_rel_width", type=float,
+                        default=_EXPERIMENT_DEFAULTS.cam_dew_limiter_rel_width,
+                        help="Band of the smooth dew limit as a fraction of the "
+                             "limit (0 = CAM's hard max). Default "
+                             f"{_EXPERIMENT_DEFAULTS.cam_dew_limiter_rel_width}.")
     parser.add_argument("--ifs-ozone-chem",
                         dest="ifs_ozone_chem",
                         action=argparse.BooleanOptionalAction,
@@ -2522,6 +2549,10 @@ def build_arg_parser() -> argparse.ArgumentParser:
                              "per-column launch height comes from this field "
                              "(real mountains, ~0 over ocean) instead of the "
                              "scalar 500 m default.")
+    parser.add_argument("--oro-ridge-file", type=str, default="",
+                        help="CAM6 ridge table (scripts/data/"
+                             "build_cam6_ridges.py) for --gravity-wave-drag "
+                             "cam6_ridge; required by that scheme.")
     parser.add_argument("--default-subgrid-orography-file", type=str,
                         default="",
                         help="Machine default for --subgrid-orography-file, "
@@ -2925,6 +2956,13 @@ def build_arg_parser() -> argparse.ArgumentParser:
                              "effgw_oro (default 0.125, namelist_defaults_cam "
                              "non-WACCM L32); per-column efficiency is "
                              "effgw_oro*landfrac. Legal range [0, 1] (#1712).")
+    for _f in CAM6_RIDGE_DECK_FIELDS:
+        _d = getattr(_EXPERIMENT_DEFAULTS, f"cam6_ridge_{_f}")
+        parser.add_argument(
+            f"--cam6-ridge-{_f.replace('_', '-')}", type=type(_d), default=_d,
+            dest=f"cam6_ridge_{_f}",
+            help=f"CAM6 ridge GWD CAM6RidgeConfig.{_f} (default {_d}, the "
+                 "CAM6 f09 namelist value).")
     parser.add_argument("--homogeneous-ice-nucleation",
                         action=argparse.BooleanOptionalAction, default=False,
                         dest="homogeneous_ice_nucleation",
@@ -3667,7 +3705,7 @@ DRY_RUN_CONFIG_INPUTS = (
     "ecrad_ifs_aerosol_file",
     "solar_file", "aerosol_file", "aerosol_ccn_file", "volcanic_aerosol_file",
     "topography", "land_mask_path", "geography", "albedo_land_path",
-    "subgrid_orography_path", "tofd_sgh30_path", "land_ic_path", "clm_surfdata_path",
+    "subgrid_orography_path", "tofd_sgh30_path", "oro_ridge_path", "land_ic_path", "clm_surfdata_path",
     "land_cover_surfdata", "surfdata_path", "e3sm_cam_mfcc_table_path",
     "physics_parameterization_checkpoint", "physics_parameterization_stats",
     "land_prescribed_flux_file",
@@ -4100,6 +4138,9 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         tofd_sgh30_path=args.tofd_sgh30_file,
         tofd_sgh30_sha256=args.tofd_sgh30_sha256,
         tofd=_EXPERIMENT_DEFAULTS.tofd._replace(wind_width_ms=args.tofd_wind_width_ms),
+        oro_ridge_path=args.oro_ridge_file,
+        **{f"cam6_ridge_{f}": getattr(args, f"cam6_ridge_{f}")
+           for f in CAM6_RIDGE_DECK_FIELDS},
         slab_land_active=args.slab_land_active,
         land_interface_flux=args.land_interface_flux,
         C_land=args.C_land,
@@ -4312,6 +4353,10 @@ def build_config_from_args(args: argparse.Namespace) -> ExperimentConfig:
         bechtold_use_ifs_ascent=args.bechtold_use_ifs_ascent,
         bechtold_ifs_variant=args.bechtold_ifs_variant,
         ifs_methox=args.ifs_methox,
+        cam_dry_adjustment=args.cam_dry_adjustment,
+        cam_dry_adjustment_gate_width_K=args.cam_dry_adjustment_gate_width_K,
+        cam_dew_limiter=args.cam_dew_limiter,
+        cam_dew_limiter_rel_width=args.cam_dew_limiter_rel_width,
         ifs_ozone_chem=args.ifs_ozone_chem,
         ozone_chem_variant=args.ozone_chem_variant,
         bechtold_use_ifs_subcloud_evap=args.bechtold_use_ifs_subcloud_evap,

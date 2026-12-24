@@ -5735,10 +5735,12 @@ def apply_surface_flux_config(tc, config):
             "ocean from land (the MPAS bridge's ocean fraction, or the tiled "
             "mosaic surface); this run has neither. Grid is "
             f"{getattr(getattr(config, 'grid', None), 'grid_type', '?')!r}")
+    _dew = bool(getattr(config, "cam_dew_limiter", False))
+    _dew_w = float(getattr(config, "cam_dew_limiter_rel_width", 0.01))
     if (sbs == "constant" and gzi is None and stc == "legoesm"
             and sss == "dyer1974" and sus == "native" and zml is None
             and _qsal_req is None
-            and not qsal and not lyw and sitl is None):
+            and not qsal and not lyw and sitl is None and not _dew):
         # The two surface switches gate this fast path on whether they have
         # anything to SAY, not on whether they are true:
         #   zml is None  -> the experiment stated nothing, so leaving the
@@ -5771,6 +5773,10 @@ def apply_surface_flux_config(tc, config):
     tc = materialize_sub_config(tc)
     sub = getattr(tc, tc.scheme, None)  # e.g. tc.louis; "none" => None, safe
     if sub is None or getattr(sub, "surface", None) is None:
+        if _dew:
+            raise ValueError(
+                f"cam_dew_limiter needs a turbulence scheme with a surface "
+                f"layer; {tc.scheme!r} has none, so the limiter would not run.")
         return tc
     surf = sub.surface
     if sbs != "constant":
@@ -5804,6 +5810,8 @@ def apply_surface_flux_config(tc, config):
         surf = surf._replace(unstable_scheme=sus)
     if lyw:
         surf = surf._replace(**lyw)
+    if _dew:
+        surf = surf._replace(cam_dew_limiter=True, cam_dew_limiter_rel_width=_dew_w)
     if sitl is not None:
         # MPAS split's ice-tile law (#1320 stage 2).  None = the experiment
         # said nothing, so a turbulence override's own value stands; any
@@ -6247,7 +6255,7 @@ def gwd_config_for(config):
     is applied per-leaf independently of which names appear in the string.
     Static Python floats — trace-time constants, no retrace.
     """
-    from legoesm.driver.config import refuse_bool_floats
+    from legoesm.driver.config import CAM6_RIDGE_DECK_FIELDS, refuse_bool_floats
     refuse_bool_floats(config)  # float() reads YAML true/false as 1/0 (#2708)
     from legoesm.atmosphere.physics.gravity_wave_drag.config import (
         GravityWaveDragConfig,
@@ -6269,6 +6277,10 @@ def gwd_config_for(config):
         effgw_oro=float(getattr(config, "mcfarlane_effgw_oro",
                                 gc.mcfarlane.effgw_oro)),
     )
+    # CAM6 ridge scheme: every deck row cam6_ridge_<field>.
+    rd = gc.cam6_ridge._replace(**{
+        f: type(getattr(gc.cam6_ridge, f))(getattr(config, f"cam6_ridge_{f}"))
+        for f in CAM6_RIDGE_DECK_FIELDS if hasattr(config, f"cam6_ridge_{f}")})
     # Hines (non-orographic) launch rms wind + launch pressure.
     hn = gc.hines._replace(
         total_rms_wind=float(getattr(config, "hines_total_rms_wind",
@@ -6328,7 +6340,7 @@ def gwd_config_for(config):
         frontal=fr,
         beres=br,
     )
-    return gc._replace(mcfarlane=mc, hines=hn, e3sm_cam=ec)
+    return gc._replace(mcfarlane=mc, hines=hn, e3sm_cam=ec, cam6_ridge=rd)
 
 
 def _resolve_gwd(config):

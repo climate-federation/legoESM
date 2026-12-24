@@ -523,6 +523,33 @@ class TestGlobalResidualRedistribution:
         np.testing.assert_allclose(t_out, t_in, rtol=1e-12)
         assert float(out["q_v"].min()) >= 0.0
 
+    @pytest.mark.parametrize("bad", [np.nan, np.inf, -np.inf])
+    def test_non_finite_cell_does_not_delete_the_rest_of_the_field(self, bad):
+        """Budget: with a non-finite global total nothing is rescaled, so
+        every other column leaves exactly as the column borrow left it (its
+        column integrals conserved).  The old factor was 0 here: the whole
+        finite field was deleted (measured 2026-12-01)."""
+        from legoesm.core.conservation import (
+            conservative_positive_clip, conservative_positive_clip_global,
+        )
+        q, w = self._spiky(seed=3)
+        q = q.at[5, 2].set(bad)
+        col, _ = conservative_positive_clip(q, w)
+        out, _ = conservative_positive_clip_global(q, w)
+        keep = np.arange(q.shape[0]) != 5
+        assert float(np.asarray(col)[keep].sum()) > 0.0
+        np.testing.assert_array_equal(np.asarray(out)[keep],
+                                      np.asarray(col)[keep])
+        # the bad cell itself stays visible to the finite guard (-inf too)
+        assert not np.isfinite(float(out[5, 2]))
+        # and a finite field is returned exactly as before the change
+        q0, _ = self._spiky(seed=3)
+        ref = conservative_positive_clip_global(q0, w)[0]
+        resid = jnp.maximum(jnp.sum(conservative_positive_clip(q0, w)[0] * w)
+                            - jnp.sum(q0 * w), 0.0)
+        assert float(resid) > 0.0 and float(jnp.sum(ref * w)) == pytest.approx(
+            float(jnp.sum(q0 * w)), rel=1e-12)
+
     def test_identical_to_column_variant_when_no_negative_columns(self):
         from legoesm.core.conservation import (
             conservative_positive_clip, conservative_positive_clip_global,

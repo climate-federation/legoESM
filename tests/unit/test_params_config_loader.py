@@ -175,11 +175,13 @@ def test_atm_scalar_map_is_pipeline_threaded():
         "McFarlaneConfig": {"gravity_wave_drag": "mcfarlane"},
         "ZhangMcFarlaneConfig": {"convection": "zhang_mcfarlane"},
         "CLUBBParams": {"turbulence": "clubb", "clubb_prognostic": True},
+        "CAM6RidgeConfig": {"gravity_wave_drag": "cam6_ridge"},
     }
     resolved_attr = {
         "ZhangMcFarlaneConfig": "convection_config",
         "HinesConfig": "gwd_config",
         "McFarlaneConfig": "gwd_config",
+        "CAM6RidgeConfig": "gwd_config",
         "SBMConfig": "convection_config",
         "BechtoldConfig": "convection_config",
         "MorrisonConfig": "micro_config",
@@ -294,6 +296,8 @@ def test_atm_scalar_map_has_no_under_claim():
         ("CLUBBParams", "clubb_", {"turbulence": "clubb",
                                    "clubb_prognostic": True},
          lambda pipe, field: getattr(pipe.turbulence_config.params, field)),
+        ("CAM6RidgeConfig", "cam6_ridge_", {"gravity_wave_drag": "cam6_ridge"},
+         lambda pipe, field: getattr(pipe.gwd_config, field, None)),
         # Prescribed-ice surface: the flat scalar and the spec field share one
         # name, read back from the pipeline attribute of that name.
         ("PrescribedIceSurfaceConfig", "", {},

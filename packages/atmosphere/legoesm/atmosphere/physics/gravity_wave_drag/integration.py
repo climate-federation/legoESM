@@ -24,6 +24,7 @@ from legoesm.atmosphere.dynamics.gcm.spectral_pe import (
     SpectralHydrostaticState,
     spectral_pe_to_grid,
 )
+from legoesm.atmosphere.physics.gravity_wave_drag.cam6_ridge import cam6_ridge_gwd
 from legoesm.atmosphere.physics.gravity_wave_drag.config import GravityWaveDragConfig
 from legoesm.atmosphere.physics.gravity_wave_drag.e3sm_cam import (
     e3sm_cam_gwd,
@@ -86,6 +87,8 @@ def get_gwd_fn(config: GravityWaveDragConfig):
         return "lindzen", lindzen_gwd, config.lindzen
     elif config.scheme == "mcfarlane":
         return "mcfarlane", mcfarlane_gwd, config.mcfarlane
+    elif config.scheme == "cam6_ridge":
+        return "cam6_ridge", cam6_ridge_gwd, config.cam6_ridge
     elif config.scheme == "hines":
         return "hines", hines_gwd, config.hines
     elif config.scheme == "prognostic_spectral":
@@ -366,7 +369,7 @@ def _combined_gwd(
 
 def orographic_acceleration(scheme, output):
     """Return the orographic part of a single or composite GWD output."""
-    if scheme in _GWD_OROGRAPHIC_PARTS:
+    if scheme in _GWD_OROGRAPHIC_PARTS + ("cam6_ridge",):
         return output.du_dt, output.dv_dt
     return getattr(output, "sso", None)
 
@@ -435,7 +438,7 @@ def make_gwd_physics(
             "(it needs the per-cell area and threads its retained-tendency "
             f"carry there); got model_type={model_type!r}.")
     _require_height_form(height_form, model_type, gwd_config.scheme,
-                         ("mcfarlane", "none"))
+                         ("mcfarlane", "cam6_ridge", "none"))
     if model_type == "hydrostatic":
         return _make_hydrostatic_gwd(gwd_config, dt)
     elif model_type == "nonhydrostatic":
@@ -787,6 +790,31 @@ def mcfarlane_inputs(scheme_name, sigma_coord, grid, ncol, nlev,
     return kw
 
 
+def ridge_inputs(scheme_name, grid, ncol, nlev, tracers=None):
+    """CAM6 ridge inputs for a ``cam6_ridge`` call: the grid's per-cell ridge
+    table ``oro_ridges`` (ncol, nrdg, 5) and the ``tracers`` to diffuse (as
+    :func:`mcfarlane_inputs`).  Empty dict for any other scheme; a grid
+    without ridge data raises."""
+    if scheme_name != "cam6_ridge":
+        return {}
+    ridges = getattr(grid, "oro_ridges", None)
+    if ridges is None:
+        raise ValueError(
+            f"gravity_wave_drag='cam6_ridge' but {type(grid).__name__} carries "
+            "no ridge data (oro_ridges): set oro_ridge_path to the file built "
+            "by scripts/data/build_cam6_ridges.py (MPAS/Voronoi mesh only).")
+    ridges = jnp.asarray(ridges)
+    if ridges.shape[0] != ncol:
+        raise ValueError(
+            f"cam6_ridge: ridge table has {ridges.shape[0]} rows for {ncol} columns")
+    kw = {"ridges": ridges}
+    if tracers is not None:
+        kw["tracers"] = {
+            k: (q.data if hasattr(q, "data") else q).reshape(ncol, nlev)
+            for k, q in tracers.items()}
+    return kw
+
+
 def _gwd_tracer_tendencies(gwd_out, tracers, suffix="_gwd"):
     """``GWDOutput.dq_dt`` as a ``tracer_tendencies`` dict shaped like the
     state tracers (Field leaves keep the tracer's dims/units template)."""
@@ -934,8 +962,9 @@ def _make_mpas_gwd(
         z_full, z_half = _compute_heights_from_sigma(
             T_col, p_half_col, q_v=q_v_col, form=height_form)
         if height_form == "cam_fv":
-            # mcfarlane (the one scheme audited here) takes rho for its
-            # column dissipation diagnostic only: weight it by the layer mass.
+            # mcfarlane and cam6_ridge (the schemes audited here) take rho
+            # for their column dissipation diagnostic only: weight it by the
+            # layer mass.
             rho = _layer_mass_density(p_half_col, z_half)
         else:
             rho = _compute_rho(T_col, p_full_col, q_v=q_v_col)
@@ -988,6 +1017,12 @@ def _make_mpas_gwd(
                 z_full, z_half, rho, lat, dt, scheme_config,
                 h_topo_col=h_topo_col,
                 **e3sm_kw, **mcf_kw,
+            )
+        elif scheme_name == "cam6_ridge":
+            gwd_out = gwd_fn(
+                u_col, v_col, T_col, p_full_col, p_half_col,
+                z_full, z_half, rho, lat, dt, scheme_config,
+                **ridge_inputs(scheme_name, mesh, nCells, nlev, state.tracers),
             )
         else:
             gwd_out = gwd_fn(
