@@ -71,7 +71,7 @@ cloud, death mean), which ICON writes for `luse3d = .TRUE.`; every call is repea
 
 ## Controls
 
-Job @JOB@ (log `/burg-archive/glab/users/pg2328/_icon2_build/nwp_stoch_deep_sde/logs/oracle-@JOB@.out`, commit @SHA@), run against the committed bank, which job @BANKJOB@ made from the same files. Decisive lines:
+Job 11942232 (log `/burg-archive/glab/users/pg2328/_icon2_build/nwp_stoch_deep_sde/logs/oracle-11942232.out`, commit 22d81f2f38), run against the committed bank, which job 11942228 made from the same files. Decisive lines:
 
 | control | result |
 |---|---|
@@ -167,6 +167,13 @@ Settled together with the check of the harness (prompts `reviewA_codex.md`, `rev
 | B2 undefined output is overwritten with -999 after the call | A | A | A, in every path of the harness | A, done inside the call itself |
 | B3 settings: numpy seeds 101 to 110; dt 600 s, 1 s, 900 s, 0; numbers of cells as in the table; ties at the quantiles 1e-4, 0.1, 0.5, 0.9, 0.9999 of seven means; `deep_cap` takes the middle one of the means on a grid of 2401 points within 6 sqrt(n) that give the wanted count; planted change of a uniform (then 1e-12) | A | A | A, plus the exact bound of G1 and a check of the first index read with negative births | A plus both; the planted change is now a factor 0.5, so that it cannot be lost in rounding |
 | B4 `-fcheck=bounds` together with the preset locals; r8 is `-fdefault-real-8` alone | A | A | A | A |
+| C1 planted change of a uniform: factor 0.5 on the first flux draw of a cell with births and of one with a negative number of births; the element before it must change nothing | A | A | A | A |
+| C2 generator output beyond `nmaxstreams` is checked to be untouched, not overwritten; stop unless `NMaxStreams0` is 5120 | A | A | A | A |
+| C3 seed -2^31 stays out | A | A | A | A |
+
+(C1 to C3: second round of the check, `reviewA2_codex.out` and `reviewA2_glm.answer.txt`.)
+
+UNASKED: none known. There is no tolerance in this stage: every comparison is bitwise.
 
 ## Review record
 
@@ -195,14 +202,25 @@ GLM, two requests on the same commit: RULES.md and the ICON source, SHIP (`revie
 | NIT: about 19 %, not 25 %, of the cells of `mixed` are not deep | no share is claimed; the log line `reach` gives the numbers |
 | NIT: `cap` ends in an IndexError when no mean on the grid gives the count | kept: the job then fails, as it should |
 
-@ROUND2@
+Second round, both on c177b344d9. GLM (`reviewA2_glm.answer.txt`): SHIP. codex (job 11942199, `reviewA2_codex.out`): FIX; all its findings held and concern RULES.md, except the third row:
+
+| finding | by | what was done |
+|---|---|---|
+| BUG: upper bound of G1: a mean of 1.07e8 still fits, the bound is 2^31/20 - 1 | codex, GLM (NIT) | corrected |
+| BUG: T11 said "counts below 2^24"; 4e6 births already overflow the 4-byte integer of `CEILING` | codex | guard G5 |
+| RISK: the check that the generator leaves its state untouched began at the array size, not at `nmaxstreams` | codex | begins at `nmaxstreams`; new bank (only its manifest changed) |
+| BUG: the handoff said that only the generator needs double precision; the Poisson table fails too in single precision | codex | handoff, point 6 |
+| NIT: sign of the two diagnostics in T12 | codex | added |
+| RISK: `run planted ... \| grep -v ... \|\| fail` would hide a failure without `pipefail` | GLM | refuted: the script starts with `set -euo pipefail` (line 23) |
+
+@ROUND3@
 
 ## HANDOFF
 
 Branch `feat/icon2-nwp_stoch_deep_sde`, from origin/main 73fadbb1b3. Edit tree `/burg-archive/glab/users/pg2328/_icon2_nwp_stoch_deep_sde_edit`, job tree `..._job`; logs, prompts and small scripts
 (`push.sh` commits, pushes and moves the job tree; `oracle.sh` submits the oracle job) in `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/nwp_stoch_deep_sde/`.
 
-Stage A is done; oracle job @JOB@ on @SHA@ ends with `ORACLE_JOB_DONE` (`fixtures: 123/123 output arrays bitwise equal -> BITWISE` against the committed bank). Later commits change this file only.
+Stage A is done; oracle job 11942232 on 22d81f2f38 ends with `ORACLE_JOB_DONE` (`fixtures: 123/123 output arrays bitwise equal -> BITWISE` against the committed bank). Later commits change this file only.
 
 Next, stage B (hard port). To settle by vote first:
 1. Place: a new module under `packages/atmosphere/legoesm/atmosphere/physics/convection/`; the MINSTD generator and the Poisson draw in the same file or apart.
