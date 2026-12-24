@@ -249,7 +249,7 @@ comparison would not let pass.
 | K13 | arguments `month1`, `month2`, `weight1`, `weight2` | none: ICON's banked numbers are the inputs | the weights function is not ported |
 | K14 | none | the comparison is bitwise without libm hooks | none known |
 
-## Switches on traced state and their smooth form (stages C and D; votes 8, 9 and 12 to 18)
+## Switches on traced state and their smooth form (stages C and D; votes 8, 9 and 12 to 19)
 
 Search for switches: `grep -n "where\|clip\|minimum\|maximum\|trunc\|floor\|abs(" icon_kinne_aerosol.py`.
 Every hit is in the table or in the list below it.
@@ -399,7 +399,7 @@ Commit `3e5cce3da9`, the last one that touches the port (review rounds 1 to 6 of
 | claim | job, log | decisive line |
 |---|---|---|
 | the hard limit is ICON, bitwise | 11937643, `d15_compare_11937643.log` | `RESULT hard port: 9/9 kernel cases BITWISE (36/36 arrays, 195832 elements, ...)`, `RESULT mutants: 15 one-site mutants, 14 recorded as detected, 1 as not detected, 0 unexpected outcomes` |
-| as shipped, that is under XLA's ordinary flags, the hard limit differs from ICON in the last digits | 11937555 and 11937617, `d14_asshipped_11937555.log` (`compare_port.py` without `XLA_FLAGS`), `d14_shipped_11937617.log` (the same split by column), commit `425adf834a` | 0 of 36 arrays bitwise; largest relative difference 9.2e-16, in `clim` column 7 (negative profile) 2.03e-13; largest absolute 5.6e-17 in shortwave optical depth, 4.4e-16 in albedo and asymmetry factor (column 7: 2.8e-12 and 3.2e-12). Xeon Gold 6226R |
+| as shipped, that is under XLA's ordinary flags, the hard limit differs from ICON in the last digits | 11937555, `d14_asshipped_11937555.log` (`compare_port.py` without `XLA_FLAGS`, commit `425adf834a`); 11938124, `d18_finding_11938124.log` (the same split by column, commit `b67237a21c`) | 0 of 36 arrays bitwise. Jitted: largest relative difference 9.2e-16, in `clim` column 7 (negative profile) 2.03e-13; largest absolute 5.6e-17 in shortwave optical depth, 4.4e-16 in albedo and asymmetry factor (column 7: 2.8e-12 and 3.2e-12). Un-jitted, first dates: relative 6.5e-16, shortwave optical depth 1.1e-16, column 7 bitwise |
 | jitted equals un-jitted; the gaps are those of the table | 11937643 | `RESULT un-jitted equals jitted: BITWISE (4 arms, 9 cases, first date)`, `RESULT gap table equals the committed one` |
 | the scheme's tests pass | 11937645, `d15_pytest_11937645.log` | `95 passed in 170.93s` |
 | the tests of the default can fail | 11937649, `d15_smooth_mutants_11937649.log` | `RESULT smooth mutants: 17 of 17 seen as recorded` |
@@ -426,7 +426,7 @@ Ported routine `set_bc_aeropt_kinne`, from `banked/coverage.txt` and by construc
   dtype, of finite gradients, of the derivative at tiny divisors (against float64) and of a profile near the largest number.
 - The default in float32 with a profile whose sum over the 40 levels is above 3.4e38 / (`overlap_rel_width` * `dz_clim`), 6.8e37 at the
   default widths and 500 m: the scale of the integral ramp is infinite and the weights are 0 or NaN (D-g8, vote 18 S1). ICON's own
-  integral is infinite there too, unless the column holds less than 5 m of air inside the profile.
+  integral stays finite there only where it is smaller than that scale, that is where the column sees less than 1 % of the profile.
 - Heights with `|z*rdz_clim + 0.5| >= 2^31` and NaN heights (`INT` is processor-dependent there).
 - `MAX(INT(..),1)` cannot tell truncation from floor in any output: both give 1 for negative arguments.
 - OpenACC (`lacc=.TRUE.`): CPU build, `set_acc_host_or_device` returns `.FALSE.`.
@@ -586,9 +586,9 @@ Vote 10 (leftovers of stage C; codex job 11932635; GLM: `vote10_glm_answer.txt`)
 | G3 | exact numbers of the fixture `ramps` (A) | A | A | A | A |
 | G4 | the eight mutants of `smooth_mutants.py`, outside the test suite (A) | A | A | A | A |
 
-Votes 11 to 18 (stage D; codex jobs 11932991, 11933284, 11933768, 11934152, 11934889, 11936245, 11937557; GLM `d2_glm_answer.txt`,
-`d9_glm_answer.txt`, `d14_vote_glm_answer.txt`; questions in `d1_votes.md`, `d2_votes.md`, `d4_votes.md`, `d6_votes.md`, `d8_votes.md`,
-`d9_votes.md`, `d12_votes.md`, `d14_votes.md`):
+Votes 11 to 19 (stage D; codex jobs 11932991, 11933284, 11933768, 11934152, 11934889, 11936245, 11937557, 11938230; GLM
+`d2_glm_answer.txt`, `d9_glm_answer.txt`, `d14_vote_glm_answer.txt`, `d18_vote_glm_answer.txt`; questions in `d1_votes.md`, `d2_votes.md`,
+`d4_votes.md`, `d6_votes.md`, `d8_votes.md`, `d9_votes.md`, `d12_votes.md`, `d14_votes.md`, `d18_votes.md`):
 
 | id | question | Claude | GLM | codex | result |
 |---|---|---|---|---|---|
@@ -614,6 +614,9 @@ Votes 11 to 18 (stage D; codex jobs 11932991, 11933284, 11933768, 11934152, 1193
 | S1 | float32 overflow of the integral ramp's scale (D-g8): comment corrected and limit stated (A), ratio formed without the product (B), scale capped at the largest number (C) | A | A | A | A |
 | S2 | the numbers in the tests that no earlier vote names, listed below: accept (A) or change (B) | A | A | B (my text said "one four-layer column", they are two; "other numbers and tolerances are sound") | A, text corrected |
 | S3 | the independent check of the default stays outside the repository (A) or is committed as `port/independent_default.py` (B) | B | B | B | B |
+| T1 | the loss of optical depth has a second cause, thick layers that step over a thin maximum (D-c14): state both (A) or change the ramp (B) | A | A | A | A |
+| T2 | D-g9, the test that each width has a gap would accept a table of explicit zeros, which the script never writes: no change (A) or compare the values (B) | A | A | A | A |
+| T3 | D-g10, heights above 1e12 m: stays in rule K2 and under UNCOVERED (A) or also in the docstring (B) | A | A | A | A |
 
 The numbers of S2. `test_icon_kinne_aerosol_smooth.py`: heights 3250.5 m and 20250.5 m, 0.5 m inside the lookup ramps; for the optical-depth
 ramps the layer and band nearest to `0.5 * tau_width`; the two-layer column (800 and 200 m, optical depths 1, albedos 0.5 and 1, asymmetry
@@ -755,8 +758,21 @@ Measured by `d14_finding.py` (job 11937554).
 |---|---|---|---|
 | D-g8 | float32: the scale of the integral ramp still overflows before the integral where a column holds less than 5 m of air inside the profile; with an amplitude of 8.5e37 in level 1 and two layers of 2 m the weights are 0 instead of 0.47 each | true: 0.942 up to an amplitude of 6.8e37 and 0 above it; float64 gives 0.942 throughout. The comment in the code denied it. Aerosol extinction is nowhere near 1e37 in any unit; with layers of 100 m the hard form is NaN at 6.8e37 as well, and at 8.5e36 | comment corrected, limit in the docstring and under UNCOVERED; no guard that would never act (vote 18 S1, unanimous) |
 
-Settled before the last round, from the coordinator's list of audit points: the numbers in the tests voted on (vote 18 S2), the difference from
+Settled before round 7, from the coordinator's list of audit points: the numbers in the tests voted on (vote 18 S2), the difference from
 ICON under XLA's ordinary flags measured, the independent check committed (S3), the merge with today's main tested.
+
+Stage D, round 7 at `b67237a21c`: GLM (request `d16_glm_request.md`, answer `d16_glm_answer.txt`) "No BUG, no RISK found ... VERDICT: SHIP", two
+NITs; codex (job 11937901, answer `d16_codex_answer.txt`) finds the code, the independent reference, the votes and the logs in order, and
+FIX for texts, one of them in the draft of the pull request.
+
+| # | finding | check | outcome |
+|---|---|---|---|
+| D-c14 | "a column loses optical depth only with a surface near the top of the aerosol layer" is false: 1000 m layers from sea level step over a 500 m level that holds 399 of 400 parts of the profile | true: column optical depth 0.1 instead of 0.2; with 500 m layers, or with 98 parts instead of 399, 0.2 (job 11938124) | both causes stated below and in the pull request (vote 19 T1) |
+| D-c15 | "unless the column holds less than 5 m of air inside the profile" (float32 limit) has the same gap | true | UNCOVERED corrected |
+| D-c16 | the absolute 5.6e-17 holds for the jitted runs, un-jitted it is 1.1e-16 | true | both given, job 11938124 |
+| D-c17 | the draft named the optical depth where the asymmetry factor's ramp is in the scattering optical depth | true | corrected in the pull request |
+| D-g9 | `test_every_width_field_has_a_gap_in_the_bank` accepts a table of explicit zeros | REFUTED: `smooth_gaps.py` stores non-zero gaps only, an unmoved quantity is an empty dict and fails the test; the gap test compares the table with measured values | none (vote 19 T2) |
+| D-g10 | above 1e12 m gfortran's `INT` wraps and ICON reads level 1, the port gives 0; not in the docstring | true, recorded under rule K2 and UNCOVERED; not a height of an atmosphere | none (vote 19 T3) |
 
 ## HANDOFF
 
@@ -783,9 +799,9 @@ agent that did not write the code. Next: stage E, the independent audit.
   `"legoesm.ocean.physics.tidal_forcing"`.
 
 Known limits of the default (all recorded, decided by vote):
-- a mode whose column sees less than 1 % of its profile loses optical depth against ICON (half of it at 0.5 %). This needs a
-  surface near the top of the aerosol layer. It could happen over high terrain for a profile confined to the lowest
-  kilometres; the synthetic bank cannot say how often in Kinne's data.
+- a mode whose column sees less than 1 % of its profile loses optical depth against ICON (half of it at 0.5 %). This happens where the
+  surface lies near the top of the aerosol layer (high terrain, a profile confined to the lowest kilometres), and where model layers thicker
+  than the climatology's spacing step over a thin maximum (D-c14); the synthetic bank cannot say how often in Kinne's data.
 - the lookup has zero gradient in height over 99 % of each level: ICON's function is a staircase, the ramp is 1 % wide
   (vote 8 E4). `level_width = 1` interpolates between level centres.
 - `tau_width` is an absolute optical depth, not 1 % of something (vote 8 E8 gives the reason).
