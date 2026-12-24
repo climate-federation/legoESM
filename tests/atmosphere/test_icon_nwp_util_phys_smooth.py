@@ -125,8 +125,9 @@ def test_vapour_clip_alone_has_no_gap():
 
 @pytest.mark.parametrize("name, switch", SWITCHES, ids=IDS)
 def test_switch_gradient_at_the_default(name, switch):
-    """d(output)/d(position in the band): finite, non-zero, not the hard form's, and equal to finite differences
-    in both AD modes (``check_grads``) in every band column of the switch."""
+    """d(output)/d(position in the band): finite, non-zero and equal to finite differences in both AD modes
+    (``check_grads``) in every band column; not the hard form's in at least three (the C1 positive part has the
+    hard slope at one third of its band; the kink at t3 is weak because both saturation curves meet at 273.15 K)."""
     _, output, (inp, idx, step) = SWITCHES[name, switch]
     fx, st, cols = _columns(name, switch)
     fx = {k: v[cols] for k, v in fx.items()}
@@ -144,9 +145,20 @@ def test_switch_gradient_at_the_default(name, switch):
     g, h = tangent(DEFAULT), tangent(HARD)
     size = np.abs(g).max(axis=1)
     assert np.isfinite(g).all() and (size > 0.0).all()
-    assert (np.abs(g - h).max(axis=1) > 1e-3 * size).all()
+    assert (np.abs(g - h).max(axis=1) > 1e-5 * size).sum() >= 3
     check_grads(lambda s: f(s, DEFAULT) / size[:, None], (s0,), order=1, modes=["fwd", "rev"], eps=1e-4, atol=1e-5,
                 rtol=1e-5)
+
+
+def test_gradients_of_the_kernels_without_a_switch():
+    """swdir_s and rel_hum (WMO): derivative with respect to every input, on ordinary fixture points."""
+    fx = bank("swdir")[0]
+    check_grads(nup.swdir_s, tuple(jnp.asarray(fx[k][20:30]) for k in ("albedo", "swdifd_s", "sobs")), order=2,
+                modes=["fwd", "rev"], rtol=1e-4)
+    fx = bank("humidity")[0]
+    t, q, p = (jnp.asarray(fx[k][10, 10:20]) for k in ("temp", "qv", "exner"))
+    f = lambda a, b, c: nup.rel_hum(DEFAULT, 280.0 + 10.0 * a, 1.0e-2 * b, c)  # noqa: E731
+    check_grads(f, ((t - 280.0) / 10.0, q / 1.0e-2, p), order=2, modes=["fwd", "rev"], rtol=1e-4)
 
 
 # --------------------------------------------------------------------------- whole fixtures

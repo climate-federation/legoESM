@@ -31,6 +31,29 @@ the banked fixtures, with glibc ``exp`` / ``log`` hooks and the XLA flags of
 is kept; every MAX / MIN has gfortran 10.2's operand order, read per call site from the
 disassembly (RULES.md U5).  ICON's single-precision values are kept where ICON has them: the
 lapse-rate limit of the inversion search (U1) and the 1e-10 of ``set_qni`` (U2).
+
+DEFAULT = DIFFERENTIABLE (CLAUDE.md RULE 5), the five widths of the ICON ports:
+
+* ``positive_part_rel_width`` (0.01): every ``MAX(0, x)`` / ``MIN(0, x)`` pair of the gust formulas and of the
+  tracer update, as the C1 positive part with a band relative to the terms of ``x``; the tracer update books
+  the remainder ``x - pos``, so what the smoothing removes goes on to vapour, rain and snow;
+* ``limiter_rel_width`` (0.01): ``MIN(2, .)``, ``MIN(1, .)`` and ``MAX(tcm, 5e-4)`` of the gusts, the 100 % cap;
+* ``temperature_width_K`` (0.1 K): the slope kink of the IFS saturation pressure at ``t3``;
+* ``presence_width`` (1e-9 in the tracer's unit): the last clip of transport noise, ``q >= 1e-20`` in ``set_qnr/s``;
+* ``comparison_rel_width`` (0.01): the four comparisons of the inversion search (weights only).
+
+KNOWN DIFFERENCES (smooth default against ICON), measured per column on the banked fixtures and stored in
+``tests/atmosphere/icon_nwp_util_phys_smooth_gaps.json`` (switch by switch in RULES.md).  Largest values:
+
+* gusts 0.24 m/s (dynamic), 0.07 m/s (convective), friction velocity 3.6e-4 m/s;
+* ``rel_hum_ifs`` 9e-6 % at ``t3``, 0.20 % at the cap;
+* tracers: 1.7e-7 kg/kg on the stage A cases, 2.4e-5 kg/kg of vapour (of 8e-3) and 7.9e-6 kg/m^2/s of rain in
+  columns built to end within 1 % of exhausting the vapour; numbers 9e2 per kg (``set_qnr`` below 1e-9 kg/m^3);
+* inversion weights: up to 1 where a gradient sits on ICON's limit or ties with its neighbour.
+
+Invariants.  Convective water closes to round-off wherever it closes in ICON, except that snow within 1 % of
+exhaustion loses up to 0.15 % of (snow + deficit); the last clip removes up to 1.5e-10 kg/kg, unbooked, from
+values below 1e-9.  Nothing becomes negative.
 """
 from __future__ import annotations
 

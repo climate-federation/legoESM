@@ -3,9 +3,11 @@
 Scheme key `nwp_util_phys`. Source: ICON release-2026.10-public, commit 7de853356c,
 `src/atm_phy_nwp/mo_util_phys.f90` (944 lines, 12 routines): 10 m gust formulas, humidity helpers,
 the convective tracer-tendency update with clipping (`tracer_add_phytend`), and the inversion-height
-index. This file is the record of the port. **Stage A (this stage) built the compiled oracle and
-banked its fixtures; no JAX code exists yet.** Standalone kernels only: nothing is wired into a
-model, and ICON's water clip must not replace or be inserted into any host fixer (coordinator note).
+index. This file is the record of the port. Stage A built the compiled oracle and banked its
+fixtures, stage B the hard-form JAX port (`packages/atmosphere/legoesm/atmosphere/physics/
+icon_nwp_util_phys.py`), stage C its smooth default; see "Stage B" and "Stage C" below. Standalone
+kernels only: nothing is wired into a model, and ICON's water clip must not replace or be inserted
+into any host fixer (coordinator note).
 
 ## Oracle
 
@@ -57,18 +59,18 @@ Callees outside the file: `set_qnc/qni/qnr/qns` are already ported in the repo
 repo computes in `icon_graupel.py:469`; the port takes it as an argument (V4).
 `apply_ls_forc_nudge_qv` (src/atm_phy_les/mo_ls_forcing.f90:1373) is NOT part of this scheme (OPEN 1).
 
-## Rules found so far (stage A: from reading the source and from the oracle; emissions are for stage B)
+## Rules (found in stage A from the source and the oracle; the audit record of stage B is below)
 
 The NWP graupel table (`../graupel_1mom/port/RULES.md`) and the AES TMX rules T1, T2, T4
 (`../aes_tmx/RULES.md`) apply. New for this file:
 
-| id | Fortran pattern | guard | JAX emission (to implement) |
+| id | Fortran pattern | guard | JAX emission |
 |---|---|---|---|
 | U1 | `REAL :: lapse_lim`; `lapse_lim = grav/cpd*2._wp`; `dthetadz > lapse_lim` (:873, :881, :920) | default REAL = single precision in ICON's build | the threshold is `float(np.float32(2 g/cpd))` = 0.019522715359926224, NOT the double 0.01952271460423634; evidence: `inversion_f32edge` (4 columns between the two values) gives `k_inversion` 30,30,30,30 in the oracle and 27,25,21,16 in the `-fdefault-real-8` build (every job since 11922670) |
 | U2 | `set_qni = qi / 1e-10` (mo_2mom_mcrph_util.f90:2221) | default-REAL literal | already in the repo as `_icon_2mom._QNI_DIV` (float32 value); evidence: `set_qn.npz out_qni` differs in the r8 build at 4094 of 4096 points |
 | U3 | `sat_pres_water/ice` read `c1es, c3les, c3ies, c4les, c4ies` | module variables set by `init_satpres_coeffs(itype)` | coefficient set is a config input (`itype_satpres`, as in the repo's ICON microphysics configs); public helper `icon_switches.tetens_vapor_pressure(exp, c1es, c3, c4, tmelt, t)` |
 | U4 | `IF (temp > t3) ... ELSE IF (temp < (t3-23._wp)) ... ELSE` blend with `t_i = 250.16_wp` (:319-333) | `t3-23._wp` = 250.16000000000003, one ulp above the PARAMETER `t_i` = 250.16 | branch limit is the computed `t3 - 23`, the blend uses `t_i`; fixture rows at both values and their neighbours (`humidity.npz`, columns 0-3, levels 31-42); NEITHER strict comparison is observable: at `temp == t3-23` the blend weight is ~1e-30 and the result equals the ice branch bit for bit; at `temp == t3` the weight is exactly 1 and `e_ice + (e_water - e_ice)` returns the water value bit for bit (the subtraction is exact; measured: `rh_ifs == rh_wmo` at all 4 points with T = t3, job 11922849) |
-| U5 | `MAX(a,b)`, `MIN(a,b)` on reals: 20 sites (11 `tracer_add_phytend`, 6 `nwp_dyn_gust`, 1 each `calc_ustar`, `nwp_con_gust`, `compute_field_rel_hum_ifs`) | gfortran 10.2 -O0, one `maxsd`/`minsd` per site, operand order chosen per site (aes_tmx T2) | `icon_switches.fmax_gf10/fmin_gf10(p, q)` with `p` read per site from `banked/minmax_sites.txt` (objdump of the oracle object); where an input can show the order: `tracer_add_phytend` (column group 6 gives `rho*q + dt*tend` = -0.0, and the rain/snow rates are 0.0 and -0.0). In the gust formulas the -0.0 rows do NOT show it: the winds are squared, so every MAX/MIN operand there is +0.0 or positive (codex, round 6); the order at those six sites, at `calc_ustar` and `nwp_con_gust` has to come from the disassembly alone |
+| U5 | `MAX(a,b)`, `MIN(a,b)` on reals: 20 sites (11 `tracer_add_phytend`, 6 `nwp_dyn_gust`, 1 each `calc_ustar`, `nwp_con_gust`, `compute_field_rel_hum_ifs`) | gfortran 10.2 -O0, one `maxsd`/`minsd` per site, operand order chosen per site (aes_tmx T2) | `icon_switches.fmax_gf10/fmin_gf10(p, q)` with `p` read per site from `banked/minmax_sites.txt` (objdump of the oracle object); where an input can show the order: two sites of `tracer_add_phytend` only, the clip of the convective tracers (column group 6 gives `rho*q + dt*tend` = -0.0) and the last clip (measured in stage B by swapping one site at a time, job 11932127; the rain and snow rates 0.0 and -0.0 do NOT show it, corrected). In the gust formulas the -0.0 rows do NOT show it: the winds are squared, so every MAX/MIN operand there is +0.0 or positive (codex, round 6); the order at those six sites, at `calc_ustar` and `nwp_con_gust` has to come from the disassembly alone |
 | U6 | `pres = p0ref * EXP((cpd/rd)*LOG(p_ex))` | `cpd/rd` folded by the compiler | glibc `exp`/`log` hooks; fold `cpd/rd` in Python as one IEEE division |
 | U7 | `u**2`, `((temp - t_i)/(t3 - t_i))**2` | integer exponent 2 | `x*x` (gfortran expands; RULE 6 trap) |
 | U8 | `zrhox_clip(jc,jk) = zrhox_clip + MIN(0, zrhox(jc,jk,jt))` over `jt = 1..5`; `zwtr_clip_rate(jc)` summed over `jk = kstart_moist..kend` | sequential sums, fixed order (qv, qc, qi, qr, qs; top to bottom) | ordered Python loop over the five tracers / levels (aes_tmx T4), never `jnp.sum` |
@@ -86,7 +88,7 @@ stop one ulp below 1); `nwp_dyn_gust` uses `MERGE(fr_oce, 0, itune_gust_diag >= 
 `SELECT CASE` on a static integer (state-independent: port exactly); `MERGE(MIN(100, rh), rh, lclip)`
 on a static logical.
 
-## RULE 5 switches to smooth in stage C (identified, not implemented)
+## RULE 5 switches as identified in stage A (what was done: "Stage C")
 
 Branches on traced model state: `MAX(0, .)`/`MIN(., .)` of the gust formulas (uadd_sso, offset for
 itune 2, gust_nonlin, mtn_lim, tcm floor, convective shear); the three temperature branches of
@@ -102,8 +104,8 @@ per case. `inversion_height_index` returns integer indices chosen by comparisons
 Synthetic, seeded (numpy `default_rng`), no NaN or Inf anywhere (ICON defines no NaN handling
 here; the job refuses to write a file with a non-finite output). Keys: `in_*` inputs, `set_*`
 settings, `out_*` oracle outputs. Level index 0 = ICON `jk = 1` (model top); all indices stored in
-a fixture are ICON's 1-based values. 28 files, 4,522,635 bytes; with the four text files
-`banked/` is 4,539,085 bytes (job 11922867).
+a fixture are ICON's 1-based values. 28 files of stage A, 4,522,635 bytes (job 11922867), and
+five band files of stage C (job 11932244, 4,545,815 bytes in total); the 28 keep their content hashes.
 
 | file | routine(s) | content |
 |---|---|---|
@@ -118,6 +120,8 @@ a fixture are ICON's 1-based values. 28 files, 4,522,635 bytes; with the four te
 | `inversion_shallow.npz` | same | grid top 2500 m so the search reaches `jktop`; `jktop` 1 and 4 |
 | `inversion_exact.npz` | same | 17 columns with exact arithmetic (Exner 1, qc 0, levels at exactly 100 m and 3000 m above the base, 128 m spacing, dyadic temperature steps): `z(jk+1) == 100 + zsurf` and +-1 m, plateau ties and 2^-30 K asymmetries, `z(jk) == 3000 + zsurf` and +-1 m, the two controls just outside the float32/float64 gap, none / one / two inversions, strong layers the search never tests, and a first candidate that fails only because the layer below it (the initial `dthetadz(1)`) is stronger |
 | `inversion_f32edge.npz` | same | 5 columns whose only strong gradient lies in (double, float32] of 2g/cpd (U1): four at the midpoint, one exactly ON the float32 value, where the strict `>` decides |
+
+| `band_gusts`, `band_con_gust`, `band_humidity`, `band_phytend`, `band_inversion` (stage C, vote B7; 23 kB) | the same entries | one group of four columns per smoothing switch, placed at 10, 33, 60 and 90 % of the one-sided 1 % bands (or at -80, -30, 10 and 60 % of the half width of the two-sided ones), quiet otherwise; `set_switch` names the switch of each column. `rh_cap` is a sweep of 24 vapour values across 100 %. ICON has no bands: these are ordinary hard outputs |
 
 Layouts not banked: gscp 5 and 6 (same code lines, other index values).
 The `sbm_l2moment_noconv` case is an explicit fixture setting, not an ICON production state: ICON leaves
@@ -378,6 +382,149 @@ GLM: two rounds on the `tracer_add_phytend` fixtures, both FIX, all points that 
 third request was refused five times by the service (HTTP 429, rate limit), so the last fixture
 set has no GLM verdict. GLM did not review the wrapper code (it cannot read files and the
 service was rate-limited for most of the stage).
+## Stage B: hard-form port
+
+Module `packages/atmosphere/legoesm/atmosphere/physics/icon_nwp_util_phys.py`; comparison
+`port/compare_port.py` (`--jit`, `--mutants`, `--sites`); tests `tests/atmosphere/test_icon_nwp_util_phys.py`.
+
+Search before building (RULE 4), over `packages` and `src`: `add_phytend|phytend|inversion_height|swdir|
+direct_down|convective_gust|wind_gust|friction_velocity(` finds no 10 m gust diagnostic, no tracer update of
+this kind and no inversion search (`simple_lw_inversion_height` is the DYCOMS isoline of 8 g/kg total
+water). Reused: `icon_switches` (`fmax_gf10`, `fmin_gf10`, `Switches`, `clip_q`, `if_`,
+`tetens_vapor_pressure`), `core.smooth`, `profile_metrics.safe_sqrt_nan`, ICON's saturation coefficients and
+`rdv` from the public `icon_cloud_cover_constants`, the `set_qn*` constants from the public
+`icon_2mom_constants`.
+
+Evidence (commit c5cc5b74c0): `RESULT port-vs-oracle hard, jit=False: 205 arrays of 32 files, 205 BITWISE, 0
+differ` (job 11932303), the same with `jit=True` (11932304), `RESULT mutants 7 of 7 caught in exactly the
+expected files` (11932305). Flags: x64, `--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp`, glibc
+`exp` / `log` hooks. The first run of the port (11932082, commit fe2b865936) was already bitwise on the 188
+arrays of stage A, so no rule needed a repair.
+
+Not compared: columns outside the stored column range (the port has no column range, vote A4; ICON's own
+restraint there is an oracle gate), `virtual_temp.npz` and `out_vap_pres` (replaced routines, below).
+
+Audit record per rule:
+
+| rule | source span | assumption | evidence | known failure condition |
+|---|---|---|---|---|
+| U1 | :873, :881, :920 | default REAL is single precision | mutant "lapse limit in double" changes exactly `inversion_f32edge` | an ICON built with `-fdefault-real-8` |
+| U2 | mo_2mom_mcrph_util.f90:2221 | as U1 | mutant "set_qni divides by the double 1e-10" changes exactly `set_qn` and the four cases with `l2moment` and convection | as U1 |
+| U3 | :293, :325-330 | `ipsat` = 1 (Tetens) | `humidity.npz` for both coefficient sets, bitwise | `ipsat` 2 (Murphy and Koop) is not ported |
+| U4 | :319, :324-333 | `t_i` and `t3-23` one ulp apart | mutant "t_i = t3-23" changes exactly `humidity` | none known |
+| U5 | 20 sites | gfortran 10.2 `-O0` | order read from `minmax_sites.txt`, `p` = destination register; checked by codex (all 20); by data at 2 of the port's 16 call sites (job 11932127) | another compiler or `-O2` may choose another order; visible only for signed zeros and NaN |
+| U6 | :291, :322 | glibc `exp`, `log` | bitwise with the hooks; XLA's own functions differ by round-off | without the hooks |
+| U7 | all `**2` | expands to `x*x` | bitwise | none |
+| U8 | :619-667 | sequential sums | bitwise; order qv, qc, qi, qr, qs and top to bottom (`lax.scan`) | none |
+| U9 | :195-241 | routine replaced | difference measured, below | - |
+| U10 | all loops | levels above `kstart_moist` untouched, ART loop from level 1 | bitwise on the `kstart5` cases; `test_levels_above_k_start_keep_their_input` | the caller must slice partial column blocks itself |
+| U11 | indices | static 0-based positions (`IconPhytendSetup`), `None` = absent | bitwise on all layouts, incl. the three nested ones | layouts of gscp 5, 6 not banked |
+| U12 | :848-942 | `jktop <= jkbot - 3` (ICON would read above `jktop`): `ValueError` | bitwise on 4 stage A inversion files + the band file; results stay ICON's 1-based indices | NaN profiles |
+| U13 | :674-675, :709 | dead code | not emitted | - |
+
+Replaced routines, measured on the fixtures (job 11932303): `thermo.density_temperature` differs from ICON's
+`virtual_temp` by at most 2.9e-4 K (1.1e-6 relative, all five argument sets), `thermo.
+vapor_pressure_from_specific_humidity` from `vap_pres` by at most 0.17 Pa (3.5e-5 relative). Both come from
+`R_d` 287.05 against ICON's `rd` 287.04. For information only: the repo's `thermo.relative_humidity` (another
+saturation curve) differs from `rel_hum` by up to 19 % relative over 180-320 K.
+
+Different from ICON on purpose (votes A5, A6): `itune_gust_diag` outside 1..4 raises `ValueError` (ICON runs
+on: 0 acts as 1, 5 as 1 with the ocean shift; the arithmetic of both is still compared bitwise through the
+private `_dyn_gust`); `inwp_gscp` outside ICON's own namelist range -1..9 raises, as in ICON.
+
+### Review at the end of stage B
+
+codex, commit de68dd3bbd, job 11932152: FIX, two findings about the port and two about the harness; operand
+order of all 20 sites, the statement-by-statement comparison, the inversion loop, the masks and the two open
+findings of stage A round 6 confirmed.
+1. `inwp_gscp` was limited to 0..8 (vote A6); ICON's namelist allows -1..9 (mo_nwp_phy_nml.f90:478). HELD,
+   fixed, test with -1, 0, 9.
+2. ART switched on with `nconv_tracer` 0 and no ART arrays raised; ICON's loop runs zero times. HELD, fixed,
+   test.
+3. The mutant control accepted any subset of the `phytend_*` files. HELD: exact file names now.
+4. An empty comparison would have counted as bitwise. HELD: it is an error now.
+GLM_B_PLACEHOLDER
+agy (Gemini): not available on 2026-12-24.
+
+### Votes of stages B and C (author Claude / GLM / codex; prompt and answers `vote4_*`)
+
+| id | decision | Claude | GLM | codex | result |
+|---|---|---|---|---|---|
+| A1 | one module `physics/icon_nwp_util_phys.py` (a) / three modules by process (b) | a | a | a | a |
+| A2 | inversion level indices 1-based as the consumer `icon_cloud_cover.kcinv` (a) / 0-based (b) | a | a | a | a |
+| A3 | tracer positions 0-based in a static NamedTuple (a) / 1-based (b) | a | a | a | a |
+| A4 | column range left to the caller (a) / arguments of the port (b) | a | a | a | a |
+| A5 | `itune_gust_diag` outside 1..4: `ValueError` (a) / accept (b) | a | b | a | a, with 0 and 5 still compared through the private kernel (codex) |
+| A6 | `inwp_gscp` outside the legal range: `ValueError` (a) / accept (b) | a | a | a | a; the range is ICON's -1..9 (review) |
+| A7 | `set_qn*`: four formulas in the new module, constants from `icon_2mom_constants()` (a) / refactor `_icon_2mom.py` (b) / retype (c) | a | b | a | a |
+| A8 | saturation coefficients from `icon_cloud_cover_constants` (a) / another private table (b) | a | a | a | a |
+| A9 | `t3`: new constant (a) / existing `constants.T_triple_ifs` (b) | b | b | b | b |
+| A10 | `SQRT(u**2+v**2)`: `safe_sqrt_nan` (a) / `jnp.sqrt` (b) | a | a | a | a |
+| B1 | smooth clip: book the remainder `x - pos` (a) / a second smooth function (b) | a | a | a | a |
+| B2 | last clips: absolute band `presence_width` (a) / relative to the value itself (b) / other (c) | a | a | a | a |
+| B3 | `q >= 1e-20` in `set_qnr/qns`: the ramp `_icon_2mom.py` uses (a) / other (b) | a | a | a | a |
+| B4 | `rel_hum_ifs`: smooth the `t3` end only (a) / both ends (b) | a | a | a | a |
+| B5 | inversion: hard integers only (a) / additionally smooth level weights (b) | b | b | b | b |
+| B6 | one config with the five shared widths, tunables excluded pending tiers (a) / one per kernel (b) | a | a | a | a |
+| B7 | band columns: new fixtures through the compiled oracle (a) / built in the test (b) | a | a | a | a |
+
+codex's extra points: the relative band vanishes where all terms are zero (B1): there `clip_q` keeps value 0
+with derivative 1, as in the other ICON ports; snow exhaustion is not paid for (B1): as in ICON, tested; "none
+found" and the entrainment base need separate weights (B5): done.
+
+## Stage C: smooth default
+
+The five width fields of the ICON ports (`IconNwpUtilPhysConfig`), all 0 = `ICON_NWP_UTIL_PHYS_HARD_LIMIT`
+= ICON. Gaps: `|default - hard|` per column, `tests/atmosphere/icon_nwp_util_phys_smooth_gaps.json` (written by
+`port/smooth_gaps.py`, job 11932306, commit c5cc5b74c0). "Band" is the largest gap on the four or more band
+columns of that switch, "all" the largest on the 28 stage A files.
+
+| site (mo_util_phys.f90) | ICON | smooth form | width | band | all |
+|---|---|---|---|---|---|
+| `uadd_sso` :88 | `MAX(0, V_env - V_1)` | C1 positive part, band 1 % of `V_env + V_1` | positive_part_rel_width 0.01 | 1.5e-2 m/s | 0.24 m/s for all gust switches together (`gusts`) |
+| `offset`, itune 2 :95 | `MAX(0, 6 - uadd_sso)` | same, band 1 % of `6 + uadd_sso` | positive_part_rel_width | 1.3e-3 m/s |  |
+| `gust_nonlin` :103 | `MIN(2, 0.2 (ff10m - offset))` | C1 minimum, band 1 % of the mean | limiter_rel_width 0.01 | 1.8e-3 m/s |  |
+| `gust_nonlin` :103 | `MAX(0, .)` | C1 positive part, band 1 % of `0.2 (ff10m + offset)` | positive_part_rel_width | 2.7e-3 m/s |  |
+| `mtn_lim` :105 | `MIN(1, 2 - base/lim)` | C1 minimum | limiter_rel_width | 3.0e-2 m/s |  |
+| `mtn_lim` :105 | `MAX(0, .)` | C1 positive part, band 1 % of `2 + base/lim` | positive_part_rel_width | 8.9e-2 m/s |  |
+| `calc_ustar` :125 | `MAX(tcm, 5e-4)` | C1 maximum | limiter_rel_width | 1.1e-4 m/s in u*, 1.1e-3 m/s in the gust | 3.6e-4 m/s in u* |
+| `nwp_con_gust` :152 | `MAX(0, V_850 - V_950)` | C1 positive part, band 1 % of the sum | positive_part_rel_width | 1.8e-2 m/s | 6.9e-2 m/s |
+| `rel_hum_ifs` :324 | `IF (temp > t3)` | weight of the blend uses a C1 `MIN(T, t3)`, band +-0.05 K | temperature_width_K 0.1 | 9.0e-6 % RH | 1.6e-6 % RH |
+| `rel_hum_ifs` clip :499 | `MIN(100, rh)` | C1 minimum, band +-1 % | limiter_rel_width | 0.20 % RH | 0.15 % RH |
+| tracer clip :625, :628 | `MAX(0, rho q + dt tend)`, `MIN(0, .)` booked | C1 positive part, band 1 % of `rho q + dt |tend|`; the remainder is booked | positive_part_rel_width | 5.9e-7 kg/kg (qc 2e-4); none for vapour itself, what is removed comes straight back | 1.7e-7 kg/kg (`gscp1_detrain`) |
+| vapour deficit :655-656 | `MIN(0, rho q_v)`, `MAX(0, .)` | same split | positive_part_rel_width | 2.4e-5 kg/kg vapour (of 8e-3), 7.9e-6 kg/m2/s rain | none |
+| rain :663-664 | `MAX(0, rain + clip)`, `MIN(0, .)` | same split | positive_part_rel_width | 7.4e-7 kg/m2/s, moved to snow | none |
+| snow :665 | `MAX(0, snow + rest)` | C1 positive part | positive_part_rel_width | 3.7e-7 kg/m2/s, lost | none |
+| ART tracers :744 | `MAX(0, c + dt tend/rho)` | C1 positive part, band 1 % of the two terms | positive_part_rel_width | 3.0e-10 kg/kg (of 1e-7) | 1.8e-9 |
+| last clip, mass :761 | `MAX(0, q)` | C1 positive part, absolute band 1e-9 | presence_width 1e-9 | 1.5e-10 kg/kg | 1.5e-10 kg/kg |
+| last clip, numbers :774 and bins :787 | `MAX(0, n)` | same | presence_width | 1.5e-10 per kg | as above |
+| `set_qnr` :2234 (mo_2mom_mcrph_util) | `IF (qr >= 1e-20)` | C1 ramp over 1e-20 .. 1e-20 + 1e-9 kg/m3 | presence_width | 80 per kg | 68 per m3 (`set_qn`); 9.0e2 per kg where rho is small (`twomom_detrain_dt1`) |
+| `set_qns` :2252 | `IF (qs >= 1e-20)` | same | presence_width | 13 per kg | 11 per m3 |
+| inversion :920 | `dthetadz > lapse_lim` | C1 step above the limit, band 1 % of the sum | comparison_rel_width 0.01 | weight 0.97 | weight 1.0 |
+| inversion :920 | `z > 100 + zsurf` | C1 step, band 1 % of (height above ground + 100) | comparison_rel_width | weight 0.97 |  |
+| inversion :933 | `z > 3000 + zsurf` | C1 step, band 1 % of (height above ground + 3000) | comparison_rel_width | weight 0.97 |  |
+| inversion :922 | `d2 > d3`, `d2 > d1` | C1 steps, band 1 % of the sum | comparison_rel_width | weight 0.97 each |  |
+
+State-independent, ported exactly: `SELECT CASE (itune_gust_diag)`, `MERGE(fr_oce, 0, itune >= 3)`,
+`MERGE(MIN(100, rh), rh, lclip)`, every scheme and layout switch of `tracer_add_phytend`, level ranges.
+No switch: `swdir_s`, `rel_hum`, `set_qnc`, `set_qni`, the accumulations.
+Cold end of `rel_hum_ifs` (`T < t3-23`): left as in ICON; the squared weight joins the ice curve with zero
+slope, so it is C1 already (vote B4). The `SQRT` of a wind speed has a cone at zero wind; its derivative there
+is taken as 0 (value unchanged, vote A10).
+
+What the smoothing does to invariants:
+- Water in `tracer_add_phytend`: the C1 clip never exceeds `MAX(0, x)` and books exactly what it removes, so the
+  budget closes to round-off in every column in which it closes in ICON (`test_water_closes_wherever_it_closes_in_icon`).
+  Exception: when snow itself is the last payer and ends within 1 % of zero, up to 4/27 % of (snow + deficit) is
+  lost. Where rain and snow cannot pay, water is created, as in ICON.
+- The later clips of transport noise (mass tracers without convective tendency, numbers, bins) remove at most
+  1.5e-10 kg/kg (or 1.5e-10 per kg) from values between 0 and 1e-9; that water is not booked, like the negative
+  values ICON sets to zero.
+- No tracer, rate or gust becomes negative. Vapour may rise by the booked remainder.
+- `inversion_level_weights`: a tie or a gradient just above the limit gives a small weight where ICON's strict
+  comparison decides fully, so the weight gap reaches 1 at such columns (`inversion_exact`, `inversion_f32edge`);
+  this is the nature of an index and has no smaller smooth form.
+
 ## OPEN FOR COORDINATOR (not decided here)
 
 1. `apply_ls_forc_nudge_qv` (src/atm_phy_les/mo_ls_forcing.f90:1373-1432): `tracer_add_phytend`
@@ -388,61 +535,38 @@ service was rate-limited for most of the stage).
    Fortran (U1 `lapse_lim`, U2 the `1e-10` of `set_qni`), where it must and does differ. The port
    will match ICON as built (float32 values at those two sites). If the promoted behaviour were
    wanted instead, that would be a difference from ICON.
-3. `inversion_height_index` returns integer level indices selected by comparisons on traced state.
-   RULE 5 asks for a smooth default at such switches, but an integer index has no smooth form;
-   what stage C delivers for this routine (hard only with the reason recorded, or an additional
-   continuous diagnostic) is a design decision.
-4. `tracer_add_phytend` is the routine whose clip the coordinator note keeps out of every host
-   fixer. Its smooth default (stage C) will not conserve water exactly; the size is measured then.
-5. V8.2 / V8.3: GLM accepts replacing `virtual_temp` and `vap_pres` by the repo helpers only if the
-   measured difference is exactly zero. It will not be zero (read from the constants, not yet
-   measured): the repo's `R_d` is 287.05, ICON's `rd` 287.04, `R_v` is 461.51 in both, so the
-   factor of qv is 0.6077687 in `thermo.density_temperature` and 0.6078247 in ICON (9.2e-5
-   relative), and `epsilon` differs by 3.5e-5 relative in the vapour-pressure helper.
-   The brief's rule (reuse repo thermodynamic helpers and measure the difference) and the 2:1 vote
-   say "replace"; stage B measures the number on the banked fixtures.
+3. `inversion_height_index` returns integer level indices selected by comparisons on traced state. Vote B5
+   (3:0): the integer routine stays as ICON has it, and `inversion_level_weights` gives the differentiable
+   form (weights per level, one-hot at ICON's index for width 0). Whether `icon_cloud_cover` should one day
+   take weights instead of `kcinv` is a wiring decision. The JSON row counts the routine as differentiable
+   on the strength of the weights.
+4. `tracer_add_phytend` is the routine whose clip the coordinator note keeps out of every host fixer. Its
+   smooth default does conserve convective water (see "Stage C"); the exception is snow within 1 % of
+   exhaustion.
+5. V8.2 / V8.3: GLM accepted replacing `virtual_temp` and `vap_pres` by the repo helpers only if the measured
+   difference is exactly zero. Measured: 2.9e-4 K and 3.5e-5 relative, from `R_d` 287.05 against ICON's 287.04.
+   The brief's rule and the 2:1 vote stand: replaced.
 
 ## HANDOFF
 
-Stage A is complete (oracle, controls, banked fixtures, this record); nothing of stages B-E exists.
+Stages A, B and C are complete; stage D (final review by codex and GLM, pull request) has not started.
 
-- Branch `feat/icon2-nwp_util_phys`, pushed. Harness commits, oldest first: 35e175e11d, 66bcaca565,
-  b6d2462ff8, b06fc3f604, 40430eeb9d, 13da4ecd6e, c2f3ebb645, ee112c1591, 1ad2242bf7, d060e2cd47
-  (the banked data come from the last one, job 11922867); the commit that adds the banked data
-  and this text follows it (the stage's final answer names the head and the job that reproduced
-  the banked files on it).
-- Edit tree `/burg-archive/glab/users/pg2328/_icon2_nwp_util_phys_edit`, job tree
-  `/burg-archive/glab/users/pg2328/_icon2_nwp_util_phys_job`, build output
-  `/burg-archive/glab/users/pg2328/_icon2_build/nwp_util_phys/out/<job id>/`, logs, vote and
-  review prompts and answers `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/nwp_util_phys/`
-  (`jobids.txt` lists every job of this stage).
+- Branch `feat/icon2-nwp_util_phys`, pushed. Edit tree `/burg-archive/glab/users/pg2328/_icon2_nwp_util_phys_edit`,
+  job tree `..._job`, oracle build output `/burg-archive/glab/users/pg2328/_icon2_build/nwp_util_phys/out/<job id>/`,
+  logs, prompts and answers `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/nwp_util_phys/` (`jobids.txt`
+  lists every job; `submit.sh <label> "<command>" ...` pushes, moves the job tree and submits).
+- Files: the module `packages/atmosphere/legoesm/atmosphere/physics/icon_nwp_util_phys.py`, its registration in
+  `param_collector.SPEC_MODULES`, `port/compare_port.py`, `port/smooth_gaps.py`, `tests/atmosphere/
+  test_icon_nwp_util_phys.py`, `test_icon_nwp_util_phys_smooth.py`, `icon_nwp_util_phys_smooth_gaps.json`, the
+  oracle harness and `banked/`, `docs/icon_port/schemes/nwp_util_phys.json`.
 - Run the oracle: `sbatch -o <log> --export=ALL,WT=<job tree>,EXPECT_SHA=<full sha>
-  scripts/cluster/icon_physics/build_run_nwp_util_phys_oracle.sbatch` (about 15 s). It rebuilds the
-  three libraries, regenerates all fixtures, runs every gate, and compares the fresh oracle outputs
-  with `banked/`; the lines to look for are `RESULT compare-r8 BITWISE ... all present and nowhere
-  else`, `RESULT selftest 10 planted failures rejected`, the last `RESULT compare BITWISE on every
-  array of 28 files` (fresh against banked) and `ORACLE_JOB_DONE`.
-- Done, with the proving lines (job 11922867): see Evidence. Earlier runs, for the record:
-  11922650 (failed: humidity Inf, saturation coefficients not initialised); 11922666, 11922670,
-  11922703, 11922768, 11922789, 11922823, 11922849 (complete; each superseded by the next fixture
-  set); 11922684, 11922715, 11922726, 11922771, 11922799, 11922827, 11922855 (each reproduced the
-  then banked set bitwise on the commit that held it).
-- Reviews: codex 6 rounds (limit reached, last verdict FIX, its findings fixed, not re-reviewed);
-  GLM 2 rounds (FIX, fixed; third round refused by the service). See "Where the reviews stand".
-  Stage B should start with one codex and one GLM look at the final fixture set.
-- Next (stage B, hard port): one JAX module (search first, RULE 4: the scout found no existing
-  code for gusts, swdir_s, the IFS blend, the inversion index or tracer_add_phytend), bitwise
-  against every `out_*` here, reading `set_*` for the configuration (tracer indices are ICON's
-  1-based values and must be taken from `set_*`, never derived from `inwp_gscp`: three cases run a
-  scheme on another scheme's layout). Start with the pointwise kernels (gusts, con_gust, swdir,
-  rel_hum for both coefficient sets, reusing `icon_switches.tetens_vapor_pressure`), then
-  `inversion_height_index` (U1, U12), then `tracer_add_phytend` (U5, U8, U10, U11; reuse the repo's
-  `set_qn*` ports and check them alone on `set_qn.npz` first). Derive the MAX/MIN operand order
-  per site from `banked/minmax_sites.txt` (U5). Measure and record the differences of the two
-  replaced routines (OPEN 5). The comparison must mask the undefined INTENT(OUT) elements (U10:
-  `set_written` of `virtual_temp.npz`, the stored column ranges of the inversion files) and needs
-  a one-site mutant control.
-- Open votes: none. Votes stage B will need: 0-based or 1-based level indices returned by the
-  inversion kernel (U12); whether the port accepts `itune_gust_diag` outside 1..4 as ICON does
-  (W1) or raises (repo dispatch rule); module name and location.
+  scripts/cluster/icon_physics/build_run_nwp_util_phys_oracle.sbatch` (about 15 s); look for the last `RESULT
+  compare BITWISE on every array of 33 files` and `ORACLE_JOB_DONE` (job 11932307 on commit c5cc5b74c0).
+- Port against oracle: `compare_port.py <banked>` with the flags in its docstring, `--jit`, `--mutants`,
+  `--sites`. New gap table after any change of a smooth form: `smooth_gaps.py <banked> <out.json>`.
+FINAL_RUNS_PLACEHOLDER
+- Still owed to the review: GLM has not seen the port (service answered HTTP 429 to every request of
+  2026-12-24 after the vote); stage D must get its verdict. codex saw the hard form once (FIX, all four
+  findings fixed), not the fixes and not stage C.
+- Open votes: none.
 - OPEN FOR COORDINATOR: items 1-5 above.
