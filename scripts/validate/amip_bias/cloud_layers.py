@@ -199,6 +199,7 @@ def resolved_cloud_config(exp):
         cam6_rad_specified_nc=exp.get("cloud_cam6_rad_specified_nc"),
         cam6_rad_prognostic_nc=exp.get("cloud_cam6_rad_prognostic_nc"),
         cam6_rad_gate_log_width=exp.get("cloud_cam6_rad_gate_log_width"),
+        cam6_saturation_curves=exp.get("cam_saturation_curves"),
         cap_floor_on=exp.get("cloud_cap_floor_on"),
         cap_floor_lat_deg=exp.get("cloud_cap_floor_lat_deg"),
         cap_floor_p_max_pa=exp.get("cloud_cap_floor_p_max_pa"),

@@ -101,9 +101,9 @@ _RESOLVERS = {
          {"turbulence": "louis"}, {"turbulence": "tke"},
          {"turbulence": "holtslag_boville"},
          # CLUBB_HOST_CHOICES are legal only with the liquid partition, which
-         # needs the MPAS macro/micro sub-cycle (validate_strict).
-         dict(**_MPAS, turbulence="clubb", clubb_prognostic=True,
-              clubb_liquid_partition=True, cld_macmic_num_steps=3)],
+         # needs the MPAS macro/micro sub-cycle and its cloud scheme
+         # (validate_strict).
+         _MG],
     ),
     "convection_config_for": (
         lambda c: pp.convection_config_for(c),

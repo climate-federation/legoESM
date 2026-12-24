@@ -613,6 +613,10 @@ def _wrap_five(host_fn, config, five, model_type, dt, column_mesh, need_rad,
         raise ValueError("FIVE does not pass the host omega to the fine CLUBB yet")
     if config.microphysics.scheme == "ifs_cloudsc":
         raise ValueError("FIVE is not built with ifs_cloudsc (no convection replay hand-off)")
+    if config.height_form != "pressure_thickness":
+        raise ValueError("FIVE is not audited for height_form="
+                         f"{config.height_form!r} (its own convection call and "
+                         "replay keep the pressure-thickness heights)")
     if host_coord is None:
         raise ValueError("FIVE needs the host vertical coordinate (five_host_coord), "
                          "a hybrid sigma-pressure coordinate")
