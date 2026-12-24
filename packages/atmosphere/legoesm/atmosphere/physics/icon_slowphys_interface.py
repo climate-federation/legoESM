@@ -65,8 +65,8 @@ KNOWN DIFFERENCES
      Broken: the total water of the diagnosed cloud.  Inside the band of the two clips it is
      short by up to 0.3 % of that phase's condensate.  For condensate below about 1.01 zcldlim up
      to 3e-11 kg/kg appear on top of ICON's own surplus: where the floor of the ice share exceeds
-     the condensate, a phase that is absent is charged a part of the vapour deficit and the clip
-     refuses it (ICON: 2.8e-10 kg/kg in fixture cldcov_synth); the smooth floor and the smooth
+     the condensate, a phase that is (nearly) absent is charged a part of the vapour deficit and
+     the clip refuses it (ICON: 2.8e-10 kg/kg in fixture cldcov_synth); the smooth floor and the smooth
      vapour limiter each make that part a little larger.
      Slopes: a one-sided band starts with slope 0 and must reach ICON's value at its end, so
      inside it the slope exceeds ICON's, up to about 4/3 times (positive parts) and 27/16 times

@@ -122,7 +122,7 @@ each site, both edges included, and finds no jump of value or slope at the defau
 What the smooth form does not keep (codex, stage D round 1; each measured by a test):
 
 - Water of the diagnosed cloud. Short by up to 0.3 % of a phase's condensate inside the band of the clips (vote C6). And up to 3e-11 kg/kg more than
-  ICON creates, for condensate below about 1.01 `zcldlim` (the edge of the band is 1.005 / 0.995): where the floor of cldcov :554 exceeds the condensate, a phase that is absent is charged a
+  ICON creates, for condensate below about 1.01 `zcldlim` (the edge of the band is 1.005 / 0.995): where the floor of cldcov :554 exceeds the condensate, a phase that is (nearly) absent is charged a
   part of the vapour deficit, the clip at zero refuses it, and that water appears. ICON does this below `zcldlim` (2.8e-10 kg/kg in
   `cldcov_synth`, column 3). The smooth floor, up to 0.25 % above ICON's between 0.99 and 1.01 `zcldlim`, adds at most 2.5e-11; the smooth vapour
   limiter, up to 2.5e-4 qv above ICON's, adds at most 2.8e-12 (at its tie qv <= condensate / 0.9). Examples with ICON at 0: qv = `qi_tot` = 1e-8:
