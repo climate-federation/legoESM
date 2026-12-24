@@ -172,12 +172,12 @@ Logs in `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/nwp_cloud_diag_fs
   BITWISE`, again `BITWISE` against `r8` and `cov`, `RESULT banked minmax_sites.txt: identical`,
   `ORACLE_JOB_DONE`. The `.npz` have not changed since job 11922702 (reproduced bitwise by
   every later job: 11922718, 11922734, 11922767, 11922790, 11922815, 11922825).
-* Job 11922825 (commit 7846d11432, node g006, after review round 3) is the source of the
-  banked text files (`manifest.txt`, `census.txt`, `coverage.txt`). It ended `ORACLE_JOB_FAILED`
-  on purpose, on exactly two gates, `banked coverage.txt moved or missing` and `banked
-  census.txt moved or missing` (a census row had been relabelled); all other lines as before:
-  `253/253 ... BITWISE` against `r8`, `cov` and the banked `.npz`, `RESULT banked manifest.txt:
-  same compiler, flags, sources and oracle library`.
+* Job 11933793 (commit 6e1f0dd3a5, node g064, stage D) is the source of the banked text files
+  (`manifest.txt`, `census.txt`, `coverage.txt`). It ended `ORACLE_JOB_FAILED` on purpose, on exactly
+  two gates, `banked coverage.txt moved or missing` and `banked census.txt moved or missing` (two
+  census rows now count only the cells in which the clip reaches the output); all other lines as
+  before: `253/253 ... BITWISE` against `r8`, `cov` and the banked `.npz`, `RESULT banked manifest.txt:
+  same compiler, flags, sources and oracle library`. HANDOFF names the run at the re-banking commit.
 * Coverage (`banked/coverage.txt`): `mo_cloud_diag.f90 (cloud_diag :47-235): 37 lines
   executed, 0 lines never executed, 1 lines with a never-taken branch`; `mo_fsd.f90
   (calculate_fsd_mod :39-263): 57 lines executed, 0 lines never executed, 0 lines with a
@@ -186,9 +186,9 @@ Logs in `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/nwp_cloud_diag_fs
 * MIN/MAX census (`banked/census.txt`; cells summed over the fixtures of each kind; gfortran
   10.2 compiles MIN/MAX without a branch, so gcov cannot see their arms). From the inputs:
   Gaussian `MIN(zsig_max, rcld)` 2347 below / 203 tie / 446 above; `rcld` < 0 / = 0 / > 0:
-  203 / 518 / 2275; FSD total-water cap 4576 below / 72 above; `MAX(cc_tot, 0.1)` 681 / 7 ties /
+  203 / 518 / 2275; FSD total-water cap in liquid cells 2775 below / 47 above; `MAX(cc_tot, 0.1)` 681 / 7 ties /
   2134; ice-water clips 24 below 1e-5 and 38 above 30 g/kg; layer-depth clips 272 below 1 m and
-  822 above 500 m; detrainment ratio 3160 below 1 / 108 above. Clips of computed values, read
+  822 above 500 m; detrainment ratio in ice cells 2188 below 1 / 66 above. Clips of computed values, read
   from the outputs (a cell AT a bound may be a strict clip or an exact tie): Gaussian cover 571
   at 0 / 1128 inside / 576 at 1; RH cover 528 / 952 / 620; final FSD clip 131 at 0.1 / 4300
   inside / 217 at 3.575. Strict clips of the same three sites, counted separately: Gaussian
@@ -203,7 +203,7 @@ Logs in `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/nwp_cloud_diag_fs
   harness's untouched sentinel -5 as `qx_conv` in 367 cells; `(negative)**0.4` is NaN and
   gfortran's `MAX(0, MIN(1, NaN))` returned a finite 1, so nothing looked wrong in the outputs.
   The census caught it; fixed by vote C2 and gated since.
-* `banked/`: 28 files, 572019 bytes (23 `.npz`, `meta.json`, `census.txt`, `coverage.txt`,
+* `banked/`: 28 files, 572067 bytes (23 `.npz`, `meta.json`, `census.txt`, `coverage.txt`,
   `minmax_sites.txt`, `manifest.txt`).
 * The gates can fail: see the control jobs in the review record.
 
@@ -625,6 +625,25 @@ all its votes (rounds A-E above).
   results at 76 K with no water at all (cover 0 to 0.5): the floor is now the smallest normal number of the
   dtype; (3) a sentence of this file that still said GLM had not voted: removed. The hard form and the
   gap table are unchanged (jobs 11933244, 11933245).
+
+* Round 1, GLM, harness (two requests: `reviewD1_harness1_glm.out` wrapper and fixtures,
+  `reviewD1_harness2_glm.out` driver and job file; the files had not changed since stage A): FIX twice. "Wrapper -
+  clean", "No other threshold lacks a side in the current seeds; no zero divisors or negative
+  fractional-power bases". Accepted, fixed in 8ebca34bcb and 6e1f0dd3a5: a census gate would pass if its rows were
+  missing; an `assert` guarded the reversed-level fixture; the job did not check that the `r8` library
+  differs from the oracle's (control job 11933505 with equal flags: `GATE FAILED: the r8 control library is the
+  oracle library`; the manifest gate caught it as well); the census counted the total-water cap in all cells
+  although it reaches the output only in liquid ones (47 of the 72 capped cells are liquid, so the arm was covered)
+  and the detrainment ratio in all cloudy cells instead of the ice cells (66 of 108).
+  Refuted: "the coverage gate cannot fail" - `coverage.txt` is compared byte for byte with the banked one, and jobs
+  11922825 and 11933793 failed on exactly that gate; "fsd above `kstart` is written only at `kstart-1`" -
+  `mo_fsd.f90:164-168` loops over `1:klev`, and `fsd_subdomain` (`kstart = 4`) passes; "the constants are not checked
+  against the compiled ones" - the tie checks read the oracle's outputs, which are `-0 / +0 / > 0` for three
+  humidities one ulp apart only if the compiled `qs` equals the replica to the last bit, and the port with
+  the same constants is bitwise; "a negative `qx_conv` in the chains is not excluded" - the census gate on the
+  sign of the ratio does it (0 cells; minimum of the banked `qx_conv` is 0); "no cell at a rounding tie of
+  `qc + qi > zcldlim`" - column 2 level 2 holds `0.5 + 0.5` of it exactly, and the sum of two terms has one
+  rounding in any order.
 
 ## OPEN FOR COORDINATOR
 
