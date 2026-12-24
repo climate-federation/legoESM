@@ -150,6 +150,15 @@ def run_bands(lib, fx, n):
                      *map(ptr, out.values()), ptr(seen), *map(ptr, wn.values()))
     if seen[0] != n:
         raise SystemExit(f"ICON built {seen[0]} bands, the caller expected {n}")
+    mapped = [int(fx[f"do_{w}"] and not fx["l_rrtm"]) for w in ("lw", "sw")]
+    counts = [int(fx[f"do_{w}"]) * int(fx[f"ng_{w}"] if fx[f"per_g_{w}"] else fx[f"nband_{w}"]) for w in ("lw", "sw")]
+    expect = [n, *counts, *mapped, *(1 - int(fx[f"per_g_{w}"]) if m else -1 for w, m in zip(("lw", "sw"), mapped))]
+    if seen.tolist() != expect:
+        raise SystemExit(f"ICON's band counts, calls or use_bands {seen.tolist()} are not {expect}")
+    tables = run_tables(lib)                              # each spectrum was asked for with its own band limits
+    for k, v in wn.items():
+        if not same(v, tables[k] if mapped[k.endswith("sw")] else np.full_like(v, NAN)):
+            raise SystemExit(f"ICON passed other wavenumbers than {k}")
     out["seen"] = seen                                    # n_bands, get_nbands lw/sw, calls lw/sw, use_bands lw/sw
     out.update({f"seen_{k}": v for k, v in wn.items()})
     return out
@@ -206,12 +215,27 @@ def process(lib, lib_inline, name, fx, census):
         for i, label in enumerate(fx["label"]):
             print(f"  {name} {label}: " + ", ".join(
                 f"{k} {np.count_nonzero(np.isnan(v[i]))}/{v[i].size} NaN" for k, v in out.items()))
+        key = "zaeq" if name.startswith("tegen") else "camsaermr"
+        nans = {str(label): int(np.isnan(out[key][i]).sum()) for i, label in enumerate(fx["label"])}
+        if nans != fixtures.PROBE_NANS[name]:
+            raise SystemExit(f"{name}: NaN counts {nans}, expected {fixtures.PROBE_NANS[name]}")
+        if name.startswith("vinterp"):                    # a second prefill shows which slots ICON leaves unwritten
+            other = run(lib, dict(fx, prefill=-1.0), 0, 0)["camsaermr"]
+            out["unwritten"] = (other == -1.0) & (out["camsaermr"] == 0.0)
+            if not same(np.where(out["unwritten"], 0.0, other), out["camsaermr"]):
+                raise SystemExit(f"{name}: a written slot depends on the prefill")
+            left = dict(zip(map(str, fx["label"]), out["unwritten"].sum(axis=1).tolist()))
+            print(f"  {name}: slots left unwritten {left}")
+            if left["random"] or left["nan:cams(9)"] or left["nan:pres(4)"] != 1 or left["nan:pres_sfc"] != 12:
+                raise SystemExit(f"{name}: unexpected unwritten slots")
         print(f"RESULT {name}: 2 layouts BITWISE")
         return out
     ref = fixtures.mirror(name, fx, constants(lib), sat_pres_water(lib), census)
     err = 0.0
     for k, v in out.items():
         poison = np.isnan(v)                              # slots ICON must not touch: aercl of a species without
+        if np.isinf(v).any():
+            raise SystemExit(f"case {name}: {k} has infinite values")
         if k == "aercl":                                  # the 2-D scheme
             on = np.array([fx["i2daero_seas"]] + [fx["i2daero_anthro"]] * 3 + [fx["i2daero_dust"]]) == 1
             if not np.array_equal(poison, np.broadcast_to(~on, v.shape)):
@@ -222,8 +246,9 @@ def process(lib, lib_inline, name, fx, census):
             raise SystemExit(f"case {name}: {k}: mirror and oracle disagree on the untouched slots")
         good = ~poison
         if good.any():
-            err = max(err, float(np.max(np.abs(v - ref[k])[good]) / max(np.max(np.abs(v[good])), 1e-300)))
-    if err > 1e-12:
+            e = float(np.max(np.abs(v - ref[k])[good]) / max(np.max(np.abs(v[good])), 1e-300))
+            err = e if not e <= err else err              # a NaN stays
+    if not err <= 1e-12:
         raise SystemExit(f"case {name}: numpy mirror differs from the oracle by {err:.2e} of the largest value")
     print(f"RESULT {name}: 2 layouts BITWISE; outputs {({k: v.shape for k, v in out.items()})}; mirror within {err:.1e}")
     return out
@@ -282,7 +307,7 @@ def compare_mode(a, b, allowed=()):
                 arrays += 1
                 if same(za[k], zb[k]):
                     continue
-                if k in allowed:
+                if k in allowed and f"{k}_inline" in za.files:      # the mapped band cases only
                     seen.add(k)
                 else:
                     bad += 1

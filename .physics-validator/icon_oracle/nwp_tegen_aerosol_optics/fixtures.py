@@ -27,6 +27,15 @@ def satpres_type(name):
 
 
 # ---------------------------------------------------------------- nwp_aerosol_tegen
+# NaN count of zaeq / camsaermr per column of the probes, predicted from the MIN/MAX operand order (RULES.md)
+PROBE_NANS = {
+    "tegen_nan_probe": {"base": 0, "nan:temp(8)": 0, "nan:temp(k850)": 0, "nan:pres(8)": 5, "nan:pres_ifc(8)": 10,
+                        "nan:qv(8)": 0, "nan:latitude": 100, "nan:aer_mo1": 20, "nan:pref_aerdis": 100,
+                        "nan:dpres_mc(8)": 1, "k850=nlev-1": 0},
+    "vinterp_nan_probe": {"random": 0, "nan:pres(4)": 0, "nan:pres_sfc": 0, "nan:cams_pres(9)": 0,
+                          "nan:cams_pres(nk)": 0, "nan:cams(9)": 1}}
+
+
 def k850(hag):
     """mo_nwp_phy_init.f90:1367-1387, 1-based: the highest level below 1457 m reached from the ground."""
     n, nlev = hag.shape
@@ -182,7 +191,7 @@ def mapping(rng, nwn, n):
 BANDS = {  # l_rrtm, do_lw, do_sw, per_g_lw, per_g_sw, ng_lw, nband_lw, ng_sw, nband_sw
     "bands_rrtm": (1, 1, 1, 0, 0, 140, 16, 112, 14), "bands_ckd_band": (0, 1, 1, 0, 0, 64, 13, 64, 9),
     "bands_ckd_gpoint": (0, 1, 1, 1, 1, 32, 5, 27, 6), "bands_lw_only": (0, 1, 0, 1, 1, 12, 3, 12, 3),
-    "bands_sw_only": (0, 0, 1, 0, 0, 12, 3, 12, 4), "bands_single": (0, 1, 1, 0, 0, 8, 1, 8, 1)}
+    "bands_sw_only": (0, 0, 1, 0, 0, 12, 3, 12, 4), "bands_single": (0, 1, 1, 1, 0, 1, 8, 8, 1)}
 
 
 def bands(name):
@@ -207,7 +216,8 @@ def aod550():
     rng = np.random.default_rng(400)
     od = 1e-3 * rng.lognormal(0.0, 3.0, (32, 40))
     od[0] = 0.0
-    od[1] = np.where(np.arange(40) % 2, 1e3, 1e-14)               # the order of the sum matters
+    od[1] = np.where(np.arange(40) % 2, 1e3, 4e-13)               # the order of the sum matters
+    assert np.add.accumulate(od[1])[-1] != np.add.accumulate(np.sort(od[1]))[-1]
     return dict(od_sw_band10=od)
 
 
@@ -267,7 +277,10 @@ def mirror(name, fx, c, es, census):
             q, p, r = fx["cams_pres"][i] * rescale[i], fx["pres"][i], rescale[i]
             side("vinterp pres vs rescaled CAMS bottom", p, q[-1])
             side("vinterp pres vs rescaled CAMS top", p, q[0])
-            out[i] = np.interp(p, q, fx["cams"][i]) / r               # constant beyond both ends, as ICON
+            m = fx["cams"][i]
+            k = np.clip(np.searchsorted(q, p, side="left"), 1, nk - 1)     # q[k-1] < p <= q[k] inside the CAMS range
+            out[i] = (m[k - 1] + (p - q[k - 1]) * (m[k] - m[k - 1]) / (q[k] - q[k - 1])) / r
+            out[i] = np.where(p > q[-1], m[-1] / r, np.where(p <= q[0], m[0] / r, out[i]))
         return {"camsaermr": out}
 
     anthro = int(fx["i2daero_anthro"])

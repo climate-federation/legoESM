@@ -93,7 +93,7 @@ black carbon, sulphate, dust (ICON's `iss, iorg, ibc, iso4, idu`). Order of `zae
 | `tables` | 3 x (30, 5) | tables, the four RRTM band-limit arrays as ICON holds them, ICON's constants (`const_*`; `*_ifs` = coefficient set 2) |
 | `bands_rrtm` | 30 bands | the copy arm |
 | `bands_ckd_band`, `bands_ckd_gpoint` | 13 + 9, 32 + 27 | mapping arm, per band and per g-point |
-| `bands_lw_only`, `bands_sw_only`, `bands_single` | 12, 4, 1 + 1 | one side switched off; a single band |
+| `bands_lw_only`, `bands_sw_only`, `bands_single` | 12, 4, 1 + 1 | one side switched off; a single band, longwave per g-point and shortwave per band |
 | `tune_dust_0`, `_1`, `_03` | 132 points | `tune_dust_abs` = 0 (default), 1 (run scripts), 0.3; latitudes and longitudes at and next to both edges of the region |
 | `aod550` | 32 x 40 | includes a zero column and one where the order of the sum matters |
 | `vinterp_21`, `_60`, `_137` | 24 x 40 | the three accepted CAMS level counts; rescaling 0.5-1.2; columns 0-5 hold one level exactly on the rescaled top, middle and bottom CAMS level; a zero and a constant profile |
@@ -108,8 +108,9 @@ prescribed relative humidity through ICON's own `sat_pres_water`; `k850` by ICON
 (`mo_nwp_phy_init.f90:1367-1387`).
 
 Arm census (gcov cannot see MIN, MAX, MERGE): the mirror counts the values below, at and above each limit; the
-job fails if one side has none, and checks first that the gate can fail (after the case `tegen_000`
-alone the humidity sites are reported missing). The mirror agrees with the compiled result to 1e-12 of the largest
+job fails if one side has none, and checks first that the gate can fail (with the cases up to `tegen_000`
+the humidity sites are reported missing). ICON evaluates the humidity and the `(deglat-25)/25` terms in every
+case; the census counts them only where the result is used, i.e. with the anthropogenic switch on. The mirror agrees with the compiled result to 1e-12 of the largest
 value of each output (largest seen 9.9e-16). It is a check of the fixtures, not an oracle.
 
 | site | below | at | above |
@@ -169,8 +170,10 @@ when the comparison is false, so a NaN is either passed on or replaced by the li
 
 The `nan_probe` cases show the reachable rows in ICON's output: NaN in `temp` or `qv` or
 `k850 = nlev-1` gives finite `zaeq`; NaN in `pres` one level of all five; NaN in one interface pressure two
-levels of all five; NaN in `dpres_mc` one value (sulphate's stratospheric term). In `vinterp_cams` a NaN
-pressure satisfies no IF: the slot keeps the caller's value (0 in ICON, :577).
+levels of all five; NaN in `dpres_mc` one value (sulphate's stratospheric term). The job compares these counts
+with the prediction from the table (`fixtures.py`, `PROBE_NANS`). In `vinterp_cams` a NaN pressure satisfies no IF: the
+slot keeps the caller's value (0 in ICON, :577); `out_unwritten` marks these slots, found by a second run with another
+prefill. A NaN surface pressure or lowest CAMS pressure leaves the whole column unwritten.
 
 Switches on traced state, for stage C: `MAX(pref, 0.95 p_sfc)`; the tropopause factor (two limits); the humidity cap;
 the humidity polynomial cap; the stability floor and cap; organics against background; in
@@ -181,8 +184,9 @@ everything that depends only on latitude or longitude, the 2-D switches, `k850`,
 
 - Every executable line of the ten extracted routines runs (`banked/uncovered.txt`: 0 lines not executed in
   each; the one line gcov counts as not executed in the module is `END MODULE`, compiler-made copy
-  code), and every source-level IF arm of the six ported routines is taken. The 113 branch outcomes never taken (`banked/uncovered.txt`) are argument-descriptor checks on the SUBROUTINE statements,
-  allocation failures, and the false side of `IF (ALLOCATED(..)) DEALLOCATE`.
+  code), and every source-level IF arm of the six ported routines is taken. The 113 branch outcomes never taken (`banked/uncovered.txt`) are compiler-made: argument-descriptor checks on the SUBROUTINE statements, size and
+  failure checks of ALLOCATE, reallocation in `mapping = transpose(..)`, clean-up at the END of the band routine, and
+  the false side of `IF (ALLOCATED(..)) DEALLOCATE`.
 - Not run: OpenACC code, single precision (`wp` or `rp` = 4 bytes), the Cray branch, the `#ifdef __ICON_ART` use of the tables.
 - Not banked: 2-D switch values other than 0 and 1 (vote Q5), CAMS pressures that do not increase downward (vote Q7).
 - ecRad's `calc_mapping_from_wavenumber_bands` is not part of the oracle: the matrices are synthetic
@@ -226,7 +230,7 @@ different nodes (g205, g064; both Xeon Gold 6226R, see `manifest.txt`). Banked d
 
 ## Review record
 
-pendingREVIEW@@
+Pending: codex and GLM check of the harness.
 
 ## OPEN FOR COORDINATOR
 
@@ -258,5 +262,5 @@ Next (stage B)
    `rdv = rd/rv`, `o_m_rdv = 1 - rd/rv`. `legoesm.constants` has `R_d_icon`, `g_icon`; `c_pd` (1004.64) and `R_v` (461.51) equal ICON's values.
 4. A one-site mutant must make the comparison fail.
 
-Open votes: pendingOPEN@@
+Open votes: GLM on Q1-Q12, codex on Q12 (see Votes).
 
