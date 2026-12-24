@@ -404,14 +404,29 @@ operators, `+ - * /`, signs, constants (times 1.0001, integers plus 1), neighbou
 conditions negated or fixed, `config` dropped from a call, hard widths as a function's default, the gradient to one argument of
 one function stopped. Each went through `compare_port.py` (hard form, bitwise) and, if it passed, through both test files. 383 were
 caught by the comparison (or crashed in it), 138 by a test, 42 by neither:
-- 22 change nothing: arguments of a symmetric function (`max_rel`, `min_rel`, the sum of the two band limits, `scale` and `width` of
+- 22 change no value: arguments of a symmetric function (`max_rel`, `min_rel`, the sum of the two band limits, `scale` and `width` of
   `step_rel`, whose product counts), values behind a mask, an index 2 that JAX clamps to 1, `den + tiny` for `den - tiny` (1e-299).
+  Two of them, the swapped arguments of ICON's MIN in the hard form, change which of the two one-sided derivatives is returned at an
+  exact tie: of MIN(1, 700/lambda) at a band centre of exactly 700 nm, and of the upper limit at a ratio of exactly 3. No test pins
+  these two; at a kink either value is a derivative from one side, and the default form of the limit has no kink.
 - 18 stop the gradient to longitude, latitude or wavelength and 1 the gradient to the albedo of a level without aerosol. None of
   these had a check; `test_default_gradient_to_the_plume_table` and `test_optical_depth_threshold_is_exclusive` have it now, and all
   19 are caught (jobs 11939061 to 11939064, commit 62df257a23).
 - 1 starts the east width at an offset of 0.001 degrees instead of 0. The bank could not show it: the two columns one step beside
   plume 4 lay at its centre latitude, where the widths do not matter. They now lie 4 degrees north (vote Y22), and the comparison
   catches it, `65/92 arrays` (job 11939565, commit 5722d6ecc2).
+
+Second systematic run (jobs 11939792 to 11939803, commit 86595550c8): the gradient stopped at one use of one value, for every use in
+every function (268 edits), and one element dropped from a returned tuple (33). 25 were caught by the comparison, 260 by a test, 16 by
+neither:
+- 8 were gaps. With a level below the orography the droplet ratio sees the heights also through the background plume (elsewhere the
+  profile sums to 1 whatever they are); the finite differences ran on the table `switch`, which has such columns but no background
+  plume (2 edits). And nothing checked the gradient of the background handed back for a year without plumes (6 edits). Both are
+  checked now, and all 8 are caught (jobs 11940095, 11940096, commit 51d0e1e98d; job 11940154, commit 03db64fb3d).
+- 4 have no effect: the sign of the longitude offset, the constant TINY, an array of ones, the droplet ratio that the NWP interface
+  does not return.
+- 4 touch only the derivative of the hard form (`_clipped_power` and `nwp_cloud_num_limits` at width 0). It is not tested: ICON's
+  switches have none at the switch, no default uses it, and the port claims differentiability for the default (vote Y24).
 
 ## Known failure conditions of ICON (not banked, votes D5 and F1)
 
@@ -482,7 +497,7 @@ Prompts and answers: `icon_port_jobs/scope2/macv2_sp_simple_plumes/voteA_prompt.
 H: `voteH_prompt.md`, `voteH_codex.out` (job 11922865). S and W: `voteW_prompt.md`, `voteW_codex.out` (job 11932141).
 X (test tolerances, after the tests were written): `voteX_prompt.md`, `voteX_codex.out` (job 11932897),
 `voteX_glm_prompt.md`. Y and Z (stage D): in the review prompts `reviewD1_*`, `reviewD2_*` (codex) and `glm_D1_T.md`; Y7 and
-Y8: `voteY_prompt.md`, `voteY_codex.out` (job 11935371), `voteY_glm.answer`; Y9: `voteY9_*` (job 11936224); Y10 to Y20: `voteY10_*` (job 11937549); Y21, Y22: `voteY21_*` (job 11939066). All in `icon_port_jobs/scope2/macv2_sp_simple_plumes/`.
+Y8: `voteY_prompt.md`, `voteY_codex.out` (job 11935371), `voteY_glm.answer`; Y9: `voteY9_*` (job 11936224); Y10 to Y20: `voteY10_*` (job 11937549); Y21, Y22: `voteY21_*` (job 11939066); Y23, Y24: `voteY23_*` (job 11940098). All in `icon_port_jobs/scope2/macv2_sp_simple_plumes/`.
 GLM through the `ask_glm` tool on 2026-12-24, vote X through the shared queue (answer: `voteX_glm.answer`).
 
 | id | question | Claude | GLM | codex | result |
@@ -546,6 +561,8 @@ GLM through the `ask_glm` tool on 2026-12-24, vote X through the shared queue (a
 | Y20 | ceilings over all arrays of a switch: 0.045, 0.023, 0.98, 1.0, 0.00251, and 3e-10 for the scattering moments: (a) keep | a | b (1.01 for the threshold) | a | a: the gap in the albedo cannot exceed 1, so this ceiling says nothing (as under Y8); the ramp is pinned by the continuity test |
 | Y21 | checks added after the systematic run: gradient to longitude, latitude and band limits as relative changes, tolerances of X2, columns 24-35, the 14 bands of the host; derivative of the albedo at zero aerosol exactly 1; interface with f3 = f4 = 0 against the kernel to 1e-12 (as Y11); 31 December 1850; an infinite droplet ratio: (a) accept | a | a | a | a |
 | Y22 | the 0.001-degree edit: (a) leave it, listed, (b) a fixture column that shows it | a | b (move the two columns one step beside plume 4 to 4 degrees north) | b (a column 0.0005 degrees east, 4 degrees north) | b, in GLM's form: no column is added and any shift of the threshold beyond one step shows |
+| Y23 | checks added after the second run: gradient to the heights and layer thicknesses also in the test on the synthetic table, tolerances of X2; gradient exactly 1 to the background of a year without plumes; derivative of the asymmetry at zero aerosol exactly 0.5; column sum of the default for the AES kernel (as Y4): (a) accept | a | a | a | a. The first of them did not catch its two edits; the test of the gradient to the state now has a background plume depth and does (same tolerances) |
+| Y24 | derivative of the hard form: (a) not tested, stated above, (b) pin it outside the bands | a | a | a | a |
 
 ## Review findings and what was measured
 
@@ -670,6 +687,16 @@ Prompts and answers: `reviewD<round>_*` and `glm_D<round>_*` in the log director
 | GLM D5 T1 2 | the `floor` probe is of order 1e-6, so its tolerances cannot fail | refuted: it is 1e-6 / MAX(1e-6, 1e-6 times the ratio), of order 1; a kink at one end of that band fails it (job 11933949) |
 | GLM D5 T1 3 | the finite-gradient test differentiates the band limits, not albedo and asymmetry | refuted: `wv1, wv2` are taken out before `*optics`, so the six arguments are zf, dz, z_sfc, aod, ssa, asy |
 | GLM D5, oracle tests and compare_port.py (`reviewD5T2_glm.answer`, same commit: SHIP) 1, 2, 3 | a fifth table named in the manifest is not opened; the test file runs two of nine mutants; the year fractions compared are the driver's | the oracle job refuses a bank that is not the four tables; vote Y17; the oracle job checks on 740 dates that ICON's own year fraction selects the same weights, and this file says whose numbers they are |
+| codex D9 (job 11939682, commit 6820782c67: FIX) 1 | two of the 22 edits said to change nothing change a derivative at an exact tie of the hard MIN | confirmed; stated above |
+| codex D9 2 | the gradient through the un-normalised asymmetry of an aerosol-free level could be stopped at that one use | confirmed; the derivative at zero aerosol is checked for the asymmetry too (0.5), and the second systematic run looks at every use of every value |
+| codex D9 3 | the test without plumes compares with a `zip` that ignores a missing array | confirmed; the number of arrays is checked, `strict=True` elsewhere, and the second run drops each returned element |
+| GLM D6, port (`reviewD6P_glm.answer`, commit 6820782c67: FIX) 1 | `max_rel` is `b + 0.5 u smoothstep(u/w)`, so the droplet limits have slope 0.5025 at a join | refuted by the code: `_unit_ramp` is the linear `clip(u/w, 0, 1)` (its docstring says so), so the bridge is `b + u**2/(2w)` with slope 1 at the join. `test_switch_is_continuous_and_exact_outside_its_band` compares the slopes on both sides of both joins for `floor`, `lower_limit` and `upper_limit` to 1e-3 |
+| GLM D6, harness, Fortran side (`reviewD6H1_glm.answer`, same commit: SHIP) 1, 2 | the job echoes the compiler version and does not refuse another one; `oracle_setup` as in D5 | the path names gcc-10.2.0, and the manifest records the version printed; no change |
+| GLM D6, fixtures and driver (`reviewD6H2_glm.answer`, same commit: SHIP) | no findings | - |
+| GLM D6, tests of the smooth form (`reviewD6T1_glm.answer`, same commit: SHIP) 1 | the droplet limits have no probe in the AES variant | ICON's AES variant has no limits; its interface returns the ratio as it is |
+| GLM D6 T1 2 | the column sum of the default is checked for the NWP kernel only | confirmed; added for the AES kernel |
+| GLM D6, oracle tests and compare_port.py (`reviewD6T2_glm.answer`, same commit: FIX) 1 | a year test copied into the droplet factor would pass unless the bank has a pair with a date up to 1850 ("if the bank contains such a pair, this finding is void") | void: `CLOUD_NUM_PAIRS` has 1850-07-01 as local and as reference date in `real`, `synthetic` and `clamp`, and `switch` has 1850-07-01 in ten pairs |
+| GLM D6 T2 2, 3 | compare_port.py does not say that three of the 92 arrays are the harness's year fractions, and says that each routine is jitted | confirmed; both reworded |
 | author of stage D, before the final round | settings of the tests added since round 1 (tolerances, bounds, seeds, probe points) had no vote of all three; "bitwise" stood without its conditions in three docstrings; `tests/unit/test_param_collector.py` had not been run | votes Y10 to Y20; docstrings completed and the difference as shipped measured (2.8e-13); the collector test is under HANDOFF |
 | author of stage D | illegal widths were tested at one of the four functions that check them; the output type in float32 was not tested; nor a table with fewer years, where JAX would clamp the index | all added |
 
@@ -694,7 +721,7 @@ Prompts and answers: `reviewD<round>_*` and `glm_D<round>_*` in the log director
 
 ## Choices
 
-Stages B, C and D: every choice is in the vote tables H, S, W, X, Y (Y1 to Y22) and Z; UNASKED: none. Stage A:
+Stages B, C and D: every choice is in the vote tables H, S, W, X, Y (Y1 to Y24) and Z; UNASKED: none. Stage A:
 
 Every choice below was made while implementing the voted design and then put to the vote
 (`voteG_prompt.md`, `voteG_codex.out`, job 11922697). VOTED: D1-D11, F1-F6, G1-G7.
@@ -722,7 +749,7 @@ hardening of the oracle job, the file name `prepare.py`) were put to the vote in
   B; smooth default, gap table and smooth tests: C.
 - Stage D: review rounds in the table "Stage D". `verdicts.txt` in the log directory names the reviewed head, the codex
   job, the answers of both reviewers and the proof jobs of that head (port against the oracle with nine mutants, oracle
-  rebuild, both test files, rule checks). GLM only through the shared queue (brief section 10).
+  rebuild, both test files, rule checks). The two systematic runs: `mutation/` in the same directory (`run_mutants.py`, lists of the edits). GLM only through the shared queue (brief section 10).
 - `tests/test_no_formula_reimpl.py::test_no_canonical_formula_reimpl[exner_potential_temperature]` is the one red rule check. It fails on `origin/main` alike: job
   11933070 on main at 8860508de7, `1 failed, 28 passed`, naming `dcmip2008/inertio_gravity_3_2.py` and
   `dcmip2012/gravity_wave_3_1.py`, which this branch does not touch.
