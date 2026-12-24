@@ -199,9 +199,10 @@ def check():
     want = 25.0 - 6.5e-3 * float(m.z_mc[11, 20] - m.z_mc[11, 21])
     good.append(report("range, planted", abs(y["tmx_A_max"] - want) < 1e-9 and (y["tmx_A_cell"], y["tmx_A_level"]) == (11, 20)
                        and y["tmx_A_count"][0] == 1, f"{y['tmx_A_max']:.4f} K, by hand {want:.4f} K"))
-    # where TMX's limiters act: wind growing with height, warm air above in the south and below in the north
+    # where TMX's limiters act: warm air above in the south, below in the north. The shear is weak (at most 0.2 m/s
+    # over the column): the Louis tail is scaled by 9.8e7 m2 / cell area = 1e-3 here and reaches km_min only in weak shear
     south, z = np.asarray(g.cell_lat)[:, None] < 0, np.asarray(m.z_mc)
-    sheared = nat._replace(vn=vn * z[0] / H, theta_v=nat.theta_v * jnp.where(south, 1.0 + 1.0e-5 * z, 1.0 - 1.0e-5 * z))
+    sheared = nat._replace(vn=0.01 * vn * z[0] / H, theta_v=nat.theta_v * jnp.where(south, 1.0 + 1.0e-5 * z, 1.0 - 1.0e-5 * z))
     d = diffusivity(sheared, tmx.IconTmxConfig(), g, m, names)
     low = np.abs(np.asarray(g.cell_lat)) < np.radians(60.0)
     for k in ("louis", "off", "floor"):
