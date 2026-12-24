@@ -207,6 +207,20 @@ def test_zero_and_negative_water():
         assert float(iei.reff_droplet(c, w[2], jnp.zeros(()), 0.0, 0.0, iei.ICON_FACT_REFFC)) == 32.0e-6   # x / 0
     assert np.asarray(jax.vmap(jax.grad(lambda x: iei.reff_crystal(cfg, x)))(w))[:2].tolist() == [0.0, 0.0]
     assert float(jax.grad(lambda x: droplet(cfg, x))(0.0)) == 0.0
+    no_drops = jax.grad(lambda x, n: iei.reff_droplet(cfg, x, n, 0.0, 0.0, iei.ICON_FACT_REFFC), (0, 1))(0.1, 0.0)
+    assert [float(v) for v in no_drops] == [0.0, 0.0]
+
+
+@pytest.mark.parametrize("lo, hi, k", [(2.0e-6, 32.0e-6, 0), (5.0e-6, 99.0e-6, 1)])
+def test_smooth_radius_clamp_never_leaves_its_bounds(lo, hi, k):
+    """A dense sweep through both bands of the external-radius clamps."""
+    x = jnp.concatenate([jnp.linspace(0.97, 1.03, 20001) * b for b in (lo, hi)])[None]
+    o = jnp.ones_like(x)
+    for general in (False, True):
+        r = np.asarray(iei.ecrad_set_clouds(
+            iei.IconEcradInterfaceConfig(), CONSTS, qc=o, qi=o, clc=o, temp=o, pres=o, lat=jnp.zeros(1), icpl_reff=1,
+            reff_liq=x, reff_frz=x, use_general_cloud_optics=general)["effective_radius"][k])
+        assert (r.min(), r.max()) == (lo, hi)
 
 
 @pytest.mark.parametrize("case, kernel", [("bands_own", "clouds"), ("bands_own", "store_fluxes"),

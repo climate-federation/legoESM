@@ -42,8 +42,8 @@ ICON input); outside its band every switch returns ICON's branch:
 
 Kept invariants: cloud and diffuse fractions in [0, 1], diffuse <= total transmissivity, radii inside the clamps.
 Ported exactly (independent of model state): sun masks ``cosmu0 > 0`` and ``cosmu0 > 0.05``, option dispatch, the integer
-seed.  Domain, as in ICON: droplet number > 0 and non-zero aerosol optical depth (0 / 0 gives NaN); negative cloud water
-gives a NaN liquid radius, negative cloud ice the minimum radius.
+seed.  Domain, as in ICON: droplet number > 0 and non-zero aerosol optical depth (0 / 0 gives NaN; droplet number 0 with
+water gives the largest radius); negative cloud water gives a NaN liquid radius, negative cloud ice the minimum radius.
 
 Conventions: arrays ``(ncol, nlev)``, level 0 = model top, half levels ``(ncol, nlev + 1)``; bands
 and aerosol species last (``(ncol, nband)``, ``(ncol, nlev, nband)``); band indices 0-based; the
@@ -280,7 +280,8 @@ def create_rdm_seed_in_time(day, hour, minute):
 
 
 def create_rdm_seed(lon, lat, seed_in_time):
-    """McICA seed (int32) of a column at ``lon``, ``lat`` [rad]: distinct about every km and minute."""
+    """McICA seed (int32) of a column at ``lon``, ``lat`` [rad]; ICON (IFS algorithm): distinct for roughly every
+    1-km square and every minute."""
     return seed_in_time + nint(lon * _SEED_LON_FACTOR + (lat * _RAD2DEG * _SEED_LAT_FACTOR)).astype(jnp.int32)
 
 
@@ -329,7 +330,12 @@ def reff_droplet(cfg: IconEcradInterfaceConfig, zlwc, zcdnc, zland, zglac, zfact
     droplet number [1/m^3] (ICON does not check it for 0) and the land / glacier fractions."""
     sw = _switches(cfg)
     zkap = _ZKAP_CONT * (zland - zglac) + _ZKAP_MRTM * (1.0 - zland + zglac)
-    ratio = zlwc / (zcdnc * _PER_M3_TO_PER_CM3)
+    number = zcdnc * _PER_M3_TO_PER_CM3
+    if sw.diff:     # water without droplets: x / 0 = Inf as in ICON (upper clamp), with derivative 0 instead of NaN
+        no_drops = (number == 0.0) & (zlwc > 0.0)
+        ratio = jnp.where(no_drops, jnp.inf, zlwc / jnp.where(no_drops, 1.0, number))
+    else:
+        ratio = zlwc / number
     x = zfact * zkap * _root(sw, ratio, _ONE_THIRD, ratio != 0.0)
     return _clamp(sw, fmax_gf10(_REFF_LIQ_MIN, fmin_gf10(_REFF_LIQ_MAX, x)), x, _REFF_LIQ_MIN, _REFF_LIQ_MAX)
 
@@ -567,7 +573,7 @@ def nwp_ecrad_prep_aerosol_tegen(zaeq, scal_abs, scal_sct, scal_asy, *, n_bands_
     """Band optical depth, single-scattering albedo and asymmetry factor (ncol, nlev, nband) of the five
     Tegen species: ``zaeq`` = their 550 nm optical depths per layer (continental, maritime, desert, urban,
     stratospheric background), ``scal_*`` (n_bands_lw + n_bands_sw, 5) the band factors, LW bands first.
-    LW: absorption only."""
+    LW: absorption only.  All levels are computed (ICON calls it with ``slev = 1``)."""
     zaeq = [z[..., None] for z in zaeq]
 
     def tau(table, bands):
