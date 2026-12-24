@@ -105,12 +105,12 @@ $RUN replay "$(lib r8)" "$OUT/fix_oracle" "$OUT/fix_r8" > "$OUT/fix_r8.log" 2>&1
 $RUN r8 "$OUT/fix_oracle" "$OUT/fix_r8" 2>&1 | tee "$OUT/r8.txt" || fail "r8 build moves other cases than expected"
 $RUN literals "$ICON/$SCHEME" "$OUT/fix_oracle" "$OUT/fix_r8" 2>&1 | tee "$OUT/literals.log" || fail "tables vs Fortran text"
 # the comparison itself must be able to fail
-if ! $RUN compare "$OUT/fix_oracle" "$OUT/fix_r8" > "$OUT/compare_r8.log" 2>&1 \
-   && tail -1 "$OUT/compare_r8.log" | grep -qE '^RESULT compare .* [1-9][0-9]* arrays differ \('; then
+rc=0; $RUN compare "$OUT/fix_oracle" "$OUT/fix_r8" > "$OUT/compare_r8.log" 2>&1 || rc=$?
+if [ $rc = 1 ] && tail -1 "$OUT/compare_r8.log" | grep -qE '^RESULT compare .* [1-9][0-9]* arrays differ \('; then
   echo "RESULT control: $(tail -1 "$OUT/compare_r8.log" | sed 's/^RESULT //')"
 else fail "compare does not report the r8 build as different"; fi
 $RUN undefined "$(lib chk)" 2>&1 | tee "$OUT/undefined.txt" || fail "undefined inputs behave otherwise"
-grep -E '^census|heat_probe NaN|bit for bit|unwritten' "$OUT/fix_oracle.log" > "$OUT/census.txt"
+grep -E '^census|heat_probe NaN|bit for bit|unwritten|uniform CO2' "$OUT/fix_oracle.log" > "$OUT/census.txt"
 if ls "$PV"/banked/*.npz > /dev/null 2>&1; then     # the banked fixtures must reproduce from their own inputs
   $RUN replay "$(lib oracle)" "$PV/banked" "$OUT/replay_banked" > "$OUT/replay_banked.log" 2>&1 || fail "replay banked"
   tail -1 "$OUT/replay_banked.log"

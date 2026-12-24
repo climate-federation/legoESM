@@ -74,12 +74,13 @@ linear_interp|interp_lin|piecewise)" packages src --include=*.py` finds no splin
   `nlte_escape`) are bitwise in both builds. The heating rates move by up to 4.1e-8, `sclrlw` by 2.3e-7 (`xonefir = 10.57`), relative to the largest value of the case.
 - **H2 layouts.** `nlte_heating` runs tight (jcs = 1, jce = kbdim) and padded (jcs = 3, two columns after jce, NaN input); same columns bitwise, and the padding holds ICON's
   initial 0 and 1.
-- **H3 prefill.** Every output starts as NaN. `nlte_set_co2_pre` leaves 92 entries of `refcol` and 20 each of `co2inta`, `co2intb` unset (the skipped pairs i <= 5, j = 2; and
+- **H3 prefill.** Every output starts as NaN (the index of `intp_coeffs` as -99), except the INOUT heating rate of `nlte_nir`. `nlte_set_co2_pre` leaves 92 entries of `refcol` and 20 each of `co2inta`, `co2intb` unset (the skipped pairs i <= 5, j = 2; and
   `refcol` where both levels are the same). They are NaN in `tables.npz`, checked place by place; no result is NaN, so
-  no banked call uses them. `nlte_nir` has an INOUT heating rate: levels outside 2 <= x <= 14 keep the value that comes in (its caller passes 0); the case `nir` passes random numbers.
+  no banked call uses them. In `nlte_nir` levels outside 2 <= x <= 14 keep the value that comes in (its caller passes 0); the case `nir` passes random numbers.
 - **H4** `nlte_set_co2`, `nlte_nir` can pass the CO2 profile through optional arguments or module arrays; both ways give the same bytes. The module
-  arrays are NaN before every call of `nlte_set_co2`. The two table routines are called twice; the second call returns at once (gcov: both arms of `IF (...) RETURN` taken).
-- **H5** `1 - max(min((x - 9.25)/(xonefir - 9.25), 1), 0)` with `x = log(100000/p)` computed in Python equals ICON's `sclrlw` bit for bit in every `nlte_heating` case that returns it, so the x the census counts is ICON's.
+  arrays are NaN before every direct call of `nlte_set_co2` (not before the calls inside `nlte_heating`, which passes them on as arguments). The two table routines are called twice; the second call returns at once (gcov: both arms of `IF (...) RETURN` taken).
+- **H5** `1 - max(min((x - 9.25)/(xonefir - 9.25), 1), 0)` with `x = log(100000/p)` computed in Python equals ICON's `sclrlw` bit for bit in every `nlte_heating` case that returns it.
+  Between x = 9.25 and 10.57 (455 levels) this shows that Python's x is ICON's; elsewhere the output does not show x, and the census rests on both calling glibc's `log` with the same argument.
 
 ## Fixtures (synthetic, no data file; 1.0 MB)
 
@@ -92,7 +93,7 @@ a second one at 13.2; atomic oxygen growing towards the top; molar mass and heat
 | `tables` | 42 arrays, 10 constants | all module arrays after ICON's two initialisation calls |
 | `intp_lin`, `intp_coeffs` | 300 calls | argument at every node, one unit in the last place below and above it, between the nodes and beyond both ends; for `intp_lin` the two optional end values in all four combinations |
 | `intp_spl` | 510 calls | the same on four points, extrapolation included |
-| `set_co2` | 32 columns x 60 | uniform and falling CO2 of 100 to 3000 ppm, the four tabulated amounts to rounding (4e-16; `exp(log(.))` does not hit them exactly); tops at x = 6 to 21, at 16.5 and one unit beside it; CO2 columns times 0.001 to 30 |
+| `set_co2` | 32 columns x 60 | uniform and falling CO2 of 100 to 3000 ppm, the four tabulated amounts to rounding (relative 3.3e-16, none exactly: `banked/census.txt`); tops at x = 6 to 21, at 16.5 and one unit beside it; CO2 columns times 0.001 to 30 |
 | `matrix`, `recurrence` | 24 | profiles on the scheme's own grids, coefficients from ICON's `nlte_set_co2` |
 | `escape` | 24 x 12 | above x = 16.5 |
 | `nir` | 24 x 60 | cosine of the zenith angle 1 to 1e-12, 0, -0.3 (the routine itself does not test it); random incoming heating rate |
@@ -134,7 +135,7 @@ Read off the Fortran in stage A, to be applied and verified in stage B. "Static"
 | N4 | `IF (i<=5 .AND. j==2) CYCLE`, `IF (imj<=1) imj=1` (:1380, :1384) | static | zero coefficient; index table |
 | N5 | extra level: if the top is below x = 16.5, the column profile gets the point (16.5, `logco2coltop`), the mixing ratio does not (:1350-1369) | traced top pressure | fixed size: one more slot, used or a copy of the end; jumps when the top crosses 16.5 |
 | N6 | `intp_lin`: ends clamped; inside, `k = MAXLOC(d,1,d<0)` = first node **above** x; `yn(k) + (yn(k)-yn(k-1))/(xn(k)-xn(k-1))*(x-xn(k))` (:2241-2263) | nodes strictly increasing | at an inner node x = xn(m) the interval above it is used (k = m+1), so the result is `yn(m)` only up to rounding; keep the order: divide, then multiply. `below`, `above` replace the clamped values strictly outside the ends; the scheme never passes them |
-| N7 | `intp_coeffs`, `intp_with_coeffs`: first node **at or above** x; `(yn(k)-yn(k-1))*((x-xn(k))/(xn(k)-xn(k-1))) + yn(k)` (:2302-2319, :2359-2365) | same | another tie rule and another order of operations than N6: do not merge the two |
+| N7 | `intp_coeffs`, `intp_with_coeffs`: at and beyond both ends the end value itself (`k = 0`, `f = 0`, not used); inside, first node **at or above** x; `(yn(k)-yn(k-1))*((x-xn(k))/(xn(k)-xn(k-1))) + yn(k)` (:2302-2319, :2359-2365) | same | another tie rule and another order of operations than N6: do not merge the two |
 | N8 | natural cubic spline on four points, end intervals extended (:2143-2196); `h2**2`, `g**2` | static nodes for N3 | same loops unrolled; squares are products (the object calls only `exp` and `log`, no `pow`) |
 | N9 | Planck exponent `EXP((1/T)*aku)` in `nlte_matrix` (:1516-1528), `EXP(aku/T)` in the other two (:1612, :1721) | T > 0 | keep both forms |
 | N10 | matrix sum j = 1..9 from the left, `(amat(i,j) + bmat(i,j)*su(is))*su(js)` with `is = 37 + i`, `js = is + ig(j)`: here the offsets are **not** clipped, unlike `imj` of N4; O3 only for x <= 10.5; its exponential set to 0 from x = 11.25 up (:1532-1558) | static indices | ordered sum, no `einsum` |
@@ -189,7 +190,7 @@ First check, `e7dba087bc`: codex (job 11942091) **FIX**, GLM (two requests, `rev
 | codex 3 (BUG) N15: every list agreed with the cosine, a port that ignores the list would pass | true, new case `heat_call_other` with a check |
 | codex 4 (BUG) inner nodes had neighbours at 1e-13, not one unit away | true, `np.nextafter` at every node |
 | codex 5 (BUG) N10 lost the offsets `is`, `js` | true, text corrected |
-| codex 6, GLM 4 (RISK) "exactly the four tabulated amounts" | true: off by up to 4e-16, never exact; text corrected. Exact ties of `intp_lin` are in its own case |
+| codex 6, GLM 4 (RISK) "exactly the four tabulated amounts" | true: off by up to 3.3e-16 (relative), never exact; text corrected, the job prints the number. Exact ties of `intp_lin` are in its own case |
 | codex 7 (RISK) `nlte_set_co2` without optional arguments could return the arrays of the call before | the arrays are now NaN before every call |
 | codex 8 (RISK) the control "the comparison can fail" accepted a crash | true, it now needs the line that counts the differing arrays |
 | codex 9 (RISK) unset table entries were counted, not located; "proves" too strong | true, checked place by place; wording |
@@ -203,7 +204,7 @@ First check, `e7dba087bc`: codex (job 11942091) **FIX**, GLM (two requests, `rev
 | GLM 10 (RISK) `intp_lin` with both optional arguments called by position | keywords now; ICON's order is `below, above` |
 | GLM 11 (RISK) an index left unset by `intp_coeffs` would go unnoticed | now refused |
 | GLM 12 (RISK) a 0 inside the used part of a list | now refused |
-| GLM 13 (RISK) the census computes x itself | now shown equal to ICON's bit for bit (H5) |
+| GLM 13 (RISK) the census computes x itself | shown equal to ICON's bit for bit where the output depends on x alone (H5) |
 | GLM 14 (NIT) "the second call returns at once" is not shown | gcov counts both arms of the two `RETURN` tests (H4) |
 | GLM 15 to 17 (NIT) `r8` needs a replay; `replay heat` needs all cases; line numbers in the program | the first said in the docstring; the others fail loudly, kept |
 

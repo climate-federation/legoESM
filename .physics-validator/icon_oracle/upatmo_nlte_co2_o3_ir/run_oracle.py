@@ -216,11 +216,15 @@ def check(name, fx, out, K):
     """No unwritten slot, no NaN except where stated."""
     nans = {k: int(np.isnan(v).sum()) for k, v in out.items() if np.asarray(v).dtype.kind == "f"}
     if name in fixtures.HEAT and fx["offline"] != 1:
-        # sclrlw from x = log(100000/p) as Python computes it: bit for bit ICON's, so its x is the one the census counts
+        # sclrlw shows ICON's x = log(100000/p) where the weight is between 0 and 1: there it is Python's x bit for bit
         w = np.maximum(np.minimum((xgrid(fx["p"]) - K["xzerofir"]) / (K["xonefir"] - K["xzerofir"]), 1.0), 0.0)
         if not same(1.0 - w, out["sclrlw"]):
             raise SystemExit(f"{name}: sclrlw is not 1 - weight(x)")
         print(f"  {name}: x bit for bit ICON's on the {int(np.sum((w > 0.0) & (w < 1.0)))} levels between x = 9.25 and 10.57")
+    if name == "set_co2":                                 # information: how near the uniform profiles come to the basis amounts
+        b = np.array([150e-6, 360e-6, 540e-6, 720e-6], np.float32).astype(np.float64)[:, None]
+        print(f"  set_co2: the four uniform CO2 profiles are the basis amounts to {np.max(np.abs(out['co2x'][-4:] / b - 1.0)):.1e} "
+              f"(relative), {int(np.sum(out['co2x'][-4:] == b))} of 120 values exactly")
     if name == "tables":
         # nlte_set_co2_pre skips j = 2 for i <= 5 (:1261); refcol also has no value where both levels coincide (:1266)
         i, j = np.indices((14, 9))
