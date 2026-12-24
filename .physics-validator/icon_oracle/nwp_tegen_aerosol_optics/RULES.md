@@ -1,7 +1,7 @@
 # ICON aerosol for radiation: Tegen climatology, CAMS interpolation, dust factor - ForTress rules (CLAUDE.md RULE 6)
 
-Status: **stage A done** (compiled oracle, banked fixtures). No JAX code exists yet. `## HANDOFF` at the
-end is what the next stage reads first.
+Status: **stages A and B done** (compiled oracle, banked fixtures; hard-form JAX port, bitwise). Not wired to any model.
+The smooth default is stage C. The last section, HANDOFF, is what the next stage reads first.
 
 Oracle: ICON release-2026.10-public `7de853356c`. Two files hold the scheme,
 `src/atm_phy_schemes/mo_aerosol_util.f90` (sha256 `c308012a...68c5fe`) and
@@ -39,9 +39,8 @@ which passes zeros), a dust profile for ice nucleation (`microphysics/icon_effec
 and a configuration name (`reference_aod_550`). `radiation/ecrad_ifs/aerosol_optics.py:155` (`_band_mapping`) ports
 ecRad's mapping from file wavenumbers; ICON calls the other direction, `calc_mapping_from_wavenumber_bands`,
 whose result is an input here. ICON's saturation curve over water with both coefficient sets already
-exists in the repo: `microphysics/icon_graupel.py:272-274` and `clouds/icon_cloud_cover.py:181-183`
-(`_C1ES`, `_SATPRES`), `microphysics/_icon_2mom.py:705` (`_e_ws`); stage B reuses one of them (all are private
-names today: promote or factor, vote needed).
+exists in the repo: the formula is public (`icon_switches.tetens_vapor_pressure`), the coefficients come from the public
+`icon_cloud_cover_constants(IconCloudCoverConfig(itype_satpres=...))`; the port uses these two (vote V3).
 
 ## Harness
 
@@ -127,9 +126,9 @@ value of each output (largest seen 9.9e-16). It is a check of the fixtures, not 
 | `tune_dust` latitude term; longitude term against 1 | 165; 180 | 66; 72 | 165; 144 |
 | CAMS: pressure against rescaled bottom; top | 2837; 28 | 6; 6 | 37; 2846 |
 
-## Translation rules found so far (pattern, guard, emission)
+## Translation rules (pattern, guard, emission)
 
-Read off the Fortran and the -O0 object code; stage B applies and verifies them. "Static" = does not
+Read off the Fortran and the -O0 object code in stage A; applied and verified in stage B (audit records below). "Static" = does not
 depend on traced model state (grid, date, options, tables).
 
 | id | ICON pattern | guard | JAX emission |
@@ -140,10 +139,10 @@ depend on traced model state (grid, date, options, tables).
 | G4 | `tune_dust_abs*5*(16-MAX(8,jb))/REAL(8)`: integer `MAX`, evaluated left to right | static | same order; zero for band 16, constant for bands 1-8 |
 | G5 | `EXP(zhss*LOG(p/MAX(pref,0.95*p_sfc)))`, `zhss = 8434/1000`, `zhsd = 8434/3000` | p > 0 at interfaces 2..nlev+1; interface 1 is never read | `exp`, `log` through the glibc hooks for the bitwise comparison |
 | G6 | layer value = difference of the cumulative value at the lower interface and the one above, zero above the top layer (`zaeq*o`) :1086-1121 | - | explicit difference with a zero first row; not `cumsum` |
-| G7 | time interpolation `m1 + (m2 - m1)*w` into the array the switch selects (`aercl` if 1, else `aerosol`); the profile always uses `aerosol` | static switches in {0, 1} | returns both arrays; the untouched one passes through unchanged |
+| G7 | time interpolation `m1 + (m2 - m1)*w` into the array the switch selects (`aercl` if 1, else `aerosol`); the profile always uses `aerosol` | static switches in {0, 1} | takes and returns both arrays; the untouched one passes through unchanged (vote V5); both may be left out if no switch is 1 |
 | G8 | `-rd/grav*(T1+T2)*(p1-p2)/(p1+p2)` :1070-1072 | `k850 /= nlev-1` | left to right: `(((-rd/grav)*(T1+T2))*(p1-p2))/(p1+p2)` |
 | G9 | `MERGE(zslatq**3, zslatq, latitude > 0)` | latitude is static | exact; latitude 0 and -0 take the southern arm |
-| G10 | `sat_pres_water(T) = c1es*EXP(c3les*(T-tmelt)/(T-c4les))`, set by `itype_satpres_coeffs` | T > c4les (35.86 K, set 2: 32.19 K; coldest banked T is 195.2 K) | reuse a repo helper (Scope); constants in `tables` |
+| G10 | `sat_pres_water(T) = c1es*EXP(c3les*(T-tmelt)/(T-c4les))`, set by `itype_satpres_coeffs` | T > c4les (35.86 K, set 2: 32.19 K; coldest banked T is 195.2 K) | `tetens_vapor_pressure` with the coefficients of `icon_cloud_cover_constants` (vote V3) |
 | G11 | `vinterp_cams` :893-927: `rescale = p_sfc/(p_cams(nk)*sigmasfc)`; three IF blocks; interval test `>` below, `<=` above | CAMS pressures strictly increasing downward (then exactly one block fires); nk in {21, 60, 137} | index pick by comparison with `p_cams*rescale` (the comparison forms the product, keep it); interpolation in ICON's operand order `(c1 + (p - p1*r)*(c2-c1)/(p2*r - p1*r))/r`; other nk raises |
 | G12 | `aod = aod + od(jk)`, jk = 1..nlev | - | sequential sum from the top |
 
@@ -180,6 +179,42 @@ Switches on traced state, for stage C: `MAX(pref, 0.95 p_sfc)`; the tropopause f
 the humidity polynomial cap; the stability floor and cap; organics against background; in
 `vinterp_cams` the level pick, which is continuous at every CAMS level and at both ends (kinks only). Static, to stay exact:
 everything that depends only on latitude or longitude, the 2-D switches, `k850`, the tables and `tune_dust`.
+
+## Stage B: the port and its audit records
+
+Port: `packages/atmosphere/legoesm/atmosphere/physics/radiation/icon_tegen_aerosol.py` (hard form only; no smoothing, contract
+or parameter spec yet). Comparison: `port/compare_port.py`. Test: `tests/atmosphere/test_icon_tegen_aerosol_oracle.py`.
+
+RULE 4 search before writing (edit tree): `grep -rn "c1es\|_SATPRES" packages src` for the saturation curve,
+`grep -rn "def .*seq.*sum\|def seqsum"` for ordered sums, `grep -rn "def .*interp"` for vertical interpolation,
+`grep -rn "2250\.\|rrtm_wavenum"` for band limits. Reused, nothing copied: `icon_switches.tetens_vapor_pressure`, `fmax_gf10`,
+`fmin_gf10`; `icon_cloud_cover.icon_cloud_cover_constants` for both saturation coefficient sets and `rdv`, `1 - rdv`;
+`ecrad_ifs.mcica_solvers.seqsum`; `constants.R_d_icon`, `g_icon`, `c_pd`. Found and not usable: `cam6_aerosol_climatology.vert_interp`
+(CAM's interpolation, no rescaling to the surface pressure, other operand order); the RRTMG band limits of
+`rrtmgp/optics/cam6_liquid_optics.py:54` (2390 where ICON has 2380 1/cm). No existing file was changed. The three tables and the
+band limits were written by a regular expression over the Fortran text (file sha256 `c308012a...`), not typed.
+
+Audit records. "Seen by" names the change of one operation in `compare_port.py` (MUTANTS) that the comparison notices.
+
+| rule | source span | evidence | known failure conditions |
+|---|---|---|---|
+| G1 tables | mo_aerosol_util.f90:54-70, 111-179 | case `tables`: 450 factors, 60 band limits bitwise; seen by "table digit" | none |
+| G2 band product | :226-297 | 5 mapped cases x 3 factors bitwise against ICON's inlined matmul; "band product, order" | the library matmul of an -O0 build differs by up to 2 units in the last place (printed by the script) |
+| G3 powers | :730-731; mo_nwp_aerosol.f90:1068, 1074, 1100 | `tune_dust_*`, `tegen_*` bitwise | XLA with default flags may contract or reorder: 20 ulp in `tunefac` |
+| G4 dust bands | mo_aerosol_util.f90:727-731 | `tune_dust_0`, `_1`, `_03` bitwise; "tune_dust, order" | none |
+| G5 profile | mo_nwp_aerosol.f90:1049-1051 | 12 `tegen_*` cases bitwise with glibc `exp`, `log`; "MAX(pref)" | without the hooks the layer values differ by up to 5.3e-15 |
+| G6 layer difference | :1088-1092, 1112-1116 | 12 `tegen_*` cases | small differences of large numbers: relative error up to 512 ulp in thin upper layers when `exp` is not glibc's |
+| G7 time interpolation | :1008-1040 | `out_aerosol`, `out_aercl` of the 8 switch combinations bitwise, untouched NaN slots included; "tegen, switches" | none |
+| G8 stratification | :1070-1072 | 12 `tegen_*` cases; probe column `k850=nlev-1` | 0/0 at `k850 = nlev-1`: the value is ICON's (neutral), the reverse derivative is NaN (stage C) |
+| G9 latitude | :1074 | `tegen_edges_*`: latitudes 0, -0, 1e-9 | none; latitude is not state |
+| G10 saturation | mo_thdyn_functions `sat_pres_water` | cases with switch anthro = 1, set 1 and `tegen_satpres2` | T = c4les (35.86 K) |
+| G11 CAMS levels | :893-927 | `vinterp_21`, `_60`, `_137`, probe; "vinterp, order", "vinterp, tie" | CAMS pressures not increasing downward are not banked; the last matching interval is taken, as in ICON's loop |
+| G12 column sum | :629-636 | `aod550` bitwise; "aod550, order"; -0.0 terms: direct test (vote W4) | none |
+| MIN/MAX order | table below | `tegen_nan_probe` bitwise; six operand swaps seen: "MAX(pref)", "MAX(stability)", "MIN(rh)", "MAX(stratosphere)", "MIN(stratosphere)", "MAX(organics)" | read off the disassembly only, no output can show it: latitude factor (a NaN latitude makes every `zaeq` NaN), caps 1.5 and 2; not probed: latitude ramp, `tune_dust` |
+
+Without the glibc hooks the same bank gives (largest absolute difference in `zaeq`, optical depths up to a few units):
+5.3e-15 with the fixed XLA flags (job 11933826), 8.4e-15 with XLA's default flags (job 11933827), where the
+interpolated climatology and `tunefac` also move by 1 and 20 units in the last place. No CAMS, table, band or column-sum array moves.
 
 ## UNCOVERED
 
@@ -219,6 +254,31 @@ Details inside these votes that were not put to the voters one by one, all of th
 column recipe (heights, lapse rates, ranges above); `-finline-matmul-limit=1000`, so that every product is expanded;
 the 1e-12 of Q10 used for the library matmul too; the extra output `out_unwritten` of the CAMS probe.
 
+Stage B. Prompt: `voteB_questions.md` (V1-V13, before the code) and `reviewB_questions.md` (W1-W5, on the draft); codex jobs 11933289
+(`voteB_codex_answer.txt`) and 11933384 (`reviewB1_codex_answer.txt`); GLM: `glm_voteB_2.prompt.md`, `glm_voteB_2.answer.txt`.
+
+| item | Claude | GLM | codex | result |
+|---|---|---|---|---|
+| V1 module `radiation/icon_tegen_aerosol.py`, ICON's routine names, test `test_icon_tegen_aerosol_oracle.py` | A | A | A | A |
+| V2 tables as a block in the module, generated from the Fortran text, tested against the compiled values | A | A | A | A |
+| V3 saturation curve from the two public repo helpers, no existing file changed | A | A | A | A |
+| V4 2-D switches other than 0 and 1 raise | A | A | A | A |
+| V5 `aercl`: A = the kernel returns the climatology of all species, the script applies ICON's choice; B = the kernel takes and returns `aercl` | A | B: a caller could then hook a species to the wrong switch and no test sees it | B: the choice is not tested in the kernel | B |
+| V6 NaN pressure in `vinterp_cams`: 0, as ICON's caller sets | A | A | A | A |
+| V7 other CAMS level or RRTM band counts raise | A | A | A | A |
+| V8 `k850` 1-based | A | A | A | A |
+| V9 `zaeq` as five arrays, the form ICON's consumer (sibling port) takes | A | A | A | A |
+| V10 one band function with ICON's two arms, matrices (interval, band), ordered loop | A | A | A | A |
+| V11 RRTM band limits kept as public constants | A | A | A | A |
+| V12 comparison: everything bitwise, exceptions and controls as in `compare_port.py` | A | A | A | A |
+| V13 `IconTegenAerosolConfig` with ICON's namelist defaults | A | A | A | A |
+| W1 mapping matrix with a wrong number of rows raises | A | A | A | A |
+| W2 unknown `itype_satpres` raises also when the curve is not read | A | A | A | A |
+| W3 both spectra off: arrays with 0 bands | A | A | A | A |
+| W4 ordered sums start from the first term (`seqsum`): A = as it is; B = from 0, so that an all -0.0 column gives +0.0 | A | B: a negative factor times zero gives such terms | B | B |
+| W5 `k850` outside 2..nlev: documented domain, no check | A | A | A | A |
+| W6 a species axis other than 5 raises (codex finding 2) | A | A | A | A |
+
 ## Evidence
 
 | claim | job, commit | decisive line |
@@ -230,6 +290,17 @@ the 1e-12 of Q10 used for the library matmul too; the extra output `out_unwritte
 | tables are the Fortran literals | 11932866 | `RESULT tables compiled vs Fortran literals: BITWISE (510 values)` |
 | both sides of every limit reached | 11932866 | `RESULT arm census: both sides of all 16 sites reached` |
 | ICON's three aborts die with ICON's message, valid twins return | 11932866 | `RESULT [oracle] abort vinterp_61 ...: rc=1 -> DIED WITH ICON'S MESSAGE` and the four others |
+
+Stage B (jobs on the pushed commit named; logs `compare_`, `mutants_`, `tests_`, `nohooks_*_`, `gates_<job>.log`):
+
+| claim | job, commit | decisive line |
+|---|---|---|
+| hard form bitwise on every banked output | 11933963, `670bd29cfc` | `RESULT port-vs-oracle: 27 cases, 82 arrays, ALL BITWISE` |
+| the comparison can fail | 11933964, `670bd29cfc` | `RESULT mutants: ALL 14 SEEN` |
+| tests | 11933965, `670bd29cfc` | `16 passed` |
+| without glibc hooks, fixed XLA flags | 11933826, `c721fb3ccb` | `zaeq` of the 12 `tegen` cases differs, `max abs 5.33e-15` (`tegen_001`); all else bitwise |
+| without hooks, default XLA flags | 11933827, `c721fb3ccb` | `max abs 8.44e-15` (`tegen_011/zaeq`) |
+| repository rule checks (list of the brief) | 11933828, `c721fb3ccb` | `3 failed, 15524 passed`: no contract and no parameter spec yet (stage C, item 3), and `exner_potential_temperature`, which the brief lists as failing on main |
 
 Logs: `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/nwp_tegen_aerosol_optics/oracle_<job>.log`. 24 of the banked files were
 written on node g205 (job 11932311), the three replaced ones on g209 (11932640); jobs 11932765 (g020) and 11932866 (g055)
@@ -277,37 +348,52 @@ GLM, one review together with its votes (`glm_A_1.answer.txt`; it saw excerpts o
 
 No code changed after GLM's review, so it was not asked again (brief: one check of the harness at the end of stage A).
 
+Stage B, round 1, commit `03c4de658d`. codex (job 11933384, `reviewB1_codex_answer.txt`): **FIX**, six findings:
+
+| finding | change |
+|---|---|
+| 1 in single precision ICON rounds the literals before folding `0.015/19330`, the port after: 1 unit in the last place of a float32 | not a defect of the claim, which is for float64 (single precision is UNCOVERED); the docstring now says so |
+| 2 a monthly array with 4 species silently turns sulphate into dust | measured: JAX clamps the index (job 11933767, `[3. 7.]`); adopted: ValueError, tested (W6) |
+| 3 NaN reverse derivative at `k850 = nlev-1` (0/0 behind the MAX) | measured: 1 of 20 temperature derivatives is NaN in that probe column, 0 in the control column (job 11933767); forward value unchanged; belongs to the differentiable default: item 2 of stage C in HANDOFF |
+| 4 `--mutants` without `--libm` would count differences that exist without the change | adopted: refused unless the unchanged port is bitwise under the same settings |
+| 5, 6 (NIT) docstring: dust factor is 1 at the default `tune_dust_abs = 0`; humidity can also reduce (factor 0.5 in dry air) | reworded |
+
+Round 2, commit `c721fb3ccb` (both INOUT arrays, sums from zero, species check). codex (job 11933830, `reviewB2_codex_answer.txt`): **SHIP**, all
+six points closed; one NIT (the docstring did not say that the band product matches ICON's inlined matmul), corrected in `670bd29cfc`, which
+changes only that docstring.
+
+GLM voted (V1-W6 above). Its review of the port, `glm_reviewB_3.prompt.md`, waits in the shared queue as
+`icon_port_jobs/glm/q/nwp_tegen_aerosol_optics_voteB_1`; no answer yet.
+
 ## OPEN FOR COORDINATOR
 
 1. Which optical-depth switches the port must accept when it is wired: with the prognostic 2-D aerosol
    not ported (vote W7), only the combination 000 is reachable in this repo. The kernel's other
-   seven combinations are banked and can be ported as they are.
+   seven combinations are ported and bitwise on the bank.
 2. ICON's two scheme inputs `pref_aerdis` and `k850` are computed in `mo_nwp_phy_init.f90:804-822` and
    `:1367-1387` (reference pressure from orography, level below 1457 m), `time_weight` in the calendar module. They are
    plain inputs of the kernel. Whoever wires it needs them; other branches port or bank parts of both.
 
 ## HANDOFF
 
-Branch `feat/icon2-nwp_tegen_aerosol_optics`, stage A done. The last commit that changed the harness is
-`41bba79c4c`, the last that changed a banked `.npz` is `6beae44a73`; job 11932866 verified both at `41bba79c4c`
-(`ORACLE_JOB_DONE`).
+Branch `feat/icon2-nwp_tegen_aerosol_optics`; stages A and B done. Harness last changed at `41bba79c4c`, bank at `6beae44a73`. Port,
+comparison script and test last changed at `670bd29cfc`, where jobs 11933963, 11933964 and 11933965 ran.
 
-To rerun: push, check out the commit in the job tree, then
-`sbatch -o <log> --export=ALL,WT=<job tree>,EXPECT_SHA=<full sha> scripts/cluster/icon_physics/build_run_tegen_oracle.sbatch`
-(about two minutes). `scope2/nwp_tegen_aerosol_optics/oracle.sh` does this.
+To rerun the oracle: `scope2/nwp_tegen_aerosol_optics/oracle.sh` (about two minutes). To rerun the port:
+`scope2/nwp_tegen_aerosol_optics/submit.sh <label> "<command>" ...` checks the pushed head out in the job tree and submits one job per
+pair; the commands are in the header of `port/compare_port.py`.
 
-Next (stage B)
-1. Vote module name and place (proposal: `physics/radiation/icon_tegen_aerosol.py`, tables as an
-   `_UPPER_SNAKE` block generated from `banked/tables.npz`), which private ICON saturation helper to promote
-   (Scope), and what the port does for switch values other than 0/1 and for a CAMS level count other than 21, 60, 137
-   (ICON aborts on the latter).
-2. Port the six routines by G1-G12; compare every `out_*` array of the 27 files bitwise under the strict
-   XLA flags with the glibc hooks for `exp`, `log`, `sin`. For the band cases compare with `*_inline`.
-   The two `nan_probe` cases hold for the hard form only and need the operand order of the MIN/MAX table.
-3. Constants (`tables.npz`, `const_*`): rd 287.04, grav 9.80665, cpd 1004.64, tmelt 273.15; `rad2deg` = 180/pi;
-   `rdv = rd/rv`, `o_m_rdv = 1 - rd/rv`. `legoesm.constants` has `R_d_icon`, `g_icon`; `c_pd` (1004.64) and `R_v` (461.51) equal ICON's values.
-4. A one-site mutant must make the comparison fail.
+Next (stage C)
+1. Smooth default (RULE 5). Traced switches, all in `nwp_aerosol_tegen` unless named: `MAX(0.95 p_sfc, pref_aerdis)`; the
+   stratosphere factor (0 and 1); stability floor 0 and cap 1.5; `MIN(rh, 1)`; `MIN(2, polynomial)`; `MAX(background, organics)`;
+   `vinterp_cams`: the level pick (value continuous at every CAMS level and at both ends, slope jumps). Static, to stay exact:
+   latitude terms, `tune_dust`, tables, 2-D switches, `k850`.
+2. The derivative at `k850 = nlev-1` must be finite (0/0 behind the MAX; codex finding 3 of round 1). The NaN probes hold for
+   the hard form only; the value 0 for a NaN CAMS pressure (V6) is ICON's and can be reconsidered for the default.
+3. `__physics_contract__` and `__param_spec__` are missing: two rule checks are red until then (job 11933828). `tune_dust_abs` is the
+   only real-valued setting. SPEC_MODULES anchor: directly after "legoesm.atmosphere.physics.radiation.config".
+4. `docs/icon_port/schemes/nwp_tegen_aerosol_optics.json` still says "to be ported (stage B)" for the six routines; stage C sets the flags.
+5. GLM's review of the hard form is still in the queue (`icon_port_jobs/glm/q/nwp_tegen_aerosol_optics_voteB_1.answer` when it comes):
+   read it, answer each finding in the review record above. Stage D asks both reviewers again on the final head.
 
-Open votes: none. Reviews: codex SHIP on `168cef2b87` (text-only commits since); GLM's FIX answered finding by finding above,
-no change to code or bank.
-
+Open votes: none.
