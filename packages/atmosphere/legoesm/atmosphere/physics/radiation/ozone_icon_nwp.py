@@ -24,8 +24,9 @@ XLA flags, glibc set-up functions) on every banked fixture.
 * RULE 5.  By default the thresholds of the tropopause coupling, its two level choices and the
   two MIN and one MAX are C1 switches 1 % of the threshold wide (:class:`IconOzoneConfig`); outside
   the bands nothing changes.  Largest change in a banked column, relative to its ozone maximum:
-  4.3e-2 for a fixture built to sit in the middle of the 2 km band (comparison_rel_width), 3.3e-4
-  (limiter_rel_width), 4.2e-5 (positive_part_rel_width); per column in
+  2.1e-1 when the second model level lies at 99.5 hPa (a very low model top), 4.3e-2 otherwise, for a
+  column built to sit in the middle of the 2 km band (comparison_rel_width); 3.3e-4
+  (limiter_rel_width); 4.2e-5 (positive_part_rel_width); per column in
   ``tests/atmosphere/icon_nwp_ozone_smooth_gaps.json``.  Among 2000 random columns with levels and
   lapse rates crowded into the bands the largest is 2.1e-1 (``port/random_columns.py`` of the records).
   The smooth coupling is a convex combination of the column's own ozone, so it cannot make ozone negative.
