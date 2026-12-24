@@ -1,7 +1,8 @@
 # ICON AES ice / snow effective radius (`mo_snow_ice_reff`) — ForTress rules (CLAUDE.md RULE 6)
 
-Stage A (compiled oracle and fixtures) and stage B (hard-form JAX port of `ice_reff_moss` and `ice_x`, bitwise
-against the oracle) are done; the differentiable default (stage C) does not exist yet. Read `## HANDOFF` first.
+Stage A (compiled oracle and fixtures), stage B (JAX port of `ice_reff_moss` and `ice_x`, bitwise against the
+oracle with all smoothing widths at 0) and stage C (the smooth differentiable default) are done; the final
+review and the pull request (stage D) are not. Read `## HANDOFF` first.
 
 Source: ICON release 2026.10, commit 7de853356c97db40d9f57105c58e72c3bf822cb0,
 `src/atm_phy_aes/mo_cloud_mig/mo_snow_ice_reff.f90` (168 lines, 8 routines). What it computes:
@@ -12,8 +13,8 @@ radii of ice and snow from the mean particle mass (`*_funeedles`, coefficients f
 
 ## Scope and routine table (vote D1; the coordinator has the last word, see OPEN FOR COORDINATOR)
 
-Machine-readable copy: `docs/icon_port/schemes/aes_snow_ice_reff.json` (since stage B the two ported rows are
-`ported`, `oracle_match`, `tested`; `differentiable` stays false until stage C).
+Machine-readable copy: `docs/icon_port/schemes/aes_snow_ice_reff.json` (the two ported rows are
+`ported`, `oracle_match`, `tested` since stage B and `differentiable` since stage C).
 
 | line | routine | decision | reason (checked with `grep -rn -i -w` over `src/` of the pinned ICON tree) |
 |---|---|---|---|
@@ -251,7 +252,7 @@ Ported (vote D1): `ice_reff_moss` and `ice_x`, as `icon_aes_ice_reff_moss(consts
 `icon_aes_ice_x(consts, temp, rho, qi)` in the new module
 `packages/atmosphere/legoesm/atmosphere/physics/microphysics/icon_aes_ice_reff.py` (votes B1, B3), with
 `icon_aes_ice_reff_constants()` for the traced constants (vote B5). ICON's hard form only: the module
-says so in its docstring and its `__physics_contract__` has `"differentiable": False` (vote B12).
+said so in its docstring and its `__physics_contract__` had `"differentiable": False` (vote B12) until stage C.
 
 RULE 4 search before writing (edit tree at 479cad2e22):
 - `grep -rn -i -E 'snow_ice_reff|funeedles|ice_reff_moss|reff_moss|\bmoss\b' packages src tests scripts --include=*.py`: no hit.
@@ -291,7 +292,7 @@ measurement and vote B8.
 | S4 real `**` -> `_pow` hook (glibc `pow` in the compare, `jnp.power` otherwise) | :162 | real(8) base at run time, `-O0`: gfortran calls glibc `pow` | compare bitwise; mutant `powexp` (`exp(b*log(x))`) differs in 1552 of 2880 `grid` cells, by at most 146 ulp there and 210 ulp in the compared cells of `subnormal` | another libm may round differently (glibc 2.28 here). Measured, not relied on: without the hooks (job 11922796) the Moss radius is still bitwise in all five cases (the final radius; the intermediate `pow` values were not compared) |
 | S5 `iwc = (1000 * qi) * rho` | :160 | left to right | compare bitwise; tree dump (stage A) | no mutant: whether `1000 * (qi * rho)` would also pass on these fixtures is not measured |
 | S6 `(83.8 * pow(iwc, 0.216)) * 1.0e-6`, three separate constants | :162 | left to right | compare bitwise; mutant `premul` (`83.8e-6` as one constant) differs in 1792 of 2880 `grid` cells and 2994 of 4096 `random` cells, by at most 2 ulp | constants closed over as Python floats could be folded together by XLA when its algebraic simplifier is on; S14 keeps them out of the literals; the effect of closing over them is not measured |
-| S8 `IF (iwc > 0)` -> `where(iwc > 0, ..., eps)` | :161-165 | strict; `+0`, `-0` and negative `iwc` give the else value | compare bitwise incl. the else-cells (`grid` 432 with q = -1e-6, -0.0, 0.0; `random` 205); in-process test of the else value; source mutant `>=` fails the test file (job 11922835) | subnormal `iwc` (S12). The unselected `pow` sees `iwc <= 0` (NaN for a negative base, never selected; numpy prints "invalid value encountered in pow" from the hook): no guard, vote B6, so the derivative is unusable there until stage C |
+| S8 `IF (iwc > 0)` -> `where(iwc > 0, ..., eps)` | :161-165 | strict; `+0`, `-0` and negative `iwc` give the else value | compare bitwise incl. the else-cells (`grid` 432 with q = -1e-6, -0.0, 0.0; `random` 205); in-process test of the else value; source mutant `>=` fails the test file (job 11922835) | subnormal `iwc` (S12). The unselected `pow` sees `iwc <= 0` (NaN for a negative base, never selected; numpy prints "invalid value encountered in pow" from the hook): no guard in the hard form, vote B6; the smooth default guards it (stage C) |
 | S9 `ice_x = 0; IF (temp < tmelt) ice_x = qi / (ncn + eps)` -> `where(temp < tmelt, qi / (ice_number + eps), 0.0)` | :108-112 | strict `<`; `+0.0` at and above `tmelt` whatever the sign of `qi` | compare bitwise; `grid` holds `tmelt` and its two neighbours with negative and `-0.0` q; in-process test | subnormal `qi` or result (S12) |
 | S11 `ice_number` -> repo `icon_aes_graupel.ice_number(Switches(hard), consts, temp, rho)` | `mo_aes_graupel.f90:519-531` | finite `temp`, `rho > 0`; the helper carries gfortran 8's MIN rule (its own oracle's compiler), this oracle is gfortran 10.2 | the banked `out_ice_number` is compared by itself: bitwise on all 7426 points, no exemption. Without the glibc `exp` hook it is not (job 11922796: 340 of 2880 `grid` cells, at most 3 ulp, from XLA's own `exp`) | NaN `temp`: the helper returns `nimax / rho`, gfortran 10.2 NaN (read off the two MIN rules, not measured; ICON defines no NaN handling; vote B7) |
 | S12 subnormal operands and results | every operation | XLA's CPU backend treats subnormal operands as zero and flushes subnormal results (seen in probe job 11922748: `q > 0` false for q = 1e-310) | case `subnormal` (100 points): see "KNOWN DIFFERENCE" below; compared cells bitwise | the port cannot reproduce ICON where a quantity of the chain is subnormal |
@@ -337,6 +338,10 @@ Test file `tests/atmosphere/microphysics/unit/test_icon_aes_ice_reff.py` (vote B
 bitwise comparison with the verdict line pinned (22136 compared, 142 exempt, so the exemption cannot
 grow unseen), the three mutants, the banked cases taking both arms of both IFs, and the two else-values
 in process (eager and jitted). Job 11922834 (commit 058a7a3a83): `7 passed in 24.41s`.
+Since the stage-B review the file also runs the port with its own `jnp.power` / `jnp.exp` and the
+process's default XLA flags against the oracle on the four cases without subnormals, at 1e-12 relative
+(vote C5), and pins what the port returns in the exempt cells: job 11932085 (commit 27aa8ae86a):
+`11 passed in 26.13s`.
 Non-vacuity of the test file (job 11922835, throwaway tree at 058a7a3a83 with the one source edit
 `iwc > 0.0` -> `iwc >= 0.0`): `3 failed, 4 passed` — the bitwise test and both in-process tests fail;
 the four that pass are the three mutant tests (a mutant of a mutant is still not bitwise) and the
@@ -377,9 +382,74 @@ recorded here and in the module docstring, not hidden.
 - float32 state: the comparison is x64 only.
 - Default XLA flags (no ISA cap, algebraic simplifier on) and `jnp.power` / XLA `exp` instead of glibc:
   not bitwise by construction; with the fixed flags and no hooks `ice_number` / `ice_x` differ by at most
-  3 ulp on the banked points (job 11922796); with default flags nothing is measured.
-- Derivatives: stage B is the hard form; no gradient is tested.
+  3 ulp on the banked points (job 11922796); with default flags the two outputs agree with the oracle to
+  1e-12 relative on the four cases without subnormals (test of vote C5), nothing tighter is measured.
+- Derivatives of the hard form: not usable without ice (NaN at `qi = 0`; `test_derivatives_are_finite_at_the_degenerate_points`
+  asserts it as its control). The default's derivatives are stage C.
 - The evaluation order of `1000 * qi * rho` (S5) has no mutant.
+
+## Stage C: the smooth differentiable default (2026-12-24)
+
+Both kernels take a last argument `config` (`IconAesSnowIceReffConfig`, votes P4-P6). Its default is the
+smooth form; `IconAesSnowIceReffConfig(**ICON_AES_SNOW_ICE_REFF_HARD_LIMIT)` (all widths 0) is ICON's hard form,
+still bitwise after the change (job 11932188 at 8c817107eb: `RESULT port-vs-oracle (hard, libm=True, mutant=''): 5
+cases, 15 arrays of ported routines, 22136 values compared, 142 exempt (subnormal chain): ALL BITWISE`).
+
+Every branch on model state, and there are three (`grep -n -E "IF|MIN|MAX"` of `ice_x`, `ice_reff_moss` and
+`ice_number` in the Fortran gives no other):
+
+| switch (site) | ICON's form | smooth form | width field, default | largest recorded difference from ICON | what it breaks |
+|---|---|---|---|---|---|
+| ice present (`ice_reff_moss` :161) | `IF (iwc > 0)` Moss radius, else 1e-8 m | `w = step(rho qi)`, a C1 ramp from 0 at `rho qi <= 0` to 1 at the width; radius `1e-8 + w (Moss - 1e-8)`; the `pow` argument is 1 where `w = 0` | `presence_width`, 1e-9 kg/m3 | 2.67e-6 m, at `rho qi` = 2e-10 kg/m3, where ICON has 2.99e-6 m; none for `rho qi >= 1e-9` | nothing conserved; the radius stays between 1e-8 m and Moss, or within round-off of 1e-8 m where Moss is smaller than that (`iwc` below about 7e-19 g/m3) |
+| colder than melting (`ice_x` :109) | `IF (temp < tmelt)` mass, else 0 | mass times a C1 ramp of `tmelt - temp`, 0 at and above `tmelt`, 1 from the width on | `temperature_width_K`, 0.1 K | the whole mass one ulp below `tmelt` (relative gap 1); none at `tmelt - 0.1` K and colder | nothing; the sign of `qi` is kept |
+| cap of the ice number (`ice_number`, `mo_aes_graupel.f90:528-531`) | `MIN(nimax, 5 EXP(0.304 (tmelt - T)))` | `Switches.min`, the C1 minimum the graupel port already uses | `limiter_rel_width`, 0.01 | 2.506e-3 relative in `ice_x` at the crossing (237.5586 K) | nothing; the number stays at or below the cap |
+
+Why the ice switch needs the ramp: the Moss radius goes as `qi**0.216`, whose derivative is unbounded at 0, and
+ICON's radius jumps from 0+ to 1e-8 m at zero ice. The ramp falls as `qi**2`, so the product goes as `qi**2.216`.
+Hard temperature and ice tests in the rest of the repository are not touched.
+
+Recorded gaps (`port/smooth_gaps.py`, job 11932187 at 8c817107eb; vote P7): for each width field alone and for all
+together, each fixture point's `|smooth - hard| / max(|hard|, floor)`, floor 1e-8 m for the radius, none for `ice_x`
+(the script stops if the default is not 0 where ICON's mass is 0). 6730 non-zero gaps in
+`tests/atmosphere/microphysics/unit/icon_aes_ice_reff_smooth_gaps.json`, re-measured by the test under the fixed XLA
+flags. Points with a gap: ice switch 1168 of 2880 (`grid`), 1921 of 4096 (`random`), 18 of 62 (`thresholds`), 0 of
+288 (`eps_observable`), 36 of 100 (`subnormal`); temperature switch 162 / 7 / 2 / 36 / 0; cap 0 / 5 / 10 / 0 / 0.
+A relative gap of 1 in the radius means ICON's radius is far below 1e-8 m (q of 1e-290) and the default is 1e-8 m.
+The large counts of the ice switch come from the fixtures' many tiny contents (q down to 1e-14 in `random`).
+
+Not covered by stage C: the size of these differences in a radiation calculation. ICON's optics clamp the radius
+to their table range afterwards (`mo_rte_rrtmgp_interface.f90:1838`); that range is read from a data file and was
+not looked up, so no statement is made on whether the clamp hides the ice-switch difference.
+
+### Tests of the default and proof that they can fail
+
+`tests/atmosphere/microphysics/unit/test_icon_aes_ice_reff_smooth.py` (vote P8): the three defaults and the hard-limit
+dictionary; the recorded gaps, and that each width moves only its own output; `check_grads` (order 1, forward and
+reverse, finite-difference step 1e-6 in units of each band, vote P9) at three points inside each band and one outside,
+with a derivative that is non-zero and differs from the hard switch's inside and equals it outside; finite derivatives
+in float64 and float32 at zero, negative and 1e-30 ice and at and above `tmelt`; jit against eager.
+Job 11932209 (commit 9b6441468d), both test files: `25 passed in 60.14s`.
+
+One-site source mutants of the port in a throwaway tree at the same commit (jobs 11932210 and 11932326; the tree is
+removed; scripts `mutants_C.sh`, `mutant_jit.sh` in the log directory):
+
+| mutant | tests that fail |
+|---|---|
+| default `_pow` is a square root | `test_production_hooks_match_the_oracle`, all 4 cases (the 9 others pass, as codex predicted) |
+| another value (2e-8 m) returned for subnormal ice | the bitwise test, through the pinned exempt-cell line |
+| `presence_width` 2e-9 | defaults; recorded gaps `presence_width` and `all_default` |
+| `pow` argument not guarded | finite derivatives, float64 and float32 |
+| `temp < tmelt` hard at the default | recorded gaps and gradient test of `temperature_width_K` |
+| cap of the ice number hard at the default | recorded gaps and gradient test of `limiter_rel_width` |
+| result 1e-9 different under jit, in either kernel | jit against eager, hard and default |
+
+A first version of the last mutant passed the test because it was without effect (it looked for an attribute that
+this JAX version's tracers do not have); the repeated one tests for a tracer explicitly and fails as it should.
+
+Repository rule checks at 9b6441468d (job 11932211: contracts, parameter specs, inline coefficients, hardcoded
+constants, saturation and formula re-implementation, private cross-imports, dispatch hardening, strict validation):
+`1 failed, 15519 passed, 4 skipped`; the failure is `test_no_formula_reimpl[exner_potential_temperature]`, known to fail
+on `main`. Reachability audit and parameter bounds: all pass (job 11932212).
 
 ## Votes (2026-12-23; Claude / GLM glm-5.4 / codex; prompts and answers in
 `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/aes_snow_ice_reff/vote_A*`, codex jobs 11922601, 11922611)
@@ -433,6 +503,29 @@ were read), `vote_B_glm.out`, `vote_B_codex.out`, codex job 11922762):
 | B11 | test file `tests/atmosphere/microphysics/unit/test_icon_aes_ice_reff.py` (A) / `tests/atmosphere/test_icon_aes_ice_reff_oracle.py` (B) | A | A | A | A |
 | B12 | ship `__physics_contract__` with the new module now, `differentiable: False` (A) / leave it to stage D (B) | A | A | A | A |
 
+Stage B implementation votes and stage C votes (2026-12-24). C1-C6 were asked with review round B1 (codex job 11922852,
+`review_B1_codex.out`, C6 with job 11932102; GLM `review_B1_glm.out`), P1-P10 before stage C was committed (prompt
+`vote_P_body.md`; `vote_P_claude.md`, written first; codex job 11932102, `vote_P_codex.out`; `vote_P_glm.out`):
+
+| id | question | Claude | GLM | codex | result |
+|---|---|---|---|---|---|
+| C1 | `compare_port.py` aborts unless its subnormal masks reproduce the banked counts: keep (A) / no gate (B) | A | A | A | A |
+| C2 | it aborts unless exactly the five named cases were compared: keep (A) / compare what `meta.json` lists (B) | A | A | A | A |
+| C3 | the test pins the whole verdict line with its counts (A) / only "ALL BITWISE" (B) | A | A | A | A |
+| C4 | inventory flags of the two ported rows set after stage B, exemption in the note (A) / all false until the end (B) | A | A | A | A |
+| C5 | computed values checked only by the glibc-hook subprocess (A) / also in process with the port's own `jnp.power`, `jnp.exp` at 1e-12 relative (B) | B | B | B | B (Claude had A until codex showed that a broken default hook would pass) |
+| C6 | public `ice_number` not re-exported by `microphysics/__init__.py`, which exports only schemes and config classes (A) / re-exported (B) | A | A | A | A (codex had listed the missing re-export as finding 2 of round B1, then voted A) |
+| P1 | ice switch: band 1e-9 kg/m3 of `rho qi` (A) / 1e-9 g/m3 of `iwc` (B) / smooth floor on the radius (C) | A | A | A | A |
+| P2 | temperature switch: one-sided ramp below `tmelt`, 0.1 K (A) / centred on `tmelt` (B) | A | A | A | A |
+| P3 | cap of the ice number: the helper's smooth minimum, 0.01 (A) / hard (B) | A | A | A | A |
+| P4 | config with the three widths the kernels read (A) / the family's five, two of them without effect (B) | A | A | A | A |
+| P5 | last argument `config=` (A) / `widths: dict or None` (B) | A | A | A | A |
+| P6 | names from the scheme key (A) / from the module name (B) | A | A | A | A |
+| P7 | gap relative to each point's own value, floor 1e-8 m for the radius (A) / to the case's largest value (B) | A | A | A | A |
+| P8 | new test file and gap table (A) / extend the hard-form test file (B) | A | A | A | A |
+| P9 | gradient tests with finite-difference step 1e-6 as proposed (A) / the step scaled to each band, other points as proposed (B) | A | B | B | B |
+| P10 | no trainable parameter; Moss prefactor and exponent stay constants (A) / trainable (B) | A | A | A | A |
+
 Remarks: codex on B6, "guard the inactive power argument to prevent NaN gradients while preserving
 selected results bitwise" (outvoted for stage B; it is exactly what stage C must do); codex on B7,
 "finite temperature alone does not guarantee finite exponential output" (true: an overflowing `EXP`
@@ -483,7 +576,23 @@ the committed report`, `ORACLE_JOB_DONE .../out/11922705`.
 | 19 | codex LOW | the `r8diff` verdict line can read "bitwise ... PREDICTION FAILED" when the failure is differing inputs or shapes, which are not counted in the number of differing values; the gate itself fails correctly | OPEN, cosmetic: left as is so that the reviewed code is unchanged; fix with the next change to `run_oracle.py` |
 | 20 | GLM, non-blocking | the pipeline control assumes `no_such_library.so` does not exist in the fresh output directory; a stale file could only make the control fail, never pass wrongly | no change (the job refuses a non-empty output directory) |
 
-Commits after a39f4e7e26 change this file only.
+Stage-A commits after a39f4e7e26 change this file only.
+
+Round B1 (stage B, commit 10a38c38f9; codex job 11922852, `review_B1_codex.out`: VERDICT FIX; GLM by pasted code,
+`review_B1_glm.out`: VERDICT SHIP). Fixed in 27aa8ae86a:
+
+| # | reviewer | finding | check | outcome |
+|---|---|---|---|---|
+| 21 | codex MEDIUM | every comparison replaces the production `pow` / `exp` hooks, so a broken default would pass all tests | read the test file: true | `test_production_hooks_match_the_oracle` (vote C5) |
+| 22 | codex MEDIUM | the renamed helper is not re-exported by the package `__init__` | no ICON helper is; `icon_tmx.py` and `icon_vdiff.py` import from the module | vote C6: no re-export, 3 of 3 |
+| 23 | codex LOW | the text called all 60 differing subnormal cells "subnormal iwc" | counted from the fixture design: 48, and 12 where only q is subnormal | text corrected here and in the docstring |
+| 24 | codex LOW | the `powexp` mutant peaks at 146 ulp in `grid`; 210 is in `subnormal`; equal radii do not show equal `pow` values | log 11922795: true | text corrected |
+| 25 | codex LOW | "XLA cannot regroup" is stronger than what was measured; the zeros are literals | true | rule S14 and the docstring reworded |
+| 26 | codex LOW | S11 and HANDOFF still name the private helper and call stage B pending | true | corrected |
+| 27 | GLM LOW | what the port returns in the 142 exempt cells is printed, not asserted | true | the two lines are pinned in the test |
+| 28 | GLM LOW | the constant 1e-8 exists as module constant and as dictionary entry | the in-process test pins the value the kernel uses | no change |
+
+Stage C has had no review round of its own beyond the vote: stage D reviews the whole branch.
 
 ## OPEN FOR COORDINATOR
 
@@ -501,38 +610,53 @@ Commits after a39f4e7e26 change this file only.
    returns 1e-8 m for no ice and has no upper bound. The comment at `mo_rte_rrtmgp_radiation.f90:66`
    calls `reff_ice` "Fu needles" while the code passes the Moss radius (`mo_interface_aes_rad.f90:132`).
 
+4. The branch changes one existing file of another scheme: `icon_aes_graupel.py`, `_ice_number` renamed
+   `ice_number` at its definition (:497) and its only call (:726), two lines, votes B2 and C6. Needed because
+   `ice_x` calls ICON's `ice_number`, RULE 4 forbids a second copy, and `tests/test_no_private_cross_imports.py`
+   forbids importing a private name. It cannot change behaviour: the function body is untouched, the module had
+   no other `ice_number` (`git grep -w ice_number origin/main` on it: two comments), and no `.py`, `.md` or `.json`
+   file of `origin/main` or of the 15 other `feat/icon2-*` branches on the remote names `_ice_number` outside that
+   module (`git grep -w` on each, 2026-12-24). The graupel port's own bitwise test passes on this branch (job 11932213:
+   `2 passed`).
+5. The shared list `param_collector.SPEC_MODULES` gets one line, after `legoesm.land.topmodel_runoff` as the
+   coordinator asked.
+6. `tests/unit/test_param_collector.py` (not in the brief's list of checks) has three failing tests on this branch
+   (`test_seeded_values_recover_defaults`, `test_as_dict_respects_declared_finite_bounds`,
+   `test_spec_modules_matches_gate_annotated_set`; job 11932212). The same three fail on `origin/main` 64980f68b5
+   (job 11932326: `3 failed, 33 passed`): two concern parameters of other schemes, the third lists annotated modules missing from the
+   registry. The full sets on the assertion lines of the two logs give the same seven modules on both (`icon_cloud_cover`,
+   `five`, `icon_effective_radius`, `tofd`, `clubb_mf`, `ifs_vdf`, `frazil`); this scheme's module is in both sets on the
+   branch.
+
 ## HANDOFF
 
-- Branch `feat/icon2-aes_snow_ice_reff`, pushed. Commits: 947f15790c harness and routine table;
-  a555b5b4ea first bank and this file; 62493c1f6e controls; 6b8715f618 review round 1 fixes; 169447bf5a
-  the bank of job 11922668; a39f4e7e26 review round 2 fixes; then this file only (see `git log`). Job ids:
-  `icon_port_jobs/scope2/aes_snow_ice_reff/jobids.txt`.
-- Done, with proof (lines quoted under Evidence): routine table
-  (`docs/icon_port/schemes/aes_snow_ice_reff.json`, all flags false); compiled oracle of all eight
-  routines; 7 fixture cases, 8434 points, 92146 values, banked (429 kB in 15 files) by job 11922668 at
-  6b8715f618; coverage build and kind-pinned `-fdefault-real-8` build BITWISE; plain `-fdefault-real-8`
-  differs in 6532 values with every gated prediction holding; coverage 51/51 lines and both arms of all
-  four IFs of the module; four controls show the gates can fail; the bank was reproduced bitwise on a
-  second node (job 11922637) and by every later job (11922675 on node g006, 11922705 on node g064).
-- Review: three rounds (tables above). Round 3: codex SHIP and GLM SHIP on a39f4e7e26, the last commit
-  that touches code; one cosmetic finding (19) is open. Commits after it change this file only; the
-  rebuild at the branch head is the last `oracle_*.log` in the log directory and is named in the stage
-  report. A finished scheme needs both reviewers' SHIP on its final commit again (stage E).
-- `banked/manifest.txt` is the manifest of the job that produced the bank (11922668 at 6b8715f618); its
-  `harness_sha256` lines are the harness files of that commit. Later commits changed messages, comments
-  and controls only, and every later job reproduced the bank (fixtures bitwise, both reports byte for
-  byte: job 11922675 at 169447bf5a, node g006).
-- Next (stage B, hard port): read the rule table S1-S13. Suggested home, to be voted: add the kernels to
-  `packages/atmosphere/legoesm/atmosphere/physics/microphysics/icon_effective_radius.py` beside the NWP
-  kernels (the scout's recommendation) and reuse `icon_aes_graupel._ice_number` (and `_snow_number`,
-  `_snow_lambda` if the snow functions are ported). Compare bitwise on every banked case with x64, the
-  XLA flags of the brief and the glibc `pow` / `exp` hooks (`../aes_tmx/port/compare_port.py`); expect
-  the two subnormal cases to need their own treatment (S12). Mutant controls that must fail: `eps` as a
-  double 1e-8 (210 of 288 `ice_x` cells of `eps_observable` change, 36 of `grid`), `83.8e-6`
-  pre-multiplied (S6), `pow` replaced by `exp(c log x)`. To rebuild the oracle: `sbatch -o <log>
-  --export=ALL,WT=<job tree>,EXPECT_SHA=<sha> scripts/cluster/icon_physics/build_run_snow_ice_reff_oracle.sbatch`
-  (9 s); it checks that the rebuilt outputs and reports equal the committed bank.
-- Stage C will need smooth forms for three traced-state switches: `iwc > 0` (the derivative of
-  `iwc**0.216` is unbounded as `iwc -> 0`: use a guarded power), `x > 0`, `temp < tmelt`; the helpers'
-  switches already have smooth forms in `icon_aes_graupel`.
-- Open votes: none. OPEN FOR COORDINATOR: the three items above.
+State on 2026-12-24: stages A, B and C are done and pushed on `feat/icon2-aes_snow_ice_reff`. Next is stage D (final review
+by codex and GLM, then the pull request), by a fresh agent. Nothing is wired; no existing default, deck, tolerance or
+test is changed.
+
+- Files of the branch: the harness and bank in this directory; `port/compare_port.py`, `port/smooth_gaps.py`;
+  `packages/atmosphere/legoesm/atmosphere/physics/microphysics/icon_aes_ice_reff.py` (the port); the two-line rename in
+  `icon_aes_graupel.py` and one line in `packages/ml/legoesm/training/param_collector.py` (both under OPEN FOR
+  COORDINATOR); `tests/atmosphere/microphysics/unit/test_icon_aes_ice_reff.py`, `test_icon_aes_ice_reff_smooth.py`,
+  `icon_aes_ice_reff_smooth_gaps.json`; `docs/icon_port/schemes/aes_snow_ice_reff.json`;
+  `scripts/cluster/icon_physics/build_run_snow_ice_reff_oracle.sbatch`.
+- Commits: 947f15790c .. 479cad2e22 stage A; d537ad036d, 058a7a3a83, 10a38c38f9 stage B; 27aa8ae86a its review fixes;
+  8c817107eb smooth default; 9b6441468d gap table and tests; after it only this file and the inventory JSON.
+- Logs, prompts, answers and job ids: `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/aes_snow_ice_reff/`
+  (`jobids.txt`; `C_*` are stage C, `mutants_C.sh` the mutant script).
+
+| claim | job, commit | decisive line |
+|---|---|---|
+| oracle rebuilt, bank reproduced | 11922705, a39f4e7e26 | `RESULT compare fix_oracle vs fixtures: BITWISE; 68/68 input and output arrays equal, 92146 values` |
+| hard form bitwise after stage C | 11932188, 8c817107eb | `22136 values compared, 142 exempt (subnormal chain): ALL BITWISE` |
+| gap table | 11932187, 8c817107eb | `RESULT gap table: 6730 non-zero gaps` |
+| both test files | 11932209, 9b6441468d | `25 passed in 60.14s` |
+| the graupel port is unchanged by the rename | 11932213, 9b6441468d | `2 passed in 17.64s` |
+| each test fails when its subject is broken | 11932210, 11932326, 9b6441468d | table under Stage C |
+| rule checks | 11932211, 9b6441468d | `1 failed, 15519 passed, 4 skipped` (the failure is the one known on main) |
+| reachability audit, parameter bounds | 11932212, 9b6441468d | only the three `test_param_collector.py` failures of main, item 6 above |
+
+For stage D: rerun these on the final head; ask both reviewers about the whole branch (stage C has had a design vote
+but no code review); the open cosmetic finding 19 concerns `run_oracle.py`. To rebuild the oracle: `sbatch -o <log>
+--export=ALL,WT=<job tree>,EXPECT_SHA=<sha> scripts/cluster/icon_physics/build_run_snow_ice_reff_oracle.sbatch` (9 s).
+Open votes: none.

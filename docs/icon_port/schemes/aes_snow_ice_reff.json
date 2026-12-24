@@ -48,9 +48,9 @@
    "name": "ice_x",
    "ported": true,
    "oracle_match": true,
-   "differentiable": false,
+   "differentiable": true,
    "tested": true,
-   "note": "hard form ported (stage B): microphysics/icon_aes_ice_reff.py icon_aes_ice_x, bitwise vs the compiled oracle on the 5 banked temp/rho/q cases except 78 cells of the case subnormal whose chain holds a subnormal (XLA flushes them, vote B8); ice_number is mo_aes_graupel's, reused from icon_aes_graupel.ice_number; smooth default (RULE 5) not written yet; called at mo_interface_aes_rad.f90:131 (output diagnostic x_ice); vote D1"
+   "note": "ported: microphysics/icon_aes_ice_reff.py icon_aes_ice_x, at the hard limit (all widths 0) bitwise vs the compiled oracle on the 5 banked temp/rho/q cases except 78 cells of the case subnormal whose chain holds a subnormal (XLA flushes them, vote B8); ice_number is mo_aes_graupel's, reused from icon_aes_graupel.ice_number; default smooth (RULE 5): temp < tmelt over 0.1 K, the cap of ice_number over 1 % relative, gaps recorded per point, check_grads; called at mo_interface_aes_rad.f90:131 (output diagnostic x_ice); vote D1"
   },
   {
    "file": "src/atm_phy_aes/mo_cloud_mig/mo_snow_ice_reff.f90",
@@ -78,9 +78,9 @@
    "name": "ice_reff_moss",
    "ported": true,
    "oracle_match": true,
-   "differentiable": false,
+   "differentiable": true,
    "tested": true,
-   "note": "hard form ported (stage B): microphysics/icon_aes_ice_reff.py icon_aes_ice_reff_moss (ICON's unused argument temp dropped, vote B4), bitwise vs the compiled oracle on the 5 banked temp/rho/q cases except 64 cells of the case subnormal whose chain holds a subnormal (XLA flushes them, vote B8); smooth default (RULE 5) not written yet; Moss et al. 1996 ice effective radius, called at mo_interface_aes_rad.f90:132 whenever the AES radiation interface is active (:93-95); reff_ice feeds the RRTMGP cloud optics; vote D1"
+   "note": "ported: microphysics/icon_aes_ice_reff.py icon_aes_ice_reff_moss (ICON's unused argument temp dropped, vote B4), at the hard limit (all widths 0) bitwise vs the compiled oracle on the 5 banked temp/rho/q cases except 64 cells of the case subnormal whose chain holds a subnormal (XLA flushes them, vote B8); default smooth (RULE 5): iwc > 0 over 0 < rho qi < 1e-9 kg/m3, gaps recorded per point (largest 2.67e-6 m), check_grads; Moss et al. 1996 ice effective radius, called at mo_interface_aes_rad.f90:132 whenever the AES radiation interface is active (:93-95); reff_ice feeds the RRTMGP cloud optics; vote D1"
   }
  ]
 }
