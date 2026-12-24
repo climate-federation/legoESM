@@ -1,10 +1,426 @@
 # ICON CAPE/CIN parcel routines (nwp_cape_parcel) — ForTress rules (CLAUDE.md RULE 6)
 
 Status: **stage B done** (compiled oracle, banked fixtures, hard-form JAX port, bitwise on all fixtures). The smooth
-default does not exist yet. The section `## HANDOFF
+default does not exist yet. The section `## HANDOFF` at the end is what the next stage reads first.
+
+Oracle: ICON release-2026.10-public `7de853356c`, `src/atm_phy_nwp/mo_opt_nwp_diagnostics.f90` (sha256
+`39e5f10b…7efff99`). The file holds 49 routines and needs about 40 model modules; the twelve plain-array
+routines of this scheme need only constants. They are copied byte for byte, with a sha256 per span
+(`extract.py`, `banked/extract_manifest.txt`), into one module and compiled with gfortran 10.2.0
+`-O0 -ffp-contract=off` together with ICON's own `mo_kind`, `mo_granules_phys`, `mo_physical_constants`,
+`mo_lookup_tables_constants` and the real fortran-support library (`f15d8eb5`). There are no stubs.
+`oracle_wrapper.f90` forwards arguments (BIND(C)) and contains no arithmetic.
+
+What ICON does with these routines: output diagnostics only. `calsnowlmt` and `cal_cape_cin` run at every
+output-diagnostics call (`mo_nwp_diagnosis.f90:1711, 1865-1888`; `cal_cape_cin` also in the LES diagnostics,
+`mo_turbulent_diagnostic.f90:306`), the others when their field is requested (`:1890-1942`).
+`vert_integral_vec_1d` is called by `compute_field_srh` (storm-relative helicity). Nothing feeds back on the
+model state.
+
+## Scope (coordinator vote W5)
+
+| ICON routine (line) | what it computes | decision |
+|---|---|---|
+| `calsnowlmt` (163) | snowfall limit: first level below about 8 km where the wet-bulb temperature reaches `wbl`, interpolated | port |
+| `cal_cape_cin` (2656) | CAPE, CIN, CAPE up to 3 km, LCL and LFC height for the mean parcel of the lowest 50 hPa | port |
+| `cal_cape_cin_mu` (2866) | most-unstable CAPE/CIN, start level from theta_e below `z_limit` | port |
+| `cal_cape_cin_mu_COSMO` (2976) | most-unstable CAPE/CIN, one ascent from every level within 300 hPa of the surface | port |
+| `cal_si_sli_swiss` (3095) | Showalter index, surface lifted index, SWISS00, SWISS12 | port |
+| `cal_cloudtop` (3384) | height of the highest level with cloud cover > 0.5 | port |
+| `ascent` (3458) | the parcel ascent all of the above share | port |
+| `fqvs` (3999), `fthetae` (4022), `dewpoint_water` (4061) | saturation humidity, theta_e (Bolton Eq. 28), dew point | port |
+| `esat_water` (4043) | saturation vapour pressure with a guard at very low temperature | port; the formula comes from the repo helper `icon_switches.tetens_vapor_pressure` (vote Q12) |
+| `vert_integral_vec_1d` (5933) | integral or mean of a profile between two heights | port |
+
+The other 37 routines of the file are "not applicable - needs ICON's horizontal patch operators or output
+bookkeeping; outside this unit (vote W5)". All 49 rows are in `docs/icon_port/schemes/nwp_cape_parcel.json`.
+
+RULE 4 search: `grep -rnE "def .*(cape|cin\b|lifted|showalter|parcel|lcl|lfc|wet_bulb|dewpoint|theta_e|thetae|esat_water|fqvs|cloud_?top|vert_integral|swiss)"
+packages src/legoesm`. No routine computes any of the twelve outputs with ICON's method. Closest:
+- `atmosphere/physics/thermodynamics.py`: `compute_cape`, `parcel_profile_and_cape`,
+  `bolton_lcl_temperature`. They stay unchanged. They differ from ICON's ascent in: the parcel (theirs
+  starts from the lowest level only); the LCL (Bolton Eq. 22 temperature and Poisson pressure; ICON takes the
+  first model level where the parcel is saturated); the moist ascent (moist-adiabatic lapse rate integrated
+  with a predictor-corrector; ICON solves theta_e(T) = constant by Newton iteration); CAPE (sum of all
+  positive buoyancy, `R_d * dp/p`; ICON sums only above the level of free convection, `g dz / T_v`, restarts
+  above a capping inversion, and also gives CIN); the saturation curve (other Tetens coefficients).
+- `icon_switches.tetens_vapor_pressure(exp, c1es, c3, c4, tmelt, t)` is exactly ICON's
+  `c1es*EXP(c3les*(t-tmelt)/(t-c4les))`. `icon_aes_dewpoint_temperature` is another ICON routine
+  (mixing-ratio form, ice branch), not `dewpoint_water`.
+
+## Harness
+
+| file | role |
+|---|---|
+| `extract.py` | the spans 163-296, 2656-4080, 5933-5996; file sha256 pinned; also writes the traced copy |
+| `oracle_wrapper.f90` | BIND(C) entries, arguments as in ICON's callers |
+| `fixtures.py` | fixture inputs (numpy; saturation humidities come from ICON's compiled functions) |
+| `run_oracle.py` | `fixtures`, `replay`, `compare`, `uncovered` |
+| `scripts/cluster/icon_physics/build_run_cape_parcel_oracle.sbatch` | builds and runs everything; `ORACLE_JOB_DONE` only if no gate failed |
+| `banked/` | seven `<case>.npz` (`in_*`, `set_*`, `out_*`, `tr_*`), `manifest.txt`, `extract_manifest.txt`, `coverage.txt`, `uncovered.txt`, `minmax_sites.txt` |
+
+Five builds of the same sources: `oracle` writes the fixtures; `trace` is the oracle plus one inserted
+statement group in `ascent` that stores the parcel state of every level (vote Q4), its ordinary outputs must
+be bitwise equal; `r8` (`-fdefault-real-8`), `cov` (`--coverage`) and `chk` (`-fcheck=all`) rerun the same
+inputs and must be bitwise equal, with one designed exception for `r8` (case `eps_literal`, below). Run with
+
+    sbatch -o <log> --export=ALL,WT=<job worktree>,EXPECT_SHA=$(git -C <job worktree> rev-parse HEAD) \
+        scripts/cluster/icon_physics/build_run_cape_parcel_oracle.sbatch
+
+Build output: `/burg-archive/glab/users/pg2328/_icon2_build/nwp_cape_parcel/out/cape_<job>/`.
+
+## Fixture design
+
+One row per column, level index 0 = model top, `in_hhl` has one more level (last = surface). Level numbers
+(`in_kstart`, `set_kmoist`, `set_kmoist_mu`, `set_vi_kstart`, `out_asc_klcl`, `out_asc_klfc`, `tr_*_lcllev`,
+`tr_*_lfclev`) are ICON's own, 1-based, 0 = not found. Missing values are ICON's: -999.9, and -999 for the
+snowfall limit. Every routine runs on every column case.
+
+Settings: `set_itype` (saturation coefficients: 1 = DWD, ICON's default; 2 = IFS), `set_kmoist` (highest level
+used; ICON: `MAX(kstart_moist, k060)`), `set_kmoist_mu` (ICON calls `cal_cape_cin_mu` with `kstart_moist`
+only), `set_z_limit`, `set_wbl`, `set_hhlr`, `set_vi` (one row per `vert_integral_vec_1d` call: zlow, zup,
+l_agl, l_calc_mean, l_rescale; all eight flag combinations for every height interval), `set_vi_kstart`.
+
+Outputs: `snowlmt`; `cape_ml, cin_ml, cape_3km, lcl_ml, lfc_ml`; `cape_mu, cin_mu`; `cape_mu_cosmo,
+cin_mu_cosmo`; `si, sli, swiss12, swiss00`; `cloudtop`; the direct ascent `asc_cape, asc_cape3km, asc_cin,
+asc_klcl, asc_klfc, asc_si`; `vert_integral` (one column per `set_vi` row). ICON writes `asi` only where the
+ascent crosses 500 hPa; its caller presets -999.9 (`:3166`, `:3219`), and the harness does the same for `asc_si`.
+Traces `tr_ml_*`, `tr_mu_*`, `tr_free_*` (the ascents inside `cal_cape_cin`, `cal_cape_cin_mu`, and the direct
+one): `tp, qvp, buo, cape, cin, cin_help, lcllev, lfclev, lfcfound, icount` after every level; levels the ascent
+does not visit hold 0 (reals) and -1 (integers); `icount` = 0 on a dry level.
+
+| case | columns x levels | purpose |
+|---|---|---|
+| `soundings` | 48 x 40 | hydrostatic soundings with ICON's settings (`k060`, `wbl` 1.3, `z_limit` 3000 m, DWD coefficients): 18 designed (tropical, loaded gun, warm surface under a cap, fog, supersaturated, arctic inversion, desert, no humidity, elevated moist layer, terrain 1600-6500 m, ...) and 30 random |
+| `alt` | 24 x 30 | other seed, IFS coefficients, `kmoist` from 120 hPa, `z_limit` 1500 m, `wbl` 0.5, all `hhlr` below 8000 m |
+| `thresholds` | 66 x 18 | every pressure, height and cloud-cover threshold exactly, one ulp beside it, and halfway between two levels; zero and negative humidity; the ties of the next table |
+| `free_random` | 200 x 16 | wide ranges: surface 500-1050 hPa and 230-320 K, noisy temperature, relative humidity 0-115 %, free start level, temperature and humidity; all `hhlr` above 8000 m |
+| `nonconverged` | 6 x 6 | pressure drops so far between two levels that the first guess has e_sat > p and theta_e overflows; the Newton loop stops after 21 iterations. The only case where non-finite values are allowed (outputs `si, sli, swiss12, swiss00, asc_si`, traces `tp, buo`; vote Q7) |
+| `eps_literal` | 2 x 3 | first Newton residual between the single- and double-precision value of 0.03 (rule C5) |
+| `functions` | 216 points | the four elemental functions, `esat_water` and `dewpoint_water` with both coefficient sets, exact thresholds of both guards |
+
+The synthetic soundings span the branches, not a climatology: some have more CAPE than nature (up to 11,600 J/kg
+in `soundings`, 30,400 J/kg in `free_random`; table in `look_11932443.log`).
+
+**Layouts** (vote Q10). Each column case runs as one block with NaN guard columns outside `i_startidx..i_endidx` and
+again with every column alone: bitwise equal, or nothing is written. The guard slots of the outputs keep the
+caller's pre-fill, except that `calsnowlmt` sets -999 and `vert_integral_vec_1d` sets 0 in the whole array.
+(That ICON leaves the other `INTENT(OUT)` slots alone is what this compiler does, not a promise of the standard.)
+
+**Ties** (vote Q11). A tie is built only where ICON's own output shows which arm was taken. The job compares
+the tie column with a neighbour one ulp (heights: 1.8e-12 m) away and fails unless the named outputs differ by more
+than 1e-6 relative:
+
+| tie | outputs that show it |
+|---|---|
+| p = 500 hPa (`<=`, :3960) | `si, sli, asc_si` |
+| p = 850 hPa (`>=`, :3181) and p(nlev) = 850 hPa (`<`, :3203) | `si`; `si, swiss00` |
+| p = p(nlev) - 50 hPa, - 25 hPa (`>`, :2784, :2792), - 300 hPa (`>`, :3063) | `cape_ml`; `cin_ml`; `cape_mu_cosmo` |
+| 600, 650 hPa and 3000, 6000 m halfway between two levels (`<=`: the lower level wins, :3258, :3267, :3278, :3287, :3721) | `swiss00`; `swiss12`; `cape_3km, swiss12, swiss00`; `swiss00` |
+| z = z_limit (`<=`, :2920) | `cape_mu` |
+| cloud cover = 0.5 (`>`, :3447) | `cloudtop` |
+| start humidity = saturation (`>=`, :3752) | `asc_klcl` |
+| wet-bulb temperature = wbl on the lowest level (`>=`, :269, :280) | `snowlmt` |
+
+`hhlr` = 8000 m (`<`, :234) is in `eps_literal` (snowfall limit -999 although the lowest level is warm enough).
+Ties that exist in the fixtures but cannot change an output: a level at exactly 600/650 hPa or 3000/6000 m (both
+arms give the same level), and a layer of zero thickness in `vert_integral_vec_1d`. Ties not built are under
+UNCOVERED.
+
+Banked size: 1,029,268 bytes for the seven `.npz` files.
+
+## Translation rules
+
+What the Fortran requires. The port follows all of them; their audit record is in the next section.
+
+| id | Fortran pattern | guard | JAX emission |
+|---|---|---|---|
+| C1 | `DO jc = i_startidx, i_endidx`; `CYCLE`, `lexit`, `lcomp` | columns are independent (block == single columns, bitwise) | vectorise over columns; `CYCLE` becomes "carry unchanged" |
+| C2 | `DO k = nlev, kmoist, -1` in `ascent`, state carried in per-column scalars | `k`, `kstart`, `lcllev`, `lfclev`, `kmoist` 1-based; 0 = not found; a level is active if `k <= kstart` and `lcomp` is absent or true (:3738; only the COSMO variant passes `lcomp`, :3063) | `lax.scan` from the surface up; compare 0-based levels consistently (`k > lcllev` with "not found" = 0 means dry everywhere) |
+| C3 | the LCL level itself: dry ascent and saturation test first, then the moist iteration on the SAME level (`k <= lcllev` after `lcllev = k`) | `thp` is set once, from the dry temperature and `qvp_start` at that level | two sequential updates inside one scan step |
+| C4 | first guess `tguess1 = te(kstart)` if `k == kstart`, else `tp` of the level below | `tp` here is the converged (moist) or, at the LCL level, the just computed dry temperature | same selection |
+| C5 | `REAL(wp), PARAMETER :: eps=0.03` | default-kind literal: the value is REAL(4) 0.03 = 0.029999999329447746, strict `<` | `float(np.float32(0.03))`; the case `eps_literal` fails with 0.03 |
+| C6 | Newton loop: update first, then `EXIT` if `ABS(thetae1-thp) < eps .OR. icount > 20` | the residual tested is that of the guess BEFORE the update; at most 21 updates; the updated value is kept | fixed-count loop with a "done" mask, or `lax.while_loop`; slope is the one-sided difference `thetae2(T-1) - thetae1(T)`, not a derivative |
+| C7 | NaN in C6 (theta_e = Infinity) | the comparison is false, the loop runs to 21, `tp` = NaN, `esat_water(NaN)` = 0 (`>` is false), so `qvp` = 0; all buoyancy tests are false, CAPE and CIN stay finite | keep every comparison in ICON's direction; compare the NaN positions of `nonconverged`, not the NaN bit patterns |
+| C8 | LFC logic, `:3905-3933` | order inside a level: LFC test, then CAPE/CIN accumulation with the updated `lfclev`, `cape`, `cin_help`; `lfcfound = 1` ends the search; CIN is `ABS(cin - cin_help)` at the end, then -999.9 if `lfclev == 0` or `ABS(cape) < 1e-8` (:3976); `asi` is written only for `k < nlev` (:3957) | same order; `buo_belo` starts at 0, so a buoyant start level is an LFC |
+| C9 | `(buo/tve)*grav*(hhl(k)-hhl(k+1))`, `rdv*e/(p - o_m_rdv*e)`, `(p0/p)**rd_o_cpd*t*EXP(alvdcp*q/(t*(1-q)))`, `vtmpc1*q/(1-q)` | left to right as written | same association |
+| C10 | `x**rd_o_cpd`, `x**(1/rd_o_cpd)`, `EXP`, `LOG`, `LOG10`; `u**2` | `-O0` calls glibc `pow`, `exp`, `log`, `log10` (the job prints the calls per routine, `libm calls:`); `u**2` and `sqrt` are inline | the glibc hooks of the existing compare scripts, plus `log10`; `u*u` |
+| C11 | `MAX`/`MIN`, ten sites | operand order chosen by the compiler (`banked/minmax_sites.txt`), it matters only for NaN and for the sign of a zero (`+0.0` against `-0.0`): `(p > q) ? p : q` with (p, q) = :255 (1e-10, qv); :256 (qv, 1e-10); :257 (1e-10, ep); :2924 (57, t_dew); :2925 (te/t_dew, 1); :3327 and :3375 (te-td, 0); :5970 MAX (hhl-h, zlow). `(p < q) ? p : q` with :4011 (zex, zpx); :5970 MIN (hhl-h, zup) | `icon_switches.fmax_gf10(p, q)`, `fmin_gf10(p, q)` |
+| C12 | `cal_cape_cin` mixed layer: arithmetic mean over levels with `prs > prs(nlev) - 5000`, start level = highest one with `prs > prs(nlev) - 2500` | the mean is over levels, not mass-weighted; the sum starts at the lowest level and goes up (rounding) | cumulative sum in that order |
+| C13 | `cal_cape_cin_mu`: `IF (tequiv(jk) > tequiv(jk-1)) kstart = jk`, jk from the top down | this is the LOWEST level at which theta_e increases downwards, not the level of maximum theta_e that ICON's comment describes; levels above `z_limit` hold -HUGE | keep it in the hard form. Column "theta_e maximum at 900 hPa, last increase at the surface": the job prints start level 18 of 18, `cape_mu` 174.43 J/kg, against 3918.18 J/kg from the COSMO variant |
+| C14 | `cal_si_sli_swiss`: levels `k600, k650, k3000m, k6000m` nearest to a pressure or height ABOVE SEA LEVEL; `ascent` uses 3000 m ABOVE GROUND | both searches run `k = nlev-1 .. kmoist+1`; not found (-1) gives the missing value in the SWISS indices, but CAPE up to 3 km = 0 in `ascent` (:3697, :3943) | separate helpers or one with the reference height as argument |
+| C15 | dew point in the SWISS indices: `(273.16*17.2693882 - LOG(e/610.78)*35.86)/(17.2693882 - LOG(e/610.78))` | literals of its own, independent of `itype_satpres_coeffs` and different from `dewpoint_water` | module constants, not the shared coefficients |
+| C16 | `calsnowlmt`: `ktopmin` from `hhlr`; no level below 8000 m found -> 2; the interpolation reads level `k-1` | `hhlr` is ICON's vertical coordinate table, the same for all columns; the search for the limit starts at `ktopmin+1` | static start level |
+| C17 | constants | printed by the job: `grav=9.80665, rd_o_cpd=287.04/1004.64, rdv, o_m_rdv, vtmpc1, alvdcp=2.5008e6/1004.64, tmelt=273.15, c1es=610.78, (c3les, c4les) = (17.269, 35.86)` or `(17.502, 32.19)` | `constants.*_icon` exist for grav, rd, alv; the coefficient pairs exist as `_SATPRES` in the ICON microphysics and cloud-cover modules |
+
+Switches on model state, as leads for the smooth default of stage C (nothing is decided here): the level
+searches on pressure or theta_e (mixed-layer top and start level, `k600`/`k650`, 850 and 500 hPa, start level of the
+most unstable parcel), saturation of the parcel (LCL), first guess and stop of the Newton loop, sign of the buoyancy
+(LFC, CAPE, CIN), the capping-inversion restart, the missing values (no LCL, no LFC, CAPE < 1e-8, e <= 0, index
+undefined), the maximum over start levels, wet-bulb >= wbl, cloud cover > 0.5, the MAX/MIN of C11. State-independent:
+`kmoist`, `hhlr`, all tests on heights, the flags of `vert_integral_vec_1d`.
+
+## The port (stage B)
+
+`packages/atmosphere/legoesm/atmosphere/physics/icon_cape_parcel.py`: ICON's exact arithmetic and evaluation order, nothing smoothed yet.
+
+| ICON routine | port |
+|---|---|
+| `ascent` | `icon_parcel_ascent` -> `ParcelAscent` (CAPE, CAPE up to 3 km, CIN, LCL and LFC level, lifted index) |
+| `cal_cape_cin` | `icon_cape_cin_ml` -> `cape_ml, cin_ml, cape_3km, lcl_ml, lfc_ml` |
+| `cal_cape_cin_mu`, `cal_cape_cin_mu_COSMO` | `icon_cape_cin_mu`, `icon_cape_cin_mu_cosmo` -> CAPE, CIN |
+| `cal_si_sli_swiss` | `icon_si_sli_swiss` -> `si, sli, swiss12, swiss00` |
+| `cal_cloudtop`, `calsnowlmt`, `vert_integral_vec_1d` | `icon_cloud_top`, `icon_snowfall_limit`, `icon_vertical_integral` |
+| `fqvs`, `fthetae`, `esat_water`, `dewpoint_water` | `icon_fqvs`, `icon_fthetae`, `icon_esat_water`, `icon_dewpoint_water` |
+
+Conventions: arrays `(..., nlev)`, index 0 = model top; level numbers are ICON's minus one, so "not found" is -1; `kmoist` is a static
+0-based integer, checked (ICON does not check it). Missing values are ICON's numbers. `IconCapeParcelConfig` holds what ICON's callers
+set (coefficient set, `z_limit`, `wbl`); ICON's PARAMETERs are module constants.
+
+RULE 4 search for the port (besides the search under Scope): `grep -rnE "17\.269|17\.502|_SATPRES" packages` finds private coefficient tables
+in `icon_graupel.py` and `icon_cloud_cover.py` (four numbers per set, private names, not importable); `grep -rn "0\.622"`; `grep -rn
+"def _t_lcl"` finds the same Bolton Eq. 15 in `thompson_wrf.py`, private, with WRF's constants and without ICON's MAX. Reused:
+`icon_switches.tetens_vapor_pressure, fmax_gf10, fmin_gf10`; `constants.R_d_icon, g_icon, L_v_icon, p0ref_icon, R_v, c_pd, T_freeze`; the
+glibc hooks of `aes_muphys/port/compare_port.py`. Nothing existing was changed and no constant was added.
+
+`port/compare_port.py` compares, eager and under jit, every banked output and the state of the parcel after every level of the three traced
+ascents. The traces come from the ascents that `icon_cape_cin_ml`, `icon_cape_cin_mu` and `icon_parcel_ascent` really run (a recorder
+around `_ascent`), so a mismatch would show the first diverging level. `--mutants` plants one changed operation at a time.
+`port/probe_fresh_columns.py` compares with the compiled library itself on columns that are not in the bank.
+
+### Audit record of the rules
+
+"Mutant" = a site of `compare_port.py --mutants`; every one is noticed by the case named there and by no output it should not reach
+(`tests/atmosphere/test_icon_cape_parcel_oracle.py`). Every rule also rests on the bitwise comparison of all seven cases.
+
+| rule | ICON source | assumption | evidence beyond the comparison | known failure condition |
+|---|---|---|---|---|
+| C1 vectorise over columns | all loops over `jc` | columns independent | stage A: block == single columns; batch-shape test | the block-wide early exit, C18 |
+| C2 scan from the surface up, state unchanged on levels not visited | :3734-3739 | levels numbered minus one, "not found" = -1 | traces: the set of visited levels is compared | `kmoist` outside `0..nlev-1` raises |
+| C3 both steps on the LCL level | :3741-3761, :3834 | once the LCL is found every higher level is moist, so `k > lcllev` is "no LCL yet" | `tr_*_lcllev`, `saturation_tie` | - |
+| C4 first guess | :3839-3843 | - | `first_guess` | - |
+| C5 single-precision 0.03 | :3578 | default real is REAL(4) | `newton_eps` on `eps_literal` | an ICON built with `-fdefault-real-8` |
+| C6 at most 21 updates, residual before the update, update kept | :3847-3869 | - | `tr_*_icount`; `newton_count`, `newton_last_update` | - |
+| C7 NaN in the iteration | :3853-3873 | comparisons with NaN are false | `nonconverged`: 58 NaN per run at the same places | NaN payloads are not compared |
+| C8 LFC, restart above a capping inversion, CIN | :3883-3976 | - | `lfc_at_start`, `inversion_factor`, `cin_at_start`, `p500_tie`, closed-form CAPE and CIN tests | - |
+| C9 association | :3878, :3941, :4013, :4035 | no fused multiply-add (`--xla_cpu_max_isa=SSE4_2`), no `algsimp` | `work_order`, `fqvs_order`, `fthetae_order` | other XLA flags: last bits |
+| C10 glibc functions | every EXP, LOG, LOG10, `**` | glibc 2.28 | `--no-libm`: with XLA's own functions 92 of 220 arrays stay bitwise, see below | another libm: last bits |
+| C11 operand order of MAX/MIN | ten sites | object code of gfortran 10.2 -O0 | none: the fixtures hold no NaN and no signed-zero tie there | another compiler, NaN inputs |
+| C12 mixed layer: plain mean, summed from the surface up | :2776-2814 | - | `ml_depth_tie`, `ml_start_tie` | C18 |
+| C13 lowest increase of theta_e | :2936-2950 | - | `mu_maximum`, `mu_limit_tie` | - |
+| C14 nearest level | :3253-3294, :3715-3728 | heights: the same helper on `-z` (negation is exact) | `nearest_tie`, `nearest_lowest_pair` | - |
+| C15 dew point of the SWISS indices | :3320, :3366 | - | `swiss_order` | - |
+| C16 snowfall limit | :232-240, :275-287 | the highest reference half level below 8000 m decides, for all columns | `wet_bulb_tie`, `wet_bulb_order` | - |
+| C17 constants | `mo_physical_constants` | - | every comparison | - |
+| C18 (new) `IF (ALL(lexit)) EXIT` in the mixed-layer loop is not emulated | :2780 | pressure decreases upward | - | a level above the 50 hPa layer with a higher pressure again: ICON's answer then depends on the other columns of the block (its OpenACC build tests every level, as the port does) |
+| C19 (new) `k_ml == nlev`, no level in the 50 hPa layer | :2812-2814 | - | fresh columns with a NaN pressure on the lowest level: 52 of 52 arrays bitwise; direct test | no fixture reaches it |
+| C20 (new) most unstable parcel of COSMO: one ascent per start level at once (`vmap`), then the first maximum | :3057-3092 | `acape > cape_mu` in a loop from the top = the first maximum | `cosmo_depth_tie` | NaN heights: ICON skips a NaN CAPE, the port returns it |
+| C21 (new) theta_e above `z_limit` | :2931 | only compared with `>` | `mu_limit_tie` | - |
+
+Not ported because ICON never reads them: `ellev` (:3936) and the local `si` (:3699) of `ascent`.
+
+## Evidence (stage A)
+
+Logs: `/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/nwp_cape_parcel/oracle_<job>.log`.
+
+| job | commit | what it did | decisive log lines |
+|---|---|---|---|
+| 11932235 | d553ec43e2 | first build; stopped by the wet-bulb tie check: the runner had passed humidity and pressure to `calsnowlmt` in the wrong order | `RESULT ties: wet bulb = wbl gives np.float64(-999.0) ... -> FAILED`; `ORACLE_JOB_FAILED` |
+| 11932313 | d285350a32 | order fixed, all cases | `RESULT ties: ... -> PROVEN`; the three control compares `BITWISE` |
+| 11932350 | 324fa42e0c | final fixtures; wrote the seven banked files | `RESULT ties: all 14 designed ties visible in ICON's output`; `RESULT fixtures 7 cases written to .../cape_11932350/fix_oracle`; `RESULT compare .../fix_oracle vs .../fix_r8: BITWISE outside eps_literal`, `fix_cov: BITWISE`, `fix_chk: BITWISE`; its only failed gate is the missing bank |
+| 11932442 | cf95e645b5 | verification of the committed files | `RESULT compare <job tree>/.../banked vs .../replay_banked: BITWISE (442 arrays)`; `INFO regenerated fixtures equal the banked ones: BITWISE`; `RESULT uncovered: 74 entries in 12 routines`; `ORACLE_JOB_DONE` |
+| 11932757 | d2c982afc4 | the same after the fixes of review round 1 | the same lines, and `RESULT r8 control: differs in ['eps_literal/out_asc_cape', 'eps_literal/out_asc_si'] -> AS DESIGNED, BITWISE elsewhere (262 arrays)`; `RESULT cal_cape_cin_mu, column [theta_e maximum at 900 hPa, last increase at the surface]: start level 18 of 18, cape_mu 174.43, cape_mu_cosmo 3918.18 J/kg`; `ORACLE_JOB_DONE` |
+| 11932819 | d2c982afc4 | planted failures (`gates_11932819.log`): a bank without one trace, a replay without traces, one ulp in `out_cape_ml`, an extra difference in the r8 control, an r8 control without a difference; and the theta_e profile of the C13 column | `ACCEPTED BY MISTAKE: []`; `theta_e maximum below 3000 m at level 15` (900 hPa; ICON starts at level 18) |
+| 11932860 | a943777c54 | the same after review round 2 (the harness as it is now) | `RESULT fixtures 7 cases written to .../cape_11932860/fix_oracle`; `RESULT compare <job tree>/.../banked vs .../replay_banked: BITWISE (442 arrays, all)`; `fix_cov: BITWISE`, `fix_chk: BITWISE`; the r8 line as above; `libm calls: ascent powx2;cal_cape_cin_mu logx1;...`; `ORACLE_JOB_DONE` |
+| 11932865 | a943777c54 | planted failures again, with two more for the r8 control: the two arrays missing, and of another shape | `ACCEPTED BY MISTAKE: []` |
+| 11932898 | dd0839887e | the same planted failures, the missing-array one isolated | `MISSING OR OF ANOTHER SHAPE eps_literal/out_asc_cape`, `.../out_asc_si`, `RESULT r8 control: differs in [] -> FAILED`; `ACCEPTED BY MISTAKE: []` |
+
+- `-fdefault-real-8`: `RESULT r8 control: differs in ['eps_literal/out_asc_cape', 'eps_literal/out_asc_si'] -> AS
+  DESIGNED, BITWISE elsewhere`. The control can therefore fail, and the default-kind literal of rule C5 is the only
+  one the fixtures can feel.
+- Coverage (`cov` build): `Lines executed:99.30% of 430`, `Taken at least once:82.77% of 412`,
+  `RESULT uncovered: 74 entries in 12 routines` (list: `banked/uncovered.txt`).
+- Both arms of the capping-inversion test (:3917) ran, 1420 and 660 times (gcov counts over both layouts, printed by the job); the 21-iteration stop ran on
+  24 of the 85 moist levels traced in `nonconverged`; in the traced ascents of the other cases the loop needs at most
+  8 iterations.
+
+## Evidence (stage B)
+
+Logs: same directory, `<name>_<job>.log`. x64, `--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp`, glibc hooks, jax 0.9.1.
+
+| job | commit | what it did | decisive log lines |
+|---|---|---|---|
+| 11935782, 11935783 | d1e59f93d5 | first comparison, all seven cases | `4 cases, 324 arrays, 324 BITWISE, 0 differ`; `3 cases, 312 arrays, 312 BITWISE, 0 differ` |
+| 11935830 | 41afbeca0c | the same with XLA's own exp, log, log10, pow | `3 cases, 220 arrays, 92 BITWISE, 128 differ` |
+| 11936368 | 5b1c0c49f0 | the port as it is now, after the review fixes | `RESULT port-vs-oracle (hard, libm=True): 7 cases, 636 arrays, 636 BITWISE, 0 differ` |
+| 11936370 | 5b1c0c49f0 | columns outside the bank against the compiled library (job 11932860's build) | `RESULT fresh columns: 364 arrays, 364 BITWISE, 0 differ` |
+| 11936371, 11936373 | 5b1c0c49f0 | tests: bitwise; 27 mutants | `1 passed`; `28 passed` |
+| 11937101 | 40b6a26dc5 | tests: closed forms, shapes, errors | `11 passed, 29 deselected` |
+| 11937102 | 40b6a26dc5 | one broken operation per closed-form test (`unit_mutants.py`) | `RESULT unit mutants: 15 of 15 make their test fail` |
+| 11935999 | 7d680e4d72 | the ten rule checks of the brief | `3 failed, 15524 passed, 4 skipped`: the missing `__physics_contract__` and `__param_spec__` (stage C) and `exner_potential_temperature` in two DCMIP files (red on main) |
+
+- The 636 arrays: 22 outputs and 30 traces of six column cases (346 columns), 6 arrays of the 216 elemental points, each eager and under jit.
+- The fresh columns: three other seeds of the two random recipes (744 columns), and 200 columns with a NaN pressure on the lowest level.
+- XLA's own functions instead of glibc's (cases `soundings`, `free_random`, `functions`): no level number, no missing value and no iteration
+  count changes; CAPE and CIN differ by at most 2.5e-11 J/kg, the indices by 5.7e-14 K, the snowfall limit by 3.7e-12 m.
+- Not measured: float32, GPU, gradients. The hard form is not meant for gradients; see HANDOFF.
+
+
+## UNCOVERED
+
+Measured by gcov (`banked/uncovered.txt`). Three executable lines never ran:
+- `cal_cape_cin` :2813-2814, the ELSE of `IF (k_ml < nlev)`: the lowest level always satisfies
+  `prs(nlev) > prs(nlev) - 5000`, so it is unreachable for a finite pressure and `kmoist <= nlev`.
+  The port has this branch; it equals the compiled library on 200 columns with a NaN pressure on the lowest level (job 11936370).
+- `cal_cloudtop` :3428, `lzacc = .FALSE.` when the optional argument `lacc` is absent (no arithmetic).
+
+71 branch outcomes were never taken. 67 sit on the `SUBROUTINE` statements (gfortran's entry code for assumed-shape
+arguments: a stride of 0, an absent optional array). The other four: the two tests that guard the lines above
+(:2808, :3425); the end of the loop :2778 over the mixed layer, which every column leaves through `EXIT` before
+`kmoist` (it would need a surface layer of 50 hPa reaching the top level used); and the argument passing of the call
+at :2824.
+
+Reached by no fixture, and not visible in the list above:
+- `#ifdef __SX__` (:3763-3824), the NEC vector form of the moist ascent: not compiled (vote Q9).
+- `cal_cape_cin` with only one or two of `cape_3km, lcl_ml, lfc_ml`: ICON never calls it so. With exactly one of
+  `lcl_ml, lfc_ml` present the routine would write to the absent one (:2830-2849).
+- Ties not built: wet-bulb temperature = wbl above the lowest level (the interpolation is continuous there, both arms
+  give the same height), buoyancy exactly 0 between two buoyant levels (adds 0 to CAPE, no effect), `cc_comp*|cin_help| = cape`,
+  `|cape| = 1e-8`, equal theta_e on two levels, equal CAPE from two start levels, `|thetae1-thp|` exactly `eps`,
+  `dz_layer = 1e-20`. Both arms of each of these tests run.
+- NaN and infinite inputs: ICON defines no handling, none are banked (vote Q6). The NaN of rule C7 arises inside
+  the ascent from finite inputs.
+- OpenACC and OpenMP lines: not compiled.
+
+## Votes (Claude / GLM / codex; majority wins)
+
+Prompt `voteA_questions.md`, answers `voteA_codex.out` (job 11932099) and `voteA_glm.txt` in
+`/burg-archive/glab/users/pg2328/icon_port_jobs/scope2/nwp_cape_parcel/`.
+
+| id | question | Claude | GLM | codex | result |
+|---|---|---|---|---|---|
+| Q1 | sha-checked spans in a module with the real constants modules (A) / whole file against 40 stubs (B) | A | A | A | A |
+| Q2 | conventions of the finished `nwp_pmsl` harness (A) / other (B) | A | A | A | A |
+| Q3 | five cases as listed (A) / fewer (B) / these plus: a column whose last theta_e increase is away from the maximum, all flag combinations of `vert_integral_vec_1d`, ICON's separate `kmoist` for `cal_cape_cin_mu` (C) | A | C | C | C |
+| Q4 | extra build with a per-level trace of `ascent`, banked (A) / none (B) | A | A | A | A |
+| Q5 | `eps_literal` case, `r8` must differ there and only there (A) / document only (B) | A | A | A | A |
+| Q6 | no NaN inputs, operand order from the object code (A) / NaN probe case (B) | A | A | A | A |
+| Q7 | non-converging Newton loop as its own case with whitelisted non-finite outputs (A) / UNCOVERED (B) | A | A | A | A |
+| Q8 | `cal_cape_cin` in the two forms ICON's callers use (A) / full form only (B) | A | A | A | A |
+| Q9 | `__SX__` form not compiled, UNCOVERED (A) / extra build that must be bitwise equal (B) | A | B | A | A |
+| Q10 | one block with NaN guard columns and every column alone (A) / plain block (B) | A | A | A | A |
+| Q11 | ties only where ICON's output shows the arm (A) / none (B) | A | A | A | A |
+| Q12 | `esat_water`: port with the repo helper `tetens_vapor_pressure` plus ICON's guard (A) / replaced by `legoesm.thermo` (B) | A | A | A | A |
+| Q13 | the tie check needs a relative difference above 1e-6 in the named outputs (A) / any bitwise difference (B) | A | A | A | A |
+| Q14 | traces for three ascents: mixed layer, most unstable, direct call (A) / for all (B) | A | A | A | A |
+| Q15 | one wind profile for all `thresholds` columns, the `hhlr` = 8000 m tie in `eps_literal` (A) / other (B) | A | A | A | A |
+| Q16 | extra gates: `nonconverged` must reach 21 iterations, `fqvs` and `fthetae` must not depend on the coefficient set (A) / none (B) | A | A | A | A |
+| Q17 | stage B compares `nonconverged` by NaN positions and bitwise elsewhere (A) / NaN bytes too (B) | A | A | A | A |
+
+Q13-Q17 were asked with the review of the harness (codex job 11932517, GLM answer `reviewA1_glm.txt`).
+
+Findings taken from the voters (stage A): codex — `asi` is written only on a 500 hPa crossing, so its preset must be stated
+(done above); iteration counts only on moist levels; `INTENT(OUT)` guards are compiler behaviour (stated above).
+GLM — the `r8` rule needs an explicit exemption for `eps_literal` (it has one, and it is asserted).
+
+Stage B: prompt `voteB_questions.md`, answers `voteB_codex.out` (job 11935552) and `voteB_glm.txt` (queue request
+`nwp_cape_parcel_voteB_1`). The questions were sent before the code was compared; the code follows the results.
+
+| id | question | Claude | GLM | codex | result |
+|---|---|---|---|---|---|
+| B1 | one module `atmosphere/physics/icon_cape_parcel.py` next to `icon_pmsl.py` (A) / `tools/diagnostics` (B) | A | A | A | A |
+| B2 | function names as in the table above (A) / other (B) | A | A | A | A |
+| B3 | level numbers 0-based, "not found" -1, static `kmoist`, out of range raises (A) / 1-based (B) / other (C) | A | A | A | A |
+| B4 | missing values: ICON's numbers, exported as constants (A) / NaN (B) | A | A | A | A |
+| B5 | Newton loop: fixed count of 21 with a "done" mask, reverse-differentiable (A) / `while_loop` (B) | A | A | A | A |
+| B6 | config: `itype_satpres`, `z_limit_m`, `wbl_C`; ICON's PARAMETERs as module constants (A) / as arguments (B) / all in the config (C) | A | A | A | A |
+| B7 | optional outputs always returned (A) / flags (B) | A | A | A | A |
+| B8 | the ELSE of `IF (k_ml < nlev)`: not ported (A) / ported (B) | A, then B | A | B | B |
+| B8a | `ellev` and the local `si`, which ICON never reads: not ported (A) / ported (B) | A | A | not named | A |
+| B9 | block-wide early exit of the mixed-layer loop: test every level, as ICON's OpenACC build (A) / emulate (B) | A | A | A | A |
+| B10 | theta_e above `z_limit`: -inf (A) / `-finfo.max` (B) | A | A | B | A |
+| B11 | coefficient pairs in the module, the formula from `icon_switches` (A) / other (B) | A | A | A | A |
+| B12 | Bolton Eq. 15 written in the module (A) / other (B) | A | A | A | A |
+| B13 | compare outputs and per-level traces, eager and jit (A) / outputs only (B) | A | A | A | A |
+| B14 | one mutant per routine or more, the test names what must move (A) / one mutant (B) | A | A | A | A |
+
+B8: the question said that both forms give the same result for a NaN pressure on the lowest level. codex found that false (ICON then finds
+an LCL, a port that divides 0 by 0 does not); Claude changed its vote, GLM had voted on the wrong premise. codex's B gave a
+reason for the ELSE only, so the two unread variables are listed apart as B8a.
+
+## Review record (stage A)
+
+Round 1, commit `cf95e645b5`. codex (job 11932517, `reviewA1_codex.out`): **FIX**, nine findings, all checked and all
+accepted; none changes a banked number:
+1. The bank comparison took the trace keys from the bank only, so a bank without traces passed -> both files must
+   hold the same arrays.
+2. The non-finite whitelist let every trace of `nonconverged` through -> it now names the traces (`tp`, `buo`).
+3. The r8 control accepted any difference inside `eps_literal` -> exactly the two arrays that must differ.
+4. A failing `gcov` was masked and missing branch data went unnoticed -> both fail the job.
+5. Wrong line cited for the preset of the Showalter index -> `:3166`, `:3219`.
+6. The text listed a wet-bulb tie above the lowest level among the fixtures; there is none -> listed as not built.
+7. Rule C11 said the operand order matters only for NaN; it also decides the sign of a zero -> corrected.
+8. The numbers of rule C13 were in no log -> the oracle job prints them.
+9. Rule C14: 3000 m not found gives CAPE up to 3 km = 0, not a missing value -> corrected.
+The fixed gates were tried on planted failures (job 11932819, Evidence table).
+
+Round 2, commit `9775837ef9`. codex (job 11932833, `reviewA2_codex.out`): **FIX**. Eight of the nine fixes confirmed, no
+regression; five points left, all accepted, none changes a banked number:
+1. The r8 control counted a MISSING array as the designed difference -> missing arrays and arrays of another shape or
+   dtype always fail (planted failures of jobs 11932865 and 11932898).
+2. "Each case" runs in two layouts: true for the column cases, not for `functions` -> reworded.
+3. Rule C2 left out `lcomp` -> added.
+4. The list of libm calls (rule C10) was in no log -> the job prints it.
+5. The counts of the two arms of the capping-inversion test were in no log -> the job prints them.
+
+Round 3, commit `dd0839887e`. codex (job 11932882, `reviewA3_codex.out`): **SHIP**. All five points fixed, no regression,
+no false statement found in the sections Evidence, Review record and HANDOFF. One non-blocking remark: the planted
+failure "two arrays missing" of job 11932865 also lacked the traces, so it did not isolate the missing arrays -> repeated
+with a replay that has no traces (job 11932898, refused as well).
+
+GLM, commit `87137a780d` (harness of `a943777c54`; request `reviewA1_glm_request.md`, answer `reviewA1_glm.txt`): **SHIP**, with
+four risks and two nits, each measured (`glm_findings_check.log`):
+1. The 21-iteration gate is skipped when there is no trace: true for the control replays by design; the mode that writes
+   fixtures and the replay of the bank always get the traced library. No change.
+2. "The start-level check may read unvisited levels as visited": refuted. In the column with the start level at 700 hPa,
+   `tr_mu_icount` is -1 on the six levels below it and the start level reads 12.
+3. "`esat_water(NaN)` is NaN": refuted. ICON tests `temp > c4les + 1e-6` first; in `nonconverged`, `qvp` is exactly 0 on all 24 traced levels
+   where `tp` is NaN, after 21 iterations.
+4. Rule C8 left out the missing value of CIN and the `k < nlev` guard of `asi`: accepted, added.
+5. An int64 level index would be misread: refuted, `ptr()` refuses any type but float64 and int32.
+6. Three functions were not in the text it was sent (codex read them in the repository).
+
+Result: codex SHIP and GLM SHIP on the same harness and fixtures; the commits after `a943777c54` change this file only.
+
+## Review record (stage B)
+
+Round 1, commit `7d680e4d72`. codex (job 11936004, `reviewB1_codex.out`): **FIX**, eight findings.
+1. "The mixed-layer search ignores ICON's early exit" (pressure that does not increase downward): known, voted (B9), rule C18. The docstring now
+   states that pressure increases downward. No code change.
+2. A column of one level crashed (maximum over an empty axis), ICON skips those loops: accepted, fixed, test `test_single_level_column`.
+3. Gradient: the interpolation of the snowfall limit divides before the missing value is selected; the Newton update likewise: for stage C (HANDOFF).
+4. Gradient: `sqrt(u**2 + v**2)` at calm wind: for stage C (HANDOFF).
+5. "The configuration cannot be traced": refuted as a defect; the configuration is static in every ICON port, and the two real settings can be
+   traced with `_replace` inside the loss as long as `itype_satpres` stays a Python integer.
+6. A mutant would count as noticed if the unchanged port already differed: accepted, `--mutants` now requires the unchanged port to be bitwise.
+7. The LCL assertion compared a value with itself: accepted, it now compares with the dry adiabat.
+8. Wording (glibc and XLA flags, start level, 300 hPa, the direction of the inversion factor): accepted.
+
+GLM (request `reviewB1_glm_request.md`, same commit): answer pending.
+
+## OPEN FOR COORDINATOR
+
+1. `cal_cape_cin_mu` does not start from the maximum theta_e, although its comment says so (rule C13). The hard form
+   will keep ICON's behaviour. Whether the smooth default should follow the code or the comment changes what the
+   diagnostic means; it is a question for stage C at the latest.
+2. Wiring is not part of this work. The repo's own CAPE functions (`thermodynamics.py`) are untouched.
+
+## HANDOFF
 
 Branch `feat/icon2-nwp_cape_parcel` (pushed). Stages A and B are done. The port and the comparison as they are now were run at commit
 `5b1c0c49f0`, the tests at `40b6a26dc5`; later commits change this file only.
+
+Stage A's harness and fixtures were last run at `a943777c54` (job 11932860) and have not changed.
 
 Done in stage B (proof: "Evidence (stage B)")
 - `packages/atmosphere/legoesm/atmosphere/physics/icon_cape_parcel.py`: the twelve routines, hard form, 636 of 636 arrays bitwise.
