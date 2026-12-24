@@ -20,7 +20,9 @@ the net longwave flux.  ``radheat`` runs every step in between and
   (``islope_rad >= 1``, :1996-2004, :2024-2030, :2253-2257).
 
 This module is the HARD form: ICON's arithmetic and evaluation order, bitwise equal to
-the compiled routine on the banked fixtures (``RULES.md`` there).  Levels run from the
+the compiled routine on the banked fixtures (``RULES.md`` there) when ``exp`` / ``log`` are
+glibc's and XLA runs with ``--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp``; with
+XLA's own functions the last bits of the longwave outputs differ.  Levels run from the
 top of the atmosphere (index 0) to the surface (index ``nlev``).
 
 NOT PORTED.  The per-tile surface fluxes ``pflxsfcsw_t`` / ``pflxsfclw_t`` (:2093-2218,
@@ -129,8 +131,11 @@ def lw_flux_sensitivity(tqv, clw, cli, p_half, emissivity, T_sfc):
         return jnp.where(moist, jnp.asarray(a, logtqv.dtype), jnp.asarray(b, logtqv.dtype))
     lwfac1 = (merge(_LWFAC1_MOIST_COEF, _LWFAC1_DRY_COEF)
               * _exp(merge(_LWFAC1_MOIST_EXPONENT, _LWFAC1_DRY_EXPONENT) * logtqv))
-    pfaclw = lwfac1[..., None] + (lwfac2 - lwfac1)[..., None] * _exp(
-        -jnp.sqrt((p_half[..., -1:] - p_half) * _PSCAL))
+    # EXP(-SQRT((p_sfc - p) pscal)); the surface interface is EXP(-SQRT(0)) = 1 exactly, written out
+    # because the derivative of SQRT at 0 is infinite
+    decay = _exp(-jnp.sqrt((p_half[..., -1:] - p_half[..., :-1]) * _PSCAL))
+    decay = jnp.concatenate([decay, jnp.ones_like(decay[..., :1])], axis=-1)
+    pfaclw = lwfac1[..., None] + (lwfac2 - lwfac1)[..., None] * decay
     intqctot = fmin_gf10(_CLOUD_PATH_MAX, fmax_gf10(clw + _ICE_PATH_WEIGHT * cli, _CLOUD_PATH_MIN))
     dlwflxclr_o_dtg = -dlwem_o_dtg[..., None] * pfaclw
     return dlwem_o_dtg, dlwflxclr_o_dtg * (1.0 - (_CLOUD_LOG_OFFSET + _log(intqctot)) / _CLOUD_LOG_SCALE)

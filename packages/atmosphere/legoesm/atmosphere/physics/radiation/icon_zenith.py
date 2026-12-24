@@ -15,7 +15,9 @@ Declination, equation of time and Earth-Sun distance are ICON's Fourier series i
 day of year (:344-358 = :642-658).
 
 This module is the HARD form: ICON's arithmetic and evaluation order, bitwise equal to
-the compiled routines on the banked call sequences (``RULES.md`` there).  It is a SECOND
+the compiled routines on the banked call sequences (``RULES.md`` there) when ``sin`` /
+``cos`` / ``asin`` / ``atan2`` are glibc's and XLA runs with ``--xla_cpu_max_isa=SSE4_2
+--xla_disable_hlo_passes=algsimp``; with XLA's own functions the last bits differ.  It is a SECOND
 solar geometry next to ``radiation/solar.py`` (the run's one shared orbit,
 ``driver/orbit.py``) and is wired nowhere; whether it stays is a coordinator decision
 recorded in ``RULES.md``.
@@ -38,6 +40,7 @@ from typing import NamedTuple
 
 import jax.numpy as jnp
 from legoesm.atmosphere.physics.microphysics.icon_switches import fmax_gf10
+from legoesm.core.profile_metrics import safe_sqrt
 
 _sin = jnp.sin   # hooks: the oracle comparison swaps in glibc sin / cos / asin / atan2
 _cos = jnp.cos
@@ -198,13 +201,13 @@ def icon_cos_zenith_interval(lat, lon, *, izenith, cosmu0_dark, tsi_radt, with_z
             for j in range(len(hour)):
                 z = -(_cos(lat) * _cos(lon + hour[j] / _HOURS_PER_DAY * 2.0 * _PI))
                 acc, n = _sun_up_mean_square(acc, n, z)
-            mean = jnp.sqrt(acc / jnp.maximum(n, 1).astype(dt))
+            mean = safe_sqrt(acc / jnp.maximum(n, 1).astype(dt))
         else:                                                                 # :309-419
             _need("icon_cos_zenith_interval", izenith, hour=hour, year=year, day_of_year=day_of_year,
                   tsi_recalculated=tsi_recalculated)
             prev, zsct_save, eq_time, sin_dec, cos_dec = carry
             sinphi = _sin(lat)
-            cosphi = jnp.sqrt(1.0 - sinphi * sinphi)
+            cosphi = safe_sqrt(1.0 - sinphi * sinphi)
             zsct_h, n_zsct = jnp.zeros((), dt), jnp.zeros((), jnp.int32)
             for j in range(len(hour)):
                 new_day = (day_of_year[j] != prev) | tsi_recalculated         # :341
@@ -223,7 +226,7 @@ def icon_cos_zenith_interval(lat, lon, *, izenith, cosmu0_dark, tsi_radt, with_z
                 z = sin_dec * sinphi + cos_dec * cosphi * _cos(zeit0 + lon)
                 acc, n = _sun_up_mean_square(acc, n, z)
             # the mean is limited to 0.05 "to avoid numerical trouble along the day-night boundary" (:402-404)
-            mean = fmax_gf10(jnp.sqrt(acc / jnp.maximum(n, 1).astype(dt)), _COS_ZENITH_MEAN_MIN)
+            mean = fmax_gf10(safe_sqrt(acc / jnp.maximum(n, 1).astype(dt)), _COS_ZENITH_MEAN_MIN)
             zsct = jnp.where(n_zsct > 0, zsct_h / jnp.maximum(n_zsct, 1).astype(dt), zsct_save)   # :413-417
             carry = IconZenithStepsCarry(prev, zsct_save, eq_time, sin_dec, cos_dec)
         zsmu0 = jnp.where(n > 0, mean, cosmu0_dark)
@@ -295,7 +298,7 @@ def icon_cos_zenith_heat(lat, lon, *, izenith, islope_rad, tsi_radt, with_zsct, 
             zsct = jnp.where(new_day, _series(_DISTANCE_FACTOR, ztho) * tsi_radt, zsct_save)
             carry = IconZenithHeatCarry(jnp.where(new_day, day_of_year, prev), zsct)
         sinphi = _sin(lat)
-        cosphi = jnp.sqrt(1.0 - sinphi * sinphi)
+        cosphi = safe_sqrt(1.0 - sinphi * sinphi)
         zeitrad = zeit0 + lon
         czra = _cos(zeitrad)
         zsmu0 = sin_dec * sinphi + cos_dec * cosphi * czra

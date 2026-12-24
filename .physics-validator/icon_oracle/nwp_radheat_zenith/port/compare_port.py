@@ -112,14 +112,17 @@ class Report:
     def __init__(self):
         self.n = self.bad = self.unwritten = self.tile = self.schema = self.helpers = 0
 
-    def array(self, tag, o, p, require_finite=True):
-        """``o``: ICON where it wrote; ``p``: the port there."""
+    def array(self, tag, o, p, where=..., require_finite=True):
+        """``o``: the banked ICON array, ``p``: the port's; both whole, compared at ``where``
+        (the part ICON wrote)."""
         self.n += 1
         o, p = np.asarray(o), np.asarray(p)
         if o.shape != p.shape or o.dtype != p.dtype:
             self.schema += 1
             print(f"{tag}: SHAPE/DTYPE {o.shape} {o.dtype} vs {p.shape} {p.dtype}")
-        elif require_finite and not (np.isfinite(o).all() and np.isfinite(p).all()):
+            return
+        o, p = o[where], p[where]
+        if require_finite and not (np.isfinite(o).all() and np.isfinite(p).all()):
             self.schema += 1
             print(f"{tag}: NON-FINITE (oracle {int((~np.isfinite(o)).sum())}, port {int((~np.isfinite(p)).sum())})")
         elif bits_equal(o, p):
@@ -130,9 +133,13 @@ class Report:
             print(f"{tag}: DIFF max_abs {np.nanmax(d):.3e} max_rel "
                   f"{np.nanmax(d / np.maximum(np.abs(o), 1e-300)):.3e} n_diff {int((d > 0).sum())}/{d.size}")
 
-    def none(self, tag, p, why):
-        """ICON does not write / define the field: the port must return None."""
-        if p is None:
+    def none(self, tag, p, why, banked=None):
+        """ICON does not write / define the field: the port must return None, and what is
+        banked for it (``None`` = nothing) must be the untouched NaN prefill."""
+        if banked is not None and not np.isnan(banked).all():
+            self.schema += 1
+            print(f"{tag}: BANK HOLDS A VALUE where ICON should not write ({why})")
+        elif p is None:
             self.unwritten += 1
             print(f"{tag}: UNWRITTEN-OK ({why})")
         else:
@@ -170,16 +177,16 @@ def run_radheat(name, z, rep):
     for b, field in RADHEAT_OUT.items():
         p = getattr(out, field)
         if b in undefined:
-            rep.none(f"{name}/{b}", p, "ICON leaves it undefined without opt_nh_corr")
+            rep.none(f"{name}/{b}", p, "ICON leaves it undefined without opt_nh_corr", z.get(f"out_{b}"))
         elif f"out_{b}" not in z.files:
             continue                                    # OPTIONAL output not passed to ICON: nothing banked
         elif np.isnan(z[f"out_{b}"][r]).all():
-            rep.none(f"{name}/{b}", p, "not written in this configuration")
+            rep.none(f"{name}/{b}", p, "not written in this configuration", z[f"out_{b}"])
         elif p is None:
             rep.schema += 1
             print(f"{name}/{b}: PORT RETURNS None where ICON wrote")
         else:
-            rep.array(f"{name}/{b}", z[f"out_{b}"][r], np.asarray(p)[r], not name.startswith("nan_"))
+            rep.array(f"{name}/{b}", z[f"out_{b}"], p, r, not name.startswith("nan_"))
     for b in TILE_OUT:
         if f"out_{b}" in z.files:
             rep.tile += 1
@@ -250,14 +257,14 @@ def run_zenith(name, z, rep):
                 else:
                     rep.array(f"{tag}/{key}", z[f"out_{key}"][c], p)
             elif not w.any():
-                rep.none(f"{tag}/{key}", p, "not written for these settings")
+                rep.none(f"{tag}/{key}", p, "not written for these settings", z[f"out_{key}"][c])
             else:
                 rep.schema += 1
                 print(f"{tag}/{key}: partly written mask")
         if with_zsct:
             rep.array(f"{tag}/zsct", z["out_zsct"][c], np.asarray(zsct) if zsct is not None else np.nan)
         else:
-            rep.none(f"{tag}/zsct", zsct, "zsct not passed")
+            rep.none(f"{tag}/zsct", zsct, "zsct not passed", z["out_zsct"][c])
 
 
 def main():

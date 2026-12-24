@@ -4,6 +4,7 @@ Hard form only (stage B of the port): bitwise on every banked case, and the cont
 show the comparison can fail.  The fixtures and the rules are in
 ``.physics-validator/icon_oracle/nwp_radheat_zenith`` (RULES.md).
 """
+import importlib.util
 import os
 import subprocess
 import sys
@@ -25,6 +26,11 @@ XLA = "--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp"
 HARD_RESULT = ("RESULT port-vs-oracle (hard, libm=True, mutant=None): 32 cases, 426 arrays compared, "
                "426 BITWISE, 0 differ; 101 fields ICON does not write are None in the port; "
                "22 per-tile arrays NOT COMPARED (not ported); 276 constant and time-helper checks equal")
+
+
+_spec = importlib.util.spec_from_file_location("radheat_zenith_compare_port", PV / "port" / "compare_port.py")
+cp = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(cp)
 
 
 def _compare(*args):
@@ -94,3 +100,32 @@ def test_icon_radheat_without_nh_corr_returns_no_longwave():
                           c_dry=float(z["set_pcd"]), c_vapor=float(z["set_pcv"]), nh_corr=False, islope_rad=0)
     assert out.dT_dt_lw is None and out.lw_net_sfc is None and out.lw_net_toa is None and out.lw_up_sfc is None
     assert out.dT_dt_sw.shape == z["out_pdtdtradsw"].shape
+
+
+def test_icon_radheat_slope_outputs_without_nh_corr():
+    """ICON writes the slope-corrected net shortwave outside the ``opt_nh_corr`` block
+    (:2251-2259) with the factors preset to 1 (:1957-1961).  No fixture has this combination
+    (RULES.md UNCOVERED): read off the source."""
+    z = np.load(PV / "banked" / "rh_no_nh_corr_false.npz")
+    args = [jnp.asarray(z[f"in_{k}"]) for k in ("pmair", "pqv", "pi0", "ptrmsw", "pflxlw")]
+    out = rh.icon_radheat(*args, c_dry=float(z["set_pcd"]), c_vapor=float(z["set_pcv"]), nh_corr=False, islope_rad=3)
+    for field in (out.sw_net_sfc_os, out.sw_net_sfc_tan_os):
+        np.testing.assert_array_equal(field, z["out_pflxsfcsw"])
+    assert out.sw_up_sfc_os is None and out.sw_up_sfc_tan_os is None and out.sw_par_sfc_tan_os is None
+
+
+def test_compare_report_rejects_wrong_shapes_and_unexpected_bank_values(capsys):
+    """The comparison may not call an array equal, or unwritten, without looking at the whole of it."""
+    icon, unwritten = np.arange(8.0).reshape(4, 2), np.full(4, np.nan)
+    good = cp.Report()
+    good.array("same", icon, icon.copy(), slice(1, 3))
+    good.none("prefill", None, "not written", unwritten)
+    assert (good.n, good.bad, good.unwritten, good.schema) == (1, 0, 1, 0)
+    for wrong in (np.pad(icon, ((0, 0), (0, 1))), np.pad(icon, ((0, 1), (0, 0))), icon.astype(np.float32)):
+        rep = cp.Report()
+        rep.array("wrong", icon, wrong, slice(1, 3))
+        assert rep.schema == 1
+    rep = cp.Report()
+    rep.none("value", None, "not written", np.where(np.arange(4) == 2, 5.0, unwritten))
+    assert rep.schema == 1 and rep.unwritten == 0
+    capsys.readouterr()
