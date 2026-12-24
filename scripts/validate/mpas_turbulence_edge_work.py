@@ -42,7 +42,7 @@ from legoesm.core.precision import PrecisionPolicy, set_policy
 from legoesm.core.state import HydrostaticState
 from legoesm.grids.factory import create_grid
 from legoesm.grids.vertical import make_cam6_l32_levels
-from legoesm.grids.voronoi import reconstruct_cell_velocity
+from legoesm.grids.voronoi import reconstruct_cell_velocity, cell_vector_to_edge_normal
 
 RUN = Path('/work/bb1596/b381103/diffESM/amip_main_2026-12/pair5y_default_m2')
 EVIDENCE = Path('/scratch/b/b381103/issue_logs/campaign_2026-12-24/i_edgeke')
@@ -386,3 +386,69 @@ def test_rescore_saved_tendencies(scheme):
             if phase=='after' and 'bridge_residual_Wm2' in row:
                 assert abs(row['bridge_residual_Wm2'])<=row['bridge_roundoff_Wm2'],row
         (EVIDENCE/f'v2_{phase}_{scheme}.json').write_text(json.dumps(record,indent=2,allow_nan=False))
+
+
+@pytest.mark.parametrize('scheme',SCHEMES)
+def test_native_column_force_audit(scheme):
+    """Post-hoc native column-force audit, independent of reported AFTER stress.
+
+    Original BEFORE stress is minus the kernel's integrated cell force. Its
+    plain projection AFTER vertical integration is the native forcing target.
+    Compare against mass-integrated edge tendencies, not against R P at cells.
+    The unchanged 64-epsilon convention sets the new force-statistic bound.
+    """
+    assert os.environ.get('SLURM_JOB_ID'), 'Use sbatch'
+    assert jax.config.x64_enabled
+    set_policy(PrecisionPolicy.fp64())
+    sources=census_source_files()
+    from legoesm.driver.config import experiment_config_from_dict
+    raw_config=json.loads((RUN/'experiment_config.json').read_text())
+    cfg=experiment_config_from_dict(raw_config)
+    mesh=create_grid('mpas',cfg.grid.resolution)
+    coord=make_cam6_l32_levels()
+    before=json.loads((EVIDENCE/f'before_{scheme}.json').read_text())
+    after=json.loads((EVIDENCE/f'after_{scheme}.json').read_text())
+    validate_rescore_input(before,raw_config)
+    validate_rescore_input(after,raw_config)
+    for key in ('dt','scheme_config','boundary','carry','nCells','nlev'):
+        assert before[key]==after[key],key
+    area=mesh.dcEdge*mesh.dvEdge
+    rows=[]
+    for b,a in zip(before['rows'],after['rows']):
+        assert b['day']==a['day'] and b['checkpoint_sha256']==a['checkpoint_sha256']
+        checkpoint=Path(b['checkpoint'])
+        assert hashlib.sha256(checkpoint.read_bytes()).hexdigest()==b['checkpoint_sha256']
+        with np.load(checkpoint,allow_pickle=False) as data, np.load(b['tendency_file'],allow_pickle=False) as old:
+            mass=coord.layer_thickness_dp(jnp.asarray(data['p_s'],dtype=jnp.float64))/constants.g
+            mass_edge=cell_to_edge_avg_3d(mass,mesh)
+            # Positive force is into the atmosphere; stored stress is surface gain.
+            sx=-jnp.asarray(old['taux'],dtype=jnp.float64)
+            sy=-jnp.asarray(old['tauy'],dtype=jnp.float64)
+        target=cell_vector_to_edge_normal(sx[:,None],sy[:,None],mesh)[:,0]
+        wrong_target=cell_vector_to_edge_normal((sx+1.)[:,None],sy[:,None],mesh)[:,0]
+        phases={}
+        for phase,row in (('before',b),('after',a)):
+            with np.load(row['tendency_file'],allow_pickle=False) as raw:
+                de=jnp.asarray(raw['du_dt'],dtype=jnp.float64)
+            actual=jnp.sum(mass_edge*de,axis=-1)
+            residual=actual-target
+            scale=jnp.maximum(1.,jnp.max(jnp.sum(mass_edge*jnp.abs(de),axis=-1)+jnp.abs(target)))
+            bound=64*np.finfo(np.float64).eps*scale
+            result=dict(mean_abs_Pa=jnp.sum(area*jnp.abs(residual))/jnp.sum(area),
+                max_abs_Pa=jnp.max(jnp.abs(residual)),roundoff_Pa=bound,
+                global_u_Pa=jnp.sum(area*residual*jnp.cos(mesh.angleEdge))/jnp.sum(mesh.areaCell),
+                global_v_Pa=jnp.sum(area*residual*jnp.sin(mesh.angleEdge))/jnp.sum(mesh.areaCell))
+            result={key:float(value) for key,value in result.items()}
+            assert all(np.isfinite(value) for value in result.values())
+            if phase=='after':
+                assert result['max_abs_Pa']<=result['roundoff_Pa'],result
+                # Add a nonzero 1-Pa source violation: never multiply a zero.
+                planted=float(jnp.max(jnp.abs(actual-wrong_target)))
+                assert planted>result['roundoff_Pa']
+                result['planted_source_error_max_Pa']=planted
+            phases[phase]=result
+        rows.append(dict(day=b['day'],checkpoint_sha256=b['checkpoint_sha256'],**phases))
+    receipt=dict(scheme=scheme,metric='native_column_force_posthoc_v1',source_files=sources,
+        sha=subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip(),
+        definition='sum(m_edge*du_edge)-P_plain(sum(m_cell*du_cell))',rows=rows)
+    (EVIDENCE/f'native_momentum_{scheme}.json').write_text(json.dumps(receipt,indent=2,allow_nan=False))
