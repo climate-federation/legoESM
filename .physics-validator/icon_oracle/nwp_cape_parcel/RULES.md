@@ -715,6 +715,11 @@ SWISS12 was not excepted in the pull request's test plan. codex: "about 2 %". GL
 
 UNASKED: none.
 
+Round D5, commit `f9c4b81053`, texts only. codex (job 11940915): **SHIP**, no findings; GLM (request `nwp_cape_parcel_reviewD5_1`): **SHIP**, one remark without a change.
+
+After round D5 and the audit, 2026-12-24: the coordinator's merge test (all tests collected in one process) failed at import: `test_icon_cape_parcel_smooth.py` took another scheme's `compare_port`
+out of `sys.modules`. The test now loads its own file and lends the name only while `smooth_gaps.py` loads; `test_other_schemes_keep_their_own_compare_port` checks it. No line of the module changed.
+
 ## HANDOFF
 
 Branch `feat/icon2-nwp_cape_parcel` (pushed). Stages A, B, C and D are done; nothing is wired. The code, tests, bank and tables as they are now were run at commit `2a4e7cd615` ("Evidence (stage D)");

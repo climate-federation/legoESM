@@ -25,15 +25,16 @@ PV = Path(__file__).resolve().parents[2] / ".physics-validator" / "icon_oracle" 
 
 
 def _load(name):
-    """A script of port/ under its own name, as the scripts import each other."""
-    if name not in sys.modules:
-        spec = importlib.util.spec_from_file_location(name, PV / "port" / f"{name}.py")
-        sys.modules[name] = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(sys.modules[name])
-    return sys.modules[name]
+    spec = importlib.util.spec_from_file_location(name, PV / "port" / f"{name}.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
-port, sg = _load("compare_port"), _load("smooth_gaps")
+port = _load("compare_port")
+with pytest.MonkeyPatch.context() as _m:       # smooth_gaps.py imports it by this name, which other schemes' scripts share
+    _m.setitem(sys.modules, "compare_port", port)
+    sg = _load("smooth_gaps")
 
 TABLE = json.loads(Path(__file__).with_name("icon_cape_parcel_smooth_gaps.json").read_text())
 CASES = {name: port.load(PV / "banked", name)[0] for name in port.CASES}
@@ -430,3 +431,7 @@ def test_limits_of_temperatures():
     np.testing.assert_allclose(slope, [0.0, 0.0, 1.25, 1.0, 1.0], rtol=0.0, atol=1e-9)
     check_grads(lambda t: cp._at_least(t, 285.0, None, 0.1), (285.0 + x[2:3],), order=1, eps=1e-5)
     np.testing.assert_array_equal(cp._at_least(285.0 + x, 285.0, jnp.maximum(285.0 + x, 285.0), 0.0), jnp.maximum(285.0 + x, 285.0))
+
+
+def test_other_schemes_keep_their_own_compare_port():
+    assert sg.port is port and sys.modules.get("compare_port") is not port
