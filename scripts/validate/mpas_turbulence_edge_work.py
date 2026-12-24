@@ -1,0 +1,215 @@
+"""Checkpoint census of the MPAS turbulence representation budget.
+
+Run only through SLURM, using pytest on this file (production CLUBB first).
+EDGEKE_PHASE names receipts in the campaign's i_edgeke directory. No forecast
+steps or checkpoint writes. Cases: days 30, 180, 365 of pair5y_default_m2.
+
+Preregistered: report area means of dry cp*T + native finite-step KE minus
+sensible/latent-enthalpy-correction flux, moist enthalpy residual, applied
+momentum minus exported surface stress, and bridge-minus-backend energy.
+A bridge defect is confirmed when its residual exceeds 64 eps times the
+sum-absolute budget scale; refuted when within that roundoff bound. The fix
+must put the bridge residual within the same bound, without erasing backend
+residuals. Stationary boundary mechanical work is zero: atmospheric drag
+work thermalized by a backend is internal conversion, not a second boundary
+loss. No whole-model/climate or all-backend total-closure claim is made.
+
+The known-answer test is run before the checkpoint census: zero wind, imposed
+heat flux, and a planted nonzero heat error validate units, weights and signs.
+"""
+from functools import wraps
+import hashlib
+import json
+import os
+from pathlib import Path
+import subprocess
+from unittest.mock import patch
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+import pytest
+
+from legoesm import constants
+from legoesm.atmosphere.physics._shared import ke_dissipation_heating
+from legoesm.atmosphere.physics.combined import PhysicsConfig
+from legoesm.atmosphere.physics.physics_state import init_physics_state
+from legoesm.atmosphere.physics.turbulence import integration as bridge
+from legoesm.atmosphere.physics.turbulence.config import TurbulenceConfig
+from legoesm.core.field import Field
+from legoesm.core.operators_voronoi import kinetic_energy_cell_3d
+from legoesm.core.precision import PrecisionPolicy, set_policy
+from legoesm.core.state import HydrostaticState
+from legoesm.grids.factory import create_grid
+from legoesm.grids.vertical import make_cam6_l32_levels
+from legoesm.grids.voronoi import reconstruct_cell_velocity
+
+RUN = Path('/work/bb1596/b381103/diffESM/amip_main_2026-12/pair5y_default_m2')
+EVIDENCE = Path('/scratch/b/b381103/issue_logs/campaign_2026-12-24/i_edgeke')
+# Same set as get_turbulence_fn, production scheme first; 'none' is tested too.
+SCHEMES = ('clubb', 'smagorinsky', 'louis', 'tke', 'mynn25', 'clubb_lite',
+           'holtslag_boville', 'ysu', 'edmf', 'ifs_vdf', 'icon_turb', 'icon_vdiff', 'none')
+DAYS = (30, 180, 365)
+
+
+def area_mean(column, mesh):
+    return jnp.sum(mesh.areaCell * column) / jnp.sum(mesh.areaCell)
+
+
+def budget(state, tendency, mesh, coord, dt, column_output=None):
+    """Independent finite-storage KE census; no midpoint identity in scorer."""
+    mass = coord.layer_thickness_dp(state.p_s.data) / constants.g
+    def integrate(x):
+        return area_mean(jnp.sum(mass * x, axis=-1), mesh)
+    u, v = reconstruct_cell_velocity(state.u.data, mesh)
+    un, vn = reconstruct_cell_velocity(state.u.data + dt*tendency.du_dt.data, mesh)
+    native_work = (kinetic_energy_cell_3d(state.u.data + dt*tendency.du_dt.data, mesh)
+                   - kinetic_energy_cell_3d(state.u.data, mesh)) / dt
+    heating = constants.c_pd * tendency.dT_dt.data
+    sh = (jnp.zeros_like(state.p_s.data) if tendency.shflx_sfc is None
+          else tendency.shflx_sfc.data)
+    lh = (jnp.zeros_like(sh) if tendency.lhflx_sfc is None else tendency.lhflx_sfc.data)
+    ev = (jnp.zeros_like(sh) if tendency.evap_sfc is None else tendency.evap_sfc.data)
+    # Positive up into atmosphere. This dry boundary is what the common
+    # latent_enthalpy_correction uses, NOT the entire latent surface flux.
+    dry_flux = area_mean(sh + lh - constants.L_v*ev, mesh)
+    dry = integrate(heating + native_work) - dry_flux
+    latent = jnp.zeros_like(heating)
+    for key, coefficient in (('q_v', constants.L_v), ('q_i', -constants.L_f)):
+        raw = (tendency.tracer_tendencies or {}).get(key)
+        if raw is not None:
+            latent = latent + coefficient * getattr(raw, 'data', raw)
+    result = dict(dry_residual_Wm2=dry,
+                  moist_residual_Wm2=integrate(heating+native_work+latent)-area_mean(sh+lh, mesh),
+                  heat_Wm2=integrate(heating), native_ke_Wm2=integrate(native_work),
+                  dry_surface_flux_Wm2=dry_flux, surface_work_Wm2=0.)
+    for label, old, new, stress in (('u', u, un, tendency.taux_sfc),
+                                    ('v', v, vn, tendency.tauy_sfc)):
+        tau = jnp.zeros_like(sh) if stress is None else stress.data
+        result[f'momentum_{label}_Pa'] = integrate((new-old)/dt)+area_mean(tau,mesh)
+    if column_output is not None:
+        du, dv = column_output.du_dt, column_output.dv_dt
+        cell_work = -constants.c_pd*ke_dissipation_heating(u,v,du,dv,dt)
+        cell_heat = constants.c_pd*column_output.dT_dt
+        result.update(backend_dry_residual_Wm2=integrate(cell_heat+cell_work)-dry_flux,
+                      bridge_residual_Wm2=integrate(heating-cell_heat+native_work-cell_work),
+                      bridge_roundoff_Wm2=64*np.finfo(np.float64).eps * jnp.maximum(
+                          1., integrate(jnp.abs(heating)+jnp.abs(cell_heat)
+                                        +jnp.abs(native_work)+jnp.abs(cell_work))),
+                      cell_ke_Wm2=integrate(cell_work))
+        au,av=reconstruct_cell_velocity(tendency.du_dt.data,mesh)
+        result['source_applied_u_Pa']=integrate(au-du)
+        result['source_applied_v_Pa']=integrate(av-dv)
+    return {key: float(value) for key,value in result.items()}
+
+
+def captured_call(config, state, mesh, coord, dt, phys_state=None, forcing=None, land=None):
+    """Call the actual bridge once; record its unmodified backend output."""
+    captured=[]
+    original=bridge.get_turbulence_fn
+    def record(fn):
+        @wraps(fn)
+        def wrapped(*args, **kwargs):
+            value=fn(*args, **kwargs)
+            captured.append(value[0] if isinstance(value, tuple) and not hasattr(value,'du_dt') else value)
+            return value
+        return wrapped
+    def select(cfg):
+        name,fn,sub=original(cfg)
+        return name, (None if fn is None else record(fn)), sub
+    with patch.object(bridge,'get_turbulence_fn',select), patch.object(
+            bridge,'_run_icon_turbulence',record(bridge._run_icon_turbulence)):
+        fn=bridge.make_turbulence_physics(config,'mpas',dt=dt,f_land=land)
+        out,carry=fn(state,mesh,coord,phys_state,forcing)
+    assert len(captured)==(0 if config.scheme=='none' else 1)
+    return out, (captured[0] if captured else None), carry
+
+
+def test_known_answer():
+    from legoesm.atmosphere.forcing.idealized.held_suarez import held_suarez_init_mpas
+    from legoesm.core.state import HydrostaticTendencies
+    from legoesm.grids.vertical import standard_hybrid_levels
+    assert os.environ.get('SLURM_JOB_ID'), 'Use sbatch; never import/run on login'
+    set_policy(PrecisionPolicy.fp64())
+    mesh=create_grid('mpas',1)
+    coord=standard_hybrid_levels(5)
+    state=held_suarez_init_mpas(mesh,coord)
+    state=state._replace(u=state.u.replace(data=jnp.zeros_like(state.u.data)),
+        p_s=state.p_s.replace(data=85000.+10000.*jnp.cos(mesh.latCell)))
+    mass=coord.layer_thickness_dp(state.p_s.data)/constants.g
+    flux=2.+jnp.cos(mesh.latCell)
+    heat=jnp.broadcast_to(flux[:,None]/jnp.sum(mass,axis=-1)[:,None]/constants.c_pd,mass.shape)
+    t=HydrostaticTendencies(du_dt=state.u.replace(data=jnp.zeros_like(state.u.data)),
+        dT_dt=state.T.replace(data=heat),
+        dp_s_dt=state.p_s.replace(data=jnp.zeros_like(state.p_s.data)),
+        dphis_dt=state.phis.replace(data=jnp.zeros_like(state.phis.data)),
+        shflx_sfc=state.p_s.replace(data=flux))
+    good=budget(state,t,mesh,coord,120.)
+    bad=budget(state,t._replace(dT_dt=t.dT_dt.replace(data=heat*2)),mesh,coord,120.)
+    assert abs(good['dry_residual_Wm2']) < 64*np.finfo(float).eps*float(area_mean(flux,mesh))
+    np.testing.assert_allclose(bad['dry_residual_Wm2'],float(area_mean(flux,mesh)),rtol=1e-14)
+    EVIDENCE.mkdir(exist_ok=True)
+    (EVIDENCE/'known_answer.json').write_text(json.dumps(dict(good=good,planted=bad),indent=2))
+
+
+@pytest.mark.parametrize('scheme',SCHEMES)
+def test_checkpoint_probe(scheme):
+    assert os.environ.get('SLURM_JOB_ID'), 'Use sbatch'
+    assert jax.config.x64_enabled, 'This census requires fp64'
+    set_policy(PrecisionPolicy.fp64())
+    from legoesm.driver.config import experiment_config_from_dict
+    from legoesm.driver.physics_pipeline import turbulence_config_for
+    from legoesm.atmosphere.physics._shared import diagnose_grid_w_from_omega
+    raw_config=json.loads((RUN/'experiment_config.json').read_text())
+    cfg=experiment_config_from_dict(raw_config)
+    mesh=create_grid('mpas',cfg.grid.resolution)
+    coord=make_cam6_l32_levels()
+    # This offline, all-ocean call uses the bridge's own lowest-air-T boundary.
+    # No SST/land boundary is archived in these checkpoints. IFS's unresolved
+    # terrain variance is explicitly zero in this diagnostic, not inferred.
+    land=jnp.zeros(mesh.nCells)
+    mesh=mesh._replace(subgrid_topo_filt_stddev=jnp.zeros(mesh.nCells))
+    tc=(turbulence_config_for(cfg) if scheme==cfg.turbulence else TurbulenceConfig(scheme=scheme))
+    dt=cfg.dycore.dt/cfg.cld_macmic_num_steps
+    rows=[]
+    for day in DAYS:
+        checkpoint=RUN/f'checkpoint_day_{day:04d}.npz'
+        with np.load(checkpoint,allow_pickle=False) as data:
+            f=lambda name,dims: Field(jnp.asarray(data[name],dtype=jnp.float64),name=name,dims=dims)
+            state=HydrostaticState(u=f('u',('nEdges','nlev')),T=f('T',('nCells','nlev')),
+                p_s=f('p_s',('nCells',)),phis=f('phis',('nCells',)),
+                tracers={str(n):f(f'trc_{n}',('nCells','nlev')) for n in data['tracer_names']})
+            np.testing.assert_allclose(data['meta_vgrid'],np.stack([coord.A_half,coord.B_half]),atol=5e-7,rtol=0.)
+            forcing={'T_sfc':state.T.data[:,-1]}
+            initial=(bridge.icon_hydrostatic_initial_inputs(tc,state,mesh,coord,dt,
+                T_sfc=forcing['T_sfc'],land_frac=land,forcing=forcing) if scheme=='icon_turb' else None)
+            ps=init_physics_state(mesh.nCells,coord.n_levels,PhysicsConfig(turbulence=tc),
+                                  dtype=jnp.float64,icon_turb_initial=initial)
+            # Preserve archived prognostic CLUBB state in the production arm;
+            # other schemes cold-start their own carries explicitly.
+            if scheme==cfg.turbulence:
+                stored={k[len('physstate_'):]:jnp.asarray(data[k],dtype=getattr(ps,k[len('physstate_'):]).dtype)
+                    for k in data.files if k.startswith('physstate_') and k[len('physstate_'):] in ps._fields}
+                ps=ps._replace(**stored)
+            if scheme=='mynn25':
+                omega=bridge.mpas_host_omega(state,mesh,coord)
+                ps=ps._replace(dyn_w_ls=diagnose_grid_w_from_omega(omega,state.T.data,
+                    coord.pressure_at_full(state.p_s.data),state.tracers['q_v'].data))
+        out,column,_=captured_call(tc,state,mesh,coord,dt,ps,forcing,land)
+        row=budget(state,out,mesh,coord,dt,column)
+        assert all(np.isfinite(v) for v in row.values()), row
+        output=EVIDENCE/f'{os.environ.get("EDGEKE_PHASE","before")}_{scheme}_{day:04d}.npz'
+        np.savez(output,du_dt=np.asarray(out.du_dt.data),dT_dt=np.asarray(out.dT_dt.data),
+            taux=np.asarray(out.taux_sfc.data) if out.taux_sfc else np.zeros(mesh.nCells),
+            tauy=np.asarray(out.tauy_sfc.data) if out.tauy_sfc else np.zeros(mesh.nCells))
+        rows.append(dict(day=day,checkpoint=str(checkpoint),
+            checkpoint_sha256=hashlib.sha256(checkpoint.read_bytes()).hexdigest(),
+            tendency_file=str(output),**row))
+    receipt=dict(scheme=scheme,dt=dt,nCells=mesh.nCells,nlev=coord.n_levels,
+        phase=os.environ.get('EDGEKE_PHASE','before'),
+        sha=subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip(),
+        diff_sha256=hashlib.sha256(subprocess.check_output(['git','diff','HEAD'])).hexdigest(),
+        scheme_config=repr(tc),source_config=raw_config,
+        boundary='all ocean; T_sfc=lowest air T; stationary surface; sigflt=0',
+        carry='checkpoint' if scheme==cfg.turbulence else 'scheme cold start',rows=rows)
+    (EVIDENCE/f'{receipt["phase"]}_{scheme}.json').write_text(json.dumps(receipt,indent=2,allow_nan=False))
