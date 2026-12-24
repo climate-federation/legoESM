@@ -26,6 +26,27 @@ fixtures (``RULES.md`` there) when ``exp`` / ``log`` are glibc's and XLA runs wi
 the last bits of the longwave outputs differ.  Levels run from the
 top of the atmosphere (index 0) to the surface (index ``nlev``).
 
+KNOWN DIFFERENCES at the default (RULE 5: the smooth form is kept, the gap is recorded).
+ICON's limiters and its regime switch are hard; here they are C1 in a band of relative width
+0.01 and exact outside it.
+
+* ``limiter_rel_width``: ``MAX(0.1, q, diffuse)`` and ``MIN(10, slope / MAX(1e-5, cos_zenith))``
+  of the slope factors, ``LOG(MAX(1, tqv))`` and the cloud-path clamp ``MIN(0.30119,
+  MAX(1.008e-3, .))`` of the longwave correction.  Largest changes in the banked columns:
+  4.4e-3 W/m2 of net longwave flux and 4.0e-5 K/day; no banked column lies in a slope band.
+  In the synthetic columns placed inside each band: 0.15 % of the slope-corrected shortwave
+  (1.5 of 1056 W/m2, at the cap of 10), 0.08 % of the shading-only one.
+* ``comparison_rel_width``: ``tqv > 15`` kg/m2, a step over 15 < tqv < 15.3.  The two regimes are
+  blended as results because their coefficients and exponents are far apart but their products
+  differ by 1e-4 at 15.  Largest changes in the banked columns: 8.1e-3 W/m2 at the top of the
+  atmosphere and 2.7e-3 K/day.
+
+No budget is broken: the column heating still equals the flux difference exactly, the smooth
+MAX / MIN never cross their bounds (unshaded factor 1, shading-only factor in [0, 1],
+longwave correction between 0 and the emission change), and equal surface temperatures return the
+stored flux unchanged.  ``IconRadheatConfig(**ICON_RADHEAT_HARD_LIMIT)`` recovers ICON.
+The per-column table is ``tests/atmosphere/icon_radheat_smooth_gaps.json``.
+
 NOT PORTED.  The per-tile surface fluxes ``pflxsfcsw_t`` / ``pflxsfclw_t`` (:2093-2218,
 tile albedo, tile surface temperature, tile index lists): surface-tile fluxes come from
 the repository's surface code (user decision 2026-12-23, "no land model, only the
