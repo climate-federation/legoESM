@@ -1,4 +1,0 @@
-RESULT undefined, control: ICON returns
-RESULT undefined, no level in the matrix range: line 1950: Fortran runtime error: Index '-2147483647' of dimension 1 of array 'x' below lower bound of 1
-RESULT undefined, no level in the recurrence range: line 1971: Fortran runtime error: Index '-2147483647' of dimension 1 of array 'x' outside of expected range (1:38)
-RESULT undefined, no CO2: line 2262: Fortran runtime error: Index '0' of dimension 1 of array 'yn' below lower bound of 1

@@ -3,7 +3,7 @@
     python run_oracle.py fixtures <lib> <outdir>                # build the inputs (fixtures.py), run, write
     python run_oracle.py replay <lib> <indir> <outdir> [heat]   # rerun stored inputs; heat: nlte_heating cases only
     python run_oracle.py compare <dirA> <dirB> [heat]           # bitwise
-    python run_oracle.py r8 <dir> <dir_r8>                      # default-real build: what may and what may not differ
+    python run_oracle.py r8 <dir> <dir_r8>                      # <dir_r8>: replay of <dir> by the default-real build
     python run_oracle.py literals <mo_upatmo_phy_nlte.f90> <dir> <dir_r8>   # Fortran text vs compiled tables
     python run_oracle.py uncovered <x.gcov>                     # unexecuted lines, never-taken branches
     python run_oracle.py undefined <lib with -fcheck=all>       # inputs for which ICON reads outside its arrays
@@ -89,7 +89,9 @@ def run_heating(lib, fx, lo, hi):
         full[lo:lo + n] = a
         return full
     out = {k: lay(np.full((n, nlev), NAN)) for k in ("phnlte", "sclrlw")}
-    idx = np.where(fx["idx"] > 0, fx["idx"] + lo, 0).astype(np.int32)
+    idx = np.where(fx["idx"] > 0, fx["idx"] + lo, 0).astype(np.int32)      # ICON's 1-based list; 0 only after the count
+    if np.any(idx[:int(fx["nsun"]) if fx["nsun"] >= 0 else None] < 1):
+        raise SystemExit("nlte_heating: the list holds an unset entry that ICON would use")
     lib.oracle_heating(I(lo + 1), I(lo + n), I(lo + n + hi), I(nlev), *(ptr(lay(fx[k])) for k in COLUMNS),
                        ptr(lay(fx["prmu0"])), I(int(fx["have_idx"])), I(idx.size), ptr(idx), I(int(fx["nsun"])),
                        I(int(fx["offline"])), *map(ptr, out.values()))
@@ -135,6 +137,8 @@ def run_case(lib, name, fx):
         f, y, k = np.full(m, NAN), np.full(m, NAN), np.full(m, -99, np.int32)
         lib.oracle_intp_coeffs(I(m), I(fx["xn"].shape[1]), ptr(vec(fx["x"])), ptr(vec(fx["xn"].T)), ptr(vec(fx["yn"].T)),
                                ptr(f), ptr(k), ptr(y))
+        if np.any(k == -99):
+            raise SystemExit("intp_coeffs left an index unset")
         return {"f": f, "k": k, "y": y}
     if name == "set_co2":
         return set_co2_rows(lib, fx)
@@ -164,22 +168,27 @@ def run_case(lib, name, fx):
     a, b = run_heating(lib, fx, 0, 0), run_heating(lib, fx, 2, 2)
     if not all(same(a[k], b[k]) for k in a):
         raise SystemExit(f"{name}: tight and padded layouts differ")
+    if name == "heat_call_other":                         # the near-infrared part follows the list, not the cosine
+        own = run_heating(lib, dict(fx, have_idx=0, nsun=-1), 0, 0)
+        listed = np.isin(np.arange(1, 9), fx["idx"][:int(fx["nsun"])])
+        if not np.array_equal(np.any(own["phnlte"] != a["phnlte"], axis=1), listed != (fx["prmu0"] > 0.0)):
+            raise SystemExit("heat_call_other: other columns are heated than the list says")
     return a
 
 
 def nir_rows(lib, fx):
-    """Heating with ICON's initial 0; the other prefill shows that levels outside x = 2 to 14 are not written."""
+    """hnir is INTENT(INOUT): levels outside x = 2 to 14 must keep what came in, the others must not depend on it."""
     rows = []
     for i in range(fx["x"].shape[0]):
         r = {}
-        for opt, fill in ((1, 0.0), (0, 0.0), (1, NAN)):
-            h = np.full(fx["x"].shape[1], fill)
+        for opt, given in ((1, True), (0, True), (1, False)):
+            h = np.array(fx["hnir"][i]) if given else np.full(fx["x"].shape[1], NAN)
             lib.oracle_nir(I(h.size), D(fx["prmu0"][i]), *(ptr(vec(fx[k][i])) for k in ("x", "logco2", "logco2col")), I(opt),
                            ptr(vec(fx["co2x"][i])), ptr(vec(fx["co2colx"][i])), ptr(h))
-            r[opt, fill == 0.0] = h
+            r[opt, given] = h
         inside = (fx["x"][i] >= 2.0) & (fx["x"][i] <= 14.0)
         if not (same(r[1, True], r[0, True]) and np.array_equal(np.isfinite(r[1, False]), inside)
-                and same(np.where(inside, r[1, False], 0.0), r[1, True])):
+                and same(np.where(inside, r[1, False], fx["hnir"][i]), r[1, True])):
             raise SystemExit("nlte_nir: optional arguments, or the range of written levels, not as documented")
         rows.append(r[1, True])
     return np.stack(rows)
@@ -201,13 +210,25 @@ def xgrid(p):
     return np.array([math.log(100000.0 / q) for q in p.ravel()]).reshape(p.shape)      # glibc's logarithm, as ICON
 
 
-def check(name, fx, out):
+def check(name, fx, out, K):
     """No unwritten slot, no NaN except where stated."""
     nans = {k: int(np.isnan(v).sum()) for k, v in out.items() if np.asarray(v).dtype.kind == "f"}
+    if name in fixtures.HEAT and fx["offline"] != 1:
+        # sclrlw from x = log(100000/p) as Python computes it: bit for bit ICON's, so its x is the one the census counts
+        w = np.maximum(np.minimum((xgrid(fx["p"]) - K["xzerofir"]) / (K["xonefir"] - K["xzerofir"]), 1.0), 0.0)
+        if not same(1.0 - w, out["sclrlw"]):
+            raise SystemExit(f"{name}: sclrlw is not 1 - weight(x)")
+        print(f"  {name}: x bit for bit ICON's on the {int(np.sum((w > 0.0) & (w < 1.0)))} levels between x = 9.25 and 10.57")
     if name == "tables":
-        # nlte_set_co2_pre skips j = 2 for i <= 5; refcol also has no value where both levels coincide (18 pairs)
-        if {k: v for k, v in nans.items() if v} != {"refcol": 92, "co2inta": 20, "co2intb": 20}:
-            raise SystemExit(f"tables: unwritten entries {nans}")
+        # nlte_set_co2_pre skips j = 2 for i <= 5 (:1261); refcol also has no value where both levels coincide (:1266)
+        i, j = np.indices((14, 9))
+        skipped = (i < 5) & (j == 1)
+        coincide = np.maximum(i + 1 + out["ig"].astype(int), 1) == i + 1
+        want = {"refcol": skipped | coincide, "co2inta": skipped, "co2intb": skipped}
+        if {k for k, v in nans.items() if v} != set(want) or not all(
+                np.array_equal(np.isnan(out[k]), np.broadcast_to(v, (4, 14, 9))) for k, v in want.items()):
+            raise SystemExit(f"tables: other unwritten entries than expected {nans}")
+        print(f"  tables: unwritten entries {({k: nans[k] for k in want})}, at the expected places")
         for k in ("xmb", "xm", "xma", "xrf", "xco2"):
             if not np.array_equal(out[k], getattr(fixtures, k.upper())):
                 raise SystemExit(f"fixtures.py holds another grid than ICON: {k}")
@@ -246,7 +267,7 @@ def fixtures_mode(lib_path, outdir, indir=None, heat=False):
         raise SystemExit(f"{outdir} already holds fixture files")
     if indir and sorted(p.stem for p in pathlib.Path(indir).glob("*.npz")) != sorted(fixtures.CASES):
         raise SystemExit(f"{indir}: not the {len(fixtures.CASES)} cases of fixtures.py")
-    K = None if indir else constants(lib)
+    K = constants(lib)
     done = {}
     for name in fixtures.HEAT if heat else fixtures.CASES:
         if indir:
@@ -255,7 +276,7 @@ def fixtures_mode(lib_path, outdir, indir=None, heat=False):
         else:
             fx = complete(lib, name, fixtures.make(name, K))
         out = run_case(lib, name, fx)
-        check(name, fx, out)
+        check(name, fx, out, K)
         done[name] = fx, out
         print(f"RESULT {name}: {({k: np.shape(v) for k, v in out.items() if name != 'tables'}) or 'module arrays'}"
               + ("; 2 layouts BITWISE" if name in fixtures.HEAT else ""))

@@ -139,12 +139,18 @@ CONTAINS
   END FUNCTION oracle_table
 
   ! :1328.  opt = 1: with the two optional outputs, 0: without; the module arrays are returned in both cases.
+  ! They are NaN before the call, so nothing can be left over from the column before.
   SUBROUTINE oracle_set_co2(klev, x, logco2, logco2col, opt, oco2x, oco2colx, mco2x, mco2colx, oamat, obmat, oal) &
        BIND(C, name='oracle_set_co2')
     INTEGER(c_int), VALUE :: klev, opt
     REAL(c_double), INTENT(IN) :: x(klev), logco2(klev), logco2col(klev)
     REAL(c_double), DIMENSION(klco2), INTENT(INOUT) :: oco2x, oco2colx, mco2x, mco2colx
     REAL(c_double), INTENT(INOUT) :: oamat(klm,9), obmat(klm,9), oal(klrf)
+    co2x    = ieee_value(1._wp, ieee_quiet_nan)
+    co2colx = ieee_value(1._wp, ieee_quiet_nan)
+    amat    = ieee_value(1._wp, ieee_quiet_nan)
+    bmat    = ieee_value(1._wp, ieee_quiet_nan)
+    al      = ieee_value(1._wp, ieee_quiet_nan)
     IF (opt == 1) THEN
       CALL nlte_set_co2(klev, x, logco2, logco2col, opt_co2x=oco2x, opt_co2colx=oco2colx)
     ELSE
@@ -223,7 +229,7 @@ CONTAINS
       CASE (0); y(i) = intp_lin(n, x(i), xn(:,i), yn(:,i))
       CASE (1); y(i) = intp_lin(n, x(i), xn(:,i), yn(:,i), below=below(i))
       CASE (2); y(i) = intp_lin(n, x(i), xn(:,i), yn(:,i), above=above(i))
-      CASE (3); y(i) = intp_lin(n, x(i), xn(:,i), yn(:,i), below(i), above(i))
+      CASE (3); y(i) = intp_lin(n, x(i), xn(:,i), yn(:,i), below=below(i), above=above(i))
       END SELECT
     END DO
   END SUBROUTINE oracle_intp_lin

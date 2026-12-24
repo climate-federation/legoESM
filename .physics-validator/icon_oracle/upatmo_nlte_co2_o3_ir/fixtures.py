@@ -9,7 +9,7 @@ import math
 import numpy as np
 
 HEAT = ("heat_deep", "heat_tops", "heat_nodes", "heat_gas", "heat_dark", "heat_call_icon", "heat_call_list",
-        "heat_call_count", "heat_offline", "heat_probe")
+        "heat_call_count", "heat_call_other", "heat_offline", "heat_probe")
 CASES = ("tables", "intp_lin", "intp_spl", "intp_coeffs", "set_co2", "matrix", "recurrence", "escape", "nir") + HEAT
 
 # grids of the scheme (mo_upatmo_phy_nlte.f90:81-196); run_oracle.py compares them with the compiled arrays
@@ -108,7 +108,8 @@ def make(name, K):
                 for c in [100e-6, 1500e-6] + [None] * 22]
         mu0 = np.concatenate([[1.0, 0.5, 1e-3, 1e-12, 0.0, -0.3], rng.uniform(0.01, 1.0, 18)])
         x = np.stack([[math.log(100000.0 / q) for q in c["p"]] for c in cols])
-        return dict(prmu0=mu0, x=x, logco2=np.log(np.stack([c["co2"] for c in cols])),
+        # nlte_nir leaves levels outside x = 2 to 14 as they come in (its caller passes 0)
+        return dict(prmu0=mu0, x=x, hnir=rng.uniform(-1e-4, 1e-4, x.shape), logco2=np.log(np.stack([c["co2"] for c in cols])),
                     logco2col=np.log(np.stack([c["co2col"] for c in cols])))
     if name == "heat_deep":                                   # 90 levels to 125-160 km: all regimes in one column
         n = 20
@@ -150,6 +151,9 @@ def make(name, K):
         fx.update(have_idx=np.int32(1), idx=sunlit[::-1].astype(np.int32))
     elif name == "heat_call_count":                           # a count alone: ICON overwrites it and builds its own list
         fx.update(nsun=np.int32(1))
+    elif name == "heat_call_other":                           # ICON follows list and count, not the cosine
+        fx.update(prmu0=np.array([0.0, 0.5, -0.4, 0.7, 0.3, -0.2, 0.6, 0.8]), have_idx=np.int32(1),
+                  idx=np.array([3, 1, 7, 5], np.int32), nsun=np.int32(3))
     elif name == "heat_offline":
         fx.update(have_idx=np.int32(1), idx=np.concatenate([sunlit, np.zeros(8 - sunlit.size, int)]).astype(np.int32),
                   nsun=np.int32(sunlit.size), offline=np.int32(1))
@@ -164,8 +168,7 @@ def interpolation(name, rng):
     xn, x = [], []
     for _ in range(30 if name == "intp_spl" else 12):
         g = np.cumsum(rng.uniform(0.05, 2.0, n)) + rng.uniform(-30.0, 10.0)
-        pts = [g[0] - 3.0, math.nextafter(g[0], -99.0), *g, math.nextafter(g[-1], 99.0), g[-1] + 2.0,
-               *(0.5 * (g[1:] + g[:-1])), *(g[1:-1] - 1e-13), *(g[1:-1] + 1e-13)]
+        pts = [g[0] - 3.0, *np.nextafter(g, -99.0), *g, *np.nextafter(g, 99.0), g[-1] + 2.0, *(0.5 * (g[1:] + g[:-1]))]
         xn += [g] * len(pts)
         x += pts
     m = len(x)
@@ -196,7 +199,7 @@ def set_co2(rng, K):
         add(f"column x {s:g}", 18.0, scale=s)
     for _ in range(6):
         add("random", rng.uniform(13.0, 20.0))
-    # CO2 exactly at the four basis mixing ratios: the diagonal terms interpolate in the mixing ratio itself
+    # CO2 at the four basis mixing ratios, to the rounding of exp(log(.)): the diagonal terms interpolate in the mixing ratio
     x = np.linspace(0.0, 18.0, 60)
     for b in (150e-6, 360e-6, 540e-6, 720e-6):
         c = column(rng, x, K)
