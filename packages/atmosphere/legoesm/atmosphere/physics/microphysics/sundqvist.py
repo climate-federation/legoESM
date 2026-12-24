@@ -786,8 +786,8 @@ __physics_contract__ = {
         "(L_v+L_f where gscond's ice-water id is ice); rain "
         "evaporation cools with L_v, snow sublimation with L_v+L_f, melting "
         "with L_f (Zhao-Carr); conversion of condensate to precipitation "
-        "carries no latent heat; with carries_q_i the liquid/ice re-split heats "
-        "with L_f per kg of ice added to the layer, falling snow included."
+        "carries no latent heat; the wrapper then sets the fusion heat to L_f "
+        "per kg of ice added to the layer (q_i where carried), falling snow included."
     ),
     "conserves": ["none"],
     "differentiable": True,
@@ -860,13 +860,17 @@ def sundqvist_microphysics(
         # release rain or snow by its own ice-water id, not by the carried ice
         # share, and books no heat for the difference.  So
         # c_pd T + L_v q_v - L_f (q_i + snow leaving the layer) closes.
-        ice_ref = hydrometeors.q_i + gs.ice_condensation * dt - zc.unheated_snow
-        dT_dt = dT_dt + constants.L_f / constants.c_pd * (q_i_new - ice_ref) / dt  # latent-ok: Zhao-Carr oracle constant (hfus)
+        ice_gain = q_i_new - hydrometeors.q_i
         dq_c_dt = (q_c_new - hydrometeors.q_c) / dt
         dq_i_dt = (q_i_new - hydrometeors.q_i) / dt
     else:
+        # All condensate is stored as liquid, so only the snow that leaves may
+        # keep fusion heat: c_pd T + L_v q_v - L_f (snow leaving) closes.
+        ice_gain = 0.0
         dq_c_dt = (zc.cwm - hydrometeors.q_c) / dt
         dq_i_dt = z
+    dT_dt = dT_dt + constants.L_f / constants.c_pd * (  # latent-ok: Zhao-Carr oracle constant (hfus)
+        ice_gain + zc.unheated_snow - gs.ice_condensation * dt) / dt
 
     # Diagnostic-rain semantics (pre-port, not part of the oracle): any q_r
     # passed in is treated as already-falling rain and drained to the surface

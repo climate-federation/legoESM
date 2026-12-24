@@ -30,7 +30,7 @@ LATENT_BUDGET: dict[str, int] = {
     'packages/atmosphere/legoesm/atmosphere/physics/microphysics/sdm/column.py': 2,
     'packages/atmosphere/legoesm/atmosphere/physics/microphysics/sdm/coupling.py': 1,
     'packages/atmosphere/legoesm/atmosphere/physics/microphysics/sdm/lagrangian.py': 1,
-    'packages/atmosphere/legoesm/atmosphere/physics/ml_parameterization.py': 2,
+    'packages/atmosphere/legoesm/atmosphere/physics/ml_parameterization.py': 1,
     'packages/atmosphere/legoesm/atmosphere/physics/thermodynamics.py': 1,
     'packages/atmosphere/legoesm/atmosphere/physics/turbulence/clubb.py': 10,
     'packages/core/legoesm/core/bulk_flux.py': 1,
@@ -167,7 +167,7 @@ ORACLE_REASONS: dict[str, set[str]] = {
         'Zhao-Carr zhaocarr_gscond.f:155 (hvap/cp)',
     },
     'packages/atmosphere/legoesm/atmosphere/physics/ml_parameterization.py': {
-        'sundqvist.py diagnose_sundqvist_process_rates uses zhaocarr_gscond.f:149-150 (eliv - elwv)',
+        'Zhao-Carr oracle constant (hvap)',
     },
     'packages/atmosphere/legoesm/atmosphere/physics/turbulence/clubb.py': {
         'CAM6 clubb_intr energy-fix reference constant',
