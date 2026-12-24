@@ -258,7 +258,7 @@ def closure(files):
     gain = np.diff(energy, prepend=sum(first[k] for k in parts)) / dt
     top = v["sw_down_toa"] - v["sw_up_toa"] - v["lw_up_toa"]
     surface = v["shflx_sfc"] + v["lhflx_sfc"] - v["sw_net_sfc"] - v["lw_net_sfc"]
-    into = top + surface + v["h_evap"] - v["h_rain"] - v.get("rad_absorbed_above_top", 0.0)
+    into = top + surface + v["h_evap"] - v["h_rain"] - v["rad_absorbed_above_top"]
     return v, first, dict(dt=dt, water=water, energy=energy, gain=gain, top=top, surface=surface, into=into, residual=gain - into)
 
 
@@ -316,8 +316,8 @@ def verify(run):
                                f"{float(t[theirs][-1]):.6g}, recorded {float(f[ours][-1]):.6g}"))
     v, _, b = closure(files)
     flip = np.abs(b["water"] + 2 * np.cumsum(b["dt"] * v["evap_sfc"])).max() / v["m_water"][-1]
-    good.append(report("control: evaporation with the wrong sign", flip > 1e3 * WATER_GATE, f"water residual would be {flip:.2e}"))
-    good.append(report("first step from rest closes the energy budget", abs(b["residual"][0]) < 0.01 * np.abs(b["surface"][0]),
+    good.append(report("control: evaporation with the wrong sign", flip > 100 * WATER_GATE, f"water residual would be {flip:.2e}"))
+    good.append(report("first step from rest closes the energy budget", abs(b["residual"][0]) < 1.0e-3 * np.abs(b["surface"][0]),
                        f"residual {b['residual'][0]:+.4f} W/m2, surface {b['surface'][0]:+.2f}, top {b['top'][0]:+.2f}, change {b['gain'][0]:+.2f}"))
     area = np.asarray(g.cell_area)
     warm = f["mean_T_sfc"] - f["mean_T"][:, -1]

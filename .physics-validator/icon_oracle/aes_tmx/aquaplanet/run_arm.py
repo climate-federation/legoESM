@@ -41,7 +41,7 @@ PERTURBATION_K, PERTURBATION_SEED = 0.1, 20261224      # standard deviation, nor
 FLUXES = ("shflx_sfc", "lhflx_sfc", "evap_sfc", "precip",       # + up, + up, + up, + down
           "taux_sfc", "tauy_sfc",                               # + = the surface gains momentum; absent without TMX
           "sw_net_sfc", "lw_net_sfc",                           # + into the surface
-          "sw_down_toa", "sw_up_toa", "lw_up_toa", "rad_absorbed_above_top")
+          "sw_down_toa", "sw_up_toa", "lw_up_toa", "rad_absorbed_above_top")     # sunlight kept above the model top
 
 
 def temperature(nat, names):
@@ -113,9 +113,10 @@ class Recorder:
 
     def __init__(self, drv, out, day):
         import jax
+        import jax.numpy as jnp
         from legoesm import constants as c
         from legoesm.atmosphere.dynamics.gcm.icon_nh import cell_kinetic_energy_h, cell_kinetic_energy_w
-        from legoesm.atmosphere.dynamics.gcm.icon_nh_column import cell_wind
+        from legoesm.atmosphere.dynamics.gcm import icon_nh_column as lane
         from legoesm.atmosphere.physics.turbulence.icon_tmx import cv_moist_icon
         from legoesm.core.state import MPAS_SFC_DIAG_BASE_KEYS, MPAS_SFC_DIAG_EXTRA_KEYS
         self.out, self.day, self.col, self.jax = pathlib.Path(out), day, drv.model, jax
@@ -124,12 +125,16 @@ class Recorder:
         self.keys = MPAS_SFC_DIAG_BASE_KEYS + MPAS_SFC_DIAG_EXTRA_KEYS
         col, g, m, names = self.col, self.col.grid, self.col.dyn.metrics, self.col.tracer_names
         self.z, self.c2e2c, self.lapse = np.asarray(m.z_mc), np.asarray(g.c2e2c), c.g / c.c_pd
-        self.tmx = []
+        self.tmx, self.gray = [], None
 
         @jax.jit
-        def diagnose(nat, sfc, T_sfc):
+        def diagnose(nat, sfc, T_sfc, gray):
+            if "rad_absorbed_above_top" not in sfc:       # gray radiation takes this sunlight out and does not report it
+                p = lane._pressures(nat, m)[1]
+                sfc = dict(sfc, rad_absorbed_above_top=sfc["sw_down_toa"] * -jnp.expm1(
+                    -gray["sw_tau_0"] * (p[:, 0] / p[:, -1]) ** gray["sw_exponent"]))
             s, T, ke = budgets(nat, names, g, m)
-            u, v = cell_wind(nat.vn, g)
+            u, v = lane.cell_wind(nat.vn, g)
             area = g.cell_area / g.cell_area.sum()
             f = dict(sfc, T_sfc=T_sfc, T=T, u=u, v=v, w=nat.w, rho=nat.rho,
                      **{k: nat.tracers[:, :, i] for i, k in enumerate(names)})
@@ -164,7 +169,11 @@ class Recorder:
         new = self.inner_step(state, dt, physics_fn=physics_fn, forcing=forcing, phys_state=phys_state)
         sfc = {k: getattr(v, "data", v) for k, v in zip(self.keys, self.col._sfc_diag) if k in FLUXES and v is not None}
         T_sfc = forcing["T_sfc"].reshape(-1)
-        row, fields = self.diagnose(new.native, sfc, T_sfc)
+        if self.gray is None:                              # the settings the driver recorded for this very run
+            manifest = json.loads((self.out / "run_manifest.json").read_text())
+            gray = manifest["config"]["resolved_physics"]["radiation"]["gray"]
+            self.gray = {k: gray[k] for k in ("sw_tau_0", "sw_exponent")}
+        row, fields = self.diagnose(new.native, sfc, T_sfc, self.gray)
         self.sums = fields if self.sums is None else self.jax.tree.map(lambda a, b: a + b, self.sums, fields)
         row = {k: np.asarray(v) for k, v in row.items()}
         if self.col.tmx is not None:
