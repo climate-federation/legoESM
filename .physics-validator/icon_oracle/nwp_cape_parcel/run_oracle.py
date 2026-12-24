@@ -107,7 +107,8 @@ def run_block(lib, fx, cols, guard, trace):
 
     km, kmu = I(fx["kmoist"]), I(fx["kmoist_mu"])
     hhlr = np.array(fx["hhlr"], dtype=np.float64)
-    call("oracle_snowlmt", (D(fx["wbl"]), *env, ptr(hhlr)), {"snowlmt": NAN}, whole_array=-999.0)
+    te, qve, prs, hhl = env
+    call("oracle_snowlmt", (D(fx["wbl"]), te, prs, qve, hhl, ptr(hhlr)), {"snowlmt": NAN}, whole_array=-999.0)
     traced("ml", "oracle_cape_cin", (km, *env), {k: NAN for k in ("cape_ml", "cin_ml", "cape_3km", "lcl_ml", "lfc_ml")})
     full_form = {k: out[k] for k in ("cape_ml", "cin_ml")}
     call("oracle_cape_cin_short", (km, *env), {"cape_ml": NAN, "cin_ml": NAN})
@@ -145,7 +146,7 @@ def check_ties(fx, out):
     ok = [snow[at["wet bulb wbl ="]] == fx["h"][at["wet bulb wbl ="], -1], snow[at["wet bulb wbl -ulp"]] == -999.0,
           lcl[at["start qv at saturation ="]] == nlev, lcl[at["start qv at saturation +ulp"]] == nlev,
           lcl[at["start qv at saturation -ulp"]] < nlev]
-    print(f"RESULT ties: wet bulb = wbl gives {snow[at['wet bulb wbl =']]!r}, one ulp colder {snow[at['wet bulb wbl -ulp']]!r}; "
+    print(f"RESULT ties: wet bulb = wbl gives {snow[at['wet bulb wbl =']]} m, one ulp colder {snow[at['wet bulb wbl -ulp']]}; "
           f"LCL level for start qv =, +ulp, -ulp of saturation: {[int(lcl[at[f'start qv at saturation {s}']]) for s in ('=', '+ulp', '-ulp')]}"
           f" of {nlev} -> {'PROVEN' if all(ok) else 'FAILED'}")
     if not all(ok):
