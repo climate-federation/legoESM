@@ -346,6 +346,19 @@ Stage C (2026-12-24; `vote_C_body.md`, `vote_C_glm.out`, `vote_C_codex.out` job 
 | S9 | slope outputs without `opt_nh_corr`: unit test read off the source plus UNCOVERED (a) / new fixture (b) | a | a | a | a |
 | S10 | stage C tests in a new file (a) / existing file (b) | a | a | a | a |
 
+Details chosen while building stage C (`vote_C2_body.md`, `vote_C2_glm.out`, `vote_C2_codex.out` job 11932302):
+
+| id | decision | Claude | GLM | codex | result |
+|---|---|---|---|---|---|
+| T1 | poles: `safe_sqrt`, derivative of the root 0 where the root is 0 (a) / `cos(lat)`, not bitwise (b) / leave the NaN (c) | a | a | a | a |
+| T2 | surface interface of the decay written as 1 (a) / `safe_sqrt` over the column (b) | a | a | a | a |
+| T3 | no guard for the empty mean of dark columns, a test pins the finite derivative (a) / guard anyway (b) | a | a | a | a |
+| T4 | the probe columns' base values and offsets as in `port/smooth_gaps.py` (a) / change (b) | a | a | a | a |
+| T5 | gradient test per switch: `check_grads` eps 1e-7, atol 1e-6, rtol 1e-3 (cloud-cover port), and smooth minus hard derivative > 1e-3 relative (smallest measured 5.0e-3) (a) / change (b) | a | a | a | a |
+| T6 | zenith `check_grads` eps 1e-6, atol = rtol = 1e-6 at sunlit columns (a) / change (b) | a | a | a | a |
+| T7 | energy closure 1e-12 of the largest flux; eager vs jit rtol 1e-9 (a) / change (b); codex asked for a scale per column: done | a | a | a | a |
+| T8 | registered in `SPEC_MODULES` with both widths `excluded` (a) / not registered (b) | a | a | a | a |
+
 codex on S3 (dissent): both operands are prescribed solar geometry, which RULE 5 excludes. The majority: the kernel
 cannot know where its array arguments come from, and the hard limit is reachable.
 
@@ -419,7 +432,13 @@ The commits after 1b38c11a8b only add this record and the closing votes U1-U5 to
 
 Round 2 — commit 0a82e62a06: codex "All five implementation findings are closed on static inspection. ... HARD PORT:
 SHIP" (job 11931960, `vote_C_codex.out`). Jobs on that commit: 11931957 (426 of 426 arrays bitwise), 11931958 (15 passed).
-GLM: @@pending@@
+GLM on the hard port: not answered yet (the service returned `429 Rate limit reached` to every review prompt on
+2026-12-24; its votes C, S and T did go through).
+
+### Stage C — commit d6d66e6d42: codex, static look at the smooth forms and tests (job 11932302): "No substantive smooth-form
+defect or inherently unfailable test found"; its two remarks (the step ends at 15.303, not 15.3; closure per column) are
+done in c9a08e9a22. Planted mutants of the smooth default: `RESULT mutants: 10 of 10 caught` (job 11932335 at
+c9a08e9a22, script `mutants_C.py` in the log directory). The final review is stage D.
 
 agy: not available on 2026-12-24.
 
@@ -428,6 +447,7 @@ agy: not available on 2026-12-24.
 Every decision above is VOTED (table); the details chosen while building the harness (input ranges, file
 layout, census, library build flags and locations) were put to the vote at the end (U1-U5, all 3:0 for keeping
 them). UNASKED: none.
+Stage B: B1-B16, C1-C9. Stage C: S1-S10, T1-T8. All VOTED; UNASKED: none.
 Not decisions (dictated by ICON or by the brief): compiler and flags, ICON pin, library pins = ICON's own
 submodule pins, file locations following the existing oracles.
 
@@ -465,8 +485,9 @@ submodule pins, file locations following the existing oracles.
   both modules, `__param_spec__` of `icon_radheat.py` (registered in `SPEC_MODULES`),
   `docs/icon_port/schemes/nwp_radheat_zenith.json`.
 - Evidence on the last code commit: @@pending@@
-- `test_no_formula_reimpl[exner_potential_temperature]` fails; it names two `idealized/dcmip*` files this branch does not
-  touch (known red on main).
+- Red here and on `origin/main` alike (job 11932421 at 82d235ac1b, `4 failed, 33 passed`):
+  `test_no_formula_reimpl[exner_potential_temperature]` and three tests of `tests/unit/test_param_collector.py`
+  (`SPEC_MODULES` misses other modules such as `clouds.icon_cloud_cover`, not this one; two CLUBB parameters).
 - Regenerate the gap table: job with `XLA_FLAGS='--xla_cpu_max_isa=SSE4_2 --xla_disable_hlo_passes=algsimp' python
   port/smooth_gaps.py banked --write <file>`, then copy it to `tests/atmosphere/icon_radheat_smooth_gaps.json`.
 - Rerun the oracle: `sbatch -o <log> --export=ALL,EXPECT_SHA=$(git -C <job tree> rev-parse HEAD)
