@@ -87,6 +87,22 @@ def _optics(z):
     return [jnp.asarray(z[f"in_{k}"]) for k in ("wv1", "wv2", "bg_aod", "bg_ssa", "bg_asy")]
 
 
+def _interfaces(variant, table, z):
+    """The interfaces of a variant as functions of one date: the optics, and for NWP the droplet factor of its
+    reference date and of its local date."""
+    host, optics = _host_inputs(z), _optics(z)
+    if variant == "aes":
+        return [lambda date: sp.aes_add_bc_aeropt_splumes_opt(table, date, *host, *optics)]
+    return [lambda date: sp.nwp_add_bc_aeropt_splumes(table, date, *host, *optics),
+            lambda date: sp.nwp_cloud_num_scaling_factor(table, date, fx.FULL_DATE, *host),
+            lambda date: sp.nwp_cloud_num_scaling_factor(table, fx.FULL_DATE, date, *host)]
+
+
+def _assert_same_result(call, date, other):
+    for a, b in zip(jax.tree.leaves(call(date)), jax.tree.leaves(call(other)), strict=True):
+        np.testing.assert_array_equal(a, b)
+
+
 @pytest.mark.parametrize("name", sorted(fx.ABORTS))
 def test_dates_outside_the_table_raise(name, table, bank):
     """The nine cases in which compiled ICON stops the model (banked/abort_cases.txt)."""
@@ -102,13 +118,16 @@ def test_dates_outside_the_table_raise(name, table, bank):
 
 
 def test_the_table_sets_the_number_of_years(table):
-    """A shorter table ends earlier: JAX would clamp the index and return the last year instead of stopping."""
+    """A shorter table ends earlier: JAX would clamp the index and return the last year instead of stopping.  A
+    longer one ends later."""
     short = table._replace(year_weight=table.year_weight[:50])                     # 1850-1899
+    longer = table._replace(year_weight=jnp.concatenate([table.year_weight, 2.0 * table.year_weight[-1:]]))  # to 2101
     for call in (lambda t, year: sp.nwp_set_time_weight(t, (year, 182, 365, 0)),
                  lambda t, year: sp.aes_set_time_weight(t, year + 0.5)):
         np.testing.assert_array_equal(call(short, 1899)[0], call(table, 1899)[0])
         with pytest.raises(ValueError, match="(?i)time.*out of bounds"):
             call(short, 1900)
+        np.testing.assert_array_equal(call(longer, 2101)[0], 2.0 * call(table, 2100)[0])
 
 
 @pytest.mark.parametrize("date", [fx.NO_PLUME_DATE, fx.date(1850, 12, 31), fx.date(1849, 7, 1), fx.date(1700, 2, 28)])
@@ -183,13 +202,22 @@ def test_interfaces_select_the_week_icon_selects(variant, table, bank):
 
 def test_nwp_week_ignores_the_time_of_day(table, bank):
     """ICON's NWP variant takes the day of the year only (:209-212): one second before its end each day has the
-    weights that compiled ICON returned for its start.  (The AES variant counts the seconds.)"""
+    weights that compiled ICON returned for its start.  (The AES variant counts the seconds.)  The interfaces: with
+    the seconds, 06:00 of day 92 would start week 14 (91.25 / 365 * 52 = 13)."""
     z = bank["synthetic"]
     days = [(k, cp.date(d)) for k, d in enumerate(z["in_dates_nwp"]) if d[0] == 2005 and d[3] == 0]
     assert len(days) == 365
     for k, day in days:
         for got, name in zip(sp.nwp_set_time_weight(table, (*day[:3], 86399)), ("", "_bg"), strict=True):
             np.testing.assert_array_equal(got, z[f"out_nwp_time_weight{name}"][k], err_msg=str(day))
+    for call in _interfaces("nwp", table, z):
+        _assert_same_result(call, (2005, 92, 365, 21600), (2005, 92, 365, 0))
+
+
+def test_aes_week_starts_exactly_at_its_boundary(table):
+    """2005.25 starts week 14 (0.25 * 52 = 13); the number just before it lies in week 13."""
+    for year_fr, week in ((np.nextafter(2005.25, 0.0), 13), (2005.25, 14)):
+        np.testing.assert_array_equal(sp.aes_set_time_weight(table, year_fr)[1], table.ann_cycle[:, week - 1])
 
 
 @pytest.mark.parametrize("variant, day, ordinary_day", [("nwp", 181, 184), ("aes", 180, 183)])
@@ -208,14 +236,8 @@ def test_the_length_of_the_year_is_the_callers(variant, day, ordinary_day, table
     for got, name in zip(weights(short), ("", "_bg"), strict=True):
         np.testing.assert_array_equal(got, z[f"out_{variant}_time_weight{name}"][k])
     assert not np.array_equal(weights((2005, day - 1, 360, 0))[1], weights(short)[1])
-    host, optics = _host_inputs(z), _optics(z)
-    calls = {"nwp": (lambda d: sp.nwp_add_bc_aeropt_splumes(table, d, *host, *optics),
-                     lambda d: sp.nwp_cloud_num_scaling_factor(table, d, fx.FULL_DATE, *host),
-                     lambda d: sp.nwp_cloud_num_scaling_factor(table, fx.FULL_DATE, d, *host)),
-             "aes": (lambda d: sp.aes_add_bc_aeropt_splumes_opt(table, d, *host, *optics),)}[variant]
-    for call in calls:
-        for a, b in zip(jax.tree.leaves(call(short)), jax.tree.leaves(call(ordinary)), strict=True):
-            np.testing.assert_array_equal(a, b)
+    for call in _interfaces(variant, table, z):
+        _assert_same_result(call, short, ordinary)
 
 
 def test_years_without_data_hand_on_the_fill_value(bank):
@@ -228,7 +250,49 @@ def test_years_without_data_hand_on_the_fill_value(bank):
         assert float(weight.max()) > fx.FILL_LIMIT
 
 
-@pytest.mark.parametrize("widths", [{}, sp.ICON_MACV2SP_HARD_LIMIT], ids=["default", "hard"])
+def test_the_wavelength_takes_the_type_of_the_optical_depth(table):
+    """A wavelength in double precision does not promote optics in single precision."""
+    single = jax.tree.map(lambda a: a.astype(jnp.float32), table)
+    for lam in (550.0, jnp.array([440.0, 550.0])):
+        out = sp.nwp_sp_aop_profile_wavelength(single, lam, jnp.ones((1, 1, 9), jnp.float32))
+        assert [a.dtype for a in out] == [jnp.float32] * 3
+
+
+WIDTHS = pytest.mark.parametrize("widths", [{}, sp.ICON_MACV2SP_HARD_LIMIT], ids=["default", "hard"])
+
+
+def _plume_depths(table, widths, z, dz, oro):
+    """550 nm optical depth per level, summed over the plumes, of both kernels; columns at the centre of plume 1."""
+    config, w = sp.MACv2SPConfig(**widths), jnp.ones((2, 9))
+    lon, lat = (jnp.full(len(z), a[0]) for a in (table.plume_lon, table.plume_lat))
+    nwp, _ = sp.nwp_sp_plume_profile_550(table, w, w, z, dz, oro, lon, lat, config)
+    f = sp.aes_precalc_sp_aop_profile(table, lon, lat)
+    return nwp.sum(axis=2), sp.aes_sp_aop_profile(table, 550.0, oro, w, w, *f, z, dz, config)[1]
+
+
+@WIDTHS
+def test_flat_profile_at_the_clips(widths, table):
+    """beta_a = beta_b = 1, not in ICON's table: the profile is the layer thickness.  ICON fills the levels at 0 m
+    and at 15 km too (0**0 = 1), the default leaves them empty; the column sum is the same."""
+    flat = table._replace(beta_a=jnp.ones(9), beta_b=jnp.ones(9))
+    z, dz = jnp.array([[0.0, 5000.0, 10000.0, 15000.0]]), jnp.array([[1.0, 2.0, 3.0, 4.0]])
+    want = np.array([[0.1, 0.2, 0.3, 0.4]] if widths else [[0.0, 0.4, 0.6, 0.0]])
+    for depth in _plume_depths(flat, widths, z, dz, jnp.zeros(1)):
+        assert float(depth.sum()) > 1e-3
+        np.testing.assert_allclose(depth / depth.sum(), want, rtol=1e-13)
+
+
+@WIDTHS
+def test_column_without_a_level_below_15_km(widths, table):
+    """Outside the scheme (K2 of RULES.md): ICON divides 0 by 0.  The NaN stays in both variants; below the
+    orography NWP writes 0 (:323) and AES multiplies the NaN by its mask (:352)."""
+    z = jnp.array([[16000.0, 20000.0]] * 2)
+    nwp, aes = _plume_depths(table, widths, z, jnp.full((2, 2), 1000.0), jnp.array([0.0, 30000.0]))
+    np.testing.assert_array_equal(nwp, [[np.nan] * 2, [0.0] * 2])
+    np.testing.assert_array_equal(aes, np.full((2, 2), np.nan))
+
+
+@WIDTHS
 def test_one_column_one_level_one_band_keep_their_axes(widths, table):
     """The shapes the docstrings promise, for a block of one column, one level and one band: every table of the
     bank has 16 levels and at least 16 columns."""

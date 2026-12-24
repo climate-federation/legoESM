@@ -119,26 +119,28 @@ def _present_mixed(table, bank, variant, config, x):
     return jnp.array([out[1][0, -1, 0], out[2][0, -1, 0]])
 
 
+@pytest.mark.parametrize("dtype", [np.float64, np.float32])
 @pytest.mark.parametrize("variant", ["nwp", "aes"])
-def test_optical_depth_threshold_is_exclusive(variant, table, bank):
-    """ICON divides only by a depth ABOVE the smallest normal number: at it, the albedo stays the scattering
+def test_optical_depth_threshold_is_exclusive(variant, dtype, table, bank):
+    """ICON divides only by a depth ABOVE the smallest normal number of its precision: at it, the albedo stays the scattering
     depth itself (hard form and default); one unit in the last place above it, the hard form divides.  Without
     any aerosol the derivatives of albedo and asymmetry to the optical depth are those of the scattering depth and
     of its first moment, 1 and 0.5."""
-    tiny = np.finfo(np.float64).tiny
-    z = bank["switch"]
-    host = [jnp.asarray(z[f"in_{k}"])[:1] for k in ("lon_rad", "lat_rad", "zf", "dz_td", "oro")]
+    tiny = np.finfo(dtype).tiny
+    z, table = bank["switch"], jax.tree.map(lambda a: a.astype(dtype), table)
+    host = [jnp.asarray(z[f"in_{k}"], dtype)[:1] for k in ("lon_rad", "lat_rad", "zf", "dz_td", "oro")]
     add = {"nwp": sp.nwp_add_bc_aeropt_splumes, "aes": sp.aes_add_bc_aeropt_splumes_opt}[variant]
-    one = jnp.ones((1, 16, 1))
+    one, band = jnp.ones((1, 16, 1), dtype), (jnp.array([14000.0], dtype), jnp.array([15000.0], dtype))
 
     def optics(depth, config):               # albedo and asymmetry of the top level, above 15 km: no plume
-        out = add(table, (2005, 182, 365, 0), *host, jnp.array([14000.0]), jnp.array([15000.0]), depth * one, one,
-                  0.5 * one, config=config)
+        out = add(table, (2005, 182, 365, 0), *host, *band, depth * one, one, 0.5 * one, config=config)
+        assert out[1].dtype == dtype
         return jnp.array([out[1][0, -1, 0], out[2][0, -1, 0]])
-    for depth, config, want in ((tiny, HARD, tiny), (tiny, DEFAULT, tiny), (np.nextafter(tiny, 1.0), HARD, 1.0)):
+    for depth, config, want in ((tiny, HARD, tiny), (tiny, DEFAULT, tiny), (np.nextafter(tiny, dtype(1.0)), HARD, 1.0)):
         assert float(optics(depth, config)[0]) == want
     for config in (DEFAULT, HARD):
-        assert jax.jacfwd(optics)(0.0, config).tolist() == jax.jacrev(optics)(0.0, config).tolist() == [1.0, 0.5]
+        for jacobian in (jax.jacfwd, jax.jacrev):
+            assert jacobian(optics)(dtype(0.0), config).tolist() == [1.0, 0.5]
 
 
 def _probe(name, table, bank, config):
